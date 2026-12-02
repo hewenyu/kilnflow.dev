@@ -8,7 +8,10 @@ import runningFixture from '../../dev/fixtures/job.running.json'
 import successFixture from '../../dev/fixtures/job.success.json'
 import type { Envelope } from '../lib/envelope'
 import { envelope, renderPage, switchLocale, withData } from '../test/render'
+import { cssRule } from '../test/css'
 import { statusText } from './job/LogViewer'
+
+const jobCSS = 'pages/job.module.css'
 import { jobPageSchema, type JobPage } from './job/schema'
 
 // job 详情页：页面数据用 dev/fixtures/job*.json，日志接口和表单提交用假的 fetch。
@@ -460,6 +463,34 @@ describe('job 详情页的语言', () => {
   it('服务端的消息（无效的 attempt、没有日志的说明）按当前语言显示', () => {
     renderPage(page(cachedFixture), '/jobs/388', { locale: 'en' })
     expect(screen.getByText(/This job hit the cache and didn't execute; see job #377 for the log\./)).toBeInTheDocument()
+  })
+
+  it('超长 job 名称下，主栏标题图标固定在首行左侧且 #ID 跟随名称同一文本流不折行错位', () => {
+    const longName = 'test (2/2, linux/arm64, arm64, eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9)'
+    const parsed = jobPageSchema.parse(envelope(fixture).Data)
+    renderPage(
+      page(fixture, {
+        Job: { ...parsed.Job, DisplayName: longName },
+        Jobs: parsed.Jobs.map((j) => (j.ID === parsed.Job.ID ? { ...j, DisplayName: longName } : j)),
+      }),
+      '/jobs/412',
+    )
+
+    const heading = screen.getByRole('heading', { level: 2, name: new RegExp(longName.slice(0, 30).replace(/[()]/g, '\\$&')) })
+    expect(heading.children).toHaveLength(2)
+    const [iconWrap, textWrap] = Array.from(heading.children)
+    expect(iconWrap).toHaveClass('titleIcon')
+    expect(iconWrap?.querySelector('svg')).not.toBeNull()
+    expect(textWrap).toHaveClass('titleText')
+    expect(textWrap).toHaveTextContent(`${longName} #412`)
+    expect(textWrap?.querySelector('.titleID')).toHaveTextContent('#412')
+
+    const titleRule = cssRule(jobCSS, '.title')
+    expect(titleRule).toMatch(/display\s*:\s*grid\b/)
+    expect(titleRule).toMatch(/grid-template-columns\s*:\s*auto\s+minmax\(0,\s*1fr\)/)
+    expect(titleRule).not.toMatch(/flex-wrap\s*:\s*wrap\b/)
+    expect(cssRule(jobCSS, '.titleText')).toMatch(/min-width\s*:\s*0\b/)
+    expect(cssRule(jobCSS, '.titleText')).toMatch(/overflow-wrap\s*:\s*anywhere\b/)
   })
 })
 
