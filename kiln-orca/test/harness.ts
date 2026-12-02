@@ -72,6 +72,8 @@ export async function shortTmp(prefix = 'ko-'): Promise<string> {
 
 export const fastTiming: Timing = {
   heartbeatMs: 20,
+  heartbeatRpcMs: 200,
+  heartbeatLogMs: 100,
   pollMs: 10,
   showMs: 40,
   maxDisconnectedMs: 2_000,
@@ -658,7 +660,7 @@ export class FakeOrca implements Orca {
   }
 }
 
-export type HeartbeatFn = (req: HeartbeatInit) => { cancelRequested?: boolean } | Error;
+export type HeartbeatFn = (req: HeartbeatInit) => { cancelRequested?: boolean; leaseExpiresAt?: bigint } | Error;
 type ValidateResult = { valid: boolean; problems?: string[] } | Error;
 
 /** FakeKiln 记录调用，按测试设置的规则回复。 */
@@ -1102,7 +1104,7 @@ export async function makeEnv(agent: AgentScript, opts: { services?: Services; s
 
 let nextAttempt = 100n;
 
-export function reviewTask(origin: Origin, o: { sha: string; baseSha: string; agent?: string; services?: string[]; tools?: ToolSpec[] }): AITask {
+export function reviewTask(origin: Origin, o: { sha: string; baseSha: string; agent?: string; services?: string[]; tools?: ToolSpec[]; leaseTtlSeconds?: number }): AITask {
   const id = nextAttempt++;
   return create(AITaskSchema, {
     ref: { attemptId: id, epoch: 1n },
@@ -1113,6 +1115,7 @@ export function reviewTask(origin: Origin, o: { sha: string; baseSha: string; ag
     cloneUrl: origin.bare,
     sha: o.sha,
     timeoutSeconds: 600,
+    leaseTtlSeconds: o.leaseTtlSeconds ?? 0,
     agent: o.agent ?? 'claude-code',
     services: o.services ?? [],
     tools: o.tools ?? [],

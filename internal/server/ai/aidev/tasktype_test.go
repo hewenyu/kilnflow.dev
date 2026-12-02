@@ -24,7 +24,7 @@ import (
 func TestTaskTypePolicy(t *testing.T) {
 	h := newHarness(t, devConfigYML)
 	pol := h.svc.TaskType().Policy()
-	if pol.CheckRuns || pol.Rerunnable || pol.InfraRetries != 0 || pol.GroupMode != ai.GroupQueue {
+	if pol.CheckRuns || pol.Rerunnable || pol.InfraRetries != 0 || pol.LeaseLostRetries != 0 || pol.GroupMode != ai.GroupQueue {
 		t.Fatalf("规则 = %+v", pol)
 	}
 	h.issue(1, "一", "a")
@@ -36,6 +36,17 @@ func TestTaskTypePolicy(t *testing.T) {
 		t.Fatalf("基础设施错误后任务 = %s，想要 failed（不重试）", task.State)
 	}
 	h.wantState(w.ID, StateBlocked)
+
+	// 开发任务因 Server 判定租约过期（lost）同样不自动重排，直接失败。
+	h2 := newHarness(t, devConfigYML)
+	h2.issue(2, "二", "b")
+	sel := h2.taskOf(h2.startSelect())
+	h2.acquire(sel.ID)
+	h2.exec(`UPDATE ai_tasks SET lease_expires_at = now() - interval '1 second' WHERE id=$1`, sel.ID)
+	h2.core.SweepOnce(h2.ctx)
+	if task := h2.task(sel.ID); task.State != ai.TaskFailed {
+		t.Fatalf("开发任务租约过期后 = %s，想要 failed（不自动重排）", task.State)
+	}
 }
 
 // TestTaskTypeMismatch：开发不按机器排除（PLAN #33.7）：任何节点都能领取开发任务，开发过的 Agent 记入工作项。

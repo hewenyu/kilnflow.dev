@@ -79,6 +79,7 @@ openssl rand -hex 32  # → KILN_MASTER_KEY（务必备份：丢失后已保存�
 | `KILN_LISTEN`、`KILN_DATA_DIR` | 默认 `:8080`、`./kiln-data`（CAS 和日志） |
 | `KILN_GITHUB_CLIENT_ID`、`KILN_GITHUB_CLIENT_SECRET` | Dashboard 的 GitHub 登录，两项同时设置 |
 | `KILN_ADMINS`、`KILN_USERS` | 能用 GitHub 登录的管理员、成员（成员只能查看、手动触发、取消和重跑） |
+| `KILN_LEASE_TTL`、`KILN_AI_LEASE_TTL` | CI Runner 租约时长（默认 `60s`）与 AI 执行节点租约时长（默认 `5m`）；仅 AI 审计在 Server 确认租约失联后有限原地重排（最多 2 次，原失联节点冷却 1 个 AI 租约时长） |
 
 环境中已有的变量优先于 `--env-file`。
 

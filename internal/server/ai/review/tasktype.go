@@ -28,6 +28,9 @@ import (
 // maxVerdictMessage 是审计未完成时结果说明中摘要的长度上限。
 const maxVerdictMessage = 500
 
+// leaseLostRetries 是 Server 判定租约失联后，同一审计任务自动原地重排的次数上限（第 3 次失联失败并交人处理）。
+const leaseLostRetries = 2
+
 // waitReason 是审计任务排队时的说明。
 const waitReason = "等待 AI 审计节点领取"
 
@@ -51,7 +54,7 @@ func (*Type) Name() string { return agentcfg.TaskReview }
 func (*Type) Role() string { return store.RunnerRoleReview }
 
 func (*Type) Policy() ai.Policy {
-	return ai.Policy{CheckRuns: true, Rerunnable: true, GroupMode: ai.GroupSupersede}
+	return ai.Policy{LeaseLostRetries: leaseLostRetries, CheckRuns: true, Rerunnable: true, GroupMode: ai.GroupSupersede}
 }
 
 func (*Type) WaitReason() string { return waitReason }

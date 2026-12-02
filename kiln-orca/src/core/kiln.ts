@@ -66,6 +66,8 @@ const reasonRevoked = 'RUNNER_REVOKED';
 const tokenRefreshMarginMs = 60_000;
 /** rpcTimeoutMs 是每个 RPC 的期限（领取的长轮询另加等待时间）：Server 不响应时不会一直卡住。 */
 const rpcTimeoutMs = 60_000;
+/** heartbeatTimeoutMs 是心跳与认证 RPC 的单次总预算（含认证/建连，10 秒）：认证阻塞或网络黑洞时快速失败，不拖累后续心跳。 */
+export const heartbeatTimeoutMs = 10_000;
 
 /** mapError 把 Server 约定的错误原因转换为 StaleError、RevokedError。 */
 export function mapError(err: unknown): unknown {
@@ -125,12 +127,15 @@ export class ConnectKiln implements Kiln {
   private authInflight: Promise<string> | undefined;
   private readonly runner: Client<typeof RunnerService>;
   private readonly ai: Client<typeof AIRunnerService>;
+  private readonly authTimeoutMs: number;
 
   constructor(
     transport: (interceptors: Interceptor[]) => Transport,
     private readonly runnerId: bigint,
     private readonly seed: Uint8Array,
+    opts?: { authTimeoutMs?: number },
   ) {
+    this.authTimeoutMs = opts?.authTimeoutMs ?? heartbeatTimeoutMs;
     this.runner = createClient(RunnerService, transport([]));
     const auth: Interceptor = (next) => async (req) => {
       req.header.set('Authorization', `Bearer ${await this.authenticate()}`);
@@ -175,7 +180,7 @@ export class ConnectKiln implements Kiln {
     const ts = BigInt(Math.floor(Date.now() / 1000));
     const signature = sign(null, Buffer.from(authMessage(this.runnerId, ts, nonce)), ed25519Key(this.seed));
     try {
-      const r = await this.runner.authenticate({ runnerId: this.runnerId, timestamp: ts, nonce, signature }, { timeoutMs: rpcTimeoutMs });
+      const r = await this.runner.authenticate({ runnerId: this.runnerId, timestamp: ts, nonce, signature }, { timeoutMs: this.authTimeoutMs });
       this.token = r.accessToken;
       this.expiresAt = Number(r.expiresAt) * 1000;
       return this.token;
@@ -222,7 +227,7 @@ export class ConnectKiln implements Kiln {
     return this.call(() => this.ai.acquire(req, { signal, timeoutMs: (req.waitSeconds ?? 0) * 1000 + rpcTimeoutMs }), signal);
   }
   heartbeat(req: HeartbeatInit, signal?: AbortSignal) {
-    return this.call(() => this.ai.heartbeat(req, { signal, timeoutMs: rpcTimeoutMs }), signal);
+    return this.call(() => this.ai.heartbeat(req, { signal, timeoutMs: heartbeatTimeoutMs }), signal);
   }
   async appendLog(ref: TaskRef, offset: bigint, data: Uint8Array, signal?: AbortSignal) {
     return (await this.call(() => this.ai.appendLog({ ref, offset, data }, { signal, timeoutMs: rpcTimeoutMs }), signal)).committed;

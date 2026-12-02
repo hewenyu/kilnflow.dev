@@ -17,7 +17,7 @@ import (
 var configEnvs = []string{
 	envPublicURL, envListen, envDatabaseURL, envDataDir, envGitHubWebhookSecret, envGitHubAPIURL, envGitHubUploadURL,
 	envGitHubClientID, envGitHubClientSecret, envAllowedAccounts, envAdmins, envUsers, envAdminToken, envAdminTokenFile,
-	envGitHubAppID, envGitHubPrivateKey, envGitHubPrivateKeyFile, envMasterKey, envMasterKeyFile, envLeaseTTL,
+	envGitHubAppID, envGitHubPrivateKey, envGitHubPrivateKeyFile, envMasterKey, envMasterKeyFile, envLeaseTTL, envAILeaseTTL,
 	envReconcileInterval, envReconcileRepos, envRetention,
 }
 
@@ -71,6 +71,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 		{"DatabaseURL", c.DatabaseURL, "postgres://db/kiln"},
 		{"GitHubAppID", c.GitHubAppID, int64(0)},
 		{"LeaseTTL", c.LeaseTTL, 60 * time.Second},
+		{"AILeaseTTL", c.AILeaseTTL, 5 * time.Minute},
 		{"AcquireLongPoll", c.AcquireLongPoll, 25 * time.Second},
 		{"InfraRetryMax", c.InfraRetryMax, 2},
 		{"CancelGrace", c.CancelGrace, 30 * time.Second},
@@ -91,7 +92,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 	// DefaultConfig 与 LoadConfig 的默认值一致
 	d := DefaultConfig()
-	if d.Listen != c.Listen || d.DataDir != c.DataDir || d.LeaseTTL != c.LeaseTTL || d.ReconcileDelay != c.ReconcileDelay || d.Retention != c.Retention {
+	if d.Listen != c.Listen || d.DataDir != c.DataDir || d.LeaseTTL != c.LeaseTTL || d.AILeaseTTL != c.AILeaseTTL || d.ReconcileDelay != c.ReconcileDelay || d.Retention != c.Retention {
 		t.Errorf("DefaultConfig = %+v 与 LoadConfig 的默认值不一致", d)
 	}
 }
@@ -115,6 +116,7 @@ func TestLoadConfigValues(t *testing.T) {
 		envAdmins:               "Root",
 		envUsers:                "dev1 dev2",
 		envLeaseTTL:             "90s",
+		envAILeaseTTL:           "7m",
 		envReconcileInterval:    "15m",
 		envReconcileRepos:       "alice/app",
 		envRetention:            "3d",
@@ -144,8 +146,8 @@ func TestLoadConfigValues(t *testing.T) {
 			t.Errorf("%s = %v，期望 %v", name, got, want)
 		}
 	}
-	if c.LeaseTTL != 90*time.Second || c.ReconcileInterval != 15*time.Minute || len(c.ReconcileRepos) != 1 {
-		t.Errorf("LeaseTTL %s、周期对账 %s %v", c.LeaseTTL, c.ReconcileInterval, c.ReconcileRepos)
+	if c.LeaseTTL != 90*time.Second || c.AILeaseTTL != 7*time.Minute || c.ReconcileInterval != 15*time.Minute || len(c.ReconcileRepos) != 1 {
+		t.Errorf("LeaseTTL %s、AILeaseTTL %s、周期对账 %s %v", c.LeaseTTL, c.AILeaseTTL, c.ReconcileInterval, c.ReconcileRepos)
 	}
 	if c.Retention != 72*time.Hour {
 		t.Errorf("Retention = %s", c.Retention)
@@ -259,6 +261,8 @@ func TestLoadConfigErrors(t *testing.T) {
 		{name: "主密钥文件不存在", unset: []string{envMasterKey}, set: map[string]string{envMasterKeyFile: missing}, wantErr: envMasterKeyFile},
 		{name: "租约时间无效", set: map[string]string{envLeaseTTL: "soon"}, wantErr: envLeaseTTL},
 		{name: "租约时间不是正数", set: map[string]string{envLeaseTTL: "0s"}, wantErr: envLeaseTTL},
+		{name: "AI 租约时间无效", set: map[string]string{envAILeaseTTL: "soon"}, wantErr: envAILeaseTTL},
+		{name: "AI 租约时间不是正数", set: map[string]string{envAILeaseTTL: "-1m"}, wantErr: envAILeaseTTL},
 		{name: "GitHub 登录只设 client ID", set: map[string]string{envGitHubClientID: "cid"}, wantErr: envGitHubClientSecret},
 		{name: "GitHub 登录只设 client secret", set: map[string]string{envGitHubClientSecret: "cs"}, wantErr: envGitHubClientID},
 		{name: "保留时间太短", set: map[string]string{envRetention: "7m"}, wantErr: envRetention},

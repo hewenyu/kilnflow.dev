@@ -1,19 +1,24 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/hewenyu/kilnflow.dev/internal/agentcfg"
 	"github.com/hewenyu/kilnflow.dev/internal/devreport"
+	"github.com/hewenyu/kilnflow.dev/internal/gitref"
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aidev"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mergequeue"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -293,6 +298,26 @@ type aiDevBranch struct {
 	Expires *time.Time
 }
 
+// aiDevReview 是工作项的 PR 关联的 AI 审计请求摘要（每个请求族取最新一次，区分当前 head 与历史 head）。
+type aiDevReview struct {
+	RequestID  int64
+	RequestURL string
+	// SHA 是这次审计对应的 commit；CurrentHead 表示与工作项当前已知的 PR head 一致（历史 head 不冒充当前结论）。
+	SHA         string
+	CurrentHead bool
+	State       string
+	// Reason 是失败、等待或自动重排进度说明。
+	Reason string
+	// NeedsManual 表示当前 head 的审计进入非 finding 的失败终态（例如自动重排耗尽、基础设施失败、配置错误等），
+	// 需要人工前往请求页重跑或排查；工作项保持 pr_open，不转为 blocked。
+	NeedsManual bool
+	Created     time.Time
+	Finished    *time.Time
+}
+
+// maxWorkItemReviews 是工作项详情页最多展示的 PR 关联审计请求族条数。
+const maxWorkItemReviews = 10
+
 // aiDevItemPage 是工作项详情页的数据。
 type aiDevItemPage struct {
 	Item aiDevItem
@@ -304,9 +329,11 @@ type aiDevItemPage struct {
 	TaskURL string
 	// DeliveryBranch、DeliverySHA 是待推进的交付（等待推进时非空）；FixedHead 是已经为哪个 head 建过返修。
 	DeliveryBranch, DeliverySHA, FixedHead string
-	Reports                                []aiDevReport
-	Comments                               []aiDevComment
-	Branches                               []aiDevBranch
+	// Reviews 是工作项 PR 关联的 AI 审计请求（每个请求族最新一次，当前 head 在前，历史 head 在后）。
+	Reviews  []aiDevReview
+	Reports  []aiDevReport
+	Comments []aiDevComment
+	Branches []aiDevBranch
 	// RepoURL 是这个仓库的 AI 开发页。
 	RepoURL string
 	// Ready、HoldLabel 同 aiDevPage。
@@ -363,7 +390,104 @@ func (d *Dashboard) pageAIDevItem(w http.ResponseWriter, r *http.Request, _ *ses
 		d.serverError(w, r, err)
 		return
 	}
+	if detail.PRNumber != nil && *detail.PRNumber != 0 {
+		if p.Reviews, err = d.loadWorkItemReviews(ctx, detail.RepoID, *detail.PRNumber, detail.HeadSHA); err != nil {
+			d.serverError(w, r, err)
+			return
+		}
+	}
 	d.renderPage(w, r, "ai_dev_item", message(msgAIDevItemTitle, intArg(argID, id), strArg(argRepo, detail.Repo)), p, http.StatusOK)
+}
+
+// loadWorkItemReviews 读取工作项 PR 关联的 AI 审计请求（每个请求族取最新一次，当前 head 排前、历史 head 排后），
+// 并结合任务状态、等待/失败说明及错误分类判断当前 head 是否需要人工介入重跑。
+func (d *Dashboard) loadWorkItemReviews(ctx context.Context, repoID int64, pr int, headSHA string) ([]aiDevReview, error) {
+	reqs, err := ai.QueryRequests(ctx, d.db, `id IN (SELECT DISTINCT ON (r.family_id) r.id FROM ai_requests r
+		JOIN ai_review_requests d ON d.request_id=r.id
+		WHERE r.type=$1 AND r.repo_id=$2 AND r.event=$3 AND d.pr_number=$4 ORDER BY r.family_id, r.id DESC) ORDER BY id DESC`,
+		agentcfg.TaskReview, repoID, gitref.EventPullRequest, pr)
+	if err != nil || len(reqs) == 0 {
+		return nil, err
+	}
+	out := make([]aiDevReview, 0, len(reqs))
+	for _, r := range reqs {
+		out = append(out, aiDevReview{
+			RequestID: r.ID, RequestURL: aiRequestURL(r.ID), SHA: r.SHA, CurrentHead: headSHA != "" && r.SHA == headSHA,
+			State: string(r.State), Reason: deref(r.ConfigError), NeedsManual: headSHA != "" && r.SHA == headSHA && r.State == ai.RequestFailed && deref(r.ConfigError) != "",
+			Created: r.CreatedAt, Finished: r.FinishedAt,
+		})
+	}
+	slices.SortStableFunc(out, func(a, b aiDevReview) int {
+		if a.CurrentHead != b.CurrentHead {
+			if a.CurrentHead {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(b.RequestID, a.RequestID)
+	})
+	if len(out) > maxWorkItemReviews {
+		out = out[:maxWorkItemReviews]
+	}
+	ids := make([]int64, len(out))
+	byID := make(map[int64]*aiDevReview, len(out))
+	for i := range out {
+		ids[i] = out[i].RequestID
+		byID[out[i].RequestID] = &out[i]
+	}
+	rows, err := d.db.Query(ctx, `SELECT t.request_id, t.state, coalesce(t.reason, ''), coalesce(t.last_skip_reason, ''), coalesce(a.error_class, '')
+		FROM ai_tasks t
+		LEFT JOIN ai_tasks s ON s.id=coalesce(t.reused_from, t.id)
+		LEFT JOIN ai_attempts a ON a.id=s.current_attempt_id
+		WHERE t.request_id = ANY($1) ORDER BY t.request_id, t.id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	type taskRow struct {
+		ReqID    int64
+		State    ai.TaskState
+		Reason   string
+		Skip     string
+		ErrClass string
+	}
+	tasks, err := pgx.CollectRows(rows, pgx.RowToStructByPos[taskRow])
+	if err != nil {
+		return nil, err
+	}
+	// 按请求聚合任务说明：失败任务优先，其次排队等待任务，其次执行中/首个说明。
+	prio := map[int64]int{}
+	for _, tr := range tasks {
+		rev := byID[tr.ReqID]
+		if rev == nil {
+			continue
+		}
+		if rev.CurrentHead && rev.State == string(ai.RequestFailed) && tr.State.Failed() && tr.ErrClass != ai.ErrClassFindings {
+			rev.NeedsManual = true
+		}
+		t := &ai.Task{State: tr.State}
+		if tr.Reason != "" {
+			t.Reason = &tr.Reason
+		}
+		if tr.Skip != "" {
+			t.LastSkipReason = &tr.Skip
+		}
+		text := taskDisplayReason(t)
+		if text == "" {
+			continue
+		}
+		p := 1
+		switch {
+		case tr.State.Failed():
+			p = 3
+		case tr.State == ai.TaskPending:
+			p = 2
+		}
+		if p > prio[tr.ReqID] {
+			prio[tr.ReqID] = p
+			rev.Reason = text
+		}
+	}
+	return out, nil
 }
 
 // postAIDevSync 从 GitHub 全量同步仓库的任务池（webhook 可能丢失），回到这个仓库的 AI 开发页。

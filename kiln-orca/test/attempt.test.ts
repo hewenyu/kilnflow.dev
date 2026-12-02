@@ -1020,7 +1020,7 @@ describe('RPC 期限（F4）', () => {
       await new Promise<void>((r) => ctx.stopped.addEventListener('abort', () => r()));
     });
     // RPC 期限很长：退出只能靠打断进行中的心跳
-    env.deps.timing = { ...env.deps.timing, rpcMs: 60_000 };
+    env.deps.timing = { ...env.deps.timing, heartbeatRpcMs: 60_000, rpcMs: 60_000 };
     const sha = await env.origin.branchSha('master');
     const at = new Attempt(env.deps, reviewTask(env.origin, { sha, baseSha: sha }));
     const running = run(env, at);
@@ -1035,6 +1035,112 @@ describe('RPC 期限（F4）', () => {
     expect((await records(env.journal))[0]?.stage).toBe('running');
     // 测试结束时让假 Agent 退出
     await env.orca.workerStop(at.binding.dispatchId);
+  });
+
+  it('租约有效期内短断连恢复：继续同一 attempt 与原 Agent（不重复启动），限频记录心跳失败并记录恢复日志', async () => {
+    let releaseAgent = () => {};
+    const agentDone = new Promise<void>((r) => (releaseAgent = r));
+    env = await makeEnv(async (ctx) => {
+      await agentDone;
+      await writeFile(path.join(ctx.taskDir, 'report.json'), report);
+      ctx.done();
+    });
+    const logs = recordLog(env);
+    env.deps.timing = { ...env.deps.timing, heartbeatMs: 15, heartbeatRpcMs: 80, heartbeatLogMs: 120, maxDisconnectedMs: 60_000 };
+    const sha = await env.origin.branchSha('master');
+    // 下发 2 秒租约，本地停止期限 ~2.2s；短断连 5 次（远小于 2.2s）后恢复。
+    const at = new Attempt(env.deps, reviewTask(env.origin, { sha, baseSha: sha, leaseTtlSeconds: 2 }));
+    let failLeft = 5;
+    let recovered = false;
+    let started = false;
+    env.kiln.heartbeatFn = (req) => {
+      if (req.stage === 'running') started = true;
+      if (started && failLeft > 0) {
+        failLeft--;
+        throw new ConnectError('network blip', Code.Unavailable);
+      }
+      if (started && failLeft === 0) recovered = true;
+      return { leaseExpiresAt: BigInt(Math.floor(Date.now() / 1000) + 120) };
+    };
+
+    const running = run(env, at);
+    await waitFor(() => recovered, 5_000, '心跳恢复');
+    releaseAgent();
+    await within(running, 5_000, '完成后提交');
+
+    // 不重复启动 Agent，同一 attempt 正常提交成功
+    expect(env.orca.starts).toHaveLength(1);
+    const c = completed(env);
+    expect(c.outcome).toBe(Outcome.SUCCEEDED);
+
+    // 限频告警 + 恢复日志完整可观测（首次失败立即记一条，多次快速失败被限频折叠，恢复时记 failures 与 disconnectedMs）
+    const failLogs = logs.filter((l) => l.level === 'warn' && l.msg === '心跳失败');
+    expect(failLogs.length).toBeGreaterThanOrEqual(1);
+    expect(failLogs.length).toBeLessThan(5);
+    expect(failLogs[0]?.fields.lastBeatAt).toBeTruthy();
+    expect(typeof failLogs[0]?.fields.remainingMs).toBe('number');
+
+    const recLogs = logs.filter((l) => l.level === 'info' && l.msg === '心跳已恢复');
+    expect(recLogs).toHaveLength(1);
+    expect(recLogs[0]?.fields.failures).toBe(5);
+    expect(typeof recLogs[0]?.fields.disconnectedMs).toBe('number');
+  });
+
+  it('由 Server 租约推导本地停止期限：失败不刷新基准，超期后及时停止 Agent 且心跳请求数有明确上界（不忙循环）', async () => {
+    env = await makeEnv(async (ctx) => {
+      await new Promise<void>((r) => ctx.stopped.addEventListener('abort', () => r()));
+    });
+    const logs = recordLog(env);
+    let fakeNow = Date.now();
+    env.deps.now = () => fakeNow;
+    // maxDisconnectedMs 故意设成 10 分钟，但 task 下发 2 秒租约 -> 本地停止期限必须按 2s 租约推导（2.2s），而非等 10 分钟。
+    env.deps.timing = { ...env.deps.timing, heartbeatMs: 25, heartbeatRpcMs: 80, heartbeatLogMs: 500, maxDisconnectedMs: 10 * 60_000 };
+    const sha = await env.origin.branchSha('master');
+    const at = new Attempt(env.deps, reviewTask(env.origin, { sha, baseSha: sha, leaseTtlSeconds: 2 }));
+
+    let down = false;
+    env.kiln.heartbeatFn = (req) => {
+      if (req.stage === 'running') down = true;
+      if (down) {
+        // 每次失败推进 400ms 虚拟时钟：连续 6 次失败累计 2400ms >= 2200ms 停止期限（若失败错误刷新了 lastBeat 则永远不会停）。
+        fakeNow += 400;
+        throw new ConnectError('dns fail', Code.Unavailable);
+      }
+      return { leaseExpiresAt: BigInt(Math.floor(fakeNow / 1000) + 2) };
+    };
+
+    await within(run(env, at), 5_000, '按租约推导期限停止');
+    expect(env.orca.stops).toEqual([at.binding.dispatchId]);
+    const c = completed(env);
+    expect(c.outcome).toBe(Outcome.INFRA_ERROR);
+    expect(c.errorClass).toBe(ErrorClass.disconnected);
+    // 心跳循环在触发 disconnected 后立即退出，总请求数有严格上界（不忙循环）
+    expect(env.kiln.heartbeats.length).toBeLessThanOrEqual(20);
+    expect(logs.some((l) => l.level === 'warn' && l.msg === '连续心跳失败超过本地停止期限，停止执行')).toBe(true);
+  });
+
+  it('连接器重启恢复：租约已失效时收到 STALE_EPOCH 立刻停止 Agent、退出心跳循环且不提交结果', async () => {
+    env = await makeEnv(async (ctx) => {
+      await new Promise<void>((r) => ctx.stopped.addEventListener('abort', () => r()));
+    });
+    const sha = await env.origin.branchSha('master');
+    const at1 = new Attempt(env.deps, reviewTask(env.origin, { sha, baseSha: sha, leaseTtlSeconds: 2 }));
+    const first = run(env, at1);
+    await waitFor(async () => (await records(env!.journal))[0]?.stage === 'running', 5_000, '首次运行进入 running');
+    at1.shutdown();
+    await within(first, 2_000, '模拟连接器退出');
+    expect(env.orca.stops).toEqual([]);
+
+    // 重启后 Server 已判该 attempt 失联，心跳返回 STALE_EPOCH：立即停止原 Agent、不提交结果、不再继续发心跳。
+    const saved = (await records(env.journal))[0];
+    if (!saved) throw new Error('应保留 journal');
+    env.kiln.heartbeatFn = () => staleError();
+    const beatsBefore = env.kiln.heartbeats.length;
+    const at2 = Attempt.fromJournal(env.deps, saved);
+    await within(run(env, at2, true), 5_000, '恢复后识别失效并停止');
+    expect(env.orca.stops).toEqual([at1.binding.dispatchId]);
+    expect(env.kiln.completeCalls).toBe(0);
+    expect(env.kiln.heartbeats.length - beatsBefore).toBeLessThanOrEqual(2);
   });
 });
 

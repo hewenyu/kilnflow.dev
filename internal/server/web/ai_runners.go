@@ -216,7 +216,7 @@ func (d *Dashboard) pageAIRunners(w http.ResponseWriter, r *http.Request, _ *ses
 	}
 	p := &aiRunnersPage{
 		Runners: all, Counts: countAIRunners(all), Self: aiRunnersPath,
-		OfflineAfter: seconds(admin.RunnerOfflineAfter), LeaseTTL: seconds(d.leaseTTL()), LongPoll: seconds(d.longPoll()),
+		OfflineAfter: seconds(admin.RunnerOfflineAfter), LeaseTTL: seconds(d.aiLeaseTTL()), LongPoll: seconds(d.longPoll()),
 	}
 	d.renderPage(w, r, "ai_runners", message(msgAIRunnersTitle), p, http.StatusOK)
 }

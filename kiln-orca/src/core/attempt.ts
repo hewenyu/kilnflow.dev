@@ -33,7 +33,7 @@ import {
   type UnreadableRecord,
   type VerdictRecord,
 } from './journal.js';
-import { type Kiln, retryable, serverDeclined, sleep, withRetry } from './kiln.js';
+import { heartbeatTimeoutMs, type Kiln, retryable, serverDeclined, sleep, withRetry } from './kiln.js';
 import type { Logger } from './log.js';
 import { type AbortRecord, type Mailbox, runNotFound } from './mailbox.js';
 import { bindWorker, checkStart, releaseTerminal, settleStart, type StartCheck, type TerminalDeps } from './dispatch.js';
@@ -98,17 +98,31 @@ export const credentialAttempts = 5;
 /** stoppedReply 是停止或开始结束之后给 Agent 工具调用的回复。 */
 const stoppedReply = { code: 1, output: '这个任务已经停止或正在结束（取消、超时、失效或 Agent 已经结束），不要再继续。' };
 
+/** defaultLeaseTtlMs 是 Server 未下发 leaseTtlSeconds 时的默认 AI 租约时长（与 Server KILN_AI_LEASE_TTL 默认值一致）。 */
+export const defaultLeaseTtlMs = 5 * 60_000;
+/** maxDisconnectMarginMs 是本地断连停止期限相对 Server 租约的有界余量上限（不延长 Server 端提交资格）。 */
+export const maxDisconnectMarginMs = 15_000;
+/** disconnectMarginRatio 是本地断连余量占租约的比例（与 maxDisconnectMarginMs 取较小值）。 */
+const disconnectMarginRatio = 0.1;
+/** minHeartbeatMs 是心跳循环休眠与单次 RPC 超时的最小下限，避免配置异常或瞬间失败时零延迟忙循环。 */
+const minHeartbeatMs = 10;
+
 export interface Timing {
   heartbeatMs: number;
+  /** 单次心跳请求总预算（含认证/建连，默认 10 秒）：超时即按断连失败计入，不阻塞后续重试。 */
+  heartbeatRpcMs: number;
+  /** 连续心跳失败告警的限频间隔（默认 30 秒）：首次失败立即记录，之后按此间隔记录。 */
+  heartbeatLogMs: number;
   /** 检查邮箱中是否有结束消息的间隔。 */
   pollMs: number;
   /** 用 worker-show 检查 Agent 是否已经结束（没有发送 worker_done 就退出）的间隔。 */
   showMs: number;
+  /** Server 未下发租约时长时兜底的本地断连停止期限。 */
   maxDisconnectedMs: number;
   completeTotalMs: number;
   /** 启动请求结果未知时用 request-show 查证的总时长。 */
   startVerifyMs: number;
-  /** 心跳 RPC 的期限：Server 不响应时按断连处理，不卡住超时判断和退出。 */
+  /** 通用 RPC 的期限（例如提交结果）：Server 不响应时不会一直卡住。 */
   rpcMs: number;
   /** 签发凭据重试的初始退避（之后加倍）：同一操作在 Server 明确没有签发时重试，连接器自己的操作换新的操作重来。 */
   credentialRetryMs: number;
@@ -116,14 +130,27 @@ export interface Timing {
 
 export const defaultTiming: Timing = {
   heartbeatMs: 5_000,
+  heartbeatRpcMs: heartbeatTimeoutMs,
+  heartbeatLogMs: 30_000,
   pollMs: 2_000,
   showMs: 30_000,
-  maxDisconnectedMs: 10 * 60_000,
+  maxDisconnectedMs: defaultLeaseTtlMs + maxDisconnectMarginMs,
   completeTotalMs: 30 * 60_000,
   startVerifyMs: 10 * 60_000,
   rpcMs: 60_000,
   credentialRetryMs: 1_000,
 };
+
+/**
+ * disconnectBudgetMs 由 Server 下发的 leaseTtlSeconds 推导本地断连停止期限（带不超过 maxDisconnectMarginMs 的有界余量）；
+ * 未下发（<= 0）时回退到 timing.maxDisconnectedMs。该余量仅用于平滑本机抖动，不放宽 Server 端按现时租约的提交校验。
+ */
+export function disconnectBudgetMs(leaseTtlSeconds: number, timing: Pick<Timing, 'heartbeatMs' | 'maxDisconnectedMs'>): number {
+  if (leaseTtlSeconds <= 0) return timing.maxDisconnectedMs;
+  const leaseMs = leaseTtlSeconds * 1000;
+  const margin = Math.min(maxDisconnectMarginMs, leaseMs, Math.max(timing.heartbeatMs, Math.floor(leaseMs * disconnectMarginRatio)));
+  return leaseMs + margin;
+}
 
 export interface AttemptDeps {
   kiln: Kiln;
@@ -1357,27 +1384,74 @@ export class Attempt {
 
   private heartbeatLoop(): { stop(): Promise<void> } {
     const ctl = new AbortController();
+    const budgetMs = disconnectBudgetMs(this.spec.leaseTtlSeconds, this.d.timing);
+    const intervalMs = Math.max(this.d.timing.heartbeatMs, minHeartbeatMs);
+    const rpcMs = Math.max(this.d.timing.heartbeatRpcMs, minHeartbeatMs);
+    const logThrottleMs = Math.max(this.d.timing.heartbeatLogMs, intervalMs);
+    let failCount = 0;
+    let lastWarnAt = 0;
     const loop = (async () => {
-      while (!ctl.signal.aborted) {
+      while (!ctl.signal.aborted && !this.stale && this.stop !== 'disconnected') {
         if (this.d.now() >= this.deadline && !this.stop) this.halt('timeout');
+        const beatStartedAt = this.d.now();
         try {
           const r = await this.rpc(() =>
             this.d.kiln.heartbeat(
               { ref: this.ref, stage: this.rec.stage, text: this.stageText, binding: { ...this.binding } },
-              AbortSignal.any([ctl.signal, AbortSignal.timeout(this.d.timing.rpcMs)]),
+              AbortSignal.any([ctl.signal, AbortSignal.timeout(rpcMs)]),
             ),
           );
-          this.lastBeat = this.d.now();
+          if (failCount > 0) {
+            this.d.log.info('心跳已恢复', {
+              attempt: this.rec.attemptId,
+              failures: failCount,
+              disconnectedMs: Math.max(0, beatStartedAt - this.lastBeat),
+              leaseExpiresAt: r.leaseExpiresAt ? new Date(Number(r.leaseExpiresAt) * 1000).toISOString() : '',
+            });
+            failCount = 0;
+            lastWarnAt = 0;
+          }
+          // 用发心跳之前的本地时刻作为续租基准：长 RTT 期间不会高估剩余租约
+          this.lastBeat = beatStartedAt;
           if (r.cancelRequested && !this.stop) this.halt('cancel');
         } catch (err) {
-          if (!(err instanceof StaleError) && this.d.now() - this.lastBeat > this.d.timing.maxDisconnectedMs && !this.stop) {
+          if (ctl.signal.aborted) break;
+          if (err instanceof StaleError || this.stale) {
+            this.d.log.warn('心跳返回 attempt 已失效，停止心跳循环', { attempt: this.rec.attemptId });
+            break;
+          }
+          const now = this.d.now();
+          failCount++;
+          const disconnectedMs = Math.max(0, now - this.lastBeat);
+          const remainingMs = Math.max(0, budgetMs - disconnectedMs);
+          if (failCount === 1 || now - lastWarnAt >= logThrottleMs) {
+            lastWarnAt = now;
+            this.d.log.warn('心跳失败', {
+              attempt: this.rec.attemptId,
+              failures: failCount,
+              lastBeatAt: new Date(this.lastBeat).toISOString(),
+              disconnectedMs,
+              remainingMs,
+              err: errMessage(err),
+            });
+          }
+          if (disconnectedMs >= budgetMs && !this.stop && this.rec.stage !== 'finishing') {
+            this.d.log.warn('连续心跳失败超过本地停止期限，停止执行', {
+              attempt: this.rec.attemptId,
+              failures: failCount,
+              lastBeatAt: new Date(this.lastBeat).toISOString(),
+              disconnectedMs,
+              budgetMs,
+            });
+            this.print(`连续心跳失败（${failCount} 次，已断连 ${Math.round(disconnectedMs / 1000)} 秒），超过本地停止期限，停止执行`);
             this.halt('disconnected');
+            break;
           }
         }
         // 上传失败时保留缓冲区，下一次再传；失效由 rpc 处理，之后不再上传（见构造函数）。心跳循环停止后不再发起上传：
         // 那一次 flush 会带着已结束的信号失败，白白留下一个悬空的 Promise。
         if (!ctl.signal.aborted && !this.stale) this.logs.flush(ctl.signal).catch(() => undefined);
-        await sleep(this.d.timing.heartbeatMs, ctl.signal);
+        await sleep(intervalMs, ctl.signal);
       }
     })();
     return {

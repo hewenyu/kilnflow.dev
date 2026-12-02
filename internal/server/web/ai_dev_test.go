@@ -359,3 +359,71 @@ func TestPostAIDev(t *testing.T) {
 		t.Errorf("预期中的失败不应记录为服务器错误：%s", e.log.String())
 	}
 }
+
+// 工作项详情页展示 PR 关联审计：区分当前 head 与历史 head，当前 head 非 finding 失败标明需人工介入，
+// 重排等待中合并展示调度跳过原因，且工作项保持 pr_open 不转为 blocked。
+func TestPageAIDevItemReviews(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+	id := e.addWorkItem(testRepoID, aidev.StatePROpen, 42, "等待 CI、AI 审计和合并", 5)
+	const curHead = "fedcba9876543210"
+	const oldHead = "1111111111111111"
+
+	// 历史 head 的失败审计：不应冒充当前 head 结论，也不标 NeedsManual。
+	oldReq := e.addAIRequest(aiRequestOpts{pr: 42, state: ai.RequestFailed})
+	e.exec(`UPDATE ai_requests SET sha=$2 WHERE id=$1`, oldReq, oldHead)
+	oldTask := e.addAITask(oldReq, aiTaskOpts{state: ai.TaskFailed})
+	e.exec(`UPDATE ai_tasks SET reason='旧 head 失联（infra.lost）' WHERE id=$1`, oldTask)
+	oldAtt := e.addAIAttempt(oldTask, 0, "rev-1", store.OutcomeInfraError)
+	e.exec(`UPDATE ai_attempts SET error_class='infra.lost' WHERE id=$1`, oldAtt)
+
+	// 当前 head 的审计（因失联重排耗尽失败）：排在前面且 NeedsManual = true。
+	lostReq := e.addAIRequest(aiRequestOpts{pr: 42, state: ai.RequestFailed})
+	e.exec(`UPDATE ai_requests SET sha=$2 WHERE id=$1`, lostReq, curHead)
+	lostTask := e.addAITask(lostReq, aiTaskOpts{state: ai.TaskFailed})
+	e.exec(`UPDATE ai_tasks SET reason='AI 执行节点失联（租约过期），自动重排 2 次后仍失败，需要人工重跑（infra.lost）' WHERE id=$1`, lostTask)
+	lostAtt := e.addAIAttempt(lostTask, 0, "rev-1", store.OutcomeInfraError)
+	e.exec(`UPDATE ai_attempts SET error_class='infra.lost' WHERE id=$1`, lostAtt)
+
+	// 当前 head 另一请求族正在自动重排等待：NeedsManual = false，且合并展示 last_skip_reason。
+	waitReq := e.addAIRequest(aiRequestOpts{pr: 42, state: ai.RequestActive})
+	e.exec(`UPDATE ai_requests SET sha=$2 WHERE id=$1`, waitReq, curHead)
+	waitTask := e.addAITask(waitReq, aiTaskOpts{state: ai.TaskPending})
+	e.exec(`UPDATE ai_tasks SET reason='AI 执行节点失联（租约过期），自动重新排队（第 1/2 次）', last_skip_reason='上次在节点 rev-1 上租约失联，冷却中' WHERE id=$1`, waitTask)
+
+	// 当前 head 因 finding 失败：由返修处理，NeedsManual = false。
+	findReq := e.addAIRequest(aiRequestOpts{pr: 42, state: ai.RequestFailed})
+	e.exec(`UPDATE ai_requests SET sha=$2 WHERE id=$1`, findReq, curHead)
+	findTask := e.addAITask(findReq, aiTaskOpts{state: ai.TaskFailed})
+	e.exec(`UPDATE ai_tasks SET reason='AI 审计发现 2 个问题（ai.findings）' WHERE id=$1`, findTask)
+	findAtt := e.addAIAttempt(findTask, 0, "rev-2", store.OutcomeFailed)
+	e.exec(`UPDATE ai_attempts SET error_class='ai.findings' WHERE id=$1`, findAtt)
+
+	p := pageData[aiDevItemPage](t, e.get(e.bob, aiDevItemURL(id)).Body.String())
+	if p.Item.State != aidev.StatePROpen {
+		t.Fatalf("工作项状态 = %s，应保持 pr_open", p.Item.State)
+	}
+	if len(p.Reviews) != 4 {
+		t.Fatalf("Reviews = %+v，应有 4 条", p.Reviews)
+	}
+	// 当前 head 在前（按请求 ID 降序），历史 head 在最后。
+	if !p.Reviews[0].CurrentHead || !p.Reviews[1].CurrentHead || !p.Reviews[2].CurrentHead || p.Reviews[3].CurrentHead {
+		t.Fatalf("排序错误，当前 head 应排在历史 head 前面：%+v", p.Reviews)
+	}
+	byReq := map[int64]aiDevReview{}
+	for _, rv := range p.Reviews {
+		byReq[rv.RequestID] = rv
+	}
+	if rv := byReq[lostReq]; !rv.CurrentHead || !rv.NeedsManual || rv.RequestURL != aiRequestURL(lostReq) || rv.SHA != curHead || !strings.Contains(rv.Reason, "自动重排 2 次后仍失败") {
+		t.Errorf("失联耗尽审计 = %+v", rv)
+	}
+	if rv := byReq[waitReq]; !rv.CurrentHead || rv.NeedsManual || !strings.Contains(rv.Reason, "第 1/2 次") || !strings.Contains(rv.Reason, "冷却中") {
+		t.Errorf("重排等待中审计 = %+v", rv)
+	}
+	if rv := byReq[findReq]; !rv.CurrentHead || rv.NeedsManual {
+		t.Errorf("finding 审计不应标 NeedsManual：%+v", rv)
+	}
+	if rv := byReq[oldReq]; rv.CurrentHead || rv.NeedsManual || rv.SHA != oldHead {
+		t.Errorf("历史 head 审计 = %+v", rv)
+	}
+}

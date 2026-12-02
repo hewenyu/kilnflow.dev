@@ -167,7 +167,7 @@ func newPortEnv(t *testing.T, config string, opts ...func(*Config)) *portEnv {
 	fake := fakegithub.New(portOwner)
 	t.Cleanup(fake.Close)
 	s := newTestServer(t, withGitHubApp(t, fake), func(c *Config) {
-		c.LeaseTTL, c.CancelGrace, c.AcquireLongPoll = portLease, portGrace, 50*time.Millisecond
+		c.LeaseTTL, c.AILeaseTTL, c.CancelGrace, c.AcquireLongPoll = portLease, portLease, portGrace, 50*time.Millisecond
 		for _, o := range opts {
 			o(c)
 		}

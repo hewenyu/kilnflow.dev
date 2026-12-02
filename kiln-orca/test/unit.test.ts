@@ -11,12 +11,12 @@ import { AIRunnerService, FailedJobSchema } from '../src/gen/kiln/airunner/v2/ai
 import { RunnerService } from '../src/gen/kiln/runner/v1/runner_pb.js';
 import { describe, expect, it } from 'vitest';
 import { AgentProbe, backoffMs, knownAgents } from '../src/core/agents.js';
-import { substitute } from '../src/core/attempt.js';
+import { defaultTiming, disconnectBudgetMs, maxDisconnectMarginMs, substitute } from '../src/core/attempt.js';
 import { type Exec, nodeExec } from '../src/core/exec.js';
 import { Git, halfBuiltWorktreeRetry, heldLock } from '../src/core/git.js';
 import { ErrorClass, InfraError, RevokedError, StaleError } from '../src/core/errors.js';
 import { emptyBinding, Journal, type JournalRecord } from '../src/core/journal.js';
-import { authMessage, ConnectKiln, ed25519Key, mapError, publicKey, retryable, serverDeclined, withRetry } from '../src/core/kiln.js';
+import { authMessage, ConnectKiln, ed25519Key, heartbeatTimeoutMs, mapError, publicKey, retryable, serverDeclined, withRetry } from '../src/core/kiln.js';
 import { LogShipper } from '../src/core/logship.js';
 import { KeyedMutex } from '../src/core/mutex.js';
 import { OrcaCli, OrcaError, parseOutput, worktreePathFromId, type OrcaMessage } from '../src/core/orca.js';
@@ -112,6 +112,59 @@ describe('认证', () => {
     expect(auths).toBe(0);
     expect(heartbeats).toBe(0);
     expect(unhandled).toEqual([]);
+  });
+
+  it('心跳与认证总预算：认证阻塞时受调用方超时约束及时失败，后台认证超时释放后恢复连通性可正常认证并续租', async () => {
+    expect(heartbeatTimeoutMs).toBe(10_000);
+    expect(defaultTiming.heartbeatMs).toBe(5_000);
+    expect(defaultTiming.heartbeatRpcMs).toBe(10_000);
+    expect(disconnectBudgetMs(300, defaultTiming)).toBe(300_000 + maxDisconnectMarginMs);
+    expect(disconnectBudgetMs(60, defaultTiming)).toBe(66_000);
+    expect(disconnectBudgetMs(1, { heartbeatMs: 20, maxDisconnectedMs: 60_000 })).toBe(1_100);
+    expect(disconnectBudgetMs(0, { heartbeatMs: 20, maxDisconnectedMs: 2_000 })).toBe(2_000);
+
+    let hangAuth = true;
+    let authCalls = 0;
+    let beatCalls = 0;
+    const transport = (interceptors: Interceptor[]) =>
+      createRouterTransport(
+        (r) => {
+          r.service(RunnerService, {
+            authenticate: async (_req, ctx) => {
+              authCalls++;
+              if (hangAuth) {
+                await new Promise<never>((_resolve, reject) => {
+                  ctx.signal.addEventListener('abort', () => reject(new ConnectError('timeout', Code.DeadlineExceeded)), { once: true });
+                });
+              }
+              return { accessToken: 'tok-ok', expiresAt: BigInt(Math.floor(Date.now() / 1000) + 3600) };
+            },
+          });
+          r.service(AIRunnerService, {
+            heartbeat: () => {
+              beatCalls++;
+              return { cancelRequested: false, leaseExpiresAt: BigInt(Math.floor(Date.now() / 1000) + 300) };
+            },
+          });
+        },
+        { transport: { interceptors } },
+      );
+
+    // 后台认证超时设为 80ms，调用方心跳总预算设为 40ms：第一次调用在 40ms 内快速失败；
+    // 后台认证在 80ms 超时释放后恢复网络，第二次心跳能重新认证并成功续租（不卡死 60 秒）。
+    const kiln = new ConnectKiln(transport, 7n, new Uint8Array(32).fill(1), { authTimeoutMs: 80 });
+    const t0 = Date.now();
+    await expect(kiln.heartbeat({}, AbortSignal.timeout(40))).rejects.toBeTruthy();
+    expect(Date.now() - t0).toBeLessThan(200);
+    expect(authCalls).toBe(1);
+    expect(beatCalls).toBe(0);
+
+    hangAuth = false;
+    await new Promise((r) => setTimeout(r, 110));
+    const resp = await kiln.heartbeat({}, AbortSignal.timeout(200));
+    expect(resp.cancelRequested).toBe(false);
+    expect(authCalls).toBe(2);
+    expect(beatCalls).toBe(1);
   });
 
   it('真实的 Connect 传输：只有从 Server 回复中解析出的错误是 wire error（serverDeclined、认证被拒绝才按 Server 的结论处理）；网关的普通 502 / 403、连接断开都是客户端合成的', async () => {

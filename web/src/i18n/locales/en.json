@@ -1601,6 +1601,13 @@
   "aiDevItem.noComments": "No comments to send yet.",
   "aiDevItem.branches": "Attempt branches",
   "aiDevItem.noBranches": "No attempt branches yet.",
+  "aiDevItem.reviews": "PR reviews",
+  "aiDevItem.reviewsLabel": "AI review requests for this PR",
+  "aiDevItem.reviewCurrentHead": "Current head",
+  "aiDevItem.reviewOldHead": "Previous head",
+  "aiDevItem.reviewCommit": "Reviewed commit",
+  "aiDevItem.reviewRequest": "Review request #{id}",
+  "aiDevItem.reviewManualHint": "Manual action needed: re-run on <link>review request #{id}</link>, or run <cmd></cmd>.",
 
   "mergeQueue.heading": "Merge queue",
   "mergeQueue.headingRepo": "Merge queue for {repo}",

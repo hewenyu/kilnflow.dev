@@ -103,11 +103,25 @@ type aiTaskView struct {
 	Finished        *time.Time
 }
 
+// taskDisplayReason 返回任务的展示说明：排队中且有最近一次跳过原因（例如节点冷却、无合格节点、并发上限）时一并附上。
+func taskDisplayReason(t *ai.Task) string {
+	reason := deref(t.Reason)
+	if t.State == ai.TaskPending {
+		if skip := deref(t.LastSkipReason); skip != "" {
+			if reason == "" {
+				return skip
+			}
+			return reason + " · " + skip
+		}
+	}
+	return reason
+}
+
 // newAITaskView 返回任务的页面数据；at 是当前 attempt 的执行信息（还没有领取时为 nil）。
 func newAITaskView(t *ai.Task, at *admin.AITaskAttempt) aiTaskView {
 	v := aiTaskView{
 		ID: t.ID, RequestID: t.RequestID, Key: t.Key, DisplayName: t.DisplayName, Platforms: t.Platforms, Agent: t.Agent,
-		State: string(t.State), Reason: deref(t.Reason), AttemptCount: t.AttemptCount,
+		State: string(t.State), Reason: taskDisplayReason(t), AttemptCount: t.AttemptCount,
 		CancelRequested: t.CancelRequested, Created: t.CreatedAt, Started: t.StartedAt, Finished: t.FinishedAt,
 	}
 	if at != nil {

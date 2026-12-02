@@ -20,9 +20,12 @@ import (
 
 // Policy 是任务类型的固定规则。
 type Policy struct {
-	// InfraRetries 是领取后基础设施错误（含失联）自动重试的次数。AI 任务的基础设施由 AI 执行节点在领取前准备好（就绪检查），
-	// 审计和开发都不重试（PLAN #30.13）。
+	// InfraRetries 是连接器主动上报基础设施错误时自动重试的次数。AI 任务的基础设施由 AI 执行节点在领取前准备好（就绪检查），
+	// 审计和开发都不自动重试主动上报的 infra.*（PLAN #30.13）。
 	InfraRetries int
+	// LeaseLostRetries 是 Server 锁内确认租约过期（lost）时自动原地重排的次数上限（仅 AI 审计开启；连接器主动上报的
+	// infra.lost 与其他 infra.* 不走此分支，AI 开发任务不自动重排）。
+	LeaseLostRetries int
 	// CheckRuns 表示在 GitHub 上建 Check Run（开发不是对某个 commit 的检查，不建）。
 	CheckRuns bool
 	// Rerunnable 表示请求可以重跑。
@@ -58,6 +61,8 @@ type Result struct {
 	// ALREADY_EXISTS。Orca 是这次提交的 Orca 关联（覆盖心跳上报的）。
 	Digest string
 	Orca   *OrcaBinding
+	// LeaseLost 表示该结果来自 Server 锁内确认的租约过期（lost），而非连接器经 Complete 主动上报的结果。
+	LeaseLost bool
 }
 
 // Failed 返回把这次结果改判为失败的结果：只改 outcome、错误分类和说明，提交本身的内容（报告、交付、Agent 版本、
