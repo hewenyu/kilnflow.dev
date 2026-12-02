@@ -183,6 +183,11 @@ func (c *Core) syncTaskCheck(ctx context.Context, taskID int64) error {
 	if reason := deref(t.Reason); reason != "" {
 		b.WriteString(reason + "\n\n")
 	}
+	if t.State == TaskPending {
+		if skip := deref(t.LastSkipReason); skip != "" {
+			b.WriteString("等待原因：" + skip + "\n\n")
+		}
+	}
 	where, err := c.taskWhere(ctx, t)
 	if err != nil {
 		return err
@@ -208,10 +213,9 @@ func (c *Core) syncTaskCheck(ctx context.Context, taskID int64) error {
 	})
 }
 
-// taskWhere 返回 Check Run 中任务的平台：已经领取的是实际执行的平台和节点（一组平台中由哪台领到），还没有领取的是可以
-// 执行的平台。
+// taskWhere 返回 Check Run 中任务的平台：执行中或已结束且有 attempt 时是实际执行的平台和节点，排队等待时是可以执行的平台。
 func (c *Core) taskWhere(ctx context.Context, t *Task) (string, error) {
-	if t.CurrentAttemptID != nil {
+	if !t.State.Queued() && t.CurrentAttemptID != nil {
 		a, err := GetAttempt(ctx, c.db, *t.CurrentAttemptID)
 		if err != nil {
 			return "", err

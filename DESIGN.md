@@ -262,7 +262,7 @@ run / job / attempt 状态都用它，同 Actions、不自创：成功绿勾、�
 ### Job Graph 与 Log Viewer
 - **Job Graph**：浅灰画布按阶段从左到右；节点为 StatusIcon、名称和灰字（耗时 · Runner，或"沿用 #388 的结果""等待上游"），失败原因红字；放不下时横向滚动，可键盘聚焦。
 - **Log Viewer**：面板内设 `data-color-mode="dark"`；工具栏为搜索、上 / 下一个、"跟随最新输出"（仅仍在增长时）、下载；行号复制时不带；已清理或不可用时显示同为深色的说明框。
-- **AI 审计与开发**：不是 CI job，也不在 job 详情页显示；`AI 请求` / `AI 开发` 下有各自的请求页和任务页。任务页中，`AIReviewSection` 显示审计结论 Label、摘要、PR review 状态、编号的问题（严重程度、证据等级），不影响结论的部分单独标明，完整命令记录折叠；`AIDevelopSection` 用 `ReportBox` 展示选题与交付报告；日志（`LogViewer`）和 spec（`SpecSection`）与 job 页共用组件，attempt 列表由 AI 任务页各自渲染。
+- **AI 审计与开发**：不是 CI job，也不在 job 详情页显示；`AI 请求` / `AI 开发` 下有各自的请求页和任务页。任务页中，`AIReviewSection` 显示审计结论 Label、摘要、PR review 状态、编号的问题（严重程度、证据等级），不影响结论的部分单独标明，完整命令记录折叠；`AIDevelopSection` 用 `ReportBox` 展示选题与交付报告；日志（`LogViewer`）和 spec（`SpecSection`）与 job 页共用组件，attempt 列表由 AI 任务页各自渲染。排队中的 AI 任务在任务与请求页一并展示调度跳过原因（无合格节点、单任务失联冷却等）；工作项详情页在工作项关联 PR 时展示该 PR 各请求族最新 AI 审计的真实状态、原因、对应 head（区分当前 head 与历史 head）与直达请求页的链接，当前 head 的审计进入需人工处理的失败终态时给出前往请求页或运行 `kiln ai rerun <ID> --mode failed` 的提示，工作项保持 `pr_open`。
 
 ### Motion
 - 执行中圆环 1s 线性旋转；日志圆点 1.6s 呼吸；跳转进度条延迟 150ms 出现（快速跳转不闪）。

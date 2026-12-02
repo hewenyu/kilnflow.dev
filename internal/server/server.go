@@ -269,7 +269,7 @@ func (s *Server) init(ctx context.Context) error {
 		},
 	})
 	s.ai = ai.New(ai.Config{
-		LeaseTTL:        s.cfg.LeaseTTL,
+		LeaseTTL:        s.cfg.AILeaseTTL,
 		CancelGrace:     s.cfg.CancelGrace,
 		AcquireLongPoll: s.cfg.AcquireLongPoll,
 		SweepInterval:   s.cfg.SweepInterval,
@@ -343,6 +343,7 @@ func (s *Server) init(ctx context.Context) error {
 		Admins:             s.cfg.Admins,
 		Users:              s.cfg.Users,
 		LeaseTTL:           s.cfg.LeaseTTL,
+		AILeaseTTL:         s.cfg.AILeaseTTL,
 		AcquireLongPoll:    s.cfg.AcquireLongPoll,
 	}, web.Deps{DB: s.db, Admin: s.admin, AI: s.ai, Keys: s.keys, Log: s.log, AppSlug: s.appSlug})
 	return err

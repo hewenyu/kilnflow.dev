@@ -10,6 +10,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/aireport"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/rpcerr"
+	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -307,33 +308,163 @@ func TestAIPort_cancelledButSucceeded(t *testing.T) {
 	}
 }
 
-// 租约过期记 infra.lost；失联的 attempt 再传日志返回 STALE_EPOCH；审计不再自动重试（PLAN #30.13）。
+// Server 判定租约过期记 infra.lost：审计任务前 2 次原地重排（不建新请求、不结算、不发 PR review），
+// 失联节点在 1×AI 租约内冷却优先交其他可用节点，冷却到期可再领；第 3 次失联失败并提示人工重跑；
+// 失联后的旧 attempt 再发心跳、日志、提交结果均被拒绝且无业务写入。
 func TestAIPort_leaseExpiry(t *testing.T) {
 	p := newPort(t, portConfig)
+	e := envOf(t, p)
 	req, id := planned(t, p, 7)
-	r := p.runner(runnerSpec{})
-	task := mustAcquire(t, p, r)
-	if err := p.appendLog(r, task, 0, "hello\n"); err != nil {
+	r1 := p.runner(runnerSpec{host: "host-1"})
+	r2 := p.runner(runnerSpec{host: "host-2"})
+	t1 := mustAcquire(t, p, r1)
+	if err := p.appendLog(r1, t1, 0, "hello\n"); err != nil {
 		t.Fatalf("日志：%v", err)
 	}
-	p.expireLease(task)
-	v := p.task(id)
-	if v.errClass != "infra.lost" {
-		t.Fatalf("error_class = %q，应为 infra.lost", v.errClass)
+
+	// 第 1 次失联：原地重排回 pending，保留旧 attempt 的 infra.lost 记录，请求仍 active，无假报告/PR review/PRVerified。
+	p.expireLease(t1)
+	// 重复 sweep 幂等：不增加失联次数也不改变状态。
+	p.sweep()
+	v := wantTask(t, p, id, "pending")
+	if v.errClass != "infra.lost" || !strings.Contains(v.reason, "第 1/2 次") {
+		t.Fatalf("第 1 次失联后 task = %+v", v)
 	}
-	if err := p.appendLog(r, task, 6, "more\n"); !rpcerr.IsStaleEpoch(err) {
+	if st := p.reqState(req); st != "active" {
+		t.Fatalf("第 1 次重排期间请求 = %s，应保持 active", st)
+	}
+	if n := e.outboxCount(prReviewKind(p)); n != 0 {
+		t.Fatalf("重排期间不应写 PR review，实际 %d", n)
+	}
+	if n := e.outboxCount(outbox.KindPRVerified); n != 0 {
+		t.Fatalf("重排期间不应发 PRVerified，实际 %d", n)
+	}
+	// 旧 attempt 所有 RPC 均被拒绝且无业务写入
+	if _, err := p.heartbeat(r1, t1); !rpcerr.IsStaleEpoch(err) {
+		t.Fatalf("失联后心跳：%v，应为 STALE_EPOCH", err)
+	}
+	if err := p.appendLog(r1, t1, 6, "more\n"); !rpcerr.IsStaleEpoch(err) {
 		t.Fatalf("失联后传日志：%v，应为 STALE_EPOCH", err)
 	}
-	if !p.newRules() {
-		return
-	}
-	wantTask(t, p, id, "failed")
-	if st := p.reqState(req); st != "failed" {
-		t.Fatalf("请求 = %s，应为 failed", st)
-	}
-	// 失联后这次执行已经有结果（infra.lost）：再提交也不被接受，调用方知道不用重试
-	if _, err := p.complete(r, task, succeeded(okReport)); !rpcerr.IsAlreadyExists(err) {
+	if _, err := p.complete(r1, t1, succeeded(okReport)); !rpcerr.IsAlreadyExists(err) {
 		t.Fatalf("失联后提交：%v，应为 ALREADY_EXISTS", err)
+	}
+
+	// 单任务单节点冷却：r1 在 1×AI 租约内暂不领取该任务（记录跳过原因），r2 立即可领。
+	if got, err := p.acquire(r1, ""); err != nil || got != nil {
+		t.Fatalf("冷却期内原节点 r1 不应领回：%v, %v", got, err)
+	}
+	if v = p.task(id); !strings.Contains(v.skipReason, "冷却") {
+		t.Fatalf("冷却期应记录跳过原因，实际 %q", v.skipReason)
+	}
+	t2 := mustAcquire(t, p, r2)
+	if t2.id != id || t2.epoch != 2 || t2.attempt == t1.attempt {
+		t.Fatalf("r2 领取应原地创建新 attempt/epoch：t1=%+v t2=%+v", t1, t2)
+	}
+
+	// 第 2 次失联：再次原地重排回 pending。
+	p.expireLease(t2)
+	v = wantTask(t, p, id, "pending")
+	if !strings.Contains(v.reason, "第 2/2 次") {
+		t.Fatalf("第 2 次失联后 reason = %q", v.reason)
+	}
+	if st := p.reqState(req); st != "active" {
+		t.Fatalf("第 2 次重排期间请求 = %s，应保持 active", st)
+	}
+
+	// r2 仍在冷却期，r1 离第 1 次失联虽未满真实时钟但把 attempt 2 的 finished_at 往前拨过 1×AI 租约模拟冷却到期：r2 可再次领取。
+	e.exec(`UPDATE ai_attempts SET finished_at = now() - make_interval(secs => $2) WHERE id=$1`, t2.attempt, (portLease + time.Second).Seconds())
+	t3 := mustAcquire(t, p, r2)
+	if t3.id != id || t3.epoch != 3 {
+		t.Fatalf("冷却到期后第 3 次领取 = %+v", t3)
+	}
+
+	// 第 3 次失联：达到重排上限，进入 failed 终态、结算请求、提示人工重跑，且始终只有一个请求。
+	p.expireLease(t3)
+	v = wantTask(t, p, id, "failed")
+	if !strings.Contains(v.reason, "自动重排 2 次后仍失败") || !strings.Contains(v.reason, "infra.lost") {
+		t.Fatalf("第 3 次失联后 reason = %q", v.reason)
+	}
+	if st := p.reqState(req); st != "failed" {
+		t.Fatalf("耗尽重排后请求 = %s，应为 failed", st)
+	}
+	var reqCount int
+	mustNil(t, e.s.db.QueryRow(e.ctx, `SELECT count(*) FROM ai_requests WHERE repo_id=$1`, portRepoID).Scan(&reqCount))
+	if reqCount != 1 {
+		t.Fatalf("原地重排不应新建请求，请求总数 = %d", reqCount)
+	}
+	var attCount int
+	mustNil(t, e.s.db.QueryRow(e.ctx, `SELECT count(*) FROM ai_attempts WHERE task_id=$1 AND outcome='infra_error' AND error_class='infra.lost' AND result_digest IS NULL`, id).Scan(&attCount))
+	if attCount != 3 {
+		t.Fatalf("应保留 3 条真实失联 attempt 记录，实际 %d", attCount)
+	}
+}
+
+// 严格区分来源与取消优先：
+// 1. 有效租约下连接器主动 Complete(infra.lost) 不重排、不冷却，同内容重放返回 replayed；
+// 2. 重排恢复后提交通过报告，正常结算并发布唯一一条 PR review；
+// 3. 已请求取消或被新 head 取代的任务租约过期时直接收敛为 cancelled，不重排。
+func TestAIPort_leaseRecoveryBoundaries(t *testing.T) {
+	p := newPort(t, portConfig)
+	e := envOf(t, p)
+	r1 := p.runner(runnerSpec{host: "host-1"})
+	r2 := p.runner(runnerSpec{host: "host-2"})
+
+	// 1. 主动 Complete(infra.lost)：不重排、不冷却、重放返回 replayed。
+	req1, id1 := planned(t, p, 11)
+	t1 := mustAcquire(t, p, r1)
+	resLost := portResult{outcome: string(store.OutcomeInfraError), errClass: "infra.lost", message: "启动校验失败"}
+	replayed, err := p.complete(r1, t1, resLost)
+	if err != nil || replayed {
+		t.Fatalf("首次主动上报 infra.lost：replayed=%v err=%v", replayed, err)
+	}
+	wantTask(t, p, id1, "failed")
+	if st := p.reqState(req1); st != "failed" {
+		t.Fatalf("主动上报 infra.lost 不应重排，请求 = %s", st)
+	}
+	if replayed, err = p.complete(r1, t1, resLost); err != nil || !replayed {
+		t.Fatalf("同内容重放应返回 replayed：replayed=%v err=%v", replayed, err)
+	}
+
+	// 2. 第 1 次租约失联重排后由 r2 领取并提交通过报告：正常成功并只发 1 条 PR review。
+	req2, id2 := planned(t, p, 12)
+	a1 := mustAcquire(t, p, r1)
+	p.expireLease(a1)
+	wantTask(t, p, id2, "pending")
+	a2 := mustAcquire(t, p, r2)
+	if _, err := p.complete(r2, a2, succeeded(okReport)); err != nil {
+		t.Fatalf("重排后提交通过报告：%v", err)
+	}
+	wantTask(t, p, id2, "succeeded")
+	if st := p.reqState(req2); st != "succeeded" {
+		t.Fatalf("恢复后请求 = %s，应为 succeeded", st)
+	}
+	if n := e.outboxCount(prReviewKind(p)); n != 1 {
+		t.Fatalf("恢复后应恰好发布 1 条 PR review，实际 %d", n)
+	}
+
+	// 3. 执行中已请求取消的任务租约过期：收敛为 cancelled，不重排。
+	req3, id3 := planned(t, p, 13)
+	a3 := mustAcquire(t, p, r1)
+	p.cancel(req3)
+	p.expireLease(a3)
+	wantTask(t, p, id3, "cancelled")
+	if st := p.reqState(req3); st != "cancelled" {
+		t.Fatalf("取消后租约过期请求 = %s，应为 cancelled", st)
+	}
+
+	// 4. 重排等待中的任务收到同 PR 新 head：立即被取代取消，不再被领取。
+	req4, id4 := planned(t, p, 14)
+	a4 := mustAcquire(t, p, r1)
+	p.expireLease(a4)
+	wantTask(t, p, id4, "pending")
+	req5 := p.planReview(14, e.commit("pr-14-v2", map[string]string{"second.go": "package p\n"}))
+	wantTask(t, p, id4, "cancelled")
+	if st := p.reqState(req4); st != "cancelled" {
+		t.Fatalf("被新 head 取代的旧请求 = %s，应为 cancelled", st)
+	}
+	if st := p.reqState(req5); st != "active" {
+		t.Fatalf("新 head 请求 = %s，应为 active", st)
 	}
 }
 
@@ -607,7 +738,20 @@ func TestAIPort_endHooks(t *testing.T) {
 		}, false},
 	}
 	if p := newPort(t, portConfig); p.newRules() {
-		paths = append(paths, path{"失联", func(p aiPort, _ aiReq, _ *portRunner, task *portTask) { p.expireLease(task) }, false})
+		paths = append(paths, path{"失联", func(p aiPort, _ aiReq, r *portRunner, task *portTask) {
+			e := envOf(t, p)
+			// 审计任务租约失联会原地重排 2 次（期间不触发结束钩子），第 3 次失联才终态失败
+			for range 2 {
+				p.expireLease(task)
+				p.settle()
+				if e.outboxCount("mergequeue.repo") != 0 || e.outboxCount("aidev.repo") != 0 {
+					t.Fatalf("重排期间不应触发结束钩子：mq=%d aidev=%d", e.outboxCount("mergequeue.repo"), e.outboxCount("aidev.repo"))
+				}
+				e.exec(`UPDATE ai_attempts SET finished_at = now() - make_interval(secs => $2) WHERE id=$1`, task.attempt, (portLease + time.Second).Seconds())
+				task = mustAcquire(t, p, r)
+			}
+			p.expireLease(task)
+		}, false})
 	}
 	for _, c := range paths {
 		t.Run(c.name, func(t *testing.T) {

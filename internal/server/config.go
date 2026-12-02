@@ -45,6 +45,7 @@ const (
 	envMasterKey            = "KILN_MASTER_KEY"
 	envMasterKeyFile        = "KILN_MASTER_KEY_FILE"
 	envLeaseTTL             = "KILN_LEASE_TTL"
+	envAILeaseTTL           = "KILN_AI_LEASE_TTL"
 	envReconcileInterval    = "KILN_RECONCILE_INTERVAL"
 	envReconcileRepos       = "KILN_RECONCILE_REPOS"
 	envRetention            = "KILN_RETENTION"
@@ -55,6 +56,10 @@ const (
 	defaultListen = ":8080"
 	// defaultDataDir 是默认的数据目录（CAS、日志）。
 	defaultDataDir = "./kiln-data"
+	// defaultLeaseTTL 是 CI Runner 租约的默认时长。
+	defaultLeaseTTL = 60 * time.Second
+	// defaultAILeaseTTL 是 AI 执行节点租约的默认时长（与 CI 独立，覆盖短断连保活）。
+	defaultAILeaseTTL = 5 * time.Minute
 	// minAdminTokenLen 是管理 token 的最短长度。
 	minAdminTokenLen = 16
 	// minReconcileInterval 是周期对账的最小间隔。
@@ -88,6 +93,7 @@ type Config struct {
 	MasterKey  []byte
 
 	LeaseTTL        time.Duration
+	AILeaseTTL      time.Duration
 	AcquireLongPoll time.Duration
 	InfraRetryMax   int
 	CancelGrace     time.Duration
@@ -106,7 +112,8 @@ type Config struct {
 
 // setDefaults 填写时间间隔等默认值（PLAN #20.1）。
 func (c *Config) setDefaults() {
-	c.LeaseTTL = 60 * time.Second
+	c.LeaseTTL = defaultLeaseTTL
+	c.AILeaseTTL = defaultAILeaseTTL
 	c.AcquireLongPoll = 25 * time.Second
 	c.InfraRetryMax = 2
 	c.CancelGrace = 30 * time.Second
@@ -200,15 +207,15 @@ func LoadConfig() (*Config, error) {
 	if err := c.loadReconcile(); err != nil {
 		return nil, err
 	}
-	if s := os.Getenv(envLeaseTTL); s != "" {
-		d, err := time.ParseDuration(s)
-		if err != nil {
-			return nil, fmt.Errorf("%s 无效：%w", envLeaseTTL, err)
-		}
-		if d <= 0 {
-			return nil, fmt.Errorf("%s 无效：%s，应大于 0", envLeaseTTL, s)
-		}
+	if d, ok, err := parsePositiveDurationEnv(envLeaseTTL); err != nil {
+		return nil, err
+	} else if ok {
 		c.LeaseTTL = d
+	}
+	if d, ok, err := parsePositiveDurationEnv(envAILeaseTTL); err != nil {
+		return nil, err
+	} else if ok {
+		c.AILeaseTTL = d
 	}
 	if s := os.Getenv(envRetention); s != "" {
 		d, err := parseRetention(s)
@@ -329,6 +336,22 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// parsePositiveDurationEnv 解析必须大于 0 的 Go 时长环境变量；未设置时 ok 为 false。
+func parsePositiveDurationEnv(env string) (time.Duration, bool, error) {
+	s := os.Getenv(env)
+	if s == "" {
+		return 0, false, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, false, fmt.Errorf("%s 无效：%w", env, err)
+	}
+	if d <= 0 {
+		return 0, false, fmt.Errorf("%s 无效：%s，应大于 0", env, s)
+	}
+	return d, true, nil
 }
 
 func splitSet(s string) map[string]bool {

@@ -64,8 +64,10 @@ type Config struct {
 	// Admins / Users 是可以登录 Dashboard 的 GitHub 登录名或 ID（小写）。
 	Admins map[string]bool
 	Users  map[string]bool
-	// LeaseTTL 是 Runner 租约的有效期（Runners 页面说明吊销后正在执行的任务多久被判为失联）；0 表示默认的 60 秒。
+	// LeaseTTL 是 CI Runner 租约的有效期（Runners 页面说明吊销后正在执行的任务多久被判为失联）；0 表示默认的 60 秒。
 	LeaseTTL time.Duration
+	// AILeaseTTL 是 AI 执行节点租约的有效期（AI 执行节点页面说明吊销后正在执行的任务多久被判为失联）；0 表示默认的 5 分钟。
+	AILeaseTTL time.Duration
 	// AcquireLongPoll 是 Runner 一轮领取（长轮询）的最长时间：暂停接单在 Runner 正在进行的一轮领取结束后才生效；0 表示默认的 25 秒。
 	AcquireLongPoll time.Duration
 }

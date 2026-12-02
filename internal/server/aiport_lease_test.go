@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,10 +101,13 @@ func TestAIPort_heartbeatLeaseExpiresWhileWaiting(t *testing.T) {
 	if n := p.count(`SELECT count(*) FROM ai_tasks WHERE id=$1 AND lease_expires_at > clock_timestamp()`, id); n != 0 {
 		t.Fatal("心跳把等锁期间过期的租约续活了")
 	}
-	// 任务仍由 sweeper 判失联
+	// 任务仍由 sweeper 判失联：审计任务首次租约失联后标记 attempt 为 infra.lost 并原地重排回 pending
 	wantTask(t, p, id, "running")
 	p.sweep()
-	wantTask(t, p, id, "failed")
+	v := wantTask(t, p, id, "pending")
+	if v.errClass != "infra.lost" || !strings.Contains(v.reason, "第 1/2 次") {
+		t.Fatalf("失联重排后任务 = %+v，应记录 infra.lost 与第 1/2 次重排", v)
+	}
 }
 
 // waitFor 等到 check 返回真（最多 10 秒）。

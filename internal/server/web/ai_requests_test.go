@@ -608,3 +608,22 @@ func TestAIActivity(t *testing.T) {
 		}
 	}
 }
+
+// AI 执行节点页展示 AI 独立租约时长（默认 5 分钟），不与 CI 租约混淆；排队中任务合并展示调度跳过原因。
+func TestAIRunnersLeaseTTLAndPendingSkipReason(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+	// webEnv 默认设置 CI LeaseTTL=90s、未设置 AILeaseTTL，AI 执行节点页应展示默认 300s（5 分钟）。
+	rp := pageData[aiRunnersPage](t, e.get(e.bob, aiRunnersPath).Body.String())
+	if rp.LeaseTTL != 300 {
+		t.Fatalf("AI 执行节点页 LeaseTTL = %d，应为默认 300 秒（5 分钟）", rp.LeaseTTL)
+	}
+
+	req := e.addAIRequest(aiRequestOpts{pr: 9, state: ai.RequestActive})
+	tid := e.addAITask(req, aiTaskOpts{state: ai.TaskPending})
+	e.exec(`UPDATE ai_tasks SET reason='等待 AI 审计节点领取', last_skip_reason='上次在节点 rev-1 上租约失联，冷却中' WHERE id=$1`, tid)
+	tp := pageData[aiTaskPage](t, e.get(e.bob, aiTaskURL(tid)).Body.String())
+	if !strings.Contains(tp.Task.Reason, "等待 AI 审计节点领取") || !strings.Contains(tp.Task.Reason, "冷却中") {
+		t.Fatalf("任务详情页排队原因应包含 last_skip_reason，实际 %q", tp.Task.Reason)
+	}
+}

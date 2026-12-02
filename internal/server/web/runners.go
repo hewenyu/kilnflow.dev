@@ -25,9 +25,10 @@ import (
 // 列出每台 Runner 正在执行的 job；注册新的 Runner 分步骤引导，一次性令牌经 POST → 重定向后只展示一次。
 // 暂停接单（drain）、恢复、吊销和生成令牌仍由 admin.Service 执行，语义不变。
 
-// defaultLeaseTTL、defaultAcquireLongPoll 是没有配置 Config.LeaseTTL、Config.AcquireLongPoll 时页面上说明的时长（与 Server 的默认值一致）。
+// defaultLeaseTTL、defaultAILeaseTTL、defaultAcquireLongPoll 是没有配置对应时长时页面上说明的默认值（与 Server 一致）。
 const (
 	defaultLeaseTTL        = 60 * time.Second
+	defaultAILeaseTTL      = 5 * time.Minute
 	defaultAcquireLongPoll = 25 * time.Second
 )
 
@@ -354,6 +355,13 @@ func (d *Dashboard) leaseTTL() time.Duration {
 		return d.cfg.LeaseTTL
 	}
 	return defaultLeaseTTL
+}
+
+func (d *Dashboard) aiLeaseTTL() time.Duration {
+	if d.cfg.AILeaseTTL > 0 {
+		return d.cfg.AILeaseTTL
+	}
+	return defaultAILeaseTTL
 }
 
 func (d *Dashboard) longPoll() time.Duration {

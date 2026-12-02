@@ -156,9 +156,9 @@ func (c *Core) sweepExpiredLeases(ctx context.Context, stage string) (bool, erro
 		if t.State != TaskRunning || t.LeaseExpiresAt == nil {
 			return 0, false, nil
 		}
-		// 加锁后按数据库的时钟复查（扫描与加锁之间租约可能已经被续期；本地时钟与数据库可能有偏差）。
+		// 加锁后按数据库的现时时钟复查（与 leaseLiveSQL 互补，扫描与加锁之间租约可能已经被续期；本地时钟与数据库可能有偏差）。
 		var expired bool
-		if err := tx.QueryRow(ctx, `SELECT lease_expires_at < now() FROM ai_tasks WHERE id=$1`, id).Scan(&expired); err != nil || !expired {
+		if err := tx.QueryRow(ctx, `SELECT lease_expires_at <= clock_timestamp() FROM ai_tasks WHERE id=$1`, id).Scan(&expired); err != nil || !expired {
 			return 0, false, err
 		}
 		return currentAttempt(t), true, c.lost(ctx, tx, r, t)

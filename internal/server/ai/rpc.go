@@ -84,13 +84,15 @@ func (c *Core) acquire(ctx context.Context, runnerID int64, req *airunnerv2.Acqu
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	var (
-		ch   <-chan struct{}
-		cur  *cursor
-		idle bool // 已经通知过这个节点空闲（每次长轮询一次）
+		ch           <-chan struct{}
+		cur          *cursor
+		idle         bool // 已经通知过这个节点空闲（每次长轮询一次）
+		cooldownWait time.Duration
 	)
 	for {
 		if cur == nil {
 			ch = c.hub.JobsChanged()
+			cooldownWait = 0
 		}
 		res, err := c.tryAcquire(ctx, r, req.GetRequestId(), cur)
 		switch {
@@ -109,6 +111,9 @@ func (c *Core) acquire(ctx context.Context, runnerID int64, req *airunnerv2.Acqu
 			}
 			return resp, nil
 		}
+		if res.cooldownWait > 0 && (cooldownWait == 0 || res.cooldownWait < cooldownWait) {
+			cooldownWait = res.cooldownWait
+		}
 		if cur = res.next; cur != nil || res.again {
 			if ctx.Err() != nil {
 				return resp, nil
@@ -121,16 +126,31 @@ func (c *Core) acquire(ctx context.Context, runnerID int64, req *airunnerv2.Acqu
 				c.log.Warn("AI 执行节点空闲的通知", "runner", runnerID, "err", err)
 			}
 		}
-		woke := false
-		select {
-		case <-ctx.Done():
-		case <-timer.C:
-		case <-ch:
-			woke = true
-		}
-		if !woke {
+		if !waitAcquireWake(ctx, timer.C, ch, cooldownWait) {
 			return resp, nil
 		}
+	}
+}
+
+// waitAcquireWake 等待 Acquire 长轮询的下一次重试信号：外部唤醒（jobsCh）或本页被冷却任务的最早到期时间；
+// ctx 取消或总长轮询到期时返回 false。
+func waitAcquireWake(ctx context.Context, deadlineCh <-chan time.Time, jobsCh <-chan struct{}, cooldownWait time.Duration) bool {
+	var coolCh <-chan time.Time
+	if cooldownWait > 0 {
+		// 多留一小段缓冲避免时钟边界提前 1ms 唤醒再次命中冷却
+		ct := time.NewTimer(cooldownWait + cooldownWakeMargin)
+		defer ct.Stop()
+		coolCh = ct.C
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-deadlineCh:
+		return false
+	case <-coolCh:
+		return true
+	case <-jobsCh:
+		return true
 	}
 }
 
@@ -186,6 +206,7 @@ func (s *Service) Heartbeat(ctx context.Context, req *connect.Request[airunnerv2
 	}
 	var cancel bool
 	var exp time.Time
+	var expiredAttempt int64
 	err = c.db.Tx(ctx, func(tx pgx.Tx) error {
 		a, err := attemptOf(ctx, tx, id, m.GetRef())
 		if err != nil {
@@ -199,6 +220,7 @@ func (s *Service) Heartbeat(ctx context.Context, req *connect.Request[airunnerv2
 			WHERE id=$1 AND `+leaseLiveSQL+` RETURNING cancel_requested, lease_expires_at`,
 			a.TaskID, a.ID, c.cfg.LeaseTTL.Seconds()).Scan(&cancel, &exp)
 		if errors.Is(err, pgx.ErrNoRows) {
+			expiredAttempt = a.ID
 			return rpcerr.StaleEpoch()
 		}
 		if err != nil {
@@ -211,6 +233,9 @@ func (s *Service) Heartbeat(ctx context.Context, req *connect.Request[airunnerv2
 		return err
 	})
 	if err != nil {
+		if expiredAttempt != 0 {
+			c.attemptEnded(ctx, expiredAttempt)
+		}
 		return nil, err
 	}
 	return connect.NewResponse(&airunnerv2.HeartbeatResponse{CancelRequested: cancel, LeaseExpiresAt: exp.Unix()}), nil
@@ -218,6 +243,9 @@ func (s *Service) Heartbeat(ctx context.Context, req *connect.Request[airunnerv2
 
 // maxProgressText 是保存的进度说明的长度上限（字节，与连接器的上限一致）。
 const maxProgressText = 200
+
+// cooldownWakeMargin 是单任务冷却到期唤醒的微小余量，避免在边界前 1ms 唤醒后再次命中冷却。
+const cooldownWakeMargin = 10 * time.Millisecond
 
 // bindingFromProto 把上报的 Orca 关联转换为保存的形式。
 func bindingFromProto(b *airunnerv2.OrcaBinding) *OrcaBinding {
@@ -243,6 +271,7 @@ func (s *Service) AppendLog(ctx context.Context, req *connect.Request[airunnerv2
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("无效的 offset %d", req.Msg.GetOffset()))
 	}
 	var n int64
+	var expiredAttempt int64
 	err = c.db.Tx(ctx, func(tx pgx.Tx) error {
 		a, err := attemptOf(ctx, tx, id, ref)
 		if err != nil {
@@ -253,6 +282,9 @@ func (s *Service) AppendLog(ctx context.Context, req *connect.Request[airunnerv2
 		}
 		// 锁住任务行之后按租约规则复查（leaseLiveSQL）：过期即拒绝，不等 sweeper
 		if _, err := lockLiveAttempt(ctx, tx, a.TaskID, a.ID); err != nil {
+			if rpcerr.IsStaleEpoch(err) {
+				expiredAttempt = a.ID
+			}
 			return err
 		}
 		if n, err = c.logs.Append(a.ID, req.Msg.GetOffset(), req.Msg.GetData()); err != nil {
@@ -261,6 +293,9 @@ func (s *Service) AppendLog(ctx context.Context, req *connect.Request[airunnerv2
 		_, err = tx.Exec(ctx, `UPDATE ai_attempts SET log_size=greatest(log_size, $2) WHERE id=$1`, a.ID, n)
 		return err
 	})
+	if expiredAttempt != 0 {
+		c.attemptEnded(ctx, expiredAttempt)
+	}
 	if errors.Is(err, logstore.ErrBadOffset) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, err)
 	}
@@ -291,12 +326,16 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[airunnerv2.
 	}
 	c := s.c
 	var replayed bool
+	var expiredAttempt int64
 	err = c.db.Tx(ctx, func(tx pgx.Tx) error {
 		var err error
-		replayed, err = c.completeAttempt(ctx, tx, id, m.GetRef(), res)
+		replayed, expiredAttempt, err = c.completeAttempt(ctx, tx, id, m.GetRef(), res)
 		return err
 	})
 	if err != nil {
+		if expiredAttempt != 0 {
+			c.attemptEnded(ctx, expiredAttempt)
+		}
 		return nil, err
 	}
 	c.attemptEnded(ctx, m.GetRef().GetAttemptId())
@@ -306,30 +345,31 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[airunnerv2.
 	return connect.NewResponse(&airunnerv2.CompleteResponse{Replayed: replayed}), nil
 }
 
-// completeAttempt 在一个事务中提交结果。调用方已经确认这是当前 epoch 的一次领取。
-func (c *Core) completeAttempt(ctx context.Context, tx pgx.Tx, runnerID int64, ref *airunnerv2.TaskRef, res Result) (bool, error) {
+// completeAttempt 在一个事务中提交结果。调用方已经确认这是当前 epoch 的一次领取；若归属与 epoch 有效但租约已过期，
+// 返回需要吊销凭据的 attempt ID。
+func (c *Core) completeAttempt(ctx context.Context, tx pgx.Tx, runnerID int64, ref *airunnerv2.TaskRef, res Result) (bool, int64, error) {
 	a, err := attemptOf(ctx, tx, runnerID, ref)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if done, replayed, err := alreadyCompleted(a, res); done {
-		return replayed, err
+		return replayed, 0, err
 	}
 	// 加锁顺序：并发组 → 请求 → 任务；锁住之后复查这个 attempt 还是不是当前的（与并发的 Complete、sweeper 竞争）
 	r, t, err := lockTaskForFinish(ctx, tx, a.TaskID)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if a, err = GetAttempt(ctx, tx, ref.GetAttemptId()); err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if done, replayed, err := alreadyCompleted(a, res); done {
-		return replayed, err
+		return replayed, 0, err
 	}
 	if err := requireLease(ctx, tx, a.TaskID, a.ID); err != nil {
-		return false, err
+		return false, a.ID, err
 	}
-	return false, c.finishTask(ctx, tx, r, t, res)
+	return false, 0, c.finishTask(ctx, tx, r, t, res)
 }
 
 // attemptOf 读 attempt 并校验它属于这个节点、epoch 是这次领取的：不是时返回 STALE_EPOCH。

@@ -176,6 +176,53 @@ describe('工作项详情', () => {
     expect(screen.queryByRole('button', { name: '再返修一轮' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '终止' })).not.toBeInTheDocument()
   })
+
+  it('PR 关联审计：区分当前 head 与历史 head，自动恢复耗尽时给出直达请求页和 CLI 人工重跑提示', () => {
+    const reviews = [
+      {
+        RequestID: 415,
+        RequestURL: '/ai/requests/415',
+        SHA: 'fedcba9876543210',
+        CurrentHead: true,
+        State: 'failed',
+        Reason: 'AI 执行节点失联（租约过期），自动重排 2 次后仍失败，需要人工重跑（infra.lost）',
+        NeedsManual: true,
+        Created: '2026-11-10T09:00:00-08:00',
+        Finished: '2026-11-10T09:15:00-08:00',
+      },
+      {
+        RequestID: 400,
+        RequestURL: '/ai/requests/400',
+        SHA: '1111111111111111',
+        CurrentHead: false,
+        State: 'failed',
+        Reason: '旧 head 失败',
+        NeedsManual: false,
+        Created: '2026-11-10T08:00:00-08:00',
+        Finished: '2026-11-10T08:05:00-08:00',
+      },
+    ]
+    const view = renderPage(withData(envelope(fixture), { Reviews: reviews }), '/ai-dev/14')
+    const box = screen.getByRole('region', { name: 'PR 审计' })
+    const items = within(box).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    const [cur, prev] = items
+    if (!cur || !prev) throw new Error('应有 2 条 PR 审计')
+    expect(within(cur).getByText('当前 head')).toBeInTheDocument()
+    expect(within(cur).getAllByRole('link', { name: '审计请求 #415' })[0]).toHaveAttribute('href', '/ai/requests/415')
+    expect(within(cur).getByText(/需要人工处理/)).toBeInTheDocument()
+    expect(within(cur).getByText('kiln ai rerun 415 --mode failed')).toBeInTheDocument()
+    expect(within(prev).getByText('历史 head')).toBeInTheDocument()
+    expect(within(prev).queryByText(/需要人工处理/)).not.toBeInTheDocument()
+
+    view.unmount()
+    renderPage(withData(envelope(fixture), { Reviews: reviews }), '/ai-dev/14', { locale: 'en' })
+    const enBox = screen.getByRole('region', { name: 'PR reviews' })
+    expect(within(enBox).getByText('Current head')).toBeInTheDocument()
+    expect(within(enBox).getByText('Previous head')).toBeInTheDocument()
+    expect(within(enBox).getByText(/Manual action needed/)).toBeInTheDocument()
+    expect(within(enBox).getByText('kiln ai rerun 415 --mode failed')).toBeInTheDocument()
+  })
 })
 
 describe('工作项详情（英文与切换语言）', () => {

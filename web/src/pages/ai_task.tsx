@@ -85,9 +85,12 @@ function Header({ data }: { data: Data }) {
   return (
     <header className={jobCss.header}>
       <h2 className={jobCss.title}>
-        <StatusIcon state={task.State} size={20} label={taskState(task.State, locale)} />
-        <span className={jobCss.titleText}>{task.DisplayName}</span>
-        <span className={jobCss.titleID}>#{task.ID}</span>
+        <span className={jobCss.titleIcon}>
+          <StatusIcon state={task.State} size={20} label={taskState(task.State, locale)} />
+        </span>
+        <span className={jobCss.titleText}>
+          {task.DisplayName} <span className={jobCss.titleID}>#{task.ID}</span>
+        </span>
       </h2>
       <ul className={jobCss.meta} aria-label={t('aiTask.metaLabel')}>
         <li className={jobCss.metaState}>

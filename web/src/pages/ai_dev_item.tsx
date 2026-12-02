@@ -6,14 +6,16 @@ import { definePage, type PageProps } from '../app/definePage'
 import { useLive } from '../app/live'
 import { Box, BoxHeader, BoxRow } from '../components/Box'
 import { PageHeader } from '../components/PageHeader'
+import { StatusIcon } from '../components/StatusIcon'
 import { Ago } from '../components/Time'
 import { Trans, useLocale, useT } from '../i18n/locale'
 import { aiDevItemSchema, fixRounds, resolution, workItemMode, workItemPhase, workItemState } from '../lib/aidev'
 import { list } from '../lib/envelope'
-import { clock, enumLabel, short } from '../lib/format'
+import { clock, enumLabel, labelVariant, short, stateTone } from '../lib/format'
 import { PRLink, RetryForm, StopForm } from './ai_dev'
 import { DesignBasis, RelatedTasksTable } from './ai/DesignBasis'
 import { designBasisSchema, relatedTaskSchema } from './ai/docs'
+import { requestState } from './ai/parts'
 import { AgentSays, ReportBox, reportSchema } from './ai/report'
 import css from './ai_dev_item.module.css'
 import { lookup } from '../lib/lookup'
@@ -44,6 +46,21 @@ const branchSchema = z.object({
 })
 type Branch = z.infer<typeof branchSchema>
 
+const reviewSchema = z.object({
+  RequestID: z.number(),
+  RequestURL: z.string(),
+  SHA: z.string(),
+  /** 与工作项当前已知的 PR head 一致（历史 head 不冒充当前结论）。 */
+  CurrentHead: z.boolean(),
+  State: z.string(),
+  Reason: z.string(),
+  /** 当前 head 的审计进入需人工处理的失败终态（如自动重排耗尽、配置错误等）。 */
+  NeedsManual: z.boolean(),
+  Created: z.string(),
+  Finished: z.string().nullable(),
+})
+type Review = z.infer<typeof reviewSchema>
+
 const schema = z.object({
   Item: aiDevItemSchema,
   BaseRef: z.string(),
@@ -55,6 +72,8 @@ const schema = z.object({
   DeliveryBranch: z.string(),
   DeliverySHA: z.string(),
   FixedHead: z.string(),
+  /** 工作项 PR 关联的 AI 审计请求摘要（每个请求族最新一次，区分当前 head 与历史 head）。 */
+  Reviews: list(reviewSchema).default([]),
   Reports: list(reportSchema),
   Comments: list(commentSchema),
   Branches: list(branchSchema),
@@ -155,6 +174,58 @@ function Summary({ data }: { data: Data }) {
           </KV>
         </dl>
       </BoxRow>
+    </Box>
+  )
+}
+
+function ReviewRow({ data, r }: { data: Data; r: Review }) {
+  const t = useT()
+  const { locale } = useLocale()
+  const finished = r.Finished
+  const cmd = `kiln ai rerun ${r.RequestID} --mode failed`
+  return (
+    <BoxRow as="li" className={css.block}>
+      <div className={css.labels}>
+        <StatusIcon state={r.State} size={14} label={requestState(r.State, locale)} />
+        <a href={r.RequestURL} className={css.strong}>
+          {t('aiDevItem.reviewRequest', { id: r.RequestID })}
+        </a>
+        <Label variant={labelVariant(stateTone(r.State))}>{requestState(r.State, locale)}</Label>
+        <Label variant={r.CurrentHead ? 'accent' : 'secondary'}>{t(r.CurrentHead ? 'aiDevItem.reviewCurrentHead' : 'aiDevItem.reviewOldHead')}</Label>
+        {r.SHA && <Commit data={data} sha={r.SHA} label={t('aiDevItem.reviewCommit')} />}
+      </div>
+      {r.Reason && <p className={r.NeedsManual ? css.reason : css.meta}>{r.Reason}</p>}
+      {r.NeedsManual && (
+        <p className={css.reason}>
+          <Trans
+            id="aiDevItem.reviewManualHint"
+            params={{ id: r.RequestID }}
+            tags={{
+              link: (c) => <a href={r.RequestURL}>{c}</a>,
+              cmd: () => <code>{cmd}</code>,
+            }}
+          />
+        </p>
+      )}
+      <p className={css.meta}>
+        <Trans id="aiReq.created" tags={{ ago: () => <Ago t={r.Created} /> }} />
+        {finished && <Trans id="aiDevItem.finishedAt" tags={{ ago: () => <Ago t={finished} /> }} />}
+      </p>
+    </BoxRow>
+  )
+}
+
+function PRReviews({ data }: { data: Data }) {
+  const t = useT()
+  if (data.Reviews.length === 0) return null
+  return (
+    <Box as="section" aria-labelledby="ai-dev-reviews">
+      <BoxHeader id="ai-dev-reviews" title={t('aiDevItem.reviews')} />
+      <ul className={css.rows} aria-label={t('aiDevItem.reviewsLabel')}>
+        {data.Reviews.map((r) => (
+          <ReviewRow key={r.RequestID} data={data} r={r} />
+        ))}
+      </ul>
     </Box>
   )
 }
@@ -261,6 +332,7 @@ function AIDevItemPage({ data, env }: PageProps<Data>) {
       />
 
       <Summary data={data} />
+      <PRReviews data={data} />
       <Issues data={data} />
       <DesignBasis
         basis={data.DesignBasis}

@@ -16,6 +16,10 @@ import (
 // ErrClassLost 是 Server 判定 Runner 失联（租约过期）时 attempt 的错误分类；这样的 attempt 已被取代，不再接受日志。
 const ErrClassLost = "infra.lost"
 
+// serverLostFilter 是 Server 锁内判定租约失联结束的 attempt 条件：outcome='infra_error'、error_class='infra.lost' 且
+// result_digest IS NULL（连接器经 Complete 主动上报的结果必有非空 SHA256 摘要）。重排次数统计与单任务冷却共用这条规则。
+const serverLostFilter = `outcome='infra_error' AND error_class='infra.lost' AND result_digest IS NULL`
+
 // AI 任务的错误分类（ai_attempts.error_class）：审计与开发共用同一套名字，同一条规则只定义一次。
 // 审计的任务类型写入，AI 开发的返修按它们判断（ai.findings 返修，其余不返修）。
 const (
@@ -81,17 +85,32 @@ func (c *Core) finishTask(ctx context.Context, tx pgx.Tx, r *Request, t *Task, r
 	if tag.RowsAffected() == 0 {
 		return nil // 已经提交过（并发的 Complete 与 sweeper），结果至多一次
 	}
-	state, retry := nextState(t, typ.Policy(), res)
-	reason := resultReason(res)
-	if retry {
-		if _, err := tx.Exec(ctx, `UPDATE ai_tasks SET state='pending', queued_at=now(), lease_expires_at=NULL, reason=$2 WHERE id=$1`,
-			t.ID, "基础设施错误，重新排队："+reason); err != nil {
+	pol := typ.Policy()
+	lostCount := 0
+	if res.LeaseLost && !t.CancelRequested && pol.LeaseLostRetries > 0 {
+		lostCount, err = serverLostCount(ctx, tx, t.ID)
+		if err != nil {
 			return err
 		}
+	}
+	state, retry := nextState(t, pol, res, lostCount)
+	reason := resultReason(res)
+	if retry {
+		requeueReason := "基础设施错误，重新排队：" + reason
+		if res.LeaseLost {
+			requeueReason = fmt.Sprintf("AI 执行节点失联（租约过期），自动重新排队（第 %d/%d 次）", lostCount, pol.LeaseLostRetries)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_tasks SET state='pending', queued_at=now(), lease_expires_at=NULL, last_skip_reason=NULL, reason=$2 WHERE id=$1`,
+			t.ID, requeueReason); err != nil {
+			return err
+		}
+		t.State = TaskPending
 		return c.enqueueTaskCheck(ctx, tx, typ, t.ID, t.RequestID)
 	}
 	if t.CancelRequested && state == TaskCancelled {
 		reason = CancelReason(deref(t.CancelReason)).Text()
+	} else if res.LeaseLost && pol.LeaseLostRetries > 0 && state == TaskFailed {
+		reason = fmt.Sprintf("AI 执行节点失联（租约过期），自动重排 %d 次后仍失败，需要人工重跑（%s）", pol.LeaseLostRetries, res.ErrClass)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE ai_tasks SET state=$2, reason=$3, finished_at=now(), lease_expires_at=NULL WHERE id=$1`,
 		t.ID, state, reason); err != nil {
@@ -104,9 +123,17 @@ func (c *Core) finishTask(ctx context.Context, tx pgx.Tx, r *Request, t *Task, r
 	return c.settle(ctx, tx, r)
 }
 
-// nextState 返回 attempt 结束后任务的状态，retry 为真表示按任务类型的规则重新排队（基础设施错误）。已请求取消时，
-// 没有成功完成的都记为 cancelled；成功完成的保留结果（PLAN #30.6）。
-func nextState(t *Task, pol Policy, res Result) (state TaskState, retry bool) {
+// serverLostCount 返回任务因 Server 判定租约失联而结束的 attempt 次数。
+func serverLostCount(ctx context.Context, q store.Querier, taskID int64) (int, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT count(*) FROM ai_attempts WHERE task_id=$1 AND `+serverLostFilter, taskID).Scan(&n)
+	return n, err
+}
+
+// nextState 返回 attempt 结束后任务的状态，retry 为真表示按任务类型的规则原地重新排队。已请求取消时，
+// 没有成功完成的都记为 cancelled；成功完成的保留结果（PLAN #30.6）。Server 判定租约失联（LeaseLost）仅在任务类型配置了
+// LeaseLostRetries 时按有限次数重排；连接器主动上报的 infra.* 走 InfraRetries（当前审计与开发均为 0，不自动重试）。
+func nextState(t *Task, pol Policy, res Result, lostCount int) (state TaskState, retry bool) {
 	switch {
 	case res.Outcome == store.OutcomeSucceeded:
 		return TaskSucceeded, false
@@ -114,7 +141,9 @@ func nextState(t *Task, pol Policy, res Result) (state TaskState, retry bool) {
 		return TaskCancelled, false
 	case res.Outcome == store.OutcomeTimedOut:
 		return TaskTimedOut, false
-	case res.Outcome == store.OutcomeInfraError && t.AttemptCount <= pol.InfraRetries:
+	case res.LeaseLost && lostCount > 0 && lostCount <= pol.LeaseLostRetries:
+		return TaskPending, true
+	case !res.LeaseLost && res.Outcome == store.OutcomeInfraError && t.AttemptCount <= pol.InfraRetries:
 		return TaskPending, true
 	}
 	return TaskFailed, false
@@ -136,7 +165,9 @@ func resultReason(res Result) string {
 // lost 结束租约过期（Runner 失联）的任务。调用方已经锁住请求和任务，并确认租约确实过期。
 func (c *Core) lost(ctx context.Context, tx pgx.Tx, r *Request, t *Task) error {
 	c.log.Warn("AI 任务的租约过期", "task", t.ID, "epoch", t.Epoch)
-	return c.finishTask(ctx, tx, r, t, Result{Outcome: store.OutcomeInfraError, ErrClass: ErrClassLost, Message: "AI 执行节点失联（租约过期）"})
+	return c.finishTask(ctx, tx, r, t, Result{
+		Outcome: store.OutcomeInfraError, ErrClass: ErrClassLost, Message: "AI 执行节点失联（租约过期）", LeaseLost: true,
+	})
 }
 
 // FinishAttempt 在 Server 端提交 attemptID 的结果（与 airunner.v2 Complete 相同的规则：attempt 必须是任务执行中的当前 attempt，

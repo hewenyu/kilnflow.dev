@@ -66,6 +66,8 @@ type acquireResult struct {
 	next *cursor
 	// again 表示选中的任务无法生成下发内容、已经置为失败：立即从同一位置重新考察。
 	again bool
+	// cooldownWait 是本页被单任务冷却跳过的候选中最早的剩余冷却时长（0 表示没有）：长轮询据此在冷却到期时及时重试。
+	cooldownWait time.Duration
 }
 
 // lockRunner 锁住节点行并重新检查状态：同一个节点的领取串行进行；长轮询期间可能被暂停接单或吊销。同一个
@@ -140,10 +142,11 @@ func (c *Core) tryAcquire(ctx context.Context, r *Runner, requestID string, afte
 		if err != nil || len(cands) == 0 {
 			return err
 		}
-		chosen, err := c.choose(ctx, tx, r, cands)
+		chosen, cooldownWait, err := c.choose(ctx, tx, r, cands)
 		if err != nil {
 			return err
 		}
+		res.cooldownWait = cooldownWait
 		if chosen == nil {
 			res.next = nextCursor(cands)
 			return nil
@@ -167,19 +170,19 @@ func nextCursor(cands []*Task) *cursor {
 	return &cursor{Priority: last.Priority, QueuedAt: *last.QueuedAt, ID: last.ID}
 }
 
-// choose 按 就绪 → 任务类型的排除 → 仓库并发 的顺序选出第一个能领取的候选，其余记下不能领取的原因（PLAN #30.7）。
-// 生成下发内容失败的候选直接失败（只让这个任务失败，不回滚整次领取），继续考察下一个。
-func (c *Core) choose(ctx context.Context, tx pgx.Tx, r *Runner, cands []*Task) (*Task, error) {
+// choose 按 就绪 → 任务类型的排除 → 单任务单节点冷却 → 仓库并发 的顺序选出第一个能领取的候选，其余记下不能领取的原因（PLAN #30.7）。
+// 同时返回本页被冷却跳过的候选中最短的剩余冷却时长。
+func (c *Core) choose(ctx context.Context, tx pgx.Tx, r *Runner, cands []*Task) (*Task, time.Duration, error) {
 	skip := map[int64]string{}
 	provided, err := c.providedAgents(ctx, tx, r.Role)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	ready := make([]*Task, 0, len(cands))
 	for _, t := range cands {
 		typ, err := c.types.Get(t.Type)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if why := readiness(r, typ, t, provided); why != "" {
 			skip[t.ID] = why
@@ -195,16 +198,27 @@ func (c *Core) choose(ctx context.Context, tx pgx.Tx, r *Runner, cands []*Task) 
 		typ, _ := c.types.Get(name)
 		m, err := typ.Mismatch(ctx, tx, r, byType[name])
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		maps.Copy(skip, m)
 	}
+	eligible := make([]*Task, 0, len(ready))
+	for _, t := range ready {
+		if _, ok := skip[t.ID]; !ok {
+			eligible = append(eligible, t)
+		}
+	}
+	coolSkip, cooldownWait, err := c.lostCooldowns(ctx, tx, r, eligible)
+	if err != nil {
+		return nil, 0, err
+	}
+	maps.Copy(skip, coolSkip)
 	quotas, err := lockQuotas(ctx, tx, c.types, ready)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var chosen *Task
-	for _, t := range ready {
+	for _, t := range eligible {
 		if _, ok := skip[t.ID]; ok {
 			continue
 		}
@@ -217,10 +231,69 @@ func (c *Core) choose(ctx context.Context, tx pgx.Tx, r *Runner, cands []*Task) 
 	}
 	for id, why := range skip {
 		if _, err := tx.Exec(ctx, `UPDATE ai_tasks SET last_skip_reason=$2 WHERE id=$1 AND last_skip_reason IS DISTINCT FROM $2`, id, why); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
-	return chosen, nil
+	return chosen, cooldownWait, nil
+}
+
+// lostCooldowns 检查候选中是否有任务最近一次是在当前节点上被 Server 判定租约失联，且仍在 1 个 AI 租约的冷却期内。
+// 仅跳过当前节点（优先交给其他可用节点）；连接器主动上报的 infra.lost 有 result_digest，不触发冷却。
+func (c *Core) lostCooldowns(ctx context.Context, q store.Querier, r *Runner, cands []*Task) (map[int64]string, time.Duration, error) {
+	out := map[int64]string{}
+	if len(cands) == 0 || c.cfg.LeaseTTL <= 0 {
+		return out, 0, nil
+	}
+	ids := make([]int64, len(cands))
+	for i, t := range cands {
+		ids[i] = t.ID
+	}
+	rows, err := q.Query(ctx, `SELECT task_id,
+			extract(epoch FROM (finished_at + make_interval(secs => $3) - clock_timestamp()))
+		FROM (
+			SELECT DISTINCT ON (task_id) task_id, runner_id, outcome, error_class, result_digest, finished_at
+			FROM ai_attempts
+			WHERE task_id = ANY($1)
+			ORDER BY task_id, epoch DESC
+		) last_attempt
+		WHERE runner_id = $2
+		  AND `+serverLostFilter+`
+		  AND finished_at IS NOT NULL
+		  AND finished_at + make_interval(secs => $3) > clock_timestamp()`,
+		ids, r.ID, c.cfg.LeaseTTL.Seconds())
+	if err != nil {
+		return nil, 0, err
+	}
+	var (
+		taskID  int64
+		remSecs float64
+		minWait time.Duration
+	)
+	_, err = pgx.ForEachRow(rows, []any{&taskID, &remSecs}, func() error {
+		rem := time.Duration(math.Ceil(remSecs * float64(time.Second)))
+		if rem <= 0 {
+			return nil
+		}
+		if minWait == 0 || rem < minWait {
+			minWait = rem
+		}
+		out[taskID] = fmt.Sprintf("上次在节点 %s 上租约失联，冷却中（约 %s 后可再次领取，期间优先分配给其他可用节点）", r.Name, formatCooldown(rem))
+		return nil
+	})
+	return out, minWait, err
+}
+
+// formatCooldown 把剩余冷却时长格式化为简短中文说明（至少 1 秒）。
+func formatCooldown(d time.Duration) string {
+	secs := max(int64(math.Ceil(d.Seconds())), 1)
+	if secs < secondsPerMinute {
+		return fmt.Sprintf("%d 秒", secs)
+	}
+	m, s := secs/secondsPerMinute, secs%secondsPerMinute
+	if s == 0 {
+		return fmt.Sprintf("%d 分钟", m)
+	}
+	return fmt.Sprintf("%d 分 %d 秒", m, s)
 }
 
 // providedAgents 返回在线、没有吊销的 role 角色的 AI 执行节点提供的 Agent（"没有提供 X 的 AI 审计节点"的依据）。

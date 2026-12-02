@@ -1598,6 +1598,13 @@
   "aiDevItem.noComments": "还没有要发的评论。",
   "aiDevItem.branches": "attempt 分支",
   "aiDevItem.noBranches": "还没有 attempt 分支。",
+  "aiDevItem.reviews": "PR 审计",
+  "aiDevItem.reviewsLabel": "PR 关联的 AI 审计请求",
+  "aiDevItem.reviewCurrentHead": "当前 head",
+  "aiDevItem.reviewOldHead": "历史 head",
+  "aiDevItem.reviewCommit": "审计的 commit",
+  "aiDevItem.reviewRequest": "审计请求 #{id}",
+  "aiDevItem.reviewManualHint": "需要人工处理：前往 <link>审计请求 #{id}</link> 重跑，或运行 <cmd></cmd>。",
 
   "mergeQueue.heading": "合并队列",
   "mergeQueue.headingRepo": "{repo} 的合并队列",
