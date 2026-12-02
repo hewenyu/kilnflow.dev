@@ -22,22 +22,35 @@
 }
 
 .titleRow {
+  --run-title-size: 24px;
   display: flex;
   flex: 1 1 360px;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* 与首行标题垂直居中（高度等于单行 line-height） */
+.icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: calc(var(--run-title-size) * 1.25);
+}
+
+.titleGroup {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px 10px;
   min-width: 0;
-  flex-wrap: wrap;
-}
-
-.icon {
-  display: inline-flex;
 }
 
 .title {
   margin: 0;
   min-width: 0;
-  font-size: 24px;
+  font-size: var(--run-title-size);
   font-weight: 400;
   line-height: 1.25;
   overflow-wrap: anywhere;
@@ -46,6 +59,7 @@
 .id {
   color: var(--fgColor-muted);
   font-weight: 300;
+  white-space: nowrap;
 }
 
 .actions {
@@ -56,7 +70,7 @@
 }
 
 @media (max-width: 767px) {
-  .title {
-    font-size: 20px;
+  .titleRow {
+    --run-title-size: 20px;
   }
 }

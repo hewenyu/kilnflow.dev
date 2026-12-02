@@ -2,10 +2,21 @@
 .side {
   position: sticky;
   top: 16px;
+  min-width: 0;
 }
 
+/* Primer NavList.Item 内部是两层 grid，label 默认 min-width: auto 会随长名称撑出侧栏 */
+.side :global([data-component='NavList.Item']) {
+  box-sizing: border-box;
+}
+
+.side :global([data-component='ActionList.Item--DividerContainer']),
+.side :global([data-component='ActionList.Item.Label']) {
+  min-width: 0;
+}
 
 .name {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -13,6 +24,34 @@
 
 .menu {
   display: none;
+  min-width: 0;
+}
+
+/* Primer Button 默认 min-width: max-content，窄屏下超长 job 名会撑宽页面 */
+.menuButton {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.menuButton :global([data-component='buttonContent']) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.menuButton :global([data-component='text']) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.menuList :global([data-component='ActionList.Item--DividerContainer']),
+.menuList :global([data-component='ActionList.Item.Label']) {
+  min-width: 0;
+}
+
+.menuName {
+  display: block;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 1011px) {

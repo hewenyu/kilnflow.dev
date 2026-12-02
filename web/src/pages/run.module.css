@@ -20,6 +20,10 @@
   align-items: start;
 }
 
+.side {
+  min-width: 0;
+}
+
 .main {
   display: grid;
   gap: 24px;

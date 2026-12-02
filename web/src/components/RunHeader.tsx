@@ -47,10 +47,12 @@ export function RunHeader({
               <StatusIcon state={state} size={24} label={state ? runState(state, locale) : t('run.stateUnknown')} />
             </span>
           )}
-          <h1 className={css.title}>
-            {runTitle(run)} <span className={css.id}>#{run.ID}</span>
-          </h1>
-          {note}
+          <div className={css.titleGroup}>
+            <h1 className={css.title}>
+              {runTitle(run)} <span className={css.id}>#{run.ID}</span>
+            </h1>
+            {note}
+          </div>
         </div>
         {actions && <div className={css.actions}>{actions}</div>}
       </header>

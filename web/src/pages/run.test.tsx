@@ -8,7 +8,10 @@ import historyFixture from '../../dev/fixtures/run.history.json'
 import invalidFixture from '../../dev/fixtures/run.invalid.json'
 import purgedFixture from '../../dev/fixtures/run.purged.json'
 import { envelope, renderPage, switchLocale, withData } from '../test/render'
+import { cssRule } from '../test/css'
 import { runPageURL } from './run'
+
+const runHeaderCSS = 'components/RunHeader.module.css'
 import { json, stubFetch } from '../test/fetch'
 import { modeHints } from './run/RerunDialog'
 
@@ -262,6 +265,25 @@ describe('run 详情页', () => {
   it('runPageURL 带上 rerun 和返回的列表地址', () => {
     expect(runPageURL(7, null, '')).toBe('/runs/7')
     expect(runPageURL(7, 0, '/runs?state=failed')).toBe('/runs/7?rerun=0&back=%2Fruns%3Fstate%3Dfailed')
+  })
+
+  it('超长 workflow 名称下，RunHeader 状态图标留在首行左侧不孤立换行', () => {
+    const longWorkflow = 'release-pipeline-linux-arm64-eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9'
+    const env = envelope(fixture)
+    renderPage(withData(env, { Run: { ...fixture.Data.Run, WorkflowName: longWorkflow } }), '/runs/128')
+
+    const h1 = screen.getByRole('heading', { level: 1 })
+    expect(h1).toHaveTextContent(`${longWorkflow} #128`)
+    const group = h1.parentElement
+    expect(group).toHaveClass('titleGroup')
+    const row = group?.parentElement
+    expect(row).toHaveClass('titleRow')
+    expect(row?.firstElementChild).toHaveClass('icon')
+
+    const rowRule = cssRule(runHeaderCSS, '.titleRow')
+    expect(rowRule).not.toMatch(/flex-wrap\s*:\s*wrap\b/)
+    expect(rowRule).toMatch(/align-items\s*:\s*flex-start\b/)
+    expect(cssRule(runHeaderCSS, '.titleGroup')).toMatch(/min-width\s*:\s*0\b/)
   })
 })
 

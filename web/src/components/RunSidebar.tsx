@@ -25,6 +25,7 @@ export function RunSidebar({
   const { locale } = useLocale()
   const title = titleProp ?? t('run.jobs')
   const cur = current === 'summary' ? null : jobs.find((j) => j.ID === current)
+  const currentLabel = cur ? t('run.sidebarCurrent', { title, name: cur.DisplayName }) : t('run.summary')
   return (
     <>
       {/* 窄屏：收在菜单中，不把标题推到第一屏以下 */}
@@ -32,13 +33,15 @@ export function RunSidebar({
         <ActionMenu>
           <ActionMenu.Button
             block
+            className={css.menuButton}
+            title={cur ? currentLabel : undefined}
             // 传元素而不是每次渲染新建的组件：否则每次定时刷新都会重新挂载图标，执行中的动画从头开始
             leadingVisual={cur ? <StatusIcon state={cur.State} /> : HomeIcon}
           >
-            {cur ? t('run.sidebarCurrent', { title, name: cur.DisplayName }) : t('run.summary')}
+            {currentLabel}
           </ActionMenu.Button>
           <ActionMenu.Overlay width="medium">
-            <ActionList aria-label={t('run.sidebar')}>
+            <ActionList aria-label={t('run.sidebar')} className={css.menuList}>
               <ActionList.LinkItem href={summaryURL} active={current === 'summary'} aria-current={current === 'summary' ? 'page' : undefined}>
                 <ActionList.LeadingVisual>
                   <HomeIcon />
@@ -53,7 +56,7 @@ export function RunSidebar({
                       <ActionList.LeadingVisual>
                         <StatusIcon state={j.State} label={jobState(j.State, locale)} />
                       </ActionList.LeadingVisual>
-                      {j.DisplayName}
+                      <span className={css.menuName}>{j.DisplayName}</span>
                     </ActionList.LinkItem>
                   ))}
                 </ActionList.Group>

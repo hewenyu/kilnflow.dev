@@ -71,9 +71,12 @@ export function JobHeader({ p }: { p: JobPage }) {
   return (
     <header className={css.header}>
       <h2 className={css.title}>
-        <StatusIcon state={j.State} size={20} label={jobState(j.State, locale)} />
-        <span className={css.titleText}>{j.DisplayName}</span>
-        <span className={css.titleID}>#{j.ID}</span>
+        <span className={css.titleIcon}>
+          <StatusIcon state={j.State} size={20} label={jobState(j.State, locale)} />
+        </span>
+        <span className={css.titleText}>
+          {j.DisplayName} <span className={css.titleID}>#{j.ID}</span>
+        </span>
       </h2>
       <ul className={css.meta} aria-label={t('job.info')}>
         <li className={css.metaState}>{jobState(j.State, locale)}</li>
