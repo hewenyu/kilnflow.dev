@@ -2983,310 +2983,6 @@ func (*RevokeCredentialResponse) Descriptor() ([]byte, []int) {
 	return file_kiln_airunner_v2_airunner_proto_rawDescGZIP(), []int{35}
 }
 
-// TaskDocRef 是一篇冻结设计文档的元数据（不含正文）。
-type TaskDocRef struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Title string                 `protobuf:"bytes,2,opt,name=title,proto3" json:"title,omitempty"`
-	// 提供方的单调修订号（Outline documents.revision）。
-	Revision int64 `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
-	// 正文的 sha256（十六进制）。
-	Sha256        string `protobuf:"bytes,4,opt,name=sha256,proto3" json:"sha256,omitempty"`
-	Url           string `protobuf:"bytes,5,opt,name=url,proto3" json:"url,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *TaskDocRef) Reset() {
-	*x = TaskDocRef{}
-	mi := &file_kiln_airunner_v2_airunner_proto_msgTypes[36]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *TaskDocRef) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*TaskDocRef) ProtoMessage() {}
-
-func (x *TaskDocRef) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_airunner_v2_airunner_proto_msgTypes[36]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use TaskDocRef.ProtoReflect.Descriptor instead.
-func (*TaskDocRef) Descriptor() ([]byte, []int) {
-	return file_kiln_airunner_v2_airunner_proto_rawDescGZIP(), []int{36}
-}
-
-func (x *TaskDocRef) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *TaskDocRef) GetTitle() string {
-	if x != nil {
-		return x.Title
-	}
-	return ""
-}
-
-func (x *TaskDocRef) GetRevision() int64 {
-	if x != nil {
-		return x.Revision
-	}
-	return 0
-}
-
-func (x *TaskDocRef) GetSha256() string {
-	if x != nil {
-		return x.Sha256
-	}
-	return ""
-}
-
-func (x *TaskDocRef) GetUrl() string {
-	if x != nil {
-		return x.Url
-	}
-	return ""
-}
-
-type ListTaskDocsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ref           *TaskRef               `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListTaskDocsRequest) Reset() {
-	*x = ListTaskDocsRequest{}
-	mi := &file_kiln_airunner_v2_airunner_proto_msgTypes[37]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListTaskDocsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListTaskDocsRequest) ProtoMessage() {}
-
-func (x *ListTaskDocsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_airunner_v2_airunner_proto_msgTypes[37]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListTaskDocsRequest.ProtoReflect.Descriptor instead.
-func (*ListTaskDocsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_airunner_v2_airunner_proto_rawDescGZIP(), []int{37}
-}
-
-func (x *ListTaskDocsRequest) GetRef() *TaskRef {
-	if x != nil {
-		return x.Ref
-	}
-	return nil
-}
-
-type ListTaskDocsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Docs          []*TaskDocRef          `protobuf:"bytes,1,rep,name=docs,proto3" json:"docs,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListTaskDocsResponse) Reset() {
-	*x = ListTaskDocsResponse{}
-	mi := &file_kiln_airunner_v2_airunner_proto_msgTypes[38]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListTaskDocsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListTaskDocsResponse) ProtoMessage() {}
-
-func (x *ListTaskDocsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_airunner_v2_airunner_proto_msgTypes[38]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListTaskDocsResponse.ProtoReflect.Descriptor instead.
-func (*ListTaskDocsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_airunner_v2_airunner_proto_rawDescGZIP(), []int{38}
-}
-
-func (x *ListTaskDocsResponse) GetDocs() []*TaskDocRef {
-	if x != nil {
-		return x.Docs
-	}
-	return nil
-}
-
-type GetTaskDocRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ref           *TaskRef               `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
-	DocId         string                 `protobuf:"bytes,2,opt,name=doc_id,json=docId,proto3" json:"doc_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetTaskDocRequest) Reset() {
-	*x = GetTaskDocRequest{}
-	mi := &file_kiln_airunner_v2_airunner_proto_msgTypes[39]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetTaskDocRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetTaskDocRequest) ProtoMessage() {}
-
-func (x *GetTaskDocRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_airunner_v2_airunner_proto_msgTypes[39]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetTaskDocRequest.ProtoReflect.Descriptor instead.
-func (*GetTaskDocRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_airunner_v2_airunner_proto_rawDescGZIP(), []int{39}
-}
-
-func (x *GetTaskDocRequest) GetRef() *TaskRef {
-	if x != nil {
-		return x.Ref
-	}
-	return nil
-}
-
-func (x *GetTaskDocRequest) GetDocId() string {
-	if x != nil {
-		return x.DocId
-	}
-	return ""
-}
-
-type GetTaskDocResponse struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	Id       string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Title    string                 `protobuf:"bytes,2,opt,name=title,proto3" json:"title,omitempty"`
-	Revision int64                  `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
-	Sha256   string                 `protobuf:"bytes,4,opt,name=sha256,proto3" json:"sha256,omitempty"`
-	// Markdown 正文（冻结时的内容）。
-	Content       string `protobuf:"bytes,5,opt,name=content,proto3" json:"content,omitempty"`
-	Url           string `protobuf:"bytes,6,opt,name=url,proto3" json:"url,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetTaskDocResponse) Reset() {
-	*x = GetTaskDocResponse{}
-	mi := &file_kiln_airunner_v2_airunner_proto_msgTypes[40]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetTaskDocResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetTaskDocResponse) ProtoMessage() {}
-
-func (x *GetTaskDocResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_airunner_v2_airunner_proto_msgTypes[40]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetTaskDocResponse.ProtoReflect.Descriptor instead.
-func (*GetTaskDocResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_airunner_v2_airunner_proto_rawDescGZIP(), []int{40}
-}
-
-func (x *GetTaskDocResponse) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *GetTaskDocResponse) GetTitle() string {
-	if x != nil {
-		return x.Title
-	}
-	return ""
-}
-
-func (x *GetTaskDocResponse) GetRevision() int64 {
-	if x != nil {
-		return x.Revision
-	}
-	return 0
-}
-
-func (x *GetTaskDocResponse) GetSha256() string {
-	if x != nil {
-		return x.Sha256
-	}
-	return ""
-}
-
-func (x *GetTaskDocResponse) GetContent() string {
-	if x != nil {
-		return x.Content
-	}
-	return ""
-}
-
-func (x *GetTaskDocResponse) GetUrl() string {
-	if x != nil {
-		return x.Url
-	}
-	return ""
-}
-
 var File_kiln_airunner_v2_airunner_proto protoreflect.FileDescriptor
 
 const file_kiln_airunner_v2_airunner_proto_rawDesc = "" +
@@ -3534,28 +3230,7 @@ const file_kiln_airunner_v2_airunner_proto_rawDesc = "" +
 	"\x04kind\x18\x02 \x01(\x0e2 .kiln.airunner.v2.CredentialKindR\x04kind\x12\x16\n" +
 	"\x06secret\x18\x03 \x01(\tR\x06secret\x12\x13\n" +
 	"\x05op_id\x18\x04 \x01(\tR\x04opId\"\x1a\n" +
-	"\x18RevokeCredentialResponse\"x\n" +
-	"\n" +
-	"TaskDocRef\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
-	"\x05title\x18\x02 \x01(\tR\x05title\x12\x1a\n" +
-	"\brevision\x18\x03 \x01(\x03R\brevision\x12\x16\n" +
-	"\x06sha256\x18\x04 \x01(\tR\x06sha256\x12\x10\n" +
-	"\x03url\x18\x05 \x01(\tR\x03url\"B\n" +
-	"\x13ListTaskDocsRequest\x12+\n" +
-	"\x03ref\x18\x01 \x01(\v2\x19.kiln.airunner.v2.TaskRefR\x03ref\"H\n" +
-	"\x14ListTaskDocsResponse\x120\n" +
-	"\x04docs\x18\x01 \x03(\v2\x1c.kiln.airunner.v2.TaskDocRefR\x04docs\"W\n" +
-	"\x11GetTaskDocRequest\x12+\n" +
-	"\x03ref\x18\x01 \x01(\v2\x19.kiln.airunner.v2.TaskRefR\x03ref\x12\x15\n" +
-	"\x06doc_id\x18\x02 \x01(\tR\x05docId\"\x9a\x01\n" +
-	"\x12GetTaskDocResponse\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
-	"\x05title\x18\x02 \x01(\tR\x05title\x12\x1a\n" +
-	"\brevision\x18\x03 \x01(\x03R\brevision\x12\x16\n" +
-	"\x06sha256\x18\x04 \x01(\tR\x06sha256\x12\x18\n" +
-	"\acontent\x18\x05 \x01(\tR\acontent\x12\x10\n" +
-	"\x03url\x18\x06 \x01(\tR\x03url*\x94\x01\n" +
+	"\x18RevokeCredentialResponse*\x94\x01\n" +
 	"\aOutcome\x12\x17\n" +
 	"\x13OUTCOME_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11OUTCOME_SUCCEEDED\x10\x01\x12\x12\n" +
@@ -3575,7 +3250,7 @@ const file_kiln_airunner_v2_airunner_proto_rawDesc = "" +
 	"\x10CredentialAccess\x12!\n" +
 	"\x1dCREDENTIAL_ACCESS_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16CREDENTIAL_ACCESS_READ\x10\x01\x12\x1b\n" +
-	"\x17CREDENTIAL_ACCESS_WRITE\x10\x022\x8e\t\n" +
+	"\x17CREDENTIAL_ACCESS_WRITE\x10\x022\xd6\a\n" +
 	"\x0fAIRunnerService\x12N\n" +
 	"\aAcquire\x12 .kiln.airunner.v2.AcquireRequest\x1a!.kiln.airunner.v2.AcquireResponse\x12T\n" +
 	"\tHeartbeat\x12\".kiln.airunner.v2.HeartbeatRequest\x1a#.kiln.airunner.v2.HeartbeatResponse\x12T\n" +
@@ -3586,10 +3261,7 @@ const file_kiln_airunner_v2_airunner_proto_rawDesc = "" +
 	"\x0eValidateReport\x12'.kiln.airunner.v2.ValidateReportRequest\x1a(.kiln.airunner.v2.ValidateReportResponse\x12f\n" +
 	"\x0fGetVerification\x12(.kiln.airunner.v2.GetVerificationRequest\x1a).kiln.airunner.v2.GetVerificationResponse\x12f\n" +
 	"\x0fIssueCredential\x12(.kiln.airunner.v2.IssueCredentialRequest\x1a).kiln.airunner.v2.IssueCredentialResponse\x12i\n" +
-	"\x10RevokeCredential\x12).kiln.airunner.v2.RevokeCredentialRequest\x1a*.kiln.airunner.v2.RevokeCredentialResponse\x12]\n" +
-	"\fListTaskDocs\x12%.kiln.airunner.v2.ListTaskDocsRequest\x1a&.kiln.airunner.v2.ListTaskDocsResponse\x12W\n" +
-	"\n" +
-	"GetTaskDoc\x12#.kiln.airunner.v2.GetTaskDocRequest\x1a$.kiln.airunner.v2.GetTaskDocResponseB\xcb\x01\n" +
+	"\x10RevokeCredential\x12).kiln.airunner.v2.RevokeCredentialRequest\x1a*.kiln.airunner.v2.RevokeCredentialResponseB\xcb\x01\n" +
 	"\x14com.kiln.airunner.v2B\rAirunnerProtoP\x01ZBgithub.com/hewenyu/kilnflow.dev/gen/go/kiln/airunner/v2;airunnerv2\xa2\x02\x03KAX\xaa\x02\x10Kiln.Airunner.V2\xca\x02\x10Kiln\\Airunner\\V2\xe2\x02\x1cKiln\\Airunner\\V2\\GPBMetadata\xea\x02\x12Kiln::Airunner::V2b\x06proto3"
 
 var (
@@ -3605,7 +3277,7 @@ func file_kiln_airunner_v2_airunner_proto_rawDescGZIP() []byte {
 }
 
 var file_kiln_airunner_v2_airunner_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_kiln_airunner_v2_airunner_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
+var file_kiln_airunner_v2_airunner_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
 var file_kiln_airunner_v2_airunner_proto_goTypes = []any{
 	(Outcome)(0),                       // 0: kiln.airunner.v2.Outcome
 	(ReportKind)(0),                    // 1: kiln.airunner.v2.ReportKind
@@ -3647,11 +3319,6 @@ var file_kiln_airunner_v2_airunner_proto_goTypes = []any{
 	(*IssueCredentialResponse)(nil),    // 37: kiln.airunner.v2.IssueCredentialResponse
 	(*RevokeCredentialRequest)(nil),    // 38: kiln.airunner.v2.RevokeCredentialRequest
 	(*RevokeCredentialResponse)(nil),   // 39: kiln.airunner.v2.RevokeCredentialResponse
-	(*TaskDocRef)(nil),                 // 40: kiln.airunner.v2.TaskDocRef
-	(*ListTaskDocsRequest)(nil),        // 41: kiln.airunner.v2.ListTaskDocsRequest
-	(*ListTaskDocsResponse)(nil),       // 42: kiln.airunner.v2.ListTaskDocsResponse
-	(*GetTaskDocRequest)(nil),          // 43: kiln.airunner.v2.GetTaskDocRequest
-	(*GetTaskDocResponse)(nil),         // 44: kiln.airunner.v2.GetTaskDocResponse
 }
 var file_kiln_airunner_v2_airunner_proto_depIdxs = []int32{
 	8,  // 0: kiln.airunner.v2.AIRunnerState.agents:type_name -> kiln.airunner.v2.AgentStatus
@@ -3691,38 +3358,31 @@ var file_kiln_airunner_v2_airunner_proto_depIdxs = []int32{
 	36, // 34: kiln.airunner.v2.IssueCredentialResponse.credential:type_name -> kiln.airunner.v2.Credential
 	4,  // 35: kiln.airunner.v2.RevokeCredentialRequest.ref:type_name -> kiln.airunner.v2.TaskRef
 	2,  // 36: kiln.airunner.v2.RevokeCredentialRequest.kind:type_name -> kiln.airunner.v2.CredentialKind
-	4,  // 37: kiln.airunner.v2.ListTaskDocsRequest.ref:type_name -> kiln.airunner.v2.TaskRef
-	40, // 38: kiln.airunner.v2.ListTaskDocsResponse.docs:type_name -> kiln.airunner.v2.TaskDocRef
-	4,  // 39: kiln.airunner.v2.GetTaskDocRequest.ref:type_name -> kiln.airunner.v2.TaskRef
-	9,  // 40: kiln.airunner.v2.AIRunnerService.Acquire:input_type -> kiln.airunner.v2.AcquireRequest
-	19, // 41: kiln.airunner.v2.AIRunnerService.Heartbeat:input_type -> kiln.airunner.v2.HeartbeatRequest
-	21, // 42: kiln.airunner.v2.AIRunnerService.AppendLog:input_type -> kiln.airunner.v2.AppendLogRequest
-	23, // 43: kiln.airunner.v2.AIRunnerService.Complete:input_type -> kiln.airunner.v2.CompleteRequest
-	26, // 44: kiln.airunner.v2.AIRunnerService.OfferDevCandidates:input_type -> kiln.airunner.v2.OfferDevCandidatesRequest
-	28, // 45: kiln.airunner.v2.AIRunnerService.ClaimDevIssues:input_type -> kiln.airunner.v2.ClaimDevIssuesRequest
-	30, // 46: kiln.airunner.v2.AIRunnerService.ValidateReport:input_type -> kiln.airunner.v2.ValidateReportRequest
-	32, // 47: kiln.airunner.v2.AIRunnerService.GetVerification:input_type -> kiln.airunner.v2.GetVerificationRequest
-	35, // 48: kiln.airunner.v2.AIRunnerService.IssueCredential:input_type -> kiln.airunner.v2.IssueCredentialRequest
-	38, // 49: kiln.airunner.v2.AIRunnerService.RevokeCredential:input_type -> kiln.airunner.v2.RevokeCredentialRequest
-	41, // 50: kiln.airunner.v2.AIRunnerService.ListTaskDocs:input_type -> kiln.airunner.v2.ListTaskDocsRequest
-	43, // 51: kiln.airunner.v2.AIRunnerService.GetTaskDoc:input_type -> kiln.airunner.v2.GetTaskDocRequest
-	10, // 52: kiln.airunner.v2.AIRunnerService.Acquire:output_type -> kiln.airunner.v2.AcquireResponse
-	20, // 53: kiln.airunner.v2.AIRunnerService.Heartbeat:output_type -> kiln.airunner.v2.HeartbeatResponse
-	22, // 54: kiln.airunner.v2.AIRunnerService.AppendLog:output_type -> kiln.airunner.v2.AppendLogResponse
-	25, // 55: kiln.airunner.v2.AIRunnerService.Complete:output_type -> kiln.airunner.v2.CompleteResponse
-	27, // 56: kiln.airunner.v2.AIRunnerService.OfferDevCandidates:output_type -> kiln.airunner.v2.OfferDevCandidatesResponse
-	29, // 57: kiln.airunner.v2.AIRunnerService.ClaimDevIssues:output_type -> kiln.airunner.v2.ClaimDevIssuesResponse
-	31, // 58: kiln.airunner.v2.AIRunnerService.ValidateReport:output_type -> kiln.airunner.v2.ValidateReportResponse
-	33, // 59: kiln.airunner.v2.AIRunnerService.GetVerification:output_type -> kiln.airunner.v2.GetVerificationResponse
-	37, // 60: kiln.airunner.v2.AIRunnerService.IssueCredential:output_type -> kiln.airunner.v2.IssueCredentialResponse
-	39, // 61: kiln.airunner.v2.AIRunnerService.RevokeCredential:output_type -> kiln.airunner.v2.RevokeCredentialResponse
-	42, // 62: kiln.airunner.v2.AIRunnerService.ListTaskDocs:output_type -> kiln.airunner.v2.ListTaskDocsResponse
-	44, // 63: kiln.airunner.v2.AIRunnerService.GetTaskDoc:output_type -> kiln.airunner.v2.GetTaskDocResponse
-	52, // [52:64] is the sub-list for method output_type
-	40, // [40:52] is the sub-list for method input_type
-	40, // [40:40] is the sub-list for extension type_name
-	40, // [40:40] is the sub-list for extension extendee
-	0,  // [0:40] is the sub-list for field type_name
+	9,  // 37: kiln.airunner.v2.AIRunnerService.Acquire:input_type -> kiln.airunner.v2.AcquireRequest
+	19, // 38: kiln.airunner.v2.AIRunnerService.Heartbeat:input_type -> kiln.airunner.v2.HeartbeatRequest
+	21, // 39: kiln.airunner.v2.AIRunnerService.AppendLog:input_type -> kiln.airunner.v2.AppendLogRequest
+	23, // 40: kiln.airunner.v2.AIRunnerService.Complete:input_type -> kiln.airunner.v2.CompleteRequest
+	26, // 41: kiln.airunner.v2.AIRunnerService.OfferDevCandidates:input_type -> kiln.airunner.v2.OfferDevCandidatesRequest
+	28, // 42: kiln.airunner.v2.AIRunnerService.ClaimDevIssues:input_type -> kiln.airunner.v2.ClaimDevIssuesRequest
+	30, // 43: kiln.airunner.v2.AIRunnerService.ValidateReport:input_type -> kiln.airunner.v2.ValidateReportRequest
+	32, // 44: kiln.airunner.v2.AIRunnerService.GetVerification:input_type -> kiln.airunner.v2.GetVerificationRequest
+	35, // 45: kiln.airunner.v2.AIRunnerService.IssueCredential:input_type -> kiln.airunner.v2.IssueCredentialRequest
+	38, // 46: kiln.airunner.v2.AIRunnerService.RevokeCredential:input_type -> kiln.airunner.v2.RevokeCredentialRequest
+	10, // 47: kiln.airunner.v2.AIRunnerService.Acquire:output_type -> kiln.airunner.v2.AcquireResponse
+	20, // 48: kiln.airunner.v2.AIRunnerService.Heartbeat:output_type -> kiln.airunner.v2.HeartbeatResponse
+	22, // 49: kiln.airunner.v2.AIRunnerService.AppendLog:output_type -> kiln.airunner.v2.AppendLogResponse
+	25, // 50: kiln.airunner.v2.AIRunnerService.Complete:output_type -> kiln.airunner.v2.CompleteResponse
+	27, // 51: kiln.airunner.v2.AIRunnerService.OfferDevCandidates:output_type -> kiln.airunner.v2.OfferDevCandidatesResponse
+	29, // 52: kiln.airunner.v2.AIRunnerService.ClaimDevIssues:output_type -> kiln.airunner.v2.ClaimDevIssuesResponse
+	31, // 53: kiln.airunner.v2.AIRunnerService.ValidateReport:output_type -> kiln.airunner.v2.ValidateReportResponse
+	33, // 54: kiln.airunner.v2.AIRunnerService.GetVerification:output_type -> kiln.airunner.v2.GetVerificationResponse
+	37, // 55: kiln.airunner.v2.AIRunnerService.IssueCredential:output_type -> kiln.airunner.v2.IssueCredentialResponse
+	39, // 56: kiln.airunner.v2.AIRunnerService.RevokeCredential:output_type -> kiln.airunner.v2.RevokeCredentialResponse
+	47, // [47:57] is the sub-list for method output_type
+	37, // [37:47] is the sub-list for method input_type
+	37, // [37:37] is the sub-list for extension type_name
+	37, // [37:37] is the sub-list for extension extendee
+	0,  // [0:37] is the sub-list for field type_name
 }
 
 func init() { file_kiln_airunner_v2_airunner_proto_init() }
@@ -3744,7 +3404,7 @@ func file_kiln_airunner_v2_airunner_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kiln_airunner_v2_airunner_proto_rawDesc), len(file_kiln_airunner_v2_airunner_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   41,
+			NumMessages:   36,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

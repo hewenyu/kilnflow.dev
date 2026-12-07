@@ -1,0 +1,22 @@
+{
+  "//": "常驻文档的字数上限（scripts/governance/verify-doc-budgets.mjs 检查，中文按字计）。精确路径优先于 glob；多个 glob 命中时取最低的上限。超出时依次：搬到归属文档并留链接、按契约拆分、精简，最后才在 PR 中说明理由提高上限。",
+  "// 存量": "docs/DEPLOY.md、docs/I18N.md、docs/WORKFLOW.md、DESIGN.md、README.md 和 .kiln/agent/*.md 的上限按引入检查时的字数设定，是待拆分的存量，只降不升。",
+  "AGENTS.md": 2600,
+  "docs/AGENTS.md": 750,
+  "docs/PLAN.md": 1050,
+  "docs/decisions.md": 3400,
+  "docs/spec/*.md": 3000,
+  ".agents/notes/README.md": 950,
+  ".agents/notes/{proposed,implemented}/**/*.md": 1200,
+  "docs/DEPLOY.md": 18900,
+  "docs/I18N.md": 7150,
+  "docs/WORKFLOW.md": 5350,
+  "docs/UPLOAD-PROTOCOL.md": 1750,
+  "DESIGN.md": 4400,
+  "PRODUCT.md": 950,
+  "README.md": 4000,
+  "CONTRIBUTING.md": 1150,
+  ".kiln/agent/review.md": 3600,
+  ".kiln/agent/development.md": 3500,
+  "kiln-orca/README.md": 500
+}

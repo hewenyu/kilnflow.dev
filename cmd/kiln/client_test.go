@@ -299,30 +299,6 @@ func (f *fakeAdmin) RetryOutbox(_ context.Context, r *connect.Request[apiv1.Retr
 	return handle[apiv1.RetryOutboxResponse](f, "RetryOutbox", r)
 }
 
-func (f *fakeAdmin) SetDecisionDoc(_ context.Context, r *connect.Request[apiv1.SetDecisionDocRequest]) (*connect.Response[apiv1.SetDecisionDocResponse], error) {
-	return handle[apiv1.SetDecisionDocResponse](f, "SetDecisionDoc", r)
-}
-
-func (f *fakeAdmin) ClearDecisionDoc(_ context.Context, r *connect.Request[apiv1.ClearDecisionDocRequest]) (*connect.Response[apiv1.ClearDecisionDocResponse], error) {
-	return handle[apiv1.ClearDecisionDocResponse](f, "ClearDecisionDoc", r)
-}
-
-func (f *fakeAdmin) ListDecisionDocs(_ context.Context, r *connect.Request[apiv1.ListDecisionDocsRequest]) (*connect.Response[apiv1.ListDecisionDocsResponse], error) {
-	return handle[apiv1.ListDecisionDocsResponse](f, "ListDecisionDocs", r)
-}
-
-func (f *fakeAdmin) ListDecisionSyncs(_ context.Context, r *connect.Request[apiv1.ListDecisionSyncsRequest]) (*connect.Response[apiv1.ListDecisionSyncsResponse], error) {
-	return handle[apiv1.ListDecisionSyncsResponse](f, "ListDecisionSyncs", r)
-}
-
-func (f *fakeAdmin) ReconcileDecisionSync(_ context.Context, r *connect.Request[apiv1.ReconcileDecisionSyncRequest]) (*connect.Response[apiv1.ReconcileDecisionSyncResponse], error) {
-	return handle[apiv1.ReconcileDecisionSyncResponse](f, "ReconcileDecisionSync", r)
-}
-
-func (f *fakeAdmin) ResolveDecisionSync(_ context.Context, r *connect.Request[apiv1.ResolveDecisionSyncRequest]) (*connect.Response[apiv1.ResolveDecisionSyncResponse], error) {
-	return handle[apiv1.ResolveDecisionSyncResponse](f, "ResolveDecisionSync", r)
-}
-
 // serveAdmin 启动假 Server，返回它的地址。
 func serveAdmin(t *testing.T, f *fakeAdmin) string {
 	t.Helper()

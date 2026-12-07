@@ -10,7 +10,6 @@ import { Subhead } from '../components/Subhead'
 import { Trans, useT } from '../i18n/locale'
 import { list } from '../lib/envelope'
 import { Crumbs, settingsTags, withAgo } from './settings/common'
-import { docStatus, emptyDocCountLabel } from './settings/docStatus'
 import css from './settings_repos.module.css'
 
 // 设置 · 仓库：可搜索、分页的仓库列表，每 5 秒自动更新；pick=env 时是新建仓库级 environment 的仓库选择器。
@@ -21,12 +20,6 @@ const repoSchema = z.object({
   Private: z.boolean(),
   Active: z.boolean(),
   InstallationID: z.number(),
-  /** 外部文档的简要状态；停用的仓库也保留入口。旧页面的数据没有这些字段。 */
-  DocBound: z.boolean().default(false),
-  /** 空（尚未验证）/ ok / empty / failed。 */
-  DocCheckStatus: z.string().default(''),
-  DecisionDoc: z.boolean().default(false),
-  DocsURL: z.string().default(''),
 })
 type Repo = z.infer<typeof repoSchema>
 
@@ -84,22 +77,8 @@ function SyncNote({ sync }: { sync: Data['Sync'] }) {
 function RepoOps({ r, data }: { r: Repo; data: Data }) {
   const t = useT()
   const repo = { repo: r.FullName }
-  const docs = (
-    <LinkButton
-      href={r.DocsURL || `/settings/repos/docs?repo=${encodeURIComponent(r.FullName)}`}
-      size="small"
-      aria-label={t('repos.docsLabel', repo)}
-    >
-      {t('repos.docs')}
-    </LinkButton>
-  )
   if (!r.Active) {
-    return (
-      <>
-        {!data.Pick && docs}
-        <span className={css.disabled}>{t('repos.inactiveNote')}</span>
-      </>
-    )
+    return <span className={css.disabled}>{t('repos.inactiveNote')}</span>
   }
   if (data.Pick) {
     return (
@@ -115,7 +94,6 @@ function RepoOps({ r, data }: { r: Repo; data: Data }) {
   }
   return (
     <>
-      {docs}
       <LinkButton href={`/settings/scope?repo=${encodeURIComponent(r.FullName)}`} size="small" aria-label={t('repos.varsLabel', repo)}>
         {t('repos.vars')}
       </LinkButton>
@@ -145,13 +123,6 @@ function RepoRow({ r, data }: { r: Repo; data: Data }) {
           {r.DefaultBranch && <span>{r.DefaultBranch} ·</span>}
           <span>{t(r.Private ? 'repoVisibility.private' : 'repoVisibility.public')}</span>
           {!r.Active && <Label variant="attention">{t('repos.inactive')}</Label>}
-          {r.DocBound && (
-            <>
-              <Label variant={docStatus(r.DocCheckStatus).variant}>{t(docStatus(r.DocCheckStatus).text)}</Label>
-              {r.DocCheckStatus === 'empty' && <Label variant={emptyDocCountLabel.variant}>{t(emptyDocCountLabel.text)}</Label>}
-            </>
-          )}
-          {r.DecisionDoc && <Label variant="secondary">{t('repos.decisionDoc')}</Label>}
         </div>
       </div>
       <div className={css.ops}>

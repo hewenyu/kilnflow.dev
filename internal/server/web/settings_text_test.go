@@ -16,7 +16,6 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/internal/npm"
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/docsync"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/server/upgradectl"
 )
@@ -75,7 +74,6 @@ func settingsErrCases(t *testing.T) []settingsErrCase {
 		{"npm token 为空", admin.ErrNpmTokenEmpty, msgSetErrNpmTokenEmpty, nil, "请填写 npm token"},
 		{"npm token 太长", admin.ErrNpmTokenTooLong, msgSetErrNpmTokenLong, nil, "npm token 太长"},
 		{"没有 npm 配置", &admin.NpmNotConfiguredError{Account: "tester"}, msgSetErrNpmNotConfigured, map[string]any{argAccount: "tester"}, "账号 tester 没有配置 npm"},
-		{"没有文档绑定", &admin.NoDocBindingError{Repo: "tester/demo"}, msgSetErrNoDocBinding, map[string]any{argRepo: "tester/demo"}, "tester/demo 没有文档绑定"},
 		{"没有绑定", connect.NewError(connect.CodeFailedPrecondition, admin.ErrNotBound), msgSetErrNotBound, nil, "还没有绑定 GitHub 账号"},
 		{"不需要解除", connect.NewError(connect.CodeFailedPrecondition, admin.ErrAlreadyUnbound), msgSetErrAlreadyUnbound, nil, "不需要解除"},
 		{
@@ -223,51 +221,6 @@ func TestSettingsFailures(t *testing.T) {
 	}
 }
 
-// TestDocCheckText：文档读取验证的每个错误码都有自己的消息（可以作为跳转后的提示），中文与 docsync 给 CLI 的说明一致；
-// 不认识的错误码原样给出错误码，没有错误码时为空。
-func TestDocCheckText(t *testing.T) {
-	seen := map[msgID]bool{}
-	for _, code := range docsync.DocCheckErrorCodes() {
-		got := docCheckText(code)
-		if spec, ok := messages[got.id]; !ok || !spec.flash || got.id == msgDocCheckUnknown || seen[got.id] {
-			t.Errorf("%s：%+v 应是自己的、登记为 flash 的消息", code, got)
-			continue
-		}
-		seen[got.id] = true
-		if want := "验证失败：" + docsync.DocCheckErrorText(code); textZH(t, got) != want {
-			t.Errorf("%s：%q，应为 %q", code, textZH(t, got), want)
-		}
-	}
-	if len(docCheckMsgs) != len(docsync.DocCheckErrorCodes()) {
-		t.Errorf("docCheckMsgs 有 %d 个错误码，docsync 有 %d 个", len(docCheckMsgs), len(docsync.DocCheckErrorCodes()))
-	}
-	if got := docCheckText("new_code"); got.id != msgDocCheckUnknown || got.params[argCode] != "new_code" {
-		t.Errorf("不认识的错误码：%+v", got)
-	}
-	if got := docCheckText(""); !got.IsZero() {
-		t.Errorf("没有错误码：%+v", got)
-	}
-	// 验证结果的提示
-	n := 3
-	for _, c := range []struct {
-		res  admin.DocVerifyResult
-		want string
-	}{
-		{admin.DocVerifyResult{Status: docsync.DocCheckStatusOK, DocCount: &n, SampleDocID: "d1"}, "验证通过：文档集可访问，共 3 篇文档，抽查了 d1 的正文。"},
-		{admin.DocVerifyResult{Status: docsync.DocCheckStatusEmpty}, "验证通过：文档集可访问，但当前没有文档（冻结时会记录一个空集合）。"},
-		{admin.DocVerifyResult{Status: docsync.DocCheckStatusFailed, ErrorCode: docsync.DocCheckTimeout}, "验证失败：验证超时：文档系统在时限内没有返回结果"},
-		{admin.DocVerifyResult{Status: docsync.DocCheckStatusFailed}, "验证失败（原因 ）"},
-	} {
-		got := docVerifyMessage(&c.res)
-		if !strings.HasPrefix(textZH(t, got), c.want) {
-			t.Errorf("%+v：%q，应以 %q 开头", c.res, textZH(t, got), c.want)
-		}
-		if _, err := flashValue(fitFlash(got)); err != nil {
-			t.Errorf("%+v：提示不能放进地址：%v", c.res, err)
-		}
-	}
-}
-
 // TestActivityText：活动的说明是消息，参数是审计记录中的原始值；不认识的操作原样显示操作名。
 func TestActivityText(t *testing.T) {
 	entry := func(action string, kv ...any) activityEntry {
@@ -316,10 +269,6 @@ func TestActivityText(t *testing.T) {
 		{entry("config.environment.delete", "scope", "tester/release"), "删除了 environment tester/release"},
 		{entry("config.npm.set", "account", "tester", "scope", "@acme", "registry", npm.DefaultRegistry), "保存了 tester 的 npm 配置（@acme）"},
 		{entry("config.npm.delete", "account", "tester"), "删除了 tester 的 npm 配置"},
-		{entry("config.doc.bind", "repo", testRepo), "绑定了 tester/demo 的外部文档"},
-		{entry("config.doc.unbind", "repo", testRepo), "解除了 tester/demo 的外部文档绑定"},
-		{entry("config.doc.decision_set", "repo", testRepo), "配置了 tester/demo 的待决策清单"},
-		{entry("config.doc.decision_clear", "repo", testRepo), "清除了 tester/demo 的待决策清单"},
 		{entry("config.something.new"), "修改了配置 something.new"},
 		{entry("ai_request.cancel", "ai_request_id", float64(5)), "取消了 AI 请求 #5"},
 	} {

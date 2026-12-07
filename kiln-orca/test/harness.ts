@@ -12,16 +12,12 @@ import {
   CredentialAccess,
   GetVerificationResponseSchema,
   IssueCredentialResponseSchema,
-  ListTaskDocsResponseSchema,
-  GetTaskDocResponseSchema,
   HeartbeatResponseSchema,
   OfferDevCandidatesResponseSchema,
   ValidateReportResponseSchema,
   AcquireResponseSchema,
   type AcquireResponse,
   type ClaimDevIssuesResponse,
-  type GetTaskDocResponse,
-  type ListTaskDocsResponse,
   type OfferDevCandidatesResponse,
   type TaskRef,
 } from '../src/gen/kiln/airunner/v2/airunner_pb.js';
@@ -31,7 +27,7 @@ import { StaleError } from '../src/core/errors.js';
 import { type Exec, type ExecResult, must, nodeExec } from '../src/core/exec.js';
 import { Git, localGitEnv } from '../src/core/git.js';
 import { Journal, type JournalRecord } from '../src/core/journal.js';
-import type { AcquireInit, ClaimInit, CompleteInit, GetTaskDocInit, HeartbeatInit, IssueCredentialInit, Kiln, ListTaskDocsInit, RevokeCredentialInit, ValidateInit, VerificationInit } from '../src/core/kiln.js';
+import type { AcquireInit, ClaimInit, CompleteInit, HeartbeatInit, IssueCredentialInit, Kiln, RevokeCredentialInit, ValidateInit, VerificationInit } from '../src/core/kiln.js';
 import { Redactor } from '../src/core/redact.js';
 import { type Logger, nopLogger } from '../src/core/log.js';
 import { type Identity, Mailbox, type MailboxTiming } from '../src/core/mailbox.js';
@@ -665,11 +661,6 @@ type ValidateResult = { valid: boolean; problems?: string[] } | Error;
 
 /** FakeKiln 记录调用，按测试设置的规则回复。 */
 export class FakeKiln implements Kiln {
-  /** taskDocs 是 task doc list/get 返回的冻结文档（测试可设置）。 */
-  taskDocs: Array<{ id: string; title: string; revision: number; sha256: string; url: string; content: string }> = [];
-  /** taskDocRefs / taskDocGets 记录 list/get 收到的 ref 与 doc_id。 */
-  readonly taskDocRefs: Array<{ attemptId?: bigint; epoch?: bigint }> = [];
-  readonly taskDocGets: string[] = [];
   readonly completes: CompleteInit[] = [];
   readonly heartbeats: HeartbeatInit[] = [];
   readonly acquires: AcquireInit[] = [];
@@ -846,21 +837,6 @@ export class FakeKiln implements Kiln {
     if (mine.length > 0) for (const c of mine) c.revoked = true;
     else if (req.secret) for (const c of this.credentials) if (c.secret === req.secret && c.key.startsWith(`${req.ref?.attemptId ?? 0n}/`)) c.revoked = true;
     return Promise.resolve();
-  }
-
-  listTaskDocs(req: ListTaskDocsInit): Promise<ListTaskDocsResponse> {
-    if (req.ref) this.taskDocRefs.push(req.ref);
-    return Promise.resolve(create(ListTaskDocsResponseSchema, {
-      docs: this.taskDocs.map((d) => ({ id: d.id, title: d.title, revision: BigInt(d.revision), sha256: d.sha256, url: d.url })),
-    }));
-  }
-  getTaskDoc(req: GetTaskDocInit): Promise<GetTaskDocResponse> {
-    this.taskDocGets.push(req.docId ?? '');
-    const d = this.taskDocs.find((x) => x.id === req.docId);
-    if (!d) return Promise.reject(new ConnectError('没有这篇设计文档的快照', Code.NotFound));
-    return Promise.resolve(create(GetTaskDocResponseSchema, {
-      id: d.id, title: d.title, revision: BigInt(d.revision), sha256: d.sha256, content: d.content, url: d.url,
-    }));
   }
 
   get log(): string {

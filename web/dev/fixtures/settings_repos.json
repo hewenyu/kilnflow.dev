@@ -29,55 +29,35 @@
     "DefaultBranch": "master",
     "Private": true,
     "Active": true,
-    "InstallationID": 51234,
-    "DocBound": true,
-    "DocCheckStatus": "ok",
-    "DecisionDoc": true,
-    "DocsURL": "/settings/repos/docs?repo=acme%2Fkilnflow.dev"
+    "InstallationID": 51234
    },
    {
     "FullName": "acme/kiln",
     "DefaultBranch": "main",
     "Private": false,
     "Active": true,
-    "InstallationID": 51234,
-    "DocBound": false,
-    "DocCheckStatus": "",
-    "DecisionDoc": false,
-    "DocsURL": "/settings/repos/docs?repo=acme%2Fkiln"
+    "InstallationID": 51234
    },
    {
     "FullName": "acme/kiln-site",
     "DefaultBranch": "main",
     "Private": true,
     "Active": true,
-    "InstallationID": 51234,
-    "DocBound": true,
-    "DocCheckStatus": "",
-    "DecisionDoc": false,
-    "DocsURL": "/settings/repos/docs?repo=acme%2Fkiln-site"
+    "InstallationID": 51234
    },
    {
     "FullName": "acme/legacy-api",
     "DefaultBranch": "main",
     "Private": true,
     "Active": false,
-    "InstallationID": 51234,
-    "DocBound": true,
-    "DocCheckStatus": "failed",
-    "DecisionDoc": false,
-    "DocsURL": "/settings/repos/docs?repo=acme%2Flegacy-api"
+    "InstallationID": 51234
    },
    {
     "FullName": "acme-lab/console",
     "DefaultBranch": "develop",
     "Private": true,
     "Active": true,
-    "InstallationID": 60871,
-    "DocBound": false,
-    "DocCheckStatus": "",
-    "DecisionDoc": false,
-    "DocsURL": "/settings/repos/docs?repo=acme-lab%2Fconsole"
+    "InstallationID": 60871
    }
   ],
   "Query": "",

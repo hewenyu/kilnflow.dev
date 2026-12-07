@@ -125,9 +125,6 @@ func MustJSON(v any) []byte {
 	return b
 }
 
-// DocBindingLockKey 是按仓库串行化文档绑定变更（bind / unbind）的 advisory lock 键。
-func DocBindingLockKey(repoID int64) string { return fmt.Sprintf("kiln:doc-binding:%d", repoID) }
-
 // advisoryUnlockTimeout 是释放会话级 advisory lock 的时限：解锁也要有期限，不能因为连接卡死而永远不返回。
 const advisoryUnlockTimeout = 5 * time.Second
 

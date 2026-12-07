@@ -4,15 +4,17 @@ import (
 	"context"
 	"fmt"
 	"sync"
-
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/docsync"
+	"time"
 )
 
-// 审计的同步规划（PLAN #30.6）：独立 PR 与手动全面审计要在规划时冻结外部文档，这一步会访问 Outline，
-// 可能比一次 webhook 处理的期限更久。因此规划使用一份独立的服务端预算（与工作项冻结相同），并满足：
-//   - 同一进程里同一个去重键的规划串行（第二个调用拿到锁后再查一次库，直接复用已提交的请求，不重复拉取）；
+// 审计的同步规划（PLAN #30.6）：规划要读取 GitHub（审计说明、设计 PR 的文件列表、沿用判断），可能比一次 webhook 处理的
+// 期限更久。因此规划使用一份独立的服务端预算 planTimeout，并满足：
+//   - 同一进程里同一个去重键的规划串行（第二个调用拿到锁后再查一次库，直接复用已提交的请求，不重复规划）；
 //   - 拿锁等待也受总预算约束，不会无限堆积；
 //   - 服务生命周期（信号退出、HTTP 异常退出、Close）取消时立即中断，并在关闭数据库前等待进行中的操作结束。
+
+// planTimeout 是一次同步规划（含等待去重锁）的服务端总时限。
+const planTimeout = 10 * time.Minute
 
 // keyedLocks 按 key 串行化同一进程内的同步规划。条目按使用者计数，最后一个使用者结束后删除。
 type keyedLocks struct {
@@ -60,7 +62,7 @@ func (k *keyedLocks) acquire(ctx context.Context, key string) (func(), error) {
 	}
 }
 
-// opContext 返回一次同步规划的服务端预算：不受调用方取消影响、总时限 docsync.FreezeTimeout，并随服务生命周期取消。
+// opContext 返回一次同步规划的服务端预算：不受调用方取消影响、总时限 planTimeout，并随服务生命周期取消。
 // 返回的 cancel 停止生命周期挂钩并释放预算；调用方应在规划结束时调用。
 func (p *Reviews) opContext(ctx context.Context) (context.Context, context.CancelFunc, error) {
 	if p.baseCtx != nil {
@@ -77,7 +79,7 @@ func (p *Reviews) opContext(ctx context.Context) (context.Context, context.Cance
 		}
 		done = d
 	}
-	octx, cancel := context.WithTimeout(context.WithoutCancel(ctx), docsync.FreezeTimeout)
+	octx, cancel := context.WithTimeout(context.WithoutCancel(ctx), planTimeout)
 	var stop func() bool
 	if p.baseCtx != nil {
 		stop = context.AfterFunc(p.baseCtx, cancel)

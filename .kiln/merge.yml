@@ -8,6 +8,7 @@ required:
   - ci/kiln-orca
   - ci/test
   - ci/build
+  - ci/governance
   - ai-review
 # 自动入队（PLAN #29.5）：PR 的 head 验证全部通过（含 AI 审计）后由 Kiln 加 kiln:merge 入队，不用手动打 label；
 # 不想自动合并的 PR 加 kiln:hold。要求 required 中有 ai-review。

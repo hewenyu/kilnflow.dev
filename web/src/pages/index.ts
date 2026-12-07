@@ -28,7 +28,6 @@ import SettingsItem from './settings_item'
 import SettingsEnvs from './settings_envs'
 import SettingsEnvNew from './settings_env_new'
 import SettingsRepos from './settings_repos'
-import SettingsRepoDocs from './settings_repo_docs'
 import SettingsOps from './settings_ops'
 import SettingsUpgrade from './settings_upgrade'
 import SettingsAccount from './settings_account'
@@ -65,7 +64,6 @@ export const pages = {
   settings_envs: SettingsEnvs,
   settings_env_new: SettingsEnvNew,
   settings_repos: SettingsRepos,
-  settings_repo_docs: SettingsRepoDocs,
   settings_ops: SettingsOps,
   settings_upgrade: SettingsUpgrade,
   settings_account: SettingsAccount,

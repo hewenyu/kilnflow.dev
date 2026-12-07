@@ -780,13 +780,13 @@ describe('随包分发', () => {
     expect(pkg.files).toContain('skills');
   });
 
-  it('SKILL.md 有正确的 frontmatter，命令说明覆盖全部 8 个公开子命令', async () => {
+  it('SKILL.md 有正确的 frontmatter，命令说明覆盖全部 7 个公开子命令', async () => {
     const dir = bundledSkillDir();
     const skill = await readFile(path.join(dir, 'SKILL.md'), 'utf8');
     expect(skill.startsWith('---\n')).toBe(true);
     expect(skill).toMatch(/^name: kiln-task$/m);
     expect(skill).toMatch(/^description: .+$/m);
-    for (const sub of ['info', 'check-report', 'claim', 'deliver', 'ci', 'doc list', 'doc get', 'exec', 'done']) {
+    for (const sub of ['info', 'check-report', 'claim', 'deliver', 'ci', 'exec', 'done']) {
       expect(skill, sub).toContain(`\`${sub}`);
     }
     const commands = await readFile(path.join(dir, 'references/commands.md'), 'utf8');
@@ -797,7 +797,6 @@ describe('随包分发', () => {
       /^## \d+\. `claim`/m,
       /^## \d+\. `deliver`/m,
       /^## \d+\. `ci \[--sha <commit>\]`/m,
-      /^## \d+\. `doc list` \/ `doc get <doc_id>`/m,
       /^## \d+\. `exec -- <命令> \[参数…\]`/m,
       /^## \d+\. `done --outcome succeeded\|failed \[--summary "…"\]`/m,
     ]) {

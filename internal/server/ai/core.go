@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/docsync"
 	"github.com/hewenyu/kilnflow.dev/internal/server/gitcred"
 	"github.com/hewenyu/kilnflow.dev/internal/server/logstore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
@@ -51,8 +50,6 @@ type Core struct {
 	idle func(ctx context.Context, role string) error
 	// dev 处理开发任务的候选和领取（OfferDevCandidates、ClaimDevIssues）；组装时设置。
 	dev DevHandler
-	// docs 读取任务所属工作项冻结的外部设计文档快照（ListTaskDocs、GetTaskDoc）；组装时设置，可以为 nil。
-	docs *docsync.Service
 	// verifications 是 CI 验证的只读查询（GetVerification）；组装时设置。
 	verifications Verifications
 	// timeoutsFrom 是开始判定超时的时间（UnixNano）：Server 启动后的 2 × lease_ttl 内不判定（ExtendLeasesOnStartup）。

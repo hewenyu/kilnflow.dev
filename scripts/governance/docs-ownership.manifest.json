@@ -1,0 +1,122 @@
+{
+  "//": "路径到文档的归属（docs-context.mjs 读取）。改左边的路径时，docs 是要核对并更新的现状文档，read 是动手前要读的背景。所有路径相对仓库根目录。",
+  "version": 1,
+  "roles": {
+    "doc-steward": ["docs/AGENTS.md", ".agents/notes/README.md"],
+    "reviewer": [".kiln/agent/review.md", "docs/decisions.md"],
+    "developer": [".kiln/agent/development.md", "docs/decisions.md"]
+  },
+  "owners": [
+    {
+      "id": "architecture",
+      "paths": ["internal/archtest/**", "internal/server/*.go", "migrations/**"],
+      "exclude": ["**/*_test.go"],
+      "docs": ["docs/spec/02-arch.md"],
+      "read": ["docs/decisions.md"]
+    },
+    {
+      "id": "ci-workflow",
+      "paths": ["internal/workflow/**", "internal/expr/**", "internal/actionkey/**", "internal/server/ci/planner/**"],
+      "exclude": ["**/*_test.go"],
+      "docs": ["docs/spec/03-ci-workflow.md", "docs/WORKFLOW.md"]
+    },
+    {
+      "id": "ci-exec",
+      "paths": [
+        "internal/server/ci/engine/**",
+        "internal/server/ci/scheduler/**",
+        "internal/server/ci/runnerapi/**",
+        "internal/server/gitcred/**",
+        "internal/runner/**",
+        "proto/kiln/runner/**"
+      ],
+      "exclude": ["**/*_test.go"],
+      "docs": ["docs/spec/04-ci-exec.md"]
+    },
+    {
+      "id": "ci-store",
+      "paths": [
+        "internal/cas/**",
+        "internal/server/ci/cistore/**",
+        "internal/server/ci/retention/**",
+        "internal/toolchain/**",
+        "internal/toolchainctl/**",
+        "internal/upgrade/**",
+        "internal/server/upgradectl/**"
+      ],
+      "exclude": ["**/*_test.go"],
+      "docs": ["docs/spec/05-ci-store.md"]
+    },
+    {
+      "id": "github-release",
+      "paths": [
+        "internal/github/**",
+        "internal/forge/**",
+        "internal/server/ingest/**",
+        "internal/server/checkrun/**",
+        "internal/server/ci/cicheck/**",
+        "internal/server/ci/publish/**",
+        "internal/server/mergequeue/**",
+        "internal/server/autotag/**",
+        "internal/server/mqevents/**",
+        "internal/server/outbox/**",
+        "internal/mergecfg/**",
+        "internal/npm/**",
+        "internal/oci/**",
+        "internal/release/**"
+      ],
+      "exclude": ["**/*_test.go"],
+      "docs": ["docs/spec/06-github-release.md"]
+    },
+    {
+      "id": "upload-protocol",
+      "paths": ["internal/upload/**"],
+      "exclude": ["**/*_test.go"],
+      "docs": ["docs/UPLOAD-PROTOCOL.md", "docs/spec/06-github-release.md"]
+    },
+    {
+      "id": "ai-core",
+      "paths": ["internal/server/ai/**", "internal/agentcfg/**", "internal/aireport/**", "internal/devreport/**"],
+      "exclude": ["**/*_test.go"],
+      "docs": ["docs/spec/07-ai-core.md"],
+      "read": [".kiln/agent/review.md", ".kiln/agent/development.md"]
+    },
+    {
+      "id": "orca",
+      "paths": ["kiln-orca/src/**", "kiln-orca/skills/**", "proto/kiln/airunner/**"],
+      "exclude": ["kiln-orca/src/gen/**"],
+      "docs": ["docs/spec/08-orca.md", "kiln-orca/README.md"]
+    },
+    {
+      "id": "dashboard",
+      "paths": ["web/src/**", "internal/server/web/**"],
+      "exclude": ["**/*_test.go", "**/*.test.ts", "**/*.test.tsx"],
+      "docs": ["docs/spec/10-product.md", "DESIGN.md", "PRODUCT.md", "docs/I18N.md"]
+    },
+    {
+      "id": "deploy-and-cli",
+      "paths": [
+        "cmd/**",
+        "deploy/**",
+        "internal/runnerkit/**",
+        "internal/server/admin/**",
+        "internal/server/auth/**",
+        "proto/kiln/api/**"
+      ],
+      "exclude": ["**/*_test.go"],
+      "docs": ["docs/DEPLOY.md"]
+    },
+    {
+      "id": "self-hosting",
+      "paths": [".kiln/workflows/**", ".kiln/merge.yml", ".kiln/scripts/**", "Makefile"],
+      "docs": ["docs/DEPLOY.md", "docs/WORKFLOW.md"],
+      "read": ["docs/spec/06-github-release.md"]
+    },
+    {
+      "id": "governance",
+      "paths": ["scripts/governance/**", ".agents/notes/README.md"],
+      "docs": ["docs/AGENTS.md", ".agents/notes/README.md"],
+      "read": [".agents/notes/implemented/process/2026-12-06-design-specs-in-repo-not-external-wiki.md"]
+    }
+  ]
+}

@@ -245,6 +245,9 @@ kiln-orca 的 npm 包带着同版本的本平台 `kiln-runner`（可选依赖，
 Server 只支持当前的 AI 协议：Server 升级到新协议后，协议较旧的节点不再领取（Dashboard 显示"需要升级"），升级连接器后照常领取，期间新的 AI 任务等待。
 
 > [!IMPORTANT]
+> **从带外部设计文档集成的版本升级：** Kiln 没有外部文档集成，AI 任务的设计依据只有任务仓库里的文件。绑定过外部文档集的部署在升级时会丢失已保存的文档快照、绑定配置和待决策同步记录（迁移 `0047_drop_external_docs.sql`）；交付报告和 PR 描述中的决策记录不受影响。升级前已经领取、任务说明要求用 `kiln-orca task doc` 读文档的在途任务，升级后这个命令返回"未实现"，所以绑定过文档集的部署先排空 AI 节点再升级；没有绑定过的不需要排空，AI 协议版本不变。升级后合并队列更新过分支的 PR 会重新审计一次。
+
+> [!IMPORTANT]
 > **AI 协议 8（git 凭据按操作签发、用后吊销，PLAN #33.13）：升级要先排空。** 这是"升级连接器不影响在途任务"的一次例外：协议 8 的 Server 拒绝旧连接器的凭据请求（没有 `op_id`），新的任务说明要求 Agent `git fetch origin`，旧连接器做不到；在途任务跨不过这次升级。步骤：
 >
 > 1. 在 Server 上排空每台 AI 节点：`kiln runner drain NAME`（或 Dashboard）。全部节点的 drain 都成功之后，再等 Dashboard 中没有执行中的 AI 任务（开发最长 12 小时；急时可以停止任务）。
@@ -253,8 +256,6 @@ Server 只支持当前的 AI 协议：Server 升级到新协议后，协议较�
 > 4. 回滚同样先按第 1 步在 Server 上排空，再换回旧 Server 和旧连接器。
 
 > [!IMPORTANT]
-> **AI 协议 9（外部设计文档 `kiln-orca task doc`）：** 连接器新增 `kiln-orca task doc list|get`。Server 只把任务派给上报协议 9 的连接器；协议 8 的旧节点显示"需要升级"、不再领取新任务，在途任务是在升级前按旧 prompt 派发的、照常完成；在途的选题领取由 Server 按节点协议跳过文档指令（协议 8 的节点不会收到 `doc get`），所以**不需要排空**。升级顺序：先升级 Server，再 `npm` 升级每台节点的 kiln-orca 并 `kiln-orca service restart`。
->
 > 排空只能在 Server 上做：Server 的 drain 提交之后不会再派出任务，节点本机的暂停接单只在下一次领取之前生效，已经在等待中的领取（最长 30 秒）仍可能领到任务。
 >
 > Server 的 GitHub App 不需要新权限（交付写 PR 用 Pull requests 的写权限，App 已有）。升级后已有 clone 的 origin 在下一次准备仓库时改回真实地址。
@@ -262,7 +263,7 @@ Server 只支持当前的 AI 协议：Server 升级到新协议后，协议较�
 > [!IMPORTANT]
 > **AI 协议 10（kiln-task skill）：** 连接器启动时就把随包分发的 `kiln-task` skill 同步到 Agent 的目录，并在每次启动 Agent 前再次确认（位置、原子安装和冲突处理见 #5.6），任务说明只保留任务本身的规则并指向它。Server 只把任务派给上报协议 10 的连接器；协议 9 的旧节点显示"需要升级"、不再领取新任务。执行机器上没有 Agent 的 skill 目录的写权限（或同名目录不是连接器装的）时节点上报未就绪、不领取新任务，Dashboard 和日志写明路径和原因，处理见 #5.6。
 >
-> **推荐先排空再升级。** 已在执行中的协议 9 任务、以及它领取时动态返回的 `Claim` 说明都保持兼容（`TaskDocMinProtocol=9`，动态说明不含 `{{KILN_SKILL}}`，只有启动 Agent 的 prompt 才有）。但如果在 Server 切换的瞬间，某台协议 9 节点的 `Acquire` 响应丢失、请求被重放，新 Server 会按协议 10 重建这次任务的 prompt，其中带有 `{{KILN_SKILL}}`，而旧连接器不认识这个占位符。这个窗口很小，但为了不让在途任务受影响，稳妥的顺序是：`kiln runner drain NAME` 排空每台 AI 节点 → 等 Dashboard 中没有执行中的 AI 任务 → 升级 Server → 每台节点 `npm install -g @yuebanlaosiji/kilnflow-orca@latest && kiln-orca service restart` → `kiln runner undrain NAME`。
+> **推荐先排空再升级。** 已在执行中的协议 9 任务、以及它领取时动态返回的 `Claim` 说明都保持兼容（动态说明不含 `{{KILN_SKILL}}`，只有启动 Agent 的 prompt 才有）。但如果在 Server 切换的瞬间，某台协议 9 节点的 `Acquire` 响应丢失、请求被重放，新 Server 会按协议 10 重建这次任务的 prompt，其中带有 `{{KILN_SKILL}}`，而旧连接器不认识这个占位符。这个窗口很小，但为了不让在途任务受影响，稳妥的顺序是：`kiln runner drain NAME` 排空每台 AI 节点 → 等 Dashboard 中没有执行中的 AI 任务 → 升级 Server → 每台节点 `npm install -g @yuebanlaosiji/kilnflow-orca@latest && kiln-orca service restart` → `kiln runner undrain NAME`。
 
 > [!NOTE]
 > **AI 协议 7（Agent 用 `kiln-orca task done` 结束，PLAN #33.5）**：Server 升级到这一版后，所有 AI 执行节点都要升级 kiln-orca（上面的命令）才能领取，期间新的 AI 任务等待。任务说明要求 Agent 用 `kiln-orca task done` 结束这一轮，由它在 Agent 的进程中向 Orca 报告结束，Agent 不再自己找 `orca` 命令。节点的配置不用改：Linux 节点没有写 `orca` 时默认用 `orca-ide`。升级后节点上保留的开发工作区会被回收（见下面的"升级说明"）。
@@ -293,7 +294,7 @@ kiln-orca doctor --home ~/kiln-orca-dev && kiln-orca service install --home ~/ki
 
 其他命令：`run`（前台运行）、`service uninstall|restart|status`、`drain on|off`（本机停止 / 恢复领取，正在执行的任务继续）、`version`。数据目录 macOS `~/Library/Application Support/kiln-orca`、Linux `~/.local/share/kiln-orca`（`KILN_ORCA_HOME` 或 `--home` 可改）。Linux 上要在登出后继续运行时执行 `loginctl enable-linger`。
 
-**kiln-task skill**（AI 协议 10 起）：Agent 用的命令（`kiln-orca task info|check-report|claim|deliver|ci|doc|exec|done`）的用法、退出码和输出格式写在随包分发的 skill 中，任务说明只保留任务本身的规则并指向它。连接器在启动 Agent 之前把它同步到 Agent 加载 skill 的目录：Codex 是 `~/.agents/skills/kiln-task`，Claude Code 是 `$CLAUDE_CONFIG_DIR/skills/kiln-task`（没有设置 `CLAUDE_CONFIG_DIR` 时 `~/.claude/skills/kiln-task`）。连接器只覆盖自己安装的目录（其中有 `.kiln-orca-skill.json`，`managedBy: kiln-orca`）：用户自建的同名目录、符号链接、普通文件一律不覆盖，这时节点上报未就绪、不领取新任务，日志和 Dashboard 的 AI 执行节点页写明路径和原因，移开或改名后一分钟内自动恢复。已经是最新内容时不写文件；升级连接器后自动更新，同机并存协议更高的连接器时保留它的版本、不降级覆盖。`kiln-orca doctor` 只读地检查每个 Agent 的 skill（尚未安装时说明会自动安装、已安装的版本、冲突和怎么处理），不创建目录。skill 中要求 Agent 只用这些公开子命令，不用仓库中或被审 PR 中的同名文件替代它（那些是被审计的内容）。
+**kiln-task skill**（AI 协议 10 起）：Agent 用的命令（`kiln-orca task info|check-report|claim|deliver|ci|exec|done`）的用法、退出码和输出格式写在随包分发的 skill 中，任务说明只保留任务本身的规则并指向它。连接器在启动 Agent 之前把它同步到 Agent 加载 skill 的目录：Codex 是 `~/.agents/skills/kiln-task`，Claude Code 是 `$CLAUDE_CONFIG_DIR/skills/kiln-task`（没有设置 `CLAUDE_CONFIG_DIR` 时 `~/.claude/skills/kiln-task`）。连接器只覆盖自己安装的目录（其中有 `.kiln-orca-skill.json`，`managedBy: kiln-orca`）：用户自建的同名目录、符号链接、普通文件一律不覆盖，这时节点上报未就绪、不领取新任务，日志和 Dashboard 的 AI 执行节点页写明路径和原因，移开或改名后一分钟内自动恢复。已经是最新内容时不写文件；升级连接器后自动更新，同机并存协议更高的连接器时保留它的版本、不降级覆盖。`kiln-orca doctor` 只读地检查每个 Agent 的 skill（尚未安装时说明会自动安装、已安装的版本、冲突和怎么处理），不创建目录。skill 中要求 Agent 只用这些公开子命令，不用仓库中或被审 PR 中的同名文件替代它（那些是被审计的内容）。
 
 `config.json`（在数据目录中）的字段都可省略：`clone_root`（仓库 clone 的根目录，绝对路径，默认数据目录中的 `repos/`；只在没有执行中、待回收的任务时改，改后旧目录中的 clone 不再被使用和回收，可以手工删除；`doctor` 显示当前值）、`kiln_runner`（kiln-runner 的绝对路径，默认用随 kiln-orca 安装的本平台的包，见下面的受管理的工具链）、`max_tasks`（同时执行的任务数，默认 2）、`agents`（对外提供的 Agent，默认 `["codex", "claude-code"]`；不在列表中的不检测、不上报、不调度）、`orca`（Orca CLI 的路径）、`docker`、`postgres_image` / `redis_image`（默认 `postgres:17` / `redis:7`，须能匿名拉取）、`postgres_port` / `redis_port`（`127.0.0.1` 上，默认 `55432` / `56379`，被占用时换空闲端口）。改了配置后 `kiln-orca service restart`。日志在数据目录的 `logs/kiln-orca-<日期>.log`（按天轮转，保留 7 天）：服务运行（`run --service`）时正常日志只写这里；`kiln-orca run` 前台运行时同时打印到终端。macOS 上 launchd 记录的 `logs/service.err.log` / `service.out.log` 只有启动失败、崩溃和写日志文件失败时的输出，连接器启动时和之后每天把其中的内容移进对应日期的按日文件并清空它们（不会无限增长，超过 7 天的随按日文件删除）；Linux 上这些输出在 `journalctl --user -u <单元名>` 中。`journal/` 写不进去（磁盘满、只读）时节点不领取新任务，日志中有"journal 写不进去"，腾出空间后自动恢复。`journal/` 中有读不了的记录（文件权限不对、内容损坏、版本不认识等）时，可读的任务照常执行，但节点不领取新任务、不回收测试服务，每条读不了的记录按占用一份容量计；日志、`kiln-orca doctor` 和 Dashboard 的 AI 执行节点页（Orca 未就绪的原因）中写明文件和原因。连接器不会删除这些文件，处理方法见 #9；处理后一分钟内自动恢复，不用重启。仓库的 clone 在 `repos/`（或 `clone_root`），Orca 的 worktree 建在它们之上，之后的任务复用。审计和开发的工作区都是一次性的（每一轮开发都从远端的分支重新开始）：结果确认提交（或任务失效）、Agent 停止、终端释放之后，连接器经 Orca 删除这次任务的工作区（`kiln-a<attempt>-e<epoch>`）、Agent 在任务目录中的检出（例如审计的 `tasks/<attempt>/head`）和工作区的本地分支，删除后核对 Orca、git 和磁盘上都没有了（工作区中有构建产物、变异验证的改动时带 `--force`；工作区中有人打开的终端、Orca 中还有工作区在这里且终端没有释放的 worker 时等）。开发的交付和 checkpoint 在回收之前已经推到 attempt 分支并确认；没有推到远端的改动（推送失败，租约失效、节点被吊销时不推 checkpoint）不特殊处理，随工作区删除，日志中写明删掉了什么（"回收开发的工作区：删除了没有推送的改动"，带 attempt、分支、HEAD、commit 数和未提交的文件；都已推送时是 info "其中的改动都已经推到远端"）。节点上不保留开发的工作区：要看开发的过程，看 attempt 分支、PR 和 Kiln 中的日志。回收没完成（例如 Orca 暂时连不上）时记在 `journal/` 中，节点每分钟重试，不影响结果的提交、不占容量，超过 12 小时放弃并在日志中记 error 和处理方法（#9）。审计的结论、finding，开发的交付报告和日志在 Kiln 中；Orca 中 Agent 的历史会话记录是否保留由 Orca 决定。Agent 的终端在任务结束时由连接器释放（Orca 暂时连不上时节点每分钟重试，不影响结果的提交、不占容量）。`kiln-orca doctor` 的 journal 一项写明待释放终端、待回收工作区的条数。留下的已结束的工作区（例如提交结果失败时留作诊断的）由连接器每小时有界地回收（1 小时没有活动之后，每轮最多 10 个）。**升级说明**：之前的版本保留开发的工作区，升级后它们（备注是 `kiln:attempt=…;epoch=…;task=…;kind=develop`）也被当作历史残留回收，其中没有推到远端的改动一起删除（日志写明分支、HEAD 和未提交的文件）；要留的，升级前自己复制出来或推到别的分支。更早（kiln-orca 0.3.6 及之前）的工作区的备注中没有任务类型，连接器不能确认它们的来历，一律跳过（日志中有"跳过旧版本建的工作区"）；人工清理见 #9。测试服务的 docker 用数据目录 `docker/` 下的配置：连接器根据 `DOCKER_CONFIG` / `~/.docker/config.json` 生成（沿用 context，不带其中的凭据），生成不了（例如这个文件不是有效的 JSON）时 Docker 按不可用上报、原因写明哪一步和哪个文件，节点照常执行不需要测试服务的任务，修好后一分钟内自动恢复，不用重启；连接器不会退回用个人配置执行 docker；任务结束时删除测试服务的容器，删除失败时连接器在重启后和每小时的清理中回收（Compose 项目 `kiln-orca-<数据目录标识>-<attempt>`，只回收本数据目录的）。
 
@@ -505,13 +506,13 @@ kiln secret set DOCKERHUB_TOKEN --account your-github-login --env docker-release
 
 ### 7.2 Kiln 自己的镜像：镜像名与隔离验收
 
-Kiln 的镜像发布到 Docker Hub：`docker.io/hewenyulucky/kilnflow`（本仓库，`linux/arm64`、`linux/amd64`）。只用于 Kiln 自己发版，见仓库的 `.kiln/workflows/docker.yml` 与 `deploy/`；设计见 [PLAN #21.1](PLAN.md)（路由到 Outline `06 [K-GH-REL]`）。
+Kiln 的镜像发布到 Docker Hub：`docker.io/hewenyulucky/kilnflow`（本仓库，`linux/arm64`、`linux/amd64`）。只用于 Kiln 自己发版，见仓库的 `.kiln/workflows/docker.yml` 与 `deploy/`；设计见 [06 [K-GH-REL]](spec/06-github-release.md)。
 
 凭据和 #7.1 相同，放在账号级 environment `docker-release` 中（`DOCKERHUB_USERNAME`、`DOCKERHUB_NAMESPACE`、`DOCKERHUB_TOKEN`），只是命名空间是 `hewenyulucky`、镜像名是 `kilnflow`。镜像是公开的，拉取不需要登录。
 
 ### 7.3 Kiln 自己的二进制：release.yml 与 environment `release`
 
-只用于 Kiln 自己发版，见仓库的 `.kiln/workflows/` 与 `deploy/`；设计见 [PLAN #21.1](PLAN.md)（路由到 Outline `06 [K-GH-REL]`）。
+只用于 Kiln 自己发版，见仓库的 `.kiln/workflows/` 与 `deploy/`；设计见 [06 [K-GH-REL]](spec/06-github-release.md)。
 
 ### 7.4 macOS App 签名与公证
 
@@ -614,66 +615,6 @@ development:
 - 受阻（返修轮数用完、交付核对不通过、执行失败、Agent 报告受阻）时在 Issue 或 PR 上说明，`kiln ai dev retry <ID>` 再返修一轮，`kiln ai dev stop <ID>` 终止（释放 Issue，PR 保持原样）。部分完成的 PR 合并后工作项同样受阻（原因写还缺什么，例如要人提供的凭据），条件具备后 `retry` 从最新的默认分支、在新分支 `kiln/dev-<工作项>-r<轮次>` 上开始下一轮实现。
 - `kiln ai dev pause owner/repo` 停止新的领取（已有的工作项照常收尾），`resume` 恢复；`kiln ai dev list [owner/repo] [-n 50]` 看工作项。
 - 评论至多发一次：结果不明的记为 `unknown`，不自动重发。attempt 分支和 checkpoint 12 小时后删除。
-
-### 8.4 外部设计文档（Outline）
-
-把仓库关联到一个 Outline 文档集后，AI 开发（首次开发 / 设计、实现、返修）与审计在**规划任务时**把该文档集冻结成不可变快照，Agent 经 `kiln-orca task doc` 读取；执行机器上不需要任何外部文档凭据。设计见 [PLAN.md](PLAN.md) 路由到的 Outline `09 [K-DOC]`。需要 Outline 的 **API token**（Outline「设置 → API 和访问权限 → 创建 API 密钥」，可留空作用域即完全访问）。
-
-```bash
-# 绑定：token 从标准输入读取（加密保存，只写不读）。collection 是 Outline 文档集的 id（Collection 的 UUID，不是地址里的短 id）
-kiln doc bind owner/repo --base-url https://outline.example.com --collection <collection-uuid> --name 设计
-kiln doc list                 # 列出绑定（不含 token）
-kiln doc unbind owner/repo    # 解绑
-```
-
-- **地址**：`--base-url` 除本机回环地址（`localhost`、`127.0.0.1`、`::1` 等）外必须使用 `https://`，`http://` 只用于本机自部署调试；地址不能包含用户名、密码、查询参数或片段，也不能有控制字符。
-- **在 Dashboard 中查看**：设置 → 仓库，每个仓库（包括已停用的）都有“外部文档”入口。页面只读展示提供方、站点、文档集名称与链接、配置时间和操作者、当前是否已绑定，以及「待决策清单」的配置；token 和密文不会返回浏览器。**保存配置不等于连接正常**：绑定后状态是「已保存 · 未验证」，管理员点“验证读取”才做一次只读检查（列出文档集与文档、抽查一篇最小 id 的文档正文），结果分为「已验证可读取」「已验证 · 空集合」「读取失败」，失败显示固定文案（凭据被拒、无权限、文档集或抽查文档不存在、限流、上游错误、响应不合法、网络或超时）和错误代码，不显示 Outline 返回的原始信息。验证只检查只读绑定，**不测试待决策清单的写 token**。普通页面加载、每 5 秒自动刷新和查看快照正文都不访问 Outline；只有管理员显式点“验证读取”时才访问，一次验证最多 60 秒（查库与外部调用共用扣除 10 秒落库预算后的 50 秒，结论再从同一份总预算派生、最多 10 秒落库，所以总耗时不会超过 60 秒，超时也会显示为「读取失败 / 超时」而不是停留在旧状态；落库被数据库锁挡住时也按这份总预算取消，不会另起一段完整预算）。
-- **AI 工作项 / 请求 / 任务是另一份数据**：它们的页面上展示的是冻结时保存的快照（冻结时间、来源、文档标题、修订号、指纹、原文链接），修改 Outline 或重新绑定**不会**改变历史依据；历史快照没有记录来源时明确标注，不按当前仓库绑定补造。正文默认不加载，点“查看正文”才单独读取那一篇（已读过的会缓存）；正文按保留策略清理后仍显示元数据并注明已清理，不会恢复旧正文。工作项页面还列出关联的开发、返修和审计任务，以及每个任务与**当前工作项**冻结依据的关系（同一份、文档引用一致、领取后关联、迁移前核对一致、没有依据、不一致、无法核对）。指向另一个工作项的任务标为不一致，不会被当成同一份依据。迁移前请求族在重跑时固化依据后，原旧任务仍按固化的依据展示和读取正文。
-
-- **何时冻结**：仓库有绑定时，第一次「选题领取后开始开发 / 设计」、后续「实现」「返修」都会冻结（按工作项只冻结一次，开发与审计读到同一份）；不是 AI 开发 PR 的审计（人提交的 PR、手动全面审计）没有工作项，按**审计请求**冻结自己的快照集；没有绑定时不冻结，管理员之后绑定，在首次真正的开发 / 审计规划时生效。
-- **Agent 读取**：prompt 会列出文档清单（标题 + 修订，按标题和文档 id 排序），Agent 用 `kiln-orca task doc list` / `kiln-orca task doc get <doc_id>` 读正文（经连接器向 Server 要快照）。
-- **失败与重绑**：拉取失败（网络、token 失效、Outline 5xx、文档被移出集合或取消发布）时该次开发 / 审计失败、可稍后重试（不会带着空快照执行）。AI 开发规划遇到永久性的文档读取失败（外部文档不满足冻结条件，或 Outline 返回 400 / 401 / 403 / 404 / 422）时工作项转**受阻**并记录原因：修正文档或绑定后 `kiln ai dev retry <ID>` 继续；网络、超时、5xx、限流等临时失败仍自动重试，不会把工作项打成受阻。已经冻结的在途任务继续读旧快照，重新绑定 / 换新修订不影响它；要让之后的任务用新文档，重新 `bind` 即可。拉取期间如果绑定被改动（重绑、解绑），这次请求直接失败（依据已经不是同一份），下一个事件按新绑定重新冻结。
-- **重跑与过期**：`kiln rerun` 固定使用原请求族的文档依据，不重新拉取文档；迁移前的请求没有记录依据（独立审计）或依据不完整时，要求发起一次新审计。正文已过保留期时，重跑只要有任务真正执行，就在**创建任务之前**以 "快照正文已过保留期清理"（FailedPrecondition）失败，需要发起新的审计（按当前文档重新冻结）；任务全部沿用已有结论（合并队列沿用）时不读取正文，照常创建。重跑与保留清理在同一个事务里用同一把咨询锁，重跑附着已有依据时不会与清理交错。
-- **保留**：文档正文是过程数据，12 小时后清空，保留元数据与引用关系。任务再去读被清理的正文会收到 "快照正文已过保留期清理"（FailedPrecondition），列表仍能列出文档清单。
-- **批量迁移文档与慢文档集**：一次冻结受 10 分钟总预算限制，正文按 8 篇并发读取；同一个去重键的规划在 Server 进程内串行，等待也计入这同一份预算。集合很大（数百篇以上）或 Outline 很慢时，每次重试都可能超时、任务一直失败。批量迁移文档要有可靠的维护窗口——**只 drain AI 执行节点不够**：drain 只停止派发任务，审计规划仍会在建任务之前冻结文档（PR 事件、手动审计都会触发），而且正在进行的冻结还没有落库，Dashboard 上也看不出"排队 / 执行中"。Outline Webhook 已经移除，更不能靠它隔离。可靠步骤：
-  1. 停止 `kiln-server`（SIGTERM）：优雅退出会先停止接纳新的同步规划 / 文档冻结、取消并等待在途冻结结束，然后才关闭数据库。
-  2. 在 Outline 执行批量迁移。
-  3. 重启 `kiln-server`，对这些仓库发起一次审计、或让一个工作项首次冻结，确认整批能在预算内完成。
-
-### 8.5 AI 开发决策同步到「待决策清单」文档（Outline）
-
-AI 开发在交付报告里记录有疑问的决定。给仓库配置一篇专用的 Outline 文档（默认标题「待拍板」）后，Server 会把每次交付的决策**单向追加**到该文档的 `## 待拍板` 标题下（最新的在最上面），方便人集中查看、逐条拍板。它只是通知：不影响工作项状态，不改变 `kiln:hold` 的判定，也不会把文档里人的回复读回来。设计见 [PLAN.md](PLAN.md) 路由到的 Outline `09 [K-DOC]`。
-
-**先做好 ACL 隔离**。写 token 的作用范围决定了最坏情况：它只能改这一篇文档。
-
-1. 在 Outline 建一个**独立、非管理员**的 Member 账号（不要复用任何人的账号），只用于 Kiln 写入。需要给账号一个可登录的登录方式，但不要把它加进任何组。
-2. 在 Outline 把只读设计文档集合（以及其它私有集合）逐个设为**私有**，并在集合和文档两级**移除**这个写账号（以及它可能所在的组）的授权——包括只读文档绑定用的集合，那里同样不该有它的访问权。
-3. 新建一个**独立的私有集合**，在里面建一篇「待拍板」文档。
-4. 只在这一篇文档上给写账号 `read_write` 授权。**不要**给集合级的写权限：集合级授权会让它以后能改这个集合里的任何文档。
-5. 用这个账号创建 **API token**，作用域只保留 `documents.info` 和 `documents.update`。
-6. **上线前验收**（两条都必须过）：
-   - **越权被拒**：用写 token 对只读设计文档集合里的一篇真实文档调用 `documents.update`，必须返回 403（`authorization_error`）；对只读集合的任意文档调用 `documents.info` 同样应当被拒。任何一条返回成功都说明隔离没做到，先停下来修权限。
-   - **marker 原样存活**：Kiln 写一次之后，在 Outline 网页里打开同一篇文档，手工编辑并保存（在条目附近改字即可），再用 `documents.info` 读回正文，确认行内代码里的 marker（形如 `` `kiln-dec:123:wi7:t2:0` ``）逐字未变——Outline 的网页编辑器如果把它拆成普通文本或多段代码，之后就无法再查证条目是否送达。
-7. 验收写入链路：`kiln doc decision-doc set` → 跑一次 AI 开发交付（或等下一次）→ 在 Outline 网页里**手工编辑同一篇文档** → 下一次条目仍能写进去、且手工修改保留（说明冲突重试正常）；再 `kiln doc decision-sync list --repo owner/repo` 确认条目的是 `delivered`。
-
-```bash
-# 设置：token 从标准输入读取（加密保存，只写不读）。doc-id 是目标文档的 UUID
-printf '%s' "$OUTLINE_WRITE_TOKEN" | kiln doc decision-doc set owner/repo --doc-id <doc-uuid> --base-url https://outline.example.com
-kiln doc decision-doc list                     # 列出配置（不含 token），带待处理 / 结果不明的条目数
-kiln doc decision-doc clear owner/repo        # 清除配置（未写入的条目取消、可能已写的转为 unknown）
-
-kiln doc decision-sync list --repo owner/repo --state unknown   # 查看结果不明 / 待处理的条目
-kiln doc decision-sync reconcile <id>                           # 只读查证：文档里已有该条目的标识就记为 delivered
-kiln doc decision-sync resolve <id> --state cancelled --note "确认不需要"   # 人确认后结案
-```
-
-- **没有配置时不做事**：仓库没有配置「待决策清单」文档时，同步完全跳过，不影响原有的交付流程。
-- **地址**：与只读绑定相同，`--base-url` 非本机地址必须是 `https://`（本机回环地址允许 `http://`）。
-- **至多写一次**：追加到外部文档没有幂等键。Server 先在一个事务里登记意图（与交付报告同一个事务，失败会让这次结果记录整体回滚），真正写入前先提交"尝试中"，写入结果不明（网络错误、5xx、响应无法确认）时只做**只读**查证，绝不重发。结果不明（`unknown`）的条目需要人用 `decision-sync reconcile` 查证，或用 `resolve` 结案。
-- **冲突与限流**：有人在 Outline 同时编辑时（409）会重新读取、把条目插到最新内容里再写，最多 3 次；Outline 限流（429）时按 `Retry-After` 退避，尊重服务端给的等待时间（最多 24 小时）。
-- **错误信息**：列表和 `last_error` 里只有 HTTP 状态码、白名单内的 Outline 错误码和固定文案，不会出现 Outline 返回的原始 `message`（可能夹带 token 或正文），也不会有 token。
-- **换文档**：换 `--doc-id` 或 `--base-url` 时，旧文档上还没写的条目会被取消、可能已写的转为 `unknown`；只换 token 不影响队列。地址按规范化后的形式比较，大小写、默认端口、结尾斜杠不同不算换文档。文档接近 Outline 的推荐篇幅（约 25 万 UTF-16 单位）时 `list` 会显示 `doc_near_limit`，请轮转到新文档；超过上限（约 150 万）的条目会直接取消。
-- **保留**：同步状态（结果、时间、原因）和配置长期保留；文档正文归 Outline 管理，Kiln 不保存副本。
 
 ## 9. 排查
 

@@ -28,7 +28,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1/runnerv1connect"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	"github.com/hewenyu/kilnflow.dev/internal/db"
-	"github.com/hewenyu/kilnflow.dev/internal/docprovider"
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
@@ -37,8 +36,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aidev"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/decisioninbox"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/docsync"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/review"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
@@ -134,14 +131,12 @@ type Server struct {
 	ai      *ai.Core
 	reviews *review.Reviews
 	aiDev   *aidev.Service
-	// decisionInbox 把 AI 开发的决策疑难点单向同步到 Outline「待拍板」清单。
-	decisionInbox *decisioninbox.Service
 	// admin 执行管理操作（CLI 和 Dashboard 共用），dashboard 是 Web 界面。
 	admin     *admin.Service
 	dashboard *web.Dashboard
 	// retention 按保留策略清理过程数据（日志、产物等，PLAN #10.3）。
 	retention *retention.Collector
-	// ops 是同步操作（AI 规划、文档冻结）的生命周期门闩：信号退出、HTTP 异常退出与 Close 都先停止接纳并取消在途操作，
+	// ops 是同步操作（AI 规划）的生命周期门闩：信号退出、HTTP 异常退出与 Close 都先停止接纳并取消在途操作，
 	// 再等在途操作结束、关闭数据库（审计后的修正）。
 	ops *opGate
 }
@@ -251,17 +246,8 @@ func (s *Server) init(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// 外部设计文档快照：按仓库绑定的 Outline 文档集冻结，供 AI 开发与审计读取。
-	docs := docsync.New(docsync.Deps{DB: s.db, MasterKey: s.cfg.MasterKey, BaseCtx: s.ops.Context(), Track: s.ops.Track})
-	// 「待拍板」清单同步：用仓库配置的独立受限写 token 往一篇专用文档追加 AI 开发的决策疑难点。
-	s.decisionInbox = decisioninbox.New(decisioninbox.Deps{
-		DB: s.db, MasterKey: s.cfg.MasterKey, BaseCtx: s.ops.Context(), Track: s.ops.Track,
-		Writer: func(baseURL, token string) (docprovider.DocumentWriter, error) {
-			return docprovider.NewOutline(docprovider.Config{BaseURL: baseURL, Token: token})
-		},
-	})
 	s.aiDev = aidev.New(aidev.Deps{
-		DB: s.db, Docs: docs, Forge: aidev.ForgeFunc(forgeFor), TokenForge: tokenForge, GitHub: s.gh, CIResults: ciResults{}, Outbox: s.outbox, Hub: s.hub, Log: s.log,
+		DB: s.db, Forge: aidev.ForgeFunc(forgeFor), TokenForge: tokenForge, GitHub: s.gh, CIResults: ciResults{}, Outbox: s.outbox, Hub: s.hub, Log: s.log,
 		HoldLabel: mergecfg.HoldLabel, ReleaseSkipLabel: autotag.LabelSkip, BranchTTL: s.cfg.Retention,
 		CheckSelf: s.checkSelf,
 		PullRecorded: func(ctx context.Context, tx pgx.Tx, repoID int64, pr int) error {
@@ -280,13 +266,11 @@ func (s *Server) init(ctx context.Context) error {
 		Types: ai.NewRegistry(review.NewType(s.outbox, s.outbox), s.aiDev.TaskType()),
 	})
 	s.aiDev.SetCore(s.ai)
-	s.aiDev.SetDecisionInbox(s.decisionInbox)
 	s.ai.SetDevHandler(s.aiDev)
-	s.ai.SetDocs(docs)
 	s.ai.SetIdleHook(s.aiDev.RunnerIdle)
 	s.ai.SetVerifications(ciVerifications{db: s.db, logs: s.logs, publicURL: s.cfg.PublicURL})
 	s.reviews = review.New(review.Deps{
-		DB: s.db, GitHub: s.gh, Core: s.ai, Git: git, Docs: docs, UpdatedFrom: mergequeue.UpdatedFrom, Log: s.log,
+		DB: s.db, GitHub: s.gh, Core: s.ai, Git: git, UpdatedFrom: mergequeue.UpdatedFrom, Log: s.log,
 		BaseCtx: s.ops.Context(), Track: s.ops.Track,
 	})
 	s.outboxWorker.Handle(ai.KindTaskCheck, s.ai.DeliverTaskCheck)
@@ -294,10 +278,6 @@ func (s *Server) init(ctx context.Context) error {
 	s.outboxWorker.Handle(review.KindPRReview, review.NewPublisher(s.db, s.gh, s.cfg.PublicURL).Deliver)
 	s.outboxWorker.HandleDead(review.KindPRReview, review.OnDead)
 	s.outboxWorker.Handle(aidev.KindRepo, s.aiDev.HandleOutbox)
-	s.outboxWorker.Handle(decisioninbox.KindWake, func(context.Context, []byte) error {
-		s.decisionInbox.Wake()
-		return nil
-	})
 
 	// 合并
 	s.mergeQueue = mergequeue.New(mergequeue.Deps{
@@ -330,8 +310,7 @@ func (s *Server) init(ctx context.Context) error {
 	}, retention.Deps{DB: s.db, CAS: s.cas, Logs: s.logs, Log: s.log, Purgers: []retention.Purger{s.ai}})
 	s.admin = admin.New(admin.Config{MasterKey: s.cfg.MasterKey}, admin.Deps{
 		DB: s.db, Engine: s.engine, Planner: s.planner, Ingest: s.ingest, Logs: s.logs, CAS: s.cas, MergeQueue: s.mergeQueue, AutoTag: s.autoTag,
-		AIDev: s.aiDev, AI: s.ai, Reviews: s.reviews, DecisionInbox: s.decisionInbox,
-		BaseCtx: s.ops.Context(), Track: s.ops.Track,
+		AIDev: s.aiDev, AI: s.ai, Reviews: s.reviews,
 		OutboxRetryHooks: map[string]outbox.RetryHook{review.KindPRReview: review.OnRetry},
 		Hub:              s.hub, Log: s.log,
 	})
@@ -345,7 +324,7 @@ func (s *Server) init(ctx context.Context) error {
 		LeaseTTL:           s.cfg.LeaseTTL,
 		AILeaseTTL:         s.cfg.AILeaseTTL,
 		AcquireLongPoll:    s.cfg.AcquireLongPoll,
-	}, web.Deps{DB: s.db, Admin: s.admin, AI: s.ai, Keys: s.keys, Log: s.log, AppSlug: s.appSlug})
+	}, web.Deps{DB: s.db, Admin: s.admin, Keys: s.keys, Log: s.log, AppSlug: s.appSlug})
 	return err
 }
 
@@ -538,7 +517,7 @@ func (a aiDevEvents) PullHead(ctx context.Context, repoID int64, pr int, head st
 	return a.s.HandlePullHead(ctx, repoID, pr, head)
 }
 
-// Close 停止接纳新的同步规划 / 文档冻结、取消在途操作，等它们结束后关闭数据库。
+// Close 停止接纳新的同步规划、取消在途操作，等它们结束后关闭数据库。
 func (s *Server) Close() {
 	s.ops.Close()
 	s.db.Close()
@@ -645,7 +624,7 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-// Run 启动后台循环和 HTTP 服务，直到 ctx 结束。返回前先停止接纳并取消进行中的同步规划 / 文档冻结，再停止后台循环并等它们退出；
+// Run 启动后台循环和 HTTP 服务，直到 ctx 结束。返回前先停止接纳并取消进行中的同步规划，再停止后台循环并等它们退出；
 // 数据库要等 Close 里等完在途同步操作后才关闭（审计后的修正）。
 func (s *Server) Run(ctx context.Context) error {
 	if err := s.engine.ExtendLeasesOnStartup(ctx); err != nil {
@@ -684,7 +663,6 @@ func (s *Server) Run(ctx context.Context) error {
 	wg.Go(func() { s.mergeQueue.Run(bgCtx) })
 	wg.Go(func() { s.autoTag.Run(bgCtx) })
 	wg.Go(func() { s.aiDev.Run(bgCtx) })
-	wg.Go(func() { s.decisionInbox.Run(bgCtx) })
 
 	srv := &http.Server{Addr: s.cfg.Listen, Handler: logRequests(s.log, s.Handler()), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
 	return serveHTTP(ctx, srv, shutdownGrace, shutdownTimeout, func() {
@@ -695,7 +673,7 @@ func (s *Server) Run(ctx context.Context) error {
 // serveHTTP 运行 srv 直到 ctx 结束，然后优雅退出：先等进行中的请求自然结束 grace，再取消仍未结束的请求的 ctx
 // （主要是 Runner 的长轮询），最多共等 timeout。请求的 ctx 不随 ctx 立即取消（WithoutCancel），已经开始的上传、提交结果
 // 有机会完成。started 在开始监听后调用；stopping 在开始优雅退出（等待 Shutdown）之前调用，用来先停止接纳并取消在途的
-// 同步规划 / 文档冻结，免得关闭时要等它们跑满预算。监听失败时返回错误。
+// 同步规划，免得关闭时要等它们跑满预算。监听失败时返回错误。
 func serveHTTP(ctx context.Context, srv *http.Server, grace, timeout time.Duration, started, stopping func()) error {
 	reqCtx, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelRequests()

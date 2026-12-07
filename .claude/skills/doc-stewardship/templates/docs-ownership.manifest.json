@@ -1,0 +1,42 @@
+{
+  "//": "Starter ownership manifest (v1) for docs-context.mjs. Copy to scripts/governance/docs-ownership.manifest.json, or split into package fragments loaded via repeatable --manifest globs. All paths are relative to the repository root.",
+  "version": 1,
+  "roles": {
+    "doc-steward": [
+      "docs/AGENTS.md"
+    ]
+  },
+  "owners": [
+    {
+      "id": "cli-contract",
+      "paths": [
+        "cmd/**",
+        "packages/cli/src/**"
+      ],
+      "exclude": [
+        "**/*_test.go",
+        "**/*.test.ts"
+      ],
+      "docs": [
+        "docs/cli.md"
+      ],
+      "read": [
+        "docs/architecture.md"
+      ]
+    },
+    {
+      "id": "storage-engine",
+      "paths": [
+        "internal/storage/**",
+        "packages/storage/src/**"
+      ],
+      "exclude": [
+        "**/*_test.go",
+        "**/*.test.ts"
+      ],
+      "docs": [
+        "docs/architecture.md"
+      ]
+    }
+  ]
+}

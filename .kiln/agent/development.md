@@ -108,9 +108,12 @@ Worker 报告“完成”不等于整个任务完成。
 
 ## 6. 设计与实现
 
-先阅读 AGENTS.md（含已确认决定 C1–C23 与代码约定）、任务提供的冻结 Outline
-外部设计文档快照（用 kiln-orca task doc list 列出、kiln-orca task doc get <doc_id>
-按需读取正文；历史 PLAN #x.y 的映射见 docs/PLAN.md）以及当前源码实现。
+先阅读 AGENTS.md、docs/decisions.md（已确认决定 C1–C23 的正文）、与改动相关的
+docs/spec/ 规格（目录和历史 PLAN #x.y 的映射见 docs/PLAN.md；
+node scripts/governance/docs-context.mjs --context <路径...> 按路径列出要读的文档）
+以及当前源码实现。动手设计之前先查决策记录：
+rg -l -i "<模块或概念>" .agents/notes/{implemented,rejected,proposed}，
+被否决的方案没有新证据不再提。
 
 - 设计说明必须覆盖关键状态、数据流、错误处理和验证方式。
 - 组件依赖在构造时显式注入，不新增包级可变状态。
@@ -124,12 +127,18 @@ Worker 报告“完成”不等于整个任务完成。
 confirmed_decision 和对应编号，交由 Kiln 的 kiln:hold 流程处理，
 不能悄悄绕过。
 
-外部正式活规格由维护者在 Outline 维护，代码 PR 不修改 docs/PLAN.md（路由索引）或 Outline 活规格。
-有疑问的决策与受阻摘要按协议写入交付报告的 design.decisions / handoff，
-由 Server 单向同步到 Outline 待决策清单。
-部署、配置或使用方式变化时同步 docs/DEPLOY.md；
-workflow 语法或表达式变化时同步 docs/WORKFLOW.md。
-不为没有变化的行为制造文档改动。
+文档和代码在同一个 PR 里更新，分工见 docs/AGENTS.md：
+- 设计、领域边界、状态机或协议语义变化时更新 docs/spec/ 中对应的规格；
+- 部署、配置或使用方式变化时更新 docs/DEPLOY.md；
+- workflow 语法或表达式变化时更新 docs/WORKFLOW.md。
+docs/ 只写现状，不写历史、计划和推导过程。不为没有变化的行为制造文档改动。
+
+有疑问的决策与受阻摘要按协议写入交付报告的 design.decisions / handoff。
+其中非平凡的决定（新能力、新依赖、接口、数据格式、流程规则、
+在真实备选之间做选择）另写成 .agents/notes/ 下的决策记录并随 PR 提交，
+格式和门槛见 .agents/notes/README.md；先交付设计 PR 时，
+设计写成 .agents/notes/proposed/ 下的记录，实现合入时移到 implemented/。
+提交前运行 make lint-docs。
 
 ## 7. 全面审计并修复任务的额外要求
 

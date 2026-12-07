@@ -201,7 +201,7 @@ func TestServeHTTPShutdown(t *testing.T) {
 	}
 }
 
-// TestServeHTTPStopping：开始优雅退出与监听失败时都先调用 stopping（停止接纳同步规划 / 文档冻结），再关停服务。
+// TestServeHTTPStopping：开始优雅退出与监听失败时都先调用 stopping（停止接纳同步规划），再关停服务。
 func TestServeHTTPStopping(t *testing.T) {
 	t.Parallel()
 	t.Run("ctx 结束", func(t *testing.T) {

@@ -16,7 +16,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aispec"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/docsync"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/shorten"
 )
@@ -229,16 +228,6 @@ func (s *Service) planFix(ctx context.Context, repo *store.Repo, w *WorkItem) er
 	if err != nil {
 		return err
 	}
-	docs, err := s.docsFor(ctx, repo.ID, w.ID)
-	if err != nil {
-		if !docsync.IsPermanentError(err) {
-			return err // 临时失败：下一轮重试，不能把工作项打成受阻
-		}
-		return s.db.Tx(ctx, func(tx pgx.Tx) error {
-			_, e := s.transition(ctx, tx, w, EvExecFailed, "无法拉取设计文档："+err.Error(), "")
-			return e
-		})
-	}
 	var findings []aispec.DevFinding
 	var ci []string
 	if w.PRNumber != nil {
@@ -272,7 +261,7 @@ func (s *Service) planFix(ctx context.Context, repo *store.Repo, w *WorkItem) er
 			WorkItemID: w.ID, Branch: w.Branch(), BaseRef: w.BaseRef, PRNumber: pr, Issues: issues, Findings: findings, CIFailures: ci,
 			Handoff: handoff, Round: w.FixRounds, RequirementsChanged: changed || w.RequirementsChanged, Services: cfg.Services(),
 			PlatformTools: tools, Repositories: cfg.Repositories(), MaxFixRounds: w.MaxFixRounds,
-			Phase: w.Phase, ImplRound: w.ImplRound, DesignPR: derefInt(w.DesignPR), DesignSHA: w.DesignSHA, Conflict: conflict, Docs: docs,
+			Phase: w.Phase, ImplRound: w.ImplRound, DesignPR: derefInt(w.DesignPR), DesignSHA: w.DesignSHA, Conflict: conflict,
 		},
 	})
 	if err != nil {

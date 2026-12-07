@@ -1,4 +1,4 @@
-// Package endpoint 校验 Kiln 访问的外部服务地址（npm registry、HTTP 上传、Outline、OCI registry）：
+// Package endpoint 校验 Kiln 访问的外部服务地址（npm registry、HTTP 上传、OCI registry）：
 // 必须有主机名、不能带用户信息、查询参数或 fragment，并且必须是 https（本机地址除外）。
 // 这些规则只在这里定义一次，各协议包给出自己的称呼（what）以便错误信息说清楚是哪个配置。
 package endpoint

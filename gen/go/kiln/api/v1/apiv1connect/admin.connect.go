@@ -157,33 +157,6 @@ const (
 	// AdminServiceListNpmAccountsProcedure is the fully-qualified name of the AdminService's
 	// ListNpmAccounts RPC.
 	AdminServiceListNpmAccountsProcedure = "/kiln.api.v1.AdminService/ListNpmAccounts"
-	// AdminServiceListDocBindingsProcedure is the fully-qualified name of the AdminService's
-	// ListDocBindings RPC.
-	AdminServiceListDocBindingsProcedure = "/kiln.api.v1.AdminService/ListDocBindings"
-	// AdminServiceBindDocCollectionProcedure is the fully-qualified name of the AdminService's
-	// BindDocCollection RPC.
-	AdminServiceBindDocCollectionProcedure = "/kiln.api.v1.AdminService/BindDocCollection"
-	// AdminServiceUnbindDocCollectionProcedure is the fully-qualified name of the AdminService's
-	// UnbindDocCollection RPC.
-	AdminServiceUnbindDocCollectionProcedure = "/kiln.api.v1.AdminService/UnbindDocCollection"
-	// AdminServiceSetDecisionDocProcedure is the fully-qualified name of the AdminService's
-	// SetDecisionDoc RPC.
-	AdminServiceSetDecisionDocProcedure = "/kiln.api.v1.AdminService/SetDecisionDoc"
-	// AdminServiceClearDecisionDocProcedure is the fully-qualified name of the AdminService's
-	// ClearDecisionDoc RPC.
-	AdminServiceClearDecisionDocProcedure = "/kiln.api.v1.AdminService/ClearDecisionDoc"
-	// AdminServiceListDecisionDocsProcedure is the fully-qualified name of the AdminService's
-	// ListDecisionDocs RPC.
-	AdminServiceListDecisionDocsProcedure = "/kiln.api.v1.AdminService/ListDecisionDocs"
-	// AdminServiceListDecisionSyncsProcedure is the fully-qualified name of the AdminService's
-	// ListDecisionSyncs RPC.
-	AdminServiceListDecisionSyncsProcedure = "/kiln.api.v1.AdminService/ListDecisionSyncs"
-	// AdminServiceReconcileDecisionSyncProcedure is the fully-qualified name of the AdminService's
-	// ReconcileDecisionSync RPC.
-	AdminServiceReconcileDecisionSyncProcedure = "/kiln.api.v1.AdminService/ReconcileDecisionSync"
-	// AdminServiceResolveDecisionSyncProcedure is the fully-qualified name of the AdminService's
-	// ResolveDecisionSync RPC.
-	AdminServiceResolveDecisionSyncProcedure = "/kiln.api.v1.AdminService/ResolveDecisionSync"
 	// AdminServiceListMergeQueueProcedure is the fully-qualified name of the AdminService's
 	// ListMergeQueue RPC.
 	AdminServiceListMergeQueueProcedure = "/kiln.api.v1.AdminService/ListMergeQueue"
@@ -281,19 +254,6 @@ type AdminServiceClient interface {
 	SetNpmAccount(context.Context, *connect.Request[v1.SetNpmAccountRequest]) (*connect.Response[v1.SetNpmAccountResponse], error)
 	DeleteNpmAccount(context.Context, *connect.Request[v1.DeleteNpmAccountRequest]) (*connect.Response[v1.DeleteNpmAccountResponse], error)
 	ListNpmAccounts(context.Context, *connect.Request[v1.ListNpmAccountsRequest]) (*connect.Response[v1.ListNpmAccountsResponse], error)
-	// 外部设计文档绑定：把仓库关联到第三方文档集（首期 Outline），API token 只写不读、由 Server 加密保存。
-	ListDocBindings(context.Context, *connect.Request[v1.ListDocBindingsRequest]) (*connect.Response[v1.ListDocBindingsResponse], error)
-	BindDocCollection(context.Context, *connect.Request[v1.BindDocCollectionRequest]) (*connect.Response[v1.BindDocCollectionResponse], error)
-	UnbindDocCollection(context.Context, *connect.Request[v1.UnbindDocCollectionRequest]) (*connect.Response[v1.UnbindDocCollectionResponse], error)
-	// 待决策清单：AI 开发的决策疑难点单向同步到一篇独立的 Outline 文档。
-	SetDecisionDoc(context.Context, *connect.Request[v1.SetDecisionDocRequest]) (*connect.Response[v1.SetDecisionDocResponse], error)
-	ClearDecisionDoc(context.Context, *connect.Request[v1.ClearDecisionDocRequest]) (*connect.Response[v1.ClearDecisionDocResponse], error)
-	ListDecisionDocs(context.Context, *connect.Request[v1.ListDecisionDocsRequest]) (*connect.Response[v1.ListDecisionDocsResponse], error)
-	ListDecisionSyncs(context.Context, *connect.Request[v1.ListDecisionSyncsRequest]) (*connect.Response[v1.ListDecisionSyncsResponse], error)
-	// ReconcileDecisionSync 对 unknown / attempted 的条目做一次只读查证，绝不重写文档。
-	ReconcileDecisionSync(context.Context, *connect.Request[v1.ReconcileDecisionSyncRequest]) (*connect.Response[v1.ReconcileDecisionSyncResponse], error)
-	// ResolveDecisionSync 人工把 unknown 的条目结案为 delivered / cancelled，必须写明原因。
-	ResolveDecisionSync(context.Context, *connect.Request[v1.ResolveDecisionSyncRequest]) (*connect.Response[v1.ResolveDecisionSyncResponse], error)
 	// 合并队列（PLAN #28）：入队和移除等同于给 PR 加上、去掉 label kiln:merge。
 	ListMergeQueue(context.Context, *connect.Request[v1.ListMergeQueueRequest]) (*connect.Response[v1.ListMergeQueueResponse], error)
 	AddToMergeQueue(context.Context, *connect.Request[v1.AddToMergeQueueRequest]) (*connect.Response[v1.AddToMergeQueueResponse], error)
@@ -596,60 +556,6 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("ListNpmAccounts")),
 			connect.WithClientOptions(opts...),
 		),
-		listDocBindings: connect.NewClient[v1.ListDocBindingsRequest, v1.ListDocBindingsResponse](
-			httpClient,
-			baseURL+AdminServiceListDocBindingsProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ListDocBindings")),
-			connect.WithClientOptions(opts...),
-		),
-		bindDocCollection: connect.NewClient[v1.BindDocCollectionRequest, v1.BindDocCollectionResponse](
-			httpClient,
-			baseURL+AdminServiceBindDocCollectionProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("BindDocCollection")),
-			connect.WithClientOptions(opts...),
-		),
-		unbindDocCollection: connect.NewClient[v1.UnbindDocCollectionRequest, v1.UnbindDocCollectionResponse](
-			httpClient,
-			baseURL+AdminServiceUnbindDocCollectionProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("UnbindDocCollection")),
-			connect.WithClientOptions(opts...),
-		),
-		setDecisionDoc: connect.NewClient[v1.SetDecisionDocRequest, v1.SetDecisionDocResponse](
-			httpClient,
-			baseURL+AdminServiceSetDecisionDocProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("SetDecisionDoc")),
-			connect.WithClientOptions(opts...),
-		),
-		clearDecisionDoc: connect.NewClient[v1.ClearDecisionDocRequest, v1.ClearDecisionDocResponse](
-			httpClient,
-			baseURL+AdminServiceClearDecisionDocProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ClearDecisionDoc")),
-			connect.WithClientOptions(opts...),
-		),
-		listDecisionDocs: connect.NewClient[v1.ListDecisionDocsRequest, v1.ListDecisionDocsResponse](
-			httpClient,
-			baseURL+AdminServiceListDecisionDocsProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ListDecisionDocs")),
-			connect.WithClientOptions(opts...),
-		),
-		listDecisionSyncs: connect.NewClient[v1.ListDecisionSyncsRequest, v1.ListDecisionSyncsResponse](
-			httpClient,
-			baseURL+AdminServiceListDecisionSyncsProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ListDecisionSyncs")),
-			connect.WithClientOptions(opts...),
-		),
-		reconcileDecisionSync: connect.NewClient[v1.ReconcileDecisionSyncRequest, v1.ReconcileDecisionSyncResponse](
-			httpClient,
-			baseURL+AdminServiceReconcileDecisionSyncProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ReconcileDecisionSync")),
-			connect.WithClientOptions(opts...),
-		),
-		resolveDecisionSync: connect.NewClient[v1.ResolveDecisionSyncRequest, v1.ResolveDecisionSyncResponse](
-			httpClient,
-			baseURL+AdminServiceResolveDecisionSyncProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ResolveDecisionSync")),
-			connect.WithClientOptions(opts...),
-		),
 		listMergeQueue: connect.NewClient[v1.ListMergeQueueRequest, v1.ListMergeQueueResponse](
 			httpClient,
 			baseURL+AdminServiceListMergeQueueProcedure,
@@ -772,15 +678,6 @@ type adminServiceClient struct {
 	setNpmAccount            *connect.Client[v1.SetNpmAccountRequest, v1.SetNpmAccountResponse]
 	deleteNpmAccount         *connect.Client[v1.DeleteNpmAccountRequest, v1.DeleteNpmAccountResponse]
 	listNpmAccounts          *connect.Client[v1.ListNpmAccountsRequest, v1.ListNpmAccountsResponse]
-	listDocBindings          *connect.Client[v1.ListDocBindingsRequest, v1.ListDocBindingsResponse]
-	bindDocCollection        *connect.Client[v1.BindDocCollectionRequest, v1.BindDocCollectionResponse]
-	unbindDocCollection      *connect.Client[v1.UnbindDocCollectionRequest, v1.UnbindDocCollectionResponse]
-	setDecisionDoc           *connect.Client[v1.SetDecisionDocRequest, v1.SetDecisionDocResponse]
-	clearDecisionDoc         *connect.Client[v1.ClearDecisionDocRequest, v1.ClearDecisionDocResponse]
-	listDecisionDocs         *connect.Client[v1.ListDecisionDocsRequest, v1.ListDecisionDocsResponse]
-	listDecisionSyncs        *connect.Client[v1.ListDecisionSyncsRequest, v1.ListDecisionSyncsResponse]
-	reconcileDecisionSync    *connect.Client[v1.ReconcileDecisionSyncRequest, v1.ReconcileDecisionSyncResponse]
-	resolveDecisionSync      *connect.Client[v1.ResolveDecisionSyncRequest, v1.ResolveDecisionSyncResponse]
 	listMergeQueue           *connect.Client[v1.ListMergeQueueRequest, v1.ListMergeQueueResponse]
 	addToMergeQueue          *connect.Client[v1.AddToMergeQueueRequest, v1.AddToMergeQueueResponse]
 	removeFromMergeQueue     *connect.Client[v1.RemoveFromMergeQueueRequest, v1.RemoveFromMergeQueueResponse]
@@ -1020,51 +917,6 @@ func (c *adminServiceClient) ListNpmAccounts(ctx context.Context, req *connect.R
 	return c.listNpmAccounts.CallUnary(ctx, req)
 }
 
-// ListDocBindings calls kiln.api.v1.AdminService.ListDocBindings.
-func (c *adminServiceClient) ListDocBindings(ctx context.Context, req *connect.Request[v1.ListDocBindingsRequest]) (*connect.Response[v1.ListDocBindingsResponse], error) {
-	return c.listDocBindings.CallUnary(ctx, req)
-}
-
-// BindDocCollection calls kiln.api.v1.AdminService.BindDocCollection.
-func (c *adminServiceClient) BindDocCollection(ctx context.Context, req *connect.Request[v1.BindDocCollectionRequest]) (*connect.Response[v1.BindDocCollectionResponse], error) {
-	return c.bindDocCollection.CallUnary(ctx, req)
-}
-
-// UnbindDocCollection calls kiln.api.v1.AdminService.UnbindDocCollection.
-func (c *adminServiceClient) UnbindDocCollection(ctx context.Context, req *connect.Request[v1.UnbindDocCollectionRequest]) (*connect.Response[v1.UnbindDocCollectionResponse], error) {
-	return c.unbindDocCollection.CallUnary(ctx, req)
-}
-
-// SetDecisionDoc calls kiln.api.v1.AdminService.SetDecisionDoc.
-func (c *adminServiceClient) SetDecisionDoc(ctx context.Context, req *connect.Request[v1.SetDecisionDocRequest]) (*connect.Response[v1.SetDecisionDocResponse], error) {
-	return c.setDecisionDoc.CallUnary(ctx, req)
-}
-
-// ClearDecisionDoc calls kiln.api.v1.AdminService.ClearDecisionDoc.
-func (c *adminServiceClient) ClearDecisionDoc(ctx context.Context, req *connect.Request[v1.ClearDecisionDocRequest]) (*connect.Response[v1.ClearDecisionDocResponse], error) {
-	return c.clearDecisionDoc.CallUnary(ctx, req)
-}
-
-// ListDecisionDocs calls kiln.api.v1.AdminService.ListDecisionDocs.
-func (c *adminServiceClient) ListDecisionDocs(ctx context.Context, req *connect.Request[v1.ListDecisionDocsRequest]) (*connect.Response[v1.ListDecisionDocsResponse], error) {
-	return c.listDecisionDocs.CallUnary(ctx, req)
-}
-
-// ListDecisionSyncs calls kiln.api.v1.AdminService.ListDecisionSyncs.
-func (c *adminServiceClient) ListDecisionSyncs(ctx context.Context, req *connect.Request[v1.ListDecisionSyncsRequest]) (*connect.Response[v1.ListDecisionSyncsResponse], error) {
-	return c.listDecisionSyncs.CallUnary(ctx, req)
-}
-
-// ReconcileDecisionSync calls kiln.api.v1.AdminService.ReconcileDecisionSync.
-func (c *adminServiceClient) ReconcileDecisionSync(ctx context.Context, req *connect.Request[v1.ReconcileDecisionSyncRequest]) (*connect.Response[v1.ReconcileDecisionSyncResponse], error) {
-	return c.reconcileDecisionSync.CallUnary(ctx, req)
-}
-
-// ResolveDecisionSync calls kiln.api.v1.AdminService.ResolveDecisionSync.
-func (c *adminServiceClient) ResolveDecisionSync(ctx context.Context, req *connect.Request[v1.ResolveDecisionSyncRequest]) (*connect.Response[v1.ResolveDecisionSyncResponse], error) {
-	return c.resolveDecisionSync.CallUnary(ctx, req)
-}
-
 // ListMergeQueue calls kiln.api.v1.AdminService.ListMergeQueue.
 func (c *adminServiceClient) ListMergeQueue(ctx context.Context, req *connect.Request[v1.ListMergeQueueRequest]) (*connect.Response[v1.ListMergeQueueResponse], error) {
 	return c.listMergeQueue.CallUnary(ctx, req)
@@ -1185,19 +1037,6 @@ type AdminServiceHandler interface {
 	SetNpmAccount(context.Context, *connect.Request[v1.SetNpmAccountRequest]) (*connect.Response[v1.SetNpmAccountResponse], error)
 	DeleteNpmAccount(context.Context, *connect.Request[v1.DeleteNpmAccountRequest]) (*connect.Response[v1.DeleteNpmAccountResponse], error)
 	ListNpmAccounts(context.Context, *connect.Request[v1.ListNpmAccountsRequest]) (*connect.Response[v1.ListNpmAccountsResponse], error)
-	// 外部设计文档绑定：把仓库关联到第三方文档集（首期 Outline），API token 只写不读、由 Server 加密保存。
-	ListDocBindings(context.Context, *connect.Request[v1.ListDocBindingsRequest]) (*connect.Response[v1.ListDocBindingsResponse], error)
-	BindDocCollection(context.Context, *connect.Request[v1.BindDocCollectionRequest]) (*connect.Response[v1.BindDocCollectionResponse], error)
-	UnbindDocCollection(context.Context, *connect.Request[v1.UnbindDocCollectionRequest]) (*connect.Response[v1.UnbindDocCollectionResponse], error)
-	// 待决策清单：AI 开发的决策疑难点单向同步到一篇独立的 Outline 文档。
-	SetDecisionDoc(context.Context, *connect.Request[v1.SetDecisionDocRequest]) (*connect.Response[v1.SetDecisionDocResponse], error)
-	ClearDecisionDoc(context.Context, *connect.Request[v1.ClearDecisionDocRequest]) (*connect.Response[v1.ClearDecisionDocResponse], error)
-	ListDecisionDocs(context.Context, *connect.Request[v1.ListDecisionDocsRequest]) (*connect.Response[v1.ListDecisionDocsResponse], error)
-	ListDecisionSyncs(context.Context, *connect.Request[v1.ListDecisionSyncsRequest]) (*connect.Response[v1.ListDecisionSyncsResponse], error)
-	// ReconcileDecisionSync 对 unknown / attempted 的条目做一次只读查证，绝不重写文档。
-	ReconcileDecisionSync(context.Context, *connect.Request[v1.ReconcileDecisionSyncRequest]) (*connect.Response[v1.ReconcileDecisionSyncResponse], error)
-	// ResolveDecisionSync 人工把 unknown 的条目结案为 delivered / cancelled，必须写明原因。
-	ResolveDecisionSync(context.Context, *connect.Request[v1.ResolveDecisionSyncRequest]) (*connect.Response[v1.ResolveDecisionSyncResponse], error)
 	// 合并队列（PLAN #28）：入队和移除等同于给 PR 加上、去掉 label kiln:merge。
 	ListMergeQueue(context.Context, *connect.Request[v1.ListMergeQueueRequest]) (*connect.Response[v1.ListMergeQueueResponse], error)
 	AddToMergeQueue(context.Context, *connect.Request[v1.AddToMergeQueueRequest]) (*connect.Response[v1.AddToMergeQueueResponse], error)
@@ -1496,60 +1335,6 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("ListNpmAccounts")),
 		connect.WithHandlerOptions(opts...),
 	)
-	adminServiceListDocBindingsHandler := connect.NewUnaryHandler(
-		AdminServiceListDocBindingsProcedure,
-		svc.ListDocBindings,
-		connect.WithSchema(adminServiceMethods.ByName("ListDocBindings")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceBindDocCollectionHandler := connect.NewUnaryHandler(
-		AdminServiceBindDocCollectionProcedure,
-		svc.BindDocCollection,
-		connect.WithSchema(adminServiceMethods.ByName("BindDocCollection")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceUnbindDocCollectionHandler := connect.NewUnaryHandler(
-		AdminServiceUnbindDocCollectionProcedure,
-		svc.UnbindDocCollection,
-		connect.WithSchema(adminServiceMethods.ByName("UnbindDocCollection")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceSetDecisionDocHandler := connect.NewUnaryHandler(
-		AdminServiceSetDecisionDocProcedure,
-		svc.SetDecisionDoc,
-		connect.WithSchema(adminServiceMethods.ByName("SetDecisionDoc")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceClearDecisionDocHandler := connect.NewUnaryHandler(
-		AdminServiceClearDecisionDocProcedure,
-		svc.ClearDecisionDoc,
-		connect.WithSchema(adminServiceMethods.ByName("ClearDecisionDoc")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceListDecisionDocsHandler := connect.NewUnaryHandler(
-		AdminServiceListDecisionDocsProcedure,
-		svc.ListDecisionDocs,
-		connect.WithSchema(adminServiceMethods.ByName("ListDecisionDocs")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceListDecisionSyncsHandler := connect.NewUnaryHandler(
-		AdminServiceListDecisionSyncsProcedure,
-		svc.ListDecisionSyncs,
-		connect.WithSchema(adminServiceMethods.ByName("ListDecisionSyncs")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceReconcileDecisionSyncHandler := connect.NewUnaryHandler(
-		AdminServiceReconcileDecisionSyncProcedure,
-		svc.ReconcileDecisionSync,
-		connect.WithSchema(adminServiceMethods.ByName("ReconcileDecisionSync")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceResolveDecisionSyncHandler := connect.NewUnaryHandler(
-		AdminServiceResolveDecisionSyncProcedure,
-		svc.ResolveDecisionSync,
-		connect.WithSchema(adminServiceMethods.ByName("ResolveDecisionSync")),
-		connect.WithHandlerOptions(opts...),
-	)
 	adminServiceListMergeQueueHandler := connect.NewUnaryHandler(
 		AdminServiceListMergeQueueProcedure,
 		svc.ListMergeQueue,
@@ -1714,24 +1499,6 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceDeleteNpmAccountHandler.ServeHTTP(w, r)
 		case AdminServiceListNpmAccountsProcedure:
 			adminServiceListNpmAccountsHandler.ServeHTTP(w, r)
-		case AdminServiceListDocBindingsProcedure:
-			adminServiceListDocBindingsHandler.ServeHTTP(w, r)
-		case AdminServiceBindDocCollectionProcedure:
-			adminServiceBindDocCollectionHandler.ServeHTTP(w, r)
-		case AdminServiceUnbindDocCollectionProcedure:
-			adminServiceUnbindDocCollectionHandler.ServeHTTP(w, r)
-		case AdminServiceSetDecisionDocProcedure:
-			adminServiceSetDecisionDocHandler.ServeHTTP(w, r)
-		case AdminServiceClearDecisionDocProcedure:
-			adminServiceClearDecisionDocHandler.ServeHTTP(w, r)
-		case AdminServiceListDecisionDocsProcedure:
-			adminServiceListDecisionDocsHandler.ServeHTTP(w, r)
-		case AdminServiceListDecisionSyncsProcedure:
-			adminServiceListDecisionSyncsHandler.ServeHTTP(w, r)
-		case AdminServiceReconcileDecisionSyncProcedure:
-			adminServiceReconcileDecisionSyncHandler.ServeHTTP(w, r)
-		case AdminServiceResolveDecisionSyncProcedure:
-			adminServiceResolveDecisionSyncHandler.ServeHTTP(w, r)
 		case AdminServiceListMergeQueueProcedure:
 			adminServiceListMergeQueueHandler.ServeHTTP(w, r)
 		case AdminServiceAddToMergeQueueProcedure:
@@ -1943,42 +1710,6 @@ func (UnimplementedAdminServiceHandler) DeleteNpmAccount(context.Context, *conne
 
 func (UnimplementedAdminServiceHandler) ListNpmAccounts(context.Context, *connect.Request[v1.ListNpmAccountsRequest]) (*connect.Response[v1.ListNpmAccountsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListNpmAccounts is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) ListDocBindings(context.Context, *connect.Request[v1.ListDocBindingsRequest]) (*connect.Response[v1.ListDocBindingsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListDocBindings is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) BindDocCollection(context.Context, *connect.Request[v1.BindDocCollectionRequest]) (*connect.Response[v1.BindDocCollectionResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.BindDocCollection is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) UnbindDocCollection(context.Context, *connect.Request[v1.UnbindDocCollectionRequest]) (*connect.Response[v1.UnbindDocCollectionResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.UnbindDocCollection is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) SetDecisionDoc(context.Context, *connect.Request[v1.SetDecisionDocRequest]) (*connect.Response[v1.SetDecisionDocResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.SetDecisionDoc is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) ClearDecisionDoc(context.Context, *connect.Request[v1.ClearDecisionDocRequest]) (*connect.Response[v1.ClearDecisionDocResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ClearDecisionDoc is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) ListDecisionDocs(context.Context, *connect.Request[v1.ListDecisionDocsRequest]) (*connect.Response[v1.ListDecisionDocsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListDecisionDocs is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) ListDecisionSyncs(context.Context, *connect.Request[v1.ListDecisionSyncsRequest]) (*connect.Response[v1.ListDecisionSyncsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListDecisionSyncs is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) ReconcileDecisionSync(context.Context, *connect.Request[v1.ReconcileDecisionSyncRequest]) (*connect.Response[v1.ReconcileDecisionSyncResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ReconcileDecisionSync is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) ResolveDecisionSync(context.Context, *connect.Request[v1.ResolveDecisionSyncRequest]) (*connect.Response[v1.ResolveDecisionSyncResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ResolveDecisionSync is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) ListMergeQueue(context.Context, *connect.Request[v1.ListMergeQueueRequest]) (*connect.Response[v1.ListMergeQueueResponse], error) {

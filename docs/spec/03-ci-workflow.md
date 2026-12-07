@@ -1,0 +1,99 @@
+# 03 [K-CI-WF] Workflow 语义、表达式求值与构建规划
+
+* **关联红线**：Git `AGENTS.md` C2、C3、C7、C9；D7、D10
+* **依赖规格**：[02 [K-ARCH-01]](02-arch.md)、[04 [K-CI-EXEC]](04-ci-exec.md)、[05 [K-CI-STORE]](05-ci-store.md)
+* **旧章节映射**：`PLAN §4`、`§7.4`、`§25.2` 相关条目
+* **用户语法手册**：面向仓库用户的完整 `.kiln/workflows/*.yml` 字段写法与示例以 Git 仓库版本伴生手册为准（随代码版本同步）。
+
+> **导读与核心不变量**： Kiln 沿用 GitHub Actions 写法，但去掉 `uses:` 与运行时表达式，使**所有 job 定义、依赖图与输入摘要在规划期即可静态确定**，从而在不占用 Runner 的前提下直接命中内容寻址缓存。
+>
+> 1. 配置一律在 `.kiln/` 下，绝不放在 `.github/workflows/`；`ai-review.yml`/`.yaml` 为保留名。
+> 2. 所有表达式必须在规划期可求值；不支持 `steps.*.outputs` 或状态函数。
+> 3. 工作区只检出 `inputs` 声明的文件、无 `.git`、不注入 `GITHUB_*`；PR 始终构建 `head.sha`。
+
+
+---
+
+## 1. 仓库配置目录与核心语义差异
+
+```text
+.kiln/
+  workflows/*.yml    # 每个文件一个 CI workflow；保留名 ai-review.yml 禁止使用
+  runtimes.lock      # 由 `kiln runtime lock` 生成，按平台锁定 runtime 版本与 sha256
+  runtimes.toml      # 可选，monorepo 的 [declarations] 版本声明路径
+  merge.yml          # 可选，合并队列、自动入队与自动打 tag 规则（见 K-GH-REL）
+  agent/config.yml   # 可选，AI 审计与开发配置（见 K-AI-CORE）
+```
+
+与 GitHub Actions 的关键语义边界：
+
+* **无** **`uses:`**：`checkout` → `inputs`，`setup-*` → `runtimes`，`cache` → `deps job` + `outputs`/`fetch` 或 `toolcache`，`upload/download-artifact` → `outputs`/`fetch`，签名证书 → `signing`。
+* **触发事件**：
+  * `push`：`branches`/`tags`/`paths`（含 `-ignore`）；`paths` 仅对分支 push 生效；
+  * `pull_request`：`branches`（匹配 base）、`paths`、`types`（仅 `opened`/`synchronize`/`reopened`/`ready_for_review`，默认前三）；fork PR 一律丢弃；
+  * `workflow_dispatch`：支持 `string`/`boolean`/`choice` inputs；
+  * `schedule`：语法允许解析，**尚未实现触发**。
+* **三种互斥 job 类型**：每个 job 只能是 `steps`（Runner 执行）、`release`（Server 发布，见 [06 [K-GH-REL]](06-github-release.md)）或 `image`（未实现）之一；后两者禁止写 `runs-on`/`container`/`runtimes`。
+* **关键 Kiln 字段语义**：
+  * `inputs`（默认整个仓库不含 `.kiln/workflows/`）：doublestar glob，`/` 结尾表目录，`!` 排除（最后匹配生效）；**未声明的文件执行时不可见**；符号链接按目标文本计入不跟随；子模块按 gitlink commit sha 计入、当前不检出。
+  * `outputs` & `fetch`：输出上传 CAS 生成 manifest，仅保留内容与可执行位（空匹配或越界软链判 `user` 错误）；`fetch` 上游须在 `needs` 中，矩阵上游必须用 `matrix: {...}` 选出唯一变体。
+  * `network`（默认 `false`）：`oci` 强断网（`--network none` 或仅连 `services` 的内部网）；`host` 仅设不可达代理提示、不强拦截直连 socket。
+  * `cache`（默认 `true`）：`effects: true` 与发布 job 强制 `false`。
+  * `resources`（默认 `{cpu: 1, memory: 1Gi}`）：调度装箱依据，`oci` 用 `--cpus`/`--memory` 强制，`host` 不硬限。
+  * `services`：仅限 `container:` job，镜像须 digest 固定，按服务名访问无需 `ports`，支持 HEALTHCHECK（最长等 2 分钟），`env` 不允许引用 secret。
+  * `toolcache`：不进 action key，按 `(Runner, 执行身份, 仓库, 平台, name)` 隔离，仅用于会自校验且支持并发的工具缓存（如 `GOCACHE`、`PNPM_CONFIG_STORE_DIR`）。
+  * `repositories`：同 installation 额外只读仓库列表（拉私有依赖，计入 action key）。
+  * `signing`：仅限 `darwin/*` host job；`buildkit: true` 仅限 `container:` job。
+  * `concurrency`：仅支持 workflow 级（`cancel-in-progress` 默认 `false`）；job 级未实现。
+
+
+---
+
+## 2. 规划期上下文与表达式求值
+
+| 上下文 | 可用字段与限制 | 是否进入 action key |
+|-----|---------|-----------------|
+| `github` | `event_name`、`sha`（tag 解开至 commit）、`ref`、`ref_name`、`ref_type`、`head_ref`、`base_ref`、`repository`、`repository_owner`、`actor`（不支持 `github.event.*`） | 是（插值后文本）        |
+| `matrix` | 矩阵变量，未定义报错 | 是               |
+| `inputs` | `workflow_dispatch` 输入，其他事件为空串 | 是               |
+| `vars` | 规划时按 `environment > 仓库 > 账号` 合并读取；`environment` 名称本身含表达式时，矩阵先展开且此时只含账号/仓库级 `vars` | 是               |
+| `kiln` | `workspace`（规划期不展开，保持占位符至 Runner 替换）、`commit_time`（commit committer Unix 秒）；不可用于 `if`/`name`/`environment` | `workspace` 占位符、`commit_time` 值 |
+| `secrets` | 仅允许用于 `env`、`signing`、`release.images[].username/password`、`release.uploads[].token`（其中密码/token/证书密钥必须引用 secret；`release.npm` 禁止写凭据） | 否（仅按名称占位）       |
+
+* **表达式子集**：支持字面量、属性访问、比较与逻辑运算、括号，以及 `contains`/`startsWith`/`endsWith`/`format`/`join`/`toJSON`/`fromJSON`（单个表达式上限 21,000 字节）；不支持 `hashFiles` 与状态函数。
+* **`SOURCE_DATE_EPOCH`**：默认固定 `315532800`；需真实提交时间显式设 `${{ kiln.commit_time }}`（进入 action key）。
+* **版本与缓存分离**：因不注入 `GITHUB_SHA` 与 `.git`，仅显式引用 `github.sha`/`github.ref_name` 的 job 随提交重建，适合将带版本号打包拆为独立 job。
+
+
+---
+
+## 3. Planner 规划流程（原 §7.4）
+
+```text
+plan(event):
+  1. 解析目标 commit sha（push 用 after；PR 用 head.sha；tag 逐层剥开 annotated tag 至 commit）
+  2. 经 Git Trees API（recursive）读取 .kiln/workflows/*.yml、runtimes.lock、agent/config.yml（一律读被构建 commit）
+     - 当前若 tree 返回 truncated=true，规划直接报配置错误（延迟计算 key 尚未实现）
+  3. 逐 workflow 匹配触发条件，构造 runs.dedupe_key（已存在则幂等跳过）：
+     - push:            <repo_id>:<wf>:push:<ref>:<sha>
+     - pull_request:    <repo_id>:<wf>:pull_request:<ref>:<sha>:<base_ref>
+     - dispatch:        dispatch:<request_id>
+     - 注：事件与分支匹配但被 paths 排除时，仍建 skipped run 及 skipped 汇总 Check Run，防止 required check 永久挂起
+  4. 解析、严格校验、展开矩阵（单 run 上限 256 job，display_name 不可重名）、检查 DAG 无环
+  5. 逐 job 求值 if、Bot 规则（sender_is_bot 跳过带 secret 与发布 job）、environment ref 策略
+  6. 计算每个 job 的输入摘要：
+     input_digest = sha256( 按 path 字节序拼接 "path\0mode\0object_sha\n" )
+  7. 无上游 job 直接进入就绪判定（算 action key → 查缓存 → 同 key 合并 → pending）；有上游为 waiting
+  8. 单事务落库 run / jobs、写 Check Run outbox、处理并发组
+  9. PR 事件与 AI 审计规划互不阻断，两边都完成后写入 pr_plans
+```
+
+
+---
+
+## 4. 静态校验与失败策略（`kiln lint` 与 Server 共用代码）
+
+* **整个 workflow 规划失败（建** **`failure`** **汇总 Check Run 并带行号 annotation）**：YAML 语法/多文档/别名环/合并键 `<<`/未知字段/重复键；`needs` 缺失或成环；`fetch`/`release` 引用缺失或未选唯一变体；未知平台；容器或服务镜像未固定 `@sha256:`；lockfile 缺失或少平台条目；不支持表达式或 `uses:`；`secrets` 位置非法；`services`/`buildkit`/`signing` 错配 job 类型；environment 不存在或跨仓库发布越权/缺 `notes.from`；矩阵超 256 或显示名冲突。
+* **仅单个 job 失败（同 workflow 其他 job 不受影响）**：先求值 `if`（false 为 `skipped`），否则用到未实现功能（`vm:`、`image:`、job 级 `concurrency`、`release.runtimes`、`verify-reproducible`、`sign: cosign`、`provenance`、`sbom`、`notes.from: commits`）、ref 策略不符、发布 job 非 tag 触发或无目标时，仅该 job 判 `failed`。
+* **警告（照常规划并写入汇总 Check Run）**：引用 `secrets` 未设 `cache: false`；`inputs` 某项匹配为空。
+* **执行期校验**：`repositories` 跨 installation 在签发源码 token 时拒绝。

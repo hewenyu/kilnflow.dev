@@ -1521,12 +1521,10 @@ export class Attempt {
           return await this.toolDeliver();
         case 'ci':
           return await this.toolCI(args.sha ?? '');
-        case 'doc':
-          return await this.toolDoc(args);
         case doneCmd:
           return await this.toolDone(args);
         default:
-          return { code: 2, output: `未知的命令 ${cmd}：可用 info、check-report、claim、deliver、ci、doc、exec、done` };
+          return { code: 2, output: `未知的命令 ${cmd}：可用 info、check-report、claim、deliver、ci、exec、done` };
       }
     } catch (err) {
       if (err instanceof StaleError) return { code: 1, output: '这个任务已经失效，不要再继续。' };
@@ -1789,24 +1787,5 @@ export class Attempt {
   private async toolCI(sha: string) {
     const r = await this.retry(() => this.d.kiln.getVerification({ ref: this.ref, sha, logTailBytes: ciLogTailBytes }), { attempts: 5, signal: this.abort.signal });
     return { code: 0, output: formatVerification(r) };
-  }
-
-  /** toolDoc 读取任务所属工作项冻结的设计文档快照（无 id 时列出，给 id 时返回正文）。 */
-  private async toolDoc(args: Record<string, string>): Promise<{ code: number; output: string }> {
-    const id = args.id ?? '';
-    if (!id) {
-      const r = await this.retry(() => this.d.kiln.listTaskDocs({ ref: this.ref }), { attempts: 5, signal: this.abort.signal });
-      if (!r.docs.length) return { code: 0, output: '这个任务没有外部设计文档快照。' };
-      return {
-        code: 0,
-        output: JSON.stringify(
-          r.docs.map((d) => ({ id: d.id, title: d.title, revision: Number(d.revision), sha256: d.sha256, url: d.url })),
-          null,
-          2,
-        ),
-      };
-    }
-    const r = await this.retry(() => this.d.kiln.getTaskDoc({ ref: this.ref, docId: id }), { attempts: 5, signal: this.abort.signal });
-    return { code: 0, output: `# ${r.title}（修订 ${Number(r.revision)}，${r.url}）\n\n${r.content}` };
   }
 }

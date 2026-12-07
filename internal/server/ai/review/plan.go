@@ -19,7 +19,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/randtoken"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aispec"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/docsync"
 	"github.com/hewenyu/kilnflow.dev/internal/server/gitread"
 	"github.com/hewenyu/kilnflow.dev/internal/server/repodir"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -37,6 +36,8 @@ const (
 	eventManual = gitref.EventWorkflowDispatch
 	// workflowName 是审计在去重键中的名称（与迁移前 run 的 workflow 相同：重复的事件在迁移前后去重一致）。
 	workflowName = "ai-review"
+	// policyDigestVersion 是 policyDigest 的编码版本。
+	policyDigestVersion = 3
 )
 
 // ErrNoGitHubApp 表示 Server 没有配置 GitHub App。
@@ -54,8 +55,6 @@ type Deps struct {
 	GitHub *gh.Client
 	Core   *ai.Core
 	Git    *gitread.Reader
-	// Docs 读取工作项冻结的外部设计文档快照，让审计与开发读到同一份设计依据；为 nil 时审计不带文档。
-	Docs *docsync.Service
 	// BaseCtx 是服务生命周期 context：取消时立即中断进行中的同步规划（信号退出、HTTP 异常退出、Close）。
 	BaseCtx context.Context
 	// Track 可选：登记一次进行中的同步操作，返回的 done 在操作结束时调用（Server 关闭数据库前等它们结束）。
@@ -72,19 +71,18 @@ type Reviews struct {
 	gh          *gh.Client
 	core        *ai.Core
 	git         *gitread.Reader
-	docs        *docsync.Service
 	updatedFrom UpdatedFromFunc
 	log         *slog.Logger
 	baseCtx     context.Context
 	track       func() (done func(), err error)
-	// locks 按去重键串行化同一进程内的同步规划，避免并发事件重复拉取同一个文档集。
+	// locks 按去重键串行化同一进程内的同步规划，避免并发事件重复读取 GitHub、重复规划。
 	locks *keyedLocks
 }
 
 // New 返回 Reviews。
 func New(d Deps) *Reviews {
 	return &Reviews{
-		db: d.DB, gh: d.GitHub, core: d.Core, git: d.Git, docs: d.Docs, updatedFrom: d.UpdatedFrom, log: d.Log,
+		db: d.DB, gh: d.GitHub, core: d.Core, git: d.Git, updatedFrom: d.UpdatedFrom, log: d.Log,
 		baseCtx: d.BaseCtx, track: d.Track, locks: newKeyedLocks(),
 	}
 }
@@ -172,7 +170,7 @@ func (p *Reviews) plan(ctx context.Context, ev *Event) (*ai.Planned, error) {
 	if cfgErr != "" {
 		// 配置错误：建一个失败的请求，在 Dashboard 和 Check Run 中说明
 		nr.ConfigError = cfgErr
-		nr.Detail = p.detail(ev, nil, nil, nil)
+		nr.Detail = p.detail(ev, 0, "", nil)
 		return p.core.Plan(ctx, nr)
 	}
 	switch {
@@ -187,11 +185,11 @@ func (p *Reviews) plan(ctx context.Context, ev *Event) (*ai.Planned, error) {
 	}
 	if toolsErr != "" {
 		nr.ConfigError = toolsErr
-		nr.Detail = p.detail(ev, nil, nil, nil)
+		nr.Detail = p.detail(ev, 0, "", nil)
 		return p.core.Plan(ctx, nr)
 	}
-	// 从这里开始要读取外部文档并可能提交快照集：用一份独立的服务端预算（不受调用方取消影响、随服务生命周期取消），
-	// 并在进程内按去重键串行。拿锁后二次查库，已提交的请求直接复用，不再重复拉取 Outline。
+	// 从这里开始用一份独立的服务端预算（不受调用方取消影响、随服务生命周期取消），并在进程内按去重键串行。
+	// 拿锁后二次查库，已提交的请求直接复用，不再重复规划。
 	opCtx, cancel, err := p.opContext(ctx)
 	if err != nil {
 		return nil, err
@@ -209,11 +207,7 @@ func (p *Reviews) plan(ctx context.Context, ev *Event) (*ai.Planned, error) {
 	if err != nil {
 		return nil, err
 	}
-	basis, err := p.planBasis(opCtx, ev.Repo.ID, wi)
-	if err != nil {
-		return nil, err
-	}
-	b, err := p.build(opCtx, inst, ev, tree, cfg, tools, wi, basis)
+	b, err := p.build(opCtx, inst, ev, tree, cfg, tools, wi, workItemID(wi))
 	if err != nil {
 		return nil, err
 	}
@@ -222,44 +216,8 @@ func (p *Reviews) plan(ctx context.Context, ev *Event) (*ai.Planned, error) {
 	if err != nil {
 		return nil, err
 	}
-	nr.Detail = p.detail(ev, b, reused, nil)
+	nr.Detail = p.detail(ev, b.workItem, b.digest, reused)
 	return p.core.Plan(opCtx, nr)
-}
-
-// docBasis 是本次规划固定的外部设计文档依据：独立审计由 PrepareFreeze 拉取（Prepared），工作项 PR 直接读工作项快照，
-// 重跑沿用请求族根的依据。Docs 只有元数据（正文由 Agent 经 kiln-orca task doc 读取）。
-type docBasis struct {
-	Source         string
-	WorkItemID     int64
-	SnapshotSetID  int64
-	ManifestDigest string
-	Docs           []docsync.Snapshot
-	// Prepared 是独立审计新冻结的整批文档（Bound=false 表示没有绑定，提交时记 none）。重跑沿用已有依据时为 nil。
-	Prepared *docsync.PreparedFreeze
-}
-
-// planBasis 决定这次规划的文档依据：关联工作项时读工作项已冻结的快照（没有冻结就是 none，不为工作项新建冻结）；
-// 独立 PR / 手动审计自己冻结一份快照集（没有绑定时是 none）。拉取失败时返回错误，不带空快照继续。
-func (p *Reviews) planBasis(ctx context.Context, repoID int64, wi *prWorkItem) (docBasis, error) {
-	if p.docs == nil {
-		return docBasis{Source: docsync.SourceNone, ManifestDigest: docsync.NoneManifestDigest(), WorkItemID: workItemID(wi)}, nil
-	}
-	if wi != nil {
-		b, err := p.docs.WorkItemBasis(ctx, p.db, repoID, wi.id)
-		if err != nil {
-			return docBasis{}, err
-		}
-		return docBasis{Source: b.Source, WorkItemID: wi.id, ManifestDigest: b.ManifestDigest, Docs: b.Docs}, nil
-	}
-	prepared, err := p.docs.PrepareFreeze(ctx, repoID)
-	if err != nil {
-		return docBasis{}, err
-	}
-	source := docsync.SourceSnapshotSet
-	if !prepared.Bound {
-		source = docsync.SourceNone
-	}
-	return docBasis{Source: source, ManifestDigest: prepared.ManifestDigest, Docs: metadata(prepared.Docs), Prepared: prepared}, nil
 }
 
 // workItemID 返回工作项的编号（没有工作项时为 0）。
@@ -268,15 +226,6 @@ func workItemID(wi *prWorkItem) int64 {
 		return 0
 	}
 	return wi.id
-}
-
-// metadata 去掉快照中的正文（写进任务 spec 的只有引用）。
-func metadata(docs []docsync.Snapshot) []docsync.Snapshot {
-	out := make([]docsync.Snapshot, 0, len(docs))
-	for _, d := range docs {
-		out = append(out, docsync.Snapshot{DocID: d.DocID, Title: d.Title, Revision: d.Revision, SHA256: d.SHA256, URL: d.URL})
-	}
-	return out
 }
 
 // newRequest 返回 ev 的审计请求（还没有任务）。
@@ -295,99 +244,24 @@ func (p *Reviews) newRequest(ev *Event, key string) *ai.NewRequest {
 	return nr
 }
 
-// detail 写审计请求的明细（ai_review_requests）。b 为 nil 时（配置错误）没有审计规则、也没有进入冻结；
-// fixed 不为 nil 时（重跑）沿用请求族根固定的文档依据。reused 是沿用审计结论的来源请求。
-//
-// 独立审计的快照集在这里原子提交：CommitSetTx 只写数据库，不请求 Outline；提交后回填任务 spec 的
-// doc_snapshot_set_id / docs_source / docs_manifest_digest，保证 spec 与数据库关系一致。事务重试会重新执行本回调，
-// 因此 setID 绝不缓存（每次都是本次事务新建的那一行）。
-func (p *Reviews) detail(ev *Event, b *built, reused *int64, fixed *docBasis) func(ctx context.Context, tx pgx.Tx, id int64) error {
+// detail 写审计请求的明细（ai_review_requests）。配置错误时没有审计规则（digest 为空）；workItem 是请求关联的工作项
+// （没有时为 0），reused 是沿用审计结论的来源请求。
+func (p *Reviews) detail(ev *Event, workItem int64, digest string, reused *int64) func(ctx context.Context, tx pgx.Tx, id int64) error {
 	return func(ctx context.Context, tx pgx.Tx, id int64) error {
 		var pr *int
 		if ev.PRNumber != 0 {
 			pr = &ev.PRNumber
 		}
-		var digest string
-		source := docsync.SourceUnplanned
-		workItem := int64(0)
-		var prepared *docsync.PreparedFreeze
-		setID := int64(0)
-		manifestDigest := ""
-		// lock 表示这次请求附着的是**已经存在**的快照集或工作项依据（不是本事务刚提交的），
-		// 必须加锁并与保留清理串行；正文是否仍可读只在新任务真正执行时要求。
-		lock := false
-		switch {
-		case b != nil:
-			digest, workItem = b.digest, b.workItem
-			source, manifestDigest, prepared, setID = b.docsSource, b.docsManifestDigest, b.prepared, b.snapshotSetID
-			switch source {
-			case docsync.SourceSnapshotSet:
-				// 新冻结的独立审计：提交快照集，回填任务 spec；沿用已有的快照集时加锁并核对正文。
-				if prepared != nil && prepared.Bound {
-					basis, err := p.docs.CommitSetTx(ctx, tx, ev.Repo.ID, prepared)
-					if err != nil {
-						return err
-					}
-					setID, manifestDigest, workItem = basis.SnapshotSetID, basis.ManifestDigest, 0
-					for i := range b.tasks {
-						if s, ok := b.tasks[i].Spec.(*aispec.ReviewSpec); ok {
-							s.DocSnapshotSetID, s.DocsSource, s.DocsManifestDigest = basis.SnapshotSetID, basis.Source, basis.ManifestDigest
-						}
-					}
-				} else {
-					lock = true
-				}
-			case docsync.SourceWorkItem:
-				lock = true
-			}
-		case fixed != nil:
-			// 重跑遇到配置错误（没有任务）：保留族根已有的 canonical 文档依据引用，不退回 unplanned。
-			source, workItem = fixed.Source, fixed.WorkItemID
-			manifestDigest, setID = fixed.ManifestDigest, fixed.SnapshotSetID
-			if source == docsync.SourceSnapshotSet {
-				workItem = 0
-			}
-			// 只要附着了已有的依据就一律加锁，哪怕是配置错误、这次没有任何任务执行：
-			// 依据本身仍被这次请求引用，保留清理不能在同一时刻把它清掉。
-			switch source {
-			case docsync.SourceSnapshotSet, docsync.SourceWorkItem:
-				lock = true
-			}
-		}
-		basis := docsync.Basis{Source: source, RepoID: ev.Repo.ID, WorkItemID: workItem, SnapshotSetID: setID}
-		if lock {
-			if err := docsync.LockBasisTx(ctx, tx, basis); err != nil {
-				return err
-			}
-			// 没有任务真正执行（全部沿用结论或配置错误重跑）时不要求正文可读：不会读取快照，
-			// 而正文可能已经过了保留期。
-			if p.docs != nil && anyNewTask(b) {
-				if err := p.docs.RequireReadableTx(ctx, tx, ev.Repo.ID, basis); err != nil {
-					return err
-				}
-			}
-		}
-		var workItemCol, setCol *int64
+		var workItemCol *int64
 		if workItem != 0 {
 			workItemCol = &workItem
 		}
-		if setID != 0 {
-			setCol = &setID
-		}
 		_, err := tx.Exec(ctx, `INSERT INTO ai_review_requests (request_id, pr_number, head_ref, base_ref, base_sha, config_sha, policy_digest,
-			work_item_id, reused_from, doc_snapshot_set_id, docs_source, docs_manifest_digest)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-			id, pr, ev.HeadRef, ev.BaseRef, ev.BaseSHA, ev.SHA, digest, workItemCol, reused, setCol, source, manifestDigest)
+			work_item_id, reused_from)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+			id, pr, ev.HeadRef, ev.BaseRef, ev.BaseSHA, ev.SHA, digest, workItemCol, reused)
 		return err
 	}
-}
-
-// anyNewTask 返回是否有需要在本次真正执行（不是沿用结论）的任务。
-func anyNewTask(b *built) bool {
-	if b == nil {
-		return false
-	}
-	return slices.ContainsFunc(b.tasks, func(t ai.NewTask) bool { return t.ReuseFrom == nil })
 }
 
 // readConfig 读取并解析 commit 中的 .kiln/agent/config.yml（blob 为 cfgBlob）。配置有错误时 cfg 为 nil，错误在 cfgErr 中。
@@ -438,17 +312,12 @@ type built struct {
 	warnings string
 	digest   string
 	workItem int64
-	// 文档依据：来源、摘要、独立审计的待提交快照集、沿用快照集的编号。
-	docsSource         string
-	docsManifestDigest string
-	prepared           *docsync.PreparedFreeze
-	snapshotSetID      int64
 }
 
 // build 按配置为 ev 规划审计任务（review.required_platforms 的每一项一个，一组平台时组内任一平台的节点都可以领取）。
 // 新建和重跑共用，触发方式由 ev.Event 决定。tools 是各任务的工具链（见 Reviews.tools），wi 是 PR 关联的工作项，
-// basis 是本次固定的文档依据（重跑时来自请求族根，绝不按当前 PR 重新选择）。
-func (p *Reviews) build(ctx context.Context, inst *gh.Inst, ev *Event, tree *gh.Tree, cfg *agentcfg.Config, tools map[string]map[string][]aispec.ToolRef, wi *prWorkItem, basis docBasis) (*built, error) {
+// workItem 是请求记录的工作项（重跑时来自请求族根，不按当前 PR 重新选择）。
+func (p *Reviews) build(ctx context.Context, inst *gh.Inst, ev *Event, tree *gh.Tree, cfg *agentcfg.Config, tools map[string]map[string][]aispec.ToolRef, wi *prWorkItem, workItem int64) (*built, error) {
 	rules, err := p.baseRules(ctx, inst, ev, tree, cfg)
 	if err != nil {
 		return nil, err
@@ -469,15 +338,7 @@ func (p *Reviews) build(ctx context.Context, inst *gh.Inst, ev *Event, tree *gh.
 		prior, designPR, designSHA = wi.prior, wi.mergedPR, wi.mergedSHA
 	}
 	agent := reviewAgent(cfg.ReviewAgents(), wi)
-	b := &built{
-		warnings: rules.warning, digest: policyDigest(agent, instructions, phase, basis.ManifestDigest),
-		workItem: basis.WorkItemID, docsSource: basis.Source, docsManifestDigest: basis.ManifestDigest,
-		prepared: basis.Prepared, snapshotSetID: basis.SnapshotSetID,
-	}
-	var docs []aispec.DocRef
-	for _, d := range basis.Docs {
-		docs = append(docs, aispec.DocRef{ID: d.DocID, Title: d.Title, Revision: d.Revision, SHA256: d.SHA256, URL: d.URL})
-	}
+	b := &built{warnings: rules.warning, digest: policyDigest(agent, instructions, phase), workItem: workItem}
 	for _, plat := range cfg.Review.RequiredPlatforms {
 		b.tasks = append(b.tasks, ai.NewTask{
 			Key: "review-" + plat.ID, Platforms: plat.RunnerPlatforms(), Agent: agent,
@@ -487,8 +348,7 @@ func (p *Reviews) build(ctx context.Context, inst *gh.Inst, ev *Event, tree *gh.
 				Instructions: instructions, Services: cfg.Services(), PlatformTools: tools[plat.ID], Repositories: rules.repositories, PlatformID: plat.ID,
 				ReviewComments: ev.PRNumber != 0 && cfg.PublishReviewComments(), MaxConcurrency: cfg.Review.MaxConcurrency,
 				ConfigSHA: ev.SHA, InstructionsFrom: rules.from, PolicyDigest: b.digest, WorkItemID: b.workItem, PriorFindings: prior,
-				Phase: phase, DesignPR: designPR, DesignSHA: designSHA, PhaseNote: phaseNote, Docs: docs,
-				DocsSource: basis.Source, DocSnapshotSetID: basis.SnapshotSetID, DocsManifestDigest: basis.ManifestDigest,
+				Phase: phase, DesignPR: designPR, DesignSHA: designSHA, PhaseNote: phaseNote,
 			},
 		})
 	}
@@ -577,10 +437,9 @@ func reviewAgent(agents []string, wi *prWorkItem) string {
 	return agents[0]
 }
 
-// policyDigest 是审计规则的摘要（PLAN #29.6）：agent、审计说明、报告版本和文档依据。合并队列更新分支后沿用旧审计时
-// 要求相同，规则或文档依据变了就重新审计。版本 2 起纳入文档依据摘要（工作项审计与独立审计都计入），因此迁移前的
-// v1 审计不会被误认为可以沿用。
-func policyDigest(agent, instructions, phase, docsManifestDigest string) string {
+// policyDigest 是审计规则的摘要（PLAN #29.6）：agent、审计说明、报告版本和审计方式。合并队列更新分支后沿用旧审计时
+// 要求相同，规则变了就重新审计。v 是摘要的编码版本，字段有任何变化都要递增，旧摘要自然不再匹配。
+func policyDigest(agent, instructions, phase string) string {
 	b, _ := json.Marshal(struct { //nolint:errchkjson // 只有字符串和整数，不会失败
 		V            int    `json:"v"`
 		Agent        string `json:"agent"`
@@ -588,9 +447,7 @@ func policyDigest(agent, instructions, phase, docsManifestDigest string) string 
 		Report       int    `json:"report"`
 		// Phase 是工作项 PR 的审计方式（设计审计与实现审计的结论不互相沿用）；不是工作项的 PR 时为空。
 		Phase string `json:"phase,omitempty"`
-		// DocsDigest 是本次审计的文档依据摘要：文档、来源或绑定代次变化后结论不再沿用。
-		DocsDigest string `json:"docs_digest,omitempty"`
-	}{2, agent, instructions, aireport.Version, phase, docsManifestDigest})
+	}{policyDigestVersion, agent, instructions, aireport.Version, phase})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

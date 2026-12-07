@@ -2027,30 +2027,6 @@ describe('工具调用、结束流程与 journal 的并发', () => {
   });
 });
 
-describe('task doc（外部设计文档快照）', () => {
-  it('通过连接器读取工作项冻结的文档：list / get / 不存在', async () => {
-    env = await makeEnv(async () => {});
-    env.kiln.taskDocs = [{ id: 'd1', title: '需求文档', revision: 2, sha256: 'sha', url: 'https://o/d1', content: '# 正文' }];
-    const sha = await env.origin.branchSha('master');
-    const at = new Attempt(env.deps, devTask(env.origin, { sha, mode: 'implement' }));
-
-    const list = await at.tool('doc', {});
-    expect(list.code).toBe(0);
-    expect(list.output).toContain('d1');
-    expect(list.output).toContain('需求文档');
-    // 请求带的是当前 attempt 的 ref
-    expect(env.kiln.taskDocRefs.at(-1)?.attemptId).toBe(at.ref.attemptId);
-
-    const get = await at.tool('doc', { id: 'd1' });
-    expect(get.code).toBe(0);
-    expect(get.output).toContain('# 正文');
-    expect(env.kiln.taskDocGets.at(-1)).toBe('d1');
-
-    const missing = await at.tool('doc', { id: 'nope' });
-    expect(missing.code).toBe(1);
-  });
-});
-
 describe('Agent 运行中断（Orca 1.4.263）', () => {
   const abortPath = (e: Env, d: string) => path.join(e.root, 'home', 'inbox', `${d}.abort.json`);
   /** fatal 是一条致命的 escalation：Orca 报告 Agent 运行中断（一轮无法继续）。 */

@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +14,6 @@ import (
 	"os/exec"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +21,6 @@ import (
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
-	"github.com/hewenyu/kilnflow.dev/internal/docprovider"
 	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
@@ -34,7 +31,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aidev"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/docsync"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/review"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
@@ -347,13 +343,6 @@ type webEnv struct {
 	aiLogs *logstore.Store
 	cas    *cas.FSStore
 	log    *syncBuffer
-	// core / docs 是 AI 领域的核心与文档快照服务（页面展示设计依据用）。
-	core *ai.Core
-	docs *docsync.Service
-	// docProviderCalls 记录外部文档客户端被构造的次数（普通页面 GET 与正文读取不应触发）。
-	docProviderCalls int32
-	// docProvider 是显式验证使用的外部文档客户端（默认在构造时就失败，证明没有外部调用）。
-	docProvider docsync.Factory
 	// gh 是模拟的 GitHub（newGitHubWebEnv 才有），repoDir 是它的仓库 tester/demo 的本地 git 仓库。
 	gh      *fakegithub.Server
 	ghRepo  *fakegithub.Repo
@@ -426,25 +415,14 @@ func newWebEnvWith(t *testing.T, github bool) *webEnv {
 	}
 	core := ai.New(ai.Config{LeaseTTL: time.Minute, CancelGrace: time.Minute, AcquireLongPoll: time.Second, SweepInterval: time.Hour},
 		ai.Deps{DB: e.db, GitHub: client, Logs: e.aiLogs, Outbox: ob, Hub: hub, Log: log, Types: ai.NewRegistry(review.NewType(ob, noEvents{}), dev.TaskType())})
-	e.core = core
-	failProvider := func(string, string) (docprovider.Provider, error) {
-		atomic.AddInt32(&e.docProviderCalls, 1)
-		return nil, errors.New("测试不应访问外部文档")
-	}
-	e.docProvider = failProvider
-	e.docs = docsync.New(docsync.Deps{
-		DB: e.db, MasterKey: []byte("0123456789abcdef0123456789abcdef"), Provider: failProvider,
-	})
-	core.SetDocs(e.docs)
 	dev.SetCore(core)
 	e.svc = admin.New(admin.Config{MasterKey: []byte("0123456789abcdef0123456789abcdef")}, admin.Deps{
 		DB: e.db, Engine: eng, Planner: pl, Ingest: ing, Logs: e.logs, CAS: e.cas, MergeQueue: mq, Hub: hub, Log: log,
 		AutoTag: autotag.New(autotag.Deps{DB: e.db, Planner: tagPlanner{pl}, Outbox: ob, Hub: hub, Log: log}),
 		AI:      core, Reviews: review.New(review.Deps{DB: e.db, GitHub: client, Core: core, Git: gitread.New(), Log: log}), AIDev: dev,
-		DocProvider: func(baseURL, token string) (docprovider.Provider, error) { return e.docProvider(baseURL, token) },
 	})
 	keys := auth.NewKeys([]byte("token-key"), []byte("cas-key"), testAdminToken)
-	e.d, err = New(cfg, Deps{DB: e.db, Admin: e.svc, AI: core, Keys: keys, Log: log, AppSlug: func() string { return "kiln-test" }})
+	e.d, err = New(cfg, Deps{DB: e.db, Admin: e.svc, Keys: keys, Log: log, AppSlug: func() string { return "kiln-test" }})
 	if err != nil {
 		t.Fatal(err)
 	}

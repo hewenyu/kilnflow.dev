@@ -1,0 +1,100 @@
+# 05 [K-CI-STORE] 存储、CAS 缓存、action key、Runtime 与 CI Runner 升级
+
+* **关联红线**：Git `AGENTS.md` C7、C10、C16；D6
+* **依赖规格**：[02 [K-ARCH-01]](02-arch.md)、[03 [K-CI-WF]](03-ci-workflow.md)、[04 [K-CI-EXEC]](04-ci-exec.md)
+* **旧章节映射**：`PLAN §8.3`、`§10`、`§11`、`§12`、`§27`、`§25.2` 相关条目
+
+> **导读与核心不变量**：
+>
+> 1. **过程数据 12 小时清理，工具链 30 天复用（C10）**：Server 与 Runner 都不需要无限增长的长期存储；已装好的 runtime 属于工具而非过程数据。
+> 2. **内容寻址强校验**：CAS 上传与下载均重算 sha256；manifest 采用 RFC 8785 JCS 规范化。
+> 3. **CI Runner 按台升级五不变量（U1–U5）**：只装管理员确认的 npm 版本且 sha512 校验一致；本地双版本 + 固定启动器；坏版本 3 次自动回滚；不打断执行中任务；只升不降。
+
+
+---
+
+## 1. CAS 存储、保留策略与 GC（原 §10、§8.3）
+
+### 1.1 布局与传输
+
+* **Server 存储**：抽象 `cas.Store` 接口，当前实现为本地磁盘 `KILN_DATA_DIR`（预留未来替换 R2）：
+  * `cas/sha256/<前2位>/<hex>`：文件对象、输出 manifest（`kiln.output.v1`）、结果 manifest（`kiln.result.v1`）；
+  * `logs/<attempt_id>.log`（CI）与 `logs/ai/<attempt_id>.log`（AI）；
+  * `publish/`：发布 job 临时工作目录，结束删除。
+* **上传与下载**：`PrepareUpload` 仅对缺失对象签发 1 小时 HMAC 预签名 PUT（已有对象刷新 `last_ref_at`），写入端校验 sha256；`Complete` 前核对结果 manifest 引用对象全部存在。`PrepareDownload` 签发预签名 GET，Runner 落盘前必重算 sha256。
+
+### 1.2 保留期限总表（C10）
+
+| 类别  | 保留规则 |
+|-----|------|
+| 业务结果（run/job/attempt 状态、发布记录、AI 审计/开发报告、合并队列、自动打 tag、审计日志） | **永久** |
+| Server 过程数据（日志、job 产物、未命中 `action_cache`、已处理 `events`/`outbox`/注册令牌） | **12 小时**（`KILN_RETENTION`，最低 `1h`） |
+| Runner 本地过程缓存（`cas/`、`git/`、`toolcache/`、`buildkit/`、失败现场、拉取镜像、runtime 安装残留） | **12 小时**（镜像不论是否在用，拉取满 12h 即删） |
+| Runner 装好的 runtime（`rt/<digest>/`）与 AI 工具链（`toolchains/<digest>/`） | **30 天未用**，或超过容量上限（默认 `5Gi`）按最久未用淘汰，排在缓存之后 |
+| 服务自身日志（`kiln-server` / `kiln-runner` / `kiln-orca`） | **7 天**（按天切分） |
+
+### 1.3 GC 机制
+
+* **Server GC（每小时）**：
+
+
+  1. 在 run 行锁下删除超期 run 日志并记 `runs.purged_at`（与重跑互斥）；调用 AI 域 `Purger` 清理超期 AI 过程数据；
+  2. 删除过期 `action_cache`、events、outbox、注册令牌及残留 `publish/`；
+  3. 只读快照内从未清理 job manifest 与有效缓存条目出发做可达性标记（读 manifest 出错则本轮不清除）；
+  4. 行锁复查不可达且 `last_ref_at` 过期对象并删除，写审计 `retention.collect`。
+* **Runner 本地 GC（空闲时每小时）**：
+  * 时间淘汰 + 容量阈值（单个 `toolcache_max_size` 默认 10Gi、`runtime_max_size` 默认 5Gi、总量 `cache_max_size`、磁盘水位 `80% → 65%`）；
+  * 仅操作白名单子目录，拒绝路径软链穿越；容器 root 文件使用固定 digest 的无网络 `busybox:1.37` 一次性容器删除；
+  * 支持管理员远程按范围下发清理（`kiln runner cache purge`，空闲执行）。
+
+
+---
+
+## 2. 缓存与 Action Key（原 §11）
+
+### 2.1 计算公式
+
+`action_key = sha256(JCS(payload))`，包含字段： `v`（当前 1）、`salt`（`repo.cache_salt`，`kiln cache bump` 重置）、`platform`、`executor`（oci 镜像 / buildkit 镜像 / host profile 名 / signing 占位）、`inputs`（`input_digest`）、`runtimes`（排序）、`env`（合并插值后，secret 以占位符）、`steps`（已去 `if: false`）、`outputs`、`upstream`（`job_key.output` + 上游 manifest digest）、`fetch_to`、`services`（排序）、`network`、`repositories`。
+
+* **明确不计入**：secret 实际值、environment 名称、Runner 身份、时间、未声明文件、`toolcache`、`resources`、`timeout-minutes`、`pool`、`reproducible`、`cache`、名称、`extra_path`、代理。
+* **共享与写入**：分支/PR/tag 及当前内容相同的仓库共用缓存；仅 Server 在 `Complete` 校验 epoch 后写入；命中顺延 `last_hit_at`；各段哈希保存在 `jobs.key_parts`（供后续缓存解释 UI）。
+* **已知现状限制**：引用 secret 未设 `cache: false` 仅警告仍缓存；`reproducible` 抽样校验（§11.5）尚未实现；强制重跑失败不主动失效旧条目。
+
+
+---
+
+## 3. Runtime 体系与工具链持久化（原 §12）
+
+### 3.1 内置 Importer 与 `kiln runtime lock`
+
+当前支持 **Go、Node、pnpm、Bun**（`darwin`/`linux` × `arm64`/`amd64`），Runner 直接从上游官方索引/包源下载并校验 sha256（不经 CAS）：
+
+* **版本推导优先级**：
+  * Go：`go.work` > `go.mod`（`toolchain` > `go` 行）；
+  * Node：`package.json` `devEngines.runtime` > `.node-version`/`.nvmrc` > `engines.node`；
+  * pnpm/Bun：`packageManager` > `devEngines.runtime`（pnpm 12+ 按平台锁定 `@pnpm/exe.<os>-<arch>` 原生 glibc 包，旧 JS 版为 `any`）。
+* **Monorepo 查找**：`.kiln/runtimes.toml` `[declarations]` > 根目录 > Git 已跟踪及未忽略的未跟踪项目文件（跳过隐藏目录、`node_modules`、`vendor`、`testdata`；非 Git 目录按同规则遍历；多版本歧义则报错）。
+* **平台集**：自动合并所有 workflow 与 `.kiln/agent/config.yml`（含 `any_of` 组内各平台）所需平台写入 `.kiln/runtimes.lock`。
+* **Go 工具约定**：golangci-lint、buf 等 Go 工具经独立 `go.mod` 的 `go tool -modfile=...` 锁定运行，无需做 runtime。
+
+### 3.2 挂载、并发安装与复用（§12.8）
+
+* **环境变量注入**：Go 设置 `GOROOT`、`GOTOOLCHAIN=local` 并前置 `bin`；Node/Bun/pnpm（`.kiln-bin`）前置 `PATH`；多 runtime 冲突时失败。
+* **挂载**：`host` 直接指向 `rt/<digest>/`；`oci` 只读挂到 `/opt/kiln/rt/<name>`（平台须与容器一致）。
+* **原子安装与文件锁**：下载校验 → `.extract-*` 临时目录解包 → 写 `.kiln-runtime.json` 标记 → 原子 `rename` 到位（半成品永不命中）。同一 digest 用 `rt/.locks/<digest>` 的 `flock` 跨进程互斥（锁文件永不删除）；命中直接复用并刷新 mtime。
+* **AI 共用**：`kiln-orca` 通过 `kiln-runner toolchain ensure|gc` 共用完全相同的安装/锁/回收代码（目录独立在连接器 `toolchains/` 下）。
+
+
+---
+
+## 4. CI Runner 按台自升级（原 §27，C16）
+
+仅适用于 `kiln-runner`（`kiln-orca` 由用户直接 `npm` 升级，`kiln-server` 手动换镜像）。
+
+* **升级包与查询**：公开 npm 包 `@yuebanlaosiji/kilnflow-runner-<os>-<arch>`（单二进制 `package/kiln-runner`）。Runner 自己从 Server 级无凭据配置 `runner_upgrade.registry`（默认官方，与账号级 npm 发布配置/token 完全无关）后台查询 `dist-tags.latest`（成功每小时、失败每 10 分钟，或 `upgrade_check` 立即查），Server 不保存包也不访问 npm。
+* **按台触发**：管理员在 Runner 详情页或 `kiln runner upgrade start RUNNER [VERSION]` 触发创建 `runner_upgrade_requests`（每台至多一个 `pending`，`generation` 从 1000 递增），随 `Acquire` 下发；其中可选的 `VERSION` **仅用于确认目标仍等于该 Runner 当前上报的** **`latest`**（不是任意版本安装接口，版本已漂移时直接拒绝）。
+* **本地双版本 + 固定启动器（`bin/`）**：
+  * `bin/launcher/kiln-runner launch` 为 launchd/systemd 服务入口（升级不替换），加 `state.lock` 读 `state.json` 后 `exec` 目标版本；
+  * 流程：**后台下载并流式核对 sha512（上限 512 MiB）+ 运行** **`version`** **自检** → **本地排空（不改 Server drain，等在途 job 结束）** → **原子写** **`trial{version, boots: 0}`** **并** **`exec`** **启动器** → **启动器** **`boots+1`** **拉起试用版** → **新版本完成 Authenticate + 首次空 Acquire 后确认晋升** **`current`、旧版降** **`previous`、删多余版本**；
+  * **自动回滚**：启动失败、被拒绝、崩溃或 10 分钟未确认则以非 0 退出交服务拉起，连续 **3 次**未确认自动回滚 `current` 并将该 `(version, generation)` 写入 `failed` 阻止循环。
+* **逃生开关**：前台 `run` 或 `config.toml` 设 `upgrade = false` 仅上报 `manual`、不切换；不自动升级，坏版本隔离在单台机器。

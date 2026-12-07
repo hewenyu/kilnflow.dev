@@ -60,7 +60,6 @@ func Develop(in DevInput, workItem int64, branch, phase string) string {
 	}
 	b.WriteString(designGuide)
 	b.WriteString("\n")
-	docRule(&b, in.Spec.Docs)
 	writeDelivery(&b, in, phase)
 	return b.String()
 }

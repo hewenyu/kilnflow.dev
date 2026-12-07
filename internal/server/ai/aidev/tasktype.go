@@ -348,19 +348,6 @@ func (s *Service) Claim(ctx context.Context, t *ai.Task, attemptID int64, req *a
 	if err != nil {
 		return nil, err
 	}
-	// 首次领取（选题任务在同一 attempt 中直接开始开发 / 设计）也要冻结仓库绑定的设计文档，并在领取后的说明里给出入口。
-	// 之后的实现 / 返修由 planImpl / planFix 冻结（freeze-once，读到的是同一份）。
-	//
-	// 只有支持文档工具（协议 9 及以上，agentcfg.TaskDocMinProtocol）的连接器才注入：升级 Server 后，协议 8 的在途选题任务
-	// 仍可能在这条动态回复里开始开发，它没有 kiln-orca task doc，不能把"必须读取设计依据"的说明发给它。这类任务按旧行为
-	// 继续，文档在它升级后、后续的实现 / 审计规划时再冻结。
-	if res.Claimed && s.runnerSupportsDoc(ctx, a) {
-		docs, derr := s.docsFor(ctx, repo.ID, res.WorkItemID)
-		if derr != nil {
-			return nil, derr
-		}
-		d.Docs = docs
-	}
 	shape := aiprompt.DevInput{Repository: repo.FullName(), CloneURL: repo.CloneURL, SHA: r.SHA, Spec: d}
 	var message string
 	switch {
@@ -375,21 +362,6 @@ func (s *Service) Claim(ctx context.Context, t *ai.Task, attemptID int64, req *a
 		Claimed: res.Claimed, WorkItemId: res.WorkItemID, Branch: res.Branch, Reason: res.Reason, Candidates: devIssues(res.Candidates),
 		InProgress: devInProgress(res.InProgress), Phase: res.Phase, Message: message,
 	}, nil
-}
-
-// runnerSupportsDoc 判断这次 attempt 的执行节点是否支持外部设计文档工具（kiln-orca task doc）：协议 9 及以上
-// （agentcfg.TaskDocMinProtocol）支持。
-// 取不到节点或协议时按不支持处理（宁可这次不给文档，也不把不支持的命令发出去）。用固定的 TaskDocMinProtocol，
-// 不跟着 AIProtocol 走：Server 升级协议后，升级前派发的协议 9 在途选题任务仍要能冻结、读取文档。
-func (s *Service) runnerSupportsDoc(ctx context.Context, a *ai.Attempt) bool {
-	if a == nil || a.RunnerID == nil {
-		return false
-	}
-	var protocol int
-	if err := s.db.QueryRow(ctx, `SELECT protocol FROM ai_runners WHERE runner_id=$1`, *a.RunnerID).Scan(&protocol); err != nil {
-		return false
-	}
-	return protocol >= agentcfg.TaskDocMinProtocol
 }
 
 func devIssues(is []aispec.DevIssue) []*airunnerv2.DevIssue {

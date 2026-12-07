@@ -10,7 +10,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/devreport"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aispec"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/decisioninbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/shorten"
 )
@@ -87,12 +86,6 @@ func (s *Service) RecordResult(ctx context.Context, tx pgx.Tx, t *ai.Task, attem
 	if err != nil {
 		return res, err
 	}
-	// 决策疑难点同步：与交付报告在同一个事务里登记，任何失败都回滚整个结果。
-	if rep != nil && s.decisionInbox != nil {
-		if err := s.enqueueDecisions(ctx, tx, t, d, w, rep, res, del); err != nil {
-			return res, err
-		}
-	}
 	return res, s.advanceWorkItem(ctx, tx, w, d, del, rep, res, t.ID)
 }
 
@@ -128,38 +121,6 @@ func (s *Service) advanceWorkItem(ctx context.Context, tx pgx.Tx, w *WorkItem, d
 		_, err := s.transition(ctx, tx, w, EvExecFailed, "执行没有交付："+why+s.checkpointNote(del), "")
 		return err
 	}
-}
-
-// enqueueDecisions 在结束任务的事务里登记交付报告要同步到「待拍板」清单的条目。只在仓库配置了
-// 「待决策清单」时生效；登记失败会让整个 RecordResult 回滚。
-func (s *Service) enqueueDecisions(ctx context.Context, tx pgx.Tx, t *ai.Task, d *aispec.DevelopSpec, w *WorkItem,
-	rep *devreport.Delivery, res ai.Result, del *Delivery,
-) error {
-	repo, err := store.GetRepo(ctx, tx, w.RepoID)
-	if err != nil {
-		return err
-	}
-	issues, err := workIssues(ctx, tx, w.ID)
-	if err != nil {
-		return err
-	}
-	_, err = s.decisionInbox.EnqueueReportTx(ctx, tx, decisioninbox.ReportInput{
-		RepoID:       w.RepoID,
-		RepoFullName: repo.FullName(),
-		WorkItemID:   w.ID,
-		TaskID:       t.ID,
-		Phase:        w.Phase,
-		ImplRound:    max(w.ImplRound, 1),
-		Issues:       issueNumbers(issues),
-		PRNumber:     w.PRNumber,
-		DesignPR:     w.DesignPR,
-		Fix:          d.Mode == aispec.DevFix,
-		ReportStatus: rep.Status,
-		TaskOutcome:  string(res.Outcome),
-		Raw:          del.Report,
-		Report:       rep,
-	})
-	return err
 }
 
 // recordExecution 记下执行的 Agent（PLAN #33.7）和推到远端的 attempt 分支（交付或 checkpoint，过期删除）。

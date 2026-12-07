@@ -99,50 +99,6 @@
     "Terminal": true,
     "CanRerun": true,
     "HasFailed": true,
-    "PRURL": "https://github.com/acme/kiln/pull/74",
-    "DesignBasis": {
-      "RequestID": 88,
-      "Type": "review",
-      "DeclaredSource": "snapshot_set",
-      "Declared": true,
-      "WorkItemID": 0,
-      "WorkItemURL": "",
-      "SnapshotSetID": 412,
-      "Basis": {
-        "Source": "snapshot_set",
-        "Frozen": true,
-        "FrozenAt": "2026-11-10T06:40:00-08:00",
-        "Provider": "outline",
-        "SiteURL": "https://outline.example.com",
-        "CollectionID": "col-design",
-        "CollectionName": "Kiln 设计",
-        "CollectionURL": "https://outline.example.com/collection/col-design",
-        "SourceKnown": true,
-        "BindingGeneration": 3,
-        "DocCount": 2,
-        "ManifestDigest": "d8344d814a904f420f312c0dd6f35d67bbad83af52a0e4b9ce0706c681819820",
-        "ContentPurgedAt": null,
-        "Docs": [
-          {
-            "DocID": "doc-api",
-            "Title": "Runner 升级协议",
-            "Revision": 4,
-            "SHA256": "d7f4274a59730a9a3ebf033cc49fb7c5ed92ddff5d834125e61bd43b4531085c",
-            "URL": "https://outline.example.com/doc/doc-api",
-            "Purged": false
-          },
-          {
-            "DocID": "doc-ui",
-            "Title": "Runner 详情页",
-            "Revision": 2,
-            "SHA256": "d661c3d96d53ebc0ca8a55aae24b5df4a4d1bf28d37337b982fe8ebf54846eeb",
-            "URL": "https://outline.example.com/doc/doc-ui",
-            "Purged": true
-          }
-        ],
-        "IntegrityError": ""
-      },
-      "Error": ""
-    }
+    "PRURL": "https://github.com/acme/kiln/pull/74"
   }
 }

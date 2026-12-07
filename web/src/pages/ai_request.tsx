@@ -11,8 +11,6 @@ import { Ago } from '../components/Time'
 import { Trans, useLocale, useT } from '../i18n/locale'
 import { list } from '../lib/envelope'
 import { CancelRequest, RequestFacts, requestState, requestTitle, RerunRequest, TasksTable } from './ai/parts'
-import { RequestDesignBasis } from './ai/DesignBasis'
-import { requestDocsSchema } from './ai/docs'
 import { aiRequestSchema, aiRequestURL, aiTaskSchema } from './ai/schema'
 import css from './ai/ai.module.css'
 
@@ -30,8 +28,6 @@ const schema = z.object({
   HasFailed: z.boolean(),
   /** PR 在 GitHub 上的地址（没有时为空）。 */
   PRURL: z.string(),
-  /** 这个请求固定的设计依据；历史页面的数据没有这一项时为 null。 */
-  DesignBasis: requestDocsSchema.nullable().default(null),
 })
 type Data = z.infer<typeof schema>
 
@@ -95,7 +91,6 @@ function AIRequestPage({ data }: PageProps<Data>) {
           <RequestFacts r={r} prURL={data.PRURL} />
         </BoxRow>
       </Box>
-      {data.DesignBasis && <RequestDesignBasis view={data.DesignBasis} />}
       <Box as="section" aria-labelledby="tasks-h">
         <BoxHeader title={t('aiTasks.label')} id="tasks-h" />
         {data.Tasks.length > 0 ? (

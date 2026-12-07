@@ -16,16 +16,6 @@ const (
 	DevFix       = agentcfg.DevModeFix
 )
 
-// DocRef 是一次任务冻结的外部设计文档引用：标题、修订号和摘要。正文由 Agent 经 kiln-orca task doc get
-// 按需读取（执行节点不持有外部文档凭据），所以这里只带指针，不把整棵树塞进 spec。
-type DocRef struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Revision int64  `json:"revision"`
-	SHA256   string `json:"sha256,omitempty"`
-	URL      string `json:"url,omitempty"`
-}
-
 // DevelopSpec 是一次 AI 开发（PLAN #26.10）：由 aidev 执行者根据 .kiln/agent/config.yml 的 development 生成。
 // 候选、Issue、问题都是生成时的快照：Runner 执行期间的变化由 Server 在领取和推进时核对。
 type DevelopSpec struct {
@@ -69,8 +59,6 @@ type DevelopSpec struct {
 	DesignPR   int      `json:"design_pr,omitempty"`
 	DesignSHA  string   `json:"design_sha,omitempty"`
 	DesignDocs []string `json:"design_docs,omitempty"`
-	// Docs 是仓库绑定的外部设计文档快照，实现 / 返修任务附带，Agent 经 kiln-orca task doc 读取正文。
-	Docs []DocRef `json:"docs,omitempty"`
 	// fix：要一起解决的合并冲突（合并队列交回的，没有时为 nil）。
 	Conflict *DevConflict `json:"conflict,omitempty"`
 }
@@ -190,15 +178,6 @@ type ReviewSpec struct {
 	DesignPR  int    `json:"design_pr,omitempty"`
 	DesignSHA string `json:"design_sha,omitempty"`
 	PhaseNote string `json:"phase_note,omitempty"`
-	// Docs 是工作项冻结的外部设计文档快照：审计与开发读到同一份设计依据。
-	Docs []DocRef `json:"docs,omitempty"`
-	// DocsSource 是审计的文档依据来源（snapshot_set | work_item | none | legacy | unplanned，见 docsync 的常量）：
-	// 独立审计冻结自己的快照集，工作项 PR 复用工作项的快照。#213 之后规划的任务一律显式记录。
-	DocsSource string `json:"docs_source,omitempty"`
-	// DocSnapshotSetID 是独立审计冻结的快照集（DocsSource=snapshot_set 时非零）。提交时回填，与数据库关系一致。
-	DocSnapshotSetID int64 `json:"doc_snapshot_set_id,omitempty"`
-	// DocsManifestDigest 是文档依据的确定性摘要（含来源域与每篇文档的元数据）：重跑沿用与审计规则摘要都要求相同。
-	DocsManifestDigest string `json:"docs_manifest_digest,omitempty"`
 }
 
 // PriorFinding 是上一轮审计的一个问题和开发给出的处置（fixed | rejected | duplicate | unable）。

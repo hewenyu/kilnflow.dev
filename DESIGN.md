@@ -271,7 +271,7 @@ run / job / attempt 状态都用它，同 Actions、不自创：成功绿勾、�
 ### Copy
 - 界面支持简体中文（`zh-CN`，默认）和英文（`en`）：按用户手动选择、浏览器语言、`zh-CN` 的顺序决定，头像菜单和未登录页面右上角可以切换，切换立即生效、不重新加载页面。所有给人看的文字（含 `aria-label`、`title`、`placeholder`、表格的 `data-label`、确认对话框）都从词典取，不在组件中写死；服务端给消息键和原始参数，不拼文案；`make lint` 中的 ESLint 规则 `kiln/no-hardcoded-ui-text` 拦截写死的中文和英文界面文字。词典、写法和检查见 [docs/I18N.md](docs/I18N.md)。
 - 中文文案：Actions 术语保留英文（run、job、workflow、Runner、environment、secret、tag、pool、executor），Re-run 译"重跑"；中文与英文 / 数字间留空格（"6 个 job"）。英文文案用 GitHub 的说法（"Re-run"、"In progress"、"Queued"），句首大写，按钮用动词开头。
-- 原始内容不翻译：日志、仓库名、分支 / tag / commit 标题、job 名、产物名、AI 报告和外部文档正文。
+- 原始内容不翻译：日志、仓库名、分支 / tag / commit 标题、job 名、产物名和 AI 报告。
 - 相对时间（"13 分钟前" / "13 minutes ago"，悬停显示具体时间），耗时"3 分 30 秒" / "3m 30s"；日期时间按浏览器的时区和语言格式化；长版本号和 SHA 缩短，完整值放 `title` 或复制按钮。
 - 按钮动词开头并说清对象（"重跑这个 job""取消运行""升级到 0.1.44…"）。
 - 状态、空状态、失败都给原因和下一步。

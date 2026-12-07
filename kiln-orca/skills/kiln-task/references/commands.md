@@ -1,6 +1,6 @@
 # kiln-task 子命令契约
 
-本文是 8 个公开子命令的完整契约，与 `kiln-orca` 的实现一致。任务说明给出的 `<KILN_TOOL>` 是命令前缀（已经包含数据目录和这次执行的 attempt），下文写成：
+本文是 7 个公开子命令的完整契约，与 `kiln-orca` 的实现一致。任务说明给出的 `<KILN_TOOL>` 是命令前缀（已经包含数据目录和这次执行的 attempt），下文写成：
 
 ```sh
 <KILN_TOOL> <子命令> [参数…]
@@ -113,21 +113,7 @@
 
 退出码 `1`：临时错误，稍后重试。
 
-## 6. `doc list` / `doc get <doc_id>`
-
-```sh
-<KILN_TOOL> doc list
-<KILN_TOOL> doc get <doc_id>
-```
-
-只读地读取本任务冻结的外部设计文档快照（`doc` 不带子命令时等同于 `doc list`）。
-
-- `doc list`：输出 JSON 数组，每篇是 `{ "id", "title", "revision", "sha256", "url" }`；没有文档时输出「这个任务没有外部设计文档快照。」
-- `doc get <doc_id>`：输出 `# <标题>（修订 <N>，<地址>）`，空行，然后是 Markdown 正文。
-
-退出码 `0` 成功；`1` 临时错误或没有这篇文档。快照是不可变的（修订号固定），之后文档更新不影响这次任务。不要用本机的 Outline 凭据自己访问。
-
-## 7. `exec -- <命令> [参数…]`
+## 6. `exec -- <命令> [参数…]`
 
 ```sh
 <KILN_TOOL> exec -- <命令> [参数…]
@@ -142,7 +128,7 @@
 
 不要修改 git 的 remote、credential、`url.*.insteadOf` 设置，不要自己配置凭据，也不要安装或查找这些工具的其他版本。依赖（`go mod download`、`pnpm install --frozen-lockfile` 等）照常经 `exec` 安装。
 
-## 8. `done --outcome succeeded|failed [--summary "…"]`
+## 7. `done --outcome succeeded|failed [--summary "…"]`
 
 ```sh
 <KILN_TOOL> done --outcome succeeded
