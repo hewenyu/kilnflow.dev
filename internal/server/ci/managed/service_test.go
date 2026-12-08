@@ -2,6 +2,7 @@ package managed
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -409,6 +410,10 @@ func TestSaveValidates(t *testing.T) {
 		{"能力", func(p *Pool) { p.Capabilities = []string{"signing"} }, "不认识的能力"},
 		{"并发上限", func(p *Pool) { p.MaxConcurrent = 0 }, "并发上限"},
 		{"规格", func(p *Pool) { p.PerJob.CPU = 0 }, "CPU 和内存"},
+		{"CPU 不是数", func(p *Pool) { p.PerJob.CPU = math.NaN() }, "CPU 和内存"},
+		{"CPU 无穷大", func(p *Pool) { p.PerJob.CPU = math.Inf(1) }, "CPU 和内存"},
+		{"内存为负", func(p *Pool) { p.PerJob.Memory = -1 }, "CPU 和内存"},
+		{"预算为负", func(p *Pool) { p.MonthlyMinutes = -1 }, "每月分钟数"},
 		{"Provider", func(p *Pool) { p.Provider = "nope" }, "不支持 Provider"},
 		{"Provider 拒绝配置", func(p *Pool) { p.Config = []byte(`{"bad":true}`) }, "配置被 Provider 拒绝"},
 	}

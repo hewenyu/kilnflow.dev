@@ -81,6 +81,14 @@ func TestPoolSetKeepsCredential(t *testing.T) {
 	}})
 }
 
+// poolSetArgs 返回一条完整、有效的 pool set 命令，再追加 extra（后给的同名参数覆盖前面的）。
+func poolSetArgs(extra ...string) []string {
+	return append([]string{
+		"pool", "set", "--key", "k", "--provider", "p", "--platform", "linux/amd64", "--cpu", "1", "--memory", "1Gi",
+		"--max-concurrent", "1", "--config", "pool.json",
+	}, extra...)
+}
+
 func TestPoolUsage(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -89,6 +97,10 @@ func TestPoolUsage(t *testing.T) {
 	}{
 		{"set 缺少参数", []string{"pool", "set", "--key", "k"}, "kiln pool set --key K"},
 		{"set 内存写错", []string{"pool", "set", "--key", "k", "--provider", "p", "--platform", "linux/amd64", "--cpu", "1", "--memory", "lots", "--max-concurrent", "1", "--config", "x"}, "--memory"},
+		{"预算超出 int32（会绕回成 0，即不限额）", poolSetArgs("--monthly-minutes", "4294967296"), "--monthly-minutes"},
+		{"预算为负数", poolSetArgs("--monthly-minutes", "-4294967296"), "--monthly-minutes"},
+		{"预算刚超过上限", poolSetArgs("--monthly-minutes", "2147483648"), "--monthly-minutes"},
+		{"并发上限超出 int32（会绕回成别的正数）", poolSetArgs("--max-concurrent", "4294967298"), "--max-concurrent"},
 		{"delete 缺少 key", []string{"pool", "delete"}, "kiln pool delete --key K"},
 		{"未知子命令", []string{"pool", "show"}, "kiln pool set|list|delete"},
 	} {
@@ -103,4 +115,22 @@ func TestPoolUsage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPoolSetIntBounds：int32 能表示的最大值原样送出（范围检查不误伤合法的值）。
+func TestPoolSetIntBounds(t *testing.T) {
+	cfg, f, _ := loggedIn(t)
+	configFile := filepath.Join(t.TempDir(), "pool.json")
+	if err := os.WriteFile(configFile, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.reply("SetManagedPool", &apiv1.SetManagedPoolResponse{Pool: &apiv1.ManagedPool{Key: "k"}})
+	got := runApp(t, cfg, "", poolSetArgs("--config", configFile, "--monthly-minutes", "2147483647", "--max-concurrent", "2147483647")...)
+	if got.code != exitOK {
+		t.Fatalf("退出码 = %d，stderr = %q", got.code, got.stderr)
+	}
+	wantRequest(t, f, "SetManagedPool", &apiv1.SetManagedPoolRequest{Pool: &apiv1.ManagedPool{
+		Key: "k", Provider: "p", Enabled: true, Platforms: []string{"linux/amd64"}, Cpu: 1, MemoryBytes: 1 << 30,
+		MaxConcurrent: 2147483647, MonthlyMinutes: 2147483647, Config: `{}`,
+	}})
 }

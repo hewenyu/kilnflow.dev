@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -43,6 +44,13 @@ func (a *app) pool(ctx context.Context, args []string) error {
 		if *key == "" || *provider == "" || *platform == "" || *cpu <= 0 || *memory == "" || *maxConcurrent <= 0 || *configFile == "" {
 			return usageErrorf("%s", poolSetUsage)
 		}
+		// 请求里这两个字段是 int32：超出范围的值转换时会绕回（例如变成 0，即不限额），Server 看不出来
+		if *maxConcurrent > math.MaxInt32 {
+			return usageErrorf("--max-concurrent 不能超过 %d", math.MaxInt32)
+		}
+		if *monthly < 0 || *monthly > math.MaxInt32 {
+			return usageErrorf("--monthly-minutes 应在 0 到 %d 之间（0 表示不限）", math.MaxInt32)
+		}
 		mem, err := workflow.ParseMemory(*memory)
 		if err != nil {
 			return usageErrorf("--memory：%v", err)
@@ -59,7 +67,7 @@ func (a *app) pool(ctx context.Context, args []string) error {
 		}
 		set = &apiv1.SetManagedPoolRequest{Credential: cred, Pool: &apiv1.ManagedPool{
 			Key: *key, Provider: *provider, Enabled: !*disabled, Platforms: splitList(*platform), Capabilities: splitList(*capability),
-			Cpu: *cpu, MemoryBytes: mem, MaxConcurrent: int32(*maxConcurrent), MonthlyMinutes: int32(*monthly), //nolint:gosec // G115：Server 校验取值范围
+			Cpu: *cpu, MemoryBytes: mem, MaxConcurrent: int32(*maxConcurrent), MonthlyMinutes: int32(*monthly),
 			Config: string(config),
 		}}
 	case "delete":

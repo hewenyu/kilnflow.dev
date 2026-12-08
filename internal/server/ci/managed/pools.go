@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -99,7 +100,7 @@ func (p *Pool) validate() error {
 		return bad("key 只能用小写字母、数字和连字符，1–40 个字符，不以连字符开头或结尾")
 	case len(p.Platforms) == 0:
 		return bad("至少要有一个平台")
-	case p.PerJob.CPU <= 0 || p.PerJob.Memory <= 0:
+	case !(p.PerJob.CPU > 0) || math.IsInf(p.PerJob.CPU, 0) || p.PerJob.Memory <= 0:
 		return bad("执行槽的 CPU 和内存必须为正数")
 	case p.MaxConcurrent <= 0:
 		return bad("并发上限必须为正数")
