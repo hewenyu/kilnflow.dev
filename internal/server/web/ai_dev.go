@@ -338,9 +338,6 @@ type aiDevItemPage struct {
 	RepoURL string
 	// Ready、HoldLabel 同 aiDevPage。
 	Ready, HoldLabel string
-	// DesignBasis 是这个工作项冻结的设计依据（只有元数据）；RelatedTasks 是关联任务与依据关系。
-	DesignBasis  *designBasisView
-	RelatedTasks []relatedTaskView
 	// GitHub 是 GitHub 网页的地址（为空时不显示指向 GitHub 的链接）。
 	GitHub string
 }
@@ -381,14 +378,6 @@ func (d *Dashboard) pageAIDevItem(w http.ResponseWriter, r *http.Request, _ *ses
 			v.Expires = &exp
 		}
 		p.Branches = append(p.Branches, v)
-	}
-	if p.DesignBasis, err = d.workItemDesignBasis(ctx, id); err != nil {
-		d.serverError(w, r, err)
-		return
-	}
-	if p.RelatedTasks, err = d.relatedTasks(ctx, id); err != nil {
-		d.serverError(w, r, err)
-		return
 	}
 	if detail.PRNumber != nil && *detail.PRNumber != 0 {
 		if p.Reviews, err = d.loadWorkItemReviews(ctx, detail.RepoID, *detail.PRNumber, detail.HeadSHA); err != nil {

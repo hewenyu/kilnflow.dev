@@ -65,7 +65,7 @@ beforeEach(() => {
 describe('全站 fixtures 的英文界面', () => {
   it('覆盖全部页面的 fixtures', () => {
     const pages = new Set(cases.map((c) => envelope(c.json).Page))
-    expect(cases.length).toBeGreaterThanOrEqual(90)
+    expect(cases.length).toBeGreaterThanOrEqual(88)
     for (const p of ['overview', 'runs', 'run', 'run_new', 'job', 'merge_queue', 'ai_dev', 'ai_dev_item', 'ai_requests', 'ai_request', 'ai_task']) {
       expect(pages).toContain(p)
     }

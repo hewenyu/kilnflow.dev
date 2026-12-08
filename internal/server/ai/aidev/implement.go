@@ -11,7 +11,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aispec"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/docsync"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/shorten"
 )
@@ -101,16 +100,6 @@ func (s *Service) planImpl(ctx context.Context, repo *store.Repo, w *WorkItem) e
 	if err != nil {
 		return err
 	}
-	docs, err := s.docsFor(ctx, repo.ID, w.ID)
-	if err != nil {
-		if !docsync.IsPermanentError(err) {
-			return err // 临时失败：下一轮重试，不能把工作项打成受阻
-		}
-		return s.db.Tx(ctx, func(tx pgx.Tx) error {
-			_, e := s.transition(ctx, tx, w, EvExecFailed, "无法拉取设计文档："+err.Error(), "")
-			return e
-		})
-	}
 	// 交接取已合并的那次交付（上一轮实现，或者设计）：之后交付、还没推进的返修报告不算
 	merged, err := taskDelivery(ctx, s.db, w.ID, w.HeadTaskID)
 	if err != nil {
@@ -125,7 +114,7 @@ func (s *Service) planImpl(ctx context.Context, repo *store.Repo, w *WorkItem) e
 			WorkItemID: w.ID, Branch: w.Branch(), BaseRef: repo.DefaultBranch, Issues: issues, Handoff: handoff(merged, w), Round: w.FixRounds,
 			RequirementsChanged: changed || w.RequirementsChanged, Services: cfg.Services(), PlatformTools: tools, Repositories: cfg.Repositories(),
 			MaxFixRounds: w.MaxFixRounds, Phase: w.Phase, ImplRound: w.ImplRound, DesignPR: derefInt(w.DesignPR), DesignSHA: w.DesignSHA,
-			DesignDocs: w.DesignDocs, StartSHA: dc.head, Docs: docs,
+			DesignDocs: w.DesignDocs, StartSHA: dc.head,
 		},
 	})
 	if err != nil {

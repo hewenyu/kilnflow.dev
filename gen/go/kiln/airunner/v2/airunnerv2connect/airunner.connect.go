@@ -62,12 +62,6 @@ const (
 	// AIRunnerServiceRevokeCredentialProcedure is the fully-qualified name of the AIRunnerService's
 	// RevokeCredential RPC.
 	AIRunnerServiceRevokeCredentialProcedure = "/kiln.airunner.v2.AIRunnerService/RevokeCredential"
-	// AIRunnerServiceListTaskDocsProcedure is the fully-qualified name of the AIRunnerService's
-	// ListTaskDocs RPC.
-	AIRunnerServiceListTaskDocsProcedure = "/kiln.airunner.v2.AIRunnerService/ListTaskDocs"
-	// AIRunnerServiceGetTaskDocProcedure is the fully-qualified name of the AIRunnerService's
-	// GetTaskDoc RPC.
-	AIRunnerServiceGetTaskDocProcedure = "/kiln.airunner.v2.AIRunnerService/GetTaskDoc"
 )
 
 // AIRunnerServiceClient is a client for the kiln.airunner.v2.AIRunnerService service.
@@ -97,10 +91,6 @@ type AIRunnerServiceClient interface {
 	// 关闭这个 attempt 的一个操作并吊销它的凭据（尽力而为：节点在操作结束、attempt 结束时调用）。只校验节点和 epoch
 	// （不要求租约有效：吊销只会收回权限）；凭据已经失效时同样成功。
 	RevokeCredential(context.Context, *connect.Request[v2.RevokeCredentialRequest]) (*connect.Response[v2.RevokeCredentialResponse], error)
-	// 读取这个任务的不可变外部设计文档快照：只读、与 attempt 级调用一样校验节点、epoch、状态和租约。执行节点
-	// 用它把仓库绑定的设计文档交给 Agent（kiln-orca task doc list/get），执行机器上不需要外部文档凭据。
-	ListTaskDocs(context.Context, *connect.Request[v2.ListTaskDocsRequest]) (*connect.Response[v2.ListTaskDocsResponse], error)
-	GetTaskDoc(context.Context, *connect.Request[v2.GetTaskDocRequest]) (*connect.Response[v2.GetTaskDocResponse], error)
 }
 
 // NewAIRunnerServiceClient constructs a client for the kiln.airunner.v2.AIRunnerService service. By
@@ -174,18 +164,6 @@ func NewAIRunnerServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(aIRunnerServiceMethods.ByName("RevokeCredential")),
 			connect.WithClientOptions(opts...),
 		),
-		listTaskDocs: connect.NewClient[v2.ListTaskDocsRequest, v2.ListTaskDocsResponse](
-			httpClient,
-			baseURL+AIRunnerServiceListTaskDocsProcedure,
-			connect.WithSchema(aIRunnerServiceMethods.ByName("ListTaskDocs")),
-			connect.WithClientOptions(opts...),
-		),
-		getTaskDoc: connect.NewClient[v2.GetTaskDocRequest, v2.GetTaskDocResponse](
-			httpClient,
-			baseURL+AIRunnerServiceGetTaskDocProcedure,
-			connect.WithSchema(aIRunnerServiceMethods.ByName("GetTaskDoc")),
-			connect.WithClientOptions(opts...),
-		),
 	}
 }
 
@@ -201,8 +179,6 @@ type aIRunnerServiceClient struct {
 	getVerification    *connect.Client[v2.GetVerificationRequest, v2.GetVerificationResponse]
 	issueCredential    *connect.Client[v2.IssueCredentialRequest, v2.IssueCredentialResponse]
 	revokeCredential   *connect.Client[v2.RevokeCredentialRequest, v2.RevokeCredentialResponse]
-	listTaskDocs       *connect.Client[v2.ListTaskDocsRequest, v2.ListTaskDocsResponse]
-	getTaskDoc         *connect.Client[v2.GetTaskDocRequest, v2.GetTaskDocResponse]
 }
 
 // Acquire calls kiln.airunner.v2.AIRunnerService.Acquire.
@@ -255,16 +231,6 @@ func (c *aIRunnerServiceClient) RevokeCredential(ctx context.Context, req *conne
 	return c.revokeCredential.CallUnary(ctx, req)
 }
 
-// ListTaskDocs calls kiln.airunner.v2.AIRunnerService.ListTaskDocs.
-func (c *aIRunnerServiceClient) ListTaskDocs(ctx context.Context, req *connect.Request[v2.ListTaskDocsRequest]) (*connect.Response[v2.ListTaskDocsResponse], error) {
-	return c.listTaskDocs.CallUnary(ctx, req)
-}
-
-// GetTaskDoc calls kiln.airunner.v2.AIRunnerService.GetTaskDoc.
-func (c *aIRunnerServiceClient) GetTaskDoc(ctx context.Context, req *connect.Request[v2.GetTaskDocRequest]) (*connect.Response[v2.GetTaskDocResponse], error) {
-	return c.getTaskDoc.CallUnary(ctx, req)
-}
-
 // AIRunnerServiceHandler is an implementation of the kiln.airunner.v2.AIRunnerService service.
 type AIRunnerServiceHandler interface {
 	// 长轮询领取一个 AI 任务：领取即 running；同一个 request_id 重试时返回同一个任务。
@@ -292,10 +258,6 @@ type AIRunnerServiceHandler interface {
 	// 关闭这个 attempt 的一个操作并吊销它的凭据（尽力而为：节点在操作结束、attempt 结束时调用）。只校验节点和 epoch
 	// （不要求租约有效：吊销只会收回权限）；凭据已经失效时同样成功。
 	RevokeCredential(context.Context, *connect.Request[v2.RevokeCredentialRequest]) (*connect.Response[v2.RevokeCredentialResponse], error)
-	// 读取这个任务的不可变外部设计文档快照：只读、与 attempt 级调用一样校验节点、epoch、状态和租约。执行节点
-	// 用它把仓库绑定的设计文档交给 Agent（kiln-orca task doc list/get），执行机器上不需要外部文档凭据。
-	ListTaskDocs(context.Context, *connect.Request[v2.ListTaskDocsRequest]) (*connect.Response[v2.ListTaskDocsResponse], error)
-	GetTaskDoc(context.Context, *connect.Request[v2.GetTaskDocRequest]) (*connect.Response[v2.GetTaskDocResponse], error)
 }
 
 // NewAIRunnerServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -365,18 +327,6 @@ func NewAIRunnerServiceHandler(svc AIRunnerServiceHandler, opts ...connect.Handl
 		connect.WithSchema(aIRunnerServiceMethods.ByName("RevokeCredential")),
 		connect.WithHandlerOptions(opts...),
 	)
-	aIRunnerServiceListTaskDocsHandler := connect.NewUnaryHandler(
-		AIRunnerServiceListTaskDocsProcedure,
-		svc.ListTaskDocs,
-		connect.WithSchema(aIRunnerServiceMethods.ByName("ListTaskDocs")),
-		connect.WithHandlerOptions(opts...),
-	)
-	aIRunnerServiceGetTaskDocHandler := connect.NewUnaryHandler(
-		AIRunnerServiceGetTaskDocProcedure,
-		svc.GetTaskDoc,
-		connect.WithSchema(aIRunnerServiceMethods.ByName("GetTaskDoc")),
-		connect.WithHandlerOptions(opts...),
-	)
 	return "/kiln.airunner.v2.AIRunnerService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AIRunnerServiceAcquireProcedure:
@@ -399,10 +349,6 @@ func NewAIRunnerServiceHandler(svc AIRunnerServiceHandler, opts ...connect.Handl
 			aIRunnerServiceIssueCredentialHandler.ServeHTTP(w, r)
 		case AIRunnerServiceRevokeCredentialProcedure:
 			aIRunnerServiceRevokeCredentialHandler.ServeHTTP(w, r)
-		case AIRunnerServiceListTaskDocsProcedure:
-			aIRunnerServiceListTaskDocsHandler.ServeHTTP(w, r)
-		case AIRunnerServiceGetTaskDocProcedure:
-			aIRunnerServiceGetTaskDocHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -450,12 +396,4 @@ func (UnimplementedAIRunnerServiceHandler) IssueCredential(context.Context, *con
 
 func (UnimplementedAIRunnerServiceHandler) RevokeCredential(context.Context, *connect.Request[v2.RevokeCredentialRequest]) (*connect.Response[v2.RevokeCredentialResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.airunner.v2.AIRunnerService.RevokeCredential is not implemented"))
-}
-
-func (UnimplementedAIRunnerServiceHandler) ListTaskDocs(context.Context, *connect.Request[v2.ListTaskDocsRequest]) (*connect.Response[v2.ListTaskDocsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.airunner.v2.AIRunnerService.ListTaskDocs is not implemented"))
-}
-
-func (UnimplementedAIRunnerServiceHandler) GetTaskDoc(context.Context, *connect.Request[v2.GetTaskDocRequest]) (*connect.Response[v2.GetTaskDocResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.airunner.v2.AIRunnerService.GetTaskDoc is not implemented"))
 }

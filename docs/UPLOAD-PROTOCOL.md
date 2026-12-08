@@ -1,6 +1,6 @@
 # Kiln HTTP 上传协议 v1（`release.uploads`）
 
-发布 job 可把 release 文件（与 GitHub Release 同一批 asset 和 `SHA256SUMS`）发到任何实现本协议的 HTTPS 服务（如官网下载页）。本文写给**服务端实现者**；设计背景见 [PLAN #13.9](PLAN.md)（路由到 Outline `06 [K-GH-REL]`），参考实现 `internal/fakeupload`（内存版），客户端 `internal/upload`。
+发布 job 可把 release 文件（与 GitHub Release 同一批 asset 和 `SHA256SUMS`）发到任何实现本协议的 HTTPS 服务（如官网下载页）。本文写给**服务端实现者**；设计背景见 [06 [K-GH-REL]](spec/06-github-release.md)，参考实现 `internal/fakeupload`（内存版），客户端 `internal/upload`。
 
 ## workflow 写法
 

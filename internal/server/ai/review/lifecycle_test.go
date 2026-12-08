@@ -2,24 +2,23 @@ package review
 
 import (
 	"context"
+	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/hewenyu/kilnflow.dev/internal/docprovider"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/docsync"
+	"github.com/hewenyu/kilnflow.dev/internal/agentcfg"
+	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
 // 同步规划的限制：同一去重键的规划在进程内串行，拿锁后二次查库复用已提交的请求；
 // 等待锁受总预算约束，服务关闭时立即中断；锁条目用完即回收。
 
-// TestConcurrentPlanFetchesOnce：同一个事件的两个并发规划只有一个新建请求、只拉取一次文档，另一个拿到已提交的请求。
-func TestConcurrentPlanFetchesOnce(t *testing.T) {
+// TestConcurrentPlanCreatesOnce：同一个事件的两个并发规划只有一个新建请求，另一个拿到已提交的请求。
+func TestConcurrentPlanCreatesOnce(t *testing.T) {
 	h := newHarness(t)
-	fp := &docFetch{docs: []docprovider.Document{fetchDoc("d1", "a", 1, "正文")}}
-	h.docsService(fp)
-	h.bindDocs("col1")
 	base := h.enableReview(reviewConfig)
 	head := h.commitOn(featureRef, map[string]string{"f.go": "package f\n"}, "feature")
 
@@ -43,15 +42,8 @@ func TestConcurrentPlanFetchesOnce(t *testing.T) {
 	if (ids[0] == 0) == (ids[1] == 0) {
 		t.Fatalf("应恰好一个调用新建请求：%d / %d", ids[0], ids[1])
 	}
-	if fp.lists != 1 {
-		t.Fatalf("并发的同键规划只应拉取一次文档，实际 %d", fp.lists)
-	}
 	if n := h.queryInt(`SELECT count(*) FROM ai_requests WHERE repo_id=$1`, testRepoID); n != 1 {
 		t.Fatalf("应只有一个请求，实际 %d", n)
-	}
-	var sets int
-	if err := h.db.QueryRow(h.ctx, `SELECT count(*) FROM doc_snapshot_sets`).Scan(&sets); err != nil || sets != 1 {
-		t.Fatalf("应只有一个快照集：%d, %v", sets, err)
 	}
 }
 
@@ -85,7 +77,7 @@ func TestKeyedLocks(t *testing.T) {
 	}
 }
 
-// TestOpContextLifecycleBudget：同步规划的预算在创建时固定为 docsync.FreezeTimeout（等待去重锁也在这份预算里，
+// TestOpContextLifecycleBudget：同步规划的预算在创建时固定为 planTimeout（等待去重锁也在这份预算里，
 // 拿锁后不会重新计时），并随服务生命周期取消；门闩已关（服务正在退出）时拒绝开始新的操作。
 func TestOpContextLifecycleBudget(t *testing.T) {
 	t.Parallel()
@@ -110,8 +102,8 @@ func TestOpContextLifecycleBudget(t *testing.T) {
 	if !ok {
 		t.Fatal("同步规划应有总预算")
 	}
-	if remaining := time.Until(deadline); remaining <= 0 || remaining > docsync.FreezeTimeout {
-		t.Fatalf("预算 %v 应不超过 %v", remaining, docsync.FreezeTimeout)
+	if remaining := time.Until(deadline); remaining <= 0 || remaining > planTimeout {
+		t.Fatalf("预算 %v 应不超过 %v", remaining, planTimeout)
 	}
 	if tracked.Load() != 1 {
 		t.Fatalf("应登记 1 次在途操作，实际 %d", tracked.Load())
@@ -151,7 +143,7 @@ func TestPlanLockWaitSharesBudget(t *testing.T) {
 	defer cancel()
 	// 等待锁用的是规划自己的 deadline：不会在拿锁后重新得到一份完整的 10 分钟。
 	deadline, ok := ctx.Deadline()
-	if !ok || time.Until(deadline) > docsync.FreezeTimeout {
+	if !ok || time.Until(deadline) > planTimeout {
 		t.Fatalf("等待锁应使用同一份预算：deadline=%v ok=%v", deadline, ok)
 	}
 	go func() {
@@ -169,39 +161,83 @@ func TestPlanLockWaitSharesBudget(t *testing.T) {
 	}
 }
 
-// TestPlanInterruptedByLifecycle：外部文档拉取进行中服务生命周期取消失败（进程退出 / Close），规划立即失败、不建请求。
+// interruptWait 是下面两个测试等待规划结束或被中断的上限：远小于 planTimeout，超过即说明没有用对 context。
+const interruptWait = 10 * time.Second
+
+// TestTriggerAuditAfterCallerCancel：手动触发的调用方在规划途中取消（HTTP 客户端断开）时，规划和审计日志用的是服务端
+// 预算，不受影响：照常建出请求，并记下 ai_review.trigger。取消发生在规划读取审计说明的 blob 时（这次读取在服务端预算内）。
+func TestTriggerAuditAfterCallerCancel(t *testing.T) {
+	h := newHarness(t)
+	h.enableReview(reviewConfig)
+	h.commitOn("main", map[string]string{agentcfg.DefaultReviewInstructions: "审计说明\n"}, "审计说明")
+	blob := "/git/blobs/" + h.git("rev-parse", "main:"+agentcfg.DefaultReviewInstructions)
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	var hit atomic.Bool
+	h.setIntercept(func(_ http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, blob) && !hit.Swap(true) {
+			cancel()
+		}
+		return false
+	})
+	id, _, err := h.rev.Trigger(ctx, &TriggerRequest{Repo: testRepo, Ref: "main", Actor: "bob", Source: store.SourceCLI})
+	if !hit.Load() {
+		t.Fatal("前提：规划应读取审计说明的 blob")
+	}
+	if err != nil || id == 0 {
+		t.Fatalf("调用方取消后规划应照常完成：id=%d err=%v", id, err)
+	}
+	if n := h.queryInt(`SELECT count(*) FROM audit_log WHERE action='ai_review.trigger'`); n != 1 {
+		t.Fatalf("应记 1 条 ai_review.trigger 审计日志，实际 %d", n)
+	}
+}
+
+// TestPlanInterruptedByLifecycle：规划用的是随服务生命周期取消的服务端预算：服务关闭时，正在读取 GitHub 的规划立即中断，
+// 不建请求（调用方的 context 没有取消）。中断发生在读取 PR base 的 git tree 时（这次读取在服务端预算内）。
 func TestPlanInterruptedByLifecycle(t *testing.T) {
 	h := newHarness(t)
 	base, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
 	h.rev.baseCtx = base
-	started := make(chan struct{})
-	var once sync.Once
-	fp := &docFetch{docs: []docprovider.Document{fetchDoc("d1", "a", 1, "正文")}, delay: 30 * time.Second}
-	fp.listHook = func() { once.Do(func() { close(started) }) }
-	h.docsService(fp)
-	h.bindDocs("col1")
 	cfgBase := h.enableReview(reviewConfig)
 	head := h.commitOn(featureRef, map[string]string{"f.go": "package f\n"}, "feature")
-	errc := make(chan error, 1)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	var hit atomic.Bool
+	h.setIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/git/trees/"+cfgBase) || hit.Swap(true) {
+			return false
+		}
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return true
+	})
+	done := make(chan error, 1)
 	go func() {
 		_, err := h.rev.PlanEvent(context.Background(), h.prEvent("opened", head, cfgBase))
-		errc <- err
+		done <- err
 	}()
 	select {
 	case <-started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("规划没有开始拉取文档")
+	case <-time.After(interruptWait):
+		t.Fatal("规划没有读取 base 的 git tree")
 	}
 	cancelBase()
 	select {
-	case err := <-errc:
+	case err := <-done:
 		if err == nil {
-			t.Fatal("服务生命周期取消后规划应失败")
+			t.Fatal("服务关闭时规划应中断")
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("规划没有随服务生命周期中断")
+	case <-time.After(interruptWait):
+		t.Fatal("服务关闭后规划没有中断：读取 GitHub 没有用服务端预算")
 	}
 	if n := h.queryInt(`SELECT count(*) FROM ai_requests WHERE repo_id=$1`, testRepoID); n != 0 {
-		t.Fatalf("中断的规划不应建请求，实际 %d", n)
+		t.Fatalf("中断的规划不应建请求，实际 %d 个", n)
 	}
 }

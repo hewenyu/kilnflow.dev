@@ -8440,1358 +8440,6 @@ func (*RetryWorkItemResponse) Descriptor() ([]byte, []int) {
 	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{139}
 }
 
-// DocBinding 是仓库与外部文档集的绑定（不含 API token）。
-type DocBinding struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// 仓库的 owner/name。
-	Repo string `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	// 文档提供方，首期只有 outline。
-	Provider string `protobuf:"bytes,2,opt,name=provider,proto3" json:"provider,omitempty"`
-	// 文档系统地址，例如 https://outline.example.com。
-	BaseUrl string `protobuf:"bytes,3,opt,name=base_url,json=baseUrl,proto3" json:"base_url,omitempty"`
-	// 文档集（Outline Collection）的 id 和名称。
-	CollectionId   string `protobuf:"bytes,4,opt,name=collection_id,json=collectionId,proto3" json:"collection_id,omitempty"`
-	CollectionName string `protobuf:"bytes,5,opt,name=collection_name,json=collectionName,proto3" json:"collection_name,omitempty"`
-	UpdatedBy      string `protobuf:"bytes,7,opt,name=updated_by,json=updatedBy,proto3" json:"updated_by,omitempty"`
-	UpdatedAt      int64  `protobuf:"varint,8,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *DocBinding) Reset() {
-	*x = DocBinding{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[140]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DocBinding) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DocBinding) ProtoMessage() {}
-
-func (x *DocBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[140]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DocBinding.ProtoReflect.Descriptor instead.
-func (*DocBinding) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{140}
-}
-
-func (x *DocBinding) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-func (x *DocBinding) GetProvider() string {
-	if x != nil {
-		return x.Provider
-	}
-	return ""
-}
-
-func (x *DocBinding) GetBaseUrl() string {
-	if x != nil {
-		return x.BaseUrl
-	}
-	return ""
-}
-
-func (x *DocBinding) GetCollectionId() string {
-	if x != nil {
-		return x.CollectionId
-	}
-	return ""
-}
-
-func (x *DocBinding) GetCollectionName() string {
-	if x != nil {
-		return x.CollectionName
-	}
-	return ""
-}
-
-func (x *DocBinding) GetUpdatedBy() string {
-	if x != nil {
-		return x.UpdatedBy
-	}
-	return ""
-}
-
-func (x *DocBinding) GetUpdatedAt() int64 {
-	if x != nil {
-		return x.UpdatedAt
-	}
-	return 0
-}
-
-type ListDocBindingsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListDocBindingsRequest) Reset() {
-	*x = ListDocBindingsRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[141]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListDocBindingsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListDocBindingsRequest) ProtoMessage() {}
-
-func (x *ListDocBindingsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[141]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListDocBindingsRequest.ProtoReflect.Descriptor instead.
-func (*ListDocBindingsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{141}
-}
-
-type ListDocBindingsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Bindings      []*DocBinding          `protobuf:"bytes,1,rep,name=bindings,proto3" json:"bindings,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListDocBindingsResponse) Reset() {
-	*x = ListDocBindingsResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[142]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListDocBindingsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListDocBindingsResponse) ProtoMessage() {}
-
-func (x *ListDocBindingsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[142]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListDocBindingsResponse.ProtoReflect.Descriptor instead.
-func (*ListDocBindingsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{142}
-}
-
-func (x *ListDocBindingsResponse) GetBindings() []*DocBinding {
-	if x != nil {
-		return x.Bindings
-	}
-	return nil
-}
-
-type BindDocCollectionRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Repo           string                 `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	BaseUrl        string                 `protobuf:"bytes,2,opt,name=base_url,json=baseUrl,proto3" json:"base_url,omitempty"`
-	CollectionId   string                 `protobuf:"bytes,3,opt,name=collection_id,json=collectionId,proto3" json:"collection_id,omitempty"`
-	CollectionName string                 `protobuf:"bytes,4,opt,name=collection_name,json=collectionName,proto3" json:"collection_name,omitempty"`
-	// Outline API token，由 Server 加密保存；只写不读。
-	Token         string `protobuf:"bytes,5,opt,name=token,proto3" json:"token,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *BindDocCollectionRequest) Reset() {
-	*x = BindDocCollectionRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[143]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *BindDocCollectionRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*BindDocCollectionRequest) ProtoMessage() {}
-
-func (x *BindDocCollectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[143]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use BindDocCollectionRequest.ProtoReflect.Descriptor instead.
-func (*BindDocCollectionRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{143}
-}
-
-func (x *BindDocCollectionRequest) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-func (x *BindDocCollectionRequest) GetBaseUrl() string {
-	if x != nil {
-		return x.BaseUrl
-	}
-	return ""
-}
-
-func (x *BindDocCollectionRequest) GetCollectionId() string {
-	if x != nil {
-		return x.CollectionId
-	}
-	return ""
-}
-
-func (x *BindDocCollectionRequest) GetCollectionName() string {
-	if x != nil {
-		return x.CollectionName
-	}
-	return ""
-}
-
-func (x *BindDocCollectionRequest) GetToken() string {
-	if x != nil {
-		return x.Token
-	}
-	return ""
-}
-
-type BindDocCollectionResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Binding       *DocBinding            `protobuf:"bytes,1,opt,name=binding,proto3" json:"binding,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *BindDocCollectionResponse) Reset() {
-	*x = BindDocCollectionResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[144]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *BindDocCollectionResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*BindDocCollectionResponse) ProtoMessage() {}
-
-func (x *BindDocCollectionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[144]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use BindDocCollectionResponse.ProtoReflect.Descriptor instead.
-func (*BindDocCollectionResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{144}
-}
-
-func (x *BindDocCollectionResponse) GetBinding() *DocBinding {
-	if x != nil {
-		return x.Binding
-	}
-	return nil
-}
-
-type UnbindDocCollectionRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Repo          string                 `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UnbindDocCollectionRequest) Reset() {
-	*x = UnbindDocCollectionRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[145]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UnbindDocCollectionRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UnbindDocCollectionRequest) ProtoMessage() {}
-
-func (x *UnbindDocCollectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[145]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UnbindDocCollectionRequest.ProtoReflect.Descriptor instead.
-func (*UnbindDocCollectionRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{145}
-}
-
-func (x *UnbindDocCollectionRequest) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-type UnbindDocCollectionResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UnbindDocCollectionResponse) Reset() {
-	*x = UnbindDocCollectionResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[146]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UnbindDocCollectionResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UnbindDocCollectionResponse) ProtoMessage() {}
-
-func (x *UnbindDocCollectionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[146]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UnbindDocCollectionResponse.ProtoReflect.Descriptor instead.
-func (*UnbindDocCollectionResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{146}
-}
-
-// DecisionDoc 是仓库的「待决策清单」配置（不含 token）。
-type DecisionDoc struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// 仓库的 owner/name。
-	Repo     string `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	Provider string `protobuf:"bytes,2,opt,name=provider,proto3" json:"provider,omitempty"`
-	BaseUrl  string `protobuf:"bytes,3,opt,name=base_url,json=baseUrl,proto3" json:"base_url,omitempty"`
-	// 目标文档的 UUID。
-	DocId        string `protobuf:"bytes,4,opt,name=doc_id,json=docId,proto3" json:"doc_id,omitempty"`
-	CollectionId string `protobuf:"bytes,5,opt,name=collection_id,json=collectionId,proto3" json:"collection_id,omitempty"`
-	// generation 是配置代次，重设（含只轮换 token）时推进。
-	Generation int64 `protobuf:"varint,6,opt,name=generation,proto3" json:"generation,omitempty"`
-	// has_token 表示已经保存了写 token（token 本身只写不读）。
-	HasToken  bool   `protobuf:"varint,7,opt,name=has_token,json=hasToken,proto3" json:"has_token,omitempty"`
-	UpdatedBy string `protobuf:"bytes,8,opt,name=updated_by,json=updatedBy,proto3" json:"updated_by,omitempty"`
-	UpdatedAt int64  `protobuf:"varint,9,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	// observed_units 是最近一次按 UTF-16 code unit 量到的文档篇幅；warning_code 非空表示需要轮转到新文档。
-	ObservedUnits int64  `protobuf:"varint,10,opt,name=observed_units,json=observedUnits,proto3" json:"observed_units,omitempty"`
-	ObservedAt    int64  `protobuf:"varint,11,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
-	WarningCode   string `protobuf:"bytes,12,opt,name=warning_code,json=warningCode,proto3" json:"warning_code,omitempty"`
-	WarnedAt      int64  `protobuf:"varint,13,opt,name=warned_at,json=warnedAt,proto3" json:"warned_at,omitempty"`
-	// pending_count / unknown_count 是这个仓库待处理 / 结果不明的条目数量。
-	PendingCount  int64 `protobuf:"varint,14,opt,name=pending_count,json=pendingCount,proto3" json:"pending_count,omitempty"`
-	UnknownCount  int64 `protobuf:"varint,15,opt,name=unknown_count,json=unknownCount,proto3" json:"unknown_count,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *DecisionDoc) Reset() {
-	*x = DecisionDoc{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[147]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DecisionDoc) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DecisionDoc) ProtoMessage() {}
-
-func (x *DecisionDoc) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[147]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DecisionDoc.ProtoReflect.Descriptor instead.
-func (*DecisionDoc) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{147}
-}
-
-func (x *DecisionDoc) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-func (x *DecisionDoc) GetProvider() string {
-	if x != nil {
-		return x.Provider
-	}
-	return ""
-}
-
-func (x *DecisionDoc) GetBaseUrl() string {
-	if x != nil {
-		return x.BaseUrl
-	}
-	return ""
-}
-
-func (x *DecisionDoc) GetDocId() string {
-	if x != nil {
-		return x.DocId
-	}
-	return ""
-}
-
-func (x *DecisionDoc) GetCollectionId() string {
-	if x != nil {
-		return x.CollectionId
-	}
-	return ""
-}
-
-func (x *DecisionDoc) GetGeneration() int64 {
-	if x != nil {
-		return x.Generation
-	}
-	return 0
-}
-
-func (x *DecisionDoc) GetHasToken() bool {
-	if x != nil {
-		return x.HasToken
-	}
-	return false
-}
-
-func (x *DecisionDoc) GetUpdatedBy() string {
-	if x != nil {
-		return x.UpdatedBy
-	}
-	return ""
-}
-
-func (x *DecisionDoc) GetUpdatedAt() int64 {
-	if x != nil {
-		return x.UpdatedAt
-	}
-	return 0
-}
-
-func (x *DecisionDoc) GetObservedUnits() int64 {
-	if x != nil {
-		return x.ObservedUnits
-	}
-	return 0
-}
-
-func (x *DecisionDoc) GetObservedAt() int64 {
-	if x != nil {
-		return x.ObservedAt
-	}
-	return 0
-}
-
-func (x *DecisionDoc) GetWarningCode() string {
-	if x != nil {
-		return x.WarningCode
-	}
-	return ""
-}
-
-func (x *DecisionDoc) GetWarnedAt() int64 {
-	if x != nil {
-		return x.WarnedAt
-	}
-	return 0
-}
-
-func (x *DecisionDoc) GetPendingCount() int64 {
-	if x != nil {
-		return x.PendingCount
-	}
-	return 0
-}
-
-func (x *DecisionDoc) GetUnknownCount() int64 {
-	if x != nil {
-		return x.UnknownCount
-	}
-	return 0
-}
-
-// DecisionSync 是一条决策同步记录。
-type DecisionSync struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	Id         int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	Repo       string                 `protobuf:"bytes,2,opt,name=repo,proto3" json:"repo,omitempty"`
-	WorkItemId int64                  `protobuf:"varint,3,opt,name=work_item_id,json=workItemId,proto3" json:"work_item_id,omitempty"`
-	TaskId     int64                  `protobuf:"varint,4,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	EntryIdx   int32                  `protobuf:"varint,5,opt,name=entry_idx,json=entryIdx,proto3" json:"entry_idx,omitempty"`
-	// decision 或 blocked。
-	EntryKind string `protobuf:"bytes,6,opt,name=entry_kind,json=entryKind,proto3" json:"entry_kind,omitempty"`
-	// confirmed_decision / acceptance / policy / other（blocked 条目为空）。
-	Category string `protobuf:"bytes,7,opt,name=category,proto3" json:"category,omitempty"`
-	// confirmed_decision 是 category 的生成列：改动已确认的决定需要人确认（PR 会加 kiln:hold）。
-	ConfirmedDecision bool `protobuf:"varint,8,opt,name=confirmed_decision,json=confirmedDecision,proto3" json:"confirmed_decision,omitempty"`
-	// marker 是文档里的精确行内代码标识。
-	Marker      string `protobuf:"bytes,9,opt,name=marker,proto3" json:"marker,omitempty"`
-	TargetDocId string `protobuf:"bytes,10,opt,name=target_doc_id,json=targetDocId,proto3" json:"target_doc_id,omitempty"`
-	// pending / attempted / delivered / unknown / cancelled。
-	State          string `protobuf:"bytes,11,opt,name=state,proto3" json:"state,omitempty"`
-	Attempts       int32  `protobuf:"varint,12,opt,name=attempts,proto3" json:"attempts,omitempty"`
-	LastErrorCode  string `protobuf:"bytes,13,opt,name=last_error_code,json=lastErrorCode,proto3" json:"last_error_code,omitempty"`
-	LastError      string `protobuf:"bytes,14,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
-	CreatedAt      int64  `protobuf:"varint,15,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	AttemptedAt    int64  `protobuf:"varint,16,opt,name=attempted_at,json=attemptedAt,proto3" json:"attempted_at,omitempty"`
-	DeliveredAt    int64  `protobuf:"varint,17,opt,name=delivered_at,json=deliveredAt,proto3" json:"delivered_at,omitempty"`
-	ResolvedBy     string `protobuf:"bytes,18,opt,name=resolved_by,json=resolvedBy,proto3" json:"resolved_by,omitempty"`
-	ResolutionNote string `protobuf:"bytes,19,opt,name=resolution_note,json=resolutionNote,proto3" json:"resolution_note,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *DecisionSync) Reset() {
-	*x = DecisionSync{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[148]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DecisionSync) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DecisionSync) ProtoMessage() {}
-
-func (x *DecisionSync) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[148]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DecisionSync.ProtoReflect.Descriptor instead.
-func (*DecisionSync) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{148}
-}
-
-func (x *DecisionSync) GetId() int64 {
-	if x != nil {
-		return x.Id
-	}
-	return 0
-}
-
-func (x *DecisionSync) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-func (x *DecisionSync) GetWorkItemId() int64 {
-	if x != nil {
-		return x.WorkItemId
-	}
-	return 0
-}
-
-func (x *DecisionSync) GetTaskId() int64 {
-	if x != nil {
-		return x.TaskId
-	}
-	return 0
-}
-
-func (x *DecisionSync) GetEntryIdx() int32 {
-	if x != nil {
-		return x.EntryIdx
-	}
-	return 0
-}
-
-func (x *DecisionSync) GetEntryKind() string {
-	if x != nil {
-		return x.EntryKind
-	}
-	return ""
-}
-
-func (x *DecisionSync) GetCategory() string {
-	if x != nil {
-		return x.Category
-	}
-	return ""
-}
-
-func (x *DecisionSync) GetConfirmedDecision() bool {
-	if x != nil {
-		return x.ConfirmedDecision
-	}
-	return false
-}
-
-func (x *DecisionSync) GetMarker() string {
-	if x != nil {
-		return x.Marker
-	}
-	return ""
-}
-
-func (x *DecisionSync) GetTargetDocId() string {
-	if x != nil {
-		return x.TargetDocId
-	}
-	return ""
-}
-
-func (x *DecisionSync) GetState() string {
-	if x != nil {
-		return x.State
-	}
-	return ""
-}
-
-func (x *DecisionSync) GetAttempts() int32 {
-	if x != nil {
-		return x.Attempts
-	}
-	return 0
-}
-
-func (x *DecisionSync) GetLastErrorCode() string {
-	if x != nil {
-		return x.LastErrorCode
-	}
-	return ""
-}
-
-func (x *DecisionSync) GetLastError() string {
-	if x != nil {
-		return x.LastError
-	}
-	return ""
-}
-
-func (x *DecisionSync) GetCreatedAt() int64 {
-	if x != nil {
-		return x.CreatedAt
-	}
-	return 0
-}
-
-func (x *DecisionSync) GetAttemptedAt() int64 {
-	if x != nil {
-		return x.AttemptedAt
-	}
-	return 0
-}
-
-func (x *DecisionSync) GetDeliveredAt() int64 {
-	if x != nil {
-		return x.DeliveredAt
-	}
-	return 0
-}
-
-func (x *DecisionSync) GetResolvedBy() string {
-	if x != nil {
-		return x.ResolvedBy
-	}
-	return ""
-}
-
-func (x *DecisionSync) GetResolutionNote() string {
-	if x != nil {
-		return x.ResolutionNote
-	}
-	return ""
-}
-
-type SetDecisionDocRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Repo  string                 `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	// 文档系统地址；留空时回退到仓库只读绑定的地址。
-	BaseUrl string `protobuf:"bytes,2,opt,name=base_url,json=baseUrl,proto3" json:"base_url,omitempty"`
-	// 目标文档的 UUID。
-	DocId string `protobuf:"bytes,3,opt,name=doc_id,json=docId,proto3" json:"doc_id,omitempty"`
-	// 独立、受限的 Outline 写 token，只写不读。
-	Token         string `protobuf:"bytes,4,opt,name=token,proto3" json:"token,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SetDecisionDocRequest) Reset() {
-	*x = SetDecisionDocRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[149]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetDecisionDocRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetDecisionDocRequest) ProtoMessage() {}
-
-func (x *SetDecisionDocRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[149]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SetDecisionDocRequest.ProtoReflect.Descriptor instead.
-func (*SetDecisionDocRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{149}
-}
-
-func (x *SetDecisionDocRequest) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-func (x *SetDecisionDocRequest) GetBaseUrl() string {
-	if x != nil {
-		return x.BaseUrl
-	}
-	return ""
-}
-
-func (x *SetDecisionDocRequest) GetDocId() string {
-	if x != nil {
-		return x.DocId
-	}
-	return ""
-}
-
-func (x *SetDecisionDocRequest) GetToken() string {
-	if x != nil {
-		return x.Token
-	}
-	return ""
-}
-
-type SetDecisionDocResponse struct {
-	state       protoimpl.MessageState `protogen:"open.v1"`
-	DecisionDoc *DecisionDoc           `protobuf:"bytes,1,opt,name=decision_doc,json=decisionDoc,proto3" json:"decision_doc,omitempty"`
-	// 文档轮转（换了 doc_id 或 base_url）时被取消 / 转为 unknown 的旧条目数量。
-	CancelledCount int64 `protobuf:"varint,2,opt,name=cancelled_count,json=cancelledCount,proto3" json:"cancelled_count,omitempty"`
-	UnknownCount   int64 `protobuf:"varint,3,opt,name=unknown_count,json=unknownCount,proto3" json:"unknown_count,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *SetDecisionDocResponse) Reset() {
-	*x = SetDecisionDocResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[150]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetDecisionDocResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetDecisionDocResponse) ProtoMessage() {}
-
-func (x *SetDecisionDocResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[150]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SetDecisionDocResponse.ProtoReflect.Descriptor instead.
-func (*SetDecisionDocResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{150}
-}
-
-func (x *SetDecisionDocResponse) GetDecisionDoc() *DecisionDoc {
-	if x != nil {
-		return x.DecisionDoc
-	}
-	return nil
-}
-
-func (x *SetDecisionDocResponse) GetCancelledCount() int64 {
-	if x != nil {
-		return x.CancelledCount
-	}
-	return 0
-}
-
-func (x *SetDecisionDocResponse) GetUnknownCount() int64 {
-	if x != nil {
-		return x.UnknownCount
-	}
-	return 0
-}
-
-type ClearDecisionDocRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Repo          string                 `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ClearDecisionDocRequest) Reset() {
-	*x = ClearDecisionDocRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[151]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ClearDecisionDocRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ClearDecisionDocRequest) ProtoMessage() {}
-
-func (x *ClearDecisionDocRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[151]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ClearDecisionDocRequest.ProtoReflect.Descriptor instead.
-func (*ClearDecisionDocRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{151}
-}
-
-func (x *ClearDecisionDocRequest) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-type ClearDecisionDocResponse struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	CancelledCount int64                  `protobuf:"varint,1,opt,name=cancelled_count,json=cancelledCount,proto3" json:"cancelled_count,omitempty"`
-	UnknownCount   int64                  `protobuf:"varint,2,opt,name=unknown_count,json=unknownCount,proto3" json:"unknown_count,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *ClearDecisionDocResponse) Reset() {
-	*x = ClearDecisionDocResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[152]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ClearDecisionDocResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ClearDecisionDocResponse) ProtoMessage() {}
-
-func (x *ClearDecisionDocResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[152]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ClearDecisionDocResponse.ProtoReflect.Descriptor instead.
-func (*ClearDecisionDocResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{152}
-}
-
-func (x *ClearDecisionDocResponse) GetCancelledCount() int64 {
-	if x != nil {
-		return x.CancelledCount
-	}
-	return 0
-}
-
-func (x *ClearDecisionDocResponse) GetUnknownCount() int64 {
-	if x != nil {
-		return x.UnknownCount
-	}
-	return 0
-}
-
-type ListDecisionDocsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListDecisionDocsRequest) Reset() {
-	*x = ListDecisionDocsRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[153]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListDecisionDocsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListDecisionDocsRequest) ProtoMessage() {}
-
-func (x *ListDecisionDocsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[153]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListDecisionDocsRequest.ProtoReflect.Descriptor instead.
-func (*ListDecisionDocsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{153}
-}
-
-type ListDecisionDocsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	DecisionDocs  []*DecisionDoc         `protobuf:"bytes,1,rep,name=decision_docs,json=decisionDocs,proto3" json:"decision_docs,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListDecisionDocsResponse) Reset() {
-	*x = ListDecisionDocsResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[154]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListDecisionDocsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListDecisionDocsResponse) ProtoMessage() {}
-
-func (x *ListDecisionDocsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[154]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListDecisionDocsResponse.ProtoReflect.Descriptor instead.
-func (*ListDecisionDocsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{154}
-}
-
-func (x *ListDecisionDocsResponse) GetDecisionDocs() []*DecisionDoc {
-	if x != nil {
-		return x.DecisionDocs
-	}
-	return nil
-}
-
-type ListDecisionSyncsRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// 只列出这个仓库的条目；为空时列出全部。
-	Repo string `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	// 只列出这个状态的条目；为空时列出全部。
-	State         string `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
-	Limit         int32  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListDecisionSyncsRequest) Reset() {
-	*x = ListDecisionSyncsRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[155]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListDecisionSyncsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListDecisionSyncsRequest) ProtoMessage() {}
-
-func (x *ListDecisionSyncsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[155]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListDecisionSyncsRequest.ProtoReflect.Descriptor instead.
-func (*ListDecisionSyncsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{155}
-}
-
-func (x *ListDecisionSyncsRequest) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-func (x *ListDecisionSyncsRequest) GetState() string {
-	if x != nil {
-		return x.State
-	}
-	return ""
-}
-
-func (x *ListDecisionSyncsRequest) GetLimit() int32 {
-	if x != nil {
-		return x.Limit
-	}
-	return 0
-}
-
-type ListDecisionSyncsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Syncs         []*DecisionSync        `protobuf:"bytes,1,rep,name=syncs,proto3" json:"syncs,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListDecisionSyncsResponse) Reset() {
-	*x = ListDecisionSyncsResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[156]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListDecisionSyncsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListDecisionSyncsResponse) ProtoMessage() {}
-
-func (x *ListDecisionSyncsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[156]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListDecisionSyncsResponse.ProtoReflect.Descriptor instead.
-func (*ListDecisionSyncsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{156}
-}
-
-func (x *ListDecisionSyncsResponse) GetSyncs() []*DecisionSync {
-	if x != nil {
-		return x.Syncs
-	}
-	return nil
-}
-
-type ReconcileDecisionSyncRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReconcileDecisionSyncRequest) Reset() {
-	*x = ReconcileDecisionSyncRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[157]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReconcileDecisionSyncRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReconcileDecisionSyncRequest) ProtoMessage() {}
-
-func (x *ReconcileDecisionSyncRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[157]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReconcileDecisionSyncRequest.ProtoReflect.Descriptor instead.
-func (*ReconcileDecisionSyncRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{157}
-}
-
-func (x *ReconcileDecisionSyncRequest) GetId() int64 {
-	if x != nil {
-		return x.Id
-	}
-	return 0
-}
-
-type ReconcileDecisionSyncResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Sync  *DecisionSync          `protobuf:"bytes,1,opt,name=sync,proto3" json:"sync,omitempty"`
-	// found 表示文档里找到了精确 marker（条目已转为 delivered）。
-	Found         bool `protobuf:"varint,2,opt,name=found,proto3" json:"found,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReconcileDecisionSyncResponse) Reset() {
-	*x = ReconcileDecisionSyncResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[158]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReconcileDecisionSyncResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReconcileDecisionSyncResponse) ProtoMessage() {}
-
-func (x *ReconcileDecisionSyncResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[158]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReconcileDecisionSyncResponse.ProtoReflect.Descriptor instead.
-func (*ReconcileDecisionSyncResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{158}
-}
-
-func (x *ReconcileDecisionSyncResponse) GetSync() *DecisionSync {
-	if x != nil {
-		return x.Sync
-	}
-	return nil
-}
-
-func (x *ReconcileDecisionSyncResponse) GetFound() bool {
-	if x != nil {
-		return x.Found
-	}
-	return false
-}
-
-type ResolveDecisionSyncRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Id    int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	// delivered 或 cancelled。
-	State string `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
-	// 人工结案的原因（必填）。
-	Note          string `protobuf:"bytes,3,opt,name=note,proto3" json:"note,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ResolveDecisionSyncRequest) Reset() {
-	*x = ResolveDecisionSyncRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[159]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ResolveDecisionSyncRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ResolveDecisionSyncRequest) ProtoMessage() {}
-
-func (x *ResolveDecisionSyncRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[159]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ResolveDecisionSyncRequest.ProtoReflect.Descriptor instead.
-func (*ResolveDecisionSyncRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{159}
-}
-
-func (x *ResolveDecisionSyncRequest) GetId() int64 {
-	if x != nil {
-		return x.Id
-	}
-	return 0
-}
-
-func (x *ResolveDecisionSyncRequest) GetState() string {
-	if x != nil {
-		return x.State
-	}
-	return ""
-}
-
-func (x *ResolveDecisionSyncRequest) GetNote() string {
-	if x != nil {
-		return x.Note
-	}
-	return ""
-}
-
-type ResolveDecisionSyncResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Sync          *DecisionSync          `protobuf:"bytes,1,opt,name=sync,proto3" json:"sync,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ResolveDecisionSyncResponse) Reset() {
-	*x = ResolveDecisionSyncResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[160]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ResolveDecisionSyncResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ResolveDecisionSyncResponse) ProtoMessage() {}
-
-func (x *ResolveDecisionSyncResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[160]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ResolveDecisionSyncResponse.ProtoReflect.Descriptor instead.
-func (*ResolveDecisionSyncResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{160}
-}
-
-func (x *ResolveDecisionSyncResponse) GetSync() *DecisionSync {
-	if x != nil {
-		return x.Sync
-	}
-	return nil
-}
-
 var File_kiln_api_v1_admin_proto protoreflect.FileDescriptor
 
 const file_kiln_api_v1_admin_proto_rawDesc = "" +
@@ -10424,114 +9072,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x14StopWorkItemResponse\"&\n" +
 	"\x14RetryWorkItemRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\"%\n" +
-	"\x15RetryWorkItemResponseJ\x04\b\x01\x10\x02R\x06run_id\"\xf7\x01\n" +
-	"\n" +
-	"DocBinding\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x1a\n" +
-	"\bprovider\x18\x02 \x01(\tR\bprovider\x12\x19\n" +
-	"\bbase_url\x18\x03 \x01(\tR\abaseUrl\x12#\n" +
-	"\rcollection_id\x18\x04 \x01(\tR\fcollectionId\x12'\n" +
-	"\x0fcollection_name\x18\x05 \x01(\tR\x0ecollectionName\x12\x1d\n" +
-	"\n" +
-	"updated_by\x18\a \x01(\tR\tupdatedBy\x12\x1d\n" +
-	"\n" +
-	"updated_at\x18\b \x01(\x03R\tupdatedAtJ\x04\b\x06\x10\aR\fhook_enabled\"\x18\n" +
-	"\x16ListDocBindingsRequest\"N\n" +
-	"\x17ListDocBindingsResponse\x123\n" +
-	"\bbindings\x18\x01 \x03(\v2\x17.kiln.api.v1.DocBindingR\bbindings\"\xad\x01\n" +
-	"\x18BindDocCollectionRequest\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x19\n" +
-	"\bbase_url\x18\x02 \x01(\tR\abaseUrl\x12#\n" +
-	"\rcollection_id\x18\x03 \x01(\tR\fcollectionId\x12'\n" +
-	"\x0fcollection_name\x18\x04 \x01(\tR\x0ecollectionName\x12\x14\n" +
-	"\x05token\x18\x05 \x01(\tR\x05token\"N\n" +
-	"\x19BindDocCollectionResponse\x121\n" +
-	"\abinding\x18\x01 \x01(\v2\x17.kiln.api.v1.DocBindingR\abinding\"0\n" +
-	"\x1aUnbindDocCollectionRequest\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\"\x1d\n" +
-	"\x1bUnbindDocCollectionResponse\"\xe1\x03\n" +
-	"\vDecisionDoc\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x1a\n" +
-	"\bprovider\x18\x02 \x01(\tR\bprovider\x12\x19\n" +
-	"\bbase_url\x18\x03 \x01(\tR\abaseUrl\x12\x15\n" +
-	"\x06doc_id\x18\x04 \x01(\tR\x05docId\x12#\n" +
-	"\rcollection_id\x18\x05 \x01(\tR\fcollectionId\x12\x1e\n" +
-	"\n" +
-	"generation\x18\x06 \x01(\x03R\n" +
-	"generation\x12\x1b\n" +
-	"\thas_token\x18\a \x01(\bR\bhasToken\x12\x1d\n" +
-	"\n" +
-	"updated_by\x18\b \x01(\tR\tupdatedBy\x12\x1d\n" +
-	"\n" +
-	"updated_at\x18\t \x01(\x03R\tupdatedAt\x12%\n" +
-	"\x0eobserved_units\x18\n" +
-	" \x01(\x03R\robservedUnits\x12\x1f\n" +
-	"\vobserved_at\x18\v \x01(\x03R\n" +
-	"observedAt\x12!\n" +
-	"\fwarning_code\x18\f \x01(\tR\vwarningCode\x12\x1b\n" +
-	"\twarned_at\x18\r \x01(\x03R\bwarnedAt\x12#\n" +
-	"\rpending_count\x18\x0e \x01(\x03R\fpendingCount\x12#\n" +
-	"\runknown_count\x18\x0f \x01(\x03R\funknownCount\"\xd8\x04\n" +
-	"\fDecisionSync\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
-	"\x04repo\x18\x02 \x01(\tR\x04repo\x12 \n" +
-	"\fwork_item_id\x18\x03 \x01(\x03R\n" +
-	"workItemId\x12\x17\n" +
-	"\atask_id\x18\x04 \x01(\x03R\x06taskId\x12\x1b\n" +
-	"\tentry_idx\x18\x05 \x01(\x05R\bentryIdx\x12\x1d\n" +
-	"\n" +
-	"entry_kind\x18\x06 \x01(\tR\tentryKind\x12\x1a\n" +
-	"\bcategory\x18\a \x01(\tR\bcategory\x12-\n" +
-	"\x12confirmed_decision\x18\b \x01(\bR\x11confirmedDecision\x12\x16\n" +
-	"\x06marker\x18\t \x01(\tR\x06marker\x12\"\n" +
-	"\rtarget_doc_id\x18\n" +
-	" \x01(\tR\vtargetDocId\x12\x14\n" +
-	"\x05state\x18\v \x01(\tR\x05state\x12\x1a\n" +
-	"\battempts\x18\f \x01(\x05R\battempts\x12&\n" +
-	"\x0flast_error_code\x18\r \x01(\tR\rlastErrorCode\x12\x1d\n" +
-	"\n" +
-	"last_error\x18\x0e \x01(\tR\tlastError\x12\x1d\n" +
-	"\n" +
-	"created_at\x18\x0f \x01(\x03R\tcreatedAt\x12!\n" +
-	"\fattempted_at\x18\x10 \x01(\x03R\vattemptedAt\x12!\n" +
-	"\fdelivered_at\x18\x11 \x01(\x03R\vdeliveredAt\x12\x1f\n" +
-	"\vresolved_by\x18\x12 \x01(\tR\n" +
-	"resolvedBy\x12'\n" +
-	"\x0fresolution_note\x18\x13 \x01(\tR\x0eresolutionNote\"s\n" +
-	"\x15SetDecisionDocRequest\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x19\n" +
-	"\bbase_url\x18\x02 \x01(\tR\abaseUrl\x12\x15\n" +
-	"\x06doc_id\x18\x03 \x01(\tR\x05docId\x12\x14\n" +
-	"\x05token\x18\x04 \x01(\tR\x05token\"\xa3\x01\n" +
-	"\x16SetDecisionDocResponse\x12;\n" +
-	"\fdecision_doc\x18\x01 \x01(\v2\x18.kiln.api.v1.DecisionDocR\vdecisionDoc\x12'\n" +
-	"\x0fcancelled_count\x18\x02 \x01(\x03R\x0ecancelledCount\x12#\n" +
-	"\runknown_count\x18\x03 \x01(\x03R\funknownCount\"-\n" +
-	"\x17ClearDecisionDocRequest\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\"h\n" +
-	"\x18ClearDecisionDocResponse\x12'\n" +
-	"\x0fcancelled_count\x18\x01 \x01(\x03R\x0ecancelledCount\x12#\n" +
-	"\runknown_count\x18\x02 \x01(\x03R\funknownCount\"\x19\n" +
-	"\x17ListDecisionDocsRequest\"Y\n" +
-	"\x18ListDecisionDocsResponse\x12=\n" +
-	"\rdecision_docs\x18\x01 \x03(\v2\x18.kiln.api.v1.DecisionDocR\fdecisionDocs\"Z\n" +
-	"\x18ListDecisionSyncsRequest\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x14\n" +
-	"\x05state\x18\x02 \x01(\tR\x05state\x12\x14\n" +
-	"\x05limit\x18\x03 \x01(\x05R\x05limit\"L\n" +
-	"\x19ListDecisionSyncsResponse\x12/\n" +
-	"\x05syncs\x18\x01 \x03(\v2\x19.kiln.api.v1.DecisionSyncR\x05syncs\".\n" +
-	"\x1cReconcileDecisionSyncRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\"d\n" +
-	"\x1dReconcileDecisionSyncResponse\x12-\n" +
-	"\x04sync\x18\x01 \x01(\v2\x19.kiln.api.v1.DecisionSyncR\x04sync\x12\x14\n" +
-	"\x05found\x18\x02 \x01(\bR\x05found\"V\n" +
-	"\x1aResolveDecisionSyncRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x14\n" +
-	"\x05state\x18\x02 \x01(\tR\x05state\x12\x12\n" +
-	"\x04note\x18\x03 \x01(\tR\x04note\"L\n" +
-	"\x1bResolveDecisionSyncResponse\x12-\n" +
-	"\x04sync\x18\x01 \x01(\v2\x19.kiln.api.v1.DecisionSyncR\x04sync2\xbf.\n" +
+	"\x15RetryWorkItemResponseJ\x04\b\x01\x10\x02R\x06run_id2\xb8'\n" +
 	"\fAdminService\x12\\\n" +
 	"\x0fGetAdminBinding\x12#.kiln.api.v1.GetAdminBindingRequest\x1a$.kiln.api.v1.GetAdminBindingResponse\x12V\n" +
 	"\rSetTokenLogin\x12!.kiln.api.v1.SetTokenLoginRequest\x1a\".kiln.api.v1.SetTokenLoginResponse\x12P\n" +
@@ -10578,16 +9119,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x10ListEnvironments\x12$.kiln.api.v1.ListEnvironmentsRequest\x1a%.kiln.api.v1.ListEnvironmentsResponse\x12V\n" +
 	"\rSetNpmAccount\x12!.kiln.api.v1.SetNpmAccountRequest\x1a\".kiln.api.v1.SetNpmAccountResponse\x12_\n" +
 	"\x10DeleteNpmAccount\x12$.kiln.api.v1.DeleteNpmAccountRequest\x1a%.kiln.api.v1.DeleteNpmAccountResponse\x12\\\n" +
-	"\x0fListNpmAccounts\x12#.kiln.api.v1.ListNpmAccountsRequest\x1a$.kiln.api.v1.ListNpmAccountsResponse\x12\\\n" +
-	"\x0fListDocBindings\x12#.kiln.api.v1.ListDocBindingsRequest\x1a$.kiln.api.v1.ListDocBindingsResponse\x12b\n" +
-	"\x11BindDocCollection\x12%.kiln.api.v1.BindDocCollectionRequest\x1a&.kiln.api.v1.BindDocCollectionResponse\x12h\n" +
-	"\x13UnbindDocCollection\x12'.kiln.api.v1.UnbindDocCollectionRequest\x1a(.kiln.api.v1.UnbindDocCollectionResponse\x12Y\n" +
-	"\x0eSetDecisionDoc\x12\".kiln.api.v1.SetDecisionDocRequest\x1a#.kiln.api.v1.SetDecisionDocResponse\x12_\n" +
-	"\x10ClearDecisionDoc\x12$.kiln.api.v1.ClearDecisionDocRequest\x1a%.kiln.api.v1.ClearDecisionDocResponse\x12_\n" +
-	"\x10ListDecisionDocs\x12$.kiln.api.v1.ListDecisionDocsRequest\x1a%.kiln.api.v1.ListDecisionDocsResponse\x12b\n" +
-	"\x11ListDecisionSyncs\x12%.kiln.api.v1.ListDecisionSyncsRequest\x1a&.kiln.api.v1.ListDecisionSyncsResponse\x12n\n" +
-	"\x15ReconcileDecisionSync\x12).kiln.api.v1.ReconcileDecisionSyncRequest\x1a*.kiln.api.v1.ReconcileDecisionSyncResponse\x12h\n" +
-	"\x13ResolveDecisionSync\x12'.kiln.api.v1.ResolveDecisionSyncRequest\x1a(.kiln.api.v1.ResolveDecisionSyncResponse\x12Y\n" +
+	"\x0fListNpmAccounts\x12#.kiln.api.v1.ListNpmAccountsRequest\x1a$.kiln.api.v1.ListNpmAccountsResponse\x12Y\n" +
 	"\x0eListMergeQueue\x12\".kiln.api.v1.ListMergeQueueRequest\x1a#.kiln.api.v1.ListMergeQueueResponse\x12\\\n" +
 	"\x0fAddToMergeQueue\x12#.kiln.api.v1.AddToMergeQueueRequest\x1a$.kiln.api.v1.AddToMergeQueueResponse\x12k\n" +
 	"\x14RemoveFromMergeQueue\x12(.kiln.api.v1.RemoveFromMergeQueueRequest\x1a).kiln.api.v1.RemoveFromMergeQueueResponse\x12S\n" +
@@ -10616,7 +9148,7 @@ func file_kiln_api_v1_admin_proto_rawDescGZIP() []byte {
 	return file_kiln_api_v1_admin_proto_rawDescData
 }
 
-var file_kiln_api_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 164)
+var file_kiln_api_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 143)
 var file_kiln_api_v1_admin_proto_goTypes = []any{
 	(*CreateEnrollTokenRequest)(nil),         // 0: kiln.api.v1.CreateEnrollTokenRequest
 	(*CreateEnrollTokenResponse)(nil),        // 1: kiln.api.v1.CreateEnrollTokenResponse
@@ -10758,33 +9290,12 @@ var file_kiln_api_v1_admin_proto_goTypes = []any{
 	(*StopWorkItemResponse)(nil),             // 137: kiln.api.v1.StopWorkItemResponse
 	(*RetryWorkItemRequest)(nil),             // 138: kiln.api.v1.RetryWorkItemRequest
 	(*RetryWorkItemResponse)(nil),            // 139: kiln.api.v1.RetryWorkItemResponse
-	(*DocBinding)(nil),                       // 140: kiln.api.v1.DocBinding
-	(*ListDocBindingsRequest)(nil),           // 141: kiln.api.v1.ListDocBindingsRequest
-	(*ListDocBindingsResponse)(nil),          // 142: kiln.api.v1.ListDocBindingsResponse
-	(*BindDocCollectionRequest)(nil),         // 143: kiln.api.v1.BindDocCollectionRequest
-	(*BindDocCollectionResponse)(nil),        // 144: kiln.api.v1.BindDocCollectionResponse
-	(*UnbindDocCollectionRequest)(nil),       // 145: kiln.api.v1.UnbindDocCollectionRequest
-	(*UnbindDocCollectionResponse)(nil),      // 146: kiln.api.v1.UnbindDocCollectionResponse
-	(*DecisionDoc)(nil),                      // 147: kiln.api.v1.DecisionDoc
-	(*DecisionSync)(nil),                     // 148: kiln.api.v1.DecisionSync
-	(*SetDecisionDocRequest)(nil),            // 149: kiln.api.v1.SetDecisionDocRequest
-	(*SetDecisionDocResponse)(nil),           // 150: kiln.api.v1.SetDecisionDocResponse
-	(*ClearDecisionDocRequest)(nil),          // 151: kiln.api.v1.ClearDecisionDocRequest
-	(*ClearDecisionDocResponse)(nil),         // 152: kiln.api.v1.ClearDecisionDocResponse
-	(*ListDecisionDocsRequest)(nil),          // 153: kiln.api.v1.ListDecisionDocsRequest
-	(*ListDecisionDocsResponse)(nil),         // 154: kiln.api.v1.ListDecisionDocsResponse
-	(*ListDecisionSyncsRequest)(nil),         // 155: kiln.api.v1.ListDecisionSyncsRequest
-	(*ListDecisionSyncsResponse)(nil),        // 156: kiln.api.v1.ListDecisionSyncsResponse
-	(*ReconcileDecisionSyncRequest)(nil),     // 157: kiln.api.v1.ReconcileDecisionSyncRequest
-	(*ReconcileDecisionSyncResponse)(nil),    // 158: kiln.api.v1.ReconcileDecisionSyncResponse
-	(*ResolveDecisionSyncRequest)(nil),       // 159: kiln.api.v1.ResolveDecisionSyncRequest
-	(*ResolveDecisionSyncResponse)(nil),      // 160: kiln.api.v1.ResolveDecisionSyncResponse
-	nil,                                      // 161: kiln.api.v1.Runner.HostFingerprintEntry
-	nil,                                      // 162: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
-	nil,                                      // 163: kiln.api.v1.DispatchRequest.InputsEntry
+	nil,                                      // 140: kiln.api.v1.Runner.HostFingerprintEntry
+	nil,                                      // 141: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
+	nil,                                      // 142: kiln.api.v1.DispatchRequest.InputsEntry
 }
 var file_kiln_api_v1_admin_proto_depIdxs = []int32{
-	161, // 0: kiln.api.v1.Runner.host_fingerprint:type_name -> kiln.api.v1.Runner.HostFingerprintEntry
+	140, // 0: kiln.api.v1.Runner.host_fingerprint:type_name -> kiln.api.v1.Runner.HostFingerprintEntry
 	23,  // 1: kiln.api.v1.Runner.capacity:type_name -> kiln.api.v1.RunnerCapacity
 	20,  // 2: kiln.api.v1.Runner.upgrade:type_name -> kiln.api.v1.RunnerUpgradeInfo
 	4,   // 3: kiln.api.v1.AIRunner.agents:type_name -> kiln.api.v1.AIRunnerAgent
@@ -10796,7 +9307,7 @@ var file_kiln_api_v1_admin_proto_depIdxs = []int32{
 	21,  // 9: kiln.api.v1.RunnerUpgradeInfo.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
 	22,  // 10: kiln.api.v1.RunnerCapacity.machine:type_name -> kiln.api.v1.ResourceAmount
 	22,  // 11: kiln.api.v1.RunnerCapacity.reserved:type_name -> kiln.api.v1.ResourceAmount
-	162, // 12: kiln.api.v1.RunnerCapacity.executor_limits:type_name -> kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
+	141, // 12: kiln.api.v1.RunnerCapacity.executor_limits:type_name -> kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
 	22,  // 13: kiln.api.v1.RunnerCapacity.allocatable:type_name -> kiln.api.v1.ResourceAmount
 	22,  // 14: kiln.api.v1.RunnerCapacity.allocated:type_name -> kiln.api.v1.ResourceAmount
 	25,  // 15: kiln.api.v1.RunnerCachePurge.failures:type_name -> kiln.api.v1.RunnerCacheFailure
@@ -10810,7 +9321,7 @@ var file_kiln_api_v1_admin_proto_depIdxs = []int32{
 	48,  // 23: kiln.api.v1.ListRunsResponse.runs:type_name -> kiln.api.v1.Run
 	48,  // 24: kiln.api.v1.GetRunResponse.run:type_name -> kiln.api.v1.Run
 	49,  // 25: kiln.api.v1.GetRunResponse.jobs:type_name -> kiln.api.v1.Job
-	163, // 26: kiln.api.v1.DispatchRequest.inputs:type_name -> kiln.api.v1.DispatchRequest.InputsEntry
+	142, // 26: kiln.api.v1.DispatchRequest.inputs:type_name -> kiln.api.v1.DispatchRequest.InputsEntry
 	64,  // 27: kiln.api.v1.SetSecretRequest.scope:type_name -> kiln.api.v1.Scope
 	64,  // 28: kiln.api.v1.DeleteSecretRequest.scope:type_name -> kiln.api.v1.Scope
 	64,  // 29: kiln.api.v1.ListSecretsRequest.scope:type_name -> kiln.api.v1.Scope
@@ -10832,151 +9343,126 @@ var file_kiln_api_v1_admin_proto_depIdxs = []int32{
 	21,  // 45: kiln.api.v1.CancelRunnerUpgradeResponse.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
 	133, // 46: kiln.api.v1.ListWorkItemsResponse.items:type_name -> kiln.api.v1.WorkItem
 	135, // 47: kiln.api.v1.ListWorkItemsResponse.occupancy:type_name -> kiln.api.v1.RepoOccupancy
-	140, // 48: kiln.api.v1.ListDocBindingsResponse.bindings:type_name -> kiln.api.v1.DocBinding
-	140, // 49: kiln.api.v1.BindDocCollectionResponse.binding:type_name -> kiln.api.v1.DocBinding
-	147, // 50: kiln.api.v1.SetDecisionDocResponse.decision_doc:type_name -> kiln.api.v1.DecisionDoc
-	147, // 51: kiln.api.v1.ListDecisionDocsResponse.decision_docs:type_name -> kiln.api.v1.DecisionDoc
-	148, // 52: kiln.api.v1.ListDecisionSyncsResponse.syncs:type_name -> kiln.api.v1.DecisionSync
-	148, // 53: kiln.api.v1.ReconcileDecisionSyncResponse.sync:type_name -> kiln.api.v1.DecisionSync
-	148, // 54: kiln.api.v1.ResolveDecisionSyncResponse.sync:type_name -> kiln.api.v1.DecisionSync
-	22,  // 55: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry.value:type_name -> kiln.api.v1.ResourceAmount
-	98,  // 56: kiln.api.v1.AdminService.GetAdminBinding:input_type -> kiln.api.v1.GetAdminBindingRequest
-	100, // 57: kiln.api.v1.AdminService.SetTokenLogin:input_type -> kiln.api.v1.SetTokenLoginRequest
-	102, // 58: kiln.api.v1.AdminService.UnbindAdmin:input_type -> kiln.api.v1.UnbindAdminRequest
-	0,   // 59: kiln.api.v1.AdminService.CreateEnrollToken:input_type -> kiln.api.v1.CreateEnrollTokenRequest
-	31,  // 60: kiln.api.v1.AdminService.ListRunners:input_type -> kiln.api.v1.ListRunnersRequest
-	5,   // 61: kiln.api.v1.AdminService.ListAIRunners:input_type -> kiln.api.v1.ListAIRunnersRequest
-	33,  // 62: kiln.api.v1.AdminService.RevokeRunner:input_type -> kiln.api.v1.RevokeRunnerRequest
-	35,  // 63: kiln.api.v1.AdminService.DeleteRunner:input_type -> kiln.api.v1.DeleteRunnerRequest
-	37,  // 64: kiln.api.v1.AdminService.DrainRunner:input_type -> kiln.api.v1.DrainRunnerRequest
-	27,  // 65: kiln.api.v1.AdminService.GetRunnerCache:input_type -> kiln.api.v1.GetRunnerCacheRequest
-	29,  // 66: kiln.api.v1.AdminService.PurgeRunnerCache:input_type -> kiln.api.v1.PurgeRunnerCacheRequest
-	40,  // 67: kiln.api.v1.AdminService.ListRepos:input_type -> kiln.api.v1.ListReposRequest
-	42,  // 68: kiln.api.v1.AdminService.SyncInstallations:input_type -> kiln.api.v1.SyncInstallationsRequest
-	44,  // 69: kiln.api.v1.AdminService.ReconcileRepo:input_type -> kiln.api.v1.ReconcileRepoRequest
-	46,  // 70: kiln.api.v1.AdminService.BumpCacheSalt:input_type -> kiln.api.v1.BumpCacheSaltRequest
-	50,  // 71: kiln.api.v1.AdminService.ListRuns:input_type -> kiln.api.v1.ListRunsRequest
-	52,  // 72: kiln.api.v1.AdminService.GetRun:input_type -> kiln.api.v1.GetRunRequest
-	54,  // 73: kiln.api.v1.AdminService.CancelRun:input_type -> kiln.api.v1.CancelRunRequest
-	56,  // 74: kiln.api.v1.AdminService.RerunRun:input_type -> kiln.api.v1.RerunRunRequest
-	58,  // 75: kiln.api.v1.AdminService.RerunJob:input_type -> kiln.api.v1.RerunJobRequest
-	60,  // 76: kiln.api.v1.AdminService.Dispatch:input_type -> kiln.api.v1.DispatchRequest
-	104, // 77: kiln.api.v1.AdminService.TriggerAIReview:input_type -> kiln.api.v1.TriggerAIReviewRequest
-	10,  // 78: kiln.api.v1.AdminService.ListAIRequests:input_type -> kiln.api.v1.ListAIRequestsRequest
-	12,  // 79: kiln.api.v1.AdminService.GetAIRequest:input_type -> kiln.api.v1.GetAIRequestRequest
-	14,  // 80: kiln.api.v1.AdminService.CancelAIRequest:input_type -> kiln.api.v1.CancelAIRequestRequest
-	16,  // 81: kiln.api.v1.AdminService.RerunAIRequest:input_type -> kiln.api.v1.RerunAIRequestRequest
-	18,  // 82: kiln.api.v1.AdminService.GetAITaskLog:input_type -> kiln.api.v1.GetAITaskLogRequest
-	128, // 83: kiln.api.v1.AdminService.SyncAIDev:input_type -> kiln.api.v1.SyncAIDevRequest
-	130, // 84: kiln.api.v1.AdminService.PauseAIDev:input_type -> kiln.api.v1.PauseAIDevRequest
-	132, // 85: kiln.api.v1.AdminService.ListWorkItems:input_type -> kiln.api.v1.ListWorkItemsRequest
-	136, // 86: kiln.api.v1.AdminService.StopWorkItem:input_type -> kiln.api.v1.StopWorkItemRequest
-	138, // 87: kiln.api.v1.AdminService.RetryWorkItem:input_type -> kiln.api.v1.RetryWorkItemRequest
-	62,  // 88: kiln.api.v1.AdminService.GetJobLog:input_type -> kiln.api.v1.GetJobLogRequest
-	65,  // 89: kiln.api.v1.AdminService.SetSecret:input_type -> kiln.api.v1.SetSecretRequest
-	67,  // 90: kiln.api.v1.AdminService.DeleteSecret:input_type -> kiln.api.v1.DeleteSecretRequest
-	70,  // 91: kiln.api.v1.AdminService.ListSecrets:input_type -> kiln.api.v1.ListSecretsRequest
-	79,  // 92: kiln.api.v1.AdminService.SetVariable:input_type -> kiln.api.v1.SetVariableRequest
-	81,  // 93: kiln.api.v1.AdminService.DeleteVariable:input_type -> kiln.api.v1.DeleteVariableRequest
-	84,  // 94: kiln.api.v1.AdminService.ListVariables:input_type -> kiln.api.v1.ListVariablesRequest
-	87,  // 95: kiln.api.v1.AdminService.UpsertEnvironment:input_type -> kiln.api.v1.UpsertEnvironmentRequest
-	89,  // 96: kiln.api.v1.AdminService.DeleteEnvironment:input_type -> kiln.api.v1.DeleteEnvironmentRequest
-	91,  // 97: kiln.api.v1.AdminService.ListEnvironments:input_type -> kiln.api.v1.ListEnvironmentsRequest
-	72,  // 98: kiln.api.v1.AdminService.SetNpmAccount:input_type -> kiln.api.v1.SetNpmAccountRequest
-	74,  // 99: kiln.api.v1.AdminService.DeleteNpmAccount:input_type -> kiln.api.v1.DeleteNpmAccountRequest
-	76,  // 100: kiln.api.v1.AdminService.ListNpmAccounts:input_type -> kiln.api.v1.ListNpmAccountsRequest
-	141, // 101: kiln.api.v1.AdminService.ListDocBindings:input_type -> kiln.api.v1.ListDocBindingsRequest
-	143, // 102: kiln.api.v1.AdminService.BindDocCollection:input_type -> kiln.api.v1.BindDocCollectionRequest
-	145, // 103: kiln.api.v1.AdminService.UnbindDocCollection:input_type -> kiln.api.v1.UnbindDocCollectionRequest
-	149, // 104: kiln.api.v1.AdminService.SetDecisionDoc:input_type -> kiln.api.v1.SetDecisionDocRequest
-	151, // 105: kiln.api.v1.AdminService.ClearDecisionDoc:input_type -> kiln.api.v1.ClearDecisionDocRequest
-	153, // 106: kiln.api.v1.AdminService.ListDecisionDocs:input_type -> kiln.api.v1.ListDecisionDocsRequest
-	155, // 107: kiln.api.v1.AdminService.ListDecisionSyncs:input_type -> kiln.api.v1.ListDecisionSyncsRequest
-	157, // 108: kiln.api.v1.AdminService.ReconcileDecisionSync:input_type -> kiln.api.v1.ReconcileDecisionSyncRequest
-	159, // 109: kiln.api.v1.AdminService.ResolveDecisionSync:input_type -> kiln.api.v1.ResolveDecisionSyncRequest
-	107, // 110: kiln.api.v1.AdminService.ListMergeQueue:input_type -> kiln.api.v1.ListMergeQueueRequest
-	109, // 111: kiln.api.v1.AdminService.AddToMergeQueue:input_type -> kiln.api.v1.AddToMergeQueueRequest
-	111, // 112: kiln.api.v1.AdminService.RemoveFromMergeQueue:input_type -> kiln.api.v1.RemoveFromMergeQueueRequest
-	114, // 113: kiln.api.v1.AdminService.ListAutoTags:input_type -> kiln.api.v1.ListAutoTagsRequest
-	116, // 114: kiln.api.v1.AdminService.RetryAutoTag:input_type -> kiln.api.v1.RetryAutoTagRequest
-	118, // 115: kiln.api.v1.AdminService.GetRunnerUpgrade:input_type -> kiln.api.v1.GetRunnerUpgradeRequest
-	120, // 116: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:input_type -> kiln.api.v1.SetRunnerUpgradeRegistryRequest
-	122, // 117: kiln.api.v1.AdminService.RequestRunnerUpgrade:input_type -> kiln.api.v1.RequestRunnerUpgradeRequest
-	124, // 118: kiln.api.v1.AdminService.CancelRunnerUpgrade:input_type -> kiln.api.v1.CancelRunnerUpgradeRequest
-	126, // 119: kiln.api.v1.AdminService.CheckRunnerUpgrade:input_type -> kiln.api.v1.CheckRunnerUpgradeRequest
-	94,  // 120: kiln.api.v1.AdminService.ListOutbox:input_type -> kiln.api.v1.ListOutboxRequest
-	96,  // 121: kiln.api.v1.AdminService.RetryOutbox:input_type -> kiln.api.v1.RetryOutboxRequest
-	99,  // 122: kiln.api.v1.AdminService.GetAdminBinding:output_type -> kiln.api.v1.GetAdminBindingResponse
-	101, // 123: kiln.api.v1.AdminService.SetTokenLogin:output_type -> kiln.api.v1.SetTokenLoginResponse
-	103, // 124: kiln.api.v1.AdminService.UnbindAdmin:output_type -> kiln.api.v1.UnbindAdminResponse
-	1,   // 125: kiln.api.v1.AdminService.CreateEnrollToken:output_type -> kiln.api.v1.CreateEnrollTokenResponse
-	32,  // 126: kiln.api.v1.AdminService.ListRunners:output_type -> kiln.api.v1.ListRunnersResponse
-	6,   // 127: kiln.api.v1.AdminService.ListAIRunners:output_type -> kiln.api.v1.ListAIRunnersResponse
-	34,  // 128: kiln.api.v1.AdminService.RevokeRunner:output_type -> kiln.api.v1.RevokeRunnerResponse
-	36,  // 129: kiln.api.v1.AdminService.DeleteRunner:output_type -> kiln.api.v1.DeleteRunnerResponse
-	38,  // 130: kiln.api.v1.AdminService.DrainRunner:output_type -> kiln.api.v1.DrainRunnerResponse
-	28,  // 131: kiln.api.v1.AdminService.GetRunnerCache:output_type -> kiln.api.v1.GetRunnerCacheResponse
-	30,  // 132: kiln.api.v1.AdminService.PurgeRunnerCache:output_type -> kiln.api.v1.PurgeRunnerCacheResponse
-	41,  // 133: kiln.api.v1.AdminService.ListRepos:output_type -> kiln.api.v1.ListReposResponse
-	43,  // 134: kiln.api.v1.AdminService.SyncInstallations:output_type -> kiln.api.v1.SyncInstallationsResponse
-	45,  // 135: kiln.api.v1.AdminService.ReconcileRepo:output_type -> kiln.api.v1.ReconcileRepoResponse
-	47,  // 136: kiln.api.v1.AdminService.BumpCacheSalt:output_type -> kiln.api.v1.BumpCacheSaltResponse
-	51,  // 137: kiln.api.v1.AdminService.ListRuns:output_type -> kiln.api.v1.ListRunsResponse
-	53,  // 138: kiln.api.v1.AdminService.GetRun:output_type -> kiln.api.v1.GetRunResponse
-	55,  // 139: kiln.api.v1.AdminService.CancelRun:output_type -> kiln.api.v1.CancelRunResponse
-	57,  // 140: kiln.api.v1.AdminService.RerunRun:output_type -> kiln.api.v1.RerunRunResponse
-	59,  // 141: kiln.api.v1.AdminService.RerunJob:output_type -> kiln.api.v1.RerunJobResponse
-	61,  // 142: kiln.api.v1.AdminService.Dispatch:output_type -> kiln.api.v1.DispatchResponse
-	105, // 143: kiln.api.v1.AdminService.TriggerAIReview:output_type -> kiln.api.v1.TriggerAIReviewResponse
-	11,  // 144: kiln.api.v1.AdminService.ListAIRequests:output_type -> kiln.api.v1.ListAIRequestsResponse
-	13,  // 145: kiln.api.v1.AdminService.GetAIRequest:output_type -> kiln.api.v1.GetAIRequestResponse
-	15,  // 146: kiln.api.v1.AdminService.CancelAIRequest:output_type -> kiln.api.v1.CancelAIRequestResponse
-	17,  // 147: kiln.api.v1.AdminService.RerunAIRequest:output_type -> kiln.api.v1.RerunAIRequestResponse
-	19,  // 148: kiln.api.v1.AdminService.GetAITaskLog:output_type -> kiln.api.v1.GetAITaskLogResponse
-	129, // 149: kiln.api.v1.AdminService.SyncAIDev:output_type -> kiln.api.v1.SyncAIDevResponse
-	131, // 150: kiln.api.v1.AdminService.PauseAIDev:output_type -> kiln.api.v1.PauseAIDevResponse
-	134, // 151: kiln.api.v1.AdminService.ListWorkItems:output_type -> kiln.api.v1.ListWorkItemsResponse
-	137, // 152: kiln.api.v1.AdminService.StopWorkItem:output_type -> kiln.api.v1.StopWorkItemResponse
-	139, // 153: kiln.api.v1.AdminService.RetryWorkItem:output_type -> kiln.api.v1.RetryWorkItemResponse
-	63,  // 154: kiln.api.v1.AdminService.GetJobLog:output_type -> kiln.api.v1.GetJobLogResponse
-	66,  // 155: kiln.api.v1.AdminService.SetSecret:output_type -> kiln.api.v1.SetSecretResponse
-	68,  // 156: kiln.api.v1.AdminService.DeleteSecret:output_type -> kiln.api.v1.DeleteSecretResponse
-	71,  // 157: kiln.api.v1.AdminService.ListSecrets:output_type -> kiln.api.v1.ListSecretsResponse
-	80,  // 158: kiln.api.v1.AdminService.SetVariable:output_type -> kiln.api.v1.SetVariableResponse
-	82,  // 159: kiln.api.v1.AdminService.DeleteVariable:output_type -> kiln.api.v1.DeleteVariableResponse
-	85,  // 160: kiln.api.v1.AdminService.ListVariables:output_type -> kiln.api.v1.ListVariablesResponse
-	88,  // 161: kiln.api.v1.AdminService.UpsertEnvironment:output_type -> kiln.api.v1.UpsertEnvironmentResponse
-	90,  // 162: kiln.api.v1.AdminService.DeleteEnvironment:output_type -> kiln.api.v1.DeleteEnvironmentResponse
-	92,  // 163: kiln.api.v1.AdminService.ListEnvironments:output_type -> kiln.api.v1.ListEnvironmentsResponse
-	73,  // 164: kiln.api.v1.AdminService.SetNpmAccount:output_type -> kiln.api.v1.SetNpmAccountResponse
-	75,  // 165: kiln.api.v1.AdminService.DeleteNpmAccount:output_type -> kiln.api.v1.DeleteNpmAccountResponse
-	77,  // 166: kiln.api.v1.AdminService.ListNpmAccounts:output_type -> kiln.api.v1.ListNpmAccountsResponse
-	142, // 167: kiln.api.v1.AdminService.ListDocBindings:output_type -> kiln.api.v1.ListDocBindingsResponse
-	144, // 168: kiln.api.v1.AdminService.BindDocCollection:output_type -> kiln.api.v1.BindDocCollectionResponse
-	146, // 169: kiln.api.v1.AdminService.UnbindDocCollection:output_type -> kiln.api.v1.UnbindDocCollectionResponse
-	150, // 170: kiln.api.v1.AdminService.SetDecisionDoc:output_type -> kiln.api.v1.SetDecisionDocResponse
-	152, // 171: kiln.api.v1.AdminService.ClearDecisionDoc:output_type -> kiln.api.v1.ClearDecisionDocResponse
-	154, // 172: kiln.api.v1.AdminService.ListDecisionDocs:output_type -> kiln.api.v1.ListDecisionDocsResponse
-	156, // 173: kiln.api.v1.AdminService.ListDecisionSyncs:output_type -> kiln.api.v1.ListDecisionSyncsResponse
-	158, // 174: kiln.api.v1.AdminService.ReconcileDecisionSync:output_type -> kiln.api.v1.ReconcileDecisionSyncResponse
-	160, // 175: kiln.api.v1.AdminService.ResolveDecisionSync:output_type -> kiln.api.v1.ResolveDecisionSyncResponse
-	108, // 176: kiln.api.v1.AdminService.ListMergeQueue:output_type -> kiln.api.v1.ListMergeQueueResponse
-	110, // 177: kiln.api.v1.AdminService.AddToMergeQueue:output_type -> kiln.api.v1.AddToMergeQueueResponse
-	112, // 178: kiln.api.v1.AdminService.RemoveFromMergeQueue:output_type -> kiln.api.v1.RemoveFromMergeQueueResponse
-	115, // 179: kiln.api.v1.AdminService.ListAutoTags:output_type -> kiln.api.v1.ListAutoTagsResponse
-	117, // 180: kiln.api.v1.AdminService.RetryAutoTag:output_type -> kiln.api.v1.RetryAutoTagResponse
-	119, // 181: kiln.api.v1.AdminService.GetRunnerUpgrade:output_type -> kiln.api.v1.GetRunnerUpgradeResponse
-	121, // 182: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:output_type -> kiln.api.v1.SetRunnerUpgradeRegistryResponse
-	123, // 183: kiln.api.v1.AdminService.RequestRunnerUpgrade:output_type -> kiln.api.v1.RequestRunnerUpgradeResponse
-	125, // 184: kiln.api.v1.AdminService.CancelRunnerUpgrade:output_type -> kiln.api.v1.CancelRunnerUpgradeResponse
-	127, // 185: kiln.api.v1.AdminService.CheckRunnerUpgrade:output_type -> kiln.api.v1.CheckRunnerUpgradeResponse
-	95,  // 186: kiln.api.v1.AdminService.ListOutbox:output_type -> kiln.api.v1.ListOutboxResponse
-	97,  // 187: kiln.api.v1.AdminService.RetryOutbox:output_type -> kiln.api.v1.RetryOutboxResponse
-	122, // [122:188] is the sub-list for method output_type
-	56,  // [56:122] is the sub-list for method input_type
-	56,  // [56:56] is the sub-list for extension type_name
-	56,  // [56:56] is the sub-list for extension extendee
-	0,   // [0:56] is the sub-list for field type_name
+	22,  // 48: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry.value:type_name -> kiln.api.v1.ResourceAmount
+	98,  // 49: kiln.api.v1.AdminService.GetAdminBinding:input_type -> kiln.api.v1.GetAdminBindingRequest
+	100, // 50: kiln.api.v1.AdminService.SetTokenLogin:input_type -> kiln.api.v1.SetTokenLoginRequest
+	102, // 51: kiln.api.v1.AdminService.UnbindAdmin:input_type -> kiln.api.v1.UnbindAdminRequest
+	0,   // 52: kiln.api.v1.AdminService.CreateEnrollToken:input_type -> kiln.api.v1.CreateEnrollTokenRequest
+	31,  // 53: kiln.api.v1.AdminService.ListRunners:input_type -> kiln.api.v1.ListRunnersRequest
+	5,   // 54: kiln.api.v1.AdminService.ListAIRunners:input_type -> kiln.api.v1.ListAIRunnersRequest
+	33,  // 55: kiln.api.v1.AdminService.RevokeRunner:input_type -> kiln.api.v1.RevokeRunnerRequest
+	35,  // 56: kiln.api.v1.AdminService.DeleteRunner:input_type -> kiln.api.v1.DeleteRunnerRequest
+	37,  // 57: kiln.api.v1.AdminService.DrainRunner:input_type -> kiln.api.v1.DrainRunnerRequest
+	27,  // 58: kiln.api.v1.AdminService.GetRunnerCache:input_type -> kiln.api.v1.GetRunnerCacheRequest
+	29,  // 59: kiln.api.v1.AdminService.PurgeRunnerCache:input_type -> kiln.api.v1.PurgeRunnerCacheRequest
+	40,  // 60: kiln.api.v1.AdminService.ListRepos:input_type -> kiln.api.v1.ListReposRequest
+	42,  // 61: kiln.api.v1.AdminService.SyncInstallations:input_type -> kiln.api.v1.SyncInstallationsRequest
+	44,  // 62: kiln.api.v1.AdminService.ReconcileRepo:input_type -> kiln.api.v1.ReconcileRepoRequest
+	46,  // 63: kiln.api.v1.AdminService.BumpCacheSalt:input_type -> kiln.api.v1.BumpCacheSaltRequest
+	50,  // 64: kiln.api.v1.AdminService.ListRuns:input_type -> kiln.api.v1.ListRunsRequest
+	52,  // 65: kiln.api.v1.AdminService.GetRun:input_type -> kiln.api.v1.GetRunRequest
+	54,  // 66: kiln.api.v1.AdminService.CancelRun:input_type -> kiln.api.v1.CancelRunRequest
+	56,  // 67: kiln.api.v1.AdminService.RerunRun:input_type -> kiln.api.v1.RerunRunRequest
+	58,  // 68: kiln.api.v1.AdminService.RerunJob:input_type -> kiln.api.v1.RerunJobRequest
+	60,  // 69: kiln.api.v1.AdminService.Dispatch:input_type -> kiln.api.v1.DispatchRequest
+	104, // 70: kiln.api.v1.AdminService.TriggerAIReview:input_type -> kiln.api.v1.TriggerAIReviewRequest
+	10,  // 71: kiln.api.v1.AdminService.ListAIRequests:input_type -> kiln.api.v1.ListAIRequestsRequest
+	12,  // 72: kiln.api.v1.AdminService.GetAIRequest:input_type -> kiln.api.v1.GetAIRequestRequest
+	14,  // 73: kiln.api.v1.AdminService.CancelAIRequest:input_type -> kiln.api.v1.CancelAIRequestRequest
+	16,  // 74: kiln.api.v1.AdminService.RerunAIRequest:input_type -> kiln.api.v1.RerunAIRequestRequest
+	18,  // 75: kiln.api.v1.AdminService.GetAITaskLog:input_type -> kiln.api.v1.GetAITaskLogRequest
+	128, // 76: kiln.api.v1.AdminService.SyncAIDev:input_type -> kiln.api.v1.SyncAIDevRequest
+	130, // 77: kiln.api.v1.AdminService.PauseAIDev:input_type -> kiln.api.v1.PauseAIDevRequest
+	132, // 78: kiln.api.v1.AdminService.ListWorkItems:input_type -> kiln.api.v1.ListWorkItemsRequest
+	136, // 79: kiln.api.v1.AdminService.StopWorkItem:input_type -> kiln.api.v1.StopWorkItemRequest
+	138, // 80: kiln.api.v1.AdminService.RetryWorkItem:input_type -> kiln.api.v1.RetryWorkItemRequest
+	62,  // 81: kiln.api.v1.AdminService.GetJobLog:input_type -> kiln.api.v1.GetJobLogRequest
+	65,  // 82: kiln.api.v1.AdminService.SetSecret:input_type -> kiln.api.v1.SetSecretRequest
+	67,  // 83: kiln.api.v1.AdminService.DeleteSecret:input_type -> kiln.api.v1.DeleteSecretRequest
+	70,  // 84: kiln.api.v1.AdminService.ListSecrets:input_type -> kiln.api.v1.ListSecretsRequest
+	79,  // 85: kiln.api.v1.AdminService.SetVariable:input_type -> kiln.api.v1.SetVariableRequest
+	81,  // 86: kiln.api.v1.AdminService.DeleteVariable:input_type -> kiln.api.v1.DeleteVariableRequest
+	84,  // 87: kiln.api.v1.AdminService.ListVariables:input_type -> kiln.api.v1.ListVariablesRequest
+	87,  // 88: kiln.api.v1.AdminService.UpsertEnvironment:input_type -> kiln.api.v1.UpsertEnvironmentRequest
+	89,  // 89: kiln.api.v1.AdminService.DeleteEnvironment:input_type -> kiln.api.v1.DeleteEnvironmentRequest
+	91,  // 90: kiln.api.v1.AdminService.ListEnvironments:input_type -> kiln.api.v1.ListEnvironmentsRequest
+	72,  // 91: kiln.api.v1.AdminService.SetNpmAccount:input_type -> kiln.api.v1.SetNpmAccountRequest
+	74,  // 92: kiln.api.v1.AdminService.DeleteNpmAccount:input_type -> kiln.api.v1.DeleteNpmAccountRequest
+	76,  // 93: kiln.api.v1.AdminService.ListNpmAccounts:input_type -> kiln.api.v1.ListNpmAccountsRequest
+	107, // 94: kiln.api.v1.AdminService.ListMergeQueue:input_type -> kiln.api.v1.ListMergeQueueRequest
+	109, // 95: kiln.api.v1.AdminService.AddToMergeQueue:input_type -> kiln.api.v1.AddToMergeQueueRequest
+	111, // 96: kiln.api.v1.AdminService.RemoveFromMergeQueue:input_type -> kiln.api.v1.RemoveFromMergeQueueRequest
+	114, // 97: kiln.api.v1.AdminService.ListAutoTags:input_type -> kiln.api.v1.ListAutoTagsRequest
+	116, // 98: kiln.api.v1.AdminService.RetryAutoTag:input_type -> kiln.api.v1.RetryAutoTagRequest
+	118, // 99: kiln.api.v1.AdminService.GetRunnerUpgrade:input_type -> kiln.api.v1.GetRunnerUpgradeRequest
+	120, // 100: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:input_type -> kiln.api.v1.SetRunnerUpgradeRegistryRequest
+	122, // 101: kiln.api.v1.AdminService.RequestRunnerUpgrade:input_type -> kiln.api.v1.RequestRunnerUpgradeRequest
+	124, // 102: kiln.api.v1.AdminService.CancelRunnerUpgrade:input_type -> kiln.api.v1.CancelRunnerUpgradeRequest
+	126, // 103: kiln.api.v1.AdminService.CheckRunnerUpgrade:input_type -> kiln.api.v1.CheckRunnerUpgradeRequest
+	94,  // 104: kiln.api.v1.AdminService.ListOutbox:input_type -> kiln.api.v1.ListOutboxRequest
+	96,  // 105: kiln.api.v1.AdminService.RetryOutbox:input_type -> kiln.api.v1.RetryOutboxRequest
+	99,  // 106: kiln.api.v1.AdminService.GetAdminBinding:output_type -> kiln.api.v1.GetAdminBindingResponse
+	101, // 107: kiln.api.v1.AdminService.SetTokenLogin:output_type -> kiln.api.v1.SetTokenLoginResponse
+	103, // 108: kiln.api.v1.AdminService.UnbindAdmin:output_type -> kiln.api.v1.UnbindAdminResponse
+	1,   // 109: kiln.api.v1.AdminService.CreateEnrollToken:output_type -> kiln.api.v1.CreateEnrollTokenResponse
+	32,  // 110: kiln.api.v1.AdminService.ListRunners:output_type -> kiln.api.v1.ListRunnersResponse
+	6,   // 111: kiln.api.v1.AdminService.ListAIRunners:output_type -> kiln.api.v1.ListAIRunnersResponse
+	34,  // 112: kiln.api.v1.AdminService.RevokeRunner:output_type -> kiln.api.v1.RevokeRunnerResponse
+	36,  // 113: kiln.api.v1.AdminService.DeleteRunner:output_type -> kiln.api.v1.DeleteRunnerResponse
+	38,  // 114: kiln.api.v1.AdminService.DrainRunner:output_type -> kiln.api.v1.DrainRunnerResponse
+	28,  // 115: kiln.api.v1.AdminService.GetRunnerCache:output_type -> kiln.api.v1.GetRunnerCacheResponse
+	30,  // 116: kiln.api.v1.AdminService.PurgeRunnerCache:output_type -> kiln.api.v1.PurgeRunnerCacheResponse
+	41,  // 117: kiln.api.v1.AdminService.ListRepos:output_type -> kiln.api.v1.ListReposResponse
+	43,  // 118: kiln.api.v1.AdminService.SyncInstallations:output_type -> kiln.api.v1.SyncInstallationsResponse
+	45,  // 119: kiln.api.v1.AdminService.ReconcileRepo:output_type -> kiln.api.v1.ReconcileRepoResponse
+	47,  // 120: kiln.api.v1.AdminService.BumpCacheSalt:output_type -> kiln.api.v1.BumpCacheSaltResponse
+	51,  // 121: kiln.api.v1.AdminService.ListRuns:output_type -> kiln.api.v1.ListRunsResponse
+	53,  // 122: kiln.api.v1.AdminService.GetRun:output_type -> kiln.api.v1.GetRunResponse
+	55,  // 123: kiln.api.v1.AdminService.CancelRun:output_type -> kiln.api.v1.CancelRunResponse
+	57,  // 124: kiln.api.v1.AdminService.RerunRun:output_type -> kiln.api.v1.RerunRunResponse
+	59,  // 125: kiln.api.v1.AdminService.RerunJob:output_type -> kiln.api.v1.RerunJobResponse
+	61,  // 126: kiln.api.v1.AdminService.Dispatch:output_type -> kiln.api.v1.DispatchResponse
+	105, // 127: kiln.api.v1.AdminService.TriggerAIReview:output_type -> kiln.api.v1.TriggerAIReviewResponse
+	11,  // 128: kiln.api.v1.AdminService.ListAIRequests:output_type -> kiln.api.v1.ListAIRequestsResponse
+	13,  // 129: kiln.api.v1.AdminService.GetAIRequest:output_type -> kiln.api.v1.GetAIRequestResponse
+	15,  // 130: kiln.api.v1.AdminService.CancelAIRequest:output_type -> kiln.api.v1.CancelAIRequestResponse
+	17,  // 131: kiln.api.v1.AdminService.RerunAIRequest:output_type -> kiln.api.v1.RerunAIRequestResponse
+	19,  // 132: kiln.api.v1.AdminService.GetAITaskLog:output_type -> kiln.api.v1.GetAITaskLogResponse
+	129, // 133: kiln.api.v1.AdminService.SyncAIDev:output_type -> kiln.api.v1.SyncAIDevResponse
+	131, // 134: kiln.api.v1.AdminService.PauseAIDev:output_type -> kiln.api.v1.PauseAIDevResponse
+	134, // 135: kiln.api.v1.AdminService.ListWorkItems:output_type -> kiln.api.v1.ListWorkItemsResponse
+	137, // 136: kiln.api.v1.AdminService.StopWorkItem:output_type -> kiln.api.v1.StopWorkItemResponse
+	139, // 137: kiln.api.v1.AdminService.RetryWorkItem:output_type -> kiln.api.v1.RetryWorkItemResponse
+	63,  // 138: kiln.api.v1.AdminService.GetJobLog:output_type -> kiln.api.v1.GetJobLogResponse
+	66,  // 139: kiln.api.v1.AdminService.SetSecret:output_type -> kiln.api.v1.SetSecretResponse
+	68,  // 140: kiln.api.v1.AdminService.DeleteSecret:output_type -> kiln.api.v1.DeleteSecretResponse
+	71,  // 141: kiln.api.v1.AdminService.ListSecrets:output_type -> kiln.api.v1.ListSecretsResponse
+	80,  // 142: kiln.api.v1.AdminService.SetVariable:output_type -> kiln.api.v1.SetVariableResponse
+	82,  // 143: kiln.api.v1.AdminService.DeleteVariable:output_type -> kiln.api.v1.DeleteVariableResponse
+	85,  // 144: kiln.api.v1.AdminService.ListVariables:output_type -> kiln.api.v1.ListVariablesResponse
+	88,  // 145: kiln.api.v1.AdminService.UpsertEnvironment:output_type -> kiln.api.v1.UpsertEnvironmentResponse
+	90,  // 146: kiln.api.v1.AdminService.DeleteEnvironment:output_type -> kiln.api.v1.DeleteEnvironmentResponse
+	92,  // 147: kiln.api.v1.AdminService.ListEnvironments:output_type -> kiln.api.v1.ListEnvironmentsResponse
+	73,  // 148: kiln.api.v1.AdminService.SetNpmAccount:output_type -> kiln.api.v1.SetNpmAccountResponse
+	75,  // 149: kiln.api.v1.AdminService.DeleteNpmAccount:output_type -> kiln.api.v1.DeleteNpmAccountResponse
+	77,  // 150: kiln.api.v1.AdminService.ListNpmAccounts:output_type -> kiln.api.v1.ListNpmAccountsResponse
+	108, // 151: kiln.api.v1.AdminService.ListMergeQueue:output_type -> kiln.api.v1.ListMergeQueueResponse
+	110, // 152: kiln.api.v1.AdminService.AddToMergeQueue:output_type -> kiln.api.v1.AddToMergeQueueResponse
+	112, // 153: kiln.api.v1.AdminService.RemoveFromMergeQueue:output_type -> kiln.api.v1.RemoveFromMergeQueueResponse
+	115, // 154: kiln.api.v1.AdminService.ListAutoTags:output_type -> kiln.api.v1.ListAutoTagsResponse
+	117, // 155: kiln.api.v1.AdminService.RetryAutoTag:output_type -> kiln.api.v1.RetryAutoTagResponse
+	119, // 156: kiln.api.v1.AdminService.GetRunnerUpgrade:output_type -> kiln.api.v1.GetRunnerUpgradeResponse
+	121, // 157: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:output_type -> kiln.api.v1.SetRunnerUpgradeRegistryResponse
+	123, // 158: kiln.api.v1.AdminService.RequestRunnerUpgrade:output_type -> kiln.api.v1.RequestRunnerUpgradeResponse
+	125, // 159: kiln.api.v1.AdminService.CancelRunnerUpgrade:output_type -> kiln.api.v1.CancelRunnerUpgradeResponse
+	127, // 160: kiln.api.v1.AdminService.CheckRunnerUpgrade:output_type -> kiln.api.v1.CheckRunnerUpgradeResponse
+	95,  // 161: kiln.api.v1.AdminService.ListOutbox:output_type -> kiln.api.v1.ListOutboxResponse
+	97,  // 162: kiln.api.v1.AdminService.RetryOutbox:output_type -> kiln.api.v1.RetryOutboxResponse
+	106, // [106:163] is the sub-list for method output_type
+	49,  // [49:106] is the sub-list for method input_type
+	49,  // [49:49] is the sub-list for extension type_name
+	49,  // [49:49] is the sub-list for extension extendee
+	0,   // [0:49] is the sub-list for field type_name
 }
 
 func init() { file_kiln_api_v1_admin_proto_init() }
@@ -10990,7 +9476,7 @@ func file_kiln_api_v1_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kiln_api_v1_admin_proto_rawDesc), len(file_kiln_api_v1_admin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   164,
+			NumMessages:   143,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

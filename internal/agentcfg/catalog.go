@@ -11,10 +11,6 @@ import (
 // 协议 10 起连接器随包分发 kiln-task skill，任务说明只保留任务本身的规则并指向它。
 const AIProtocol = 10
 
-// TaskDocMinProtocol 是外部设计文档工具（kiln-orca task doc，协议 9）所需的最低 AI 协议版本。它不能随 AIProtocol
-// 漂移：Server 升级到协议 10 后，协议 9 的在途选题任务仍要能冻结并读取文档（协议 8 的节点没有这个命令）。
-const TaskDocMinProtocol = 9
-
 // AgentProbeInterval 是 AI 执行节点检测本机 Agent（--version）的周期：Runner 按它重新检测，Server 把检测时间超过它两倍的
 // 结果显示为"未知"（PLAN #30.7）。
 const AgentProbeInterval = 10 * time.Minute

@@ -38,11 +38,19 @@ go run ./cmd/kiln lint   # 校验 .kiln/workflows
    - 变量的作用域尽量小；不用包级 `var` 保存运行时状态；零值是否可用、是否需要显式初始化。
 5. **最佳实践**：Go 代码对照 `.claude/skills/golang-*`（错误处理、并发、context、数据库、命名、安全、测试），TS 代码对照 `.claude/skills/typescript-best-practices`。只读与改动相关的 skill，指出具体违反的条目。
 6. **测试**：新行为必须有单元测试或功能测试；需要 Postgres 的用 `internal/pgtest`，GitHub 用 `internal/fakegithub`，镜像仓库用 `internal/oci/ocitest`，HTTP 上传用 `internal/fakeupload`，前端用 vitest。**不接受端到端测试**。测试是否有效按第 3 节逐项检查，这是深度审计的重点。
-7. **设计与文档**：设计依据分两层。
-   - **Git 仓库（`R_repo`）**：`AGENTS.md` 中的已确认决定（`C1–C23`）与代码约定，以及版本伴生的契约手册——部署与使用 `docs/DEPLOY.md`、HTTP 上传 `docs/UPLOAD-PROTOCOL.md`、workflow 用户语法手册 `docs/WORKFLOW.md`、前端 `DESIGN.md`。
-   - **外部活规格**：任务提供的冻结 Outline 正式活规格快照，用 `kiln-orca task doc list` 列出、`kiln-orca task doc get <doc_id>` 按需读取正文；旧 `PLAN #x.y` 的映射见 `docs/PLAN.md`。
+7. **设计与文档**：设计依据都在被审 commit 的仓库里，分工见 `docs/AGENTS.md`。
+   - **规则与决定**：`AGENTS.md` 的约定和已确认决定的索引，`docs/decisions.md` 的 `C1–C23`、`D1–D12` 正文（判断是否违反时读正文）。
+   - **规格与手册**：`docs/spec/` 的各领域规格（目录和旧 `PLAN #x.y` 的映射见 `docs/PLAN.md`），部署与使用 `docs/DEPLOY.md`、HTTP 上传 `docs/UPLOAD-PROTOCOL.md`、workflow 用户语法手册 `docs/WORKFLOW.md`、前端 `DESIGN.md`。
+   - **决策记录**：`.agents/notes/` 中与改动模块相关的记录（`rg -l -i "<模块或概念>" .agents/notes/{implemented,rejected,proposed}`）。
 
-   外部正式设计文档由维护者在 Outline 维护，**代码 PR 不要求同步修改 `docs/PLAN.md`（路由索引）或 Outline 活规格**；但改动部署、配置或使用方式须同步 `docs/DEPLOY.md`，改动 workflow 语法或表达式须同步 `docs/WORKFLOW.md`，改动 HTTP 上传协议或前端契约须同步对应手册。不能违反 `AGENTS.md` 中"已确认的决定"（例如：不支持 `uses:`、不做审批门禁、不提供 fork PR 开关、workflow 不放 `.github/`、不写端到端测试）。AI 开发的 PR 在描述的"决策记录"中声明要改某个已确认的决定（`confirmed_decision`，PR 带 `kiln:hold` 等用户确认）时，不因为"与已确认的决定不同"机械否决，按第 8 节判断理由；没有声明却违反的照常报告。
+   `node scripts/governance/docs-context.mjs --base <base>` 按改动的路径列出要核对的文档。逐项检查：
+   - **行为变了、文档没变**：改动了规格或手册描述的行为、配置、默认值、错误或协议，同一个 PR 却没有更新对应文档的，作为 finding。
+   - **决策记录**：非平凡的决定（新能力、新依赖、接口、数据格式、流程规则、在真实备选之间做选择）没有决策记录，或 `## Alternatives considered` 是空的、编造的；重提了 `rejected/` 中的方案却没有新证据；与 `implemented/` 的记录矛盾却没有新写一篇。
+   - **文档写法**：`docs/` 中出现历史叙述、计划、状态批注或推导过程；同一个事实写了第二份；手抄了 `proto/`、`migrations/` 拥有的清单。
+   - **检查不能被放宽**：`scripts/governance/doc-budgets.manifest.json` 的上限被提高或条目被删除而 PR 没有说明理由；为了不超字数直接删掉一条规则而没有搬到归属文档并留链接；修改了 `.agents/notes/archived/`、`.agents/notes/rejected/` 中已有的记录（CI 的工作区没有 `.git`，这三项只能由审计发现）。
+   - **已确认决定的正文和检查脚本**：改了 `docs/decisions.md` 而没有在决策记录中声明 `confirmed_decision` 的，作为 finding（high）；改了 `scripts/governance/` 或 `.agents/skills/` 的，核对是否放宽了检查或改变了给 AI 的说明，PR 描述没有说明理由的作为 finding。
+
+   不能违反 `docs/decisions.md` 中"已确认的决定"（例如：不支持 `uses:`、不做审批门禁、不提供 fork PR 开关、workflow 不放 `.github/`、不写端到端测试）。AI 开发的 PR 在描述的"决策记录"中声明要改某个已确认的决定（`confirmed_decision`，PR 带 `kiln:hold` 等用户确认）时，不因为"与已确认的决定不同"机械否决，按第 8 节判断理由；没有声明却违反的照常报告。
 
 ## 3. 测试有效性（深度检查）
 
@@ -75,7 +83,7 @@ cd "$TMP/mut" && <还原修复 / 反转条件 / 删掉一行校验> && <task exe
 
 - 格式、import 顺序、行宽这类 `make lint` 已经管住的问题。
 - 只是个人偏好、没有实际影响的写法差异。
-- 已经在对应 Outline 活规格（冻结快照）或 `AGENTS.md` 中明确记录为现状边界的行为。
+- 已经在 `docs/spec/`、`docs/decisions.md` 或 `AGENTS.md` 中明确记录为现状边界的行为。
 
 内聚耦合、常量、命名不清导致误用的风险，属于设计问题，不算"代码风格"，应当报告（通常是 medium 或 low）。
 
@@ -95,13 +103,13 @@ cd "$TMP/mut" && <还原修复 / 反转条件 / 删掉一行校验> && <task exe
 
 ## 8. 设计 PR
 
-AI 开发的设计 PR（prompt 说明按设计审计时）只改 Markdown，不做变异验证，不因为"还没实现"而否决；第 1 节的命令照常运行。对照依据是 `AGENTS.md`（已确认决定 `C1–C23` 与代码约定）与任务冻结的 Outline 活规格快照（旧 `PLAN #x.y` 的章节路由见 `docs/PLAN.md`），设计正文不再要求写在 `docs/PLAN.md`，重点看：
+AI 开发的设计 PR（prompt 说明按设计审计时）只改 Markdown，不做变异验证，不因为"还没实现"而否决；第 1 节的命令照常运行。对照依据是 `AGENTS.md`、`docs/decisions.md`（已确认决定 `C1–C23`）、`docs/spec/` 的规格和 `.agents/notes/` 的决策记录。设计写成 `.agents/notes/proposed/` 下的决策记录（格式见 `.agents/notes/README.md`），重点看：
 
 - **问题与证据**：要解决的问题有没有代码、故障或使用场景作为依据，引用（文件、行号、issue、日志）是否属实；没有依据、只为尚未出现的场景预留的部分是过度设计。
-- **与已有设计的关系**：是否与冻结的 Outline 活规格、`AGENTS.md` 的已确认决定，以及仓库既有机制（outbox、执行者、`kiln:hold`、按事件工作）矛盾而没有说明；能用已有机制解决的，是否另起了一套。
-- **已确认的决定**：没有在决策记录中声明、却违反 `AGENTS.md` 中已确认的决定的，作为 finding（high）。已声明的（`confirmed_decision`）按证据、影响和替代方案判断理由是否站得住，写进 checks；是否合入由用户确认（`kiln:hold`）。
+- **与已有设计的关系**：是否与 `docs/spec/` 的规格、已确认的决定、已有的决策记录，以及仓库既有机制（outbox、执行者、`kiln:hold`、按事件工作）矛盾而没有说明；能用已有机制解决的，是否另起了一套。
+- **已确认的决定**：没有在决策记录中声明、却违反 `docs/decisions.md` 中已确认的决定的，作为 finding（high）。已声明的（`confirmed_decision`）按证据、影响和替代方案判断理由是否站得住，写进 checks；是否合入由用户确认（`kiln:hold`）。
 - **能否实现**：状态、事务、并发、迁移和兼容、失败与恢复是否说清；不变量是否写明怎么保证。
 - **验收能否独立证明**：验证方法是否只用单元测试和模块功能测试（不写端到端测试），是否写明改坏哪里测试会失败；需要真实环境的是否列为外部输入。
-- **文档约定**：正文只写当前方案，不引入双写或死链；外部正式设计文档由维护者在 Outline 维护，PR 不需要同步 `docs/PLAN.md`、`PLAN #25` 或 `changelog`；本次改动触及部署、workflow、上传协议或前端契约时，同步对应的仓库伴生手册。
+- **文档约定**：`proposed/` 的记录有 Problem、Proposal、Alternatives considered、Acceptance criteria、Risks，备选方案是真实的；不引入双写或死链；`docs/` 只在实现合入时随行为更新，设计 PR 不提前把没有实现的行为写进 `docs/`。
 
 一个 PR 完成的 AI 开发 PR，同一个 PR 中的设计也按上面的要点审；先设计、设计已合并的实现 PR，另外看是否符合已合并的设计，偏离是否在描述的"与已合并设计的出入"中说明且站得住。

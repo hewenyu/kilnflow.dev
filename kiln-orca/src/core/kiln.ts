@@ -9,16 +9,12 @@ import {
   type ClaimDevIssuesResponse,
   type CompleteRequestSchema,
   type CompleteResponse,
-  type GetTaskDocRequestSchema,
-  type GetTaskDocResponse,
   type GetVerificationRequestSchema,
   type GetVerificationResponse,
   type HeartbeatRequestSchema,
   type HeartbeatResponse,
   type IssueCredentialRequestSchema,
   type IssueCredentialResponse,
-  type ListTaskDocsRequestSchema,
-  type ListTaskDocsResponse,
   type OfferDevCandidatesResponse,
   type RevokeCredentialRequestSchema,
   type TaskRef,
@@ -39,8 +35,6 @@ export type ValidateInit = MessageInitShape<typeof ValidateReportRequestSchema>;
 export type VerificationInit = MessageInitShape<typeof GetVerificationRequestSchema>;
 export type IssueCredentialInit = MessageInitShape<typeof IssueCredentialRequestSchema>;
 export type RevokeCredentialInit = MessageInitShape<typeof RevokeCredentialRequestSchema>;
-export type ListTaskDocsInit = MessageInitShape<typeof ListTaskDocsRequestSchema>;
-export type GetTaskDocInit = MessageInitShape<typeof GetTaskDocRequestSchema>;
 
 /** Kiln 是连接器用到的 Server 接口（测试中替换为进程内的假 Server）。 */
 export interface Kiln {
@@ -55,9 +49,6 @@ export interface Kiln {
   /** issueCredential、revokeCredential：按操作（op_id）签发、关闭的短期凭据（PLAN #33.13）。 */
   issueCredential(req: IssueCredentialInit): Promise<IssueCredentialResponse>;
   revokeCredential(req: RevokeCredentialInit): Promise<void>;
-  /** listTaskDocs、getTaskDoc：读取任务所属工作项冻结的设计文档快照（PLAN #33）。 */
-  listTaskDocs(req: ListTaskDocsInit, signal?: AbortSignal): Promise<ListTaskDocsResponse>;
-  getTaskDoc(req: GetTaskDocInit, signal?: AbortSignal): Promise<GetTaskDocResponse>;
 }
 
 const reasonStale = 'STALE_EPOCH';
@@ -252,12 +243,6 @@ export class ConnectKiln implements Kiln {
   }
   async revokeCredential(req: RevokeCredentialInit) {
     await this.call(() => this.ai.revokeCredential(req, { timeoutMs: rpcTimeoutMs }));
-  }
-  listTaskDocs(req: ListTaskDocsInit, signal?: AbortSignal) {
-    return this.call(() => this.ai.listTaskDocs(req, { signal, timeoutMs: rpcTimeoutMs }), signal);
-  }
-  getTaskDoc(req: GetTaskDocInit, signal?: AbortSignal) {
-    return this.call(() => this.ai.getTaskDoc(req, { signal, timeoutMs: rpcTimeoutMs }), signal);
   }
 }
 

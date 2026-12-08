@@ -15,8 +15,6 @@ import { list, textSchema } from '../lib/envelope'
 import { labelVariant, outcome, outcomeTone } from '../lib/format'
 import { AIDevelopSection } from './ai/AIDevelop'
 import { AIReviewSection } from './ai/AIReview'
-import { TaskDesignBasis } from './ai/DesignBasis'
-import { taskDocsSchema } from './ai/docs'
 import { OrcaStatus } from './ai/orca'
 import { CancelRequest, requestTitle, TaskState, taskState, unix } from './ai/parts'
 import { aiAttemptSchema, aiDevelopSchema, aiRequestSchema, aiRequestURL, aiReviewSchema, aiTaskSchema, aiTaskURL, taskPlatform, type AIAttempt } from './ai/schema'
@@ -53,8 +51,6 @@ const schema = z.object({
   Spec: z.string(),
   Review: aiReviewSchema.nullable(),
   Develop: aiDevelopSchema.nullable(),
-  /** 这个任务实际可读的设计依据；历史页面的数据没有这一项时为 null。 */
-  DesignBasis: taskDocsSchema.nullable().default(null),
 })
 type Data = z.infer<typeof schema>
 
@@ -275,7 +271,6 @@ function AITaskPage({ data }: PageProps<Data>) {
           )}
           <Log data={data} />
           {r.Type === 'develop' ? <AIDevelopSection dev={data.Develop} /> : <AIReviewSection review={data.Review} />}
-          {data.DesignBasis && <TaskDesignBasis view={data.DesignBasis} />}
           <Attempts data={data} />
           <SpecSection spec={data.Spec} title={t('aiTask.spec')} />
         </div>

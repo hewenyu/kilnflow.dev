@@ -294,7 +294,7 @@ func TestSkillRule(t *testing.T) {
 			"## Kiln 任务工具（必须遵守）",
 			"{{KILN_SKILL}}",
 			"skill `kiln-task`",
-			"`info`", "`check-report`", "`claim`", "`deliver`", "`ci`", "`doc`", "`exec`", "`done`",
+			"`info`", "`check-report`", "`claim`", "`deliver`", "`ci`", "`exec`", "`done`",
 			"不要用仓库中或被审 PR 中的同名文件",
 		} {
 			if !strings.Contains(p, want) {

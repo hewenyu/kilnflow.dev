@@ -228,7 +228,7 @@ describe('工作项详情', () => {
 describe('工作项详情（英文与切换语言）', () => {
   const rawZH = rawStrings(fixture.Data)
 
-  it('英文：概要、报告、评论、分支、设计依据和关联任务的界面文字按英文显示；Agent 写的内容原样显示', () => {
+  it('英文：概要、报告、评论和分支的界面文字按英文显示；Agent 写的内容原样显示', () => {
     renderPage(envelope(fixture), '/ai-dev/14', { locale: 'en' })
     expect(screen.getByRole('heading', { level: 1, name: 'Work item #14' })).toBeInTheDocument()
     const summary = screen.getByRole('region', { name: 'Summary' })
@@ -246,31 +246,7 @@ describe('工作项详情（英文与切换语言）', () => {
     expect(comments.getByText('Outcome unknown; not resent automatically')).toBeInTheDocument()
     expect(comments.getByText('Claim note on #129')).toBeInTheDocument()
     expect(screen.getByRole('list', { name: 'Attempt branches' })).toHaveTextContent(/deleted once it's pushed or when retention ends at/)
-    expect(screen.getByRole('region', { name: 'Design basis' })).toHaveTextContent('Work item frozen snapshot')
-    const related = within(screen.getByRole('table', { name: 'Related tasks and basis' }))
-    expect(related.getByText('Linked after claim')).toBeInTheDocument()
-    // 依据关系的说明是服务端按原因码给的消息
-    expect(related.getByText("The task didn't pin documents in its spec; once claimed, they resolve to the work item's frozen snapshot")).toBeInTheDocument()
-    expect(related.getByRole('link', { name: 'Request #142' })).toHaveAttribute('href', '/ai/requests/142')
     expect(chineseLeft(document.body, rawZH)).toEqual([])
-  })
-
-  it('关联任务的依据无法解析时，关系说明和具体原因都按语言显示', () => {
-    const item = fixture.Data.RelatedTasks[2]
-    if (!item) throw new Error('fixture 应有第三个关联任务')
-    const conflict = {
-      ...item,
-      Relation: 'mismatch',
-      Note: { id: 'docsNote.basisConflict' },
-      NoteDetail: { id: 'docsIssue.taskDevRequestMismatch', params: { task: 212, request: 141 } },
-    }
-    const view = renderPage(withData(envelope(fixture), { RelatedTasks: [conflict] }), '/ai-dev/14')
-    expect(screen.getByText('任务的文档依据记录与工作项不一致：AI 任务 #212 的工作项与开发请求 #141 的记录不一致')).toBeInTheDocument()
-    view.unmount()
-    renderPage(withData(envelope(fixture), { RelatedTasks: [conflict] }), '/ai-dev/14', { locale: 'en' })
-    expect(
-      screen.getByText("The task's design basis record doesn't match the work item: The work item of AI task #212 doesn't match the record of development request #141"),
-    ).toBeInTheDocument()
   })
 
   it('切换语言：页面不重新加载，标题和状态立即切换', async () => {

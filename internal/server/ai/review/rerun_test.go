@@ -6,6 +6,7 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/internal/agentcfg"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aispec"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -229,5 +230,93 @@ func TestRerequest(t *testing.T) {
 	}
 	if n := h.requestCount(); n != before {
 		t.Fatalf("找不到时不应重跑：%d → %d", before, n)
+	}
+}
+
+// TestReuseRequiresSamePolicyAndPlatforms：只重跑失败任务时，成功的任务只有审计规则摘要与平台都与上一次一致时才沿用；
+// 摘要不同、缺失或平台不同时重新执行并说明原因。
+func TestReuseRequiresSamePolicyAndPlatforms(t *testing.T) {
+	t.Parallel()
+	prev := &ai.Task{ID: 5, Key: "review-m1", State: ai.TaskSucceeded, Platforms: []string{"darwin/arm64"}, Spec: []byte(`{"policy_digest":"old"}`)}
+	cases := []struct {
+		name string
+		task ai.NewTask
+	}{
+		{"摘要不同", ai.NewTask{Key: "review-m1", Platforms: []string{"darwin/arm64"}, Spec: &aispec.ReviewSpec{PolicyDigest: "new"}}},
+		{"摘要缺失", ai.NewTask{Key: "review-m1", Platforms: []string{"darwin/arm64"}, Spec: &aispec.ReviewSpec{}}},
+		{"平台不同", ai.NewTask{Key: "review-m1", Platforms: []string{"linux/amd64"}, Spec: &aispec.ReviewSpec{PolicyDigest: "old"}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			tasks := []ai.NewTask{c.task}
+			warnings := reuse(tasks, []*ai.Task{prev}, RerunRequest{Mode: RerunFailed})
+			if tasks[0].ReuseFrom != nil {
+				t.Fatalf("不应沿用：%+v", tasks[0])
+			}
+			if len(warnings) != 1 {
+				t.Fatalf("应给出一条重新执行的说明，实际 %v", warnings)
+			}
+		})
+	}
+	ok := []ai.NewTask{{Key: "review-m1", Platforms: []string{"darwin/arm64"}, Spec: &aispec.ReviewSpec{PolicyDigest: "old"}}}
+	if w := reuse(ok, []*ai.Task{prev}, RerunRequest{Mode: RerunFailed}); len(w) != 0 || ok[0].ReuseFrom != prev {
+		t.Fatalf("一致时应沿用：%+v %v", ok[0], w)
+	}
+}
+
+// TestRerunKeepsFamilyWorkItem：工作项 PR 的重跑沿用请求族根记录的工作项（明细的 work_item_id 和任务 spec 的
+// WorkItemID），不按 PR 当前对应的工作项重新选择：工作项结束、不再对应这个 PR，或者 PR 改由另一个工作项对应时都不变。
+func TestRerunKeepsFamilyWorkItem(t *testing.T) {
+	h := newHarness(t)
+	runner := h.addRunner("review1", "host-review")
+	item := h.devWorkItem(aiPR, agentcfg.AgentClaudeCode)
+	base := h.enableReview(reviewConfig)
+	head := h.commitOn(featureRef, map[string]string{"f.go": "package f\n"}, "feature")
+	root := h.planPR(h.prEvent("opened", head, base))
+	h.wantWorkItem(root, item)
+
+	h.finish(h.tasks(root)[0].ID, runner, reportResult(cleanReport()))
+
+	// 工作项结束，PR 不再对应任何工作项
+	h.exec(`UPDATE dev_work_items SET state='stopped', active=false, finished_at=now(), pr_number=$1 WHERE id=$2`, aiPR+1, item)
+	if w, err := workItemReview(h.ctx, h.db, testRepoID, aiPR, featureRef); err != nil || w != nil {
+		t.Fatalf("前提：PR 不应再对应工作项：%+v（%v）", w, err)
+	}
+	ended, err := h.rev.Rerun(h.ctx, RerunRequest{RequestID: root, Mode: RerunAll, Actor: "bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.wantWorkItem(ended.ID, item)
+	h.finish(h.tasks(ended.ID)[0].ID, runner, reportResult(cleanReport()))
+
+	// PR 改由另一个工作项对应（开发 Agent 不同，开发机不与上面的同名）
+	other := h.devWorkItem(aiPR, agentcfg.AgentCodex)
+	if w, err := workItemReview(h.ctx, h.db, testRepoID, aiPR, featureRef); err != nil || w == nil || w.id != other {
+		t.Fatalf("前提：PR 应对应新的工作项 #%d：%+v（%v）", other, w, err)
+	}
+	moved, err := h.rev.Rerun(h.ctx, RerunRequest{RequestID: ended.ID, Mode: RerunAll, Actor: "bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.wantWorkItem(moved.ID, item)
+}
+
+// wantWorkItem 检查审计请求 reqID 的明细和唯一任务的 spec 都记录了工作项 want。
+func (h *harness) wantWorkItem(reqID, want int64) {
+	h.t.Helper()
+	if got := h.queryInt(`SELECT coalesce(work_item_id, 0) FROM ai_review_requests WHERE request_id=$1`, reqID); got != want {
+		h.t.Fatalf("请求 #%d 明细的工作项 = %d，应为 %d", reqID, got, want)
+	}
+	ts := h.tasks(reqID)
+	if len(ts) != 1 {
+		h.t.Fatalf("任务 = %+v", ts)
+	}
+	var s aispec.ReviewSpec
+	if err := ts[0].DecodeSpec(&s); err != nil {
+		h.t.Fatal(err)
+	}
+	if s.WorkItemID != want {
+		h.t.Fatalf("请求 #%d 任务 spec 的工作项 = %d，应为 %d", reqID, s.WorkItemID, want)
 	}
 }

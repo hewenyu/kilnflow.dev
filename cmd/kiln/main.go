@@ -82,23 +82,6 @@ AI（与 CI 的 run、job、Runner 分开）
                                             账号级 npm 配置，token 从标准输入读取；release.npm 发布到 @SCOPE/<name>
   npm list | npm delete --account A
 
-外部设计文档（Outline）
-  doc list                                  仓库与文档集（Outline Collection）的绑定
-  doc bind REPO --base-url URL --collection ID [--name NAME]
-                                            绑定仓库到文档集，Outline API token 从标准输入读取（加密保存）
-  doc unbind REPO                           删除绑定
-
-待决策清单（Outline，单向同步 AI 开发的决策疑难点）
-  doc decision-doc set REPO --doc-id UUID [--base-url URL]
-                                            设置待决策清单文档，独立受限的写 token 从标准输入读取
-  doc decision-doc clear REPO               删除待决策清单配置（未写入的条目取消，已发请求的转为 unknown）
-  doc decision-doc list                     列出配置、篇幅告警和待处理 / 结果不明的条目数量
-  doc decision-sync list [--repo REPO] [--state STATE] [--limit N]
-                                            查看决策同步记录
-  doc decision-sync reconcile ID            对 unknown / attempted 的条目做一次只读查证（绝不重写文档）
-  doc decision-sync resolve ID --state delivered|cancelled --note REASON
-                                            人工结案（只影响通知投递记录，不改变 kiln:hold 门禁）
-
 GitHub 请求
   outbox [--state dead|pending|done]        查看待发送 / 失败的 GitHub 请求
   outbox retry ID
@@ -185,7 +168,6 @@ func (a *app) commands() map[string]command {
 		"var":         a.variable,
 		"env":         a.environment,
 		"npm":         a.npmCmd,
-		"doc":         a.doc,
 		"outbox":      a.outbox,
 		"lint":        a.lint,
 		"runtime":     a.runtime,

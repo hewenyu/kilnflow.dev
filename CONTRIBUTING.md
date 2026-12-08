@@ -5,7 +5,7 @@
 ## 1. 先有 issue
 
 - bug：写清复现步骤、预期与实际行为、版本（`kiln version`）、相关日志。
-- 新功能或设计改动：先开 issue 讨论，确认方向再写代码。与 [AGENTS.md](AGENTS.md)（Claude Code 经 `CLAUDE.md` 的 `@AGENTS.md` 导入）"已确认的决定"或 [docs/PLAN.md](docs/PLAN.md) 冲突的 PR 不会合并（如支持 `uses:`、审批门禁、fork PR 构建开关、把 workflow 放进 `.github/`）。
+- 新功能或设计改动：先开 issue 讨论，确认方向再写代码。与 [AGENTS.md](AGENTS.md)（Claude Code 经 `CLAUDE.md` 的 `@AGENTS.md` 导入）"已确认的决定"（正文在 [docs/decisions.md](docs/decisions.md)）冲突的 PR 不会合并（如支持 `uses:`、审批门禁、fork PR 构建开关、把 workflow 放进 `.github/`）。
 - 一个 PR 只做一件事，描述中关联 issue（`Fixes #123`）。
 
 ## 2. 本地必须跑通
@@ -34,10 +34,10 @@ PR 会由 Kiln 的 AI 审计（AI 执行节点上的 Agent）按 [`.kiln/agent/r
 ## 4. 代码要求
 
 - 遵循 [`.claude/skills/`](.claude/skills/) 中的最佳实践（各 AI 工具按路径读取，人也照此执行）：Go 用 `golang-*`，TS 用 `typescript-best-practices`。
-- Server 子包按领域划分（共用、CI、AI、合并），领域之间不直接依赖，跨领域只经接口在组装层接线（边界见 [AGENTS.md](AGENTS.md) 与 [docs/PLAN.md](docs/PLAN.md) 路由到的 Outline `02 [K-ARCH-01]`），由 `internal/archtest` 检查；依赖在构造时注入，不新增包级可变状态。子包说明见 [AGENTS.md #3](AGENTS.md#3-代码地图)。
+- Server 子包按领域划分（共用、CI、AI、合并），领域之间不直接依赖，跨领域只经接口在组装层接线（边界见 [docs/spec/02-arch.md](docs/spec/02-arch.md)），由 `internal/archtest` 检查；依赖在构造时注入，不新增包级可变状态。子包说明见 [AGENTS.md #3](AGENTS.md#3-代码地图)。
 - 不写魔法数字和字符串，用命名常量；同一个值只定义一次。
 - 只写单元测试和功能测试，**不写端到端测试**。测试要有效：断言结果本身（不只是 `err == nil`），覆盖失败路径；提交前临时还原你的修复，确认测试会失败（AI 审计也做变异验证，会报告改坏代码仍通过的测试）。替身：Postgres `internal/pgtest`、GitHub `internal/fakegithub`、镜像仓库 `internal/oci/ocitest`、HTTP 上传 `internal/fakeupload`、npm registry `internal/fakenpm`，前端 vitest。
-- 行为或设计变了就同步更新对应的版本伴生手册（workflow 语法见 [docs/WORKFLOW.md](docs/WORKFLOW.md)，部署或使用方式见 [docs/DEPLOY.md](docs/DEPLOY.md)，上传协议见 [docs/UPLOAD-PROTOCOL.md](docs/UPLOAD-PROTOCOL.md)，前端契约见 [DESIGN.md](DESIGN.md)）。正式设计文档由维护者在 Outline 维护，代码 PR 不修改 [docs/PLAN.md](docs/PLAN.md) 或 Outline 活规格。
+- 行为或设计变了就在同一个 PR 里更新对应的文档（设计规格见 [docs/PLAN.md](docs/PLAN.md) 列出的 `docs/spec/`，workflow 语法见 [docs/WORKFLOW.md](docs/WORKFLOW.md)，部署或使用方式见 [docs/DEPLOY.md](docs/DEPLOY.md)，上传协议见 [docs/UPLOAD-PROTOCOL.md](docs/UPLOAD-PROTOCOL.md)，前端契约见 [DESIGN.md](DESIGN.md)）。新能力、新依赖、接口或数据格式这类非平凡的决定，另写一篇[决策记录](.agents/notes/README.md)说明原因和被否决的方案。文档的分工见 [docs/AGENTS.md](docs/AGENTS.md)，`make lint-docs` 检查字数预算、链接和决策记录格式。
 - 文档和注释用中文。
 
 ## 5. PR 之后

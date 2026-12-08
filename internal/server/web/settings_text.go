@@ -9,12 +9,11 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/endpoint"
 	"github.com/hewenyu/kilnflow.dev/internal/npm"
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/docsync"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
 // 设置页的文字（多语言，见 docs/I18N.md 4.3）：admin、store、npm、endpoint、upgradectl 给出带原始参数的错误类型或哨兵错误
-// （Error() 仍是 CLI 和日志用的中文说明），这里按类型映射为消息，不按错误原文判断；docsync 的检查结果按错误码映射。
+// （Error() 仍是 CLI 和日志用的中文说明），这里按类型映射为消息，不按错误原文判断。
 // 不认识的错误原样显示服务给出的说明（作为消息的 reason 参数）。
 
 // settingsErrText 返回设置页校验和前提错误的消息；不是已知的错误时为空。
@@ -70,9 +69,6 @@ func settingsNamedErrText(err error) uiText {
 	}
 	if e, ok := errors.AsType[*admin.NpmNotConfiguredError](err); ok {
 		return message(msgSetErrNpmNotConfigured, strArg(argAccount, e.Account))
-	}
-	if e, ok := errors.AsType[*admin.NoDocBindingError](err); ok {
-		return message(msgSetErrNoDocBinding, strArg(argRepo, e.Repo))
 	}
 	if e, ok := errors.AsType[*store.AccountNotFoundError](err); ok {
 		return message(msgSetErrAccountNotFound, strArg(argAccount, e.Account))
@@ -152,34 +148,6 @@ func (d *Dashboard) settingsFailureFlash(r *http.Request, err error, withReason,
 		}
 	}
 	return d.failureFlash(r, err, withReason, withRef, args...)
-}
-
-// docCheckMsgs 是文档读取验证的错误码对应的消息。
-var docCheckMsgs = map[string]msgID{
-	docsync.DocCheckAuthFailed:         msgDocCheckAuthFailed,
-	docsync.DocCheckForbidden:          msgDocCheckForbidden,
-	docsync.DocCheckNotFound:           msgDocCheckNotFound,
-	docsync.DocCheckCollectionNotFound: msgDocCheckCollectionNotFound,
-	docsync.DocCheckSampleNotFound:     msgDocCheckSampleNotFound,
-	docsync.DocCheckRateLimited:        msgDocCheckRateLimited,
-	docsync.DocCheckUpstream:           msgDocCheckUpstream,
-	docsync.DocCheckInvalidResponse:    msgDocCheckInvalidResponse,
-	docsync.DocCheckInvalidBaseURL:     msgDocCheckInvalidBaseURL,
-	docsync.DocCheckNetworkError:       msgDocCheckNetworkError,
-	docsync.DocCheckTimeout:            msgDocCheckTimeout,
-	docsync.DocCheckInvalidDocument:    msgDocCheckInvalidDocument,
-	docsync.DocCheckSampleInvalid:      msgDocCheckSampleInvalid,
-}
-
-// docCheckText 返回文档读取验证失败的消息；code 为空时为空，不认识的错误码（kiln-server 与页面版本不一致）原样给出错误码。
-func docCheckText(code string) uiText {
-	if code == "" {
-		return uiText{}
-	}
-	if id, ok := docCheckMsgs[code]; ok {
-		return message(id)
-	}
-	return message(msgDocCheckUnknown, strArg(argCode, code))
 }
 
 // ---- 活动（审计日志） ----
@@ -305,7 +273,6 @@ func (e activityEntry) configText(op string) uiText {
 	if id, ok := activityConfig[op]; ok {
 		return message(id, strArg(argName, e.detailStr("name")), strArg(argScope, e.detailStr("scope")))
 	}
-	repo := strArg(argRepo, e.detailStr("repo"))
 	switch op {
 	case "environment.delete":
 		return message(msgActEnvDelete, strArg(argScope, e.detailStr("scope")))
@@ -313,14 +280,6 @@ func (e activityEntry) configText(op string) uiText {
 		return message(msgActNpmSet, strArg(argAccount, e.detailStr("account")), strArg(argScope, e.detailStr("scope")))
 	case "npm.delete":
 		return message(msgActNpmDelete, strArg(argAccount, e.detailStr("account")))
-	case "doc.bind":
-		return message(msgActDocBind, repo)
-	case "doc.unbind":
-		return message(msgActDocUnbind, repo)
-	case "doc.decision_set":
-		return message(msgActDecisionSet, repo)
-	case "doc.decision_clear":
-		return message(msgActDecisionClear, repo)
 	}
 	return message(msgActConfigOther, strArg(argOp, op))
 }

@@ -36,10 +36,6 @@ service AIRunnerService {
   // 关闭这个 attempt 的一个操作并吊销它的凭据（尽力而为：节点在操作结束、attempt 结束时调用）。只校验节点和 epoch
   // （不要求租约有效：吊销只会收回权限）；凭据已经失效时同样成功。
   rpc RevokeCredential(RevokeCredentialRequest) returns (RevokeCredentialResponse);
-  // 读取这个任务的不可变外部设计文档快照：只读、与 attempt 级调用一样校验节点、epoch、状态和租约。执行节点
-  // 用它把仓库绑定的设计文档交给 Agent（kiln-orca task doc list/get），执行机器上不需要外部文档凭据。
-  rpc ListTaskDocs(ListTaskDocsRequest) returns (ListTaskDocsResponse);
-  rpc GetTaskDoc(GetTaskDocRequest) returns (GetTaskDocResponse);
 }
 
 // TaskRef 是一次领取（attempt）和它的 epoch。attempt 级的调用 epoch 不是当前值、attempt 已经结束或租约已经过期时
@@ -433,36 +429,3 @@ message RevokeCredentialRequest {
 
 message RevokeCredentialResponse {}
 
-// TaskDocRef 是一篇冻结设计文档的元数据（不含正文）。
-message TaskDocRef {
-  string id = 1;
-  string title = 2;
-  // 提供方的单调修订号（Outline documents.revision）。
-  int64 revision = 3;
-  // 正文的 sha256（十六进制）。
-  string sha256 = 4;
-  string url = 5;
-}
-
-message ListTaskDocsRequest {
-  TaskRef ref = 1;
-}
-
-message ListTaskDocsResponse {
-  repeated TaskDocRef docs = 1;
-}
-
-message GetTaskDocRequest {
-  TaskRef ref = 1;
-  string doc_id = 2;
-}
-
-message GetTaskDocResponse {
-  string id = 1;
-  string title = 2;
-  int64 revision = 3;
-  string sha256 = 4;
-  // Markdown 正文（冻结时的内容）。
-  string content = 5;
-  string url = 6;
-}

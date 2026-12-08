@@ -1,6 +1,6 @@
 ---
 name: kiln-task
-description: Kiln AI 任务的唯一工具入口。审计、选题、设计、实现、返修时用它查询任务、校验报告、领取工作项、交付、查看 CI、读取冻结的设计文档、用受管理的工具链运行命令，并向 Orca 报告这一轮结束；所有与 Kiln、Orca 的交互都只通过这组命令完成。
+description: Kiln AI 任务的唯一工具入口。审计、选题、设计、实现、返修时用它查询任务、校验报告、领取工作项、交付、查看 CI、用受管理的工具链运行命令，并向 Orca 报告这一轮结束；所有与 Kiln、Orca 的交互都只通过这组命令完成。
 ---
 
 # kiln-task：Kiln AI 任务的工具
@@ -11,7 +11,7 @@ description: Kiln AI 任务的唯一工具入口。审计、选题、设计、�
 <KILN_TOOL> <子命令> [参数…]
 ```
 
-例如 `<KILN_TOOL> info`。**与 Kiln、Orca 的所有交互都用这组命令完成**：报告校验、领取、交付、CI 状态、设计文档、受管理的工具链、git 凭据和向 Orca 报告结束都由连接器负责，你不需要（也不要）自己处理凭据、推送或 Orca 的内部命令。
+例如 `<KILN_TOOL> info`。**与 Kiln、Orca 的所有交互都用这组命令完成**：报告校验、领取、交付、CI 状态、受管理的工具链、git 凭据和向 Orca 报告结束都由连接器负责，你不需要（也不要）自己处理凭据、推送或 Orca 的内部命令。
 
 任务说明给出的任务目录（`<KILN_TASK_DIR>`）放报告和数据文件；Kiln 以这些文件和工具的输出判定结果，不以你在对话中的说明为准。
 
@@ -24,7 +24,6 @@ description: Kiln AI 任务的唯一工具入口。审计、选题、设计、�
 | `claim` | 校验选题报告 `<KILN_TASK_DIR>/selection.json` 并领取工作项 | 选题（select） |
 | `deliver` | 交付前校验交付报告 `<KILN_TASK_DIR>/delivery.json` 与工作区 | 开发（设计、实现、返修） |
 | `ci [--sha <commit>]` | 查询 PR 当前 head（或指定 commit）的 Kiln CI 状态与失败 job 的日志尾部 | 开发 / 审计（无 PR 时查任务 commit） |
-| `doc list` / `doc get <doc_id>` | 读取本任务冻结的外部设计文档快照 | 有冻结文档时 |
 | `exec -- <命令> [参数…]` | 用受管理的工具链和按操作签发的只读 git 凭据运行命令 | 所有任务 |
 | `done --outcome succeeded\|failed [--summary "…"]` | 校验后向 Orca 报告这一轮结束 | 所有任务 |
 
@@ -48,7 +47,7 @@ description: Kiln AI 任务的唯一工具入口。审计、选题、设计、�
 
 ## 必须遵守
 
-- 只用上面 8 个公开子命令。内部子命令（`exec-env`、`git-credential`、`git-remote`、`git-refused`、`done-receipt`）只供 `exec` 和 `done` 自己使用，不要直接调用。
+- 只用上面 7 个公开子命令。内部子命令（`exec-env`、`git-credential`、`git-remote`、`git-refused`、`done-receipt`）只供 `exec` 和 `done` 自己使用，不要直接调用。
 - 不要 `git push`，不要创建或修改 PR、Issue、评论、label：推送与 GitHub 写操作由 Kiln 负责。经 `exec` 拿到的 git 凭据是只读的，用它推送会被拒绝。
 - 不要自己配置 git 凭据，不要修改 git 的 remote、credential、`url.*.insteadOf` 设置，也不要用执行机器上的个人凭据。网络 git 操作和会拉取依赖的命令都经 `exec` 运行。
 - 不要用 `orca orchestration send` 报告结束，也不要自己去找 Orca 的命令行：结束只用 `<KILN_TOOL> done`，它由连接器校验后在你的进程中向 Orca 报告。

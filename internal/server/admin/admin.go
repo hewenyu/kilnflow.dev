@@ -19,13 +19,10 @@ import (
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
-	"github.com/hewenyu/kilnflow.dev/internal/docprovider"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/randtoken"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aidev"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/decisioninbox"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/docsync"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/review"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
@@ -65,14 +62,6 @@ type Deps struct {
 	// AI 是 AI 领域的核心（取消请求、任务的日志，PLAN #30）；Reviews 触发和重跑 AI 审计。为 nil 时这些操作返回 FailedPrecondition。
 	AI      *ai.Core
 	Reviews *review.Reviews
-	// DecisionInbox 是「待拍板」同步的配置与人工对账；为 nil 时新 RPC 返回 FailedPrecondition。
-	DecisionInbox *decisioninbox.Service
-	// DocProvider 按绑定信息构造只读文档客户端（显式连接验证用）；为 nil 时用 Outline 客户端。
-	DocProvider docsync.Factory
-	// BaseCtx 是服务生命周期 context：显式验证在 HTTP 断开后仍要在预算内完成落库，但服务退出时立即取消。
-	BaseCtx context.Context
-	// Track 登记一次将要进行的同步操作，返回的 done 在操作结束时调用；服务正在退出时返回错误。
-	Track func() (done func(), err error)
 	// OutboxRetryHooks 是手动重试 outbox 记录时按记录类型调用的钩子（例如 PR review 恢复为 pending，由组装层注入）。
 	OutboxRetryHooks map[string]outbox.RetryHook
 	Hub              *notify.Hub
@@ -82,47 +71,29 @@ type Deps struct {
 // Service 执行管理操作。按职责分布在 admin.go、binding.go、runs.go、outputs.go、runners.go、runner_cache.go、settings.go、
 // docker.go、npm.go、mergequeue.go、ai.go 和 aidev.go 中；AdminService 的认证和错误处理见 rpc.go。
 type Service struct {
-	cfg         Config
-	db          *store.DB
-	engine      *engine.Engine
-	planner     *planner.Planner
-	ingest      *ingest.Ingester
-	logs        *logstore.Store
-	cas         cas.Store
-	mergeQueue  *mergequeue.Service
-	autoTag     *autotag.Service
-	aiDev       *aidev.Service
-	ai          *ai.Core
-	reviews     *review.Reviews
-	decision    *decisioninbox.Service
-	docProvider docsync.Factory
-	baseCtx     context.Context
-	track       func() (done func(), err error)
-	// 显式文档验证的时限：总预算、外部只读探测期限、收尾落库期限。构造时给默认值，
-	// 测试可以缩短；绝不作为包级可变状态。
-	docVerifyTimeout         time.Duration
-	docVerifyExternalTimeout time.Duration
-	docVerifySaveTimeout     time.Duration
-	retryHooks               map[string]outbox.RetryHook
-	hub                      *notify.Hub
-	log                      *slog.Logger
+	cfg        Config
+	db         *store.DB
+	engine     *engine.Engine
+	planner    *planner.Planner
+	ingest     *ingest.Ingester
+	logs       *logstore.Store
+	cas        cas.Store
+	mergeQueue *mergequeue.Service
+	autoTag    *autotag.Service
+	aiDev      *aidev.Service
+	ai         *ai.Core
+	reviews    *review.Reviews
+	retryHooks map[string]outbox.RetryHook
+	hub        *notify.Hub
+	log        *slog.Logger
 }
 
 // New 返回 Service。
 func New(cfg Config, deps Deps) *Service {
-	prov := deps.DocProvider
-	if prov == nil {
-		prov = func(baseURL, token string) (docprovider.Provider, error) {
-			return docprovider.NewOutline(docprovider.Config{BaseURL: baseURL, Token: token})
-		}
-	}
 	return &Service{
 		cfg: cfg, db: deps.DB, engine: deps.Engine, planner: deps.Planner, ingest: deps.Ingest,
 		logs: deps.Logs, cas: deps.CAS, mergeQueue: deps.MergeQueue, autoTag: deps.AutoTag, aiDev: deps.AIDev,
 		ai: deps.AI, reviews: deps.Reviews, retryHooks: deps.OutboxRetryHooks, hub: deps.Hub, log: deps.Log,
-		decision: deps.DecisionInbox, docProvider: prov, baseCtx: deps.BaseCtx, track: deps.Track,
-		docVerifyTimeout: docVerifyTimeout, docVerifyExternalTimeout: docVerifyExternalTimeout,
-		docVerifySaveTimeout: docVerifySaveTimeout,
 	}
 }
 

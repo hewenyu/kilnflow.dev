@@ -60,7 +60,7 @@
 | 缓存与回收 | 基于 action key 的分布式缓存、git bare 镜像、OCI 镜像缓存；Runner 本地容量上限与自动 GC |
 | 多目标发布 | GitHub Release、npm（含各平台 Runner 升级包）、Docker Hub、HTTP 上传；asset 统一打包、支持跨仓库发布 |
 | 合并与发版 | 内置合并队列（不依赖 GitHub 分支保护）、支持多目标分支独立排队、合入发版分支后自动打 tag |
-| AI 执行节点 | 独立 PR 审计（PR review）；Issue 自动选题 → 设计 → 实现 → 冲突/审计返修 → 自动合并；支持外部文档（Outline）冻结快照与待决策清单同步 |
+| AI 执行节点 | 独立 PR 审计（PR review）；Issue 自动选题 → 设计 → 实现 → 冲突/审计返修 → 自动合并 |
 | 运维与管理 | 一次性注册令牌、Runner 按台升级与回滚、排空、缓存清单、补对账；Server 内嵌 Dashboard；完整 `kiln` CLI |
 
 ---
@@ -214,12 +214,14 @@ Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashbo
 |---|---|
 | [docs/DEPLOY.md](docs/DEPLOY.md) | 完整部署与运维手册：GitHub App、Server、Runner、AI 节点、workflow、发布、排查与升级 |
 | [docs/WORKFLOW.md](docs/WORKFLOW.md) | `.kiln/workflows/*.yml` 语法规范、上下文表达式、`.kiln/runtimes.lock` 与 `kiln lint` |
-| [docs/PLAN.md](docs/PLAN.md) | 设计路由索引：三层权威边界与规格目录映射 |
+| [docs/PLAN.md](docs/PLAN.md) | 设计索引：`docs/spec/` 各领域规格的目录与 `PLAN #x.y` 映射 |
+| [docs/decisions.md](docs/decisions.md) | 已确认的决定（C1–C23、D1–D12）正文 |
+| [.agents/notes/](.agents/notes/README.md) | 决策记录：为什么这样设计、否决过什么 |
 | [docs/UPLOAD-PROTOCOL.md](docs/UPLOAD-PROTOCOL.md) | HTTP 上传协议（`release.uploads`），供自建下载站实现服务端 |
 | [kiln-orca/README.md](kiln-orca/README.md) | AI 执行节点连接器 `kiln-orca` 安装与命令说明 |
 | [PRODUCT.md](PRODUCT.md) / [DESIGN.md](DESIGN.md) | Dashboard 产品定位与 Primer 设计系统契约 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献流程、提交规范与测试要求 |
-| [AGENTS.md](AGENTS.md) | 项目核心决定（C1–C23）、代码地图与 AI 协作规范 |
+| [AGENTS.md](AGENTS.md) | 给 AI 工具和人共用的项目说明：决定索引、代码地图、约定 |
 
 ---
 
@@ -237,6 +239,9 @@ Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashbo
 ├── web/                    # Dashboard 前端（React + @primer/react + Vite，内嵌进 kiln-server）
 ├── migrations/             # Postgres 自动迁移脚本
 ├── deploy/                 # Docker Compose 与环境变量模板
+├── docs/                   # 现状文档：spec/ 各领域规格、decisions.md 已确认的决定、部署与 workflow 手册
+├── .agents/notes/          # 决策记录：为什么这样设计、否决过什么
+├── scripts/governance/     # 文档字数预算、链接、决策记录格式的检查脚本
 └── .kiln/                  # Kiln 自身的 CI/发布 workflow、合并配置与 AI 审计说明
 ```
 
@@ -250,7 +255,7 @@ Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashbo
 cd web && pnpm install --frozen-lockfile && cd ..
 cd kiln-orca && pnpm install --frozen-lockfile && cd ..
 
-make lint                   # 多平台 golangci-lint + go mod tidy -diff + web / kiln-orca lint & tsc
+make lint                   # 多平台 golangci-lint + go mod tidy -diff + web / kiln-orca lint & tsc + 文档检查
 make test                   # go vet + go test -race（含 Postgres）+ web / kiln-orca vitest
 make web build              # 构建前端并编译 cmd/ 二进制到 dist/local/
 make fmt                    # gofumpt + goimports

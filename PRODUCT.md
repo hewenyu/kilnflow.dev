@@ -22,9 +22,8 @@ Kiln 是自托管 CI，替代 GitHub Actions 构建 Go/TS 二进制和各类 run
 
 - 架构：GitHub App（事件与结果展示）+ Server（Go，公网小 VPS）+ Runner（只发出站连接；CI Runner `kiln-runner`，AI 执行节点是常驻的 Orca 加连接器 `kiln-orca`，负责 AI 审计与开发）+ Dashboard。
 - Dashboard：React + `@primer/react` SPA（`web/`），构建后内嵌于 kiln-server；页面地址、登录、权限和页面数据（JSON）由 `internal/server/web` 提供；列表和进行中的页面每 5 秒重取数据原处更新，日志实时追加。
-- 页面：总览；运行（列表、run 详情、job 详情与日志、启动构建）；合并队列；AI 开发（工作项列表、工作项详情，含设计依据）；AI 请求与任务（含设计依据）；Runner（列表、详情与按台升级、本地缓存、注册）；设置（连接与发布凭据、变量与密钥、环境、仓库与仓库的外部文档、Runner 升级、运维；登录与身份、成员、活动）；登录、错误页。
+- 页面：总览；运行（列表、run 详情、job 详情与日志、启动构建）；合并队列；AI 开发（工作项列表、工作项详情）；AI 请求与任务；Runner（列表、详情与按台升级、本地缓存、注册）；设置（连接与发布凭据、变量与密钥、环境、仓库、Runner 升级、运维；登录与身份、成员、活动）；登录、错误页。
 - 只服务自有私有仓库；只做 CI，不做 CD，无审批 / 人工门禁。
-- 外部文档（Outline）：管理员配置绑定、验证读取和待决策清单；绑定只保存配置，只有管理员显式“验证读取”才访问 Outline。成员可以查看 AI 工作项 / 请求 / 任务冻结时的设计依据和按需读取正文（受登录与保留策略约束），但不能进入设置页。
 
 ## Capabilities and Constraints
 
@@ -40,7 +39,7 @@ Kiln 是自托管 CI，替代 GitHub Actions 构建 Go/TS 二进制和各类 run
 
 ## Evidence on Hand
 
-- 设计：产品与信息架构见 [docs/PLAN.md](docs/PLAN.md) 路由到的 Outline `10 [K-PRODUCT]`；前端视觉与组件契约见 [DESIGN.md](DESIGN.md)。
+- 设计：产品与信息架构见 [docs/spec/10-product.md](docs/spec/10-product.md)；前端视觉与组件契约见 [DESIGN.md](DESIGN.md)。
 - 无用户证言、客户、性能基准，不得编造。
 
 ## Product Principles

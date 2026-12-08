@@ -13,8 +13,6 @@ import { aiDevItemSchema, fixRounds, resolution, workItemMode, workItemPhase, wo
 import { list } from '../lib/envelope'
 import { clock, enumLabel, labelVariant, short, stateTone } from '../lib/format'
 import { PRLink, RetryForm, StopForm } from './ai_dev'
-import { DesignBasis, RelatedTasksTable } from './ai/DesignBasis'
-import { designBasisSchema, relatedTaskSchema } from './ai/docs'
 import { requestState } from './ai/parts'
 import { AgentSays, ReportBox, reportSchema } from './ai/report'
 import css from './ai_dev_item.module.css'
@@ -81,10 +79,6 @@ const schema = z.object({
   Ready: z.string(),
   HoldLabel: z.string(),
   GitHub: z.string(),
-  /** 工作项冻结的设计依据；历史页面的数据没有这一项时为 null。 */
-  DesignBasis: designBasisSchema.nullable().default(null),
-  /** 与这个工作项关联的开发、返修和审计任务及依据关系。 */
-  RelatedTasks: list(relatedTaskSchema).default([]),
 })
 type Data = z.infer<typeof schema>
 
@@ -334,13 +328,6 @@ function AIDevItemPage({ data, env }: PageProps<Data>) {
       <Summary data={data} />
       <PRReviews data={data} />
       <Issues data={data} />
-      <DesignBasis
-        basis={data.DesignBasis}
-        contentBase={`/ai-dev/${it.ID}/docs/content`}
-        emptyText={t('aiDevItem.basisEmpty')}
-        integrityHint={t('aiDevItem.basisHint')}
-      />
-      <RelatedTasksTable tasks={data.RelatedTasks} />
       {data.Plan && (
         <Box as="section" aria-labelledby="ai-dev-plan">
           <BoxHeader

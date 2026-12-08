@@ -1,0 +1,9 @@
+{
+  "//": "Word ceilings for standing documents, checked by scripts/governance/verify-doc-budgets.mjs. Exact paths override globs; among matching globs, the lowest ceiling wins. Over budget: relocate first, condense second, raise only with a PR justification. Keep about 5% headroom.",
+  "AGENTS.md": 1200,
+  "**/AGENTS.md": 600,
+  "docs/**/*.md": 2500,
+  "docs/AGENTS.md": 600,
+  "docs/architecture.md": 2400,
+  ".agents/notes/README.md": 900
+}

@@ -126,7 +126,7 @@ describe('AI 请求（英文与切换语言）', () => {
     expect(chineseLeft(document.body)).toEqual([])
   })
 
-  it('英文：详情页的信息、任务、重跑记录和设计依据按英文显示；仓库、任务名、原因原样显示', () => {
+  it('英文：详情页的信息、任务和重跑记录按英文显示；仓库、任务名、原因原样显示', () => {
     renderPage(envelope(requestFixture), '/ai/requests/88', { locale: 'en' })
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('AI review request #88')
     const tasks = within(screen.getByRole('table', { name: 'AI tasks' }))
@@ -134,7 +134,6 @@ describe('AI 请求（英文与切换语言）', () => {
     expect(codex.closest('tr')).toHaveTextContent('Failed')
     expect(codex.closest('td')).toHaveTextContent('审计发现问题：2 个')
     expect(screen.getByRole('region', { name: 'Reruns of this request' })).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'Design basis' })).toHaveTextContent('Source recorded on the request: Standalone frozen snapshot set')
     expect(chineseLeft(document.body, rawStrings(requestFixture.Data))).toEqual([])
   })
 

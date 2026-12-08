@@ -14,9 +14,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aispec"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/decisioninbox"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/docsync"
 	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -25,19 +22,12 @@ import (
 // ForgeFunc 返回仓库的平台接口。
 type ForgeFunc func(repo *store.Repo) forge.Repo
 
-// DecisionInbox 把交付报告里的决策疑难点登记到「待拍板」清单。由组装层注入；为 nil 时不同步。
-type DecisionInbox interface {
-	EnqueueReportTx(ctx context.Context, tx pgx.Tx, in decisioninbox.ReportInput) (bool, error)
-}
-
 // TokenForgeFunc 返回只用给定 installation token 的仓库平台接口（交付的写操作用按操作签发的窄 token）。
 type TokenForgeFunc func(repo *store.Repo, token string) forge.Repo
 
 // Deps 是 Service 的依赖。
 type Deps struct {
 	DB *store.DB
-	// Docs 冻结仓库绑定的外部设计文档快照；为 nil 时开发任务不带文档。
-	Docs *docsync.Service
 	// Forge 为 nil（没有配置 GitHub App）时不处理。
 	Forge ForgeFunc
 	// TokenForge 构造交付的写操作所用的平台接口（推进正式分支、写 PR，token 由 GitHub 签发、用后吊销，executor 的 writer）；
@@ -74,7 +64,6 @@ const DefaultBranchTTL = 12 * time.Hour
 // Service 是 AI 开发的 Server 端：规划选题和返修、领取、记录结果、仓库级执行者（PLAN #26.11）。
 type Service struct {
 	db    *store.DB
-	docs  *docsync.Service
 	forge ForgeFunc
 	// tokenForge 见 Deps.TokenForge。
 	tokenForge TokenForgeFunc
@@ -93,12 +82,7 @@ type Service struct {
 	checkSelf SelfCheckFunc
 	// afterPlan 在开发请求规划成功之后、调用方把任务关联到工作项之前调用（模块测试模拟两步之间发生的事）；生产中为 nil。
 	afterPlan func(t *ai.Task)
-	// decisionInbox 见 DecisionInbox。
-	decisionInbox DecisionInbox
 }
-
-// SetDecisionInbox 注入「待拍板」同步（组装时调用，在开始服务之前）。
-func (s *Service) SetDecisionInbox(in DecisionInbox) { s.decisionInbox = in }
 
 // SetCore 设置 AI 核心（开发请求的规划与取消，PLAN #30）。组装时调用，在开始服务之前：Core 的 Registry 要先有
 // Service 的任务类型（TaskType），所以 Core 在 Service 之后创建。
@@ -119,7 +103,7 @@ func New(d Deps) *Service {
 		log = slog.Default()
 	}
 	return &Service{
-		db: d.DB, docs: d.Docs, forge: d.Forge, tokenForge: d.TokenForge, gh: d.GitHub, ci: d.CIResults, outbox: d.Outbox, hub: d.Hub, log: log,
+		db: d.DB, forge: d.Forge, tokenForge: d.TokenForge, gh: d.GitHub, ci: d.CIResults, outbox: d.Outbox, hub: d.Hub, log: log,
 		holdLabel: d.HoldLabel, skipLabel: d.ReleaseSkipLabel, branchTTL: ttl, pullRecorded: d.PullRecorded, checkSelf: d.CheckSelf,
 	}
 }
@@ -243,28 +227,4 @@ func (s *Service) notify() {
 	if s.hub != nil {
 		s.hub.All()
 	}
-}
-
-// docsFor 冻结（或复用已有的）工作项外部设计文档快照，转成任务 spec 里的引用。没有配置文档服务时为空。
-func (s *Service) docsFor(ctx context.Context, repoID, workItemID int64) ([]aispec.DocRef, error) {
-	if s.docs == nil {
-		return nil, nil
-	}
-	snaps, err := s.docs.Freeze(ctx, repoID, workItemID)
-	if err != nil {
-		return nil, err
-	}
-	return docRefs(snaps), nil
-}
-
-// docRefs 把冻结的快照转成任务 spec 里的文档引用（只带元数据，正文由 Agent 按需经 kiln-orca task doc get 读取）。
-func docRefs(snaps []docsync.Snapshot) []aispec.DocRef {
-	if len(snaps) == 0 {
-		return nil
-	}
-	out := make([]aispec.DocRef, 0, len(snaps))
-	for _, d := range snaps {
-		out = append(out, aispec.DocRef{ID: d.DocID, Title: d.Title, Revision: d.Revision, SHA256: d.SHA256, URL: d.URL})
-	}
-	return out
 }

@@ -33,7 +33,7 @@ func TestReviewPhase(t *testing.T) {
 	// 不是工作项的 PR
 	head := h.commitOn(featureRef, map[string]string{"docs/a.md": "x\n"}, "文档")
 	plain := h.specOf(h.prEvent("opened", head, base))
-	if plain.Phase != "" || plain.PhaseNote != "" || plain.PolicyDigest != policyDigest("codex", plain.Instructions, "", plain.DocsManifestDigest) {
+	if plain.Phase != "" || plain.PhaseNote != "" || plain.PolicyDigest != policyDigest("codex", plain.Instructions, "") {
 		t.Fatalf("不是工作项的 PR：%+v", plain)
 	}
 

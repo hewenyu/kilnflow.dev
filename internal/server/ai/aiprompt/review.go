@@ -94,7 +94,6 @@ func Review(in ReviewInput) string {
 	}
 	b.WriteString("。所有文字用中文。\n")
 	writeWorkItem(&b, s)
-	docRule(&b, s.Docs)
 	if ins := strings.TrimSpace(s.Instructions); ins != "" {
 		b.WriteString("\n## 仓库的审计说明（.kiln/agent/review.md）\n\n")
 		b.WriteString(ins)

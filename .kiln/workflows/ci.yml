@@ -1,5 +1,5 @@
 # Kiln 自己的 CI：在 Linux ARM64 Docker 环境中检查、测试和构建（Dashboard 前端 web/、AI 执行节点的连接器 kiln-orca/、
-# Go 的检查和测试、带版本号的构建分成四个 job）。
+# Go 的检查和测试、带版本号的构建、文档检查分成五个 job）。
 name: ci
 on:
   push:
@@ -56,6 +56,16 @@ jobs:
         run: cd kiln-orca && pnpm lint
       - name: 测试
         run: cd kiln-orca && pnpm test
+  governance:
+    runs-on: linux/arm64
+    # 官方 Node 26 完整镜像（自带 make），与 kiln-orca 同一个 digest。检查脚本只用 Node 内置模块，不安装依赖、不联网。
+    container: docker.io/library/node@sha256:b7087bc4d973034b30854b378ba107f9fab622b47514cb7e2592e41b8bab8d49
+    # 链接检查要看到被链接的文件（包括默认排除的 .kiln/workflows），所以检出整个仓库。
+    inputs: ["**"]
+    timeout-minutes: 5
+    steps:
+      - name: 文档字数预算、决策记录格式、链接和文档归属
+        run: make lint-docs
   test:
     runs-on: linux/arm64
     # 官方 Go 1.27.3 镜像；固定 digest，避免标签更新改变构建环境。

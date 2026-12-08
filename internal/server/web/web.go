@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
@@ -39,7 +38,7 @@ import (
 var pageNavs = map[string]string{
 	"run_new": "runs", "run": "runs", "job": "runs", "runner_new": "runners", "runner_cache": "runners", "runner": "runners",
 	"settings_docker": "settings", "settings_npm": "settings", "settings_vars": "settings", "settings_scope": "settings", "settings_item": "settings",
-	"settings_envs": "settings", "settings_env_new": "settings", "settings_repos": "settings", "settings_repo_docs": "settings", "settings_ops": "settings",
+	"settings_envs": "settings", "settings_env_new": "settings", "settings_repos": "settings", "settings_ops": "settings",
 	"settings_account": "settings", "settings_members": "settings", "settings_activity": "settings", "settings_upgrade": "settings",
 	"ai_dev_item": "ai_dev", "ai_request": "ai_requests", "ai_task": "ai_requests", "ai_runner": "ai_runners",
 }
@@ -76,8 +75,6 @@ type Config struct {
 type Deps struct {
 	DB    *store.DB
 	Admin *admin.Service
-	// AI 是 AI 领域的只读视图（请求、任务、工作项的设计依据）。
-	AI *ai.Core
 	// Keys 签名会话、CSRF token 和 OAuth state，并校验 admin token 登录。
 	Keys *auth.Keys
 	Log  *slog.Logger
@@ -90,7 +87,6 @@ type Dashboard struct {
 	cfg     Config
 	db      *store.DB
 	admin   *admin.Service
-	ai      *ai.Core
 	keys    *auth.Keys
 	log     *slog.Logger
 	appSlug func() string
@@ -112,7 +108,7 @@ type Dashboard struct {
 // New 返回 Dashboard。
 func New(cfg Config, deps Deps) (*Dashboard, error) {
 	return &Dashboard{
-		cfg: cfg, db: deps.DB, admin: deps.Admin, ai: deps.AI, keys: deps.Keys, log: deps.Log, appSlug: deps.AppSlug,
+		cfg: cfg, db: deps.DB, admin: deps.Admin, keys: deps.Keys, log: deps.Log, appSlug: deps.AppSlug,
 		httpClient: &http.Client{Timeout: 30 * time.Second},
 		githubURL:  githubWebURL,
 		reveals:    newEnrollReveals(),
@@ -218,7 +214,6 @@ func (d *Dashboard) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+mergeQueuePath+"/autotag/retry", d.web(true, d.postAutoTagRetry))
 	mux.HandleFunc("GET "+aiDevPath, d.page(d.web(false, d.pageAIDev)))
 	mux.HandleFunc("GET "+aiDevPath+"/{id}", d.page(d.web(false, d.pageAIDevItem)))
-	mux.HandleFunc("GET "+aiDevPath+"/{id}/docs/content", d.docsContent(d.getWorkItemDocContent))
 	mux.HandleFunc("POST "+aiDevPath+"/sync", d.web(true, d.postAIDevSync))
 	mux.HandleFunc("POST "+aiDevPath+"/pause", d.web(true, d.postAIDevPause))
 	mux.HandleFunc("POST "+aiDevPath+"/resume", d.web(true, d.postAIDevResume))
@@ -226,11 +221,9 @@ func (d *Dashboard) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+aiDevPath+"/retry", d.web(true, d.postAIDevRetry))
 	mux.HandleFunc("GET "+aiRequestsPath, d.page(d.web(false, d.pageAIRequests)))
 	mux.HandleFunc("GET "+aiRequestsPath+"/{id}", d.page(d.web(false, d.pageAIRequest)))
-	mux.HandleFunc("GET "+aiRequestsPath+"/{id}/docs/content", d.docsContent(d.getRequestDocContent))
 	mux.HandleFunc("POST "+aiRequestsPath+"/{id}/cancel", d.web(false, d.postCancelAIRequest))
 	mux.HandleFunc("POST "+aiRequestsPath+"/{id}/rerun", d.web(false, d.postRerunAIRequest))
 	mux.HandleFunc("GET /ai/tasks/{id}", d.page(d.web(false, d.pageAITask)))
-	mux.HandleFunc("GET /ai/tasks/{id}/docs/content", d.docsContent(d.getTaskDocContent))
 	mux.HandleFunc("GET /ai/tasks/{id}/log", d.webAPI(d.getAITaskLog))
 	mux.HandleFunc("GET /ai/tasks/{id}/log/download", d.web(false, d.getAITaskLogDownload))
 	mux.HandleFunc("POST /ai/tasks/{id}/rerun", d.web(false, d.postRerunAITask))
@@ -273,8 +266,6 @@ func (d *Dashboard) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /settings/environments", d.web(true, d.postEnvironment))
 	mux.HandleFunc("POST /settings/environments/delete", d.web(true, d.postEnvironmentDelete))
 	mux.HandleFunc("GET /settings/repos", d.page(d.web(true, d.pageRepos)))
-	mux.HandleFunc("GET /settings/repos/docs", d.page(d.web(true, d.pageRepoDocs)))
-	mux.HandleFunc("POST /settings/repos/docs/verify", d.web(true, d.postRepoDocsVerify))
 	mux.HandleFunc("GET /settings/ops", d.page(d.web(true, d.pageOps)))
 	mux.HandleFunc("GET "+accountURL, d.page(d.web(true, d.pageAccount)))
 	mux.HandleFunc("POST "+accountURL+"/bind", d.web(true, d.postBindStart))

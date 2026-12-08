@@ -6,7 +6,7 @@ TARGETS := darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
 BINS := kiln-server kiln-runner kiln
 # build 构建 cmd/ 下的全部命令（kiln-server、kiln-runner、kiln）。
 
-.PHONY: build web test test-go test-web test-orca lint lint-go lint-web lint-orca fmt generate dist clean
+.PHONY: build web test test-go test-web test-orca lint lint-go lint-web lint-orca lint-docs fmt generate dist clean
 
 # Dashboard 前端（web/，React + Primer）构建到 internal/server/web/ui/dist/，由 go:embed 内嵌进 kiln-server。
 # build 不依赖它：没有构建前端时 kiln-server 的 Dashboard 显示提示页；发布（dist、release.yml、镜像）都先构建前端。
@@ -39,7 +39,7 @@ test-web: web/node_modules
 test-orca: kiln-orca/node_modules
 	cd kiln-orca && pnpm test
 
-lint: lint-go lint-web lint-orca
+lint: lint-go lint-web lint-orca lint-docs
 
 # golangci-lint 的版本由 tools/golangci/go.mod 锁定，用 go tool 运行（不用本机安装的版本）；规则见 .golangci.yml。
 GOLANGCI_TOOL := -modfile=tools/golangci/go.mod golangci-lint
@@ -77,6 +77,15 @@ lint-web: web/node_modules
 
 lint-orca: kiln-orca/node_modules
 	cd kiln-orca && pnpm lint
+
+# 文档治理（scripts/governance/，只依赖 Node 内置模块）：字数预算、决策记录格式、Markdown 相对链接、路径到文档的归属配置。
+# .claude/skills/、.agents/skills/ 是按 skills-lock.json 安装的第三方内容，不查它们内部的链接。
+GOVERNANCE := node scripts/governance
+lint-docs:
+	$(GOVERNANCE)/verify-doc-budgets.mjs
+	$(GOVERNANCE)/verify-agent-notes.mjs
+	$(GOVERNANCE)/verify-md-links.mjs --exclude '.claude/skills/**' --exclude '.agents/skills/**'
+	$(GOVERNANCE)/docs-context.mjs --check
 
 fmt:
 	$(GOLANGCI_LINT) fmt ./...

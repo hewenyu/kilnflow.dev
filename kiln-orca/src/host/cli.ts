@@ -41,8 +41,7 @@ const usage = `用法：kiln-orca <命令> [--home <数据目录>]
   service install|uninstall|restart|status                  作为用户服务安装、卸载、重启、查看
   doctor                                                    检查注册、Server、Orca、Agent、Docker、journal
   drain on|off                                              停止 / 恢复领取新任务（正在执行的任务继续）
-  task <info|check-report|claim|deliver|ci|doc> --attempt <id> [--sha <commit>]
-  task doc list|get [<doc_id>] --attempt <id>   读取任务冻结的外部设计文档快照（依赖仓库绑定了文档集）
+  task <info|check-report|claim|deliver|ci> --attempt <id> [--sha <commit>]
   task exec --attempt <id> -- <命令> [参数…]
   task done --attempt <id> --outcome succeeded|failed [--summary <一句话>]
                                                             给 Agent 用的命令（任务说明中给出完整命令）；exec 用任务的
@@ -228,32 +227,6 @@ async function cmdTask(home: Home, cmd: string, v: Record<string, string | boole
   if (typeof v.sha === 'string') args.sha = v.sha;
   try {
     const r = await callTool(home.socketPath, { attempt, cmd, args });
-    console.log(r.output);
-    return r.code;
-  } catch (err) {
-    if (err instanceof ToolReplyTooLargeError) console.log(`${err.message}：这是 kiln-orca 的问题，结果没有读到，不要当作成功。`);
-    else console.log(`无法连接 kiln-orca（${errMessage(err)}）：稍后重试；连接器重启期间任务会被恢复。`);
-    return 1;
-  }
-}
-
-/**
- * cmdDoc 是 kiln-orca task doc（PLAN #33）：读取任务所属工作项冻结的外部设计文档快照。没有子命令或 list 时列出，
- * get <doc_id> 时返回正文；都经连接器（Agent 没有 Server token，连接器持有）。
- */
-async function cmdDoc(home: Home, rest: string[], v: Record<string, string | boolean | undefined>): Promise<number> {
-  const attempt = String(v.attempt ?? '');
-  if (!/^\d+$/.test(attempt)) throw new Error('需要 --attempt <id>');
-  const action = rest[0] ?? 'list';
-  if (action !== 'list' && action !== 'get') return usageError(new Error('task doc 只支持 list 或 get <doc_id>'));
-  const args: Record<string, string> = {};
-  if (action === 'get') {
-    const id = rest[1];
-    if (!id) return usageError(new Error('task doc get 需要 <doc_id>'));
-    args.id = id;
-  }
-  try {
-    const r = await callTool(home.socketPath, { attempt, cmd: 'doc', args });
     console.log(r.output);
     return r.code;
   } catch (err) {
@@ -528,7 +501,6 @@ async function main(argv: string[]): Promise<number> {
         if (!/^\d+$/.test(String(v.attempt ?? ''))) throw new Error('需要 --attempt <id>');
         return cmdGitRemote(home, String(v.attempt), String(v.helper ?? ''), command ?? []);
       }
-      if (sub === 'doc') return cmdDoc(home, pos.slice(2), v);
       if (sub && !command) return cmdTask(home, sub, v);
       break;
     case 'version':

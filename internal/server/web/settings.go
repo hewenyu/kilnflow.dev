@@ -57,12 +57,6 @@ type repoView struct {
 	FullName, DefaultBranch string
 	Private, Active         bool
 	InstallationID          int64
-	// 外部设计文档的简要状态：是否绑定、验证状态（空表示尚未验证）、是否配了待决策清单，
-	// 以及外部文档页的地址。停用的仓库同样有 DocsURL（只读入口保留）。
-	DocBound       bool
-	DocCheckStatus string
-	DecisionDoc    bool
-	DocsURL        string
 }
 
 // envView 是一个 environment 及其同名覆盖关系。
@@ -292,10 +286,6 @@ func (d *Dashboard) pageRepos(w http.ResponseWriter, r *http.Request, _ *session
 		return
 	}
 	if p.Sync, err = store.LoadSyncStatus(r.Context(), d.db); err != nil {
-		d.serverError(w, r, err)
-		return
-	}
-	if err := d.loadRepoDocStatuses(r.Context(), p.Repos); err != nil {
 		d.serverError(w, r, err)
 		return
 	}

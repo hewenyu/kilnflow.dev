@@ -218,8 +218,6 @@ type aiRequestPage struct {
 	Terminal, CanRerun, HasFailed bool
 	// PRURL 是 PR 在 GitHub 上的地址（不是 PR 审计或不是 github.com 时为空）。
 	PRURL string
-	// DesignBasis 是这次请求固定的设计依据（只有元数据）。
-	DesignBasis *requestDocsPageView
 }
 
 func (d *Dashboard) pageAIRequest(w http.ResponseWriter, r *http.Request, _ *session) {
@@ -249,10 +247,6 @@ func (d *Dashboard) pageAIRequest(w http.ResponseWriter, r *http.Request, _ *ses
 		for _, f := range family {
 			p.Family = append(p.Family, aiFamilyItem{ID: f.ID, State: string(f.State), Created: f.CreatedAt})
 		}
-	}
-	if p.DesignBasis, err = d.requestDesignBasis(ctx, det.ID); err != nil {
-		d.serverError(w, r, err)
-		return
 	}
 	d.renderPage(w, r, "ai_request", aiRequestTitle(det.Type, det.ID), p, http.StatusOK)
 }
@@ -407,8 +401,6 @@ type aiTaskPage struct {
 	Spec    string
 	Review  *aiReviewView
 	Develop *aiDevelopView
-	// DesignBasis 是这个任务实际可读的设计依据（只有元数据）。
-	DesignBasis *taskDocsPageView
 }
 
 func (d *Dashboard) pageAITask(w http.ResponseWriter, r *http.Request, _ *session) {
@@ -469,10 +461,6 @@ func (d *Dashboard) aiTaskPageData(ctx context.Context, t *ai.Task) (*aiTaskPage
 	case agentcfg.TaskDevelop:
 		p.Develop, err = d.aiDevelopViewFor(ctx, t.ID)
 	}
-	if err != nil {
-		return nil, err
-	}
-	p.DesignBasis, err = d.taskDesignBasis(ctx, t.ID)
 	return p, err
 }
 

@@ -34,34 +34,10 @@ describe('设置 · 仓库', () => {
     expect(reconcile && hidden(reconcile, 'repo')).toBe('acme/kiln')
     expect(screen.getByText('已停用')).toBeInTheDocument()
     expect(screen.getByText('已停用的仓库不能配置')).toBeInTheDocument()
-    // 停用的仓库也有外部文档入口（只读查看历史配置）
-    expect(screen.getByRole('link', { name: 'acme/legacy-api 的外部文档' })).toHaveAttribute(
-      'href',
-      '/settings/repos/docs?repo=acme%2Flegacy-api',
-    )
-    // 外部文档的状态：保存配置不等于读取正常
-    expect(screen.getByRole('link', { name: 'acme/kilnflow.dev 的外部文档' })).toHaveAttribute(
-      'href',
-      '/settings/repos/docs?repo=acme%2Fkilnflow.dev',
-    )
-    // 状态徽标按 DESIGN.md 取色：已验证 success、失败 danger、已保存未验证 accent。
-    expect(screen.getByText('已验证可读取')).toHaveAttribute('data-variant', 'success')
-    expect(screen.getByText('读取失败')).toHaveAttribute('data-variant', 'danger')
-    expect(screen.getByText('已保存 · 未验证')).toHaveAttribute('data-variant', 'accent')
-    expect(screen.getByText('待决策清单')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '对 acme/legacy-api 补对账' })).not.toBeInTheDocument()
     const pager = screen.getByRole('navigation', { name: '分页' })
     expect(within(pager).getByRole('link', { name: '下一页' })).toHaveAttribute('href', '/settings/repos?page=2')
     expect(within(pager).queryByRole('link', { name: '上一页' })).not.toBeInTheDocument()
-  })
-
-  it('空集合用成功色表示连接正常，旁边用中性徽标写明 0 篇', () => {
-    const repos = fixture.Data.Repos.map((r) =>
-      r.FullName === 'acme/kiln-site' ? { ...r, DocBound: true, DocCheckStatus: 'empty' } : r,
-    )
-    renderPage(withData(envelope(fixture), { Repos: repos }), '/settings/repos')
-    expect(screen.getByText('已验证 · 空集合')).toHaveAttribute('data-variant', 'success')
-    expect(screen.getByText('0 篇')).toHaveAttribute('data-variant', 'secondary')
   })
 
   it('还没有手动刷新过', () => {
