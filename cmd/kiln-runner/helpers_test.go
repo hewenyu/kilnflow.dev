@@ -25,6 +25,10 @@ type fakeServer struct {
 	mu      sync.Mutex
 	revoked bool // Authenticate 返回 PermissionDenied（Runner 已被吊销）
 	enrolls []*runnerv1.EnrollRequest
+	// startErr 是 StartAttempt 返回的错误，为 nil 时与还没有接入托管执行的 Server 相同（Unimplemented）；
+	// startAuth 是收到的 Authorization。
+	startErr  error
+	startAuth []string
 }
 
 // newFakeServer 启动假的 Server，返回它和地址。
@@ -75,4 +79,14 @@ func runCmd(args ...string) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
 	code = run(args, &out, &errOut)
 	return code, out.String(), errOut.String()
+}
+
+func (f *fakeServer) StartAttempt(_ context.Context, req *connect.Request[runnerv1.StartAttemptRequest]) (*connect.Response[runnerv1.StartAttemptResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.startAuth = append(f.startAuth, req.Header().Get("Authorization"))
+	if f.startErr != nil {
+		return nil, f.startErr
+	}
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("托管执行尚未接入"))
 }

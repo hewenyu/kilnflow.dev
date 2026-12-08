@@ -681,3 +681,15 @@ func TestSafeRedirect(t *testing.T) {
 		t.Error("超过重定向上限应被拒绝")
 	}
 }
+
+func (f *fakeAdmin) SetManagedPool(_ context.Context, r *connect.Request[apiv1.SetManagedPoolRequest]) (*connect.Response[apiv1.SetManagedPoolResponse], error) {
+	return handle[apiv1.SetManagedPoolResponse](f, "SetManagedPool", r)
+}
+
+func (f *fakeAdmin) DeleteManagedPool(_ context.Context, r *connect.Request[apiv1.DeleteManagedPoolRequest]) (*connect.Response[apiv1.DeleteManagedPoolResponse], error) {
+	return handle[apiv1.DeleteManagedPoolResponse](f, "DeleteManagedPool", r)
+}
+
+func (f *fakeAdmin) ListManagedPools(_ context.Context, r *connect.Request[apiv1.ListManagedPoolsRequest]) (*connect.Response[apiv1.ListManagedPoolsResponse], error) {
+	return handle[apiv1.ListManagedPoolsResponse](f, "ListManagedPools", r)
+}

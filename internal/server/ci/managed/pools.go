@@ -1,0 +1,217 @@
+package managed
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
+	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+	"github.com/hewenyu/kilnflow.dev/internal/workflow"
+)
+
+// Pool 是一个托管池的配置。Key 同时是 job 的 pool: 能指向的名称和 attempts.managed_pool 记录的标识。
+type Pool struct {
+	Key      string
+	Provider string
+	Enabled  bool
+	// Platforms 只能是 linux 平台：托管 job 在容器中执行（oci executor）。
+	Platforms    []string
+	Capabilities []string
+	// PerJob 是一个执行槽的规格。
+	PerJob        store.Resources
+	MaxConcurrent int
+	// MonthlyMinutes 是每个自然月（UTC）可用的执行分钟数，0 表示不限。
+	MonthlyMinutes int
+	Config         json.RawMessage
+	// PausedUntil、LastError 是平台最近一次拒绝提交之后的暂停。
+	PausedUntil *time.Time
+	LastError   string
+	// UsedSeconds 是本月已经用掉的执行时间（按一次性 Runner 开始执行到 attempt 结束计，是估算，不是平台的账单）。
+	UsedSeconds float64
+	UpdatedAt   time.Time
+}
+
+// ErrInvalid 包装池配置的校验错误（内容给管理员看）。
+var ErrInvalid = errors.New("托管池配置无效")
+
+// ErrInUse 表示池还有没结束的执行：不能删除，也不能改它的 Provider、配置和凭据。
+var ErrInUse = errors.New("托管池还有没结束的执行")
+
+var (
+	keyRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
+	// poolCaps 是托管池可以声明的能力。signing 只在 macOS 的 host executor 上有意义，托管池没有。
+	poolCaps = []string{workflow.CapBuildkit, scheduler.CapServices, scheduler.CapEffects}
+)
+
+const (
+	linuxPrefix      = "linux/"
+	secondsPerMinute = 60
+	poolCols         = `p.key, p.provider, p.enabled, p.platforms, p.capabilities, p.cpu, p.memory_bytes, p.max_concurrent, p.monthly_minutes,
+		p.config, p.paused_until, p.last_error, p.updated_at,
+		coalesce((SELECT sum(extract(epoch FROM coalesce(a.finished_at, now()) - a.exec_started_at)) FROM attempts a
+			WHERE a.managed_pool=p.key AND a.exec_started_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'), 0)::float8`
+)
+
+func scanPool(row pgx.Row) (*Pool, error) {
+	var p Pool
+	err := row.Scan(&p.Key, &p.Provider, &p.Enabled, &p.Platforms, &p.Capabilities, &p.PerJob.CPU, &p.PerJob.Memory, &p.MaxConcurrent,
+		&p.MonthlyMinutes, &p.Config, &p.PausedUntil, &p.LastError, &p.UpdatedAt, &p.UsedSeconds)
+	return &p, err
+}
+
+// ListPools 返回全部托管池，按 key 排序。
+func ListPools(ctx context.Context, q store.Querier) ([]*Pool, error) {
+	rows, err := q.Query(ctx, `SELECT `+poolCols+` FROM ci_managed_pools p ORDER BY p.key`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*Pool, error) { return scanPool(r) })
+}
+
+// GetPool 返回一个托管池；不存在时返回 nil。
+func GetPool(ctx context.Context, q store.Querier, key string) (*Pool, error) {
+	p, err := scanPool(q.QueryRow(ctx, `SELECT `+poolCols+` FROM ci_managed_pools p WHERE p.key=$1`, key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return p, err
+}
+
+func credentialAAD(key string) []byte { return []byte("ci-managed-pool:" + key) }
+
+// validate 检查与 Provider 无关的字段。
+func (p *Pool) validate() error {
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("%w：%s", ErrInvalid, fmt.Sprintf(format, args...))
+	}
+	switch {
+	case !keyRe.MatchString(p.Key):
+		return bad("key 只能用小写字母、数字和连字符，1–40 个字符，不以连字符开头或结尾")
+	case len(p.Platforms) == 0:
+		return bad("至少要有一个平台")
+	case !(p.PerJob.CPU > 0) || math.IsInf(p.PerJob.CPU, 0) || p.PerJob.Memory <= 0:
+		return bad("执行槽的 CPU 和内存必须为正数")
+	case p.MaxConcurrent <= 0:
+		return bad("并发上限必须为正数")
+	case p.MonthlyMinutes < 0:
+		return bad("每月分钟数不能为负数")
+	}
+	for _, pl := range p.Platforms {
+		if !workflow.ValidPlatform(pl) || !strings.HasPrefix(pl, linuxPrefix) {
+			return bad("平台 %s 不是 linux 平台（托管 job 在容器中执行）", pl)
+		}
+	}
+	for _, c := range p.Capabilities {
+		if !slices.Contains(poolCaps, c) {
+			return bad("不认识的能力 %s（可以用 %s）", c, strings.Join(poolCaps, "、"))
+		}
+	}
+	return nil
+}
+
+// usable 返回池现在不接 job 的原因（空表示可以），不含停用（停用由 scheduler.PoolDisabled 表示）。
+func (p *Pool) unavailable(known bool, now time.Time) string {
+	switch {
+	case !known:
+		return "这个 Server 不支持 Provider " + p.Provider
+	case p.PausedUntil != nil && p.PausedUntil.After(now):
+		return fmt.Sprintf("平台拒绝了提交，暂停到 %s：%s", p.PausedUntil.UTC().Format(time.RFC3339), p.LastError)
+	case p.MonthlyMinutes > 0 && p.UsedSeconds >= float64(p.MonthlyMinutes)*secondsPerMinute:
+		return fmt.Sprintf("本月的 %d 分钟预算已用完", p.MonthlyMinutes)
+	}
+	return ""
+}
+
+func (p *Pool) snapshot(known bool, now time.Time) scheduler.ManagedPool {
+	state := scheduler.PoolReady
+	if !p.Enabled {
+		state = scheduler.PoolDisabled
+	}
+	return scheduler.ManagedPool{
+		Key: p.Key, Name: p.Key, Pool: p.Key, Platforms: p.Platforms, Executors: []string{string(workflow.ExecutorOCI)},
+		Caps: p.Capabilities, PerJob: p.PerJob, MaxConcurrent: p.MaxConcurrent, State: state, Unavailable: p.unavailable(known, now),
+	}
+}
+
+// savePool 写入池；credential 为 nil 时保留已有的凭据（新建时必须给）。池有已经提交、还没结束的执行时，Provider、配置和
+// 凭据不能改（返回 ErrInUse）：对账要用提交时的那一份去平台上找它们，换了就会把还在执行的当成丢失。其他字段可以改。
+func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, credential []byte) error {
+	return db.Tx(ctx, func(tx pgx.Tx) error {
+		// 与预留、删除互斥：检查之后不会有新的预留用旧配置提交
+		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(p.Key)); err != nil {
+			return err
+		}
+		var relocated, submitted bool
+		err := tx.QueryRow(ctx, `SELECT p.provider <> $2 OR p.config <> $3::jsonb,
+				EXISTS (SELECT 1 FROM attempts a WHERE a.managed_pool=p.key AND a.outcome IS NULL AND a.phase <> $4)
+			FROM ci_managed_pools p WHERE p.key=$1`, p.Key, p.Provider, p.Config, cistore.PhaseReserved).Scan(&relocated, &submitted)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if submitted && (relocated || credential != nil) {
+			return fmt.Errorf("%w，不能改 Provider、配置或凭据：先停用这个池，等它们结束", ErrInUse)
+		}
+		if credential == nil {
+			tag, err := tx.Exec(ctx, `UPDATE ci_managed_pools SET provider=$2, enabled=$3, platforms=$4, capabilities=$5, cpu=$6, memory_bytes=$7,
+				max_concurrent=$8, monthly_minutes=$9, config=$10, paused_until=NULL, last_error='', updated_at=now() WHERE key=$1`,
+				p.Key, p.Provider, p.Enabled, p.Platforms, p.Capabilities, p.PerJob.CPU, p.PerJob.Memory, p.MaxConcurrent, p.MonthlyMinutes, p.Config)
+			if err == nil && tag.RowsAffected() == 0 {
+				return fmt.Errorf("%w：新建托管池必须提供凭据", ErrInvalid)
+			}
+			return err
+		}
+		sealed, err := secretbox.Seal(masterKey, credentialAAD(p.Key), credential)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO ci_managed_pools (key, provider, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent,
+				monthly_minutes, config, ciphertext, wrapped_dek)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+			ON CONFLICT (key) DO UPDATE SET provider=EXCLUDED.provider, enabled=EXCLUDED.enabled, platforms=EXCLUDED.platforms,
+				capabilities=EXCLUDED.capabilities, cpu=EXCLUDED.cpu, memory_bytes=EXCLUDED.memory_bytes, max_concurrent=EXCLUDED.max_concurrent,
+				monthly_minutes=EXCLUDED.monthly_minutes, config=EXCLUDED.config, ciphertext=EXCLUDED.ciphertext, wrapped_dek=EXCLUDED.wrapped_dek,
+				paused_until=NULL, last_error='', updated_at=now()`,
+			p.Key, p.Provider, p.Enabled, p.Platforms, p.Capabilities, p.PerJob.CPU, p.PerJob.Memory, p.MaxConcurrent, p.MonthlyMinutes, p.Config,
+			sealed.Ciphertext, sealed.WrappedDEK)
+		return err
+	})
+}
+
+// credential 解密池的平台凭据。
+func credential(ctx context.Context, q store.Querier, masterKey []byte, key string) ([]byte, error) {
+	var s secretbox.Sealed
+	if err := q.QueryRow(ctx, `SELECT ciphertext, wrapped_dek FROM ci_managed_pools WHERE key=$1`, key).Scan(&s.Ciphertext, &s.WrappedDEK); err != nil {
+		return nil, err
+	}
+	return secretbox.Open(masterKey, credentialAAD(key), s)
+}
+
+// deletePool 删除池；还有没结束的执行时返回 ErrInUse（对账需要池的凭据才能确认它们结束）。
+func deletePool(ctx context.Context, db *store.DB, key string) error {
+	return db.Tx(ctx, func(tx pgx.Tx) error {
+		// 与预留互斥：删除期间不会有新的预留落到这个池上
+		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(key)); err != nil {
+			return err
+		}
+		var open bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM attempts WHERE managed_pool=$1 AND outcome IS NULL)`, key).Scan(&open); err != nil {
+			return err
+		}
+		if open {
+			return ErrInUse
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM ci_managed_pools WHERE key=$1`, key)
+		return err
+	})
+}

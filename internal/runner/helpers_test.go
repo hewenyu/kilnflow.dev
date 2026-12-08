@@ -150,6 +150,13 @@ type fakeServer struct {
 
 	secrets    map[string]string // FetchSecrets 返回的 secret
 	secretsErr error
+	// secretsHook 不为 nil 时在通过认证之后、处理 FetchSecrets 之前调用（不持有锁）。
+	secretsHook func()
+
+	// StartAttempt（一次性 Runner）：attemptSpec 是返回的 JobSpec，startErrs 依次作为错误返回（之后恢复正常）。
+	attemptSpec *runnerv1.JobSpec
+	startErrs   []error
+	starts      []*runnerv1.StartAttemptRequest
 	// legacy 模拟只实现旧 RPC 的 Server：FetchSecrets、IssueGitToken、RevokeGitToken 返回 Unimplemented；
 	// legacyGit 模拟探测之后回滚的 Server：只有 IssueGitToken、RevokeGitToken 返回 Unimplemented。
 	legacy, legacyGit bool
@@ -545,6 +552,12 @@ func (f *fakeServer) FetchSecrets(ctx context.Context, req *connect.Request[runn
 		return nil, err
 	}
 	f.mu.Lock()
+	hook := f.secretsHook
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
 	case f.legacy:
@@ -847,6 +860,33 @@ func (f *fakeServer) Complete(_ context.Context, req *connect.Request[runnerv1.C
 	f.mu.Unlock()
 	f.completed <- req.Msg
 	return connect.NewResponse(&runnerv1.CompleteResponse{}), nil
+}
+
+// StartAttempt 按 attempt token（Bearer，与 access token 同一个校验）返回 attemptSpec，并登记它的 epoch；starts 记下
+// 每一次请求（包括被拒绝的）。
+func (f *fakeServer) StartAttempt(_ context.Context, req *connect.Request[runnerv1.StartAttemptRequest]) (*connect.Response[runnerv1.StartAttemptResponse], error) {
+	f.mu.Lock()
+	f.starts = append(f.starts, req.Msg)
+	f.mu.Unlock()
+	if err := f.authorize(req.Header(), nil); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := popErr(&f.startErrs); err != nil {
+		return nil, err
+	}
+	if sp := f.attemptSpec; sp != nil {
+		f.epochs[sp.Ref.AttemptId] = sp.Ref.Epoch
+		f.specs[sp.Ref.AttemptId] = sp
+	}
+	return connect.NewResponse(&runnerv1.StartAttemptResponse{Job: f.attemptSpec}), nil
+}
+
+func (f *fakeServer) startRequests() []*runnerv1.StartAttemptRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.starts)
 }
 
 // ---- Runner 与 job ----

@@ -45,7 +45,7 @@
 
 ## 2. 统一 CI 调度核心（原 §14 + §32，C22）
 
-`internal/server/ci/scheduler` 为协议无关调度核心（不依赖 `gen/`/Connect/云 SDK），Native 领取（`runnerapi`）与托管执行预留共享唯一原子入口 `scheduler.Reserve`（生产目前未注入 `ManagedSource`，仅 Native 生效，但全部预留不变量已落库与单测守护）。
+`internal/server/ci/scheduler` 为协议无关调度核心（不依赖 `gen/`/Connect/云 SDK），Native 领取（`runnerapi`）与托管执行预留共享唯一原子入口 `scheduler.Reserve`；托管池的快照、提交和对账由 `internal/server/ci/managed` 负责（#2.4）。
 
 ### 2.1 排队全序与无队首阻塞
 
@@ -68,6 +68,10 @@
 * **`jobs.started_at`** **非空当且仅当已实际开始**（`reserved`/`submitting`/`queued` 时为空，Check Run 显示 `queued`）。
 * **本地判活唯一边界（I11）**：`lease_expires_at` 仅对 Native `running` 与托管 `reserved` 非空；启动顺延租约、失联扫描、超时判定共用同一 SQL 条件 `locallyLeasedJobs` 且锁后复查，**绝不对可能已在外部运行的托管 attempt 自动判失联或超时重排**。
 * `reserved` 撤销（`Release`）保持 `created_at`/`queued_at` 不变、`attempt_count - 1`；`submitting`/`unknown` 遇 infra 错误转 `unknown` 等待对账，不自动重提（I5）。
+
+### 2.4 托管池与 Provider
+
+托管池的配置、attempt token、提交与对账见 [11 [K-CI-MANAGED]](11-ci-managed.md)。
 
 
 ---

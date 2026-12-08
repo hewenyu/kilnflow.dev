@@ -81,6 +81,10 @@ AI（与 CI 的 run、job、Runner 分开）
   npm set --account A --scope @SCOPE [--registry URL]
                                             账号级 npm 配置，token 从标准输入读取；release.npm 发布到 @SCOPE/<name>
   npm list | npm delete --account A
+  pool set --key K --provider P --platform linux/amd64 --cpu N --memory 8Gi --max-concurrent N --config FILE
+           [--credential FILE] [--capability services,effects] [--monthly-minutes N] [--disabled]
+                                            托管池：把 job 交给外部平台执行；配置和平台凭据从文件读取
+  pool list | pool delete --key K
 
 GitHub 请求
   outbox [--state dead|pending|done]        查看待发送 / 失败的 GitHub 请求
@@ -168,6 +172,7 @@ func (a *app) commands() map[string]command {
 		"var":         a.variable,
 		"env":         a.environment,
 		"npm":         a.npmCmd,
+		"pool":        a.pool,
 		"outbox":      a.outbox,
 		"lint":        a.lint,
 		"runtime":     a.runtime,

@@ -88,6 +88,13 @@ service AdminService {
   // CheckRunnerUpgrade 让 Runner 立即查询最新版本（runner 为空表示全部没有吊销的 Runner）。
   rpc CheckRunnerUpgrade(CheckRunnerUpgradeRequest) returns (CheckRunnerUpgradeResponse);
 
+  // 托管池（docs/spec/11-ci-managed.md）：把 job 交给外部平台执行的资源；平台凭据只写不读。
+  rpc ListManagedPools(ListManagedPoolsRequest) returns (ListManagedPoolsResponse);
+  // SetManagedPool 新建或覆盖一个托管池：配置交给 Provider 校验，不访问平台。
+  rpc SetManagedPool(SetManagedPoolRequest) returns (SetManagedPoolResponse);
+  // DeleteManagedPool 删除一个托管池；它还有没结束的执行时拒绝。
+  rpc DeleteManagedPool(DeleteManagedPoolRequest) returns (DeleteManagedPoolResponse);
+
   rpc ListOutbox(ListOutboxRequest) returns (ListOutboxResponse);
   rpc RetryOutbox(RetryOutboxRequest) returns (RetryOutboxResponse);
 }
@@ -1045,3 +1052,50 @@ message RetryWorkItemResponse {
   reserved "run_id";
 }
 
+// ManagedPool 是一个托管池（不含平台凭据）。
+message ManagedPool {
+  // key 是 workflow 的 pool: 能指向的名称。
+  string key = 1;
+  string provider = 2;
+  bool enabled = 3;
+  // 只能是 linux 平台（托管 job 在容器中执行）。
+  repeated string platforms = 4;
+  // buildkit | services | effects
+  repeated string capabilities = 5;
+  // 一个执行槽的规格。
+  double cpu = 6;
+  int64 memory_bytes = 7;
+  int32 max_concurrent = 8;
+  // 每个自然月（UTC）可用的执行分钟数；0 表示不限。
+  int32 monthly_minutes = 9;
+  // Provider 自己的配置（JSON 对象）。
+  string config = 10;
+  // 以下由 Server 填写：本月已用的执行秒数（估算，不是平台的账单）、现在不接 job 的原因（空表示可用）、更新时间。
+  double used_seconds = 11;
+  string unavailable = 12;
+  int64 updated_at = 13;
+}
+
+message ListManagedPoolsRequest {}
+
+message ListManagedPoolsResponse {
+  repeated ManagedPool pools = 1;
+  // 这个 Server 支持的 Provider。
+  repeated string providers = 2;
+}
+
+message SetManagedPoolRequest {
+  ManagedPool pool = 1;
+  // 平台凭据；空表示保留已有的（新建时必须给）。
+  bytes credential = 2;
+}
+
+message SetManagedPoolResponse {
+  ManagedPool pool = 1;
+}
+
+message DeleteManagedPoolRequest {
+  string key = 1;
+}
+
+message DeleteManagedPoolResponse {}

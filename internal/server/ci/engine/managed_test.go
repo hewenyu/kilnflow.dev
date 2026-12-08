@@ -328,3 +328,78 @@ func TestCancelManaged(t *testing.T) {
 		t.Fatalf("fail-fast 取消原因 = %v", deref(j.CancelReason))
 	}
 }
+
+// TestSubmitTransitions：写下提交意图只接受当前的预留，之后清空本地租约、保存 token 的摘要；平台接受之后记下标识并进入
+// queued；一次性 Runner 已经开始执行时只补记标识，不把它退回 queued；过期的 epoch 一律 ErrStale。
+func TestSubmitTransitions(t *testing.T) {
+	e := newEnv(t)
+	_, id := e.reservedJob(jobOpts{name: "build"})
+	j := e.job(id)
+	aid, hash := *j.CurrentAttemptID, []byte{1, 2, 3}
+	mark := func(f func(tx pgx.Tx) error) error { return e.db.Tx(e.ctx, f) }
+
+	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkSubmitting(e.ctx, tx, id, aid, j.Epoch+1, hash) }); !errors.Is(err, ErrStale) {
+		t.Fatalf("过期的 epoch：err = %v", err)
+	}
+	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkQueued(e.ctx, tx, id, aid, j.Epoch, "b-1", "") }); !errors.Is(err, ErrStale) {
+		t.Fatalf("还没有提交意图就记为已接受：err = %v", err)
+	}
+	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkSubmitting(e.ctx, tx, id, aid, j.Epoch, hash) }); err != nil {
+		t.Fatal(err)
+	}
+	var tokenSet, submitted bool
+	if err := e.db.QueryRow(e.ctx, `SELECT token_hash=$2, submitted_at IS NOT NULL FROM attempts WHERE id=$1`, aid, hash).Scan(&tokenSet, &submitted); err != nil {
+		t.Fatal(err)
+	}
+	if ph, _, _ := e.currentAttempt(id); ph != cistore.PhaseSubmitting || !tokenSet || !submitted || e.job(id).LeaseExpiresAt != nil {
+		t.Fatalf("写下提交意图之后：phase=%s token=%v submitted=%v lease=%v", ph, tokenSet, submitted, e.job(id).LeaseExpiresAt)
+	}
+	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkSubmitting(e.ctx, tx, id, aid, j.Epoch, hash) }); !errors.Is(err, ErrStale) {
+		t.Fatalf("重复写提交意图：err = %v", err)
+	}
+
+	if err := mark(func(tx pgx.Tx) error {
+		return e.eng.MarkQueued(e.ctx, tx, id, aid, j.Epoch, "b-1", "https://console.example.com/b-1")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ph, _, _ := e.currentAttempt(id); ph != cistore.PhaseQueued {
+		t.Fatalf("平台接受之后 phase = %s", ph)
+	}
+	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkStarted(e.ctx, tx, id, aid, j.Epoch) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkQueued(e.ctx, tx, id, aid, j.Epoch, "b-2", "") }); err != nil {
+		t.Fatal(err)
+	}
+	var external string
+	if err := e.db.QueryRow(e.ctx, `SELECT external_id FROM attempts WHERE id=$1`, aid).Scan(&external); err != nil {
+		t.Fatal(err)
+	}
+	if ph, _, _ := e.currentAttempt(id); ph != cistore.PhaseRunning || external != "b-2" {
+		t.Fatalf("开始执行之后补记标识：phase=%s external=%s", ph, external)
+	}
+}
+
+// TestFinishObservedNeedsSubmitted：还在预留阶段的 attempt 没有平台的确认可言，FinishObserved 不结束它（撤销走 Release）。
+func TestFinishObservedNeedsSubmitted(t *testing.T) {
+	e := newEnv(t)
+	_, id := e.reservedJob(jobOpts{name: "build"})
+	err := e.db.Tx(e.ctx, func(tx pgx.Tx) error {
+		runs, err := cistore.LockRunsOfJob(e.ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		j, err := cistore.GetJob(e.ctx, tx, id, true)
+		if err != nil {
+			return err
+		}
+		return e.eng.FinishObserved(e.ctx, tx, j, AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: "infra.x"}, runs)
+	})
+	if !errors.Is(err, ErrStale) {
+		t.Fatalf("err = %v，期望 ErrStale", err)
+	}
+	if ph, outcome, _ := e.currentAttempt(id); ph != cistore.PhaseReserved || outcome != nil {
+		t.Fatalf("预留被结束了：phase=%s outcome=%v", ph, outcome)
+	}
+}

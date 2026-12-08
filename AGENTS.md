@@ -54,7 +54,7 @@
 |---|---|
 | `cmd/` | `kiln-server`、`kiln-runner`、`kiln` 三个入口 |
 | `internal/server/` | Server 组装层（跨领域接口在这里接线）；按领域分为 `ci/`、`ai/`、合并（`mergequeue`、`autotag`、`mqevents`）和共用（`store`、`outbox`、`runnerauth`、`gitcred` 等） |
-| `internal/server/ci/` | CI 领域：`engine`（状态机与执行）、`planner`（规划）、`publish`（发布）、`runnerapi`、`cistore`、`scheduler`、`cicheck`、`retention` |
+| `internal/server/ci/` | CI 领域：`engine`（状态机与执行）、`planner`（规划）、`publish`（发布）、`runnerapi`、`cistore`、`scheduler`、`managed`（托管池）、`cicheck`、`retention` |
 | `internal/server/ai/` | AI 领域：`review`（独立审计）、`aidev`（开发工作项与返修）、`aiprompt`、`aispec` 等 |
 | `internal/runner/`、`internal/runnerkit` | CI Runner；它的配置、注册、认证、日志上传、升级、服务安装 |
 | `kiln-orca/` | AI 执行节点的连接器（TypeScript）：`src/core/` 协议、领取、执行状态机、恢复、交付校验，`src/host/` 服务、配置、本机工具 |
@@ -63,6 +63,7 @@
 | `internal/github`、`forge` | GitHub 客户端；平台接口（合并队列只依赖它） |
 | `internal/agentcfg`、`aireport`、`devreport`、`mergecfg` | `.kiln/agent/config.yml`、AI 审计报告、AI 开发的选题和交付报告、`.kiln/merge.yml` |
 | `internal/npm`、`oci`、`upload`、`release` | 发布协议与打包 |
+| `internal/cloudbuild` | Google Cloud Build 客户端（托管池的 Provider 用） |
 | `internal/upgrade`、`toolchain` | Runner 自升级共用部分；runtime |
 | `proto/` → `gen/` | CI Runner（`runner.v1`）、AI 执行节点（`airunner.v2`，Go 与 `kiln-orca/src/gen` 的 TS）、Admin API |
 | `migrations/` | Postgres 迁移，启动时自动执行 |

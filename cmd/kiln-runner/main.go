@@ -35,6 +35,9 @@ const usage = `用法：kiln-runner <命令> [参数]
   launch                                            服务入口：按 bin/state.json 启动当前版本或正在试的新版本（自升级，service install 写入）
   service install | uninstall                       安装为开机自启的服务（macOS LaunchAgent / systemd 用户服务）；
                                                     入口是启动器 bin/launcher，收到升级指令后自动切换、失败自动回滚
+  attempt                                           一次性执行（托管执行）：用 $KILN_ATTEMPT_TOKEN 向 $KILN_SERVER 取一个 job，
+                                                    执行并提交结果后退出；不注册、不自升级，不需要 config.toml。
+                                                    结果已提交（不论 job 成败）或 attempt 已失效时退出码为 0
   drain | undrain                                   停止 / 恢复领取新任务（正在执行的任务继续）
   doctor [--network]                                检查运行环境；--network 再以 host job 的代理设置（[proxy.host]）
                                                     访问常见下载入口，区分 DNS、代理、认证、TLS、超时等失败
@@ -60,6 +63,12 @@ const (
 	exitOK    = 0
 	exitError = 1
 	exitUsage = 2
+)
+
+// attempt 子命令的环境变量：Server 地址和 attempt token（token 只从环境变量读，不出现在进程的命令行中）。
+const (
+	envServer       = "KILN_SERVER"
+	envAttemptToken = "KILN_ATTEMPT_TOKEN"
 )
 
 // usageError 表示命令行用法错误，退出码为 2。
@@ -113,6 +122,8 @@ func (a *app) execute(ctx context.Context, args []string) error {
 		return a.enroll(ctx, rest)
 	case "run":
 		return a.runForeground(ctx)
+	case "attempt":
+		return a.attempt(ctx, rest)
 	case "launch":
 		// 服务入口（PLAN #27.7）：按 bin/state.json 选版本，exec 它的 run（只在失败时返回）
 		return runnerkit.Launch(runner.DefaultDir(), runner.Program.Name, []string{"run"}, syscall.Exec)
@@ -253,6 +264,30 @@ func (a *app) runForeground(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// attempt 以一次性模式执行一次 attempt：结果已提交或 attempt 已失效时以 0 退出，拿不到 JobSpec 或结果提交不了时以非 0 退出。
+func (a *app) attempt(ctx context.Context, args []string) error {
+	if len(args) > 0 {
+		return usageErrorf("attempt 不接受参数（Server 地址和 token 来自环境变量 %s、%s）", envServer, envAttemptToken)
+	}
+	server, token := os.Getenv(envServer), os.Getenv(envAttemptToken)
+	if server == "" || token == "" {
+		return usageErrorf("需要环境变量 %s 和 %s", envServer, envAttemptToken)
+	}
+	// 读出后从本进程的环境中去掉：Runner 启动的子进程不需要它
+	if err := os.Unsetenv(envAttemptToken); err != nil {
+		return err
+	}
+	log, err := a.logger()
+	if err != nil {
+		return err
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	return runner.RunAttempt(ctx, cfg, server, token, log)
 }
 
 func (a *app) service(ctx context.Context, args []string) error {

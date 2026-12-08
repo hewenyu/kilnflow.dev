@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,6 +69,9 @@ type Runner struct {
 	// idlePoll 是没有空闲槽位或处于 drain 状态时的检查间隔（为 0 时用 defaultIdlePoll，测试中缩短）。
 	idlePoll time.Duration
 
+	// requireExecutor 为真时只执行 host.executors 中有的 executor（一次性模式：JobSpec 没有经过 Acquire 按上报的能力匹配）。
+	requireExecutor bool
+
 	// exe 是 kiln-runner 自己的路径：step 中 git 的传输包装和 credential helper 都是它（gitchannel.go）。
 	exe string
 	// gitSocketParent 非空时代替系统临时目录，作为 git 凭据通道的 socket 目录的父目录（测试用）。
@@ -98,12 +102,20 @@ func New(ctx context.Context, cfg *Config, log *slog.Logger) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range []string{casDirName, rtDirName, gitDirName, workDirName, toolcacheDirName} {
-		if err := os.MkdirAll(cfg.path(d), 0o755); err != nil {
-			return nil, err
-		}
+	if err := makeDataDirs(cfg); err != nil {
+		return nil, err
 	}
 	return r, nil
+}
+
+// makeDataDirs 建好数据目录中 job 用到的子目录。
+func makeDataDirs(cfg *Config) error {
+	for _, d := range []string{casDirName, rtDirName, gitDirName, workDirName, toolcacheDirName} {
+		if err := os.MkdirAll(cfg.path(d), 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // newRunner 读取注册信息和私钥，创建 Runner。
@@ -121,19 +133,24 @@ func newRunner(_ context.Context, cfg *Config, log *slog.Logger, host hostInfo) 
 	if err != nil {
 		return nil, err
 	}
-	r := &Runner{
+	r := newRunnerWith(cfg, st, runnerkit.NewClient(cfg.ServerURL(st), st.RunnerID, key), log, host, exe)
+	r.up = runnerkit.NewUpgrader(h, cfg.UpgradeEnabled(), log, runnerkit.UpgraderOptions{})
+	return r, nil
+}
+
+// newRunnerWith 用给定的身份和客户端创建 Runner（不含自升级）。
+func newRunnerWith(cfg *Config, st *State, c *runnerkit.Client, log *slog.Logger, host hostInfo, exe string) *Runner {
+	return &Runner{
 		exe:             exe,
 		cfg:             cfg,
 		state:           st,
 		log:             log,
-		c:               runnerkit.NewClient(cfg.ServerURL(st), st.RunnerID, key),
+		c:               c,
 		host:            host,
 		running:         map[int64]*job{},
 		maxDisconnected: runnerMaxDisconnected,
 		done:            make(chan struct{}, 1),
-		up:              runnerkit.NewUpgrader(h, cfg.UpgradeEnabled(), log, runnerkit.UpgraderOptions{}),
 	}
-	return r, nil
 }
 
 // stateMsg 返回上报给 Server 的状态，包括正在执行的 job。
@@ -289,6 +306,14 @@ func (r *Runner) maybeGC(ctx context.Context) {
 	r.lastGC = time.Now()
 	GC(ctx, r.cfg, GCOptions{Docker: r.docker(), RunnerID: r.state.RunnerID, Evict: true}, r.log)
 	r.refreshReport(ctx)
+}
+
+// checkExecutor 在 requireExecutor 时检查本机是否提供 executor kind，不提供时按基础设施错误结束 job。
+func (r *Runner) checkExecutor(kind string) error {
+	if !r.requireExecutor || slices.Contains(r.host.executors, kind) {
+		return nil
+	}
+	return infra(classPrepare, fmt.Errorf("这台 Runner 不提供 executor %q（可用：%s）", kind, strings.Join(r.host.executors, "、")))
 }
 
 // idle 表示没有正在执行的 job。

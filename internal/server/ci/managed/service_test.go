@@ -1,0 +1,595 @@
+package managed
+
+import (
+	"errors"
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
+	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+	"github.com/hewenyu/kilnflow.dev/internal/workflow"
+)
+
+// TestDispatchSubmits：派发把 pending job 预留到池并提交一次；提交带着能通过校验的 token、Server 地址和 job 时限加余量，
+// 之后 attempt 处于 queued、记下平台标识、没有本地租约。
+func TestDispatchSubmits(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.dispatch()
+
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("提交了 %d 次，期望 1 次", n)
+	}
+	s, sub := h.job(id), h.prov.submits[0]
+	if s.State != store.JobRunning || s.Phase != string(cistore.PhaseQueued) || s.ExternalID != "b-"+s.tag() {
+		t.Fatalf("job = %+v", s)
+	}
+	if s.Lease != nil || s.Started != nil {
+		t.Fatalf("已提交的托管 attempt 不应有租约，也还没有开始：lease=%v started=%v", s.Lease, s.Started)
+	}
+	if sub.Tag != s.tag() || sub.ServerURL != testPublicURL || !h.tokenValid(sub.Token) {
+		t.Fatalf("提交 = %+v", sub)
+	}
+	if want := testJobMinutes*time.Minute + defaultTimeoutMargin; sub.Timeout != want {
+		t.Fatalf("时限 = %s，期望 %s", sub.Timeout, want)
+	}
+	// 再派发一次不会重复提交
+	h.dispatch()
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("重复派发后提交了 %d 次", n)
+	}
+}
+
+// TestSubmitUnknownIsNotResubmitted：提交结果不明（平台其实创建了）时不重新提交，Server 重启后也不；对账按标记找到后接上。
+func TestSubmitUnknownIsNotResubmitted(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.prov.submitErr, h.prov.created = errors.New("连接中断"), true
+	h.dispatch()
+	if s := h.job(id); s.State != store.JobRunning || s.Phase != string(cistore.PhaseUnknown) || s.ExternalID != "" {
+		t.Fatalf("结果不明之后 job = %+v", s)
+	}
+
+	h.prov.submitErr = nil
+	h.restart()
+	h.dispatch()
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("结果不明之后又提交了：共 %d 次", n)
+	}
+
+	h.reconcile()
+	if s := h.job(id); s.Phase != string(cistore.PhaseQueued) || s.ExternalID != "b-"+s.tag() {
+		t.Fatalf("对账之后 job = %+v", s)
+	}
+}
+
+// TestUnknownAbsentRequeuesAfterWindow：提交结果不明、平台上查不到时，在一致性窗口内不动；窗口过后先作废 token 再重排。
+func TestUnknownAbsentRequeuesAfterWindow(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob(withEffects)
+	h.prov.submitErr = errors.New("超时")
+	h.dispatch()
+	token := h.prov.submits[0].Token
+
+	h.reconcile()
+	if s := h.job(id); s.Phase != string(cistore.PhaseUnknown) || s.Outcome != "" || !h.tokenValid(token) {
+		t.Fatalf("窗口内不应结束：%+v", s)
+	}
+
+	h.submittedAgo(id, testAbsentAfter+time.Second)
+	h.prov.submitErr = nil
+	// 池仍可用：重排之后的派发属于另一次 attempt，这里只看对账的结果
+	h.reconcile()
+	s := h.job(id)
+	if s.State != store.JobPending || s.Outcome != string(store.OutcomeInfraError) || s.ErrClass != errClassAbsent {
+		t.Fatalf("窗口之后 job = %+v", s)
+	}
+	if h.tokenValid(token) {
+		t.Fatal("确认不存在之后 token 仍然有效：之后冒出来的执行还能交回结果")
+	}
+}
+
+// TestHiddenThenVisible：按标记暂时查不到（平台的列表还没有收敛）不算不存在；之后查到就接上，不会重排出第二次执行。
+func TestHiddenThenVisible(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.prov.submitErr, h.prov.created, h.prov.hidden = errors.New("连接中断"), true, true
+	h.dispatch()
+	h.reconcile()
+	if s := h.job(id); s.Phase != string(cistore.PhaseUnknown) || s.Attempts != 1 {
+		t.Fatalf("查不到时 job = %+v", s)
+	}
+	h.prov.hidden = false
+	h.reconcile()
+	if s := h.job(id); s.Phase != string(cistore.PhaseQueued) || s.Attempts != 1 {
+		t.Fatalf("查到之后 job = %+v", s)
+	}
+}
+
+// TestStartedAttemptIsNotAbsent：提交结果不明、按标记一直查不到，但一次性 Runner 已经带着 token 来取过任务——执行确实存在。
+// 对账不把它当作"不存在"而作废重排（包括它在对账读完列表之后才来取任务的情形）；在平台上排队的时间也不算执行时间：
+// 排了很久才开始的执行不会一开始就被判超时。从开始执行算起超过 job 时限加余量仍没有结果，才按丢失结束。
+func TestStartedAttemptIsNotAbsent(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.prov.submitErr, h.prov.created, h.prov.hidden = errors.New("连接中断"), true, true
+	h.dispatch()
+	token := h.prov.submits[0].Token
+	// 在平台上排队的时间已经超过 job 的时限加余量，这时才开始执行
+	limit := testJobMinutes*time.Minute + defaultTimeoutMargin
+	h.submittedAgo(id, limit+5*time.Minute)
+	started := false
+	h.prov.onObserve = func() {
+		if !started {
+			started = true
+			h.start(id)
+		}
+	}
+	h.reconcile()
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobRunning || got.Outcome != "" || got.Attempts != 1 || !h.tokenValid(token) {
+		t.Fatalf("刚开始执行的 attempt 被结束了：%+v", got)
+	}
+
+	h.exec(`UPDATE attempts SET exec_started_at=now() - make_interval(secs => $2) WHERE id=$1`, h.job(id).AttemptID, (limit - time.Minute).Seconds())
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobRunning || got.Outcome != "" {
+		t.Fatalf("执行时限之内被结束了：%+v", got)
+	}
+
+	h.exec(`UPDATE attempts SET exec_started_at=now() - make_interval(secs => $2) WHERE id=$1`, h.job(id).AttemptID, (limit + time.Second).Seconds())
+	h.exec(`UPDATE ci_managed_pools SET enabled=false`)
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobPending || got.ErrClass != errClassLost || h.tokenValid(token) {
+		t.Fatalf("执行超过时限之后 job = %+v，期望按丢失结束并重排", got)
+	}
+}
+
+// TestVanishedByID：平台按标识也查不到一次执行。还没有被取走任务的直接按丢失结束、重排；已经取走任务的不因为查不到就结束。
+func TestVanishedByID(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	idle, busy := h.addJob(), h.addJob()
+	h.dispatch()
+	h.start(busy)
+	for _, id := range []int64{idle, busy} {
+		h.submittedAgo(id, testAbsentAfter+time.Second)
+	}
+	h.prov.mu.Lock()
+	clear(h.prov.builds)
+	h.prov.mu.Unlock()
+	h.exec(`UPDATE ci_managed_pools SET enabled=false`)
+	h.reconcile()
+	if got := h.job(idle); got.State != store.JobPending || got.ErrClass != errClassLost || got.HasToken {
+		t.Fatalf("没有取走任务的 job = %+v，期望按丢失结束并重排", got)
+	}
+	if got := h.job(busy); got.State != store.JobRunning || got.Outcome != "" || !got.HasToken {
+		t.Fatalf("已经取走任务的 job 被结束了：%+v", got)
+	}
+}
+
+// TestRejectedPausesPool：平台明确拒绝时 job 回到队列（平台上没有执行过，有副作用的 job 也可以重排）、token 作废、池暂停；
+// 暂停期间不再向它提交。
+func TestRejectedPausesPool(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	first, second := h.addJob(withEffects), h.addJob()
+	h.prov.submitErr = &RejectedError{Err: errors.New("403 权限不足")}
+	h.dispatch()
+
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("被拒绝之后还在提交：共 %d 次", n)
+	}
+	s := h.job(first)
+	if s.State != store.JobPending || s.ErrClass != errClassRejected || !strings.Contains(s.Reason, "403 权限不足") {
+		t.Fatalf("被拒绝的 job = %+v", s)
+	}
+	if h.tokenValid(h.prov.submits[0].Token) {
+		t.Fatal("被拒绝之后 token 仍然有效")
+	}
+	pools, err := h.svc.Pools(h.ctx)
+	if err != nil || len(pools) != 1 || !strings.Contains(pools[0].Unavailable, "403 权限不足") {
+		t.Fatalf("池的快照 = %+v，err=%v", pools, err)
+	}
+
+	h.prov.submitErr = nil
+	h.dispatch()
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("暂停期间又提交了：共 %d 次", n)
+	}
+	// 第二个 job 的预留没有提交，到期后由 sweeper 撤销；这里只确认它没有越过预留
+	var phase string
+	if err := h.db.QueryRow(h.ctx, `SELECT coalesce((SELECT a.phase FROM attempts a WHERE a.job_id=$1), '')`, second).Scan(&phase); err != nil {
+		t.Fatal(err)
+	}
+	if phase != "" && phase != string(cistore.PhaseReserved) {
+		t.Fatalf("第二个 job 的 attempt 处于 %s", phase)
+	}
+
+	h.exec(`UPDATE ci_managed_pools SET paused_until=now() - interval '1 second'`)
+	h.dispatch()
+	if n := h.prov.submitCount(); n < 2 {
+		t.Fatal("暂停到期之后没有恢复提交")
+	}
+}
+
+// TestEndedWithoutResult：平台上已经结束而没有交回结果的执行，按结束方式和是否执行过处理。
+func TestEndedWithoutResult(t *testing.T) {
+	tests := []struct {
+		name    string
+		effects bool
+		started bool
+		cancel  bool
+		end     End
+		state   store.JobState
+		outcome store.Outcome
+		class   string
+	}{
+		{"执行过后退出", false, true, false, EndExited, store.JobPending, store.OutcomeInfraError, errClassLost},
+		{"有副作用、执行过后退出：不自动重试", true, true, false, EndExited, store.JobFailed, store.OutcomeInfraError, errClassLost},
+		{"有副作用、还没开始就结束：可以重排", true, false, false, EndFailed, store.JobPending, store.OutcomeInfraError, errClassLost},
+		{"平台判定超时", false, true, false, EndTimedOut, store.JobTimedOut, store.OutcomeTimedOut, errClassTimeout},
+		{"请求过的取消", false, true, true, EndCancelled, store.JobCancelled, store.OutcomeCancelled, ""},
+		{"没有请求过的取消", false, true, false, EndCancelled, store.JobPending, store.OutcomeInfraError, errClassLost},
+		{"有副作用、排队过期：没有执行过", true, false, false, EndExpired, store.JobPending, store.OutcomeInfraError, errClassExpired},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.savePool()
+			var opts []func(*workflow.Spec)
+			if tt.effects {
+				opts = append(opts, withEffects)
+			}
+			id := h.addJob(opts...)
+			h.dispatch()
+			s := h.job(id)
+			if tt.started {
+				h.start(id)
+			}
+			if tt.cancel {
+				h.exec(`UPDATE jobs SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, id, store.CancelByUser)
+			}
+			h.prov.set(s.tag(), Observation{State: StateEnded, End: tt.end, Detail: "平台的说明"})
+			// 结束之后池不再接它（避免重排的 job 立即被再次派发，干扰断言）
+			h.exec(`UPDATE ci_managed_pools SET enabled=false`)
+			h.reconcile()
+
+			got := h.job(id)
+			if got.State != tt.state || got.Outcome != string(tt.outcome) || got.ErrClass != tt.class || got.AttemptID != s.AttemptID {
+				t.Fatalf("job = %+v，期望 state=%s outcome=%s class=%s", got, tt.state, tt.outcome, tt.class)
+			}
+			if got.HasToken {
+				t.Fatal("结束之后 token 没有作废")
+			}
+		})
+	}
+}
+
+// TestStartDuringObserveCountsAsRan：对账读到 attempt 还在排队，平台答复之前一次性 Runner 取走了任务；平台随后答复已结束。
+// 是否执行过按结束时的事实判断，不按对账开始时读到的阶段：有副作用的 job 不自动重试。
+func TestStartDuringObserveCountsAsRan(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob(withEffects)
+	h.dispatch()
+	s := h.job(id)
+	h.prov.set(s.tag(), Observation{State: StateEnded, End: EndFailed})
+	h.prov.onObserve = func() { h.start(id) }
+	h.exec(`UPDATE ci_managed_pools SET enabled=false`)
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobFailed || got.AttemptID != s.AttemptID || !strings.Contains(got.Reason, "不自动重试") {
+		t.Fatalf("job = %+v，期望 failed（不自动重试）", got)
+	}
+}
+
+// TestCancelReachesPlatform：取消传给平台（还在平台上排队的执行没有一次性 Runner 可以通知）。
+func TestCancelReachesPlatform(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.dispatch()
+	s := h.job(id)
+	h.exec(`UPDATE jobs SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, id, store.CancelByUser)
+	h.reconcile()
+	if len(h.prov.cancels) != 1 || h.prov.cancels[0] != s.ExternalID {
+		t.Fatalf("取消 = %v，期望 [%s]", h.prov.cancels, s.ExternalID)
+	}
+	if got := h.job(id); got.State != store.JobRunning {
+		t.Fatalf("平台确认之前 job 不应结束：%+v", got)
+	}
+}
+
+// TestStaleSubmittingBecomesUnknown：Server 在提交途中重启、结果没有记下时，超过提交时限的 submitting 按结果不明对账，不重新提交。
+func TestStaleSubmittingBecomesUnknown(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.dispatch()
+	s := h.job(id)
+	h.exec(`UPDATE attempts SET phase='submitting', external_id=NULL WHERE id=$1`, s.AttemptID)
+
+	h.reconcile()
+	if got := h.job(id); got.Phase != string(cistore.PhaseSubmitting) {
+		t.Fatalf("提交时限之内不应处理：%+v", got)
+	}
+	h.submittedAgo(id, defaultSubmitTimeout+recordTimeout+time.Second)
+	h.restart()
+	h.dispatch()
+	h.reconcile()
+	got := h.job(id)
+	if got.Phase != string(cistore.PhaseQueued) || got.ExternalID != s.ExternalID || h.prov.submitCount() != 1 {
+		t.Fatalf("job = %+v，提交 %d 次", got, h.prov.submitCount())
+	}
+}
+
+// TestFinishedAttemptIsLeftAlone：已经交回结果的 attempt 不再对账。
+func TestFinishedAttemptIsLeftAlone(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.dispatch()
+	h.start(id)
+	s := h.job(id)
+	if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+		runs, err := cistore.LockRunsOfJob(h.ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		j, err := cistore.GetJob(h.ctx, tx, id, true)
+		if err != nil {
+			return err
+		}
+		return h.eng.FinishAttempt(h.ctx, tx, j, engine.AttemptResult{Outcome: store.OutcomeFailed, ExitCode: 1}, runs)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.prov.set(s.tag(), Observation{State: StateEnded, End: EndExited})
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobFailed || got.Outcome != string(store.OutcomeFailed) || h.prov.observes != 0 || got.HasToken {
+		t.Fatalf("job = %+v，观察了 %d 次；交回结果之后 token 应已作废", got, h.prov.observes)
+	}
+}
+
+// TestBudgetExhausted：本月用量达到预算后池不再接 job；用量只算一次性 Runner 实际执行的时间。
+func TestBudgetExhausted(t *testing.T) {
+	h := newHarness(t)
+	h.savePool(func(p *Pool) { p.MonthlyMinutes = 10 })
+	first := h.addJob()
+	h.dispatch()
+	h.start(first)
+	h.exec(`UPDATE attempts SET exec_started_at=now() - interval '9 minutes' WHERE id=$1`, h.job(first).AttemptID)
+
+	second := h.addJob()
+	h.dispatch()
+	if n := h.prov.submitCount(); n != 2 {
+		t.Fatalf("预算没用完时提交了 %d 次，期望 2 次", n)
+	}
+	// 第二个只是提交了、还没开始执行：不计用量
+	h.exec(`UPDATE attempts SET exec_started_at=now() - interval '11 minutes' WHERE id=$1`, h.job(first).AttemptID)
+	third := h.addJob()
+	h.dispatch()
+	if n := h.prov.submitCount(); n != 2 {
+		t.Fatalf("预算用完之后提交了 %d 次", n)
+	}
+	pools, err := h.svc.Pools(h.ctx)
+	if err != nil || !strings.Contains(pools[0].Unavailable, "预算已用完") {
+		t.Fatalf("池的快照 = %+v，err=%v", pools, err)
+	}
+	if s := h.job(second); s.Phase != string(cistore.PhaseQueued) {
+		t.Fatalf("已经提交的不受影响：%+v", s)
+	}
+	var attempts int
+	if err := h.db.QueryRow(h.ctx, `SELECT count(*) FROM attempts WHERE job_id=$1`, third).Scan(&attempts); err != nil || attempts != 0 {
+		t.Fatalf("预算用完之后仍然预留了：%d，err=%v", attempts, err)
+	}
+}
+
+// TestSaveValidates：保存时校验与 Provider 无关的字段，并把配置交给 Provider 校验。
+func TestSaveValidates(t *testing.T) {
+	h := newHarness(t)
+	tests := []struct {
+		name string
+		opt  func(*Pool)
+		want string
+	}{
+		{"key", func(p *Pool) { p.Key = "Cloud_1" }, "key"},
+		{"非 linux 平台", func(p *Pool) { p.Platforms = []string{"darwin/arm64"} }, "不是 linux 平台"},
+		{"没有平台", func(p *Pool) { p.Platforms = nil }, "至少要有一个平台"},
+		{"能力", func(p *Pool) { p.Capabilities = []string{"signing"} }, "不认识的能力"},
+		{"并发上限", func(p *Pool) { p.MaxConcurrent = 0 }, "并发上限"},
+		{"规格", func(p *Pool) { p.PerJob.CPU = 0 }, "CPU 和内存"},
+		{"CPU 不是数", func(p *Pool) { p.PerJob.CPU = math.NaN() }, "CPU 和内存"},
+		{"CPU 无穷大", func(p *Pool) { p.PerJob.CPU = math.Inf(1) }, "CPU 和内存"},
+		{"内存为负", func(p *Pool) { p.PerJob.Memory = -1 }, "CPU 和内存"},
+		{"预算为负", func(p *Pool) { p.MonthlyMinutes = -1 }, "每月分钟数"},
+		{"Provider", func(p *Pool) { p.Provider = "nope" }, "不支持 Provider"},
+		{"Provider 拒绝配置", func(p *Pool) { p.Config = []byte(`{"bad":true}`) }, "配置被 Provider 拒绝"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := h.svc.Save(h.ctx, pool(tt.opt), []byte("credential"))
+			if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v，期望包含 %q 的 ErrInvalid", err, tt.want)
+			}
+		})
+	}
+	if list, err := ListPools(h.ctx, h.db); err != nil || len(list) != 0 {
+		t.Fatalf("无效的配置被保存了：%v，err=%v", list, err)
+	}
+}
+
+// TestCredentialLifecycle：新建必须给凭据；更新时不给则保留；凭据绑定池的 key，不能挪到别的池上解开。
+func TestCredentialLifecycle(t *testing.T) {
+	h := newHarness(t)
+	if err := h.svc.Save(h.ctx, pool(), nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("没有凭据的新建：err = %v", err)
+	}
+	h.savePool()
+	if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.MaxConcurrent = 5 }), nil); err != nil {
+		t.Fatalf("不带凭据的更新：%v", err)
+	}
+	got, err := credential(h.ctx, h.db, testMasterKey, testPool)
+	if err != nil || string(got) != "credential" {
+		t.Fatalf("凭据 = %q，err=%v", got, err)
+	}
+	p, err := GetPool(h.ctx, h.db, testPool)
+	if err != nil || p.MaxConcurrent != 5 {
+		t.Fatalf("池 = %+v，err=%v", p, err)
+	}
+
+	h.exec(`INSERT INTO ci_managed_pools (key, provider, platforms, cpu, memory_bytes, max_concurrent, config, ciphertext, wrapped_dek)
+		SELECT 'other', provider, platforms, cpu, memory_bytes, max_concurrent, config, ciphertext, wrapped_dek FROM ci_managed_pools WHERE key=$1`, testPool)
+	if _, err := credential(h.ctx, h.db, testMasterKey, "other"); err == nil {
+		t.Fatal("挪到别的池上的凭据被解开了")
+	}
+}
+
+// TestUpdateRefusedWhileInFlight：池有已经提交、还没结束的执行时，不能改 Provider、配置和凭据——对账要用提交时的那一份去平台上
+// 找它们；停用、并发上限这些可以改，原样再给一遍的凭据不算更换。执行结束之后都可以改。
+func TestUpdateRefusedWhileInFlight(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.dispatch()
+	h.start(id)
+	h.submittedAgo(id, testAbsentAfter+time.Second)
+
+	for name, tc := range map[string]struct {
+		opt  func(*Pool)
+		cred []byte
+	}{
+		"配置":       {func(p *Pool) { p.Config = []byte(`{"project":"next"}`) }, nil},
+		"Provider": {func(p *Pool) { p.Provider = "other" }, nil},
+		"凭据":       {func(*Pool) {}, []byte("another credential")},
+	} {
+		if err := h.svc.Save(h.ctx, pool(tc.opt), tc.cred); !errors.Is(err, ErrInUse) {
+			t.Errorf("在途时改%s：err = %v，期望 ErrInUse", name, err)
+		}
+	}
+	if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.Enabled, p.MaxConcurrent = false, 7 }), []byte("credential")); err != nil {
+		t.Fatalf("在途时停用并改并发上限（凭据原样）：%v", err)
+	}
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobRunning || got.Outcome != "" || !got.HasToken {
+		t.Fatalf("被拒绝的修改影响了在途的执行：%+v", got)
+	}
+
+	h.prov.set(h.job(id).tag(), Observation{State: StateEnded, End: EndExited})
+	h.reconcile()
+	if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.Config = []byte(`{"project":"next"}`) }), []byte("another credential")); err != nil {
+		t.Fatalf("执行结束之后修改：%v", err)
+	}
+}
+
+// TestSubmitUsesPoolConfigUnderLock：派发读了池的快照之后、写提交意图之前，池的配置被改到另一个项目（此时还没有已提交的
+// 执行，保存合法）。提交必须用改过的配置，之后对账才找得到它：不会把执行发到旧项目、再在新项目查不到而重排出第二次执行。
+func TestSubmitUsesPoolConfigUnderLock(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	pools, err := ListPools(h.ctx, h.db)
+	if err != nil || len(pools) != 1 {
+		t.Fatalf("池 = %v，err=%v", pools, err)
+	}
+	snapshot := pools[0]
+	if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.Config = []byte(`{"project":"` + testNextProject + `"}`) }), nil); err != nil {
+		t.Fatalf("没有已提交的执行时改配置：%v", err)
+	}
+	if _, err := h.svc.dispatchPool(h.ctx, snapshot); err != nil {
+		t.Fatalf("用旧快照派发：%v", err)
+	}
+	if old, next := h.prov.submitCount(), h.next.submitCount(); old != 0 || next != 1 {
+		t.Fatalf("提交到旧项目 %d 次、新项目 %d 次，期望 0、1", old, next)
+	}
+
+	h.submittedAgo(id, testAbsentAfter+time.Second)
+	h.reconcile()
+	h.dispatch()
+	got := h.job(id)
+	if got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) || got.Attempts != 1 || !got.HasToken {
+		t.Fatalf("对账之后 job = %+v，期望仍在原来的 attempt 上排队", got)
+	}
+	if old, next := h.prov.submitCount(), h.next.submitCount(); old != 0 || next != 1 {
+		t.Fatalf("对账之后提交到旧项目 %d 次、新项目 %d 次", old, next)
+	}
+}
+
+// TestSubmitRechecksPool：job 已经预留到池上、还没提交时池变了。提交前按变了之后的配置复核：池停用、删除，或者 job 不再
+// 放得下（规格缩小、换了平台、去掉了它需要的能力）时不提交，撤销预留，job 回到队列（不算一次尝试）。
+func TestSubmitRechecksPool(t *testing.T) {
+	big := func(s *workflow.Spec) { s.CPU = 8 }
+	tests := []struct {
+		name   string
+		job    func(*workflow.Spec)
+		change func(h *harness)
+	}{
+		{"停用", big, func(h *harness) { h.exec(`UPDATE ci_managed_pools SET enabled=false`) }},
+		{"删除", big, func(h *harness) { h.exec(`DELETE FROM ci_managed_pools`) }},
+		{"规格缩小", big, func(h *harness) { h.resave(func(p *Pool) { p.PerJob.CPU = 2 }) }},
+		{"换了平台", big, func(h *harness) { h.resave(func(p *Pool) { p.Platforms = []string{"linux/arm64"} }) }},
+		{"去掉了需要的能力", withEffects, func(h *harness) { h.resave(func(p *Pool) { p.Capabilities = []string{scheduler.CapServices} }) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.savePool(func(p *Pool) { p.PerJob.CPU = 8 })
+			id := h.addJob(tt.job)
+			pools, err := ListPools(h.ctx, h.db)
+			if err != nil || len(pools) != 1 {
+				t.Fatalf("池 = %v，err=%v", pools, err)
+			}
+			res, err := scheduler.Reserve(h.ctx, h.svc.reserver, scheduler.Trigger{Managed: &scheduler.ManagedTrigger{Pool: testPool, Max: 1}}, nil, h.svc.prepare)
+			if err != nil || len(res.Claims) != 1 || res.Claims[0].Job.ID != id {
+				t.Fatalf("预留：%+v，err=%v", res, err)
+			}
+			tt.change(h)
+			if _, err := h.svc.dispatchPool(h.ctx, pools[0]); err != nil {
+				t.Fatalf("派发：%v", err)
+			}
+			if old, next := h.prov.submitCount(), h.next.submitCount(); old+next != 0 {
+				t.Fatalf("池变了之后仍然提交了：%d 次", old+next)
+			}
+			got := h.job(id)
+			if got.State != store.JobPending || got.ErrClass != engine.ErrClassReleased || got.HasToken {
+				t.Fatalf("job = %+v，期望预留被撤销、回到队列", got)
+			}
+			var count int
+			if err := h.db.QueryRow(h.ctx, `SELECT attempt_count FROM jobs WHERE id=$1`, id).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("撤销的预留算了一次尝试：attempt_count=%d，err=%v", count, err)
+			}
+		})
+	}
+}
+
+// TestDeleteRefusedWhileInFlight：还有没结束的执行时不能删除池（对账需要它的凭据）。
+func TestDeleteRefusedWhileInFlight(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.dispatch()
+	if err := h.svc.Delete(h.ctx, testPool); !errors.Is(err, ErrInUse) {
+		t.Fatalf("err = %v，期望 ErrInUse", err)
+	}
+	s := h.job(id)
+	h.prov.set(s.tag(), Observation{State: StateEnded, End: EndExpired})
+	h.exec(`UPDATE ci_managed_pools SET enabled=false`)
+	h.reconcile()
+	if err := h.svc.Delete(h.ctx, testPool); err != nil {
+		t.Fatalf("执行结束之后删除：%v", err)
+	}
+	if p, err := GetPool(h.ctx, h.db, testPool); err != nil || p != nil {
+		t.Fatalf("池仍然存在：%+v，err=%v", p, err)
+	}
+}

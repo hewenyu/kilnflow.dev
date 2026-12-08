@@ -90,6 +90,75 @@ func TestCallReplaysOnlyOnServerUnauthenticated(t *testing.T) {
 	}
 }
 
+// attempt token 的客户端：原样带上 token、从不认证；Server 明确回答 token 无效时返回 ErrStale 且不重放；代理的普通
+// 401 / 403 按暂时性错误交回（Unavailable，可以重试）。
+func TestAttemptClient(t *testing.T) {
+	t.Parallel()
+	const token = "kiln-attempt-abc"
+	serverReject := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"code":"unauthenticated","message":"token 无效"}`))
+	}
+	for _, c := range []struct {
+		name  string
+		reply func(w http.ResponseWriter)
+		check func(t *testing.T, err error)
+	}{
+		{"成功", func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/proto")
+		}, func(t *testing.T, err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"Server 明确拒绝", serverReject, func(t *testing.T, err error) {
+			t.Helper()
+			if !errors.Is(err, ErrStale) {
+				t.Fatalf("err = %v，期望 ErrStale", err)
+			}
+		}},
+		{"代理的普通 401", func(w http.ResponseWriter) { http.Error(w, "Unauthorized", http.StatusUnauthorized) }, wantTransient},
+		{"代理的普通 403", func(w http.ResponseWriter) { http.Error(w, "Forbidden", http.StatusForbidden) }, wantTransient},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var heartbeats, auths atomic.Int64
+			var gotAuth atomic.Value
+			mux := http.NewServeMux()
+			mux.Handle(runnerv1connect.NewRunnerServiceHandler(authOnly{n: &auths}))
+			mux.HandleFunc("/kiln.runner.v1.RunnerService/Heartbeat", func(w http.ResponseWriter, r *http.Request) {
+				heartbeats.Add(1)
+				gotAuth.Store(r.Header.Get("Authorization"))
+				c.reply(w)
+			})
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+			cl := NewAttemptClient(srv.URL, token)
+			_, err := Call(t.Context(), cl, cl.RPC().Heartbeat, &runnerv1.HeartbeatRequest{})
+			c.check(t, err)
+			if n := auths.Load(); n != 0 {
+				t.Errorf("认证 %d 次，attempt token 的客户端不应认证", n)
+			}
+			if n := heartbeats.Load(); n != 1 {
+				t.Errorf("请求发出 %d 次，期望 1 次（不重放）", n)
+			}
+			if got := gotAuth.Load(); got != "Bearer "+token {
+				t.Errorf("Authorization = %v", got)
+			}
+		})
+	}
+}
+
+// wantTransient 断言错误按暂时性错误交回：Unavailable、可以重试，不是 ErrStale。
+func wantTransient(t *testing.T, err error) {
+	t.Helper()
+	if err == nil || errors.Is(err, ErrStale) || connect.CodeOf(err) != connect.CodeUnavailable || !Retryable(err) {
+		t.Fatalf("err = %v，期望暂时性错误（Unavailable）", err)
+	}
+}
+
 // authHandler 是用函数实现的 Authenticate（测试用来控制每次认证的时机与结果）。
 type authHandler struct {
 	runnerv1connect.UnimplementedRunnerServiceHandler

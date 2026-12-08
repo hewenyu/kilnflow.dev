@@ -1,0 +1,489 @@
+package managed
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
+	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
+	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+	"github.com/hewenyu/kilnflow.dev/internal/workflow"
+)
+
+const (
+	defaultReconcileInterval = 15 * time.Second
+	defaultSubmitTimeout     = 30 * time.Second
+	// defaultAbsentAfter 是提交之后平台上多久查不到这次执行，才认定它不存在。
+	defaultAbsentAfter = 5 * time.Minute
+	// defaultRejectPause 是平台拒绝一次提交之后，池暂停派发的时间。
+	defaultRejectPause = 5 * time.Minute
+	// defaultTimeoutMargin 是 job 的时限之外留给一次性 Runner 拉镜像、上传产物和交回结果的时间。
+	defaultTimeoutMargin = 15 * time.Minute
+	// recordTimeout 是提交返回之后记录结果的时限（Server 正在退出时也要记下）。
+	recordTimeout = 10 * time.Second
+
+	errClassRejected = "infra.managed_rejected"
+	errClassAbsent   = "infra.managed_absent"
+	errClassLost     = "infra.managed_lost"
+	errClassExpired  = "infra.managed_expired"
+	errClassTimeout  = "timeout"
+)
+
+// Config 是 Service 的配置；时间为零值时用默认值。
+type Config struct {
+	// PublicURL 是一次性 Runner 连接 Server 的地址。
+	PublicURL string
+	// MasterKey 解密池的平台凭据。
+	MasterKey         []byte
+	ReconcileInterval time.Duration
+	SubmitTimeout     time.Duration
+	AbsentAfter       time.Duration
+	RejectPause       time.Duration
+	TimeoutMargin     time.Duration
+}
+
+// Deps 是 Service 的依赖。
+type Deps struct {
+	DB     *store.DB
+	Engine *engine.Engine
+	// Providers 是这个 Server 支持的 Provider（名称 → 构造函数）。
+	Providers map[string]Factory
+	Hub       *notify.Hub
+	Log       *slog.Logger
+}
+
+// Service 管理托管池：向调度核心提供池的快照，把预留提交给平台，并按平台的观察对账。
+type Service struct {
+	cfg       Config
+	db        *store.DB
+	engine    *engine.Engine
+	factories map[string]Factory
+	hub       *notify.Hub
+	log       *slog.Logger
+
+	// reserver、prepare 由 Bind 设置（Reserver 依赖本 Service 提供的池快照，只能在它之后构造）。
+	reserver *scheduler.Reserver
+	prepare  scheduler.Prepare[struct{}]
+
+	mu        sync.Mutex
+	providers map[string]cachedProvider
+}
+
+type cachedProvider struct {
+	updatedAt time.Time
+	p         Provider
+}
+
+var _ scheduler.ManagedSource = (*Service)(nil)
+
+// New 返回 Service。调用 Run 之前先 Bind。
+func New(cfg Config, d Deps) *Service {
+	def := func(v *time.Duration, d time.Duration) {
+		if *v <= 0 {
+			*v = d
+		}
+	}
+	def(&cfg.ReconcileInterval, defaultReconcileInterval)
+	def(&cfg.SubmitTimeout, defaultSubmitTimeout)
+	def(&cfg.AbsentAfter, defaultAbsentAfter)
+	def(&cfg.RejectPause, defaultRejectPause)
+	def(&cfg.TimeoutMargin, defaultTimeoutMargin)
+	return &Service{
+		cfg: cfg, db: d.DB, engine: d.Engine, factories: d.Providers, hub: d.Hub, log: d.Log,
+		providers: map[string]cachedProvider{},
+	}
+}
+
+// Bind 接上原子预留入口和预留之前对 job 的检查（生成不了 JobSpec 的 job 直接失败，不占用平台的执行）。
+func (s *Service) Bind(r *scheduler.Reserver, prepare scheduler.Prepare[struct{}]) {
+	s.reserver, s.prepare = r, prepare
+}
+
+// ProviderNames 返回这个 Server 支持的 Provider。
+func (s *Service) ProviderNames() []string { return slices.Sorted(maps.Keys(s.factories)) }
+
+// Pools 实现 scheduler.ManagedSource。
+func (s *Service) Pools(ctx context.Context) ([]scheduler.ManagedPool, error) {
+	list, err := ListPools(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	out := make([]scheduler.ManagedPool, 0, len(list))
+	for _, p := range list {
+		_, known := s.factories[p.Provider]
+		out = append(out, p.snapshot(known, now))
+	}
+	return out, nil
+}
+
+// Save 校验并保存一个池；cred 为 nil 时保留已有的凭据。配置和凭据交给 Provider 校验（不访问平台）。池有已经提交、还没结束的
+// 执行时不能改 Provider、配置和凭据（ErrInUse）。
+func (s *Service) Save(ctx context.Context, p *Pool, cred []byte) error {
+	if err := p.validate(); err != nil {
+		return err
+	}
+	f, ok := s.factories[p.Provider]
+	if !ok {
+		return fmt.Errorf("%w：不支持 Provider %q（可以用 %v）", ErrInvalid, p.Provider, s.ProviderNames())
+	}
+	old, err := credential(ctx, s.db, s.cfg.MasterKey, p.Key)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) && cred == nil:
+		return fmt.Errorf("%w：新建托管池必须提供凭据", ErrInvalid)
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		return err
+	case cred == nil || bytes.Equal(cred, old):
+		// 原样再给一遍的凭据不算更换：池有在途执行时也可以用完整的命令改其他字段
+		cred = nil
+	}
+	check := old
+	if cred != nil {
+		check = cred
+	}
+	if _, err := f(p.Config, check); err != nil {
+		return fmt.Errorf("%w：%w", ErrInvalid, err)
+	}
+	if err := savePool(ctx, s.db, s.cfg.MasterKey, p, cred); err != nil {
+		return err
+	}
+	s.hub.All()
+	return nil
+}
+
+// Delete 删除一个池；还有没结束的执行时返回 ErrInUse。
+func (s *Service) Delete(ctx context.Context, key string) error {
+	if err := deletePool(ctx, s.db, key); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	delete(s.providers, key)
+	s.mu.Unlock()
+	return nil
+}
+
+// provider 返回池的 Provider；池的配置没有变时复用同一个实例（它缓存着平台的 access token）。
+func (s *Service) provider(ctx context.Context, p *Pool) (Provider, error) {
+	s.mu.Lock()
+	c, ok := s.providers[p.Key]
+	s.mu.Unlock()
+	if ok && c.updatedAt.Equal(p.UpdatedAt) {
+		return c.p, nil
+	}
+	f, ok := s.factories[p.Provider]
+	if !ok {
+		return nil, fmt.Errorf("这个 Server 不支持 Provider %s", p.Provider)
+	}
+	cred, err := credential(ctx, s.db, s.cfg.MasterKey, p.Key)
+	if err != nil {
+		return nil, fmt.Errorf("读取托管池 %s 的凭据：%w", p.Key, err)
+	}
+	prov, err := f(p.Config, cred)
+	if err != nil {
+		return nil, fmt.Errorf("托管池 %s 的配置：%w", p.Key, err)
+	}
+	s.mu.Lock()
+	s.providers[p.Key] = cachedProvider{updatedAt: p.UpdatedAt, p: prov}
+	s.mu.Unlock()
+	return prov, nil
+}
+
+// Run 派发和对账，直到 ctx 结束：job 有变化（或让给自有 Runner 的等待到期）时派发，每隔 ReconcileInterval 对账一次。
+func (s *Service) Run(ctx context.Context) {
+	tick := time.NewTicker(s.cfg.ReconcileInterval)
+	defer tick.Stop()
+	for {
+		changed := s.hub.JobsChanged()
+		retryAt, err := s.Dispatch(ctx)
+		if err != nil && ctx.Err() == nil {
+			s.log.Error("托管池派发失败", "err", err)
+		}
+		var (
+			retry <-chan time.Time
+			timer *time.Timer
+		)
+		if !retryAt.IsZero() {
+			timer = time.NewTimer(time.Until(retryAt))
+			retry = timer.C
+		}
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		case <-retry:
+		case <-tick.C:
+			if err := s.Reconcile(ctx); err != nil && ctx.Err() == nil {
+				s.log.Error("托管执行对账失败", "err", err)
+			}
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// Dispatch 为每个可用的池预留并提交 job。返回为了让自有 Runner 先领取而跳过的 job 中最早可以不再跳过的时间（零值表示没有）。
+func (s *Service) Dispatch(ctx context.Context) (time.Time, error) {
+	pools, err := ListPools(ctx, s.db)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var retryAt time.Time
+	for _, p := range pools {
+		_, known := s.factories[p.Provider]
+		if !p.Enabled || p.unavailable(known, time.Now()) != "" {
+			continue
+		}
+		at, err := s.dispatchPool(ctx, p)
+		if err != nil {
+			return retryAt, fmt.Errorf("托管池 %s：%w", p.Key, err)
+		}
+		if !at.IsZero() && (retryAt.IsZero() || at.Before(retryAt)) {
+			retryAt = at
+		}
+	}
+	return retryAt, nil
+}
+
+func (s *Service) dispatchPool(ctx context.Context, p *Pool) (time.Time, error) {
+	// Server 重启前留下的预留先提交：不会为同一个 job 再建预留
+	left, err := scheduler.Reserved(ctx, s.db, p.Key)
+	if err != nil {
+		return time.Time{}, err
+	}
+	for _, r := range left {
+		if paused := s.submit(ctx, p.Key, r); paused {
+			return time.Time{}, nil
+		}
+	}
+	var (
+		cursor  *scheduler.Cursor
+		retryAt time.Time
+	)
+	for ctx.Err() == nil {
+		res, err := scheduler.Reserve(ctx, s.reserver, scheduler.Trigger{Managed: &scheduler.ManagedTrigger{Pool: p.Key, Max: p.MaxConcurrent}}, cursor, s.prepare)
+		if err != nil {
+			return retryAt, err
+		}
+		if res.Failed > 0 || len(res.Claims) > 0 {
+			s.hub.All()
+		}
+		for _, c := range res.Claims {
+			if paused := s.submit(ctx, p.Key, scheduler.Reservation{JobID: c.Job.ID, AttemptID: c.AttemptID, Epoch: c.Epoch}); paused {
+				return retryAt, nil
+			}
+		}
+		if !res.RetryAt.IsZero() && (retryAt.IsZero() || res.RetryAt.Before(retryAt)) {
+			retryAt = res.RetryAt
+		}
+		switch {
+		case res.Unavailable != "":
+			return retryAt, nil
+		case res.Failed > 0 || len(res.Claims) > 0:
+			cursor = nil
+		case res.Next != nil:
+			cursor = res.Next
+		default:
+			return retryAt, nil
+		}
+	}
+	return retryAt, ctx.Err()
+}
+
+// submit 把池 key 的一个预留提交给平台（至多一次）：先写下意图和 token，再调用平台，最后按结果推进。返回 true 表示平台拒绝了
+// 提交、池已暂停，这一轮不再向它提交（剩下的预留在下一轮复核时撤销，或者到期后撤销）。
+//
+// 提交用的池配置在写下意图的事务里、在池的锁之下重新读取，不用调用方在锁外读到的快照：保存配置（savePool）也在这把锁之下，
+// 并且在有已提交的 attempt 时拒绝改 Provider、配置和凭据，所以提交和之后的对账用的一定是同一份。预留之后池可能已经改了
+// （规格、平台、能力、停用、删除）：按读到的配置用调度的同一套规则复核，job 不再放得下时撤销预留（engine.Release），它按
+// 原来的排队位置重新调度。
+func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservation) (paused bool) {
+	log := s.log.With("pool", key, "job", r.JobID, "attempt", r.AttemptID)
+	token, hash := cistore.NewAttemptToken(r.AttemptID)
+	var (
+		timeout time.Duration
+		p       *Pool
+		// released 非空时预留已撤销，内容是原因。
+		released string
+	)
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		released = ""
+		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(key)); err != nil {
+			return err
+		}
+		if _, err := cistore.LockRunsOfJob(ctx, tx, r.JobID); err != nil {
+			return err
+		}
+		j, err := s.current(ctx, tx, r)
+		if err != nil {
+			return err
+		}
+		if p, err = GetPool(ctx, tx, key); err != nil {
+			return err
+		}
+		if released = s.unfit(p, key, j); released != "" {
+			return s.engine.Release(ctx, tx, j, released)
+		}
+		minutes := j.Spec.TimeoutMinutes
+		if minutes <= 0 {
+			minutes = workflow.DefaultTimeoutMinutes
+		}
+		timeout = time.Duration(minutes)*time.Minute + s.cfg.TimeoutMargin
+		return s.engine.MarkSubmitting(ctx, tx, r.JobID, r.AttemptID, r.Epoch, hash)
+	})
+	if errors.Is(err, engine.ErrStale) {
+		return false
+	}
+	if err != nil {
+		log.Error("写下提交意图失败，预留到期后撤销", "err", err)
+		return false
+	}
+	s.hub.All()
+	if released != "" {
+		log.Info("预留之后池变了，撤销预留", "reason", released)
+		return false
+	}
+
+	var sub Submitted
+	prov, err := s.provider(ctx, p)
+	if err != nil {
+		err = &RejectedError{Err: err}
+	} else {
+		sctx, cancel := context.WithTimeout(ctx, s.cfg.SubmitTimeout)
+		sub, err = prov.Submit(sctx, Submission{Tag: TagFor(r.AttemptID, r.Epoch), ServerURL: s.cfg.PublicURL, Token: token, Timeout: timeout})
+		cancel()
+	}
+
+	// Server 正在退出时也要把结果记下：没记下的留在 submitting，重启后按结果不明对账
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
+	defer s.hub.All()
+	var rejected *RejectedError
+	switch {
+	case err == nil:
+		log.Info("已提交到托管池", "external", sub.ExternalID)
+		if err := s.db.Tx(rctx, func(tx pgx.Tx) error {
+			return s.engine.MarkQueued(rctx, tx, r.JobID, r.AttemptID, r.Epoch, sub.ExternalID, sub.URL)
+		}); err != nil && !errors.Is(err, engine.ErrStale) {
+			log.Error("记录提交结果失败，等待对账", "err", err)
+		}
+		return false
+	case errors.As(err, &rejected):
+		log.Warn("平台拒绝了提交，暂停这个池", "err", err, "pause", s.cfg.RejectPause)
+		msg := "托管池 " + p.Key + " 拒绝了提交：" + rejected.Error()
+		if err := s.finish(rctx, r, engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassRejected, Message: msg}); err != nil {
+			log.Error("记录提交被拒绝失败，等待对账", "err", err)
+		}
+		if _, err := s.db.Exec(rctx, `UPDATE ci_managed_pools SET paused_until=now()+make_interval(secs => $2), last_error=$3 WHERE key=$1`,
+			p.Key, s.cfg.RejectPause.Seconds(), rejected.Error()); err != nil {
+			log.Error("暂停托管池失败", "err", err)
+		}
+		return true
+	default:
+		log.Warn("提交结果不明，等待对账（不会重新提交）", "err", err)
+		if err := s.markUnknown(rctx, r); err != nil && !errors.Is(err, engine.ErrStale) {
+			log.Error("记录提交结果不明失败，等待对账", "err", err)
+		}
+		return false
+	}
+}
+
+// unfit 返回 j 不能提交到池 p 的原因（空表示可以）：池不存在、现在不接 job，或者 j 的平台、能力、资源不再符合它。判断与
+// 预留时相同（scheduler.ManagedPool）。
+func (s *Service) unfit(p *Pool, key string, j *cistore.Job) string {
+	if p == nil {
+		return cistore.ManagedPoolLabel + key + " 已删除"
+	}
+	_, known := s.factories[p.Provider]
+	snap := p.snapshot(known, time.Now())
+	req := scheduler.RequirementsOf(j)
+	if why := snap.Mismatch(req); why != "" {
+		return why
+	}
+	if !snap.Fits(req) {
+		return fmt.Sprintf("%s%s 的执行槽（%g CPU / %d 字节内存）放不下这个 job", cistore.ManagedPoolLabel, key, p.PerJob.CPU, p.PerJob.Memory)
+	}
+	return ""
+}
+
+func (s *Service) markUnknown(ctx context.Context, r scheduler.Reservation) error {
+	return s.db.Tx(ctx, func(tx pgx.Tx) error {
+		j, err := s.current(ctx, tx, r)
+		if err != nil {
+			return err
+		}
+		return s.engine.MarkUnknown(ctx, tx, j, "托管执行的提交结果未知，等待对账（不会自动重新提交）")
+	})
+}
+
+// current 锁住 r 的 job 并确认 r 仍是它当前的 attempt；否则返回 engine.ErrStale。
+func (s *Service) current(ctx context.Context, tx pgx.Tx, r scheduler.Reservation) (*cistore.Job, error) {
+	j, err := cistore.GetJob(ctx, tx, r.JobID, true)
+	if err != nil {
+		return nil, err
+	}
+	if j.State != store.JobRunning || j.Epoch != r.Epoch || j.CurrentAttemptID == nil || *j.CurrentAttemptID != r.AttemptID {
+		return nil, engine.ErrStale
+	}
+	return j, nil
+}
+
+// finish 按平台的确认结束 r（engine.FinishObserved）；r 已经不是 job 当前的 attempt 时什么都不做。
+func (s *Service) finish(ctx context.Context, r scheduler.Reservation, res engine.AttemptResult) error {
+	return s.finishWith(ctx, r, func(bool, time.Duration) (engine.AttemptResult, bool) { return res, true })
+}
+
+// finishWith 与 finish 相同，但结果由 choose 在锁住 job 之后决定（与 StartAttempt 互斥）：started 是一次性 Runner 是否已经
+// 取走任务，running 是从那时起经过的时间；choose 返回 false 时不结束。
+func (s *Service) finishWith(ctx context.Context, r scheduler.Reservation, choose func(started bool, running time.Duration) (engine.AttemptResult, bool)) error {
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		runs, err := cistore.LockRunsOfJob(ctx, tx, r.JobID)
+		if err != nil {
+			return err
+		}
+		j, err := s.current(ctx, tx, r)
+		if err != nil {
+			return err
+		}
+		var started bool
+		var seconds float64
+		if err := tx.QueryRow(ctx, `SELECT exec_started_at IS NOT NULL, coalesce(extract(epoch FROM now() - exec_started_at), 0)::float8
+			FROM attempts WHERE id=$1`, r.AttemptID).Scan(&started, &seconds); err != nil {
+			return err
+		}
+		res, ok := choose(started, time.Duration(seconds*float64(time.Second)))
+		if !ok {
+			return engine.ErrStale
+		}
+		return s.engine.FinishObserved(ctx, tx, j, res, runs)
+	})
+	if errors.Is(err, engine.ErrStale) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s.engine.AttemptEnded(ctx, r.AttemptID)
+	s.hub.All()
+	return nil
+}
+
+// Status 返回池现在不接 job 的原因（空表示可以接）。
+func (s *Service) Status(p *Pool) string {
+	_, known := s.factories[p.Provider]
+	snap := p.snapshot(known, time.Now())
+	return snap.Unusable()
+}

@@ -1,0 +1,124 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"connectrpc.com/connect"
+
+	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/managed"
+)
+
+const testPoolProvider = "fake"
+
+type noProvider struct{}
+
+func (noProvider) Submit(context.Context, managed.Submission) (managed.Submitted, error) {
+	return managed.Submitted{}, errors.New("测试中不提交")
+}
+
+func (noProvider) Observe(context.Context, string, string) (managed.Observation, error) {
+	return managed.Observation{State: managed.StateAbsent}, nil
+}
+func (noProvider) Cancel(context.Context, string) error { return nil }
+
+// withManaged 给测试环境接上托管池（Provider 不访问任何平台）。
+func (e *testEnv) withManaged() {
+	e.svc.managed = managed.New(managed.Config{PublicURL: "https://kiln.example.com", MasterKey: testMasterKey}, managed.Deps{
+		DB: e.db, Engine: e.svc.engine, Hub: e.svc.hub, Log: slog.New(slog.DiscardHandler),
+		Providers: map[string]managed.Factory{testPoolProvider: func(json.RawMessage, []byte) (managed.Provider, error) { return noProvider{}, nil }},
+	})
+}
+
+func poolMsg() *apiv1.ManagedPool {
+	return &apiv1.ManagedPool{
+		Key: "cloud", Provider: testPoolProvider, Enabled: true, Platforms: []string{"linux/amd64"}, Capabilities: []string{"services"},
+		Cpu: 2, MemoryBytes: 8 << 30, MaxConcurrent: 3, MonthlyMinutes: 2500, Config: `{"project":"p"}`,
+	}
+}
+
+func TestManagedPool(t *testing.T) {
+	e := newEnv(t)
+	e.withManaged()
+	const secret = "service-account-key-do-not-log"
+
+	got, err := e.svc.SetManagedPool(e.ctx, poolMsg(), []byte(secret), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Key != "cloud" || got.MaxConcurrent != 3 || got.MonthlyMinutes != 2500 || got.Unavailable != "" || got.UpdatedAt == 0 {
+		t.Fatalf("保存的池 = %+v", got)
+	}
+	var cfg map[string]string
+	if err := json.Unmarshal([]byte(got.Config), &cfg); err != nil || cfg["project"] != "p" {
+		t.Fatalf("config = %q，err=%v", got.Config, err)
+	}
+
+	// 不带凭据的更新保留已有的凭据；停用之后列表里给出原因
+	upd := poolMsg()
+	upd.Enabled, upd.MaxConcurrent = false, 5
+	if _, err := e.svc.SetManagedPool(e.ctx, upd, nil, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	pools, providers, err := e.svc.ListManagedPools(e.ctx)
+	if err != nil || len(pools) != 1 || len(providers) != 1 || providers[0] != testPoolProvider {
+		t.Fatalf("列表 = %+v，providers=%v，err=%v", pools, providers, err)
+	}
+	if pools[0].MaxConcurrent != 5 || !strings.Contains(pools[0].Unavailable, "已停用") {
+		t.Fatalf("更新后的池 = %+v", pools[0])
+	}
+
+	var audits int
+	var leaked bool
+	if err := e.db.QueryRow(e.ctx, `SELECT count(*), coalesce(bool_or(detail::text LIKE '%' || $1 || '%'), false) FROM audit_log
+		WHERE action LIKE 'managed_pool.%'`, secret).Scan(&audits, &leaked); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 2 || leaked {
+		t.Fatalf("审计记录 %d 条，凭据出现在其中：%v", audits, leaked)
+	}
+
+	if err := e.svc.DeleteManagedPool(e.ctx, "cloud", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	var notFound *PoolNotFoundError
+	if err := e.svc.DeleteManagedPool(e.ctx, "cloud", "alice"); !errors.As(err, &notFound) {
+		t.Fatalf("删除不存在的池：err = %v", err)
+	}
+}
+
+func TestManagedPoolRejects(t *testing.T) {
+	e := newEnv(t)
+	if _, _, err := e.svc.ListManagedPools(e.ctx); !errors.Is(err, errNoManaged) || managedCode(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("没有启用托管执行：err = %v", err)
+	}
+	e.withManaged()
+	for name, tc := range map[string]struct {
+		mutate func(*apiv1.ManagedPool)
+		cred   []byte
+	}{
+		"config 不是 JSON 对象": {func(p *apiv1.ManagedPool) { p.Config = `[1]` }, []byte("k")},
+		"config 为空":         {func(p *apiv1.ManagedPool) { p.Config = `` }, []byte("k")},
+		"凭据太长":              {func(*apiv1.ManagedPool) {}, make([]byte, maxPoolCredential+1)},
+		"新建没有凭据":            {func(*apiv1.ManagedPool) {}, nil},
+		"平台":                {func(p *apiv1.ManagedPool) { p.Platforms = []string{"darwin/arm64"} }, []byte("k")},
+	} {
+		m := poolMsg()
+		tc.mutate(m)
+		_, err := e.svc.SetManagedPool(e.ctx, m, tc.cred, "alice")
+		if !errors.Is(err, managed.ErrInvalid) || managedCode(err) != connect.CodeInvalidArgument {
+			t.Errorf("%s：err = %v，期望 ErrInvalid", name, err)
+		}
+	}
+	if _, err := e.svc.SetManagedPool(e.ctx, nil, []byte("k"), "alice"); !errors.Is(err, errPoolMissing) {
+		t.Errorf("缺少池：err = %v", err)
+	}
+	if pools, _, err := e.svc.ListManagedPools(e.ctx); err != nil || len(pools) != 0 {
+		t.Fatalf("无效的请求保存了池：%+v，err=%v", pools, err)
+	}
+}

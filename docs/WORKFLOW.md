@@ -132,7 +132,7 @@ jobs:
 | `toolcache` | 无 | `[{name, env}]`：每个 `(Runner, 执行身份, 仓库, 平台, name)` 一个持久目录，`env` 指向它。`name` 是安全的单段标识符（字母或数字开头，只含字母、数字、点、下划线和连字符，最长 64 字符，不含 `..`、路径分隔符和冒号）；`env` 是合法环境变量名（`[A-Za-z_][A-Za-z0-9_]*`，不以 `__` 开头），不能覆写 `PATH`、`HOME`、`TMPDIR`、`SHELL`、`IFS`、`ENV`、`BASH_ENV`、`LD_PRELOAD`、`LD_LIBRARY_PATH` 及 `LD_*`、`DYLD_*`、`GIT_*`、`KILN_*`、`__*` 前缀。**不计入 action key**，只用于会自校验缓存、支持并发的工具（如 `GOCACHE`） |
 | `services` | 无 | `{<服务名>: {image, env, command}}`，只用于带 `container:` 的 job；服务名与 `toolcache.name` 同一规则（字母或数字开头，只含字母、数字、点、下划线和连字符，最长 64 字符，不含 `..`）；`image`（含表达式展开后的结果）必须固定为 `@sha256:<64 位小写十六进制>`；按服务名访问；有 HEALTHCHECK 时等 healthy 再跑第一个 step（最多 2 分钟，超时或容器退出按 `infra.prepare` 失败，附服务最后几行日志）；`env` 不能引用 secret；镜像 digest、env、command 计入 action key |
 | `repositories` | 无 | 额外只读访问的仓库（`owner/name`，须同一 installation），拉私有依赖用；计入 action key |
-| `pool` | 无（任意） | 只在该 pool 的 Runner 上执行 |
+| `pool` | 无（任意） | 只在该 pool 的 Runner 或同名的托管池上执行 |
 | `host` | `default` | host profile 名，计入 action key；v0 不按指纹匹配 Runner |
 | `effects` | `false` | 声明有外部副作用：强制 `cache: false`，不命中缓存、也不与 action key 相同的 job 合并（各自执行）；step 开始后遇到基础设施错误或租约过期不自动重试，job 直接失败，确认外部状态后手动重跑。Kiln 只保证不自动重试，外部副作用是否幂等仍须由 workflow 自己保证 |
 | `release` | 无 | 发布 job，无 steps，Server 执行（配置见 #6.1） |

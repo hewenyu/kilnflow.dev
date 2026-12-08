@@ -46,8 +46,9 @@ func (e *Engine) Release(ctx context.Context, tx pgx.Tx, j *cistore.Job, message
 	return cicheck.EnqueueJob(ctx, e.outbox, tx, j)
 }
 
-// MarkStarted 记录托管执行实际开始（reserved、submitting、queued → running）：写 jobs.started_at（Check Run 变为 in_progress）
-// 并清空租约——之后它是否还在执行只能由 Provider 的观察和对账确定，Server 不在本地判定失联或超时（I11）。
+// MarkStarted 记录托管执行实际开始（reserved、submitting、queued、unknown → running）：写 jobs.started_at（Check Run 变为
+// in_progress）并清空租约——之后它是否还在执行只能由 Provider 的观察和对账确定，Server 不在本地判定失联或超时（I11）。
+// unknown 也接受：一次性 Runner 带着这次 attempt 的 token 来取任务，就是提交已经生效的证据。
 // attempt 不是 job 当前的、不是托管的或不在这些阶段时返回 ErrStale。调用方在提交后唤醒。
 func (e *Engine) MarkStarted(ctx context.Context, tx pgx.Tx, jobID, attemptID, epoch int64) error {
 	j, err := cistore.GetJob(ctx, tx, jobID, true)
@@ -58,8 +59,8 @@ func (e *Engine) MarkStarted(ctx context.Context, tx pgx.Tx, jobID, attemptID, e
 		return ErrStale
 	}
 	var pool string
-	err = tx.QueryRow(ctx, `UPDATE attempts SET phase='running' WHERE id=$1 AND epoch=$2 AND managed_pool IS NOT NULL
-		AND phase IN ('reserved', 'submitting', 'queued') AND outcome IS NULL RETURNING managed_pool`, attemptID, epoch).Scan(&pool)
+	err = tx.QueryRow(ctx, `UPDATE attempts SET phase='running', exec_started_at=now() WHERE id=$1 AND epoch=$2 AND managed_pool IS NOT NULL
+		AND phase IN ('reserved', 'submitting', 'queued', 'unknown') AND outcome IS NULL RETURNING managed_pool`, attemptID, epoch).Scan(&pool)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrStale
 	}
@@ -78,13 +79,14 @@ func (e *Engine) MarkStarted(ctx context.Context, tx pgx.Tx, jobID, attemptID, e
 	return cicheck.EnqueueJob(ctx, e.outbox, tx, j)
 }
 
-// markUnknown 把提交中或结果未知的托管 attempt 置为 unknown：attempt 不结束（outcome 仍为空），job 保持 running、继续占用配额，
-// 等待对账确认远端是否在执行（PLAN #32.6，I5）。
-func (e *Engine) markUnknown(ctx context.Context, tx pgx.Tx, j *cistore.Job, reason string) error {
+// MarkUnknown 把提交中或结果未知的托管 attempt 置为 unknown：attempt 不结束（outcome 仍为空），job 保持 running、继续占用配额，
+// 等待对账确认远端是否在执行（PLAN #32.6，I5）。已经开始执行（running）的不动：一次性 Runner 已经证明提交生效。
+func (e *Engine) MarkUnknown(ctx context.Context, tx pgx.Tx, j *cistore.Job, reason string) error {
 	if j.CurrentAttemptID == nil {
 		return ErrStale
 	}
-	tag, err := tx.Exec(ctx, `UPDATE attempts SET phase='unknown' WHERE id=$1 AND epoch=$2 AND outcome IS NULL`, *j.CurrentAttemptID, j.Epoch)
+	tag, err := tx.Exec(ctx, `UPDATE attempts SET phase='unknown' WHERE id=$1 AND epoch=$2 AND outcome IS NULL
+		AND phase IN ('submitting', 'unknown')`, *j.CurrentAttemptID, j.Epoch)
 	if err != nil {
 		return err
 	}
@@ -125,4 +127,89 @@ func (e *Engine) cancelReserved(ctx context.Context, tx pgx.Tx, j *cistore.Job, 
 	r, text := string(reason), reason.Text()
 	j.State, j.CancelReason, j.Reason, j.LeaseExpiresAt = store.JobCancelled, &r, &text, nil
 	return cicheck.EnqueueJob(ctx, e.outbox, tx, j)
+}
+
+// MarkSubmitting 写下提交意图（reserved → submitting）并保存 attempt token 的摘要：这之后外部调用可能已经发生，预留的租约
+// 清空，Server 不再在本地判断它是否活着（I11）。attempt 不是 job 当前的或不在 reserved 时返回 ErrStale。
+func (e *Engine) MarkSubmitting(ctx context.Context, tx pgx.Tx, jobID, attemptID, epoch int64, tokenHash []byte) error {
+	j, err := e.currentJob(ctx, tx, jobID, attemptID, epoch)
+	if err != nil {
+		return err
+	}
+	var pool string
+	err = tx.QueryRow(ctx, `UPDATE attempts SET phase='submitting', token_hash=$3, submitted_at=now() WHERE id=$1 AND epoch=$2
+		AND managed_pool IS NOT NULL AND phase='reserved' AND outcome IS NULL RETURNING managed_pool`, attemptID, epoch, tokenHash).Scan(&pool)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrStale
+	}
+	if err != nil {
+		return err
+	}
+	return e.setManagedReason(ctx, tx, j, "正在提交到"+cistore.ManagedPoolLabel+pool)
+}
+
+// MarkQueued 记录平台接受了这次执行（submitting、unknown → queued）和它在平台上的标识。一次性 Runner 已经开始执行
+// （running）时只记标识。attempt 不是 job 当前的或已经结束时返回 ErrStale。
+func (e *Engine) MarkQueued(ctx context.Context, tx pgx.Tx, jobID, attemptID, epoch int64, externalID, externalURL string) error {
+	j, err := e.currentJob(ctx, tx, jobID, attemptID, epoch)
+	if err != nil {
+		return err
+	}
+	var pool string
+	var queued bool
+	err = tx.QueryRow(ctx, `UPDATE attempts SET external_id=$3, external_url=nullif($4,''),
+			phase=CASE WHEN phase IN ('submitting', 'unknown') THEN 'queued' ELSE phase END
+		WHERE id=$1 AND epoch=$2 AND managed_pool IS NOT NULL AND phase IN ('submitting', 'unknown', 'queued', 'running') AND outcome IS NULL
+		RETURNING managed_pool, phase='queued'`, attemptID, epoch, externalID, externalURL).Scan(&pool, &queued)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrStale
+	}
+	if err != nil || !queued {
+		return err
+	}
+	return e.setManagedReason(ctx, tx, j, "已提交到"+cistore.ManagedPoolLabel+pool+"，等待开始执行")
+}
+
+// currentJob 锁住 job 并确认 (attemptID, epoch) 仍是它当前的 attempt、job 仍在运行；否则返回 ErrStale。
+func (e *Engine) currentJob(ctx context.Context, tx pgx.Tx, jobID, attemptID, epoch int64) (*cistore.Job, error) {
+	j, err := cistore.GetJob(ctx, tx, jobID, true)
+	if err != nil {
+		return nil, err
+	}
+	if j.State != store.JobRunning || j.Epoch != epoch || j.CurrentAttemptID == nil || *j.CurrentAttemptID != attemptID {
+		return nil, ErrStale
+	}
+	return j, nil
+}
+
+func (e *Engine) setManagedReason(ctx context.Context, tx pgx.Tx, j *cistore.Job, reason string) error {
+	if _, err := tx.Exec(ctx, `UPDATE jobs SET lease_expires_at=NULL, reason=$2 WHERE id=$1`, j.ID, reason); err != nil {
+		return err
+	}
+	j.Reason, j.LeaseExpiresAt = &reason, nil
+	return cicheck.EnqueueJob(ctx, e.outbox, tx, j)
+}
+
+// FinishObserved 按 Provider 的确认结束一个已经越过预留的托管 attempt（token 随之作废，见 applyFinish）。一次性 Runner 没有取走过任务
+// （提交被拒绝、对账确认平台上没有这次执行、排队过期、平台上结束了却没来取）时按普通的基础设施错误重排，有副作用的 job
+// 也可以重排；取走过任务而没有交回结果时，有副作用的 job 不自动重试。是否取走过在这个事务里按 attempt 当前的
+// exec_started_at 判断（j 已被调用方锁住，StartAttempt 与它互斥），不用调用方在锁外读到的阶段。与 FinishAttempt 不同，
+// 这里不会把 attempt 留在 unknown：平台已经确认它不在执行。lockedRuns、AttemptEnded 的约定与 FinishAttempt 相同。
+func (e *Engine) FinishObserved(ctx context.Context, tx pgx.Tx, j *cistore.Job, res AttemptResult, lockedRuns []int64) error {
+	exec, err := cistore.GetAttemptExec(ctx, tx, j.CurrentAttemptID)
+	if err != nil {
+		return err
+	}
+	if !exec.Submitted() {
+		return ErrStale
+	}
+	var ran bool
+	if err := tx.QueryRow(ctx, `SELECT exec_started_at IS NOT NULL FROM attempts WHERE id=$1`, *j.CurrentAttemptID).Scan(&ran); err != nil {
+		return err
+	}
+	state, reason := e.nextState(j, res)
+	if ran && res.Outcome == store.OutcomeInfraError && j.Effects && !j.CancelRequested {
+		state, reason = store.JobFailed, reasonManagedEffects+"（"+res.ErrClass+"："+res.Message+"）"
+	}
+	return e.applyFinish(ctx, tx, j, res, state, reason, lockedRuns)
 }

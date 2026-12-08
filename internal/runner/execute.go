@@ -59,6 +59,9 @@ func (j *job) execute(ctx context.Context) (res *jobResult) {
 
 // run 依次执行各阶段，返回结果 manifest 的 digest。
 func (e *execution) run(ctx context.Context) (string, error) {
+	if err := e.j.r.checkExecutor(e.j.spec.GetExecutor().GetKind()); err != nil {
+		return "", err
+	}
 	if err := e.fetchSecrets(ctx); err != nil {
 		return "", err
 	}
