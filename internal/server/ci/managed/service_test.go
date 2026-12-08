@@ -116,8 +116,8 @@ func TestHiddenThenVisible(t *testing.T) {
 }
 
 // TestStartedAttemptIsNotAbsent：提交结果不明、按标记一直查不到，但一次性 Runner 已经带着 token 来取过任务——执行确实存在。
-// 对账不把它当作"不存在"而作废重排（包括它在对账读完列表之后才来取任务的情形）；过了平台强制结束执行的时限仍没有结果，
-// 才按丢失结束。
+// 对账不把它当作"不存在"而作废重排（包括它在对账读完列表之后才来取任务的情形）；在平台上排队的时间也不算执行时间：
+// 排了很久才开始的执行不会一开始就被判超时。从开始执行算起超过 job 时限加余量仍没有结果，才按丢失结束。
 func TestStartedAttemptIsNotAbsent(t *testing.T) {
 	h := newHarness(t)
 	h.savePool()
@@ -125,7 +125,9 @@ func TestStartedAttemptIsNotAbsent(t *testing.T) {
 	h.prov.submitErr, h.prov.created, h.prov.hidden = errors.New("连接中断"), true, true
 	h.dispatch()
 	token := h.prov.submits[0].Token
-	h.submittedAgo(id, testAbsentAfter+time.Second)
+	// 在平台上排队的时间已经超过 job 的时限加余量，这时才开始执行
+	limit := testJobMinutes*time.Minute + defaultTimeoutMargin
+	h.submittedAgo(id, limit+5*time.Minute)
 	started := false
 	h.prov.onObserve = func() {
 		if !started {
@@ -136,14 +138,43 @@ func TestStartedAttemptIsNotAbsent(t *testing.T) {
 	h.reconcile()
 	h.reconcile()
 	if got := h.job(id); got.State != store.JobRunning || got.Outcome != "" || got.Attempts != 1 || !h.tokenValid(token) {
-		t.Fatalf("已经开始执行的 attempt 被当作不存在：%+v", got)
+		t.Fatalf("刚开始执行的 attempt 被结束了：%+v", got)
 	}
 
-	h.submittedAgo(id, testJobMinutes*time.Minute+defaultTimeoutMargin+time.Second)
+	h.exec(`UPDATE attempts SET exec_started_at=now() - make_interval(secs => $2) WHERE id=$1`, h.job(id).AttemptID, (limit - time.Minute).Seconds())
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobRunning || got.Outcome != "" {
+		t.Fatalf("执行时限之内被结束了：%+v", got)
+	}
+
+	h.exec(`UPDATE attempts SET exec_started_at=now() - make_interval(secs => $2) WHERE id=$1`, h.job(id).AttemptID, (limit + time.Second).Seconds())
 	h.exec(`UPDATE ci_managed_pools SET enabled=false`)
 	h.reconcile()
 	if got := h.job(id); got.State != store.JobPending || got.ErrClass != errClassLost || h.tokenValid(token) {
-		t.Fatalf("超过时限之后 job = %+v，期望按丢失结束并重排", got)
+		t.Fatalf("执行超过时限之后 job = %+v，期望按丢失结束并重排", got)
+	}
+}
+
+// TestVanishedByID：平台按标识也查不到一次执行。还没有被取走任务的直接按丢失结束、重排；已经取走任务的不因为查不到就结束。
+func TestVanishedByID(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	idle, busy := h.addJob(), h.addJob()
+	h.dispatch()
+	h.start(busy)
+	for _, id := range []int64{idle, busy} {
+		h.submittedAgo(id, testAbsentAfter+time.Second)
+	}
+	h.prov.mu.Lock()
+	clear(h.prov.builds)
+	h.prov.mu.Unlock()
+	h.exec(`UPDATE ci_managed_pools SET enabled=false`)
+	h.reconcile()
+	if got := h.job(idle); got.State != store.JobPending || got.ErrClass != errClassLost || got.HasToken {
+		t.Fatalf("没有取走任务的 job = %+v，期望按丢失结束并重排", got)
+	}
+	if got := h.job(busy); got.State != store.JobRunning || got.Outcome != "" || !got.HasToken {
+		t.Fatalf("已经取走任务的 job 被结束了：%+v", got)
 	}
 }
 

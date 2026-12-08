@@ -102,18 +102,7 @@ func (s *Service) reconcileOne(ctx context.Context, p *Pool, a *inflight) error 
 		if a.SinceSubmit <= s.cfg.AbsentAfter {
 			return nil
 		}
-		if a.ExternalID != "" {
-			res := engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassLost, Message: "平台上找不到这次执行（" + a.ExternalID + "）"}
-			return s.finish(ctx, a.Reservation, res, false)
-		}
-		// 按标记查不到不等于不存在：一次性 Runner 带着 token 来取过任务，执行就确实存在（平台的列表还没有收敛）。这样的
-		// attempt 不按"不存在"结束，等过了平台强制结束执行的时限仍没有结果，再按丢失结束。
-		if a.SinceSubmit > a.Timeout+s.cfg.TimeoutMargin {
-			res := engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassLost, Message: "托管执行超过时限仍没有交回结果，平台上按标记查不到它"}
-			return s.finish(ctx, a.Reservation, res, false)
-		}
-		res := engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassAbsent, Message: "提交结果不明，平台上没有这次执行"}
-		return s.finish(ctx, a.Reservation, res, true)
+		return s.finishUnseen(ctx, a)
 	case StateQueued, StateRunning:
 		if a.ExternalID != "" {
 			return nil
@@ -128,9 +117,27 @@ func (s *Service) reconcileOne(ctx context.Context, p *Pool, a *inflight) error 
 		s.hub.All()
 		return nil
 	case StateEnded:
-		return s.finish(ctx, a.Reservation, endResult(a, obs), false)
+		return s.finish(ctx, a.Reservation, endResult(a, obs))
 	}
 	return fmt.Errorf("Provider 返回了不认识的状态 %q", obs.State)
+}
+
+// finishUnseen 处理在平台上查不到的 attempt（提交结果不明、按标记查不到，或者按平台标识查不到）。查不到不等于不存在：
+// 一次性 Runner 带着 token 来取过任务，执行就确实存在。没有取过任务的直接结束；取过的不结束，直到从它开始执行算起超过
+// job 的时限加余量——平台到那时一定已经强制结束了它——才按丢失结束。排队的时间不算在执行时限里。
+func (s *Service) finishUnseen(ctx context.Context, a *inflight) error {
+	limit := a.Timeout + s.cfg.TimeoutMargin
+	return s.finishWith(ctx, a.Reservation, func(started bool, running time.Duration) (engine.AttemptResult, bool) {
+		switch {
+		case started && running <= limit:
+			return engine.AttemptResult{}, false
+		case started:
+			return engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassLost, Message: "托管执行超过时限仍没有交回结果，平台上查不到它"}, true
+		case a.ExternalID != "":
+			return engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassLost, Message: "平台上找不到这次执行（" + a.ExternalID + "）"}, true
+		}
+		return engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassAbsent, Message: "提交结果不明，平台上没有这次执行"}, true
+	})
 }
 
 // endResult 把平台上已经结束、却没有交回结果的执行换成 attempt 的结果。
