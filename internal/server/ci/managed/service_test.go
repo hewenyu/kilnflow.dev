@@ -115,6 +115,38 @@ func TestHiddenThenVisible(t *testing.T) {
 	}
 }
 
+// TestStartedAttemptIsNotAbsent：提交结果不明、按标记一直查不到，但一次性 Runner 已经带着 token 来取过任务——执行确实存在。
+// 对账不把它当作"不存在"而作废重排（包括它在对账读完列表之后才来取任务的情形）；过了平台强制结束执行的时限仍没有结果，
+// 才按丢失结束。
+func TestStartedAttemptIsNotAbsent(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.prov.submitErr, h.prov.created, h.prov.hidden = errors.New("连接中断"), true, true
+	h.dispatch()
+	token := h.prov.submits[0].Token
+	h.submittedAgo(id, testAbsentAfter+time.Second)
+	started := false
+	h.prov.onObserve = func() {
+		if !started {
+			started = true
+			h.start(id)
+		}
+	}
+	h.reconcile()
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobRunning || got.Outcome != "" || got.Attempts != 1 || !h.tokenValid(token) {
+		t.Fatalf("已经开始执行的 attempt 被当作不存在：%+v", got)
+	}
+
+	h.submittedAgo(id, testJobMinutes*time.Minute+defaultTimeoutMargin+time.Second)
+	h.exec(`UPDATE ci_managed_pools SET enabled=false`)
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobPending || got.ErrClass != errClassLost || h.tokenValid(token) {
+		t.Fatalf("超过时限之后 job = %+v，期望按丢失结束并重排", got)
+	}
+}
+
 // TestRejectedPausesPool：平台明确拒绝时 job 回到队列（平台上没有执行过，有副作用的 job 也可以重排）、token 作废、池暂停；
 // 暂停期间不再向它提交。
 func TestRejectedPausesPool(t *testing.T) {
@@ -293,8 +325,8 @@ func TestFinishedAttemptIsLeftAlone(t *testing.T) {
 	}
 	h.prov.set(s.tag(), Observation{State: StateEnded, End: EndExited})
 	h.reconcile()
-	if got := h.job(id); got.State != store.JobFailed || got.Outcome != string(store.OutcomeFailed) || h.prov.observes != 0 {
-		t.Fatalf("job = %+v，观察了 %d 次", got, h.prov.observes)
+	if got := h.job(id); got.State != store.JobFailed || got.Outcome != string(store.OutcomeFailed) || h.prov.observes != 0 || got.HasToken {
+		t.Fatalf("job = %+v，观察了 %d 次；交回结果之后 token 应已作废", got, h.prov.observes)
 	}
 }
 

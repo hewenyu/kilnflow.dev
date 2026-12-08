@@ -583,7 +583,8 @@ func (e *Engine) applyFinish(ctx context.Context, tx pgx.Tx, j *cistore.Job, res
 	isPublish := j.Kind == workflow.JobKindPublish
 	if j.CurrentAttemptID != nil {
 		// 非 publish 路径额外带上 epoch 条件：晚到的、属于旧 epoch 的结果不能结束当前的 attempt（结果只提交一次，I5）。
-		sql := `UPDATE attempts SET outcome=$2, error_class=nullif($3,''), exit_code=$4, message=nullif($5,''), finished_at=now()
+		// 托管 attempt 的 token 随 attempt 结束作废（不论怎么结束的）：它留在平台的执行记录里，不能在结束之后还能写日志。
+		sql := `UPDATE attempts SET outcome=$2, error_class=nullif($3,''), exit_code=$4, message=nullif($5,''), finished_at=now(), token_hash=NULL
 			WHERE id=$1 AND outcome IS NULL`
 		args := []any{*j.CurrentAttemptID, res.Outcome, res.ErrClass, res.ExitCode, res.Message}
 		if !isPublish {

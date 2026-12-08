@@ -380,7 +380,7 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 	case errors.As(err, &rejected):
 		log.Warn("平台拒绝了提交，暂停这个池", "err", err, "pause", s.cfg.RejectPause)
 		msg := "托管池 " + p.Key + " 拒绝了提交：" + rejected.Error()
-		if err := s.finish(rctx, r, engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassRejected, Message: msg}); err != nil {
+		if err := s.finish(rctx, r, engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassRejected, Message: msg}, false); err != nil {
 			log.Error("记录提交被拒绝失败，等待对账", "err", err)
 		}
 		if _, err := s.db.Exec(rctx, `UPDATE ci_managed_pools SET paused_until=now()+make_interval(secs => $2), last_error=$3 WHERE key=$1`,
@@ -419,8 +419,9 @@ func (s *Service) current(ctx context.Context, tx pgx.Tx, r scheduler.Reservatio
 	return j, nil
 }
 
-// finish 按平台的确认结束 r（engine.FinishObserved）；r 已经不是 job 当前的 attempt 时什么都不做。
-func (s *Service) finish(ctx context.Context, r scheduler.Reservation, res engine.AttemptResult) error {
+// finish 按平台的确认结束 r（engine.FinishObserved）；r 已经不是 job 当前的 attempt 时什么都不做。unlessStarted 为真时，
+// 一次性 Runner 已经取走任务的 attempt 也不结束：在锁住 job 之后判断，与 StartAttempt 互斥。
+func (s *Service) finish(ctx context.Context, r scheduler.Reservation, res engine.AttemptResult, unlessStarted bool) error {
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		runs, err := cistore.LockRunsOfJob(ctx, tx, r.JobID)
 		if err != nil {
@@ -429,6 +430,15 @@ func (s *Service) finish(ctx context.Context, r scheduler.Reservation, res engin
 		j, err := s.current(ctx, tx, r)
 		if err != nil {
 			return err
+		}
+		if unlessStarted {
+			var started bool
+			if err := tx.QueryRow(ctx, `SELECT exec_started_at IS NOT NULL FROM attempts WHERE id=$1`, r.AttemptID).Scan(&started); err != nil {
+				return err
+			}
+			if started {
+				return engine.ErrStale
+			}
 		}
 		return s.engine.FinishObserved(ctx, tx, j, res, runs)
 	})

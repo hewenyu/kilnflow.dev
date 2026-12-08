@@ -190,7 +190,7 @@ func (e *Engine) setManagedReason(ctx context.Context, tx pgx.Tx, j *cistore.Job
 	return cicheck.EnqueueJob(ctx, e.outbox, tx, j)
 }
 
-// FinishObserved 按 Provider 的确认结束一个已经越过预留的托管 attempt，并作废它的 token。一次性 Runner 没有取走过任务
+// FinishObserved 按 Provider 的确认结束一个已经越过预留的托管 attempt（token 随之作废，见 applyFinish）。一次性 Runner 没有取走过任务
 // （提交被拒绝、对账确认平台上没有这次执行、排队过期、平台上结束了却没来取）时按普通的基础设施错误重排，有副作用的 job
 // 也可以重排；取走过任务而没有交回结果时，有副作用的 job 不自动重试。是否取走过在这个事务里按 attempt 当前的
 // exec_started_at 判断（j 已被调用方锁住，StartAttempt 与它互斥），不用调用方在锁外读到的阶段。与 FinishAttempt 不同，
@@ -202,9 +202,6 @@ func (e *Engine) FinishObserved(ctx context.Context, tx pgx.Tx, j *cistore.Job, 
 	}
 	if !exec.Submitted() {
 		return ErrStale
-	}
-	if err := cistore.RevokeAttemptToken(ctx, tx, *j.CurrentAttemptID); err != nil {
-		return err
 	}
 	var ran bool
 	if err := tx.QueryRow(ctx, `SELECT exec_started_at IS NOT NULL FROM attempts WHERE id=$1`, *j.CurrentAttemptID).Scan(&ran); err != nil {

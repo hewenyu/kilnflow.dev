@@ -26,7 +26,7 @@ func NewAttemptToken(attemptID int64) (token string, hash []byte) {
 	return token, sum[:]
 }
 
-// AttemptOfToken 返回 token 对应的 attempt；格式不对、attempt 不存在或 token 已作废时 ok 为 false。
+// AttemptOfToken 返回 token 对应的 attempt；格式不对、attempt 不存在或 token 已作废（attempt 结束时摘要被清空）时 ok 为 false。
 func AttemptOfToken(ctx context.Context, q store.Querier, token string) (attemptID int64, ok bool, err error) {
 	id, ok := attemptIDOfToken(token)
 	if !ok {
@@ -55,10 +55,4 @@ func attemptIDOfToken(token string) (int64, bool) {
 	}
 	id, err := strconv.ParseInt(idText, 10, 64)
 	return id, err == nil && id > 0
-}
-
-// RevokeAttemptToken 作废 attempt 的 token：之后用它的调用都被拒绝。
-func RevokeAttemptToken(ctx context.Context, q store.Execer, attemptID int64) error {
-	_, err := q.Exec(ctx, `UPDATE attempts SET token_hash=NULL WHERE id=$1`, attemptID)
-	return err
 }

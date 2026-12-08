@@ -12,15 +12,18 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
 // inflight 是一个已经越过预留、还没有结束的托管 attempt。
 type inflight struct {
 	scheduler.Reservation
-	Pool            string
-	Phase           cistore.Phase
-	ExternalID      string
-	SinceSubmit     time.Duration
+	Pool        string
+	Phase       cistore.Phase
+	ExternalID  string
+	SinceSubmit time.Duration
+	// Timeout 是 job 的时限（平台按它加余量强制结束执行）。
+	Timeout         time.Duration
 	CancelRequested bool
 }
 
@@ -28,18 +31,20 @@ type inflight struct {
 // 结束平台上已经不在执行的。单个 attempt 的失败不影响其他的，下一轮再试。
 func (s *Service) Reconcile(ctx context.Context) error {
 	rows, err := s.db.Query(ctx, `SELECT a.job_id, a.id, a.epoch, a.managed_pool, a.phase, coalesce(a.external_id, ''),
-			coalesce(extract(epoch FROM now() - a.submitted_at), 0)::float8, j.cancel_requested
+			coalesce(extract(epoch FROM now() - a.submitted_at), 0)::float8,
+			CASE WHEN (j.spec->>'timeout_minutes')::int > 0 THEN (j.spec->>'timeout_minutes')::int ELSE $3 END, j.cancel_requested
 		FROM attempts a JOIN jobs j ON j.current_attempt_id=a.id AND j.epoch=a.epoch
 		WHERE a.managed_pool IS NOT NULL AND a.outcome IS NULL AND a.phase <> $1 AND j.state=$2 ORDER BY a.id`,
-		cistore.PhaseReserved, store.JobRunning)
+		cistore.PhaseReserved, store.JobRunning, workflow.DefaultTimeoutMinutes)
 	if err != nil {
 		return err
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (*inflight, error) {
 		var a inflight
 		var since float64
-		err := r.Scan(&a.JobID, &a.AttemptID, &a.Epoch, &a.Pool, &a.Phase, &a.ExternalID, &since, &a.CancelRequested)
-		a.SinceSubmit = time.Duration(since * float64(time.Second))
+		var minutes int
+		err := r.Scan(&a.JobID, &a.AttemptID, &a.Epoch, &a.Pool, &a.Phase, &a.ExternalID, &since, &minutes, &a.CancelRequested)
+		a.SinceSubmit, a.Timeout = time.Duration(since*float64(time.Second)), time.Duration(minutes)*time.Minute
 		return &a, err
 	})
 	if err != nil {
@@ -97,11 +102,18 @@ func (s *Service) reconcileOne(ctx context.Context, p *Pool, a *inflight) error 
 		if a.SinceSubmit <= s.cfg.AbsentAfter {
 			return nil
 		}
-		res := engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassAbsent, Message: "提交结果不明，平台上没有这次执行"}
 		if a.ExternalID != "" {
-			res.ErrClass, res.Message = errClassLost, "平台上找不到这次执行（"+a.ExternalID+"）"
+			res := engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassLost, Message: "平台上找不到这次执行（" + a.ExternalID + "）"}
+			return s.finish(ctx, a.Reservation, res, false)
 		}
-		return s.finish(ctx, a.Reservation, res)
+		// 按标记查不到不等于不存在：一次性 Runner 带着 token 来取过任务，执行就确实存在（平台的列表还没有收敛）。这样的
+		// attempt 不按"不存在"结束，等过了平台强制结束执行的时限仍没有结果，再按丢失结束。
+		if a.SinceSubmit > a.Timeout+s.cfg.TimeoutMargin {
+			res := engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassLost, Message: "托管执行超过时限仍没有交回结果，平台上按标记查不到它"}
+			return s.finish(ctx, a.Reservation, res, false)
+		}
+		res := engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassAbsent, Message: "提交结果不明，平台上没有这次执行"}
+		return s.finish(ctx, a.Reservation, res, true)
 	case StateQueued, StateRunning:
 		if a.ExternalID != "" {
 			return nil
@@ -116,7 +128,7 @@ func (s *Service) reconcileOne(ctx context.Context, p *Pool, a *inflight) error 
 		s.hub.All()
 		return nil
 	case StateEnded:
-		return s.finish(ctx, a.Reservation, endResult(a, obs))
+		return s.finish(ctx, a.Reservation, endResult(a, obs), false)
 	}
 	return fmt.Errorf("Provider 返回了不认识的状态 %q", obs.State)
 }

@@ -120,8 +120,12 @@ func TestStartAttempt(t *testing.T) {
 	if s := h.job(a.job); s.State != store.JobFailed {
 		t.Fatalf("job = %+v", s)
 	}
-	if _, err := h.client.Heartbeat(ctx, withAuth(a.token, &runnerv1.HeartbeatRequest{Ref: a.ref})); !rpcerr.IsStaleEpoch(err) {
-		t.Fatalf("结束之后的 Heartbeat：err = %v，期望 STALE_EPOCH", err)
+	// 交回结果之后 token 作废：它还留在平台的执行记录里，不能再往这次 attempt 的日志里写，也不能调别的接口
+	if _, err := h.client.AppendLog(ctx, withAuth(a.token, &runnerv1.AppendLogRequest{Ref: a.ref, Offset: 6, Data: []byte("late\n")})); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("结束之后的 AppendLog：err = %v，期望 Unauthenticated", err)
+	}
+	if _, err := h.client.Heartbeat(ctx, withAuth(a.token, &runnerv1.HeartbeatRequest{Ref: a.ref})); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("结束之后的 Heartbeat：err = %v，期望 Unauthenticated", err)
 	}
 }
 
@@ -239,9 +243,7 @@ func TestAttemptTokenRejected(t *testing.T) {
 		t.Fatalf("被拒绝的调用推进了 attempt：%s", a.phase())
 	}
 
-	if err := cistore.RevokeAttemptToken(ctx, h.db, a.ref.AttemptId); err != nil {
-		t.Fatal(err)
-	}
+	h.exec(`UPDATE attempts SET token_hash=NULL WHERE id=$1`, a.ref.AttemptId)
 	if _, err := a.start(testManagedPlatform); connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("作废之后的 StartAttempt：err = %v，期望 Unauthenticated", err)
 	}
