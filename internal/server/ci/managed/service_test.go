@@ -212,6 +212,23 @@ func TestEndedWithoutResult(t *testing.T) {
 	}
 }
 
+// TestStartDuringObserveCountsAsRan：对账读到 attempt 还在排队，平台答复之前一次性 Runner 取走了任务；平台随后答复已结束。
+// 是否执行过按结束时的事实判断，不按对账开始时读到的阶段：有副作用的 job 不自动重试。
+func TestStartDuringObserveCountsAsRan(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob(withEffects)
+	h.dispatch()
+	s := h.job(id)
+	h.prov.set(s.tag(), Observation{State: StateEnded, End: EndFailed})
+	h.prov.onObserve = func() { h.start(id) }
+	h.exec(`UPDATE ci_managed_pools SET enabled=false`)
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobFailed || got.AttemptID != s.AttemptID || !strings.Contains(got.Reason, "不自动重试") {
+		t.Fatalf("job = %+v，期望 failed（不自动重试）", got)
+	}
+}
+
 // TestCancelReachesPlatform：取消传给平台（还在平台上排队的执行没有一次性 Runner 可以通知）。
 func TestCancelReachesPlatform(t *testing.T) {
 	h := newHarness(t)
@@ -367,6 +384,43 @@ func TestCredentialLifecycle(t *testing.T) {
 		SELECT 'other', provider, platforms, cpu, memory_bytes, max_concurrent, config, ciphertext, wrapped_dek FROM ci_managed_pools WHERE key=$1`, testPool)
 	if _, err := credential(h.ctx, h.db, testMasterKey, "other"); err == nil {
 		t.Fatal("挪到别的池上的凭据被解开了")
+	}
+}
+
+// TestUpdateRefusedWhileInFlight：池有已经提交、还没结束的执行时，不能改 Provider、配置和凭据——对账要用提交时的那一份去平台上
+// 找它们；停用、并发上限这些可以改，原样再给一遍的凭据不算更换。执行结束之后都可以改。
+func TestUpdateRefusedWhileInFlight(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.dispatch()
+	h.start(id)
+	h.submittedAgo(id, testAbsentAfter+time.Second)
+
+	for name, tc := range map[string]struct {
+		opt  func(*Pool)
+		cred []byte
+	}{
+		"配置":       {func(p *Pool) { p.Config = []byte(`{"project":"next"}`) }, nil},
+		"Provider": {func(p *Pool) { p.Provider = "other" }, nil},
+		"凭据":       {func(*Pool) {}, []byte("another credential")},
+	} {
+		if err := h.svc.Save(h.ctx, pool(tc.opt), tc.cred); !errors.Is(err, ErrInUse) {
+			t.Errorf("在途时改%s：err = %v，期望 ErrInUse", name, err)
+		}
+	}
+	if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.Enabled, p.MaxConcurrent = false, 7 }), []byte("credential")); err != nil {
+		t.Fatalf("在途时停用并改并发上限（凭据原样）：%v", err)
+	}
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobRunning || got.Outcome != "" || !got.HasToken {
+		t.Fatalf("被拒绝的修改影响了在途的执行：%+v", got)
+	}
+
+	h.prov.set(h.job(id).tag(), Observation{State: StateEnded, End: EndExited})
+	h.reconcile()
+	if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.Config = []byte(`{"project":"next"}`) }), []byte("another credential")); err != nil {
+		t.Fatalf("执行结束之后修改：%v", err)
 	}
 }
 

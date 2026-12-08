@@ -1,6 +1,7 @@
 package managed
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -127,7 +128,8 @@ func (s *Service) Pools(ctx context.Context) ([]scheduler.ManagedPool, error) {
 	return out, nil
 }
 
-// Save 校验并保存一个池；credential 为 nil 时保留已有的凭据。配置和凭据交给 Provider 校验（不访问平台）。
+// Save 校验并保存一个池；cred 为 nil 时保留已有的凭据。配置和凭据交给 Provider 校验（不访问平台）。池有已经提交、还没结束的
+// 执行时不能改 Provider、配置和凭据（ErrInUse）。
 func (s *Service) Save(ctx context.Context, p *Pool, cred []byte) error {
 	if err := p.validate(); err != nil {
 		return err
@@ -136,16 +138,19 @@ func (s *Service) Save(ctx context.Context, p *Pool, cred []byte) error {
 	if !ok {
 		return fmt.Errorf("%w：不支持 Provider %q（可以用 %v）", ErrInvalid, p.Provider, s.ProviderNames())
 	}
-	check := cred
-	if check == nil {
-		old, err := credential(ctx, s.db, s.cfg.MasterKey, p.Key)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w：新建托管池必须提供凭据", ErrInvalid)
-		}
-		if err != nil {
-			return err
-		}
-		check = old
+	old, err := credential(ctx, s.db, s.cfg.MasterKey, p.Key)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) && cred == nil:
+		return fmt.Errorf("%w：新建托管池必须提供凭据", ErrInvalid)
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		return err
+	case cred == nil || bytes.Equal(cred, old):
+		// 原样再给一遍的凭据不算更换：池有在途执行时也可以用完整的命令改其他字段
+		cred = nil
+	}
+	check := old
+	if cred != nil {
+		check = cred
 	}
 	if _, err := f(p.Config, check); err != nil {
 		return fmt.Errorf("%w：%w", ErrInvalid, err)
@@ -352,7 +357,7 @@ func (s *Service) submit(ctx context.Context, p *Pool, r scheduler.Reservation) 
 	case errors.As(err, &rejected):
 		log.Warn("平台拒绝了提交，暂停这个池", "err", err, "pause", s.cfg.RejectPause)
 		msg := "托管池 " + p.Key + " 拒绝了提交：" + rejected.Error()
-		if err := s.finish(rctx, r, engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassRejected, Message: msg}, false); err != nil {
+		if err := s.finish(rctx, r, engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassRejected, Message: msg}); err != nil {
 			log.Error("记录提交被拒绝失败，等待对账", "err", err)
 		}
 		if _, err := s.db.Exec(rctx, `UPDATE ci_managed_pools SET paused_until=now()+make_interval(secs => $2), last_error=$3 WHERE key=$1`,
@@ -392,7 +397,7 @@ func (s *Service) current(ctx context.Context, tx pgx.Tx, r scheduler.Reservatio
 }
 
 // finish 按平台的确认结束 r（engine.FinishObserved）；r 已经不是 job 当前的 attempt 时什么都不做。
-func (s *Service) finish(ctx context.Context, r scheduler.Reservation, res engine.AttemptResult, ran bool) error {
+func (s *Service) finish(ctx context.Context, r scheduler.Reservation, res engine.AttemptResult) error {
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		runs, err := cistore.LockRunsOfJob(ctx, tx, r.JobID)
 		if err != nil {
@@ -402,7 +407,7 @@ func (s *Service) finish(ctx context.Context, r scheduler.Reservation, res engin
 		if err != nil {
 			return err
 		}
-		return s.engine.FinishObserved(ctx, tx, j, res, ran, runs)
+		return s.engine.FinishObserved(ctx, tx, j, res, runs)
 	})
 	if errors.Is(err, engine.ErrStale) {
 		return nil

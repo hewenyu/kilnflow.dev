@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
@@ -43,7 +44,7 @@ type Pool struct {
 // ErrInvalid 包装池配置的校验错误（内容给管理员看）。
 var ErrInvalid = errors.New("托管池配置无效")
 
-// ErrInUse 表示池还有没结束的执行，不能删除。
+// ErrInUse 表示池还有没结束的执行：不能删除，也不能改它的 Provider、配置和凭据。
 var ErrInUse = errors.New("托管池还有没结束的执行")
 
 var (
@@ -142,9 +143,24 @@ func (p *Pool) snapshot(known bool, now time.Time) scheduler.ManagedPool {
 	}
 }
 
-// savePool 写入池；credential 为 nil 时保留已有的凭据（新建时必须给）。
+// savePool 写入池；credential 为 nil 时保留已有的凭据（新建时必须给）。池有已经提交、还没结束的执行时，Provider、配置和
+// 凭据不能改（返回 ErrInUse）：对账要用提交时的那一份去平台上找它们，换了就会把还在执行的当成丢失。其他字段可以改。
 func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, credential []byte) error {
 	return db.Tx(ctx, func(tx pgx.Tx) error {
+		// 与预留、删除互斥：检查之后不会有新的预留用旧配置提交
+		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(p.Key)); err != nil {
+			return err
+		}
+		var relocated, submitted bool
+		err := tx.QueryRow(ctx, `SELECT p.provider <> $2 OR p.config <> $3::jsonb,
+				EXISTS (SELECT 1 FROM attempts a WHERE a.managed_pool=p.key AND a.outcome IS NULL AND a.phase <> $4)
+			FROM ci_managed_pools p WHERE p.key=$1`, p.Key, p.Provider, p.Config, cistore.PhaseReserved).Scan(&relocated, &submitted)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if submitted && (relocated || credential != nil) {
+			return fmt.Errorf("%w，不能改 Provider、配置或凭据：先停用这个池，等它们结束", ErrInUse)
+		}
 		if credential == nil {
 			tag, err := tx.Exec(ctx, `UPDATE ci_managed_pools SET provider=$2, enabled=$3, platforms=$4, capabilities=$5, cpu=$6, memory_bytes=$7,
 				max_concurrent=$8, monthly_minutes=$9, config=$10, paused_until=NULL, last_error='', updated_at=now() WHERE key=$1`,

@@ -111,7 +111,7 @@ func (s *Service) StartAttempt(ctx context.Context, req *connect.Request[runnerv
 		spec, err = s.buildJobSpec(ctx, tx, j, ref.AttemptId, ref.Epoch)
 		if errors.As(err, &bad) {
 			res := engine.AttemptResult{Outcome: store.OutcomeFailed, Message: "无法生成下发给 Runner 的 job：" + bad.Error()}
-			return s.engine.FinishObserved(ctx, tx, j, res, false, runs)
+			return s.engine.FinishObserved(ctx, tx, j, res, runs)
 		}
 		if err != nil {
 			return err

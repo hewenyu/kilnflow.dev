@@ -1,4 +1,4 @@
-// Package managed 把预留到托管池的 CI job 交给外部平台执行（docs/spec/04-ci-exec.md §2.3）：池的配置、提交、对账和
+// Package managed 把预留到托管池的 CI job 交给外部平台执行（docs/spec/11-ci-managed.md）：池的配置、提交、对账和
 // attempt token。平台只负责起一个一次性 Runner（kiln-runner attempt），执行语义与 Native Runner 相同。
 package managed
 

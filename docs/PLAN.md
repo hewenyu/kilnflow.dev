@@ -16,6 +16,7 @@
 | [07 [K-AI-CORE]](spec/07-ai-core.md) | AI 任务领域、仓库配置、独立审计、开发工作项状态机与返修（C21、C23） |
 | [08 [K-ORCA]](spec/08-orca.md) | Orca 执行节点、`kiln-orca` 连接器、恢复与工作区回收、`airunner.v2`、受管理工具链、按操作 git 凭据（C15） |
 | [10 [K-PRODUCT]](spec/10-product.md) | 产品定位、用户场景与 Dashboard 信息架构 |
+| [11 [K-CI-MANAGED]](spec/11-ci-managed.md) | 托管池、Provider 契约、attempt token、提交与对账、一次性 Runner |
 
 面向使用者的手册不在 `spec/`：workflow 语法见 [WORKFLOW.md](WORKFLOW.md)，部署与使用见 [DEPLOY.md](DEPLOY.md)，上传协议见 [UPLOAD-PROTOCOL.md](UPLOAD-PROTOCOL.md)，Dashboard 的视觉与组件契约见 [DESIGN.md](../DESIGN.md)，界面多语言见 [I18N.md](I18N.md)。
 

@@ -1,4 +1,4 @@
--- 托管执行的 Provider 契约（docs/spec/04-ci-exec.md #2.3）：托管池的配置，以及托管 attempt 提交到外部平台之后的记录。
+-- 托管执行的 Provider 契约（docs/spec/11-ci-managed.md）：托管池的配置，以及托管 attempt 提交到外部平台之后的记录。
 -- attempts.managed_pool 不加外键：删除池之后历史 attempt 仍显示它当时的 key。
 CREATE TABLE ci_managed_pools (
   key             text PRIMARY KEY CHECK (key ~ '^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$'),

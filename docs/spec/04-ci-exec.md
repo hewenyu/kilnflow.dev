@@ -71,14 +71,7 @@
 
 ### 2.4 托管池与 Provider
 
-托管 job 由平台起的一次性 Runner（`kiln-runner attempt`）执行，取到 `JobSpec` 之后的代码与 Native 相同。
-
-* **attempt token**：`kiln-attempt-<attempt>-<随机串>`，Server 只存 SHA-256。只能调自己那一次 attempt 的执行接口，不能 `Enroll`、`Authenticate`、`Acquire`；`FinishObserved` 结束 attempt 时作废。`StartAttempt` 校验平台、返回 `JobSpec` 并把 attempt 置为 `running`（`unknown` 也接受）。
-* **Provider 契约**：`Submit`（同一个标记 `kiln-a<attempt>-e<epoch>` 至多一次）、`Observe`（按平台标识，没有时按标记）、`Cancel`。只有 `RejectedError`（平台明确没有创建）让 job 按 infra 错误重排并暂停该池 5 分钟；其余错误转 `unknown`。
-* **派发**：`Reserve` → `MarkSubmitting`（存 token 摘要、清空租约）→ `Submit` → `MarkQueued`。
-* **对账**（每 15 秒，只看越过预留、未结束的 attempt）：停在 `submitting` 超过提交时限的转 `unknown`；按标记查到的补记平台标识；取消传给平台；平台上已结束而没有 `Complete` 的由 `FinishObserved` 结束。没有执行过的（提交 5 分钟后仍查不到、排队过期）可以重排；执行过的 `effects` job 不自动重试。
-* **池**（表 `ci_managed_pools`）：只接 `oci` executor 的 linux job，`pool:` 可以指向它的 key。凭据信封加密，AAD 绑定 key。每月用量按执行时长估算，达到 `monthly_minutes` 后不接 job。有未结束 attempt 的池不能删除。
-* **`gcp-cloudbuild`**：一次执行是一个 build、一个 step，job 容器是它的兄弟容器；只有 `linux/amd64`。
+托管池的配置、attempt token、提交与对账见 [11 [K-CI-MANAGED]](11-ci-managed.md)。
 
 
 ---

@@ -377,7 +377,7 @@ kiln pool list                # 本月用量、现在不接 job 的原因
 kiln pool delete --key cloud  # 还有没结束的执行时拒绝
 ```
 
-`runner_image` 用与 Server 同版本的 `kiln-runner` 镜像，按 digest 固定。`pool.json` 还可以写 `machine_type`（不写是 `E2_STANDARD_2`，Cloud Build 的免费分钟只对它有效）和 `service_account`（build 使用的服务账号；写了它就要同时写 `logging`: `CLOUD_LOGGING_ONLY` 或 `logs_bucket`）。`--cpu`、`--memory` 填机型的规格。`set` 整体覆盖，不带 `--credential` 时保留已有的 key。
+`runner_image` 用与 Server 同版本的 `kiln-runner` 镜像，按 digest 固定。`pool.json` 还可以写 `machine_type`（不写是 `E2_STANDARD_2`，Cloud Build 的免费分钟只对它有效）和 `service_account`（build 使用的服务账号；写了它就要同时写 `logging`: `CLOUD_LOGGING_ONLY` 或 `logs_bucket`）。`--cpu`、`--memory` 填机型的规格。`set` 整体覆盖，不带 `--credential` 时保留已有的 key。池有已提交、没结束的执行时不能改 `--provider`、`--config` 和 key：先加 `--disabled` 停用，等它们结束。
 
 - 每次执行都是一台新机器：源码、runtime、job 镜像都重新拉取，从 Docker Hub 匿名拉取可能被限流。
 - `--monthly-minutes` 用完后这个池本月不再接 job。用量按执行时长估算，以 GCP 的账单为准。

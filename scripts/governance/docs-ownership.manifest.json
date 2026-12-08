@@ -26,14 +26,19 @@
         "internal/server/ci/engine/**",
         "internal/server/ci/scheduler/**",
         "internal/server/ci/runnerapi/**",
-        "internal/server/ci/managed/**",
-        "internal/cloudbuild/**",
         "internal/server/gitcred/**",
         "internal/runner/**",
         "proto/kiln/runner/**"
       ],
       "exclude": ["**/*_test.go"],
       "docs": ["docs/spec/04-ci-exec.md"]
+    },
+    {
+      "id": "ci-managed",
+      "paths": ["internal/server/ci/managed/**", "internal/cloudbuild/**", "internal/runner/attempt.go", "deploy/runner.Dockerfile"],
+      "exclude": ["**/*_test.go"],
+      "docs": ["docs/spec/11-ci-managed.md", "docs/DEPLOY.md"],
+      "read": ["docs/spec/04-ci-exec.md"]
     },
     {
       "id": "ci-store",

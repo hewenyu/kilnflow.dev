@@ -58,6 +58,8 @@ type fakeProvider struct {
 	builds   map[string]*fakeBuild
 	cancels  []string
 	observes int
+	// onObserve 在 Observe 返回之前调用（不持锁）：模拟对账读完列表之后、平台答复之前发生的事。
+	onObserve func()
 }
 
 func newFakeProvider() *fakeProvider { return &fakeProvider{builds: map[string]*fakeBuild{}} }
@@ -76,6 +78,9 @@ func (f *fakeProvider) Submit(_ context.Context, s Submission) (Submitted, error
 }
 
 func (f *fakeProvider) Observe(_ context.Context, tag, externalID string) (Observation, error) {
+	if f.onObserve != nil {
+		f.onObserve()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.observes++
@@ -134,18 +139,21 @@ func (h *harness) restart() {
 		engine.Deps{DB: h.db, CAS: &cas.FSStore{Root: h.t.TempDir()}, Outbox: ob, Hub: hub, Log: log})
 	h.svc = New(Config{PublicURL: testPublicURL, MasterKey: testMasterKey, AbsentAfter: testAbsentAfter}, Deps{
 		DB: h.db, Engine: h.eng, Hub: hub, Log: log,
-		Providers: map[string]Factory{testProvider: func(cfg json.RawMessage, _ []byte) (Provider, error) {
-			var c struct{ Bad bool }
-			if err := json.Unmarshal(cfg, &c); err != nil || c.Bad {
-				return nil, errors.New("配置被 Provider 拒绝")
-			}
-			return h.prov, nil
-		}},
+		Providers: map[string]Factory{testProvider: h.factory, "other": h.factory},
 	})
 	r := scheduler.New(scheduler.Config{LeaseTTL: testLeaseTTL}, scheduler.Deps{DB: h.db, Engine: h.eng, Outbox: ob, Managed: h.svc, Log: log})
 	h.svc.Bind(r, func(context.Context, store.Querier, *cistore.Job, int64, int64) (struct{}, error) {
 		return struct{}{}, nil
 	})
+}
+
+// factory 是测试中的 Provider 构造函数：配置里 bad 为真时拒绝，否则都返回同一个 fakeProvider。
+func (h *harness) factory(cfg json.RawMessage, _ []byte) (Provider, error) {
+	var c struct{ Bad bool }
+	if err := json.Unmarshal(cfg, &c); err != nil || c.Bad {
+		return nil, errors.New("配置被 Provider 拒绝")
+	}
+	return h.prov, nil
 }
 
 func (h *harness) next() int64 { return h.seq.Add(1) }

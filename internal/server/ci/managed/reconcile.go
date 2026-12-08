@@ -24,8 +24,6 @@ type inflight struct {
 	CancelRequested bool
 }
 
-func (a *inflight) started() bool { return a.Phase == cistore.PhaseRunning }
-
 // Reconcile 用平台的观察推进在途的托管 attempt（只看越过预留、还没有结束的）：补上提交时没拿到的平台标识，把取消传给平台，
 // 结束平台上已经不在执行的。单个 attempt 的失败不影响其他的，下一轮再试。
 func (s *Service) Reconcile(ctx context.Context) error {
@@ -103,7 +101,7 @@ func (s *Service) reconcileOne(ctx context.Context, p *Pool, a *inflight) error 
 		if a.ExternalID != "" {
 			res.ErrClass, res.Message = errClassLost, "平台上找不到这次执行（"+a.ExternalID+"）"
 		}
-		return s.finish(ctx, a.Reservation, res, a.started())
+		return s.finish(ctx, a.Reservation, res)
 	case StateQueued, StateRunning:
 		if a.ExternalID != "" {
 			return nil
@@ -118,28 +116,27 @@ func (s *Service) reconcileOne(ctx context.Context, p *Pool, a *inflight) error 
 		s.hub.All()
 		return nil
 	case StateEnded:
-		res, ran := endResult(a, obs)
-		return s.finish(ctx, a.Reservation, res, ran)
+		return s.finish(ctx, a.Reservation, endResult(a, obs))
 	}
 	return fmt.Errorf("Provider 返回了不认识的状态 %q", obs.State)
 }
 
-// endResult 把平台上已经结束、却没有交回结果的执行换成 attempt 的结果，以及平台上是否执行过。
-func endResult(a *inflight, obs Observation) (engine.AttemptResult, bool) {
+// endResult 把平台上已经结束、却没有交回结果的执行换成 attempt 的结果。
+func endResult(a *inflight, obs Observation) engine.AttemptResult {
 	detail := ""
 	if obs.Detail != "" {
 		detail = "：" + obs.Detail
 	}
 	switch obs.End {
 	case EndTimedOut:
-		return engine.AttemptResult{Outcome: store.OutcomeTimedOut, ErrClass: errClassTimeout, Message: "超时（平台判定）"}, a.started()
+		return engine.AttemptResult{Outcome: store.OutcomeTimedOut, ErrClass: errClassTimeout, Message: "超时（平台判定）"}
 	case EndCancelled:
 		if a.CancelRequested {
-			return engine.AttemptResult{Outcome: store.OutcomeCancelled, Message: "已取消"}, a.started()
+			return engine.AttemptResult{Outcome: store.OutcomeCancelled, Message: "已取消"}
 		}
-		return engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassLost, Message: "执行在平台上被取消" + detail}, a.started()
+		return engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassLost, Message: "执行在平台上被取消" + detail}
 	case EndExpired:
-		return engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassExpired, Message: "在平台上排队太久，没有执行" + detail}, false
+		return engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassExpired, Message: "在平台上排队太久，没有执行" + detail}
 	}
-	return engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassLost, Message: "托管执行已经结束，没有交回结果" + detail}, a.started()
+	return engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassLost, Message: "托管执行已经结束，没有交回结果" + detail}
 }

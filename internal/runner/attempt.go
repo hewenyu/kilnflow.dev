@@ -43,10 +43,13 @@ func RunAttempt(ctx context.Context, cfg *Config, server, token string, log *slo
 	return r.runAttempt(ctx)
 }
 
-// newAttemptRunner 创建一次性 Runner：没有注册身份，只提供 oci executor。
+// newAttemptRunner 创建一次性 Runner：没有注册身份，只提供 oci executor。它接哪些 job 由托管池声明的能力决定（调度已经
+// 按它过滤），不看数据目录里有没有 config.toml：BuildKit 总是开启。
 func newAttemptRunner(cfg *Config, c *runnerkit.Client, log *slog.Logger, host hostInfo, exe string) *Runner {
 	host.executors = slices.DeleteFunc(slices.Clone(host.executors), func(e string) bool { return e == string(workflow.ExecutorHost) })
-	r := newRunnerWith(cfg, &State{Name: attemptRunnerName()}, c, log, host, exe)
+	attemptCfg := *cfg
+	attemptCfg.Buildkit = true
+	r := newRunnerWith(&attemptCfg, &State{Name: attemptRunnerName()}, c, log, host, exe)
 	r.requireExecutor = true
 	return r
 }

@@ -18,7 +18,7 @@ const (
 	secondsPerMin   = 60
 )
 
-// pool 管理托管池（docs/spec/04-ci-exec.md #2.3）：set 整体覆盖一个池（--credential 不给时保留已有的凭据）、list、delete。
+// pool 管理托管池（docs/spec/11-ci-managed.md）：set 整体覆盖一个池（--credential 不给时保留已有的凭据）、list、delete。
 // Provider 的配置和平台凭据从文件读取，不出现在命令行里。
 func (a *app) pool(ctx context.Context, args []string) error {
 	sub, rest := splitSub(args)

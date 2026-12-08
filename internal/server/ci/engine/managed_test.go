@@ -394,7 +394,7 @@ func TestFinishObservedNeedsSubmitted(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return e.eng.FinishObserved(e.ctx, tx, j, AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: "infra.x"}, false, runs)
+		return e.eng.FinishObserved(e.ctx, tx, j, AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: "infra.x"}, runs)
 	})
 	if !errors.Is(err, ErrStale) {
 		t.Fatalf("err = %v，期望 ErrStale", err)

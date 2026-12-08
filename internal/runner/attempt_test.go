@@ -239,3 +239,27 @@ func TestRunAttemptShutdown(t *testing.T) {
 	got, log := completedJob(fs, 1)
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_INFRA_ERROR, classRunnerShutdown)
 }
+
+// 一次性 Runner 接哪些 job 由托管池声明的能力决定：数据目录里没有 config.toml（buildkit 默认关闭）也执行需要 BuildKit 的 job。
+func TestRunAttemptBuildkit(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	docker, calls := fakeDocker(t)
+	r := newTestAttemptRunner(t, fs, docker)
+	const buildkit = "moby/buildkit@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	spec := ociAttempt(1, bash("build", "true"))
+	spec.Executor.BuildkitImage = buildkit
+	fs.attemptSpec = spec
+
+	if err := r.runAttempt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, log := completedJob(fs, 1)
+	if strings.Contains(got.GetMessage()+log, "没有开启") {
+		t.Fatalf("一次性 Runner 拒绝了需要 BuildKit 的 job：%s\n%s", got.GetMessage(), log)
+	}
+	b, err := os.ReadFile(calls)
+	if err != nil || !strings.Contains(string(b), buildkit) {
+		t.Fatalf("没有用到 BuildKit 镜像：err=%v\n%s", err, b)
+	}
+}

@@ -280,7 +280,7 @@ type AdminServiceClient interface {
 	CancelRunnerUpgrade(context.Context, *connect.Request[v1.CancelRunnerUpgradeRequest]) (*connect.Response[v1.CancelRunnerUpgradeResponse], error)
 	// CheckRunnerUpgrade 让 Runner 立即查询最新版本（runner 为空表示全部没有吊销的 Runner）。
 	CheckRunnerUpgrade(context.Context, *connect.Request[v1.CheckRunnerUpgradeRequest]) (*connect.Response[v1.CheckRunnerUpgradeResponse], error)
-	// 托管池（docs/spec/04-ci-exec.md #2.3）：把 job 交给外部平台执行的资源；平台凭据只写不读。
+	// 托管池（docs/spec/11-ci-managed.md）：把 job 交给外部平台执行的资源；平台凭据只写不读。
 	ListManagedPools(context.Context, *connect.Request[v1.ListManagedPoolsRequest]) (*connect.Response[v1.ListManagedPoolsResponse], error)
 	// SetManagedPool 新建或覆盖一个托管池：配置交给 Provider 校验，不访问平台。
 	SetManagedPool(context.Context, *connect.Request[v1.SetManagedPoolRequest]) (*connect.Response[v1.SetManagedPoolResponse], error)
@@ -1105,7 +1105,7 @@ type AdminServiceHandler interface {
 	CancelRunnerUpgrade(context.Context, *connect.Request[v1.CancelRunnerUpgradeRequest]) (*connect.Response[v1.CancelRunnerUpgradeResponse], error)
 	// CheckRunnerUpgrade 让 Runner 立即查询最新版本（runner 为空表示全部没有吊销的 Runner）。
 	CheckRunnerUpgrade(context.Context, *connect.Request[v1.CheckRunnerUpgradeRequest]) (*connect.Response[v1.CheckRunnerUpgradeResponse], error)
-	// 托管池（docs/spec/04-ci-exec.md #2.3）：把 job 交给外部平台执行的资源；平台凭据只写不读。
+	// 托管池（docs/spec/11-ci-managed.md）：把 job 交给外部平台执行的资源；平台凭据只写不读。
 	ListManagedPools(context.Context, *connect.Request[v1.ListManagedPoolsRequest]) (*connect.Response[v1.ListManagedPoolsResponse], error)
 	// SetManagedPool 新建或覆盖一个托管池：配置交给 Provider 校验，不访问平台。
 	SetManagedPool(context.Context, *connect.Request[v1.SetManagedPoolRequest]) (*connect.Response[v1.SetManagedPoolResponse], error)
