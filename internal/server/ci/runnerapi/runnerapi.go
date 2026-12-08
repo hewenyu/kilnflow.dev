@@ -207,11 +207,15 @@ func (s *Service) dependency(ctx context.Context, repo *store.Repo, name string)
 }
 
 // FetchCredentials 为 attempt 签发源码 token（只读，限定在 job 用到的仓库），并下发 job 引用的 secret。只给旧版 Runner：
-// 新版 Runner 用 FetchSecrets 和按操作签发的 IssueGitToken（PLAN #8.4）。
+// 新版 Runner 用 FetchSecrets 和按操作签发的 IssueGitToken（PLAN #8.4）。attempt token 不能用它：这里签出的 token 覆盖 job
+// 的全部仓库、不经签发登记，attempt 结束后不会被吊销。
 func (s *Service) FetchCredentials(ctx context.Context, req *connect.Request[runnerv1.FetchCredentialsRequest]) (*connect.Response[runnerv1.FetchCredentialsResponse], error) {
 	who, err := s.authorize(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if who.managed() {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("attempt token 不能调用 FetchCredentials：源码凭据用 IssueGitToken 按操作签发"))
 	}
 	c, err := s.credentialJob(ctx, who, req.Msg.Ref)
 	if err != nil {

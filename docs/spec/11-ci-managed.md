@@ -12,7 +12,7 @@
 
 托管 job 由平台起的一次性 Runner（`kiln-runner attempt`）执行，取到 `JobSpec` 之后的代码与 Native 相同；它总是开启 BuildKit，接哪些 job 由池声明的能力决定。
 
-* **attempt token**：`kiln-attempt-<attempt>-<随机串>`，Server 只存 SHA-256。只能调自己那一次 attempt 的执行接口，不能 `Enroll`、`Authenticate`、`Acquire`；`FinishObserved` 结束 attempt 时作废。`StartAttempt` 校验平台、返回 `JobSpec` 并把 attempt 置为 `running`（`unknown` 也接受）。
+* **attempt token**：`kiln-attempt-<attempt>-<随机串>`，Server 只存 SHA-256。只能调自己那一次 attempt 的执行接口，不能 `Enroll`、`Authenticate`、`Acquire`，也不能调旧版 Runner 的 `FetchCredentials`（源码凭据只经 `IssueGitToken` 按操作签发、随 attempt 结束吊销）；`FinishObserved` 结束 attempt 时作废。`StartAttempt` 校验平台、返回 `JobSpec` 并把 attempt 置为 `running`（`unknown` 也接受）。
 * **Provider 契约**：`Submit`（同一个标记 `kiln-a<attempt>-e<epoch>` 至多一次）、`Observe`（按平台标识，没有时按标记）、`Cancel`。只有 `RejectedError`（平台明确没有创建）让 job 按 infra 错误重排并暂停该池 5 分钟；其余错误转 `unknown`。
 * **派发**：`Reserve` → `MarkSubmitting`（存 token 摘要、清空租约）→ `Submit` → `MarkQueued`。写提交意图的事务持有池的 advisory lock，并在锁内重新读取池的配置，`Submit` 只用这一份；保存、删除池也在这把锁之下，所以提交与之后的对账用的是同一份配置。池已停用或删除时预留不提交，到期后撤销。
 * **对账**（每 15 秒，只看越过预留、未结束的 attempt）：停在 `submitting` 超过提交时限的转 `unknown`；按标记查到的补记平台标识；取消传给平台；平台上已结束而没有 `Complete` 的由 `FinishObserved` 结束：一次性 Runner 没取走过任务的可以重排，取走过的 `effects` job 不自动重试（在结束事务内按 `exec_started_at` 判断）。提交 5 分钟后仍查不到的按不存在处理。

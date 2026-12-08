@@ -93,7 +93,7 @@ type RunnerServiceClient interface {
 	Complete(context.Context, *connect.Request[v1.CompleteRequest]) (*connect.Response[v1.CompleteResponse], error)
 	// 托管执行的一次性 Runner 用 attempt token（Authorization: Bearer kiln-attempt-…）取这次 attempt 的 JobSpec，Server 同时
 	// 记录执行开始。token 只对它的那一次 attempt 有效，可以调 FetchSecrets 之后的执行接口，不能调 Enroll、Authenticate、
-	// Acquire。重复调用返回同一份 JobSpec。
+	// Acquire、FetchCredentials。重复调用返回同一份 JobSpec。
 	StartAttempt(context.Context, *connect.Request[v1.StartAttemptRequest]) (*connect.Response[v1.StartAttemptResponse], error)
 }
 
@@ -295,7 +295,7 @@ type RunnerServiceHandler interface {
 	Complete(context.Context, *connect.Request[v1.CompleteRequest]) (*connect.Response[v1.CompleteResponse], error)
 	// 托管执行的一次性 Runner 用 attempt token（Authorization: Bearer kiln-attempt-…）取这次 attempt 的 JobSpec，Server 同时
 	// 记录执行开始。token 只对它的那一次 attempt 有效，可以调 FetchSecrets 之后的执行接口，不能调 Enroll、Authenticate、
-	// Acquire。重复调用返回同一份 JobSpec。
+	// Acquire、FetchCredentials。重复调用返回同一份 JobSpec。
 	StartAttempt(context.Context, *connect.Request[v1.StartAttemptRequest]) (*connect.Response[v1.StartAttemptResponse], error)
 }
 

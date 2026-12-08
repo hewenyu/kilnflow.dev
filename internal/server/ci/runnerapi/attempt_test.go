@@ -204,6 +204,13 @@ func TestAttemptTokenScope(t *testing.T) {
 		t.Fatalf("b 被别人的 token 结束了：%+v", s)
 	}
 
+	// 给旧版 Runner 保留的 FetchCredentials 签出的是 job 级、不会随 attempt 结束吊销的源码 token：attempt token 连自己的 attempt 也不能用它
+	if _, err := h.client.FetchCredentials(ctx, withAuth(a.token, &runnerv1.FetchCredentialsRequest{Ref: a.ref})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("attempt token 调 FetchCredentials：err = %v，期望 PermissionDenied", err)
+	}
+	if _, err := h.client.FetchSecrets(ctx, withAuth(a.token, &runnerv1.FetchSecretsRequest{Ref: a.ref})); err != nil {
+		t.Fatalf("attempt token 对自己的 attempt 调 FetchSecrets：%v", err)
+	}
 	if _, err := h.client.Acquire(ctx, withAuth(a.token, &runnerv1.AcquireRequest{MaxJobs: 1})); connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("attempt token 调 Acquire：err = %v，期望 Unauthenticated", err)
 	}
