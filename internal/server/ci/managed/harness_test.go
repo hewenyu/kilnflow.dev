@@ -195,6 +195,15 @@ func (h *harness) savePool(opts ...func(*Pool)) {
 	}
 }
 
+// resave 在默认的 8 CPU 池上应用 opts 后保存（不换凭据）。
+func (h *harness) resave(opts ...func(*Pool)) {
+	h.t.Helper()
+	all := append([]func(*Pool){func(p *Pool) { p.PerJob.CPU = 8 }}, opts...)
+	if err := h.svc.Save(h.ctx, pool(all...), nil); err != nil {
+		h.t.Fatalf("修改托管池：%v", err)
+	}
+}
+
 // addJob 创建一个仓库、一个 active 的 run 和其中一个排队已久的 pending job（linux/amd64、oci、1 CPU / 1 GiB），返回 job ID。
 func (h *harness) addJob(opts ...func(*workflow.Spec)) int64 {
 	h.t.Helper()

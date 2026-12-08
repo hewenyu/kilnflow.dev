@@ -40,9 +40,6 @@ const (
 	errClassTimeout  = "timeout"
 )
 
-// errPoolGone 表示写提交意图时池已经被删除或停用。
-var errPoolGone = errors.New("托管池已删除或停用")
-
 // Config 是 Service 的配置；时间为零值时用默认值。
 type Config struct {
 	// PublicURL 是一次性 Runner 连接 Server 的地址。
@@ -307,31 +304,38 @@ func (s *Service) dispatchPool(ctx context.Context, p *Pool) (time.Time, error) 
 }
 
 // submit 把池 key 的一个预留提交给平台（至多一次）：先写下意图和 token，再调用平台，最后按结果推进。返回 true 表示平台拒绝了
-// 提交、池已暂停，这一轮不再向它提交（剩下的预留到期后撤销，回到队列）。
+// 提交、池已暂停，这一轮不再向它提交（剩下的预留在下一轮复核时撤销，或者到期后撤销）。
 //
 // 提交用的池配置在写下意图的事务里、在池的锁之下重新读取，不用调用方在锁外读到的快照：保存配置（savePool）也在这把锁之下，
-// 并且在有已提交的 attempt 时拒绝改 Provider、配置和凭据，所以提交和之后的对账用的一定是同一份。
+// 并且在有已提交的 attempt 时拒绝改 Provider、配置和凭据，所以提交和之后的对账用的一定是同一份。预留之后池可能已经改了
+// （规格、平台、能力、停用、删除）：按读到的配置用调度的同一套规则复核，job 不再放得下时撤销预留（engine.Release），它按
+// 原来的排队位置重新调度。
 func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservation) (paused bool) {
 	log := s.log.With("pool", key, "job", r.JobID, "attempt", r.AttemptID)
 	token, hash := cistore.NewAttemptToken(r.AttemptID)
 	var (
 		timeout time.Duration
 		p       *Pool
+		// released 非空时预留已撤销，内容是原因。
+		released string
 	)
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		released = ""
 		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(key)); err != nil {
 			return err
 		}
-		var err error
+		if _, err := cistore.LockRunsOfJob(ctx, tx, r.JobID); err != nil {
+			return err
+		}
+		j, err := s.current(ctx, tx, r)
+		if err != nil {
+			return err
+		}
 		if p, err = GetPool(ctx, tx, key); err != nil {
 			return err
 		}
-		if p == nil || !p.Enabled {
-			return errPoolGone
-		}
-		j, err := cistore.GetJob(ctx, tx, r.JobID, false)
-		if err != nil {
-			return err
+		if released = s.unfit(p, key, j); released != "" {
+			return s.engine.Release(ctx, tx, j, released)
 		}
 		minutes := j.Spec.TimeoutMinutes
 		if minutes <= 0 {
@@ -343,15 +347,15 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 	if errors.Is(err, engine.ErrStale) {
 		return false
 	}
-	if errors.Is(err, errPoolGone) {
-		log.Info("托管池已删除或停用，不提交；预留到期后撤销")
-		return true
-	}
 	if err != nil {
 		log.Error("写下提交意图失败，预留到期后撤销", "err", err)
 		return false
 	}
 	s.hub.All()
+	if released != "" {
+		log.Info("预留之后池变了，撤销预留", "reason", released)
+		return false
+	}
 
 	var sub Submitted
 	prov, err := s.provider(ctx, p)
@@ -395,6 +399,24 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 		}
 		return false
 	}
+}
+
+// unfit 返回 j 不能提交到池 p 的原因（空表示可以）：池不存在、现在不接 job，或者 j 的平台、能力、资源不再符合它。判断与
+// 预留时相同（scheduler.ManagedPool）。
+func (s *Service) unfit(p *Pool, key string, j *cistore.Job) string {
+	if p == nil {
+		return cistore.ManagedPoolLabel + key + " 已删除"
+	}
+	_, known := s.factories[p.Provider]
+	snap := p.snapshot(known, time.Now())
+	req := scheduler.RequirementsOf(j)
+	if why := snap.Mismatch(req); why != "" {
+		return why
+	}
+	if !snap.Fits(req) {
+		return fmt.Sprintf("%s%s 的执行槽（%g CPU / %d 字节内存）放不下这个 job", cistore.ManagedPoolLabel, key, p.PerJob.CPU, p.PerJob.Memory)
+	}
+	return ""
 }
 
 func (s *Service) markUnknown(ctx context.Context, r scheduler.Reservation) error {

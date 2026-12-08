@@ -521,28 +521,50 @@ func TestSubmitUsesPoolConfigUnderLock(t *testing.T) {
 	}
 }
 
-// TestSubmitSkipsDisabledPool：job 已经预留到池上、还没提交时池被停用：这个预留不再提交（到期后撤销，回到队列）。
-func TestSubmitSkipsDisabledPool(t *testing.T) {
-	h := newHarness(t)
-	h.savePool()
-	id := h.addJob()
-	pools, err := ListPools(h.ctx, h.db)
-	if err != nil || len(pools) != 1 {
-		t.Fatalf("池 = %v，err=%v", pools, err)
+// TestSubmitRechecksPool：job 已经预留到池上、还没提交时池变了。提交前按变了之后的配置复核：池停用、删除，或者 job 不再
+// 放得下（规格缩小、换了平台、去掉了它需要的能力）时不提交，撤销预留，job 回到队列（不算一次尝试）。
+func TestSubmitRechecksPool(t *testing.T) {
+	big := func(s *workflow.Spec) { s.CPU = 8 }
+	tests := []struct {
+		name   string
+		job    func(*workflow.Spec)
+		change func(h *harness)
+	}{
+		{"停用", big, func(h *harness) { h.exec(`UPDATE ci_managed_pools SET enabled=false`) }},
+		{"删除", big, func(h *harness) { h.exec(`DELETE FROM ci_managed_pools`) }},
+		{"规格缩小", big, func(h *harness) { h.resave(func(p *Pool) { p.PerJob.CPU = 2 }) }},
+		{"换了平台", big, func(h *harness) { h.resave(func(p *Pool) { p.Platforms = []string{"linux/arm64"} }) }},
+		{"去掉了需要的能力", withEffects, func(h *harness) { h.resave(func(p *Pool) { p.Capabilities = []string{scheduler.CapServices} }) }},
 	}
-	res, err := scheduler.Reserve(h.ctx, h.svc.reserver, scheduler.Trigger{Managed: &scheduler.ManagedTrigger{Pool: testPool, Max: 1}}, nil, h.svc.prepare)
-	if err != nil || len(res.Claims) != 1 || res.Claims[0].Job.ID != id {
-		t.Fatalf("预留：%+v，err=%v", res, err)
-	}
-	h.exec(`UPDATE ci_managed_pools SET enabled=false`)
-	if _, err := h.svc.dispatchPool(h.ctx, pools[0]); err != nil {
-		t.Fatalf("派发：%v", err)
-	}
-	if n := h.prov.submitCount(); n != 0 {
-		t.Fatalf("停用之后提交了 %d 次", n)
-	}
-	if got := h.job(id); got.Phase != string(cistore.PhaseReserved) || got.HasToken {
-		t.Fatalf("停用之后预留被推进了：%+v", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.savePool(func(p *Pool) { p.PerJob.CPU = 8 })
+			id := h.addJob(tt.job)
+			pools, err := ListPools(h.ctx, h.db)
+			if err != nil || len(pools) != 1 {
+				t.Fatalf("池 = %v，err=%v", pools, err)
+			}
+			res, err := scheduler.Reserve(h.ctx, h.svc.reserver, scheduler.Trigger{Managed: &scheduler.ManagedTrigger{Pool: testPool, Max: 1}}, nil, h.svc.prepare)
+			if err != nil || len(res.Claims) != 1 || res.Claims[0].Job.ID != id {
+				t.Fatalf("预留：%+v，err=%v", res, err)
+			}
+			tt.change(h)
+			if _, err := h.svc.dispatchPool(h.ctx, pools[0]); err != nil {
+				t.Fatalf("派发：%v", err)
+			}
+			if old, next := h.prov.submitCount(), h.next.submitCount(); old+next != 0 {
+				t.Fatalf("池变了之后仍然提交了：%d 次", old+next)
+			}
+			got := h.job(id)
+			if got.State != store.JobPending || got.ErrClass != engine.ErrClassReleased || got.HasToken {
+				t.Fatalf("job = %+v，期望预留被撤销、回到队列", got)
+			}
+			var count int
+			if err := h.db.QueryRow(h.ctx, `SELECT attempt_count FROM jobs WHERE id=$1`, id).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("撤销的预留算了一次尝试：attempt_count=%d，err=%v", count, err)
+			}
+		})
 	}
 }
 
