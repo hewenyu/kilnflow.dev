@@ -35,6 +35,7 @@ const (
 	testPublicURL   = "https://kiln.example.com"
 	testJobMinutes  = 10
 	testAbsentAfter = 5 * time.Minute
+	testNextProject = "next"
 	gib             = int64(1 << 30)
 )
 
@@ -121,12 +122,14 @@ type harness struct {
 	eng  *engine.Engine
 	svc  *Service
 	prov *fakeProvider
+	// next 是池的配置改到 testNextProject 之后用的平台。
+	next *fakeProvider
 	seq  atomic.Int64
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{t: t, ctx: t.Context(), db: store.New(pgtest.Pool(t)), prov: newFakeProvider()}
+	h := &harness{t: t, ctx: t.Context(), db: store.New(pgtest.Pool(t)), prov: newFakeProvider(), next: newFakeProvider()}
 	h.restart()
 	return h
 }
@@ -147,16 +150,23 @@ func (h *harness) restart() {
 	})
 }
 
-// factory 是测试中的 Provider 构造函数：配置里 bad 为真时拒绝，否则都返回同一个 fakeProvider。
+// factory 是测试中的 Provider 构造函数：配置里 bad 为真时拒绝；project 为 testNextProject 时返回另一个平台 next（模拟池改到
+// 别的项目），否则返回 prov。
 func (h *harness) factory(cfg json.RawMessage, _ []byte) (Provider, error) {
-	var c struct{ Bad bool }
+	var c struct {
+		Bad     bool
+		Project string
+	}
 	if err := json.Unmarshal(cfg, &c); err != nil || c.Bad {
 		return nil, errors.New("配置被 Provider 拒绝")
+	}
+	if c.Project == testNextProject {
+		return h.next, nil
 	}
 	return h.prov, nil
 }
 
-func (h *harness) next() int64 { return h.seq.Add(1) }
+func (h *harness) nextSeq() int64 { return h.seq.Add(1) }
 
 func (h *harness) exec(sql string, args ...any) {
 	h.t.Helper()
@@ -188,7 +198,7 @@ func (h *harness) savePool(opts ...func(*Pool)) {
 // addJob 创建一个仓库、一个 active 的 run 和其中一个排队已久的 pending job（linux/amd64、oci、1 CPU / 1 GiB），返回 job ID。
 func (h *harness) addJob(opts ...func(*workflow.Spec)) int64 {
 	h.t.Helper()
-	n := h.next()
+	n := h.nextSeq()
 	repo := 1000 + n
 	h.exec(`INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url, max_concurrency) VALUES ($1, 1, 1, 'o', $2, 'x', 8)`,
 		repo, fmt.Sprintf("r%d", repo))

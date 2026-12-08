@@ -10,6 +10,7 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -421,6 +422,64 @@ func TestUpdateRefusedWhileInFlight(t *testing.T) {
 	h.reconcile()
 	if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.Config = []byte(`{"project":"next"}`) }), []byte("another credential")); err != nil {
 		t.Fatalf("执行结束之后修改：%v", err)
+	}
+}
+
+// TestSubmitUsesPoolConfigUnderLock：派发读了池的快照之后、写提交意图之前，池的配置被改到另一个项目（此时还没有已提交的
+// 执行，保存合法）。提交必须用改过的配置，之后对账才找得到它：不会把执行发到旧项目、再在新项目查不到而重排出第二次执行。
+func TestSubmitUsesPoolConfigUnderLock(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	pools, err := ListPools(h.ctx, h.db)
+	if err != nil || len(pools) != 1 {
+		t.Fatalf("池 = %v，err=%v", pools, err)
+	}
+	snapshot := pools[0]
+	if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.Config = []byte(`{"project":"` + testNextProject + `"}`) }), nil); err != nil {
+		t.Fatalf("没有已提交的执行时改配置：%v", err)
+	}
+	if _, err := h.svc.dispatchPool(h.ctx, snapshot); err != nil {
+		t.Fatalf("用旧快照派发：%v", err)
+	}
+	if old, next := h.prov.submitCount(), h.next.submitCount(); old != 0 || next != 1 {
+		t.Fatalf("提交到旧项目 %d 次、新项目 %d 次，期望 0、1", old, next)
+	}
+
+	h.submittedAgo(id, testAbsentAfter+time.Second)
+	h.reconcile()
+	h.dispatch()
+	got := h.job(id)
+	if got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) || got.Attempts != 1 || !got.HasToken {
+		t.Fatalf("对账之后 job = %+v，期望仍在原来的 attempt 上排队", got)
+	}
+	if old, next := h.prov.submitCount(), h.next.submitCount(); old != 0 || next != 1 {
+		t.Fatalf("对账之后提交到旧项目 %d 次、新项目 %d 次", old, next)
+	}
+}
+
+// TestSubmitSkipsDisabledPool：job 已经预留到池上、还没提交时池被停用：这个预留不再提交（到期后撤销，回到队列）。
+func TestSubmitSkipsDisabledPool(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	pools, err := ListPools(h.ctx, h.db)
+	if err != nil || len(pools) != 1 {
+		t.Fatalf("池 = %v，err=%v", pools, err)
+	}
+	res, err := scheduler.Reserve(h.ctx, h.svc.reserver, scheduler.Trigger{Managed: &scheduler.ManagedTrigger{Pool: testPool, Max: 1}}, nil, h.svc.prepare)
+	if err != nil || len(res.Claims) != 1 || res.Claims[0].Job.ID != id {
+		t.Fatalf("预留：%+v，err=%v", res, err)
+	}
+	h.exec(`UPDATE ci_managed_pools SET enabled=false`)
+	if _, err := h.svc.dispatchPool(h.ctx, pools[0]); err != nil {
+		t.Fatalf("派发：%v", err)
+	}
+	if n := h.prov.submitCount(); n != 0 {
+		t.Fatalf("停用之后提交了 %d 次", n)
+	}
+	if got := h.job(id); got.Phase != string(cistore.PhaseReserved) || got.HasToken {
+		t.Fatalf("停用之后预留被推进了：%+v", got)
 	}
 }
 
