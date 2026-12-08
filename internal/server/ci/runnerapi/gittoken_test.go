@@ -119,7 +119,7 @@ func (g *gitHarness) finishCommitted(res engine.AttemptResult) {
 		if _, err := lockAttemptRuns(g.t.Context(), tx, g.ref); err != nil {
 			return err
 		}
-		j, err := g.svc.attemptJob(g.t.Context(), tx, g.runner.id, g.ref, true)
+		j, err := g.svc.attemptJob(g.t.Context(), tx, caller{runnerID: g.runner.id}, g.ref, true)
 		if err != nil {
 			return err
 		}

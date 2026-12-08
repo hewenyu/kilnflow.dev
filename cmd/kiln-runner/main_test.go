@@ -3,12 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"connectrpc.com/connect"
 
 	"github.com/hewenyu/kilnflow.dev/internal/buildinfo"
 	"github.com/hewenyu/kilnflow.dev/internal/runner"
@@ -315,5 +319,61 @@ func TestVersionAndHelp(t *testing.T) {
 		if code != exitOK || stdout != usageText() {
 			t.Errorf("%s：%d %q", arg, code, stdout)
 		}
+	}
+}
+
+// attempt：参数和环境变量不全是用法错误；拿不到 JobSpec 时以非 0 退出，attempt token 已作废时以 0 退出。数据目录中
+// 没有 config.toml、没有注册信息；token 原样放进 Authorization，读出后从进程环境中去掉。
+func TestAttempt(t *testing.T) {
+	const token = "kiln-attempt-abc"
+	t.Run("用法", func(t *testing.T) {
+		t.Setenv("KILN_RUNNER_DIR", t.TempDir())
+		t.Setenv("KILN_SERVER", "http://127.0.0.1:1")
+		t.Setenv("KILN_ATTEMPT_TOKEN", "")
+		if code, _, stderr := runCmd("attempt"); code != exitUsage || !strings.Contains(stderr, "KILN_ATTEMPT_TOKEN") {
+			t.Errorf("缺少 token：退出码 = %d，stderr = %q", code, stderr)
+		}
+		t.Setenv("KILN_ATTEMPT_TOKEN", token)
+		if code, _, stderr := runCmd("attempt", "--token", token); code != exitUsage {
+			t.Errorf("带参数：退出码 = %d，stderr = %q", code, stderr)
+		}
+	})
+	for _, c := range []struct {
+		name     string
+		startErr error
+		wantCode int
+	}{
+		{"拿不到 JobSpec", nil, exitError},
+		{"token 已作废", connect.NewError(connect.CodeUnauthenticated, errors.New("attempt token 无效")), exitOK},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fs, url := newFakeServer(t)
+			fs.startErr = c.startErr
+			dir := t.TempDir()
+			t.Setenv("KILN_RUNNER_DIR", dir)
+			t.Setenv("KILN_SERVER", url)
+			t.Setenv("KILN_ATTEMPT_TOKEN", token)
+			t.Setenv("KILN_LOG_FORMAT", "")
+			// 本机探测（docker 等）找不到命令，立即结束
+			t.Setenv("PATH", t.TempDir())
+			code, _, stderr := runCmd("attempt")
+			if code != c.wantCode {
+				t.Errorf("退出码 = %d，期望 %d；stderr：%s", code, c.wantCode, stderr)
+			}
+			fs.mu.Lock()
+			auth := slices.Clone(fs.startAuth)
+			fs.mu.Unlock()
+			if len(auth) != 1 || auth[0] != "Bearer "+token {
+				t.Errorf("StartAttempt 的 Authorization = %q", auth)
+			}
+			if v, ok := os.LookupEnv("KILN_ATTEMPT_TOKEN"); ok {
+				t.Errorf("token 应从进程环境中去掉：%q", v)
+			}
+			for _, f := range []string{"config.toml", "runner.json"} {
+				if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
+					t.Errorf("一次性模式不应写 %s：%v", f, err)
+				}
+			}
+		})
 	}
 }

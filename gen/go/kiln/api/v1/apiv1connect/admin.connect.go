@@ -187,6 +187,15 @@ const (
 	// AdminServiceCheckRunnerUpgradeProcedure is the fully-qualified name of the AdminService's
 	// CheckRunnerUpgrade RPC.
 	AdminServiceCheckRunnerUpgradeProcedure = "/kiln.api.v1.AdminService/CheckRunnerUpgrade"
+	// AdminServiceListManagedPoolsProcedure is the fully-qualified name of the AdminService's
+	// ListManagedPools RPC.
+	AdminServiceListManagedPoolsProcedure = "/kiln.api.v1.AdminService/ListManagedPools"
+	// AdminServiceSetManagedPoolProcedure is the fully-qualified name of the AdminService's
+	// SetManagedPool RPC.
+	AdminServiceSetManagedPoolProcedure = "/kiln.api.v1.AdminService/SetManagedPool"
+	// AdminServiceDeleteManagedPoolProcedure is the fully-qualified name of the AdminService's
+	// DeleteManagedPool RPC.
+	AdminServiceDeleteManagedPoolProcedure = "/kiln.api.v1.AdminService/DeleteManagedPool"
 	// AdminServiceListOutboxProcedure is the fully-qualified name of the AdminService's ListOutbox RPC.
 	AdminServiceListOutboxProcedure = "/kiln.api.v1.AdminService/ListOutbox"
 	// AdminServiceRetryOutboxProcedure is the fully-qualified name of the AdminService's RetryOutbox
@@ -271,6 +280,12 @@ type AdminServiceClient interface {
 	CancelRunnerUpgrade(context.Context, *connect.Request[v1.CancelRunnerUpgradeRequest]) (*connect.Response[v1.CancelRunnerUpgradeResponse], error)
 	// CheckRunnerUpgrade 让 Runner 立即查询最新版本（runner 为空表示全部没有吊销的 Runner）。
 	CheckRunnerUpgrade(context.Context, *connect.Request[v1.CheckRunnerUpgradeRequest]) (*connect.Response[v1.CheckRunnerUpgradeResponse], error)
+	// 托管池（docs/spec/04-ci-exec.md #2.3）：把 job 交给外部平台执行的资源；平台凭据只写不读。
+	ListManagedPools(context.Context, *connect.Request[v1.ListManagedPoolsRequest]) (*connect.Response[v1.ListManagedPoolsResponse], error)
+	// SetManagedPool 新建或覆盖一个托管池：配置交给 Provider 校验，不访问平台。
+	SetManagedPool(context.Context, *connect.Request[v1.SetManagedPoolRequest]) (*connect.Response[v1.SetManagedPoolResponse], error)
+	// DeleteManagedPool 删除一个托管池；它还有没结束的执行时拒绝。
+	DeleteManagedPool(context.Context, *connect.Request[v1.DeleteManagedPoolRequest]) (*connect.Response[v1.DeleteManagedPoolResponse], error)
 	ListOutbox(context.Context, *connect.Request[v1.ListOutboxRequest]) (*connect.Response[v1.ListOutboxResponse], error)
 	RetryOutbox(context.Context, *connect.Request[v1.RetryOutboxRequest]) (*connect.Response[v1.RetryOutboxResponse], error)
 }
@@ -616,6 +631,24 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("CheckRunnerUpgrade")),
 			connect.WithClientOptions(opts...),
 		),
+		listManagedPools: connect.NewClient[v1.ListManagedPoolsRequest, v1.ListManagedPoolsResponse](
+			httpClient,
+			baseURL+AdminServiceListManagedPoolsProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListManagedPools")),
+			connect.WithClientOptions(opts...),
+		),
+		setManagedPool: connect.NewClient[v1.SetManagedPoolRequest, v1.SetManagedPoolResponse](
+			httpClient,
+			baseURL+AdminServiceSetManagedPoolProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("SetManagedPool")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteManagedPool: connect.NewClient[v1.DeleteManagedPoolRequest, v1.DeleteManagedPoolResponse](
+			httpClient,
+			baseURL+AdminServiceDeleteManagedPoolProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("DeleteManagedPool")),
+			connect.WithClientOptions(opts...),
+		),
 		listOutbox: connect.NewClient[v1.ListOutboxRequest, v1.ListOutboxResponse](
 			httpClient,
 			baseURL+AdminServiceListOutboxProcedure,
@@ -688,6 +721,9 @@ type adminServiceClient struct {
 	requestRunnerUpgrade     *connect.Client[v1.RequestRunnerUpgradeRequest, v1.RequestRunnerUpgradeResponse]
 	cancelRunnerUpgrade      *connect.Client[v1.CancelRunnerUpgradeRequest, v1.CancelRunnerUpgradeResponse]
 	checkRunnerUpgrade       *connect.Client[v1.CheckRunnerUpgradeRequest, v1.CheckRunnerUpgradeResponse]
+	listManagedPools         *connect.Client[v1.ListManagedPoolsRequest, v1.ListManagedPoolsResponse]
+	setManagedPool           *connect.Client[v1.SetManagedPoolRequest, v1.SetManagedPoolResponse]
+	deleteManagedPool        *connect.Client[v1.DeleteManagedPoolRequest, v1.DeleteManagedPoolResponse]
 	listOutbox               *connect.Client[v1.ListOutboxRequest, v1.ListOutboxResponse]
 	retryOutbox              *connect.Client[v1.RetryOutboxRequest, v1.RetryOutboxResponse]
 }
@@ -967,6 +1003,21 @@ func (c *adminServiceClient) CheckRunnerUpgrade(ctx context.Context, req *connec
 	return c.checkRunnerUpgrade.CallUnary(ctx, req)
 }
 
+// ListManagedPools calls kiln.api.v1.AdminService.ListManagedPools.
+func (c *adminServiceClient) ListManagedPools(ctx context.Context, req *connect.Request[v1.ListManagedPoolsRequest]) (*connect.Response[v1.ListManagedPoolsResponse], error) {
+	return c.listManagedPools.CallUnary(ctx, req)
+}
+
+// SetManagedPool calls kiln.api.v1.AdminService.SetManagedPool.
+func (c *adminServiceClient) SetManagedPool(ctx context.Context, req *connect.Request[v1.SetManagedPoolRequest]) (*connect.Response[v1.SetManagedPoolResponse], error) {
+	return c.setManagedPool.CallUnary(ctx, req)
+}
+
+// DeleteManagedPool calls kiln.api.v1.AdminService.DeleteManagedPool.
+func (c *adminServiceClient) DeleteManagedPool(ctx context.Context, req *connect.Request[v1.DeleteManagedPoolRequest]) (*connect.Response[v1.DeleteManagedPoolResponse], error) {
+	return c.deleteManagedPool.CallUnary(ctx, req)
+}
+
 // ListOutbox calls kiln.api.v1.AdminService.ListOutbox.
 func (c *adminServiceClient) ListOutbox(ctx context.Context, req *connect.Request[v1.ListOutboxRequest]) (*connect.Response[v1.ListOutboxResponse], error) {
 	return c.listOutbox.CallUnary(ctx, req)
@@ -1054,6 +1105,12 @@ type AdminServiceHandler interface {
 	CancelRunnerUpgrade(context.Context, *connect.Request[v1.CancelRunnerUpgradeRequest]) (*connect.Response[v1.CancelRunnerUpgradeResponse], error)
 	// CheckRunnerUpgrade 让 Runner 立即查询最新版本（runner 为空表示全部没有吊销的 Runner）。
 	CheckRunnerUpgrade(context.Context, *connect.Request[v1.CheckRunnerUpgradeRequest]) (*connect.Response[v1.CheckRunnerUpgradeResponse], error)
+	// 托管池（docs/spec/04-ci-exec.md #2.3）：把 job 交给外部平台执行的资源；平台凭据只写不读。
+	ListManagedPools(context.Context, *connect.Request[v1.ListManagedPoolsRequest]) (*connect.Response[v1.ListManagedPoolsResponse], error)
+	// SetManagedPool 新建或覆盖一个托管池：配置交给 Provider 校验，不访问平台。
+	SetManagedPool(context.Context, *connect.Request[v1.SetManagedPoolRequest]) (*connect.Response[v1.SetManagedPoolResponse], error)
+	// DeleteManagedPool 删除一个托管池；它还有没结束的执行时拒绝。
+	DeleteManagedPool(context.Context, *connect.Request[v1.DeleteManagedPoolRequest]) (*connect.Response[v1.DeleteManagedPoolResponse], error)
 	ListOutbox(context.Context, *connect.Request[v1.ListOutboxRequest]) (*connect.Response[v1.ListOutboxResponse], error)
 	RetryOutbox(context.Context, *connect.Request[v1.RetryOutboxRequest]) (*connect.Response[v1.RetryOutboxResponse], error)
 }
@@ -1395,6 +1452,24 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("CheckRunnerUpgrade")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceListManagedPoolsHandler := connect.NewUnaryHandler(
+		AdminServiceListManagedPoolsProcedure,
+		svc.ListManagedPools,
+		connect.WithSchema(adminServiceMethods.ByName("ListManagedPools")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceSetManagedPoolHandler := connect.NewUnaryHandler(
+		AdminServiceSetManagedPoolProcedure,
+		svc.SetManagedPool,
+		connect.WithSchema(adminServiceMethods.ByName("SetManagedPool")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceDeleteManagedPoolHandler := connect.NewUnaryHandler(
+		AdminServiceDeleteManagedPoolProcedure,
+		svc.DeleteManagedPool,
+		connect.WithSchema(adminServiceMethods.ByName("DeleteManagedPool")),
+		connect.WithHandlerOptions(opts...),
+	)
 	adminServiceListOutboxHandler := connect.NewUnaryHandler(
 		AdminServiceListOutboxProcedure,
 		svc.ListOutbox,
@@ -1519,6 +1594,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceCancelRunnerUpgradeHandler.ServeHTTP(w, r)
 		case AdminServiceCheckRunnerUpgradeProcedure:
 			adminServiceCheckRunnerUpgradeHandler.ServeHTTP(w, r)
+		case AdminServiceListManagedPoolsProcedure:
+			adminServiceListManagedPoolsHandler.ServeHTTP(w, r)
+		case AdminServiceSetManagedPoolProcedure:
+			adminServiceSetManagedPoolHandler.ServeHTTP(w, r)
+		case AdminServiceDeleteManagedPoolProcedure:
+			adminServiceDeleteManagedPoolHandler.ServeHTTP(w, r)
 		case AdminServiceListOutboxProcedure:
 			adminServiceListOutboxHandler.ServeHTTP(w, r)
 		case AdminServiceRetryOutboxProcedure:
@@ -1750,6 +1831,18 @@ func (UnimplementedAdminServiceHandler) CancelRunnerUpgrade(context.Context, *co
 
 func (UnimplementedAdminServiceHandler) CheckRunnerUpgrade(context.Context, *connect.Request[v1.CheckRunnerUpgradeRequest]) (*connect.Response[v1.CheckRunnerUpgradeResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.CheckRunnerUpgrade is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListManagedPools(context.Context, *connect.Request[v1.ListManagedPoolsRequest]) (*connect.Response[v1.ListManagedPoolsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListManagedPools is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) SetManagedPool(context.Context, *connect.Request[v1.SetManagedPoolRequest]) (*connect.Response[v1.SetManagedPoolResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.SetManagedPool is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) DeleteManagedPool(context.Context, *connect.Request[v1.DeleteManagedPoolRequest]) (*connect.Response[v1.DeleteManagedPoolResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.DeleteManagedPool is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) ListOutbox(context.Context, *connect.Request[v1.ListOutboxRequest]) (*connect.Response[v1.ListOutboxResponse], error) {

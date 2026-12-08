@@ -26,6 +26,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/review"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/managed"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ingest"
 	"github.com/hewenyu/kilnflow.dev/internal/server/logstore"
@@ -62,6 +63,8 @@ type Deps struct {
 	// AI 是 AI 领域的核心（取消请求、任务的日志，PLAN #30）；Reviews 触发和重跑 AI 审计。为 nil 时这些操作返回 FailedPrecondition。
 	AI      *ai.Core
 	Reviews *review.Reviews
+	// Managed 是托管池；为 nil 时托管池的操作返回 FailedPrecondition。
+	Managed *managed.Service
 	// OutboxRetryHooks 是手动重试 outbox 记录时按记录类型调用的钩子（例如 PR review 恢复为 pending，由组装层注入）。
 	OutboxRetryHooks map[string]outbox.RetryHook
 	Hub              *notify.Hub
@@ -83,6 +86,7 @@ type Service struct {
 	aiDev      *aidev.Service
 	ai         *ai.Core
 	reviews    *review.Reviews
+	managed    *managed.Service
 	retryHooks map[string]outbox.RetryHook
 	hub        *notify.Hub
 	log        *slog.Logger
@@ -93,7 +97,7 @@ func New(cfg Config, deps Deps) *Service {
 	return &Service{
 		cfg: cfg, db: deps.DB, engine: deps.Engine, planner: deps.Planner, ingest: deps.Ingest,
 		logs: deps.Logs, cas: deps.CAS, mergeQueue: deps.MergeQueue, autoTag: deps.AutoTag, aiDev: deps.AIDev,
-		ai: deps.AI, reviews: deps.Reviews, retryHooks: deps.OutboxRetryHooks, hub: deps.Hub, log: deps.Log,
+		ai: deps.AI, reviews: deps.Reviews, managed: deps.Managed, retryHooks: deps.OutboxRetryHooks, hub: deps.Hub, log: deps.Log,
 	}
 }
 

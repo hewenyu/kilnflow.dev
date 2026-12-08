@@ -84,7 +84,7 @@ func New(cfg Config, d Deps) *Engine {
 
 // AttemptEnded 通知 Deps.AttemptEnded：attemptID 已经结束。调用方在 FinishAttempt 所在的事务提交之后调用（与唤醒相同）：
 // Runner 的 Complete（完成、取消、Runner 判定的超时）由 runnerapi 调用，租约过期、Server 判定的超时由 sweeper 调用。
-// 不经 Runner 执行的 attempt（发布 job、托管池）不签发源码 token，不需要通知。
+// 平台确认结束的托管 attempt 由对账调用。不经 Runner 执行的 attempt（发布 job）不签发源码 token，不需要通知。
 func (e *Engine) AttemptEnded(ctx context.Context, attemptID int64) {
 	if e.ended != nil {
 		e.ended(ctx, attemptID)
@@ -573,8 +573,13 @@ func (e *Engine) FinishAttempt(ctx context.Context, tx pgx.Tx, j *cistore.Job, r
 	}
 	state, reason := e.finishState(j, exec, res)
 	if state == store.JobRunning {
-		return e.markUnknown(ctx, tx, j, reason)
+		return e.MarkUnknown(ctx, tx, j, reason)
 	}
+	return e.applyFinish(ctx, tx, j, res, state, reason, lockedRuns)
+}
+
+// applyFinish 结束 j 当前的 attempt，把 job 置为 state（store.JobPending 表示重新排队）并推进 run。
+func (e *Engine) applyFinish(ctx context.Context, tx pgx.Tx, j *cistore.Job, res AttemptResult, state store.JobState, reason string, lockedRuns []int64) error {
 	isPublish := j.Kind == workflow.JobKindPublish
 	if j.CurrentAttemptID != nil {
 		// 非 publish 路径额外带上 epoch 条件：晚到的、属于旧 epoch 的结果不能结束当前的 attempt（结果只提交一次，I5）。

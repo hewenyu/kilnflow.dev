@@ -41,6 +41,8 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cicheck"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/managed"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/managed/gcpcloudbuild"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/publish"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/retention"
@@ -116,6 +118,8 @@ type Server struct {
 	ingest *ingest.Ingester
 	// runnerAPI 实现 RunnerService（注册、认证、调度、结果提交）。
 	runnerAPI *runnerapi.Service
+	// managed 把预留到托管池的 job 提交给外部平台并对账。
+	managed *managed.Service
 	// publish 领取并执行发布 job。
 	publish *publish.Worker
 	// mergeQueue 是合并队列（PLAN #28）。
@@ -225,9 +229,14 @@ func (s *Server) init(ctx context.Context) error {
 	s.planner = planner.New(planner.Deps{DB: s.db, GitHub: s.gh, Git: git, Engine: s.engine, Outbox: s.outbox, Hub: s.hub, Log: s.log})
 	cicheck.New(cicheck.Config{AppID: s.cfg.GitHubAppID, PublicURL: s.cfg.PublicURL},
 		cicheck.Deps{DB: s.db, GitHub: s.gh, Logs: s.logs}).Register(s.outboxWorker)
-	// 调度核心（PLAN #32）：现在没有托管池（Managed 为 nil），只有 Native Runner 的领取经过它
+	// 托管池：把预留提交给外部平台并对账；它同时向调度核心提供池的快照
+	s.managed = managed.New(managed.Config{PublicURL: s.cfg.PublicURL, MasterKey: s.cfg.MasterKey}, managed.Deps{
+		DB: s.db, Engine: s.engine, Hub: s.hub, Log: s.log,
+		Providers: map[string]managed.Factory{gcpcloudbuild.Name: gcpcloudbuild.New},
+	})
+	// 调度核心（PLAN #32）：Native Runner 的领取和托管池的预留都经过它
 	sched := scheduler.New(scheduler.Config{LeaseTTL: s.cfg.LeaseTTL},
-		scheduler.Deps{DB: s.db, Engine: s.engine, Outbox: s.outbox, Log: s.log})
+		scheduler.Deps{DB: s.db, Engine: s.engine, Outbox: s.outbox, Managed: s.managed, Log: s.log})
 	s.runnerAPI = runnerapi.New(runnerapi.Config{
 		LeaseTTL:        s.cfg.LeaseTTL,
 		AcquireLongPoll: s.cfg.AcquireLongPoll,
@@ -236,6 +245,7 @@ func (s *Server) init(ctx context.Context) error {
 		DB: s.db, GitHub: s.gh, GitCred: s.gitCred, CAS: s.cas, Keys: s.keys, Auth: s.runnerAuth, Logs: s.logs,
 		Engine: s.engine, Scheduler: sched, Hub: s.hub, Log: s.log,
 	})
+	s.managed.Bind(sched, s.runnerAPI.CheckSpec)
 	publishDir := filepath.Join(s.cfg.DataDir, "publish")
 	s.publish = publish.New(publish.Config{WorkDir: publishDir, MasterKey: s.cfg.MasterKey}, publish.Deps{
 		DB: s.db, GitHub: s.gh, CAS: s.cas, Engine: s.engine, Outbox: s.outbox, Logs: s.logs, Hub: s.hub, Log: s.log,
@@ -310,7 +320,7 @@ func (s *Server) init(ctx context.Context) error {
 	}, retention.Deps{DB: s.db, CAS: s.cas, Logs: s.logs, Log: s.log, Purgers: []retention.Purger{s.ai}})
 	s.admin = admin.New(admin.Config{MasterKey: s.cfg.MasterKey}, admin.Deps{
 		DB: s.db, Engine: s.engine, Planner: s.planner, Ingest: s.ingest, Logs: s.logs, CAS: s.cas, MergeQueue: s.mergeQueue, AutoTag: s.autoTag,
-		AIDev: s.aiDev, AI: s.ai, Reviews: s.reviews,
+		AIDev: s.aiDev, AI: s.ai, Reviews: s.reviews, Managed: s.managed,
 		OutboxRetryHooks: map[string]outbox.RetryHook{review.KindPRReview: review.OnRetry},
 		Hub:              s.hub, Log: s.log,
 	})
@@ -656,6 +666,7 @@ func (s *Server) Run(ctx context.Context) error {
 	wg.Go(func() { s.ingest.Run(bgCtx) })
 	wg.Go(func() { s.outboxWorker.Run(bgCtx) })
 	wg.Go(func() { s.engine.RunSweeper(bgCtx) })
+	wg.Go(func() { s.managed.Run(bgCtx) })
 	wg.Go(func() { s.ai.RunSweeper(bgCtx) })
 	wg.Go(func() { s.publish.Run(bgCtx) })
 	wg.Go(func() { s.ingest.RunReconcile(bgCtx) })

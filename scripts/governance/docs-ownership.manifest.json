@@ -26,6 +26,8 @@
         "internal/server/ci/engine/**",
         "internal/server/ci/scheduler/**",
         "internal/server/ci/runnerapi/**",
+        "internal/server/ci/managed/**",
+        "internal/cloudbuild/**",
         "internal/server/gitcred/**",
         "internal/runner/**",
         "proto/kiln/runner/**"

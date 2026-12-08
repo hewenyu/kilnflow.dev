@@ -112,7 +112,7 @@ func TestKilnWorkflowsPRBuildOnly(t *testing.T) {
 			}
 			wantBuilds, wantSkipped := 5, 1 // web + 三平台 build + kiln-orca
 			if name == "docker.yml" {
-				wantBuilds, wantSkipped = 2, 2
+				wantBuilds, wantSkipped = 4, 2 // kiln-server、kiln-runner 两个镜像各两个平台
 			}
 			if builds != wantBuilds || skipped != wantSkipped {
 				t.Errorf("构建/跳过发布 job 数 = %d/%d，应为 %d/%d", builds, skipped, wantBuilds, wantSkipped)
@@ -120,6 +120,9 @@ func TestKilnWorkflowsPRBuildOnly(t *testing.T) {
 		})
 	}
 }
+
+// dockerImages 是 docker.yml 中的构建 job 和它发布的镜像名（kiln-server、托管执行的一次性 Runner）。
+var dockerImages = map[string]string{"image": "kilnflow", "runner": "kiln-runner"}
 
 func TestKilnDockerImagePlan(t *testing.T) {
 	t.Parallel()
@@ -154,11 +157,11 @@ func TestKilnDockerImagePlan(t *testing.T) {
 			}
 			var platforms, imageKeys []string
 			for _, j := range p.Jobs {
-				if j.JobID != "image" {
+				if _, ok := dockerImages[j.JobID]; !ok {
 					continue
 				}
 				sp := j.Spec
-				platforms = append(platforms, sp.Env["TARGETPLATFORM"])
+				platforms = append(platforms, j.JobID+" "+sp.Env["TARGETPLATFORM"])
 				imageKeys = append(imageKeys, j.Key)
 				if sp.Platform != sp.Env["TARGETPLATFORM"] || sp.Executor != ExecutorOCI || sp.BuildkitImage == "" {
 					t.Errorf("image 应在目标平台的 OCI Runner 上用 BuildKit 构建：%+v", sp)
@@ -171,7 +174,7 @@ func TestKilnDockerImagePlan(t *testing.T) {
 				}
 			}
 			slices.Sort(platforms)
-			if want := []string{"linux/amd64", "linux/arm64"}; !slices.Equal(platforms, want) {
+			if want := []string{"image linux/amd64", "image linux/arm64", "runner linux/amd64", "runner linux/arm64"}; !slices.Equal(platforms, want) {
 				t.Errorf("镜像平台 %v，应为 %v", platforms, want)
 			}
 			var active []string
@@ -186,21 +189,25 @@ func TestKilnDockerImagePlan(t *testing.T) {
 				if !slices.Equal(j.NeedsKeys, imageKeys) {
 					t.Errorf("发布应等待全部镜像变体：needs=%v，image=%v", j.NeedsKeys, imageKeys)
 				}
-				if len(j.Spec.Release.Images) != 1 {
-					t.Fatalf("job %s 应发布一个镜像：%+v", j.JobID, j.Spec.Release.Images)
+				if len(j.Spec.Release.Images) != len(dockerImages) {
+					t.Fatalf("job %s 应发布 %d 个镜像：%+v", j.JobID, len(dockerImages), j.Spec.Release.Images)
 				}
-				img := j.Spec.Release.Images[0]
-				if img.From != "image.image" {
-					t.Errorf("发布应合并 image.image 的全部平台，实际 %s", img.From)
+				published := map[string]bool{}
+				for _, img := range j.Spec.Release.Images {
+					job, _, _ := strings.Cut(img.From, ".")
+					published[job] = true
+					if img.From != job+".image" || img.Name != "docker.io/example/"+dockerImages[job] {
+						t.Errorf("发布应把 %s.image 的全部平台合并为 %s，实际 from=%s name=%s", job, dockerImages[job], img.From, img.Name)
+					}
+					if !slices.Equal(img.Tags, []string{tt.tag}) {
+						t.Errorf("%s 的 tags %v，应为 [%s]", img.Name, img.Tags, tt.tag)
+					}
+					if !slices.Equal(img.FloatingTags, tt.floatingTags) {
+						t.Errorf("%s 的 floating-tags %v，应为 %v", img.Name, img.FloatingTags, tt.floatingTags)
+					}
 				}
-				if img.Name != "docker.io/example/kilnflow" {
-					t.Errorf("镜像名 %s，应为 docker.io/example/kilnflow", img.Name)
-				}
-				if !slices.Equal(img.Tags, []string{tt.tag}) {
-					t.Errorf("tags %v，应为 [%s]", img.Tags, tt.tag)
-				}
-				if !slices.Equal(img.FloatingTags, tt.floatingTags) {
-					t.Errorf("floating-tags %v，应为 %v", img.FloatingTags, tt.floatingTags)
+				if len(published) != len(dockerImages) {
+					t.Errorf("job %s 发布的镜像有重复：%+v", j.JobID, j.Spec.Release.Images)
 				}
 			}
 			if !slices.Equal(active, []string{tt.publishJob}) {

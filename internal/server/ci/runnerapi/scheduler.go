@@ -346,6 +346,13 @@ func (s *Service) prepareSpec(ctx context.Context, q store.Querier, j *cistore.J
 	return spec, err
 }
 
+// CheckSpec 是托管预留的 Prepare 回调：只确认能为 job 生成 JobSpec，生成不了的 job 直接失败、不占用平台的执行。
+// JobSpec 在一次性 Runner 开始执行时（StartAttempt）再生成。
+func (s *Service) CheckSpec(ctx context.Context, q store.Querier, j *cistore.Job, attemptID, epoch int64) (struct{}, error) {
+	_, err := s.prepareSpec(ctx, q, j, attemptID, epoch)
+	return struct{}{}, err
+}
+
 // specsOf 返回领到的 JobSpec，并写上领取得到的 attempt 和 epoch。
 func specsOf(claims []scheduler.Claim[*runnerv1.JobSpec]) []*runnerv1.JobSpec {
 	out := make([]*runnerv1.JobSpec, 0, len(claims))

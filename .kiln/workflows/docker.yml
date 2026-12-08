@@ -1,5 +1,6 @@
 # Kiln 的容器镜像：在对应架构的 Linux Runner 上用 BuildKit 编译 ARM64 / AMD64 镜像，由 Server 合并多平台 index 并推送到 Docker Hub 的
-# docker.io/<DOCKERHUB_NAMESPACE>/kilnflow（PLAN #13.8、#21.1）。PR 构建并验证两个平台，只有推送 v* tag 才发布，普通分支 push 不触发：
+# docker.io/<DOCKERHUB_NAMESPACE>/kilnflow（kiln-server，PLAN #13.8、#21.1）和 .../kiln-runner（托管执行的一次性 Runner，
+# docs/DEPLOY.md #5.7）。PR 构建并验证两个平台，只有推送 v* tag 才发布，普通分支 push 不触发：
 # - 普通 v* tag：正式发布（publish job），设置版本 tag；正式版本且是 Kiln 发布过的最大版本时才移动 latest。
 #   release.yml（构建二进制、发布 GitHub Release）也匹配这些 tag，两者相互独立。
 # - 名字中含 -docker-test 的 v* tag（例如 v0.0.0-docker-test.1）：在真实 registry 上做隔离验收（publish-test job），
@@ -44,9 +45,37 @@ jobs:
             --output type=oci,dest=out/image,tar=false,rewrite-timestamp=true
     outputs:
       image: out/image/
+  # 一次性 Runner 的镜像：与 image 相同的构建方式，Dockerfile 是 deploy/runner.Dockerfile。
+  runner:
+    runs-on: linux/${{ matrix.arch }}
+    container: docker.io/library/golang@sha256:2920bb124f1a2e12a1d39f0cab756ae0068441ee1da7655dec7f5e374944095b
+    buildkit: true
+    network: true
+    resources: { cpu: 1, memory: 1Gi }
+    timeout-minutes: 30
+    strategy:
+      max-parallel: 1
+      matrix:
+        arch: [arm64, amd64]
+    env:
+      TARGETPLATFORM: linux/${{ matrix.arch }}
+      VERSION: ${{ github.ref_name }}
+      SOURCE_DATE_EPOCH: ${{ kiln.commit_time }}
+    steps:
+      - name: 构建 kiln-runner 镜像（linux/${{ matrix.arch }}）
+        run: |
+          buildctl build --progress plain \
+            --frontend dockerfile.v0 --local context=. --local dockerfile=deploy \
+            --opt filename=runner.Dockerfile \
+            --opt platform="$TARGETPLATFORM" \
+            --opt build-arg:VERSION="$VERSION" \
+            --opt build-arg:SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+            --output type=oci,dest=out/image,tar=false,rewrite-timestamp=true
+    outputs:
+      image: out/image/
   publish:
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-docker-test')
-    needs: [image]
+    needs: [image, runner]
     environment: docker-release
     release:
       images:
@@ -57,16 +86,29 @@ jobs:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
           sign: none
+        - from: runner.image
+          name: docker.io/${{ vars.DOCKERHUB_NAMESPACE }}/kiln-runner
+          tags: ["${{ github.ref_name }}"]
+          floating-tags: [latest]
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          sign: none
   # 隔离验收：与 publish 相同的镜像名和凭据，但只设置验收 tag 本身（不可变 tag），不写 floating-tags。
   # 条件与 release.yml 中的排除模式 !v*-docker-test* 对应。
   publish-test:
     if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-docker-test')
-    needs: [image]
+    needs: [image, runner]
     environment: docker-release
     release:
       images:
         - from: image.image
           name: docker.io/${{ vars.DOCKERHUB_NAMESPACE }}/kilnflow
+          tags: ["${{ github.ref_name }}"]
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          sign: none
+        - from: runner.image
+          name: docker.io/${{ vars.DOCKERHUB_NAMESPACE }}/kiln-runner
           tags: ["${{ github.ref_name }}"]
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}

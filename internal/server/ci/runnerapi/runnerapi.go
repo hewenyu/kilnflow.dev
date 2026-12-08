@@ -122,15 +122,15 @@ func lockAttemptRuns(ctx context.Context, tx pgx.Tx, ref *runnerv1.AttemptRef) (
 	return cistore.LockRunsOfJob(ctx, tx, ids[0])
 }
 
-// attemptJob 校验 (attempt_id, epoch)：必须属于这个 Runner、epoch 是当前值、job 仍在运行。
+// attemptJob 校验 (attempt_id, epoch)：必须属于调用方、epoch 是当前值、job 仍在运行。
 // 已删除的 Runner 的 attempt 的 runner_id 为 NULL（按 0 读取），不属于任何 Runner。
-func (s *Service) attemptJob(ctx context.Context, q store.Querier, runnerID int64, ref *runnerv1.AttemptRef, lock bool) (*cistore.Job, error) {
+func (s *Service) attemptJob(ctx context.Context, q store.Querier, who caller, ref *runnerv1.AttemptRef, lock bool) (*cistore.Job, error) {
 	if ref == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("缺少 AttemptRef"))
 	}
 	var jobID, epoch, owner int64
 	err := q.QueryRow(ctx, `SELECT job_id, epoch, coalesce(runner_id, 0) FROM attempts WHERE id=$1`, ref.AttemptId).Scan(&jobID, &epoch, &owner)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (owner != runnerID || epoch != ref.Epoch)) {
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (!who.owns(ref.AttemptId, owner) || epoch != ref.Epoch)) {
 		return nil, rpcerr.StaleEpoch()
 	}
 	if err != nil {
@@ -157,8 +157,8 @@ type credentialJob struct {
 }
 
 // credentialJob 校验 attempt 并重新检查 environment 的授权（FetchCredentials、FetchSecrets、IssueGitToken 共用）。
-func (s *Service) credentialJob(ctx context.Context, runnerID int64, ref *runnerv1.AttemptRef) (*credentialJob, error) {
-	j, err := s.attemptJob(ctx, s.db, runnerID, ref, false)
+func (s *Service) credentialJob(ctx context.Context, who caller, ref *runnerv1.AttemptRef) (*credentialJob, error) {
+	j, err := s.attemptJob(ctx, s.db, who, ref, false)
 	if err != nil {
 		return nil, err
 	}
@@ -209,11 +209,11 @@ func (s *Service) dependency(ctx context.Context, repo *store.Repo, name string)
 // FetchCredentials 为 attempt 签发源码 token（只读，限定在 job 用到的仓库），并下发 job 引用的 secret。只给旧版 Runner：
 // 新版 Runner 用 FetchSecrets 和按操作签发的 IssueGitToken（PLAN #8.4）。
 func (s *Service) FetchCredentials(ctx context.Context, req *connect.Request[runnerv1.FetchCredentialsRequest]) (*connect.Response[runnerv1.FetchCredentialsResponse], error) {
-	id, err := s.authorize(ctx, req)
+	who, err := s.authorize(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.credentialJob(ctx, id, req.Msg.Ref)
+	c, err := s.credentialJob(ctx, who, req.Msg.Ref)
 	if err != nil {
 		return nil, err
 	}
@@ -242,11 +242,11 @@ func (s *Service) FetchCredentials(ctx context.Context, req *connect.Request[run
 
 // FetchSecrets 下发 job 引用的 secret（校验与 FetchCredentials 相同），不签发任何 token。
 func (s *Service) FetchSecrets(ctx context.Context, req *connect.Request[runnerv1.FetchSecretsRequest]) (*connect.Response[runnerv1.FetchSecretsResponse], error) {
-	id, err := s.authorize(ctx, req)
+	who, err := s.authorize(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.credentialJob(ctx, id, req.Msg.Ref)
+	c, err := s.credentialJob(ctx, who, req.Msg.Ref)
 	if err != nil {
 		return nil, err
 	}
@@ -257,20 +257,25 @@ func (s *Service) FetchSecrets(ctx context.Context, req *connect.Request[runnerv
 	return connect.NewResponse(&runnerv1.FetchSecretsResponse{Secrets: secrets}), nil
 }
 
-// Heartbeat 续租 attempt 的租约并记录当前 step，返回是否已请求取消。
+// Heartbeat 续租 attempt 的租约并记录当前 step，返回是否已请求取消。托管 attempt 没有租约（是否还在执行由 Provider 的观察
+// 确定，I11）：只记录进度、返回取消指令。
 func (s *Service) Heartbeat(ctx context.Context, req *connect.Request[runnerv1.HeartbeatRequest]) (*connect.Response[runnerv1.HeartbeatResponse], error) {
-	id, err := s.authorize(ctx, req)
+	who, err := s.authorize(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	ref := req.Msg.Ref
-	if _, err := s.attemptJob(ctx, s.db, id, ref, false); err != nil {
+	if _, err := s.attemptJob(ctx, s.db, who, ref, false); err != nil {
 		return nil, err
 	}
 	var cancel bool
 	var exp time.Time
-	err = s.db.QueryRow(ctx, `UPDATE jobs SET lease_expires_at=now()+make_interval(secs => $3), started_step = started_step OR $4
-		WHERE current_attempt_id=$1 AND epoch=$2 AND state='running' RETURNING cancel_requested, lease_expires_at`,
+	leaseSQL := `lease_expires_at=now()+make_interval(secs => $3)`
+	if who.managed() {
+		leaseSQL = `lease_expires_at=NULL`
+	}
+	err = s.db.QueryRow(ctx, `UPDATE jobs SET `+leaseSQL+`, started_step = started_step OR $4
+		WHERE current_attempt_id=$1 AND epoch=$2 AND state='running' RETURNING cancel_requested, now()+make_interval(secs => $3)`,
 		ref.AttemptId, ref.Epoch, s.cfg.LeaseTTL.Seconds(), req.Msg.CurrentStep >= 0).Scan(&cancel, &exp)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, rpcerr.StaleEpoch()
@@ -289,15 +294,17 @@ func (s *Service) Heartbeat(ctx context.Context, req *connect.Request[runnerv1.H
 		ref.AttemptId, req.Msg.CurrentStep, prog); err != nil {
 		return nil, err
 	}
-	if _, err := s.db.Exec(ctx, `UPDATE runners SET last_seen_at=now() WHERE id=$1`, id); err != nil {
-		return nil, err
+	if !who.managed() {
+		if _, err := s.db.Exec(ctx, `UPDATE runners SET last_seen_at=now() WHERE id=$1`, who.runnerID); err != nil {
+			return nil, err
+		}
 	}
 	return connect.NewResponse(&runnerv1.HeartbeatResponse{CancelRequested: cancel, LeaseExpiresAt: exp.Unix()}), nil
 }
 
 // AppendLog 追加 attempt 的日志（按 offset 去重，重传是幂等的）。
 func (s *Service) AppendLog(ctx context.Context, req *connect.Request[runnerv1.AppendLogRequest]) (*connect.Response[runnerv1.AppendLogResponse], error) {
-	id, err := s.authorize(ctx, req)
+	who, err := s.authorize(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +318,7 @@ func (s *Service) AppendLog(ctx context.Context, req *connect.Request[runnerv1.A
 	var errClass string
 	err = s.db.QueryRow(ctx, `SELECT coalesce(runner_id, 0), coalesce(error_class, '') FROM attempts WHERE id=$1 AND epoch=$2`,
 		ref.GetAttemptId(), ref.GetEpoch()).Scan(&owner, &errClass)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (owner != id || errClass == engine.ErrClassLost)) {
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (!who.owns(ref.GetAttemptId(), owner) || errClass == engine.ErrClassLost)) {
 		return nil, rpcerr.StaleEpoch()
 	}
 	if err != nil {
@@ -330,11 +337,11 @@ func (s *Service) AppendLog(ctx context.Context, req *connect.Request[runnerv1.A
 
 // PrepareUpload 返回 CAS 中还没有的对象的上传地址（预签名 URL）；已有的对象刷新引用时间（last_ref_at）。
 func (s *Service) PrepareUpload(ctx context.Context, req *connect.Request[runnerv1.PrepareUploadRequest]) (*connect.Response[runnerv1.PrepareUploadResponse], error) {
-	id, err := s.authorize(ctx, req)
+	who, err := s.authorize(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.attemptJob(ctx, s.db, id, req.Msg.Ref, false); err != nil {
+	if _, err := s.attemptJob(ctx, s.db, who, req.Msg.Ref, false); err != nil {
 		return nil, err
 	}
 	resp := &runnerv1.PrepareUploadResponse{}
@@ -364,11 +371,11 @@ func (s *Service) PrepareUpload(ctx context.Context, req *connect.Request[runner
 
 // PrepareDownload 返回 CAS 对象的下载地址（预签名 URL）。
 func (s *Service) PrepareDownload(ctx context.Context, req *connect.Request[runnerv1.PrepareDownloadRequest]) (*connect.Response[runnerv1.PrepareDownloadResponse], error) {
-	id, err := s.authorize(ctx, req)
+	who, err := s.authorize(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.attemptJob(ctx, s.db, id, req.Msg.Ref, false); err != nil {
+	if _, err := s.attemptJob(ctx, s.db, who, req.Msg.Ref, false); err != nil {
 		return nil, err
 	}
 	resp := &runnerv1.PrepareDownloadResponse{}
@@ -390,7 +397,7 @@ func (s *Service) PrepareDownload(ctx context.Context, req *connect.Request[runn
 
 // Complete 提交 attempt 的结果；(attempt_id, epoch) 不是当前值时返回 STALE_EPOCH，保证结果只提交一次。
 func (s *Service) Complete(ctx context.Context, req *connect.Request[runnerv1.CompleteRequest]) (*connect.Response[runnerv1.CompleteResponse], error) {
-	id, err := s.authorize(ctx, req)
+	who, err := s.authorize(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +411,7 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[runnerv1.Co
 	}
 	// 先确认 attempt 属于这台 Runner、epoch 是当前值、job 仍在运行：结果校验要读 CAS 中的 manifest，
 	// 不属于自己的、已经被取代的 attempt 不该去读存储，也不该因为存储故障被当成本次的结果问题
-	if _, err := s.attemptJob(ctx, s.db, id, m.Ref, false); err != nil {
+	if _, err := s.attemptJob(ctx, s.db, who, m.Ref, false); err != nil {
 		return nil, err
 	}
 	if res.Outcome == store.OutcomeSucceeded {
@@ -418,7 +425,7 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[runnerv1.Co
 		if err != nil {
 			return err
 		}
-		j, err := s.attemptJob(ctx, tx, id, m.Ref, true)
+		j, err := s.attemptJob(ctx, tx, who, m.Ref, true)
 		if err != nil {
 			return err
 		}

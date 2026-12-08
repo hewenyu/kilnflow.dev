@@ -62,6 +62,8 @@ type Client struct {
 	rpc    runnerv1connect.RunnerServiceClient
 	id     int64
 	key    ed25519.PrivateKey
+	// attemptToken 非空时是托管执行的 attempt token：原样使用，不认证（NewAttemptClient）。
+	attemptToken string
 
 	mu    sync.Mutex
 	token string
@@ -89,6 +91,14 @@ func NewClient(server string, id int64, key ed25519.PrivateKey) *Client {
 		key:    key,
 		rpc:    runnerv1connect.NewRunnerServiceClient(hc, server),
 	}
+}
+
+// NewAttemptClient 返回用 attempt token 的客户端（一次性 Runner）：token 由 Server 签发给一次 attempt，原样放进
+// Authorization，不调用 Authenticate；Server 明确答复 token 无效时 Call 返回 ErrStale。
+func NewAttemptClient(server, token string) *Client {
+	c := NewClient(server, 0, nil)
+	c.attemptToken = token
+	return c
 }
 
 // cloneTransport 复制 Go 的默认 Transport（保留拨号、TLS 握手的超时等默认值），再按 Runner 的需要调整连接池：
@@ -159,6 +169,9 @@ func (c *Client) RPC() runnerv1connect.RunnerServiceClient { return c.rpc }
 // 认证在独立的后台 goroutine 中执行、只受 authRPCTimeout 约束：发起者（leader）中途取消不会中断共享的刷新，
 // 等待者仍然能拿到 token；每个等待者读取自己等的那一个 flight 的结果。
 func (c *Client) Authenticate(ctx context.Context) (string, error) {
+	if c.attemptToken != "" {
+		return c.attemptToken, nil
+	}
 	c.mu.Lock()
 	if c.token != "" && time.Until(c.exp) > tokenRefreshMargin {
 		tok := c.token
@@ -217,14 +230,20 @@ func (c *Client) authenticate(ctx context.Context) (string, time.Time, error) {
 		if code == connect.CodePermissionDenied && connect.IsWireError(err) {
 			return "", time.Time{}, ErrRevoked
 		}
-		// 代理、网关的普通 401 / 403 不是 Server 的答复：按暂时性错误（Unavailable）交回，各调用方按自己的规则重试，
-		// 不当作被拒绝（PermissionDenied 在 Retryable 中不重试，会让 Complete、FetchSecrets 等直接放弃）
-		if (code == connect.CodePermissionDenied || code == connect.CodeUnauthenticated) && !connect.IsWireError(err) {
+		if proxyAuthReject(err) {
 			return "", time.Time{}, connect.NewError(connect.CodeUnavailable, fmt.Errorf("认证失败（没有收到 Server 的明确答复）：%w", err))
 		}
 		return "", time.Time{}, fmt.Errorf("认证失败：%w", err)
 	}
 	return resp.Msg.AccessToken, time.Unix(resp.Msg.ExpiresAt, 0), nil
+}
+
+// proxyAuthReject 判断错误是不是代理、网关的普通 401 / 403（Connect 客户端按 HTTP 状态合成，不是 Server 的答复）。
+// 这样的错误按暂时性错误（Unavailable）交回，各调用方按自己的规则重试，不当作被拒绝（PermissionDenied 在 Retryable 中
+// 不重试，会让 Complete、FetchSecrets 等直接放弃）。
+func proxyAuthReject(err error) bool {
+	code := connect.CodeOf(err)
+	return (code == connect.CodePermissionDenied || code == connect.CodeUnauthenticated) && !connect.IsWireError(err)
 }
 
 func (c *Client) invalidate() {
@@ -238,6 +257,9 @@ func (c *Client) invalidate() {
 // 代理、网关的普通 401，Connect 客户端按 HTTP 状态合成）不重放：请求可能已经到达 Server 并执行（例如签发了 token），
 // 错误交回调用方，按各自的重试规则处理（签发按结果不明结束操作、按原 op 关闭）；缓存的 token 照样作废，下一次调用重新
 // 认证。Server 约定的错误原因转换为 ErrRevoked（已吊销）、ErrStale（epoch 过期）。
+//
+// attempt token 的客户端（NewAttemptClient）不认证也不重放：Server 明确回答 token 无效表示它已作废（attempt 不再属于
+// 自己），返回 ErrStale；代理、网关的普通 401 / 403 按暂时性错误（Unavailable）交回。
 func Call[Req, Resp any](ctx context.Context, c *Client, f func(context.Context, *connect.Request[Req]) (*connect.Response[Resp], error), msg *Req) (*Resp, error) {
 	for i := 0; ; i++ {
 		tok, err := c.Authenticate(ctx)
@@ -251,6 +273,10 @@ func Call[Req, Resp any](ctx context.Context, c *Client, f func(context.Context,
 			return resp.Msg, nil
 		}
 		switch {
+		case c.attemptToken != "" && proxyAuthReject(err):
+			return nil, connect.NewError(connect.CodeUnavailable, fmt.Errorf("没有收到 Server 的明确答复：%w", err))
+		case c.attemptToken != "" && connect.CodeOf(err) == connect.CodeUnauthenticated:
+			return nil, fmt.Errorf("attempt token 已作废：%w", ErrStale)
 		case connect.CodeOf(err) == connect.CodeUnauthenticated:
 			c.invalidate()
 			if i == 0 && connect.IsWireError(err) {

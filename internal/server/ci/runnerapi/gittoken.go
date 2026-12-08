@@ -13,6 +13,7 @@ import (
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/rpcerr"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/gitcred"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
@@ -54,14 +55,24 @@ func validOp(ref *runnerv1.AttemptRef, op string) error {
 	return gitcred.ValidOp(op)
 }
 
-// leasedAttempt 在数据库中确认 attempt 仍可签发源码 token：属于 runnerID、epoch 是当前值、job 仍在运行、租约未过期（按数据库
-// 时钟比较，sweeper 还没处理的过期租约同样拒绝），且 Runner 未被吊销。签发前和交出前（gitcred.Check）各检查一次。
-func leasedAttempt(ctx context.Context, q store.Querier, runnerID int64, ref *runnerv1.AttemptRef) error {
+// leasedAttempt 在数据库中确认 attempt 仍可签发源码 token：属于调用方、epoch 是当前值、job 仍在运行、租约未过期（按数据库
+// 时钟比较，sweeper 还没处理的过期租约同样拒绝），且 Runner 未被吊销。托管 attempt 没有租约和 Runner：要求一次性 Runner 已经
+// 开始执行、token 没有作废。签发前和交出前（gitcred.Check）各检查一次。
+func leasedAttempt(ctx context.Context, q store.Querier, who caller, ref *runnerv1.AttemptRef) error {
 	var running, leased, active bool
-	err := q.QueryRow(ctx, `SELECT j.state=$4 AND j.epoch=a.epoch, coalesce(j.lease_expires_at > now(), false), r.state=$5
-		FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN runners r ON r.id=a.runner_id
-		WHERE a.id=$1 AND a.epoch=$2 AND a.runner_id=$3`,
-		ref.GetAttemptId(), ref.GetEpoch(), runnerID, store.JobRunning, store.RunnerActive).Scan(&running, &leased, &active)
+	var err error
+	if who.managed() {
+		active = true
+		err = q.QueryRow(ctx, `SELECT j.state=$3 AND j.epoch=a.epoch, a.phase=$4 AND a.outcome IS NULL AND a.token_hash IS NOT NULL
+			FROM attempts a JOIN jobs j ON j.id=a.job_id
+			WHERE a.id=$1 AND a.epoch=$2 AND a.managed_pool IS NOT NULL AND a.id=$5`,
+			ref.GetAttemptId(), ref.GetEpoch(), store.JobRunning, cistore.PhaseRunning, who.attemptID).Scan(&running, &leased)
+	} else {
+		err = q.QueryRow(ctx, `SELECT j.state=$4 AND j.epoch=a.epoch, coalesce(j.lease_expires_at > now(), false), r.state=$5
+			FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN runners r ON r.id=a.runner_id
+			WHERE a.id=$1 AND a.epoch=$2 AND a.runner_id=$3`,
+			ref.GetAttemptId(), ref.GetEpoch(), who.runnerID, store.JobRunning, store.RunnerActive).Scan(&running, &leased, &active)
+	}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return rpcerr.StaleEpoch()
@@ -80,7 +91,7 @@ func leasedAttempt(ctx context.Context, q store.Querier, runnerID int64, ref *ru
 // IssueGitToken 为一次网络 git 操作签发 repository 的只读 token：校验 attempt（归属、epoch、running）、environment 的授权、
 // 租约，以及仓库是任务仓库或 job 的 repositories 之一；交出前在数据库中复查 attempt 与 Runner。每次交出写审计日志（不记 token）。
 func (s *Service) IssueGitToken(ctx context.Context, req *connect.Request[runnerv1.IssueGitTokenRequest]) (*connect.Response[runnerv1.IssueGitTokenResponse], error) {
-	id, err := s.authorize(ctx, req)
+	who, err := s.authorize(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -91,11 +102,11 @@ func (s *Service) IssueGitToken(ctx context.Context, req *connect.Request[runner
 	if s.gitcred == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("没有配置 GitHub App，不签发源码 token"))
 	}
-	c, err := s.credentialJob(ctx, id, m.Ref)
+	c, err := s.credentialJob(ctx, who, m.Ref)
 	if err != nil {
 		return nil, err
 	}
-	if err := leasedAttempt(ctx, s.db, id, m.Ref); err != nil {
+	if err := leasedAttempt(ctx, s.db, who, m.Ref); err != nil {
 		return nil, err
 	}
 	target, err := s.gitTarget(ctx, c, m.Repository)
@@ -107,10 +118,10 @@ func (s *Service) IssueGitToken(ctx context.Context, req *connect.Request[runner
 		Installation: c.repo.InstallationID, RepoID: target.ID, Repository: target.FullName(),
 		Permissions: map[string]string{"contents": gitReadPermission},
 	}
-	tok, err := s.gitcred.Issue(ctx, key, scope, func(ctx context.Context) error { return leasedAttempt(ctx, s.db, id, m.Ref) })
-	actor := fmt.Sprintf("runner:%d", id)
+	tok, err := s.gitcred.Issue(ctx, key, scope, func(ctx context.Context) error { return leasedAttempt(ctx, s.db, who, m.Ref) })
+	actor := who.actor()
 	detail := map[string]any{
-		"runner_id": id, "attempt_id": key.ID, "epoch": key.Epoch, "op": key.Op, "job_id": c.job.ID,
+		"runner_id": who.runnerID, "attempt_id": key.ID, "epoch": key.Epoch, "op": key.Op, "job_id": c.job.ID,
 		"repository": scope.Repository, "permissions": scope.Permissions,
 	}
 	if errors.Is(err, gitcred.ErrUnknown) {
@@ -172,7 +183,7 @@ func (s *Service) gitTarget(ctx context.Context, c *credentialJob, name string) 
 // RevokeGitToken 按 op_id 关闭操作并吊销它的 token（终态）。只要求 attempt 属于这个 Runner 且 epoch 一致，不要求租约和 job
 // 状态：吊销只会收回权限，job 结束后 Runner 仍可吊销剩下的操作（客户端带来的 token 和登记中的 token）。
 func (s *Service) RevokeGitToken(ctx context.Context, req *connect.Request[runnerv1.RevokeGitTokenRequest]) (*connect.Response[runnerv1.RevokeGitTokenResponse], error) {
-	id, err := s.authorize(ctx, req)
+	who, err := s.authorize(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +197,7 @@ func (s *Service) RevokeGitToken(ctx context.Context, req *connect.Request[runne
 			a.outcome IS NULL AND j.state=$3 AND j.epoch=a.epoch
 		FROM attempts a JOIN jobs j ON j.id=a.job_id LEFT JOIN runs ON runs.id=j.run_id LEFT JOIN repos r ON r.id=runs.repo_id
 		WHERE a.id=$1 AND a.epoch=$2`, m.Ref.GetAttemptId(), m.Ref.GetEpoch(), store.JobRunning).Scan(&owner, &inst, &running)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && owner != id) {
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !who.owns(m.Ref.GetAttemptId(), owner)) {
 		return nil, rpcerr.StaleEpoch()
 	}
 	if err != nil {

@@ -3,7 +3,6 @@ package runnerapi
 import (
 	"context"
 	"errors"
-	"net/http"
 
 	"connectrpc.com/connect"
 	"github.com/jackc/pgx/v5"
@@ -65,9 +64,4 @@ func (s *Service) Authenticate(ctx context.Context, req *connect.Request[runnerv
 		return nil, err
 	}
 	return connect.NewResponse(&runnerv1.AuthenticateResponse{AccessToken: tok, ExpiresAt: exp.Unix()}), nil
-}
-
-// authorize 校验请求的 access token，只接受 CI Runner（AI 执行节点的执行接口是 airunner.v2，PLAN #33.6），返回 Runner ID。
-func (s *Service) authorize(ctx context.Context, h interface{ Header() http.Header }) (int64, error) {
-	return s.auth.AuthorizeKind(ctx, h.Header(), store.RunnerKindCI)
 }

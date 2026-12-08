@@ -361,6 +361,29 @@ requirements:
 
 Kiln 自己的仓库就是这样配置的：`.kiln/agent/config.yml` 声明 `tools: [go, node, pnpm]`，`runtimes.lock` 中有 macOS arm64 的 go、node、pnpm。
 
+### 5.7 托管池（Google Cloud Build）
+
+托管池把 `linux/amd64` 的容器 job 交给 Cloud Build 执行：一个 job 一个 build，build 里的一次性 Runner（`kiln-runner attempt`）向 Server 取任务、执行、交回结果。自有 Runner 优先，放不下或排队超过 10 秒的 job 才去托管池；写了 `pool: <key>` 的 job 只在这个池上执行。
+
+前提：`KILN_PUBLIC_URL` 能从公网访问；GCP 项目开启了 Cloud Build API；有一个能创建、查看、取消 build 的服务账号（`roles/cloudbuild.builds.editor`）和它的 JSON key。
+
+```bash
+cat > pool.json <<'JSON'
+{"project": "your-project", "region": "us-central1", "runner_image": "docker.io/hewenyulucky/kiln-runner@sha256:…"}
+JSON
+kiln pool set --key cloud --provider gcp-cloudbuild --platform linux/amd64 --cpu 2 --memory 8Gi \
+  --max-concurrent 2 --monthly-minutes 2500 --capability services --config pool.json --credential key.json
+kiln pool list                # 本月用量、现在不接 job 的原因
+kiln pool delete --key cloud  # 还有没结束的执行时拒绝
+```
+
+`runner_image` 用与 Server 同版本的 `kiln-runner` 镜像，按 digest 固定。`pool.json` 还可以写 `machine_type`（不写是 `E2_STANDARD_2`，Cloud Build 的免费分钟只对它有效）和 `service_account`（build 使用的服务账号；写了它就要同时写 `logging`: `CLOUD_LOGGING_ONLY` 或 `logs_bucket`）。`--cpu`、`--memory` 填机型的规格。`set` 整体覆盖，不带 `--credential` 时保留已有的 key。
+
+- 每次执行都是一台新机器：源码、runtime、job 镜像都重新拉取，从 Docker Hub 匿名拉取可能被限流。
+- `--monthly-minutes` 用完后这个池本月不再接 job。用量按执行时长估算，以 GCP 的账单为准。
+- 平台拒绝提交（权限、配额、配置）时池暂停 5 分钟，原因显示在 `kiln pool list`。
+- attempt token 在 build 的环境变量里，能查看 build 的项目成员看得到；它只对那一次执行有效，job 的 secret 不在其中。
+
 ## 6. 第一个 workflow
 
 ```yaml

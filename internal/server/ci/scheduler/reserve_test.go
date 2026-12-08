@@ -480,7 +480,7 @@ func TestPoolLockSerializes(t *testing.T) {
 	holder := make(chan error, 1)
 	go func() {
 		holder <- h.db.Tx(t.Context(), func(tx pgx.Tx) error {
-			if err := store.LockXact(t.Context(), tx, poolLockKey(testPoolKey)); err != nil {
+			if err := store.LockXact(t.Context(), tx, PoolLockKey(testPoolKey)); err != nil {
 				return err
 			}
 			close(locked)

@@ -75,7 +75,11 @@ type jobResult struct {
 	manifest string
 }
 
-func (j *job) run(parent context.Context) {
+// run 执行 job 并提交结果；放弃和提交失败都已记录在日志中，常驻 Runner 不因单个 job 退出。
+func (j *job) run(parent context.Context) { _ = j.runAndComplete(parent) }
+
+// runAndComplete 执行 job 并提交结果。attempt 已失效、放弃结果时返回 runnerkit.ErrStale，提交失败时返回提交的错误。
+func (j *job) runAndComplete(parent context.Context) error {
 	sp := j.spec
 	logger := j.r.log.With("job", sp.JobId, "attempt", sp.Ref.AttemptId, "name", sp.DisplayName)
 	logger.Info("开始执行", "run", sp.RunId, "repo", sp.GetSource().GetRepository())
@@ -137,13 +141,14 @@ func (j *job) run(parent context.Context) {
 	}
 	if res == nil {
 		logger.Warn("attempt 已失效（epoch 过期），放弃结果")
-		return
+		return runnerkit.ErrStale
 	}
 	if err := j.complete(parent, res); err != nil {
 		logger.Error("提交结果失败", "err", err)
-		return
+		return err
 	}
 	logger.Info("执行结束", "outcome", res.outcome.String(), "duration", time.Since(start).Round(time.Second))
+	return nil
 }
 
 // complete 向 Server 提交结果。Runner 退出时也要提交，所以不继承 parent 的取消，但总时长有上限。

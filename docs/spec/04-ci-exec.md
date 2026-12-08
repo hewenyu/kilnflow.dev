@@ -45,7 +45,7 @@
 
 ## 2. 统一 CI 调度核心（原 §14 + §32，C22）
 
-`internal/server/ci/scheduler` 为协议无关调度核心（不依赖 `gen/`/Connect/云 SDK），Native 领取（`runnerapi`）与托管执行预留共享唯一原子入口 `scheduler.Reserve`（生产目前未注入 `ManagedSource`，仅 Native 生效，但全部预留不变量已落库与单测守护）。
+`internal/server/ci/scheduler` 为协议无关调度核心（不依赖 `gen/`/Connect/云 SDK），Native 领取（`runnerapi`）与托管执行预留共享唯一原子入口 `scheduler.Reserve`；托管池的快照、提交和对账由 `internal/server/ci/managed` 负责（#2.4）。
 
 ### 2.1 排队全序与无队首阻塞
 
@@ -68,6 +68,17 @@
 * **`jobs.started_at`** **非空当且仅当已实际开始**（`reserved`/`submitting`/`queued` 时为空，Check Run 显示 `queued`）。
 * **本地判活唯一边界（I11）**：`lease_expires_at` 仅对 Native `running` 与托管 `reserved` 非空；启动顺延租约、失联扫描、超时判定共用同一 SQL 条件 `locallyLeasedJobs` 且锁后复查，**绝不对可能已在外部运行的托管 attempt 自动判失联或超时重排**。
 * `reserved` 撤销（`Release`）保持 `created_at`/`queued_at` 不变、`attempt_count - 1`；`submitting`/`unknown` 遇 infra 错误转 `unknown` 等待对账，不自动重提（I5）。
+
+### 2.4 托管池与 Provider
+
+托管 job 由平台起的一次性 Runner（`kiln-runner attempt`）执行，取到 `JobSpec` 之后的代码与 Native 相同。
+
+* **attempt token**：`kiln-attempt-<attempt>-<随机串>`，Server 只存 SHA-256。只能调自己那一次 attempt 的执行接口，不能 `Enroll`、`Authenticate`、`Acquire`；`FinishObserved` 结束 attempt 时作废。`StartAttempt` 校验平台、返回 `JobSpec` 并把 attempt 置为 `running`（`unknown` 也接受）。
+* **Provider 契约**：`Submit`（同一个标记 `kiln-a<attempt>-e<epoch>` 至多一次）、`Observe`（按平台标识，没有时按标记）、`Cancel`。只有 `RejectedError`（平台明确没有创建）让 job 按 infra 错误重排并暂停该池 5 分钟；其余错误转 `unknown`。
+* **派发**：`Reserve` → `MarkSubmitting`（存 token 摘要、清空租约）→ `Submit` → `MarkQueued`。
+* **对账**（每 15 秒，只看越过预留、未结束的 attempt）：停在 `submitting` 超过提交时限的转 `unknown`；按标记查到的补记平台标识；取消传给平台；平台上已结束而没有 `Complete` 的由 `FinishObserved` 结束。没有执行过的（提交 5 分钟后仍查不到、排队过期）可以重排；执行过的 `effects` job 不自动重试。
+* **池**（表 `ci_managed_pools`）：只接 `oci` executor 的 linux job，`pool:` 可以指向它的 key。凭据信封加密，AAD 绑定 key。每月用量按执行时长估算，达到 `monthly_minutes` 后不接 job。有未结束 attempt 的池不能删除。
+* **`gcp-cloudbuild`**：一次执行是一个 build、一个 step，job 容器是它的兄弟容器；只有 `linux/amd64`。
 
 
 ---

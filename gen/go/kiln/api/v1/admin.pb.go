@@ -8440,6 +8440,420 @@ func (*RetryWorkItemResponse) Descriptor() ([]byte, []int) {
 	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{139}
 }
 
+// ManagedPool 是一个托管池（不含平台凭据）。
+type ManagedPool struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// key 是 workflow 的 pool: 能指向的名称。
+	Key      string `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	Provider string `protobuf:"bytes,2,opt,name=provider,proto3" json:"provider,omitempty"`
+	Enabled  bool   `protobuf:"varint,3,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	// 只能是 linux 平台（托管 job 在容器中执行）。
+	Platforms []string `protobuf:"bytes,4,rep,name=platforms,proto3" json:"platforms,omitempty"`
+	// buildkit | services | effects
+	Capabilities []string `protobuf:"bytes,5,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	// 一个执行槽的规格。
+	Cpu           float64 `protobuf:"fixed64,6,opt,name=cpu,proto3" json:"cpu,omitempty"`
+	MemoryBytes   int64   `protobuf:"varint,7,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	MaxConcurrent int32   `protobuf:"varint,8,opt,name=max_concurrent,json=maxConcurrent,proto3" json:"max_concurrent,omitempty"`
+	// 每个自然月（UTC）可用的执行分钟数；0 表示不限。
+	MonthlyMinutes int32 `protobuf:"varint,9,opt,name=monthly_minutes,json=monthlyMinutes,proto3" json:"monthly_minutes,omitempty"`
+	// Provider 自己的配置（JSON 对象）。
+	Config string `protobuf:"bytes,10,opt,name=config,proto3" json:"config,omitempty"`
+	// 以下由 Server 填写：本月已用的执行秒数（估算，不是平台的账单）、现在不接 job 的原因（空表示可用）、更新时间。
+	UsedSeconds   float64 `protobuf:"fixed64,11,opt,name=used_seconds,json=usedSeconds,proto3" json:"used_seconds,omitempty"`
+	Unavailable   string  `protobuf:"bytes,12,opt,name=unavailable,proto3" json:"unavailable,omitempty"`
+	UpdatedAt     int64   `protobuf:"varint,13,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ManagedPool) Reset() {
+	*x = ManagedPool{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[140]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ManagedPool) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ManagedPool) ProtoMessage() {}
+
+func (x *ManagedPool) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[140]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ManagedPool.ProtoReflect.Descriptor instead.
+func (*ManagedPool) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{140}
+}
+
+func (x *ManagedPool) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *ManagedPool) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *ManagedPool) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *ManagedPool) GetPlatforms() []string {
+	if x != nil {
+		return x.Platforms
+	}
+	return nil
+}
+
+func (x *ManagedPool) GetCapabilities() []string {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
+}
+
+func (x *ManagedPool) GetCpu() float64 {
+	if x != nil {
+		return x.Cpu
+	}
+	return 0
+}
+
+func (x *ManagedPool) GetMemoryBytes() int64 {
+	if x != nil {
+		return x.MemoryBytes
+	}
+	return 0
+}
+
+func (x *ManagedPool) GetMaxConcurrent() int32 {
+	if x != nil {
+		return x.MaxConcurrent
+	}
+	return 0
+}
+
+func (x *ManagedPool) GetMonthlyMinutes() int32 {
+	if x != nil {
+		return x.MonthlyMinutes
+	}
+	return 0
+}
+
+func (x *ManagedPool) GetConfig() string {
+	if x != nil {
+		return x.Config
+	}
+	return ""
+}
+
+func (x *ManagedPool) GetUsedSeconds() float64 {
+	if x != nil {
+		return x.UsedSeconds
+	}
+	return 0
+}
+
+func (x *ManagedPool) GetUnavailable() string {
+	if x != nil {
+		return x.Unavailable
+	}
+	return ""
+}
+
+func (x *ManagedPool) GetUpdatedAt() int64 {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return 0
+}
+
+type ListManagedPoolsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListManagedPoolsRequest) Reset() {
+	*x = ListManagedPoolsRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[141]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListManagedPoolsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListManagedPoolsRequest) ProtoMessage() {}
+
+func (x *ListManagedPoolsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[141]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListManagedPoolsRequest.ProtoReflect.Descriptor instead.
+func (*ListManagedPoolsRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{141}
+}
+
+type ListManagedPoolsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Pools []*ManagedPool         `protobuf:"bytes,1,rep,name=pools,proto3" json:"pools,omitempty"`
+	// 这个 Server 支持的 Provider。
+	Providers     []string `protobuf:"bytes,2,rep,name=providers,proto3" json:"providers,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListManagedPoolsResponse) Reset() {
+	*x = ListManagedPoolsResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[142]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListManagedPoolsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListManagedPoolsResponse) ProtoMessage() {}
+
+func (x *ListManagedPoolsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[142]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListManagedPoolsResponse.ProtoReflect.Descriptor instead.
+func (*ListManagedPoolsResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{142}
+}
+
+func (x *ListManagedPoolsResponse) GetPools() []*ManagedPool {
+	if x != nil {
+		return x.Pools
+	}
+	return nil
+}
+
+func (x *ListManagedPoolsResponse) GetProviders() []string {
+	if x != nil {
+		return x.Providers
+	}
+	return nil
+}
+
+type SetManagedPoolRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Pool  *ManagedPool           `protobuf:"bytes,1,opt,name=pool,proto3" json:"pool,omitempty"`
+	// 平台凭据；空表示保留已有的（新建时必须给）。
+	Credential    []byte `protobuf:"bytes,2,opt,name=credential,proto3" json:"credential,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetManagedPoolRequest) Reset() {
+	*x = SetManagedPoolRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[143]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetManagedPoolRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetManagedPoolRequest) ProtoMessage() {}
+
+func (x *SetManagedPoolRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[143]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetManagedPoolRequest.ProtoReflect.Descriptor instead.
+func (*SetManagedPoolRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{143}
+}
+
+func (x *SetManagedPoolRequest) GetPool() *ManagedPool {
+	if x != nil {
+		return x.Pool
+	}
+	return nil
+}
+
+func (x *SetManagedPoolRequest) GetCredential() []byte {
+	if x != nil {
+		return x.Credential
+	}
+	return nil
+}
+
+type SetManagedPoolResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Pool          *ManagedPool           `protobuf:"bytes,1,opt,name=pool,proto3" json:"pool,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetManagedPoolResponse) Reset() {
+	*x = SetManagedPoolResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[144]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetManagedPoolResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetManagedPoolResponse) ProtoMessage() {}
+
+func (x *SetManagedPoolResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[144]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetManagedPoolResponse.ProtoReflect.Descriptor instead.
+func (*SetManagedPoolResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{144}
+}
+
+func (x *SetManagedPoolResponse) GetPool() *ManagedPool {
+	if x != nil {
+		return x.Pool
+	}
+	return nil
+}
+
+type DeleteManagedPoolRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteManagedPoolRequest) Reset() {
+	*x = DeleteManagedPoolRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[145]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteManagedPoolRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteManagedPoolRequest) ProtoMessage() {}
+
+func (x *DeleteManagedPoolRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[145]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteManagedPoolRequest.ProtoReflect.Descriptor instead.
+func (*DeleteManagedPoolRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{145}
+}
+
+func (x *DeleteManagedPoolRequest) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+type DeleteManagedPoolResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteManagedPoolResponse) Reset() {
+	*x = DeleteManagedPoolResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[146]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteManagedPoolResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteManagedPoolResponse) ProtoMessage() {}
+
+func (x *DeleteManagedPoolResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[146]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteManagedPoolResponse.ProtoReflect.Descriptor instead.
+func (*DeleteManagedPoolResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{146}
+}
+
 var File_kiln_api_v1_admin_proto protoreflect.FileDescriptor
 
 const file_kiln_api_v1_admin_proto_rawDesc = "" +
@@ -9072,7 +9486,37 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x14StopWorkItemResponse\"&\n" +
 	"\x14RetryWorkItemRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\"%\n" +
-	"\x15RetryWorkItemResponseJ\x04\b\x01\x10\x02R\x06run_id2\xb8'\n" +
+	"\x15RetryWorkItemResponseJ\x04\b\x01\x10\x02R\x06run_id\"\x98\x03\n" +
+	"\vManagedPool\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x1a\n" +
+	"\bprovider\x18\x02 \x01(\tR\bprovider\x12\x18\n" +
+	"\aenabled\x18\x03 \x01(\bR\aenabled\x12\x1c\n" +
+	"\tplatforms\x18\x04 \x03(\tR\tplatforms\x12\"\n" +
+	"\fcapabilities\x18\x05 \x03(\tR\fcapabilities\x12\x10\n" +
+	"\x03cpu\x18\x06 \x01(\x01R\x03cpu\x12!\n" +
+	"\fmemory_bytes\x18\a \x01(\x03R\vmemoryBytes\x12%\n" +
+	"\x0emax_concurrent\x18\b \x01(\x05R\rmaxConcurrent\x12'\n" +
+	"\x0fmonthly_minutes\x18\t \x01(\x05R\x0emonthlyMinutes\x12\x16\n" +
+	"\x06config\x18\n" +
+	" \x01(\tR\x06config\x12!\n" +
+	"\fused_seconds\x18\v \x01(\x01R\vusedSeconds\x12 \n" +
+	"\vunavailable\x18\f \x01(\tR\vunavailable\x12\x1d\n" +
+	"\n" +
+	"updated_at\x18\r \x01(\x03R\tupdatedAt\"\x19\n" +
+	"\x17ListManagedPoolsRequest\"h\n" +
+	"\x18ListManagedPoolsResponse\x12.\n" +
+	"\x05pools\x18\x01 \x03(\v2\x18.kiln.api.v1.ManagedPoolR\x05pools\x12\x1c\n" +
+	"\tproviders\x18\x02 \x03(\tR\tproviders\"e\n" +
+	"\x15SetManagedPoolRequest\x12,\n" +
+	"\x04pool\x18\x01 \x01(\v2\x18.kiln.api.v1.ManagedPoolR\x04pool\x12\x1e\n" +
+	"\n" +
+	"credential\x18\x02 \x01(\fR\n" +
+	"credential\"F\n" +
+	"\x16SetManagedPoolResponse\x12,\n" +
+	"\x04pool\x18\x01 \x01(\v2\x18.kiln.api.v1.ManagedPoolR\x04pool\",\n" +
+	"\x18DeleteManagedPoolRequest\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\"\x1b\n" +
+	"\x19DeleteManagedPoolResponse2\xd8)\n" +
 	"\fAdminService\x12\\\n" +
 	"\x0fGetAdminBinding\x12#.kiln.api.v1.GetAdminBindingRequest\x1a$.kiln.api.v1.GetAdminBindingResponse\x12V\n" +
 	"\rSetTokenLogin\x12!.kiln.api.v1.SetTokenLoginRequest\x1a\".kiln.api.v1.SetTokenLoginResponse\x12P\n" +
@@ -9129,7 +9573,10 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x18SetRunnerUpgradeRegistry\x12,.kiln.api.v1.SetRunnerUpgradeRegistryRequest\x1a-.kiln.api.v1.SetRunnerUpgradeRegistryResponse\x12k\n" +
 	"\x14RequestRunnerUpgrade\x12(.kiln.api.v1.RequestRunnerUpgradeRequest\x1a).kiln.api.v1.RequestRunnerUpgradeResponse\x12h\n" +
 	"\x13CancelRunnerUpgrade\x12'.kiln.api.v1.CancelRunnerUpgradeRequest\x1a(.kiln.api.v1.CancelRunnerUpgradeResponse\x12e\n" +
-	"\x12CheckRunnerUpgrade\x12&.kiln.api.v1.CheckRunnerUpgradeRequest\x1a'.kiln.api.v1.CheckRunnerUpgradeResponse\x12M\n" +
+	"\x12CheckRunnerUpgrade\x12&.kiln.api.v1.CheckRunnerUpgradeRequest\x1a'.kiln.api.v1.CheckRunnerUpgradeResponse\x12_\n" +
+	"\x10ListManagedPools\x12$.kiln.api.v1.ListManagedPoolsRequest\x1a%.kiln.api.v1.ListManagedPoolsResponse\x12Y\n" +
+	"\x0eSetManagedPool\x12\".kiln.api.v1.SetManagedPoolRequest\x1a#.kiln.api.v1.SetManagedPoolResponse\x12b\n" +
+	"\x11DeleteManagedPool\x12%.kiln.api.v1.DeleteManagedPoolRequest\x1a&.kiln.api.v1.DeleteManagedPoolResponse\x12M\n" +
 	"\n" +
 	"ListOutbox\x12\x1e.kiln.api.v1.ListOutboxRequest\x1a\x1f.kiln.api.v1.ListOutboxResponse\x12P\n" +
 	"\vRetryOutbox\x12\x1f.kiln.api.v1.RetryOutboxRequest\x1a .kiln.api.v1.RetryOutboxResponseB\xa5\x01\n" +
@@ -9148,7 +9595,7 @@ func file_kiln_api_v1_admin_proto_rawDescGZIP() []byte {
 	return file_kiln_api_v1_admin_proto_rawDescData
 }
 
-var file_kiln_api_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 143)
+var file_kiln_api_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 150)
 var file_kiln_api_v1_admin_proto_goTypes = []any{
 	(*CreateEnrollTokenRequest)(nil),         // 0: kiln.api.v1.CreateEnrollTokenRequest
 	(*CreateEnrollTokenResponse)(nil),        // 1: kiln.api.v1.CreateEnrollTokenResponse
@@ -9290,12 +9737,19 @@ var file_kiln_api_v1_admin_proto_goTypes = []any{
 	(*StopWorkItemResponse)(nil),             // 137: kiln.api.v1.StopWorkItemResponse
 	(*RetryWorkItemRequest)(nil),             // 138: kiln.api.v1.RetryWorkItemRequest
 	(*RetryWorkItemResponse)(nil),            // 139: kiln.api.v1.RetryWorkItemResponse
-	nil,                                      // 140: kiln.api.v1.Runner.HostFingerprintEntry
-	nil,                                      // 141: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
-	nil,                                      // 142: kiln.api.v1.DispatchRequest.InputsEntry
+	(*ManagedPool)(nil),                      // 140: kiln.api.v1.ManagedPool
+	(*ListManagedPoolsRequest)(nil),          // 141: kiln.api.v1.ListManagedPoolsRequest
+	(*ListManagedPoolsResponse)(nil),         // 142: kiln.api.v1.ListManagedPoolsResponse
+	(*SetManagedPoolRequest)(nil),            // 143: kiln.api.v1.SetManagedPoolRequest
+	(*SetManagedPoolResponse)(nil),           // 144: kiln.api.v1.SetManagedPoolResponse
+	(*DeleteManagedPoolRequest)(nil),         // 145: kiln.api.v1.DeleteManagedPoolRequest
+	(*DeleteManagedPoolResponse)(nil),        // 146: kiln.api.v1.DeleteManagedPoolResponse
+	nil,                                      // 147: kiln.api.v1.Runner.HostFingerprintEntry
+	nil,                                      // 148: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
+	nil,                                      // 149: kiln.api.v1.DispatchRequest.InputsEntry
 }
 var file_kiln_api_v1_admin_proto_depIdxs = []int32{
-	140, // 0: kiln.api.v1.Runner.host_fingerprint:type_name -> kiln.api.v1.Runner.HostFingerprintEntry
+	147, // 0: kiln.api.v1.Runner.host_fingerprint:type_name -> kiln.api.v1.Runner.HostFingerprintEntry
 	23,  // 1: kiln.api.v1.Runner.capacity:type_name -> kiln.api.v1.RunnerCapacity
 	20,  // 2: kiln.api.v1.Runner.upgrade:type_name -> kiln.api.v1.RunnerUpgradeInfo
 	4,   // 3: kiln.api.v1.AIRunner.agents:type_name -> kiln.api.v1.AIRunnerAgent
@@ -9307,7 +9761,7 @@ var file_kiln_api_v1_admin_proto_depIdxs = []int32{
 	21,  // 9: kiln.api.v1.RunnerUpgradeInfo.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
 	22,  // 10: kiln.api.v1.RunnerCapacity.machine:type_name -> kiln.api.v1.ResourceAmount
 	22,  // 11: kiln.api.v1.RunnerCapacity.reserved:type_name -> kiln.api.v1.ResourceAmount
-	141, // 12: kiln.api.v1.RunnerCapacity.executor_limits:type_name -> kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
+	148, // 12: kiln.api.v1.RunnerCapacity.executor_limits:type_name -> kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
 	22,  // 13: kiln.api.v1.RunnerCapacity.allocatable:type_name -> kiln.api.v1.ResourceAmount
 	22,  // 14: kiln.api.v1.RunnerCapacity.allocated:type_name -> kiln.api.v1.ResourceAmount
 	25,  // 15: kiln.api.v1.RunnerCachePurge.failures:type_name -> kiln.api.v1.RunnerCacheFailure
@@ -9321,7 +9775,7 @@ var file_kiln_api_v1_admin_proto_depIdxs = []int32{
 	48,  // 23: kiln.api.v1.ListRunsResponse.runs:type_name -> kiln.api.v1.Run
 	48,  // 24: kiln.api.v1.GetRunResponse.run:type_name -> kiln.api.v1.Run
 	49,  // 25: kiln.api.v1.GetRunResponse.jobs:type_name -> kiln.api.v1.Job
-	142, // 26: kiln.api.v1.DispatchRequest.inputs:type_name -> kiln.api.v1.DispatchRequest.InputsEntry
+	149, // 26: kiln.api.v1.DispatchRequest.inputs:type_name -> kiln.api.v1.DispatchRequest.InputsEntry
 	64,  // 27: kiln.api.v1.SetSecretRequest.scope:type_name -> kiln.api.v1.Scope
 	64,  // 28: kiln.api.v1.DeleteSecretRequest.scope:type_name -> kiln.api.v1.Scope
 	64,  // 29: kiln.api.v1.ListSecretsRequest.scope:type_name -> kiln.api.v1.Scope
@@ -9343,126 +9797,135 @@ var file_kiln_api_v1_admin_proto_depIdxs = []int32{
 	21,  // 45: kiln.api.v1.CancelRunnerUpgradeResponse.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
 	133, // 46: kiln.api.v1.ListWorkItemsResponse.items:type_name -> kiln.api.v1.WorkItem
 	135, // 47: kiln.api.v1.ListWorkItemsResponse.occupancy:type_name -> kiln.api.v1.RepoOccupancy
-	22,  // 48: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry.value:type_name -> kiln.api.v1.ResourceAmount
-	98,  // 49: kiln.api.v1.AdminService.GetAdminBinding:input_type -> kiln.api.v1.GetAdminBindingRequest
-	100, // 50: kiln.api.v1.AdminService.SetTokenLogin:input_type -> kiln.api.v1.SetTokenLoginRequest
-	102, // 51: kiln.api.v1.AdminService.UnbindAdmin:input_type -> kiln.api.v1.UnbindAdminRequest
-	0,   // 52: kiln.api.v1.AdminService.CreateEnrollToken:input_type -> kiln.api.v1.CreateEnrollTokenRequest
-	31,  // 53: kiln.api.v1.AdminService.ListRunners:input_type -> kiln.api.v1.ListRunnersRequest
-	5,   // 54: kiln.api.v1.AdminService.ListAIRunners:input_type -> kiln.api.v1.ListAIRunnersRequest
-	33,  // 55: kiln.api.v1.AdminService.RevokeRunner:input_type -> kiln.api.v1.RevokeRunnerRequest
-	35,  // 56: kiln.api.v1.AdminService.DeleteRunner:input_type -> kiln.api.v1.DeleteRunnerRequest
-	37,  // 57: kiln.api.v1.AdminService.DrainRunner:input_type -> kiln.api.v1.DrainRunnerRequest
-	27,  // 58: kiln.api.v1.AdminService.GetRunnerCache:input_type -> kiln.api.v1.GetRunnerCacheRequest
-	29,  // 59: kiln.api.v1.AdminService.PurgeRunnerCache:input_type -> kiln.api.v1.PurgeRunnerCacheRequest
-	40,  // 60: kiln.api.v1.AdminService.ListRepos:input_type -> kiln.api.v1.ListReposRequest
-	42,  // 61: kiln.api.v1.AdminService.SyncInstallations:input_type -> kiln.api.v1.SyncInstallationsRequest
-	44,  // 62: kiln.api.v1.AdminService.ReconcileRepo:input_type -> kiln.api.v1.ReconcileRepoRequest
-	46,  // 63: kiln.api.v1.AdminService.BumpCacheSalt:input_type -> kiln.api.v1.BumpCacheSaltRequest
-	50,  // 64: kiln.api.v1.AdminService.ListRuns:input_type -> kiln.api.v1.ListRunsRequest
-	52,  // 65: kiln.api.v1.AdminService.GetRun:input_type -> kiln.api.v1.GetRunRequest
-	54,  // 66: kiln.api.v1.AdminService.CancelRun:input_type -> kiln.api.v1.CancelRunRequest
-	56,  // 67: kiln.api.v1.AdminService.RerunRun:input_type -> kiln.api.v1.RerunRunRequest
-	58,  // 68: kiln.api.v1.AdminService.RerunJob:input_type -> kiln.api.v1.RerunJobRequest
-	60,  // 69: kiln.api.v1.AdminService.Dispatch:input_type -> kiln.api.v1.DispatchRequest
-	104, // 70: kiln.api.v1.AdminService.TriggerAIReview:input_type -> kiln.api.v1.TriggerAIReviewRequest
-	10,  // 71: kiln.api.v1.AdminService.ListAIRequests:input_type -> kiln.api.v1.ListAIRequestsRequest
-	12,  // 72: kiln.api.v1.AdminService.GetAIRequest:input_type -> kiln.api.v1.GetAIRequestRequest
-	14,  // 73: kiln.api.v1.AdminService.CancelAIRequest:input_type -> kiln.api.v1.CancelAIRequestRequest
-	16,  // 74: kiln.api.v1.AdminService.RerunAIRequest:input_type -> kiln.api.v1.RerunAIRequestRequest
-	18,  // 75: kiln.api.v1.AdminService.GetAITaskLog:input_type -> kiln.api.v1.GetAITaskLogRequest
-	128, // 76: kiln.api.v1.AdminService.SyncAIDev:input_type -> kiln.api.v1.SyncAIDevRequest
-	130, // 77: kiln.api.v1.AdminService.PauseAIDev:input_type -> kiln.api.v1.PauseAIDevRequest
-	132, // 78: kiln.api.v1.AdminService.ListWorkItems:input_type -> kiln.api.v1.ListWorkItemsRequest
-	136, // 79: kiln.api.v1.AdminService.StopWorkItem:input_type -> kiln.api.v1.StopWorkItemRequest
-	138, // 80: kiln.api.v1.AdminService.RetryWorkItem:input_type -> kiln.api.v1.RetryWorkItemRequest
-	62,  // 81: kiln.api.v1.AdminService.GetJobLog:input_type -> kiln.api.v1.GetJobLogRequest
-	65,  // 82: kiln.api.v1.AdminService.SetSecret:input_type -> kiln.api.v1.SetSecretRequest
-	67,  // 83: kiln.api.v1.AdminService.DeleteSecret:input_type -> kiln.api.v1.DeleteSecretRequest
-	70,  // 84: kiln.api.v1.AdminService.ListSecrets:input_type -> kiln.api.v1.ListSecretsRequest
-	79,  // 85: kiln.api.v1.AdminService.SetVariable:input_type -> kiln.api.v1.SetVariableRequest
-	81,  // 86: kiln.api.v1.AdminService.DeleteVariable:input_type -> kiln.api.v1.DeleteVariableRequest
-	84,  // 87: kiln.api.v1.AdminService.ListVariables:input_type -> kiln.api.v1.ListVariablesRequest
-	87,  // 88: kiln.api.v1.AdminService.UpsertEnvironment:input_type -> kiln.api.v1.UpsertEnvironmentRequest
-	89,  // 89: kiln.api.v1.AdminService.DeleteEnvironment:input_type -> kiln.api.v1.DeleteEnvironmentRequest
-	91,  // 90: kiln.api.v1.AdminService.ListEnvironments:input_type -> kiln.api.v1.ListEnvironmentsRequest
-	72,  // 91: kiln.api.v1.AdminService.SetNpmAccount:input_type -> kiln.api.v1.SetNpmAccountRequest
-	74,  // 92: kiln.api.v1.AdminService.DeleteNpmAccount:input_type -> kiln.api.v1.DeleteNpmAccountRequest
-	76,  // 93: kiln.api.v1.AdminService.ListNpmAccounts:input_type -> kiln.api.v1.ListNpmAccountsRequest
-	107, // 94: kiln.api.v1.AdminService.ListMergeQueue:input_type -> kiln.api.v1.ListMergeQueueRequest
-	109, // 95: kiln.api.v1.AdminService.AddToMergeQueue:input_type -> kiln.api.v1.AddToMergeQueueRequest
-	111, // 96: kiln.api.v1.AdminService.RemoveFromMergeQueue:input_type -> kiln.api.v1.RemoveFromMergeQueueRequest
-	114, // 97: kiln.api.v1.AdminService.ListAutoTags:input_type -> kiln.api.v1.ListAutoTagsRequest
-	116, // 98: kiln.api.v1.AdminService.RetryAutoTag:input_type -> kiln.api.v1.RetryAutoTagRequest
-	118, // 99: kiln.api.v1.AdminService.GetRunnerUpgrade:input_type -> kiln.api.v1.GetRunnerUpgradeRequest
-	120, // 100: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:input_type -> kiln.api.v1.SetRunnerUpgradeRegistryRequest
-	122, // 101: kiln.api.v1.AdminService.RequestRunnerUpgrade:input_type -> kiln.api.v1.RequestRunnerUpgradeRequest
-	124, // 102: kiln.api.v1.AdminService.CancelRunnerUpgrade:input_type -> kiln.api.v1.CancelRunnerUpgradeRequest
-	126, // 103: kiln.api.v1.AdminService.CheckRunnerUpgrade:input_type -> kiln.api.v1.CheckRunnerUpgradeRequest
-	94,  // 104: kiln.api.v1.AdminService.ListOutbox:input_type -> kiln.api.v1.ListOutboxRequest
-	96,  // 105: kiln.api.v1.AdminService.RetryOutbox:input_type -> kiln.api.v1.RetryOutboxRequest
-	99,  // 106: kiln.api.v1.AdminService.GetAdminBinding:output_type -> kiln.api.v1.GetAdminBindingResponse
-	101, // 107: kiln.api.v1.AdminService.SetTokenLogin:output_type -> kiln.api.v1.SetTokenLoginResponse
-	103, // 108: kiln.api.v1.AdminService.UnbindAdmin:output_type -> kiln.api.v1.UnbindAdminResponse
-	1,   // 109: kiln.api.v1.AdminService.CreateEnrollToken:output_type -> kiln.api.v1.CreateEnrollTokenResponse
-	32,  // 110: kiln.api.v1.AdminService.ListRunners:output_type -> kiln.api.v1.ListRunnersResponse
-	6,   // 111: kiln.api.v1.AdminService.ListAIRunners:output_type -> kiln.api.v1.ListAIRunnersResponse
-	34,  // 112: kiln.api.v1.AdminService.RevokeRunner:output_type -> kiln.api.v1.RevokeRunnerResponse
-	36,  // 113: kiln.api.v1.AdminService.DeleteRunner:output_type -> kiln.api.v1.DeleteRunnerResponse
-	38,  // 114: kiln.api.v1.AdminService.DrainRunner:output_type -> kiln.api.v1.DrainRunnerResponse
-	28,  // 115: kiln.api.v1.AdminService.GetRunnerCache:output_type -> kiln.api.v1.GetRunnerCacheResponse
-	30,  // 116: kiln.api.v1.AdminService.PurgeRunnerCache:output_type -> kiln.api.v1.PurgeRunnerCacheResponse
-	41,  // 117: kiln.api.v1.AdminService.ListRepos:output_type -> kiln.api.v1.ListReposResponse
-	43,  // 118: kiln.api.v1.AdminService.SyncInstallations:output_type -> kiln.api.v1.SyncInstallationsResponse
-	45,  // 119: kiln.api.v1.AdminService.ReconcileRepo:output_type -> kiln.api.v1.ReconcileRepoResponse
-	47,  // 120: kiln.api.v1.AdminService.BumpCacheSalt:output_type -> kiln.api.v1.BumpCacheSaltResponse
-	51,  // 121: kiln.api.v1.AdminService.ListRuns:output_type -> kiln.api.v1.ListRunsResponse
-	53,  // 122: kiln.api.v1.AdminService.GetRun:output_type -> kiln.api.v1.GetRunResponse
-	55,  // 123: kiln.api.v1.AdminService.CancelRun:output_type -> kiln.api.v1.CancelRunResponse
-	57,  // 124: kiln.api.v1.AdminService.RerunRun:output_type -> kiln.api.v1.RerunRunResponse
-	59,  // 125: kiln.api.v1.AdminService.RerunJob:output_type -> kiln.api.v1.RerunJobResponse
-	61,  // 126: kiln.api.v1.AdminService.Dispatch:output_type -> kiln.api.v1.DispatchResponse
-	105, // 127: kiln.api.v1.AdminService.TriggerAIReview:output_type -> kiln.api.v1.TriggerAIReviewResponse
-	11,  // 128: kiln.api.v1.AdminService.ListAIRequests:output_type -> kiln.api.v1.ListAIRequestsResponse
-	13,  // 129: kiln.api.v1.AdminService.GetAIRequest:output_type -> kiln.api.v1.GetAIRequestResponse
-	15,  // 130: kiln.api.v1.AdminService.CancelAIRequest:output_type -> kiln.api.v1.CancelAIRequestResponse
-	17,  // 131: kiln.api.v1.AdminService.RerunAIRequest:output_type -> kiln.api.v1.RerunAIRequestResponse
-	19,  // 132: kiln.api.v1.AdminService.GetAITaskLog:output_type -> kiln.api.v1.GetAITaskLogResponse
-	129, // 133: kiln.api.v1.AdminService.SyncAIDev:output_type -> kiln.api.v1.SyncAIDevResponse
-	131, // 134: kiln.api.v1.AdminService.PauseAIDev:output_type -> kiln.api.v1.PauseAIDevResponse
-	134, // 135: kiln.api.v1.AdminService.ListWorkItems:output_type -> kiln.api.v1.ListWorkItemsResponse
-	137, // 136: kiln.api.v1.AdminService.StopWorkItem:output_type -> kiln.api.v1.StopWorkItemResponse
-	139, // 137: kiln.api.v1.AdminService.RetryWorkItem:output_type -> kiln.api.v1.RetryWorkItemResponse
-	63,  // 138: kiln.api.v1.AdminService.GetJobLog:output_type -> kiln.api.v1.GetJobLogResponse
-	66,  // 139: kiln.api.v1.AdminService.SetSecret:output_type -> kiln.api.v1.SetSecretResponse
-	68,  // 140: kiln.api.v1.AdminService.DeleteSecret:output_type -> kiln.api.v1.DeleteSecretResponse
-	71,  // 141: kiln.api.v1.AdminService.ListSecrets:output_type -> kiln.api.v1.ListSecretsResponse
-	80,  // 142: kiln.api.v1.AdminService.SetVariable:output_type -> kiln.api.v1.SetVariableResponse
-	82,  // 143: kiln.api.v1.AdminService.DeleteVariable:output_type -> kiln.api.v1.DeleteVariableResponse
-	85,  // 144: kiln.api.v1.AdminService.ListVariables:output_type -> kiln.api.v1.ListVariablesResponse
-	88,  // 145: kiln.api.v1.AdminService.UpsertEnvironment:output_type -> kiln.api.v1.UpsertEnvironmentResponse
-	90,  // 146: kiln.api.v1.AdminService.DeleteEnvironment:output_type -> kiln.api.v1.DeleteEnvironmentResponse
-	92,  // 147: kiln.api.v1.AdminService.ListEnvironments:output_type -> kiln.api.v1.ListEnvironmentsResponse
-	73,  // 148: kiln.api.v1.AdminService.SetNpmAccount:output_type -> kiln.api.v1.SetNpmAccountResponse
-	75,  // 149: kiln.api.v1.AdminService.DeleteNpmAccount:output_type -> kiln.api.v1.DeleteNpmAccountResponse
-	77,  // 150: kiln.api.v1.AdminService.ListNpmAccounts:output_type -> kiln.api.v1.ListNpmAccountsResponse
-	108, // 151: kiln.api.v1.AdminService.ListMergeQueue:output_type -> kiln.api.v1.ListMergeQueueResponse
-	110, // 152: kiln.api.v1.AdminService.AddToMergeQueue:output_type -> kiln.api.v1.AddToMergeQueueResponse
-	112, // 153: kiln.api.v1.AdminService.RemoveFromMergeQueue:output_type -> kiln.api.v1.RemoveFromMergeQueueResponse
-	115, // 154: kiln.api.v1.AdminService.ListAutoTags:output_type -> kiln.api.v1.ListAutoTagsResponse
-	117, // 155: kiln.api.v1.AdminService.RetryAutoTag:output_type -> kiln.api.v1.RetryAutoTagResponse
-	119, // 156: kiln.api.v1.AdminService.GetRunnerUpgrade:output_type -> kiln.api.v1.GetRunnerUpgradeResponse
-	121, // 157: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:output_type -> kiln.api.v1.SetRunnerUpgradeRegistryResponse
-	123, // 158: kiln.api.v1.AdminService.RequestRunnerUpgrade:output_type -> kiln.api.v1.RequestRunnerUpgradeResponse
-	125, // 159: kiln.api.v1.AdminService.CancelRunnerUpgrade:output_type -> kiln.api.v1.CancelRunnerUpgradeResponse
-	127, // 160: kiln.api.v1.AdminService.CheckRunnerUpgrade:output_type -> kiln.api.v1.CheckRunnerUpgradeResponse
-	95,  // 161: kiln.api.v1.AdminService.ListOutbox:output_type -> kiln.api.v1.ListOutboxResponse
-	97,  // 162: kiln.api.v1.AdminService.RetryOutbox:output_type -> kiln.api.v1.RetryOutboxResponse
-	106, // [106:163] is the sub-list for method output_type
-	49,  // [49:106] is the sub-list for method input_type
-	49,  // [49:49] is the sub-list for extension type_name
-	49,  // [49:49] is the sub-list for extension extendee
-	0,   // [0:49] is the sub-list for field type_name
+	140, // 48: kiln.api.v1.ListManagedPoolsResponse.pools:type_name -> kiln.api.v1.ManagedPool
+	140, // 49: kiln.api.v1.SetManagedPoolRequest.pool:type_name -> kiln.api.v1.ManagedPool
+	140, // 50: kiln.api.v1.SetManagedPoolResponse.pool:type_name -> kiln.api.v1.ManagedPool
+	22,  // 51: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry.value:type_name -> kiln.api.v1.ResourceAmount
+	98,  // 52: kiln.api.v1.AdminService.GetAdminBinding:input_type -> kiln.api.v1.GetAdminBindingRequest
+	100, // 53: kiln.api.v1.AdminService.SetTokenLogin:input_type -> kiln.api.v1.SetTokenLoginRequest
+	102, // 54: kiln.api.v1.AdminService.UnbindAdmin:input_type -> kiln.api.v1.UnbindAdminRequest
+	0,   // 55: kiln.api.v1.AdminService.CreateEnrollToken:input_type -> kiln.api.v1.CreateEnrollTokenRequest
+	31,  // 56: kiln.api.v1.AdminService.ListRunners:input_type -> kiln.api.v1.ListRunnersRequest
+	5,   // 57: kiln.api.v1.AdminService.ListAIRunners:input_type -> kiln.api.v1.ListAIRunnersRequest
+	33,  // 58: kiln.api.v1.AdminService.RevokeRunner:input_type -> kiln.api.v1.RevokeRunnerRequest
+	35,  // 59: kiln.api.v1.AdminService.DeleteRunner:input_type -> kiln.api.v1.DeleteRunnerRequest
+	37,  // 60: kiln.api.v1.AdminService.DrainRunner:input_type -> kiln.api.v1.DrainRunnerRequest
+	27,  // 61: kiln.api.v1.AdminService.GetRunnerCache:input_type -> kiln.api.v1.GetRunnerCacheRequest
+	29,  // 62: kiln.api.v1.AdminService.PurgeRunnerCache:input_type -> kiln.api.v1.PurgeRunnerCacheRequest
+	40,  // 63: kiln.api.v1.AdminService.ListRepos:input_type -> kiln.api.v1.ListReposRequest
+	42,  // 64: kiln.api.v1.AdminService.SyncInstallations:input_type -> kiln.api.v1.SyncInstallationsRequest
+	44,  // 65: kiln.api.v1.AdminService.ReconcileRepo:input_type -> kiln.api.v1.ReconcileRepoRequest
+	46,  // 66: kiln.api.v1.AdminService.BumpCacheSalt:input_type -> kiln.api.v1.BumpCacheSaltRequest
+	50,  // 67: kiln.api.v1.AdminService.ListRuns:input_type -> kiln.api.v1.ListRunsRequest
+	52,  // 68: kiln.api.v1.AdminService.GetRun:input_type -> kiln.api.v1.GetRunRequest
+	54,  // 69: kiln.api.v1.AdminService.CancelRun:input_type -> kiln.api.v1.CancelRunRequest
+	56,  // 70: kiln.api.v1.AdminService.RerunRun:input_type -> kiln.api.v1.RerunRunRequest
+	58,  // 71: kiln.api.v1.AdminService.RerunJob:input_type -> kiln.api.v1.RerunJobRequest
+	60,  // 72: kiln.api.v1.AdminService.Dispatch:input_type -> kiln.api.v1.DispatchRequest
+	104, // 73: kiln.api.v1.AdminService.TriggerAIReview:input_type -> kiln.api.v1.TriggerAIReviewRequest
+	10,  // 74: kiln.api.v1.AdminService.ListAIRequests:input_type -> kiln.api.v1.ListAIRequestsRequest
+	12,  // 75: kiln.api.v1.AdminService.GetAIRequest:input_type -> kiln.api.v1.GetAIRequestRequest
+	14,  // 76: kiln.api.v1.AdminService.CancelAIRequest:input_type -> kiln.api.v1.CancelAIRequestRequest
+	16,  // 77: kiln.api.v1.AdminService.RerunAIRequest:input_type -> kiln.api.v1.RerunAIRequestRequest
+	18,  // 78: kiln.api.v1.AdminService.GetAITaskLog:input_type -> kiln.api.v1.GetAITaskLogRequest
+	128, // 79: kiln.api.v1.AdminService.SyncAIDev:input_type -> kiln.api.v1.SyncAIDevRequest
+	130, // 80: kiln.api.v1.AdminService.PauseAIDev:input_type -> kiln.api.v1.PauseAIDevRequest
+	132, // 81: kiln.api.v1.AdminService.ListWorkItems:input_type -> kiln.api.v1.ListWorkItemsRequest
+	136, // 82: kiln.api.v1.AdminService.StopWorkItem:input_type -> kiln.api.v1.StopWorkItemRequest
+	138, // 83: kiln.api.v1.AdminService.RetryWorkItem:input_type -> kiln.api.v1.RetryWorkItemRequest
+	62,  // 84: kiln.api.v1.AdminService.GetJobLog:input_type -> kiln.api.v1.GetJobLogRequest
+	65,  // 85: kiln.api.v1.AdminService.SetSecret:input_type -> kiln.api.v1.SetSecretRequest
+	67,  // 86: kiln.api.v1.AdminService.DeleteSecret:input_type -> kiln.api.v1.DeleteSecretRequest
+	70,  // 87: kiln.api.v1.AdminService.ListSecrets:input_type -> kiln.api.v1.ListSecretsRequest
+	79,  // 88: kiln.api.v1.AdminService.SetVariable:input_type -> kiln.api.v1.SetVariableRequest
+	81,  // 89: kiln.api.v1.AdminService.DeleteVariable:input_type -> kiln.api.v1.DeleteVariableRequest
+	84,  // 90: kiln.api.v1.AdminService.ListVariables:input_type -> kiln.api.v1.ListVariablesRequest
+	87,  // 91: kiln.api.v1.AdminService.UpsertEnvironment:input_type -> kiln.api.v1.UpsertEnvironmentRequest
+	89,  // 92: kiln.api.v1.AdminService.DeleteEnvironment:input_type -> kiln.api.v1.DeleteEnvironmentRequest
+	91,  // 93: kiln.api.v1.AdminService.ListEnvironments:input_type -> kiln.api.v1.ListEnvironmentsRequest
+	72,  // 94: kiln.api.v1.AdminService.SetNpmAccount:input_type -> kiln.api.v1.SetNpmAccountRequest
+	74,  // 95: kiln.api.v1.AdminService.DeleteNpmAccount:input_type -> kiln.api.v1.DeleteNpmAccountRequest
+	76,  // 96: kiln.api.v1.AdminService.ListNpmAccounts:input_type -> kiln.api.v1.ListNpmAccountsRequest
+	107, // 97: kiln.api.v1.AdminService.ListMergeQueue:input_type -> kiln.api.v1.ListMergeQueueRequest
+	109, // 98: kiln.api.v1.AdminService.AddToMergeQueue:input_type -> kiln.api.v1.AddToMergeQueueRequest
+	111, // 99: kiln.api.v1.AdminService.RemoveFromMergeQueue:input_type -> kiln.api.v1.RemoveFromMergeQueueRequest
+	114, // 100: kiln.api.v1.AdminService.ListAutoTags:input_type -> kiln.api.v1.ListAutoTagsRequest
+	116, // 101: kiln.api.v1.AdminService.RetryAutoTag:input_type -> kiln.api.v1.RetryAutoTagRequest
+	118, // 102: kiln.api.v1.AdminService.GetRunnerUpgrade:input_type -> kiln.api.v1.GetRunnerUpgradeRequest
+	120, // 103: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:input_type -> kiln.api.v1.SetRunnerUpgradeRegistryRequest
+	122, // 104: kiln.api.v1.AdminService.RequestRunnerUpgrade:input_type -> kiln.api.v1.RequestRunnerUpgradeRequest
+	124, // 105: kiln.api.v1.AdminService.CancelRunnerUpgrade:input_type -> kiln.api.v1.CancelRunnerUpgradeRequest
+	126, // 106: kiln.api.v1.AdminService.CheckRunnerUpgrade:input_type -> kiln.api.v1.CheckRunnerUpgradeRequest
+	141, // 107: kiln.api.v1.AdminService.ListManagedPools:input_type -> kiln.api.v1.ListManagedPoolsRequest
+	143, // 108: kiln.api.v1.AdminService.SetManagedPool:input_type -> kiln.api.v1.SetManagedPoolRequest
+	145, // 109: kiln.api.v1.AdminService.DeleteManagedPool:input_type -> kiln.api.v1.DeleteManagedPoolRequest
+	94,  // 110: kiln.api.v1.AdminService.ListOutbox:input_type -> kiln.api.v1.ListOutboxRequest
+	96,  // 111: kiln.api.v1.AdminService.RetryOutbox:input_type -> kiln.api.v1.RetryOutboxRequest
+	99,  // 112: kiln.api.v1.AdminService.GetAdminBinding:output_type -> kiln.api.v1.GetAdminBindingResponse
+	101, // 113: kiln.api.v1.AdminService.SetTokenLogin:output_type -> kiln.api.v1.SetTokenLoginResponse
+	103, // 114: kiln.api.v1.AdminService.UnbindAdmin:output_type -> kiln.api.v1.UnbindAdminResponse
+	1,   // 115: kiln.api.v1.AdminService.CreateEnrollToken:output_type -> kiln.api.v1.CreateEnrollTokenResponse
+	32,  // 116: kiln.api.v1.AdminService.ListRunners:output_type -> kiln.api.v1.ListRunnersResponse
+	6,   // 117: kiln.api.v1.AdminService.ListAIRunners:output_type -> kiln.api.v1.ListAIRunnersResponse
+	34,  // 118: kiln.api.v1.AdminService.RevokeRunner:output_type -> kiln.api.v1.RevokeRunnerResponse
+	36,  // 119: kiln.api.v1.AdminService.DeleteRunner:output_type -> kiln.api.v1.DeleteRunnerResponse
+	38,  // 120: kiln.api.v1.AdminService.DrainRunner:output_type -> kiln.api.v1.DrainRunnerResponse
+	28,  // 121: kiln.api.v1.AdminService.GetRunnerCache:output_type -> kiln.api.v1.GetRunnerCacheResponse
+	30,  // 122: kiln.api.v1.AdminService.PurgeRunnerCache:output_type -> kiln.api.v1.PurgeRunnerCacheResponse
+	41,  // 123: kiln.api.v1.AdminService.ListRepos:output_type -> kiln.api.v1.ListReposResponse
+	43,  // 124: kiln.api.v1.AdminService.SyncInstallations:output_type -> kiln.api.v1.SyncInstallationsResponse
+	45,  // 125: kiln.api.v1.AdminService.ReconcileRepo:output_type -> kiln.api.v1.ReconcileRepoResponse
+	47,  // 126: kiln.api.v1.AdminService.BumpCacheSalt:output_type -> kiln.api.v1.BumpCacheSaltResponse
+	51,  // 127: kiln.api.v1.AdminService.ListRuns:output_type -> kiln.api.v1.ListRunsResponse
+	53,  // 128: kiln.api.v1.AdminService.GetRun:output_type -> kiln.api.v1.GetRunResponse
+	55,  // 129: kiln.api.v1.AdminService.CancelRun:output_type -> kiln.api.v1.CancelRunResponse
+	57,  // 130: kiln.api.v1.AdminService.RerunRun:output_type -> kiln.api.v1.RerunRunResponse
+	59,  // 131: kiln.api.v1.AdminService.RerunJob:output_type -> kiln.api.v1.RerunJobResponse
+	61,  // 132: kiln.api.v1.AdminService.Dispatch:output_type -> kiln.api.v1.DispatchResponse
+	105, // 133: kiln.api.v1.AdminService.TriggerAIReview:output_type -> kiln.api.v1.TriggerAIReviewResponse
+	11,  // 134: kiln.api.v1.AdminService.ListAIRequests:output_type -> kiln.api.v1.ListAIRequestsResponse
+	13,  // 135: kiln.api.v1.AdminService.GetAIRequest:output_type -> kiln.api.v1.GetAIRequestResponse
+	15,  // 136: kiln.api.v1.AdminService.CancelAIRequest:output_type -> kiln.api.v1.CancelAIRequestResponse
+	17,  // 137: kiln.api.v1.AdminService.RerunAIRequest:output_type -> kiln.api.v1.RerunAIRequestResponse
+	19,  // 138: kiln.api.v1.AdminService.GetAITaskLog:output_type -> kiln.api.v1.GetAITaskLogResponse
+	129, // 139: kiln.api.v1.AdminService.SyncAIDev:output_type -> kiln.api.v1.SyncAIDevResponse
+	131, // 140: kiln.api.v1.AdminService.PauseAIDev:output_type -> kiln.api.v1.PauseAIDevResponse
+	134, // 141: kiln.api.v1.AdminService.ListWorkItems:output_type -> kiln.api.v1.ListWorkItemsResponse
+	137, // 142: kiln.api.v1.AdminService.StopWorkItem:output_type -> kiln.api.v1.StopWorkItemResponse
+	139, // 143: kiln.api.v1.AdminService.RetryWorkItem:output_type -> kiln.api.v1.RetryWorkItemResponse
+	63,  // 144: kiln.api.v1.AdminService.GetJobLog:output_type -> kiln.api.v1.GetJobLogResponse
+	66,  // 145: kiln.api.v1.AdminService.SetSecret:output_type -> kiln.api.v1.SetSecretResponse
+	68,  // 146: kiln.api.v1.AdminService.DeleteSecret:output_type -> kiln.api.v1.DeleteSecretResponse
+	71,  // 147: kiln.api.v1.AdminService.ListSecrets:output_type -> kiln.api.v1.ListSecretsResponse
+	80,  // 148: kiln.api.v1.AdminService.SetVariable:output_type -> kiln.api.v1.SetVariableResponse
+	82,  // 149: kiln.api.v1.AdminService.DeleteVariable:output_type -> kiln.api.v1.DeleteVariableResponse
+	85,  // 150: kiln.api.v1.AdminService.ListVariables:output_type -> kiln.api.v1.ListVariablesResponse
+	88,  // 151: kiln.api.v1.AdminService.UpsertEnvironment:output_type -> kiln.api.v1.UpsertEnvironmentResponse
+	90,  // 152: kiln.api.v1.AdminService.DeleteEnvironment:output_type -> kiln.api.v1.DeleteEnvironmentResponse
+	92,  // 153: kiln.api.v1.AdminService.ListEnvironments:output_type -> kiln.api.v1.ListEnvironmentsResponse
+	73,  // 154: kiln.api.v1.AdminService.SetNpmAccount:output_type -> kiln.api.v1.SetNpmAccountResponse
+	75,  // 155: kiln.api.v1.AdminService.DeleteNpmAccount:output_type -> kiln.api.v1.DeleteNpmAccountResponse
+	77,  // 156: kiln.api.v1.AdminService.ListNpmAccounts:output_type -> kiln.api.v1.ListNpmAccountsResponse
+	108, // 157: kiln.api.v1.AdminService.ListMergeQueue:output_type -> kiln.api.v1.ListMergeQueueResponse
+	110, // 158: kiln.api.v1.AdminService.AddToMergeQueue:output_type -> kiln.api.v1.AddToMergeQueueResponse
+	112, // 159: kiln.api.v1.AdminService.RemoveFromMergeQueue:output_type -> kiln.api.v1.RemoveFromMergeQueueResponse
+	115, // 160: kiln.api.v1.AdminService.ListAutoTags:output_type -> kiln.api.v1.ListAutoTagsResponse
+	117, // 161: kiln.api.v1.AdminService.RetryAutoTag:output_type -> kiln.api.v1.RetryAutoTagResponse
+	119, // 162: kiln.api.v1.AdminService.GetRunnerUpgrade:output_type -> kiln.api.v1.GetRunnerUpgradeResponse
+	121, // 163: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:output_type -> kiln.api.v1.SetRunnerUpgradeRegistryResponse
+	123, // 164: kiln.api.v1.AdminService.RequestRunnerUpgrade:output_type -> kiln.api.v1.RequestRunnerUpgradeResponse
+	125, // 165: kiln.api.v1.AdminService.CancelRunnerUpgrade:output_type -> kiln.api.v1.CancelRunnerUpgradeResponse
+	127, // 166: kiln.api.v1.AdminService.CheckRunnerUpgrade:output_type -> kiln.api.v1.CheckRunnerUpgradeResponse
+	142, // 167: kiln.api.v1.AdminService.ListManagedPools:output_type -> kiln.api.v1.ListManagedPoolsResponse
+	144, // 168: kiln.api.v1.AdminService.SetManagedPool:output_type -> kiln.api.v1.SetManagedPoolResponse
+	146, // 169: kiln.api.v1.AdminService.DeleteManagedPool:output_type -> kiln.api.v1.DeleteManagedPoolResponse
+	95,  // 170: kiln.api.v1.AdminService.ListOutbox:output_type -> kiln.api.v1.ListOutboxResponse
+	97,  // 171: kiln.api.v1.AdminService.RetryOutbox:output_type -> kiln.api.v1.RetryOutboxResponse
+	112, // [112:172] is the sub-list for method output_type
+	52,  // [52:112] is the sub-list for method input_type
+	52,  // [52:52] is the sub-list for extension type_name
+	52,  // [52:52] is the sub-list for extension extendee
+	0,   // [0:52] is the sub-list for field type_name
 }
 
 func init() { file_kiln_api_v1_admin_proto_init() }
@@ -9476,7 +9939,7 @@ func file_kiln_api_v1_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kiln_api_v1_admin_proto_rawDesc), len(file_kiln_api_v1_admin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   143,
+			NumMessages:   150,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

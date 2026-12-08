@@ -283,7 +283,7 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t Trigger, po
 		acc, maxJobs = n.accepts(), t.Native.MaxJobs
 	default:
 		// 同一个池的预留串行：槽位不会被两个事务同时用掉（I2）
-		if err := store.LockXact(ctx, tx, poolLockKey(t.Managed.Pool)); err != nil {
+		if err := store.LockXact(ctx, tx, PoolLockKey(t.Managed.Pool)); err != nil {
 			return err
 		}
 		p := pools[t.Managed.Pool]
@@ -453,8 +453,8 @@ func Reserved(ctx context.Context, q store.Querier, pool string) ([]Reservation,
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Reservation])
 }
 
-// poolLockKey 是托管池 advisory lock 的键（与仓库配额 repoQuotaLockKey、并发组的键不会重复）。
-func poolLockKey(key string) string { return "kiln:ci-pool:" + key }
+// PoolLockKey 是托管池 advisory lock 的键（与仓库配额 repoQuotaLockKey、并发组的键不会重复）：预留和删除池都在它之下进行。
+func PoolLockKey(key string) string { return "kiln:ci-pool:" + key }
 
 // setSkipReasons 批量记录 job 没有被选中的原因（与已记录的相同时不写，翻页考察长队列时不产生大量无用的更新）：一条 UPDATE
 // 覆盖整页被跳过的候选，而不是逐个 job 各发一条。按 job ID 升序传入，更新顺序稳定。
