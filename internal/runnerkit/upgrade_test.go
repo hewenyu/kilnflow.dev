@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha512"
 	"encoding/base64"
@@ -19,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1042,6 +1044,75 @@ func TestUpgradeRejectsBadPackages(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func errTextBusy(program string) error {
+	return &os.PathError{Op: "fork/exec", Path: program, Err: syscall.ETXTBSY}
+}
+
+func runProgramVersion(ctx context.Context, program string) ([]byte, error) {
+	return exec.CommandContext(ctx, program, "version").Output()
+}
+
+// TestUpgradeRetriesBusyProgram：刚解出的程序暂时不能执行（ETXTBSY）时等一会儿再核对，重试次数用完之前成功就照常完成。
+func TestUpgradeRetriesBusyProgram(t *testing.T) {
+	t.Parallel()
+	e := newUpEnv(t)
+	u := e.upgraderAt("1.0.0")
+	staged := e.l.programIn(e.l.stagingDir("1.1.0"))
+	var runs atomic.Int32
+	u.runVersion = func(ctx context.Context, program string) ([]byte, error) {
+		if program == staged && runs.Add(1) <= versionBusyRetries {
+			return nil, errTextBusy(program)
+		}
+		return runProgramVersion(ctx, program)
+	}
+	d := e.serve("1.1.0", goodPackage(t, "1.1.0"), 4)
+	if !waitState(t, u, d) || u.StatusMsg().State != UpgradeDraining {
+		t.Fatalf("程序暂时不能执行时应重试后完成核对：%+v", u.StatusMsg())
+	}
+	if got := runs.Load(); got != versionBusyRetries+1 {
+		t.Fatalf("核对运行了 %d 次，想要 %d 次", got, versionBusyRetries+1)
+	}
+}
+
+// TestUpgradeBusyProgramNotRecordedAsBadPackage：程序一直暂时不能执行时这一轮失败，但不把这个版本记成内容不符的包；
+// 下一轮照常下载、核对。
+func TestUpgradeBusyProgramNotRecordedAsBadPackage(t *testing.T) {
+	t.Parallel()
+	e := newUpEnv(t)
+	u := e.upgraderAt("1.0.0")
+	staged := e.l.programIn(e.l.stagingDir("1.1.0"))
+	var busy atomic.Bool
+	busy.Store(true)
+	u.runVersion = func(ctx context.Context, program string) ([]byte, error) {
+		if program == staged && busy.Load() {
+			return nil, errTextBusy(program)
+		}
+		return runProgramVersion(ctx, program)
+	}
+	d := e.serve("1.1.0", goodPackage(t, "1.1.0"), 3)
+	if waitState(t, u, d) {
+		t.Fatal("核对没有完成不应进入排空")
+	}
+	s := u.StatusMsg()
+	if s.State != UpgradeFailed || !strings.Contains(s.Error, syscall.ETXTBSY.Error()) {
+		t.Fatalf("应上报这一轮失败和暂时的原因：%+v", s)
+	}
+	if strings.Contains(s.Error, errIntegrity.Error()) {
+		t.Fatalf("暂时不能执行不是内容不符：%s", s.Error)
+	}
+	if st, _ := e.l.load(); st.failedAt("1.1.0", 3) {
+		t.Fatalf("暂时不能执行不应记入失败的版本：%+v", st.Failed)
+	}
+	if e.l.usable("1.1.0") {
+		t.Fatal("没有核对通过的程序不应装成版本")
+	}
+	busy.Store(false)
+	d = e.serve("1.1.0", goodPackage(t, "1.1.0"), 4)
+	if !waitState(t, u, d) {
+		t.Fatalf("下一轮应照常下载、核对：%+v", u.StatusMsg())
 	}
 }
 

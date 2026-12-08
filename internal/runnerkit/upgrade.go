@@ -61,6 +61,10 @@ const (
 	downloadTimeout = 10 * time.Minute
 	// versionCheckTimeout 是运行新程序 version 的超时。
 	versionCheckTimeout = 30 * time.Second
+	// 刚写完的程序马上运行时，本进程其他 goroutine fork 出的子进程在它自己 exec 之前还持有这个文件的写句柄，内核让
+	// 这次 exec 以 ETXTBSY 失败。versionBusyRetries 是为此重试的次数，versionBusyWait 是第一次重试前的等待（每次加倍）。
+	versionBusyRetries = 3
+	versionBusyWait    = 100 * time.Millisecond
 )
 
 // errIntegrity 表示下载的内容与 registry 的记录不符（integrity、超过大小上限）或包的内容不对：同一 generation 内不再重试。
@@ -79,6 +83,8 @@ type Upgrader struct {
 	npmOpts []npm.Option
 	// exec 切换时替换进程（测试中替换），为 nil 时用 syscall.Exec。
 	exec func(argv0 string, argv, env []string) error
+	// runVersion 运行 program version 并返回它的输出（测试中替换），为 nil 时启动 program。
+	runVersion func(ctx context.Context, program string) ([]byte, error)
 
 	mu     sync.Mutex
 	status runnerv1.UpgradeStatus
@@ -573,6 +579,9 @@ func (u *Upgrader) prepare(ctx context.Context, version, registry string) error 
 		return err
 	}
 	if err := u.checkVersion(ctx, u.l.programIn(staging), version); err != nil {
+		if !execRejected(err) {
+			return err
+		}
 		return fmt.Errorf("%w：%w", errIntegrity, err)
 	}
 	// 安装到 versions/ 时持有布局锁：service install、启动器和清理也在这把锁下改动版本目录
@@ -693,7 +702,7 @@ func (u *Upgrader) checkVersion(ctx context.Context, program, version string) er
 	}
 	ctx, cancel := context.WithTimeout(ctx, versionCheckTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, program, "version").Output()
+	out, err := u.versionOutput(ctx, program)
 	if err != nil {
 		return fmt.Errorf("运行 %s version：%w", program, err)
 	}
@@ -702,6 +711,28 @@ func (u *Upgrader) checkVersion(ctx context.Context, program, version string) er
 		return fmt.Errorf("%s version 输出 %q，想要 %s %s", program, strings.TrimSpace(string(out)), u.l.prog, version)
 	}
 	return nil
+}
+
+func (u *Upgrader) versionOutput(ctx context.Context, program string) ([]byte, error) {
+	run := u.runVersion
+	if run == nil {
+		run = func(ctx context.Context, program string) ([]byte, error) {
+			return exec.CommandContext(ctx, program, "version").Output()
+		}
+	}
+	wait := versionBusyWait
+	for retries := 0; ; retries++ {
+		out, err := run(ctx, program)
+		if !errors.Is(err, syscall.ETXTBSY) || retries == versionBusyRetries {
+			return out, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.Join(err, ctx.Err())
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
 }
 
 // SwitchTo 切换到已经准备好的版本（没有正在执行的 job 时调用，PLAN #27.7 第 3 步）：原子写 trial，然后 exec 启动器。

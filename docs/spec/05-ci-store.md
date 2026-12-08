@@ -96,5 +96,6 @@
 * **本地双版本 + 固定启动器（`bin/`）**：
   * `bin/launcher/kiln-runner launch` 为 launchd/systemd 服务入口（升级不替换），加 `state.lock` 读 `state.json` 后 `exec` 目标版本；
   * 流程：**后台下载并流式核对 sha512（上限 512 MiB）+ 运行** **`version`** **自检** → **本地排空（不改 Server drain，等在途 job 结束）** → **原子写** **`trial{version, boots: 0}`** **并** **`exec`** **启动器** → **启动器** **`boots+1`** **拉起试用版** → **新版本完成 Authenticate + 首次空 Acquire 后确认晋升** **`current`、旧版降** **`previous`、删多余版本**；
+  * **核对失败的分类**：integrity 或包内容不符、`version` 自检的输出或退出码不对时，这一轮失败并把 `(version, generation)` 写入 `failed`；自检的 `exec` 暂时失败时（刚写完的程序返回 `ETXTBSY`）先重试，仍然失败只结束这一轮，不写入 `failed`。
   * **自动回滚**：启动失败、被拒绝、崩溃或 10 分钟未确认则以非 0 退出交服务拉起，连续 **3 次**未确认自动回滚 `current` 并将该 `(version, generation)` 写入 `failed` 阻止循环。
 * **逃生开关**：前台 `run` 或 `config.toml` 设 `upgrade = false` 仅上报 `manual`、不切换；不自动升级，坏版本隔离在单台机器。

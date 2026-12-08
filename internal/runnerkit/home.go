@@ -147,10 +147,13 @@ func (h *Home) Key(create bool) (ed25519.PrivateKey, error) {
 	b, err := os.ReadFile(p)
 	if err == nil {
 		seed, err := hex.DecodeString(strings.TrimSpace(string(b)))
-		if err != nil || len(seed) != ed25519.SeedSize {
-			return nil, fmt.Errorf("%s 格式不正确", p)
+		if err == nil && len(seed) == ed25519.SeedSize {
+			return ed25519.NewKeyFromSeed(seed), nil
 		}
-		return ed25519.NewKeyFromSeed(seed), nil
+		if create {
+			return h.keyFromOtherWriter()
+		}
+		return nil, fmt.Errorf("%s 格式不正确", p)
 	}
 	if !create {
 		return nil, fmt.Errorf("读取私钥 %s：%w", p, err)
@@ -165,17 +168,7 @@ func (h *Home) Key(create bool) (ed25519.PrivateKey, error) {
 	seed := []byte(hex.EncodeToString(priv.Seed()) + "\n")
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if errors.Is(err, fs.ErrExist) {
-		// 另一个进程同时生成了私钥：等它写完再用它的，不覆盖（覆盖会让先写入的一方失去身份）
-		var lastErr error
-		for range keyReadAttempts {
-			key, rerr := h.Key(false)
-			if rerr == nil {
-				return key, nil
-			}
-			lastErr = rerr
-			time.Sleep(keyReadDelay)
-		}
-		return nil, lastErr
+		return h.keyFromOtherWriter()
 	}
 	if err != nil {
 		return nil, err
@@ -189,6 +182,20 @@ func (h *Home) Key(create bool) (ed25519.PrivateKey, error) {
 		return nil, err
 	}
 	return priv, nil
+}
+
+// keyFromOtherWriter 等另一个进程把它正在生成的私钥写完再读出来用，不覆盖（覆盖会让先写入的一方失去身份）。
+func (h *Home) keyFromOtherWriter() (ed25519.PrivateKey, error) {
+	var lastErr error
+	for range keyReadAttempts {
+		key, err := h.Key(false)
+		if err == nil {
+			return key, nil
+		}
+		lastErr = err
+		time.Sleep(keyReadDelay)
+	}
+	return nil, lastErr
 }
 
 // Draining 判断是否设置了本地 drain 标记（drain 命令）。

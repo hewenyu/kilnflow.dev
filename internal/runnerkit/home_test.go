@@ -2,11 +2,15 @@ package runnerkit
 
 import (
 	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func mustWrite(t *testing.T, p, content string) {
@@ -119,6 +123,40 @@ func TestSetDrain(t *testing.T) {
 	}
 	if err := h.SetDrain(false); err != nil {
 		t.Fatalf("重复清除 drain：%v", err)
+	}
+}
+
+// 另一个进程已经建好私钥文件但还没有写入内容时，等它写完后用它的私钥，不报格式错误、不另外生成。
+func TestKeyWaitsForOtherWriter(t *testing.T) {
+	t.Parallel()
+	h := &Home{Dir: t.TempDir(), Prog: testProgram}
+	p := h.Path(keysDirName, keyFileName)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, other, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	go func() {
+		time.Sleep(keyReadDelay)
+		_, werr := f.WriteString(hex.EncodeToString(other.Seed()) + "\n")
+		written <- errors.Join(werr, f.Close())
+	}()
+	key, err := h.Key(true)
+	if werr := <-written; werr != nil {
+		t.Fatal(werr)
+	}
+	if err != nil {
+		t.Fatalf("Key(true) = %v，应等另一个进程写完", err)
+	}
+	if !key.Equal(other) {
+		t.Fatal("应使用另一个进程写入的私钥")
 	}
 }
 
