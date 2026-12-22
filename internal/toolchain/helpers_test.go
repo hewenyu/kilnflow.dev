@@ -31,9 +31,10 @@ import (
 type fakeUpstream struct {
 	srv *httptest.Server
 
-	mu     sync.Mutex
-	routes map[string][]byte // "host/path" → 响应内容
-	hits   map[string]int    // "host/path" → 请求次数
+	mu      sync.Mutex
+	routes  map[string][]byte // "host/path" → 响应内容
+	hits    map[string]int    // "host/path" → 请求次数
+	queries map[string]string // "host/path" → 最近一次请求的 RawQuery
 	// gate 非 nil 时，对 gated 路径的请求先关闭 arrived（只关一次），再等待 gate 关闭：
 	// 测试可以等第一个下载请求到达后再放行，让其他并发的安装在这段时间里排队。
 	gate        chan struct{}
@@ -64,7 +65,7 @@ func (f *fakeUpstream) holdRequests(t *testing.T, rawURL string) (arrived <-chan
 // newFakeUpstream 启动假的上游并替换 httpClient，测试结束时恢复，并清空发行索引的缓存。
 func newFakeUpstream(t *testing.T) *fakeUpstream {
 	t.Helper()
-	f := &fakeUpstream{routes: map[string][]byte{}, hits: map[string]int{}}
+	f := &fakeUpstream{routes: map[string][]byte{}, hits: map[string]int{}, queries: map[string]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	target, err := url.Parse(f.srv.URL)
 	if err != nil {
@@ -83,21 +84,14 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 
 // resetIndexes 清空进程内缓存的发行索引，避免测试之间互相影响。
 func resetIndexes() {
-	for _, c := range []interface{ reset() }{goIndex, nodeIndex} {
-		c.reset()
-	}
-}
-
-func (c *indexCache[T]) reset() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.data = nil
+	defaultInstaller.resetIndexes()
 }
 
 func (f *fakeUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	key := r.Host + r.URL.Path
 	f.mu.Lock()
 	f.hits[key]++
+	f.queries[key] = r.URL.RawQuery
 	body, ok := f.routes[key]
 	gate, arrived := f.gate, f.arrived
 	gated := key == f.gated
@@ -145,6 +139,17 @@ func (f *fakeUpstream) hitCount(t *testing.T, rawURL string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.hits[u.Host+u.Path]
+}
+
+func (f *fakeUpstream) lastQuery(t *testing.T, rawURL string) string {
+	t.Helper()
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.queries[u.Host+u.Path]
 }
 
 // rewriteTransport 把所有请求发到 target，保留原来的 Host 头。

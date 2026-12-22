@@ -30,7 +30,9 @@ import (
 
 const usage = `用法：kiln-runner <命令> [参数]
 
-  enroll --server URL --token TOKEN [--name NAME]   用一次性令牌注册
+  enroll --server URL --token TOKEN [--name NAME]   用一次性令牌注册；可加 --interactive 交互选择 runtime 下载源，
+         [--interactive] [--runtime-source URL]     或用 --runtime-source / --go-source / --node-source / --pnpm-source /
+         [--node-source URL] [--pnpm-source URL] …  --bun-source（传 official 切回官方源）及 --runtime-fallback 写入 config.toml
   run                                               前台运行（不自动切换版本：收到升级指令时只下载核对，上报需要手动升级）
   launch                                            服务入口：按 bin/state.json 启动当前版本或正在试的新版本（自升级，service install 写入）
   service install | uninstall                       安装为开机自启的服务（macOS LaunchAgent / systemd 用户服务）；
@@ -73,7 +75,6 @@ func usageErrorf(format string, args ...any) error {
 
 // app 持有一次命令执行的输出。
 type app struct {
-	// stdin 只有 toolchain ensure 读取。
 	stdin          io.Reader
 	stdout, stderr io.Writer
 	// runGC 执行清理，为 nil 时用 runner.GC（测试替换它，观察清理期间的状态）。
@@ -201,6 +202,7 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	server := fs.String("server", "", "Server 地址，默认为 config.toml 中的 server")
 	token := fs.String("token", "", "注册令牌（在 Dashboard 的 Runners 页面或 kiln runner token 生成）")
 	name := fs.String("name", "", "Runner 名称，默认主机名")
+	srcFlags := bindEnrollSourceFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
@@ -218,12 +220,27 @@ func (a *app) enroll(ctx context.Context, args []string) error {
 	if serverURL == "" || *token == "" {
 		return usageErrorf("需要 --server 和 --token")
 	}
+	if err := srcFlags.applyVisited(fs, &cfg.RuntimeSources); err != nil {
+		return err
+	}
+	if err := cfg.RuntimeSources.Validate(); err != nil {
+		return err
+	}
+	if srcFlags.interactive {
+		if err := promptRuntimeSources(a.stdin, a.stdout, &cfg.RuntimeSources); err != nil {
+			return err
+		}
+	}
+	cfg.RuntimeSources = cfg.RuntimeSources.Normalize()
+	if err := cfg.RuntimeSources.Validate(); err != nil {
+		return err
+	}
 	st, err := runner.Enroll(ctx, cfg, serverURL, *token, *name)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.stdout, "已注册：%s（id %d，pool %s）\n配置在 %s\n下一步：kiln-runner service install（或 kiln-runner run 前台运行）\n",
-		st.Name, st.RunnerID, st.Pool, cfg.Dir)
+	fmt.Fprintf(a.stdout, "已注册：%s（id %d，pool %s）\nruntime 下载源：%s\n配置在 %s\n下一步：kiln-runner service install（或 kiln-runner run 前台运行）\n",
+		st.Name, st.RunnerID, st.Pool, cfg.RuntimeSources.Summary(), cfg.Dir)
 	return nil
 }
 

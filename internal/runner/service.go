@@ -68,6 +68,7 @@ func Doctor(ctx context.Context, cfg *Config, opts DoctorOptions, out func(ok bo
 		fp = append(fp, k+"="+h.fingerprint[k])
 	}
 	out(true, "宿主机指纹", strings.Join(fp, "; "))
+	out(true, "runtime 下载源", cfg.RuntimeSources.Summary())
 	out(true, "job 代理（host）", cfg.Proxy.Host.String())
 	if cfg.Docker != dockerDisabled {
 		out(true, "job 代理（oci）", cfg.Proxy.OCI.String())

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
 )
 
 // 没有 config.toml 时使用默认值。
@@ -110,5 +112,55 @@ func TestConfigSaveRoundTrip(t *testing.T) {
 	}
 	if got.Server != c.Server || got.Name != c.Name || got.MaxJobs != 3 || got.ReserveMemory != "2Gi" || got.Docker != "podman" || !slices.Equal(got.ExtraPath, c.ExtraPath) {
 		t.Errorf("读回 = %+v", got)
+	}
+	if strings.Contains(string(b), "runtime_sources") {
+		t.Errorf("未配置 runtime_sources 时不应写出该段：\n%s", b)
+	}
+}
+
+func TestConfigRuntimeSources(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "config.toml"), `
+[runtime_sources]
+default = "https://proxy.corp.example.com/cache/"
+go = "official"
+node = "https://npmmirror.com/mirrors/node/"
+pnpm = "https://registry.npmmirror.com/"
+fallback_to_official = true
+`)
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := toolchain.Sources{
+		Default:            "https://proxy.corp.example.com/cache",
+		Go:                 "official",
+		Node:               "https://npmmirror.com/mirrors/node",
+		Pnpm:               "https://registry.npmmirror.com",
+		FallbackToOfficial: true,
+	}
+	if cfg.RuntimeSources != want {
+		t.Fatalf("RuntimeSources = %+v，期望 %+v", cfg.RuntimeSources, want)
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.RuntimeSources != want {
+		t.Errorf("持久化后重新读取 = %+v，期望 %+v", reloaded.RuntimeSources, want)
+	}
+
+	badDir := t.TempDir()
+	mustWrite(t, filepath.Join(badDir, "config.toml"), "[runtime_sources]\nnode = \"ftp://user:secretpw@mirror.example.com/node\"\n")
+	_, err = LoadConfig(badDir)
+	if err == nil || !strings.Contains(err.Error(), "[runtime_sources]") {
+		t.Fatalf("LoadConfig = %v，期望 runtime_sources 校验错误", err)
+	}
+	if strings.Contains(err.Error(), "secretpw") {
+		t.Errorf("错误暴露了密码：%v", err)
 	}
 }
