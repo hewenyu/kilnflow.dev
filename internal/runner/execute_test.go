@@ -1,8 +1,13 @@
 package runner
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -1149,4 +1154,138 @@ func TestHeartbeatDuringFinish(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testNodeTarGz(t *testing.T, archiveDir, script string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	hdr := &tar.Header{
+		Name:     archiveDir + "/bin/node",
+		Mode:     0o755,
+		Size:     int64(len(script)),
+		Typeflag: tar.TypeReg,
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(script)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestExecuteRuntimeSources(t *testing.T) {
+	t.Parallel()
+	plat := runnerkit.NativePlatform()
+	arch := runtime.GOARCH
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	np := runtime.GOOS + "-" + arch
+	fileName := "node-v24.24.0-" + np + ".tar.gz"
+	tarball := testNodeTarGz(t, "node-v24.24.0-"+np, "#!/bin/sh\necho mirror-node-ok\n")
+	sumBytes := sha256.Sum256(tarball)
+	sumHex := hex.EncodeToString(sumBytes[:])
+	digest := cas.Digest(tarball)
+
+	var (
+		mu       sync.Mutex
+		requests int
+		corrupt  bool
+	)
+	const secretPw = "mirror-s3cr3t-9876"
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("kiln:"+secretPw))
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		isCorrupt := corrupt
+		mu.Unlock()
+		if r.Header.Get("Authorization") != wantAuth {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/node/v24.24.0/SHASUMS256.txt":
+			_, _ = w.Write([]byte(sumHex + "  " + fileName + "\n"))
+		case "/node/v24.24.0/" + fileName:
+			if isCorrupt {
+				_, _ = w.Write([]byte("tampered-bytes"))
+				return
+			}
+			_, _ = w.Write(tarball)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mirror.Close)
+
+	mirrorWithCreds := strings.Replace(mirror.URL, "http://", "http://kiln:"+secretPw+"@", 1) + "/node"
+	redactedMirror := strings.Replace(mirror.URL, "http://", "http://***@", 1) + "/node"
+
+	fs := newFakeServer(t)
+	r := newTestRunner(t, fs, func(c *Config) {
+		c.RuntimeSources = toolchain.Sources{Node: mirrorWithCreds}
+	})
+
+	t.Run("摘要不匹配以infra.runtime失败并脱敏", func(t *testing.T) {
+		mu.Lock()
+		corrupt = true
+		mu.Unlock()
+		spec := hostJob(1, bash("check", "node"))
+		spec.Network = false
+		spec.Runtimes = []*runnerv1.RuntimeRef{{Name: "node", Version: "24.24.0", Platform: plat, Digest: digest}}
+		got, log := runJob(t, r, fs, spec)
+		wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_INFRA_ERROR, classRuntime)
+		if strings.Contains(log, secretPw) || strings.Contains(got.Message, secretPw) {
+			t.Fatalf("失败日志或上报消息泄露了密码：\nlog=%s\nmsg=%s", log, got.Message)
+		}
+		if !strings.Contains(got.Message, toolchain.StageVerify) {
+			t.Errorf("上报消息未包含校验失败环节：%s", got.Message)
+		}
+	})
+
+	t.Run("镜像恢复后冷安装并执行", func(t *testing.T) {
+		mu.Lock()
+		corrupt = false
+		requests = 0
+		mu.Unlock()
+		spec := hostJob(2, bash("check", "node"))
+		spec.Network = false
+		spec.Runtimes = []*runnerv1.RuntimeRef{{Name: "node", Version: "24.24.0", Platform: plat, Digest: digest}}
+		got, log := runJob(t, r, fs, spec)
+		wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+		if strings.Contains(log, secretPw) {
+			t.Fatalf("成功日志泄露了密码：\n%s", log)
+		}
+		if !strings.Contains(log, "从 "+redactedMirror+" 下载并安装") || !strings.Contains(log, "mirror-node-ok") {
+			t.Errorf("日志缺少脱敏下载源或运行输出：\n%s", log)
+		}
+	})
+
+	t.Run("相同摘要本地复用不访问镜像", func(t *testing.T) {
+		mu.Lock()
+		beforeReuse := requests
+		mu.Unlock()
+		spec := hostJob(3, bash("check", "node"))
+		spec.Runtimes = []*runnerv1.RuntimeRef{{Name: "node", Version: "24.24.0", Platform: plat, Digest: digest}}
+		got, log := runJob(t, r, fs, spec)
+		wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+		mu.Lock()
+		afterReuse := requests
+		mu.Unlock()
+		if afterReuse != beforeReuse {
+			t.Errorf("本地复用时仍访问了镜像源（%d → %d）", beforeReuse, afterReuse)
+		}
+		if !strings.Contains(log, "已安装，直接使用") {
+			t.Errorf("复用日志未标明直接使用：\n%s", log)
+		}
+	})
 }

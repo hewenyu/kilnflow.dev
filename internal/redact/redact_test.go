@@ -2,6 +2,7 @@ package redact_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -79,5 +80,44 @@ func TestReadLimited(t *testing.T) {
 	}
 	if got := redact.ReadLimited(iotest.ErrReader(errors.New("boom")), limit, tok); got != "" {
 		t.Errorf("什么也没读到时应为空：%q", got)
+	}
+}
+
+func TestURLAndURLSecrets(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"无凭据", "https://npmmirror.com/mirrors/node", "https://npmmirror.com/mirrors/node"},
+		{"用户名和密码", "https://user:s3cr3t@mirror.example.com/node", "https://***@mirror.example.com/node"},
+		{"只有 token 用户名", "https://tok_123456@mirror.example.com/npm", "https://***@mirror.example.com/npm"},
+		{"损坏的转义也不暴露密码", "https://user:bad%zzsecret@mirror.example.com/node", "（无法解析）"},
+		{"单斜杠畸形地址不暴露密码", "https:/deploy:s3cr3t@mirror.example.com/node", "（无法解析）"},
+		{"缺少 scheme 的地址不暴露密码", "deploy:s3cr3t@mirror.example.com/node", "（无法解析）"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := redact.URL(tc.raw)
+			if got != tc.want {
+				t.Errorf("URL(%q) = %q，期望 %q", tc.raw, got, tc.want)
+			}
+			if strings.Contains(got, "s3cr3t") || strings.Contains(got, "tok_123456") || strings.Contains(got, "bad%zzsecret") {
+				t.Errorf("脱敏结果暴露了凭据：%q", got)
+			}
+		})
+	}
+
+	secrets := redact.URLSecrets(
+		"https://deploy:pass%3Aword@mirror.example.com/node",
+		"https://only-token@mirror.example.com/npm",
+		"https://user:bad%zzsecret@mirror.example.com/broken",
+	)
+	for _, want := range []string{"pass:word", "pass%3Aword", "deploy:pass:word", "only-token", "only-token:", "bad%zzsecret"} {
+		if !slices.Contains(secrets, want) {
+			t.Errorf("URLSecrets = %v，缺少 %q", secrets, want)
+		}
 	}
 }

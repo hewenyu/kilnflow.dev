@@ -59,6 +59,7 @@ func (j *job) execute(ctx context.Context) (res *jobResult) {
 
 // run 依次执行各阶段，返回结果 manifest 的 digest。
 func (e *execution) run(ctx context.Context) (string, error) {
+	e.addRuntimeSourceSecrets()
 	if err := e.fetchSecrets(ctx); err != nil {
 		return "", err
 	}
@@ -220,20 +221,27 @@ func (e *execution) addProxySecrets(p ProxySettings) {
 	}
 }
 
+func (e *execution) addRuntimeSourceSecrets() {
+	for _, v := range e.j.r.cfg.RuntimeSources.Secrets() {
+		e.j.log.AddSecret(v)
+	}
+}
+
 // installRuntimes 安装 job 使用的 runtime，返回挂载信息（阶段 4）。
 func (e *execution) installRuntimes(ctx context.Context) ([]toolchain.Mounted, error) {
 	mounted := make([]toolchain.Mounted, 0, len(e.j.spec.Runtimes))
+	ins := e.j.r.runtimeInstaller()
 	for _, rt := range e.j.spec.Runtimes {
 		e.j.prog.set(runnerv1.Phase_PHASE_PREPARE, "准备 runtime "+rt.Name+" "+rt.Version)
 		t := time.Now()
 		ref := toolchain.Ref{Name: rt.Name, Version: rt.Version, Platform: rt.Platform, Digest: rt.Digest}
-		in, err := toolchain.Install(ctx, e.j.r.cfg.path(rtDirName), ref)
+		in, err := ins.Install(ctx, e.j.r.cfg.path(rtDirName), ref)
 		if err != nil {
 			return nil, infra(classRuntime, err)
 		}
 		runnerkit.Touch(in.Dir) // 记录最后使用的时间（gc.go）
 		mounted = append(mounted, toolchain.Mounted{Mount: e.ex.rtMount(rt.Name, in.Dir), Meta: in.Meta})
-		e.j.log.Printf("runtime %s %s（%s）：%s", rt.Name, rt.Version, rt.Platform, toolchain.SourceText(in.Reused, time.Since(t)))
+		e.j.log.Printf("runtime %s %s（%s）：%s", rt.Name, rt.Version, rt.Platform, toolchain.InstallSummary(in.Reused, in.Source, in.Fallback, time.Since(t)))
 	}
 	return mounted, nil
 }

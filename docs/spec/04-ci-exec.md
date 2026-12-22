@@ -79,7 +79,7 @@
 * 每个 job 统一注入 `TZ=UTC`、`LANG=C.UTF-8`、`umask 022`、`SOURCE_DATE_EPOCH=315532800`、`KILN_WORKSPACE`；不继承 Runner 进程环境。
 * **`host`**：Runner 用户执行，`PATH = runtime + extra_path + 系统路径`，`HOME`/`TMPDIR` 隔离在 `work/<attempt>/`，结束杀进程树（SIGTERM → 10s SIGKILL）。
 * **`oci`**：每 job 独立容器（digest 固定镜像），runtime 只读挂 `/opt/kiln/rt/<name>`，有 `services` 时建独立网络，结束删容器/网络/卷（15s 强制停止）。
-* **代理**：`[proxy.host]` 与 `[proxy.oci]`（禁止 `localhost`/`127.0.0.0/8`/`::1`）仅注入 `network: true` 的 job，大小写同步设置，不计入 action key，代理密码按 secret 脱敏。
+* **代理与本机 runtime 下载源**：`[proxy.host]` 与 `[proxy.oci]`（禁止 `localhost`/`127.0.0.0/8`/`::1`）仅注入 `network: true` 的 job，大小写同步设置，不计入 action key；`[runtime_sources]` 为本机选择 runtime 发行包来源（契约见 [05 [K-CI-STORE]](05-ci-store.md#32-挂载并发安装与复用128)），两者的 URL 凭据均按 secret 脱敏。
 * **失败现场**：支持“重跑并保留现场”保留工作区 12 小时；心跳上报执行阶段与上传进度（`prepare`/`step`/`upload`/`cleanup`/`complete`）。
 
 ### 3.2 按操作签发源码凭据（原 §8.4）

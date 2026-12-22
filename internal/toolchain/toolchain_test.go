@@ -136,9 +136,13 @@ func TestIndexCacheRefresh(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	idx := &indexCache[goRelease]{url: srv.URL}
+	sc, err := NewInstaller(Sources{}, srv.Client()).scopeFor(ResolvedSource{BaseURL: srv.URL, Redacted: srv.URL, IsOfficial: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	resolve := func(spec string) (string, error) {
-		return findInIndex(ctx, idx, func(rels []goRelease) (string, error) { return resolveGoVersion(rels, spec) })
+		return findInIndex(ctx, sc, idx, func(rels []goRelease) (string, error) { return resolveGoVersion(rels, spec) })
 	}
 	requestCount := func() int {
 		mu.Lock()
