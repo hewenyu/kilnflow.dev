@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"strings"
@@ -262,33 +263,61 @@ func TestProgressUploadResumeOffset(t *testing.T) {
 }
 
 // TestExecuteChunkedUploadResumeAndGatewayLimit：模拟网关请求体上限（超限返回 Cloudflare 413）与传输中断，
-// job 执行后通过多分片与断点续传完成大产物上传并校验成功，已落盘分片不重传，日志不泄露预签名参数。
+// job 执行后通过多分片与断点续传完成大产物上传并校验成功，心跳进度快照在续传时精确对齐已落盘偏移量，日志不泄露预签名参数。
 func TestExecuteChunkedUploadResumeAndGatewayLimit(t *testing.T) {
 	t.Parallel()
 	fs := newFakeServer(t)
 	fs.casChunkSize = 32 << 10 // 32 KiB 分片
 	fs.casMaxBody = 100 << 10  // 模拟网关单请求 100 KiB 上限（200 KiB 整文件会触发 413）
 
+	r := newTestRunner(t, fs)
+	spec := hostJob(1, bash("build", "mkdir -p dmg && head -c 204800 /dev/urandom > dmg/sunshine-macos-arm64.dmg"))
+	spec.Outputs = []*runnerv1.OutputSpec{{Name: "dmg", Path: "dmg/sunshine-macos-arm64.dmg"}}
+	fs.register(spec)
+	j := r.newJob(spec)
+
 	var mu sync.Mutex
 	injected502 := false
 	droppedConn := false
+	checkedResumeProgress := false
+	var resumedBytesSent int64
+
 	fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
 		mu.Lock()
-		// 第一次到达 offset=32KiB：先在服务端落盘前 12KiB，再直接断开底层 TCP 连接模拟弱网断流
+		// 第一次到达 offset=32KiB：先读完客户端发出的整片 32KiB（客户端计数到达 64KiB），服务端只落盘前 12KiB（44KiB）即断开连接
 		if off == 32<<10 && !droppedConn {
 			droppedConn = true
 			mu.Unlock()
-			_, _, _ = fs.casUploads.AppendUpload(r.Context(), d, uploadID, off, 12<<10, io.LimitReader(r.Body, 12<<10))
-			fs.mu.Lock()
-			fs.patchBytes += 12 << 10
-			fs.mu.Unlock()
+			fullChunk, err := io.ReadAll(r.Body)
+			if err == nil && len(fullChunk) >= 12<<10 {
+				_, _, _ = fs.casUploads.AppendUpload(r.Context(), d, uploadID, off, 12<<10, bytes.NewReader(fullChunk[:12<<10]))
+				fs.mu.Lock()
+				fs.patchBytes += 12 << 10
+				fs.mu.Unlock()
+			}
 			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
 				_ = conn.Close()
 			}
 			return true
 		}
-		// 断点续传推进后第一次到达后续分片时模拟网关 502
-		if off > 32<<10 && !injected502 {
+		// 客户端经 HEAD 获知 44KiB 并从 44KiB 续传下一整片 32KiB：读完请求体后、写回响应前，客户端已发送进度必须精确为 44KiB+32KiB=76KiB
+		if off == 44<<10 && !checkedResumeProgress {
+			checkedResumeProgress = true
+			mu.Unlock()
+			chunk, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return true
+			}
+			resumedBytesSent = j.prog.snapshot().GetBytesSent()
+			r.Body = io.NopCloser(bytes.NewReader(chunk))
+			if newOff, complete, ok := fs.commitCASAppend(w, r, d, uploadID, off); ok {
+				fs.writeCASAppendResponse(w, newOff, complete)
+			}
+			return true
+		}
+		// 后续分片再注入一次网关 502
+		if off > 44<<10 && !injected502 {
 			injected502 = true
 			mu.Unlock()
 			_, _ = io.Copy(io.Discard, r.Body)
@@ -299,13 +328,13 @@ func TestExecuteChunkedUploadResumeAndGatewayLimit(t *testing.T) {
 		return false
 	}
 
-	r := newTestRunner(t, fs)
-	// 生成 200 KiB 产物（大于 100 KiB 网关单请求上限，需跨多个 32 KiB 分片）
-	spec := hostJob(1, bash("build", "mkdir -p dmg && head -c 204800 /dev/urandom > dmg/sunshine-macos-arm64.dmg"))
-	spec.Outputs = []*runnerv1.OutputSpec{{Name: "dmg", Path: "dmg/sunshine-macos-arm64.dmg"}}
-
-	got, log := runJob(t, r, fs, spec)
+	j.run(t.Context())
+	got, log := completedJob(fs, spec.Ref.AttemptId)
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+
+	if !checkedResumeProgress || resumedBytesSent != 76<<10 {
+		t.Fatalf("断点续传期间进度快照 BytesSent = %d（checked=%v），期望精确对齐到 %d（44KiB 已落盘 + 32KiB 续传分片）", resumedBytesSent, checkedResumeProgress, 76<<10)
+	}
 
 	outs := readResult(t, fs, got.ResultManifestDigest)
 	files := outs["dmg"].Files

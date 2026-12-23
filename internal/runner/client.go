@@ -65,10 +65,10 @@ func casURL(c *runnerkit.Client, u string) string {
 }
 
 func casUploadURL(c *runnerkit.Client, u, uploadID string) (string, error) {
-	full := casURL(c, u)
 	if uploadID == "" {
-		return full, nil
+		return "", errors.New("缺少上传会话标识")
 	}
+	full := casURL(c, u)
 	parsed, err := url.Parse(full)
 	if err != nil {
 		return "", errors.New("解析上传地址失败")
@@ -220,6 +220,9 @@ func (s *chunkUploadState) run(ctx context.Context) error {
 			if done {
 				return nil
 			}
+			if s.uploadID == "" {
+				continue
+			}
 		}
 		if s.needSync {
 			done, reset, err := s.syncOffset(ctx)
@@ -246,7 +249,7 @@ func (s *chunkUploadState) run(ctx context.Context) error {
 func (s *chunkUploadState) startSession(ctx context.Context) (bool, error) {
 	id, done, err := casCreateUpload(ctx, s.c, s.uploadURL, s.totalSize)
 	if err != nil {
-		return s.onError(ctx, err)
+		return s.onError(ctx, err, false)
 	}
 	if done {
 		s.opts.reportOffset(s.totalSize)
@@ -262,7 +265,7 @@ func (s *chunkUploadState) startSession(ctx context.Context) (bool, error) {
 func (s *chunkUploadState) syncOffset(ctx context.Context) (done, reset bool, err error) {
 	srvOffset, complete, found, err := casQueryUpload(ctx, s.c, s.uploadURL, s.uploadID, s.totalSize)
 	if err != nil {
-		done, ferr := s.onError(ctx, err)
+		done, ferr := s.onError(ctx, err, false)
 		return done, true, ferr
 	}
 	if complete {
@@ -276,8 +279,7 @@ func (s *chunkUploadState) syncOffset(ctx context.Context) (done, reset bool, er
 		s.opts.reportOffset(0)
 		return false, true, nil
 	}
-	s.offset = srvOffset
-	s.opts.reportOffset(s.offset)
+	s.advanceOffset(srvOffset)
 	s.needSync = false
 	return false, false, nil
 }
@@ -288,7 +290,7 @@ func (s *chunkUploadState) sendNextChunk(ctx context.Context) (bool, error) {
 	if err != nil {
 		s.opts.reportOffset(s.offset)
 		s.needSync = true
-		return s.onError(ctx, err)
+		return s.onError(ctx, err, true)
 	}
 	if complete {
 		s.opts.reportOffset(s.totalSize)
@@ -296,7 +298,7 @@ func (s *chunkUploadState) sendNextChunk(ctx context.Context) (bool, error) {
 	}
 	if newOffset <= s.offset {
 		s.needSync = true
-		return s.onError(ctx, errors.New("上传失败：Server 未推进分片偏移量"))
+		return s.onError(ctx, errors.New("上传失败：Server 未推进分片偏移量"), false)
 	}
 	s.advanceOffset(newOffset)
 	return false, nil
@@ -313,7 +315,24 @@ func (s *chunkUploadState) advanceOffset(newOffset int64) {
 	s.opts.reportOffset(s.offset)
 }
 
-func (s *chunkUploadState) onError(ctx context.Context, err error) (bool, error) {
+func (s *chunkUploadState) probeCommittedAfterPatchError(ctx context.Context) (done, progressed bool) {
+	srvOffset, complete, found, err := casQueryUpload(ctx, s.c, s.uploadURL, s.uploadID, s.totalSize)
+	if err != nil {
+		return false, false
+	}
+	if complete {
+		s.opts.reportOffset(s.totalSize)
+		return true, false
+	}
+	if found && srvOffset > s.maxOffset {
+		s.advanceOffset(srvOffset)
+		s.needSync = false
+		return false, true
+	}
+	return false, false
+}
+
+func (s *chunkUploadState) onError(ctx context.Context, err error, fromPatch bool) (bool, error) {
 	if ctx.Err() != nil {
 		return false, err
 	}
@@ -332,6 +351,13 @@ func (s *chunkUploadState) onError(ctx context.Context, err error) (bool, error)
 			s.needSync = true
 		}
 		return false, nil
+	}
+	if fromPatch && casRetryable(err) && s.failures+1 >= s.maxAttempts && s.uploadID != "" {
+		if done, progressed := s.probeCommittedAfterPatchError(ctx); done {
+			return true, nil
+		} else if progressed {
+			return false, nil
+		}
 	}
 	s.failures++
 	if s.opts.OnFailure != nil {

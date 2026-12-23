@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -540,4 +542,178 @@ func TestCASUploadNonRetryableAndHideURL(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "TOPSECRET_SIG") {
 		t.Fatalf("连接失败时应报错且隐藏预签名地址：%v", err)
 	}
+}
+
+func TestCASUploadSessionCreateRetryAndRefresh(t *testing.T) {
+	t.Parallel()
+	data, digest, file := writeTestArtifact(t, 8)
+
+	for _, tc := range []struct {
+		name        string
+		firstStatus int
+	}{
+		{name: "首次 POST 遇到 502 后重试 POST", firstStatus: http.StatusBadGateway},
+		{name: "首次 POST 遇到 403 续签后重试 POST", firstStatus: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := &cas.FSStore{Root: t.TempDir()}
+			var mu sync.Mutex
+			var calls []string
+			postCount := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				uid := r.URL.Query().Get(cas.UploadQueryParam)
+				mu.Lock()
+				calls = append(calls, r.Method+"("+uid+")")
+				if r.Method == http.MethodPost {
+					postCount++
+					first := postCount == 1
+					mu.Unlock()
+					if first {
+						http.Error(w, "first post fail", tc.firstStatus)
+						return
+					}
+					id, err := store.CreateUpload(r.Context(), digest, int64(len(data)))
+					if err != nil {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					w.Header().Set(cas.HeaderUploadID, id)
+					w.Header().Set(cas.HeaderUploadOffset, "0")
+					w.WriteHeader(http.StatusCreated)
+					return
+				}
+				mu.Unlock()
+				if r.Method != http.MethodPatch || uid == "" {
+					http.Error(w, "缺少上传会话", http.StatusBadRequest)
+					return
+				}
+				var off int64
+				if r.Header.Get(cas.HeaderUploadOffset) == "4" {
+					off = 4
+				}
+				newOff, complete, err := store.AppendUpload(r.Context(), digest, uid, off, r.ContentLength, r.Body)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				w.Header().Set(cas.HeaderUploadOffset, "4")
+				if complete {
+					w.Header().Set(cas.HeaderUploadOffset, "8")
+					w.Header().Set(cas.HeaderUploadComplete, cas.UploadCompleteValue)
+					w.WriteHeader(http.StatusCreated)
+					return
+				}
+				_ = newOff
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(srv.Close)
+
+			c := runnerkit.NewClient(srv.URL, 1, nil)
+			err := casUpload(t.Context(), c, casUploadOptions{
+				URL:            "/cas/" + digest + "?sig=s0",
+				File:           file,
+				ChunkSize:      4,
+				MaxRetries:     transferAttempts,
+				RetryBaseDelay: time.Millisecond,
+				RefreshURL: func(context.Context) (string, bool, error) {
+					return "/cas/" + digest + "?sig=s1", false, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("上传失败：%v（调用序列 %v）", err, calls)
+			}
+			if len(calls) != 4 || calls[0] != "POST()" || calls[1] != "POST()" ||
+				!strings.HasPrefix(calls[2], "PATCH(8_") || !strings.HasPrefix(calls[3], "PATCH(8_") {
+				t.Fatalf("请求序列 = %v，期望两次 POST 后再带会话 ID 发送两次 PATCH", calls)
+			}
+			rc, _, err := store.Get(t.Context(), digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := io.ReadAll(rc)
+			_ = rc.Close()
+			if !slices.Equal(got, data) {
+				t.Fatalf("落盘内容不符：%x != %x", got, data)
+			}
+		})
+	}
+}
+
+func TestCASUploadConsecutiveLostPatchResponses(t *testing.T) {
+	t.Parallel()
+	data, digest, file := writeTestArtifact(t, 16)
+
+	t.Run("每片落盘后响应均丢失返回 502 时按 HEAD 确认新进度重置失败计数并完成", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		c := runnerkit.NewClient(fs.URL(), 1, nil)
+		putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
+
+		fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+			_, _, _ = fs.commitCASAppend(w, r, d, uploadID, off)
+			http.Error(w, "gateway 502 after commit", http.StatusBadGateway)
+			return true
+		}
+
+		var confirmed []int64
+		err := casUpload(t.Context(), c, casUploadOptions{
+			URL:            putURL,
+			File:           file,
+			ChunkSize:      4,
+			MaxRetries:     transferAttempts,
+			RetryBaseDelay: time.Millisecond,
+			OnOffset: func(off int64) {
+				if len(confirmed) == 0 || confirmed[len(confirmed)-1] != off {
+					confirmed = append(confirmed, off)
+				}
+			},
+		})
+		if err != nil {
+			t.Fatalf("连续丢分片响应但服务端已持续落盘时不应失败：%v（确认轨迹 %v）", err, confirmed)
+		}
+		if got, ok := fs.blob(digest); !ok || !slices.Equal(got, data) {
+			t.Fatalf("产物校验失败：ok=%v", ok)
+		}
+		if confirmed[len(confirmed)-1] != int64(len(data)) {
+			t.Fatalf("最终确认偏移 = %v，期望以 %d 结尾", confirmed, len(data))
+		}
+	})
+
+	t.Run("最后一片在第 maxAttempts 次重试已落盘但响应丢失时经最终探测确认成功", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		c := runnerkit.NewClient(fs.URL(), 1, nil)
+		putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
+
+		var mu sync.Mutex
+		lastChunkTries := 0
+		fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+			if off < 12 {
+				return false
+			}
+			mu.Lock()
+			lastChunkTries++
+			try := lastChunkTries
+			mu.Unlock()
+			if try < transferAttempts {
+				_, _ = io.Copy(io.Discard, r.Body)
+				http.Error(w, "gateway 502 before commit", http.StatusBadGateway)
+				return true
+			}
+			_, _, _ = fs.commitCASAppend(w, r, d, uploadID, off)
+			http.Error(w, "gateway 502 after final commit", http.StatusBadGateway)
+			return true
+		}
+
+		if err := casUpload(t.Context(), c, casUploadOptions{
+			URL:            putURL,
+			File:           file,
+			ChunkSize:      4,
+			MaxRetries:     transferAttempts,
+			RetryBaseDelay: time.Millisecond,
+		}); err != nil {
+			t.Fatalf("最后一次重试已在服务端落盘时应通过 HEAD 探测确认成功：%v", err)
+		}
+	})
 }
