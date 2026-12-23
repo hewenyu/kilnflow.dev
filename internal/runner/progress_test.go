@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -207,7 +208,126 @@ func TestExecuteNoOutputs(t *testing.T) {
 	r := newTestRunner(t, fs)
 	got, log := runJob(t, r, fs, hostJob(1, bash("build", "true")))
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+	// 没有输出时不应说明上传产物
 	if strings.Contains(log, "收集产物") || strings.Contains(log, "上传产物") {
 		t.Errorf("没有输出时不应说明上传产物：\n%s", logTail(log))
+	}
+}
+
+// TestProgressUploadResumeOffset：分片上传中途中断后按 Server 已确认的断点偏移对齐，不重复累计，也不会清零已落盘字节。
+func TestProgressUploadResumeOffset(t *testing.T) {
+	t.Parallel()
+	p, clock := newTestProgress()
+	p.set(runnerv1.Phase_PHASE_UPLOAD, "上传产物到 Kiln Server")
+	p.planUpload(1, 200*mib, 0, 0)
+	p.startObject("dmg/sunshine-macos-arm64.dmg", 200*mib)
+
+	// 前两片各 32 MiB 成功，第三片本地写出 20 MiB 后连接重置
+	p.sent(32 * mib)
+	p.setSent(32 * mib)
+	p.sent(32 * mib)
+	p.setSent(64 * mib)
+	p.sent(20 * mib)
+	if s := p.snapshot(); s.BytesSent != 84*mib {
+		t.Fatalf("写出期间 BytesSent = %d，期望 %d", s.BytesSent, 84*mib)
+	}
+
+	// 失败时先回退到上一确认偏移 64 MiB，HEAD 查询发现 Server 实际已落盘 72 MiB 后对齐到 72 MiB
+	p.setSent(64 * mib)
+	p.failed("PATCH 请求失败：unexpected EOF")
+	p.setSent(72 * mib)
+	clock.add(10 * time.Second)
+	if s := p.snapshot(); s.BytesSent != 72*mib || s.Retries != 1 {
+		t.Fatalf("断点对齐后 snapshot = %+v", s)
+	}
+	if line := p.uploadLine(); !strings.Contains(line, "72.0 MiB / 200.0 MiB（36%）") {
+		t.Fatalf("断点续传进度日志 = %q", line)
+	}
+
+	// 假设最后一片已全部写进本地套接字（200 MiB，触发 sentAll），但响应丢失后回退到 192 MiB：sentAll 应被清除
+	p.sent(128 * mib)
+	if line := p.uploadLine(); !strings.Contains(line, "等待 Server 确认校验") {
+		t.Fatalf("全部发送完时应显示等待确认：%q", line)
+	}
+	p.setSent(192 * mib)
+	if line := p.uploadLine(); strings.Contains(line, "等待 Server 确认校验") {
+		t.Fatalf("回退到未完成偏移后不应继续显示已全部发送：%q", line)
+	}
+
+	p.sent(8 * mib)
+	p.confirmed()
+	if s := p.snapshot(); s.FilesDone != 1 || s.BytesDone != 200*mib || s.BytesSent != 0 {
+		t.Fatalf("完成后 snapshot = %+v", s)
+	}
+}
+
+// TestExecuteChunkedUploadResumeAndGatewayLimit：模拟网关请求体上限（超限返回 Cloudflare 413）与传输中断，
+// job 执行后通过多分片与断点续传完成大产物上传并校验成功，已落盘分片不重传，日志不泄露预签名参数。
+func TestExecuteChunkedUploadResumeAndGatewayLimit(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	fs.casChunkSize = 32 << 10 // 32 KiB 分片
+	fs.casMaxBody = 100 << 10  // 模拟网关单请求 100 KiB 上限（200 KiB 整文件会触发 413）
+
+	var mu sync.Mutex
+	injected502 := false
+	droppedConn := false
+	fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+		mu.Lock()
+		// 第一次到达 offset=32KiB：先在服务端落盘前 12KiB，再直接断开底层 TCP 连接模拟弱网断流
+		if off == 32<<10 && !droppedConn {
+			droppedConn = true
+			mu.Unlock()
+			_, _, _ = fs.casUploads.AppendUpload(r.Context(), d, uploadID, off, 12<<10, io.LimitReader(r.Body, 12<<10))
+			fs.mu.Lock()
+			fs.patchBytes += 12 << 10
+			fs.mu.Unlock()
+			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return true
+		}
+		// 断点续传推进后第一次到达后续分片时模拟网关 502
+		if off > 32<<10 && !injected502 {
+			injected502 = true
+			mu.Unlock()
+			_, _ = io.Copy(io.Discard, r.Body)
+			http.Error(w, "Bad Gateway", http.StatusBadGateway)
+			return true
+		}
+		mu.Unlock()
+		return false
+	}
+
+	r := newTestRunner(t, fs)
+	// 生成 200 KiB 产物（大于 100 KiB 网关单请求上限，需跨多个 32 KiB 分片）
+	spec := hostJob(1, bash("build", "mkdir -p dmg && head -c 204800 /dev/urandom > dmg/sunshine-macos-arm64.dmg"))
+	spec.Outputs = []*runnerv1.OutputSpec{{Name: "dmg", Path: "dmg/sunshine-macos-arm64.dmg"}}
+
+	got, log := runJob(t, r, fs, spec)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+
+	outs := readResult(t, fs, got.ResultManifestDigest)
+	files := outs["dmg"].Files
+	if len(files) != 1 || files[0].Size != 204800 {
+		t.Fatalf("产物清单 = %+v，期望 1 个 204800 字节文件", files)
+	}
+	blobData, ok := fs.blob(files[0].Digest)
+	if !ok || len(blobData) != 204800 || cas.Digest(blobData) != files[0].Digest {
+		t.Fatalf("Server CAS 产物大小 = %d, ok=%v", len(blobData), ok)
+	}
+
+	// 验证断点续传只补传了尚未落盘的字节：服务端累计写入分片字节数恰好等于文件大小 204800（第 1 片 32KiB + 断连前已落盘 12KiB 均未重传）
+	fs.mu.Lock()
+	totalWritten := fs.patchBytes
+	fs.mu.Unlock()
+	if totalWritten != 204800 {
+		t.Fatalf("服务端分片累计落盘字节 = %d，期望恰好 204800（不重传已落盘部分）", totalWritten)
+	}
+	if strings.Contains(log, "sig=") || strings.Contains(log, "upload=") {
+		t.Fatalf("日志中泄露了签名或会话参数：\n%s", logTail(log))
+	}
+	if !strings.Contains(log, "产物上传完成：1 个文件，200.0 KiB") {
+		t.Fatalf("缺少上传完成日志：\n%s", logTail(log))
 	}
 }

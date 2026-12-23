@@ -8,17 +8,55 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
 )
 
-// CAS 对象的上传和下载（预签名地址，PLAN #8.4）：与 Server 的 RPC、认证和重试见 runnerkit。
+const (
+	maxErrorBody            = 1024
+	defaultUploadRetryDelay = 500 * time.Millisecond
+	maxUploadRetryDelay     = 15 * time.Second
+)
 
-// maxErrorBody 是 HTTP 错误响应中读取的正文长度。
-const maxErrorBody = 1024
+type casHTTPError struct {
+	Status    int
+	Body      string
+	Resumable bool
+}
 
-// casURL 把 Server 返回的相对地址补全。
+func (e *casHTTPError) Error() string {
+	return fmt.Sprintf("上传失败：HTTP %d %s", e.Status, e.Body)
+}
+
+type casUploadOptions struct {
+	URL            string
+	File           string
+	ChunkSize      int64
+	MaxRetries     int
+	RetryBaseDelay time.Duration
+	RefreshURL     func(ctx context.Context) (newURL string, done bool, err error)
+	OnSent         func(n int64)
+	OnOffset       func(offset int64)
+	OnFailure      func(attempt, maxAttempts int, err error)
+}
+
+func (o *casUploadOptions) retryDelay() time.Duration {
+	if o.RetryBaseDelay > 0 {
+		return o.RetryBaseDelay
+	}
+	return defaultUploadRetryDelay
+}
+
+func (o *casUploadOptions) reportOffset(offset int64) {
+	if o.OnOffset != nil {
+		o.OnOffset(offset)
+	}
+}
+
 func casURL(c *runnerkit.Client, u string) string {
 	if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
 		return u
@@ -26,8 +64,22 @@ func casURL(c *runnerkit.Client, u string) string {
 	return c.Server() + u
 }
 
-// casPut 上传文件到预签名地址；sent 不为 nil 时随发送累计字节数（客户端写出，不代表 Server 已确认）。
-// 返回 nil 表示 Server 已收到并校验了对象（2xx）。
+func casUploadURL(c *runnerkit.Client, u, uploadID string) (string, error) {
+	full := casURL(c, u)
+	if uploadID == "" {
+		return full, nil
+	}
+	parsed, err := url.Parse(full)
+	if err != nil {
+		return "", errors.New("解析上传地址失败")
+	}
+	q := parsed.Query()
+	q.Set(cas.UploadQueryParam, uploadID)
+	parsed.RawQuery = q.Encode()
+	return parsed.String(), nil
+}
+
+// casPut 以单次整文件 PUT 上传文件到预签名地址。
 func casPut(ctx context.Context, c *runnerkit.Client, u, file string, sent func(int64)) error {
 	f, err := os.Open(file)
 	if err != nil {
@@ -38,15 +90,19 @@ func casPut(ctx context.Context, c *runnerkit.Client, u, file string, sent func(
 	if err != nil {
 		return err
 	}
-	var body io.Reader = f
+	return casPutSection(ctx, c, u, f, st.Size(), sent)
+}
+
+func casPutSection(ctx context.Context, c *runnerkit.Client, u string, r io.ReaderAt, size int64, sent func(int64)) error {
+	var body io.Reader = io.NewSectionReader(r, 0, size)
 	if sent != nil {
-		body = &countingReader{r: f, n: sent}
+		body = &countingReader{r: body, n: sent}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, casURL(c, u), body)
 	if err != nil {
 		return hideURL(err)
 	}
-	req.ContentLength = st.Size()
+	req.ContentLength = size
 	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := c.HTTP().Do(req)
 	if err != nil {
@@ -54,12 +110,375 @@ func casPut(ctx context.Context, c *runnerkit.Client, u, file string, sent func(
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("上传失败：HTTP %d %s", resp.StatusCode, readErrorBody(resp.Body))
+		return &casHTTPError{Status: resp.StatusCode, Body: readErrorBody(resp.Body)}
 	}
 	return nil
 }
 
-// countingReader 在每次读出数据时回调读出的字节数。
+// casUpload 上传单个对象：小文件或未启用分片时直接整包 PUT；超过分片阈值时走分片上传并在中断后按服务端落盘偏移量续传。
+func casUpload(ctx context.Context, c *runnerkit.Client, opts casUploadOptions) error {
+	f, err := os.Open(opts.File)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	totalSize := st.Size()
+	chunkSize := min(opts.ChunkSize, cas.MaxChunkSize)
+	maxAttempts := max(opts.MaxRetries, 1)
+	if chunkSize <= 0 || totalSize <= chunkSize {
+		return casUploadSingle(ctx, c, f, totalSize, maxAttempts, opts)
+	}
+	return casUploadChunked(ctx, c, f, totalSize, chunkSize, maxAttempts, opts)
+}
+
+func casUploadSingle(ctx context.Context, c *runnerkit.Client, f *os.File, totalSize int64, maxAttempts int, opts casUploadOptions) error {
+	uploadURL := opts.URL
+	refreshed := false
+	delay := opts.retryDelay()
+	attempt := 1
+	for {
+		opts.reportOffset(0)
+		err := casPutSection(ctx, c, uploadURL, f, totalSize, opts.OnSent)
+		if err == nil {
+			return nil
+		}
+		opts.reportOffset(0)
+		if ctx.Err() != nil {
+			return err
+		}
+		if isCASForbidden(err) && opts.RefreshURL != nil && !refreshed {
+			newURL, done, rerr := opts.RefreshURL(ctx)
+			if rerr != nil {
+				return rerr
+			}
+			if done {
+				opts.reportOffset(totalSize)
+				return nil
+			}
+			uploadURL = newURL
+			refreshed = true
+			continue
+		}
+		if opts.OnFailure != nil {
+			opts.OnFailure(attempt, maxAttempts, err)
+		}
+		if !casRetryable(err) || attempt >= maxAttempts {
+			return err
+		}
+		if !sleepRetry(ctx, delay) {
+			return err
+		}
+		delay = min(delay*2, maxUploadRetryDelay)
+		refreshed = false
+		attempt++
+	}
+}
+
+type chunkUploadState struct {
+	c           *runnerkit.Client
+	f           *os.File
+	totalSize   int64
+	chunkSize   int64
+	maxAttempts int
+	opts        casUploadOptions
+
+	uploadURL string
+	uploadID  string
+	offset    int64
+	maxOffset int64
+	needSync  bool
+	failures  int
+	refreshed bool
+	delay     time.Duration
+}
+
+func casUploadChunked(ctx context.Context, c *runnerkit.Client, f *os.File, totalSize, chunkSize int64, maxAttempts int, opts casUploadOptions) error {
+	st := &chunkUploadState{
+		c:           c,
+		f:           f,
+		totalSize:   totalSize,
+		chunkSize:   chunkSize,
+		maxAttempts: maxAttempts,
+		opts:        opts,
+		uploadURL:   opts.URL,
+		delay:       opts.retryDelay(),
+	}
+	return st.run(ctx)
+}
+
+func (s *chunkUploadState) run(ctx context.Context) error {
+	for {
+		if s.uploadID == "" {
+			done, err := s.startSession(ctx)
+			if err != nil {
+				return err
+			}
+			if done {
+				return nil
+			}
+		}
+		if s.needSync {
+			done, reset, err := s.syncOffset(ctx)
+			if err != nil {
+				return err
+			}
+			if done {
+				return nil
+			}
+			if reset {
+				continue
+			}
+		}
+		done, err := s.sendNextChunk(ctx)
+		if err != nil {
+			return err
+		}
+		if done {
+			return nil
+		}
+	}
+}
+
+func (s *chunkUploadState) startSession(ctx context.Context) (bool, error) {
+	id, done, err := casCreateUpload(ctx, s.c, s.uploadURL, s.totalSize)
+	if err != nil {
+		return s.onError(ctx, err)
+	}
+	if done {
+		s.opts.reportOffset(s.totalSize)
+		return true, nil
+	}
+	s.uploadID = id
+	s.offset = 0
+	s.needSync = false
+	s.opts.reportOffset(0)
+	return false, nil
+}
+
+func (s *chunkUploadState) syncOffset(ctx context.Context) (done, reset bool, err error) {
+	srvOffset, complete, found, err := casQueryUpload(ctx, s.c, s.uploadURL, s.uploadID, s.totalSize)
+	if err != nil {
+		done, ferr := s.onError(ctx, err)
+		return done, true, ferr
+	}
+	if complete {
+		s.opts.reportOffset(s.totalSize)
+		return true, false, nil
+	}
+	if !found {
+		s.uploadID = ""
+		s.offset = 0
+		s.needSync = false
+		s.opts.reportOffset(0)
+		return false, true, nil
+	}
+	s.offset = srvOffset
+	s.opts.reportOffset(s.offset)
+	s.needSync = false
+	return false, false, nil
+}
+
+func (s *chunkUploadState) sendNextChunk(ctx context.Context) (bool, error) {
+	chunkLen := min(s.chunkSize, s.totalSize-s.offset)
+	newOffset, complete, err := casPatchUpload(ctx, s.c, s.uploadURL, s.uploadID, s.f, s.offset, chunkLen, s.totalSize, s.opts.OnSent)
+	if err != nil {
+		s.opts.reportOffset(s.offset)
+		s.needSync = true
+		return s.onError(ctx, err)
+	}
+	if complete {
+		s.opts.reportOffset(s.totalSize)
+		return true, nil
+	}
+	if newOffset <= s.offset {
+		s.needSync = true
+		return s.onError(ctx, errors.New("上传失败：Server 未推进分片偏移量"))
+	}
+	s.advanceOffset(newOffset)
+	return false, nil
+}
+
+func (s *chunkUploadState) advanceOffset(newOffset int64) {
+	if newOffset > s.maxOffset {
+		s.maxOffset = newOffset
+		s.failures = 0
+		s.refreshed = false
+		s.delay = s.opts.retryDelay()
+	}
+	s.offset = newOffset
+	s.opts.reportOffset(s.offset)
+}
+
+func (s *chunkUploadState) onError(ctx context.Context, err error) (bool, error) {
+	if ctx.Err() != nil {
+		return false, err
+	}
+	if isCASForbidden(err) && s.opts.RefreshURL != nil && !s.refreshed {
+		newURL, done, rerr := s.opts.RefreshURL(ctx)
+		if rerr != nil {
+			return false, rerr
+		}
+		if done {
+			s.opts.reportOffset(s.totalSize)
+			return true, nil
+		}
+		s.uploadURL = newURL
+		s.refreshed = true
+		if s.uploadID != "" {
+			s.needSync = true
+		}
+		return false, nil
+	}
+	s.failures++
+	if s.opts.OnFailure != nil {
+		s.opts.OnFailure(s.failures, s.maxAttempts, err)
+	}
+	if !casRetryable(err) || s.failures >= s.maxAttempts {
+		return false, err
+	}
+	if !sleepRetry(ctx, s.delay) {
+		return false, err
+	}
+	s.delay = min(s.delay*2, maxUploadRetryDelay)
+	s.refreshed = false
+	return false, nil
+}
+
+func casCreateUpload(ctx context.Context, c *runnerkit.Client, u string, totalSize int64) (uploadID string, complete bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, casURL(c, u), nil)
+	if err != nil {
+		return "", false, hideURL(err)
+	}
+	req.Header.Set(cas.HeaderUploadLength, strconv.FormatInt(totalSize, 10))
+	resp, err := c.HTTP().Do(req)
+	if err != nil {
+		return "", false, hideURL(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= http.StatusMultipleChoices {
+		return "", false, &casHTTPError{Status: resp.StatusCode, Body: readErrorBody(resp.Body)}
+	}
+	if resp.Header.Get(cas.HeaderUploadComplete) == cas.UploadCompleteValue {
+		return "", true, nil
+	}
+	id := strings.TrimSpace(resp.Header.Get(cas.HeaderUploadID))
+	if id == "" {
+		return "", false, errors.New("上传失败：Server 未返回 Upload-ID")
+	}
+	return id, false, nil
+}
+
+func casQueryUpload(ctx context.Context, c *runnerkit.Client, u, uploadID string, totalSize int64) (offset int64, complete, found bool, err error) {
+	targetURL, err := casUploadURL(c, u, uploadID)
+	if err != nil {
+		return 0, false, false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, targetURL, nil)
+	if err != nil {
+		return 0, false, false, hideURL(err)
+	}
+	resp, err := c.HTTP().Do(req)
+	if err != nil {
+		return 0, false, false, hideURL(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return 0, false, false, nil
+	}
+	if resp.StatusCode >= http.StatusMultipleChoices {
+		return 0, false, false, &casHTTPError{Status: resp.StatusCode, Body: readErrorBody(resp.Body)}
+	}
+	if resp.Header.Get(cas.HeaderUploadComplete) == cas.UploadCompleteValue {
+		return totalSize, true, true, nil
+	}
+	off, err := strconv.ParseInt(resp.Header.Get(cas.HeaderUploadOffset), 10, 64)
+	if err != nil || off < 0 || off > totalSize {
+		return 0, false, false, errors.New("上传失败：Server 返回的 Upload-Offset 无效")
+	}
+	return off, false, true, nil
+}
+
+func casPatchUpload(
+	ctx context.Context,
+	c *runnerkit.Client,
+	u, uploadID string,
+	r io.ReaderAt,
+	offset, chunkLen, totalSize int64,
+	sent func(int64),
+) (newOffset int64, complete bool, err error) {
+	targetURL, err := casUploadURL(c, u, uploadID)
+	if err != nil {
+		return offset, false, err
+	}
+	var body io.Reader = io.NewSectionReader(r, offset, chunkLen)
+	if sent != nil {
+		body = &countingReader{r: body, n: sent}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, targetURL, body)
+	if err != nil {
+		return offset, false, hideURL(err)
+	}
+	req.ContentLength = chunkLen
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set(cas.HeaderUploadOffset, strconv.FormatInt(offset, 10))
+	resp, err := c.HTTP().Do(req)
+	if err != nil {
+		return offset, false, hideURL(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= http.StatusMultipleChoices {
+		resumable := resp.StatusCode == http.StatusNotFound ||
+			(resp.StatusCode == http.StatusBadRequest && resp.Header.Get(cas.HeaderUploadOffset) != "")
+		return offset, false, &casHTTPError{Status: resp.StatusCode, Body: readErrorBody(resp.Body), Resumable: resumable}
+	}
+	if resp.StatusCode == http.StatusCreated || resp.Header.Get(cas.HeaderUploadComplete) == cas.UploadCompleteValue {
+		return totalSize, true, nil
+	}
+	off, err := strconv.ParseInt(resp.Header.Get(cas.HeaderUploadOffset), 10, 64)
+	if err != nil || off < offset || off > totalSize {
+		return offset, false, errors.New("上传失败：Server 返回的 Upload-Offset 无效")
+	}
+	return off, false, nil
+}
+
+func isCASForbidden(err error) bool {
+	he, ok := errors.AsType[*casHTTPError](err)
+	return ok && he.Status == http.StatusForbidden
+}
+
+func casRetryable(err error) bool {
+	if errors.Is(err, runnerkit.ErrStale) || errors.Is(err, runnerkit.ErrRevoked) {
+		return false
+	}
+	he, ok := errors.AsType[*casHTTPError](err)
+	if !ok {
+		return true
+	}
+	switch {
+	case he.Resumable:
+		return true
+	case he.Status == http.StatusRequestTimeout, he.Status == http.StatusTooManyRequests:
+		return true
+	case he.Status >= http.StatusInternalServerError:
+		return true
+	default:
+		return false
+	}
+}
+
+func sleepRetry(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
 type countingReader struct {
 	r io.Reader
 	n func(int64)
@@ -67,7 +486,9 @@ type countingReader struct {
 
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
-	c.n(int64(n))
+	if n > 0 {
+		c.n(int64(n))
+	}
 	return n, err
 }
 
@@ -79,7 +500,6 @@ func hideURL(err error) error {
 	return err
 }
 
-// casGet 打开预签名地址的下载流；调用方负责关闭。
 func casGet(ctx context.Context, c *runnerkit.Client, u string) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, casURL(c, u), nil)
 	if err != nil {
@@ -91,13 +511,12 @@ func casGet(ctx context.Context, c *runnerkit.Client, u string) (io.ReadCloser, 
 	}
 	if resp.StatusCode != http.StatusOK {
 		msg := readErrorBody(resp.Body)
-		_ = resp.Body.Close() // 错误响应已经读完，关闭失败无影响
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("下载失败：HTTP %d %s", resp.StatusCode, msg)
 	}
 	return resp.Body, nil
 }
 
-// readErrorBody 读取错误响应开头的一段正文，用于错误信息。
 func readErrorBody(r io.Reader) string {
 	b, err := io.ReadAll(io.LimitReader(r, maxErrorBody))
 	if err != nil && len(b) == 0 {

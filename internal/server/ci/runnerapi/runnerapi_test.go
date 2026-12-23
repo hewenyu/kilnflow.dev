@@ -290,6 +290,9 @@ func TestService_PrepareUploadDownload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareUpload：%v", err)
 	}
+	if up.Msg.ChunkSize != cas.DefaultChunkSize {
+		t.Fatalf("PrepareUpload ChunkSize = %d，期望 %d", up.Msg.ChunkSize, cas.DefaultChunkSize)
+	}
 	if len(up.Msg.Uploads) != 2 || up.Msg.Uploads[0].Digest != missing || up.Msg.Uploads[1].Digest != orphan {
 		t.Fatalf("只应为缺少的对象和没有记录的对象签发上传地址：%+v", up.Msg.Uploads)
 	}

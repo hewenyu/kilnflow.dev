@@ -47,6 +47,8 @@ type Config struct {
 	AcquireLongPoll time.Duration
 	// MasterKey 用于解密下发给 job 的 secret。
 	MasterKey []byte
+	// CASChunkSize 是下发给 Runner 的 CAS 分片上传单片字节上限，0 表示 cas.DefaultChunkSize。
+	CASChunkSize int64
 }
 
 // Deps 是 Service 的依赖。
@@ -328,6 +330,13 @@ func (s *Service) AppendLog(ctx context.Context, req *connect.Request[runnerv1.A
 	return connect.NewResponse(&runnerv1.AppendLogResponse{Committed: n}), nil
 }
 
+func (s *Service) chunkSize() int64 {
+	if s.cfg.CASChunkSize <= 0 {
+		return cas.DefaultChunkSize
+	}
+	return min(s.cfg.CASChunkSize, cas.MaxChunkSize)
+}
+
 // PrepareUpload 返回 CAS 中还没有的对象的上传地址（预签名 URL）；已有的对象刷新引用时间（last_ref_at）。
 func (s *Service) PrepareUpload(ctx context.Context, req *connect.Request[runnerv1.PrepareUploadRequest]) (*connect.Response[runnerv1.PrepareUploadResponse], error) {
 	id, err := s.authorize(ctx, req)
@@ -337,7 +346,7 @@ func (s *Service) PrepareUpload(ctx context.Context, req *connect.Request[runner
 	if _, err := s.attemptJob(ctx, s.db, id, req.Msg.Ref, false); err != nil {
 		return nil, err
 	}
-	resp := &runnerv1.PrepareUploadResponse{}
+	resp := &runnerv1.PrepareUploadResponse{ChunkSize: s.chunkSize()}
 	for _, b := range req.Msg.Blobs {
 		if !cas.ValidDigest(b.Digest) {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("无效的 digest %q", b.Digest))

@@ -70,15 +70,69 @@ func TestHandleCASServerErrors(t *testing.T) {
 	if code != http.StatusInternalServerError || strings.Contains(body, blocker) {
 		t.Fatalf("读取失败：HTTP %d %q，期望 500 且不含路径", code, body)
 	}
+	putURL := srv.URL + s.keys.CASURL(auth.CASOpPut, digest, time.Minute)
+	fakeUploadID := "10_" + strings.Repeat("a", 22)
+	for _, tc := range []struct {
+		method string
+		url    string
+		header map[string]string
+	}{
+		{http.MethodPost, putURL, map[string]string{cas.HeaderUploadLength: "10"}},
+		{http.MethodHead, putURL + "&upload=" + fakeUploadID, nil},
+		{http.MethodPatch, putURL + "&upload=" + fakeUploadID, map[string]string{cas.HeaderUploadOffset: "0"}},
+	} {
+		code, body = do(t, tc.method, tc.url, strings.NewReader("x"), tc.header)
+		if code != http.StatusInternalServerError || strings.Contains(body, blocker) {
+			t.Fatalf("%s 磁盘错误：HTTP %d %q，期望 500 且不含路径", tc.method, code, body)
+		}
+	}
 
 	// 数据库不可用：记录对象失败
 	s.Close()
-	code, body = do(t, http.MethodPut, srv.URL+s.keys.CASURL(auth.CASOpPut, digest, time.Minute), bytes.NewReader(content), nil)
+	code, body = do(t, http.MethodPut, putURL, bytes.NewReader(content), nil)
 	if code != http.StatusInternalServerError || strings.Contains(body, "closed") {
 		t.Fatalf("数据库不可用：HTTP %d %q，期望 500 且不含错误详情", code, body)
 	}
+	code, body = do(t, http.MethodPost, putURL, nil, map[string]string{cas.HeaderUploadLength: "10"})
+	if code != http.StatusInternalServerError || strings.Contains(body, "closed") {
+		t.Fatalf("分片建会话数据库不可用：HTTP %d %q，期望 500 且不含错误详情", code, body)
+	}
 	if !strings.Contains(logs.String(), "CAS 记录对象失败") {
 		t.Fatalf("数据库错误应记录日志：%s", logs.String())
+	}
+}
+
+func TestCASAppendTruncatedBodyReturns400WithOffset(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	var logs lockedBuffer
+	s.log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	data := []byte("0123456789abcdefghij")
+	digest := cas.Digest(data)
+	putPath := s.keys.CASURL(auth.CASOpPut, digest, time.Minute)
+	h := s.Handler()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, putPath, nil)
+	req.Header.Set(cas.HeaderUploadLength, "20")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST = %d", rec.Code)
+	}
+	uploadID := rec.Header().Get(cas.HeaderUploadID)
+
+	// 声明 ContentLength 为 10，但请求体只有 6 字节提前 EOF：应返回 400 和已落盘偏移量 6，不记 500 服务器错误日志
+	patchRec := httptest.NewRecorder()
+	patchReq := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, putPath+"&upload="+uploadID, strings.NewReader("012345"))
+	patchReq.ContentLength = 10
+	patchReq.Header.Set(cas.HeaderUploadOffset, "0")
+	h.ServeHTTP(patchRec, patchReq)
+	if patchRec.Code != http.StatusBadRequest || patchRec.Header().Get(cas.HeaderUploadOffset) != "6" {
+		t.Fatalf("截断 PATCH = %d, Upload-Offset=%q，期望 400 与偏移量 6", patchRec.Code, patchRec.Header().Get(cas.HeaderUploadOffset))
+	}
+	if logs.String() != "" {
+		t.Fatalf("客户端请求体截断不应记 Server 错误日志：%s", logs.String())
 	}
 }
 

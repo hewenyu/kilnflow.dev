@@ -6,15 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
-	"mime"
 	"net"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,7 +77,7 @@ const (
 	// maxRPCMessage 是 Connect 请求体的上限。
 	maxRPCMessage = 16 << 20
 	// maxCASObject 是通过预签名 URL 上传的单个对象的上限。
-	maxCASObject = 10 << 30
+	maxCASObject = cas.MaxObjectSize
 )
 
 // appInfo 是 GitHub App 自身的信息，启动时读取一次。
@@ -232,6 +228,7 @@ func (s *Server) init(ctx context.Context) error {
 		LeaseTTL:        s.cfg.LeaseTTL,
 		AcquireLongPoll: s.cfg.AcquireLongPoll,
 		MasterKey:       s.cfg.MasterKey,
+		CASChunkSize:    s.cfg.CASChunkSize,
 	}, runnerapi.Deps{
 		DB: s.db, GitHub: s.gh, GitCred: s.gitCred, CAS: s.cas, Keys: s.keys, Auth: s.runnerAuth, Logs: s.logs,
 		Engine: s.engine, Scheduler: sched, Hub: s.hub, Log: s.log,
@@ -696,126 +693,6 @@ func serveHTTP(ctx context.Context, srv *http.Server, grace, timeout time.Durati
 		}
 		return err
 	}
-}
-
-// handleCAS 处理预签名的上传和下载（v0：对象存放在 Server 本地磁盘）。
-func (s *Server) handleCAS(w http.ResponseWriter, r *http.Request) {
-	digest := r.PathValue("digest")
-	q := r.URL.Query()
-	op := q.Get("op")
-	if !cas.ValidDigest(digest) || !s.keys.CheckCASSig(op, digest, q.Get("exp"), q.Get("sig")) {
-		http.Error(w, "签名无效或已过期", http.StatusForbidden)
-		return
-	}
-	switch {
-	case op == auth.CASOpPut && r.Method == http.MethodPut:
-		// 先记录再写文件：保留策略的清理在 blobs 行锁下删除文件（PLAN #10.4），先刷新 last_ref_at 才不会
-		// 在写入之后被正在进行的清理删掉。写入失败时留下的记录没有文件，PrepareUpload 仍会要求上传
-		if _, err := s.db.Exec(r.Context(), `INSERT INTO blobs (digest, size) VALUES ($1, 0) ON CONFLICT (digest) DO UPDATE SET last_ref_at=now()`, digest); err != nil {
-			s.casServerError(w, "记录对象", digest, err)
-			return
-		}
-		body := &bodyReader{r: http.MaxBytesReader(w, r.Body, maxCASObject)}
-		n, err := s.cas.Put(r.Context(), digest, body)
-		if err != nil {
-			s.casPutError(w, digest, body.err, err)
-			return
-		}
-		if _, err := s.db.Exec(r.Context(), `UPDATE blobs SET size=$2, last_ref_at=now() WHERE digest=$1`, digest, n); err != nil {
-			s.casServerError(w, "记录对象", digest, err)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-	case op == auth.CASOpGet && (r.Method == http.MethodGet || r.Method == http.MethodHead):
-		s.serveCASObject(w, r, digest)
-	default:
-		http.Error(w, "不支持的操作", http.StatusMethodNotAllowed)
-	}
-}
-
-func (s *Server) serveCASObject(w http.ResponseWriter, r *http.Request, digest string) {
-	rc, size, err := s.cas.Get(r.Context(), digest)
-	if errors.Is(err, cas.ErrNotFound) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		s.casServerError(w, "读取对象", digest, err)
-		return
-	}
-	defer rc.Close()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if cd := downloadDisposition(r.URL.Query().Get("filename")); cd != "" {
-		w.Header().Set("Content-Disposition", cd)
-	}
-	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
-	if r.Method == http.MethodHead {
-		return
-	}
-	if f, ok := rc.(*os.File); ok {
-		http.ServeContent(w, r, "", time.Time{}, f)
-		return
-	}
-	if _, err := io.Copy(w, rc); err != nil {
-		// 响应头已经发出，只能记录日志
-		s.log.Warn("发送 CAS 对象", "digest", digest, "err", err)
-	}
-}
-
-// bodyReader 记录读取请求体时的错误（不含 EOF），用来区分客户端的问题（请求体中断、超过上限）和 Server 写入失败。
-type bodyReader struct {
-	r   io.Reader
-	err error
-}
-
-func (b *bodyReader) Read(p []byte) (int, error) {
-	n, err := b.r.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) {
-		b.err = err
-	}
-	return n, err
-}
-
-// casPutError 返回上传失败的响应：请求体超过上限为 413，请求体读取失败或内容与 digest 不符为 400（说明可以给客户端看）；
-// Server 的磁盘错误为 500，详细信息（含数据目录的路径）只写日志。readErr 是读取请求体时的错误。
-func (s *Server) casPutError(w http.ResponseWriter, digest string, readErr, err error) {
-	_, pathErr := errors.AsType[*fs.PathError](err)
-	_, linkErr := errors.AsType[*os.LinkError](err)
-	switch {
-	case readErr != nil:
-		if _, tooLarge := errors.AsType[*http.MaxBytesError](readErr); tooLarge {
-			http.Error(w, "对象超过上限", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "读取上传内容失败", http.StatusBadRequest)
-	case pathErr || linkErr:
-		s.casServerError(w, "写入对象", digest, err)
-	default:
-		// 内容与声明的 digest 不符
-		http.Error(w, err.Error(), http.StatusBadRequest)
-	}
-}
-
-// casServerError 记录 CAS 请求的内部错误并返回 500；响应中不含错误详情（数据库、文件路径）。
-func (s *Server) casServerError(w http.ResponseWriter, what, digest string, err error) {
-	s.log.Error("CAS "+what+"失败", "digest", digest, "err", err)
-	http.Error(w, "服务器"+what+"失败，详细信息见 Server 日志", http.StatusInternalServerError)
-}
-
-// downloadDisposition 返回下载时的 Content-Disposition。filename 来自 Dashboard 签发的下载地址，不在签名范围内：
-// 只取最后一段路径、去掉控制字符，只影响保存的文件名，不影响内容和授权。为空或不合法时返回空字符串。
-func downloadDisposition(filename string) string {
-	name := strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return -1
-		}
-		return r
-	}, path.Base(strings.ReplaceAll(filename, "\\", "/")))
-	if name == "" || name == "." || name == ".." || name == "/" || len(name) > 255 {
-		return ""
-	}
-	return mime.FormatMediaType("attachment", map[string]string{"filename": name})
 }
 
 type statusWriter struct {

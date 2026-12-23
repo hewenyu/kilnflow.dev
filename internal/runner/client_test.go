@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -222,3 +224,320 @@ func TestReadErrorBody(t *testing.T) {
 type errReader struct{}
 
 func (errReader) Read([]byte) (int, error) { return 0, errors.New("读取失败") }
+
+func writeTestArtifact(t *testing.T, size int) ([]byte, string, string) {
+	t.Helper()
+	data := make([]byte, size)
+	for i := range data {
+		data[i] = byte(i*31 + 7)
+	}
+	file := filepath.Join(t.TempDir(), "artifact.dmg")
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return data, cas.Digest(data), file
+}
+
+// TestCASUploadGatewayLimit：网关限制单请求体大小返回 413 时，整包 PUT 失败，分片上传通过。
+func TestCASUploadGatewayLimit(t *testing.T) {
+	t.Parallel()
+	data, digest, file := writeTestArtifact(t, 100<<10)
+	fs := newFakeServer(t)
+	fs.casMaxBody = 40 << 10
+	c := runnerkit.NewClient(fs.URL(), 1, nil)
+	putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
+
+	err := casPut(t.Context(), c, putURL, file, nil)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 413") || !strings.Contains(err.Error(), "cloudflare") {
+		t.Fatalf("超限整包 PUT = %v，期望 HTTP 413 cloudflare", err)
+	}
+
+	if err := casUpload(t.Context(), c, casUploadOptions{
+		URL:            putURL,
+		File:           file,
+		ChunkSize:      24 << 10,
+		MaxRetries:     transferAttempts,
+		RetryBaseDelay: time.Millisecond,
+	}); err != nil {
+		t.Fatalf("分片上传失败：%v", err)
+	}
+	got, ok := fs.blob(digest)
+	if !ok || len(got) != len(data) || cas.Digest(got) != digest {
+		t.Fatalf("分片上传产物校验失败：ok=%v, len=%d", ok, len(got))
+	}
+}
+
+// TestCASUploadChunkedResume：覆盖分片中途断流续传、最终响应丢失后 HEAD 幂等恢复、预签名地址过期自动续签，以及会话丢失重建。
+func TestCASUploadChunkedResume(t *testing.T) {
+	t.Parallel()
+	data, digest, file := writeTestArtifact(t, 100<<10)
+
+	t.Run("中途断流、最终 201 响应丢失与签名过期续签后精确续传", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		c := runnerkit.NewClient(fs.URL(), 1, nil)
+		putURL := "/cas/" + digest + "?sig=" + casSigGen(http.MethodPut, digest, 0)
+
+		var mu sync.Mutex
+		cutMidChunk := false
+		rotatedSig := false
+		droppedFinalResp := false
+		fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+			mu.Lock()
+			if off == 32<<10 && !cutMidChunk {
+				cutMidChunk = true
+				rotatedSig = true
+				fs.mu.Lock()
+				fs.casSigGen = 1
+				fs.mu.Unlock()
+				mu.Unlock()
+				_, _, _ = fs.casUploads.AppendUpload(r.Context(), d, uploadID, off, 10<<10, io.LimitReader(r.Body, 10<<10))
+				fs.mu.Lock()
+				fs.patchBytes += 10 << 10
+				fs.mu.Unlock()
+				if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+					_ = conn.Close()
+				}
+				return true
+			}
+			if off+r.ContentLength == int64(len(data)) && !droppedFinalResp {
+				droppedFinalResp = true
+				mu.Unlock()
+				_, _, _ = fs.commitCASAppend(w, r, d, uploadID, off)
+				if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+					_ = conn.Close()
+				}
+				return true
+			}
+			mu.Unlock()
+			return false
+		}
+
+		refreshCalls := 0
+		var latestConfirmed int64
+		err := casUpload(t.Context(), c, casUploadOptions{
+			URL:            putURL,
+			File:           file,
+			ChunkSize:      32 << 10,
+			MaxRetries:     transferAttempts,
+			RetryBaseDelay: time.Millisecond,
+			RefreshURL: func(context.Context) (string, bool, error) {
+				refreshCalls++
+				return "/cas/" + digest + "?sig=" + casSigGen(http.MethodPut, digest, 1), false, nil
+			},
+			OnOffset: func(off int64) {
+				latestConfirmed = off
+			},
+		})
+		if err != nil {
+			t.Fatalf("续传失败：%v", err)
+		}
+		if !rotatedSig || refreshCalls != 1 {
+			t.Fatalf("签名过期后应自动续签 1 次：rotated=%v, refreshCalls=%d", rotatedSig, refreshCalls)
+		}
+		if latestConfirmed != int64(len(data)) {
+			t.Fatalf("最终确认偏移 = %d，期望 %d", latestConfirmed, len(data))
+		}
+		fs.mu.Lock()
+		written := fs.patchBytes
+		fs.mu.Unlock()
+		if written != int64(len(data)) {
+			t.Fatalf("服务端分片累计写入 = %d，期望恰好 %d", written, len(data))
+		}
+	})
+
+	t.Run("服务端会话丢失使 PATCH 返回真实 404 时自动重建会话重传", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		c := runnerkit.NewClient(fs.URL(), 1, nil)
+		putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
+
+		var mu sync.Mutex
+		wiped := false
+		fs.patchHook = func(_ http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+			mu.Lock()
+			if off == 32<<10 && !wiped {
+				wiped = true
+				mu.Unlock()
+				_ = fs.casUploads.AbortUpload(r.Context(), d, uploadID)
+				return false
+			}
+			mu.Unlock()
+			return false
+		}
+		if err := casUpload(t.Context(), c, casUploadOptions{
+			URL:            putURL,
+			File:           file,
+			ChunkSize:      32 << 10,
+			MaxRetries:     transferAttempts,
+			RetryBaseDelay: time.Millisecond,
+		}); err != nil {
+			t.Fatalf("会话丢失 404 后重建上传失败：%v", err)
+		}
+		if _, ok := fs.blob(digest); !ok {
+			t.Fatal("重建上传后 Server 缺少对象")
+		}
+	})
+
+	t.Run("会话反复丢失回退到 0 时受重试上限约束不会死循环", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		c := runnerkit.NewClient(fs.URL(), 1, nil)
+		putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
+
+		fs.patchHook = func(_ http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+			if off == 32<<10 {
+				_ = fs.casUploads.AbortUpload(r.Context(), d, uploadID)
+			}
+			return false
+		}
+		failures := 0
+		err := casUpload(t.Context(), c, casUploadOptions{
+			URL:            putURL,
+			File:           file,
+			ChunkSize:      32 << 10,
+			MaxRetries:     3,
+			RetryBaseDelay: time.Millisecond,
+			OnFailure: func(attempt, _ int, _ error) {
+				failures = attempt
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "HTTP 404") || failures != 3 {
+			t.Fatalf("反复丢失会话应在第 3 次终止：err=%v, failures=%d", err, failures)
+		}
+	})
+}
+
+func TestCASUploadRefreshAndBounded403(t *testing.T) {
+	t.Parallel()
+	smallData, smallDigest, smallFile := writeTestArtifact(t, 4<<10)
+	bigData, bigDigest, bigFile := writeTestArtifact(t, 96<<10)
+
+	t.Run("单文件直传收到 403 时续签一次后完成上传", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		fs.casSigGen = 1
+		c := runnerkit.NewClient(fs.URL(), 1, nil)
+		expiredURL := "/cas/" + smallDigest + "?sig=" + casSigGen(http.MethodPut, smallDigest, 0)
+
+		refreshes := 0
+		err := casUpload(t.Context(), c, casUploadOptions{
+			URL:            expiredURL,
+			File:           smallFile,
+			ChunkSize:      32 << 10,
+			MaxRetries:     transferAttempts,
+			RetryBaseDelay: time.Millisecond,
+			RefreshURL: func(context.Context) (string, bool, error) {
+				refreshes++
+				return "/cas/" + smallDigest + "?sig=" + casSigGen(http.MethodPut, smallDigest, 1), false, nil
+			},
+		})
+		if err != nil || refreshes != 1 {
+			t.Fatalf("单文件 403 续签上传：err=%v, refreshes=%d", err, refreshes)
+		}
+		if got, ok := fs.blob(smallDigest); !ok || len(got) != len(smallData) {
+			t.Fatalf("单文件续签后缺少对象：ok=%v, len=%d", ok, len(got))
+		}
+	})
+
+	t.Run("续签时 Server 已有对象则直接完成不再上传", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		fs.casSigGen = 1
+		c := runnerkit.NewClient(fs.URL(), 1, nil)
+
+		for _, tc := range []struct {
+			name      string
+			digest    string
+			file      string
+			size      int64
+			chunkSize int64
+		}{
+			{"直传模式", smallDigest, smallFile, int64(len(smallData)), 32 << 10},
+			{"分片模式", bigDigest, bigFile, int64(len(bigData)), 32 << 10},
+		} {
+			var finalOffset int64
+			err := casUpload(t.Context(), c, casUploadOptions{
+				URL:            "/cas/" + tc.digest + "?sig=expired",
+				File:           tc.file,
+				ChunkSize:      tc.chunkSize,
+				MaxRetries:     transferAttempts,
+				RetryBaseDelay: time.Millisecond,
+				RefreshURL: func(context.Context) (string, bool, error) {
+					return "", true, nil
+				},
+				OnOffset: func(off int64) {
+					finalOffset = off
+				},
+			})
+			if err != nil || finalOffset != tc.size {
+				t.Fatalf("%s done=true 续签：err=%v, finalOffset=%d（期望 %d）", tc.name, err, finalOffset, tc.size)
+			}
+		}
+	})
+
+	t.Run("WAF 仅拦截 PATCH 持续返回 403 时最多续签一次即退出", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		c := runnerkit.NewClient(fs.URL(), 1, nil)
+		putURL := "/cas/" + bigDigest + "?sig=" + casSig(http.MethodPut, bigDigest)
+		fs.patchHook = func(w http.ResponseWriter, _ *http.Request, _, _ string, _ int64) bool {
+			http.Error(w, "WAF blocked PATCH", http.StatusForbidden)
+			return true
+		}
+		refreshes := 0
+		err := casUpload(t.Context(), c, casUploadOptions{
+			URL:            putURL,
+			File:           bigFile,
+			ChunkSize:      32 << 10,
+			MaxRetries:     transferAttempts,
+			RetryBaseDelay: time.Millisecond,
+			RefreshURL: func(context.Context) (string, bool, error) {
+				refreshes++
+				return putURL, false, nil
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "HTTP 403") || refreshes != 1 {
+			t.Fatalf("持续 403 应只续签 1 次即失败：err=%v, refreshes=%d", err, refreshes)
+		}
+	})
+}
+
+func TestCASUploadNonRetryableAndHideURL(t *testing.T) {
+	t.Parallel()
+	_, digest, file := writeTestArtifact(t, 100<<10)
+	fs := newFakeServer(t)
+	c := runnerkit.NewClient(fs.URL(), 1, nil)
+	wrongDigest := cas.Digest([]byte("different-content"))
+	wrongURL := "/cas/" + wrongDigest + "?sig=" + casSig(http.MethodPut, wrongDigest)
+
+	failures := 0
+	err := casUpload(t.Context(), c, casUploadOptions{
+		URL:            wrongURL,
+		File:           file,
+		ChunkSize:      32 << 10,
+		MaxRetries:     transferAttempts,
+		RetryBaseDelay: time.Millisecond,
+		OnFailure: func(attempt, _ int, _ error) {
+			failures = attempt
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "HTTP 400") || failures != 1 {
+		t.Fatalf("digest 校验失败 = %v，失败次数 = %d，期望 HTTP 400 且只失败 1 次", err, failures)
+	}
+	if strings.Contains(err.Error(), "sig=") {
+		t.Fatalf("错误信息泄露了预签名参数：%v", err)
+	}
+
+	dead := runnerkit.NewClient("http://127.0.0.1:1", 1, nil)
+	err = casUpload(t.Context(), dead, casUploadOptions{
+		URL:            "/cas/" + digest + "?sig=TOPSECRET_SIG",
+		File:           file,
+		ChunkSize:      32 << 10,
+		MaxRetries:     1,
+		RetryBaseDelay: time.Millisecond,
+	})
+	if err == nil || strings.Contains(err.Error(), "TOPSECRET_SIG") {
+		t.Fatalf("连接失败时应报错且隐藏预签名地址：%v", err)
+	}
+}
