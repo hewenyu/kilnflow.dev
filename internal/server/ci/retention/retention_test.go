@@ -533,3 +533,66 @@ func TestCollectPurgers(t *testing.T) {
 		t.Fatal("领域删除了内容时不应算作空")
 	}
 }
+
+// TestCollectSweepsIncompleteChunkUploads：超期的未完成分片上传临时文件被定期清理并计入统计；仍在保留期内的在途分片会话保留并可继续完成。
+func TestCollectSweepsIncompleteChunkUploads(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := t.Context()
+
+	staleData := []byte("stale-chunked-artifact")
+	staleDigest := cas.Digest(staleData)
+	staleID, err := h.cas.CreateUpload(ctx, staleDigest, int64(len(staleData)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.cas.AppendUpload(ctx, staleDigest, staleID, 0, 10, bytes.NewReader(staleData[:10])); err != nil {
+		t.Fatal(err)
+	}
+
+	activeData := []byte("active-chunked-artifact")
+	activeDigest := cas.Digest(activeData)
+	activeID, err := h.cas.CreateUpload(ctx, activeDigest, int64(len(activeData)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.cas.AppendUpload(ctx, activeDigest, activeID, 0, 11, bytes.NewReader(activeData[:11])); err != nil {
+		t.Fatal(err)
+	}
+
+	// 将 stale 会话文件的修改时间拨到保留期之前
+	old := time.Now().Add(-9 * 24 * time.Hour)
+	var staleTempPath string
+	if err := h.cas.Walk(ctx, func(o cas.Object) error {
+		if o.Digest == "" && strings.Contains(o.Path, staleID) {
+			staleTempPath = o.Path
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if staleTempPath == "" {
+		t.Fatal("未找到 stale 分片会话临时文件")
+	}
+	if err := os.Chtimes(staleTempPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	res := h.collect()
+	if res.Blobs != 1 || res.BlobBytes != 10 {
+		t.Fatalf("清理结果 = %+v，期望删除 1 个 10 字节的过期分片临时文件", res)
+	}
+	if _, _, err := h.cas.UploadOffset(ctx, staleDigest, staleID); !errors.Is(err, cas.ErrUploadNotFound) {
+		t.Fatalf("过期分片会话应已被清理：%v", err)
+	}
+
+	// 活跃分片会话仍保留在偏移量 11，且可续传剩余字节落盘
+	off, _, err := h.cas.UploadOffset(ctx, activeDigest, activeID)
+	if err != nil || off != 11 {
+		t.Fatalf("保留期内分片会话 UploadOffset = (%d, %v)，期望 11", off, err)
+	}
+	rest := activeData[11:]
+	if _, complete, err := h.cas.AppendUpload(ctx, activeDigest, activeID, 11, int64(len(rest)), bytes.NewReader(rest)); err != nil || !complete {
+		t.Fatalf("保留期内分片会话续传完成失败：complete=%v, err=%v", complete, err)
+	}
+}

@@ -1,6 +1,7 @@
 package runnerapi
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
@@ -290,6 +291,9 @@ func TestService_PrepareUploadDownload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareUpload：%v", err)
 	}
+	if up.Msg.ChunkSize != cas.DefaultChunkSize {
+		t.Fatalf("PrepareUpload ChunkSize = %d，期望 %d", up.Msg.ChunkSize, cas.DefaultChunkSize)
+	}
 	if len(up.Msg.Uploads) != 2 || up.Msg.Uploads[0].Digest != missing || up.Msg.Uploads[1].Digest != orphan {
 		t.Fatalf("只应为缺少的对象和没有记录的对象签发上传地址：%+v", up.Msg.Uploads)
 	}
@@ -324,6 +328,70 @@ func TestService_PrepareUploadDownload(t *testing.T) {
 	}
 	if _, err := h.client.PrepareDownload(t.Context(), withAuth(r.token, &runnerv1.PrepareDownloadRequest{Ref: stale, Digests: []string{have}})); !rpcerr.IsStaleEpoch(err) {
 		t.Fatalf("PrepareDownload 应返回 STALE_EPOCH：%v", err)
+	}
+}
+
+// TestService_PrepareUploadRepairsPendingSizeAndNegotiatesChunkSize：
+// 分片上传完成原子改名后若未写回 blobs.size（仍为 0 占位行），后续续签调用 PrepareUpload 命中已有文件时必须一并校准 blobs.size，
+// 同时核对不同 CASChunkSize 配置下的分片大小协商边界。
+func TestService_PrepareUploadRepairsPendingSizeAndNegotiatesChunkSize(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		cfgChunk  int64
+		wantChunk int64
+	}{
+		{name: "零值取默认分片大小", cfgChunk: 0, wantChunk: cas.DefaultChunkSize},
+		{name: "负值取默认分片大小", cfgChunk: -1, wantChunk: cas.DefaultChunkSize},
+		{name: "自定义分片大小原样下发", cfgChunk: 16 << 20, wantChunk: 16 << 20},
+		{name: "超出客户端上限截断到 MaxChunkSize", cfgChunk: cas.MaxChunkSize + 1, wantChunk: cas.MaxChunkSize},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, func(o *harnessOpts) { o.casChunkSize = tc.cfgChunk })
+			r := h.enrollRunner()
+			_, ref := h.claimOne(r)
+
+			payload := bytes.Repeat([]byte("chunked-renamed-before-db-update-"), 256)
+			total := int64(len(payload))
+			digest := cas.Digest(payload)
+
+			// 模拟建会话时写入了 size=0 占位行，最终分片已完成 rename 落盘，但连接中断导致 recordBlobDone 未执行
+			h.exec(`INSERT INTO blobs (digest, size, last_ref_at) VALUES ($1, 0, now()-interval '1 hour')`, digest)
+			uploadID, err := h.cas.CreateUpload(t.Context(), digest, total)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, complete, err := h.cas.AppendUpload(t.Context(), digest, uploadID, 0, 1024, bytes.NewReader(payload[:1024])); err != nil || complete {
+				t.Fatalf("首片 AppendUpload = (%v, %v)", complete, err)
+			}
+			if _, complete, err := h.cas.AppendUpload(t.Context(), digest, uploadID, 1024, total-1024, bytes.NewReader(payload[1024:])); err != nil || !complete {
+				t.Fatalf("末片 AppendUpload = (%v, %v)", complete, err)
+			}
+
+			up, err := h.client.PrepareUpload(t.Context(), withAuth(r.token, &runnerv1.PrepareUploadRequest{
+				Ref:   ref,
+				Blobs: []*runnerv1.BlobRef{{Digest: digest, Size: total}},
+			}))
+			if err != nil {
+				t.Fatalf("PrepareUpload：%v", err)
+			}
+			if up.Msg.ChunkSize != tc.wantChunk {
+				t.Fatalf("ChunkSize = %d，期望 %d", up.Msg.ChunkSize, tc.wantChunk)
+			}
+			if len(up.Msg.Uploads) != 0 {
+				t.Fatalf("磁盘与占位行均存在时不应要求重传：uploads=%+v", up.Msg.Uploads)
+			}
+
+			var dbSize int64
+			var refreshed time.Time
+			if err := h.db.QueryRow(t.Context(), `SELECT size, last_ref_at FROM blobs WHERE digest=$1`, digest).Scan(&dbSize, &refreshed); err != nil {
+				t.Fatal(err)
+			}
+			if dbSize != total || time.Since(refreshed) > time.Minute {
+				t.Fatalf("PrepareUpload 后 blobs = (size=%d, last_ref_at=%v)，期望 size=%d 且刷新时间", dbSize, refreshed, total)
+			}
+		})
 	}
 }
 
