@@ -561,11 +561,25 @@ func TestCASUploadSessionCreateRetryAndRefresh(t *testing.T) {
 	data, digest, file := writeTestArtifact(t, 8)
 
 	for _, tc := range []struct {
-		name        string
-		firstStatus int
+		name          string
+		validSig      string
+		failFirstPost int
+		wantRefreshes int
+		wantSecondSig string
 	}{
-		{name: "首次 POST 遇到 502 后重试 POST", firstStatus: http.StatusBadGateway},
-		{name: "首次 POST 遇到 403 续签后重试 POST", firstStatus: http.StatusForbidden},
+		{
+			name:          "首次 POST 遇到 502 后沿用原地址重试 POST",
+			validSig:      "s0",
+			failFirstPost: http.StatusBadGateway,
+			wantRefreshes: 0,
+			wantSecondSig: "s0",
+		},
+		{
+			name:          "首次 POST 遇到 403 续签后换用新地址重试 POST",
+			validSig:      "s1",
+			wantRefreshes: 1,
+			wantSecondSig: "s1",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -574,15 +588,22 @@ func TestCASUploadSessionCreateRetryAndRefresh(t *testing.T) {
 			var calls []string
 			postCount := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				uid := r.URL.Query().Get(cas.UploadQueryParam)
+				q := r.URL.Query()
+				uid := q.Get(cas.UploadQueryParam)
+				sig := q.Get("sig")
 				mu.Lock()
-				calls = append(calls, r.Method+"("+uid+")")
+				calls = append(calls, r.Method+"("+sig+","+uid+")")
+				if sig != tc.validSig {
+					mu.Unlock()
+					http.Error(w, "expired signature", http.StatusForbidden)
+					return
+				}
 				if r.Method == http.MethodPost {
 					postCount++
 					first := postCount == 1
 					mu.Unlock()
-					if first {
-						http.Error(w, "first post fail", tc.firstStatus)
+					if first && tc.failFirstPost != 0 {
+						http.Error(w, "first post fail", tc.failFirstPost)
 						return
 					}
 					id, err := store.CreateUpload(r.Context(), digest, int64(len(data)))
@@ -621,6 +642,7 @@ func TestCASUploadSessionCreateRetryAndRefresh(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
+			refreshes := 0
 			c := runnerkit.NewClient(srv.URL, 1, nil)
 			err := casUpload(t.Context(), c, casUploadOptions{
 				URL:            "/cas/" + digest + "?sig=s0",
@@ -629,15 +651,21 @@ func TestCASUploadSessionCreateRetryAndRefresh(t *testing.T) {
 				MaxRetries:     transferAttempts,
 				RetryBaseDelay: time.Millisecond,
 				RefreshURL: func(context.Context) (string, bool, error) {
+					refreshes++
 					return "/cas/" + digest + "?sig=s1", false, nil
 				},
 			})
 			if err != nil {
 				t.Fatalf("上传失败：%v（调用序列 %v）", err, calls)
 			}
-			if len(calls) != 4 || calls[0] != "POST()" || calls[1] != "POST()" ||
-				!strings.HasPrefix(calls[2], "PATCH(8_") || !strings.HasPrefix(calls[3], "PATCH(8_") {
-				t.Fatalf("请求序列 = %v，期望两次 POST 后再带会话 ID 发送两次 PATCH", calls)
+			if refreshes != tc.wantRefreshes {
+				t.Fatalf("RefreshURL 调用次数 = %d，期望 %d", refreshes, tc.wantRefreshes)
+			}
+			wantSecondPost := "POST(" + tc.wantSecondSig + ",)"
+			wantPatchPrefix := "PATCH(" + tc.wantSecondSig + ",8_"
+			if len(calls) != 4 || calls[0] != "POST(s0,)" || calls[1] != wantSecondPost ||
+				!strings.HasPrefix(calls[2], wantPatchPrefix) || !strings.HasPrefix(calls[3], wantPatchPrefix) {
+				t.Fatalf("请求序列 = %v，期望首次 POST(s0,) 后以 %s 建会话并发送两次 %s*", calls, wantSecondPost, wantPatchPrefix)
 			}
 			rc, _, err := store.Get(t.Context(), digest)
 			if err != nil {
