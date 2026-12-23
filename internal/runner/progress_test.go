@@ -280,8 +280,24 @@ func TestExecuteChunkedUploadResumeAndGatewayLimit(t *testing.T) {
 	var mu sync.Mutex
 	injected502 := false
 	droppedConn := false
+	expiredManifestOnce := false
 	checkedResumeProgress := false
 	var resumedBytesSent int64
+
+	// manifest 走 labels==nil 的整包 PUT 路径：首次 PUT 触发签名过期返回 403，覆盖无进度标签分支通过 PrepareUpload 真实续签
+	fs.putHook = func(string) int {
+		mu.Lock()
+		if !expiredManifestOnce {
+			expiredManifestOnce = true
+			mu.Unlock()
+			fs.mu.Lock()
+			fs.casSigGen++
+			fs.mu.Unlock()
+			return http.StatusForbidden
+		}
+		mu.Unlock()
+		return 0
+	}
 
 	fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
 		mu.Lock()
@@ -294,6 +310,7 @@ func TestExecuteChunkedUploadResumeAndGatewayLimit(t *testing.T) {
 				_, _, _ = fs.casUploads.AppendUpload(r.Context(), d, uploadID, off, 12<<10, bytes.NewReader(fullChunk[:12<<10]))
 				fs.mu.Lock()
 				fs.patchBytes += 12 << 10
+				fs.casSigGen++
 				fs.mu.Unlock()
 			}
 			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
@@ -335,6 +352,9 @@ func TestExecuteChunkedUploadResumeAndGatewayLimit(t *testing.T) {
 
 	if !checkedResumeProgress || resumedBytesSent != 76<<10 {
 		t.Fatalf("断点续传期间进度快照 BytesSent = %d（checked=%v），期望精确对齐到 %d（44KiB 已落盘 + 32KiB 续传分片）", resumedBytesSent, checkedResumeProgress, 76<<10)
+	}
+	if !expiredManifestOnce {
+		t.Fatal("未触发 manifest 的 403 续签分支")
 	}
 
 	outs := readResult(t, fs, got.ResultManifestDigest)
@@ -473,5 +493,45 @@ func TestExecuteChunkedUploadScrubsEchoedGatewayURIInRetryLogs(t *testing.T) {
 				t.Fatalf("上传阶段心跳 LastError 泄露了敏感参数 %q：%q", forbidden, lastErr)
 			}
 		}
+	}
+}
+
+// TestJobPutObjectRefreshAlreadyUploaded：上传遇到 403 触发 job.refreshUploadURL 时，若 Server 侧对象已在 CAS 中（PrepareUpload 返回空 uploads），
+// putObject 直接确认完成且不再发起额外 HTTP 上传；Runner 被吊销时续签立即返回错误。
+func TestJobPutObjectRefreshAlreadyUploaded(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	r := newTestRunner(t, fs)
+	spec := hostJob(1, bash("noop", "true"))
+	fs.register(spec)
+	j := r.newJob(spec)
+
+	data, digest, file := writeTestArtifact(t, 64<<10)
+	expiredTarget := &runnerv1.UploadTarget{
+		Digest: digest,
+		Url:    "/cas/" + digest + "?sig=expired",
+	}
+	// 预先将对象放入 Server CAS：首次请求因签名过期返回 403，随后 job.refreshUploadURL 经 PrepareUpload 获知对象已存在并直接完成
+	fs.putBlob(data)
+	j.prog.set(runnerv1.Phase_PHASE_UPLOAD, "上传产物")
+	j.prog.planUpload(1, int64(len(data)), 0, 0)
+	if err := j.putObject(t.Context(), expiredTarget, 16<<10, file, int64(len(data)), map[string]string{digest: "dist/bin"}); err != nil {
+		t.Fatalf("续签发现 Server 已有对象时应直接完成：%v", err)
+	}
+	if s := j.prog.snapshot(); s.GetFilesDone() != 1 || s.GetBytesDone() != int64(len(data)) {
+		t.Fatalf("直接确认完成后进度快照 = %+v", s)
+	}
+
+	// Runner 被吊销时，续签调用 PrepareUpload 应返回错误而非吞掉失败
+	missingData, missingDigest, missingFile := writeTestArtifact(t, 128)
+	fs.mu.Lock()
+	fs.revoked = true
+	fs.mu.Unlock()
+	err := j.putObject(t.Context(), &runnerv1.UploadTarget{
+		Digest: missingDigest,
+		Url:    "/cas/" + missingDigest + "?sig=expired",
+	}, 16<<10, missingFile, int64(len(missingData)), nil)
+	if err == nil {
+		t.Fatal("Runner 已吊销时续签上传应返回错误")
 	}
 }
