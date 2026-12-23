@@ -195,6 +195,7 @@ type fakeServer struct {
 	casChunkSize int64
 	casMaxBody   int64
 	casSigGen    int
+	casMethods   []string
 	putCalls     int
 	patchCalls   int
 	patchBytes   int64
@@ -359,6 +360,9 @@ func (f *fakeServer) serveCAS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad signature", http.StatusForbidden)
 		return
 	}
+	f.mu.Lock()
+	f.casMethods = append(f.casMethods, r.Method)
+	f.mu.Unlock()
 	uploadID := r.URL.Query().Get(cas.UploadQueryParam)
 	switch {
 	case r.Method == http.MethodPut:
@@ -601,6 +605,12 @@ func (f *fakeServer) blob(d string) ([]byte, bool) {
 	defer f.mu.Unlock()
 	b, ok := f.blobs[d]
 	return b, ok
+}
+
+func (f *fakeServer) casRequestMethods() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.casMethods)
 }
 
 func (f *fakeServer) log(attempt int64) string {

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -832,4 +833,193 @@ func TestCASUploadClampsMaxChunkSize(t *testing.T) {
 	if !slices.Equal(patchLengths, wantLengths) {
 		t.Fatalf("分片长度序列 = %v，期望 %v", patchLengths, wantLengths)
 	}
+}
+
+func TestCASUploadDelayedPatchAfterHead(t *testing.T) {
+	t.Parallel()
+	data, digest, file := writeTestArtifact(t, 12)
+
+	t.Run("首片在 HEAD 之后延迟落盘触发 409 时自动重建会话并完成上传", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		c := runnerkit.NewClient(fs.URL(), 1, nil)
+		putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
+
+		var mu sync.Mutex
+		var delayedChunk []byte
+		var delayedSession string
+		committedDelayed := false
+		fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+			mu.Lock()
+			if delayedSession == "" && off == 0 {
+				body, _ := io.ReadAll(r.Body)
+				delayedChunk = body
+				delayedSession = uploadID
+				mu.Unlock()
+				http.Error(w, "gateway 502 while origin in flight", http.StatusBadGateway)
+				return true
+			}
+			if uploadID == delayedSession && !committedDelayed {
+				committedDelayed = true
+				chunk := delayedChunk
+				mu.Unlock()
+				// 模拟原请求在 Runner 的 HEAD 读到 0 之后、重发 PATCH 写入之前才在服务端落盘，随后让重发 PATCH 命中 409
+				if _, _, err := fs.casUploads.AppendUpload(r.Context(), d, uploadID, 0, int64(len(chunk)), bytes.NewReader(chunk)); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return true
+				}
+				return false
+			}
+			mu.Unlock()
+			return false
+		}
+
+		var statuses []int
+		err := casUpload(t.Context(), c, casUploadOptions{
+			URL:            putURL,
+			File:           file,
+			ChunkSize:      4,
+			MaxRetries:     transferAttempts,
+			RetryBaseDelay: time.Millisecond,
+			OnFailure: func(_, _ int, ferr error) {
+				if he, ok := errors.AsType[*casHTTPError](ferr); ok {
+					statuses = append(statuses, he.Status)
+				}
+			},
+		})
+		if err != nil {
+			t.Fatalf("原请求延迟落盘导致 409 后应在预算内重建完成：%v（失败状态码 %v）", err, statuses)
+		}
+		if !slices.Equal(statuses, []int{http.StatusBadGateway, http.StatusConflict}) {
+			t.Fatalf("失败状态码序列 = %v，期望 [502 409]", statuses)
+		}
+		if got, ok := fs.blob(digest); !ok || !slices.Equal(got, data) {
+			t.Fatalf("产物校验失败：ok=%v", ok)
+		}
+	})
+
+	t.Run("最后一片在 HEAD 之后延迟落盘完成时经 404 与 HEAD 确认成功", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		c := runnerkit.NewClient(fs.URL(), 1, nil)
+		putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
+
+		var mu sync.Mutex
+		var delayedFinal []byte
+		delayedDone := false
+		fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+			if off < 8 {
+				return false
+			}
+			mu.Lock()
+			if delayedFinal == nil {
+				delayedFinal, _ = io.ReadAll(r.Body)
+				mu.Unlock()
+				http.Error(w, "gateway 502 while final chunk in flight", http.StatusBadGateway)
+				return true
+			}
+			if !delayedDone {
+				delayedDone = true
+				chunk := delayedFinal
+				mu.Unlock()
+				if _, complete, err := fs.casUploads.AppendUpload(r.Context(), d, uploadID, 8, int64(len(chunk)), bytes.NewReader(chunk)); err != nil || !complete {
+					http.Error(w, "delayed final commit failed", http.StatusInternalServerError)
+					return true
+				}
+				rc, _, err := fs.casUploads.Get(r.Context(), d)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return true
+				}
+				full, _ := io.ReadAll(rc)
+				_ = rc.Close()
+				fs.mu.Lock()
+				fs.blobs[d] = full
+				fs.mu.Unlock()
+				return false
+			}
+			mu.Unlock()
+			return false
+		}
+
+		if err := casUpload(t.Context(), c, casUploadOptions{
+			URL:            putURL,
+			File:           file,
+			ChunkSize:      4,
+			MaxRetries:     transferAttempts,
+			RetryBaseDelay: time.Millisecond,
+		}); err != nil {
+			t.Fatalf("最后一片延迟落盘完成后应确认成功：%v", err)
+		}
+		if got, ok := fs.blob(digest); !ok || !slices.Equal(got, data) {
+			t.Fatalf("产物校验失败：ok=%v", ok)
+		}
+	})
+
+	t.Run("持续延迟落盘反复触发 409 时受 maxOffset 与重试上限约束退出", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		c := runnerkit.NewClient(fs.URL(), 1, nil)
+		putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
+
+		var mu sync.Mutex
+		delayedBySession := map[string][]byte{}
+		fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+			if off != 4 {
+				return false
+			}
+			mu.Lock()
+			chunk, seen := delayedBySession[uploadID]
+			if !seen {
+				body, _ := io.ReadAll(r.Body)
+				delayedBySession[uploadID] = body
+				mu.Unlock()
+				http.Error(w, "gateway 502 at offset 4", http.StatusBadGateway)
+				return true
+			}
+			mu.Unlock()
+			_, _, _ = fs.casUploads.AppendUpload(r.Context(), d, uploadID, 4, int64(len(chunk)), bytes.NewReader(chunk))
+			return false
+		}
+
+		failures := 0
+		err := casUpload(t.Context(), c, casUploadOptions{
+			URL:            putURL,
+			File:           file,
+			ChunkSize:      4,
+			MaxRetries:     3,
+			RetryBaseDelay: time.Millisecond,
+			OnFailure: func(attempt, _ int, _ error) {
+				failures = attempt
+			},
+		})
+		if err == nil || failures != 3 {
+			t.Fatalf("反复在相同偏移触发 409 应在第 3 次终止：err=%v, failures=%d", err, failures)
+		}
+	})
+
+	t.Run("不带 Upload-Offset 响应头的异常 409 不误判为可恢复会话冲突", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		c := runnerkit.NewClient(fs.URL(), 1, nil)
+		putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
+		fs.patchHook = func(w http.ResponseWriter, _ *http.Request, _, _ string, _ int64) bool {
+			http.Error(w, "proxy conflict without offset", http.StatusConflict)
+			return true
+		}
+		failures := 0
+		err := casUpload(t.Context(), c, casUploadOptions{
+			URL:            putURL,
+			File:           file,
+			ChunkSize:      4,
+			MaxRetries:     transferAttempts,
+			RetryBaseDelay: time.Millisecond,
+			OnFailure: func(attempt, _ int, _ error) {
+				failures = attempt
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "HTTP 409") || failures != 1 {
+			t.Fatalf("无 Upload-Offset 的 409 应直接失败不重试：err=%v, failures=%d", err, failures)
+		}
+	})
 }

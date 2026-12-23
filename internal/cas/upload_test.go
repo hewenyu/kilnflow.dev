@@ -2,6 +2,7 @@ package cas
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"math"
@@ -374,6 +375,87 @@ func TestFSStoreChunkedUploadIsolationAndWalk(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNoTempFiles(t, s, a)
+}
+
+func TestFSStoreChunkedUploadCanceledWaiterPreservesSession(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := &FSStore{Root: t.TempDir()}
+	payload := []byte("01234567")
+	digest := Digest(payload)
+
+	id, err := s.CreateUpload(ctx, digest, int64(len(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 首条 PATCH 持锁写入前 2 字节后暂停；第二条同偏移 PATCH 排队等锁并在首条完成前取消上下文
+	firstPaused := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	firstReader := &pausedTailReader{
+		head:    payload[:2],
+		tail:    payload[2:4],
+		onPause: func() { close(firstPaused) },
+		release: releaseFirst,
+	}
+	type appendRes struct {
+		off      int64
+		complete bool
+		err      error
+	}
+	firstCh := make(chan appendRes, 1)
+	go func() {
+		off, complete, err := s.AppendUpload(ctx, digest, id, 0, 4, firstReader)
+		firstCh <- appendRes{off: off, complete: complete, err: err}
+	}()
+	<-firstPaused
+
+	waitCtx, cancelWait := context.WithCancel(ctx)
+	secondCh := make(chan appendRes, 1)
+	go func() {
+		off, complete, err := s.AppendUpload(waitCtx, digest, id, 0, 4, bytes.NewReader(payload[:4]))
+		secondCh <- appendRes{off: off, complete: complete, err: err}
+	}()
+	// 给第二条协程进入锁等待的时间后取消其上下文：应当在首条释放锁前立即以 context.Canceled 退出
+	time.Sleep(15 * time.Millisecond)
+	cancelWait()
+
+	select {
+	case r2 := <-secondCh:
+		if !errors.Is(r2.err, context.Canceled) {
+			close(releaseFirst)
+			t.Fatalf("排队中取消的 AppendUpload err = %v，期望 context.Canceled", r2.err)
+		}
+	case <-time.After(time.Second):
+		close(releaseFirst)
+		t.Fatal("排队中的 AppendUpload 在 context 取消后未及时退出")
+	}
+
+	close(releaseFirst)
+	r1 := <-firstCh
+	if r1.err != nil || r1.complete || r1.off != 4 {
+		t.Fatalf("首条 AppendUpload = (%d, %v, %v)，期望 (4, false, nil)", r1.off, r1.complete, r1.err)
+	}
+
+	// 锁空闲时若已取消的请求到达（select 可能命中获锁分支），临界区内复查 ctx.Err() 也绝不能误判 offset!=cur 并删除有效会话
+	canceledCtx, cancelNow := context.WithCancel(ctx)
+	cancelNow()
+	for range 32 {
+		if _, _, err := s.AppendUpload(canceledCtx, digest, id, 0, 4, bytes.NewReader(payload[:4])); !errors.Is(err, context.Canceled) {
+			t.Fatalf("锁空闲时已取消的 AppendUpload err = %v，期望 context.Canceled", err)
+		}
+	}
+
+	off, total, err := s.UploadOffset(ctx, digest, id)
+	if err != nil || off != 4 || total != 8 {
+		t.Fatalf("取消排队请求后 UploadOffset = (%d, %d, %v)，期望保留 (4, 8, nil)", off, total, err)
+	}
+
+	// 继续补传后 4 字节应正常完成校验与落盘
+	finalOff, complete, err := s.AppendUpload(ctx, digest, id, 4, 4, bytes.NewReader(payload[4:]))
+	if err != nil || !complete || finalOff != 8 {
+		t.Fatalf("续传剩余分片 = (%d, %v, %v)，期望 (8, true, nil)", finalOff, complete, err)
+	}
 }
 
 func assertNoTempFiles(t *testing.T, s *FSStore, digest string) {

@@ -66,14 +66,31 @@ func ParseUploadSize(uploadID string) (int64, bool) {
 	return size, true
 }
 
-func (s *FSStore) lockUpload(uploadID string) func() {
+func (s *FSStore) initUploadLocks() {
+	s.uploadLocksOnce.Do(func() {
+		for i := range s.uploadLocks {
+			s.uploadLocks[i] = make(chan struct{}, 1)
+		}
+	})
+}
+
+func (s *FSStore) lockUpload(ctx context.Context, uploadID string) (func(), error) {
+	s.initUploadLocks()
 	var h uint32
 	for i := range len(uploadID) {
 		h = h*31 + uint32(uploadID[i])
 	}
-	m := &s.uploadLocks[h%uploadLockShards]
-	m.Lock()
-	return m.Unlock
+	ch := s.uploadLocks[h%uploadLockShards]
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case ch <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-ch
+			return nil, err
+		}
+		return func() { <-ch }, nil
+	}
 }
 
 func (s *FSStore) uploadPath(digest, uploadID string) (string, int64, error) {
@@ -133,12 +150,16 @@ func (s *FSStore) CreateUpload(_ context.Context, digest string, totalSize int64
 }
 
 // UploadOffset 返回分片上传会话当前已落盘的字节偏移量和声明的对象总大小。
-func (s *FSStore) UploadOffset(_ context.Context, digest, uploadID string) (offset, totalSize int64, err error) {
+func (s *FSStore) UploadOffset(ctx context.Context, digest, uploadID string) (offset, totalSize int64, err error) {
 	uploadPath, totalSize, err := s.uploadPath(digest, uploadID)
 	if err != nil {
 		return 0, 0, err
 	}
-	defer s.lockUpload(uploadID)()
+	unlock, err := s.lockUpload(ctx, uploadID)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer unlock()
 	st, err := os.Stat(uploadPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, totalSize, ErrUploadNotFound
@@ -150,12 +171,16 @@ func (s *FSStore) UploadOffset(_ context.Context, digest, uploadID string) (offs
 }
 
 // AbortUpload 删除未完成的分片上传临时文件；已不存在时不报错。
-func (s *FSStore) AbortUpload(_ context.Context, digest, uploadID string) error {
+func (s *FSStore) AbortUpload(ctx context.Context, digest, uploadID string) error {
 	uploadPath, _, err := s.uploadPath(digest, uploadID)
 	if err != nil {
 		return err
 	}
-	defer s.lockUpload(uploadID)()
+	unlock, err := s.lockUpload(ctx, uploadID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := os.Remove(uploadPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -164,12 +189,16 @@ func (s *FSStore) AbortUpload(_ context.Context, digest, uploadID string) error 
 
 // AppendUpload 向上传会话的 offset 处追加分片；全部字节写完后校验完整对象的 sha256 并原子改名到位。
 // declaredLen 为请求声明的分片长度，未知时传 -1。
-func (s *FSStore) AppendUpload(_ context.Context, digest, uploadID string, offset, declaredLen int64, r io.Reader) (newOffset int64, complete bool, err error) {
+func (s *FSStore) AppendUpload(ctx context.Context, digest, uploadID string, offset, declaredLen int64, r io.Reader) (newOffset int64, complete bool, err error) {
 	uploadPath, totalSize, err := s.uploadPath(digest, uploadID)
 	if err != nil {
 		return 0, false, err
 	}
-	defer s.lockUpload(uploadID)()
+	unlock, err := s.lockUpload(ctx, uploadID)
+	if err != nil {
+		return 0, false, err
+	}
+	defer unlock()
 
 	f, err := os.OpenFile(uploadPath, os.O_RDWR, 0)
 	if errors.Is(err, fs.ErrNotExist) {

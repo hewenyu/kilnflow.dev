@@ -108,8 +108,9 @@ var ErrNotFound = errors.New("cas: 对象不存在")
 // FSStore 把对象存放在本地目录 <root>/sha256/<前 2 位>/<hex>。
 // Server 用它做 v0 的存储，Runner 用它做本地缓存。
 type FSStore struct {
-	Root        string
-	uploadLocks [uploadLockShards]sync.Mutex
+	Root            string
+	uploadLocksOnce sync.Once
+	uploadLocks     [uploadLockShards]chan struct{}
 }
 
 var _ Store = (*FSStore)(nil)

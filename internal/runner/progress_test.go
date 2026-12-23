@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -357,6 +358,44 @@ func TestExecuteChunkedUploadResumeAndGatewayLimit(t *testing.T) {
 		t.Fatalf("日志中泄露了签名或会话参数：\n%s", logTail(log))
 	}
 	if !strings.Contains(log, "产物上传完成：1 个文件，200.0 KiB") {
+		t.Fatalf("缺少上传完成日志：\n%s", logTail(log))
+	}
+}
+
+// TestExecuteUploadLegacyZeroChunkSize：旧版 Server 的 PrepareUploadResponse 未返回 chunk_size（解码为 0）时，
+// Runner 通过整包 PUT 回退完成产物与清单上传，不发起任何分片 POST / HEAD / PATCH 请求。
+func TestExecuteUploadLegacyZeroChunkSize(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	fs.casChunkSize = 0
+	r := newTestRunner(t, fs)
+
+	spec := hostJob(1, bash("build", "mkdir -p dist && head -c 131072 /dev/urandom > dist/legacy.bin"))
+	spec.Outputs = []*runnerv1.OutputSpec{{Name: "dist", Path: "dist/legacy.bin"}}
+	got, log := runJob(t, r, fs, spec)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+
+	wantMethods := []string{http.MethodPut, http.MethodPut, http.MethodPut}
+	if methods := fs.casRequestMethods(); !slices.Equal(methods, wantMethods) {
+		t.Fatalf("旧版 Server（chunk_size=0）CAS 请求方法序列 = %v，期望仅整包 %v", methods, wantMethods)
+	}
+	fs.mu.Lock()
+	putCalls, patchCalls := fs.putCalls, fs.patchCalls
+	fs.mu.Unlock()
+	if putCalls != 3 || patchCalls != 0 {
+		t.Fatalf("putCalls=%d, patchCalls=%d，期望 putCalls=3 且 patchCalls=0", putCalls, patchCalls)
+	}
+
+	outs := readResult(t, fs, got.ResultManifestDigest)
+	files := outs["dist"].Files
+	if len(files) != 1 || files[0].Size != 131072 {
+		t.Fatalf("产物清单 = %+v，期望 1 个 131072 字节文件", files)
+	}
+	blobData, ok := fs.blob(files[0].Digest)
+	if !ok || len(blobData) != 131072 || cas.Digest(blobData) != files[0].Digest {
+		t.Fatalf("Server CAS 产物校验失败：ok=%v, len=%d", ok, len(blobData))
+	}
+	if !strings.Contains(log, "产物上传完成：1 个文件，128.0 KiB") {
 		t.Fatalf("缺少上传完成日志：\n%s", logTail(log))
 	}
 }

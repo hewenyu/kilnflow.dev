@@ -474,8 +474,9 @@ func casPatchUpload(
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusMultipleChoices {
+		hasOffset := resp.Header.Get(cas.HeaderUploadOffset) != ""
 		resumable := resp.StatusCode == http.StatusNotFound ||
-			(resp.StatusCode == http.StatusBadRequest && resp.Header.Get(cas.HeaderUploadOffset) != "")
+			((resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusConflict) && hasOffset)
 		return offset, false, &casHTTPError{Status: resp.StatusCode, Body: readErrorBody(resp.Body), Resumable: resumable}
 	}
 	if resp.StatusCode == http.StatusCreated || resp.Header.Get(cas.HeaderUploadComplete) == cas.UploadCompleteValue {
