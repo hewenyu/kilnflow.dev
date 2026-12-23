@@ -411,9 +411,13 @@ func TestExecuteChunkedUploadScrubsEchoedGatewayURIInRetryLogs(t *testing.T) {
 
 	spec := hostJob(1, bash("build", "mkdir -p dist && head -c 65536 /dev/urandom > dist/echo.bin"))
 	spec.Outputs = []*runnerv1.OutputSpec{{Name: "dist", Path: "dist/echo.bin"}}
+	fs.register(spec)
+	j := r.newJob(spec)
 
 	var mu sync.Mutex
 	failedOnce := false
+	capturedBeat := false
+	var beatErr error
 	var leakedSig, leakedUpload string
 	fs.patchHook = func(w http.ResponseWriter, req *http.Request, d, uploadID string, _ int64) bool {
 		mu.Lock()
@@ -426,26 +430,47 @@ func TestExecuteChunkedUploadScrubsEchoedGatewayURIInRetryLogs(t *testing.T) {
 			http.Error(w, "502 Bad Gateway for "+req.URL.RequestURI()+" ("+d+")", http.StatusBadGateway)
 			return true
 		}
+		if !capturedBeat {
+			capturedBeat = true
+			mu.Unlock()
+			// 重试分片尚未确认前主动触发一次真实心跳上报，确保采集到携带首次失败 LastError 的 PHASE_UPLOAD 心跳样本
+			_, beatErr = j.beat(req.Context())
+			return false
+		}
 		mu.Unlock()
 		return false
 	}
 
-	got, log := runJob(t, r, fs, spec)
+	j.run(t.Context())
+	got, log := completedJob(fs, spec.Ref.AttemptId)
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
 
-	if !failedOnce || leakedSig == "" || leakedUpload == "" {
-		t.Fatalf("未触发首次 PATCH 网关 502：failedOnce=%v, sig=%q, upload=%q", failedOnce, leakedSig, leakedUpload)
+	if !failedOnce || !capturedBeat || beatErr != nil || leakedSig == "" || leakedUpload == "" {
+		t.Fatalf("未完成首次 502 与重试期心跳采集：failedOnce=%v, capturedBeat=%v, beatErr=%v, sig=%q, upload=%q",
+			failedOnce, capturedBeat, beatErr, leakedSig, leakedUpload)
 	}
 	if !strings.Contains(log, "HTTP 502") {
 		t.Fatalf("重试日志应保留 HTTP 502 诊断状态码：\n%s", logTail(log))
 	}
+
+	var uploadLastErrors []string
+	for _, hb := range fs.heartbeatCalls() {
+		p := hb.GetProgress()
+		if p.GetPhase() == runnerv1.Phase_PHASE_UPLOAD && p.GetLastError() != "" {
+			uploadLastErrors = append(uploadLastErrors, p.GetLastError())
+		}
+	}
+	if len(uploadLastErrors) == 0 || !strings.Contains(uploadLastErrors[0], "HTTP 502") {
+		t.Fatalf("未采集到携带 HTTP 502 的上传阶段非空 LastError 心跳样本：%v", uploadLastErrors)
+	}
+
 	for _, forbidden := range []string{"sig=", "upload=", leakedSig, leakedUpload} {
 		if strings.Contains(log, forbidden) {
 			t.Fatalf("job 重试日志泄露了网关回显的预签名或会话参数 %q：\n%s", forbidden, logTail(log))
 		}
-		for _, hb := range fs.heartbeatCalls() {
-			if strings.Contains(hb.GetProgress().GetLastError(), forbidden) {
-				t.Fatalf("心跳进度 LastError 泄露了敏感参数 %q：%q", forbidden, hb.GetProgress().GetLastError())
+		for _, lastErr := range uploadLastErrors {
+			if strings.Contains(lastErr, forbidden) {
+				t.Fatalf("上传阶段心跳 LastError 泄露了敏感参数 %q：%q", forbidden, lastErr)
 			}
 		}
 	}
