@@ -42,6 +42,13 @@ type readerStore struct {
 
 func (readerStore) Has(context.Context, string) (bool, error) { return false, nil }
 
+func (s readerStore) Size(context.Context, string) (int64, error) {
+	if s.err != nil {
+		return 0, s.err
+	}
+	return s.size, nil
+}
+
 func (readerStore) Put(context.Context, string, io.Reader) (int64, error) { return 0, nil }
 
 func (s readerStore) Get(context.Context, string) (io.ReadCloser, int64, error) {

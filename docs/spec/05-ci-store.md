@@ -21,7 +21,7 @@
   * `cas/sha256/<前2位>/<hex>`：文件对象、输出 manifest（`kiln.output.v1`）、结果 manifest（`kiln.result.v1`）；
   * `logs/<attempt_id>.log`（CI）与 `logs/ai/<attempt_id>.log`（AI）；
   * `publish/`：发布 job 临时工作目录，结束删除。
-* **上传与下载**：`PrepareUpload` 仅对缺失对象签发 1 小时 HMAC 预签名上传 URL 并返回分片大小 `chunk_size`（默认 `32 MiB`，客户端上限 `64 MiB`；已有对象刷新 `blobs.last_ref_at`）：
+* **上传与下载**：`PrepareUpload` 仅对缺失对象签发 1 小时 HMAC 预签名上传 URL 并返回分片大小 `chunk_size`（默认 `32 MiB`，客户端上限 `64 MiB`；已有对象校准 `blobs.size` 并刷新 `last_ref_at`）：
   * 小于等于 `chunk_size`（或旧版 `chunk_size = 0`）的对象单次 `PUT` 直传；
   * 大于 `chunk_size` 的对象沿用同一预签名 URL 走分片续传会话（响应带 `Cache-Control: no-store`）：`POST`（`Upload-Length`，超 `10 GiB` 返回 `413`）在同分片目录创建 `.upload-<sha256>-<size>_<token>` 并返回 `Upload-ID`；`PATCH`（`?upload=<id>` + `Upload-Offset`）按序追加分片；传输中断后 Runner 经 `HEAD`（`?upload=<id>`）查询服务端已落盘 `Upload-Offset` 并仅补传剩余字节，心跳进度对齐至已确认偏移量；长传期间预签名过期返回 `403` 时 Runner 重新调用 `PrepareUpload` 续签并沿用原会话，错误与日志均剥离预签名 URL；
   * 全部字节落盘后服务端重算完整对象 `sha256` 校验一致再原子 `rename` 到位并更新 `blobs`；摘要不符、负数或越界偏移（`400`）、重复或乱序分片（`409`）、超 `10 GiB`（`413`）立即报错并删除临时文件，未完成且超期的 `.upload-*` 临时文件由 Server GC 统一清理。

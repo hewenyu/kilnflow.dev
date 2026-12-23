@@ -97,6 +97,7 @@ const (
 // Store 是 CAS 的存储后端。
 type Store interface {
 	Has(ctx context.Context, digest string) (bool, error)
+	Size(ctx context.Context, digest string) (int64, error)
 	// Put 写入对象，内容的 sha256 必须与 digest 一致。
 	Put(ctx context.Context, digest string, r io.Reader) (int64, error)
 	Get(ctx context.Context, digest string) (io.ReadCloser, int64, error)

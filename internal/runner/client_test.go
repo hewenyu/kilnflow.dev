@@ -1023,3 +1023,76 @@ func TestCASUploadDelayedPatchAfterHead(t *testing.T) {
 		}
 	})
 }
+
+func TestCASUploadChunkSizeBoundaries(t *testing.T) {
+	t.Parallel()
+	const threshold = 32 << 10
+	tests := []struct {
+		name        string
+		size        int
+		chunkSize   int64
+		wantMethods []string
+	}{
+		{
+			name:        "零字节文件直传 PUT",
+			size:        0,
+			chunkSize:   threshold,
+			wantMethods: []string{http.MethodPut},
+		},
+		{
+			name:        "比阈值小 1 字节直传 PUT",
+			size:        threshold - 1,
+			chunkSize:   threshold,
+			wantMethods: []string{http.MethodPut},
+		},
+		{
+			name:        "恰等于 chunk_size 时直传单次 PUT",
+			size:        threshold,
+			chunkSize:   threshold,
+			wantMethods: []string{http.MethodPut},
+		},
+		{
+			name:        "比阈值大 1 字节走分片 POST 与两次 PATCH",
+			size:        threshold + 1,
+			chunkSize:   threshold,
+			wantMethods: []string{http.MethodPost, http.MethodPatch, http.MethodPatch},
+		},
+		{
+			name:        "chunk_size 为 0 时整包 PUT",
+			size:        threshold * 2,
+			chunkSize:   0,
+			wantMethods: []string{http.MethodPut},
+		},
+		{
+			name:        "chunk_size 为负数时整包 PUT",
+			size:        threshold * 2,
+			chunkSize:   -1,
+			wantMethods: []string{http.MethodPut},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			data, digest, file := writeTestArtifact(t, tc.size)
+			fs := newFakeServer(t)
+			c := runnerkit.NewClient(fs.URL(), 1, nil)
+			putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
+
+			if err := casUpload(t.Context(), c, casUploadOptions{
+				URL:            putURL,
+				File:           file,
+				ChunkSize:      tc.chunkSize,
+				MaxRetries:     transferAttempts,
+				RetryBaseDelay: time.Millisecond,
+			}); err != nil {
+				t.Fatalf("casUpload(size=%d, chunkSize=%d) 失败：%v", tc.size, tc.chunkSize, err)
+			}
+			if gotMethods := fs.casRequestMethods(); !slices.Equal(gotMethods, tc.wantMethods) {
+				t.Fatalf("请求方法序列 = %v，期望 %v", gotMethods, tc.wantMethods)
+			}
+			if got, ok := fs.blob(digest); !ok || !slices.Equal(got, data) {
+				t.Fatalf("落盘内容校验失败：ok=%v, len=%d", ok, len(got))
+			}
+		})
+	}
+}
