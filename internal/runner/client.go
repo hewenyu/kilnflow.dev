@@ -315,21 +315,33 @@ func (s *chunkUploadState) advanceOffset(newOffset int64) {
 	s.opts.reportOffset(s.offset)
 }
 
-func (s *chunkUploadState) probeCommittedAfterPatchError(ctx context.Context) (done, progressed bool) {
-	srvOffset, complete, found, err := casQueryUpload(ctx, s.c, s.uploadURL, s.uploadID, s.totalSize)
-	if err != nil {
-		return false, false
+func (s *chunkUploadState) probeCommittedAfterPatchError(ctx context.Context) (done, progressed bool, fatalErr error) {
+	srvOffset, complete, found, qerr := casQueryUpload(ctx, s.c, s.uploadURL, s.uploadID, s.totalSize)
+	if isCASForbidden(qerr) && s.opts.RefreshURL != nil && !s.refreshed {
+		newURL, alreadyDone, rerr := s.opts.RefreshURL(ctx)
+		if rerr != nil {
+			return false, false, rerr
+		}
+		if alreadyDone {
+			s.opts.reportOffset(s.totalSize)
+			return true, false, nil
+		}
+		s.uploadURL = newURL
+		s.refreshed = true
+		srvOffset, complete, found, qerr = casQueryUpload(ctx, s.c, s.uploadURL, s.uploadID, s.totalSize)
 	}
-	if complete {
-		s.opts.reportOffset(s.totalSize)
-		return true, false
+	if qerr == nil {
+		if complete {
+			s.opts.reportOffset(s.totalSize)
+			return true, false, nil
+		}
+		if found && srvOffset > s.maxOffset {
+			s.advanceOffset(srvOffset)
+			s.needSync = false
+			return false, true, nil
+		}
 	}
-	if found && srvOffset > s.maxOffset {
-		s.advanceOffset(srvOffset)
-		s.needSync = false
-		return false, true
-	}
-	return false, false
+	return false, false, nil
 }
 
 func (s *chunkUploadState) onError(ctx context.Context, err error, fromPatch bool) (bool, error) {
@@ -353,9 +365,14 @@ func (s *chunkUploadState) onError(ctx context.Context, err error, fromPatch boo
 		return false, nil
 	}
 	if fromPatch && casRetryable(err) && s.failures+1 >= s.maxAttempts && s.uploadID != "" {
-		if done, progressed := s.probeCommittedAfterPatchError(ctx); done {
+		done, progressed, ferr := s.probeCommittedAfterPatchError(ctx)
+		if ferr != nil {
+			return false, ferr
+		}
+		if done {
 			return true, nil
-		} else if progressed {
+		}
+		if progressed {
 			return false, nil
 		}
 	}

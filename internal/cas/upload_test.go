@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 )
 
 func TestParseUploadSize(t *testing.T) {
@@ -304,15 +304,55 @@ func TestFSStoreChunkedUploadIsolationAndWalk(t *testing.T) {
 		t.Fatalf("跨 digest 追加应返回 ErrUploadNotFound，实际 %v", err)
 	}
 
-	// 并发查询与追加不产生数据竞争
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		_, _, _ = s.UploadOffset(ctx, a, id)
-	})
-	wg.Go(func() {
-		_, _, _ = s.AppendUpload(ctx, a, id, 5, 3, strings.NewReader("-ob"))
-	})
-	wg.Wait()
+	// 受控 Reader 先写入前 2 字节（"-o"，磁盘达到 7 字节）后阻塞第 2 次读取，在此期间并发发起 UploadOffset：
+	// 会话互斥锁必须阻塞 UploadOffset 直至整片 3 字节（"-ob"，最终 8 字节）写入完成，绝不能暴露中间偏移 7。
+	firstWrite := make(chan struct{})
+	releaseTail := make(chan struct{})
+	reader := &pausedTailReader{
+		head:    []byte("-o"),
+		tail:    []byte("b"),
+		onPause: func() { close(firstWrite) },
+		release: releaseTail,
+	}
+	type appendRes struct {
+		off      int64
+		complete bool
+		err      error
+	}
+	appendCh := make(chan appendRes, 1)
+	go func() {
+		off, complete, err := s.AppendUpload(ctx, a, id, 5, 3, reader)
+		appendCh <- appendRes{off: off, complete: complete, err: err}
+	}()
+	<-firstWrite
+
+	type queryRes struct {
+		off   int64
+		total int64
+		err   error
+	}
+	queryCh := make(chan queryRes, 1)
+	go func() {
+		off, total, err := s.UploadOffset(ctx, a, id)
+		queryCh <- queryRes{off: off, total: total, err: err}
+	}()
+
+	select {
+	case q := <-queryCh:
+		close(releaseTail)
+		t.Fatalf("UploadOffset 在 AppendUpload 持锁写入中途提前返回：off=%d, err=%v", q.off, q.err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(releaseTail)
+
+	ar := <-appendCh
+	if ar.err != nil || ar.complete || ar.off != 8 {
+		t.Fatalf("AppendUpload 结果 = (%d, %v, %v)，期望 (8, false, nil)", ar.off, ar.complete, ar.err)
+	}
+	qr := <-queryCh
+	if qr.err != nil || qr.off != 8 || qr.total != 12 {
+		t.Fatalf("UploadOffset 结果 = (%d, %d, %v)，期望 (8, 12, nil)", qr.off, qr.total, qr.err)
+	}
 
 	// 未完成的分片临时文件可被 Walk 枚举为临时对象（Digest 为空），供服务端 GC 回收
 	var tempCount int
@@ -353,5 +393,30 @@ func assertNoTempFiles(t *testing.T, s *FSStore, digest string) {
 		if strings.HasPrefix(e.Name(), tempPrefix) {
 			t.Fatalf("残留临时上传文件：%s", e.Name())
 		}
+	}
+}
+
+type pausedTailReader struct {
+	head    []byte
+	tail    []byte
+	step    int
+	onPause func()
+	release <-chan struct{}
+}
+
+func (p *pausedTailReader) Read(b []byte) (int, error) {
+	switch p.step {
+	case 0:
+		p.step = 1
+		n := copy(b, p.head)
+		return n, nil
+	case 1:
+		p.step = 2
+		p.onPause()
+		<-p.release
+		n := copy(b, p.tail)
+		return n, io.EOF
+	default:
+		return 0, io.EOF
 	}
 }

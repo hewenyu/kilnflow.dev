@@ -642,7 +642,8 @@ func TestCASUploadSessionCreateRetryAndRefresh(t *testing.T) {
 
 func TestCASUploadConsecutiveLostPatchResponses(t *testing.T) {
 	t.Parallel()
-	data, digest, file := writeTestArtifact(t, 16)
+	// 24 字节按 4 字节分 6 片（超过 transferAttempts=4）：若 HEAD 确认进度后未重置 s.failures，第 4 片即耗尽预算失败
+	data, digest, file := writeTestArtifact(t, 24)
 
 	t.Run("每片落盘后响应均丢失返回 502 时按 HEAD 确认新进度重置失败计数并完成", func(t *testing.T) {
 		t.Parallel()
@@ -657,6 +658,7 @@ func TestCASUploadConsecutiveLostPatchResponses(t *testing.T) {
 		}
 
 		var confirmed []int64
+		var failureAttempts []int
 		err := casUpload(t.Context(), c, casUploadOptions{
 			URL:            putURL,
 			File:           file,
@@ -668,9 +670,17 @@ func TestCASUploadConsecutiveLostPatchResponses(t *testing.T) {
 					confirmed = append(confirmed, off)
 				}
 			},
+			OnFailure: func(attempt, _ int, _ error) {
+				failureAttempts = append(failureAttempts, attempt)
+			},
 		})
 		if err != nil {
-			t.Fatalf("连续丢分片响应但服务端已持续落盘时不应失败：%v（确认轨迹 %v）", err, confirmed)
+			t.Fatalf("连续 6 片丢响应但服务端持续落盘时不应失败：%v（确认轨迹 %v，失败计数 %v）", err, confirmed, failureAttempts)
+		}
+		// 6 片中前 5 片各计第 1 次失败后经 HEAD 重置为 0，第 6 片在重试等待后经 HEAD 确认完成（共 6 次 attempt=1）
+		wantAttempts := []int{1, 1, 1, 1, 1, 1}
+		if !slices.Equal(failureAttempts, wantAttempts) {
+			t.Fatalf("每片首次失败的 attempt 序列 = %v，期望 %v（确认新偏移后应重置计数）", failureAttempts, wantAttempts)
 		}
 		if got, ok := fs.blob(digest); !ok || !slices.Equal(got, data) {
 			t.Fatalf("产物校验失败：ok=%v", ok)
@@ -680,40 +690,146 @@ func TestCASUploadConsecutiveLostPatchResponses(t *testing.T) {
 		}
 	})
 
-	t.Run("最后一片在第 maxAttempts 次重试已落盘但响应丢失时经最终探测确认成功", func(t *testing.T) {
+	t.Run("最后一片在第 maxAttempts 次重试落盘且响应丢失时含 403 续签探测成功", func(t *testing.T) {
 		t.Parallel()
-		fs := newFakeServer(t)
-		c := runnerkit.NewClient(fs.URL(), 1, nil)
-		putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
+		smallData, smallDigest, smallFile := writeTestArtifact(t, 8)
+		for _, tc := range []struct {
+			name        string
+			expireSig   bool
+			refreshDone bool
+		}{
+			{name: "签名未过期直接 HEAD 确认", expireSig: false},
+			{name: "最终 HEAD 遇到 403 续签返回对象已存在", expireSig: true, refreshDone: true},
+			{name: "最终 HEAD 遇到 403 续签后用新地址 HEAD 确认", expireSig: true, refreshDone: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				fs := newFakeServer(t)
+				c := runnerkit.NewClient(fs.URL(), 1, nil)
+				putURL := "/cas/" + smallDigest + "?sig=" + casSigGen(http.MethodPut, smallDigest, 0)
 
-		var mu sync.Mutex
-		lastChunkTries := 0
-		fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
-			if off < 12 {
-				return false
-			}
-			mu.Lock()
-			lastChunkTries++
-			try := lastChunkTries
-			mu.Unlock()
-			if try < transferAttempts {
-				_, _ = io.Copy(io.Discard, r.Body)
-				http.Error(w, "gateway 502 before commit", http.StatusBadGateway)
-				return true
-			}
-			_, _, _ = fs.commitCASAppend(w, r, d, uploadID, off)
-			http.Error(w, "gateway 502 after final commit", http.StatusBadGateway)
-			return true
-		}
+				var mu sync.Mutex
+				lastChunkTries := 0
+				fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+					if off < 4 {
+						return false
+					}
+					mu.Lock()
+					lastChunkTries++
+					try := lastChunkTries
+					mu.Unlock()
+					if try < transferAttempts {
+						_, _ = io.Copy(io.Discard, r.Body)
+						http.Error(w, "gateway 502 before commit", http.StatusBadGateway)
+						return true
+					}
+					_, _, _ = fs.commitCASAppend(w, r, d, uploadID, off)
+					if tc.expireSig {
+						fs.mu.Lock()
+						fs.casSigGen = 1
+						fs.mu.Unlock()
+					}
+					http.Error(w, "gateway 502 after final commit", http.StatusBadGateway)
+					return true
+				}
 
-		if err := casUpload(t.Context(), c, casUploadOptions{
-			URL:            putURL,
-			File:           file,
-			ChunkSize:      4,
-			MaxRetries:     transferAttempts,
-			RetryBaseDelay: time.Millisecond,
-		}); err != nil {
-			t.Fatalf("最后一次重试已在服务端落盘时应通过 HEAD 探测确认成功：%v", err)
+				refreshes := 0
+				err := casUpload(t.Context(), c, casUploadOptions{
+					URL:            putURL,
+					File:           smallFile,
+					ChunkSize:      4,
+					MaxRetries:     transferAttempts,
+					RetryBaseDelay: time.Millisecond,
+					RefreshURL: func(context.Context) (string, bool, error) {
+						refreshes++
+						if tc.refreshDone {
+							_, exists := fs.blob(smallDigest)
+							return "", exists, nil
+						}
+						return "/cas/" + smallDigest + "?sig=" + casSigGen(http.MethodPut, smallDigest, 1), false, nil
+					},
+				})
+				if err != nil {
+					t.Fatalf("最后一次重试已落盘时应探测确认成功：%v", err)
+				}
+				wantRefreshes := 0
+				if tc.expireSig {
+					wantRefreshes = 1
+				}
+				if refreshes != wantRefreshes {
+					t.Fatalf("续签次数 = %d，期望 %d", refreshes, wantRefreshes)
+				}
+				if got, ok := fs.blob(smallDigest); !ok || !slices.Equal(got, smallData) {
+					t.Fatalf("产物内容不符：ok=%v", ok)
+				}
+			})
 		}
 	})
+}
+
+func TestCASUploadClampsMaxChunkSize(t *testing.T) {
+	t.Parallel()
+	totalSize := int64(cas.MaxChunkSize) + 1024
+	file := filepath.Join(t.TempDir(), "large.bin")
+	f, err := os.Create(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(totalSize); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_, _ = f.Seek(0, io.SeekStart)
+	digest, _, err := cas.HashReader(f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var patchLengths []int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > cas.MaxChunkSize {
+			http.Error(w, "chunk exceeded MaxChunkSize", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if r.Method == http.MethodPost {
+			w.Header().Set(cas.HeaderUploadID, "session1")
+			w.Header().Set(cas.HeaderUploadOffset, "0")
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		n, _ := io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		patchLengths = append(patchLengths, n)
+		var sum int64
+		for _, l := range patchLengths {
+			sum += l
+		}
+		mu.Unlock()
+		if sum == totalSize {
+			w.Header().Set(cas.HeaderUploadOffset, "67109888")
+			w.Header().Set(cas.HeaderUploadComplete, cas.UploadCompleteValue)
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		w.Header().Set(cas.HeaderUploadOffset, "67108864")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := runnerkit.NewClient(srv.URL, 1, nil)
+	if err := casUpload(t.Context(), c, casUploadOptions{
+		URL:            "/cas/" + digest + "?sig=s",
+		File:           file,
+		ChunkSize:      cas.MaxChunkSize * 2,
+		MaxRetries:     1,
+		RetryBaseDelay: time.Millisecond,
+	}); err != nil {
+		t.Fatalf("超出 MaxChunkSize 的协商值应被截断至 MaxChunkSize 并上传成功：%v", err)
+	}
+	wantLengths := []int64{cas.MaxChunkSize, 1024}
+	if !slices.Equal(patchLengths, wantLengths) {
+		t.Fatalf("分片长度序列 = %v，期望 %v", patchLengths, wantLengths)
+	}
 }
