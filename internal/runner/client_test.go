@@ -1129,7 +1129,7 @@ func TestCASUploadSingleInterruptedBodyRetries(t *testing.T) {
 			{
 				name:        "旧版 Server 返回 400 读取上传内容失败时重试成功",
 				firstStatus: http.StatusBadRequest,
-				firstBody:   cas.ErrReadUploadBodyText,
+				firstBody:   "读取上传内容失败",
 				wantCalls:   2,
 			},
 			{
