@@ -222,6 +222,17 @@ func TestReadErrorBody(t *testing.T) {
 	if got := readErrorBody(errReader{}); got != "" {
 		t.Errorf("读取失败时 readErrorBody = %q", got)
 	}
+	reqURL, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, "https://kiln.example.com/cas/sha256:abc?op=put&exp=1766500000&sig=SECRET_SIG_99&upload=65536_UPLOAD_TOK_88", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	echoed := `<html>502 Bad Gateway: uri=/cas/sha256:abc?op=put&amp;exp=1766500000&amp;sig=SECRET_SIG_99&amp;upload=65536_UPLOAD_TOK_88 json={"sig":"SECRET_SIG_99","upload":"65536_UPLOAD_TOK_88"}</html>`
+	scrubbed := readCASErrorBody(strings.NewReader(echoed), reqURL.URL)
+	for _, secret := range []string{"sig=", "upload=", "exp=", "SECRET_SIG_99", "65536_UPLOAD_TOK_88", "1766500000"} {
+		if strings.Contains(scrubbed, secret) {
+			t.Fatalf("readCASErrorBody 未剥离预签名敏感参数 %q：%s", secret, scrubbed)
+		}
+	}
 }
 
 type errReader struct{}

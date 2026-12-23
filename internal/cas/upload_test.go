@@ -456,6 +456,83 @@ func TestFSStoreChunkedUploadCanceledWaiterPreservesSession(t *testing.T) {
 	if err != nil || !complete || finalOff != 8 {
 		t.Fatalf("续传剩余分片 = (%d, %v, %v)，期望 (8, true, nil)", finalOff, complete, err)
 	}
+	assertNoLeakedUploadLocks(t, s)
+}
+
+func TestFSStoreChunkedUploadIndependentSessionsNeverBlockEachOther(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := &FSStore{Root: t.TempDir()}
+
+	slowPayload := []byte("slow-session-payload")
+	slowDigest := Digest(slowPayload)
+	slowID, err := s.CreateUpload(ctx, slowDigest, int64(len(slowPayload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 创建 80 个独立上传会话：按会话精确加锁时，慢会话持锁读取期间不得阻塞任何其他独立会话的查询、追加与完成
+	const peers = 80
+	type peerSession struct {
+		payload []byte
+		digest  string
+		id      string
+	}
+	sessions := make([]peerSession, peers)
+	for i := range peers {
+		p := []byte("peer-session-payload-" + strconv.Itoa(i))
+		d := Digest(p)
+		id, err := s.CreateUpload(ctx, d, int64(len(p)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions[i] = peerSession{payload: p, digest: d, id: id}
+	}
+
+	slowPaused := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	slowDone := make(chan error, 1)
+	go func() {
+		_, _, err := s.AppendUpload(ctx, slowDigest, slowID, 0, int64(len(slowPayload)), &pausedTailReader{
+			head:    slowPayload[:4],
+			tail:    slowPayload[4:],
+			onPause: func() { close(slowPaused) },
+			release: releaseSlow,
+		})
+		slowDone <- err
+	}()
+	<-slowPaused
+
+	peerCtx, cancelPeers := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancelPeers()
+	for i, ps := range sessions {
+		off, total, err := s.UploadOffset(peerCtx, ps.digest, ps.id)
+		if err != nil || off != 0 || total != int64(len(ps.payload)) {
+			close(releaseSlow)
+			t.Fatalf("慢会话暂停期间第 %d 个独立会话 UploadOffset 失败 = (%d, %d, %v)", i, off, total, err)
+		}
+		endOff, complete, err := s.AppendUpload(peerCtx, ps.digest, ps.id, 0, int64(len(ps.payload)), bytes.NewReader(ps.payload))
+		if err != nil || !complete || endOff != int64(len(ps.payload)) {
+			close(releaseSlow)
+			t.Fatalf("慢会话暂停期间第 %d 个独立会话 AppendUpload 失败 = (%d, %v, %v)", i, endOff, complete, err)
+		}
+	}
+
+	close(releaseSlow)
+	if err := <-slowDone; err != nil {
+		t.Fatalf("慢会话完成失败：%v", err)
+	}
+	assertNoLeakedUploadLocks(t, s)
+}
+
+func assertNoLeakedUploadLocks(t *testing.T, s *FSStore) {
+	t.Helper()
+	s.uploadMu.Lock()
+	n := len(s.uploadLocks)
+	s.uploadMu.Unlock()
+	if n != 0 {
+		t.Fatalf("FSStore 残留未释放的会话锁条目：%d", n)
+	}
 }
 
 func assertNoTempFiles(t *testing.T, s *FSStore, digest string) {

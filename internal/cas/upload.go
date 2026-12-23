@@ -15,10 +15,14 @@ import (
 )
 
 const (
-	uploadLockShards = 64
 	uploadTokenBytes = 16
 	uploadTokenLen   = 22
 )
+
+type uploadLockEntry struct {
+	ch   chan struct{}
+	refs int
+}
 
 var (
 	ErrUploadNotFound    = errors.New("cas: 上传会话不存在")
@@ -66,30 +70,46 @@ func ParseUploadSize(uploadID string) (int64, bool) {
 	return size, true
 }
 
-func (s *FSStore) initUploadLocks() {
-	s.uploadLocksOnce.Do(func() {
-		for i := range s.uploadLocks {
-			s.uploadLocks[i] = make(chan struct{}, 1)
-		}
-	})
+func (s *FSStore) acquireUploadEntry(key string) *uploadLockEntry {
+	s.uploadMu.Lock()
+	defer s.uploadMu.Unlock()
+	if s.uploadLocks == nil {
+		s.uploadLocks = make(map[string]*uploadLockEntry)
+	}
+	e := s.uploadLocks[key]
+	if e == nil {
+		e = &uploadLockEntry{ch: make(chan struct{}, 1)}
+		s.uploadLocks[key] = e
+	}
+	e.refs++
+	return e
 }
 
-func (s *FSStore) lockUpload(ctx context.Context, uploadID string) (func(), error) {
-	s.initUploadLocks()
-	var h uint32
-	for i := range len(uploadID) {
-		h = h*31 + uint32(uploadID[i])
+func (s *FSStore) releaseUploadEntry(key string, e *uploadLockEntry) {
+	s.uploadMu.Lock()
+	defer s.uploadMu.Unlock()
+	e.refs--
+	if e.refs == 0 {
+		delete(s.uploadLocks, key)
 	}
-	ch := s.uploadLocks[h%uploadLockShards]
+}
+
+func (s *FSStore) lockUpload(ctx context.Context, key string) (func(), error) {
+	e := s.acquireUploadEntry(key)
 	select {
 	case <-ctx.Done():
+		s.releaseUploadEntry(key, e)
 		return nil, ctx.Err()
-	case ch <- struct{}{}:
+	case e.ch <- struct{}{}:
 		if err := ctx.Err(); err != nil {
-			<-ch
+			<-e.ch
+			s.releaseUploadEntry(key, e)
 			return nil, err
 		}
-		return func() { <-ch }, nil
+		return func() {
+			<-e.ch
+			s.releaseUploadEntry(key, e)
+		}, nil
 	}
 }
 
@@ -155,7 +175,7 @@ func (s *FSStore) UploadOffset(ctx context.Context, digest, uploadID string) (of
 	if err != nil {
 		return 0, 0, err
 	}
-	unlock, err := s.lockUpload(ctx, uploadID)
+	unlock, err := s.lockUpload(ctx, uploadPath)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -176,7 +196,7 @@ func (s *FSStore) AbortUpload(ctx context.Context, digest, uploadID string) erro
 	if err != nil {
 		return err
 	}
-	unlock, err := s.lockUpload(ctx, uploadID)
+	unlock, err := s.lockUpload(ctx, uploadPath)
 	if err != nil {
 		return err
 	}
@@ -194,7 +214,7 @@ func (s *FSStore) AppendUpload(ctx context.Context, digest, uploadID string, off
 	if err != nil {
 		return 0, false, err
 	}
-	unlock, err := s.lockUpload(ctx, uploadID)
+	unlock, err := s.lockUpload(ctx, uploadPath)
 	if err != nil {
 		return 0, false, err
 	}

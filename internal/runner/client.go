@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
@@ -18,8 +21,14 @@ import (
 
 const (
 	maxErrorBody            = 1024
+	maxRawErrorBody         = maxErrorBody * 4
 	defaultUploadRetryDelay = 500 * time.Millisecond
 	maxUploadRetryDelay     = 15 * time.Second
+)
+
+var (
+	casErrorURLQueryRe = regexp.MustCompile(`(?i)(https?://[^\s"'<>?]+|/[^\s"'<>?]*cas/[^\s"'<>?]+)\?[^\s"'<>]*`)
+	casErrorParamRe    = regexp.MustCompile(`(?i)(?:[?&]|&amp;|%3f|%26|\b)(?:sig|signature|upload|exp|token|x-amz-[a-z0-9-]+)(?:=|%3d)[^\s"'<>&#]*`)
 )
 
 type casHTTPError struct {
@@ -110,7 +119,7 @@ func casPutSection(ctx context.Context, c *runnerkit.Client, u string, r io.Read
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusMultipleChoices {
-		return &casHTTPError{Status: resp.StatusCode, Body: readErrorBody(resp.Body)}
+		return &casHTTPError{Status: resp.StatusCode, Body: readCASErrorBody(resp.Body, req.URL)}
 	}
 	return nil
 }
@@ -403,7 +412,7 @@ func casCreateUpload(ctx context.Context, c *runnerkit.Client, u string, totalSi
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusMultipleChoices {
-		return "", false, &casHTTPError{Status: resp.StatusCode, Body: readErrorBody(resp.Body)}
+		return "", false, &casHTTPError{Status: resp.StatusCode, Body: readCASErrorBody(resp.Body, req.URL)}
 	}
 	if resp.Header.Get(cas.HeaderUploadComplete) == cas.UploadCompleteValue {
 		return "", true, nil
@@ -433,7 +442,7 @@ func casQueryUpload(ctx context.Context, c *runnerkit.Client, u, uploadID string
 		return 0, false, false, nil
 	}
 	if resp.StatusCode >= http.StatusMultipleChoices {
-		return 0, false, false, &casHTTPError{Status: resp.StatusCode, Body: readErrorBody(resp.Body)}
+		return 0, false, false, &casHTTPError{Status: resp.StatusCode, Body: readCASErrorBody(resp.Body, req.URL)}
 	}
 	if resp.Header.Get(cas.HeaderUploadComplete) == cas.UploadCompleteValue {
 		return totalSize, true, true, nil
@@ -477,7 +486,7 @@ func casPatchUpload(
 		hasOffset := resp.Header.Get(cas.HeaderUploadOffset) != ""
 		resumable := resp.StatusCode == http.StatusNotFound ||
 			((resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusConflict) && hasOffset)
-		return offset, false, &casHTTPError{Status: resp.StatusCode, Body: readErrorBody(resp.Body), Resumable: resumable}
+		return offset, false, &casHTTPError{Status: resp.StatusCode, Body: readCASErrorBody(resp.Body, req.URL), Resumable: resumable}
 	}
 	if resp.StatusCode == http.StatusCreated || resp.Header.Get(cas.HeaderUploadComplete) == cas.UploadCompleteValue {
 		return totalSize, true, nil
@@ -554,7 +563,7 @@ func casGet(ctx context.Context, c *runnerkit.Client, u string) (io.ReadCloser, 
 		return nil, hideURL(err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		msg := readErrorBody(resp.Body)
+		msg := readCASErrorBody(resp.Body, req.URL)
 		_ = resp.Body.Close()
 		return nil, fmt.Errorf("下载失败：HTTP %d %s", resp.StatusCode, msg)
 	}
@@ -562,9 +571,51 @@ func casGet(ctx context.Context, c *runnerkit.Client, u string) (io.ReadCloser, 
 }
 
 func readErrorBody(r io.Reader) string {
-	b, err := io.ReadAll(io.LimitReader(r, maxErrorBody))
+	return readCASErrorBody(r, nil)
+}
+
+func readCASErrorBody(r io.Reader, u *url.URL) string {
+	b, err := io.ReadAll(io.LimitReader(r, maxRawErrorBody))
 	if err != nil && len(b) == 0 {
 		return ""
 	}
-	return strings.TrimSpace(string(b))
+	s := sanitizeCASErrorText(strings.TrimSpace(string(b)), u)
+	if len(s) > maxErrorBody {
+		s = s[:maxErrorBody]
+		for len(s) > 0 && !utf8.ValidString(s) {
+			s = s[:len(s)-1]
+		}
+	}
+	return s
+}
+
+func sanitizeCASErrorText(s string, u *url.URL) string {
+	if s == "" {
+		return ""
+	}
+	if u != nil {
+		if u.RawQuery != "" {
+			for _, full := range []string{u.String(), u.RequestURI()} {
+				s = strings.ReplaceAll(s, full, u.Path)
+				s = strings.ReplaceAll(s, html.EscapeString(full), u.Path)
+				s = strings.ReplaceAll(s, url.QueryEscape(full), u.Path)
+			}
+		}
+		for k, vals := range u.Query() {
+			if strings.EqualFold(k, "op") || strings.EqualFold(k, "filename") {
+				continue
+			}
+			for _, v := range vals {
+				if len(v) < 8 {
+					continue
+				}
+				s = strings.ReplaceAll(s, v, "[redacted]")
+				s = strings.ReplaceAll(s, html.EscapeString(v), "[redacted]")
+				s = strings.ReplaceAll(s, url.QueryEscape(v), "[redacted]")
+			}
+		}
+	}
+	s = casErrorURLQueryRe.ReplaceAllString(s, "$1")
+	s = casErrorParamRe.ReplaceAllString(s, "[redacted]")
+	return s
 }
