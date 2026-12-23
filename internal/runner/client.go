@@ -119,7 +119,9 @@ func casPutSection(ctx context.Context, c *runnerkit.Client, u string, r io.Read
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusMultipleChoices {
-		return &casHTTPError{Status: resp.StatusCode, Body: readCASErrorBody(resp.Body, req.URL)}
+		body := readCASErrorBody(resp.Body, req.URL)
+		resumable := resp.StatusCode == http.StatusBadRequest && body == cas.ErrReadUploadBodyText
+		return &casHTTPError{Status: resp.StatusCode, Body: body, Resumable: resumable}
 	}
 	return nil
 }

@@ -237,7 +237,7 @@ func (s *Server) casAppendError(ctx context.Context, w http.ResponseWriter, dige
 	}
 	if readErr != nil || errors.Is(err, io.ErrUnexpectedEOF) {
 		w.Header().Set(cas.HeaderUploadOffset, strconv.FormatInt(persistedOffset, 10))
-		http.Error(w, "读取上传内容失败", http.StatusBadRequest)
+		http.Error(w, cas.ErrReadUploadBodyText, http.StatusBadRequest)
 		return
 	}
 	s.casServerError(w, "写入对象", digest, err)
@@ -294,7 +294,7 @@ func (s *Server) casPutError(w http.ResponseWriter, digest string, readErr, err 
 			http.Error(w, "对象超过上限", http.StatusRequestEntityTooLarge)
 			return
 		}
-		http.Error(w, "读取上传内容失败", http.StatusBadRequest)
+		http.Error(w, cas.ErrReadUploadBodyText, http.StatusRequestTimeout)
 	case pathErr || linkErr:
 		s.casServerError(w, "写入对象", digest, err)
 	default:

@@ -28,12 +28,13 @@ const (
 	DefaultChunkSize = 32 << 20
 	MaxChunkSize     = 64 << 20
 
-	UploadQueryParam     = "upload"
-	HeaderUploadID       = "Upload-ID"
-	HeaderUploadLength   = "Upload-Length"
-	HeaderUploadOffset   = "Upload-Offset"
-	HeaderUploadComplete = "Upload-Complete"
-	UploadCompleteValue  = "true"
+	UploadQueryParam      = "upload"
+	HeaderUploadID        = "Upload-ID"
+	HeaderUploadLength    = "Upload-Length"
+	HeaderUploadOffset    = "Upload-Offset"
+	HeaderUploadComplete  = "Upload-Complete"
+	UploadCompleteValue   = "true"
+	ErrReadUploadBodyText = "读取上传内容失败"
 )
 
 // maxJSONSize 是 ReadJSON 读取的对象大小上限。

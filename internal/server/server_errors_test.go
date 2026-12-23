@@ -197,7 +197,7 @@ func TestCASAppendTruncatedBodyReturns400WithOffset(t *testing.T) {
 	}
 }
 
-// TestCASPutError：上传失败按原因分类：请求体超过上限 413，读取请求体失败和 digest 不符 400，磁盘错误 500（只写日志）。
+// TestCASPutError：上传失败按原因分类：请求体超过上限 413，读取请求体中断 408，digest 不符 400，磁盘错误 500（只写日志）。
 func TestCASPutError(t *testing.T) {
 	t.Parallel()
 	pathErr := &fs.PathError{Op: "open", Path: "/srv/kiln-data/cas/x", Err: fs.ErrPermission}
@@ -208,7 +208,7 @@ func TestCASPutError(t *testing.T) {
 		logged       bool
 	}{
 		{"超过上限", &http.MaxBytesError{Limit: 1}, &http.MaxBytesError{Limit: 1}, http.StatusRequestEntityTooLarge, false},
-		{"请求体中断", io.ErrUnexpectedEOF, io.ErrUnexpectedEOF, http.StatusBadRequest, false},
+		{"请求体中断", io.ErrUnexpectedEOF, io.ErrUnexpectedEOF, http.StatusRequestTimeout, false},
 		{"digest 不符", nil, errors.New("内容的 digest 为 a，与声明的 b 不一致"), http.StatusBadRequest, false},
 		{"磁盘错误", nil, fmt.Errorf("写入：%w", pathErr), http.StatusInternalServerError, true},
 		{"改名失败", nil, &os.LinkError{Op: "rename", Old: "/srv/a", New: "/srv/b", Err: fs.ErrPermission}, http.StatusInternalServerError, true},

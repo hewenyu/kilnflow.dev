@@ -1107,3 +1107,160 @@ func TestCASUploadChunkSizeBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestCASUploadSingleInterruptedBodyRetries(t *testing.T) {
+	t.Parallel()
+	data, digest, file := writeTestArtifact(t, 256)
+
+	for _, chunkSize := range []int64{cas.DefaultChunkSize, 0} {
+		for _, tc := range []struct {
+			name        string
+			firstStatus int
+			firstBody   string
+			wantErr     bool
+			wantCalls   int
+		}{
+			{
+				name:        "新版 Server 返回 408 读取中断时重试成功",
+				firstStatus: http.StatusRequestTimeout,
+				firstBody:   cas.ErrReadUploadBodyText,
+				wantCalls:   2,
+			},
+			{
+				name:        "旧版 Server 返回 400 读取上传内容失败时重试成功",
+				firstStatus: http.StatusBadRequest,
+				firstBody:   cas.ErrReadUploadBodyText,
+				wantCalls:   2,
+			},
+			{
+				name:        "网关限流返回 429 时重试成功",
+				firstStatus: http.StatusTooManyRequests,
+				firstBody:   "rate limited",
+				wantCalls:   2,
+			},
+			{
+				name:        "确定性 400 摘要不符只请求 1 次立即失败",
+				firstStatus: http.StatusBadRequest,
+				firstBody:   "内容的 digest 为 sha256:bad，与声明的不一致",
+				wantErr:     true,
+				wantCalls:   1,
+			},
+		} {
+			label := tc.name
+			if chunkSize == 0 {
+				label += "（chunk_size=0）"
+			}
+			t.Run(label, func(t *testing.T) {
+				t.Parallel()
+				var mu sync.Mutex
+				calls := 0
+				var stored []byte
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPut {
+						http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+						return
+					}
+					body, _ := io.ReadAll(r.Body)
+					mu.Lock()
+					calls++
+					n := calls
+					mu.Unlock()
+					if n == 1 {
+						http.Error(w, tc.firstBody, tc.firstStatus)
+						return
+					}
+					mu.Lock()
+					stored = body
+					mu.Unlock()
+					w.WriteHeader(http.StatusCreated)
+				}))
+				t.Cleanup(srv.Close)
+
+				c := runnerkit.NewClient(srv.URL, 1, nil)
+				err := casUpload(t.Context(), c, casUploadOptions{
+					URL:            "/cas/" + digest + "?sig=s",
+					File:           file,
+					ChunkSize:      chunkSize,
+					MaxRetries:     transferAttempts,
+					RetryBaseDelay: time.Millisecond,
+				})
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("casUpload err = %v，wantErr = %v", err, tc.wantErr)
+				}
+				mu.Lock()
+				gotCalls := calls
+				gotStored := stored
+				mu.Unlock()
+				if gotCalls != tc.wantCalls {
+					t.Fatalf("PUT 请求次数 = %d，期望 %d", gotCalls, tc.wantCalls)
+				}
+				if !tc.wantErr && !slices.Equal(gotStored, data) {
+					t.Fatalf("落盘内容不符：len=%d", len(gotStored))
+				}
+			})
+		}
+	}
+}
+
+func TestCASUploadPatchTruncated400WithOffsetResumes(t *testing.T) {
+	t.Parallel()
+	data, digest, file := writeTestArtifact(t, 8)
+	fs := newFakeServer(t)
+	c := runnerkit.NewClient(fs.URL(), 1, nil)
+	putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
+
+	var mu sync.Mutex
+	truncatedOnce := false
+	var patchOffsets []int64
+	fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+		mu.Lock()
+		patchOffsets = append(patchOffsets, off)
+		if !truncatedOnce && off == 0 {
+			truncatedOnce = true
+			mu.Unlock()
+			// 模拟网关在首片 4 字节传输到 2 字节时截断请求体：服务端返回真实 HTTP 400 与 Upload-Offset: 2
+			persisted, _, err := fs.casUploads.AppendUpload(r.Context(), d, uploadID, 0, r.ContentLength, io.LimitReader(r.Body, 2))
+			_, _ = io.Copy(io.Discard, r.Body)
+			if !errors.Is(err, io.ErrUnexpectedEOF) || persisted != 2 {
+				http.Error(w, "unexpected append result", http.StatusInternalServerError)
+				return true
+			}
+			fs.mu.Lock()
+			fs.patchBytes += persisted
+			fs.mu.Unlock()
+			w.Header().Set(cas.HeaderUploadOffset, "2")
+			http.Error(w, cas.ErrReadUploadBodyText, http.StatusBadRequest)
+			return true
+		}
+		mu.Unlock()
+		return false
+	}
+
+	if err := casUpload(t.Context(), c, casUploadOptions{
+		URL:            putURL,
+		File:           file,
+		ChunkSize:      4,
+		MaxRetries:     transferAttempts,
+		RetryBaseDelay: time.Millisecond,
+	}); err != nil {
+		t.Fatalf("带 Upload-Offset 的 400 截断响应应按断点恢复成功：%v", err)
+	}
+
+	wantMethods := []string{http.MethodPost, http.MethodPatch, http.MethodHead, http.MethodPatch, http.MethodPatch}
+	if gotMethods := fs.casRequestMethods(); !slices.Equal(gotMethods, wantMethods) {
+		t.Fatalf("请求方法序列 = %v，期望 %v", gotMethods, wantMethods)
+	}
+	wantOffsets := []int64{0, 2, 6}
+	if !slices.Equal(patchOffsets, wantOffsets) {
+		t.Fatalf("PATCH 偏移序列 = %v，期望 %v", patchOffsets, wantOffsets)
+	}
+	fs.mu.Lock()
+	written := fs.patchBytes
+	fs.mu.Unlock()
+	if written != int64(len(data)) {
+		t.Fatalf("服务端累计写入字节 = %d，期望恰好 %d", written, len(data))
+	}
+	if got, ok := fs.blob(digest); !ok || !slices.Equal(got, data) {
+		t.Fatalf("产物内容不符：ok=%v", ok)
+	}
+}
