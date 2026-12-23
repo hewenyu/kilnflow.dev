@@ -41,8 +41,15 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-// TestHandleCASServerErrors：Server 写入或读取对象失败（磁盘错误、数据库错误）时返回 500 并写日志，
-// 响应中不含数据目录的路径和数据库的错误详情。
+func (l *lockedBuffer) Take() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := l.b.String()
+	l.b.Reset()
+	return out
+}
+
+// TestHandleCASServerErrors：Server 读写 CAS 遇到磁盘错误时返回 500 并写日志，响应中不含数据目录路径。
 func TestHandleCASServerErrors(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -86,20 +93,74 @@ func TestHandleCASServerErrors(t *testing.T) {
 			t.Fatalf("%s 磁盘错误：HTTP %d %q，期望 500 且不含路径", tc.method, code, body)
 		}
 	}
+}
 
-	// 数据库不可用：记录对象失败
+// TestHandleCASDatabaseErrors：CAS 目录正常可用但数据库不可用时，PUT、分片建会话 POST、分片追加 PATCH 及已有对象刷新
+// 均返回 500（不含数据库错误详情）、各自记录对应日志且不产生磁盘副作用。
+func TestHandleCASDatabaseErrors(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	var logs lockedBuffer
+	s.log = slog.New(slog.NewTextHandler(&logs, nil))
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+
+	activeData := []byte("active-session-patch")
+	activeDigest := cas.Digest(activeData)
+	activeID, err := s.cas.CreateUpload(t.Context(), activeDigest, int64(len(activeData)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	existingData := []byte("existing-on-disk")
+	existingDigest := cas.Digest(existingData)
+	if _, err := s.cas.Put(t.Context(), existingDigest, bytes.NewReader(existingData)); err != nil {
+		t.Fatal(err)
+	}
+
 	s.Close()
-	code, body = do(t, http.MethodPut, putURL, bytes.NewReader(content), nil)
-	if code != http.StatusInternalServerError || strings.Contains(body, "closed") {
-		t.Fatalf("数据库不可用：HTTP %d %q，期望 500 且不含错误详情", code, body)
+	_ = logs.Take()
+
+	assertDBError := func(name, method, url string, body io.Reader, header map[string]string, wantLog string) {
+		t.Helper()
+		code, respBody := do(t, method, url, body, header)
+		if code != http.StatusInternalServerError || strings.Contains(respBody, "closed") {
+			t.Fatalf("%s：HTTP %d %q，期望 500 且不含错误详情", name, code, respBody)
+		}
+		if out := logs.Take(); !strings.Contains(out, wantLog) {
+			t.Fatalf("%s 应单独记录 %q：%s", name, wantLog, out)
+		}
 	}
-	code, body = do(t, http.MethodPost, putURL, nil, map[string]string{cas.HeaderUploadLength: "10"})
-	if code != http.StatusInternalServerError || strings.Contains(body, "closed") {
-		t.Fatalf("分片建会话数据库不可用：HTTP %d %q，期望 500 且不含错误详情", code, body)
+
+	putContent := []byte("hello kiln")
+	putDigest := cas.Digest(putContent)
+	putURL := srv.URL + s.keys.CASURL(auth.CASOpPut, putDigest, time.Minute)
+	assertDBError("PUT", http.MethodPut, putURL, bytes.NewReader(putContent), nil, "CAS 记录对象失败")
+	if has, err := s.cas.Has(t.Context(), putDigest); err != nil || has {
+		t.Fatalf("PUT 数据库失败后不应写入对象：has=%v, err=%v", has, err)
 	}
-	if !strings.Contains(logs.String(), "CAS 记录对象失败") {
-		t.Fatalf("数据库错误应记录日志：%s", logs.String())
+
+	postDigest := cas.Digest([]byte("brand-new-chunked-object"))
+	postURL := srv.URL + s.keys.CASURL(auth.CASOpPut, postDigest, time.Minute)
+	assertDBError("分片建会话 POST", http.MethodPost, postURL, nil, map[string]string{cas.HeaderUploadLength: "24"}, "CAS 记录对象失败")
+	var tempFiles []string
+	if err := s.cas.Walk(t.Context(), func(o cas.Object) error {
+		if o.Digest == "" && !strings.Contains(o.Path, activeID) {
+			tempFiles = append(tempFiles, o.Path)
+		}
+		return nil
+	}); err != nil || len(tempFiles) != 0 {
+		t.Fatalf("分片建会话数据库失败后不应创建临时文件：err=%v, temps=%v", err, tempFiles)
 	}
+
+	activeURL := srv.URL + s.keys.CASURL(auth.CASOpPut, activeDigest, time.Minute) + "&upload=" + activeID
+	assertDBError("分片追加 PATCH", http.MethodPatch, activeURL, strings.NewReader("active"), map[string]string{cas.HeaderUploadOffset: "0"}, "CAS 记录对象失败")
+	if off, _, err := s.cas.UploadOffset(t.Context(), activeDigest, activeID); err != nil || off != 0 {
+		t.Fatalf("分片追加数据库失败后会话偏移 = (%d, %v)，期望仍为 0", off, err)
+	}
+
+	existingURL := srv.URL + s.keys.CASURL(auth.CASOpPut, existingDigest, time.Minute)
+	assertDBError("已有对象 POST", http.MethodPost, existingURL, nil, map[string]string{cas.HeaderUploadLength: "16"}, "CAS 读取对象失败")
+	assertDBError("已有对象 HEAD", http.MethodHead, existingURL+"&upload=16_"+strings.Repeat("b", 22), nil, nil, "CAS 读取对象失败")
 }
 
 func TestCASAppendTruncatedBodyReturns400WithOffset(t *testing.T) {
