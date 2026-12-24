@@ -147,10 +147,8 @@ func gitConfigCount(s string) (int, bool) {
 	return n, true
 }
 
-// maxGitConfigCountDigits 是 INT_MAX（2147483647）的位数：更长的（去掉前导 0 之后）一定超过它。
-const maxGitConfigCountDigits = 10
+const maxGitConfigCountDigits = len("2147483647")
 
-// gitExecMirrorDir 是 host 上 git exec 镜像在 attempt 目录中的目录名的前缀（git-exec-<n>，每个真实的 exec 目录一个）。
 const gitExecMirrorDir = "git-exec"
 
 // buildGitExecMirror 在 dir 建 src（git 的 exec 目录）的镜像：其中的文件逐个符号链接（子模块等要用到 git-sh-i18n 之类的

@@ -65,16 +65,14 @@ type Result struct {
 	LeaseLost bool
 }
 
-// Failed 返回把这次结果改判为失败的结果：只改 outcome、错误分类和说明，提交本身的内容（报告、交付、Agent 版本、
-// 模型、摘要、Orca 关联）保持不变。任务类型的 Finish 按业务结论改判时使用。
+// Failed 仅改写 outcome、错误分类与说明，保留原始提交事实字段。
 func (r Result) Failed(class, msg string) Result {
 	r.Outcome, r.ErrClass, r.Message = store.OutcomeFailed, class, msg
 	return r
 }
 
-// keepSubmission 返回 fin，其中属于提交本身的字段（摘要、Orca 关联、Agent 版本和模型）取自原始结果 sub：这些是
-// "这次 Complete 请求"的事实，不是任务类型的业务结论，Finish 返回什么都不改变它们（结果重放按摘要判断，PLAN #33.6）。
-func keepSubmission(fin, sub Result) Result {
+// PLAN #33.6
+func preserveSubmissionFacts(fin, sub Result) Result {
 	fin.Digest, fin.Orca, fin.AgentVersion, fin.AgentModel = sub.Digest, sub.Orca, sub.AgentVersion, sub.AgentModel
 	return fin
 }
@@ -140,7 +138,7 @@ type TaskType interface {
 	Claimed(ctx context.Context, tx pgx.Tx, t *Task, r *Runner) error
 	// Finish 按结果规则（PLAN #30.6）处理 Runner 提交或 Server 判定的结果，返回最终的结果：例如审计的结论决定成功还是失败、
 	// 保存报告和 PR review 意图；开发的交付由 aidev 推进。在结束任务的事务中调用，attempt 是当前的那次领取。返回值中的
-	// 摘要、Orca 关联、Agent 版本和模型不起作用（finishTask 总是用提交的值，见 keepSubmission）；改判失败用 Result.Failed。
+	// 摘要、Orca 关联、Agent 版本和模型不起作用（finishTask 总是用提交的值，见 preserveSubmissionFacts）；改判失败用 Result.Failed。
 	Finish(ctx context.Context, tx pgx.Tx, t *Task, a *Attempt, res Result) (Result, error)
 	// AfterFinish 是请求进入终态时类型特有的结束钩子（通知合并队列、aidev 等），在同一事务中调用。
 	AfterFinish(ctx context.Context, tx pgx.Tx, r *Request) error

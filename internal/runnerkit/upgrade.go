@@ -231,9 +231,7 @@ func (u *Upgrader) TrialRetry(err error, now time.Time) bool {
 	return NetworkError(err) && now.Sub(u.started) < trialTimeout
 }
 
-// TrialContext 返回试用期间的请求用的 context：试用的新版本在启动后 trialTimeout 到期时取消进行中的请求（认证、第一次
-// Acquire），响应头到了、正文一直不结束时也不会一直等下去（独立审查发现）；之后的错误按超过试用期限退出、由启动器计次。
-// 不是试用版本时返回 ctx。
+// TrialContext 返回试用期请求的截止 context（非试用版本直接返回 ctx），超时后取消在途请求交由启动器计次。
 func (u *Upgrader) TrialContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if !u.Trial() {
 		return ctx, func() {}
@@ -313,18 +311,13 @@ func (u *Upgrader) prune() {
 		return
 	}
 	defer unlock()
-	if keep, ok := u.keepVersions(); ok {
+	if keep, ok := u.keepVersionsLocked(); ok {
 		u.pruneVersions(keep...)
 	}
 }
 
-// keepVersions 返回本地要保留的版本（调用方持有 mu）：本进程的版本、已经下载好等待切换的版本，以及 state.json 中的
-// current、previous、正在试的版本。目标换了几次、或者一直不切换（前台运行、旧的服务入口只下载不切换）时，之前下载的
-// 版本在下一次下载完成时删掉，磁盘占用有上限（独立审查发现）。
-//
-// state.json 总是重新读磁盘上的（调用方持有布局锁），不用 u.boot：不经过启动器运行时（前台 run、旧的服务入口）没有
-// u.boot，但同一个数据目录的服务启动器仍按它启动（U2）；经过启动器运行时期间也可能执行了 service install。读不出（损坏、已安装启动器却没有 state.json）时返回 false，调用方不删除任何版本。
-func (u *Upgrader) keepVersions() ([]string, bool) {
+// keepVersionsLocked 读取磁盘 state.json（不依赖 u.boot，防止后台 service install 变更）并汇总须保留的版本；读取失败返回 false 跳过清理。
+func (u *Upgrader) keepVersionsLocked() ([]string, bool) {
 	keep := []string{u.version, u.ready, u.target}
 	var b *BootState
 	st, err := u.l.load()

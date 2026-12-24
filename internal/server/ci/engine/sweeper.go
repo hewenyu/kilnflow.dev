@@ -65,7 +65,7 @@ func (e *Engine) RunSweeper(ctx context.Context) {
 func (e *Engine) ExtendLeasesOnStartup(ctx context.Context) error {
 	window := 2 * e.cfg.LeaseTTL
 	// 这个截止时间只表示 Server 启动后的本地保护窗口，与数据库的时间列无关，两端都必须用 Server 本地时钟比较。
-	e.timeoutsFrom.Store(time.Now().Add(window).UnixNano())
+	e.timeoutsFromUnixNano.Store(time.Now().Add(window).UnixNano())
 	_, err := e.db.Exec(ctx, `UPDATE jobs SET lease_expires_at = greatest(lease_expires_at, now() + make_interval(secs => $1))
 		WHERE `+locallyLeasedJobs, window.Seconds())
 	return err
@@ -209,7 +209,7 @@ func (e *Engine) sweepExpiredLeases(ctx context.Context, stage string) (bool, er
 // spec 中没有 timeout_minutes（或不是正数）时按 workflow.DefaultTimeoutMinutes 计算。
 // Server 启动后的 2 × lease_ttl 内不判定（见 ExtendLeasesOnStartup）。
 func (e *Engine) sweepTimeouts(ctx context.Context, stage string) (bool, error) {
-	if time.Now().UnixNano() < e.timeoutsFrom.Load() {
+	if time.Now().UnixNano() < e.timeoutsFromUnixNano.Load() {
 		return false, nil
 	}
 	ids, err := store.QueryIDs(ctx, e.db, `SELECT id FROM jobs WHERE `+timedOutJobs+` LIMIT $3`,

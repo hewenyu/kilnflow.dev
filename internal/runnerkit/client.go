@@ -20,27 +20,18 @@ import (
 )
 
 const (
-	// tokenRefreshMargin 是 access token 过期前提前刷新的时间。
-	tokenRefreshMargin = time.Minute
-	// retryInitialDelay / retryMaxDelay 是 Retry 的退避区间。
-	retryInitialDelay = 500 * time.Millisecond
-	retryMaxDelay     = 15 * time.Second
-	// maxIdleConnsPerHost 是与 Server 之间保持的空闲连接数（日志、心跳、上传可能同时进行）。
-	maxIdleConnsPerHost = 16
-	// idleConnTimeout 是空闲连接的保持时间。
-	idleConnTimeout = 90 * time.Second
-	// responseHeaderTimeout 是等待响应头的时间上限。必须大于 Acquire 长轮询的等待时间
-	// （AcquireWaitSeconds），否则没有任务时长轮询总会超时。
-	responseHeaderTimeout = 60 * time.Second
-	// authRPCTimeout 是一次认证 RPC 的总超时：Server 长时间不回时按失败重试，不会一直占着 single-flight。
-	authRPCTimeout = 30 * time.Second
-	// maxRedirects 是允许的最大重定向次数（与 net/http 的默认值一致）。
-	maxRedirects = 10
+	tokenRefreshMargin    = time.Minute
+	retryInitialDelay     = 500 * time.Millisecond
+	retryMaxDelay         = 15 * time.Second
+	maxIdleConnsPerHost   = 16
+	idleConnTimeout       = 90 * time.Second
+	responseHeaderTimeout = (AcquireWaitSeconds + 35) * time.Second
+	authRPCTimeout        = 30 * time.Second
+	maxRedirects          = 10
 )
 
 // Acquire 长轮询与失败退避（两种 Runner 的领取循环共用）。
 const (
-	// AcquireWaitSeconds 是 Acquire 长轮询的等待时间。
 	AcquireWaitSeconds = 25
 	// AcquireBackoffMin / AcquireBackoffMax 是 Acquire 失败后的退避区间。
 	AcquireBackoffMin = time.Second

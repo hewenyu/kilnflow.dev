@@ -128,10 +128,8 @@ func installSystemd(ctx context.Context, name, content string) (string, error) {
 	return unit + "（无人登录时也运行需要执行一次：sudo loginctl enable-linger " + os.Getenv("USER") + "）", nil
 }
 
-// systemdInstallCmds 是安装 systemd 用户服务时依次执行的 systemctl 参数：重新加载 unit、开机启动，并重启服务。
-// 已经在运行的旧服务（迁移到启动器，PLAN #27.7"首次迁移"）只 enable --now 不会重启，原来的进程继续运行、不经过启动器，
-// 自动升级不生效（独立审查发现）。restart 用 --no-block：停止时 Runner 会等正在执行的 job 结束（TimeoutStopSec），
-// 不在这里等。没有运行时 restart 等同于 start。
+// systemdInstallCmds 返回安装用户服务的 systemctl 参数：systemd 的 enable --now 不重启已在运行的服务，
+// 故显式 restart --no-block（停止时 Runner 等待在途 job，不在此阻塞）。
 func systemdInstallCmds(name string) [][]string {
 	return [][]string{{"--user", "daemon-reload"}, {"--user", "enable", name}, {"--user", "restart", "--no-block", name}}
 }

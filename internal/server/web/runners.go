@@ -483,30 +483,24 @@ type enrollReveal struct {
 	expires    time.Time
 }
 
-// enrollReveals 保存最近生成的注册令牌，键是生成者和生成表单的请求 ID。令牌只在第一次打开展示页时返回，之后清空；
-// 条目保留到令牌过期后 revealKeep，用于显示令牌的状态。
+// enrollReveals 保存最近生成的注册令牌：gen 串行化生成防并发重复提交，mu 保护 m。
 type enrollReveals struct {
-	// gen 串行化"检查是否已生成 → 生成 → 保存"（见 ensure）：并发重复提交同一个表单时只生成一个令牌。
 	gen sync.Mutex
 	mu  sync.Mutex
 	m   map[string]*enrollReveal
 }
 
-// revealKey 是条目的键：不同用户即使用了相同的请求 ID 也互不影响。
 func revealKey(id, login string) string { return login + "\x00" + id }
 
 const (
-	// enrollCreateTimeout 是生成一个注册令牌（写入令牌和审计）的最长时间，不受请求取消影响。
 	enrollCreateTimeout = time.Minute
 	revealKeep          = time.Hour
-	// maxReveals 是内存中保存的条目上限，超过时先清理最早生成的。
-	maxReveals = 256
+	maxReveals          = 256
 )
 
 func newEnrollReveals() *enrollReveals { return &enrollReveals{m: map[string]*enrollReveal{}} }
 
-// prune 清理过期的条目；调用方持有锁。
-func (s *enrollReveals) prune(now time.Time) {
+func (s *enrollReveals) pruneLocked(now time.Time) {
 	for id, v := range s.m {
 		if now.After(v.expires.Add(revealKeep)) {
 			delete(s.m, id)
@@ -523,7 +517,6 @@ func (s *enrollReveals) prune(now time.Time) {
 	}
 }
 
-// has 判断 login 是否已经用请求 ID id 生成过令牌。
 func (s *enrollReveals) has(id, login string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -533,7 +526,7 @@ func (s *enrollReveals) has(id, login string) bool {
 func (s *enrollReveals) put(id string, v *enrollReveal) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.prune(time.Now())
+	s.pruneLocked(time.Now())
 	s.m[revealKey(id, v.login)] = v
 }
 

@@ -120,8 +120,7 @@ func (p *pass) autoEnqueueOne(ctx context.Context, pr int) (bool, error) {
 		return false, nil
 	}
 	// 先加 label 再入队：入队后执行者看到没有 label 会当成被去掉而出队。label 产生的 webhook 也会入队（幂等）。
-	// 已经有 label 但不在队列中（上一次加 label 的响应丢失、label 的 webhook 也没有送到，或者 webhook 还没处理）：
-	// 不再加，直接入队（独立审查发现：以前把"有 label"当成已经入队，丢掉候选，PR 永远停在队列之外）
+	// 若已有 label 但不在队列中（如上次加 label 响应丢失），直接入队而不重复加 label。
 	if !pull.HasLabel(Label) {
 		if err := p.f.AddLabel(ctx, pr, Label); err != nil {
 			return false, fmt.Errorf("给 PR #%d 加 %s：%w", pr, Label, err)
@@ -145,14 +144,8 @@ func (p *pass) autoEnqueueOne(ctx context.Context, pr int) (bool, error) {
 	return added, err
 }
 
-// removedBefore 判断 head 是否被移出过队列（用户手动移除、验证没有通过等）：被移出过的不再自动入队，推送新的 commit
-// 或手动入队。removed 是这个 PR 被移出时记录的 head。队列更新分支产生的 merge commit（两个父提交，其中一个是被移出的
-// head）同样算被移出过：用户在更新分支期间移出时记录的是旧 head，新 head 由 Kiln 推送，不是用户的新 commit（独立审查发现）。
-// 用户自己把默认分支合并进来的 commit 也会被这样算进去，只是不自动入队（手动入队不受影响）。
-//
-// 父提交一条只看 parentRule（因为冲突交回 AI 开发而移出的 head 除外，PLAN #29.5）：AI 解决冲突时把默认分支合并进被移出的
-// head，产生的正是这种 merge commit，它是返修的结果，验证通过后要重新入队；同一个 head 被移出过（removed）仍然适用，
-// 冲突的 head 不会被反复加入再移出。
+// removedBefore 判断 head 是否被移出过队列（PLAN #29.5）：队列更新分支生成的 merge commit 命中 parentRule 同样视作已移出，
+// 因冲突交回 AI 开发的 head 不进 parentRule 以便返修后重新入队。
 func (p *pass) removedBefore(ctx context.Context, head string, removed, parentRule []string) (bool, error) {
 	if slices.Contains(removed, head) {
 		return true, nil

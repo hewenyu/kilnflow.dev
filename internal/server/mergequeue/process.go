@@ -506,7 +506,7 @@ func (p *pass) loadRuns(ctx context.Context, s *snapshot, pr int, head string) e
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck // 只读事务，提交后回滚是空操作
+	defer func() { _ = tx.Rollback(ctx) }()
 	var all []store.Verification
 	for _, src := range p.s.verifications {
 		list, err := src(ctx, tx, p.repo.ID, pr, head, s.Pull.BaseRef, withJobs)
@@ -753,18 +753,12 @@ func (p *pass) finishMerged(ctx context.Context, e *Entry, pull *forge.Pull, mer
 	})
 }
 
-// recordAutoTag 记下合并提交，由自动打 tag 的执行者按 .kiln/merge.yml 的 tag: 处理（没有配置时跳过）。任何目标分支的
-// 合并都记下，是否发版由自动打 tag 按发版分支裁决（PLAN #29.4）：合入开发分支只跳过，不发布版本。发布的发送者是
-// 把 PR 加入队列的人（自动入队时是 PR 作者）：由 App 合并时平台记录的合并者是 App 自己，用它规划会被当成机器人发起的
-// 事件而跳过。由机器人（自动入队、Bot 加 label）入队时记下真实发起者和 sender_is_bot，交给自动打 tag 统一裁决：
-// Kiln 自己的 Bot 合并 AI 开发的实现 PR 可以发布，第三方 Bot 的 PR 仍然不发布（PLAN #29.4）。
+// recordAutoTag 记录合并提交交由自动打 tag 裁决（PLAN #29.4）。
 func (p *pass) recordAutoTag(ctx context.Context, tx pgx.Tx, e *Entry, pull *forge.Pull, mergeSHA, reason string) error {
-	// 在队列之外合并时，PR 可能刚改了目标分支（执行者还没处理 edited 事件），以合并请求读到的 PR 为准记下它的目标分支
 	if reason != "" || pull == nil || mergeSHA == "" || pull.Fork {
 		return nil
 	}
 	sender, senderIsBot := releaseSender(e.EnqueuedBy, pull)
-	// 用请求合并时记下的 label（响应丢失后重新读到的可能已经被整理过）
 	labels := pull.Labels
 	if e.MergeLabels != nil {
 		labels = e.MergeLabels

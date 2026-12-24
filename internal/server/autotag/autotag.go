@@ -1,12 +1,4 @@
-// Package autotag 实现自动打 tag（PLAN #29.4）：经过 PR 合入默认分支的 commit 由 Server 按 .kiln/merge.yml
-// 的 tag: 打 tag，并直接规划这个 tag 的 push 事件（按 release.yml 构建和发布）。
-//
-// 记录（auto_tags）由合并队列（与合并结果同一事务）和 pull_request.closed webhook 写入（mqevents.RecordAutoTag）；
-// 每个仓库只有一个执行者（Process，持有仓库级的 advisory lock），按记录的先后逐个处理。
-//
-// 不变量（PLAN #29.2）：一个 commit 最多一个 tag、一个 tag 名最多一个 commit（T1，auto_tags 的唯一约束）；打了就发布
-// （T2，状态 tagged → planned 可以续做，规划按去重键幂等）；版本顺序等于提交顺序（T3，已有的最大版本 tag 所在的 commit
-// 必须是这次 commit 的祖先）。创建 tag 之前先把 tag 名写进记录（tagging）：之后按名字确认，不依赖可能滞后的 tag 列表。
+// Package autotag 实现经 PR 合入发版分支后的自动打 tag 与发布规划（docs/spec/06-github-release.md、PLAN #29.4）。
 package autotag
 
 import (
@@ -30,7 +22,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/shorten"
 )
 
-// auto_tags.state 的取值。
 const (
 	StatePending = "pending"
 	StateTagging = "tagging"
@@ -44,23 +35,17 @@ const (
 // 的最近记录中显示（高频的开发分支合并不把正式版本挤出列表）。
 const SkipCodeBranchNotRelease = mqevents.SkipCodeBranchNotRelease
 
-// auditActor 是审计日志中自动打 tag 的操作者。
-const auditActor = "autotag"
+const (
+	auditActor    = "autotag"
+	maxSteps      = 10
+	maxReasonLen  = 1000
+	sweepInterval = 10 * time.Minute
+)
 
-// maxSteps 是处理一条记录最多的状态转换次数（tag 名反复被别人占用时防止死循环）。
-const maxSteps = 10
-
-// maxReasonLen 是原因保存的上限。
-const maxReasonLen = 1000
-
-// sweepInterval 是兜底检查的间隔：有未完成记录的仓库每隔这么久处理一次（outbox 的重试之外）。
-const sweepInterval = 10 * time.Minute
-
-// inactiveReason 是仓库停用时放弃 pending 记录的原因。
-var inactiveReason = Note{Code: ReasonRepoInactive}
-
-// ErrBusy 表示另一次处理正在进行。
-var ErrBusy = errors.New("自动打 tag 正在处理这个仓库，稍后重试")
+var (
+	inactiveReason = Note{Code: ReasonRepoInactive}
+	ErrBusy        = errors.New("自动打 tag 正在处理这个仓库，稍后重试")
+)
 
 // TagPush 是打出 tag 后要规划的 push 事件。
 type TagPush struct {
@@ -312,11 +297,7 @@ func (s *Service) sweep(ctx context.Context) error {
 
 func lockKey(repoID int64) string { return fmt.Sprintf("kiln:autotag:%d", repoID) }
 
-// Process 处理仓库 repoID 未完成的记录（按 id 顺序）。返回错误表示需要稍后重试。可以重复调用。
-//
-// 分两段：持有仓库锁时打 tag（decide、ensureTag，推进到 tagged）；释放锁、归还连接之后再规划 tagged 的记录。
-// 规划（Planner.PlanTagPush）从连接池借自己的连接，持有锁的连接不归还就规划时，连接池上限为 1（pool_max_conns=1）会一直
-// 等待（独立审查发现）。规划按去重键幂等，记为 planned 是条件更新，两次处理同时规划同一条记录也只建一个 run（T2）。
+// Process 处理仓库 repoID 未完成的记录（按 id 顺序）：先持锁打 tag，释放连接后再规划发布（避免 pool_max_conns=1 死锁，见 TestSingleConnectionPool）。
 func (s *Service) Process(ctx context.Context, repoID int64) error {
 	if s.forge == nil {
 		return nil
@@ -328,7 +309,6 @@ func (s *Service) Process(ctx context.Context, repoID int64) error {
 	return errors.Join(err, s.planTagged(ctx, repo))
 }
 
-// tagLocked 持有仓库锁处理 pending、tagging 的记录（推进到 tagged 或结束），返回仓库（读取仓库之前失败时为 nil）。
 func (s *Service) tagLocked(ctx context.Context, repoID int64) (_ *store.Repo, err error) {
 	conn, err := s.db.Acquire(ctx)
 	if err != nil {
@@ -354,9 +334,7 @@ func (s *Service) tagLocked(ctx context.Context, repoID int64) (_ *store.Repo, e
 	}
 	p := &pass{s: s, conn: conn, repo: repo}
 	if !repo.Active {
-		// 还没开始建 tag 的（pending）放弃，并在同一个事务里清掉这些 commit 的待裁决候选（候选只对 pending 有意义，
-		// 停用期间留下会被 Retry 误用）；tagging（已经请求创建、结果可能不明，tag 可能已经建好）和 tagged 保留，
-		// 仓库恢复后按名字确认、照常规划发布（T2，独立审查发现：以前 tagging 也放弃，建好的 tag 永远不发布）
+		// 仅放弃 pending 并清理待裁决候选；保留 tagging/tagged 以便恢复后按名续做（T2）
 		err := store.TxOn(ctx, conn, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `UPDATE auto_tags SET state='failed', reason=$2, reason_code=$3, reason_params=$4, updated_at=now()
 				WHERE repo_id=$1 AND state='pending'`, repoID, inactiveReason.Text(), inactiveReason.Code, inactiveReason.Params); err != nil {
