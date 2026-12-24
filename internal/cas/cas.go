@@ -15,11 +15,27 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
 // DigestPrefix 是 digest 的算法前缀。
 const DigestPrefix = "sha256:"
+
+// CAS 对象大小与分片上传协议常量。
+const (
+	MaxObjectSize    = 10 << 30
+	DefaultChunkSize = 32 << 20
+	MaxChunkSize     = 64 << 20
+
+	UploadQueryParam      = "upload"
+	HeaderUploadID        = "Upload-ID"
+	HeaderUploadLength    = "Upload-Length"
+	HeaderUploadOffset    = "Upload-Offset"
+	HeaderUploadComplete  = "Upload-Complete"
+	UploadCompleteValue   = "true"
+	ErrReadUploadBodyText = "读取上传内容失败"
+)
 
 // maxJSONSize 是 ReadJSON 读取的对象大小上限。
 const maxJSONSize = 64 << 20
@@ -82,6 +98,7 @@ const (
 // Store 是 CAS 的存储后端。
 type Store interface {
 	Has(ctx context.Context, digest string) (bool, error)
+	Size(ctx context.Context, digest string) (int64, error)
 	// Put 写入对象，内容的 sha256 必须与 digest 一致。
 	Put(ctx context.Context, digest string, r io.Reader) (int64, error)
 	Get(ctx context.Context, digest string) (io.ReadCloser, int64, error)
@@ -92,7 +109,11 @@ var ErrNotFound = errors.New("cas: 对象不存在")
 
 // FSStore 把对象存放在本地目录 <root>/sha256/<前 2 位>/<hex>。
 // Server 用它做 v0 的存储，Runner 用它做本地缓存。
-type FSStore struct{ Root string }
+type FSStore struct {
+	Root        string
+	uploadMu    sync.Mutex
+	uploadLocks map[string]*uploadLockEntry
+}
 
 var _ Store = (*FSStore)(nil)
 
@@ -146,7 +167,7 @@ func (s *FSStore) Put(_ context.Context, digest string, r io.Reader) (int64, err
 		return n, err
 	}
 	if got := FormatDigest(h.Sum(nil)); got != digest {
-		return n, fmt.Errorf("内容的 digest 为 %s，与声明的 %s 不一致", got, digest)
+		return n, &DigestMismatchError{Want: digest, Got: got}
 	}
 	if err := os.Rename(tmp.Name(), p); err != nil {
 		return n, err

@@ -97,6 +97,8 @@ type Config struct {
 	// Proxy 是 network: true 的 job 使用的出站代理（[proxy.host]、[proxy.oci]，见 proxy.go）。
 	// 不配置时 step 中没有代理变量（不继承 Runner 进程的环境）。
 	Proxy ProxyConfig `toml:"proxy,omitempty"`
+	// RuntimeSources 是准备 job runtime 时的下载源配置（[runtime_sources]）；未配置时使用官方源。
+	RuntimeSources toolchain.Sources `toml:"runtime_sources,omitempty"`
 
 	// Dir 是 Runner 的数据目录（config.toml 所在目录），不来自文件。
 	Dir string `toml:"-"`
@@ -156,6 +158,10 @@ func LoadConfig(dir string) (*Config, error) {
 		return nil, fmt.Errorf("%s：%w", p, err)
 	}
 	if err := c.Proxy.OCI.validate("proxy.oci", true); err != nil {
+		return nil, fmt.Errorf("%s：%w", p, err)
+	}
+	c.RuntimeSources = c.RuntimeSources.Normalize()
+	if err := c.RuntimeSources.Validate(); err != nil {
 		return nil, fmt.Errorf("%s：%w", p, err)
 	}
 	if c.Docker == "" {

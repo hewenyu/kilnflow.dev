@@ -17,6 +17,7 @@ import (
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/buildinfo"
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
+	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
@@ -63,6 +64,8 @@ type Runner struct {
 
 	// up 是自升级的状态（PLAN #27.7）。
 	up *runnerkit.Upgrader
+	// toolchains 按本机配置的下载源准备 runtime。
+	toolchains *toolchain.Installer
 
 	// maxDisconnected 是普通 job 连不上 Server 时继续执行的上限（runnerMaxDisconnected，测试中缩短）。
 	maxDisconnected time.Duration
@@ -150,7 +153,17 @@ func newRunnerWith(cfg *Config, st *State, c *runnerkit.Client, log *slog.Logger
 		running:         map[int64]*job{},
 		maxDisconnected: runnerMaxDisconnected,
 		done:            make(chan struct{}, 1),
+		toolchains:      toolchain.NewInstaller(cfg.RuntimeSources, nil),
 	}
+}
+
+func (r *Runner) runtimeInstaller() *toolchain.Installer {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.toolchains == nil {
+		r.toolchains = toolchain.NewInstaller(r.cfg.RuntimeSources, nil)
+	}
+	return r.toolchains
 }
 
 // stateMsg 返回上报给 Server 的状态，包括正在执行的 job。

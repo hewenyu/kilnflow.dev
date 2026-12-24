@@ -436,7 +436,7 @@ message Progress {
   int64 phase_elapsed_ms = 3;
   int64 idle_ms = 4;
   // 上传阶段：需要上传的对象数与字节数（Server 已有的不计入）、Server 已确认的对象数与字节数、
-  // 正在上传的对象已发送的字节数（重试时从 0 重新计数，不重复累计）。
+  // 正在上传的对象已发送的字节数（重试时对齐至已确认偏移量，不重复累计）。
   int32 files_total = 5;
   int32 files_done = 6;
   int64 bytes_total = 7;
@@ -498,6 +498,8 @@ message UploadTarget {
 message PrepareUploadResponse {
   // 只包含 Server 上缺失的对象。
   repeated UploadTarget uploads = 1;
+  // 分片上传的单片字节上限；0 表示仅支持整文件 PUT。
+  int64 chunk_size = 2;
 }
 
 message PrepareDownloadRequest {

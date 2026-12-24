@@ -13,7 +13,7 @@
 | C3 | PR 构建 head commit，不构建 `refs/pull/N/merge` | Check Run 挂在 head sha；PR 与分支 push 可共用缓存 |
 | C4 | 发布目标：GitHub Release、npm、容器镜像、HTTP 上传（`release.uploads`）；asset 由 `release.assets` 统一打包，各文件类目标共用；不用 SSH，不做 S3；Homebrew 以后再做 | 发布全部由 Server 执行 |
 | C5 | Kiln 用 Kiln 构建、测试、打包和发布自己（含依赖 Postgres 的测试） | 需要 `services`；自身 workflow 见 PLAN #21.1 |
-| C6 | Runner 与 Server、GitHub、存储、上游下载源的网络连通性由部署方保证 | 不讨论代理、镜像源、机房 |
+| C6 | Runner 与 Server、GitHub、存储、上游下载源的网络连通性由部署方保证；Kiln 不内置第三方镜像列表、不运营下载中转，只按部署方在本机配置的出站代理或下载源端点取包并用仓库锁定的摘要校验（2026-12-22 用户确认） | 不维护公共镜像列表、不替部署方探测选路或托管机房 |
 | C7 | 主要语言 Go 和 TS（Node/Bun/pnpm），Windows 产物交叉编译 | importer 优先支持 Go、Node、pnpm、Bun |
 | C8 | 只做 CI，不做 CD，不提供审批或人工门禁（由以后的 CD 模块负责） | environment 只有 ref 策略，满足即执行 |
 | C9 | Environment、变量、secret 全在 Kiln 中配置（账号级、仓库级、environment 级），不用 GitHub Settings | 版本化、作用域、审计都在 Server |

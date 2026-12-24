@@ -3,6 +3,8 @@ package runner
 import (
 	"strings"
 	"testing"
+
+	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
 )
 
 // doctorItems 运行 Doctor，返回 检查项 → 是否通过 和总结果。
@@ -32,10 +34,27 @@ func TestDoctor(t *testing.T) {
 		if _, checked := ok["docker（oci executor，可选）"]; checked {
 			t.Error("关闭 docker 时不检查 docker")
 		}
-		for _, item := range []string{"平台", "executor", "资源", "宿主机指纹"} {
+		for _, item := range []string{"平台", "executor", "资源", "宿主机指纹", "runtime 下载源"} {
 			if _, reported := ok[item]; !reported {
 				t.Errorf("没有报告 %s", item)
 			}
+		}
+		if detail["runtime 下载源"] != "官方源（go、node、pnpm、bun）" {
+			t.Errorf("默认 runtime 下载源 = %q", detail["runtime 下载源"])
+		}
+	})
+	t.Run("runtime 下载源脱敏", func(t *testing.T) {
+		t.Parallel()
+		_, detail, _ := doctorItems(t, &Config{
+			Dir:    t.TempDir(),
+			Docker: dockerDisabled,
+			RuntimeSources: toolchain.Sources{
+				Node: "https://deploy:s3cr3t-pw@mirror.example.com/node",
+			},
+		})
+		got := detail["runtime 下载源"]
+		if strings.Contains(got, "s3cr3t-pw") || strings.Contains(got, "deploy") || !strings.Contains(got, "https://***@mirror.example.com/node") {
+			t.Errorf("doctor runtime 下载源 = %q", got)
 		}
 	})
 	t.Run("已注册", func(t *testing.T) {

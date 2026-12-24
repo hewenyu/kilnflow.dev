@@ -132,6 +132,23 @@ func (p *progress) sent(n int64) {
 	}
 }
 
+// setSent 将当前对象已发送字节数对齐到服务端已确认的断点偏移量。
+func (p *progress) setSent(offset int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	u := &p.up
+	u.bytesSent = min(max(offset, 0), u.currentSize)
+	now := p.now()
+	p.lastMove = now
+	if u.currentSize > 0 && u.bytesSent >= u.currentSize {
+		if u.sentAll.IsZero() {
+			u.sentAll = now
+		}
+		return
+	}
+	u.sentAll = time.Time{}
+}
+
 // failed 记录当前对象的一次失败（随后可能重试）。
 func (p *progress) failed(err string) {
 	p.mu.Lock()

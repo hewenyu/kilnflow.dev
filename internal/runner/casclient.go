@@ -86,7 +86,7 @@ func (j *job) upload(ctx context.Context, local, labels map[string]string) error
 			}
 		}
 		for _, u := range resp.Uploads {
-			if err := j.putObject(ctx, u, local[u.Digest], size[u.Digest], labels); err != nil {
+			if err := j.putObject(ctx, u, resp.ChunkSize, local[u.Digest], size[u.Digest], labels); err != nil {
 				if track && ctx.Err() != nil {
 					j.log.Printf("产物上传已中止（job 已取消或超时）")
 				}
@@ -124,10 +124,39 @@ func (j *job) planUpload(batch []*runnerv1.BlobRef, uploads []*runnerv1.UploadTa
 	}
 }
 
-// putObject 上传一个对象（失败时重试）：收到 Server 的成功响应（已校验 digest）才算完成。
-func (j *job) putObject(ctx context.Context, u *runnerv1.UploadTarget, file string, size int64, labels map[string]string) error {
+func (j *job) refreshUploadURL(ctx context.Context, digest string, size int64) (string, bool, error) {
+	resp, err := runnerkit.Retry(ctx, rpcAttempts, func() (*runnerv1.PrepareUploadResponse, error) {
+		return runnerkit.Call(ctx, j.r.c, j.r.c.RPC().PrepareUpload, &runnerv1.PrepareUploadRequest{
+			Ref:   j.spec.Ref,
+			Blobs: []*runnerv1.BlobRef{{Digest: digest, Size: size}},
+		})
+	})
+	if err != nil {
+		return "", false, err
+	}
+	if len(resp.Uploads) == 0 {
+		return "", true, nil
+	}
+	for _, target := range resp.Uploads {
+		if target.Digest == digest {
+			return target.Url, false, nil
+		}
+	}
+	return "", false, fmt.Errorf("未收到对象 %s 的续签上传地址", digest)
+}
+
+func (j *job) putObject(ctx context.Context, u *runnerv1.UploadTarget, chunkSize int64, file string, size int64, labels map[string]string) error {
+	refresh := func(ctx context.Context) (string, bool, error) {
+		return j.refreshUploadURL(ctx, u.Digest, size)
+	}
 	if labels == nil {
-		_, err := runnerkit.Retry(ctx, transferAttempts, func() (struct{}, error) { return struct{}{}, casPut(ctx, j.r.c, u.Url, file, nil) })
+		err := casUpload(ctx, j.r.c, casUploadOptions{
+			URL:        u.Url,
+			File:       file,
+			ChunkSize:  chunkSize,
+			MaxRetries: transferAttempts,
+			RefreshURL: refresh,
+		})
 		if err != nil {
 			return fmt.Errorf("上传 %s：%w", u.Digest, err)
 		}
@@ -137,17 +166,23 @@ func (j *job) putObject(ctx context.Context, u *runnerv1.UploadTarget, file stri
 	if label == "" {
 		label = shorten.Hash(u.Digest)
 	}
-	attempt := 0
-	_, err := runnerkit.Retry(ctx, transferAttempts, func() (struct{}, error) {
-		attempt++
-		j.prog.startObject(label, size)
-		err := casPut(ctx, j.r.c, u.Url, file, j.prog.sent)
-		if err != nil && ctx.Err() == nil {
+	j.prog.startObject(label, size)
+	err := casUpload(ctx, j.r.c, casUploadOptions{
+		URL:        u.Url,
+		File:       file,
+		ChunkSize:  chunkSize,
+		MaxRetries: transferAttempts,
+		RefreshURL: refresh,
+		OnSent:     j.prog.sent,
+		OnOffset:   j.prog.setSent,
+		OnFailure: func(attempt, maxAttempts int, err error) {
+			if ctx.Err() != nil {
+				return
+			}
 			msg := j.log.MaskString(err.Error())
 			j.prog.failed(msg)
-			j.log.Printf("上传 %s 失败（第 %d/%d 次）：%s", label, attempt, transferAttempts, msg)
-		}
-		return struct{}{}, err
+			j.log.Printf("上传 %s 失败（第 %d/%d 次）：%s", label, attempt, maxAttempts, msg)
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("上传 %s：%w", label, err)

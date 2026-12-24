@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/retention"
 )
@@ -105,9 +106,9 @@ type Config struct {
 	// ReconcileRepos 是周期对账的范围（KILN_RECONCILE_REPOS）：仓库全名（小写），"*" 表示全部启用中的仓库。
 	ReconcileRepos []string
 	// Retention 是 run 结束后日志和产物等过程数据的保留时间（KILN_RETENTION，默认 12 小时，PLAN #10.3）。
-	Retention time.Duration
-	// RetentionInterval 是两次清理的间隔。
+	Retention         time.Duration
 	RetentionInterval time.Duration
+	CASChunkSize      int64
 }
 
 // setDefaults 填写时间间隔等默认值（PLAN #20.1）。
@@ -123,6 +124,7 @@ func (c *Config) setDefaults() {
 	c.ReconcileDelay = 30 * time.Second
 	c.Retention = retention.DefaultRetention
 	c.RetentionInterval = retention.DefaultInterval
+	c.CASChunkSize = cas.DefaultChunkSize
 }
 
 // DefaultConfig 返回只填好默认值的配置（测试和嵌入使用）。

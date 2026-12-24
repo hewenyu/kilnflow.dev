@@ -16,6 +16,7 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/internal/buildinfo"
 	"github.com/hewenyu/kilnflow.dev/internal/runner"
+	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
 )
 
 // 所有用例共用一个损坏的 config.toml：不需要配置的命令不应受影响。
@@ -376,4 +377,142 @@ func TestAttempt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEnrollRuntimeSources(t *testing.T) {
+	fs, url := newFakeServer(t)
+
+	t.Run("命令行参数持久化与重注册保留和清除", func(t *testing.T) {
+		dir := dataDir(t, "")
+		code, stdout, stderr := runCmd(
+			"enroll", "--server", url, "--token", "good-token", "--name", "mac-01",
+			"--runtime-source", "https://deploy:secretpw@proxy.corp.example.com/cache/",
+			"--go-source", "official",
+			"--node-source", "https://npmmirror.com/mirrors/node/",
+			"--pnpm-source", "https://registry.npmmirror.com",
+			"--runtime-fallback",
+		)
+		if code != exitOK {
+			t.Fatalf("退出码 = %d；stderr：%s", code, stderr)
+		}
+		if strings.Contains(stdout, "secretpw") || !strings.Contains(stdout, "https://***@proxy.corp.example.com/cache") {
+			t.Errorf("stdout 未正确脱敏：%q", stdout)
+		}
+		cfg, err := runner.LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := toolchain.Sources{
+			Default:            "https://deploy:secretpw@proxy.corp.example.com/cache",
+			Go:                 "official",
+			Node:               "https://npmmirror.com/mirrors/node",
+			Pnpm:               "https://registry.npmmirror.com",
+			FallbackToOfficial: true,
+		}
+		if cfg.RuntimeSources != want {
+			t.Fatalf("RuntimeSources = %+v，期望 %+v", cfg.RuntimeSources, want)
+		}
+
+		code, _, stderr = runCmd("enroll", "--token", "good-token", "--name", "mac-01", "--node-source", "-")
+		if code != exitOK {
+			t.Fatalf("重新注册退出码 = %d；stderr：%s", code, stderr)
+		}
+		cfg2, err := runner.LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.Node = ""
+		if cfg2.RuntimeSources != want {
+			t.Errorf("重新注册后 RuntimeSources = %+v，期望 %+v", cfg2.RuntimeSources, want)
+		}
+	})
+
+	t.Run("交互式配置", func(t *testing.T) {
+		dir := dataDir(t, "")
+		input := strings.Join([]string{
+			"https://proxy.example.com/dl",
+			"official",
+			"https://npmmirror.com/mirrors/node",
+			"",
+			"",
+			"y",
+		}, "\n") + "\n"
+		var out, errOut bytes.Buffer
+		a := &app{stdin: strings.NewReader(input), stdout: &out, stderr: &errOut}
+		code := a.exitCode(a.execute(t.Context(), []string{
+			"enroll", "--server", url, "--token", "good-token", "--name", "mac-02", "--interactive",
+		}))
+		if code != exitOK {
+			t.Fatalf("交互注册退出码 = %d；stderr：%s", code, errOut.String())
+		}
+		cfg, err := runner.LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := toolchain.Sources{
+			Default:            "https://proxy.example.com/dl",
+			Go:                 "official",
+			Node:               "https://npmmirror.com/mirrors/node",
+			FallbackToOfficial: true,
+		}
+		if cfg.RuntimeSources != want {
+			t.Errorf("交互保存的 RuntimeSources = %+v，期望 %+v", cfg.RuntimeSources, want)
+		}
+	})
+
+	t.Run("无效配置或中断输入时不消耗注册令牌且不泄露密码", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			args     []string
+			stdin    string
+			wantCode int
+		}{
+			{
+				name:     "非法scheme",
+				args:     []string{"enroll", "--server", url, "--token", "good-token", "--node-source", "ftp://user:secretpw@mirror.example.com/node"},
+				wantCode: exitError,
+			},
+			{
+				name:     "单斜杠畸形地址配合interactive提前拦截",
+				args:     []string{"enroll", "--server", url, "--token", "good-token", "--node-source", "https:/user:secretpw@mirror.example.com/node", "--interactive"},
+				wantCode: exitError,
+			},
+			{
+				name:     "空字符串flag拒绝",
+				args:     []string{"enroll", "--server", url, "--token", "good-token", "--node-source", "   "},
+				wantCode: exitUsage,
+			},
+			{
+				name:     "交互中途EOF中止",
+				args:     []string{"enroll", "--server", url, "--token", "good-token", "--interactive"},
+				stdin:    "",
+				wantCode: exitError,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dataDir(t, "")
+				fs.mu.Lock()
+				before := len(fs.enrolls)
+				fs.mu.Unlock()
+
+				var out, errOut bytes.Buffer
+				a := &app{stdin: strings.NewReader(tc.stdin), stdout: &out, stderr: &errOut}
+				code := a.exitCode(a.execute(t.Context(), tc.args))
+				if code != tc.wantCode {
+					t.Errorf("退出码 = %d，期望 %d；stderr：%s", code, tc.wantCode, errOut.String())
+				}
+				if strings.Contains(out.String(), "secretpw") || strings.Contains(errOut.String(), "secretpw") {
+					t.Errorf("输出泄露了密码：stdout=%q stderr=%q", out.String(), errOut.String())
+				}
+
+				fs.mu.Lock()
+				after := len(fs.enrolls)
+				fs.mu.Unlock()
+				if after != before {
+					t.Errorf("失败时不应向 Server 发起 Enroll（%d → %d）", before, after)
+				}
+			})
+		}
+	})
 }

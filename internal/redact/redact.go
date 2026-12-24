@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"net/url"
 	"slices"
 	"strings"
 )
@@ -73,4 +74,79 @@ func trimPartial(s string, secrets []string) string {
 		}
 	}
 	return s[:len(s)-cut]
+}
+
+// URL 隐藏地址中的用户名和密码。
+func URL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "（无法解析）"
+	}
+	if u.Opaque != "" || ((u.Scheme == "" || u.Hostname() == "") && strings.Contains(raw, "@")) {
+		return "（无法解析）"
+	}
+	if u.User == nil {
+		if HasURLUserInfo(raw) {
+			return "（无法解析）"
+		}
+		return u.String()
+	}
+	u.User = nil
+	return u.Scheme + "://" + Mask + "@" + strings.TrimPrefix(u.String(), u.Scheme+"://")
+}
+
+// HasURLUserInfo 判断地址的 authority 部分是否包含 "@"（不依赖 url.Parse）。
+func HasURLUserInfo(raw string) bool {
+	return rawUserinfo(raw) != ""
+}
+
+// URLSecrets 提取一组 URL 中需要脱敏的凭据（解码值、原样编码值、规范编码值和 Basic 认证拼接形式）。
+func URLSecrets(rawURLs ...string) []string {
+	out := []string{}
+	add := func(vs ...string) {
+		for _, v := range vs {
+			if v != "" && !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+	}
+	for _, s := range rawURLs {
+		rawInfo := rawUserinfo(s)
+		rawName, rawPw, rawHasPw := strings.Cut(rawInfo, ":")
+		u, err := url.Parse(s)
+		if err != nil || u.User == nil {
+			if rawInfo != "" {
+				if rawHasPw {
+					add(rawPw, rawInfo)
+				} else {
+					add(rawName, rawName+":")
+				}
+			}
+			continue
+		}
+		canonName, canonPw, _ := strings.Cut(u.User.String(), ":")
+		if pw, ok := u.User.Password(); ok {
+			add(pw, rawPw, canonPw, u.User.Username()+":"+pw)
+		} else {
+			add(u.User.Username(), rawName, canonName, u.User.Username()+":")
+		}
+	}
+	return out
+}
+
+func rawUserinfo(s string) string {
+	if _, rest, ok := strings.Cut(s, "://"); ok {
+		s = rest
+	} else if after, ok := strings.CutPrefix(s, "//"); ok {
+		s = after
+	} else {
+		return ""
+	}
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.LastIndex(s, "@"); i >= 0 {
+		return s[:i]
+	}
+	return ""
 }

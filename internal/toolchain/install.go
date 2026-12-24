@@ -10,11 +10,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
+	"github.com/hewenyu/kilnflow.dev/internal/redact"
 )
 
 // Ref 是 job 使用的一个 runtime。
@@ -36,31 +39,97 @@ type Meta struct {
 
 const metaFile = ".kiln-runtime.json"
 
-// shimDir 是 writeShims 生成启动脚本的目录（相对 runtime 根目录）。
 const shimDir = ".kiln-bin"
 
 // Installed 是 Install 的结果。
 type Installed struct {
-	// Dir 是 runtime 的目录（<root>/<digest hex>）。
-	Dir  string
-	Meta *Meta
-	// Reused 为 true 表示目录中已经有完整的安装，这次没有访问下载源。
-	Reused bool
+	Dir      string
+	Meta     *Meta
+	Reused   bool
+	Source   string
+	Fallback *FallbackNotice
 }
 
-// Install 确保 runtime 已经下载并解包到 <root>/<digest hex>（PLAN #12.8）：已经有完整的安装时直接复用，不访问下载源；
-// 否则下载、校验、在临时目录中解包，写入元数据后改名到位（没有元数据的目录不算安装好）。同一个 runtime 同一时刻只安装
-// 一次：靠 <root>/.locks/<digest hex> 上的文件锁，同一进程内的调用之间和进程之间都互斥（每次调用各自打开锁文件），
-// 等锁时 ctx 结束即返回它的错误。错误中带有 runtime 的名称、版本和平台。
+// Installer 按配置的下载源准备 runtime，并在实例内按源地址缓存发行索引。
+type Installer struct {
+	sources Sources
+	client  *http.Client
+
+	mu        sync.Mutex
+	goIndex   map[string]*indexCache[goRelease]
+	nodeIndex map[string]*indexCache[nodeRelease]
+}
+
+// NewInstaller 构造使用指定下载源和 HTTP 客户端的 Installer；client 为 nil 时使用默认客户端。
+func NewInstaller(sources Sources, client *http.Client) *Installer {
+	return &Installer{
+		sources:   sources.Normalize(),
+		client:    client,
+		goIndex:   map[string]*indexCache[goRelease]{},
+		nodeIndex: map[string]*indexCache[nodeRelease]{},
+	}
+}
+
+var defaultInstaller = NewInstaller(Sources{}, nil)
+
+func (ins *Installer) baseHTTPClient() *http.Client {
+	if ins.client != nil {
+		return ins.client
+	}
+	return httpClient
+}
+
+func (ins *Installer) goIndexFor(rawURL string) *indexCache[goRelease] {
+	ins.mu.Lock()
+	defer ins.mu.Unlock()
+	c, ok := ins.goIndex[rawURL]
+	if !ok {
+		c = &indexCache[goRelease]{url: rawURL}
+		ins.goIndex[rawURL] = c
+	}
+	return c
+}
+
+func (ins *Installer) nodeIndexFor(rawURL string) *indexCache[nodeRelease] {
+	ins.mu.Lock()
+	defer ins.mu.Unlock()
+	c, ok := ins.nodeIndex[rawURL]
+	if !ok {
+		c = &indexCache[nodeRelease]{url: rawURL}
+		ins.nodeIndex[rawURL] = c
+	}
+	return c
+}
+
+func (ins *Installer) invalidateGoIndex(rawURL string) {
+	ins.mu.Lock()
+	defer ins.mu.Unlock()
+	delete(ins.goIndex, rawURL)
+}
+
+func (ins *Installer) resetIndexes() {
+	ins.mu.Lock()
+	defer ins.mu.Unlock()
+	ins.goIndex = map[string]*indexCache[goRelease]{}
+	ins.nodeIndex = map[string]*indexCache[nodeRelease]{}
+}
+
+// Install 使用默认官方源确保 runtime 已经下载并解包到 <root>/<digest hex>。
 func Install(ctx context.Context, root string, ref Ref) (*Installed, error) {
-	in, err := install(ctx, root, ref)
+	return defaultInstaller.Install(ctx, root, ref)
+}
+
+// Install 确保 runtime 已经下载并解包到 <root>/<digest hex>：已有完整安装时直接复用，否则按源下载、用 lockfile 的
+// SHA-256 校验、解包并原子改名到位。
+func (ins *Installer) Install(ctx context.Context, root string, ref Ref) (*Installed, error) {
+	in, err := ins.install(ctx, root, ref)
 	if err != nil {
 		return nil, fmt.Errorf("runtime %s@%s（%s）：%w", ref.Name, ref.Version, ref.Platform, err)
 	}
 	return in, nil
 }
 
-func install(ctx context.Context, root string, ref Ref) (*Installed, error) {
+func (ins *Installer) install(ctx context.Context, root string, ref Ref) (*Installed, error) {
 	imp, ok := importers[ref.Name]
 	if !ok {
 		return nil, errors.New("v0 只支持内置 runtime（go、node、pnpm、bun）")
@@ -70,7 +139,6 @@ func install(ctx context.Context, root string, ref Ref) (*Installed, error) {
 	}
 	hex := strings.TrimPrefix(ref.Digest, cas.DigestPrefix)
 	dir := filepath.Join(root, hex)
-	// 不加文件锁先看一次：元数据是最后写入、随目录一起改名到位的，读到就是完整的安装
 	if m, err := readMeta(dir); err == nil {
 		return &Installed{Dir: dir, Meta: m, Reused: true}, nil
 	}
@@ -79,38 +147,91 @@ func install(ctx context.Context, root string, ref Ref) (*Installed, error) {
 		return nil, err
 	}
 	defer unlock()
-	// 等锁期间另一个进程可能已经装好
 	if m, err := readMeta(dir); err == nil {
 		return &Installed{Dir: dir, Meta: m, Reused: true}, nil
 	}
-	art, err := imp.Artifact(ctx, ref.Version, ref.Platform)
+
+	primary := ins.sources.Resolve(ref.Name)
+	in, err := ins.installFromSource(ctx, root, dir, imp, ref, primary)
+	if err == nil {
+		return in, nil
+	}
+	se, hasStage := errors.AsType[*stageError](err)
+	canFallback := ins.sources.FallbackToOfficial && !primary.IsOfficial && ctx.Err() == nil && hasStage && se.retriable
+	if !canFallback {
+		return nil, err
+	}
+
+	notice := &FallbackNotice{
+		FromSource: primary.Redacted,
+		Stage:      se.stage,
+		Reason:     se.err.Error(),
+	}
+	official := OfficialResolvedSource(ref.Name)
+	fallbackInstalled, fallbackErr := ins.installFromSource(ctx, root, dir, imp, ref, official)
+	if fallbackErr != nil {
+		return nil, fmt.Errorf("源 %s %s失败（%s）；回退官方源失败：%w", notice.FromSource, notice.Stage, notice.Reason, fallbackErr)
+	}
+	fallbackInstalled.Fallback = notice
+	return fallbackInstalled, nil
+}
+
+func (ins *Installer) installFromSource(
+	ctx context.Context,
+	root, dir string,
+	imp importer,
+	ref Ref,
+	resolved ResolvedSource,
+) (*Installed, error) {
+	sc, err := ins.scopeFor(resolved)
 	if err != nil {
 		return nil, err
+	}
+	in, err := ins.installWithScope(ctx, sc, root, dir, imp, ref)
+	if err != nil && ref.Name == "go" {
+		ins.invalidateGoIndex(sc.cleanBase + "/?mode=json&include=all")
+	}
+	return in, err
+}
+
+func (ins *Installer) installWithScope(
+	ctx context.Context,
+	sc *sourceScope,
+	root, dir string,
+	imp importer,
+	ref Ref,
+) (*Installed, error) {
+	art, err := imp.artifactWith(ctx, sc, ref.Version, ref.Platform)
+	if err != nil {
+		return nil, err
+	}
+	if art.SHA256 != "" {
+		if got := cas.DigestPrefix + strings.ToLower(art.SHA256); got != ref.Digest {
+			return nil, sc.fail(StageVerify, false, fmt.Errorf("校验清单中的 digest 为 %s，与 lockfile 中的 %s 不一致", got, ref.Digest))
+		}
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	archive, err := downloadVerified(ctx, root, art.URL, ref.Digest)
+	archive, err := downloadVerified(ctx, sc, root, art.URL, ref.Digest)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.Remove(archive) }() // 临时文件，删除失败只会留下垃圾
+	defer func() { _ = os.Remove(archive) }()
 
 	tmpDir, err := os.MkdirTemp(root, ".extract-*")
 	if err != nil {
 		return nil, err
 	}
-	// 成功时已经改名，失败时尽力清理
 	defer func() { _ = os.RemoveAll(tmpDir) }()
-	// 容器中以非 root 用户运行时也要能读取
 	if err := os.Chmod(tmpDir, 0o755); err != nil { //nolint:gosec // runtime 目录需要所有用户可读
 		return nil, err
 	}
 	if err := extract(archive, art.Format, art.Strip, tmpDir); err != nil {
-		return nil, fmt.Errorf("解包 %s：%w", art.URL, err)
+		return nil, sc.fail(StageExtract, false, fmt.Errorf("解包 %s：%w", redact.URL(art.URL), err))
 	}
 	if err := imp.PostExtract(tmpDir); err != nil {
-		return nil, err
+		return nil, sc.fail(StageExtract, false, err)
 	}
 	m := &Meta{Name: ref.Name, Version: ref.Version, Platform: ref.Platform, Digest: ref.Digest, Env: imp.Env()}
 	b, err := json.MarshalIndent(m, "", "  ")
@@ -120,30 +241,31 @@ func install(ctx context.Context, root string, ref Ref) (*Installed, error) {
 	if err := os.WriteFile(filepath.Join(tmpDir, metaFile), b, 0o644); err != nil {
 		return nil, err
 	}
-	// 没有 meta 的旧目录是上次失败的残留；删不掉时下面的 Rename 会报错
 	_ = os.RemoveAll(dir)
 	if err := os.Rename(tmpDir, dir); err != nil {
 		return nil, err
 	}
-	return &Installed{Dir: dir, Meta: m}, nil
+	return &Installed{Dir: dir, Meta: m, Source: sc.resolved.Redacted}, nil
 }
 
-// downloadVerified 把发行包下载到 dir 下的临时文件，校验 sha256 与 lockfile 一致后返回文件路径。
-func downloadVerified(ctx context.Context, dir, url, want string) (string, error) {
+func downloadVerified(ctx context.Context, sc *sourceScope, dir, rawURL, want string) (string, error) {
 	f, err := os.CreateTemp(dir, ".download-*")
 	if err != nil {
 		return "", err
 	}
-	digest, err := download(ctx, url, f)
-	if cerr := f.Close(); err == nil {
-		err = cerr
+	digest, dlErr := download(ctx, sc, rawURL, f)
+	cerr := f.Close()
+	if dlErr != nil {
+		_ = os.Remove(f.Name())
+		return "", sc.fail(StageDownload, true, dlErr)
 	}
-	if err == nil && digest != want {
-		err = fmt.Errorf("发行包的 digest 为 %s，与 lockfile 中的 %s 不一致", digest, want)
+	if cerr != nil {
+		_ = os.Remove(f.Name())
+		return "", cerr
 	}
-	if err != nil {
-		_ = os.Remove(f.Name()) // 临时文件，删除失败只会留下垃圾
-		return "", err
+	if digest != want {
+		_ = os.Remove(f.Name())
+		return "", sc.fail(StageVerify, false, fmt.Errorf("发行包的 digest 为 %s，与 lockfile 中的 %s 不一致", digest, want))
 	}
 	return f.Name(), nil
 }
@@ -160,34 +282,35 @@ func readMeta(dir string) (*Meta, error) {
 	return &m, nil
 }
 
-// download 把 url 的内容写入 w，返回内容的 digest（sha256:…）。
-func download(ctx context.Context, url string, w io.Writer) (string, error) {
-	resp, err := httpGet(ctx, url)
+func download(ctx context.Context, sc *sourceScope, rawURL string, w io.Writer) (string, error) {
+	resp, err := sc.httpGet(ctx, rawURL)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 	h := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(w, h), resp.Body); err != nil {
-		return "", fmt.Errorf("下载 %s：%w", url, err)
+		return "", fmt.Errorf("下载 %s：%w", redact.URL(rawURL), sc.sanitizeErr(err))
 	}
 	return cas.FormatDigest(h.Sum(nil)), nil
 }
 
-// hashURL 下载并返回 digest（sha256:…），用于上游没有直接给出 sha256 的 runtime（例如 pnpm）；
-// 同时用 npm 的 integrity（sha512-…）校验内容，没有可用的 integrity 时报错。
-func hashURL(ctx context.Context, url, integrity string) (string, error) {
+func hashURL(ctx context.Context, rawURL, integrity string) (string, error) {
 	want, ok := strings.CutPrefix(integrity, "sha512-")
 	if !ok {
-		return "", fmt.Errorf("%s 没有 sha512 integrity（%q），无法校验", url, integrity)
+		return "", fmt.Errorf("%s 没有 sha512 integrity（%q），无法校验", redact.URL(rawURL), integrity)
+	}
+	sc, err := defaultScope("pnpm")
+	if err != nil {
+		return "", err
 	}
 	h512 := sha512.New()
-	digest, err := download(ctx, url, h512)
+	digest, err := download(ctx, sc, rawURL, h512)
 	if err != nil {
 		return "", err
 	}
 	if base64.StdEncoding.EncodeToString(h512.Sum(nil)) != want {
-		return "", fmt.Errorf("%s 的 sha512 与 npm registry 的 integrity 不一致", url)
+		return "", fmt.Errorf("%s 的 sha512 与 npm registry 的 integrity 不一致", redact.URL(rawURL))
 	}
 	return digest, nil
 }
@@ -195,7 +318,6 @@ func hashURL(ctx context.Context, url, integrity string) (string, error) {
 func writeShims(dir string, shims map[string]string) error {
 	for name, target := range shims {
 		if target == "" {
-			// bunx → bun
 			if err := os.Symlink("bun", filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrExist) {
 				return err
 			}

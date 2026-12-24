@@ -76,6 +76,8 @@ type harnessOpts struct {
 	managed scheduler.ManagedSource
 	// gitcred 是签发登记的配置（配置了 GitHub App 时）。
 	gitcred gitcred.Config
+	// casChunkSize 是下发给 Runner 的 CAS 分片字节上限（0 表示默认）。
+	casChunkSize int64
 }
 
 func newHarness(t *testing.T, opts ...func(*harnessOpts)) *harness {
@@ -118,7 +120,7 @@ func newHarness(t *testing.T, opts ...func(*harnessOpts)) *harness {
 	keys := auth.NewKeys([]byte("token-key"), []byte("cas-key"), "admin")
 	ra := runnerauth.New(db, keys, map[string]runnerauth.EnrollHook{store.RunnerKindCI: EnrollHook})
 	sched := scheduler.New(scheduler.Config{LeaseTTL: testLeaseTTL}, scheduler.Deps{DB: db, Engine: eng, Outbox: ob, Managed: o.managed, Log: log})
-	svc := New(Config{LeaseTTL: testLeaseTTL, AcquireLongPoll: o.longPoll, MasterKey: master}, Deps{
+	svc := New(Config{LeaseTTL: testLeaseTTL, AcquireLongPoll: o.longPoll, MasterKey: master, CASChunkSize: o.casChunkSize}, Deps{
 		DB: db, GitHub: o.github, GitCred: reg, CAS: casStore, Keys: keys, Logs: ls, Engine: eng, Scheduler: sched, Hub: hub, Log: log, Auth: ra,
 	})
 	mux := http.NewServeMux()

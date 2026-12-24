@@ -3091,7 +3091,7 @@ type Progress struct {
 	PhaseElapsedMs int64 `protobuf:"varint,3,opt,name=phase_elapsed_ms,json=phaseElapsedMs,proto3" json:"phase_elapsed_ms,omitempty"`
 	IdleMs         int64 `protobuf:"varint,4,opt,name=idle_ms,json=idleMs,proto3" json:"idle_ms,omitempty"`
 	// 上传阶段：需要上传的对象数与字节数（Server 已有的不计入）、Server 已确认的对象数与字节数、
-	// 正在上传的对象已发送的字节数（重试时从 0 重新计数，不重复累计）。
+	// 正在上传的对象已发送的字节数（重试时对齐至已确认偏移量，不重复累计）。
 	FilesTotal int32 `protobuf:"varint,5,opt,name=files_total,json=filesTotal,proto3" json:"files_total,omitempty"`
 	FilesDone  int32 `protobuf:"varint,6,opt,name=files_done,json=filesDone,proto3" json:"files_done,omitempty"`
 	BytesTotal int64 `protobuf:"varint,7,opt,name=bytes_total,json=bytesTotal,proto3" json:"bytes_total,omitempty"`
@@ -3537,7 +3537,9 @@ func (x *UploadTarget) GetUrl() string {
 type PrepareUploadResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 只包含 Server 上缺失的对象。
-	Uploads       []*UploadTarget `protobuf:"bytes,1,rep,name=uploads,proto3" json:"uploads,omitempty"`
+	Uploads []*UploadTarget `protobuf:"bytes,1,rep,name=uploads,proto3" json:"uploads,omitempty"`
+	// 分片上传的单片字节上限；0 表示仅支持整文件 PUT。
+	ChunkSize     int64 `protobuf:"varint,2,opt,name=chunk_size,json=chunkSize,proto3" json:"chunk_size,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3577,6 +3579,13 @@ func (x *PrepareUploadResponse) GetUploads() []*UploadTarget {
 		return x.Uploads
 	}
 	return nil
+}
+
+func (x *PrepareUploadResponse) GetChunkSize() int64 {
+	if x != nil {
+		return x.ChunkSize
+	}
+	return 0
 }
 
 type PrepareDownloadRequest struct {
@@ -4215,9 +4224,11 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\x05blobs\x18\x02 \x03(\v2\x17.kiln.runner.v1.BlobRefR\x05blobs\"8\n" +
 	"\fUploadTarget\x12\x16\n" +
 	"\x06digest\x18\x01 \x01(\tR\x06digest\x12\x10\n" +
-	"\x03url\x18\x02 \x01(\tR\x03url\"O\n" +
+	"\x03url\x18\x02 \x01(\tR\x03url\"n\n" +
 	"\x15PrepareUploadResponse\x126\n" +
-	"\auploads\x18\x01 \x03(\v2\x1c.kiln.runner.v1.UploadTargetR\auploads\"`\n" +
+	"\auploads\x18\x01 \x03(\v2\x1c.kiln.runner.v1.UploadTargetR\auploads\x12\x1d\n" +
+	"\n" +
+	"chunk_size\x18\x02 \x01(\x03R\tchunkSize\"`\n" +
 	"\x16PrepareDownloadRequest\x12,\n" +
 	"\x03ref\x18\x01 \x01(\v2\x1a.kiln.runner.v1.AttemptRefR\x03ref\x12\x18\n" +
 	"\adigests\x18\x02 \x03(\tR\adigests\"U\n" +

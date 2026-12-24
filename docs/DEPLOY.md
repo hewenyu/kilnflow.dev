@@ -137,6 +137,9 @@ kiln runner token  # 可选 --pool P、--ttl 分钟
 
 ```bash
 kiln-runner enroll --server https://kiln.example.com --token kiln-enroll-… --name mini-01  # 不写 --name 时用主机名
+# 可选：注册时指定本机 runtime 下载源（持久化到 config.toml 的 [runtime_sources]），或加 --interactive 交互配置
+# kiln-runner enroll --server https://kiln.example.com --token kiln-enroll-… --name mini-01 \
+#   --node-source https://npmmirror.com/mirrors/node --pnpm-source https://registry.npmmirror.com
 kiln-runner doctor
 kiln-runner service install  # 复制为启动器和当前版本，安装并启动开机自启的服务
 ```
@@ -171,7 +174,17 @@ reserve_memory = "4Gi"
 # runtime_max_size = "5Gi"  # 装好的 runtime（rt/）总量上限，超过后从最久没用的删起
 # cache_max_size = "50Gi"  # 本地缓存总量上限，默认不限；超过时先删缓存，最后才删 runtime
 # disk_high_watermark = 80  # 超过时回收到 disk_low_watermark（默认 65）以下；100 关闭
+
+# [runtime_sources]  # 本机准备 runtime 的下载源（未配置时走官方源；不影响 .kiln/runtimes.lock，重启和升级后保持生效）
+# default = "official"  # official，或通用下载代理前缀 URL（如 "https://dl-proxy.corp.example.com"）
+# node = "https://npmmirror.com/mirrors/node"  # 单项优先于 default；写 "official" 可在设了 default 代理时单项切回官方源
+# pnpm = "https://registry.npmmirror.com"      # 覆盖 pnpm 及平台原生包 @pnpm/exe.*
+# go = "official"                              # 官方 https://go.dev/dl（镜像须提供 /?mode=json&include=all 与归档）
+# bun = "https://npmmirror.com/mirrors/bun"    # 官方 https://github.com/oven-sh/bun/releases/download
+# fallback_to_official = false                 # 默认 false（不自动回退）；true 在镜像请求失败时回退官方源，SHA-256 校验不匹配绝不回退
 ```
+
+已有机器修改 `~/kiln/config.toml` 的 `[runtime_sources]` 后重启服务（`kiln-runner doctor` 核对脱敏后的生效配置）；本地已有相同 SHA-256 的安装直接复用，不重新下载。源 URL 带认证（`https://用户:密码@…`）时 `config.toml` 权限设 `600`，日志自动脱敏且跨主机重定向不携带凭据。
 
 其他字段：`docker`（命令路径；`"-"` 关闭 oci executor）、`cleanup_image`（清理 root 写入文件的镜像，要能 pull）、`keep_workspaces = true`（调试用）、`upgrade = false`（本机关闭自升级）。
 
@@ -179,7 +192,7 @@ job 的 `resources`（默认 1 CPU / 1GiB）超出可分配量（规格减预留
 
 ### 5.3 清理与本地缓存
 
-服务空闲时每小时按保留期、容量上限和磁盘水位清理（PLAN #8.3）：缓存、git 镜像、CAS、镜像和失败现场 12 小时；装好的 runtime（`rt/`）是工具，30 天没有用到才删，总量超过 `runtime_max_size` 时从最久没用的删起，为 `cache_max_size` 或磁盘水位回收时排在缓存之后（PLAN #12.8）。job 日志中 runtime 一行写明"已安装，直接使用"或"下载并安装，用时 …"。
+服务空闲时每小时按保留期、容量上限和磁盘水位清理（PLAN #8.3）：缓存、git 镜像、CAS、镜像和失败现场 12 小时；装好的 runtime（`rt/`）是工具，30 天没有用到才删，总量超过 `runtime_max_size` 时从最久没用的删起，为 `cache_max_size` 或磁盘水位回收时排在缓存之后（PLAN #12.8）。job 日志中 runtime 一行写明"已安装，直接使用"或"从 <源> 下载并安装，用时 …"。
 
 | 要做的事 | 命令 |
 |---|---|
@@ -646,7 +659,7 @@ development:
 | push 后没有 run | webhook 没送达；账号不在 `KILN_ALLOWED_ACCOUNTS`；`on:` 不匹配 | Server 日志搜 `webhook`；App 的 "Advanced → Recent Deliveries"；补对账或重新投递 |
 | job 一直排队 | Runner 离线、平台不对、资源不够 | job 页面看原因；`kiln runner list` |
 | 排队："Runner … 没有开启 buildkit" | 没开 buildkit | `config.toml` 设 `buildkit = true` 并重启 |
-| runtime 下载失败，或 step 中联网失败 | 访问不了 go.dev、nodejs.org、registry.npmjs.org、github.com；step 不继承 Runner 的代理 | 打通网络或配代理（#5.4） |
+| runtime 下载失败，或 step 中联网失败 | 访问不了 go.dev、nodejs.org、registry.npmjs.org、github.com；step 不继承 Runner 的代理 | 打通网络、配 `[runtime_sources]` 镜像（#5.2）或配代理（#5.4） |
 | "docker 看不到 Runner 的数据目录" | 没共享给 docker 虚拟机（colima 默认只共享 `$HOME`） | 放到 `$HOME` 下，或加入 colima mounts / Docker Desktop 共享目录 |
 | 不能升级："还没有查到最新版本" | 查询 npm 失败 | 看原因中的 npm 错误，必要时改 registry（#5.5） |
 | 不能升级："没有经过启动器运行" / "版本不支持按台升级" | 入口不是启动器 | 换新版本后再 `service install`；入口应是 `…/bin/launcher/kiln-runner launch`（`launchctl print gui/$(id -u)/dev.kiln.runner \| grep -A2 arguments` 或 `systemctl --user cat kiln-runner`） |

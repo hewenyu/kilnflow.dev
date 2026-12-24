@@ -1,7 +1,10 @@
 package runner
 
 import (
+	"bytes"
+	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -207,7 +210,328 @@ func TestExecuteNoOutputs(t *testing.T) {
 	r := newTestRunner(t, fs)
 	got, log := runJob(t, r, fs, hostJob(1, bash("build", "true")))
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+	// 没有输出时不应说明上传产物
 	if strings.Contains(log, "收集产物") || strings.Contains(log, "上传产物") {
 		t.Errorf("没有输出时不应说明上传产物：\n%s", logTail(log))
+	}
+}
+
+// TestProgressUploadResumeOffset：分片上传中途中断后按 Server 已确认的断点偏移对齐，不重复累计，也不会清零已落盘字节。
+func TestProgressUploadResumeOffset(t *testing.T) {
+	t.Parallel()
+	p, clock := newTestProgress()
+	p.set(runnerv1.Phase_PHASE_UPLOAD, "上传产物到 Kiln Server")
+	p.planUpload(1, 200*mib, 0, 0)
+	p.startObject("dmg/sunshine-macos-arm64.dmg", 200*mib)
+
+	// 前两片各 32 MiB 成功，第三片本地写出 20 MiB 后连接重置
+	p.sent(32 * mib)
+	p.setSent(32 * mib)
+	p.sent(32 * mib)
+	p.setSent(64 * mib)
+	p.sent(20 * mib)
+	if s := p.snapshot(); s.BytesSent != 84*mib {
+		t.Fatalf("写出期间 BytesSent = %d，期望 %d", s.BytesSent, 84*mib)
+	}
+
+	// 失败时先回退到上一确认偏移 64 MiB，HEAD 查询发现 Server 实际已落盘 72 MiB 后对齐到 72 MiB
+	p.setSent(64 * mib)
+	p.failed("PATCH 请求失败：unexpected EOF")
+	p.setSent(72 * mib)
+	clock.add(10 * time.Second)
+	if s := p.snapshot(); s.BytesSent != 72*mib || s.Retries != 1 {
+		t.Fatalf("断点对齐后 snapshot = %+v", s)
+	}
+	if line := p.uploadLine(); !strings.Contains(line, "72.0 MiB / 200.0 MiB（36%）") {
+		t.Fatalf("断点续传进度日志 = %q", line)
+	}
+
+	// 假设最后一片已全部写进本地套接字（200 MiB，触发 sentAll），但响应丢失后回退到 192 MiB：sentAll 应被清除
+	p.sent(128 * mib)
+	if line := p.uploadLine(); !strings.Contains(line, "等待 Server 确认校验") {
+		t.Fatalf("全部发送完时应显示等待确认：%q", line)
+	}
+	p.setSent(192 * mib)
+	if line := p.uploadLine(); strings.Contains(line, "等待 Server 确认校验") {
+		t.Fatalf("回退到未完成偏移后不应继续显示已全部发送：%q", line)
+	}
+
+	p.sent(8 * mib)
+	p.confirmed()
+	if s := p.snapshot(); s.FilesDone != 1 || s.BytesDone != 200*mib || s.BytesSent != 0 {
+		t.Fatalf("完成后 snapshot = %+v", s)
+	}
+}
+
+// TestExecuteChunkedUploadResumeAndGatewayLimit：模拟网关请求体上限（超限返回 Cloudflare 413）与传输中断，
+// job 执行后通过多分片与断点续传完成大产物上传并校验成功，心跳进度快照在续传时精确对齐已落盘偏移量，日志不泄露预签名参数。
+func TestExecuteChunkedUploadResumeAndGatewayLimit(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	fs.casChunkSize = 32 << 10 // 32 KiB 分片
+	fs.casMaxBody = 100 << 10  // 模拟网关单请求 100 KiB 上限（200 KiB 整文件会触发 413）
+
+	r := newTestRunner(t, fs)
+	spec := hostJob(1, bash("build", "mkdir -p dmg && head -c 204800 /dev/urandom > dmg/sunshine-macos-arm64.dmg"))
+	spec.Outputs = []*runnerv1.OutputSpec{{Name: "dmg", Path: "dmg/sunshine-macos-arm64.dmg"}}
+	fs.register(spec)
+	j := r.newJob(spec)
+
+	var mu sync.Mutex
+	injected502 := false
+	droppedConn := false
+	expiredManifestOnce := false
+	checkedResumeProgress := false
+	var resumedBytesSent int64
+
+	// manifest 走 labels==nil 的整包 PUT 路径：首次 PUT 触发签名过期返回 403，覆盖无进度标签分支通过 PrepareUpload 真实续签
+	fs.putHook = func(string) int {
+		mu.Lock()
+		if !expiredManifestOnce {
+			expiredManifestOnce = true
+			mu.Unlock()
+			fs.mu.Lock()
+			fs.casSigGen++
+			fs.mu.Unlock()
+			return http.StatusForbidden
+		}
+		mu.Unlock()
+		return 0
+	}
+
+	fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+		mu.Lock()
+		// 第一次到达 offset=32KiB：先读完客户端发出的整片 32KiB（客户端计数到达 64KiB），服务端只落盘前 12KiB（44KiB）即断开连接
+		if off == 32<<10 && !droppedConn {
+			droppedConn = true
+			mu.Unlock()
+			fullChunk, err := io.ReadAll(r.Body)
+			if err == nil && len(fullChunk) >= 12<<10 {
+				_, _, _ = fs.casUploads.AppendUpload(r.Context(), d, uploadID, off, 12<<10, bytes.NewReader(fullChunk[:12<<10]))
+				fs.mu.Lock()
+				fs.patchBytes += 12 << 10
+				fs.casSigGen++
+				fs.mu.Unlock()
+			}
+			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return true
+		}
+		// 客户端经 HEAD 获知 44KiB 并从 44KiB 续传下一整片 32KiB：读完请求体后、写回响应前，客户端已发送进度必须精确为 44KiB+32KiB=76KiB
+		if off == 44<<10 && !checkedResumeProgress {
+			checkedResumeProgress = true
+			mu.Unlock()
+			chunk, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return true
+			}
+			resumedBytesSent = j.prog.snapshot().GetBytesSent()
+			r.Body = io.NopCloser(bytes.NewReader(chunk))
+			if newOff, complete, ok := fs.commitCASAppend(w, r, d, uploadID, off); ok {
+				fs.writeCASAppendResponse(w, newOff, complete)
+			}
+			return true
+		}
+		// 后续分片再注入一次网关 502
+		if off > 44<<10 && !injected502 {
+			injected502 = true
+			mu.Unlock()
+			_, _ = io.Copy(io.Discard, r.Body)
+			http.Error(w, "Bad Gateway", http.StatusBadGateway)
+			return true
+		}
+		mu.Unlock()
+		return false
+	}
+
+	j.run(t.Context())
+	got, log := completedJob(fs, spec.Ref.AttemptId)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+
+	if !checkedResumeProgress || resumedBytesSent != 76<<10 {
+		t.Fatalf("断点续传期间进度快照 BytesSent = %d（checked=%v），期望精确对齐到 %d（44KiB 已落盘 + 32KiB 续传分片）", resumedBytesSent, checkedResumeProgress, 76<<10)
+	}
+	if !expiredManifestOnce {
+		t.Fatal("未触发 manifest 的 403 续签分支")
+	}
+
+	outs := readResult(t, fs, got.ResultManifestDigest)
+	files := outs["dmg"].Files
+	if len(files) != 1 || files[0].Size != 204800 {
+		t.Fatalf("产物清单 = %+v，期望 1 个 204800 字节文件", files)
+	}
+	blobData, ok := fs.blob(files[0].Digest)
+	if !ok || len(blobData) != 204800 || cas.Digest(blobData) != files[0].Digest {
+		t.Fatalf("Server CAS 产物大小 = %d, ok=%v", len(blobData), ok)
+	}
+
+	// 验证断点续传只补传了尚未落盘的字节：服务端累计写入分片字节数恰好等于文件大小 204800（第 1 片 32KiB + 断连前已落盘 12KiB 均未重传）
+	fs.mu.Lock()
+	totalWritten := fs.patchBytes
+	fs.mu.Unlock()
+	if totalWritten != 204800 {
+		t.Fatalf("服务端分片累计落盘字节 = %d，期望恰好 204800（不重传已落盘部分）", totalWritten)
+	}
+	if strings.Contains(log, "sig=") || strings.Contains(log, "upload=") {
+		t.Fatalf("日志中泄露了签名或会话参数：\n%s", logTail(log))
+	}
+	if !strings.Contains(log, "产物上传完成：1 个文件，200.0 KiB") {
+		t.Fatalf("缺少上传完成日志：\n%s", logTail(log))
+	}
+}
+
+// TestExecuteUploadLegacyZeroChunkSize：旧版 Server 的 PrepareUploadResponse 未返回 chunk_size（解码为 0）时，
+// Runner 通过整包 PUT 回退完成产物与清单上传，不发起任何分片 POST / HEAD / PATCH 请求。
+func TestExecuteUploadLegacyZeroChunkSize(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	fs.casChunkSize = 0
+	r := newTestRunner(t, fs)
+
+	spec := hostJob(1, bash("build", "mkdir -p dist && head -c 131072 /dev/urandom > dist/legacy.bin"))
+	spec.Outputs = []*runnerv1.OutputSpec{{Name: "dist", Path: "dist/legacy.bin"}}
+	got, log := runJob(t, r, fs, spec)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+
+	wantMethods := []string{http.MethodPut, http.MethodPut, http.MethodPut}
+	if methods := fs.casRequestMethods(); !slices.Equal(methods, wantMethods) {
+		t.Fatalf("旧版 Server（chunk_size=0）CAS 请求方法序列 = %v，期望仅整包 %v", methods, wantMethods)
+	}
+	fs.mu.Lock()
+	putCalls, patchCalls := fs.putCalls, fs.patchCalls
+	fs.mu.Unlock()
+	if putCalls != 3 || patchCalls != 0 {
+		t.Fatalf("putCalls=%d, patchCalls=%d，期望 putCalls=3 且 patchCalls=0", putCalls, patchCalls)
+	}
+
+	outs := readResult(t, fs, got.ResultManifestDigest)
+	files := outs["dist"].Files
+	if len(files) != 1 || files[0].Size != 131072 {
+		t.Fatalf("产物清单 = %+v，期望 1 个 131072 字节文件", files)
+	}
+	blobData, ok := fs.blob(files[0].Digest)
+	if !ok || len(blobData) != 131072 || cas.Digest(blobData) != files[0].Digest {
+		t.Fatalf("Server CAS 产物校验失败：ok=%v, len=%d", ok, len(blobData))
+	}
+	if !strings.Contains(log, "产物上传完成：1 个文件，128.0 KiB") {
+		t.Fatalf("缺少上传完成日志：\n%s", logTail(log))
+	}
+}
+
+// TestExecuteChunkedUploadScrubsEchoedGatewayURIInRetryLogs：
+// 网关在 PATCH / POST / HEAD 失败错误页中回显原请求 URI（含 sig 与 upload 参数）且随后重试成功时，
+// job 重试日志、心跳进度 LastError 及最终结果均必须彻底剥离预签名与会话标识。
+func TestExecuteChunkedUploadScrubsEchoedGatewayURIInRetryLogs(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	fs.casChunkSize = 32 << 10
+	r := newTestRunner(t, fs)
+
+	spec := hostJob(1, bash("build", "mkdir -p dist && head -c 65536 /dev/urandom > dist/echo.bin"))
+	spec.Outputs = []*runnerv1.OutputSpec{{Name: "dist", Path: "dist/echo.bin"}}
+	fs.register(spec)
+	j := r.newJob(spec)
+
+	var mu sync.Mutex
+	failedOnce := false
+	capturedBeat := false
+	var beatErr error
+	var leakedSig, leakedUpload string
+	fs.patchHook = func(w http.ResponseWriter, req *http.Request, d, uploadID string, _ int64) bool {
+		mu.Lock()
+		if !failedOnce {
+			failedOnce = true
+			leakedSig = req.URL.Query().Get("sig")
+			leakedUpload = uploadID
+			mu.Unlock()
+			_, _ = io.Copy(io.Discard, req.Body)
+			http.Error(w, "502 Bad Gateway for "+req.URL.RequestURI()+" ("+d+")", http.StatusBadGateway)
+			return true
+		}
+		if !capturedBeat {
+			capturedBeat = true
+			mu.Unlock()
+			// 重试分片尚未确认前主动触发一次真实心跳上报，确保采集到携带首次失败 LastError 的 PHASE_UPLOAD 心跳样本
+			_, beatErr = j.beat(req.Context())
+			return false
+		}
+		mu.Unlock()
+		return false
+	}
+
+	j.run(t.Context())
+	got, log := completedJob(fs, spec.Ref.AttemptId)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+
+	if !failedOnce || !capturedBeat || beatErr != nil || leakedSig == "" || leakedUpload == "" {
+		t.Fatalf("未完成首次 502 与重试期心跳采集：failedOnce=%v, capturedBeat=%v, beatErr=%v, sig=%q, upload=%q",
+			failedOnce, capturedBeat, beatErr, leakedSig, leakedUpload)
+	}
+	if !strings.Contains(log, "HTTP 502") {
+		t.Fatalf("重试日志应保留 HTTP 502 诊断状态码：\n%s", logTail(log))
+	}
+
+	var uploadLastErrors []string
+	for _, hb := range fs.heartbeatCalls() {
+		p := hb.GetProgress()
+		if p.GetPhase() == runnerv1.Phase_PHASE_UPLOAD && p.GetLastError() != "" {
+			uploadLastErrors = append(uploadLastErrors, p.GetLastError())
+		}
+	}
+	if len(uploadLastErrors) == 0 || !strings.Contains(uploadLastErrors[0], "HTTP 502") {
+		t.Fatalf("未采集到携带 HTTP 502 的上传阶段非空 LastError 心跳样本：%v", uploadLastErrors)
+	}
+
+	for _, forbidden := range []string{"sig=", "upload=", leakedSig, leakedUpload} {
+		if strings.Contains(log, forbidden) {
+			t.Fatalf("job 重试日志泄露了网关回显的预签名或会话参数 %q：\n%s", forbidden, logTail(log))
+		}
+		for _, lastErr := range uploadLastErrors {
+			if strings.Contains(lastErr, forbidden) {
+				t.Fatalf("上传阶段心跳 LastError 泄露了敏感参数 %q：%q", forbidden, lastErr)
+			}
+		}
+	}
+}
+
+// TestJobPutObjectRefreshAlreadyUploaded：上传遇到 403 触发 job.refreshUploadURL 时，若 Server 侧对象已在 CAS 中（PrepareUpload 返回空 uploads），
+// putObject 直接确认完成且不再发起额外 HTTP 上传；Runner 被吊销时续签立即返回错误。
+func TestJobPutObjectRefreshAlreadyUploaded(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	r := newTestRunner(t, fs)
+	spec := hostJob(1, bash("noop", "true"))
+	fs.register(spec)
+	j := r.newJob(spec)
+
+	data, digest, file := writeTestArtifact(t, 64<<10)
+	expiredTarget := &runnerv1.UploadTarget{
+		Digest: digest,
+		Url:    "/cas/" + digest + "?sig=expired",
+	}
+	// 预先将对象放入 Server CAS：首次请求因签名过期返回 403，随后 job.refreshUploadURL 经 PrepareUpload 获知对象已存在并直接完成
+	fs.putBlob(data)
+	j.prog.set(runnerv1.Phase_PHASE_UPLOAD, "上传产物")
+	j.prog.planUpload(1, int64(len(data)), 0, 0)
+	if err := j.putObject(t.Context(), expiredTarget, 16<<10, file, int64(len(data)), map[string]string{digest: "dist/bin"}); err != nil {
+		t.Fatalf("续签发现 Server 已有对象时应直接完成：%v", err)
+	}
+	if s := j.prog.snapshot(); s.GetFilesDone() != 1 || s.GetBytesDone() != int64(len(data)) {
+		t.Fatalf("直接确认完成后进度快照 = %+v", s)
+	}
+
+	// Runner 被吊销时，续签调用 PrepareUpload 应返回错误而非吞掉失败
+	missingData, missingDigest, missingFile := writeTestArtifact(t, 128)
+	fs.mu.Lock()
+	fs.revoked = true
+	fs.mu.Unlock()
+	err := j.putObject(t.Context(), &runnerv1.UploadTarget{
+		Digest: missingDigest,
+		Url:    "/cas/" + missingDigest + "?sig=expired",
+	}, 16<<10, missingFile, int64(len(missingData)), nil)
+	if err == nil {
+		t.Fatal("Runner 已吊销时续签上传应返回错误")
 	}
 }

@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
 
 	"golang.org/x/net/http/httpproxy"
+
+	"github.com/hewenyu/kilnflow.dev/internal/redact"
 )
 
 // job 的出站代理（config.toml 的 [proxy.host]、[proxy.oci]，PLAN #8.5）。
@@ -67,49 +68,9 @@ func (p ProxySettings) apply(env map[string]string) {
 	}
 }
 
-// secrets 返回代理 URL 中需要脱敏的凭证：有密码时是密码，只有用户名时（token 写在用户名中）是用户名。
-// 解码后的值之外，还包括 URL 中写的编码形式（注入环境变量的就是它）和 Go 的规范编码：userinfo 的转义规则
-// 与 query、path 不同，logShipper 自己生成的编码形式覆盖不到（例如密码 pass:word&x 写作 pass%3Aword&x）；
-// 以及 用户名:密码（HTTP Basic 认证的内容，logShipper 会登记它的 base64）。
+// secrets 返回代理 URL 中需要脱敏的凭证。
 func (p ProxySettings) secrets() []string {
-	var out []string
-	add := func(vs ...string) {
-		for _, v := range vs {
-			if v != "" && !slices.Contains(out, v) {
-				out = append(out, v)
-			}
-		}
-	}
-	for _, s := range []string{p.HTTPProxy, p.HTTPSProxy} {
-		u, err := url.Parse(s)
-		if err != nil || u.User == nil {
-			continue
-		}
-		rawName, rawPw, _ := strings.Cut(rawUserinfo(s), ":")
-		canonName, canonPw, _ := strings.Cut(u.User.String(), ":")
-		// 还有完整的 用户名:密码：AddSecret 会加上它的 base64，即工具调试输出中的 Proxy-Authorization: Basic …
-		if pw, ok := u.User.Password(); ok {
-			add(pw, rawPw, canonPw, u.User.Username()+":"+pw)
-		} else {
-			add(u.User.Username(), rawName, canonName, u.User.Username()+":")
-		}
-	}
-	return out
-}
-
-// rawUserinfo 返回 URL 中原样写出的 userinfo（user:password，未解码）；没有时为空。
-func rawUserinfo(s string) string {
-	_, rest, ok := strings.Cut(s, "://")
-	if !ok {
-		return ""
-	}
-	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
-		rest = rest[:i]
-	}
-	if i := strings.LastIndex(rest, "@"); i >= 0 {
-		return rest[:i]
-	}
-	return ""
+	return redact.URLSecrets(p.HTTPProxy, p.HTTPSProxy)
 }
 
 // String 返回脱敏后的配置，用于 doctor。
@@ -131,15 +92,7 @@ func (p ProxySettings) String() string {
 
 // redactProxy 隐藏代理 URL 中的用户名和密码。
 func redactProxy(s string) string {
-	u, err := url.Parse(s)
-	if err != nil {
-		return "（无法解析）"
-	}
-	if u.User == nil {
-		return u.String()
-	}
-	u.User = nil
-	return u.Scheme + "://***@" + strings.TrimPrefix(u.String(), u.Scheme+"://")
+	return redact.URL(s)
 }
 
 // validate 检查代理地址；container 为 true 时（oci）不接受本机地址。
