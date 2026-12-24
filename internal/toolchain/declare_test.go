@@ -189,6 +189,35 @@ func TestDeclFinderGitIgnored(t *testing.T) {
 			t.Errorf("%s：find = %q，期望 %q", rt, got, want)
 		}
 	}
+
+	t.Run("同目录部分文件被忽略时不重读兄弟文件", func(t *testing.T) {
+		t.Parallel()
+		siblingRepo := writeRepo(t, map[string]string{
+			".gitignore":              "app/go.mod\napp/rust-toolchain.toml\n",
+			"app/go.mod":              "module app\ngo 1.23\n",
+			"server/go.mod":           "module server\ngo 1.24\n",
+			"app/Cargo.toml":          "[package]\nname = \"app\"\nrust-version = \"1.85\"\n",
+			"app/rust-toolchain.toml": "[toolchain]\nchannel = \"1.84\"\n",
+		})
+		if out, err := exec.Command("git", "-C", siblingRepo, "init", "-q").CombinedOutput(); err != nil {
+			t.Skipf("git init：%v %s", err, out)
+		}
+		if out, err := exec.Command("git", "-C", siblingRepo, "add", "app/Cargo.toml", "server/go.mod").CombinedOutput(); err != nil {
+			t.Fatalf("git add：%v %s", err, out)
+		}
+		for rt, want := range map[string][]string{
+			"go":   {"server/go.mod go"},
+			"rust": {"app/Cargo.toml package.rust-version"},
+		} {
+			got, err := findSources(t, siblingRepo, rt)
+			if err != nil {
+				t.Fatalf("%s：find = %v", rt, err)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s：find = %q，期望 %q", rt, got, want)
+			}
+		}
+	})
 }
 
 func findSources(t *testing.T, repo, rt string) ([]string, error) {
@@ -280,4 +309,130 @@ func TestGenerateMonorepo(t *testing.T) {
 			t.Fatalf("Generate = %v，期望指出 server/go.mod", err)
 		}
 	})
+}
+
+func TestDeclFinderRustParseErrors(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		files    map[string]string
+		wantErrs []string
+	}{
+		{
+			name: "rust-toolchain.toml 数值 channel 不静默回退 Cargo.toml",
+			files: map[string]string{
+				"go.mod":              "module demo\ngo 1.24\n",
+				"rust-toolchain.toml": "[toolchain]\nchannel = 1.84\n",
+				"Cargo.toml":          "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+			},
+			wantErrs: []string{"rust-toolchain.toml", "toolchain.channel"},
+		},
+		{
+			name: "rust-toolchain.toml TOML 语法损坏不静默回退",
+			files: map[string]string{
+				"rust-toolchain.toml": "[toolchain\nchannel = \"1.84\"\n",
+				"Cargo.toml":          "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+			},
+			wantErrs: []string{"rust-toolchain.toml", "toolchain.channel"},
+		},
+		{
+			name: "rust-toolchain.toml 显式空 channel 报错",
+			files: map[string]string{
+				"rust-toolchain.toml": "[toolchain]\nchannel = \"\"\n",
+				"Cargo.toml":          "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+			},
+			wantErrs: []string{"rust-toolchain.toml", "toolchain.channel"},
+		},
+		{
+			name: "rust-toolchain TOML 数值 channel 不静默回退",
+			files: map[string]string{
+				"rust-toolchain": "[toolchain]\nchannel = 1.84\n",
+				"Cargo.toml":     "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+			},
+			wantErrs: []string{"rust-toolchain", "toolchain.channel"},
+		},
+		{
+			name: "rust-toolchain.toml 顶层 channel 报错",
+			files: map[string]string{
+				"rust-toolchain.toml": "channel = 1.84\n",
+				"Cargo.toml":          "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+			},
+			wantErrs: []string{"rust-toolchain.toml", "toolchain.channel"},
+		},
+		{
+			name: "rust-toolchain 顶层 channel 报错",
+			files: map[string]string{
+				"rust-toolchain": "channel = \"1.84\"\n",
+				"Cargo.toml":     "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+			},
+			wantErrs: []string{"rust-toolchain", "toolchain.channel"},
+		},
+		{
+			name: "rust-toolchain 混写纯文本与 TOML 报错",
+			files: map[string]string{
+				"rust-toolchain": "1.84\n[toolchain]\nchannel = \"1.85\"\n",
+				"Cargo.toml":     "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+			},
+			wantErrs: []string{"rust-toolchain", "toolchain.channel"},
+		},
+		{
+			name: "rust-toolchain 多行纯文本声明报错",
+			files: map[string]string{
+				"rust-toolchain": "1.84\n1.85\n",
+				"Cargo.toml":     "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+			},
+			wantErrs: []string{"rust-toolchain", "只能包含一行"},
+		},
+		{
+			name: "Cargo.toml 数值 package.rust-version 报错",
+			files: map[string]string{
+				"Cargo.toml": "[package]\nname = \"demo\"\nrust-version = 1.85\n",
+			},
+			wantErrs: []string{"Cargo.toml", "package.rust-version"},
+		},
+		{
+			name: "Cargo.toml 数值 workspace.package.rust-version 报错",
+			files: map[string]string{
+				"Cargo.toml": "[workspace.package]\nrust-version = 1.85\n",
+			},
+			wantErrs: []string{"Cargo.toml", "workspace.package.rust-version"},
+		},
+		{
+			name: "子目录中损坏的 rust-toolchain.toml 传播错误",
+			files: map[string]string{
+				"crate-a/rust-toolchain.toml": "[toolchain]\nchannel = 1.84\n",
+				"crate-b/Cargo.toml":          "[package]\nname = \"b\"\nrust-version = \"1.85.1\"\n",
+			},
+			wantErrs: []string{"crate-a/rust-toolchain.toml", "toolchain.channel"},
+		},
+		{
+			name: "显式指定损坏的 rust-toolchain.toml 传播错误",
+			files: map[string]string{
+				ConfigPath:                "[declarations]\nrust = \"app/rust-toolchain.toml\"\n",
+				"app/rust-toolchain.toml": "[toolchain]\nchannel = 1.84\n",
+			},
+			wantErrs: []string{"app/rust-toolchain.toml", "toolchain.channel"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := writeRepo(t, tc.files)
+			_, err := findSources(t, repo, "rust")
+			if err == nil {
+				t.Fatalf("find(rust) 期望报错，实际返回 nil")
+			}
+			for _, want := range tc.wantErrs {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("错误 %q 未包含 %q", err.Error(), want)
+				}
+			}
+			if _, hasGo := tc.files["go.mod"]; hasGo {
+				got, goErr := findSources(t, repo, "go")
+				if goErr != nil || !slices.Equal(got, []string{"go.mod go"}) {
+					t.Errorf("损坏的 rust-toolchain.toml 不应影响 go 查找：%v, %v", got, goErr)
+				}
+			}
+		})
+	}
 }

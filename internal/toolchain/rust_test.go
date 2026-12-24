@@ -864,3 +864,196 @@ func TestExtractWithBudgetAcrossParts(t *testing.T) {
 		t.Fatalf("第二包叠加超预算应返回 errTooLarge，实际：%v", err)
 	}
 }
+
+func TestRustManifestDateValidation(t *testing.T) {
+	f := newFakeUpstream(t)
+	mirrorBase := "https://rust-mirror.example.test/dist"
+	relOff := registerFakeRust(t, f, OfficialRustSource, "channel-rust-1.85.1.toml", "1.85.1 (abc 2025-02-17)", "2025-02-17", "aarch64-apple-darwin", OfficialRustSource)
+	relMir := registerFakeRust(t, f, mirrorBase, "channel-rust-1.85.1.toml", "1.85.1 (abc 2025-02-17)", "2025-02-17", "aarch64-apple-darwin", OfficialRustSource)
+
+	ins := NewInstaller(Sources{Rust: mirrorBase, FallbackToOfficial: true}, nil)
+	repo := writeRepo(t, map[string]string{"rust-toolchain": "1.85.1\n"})
+	ref := Ref{Name: "rust", Version: "1.85.1", Platform: "darwin/arm64", Digest: relMir.digest}
+
+	for _, badDate := range []string{"", "2025-02-30"} {
+		badManifest := strings.Replace(relMir.manifestTOML, `date = "2025-02-17"`, fmt.Sprintf("date = %q", badDate), 1)
+		f.set(t, relMir.manifestURL, []byte(badManifest))
+
+		if _, err := ins.Generate(context.Background(), repo, map[string][]string{"rust": {"darwin/arm64"}}, nil, discardf); err == nil || !strings.Contains(err.Error(), StageVerify) || !strings.Contains(err.Error(), "发布日期") {
+			t.Fatalf("date=%q 时 Generate 应报 %s：%v", badDate, StageVerify, err)
+		}
+		if _, err := ins.Install(context.Background(), t.TempDir(), ref); err == nil || !strings.Contains(err.Error(), StageVerify) || !strings.Contains(err.Error(), "发布日期") {
+			t.Fatalf("date=%q 时 Install 应报 %s：%v", badDate, StageVerify, err)
+		}
+		if n := f.hitCount(t, relOff.manifestURL); n != 0 {
+			t.Errorf("date=%q 非法日期不应回退官方源，实际请求 %d 次", badDate, n)
+		}
+	}
+}
+
+func TestRustPinnedStableConsistency(t *testing.T) {
+	f := newFakeUpstream(t)
+	mirrorBase := "https://rust-mirror.example.test/dist"
+	relOff := registerFakeRust(t, f, OfficialRustSource, "channel-rust-1.85.1.toml", "1.85.1 (abc 2025-02-17)", "2025-02-17", "aarch64-apple-darwin", OfficialRustSource)
+	f.set(t, OfficialRustSource+"/2025-02-17/channel-rust-stable.toml", []byte(relOff.manifestTOML))
+
+	pinned := registerFakeRust(t, f, mirrorBase, "2025-02-17/channel-rust-stable.toml", "1.85.1 (abc 2025-02-17)", "2025-02-17", "aarch64-apple-darwin", OfficialRustSource)
+	otherCargo := makeFakeRustComponentTarball(t, "1.85.1", "aarch64-apple-darwin", "cargo", []tarEntry{
+		{name: "bin/cargo", typ: tar.TypeReg, mode: 0o755, body: "#!/bin/sh\necho cargo-other\n"},
+	})
+	otherCargoHash := sha256Hex(otherCargo)
+	pinnedCargoHash := sha256Hex(pinned.componentBody["cargo"])
+
+	ins := NewInstaller(Sources{Rust: mirrorBase, FallbackToOfficial: true}, nil)
+	repo := writeRepo(t, map[string]string{"rust-toolchain": "stable-2025-02-17\n"})
+	exactURL := mirrorBase + "/channel-rust-1.85.1.toml"
+
+	// 日期为次日且 Cargo 组件不同
+	diffDateAndCargo := strings.Replace(pinned.manifestTOML, `date = "2025-02-17"`, `date = "2025-02-18"`, 1)
+	diffDateAndCargo = strings.Replace(diffDateAndCargo, pinnedCargoHash, otherCargoHash, 1)
+	f.set(t, exactURL, []byte(diffDateAndCargo))
+	if _, err := ins.Generate(context.Background(), repo, map[string][]string{"rust": {"darwin/arm64"}}, nil, discardf); err == nil || !strings.Contains(err.Error(), StageVerify) || !strings.Contains(err.Error(), "发布日期") {
+		t.Fatalf("日期与组件错配应报 %s：%v", StageVerify, err)
+	}
+
+	// 同日但 Cargo 组件摘要不同
+	sameDateDiffCargo := strings.Replace(pinned.manifestTOML, pinnedCargoHash, otherCargoHash, 1)
+	f.set(t, exactURL, []byte(sameDateDiffCargo))
+	if _, err := ins.Generate(context.Background(), repo, map[string][]string{"rust": {"darwin/arm64"}}, nil, discardf); err == nil || !strings.Contains(err.Error(), StageVerify) || !strings.Contains(err.Error(), "组件摘要") {
+		t.Fatalf("同日组件摘要错配应报 %s：%v", StageVerify, err)
+	}
+
+	// 组件摘要一致但日期为次日
+	diffDateSameCargo := strings.Replace(pinned.manifestTOML, `date = "2025-02-17"`, `date = "2025-02-18"`, 1)
+	f.set(t, exactURL, []byte(diffDateSameCargo))
+	if _, err := ins.Generate(context.Background(), repo, map[string][]string{"rust": {"darwin/arm64"}}, nil, discardf); err == nil || !strings.Contains(err.Error(), StageVerify) || !strings.Contains(err.Error(), "发布日期") {
+		t.Fatalf("仅日期错配应报 %s：%v", StageVerify, err)
+	}
+	if n := f.hitCount(t, relOff.manifestURL); n != 0 {
+		t.Errorf("清单一致性校验失败不应回退官方源，实际请求 %d 次", n)
+	}
+
+	// 两份清单完全一致时正常锁定并可安装
+	f.set(t, exactURL, []byte(pinned.manifestTOML))
+	lock, err := ins.Generate(context.Background(), repo, map[string][]string{"rust": {"darwin/arm64"}}, nil, discardf)
+	if err != nil {
+		t.Fatalf("清单一致时 Generate = %v", err)
+	}
+	assertLock(t, lock, map[string]*LockEntry{
+		"rust": {Name: "rust", Version: "1.85.1", Platforms: map[string]string{"darwin/arm64": pinned.digest}},
+	})
+	if _, err := ins.Install(context.Background(), t.TempDir(), Ref{
+		Name: "rust", Version: "1.85.1", Platform: "darwin/arm64", Digest: pinned.digest,
+	}); err != nil {
+		t.Fatalf("Install = %v", err)
+	}
+}
+
+func TestRustGenerateRejectsInvalidToolchainDeclaration(t *testing.T) {
+	f := newFakeUpstream(t)
+	rel := registerFakeRust(t, f, OfficialRustSource, "channel-rust-1.85.1.toml", "1.85.1 (abc 2025-02-17)", "2025-02-17", "aarch64-apple-darwin", OfficialRustSource)
+
+	badRepo := writeRepo(t, map[string]string{
+		"rust-toolchain.toml": "[toolchain]\nchannel = 1.84\n",
+		"Cargo.toml":          "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+	})
+	if _, err := Generate(context.Background(), badRepo, map[string][]string{"rust": {"darwin/arm64"}}, nil, discardf); err == nil || !strings.Contains(err.Error(), "rust-toolchain.toml") || !strings.Contains(err.Error(), "toolchain.channel") {
+		t.Fatalf("数值 channel 应拒绝锁定并指出文件与字段，实际：%v", err)
+	}
+
+	fallbackRepo := writeRepo(t, map[string]string{
+		"rust-toolchain.toml": "[toolchain]\nprofile = \"minimal\"\n",
+		"Cargo.toml":          "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+	})
+	lock, err := Generate(context.Background(), fallbackRepo, map[string][]string{"rust": {"darwin/arm64"}}, nil, discardf)
+	if err != nil {
+		t.Fatalf("缺少 channel 时回退 Cargo.toml 应成功：%v", err)
+	}
+	assertLock(t, lock, map[string]*LockEntry{
+		"rust": {Name: "rust", Version: "1.85.1", Platforms: map[string]string{"darwin/arm64": rel.digest}},
+	})
+}
+
+func TestRustOldLockConsistencyAndMixedPlatforms(t *testing.T) {
+	f := newFakeUpstream(t)
+	mirrorBase := "https://rust-mirror.example.test/dist"
+	relOff := registerFakeRust(t, f, OfficialRustSource, "channel-rust-1.85.1.toml", "1.85.1 (abc 2025-02-17)", "2025-02-17", "aarch64-apple-darwin", OfficialRustSource)
+	f.set(t, OfficialRustSource+"/2025-02-17/channel-rust-stable.toml", []byte(relOff.manifestTOML))
+
+	darwinRel := registerFakeRust(t, f, mirrorBase, "channel-rust-1.85.1.toml", "1.85.1 (abc 2025-02-17)", "2025-02-17", "aarch64-apple-darwin", OfficialRustSource)
+	linuxRel := registerFakeRust(t, f, mirrorBase, "unused-linux-only.toml", "1.85.1 (abc 2025-02-17)", "2025-02-17", "x86_64-unknown-linux-gnu", OfficialRustSource)
+	_, linuxTargets, ok := strings.Cut(linuxRel.manifestTOML, "\n[pkg.\"cargo\"")
+	if !ok {
+		t.Fatal("测试夹具缺少 linux 目标段")
+	}
+	dualManifest := darwinRel.manifestTOML + "\n[pkg.\"cargo\"" + linuxTargets
+	f.set(t, mirrorBase+"/channel-rust-1.85.1.toml", []byte(dualManifest))
+	f.set(t, mirrorBase+"/2025-02-17/channel-rust-stable.toml", []byte(dualManifest))
+
+	ins := NewInstaller(Sources{Rust: mirrorBase, FallbackToOfficial: true}, nil)
+	old, err := ins.Generate(context.Background(), writeRepo(t, map[string]string{"rust-toolchain": "1.85.1\n"}), map[string][]string{"rust": {"darwin/arm64"}}, nil, discardf)
+	if err != nil {
+		t.Fatalf("生成旧 lockfile 失败：%v", err)
+	}
+
+	otherCargo := makeFakeRustComponentTarball(t, "1.85.1", "aarch64-apple-darwin", "cargo", []tarEntry{
+		{name: "bin/cargo", typ: tar.TypeReg, mode: 0o755, body: "#!/bin/sh\necho cargo-other\n"},
+	})
+	otherCargoHash := sha256Hex(otherCargo)
+	pinnedCargoHash := sha256Hex(darwinRel.componentBody["cargo"])
+
+	repos := []struct {
+		name  string
+		files map[string]string
+	}{
+		{"单固定日期声明", map[string]string{"rust-toolchain": "stable-2025-02-17\n"}},
+		{"双声明混合", map[string]string{"a/rust-toolchain": "stable-2025-02-17\n", "b/rust-toolchain": "1.85.1\n"}},
+	}
+	mismatches := []struct {
+		name     string
+		manifest string
+		want     string
+	}{
+		{"仅日期错配", strings.Replace(dualManifest, `date = "2025-02-17"`, `date = "2025-02-18"`, 1), "发布日期"},
+		{"仅组件摘要错配", strings.Replace(dualManifest, pinnedCargoHash, otherCargoHash, 1), "组件摘要"},
+		{"日期与组件同时错配", strings.Replace(strings.Replace(dualManifest, `date = "2025-02-17"`, `date = "2025-02-18"`, 1), pinnedCargoHash, otherCargoHash, 1), "发布日期"},
+	}
+	for _, r := range repos {
+		repo := writeRepo(t, r.files)
+		for _, m := range mismatches {
+			f.set(t, mirrorBase+"/channel-rust-1.85.1.toml", []byte(m.manifest))
+			if _, err := ins.Generate(context.Background(), repo, map[string][]string{"rust": {"darwin/arm64"}}, old, discardf); err == nil || !strings.Contains(err.Error(), StageVerify) || !strings.Contains(err.Error(), m.want) {
+				t.Fatalf("%s / %s：旧锁命中时应报 %s（%s），实际：%v", r.name, m.name, StageVerify, m.want, err)
+			}
+		}
+	}
+
+	// 恢复一致清单：旧 lockfile 中已有平台的摘要与清单不一致时必须明确拒绝，不静默沿用或替换
+	f.set(t, mirrorBase+"/channel-rust-1.85.1.toml", []byte(dualManifest))
+	staleOld := &Lock{Entries: map[string]*LockEntry{
+		"rust": {Name: "rust", Version: "1.85.1", Platforms: map[string]string{"darwin/arm64": cas.DigestPrefix + strings.Repeat("1", 64)}},
+	}}
+	if _, err := ins.Generate(context.Background(), writeRepo(t, map[string]string{"rust-toolchain": "1.85.1\n"}), map[string][]string{"rust": {"darwin/arm64"}}, staleOld, discardf); err == nil || !strings.Contains(err.Error(), StageVerify) || !strings.Contains(err.Error(), "旧 lockfile") {
+		t.Fatalf("旧锁摘要与清单不一致应报 %s：%v", StageVerify, err)
+	}
+	if n := f.hitCount(t, relOff.manifestURL); n != 0 {
+		t.Errorf("旧锁校验失败不应回退官方源，实际请求 %d 次", n)
+	}
+
+	// 清单一致且旧锁匹配时，保留旧平台并补充新平台
+	mixedRepo := writeRepo(t, map[string]string{"a/rust-toolchain": "stable-2025-02-17\n", "b/rust-toolchain": "1.85.1\n"})
+	lock, err := ins.Generate(context.Background(), mixedRepo, map[string][]string{"rust": {"darwin/arm64", "linux/amd64"}}, old, discardf)
+	if err != nil {
+		t.Fatalf("旧平台 + 新平台一致时 Generate = %v", err)
+	}
+	assertLock(t, lock, map[string]*LockEntry{
+		"rust": {
+			Name:    "rust",
+			Version: "1.85.1",
+			Platforms: map[string]string{
+				"darwin/arm64": darwinRel.digest,
+				"linux/amd64":  linuxRel.digest,
+			},
+		},
+	})
+}

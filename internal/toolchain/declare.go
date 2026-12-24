@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -76,12 +77,25 @@ func readConfig(repoDir string) (runtimeConfig, error) {
 	return cfg, nil
 }
 
+type dirDecls struct {
+	decls map[string]declared
+	errs  map[string]error
+}
+
 // detectDir 读取目录 dir（相对于仓库根目录，"." 为根目录）中的版本声明；only 非空时只读这个文件名。
 // 同一目录中的优先级：go.work > go.mod（各自 toolchain > go）；package.json 的 packageManager；
 // devEngines.runtime > .node-version > .nvmrc > engines.node。
-func detectDir(repoDir, dir, only string) map[string]declared {
+func detectDir(repoDir, dir, only string) dirDecls {
+	var allow map[string]bool
+	if only != "" {
+		allow = map[string]bool{only: true}
+	}
+	return detectDirFiles(repoDir, dir, allow)
+}
+
+func detectDirFiles(repoDir, dir string, allow map[string]bool) dirDecls {
 	read := func(name string) ([]byte, string, bool) {
-		if only != "" && name != only {
+		if allow != nil && !allow[name] {
 			return nil, "", false
 		}
 		rel := path.Join(dir, name)
@@ -89,6 +103,7 @@ func detectDir(repoDir, dir, only string) map[string]declared {
 		return b, rel, err == nil
 	}
 	out := map[string]declared{}
+	errs := map[string]error{}
 	for _, f := range []string{"go.work", "go.mod"} {
 		if b, rel, ok := read(f); ok {
 			if d, ok := parseGoVersion(b, rel); ok {
@@ -121,64 +136,94 @@ func detectDir(repoDir, dir, only string) map[string]declared {
 			out["node"] = declared{Spec: s, File: pkgRel, Source: pkgRel + " engines.node"}
 		}
 	}
-	detectRust(read, out)
-	return out
+	detectRust(read, out, errs)
+	return dirDecls{decls: out, errs: errs}
 }
 
-func detectRust(read func(string) ([]byte, string, bool), out map[string]declared) {
+func detectRust(read func(string) ([]byte, string, bool), out map[string]declared, errs map[string]error) {
 	if b, rel, ok := read("rust-toolchain.toml"); ok {
-		if d, ok := parseRustToolchainTOML(b, rel); ok {
+		d, found, err := parseRustToolchainTOML(b, rel)
+		if err != nil {
+			errs["rust"] = err
+			return
+		}
+		if found {
 			out["rust"] = d
 			return
 		}
 	}
 	if b, rel, ok := read("rust-toolchain"); ok {
-		if d, ok := parseRustToolchainFile(b, rel); ok {
+		d, found, err := parseRustToolchainFile(b, rel)
+		if err != nil {
+			errs["rust"] = err
+			return
+		}
+		if found {
 			out["rust"] = d
 			return
 		}
 	}
 	if b, rel, ok := read("Cargo.toml"); ok {
-		if d, ok := parseCargoTOML(b, rel); ok {
+		d, found, err := parseCargoTOML(b, rel)
+		if err != nil {
+			errs["rust"] = err
+			return
+		}
+		if found {
 			out["rust"] = d
 		}
 	}
 }
 
-func parseRustToolchainTOML(b []byte, rel string) (declared, bool) {
+func parseRustToolchainTOML(b []byte, rel string) (declared, bool, error) {
 	var cfg struct {
 		Toolchain struct {
 			Channel string `toml:"channel"`
 		} `toml:"toolchain"`
 	}
-	if _, err := toml.Decode(string(b), &cfg); err != nil {
-		return declared{}, false
+	md, err := toml.Decode(string(b), &cfg)
+	if err != nil {
+		return declared{}, false, fmt.Errorf("解析 %s（toolchain.channel）：%w", rel, err)
 	}
-	if ch := strings.TrimSpace(cfg.Toolchain.Channel); ch != "" {
-		return declared{Spec: ch, File: rel, Source: rel + " toolchain.channel"}, true
+	if md.IsDefined("channel") {
+		return declared{}, false, fmt.Errorf("解析 %s：顶层 channel 无效，请放在 [toolchain] 下的 toolchain.channel", rel)
 	}
-	return declared{}, false
+	if !md.IsDefined("toolchain", "channel") {
+		return declared{}, false, nil
+	}
+	ch := strings.TrimSpace(cfg.Toolchain.Channel)
+	if ch == "" {
+		return declared{}, false, fmt.Errorf("解析 %s（toolchain.channel）：不能为空", rel)
+	}
+	return declared{Spec: ch, File: rel, Source: rel + " toolchain.channel"}, true, nil
 }
 
-func parseRustToolchainFile(b []byte, rel string) (declared, bool) {
-	if d, ok := parseRustToolchainTOML(b, rel); ok {
-		return d, true
-	}
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+func parseRustToolchainFile(b []byte, rel string) (declared, bool, error) {
+	var lines []string
+	hasTOML := false
+	for raw := range strings.SplitSeq(string(b), "\n") {
+		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		if strings.ContainsAny(line, "=[]") {
-			return declared{}, false
+			hasTOML = true
 		}
-		return declared{Spec: line, File: rel, Source: rel}, true
+		lines = append(lines, line)
 	}
-	return declared{}, false
+	if len(lines) == 0 {
+		return declared{}, false, nil
+	}
+	if hasTOML {
+		return parseRustToolchainTOML(b, rel)
+	}
+	if len(lines) > 1 {
+		return declared{}, false, fmt.Errorf("解析 %s：纯文本格式只能包含一行工具链声明", rel)
+	}
+	return declared{Spec: lines[0], File: rel, Source: rel}, true, nil
 }
 
-func parseCargoTOML(b []byte, rel string) (declared, bool) {
+func parseCargoTOML(b []byte, rel string) (declared, bool, error) {
 	var cfg struct {
 		Package struct {
 			RustVersion any `toml:"rust-version"`
@@ -189,16 +234,34 @@ func parseCargoTOML(b []byte, rel string) (declared, bool) {
 			} `toml:"package"`
 		} `toml:"workspace"`
 	}
-	if _, err := toml.Decode(string(b), &cfg); err != nil {
-		return declared{}, false
+	md, err := toml.Decode(string(b), &cfg)
+	if err != nil {
+		return declared{}, false, fmt.Errorf("解析 %s：%w", rel, err)
 	}
-	if s, ok := cfg.Package.RustVersion.(string); ok && strings.TrimSpace(s) != "" {
-		return declared{Spec: strings.TrimSpace(s), File: rel, Source: rel + " package.rust-version"}, true
+	if md.IsDefined("package", "rust-version") {
+		switch v := cfg.Package.RustVersion.(type) {
+		case string:
+			s := strings.TrimSpace(v)
+			if s == "" {
+				return declared{}, false, fmt.Errorf("解析 %s（package.rust-version）：不能为空", rel)
+			}
+			return declared{Spec: s, File: rel, Source: rel + " package.rust-version"}, true, nil
+		case map[string]any:
+			if ws, ok := v["workspace"].(bool); !ok || !ws {
+				return declared{}, false, fmt.Errorf("解析 %s（package.rust-version）：应为版本字符串或 workspace = true", rel)
+			}
+		default:
+			return declared{}, false, fmt.Errorf("解析 %s（package.rust-version）：应为字符串（给版本号加引号）", rel)
+		}
 	}
-	if s := strings.TrimSpace(cfg.Workspace.Package.RustVersion); s != "" {
-		return declared{Spec: s, File: rel, Source: rel + " workspace.package.rust-version"}, true
+	if md.IsDefined("workspace", "package", "rust-version") {
+		s := strings.TrimSpace(cfg.Workspace.Package.RustVersion)
+		if s == "" {
+			return declared{}, false, fmt.Errorf("解析 %s（workspace.package.rust-version）：不能为空", rel)
+		}
+		return declared{Spec: s, File: rel, Source: rel + " workspace.package.rust-version"}, true, nil
 	}
-	return declared{}, false
+	return declared{}, false, nil
 }
 
 // parseGoVersion 读取 go.mod / go.work 的 toolchain 行，没有时用 go 行。
@@ -282,8 +345,8 @@ type declFinder struct {
 	ctx     context.Context
 	repoDir string
 	cfg     runtimeConfig
-	root    map[string]declared
-	subDirs []map[string]declared // 按目录排序；第一次需要时才扫描
+	root    dirDecls
+	subDirs []dirDecls // 按目录排序；第一次需要时才扫描
 	scanned bool
 }
 
@@ -304,7 +367,10 @@ func (f *declFinder) find(name string) ([]declared, error) {
 		}
 		return []declared{d}, nil
 	}
-	if d, ok := f.root[name]; ok {
+	if err := f.root.errs[name]; err != nil {
+		return nil, err
+	}
+	if d, ok := f.root.decls[name]; ok {
 		return []declared{d}, nil
 	}
 	if !f.scanned {
@@ -314,7 +380,10 @@ func (f *declFinder) find(name string) ([]declared, error) {
 	}
 	var out []declared
 	for _, m := range f.subDirs {
-		if d, ok := m[name]; ok {
+		if err := m.errs[name]; err != nil {
+			return nil, err
+		}
+		if d, ok := m.decls[name]; ok {
 			out = append(out, d)
 		}
 	}
@@ -342,7 +411,11 @@ func (f *declFinder) explicit(name, p string) (declared, error) {
 	if dir == "" {
 		dir = "."
 	}
-	d, ok := detectDir(f.repoDir, dir, only)[name]
+	res := detectDir(f.repoDir, dir, only)
+	if err := res.errs[name]; err != nil {
+		return declared{}, fmt.Errorf("%s：%w", where, err)
+	}
+	d, ok := res.decls[name]
 	if !ok {
 		return declared{}, fmt.Errorf("%s：其中没有 %s 的版本声明", where, name)
 	}
@@ -355,18 +428,20 @@ func (f *declFinder) scan() error {
 	if err != nil {
 		return fmt.Errorf("列出仓库中的文件：%w", err)
 	}
-	var dirs []string
+	dirFiles := map[string]map[string]bool{}
 	for _, rel := range files {
 		dir, base := path.Split(rel)
 		dir = strings.TrimSuffix(dir, "/")
-		if dir == "" || !slices.Contains(declFiles, base) || skippedDir(dir) || slices.Contains(dirs, dir) {
+		if dir == "" || !slices.Contains(declFiles, base) || skippedDir(dir) {
 			continue
 		}
-		dirs = append(dirs, dir)
+		if dirFiles[dir] == nil {
+			dirFiles[dir] = map[string]bool{}
+		}
+		dirFiles[dir][base] = true
 	}
-	slices.Sort(dirs)
-	for _, dir := range dirs {
-		if m := detectDir(f.repoDir, dir, ""); len(m) > 0 {
+	for _, dir := range slices.Sorted(maps.Keys(dirFiles)) {
+		if m := detectDirFiles(f.repoDir, dir, dirFiles[dir]); len(m.decls) > 0 || len(m.errs) > 0 {
 			f.subDirs = append(f.subDirs, m)
 		}
 	}
@@ -432,7 +507,7 @@ func exampleFile(name string) string {
 }
 
 // sameVersion 确认所有候选解析出同一个精确版本，返回该版本；不一致时报歧义，并提示如何显式选择。
-func sameVersion(ctx context.Context, ins *Installer, imp importer, name string, cands []declared) (string, error) {
+func sameVersion(ctx context.Context, ins *Installer, imp importer, sess generateSession, name string, cands []declared) (string, error) {
 	resolved := make([]string, len(cands))
 	cache := map[string]string{}
 	for i, d := range cands {
@@ -440,7 +515,7 @@ func sameVersion(ctx context.Context, ins *Installer, imp importer, name string,
 		if !ok {
 			var err error
 			v, _, err = withSourceFallback(ctx, ins, imp.resolveSourceTool(), func(sc *sourceScope) (string, error) {
-				return imp.resolveVersionWith(ctx, sc, d.Spec)
+				return sess.resolveVersionWith(ctx, sc, d.Spec)
 			})
 			if err != nil {
 				return "", fmt.Errorf("%s（%s = %q）：%w", name, d.Source, d.Spec, err)

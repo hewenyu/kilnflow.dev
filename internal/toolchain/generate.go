@@ -12,9 +12,22 @@ import (
 )
 
 // Generate 使用默认官方源为 needs 中的每个 runtime（名称 → 平台列表）生成 lockfile。
-// 版本来自项目文件中的声明（查找规则见 declFinder）；old 中版本相同、平台已存在的条目直接沿用。
+// 版本来自项目文件中的声明（查找规则见 declFinder）；old 中版本相同、平台已存在的条目按 importer 规则校验后沿用。
 func Generate(ctx context.Context, repoDir string, needs map[string][]string, old *Lock, logf func(string, ...any)) (*Lock, error) {
 	return defaultInstaller.Generate(ctx, repoDir, needs, old, logf)
+}
+
+type generateSession interface {
+	resolveVersionWith(ctx context.Context, sc *sourceScope, spec string) (string, error)
+	planWith(ctx context.Context, sc *sourceScope, version, platform string) (bundle, error)
+}
+
+type reuseVerifier interface {
+	verifyReused(ctx context.Context, sc *sourceScope, version, platform, existingDigest string) error
+}
+
+type sessionFactory interface {
+	newGenerateSession() generateSession
 }
 
 // Generate 使用 ins 配置的下载源为 needs 中的每个 runtime 生成 lockfile。
@@ -33,7 +46,11 @@ func (ins *Installer) Generate(ctx context.Context, repoDir string, needs map[st
 		if err != nil {
 			return nil, err
 		}
-		version, err := sameVersion(ctx, ins, imp, name, cands)
+		var sess generateSession = imp
+		if f, ok := imp.(sessionFactory); ok {
+			sess = f.newGenerateSession()
+		}
+		version, err := sameVersion(ctx, ins, imp, sess, name, cands)
 		if err != nil {
 			return nil, err
 		}
@@ -54,7 +71,7 @@ func (ins *Installer) Generate(ctx context.Context, repoDir string, needs map[st
 		if independent {
 			plats = []string{anyPlatform}
 		}
-		e, err := ins.lockEntry(ctx, imp, name, version, plats, prev, logf)
+		e, err := ins.lockEntry(ctx, sess, name, version, plats, prev, logf)
 		if err != nil {
 			return nil, err
 		}
@@ -63,17 +80,25 @@ func (ins *Installer) Generate(ctx context.Context, repoDir string, needs map[st
 	return lock, nil
 }
 
-// lockEntry 计算一个 runtime 在各平台上的 digest；prev 中已有的平台直接沿用。
-func (ins *Installer) lockEntry(ctx context.Context, imp importer, name, version string, plats []string, prev *LockEntry, logf func(string, ...any)) (*LockEntry, error) {
+// lockEntry 计算一个 runtime 在各平台上的 digest；prev 中已有的平台按 importer 规则校验后沿用。
+func (ins *Installer) lockEntry(ctx context.Context, sess generateSession, name, version string, plats []string, prev *LockEntry, logf func(string, ...any)) (*LockEntry, error) {
 	e := &LockEntry{Name: name, Version: version, Platforms: map[string]string{}}
 	for _, p := range plats {
 		p = platformBase(p)
 		if prev != nil && prev.Platforms[p] != "" {
+			if rv, ok := sess.(reuseVerifier); ok {
+				_, _, err := withSourceFallback(ctx, ins, name, func(sc *sourceScope) (struct{}, error) {
+					return struct{}{}, rv.verifyReused(ctx, sc, version, p, prev.Platforms[p])
+				})
+				if err != nil {
+					return nil, err
+				}
+			}
 			e.Platforms[p] = prev.Platforms[p]
 			continue
 		}
 		digest, _, err := withSourceFallback(ctx, ins, name, func(sc *sourceScope) (string, error) {
-			b, err := imp.planWith(ctx, sc, version, p)
+			b, err := sess.planWith(ctx, sc, version, p)
 			if err != nil {
 				return "", err
 			}

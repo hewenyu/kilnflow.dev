@@ -1,7 +1,7 @@
-// Package toolchain 处理 runtime（工具链）：lockfile、内置 importer（Go、Node、pnpm、Bun）、下载与解包（PLAN #12）。
+// Package toolchain 处理 runtime（工具链）：lockfile、内置 importer（见 BuiltinNames）、下载与解包（PLAN #12）。
 //
-// v0 的简化：lockfile 中的 digest 是上游发行包的 sha256，Runner 直接从上游下载并校验，
-// 不经过 Kiln 的 CAS（PLAN #25）。
+// v0 的简化：lockfile 中的 digest 在单包 runtime 为上游发行包的 sha256，在多组件 runtime（如 Rust）为组件清单的规范组合 sha256；
+// Runner 直接从生效下载源下载并校验，不经过 Kiln 的 CAS（PLAN #25）。
 package toolchain
 
 import (

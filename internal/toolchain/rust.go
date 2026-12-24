@@ -32,6 +32,20 @@ func rustCoreComponents() [5]string {
 
 type rustImporter struct{}
 
+type resolvedRustManifest struct {
+	spec      string
+	cleanBase string
+	manifest  *rustManifest
+}
+
+type rustGenerateSession struct {
+	resolved []resolvedRustManifest
+}
+
+func (rustImporter) newGenerateSession() generateSession {
+	return &rustGenerateSession{}
+}
+
 type rustManifest struct {
 	ManifestVersion string             `toml:"manifest-version"`
 	Date            string             `toml:"date"`
@@ -83,19 +97,37 @@ func (r rustImporter) ResolveVersion(ctx context.Context, spec string) (string, 
 	return r.resolveVersionWith(ctx, sc, spec)
 }
 
-func (rustImporter) resolveVersionWith(ctx context.Context, sc *sourceScope, spec string) (string, error) {
+func resolveRustManifest(ctx context.Context, sc *sourceScope, spec string) (string, *rustManifest, error) {
 	parsed, err := parseRustSpec(spec)
 	if err != nil {
-		return "", sc.fail(StageMetadata, false, err)
+		return "", nil, sc.fail(StageMetadata, false, err)
 	}
 	m, err := fetchRustManifest(ctx, sc, parsed.manifestPath)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	v, err := validateRustManifestIdentity(m, parsed)
 	if err != nil {
-		return "", sc.fail(StageVerify, false, err)
+		return "", nil, sc.fail(StageVerify, false, err)
 	}
+	return v, m, nil
+}
+
+func (rustImporter) resolveVersionWith(ctx context.Context, sc *sourceScope, spec string) (string, error) {
+	v, _, err := resolveRustManifest(ctx, sc, spec)
+	return v, err
+}
+
+func (s *rustGenerateSession) resolveVersionWith(ctx context.Context, sc *sourceScope, spec string) (string, error) {
+	v, m, err := resolveRustManifest(ctx, sc, spec)
+	if err != nil {
+		return "", err
+	}
+	s.resolved = append(s.resolved, resolvedRustManifest{
+		spec:      strings.TrimSpace(spec),
+		cleanBase: sc.cleanBase,
+		manifest:  m,
+	})
 	return v, nil
 }
 
@@ -107,23 +139,64 @@ func (r rustImporter) plan(ctx context.Context, version, platform string) (bundl
 	return r.planWith(ctx, sc, version, platform)
 }
 
-func (rustImporter) planWith(ctx context.Context, sc *sourceScope, version, platform string) (bundle, error) {
+func planRustManifest(ctx context.Context, sc *sourceScope, version, platform string) (bundle, *rustManifest, string, error) {
 	triple, err := rustTarget(platform)
 	if err != nil {
-		return bundle{}, sc.fail(StageChecksum, false, err)
+		return bundle{}, nil, "", sc.fail(StageChecksum, false, err)
 	}
 	locked, err := parseRustLockedVersion(version)
 	if err != nil {
-		return bundle{}, sc.fail(StageMetadata, false, err)
+		return bundle{}, nil, "", sc.fail(StageMetadata, false, err)
 	}
 	m, err := fetchRustManifest(ctx, sc, locked.manifestPath)
 	if err != nil {
-		return bundle{}, err
+		return bundle{}, nil, "", err
 	}
 	if _, err := validateRustManifestIdentity(m, locked); err != nil {
-		return bundle{}, sc.fail(StageVerify, false, err)
+		return bundle{}, nil, "", sc.fail(StageVerify, false, err)
 	}
-	return buildRustBundle(m, sc, version, platform, triple)
+	b, err := buildRustBundle(m, sc, version, platform, triple)
+	if err != nil {
+		return bundle{}, nil, "", err
+	}
+	return b, m, triple, nil
+}
+
+func (rustImporter) planWith(ctx context.Context, sc *sourceScope, version, platform string) (bundle, error) {
+	b, _, _, err := planRustManifest(ctx, sc, version, platform)
+	return b, err
+}
+
+func (s *rustGenerateSession) planWith(ctx context.Context, sc *sourceScope, version, platform string) (bundle, error) {
+	b, m, triple, err := planRustManifest(ctx, sc, version, platform)
+	if err != nil {
+		return bundle{}, err
+	}
+	for _, src := range s.resolved {
+		if m.Date != src.manifest.Date {
+			return bundle{}, sc.fail(StageVerify, false, fmt.Errorf("版本 %s 清单的发布日期为 %q，与 %s 清单的日期 %q 不一致", version, m.Date, src.spec, src.manifest.Date))
+		}
+		srcBundle, _, err := assembleRustBundle(src.manifest, src.cleanBase, version, platform, triple)
+		if err != nil {
+			return bundle{}, sc.fail(StageVerify, false, fmt.Errorf("版本 %s 清单与 %s 清单不一致：%w", version, src.spec, err))
+		}
+		if b.Digest != srcBundle.Digest {
+			return bundle{}, sc.fail(StageVerify, false, fmt.Errorf("版本 %s 清单在 %s 平台的组件摘要为 %s，与 %s 清单的 %s 不一致", version, platform, b.Digest, src.spec, srcBundle.Digest))
+		}
+	}
+	return b, nil
+}
+
+func (s *rustGenerateSession) verifyReused(ctx context.Context, sc *sourceScope, version, platform, existingDigest string) error {
+	b, err := s.planWith(ctx, sc, version, platform)
+	if err != nil {
+		return err
+	}
+	got := cas.DigestPrefix + strings.ToLower(b.Digest)
+	if got != existingDigest {
+		return sc.fail(StageVerify, false, fmt.Errorf("旧 lockfile 中 %s 平台的摘要为 %s，与版本 %s 清单的 %s 不一致", platform, existingDigest, version, got))
+	}
+	return nil
 }
 
 func (rustImporter) Env() map[string]EnvSpec {
@@ -247,6 +320,9 @@ func fetchRustManifest(ctx context.Context, sc *sourceScope, manifestPath string
 }
 
 func validateRustManifestIdentity(m *rustManifest, parsed parsedRustSpec) (string, error) {
+	if !isValidRustDate(m.Date) {
+		return "", fmt.Errorf("清单中的发布日期 %q 无效", m.Date)
+	}
 	rawVer := ""
 	if pkg, ok := m.Pkg["rust"]; ok {
 		rawVer = pkg.Version
@@ -258,9 +334,6 @@ func validateRustManifestIdentity(m *rustManifest, parsed parsedRustSpec) (strin
 	}
 	switch parsed.kind {
 	case rustSpecChannel:
-		if !isValidRustDate(m.Date) {
-			return "", fmt.Errorf("清单中的发布日期 %q 无效", m.Date)
-		}
 		if !isRustChannelVersion(ver, parsed.channel) {
 			return "", fmt.Errorf("清单中的 pkg.rust.version %q 不属于 %s 通道", rawVer, parsed.channel)
 		}
@@ -310,25 +383,33 @@ func isRustChannelVersion(ver, channel string) bool {
 }
 
 func buildRustBundle(m *rustManifest, sc *sourceScope, version, platform, triple string) (bundle, error) {
+	b, stage, err := assembleRustBundle(m, sc.cleanBase, version, platform, triple)
+	if err != nil {
+		return bundle{}, sc.fail(stage, false, err)
+	}
+	return b, nil
+}
+
+func assembleRustBundle(m *rustManifest, cleanBase, version, platform, triple string) (bundle, string, error) {
 	comps := rustCoreComponents()
 	parts := make([]artifact, 0, len(comps))
 	hashes := make(map[string]string, len(comps))
 	for _, comp := range comps {
 		pkg, ok := m.Pkg[comp]
 		if !ok {
-			return bundle{}, sc.fail(StageVerify, false, fmt.Errorf("清单中缺少组件 %s（Rust %s）", comp, version))
+			return bundle{}, StageVerify, fmt.Errorf("清单中缺少组件 %s（Rust %s）", comp, version)
 		}
 		t, ok := pkg.Target[triple]
 		if !ok || !t.Available {
-			return bundle{}, sc.fail(StageChecksum, false, fmt.Errorf("没有 %s（%s）平台的 Rust %s 组件 %s", platform, triple, version, comp))
+			return bundle{}, StageChecksum, fmt.Errorf("没有 %s（%s）平台的 Rust %s 组件 %s", platform, triple, version, comp)
 		}
 		hash := strings.ToLower(strings.TrimSpace(t.Hash))
 		if !cas.ValidDigest(cas.DigestPrefix + hash) {
-			return bundle{}, sc.fail(StageVerify, false, fmt.Errorf("组件 %s 的 sha256 %q 无效", comp, t.Hash))
+			return bundle{}, StageVerify, fmt.Errorf("组件 %s 的 sha256 %q 无效", comp, t.Hash)
 		}
-		pkgURL, err := resolveRustPackageURL(t.URL, sc.cleanBase)
+		pkgURL, err := resolveRustPackageURL(t.URL, cleanBase)
 		if err != nil {
-			return bundle{}, sc.fail(StageVerify, false, fmt.Errorf("组件 %s：%w", comp, err))
+			return bundle{}, StageVerify, fmt.Errorf("组件 %s：%w", comp, err)
 		}
 		hashes[comp] = hash
 		parts = append(parts, artifact{
@@ -338,7 +419,7 @@ func buildRustBundle(m *rustManifest, sc *sourceScope, version, platform, triple
 			Strip:  2,
 		})
 	}
-	return bundle{Digest: rustBundleDigest(hashes), Parts: parts}, nil
+	return bundle{Digest: rustBundleDigest(hashes), Parts: parts}, "", nil
 }
 
 func resolveRustPackageURL(rawURL, cleanBase string) (string, error) {

@@ -1,6 +1,6 @@
 # Kiln（kilnflow.dev）
 
-自研的自托管 CI，替代 GitHub Actions 构建、测试和发布 Go / TS 二进制与 runtime。品牌名 **Kiln**：二进制 `kiln-server`、`kiln-runner`（CI Runner）、`kiln`（CLI），AI 执行节点的连接器 `kiln-orca`（npm 包），仓库配置目录 `.kiln/`。
+自研的自托管 CI，替代 GitHub Actions 构建、测试和发布 Go / TS / Rust 二进制与 runtime。品牌名 **Kiln**：二进制 `kiln-server`、`kiln-runner`（CI Runner）、`kiln`（CLI），AI 执行节点的连接器 `kiln-orca`（npm 包），仓库配置目录 `.kiln/`。
 
 本文件是 Codex、Claude Code 等 AI 工具和人共用的唯一项目说明（`CLAUDE.md` 只有一行 `@AGENTS.md`）。每条规则一到三行，细节在它链接的文档里。
 

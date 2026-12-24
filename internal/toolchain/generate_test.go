@@ -110,6 +110,11 @@ func TestDetectDirPriority(t *testing.T) {
 			want:  map[string]declared{"rust": {Spec: "1.85", Source: "Cargo.toml workspace.package.rust-version"}},
 		},
 		{
+			name:  "rust-toolchain.toml 缺少 channel 时回退到 Cargo.toml",
+			files: map[string]string{"rust-toolchain.toml": "[toolchain]\nprofile = \"minimal\"\n", "Cargo.toml": "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n"},
+			want:  map[string]declared{"rust": {Spec: "1.85.1", Source: "Cargo.toml package.rust-version"}},
+		},
+		{
 			name:  "没有任何文件",
 			files: map[string]string{},
 			want:  map[string]declared{"go": {}, "node": {}, "pnpm": {}, "bun": {}, "rust": {}},
@@ -119,8 +124,11 @@ func TestDetectDirPriority(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got := detectDir(writeRepo(t, tc.files), ".", "")
+			if len(got.errs) != 0 {
+				t.Fatalf("意外的解析错误：%v", got.errs)
+			}
 			for name, want := range tc.want {
-				if g := got[name]; g.Spec != want.Spec || g.Source != want.Source {
+				if g := got.decls[name]; g.Spec != want.Spec || g.Source != want.Source {
 					t.Errorf("%s = %+v，期望 %+v", name, g, want)
 				}
 			}

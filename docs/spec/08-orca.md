@@ -82,7 +82,7 @@
 
 ## 4. 受管理工具链（原 §33.12）
 
-* `.kiln/agent/config.yml` 的 `requirements.tools`（`go`/`node`/`pnpm`/`bun`）按任务 commit 的 `.kiln/runtimes.lock` 在规划期解析为多平台 `platform_tools` 冻结进 spec，领取时下发匹配节点平台的一份。
+* `.kiln/agent/config.yml` 的 `requirements.tools`（内置 runtime 列表见 [05 [K-CI-STORE]](05-ci-store.md#31-内置-importer-与-kiln-runtime-lock)）按任务 commit 的 `.kiln/runtimes.lock` 在规划期解析为多平台 `platform_tools` 冻结进 spec，领取时下发匹配节点平台的一份。
 * 连接器调用随包安装的 `kiln-runner toolchain info|ensure|gc`（不读 CI Runner 配置、不连 Server），与 CI Runner 共用 `internal/toolchain` 全部下载、sha256 校验、原子安装、flock 并发锁与 30 天 / 容量回收规则，目录独立在 `<数据目录>/toolchains/<digest>/`。
 
 

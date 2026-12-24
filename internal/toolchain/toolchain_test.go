@@ -79,7 +79,7 @@ func TestDetectDir(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "go.mod"), "module x\n\ngo 1.24\n\ntoolchain go1.24.4\n")
 	writeFile(t, filepath.Join(dir, "package.json"), `{"packageManager":"pnpm@9.12.0+sha512.abc","engines":{"node":">=20"}}`)
 	writeFile(t, filepath.Join(dir, ".nvmrc"), "v22.11.0\n")
-	d := detectDir(dir, ".", "")
+	d := detectDir(dir, ".", "").decls
 	if d["go"].Spec != "1.24.4" || d["pnpm"].Spec != "9.12.0" || d["node"].Spec != "22.11.0" {
 		t.Fatal(d)
 	}
@@ -92,7 +92,7 @@ func TestDetectDirDevEngines(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "package.json"),
 		`{"packageManager":"bun@1.1.0","devEngines":{"runtime":[{"name":"node","version":"^22"},{"name":"bun","version":"1.2.0"}]},"engines":{"node":">=20"}}`)
 	writeFile(t, filepath.Join(dir, ".nvmrc"), "20\n")
-	d := detectDir(dir, ".", "")
+	d := detectDir(dir, ".", "").decls
 	if d["go"].Spec != "1.24" || d["node"].Spec != "^22" || d["bun"].Spec != "1.1.0" {
 		t.Fatal(d)
 	}

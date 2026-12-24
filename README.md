@@ -31,7 +31,7 @@
 
 **Kiln** 是一套面向独立开发者与小团队的自托管持续集成系统：由一台轻量控制面（`kiln-server` + Postgres）和任意多台构建机（`kiln-runner`）组成。workflow 直接写在仓库的 `.kiln/workflows/*.yml` 中，触发后由你自己的机器执行，状态原样回报为 GitHub Check Run，多目标发布则由 Server 集中完成；需要时还可以接入 AI 执行节点（`kiln-orca` + Orca），让 Codex / Claude Code 自动独立审计 PR，甚至从 Issue 自主设计、编码、提 PR 并走完合并发版闭环。
 
-如果你有闲置的 **Mac mini、家庭 Linux 主机或云主机**，主要写 Go / TypeScript，不想再受限于 GitHub Actions 的分钟数与计费策略，同时又想保留 GitHub 风格的清爽体验与可追溯的状态视图——Kiln 就是为此而生。
+如果你有闲置的 **Mac mini、家庭 Linux 主机或云主机**，主要写 Go / TypeScript / Rust，不想再受限于 GitHub Actions 的分钟数与计费策略，同时又想保留 GitHub 风格的清爽体验与可追溯的状态视图——Kiln 就是为此而生。
 
 > **Dogfooding**：Kiln 本身就是用 Kiln 构建、测试、AI 审计、合并并发布的——仓库里的 [`.kiln/`](.kiln/) 就是它自己的生产级配置。
 
@@ -47,7 +47,7 @@
 - **发布集中在 Server**：推送 `v*` tag 后由 Server 统一发布到 GitHub Release、npm、Docker Hub 或自建 HTTP 下载站；发布凭据不下发到构建机，支持从私有仓库跨仓库发布到同账号的公开仓库。
 - **内置合并队列与自动发版**：每个仓库独立串行合并队列，按最新状态重判；PR 验证与审计通过后可自动入队合并、按 `.kiln/merge.yml` 自动打下一个版本 tag 并规划发布。
 - **原生 AI 审计与开发闭环**：执行机上的 Orca 经连接器 `kiln-orca` 领取任务，由 Codex 或 Claude Code 完成 PR 独立审计（发为 PR review）或从标记 `kiln:ready` 的 Issue 自动开发并开 PR；严格保证**审计 Agent 与开发 Agent 相互独立**。
-- **极简运维**：Runner 一次性令牌一条命令接入，支持 Dashboard 按台自升级与启动失败自动回滚；受管理的 Go / Node / pnpm / Bun runtime 按版本复用，30 天未用自动回收。
+- **极简运维**：Runner 一次性令牌一条命令接入，支持 Dashboard 按台自升级与启动失败自动回滚；受管理的 Go / Node / pnpm / Bun / Rust runtime 按版本复用，30 天未用自动回收。
 - **一切状态可追问**：唯一状态源在 Server 的 Postgres 中，内嵌 GitHub 风格 Dashboard（React + Primer）与 `kiln` CLI，随时查清每个 job 为什么排队、为什么失败。
 
 ### 功能一览
@@ -56,7 +56,7 @@
 |---|---|
 | 触发与规划 | push / tag / PR / 手动 dispatch；矩阵、`needs`、`if`、并发组、同 key 合并、job 级超时与资源声明 |
 | 执行环境 | 主机直接执行或 `container:` 容器隔离；`services`（如测试用 Postgres）；BuildKit 构建多架构镜像；macOS App 签名与公证 |
-| 工具链与配置 | 受管理 runtime（Go、Node、pnpm、Bun，由 `.kiln/runtimes.lock` 锁定）；`toolcache` 持久化；账号 / 仓库 / environment 分级 secret 与变量（信封加密） |
+| 工具链与配置 | 受管理 runtime（详见 [05-ci-store.md](docs/spec/05-ci-store.md#31-内置-importer-与-kiln-runtime-lock)，由 `.kiln/runtimes.lock` 锁定）；`toolcache` 持久化；账号 / 仓库 / environment 分级 secret 与变量（信封加密） |
 | 缓存与回收 | 基于 action key 的分布式缓存、git bare 镜像、OCI 镜像缓存；Runner 本地容量上限与自动 GC |
 | 多目标发布 | GitHub Release、npm（含各平台 Runner 升级包）、Docker Hub、HTTP 上传；asset 统一打包、支持跨仓库发布 |
 | 合并与发版 | 内置合并队列（不依赖 GitHub 分支保护）、支持多目标分支独立排队、合入发版分支后自动打 tag |
