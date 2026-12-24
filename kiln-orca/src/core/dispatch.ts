@@ -38,7 +38,12 @@ export async function checkStart(orca: Orca, requestId: string, startErr?: unkno
     return { kind: 'unknown', error: errMessage(err) };
   }
   const leftover = startErr instanceof StartFailedError ? startErr.dispatchId : '';
-  const why = (fallback: string): string => (startErr === undefined ? fallback : errMessage(startErr));
+  const why = (fallback: string): string => {
+    if (startErr === undefined) return fallback;
+    const start = errMessage(startErr);
+    if (fallback !== '' && fallback !== start && !start.includes(fallback)) return `${start}；${fallback}`;
+    return start;
+  };
   switch (info.state) {
     case 'completed':
       return info.worker ? { kind: 'started', worker: info.worker } : { kind: 'unknown', error: 'request-show 报告 completed 但没有回执' };

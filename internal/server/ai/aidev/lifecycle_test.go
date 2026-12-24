@@ -122,6 +122,33 @@ func TestResultFailures(t *testing.T) {
 			t.Fatal("记下了非 attempt 分支")
 		}
 	})
+	t.Run("空分支带提交", func(t *testing.T) {
+		h := newHarness(t, devConfigYML)
+		h.issue(1, "一", "a")
+		w, aid := h.claimed(1)
+		out := h.complete(aid, store.OutcomeSucceeded, &Delivery{Report: delivered([]int{1}, ""), SHA: w.BaseSHA})
+		if out.Outcome != store.OutcomeFailed || out.ErrClass != errClassAIDelivery {
+			t.Fatalf("任务结果 = %+v", out)
+		}
+		h.wantState(w.ID, StateBlocked)
+		h.mustProcess()
+		if h.branchHead(w.Branch()) != "" {
+			t.Fatal("空分支的交付推进了正式分支")
+		}
+	})
+	t.Run("checkpoint 没有分支", func(t *testing.T) {
+		h := newHarness(t, devConfigYML)
+		h.issue(1, "一", "a")
+		w, aid := h.claimed(1)
+		h.complete(aid, store.OutcomeTimedOut, &Delivery{SHA: w.BaseSHA, Checkpoint: true})
+		w = h.wantState(w.ID, StateBlocked)
+		if n := h.queryInt(`SELECT count(*) FROM dev_branches WHERE work_item_id=$1`, w.ID); n != 0 {
+			t.Fatal("记下了没有分支名的 checkpoint")
+		}
+		if strings.Contains(w.Reason, "保存在分支") {
+			t.Fatalf("受阻原因引用了空分支：%q", w.Reason)
+		}
+	})
 	t.Run("checkpoint 分支不是这次 attempt 的", func(t *testing.T) {
 		h := newHarness(t, devConfigYML)
 		h.issue(1, "一", "a")

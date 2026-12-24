@@ -235,7 +235,11 @@ func (s *Service) FetchCredentials(ctx context.Context, req *connect.Request[run
 	if err != nil {
 		return nil, err
 	}
-	resp := &runnerv1.FetchCredentialsResponse{}
+	secrets, err := s.secrets(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	resp := &runnerv1.FetchCredentialsResponse{Secrets: secrets}
 	if s.gh != nil {
 		ids := []int64{c.repo.ID}
 		for _, name := range c.job.Spec.Repositories {
@@ -250,10 +254,6 @@ func (s *Service) FetchCredentials(ctx context.Context, req *connect.Request[run
 			return nil, connect.NewError(connect.CodeUnavailable, fmt.Errorf("签发源码 token：%w", err))
 		}
 		resp.GitToken, resp.GitTokenExpiresAt = tok.Token, tok.ExpiresAt.Unix()
-	}
-	resp.Secrets, err = s.secrets(ctx, c)
-	if err != nil {
-		return nil, err
 	}
 	return connect.NewResponse(resp), nil
 }

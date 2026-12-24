@@ -73,11 +73,15 @@ func (s *Service) RecordResult(ctx context.Context, tx pgx.Tx, t *ai.Task, attem
 	if err != nil {
 		return res, err
 	}
-	if want := devreport.AttemptBranch(attemptID); del.Branch != "" && del.Branch != want {
+	if want := devreport.AttemptBranch(attemptID); (del.Branch != "" || del.SHA != "" || del.Checkpoint) && del.Branch != want {
 		foreign := del.Branch
 		del.Branch, del.SHA, del.Checkpoint = "", "", false
 		if res.Outcome == store.OutcomeSucceeded {
-			res = res.Failed(errClassAIDelivery, fmt.Sprintf("交付分支必须是 %s，收到的是 %s", want, foreign))
+			got := foreign
+			if got == "" {
+				got = "空"
+			}
+			res = res.Failed(errClassAIDelivery, fmt.Sprintf("交付分支必须是 %s，收到的是 %s", want, got))
 		}
 	}
 	if w == nil {
@@ -102,7 +106,7 @@ func (s *Service) advanceWorkItem(ctx context.Context, tx pgx.Tx, w *WorkItem, d
 ) error {
 	ok := res.Outcome == store.OutcomeSucceeded && rep != nil
 	switch {
-	case ok && rep.Status == devreport.StatusDelivered && del.SHA != "" && !del.Checkpoint:
+	case ok && rep.Status == devreport.StatusDelivered && del.Branch != "" && del.SHA != "" && !del.Checkpoint:
 		// 完成度在推进到正式分支时才记下（saveResolutions）：推进之前合并的是正式分支上之前的交付，合并时按它判断
 		_, err := s.transition(ctx, tx, w, EvDelivered, "等待核对交付、推进分支", `delivery_branch=$9, delivery_sha=$10, delivery_task_id=$11`,
 			del.Branch, del.SHA, taskID)
