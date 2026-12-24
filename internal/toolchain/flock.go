@@ -19,7 +19,7 @@ const (
 	// Retention 是装好的 runtime 没有用到时的保留时间。
 	Retention = 30 * 24 * time.Hour
 	// DefaultMaxSize 是一个安装目录中 runtime 总量的默认上限：超过后从最久没用的删起。
-	DefaultMaxSize int64 = 5 << 30
+	DefaultMaxSize int64 = 10 << 30
 )
 
 // lockPollInterval 是等待另一个进程释放安装锁时的查询间隔。

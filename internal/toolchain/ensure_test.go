@@ -178,7 +178,7 @@ func TestResolveRefs(t *testing.T) {
 			t.Errorf("ResolveRefs(%v, %s) = %v，期望包含 %q", tc.names, tc.platform, err, tc.want)
 		}
 	}
-	if !Builtin("go") || Builtin("python") || !slices.Equal(BuiltinNames(), []string{"bun", "go", "node", "pnpm"}) {
+	if !Builtin("go") || !Builtin("rust") || Builtin("python") || !slices.Equal(BuiltinNames(), []string{"bun", "go", "node", "pnpm", "rust"}) {
 		t.Errorf("内置 runtime = %v", BuiltinNames())
 	}
 }

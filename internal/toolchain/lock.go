@@ -96,8 +96,8 @@ func platformBase(p string) string {
 // Format 输出 lockfile 内容（键排序，结果稳定）。
 func (l *Lock) Format() []byte {
 	var b bytes.Buffer
-	b.WriteString("# 由 `kiln runtime lock` 根据 go.mod、package.json 等文件生成，请勿手工修改（PLAN #12.3）\n")
-	b.WriteString("# v0：digest 为上游发行包的 sha256\n")
+	b.WriteString("# 由 `kiln runtime lock` 根据 go.mod、package.json、rust-toolchain.toml 等文件生成，请勿手工修改（PLAN #12.3）\n")
+	b.WriteString("# digest：单包 runtime 为上游发行包的 sha256，多组件 runtime（如 Rust）为组件清单的规范组合 sha256\n")
 	for _, n := range slices.Sorted(maps.Keys(l.Entries)) {
 		e := l.Entries[n]
 		fmt.Fprintf(&b, "\n[%s]\nversion = %q\n", n, e.Version)

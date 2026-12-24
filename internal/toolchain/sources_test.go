@@ -24,8 +24,8 @@ func TestSources_Validate(t *testing.T) {
 		src  Sources
 	}{
 		{"零值", Sources{}},
-		{"显式 official", Sources{Default: "official", Go: "official", Node: "official", Pnpm: "official", Bun: "official"}},
-		{"单项镜像与回退", Sources{Node: "https://npmmirror.com/mirrors/node/", Pnpm: "https://registry.npmmirror.com", FallbackToOfficial: true}},
+		{"显式 official", Sources{Default: "official", Go: "official", Node: "official", Pnpm: "official", Bun: "official", Rust: "official"}},
+		{"单项镜像与回退", Sources{Node: "https://npmmirror.com/mirrors/node/", Pnpm: "https://registry.npmmirror.com", Rust: "https://mirrors.ustc.edu.cn/rust-static/dist/", FallbackToOfficial: true}},
 		{"带凭据的局域网缓存代理", Sources{Default: "http://deploy:s3cr3t-pass@192.168.1.10:8081/proxy"}},
 	}
 	for _, tc := range valid {
@@ -49,6 +49,7 @@ func TestSources_Validate(t *testing.T) {
 		{"带末尾问号", Sources{Default: "https://user:secretpw@mirror.example.com?"}, "查询参数"},
 		{"带 fragment", Sources{Node: "https://user:secretpw@mirror.example.com/node#v24"}, "fragment"},
 		{"非法 URL 转义", Sources{Default: "https://user:secretpw%zz@mirror.example.com"}, "不是合法的 URL"},
+		{"Rust 源带查询参数", Sources{Rust: "https://user:secretpw@mirror.example.com/dist?a=1"}, "查询参数"},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,7 +67,7 @@ func TestSources_Validate(t *testing.T) {
 
 func TestSources_ResolveAndSummary(t *testing.T) {
 	t.Parallel()
-	if got := (Sources{}).Summary(); got != "官方源（go、node、pnpm、bun）" {
+	if got := (Sources{}).Summary(); got != "官方源（go、node、pnpm、bun、rust）" {
 		t.Errorf("空配置 Summary = %q", got)
 	}
 
@@ -75,6 +76,7 @@ func TestSources_ResolveAndSummary(t *testing.T) {
 		Go:                 "official",
 		Node:               "https://npmmirror.com/mirrors/node/",
 		Pnpm:               "https://tok_secret@npm.corp.example.com/registry/",
+		Rust:               "https://mirrors.ustc.edu.cn/rust-static/dist/",
 		FallbackToOfficial: true,
 	}
 
@@ -86,6 +88,9 @@ func TestSources_ResolveAndSummary(t *testing.T) {
 	}
 	if got := s.Resolve("pnpm"); got.IsOfficial || got.BaseURL != "https://tok_secret@npm.corp.example.com/registry" || got.Redacted != "https://***@npm.corp.example.com/registry" {
 		t.Errorf("pnpm 带凭据覆盖 = %+v", got)
+	}
+	if got := s.Resolve("rust"); got.IsOfficial || got.BaseURL != "https://mirrors.ustc.edu.cn/rust-static/dist" {
+		t.Errorf("rust 单项镜像覆盖 = %+v", got)
 	}
 	wantBun := "https://admin:topsecret@proxy.corp.example.com/cache/" + OfficialBunSource
 	wantBunRedacted := "https://***@proxy.corp.example.com/cache/" + OfficialBunSource
@@ -102,6 +107,7 @@ func TestSources_ResolveAndSummary(t *testing.T) {
 		"go=official",
 		"node=https://npmmirror.com/mirrors/node",
 		"pnpm=https://***@npm.corp.example.com/registry",
+		"rust=https://mirrors.ustc.edu.cn/rust-static/dist",
 		"回退官方源=开启",
 	} {
 		if !strings.Contains(summary, want) {

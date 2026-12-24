@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -243,14 +244,19 @@ func aiReviewRequiredProblem(root string, r mergecfg.Requirement) string {
 
 // runtime 处理 runtime 子命令：目前只有 lock。
 func (a *app) runtime(ctx context.Context, args []string) error {
-	if sub, _ := splitSub(args); sub != "lock" {
-		return usageErrorf("用法：kiln runtime lock")
+	sub, rest := splitSub(args)
+	if sub != "lock" {
+		return usageErrorf("用法：kiln runtime lock [下载源参数]")
 	}
-	return a.runtimeLock(ctx)
+	return a.runtimeLock(ctx, rest)
 }
 
 // runtimeLock 根据 workflow 用到的 runtime 生成 .kiln/runtimes.lock；进度输出到 stderr。
-func (a *app) runtimeLock(ctx context.Context) error {
+func (a *app) runtimeLock(ctx context.Context, args []string) error {
+	sources, err := a.parseRuntimeLockSources(args)
+	if err != nil {
+		return err
+	}
 	root, err := repoRoot(ctx)
 	if err != nil {
 		return err
@@ -276,19 +282,61 @@ func (a *app) runtimeLock(ctx context.Context) error {
 		return nil
 	}
 	progress := func(format string, args ...any) { fmt.Fprintf(a.stderr, format+"\n", args...) }
-	lock, err := toolchain.Generate(ctx, root, platforms, old, progress)
+	var lock *toolchain.Lock
+	if sources.IsZero() {
+		lock, err = toolchain.Generate(ctx, root, platforms, old, progress)
+	} else {
+		lock, err = toolchain.NewInstaller(sources, nil).Generate(ctx, root, platforms, old, progress)
+	}
 	if err != nil {
 		return err
 	}
-	p := filepath.Join(root, toolchain.LockPath)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	rfs, err := os.OpenRoot(root)
+	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(p, lock.Format(), 0o644); err != nil {
+	defer rfs.Close()
+	if err := rfs.MkdirAll(filepath.Dir(toolchain.LockPath), 0o755); err != nil {
+		return err
+	}
+	if err := rfs.WriteFile(toolchain.LockPath, lock.Format(), 0o644); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.stdout, "已写入", toolchain.LockPath)
 	return nil
+}
+
+func (a *app) parseRuntimeLockSources(args []string) (toolchain.Sources, error) {
+	fs := newFlags("runtime lock")
+	var src toolchain.Sources
+	fs.StringVar(&src.Default, "runtime-source", "", "默认 runtime 下载源：official 或通用下载代理前缀 URL")
+	fs.StringVar(&src.Go, "go-source", "", "Go 下载源地址，official 切回官方源")
+	fs.StringVar(&src.Node, "node-source", "", "Node.js 下载源地址，official 切回官方源")
+	fs.StringVar(&src.Pnpm, "pnpm-source", "", "pnpm 的 npm registry 地址，official 切回官方源")
+	fs.StringVar(&src.Bun, "bun-source", "", "Bun 下载源地址，official 切回官方源")
+	fs.StringVar(&src.Rust, "rust-source", "", "Rust 下载源地址（dist 目录），official 切回官方源")
+	fs.BoolVar(&src.FallbackToOfficial, "runtime-fallback", false, "镜像或代理请求失败时回退官方源（SHA-256 校验失败不回退）")
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return toolchain.Sources{}, err
+	}
+	if len(pos) > 0 {
+		return toolchain.Sources{}, usageErrorf("多余的参数 %q", pos)
+	}
+	var emptyFlag string
+	fs.Visit(func(fl *flag.Flag) {
+		if fl.Name != "runtime-fallback" && strings.TrimSpace(fl.Value.String()) == "" && emptyFlag == "" {
+			emptyFlag = fl.Name
+		}
+	})
+	if emptyFlag != "" {
+		return toolchain.Sources{}, usageErrorf("--%s 不能为空", emptyFlag)
+	}
+	src = src.Normalize()
+	if err := src.Validate(); err != nil {
+		return toolchain.Sources{}, err
+	}
+	return src, nil
 }
 
 // lockPlatforms 返回 lockfile 要锁定的 runtime 和平台：workflow 的 runtimes 与 AI 任务的工具链（.kiln/agent/config.yml 的

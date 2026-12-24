@@ -148,9 +148,9 @@ func TestImporterResolve(t *testing.T) {
 		{name: "bun", version: "1.1.30", platform: "linux/amd64", want: artifact{URL: rel.bunLinux.url, SHA256: sha256Hex(rel.bunLinux.body), Format: formatZip, Strip: 1}},
 	}
 	for _, a := range arts {
-		got, err := importers[a.name].Artifact(ctx, a.version, a.platform)
-		if err != nil || got != a.want {
-			t.Errorf("%s.Artifact(%s, %s) = %+v, %v，期望 %+v", a.name, a.version, a.platform, got, err, a.want)
+		got, err := importers[a.name].plan(ctx, a.version, a.platform)
+		if err != nil || len(got.Parts) != 1 || got.Parts[0] != a.want {
+			t.Errorf("%s.plan(%s, %s) = %+v, %v，期望 %+v", a.name, a.version, a.platform, got, err, a.want)
 		}
 	}
 	// 只有 JavaScript 发行的 pnpm 平台无关；按平台发行原生可执行文件的 pnpm 版本不是
@@ -161,6 +161,7 @@ func TestImporterResolve(t *testing.T) {
 		{"go", "1.24.4", false},
 		{"node", "22.11.0", false},
 		{"bun", "1.1.30", false},
+		{"rust", "1.85.1", false},
 		{"pnpm", "9.12.0", true},
 		{"pnpm", "12.14.0", false},
 	}
@@ -190,12 +191,14 @@ func TestImporterArtifactErrors(t *testing.T) {
 		{name: "pnpm 原生发行中没有该平台", imp: "pnpm", version: "12.14.0", platform: "linux/amd64", want: "没有 linux/amd64 平台的 pnpm 12.14.0 发行包"},
 		{name: "与平台无关的 pnpm 版本给了具体平台", imp: "pnpm", version: "9.12.0", platform: "linux/amd64", want: "pnpm 9.12.0 的发行包与平台无关，lockfile 中应为 any 条目"},
 		{name: "pnpm 版本元数据不存在", imp: "pnpm", version: "9.11.0", platform: "linux/arm64", want: "404"},
+		{name: "Rust 不支持的平台", imp: "rust", version: "1.85.1", platform: "windows/amd64", want: "没有 windows/amd64 平台的 Rust 发行包"},
+		{name: "Rust 清单不存在", imp: "rust", version: "1.99.0", platform: "darwin/arm64", want: "404"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := importers[c.imp].Artifact(ctx, c.version, c.platform)
+			_, err := importers[c.imp].plan(ctx, c.version, c.platform)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("Artifact = %v，期望包含 %q", err, c.want)
+				t.Fatalf("plan = %v，期望包含 %q", err, c.want)
 			}
 		})
 	}

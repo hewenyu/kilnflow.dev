@@ -23,10 +23,10 @@ import (
 const ConfigPath = ".kiln/runtimes.toml"
 
 // declFiles 是读取的版本声明文件名。
-var declFiles = []string{"go.work", "go.mod", "package.json", ".node-version", ".nvmrc"}
+var declFiles = []string{"go.work", "go.mod", "package.json", ".node-version", ".nvmrc", "rust-toolchain.toml", "rust-toolchain", "Cargo.toml"}
 
 // declFilesHint 用在错误信息中。
-const declFilesHint = "go.work、go.mod、package.json 的 packageManager / devEngines / engines、.node-version、.nvmrc"
+const declFilesHint = "go.work、go.mod、package.json 的 packageManager / devEngines / engines、.node-version、.nvmrc、rust-toolchain.toml、rust-toolchain、Cargo.toml"
 
 // declared 是项目文件中声明的 runtime 版本。
 type declared struct {
@@ -67,7 +67,7 @@ func readConfig(repoDir string) (runtimeConfig, error) {
 	}
 	for name, p := range cfg.Declarations {
 		if _, ok := importers[name]; !ok {
-			return cfg, fmt.Errorf("%s：[declarations] 中的 %s 不是内置 runtime（v0 只支持 go、node、pnpm、bun）", ConfigPath, name)
+			return cfg, fmt.Errorf("%s：[declarations] 中的 %s 不是内置 runtime（只支持 %s）", ConfigPath, name, strings.Join(BuiltinNames(), "、"))
 		}
 		if p == "" || !filepath.IsLocal(filepath.FromSlash(p)) || strings.Contains(p, `\`) {
 			return cfg, fmt.Errorf("%s：[declarations] %s = %q 应为仓库中的相对路径（用 / 分隔，不能以 / 开头或包含 ..）", ConfigPath, name, p)
@@ -121,7 +121,84 @@ func detectDir(repoDir, dir, only string) map[string]declared {
 			out["node"] = declared{Spec: s, File: pkgRel, Source: pkgRel + " engines.node"}
 		}
 	}
+	detectRust(read, out)
 	return out
+}
+
+func detectRust(read func(string) ([]byte, string, bool), out map[string]declared) {
+	if b, rel, ok := read("rust-toolchain.toml"); ok {
+		if d, ok := parseRustToolchainTOML(b, rel); ok {
+			out["rust"] = d
+			return
+		}
+	}
+	if b, rel, ok := read("rust-toolchain"); ok {
+		if d, ok := parseRustToolchainFile(b, rel); ok {
+			out["rust"] = d
+			return
+		}
+	}
+	if b, rel, ok := read("Cargo.toml"); ok {
+		if d, ok := parseCargoTOML(b, rel); ok {
+			out["rust"] = d
+		}
+	}
+}
+
+func parseRustToolchainTOML(b []byte, rel string) (declared, bool) {
+	var cfg struct {
+		Toolchain struct {
+			Channel string `toml:"channel"`
+		} `toml:"toolchain"`
+	}
+	if _, err := toml.Decode(string(b), &cfg); err != nil {
+		return declared{}, false
+	}
+	if ch := strings.TrimSpace(cfg.Toolchain.Channel); ch != "" {
+		return declared{Spec: ch, File: rel, Source: rel + " toolchain.channel"}, true
+	}
+	return declared{}, false
+}
+
+func parseRustToolchainFile(b []byte, rel string) (declared, bool) {
+	if d, ok := parseRustToolchainTOML(b, rel); ok {
+		return d, true
+	}
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.ContainsAny(line, "=[]") {
+			return declared{}, false
+		}
+		return declared{Spec: line, File: rel, Source: rel}, true
+	}
+	return declared{}, false
+}
+
+func parseCargoTOML(b []byte, rel string) (declared, bool) {
+	var cfg struct {
+		Package struct {
+			RustVersion any `toml:"rust-version"`
+		} `toml:"package"`
+		Workspace struct {
+			Package struct {
+				RustVersion string `toml:"rust-version"`
+			} `toml:"package"`
+		} `toml:"workspace"`
+	}
+	if _, err := toml.Decode(string(b), &cfg); err != nil {
+		return declared{}, false
+	}
+	if s, ok := cfg.Package.RustVersion.(string); ok && strings.TrimSpace(s) != "" {
+		return declared{Spec: strings.TrimSpace(s), File: rel, Source: rel + " package.rust-version"}, true
+	}
+	if s := strings.TrimSpace(cfg.Workspace.Package.RustVersion); s != "" {
+		return declared{Spec: s, File: rel, Source: rel + " workspace.package.rust-version"}, true
+	}
+	return declared{}, false
 }
 
 // parseGoVersion 读取 go.mod / go.work 的 toolchain 行，没有时用 go 行。
@@ -297,10 +374,10 @@ func (f *declFinder) scan() error {
 	return nil
 }
 
-// skippedDir 判断扫描时是否跳过目录 dir（任何一级是隐藏目录、node_modules、vendor 或 testdata）。
+// skippedDir 判断扫描时是否跳过目录 dir（任何一级是隐藏目录、node_modules、vendor、testdata 或 target）。
 func skippedDir(dir string) bool {
 	for part := range strings.SplitSeq(dir, "/") {
-		if strings.HasPrefix(part, ".") || part == "node_modules" || part == "vendor" || part == "testdata" {
+		if strings.HasPrefix(part, ".") || part == "node_modules" || part == "vendor" || part == "testdata" || part == "target" {
 			return true
 		}
 	}
@@ -344,21 +421,28 @@ func projectFiles(ctx context.Context, repoDir string) ([]string, error) {
 
 // exampleFile 是错误信息中示例用的声明文件名。
 func exampleFile(name string) string {
-	if name == "go" {
+	switch name {
+	case "go":
 		return "go.mod"
+	case "rust":
+		return "rust-toolchain.toml"
+	default:
+		return "package.json"
 	}
-	return "package.json"
 }
 
 // sameVersion 确认所有候选解析出同一个精确版本，返回该版本；不一致时报歧义，并提示如何显式选择。
-func sameVersion(ctx context.Context, imp importer, name string, cands []declared) (string, error) {
+func sameVersion(ctx context.Context, ins *Installer, imp importer, name string, cands []declared) (string, error) {
 	resolved := make([]string, len(cands))
 	cache := map[string]string{}
 	for i, d := range cands {
 		v, ok := cache[d.Spec]
 		if !ok {
 			var err error
-			if v, err = imp.ResolveVersion(ctx, d.Spec); err != nil {
+			v, _, err = withSourceFallback(ctx, ins, imp.resolveSourceTool(), func(sc *sourceScope) (string, error) {
+				return imp.resolveVersionWith(ctx, sc, d.Spec)
+			})
+			if err != nil {
 				return "", fmt.Errorf("%s（%s = %q）：%w", name, d.Source, d.Spec, err)
 			}
 			cache[d.Spec] = v

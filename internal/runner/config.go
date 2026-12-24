@@ -84,7 +84,7 @@ type Config struct {
 	CleanupImage string `toml:"cleanup_image,omitempty"`
 	// ToolcacheMaxSize 是每个 toolcache 目录的上限，默认 10Gi；超过后在空闲时整个删除，下次使用时重建（PLAN #8.3）。
 	ToolcacheMaxSize string `toml:"toolcache_max_size,omitempty"`
-	// RuntimeMaxSize 是装好的 runtime 的总量上限，默认 toolchain.DefaultMaxSize（5Gi）；超过后在空闲时从最久没用的删起
+	// RuntimeMaxSize 是装好的 runtime 的总量上限，默认 toolchain.DefaultMaxSize（10Gi）；超过后在空闲时从最久没用的删起
 	// （PLAN #12.8）。
 	RuntimeMaxSize string `toml:"runtime_max_size,omitempty"`
 	// CacheMaxSize 是本地缓存（toolcache、runtime、git 镜像、CAS、buildctl、保留的工作区）的总量上限，

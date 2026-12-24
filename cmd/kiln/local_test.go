@@ -2,6 +2,9 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -527,6 +530,74 @@ func TestRuntimeUsage(t *testing.T) {
 		if got.code != exitUsage || !strings.Contains(got.stderr, "用法：kiln runtime lock") {
 			t.Errorf("%v：退出码 = %d，stderr = %q；期望用法错误", args, got.code, got.stderr)
 		}
+	}
+	for _, args := range [][]string{
+		{"runtime", "lock", "extra"},
+		{"runtime", "lock", "--rust-source", "   "},
+	} {
+		got := runApp(t, "", "", args...)
+		if got.code != exitUsage {
+			t.Errorf("%v：退出码 = %d，stderr = %q；期望用法错误", args, got.code, got.stderr)
+		}
+	}
+	got := runApp(t, "", "", "runtime", "lock", "--rust-source", "ftp://user:secretpw@mirror.example.com/dist")
+	if got.code != exitError || strings.Contains(got.stderr, "secretpw") || !strings.Contains(got.stderr, "scheme") {
+		t.Errorf("非法源地址 = %d, %q", got.code, got.stderr)
+	}
+}
+
+func TestRuntimeLockWithRustSource(t *testing.T) {
+	manifest := func() string {
+		var b strings.Builder
+		b.WriteString("manifest-version = \"2\"\ndate = \"2025-02-17\"\n\n[pkg.rust]\nversion = \"1.85.1 (abc 2025-02-17)\"\n")
+		for i, comp := range []string{"cargo", "clippy-preview", "rust-std", "rustc", "rustfmt-preview"} {
+			h := strings.Repeat(fmt.Sprintf("%x", i+1), 64)
+			fmt.Fprintf(&b, "\n[pkg.%q.target.\"aarch64-apple-darwin\"]\navailable = true\nurl = \"https://static.rust-lang.org/dist/2025-02-17/%s-1.85.1-aarch64-apple-darwin.tar.gz\"\nhash = %q\n",
+				comp, strings.TrimSuffix(comp, "-preview"), h)
+		}
+		return b.String()
+	}()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dist/channel-rust-1.85.toml", "/dist/channel-rust-1.85.1.toml":
+			_, _ = w.Write([]byte(manifest))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	root := localRepo(t, map[string]string{
+		".kiln/workflows/ci.yml": `on: push
+jobs:
+  build:
+    runs-on: darwin/arm64
+    runtimes: [rust]
+    steps:
+      - run: cargo test
+`,
+		"rust-toolchain.toml": "[toolchain]\nchannel = \"1.85\"\n",
+	})
+	got := runApp(t, "", "", "runtime", "lock", "--rust-source", srv.URL+"/dist")
+	if got.code != exitOK || !strings.Contains(got.stdout, "已写入 .kiln/runtimes.lock") {
+		t.Fatalf("runtime lock = %d, stdout=%q, stderr=%q", got.code, got.stdout, got.stderr)
+	}
+	b, err := os.ReadFile(filepath.Join(root, toolchain.LockPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := toolchain.ParseLock(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ver, plat, digest, err := lock.Resolve("rust", "darwin/arm64")
+	if err != nil || ver != "1.85.1" || plat != "darwin/arm64" || !strings.HasPrefix(digest, "sha256:") {
+		t.Fatalf("lock.Resolve = %q, %q, %q, %v", ver, plat, digest, err)
+	}
+	// 生成后的 lockfile 能通过 kiln lint
+	lintRes := runApp(t, "", "", "lint")
+	if lintRes.code != exitOK || !strings.Contains(lintRes.stdout, "✓ 1 个 workflow 没有问题") {
+		t.Fatalf("kiln lint = %d, stdout=%q, stderr=%q", lintRes.code, lintRes.stdout, lintRes.stderr)
 	}
 }
 

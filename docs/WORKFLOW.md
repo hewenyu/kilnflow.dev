@@ -24,9 +24,9 @@
   agent/config.yml # 可选：AI 审计
 ```
 
-## 3. 示例：`ci.yml`（Go + TS）
+## 3. 示例：`ci.yml`（Go / TS / Rust）
 
-只有 deps job 联网，构建 job 用 `fetch` 取依赖目录离线构建。Kiln 自己的 workflow（含容器镜像 `docker.yml`）见仓库的 `.kiln/workflows/`。
+下面的 Go 示例把联网下载拆进 deps job，构建 job 用 `fetch` 离线构建；Rust 示例展示单 job 原生构建。Kiln 自己的 workflow（含容器镜像 `docker.yml`）见仓库的 `.kiln/workflows/`。
 
 ```yaml
 name: ci
@@ -67,6 +67,17 @@ jobs:
 
   # TS 同理：node-deps 联网 pnpm fetch --store-dir .pnpm-store 并输出它，
   # 构建 job fetch 后 pnpm install --offline --frozen-lockfile
+
+  # Rust 按宿主原生构建（Linux 容器须基于 glibc 且带 C 链接器如 build-essential；macOS 可用 host）：
+  rust-build:
+    runs-on: darwin/arm64
+    runtimes: [rust]
+    network: true
+    env: { CARGO_NET_GIT_FETCH_WITH_CLI: "true" }  # 拉私有 git 依赖时经 Kiln 凭据通道
+    toolcache: [{ name: cargo-home, env: CARGO_HOME }]  # 缓存 Cargo 依赖目录（registry 索引/包与 git 依赖）；target/ 留在工作区默认随 job 删除
+    steps:
+      - run: cargo test --locked && cargo build --release --locked
+    outputs: { bin: target/release/myapp }
 ```
 
 ## 4. 示例：`release.yml`
@@ -129,9 +140,9 @@ jobs:
 | `reproducible` | `false` | 只是标记，供**尚未实现**的抽样校验和 `release.verify-reproducible` 用 |
 | `cache` | `true` | `false` 时每次执行、不写缓存；`effects` job、发布 job 强制 `false` |
 | `resources` | `{cpu: 1, memory: 1Gi}` | 按 Runner 有效容量装箱，超过所有兼容 Runner 则一直等；oci 用 `--cpus`、`--memory` 强制，host 不限制 |
-| `toolcache` | 无 | `[{name, env}]`：每个 `(Runner, 执行身份, 仓库, 平台, name)` 一个持久目录，`env` 指向它。`name` 是安全的单段标识符（字母或数字开头，只含字母、数字、点、下划线和连字符，最长 64 字符，不含 `..`、路径分隔符和冒号）；`env` 是合法环境变量名（`[A-Za-z_][A-Za-z0-9_]*`，不以 `__` 开头），不能覆写 `PATH`、`HOME`、`TMPDIR`、`SHELL`、`IFS`、`ENV`、`BASH_ENV`、`LD_PRELOAD`、`LD_LIBRARY_PATH` 及 `LD_*`、`DYLD_*`、`GIT_*`、`KILN_*`、`__*` 前缀。**不计入 action key**，只用于会自校验缓存、支持并发的工具（如 `GOCACHE`） |
+| `toolcache` | 无 | `[{name, env}]`：每个 `(Runner, 执行身份, 仓库, 平台, name)` 一个持久目录，`env` 指向它。`name` 是安全的单段标识符（字母或数字开头，只含字母、数字、点、下划线和连字符，最长 64 字符，不含 `..`、路径分隔符和冒号）；`env` 是合法环境变量名（`[A-Za-z_][A-Za-z0-9_]*`，不以 `__` 开头），不能覆写 `PATH`、`HOME`、`TMPDIR`、`SHELL`、`IFS`、`ENV`、`BASH_ENV`、`LD_PRELOAD`、`LD_LIBRARY_PATH`、`CARGO_TARGET_DIR`、`CARGO_BUILD_TARGET_DIR`、`CARGO_BUILD_BUILD_DIR` 及 `LD_*`、`DYLD_*`、`GIT_*`、`KILN_*`、`__*` 前缀。**不计入 action key**，只用于会自校验、支持并发的工具缓存（如 `GOCACHE`、`CARGO_HOME`）；Rust 编译产物留在工作区 `target/`，默认在 job 结束后删除（保留失败现场时除外） |
 | `services` | 无 | `{<服务名>: {image, env, command}}`，只用于带 `container:` 的 job；服务名与 `toolcache.name` 同一规则（字母或数字开头，只含字母、数字、点、下划线和连字符，最长 64 字符，不含 `..`）；`image`（含表达式展开后的结果）必须固定为 `@sha256:<64 位小写十六进制>`；按服务名访问；有 HEALTHCHECK 时等 healthy 再跑第一个 step（最多 2 分钟，超时或容器退出按 `infra.prepare` 失败，附服务最后几行日志）；`env` 不能引用 secret；镜像 digest、env、command 计入 action key |
-| `repositories` | 无 | 额外只读访问的仓库（`owner/name`，须同一 installation），拉私有依赖用；计入 action key |
+| `repositories` | 无 | 额外只读访问的仓库（`owner/name`，须同一 installation），拉私有依赖用（Cargo 须设 `CARGO_NET_GIT_FETCH_WITH_CLI=true`）；计入 action key |
 | `pool` | 无（任意） | 只在该 pool 的 Runner 上执行 |
 | `host` | `default` | host profile 名，计入 action key；v0 不按指纹匹配 Runner |
 | `effects` | `false` | 声明有外部副作用：强制 `cache: false`，不命中缓存、也不与 action key 相同的 job 合并（各自执行）；step 开始后遇到基础设施错误或租约过期不自动重试，job 直接失败，确认外部状态后手动重跑。Kiln 只保证不自动重试，外部副作用是否幂等仍须由 workflow 自己保证 |
@@ -262,8 +273,8 @@ version = "9.12.0"
 "any" = "sha256:…"  # 平台无关，运行在 node 之上
 ```
 
-- 平台集合和 digest 的来源见实现（平台不区分 `/gnu`、`/musl`，平台无关的只有 `any`）；digest 变化时只重建依赖它的 job。
-- job 用到的 runtime 在 lockfile 中没有、没有该平台条目，或仓库没有 lockfile 时，规划报错。
+- 平台集合与 digest 规则见 [05 [K-CI-STORE]](spec/05-ci-store.md#3-runtime-体系与工具链持久化原-12)（含 Go、Node、pnpm、Bun、Rust；平台不区分 `/gnu`、`/musl`，平台无关的只有 `any`）；digest 变化时只重建依赖它的 job。
+- job 用到的 runtime 在 lockfile 中没有、没有该平台条目，或仓库没有 lockfile 时，规划报错。`kiln runtime lock` 支持 `--runtime-source` / `--rust-source` 等下载源参数。
 
 ## 9. 校验与报错
 

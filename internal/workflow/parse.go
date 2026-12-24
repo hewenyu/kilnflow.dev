@@ -443,7 +443,11 @@ func (d *decoder) parseToolCache(c *yaml.Node) ToolCache {
 		d.errAt(c, "toolcache 的 name %q 无效（只能包含字母、数字、点、下划线和连字符，不能以点开头或包含 ..）", tc.Name)
 	}
 	if !ValidToolCacheEnv(tc.Env) {
-		d.errAt(c, "toolcache 的 env %q 无效或会覆盖 Runner 保留的环境变量（如 PATH、HOME、LD_*、GIT_*、KILN_*）", tc.Env)
+		if IsBlockedCargoToolCacheEnv(tc.Env) {
+			d.errAt(c, "toolcache 的 env 不能是 %s（Cargo 编译产物不支持并发共享且体积极大，默认留在工作区内随构建结束清理）", tc.Env)
+		} else {
+			d.errAt(c, "toolcache 的 env %q 无效或会覆盖 Runner 保留的环境变量（如 PATH、HOME、LD_*、GIT_*、KILN_*）", tc.Env)
+		}
 	}
 	return tc
 }

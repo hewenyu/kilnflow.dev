@@ -330,6 +330,7 @@ func TestEnrollRuntimeSources(t *testing.T) {
 			"--go-source", "official",
 			"--node-source", "https://npmmirror.com/mirrors/node/",
 			"--pnpm-source", "https://registry.npmmirror.com",
+			"--rust-source", "https://mirrors.ustc.edu.cn/rust-static/dist/",
 			"--runtime-fallback",
 		)
 		if code != exitOK {
@@ -347,6 +348,7 @@ func TestEnrollRuntimeSources(t *testing.T) {
 			Go:                 "official",
 			Node:               "https://npmmirror.com/mirrors/node",
 			Pnpm:               "https://registry.npmmirror.com",
+			Rust:               "https://mirrors.ustc.edu.cn/rust-static/dist",
 			FallbackToOfficial: true,
 		}
 		if cfg.RuntimeSources != want {
@@ -375,6 +377,7 @@ func TestEnrollRuntimeSources(t *testing.T) {
 			"https://npmmirror.com/mirrors/node",
 			"",
 			"",
+			"https://mirrors.ustc.edu.cn/rust-static/dist",
 			"y",
 		}, "\n") + "\n"
 		var out, errOut bytes.Buffer
@@ -393,6 +396,7 @@ func TestEnrollRuntimeSources(t *testing.T) {
 			Default:            "https://proxy.example.com/dl",
 			Go:                 "official",
 			Node:               "https://npmmirror.com/mirrors/node",
+			Rust:               "https://mirrors.ustc.edu.cn/rust-static/dist",
 			FallbackToOfficial: true,
 		}
 		if cfg.RuntimeSources != want {

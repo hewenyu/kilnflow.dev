@@ -32,7 +32,7 @@ const usage = `用法：kiln-runner <命令> [参数]
 
   enroll --server URL --token TOKEN [--name NAME]   用一次性令牌注册；可加 --interactive 交互选择 runtime 下载源，
          [--interactive] [--runtime-source URL]     或用 --runtime-source / --go-source / --node-source / --pnpm-source /
-         [--node-source URL] [--pnpm-source URL] …  --bun-source（传 official 切回官方源）及 --runtime-fallback 写入 config.toml
+         [--node-source URL] [--pnpm-source URL] …  --bun-source / --rust-source（传 official 切回官方源）及 --runtime-fallback 写入 config.toml
   run                                               前台运行（不自动切换版本：收到升级指令时只下载核对，上报需要手动升级）
   launch                                            服务入口：按 bin/state.json 启动当前版本或正在试的新版本（自升级，service install 写入）
   service install | uninstall                       安装为开机自启的服务（macOS LaunchAgent / systemd 用户服务）；

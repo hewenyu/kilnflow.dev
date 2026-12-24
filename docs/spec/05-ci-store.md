@@ -34,7 +34,7 @@
 | 业务结果（run/job/attempt 状态、发布记录、AI 审计/开发报告、合并队列、自动打 tag、审计日志） | **永久** |
 | Server 过程数据（日志、job 产物、未命中 `action_cache`、已处理 `events`/`outbox`/注册令牌） | **12 小时**（`KILN_RETENTION`，最低 `1h`） |
 | Runner 本地过程缓存（`cas/`、`git/`、`toolcache/`、`buildkit/`、失败现场、拉取镜像、runtime 安装残留） | **12 小时**（镜像不论是否在用，拉取满 12h 即删） |
-| Runner 装好的 runtime（`rt/<digest>/`）与 AI 工具链（`toolchains/<digest>/`） | **30 天未用**，或超过容量上限（默认 `5Gi`）按最久未用淘汰，排在缓存之后 |
+| Runner 装好的 runtime（`rt/<digest>/`）与 AI 工具链（`toolchains/<digest>/`） | **30 天未用**，或超过容量上限（默认 `10Gi`）按最久未用淘汰，排在缓存之后 |
 | 服务自身日志（`kiln-server` / `kiln-runner` / `kiln-orca`） | **7 天**（按天切分） |
 
 ### 1.3 GC 机制
@@ -47,7 +47,7 @@
   3. 只读快照内从未清理 job manifest 与有效缓存条目出发做可达性标记（读 manifest 出错则本轮不清除）；
   4. 行锁复查不可达且 `last_ref_at` 过期对象并删除，写审计 `retention.collect`。
 * **Runner 本地 GC（空闲时每小时）**：
-  * 时间淘汰 + 容量阈值（单个 `toolcache_max_size` 默认 10Gi、`runtime_max_size` 默认 5Gi、总量 `cache_max_size`、磁盘水位 `80% → 65%`）；
+  * 时间淘汰 + 容量阈值（单个 `toolcache_max_size` 默认 10Gi、`runtime_max_size` 默认 10Gi、总量 `cache_max_size`、磁盘水位 `80% → 65%`）；
   * 仅操作白名单子目录，拒绝路径软链穿越；容器 root 文件使用固定 digest 的无网络 `busybox:1.37` 一次性容器删除；
   * 支持管理员远程按范围下发清理（`kiln runner cache purge`，空闲执行）。
 
@@ -71,26 +71,27 @@
 
 ### 3.1 内置 Importer 与 `kiln runtime lock`
 
-当前支持 **Go、Node、pnpm、Bun**（`darwin`/`linux` × `arm64`/`amd64`），Runner 直接按本机生效的下载源（默认各工具官方源，见 `3.2`）获取并用 `.kiln/runtimes.lock` 锁定的 SHA-256 校验（不经 CAS）：
+当前支持 **Go、Node、pnpm、Bun、Rust**（`darwin`/`linux` × `arm64`/`amd64`），Runner 直接按本机生效的下载源（默认各工具官方源，见 `3.2`）获取并用 `.kiln/runtimes.lock` 锁定的 SHA-256 校验（不经 CAS）：
 
 * **版本推导优先级**：
   * Go：`go.work` > `go.mod`（`toolchain` > `go` 行）；
   * Node：`package.json` `devEngines.runtime` > `.node-version`/`.nvmrc` > `engines.node`；
-  * pnpm/Bun：`packageManager` > `devEngines.runtime`（pnpm 12+ 按平台锁定 `@pnpm/exe.<os>-<arch>` 原生 glibc 包，旧 JS 版为 `any`）。
-* **Monorepo 查找**：`.kiln/runtimes.toml` `[declarations]` > 根目录 > Git 已跟踪及未忽略的未跟踪项目文件（跳过隐藏目录、`node_modules`、`vendor`、`testdata`；非 Git 目录按同规则遍历；多版本歧义则报错）。
+  * pnpm/Bun：`packageManager` > `devEngines.runtime`（pnpm 12+ 按平台锁定 `@pnpm/exe.<os>-<arch>` 原生 glibc 包，旧 JS 版为 `any`）；
+  * Rust：`rust-toolchain.toml`（`[toolchain].channel`）> `rust-toolchain` > `Cargo.toml`（`[package].rust-version` > `[workspace.package].rust-version`）；支持精确版、次版本、`stable`、`beta`/`nightly` 及固定日期通道，锁定为不可变版本（`X.Y.Z`、`beta-YYYY-MM-DD`、`nightly-YYYY-MM-DD`），仅下载并校验 5 个核心组件（`cargo`、`clippy-preview`、`rust-std`、`rustc`、`rustfmt-preview`）。lockfile 保存 5 组件按名称升序拼成 `<组件>=<64位小写sha256>\n` 后的规范组合 SHA-256；解析与安装均核对清单版本、日期与通道身份。
+* **Monorepo 查找**：`.kiln/runtimes.toml` `[declarations]` > 根目录 > Git 已跟踪及未忽略的未跟踪项目文件（跳过隐藏目录、`node_modules`、`vendor`、`testdata`、`target`；非 Git 目录按同规则遍历；多版本歧义则报错）。
 * **平台集**：自动合并所有 workflow 与 `.kiln/agent/config.yml`（含 `any_of` 组内各平台）所需平台写入 `.kiln/runtimes.lock`。
 * **Go 工具约定**：golangci-lint、buf 等 Go 工具经独立 `go.mod` 的 `go tool -modfile=...` 锁定运行，无需做 runtime。
 
 ### 3.2 挂载、并发安装与复用（§12.8）
 
-* **环境变量注入**：Go 设置 `GOROOT`、`GOTOOLCHAIN=local` 并前置 `bin`；Node/Bun/pnpm（`.kiln-bin`）前置 `PATH`；多 runtime 冲突时失败。
+* **环境变量注入**：Go 设置 `GOROOT`、`GOTOOLCHAIN=local` 并前置 `bin`；Node/Bun/pnpm（`.kiln-bin`）/Rust（`bin`）前置 `PATH`；多 runtime 冲突时失败。
 * **挂载**：`host` 直接指向 `rt/<digest>/`；`oci` 只读挂到 `/opt/kiln/rt/<name>`（平台须与容器一致）。
 * **原子安装与文件锁**：下载校验 → `.extract-*` 临时目录解包 → 写 `.kiln-runtime.json` 标记 → 原子 `rename` 到位（半成品永不命中）。同一 digest 用 `rt/.locks/<digest>` 的 `flock` 跨进程互斥（锁文件永不删除）；命中直接复用并刷新 mtime，切换下载源无需修改锁文件或重新下载。
 * **本机下载源与回退边界（`[runtime_sources]`，C6）**：
-  * `default` 设置机器级默认策略（`official` 或通用下载代理前缀 `<default>/<官方源基地址>`）；`go`、`node`、`pnpm`、`bun` 单项覆盖优先于 `default`，单项写 `official` 忽略 `default` 切回官方源。
-  * 冷安装全程走生效源，覆盖 Go 发行索引与归档、Node `SHASUMS256.txt` 与归档、pnpm 包及平台原生包 `@pnpm/exe.<os>-<arch>` 元数据与 tarball（未改写 `dist.tarball` 的 `https://registry.npmjs.org/` 前缀自动改写到生效源）、Bun `SHASUMS256.txt` 与归档。
+  * `default` 设置机器级默认策略（`official` 或通用下载代理前缀 `<default>/<官方源基地址>`）；`go`、`node`、`pnpm`、`bun`、`rust` 单项覆盖优先于 `default`，单项写 `official` 忽略 `default` 切回官方源。
+  * 冷安装全程走生效源，覆盖 Go 发行索引与归档、Node `SHASUMS256.txt` 与归档、pnpm 包及平台原生包 `@pnpm/exe.<os>-<arch>` 元数据与 tarball（自动改写官方 `https://registry.npmjs.org/` 前缀）、Bun `SHASUMS256.txt` 与归档、Rust `channel-rust-*.toml` 清单与 5 个核心组件归档（仅接受官方 `https://static.rust-lang.org/dist/`、`dist/` 或当前生效源自身前缀并映射到生效源，拒绝指向任意外域）。
   * 源 URL 含 userinfo 时仅对同源请求附带 Basic 认证，跨主机重定向自动剥离 `Authorization`；`doctor`、任务日志与失败上报全程隐藏凭据，日志标明本地复用、实际下载源或具体失败环节（版本索引、版本元数据、校验清单、下载发行包、校验摘要、解包）。
-  * 始终用仓库锁定的 SHA-256 校验清单与实际下载包体。默认镜像不可用不自动回退（`fallback_to_official = false`）；设为 `true` 时仅在索引/元数据/清单/下载请求失败且未取消时回退官方源重试一次，**SHA-256 摘要校验不匹配与解包失败绝不回退**。
+  * 始终用仓库锁定的 SHA-256 校验清单与实际下载包体。默认镜像不可用不自动回退（`fallback_to_official = false`）；设为 `true` 时仅在索引/元数据/清单/下载请求失败且未取消时回退官方源重试一次，**清单身份不符、非法或缺失摘要、外域组件地址、SHA-256 校验不匹配与解包失败绝不回退**。
 * **AI 共用**：`kiln-orca` 通过 `kiln-runner toolchain ensure|gc` 共用完全相同的安装/锁/回收代码（目录独立在连接器 `toolchains/` 下）。
 
 

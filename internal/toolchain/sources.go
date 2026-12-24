@@ -22,6 +22,7 @@ const (
 	OfficialNodeSource = "https://nodejs.org/dist"
 	OfficialNPMSource  = "https://registry.npmjs.org"
 	OfficialBunSource  = "https://github.com/oven-sh/bun/releases/download"
+	OfficialRustSource = "https://static.rust-lang.org/dist"
 
 	StageIndex    = "获取版本索引"
 	StageMetadata = "获取版本元数据"
@@ -40,6 +41,7 @@ type Sources struct {
 	Node               string `toml:"node,omitempty"`
 	Pnpm               string `toml:"pnpm,omitempty"`
 	Bun                string `toml:"bun,omitempty"`
+	Rust               string `toml:"rust,omitempty"`
 	FallbackToOfficial bool   `toml:"fallback_to_official,omitempty"`
 }
 
@@ -65,6 +67,7 @@ func (s Sources) Normalize() Sources {
 		Node:               normalizeSourceValue(s.Node),
 		Pnpm:               normalizeSourceValue(s.Pnpm),
 		Bun:                normalizeSourceValue(s.Bun),
+		Rust:               normalizeSourceValue(s.Rust),
 		FallbackToOfficial: s.FallbackToOfficial,
 	}
 }
@@ -80,7 +83,7 @@ func normalizeSourceValue(v string) string {
 // IsZero 报告是否未配置任何下载源和回退选项。
 func (s Sources) IsZero() bool {
 	n := s.Normalize()
-	return n.Default == "" && n.Go == "" && n.Node == "" && n.Pnpm == "" && n.Bun == "" && !n.FallbackToOfficial
+	return n.Default == "" && n.Go == "" && n.Node == "" && n.Pnpm == "" && n.Bun == "" && n.Rust == "" && !n.FallbackToOfficial
 }
 
 // Validate 检查默认源和各工具源的 URL 格式；错误信息不含原始凭据。
@@ -95,6 +98,7 @@ func (s Sources) Validate() error {
 		{"node", n.Node},
 		{"pnpm", n.Pnpm},
 		{"bun", n.Bun},
+		{"rust", n.Rust},
 	} {
 		if item.val == "" || item.val == SourceOfficial {
 			continue
@@ -125,7 +129,7 @@ func validateSourceURL(raw string) error {
 
 // Secrets 返回源配置 URL 中需要脱敏的全部凭据。
 func (s Sources) Secrets() []string {
-	return redact.URLSecrets(s.Default, s.Go, s.Node, s.Pnpm, s.Bun)
+	return redact.URLSecrets(s.Default, s.Go, s.Node, s.Pnpm, s.Bun, s.Rust)
 }
 
 // Resolve 返回内置工具 name 生效的下载源。
@@ -164,6 +168,8 @@ func (s Sources) toolValue(name string) string {
 		return s.Pnpm
 	case "bun":
 		return s.Bun
+	case "rust":
+		return s.Rust
 	default:
 		return ""
 	}
@@ -180,6 +186,8 @@ func OfficialSourceURL(name string) string {
 		return OfficialNPMSource
 	case "bun":
 		return OfficialBunSource
+	case "rust":
+		return OfficialRustSource
 	default:
 		return ""
 	}
@@ -194,10 +202,10 @@ func OfficialResolvedSource(name string) ResolvedSource {
 // Summary 返回脱敏后的配置摘要，供 doctor 和注册输出使用。
 func (s Sources) Summary() string {
 	n := s.Normalize()
-	if (n.Default == "" || n.Default == SourceOfficial) && n.Go == "" && n.Node == "" && n.Pnpm == "" && n.Bun == "" && !n.FallbackToOfficial {
-		return "官方源（go、node、pnpm、bun）"
+	if (n.Default == "" || n.Default == SourceOfficial) && n.Go == "" && n.Node == "" && n.Pnpm == "" && n.Bun == "" && n.Rust == "" && !n.FallbackToOfficial {
+		return "官方源（go、node、pnpm、bun、rust）"
 	}
-	parts := make([]string, 0, 6)
+	parts := make([]string, 0, 7)
 	if n.Default == "" || n.Default == SourceOfficial {
 		parts = append(parts, "默认官方源")
 	} else {
@@ -211,6 +219,7 @@ func (s Sources) Summary() string {
 		{"node", n.Node},
 		{"pnpm", n.Pnpm},
 		{"bun", n.Bun},
+		{"rust", n.Rust},
 	} {
 		if item.val == "" {
 			continue

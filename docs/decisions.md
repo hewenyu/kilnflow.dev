@@ -14,10 +14,10 @@
 | C4 | 发布目标：GitHub Release、npm、容器镜像、HTTP 上传（`release.uploads`）；asset 由 `release.assets` 统一打包，各文件类目标共用；不用 SSH，不做 S3；Homebrew 以后再做 | 发布全部由 Server 执行 |
 | C5 | Kiln 用 Kiln 构建、测试、打包和发布自己（含依赖 Postgres 的测试） | 需要 `services`；自身 workflow 见 PLAN #21.1 |
 | C6 | Runner 与 Server、GitHub、存储、上游下载源的网络连通性由部署方保证；Kiln 不内置第三方镜像列表、不运营下载中转，只按部署方在本机配置的出站代理或下载源端点取包并用仓库锁定的摘要校验（2026-12-22 用户确认） | 不维护公共镜像列表、不替部署方探测选路或托管机房 |
-| C7 | 主要语言 Go 和 TS（Node/Bun/pnpm），Windows 产物交叉编译 | importer 优先支持 Go、Node、pnpm、Bun |
+| C7 | 主要语言 Go、TS（Node/Bun/pnpm）和 Rust；Go Windows 产物交叉编译，Rust 按宿主环境原生构建、不做交叉编译（2026-12-24 用户确认） | 内置 importer 支持 Go、Node、pnpm、Bun、Rust；Rust 仅需宿主机 5 个核心组件，无需多 target 交叉 sysroot |
 | C8 | 只做 CI，不做 CD，不提供审批或人工门禁（由以后的 CD 模块负责） | environment 只有 ref 策略，满足即执行 |
 | C9 | Environment、变量、secret 全在 Kiln 中配置（账号级、仓库级、environment 级），不用 GitHub Settings | 版本化、作用域、审计都在 Server |
-| C10 | 日志、产物、缓存、镜像等过程数据只保存 12 小时（服务日志 7 天），只长期保留结果；产物由发布目标保存。Runner 装好的 runtime 是工具，不是过程数据：按版本复用，30 天未用或超过容量上限才删；AI 执行节点同样按仓库的 lockfile 准备任务用的 Go、Node、pnpm（`requirements.tools`），与 CI Runner 共用安装和回收的代码，不用宿主机上的版本（2026-11-15 用户决定） | Server 和 Runner 都不需要长期存储；runtime 每次重新下载、安装浪费时间，也会让结果依赖宿主环境 |
+| C10 | 日志、产物、缓存、镜像等过程数据只保存 12 小时（服务日志 7 天），只长期保留结果；产物由发布目标保存。Runner 装好的 runtime 是工具，不是过程数据：按版本复用，30 天未用或超过容量上限才删；AI 执行节点同样按仓库的 lockfile 准备任务用的内置 runtime（`requirements.tools`，Go、Node、pnpm、Bun、Rust），与 CI Runner 共用安装和回收的代码，不用宿主机上的版本（2026-11-15、2026-12-24 用户决定） | Server 和 Runner 都不需要长期存储；runtime 每次重新下载、安装浪费时间，也会让结果依赖宿主环境 |
 | C11 | 管理员与其 GitHub 账号是同一人：绑定后 GitHub 登录即管理员 | 可关闭 Dashboard 的 admin token 登录 |
 | C12 | 默认事件驱动，不在启动或定时全量扫描 | 漏掉的事件靠显式补对账或可选的周期对账 |
 | C13 | 只写模块的功能测试和单元测试，不写端到端测试 | 外部系统用进程内替身 |

@@ -34,12 +34,18 @@ var errTooLarge = fmt.Errorf("解包后的内容超过 %d GiB", maxExtractSize>>
 // 所有写入都通过 os.Root 进行：归档中的路径（包括经由已解出的符号链接）不能落到 dest 之外；
 // 符号链接的目标必须是 dest 内的相对路径，硬链接只能指向 dest 中已解出的普通文件。
 func extract(file, format string, strip int, dest string) error {
+	remain := maxExtractSize
+	return extractWithBudget(file, format, strip, dest, &remain)
+}
+
+func extractWithBudget(file, format string, strip int, dest string, remain *int64) error {
 	root, err := os.OpenRoot(dest)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	x := &extractor{root: root, strip: strip, remain: maxExtractSize}
+	x := &extractor{root: root, strip: strip, remain: *remain}
+	defer func() { *remain = x.remain }()
 	switch format {
 	case formatTarGz, formatTgz:
 		f, err := os.Open(file)

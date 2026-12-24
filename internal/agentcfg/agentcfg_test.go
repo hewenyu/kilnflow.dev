@@ -225,7 +225,7 @@ func TestParse_errors(t *testing.T) {
 		{"开发说明越界", minimal + "development: {agent: codex, instructions: ../x.md}\n", "development.instructions"},
 		{"开发未知字段", minimal + "development: {agent: codex, x: 1}\n", "x"},
 		{"服务", "version: 1\nrequirements: {services: [mysql]}\n", "不支持的服务"},
-		{"工具链", minimal + "requirements: {tools: [go, python]}\n", `requirements.tools 中的 "python" 不是内置 runtime（只支持 bun、go、node、pnpm）`},
+		{"工具链", minimal + "requirements: {tools: [go, python]}\n", `requirements.tools 中的 "python" 不是内置 runtime（只支持 bun、go、node、pnpm、rust）`},
 		{"缺平台", "version: 1\n", "required_platforms"},
 		{"windows", "version: 1\nreview:\n  required_platforms:\n    - {os: windows, arch: amd64}\n", "平台 windows/amd64 暂不支持（支持 macos/arm64、linux/amd64、linux/arm64）"},
 		{"linux riscv64", "version: 1\nreview:\n  required_platforms:\n    - {os: linux, arch: riscv64}\n", "平台 linux/riscv64 暂不支持"},

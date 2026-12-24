@@ -30,7 +30,7 @@
 - **C4** 发布目标只有 GitHub Release、npm、容器镜像、HTTP 上传，全部由 Server 执行；不用 SSH，不做 S3。
 - **C5** Kiln 用 Kiln 构建、测试、打包和发布自己。
 - **C6** Runner 的网络连通性由部署方保证；Kiln 不内置公共镜像列表或运营中转，只按部署方在本机配置的代理或下载源端点取包并用锁定摘要校验。
-- **C7** 主要语言 Go 和 TS（Node / Bun / pnpm），Windows 产物交叉编译。
+- **C7** 主要语言 Go、TS（Node / Bun / pnpm）和 Rust；Go Windows 产物交叉编译，Rust 按各自宿主环境原生构建。
 - **C8** 只做 CI，不做 CD，不提供审批或人工门禁。
 - **C9** Environment、变量、secret 全在 Kiln 中配置，不用 GitHub Settings。
 - **C10** 过程数据只保存 12 小时（服务日志 7 天），只长期保留结果；装好的 runtime 是工具，按版本复用，AI 执行节点同样按 lockfile 准备。

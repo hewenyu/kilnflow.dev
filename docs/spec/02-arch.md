@@ -59,7 +59,7 @@
 | **AI Request / AI Task / AI Attempt** | **AI 领域**独立三层实体（`ai_requests` → `ai_tasks` → `ai_attempts`），不复用 CI `jobs` 表 |
 | **Lease / Epoch** | 租约（带过期时间）与单调递增 fencing token，保证每个任务结果至多提交一次 |
 | **Action key / CAS / Manifest** | CI job 全部输入规范化哈希（缓存键）；按 sha256 寻址的对象存储；RFC 8785 JCS 规范化文件清单 |
-| **Runtime** | 版本固定、按平台区分、带 sha256 的工具链包（内置 Go/Node/pnpm/Bun），CI 与 AI 共用安装/回收代码 |
+| **Runtime** | 版本固定、按平台区分、带 sha256 的工具链包（内置 Go/Node/pnpm/Bun/Rust），CI 与 AI 共用安装/回收代码 |
 | **Outbox** | 与状态变更同事务写入的待投递记录，按 `dedupe_key` 合并，由后台 worker 异步投递 |
 
 

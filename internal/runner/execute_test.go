@@ -117,6 +117,9 @@ func TestExecuteRejectsUnsafeToolcache(t *testing.T) {
 		{"name 分隔符", &runnerv1.ToolCache{Name: "a/b", Env: "GOCACHE"}},
 		{"env PATH", &runnerv1.ToolCache{Name: "x", Env: "PATH"}},
 		{"env GIT", &runnerv1.ToolCache{Name: "x", Env: "GIT_CONFIG_GLOBAL"}},
+		{"env CARGO_TARGET_DIR", &runnerv1.ToolCache{Name: "target", Env: "CARGO_TARGET_DIR"}},
+		{"env CARGO_BUILD_TARGET_DIR", &runnerv1.ToolCache{Name: "target", Env: "CARGO_BUILD_TARGET_DIR"}},
+		{"env CARGO_BUILD_BUILD_DIR", &runnerv1.ToolCache{Name: "build", Env: "CARGO_BUILD_BUILD_DIR"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -41,6 +41,7 @@ func TestValidToolCacheEnv(t *testing.T) {
 		{"GOCACHE", true},
 		{"GOMODCACHE", true},
 		{"PNPM_CONFIG_STORE_DIR", true},
+		{"CARGO_HOME", true},
 		{"_X", true},
 		{"", false},
 		{"1A", false},
@@ -56,6 +57,9 @@ func TestValidToolCacheEnv(t *testing.T) {
 		{"DYLD_INSERT_LIBRARIES", false},
 		{"GIT_CONFIG_GLOBAL", false},
 		{"KILN_WORKSPACE", false},
+		{"CARGO_TARGET_DIR", false},
+		{"CARGO_BUILD_TARGET_DIR", false},
+		{"CARGO_BUILD_BUILD_DIR", false},
 	}
 	for _, c := range cases {
 		if got := ValidToolCacheEnv(c.name); got != c.want {

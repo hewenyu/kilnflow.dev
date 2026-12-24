@@ -21,6 +21,7 @@ type enrollSourceFlags struct {
 	nodeSource      string
 	pnpmSource      string
 	bunSource       string
+	rustSource      string
 	runtimeFallback bool
 }
 
@@ -32,6 +33,7 @@ func bindEnrollSourceFlags(fs *flag.FlagSet) *enrollSourceFlags {
 	fs.StringVar(&f.nodeSource, "node-source", "", "Node.js 下载源地址，official 切回官方源，- 清除单项设置")
 	fs.StringVar(&f.pnpmSource, "pnpm-source", "", "pnpm 的 npm registry 地址，official 切回官方源，- 清除单项设置")
 	fs.StringVar(&f.bunSource, "bun-source", "", "Bun 下载源地址，official 切回官方源，- 清除单项设置")
+	fs.StringVar(&f.rustSource, "rust-source", "", "Rust 下载源地址（dist 目录），official 切回官方源，- 清除单项设置")
 	fs.BoolVar(&f.runtimeFallback, "runtime-fallback", false, "镜像或代理请求失败时回退官方源（SHA-256 校验失败不回退）")
 	return f
 }
@@ -65,6 +67,8 @@ func (f *enrollSourceFlags) applyVisited(fs *flag.FlagSet, dst *toolchain.Source
 			setFlag(fl.Name, f.pnpmSource, &dst.Pnpm)
 		case "bun-source":
 			setFlag(fl.Name, f.bunSource, &dst.Bun)
+		case "rust-source":
+			setFlag(fl.Name, f.rustSource, &dst.Rust)
 		case "runtime-fallback":
 			dst.FallbackToOfficial = f.runtimeFallback
 		}
@@ -108,6 +112,7 @@ func promptRuntimeSources(in io.Reader, out io.Writer, dst *toolchain.Sources) e
 		{"node", "Node.js 源", &dst.Node},
 		{"pnpm", "pnpm 源（npm registry）", &dst.Pnpm},
 		{"bun", "Bun 源", &dst.Bun},
+		{"rust", "Rust 源（dist 目录）", &dst.Rust},
 	}
 	for _, item := range items {
 		hint := formatInteractiveHint(dst, item.tool, *item.field)

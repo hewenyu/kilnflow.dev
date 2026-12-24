@@ -204,7 +204,7 @@ type Review struct {
 // Requirements 是开发与审计共用的需求。
 type Requirements struct {
 	Services []string `yaml:"services"`
-	// Tools 是任务使用的受管理的工具链（PLAN #33.12）：内置 runtime 的名称（go、node、pnpm、bun），版本和摘要来自任务
+	// Tools 是任务使用的受管理的工具链（PLAN #33.12）：内置 runtime 的名称（go、node、pnpm、bun、rust），版本和摘要来自任务
 	// commit 上的 .kiln/runtimes.lock，由 AI 执行节点安装在自己的目录中；Agent 经 kiln-orca task exec 使用，不用本机的。
 	// 顺序就是 PATH 中的先后。
 	Tools []string `yaml:"tools"`

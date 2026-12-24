@@ -23,6 +23,7 @@ const doctorNetworkTimeout = 15 * time.Second
 var doctorNetworkTargets = []string{
 	"https://proxy.golang.org/",
 	"https://registry.npmjs.org/",
+	"https://index.crates.io/",
 	"https://github.com/",
 }
 

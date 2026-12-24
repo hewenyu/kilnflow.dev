@@ -171,7 +171,7 @@ reserve_memory = "4Gi"
 # oci_platforms = ["linux/arm64", "linux/amd64"]
 # buildkit = true  # 接受 buildkit: true 的 job
 # toolcache_max_size = "10Gi"  # 单个 toolcache 目录上限，超过后整个删除
-# runtime_max_size = "5Gi"  # 装好的 runtime（rt/）总量上限，超过后从最久没用的删起
+# runtime_max_size = "10Gi"  # 装好的 runtime（rt/）总量上限，超过后从最久没用的删起
 # cache_max_size = "50Gi"  # 本地缓存总量上限，默认不限；超过时先删缓存，最后才删 runtime
 # disk_high_watermark = 80  # 超过时回收到 disk_low_watermark（默认 65）以下；100 关闭
 
@@ -181,6 +181,7 @@ reserve_memory = "4Gi"
 # pnpm = "https://registry.npmmirror.com"      # 覆盖 pnpm 及平台原生包 @pnpm/exe.*
 # go = "official"                              # 官方 https://go.dev/dl（镜像须提供 /?mode=json&include=all 与归档）
 # bun = "https://npmmirror.com/mirrors/bun"    # 官方 https://github.com/oven-sh/bun/releases/download
+# rust = "https://mirrors.ustc.edu.cn/rust-static/dist"  # 官方 https://static.rust-lang.org/dist（标准 RUSTUP_DIST_SERVER 的 dist 目录）
 # fallback_to_official = false                 # 默认 false（不自动回退）；true 在镜像请求失败时回退官方源，SHA-256 校验不匹配绝不回退
 ```
 
@@ -365,12 +366,12 @@ requirements:
 
 ```yaml
 requirements:
-  tools: [go, node, pnpm]   # 内置 runtime：go、node、pnpm、bun；顺序是 PATH 中的先后
+  tools: [go, node, pnpm]   # 内置 runtime：go、node、pnpm、bun、rust；顺序是 PATH 中的先后
 ```
 
 1. 先把 AI 执行节点升级到带 kiln-runner 的 kiln-orca（上面的升级命令），`kiln-orca doctor` 的 kiln-runner 一项是 ✓。没有升级的节点（或者这个平台没有 kiln-runner 包）不会领到声明了工具链的任务，等待原因写明；别的任务不受影响。
 2. `kiln runtime lock` 重新生成 lockfile（会锁定审计的 `required_platforms` 和开发的 `development.platform`（不写时 macOS arm64），一组平台时组内每一个），`kiln lint` 检查，提交。审计或开发加了 Linux 平台时先重新生成：缺少某个平台的条目时审计请求以配置错误失败、开发不规划，原因写明是哪个平台，不会换版本。
-3. 节点在准备阶段把工具装到数据目录的 `toolchains/<digest>/`（已装好的直接复用；30 天没用到或超过 5 GiB 时回收），任务日志中写明每个工具是复用还是下载。Agent 用任务说明中给出的 `kiln-orca task exec --attempt <id> -- <命令>` 运行构建和测试（PATH 最前面是这些工具，`GOTOOLCHAIN=local`），不用本机安装的版本。准备失败时任务以 `infra.toolchain` 失败。
+3. 节点在准备阶段把工具装到数据目录的 `toolchains/<digest>/`（已装好的直接复用；30 天没用到或超过 10 GiB 时回收），任务日志中写明每个工具是复用还是下载。Agent 用任务说明中给出的 `kiln-orca task exec --attempt <id> -- <命令>` 运行构建和测试（PATH 最前面是这些工具，`GOTOOLCHAIN=local`），不用本机安装的版本。准备失败时任务以 `infra.toolchain` 失败。
 
 Kiln 自己的仓库就是这样配置的：`.kiln/agent/config.yml` 声明 `tools: [go, node, pnpm]`，`runtimes.lock` 中有 macOS arm64 的 go、node、pnpm。
 
@@ -396,7 +397,7 @@ jobs:
 ```
 
 ```bash
-kiln runtime lock  # 按 go.mod、package.json 生成 .kiln/runtimes.lock（需联网；monorepo 见 PLAN #12.3）
+kiln runtime lock  # 按 go.mod、package.json、rust-toolchain.toml 等生成 .kiln/runtimes.lock（支持 --rust-source 等源参数）
 kiln lint  # 本地检查 workflow（和 .kiln/merge.yml）
 git add .kiln && git commit -m "kiln" && git push
 ```
@@ -407,7 +408,7 @@ git add .kiln && git commit -m "kiln" && git push
 - job 只看到 `inputs`（默认整个仓库，不含 `.kiln/workflows/`；CI 中跑 `kiln lint` 要写 `inputs: ["**"]`），工作区没有 `.git`，版本用 `${{ github.sha }}` 传入。
 - 默认 `network: false`，下载依赖要写 `network: true`。
 - 工作区没有 `.git`；要本仓库的历史时在 step 中补取：`git init -q && git fetch https://github.com/<owner>/<repo> <ref>`（不用声明）。私有依赖仓库写在 job 的 `repositories: [owner/name]` 中，step 里照常 `git fetch` / `go mod download`（Go 还要在 `env` 中设 `GOPRIVATE`）。每次 git 传输由 Runner 按需签发这一个仓库的只读 token、传输结束即吊销，不写任何凭据文件（PLAN #8.4）；不经系统 git 的 HTTP 客户端拿不到凭据。`container:` 的 job 只在 Linux 上的 Runner 支持这一点（macOS 上的 Docker Desktop / colima 不支持：声明了 `repositories` 的 job 失败，其他 job 照常运行，只是 git 要凭据时报错；远端的 Docker 不能挂载宿主机路径，与工作区一样不支持，容器启动失败）；镜像中要有 git 和 POSIX sh、`cksum`、`cut`、`ln`、`mkdir`、`mv`、`rm`（常见的 Debian、Alpine 镜像都有），缺少时同样按不可用处理。step 中途改 `PATH` 换用另一个 git、用 `git -c` 或自己改 git 的环境变量时不保证经过 Kiln 的凭据（PLAN #8.4）。Runner 拉取源码（缓存缺失时）时，只读 token 在那次 `git fetch` 及其远程助手的进程环境中，同一用户或 root 能读到，fetch 结束即吊销。
-- job 间传文件用 `outputs` + `fetch`（12 小时后清理）；`toolcache` 持久保存 Go module / build cache 等。
+- job 间传文件用 `outputs` + `fetch`（12 小时后清理）；`toolcache` 持久保存 Go module / build cache 等（禁止放 `CARGO_TARGET_DIR`、`CARGO_BUILD_TARGET_DIR`、`CARGO_BUILD_BUILD_DIR`，Rust 编译产物留在工作区默认随 job 结束删除，保留失败现场时除外；拉私有 git 依赖需设 `CARGO_NET_GIT_FETCH_WITH_CLI=true`）。
 - runtime（`runtimes: [go]` 等）由 Runner 下载安装并按版本复用（PLAN #12.8）。pnpm 12 起按平台发行原生程序，`kiln runtime lock` 为它写按平台的条目（如 `"linux/arm64"`）；这样的条目要由包含 PLAN #12.8 的 kiln-runner 安装，旧版 Runner 会下载到 npm 上的包装包，以"sha256 与 lockfile 不一致"（`infra.runtime`）失败。**先把所有会领到这些 job 的 Runner 升级（#5.5），再在 workflow 中改用 `runtimes: [pnpm]`**；在此之前照常在 step 中安装 pnpm。Node 容器中用 pnpm runtime 时，包存储可以放进 toolcache：`toolcache: [{ name: pnpm-store, env: PNPM_CONFIG_STORE_DIR }]`。
 - 在 Docker 中执行：`runs-on: linux/arm64` 加 `container: <镜像>@sha256:…`（必须固定 digest，镜像带 shell，参考 [ci.yml](../.kiln/workflows/ci.yml)）；`resources: { cpu: 2, memory: 4Gi }` 只限制主容器；不挂载 Docker socket，Dockerfile 用 `buildkit: true`（#7.1）。
 
@@ -636,7 +637,7 @@ development:
 | push 后没有 run | webhook 没送达；账号不在 `KILN_ALLOWED_ACCOUNTS`；`on:` 不匹配 | Server 日志搜 `webhook`；App 的 "Advanced → Recent Deliveries"；补对账或重新投递 |
 | job 一直排队 | Runner 离线、平台不对、资源不够 | job 页面看原因；`kiln runner list` |
 | 排队："Runner … 没有开启 buildkit" | 没开 buildkit | `config.toml` 设 `buildkit = true` 并重启 |
-| runtime 下载失败，或 step 中联网失败 | 访问不了 go.dev、nodejs.org、registry.npmjs.org、github.com；step 不继承 Runner 的代理 | 打通网络、配 `[runtime_sources]` 镜像（#5.2）或配代理（#5.4） |
+| runtime 下载失败，或 step 中联网失败 | 访问不了 go.dev、nodejs.org、registry.npmjs.org、github.com、static.rust-lang.org、index.crates.io；step 不继承 Runner 的代理 | 打通网络、配 `[runtime_sources]` 镜像（#5.2）或配代理（#5.4） |
 | "docker 看不到 Runner 的数据目录" | 没共享给 docker 虚拟机（colima 默认只共享 `$HOME`） | 放到 `$HOME` 下，或加入 colima mounts / Docker Desktop 共享目录 |
 | 不能升级："还没有查到最新版本" | 查询 npm 失败 | 看原因中的 npm 错误，必要时改 registry（#5.5） |
 | 不能升级："没有经过启动器运行" / "版本不支持按台升级" | 入口不是启动器 | 换新版本后再 `service install`；入口应是 `…/bin/launcher/kiln-runner launch`（`launchctl print gui/$(id -u)/dev.kiln.runner \| grep -A2 arguments` 或 `systemctl --user cat kiln-runner`） |

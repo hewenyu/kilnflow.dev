@@ -132,7 +132,7 @@ func (ins *Installer) Install(ctx context.Context, root string, ref Ref) (*Insta
 func (ins *Installer) install(ctx context.Context, root string, ref Ref) (*Installed, error) {
 	imp, ok := importers[ref.Name]
 	if !ok {
-		return nil, errors.New("v0 只支持内置 runtime（go、node、pnpm、bun）")
+		return nil, fmt.Errorf("只支持内置 runtime（%s）", strings.Join(BuiltinNames(), "、"))
 	}
 	if !cas.ValidDigest(ref.Digest) {
 		return nil, fmt.Errorf("digest 无效：%s", ref.Digest)
@@ -151,15 +151,40 @@ func (ins *Installer) install(ctx context.Context, root string, ref Ref) (*Insta
 		return &Installed{Dir: dir, Meta: m, Reused: true}, nil
 	}
 
-	primary := ins.sources.Resolve(ref.Name)
-	in, err := ins.installFromSource(ctx, root, dir, imp, ref, primary)
+	in, notice, err := withSourceFallback(ctx, ins, ref.Name, func(sc *sourceScope) (*Installed, error) {
+		in, err := ins.installWithScope(ctx, sc, root, dir, imp, ref)
+		if err != nil && ref.Name == "go" {
+			ins.invalidateGoIndex(sc.cleanBase + "/?mode=json&include=all")
+		}
+		return in, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	in.Fallback = notice
+	return in, nil
+}
+
+func withSourceFallback[T any](
+	ctx context.Context,
+	ins *Installer,
+	tool string,
+	fn func(sc *sourceScope) (T, error),
+) (T, *FallbackNotice, error) {
+	var zero T
+	primary := ins.sources.Resolve(tool)
+	sc, err := ins.scopeFor(primary)
+	if err != nil {
+		return zero, nil, err
+	}
+	val, err := fn(sc)
 	if err == nil {
-		return in, nil
+		return val, nil, nil
 	}
 	se, hasStage := errors.AsType[*stageError](err)
 	canFallback := ins.sources.FallbackToOfficial && !primary.IsOfficial && ctx.Err() == nil && hasStage && se.retriable
 	if !canFallback {
-		return nil, err
+		return zero, nil, err
 	}
 
 	notice := &FallbackNotice{
@@ -167,31 +192,15 @@ func (ins *Installer) install(ctx context.Context, root string, ref Ref) (*Insta
 		Stage:      se.stage,
 		Reason:     se.err.Error(),
 	}
-	official := OfficialResolvedSource(ref.Name)
-	fallbackInstalled, fallbackErr := ins.installFromSource(ctx, root, dir, imp, ref, official)
-	if fallbackErr != nil {
-		return nil, fmt.Errorf("源 %s %s失败（%s）；回退官方源失败：%w", notice.FromSource, notice.Stage, notice.Reason, fallbackErr)
-	}
-	fallbackInstalled.Fallback = notice
-	return fallbackInstalled, nil
-}
-
-func (ins *Installer) installFromSource(
-	ctx context.Context,
-	root, dir string,
-	imp importer,
-	ref Ref,
-	resolved ResolvedSource,
-) (*Installed, error) {
-	sc, err := ins.scopeFor(resolved)
+	officialScope, err := ins.scopeFor(OfficialResolvedSource(tool))
 	if err != nil {
-		return nil, err
+		return zero, nil, err
 	}
-	in, err := ins.installWithScope(ctx, sc, root, dir, imp, ref)
-	if err != nil && ref.Name == "go" {
-		ins.invalidateGoIndex(sc.cleanBase + "/?mode=json&include=all")
+	fallbackVal, fallbackErr := fn(officialScope)
+	if fallbackErr != nil {
+		return zero, nil, fmt.Errorf("源 %s %s失败（%s）；回退官方源失败：%w", notice.FromSource, notice.Stage, notice.Reason, fallbackErr)
 	}
-	return in, err
+	return fallbackVal, notice, nil
 }
 
 func (ins *Installer) installWithScope(
@@ -201,23 +210,21 @@ func (ins *Installer) installWithScope(
 	imp importer,
 	ref Ref,
 ) (*Installed, error) {
-	art, err := imp.artifactWith(ctx, sc, ref.Version, ref.Platform)
+	b, err := imp.planWith(ctx, sc, ref.Version, ref.Platform)
 	if err != nil {
 		return nil, err
 	}
-	if art.SHA256 != "" {
-		if got := cas.DigestPrefix + strings.ToLower(art.SHA256); got != ref.Digest {
+	if b.Digest != "" {
+		if got := cas.DigestPrefix + strings.ToLower(b.Digest); got != ref.Digest {
 			return nil, sc.fail(StageVerify, false, fmt.Errorf("校验清单中的 digest 为 %s，与 lockfile 中的 %s 不一致", got, ref.Digest))
 		}
+	}
+	if len(b.Parts) == 0 {
+		return nil, sc.fail(StageMetadata, false, errors.New("未找到任何发行包"))
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	archive, err := downloadVerified(ctx, sc, root, art.URL, ref.Digest)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.Remove(archive) }()
 
 	tmpDir, err := os.MkdirTemp(root, ".extract-*")
 	if err != nil {
@@ -227,18 +234,31 @@ func (ins *Installer) installWithScope(
 	if err := os.Chmod(tmpDir, 0o755); err != nil { //nolint:gosec // runtime 目录需要所有用户可读
 		return nil, err
 	}
-	if err := extract(archive, art.Format, art.Strip, tmpDir); err != nil {
-		return nil, sc.fail(StageExtract, false, fmt.Errorf("解包 %s：%w", redact.URL(art.URL), err))
+	remain := maxExtractSize
+	for _, part := range b.Parts {
+		wantDigest := ref.Digest
+		if part.SHA256 != "" {
+			wantDigest = cas.DigestPrefix + strings.ToLower(part.SHA256)
+		}
+		archive, err := downloadVerified(ctx, sc, root, part.URL, wantDigest)
+		if err != nil {
+			return nil, err
+		}
+		extractErr := extractWithBudget(archive, part.Format, part.Strip, tmpDir, &remain)
+		_ = os.Remove(archive)
+		if extractErr != nil {
+			return nil, sc.fail(StageExtract, false, fmt.Errorf("解包 %s：%w", redact.URL(part.URL), extractErr))
+		}
 	}
 	if err := imp.PostExtract(tmpDir); err != nil {
 		return nil, sc.fail(StageExtract, false, err)
 	}
 	m := &Meta{Name: ref.Name, Version: ref.Version, Platform: ref.Platform, Digest: ref.Digest, Env: imp.Env()}
-	b, err := json.MarshalIndent(m, "", "  ")
+	metaBytes, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(tmpDir, metaFile), b, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmpDir, metaFile), metaBytes, 0o644); err != nil {
 		return nil, err
 	}
 	_ = os.RemoveAll(dir)
@@ -296,21 +316,25 @@ func download(ctx context.Context, sc *sourceScope, rawURL string, w io.Writer) 
 }
 
 func hashURL(ctx context.Context, rawURL, integrity string) (string, error) {
-	want, ok := strings.CutPrefix(integrity, "sha512-")
-	if !ok {
-		return "", fmt.Errorf("%s 没有 sha512 integrity（%q），无法校验", redact.URL(rawURL), integrity)
-	}
 	sc, err := defaultScope("pnpm")
 	if err != nil {
 		return "", err
 	}
+	return hashURLWith(ctx, sc, rawURL, integrity)
+}
+
+func hashURLWith(ctx context.Context, sc *sourceScope, rawURL, integrity string) (string, error) {
+	want, ok := strings.CutPrefix(integrity, "sha512-")
+	if !ok {
+		return "", sc.fail(StageVerify, false, fmt.Errorf("%s 没有 sha512 integrity（%q），无法校验", redact.URL(rawURL), integrity))
+	}
 	h512 := sha512.New()
 	digest, err := download(ctx, sc, rawURL, h512)
 	if err != nil {
-		return "", err
+		return "", sc.fail(StageDownload, true, err)
 	}
 	if base64.StdEncoding.EncodeToString(h512.Sum(nil)) != want {
-		return "", fmt.Errorf("%s 的 sha512 与 npm registry 的 integrity 不一致", redact.URL(rawURL))
+		return "", sc.fail(StageVerify, false, fmt.Errorf("%s 的 sha512 与 npm registry 的 integrity 不一致", redact.URL(rawURL)))
 	}
 	return digest, nil
 }

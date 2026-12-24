@@ -28,6 +28,15 @@ type artifact struct {
 	Strip     int
 }
 
+type bundle struct {
+	Digest string
+	Parts  []artifact
+}
+
+func singleBundle(art artifact) bundle {
+	return bundle{Digest: art.SHA256, Parts: []artifact{art}}
+}
+
 // EnvSpec 是 runtime 对环境变量的设置（PLAN #12.2）。
 type EnvSpec struct {
 	PrependPaths []string `json:"prepend_paths,omitempty"`
@@ -38,9 +47,12 @@ type EnvSpec struct {
 
 type importer interface {
 	PlatformIndependent(ctx context.Context, version string) (bool, error)
+	platformIndependentWith(ctx context.Context, sc *sourceScope, version string) (bool, error)
 	ResolveVersion(ctx context.Context, spec string) (string, error)
-	Artifact(ctx context.Context, version, platform string) (artifact, error)
-	artifactWith(ctx context.Context, sc *sourceScope, version, platform string) (artifact, error)
+	resolveVersionWith(ctx context.Context, sc *sourceScope, spec string) (string, error)
+	resolveSourceTool() string
+	plan(ctx context.Context, version, platform string) (bundle, error)
+	planWith(ctx context.Context, sc *sourceScope, version, platform string) (bundle, error)
 	Env() map[string]EnvSpec
 	PostExtract(dir string) error
 }
@@ -50,6 +62,7 @@ var importers = map[string]importer{
 	"node": nodeImporter{},
 	"pnpm": pnpmImporter{},
 	"bun":  bunImporter{},
+	"rust": rustImporter{},
 }
 
 const (
@@ -156,11 +169,21 @@ type goRelease struct {
 
 func (goImporter) PlatformIndependent(context.Context, string) (bool, error) { return false, nil }
 
-func (goImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
+func (goImporter) platformIndependentWith(context.Context, *sourceScope, string) (bool, error) {
+	return false, nil
+}
+
+func (goImporter) resolveSourceTool() string { return "go" }
+
+func (g goImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
 	sc, err := defaultScope("go")
 	if err != nil {
 		return "", err
 	}
+	return g.resolveVersionWith(ctx, sc, spec)
+}
+
+func (goImporter) resolveVersionWith(ctx context.Context, sc *sourceScope, spec string) (string, error) {
 	idx := sc.ins.goIndexFor(sc.cleanBase + "/?mode=json&include=all")
 	v, err := findInIndex(ctx, sc, idx, func(rels []goRelease) (string, error) {
 		return resolveGoVersion(rels, spec)
@@ -198,12 +221,20 @@ func resolveGoVersion(rels []goRelease, spec string) (string, error) {
 	return v, nil
 }
 
-func (g goImporter) Artifact(ctx context.Context, version, platform string) (artifact, error) {
+func (g goImporter) plan(ctx context.Context, version, platform string) (bundle, error) {
 	sc, err := defaultScope("go")
 	if err != nil {
-		return artifact{}, err
+		return bundle{}, err
 	}
-	return g.artifactWith(ctx, sc, version, platform)
+	return g.planWith(ctx, sc, version, platform)
+}
+
+func (g goImporter) planWith(ctx context.Context, sc *sourceScope, version, platform string) (bundle, error) {
+	art, err := g.artifactWith(ctx, sc, version, platform)
+	if err != nil {
+		return bundle{}, err
+	}
+	return singleBundle(art), nil
 }
 
 func (goImporter) artifactWith(ctx context.Context, sc *sourceScope, version, platform string) (artifact, error) {
@@ -264,11 +295,21 @@ type nodeRelease struct {
 
 func (nodeImporter) PlatformIndependent(context.Context, string) (bool, error) { return false, nil }
 
-func (nodeImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
+func (nodeImporter) platformIndependentWith(context.Context, *sourceScope, string) (bool, error) {
+	return false, nil
+}
+
+func (nodeImporter) resolveSourceTool() string { return "node" }
+
+func (n nodeImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
 	sc, err := defaultScope("node")
 	if err != nil {
 		return "", err
 	}
+	return n.resolveVersionWith(ctx, sc, spec)
+}
+
+func (nodeImporter) resolveVersionWith(ctx context.Context, sc *sourceScope, spec string) (string, error) {
 	spec = strings.TrimSpace(spec)
 	idx := sc.ins.nodeIndexFor(sc.cleanBase + "/index.json")
 	v, err := findInIndex(ctx, sc, idx, func(rels []nodeRelease) (string, error) {
@@ -357,12 +398,20 @@ func nodePlatform(platform string) (string, error) {
 	return goos + "-" + arch, nil
 }
 
-func (n nodeImporter) Artifact(ctx context.Context, version, platform string) (artifact, error) {
+func (n nodeImporter) plan(ctx context.Context, version, platform string) (bundle, error) {
 	sc, err := defaultScope("node")
 	if err != nil {
-		return artifact{}, err
+		return bundle{}, err
 	}
-	return n.artifactWith(ctx, sc, version, platform)
+	return n.planWith(ctx, sc, version, platform)
+}
+
+func (n nodeImporter) planWith(ctx context.Context, sc *sourceScope, version, platform string) (bundle, error) {
+	art, err := n.artifactWith(ctx, sc, version, platform)
+	if err != nil {
+		return bundle{}, err
+	}
+	return singleBundle(art), nil
 }
 
 func (nodeImporter) artifactWith(ctx context.Context, sc *sourceScope, version, platform string) (artifact, error) {
@@ -422,11 +471,15 @@ func pnpmVersionManifest(ctx context.Context, sc *sourceScope, pkg, version stri
 	return &m, nil
 }
 
-func (pnpmImporter) PlatformIndependent(ctx context.Context, version string) (bool, error) {
+func (p pnpmImporter) PlatformIndependent(ctx context.Context, version string) (bool, error) {
 	sc, err := defaultScope("pnpm")
 	if err != nil {
 		return false, err
 	}
+	return p.platformIndependentWith(ctx, sc, version)
+}
+
+func (pnpmImporter) platformIndependentWith(ctx context.Context, sc *sourceScope, version string) (bool, error) {
 	m, err := pnpmVersionManifest(ctx, sc, "pnpm", version)
 	if err != nil {
 		return false, sc.fail(StageMetadata, true, err)
@@ -434,11 +487,17 @@ func (pnpmImporter) PlatformIndependent(ctx context.Context, version string) (bo
 	return !m.native(), nil
 }
 
-func (pnpmImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
+func (pnpmImporter) resolveSourceTool() string { return "pnpm" }
+
+func (p pnpmImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
 	sc, err := defaultScope("pnpm")
 	if err != nil {
 		return "", err
 	}
+	return p.resolveVersionWith(ctx, sc, spec)
+}
+
+func (pnpmImporter) resolveVersionWith(ctx context.Context, sc *sourceScope, spec string) (string, error) {
 	return npmResolve(ctx, sc, "pnpm", spec)
 }
 
@@ -497,12 +556,20 @@ func resolveNPMPackageTarball(rawTarball, cleanBase string) (string, error) {
 	return rawTarball, nil
 }
 
-func (p pnpmImporter) Artifact(ctx context.Context, version, platform string) (artifact, error) {
+func (p pnpmImporter) plan(ctx context.Context, version, platform string) (bundle, error) {
 	sc, err := defaultScope("pnpm")
 	if err != nil {
-		return artifact{}, err
+		return bundle{}, err
 	}
-	return p.artifactWith(ctx, sc, version, platform)
+	return p.planWith(ctx, sc, version, platform)
+}
+
+func (p pnpmImporter) planWith(ctx context.Context, sc *sourceScope, version, platform string) (bundle, error) {
+	art, err := p.artifactWith(ctx, sc, version, platform)
+	if err != nil {
+		return bundle{}, err
+	}
+	return singleBundle(art), nil
 }
 
 func (pnpmImporter) artifactWith(ctx context.Context, sc *sourceScope, version, platform string) (artifact, error) {
@@ -590,11 +657,21 @@ type bunImporter struct{}
 
 func (bunImporter) PlatformIndependent(context.Context, string) (bool, error) { return false, nil }
 
-func (bunImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
+func (bunImporter) platformIndependentWith(context.Context, *sourceScope, string) (bool, error) {
+	return false, nil
+}
+
+func (bunImporter) resolveSourceTool() string { return "pnpm" }
+
+func (b bunImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
 	sc, err := defaultScope("pnpm")
 	if err != nil {
 		return "", err
 	}
+	return b.resolveVersionWith(ctx, sc, spec)
+}
+
+func (bunImporter) resolveVersionWith(ctx context.Context, sc *sourceScope, spec string) (string, error) {
 	return npmResolve(ctx, sc, "bun", spec)
 }
 
@@ -625,12 +702,20 @@ func bunTarget(platform string) (string, error) {
 	return t, nil
 }
 
-func (b bunImporter) Artifact(ctx context.Context, version, platform string) (artifact, error) {
+func (b bunImporter) plan(ctx context.Context, version, platform string) (bundle, error) {
 	sc, err := defaultScope("bun")
 	if err != nil {
-		return artifact{}, err
+		return bundle{}, err
 	}
-	return b.artifactWith(ctx, sc, version, platform)
+	return b.planWith(ctx, sc, version, platform)
+}
+
+func (b bunImporter) planWith(ctx context.Context, sc *sourceScope, version, platform string) (bundle, error) {
+	art, err := b.artifactWith(ctx, sc, version, platform)
+	if err != nil {
+		return bundle{}, err
+	}
+	return singleBundle(art), nil
 }
 
 func (bunImporter) artifactWith(ctx context.Context, sc *sourceScope, version, platform string) (artifact, error) {

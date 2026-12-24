@@ -88,8 +88,8 @@ GitHub 请求
 
 本地
   lint [文件...]                            检查 .kiln/workflows/*.yml（不给文件时也检查 .kiln/merge.yml）
-  runtime lock                              根据 workflow 和 go.mod、package.json 等生成 .kiln/runtimes.lock
-                                            （monorepo 中可在 .kiln/runtimes.toml 的 [declarations] 指定声明文件）
+  runtime lock [下载源参数]                  根据 workflow 和 go.mod、package.json、rust-toolchain.toml 等生成 .kiln/runtimes.lock
+                                            （支持 --runtime-source / --rust-source 等；monorepo 可在 .kiln/runtimes.toml 指定）
 
 环境变量 KILN_SERVER、KILN_ADMIN_TOKEN 可以覆盖保存的配置。
 `

@@ -85,9 +85,34 @@ func TestDetectDirPriority(t *testing.T) {
 			want:  map[string]declared{"node": {Spec: "22", Source: ".nvmrc"}},
 		},
 		{
+			name:  "rust-toolchain.toml 优先于 rust-toolchain 和 Cargo.toml",
+			files: map[string]string{"rust-toolchain.toml": "[toolchain]\nchannel = \"1.85.1\"\n", "rust-toolchain": "1.84.0\n", "Cargo.toml": "[package]\nrust-version = \"1.83\"\n"},
+			want:  map[string]declared{"rust": {Spec: "1.85.1", Source: "rust-toolchain.toml toolchain.channel"}},
+		},
+		{
+			name:  "rust-toolchain.toml 缺少 channel 时回退到 rust-toolchain",
+			files: map[string]string{"rust-toolchain.toml": "[toolchain]\nprofile = \"minimal\"\n", "rust-toolchain": "# comment\nnightly-2025-02-17\n"},
+			want:  map[string]declared{"rust": {Spec: "nightly-2025-02-17", Source: "rust-toolchain"}},
+		},
+		{
+			name:  "rust-toolchain 兼容 TOML 格式",
+			files: map[string]string{"rust-toolchain": "[toolchain]\nchannel = \"1.85\"\n"},
+			want:  map[string]declared{"rust": {Spec: "1.85", Source: "rust-toolchain toolchain.channel"}},
+		},
+		{
+			name:  "Cargo.toml package.rust-version",
+			files: map[string]string{"Cargo.toml": "[package]\nname = \"demo\"\nrust-version = \"1.84\"\n"},
+			want:  map[string]declared{"rust": {Spec: "1.84", Source: "Cargo.toml package.rust-version"}},
+		},
+		{
+			name:  "Cargo.toml workspace 继承写法回退到 workspace.package.rust-version",
+			files: map[string]string{"Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n\n[workspace.package]\nrust-version = \"1.85\"\n"},
+			want:  map[string]declared{"rust": {Spec: "1.85", Source: "Cargo.toml workspace.package.rust-version"}},
+		},
+		{
 			name:  "没有任何文件",
 			files: map[string]string{},
-			want:  map[string]declared{"go": {}, "node": {}, "pnpm": {}, "bun": {}},
+			want:  map[string]declared{"go": {}, "node": {}, "pnpm": {}, "bun": {}, "rust": {}},
 		},
 	}
 	for _, tc := range cases {

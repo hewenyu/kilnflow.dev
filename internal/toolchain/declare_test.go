@@ -62,6 +62,19 @@ func TestDeclFinder(t *testing.T) {
 			want: []string{"app/go.mod toolchain", "server/go.mod go"},
 		},
 		{
+			name: "跳过隐藏目录、node_modules、vendor、testdata、target（Rust）",
+			files: map[string]string{
+				".hidden/Cargo.toml":            "[package]\nrust-version = \"1.70\"\n",
+				"node_modules/a/Cargo.toml":     "[package]\nrust-version = \"1.70\"\n",
+				"vendor/b/Cargo.toml":           "[package]\nrust-version = \"1.70\"\n",
+				"testdata/c/Cargo.toml":         "[package]\nrust-version = \"1.70\"\n",
+				"crate/target/debug/Cargo.toml": "[package]\nrust-version = \"1.70\"\n",
+				"crate/Cargo.toml":              "[package]\nrust-version = \"1.85\"\n",
+			},
+			rt:   "rust",
+			want: []string{"crate/Cargo.toml package.rust-version"},
+		},
+		{
 			name:  "显式指定文件",
 			files: with(monorepo, map[string]string{ConfigPath: "[declarations]\ngo = \"server/go.mod\"\n"}),
 			rt:    "go",
@@ -155,11 +168,11 @@ func TestDeclFinderExplicitNotDeclFile(t *testing.T) {
 func TestDeclFinderGitIgnored(t *testing.T) {
 	t.Parallel()
 	repo := writeRepo(t, map[string]string{
-		".gitignore":                    "target/\n",
-		"app/go.mod":                    "module app\ntoolchain go1.24.4\n",
-		"app/new/.node-version":         "22\n", // 未跟踪但没有被忽略：参与
-		"app/target/third/package.json": `{"engines":{"node":"18"}}`,
-		"app/target/third/go.mod":       "module third\ngo 1.20\n",
+		".gitignore":                   "build/\n",
+		"app/go.mod":                   "module app\ntoolchain go1.24.4\n",
+		"app/new/.node-version":        "22\n", // 未跟踪但没有被忽略：参与
+		"app/build/third/package.json": `{"engines":{"node":"18"}}`,
+		"app/build/third/go.mod":       "module third\ngo 1.20\n",
 	})
 	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
 		t.Skipf("git init：%v %s", err, out)
