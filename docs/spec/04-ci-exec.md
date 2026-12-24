@@ -23,7 +23,7 @@
 
   1. 计算 `action_key`（含已确定的上游 manifest digest；发布 job 跳过缓存直达第 4 步）；
   2. 可缓存（`cache: true`、非 `effects`、非 `force_execute`）且 `action_cache` 命中非 suspect 条目 → 直接 `succeeded`（记 `cached_from_job_id`，不占 Runner、不下发 secret）；
-  3. 可缓存且存在同 `action_key`、非 `force_execute` 的 `pending`/`running` job → 保持 `waiting`、`follows_job_id` 指向之（**同 key 合并**；被跟随者成功则同事务成功，失败则清空 `follows_job_id` 重新判定，**不继承失败**）；
+  3. 可缓存且存在同 `action_key`、非 `force_execute` 的 `pending`/`running` job → 保持 `waiting`、`follows_job_id` 指向之（**同 key 合并**；缓存命中、跟随和写缓存持有同一把合并锁；被跟随者成功则同事务成功，失败则清空 `follows_job_id` 重新判定，**不继承失败**）；
   4. 否则 → `pending`，进程内唤醒 Acquire 长轮询。
 * **Run 结论**：有 `failed`/`timed_out` → `failure`；否则有 `cancel_reason != fail_fast` 的 `cancelled` → `cancelled`；否则 `success`（`skipped` 不影响）。PR run 结束同事务写 outbox `pr.verified`。
 
@@ -34,7 +34,8 @@
 
   1. 并发组 advisory lock（按 `(repo_id, concurrency_key)` 排序）；
   2. `runs` 行锁（ID 升序）；
-  3. `jobs` 行锁（ID 升序）。 （预留入口单独只锁触发方资源 → 候选 `FOR UPDATE SKIP LOCKED` → 仓库配额 advisory lock 升序；死锁/序列化重试最多 5 次。）
+  3. `jobs` 行锁（ID 升序）；
+  4. 同 key 合并的 advisory lock。 （预留入口单独只锁触发方资源 → 候选 `FOR UPDATE SKIP LOCKED` → 仓库配额 advisory lock 升序；死锁/序列化重试最多 5 次。）
 * **核心时间参数**：心跳间隔 `min(5s, lease_ttl/4)`、`lease_ttl = 60s`（可配）、长轮询 `25s`、`runner_max_disconnected = 10m`（`effects` job 为 `lease_ttl`）、Server 启动租约顺延宽限 `2 × lease_ttl`、默认 `job_timeout = 60m`、`cancel_grace = 30s`、`infra_retry_max = 2`（最多 3 次 attempt，仅 `infra.*` 重试；`user`/`timeout` 不重试）。
 * **并发组与取消**：`cancel-in-progress: true` 取消组内未结束旧 run；默认 `false` 保留最多 1 个执行 + 1 个 `queued`（取代旧排队 run）；PR 关闭或分支删除自动取消对应未结束 run（tag 删除不取消，由发布阶段 A 校验 tag）。
 * **重跑（4 种模式）**：仅终态 run 可重跑（`current_rerun + 1`）——重跑失败 job（成功且产物仍在 CAS 的沿用 `reused_from_job_id`）、重跑单个 job 及下游（上次成功则设 `force_execute`）、全部重跑、全部重跑跳过缓存；GitHub 触发的重跑按 `(run_id, delivery_id)` 幂等；清理与重跑在 run 行锁下互斥。

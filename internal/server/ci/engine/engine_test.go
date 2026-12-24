@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -257,6 +258,65 @@ func TestReadiness_FollowSameKey(t *testing.T) {
 			}
 			e.wantRunState(run2, tt.wantRun)
 		})
+	}
+}
+
+// TestReadiness_FollowSameKeyConcurrent：两个 run 里 action key 相同的可缓存 job 同时做就绪判定时，
+// 只能有一个进入 pending，另一个保持 waiting 并跟随它。
+func TestReadiness_FollowSameKeyConcurrent(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	const rounds = 40
+	bothPending := 0
+	for i := range rounds {
+		cached := jobOpts{spec: workflow.Spec{Cache: true}, input: fmt.Sprintf("same-key-race-%d", i)}
+		run1 := e.newRun(runOpts{})
+		run2 := e.newRun(runOpts{})
+		j1 := e.addJob(run1, cached)
+		j2 := e.addJob(run2, cached)
+		var wg sync.WaitGroup
+		errs := make(chan error, 2)
+		start := make(chan struct{})
+		for _, runID := range []int64{run1, run2} {
+			wg.Add(1)
+			go func(runID int64) {
+				defer wg.Done()
+				<-start
+				errs <- e.db.Tx(e.ctx, func(tx pgx.Tx) error { return e.eng.AdvanceRun(e.ctx, tx, runID) })
+			}(runID)
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("第 %d 轮推进失败：%v", i, err)
+			}
+		}
+		a, b := e.job(j1), e.job(j2)
+		pending := 0
+		for _, j := range []*cistore.Job{a, b} {
+			if j.State == store.JobPending {
+				pending++
+			}
+		}
+		if pending == 2 {
+			bothPending++
+			continue
+		}
+		if pending != 1 {
+			t.Fatalf("第 %d 轮应恰好一个 pending：job %d=%s job %d=%s", i, j1, a.State, j2, b.State)
+		}
+		follower, leader := a, b
+		if a.State == store.JobPending {
+			follower, leader = b, a
+		}
+		if follower.State != store.JobWaiting || follower.Follows == nil || *follower.Follows != leader.ID {
+			t.Fatalf("第 %d 轮另一个应跟随 pending 的 job %d：state=%s follows=%v", i, leader.ID, follower.State, follower.Follows)
+		}
+	}
+	if bothPending > 0 {
+		t.Fatalf("%d/%d 轮两个同 key job 都进入了 pending", bothPending, rounds)
 	}
 }
 

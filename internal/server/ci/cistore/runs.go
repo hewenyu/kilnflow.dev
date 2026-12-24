@@ -277,11 +277,20 @@ func concurrencyLockKey(repoID int64, key string) string {
 	return "concurrency:" + strconv.FormatInt(repoID, 10) + ":" + key
 }
 
+// actionKeyMergeLock 见 .agents/notes/implemented/bug-fix/2026-12-24-action-key-merge-lock.md。
+const actionKeyMergeLock = "action-key-merge"
+
+// LockActionKeyMerge 在当前事务中锁住同 key 合并，直到事务结束。
+func LockActionKeyMerge(ctx context.Context, tx pgx.Tx) error {
+	return store.LockXact(ctx, tx, actionKeyMergeLock)
+}
+
 // 加锁顺序（PLAN #6.1）：所有可能结束 job、推进或结束 run 的事务都按同一顺序加锁，否则并发时会互相等待（死锁）：
 //
 //  1. 并发组的 advisory lock（LockConcurrencyGroup），按 (repo_id, concurrency_key) 排序；
 //  2. run 的行锁，按 ID 升序；
-//  3. job 的行锁，按 ID 升序（RerunJobs 加锁时按 ID 排序）。
+//  3. job 的行锁，按 ID 升序（RerunJobs 加锁时按 ID 排序）；
+//  4. 同 key 合并的 advisory lock（LockActionKeyMerge）。
 //
 // 结束 run 时要锁并发组（释放并发组、激活排队的 run），推进 run 时要锁 run 的全部 job，所以从 job 出发的路径
 // （Runner 提交结果、租约过期、超时、发布结束）必须先用 LockRunsOfJob 锁住并发组和 run，再锁 job。

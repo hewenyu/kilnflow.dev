@@ -214,6 +214,9 @@ func (e *Engine) reuseByActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 	if !j.Spec.Cache || j.Effects || j.ForceExecute {
 		return false, nil
 	}
+	if err := cistore.LockActionKeyMerge(ctx, tx); err != nil {
+		return false, err
+	}
 	var manifest string
 	var producer int64
 	err := tx.QueryRow(ctx, `UPDATE action_cache SET last_hit_at=now() WHERE action_key=$1 AND NOT suspect
@@ -648,6 +651,9 @@ func writeActionCache(ctx context.Context, tx pgx.Tx, j *cistore.Job) error {
 	hasKey := j.ActionKey != nil
 	if !succeeded || !cacheable || !hasKey {
 		return nil
+	}
+	if err := cistore.LockActionKeyMerge(ctx, tx); err != nil {
+		return err
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO action_cache (action_key, manifest_digest, producer_job_id) VALUES ($1,$2,$3)
 		ON CONFLICT (action_key) DO UPDATE SET manifest_digest=EXCLUDED.manifest_digest, producer_job_id=EXCLUDED.producer_job_id,
