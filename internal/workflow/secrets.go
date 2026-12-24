@@ -6,7 +6,7 @@ import (
 	"slices"
 )
 
-var secretPlaceholder = regexp.MustCompile(`\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}`)
+var secretPlaceholder = regexp.MustCompile(`\$\{\{ secrets\.([A-Za-z0-9_]+) \}\}`)
 
 // ReferencedSecrets 返回生效定义里仍出现的 secret 名称。
 func ReferencedSecrets(s Spec) []string {

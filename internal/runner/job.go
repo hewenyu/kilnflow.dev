@@ -59,6 +59,7 @@ type job struct {
 	// 不再记录取消、不再写日志，stale / cancelled 不再影响结果。
 	finishing    bool
 	timeoutScene string
+	sceneReady   chan struct{}
 }
 
 func (r *Runner) newJob(spec *runnerv1.JobSpec) *job {
@@ -105,9 +106,9 @@ func (j *job) run(parent context.Context) {
 		<-hbDone
 	}()
 
-	sceneDone := make(chan struct{})
+	j.sceneReady = make(chan struct{})
 	go func() {
-		defer close(sceneDone)
+		defer close(j.sceneReady)
 		<-tctx.Done()
 		if errors.Is(context.Cause(tctx), errTimeout) {
 			j.timeoutScene = formatTimeoutScene(j.prog.snapshot())
@@ -118,7 +119,7 @@ func (j *job) run(parent context.Context) {
 	if context.Cause(tctx) == nil {
 		tcancel()
 	}
-	<-sceneDone
+	<-j.sceneReady
 	// 进入收尾：心跳之后只续约，stale / cancelled 不会再变化，也不会再写日志
 	j.hbMu.Lock()
 	j.finishing = true

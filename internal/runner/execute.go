@@ -103,6 +103,9 @@ func (e *execution) run(ctx context.Context) (string, error) {
 // cleanup 销毁执行环境并删除工作区（失败时按配置保留现场）。
 func (e *execution) cleanup(ctx context.Context, res *jobResult) {
 	j := e.j
+	if ctx.Err() != nil && j.sceneReady != nil {
+		<-j.sceneReady
+	}
 	j.prog.set(runnerv1.Phase_PHASE_CLEANUP, "清理执行环境和工作区")
 	// 先关闭 git 凭据通道：不再接受新的传输，吊销全部未关闭的操作（step 留下的后台 git 之后拿不到凭据）
 	if e.git != nil {

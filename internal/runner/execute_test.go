@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -417,6 +418,71 @@ func TestExecuteTimeoutSceneAtDeadline(t *testing.T) {
 	}
 	if !strings.Contains(got.Message, "已进行 ") {
 		t.Errorf("超时现场没有已进行时间：%q", got.Message)
+	}
+}
+
+// 等待安装锁时超时，清理阶段不能抢在现场快照之前改写进度。
+func TestExecuteTimeoutSceneWaitsForInstallLock(t *testing.T) {
+	t.Parallel()
+	const n = 16
+	type fixture struct {
+		r      *Runner
+		fs     *fakeServer
+		spec   *runnerv1.JobSpec
+		unlock func()
+	}
+	fixtures := make([]fixture, n)
+	for i := range n {
+		digest := cas.Digest([]byte("lock-timeout-" + strconv.Itoa(i)))
+		hex := strings.TrimPrefix(digest, cas.DigestPrefix)
+		fs := newFakeServer(t)
+		r := newTestRunner(t, fs)
+		lockDir := r.cfg.path(rtDirName, toolchain.LocksDirName)
+		if err := os.MkdirAll(lockDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(filepath.Join(lockDir, hex), os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		spec := hostJob(int64(200+i), bash("check", "echo should-not-run"))
+		spec.TimeoutSeconds = 1
+		spec.Runtimes = []*runnerv1.RuntimeRef{{Name: "node", Version: "24.24.0", Platform: runnerkit.NativePlatform(), Digest: digest}}
+		fixtures[i] = fixture{r: r, fs: fs, spec: spec, unlock: func() {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+		}}
+	}
+	msgs := make([]string, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			defer fixtures[i].unlock()
+			fs := fixtures[i].fs
+			spec := fixtures[i].spec
+			fs.register(spec)
+			fixtures[i].r.newJob(spec).run(t.Context())
+			got, _ := completedJob(fs, spec.Ref.AttemptId)
+			if got == nil {
+				msgs[i] = "没有提交结果"
+				return
+			}
+			msgs[i] = got.Message
+			if got.Outcome != runnerv1.Outcome_OUTCOME_TIMED_OUT {
+				msgs[i] = got.Outcome.String() + " " + got.Message
+			}
+		}(i)
+	}
+	wg.Wait()
+	for i, msg := range msgs {
+		if !strings.Contains(msg, "等待安装锁") || strings.Contains(msg, "超时发生时：清理") {
+			t.Errorf("第 %d 次超时现场不对：%s", i, msg)
+		}
 	}
 }
 

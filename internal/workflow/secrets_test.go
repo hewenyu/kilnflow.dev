@@ -66,4 +66,33 @@ func TestReferencedSecretsIgnoresStaleList(t *testing.T) {
 	if got := ReferencedSecrets(spec); !slices.Equal(got, want) {
 		t.Errorf("ReferencedSecrets = %v，期望 %v", got, want)
 	}
+	literal := Spec{Env: map[string]string{"TEMPLATE": "${{secrets.EXAMPLE}}"}}
+	if got := ReferencedSecrets(literal); len(got) != 0 {
+		t.Errorf("普通文本被当成 secret：%v", got)
+	}
+}
+
+func TestExpandLiteralTemplateIsNotSecret(t *testing.T) {
+	pc := ctx()
+	pc.SenderIsBot = true
+	pc.Vars = func(string) map[string]string {
+		return map[string]string{"EXAMPLE": "${{secrets.EXAMPLE}}"}
+	}
+	p := mustExpand(t, `on: push
+jobs:
+  docs:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      TEMPLATE: ${{ vars.EXAMPLE }}
+    steps:
+      - run: echo docs
+`, pc)
+	j := planJob(t, p, "docs")
+	if j.Spec.Env["TEMPLATE"] != "${{secrets.EXAMPLE}}" {
+		t.Fatalf("变量值没有原样保留：%q", j.Spec.Env["TEMPLATE"])
+	}
+	if len(j.Spec.Secrets) != 0 || j.SkipReason != "" {
+		t.Errorf("普通变量文本被当成 secret：secrets=%v skip=%q", j.Spec.Secrets, j.SkipReason)
+	}
 }
