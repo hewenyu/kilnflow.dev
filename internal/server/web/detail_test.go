@@ -105,6 +105,35 @@ func TestNewJobRerun(t *testing.T) {
 	}
 }
 
+func TestSkippedByPlan(t *testing.T) {
+	ifFalse := "if 条件为 false"
+	upFailed := "上游 build 没有成功"
+	jobs := []*cistore.Job{
+		{ID: 1, State: store.JobFailed},
+		{ID: 2, State: store.JobSucceeded},
+		{ID: 3, State: store.JobSkipped, Reason: &ifFalse},
+		{ID: 4, State: store.JobSkipped, Needs: []int64{1}, Reason: &upFailed},
+		{ID: 5, State: store.JobSkipped, Needs: []int64{1}},
+		{ID: 6, State: store.JobSkipped, Needs: []int64{2}},
+	}
+	byID := map[int64]*cistore.Job{}
+	for _, j := range jobs {
+		byID[j.ID] = j
+	}
+	if !skippedByPlan(jobs[2], byID) {
+		t.Error("if 条件为 false 应视为规划期跳过")
+	}
+	if skippedByPlan(jobs[3], byID) {
+		t.Error("上游失败导致的跳过不应视为规划期跳过")
+	}
+	if skippedByPlan(jobs[4], byID) {
+		t.Error("无 reason 但上游失败时不应视为规划期跳过")
+	}
+	if !skippedByPlan(jobs[5], byID) {
+		t.Error("无 reason 且上游全部成功时应视为规划期跳过")
+	}
+}
+
 func TestParseRerun(t *testing.T) {
 	for in, want := range map[string]int{"": 2, "0": 0, "2": 2} {
 		if n, ok := parseRerun(in, 2); !ok || n != want {

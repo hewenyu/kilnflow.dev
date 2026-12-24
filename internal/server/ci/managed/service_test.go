@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
@@ -1294,7 +1296,14 @@ func TestRejectedPauseWriteFailureDoesNotBurnRetries(t *testing.T) {
 	h.exec(`ALTER TABLE ci_managed_pools ADD CONSTRAINT fail_pause CHECK (paused_until IS NULL)`)
 	h.svc.cfg.ReconcileInterval = time.Hour
 
-	ctx, cancel := context.WithTimeout(h.ctx, 400*time.Millisecond)
+	// 同步完成首次派发，消除后台循环启动时序抖动；暂停写入失败回滚后 job 留在 submitting
+	h.dispatch()
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("首次派发应提交 1 次：submits=%d", n)
+	}
+	// 后续同步派发与后台循环唤醒都不应在池未暂停的情况下重复提交
+	h.dispatch()
+	ctx, cancel := context.WithTimeout(h.ctx, 150*time.Millisecond)
 	defer cancel()
 	h.svc.Run(ctx)
 
@@ -1576,4 +1585,92 @@ func TestKeepOnFailureNotSubmittedAndReleasedOnRecheck(t *testing.T) {
 	if recheckJob.State != store.JobPending || recheckJob.AttemptCount != 0 || recheckJob.Reason == nil || !strings.Contains(*recheckJob.Reason, "不支持失败时保留工作区") {
 		t.Fatalf("submit 复核应撤销预留并说明原因：%+v", recheckJob)
 	}
+}
+
+type retryLogHandler struct {
+	onRetry func()
+}
+
+func (retryLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h retryLogHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "事务重试" && h.onRetry != nil {
+		h.onRetry()
+	}
+	return nil
+}
+func (h retryLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h retryLogHandler) WithGroup(string) slog.Handler      { return h }
+
+// TestSavePoolRetryPreservesExplicitCredential：savePool 遇到可重试事务错误（40001）回滚后，
+// 第二次进入事务必须仍使用调用方显式传入的凭据与最新库记录重新比较，不会因首次误清空 cred 而混用并发写入的账号。
+func TestSavePoolRetryPreservesExplicitCredential(t *testing.T) {
+	newPool := func(maxConc int) *Pool {
+		return &Pool{
+			Key: testPool, Provider: testProvider, Enabled: true,
+			Platforms: []string{"linux/amd64"}, Capabilities: []string{scheduler.CapServices, scheduler.CapEffects},
+			PerJob: store.Resources{CPU: 2, Memory: 8 * gib}, MaxConcurrent: maxConc, Config: []byte(`{"project":"p"}`),
+		}
+	}
+
+	t.Run("无在途时重试仍写入显式指定的账号", func(t *testing.T) {
+		h := newHarness(t)
+		if err := h.svc.Save(h.ctx, newPool(2), []byte("acct:a:k1")); err != nil {
+			t.Fatal(err)
+		}
+		var interleaveErr error
+		h.db.Log = slog.New(retryLogHandler{onRetry: func() {
+			interleaveErr = h.svc.Save(h.ctx, newPool(2), []byte("acct:b:k2"))
+		}})
+		var tries int
+		err := h.svc.Save(h.ctx, newPool(5), []byte("acct:a:k1"), func(pgx.Tx) error {
+			tries++
+			if tries == 1 {
+				return &pgconn.PgError{Code: "40001"}
+			}
+			return nil
+		})
+		if err != nil || interleaveErr != nil {
+			t.Fatalf("Save err=%v interleaveErr=%v", err, interleaveErr)
+		}
+		got, err := GetPool(h.ctx, h.db, testPool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawCred, err := credential(h.ctx, h.db, testMasterKey, testPool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tries != 2 || got.MaxConcurrent != 5 || string(rawCred) != "acct:a:k1" {
+			t.Fatalf("tries=%d max=%d cred=%q，期望 2/5/acct:a:k1", tries, got.MaxConcurrent, string(rawCred))
+		}
+	})
+
+	t.Run("并发切换为其他账号且有在途执行时重试应拒绝", func(t *testing.T) {
+		h := newHarness(t)
+		if err := h.svc.Save(h.ctx, newPool(2), []byte("acct:a:k1")); err != nil {
+			t.Fatal(err)
+		}
+		var interleaveErr error
+		h.db.Log = slog.New(retryLogHandler{onRetry: func() {
+			interleaveErr = h.svc.Save(h.ctx, newPool(2), []byte("acct:b:k2"))
+			if interleaveErr == nil {
+				h.addJob()
+				h.dispatch()
+			}
+		}})
+		var tries int
+		err := h.svc.Save(h.ctx, newPool(5), []byte("acct:a:k1"), func(pgx.Tx) error {
+			tries++
+			if tries == 1 {
+				return &pgconn.PgError{Code: "40001"}
+			}
+			return nil
+		})
+		if interleaveErr != nil {
+			t.Fatalf("interleaveErr=%v", interleaveErr)
+		}
+		if !errors.Is(err, ErrInUse) || tries != 1 {
+			t.Fatalf("跨账号且有在途时重试应返回 ErrInUse：err=%v tries=%d", err, tries)
+		}
+	})
 }

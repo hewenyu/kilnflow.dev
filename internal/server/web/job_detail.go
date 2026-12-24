@@ -432,10 +432,14 @@ func (d *Dashboard) jobRerunFor(ctx context.Context, j *cistore.Job, run *cistor
 }
 
 func jobRerunRequirements(j *cistore.Job, jobs []*cistore.Job, purged bool) []scheduler.NamedRequirement {
+	byID := make(map[int64]*cistore.Job, len(jobs))
+	for _, o := range jobs {
+		byID[o.ID] = o
+	}
 	down := downstreamIDs(j.ID, jobs)
 	var reqs []scheduler.NamedRequirement
 	for _, o := range jobs {
-		if o.Kind != workflow.JobKindNormal {
+		if o.Kind != workflow.JobKindNormal || skippedByPlan(o, byID) {
 			continue
 		}
 		if o.ID == j.ID || down[o.ID] || (purged && o.ResultManifest != nil) {

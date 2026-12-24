@@ -319,7 +319,7 @@ func (p *Planner) insertRerun(ctx context.Context, tx pgx.Tx, req RerunRequest, 
 func checkKeepWorkspaceRerun(ctx context.Context, tx pgx.Tx, pr *plannedRun, opt *rerunOptions) error {
 	var reqs []scheduler.NamedRequirement
 	for _, j := range pr.Jobs {
-		if j.Kind != workflow.JobKindNormal || opt.reuse[j.Key] != nil {
+		if j.Kind != workflow.JobKindNormal || opt.reuse[j.Key] != nil || j.SkipReason != "" || j.FailReason != "" {
 			continue
 		}
 		reqs = append(reqs, scheduler.NamedRequirement{

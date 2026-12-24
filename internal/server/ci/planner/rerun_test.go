@@ -368,6 +368,60 @@ jobs:
 	}
 }
 
+// TestRerunKeepOnFailureIgnoresPlanSkippedManagedJob：工作流中按分支条件在规划期已跳过的托管 job，
+// 不应阻止自有 Runner job 在全部重跑时勾选"失败时保留工作区"。
+func TestRerunKeepOnFailureIgnoresPlanSkippedManagedJob(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	const mixedWF = `name: mixed-conditional
+on:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: linux/amd64
+    steps:
+      - run: echo build
+  cloud:
+    if: github.ref == 'refs/heads/other'
+    pool: gcp-a
+    runs-on: linux/amd64
+    container: docker.io/library/alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    steps:
+      - run: echo cloud
+`
+	var runnerID int64
+	if err := e.db.QueryRow(e.ctx, `INSERT INTO runners (name, public_key) VALUES ('host-1', '\x00') RETURNING id`).Scan(&runnerID); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`INSERT INTO ci_runners (runner_id, pool, platforms, executors) VALUES ($1, 'default', '{linux/amd64}', '{host}')`, runnerID)
+	e.exec(`INSERT INTO ci_managed_pools (key, provider, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent, config, ciphertext, wrapped_dek)
+		VALUES ('gcp-a', 'gcp-cloudbuild', true, '{linux/amd64}', '{services,effects}', 4, 8589934592, 2, '{}', '\x00', '\x00')`)
+
+	sha := e.commit(map[string]string{wf("mixed.yml"): mixedWF})
+	r := e.planOne(e.pushReq("refs/heads/main", sha))
+	if r.ConfigError != nil {
+		t.Fatalf("规划不应有配置错误：%s", *r.ConfigError)
+	}
+	orig := e.jobs(r.ID, 0)
+	if orig["cloud"] == nil || orig["cloud"].State != store.JobSkipped {
+		t.Fatalf("cloud 应在规划期跳过：%+v", orig["cloud"])
+	}
+	e.finishRun(r.ID, map[string]store.JobState{"build": store.JobFailed})
+
+	n, err := e.p.Rerun(e.ctx, RerunRequest{RunID: r.ID, Mode: store.RerunAll, KeepOnFailure: true, Actor: "alice"})
+	if err != nil || n != 1 {
+		t.Fatalf("条件跳过的托管 job 不应阻止自有 job 保留工作区重跑：n=%d err=%v", n, err)
+	}
+	next := e.jobs(r.ID, 1)
+	if next["build"] == nil || next["build"].State != store.JobPending || !next["build"].KeepOnFailure {
+		t.Fatalf("build 应进入 pending 且设置 keep_on_failure：%+v", next["build"])
+	}
+	if next["cloud"] == nil || next["cloud"].State != store.JobSkipped {
+		t.Fatalf("cloud 应继续保持 skipped：%+v", next["cloud"])
+	}
+}
+
 // TestRerunConfigError：重跑使用当前的配置（PLAN #6.6）。引用的 environment 已被删除时，
 // 新的 rerun 以配置错误直接失败，不插入 job。
 func TestRerunConfigError(t *testing.T) {

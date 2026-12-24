@@ -175,6 +175,7 @@ func (p *Pool) snapshot(known bool, now time.Time) scheduler.ManagedPool {
 // 以便旧凭据失效后恢复对账。其他字段可以改。hooks 在同一事务提交前执行（例如写入审计日志）。
 func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred []byte, sameAccount func(provider string, config json.RawMessage, oldCred []byte) bool, hooks ...func(pgx.Tx) error) error {
 	return db.Tx(ctx, func(tx pgx.Tx) error {
+		writeCred := cred
 		// 与预留、删除互斥：检查之后不会有新的预留用旧配置提交
 		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(p.Key)); err != nil {
 			return err
@@ -195,14 +196,14 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 			return err
 		}
 		exists := !errors.Is(err, pgx.ErrNoRows)
-		if exists && cred != nil {
+		if exists && writeCred != nil {
 			oldCred, err := secretbox.Open(masterKey, credentialAAD(p.Key), oldSealed)
 			if err != nil {
 				return err
 			}
-			if bytes.Equal(cred, oldCred) {
+			if bytes.Equal(writeCred, oldCred) {
 				// 原样再给一遍的凭据不算更换：池有在途执行时也可以用完整的命令改其他字段
-				cred = nil
+				writeCred = nil
 			} else if submitted && (relocated || sameAccount == nil || !sameAccount(oldProvider, oldConfig, oldCred)) {
 				return fmt.Errorf("%w，不能改 Provider、配置或更换其他账号的凭据：先停用这个池，等它们结束", ErrInUse)
 			}
@@ -210,7 +211,7 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 		if exists && submitted && relocated {
 			return fmt.Errorf("%w，不能改 Provider、配置或更换其他账号的凭据：先停用这个池，等它们结束", ErrInUse)
 		}
-		if cred == nil {
+		if writeCred == nil {
 			tag, err := tx.Exec(ctx, `UPDATE ci_managed_pools SET provider=$2, enabled=$3, platforms=$4, capabilities=$5, cpu=$6, memory_bytes=$7,
 				max_concurrent=$8, monthly_minutes=$9, config=$10, paused_until=NULL, last_error='',
 				updated_at=greatest(now(), ci_managed_pools.updated_at + interval '1 microsecond') WHERE key=$1`,
@@ -222,7 +223,7 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 				return err
 			}
 		} else {
-			sealed, err := secretbox.Seal(masterKey, credentialAAD(p.Key), cred)
+			sealed, err := secretbox.Seal(masterKey, credentialAAD(p.Key), writeCred)
 			if err != nil {
 				return err
 			}

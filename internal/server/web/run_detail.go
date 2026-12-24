@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -260,9 +261,13 @@ func (d *Dashboard) pageRun(w http.ResponseWriter, r *http.Request, _ *session) 
 }
 
 func (d *Dashboard) fillRerunManagedOnly(ctx context.Context, f *rerunForm, jobs []*cistore.Job, purged bool) error {
+	byID := make(map[int64]*cistore.Job, len(jobs))
+	for _, j := range jobs {
+		byID[j.ID] = j
+	}
 	var failedReqs, allReqs []scheduler.NamedRequirement
 	for _, j := range jobs {
-		if j.Kind != workflow.JobKindNormal {
+		if j.Kind != workflow.JobKindNormal || skippedByPlan(j, byID) {
 			continue
 		}
 		nr := scheduler.NamedRequirement{Name: j.DisplayName, Req: scheduler.RequirementsOf(j)}
@@ -277,6 +282,22 @@ func (d *Dashboard) fillRerunManagedOnly(ctx context.Context, f *rerunForm, jobs
 	}
 	f.ManagedOnlyAll, err = scheduler.ManagedOnlyJobs(ctx, d.db, allReqs)
 	return err
+}
+
+// skippedByPlan 判断上一次运行中 skipped 的 job 是由规划期条件（if 为 false、Bot 策略等）跳过，而不是因上游失败被跳过。
+func skippedByPlan(j *cistore.Job, byID map[int64]*cistore.Job) bool {
+	if j.State != store.JobSkipped {
+		return false
+	}
+	if j.Reason != nil {
+		return !strings.HasPrefix(*j.Reason, "上游 ")
+	}
+	for _, id := range j.Needs {
+		if up := byID[id]; up != nil && up.State != store.JobSucceeded {
+			return false
+		}
+	}
+	return true
 }
 
 // jobStages 按 needs 把 job 分成阶段：没有依赖（或依赖不在这次运行中）的在第一阶段，其余在所依赖 job 中最晚的阶段之后。
