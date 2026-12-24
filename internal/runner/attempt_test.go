@@ -258,8 +258,30 @@ func TestRunAttemptBuildkit(t *testing.T) {
 	if strings.Contains(got.GetMessage()+log, "没有开启") {
 		t.Fatalf("一次性 Runner 拒绝了需要 BuildKit 的 job：%s\n%s", got.GetMessage(), log)
 	}
-	b, err := os.ReadFile(calls)
-	if err != nil || !strings.Contains(string(b), buildkit) {
+	if b, err := os.ReadFile(calls); err != nil || !strings.Contains(string(b), buildkit) {
 		t.Fatalf("没有用到 BuildKit 镜像：err=%v\n%s", err, b)
+	}
+}
+
+// job 已请求取消时 StartAttempt 返回 cancelled=true：一次性 Runner 不重试、不启动容器、不提交结果，直接返回 nil。
+func TestRunAttemptCancelledBeforeStart(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	docker, calls := fakeDocker(t)
+	r := newTestAttemptRunner(t, fs, docker)
+	fs.attemptSpec = ociAttempt(1, bash("build", "true"))
+	fs.attemptCancelled = true
+
+	if err := runAttemptWithin(t, r, revokedGiveUpWithin); err != nil {
+		t.Fatalf("已取消时应返回 nil：%v", err)
+	}
+	if n := len(fs.startRequests()); n != 1 {
+		t.Errorf("StartAttempt %d 次，取消后不应重试", n)
+	}
+	if c := fs.completeCalls(); len(c) != 0 {
+		t.Errorf("不应提交结果：%v", c)
+	}
+	if _, err := os.Stat(calls); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("不应调用 docker：%v", err)
 	}
 }

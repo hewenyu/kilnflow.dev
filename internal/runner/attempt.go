@@ -77,13 +77,17 @@ func (r *Runner) runAttempt(ctx context.Context) error {
 	if err := r.stageInDataDir(); err != nil {
 		return fmt.Errorf("准备数据目录：%w", err)
 	}
-	spec, err := r.startAttempt(ctx)
+	spec, cancelled, err := r.startAttempt(ctx)
 	if errors.Is(err, runnerkit.ErrStale) {
 		r.log.Warn("attempt 已失效，不执行", "err", err)
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("取 JobSpec 失败：%w", err)
+	}
+	if cancelled {
+		r.log.Info("job 已请求取消，不执行")
+		return nil
 	}
 	r.log.Info(Program.Name+" 一次性执行", "attempt", spec.Ref.AttemptId, "server", r.c.Server(), "platforms", r.host.platforms,
 		"executors", r.host.executors, "version", buildinfo.Version())
@@ -94,8 +98,9 @@ func (r *Runner) runAttempt(ctx context.Context) error {
 	return nil
 }
 
-// startAttempt 向 Server 取这次 attempt 的 JobSpec：可重试的错误在 startAttemptTotalTimeout 内退避重试，ErrStale 立即返回。
-func (r *Runner) startAttempt(ctx context.Context) (*runnerv1.JobSpec, error) {
+// startAttempt 向 Server 取这次 attempt 的 JobSpec：可重试的错误在 startAttemptTotalTimeout 内退避重试，ErrStale 立即返回；
+// job 已请求取消时返回 cancelled=true。
+func (r *Runner) startAttempt(ctx context.Context) (*runnerv1.JobSpec, bool, error) {
 	sctx, cancel := context.WithTimeout(ctx, startAttemptTotalTimeout)
 	defer cancel()
 	req := &runnerv1.StartAttemptRequest{Version: buildinfo.Version(), Platform: r.host.platforms[0]}
@@ -109,12 +114,15 @@ func (r *Runner) startAttempt(ctx context.Context) (*runnerv1.JobSpec, error) {
 		return resp, err
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if resp.GetCancelled() {
+		return nil, true, nil
 	}
 	if resp.GetJob().GetRef() == nil {
-		return nil, errors.New("取 JobSpec 的回复中没有 job")
+		return nil, false, errors.New("取 JobSpec 的回复中没有 job")
 	}
-	return resp.Job, nil
+	return resp.Job, false, nil
 }
 
 // stageInDataDir 把要挂进 job 容器的两样东西放到数据目录下：kiln-runner 的副本和 git 凭据通道的 socket 目录。托管平台上

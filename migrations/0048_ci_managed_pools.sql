@@ -39,4 +39,4 @@ ALTER TABLE attempts
 -- 对账只看在途的托管 attempt
 CREATE INDEX attempts_managed_open ON attempts (managed_pool) WHERE managed_pool IS NOT NULL AND outcome IS NULL;
 -- 每月用量
-CREATE INDEX attempts_managed_usage ON attempts (managed_pool, exec_started_at) WHERE exec_started_at IS NOT NULL;
+CREATE INDEX attempts_managed_usage ON attempts (managed_pool, finished_at) WHERE exec_started_at IS NOT NULL;

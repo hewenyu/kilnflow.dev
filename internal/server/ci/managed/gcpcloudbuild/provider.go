@@ -36,9 +36,12 @@ const (
 
 // rejectedStatuses 是创建 build 时能确定平台没有创建的状态码：参数或配置（400）、认证（401）、权限（403）、
 // 项目或区域不存在（404）、配额（429）。
-var rejectedStatuses = []int{
-	http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests,
-}
+var (
+	rejectedStatuses = []int{
+		http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests,
+	}
+	supportedPlatforms = []string{"linux/amd64"}
+)
 
 // Provider 在一个 Cloud Build 项目和区域中执行一次性 Runner。
 type Provider struct {
@@ -73,6 +76,9 @@ func NewWithOptions(config json.RawMessage, credential []byte, opts cloudbuild.O
 	}
 	return &Provider{cfg: cfg, loc: cloudbuild.Location{Project: cfg.Project, Region: cfg.Region}, client: client}, nil
 }
+
+// Platforms 返回 Cloud Build 支持的平台。
+func (*Provider) Platforms() []string { return slices.Clone(supportedPlatforms) }
 
 // Submit 创建一个 build。只有平台明确没有创建时返回 *managed.RejectedError；不重试。
 func (p *Provider) Submit(ctx context.Context, s managed.Submission) (managed.Submitted, error) {

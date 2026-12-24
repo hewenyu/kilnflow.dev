@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -152,8 +153,16 @@ func (s *Service) Save(ctx context.Context, p *Pool, cred []byte) error {
 	if cred != nil {
 		check = cred
 	}
-	if _, err := f(p.Config, check); err != nil {
+	prov, err := f(p.Config, check)
+	if err != nil {
 		return fmt.Errorf("%w：%w", ErrInvalid, err)
+	}
+	if supported := prov.Platforms(); len(supported) > 0 {
+		for _, pl := range p.Platforms {
+			if !slices.Contains(supported, pl) {
+				return fmt.Errorf("%w：Provider %s 不支持平台 %s（只支持 %s）", ErrInvalid, p.Provider, pl, strings.Join(supported, "、"))
+			}
+		}
 	}
 	if err := savePool(ctx, s.db, s.cfg.MasterKey, p, cred); err != nil {
 		return err
@@ -335,6 +344,16 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 			return err
 		}
 		if released = s.unfit(p, key, j); released != "" {
+			return s.engine.Release(ctx, tx, j, released)
+		}
+		var inflight int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id
+			WHERE j.state=$1 AND a.managed_pool=$2 AND a.phase <> $3 AND a.outcome IS NULL`,
+			store.JobRunning, key, cistore.PhaseReserved).Scan(&inflight); err != nil {
+			return err
+		}
+		if inflight >= p.MaxConcurrent {
+			released = fmt.Sprintf("%s%s 已达到并发上限（%d）", cistore.ManagedPoolLabel, key, p.MaxConcurrent)
 			return s.engine.Release(ctx, tx, j, released)
 		}
 		minutes := j.Spec.TimeoutMinutes

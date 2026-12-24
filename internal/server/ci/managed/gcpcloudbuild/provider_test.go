@@ -444,4 +444,7 @@ func TestNewRejectsBadCredential(t *testing.T) {
 	if err != nil || p == nil {
 		t.Fatalf("New = %v, %v", p, err)
 	}
+	if got := p.Platforms(); !slices.Equal(got, []string{"linux/amd64"}) {
+		t.Fatalf("Platforms = %v，期望 [linux/amd64]", got)
+	}
 }

@@ -3868,8 +3868,10 @@ func (x *StartAttemptRequest) GetPlatform() string {
 }
 
 type StartAttemptResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Job           *JobSpec               `protobuf:"bytes,1,opt,name=job,proto3" json:"job,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Job   *JobSpec               `protobuf:"bytes,1,opt,name=job,proto3" json:"job,omitempty"`
+	// job 已请求取消：job 为空，一次性 Runner 不执行任何 step、直接退出，由对账确认平台结束。
+	Cancelled     bool `protobuf:"varint,2,opt,name=cancelled,proto3" json:"cancelled,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3909,6 +3911,13 @@ func (x *StartAttemptResponse) GetJob() *JobSpec {
 		return x.Job
 	}
 	return nil
+}
+
+func (x *StartAttemptResponse) GetCancelled() bool {
+	if x != nil {
+		return x.Cancelled
+	}
+	return false
 }
 
 var File_kiln_runner_v1_runner_proto protoreflect.FileDescriptor
@@ -4249,9 +4258,10 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\x10CompleteResponse\"K\n" +
 	"\x13StartAttemptRequest\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1a\n" +
-	"\bplatform\x18\x02 \x01(\tR\bplatform\"A\n" +
+	"\bplatform\x18\x02 \x01(\tR\bplatform\"_\n" +
 	"\x14StartAttemptResponse\x12)\n" +
-	"\x03job\x18\x01 \x01(\v2\x17.kiln.runner.v1.JobSpecR\x03job*z\n" +
+	"\x03job\x18\x01 \x01(\v2\x17.kiln.runner.v1.JobSpecR\x03job\x12\x1c\n" +
+	"\tcancelled\x18\x02 \x01(\bR\tcancelled*z\n" +
 	"\x05Phase\x12\x15\n" +
 	"\x11PHASE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rPHASE_PREPARE\x10\x01\x12\x0e\n" +

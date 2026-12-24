@@ -78,6 +78,8 @@ func (e *RejectedError) Unwrap() error { return e.Err }
 
 // Provider 在一个外部平台上执行一次性 Runner。实现不保存状态，可以并发调用。
 type Provider interface {
+	// Platforms 返回这个平台支持的 linux 平台；返回空切片表示接受全部 linux 平台。
+	Platforms() []string
 	// Submit 提交一次执行。调用方保证同一个 Tag 至多调用一次。
 	Submit(ctx context.Context, s Submission) (Submitted, error)
 	// Observe 查一次执行：externalID 非空时按它查，否则按 tag 查。

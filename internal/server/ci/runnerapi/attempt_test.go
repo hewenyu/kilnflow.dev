@@ -58,12 +58,20 @@ func (h *harness) submitManaged() *managedAttempt {
 	return &managedAttempt{h: h, job: id, ref: &runnerv1.AttemptRef{AttemptId: c.AttemptID, Epoch: c.Epoch}, token: token}
 }
 
-func (a *managedAttempt) start(platform string) (*runnerv1.JobSpec, error) {
+func (a *managedAttempt) startResp(platform string) (*runnerv1.StartAttemptResponse, error) {
 	resp, err := a.h.client.StartAttempt(a.h.t.Context(), withAuth(a.token, &runnerv1.StartAttemptRequest{Version: "test", Platform: platform}))
 	if err != nil {
 		return nil, err
 	}
-	return resp.Msg.Job, nil
+	return resp.Msg, nil
+}
+
+func (a *managedAttempt) start(platform string) (*runnerv1.JobSpec, error) {
+	resp, err := a.startResp(platform)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Job, nil
 }
 
 func (a *managedAttempt) phase() cistore.Phase {
@@ -250,4 +258,51 @@ func TestAttemptTokenRejected(t *testing.T) {
 	if _, err := h.client.Heartbeat(ctx, withAuth(a.token, &runnerv1.HeartbeatRequest{Ref: a.ref})); connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("作废之后的 Heartbeat：err = %v，期望 Unauthenticated", err)
 	}
+}
+
+// TestStartAttemptCancelled：取消先于首次领取时不标记开始、不下发步骤；已开始后取消、重复调用 StartAttempt 也不再下发步骤。
+func TestStartAttemptCancelled(t *testing.T) {
+	t.Run("取消先于首次领取", func(t *testing.T) {
+		h := newHarness(t, withManagedPool)
+		ctx := t.Context()
+		a := h.submitManaged()
+		var runID int64
+		if err := h.db.QueryRow(ctx, `SELECT run_id FROM jobs WHERE id=$1`, a.job).Scan(&runID); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.db.Tx(ctx, func(tx pgx.Tx) error { return h.eng.CancelRun(ctx, tx, runID, store.CancelByUser) }); err != nil {
+			t.Fatal(err)
+		}
+
+		resp, err := a.startResp(testManagedPlatform)
+		if err != nil {
+			t.Fatalf("StartAttempt：%v", err)
+		}
+		if !resp.Cancelled || resp.Job != nil {
+			t.Fatalf("resp = %+v，期望 cancelled=true 且 job=nil", resp)
+		}
+		if a.phase() != cistore.PhaseSubmitting {
+			t.Fatalf("取消先于领取不应推进到 running：phase=%s", a.phase())
+		}
+		var started bool
+		if err := h.db.QueryRow(ctx, `SELECT j.started_at IS NOT NULL OR a.exec_started_at IS NOT NULL FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id WHERE j.id=$1`, a.job).Scan(&started); err != nil || started {
+			t.Fatalf("取消先于领取不应记录开始时间：started=%v，err=%v", started, err)
+		}
+	})
+
+	t.Run("启动后取消再重试 StartAttempt", func(t *testing.T) {
+		h := newHarness(t, withManagedPool)
+		a := h.submitManaged()
+		if _, err := a.start(testManagedPlatform); err != nil {
+			t.Fatalf("首次 StartAttempt：%v", err)
+		}
+		h.exec(`UPDATE jobs SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, a.job, store.CancelByUser)
+		resp, err := a.startResp(testManagedPlatform)
+		if err != nil {
+			t.Fatalf("重试 StartAttempt：%v", err)
+		}
+		if !resp.Cancelled || resp.Job != nil {
+			t.Fatalf("resp = %+v，期望 cancelled=true 且 job=nil", resp)
+		}
+	})
 }

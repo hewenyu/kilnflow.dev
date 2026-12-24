@@ -154,10 +154,11 @@ type fakeServer struct {
 	// secretsHook 不为 nil 时在通过认证之后、处理 FetchSecrets 之前调用（不持有锁）。
 	secretsHook func()
 
-	// StartAttempt（一次性 Runner）：attemptSpec 是返回的 JobSpec，startErrs 依次作为错误返回（之后恢复正常）。
-	attemptSpec *runnerv1.JobSpec
-	startErrs   []error
-	starts      []*runnerv1.StartAttemptRequest
+	// StartAttempt（一次性 Runner）：attemptSpec 是返回的 JobSpec，attemptCancelled 为真时返回已取消，startErrs 依次作为错误返回（之后恢复正常）。
+	attemptSpec      *runnerv1.JobSpec
+	attemptCancelled bool
+	startErrs        []error
+	starts           []*runnerv1.StartAttemptRequest
 	// legacy 模拟只实现旧 RPC 的 Server：FetchSecrets、IssueGitToken、RevokeGitToken 返回 Unimplemented；
 	// legacyGit 模拟探测之后回滚的 Server：只有 IssueGitToken、RevokeGitToken 返回 Unimplemented。
 	legacy, legacyGit bool
@@ -1066,6 +1067,9 @@ func (f *fakeServer) StartAttempt(_ context.Context, req *connect.Request[runner
 	defer f.mu.Unlock()
 	if err := popErr(&f.startErrs); err != nil {
 		return nil, err
+	}
+	if f.attemptCancelled {
+		return connect.NewResponse(&runnerv1.StartAttemptResponse{Cancelled: true}), nil
 	}
 	if sp := f.attemptSpec; sp != nil {
 		f.epochs[sp.Ref.AttemptId] = sp.Ref.Epoch

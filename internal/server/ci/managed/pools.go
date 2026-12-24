@@ -59,8 +59,9 @@ const (
 	secondsPerMinute = 60
 	poolCols         = `p.key, p.provider, p.enabled, p.platforms, p.capabilities, p.cpu, p.memory_bytes, p.max_concurrent, p.monthly_minutes,
 		p.config, p.paused_until, p.last_error, p.updated_at,
-		coalesce((SELECT sum(extract(epoch FROM coalesce(a.finished_at, now()) - a.exec_started_at)) FROM attempts a
-			WHERE a.managed_pool=p.key AND a.exec_started_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'), 0)::float8`
+		coalesce((SELECT sum(greatest(0, extract(epoch FROM coalesce(a.finished_at, now()) - greatest(a.exec_started_at, m.start))))
+			FROM attempts a, (SELECT date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start) m
+			WHERE a.managed_pool=p.key AND a.exec_started_at IS NOT NULL AND (a.finished_at IS NULL OR a.finished_at > m.start)), 0)::float8`
 )
 
 func scanPool(row pgx.Row) (*Pool, error) {

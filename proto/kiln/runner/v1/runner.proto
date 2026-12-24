@@ -545,4 +545,6 @@ message StartAttemptRequest {
 
 message StartAttemptResponse {
   JobSpec job = 1;
+  // job 已请求取消：job 为空，一次性 Runner 不执行任何 step、直接退出，由对账确认平台结束。
+  bool cancelled = 2;
 }

@@ -376,9 +376,9 @@ Kiln 自己的仓库就是这样配置的：`.kiln/agent/config.yml` 声明 `too
 
 ### 5.7 托管池（Google Cloud Build）
 
-托管池把 `linux/amd64` 的容器 job 交给 Cloud Build 执行：一个 job 一个 build，build 里的一次性 Runner（`kiln-runner attempt`）向 Server 取任务、执行、交回结果。自有 Runner 优先，放不下或排队超过 10 秒的 job 才去托管池；写了 `pool: <key>` 的 job 只在这个池上执行。
+托管池将 `linux/amd64` 容器 job 交由 Cloud Build 的一次性 Runner（`kiln-runner attempt`）执行。自有 Runner 优先；放不下或排队超 10 秒的 job 才走托管池，写了 `pool: <key>` 的只在该池执行。
 
-前提：`KILN_PUBLIC_URL` 能从公网访问；GCP 项目开启了 Cloud Build API；有一个能创建、查看、取消 build 的服务账号（`roles/cloudbuild.builds.editor`）和它的 JSON key。
+前提：`KILN_PUBLIC_URL` 公网可达；GCP 开启 Cloud Build API；备好具备 `roles/cloudbuild.builds.editor` 的服务账号 JSON key。
 
 ```bash
 cat > pool.json <<'JSON'
@@ -386,16 +386,15 @@ cat > pool.json <<'JSON'
 JSON
 kiln pool set --key cloud --provider gcp-cloudbuild --platform linux/amd64 --cpu 2 --memory 8Gi \
   --max-concurrent 2 --monthly-minutes 2500 --capability services --config pool.json --credential key.json
-kiln pool list                # 本月用量、现在不接 job 的原因
-kiln pool delete --key cloud  # 还有没结束的执行时拒绝
+kiln pool list                # 本月用量、停用/暂停原因
+kiln pool delete --key cloud  # 有未结束执行时拒绝
 ```
 
-`runner_image` 用与 Server 同版本的 `kiln-runner` 镜像，按 digest 固定。`pool.json` 还可以写 `machine_type`（不写是 `E2_STANDARD_2`，Cloud Build 的免费分钟只对它有效）和 `service_account`（build 使用的服务账号；写了它就要同时写 `logging`: `CLOUD_LOGGING_ONLY` 或 `logs_bucket`）。`--cpu`、`--memory` 填机型的规格。`set` 整体覆盖，不带 `--credential` 时保留已有的 key。池有已提交、没结束的执行时不能改 `--provider`、`--config` 和 key：先加 `--disabled` 停用，等它们结束。
+`runner_image` 须按 digest 固定且与 Server 同版本。`pool.json` 可选 `machine_type`（默认 `E2_STANDARD_2`，免费额度仅限此机型）及 `service_account`（设置时须配 `logging: CLOUD_LOGGING_ONLY` 或 `logs_bucket`）。`--cpu`/`--memory` 按机型填写；`set` 整体覆盖，省去 `--credential` 保留原 key。有已提交未结束执行时不可改 `--provider`/`--config`/key，须先 `--disabled` 等待结束。
 
-- 每次执行都是一台新机器：源码、runtime、job 镜像都重新拉取，从 Docker Hub 匿名拉取可能被限流。
-- `--monthly-minutes` 用完后这个池本月不再接 job。用量按执行时长估算，以 GCP 的账单为准。
-- 平台拒绝提交（权限、配额、配置）时池暂停 5 分钟，原因显示在 `kiln pool list`。
-- attempt token 在 build 的环境变量里，能查看 build 的项目成员看得到；它只对那一次执行有效，job 的 secret 不在其中。
+- 每次执行均为新机器，源码/runtime/镜像均重拉，Docker Hub 匿名拉取可能限流。
+- `--monthly-minutes` 耗尽后当月停接（估算时长，以 GCP 账单为准）；平台拒提时暂停 5 分钟。
+- attempt token 位于 build 环境变量中（仅对该次有效，不含 job secret），可查 build 的项目成员可见。
 
 ## 6. 第一个 workflow
 

@@ -241,6 +241,7 @@ func TestEndedWithoutResult(t *testing.T) {
 		{"有副作用、还没开始就结束：可以重排", true, false, false, EndFailed, store.JobPending, store.OutcomeInfraError, errClassLost},
 		{"平台判定超时", false, true, false, EndTimedOut, store.JobTimedOut, store.OutcomeTimedOut, errClassTimeout},
 		{"请求过的取消", false, true, true, EndCancelled, store.JobCancelled, store.OutcomeCancelled, ""},
+		{"取消后一次性 Runner 直接退出", false, false, true, EndExited, store.JobCancelled, store.OutcomeCancelled, ""},
 		{"没有请求过的取消", false, true, false, EndCancelled, store.JobPending, store.OutcomeInfraError, errClassLost},
 		{"有副作用、排队过期：没有执行过", true, false, false, EndExpired, store.JobPending, store.OutcomeInfraError, errClassExpired},
 	}
@@ -311,6 +312,47 @@ func TestCancelReachesPlatform(t *testing.T) {
 	}
 }
 
+// TestCancelErrorStillObserves：平台取消调用失败时不跳过状态查询——平台已结束时正常收尾并释放槽位，仍在运行时保留取消并在下一轮重试。
+func TestCancelErrorStillObserves(t *testing.T) {
+	t.Run("平台已结束仍可收敛", func(t *testing.T) {
+		h := newHarness(t)
+		h.savePool()
+		id := h.addJob()
+		h.dispatch()
+		s := h.job(id)
+		h.exec(`UPDATE jobs SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, id, store.CancelByUser)
+		h.prov.cancelErr = errors.New("503 service unavailable")
+		h.prov.set(s.tag(), Observation{State: StateEnded, End: EndCancelled})
+
+		h.reconcile()
+		got := h.job(id)
+		if got.State != store.JobCancelled || got.Outcome != string(store.OutcomeCancelled) || got.HasToken {
+			t.Fatalf("job = %+v，期望 cancelled 且作废 token", got)
+		}
+		if h.prov.observes != 1 {
+			t.Fatalf("observes = %d，期望 1", h.prov.observes)
+		}
+	})
+
+	t.Run("平台仍在运行时继续重试取消", func(t *testing.T) {
+		h := newHarness(t)
+		h.savePool()
+		id := h.addJob()
+		h.dispatch()
+		h.exec(`UPDATE jobs SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, id, store.CancelByUser)
+		h.prov.cancelErr = errors.New("503 service unavailable")
+
+		h.reconcile()
+		h.reconcile()
+		if got := h.job(id); got.State != store.JobRunning {
+			t.Fatalf("仍在运行时 job 不应结束：%+v", got)
+		}
+		if h.prov.observes != 2 || len(h.prov.cancels) != 2 {
+			t.Fatalf("observes=%d cancels=%d，期望均为 2", h.prov.observes, len(h.prov.cancels))
+		}
+	})
+}
+
 // TestStaleSubmittingBecomesUnknown：Server 在提交途中重启、结果没有记下时，超过提交时限的 submitting 按结果不明对账，不重新提交。
 func TestStaleSubmittingBecomesUnknown(t *testing.T) {
 	h := newHarness(t)
@@ -369,7 +411,12 @@ func TestBudgetExhausted(t *testing.T) {
 	first := h.addJob()
 	h.dispatch()
 	h.start(first)
-	h.exec(`UPDATE attempts SET exec_started_at=now() - interval '9 minutes' WHERE id=$1`, h.job(first).AttemptID)
+	s := h.job(first)
+	// 用明确位于本月 UTC 月初之后的已结束时长，避免 UTC 月初前几分钟测试波动
+	h.prov.set(s.tag(), Observation{State: StateEnded, End: EndTimedOut})
+	h.reconcile()
+	h.exec(`UPDATE attempts SET exec_started_at = date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC',
+		finished_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '9 minutes' WHERE id=$1`, s.AttemptID)
 
 	second := h.addJob()
 	h.dispatch()
@@ -377,7 +424,7 @@ func TestBudgetExhausted(t *testing.T) {
 		t.Fatalf("预算没用完时提交了 %d 次，期望 2 次", n)
 	}
 	// 第二个只是提交了、还没开始执行：不计用量
-	h.exec(`UPDATE attempts SET exec_started_at=now() - interval '11 minutes' WHERE id=$1`, h.job(first).AttemptID)
+	h.exec(`UPDATE attempts SET finished_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '11 minutes' WHERE id=$1`, s.AttemptID)
 	third := h.addJob()
 	h.dispatch()
 	if n := h.prov.submitCount(); n != 2 {
@@ -394,6 +441,75 @@ func TestBudgetExhausted(t *testing.T) {
 	if err := h.db.QueryRow(h.ctx, `SELECT count(*) FROM attempts WHERE job_id=$1`, third).Scan(&attempts); err != nil || attempts != 0 {
 		t.Fatalf("预算用完之后仍然预留了：%d，err=%v", attempts, err)
 	}
+}
+
+// TestBudgetMonthBoundary：跨 UTC 月界的执行按与本月的交集计用量；完全在上月的执行不计入本月。
+func TestBudgetMonthBoundary(t *testing.T) {
+	t.Run("上月结束不计入、跨月结束按本月部分计入", func(t *testing.T) {
+		h := newHarness(t)
+		h.savePool(func(p *Pool) { p.MonthlyMinutes = 5 })
+
+		prevOnly := h.addJob()
+		h.dispatch()
+		h.start(prevOnly)
+		sPrev := h.job(prevOnly)
+		h.prov.set(sPrev.tag(), Observation{State: StateEnded, End: EndTimedOut})
+		h.reconcile()
+		h.exec(`UPDATE attempts SET
+			exec_started_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - interval '20 minutes',
+			finished_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - interval '1 minute'
+			WHERE id=$1`, sPrev.AttemptID)
+
+		p, err := GetPool(h.ctx, h.db, testPool)
+		if err != nil || p.UsedSeconds != 0 || h.svc.Status(p) != "" {
+			t.Fatalf("上月结束不应计入本月：used=%v status=%q err=%v", p.UsedSeconds, h.svc.Status(p), err)
+		}
+
+		cross := h.addJob()
+		h.dispatch()
+		h.start(cross)
+		sCross := h.job(cross)
+		h.prov.set(sCross.tag(), Observation{State: StateEnded, End: EndTimedOut})
+		h.reconcile()
+		h.exec(`UPDATE attempts SET
+			exec_started_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - interval '1 minute',
+			finished_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '6 minutes'
+			WHERE id=$1`, sCross.AttemptID)
+
+		p, err = GetPool(h.ctx, h.db, testPool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if math.Abs(p.UsedSeconds-360) > 1e-6 {
+			t.Fatalf("跨月执行本月用量 = %v，期望 360", p.UsedSeconds)
+		}
+		if status := h.svc.Status(p); !strings.Contains(status, "预算已用完") {
+			t.Fatalf("超出预算后状态 = %q，期望包含预算已用完", status)
+		}
+	})
+
+	t.Run("上月开始且仍在运行只计本月经过的时间", func(t *testing.T) {
+		h := newHarness(t)
+		h.savePool()
+		running := h.addJob()
+		h.dispatch()
+		h.start(running)
+		h.exec(`UPDATE attempts SET
+			exec_started_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - interval '2 hours'
+			WHERE id=$1`, h.job(running).AttemptID)
+
+		var want float64
+		if err := h.db.QueryRow(h.ctx, `SELECT extract(epoch FROM now() - (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'))::float8`).Scan(&want); err != nil {
+			t.Fatal(err)
+		}
+		p, err := GetPool(h.ctx, h.db, testPool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if math.Abs(p.UsedSeconds-want) > 5 {
+			t.Fatalf("跨月运行中用量 = %v，期望接近本月已经过秒数 %v", p.UsedSeconds, want)
+		}
+	})
 }
 
 // TestSaveValidates：保存时校验与 Provider 无关的字段，并把配置交给 Provider 校验。
@@ -427,6 +543,14 @@ func TestSaveValidates(t *testing.T) {
 	}
 	if list, err := ListPools(h.ctx, h.db); err != nil || len(list) != 0 {
 		t.Fatalf("无效的配置被保存了：%v，err=%v", list, err)
+	}
+
+	h.prov.platforms = []string{"linux/amd64"}
+	for _, pls := range [][]string{{"linux/arm64"}, {"linux/amd64", "linux/arm64"}} {
+		err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.Platforms = pls }), []byte("credential"))
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "linux/amd64") || !strings.Contains(err.Error(), "linux/arm64") {
+			t.Fatalf("平台 %v：err = %v，期望拒绝 linux/arm64 并提示 linux/amd64", pls, err)
+		}
 	}
 }
 
@@ -570,6 +694,36 @@ func TestSubmitRechecksPool(t *testing.T) {
 				t.Fatalf("撤销的预留算了一次尝试：attempt_count=%d，err=%v", count, err)
 			}
 		})
+	}
+}
+
+// TestSubmitRespectsReducedMaxConcurrent：调低并发上限后，恢复派发仍按当前上限核对已在途执行数，超出上限的旧预留被撤销。
+func TestSubmitRespectsReducedMaxConcurrent(t *testing.T) {
+	h := newHarness(t)
+	h.savePool(func(p *Pool) { p.MaxConcurrent = 2 })
+	first, second := h.addJob(), h.addJob()
+	res, err := scheduler.Reserve(h.ctx, h.svc.reserver, scheduler.Trigger{Managed: &scheduler.ManagedTrigger{Pool: testPool, Max: 2}}, nil, h.svc.prepare)
+	if err != nil || len(res.Claims) != 2 {
+		t.Fatalf("预留：%+v，err=%v", res, err)
+	}
+	if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.MaxConcurrent = 1 }), nil); err != nil {
+		t.Fatalf("调低并发上限：%v", err)
+	}
+	h.restart()
+	h.dispatch()
+
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("并发上限降为 1 后提交了 %d 次，期望 1 次", n)
+	}
+	if got := h.job(first); got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) {
+		t.Fatalf("第一个预留应已提交：%+v", got)
+	}
+	if got := h.job(second); got.State != store.JobPending || got.ErrClass != engine.ErrClassReleased || got.HasToken {
+		t.Fatalf("超出并发上限的第二个预留应被撤销：%+v", got)
+	}
+	var count int
+	if err := h.db.QueryRow(h.ctx, `SELECT attempt_count FROM jobs WHERE id=$1`, second).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("撤销的预留不应计为尝试：attempt_count=%d，err=%v", count, err)
 	}
 }
 

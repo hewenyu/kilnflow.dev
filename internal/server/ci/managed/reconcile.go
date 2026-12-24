@@ -88,33 +88,43 @@ func (s *Service) reconcileOne(ctx context.Context, p *Pool, a *inflight) error 
 	if err != nil {
 		return err
 	}
+	var cancelErr error
 	if a.CancelRequested && a.ExternalID != "" {
-		if err := prov.Cancel(ctx, a.ExternalID); err != nil {
-			return fmt.Errorf("请求平台取消：%w", err)
-		}
+		cancelErr = prov.Cancel(ctx, a.ExternalID)
 	}
 	obs, err := prov.Observe(ctx, TagFor(a.AttemptID, a.Epoch), a.ExternalID)
 	if err != nil {
+		if cancelErr != nil {
+			return fmt.Errorf("请求平台取消：%w；观察平台上的执行：%w", cancelErr, err)
+		}
 		return fmt.Errorf("观察平台上的执行：%w", err)
 	}
 	switch obs.State {
 	case StateAbsent:
 		if a.SinceSubmit <= s.cfg.AbsentAfter {
+			if cancelErr != nil {
+				return fmt.Errorf("请求平台取消：%w", cancelErr)
+			}
 			return nil
 		}
-		return s.finishUnseen(ctx, a)
-	case StateQueued, StateRunning:
-		if a.ExternalID != "" {
-			return nil
-		}
-		// 平台标识补上之后，取消请求在下一轮传给平台
-		err := s.db.Tx(ctx, func(tx pgx.Tx) error {
-			return s.engine.MarkQueued(ctx, tx, a.JobID, a.AttemptID, a.Epoch, obs.ExternalID, obs.URL)
-		})
-		if err != nil && !errors.Is(err, engine.ErrStale) {
+		if err := s.finishUnseen(ctx, a); err != nil {
 			return err
 		}
-		s.hub.All()
+		return nil
+	case StateQueued, StateRunning:
+		if a.ExternalID == "" {
+			// 平台标识补上之后，取消请求在下一轮传给平台
+			err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+				return s.engine.MarkQueued(ctx, tx, a.JobID, a.AttemptID, a.Epoch, obs.ExternalID, obs.URL)
+			})
+			if err != nil && !errors.Is(err, engine.ErrStale) {
+				return err
+			}
+			s.hub.All()
+		}
+		if cancelErr != nil {
+			return fmt.Errorf("请求平台取消：%w", cancelErr)
+		}
 		return nil
 	case StateEnded:
 		return s.finish(ctx, a.Reservation, endResult(a, obs))
@@ -154,6 +164,10 @@ func endResult(a *inflight, obs Observation) engine.AttemptResult {
 			return engine.AttemptResult{Outcome: store.OutcomeCancelled, Message: "已取消"}
 		}
 		return engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassLost, Message: "执行在平台上被取消" + detail}
+	case EndExited:
+		if a.CancelRequested {
+			return engine.AttemptResult{Outcome: store.OutcomeCancelled, Message: "已取消"}
+		}
 	case EndExpired:
 		return engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassExpired, Message: "在平台上排队太久，没有执行" + detail}
 	}

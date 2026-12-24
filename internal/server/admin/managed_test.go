@@ -11,12 +11,16 @@ import (
 	"connectrpc.com/connect"
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
+	"github.com/hewenyu/kilnflow.dev/internal/fakecloudbuild"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/managed"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/managed/gcpcloudbuild"
 )
 
 const testPoolProvider = "fake"
 
 type noProvider struct{}
+
+func (noProvider) Platforms() []string { return nil }
 
 func (noProvider) Submit(context.Context, managed.Submission) (managed.Submitted, error) {
 	return managed.Submitted{}, errors.New("测试中不提交")
@@ -120,5 +124,34 @@ func TestManagedPoolRejects(t *testing.T) {
 	}
 	if pools, _, err := e.svc.ListManagedPools(e.ctx); err != nil || len(pools) != 0 {
 		t.Fatalf("无效的请求保存了池：%+v，err=%v", pools, err)
+	}
+}
+
+func TestManagedPoolGCPPlatformConstraint(t *testing.T) {
+	e := newEnv(t)
+	e.svc.managed = managed.New(managed.Config{PublicURL: "https://kiln.example.com", MasterKey: testMasterKey}, managed.Deps{
+		DB: e.db, Engine: e.svc.engine, Hub: e.svc.hub, Log: slog.New(slog.DiscardHandler),
+		Providers: map[string]managed.Factory{gcpcloudbuild.Name: gcpcloudbuild.New},
+	})
+	f := fakecloudbuild.New()
+	t.Cleanup(f.Close)
+
+	cfg := `{"project":"demo-project-1","region":"us-central1","runner_image":"ghcr.io/o/r@sha256:` + strings.Repeat("a", 64) + `"}`
+	bad := &apiv1.ManagedPool{
+		Key: "gcp", Provider: gcpcloudbuild.Name, Enabled: true, Platforms: []string{"linux/arm64"},
+		Cpu: 2, MemoryBytes: 8 << 30, MaxConcurrent: 2, Config: cfg,
+	}
+	_, err := e.svc.SetManagedPool(e.ctx, bad, f.KeyJSON(), "alice")
+	if !errors.Is(err, managed.ErrInvalid) || managedCode(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), "linux/amd64") {
+		t.Fatalf("Cloud Build 声明 linux/arm64：err = %v，期望拒绝并提示 linux/amd64", err)
+	}
+	if pools, _, err := e.svc.ListManagedPools(e.ctx); err != nil || len(pools) != 0 {
+		t.Fatalf("被拒绝的 Cloud Build 池不应保存：%+v，err=%v", pools, err)
+	}
+
+	ok := bad
+	ok.Platforms = []string{"linux/amd64"}
+	if _, err := e.svc.SetManagedPool(e.ctx, ok, f.KeyJSON(), "alice"); err != nil {
+		t.Fatalf("Cloud Build 声明 linux/amd64：%v", err)
 	}
 }

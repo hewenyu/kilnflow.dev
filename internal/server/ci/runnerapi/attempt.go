@@ -61,6 +61,7 @@ func (s *Service) authorize(ctx context.Context, h interface{ Header() http.Head
 var errAttemptToken = errors.New("attempt token 无效或已作废")
 
 // StartAttempt 把一次托管 attempt 的 JobSpec 交给它的一次性 Runner，并记录执行开始。重复调用返回同一份 JobSpec。
+// job 已请求取消时阻止下发，返回 cancelled=true 让一次性 Runner 退出（由对账确认平台结束）。
 // job 本身的问题导致生成不了 JobSpec 时 job 直接失败（平台上没有执行过任何 step）。
 func (s *Service) StartAttempt(ctx context.Context, req *connect.Request[runnerv1.StartAttemptRequest]) (*connect.Response[runnerv1.StartAttemptResponse], error) {
 	who, err := s.authorize(ctx, req)
@@ -71,11 +72,12 @@ func (s *Service) StartAttempt(ctx context.Context, req *connect.Request[runnerv
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("StartAttempt 只接受 attempt token"))
 	}
 	var (
-		spec *runnerv1.JobSpec
-		bad  *specError
+		spec      *runnerv1.JobSpec
+		bad       *specError
+		cancelled bool
 	)
 	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		spec, bad = nil, nil
+		spec, bad, cancelled = nil, nil, false
 		ref := &runnerv1.AttemptRef{AttemptId: who.attemptID}
 		err := tx.QueryRow(ctx, `SELECT epoch FROM attempts WHERE id=$1`, who.attemptID).Scan(&ref.Epoch)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -94,6 +96,10 @@ func (s *Service) StartAttempt(ctx context.Context, req *connect.Request[runnerv
 		}
 		if p := req.Msg.GetPlatform(); p != j.Platform {
 			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("job 的平台是 %s，这次执行在 %s 上", j.Platform, p))
+		}
+		if j.CancelRequested {
+			cancelled = true
+			return nil
 		}
 		exec, err := cistore.GetAttemptExec(ctx, tx, j.CurrentAttemptID)
 		if err != nil {
@@ -121,6 +127,9 @@ func (s *Service) StartAttempt(ctx context.Context, req *connect.Request[runnerv
 	})
 	if err != nil {
 		return nil, err
+	}
+	if cancelled {
+		return connect.NewResponse(&runnerv1.StartAttemptResponse{Cancelled: true}), nil
 	}
 	s.hub.All()
 	if bad != nil {

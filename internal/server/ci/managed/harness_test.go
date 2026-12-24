@@ -55,15 +55,23 @@ type fakeProvider struct {
 	submitErr error
 	created   bool
 	// hidden 为 true 时按 tag 查不到（平台的列表还没有收敛）。
-	hidden   bool
-	builds   map[string]*fakeBuild
-	cancels  []string
-	observes int
+	hidden    bool
+	platforms []string
+	cancelErr error
+	builds    map[string]*fakeBuild
+	cancels   []string
+	observes  int
 	// onObserve 在 Observe 返回之前调用（不持锁）：模拟对账读完列表之后、平台答复之前发生的事。
 	onObserve func()
 }
 
 func newFakeProvider() *fakeProvider { return &fakeProvider{builds: map[string]*fakeBuild{}} }
+
+func (f *fakeProvider) Platforms() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.platforms...)
+}
 
 func (f *fakeProvider) Submit(_ context.Context, s Submission) (Submitted, error) {
 	f.mu.Lock()
@@ -99,7 +107,7 @@ func (f *fakeProvider) Cancel(_ context.Context, externalID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cancels = append(f.cancels, externalID)
-	return nil
+	return f.cancelErr
 }
 
 // set 设置 tag 对应的执行在平台上的状态。
