@@ -199,8 +199,6 @@ const autoTagStates: Record<string, { text: MsgKey; variant: 'secondary' | 'acce
   failed: { text: 'autoTagState.failed', variant: 'danger' },
 }
 
-/** autoTagActive 表示记录还在处理中（页面自动刷新）。 */
-/** mergeConfigPath 是合并队列和自动打 tag 的配置文件（internal/mergecfg.Path）。 */
 const mergeConfigPath = '.kiln/merge.yml'
 
 const autoTagActive = (t: AutoTag) => t.State === 'pending' || t.State === 'tagging' || t.State === 'tagged'

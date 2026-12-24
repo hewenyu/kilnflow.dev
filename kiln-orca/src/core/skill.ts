@@ -6,74 +6,37 @@ import { fileURLToPath } from 'node:url';
 import { errMessage } from './errors.js';
 import type { Logger } from './log.js';
 
-// kiln-task skill 的投放：连接器在启动 Agent 之前，把随包分发的 skill 放到 Agent 会加载的目录中。
-// 命令的用法、退出码和输出格式只在 skill 中定义一次（Server 的 prompt 只保留任务本身的规则并指向它）。
-//
-// 目标目录按 Kiln 的 Agent 名解析：Codex 是 ~/.agents/skills/kiln-task，Claude Code 是
-// $CLAUDE_CONFIG_DIR/skills/kiln-task（没有设置时 ~/.claude/skills/kiln-task）。
-//
-// 只覆盖自己安装的目录：目录中有 .kiln-orca-skill.json（managedBy=kiln-orca、skill=kiln-task）才是我们的。
-// 用户自建的同名目录、符号链接、普通文件一律拒绝覆盖，返回清楚的冲突说明（kiln-orca doctor 也这样检查）。
-//
-// 安装过程：跨进程锁（<skillsRoot>/.kiln-task.lock）包住一次同步。锁的协议与 host/lock.ts 同构：内容是一行 JSON
-// {"pid":…,"token":…}，token 每次获取时随机生成，所以一份内容只属于一次获取。获取时先把完整内容写进自己的临时文件，
-// 再用 POSIX link 变成锁文件（目标已存在时精确得到 EEXIST）：锁文件一出现就是完整的，不存在"已创建、还没写入"的中间状态；
-// 读到的内容不合法（空、不是这个格式）一定不是本协议写的，报错让人处理，绝不当作失效删除。
-//
-// 接管：锁记录的进程已经不在时，先用同样的 link 取得这份内容专属的接管锁 <锁文件>.takeover-<token>，持有接管锁后重新
-// 读锁文件，内容仍是那份失效的内容才删除，然后回到获取（与新来的进程按 link 竞争，只有一个成功）。只有接管锁的持有者会
-// 删除失效的锁文件，而失效的内容不会再变回来（token 唯一），所以不会删掉别人刚拿到的锁；多个进程同时接管同一份失效内容
-// 时只有一个取得接管锁。接管锁的持有者本身崩溃时，它的接管锁按同样的规则（递归）接管，递归深度有上限。
-// 绝不按时间抢占活进程的锁：锁只在持有进程已经不在（!processAlive）时才算失效；活进程持锁超过等待时间时只是超时失败。
-// 释放时先确认锁的内容仍是自己的那一份再删；因为活进程的锁永远不会被别人回收，正常路径不会和接管者互相删除。
-//
-// 首次安装先在同父目录的 staging 目录写齐全部文件和元数据，再原子 rename 到目标：中途失败不会留下"没有元数据的半安装目录"
-// 让节点永久 standby。更新已有目录时按清单在目录内单文件原子写（先 references/commands.md、再 SKILL.md，清理旧文件，
-// 最后写 .kiln-orca-skill.json），中断后仍有合法的元数据可自愈重试。
-// 已经是最新内容时不做任何写操作；同机并存更高协议的连接器（protocol 更大）时不降级覆盖，但保留前先确认它确实完整。
+// kiln-task skill 投放与跨进程锁（docs/spec/08-orca.md、host/lock.ts）。
 
-/** skillName 是随连接器分发的 skill 名（Agent 加载时用的名字）。 */
 export const skillName = 'kiln-task';
-/** skillMetaFile 记录目标目录由 kiln-orca 管理、安装的版本和文件摘要（所有权凭据）。 */
 export const skillMetaFile = '.kiln-orca-skill.json';
-/** skillEntryFile 是 Agent 加载的入口文件，{{KILN_SKILL}} 指向它。 */
 const skillEntryFile = 'SKILL.md';
-/** skillCommandsFile 是全部公开子命令的详细契约（SKILL.md 指向它）。 */
 const skillCommandsFile = 'references/commands.md';
-/** managedBy 与 skill 一起确认一个目录是本连接器安装的。 */
 const managedBy = 'kiln-orca';
 
 const lockFile = '.kiln-task.lock';
-/** 默认的锁等待：超过时说明另一个连接器长时间占着锁，放弃这次同步（下一次检测状态时重试）。 */
 const defaultLockWaitMs = 10_000;
 const defaultLockRetryMs = 25;
-/** 接管锁本身也被遗留时递归接管的上限：防止损坏的文件系统把调用栈耗尽（超限后按退避重试，不是放弃）。 */
 const maxTakeoverDepth = 8;
-/** 锁文件（及其临时文件）的权限：只有属主可读写；临时文件名按 pid 与 token 唯一，不会与别人的冲突。 */
 const lockFileMode = 0o600;
 const fileMode = 0o644;
 const dirMode = 0o755;
-/** sha256Hex 是 64 位十六进制的摘要（元数据中的 sha256 与 digest）。 */
 const sha256Hex = /^[0-9a-f]{64}$/;
 
-/**
- * bundledSkillDir 返回随包分发的 skill 目录（发布包中的 skills/kiln-task）。按 import.meta.url 解析：编译后是
- * dist/core/skill.js，源码中测试时是 src/core/skill.ts，两种布局的上一级都是包的根目录。
- */
+/** 随包分发的 skills/kiln-task 目录（dist/core 与 src/core 均向上两级）。 */
 export function bundledSkillDir(): string {
   return path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills', skillName);
 }
 
-/** claudeConfigDir 返回 Claude Code 的配置目录：设置了 CLAUDE_CONFIG_DIR 时按它（解析为绝对路径），否则 ~/.claude。 */
+/** Claude Code 配置目录：优先 CLAUDE_CONFIG_DIR（解析为绝对路径），否则 ~/.claude。 */
 export function claudeConfigDir(env: Record<string, string | undefined>, homeDir: string): string {
   const configured = env.CLAUDE_CONFIG_DIR?.trim();
   return configured ? path.resolve(configured) : path.join(homeDir, '.claude');
 }
 
-/** claudeConfigDirEnv 只用于默认值：没有环境时按 ~/.claude。 */
 const noEnv: Record<string, string | undefined> = {};
 
-/** skillDirFor 返回 Kiln 的 Agent 对应的 skill 目录；不认识的 Agent 抛出（不知道放在哪里）。 */
+/** 返回 Kiln Agent 对应的 skill 目标目录；未知 Agent 抛出错误。 */
 export function skillDirFor(agentName: string, homeDir: string, env: Record<string, string | undefined> = noEnv): string {
   switch (agentName) {
     case 'codex':
@@ -85,10 +48,7 @@ export function skillDirFor(agentName: string, homeDir: string, env: Record<stri
   }
 }
 
-/**
- * isSafeRelPath 判断 rel 是可以安全地拼在托管目录下的相对路径：非空、不含 NUL 与反斜杠、不是绝对路径、不以 / 结尾、
- * 没有空段，也没有 . 或 .. 段，并且不是元数据文件本身（清单不能声称托管它）。
- */
+/** 校验 rel 为可安全拼在托管目录下的相对路径（不含绝对路径、..、反斜杠、NUL 或元数据文件名）。 */
 export function isSafeRelPath(rel: string): boolean {
   if (rel === '' || rel.includes('\0') || rel.includes('\\')) return false;
   if (rel.startsWith('/') || rel.endsWith('/')) return false;

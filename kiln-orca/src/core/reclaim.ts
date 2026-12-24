@@ -9,40 +9,11 @@ import type { Logger } from './log.js';
 import type { KeyedMutex } from './mutex.js';
 import { dirtyRefusal, type Orca, type TerminalInfo, type WorktreeInfo } from './orca.js';
 
-// 工作区的回收（PLAN #33.10）：审计和开发相同，一次执行结束之后删除它在 Orca 中的工作区（kiln-a<attempt>-e<epoch>）、
-// Agent 在任务目录中建的临时 worktree（tasks/<attempt>/ 之下，例如审计检出被审 commit 的 head）和 Orca 为工作区建的本地分支。
-// 每一轮开发（选题、设计、实现、返修）都从远端新建工作区，不依赖上一轮的，交付和 checkpoint 在回收之前已经推到远端并
-// 确认。没有推到远端的改动（推送失败、失效、吊销）不特殊处理：照样回收，删除前在日志中写明删掉了什么（reportUnpushed）。
-// 什么时候回收由调用方决定（Attempt.cleanup、Node：结果已经了结、Agent 确认停止、终端确认释放之后），这里只定义回收什么、
-// 怎么回收，以及升级前留下的工作区（历史残留）怎么认定。
-//
-// 只删能证明属于这次执行的东西：
-// - Orca 中的工作区：在连接器自己的 clone（repos/ 之下、在 Orca 中注册的仓库）上，是 Git worktree（不是 folder workspace、
-//   不是 clone 本身），备注（attemptComment）中的 attempt、epoch 与这次一致，名字是 kiln-a<attempt>-e<epoch>，路径与 Orca
-//   回执中的一致（知道时），并且 git 中这个 clone 确实有这个 worktree。上一次删除只完成了一部分（git 和磁盘上已经没有、
-//   Orca 还登记着）时，条件相同、只是不再要求 git 中有，照样经 Orca 删除并核对，删不掉就报失败、保留回收的责任。
-// - 临时检出：git 中这个 clone 的、位于任务目录 tasks/<attempt>/ 之下的 worktree。
-// 删除都经 Orca（worktree rm --worktree id:<repoId>::<路径>，Orca 同时去掉它的登记、git 的登记和目录），不用 rm -rf 代替；
-// 不带 --run-hooks（不执行仓库的 archive hook）和 --delete-branch。先不带 --force；只有 Orca 因为工作区不干净而拒绝、
-// 连接器自己也看到它不干净时（审计留下的构建产物、开发没有提交的改动）才带 --force 重试，并写进日志；其它失败不用 --force 绕过。
-// 删除之前确认工作区中没有活着的终端（Agent 已经停止、终端已经释放；有人打开了终端时等它关闭），Orca 的全部 Run 中也
-// 没有工作区在这里、终端还没有释放或者状态不明的 worker（structured 模式的 Agent 不在 terminal list 中，只能这样确认；
-// 逐个 Run 显式查询，列表不完整时不删，见 orca.ts 的 unreleasedWorkers）；删除之后核对 Orca 的
-// 列表、git worktree list 和磁盘上都没有了才算完成。分支由连接器在自己的 clone 中删除（只删名字是 kiln-a<attempt>-e<epoch>
-// 或以 /kiln-a<attempt>-e<epoch> 结尾的：Orca 按工作区的名字建分支，可能带用户前缀），而且**先于**工作区：先让工作区脱离
-// 分支、删除分支，最后删除工作区。这样任何一步失败时工作区都还在，下一次重试（journal 中的 reclaiming，或者历史残留的
-// 周期清理）还能按备注找到这次执行，不会只剩一个找不回来的分支。例外是目录已经不在、只剩登记的工作区（任务目录的
-// 12 小时清理删除了 head，或者有人手工删除了目录）：无法在其中脱离分支，先删除它的登记再删分支；分支这时删不掉的，
-// journal 中的 reclaiming 重试时按名字删除（历史残留没有 journal 记录，回收之前先写一条，见 residueRecord）。
-// 动 clone 的操作都在仓库锁内（与准备仓库的 fetch、worktree prune 和 Orca 的 worker-start 互斥）。
-//
-// Agent 的历史会话：回收关闭的是 Orca 中的活跃入口（工作区不再显示为进行中），不承诺物理删除 Agent 的会话记录；结论、
-// finding、交付和日志在 Kiln 中，Orca 的历史记录是否保留由 Orca 决定。
+// 工作区与分支回收（docs/spec/08-orca.md §2.4，PLAN #33.10）。
 
-/** TaskKind 是任务的类型（写进 Orca 工作区的备注：回收历史残留时据此确认是这个版本建的工作区）。 */
 export type TaskKind = 'review' | 'develop';
 
-/** AttemptMark 是连接器写在 Orca 工作区备注中的标记。kind 为 undefined：旧版本写的备注（没有任务类型）。 */
+/** kind 为 undefined 表示旧版本写入的工作区备注（不含任务类型）。 */
 export interface AttemptMark {
   attemptId: string;
   epoch: string;

@@ -180,4 +180,18 @@ describe('doctor 的 journal 检查', () => {
     await writeFile(path.join(dir, 'file'), '');
     expect(await checkJournal(new Journal(path.join(dir, 'file')))).toMatchObject({ ok: false, summary: expect.stringMatching(/ENOTDIR/) });
   });
+
+  it('sweepTemp 清理残留 .tmp 文件，不干扰并发 save 写入', async () => {
+    const j = new Journal(dir);
+    await put('stale.json.dead.tmp', '{');
+    await Promise.all([
+      ...Array.from({ length: 10 }, (_, i) => j.save(record(String(100 + i)))),
+      j.sweepTemp(),
+    ]);
+    await j.sweepTemp();
+    const scan = await j.list();
+    expect(scan.records).toHaveLength(10);
+    expect(scan.unreadable).toEqual([]);
+    await expect(readFile(path.join(dir, 'stale.json.dead.tmp'), 'utf8')).rejects.toThrow(/ENOENT/);
+  });
 });

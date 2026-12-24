@@ -1,13 +1,6 @@
 import { msg, parseText, type Text } from '../../i18n/messages'
 import { backoff, maxBackoffMs, nextStepMs, parseLogMeta, pollMs } from './log'
 
-// 日志的分段读取：GET {base}/log?attempt=&offset= 一段一段读（base 是 /jobs/{id} 或 /ai/tasks/{id}），读完已有内容后每 1.5 秒取新输出。
-// 区分加载中、实时更新、已完成、没有日志、暂时断线（退避重试，可立即重试）、未登录（401）、不存在（404）
-// 和收到的不是日志（例如被跳转到登录页），不可恢复的错误停止轮询。同一时间只有一个请求。
-// 状态中的说明是消息（Text），显示时按当前语言翻译：切换语言后已经显示的状态立即更新。错误响应的正文是服务端的消息（JSON），
-// 不是 JSON 时（例如旧版服务端的纯文本）原样显示。
-
-/** LogStatus 是日志区的状态。 */
 export type LogStatus =
   | { kind: 'loading' }
   | { kind: 'live' }
@@ -19,31 +12,23 @@ export type LogStatus =
   | { kind: 'not-found'; message: Text }
   | { kind: 'failed'; status: number }
 
-/** LogSink 接收读到的日志和状态变化。 */
 export interface LogSink {
-  /** 追加一段文字（已经解码，还带 ANSI 转义）。 */
   append: (text: string) => void
-  /** 清空已显示的日志（切换到新的尝试）。 */
   reset: () => void
-  /** 页面上已显示的字符数。 */
   shown: () => number
   status: (s: LogStatus) => void
-  /** 读取的 attempt 变了：第一次得到当前 attempt，或切换到新的尝试（prev 是上一次，首次为 0）。 */
   attempt: (next: number, prev: number) => void
-  /** job 的状态变了（页面据此刷新其他部分）。 */
   jobState: (state: string) => void
-  /** 第一次读完已有内容（恢复阅读位置的时机）。 */
+  /** 首次读完已有日志（恢复阅读位置的时机）。 */
   caughtUp: () => void
 }
 
 export interface PollerOptions {
-  /** job 或 AI 任务的页面地址（/jobs/{id}、/ai/tasks/{id}），日志接口在它下面。 */
   base: string
-  /** 要读的 attempt；0 表示当前尝试。 */
+  /** 0 表示当前 attempt。 */
   attempt: number
-  /** 地址中指定了 attempt：固定在这次尝试，不随新的尝试切换。 */
+  /** 为真时固定读取该 attempt，不随新尝试切换。 */
   explicit: boolean
-  /** 页面上 job 的状态。 */
   state: string
   sink: LogSink
   fetchFn?: typeof fetch
@@ -60,7 +45,6 @@ export class LogPoller {
   private caughtUp = false
   private lastState: string
   private readonly fetchFn: typeof fetch
-  /** 进行中的请求：stop 时中止它，免得关掉页面后请求还在继续。 */
   private ctl: AbortController | undefined
 
   constructor(private readonly opts: PollerOptions) {
@@ -74,14 +58,12 @@ export class LogPoller {
     void this.poll()
   }
 
-  /** stop 停止轮询（组件卸载时），并中止进行中的请求。 */
   stop(): void {
     this.stopped = true
     clearTimeout(this.timer)
     this.ctl?.abort()
   }
 
-  /** retryNow 立即重试（断线等待中或因错误停止后）；已有请求在进行时什么也不做。 */
   retryNow(): void {
     if (this.inflight) return
     clearTimeout(this.timer)
@@ -89,7 +71,6 @@ export class LogPoller {
     void this.poll()
   }
 
-  /** isStopped 在 await 之后检查是否已停止（期间可能调用了 stop）。 */
   private isStopped(): boolean {
     return this.stopped
   }
@@ -137,7 +118,6 @@ export class LogPoller {
         credentials: 'same-origin',
         signal: ctl.signal,
       })
-      // 响应体也在请求进行中读完：期间调用的 stop、retryNow 都能看到
       if (res.ok) buf = await res.arrayBuffer()
       else if (res.status === 404) notFound = await errorText(res)
     } catch {
@@ -167,7 +147,7 @@ export class LogPoller {
     }
     const meta = res.redirected ? null : parseLogMeta(res.headers)
     if (!meta) {
-      // 例如会话过期后被跳转到登录页：不能把这样的内容当作日志显示
+      // 会话过期重定向到登录页等非日志响应，避免将 HTML 当作日志渲染
       this.halt({ kind: 'expired', why: 'not-log' })
       return
     }
@@ -213,7 +193,6 @@ export class LogPoller {
   }
 }
 
-/** errorText 读取错误响应的说明：JSON 是服务端的消息（见 internal/server/web 的 apiError），其他按纯文本原样显示；读不到时为空。 */
 async function errorText(res: Response): Promise<Text> {
   const body = (await res.text().catch(() => '')).trim()
   if (!(res.headers.get('Content-Type') ?? '').startsWith('application/json')) return body
