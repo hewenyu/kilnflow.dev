@@ -55,7 +55,7 @@
 * **npm（§13.7）**：registry/scope/token 按账号配置（`kiln npm set`，信封加密只写不读），workflow 仅写短名，自动发布为 `@<scope>/<name>`；支持原样 `.tgz` 或由 Kiln 确定性打包；`private` 为真值拒绝发布；`dist-tag: auto` 按 semver 选 `next`/`latest`/`latest-<major>`。
 * **容器镜像（§13.8）**：当前通过 `buildkit: true`（仅限开启 `buildkit` 的 Runner，独立特权 daemon 仅暴露 job 专用 volume unix socket，公开基础镜像）产出 OCI layout，Server 合并多架构 index 推送；推荐账号级 `docker-release` environment 集中存凭据；`floating-tags` 仅当本版为最高正式版本时移动。
 * **HTTP 上传（§13.9）**：协议 v1（`GET` 查 / `PUT` 暂存 / `POST` 原子提交）见 Git `docs/UPLOAD-PROTOCOL.md`，token 须引用 secret。
-* **Kiln 自举发布（§21.1）**：`.kiln/workflows/ci.yml`、`release.yml`（二进制 + `@yuebanlaosiji/kilnflow-runner-*` + `@yuebanlaosiji/kilnflow-orca`）与 `docker.yml`（`hewenyulucky/kilnflow`）互相独立；测试镜像推 `v*-docker-test*` 走 `publish-test` 不碰 `latest` 与 Release。
+* **Kiln 自举发布（§21.1）**：`.kiln/workflows/ci.yml`、`release.yml`（二进制 + `@yuebanlaosiji/kilnflow-runner-*` + `@yuebanlaosiji/kilnflow-orca`）与 `docker.yml`（`hewenyulucky/kilnflow` 与 `hewenyulucky/kiln-runner`）互相独立；测试镜像推 `v*-docker-test*` 走 `publish-test` 同时推送两者的验收 tag 且不碰 `latest` 与 Release。
 
 
 ---

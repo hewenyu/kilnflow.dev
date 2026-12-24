@@ -33,6 +33,9 @@ const (
 	defaultTimeoutMargin = 15 * time.Minute
 	// recordTimeout 是提交返回之后记录结果的时限（Server 正在退出时也要记下）。
 	recordTimeout = 10 * time.Second
+	// dispatchErrBackoffMin / dispatchErrBackoffMax 是派发遇临时错误后的指数退避范围。
+	dispatchErrBackoffMin = 500 * time.Millisecond
+	dispatchErrBackoffMax = 30 * time.Second
 
 	errClassRejected = "infra.managed_rejected"
 	errClassAbsent   = "infra.managed_absent"
@@ -234,11 +237,16 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 func (s *Service) runDispatch(ctx context.Context) {
+	backoff := dispatchErrBackoffMin
 	for {
 		changed := s.hub.JobsChanged()
-		retryAt, err := s.Dispatch(ctx)
+		retryAt, err := s.dispatch(ctx)
 		if err != nil && ctx.Err() == nil {
 			s.log.Error("托管池派发失败", "err", err)
+			retryAt = earlier(retryAt, time.Now().Add(backoff))
+			backoff = min(backoff*2, dispatchErrBackoffMax)
+		} else {
+			backoff = dispatchErrBackoffMin
 		}
 		var (
 			retry <-chan time.Time
@@ -284,13 +292,24 @@ func earlier(a, b time.Time) time.Time {
 	return b
 }
 
-// Dispatch 为每个可用的池预留并提交 job。返回最早需要再次尝试派发的时间（延迟调度到期、行锁竞争短重试、或已启用池的暂停/月预算恢复；零值表示没有）。
+// Dispatch 为每个可用的池预留并提交 job。返回最早需要再次尝试派发的时间（延迟调度到期、行锁竞争短重试、已启用池的暂停/月预算恢复，或遇临时错误时的退避时间；零值表示没有）。
 func (s *Service) Dispatch(ctx context.Context) (time.Time, error) {
+	retryAt, err := s.dispatch(ctx)
+	if err != nil {
+		retryAt = earlier(retryAt, time.Now().Add(dispatchErrBackoffMin))
+	}
+	return retryAt, err
+}
+
+func (s *Service) dispatch(ctx context.Context) (time.Time, error) {
 	pools, err := ListPools(ctx, s.db)
 	if err != nil {
 		return time.Time{}, err
 	}
-	var retryAt time.Time
+	var (
+		retryAt time.Time
+		errs    []error
+	)
 	now := time.Now()
 	for _, p := range pools {
 		if !p.Enabled {
@@ -302,12 +321,12 @@ func (s *Service) Dispatch(ctx context.Context) (time.Time, error) {
 			continue
 		}
 		at, err := s.dispatchPool(ctx, p)
-		if err != nil {
-			return retryAt, fmt.Errorf("托管池 %s：%w", p.Key, err)
-		}
 		retryAt = earlier(retryAt, at)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("托管池 %s：%w", p.Key, err))
+		}
 	}
-	return retryAt, nil
+	return retryAt, errors.Join(errs...)
 }
 
 func (s *Service) dispatchPool(ctx context.Context, p *Pool) (time.Time, error) {

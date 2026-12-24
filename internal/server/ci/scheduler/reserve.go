@@ -166,9 +166,10 @@ func candidates(ctx context.Context, tx pgx.Tx, acc *accepts, after *Cursor) ([]
 	return cistore.QueryJobs(ctx, tx, candidateFilter+candPageSQL(len(args)+1), append(args, pageArgs(after, CandidateLimit)...)...)
 }
 
-// hasSkippedLocked 判断从 after 开始、符合预过滤条件 acc 的 pending 候选中，是否还有未被本次 SKIP LOCKED 取到的行
-// （被其他并发领取事务持锁）。只读不加锁，用于在锁竞争释放且无新事件时安排短退避重试。
-func hasSkippedLocked(ctx context.Context, tx pgx.Tx, acc *accepts, after *Cursor, cands []*cistore.Job) (bool, error) {
+// hasSkippedLocked 判断从 after 之后（有 before 时严格排在 before 之前）、符合预过滤条件 acc 的 pending 候选中，是否还有
+// 未被本次 SKIP LOCKED 取到的行（被其他并发领取事务持锁）。只读不加锁，用于在锁竞争释放且无新事件时安排短退避重试；
+// 满页时用页尾 before 作上界，不会把正常的下一页误判为被跳过的行。
+func hasSkippedLocked(ctx context.Context, tx pgx.Tx, acc *accepts, after, before *Cursor, cands []*cistore.Job) (bool, error) {
 	args := acc.filterArgs()
 	curPos := len(args) + 1
 	cond := candidateFilter + fmt.Sprintf(` AND ($%d::int IS NULL OR %s)`, curPos, cistore.QueueAfterSQL(curPos))
@@ -176,6 +177,10 @@ func hasSkippedLocked(ctx context.Context, tx pgx.Tx, acc *accepts, after *Curso
 		args = append(args, make([]any, cistore.QueueKeyArgs)...)
 	} else {
 		args = append(args, after.Args()...)
+	}
+	if before != nil {
+		cond += ` AND ` + cistore.QueueBeforeSQL(len(args)+1)
+		args = append(args, before.Args()...)
 	}
 	if len(cands) > 0 {
 		ids := make([]int64, len(cands))
@@ -192,7 +197,7 @@ func hasSkippedLocked(ctx context.Context, tx pgx.Tx, acc *accepts, after *Curso
 
 // retryIfSkippedLocked 在候选页跳过了被其他事务持锁的匹配 pending 行时，把短退避时间合并进 *retryAt。
 // 托管池槽位已满时不重试（池满要等在途任务结束唤醒）。
-func retryIfSkippedLocked(ctx context.Context, tx pgx.Tx, self Resource, pools map[string]*ManagedPool, acc *accepts, after *Cursor, cands []*cistore.Job, retryAt *time.Time) error {
+func retryIfSkippedLocked(ctx context.Context, tx pgx.Tx, self Resource, pools map[string]*ManagedPool, acc *accepts, after, before *Cursor, cands []*cistore.Job, retryAt *time.Time) error {
 	if self.Managed != nil && len(cands) == 0 {
 		if err := loadPoolLedger(ctx, tx, pools); err != nil {
 			return err
@@ -201,7 +206,7 @@ func retryIfSkippedLocked(ctx context.Context, tx pgx.Tx, self Resource, pools m
 			return nil
 		}
 	}
-	skipped, err := hasSkippedLocked(ctx, tx, acc, after, cands)
+	skipped, err := hasSkippedLocked(ctx, tx, acc, after, before, cands)
 	if err != nil || !skipped {
 		return err
 	}
@@ -212,15 +217,13 @@ func retryIfSkippedLocked(ctx context.Context, tx pgx.Tx, self Resource, pools m
 	return nil
 }
 
-// nextOrRetryLocked 在一页候选没有选中任何 job 且未触发停止条件时，决定是翻下一页还是安排行锁竞争短退避。
+// nextOrRetryLocked 在一页候选没有选中任何 job 且未触发停止条件时，计算下一页游标并检查本页区间内是否有被行锁跳过的匹配候选。
 func nextOrRetryLocked(ctx context.Context, tx pgx.Tx, self Resource, pools map[string]*ManagedPool, acc *accepts, after *Cursor, cands []*cistore.Job, chosen int, stopped bool, next **Cursor, retryAt *time.Time) error {
 	if chosen > 0 || stopped {
 		return nil
 	}
-	if *next = nextCursor(cands, CandidateLimit); *next != nil {
-		return nil
-	}
-	return retryIfSkippedLocked(ctx, tx, self, pools, acc, after, cands, retryAt)
+	*next = nextCursor(cands, CandidateLimit)
+	return retryIfSkippedLocked(ctx, tx, self, pools, acc, after, *next, cands, retryAt)
 }
 
 // filterArgs 返回 candidateFilter 的参数。
@@ -362,7 +365,7 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t Trigger, po
 		return err
 	}
 	if len(cands) == 0 {
-		return retryIfSkippedLocked(ctx, tx, self, pools, acc, after, nil, &res.RetryAt)
+		return retryIfSkippedLocked(ctx, tx, self, pools, acc, after, nil, nil, &res.RetryAt)
 	}
 	// 仓库并发上限和矩阵 max-parallel 是全部资源共用的配额：检查和占用期间锁住相关仓库
 	if err := lockRepoQuotas(ctx, tx, cands); err != nil {

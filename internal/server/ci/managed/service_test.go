@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -976,6 +977,126 @@ func TestRunRecoversAfterSkippedLockedCandidate(t *testing.T) {
 	}
 	if got := h.job(id); got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) {
 		t.Fatalf("job = %+v，期望 running/queued", got)
+	}
+}
+
+// TestRunRecoversAfterTransientDispatchError：派发遇临时错误时返回退避重试时间、不阻塞其余池，并在 Service.Run 中自动恢复。
+func TestRunRecoversAfterTransientDispatchError(t *testing.T) {
+	t.Run("单池出错不中断其他池并返回退避时间", func(t *testing.T) {
+		h := newHarness(t)
+		h.savePool(func(p *Pool) { p.Key = "a-broken" })
+		h.savePool(func(p *Pool) { p.Key = "b-healthy" })
+		broken := h.addJob(func(s *workflow.Spec) { s.Pool = "a-broken" })
+		healthy := h.addJob(func(s *workflow.Spec) { s.Pool = "b-healthy" })
+
+		h.svc.prepare = func(_ context.Context, _ store.Querier, j *cistore.Job, _, _ int64) (struct{}, error) {
+			if j.ID == broken {
+				return struct{}{}, errors.New("transient CAS read failure")
+			}
+			return struct{}{}, nil
+		}
+
+		retryAt, err := h.svc.Dispatch(h.ctx)
+		if err == nil || !strings.Contains(err.Error(), "transient CAS read failure") {
+			t.Fatalf("err = %v，期望返回临时错误", err)
+		}
+		if retryAt.IsZero() || time.Until(retryAt) > 2*time.Second {
+			t.Fatalf("出错时应返回近端 retryAt，实际 = %v", retryAt)
+		}
+		if got := h.job(healthy); got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) {
+			t.Fatalf("另一个池不应被前一个池的错误中断：%+v", got)
+		}
+	})
+
+	t.Run("Service.Run 遇临时错误后无需新事件自动恢复", func(t *testing.T) {
+		h := newHarness(t)
+		h.savePool()
+		id := h.addJob()
+		h.svc.cfg.ReconcileInterval = time.Hour
+
+		var calls atomic.Int32
+		h.svc.prepare = func(context.Context, store.Querier, *cistore.Job, int64, int64) (struct{}, error) {
+			if calls.Add(1) == 1 {
+				return struct{}{}, errors.New("transient CAS read failure")
+			}
+			return struct{}{}, nil
+		}
+
+		ctx, cancel := context.WithCancel(h.ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			h.svc.Run(ctx)
+		}()
+
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if h.prov.submitCount() == 1 {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		cancel()
+		<-done
+
+		if n := h.prov.submitCount(); n != 1 {
+			t.Fatalf("临时错误恢复后未自动重派：submitCount=%d calls=%d", n, calls.Load())
+		}
+		if got := h.job(id); got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) {
+			t.Fatalf("job = %+v，期望 running/queued", got)
+		}
+	})
+}
+
+// TestFullPageSkippedLockedCandidateTriggersRetry：满页（300 条不适配候选）翻页时，若队首可执行候选被并发事务持行锁跳过，
+// 仍应检测到页内缺口并返回短重试时间；没有被锁行时满页不误报短重试。
+func TestFullPageSkippedLockedCandidateTriggersRetry(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	head := h.addJob()
+	for range scheduler.CandidateLimit {
+		h.addJob(func(s *workflow.Spec) { s.CPU = 4 })
+	}
+
+	tx, err := h.db.Begin(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(h.ctx) }()
+	var locked int64
+	if err := tx.QueryRow(h.ctx, `SELECT id FROM jobs WHERE id=$1 FOR UPDATE`, head).Scan(&locked); err != nil {
+		t.Fatal(err)
+	}
+
+	retryAt, err := h.svc.Dispatch(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retryAt.IsZero() || time.Until(retryAt) > time.Second {
+		t.Fatalf("满页跳过队首被锁候选时应返回近端 retryAt，实际 = %v", retryAt)
+	}
+	if n := h.prov.submitCount(); n != 0 {
+		t.Fatalf("持锁期间不应提交：%d", n)
+	}
+
+	if err := tx.Commit(h.ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.dispatch()
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("释放锁后应提交队首 job：submits=%d", n)
+	}
+	if got := h.job(head); got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) {
+		t.Fatalf("head job = %+v，期望 running/queued", got)
+	}
+
+	// 队首领走后只剩 300 条不适配任务且没有任何行被锁：满页翻页不应误报短重试
+	retryAt, err = h.svc.Dispatch(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !retryAt.IsZero() {
+		t.Fatalf("无锁竞争的满页不应安排重试：retryAt = %v", retryAt)
 	}
 }
 

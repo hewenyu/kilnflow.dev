@@ -376,9 +376,9 @@ Kiln 自己的仓库就是这样配置的：`.kiln/agent/config.yml` 声明 `too
 
 ### 5.7 托管池（Google Cloud Build）
 
-托管池将 `linux/amd64` 容器 job 交由 Cloud Build 的一次性 Runner（`kiln-runner attempt`）执行。自有 Runner 优先；放不下或排队超 10 秒的 job 才走托管池，写了 `pool: <key>` 的只在该池执行。
+托管池将 `linux/amd64` 容器 job 交由 Cloud Build 的 `kiln-runner attempt` 执行。自有 Runner 优先；放不下或排队超 10 秒才走托管池，`pool: <key>` 仅在该池执行。
 
-前提：`KILN_PUBLIC_URL` 公网可达；GCP 开启 Cloud Build API；备好具备 `roles/cloudbuild.builds.editor` 的服务账号 JSON key。
+前提：`KILN_PUBLIC_URL` 公网可达；GCP 开启 Cloud Build API；备好 `roles/cloudbuild.builds.editor` 服务账号 JSON key。
 
 ```bash
 cat > pool.json <<'JSON'
@@ -386,15 +386,15 @@ cat > pool.json <<'JSON'
 JSON
 kiln pool set --key cloud --provider gcp-cloudbuild --platform linux/amd64 --cpu 2 --memory 8Gi \
   --max-concurrent 2 --monthly-minutes 2500 --capability services --config pool.json --credential key.json
-kiln pool list                # 本月用量、停用/暂停原因
+kiln pool list                # 本月用量、不可用原因
 kiln pool delete --key cloud  # 有未结束执行时拒绝
 ```
 
-`runner_image` 须按 digest 固定且与 Server 同版本。`pool.json` 可选 `machine_type`（默认 `E2_STANDARD_2`，免费额度仅限此机型）及 `service_account`（设置时须配 `logging: CLOUD_LOGGING_ONLY` 或 `logs_bucket`）。`--cpu`/`--memory` 按机型填写；`set` 按 `--key`（池标识）整体覆盖配置，省去 `--credential`（平台密钥文件）保留原密钥。有已提交未结束执行时不可改 `--provider`/`--config` 或换其他账号密钥（须先 `--disabled` 等其结束）；若旧密钥失效，保持 `--key`/`--provider`/`--config` 与服务账号不变，直接用 `--credential` 轮换同一账号的新密钥即可恢复对账。
+`runner_image` 按 digest 固定并与 Server 同版。`pool.json` 可选 `machine_type`（默认 `E2_STANDARD_2`，免费额度仅限此机型）及 `service_account`（须配 `logging: CLOUD_LOGGING_ONLY` 或 `logs_bucket`）。`set` 按 `--key` 覆盖，省去 `--credential` 保留原密钥。有在途执行时不可改 `--provider`/`--config` 或换其他账号密钥（须先 `--disabled` 等其结束）；旧密钥失效时，保持目标与服务账号不变，直接用 `--credential` 轮换同账号新密钥即可恢复对账。
 
 - 每次执行均为新机器，源码/runtime/镜像均重拉，Docker Hub 匿名拉取可能限流。
-- `--monthly-minutes` 耗尽后当月停接（估算时长，以 GCP 账单为准）；平台拒提时暂停 5 分钟。
-- attempt token 位于 build 环境变量中（仅对该次有效，不含 job secret），可查 build 的项目成员可见。
+- `--monthly-minutes` 耗尽后当月停接（估算值，以 GCP 账单为准）；平台拒提暂停 5 分钟。
+- attempt token 在 build 环境变量中（仅本次有效，不含 job secret），可查 build 的成员可见。
 
 ## 6. 第一个 workflow
 
@@ -541,9 +541,9 @@ kiln secret set DOCKERHUB_TOKEN --account your-github-login --env docker-release
 
 ### 7.2 Kiln 自己的镜像：镜像名与隔离验收
 
-Kiln 的镜像发布到 Docker Hub：`docker.io/hewenyulucky/kilnflow`（本仓库，`linux/arm64`、`linux/amd64`）。只用于 Kiln 自己发版，见仓库的 `.kiln/workflows/docker.yml` 与 `deploy/`；设计见 [06 [K-GH-REL]](spec/06-github-release.md)。
+Kiln 发布两个公开多架构（`linux/arm64`、`linux/amd64`）镜像到 Docker Hub：`docker.io/hewenyulucky/kilnflow`（Server）与 `docker.io/hewenyulucky/kiln-runner`（托管一次性 Runner）。见 `.kiln/workflows/docker.yml`、`deploy/` 及 [06 [K-GH-REL]](spec/06-github-release.md)。
 
-凭据和 #7.1 相同，放在账号级 environment `docker-release` 中（`DOCKERHUB_USERNAME`、`DOCKERHUB_NAMESPACE`、`DOCKERHUB_TOKEN`），只是命名空间是 `hewenyulucky`、镜像名是 `kilnflow`。镜像是公开的，拉取不需要登录。
+凭据同 #7.1 置于 `docker-release`（命名空间 `hewenyulucky`），`DOCKERHUB_TOKEN` 须具备两仓库写权限。正式 `v*` tag 同时推两者（最大正式版移 `latest`）；`v*-docker-test*` 走 `publish-test` 仅推两者的验收 tag、不碰 `latest`，验收时需一并核对。
 
 ### 7.3 Kiln 自己的二进制：release.yml 与 environment `release`
 
