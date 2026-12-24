@@ -8,6 +8,9 @@ import (
 
 var secretPlaceholder = regexp.MustCompile(`\$\{\{ secrets\.([A-Za-z0-9_]+) \}\}`)
 
+// SecretRefsEffective 标记 Spec.Secrets 已按生效引用收集。
+const SecretRefsEffective = "effective"
+
 type secretRefs struct {
 	env   map[string][]string
 	extra []string
@@ -35,6 +38,11 @@ func (r *secretRefs) names() []string {
 		used[name] = struct{}{}
 	}
 	return slices.Sorted(maps.Keys(used))
+}
+
+// SecretsNeedRepair 表示旧 Spec 的名单里仍有名称以固定占位符出现，无法只凭最终文本判断它是不是引用。
+func SecretsNeedRepair(s Spec) bool {
+	return s.SecretRefs != SecretRefsEffective && len(ReferencedSecrets(s)) > 0
 }
 
 // ReferencedSecrets 返回 Spec.Secrets 里仍以固定占位符出现在生效定义中的名称。

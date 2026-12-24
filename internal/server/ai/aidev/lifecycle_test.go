@@ -122,6 +122,19 @@ func TestResultFailures(t *testing.T) {
 			t.Fatal("记下了非 attempt 分支")
 		}
 	})
+	t.Run("delivered 但没有分支和提交", func(t *testing.T) {
+		h := newHarness(t, devConfigYML)
+		h.issue(1, "一", "a")
+		w, aid := h.claimed(1)
+		out := h.complete(aid, store.OutcomeSucceeded, &Delivery{Report: delivered([]int{1}, "")})
+		if out.Outcome != store.OutcomeSucceeded || out.ErrClass != "" {
+			t.Fatalf("任务结果 = %+v", out)
+		}
+		w = h.wantState(w.ID, StateBlocked)
+		if !strings.Contains(w.Reason, "执行没有交付") {
+			t.Fatalf("原因 = %q", w.Reason)
+		}
+	})
 	t.Run("空分支带提交", func(t *testing.T) {
 		h := newHarness(t, devConfigYML)
 		h.issue(1, "一", "a")

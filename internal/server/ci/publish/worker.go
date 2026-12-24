@@ -65,6 +65,8 @@ type Deps struct {
 	Logs *logstore.Store
 	Hub  *notify.Hub
 	Log  *slog.Logger
+	// RepairJobSecrets 在解密发布凭据前重新收集旧 Spec 的必需 secret；nil 表示不修复。
+	RepairJobSecrets func(context.Context, int64) error
 }
 
 // Worker 领取并执行发布 job。
@@ -81,14 +83,15 @@ type Worker struct {
 	// uploadOpts 调整 HTTP 上传的客户端（测试中调小重试的退避）。
 	uploadOpts []upload.Option
 	// npmOpts 调整 npm registry 的客户端（测试中调小重试的退避）。
-	npmOpts []npm.Option
+	npmOpts   []npm.Option
+	repairJob func(context.Context, int64) error
 }
 
 // New 返回发布 worker。
 func New(cfg Config, d Deps) *Worker {
 	return &Worker{
 		cfg: cfg, db: d.DB, gh: d.GitHub, cas: d.CAS, engine: d.Engine, outbox: d.Outbox,
-		logs: d.Logs, hub: d.Hub, log: d.Log,
+		logs: d.Logs, hub: d.Hub, log: d.Log, repairJob: d.RepairJobSecrets,
 	}
 }
 

@@ -2291,6 +2291,28 @@ describe('Orca 仓库登记失效', () => {
     expect(e.deps.agents.snapshot().find((a) => a.name === 'claude-code')?.backoffUntil).toBe(0);
   });
 
+  it('准备完成后启动前登记失效时重新确认仓库 ID', async () => {
+    env = await makeEnv(async (ctx) => {
+      await writeFile(path.join(ctx.taskDir, 'report.json'), report);
+      ctx.done();
+    });
+    const e = env;
+    const clone = path.join(e.deps.reposDir, '42', 'widgets');
+    const ensure = e.deps.skill.ensureForAgent.bind(e.deps.skill);
+    let stale = '';
+    e.deps.skill.ensureForAgent = async (agent) => {
+      stale = e.deps.orcaRepoIds.get(clone) ?? '';
+      e.orca.forgetRepo(clone);
+      return ensure(agent);
+    };
+    const sha = await e.origin.branchSha('master');
+    await run(e, new Attempt(e.deps, reviewTask(e.origin, { sha, baseSha: sha })));
+    expect(stale).toBeTruthy();
+    expect(completed(e).outcome).toBe(Outcome.SUCCEEDED);
+    expect(e.orca.starts.at(-1)?.repoId).not.toBe(stale);
+    expect(e.deps.agents.snapshot().find((a) => a.name === 'claude-code')?.backoffUntil).toBe(0);
+  });
+
   it('丢失回执后查证明示仓库登记失败记为 infra.orca，不退避 Agent', async () => {
     env = await makeEnv(() => Promise.resolve());
     const e = env;

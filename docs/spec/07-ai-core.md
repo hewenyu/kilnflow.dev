@@ -71,7 +71,7 @@
   * 默认 `design_first=false`：单次执行完成设计与代码，一个 PR（分支 `kiln/dev-<id>`）；
   * `design_first=true`：先在 `kiln/design-<id>` 交仅改 `*.md` 的设计 PR（自动加 `release:skip`，不写 `Fixes`；只有完整改动全为 Markdown 才走设计审计，否则按实现审计 I12），\*\*真实合并后（I13）\*\*自动转入 `phase=implement` 规划实现任务（后续部分完成 `partial` 的续接轮次用 `kiln/dev-<id>-r<n>`，由人 `retry` 启动）；
   * 依赖等待：未选 Issue 填 `wait_for`，依赖关闭或同步复查自动唤醒。
-* **推进与窄写凭据**：交付和 checkpoint 必须带本次的 `kiln/attempt-<id>`；缺少分支或其它分支名使成功交付改为失败（`ai.delivery`），不登记、不推进。交付推到该分支后，仓库执行者用只覆盖任务仓库的一次性窄 token（`contents: write` 快进正式分支 `force=false`，`pull_requests: write` 建/更新 PR，返回即吊销）推进；PR 描述对 Agent 文字做 defuse（防伪造 `#N`/`@user`/关闭关键字），仅 `full` 写 `Fixes #N`，`partial` 写 `Refs #N`（I7）；12 小时后清理 attempt 分支。
+* **推进与窄写凭据**：带了提交或 checkpoint 时，分支必须是本次的 `kiln/attempt-<id>`；缺少分支或其它分支名使成功的 attempt 改为失败（`ai.delivery`），不登记、不推进。报告为 delivered 但分支和提交都为空时，attempt 保持成功，工作项因没有交付转为受阻。交付推到该分支后，仓库执行者用只覆盖任务仓库的一次性窄 token（`contents: write` 快进正式分支 `force=false`，`pull_requests: write` 建/更新 PR，返回即吊销）推进；PR 描述对 Agent 文字做 defuse（防伪造 `#N`/`@user`/关闭关键字），仅 `full` 写 `Fixes #N`，`partial` 写 `Refs #N`（I7）；12 小时后清理 attempt 分支。
 * **红线暂停（`kiln:hold`）**：改动敏感路径（`.kiln/`、`.github/`、`AGENTS.md`、`CLAUDE.md`、`.claude/`、`.codex/`）、提交说明含未授权关闭关键字，或 `design.decisions` 声明 `confirmed_decision` 时，推进前先落盘 `hold_pending`（阻止自动入队），确认加上 `kiln:hold` 后清除。
 * **两类独立返修预算**：
   * **CI / 审计返修**：非 infra CI 失败或审计 `issues_found` 触发，上限 `max_fix_rounds`（本轮按 `fix_rounds - round_base - round_conflicts` 计）；交付须逐条给出 finding 处置（`fixed`/`rejected`/`duplicate`/`unable`），全部拒采纳无新提交时转 `blocked` 交人裁决；

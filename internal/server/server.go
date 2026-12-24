@@ -219,7 +219,7 @@ func (s *Server) init(ctx context.Context) error {
 		cicheck.Deps{DB: s.db, GitHub: s.gh, Logs: s.logs}).Register(s.outboxWorker)
 	// 调度核心（PLAN #32）：现在没有托管池（Managed 为 nil），只有 Native Runner 的领取经过它
 	sched := scheduler.New(scheduler.Config{LeaseTTL: s.cfg.LeaseTTL},
-		scheduler.Deps{DB: s.db, Engine: s.engine, Outbox: s.outbox, Log: s.log})
+		scheduler.Deps{DB: s.db, Engine: s.engine, Outbox: s.outbox, RepairSecrets: s.planner.RepairOpenSecrets, Log: s.log})
 	s.runnerAPI = runnerapi.New(runnerapi.Config{
 		LeaseTTL:        s.cfg.LeaseTTL,
 		AcquireLongPoll: s.cfg.AcquireLongPoll,
@@ -227,11 +227,12 @@ func (s *Server) init(ctx context.Context) error {
 		CASChunkSize:    s.cfg.CASChunkSize,
 	}, runnerapi.Deps{
 		DB: s.db, GitHub: s.gh, GitCred: s.gitCred, CAS: s.cas, Keys: s.keys, Auth: s.runnerAuth, Logs: s.logs,
-		Engine: s.engine, Scheduler: sched, Hub: s.hub, Log: s.log,
+		Engine: s.engine, Scheduler: sched, Hub: s.hub, Log: s.log, RepairJobSecrets: s.planner.RepairJobSecrets,
 	})
 	publishDir := filepath.Join(s.cfg.DataDir, "publish")
 	s.publish = publish.New(publish.Config{WorkDir: publishDir, MasterKey: s.cfg.MasterKey}, publish.Deps{
 		DB: s.db, GitHub: s.gh, CAS: s.cas, Engine: s.engine, Outbox: s.outbox, Logs: s.logs, Hub: s.hub, Log: s.log,
+		RepairJobSecrets: s.planner.RepairJobSecrets,
 	})
 
 	// AI

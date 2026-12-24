@@ -165,6 +165,7 @@ func (x *expander) expandJob(j *Job, combo map[string]any, order []string) (*Pla
 		return nil, err
 	}
 	spec.Secrets = refs.names()
+	spec.SecretRefs = SecretRefsEffective
 	x.finishJob(pj, j)
 	return pj, nil
 }

@@ -46,22 +46,25 @@ type Deps struct {
 	Outbox *outbox.Writer
 	// Managed 是托管池的来源；nil 表示没有托管池。
 	Managed ManagedSource
-	Log     *slog.Logger
+	// RepairSecrets 在预留前重新收集旧 Spec 的必需 secret；nil 表示不修复。
+	RepairSecrets func(context.Context) error
+	Log           *slog.Logger
 }
 
 // Reserver 是原子预留入口。调用方在事务提交后负责唤醒（notify.Hub.All）。
 type Reserver struct {
-	cfg     Config
-	db      *store.DB
-	engine  *engine.Engine
-	outbox  *outbox.Writer
-	managed ManagedSource
-	log     *slog.Logger
+	cfg           Config
+	db            *store.DB
+	engine        *engine.Engine
+	outbox        *outbox.Writer
+	managed       ManagedSource
+	repairSecrets func(context.Context) error
+	log           *slog.Logger
 }
 
 // New 返回 Reserver。
 func New(cfg Config, d Deps) *Reserver {
-	return &Reserver{cfg: cfg, db: d.DB, engine: d.Engine, outbox: d.Outbox, managed: d.Managed, log: d.Log}
+	return &Reserver{cfg: cfg, db: d.DB, engine: d.Engine, outbox: d.Outbox, managed: d.Managed, repairSecrets: d.RepairSecrets, log: d.Log}
 }
 
 var (
@@ -218,6 +221,11 @@ func Reserve[T any](ctx context.Context, r *Reserver, t Trigger, after *Cursor, 
 	list, err := r.pools(ctx, t)
 	if err != nil {
 		return res, err
+	}
+	if r.repairSecrets != nil {
+		if err := r.repairSecrets(ctx); err != nil && r.log != nil {
+			r.log.Error("重新收集旧任务的 secret 引用", "err", err)
+		}
 	}
 	err = r.db.Tx(ctx, func(tx pgx.Tx) error {
 		// 每次尝试（store.DB.Tx 遇到可重试的错误会重来）都从零建立结果和账本：上一次尝试中选中计入的不能留下
