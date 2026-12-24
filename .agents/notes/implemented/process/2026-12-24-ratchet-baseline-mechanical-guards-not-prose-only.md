@@ -10,11 +10,11 @@ Status: implemented
 
 按“能用语法分析就用 AST，语法工具覆盖不到的注释抑制用棘轮”分工落地：
 
-- **Go AST 检查（`internal/archtest`）**：通过 `go/parser` 扫描非测试源码（含跨平台构建标签文件），禁止包级 `func init()` 与 `"unsafe"` 导入，避免正则误报 `return "unsafe"` 等字面量，并自带正反例单测。
+- **Go AST 检查（`internal/archtest`）**：直接遍历 `cmd/` 与 `internal/` 下的业务 Go 源码（排除测试文件、`testdata/` 与生成代码，覆盖跨平台独立包与 cgo 文件），通过 `go/parser` 禁止包级 `func init()` 与 `"unsafe"` 导入，避免正则误报 `return "unsafe"` 等字面量，并自带正反例与文件枚举单测。
 - **TypeScript `any` 检查（ESLint AST）**：沿用 `web/eslint.config.js`（`strictTypeChecked`）与 `kiln-orca/eslint.config.js`（`recommended`）已启用的 `@typescript-eslint/no-explicit-any`，避免正则误报含 `as any` 的提示文本。
 - **注释抑制棘轮（`scripts/governance/ratchet.config.json`，接入 `make lint-docs` 与 CI `governance` job）**：
   - `no-unexplained-ts-suppression`：禁止无具体说明的 `@ts-ignore` / `@ts-expect-error` / `@ts-nocheck`（当前 0 存量）。
-  - `no-new-eslint-disable`：开启多行模式并匹配**完整抑制指令及规则名**，将非测试 TS 源码的 `eslint-disable` 冻结在现有 4 条 `no-control-regex` 存量上，新增指令或扩大已有豁免范围（如删去规则名改为 `/* eslint-disable */`）都会改变指纹并失败。
+  - `no-new-eslint-disable`：开启多行模式并匹配**完整抑制指令及规则名**；仓库现有存量已全部收紧为 5 条单行 `eslint-disable-next-line no-control-regex`（无块级 `eslint-disable`），新增指令、改为块级豁免或扩大规则范围都会改变指纹并失败。
 
 ## Alternatives considered
 
@@ -25,5 +25,5 @@ Status: implemented
 ## Consequences
 
 - `make lint-docs` 与 CI `governance` job 仅用 Node 内置模块校验 TS 抑制棘轮（毫秒级）；`make test-go` 与 CI `test` job 经 `internal/archtest` 做零误报的 Go AST 检查。
-- 清理现有 4 条 `eslint-disable` 中的任意一条后，需在同一改动中运行 `node scripts/governance/ratchet-baseline.mjs --prune --base master` 同步缩小基线。
+- 清理现有 5 条 `eslint-disable-next-line` 中的任意一条后，需在同一改动中运行 `node scripts/governance/ratchet-baseline.mjs --prune --base master` 同步缩小基线。
 - 未来若需新增抑制或文本类门禁，优先评估能否由 AST linter 承担，其余再通过 `ratchet-baseline.mjs --init-rule <id>` 增量接入并做反例验证。

@@ -5,10 +5,10 @@ export const nextStepMs = 3000
 export const searchLimit = 5000
 
 // 匹配不完整/完整的 ANSI CSI 控制序列（ESC 为控制字符）
-/* eslint-disable no-control-regex */
+// eslint-disable-next-line no-control-regex
 const partialEscape = /\x1b(\[[0-9;?]*[ -/]*)?$/
+// eslint-disable-next-line no-control-regex
 const ansi = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
-/* eslint-enable no-control-regex */
 
 /** 去除 ANSI 转义；pending 拼接跨分片截断的序列。 */
 export function stripAnsi(pending: string, chunk: string): { text: string; pending: string } {
