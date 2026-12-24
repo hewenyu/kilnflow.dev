@@ -85,7 +85,7 @@ Zero-dependency Node.js (>= 18) scripts. Run from this skill's directory with `-
 | [ratchet-baseline.mjs](scripts/ratchet-baseline.mjs) | Fingerprinted legacy baseline for regex or linter findings; `--base` fails loosening; no add command |
 | [verify-md-links.mjs](scripts/verify-md-links.mjs) | Relative Markdown links and heading anchors resolve (default-skips packaged starter templates) |
 
-Templates in [templates/](templates/): root and docs `AGENTS.md`, notes README, note lifecycles, postmortem, budget manifest, ratchet config, hooks, CI workflow, CODEOWNERS, PR template. Optional companion skills in this suite: `doc-stewardship` (small-model doc sync and `docs-context.mjs`), `unslop` (comment routing and AI-prose cleanup), and `adversarial-review` (read-only breaker and blast-radius proof).
+Templates in [templates/](templates/): root and docs `AGENTS.md`, notes README, note lifecycles, postmortem, budget manifest, ratchet config, hooks, CI workflow, CODEOWNERS, PR template. Optional companion skills in this suite: `doc-stewardship` (small-model doc sync and `docs-context.mjs`), `unslop` (plain briefings, anti-calque prose, comment routing), and `adversarial-review` (read-only breaker and blast-radius proof).
 
 ## References
 

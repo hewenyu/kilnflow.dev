@@ -9,7 +9,17 @@
   "owners": [
     {
       "id": "architecture",
-      "paths": ["internal/archtest/**", "internal/server/*.go", "migrations/**"],
+      "paths": [
+        "internal/archtest/**",
+        "internal/server/*.go",
+        "internal/server/gitread/**",
+        "internal/server/notify/**",
+        "internal/server/repodir/**",
+        "internal/server/runnerauth/**",
+        "internal/server/runnerprogress/**",
+        "internal/server/store/**",
+        "migrations/**"
+      ],
       "exclude": ["**/*_test.go"],
       "docs": ["docs/spec/02-arch.md"],
       "read": ["docs/decisions.md"]
@@ -39,6 +49,7 @@
         "internal/cas/**",
         "internal/server/ci/cistore/**",
         "internal/server/ci/retention/**",
+        "internal/server/logstore/**",
         "internal/toolchain/**",
         "internal/toolchainctl/**",
         "internal/upgrade/**",

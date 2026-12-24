@@ -114,7 +114,7 @@ func TestLocalJudgmentOnlyLocallyLeased(t *testing.T) {
 	}
 
 	// 超时宽限置零、本地判活的租约改到过去
-	eng.timeoutsFrom.Store(0)
+	eng.timeoutsFromUnixNano.Store(0)
 	e.exec(`UPDATE jobs SET lease_expires_at=now()-interval '1 second' WHERE id = ANY($1)`, []int64{native, reserved})
 	eng.SweepOnce(e.ctx)
 	if strings.Contains(logs.String(), "托管 attempt 不应") {
@@ -161,7 +161,7 @@ func TestReservedNotTimedOut(t *testing.T) {
 	e := newEnv(t)
 	_, id := e.reservedJob(jobOpts{})
 	e.exec(`UPDATE attempts SET started_at=now()-interval '2 days' WHERE job_id=$1`, id)
-	e.eng.timeoutsFrom.Store(0)
+	e.eng.timeoutsFromUnixNano.Store(0)
 	e.eng.SweepOnce(e.ctx)
 	e.wantJobState(id, store.JobRunning)
 	if ph, outcome, _ := e.currentAttempt(id); ph != cistore.PhaseReserved || outcome != nil {

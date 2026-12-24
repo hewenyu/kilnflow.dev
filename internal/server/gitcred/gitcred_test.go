@@ -1047,7 +1047,7 @@ func TestReconcile(t *testing.T) {
 	}
 	other := Attempt{Domain: DomainCI, ID: attempt.ID} // 另一个领域、同一个编号
 	f.reg.mu.Lock()
-	f.reg.attempt(other)
+	f.reg.attemptLocked(other)
 	f.reg.mu.Unlock()
 	tok := f.onlyIssued(t)
 	// 查询失败：不失效
@@ -1095,7 +1095,7 @@ func TestReconcile_Batches(t *testing.T) {
 	total := 2*reconcileBatch + 1
 	f.reg.mu.Lock()
 	for i := range total {
-		f.reg.attempt(Attempt{Domain: DomainCI, ID: int64(i + 1)})
+		f.reg.attemptLocked(Attempt{Domain: DomainCI, ID: int64(i + 1)})
 	}
 	f.reg.mu.Unlock()
 	var sizes []int

@@ -75,7 +75,7 @@
 
 ```bash
 make lint        # golangci-lint（按 Makefile 的 TARGETS 每个平台各查一次）+ go mod tidy -diff + 前端与 kiln-orca 的 eslint / tsc + lint-docs
-make lint-docs   # 文档字数预算、决策记录格式、Markdown 链接、文档归属配置
+make lint-docs   # 文档字数预算、决策记录格式、Markdown 链接、文档归属、棘轮基线
 make test        # go vet + go test -race + 前端与 kiln-orca 的 vitest
 make build
 make generate    # 改了 proto 时

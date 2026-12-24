@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// sustainable-engineering v1.2.0
+// sustainable-engineering v1.3.0
 /**
  * verify-md-links: fail when a relative Markdown link points at a missing file or heading.
  *
@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 
-const VERSION = '1.2.0'
+const VERSION = '1.3.0'
 const DEFAULT_EXCLUDES = ['**/skills/sustainable-engineering/templates/**']
 const HELP = `Usage: node verify-md-links.mjs [--root <dir>] [--exclude <glob>]... [--no-default-excludes]
          [--no-anchors] [--allow-empty]

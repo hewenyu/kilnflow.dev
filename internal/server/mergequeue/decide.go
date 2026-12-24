@@ -141,16 +141,22 @@ func decidePull(s *snapshot) (decision, bool) {
 	case e.HeadSHA == "":
 		return decision{Kind: actAcceptHead, Head: p.HeadSHA}, true
 	case p.HeadSHA != e.HeadSHA:
-		// 队列更新分支产生的新 head：父提交是记录的 head 和更新时目标分支上的 commit。更新期间 PR 改投了目标分支时不接受
-		// （action_base / base_ref 与当前目标分支不一致）：dev 更新出来的合并提交不能混进 main，按推送了新 commit 出队。
-		// action_base 为空的是升级前的旧行，退回按 base_ref（也为空时放行）兼容判断。
-		if e.Action == actionUpdating && len(s.Parents) == 2 && s.Parents[0] == e.ActionHead && e.ActionHead == e.HeadSHA &&
-			(e.ActionBase == "" || e.ActionBase == p.BaseRef) && (e.BaseRef == "" || e.BaseRef == p.BaseRef) {
+		if isQueueUpdateHead(e, p, s.Parents) {
 			return decision{Kind: actAcceptHead, Head: p.HeadSHA}, true
 		}
 		return removeWithComment(Note{Code: ReasonNewCommit}), true
 	}
 	return decision{}, false
+}
+
+// isQueueUpdateHead 判断新 head 是否由队列更新分支产生；ActionBase 为空时兼容旧行按 BaseRef 判断。
+func isQueueUpdateHead(e *Entry, p *forge.Pull, parents []string) bool {
+	return e.Action == actionUpdating &&
+		len(parents) == 2 &&
+		parents[0] == e.ActionHead &&
+		e.ActionHead == e.HeadSHA &&
+		(e.ActionBase == "" || e.ActionBase == p.BaseRef) &&
+		(e.BaseRef == "" || e.BaseRef == p.BaseRef)
 }
 
 // requiredRuns 返回必需的验证 r 对应的 run。

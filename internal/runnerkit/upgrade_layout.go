@@ -360,9 +360,7 @@ func (l layout) choose(usable func(string) bool) (BootDecision, error) {
 	d, err := chooseBoot(*st, usable)
 	if d.Changed {
 		if werr := l.save(d.State); werr != nil {
-			// 写不了计次时不启动试用版本（否则坏版本可能无限循环）：按没有 trial 选 current、previous（写不了，不写回）。
-			// 回滚或普通启动时照常启动（下次启动会再回滚一次，没有副作用）（独立审查发现：以前回滚时写不了就什么也
-			// 不启动；current 也启动不了时还要试 previous）
+			// 写不了计次时不启动试用版本（防止坏版本无限循环），改按 current/previous 启动；回滚或普通启动照常继续。
 			if trial := st.Trial; trial != nil && err == nil && d.Version == trial.Version {
 				nd, nerr := chooseBoot(BootState{Current: st.Current, Previous: st.Previous}, usable)
 				if nerr != nil {

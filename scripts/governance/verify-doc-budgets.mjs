@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// sustainable-engineering v1.2.0
+// sustainable-engineering v1.3.0
 /**
  * verify-doc-budgets: enforce word-count ceilings on standing documents.
  *
@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-const VERSION = '1.2.0'
+const VERSION = '1.3.0'
 const HELP = `Usage: node verify-doc-budgets.mjs [--root <dir>] [--manifest <file>] [--list]
          [--base <git-ref> [--allow-ceiling-change]]
 

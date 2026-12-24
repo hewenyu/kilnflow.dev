@@ -23,7 +23,7 @@ If a run receives no scope ("check all docs in the repo"), narrow it to a single
    - **Untouched docs are reminders, not automatic failures.** Internal refactors inside a mapped directory often need no doc change; confirm by reading the diff rather than making noise edits.
    - **Unmapped paths need judgment.** "Unmapped" means no manifest rule covers that path; if a new public package or CLI entry was added, flag it for ownership mapping as well.
 4. **Edit for current state and single mode:**
-   - State how the system works now in present tense; delete "previously", "we decided", "TODO", plan language, and AI filler ("serves as", "not just X, but Y", vague metaphors) from current-state docs.
+   - State how the system works now in present tense; delete "previously", "we decided", "TODO", plan language, AI filler ("serves as", "not just X, but Y", vague metaphors), and literal machine-translation calques in touched paragraphs (matching the repository's established terms and keeping code symbols literal; mark uncertain domain terms for confirmation instead of guessing).
    - Keep one Diátaxis mode per document (Reference, How-to, Explanation, or Tutorial); when source diffs introduce long contract comments across files, consolidate that contract into its owning `docs/` file instead of leaving duplicate prose in code comments.
    - Name exact files, commands, fields, and error codes; convert real file references into relative Markdown links so the repository's link checker verifies them.
    - If new paths encountered during reading reveal another owning subsystem, rerun `docs-context.mjs --context <new-paths>` and note the scope expansion.

@@ -1,0 +1,49 @@
+{
+  "//": "scripts/governance/ratchet-baseline.mjs 的棘轮基线配置：冻结现有 eslint-disable 存量（含完整规则名，防止扩大豁免范围）并禁止无说明的 @ts-* 抑制；Go init()/unsafe 由 internal/archtest AST 检查，TS any 由 ESLint AST（@typescript-eslint/no-explicit-any）检查。",
+  "baseline": "scripts/governance/ratchet.baseline.json",
+  "exclude": [
+    "**/node_modules/**",
+    "gen/**",
+    "kiln-orca/src/gen/**",
+    "kiln-orca/dist/**",
+    "internal/server/web/ui/dist/**",
+    "dist/**"
+  ],
+  "rules": [
+    {
+      "id": "no-unexplained-ts-suppression",
+      "pattern": "(?:\\/\\/+[ \\t/]*|\\/\\*+[ \\t*]*|^[ \\t*]*)@ts-(?:ignore|expect-error|nocheck)\\b(?![ \\t]*(?::|--|—)[ \\t]*(?!\\*\\/)\\S(?:(?!\\*\\/)[^\\r\\n]){6,}(?!\\*\\/)(?<!\\*)\\S)",
+      "include": ["web/src/**/*.{ts,tsx}", "kiln-orca/src/**/*.ts"],
+      "exclude": ["**/*.d.ts"],
+      "mustMatch": [
+        "// @ts-ignore",
+        "// @ts-expect-error",
+        "// @ts-nocheck",
+        "// @ts-ignore: todo",
+        "/* @ts-ignore: */ const okay = 1;"
+      ],
+      "mustNotMatch": [
+        "// @ts-expect-error: V8 bug in Node 18",
+        "// @ts-expect-error -- upstream type omits signal option",
+        "const tag = '@ts-ignore'",
+        "export const helpText = 'Do not use as any in the connector';"
+      ],
+      "message": "修复根因类型，禁止无说明的 @ts-ignore / @ts-expect-error / @ts-nocheck。"
+    },
+    {
+      "id": "no-new-eslint-disable",
+      "pattern": "(?:\\/\\/[ \\t]*eslint-disable(?:-(?:next-)?line)?[^\\r\\n]*|\\/\\*\\s*eslint-disable(?:-(?:next-)?line)?[\\s\\S]*?\\*\\/)",
+      "multiline": true,
+      "include": ["web/src/**/*.{ts,tsx}", "kiln-orca/src/**/*.ts"],
+      "exclude": ["**/*.test.{ts,tsx}"],
+      "mustMatch": [
+        "// eslint-disable-next-line no-control-regex",
+        "/* eslint-disable no-control-regex */",
+        "/* eslint-disable */",
+        "/*\neslint-disable no-control-regex\n*/"
+      ],
+      "mustNotMatch": ["const msg = 'eslint-disable'"],
+      "message": "不新增或扩大 eslint-disable 抑制；修复根因或在配置中窄范围声明。"
+    }
+  ]
+}

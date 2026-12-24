@@ -40,11 +40,12 @@ Use when a small-looking diff touches shared contracts, state, teardown, or pers
 
 ## Output contract
 
-Return a concise, unslopped report:
+Return a concise, two-layer report (never promote prose style or phrasing preferences into blocking code findings):
 
+- **Plain verdict (1–3 plain sentences first):** whether the change is safe to merge (`APPROVE` vs `REQUEST_CHANGES`), who is affected under what condition if a bug exists, and the recommended next action.
 - **Intent:** restated behavior contract.
 - **Safety fact:** the core invariant, the proof step reached (1–5), and exact command output (or `unproven` with what blocked execution).
-- **Verified findings (`APPROVE` vs `REQUEST_CHANGES`):** each with evidence grade (`reproduced` or `verified`), `file:line`, exact command, observed vs expected output, and minimal fix direction. List any unexecuted environment-blocked items separately as `static lead` — never as confirmed bugs.
+- **Verified findings:** each with evidence grade (`reproduced` or `verified`), `file:line`, exact command, observed vs expected output, and minimal fix direction. List any unexecuted environment-blocked items separately as `static lead` — never as confirmed bugs.
 - **Cleared & dropped:** risky paths checked and proven safe, plus count of dropped unverified adversary claims.
 - **Cheapest regression guard:** the smallest permanent test or gate to commit before merge.
 

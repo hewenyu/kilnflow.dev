@@ -8,35 +8,11 @@ import type { Identity, IdentityStore } from '../core/mailbox.js';
 import type { ServiceSettings } from '../core/services.js';
 import { shellWord } from './escape.js';
 
-// 数据目录（PLAN #33.3）：macOS ~/Library/Application Support/kiln-orca，Linux $XDG_DATA_HOME/kiln-orca
-// （KILN_ORCA_HOME 可改）。运行需要的目录由 run 在取锁之前建好（prepareRunDirs）。
-//
-// 每个文件只有一类写入者，没有两个进程会对同一个文件"读整份 → 改一部分 → 写回整份"（不需要跨进程的文件锁）：
-//
-// | 文件 | 写入者 | 说明 |
-// |---|---|---|
-// | config.json | enroll（改 server、name，其余保留）；人手工编辑 | 连接器、doctor 只在启动时读 |
-// | state.json | 只有 enroll（整份写入注册信息，0600） | 连接器只在启动时读；改动在重启后生效 |
-// | mailbox.json | 只有持有单实例锁的连接器（邮箱身份和没处理完的 check，0600） | enroll 不碰；见 identityStore |
-// | keys/node.ed25519 | 只有 enroll，只在不存在时创建（不覆盖，见 key） | 私钥 seed（0600），重新注册沿用 |
-// | revoked | 连接器得知吊销时写入（内容是被吊销的 runner id）；enroll 删除 | 只对 state.json 中的同一个 runner id 生效（见 isRevoked） |
-// | drain | drain on 创建、drain off 删除（不读内容） | 连接器每次领取前看它在不在 |
-// | journal/、inbox/、tasks/、kiln-orca/ | 只有持有单实例锁的连接器（tasks/ 中还有 Agent 写的报告） | doctor 只读 journal/ |
-// | repos/（或 clone_root） | 连接器（clone、fetch）与 Orca（在其上建 worktree） | 二者由 repoLock 互斥（attempt.ts） |
-// | run/kiln-orca.pid、run/kiln-orca.sock | 单实例锁（独占创建，见 lock.ts）；socket 只由持锁的连接器建、删 | enroll 只读锁看连接器在不在 |
-// | docker/ | 只有持锁的连接器（doctor 在临时目录中生成） | 专用 Docker 客户端配置 |
-// | toolchains/ | 持锁的连接器调用的 kiln-runner toolchain（安装由它的文件锁互斥） | 受管理的工具链（PLAN #33.12），按 digest 复用 |
-// | logs/ | 连接器（追加、每天整理）与服务管理器（service.*.log） | 都只追加 |
-//
-// 同一个数据目录同时执行两个 enroll 是人自己的并发操作：每个都在 Kiln 中注册一个节点，后写完的 state.json 为准。
+// 数据目录布局与单写者约定见 docs/spec/08-orca.md §1（PLAN #33.3）。
 
-/** runDirs 是 kiln-orca run 需要的目录（0700）。docker/ 不在其中：Docker 是可选的，由生成专用配置时建（services.ts）。 */
 const runDirs = ['run', 'logs', 'journal', 'tasks', 'repos', 'inbox', 'toolchains'];
 
-/**
- * defaultOrcaBins 是没有配置 orca 时找 Orca 命令行的顺序：macOS 先找 Orca.app 中的，再找 PATH 中的 orca；Linux 上 Orca 的
- * 命令行叫 orca-ide（裸的 orca 通常是 GNOME 的屏幕阅读器，不能用）。
- */
+/** Linux 下裸 orca 通常是 GNOME 屏幕阅读器，Orca IDE 命令名为 orca-ide。 */
 export function defaultOrcaBins(platform: string = process.platform): string[] {
   return platform === 'darwin' ? ['/Applications/Orca.app/Contents/Resources/bin/orca', 'orca'] : ['orca-ide'];
 }

@@ -11,68 +11,31 @@ import type { OrcaStatus } from './orca.js';
 import { runnerPlatform } from './platform.js';
 import { reclaimFix, reclaimTarget, reclaimWorkspace, sweepResidue } from './reclaim.js';
 
-// 节点的主循环（PLAN #33.4）：上报状态（Orca、Agent、Docker、容量）并长轮询领取任务；同时执行多个任务（max_tasks），
-// 节点内部怎么调度交给 Orca。启动时按 journal 恢复未结束的任务（Orca 中的 Agent 在连接器退出期间继续运行）。
-// 恢复之后和周期清理时回收删除失败残留的测试服务（只保留还在执行的 attempt 的）。
-//
-// journal 不完整（PLAN #33.4）：读不了的记录（文件读不了、内容损坏、任务还原不出来，见 Journal.list、recordTask）中可能有
-// 还在运行的 Agent，不知道它占不占容量、用不用测试服务。这时可读的记录照常恢复、跟踪、结束；每条读不了的记录按占用一份
-// 容量计入 busy，不领取新任务、不回收测试服务、不清理它的任务目录和邮箱落盘的消息，原因写进日志、上报给 Server（Orca 的
-// reason）并在 doctor 中显示。读不了的文件不自动删除、不改名（里面可能有要人手工停止的 Agent 的 dispatch），由人处理；
-// 每次检测状态时重新读取：读得出来了按恢复流程接着执行，文件被删除了就解除。journal 写不进去、目录读不了也是同一个状态。
-//
-// 待释放的终端（PLAN #33.4）：任务结束了、Agent 已经结束或已确认停止，但没能确认 Orca 释放了它的终端（journal 记为
-// releasing，见 Attempt.release）。不占容量、不阻止领取，恢复之后和每次再停时（restopIntervalMs）重试 worker-release，确认
-// 释放（包括 Orca 回答已经释放、不存在）后删除记录；Orca 明确拒绝时记 error、不再重试；超过保留时间放弃。确认停止的
-// stopping 同样接着释放，释放没有确认时转为 releasing（不再占容量）。
-//
-// 工作区的回收（PLAN #33.10，reclaim.ts，审计和开发相同）与释放同构：任务结束时没有回收完的记为 reclaiming（释放还没有确认时先是
-// releasing，确认释放之后接着回收），不占容量，恢复之后和每次再停时重试，回收完删除记录；超过保留时间放弃（记 error，写明
-// 处理方法）。终端一直没能确认释放、Agent 一直没能确认停止时不回收。每次周期清理（每小时）还有界地回收升级前留下的、
-// 已经结束的执行的工作区（sweepResidue：证据齐全才删；回收之前先写一条 reclaiming 记录，没有回收完的按它重试）。
-//
-// 吊销（PLAN #33.3）：任何 RPC（领取、心跳、日志、工具、提交）得知节点被吊销时，停止领取，所有在途 attempt 按失效停止
-// （Attempt.revoke），记下吊销状态（onRevoked，重启后只做清理），然后只做停止、查证、回收：没能确认停止的 Agent 继续
-// 再停，全部了结（或收到退出信号）后 run 抛出 RevokedError。以吊销状态启动（revoked）时不联系 Server，恢复的 attempt
-// 同样按失效停止。
+// 节点主循环、恢复、清理与吊销（docs/spec/08-orca.md §1–2，PLAN #33.3–33.4、#33.10）。
 
-/** protocolVersion 是本连接器实现的 AI 协议版本（agentcfg.AIProtocol）。 */
+/** 与 Server agentcfg.AIProtocol 同步。 */
 export const protocolVersion = 10;
-/** maxReportedUnreadable：上报和日志中最多列出这么多条读不了的记录。 */
 const maxReportedUnreadable = 3;
-/** retention 是本机过程数据（任务目录、邮箱落盘的消息）的保留时间（C10）。 */
+/** 本机过程数据保留期（C10）。 */
 export const retentionMs = 12 * 60 * 60_000;
 const gcIntervalMs = 60 * 60_000;
-/** defaultStatusIntervalMs：每隔这么久重新检测状态（Orca、Docker、Agent、journal）。 */
 export const defaultStatusIntervalMs = 60_000;
-/** defaultIdleMs：standby 或领取失败后等这么久再上报 / 领取。 */
 export const defaultIdleMs = 5_000;
 const acquireWaitSeconds = 30;
-/** defaultRestopIntervalMs：没能确认停止的 Agent 每隔这么久再停一次。 */
 export const defaultRestopIntervalMs = 60_000;
 
-/**
- * Stopping 是结束了但没能确认 Orca 中的 Agent 已经停止的任务。dispatchId 为空时只知道启动幂等键（启动请求可能已经
- * 发出、结果还不知道）：先用 request-show 查证。absentSince 是 request-show 连续报告没有这条请求的开始时间。
- */
 interface Stopping {
   dispatchId: string;
   requestId: string;
   since: number;
   absentSince?: number;
-  /** journal 记录：查到 dispatch 时写回（重启后直接停它）。 */
   rec: JournalRecord;
 }
 
-/** RestopResult 是 restop 结束跟踪时的原因（要释放的终端已经释放，没有确认的记在 rec.release 中）。 */
 interface RestopResult {
   msg: string;
 }
 
-/**
- * Cleanup 是只剩结束后清理的任务（不占容量）：释放终端（rec.release），之后回收工作区（rec.reclaim）。lastError 是
- * 上一次没能完成的原因（相同的只记一次日志）。
- */
 interface Cleanup {
   rec: JournalRecord;
   lastError: string;
@@ -82,24 +45,19 @@ export interface NodeOptions {
   version: string;
   capacity: number;
   hostId: string;
-  /** 本机检测：Orca 的状态、Docker 是否可用。 */
   orcaStatus(): Promise<OrcaStatus>;
   dockerStatus(): Promise<{ ok: boolean; reason: string }>;
-  /** drain 文件存在时不领取新任务。 */
+  /** 返回 true 时暂停领取新任务。 */
   drained(): boolean;
-  /** 没能确认停止的 Agent 再停的间隔（默认 defaultRestopIntervalMs）。 */
   restopIntervalMs?: number;
-  /** standby 或领取失败后再次领取的间隔（默认 defaultIdleMs）。 */
   idleMs?: number;
-  /** 重新检测状态的间隔（默认 defaultStatusIntervalMs）。 */
   statusIntervalMs?: number;
-  /** 节点已经被吊销（上次运行时记下的）：不联系 Server，只停止、查证、回收 journal 中的任务。 */
+  /** 为真时不联系 Server，只完成在途任务的停止与回收。 */
   revoked?: boolean;
-  /** onRevoked 在运行中第一次得知被吊销时调用：持久化吊销状态（重启后不再联系 Server）。 */
+  /** 运行中首次得知被吊销时持久化吊销状态。 */
   onRevoked?(): Promise<void>;
 }
 
-/** cleanupStage：rec 只剩结束后的清理（释放终端、回收工作区）。 */
 function cleanupStage(rec: JournalRecord): boolean {
   return (rec.stage === 'releasing' && !!rec.release) || (rec.stage === 'reclaiming' && !!rec.reclaim);
 }

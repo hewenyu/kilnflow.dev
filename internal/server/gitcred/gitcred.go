@@ -1,23 +1,5 @@
-// Package gitcred 是 Server 按操作签发 git 凭据的登记（PLAN #33.13），AI 与 CI
-// 共用代码、各自的 RPC 调用它。
-//
-// 每个操作（网络 git 的一次传输、连接器的一次准备或推送、Server 的一次交付写操作）由客户端随机生成 op_id，键是
-// (领域, attempt, epoch, op_id)：
-//   - 每个操作至多一枚 token：同键的重复签发返回同一枚（仓库和权限必须与第一次一致），签发在途时后到的请求等同一个结果；
-//     不续签，token 到期后重放同一操作仍是那一枚。
-//   - 关闭以 op_id 为准，是终态：关闭吊销登记中的 token（客户端没收到、Server 已拿到的也在内），之后同键的签发一律拒绝；
-//     签发在途时被关闭，GitHub 返回的 token 立即吊销、不交出。关闭记录保留到 attempt 失效。
-//   - 交出前先在登记中记下 token，再调用调用方给的最终检查（数据库中 attempt 的归属、epoch、状态、租约，Runner 未被吊销）；
-//     不通过时关闭操作、吊销、不交出。检查通过之后才失效的，由失效处理（Invalidate）吊销。
-//   - attempt 失效是终态：同步关闭它的全部操作、之后的签发一律拒绝；已登记的 token 由登记在后台吊销（每次失效一个总的
-//     期限，不重试、不持久化），调用方不等 GitHub。Wait 等后台吊销结束（Server 关闭、测试）。
-//   - 对账（Reconcile）补上漏掉的失效通知：领域的 sweeper 每个周期把登记中还没有失效的 attempt 交给自己的数据库查询，
-//     已经结束或不存在的失效。
-//   - GitHub 签发结果不明时不重试，这个操作以错误关闭（ErrUnknown），记 warn（过期时间是估计值）；确定没有签发时操作不关闭，
-//     客户端可以用同一 op_id、同一范围再试。吊销失败只记 warn（带过期时间），不重试：token 到期自然失效。
-//
-// 登记只在内存中，不落盘；Server 重启后客户端带 token 的关闭仍能吊销，客户端没收到的 token 自然过期。token 不进日志，
-// 日志用 Fingerprint。
+// Package gitcred 是 Server 按操作签发与吊销 git 凭据的内存登记（docs/spec/08-orca.md §5、PLAN #33.13），
+// AI 与 CI 领域共用。日志不输出 token 原文，仅记录 Fingerprint。
 package gitcred
 
 import (
@@ -274,8 +256,8 @@ func (r *Registry) Issue(ctx context.Context, key Key, scope Scope, check Check)
 func (r *Registry) join(key Key, scope Scope) (o *op, leader bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.prune()
-	a := r.attempt(key.Attempt)
+	r.pruneLocked()
+	a := r.attemptLocked(key.Attempt)
 	if a.invalid {
 		return nil, false, ErrClosed
 	}
@@ -357,8 +339,8 @@ func (r *Registry) Close(ctx context.Context, key Key, installation int64, token
 	}
 	var revoke []revocation
 	r.mu.Lock()
-	r.prune()
-	a := r.attempt(key.Attempt)
+	r.pruneLocked()
+	a := r.attemptLocked(key.Attempt)
 	k := opKey{key.Epoch, key.Op}
 	o := a.ops[k]
 	switch {
@@ -402,7 +384,7 @@ func (r *Registry) closeExisting(ctx context.Context, key Key, installation int6
 	}
 	var revoke []revocation
 	r.mu.Lock()
-	r.prune()
+	r.pruneLocked()
 	var o *op
 	if a := r.attempts[key.Attempt]; a != nil {
 		o = a.ops[opKey{key.Epoch, key.Op}]
@@ -428,8 +410,8 @@ func (r *Registry) closeExisting(ctx context.Context, key Key, installation int6
 func (r *Registry) Invalidate(ctx context.Context, attempt Attempt) {
 	var revoke []revocation
 	r.mu.Lock()
-	r.prune()
-	a := r.attempt(attempt)
+	r.pruneLocked()
+	a := r.attemptLocked(attempt)
 	if a.invalid {
 		r.mu.Unlock()
 		return
@@ -579,8 +561,7 @@ func (r *Registry) revokeWithin(ctx context.Context, rv revocation, reason strin
 	r.log.Info("吊销 git 凭据", attrs...)
 }
 
-// attempt 返回 attempt 的状态，没有时新建。调用方持有 r.mu。
-func (r *Registry) attempt(a Attempt) *attemptState {
+func (r *Registry) attemptLocked(a Attempt) *attemptState {
 	st := r.attempts[a]
 	if st == nil {
 		st = &attemptState{ops: map[opKey]*op{}}
@@ -589,8 +570,7 @@ func (r *Registry) attempt(a Attempt) *attemptState {
 	return st
 }
 
-// prune 删除失效超过 Retention 的 attempt。调用方持有 r.mu。
-func (r *Registry) prune() {
+func (r *Registry) pruneLocked() {
 	now := r.now()
 	n := 0
 	for _, e := range r.expired {
@@ -605,7 +585,6 @@ func (r *Registry) prune() {
 	r.expired = r.expired[n:]
 }
 
-// scopeAttrs 是日志中操作和范围的字段。
 func (r *Registry) scopeAttrs(key Key, scope Scope) []any {
 	return []any{
 		"domain", key.Domain, "attempt", key.ID, "epoch", key.Epoch, "op", key.Op,
@@ -613,7 +592,6 @@ func (r *Registry) scopeAttrs(key Key, scope Scope) []any {
 	}
 }
 
-// attrs 是日志中操作、范围、token 指纹和过期时间的字段（过期时间未知时不记）。
 func (r *Registry) attrs(key Key, scope Scope, token string, expires time.Time) []any {
 	attrs := append(r.scopeAttrs(key, scope), "token_fingerprint", Fingerprint(token))
 	if !expires.IsZero() {

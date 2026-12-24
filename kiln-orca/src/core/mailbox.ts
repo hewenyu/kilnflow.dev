@@ -11,95 +11,36 @@ import { canon } from './reclaim.js';
 import { Redactor } from './redact.js';
 import { sleep } from './kiln.js';
 
-// 连接器在 Orca 中的身份（PLAN #33.4）：orchestration 命令要求调用方是一个 Orca 终端，连接器在 Orca 外运行，
-// 所以在数据目录中建一个空仓库 kiln-orca，注册到 Orca，在其中建一个终端作为邮箱，用它的句柄建 Run 并发出命令。
-// 所有主 Agent 的 worker_done 都到这个邮箱：一个循环读取并落盘（inbox/<dispatch>.json），等待某个 dispatch 的执行从落盘的
-// 消息中取。Agent 的提问不由人回答，回复让它用 kiln-orca task 与 Kiln 交互。
-//
-// Orca 的 check 返回一批消息即标记为已处理（不再等确认）。为了崩溃、响应丢失都不丢消息：每次 check 之前先把请求（带
-// --retry-request 的 UUID 和全部参数）存进 mailbox.json，这一批全部处理完（落盘、回复成功）之前不发下一次 check；重启后
-// 用存下的请求重发，Orca 重放同一批，再处理一遍（落盘覆盖写、重复回复无害）。
-//
-// 保证邮箱可用（ensure）的决策表。平时只查终端在不在；Run 只在 Orca 拒绝时查（check 被拒绝为 consumer_fenced、
-// run_not_found，或者 worker-start 被拒绝为 run_not_found：runLost），查的办法就是让邮箱终端 run-use 接管它：
-//
-// | 邮箱终端 | Run | 动作 |
-// |---|---|---|
-// | 存活 | 没有被拒绝过 | 沿用 |
-// | 存活 | 被拒绝过：run-use 成功（可接管，或者被别的终端占用：接管回来） | 沿用 |
-// | 存活 | 被拒绝过：run-use 报告 run_not_found | 在这个终端上 run-create，换新 Run（见下） |
-// | 不存活（进程已经结束、句柄失效）或者没有记录 | 有记录 | 新建终端，run-use 接管原来的 Run；run_not_found 时在新终端上 run-create |
-// | 不存活或者没有记录 | 没有记录 | 新建终端，run-create |
-// | 查询失败（连不上 Orca、结果未知） | — | 原样抛出，稍后重试（不重建：不能断定终端已经不在） |
-// | 任何 | run-use、run-create 失败（run_not_found 以外） | 原样抛出，稍后重试；已经新建的终端记在内存中，重试时沿用 |
-//
-// 存活按 orca.ts 的 terminalUsable：Orca 查得到、进程还在（connected）。没有界面窗格（orphaned）的终端照样存活——Orca 界面
-// 没有接管它、窗口关着、界面为它的标签另起了终端时都是这样，它照样能 run-use、check；把它当作不在会让每次检查都新建一个
-// 终端，旧的还连着、一直留在 Orca 中。换了新终端之后，旧的那个（Orca 还查得到、在邮箱仓库中、标题是邮箱）关掉
-// （terminal close），关不掉只记日志。
-//
-// 多余的邮箱终端（sweep，连接器启动后和每小时）：邮箱仓库 <数据目录>/kiln-orca 是连接器自己的空仓库，只有它在其中建标题为
-// mailboxTitle 的终端，所以这个仓库中标题是邮箱、不是当前句柄的终端都是连接器以前建的（换新时没有关掉的、句柄在 Orca 重启后
-// 失效但进程还在的、旧版本泄漏的），关掉它们，每轮最多 maxSweepPerRound 个。别的标题的终端（有人在这个工作区中打开的）
-// 不能证明是连接器建的，不关，只在日志和 doctor 中提示人处理；别的数据目录的节点的邮箱在别的仓库中，不会被列出。
-//
-// 换新终端时旧终端上的 check：Run 一旦被新终端 run-use 接管，Orca 结束旧终端上正在等待的 check（consumer_fenced："This
-// caller is not bound to Run …, which is bound to <新终端>. Nothing changed."，实测），用旧终端新发的 check 也一样。Orca 没有
-// 交出消息，不是问题：换新的请求用新终端接着读（不记 warn、不退避）。已经交出过一批的旧请求照样能重放（实测：被别的终端
-// 接管、旧终端关闭之后，同一个请求仍重放同一批）。用当前终端发出的 check 被拒绝为 consumer_fenced 才是 Run 被别的终端占用。
-//
-// Run 换新（Orca 的编排状态被重置）：旧 Run 中的消息再也收不到。没处理完的 check 是旧 Run 的，Orca 不能再重放，丢弃；在途
-// attempt 的 Agent 是在旧 Run 中启动的，它们的 dispatch 多半也随重置没有了，由 attempt 的 worker-show 兜底发现
-// （dispatch_not_found）并以 infra.orca 结束（见 attempt.ts 的 waitAndFinish）；dispatch 还在的照常由 worker-show 判断结束。
+// Orca 邮箱终端身份、消息分类与落盘（docs/spec/08-orca.md §2.2，PLAN #33.4）。
 
 export interface Identity {
   handle: string;
   runId: string;
-  /** 已经（或即将）发出、它返回的一批还没有处理完的 check。 */
+  /** 已发出或待重放的 check 请求（未处理完前不发下一次 check）。 */
   check?: CheckRequest;
 }
 
-/** IdentityStore 保存邮箱句柄和 Run（数据目录的 mailbox.json，只有持锁的连接器写）。 */
 export interface IdentityStore {
   load(): Promise<Identity | undefined>;
   save(id: Identity): Promise<void>;
 }
 
-/** MailboxTiming 是邮箱的等待与重试时间（测试中缩短）。 */
 export interface MailboxTiming {
-  /** 一次 check 最多等多久（每次 check 在 Orca 中留下一条请求记录，等得太短会很快占满 Orca 的记录上限）。 */
+  /** 单次 check 等待上限（每次 check 在 Orca 留下一条请求记录，过短会耗尽配额）。 */
   waitMs: number;
-  /** 失败后第一次重试的间隔，之后加倍。 */
   retryMs: number;
   maxRetryMs: number;
 }
 
 export const defaultMailboxTiming: MailboxTiming = { waitMs: 5 * 60_000, retryMs: 5_000, maxRetryMs: 60_000 };
-/** mailboxTitle 是邮箱终端的标题：清理多余的邮箱终端时据此（和所在的邮箱仓库）认出连接器建的终端。 */
 export const mailboxTitle = 'kiln-orca 邮箱';
-/** maxSweepPerRound 是每轮清理最多关闭的多余邮箱终端数（每个是一次 orca 调用；多的留到下一轮）。 */
 export const maxSweepPerRound = 50;
 const questionReply =
   '这个问题不会有人回答：Kiln 的任务没有人值守。请按任务说明自行决定，并用任务说明中的 kiln-orca task 命令与 Kiln 交互（领取、校验、交付、查询 CI）；有疑问的决定记录在报告中。确实无法继续时，按任务说明写出报告（说明受阻的原因）后发送 worker_done 结束。';
 
-// ---- 邮箱消息的分类与落盘 ----
-//
-// Orca 投递三类消息（PLAN #33.4）：worker_done 是 Agent 结束了这一轮；escalation 和 question 是 Agent 请求协调者处理。
-// escalation 中有两种要区别对待：
-// - Orca 报告 Agent 运行中断（payload.turnOutcome 为 failure，或者 stopReason 是 needs-input / exited / lost）：这一轮无法
-//   继续，即使 Agent 的进程还在，自动化任务也做不下去了。落盘一条中止记录，等待它的 attempt 按 ai.runtime 失败；
-// - 系统生命周期通知（stopReason 是 finished 或连接器不认识的其它值）：Agent 的一轮结束了，但任务可能还在继续（例如在等
-//   后台的 make test）。只记日志、不回复——回复会打扰正在等后台命令的 Agent。
-// 其余 escalation（没有这些字段的主动升级）和 question 是普通求助：没有人值守，自动回复让它自行决定。
-//
-// 致命的中止记录与 worker_done 分开落盘（inbox/<dispatch>.json、inbox/<dispatch>.abort.json），并且读取时 worker_done
-// 优先：同一批消息中两者都到（Agent 恰好先发了 worker_done、Orca 又报告了上一轮的错误）时以 worker_done 为准；写入时也
-// 先写 worker_done 再写中止记录，落盘失败的那个留在批次中重试。
-
-/** fatalStopReasons 是 Orca 的 stopReason 中表示这一轮无法继续的值（needs-input 要人在 Agent 所在的位置回答，reply 解不开）。 */
+/** Orca 致命 stopReason（needs-input 无法通过 reply 解开）。 */
 export const fatalStopReasons: ReadonlySet<string> = new Set(['needs-input', 'exited', 'lost']);
 
-/** EscalationKind 是一条 escalation 的处理方式：致命（按失败结束）、系统生命周期通知（继续等）、普通求助（自动回复）。 */
 export type EscalationKind = 'fatal' | 'system_stop' | 'ordinary';
 
 /**

@@ -66,7 +66,7 @@ func (c *Core) finishTask(ctx context.Context, tx pgx.Tx, r *Request, t *Task, r
 	if err != nil {
 		return err
 	}
-	res = keepSubmission(fin, res)
+	res = preserveSubmissionFacts(fin, res)
 	var orca []byte
 	if res.Orca != nil {
 		b, err := json.Marshal(res.Orca)

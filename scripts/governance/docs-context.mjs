@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// doc-stewardship v1.1.0
+// doc-stewardship v1.2.0
 /**
  * docs-context: compute declared minimum reading context and advisory doc-review candidates
  * from one or more path-to-doc ownership manifest fragments.
@@ -21,7 +21,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-const VERSION = '1.1.0'
+const VERSION = '1.2.0'
 const DEFAULT_MANIFEST = 'scripts/governance/docs-ownership.manifest.json'
 const GLOB_META = /[*?{}]/u
 const TOP_KEYS = new Set(['version', 'roles', 'owners'])

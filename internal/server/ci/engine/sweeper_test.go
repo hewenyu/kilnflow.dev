@@ -179,7 +179,7 @@ func TestSweep_TimeoutRightAfterRestart(t *testing.T) {
 	e.wantJobState(id, store.JobRunning)
 
 	// 宽限期过后照常判定
-	e.eng.timeoutsFrom.Store(time.Now().Add(-time.Second).UnixNano())
+	e.eng.timeoutsFromUnixNano.Store(time.Now().Add(-time.Second).UnixNano())
 	if changed, err := e.eng.sweepTimeouts(e.ctx, "超时"); err != nil || !changed {
 		t.Fatalf("宽限期过后 sweepTimeouts = %v, %v，应判定超时", changed, err)
 	}

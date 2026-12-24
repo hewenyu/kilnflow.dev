@@ -86,6 +86,7 @@ lint-docs:
 	$(GOVERNANCE)/verify-agent-notes.mjs
 	$(GOVERNANCE)/verify-md-links.mjs --exclude '.claude/skills/**' --exclude '.agents/skills/**'
 	$(GOVERNANCE)/docs-context.mjs --check
+	$(GOVERNANCE)/ratchet-baseline.mjs
 
 fmt:
 	$(GOLANGCI_LINT) fmt ./...

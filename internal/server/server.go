@@ -124,17 +124,13 @@ type Server struct {
 	// 没有配置 GitHub App 时为 nil。
 	gitCred *gitcred.Registry
 	// ai 是 AI 领域的核心（请求、任务、调度、生命周期，PLAN #30.6），reviews 规划 AI 审计，aiDev 是 AI 开发。
-	ai      *ai.Core
-	reviews *review.Reviews
-	aiDev   *aidev.Service
-	// admin 执行管理操作（CLI 和 Dashboard 共用），dashboard 是 Web 界面。
+	ai        *ai.Core
+	reviews   *review.Reviews
+	aiDev     *aidev.Service
 	admin     *admin.Service
 	dashboard *web.Dashboard
-	// retention 按保留策略清理过程数据（日志、产物等，PLAN #10.3）。
 	retention *retention.Collector
-	// ops 是同步操作（AI 规划）的生命周期门闩：信号退出、HTTP 异常退出与 Close 都先停止接纳并取消在途操作，
-	// 再等在途操作结束、关闭数据库（审计后的修正）。
-	ops *opGate
+	ops       *opGate
 }
 
 // New 连接数据库、执行迁移并初始化 Server。
@@ -520,9 +516,7 @@ func (s *Server) Close() {
 	s.db.Close()
 }
 
-// checkSelf 判断 login 是否是本 App 的 bot 账号，同时返回 App 身份是否已经加载。启动时没能读取 App 信息时，之后在事件
-// 处理中懒加载（成功后缓存，失败后按 appRetryInterval 重试）：读到之前 ready 为假，调用方必须保留现场、稍后重试——绝不能
-// 把“还不知道作者是谁”当成“不是本 App”，否则会删掉合法的待核验证据、误转工作项、丢掉归属。
+// checkSelf 判断 login 是否为本 App 的 bot 账号；App 身份尚未加载时 ready 为 false。
 func (s *Server) checkSelf(login string) (self, ready bool) {
 	app := s.appNow()
 	if app == nil {
@@ -531,13 +525,12 @@ func (s *Server) checkSelf(login string) (self, ready bool) {
 	return strings.EqualFold(login, app.BotLogin), true
 }
 
-// isSelf 判断 login 是否是本 App 的 bot 账号（只关心结果；身份未就绪时为 false）。规则见 checkSelf。
 func (s *Server) isSelf(login string) bool {
 	self, _ := s.checkSelf(login)
 	return self
 }
 
-// appSlug 返回 App 的 slug（未知时为空）。只读缓存：不触发后台请求，轮询它不会拉起懒加载。
+// appSlug 只读缓存，不触发懒加载。
 func (s *Server) appSlug() string {
 	if app := s.app.Load(); app != nil {
 		return app.Slug
@@ -621,8 +614,7 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-// Run 启动后台循环和 HTTP 服务，直到 ctx 结束。返回前先停止接纳并取消进行中的同步规划，再停止后台循环并等它们退出；
-// 数据库要等 Close 里等完在途同步操作后才关闭（审计后的修正）。
+// Run 启动后台循环和 HTTP 服务，直到 ctx 结束；返回前先停止接纳并取消进行中的同步规划，再等待后台循环退出。
 func (s *Server) Run(ctx context.Context) error {
 	if err := s.engine.ExtendLeasesOnStartup(ctx); err != nil {
 		return err

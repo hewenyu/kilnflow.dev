@@ -46,61 +46,23 @@ import type { Toolchain } from './toolchain.js';
 import { attemptComment, kindText, reclaimTarget, reclaimWorkspace, worktreeName } from './reclaim.js';
 import type { SkillProvisioner } from './skill.js';
 
-// 一次 AI 任务（attempt）的执行（PLAN #33.4）：领取即 running；准备仓库和测试服务；在 Orca 中启动主 Agent（启动幂等键
-// 先写入 journal）；心跳续约、接收取消；等待 worker_done；校验并提交结果。Agent 用 kiln-orca task 与 Kiln 交互，
-// 这些命令由 tool() 处理。连接器退出时不停止 Orca 中的 Agent：重启后按 journal 恢复，继续等待；节点被吊销时（revoke）
-// 与租约失效相同，停止 Agent、不提交。
-//
-// 结束分三步，每一步的产物先写入 journal：确定结论（verdict）→ 推送交付、checkpoint → 记下要提交的请求（complete）→ 提交。
-// 恢复时有 complete 就只重发它，有 verdict 就只重做推送、checkpoint，都没有才重新等待、校验（这之前没有任何副作用）。
-//
-// 并发规则（rec 的读写）：主流程（run）和 Agent 的工具调用（tool，来自本机 socket，随时可能到达）都在 await 两侧读写
-// this.rec。规则只有两条：
-// 1. 写 rec 的每一段都是同步的，写完调用 save()：Journal 在调用时同步取快照、同一个 attempt 的写入按调用顺序完成，
-//    所以磁盘上最终是最新的状态，旧快照不会覆盖新状态。
-// 2. 工具调用只写 claim、selectNote、claimReply（重试时重放的回复）和 done（task done 的请求 id），并且彼此串行；主流程在确定结论之前（Agent 结束、
-//    或者因停止而结束等待时）先关闭工具（closeTools：之后到达或排队中的调用一律回复"已经停止"），再等正在进行的调用
-//    结束（其中的重试等待被停止信号打断）。之后主流程读到的 claim、selectNote 就是最终的：领取成功与取消同时发生时结论一定按"已领取"处理（推
-//    checkpoint），正在进行的调用也不会被截断成一半。
-// 主流程自己写 stage、binding、services、baseCommit、verdict、complete，工具调用只读其中的 binding。
-// run 中意料之外的错误（例如 journal 写不进去）由 abandon 处理：不丢下 Orca 中可能还在运行的 Agent。
-//
-// 终端的释放（PLAN #33.4）：Agent 结束（worker_done 或自己退出）、确认停止之后，以及 Orca 报告启动失败而已经建了 dispatch
-// 时，都用 worker-release 回收它的终端（工作区随后回收，见下）。释放是与业务结果分开的清理责任（release）：结果未知时记进
-// journal（rec.release），业务流程照常；结束时只剩它的记录为 releasing，由节点重试（不占容量，见 Node）。
-//
-// 工作区的回收（PLAN #33.10，reclaim.ts，审计和开发相同）：结果已经了结（提交被 Server 确认，或者已经失效）之后，在 journal
-// 中记下回收的责任（rec.reclaim），Agent 确认停止、终端确认释放之后删除这次执行在 Orca 中的工作区和临时检出。结束时先
-// 回收一次；没有完成（或者还要等停止、释放）时由节点重试（不占容量）。结果没有确认提交、意料之外的错误放弃执行时不回收
-// （工作区留作诊断，由历史残留的周期清理兜底）。开发的交付、checkpoint 在提交结果之前已经推送并用 ls-remote 确认，回收在
-// 提交结果被确认之后，所以恢复时（journal 在 finishing）重发请求、重做推送都不会遇到已经回收的工作区；没有推送的改动
-// （推送失败、失效、吊销）照样回收，日志写明（reclaim.ts 的 reportUnpushed）。
+// AI 任务 attempt 的执行状态机、恢复与清理（docs/spec/08-orca.md §2.3–2.4，PLAN #33.4、#33.10）。
 
 export const maxReportBytes = 1 << 20;
-/** taskTmpDir 是任务目录中给 Agent 写临时文件的子目录，与 Server 的 aiprompt.DirTmp 一致（prompt 中写的是它）。 */
+/** 与 Server aiprompt.DirTmp 保持同步。 */
 export const taskTmpDir = 'tmp';
 const maxReselect = 3;
 const maxProgressText = 200;
 const settledGraceChecks = 2;
-/**
- * execEnvCmd 是 kiln-orca task exec 向连接器要环境变量设置的命令：回复 {"env": ToolchainEnv | null, "git": ExecGit | null}，
- * 任务没有工具链时 env 为 null，仓库地址不是 HTTP(S) 时 git 为 null（见 credentials.ts 的 execGitEnv）。exec 本身在 CLI 进程中
- * 运行 Agent 的命令（继承它的终端和工作目录），不经过连接器。
- */
+/** kiln-orca task exec 查询工具链与 git 环境设置的本机命令名。 */
 export const execEnvCmd = 'exec-env';
-/** gitExecDir 是任务目录中 git exec 镜像的父目录（见 gitexec.ts）。 */
 export const gitExecDir = 'git-exec';
-/**
- * credentialAttempts：签发凭据最多尝试的次数。同一个操作只在 Server 明确回答没有签发时重试（serverDeclined）；连接器自己的
- * 操作（准备仓库、推送）签发失败、结果不明时换新的操作重来，同样最多这么多次（withGit）。
- */
+/** 凭据签发最多重试次数（仅 Server 明确未签发或连接器自发操作可重试）。 */
 export const credentialAttempts = 5;
-/** stoppedReply 是停止或开始结束之后给 Agent 工具调用的回复。 */
 const stoppedReply = { code: 1, output: '这个任务已经停止或正在结束（取消、超时、失效或 Agent 已经结束），不要再继续。' };
 
-/** defaultLeaseTtlMs 是 Server 未下发 leaseTtlSeconds 时的默认 AI 租约时长（与 Server KILN_AI_LEASE_TTL 默认值一致）。 */
+/** 与 Server KILN_AI_LEASE_TTL 默认值保持同步。 */
 export const defaultLeaseTtlMs = 5 * 60_000;
-/** maxDisconnectMarginMs 是本地断连停止期限相对 Server 租约的有界余量上限（不延长 Server 端提交资格）。 */
 export const maxDisconnectMarginMs = 15_000;
 /** disconnectMarginRatio 是本地断连余量占租约的比例（与 maxDisconnectMarginMs 取较小值）。 */
 const disconnectMarginRatio = 0.1;

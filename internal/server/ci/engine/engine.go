@@ -69,12 +69,10 @@ type Engine struct {
 	log    *slog.Logger
 	ended  func(ctx context.Context, attemptID int64)
 	// reconcile 见 Deps.ReconcileGitCred。
-	reconcile func(ctx context.Context, running func(ctx context.Context, ids []int64) ([]int64, error)) error
-	// timeoutsFrom 是 sweeper 开始判定超时的时间（Unix 纳秒），由 ExtendLeasesOnStartup 设置；0 表示立即判定。
-	timeoutsFrom atomic.Int64
+	reconcile            func(ctx context.Context, running func(ctx context.Context, ids []int64) ([]int64, error)) error
+	timeoutsFromUnixNano atomic.Int64
 }
 
-// New 返回 Engine。
 func New(cfg Config, d Deps) *Engine {
 	if cfg.SweepInterval <= 0 {
 		cfg.SweepInterval = defaultSweepInterval
@@ -528,8 +526,9 @@ func (e *Engine) nextState(j *cistore.Job, res AttemptResult) (store.JobState, s
 		return store.JobTimedOut, "超时"
 	case store.OutcomeCancelled:
 		return store.JobCancelled, "已取消"
+	case store.OutcomeInfraError:
+	default:
 	}
-	// infra_error / lost
 	switch {
 	case j.CancelRequested:
 		return store.JobCancelled, "已取消"

@@ -374,9 +374,7 @@ type gitOp struct {
 	err     error
 }
 
-// needsClose 判断关闭操作时要不要向 Server 关闭（调用方持有锁）：发出过签发请求、并且没有按约定确定不需要关闭
-// （gitOpSettled）。签发还在途时要关闭（只带 op，迟到的 token 由 issue 吊销）。
-func (o *gitOp) needsClose() bool {
+func (o *gitOp) needsCloseLocked() bool {
 	return o.ready != nil && (o.err == nil || !gitOpSettled(o.err))
 }
 
@@ -509,10 +507,13 @@ func (c *gitChannel) open(conn net.Conn, br *bufio.Reader, m gitMsg) {
 	c.ops[o.id] = o
 	c.mu.Unlock()
 	if err := reply(conn, gitReply{Op: o.id}); err == nil && conn.SetReadDeadline(time.Time{}) == nil {
-		// 传输包装之后不再发送任何内容：读到 EOF（或出错）即连接关闭
-		_, _ = io.Copy(io.Discard, br)
+		waitConnClosed(br)
 	}
 	c.closeOp(o)
+}
+
+func waitConnClosed(r io.Reader) {
+	_, _ = io.Copy(io.Discard, r)
 }
 
 // credential 回答 credential helper 的请求：只回答仍打开、协议 / 主机 / 路径与批准的仓库一致的操作；第一次要时签发，
@@ -577,7 +578,7 @@ func (c *gitChannel) issue(o *gitOp) {
 	}
 }
 
-// closeOp 关闭操作（只关闭一次）：按 needsClose 向 Server 关闭并吊销已收到的 token。
+// closeOp 关闭操作（只关闭一次）：按 needsCloseLocked 向 Server 关闭并吊销已收到的 token。
 func (c *gitChannel) closeOp(o *gitOp) {
 	c.mu.Lock()
 	if o.closed {
@@ -586,7 +587,7 @@ func (c *gitChannel) closeOp(o *gitOp) {
 	}
 	o.closed = true
 	delete(c.ops, o.id)
-	need, tok, exp := o.needsClose(), o.token, o.expires
+	need, tok, exp := o.needsCloseLocked(), o.token, o.expires
 	c.mu.Unlock()
 	if need {
 		c.revoke(o.id, o.repo, tok, exp)
@@ -633,7 +634,7 @@ func (c *gitChannel) close() {
 	var pending []pendingClose
 	for _, o := range c.ops {
 		o.closed = true
-		if o.needsClose() {
+		if o.needsCloseLocked() {
 			pending = append(pending, pendingClose{op: o.id, repo: o.repo, token: o.token, expires: o.expires})
 		}
 	}

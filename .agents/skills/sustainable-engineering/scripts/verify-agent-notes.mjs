@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// sustainable-engineering v1.2.0
+// sustainable-engineering v1.3.0
 /**
  * verify-agent-notes: enforce the path-encoded layout and in-file format of Agent Notes.
  *
@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 
-const VERSION = '1.2.0'
+const VERSION = '1.3.0'
 const HELP = `Usage: node verify-agent-notes.mjs [--root <dir>] [--dir <notes-dir>] [--classes <a,b,...>]
          [--warn-words <n>] [--base <git-ref>]
 
