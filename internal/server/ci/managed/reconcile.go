@@ -74,6 +74,12 @@ func (s *Service) loadInflightPools(ctx context.Context) ([]poolBatch, error) {
 	return batches, nil
 }
 
+func (s *Service) isPoolReconciling(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reconciling[key]
+}
+
 func (s *Service) tryStartPoolReconcile(key string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -95,40 +101,95 @@ func (s *Service) reconcilePool(ctx context.Context, b poolBatch) {
 		if ctx.Err() != nil {
 			return
 		}
-		rctx, cancel := context.WithTimeout(ctx, defaultReconcileTimeout)
-		err := s.reconcileOne(rctx, b.pool, a)
-		cancel()
-		if err != nil && ctx.Err() == nil {
+		if err := s.reconcileOne(ctx, b.pool, a); err != nil && ctx.Err() == nil {
 			s.log.Warn("托管执行对账失败，下一轮再试", "pool", a.Pool, "job", a.JobID, "attempt", a.AttemptID, "err", err)
 		}
 	}
 }
 
-// reconcileAsync 按池异步触发一轮有界并发对账，跳过当前已在对账中的池，避免单个慢池阻塞其他池的周期对账与取消。
-func (s *Service) reconcileAsync(ctx context.Context, wg *sync.WaitGroup, sem chan struct{}) error {
-	batches, err := s.loadInflightPools(ctx)
-	if err != nil {
-		return err
+// reconcileQueue 是按池去重的 FIFO 对账队列：保持有界并发与同池互斥，并确保活跃池数超过并发上限时每个池都按 FIFO
+// 得到对账机会，不会被排在前面的池饿死。
+type reconcileQueue struct {
+	mu      sync.Mutex
+	order   []string
+	pending map[string]poolBatch
+	notify  chan struct{}
+}
+
+func newReconcileQueue() *reconcileQueue {
+	return &reconcileQueue{pending: map[string]poolBatch{}, notify: make(chan struct{}, 1)}
+}
+
+func (q *reconcileQueue) signal() {
+	select {
+	case q.notify <- struct{}{}:
+	default:
 	}
+}
+
+func (q *reconcileQueue) enqueue(s *Service, batches []poolBatch) {
+	q.mu.Lock()
+	added := false
 	for _, b := range batches {
-		if !s.tryStartPoolReconcile(b.key) {
+		if _, ok := q.pending[b.key]; ok {
+			q.pending[b.key] = b
+			continue
+		}
+		if s.isPoolReconciling(b.key) {
+			continue
+		}
+		q.order = append(q.order, b.key)
+		q.pending[b.key] = b
+		added = true
+	}
+	q.mu.Unlock()
+	if added {
+		q.signal()
+	}
+}
+
+func (q *reconcileQueue) dequeue(s *Service) (poolBatch, bool) {
+	q.mu.Lock()
+	var (
+		got  poolBatch
+		ok   bool
+		more bool
+	)
+	for len(q.order) > 0 {
+		key := q.order[0]
+		q.order = q.order[1:]
+		b, exists := q.pending[key]
+		delete(q.pending, key)
+		if !exists || !s.tryStartPoolReconcile(key) {
+			continue
+		}
+		got, ok = b, true
+		break
+	}
+	more = len(q.order) > 0
+	q.mu.Unlock()
+	if more {
+		q.signal()
+	}
+	return got, ok
+}
+
+func (s *Service) reconcileWorker(ctx context.Context, q *reconcileQueue) {
+	for {
+		if b, ok := q.dequeue(s); ok {
+			s.reconcilePool(ctx, b)
+			s.endPoolReconcile(b.key)
+			if ctx.Err() != nil {
+				return
+			}
 			continue
 		}
 		select {
-		case sem <- struct{}{}:
-		default:
-			s.endPoolReconcile(b.key)
-			continue
+		case <-ctx.Done():
+			return
+		case <-q.notify:
 		}
-		wg.Go(func() {
-			defer func() {
-				<-sem
-				s.endPoolReconcile(b.key)
-			}()
-			s.reconcilePool(ctx, b)
-		})
 	}
-	return nil
 }
 
 // Reconcile 用平台的观察推进在途的托管 attempt（只看越过预留、还没有结束的）：补上提交时没拿到的平台标识，把取消传给平台，
@@ -189,13 +250,17 @@ func (s *Service) reconcileOne(ctx context.Context, p *Pool, a *inflight) error 
 	}
 	var cancelErr error
 	if a.CancelRequested && a.ExternalID != "" {
-		cancelErr = prov.Cancel(ctx, a.ExternalID)
+		cctx, cancel := context.WithTimeout(ctx, s.cfg.ReconcileTimeout)
+		cancelErr = prov.Cancel(cctx, a.ExternalID)
+		cancel()
 	}
 	tag := a.SubmitTag
 	if tag == "" {
 		tag = TagFor(a.AttemptID, a.Epoch)
 	}
-	obs, err := prov.Observe(ctx, tag, a.ExternalID)
+	octx, cancel := context.WithTimeout(ctx, s.cfg.ReconcileTimeout)
+	obs, err := prov.Observe(octx, tag, a.ExternalID)
+	cancel()
 	if err != nil {
 		if cancelErr != nil {
 			return fmt.Errorf("请求平台取消：%w；观察平台上的执行：%w", cancelErr, err)

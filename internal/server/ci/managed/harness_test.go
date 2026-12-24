@@ -65,9 +65,10 @@ type fakeProvider struct {
 	builds     map[string]*fakeBuild
 	cancels    []string
 	observes   int
-	// onSubmit、onObserve 在对应方法开始/返回之前调用（不持锁）。
+	// onSubmit、onObserve、onCancel 在对应方法开始/返回之前调用（不持锁）。
 	onSubmit  func(context.Context, Submission)
 	onObserve func()
+	onCancel  func(context.Context, string) error
 }
 
 func newFakeProvider() *fakeProvider { return &fakeProvider{builds: map[string]*fakeBuild{}} }
@@ -106,9 +107,12 @@ func (f *fakeProvider) Submit(ctx context.Context, s Submission) (Submitted, err
 	return Submitted{ExternalID: "b-" + s.Tag, URL: "https://console.example.com/b-" + s.Tag}, nil
 }
 
-func (f *fakeProvider) Observe(_ context.Context, tag, externalID string) (Observation, error) {
+func (f *fakeProvider) Observe(ctx context.Context, tag, externalID string) (Observation, error) {
 	if f.onObserve != nil {
 		f.onObserve()
+	}
+	if err := ctx.Err(); err != nil {
+		return Observation{}, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -126,11 +130,19 @@ func (f *fakeProvider) Observe(_ context.Context, tag, externalID string) (Obser
 	return Observation{State: StateAbsent}, nil
 }
 
-func (f *fakeProvider) Cancel(_ context.Context, externalID string) error {
+func (f *fakeProvider) Cancel(ctx context.Context, externalID string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.cancels = append(f.cancels, externalID)
-	return f.cancelErr
+	hook := f.onCancel
+	err := f.cancelErr
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, externalID)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // set 设置 tag 对应的执行在平台上的状态。

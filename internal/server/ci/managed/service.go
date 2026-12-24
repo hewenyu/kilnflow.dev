@@ -58,6 +58,7 @@ type Config struct {
 	// MasterKey 解密池的平台凭据。
 	MasterKey         []byte
 	ReconcileInterval time.Duration
+	ReconcileTimeout  time.Duration
 	SubmitTimeout     time.Duration
 	AbsentAfter       time.Duration
 	RejectPause       time.Duration
@@ -107,6 +108,7 @@ func New(cfg Config, d Deps) *Service {
 		}
 	}
 	def(&cfg.ReconcileInterval, defaultReconcileInterval)
+	def(&cfg.ReconcileTimeout, defaultReconcileTimeout)
 	def(&cfg.SubmitTimeout, defaultSubmitTimeout)
 	def(&cfg.AbsentAfter, defaultAbsentAfter)
 	def(&cfg.RejectPause, defaultRejectPause)
@@ -303,17 +305,25 @@ func (s *Service) runDispatch(ctx context.Context) {
 func (s *Service) runReconcile(ctx context.Context) {
 	tick := time.NewTicker(s.cfg.ReconcileInterval)
 	defer tick.Stop()
-	sem := make(chan struct{}, maxReconcilePools)
+	q := newReconcileQueue()
 	var wg sync.WaitGroup
+	for range maxReconcilePools {
+		wg.Go(func() { s.reconcileWorker(ctx, q) })
+	}
 	defer wg.Wait()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if err := s.reconcileAsync(ctx, &wg, sem); err != nil && ctx.Err() == nil {
-				s.log.Error("托管执行对账失败", "err", err)
+			batches, err := s.loadInflightPools(ctx)
+			if err != nil {
+				if ctx.Err() == nil {
+					s.log.Error("托管执行对账失败", "err", err)
+				}
+				continue
 			}
+			q.enqueue(s, batches)
 		}
 	}
 }

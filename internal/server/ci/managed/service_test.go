@@ -3,6 +3,7 @@ package managed
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync/atomic"
@@ -1424,6 +1425,83 @@ func TestReconcileSlowPoolDoesNotBlockOtherPool(t *testing.T) {
 	}
 	if slowCountWhileBlocked != 1 {
 		t.Fatalf("慢池在对账未结束前被并发重入：calls=%d", slowCountWhileBlocked)
+	}
+}
+
+// TestReconcileMorePoolsThanLimitFairness：活跃托管池数超过并发上限（maxReconcilePools = 8）时，去重 FIFO 队列确保
+// 排在后面的池（第 9 个池）也能及时收到取消与终态确认，不会被前 8 个池持续抢占饿死。
+func TestReconcileMorePoolsThanLimitFairness(t *testing.T) {
+	h := newHarness(t)
+	for i := range maxReconcilePools {
+		key := fmt.Sprintf("p%02d", i)
+		h.savePool(func(p *Pool) { p.Key = key })
+		h.addJob(func(s *workflow.Spec) { s.Pool = key })
+	}
+	lastKey := fmt.Sprintf("p%02d", maxReconcilePools)
+	h.savePool(func(p *Pool) {
+		p.Key = lastKey
+		p.Config = []byte(`{"project":"` + testNextProject + `"}`)
+	})
+	lastJob := h.addJob(func(s *workflow.Spec) { s.Pool = lastKey })
+	h.dispatch()
+
+	h.exec(`UPDATE jobs SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, lastJob, store.CancelByUser)
+	h.next.set(h.job(lastJob).tag(), Observation{State: StateEnded, End: EndCancelled})
+
+	// 前 8 个池每轮短暂占满并发名额（略短于对账周期），确认第 9 个池仍在有限轮次内获得对账并收敛
+	h.prov.onObserve = func() { time.Sleep(15 * time.Millisecond) }
+
+	h.svc.cfg.ReconcileInterval = 25 * time.Millisecond
+	ctx, cancel := context.WithCancel(h.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.svc.runReconcile(ctx)
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if h.job(lastJob).State == store.JobCancelled {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	got := h.job(lastJob)
+	h.next.mu.Lock()
+	cancels := len(h.next.cancels)
+	h.next.mu.Unlock()
+	cancel()
+	<-done
+
+	if got.State != store.JobCancelled || cancels == 0 {
+		t.Fatalf("超过并发上限的第 9 个池未获得对账与取消：state=%s cancels=%d", got.State, cancels)
+	}
+}
+
+// TestReconcileCancelTimeoutStillObserves：Cancel 耗尽自身的 ReconcileTimeout 时，Observe 仍拥有独立超时去查询平台，
+// 确认构建已结束后正常收敛并释放槽位。
+func TestReconcileCancelTimeoutStillObserves(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.dispatch()
+	s := h.job(id)
+
+	h.exec(`UPDATE jobs SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, id, store.CancelByUser)
+	h.prov.set(s.tag(), Observation{State: StateEnded, End: EndCancelled})
+	h.prov.onCancel = func(ctx context.Context, _ string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	h.svc.cfg.ReconcileTimeout = 40 * time.Millisecond
+
+	h.reconcile()
+	got := h.job(id)
+	if got.State != store.JobCancelled || got.Outcome != string(store.OutcomeCancelled) || got.HasToken {
+		t.Fatalf("Cancel 超时后 Observe 应使用独立超时收敛终态：job = %+v", got)
+	}
+	if h.prov.observes != 1 {
+		t.Fatalf("observes = %d，期望 1", h.prov.observes)
 	}
 }
 
