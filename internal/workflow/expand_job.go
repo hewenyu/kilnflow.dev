@@ -148,7 +148,7 @@ func (x *expander) expandJob(j *Job, combo map[string]any, order []string) (*Pla
 	if err := in.err(); err != nil {
 		return nil, err
 	}
-	spec.Secrets = cx.secrets.Names()
+	spec.Secrets = ReferencedSecrets(*spec)
 	x.finishJob(pj, j)
 	return pj, nil
 }

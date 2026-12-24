@@ -226,6 +226,7 @@ func randomJobs(rng *rand.Rand, now time.Time, q *fakeQuotas) []*cistore.Job {
 			exec = workflow.ExecutorHost
 			if rng.IntN(2) == 0 {
 				sp.Secrets = []string{"TOKEN"}
+				sp.Env = map[string]string{"TOKEN": "${{ secrets.TOKEN }}"}
 			}
 		}
 		if rng.IntN(6) == 0 {

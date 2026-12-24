@@ -58,7 +58,7 @@
 | `inputs` | `workflow_dispatch` 输入，其他事件为空串 | 是               |
 | `vars` | 规划时按 `environment > 仓库 > 账号` 合并读取；`environment` 名称本身含表达式时，矩阵先展开且此时只含账号/仓库级 `vars` | 是               |
 | `kiln` | `workspace`（规划期不展开，保持占位符至 Runner 替换）、`commit_time`（commit committer Unix 秒）；不可用于 `if`/`name`/`environment` | `workspace` 占位符、`commit_time` 值 |
-| `secrets` | 仅允许用于 `env`、`signing`、`release.images[].username/password`、`release.uploads[].token`（其中密码/token/证书密钥必须引用 secret；`release.npm` 禁止写凭据） | 否（仅按名称占位）       |
+| `secrets` | 仅允许用于 `env`、`signing`、`release.images[].username/password`、`release.uploads[].token`（其中密码/token/证书密钥必须引用 secret；`release.npm` 禁止写凭据）。job 的 `env` 覆盖同名 workflow `env` 后，只统计覆盖后仍留在生效定义里的引用 | 否（仅按名称占位）       |
 
 * **表达式子集**：支持字面量、属性访问、比较与逻辑运算、括号，以及 `contains`/`startsWith`/`endsWith`/`format`/`join`/`toJSON`/`fromJSON`（单个表达式上限 21,000 字节）；不支持 `hashFiles` 与状态函数。
 * **`SOURCE_DATE_EPOCH`**：默认固定 `315532800`；需真实提交时间显式设 `${{ kiln.commit_time }}`（进入 action key）。

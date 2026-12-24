@@ -55,7 +55,7 @@ func RequirementsOf(j *cistore.Job) Requirements {
 	r := Requirements{
 		Platform: j.Platform, Executor: j.Executor, Pool: j.Spec.Pool,
 		Resources: store.Resources{CPU: j.Spec.CPU, Memory: j.Spec.MemoryBytes},
-		Exclusive: j.Executor == workflow.ExecutorHost && len(j.Spec.Secrets) > 0,
+		Exclusive: j.Executor == workflow.ExecutorHost && len(workflow.ReferencedSecrets(j.Spec)) > 0,
 	}
 	for _, c := range []struct {
 		need bool

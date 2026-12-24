@@ -27,6 +27,7 @@ import (
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/actionkey"
+	"github.com/hewenyu/kilnflow.dev/internal/bytesize"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	"github.com/hewenyu/kilnflow.dev/internal/rpcerr"
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
@@ -396,6 +397,26 @@ func TestExecuteTimeout(t *testing.T) {
 	}
 	if el := time.Since(start); el > 15*time.Second {
 		t.Errorf("超时后用了 %s 才结束", el)
+	}
+}
+
+// 步骤在超时后还要一段时间才退出时，现场里的已进行时间仍是超时发生时的值。
+func TestExecuteTimeoutSceneAtDeadline(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	r := newTestRunner(t, fs)
+	spec := hostJob(1, bash("slow", "trap 'sleep 2; exit 1' TERM\nsleep 30"))
+	spec.TimeoutSeconds = 1
+	got, log := runJob(t, r, fs, spec)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_TIMED_OUT, classTimeout)
+	if !strings.Contains(got.Message, "slow") {
+		t.Errorf("超时结果没有保留当时的步骤：%q", got.Message)
+	}
+	if strings.Contains(got.Message, "已进行 3s") || strings.Contains(got.Message, "已进行 4s") || strings.Contains(got.Message, "已进行 5s") {
+		t.Errorf("超时现场把等待退出的时间算进了已进行时间：%q", got.Message)
+	}
+	if !strings.Contains(got.Message, "已进行 ") {
+		t.Errorf("超时现场没有已进行时间：%q", got.Message)
 	}
 }
 
@@ -1403,8 +1424,12 @@ func TestExecuteRuntimeDownloadTimeout(t *testing.T) {
 	if strings.Contains(got.Message, "context deadline exceeded") {
 		t.Errorf("超时结果把取消错误写成了根因：%s", got.Message)
 	}
-	if !strings.Contains(log, "尚未安装") || !strings.Contains(log, "已下载") {
-		t.Errorf("日志没有 runtime 准备或下载进度：\n%s", log)
+	wantGot := "已下载 " + bytesize.Format(8*32<<10)
+	if !strings.Contains(got.Message, wantGot) {
+		t.Errorf("超时现场没有实际下载量 %q：%s", wantGot, got.Message)
+	}
+	if !strings.Contains(log, "尚未安装") || !strings.Contains(log, wantGot) {
+		t.Errorf("日志没有 runtime 准备或实际下载进度：\n%s", log)
 	}
 	if n := strings.Count(log, "已下载"); n > 2 {
 		t.Errorf("下载进度日志没有节流：%d 行\n%s", n, log)
@@ -1448,6 +1473,9 @@ func TestExecuteRuntimeDownloadWaitsForHeaders(t *testing.T) {
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_TIMED_OUT, classTimeout)
 	if !strings.Contains(got.Message, "下载发行包") || strings.Contains(got.Message, "获取元信息") {
 		t.Errorf("等待响应头时的超时现场应是下载阶段：%s", got.Message)
+	}
+	if !strings.Contains(got.Message, "已下载 0 B") || !strings.Contains(got.Message, "总大小未知") {
+		t.Errorf("等待响应头时下载量应为 0 且总大小未知：%s", got.Message)
 	}
 	if !strings.Contains(log, "下载发行包") {
 		t.Errorf("日志没有进入下载阶段：\n%s", log)

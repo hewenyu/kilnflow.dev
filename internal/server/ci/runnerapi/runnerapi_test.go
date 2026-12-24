@@ -508,6 +508,7 @@ func TestService_FetchCredentials(t *testing.T) {
 	h.setSecret(store.ScopeRepo, repo, "UNUSED", "x")
 	id := h.addJob(h.addRun(repo), func(j *jobRow) {
 		j.spec.Environment, j.spec.Secrets = "prod", []string{"A", "B", "C"}
+		j.spec.Env = map[string]string{"A": "${{ secrets.A }}", "B": "${{ secrets.B }}", "C": "${{ secrets.C }}"}
 	})
 	ref := r.mustAcquire(1, 1)[0].Ref
 	resp, err := h.client.FetchCredentials(t.Context(), withAuth(r.token, &runnerv1.FetchCredentialsRequest{Ref: ref}))
@@ -555,6 +556,7 @@ func TestService_FetchCredentials_rechecksEnvironment(t *testing.T) {
 			h.setSecret(store.ScopeEnvironment, envID, "TOKEN", "env-token")
 			h.addJob(h.addRun(repo), func(j *jobRow) {
 				j.spec.Environment, j.spec.Secrets = "prod", []string{"TOKEN"}
+				j.spec.Env = map[string]string{"TOKEN": "${{ secrets.TOKEN }}"}
 			})
 			ref := r.mustAcquire(1, 1)[0].Ref
 			if tc.change != "" {

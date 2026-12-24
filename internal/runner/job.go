@@ -105,7 +105,20 @@ func (j *job) run(parent context.Context) {
 		<-hbDone
 	}()
 
+	sceneDone := make(chan struct{})
+	go func() {
+		defer close(sceneDone)
+		<-tctx.Done()
+		if errors.Is(context.Cause(tctx), errTimeout) {
+			j.timeoutScene = formatTimeoutScene(j.prog.snapshot())
+		}
+	}()
+
 	res := j.execute(tctx)
+	if context.Cause(tctx) == nil {
+		tcancel()
+	}
+	<-sceneDone
 	// 进入收尾：心跳之后只续约，stale / cancelled 不会再变化，也不会再写日志
 	j.hbMu.Lock()
 	j.finishing = true

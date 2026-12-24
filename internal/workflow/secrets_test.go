@@ -1,0 +1,69 @@
+package workflow
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestExpandOverrideDropsUnusedSecret(t *testing.T) {
+	src := `on: push
+env:
+  TOKEN: ${{ secrets.PROD }}
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      TOKEN: local
+    steps:
+      - run: test "$TOKEN" = local
+  keep:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      TOKEN: local
+    steps:
+      - run: echo hi
+        env:
+          OTHER: ${{ secrets.PROD }}
+`
+	p := mustExpand(t, src, ctx())
+	check := planJob(t, p, "check")
+	if check.Spec.Env["TOKEN"] != "local" {
+		t.Fatalf("env = %v", check.Spec.Env)
+	}
+	if len(check.Spec.Secrets) != 0 {
+		t.Errorf("覆盖后的 job 仍收集 secret：%v", check.Spec.Secrets)
+	}
+	keep := planJob(t, p, "keep")
+	if !slices.Equal(keep.Spec.Secrets, []string{"PROD"}) {
+		t.Errorf("步骤仍引用时 Secrets = %v", keep.Spec.Secrets)
+	}
+
+	bot := ctx()
+	bot.SenderIsBot = true
+	bp := mustExpand(t, src, bot)
+	if got := planJob(t, bp, "check").SkipReason; got != "" {
+		t.Errorf("覆盖后的 job 被 Bot 规则跳过：%q", got)
+	}
+	if got := planJob(t, bp, "keep").SkipReason; got == "" {
+		t.Error("仍引用 secret 的 job 在 Bot 触发时没有跳过")
+	}
+}
+
+func TestReferencedSecretsIgnoresStaleList(t *testing.T) {
+	spec := Spec{
+		Env:     map[string]string{"TOKEN": "local"},
+		Secrets: []string{"PROD"},
+		Steps:   []StepSpec{{Env: map[string]string{"OTHER": "${{ secrets.STEP }}"}}},
+		Signing: &Signing{Certificates: []SigningCertificate{{P12: "${{ secrets.P12 }}", Password: "${{ secrets.P12_PASSWORD }}"}}},
+		Release: &Release{
+			Images:  []ImageTarget{{Username: "bot", Password: "${{ secrets.REG }}"}},
+			Uploads: []UploadTarget{{Token: "${{ secrets.SITE }}"}},
+		},
+	}
+	want := []string{"P12", "P12_PASSWORD", "REG", "SITE", "STEP"}
+	if got := ReferencedSecrets(spec); !slices.Equal(got, want) {
+		t.Errorf("ReferencedSecrets = %v，期望 %v", got, want)
+	}
+}

@@ -29,6 +29,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/runnerauth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/runnerprogress"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 
 	"github.com/hewenyu/kilnflow.dev/internal/rpcerr"
 )
@@ -193,12 +194,13 @@ func (s *Service) credentialJob(ctx context.Context, runnerID int64, ref *runner
 
 // secrets 返回 job 引用的 secret（environment 级覆盖仓库级，仓库级覆盖账号级）。
 func (s *Service) secrets(ctx context.Context, c *credentialJob) (map[string]string, error) {
-	got, err := store.SecretsFor(ctx, s.db, s.cfg.MasterKey, c.repo, c.env, c.job.Spec.Secrets)
+	names := workflow.ReferencedSecrets(c.job.Spec)
+	got, err := store.SecretsFor(ctx, s.db, s.cfg.MasterKey, c.repo, c.env, names)
 	if err != nil {
 		return nil, err
 	}
 	var missing []string
-	for _, name := range c.job.Spec.Secrets {
+	for _, name := range names {
 		if _, ok := got[name]; !ok {
 			missing = append(missing, name)
 		}

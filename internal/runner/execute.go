@@ -44,7 +44,6 @@ func (j *job) execute(ctx context.Context) (res *jobResult) {
 	writeAttemptMeta(dirs.root, attemptMeta{RepoID: j.spec.GetSource().GetRepoId(), JobID: j.spec.JobId})
 	e := &execution{j: j, dirs: dirs}
 	defer func() {
-		j.timeoutScene = formatTimeoutScene(j.prog.snapshot())
 		e.cleanup(ctx, res)
 	}()
 

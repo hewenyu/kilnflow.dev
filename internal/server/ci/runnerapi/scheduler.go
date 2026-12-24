@@ -406,7 +406,7 @@ func (s *Service) buildJobSpec(ctx context.Context, q store.Querier, j *cistore.
 		JobKey:           j.JobKey,
 		DisplayName:      j.DisplayName,
 		Workflow:         run.Workflow,
-		SecretNames:      sp.Secrets,
+		SecretNames:      workflow.ReferencedSecrets(sp),
 		Repositories:     sp.Repositories,
 		Signing:          signingSpec(sp.Signing),
 	}

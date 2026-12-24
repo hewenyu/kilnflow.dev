@@ -145,6 +145,7 @@ func TestService_FetchSecrets(t *testing.T) {
 	h.setSecret(store.ScopeRepo, g.app, "UNUSED", "x")
 	jobID := h.addJob(h.addRun(g.app), func(j *jobRow) {
 		j.spec.Environment, j.spec.Secrets, j.spec.Repositories = "prod", []string{"A"}, []string{"tester/lib"}
+		j.spec.Env = map[string]string{"A": "${{ secrets.A }}"}
 	})
 	r := h.enrollRunner()
 	ref := r.mustAcquire(1, 1)[0].Ref
@@ -182,6 +183,7 @@ func TestService_FetchSecrets_missing(t *testing.T) {
 	repo := h.addRepo()
 	h.addJob(h.addRun(repo), func(j *jobRow) {
 		j.spec.Secrets = []string{"MISSING_TOKEN"}
+		j.spec.Env = map[string]string{"T": "${{ secrets.MISSING_TOKEN }}"}
 	})
 	ref := r.mustAcquire(1, 1)[0].Ref
 	resp, err := h.client.FetchSecrets(t.Context(), withAuth(r.token, &runnerv1.FetchSecretsRequest{Ref: ref}))

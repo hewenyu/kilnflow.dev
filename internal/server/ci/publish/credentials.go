@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
 // 跨 target 共用的发布凭据：解密 secret、npm token、secret 引用模板的替换。集中在这里，镜像、npm、上传、GitHub
@@ -69,12 +70,13 @@ func (w *Worker) publishCredentials(ctx context.Context, pj *publishJob, withNpm
 	if err != nil {
 		return nil, nil, err
 	}
-	creds, err := store.ResolveSecrets(ctx, w.db, w.cfg.MasterKey, pj.src, env, j.Spec.Secrets)
+	names := workflow.ReferencedSecrets(j.Spec)
+	creds, err := store.ResolveSecrets(ctx, w.db, w.cfg.MasterKey, pj.src, env, names)
 	if err != nil {
 		return nil, nil, err
 	}
 	var missing []string
-	for _, n := range j.Spec.Secrets {
+	for _, n := range names {
 		if _, ok := creds[n]; !ok {
 			missing = append(missing, n)
 		}
@@ -83,7 +85,7 @@ func (w *Worker) publishCredentials(ctx context.Context, pj *publishJob, withNpm
 		return nil, nil, fmt.Errorf("secret %s 没有配置（kiln secret set）", strings.Join(missing, "、"))
 	}
 	detail := map[string]any{
-		"job_id": j.ID, "run_id": pj.run.ID, "repo": pj.src.FullName(), "ref": pj.run.Ref, "environment": j.Spec.Environment, "secrets": j.Spec.Secrets,
+		"job_id": j.ID, "run_id": pj.run.ID, "repo": pj.src.FullName(), "ref": pj.run.Ref, "environment": j.Spec.Environment, "secrets": names,
 	}
 	var npmCreds *store.NpmCredentials
 	if withNpm {

@@ -27,7 +27,7 @@ func TestService_Acquire_claim(t *testing.T) {
 	r := h.enrollRunner()
 	id := h.pendingJob(func(j *jobRow) {
 		j.spec.Secrets = []string{"TOKEN"}
-		j.spec.Env = map[string]string{"A": "1"}
+		j.spec.Env = map[string]string{"A": "1", "TOKEN": "${{ secrets.TOKEN }}"}
 	})
 	before := time.Now()
 	resp, err := r.h.client.Acquire(t.Context(), withAuth(r.token, &runnerv1.AcquireRequest{State: r.state, MaxJobs: 1, RequestId: "req-claim"}))
@@ -349,6 +349,7 @@ func TestService_Acquire_exclusiveHostJob(t *testing.T) {
 			j.spec.Executor, j.spec.Platform, j.priority = workflow.ExecutorHost, "darwin/arm64", priority
 			if secret {
 				j.spec.Secrets = []string{"TOKEN"}
+				j.spec.Env = map[string]string{"TOKEN": "${{ secrets.TOKEN }}"}
 			}
 		}
 	}
