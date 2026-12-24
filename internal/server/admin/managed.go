@@ -74,7 +74,7 @@ func (s *Service) ListManagedPools(ctx context.Context) ([]*apiv1.ManagedPool, [
 	}
 	out := make([]*apiv1.ManagedPool, 0, len(list))
 	for _, p := range list {
-		out = append(out, s.managedPoolMsg(p))
+		out = append(out, s.managedPoolMsg(ctx, p))
 	}
 	return out, s.managed.ProviderNames(), nil
 }
@@ -130,7 +130,7 @@ func (s *Service) SetManagedPool(ctx context.Context, m *apiv1.ManagedPool, cred
 	if saved == nil {
 		return nil, nil
 	}
-	return s.managedPoolMsg(saved), nil
+	return s.managedPoolMsg(ctx, saved), nil
 }
 
 // DeleteManagedPool 删除一个托管池；不存在时返回 *PoolNotFoundError，还有没结束的执行时返回 managed.ErrInUse。
@@ -147,10 +147,10 @@ func (s *Service) DeleteManagedPool(ctx context.Context, key, actor string) erro
 	return err
 }
 
-func (s *Service) managedPoolMsg(p *managed.Pool) *apiv1.ManagedPool {
+func (s *Service) managedPoolMsg(ctx context.Context, p *managed.Pool) *apiv1.ManagedPool {
 	return &apiv1.ManagedPool{
 		Key: p.Key, Provider: p.Provider, Enabled: p.Enabled, Platforms: p.Platforms, Capabilities: p.Capabilities,
 		Cpu: p.PerJob.CPU, MemoryBytes: p.PerJob.Memory, MaxConcurrent: int32(p.MaxConcurrent), MonthlyMinutes: int32(p.MonthlyMinutes), //nolint:gosec // G115：两者保存时已限制在 int32 范围内（来自 int32 的请求字段）
-		Config: string(p.Config), UsedSeconds: p.UsedSeconds, Unavailable: s.managed.Status(p), UpdatedAt: p.UpdatedAt.Unix(),
+		Config: string(p.Config), UsedSeconds: p.UsedSeconds, Unavailable: s.managed.Status(ctx, p), UpdatedAt: p.UpdatedAt.Unix(),
 	}
 }

@@ -466,8 +466,8 @@ func TestBudgetMonthBoundary(t *testing.T) {
 			WHERE id=$1`, sPrev.AttemptID)
 
 		p, err := GetPool(h.ctx, h.db, testPool)
-		if err != nil || p.UsedSeconds != 0 || h.svc.Status(p) != "" {
-			t.Fatalf("上月结束不应计入本月：used=%v status=%q err=%v", p.UsedSeconds, h.svc.Status(p), err)
+		if err != nil || p.UsedSeconds != 0 || h.svc.Status(h.ctx, p) != "" {
+			t.Fatalf("上月结束不应计入本月：used=%v status=%q err=%v", p.UsedSeconds, h.svc.Status(h.ctx, p), err)
 		}
 
 		cross := h.addJob()
@@ -488,7 +488,7 @@ func TestBudgetMonthBoundary(t *testing.T) {
 		if math.Abs(p.UsedSeconds-360) > 1e-6 {
 			t.Fatalf("跨月执行本月用量 = %v，期望 360", p.UsedSeconds)
 		}
-		if status := h.svc.Status(p); !strings.Contains(status, "预算已用完") {
+		if status := h.svc.Status(h.ctx, p); !strings.Contains(status, "预算已用完") {
 			t.Fatalf("超出预算后状态 = %q，期望包含预算已用完", status)
 		}
 	})
@@ -1134,8 +1134,8 @@ func TestMaxTimeoutBoundary(t *testing.T) {
 			t.Fatalf("超限 job %d：state=%s skip=%q，期望保持 pending 且提示 1425 分钟上限", id, state, skip)
 		}
 	}
-	if p, err := GetPool(h.ctx, h.db, testPool); err != nil || h.svc.Status(p) != "" {
-		t.Fatalf("超限 job 不应暂停池：status=%q err=%v", h.svc.Status(p), err)
+	if p, err := GetPool(h.ctx, h.db, testPool); err != nil || h.svc.Status(h.ctx, p) != "" {
+		t.Fatalf("超限 job 不应暂停池：status=%q err=%v", h.svc.Status(h.ctx, p), err)
 	}
 }
 
@@ -1223,8 +1223,8 @@ func TestStaleRejectedDoesNotPauseRotatedPool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.PausedUntil != nil || h.svc.Status(p) != "" {
-		t.Fatalf("旧凭据迟到的拒绝不应暂停已轮换新凭据的池：paused=%v status=%q lastErr=%q", p.PausedUntil, h.svc.Status(p), p.LastError)
+	if p.PausedUntil != nil || h.svc.Status(h.ctx, p) != "" {
+		t.Fatalf("旧凭据迟到的拒绝不应暂停已轮换新凭据的池：paused=%v status=%q lastErr=%q", p.PausedUntil, h.svc.Status(h.ctx, p), p.LastError)
 	}
 	if n := h.prov.submitCount(); n != 2 {
 		t.Fatalf("旧提交被拒但不暂停池后，应立即用新凭据重试提交：submits=%d", n)
@@ -1805,6 +1805,9 @@ func TestProviderInitFailureMarksPoolUnavailableAndReleases(t *testing.T) {
 	}
 	if why := pools[0].Unusable(); !strings.Contains(why, "初始化 Provider 失败") || !pools[0].StructuralUnavailable {
 		t.Fatalf("Provider 初始化失败应标记为结构性不可用：unusable=%q structural=%v", why, pools[0].StructuralUnavailable)
+	}
+	if row, err := GetPool(h.ctx, h.db, testPool); err != nil || h.svc.Status(h.ctx, row) != pools[0].Unusable() {
+		t.Fatalf("Status 应与调度快照 Unusable 一致：status=%q unusable=%q err=%v", h.svc.Status(h.ctx, row), pools[0].Unusable(), err)
 	}
 
 	// 超限任务（1440m > 1425m）反复派发：既不被预留也不耗尽重试，且重启前预留被释放回 pending（attempt_count 复原）

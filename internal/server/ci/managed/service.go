@@ -685,9 +685,8 @@ func (s *Service) finishWith(ctx context.Context, r scheduler.Reservation, extID
 	return nil
 }
 
-// Status 返回池现在不接 job 的原因（空表示可以接）。
-func (s *Service) Status(p *Pool) string {
-	_, known := s.factories[p.Provider]
-	snap := p.snapshot(known, time.Now())
+// Status 返回池现在不接 job 的原因（空表示可以接），与调度快照使用同一套初始化与时限检查。
+func (s *Service) Status(ctx context.Context, p *Pool) string {
+	snap := s.poolSnapshot(ctx, s.db, p, time.Now())
 	return snap.Unusable()
 }

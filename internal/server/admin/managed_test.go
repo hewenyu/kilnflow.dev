@@ -289,3 +289,27 @@ func TestManagedPoolConcurrentDelete(t *testing.T) {
 		t.Fatalf("并发删除结果 ok=%d notFound=%d audits=%d（errs=%v），期望 1/1/1", okCount, notFoundCount, audits, errs)
 	}
 }
+
+func TestManagedPoolListReportsProviderInitFailure(t *testing.T) {
+	e := newEnv(t)
+	e.withManaged()
+	if _, err := e.svc.SetManagedPool(e.ctx, poolMsg(), []byte("cred"), "alice"); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟重启后 Provider 初始化失败（例如持久化配置不再通过校验或主密钥不匹配）
+	e.svc.managed = managed.New(managed.Config{PublicURL: "https://kiln.example.com", MasterKey: testMasterKey}, managed.Deps{
+		DB: e.db, Engine: e.svc.engine, Hub: e.svc.hub, Log: slog.New(slog.DiscardHandler),
+		Providers: map[string]managed.Factory{
+			testPoolProvider: func(json.RawMessage, []byte) (managed.Provider, error) {
+				return nil, errors.New("配置校验失败")
+			},
+		},
+	})
+	pools, _, err := e.svc.ListManagedPools(e.ctx)
+	if err != nil || len(pools) != 1 {
+		t.Fatalf("ListManagedPools：%v %+v", err, pools)
+	}
+	if !strings.Contains(pools[0].Unavailable, "初始化 Provider 失败") || !strings.Contains(pools[0].Unavailable, "配置校验失败") {
+		t.Fatalf("列表应展示 Provider 初始化失败原因：unavailable=%q", pools[0].Unavailable)
+	}
+}

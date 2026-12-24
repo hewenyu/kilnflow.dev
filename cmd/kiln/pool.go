@@ -64,6 +64,9 @@ func (a *app) pool(ctx context.Context, args []string) error {
 			if cred, err = readSmallFile(*credentialFile); err != nil {
 				return err
 			}
+			if len(cred) == 0 {
+				return usageErrorf("--credential 文件为空：%s（如要保留已有凭据请省略 --credential）", *credentialFile)
+			}
 		}
 		set = &apiv1.SetManagedPoolRequest{Credential: cred, Pool: &apiv1.ManagedPool{
 			Key: *key, Provider: *provider, Enabled: !*disabled, Platforms: splitList(*platform), Capabilities: splitList(*capability),

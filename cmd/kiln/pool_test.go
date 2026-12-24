@@ -134,3 +134,24 @@ func TestPoolSetIntBounds(t *testing.T) {
 		MaxConcurrent: 2147483647, MonthlyMinutes: 2147483647, Config: `{}`,
 	}})
 }
+
+// TestPoolSetEmptyCredentialRejected：显式传入零字节的 --credential 文件时应在发 RPC 前报错，
+// 不能静默发送空字节串被 Server 解释为保留旧凭据。
+func TestPoolSetEmptyCredentialRejected(t *testing.T) {
+	cfg, f, _ := loggedIn(t)
+	dir := t.TempDir()
+	configFile, emptyCred := filepath.Join(dir, "pool.json"), filepath.Join(dir, "empty.json")
+	if err := os.WriteFile(configFile, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(emptyCred, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runApp(t, cfg, "", poolSetArgs("--config", configFile, "--credential", emptyCred)...)
+	if got.code != exitUsage || !strings.Contains(got.stderr, "--credential 文件为空") {
+		t.Fatalf("显式空凭据文件应返回用法错误：code=%d stderr=%q", got.code, got.stderr)
+	}
+	if n := len(f.requests("SetManagedPool")); n != 0 {
+		t.Fatalf("不应发出 SetManagedPool 请求，实际 %d 次", n)
+	}
+}
