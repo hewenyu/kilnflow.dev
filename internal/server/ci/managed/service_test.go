@@ -1905,7 +1905,7 @@ func TestSubmitLockWaitDoesNotConsumeAbsentWindow(t *testing.T) {
 		)`).Scan(&waiting); err != nil {
 			close(releaseLock)
 			<-submitDone
-			t.Fatal(err)
+			t.Fatalf("查询锁等待：%v（lockErr=%v）", err, <-lockErr)
 		}
 		if waiting {
 			break
@@ -1915,7 +1915,7 @@ func TestSubmitLockWaitDoesNotConsumeAbsentWindow(t *testing.T) {
 	if !waiting {
 		close(releaseLock)
 		<-submitDone
-		t.Fatal("submit 事务未进入等待池锁状态")
+		t.Fatalf("submit 事务未进入等待池锁状态（lockErr=%v）", <-lockErr)
 	}
 
 	// 持锁时长超过 AbsentAfter，确保若用 now() 记录 submitted_at 会立即超出可见性窗口
@@ -1936,5 +1936,118 @@ func TestSubmitLockWaitDoesNotConsumeAbsentWindow(t *testing.T) {
 	s := h.job(id)
 	if s.State != store.JobRunning || s.Phase != string(cistore.PhaseUnknown) || s.Outcome != "" || s.Attempts != 1 || !h.tokenValid(token) {
 		t.Fatalf("等锁后首次对账仍在可见性窗口内，不应按不存在结束重排：%+v tokenValid=%v", s, h.tokenValid(token))
+	}
+}
+
+// TestMarkStartedLockWaitDoesNotInflateMonthlyUsage：MarkStarted 在取得行锁后用同一次 clock_timestamp()
+// 写入 attempts.exec_started_at、jobs.started_at 和 run_reruns.started_at，等锁时间不计入托管池月用量。
+func TestMarkStartedLockWaitDoesNotInflateMonthlyUsage(t *testing.T) {
+	h := newHarness(t)
+	h.savePool(func(p *Pool) {
+		p.MaxConcurrent = 2
+		p.MonthlyMinutes = 1
+	})
+
+	// 先完成一次执行，把当月已用时长固定为 59.5 秒（距离 1 分钟预算还差 0.5 秒）
+	first := h.addJob()
+	h.dispatch()
+	h.start(first)
+	if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+		runs, err := cistore.LockRunsOfJob(h.ctx, tx, first)
+		if err != nil {
+			return err
+		}
+		j, err := cistore.GetJob(h.ctx, tx, first, true)
+		if err != nil {
+			return err
+		}
+		return h.eng.FinishAttempt(h.ctx, tx, j, engine.AttemptResult{Outcome: store.OutcomeSucceeded}, runs)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`UPDATE attempts
+		SET exec_started_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '1 minute',
+			finished_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '1 minute 59.5 seconds'
+		WHERE id=$1`, h.job(first).AttemptID)
+
+	second := h.addJob()
+	h.dispatch()
+
+	// 先对 second 加行锁，确认 MarkStarted 进入锁等待后再持续持锁 0.8 秒（超过剩余 0.5 秒预算）
+	lockHeld := make(chan struct{})
+	releaseLock := make(chan struct{})
+	lockErr := make(chan error, 1)
+	go func() {
+		lockErr <- h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+			var locked int64
+			if err := tx.QueryRow(h.ctx, `SELECT id FROM jobs WHERE id=$1 FOR UPDATE`, second).Scan(&locked); err != nil {
+				return err
+			}
+			close(lockHeld)
+			<-releaseLock
+			return nil
+		})
+	}()
+	<-lockHeld
+
+	startErr := make(chan error, 1)
+	go func() { startErr <- h.startErr(second) }()
+
+	waitDeadline := time.Now().Add(2 * time.Second)
+	waiting := false
+	for time.Now().Before(waitDeadline) {
+		if err := h.db.QueryRow(h.ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE datname=current_database() AND wait_event_type='Lock'
+		)`).Scan(&waiting); err != nil {
+			close(releaseLock)
+			t.Fatalf("查询锁等待：%v（lockErr=%v, startErr=%v）", err, <-lockErr, <-startErr)
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !waiting {
+		close(releaseLock)
+		t.Fatalf("MarkStarted 事务未进入等待行锁状态（lockErr=%v, startErr=%v）", <-lockErr, <-startErr)
+	}
+
+	time.Sleep(800 * time.Millisecond)
+	var releaseAt time.Time
+	if err := h.db.QueryRow(h.ctx, `SELECT clock_timestamp()`).Scan(&releaseAt); err != nil {
+		close(releaseLock)
+		t.Fatalf("读取释放锁时间：%v（lockErr=%v, startErr=%v）", err, <-lockErr, <-startErr)
+	}
+	close(releaseLock)
+	if err := <-lockErr; err != nil {
+		t.Fatalf("持锁事务：%v（startErr=%v）", err, <-startErr)
+	}
+	if err := <-startErr; err != nil {
+		t.Fatal(err)
+	}
+
+	var execStartedAt, jobStartedAt, rerunStartedAt time.Time
+	if err := h.db.QueryRow(h.ctx, `SELECT a.exec_started_at, j.started_at, rr.started_at
+		FROM jobs j
+		JOIN attempts a ON a.id=j.current_attempt_id
+		JOIN run_reruns rr ON rr.run_id=j.run_id AND rr.rerun=j.rerun
+		WHERE j.id=$1`, second).Scan(&execStartedAt, &jobStartedAt, &rerunStartedAt); err != nil {
+		t.Fatal(err)
+	}
+	if execStartedAt.Before(releaseAt) || jobStartedAt.Before(releaseAt) {
+		t.Fatalf("开始时间早于释放锁时刻（把等锁时间算进了执行时长）：exec=%s job=%s release=%s", execStartedAt, jobStartedAt, releaseAt)
+	}
+	if !execStartedAt.Equal(jobStartedAt) || !execStartedAt.Equal(rerunStartedAt) {
+		t.Fatalf("exec_started_at / jobs.started_at / run_reruns.started_at 应写入同一时刻：exec=%s job=%s rerun=%s",
+			execStartedAt, jobStartedAt, rerunStartedAt)
+	}
+
+	p, err := GetPool(h.ctx, h.db, testPool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := h.svc.Status(h.ctx, p); status != "" || p.UsedSeconds >= 60 {
+		t.Fatalf("刚开始执行不应因等锁时间触发预算耗尽：used=%.3fs status=%q", p.UsedSeconds, status)
 	}
 }

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -58,9 +59,12 @@ func (e *Engine) MarkStarted(ctx context.Context, tx pgx.Tx, jobID, attemptID, e
 	if j.State != store.JobRunning || j.Epoch != epoch || j.CurrentAttemptID == nil || *j.CurrentAttemptID != attemptID {
 		return ErrStale
 	}
-	var pool string
-	err = tx.QueryRow(ctx, `UPDATE attempts SET phase='running', exec_started_at=now() WHERE id=$1 AND epoch=$2 AND managed_pool IS NOT NULL
-		AND phase IN ('reserved', 'submitting', 'queued', 'unknown') AND outcome IS NULL RETURNING managed_pool`, attemptID, epoch).Scan(&pool)
+	var (
+		pool      string
+		startedAt time.Time
+	)
+	err = tx.QueryRow(ctx, `UPDATE attempts SET phase='running', exec_started_at=clock_timestamp() WHERE id=$1 AND epoch=$2 AND managed_pool IS NOT NULL
+		AND phase IN ('reserved', 'submitting', 'queued', 'unknown') AND outcome IS NULL RETURNING managed_pool, exec_started_at`, attemptID, epoch).Scan(&pool, &startedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrStale
 	}
@@ -71,14 +75,14 @@ func (e *Engine) MarkStarted(ctx context.Context, tx pgx.Tx, jobID, attemptID, e
 	if j.CancelRequested && j.Reason != nil {
 		reason = *j.Reason
 	}
-	if err := tx.QueryRow(ctx, `UPDATE jobs SET started_at=now(), lease_expires_at=NULL, reason=$2 WHERE id=$1 RETURNING started_at`,
-		j.ID, reason).Scan(&j.StartedAt); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE jobs SET started_at=$3, lease_expires_at=NULL, reason=$2 WHERE id=$1`,
+		j.ID, reason, startedAt); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE run_reruns SET started_at=coalesce(started_at, now()) WHERE run_id=$1 AND rerun=$2`, j.RunID, j.Rerun); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE run_reruns SET started_at=coalesce(started_at, $3) WHERE run_id=$1 AND rerun=$2`, j.RunID, j.Rerun, startedAt); err != nil {
 		return err
 	}
-	j.Reason, j.LeaseExpiresAt = &reason, nil
+	j.StartedAt, j.Reason, j.LeaseExpiresAt = &startedAt, &reason, nil
 	return cicheck.EnqueueJob(ctx, e.outbox, tx, j)
 }
 

@@ -63,8 +63,8 @@ const (
 	secondsPerMinute = 60
 	poolCols         = `p.key, p.provider, p.enabled, p.platforms, p.capabilities, p.cpu, p.memory_bytes, p.max_concurrent, p.monthly_minutes,
 		p.config, p.paused_until, p.last_error, p.updated_at,
-		coalesce((SELECT sum(greatest(0, extract(epoch FROM coalesce(a.finished_at, now()) - greatest(a.exec_started_at, m.start))))
-			FROM attempts a, (SELECT date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start) m
+		coalesce((SELECT sum(greatest(0, extract(epoch FROM coalesce(a.finished_at, m.now_ts) - greatest(a.exec_started_at, m.start))))
+			FROM attempts a, (SELECT ts AS now_ts, date_trunc('month', ts AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start FROM (SELECT clock_timestamp() AS ts) t) m
 			WHERE a.managed_pool=p.key AND a.exec_started_at IS NOT NULL AND (a.finished_at IS NULL OR a.finished_at > m.start)), 0)::float8`
 )
 

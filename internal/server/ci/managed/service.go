@@ -568,7 +568,7 @@ func (s *Service) finishRejected(ctx context.Context, p *Pool, r scheduler.Reser
 		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE ci_managed_pools SET paused_until=now()+make_interval(secs => $2), last_error=$3 WHERE key=$1 AND updated_at=$4`,
+		tag, err := tx.Exec(ctx, `UPDATE ci_managed_pools SET paused_until=clock_timestamp()+make_interval(secs => $2), last_error=$3 WHERE key=$1 AND updated_at=$4`,
 			p.Key, s.cfg.RejectPause.Seconds(), rejected.Error(), p.UpdatedAt)
 		if err != nil {
 			return err
@@ -658,7 +658,7 @@ func (s *Service) finishWith(ctx context.Context, r scheduler.Reservation, extID
 		}
 		var started bool
 		var seconds float64
-		if err := tx.QueryRow(ctx, `SELECT exec_started_at IS NOT NULL, coalesce(extract(epoch FROM now() - exec_started_at), 0)::float8
+		if err := tx.QueryRow(ctx, `SELECT exec_started_at IS NOT NULL, coalesce(extract(epoch FROM clock_timestamp() - exec_started_at), 0)::float8
 			FROM attempts WHERE id=$1`, r.AttemptID).Scan(&started, &seconds); err != nil {
 			return err
 		}
