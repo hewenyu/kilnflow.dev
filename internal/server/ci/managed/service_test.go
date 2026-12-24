@@ -1780,3 +1780,56 @@ func TestLateSubmitResponseBackfillsExternalIDAndURL(t *testing.T) {
 			got.State, got.Outcome, got.ExternalID, extURL, wantID, wantURL)
 	}
 }
+
+// TestProviderInitFailureMarksPoolUnavailableAndReleases：冷启动后若池的 Provider 无法初始化（例如主密钥不匹配），
+// poolSnapshot 必须标记池不可用而不是放宽平台时限；超限任务保持 pending 不耗尽重试，重启前遗留的预留也在提交前复核中释放。
+func TestProviderInitFailureMarksPoolUnavailableAndReleases(t *testing.T) {
+	h := newHarness(t)
+	h.prov.maxTimeout = 24 * time.Hour
+	h.savePool()
+
+	// 在正常密钥下预留一个任务（模拟重启前尚未提交的预留）
+	reservedID := h.addJob()
+	res, err := scheduler.Reserve(h.ctx, h.svc.reserver, scheduler.Trigger{Managed: &scheduler.ManagedTrigger{Pool: testPool, Max: 1}}, nil, h.svc.prepare)
+	if err != nil || len(res.Claims) != 1 || res.Claims[0].Job.ID != reservedID {
+		t.Fatalf("预留：%v %+v", err, res.Claims)
+	}
+
+	// 模拟冷启动换了不匹配的 32 字节主密钥
+	h.restart()
+	h.svc.cfg.MasterKey = []byte("98765432109876543210987654321098")
+
+	pools, err := h.svc.Pools(h.ctx)
+	if err != nil || len(pools) != 1 {
+		t.Fatalf("Pools：%v %+v", err, pools)
+	}
+	if why := pools[0].Unusable(); !strings.Contains(why, "初始化 Provider 失败") || !pools[0].StructuralUnavailable {
+		t.Fatalf("Provider 初始化失败应标记为结构性不可用：unusable=%q structural=%v", why, pools[0].StructuralUnavailable)
+	}
+
+	// 超限任务（1440m > 1425m）反复派发：既不被预留也不耗尽重试，且重启前预留被释放回 pending（attempt_count 复原）
+	longID := h.addJob(func(s *workflow.Spec) { s.TimeoutMinutes = 1440 })
+	for range 3 {
+		retryAt, err := h.svc.Dispatch(h.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if retryAt.IsZero() {
+			t.Fatal("Provider 初始化失败时应安排恢复检查时间 retryAt")
+		}
+		h.exec(`UPDATE ci_managed_pools SET paused_until = now() - interval '1 minute' WHERE key=$1`, testPool)
+	}
+
+	if h.prov.submitCount() != 0 {
+		t.Fatalf("Provider 无法初始化时不应有任何提交：submits=%d", h.prov.submitCount())
+	}
+	for _, id := range []int64{longID, reservedID} {
+		j, err := cistore.GetJob(h.ctx, h.db, id, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.State != store.JobPending || j.AttemptCount != 0 {
+			t.Fatalf("job %d 应保持 pending 且 attempt_count=0：state=%s attempts=%d reason=%v", id, j.State, j.AttemptCount, j.Reason)
+		}
+	}
+}

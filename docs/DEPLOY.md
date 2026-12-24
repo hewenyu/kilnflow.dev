@@ -390,7 +390,7 @@ kiln pool list                # 本月用量、不可用原因
 kiln pool delete --key cloud  # 有未结束执行时拒绝
 ```
 
-`runner_image` 须按 digest 固定并与 Server 同版。`pool.json` 可选 `machine_type`（默认 `E2_STANDARD_2`，免费额度仅限此机型）及 `service_account`（须配 `logging: CLOUD_LOGGING_ONLY` 或 `logs_bucket`）。`set` 按 `--key` 覆盖，省略 `--credential` 保留原密钥；有在途执行时禁改 `--provider`/`--config` 或换其他账号密钥（须先 `--disabled` 等结束），目标与账号不变时可直接用 `--credential` 轮换同账号新密钥恢复对账。
+`runner_image` 须按 digest 固定并与 Server 同版。`pool.json` 可选 `machine_type`（默认 `E2_STANDARD_2`，免费额度仅限此机型）及 `service_account`（须配 `logs_bucket`，或 `logging` 设 `CLOUD_LOGGING_ONLY`/`NONE` 且不设 `logs_bucket`）。`set` 按 `--key` 覆盖，省略 `--credential` 保留原密钥；有在途执行时禁改 `--provider`/`--config` 或换其他账号密钥（须先 `--disabled` 等结束），目标与账号不变时可直接用 `--credential` 轮换同账号新密钥恢复对账。
 
 - 一次性新机器：不支持失败保留工作区，源码/runtime/镜像均重拉（Docker Hub 匿名拉取易限流）。
 - Cloud Build 上限 24h，扣 15m 余量后仅接 `timeout-minutes ≤ 1425`；超限保持 `pending` 等自有 Runner。

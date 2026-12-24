@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -156,6 +157,11 @@ func TestKilnDockerImagePlan(t *testing.T) {
 				t.Fatal(p.Diags)
 			}
 			var platforms, imageKeys []string
+			wantDockerfiles := map[string]string{
+				"image":  "deploy/Dockerfile",
+				"runner": "deploy/runner.Dockerfile",
+			}
+			usedDockerfiles := map[string]string{}
 			for _, j := range p.Jobs {
 				if _, ok := dockerImages[j.JobID]; !ok {
 					continue
@@ -172,6 +178,7 @@ func TestKilnDockerImagePlan(t *testing.T) {
 				if len(sp.Outputs) != 1 || sp.Outputs[0].Name != "image" || sp.Outputs[0].Path != "out/image/" {
 					t.Errorf("image 应输出 OCI layout：%+v", sp.Outputs)
 				}
+				assertDockerBuildDockerfile(t, j, wantDockerfiles, usedDockerfiles)
 			}
 			slices.Sort(platforms)
 			if want := []string{"image linux/amd64", "image linux/arm64", "runner linux/amd64", "runner linux/arm64"}; !slices.Equal(platforms, want) {
@@ -214,6 +221,85 @@ func TestKilnDockerImagePlan(t *testing.T) {
 				t.Errorf("执行的发布 job %v，应为 [%s]", active, tt.publishJob)
 			}
 		})
+	}
+}
+
+// assertDockerBuildDockerfile 核对镜像构建 job 使用预期的 Dockerfile、存在对应文件，且不与其他镜像 job 误用同一文件。
+func assertDockerBuildDockerfile(t *testing.T, j *PlannedJob, want, used map[string]string) {
+	t.Helper()
+	df, err := buildkitDockerfile(j.Spec.Steps)
+	if err != nil {
+		t.Errorf("%s 解析构建 Dockerfile 失败：%v", j.Key, err)
+		return
+	}
+	if df != want[j.JobID] {
+		t.Errorf("%s 使用的 Dockerfile = %q，期望 %q", j.Key, df, want[j.JobID])
+	}
+	if prev, dup := used[df]; dup && prev != j.JobID {
+		t.Errorf("%s 与 %s 共用了同一个 Dockerfile %q", j.JobID, prev, df)
+	}
+	used[df] = j.JobID
+	if _, err := os.Stat(filepath.Join("..", "..", df)); err != nil {
+		t.Errorf("%s 指定的 Dockerfile %q 不存在：%v", j.Key, df, err)
+	}
+}
+
+// buildkitDockerfile 从 job 的 buildctl build 步骤中解析 --local dockerfile=<dir> 与 --opt filename=<name>
+// （缺省为 BuildKit 默认的 Dockerfile），返回以正斜杠拼接的有效 Dockerfile 路径。
+func buildkitDockerfile(steps []StepSpec) (string, error) {
+	for _, st := range steps {
+		if !strings.Contains(st.Run, "buildctl build") {
+			continue
+		}
+		fields := strings.Fields(strings.ReplaceAll(st.Run, "\\\n", " "))
+		var dir, filename string
+		for i := 0; i < len(fields); i++ {
+			switch fields[i] {
+			case "--local":
+				if i+1 < len(fields) {
+					if v, ok := strings.CutPrefix(fields[i+1], "dockerfile="); ok {
+						dir = strings.Trim(v, `"'`)
+					}
+					i++
+				}
+			case "--opt":
+				if i+1 < len(fields) {
+					if v, ok := strings.CutPrefix(fields[i+1], "filename="); ok {
+						filename = strings.Trim(v, `"'`)
+					}
+					i++
+				}
+			default:
+				if v, ok := strings.CutPrefix(fields[i], "--local=dockerfile="); ok {
+					dir = strings.Trim(v, `"'`)
+				} else if v, ok := strings.CutPrefix(fields[i], "--opt=filename="); ok {
+					filename = strings.Trim(v, `"'`)
+				}
+			}
+		}
+		if dir == "" {
+			return "", errors.New("buildctl build 缺少 --local dockerfile=<dir>")
+		}
+		if filename == "" {
+			filename = "Dockerfile"
+		}
+		return filepath.ToSlash(filepath.Join(dir, filename)), nil
+	}
+	return "", errors.New("未找到 buildctl build 步骤")
+}
+
+func TestBuildkitDockerfile(t *testing.T) {
+	t.Parallel()
+	got, err := buildkitDockerfile([]StepSpec{{Run: "buildctl build --local context=. --local dockerfile=deploy"}})
+	if err != nil || got != "deploy/Dockerfile" {
+		t.Fatalf("省略 --opt filename 应回退到 deploy/Dockerfile：got=%q err=%v", got, err)
+	}
+	got, err = buildkitDockerfile([]StepSpec{{Run: "buildctl build --local dockerfile=deploy \\\n --opt filename=runner.Dockerfile"}})
+	if err != nil || got != "deploy/runner.Dockerfile" {
+		t.Fatalf("显式 --opt filename：got=%q err=%v", got, err)
+	}
+	if _, err := buildkitDockerfile([]StepSpec{{Run: "buildctl build --local context=."}}); err == nil {
+		t.Fatal("缺少 --local dockerfile 时应报错")
 	}
 }
 

@@ -142,18 +142,25 @@ func (s *Service) Pools(ctx context.Context) ([]scheduler.ManagedPool, error) {
 }
 
 // poolSnapshot 构造池 p 的调度快照，附带 Provider 声明的平台时限上限（扣除余量）。
+// Provider 无法初始化时（例如重启后主密钥不匹配或配置损坏）标记池不可用，避免在缺失时限约束的情况下误接任务。
 func (s *Service) poolSnapshot(ctx context.Context, q store.Querier, p *Pool, now time.Time) scheduler.ManagedPool {
 	_, known := s.factories[p.Provider]
 	snap := p.snapshot(known, now)
 	if known {
-		if prov, err := s.providerWith(ctx, q, p); err == nil {
-			if limit := prov.MaxTimeout(); limit > 0 {
-				if limit <= s.cfg.TimeoutMargin {
-					snap.Unavailable = fmt.Sprintf("平台最长时限（%s）不足以容纳余量（%s）", limit, s.cfg.TimeoutMargin)
-					snap.StructuralUnavailable = true
-				} else {
-					snap.MaxTimeout = limit - s.cfg.TimeoutMargin
-				}
+		prov, err := s.providerWith(ctx, q, p)
+		if err != nil {
+			if snap.Unavailable == "" {
+				snap.Unavailable = "初始化 Provider 失败：" + err.Error()
+				snap.StructuralUnavailable = true
+			}
+			return snap
+		}
+		if limit := prov.MaxTimeout(); limit > 0 {
+			if limit <= s.cfg.TimeoutMargin {
+				snap.Unavailable = fmt.Sprintf("平台最长时限（%s）不足以容纳余量（%s）", limit, s.cfg.TimeoutMargin)
+				snap.StructuralUnavailable = true
+			} else {
+				snap.MaxTimeout = limit - s.cfg.TimeoutMargin
 			}
 		}
 	}
@@ -405,7 +412,7 @@ func (s *Service) dispatchPool(ctx context.Context, p *Pool) (time.Time, error) 
 		retryAt = earlier(retryAt, res.RetryAt)
 		switch {
 		case res.Unavailable != "":
-			return retryAt, nil
+			return earlier(retryAt, time.Now().Add(s.cfg.RejectPause)), nil
 		case res.Failed > 0 || len(res.Claims) > 0:
 			progress++
 			if progress >= maxProgressBatchesPerPool {
