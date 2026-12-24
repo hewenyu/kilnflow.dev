@@ -135,6 +135,30 @@ func (p *Pool) unavailable(known bool, now time.Time) string {
 	return ""
 }
 
+// nextUTCMonth 返回 now 之后的下一个 UTC 自然月起始时间（留 1 秒余量，确保唤醒时数据库与本机时钟均已跨月）。
+func nextUTCMonth(now time.Time) time.Time {
+	u := now.UTC()
+	return time.Date(u.Year(), u.Month()+1, 1, 0, 0, 1, 0, time.UTC)
+}
+
+// resumeAt 返回池因暂停或本月预算耗尽而不可用时，自动恢复可用的时间（零值表示无需或无法定时恢复）。
+// 同时受暂停和预算限制时取两者中较晚者。
+func (p *Pool) resumeAt(known bool, now time.Time) time.Time {
+	if !known {
+		return time.Time{}
+	}
+	var at time.Time
+	if p.PausedUntil != nil && p.PausedUntil.After(now) {
+		at = *p.PausedUntil
+	}
+	if p.MonthlyMinutes > 0 && p.UsedSeconds >= float64(p.MonthlyMinutes)*secondsPerMinute {
+		if next := nextUTCMonth(now); at.IsZero() || next.After(at) {
+			at = next
+		}
+	}
+	return at
+}
+
 func (p *Pool) snapshot(known bool, now time.Time) scheduler.ManagedPool {
 	state := scheduler.PoolReady
 	if !p.Enabled {

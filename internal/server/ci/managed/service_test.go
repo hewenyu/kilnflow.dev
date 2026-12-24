@@ -848,6 +848,137 @@ func TestRunReconcileNotBlockedBySlowSubmit(t *testing.T) {
 	}
 }
 
+// TestRunAutoResumesAfterPauseAndBudget：池因平台拒提暂停到期后，Service.Run 无需额外事件即自动定时唤醒重派；
+// 月预算耗尽时 Dispatch 也会返回下个 UTC 月初的唤醒时间。
+func TestRunAutoResumesAfterPauseAndBudget(t *testing.T) {
+	t.Run("暂停到期后自动唤醒", func(t *testing.T) {
+		h := newHarness(t)
+		h.savePool()
+		id := h.addJob()
+		h.svc.cfg.RejectPause = 200 * time.Millisecond
+		h.svc.cfg.ReconcileInterval = time.Hour
+
+		var rejected bool
+		h.prov.submitErr = &RejectedError{Err: errors.New("429 临时配额不足")}
+		h.prov.onSubmit = func(context.Context, Submission) {
+			h.prov.mu.Lock()
+			if rejected {
+				h.prov.submitErr = nil
+			} else {
+				rejected = true
+			}
+			h.prov.mu.Unlock()
+		}
+
+		ctx, cancel := context.WithCancel(h.ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			h.svc.Run(ctx)
+		}()
+
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if h.prov.submitCount() >= 2 && h.job(id).State == store.JobRunning {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		cancel()
+		<-done
+
+		if n := h.prov.submitCount(); n < 2 {
+			t.Fatalf("暂停到期后未自动恢复提交：submitCount=%d job=%+v", n, h.job(id))
+		}
+		if got := h.job(id); got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) {
+			t.Fatalf("暂停恢复后 job = %+v，期望 running/queued", got)
+		}
+	})
+
+	t.Run("预算耗尽返回下月 UTC 唤醒时间", func(t *testing.T) {
+		h := newHarness(t)
+		h.savePool(func(p *Pool) { p.MonthlyMinutes = 5 })
+		first := h.addJob()
+		h.dispatch()
+		h.start(first)
+		s := h.job(first)
+		h.prov.set(s.tag(), Observation{State: StateEnded, End: EndTimedOut})
+		h.reconcile()
+		h.exec(`UPDATE attempts SET exec_started_at = date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC',
+			finished_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '6 minutes' WHERE id=$1`, s.AttemptID)
+
+		retryAt, err := h.svc.Dispatch(h.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := nextUTCMonth(time.Now())
+		if retryAt.IsZero() || math.Abs(retryAt.Sub(want).Seconds()) > 2 {
+			t.Fatalf("预算耗尽后的 retryAt = %v，期望接近下个 UTC 月初 %v", retryAt, want)
+		}
+	})
+}
+
+// TestRunRecoversAfterSkippedLockedCandidate：并发领取事务持有候选 job 行锁并最终未领取时，托管派发返回短重试时间，
+// 锁释放后无需额外事件即可自动调度该 job。
+func TestRunRecoversAfterSkippedLockedCandidate(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+
+	tx, err := h.db.Begin(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(h.ctx) }()
+	var locked int64
+	if err := tx.QueryRow(h.ctx, `SELECT id FROM jobs WHERE id=$1 FOR UPDATE`, id).Scan(&locked); err != nil {
+		t.Fatal(err)
+	}
+
+	retryAt, err := h.svc.Dispatch(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retryAt.IsZero() || time.Until(retryAt) > time.Second {
+		t.Fatalf("候选被行锁跳过时应返回近端 retryAt，实际 = %v", retryAt)
+	}
+	if h.prov.submitCount() != 0 {
+		t.Fatalf("持锁期间不应提交：%d", h.prov.submitCount())
+	}
+
+	h.svc.cfg.ReconcileInterval = time.Hour
+	ctx, cancel := context.WithCancel(h.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.svc.Run(ctx)
+	}()
+	// 让 Run 在行锁仍被持有时至少执行一轮 Dispatch，然后不发任何 hub.All 直接释放行锁
+	time.Sleep(150 * time.Millisecond)
+	if err := tx.Commit(h.ctx); err != nil {
+		cancel()
+		<-done
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if h.prov.submitCount() == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("行锁释放后未自动重派：submitCount=%d", n)
+	}
+	if got := h.job(id); got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) {
+		t.Fatalf("job = %+v，期望 running/queued", got)
+	}
+}
+
 // TestDeleteRefusedWhileInFlight：还有没结束的执行时不能删除池（对账需要它的凭据）。
 func TestDeleteRefusedWhileInFlight(t *testing.T) {
 	h := newHarness(t)

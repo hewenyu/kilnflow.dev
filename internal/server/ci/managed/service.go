@@ -245,7 +245,7 @@ func (s *Service) runDispatch(ctx context.Context) {
 			timer *time.Timer
 		)
 		if !retryAt.IsZero() {
-			timer = time.NewTimer(time.Until(retryAt))
+			timer = time.NewTimer(max(time.Until(retryAt), 0))
 			retry = timer.C
 		}
 		select {
@@ -277,25 +277,35 @@ func (s *Service) runReconcile(ctx context.Context) {
 	}
 }
 
-// Dispatch 为每个可用的池预留并提交 job。返回为了让自有 Runner 先领取而跳过的 job 中最早可以不再跳过的时间（零值表示没有）。
+func earlier(a, b time.Time) time.Time {
+	if b.IsZero() || (!a.IsZero() && a.Before(b)) {
+		return a
+	}
+	return b
+}
+
+// Dispatch 为每个可用的池预留并提交 job。返回最早需要再次尝试派发的时间（延迟调度到期、行锁竞争短重试、或已启用池的暂停/月预算恢复；零值表示没有）。
 func (s *Service) Dispatch(ctx context.Context) (time.Time, error) {
 	pools, err := ListPools(ctx, s.db)
 	if err != nil {
 		return time.Time{}, err
 	}
 	var retryAt time.Time
+	now := time.Now()
 	for _, p := range pools {
+		if !p.Enabled {
+			continue
+		}
 		_, known := s.factories[p.Provider]
-		if !p.Enabled || p.unavailable(known, time.Now()) != "" {
+		if p.unavailable(known, now) != "" {
+			retryAt = earlier(retryAt, p.resumeAt(known, now))
 			continue
 		}
 		at, err := s.dispatchPool(ctx, p)
 		if err != nil {
 			return retryAt, fmt.Errorf("托管池 %s：%w", p.Key, err)
 		}
-		if !at.IsZero() && (retryAt.IsZero() || at.Before(retryAt)) {
-			retryAt = at
-		}
+		retryAt = earlier(retryAt, at)
 	}
 	return retryAt, nil
 }
@@ -308,7 +318,7 @@ func (s *Service) dispatchPool(ctx context.Context, p *Pool) (time.Time, error) 
 	}
 	for _, r := range left {
 		if paused := s.submit(ctx, p.Key, r); paused {
-			return time.Time{}, nil
+			return time.Now().Add(s.cfg.RejectPause), nil
 		}
 	}
 	var (
@@ -325,12 +335,10 @@ func (s *Service) dispatchPool(ctx context.Context, p *Pool) (time.Time, error) 
 		}
 		for _, c := range res.Claims {
 			if paused := s.submit(ctx, p.Key, scheduler.Reservation{JobID: c.Job.ID, AttemptID: c.AttemptID, Epoch: c.Epoch}); paused {
-				return retryAt, nil
+				return earlier(retryAt, time.Now().Add(s.cfg.RejectPause)), nil
 			}
 		}
-		if !res.RetryAt.IsZero() && (retryAt.IsZero() || res.RetryAt.Before(retryAt)) {
-			retryAt = res.RetryAt
-		}
+		retryAt = earlier(retryAt, res.RetryAt)
 		switch {
 		case res.Unavailable != "":
 			return retryAt, nil

@@ -390,7 +390,7 @@ kiln pool list                # 本月用量、停用/暂停原因
 kiln pool delete --key cloud  # 有未结束执行时拒绝
 ```
 
-`runner_image` 须按 digest 固定且与 Server 同版本。`pool.json` 可选 `machine_type`（默认 `E2_STANDARD_2`，免费额度仅限此机型）及 `service_account`（设置时须配 `logging: CLOUD_LOGGING_ONLY` 或 `logs_bucket`）。`--cpu`/`--memory` 按机型填写；`set` 整体覆盖，省去 `--credential` 保留原 key。有已提交未结束执行时不可改 `--provider`/`--config`/key，须先 `--disabled` 等待结束。
+`runner_image` 须按 digest 固定且与 Server 同版本。`pool.json` 可选 `machine_type`（默认 `E2_STANDARD_2`，免费额度仅限此机型）及 `service_account`（设置时须配 `logging: CLOUD_LOGGING_ONLY` 或 `logs_bucket`）。`--cpu`/`--memory` 按机型填写；`set` 按 `--key`（池标识）整体覆盖配置，省去 `--credential`（平台密钥文件）保留原密钥。有已提交未结束执行时不可改 `--provider`/`--config` 或换其他账号密钥（须先 `--disabled` 等其结束）；若旧密钥失效，保持 `--key`/`--provider`/`--config` 与服务账号不变，直接用 `--credential` 轮换同一账号的新密钥即可恢复对账。
 
 - 每次执行均为新机器，源码/runtime/镜像均重拉，Docker Hub 匿名拉取可能限流。
 - `--monthly-minutes` 耗尽后当月停接（估算时长，以 GCP 账单为准）；平台拒提时暂停 5 分钟。

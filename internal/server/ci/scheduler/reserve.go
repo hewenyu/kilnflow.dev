@@ -119,6 +119,9 @@ type Cursor = cistore.QueueKey
 // CandidateLimit 是一次预留（一个事务）最多考察的候选 job 数，即一页。
 const CandidateLimit = 300
 
+// skippedLockRetry 是候选页因并发事务持行锁（FOR UPDATE SKIP LOCKED）跳过了匹配 job 时的短重试间隔。
+const skippedLockRetry = 100 * time.Millisecond
+
 // candPageSQL 返回按 Cursor 翻页的条件和排序（排队顺序 cistore.QueueOrderSQL）：参数从 $n 开始，依次为 cursor 的字段
 // （第一页时都为 NULL，pageArgs）和每页的数量。pending 的 job 都有 queued_at（排队时写入）。
 func candPageSQL(n int) string {
@@ -163,6 +166,63 @@ func candidates(ctx context.Context, tx pgx.Tx, acc *accepts, after *Cursor) ([]
 	return cistore.QueryJobs(ctx, tx, candidateFilter+candPageSQL(len(args)+1), append(args, pageArgs(after, CandidateLimit)...)...)
 }
 
+// hasSkippedLocked 判断从 after 开始、符合预过滤条件 acc 的 pending 候选中，是否还有未被本次 SKIP LOCKED 取到的行
+// （被其他并发领取事务持锁）。只读不加锁，用于在锁竞争释放且无新事件时安排短退避重试。
+func hasSkippedLocked(ctx context.Context, tx pgx.Tx, acc *accepts, after *Cursor, cands []*cistore.Job) (bool, error) {
+	args := acc.filterArgs()
+	curPos := len(args) + 1
+	cond := candidateFilter + fmt.Sprintf(` AND ($%d::int IS NULL OR %s)`, curPos, cistore.QueueAfterSQL(curPos))
+	if after == nil {
+		args = append(args, make([]any, cistore.QueueKeyArgs)...)
+	} else {
+		args = append(args, after.Args()...)
+	}
+	if len(cands) > 0 {
+		ids := make([]int64, len(cands))
+		for i, j := range cands {
+			ids[i] = j.ID
+		}
+		cond += fmt.Sprintf(` AND NOT (id = ANY($%d))`, len(args)+1)
+		args = append(args, ids)
+	}
+	var exists bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE `+cond+`)`, args...).Scan(&exists)
+	return exists, err
+}
+
+// retryIfSkippedLocked 在候选页跳过了被其他事务持锁的匹配 pending 行时，把短退避时间合并进 *retryAt。
+// 托管池槽位已满时不重试（池满要等在途任务结束唤醒）。
+func retryIfSkippedLocked(ctx context.Context, tx pgx.Tx, self Resource, pools map[string]*ManagedPool, acc *accepts, after *Cursor, cands []*cistore.Job, retryAt *time.Time) error {
+	if self.Managed != nil && len(cands) == 0 {
+		if err := loadPoolLedger(ctx, tx, pools); err != nil {
+			return err
+		}
+		if !self.Managed.SlotFree() {
+			return nil
+		}
+	}
+	skipped, err := hasSkippedLocked(ctx, tx, acc, after, cands)
+	if err != nil || !skipped {
+		return err
+	}
+	at := time.Now().Add(skippedLockRetry)
+	if retryAt.IsZero() || at.Before(*retryAt) {
+		*retryAt = at
+	}
+	return nil
+}
+
+// nextOrRetryLocked 在一页候选没有选中任何 job 且未触发停止条件时，决定是翻下一页还是安排行锁竞争短退避。
+func nextOrRetryLocked(ctx context.Context, tx pgx.Tx, self Resource, pools map[string]*ManagedPool, acc *accepts, after *Cursor, cands []*cistore.Job, chosen int, stopped bool, next **Cursor, retryAt *time.Time) error {
+	if chosen > 0 || stopped {
+		return nil
+	}
+	if *next = nextCursor(cands, CandidateLimit); *next != nil {
+		return nil
+	}
+	return retryIfSkippedLocked(ctx, tx, self, pools, acc, after, cands, retryAt)
+}
+
 // filterArgs 返回 candidateFilter 的参数。
 func (a *accepts) filterArgs() []any {
 	return []any{
@@ -198,7 +258,7 @@ type Result[T any] struct {
 	// Failed 是这一页中因为 job 本身的问题（*PrepareError）被置为失败的候选数：队列因此变了，调用方要唤醒其他等待的
 	// Runner 并重新考察。
 	Failed int
-	// RetryAt 是为了让更合适的资源领取而跳过的 job 中最早可以不再跳过的时间（零值表示没有）。
+	// RetryAt 是最早应重新考察候选的时间（延迟调度到期，或因并发持行锁跳过匹配候选时的短退避；零值表示没有）。
 	RetryAt time.Time
 	// Next 不为 nil 表示这一页满了却没有选中 job：从这里继续考察下一页。
 	Next *Cursor
@@ -298,8 +358,11 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t Trigger, po
 		self, acc, maxJobs = Resource{Managed: p}, p.accepts(), t.Managed.Max
 	}
 	cands, err := candidates(ctx, tx, acc, after)
-	if err != nil || len(cands) == 0 {
+	if err != nil {
 		return err
+	}
+	if len(cands) == 0 {
+		return retryIfSkippedLocked(ctx, tx, self, pools, acc, after, nil, &res.RetryAt)
 	}
 	// 仓库并发上限和矩阵 max-parallel 是全部资源共用的配额：检查和占用期间锁住相关仓库
 	if err := lockRepoQuotas(ctx, tx, cands); err != nil {
@@ -369,10 +432,7 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t Trigger, po
 		res.Claims = append(res.Claims, Claim[T]{Job: j, AttemptID: aid, Epoch: epoch, Prepared: p})
 	}
 	res.RetryAt = sel.RetryAt
-	if len(sel.Chosen) == 0 && !stopped {
-		res.Next = nextCursor(cands, CandidateLimit)
-	}
-	return nil
+	return nextOrRetryLocked(ctx, tx, self, pools, acc, after, cands, len(sel.Chosen), stopped, &res.Next, &res.RetryAt)
 }
 
 // applyTo 把这次上报的状态（与 runnerapi 的 touchRunner 写入的相同）用到快照中触发领取的 Runner 上。必须在统计账本之前：
