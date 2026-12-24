@@ -1381,6 +1381,11 @@ func TestReconcileSlowPoolDoesNotBlockOtherPool(t *testing.T) {
 		}
 		<-releaseSlow
 	}
+	secondTag := h.job(second).tag()
+	h.next.onCancel = func(_ context.Context, _ string) error {
+		h.next.set(secondTag, Observation{State: StateEnded, End: EndCancelled})
+		return nil
+	}
 
 	h.svc.cfg.ReconcileInterval = 20 * time.Millisecond
 	ctx, cancel := context.WithCancel(h.ctx)
@@ -1399,9 +1404,8 @@ func TestReconcileSlowPoolDoesNotBlockOtherPool(t *testing.T) {
 		t.Fatal("慢池没有进入 Observe")
 	}
 
-	// 在慢池持续阻塞期间给健康池写入取消并置平台终态，确认后续对账周期仍能取消并收敛健康池
+	// 在慢池持续阻塞期间给健康池写入取消，平台在真正收到 Cancel 后才转终态，避免首轮 Observe 提前收敛误判
 	h.exec(`UPDATE jobs SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, second, store.CancelByUser)
-	h.next.set(h.job(second).tag(), Observation{State: StateEnded, End: EndCancelled})
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -1523,5 +1527,53 @@ func TestDeleteRefusedWhileInFlight(t *testing.T) {
 	}
 	if p, err := GetPool(h.ctx, h.db, testPool); err != nil || p != nil {
 		t.Fatalf("池仍然存在：%+v，err=%v", p, err)
+	}
+}
+
+// TestKeepOnFailureNotSubmittedAndReleasedOnRecheck：勾选"失败时保留工作区"的 job 不会被托管派发选中，
+// 即使在预留后的提交复核阶段发现 keep_on_failure=true 也会撤销预留，不提交给一次性平台。
+func TestKeepOnFailureNotSubmittedAndReleasedOnRecheck(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+
+	normal := h.addJob()
+	keep := h.addJob()
+	h.exec(`UPDATE jobs SET keep_on_failure=true WHERE id=$1`, keep)
+
+	h.dispatch()
+	if h.prov.submitCount() != 1 {
+		t.Fatalf("submitCount = %d，期望只提交普通任务（1）", h.prov.submitCount())
+	}
+	if s := h.job(normal); s.State != store.JobRunning || s.Phase != string(cistore.PhaseQueued) {
+		t.Fatalf("普通任务应正常提交：%+v", s)
+	}
+	keepJob, err := cistore.GetJob(h.ctx, h.db, keep, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keepJob.State != store.JobPending || keepJob.AttemptCount != 0 {
+		t.Fatalf("keep_on_failure 任务不应被派发到一次性托管池：%+v", keepJob)
+	}
+
+	// 提交前复核（unfit）：即使已有预留，发现 keep_on_failure=true 也会撤销预留并写明原因
+	recheck := h.addJob()
+	res, err := scheduler.Reserve(h.ctx, h.svc.reserver, scheduler.Trigger{Managed: &scheduler.ManagedTrigger{Pool: testPool, Max: 1}}, nil, h.svc.prepare)
+	if err != nil || len(res.Claims) != 1 || res.Claims[0].Job.ID != recheck {
+		t.Fatalf("预留 recheck：%v %+v", err, res.Claims)
+	}
+	h.exec(`UPDATE jobs SET keep_on_failure=true WHERE id=$1`, recheck)
+	c := res.Claims[0]
+	if paused := h.svc.submit(h.ctx, testPool, scheduler.Reservation{JobID: c.Job.ID, AttemptID: c.AttemptID, Epoch: c.Epoch}); paused {
+		t.Fatal("撤销预留不应暂停池")
+	}
+	if h.prov.submitCount() != 1 {
+		t.Fatalf("submit 复核不应提交 keep_on_failure 任务：submitCount=%d", h.prov.submitCount())
+	}
+	recheckJob, err := cistore.GetJob(h.ctx, h.db, recheck, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recheckJob.State != store.JobPending || recheckJob.AttemptCount != 0 || recheckJob.Reason == nil || !strings.Contains(*recheckJob.Reason, "不支持失败时保留工作区") {
+		t.Fatalf("submit 复核应撤销预留并说明原因：%+v", recheckJob)
 	}
 }

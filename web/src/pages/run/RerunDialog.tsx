@@ -7,6 +7,7 @@ import { Callout } from '../../components/Callout'
 import { Form, SubmitButton } from '../../components/Form'
 import { useLocale, useT } from '../../i18n/locale'
 import { defaultLocale, msg, translate, type Locale, type MsgKey, type Params } from '../../i18n/messages'
+import { list } from '../../lib/envelope'
 import { rerunLabel, runState } from '../../lib/format'
 import css from './RerunDialog.module.css'
 
@@ -23,6 +24,9 @@ export const rerunFormSchema = z.object({
   Effects: z.number(),
   /** 最新一次运行的产物已经按保留策略清理。 */
   Purged: z.boolean(),
+  /** 仅匹配一次性托管池的 job 名（不支持失败时保留工作区）。 */
+  ManagedOnlyFailed: list(z.string()).optional(),
+  ManagedOnlyAll: list(z.string()).optional(),
 })
 export type RerunForm = z.infer<typeof rerunFormSchema>
 
@@ -55,13 +59,21 @@ export function modeHints(f: RerunForm, locale: Locale = defaultLocale): { faile
  */
 export function RerunButton({ runID, form, current, state }: { runID: number; form: RerunForm; current: number; state: string }) {
   const [open, setOpen] = useState(false)
+  const [mode, setMode] = useState(form.Default)
   useRefreshLock(open)
   const t = useT()
   const { locale } = useLocale()
   const hints = modeHints(form, locale)
+  const managedOnly = mode === 'failed' ? (form.ManagedOnlyFailed ?? []) : (form.ManagedOnlyAll ?? [])
   return (
     <>
-      <Button leadingVisual={SyncIcon} onClick={() => setOpen(true)}>
+      <Button
+        leadingVisual={SyncIcon}
+        onClick={() => {
+          setMode(form.Default)
+          setOpen(true)
+        }}
+      >
         {t('rerun.button')}
       </Button>
       {open && (
@@ -73,25 +85,30 @@ export function RerunButton({ runID, form, current, state }: { runID: number; fo
                 {t('rerun.purged')}
               </Callout>
             )}
-            <RadioGroup name="mode">
+            <RadioGroup
+              name="mode"
+              onChange={(selected) => {
+                if (selected) setMode(selected)
+              }}
+            >
               <RadioGroup.Label>{t('rerun.which')}</RadioGroup.Label>
               <FormControl disabled={form.Retry === 0}>
-                <Radio value="failed" defaultChecked={form.Default === 'failed'} />
+                <Radio value="failed" checked={mode === 'failed'} />
                 <FormControl.Label>{t('rerun.modeFailed')}</FormControl.Label>
                 <FormControl.Caption>{hints.failed}</FormControl.Caption>
               </FormControl>
               <FormControl>
-                <Radio value="all" defaultChecked={form.Default === 'all'} />
+                <Radio value="all" checked={mode === 'all'} />
                 <FormControl.Label>{t('rerun.modeAll')}</FormControl.Label>
                 <FormControl.Caption>{hints.all}</FormControl.Caption>
               </FormControl>
               <FormControl>
-                <Radio value="all_no_cache" />
+                <Radio value="all_no_cache" checked={mode === 'all_no_cache'} />
                 <FormControl.Label>{t('rerun.modeNoCache')}</FormControl.Label>
                 <FormControl.Caption>{hints.noCache}</FormControl.Caption>
               </FormControl>
             </RadioGroup>
-            <KeepWorkspace />
+            <KeepWorkspace managedOnly={managedOnly} />
             <div className={css.actions}>
               <Button onClick={() => setOpen(false)}>{t('form.cancel')}</Button>
               <SubmitButton variant="primary" leadingVisual={SyncIcon}>
@@ -106,13 +123,17 @@ export function RerunButton({ runID, form, current, state }: { runID: number; fo
 }
 
 /** KeepWorkspace 是重跑对话框中的"失败时保留工作区"（run 和 job 的重跑共用）。 */
-export function KeepWorkspace() {
+export function KeepWorkspace({ managedOnly = [] }: { managedOnly?: string[] }) {
   const t = useT()
+  const [checked, setChecked] = useState(false)
+  const disabled = managedOnly.length > 0
   return (
-    <FormControl>
-      <Checkbox name="keep" />
+    <FormControl disabled={disabled}>
+      <Checkbox name="keep" checked={!disabled && checked} onChange={(e) => setChecked(e.target.checked)} />
       <FormControl.Label>{t('rerun.keep')}</FormControl.Label>
-      <FormControl.Caption>{t('rerun.keepHint')}</FormControl.Caption>
+      <FormControl.Caption>
+        {disabled ? t('rerun.keepManagedOnly', { jobs: managedOnly.join(t('list.enum')) }) : t('rerun.keepHint')}
+      </FormControl.Caption>
     </FormControl>
   )
 }

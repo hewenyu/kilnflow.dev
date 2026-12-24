@@ -19,6 +19,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -404,6 +405,8 @@ type jobRerun struct {
 	Publish bool
 	// Replan 是产物已经按保留策略清理、不能沿用而重新规划的其他 job 数（不计入 Kept）。
 	Replan int
+	// ManagedOnly 是本次重跑会重新执行的 job 中仅匹配一次性托管池的名称（不支持失败时保留工作区）。
+	ManagedOnly []string
 }
 
 // jobRerunFor 计算重跑 job 的说明。job 不在最新一次运行中时不能直接重跑，给出最新一次运行中同一个 job。
@@ -420,12 +423,30 @@ func (d *Dashboard) jobRerunFor(ctx context.Context, j *cistore.Job, run *cistor
 	if err != nil {
 		return nil, err
 	}
-	return newJobRerun(j, jobs, run.Purged()), nil
+	r := newJobRerun(j, jobs, run.Purged())
+	reqs := jobRerunRequirements(j, jobs, run.Purged())
+	if r.ManagedOnly, err = scheduler.ManagedOnlyJobs(ctx, d.db, reqs); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
-// newJobRerun 按 job 所在运行的全部 job 计算重跑说明；purged 表示这次运行的产物已经清理（cistore.Run.Purged）。
-func newJobRerun(j *cistore.Job, jobs []*cistore.Job, purged bool) *jobRerun {
-	down := map[int64]bool{j.ID: true}
+func jobRerunRequirements(j *cistore.Job, jobs []*cistore.Job, purged bool) []scheduler.NamedRequirement {
+	down := downstreamIDs(j.ID, jobs)
+	var reqs []scheduler.NamedRequirement
+	for _, o := range jobs {
+		if o.Kind != workflow.JobKindNormal {
+			continue
+		}
+		if o.ID == j.ID || down[o.ID] || (purged && o.ResultManifest != nil) {
+			reqs = append(reqs, scheduler.NamedRequirement{Name: o.DisplayName, Req: scheduler.RequirementsOf(o)})
+		}
+	}
+	return reqs
+}
+
+func downstreamIDs(id int64, jobs []*cistore.Job) map[int64]bool {
+	down := map[int64]bool{id: true}
 	for changed := true; changed; {
 		changed = false
 		for _, o := range jobs {
@@ -440,6 +461,12 @@ func newJobRerun(j *cistore.Job, jobs []*cistore.Job, purged bool) *jobRerun {
 			}
 		}
 	}
+	return down
+}
+
+// newJobRerun 按 job 所在运行的全部 job 计算重跑说明；purged 表示这次运行的产物已经清理（cistore.Run.Purged）。
+func newJobRerun(j *cistore.Job, jobs []*cistore.Job, purged bool) *jobRerun {
+	down := downstreamIDs(j.ID, jobs)
 	r := &jobRerun{Latest: true, Force: j.State == store.JobSucceeded, Publish: j.Kind == workflow.JobKindPublish}
 	for _, o := range jobs {
 		switch {

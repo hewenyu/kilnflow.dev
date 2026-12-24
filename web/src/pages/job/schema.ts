@@ -92,6 +92,8 @@ export const rerunSchema = z.object({
   Publish: z.boolean(),
   /** 产物已清理、不能沿用而重新规划的其他 job 数。 */
   Replan: z.number(),
+  /** 本次重跑仅匹配一次性托管池的 job 名（不支持失败时保留工作区）。 */
+  ManagedOnly: list(z.string()).optional(),
 })
 export type Rerun = z.infer<typeof rerunSchema>
 

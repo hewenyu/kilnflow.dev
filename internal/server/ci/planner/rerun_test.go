@@ -312,6 +312,62 @@ func TestRerunDelivery(t *testing.T) {
 	}
 }
 
+// TestRerunKeepOnFailureRejectsManagedOnly：勾选"失败时保留工作区"重跑时，若待执行 job 仅匹配一次性托管池，
+// 在创建新 rerun 前直接拒绝并给出提示；不勾选或存在兼容自有 Runner 时允许重跑。
+func TestRerunKeepOnFailureRejectsManagedOnly(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	const containerWF = `name: managed-only
+on:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: linux/amd64
+    container: docker.io/library/alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    steps:
+      - run: echo build
+`
+	sha := e.commit(map[string]string{wf("m.yml"): containerWF})
+	r := e.planOne(e.pushReq("refs/heads/main", sha))
+	if r.ConfigError != nil {
+		t.Fatalf("规划不应有配置错误：%s", *r.ConfigError)
+	}
+	e.finishRun(r.ID, map[string]store.JobState{"build": store.JobFailed})
+
+	// 配置仅有的 linux/amd64 托管池，没有兼容的自有 Runner
+	e.exec(`INSERT INTO ci_managed_pools (key, provider, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent, config, ciphertext, wrapped_dek)
+		VALUES ('gcp-a', 'gcp-cloudbuild', true, '{linux/amd64}', '{services,effects}', 4, 8589934592, 2, '{}', '\x00', '\x00')`)
+
+	if _, err := e.p.Rerun(e.ctx, RerunRequest{RunID: r.ID, Mode: store.RerunFailed, KeepOnFailure: true, Actor: "alice"}); err == nil || !strings.Contains(err.Error(), "仅匹配一次性托管池") || !strings.Contains(err.Error(), "build") {
+		t.Fatalf("仅匹配托管池时勾选保留工作区应拒绝：%v", err)
+	}
+	if got := e.run(r.ID); got.CurrentRerun != 0 {
+		t.Fatalf("被拒绝的重跑不应新建 rerun：current_rerun=%d", got.CurrentRerun)
+	}
+
+	// 普通重跑（不保留工作区）允许通过
+	n, err := e.p.Rerun(e.ctx, RerunRequest{RunID: r.ID, Mode: store.RerunFailed, KeepOnFailure: false, Actor: "alice"})
+	if err != nil || n != 1 {
+		t.Fatalf("普通重跑应成功：n=%d err=%v", n, err)
+	}
+	e.finishRun(r.ID, map[string]store.JobState{"build": store.JobFailed})
+
+	// 登记一台兼容的 active 自有 Runner 后，勾选保留工作区允许重跑
+	var runnerID int64
+	if err := e.db.QueryRow(e.ctx, `INSERT INTO runners (name, public_key) VALUES ('linux-1', '\x00') RETURNING id`).Scan(&runnerID); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`INSERT INTO ci_runners (runner_id, pool, platforms, executors) VALUES ($1, 'default', '{linux/amd64}', '{oci}')`, runnerID)
+	n, err = e.p.Rerun(e.ctx, RerunRequest{RunID: r.ID, Mode: store.RerunFailed, KeepOnFailure: true, Actor: "alice"})
+	if err != nil || n != 2 {
+		t.Fatalf("存在兼容自有 Runner 时应允许保留工作区重跑：n=%d err=%v", n, err)
+	}
+	if j := e.jobs(r.ID, 2)["build"]; j == nil || !j.KeepOnFailure {
+		t.Fatalf("新 job 应设置 keep_on_failure：%+v", j)
+	}
+}
+
 // TestRerunConfigError：重跑使用当前的配置（PLAN #6.6）。引用的 environment 已被删除时，
 // 新的 rerun 以配置错误直接失败，不插入 job。
 func TestRerunConfigError(t *testing.T) {

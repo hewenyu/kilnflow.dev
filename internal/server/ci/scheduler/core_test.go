@@ -43,6 +43,7 @@ func TestManagedPoolMismatch(t *testing.T) {
 		{"缺少 buildkit", nil, ociJob(workflow.Spec{BuildkitImage: "bk"}), "不支持 buildkit"},
 		{"缺少 services", func(p *ManagedPool) { p.Caps = nil }, ociJob(workflow.Spec{Services: []workflow.ServiceSpec{{Name: "pg"}}}), "不支持 services"},
 		{"缺少 effects", func(p *ManagedPool) { p.Caps = []string{CapServices} }, RequirementsOf(&cistore.Job{Executor: workflow.ExecutorOCI, Platform: "linux/arm64", Effects: true}), "不支持 effects"},
+		{"要求失败时保留工作区", nil, RequirementsOf(&cistore.Job{Executor: workflow.ExecutorOCI, Platform: "linux/arm64", KeepOnFailure: true}), "不支持失败时保留工作区"},
 		{"停用优先于其他原因", func(p *ManagedPool) { p.State = PoolDisabled }, ociJob(workflow.Spec{Pool: "gpu"}), "已停用"},
 	}
 	for _, tc := range tests {
@@ -60,10 +61,10 @@ func TestManagedPoolMismatch(t *testing.T) {
 	}
 	if (&NativeRunner{Name: "n", Pool: "default", Platforms: []string{"linux/arm64"}, Executors: []string{"oci"}}).Mismatch(
 		RequirementsOf(&cistore.Job{
-			Executor: workflow.ExecutorOCI, Platform: "linux/arm64", Effects: true,
+			Executor: workflow.ExecutorOCI, Platform: "linux/arm64", Effects: true, KeepOnFailure: true,
 			Spec: workflow.Spec{Services: []workflow.ServiceSpec{{Name: "pg"}}},
 		})) != "" {
-		t.Fatal("Native Runner 一律具备 services、effects")
+		t.Fatal("Native Runner 一律具备 services、effects、keep_workspace")
 	}
 }
 

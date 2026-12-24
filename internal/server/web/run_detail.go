@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -116,6 +117,9 @@ type rerunForm struct {
 	Publish, Effects int
 	// Purged 表示最新一次运行的产物已经按保留策略清理：成功的 job 也要重新规划（只有发布 job 沿用）。
 	Purged bool
+	// ManagedOnlyFailed、ManagedOnlyAll 分别是“只重跑未成功”与“全部重跑”中仅匹配一次性托管池的 job 名（不支持失败时保留工作区）。
+	ManagedOnlyFailed []string
+	ManagedOnlyAll    []string
 }
 
 // Kept 返回按"重跑未成功的 job"会沿用结果的 job 数。
@@ -247,8 +251,32 @@ func (d *Dashboard) pageRun(w http.ResponseWriter, r *http.Request, _ *session) 
 			}
 		}
 		p.Form = newRerunForm(latest, run.Purged())
+		if err := d.fillRerunManagedOnly(ctx, p.Form, latest, run.Purged()); err != nil {
+			d.serverError(w, r, err)
+			return
+		}
 	}
 	d.renderPage(w, r, "run", runTitle(run.ID, n, run.CurrentRerun), p, http.StatusOK)
+}
+
+func (d *Dashboard) fillRerunManagedOnly(ctx context.Context, f *rerunForm, jobs []*cistore.Job, purged bool) error {
+	var failedReqs, allReqs []scheduler.NamedRequirement
+	for _, j := range jobs {
+		if j.Kind != workflow.JobKindNormal {
+			continue
+		}
+		nr := scheduler.NamedRequirement{Name: j.DisplayName, Req: scheduler.RequirementsOf(j)}
+		allReqs = append(allReqs, nr)
+		if !j.Reusable(purged) {
+			failedReqs = append(failedReqs, nr)
+		}
+	}
+	var err error
+	if f.ManagedOnlyFailed, err = scheduler.ManagedOnlyJobs(ctx, d.db, failedReqs); err != nil {
+		return err
+	}
+	f.ManagedOnlyAll, err = scheduler.ManagedOnlyJobs(ctx, d.db, allReqs)
+	return err
 }
 
 // jobStages 按 needs 把 job 分成阶段：没有依赖（或依赖不在这次运行中）的在第一阶段，其余在所依赖 job 中最晚的阶段之后。

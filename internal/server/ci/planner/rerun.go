@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cicheck"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -269,6 +271,11 @@ func (p *Planner) insertRerun(ctx context.Context, tx pgx.Tx, req RerunRequest, 
 		// 规划之后 run 又被重跑过（而且已经结束）：沿用的 job 来自更早的一次运行，不是最新的结果
 		return 0, fmt.Errorf("run #%d 刚刚被重跑过，请重新发起重跑", req.RunID)
 	}
+	if req.KeepOnFailure && pr.ConfigError == "" {
+		if err := checkKeepWorkspaceRerun(ctx, tx, pr, opt); err != nil {
+			return 0, err
+		}
+	}
 	rerun := run.CurrentRerun + 1
 	state := rerunState(pr)
 	// 这次规划的工作流决定新的并发组（工作流可能改了并发组）：run 上的并发组随之更新，重跑按新的组加入
@@ -307,4 +314,25 @@ func (p *Planner) insertRerun(ctx context.Context, tx pgx.Tx, req RerunRequest, 
 		return 0, err
 	}
 	return rerun, p.engine.AdvanceRun(ctx, tx, run.ID)
+}
+
+func checkKeepWorkspaceRerun(ctx context.Context, tx pgx.Tx, pr *plannedRun, opt *rerunOptions) error {
+	var reqs []scheduler.NamedRequirement
+	for _, j := range pr.Jobs {
+		if j.Kind != workflow.JobKindNormal || opt.reuse[j.Key] != nil {
+			continue
+		}
+		reqs = append(reqs, scheduler.NamedRequirement{
+			Name: j.DisplayName,
+			Req:  scheduler.RequirementsOf(&cistore.Job{Platform: j.Spec.Platform, Executor: j.Spec.Executor, Effects: j.Spec.Effects, Spec: *j.Spec}),
+		})
+	}
+	only, err := scheduler.ManagedOnlyJobs(ctx, tx, reqs)
+	if err != nil {
+		return err
+	}
+	if len(only) > 0 {
+		return fmt.Errorf("以下 job 仅匹配一次性托管池，不支持“失败时保留工作区”：%s（请取消勾选后再重跑，或添加兼容的自有 Runner）", strings.Join(only, "、"))
+	}
+	return nil
 }

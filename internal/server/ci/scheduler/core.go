@@ -30,10 +30,12 @@ const (
 )
 
 // 托管池在快照中声明的能力（ManagedPool.Caps）。buildkit、signing 与 Native Runner 上报的能力同名（workflow.CapBuildkit、
-// workflow.CapSigning）；services、effects 是 Native Runner 一律具备、托管池需要声明的能力。
+// workflow.CapSigning）；services、effects、keep_workspace 是 Native Runner 一律具备的能力（前两者托管池可按需声明，
+// keep_workspace 需要持久本地工作区，一次性托管池不具备）。
 const (
-	CapServices = "services"
-	CapEffects  = "effects"
+	CapServices      = "services"
+	CapEffects       = "effects"
+	CapKeepWorkspace = "keep_workspace"
 )
 
 // Requirements 是一个 job 对执行资源的要求：只包含会让某种资源接不了的需求（PLAN #32.5）。调度时由 cistore.Job 计算，不落库；
@@ -44,7 +46,7 @@ type Requirements struct {
 	// Pool 为空表示任何 pool 都可以。
 	Pool      string
 	Resources store.Resources
-	// Caps 是需要的能力（workflow.CapBuildkit、workflow.CapSigning、CapServices、CapEffects），按这个顺序。
+	// Caps 是需要的能力（workflow.CapBuildkit、workflow.CapSigning、CapServices、CapEffects、CapKeepWorkspace），按这个顺序。
 	Caps []string
 	// Timeout 是 job 声明的执行时限（用于校验托管平台的时限上限）。
 	Timeout time.Duration
@@ -72,6 +74,7 @@ func RequirementsOf(j *cistore.Job) Requirements {
 		{j.Spec.Signing != nil, workflow.CapSigning},
 		{len(j.Spec.Services) > 0, CapServices},
 		{j.Effects, CapEffects},
+		{j.KeepOnFailure, CapKeepWorkspace},
 	} {
 		if c.need {
 			r.Caps = append(r.Caps, c.cap)
@@ -154,9 +157,10 @@ func (f *NativeRunner) accepts() *accepts {
 		caps: map[string]bool{
 			workflow.CapBuildkit: slices.Contains(f.Executors, workflow.CapBuildkit),
 			workflow.CapSigning:  slices.Contains(f.Executors, workflow.CapSigning),
-			// services、effects：Native Runner 一律具备（PLAN #32.5）
-			CapServices: true,
-			CapEffects:  true,
+			// services、effects、keep_workspace：Native Runner 一律具备（PLAN #32.5）
+			CapServices:      true,
+			CapEffects:       true,
+			CapKeepWorkspace: true,
 		},
 		lacks: func(c string) string {
 			switch c {
@@ -288,7 +292,12 @@ func (p *ManagedPool) accepts() *accepts {
 	}
 	return &accepts{
 		label: p.label(), pool: p.Pool, platforms: p.Platforms, executors: p.Executors, caps: caps,
-		lacks: func(c string) string { return fmt.Sprintf("%s 不支持 %s", p.label(), c) },
+		lacks: func(c string) string {
+			if c == CapKeepWorkspace {
+				return p.label() + " 是一次性执行环境，不支持失败时保留工作区"
+			}
+			return fmt.Sprintf("%s 不支持 %s", p.label(), c)
+		},
 	}
 }
 

@@ -163,12 +163,13 @@ func (h *harness) addRun(repoID int64) int64 {
 
 // jobRow 描述要插入的 job。
 type jobRow struct {
-	name      string
-	matrix    map[string]any
-	spec      workflow.Spec
-	effects   bool
-	actionKey string
-	state     store.JobState
+	name          string
+	matrix        map[string]any
+	spec          workflow.Spec
+	effects       bool
+	keepOnFailure bool
+	actionKey     string
+	state         store.JobState
 	// fresh 为 true 时刚刚排队（延迟调度生效）；默认排队已超过 SchedDelay。
 	fresh    bool
 	priority int
@@ -208,11 +209,11 @@ func (h *harness) addJob(runID int64, opts ...func(*jobRow)) int64 {
 	}
 	// waiting 的 job 没有 queued_at（就绪时由 engine.MarkPending 写入）
 	err := h.db.QueryRow(h.ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, matrix, spec, platform, executor_kind, state,
-		priority, effects, action_key, input_digest, queued_at, created_at, needs, rerun)
-		VALUES ('normal', $1, $2, $3, $2, $4, $5, $6, $7, $8, $9, $10, nullif($11, ''), 'in',
-		CASE WHEN $8 <> 'waiting' THEN now() - make_interval(secs => $12) END, coalesce($13, now()), $14, $15) RETURNING id`,
+		priority, effects, keep_on_failure, action_key, input_digest, queued_at, created_at, needs, rerun)
+		VALUES ('normal', $1, $2, $3, $2, $4, $5, $6, $7, $8, $9, $10, $11, nullif($12, ''), 'in',
+		CASE WHEN $8 <> 'waiting' THEN now() - make_interval(secs => $13) END, coalesce($14, now()), $15, $16) RETURNING id`,
 		runID, fmt.Sprintf("%s-%d", j.name, n), j.name, matrix, store.MustJSON(j.spec), j.spec.Platform, j.spec.Executor, j.state,
-		j.priority, j.effects, j.actionKey, queuedAgo.Seconds(), j.submitted, j.needs, j.rerun).Scan(&id)
+		j.priority, j.effects, j.keepOnFailure, j.actionKey, queuedAgo.Seconds(), j.submitted, j.needs, j.rerun).Scan(&id)
 	if err != nil {
 		h.t.Fatal(err)
 	}

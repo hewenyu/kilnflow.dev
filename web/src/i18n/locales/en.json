@@ -408,7 +408,8 @@
   "rerun.modeAll": "All jobs (cache allowed)",
   "rerun.modeNoCache": "All jobs (without cache)",
   "rerun.keep": "Keep the workspace on failure",
-  "rerun.keepHint": "Keeps the job's state on the runner after a failure so you can log in and investigate.",
+  "rerun.keepHint": "Keeps the job's state on a self-hosted runner for 12 hours after a failure so you can log in and investigate (will not be dispatched to ephemeral managed pools).",
+  "rerun.keepManagedOnly": "These jobs only match ephemeral managed pools and cannot keep workspaces on failure: {jobs}.",
 
   "run.pickerViewing": "Viewing {rerun}; switch to another run",
   "run.pickerInvalid": "The run you're viewing is invalid; switch to another run",

@@ -408,7 +408,7 @@ func TestPrefilterSupersetOfCore(t *testing.T) {
 	for _, plat := range []string{"linux/arm64", "linux/amd64", "darwin/arm64"} {
 		for _, exec := range []workflow.ExecutorKind{workflow.ExecutorHost, workflow.ExecutorOCI} {
 			for _, p := range []string{"", "default", testPoolName} {
-				for mask := range 16 {
+				for mask := range 32 {
 					id := h.addJob(run, func(j *jobRow) {
 						j.spec.Platform, j.spec.Executor, j.spec.Pool = plat, exec, p
 						if mask&1 != 0 {
@@ -421,6 +421,7 @@ func TestPrefilterSupersetOfCore(t *testing.T) {
 							j.spec.Services = []workflow.ServiceSpec{{Name: "pg", Image: "postgres"}}
 						}
 						j.effects = mask&8 != 0
+						j.keepOnFailure = mask&16 != 0
 					})
 					j, err := cistore.GetJob(h.ctx, h.db, id, false)
 					if err != nil {
@@ -440,7 +441,8 @@ func TestPrefilterSupersetOfCore(t *testing.T) {
 	for name, acc := range resources {
 		var sqlIDs []int64
 		if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
-			list, err := cistore.QueryJobs(h.ctx, tx, candidateFilter+` AND run_id=$9`, append(acc.filterArgs(), run)...)
+			args := acc.filterArgs()
+			list, err := cistore.QueryJobs(h.ctx, tx, fmt.Sprintf("%s AND run_id=$%d", candidateFilter, len(args)+1), append(args, run)...)
 			for _, j := range list {
 				sqlIDs = append(sqlIDs, j.ID)
 			}
@@ -644,5 +646,90 @@ func TestReserveBatchSkipReasons(t *testing.T) {
 	}
 	if s := h.job(b); !strings.Contains(s.SkipReason, "矩阵 max-parallel = 1") {
 		t.Errorf("矩阵 job 的跳过原因 = %q", s.SkipReason)
+	}
+}
+
+// TestKeepOnFailureSkipsManagedPoolAndUsesNative：普通重跑的 job 在自有 Runner 忙碌且超过延迟窗口后可以派往托管池；
+// 要求失败时保留工作区（keep_on_failure=true）的 job 绝不会被一次性托管池预留，只能由自有 Native Runner 领取。
+func TestKeepOnFailureSkipsManagedPoolAndUsesNative(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.pools.set(pool(testPoolKey, 2))
+	native := h.addNative(func(o *nativeOpts) {
+		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 1, Memory: gib}, MaxJobs: 1}
+	})
+	run := h.addRun(h.addRepo(0))
+	busy := h.addJob(run)
+	normal := h.addJob(run)
+	keep := h.addJob(run, func(j *jobRow) { j.keepOnFailure = true })
+
+	// Native 先占满
+	if got := claimedIDs(h.acquireNative(native, 1)); !slices.Equal(got, []int64{busy}) {
+		t.Fatalf("Native 首次领取 = %v，期望 [%d]", got, busy)
+	}
+	// 托管池派发：只能预留 normal，不能预留 keep
+	if got := claimedIDs(h.reserveManaged(testPoolKey, 2, nil)); !slices.Equal(got, []int64{normal}) {
+		t.Fatalf("托管池预留 = %v，期望只预留普通任务 [%d]", got, normal)
+	}
+	if s := h.job(keep); s.State != store.JobPending {
+		t.Fatalf("keep_on_failure 任务不应被托管池预留：%+v", s)
+	}
+	// Native 释放后再来领取：应能领取 keep
+	h.exec(`UPDATE jobs SET state='succeeded' WHERE id=$1`, busy)
+	native.RequestID = "req-after-busy"
+	if got := claimedIDs(h.acquireNative(native, 1)); !slices.Equal(got, []int64{keep}) {
+		t.Fatalf("Native 应领取 keep_on_failure 任务：got=%v，期望 [%d]", got, keep)
+	}
+}
+
+// TestManagedOnlyJobs：检查哪些待执行 job 仅匹配一次性托管池，在勾选"失败时保留工作区"重跑前给出准确反馈。
+func TestManagedOnlyJobs(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	amd64OCI := NamedRequirement{
+		Name: "build-linux",
+		Req:  RequirementsOf(&cistore.Job{Platform: "linux/amd64", Executor: workflow.ExecutorOCI, Spec: workflow.Spec{CPU: 2, MemoryBytes: 4 * gib}}),
+	}
+	pinnedPool := NamedRequirement{
+		Name: "pinned-cloud",
+		Req:  RequirementsOf(&cistore.Job{Platform: "linux/amd64", Executor: workflow.ExecutorOCI, Spec: workflow.Spec{Pool: "gcp-a", CPU: 1, MemoryBytes: gib}}),
+	}
+	macHost := NamedRequirement{
+		Name: "build-mac",
+		Req:  RequirementsOf(&cistore.Job{Platform: "darwin/arm64", Executor: workflow.ExecutorHost, Spec: workflow.Spec{CPU: 1, MemoryBytes: gib}}),
+	}
+
+	// 没有托管池时不误报
+	got, err := ManagedOnlyJobs(h.ctx, h.db, []NamedRequirement{amd64OCI, pinnedPool, macHost})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("无托管池时 = %v, %v，期望空", got, err)
+	}
+
+	// 只有 linux/amd64 托管池 gcp-a 时，amd64OCI 与 pinnedPool 仅匹配托管池，macHost 不匹配托管池不误报
+	h.exec(`INSERT INTO ci_managed_pools (key, provider, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent, config, ciphertext, wrapped_dek)
+		VALUES ('gcp-a', 'gcp-cloudbuild', true, '{linux/amd64}', '{services,effects}', 4, $1, 2, '{}', '\x00', '\x00')`, 8*gib)
+	got, err = ManagedOnlyJobs(h.ctx, h.db, []NamedRequirement{amd64OCI, pinnedPool, macHost})
+	if err != nil || !slices.Equal(got, []string{"build-linux", "pinned-cloud"}) {
+		t.Fatalf("仅有托管池时 = %v, %v，期望 [build-linux pinned-cloud]", got, err)
+	}
+
+	// 添加一台容量不足的 linux/amd64 Native Runner（1 CPU < 2 CPU）：build-linux 仍仅匹配托管池
+	h.addNative(func(o *nativeOpts) {
+		o.platforms = []string{"linux/amd64"}
+		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 1, Memory: 4 * gib}, MaxJobs: 1}
+	})
+	got, err = ManagedOnlyJobs(h.ctx, h.db, []NamedRequirement{amd64OCI, pinnedPool})
+	if err != nil || !slices.Equal(got, []string{"build-linux", "pinned-cloud"}) {
+		t.Fatalf("Native 容量不足时 = %v, %v，期望 [build-linux pinned-cloud]", got, err)
+	}
+
+	// 添加一台容量足够的默认池 linux/amd64 Native Runner：build-linux 可走 Native，只剩显式绑定 gcp-a 的 pinned-cloud
+	h.addNative(func(o *nativeOpts) {
+		o.platforms = []string{"linux/amd64"}
+		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 4, Memory: 8 * gib}, MaxJobs: 2}
+	})
+	got, err = ManagedOnlyJobs(h.ctx, h.db, []NamedRequirement{amd64OCI, pinnedPool})
+	if err != nil || !slices.Equal(got, []string{"pinned-cloud"}) {
+		t.Fatalf("存在兼容 Native 后 = %v, %v，期望 [pinned-cloud]", got, err)
 	}
 }

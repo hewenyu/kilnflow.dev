@@ -327,7 +327,7 @@ function RerunJob({ p, rerun }: { p: JobPage; rerun: Rerun }) {
                 </li>
               )}
             </ul>
-            <KeepWorkspace />
+            <KeepWorkspace managedOnly={rerun.ManagedOnly} />
             <div className={css.dialogActions}>
               <Button onClick={() => setOpen(false)}>{t('form.cancel')}</Button>
               <SubmitButton variant="primary" leadingVisual={SyncIcon}>

@@ -149,7 +149,7 @@ func nextCursor(cands []*cistore.Job, limit int) *Cursor {
 	return &k
 }
 
-// candidateFilter 是候选 job 的预过滤（$1–$8 来自 filterArgs）：pool 和 executor/平台的配对、能力在 SQL 中过滤，避免领不了的
+// candidateFilter 是候选 job 的预过滤（$1–$9 来自 filterArgs）：pool 和 executor/平台的配对、能力在 SQL 中过滤，避免领不了的
 // job 占满候选窗口。它是核心判断 accepts.mismatch 的超集（I7）。state='pending' 写成字面量而不是参数：部分索引 jobs_pending
 // 依赖字面量才能命中。
 const candidateFilter = `state='pending' AND kind='normal' AND platform = ANY($1) AND executor_kind = ANY($2)
@@ -158,7 +158,8 @@ const candidateFilter = `state='pending' AND kind='normal' AND platform = ANY($1
 	AND (coalesce(spec->>'buildkit_image', '') = '' OR $5::boolean)
 	AND (spec->'signing' IS NULL OR $6::boolean)
 	AND (jsonb_array_length(coalesce(spec->'services', '[]')) = 0 OR $7::boolean)
-	AND (NOT effects OR $8::boolean)`
+	AND (NOT effects OR $8::boolean)
+	AND (NOT keep_on_failure OR $9::boolean)`
 
 // candidates 取从 after 开始的一页候选 job（按排队顺序，锁住取到的行）。
 func candidates(ctx context.Context, tx pgx.Tx, acc *accepts, after *Cursor) ([]*cistore.Job, error) {
@@ -230,7 +231,7 @@ func nextOrRetryLocked(ctx context.Context, tx pgx.Tx, self Resource, pools map[
 func (a *accepts) filterArgs() []any {
 	return []any{
 		a.platforms, a.executors, a.pool, a.native,
-		a.caps[workflow.CapBuildkit], a.caps[workflow.CapSigning], a.caps[CapServices], a.caps[CapEffects],
+		a.caps[workflow.CapBuildkit], a.caps[workflow.CapSigning], a.caps[CapServices], a.caps[CapEffects], a.caps[CapKeepWorkspace],
 	}
 }
 
@@ -773,6 +774,126 @@ func loadPoolLedger(ctx context.Context, tx pgx.Tx, pools map[string]*ManagedPoo
 		}
 	}
 	return rows.Err()
+}
+
+// NamedRequirement 是一个待执行 job 的显示名及其对执行资源的要求。
+type NamedRequirement struct {
+	Name string
+	Req  Requirements
+}
+
+// ManagedOnlyJobs 返回 jobs 中没有任何兼容的 active 自有 Runner（含已上报的静态容量）、却仅能落到一次性托管池的 job 名称列表。
+// 用于在"失败时保留工作区"重跑前检查并提示限制；未配置托管池时直接返回 nil。
+func ManagedOnlyJobs(ctx context.Context, q store.Querier, jobs []NamedRequirement) ([]string, error) {
+	if len(jobs) == 0 {
+		return nil, nil
+	}
+	prows, err := q.Query(ctx, `SELECT key, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent FROM ci_managed_pools ORDER BY key`)
+	if err != nil {
+		return nil, err
+	}
+	var pools []*ManagedPool
+	for prows.Next() {
+		var (
+			p       ManagedPool
+			enabled bool
+		)
+		if err := prows.Scan(&p.Key, &enabled, &p.Platforms, &p.Caps, &p.PerJob.CPU, &p.PerJob.Memory, &p.MaxConcurrent); err != nil {
+			prows.Close()
+			return nil, err
+		}
+		p.Name, p.Pool, p.Executors = p.Key, p.Key, []string{string(workflow.ExecutorOCI)}
+		if enabled {
+			p.State = PoolReady
+		} else {
+			p.State = PoolDisabled
+		}
+		pools = append(pools, &p)
+	}
+	prows.Close()
+	if err := prows.Err(); err != nil {
+		return nil, err
+	}
+	if len(pools) == 0 {
+		return nil, nil
+	}
+	nrows, err := q.Query(ctx, `SELECT r.id, r.name, c.pool, c.platforms, c.executors, c.capacity
+		FROM runners r JOIN ci_runners c ON c.runner_id=r.id WHERE r.state='active'`)
+	if err != nil {
+		return nil, err
+	}
+	var natives []*NativeRunner
+	for nrows.Next() {
+		var (
+			f      NativeRunner
+			capRaw []byte
+		)
+		if err := nrows.Scan(&f.ID, &f.Name, &f.Pool, &f.Platforms, &f.Executors, &capRaw); err != nil {
+			nrows.Close()
+			return nil, err
+		}
+		if len(capRaw) > 0 {
+			var c store.RunnerCapacity
+			if json.Unmarshal(capRaw, &c) == nil {
+				f.Cap = &c
+			}
+		}
+		natives = append(natives, &f)
+	}
+	nrows.Close()
+	if err := nrows.Err(); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, item := range jobs {
+		baseReq := withoutKeepWorkspace(item.Req)
+		if hasCompatibleNative(natives, baseReq) {
+			continue
+		}
+		if matchesAnyManagedPool(pools, baseReq) {
+			out = append(out, item.Name)
+		}
+	}
+	return out, nil
+}
+
+func withoutKeepWorkspace(req Requirements) Requirements {
+	if !slices.Contains(req.Caps, CapKeepWorkspace) {
+		return req
+	}
+	cp := req
+	cp.Caps = make([]string, 0, len(req.Caps))
+	for _, c := range req.Caps {
+		if c != CapKeepWorkspace {
+			cp.Caps = append(cp.Caps, c)
+		}
+	}
+	return cp
+}
+
+func hasCompatibleNative(natives []*NativeRunner, req Requirements) bool {
+	for _, f := range natives {
+		if f.Mismatch(req) != "" {
+			continue
+		}
+		if f.Cap != nil && !f.Cap.ExecutorCapacity(string(req.Executor)).Covers(req.Resources) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func matchesAnyManagedPool(pools []*ManagedPool, req Requirements) bool {
+	for _, p := range pools {
+		if req.Pool != "" && req.Pool == p.Key {
+			return true
+		}
+		if p.Mismatch(req) == "" && p.Fits(req) {
+			return true
+		}
+	}
+	return false
 }
 
 // LegacyFree 解析旧版 Runner 上报、记录在 ci_runners.capabilities 中的空闲资源；没有上报时返回 nil。
