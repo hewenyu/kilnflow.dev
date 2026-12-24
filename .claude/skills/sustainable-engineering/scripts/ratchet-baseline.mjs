@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// sustainable-engineering v1.2.0
+// sustainable-engineering v1.3.0
 /**
  * ratchet-baseline: freeze existing violations of a rule and reject every new one.
  *
@@ -21,7 +21,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-const VERSION = '1.2.0'
+const VERSION = '1.3.0'
 const HELP = `Usage: node ratchet-baseline.mjs [--root <dir>] [--config <file>] [--findings <file>]
          [--base <git-ref>] [--init | --init-rule <id> | --prune | --list]
 

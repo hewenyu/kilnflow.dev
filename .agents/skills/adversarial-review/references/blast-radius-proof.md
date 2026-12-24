@@ -42,13 +42,7 @@ Step 4 usually takes ten lines in a temp directory: import the actual module or 
 
 ## Step 4: structured handoff
 
-Keep confirmed risks separate from cleared checks so reviewers can decide in under a minute:
-
-- **What changed (including implicit behavior):** concise summary of observable differences.
-- **The safety fact (Step N/5):** the invariant, exact command run, and output (or `unproven` + blocker).
-- **Confirmed risks:** `file:line`, failure mechanism, likelihood/impact, and executed proof.
-- **Cleared checks:** boundaries inspected and why they hold (citing `file:line` or probe output; a search returning zero matches is valid evidence when cited).
-- **Before merge:** the cheapest test or gate that permanently pins the safety fact in CI.
+Follow the two-layer output contract in [SKILL.md](../SKILL.md#output-contract): open with 1–3 plain sentences stating whether the change can merge and who is affected under what trigger, then separate confirmed risks from cleared checks (`What changed`, `The safety fact (Step N/5)`, `Confirmed risks` with `file:line` and executed output, `Cleared checks`, and `Cheapest regression guard`).
 
 ## Provenance
 

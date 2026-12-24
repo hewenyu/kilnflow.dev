@@ -20,7 +20,7 @@ Scan prose for these patterns and rewrite directly while preserving every concre
 
 ## Pick one Diátaxis mode per document
 
-Never mix modes in one file. When a document grows a second mode, split it and link:
+Never mix modes in one file. When a document grows a second mode, split it and link (if caller scope restricts edits to specific named files, propose the split in the handoff instead of creating unauthorized files):
 
 | Mode | Job | Style | Typical repository home |
 |---|---|---|---|
@@ -31,7 +31,7 @@ Never mix modes in one file. When a document grows a second mode, split it and l
 
 ## Write sentences that parse on the first read
 
-- **Name exact things.** Write `verify-doc-budgets.mjs --base`, `ENOSPC`, or `owners[].paths` — never a synonym or vague description. Use one term per concept everywhere.
+- **Name exact things where readers verify or act.** Write `verify-doc-budgets.mjs --base`, `ENOSPC`, or `owners[].paths` in reference sections and verification layers — never a vague metaphor. In human-facing summaries or localized prose, lead with plain cause-and-effect first and tuck exact identifiers right behind ([plain-and-idiomatic.md](plain-and-idiomatic.md)). Use one term per concept everywhere.
 - **Active voice, present tense.** Name who acts (`The loader rejects...`, `Run...`). Use passive voice only when the actor is irrelevant.
 - **Condition before instruction.** Write `"When --base is set, fail on raised ceilings"`, not `"Fail on raised ceilings if --base was set"`.
 - **One thought per sentence.** Split instructions longer than ~20 words and prose sentences longer than ~25 words when they carry two clauses.

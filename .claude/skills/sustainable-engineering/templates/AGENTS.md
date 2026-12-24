@@ -37,6 +37,8 @@ node scripts/governance/ratchet-baseline.mjs   # once the ratchet is adopted (Gr
 - **One home per fact.** State a rule once, in its owning document, and link to it elsewhere ([tiers](docs/AGENTS.md)).
 - **Docs describe the current system; notes hold the why.** Rationale and rejected alternatives go in an [Agent Note](.agents/notes/README.md), not in `docs/` or code comments.
 - **Default to no comments.** Reshape confusing code instead of explaining it; encode warning comments into types, tests, or ratchets; put module/public contracts in `docs/` and rationale in `.agents/notes/`. Keep only external quirks, public SDK docstrings, formatter or explained linter directives, license headers, and one-line links to an owning note, issue, or postmortem.
+- **Use idiomatic domain terms, never dictionary calques.** Keep code symbols, flags, and error codes literal; in non-English prose, use terms native engineers actually say in context (e.g., software `fixture` → 测试数据/预设环境, not "夹具"; `artifact` → 产物, not "工件"), following existing project terminology.
+- **Lead human replies with plain outcomes.** State what changed, who is affected under what condition, and the next step or decision in 1–3 plain sentences first; place `file:line`, commands, and raw evidence underneath.
 - **Write an Agent Note only for non-trivial decisions.** Mechanical and local edits are exempt ([threshold](.agents/notes/README.md)).
 - **Extend through registered seams.** New behavior registers with `<registry / plugin point / interface>`; do not add business branches to `<central dispatcher/manager>`.
 - **Shared state has one named owner.** No new module-level singletons or global "current/active" state.

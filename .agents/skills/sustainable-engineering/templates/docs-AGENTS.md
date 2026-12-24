@@ -30,7 +30,10 @@ Placement: bugs → postmortems; rationale → Agent Notes; procedures → cookb
 - **No status annotations** ("implemented!", "TODO: future") in prose; status rots.
 - **No reasoning transcripts.** Keep the resulting contract; delete the path used to derive it.
 - **Name the exact thing.** Prefer the function, file, field, or command over a metaphor.
+- **Write idiomatic, accessible prose.** Explain unfamiliar domain concepts in one plain clause on first mention; translate terms by context rather than dictionary sense #1, keeping code symbols literal; verify parameters, units, negations, conditions, and exceptions against real interfaces.
 - **Reserve emphasis** for the clause that changes behavior.
+
+<!-- Optional: add a small "## Project terminology" table here ONLY for domain terms that repeatedly drift across agents (Term/Symbol | Context | Preferred phrasing or keep English | Exception). Do not copy a generic dictionary. -->
 
 ## Word budgets
 

@@ -1,16 +1,16 @@
 {
   "skills": {
     "adversarial-review": {
-      "commit": "1ebaad0374369878dfcd6d5536b53bdedef2001a",
-      "computedHash": "0387b414309c02c096ca812dc175219ef81eeae8cfedd28fa3a14ccc6c723bc8",
+      "commit": "8b71c9fb4050b09070706bf4b13a80ad40c4f4f3",
+      "computedHash": "5dbf0fba8cad0dfc2e491de42131b8d53e61106d0d570228b8ac3b2132951d23",
       "installMode": "copy",
       "skillPath": "skills/adversarial-review/SKILL.md",
       "source": "hewenyu/dsh-osc",
       "sourceType": "github"
     },
     "doc-stewardship": {
-      "commit": "1ebaad0374369878dfcd6d5536b53bdedef2001a",
-      "computedHash": "27ded580295fb99ccf44e66e68ad58bfee78a387172bc5e3ab7e21fd1df00d9e",
+      "commit": "8b71c9fb4050b09070706bf4b13a80ad40c4f4f3",
+      "computedHash": "0b24cb1f18e8813e9488eae87421c30a16b26cd82a46e3e6797739c93581f868",
       "installMode": "copy",
       "skillPath": "skills/doc-stewardship/SKILL.md",
       "source": "hewenyu/dsh-osc",
@@ -155,8 +155,8 @@
       "sourceType": "github"
     },
     "sustainable-engineering": {
-      "commit": "1ebaad0374369878dfcd6d5536b53bdedef2001a",
-      "computedHash": "b2a9ff9266fad666ad48c16208260da3b239fd848f68187d2f6b5a6e378e0fa4",
+      "commit": "8b71c9fb4050b09070706bf4b13a80ad40c4f4f3",
+      "computedHash": "117293ec858990acce4badac663ba87b7df48ad1206cbaa658cf31d4a1aa0419",
       "installMode": "copy",
       "skillPath": "skills/sustainable-engineering/SKILL.md",
       "source": "hewenyu/dsh-osc",
@@ -169,8 +169,8 @@
       "sourceType": "github"
     },
     "unslop": {
-      "commit": "1ebaad0374369878dfcd6d5536b53bdedef2001a",
-      "computedHash": "21bb706fa09b931d77e5f459731205fc3999392dc7672fca7d99f7c25fc5598f",
+      "commit": "8b71c9fb4050b09070706bf4b13a80ad40c4f4f3",
+      "computedHash": "fee733a30a60a1bf7506f704fcea2fef18876d353853c112dbb3ec883a4e6cdb",
       "installMode": "copy",
       "skillPath": "skills/unslop/SKILL.md",
       "source": "hewenyu/dsh-osc",
