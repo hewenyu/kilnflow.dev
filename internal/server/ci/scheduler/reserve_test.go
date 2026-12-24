@@ -725,6 +725,20 @@ func TestManagedOnlyJobs(t *testing.T) {
 		t.Fatalf("仅有托管池时 = %v, %v，期望 [build-linux pinned-cloud]", got, err)
 	}
 
+	// 托管池临时暂停或月预算耗尽时，静态兼容性仍识别出仅匹配托管池；结构性不可用或停用时不误判
+	paused := append([]ManagedPool(nil), gcp...)
+	paused[0].Unavailable = "平台拒绝了提交，暂停 5 分钟"
+	got, err = ManagedOnlyJobs(h.ctx, h.db, paused, []NamedRequirement{amd64OCI, pinnedPool})
+	if err != nil || !slices.Equal(got, []string{"build-linux", "pinned-cloud"}) {
+		t.Fatalf("托管池临时暂停时 = %v, %v，期望 [build-linux pinned-cloud]", got, err)
+	}
+	structural := append([]ManagedPool(nil), paused...)
+	structural[0].StructuralUnavailable = true
+	got, err = ManagedOnlyJobs(h.ctx, h.db, structural, []NamedRequirement{amd64OCI, pinnedPool})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("托管池结构性不可用时 = %v, %v，期望空", got, err)
+	}
+
 	// 添加一台容量不足的 linux/amd64 Native Runner（1 CPU < 2 CPU）：build-linux 仍仅匹配托管池
 	h.addNative(func(o *nativeOpts) {
 		o.platforms = []string{"linux/amd64"}

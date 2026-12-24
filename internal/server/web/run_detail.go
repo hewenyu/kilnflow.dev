@@ -322,11 +322,12 @@ func runnableRerunJobs(jobs []*cistore.Job, reused map[int64]bool) []scheduler.N
 }
 
 // skippedByPlan 判断上一次运行中 skipped 的 job 是由规划期条件（if 为 false、Bot 策略等）跳过，而不是因上游失败被跳过。
+// 沿用来的 job（ReusedFrom 非空）的 Reason 已被改写为“沿用上一次运行的结果”，需结合上游状态判断。
 func skippedByPlan(j *cistore.Job, byID map[int64]*cistore.Job) bool {
 	if j.State != store.JobSkipped {
 		return false
 	}
-	if j.Reason != nil {
+	if j.Reason != nil && j.ReusedFrom == nil {
 		return !strings.HasPrefix(*j.Reason, "上游 ")
 	}
 	for _, id := range j.Needs {

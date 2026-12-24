@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -478,6 +480,61 @@ jobs:
 	a2 := e.jobs(r2.ID, 0)["a"]
 	if _, err := e.p.Rerun(e.ctx, RerunRequest{RunID: r2.ID, Mode: store.RerunJob, JobID: a2.ID, KeepOnFailure: true, Actor: "alice"}); err == nil || !strings.Contains(err.Error(), "cloud") {
 		t.Fatalf("上游 b 成功时 cloud 可能执行，应拒绝保留工作区重跑：%v", err)
+	}
+}
+
+type staticManagedSource struct {
+	pools []scheduler.ManagedPool
+}
+
+func (s *staticManagedSource) Pools(context.Context) ([]scheduler.ManagedPool, error) {
+	return append([]scheduler.ManagedPool(nil), s.pools...), nil
+}
+
+// TestRerunKeepOnFailureRejectsPausedManagedPool：唯一匹配的托管池在暂停前、暂停中（含月预算耗尽）和恢复后，
+// 勾选"失败时保留工作区"重跑都必须在创建 rerun 前被拒绝，不会在暂停期间漏进 pending 并在恢复后永久卡死。
+func TestRerunKeepOnFailureRejectsPausedManagedPool(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	const pinnedWF = `name: pinned-cloud
+on:
+  push:
+    branches: [main]
+jobs:
+  cloud:
+    pool: cloud
+    runs-on: linux/amd64
+    container: docker.io/library/alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    steps:
+      - run: echo cloud
+`
+	src := &staticManagedSource{pools: []scheduler.ManagedPool{{
+		Key: "cloud", Name: "cloud", Pool: "cloud", Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
+		Caps: []string{scheduler.CapServices, scheduler.CapEffects}, PerJob: store.Resources{CPU: 2, Memory: 8 << 30},
+		MaxConcurrent: 2, MaxTimeout: 1425 * time.Minute, State: scheduler.PoolReady,
+	}}}
+	e.p.managed = src
+
+	sha := e.commit(map[string]string{wf("cloud.yml"): pinnedWF})
+	r := e.planOne(e.pushReq("refs/heads/main", sha))
+	e.finishRun(r.ID, map[string]store.JobState{"cloud": store.JobFailed})
+
+	for _, tc := range []struct {
+		name        string
+		unavailable string
+	}{
+		{"暂停前", ""},
+		{"暂停中", "平台拒绝了提交，暂停 5 分钟"},
+		{"月预算耗尽", "本月的 100 分钟预算已用完"},
+		{"恢复后", ""},
+	} {
+		src.pools[0].Unavailable = tc.unavailable
+		if _, err := e.p.Rerun(e.ctx, RerunRequest{RunID: r.ID, Mode: store.RerunFailed, KeepOnFailure: true, Actor: "alice"}); err == nil || !strings.Contains(err.Error(), "仅匹配一次性托管池") {
+			t.Fatalf("%s：应拒绝保留工作区重跑，实际 err=%v", tc.name, err)
+		}
+		if got := e.run(r.ID); got.CurrentRerun != 0 {
+			t.Fatalf("%s：被拒绝的重跑不应创建 rerun：current_rerun=%d", tc.name, got.CurrentRerun)
+		}
 	}
 }
 

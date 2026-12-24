@@ -156,6 +156,23 @@ func TestJobRerunRequirementsIgnoresReusedFailureDownstream(t *testing.T) {
 	if got := names(jobRerunRequirements(jobs[0], jobs, false)); !slices.Equal(got, []string{"a", "cloud"}) {
 		t.Fatalf("b 沿用成功时 cloud 可能执行，待检查 job = %v，期望 [a cloud]", got)
 	}
+
+	// 沿用过上游失败导致的跳过结果：cloud 的 Reason 被改写为"沿用上一次运行的结果"，
+	// 全部重跑（reused=nil）时上游 a 会重跑且可能成功，不应把 cloud 误判为规划期必跳而漏掉。
+	reusedFrom := int64(9)
+	reusedReason := "沿用上一次运行的结果（job #9）"
+	reusedJobs := []*cistore.Job{
+		{ID: 11, Kind: workflow.JobKindNormal, DisplayName: "a", State: store.JobFailed, ReusedFrom: &reusedFrom, Reason: &reusedReason},
+		{ID: 12, Kind: workflow.JobKindNormal, DisplayName: "cloud", State: store.JobSkipped, Needs: []int64{11}, ReusedFrom: &reusedFrom, Reason: &reusedReason},
+	}
+	if got := names(runnableRerunJobs(reusedJobs, nil)); !slices.Equal(got, []string{"a", "cloud"}) {
+		t.Fatalf("全部重跑时沿用失败上游的跳过下游应纳入预检：%v，期望 [a cloud]", got)
+	}
+	// 反之若上游已成功，沿用来的 skipped 属于规划期跳过，全部重跑时仍不误报
+	reusedJobs[0].State = store.JobSucceeded
+	if got := names(runnableRerunJobs(reusedJobs, nil)); !slices.Equal(got, []string{"a"}) {
+		t.Fatalf("上游已成功时沿用来的 skipped 应视为规划期跳过：%v，期望 [a]", got)
+	}
 }
 
 func TestParseRerun(t *testing.T) {

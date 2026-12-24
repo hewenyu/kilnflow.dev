@@ -376,9 +376,9 @@ Kiln 自己的仓库就是这样配置的：`.kiln/agent/config.yml` 声明 `too
 
 ### 5.7 托管池（Google Cloud Build）
 
-托管池将 `linux/amd64` 容器 job 交由 Cloud Build 的 `kiln-runner attempt` 执行。自有 Runner 优先；放不下或排队超 10 秒才走托管池。`pool: <key>` 同时匹配同名 Native 分组与托管池（见 [WORKFLOW.md](WORKFLOW.md)），需专用托管池时用与 Native 不同的名称。
+托管池将 `linux/amd64` 容器 job 交由 Cloud Build 的 `kiln-runner attempt` 执行；自有 Runner 优先，放不下或排队超 10 秒才走托管池。`pool: <key>` 同时匹配同名 Native 分组与托管池（[WORKFLOW.md](WORKFLOW.md)），需专用时请避开 Native 组名。
 
-前提：`KILN_PUBLIC_URL` 公网可达；GCP 开启 Cloud Build API；备好 `roles/cloudbuild.builds.editor` 服务账号 JSON key。
+前提：`KILN_PUBLIC_URL` 公网可达；GCP 开启 Cloud Build API；具备 `roles/cloudbuild.builds.editor` 服务账号 JSON key。
 
 ```bash
 cat > pool.json <<'JSON'
@@ -390,11 +390,12 @@ kiln pool list                # 本月用量、不可用原因
 kiln pool delete --key cloud  # 有未结束执行时拒绝
 ```
 
-`runner_image` 按 digest 固定并与 Server 同版。`pool.json` 可选 `machine_type`（默认 `E2_STANDARD_2`，免费额度仅限此机型）及 `service_account`（须配 `logging: CLOUD_LOGGING_ONLY` 或 `logs_bucket`）。`set` 按 `--key` 覆盖，省去 `--credential` 保留原密钥。有在途执行时不可改 `--provider`/`--config` 或换其他账号密钥（须先 `--disabled` 等其结束）；旧密钥失效时，保持目标与服务账号不变，直接用 `--credential` 轮换同账号新密钥即可恢复对账。
+`runner_image` 须按 digest 固定并与 Server 同版。`pool.json` 可选 `machine_type`（默认 `E2_STANDARD_2`，免费额度仅限此机型）及 `service_account`（须配 `logging: CLOUD_LOGGING_ONLY` 或 `logs_bucket`）。`set` 按 `--key` 覆盖，省略 `--credential` 保留原密钥；有在途执行时禁改 `--provider`/`--config` 或换其他账号密钥（须先 `--disabled` 等结束），目标与账号不变时可直接用 `--credential` 轮换同账号新密钥恢复对账。
 
-- 每次执行均为新机器，源码/runtime/镜像均重拉，Docker Hub 匿名拉取可能限流。
-- `--monthly-minutes` 耗尽后当月停接（估算值，以 GCP 账单为准）；平台拒提暂停 5 分钟。
-- attempt token 在 build 环境变量中（仅本次有效，不含 job secret），可查 build 的成员可见。
+- 一次性新机器：不支持失败保留工作区，源码/runtime/镜像均重拉（Docker Hub 匿名拉取易限流）。
+- Cloud Build 上限 24h，扣 15m 余量后仅接 `timeout-minutes ≤ 1425`；超限保持 `pending` 等自有 Runner。
+- `--monthly-minutes` 耗尽当月停接（估算值，以账单为准）；平台拒提暂停 5 分钟。
+- attempt token 经 build 环境变量下发（仅本次有效，不含 secret），可查 build 成员可见。
 
 ## 6. 第一个 workflow
 

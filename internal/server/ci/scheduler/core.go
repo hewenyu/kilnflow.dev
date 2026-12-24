@@ -264,23 +264,36 @@ type ManagedPool struct {
 	State      PoolState
 	// Unavailable 非空时不接任何 job，内容即原因（例如"本月预算已用完"）。
 	Unavailable string
+	// StructuralUnavailable 表示 Unavailable 是结构性不可用（例如不支持该 Provider、平台时限无法容纳余量），
+	// 而非暂停或当月预算耗尽这类会自动恢复的临时状态。
+	StructuralUnavailable bool
 	// Running 是账本：当前 attempt 属于这个池、job 处于 running 的数量（不论 phase），加上本次已选中的。由 Reserver 填写。
 	Running int
 }
 
 func (p *ManagedPool) label() string { return cistore.ManagedPoolLabel + p.Name }
 
-// Unusable 返回池现在不能接任何 job 的原因（空表示可以）：停用、不可用（例如预算用完）、声明了 host executor、没有并发上限。
-func (p *ManagedPool) Unusable() string {
+func (p *ManagedPool) staticUnusable() string {
 	switch {
 	case p.State == PoolDisabled:
 		return p.label() + " 已停用"
-	case p.Unavailable != "":
+	case p.StructuralUnavailable && p.Unavailable != "":
 		return p.label() + " 不可用：" + p.Unavailable
 	case slices.Contains(p.Executors, string(workflow.ExecutorHost)):
 		return p.label() + " 声明了 host executor（托管 job 不能独占机器，不能用 host）"
 	case p.MaxConcurrent <= 0:
 		return p.label() + " 没有设置并发上限"
+	}
+	return ""
+}
+
+// Unusable 返回池现在不能接任何 job 的原因（空表示可以）：停用、不可用（例如预算用完）、声明了 host executor、没有并发上限。
+func (p *ManagedPool) Unusable() string {
+	if why := p.staticUnusable(); why != "" {
+		return why
+	}
+	if p.Unavailable != "" {
+		return p.label() + " 不可用：" + p.Unavailable
 	}
 	return ""
 }
@@ -301,9 +314,10 @@ func (p *ManagedPool) accepts() *accepts {
 	}
 }
 
-// Mismatch 返回池不能执行 req 的原因（空表示可以）：先检查池是否可用，再检查 pool、executor/平台、能力和时限上限。
-func (p *ManagedPool) Mismatch(req Requirements) string {
-	if why := p.Unusable(); why != "" {
+// StaticMismatch 返回池从静态配置上不能执行 req 的原因（空表示兼容）：忽略暂停与当月预算耗尽这类临时不可用状态，
+// 保留停用、结构性不可用、pool、executor/平台、能力和平台时限上限约束，供重跑预检使用。
+func (p *ManagedPool) StaticMismatch(req Requirements) string {
+	if why := p.staticUnusable(); why != "" {
 		return why
 	}
 	if why := p.accepts().mismatch(req); why != "" {
@@ -313,6 +327,14 @@ func (p *ManagedPool) Mismatch(req Requirements) string {
 		return fmt.Sprintf("%s 的最大 job 时限是 %d 分钟（job 需要 %d 分钟）", p.label(), int(p.MaxTimeout/time.Minute), int(req.Timeout/time.Minute))
 	}
 	return ""
+}
+
+// Mismatch 返回池不能执行 req 的原因（空表示可以）：先检查池是否可用，再检查 pool、executor/平台、能力和时限上限。
+func (p *ManagedPool) Mismatch(req Requirements) string {
+	if why := p.Unusable(); why != "" {
+		return why
+	}
+	return p.StaticMismatch(req)
 }
 
 // SlotFree 判断还有空闲的执行槽。

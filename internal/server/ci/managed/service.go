@@ -150,6 +150,7 @@ func (s *Service) poolSnapshot(ctx context.Context, q store.Querier, p *Pool, no
 			if limit := prov.MaxTimeout(); limit > 0 {
 				if limit <= s.cfg.TimeoutMargin {
 					snap.Unavailable = fmt.Sprintf("平台最长时限（%s）不足以容纳余量（%s）", limit, s.cfg.TimeoutMargin)
+					snap.StructuralUnavailable = true
 				} else {
 					snap.MaxTimeout = limit - s.cfg.TimeoutMargin
 				}

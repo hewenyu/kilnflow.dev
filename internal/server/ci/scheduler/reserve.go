@@ -885,7 +885,7 @@ func hasCompatibleNative(natives []*NativeRunner, req Requirements) bool {
 
 func matchesAnyManagedPool(pools []ManagedPool, req Requirements) bool {
 	for i := range pools {
-		if pools[i].Mismatch(req) == "" && pools[i].Fits(req) {
+		if pools[i].StaticMismatch(req) == "" && pools[i].Fits(req) {
 			return true
 		}
 	}

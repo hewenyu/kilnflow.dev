@@ -166,7 +166,8 @@ func (p *Pool) snapshot(known bool, now time.Time) scheduler.ManagedPool {
 	}
 	return scheduler.ManagedPool{
 		Key: p.Key, Name: p.Key, Pool: p.Key, Platforms: p.Platforms, Executors: []string{string(workflow.ExecutorOCI)},
-		Caps: p.Capabilities, PerJob: p.PerJob, MaxConcurrent: p.MaxConcurrent, State: state, Unavailable: p.unavailable(known, now),
+		Caps: p.Capabilities, PerJob: p.PerJob, MaxConcurrent: p.MaxConcurrent, State: state,
+		Unavailable: p.unavailable(known, now), StructuralUnavailable: !known,
 	}
 }
 
