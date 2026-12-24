@@ -16,6 +16,8 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/fakecloudbuild"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/managed"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/managed/gcpcloudbuild"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
+	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
 const testPoolProvider = "fake"
@@ -224,4 +226,66 @@ func TestManagedPoolSetReturnsCommittedSnapshot(t *testing.T) {
 		}
 	}
 	wg.Wait()
+}
+
+func TestManagedPoolConcurrentDelete(t *testing.T) {
+	e := newEnv(t)
+	e.withManaged()
+	if _, err := e.svc.SetManagedPool(e.ctx, poolMsg(), []byte("cred"), "alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 先持住池锁，让两个并发删除请求都在池锁上排队，释放后应恰有 1 次成功、1 次 PoolNotFoundError、1 条删除审计
+	holdTx, err := e.db.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holdTx.Rollback(e.ctx) }()
+	if err := store.LockXact(e.ctx, holdTx, scheduler.PoolLockKey("cloud")); err != nil {
+		t.Fatal(err)
+	}
+
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i, actor := range []string{"alice", "bob"} {
+		wg.Go(func() {
+			errs[i] = e.svc.DeleteManagedPool(e.ctx, "cloud", actor)
+		})
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiting int
+		if err := e.db.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := holdTx.Commit(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+
+	var okCount, notFoundCount int
+	for _, err := range errs {
+		var nf *PoolNotFoundError
+		switch {
+		case err == nil:
+			okCount++
+		case errors.As(err, &nf) && managedCode(err) == connect.CodeNotFound:
+			notFoundCount++
+		default:
+			t.Fatalf("意外错误：%v", err)
+		}
+	}
+	var audits int
+	if err := e.db.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE action='managed_pool.delete'`).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if okCount != 1 || notFoundCount != 1 || audits != 1 {
+		t.Fatalf("并发删除结果 ok=%d notFound=%d audits=%d（errs=%v），期望 1/1/1", okCount, notFoundCount, audits, errs)
+	}
 }

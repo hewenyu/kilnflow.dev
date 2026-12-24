@@ -31,6 +31,9 @@ type PoolNotFoundError struct{ Key string }
 func (e *PoolNotFoundError) Error() string { return "托管池 " + e.Key + " 不存在" }
 
 func managedCode(err error) connect.Code {
+	if _, ok := errors.AsType[*PoolNotFoundError](err); ok {
+		return connect.CodeNotFound
+	}
 	if errors.Is(err, managed.ErrInUse) || errors.Is(err, errNoManaged) {
 		return connect.CodeFailedPrecondition
 	}
@@ -135,16 +138,13 @@ func (s *Service) DeleteManagedPool(ctx context.Context, key, actor string) erro
 	if s.managed == nil {
 		return errNoManaged
 	}
-	p, err := managed.GetPool(ctx, s.db, key)
-	if err != nil {
-		return err
-	}
-	if p == nil {
-		return &PoolNotFoundError{Key: key}
-	}
-	return s.managed.Delete(ctx, key, func(tx pgx.Tx) error {
+	err := s.managed.Delete(ctx, key, func(tx pgx.Tx) error {
 		return store.Audit(ctx, tx, actor, "managed_pool.delete", map[string]any{"key": key})
 	})
+	if errors.Is(err, managed.ErrNotFound) {
+		return &PoolNotFoundError{Key: key}
+	}
+	return err
 }
 
 func (s *Service) managedPoolMsg(p *managed.Pool) *apiv1.ManagedPool {

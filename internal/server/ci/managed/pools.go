@@ -49,6 +49,9 @@ var ErrInvalid = errors.New("托管池配置无效")
 // ErrInUse 表示池还有没结束的执行：不能删除，也不能改它的 Provider、配置和凭据。
 var ErrInUse = errors.New("托管池还有没结束的执行")
 
+// ErrNotFound 表示托管池不存在。
+var ErrNotFound = errors.New("托管池不存在")
+
 var (
 	keyRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
 	// poolCaps 是托管池可以声明的能力。signing 只在 macOS 的 host executor 上有意义，托管池没有。
@@ -260,7 +263,8 @@ func credential(ctx context.Context, q store.Querier, masterKey []byte, key stri
 	return secretbox.Open(masterKey, credentialAAD(key), s)
 }
 
-// deletePool 删除池；还有没结束的执行时返回 ErrInUse（对账需要池的凭据才能确认它们结束）。hooks 在同一事务提交前执行。
+// deletePool 删除池；池不存在时返回 ErrNotFound，还有没结束的执行时返回 ErrInUse（对账需要池的凭据才能确认它们结束）。
+// hooks 在同一事务提交前执行（只有实际删到行时才执行）。
 func deletePool(ctx context.Context, db *store.DB, key string, hooks ...func(pgx.Tx) error) error {
 	return db.Tx(ctx, func(tx pgx.Tx) error {
 		// 与预留互斥：删除期间不会有新的预留落到这个池上
@@ -274,8 +278,12 @@ func deletePool(ctx context.Context, db *store.DB, key string, hooks ...func(pgx
 		if open {
 			return ErrInUse
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM ci_managed_pools WHERE key=$1`, key); err != nil {
+		tag, err := tx.Exec(ctx, `DELETE FROM ci_managed_pools WHERE key=$1`, key)
+		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
 		}
 		for _, h := range hooks {
 			if h != nil {
