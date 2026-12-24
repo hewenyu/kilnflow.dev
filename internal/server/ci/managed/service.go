@@ -619,14 +619,14 @@ func (s *Service) current(ctx context.Context, tx pgx.Tx, r scheduler.Reservatio
 	return j, nil
 }
 
-// finish 按平台的确认结束 r（engine.FinishObserved）；r 已经不是 job 当前的 attempt 时什么都不做。
-func (s *Service) finish(ctx context.Context, r scheduler.Reservation, res engine.AttemptResult) error {
-	return s.finishWith(ctx, r, func(bool, time.Duration) (engine.AttemptResult, bool) { return res, true })
+// finishEnded 按平台的终态确认结束 r，并在同一锁内补齐此前尚未记下的平台标识与链接。
+func (s *Service) finishEnded(ctx context.Context, r scheduler.Reservation, extID, extURL string, res engine.AttemptResult) error {
+	return s.finishWith(ctx, r, extID, extURL, func(bool, time.Duration) (engine.AttemptResult, bool) { return res, true })
 }
 
-// finishWith 与 finish 相同，但结果由 choose 在锁住 job 之后决定（与 StartAttempt 互斥）：started 是一次性 Runner 是否已经
+// finishWith 与 finishEnded 相同，但结果由 choose 在锁住 job 之后决定（与 StartAttempt 互斥）：started 是一次性 Runner 是否已经
 // 取走任务，running 是从那时起经过的时间；choose 返回 false 时不结束。
-func (s *Service) finishWith(ctx context.Context, r scheduler.Reservation, choose func(started bool, running time.Duration) (engine.AttemptResult, bool)) error {
+func (s *Service) finishWith(ctx context.Context, r scheduler.Reservation, extID, extURL string, choose func(started bool, running time.Duration) (engine.AttemptResult, bool)) error {
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		runs, err := cistore.LockRunsOfJob(ctx, tx, r.JobID)
 		if err != nil {
@@ -645,6 +645,12 @@ func (s *Service) finishWith(ctx context.Context, r scheduler.Reservation, choos
 		res, ok := choose(started, time.Duration(seconds*float64(time.Second)))
 		if !ok {
 			return engine.ErrStale
+		}
+		if extID != "" || extURL != "" {
+			if _, err := tx.Exec(ctx, `UPDATE attempts SET external_id=coalesce(nullif(external_id, ''), nullif($2, '')),
+				external_url=coalesce(nullif(external_url, ''), nullif($3, '')) WHERE id=$1`, r.AttemptID, extID, extURL); err != nil {
+				return err
+			}
 		}
 		return s.engine.FinishObserved(ctx, tx, j, res, runs)
 	})

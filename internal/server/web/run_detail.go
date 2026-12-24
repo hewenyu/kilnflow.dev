@@ -265,21 +265,61 @@ func (d *Dashboard) fillRerunManagedOnly(ctx context.Context, f *rerunForm, jobs
 	if err != nil || len(pools) == 0 {
 		return err
 	}
+	origins, err := originSkipReasons(ctx, d.db, jobs)
+	if err != nil {
+		return err
+	}
 	reusedFailed := map[int64]bool{}
 	for _, j := range jobs {
 		if j.Reusable(purged) {
 			reusedFailed[j.ID] = true
 		}
 	}
-	if f.ManagedOnlyFailed, err = scheduler.ManagedOnlyJobs(ctx, d.db, pools, runnableRerunJobs(jobs, reusedFailed)); err != nil {
+	if f.ManagedOnlyFailed, err = scheduler.ManagedOnlyJobs(ctx, d.db, pools, runnableRerunJobs(jobs, reusedFailed, origins)); err != nil {
 		return err
 	}
-	f.ManagedOnlyAll, err = scheduler.ManagedOnlyJobs(ctx, d.db, pools, runnableRerunJobs(jobs, nil))
+	f.ManagedOnlyAll, err = scheduler.ManagedOnlyJobs(ctx, d.db, pools, runnableRerunJobs(jobs, nil, origins))
 	return err
 }
 
+// originSkipReasons 沿 reused_from_job_id 追溯沿用来的 skipped job 最初的跳过原因，
+// 用于区分规划期条件跳过（如"if 条件为 false"）与上游失败导致的跳过（"上游 … 没有成功"）。
+func originSkipReasons(ctx context.Context, q store.Querier, jobs []*cistore.Job) (map[int64]string, error) {
+	var ids []int64
+	for _, j := range jobs {
+		if j.State == store.JobSkipped && j.ReusedFrom != nil {
+			ids = append(ids, j.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `WITH RECURSIVE chain(start_id, cur_id, reused_from, reason) AS (
+			SELECT id, id, reused_from_job_id, coalesce(reason, '')
+			FROM jobs WHERE id = ANY($1)
+			UNION ALL
+			SELECT c.start_id, j.id, j.reused_from_job_id, coalesce(j.reason, '')
+			FROM chain c JOIN jobs j ON j.id = c.reused_from AND j.id < c.cur_id
+		)
+		SELECT start_id, reason FROM chain WHERE reused_from IS NULL`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]string, len(ids))
+	for rows.Next() {
+		var id int64
+		var reason string
+		if err := rows.Scan(&id, &reason); err != nil {
+			return nil, err
+		}
+		out[id] = reason
+	}
+	return out, rows.Err()
+}
+
 // runnableRerunJobs 按重跑复用结果与依赖图过滤出本轮可能进入执行队列的普通 job（规则同 planner.checkKeepWorkspaceRerun）。
-func runnableRerunJobs(jobs []*cistore.Job, reused map[int64]bool) []scheduler.NamedRequirement {
+func runnableRerunJobs(jobs []*cistore.Job, reused map[int64]bool, originReasons map[int64]string) []scheduler.NamedRequirement {
 	byID := make(map[int64]*cistore.Job, len(jobs))
 	for _, j := range jobs {
 		byID[j.ID] = j
@@ -292,7 +332,7 @@ func runnableRerunJobs(jobs []*cistore.Job, reused map[int64]bool) []scheduler.N
 			}
 			continue
 		}
-		if skippedByPlan(j, byID) {
+		if skippedByPlan(j, byID, originReasons) {
 			blocked[j.ID] = true
 		}
 	}
@@ -322,12 +362,17 @@ func runnableRerunJobs(jobs []*cistore.Job, reused map[int64]bool) []scheduler.N
 }
 
 // skippedByPlan 判断上一次运行中 skipped 的 job 是由规划期条件（if 为 false、Bot 策略等）跳过，而不是因上游失败被跳过。
-// 沿用来的 job（ReusedFrom 非空）的 Reason 已被改写为“沿用上一次运行的结果”，需结合上游状态判断。
-func skippedByPlan(j *cistore.Job, byID map[int64]*cistore.Job) bool {
+// 沿用来的 job（ReusedFrom 非空）的 Reason 已被改写为“沿用上一次运行的结果”，优先按追溯到的原始跳过原因判断，
+// 没有原始原因记录时再退回到上游状态判断。
+func skippedByPlan(j *cistore.Job, byID map[int64]*cistore.Job, originReasons map[int64]string) bool {
 	if j.State != store.JobSkipped {
 		return false
 	}
-	if j.Reason != nil && j.ReusedFrom == nil {
+	if j.ReusedFrom != nil {
+		if r := originReasons[j.ID]; r != "" {
+			return !strings.HasPrefix(r, "上游 ")
+		}
+	} else if j.Reason != nil {
 		return !strings.HasPrefix(*j.Reason, "上游 ")
 	}
 	for _, id := range j.Needs {

@@ -1706,3 +1706,33 @@ func TestManagedOnlyJobsMatchesPoolSnapshot(t *testing.T) {
 		t.Fatalf("ManagedOnlyJobs = %v，期望只有 [ok-oci]（long=%q host=%q）", got, pools[0].Mismatch(longJob.Req), pools[0].Mismatch(hostJob.Req))
 	}
 }
+
+// TestReconcileUnknownEndedBackfillsExternalIDAndURL：提交响应丢失进入 unknown 后，
+// 若首次按 submit_tag 观察到的构建已经处于终态，对账结束 attempt 时仍须补记 external_id 与 external_url。
+func TestReconcileUnknownEndedBackfillsExternalIDAndURL(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	h.prov.submitErr = errors.New("network timeout")
+	h.prov.created = true
+
+	id := h.addJob()
+	h.dispatch()
+	s := h.job(id)
+	if s.Phase != string(cistore.PhaseUnknown) || s.ExternalID != "" {
+		t.Fatalf("提交结果不明后应为 unknown 且无 external_id：%+v", s)
+	}
+
+	h.prov.set(s.tag(), Observation{State: StateEnded, End: EndFailed, Detail: "image pull failed"})
+	h.reconcile()
+
+	var extID, extURL, outcome string
+	if err := h.db.QueryRow(h.ctx, `SELECT coalesce(external_id, ''), coalesce(external_url, ''), coalesce(outcome, '') FROM attempts WHERE id=$1`, s.AttemptID).
+		Scan(&extID, &extURL, &outcome); err != nil {
+		t.Fatal(err)
+	}
+	wantID := "b-" + s.tag()
+	wantURL := "https://console.example.com/" + wantID
+	if outcome != string(store.OutcomeInfraError) || extID != wantID || extURL != wantURL {
+		t.Fatalf("终态对账应补记平台标识与链接：outcome=%q id=%q url=%q，期望 infra_error/%q/%q", outcome, extID, extURL, wantID, wantURL)
+	}
+}

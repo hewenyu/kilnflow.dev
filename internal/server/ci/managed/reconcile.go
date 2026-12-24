@@ -295,7 +295,7 @@ func (s *Service) reconcileOne(ctx context.Context, p *Pool, a *inflight) error 
 		}
 		return nil
 	case StateEnded:
-		return s.finish(ctx, a.Reservation, endResult(a, obs))
+		return s.finishEnded(ctx, a.Reservation, obs.ExternalID, obs.URL, endResult(a, obs))
 	}
 	return fmt.Errorf("Provider 返回了不认识的状态 %q", obs.State)
 }
@@ -305,7 +305,7 @@ func (s *Service) reconcileOne(ctx context.Context, p *Pool, a *inflight) error 
 // job 的时限加余量——平台到那时一定已经强制结束了它——才按丢失结束。排队的时间不算在执行时限里。
 func (s *Service) finishUnseen(ctx context.Context, a *inflight) error {
 	limit := a.Timeout + s.cfg.TimeoutMargin
-	return s.finishWith(ctx, a.Reservation, func(started bool, running time.Duration) (engine.AttemptResult, bool) {
+	return s.finishWith(ctx, a.Reservation, "", "", func(started bool, running time.Duration) (engine.AttemptResult, bool) {
 		switch {
 		case started && running <= limit:
 			return engine.AttemptResult{}, false
