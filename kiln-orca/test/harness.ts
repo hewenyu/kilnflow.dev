@@ -153,10 +153,16 @@ export async function records(j: Journal): Promise<JournalRecord[]> {
   return scan.records;
 }
 
+// harnessGitEnv 是测试自己运行 git 的环境：在 localGitEnv 之上不读机器的全局、系统配置，并关掉 fsmonitor。
+// 全局 core.fsmonitor=true 时 git 会在仓库里留下套接字，Origin.create 用 fs.cp 拷贝模板会失败。
+function harnessGitEnv(): Record<string, string | undefined> {
+  return { ...localGitEnv(process.env), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+}
+
 // git 是测试自己运行 git 的辅助函数：与连接器的本地 git 一样剥离外层 task exec / 凭据通道的私有变量（GIT_EXEC_PATH、KILN_*）、
 // 环境变量配置注入和仓库上下文。测试可能就在外层的 kiln-orca task exec 中运行，继承那里的 GIT_EXEC_PATH 会让测试的 git 走
 // 外层的传输包装。
-export const git = (dir: string, ...args: string[]) => must(nodeExec, 'git', args, { cwd: dir, env: localGitEnv(process.env) });
+export const git = (dir: string, ...args: string[]) => must(nodeExec, 'git', ['-c', 'core.fsmonitor=false', ...args], { cwd: dir, env: harnessGitEnv() });
 
 export async function commitFile(dir: string, file: string, content: string, msg: string): Promise<string> {
   const { writeFile, mkdir } = await import('node:fs/promises');
@@ -184,8 +190,8 @@ async function buildOriginTemplate(): Promise<string> {
   process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
   const bare = path.join(dir, 'origin.git');
   const work = path.join(dir, 'origin-work');
-  await must(nodeExec, 'git', ['init', '--quiet', '--bare', '-b', 'master', bare]);
-  await must(nodeExec, 'git', ['init', '--quiet', '-b', 'master', work]);
+  await must(nodeExec, 'git', ['-c', 'core.fsmonitor=false', 'init', '--quiet', '--bare', '-b', 'master', bare], { env: harnessGitEnv() });
+  await must(nodeExec, 'git', ['-c', 'core.fsmonitor=false', 'init', '--quiet', '-b', 'master', work], { env: harnessGitEnv() });
   await commitFile(work, 'README.md', '# repo\n', 'init');
   await git(work, 'push', '--quiet', bare, 'master');
   return dir;
@@ -215,7 +221,7 @@ export class Origin {
 
   /** branchSha 返回分支的 commit（按完整 ref 名，git show-ref --verify），不存在时为空。 */
   async branchSha(branch: string): Promise<string> {
-    const r = await nodeExec('git', ['show-ref', '--verify', '--hash', `refs/heads/${branch}`], { cwd: this.bare, env: localGitEnv(process.env) });
+    const r = await nodeExec('git', ['show-ref', '--verify', '--hash', `refs/heads/${branch}`], { cwd: this.bare, env: harnessGitEnv() });
     return r.code === 0 ? r.stdout.trim() : '';
   }
 }
@@ -247,6 +253,7 @@ interface FakeWorker {
 /** FakeOrca 在内存中模拟 Orca：worker-start 用真实的 git worktree 建工作区，再运行脚本化的 Agent。 */
 export class FakeOrca implements Orca {
   readonly repos = new Map<string, string>();
+  private repoSeq = 0;
   readonly workers = new Map<string, FakeWorker>();
   readonly requests = new Map<string, WorkerRef>();
   readonly starts: WorkerStartOptions[] = [];
@@ -344,10 +351,14 @@ export class FakeOrca implements Orca {
     await this.repoAddHold?.(p);
     let id = this.repos.get(p);
     if (!id) {
-      id = `repo-${this.repos.size + 1}`;
+      id = `repo-${++this.repoSeq}`;
       this.repos.set(p, id);
     }
     return Promise.resolve(id);
+  }
+  /** forgetRepo 丢掉这条路径的登记，模拟 Orca 重启后仓库 ID 失效；同一路径再次注册会得到新的 ID。 */
+  forgetRepo(p: string): void {
+    this.repos.delete(p);
   }
   terminalCreate(worktreePath: string, title: string): Promise<string> {
     const h = `term_${++this.seq}`;

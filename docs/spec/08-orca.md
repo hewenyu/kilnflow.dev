@@ -44,8 +44,8 @@
 
 ### 2.3 任务执行、三步落盘与崩溃恢复
 
-1. **准备**：按仓库加锁维护共享 clone（`<clone_root>/<repo_id>/<name>`，仅对 `bad object worktrees/*/HEAD` 重试 5×200ms），准备受管理工具链、按需拉起临时 tmpfs PG/Redis Compose 项目（项目名含数据目录标识，防同机多节点互删），写任务目录 `tasks/<attempt>/`。
-2. **启动**：仓库锁内写启动幂等键（UUID）进 `journal/<attempt>.json`，调用 `worker-start --retry-request <UUID> --worktree new-top-level --name kiln-a<attempt>-e<epoch> --comment kiln:attempt=...;epoch=...;task=...;kind=<review|develop>`。
+1. **准备**：按仓库加锁维护共享 clone（`<clone_root>/<repo_id>/<name>`，仅对 `bad object worktrees/*/HEAD` 重试 5×200ms），准备受管理工具链、按需拉起临时 tmpfs PG/Redis Compose 项目（项目名含数据目录标识，防同机多节点互删），写任务目录 `tasks/<attempt>/`。准备和启动时向 Orca 重新确认 clone 的仓库 ID，不沿用进程内可能失效的缓存。
+2. **启动**：仓库锁内写启动幂等键（UUID）进 `journal/<attempt>.json`，调用 `worker-start --retry-request <UUID> --worktree new-top-level --name kiln-a<attempt>-e<epoch> --comment kiln:attempt=...;epoch=...;task=...;kind=<review|develop>`。明确的仓库登记错误记为 `infra.orca`，不让 Agent 退避。
    * 审计 worktree 建在 `base_sha`（防止加载 PR head 的 `AGENTS.md`），开发建在目标起点 `sha`。
 3. **执行与结束**：5 秒心跳续租（10 分钟无成功心跳判 `infra.disconnected`）；收到 `worker_done`（或 `worker-show` 兜底发现退出）后立即 `worker-release` 释放终端、记 `finishing`、再校验与交付；**三步依次落 journal**：结论 → 推送交付/checkpoint → Complete 请求，崩溃重启按 journal 幂等续做而不重复校验。
 4. **启动未知、停止未确认与崩溃恢复红线（绝不重复启动、绝不提前释放槽位）**：
@@ -59,7 +59,7 @@
 
 * `--worktree new-top-level` 的终端默认 keep-open，必须由连接器显式 `worker-release`；结果不明记入 `releasing`（不占容量，每分钟重试，12 小时放弃）。
 * **工作区回收**：仅在结果了结（Complete 确认或 attempt 失效/吊销）、Agent 确认停止、终端确认释放后触发（失败转 `reclaiming`，不占容量，每分钟重试，12h 放弃）：
-  * 严格多重证据核验归属（所属 clone、Git worktree、备注匹配、名称匹配）；
+  * 严格多重证据核验归属（所属 clone、Git worktree、备注匹配、名称匹配）；按 `repo list` 查找 clone，不沿用失效的仓库 ID；
   * 删除前核对无挂在界面窗格的活跃终端（`connected && !orphaned`）且全部 Orca Run 中无未释放 worker；
   * 删除前在日志记录未推送改动摘要（开发有未推改动记 warn 照样回收）；
   * **先脱离并删本地分支，再删临时检出** **`tasks/<attempt>/head`** **与 Orca 工作区**（`orca worktree rm`，仅确认脏工作区才 `--force`）；每小时另有有界历史残留回收（每轮最多 10 个，须 1 小时无活动且证据齐全）。

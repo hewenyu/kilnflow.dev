@@ -13,7 +13,7 @@ import type { JournalRecord } from '../src/core/journal.js';
 import type { CompleteInit } from '../src/core/kiln.js';
 import { type AgentCtx, commitFile, devTask, type Env, FakeKiln, FakeServices, fastTiming, git, heartbeatGate, macrotask, makeEnv, recordLog, records, reviewTask, staleError, waitFor } from './harness.js';
 import { KeyedMutex } from '../src/core/mutex.js';
-import type { OrcaMessage } from '../src/core/orca.js';
+import { OrcaError, type OrcaMessage } from '../src/core/orca.js';
 import { ciLogTailBytes, maxCIOutputBytes } from '../src/core/verification.js';
 
 // Agent 脚本、钩子中的失败由 test/setup.ts 在测试结束时检查（harness 的 Faults）
@@ -2263,5 +2263,47 @@ describe('Agent 运行中断（Orca 1.4.263）', () => {
     expect(c.errorClass).toBe(ErrorClass.prepare);
     // 不是成功、不是 ai.runtime 的推断，也不是等到超时的 TIMED_OUT
     expect(c.outcome).not.toBe(Outcome.TIMED_OUT);
+  });
+});
+
+describe('Orca 仓库登记失效', () => {
+  it('登记丢失后重新确认仓库 ID，下一次审计能启动，Agent 不退避', async () => {
+    env = await makeEnv(async (ctx) => {
+      await writeFile(path.join(ctx.taskDir, 'report.json'), report);
+      ctx.done();
+    });
+    const e = env;
+    const sha = await e.origin.branchSha('master');
+    await run(e, new Attempt(e.deps, reviewTask(e.origin, { sha, baseSha: sha })));
+    expect(completed(e).outcome).toBe(Outcome.SUCCEEDED);
+
+    const clone = path.join(e.deps.reposDir, '42', 'widgets');
+    const stale = e.deps.orcaRepoIds.get(clone);
+    expect(stale).toBeTruthy();
+    e.orca.forgetRepo(clone);
+    expect(e.deps.orcaRepoIds.get(clone)).toBe(stale);
+
+    await run(e, new Attempt(e.deps, reviewTask(e.origin, { sha, baseSha: sha })));
+    expect(e.kiln.completes).toHaveLength(2);
+    expect(e.kiln.completes[1]?.outcome).toBe(Outcome.SUCCEEDED);
+    expect(e.orca.starts.at(-1)?.repoId).not.toBe(stale);
+    expect(e.deps.orcaRepoIds.get(clone)).toBe(e.orca.repos.get(clone));
+    expect(e.deps.agents.snapshot().find((a) => a.name === 'claude-code')?.backoffUntil).toBe(0);
+  });
+
+  it('启动时仓库登记明确失败记为 infra.orca，不退避 Agent', async () => {
+    env = await makeEnv(() => Promise.resolve());
+    const e = env;
+    e.orca.workerStart = async (o) => {
+      e.orca.starts.push(o);
+      throw new OrcaError('repo_not_found', 'repo_not_found');
+    };
+    const sha = await e.origin.branchSha('master');
+    await run(e, new Attempt(e.deps, reviewTask(e.origin, { sha, baseSha: sha })));
+    const c = completed(e);
+    expect(c.outcome).toBe(Outcome.INFRA_ERROR);
+    expect(c.errorClass).toBe(ErrorClass.orca);
+    expect(c.message).toMatch(/仓库登记/);
+    expect(e.deps.agents.snapshot().find((a) => a.name === 'claude-code')?.backoffUntil).toBe(0);
   });
 });

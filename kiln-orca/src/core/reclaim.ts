@@ -99,7 +99,6 @@ export interface ReclaimDeps {
   reposDir: string;
   tasksDir: string;
   repoLock: KeyedMutex;
-  /** clone → Orca 的仓库 id（准备仓库时记下的；没有时按 repo list 查，不注册）。 */
   orcaRepoIds: Map<string, string>;
 }
 
@@ -163,12 +162,14 @@ export async function reclaimWorkspace(d: ReclaimDeps, t: ReclaimTarget, opts: {
 }
 
 async function orcaRepoId(d: ReclaimDeps, clone: string): Promise<string | undefined> {
-  const known = d.orcaRepoIds.get(clone);
-  if (known) return known;
   const want = await canon(clone);
   for (const r of await d.orca.repoList()) {
-    if (r.kind === 'git' && (await canon(r.path)) === want) return r.id;
+    if (r.kind === 'git' && (await canon(r.path)) === want) {
+      d.orcaRepoIds.set(clone, r.id);
+      return r.id;
+    }
   }
+  d.orcaRepoIds.delete(clone);
   return undefined;
 }
 

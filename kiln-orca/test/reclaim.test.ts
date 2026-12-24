@@ -702,6 +702,23 @@ describe('只删属于这次审计的', () => {
     expect(log.some((l) => l.level === 'error' && /不回收工作区/.test(l.msg))).toBe(true);
   });
 
+  it('缓存的仓库 ID 失效后按路径重新查找，回收仍能完成', async () => {
+    const a = auditor();
+    env = await makeEnv(a.script);
+    const e = env;
+    const { target } = await leftover(e);
+    const clone = clonePath(e);
+    const stale = e.deps.orcaRepoIds.get(clone) ?? e.orca.repos.get(clone);
+    expect(stale).toBeTruthy();
+    e.orca.forgetRepo(clone);
+    const fresh = await e.orca.repoAdd(clone);
+    expect(fresh).not.toBe(stale);
+    e.deps.orcaRepoIds.set(clone, stale!);
+    expect(await reclaimWorkspace(e.deps, target)).toMatchObject({ kind: 'done' });
+    expect(e.deps.orcaRepoIds.get(clone)).toBe(fresh);
+    expect(existsSync(a.seen.ctx!.worktree)).toBe(false);
+  });
+
   it('重复回收是幂等的：第二次没有可删的，照样完成', async () => {
     const a = auditor();
     env = await makeEnv(a.script);

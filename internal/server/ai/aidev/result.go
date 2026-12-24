@@ -73,6 +73,13 @@ func (s *Service) RecordResult(ctx context.Context, tx pgx.Tx, t *ai.Task, attem
 	if err != nil {
 		return res, err
 	}
+	if want := devreport.AttemptBranch(attemptID); del.Branch != "" && del.Branch != want {
+		foreign := del.Branch
+		del.Branch, del.SHA, del.Checkpoint = "", "", false
+		if res.Outcome == store.OutcomeSucceeded {
+			res = res.Failed(errClassAIDelivery, fmt.Sprintf("交付分支必须是 %s，收到的是 %s", want, foreign))
+		}
+	}
 	if w == nil {
 		// 选题没有领取（没有选中、dry_run、冲突）：选题报告已经在领取时保存。任务已经不属于工作项（被取消的旧任务，
 		// 例如设计 PR 合并、开始了新的轮次）：不推进工作项，但它推到远端的分支照样登记（按任务所属的阶段和轮次，

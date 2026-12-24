@@ -213,6 +213,63 @@ func (p *progress) uploadDone() string {
 	return s
 }
 
+func formatTimeoutScene(p *runnerv1.Progress) string {
+	if p == nil {
+		return ""
+	}
+	el := time.Duration(p.PhaseElapsedMs) * time.Millisecond
+	if el >= time.Second {
+		el = el.Round(time.Second)
+	} else {
+		el = el.Round(time.Millisecond)
+	}
+	phase := phaseLabel(p.Phase)
+	if p.Detail != "" {
+		return fmt.Sprintf("%s %s（已进行 %s）", phase, p.Detail, el)
+	}
+	return fmt.Sprintf("%s（已进行 %s）", phase, el)
+}
+
+func phaseLabel(phase runnerv1.Phase) string {
+	switch phase {
+	case runnerv1.Phase_PHASE_PREPARE:
+		return "准备"
+	case runnerv1.Phase_PHASE_STEP:
+		return "执行"
+	case runnerv1.Phase_PHASE_UPLOAD:
+		return "上传"
+	case runnerv1.Phase_PHASE_CLEANUP:
+		return "清理"
+	case runnerv1.Phase_PHASE_COMPLETE:
+		return "完成"
+	default:
+		return "未知阶段"
+	}
+}
+
+func timeoutResult(timeout time.Duration, scene string, prev *jobResult) *jobResult {
+	msg := "超过 " + timeout.String()
+	if scene != "" {
+		msg += "，超时发生时：" + scene
+	}
+	if prev != nil && usefulTimeoutContext(prev.msg) {
+		msg += "；" + prev.msg
+	}
+	return &jobResult{outcome: runnerv1.Outcome_OUTCOME_TIMED_OUT, class: classTimeout, msg: msg}
+}
+
+func usefulTimeoutContext(msg string) bool {
+	if msg == "" {
+		return false
+	}
+	return !strings.Contains(msg, contextDeadlineExceeded) && !strings.Contains(msg, contextCanceled)
+}
+
+const (
+	contextDeadlineExceeded = "context deadline exceeded"
+	contextCanceled         = "context canceled"
+)
+
 // percent 返回 n/total 的百分比（向下取整，未完成时不显示 100%）。
 func percent(n, total int64) int64 {
 	if total <= 0 {

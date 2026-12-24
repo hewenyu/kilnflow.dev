@@ -108,6 +108,41 @@ func TestInstall(t *testing.T) {
 	}
 }
 
+func TestInstallReportsDownloadProgress(t *testing.T) {
+	f := newFakeUpstream(t)
+	rel := registerAll(t, f)
+	root := t.TempDir()
+	ref := Ref{Name: "go", Version: "1.24.4", Platform: "linux/amd64", Digest: rel.goLinux.digest}
+	var got []InstallProgress
+	ctx := ContextWithInstallProgress(context.Background(), func(p InstallProgress) {
+		got = append(got, p)
+	})
+	if _, err := Install(ctx, root, ref); err != nil {
+		t.Fatal(err)
+	}
+	var download InstallProgress
+	var stages []string
+	for _, p := range got {
+		if p.Stage != "" && (len(stages) == 0 || stages[len(stages)-1] != p.Stage) {
+			stages = append(stages, p.Stage)
+		}
+		if p.Stage == StageDownload {
+			download = p
+		}
+	}
+	for _, want := range []string{StageLock, StageLookup, StageDownload, StageVerify, StageExtract} {
+		if !slices.Contains(stages, want) {
+			t.Errorf("进度阶段 %v 缺少 %s", stages, want)
+		}
+	}
+	if download.Received <= 0 {
+		t.Errorf("下载进度没有报告已下载字节：%+v", download)
+	}
+	if !Reused(root, ref.Digest) {
+		t.Error("安装完成后 Reused 应为 true")
+	}
+}
+
 // 已安装的 runtime 不再下载；第二次的结果标明是复用。
 func TestInstallCached(t *testing.T) {
 	f := newFakeUpstream(t)

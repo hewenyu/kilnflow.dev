@@ -243,6 +243,10 @@ func TestService_Complete_verifyResult(t *testing.T) {
 		{"digest 无效", func(*harness) string { return "not-a-digest" }, "digest 无效"},
 		{"manifest 不存在", func(*harness) string { return cas.Digest([]byte("missing")) }, "读取结果 manifest"},
 		{"schema 不对", func(h *harness) string { return h.putBlob([]byte(`{"schema":"other"}`)) }, "schema 不正确"},
+		{"输出 schema 不对", func(h *harness) string {
+			od := h.putBlob([]byte(`{"schema":"other","files":[]}`))
+			return h.putBlob(store.MustJSON(cas.ResultManifest{Schema: cas.ResultSchema, Outputs: map[string]string{"dist": od}}))
+		}, "schema 不正确"},
 		{"输出的文件没有上传", func(h *harness) string { return h.putResult("dist", map[string]string{"app": "data"}, false) }, "没有上传"},
 	}
 	for _, tc := range tests {

@@ -385,6 +385,12 @@ func TestExecuteTimeout(t *testing.T) {
 	if !strings.Contains(got.Message, "超过 1s") {
 		t.Errorf("message = %q", got.Message)
 	}
+	if !strings.Contains(got.Message, "超时发生时") || !strings.Contains(got.Message, "slow") {
+		t.Errorf("超时结果没有保留当时的步骤：%q", got.Message)
+	}
+	if strings.Contains(got.Message, "context deadline exceeded") {
+		t.Errorf("超时结果把取消错误写成了根因：%q", got.Message)
+	}
 	if strings.Contains(log, "not-run") {
 		t.Error("超时后不应继续执行之后的 step")
 	}
@@ -763,6 +769,26 @@ func TestExecuteSecrets(t *testing.T) {
 		if !strings.Contains(log, s) {
 			t.Errorf("日志中没有 %q：\n%s", s, log)
 		}
+	}
+}
+
+func TestExecuteMissingSecretFails(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	r := newTestRunner(t, fs)
+	spec := hostJob(1, &runnerv1.Step{
+		Name: "use",
+		Run:  `printf 'env=%s\n' "$FROM_ENV"; test -n "$FROM_ENV"`,
+		Env:  map[string]string{"FROM_ENV": "${{ secrets.TOKEN }}"},
+	})
+	spec.SecretNames = []string{"TOKEN"}
+	got, log := runJob(t, r, fs, spec)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_FAILED, classUser)
+	if strings.Contains(log, "env=${{ secrets.TOKEN }}") {
+		t.Errorf("缺少 secret 时步骤仍执行了：\n%s", log)
+	}
+	if !strings.Contains(got.Message, "TOKEN") {
+		t.Errorf("失败说明没有点名缺少的 secret：%q", got.Message)
 	}
 }
 
@@ -1287,5 +1313,80 @@ func TestExecuteRuntimeSources(t *testing.T) {
 		if !strings.Contains(log, "已安装，直接使用") {
 			t.Errorf("复用日志未标明直接使用：\n%s", log)
 		}
+		if !strings.Contains(log, "准备 runtime node 24.24.0") || !strings.Contains(log, "已安装，将直接复用") {
+			t.Errorf("复用前没有写明 runtime 已安装：\n%s", log)
+		}
 	})
+}
+
+func TestExecuteRuntimeDownloadTimeout(t *testing.T) {
+	t.Parallel()
+	plat := runnerkit.NativePlatform()
+	arch := runtime.GOARCH
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	np := runtime.GOOS + "-" + arch
+	fileName := "node-v24.24.0-" + np + ".tar.gz"
+	tarball := testNodeTarGz(t, "node-v24.24.0-"+np, "#!/bin/sh\necho slow-node\n")
+	sumBytes := sha256.Sum256(tarball)
+	sumHex := hex.EncodeToString(sumBytes[:])
+	digest := cas.Digest(tarball)
+	const secretPw = "mirror-s3cr3t-9876"
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("kiln:"+secretPw))
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != wantAuth {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/node/v24.24.0/SHASUMS256.txt":
+			_, _ = w.Write([]byte(sumHex + "  " + fileName + "\n"))
+		case "/node/v24.24.0/" + fileName:
+			flusher, _ := w.(http.Flusher)
+			n := min(64, len(tarball))
+			if _, err := w.Write(tarball[:n]); err != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mirror.Close)
+
+	mirrorWithCreds := strings.Replace(mirror.URL, "http://", "http://kiln:"+secretPw+"@", 1) + "/node"
+	fs := newFakeServer(t)
+	r := newTestRunner(t, fs, func(c *Config) {
+		c.RuntimeSources = toolchain.Sources{Node: mirrorWithCreds}
+	})
+	spec := hostJob(11, bash("check", "echo should-not-run"))
+	spec.TimeoutSeconds = 2
+	spec.Network = false
+	spec.Runtimes = []*runnerv1.RuntimeRef{{Name: "node", Version: "24.24.0", Platform: plat, Digest: digest}}
+	got, log := runJob(t, r, fs, spec)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_TIMED_OUT, classTimeout)
+	if strings.Contains(log, "should-not-run") {
+		t.Errorf("超时发生在准备阶段，业务步骤不应开始：\n%s", log)
+	}
+	if strings.Contains(log, secretPw) || strings.Contains(got.Message, secretPw) {
+		t.Fatalf("超时日志或消息泄露了密码：\nlog=%s\nmsg=%s", log, got.Message)
+	}
+	for _, want := range []string{"超过 2s", "超时发生时", "准备 runtime node 24.24.0", "下载发行包"} {
+		if !strings.Contains(got.Message, want) {
+			t.Errorf("超时消息缺少 %q：%s", want, got.Message)
+		}
+	}
+	if strings.Contains(got.Message, "context deadline exceeded") {
+		t.Errorf("超时结果把取消错误写成了根因：%s", got.Message)
+	}
+	if !strings.Contains(log, "尚未安装") || !strings.Contains(log, "已下载") {
+		t.Errorf("日志没有 runtime 准备或下载进度：\n%s", log)
+	}
+	if n := strings.Count(log, "已下载"); n > 3 {
+		t.Errorf("下载进度日志没有节流：%d 行\n%s", n, log)
+	}
 }

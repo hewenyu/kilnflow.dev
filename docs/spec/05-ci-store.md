@@ -25,7 +25,7 @@
   * 小于等于 `chunk_size`（或旧版 `chunk_size = 0`）的对象单次 `PUT` 直传；
   * 大于 `chunk_size` 的对象沿用同一预签名 URL 走分片续传会话（响应带 `Cache-Control: no-store`）：`POST`（`Upload-Length`，超 `10 GiB` 返回 `413`）在同分片目录创建 `.upload-<sha256>-<size>_<token>` 并返回 `Upload-ID`；`PATCH`（`?upload=<id>` + `Upload-Offset`）按序追加分片；传输中断后 Runner 经 `HEAD`（`?upload=<id>`）查询服务端已落盘 `Upload-Offset` 并仅补传剩余字节，心跳进度对齐至已确认偏移量；长传期间预签名过期返回 `403` 时 Runner 重新调用 `PrepareUpload` 续签并沿用原会话，错误与日志均剥离预签名 URL；
   * 全部字节落盘后服务端重算完整对象 `sha256` 校验一致再原子 `rename` 到位并更新 `blobs`；摘要不符、负数或越界偏移（`400`）、重复或乱序分片（`409`）、超 `10 GiB`（`413`）立即报错并删除临时文件，未完成且超期的 `.upload-*` 临时文件由 Server GC 统一清理。
-  * `Complete` 前核对结果 manifest 引用对象全部存在；`PrepareDownload` 签发预签名 `GET`，Runner 落盘前必重算 `sha256`。
+  * `Complete` 前核对结果与输出 manifest 的 schema，以及引用对象全部存在；`PrepareDownload` 签发预签名 `GET`，Runner 落盘前必重算 `sha256`。
 
 ### 1.2 保留期限总表（C10）
 
@@ -85,7 +85,7 @@
 
 * **环境变量注入**：Go 设置 `GOROOT`、`GOTOOLCHAIN=local` 并前置 `bin`；Node/Bun/pnpm（`.kiln-bin`）前置 `PATH`；多 runtime 冲突时失败。
 * **挂载**：`host` 直接指向 `rt/<digest>/`；`oci` 只读挂到 `/opt/kiln/rt/<name>`（平台须与容器一致）。
-* **原子安装与文件锁**：下载校验 → `.extract-*` 临时目录解包 → 写 `.kiln-runtime.json` 标记 → 原子 `rename` 到位（半成品永不命中）。同一 digest 用 `rt/.locks/<digest>` 的 `flock` 跨进程互斥（锁文件永不删除）；命中直接复用并刷新 mtime，切换下载源无需修改锁文件或重新下载。
+* **原子安装与文件锁**：下载校验 → `.extract-*` 临时目录解包 → 写 `.kiln-runtime.json` 标记 → 原子 `rename` 到位（半成品永不命中）。同一 digest 用 `rt/.locks/<digest>` 的 `flock` 跨进程互斥（锁文件永不删除）；命中直接复用并刷新 mtime，切换下载源无需修改锁文件或重新下载。安装过程报告等待安装锁、获取元信息、下载字节、校验摘要和解包。
 * **本机下载源与回退边界（`[runtime_sources]`，C6）**：
   * `default` 设置机器级默认策略（`official` 或通用下载代理前缀 `<default>/<官方源基地址>`）；`go`、`node`、`pnpm`、`bun` 单项覆盖优先于 `default`，单项写 `official` 忽略 `default` 切回官方源。
   * 冷安装全程走生效源，覆盖 Go 发行索引与归档、Node `SHASUMS256.txt` 与归档、pnpm 包及平台原生包 `@pnpm/exe.<os>-<arch>` 元数据与 tarball（未改写 `dist.tarball` 的 `https://registry.npmjs.org/` 前缀自动改写到生效源）、Bun `SHASUMS256.txt` 与归档。

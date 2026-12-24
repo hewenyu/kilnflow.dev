@@ -40,7 +40,10 @@ func (j *job) execute(ctx context.Context) (res *jobResult) {
 	}
 	writeAttemptMeta(dirs.root, attemptMeta{RepoID: j.spec.GetSource().GetRepoId(), JobID: j.spec.JobId})
 	e := &execution{j: j, dirs: dirs}
-	defer func() { e.cleanup(ctx, res) }()
+	defer func() {
+		j.timeoutScene = formatTimeoutScene(j.prog.snapshot())
+		e.cleanup(ctx, res)
+	}()
 
 	sp := j.spec
 	j.log.Printf("%s · %s · run #%d · job #%d · attempt #%d · Runner %s", sp.Workflow, sp.DisplayName, sp.RunId, sp.JobId, sp.Ref.AttemptId, j.r.state.Name)
@@ -155,6 +158,15 @@ func (e *execution) fetchSecrets(ctx context.Context) error {
 	if err != nil {
 		return infra(classCredentials, oldServerError(err))
 	}
+	var missing []string
+	for _, name := range j.spec.SecretNames {
+		if _, ok := resp.Secrets[name]; !ok {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return userErrorf("secret %s 没有配置", strings.Join(missing, "、"))
+	}
 	for _, v := range resp.Secrets {
 		j.log.AddSecret(v)
 	}
@@ -231,11 +243,28 @@ func (e *execution) addRuntimeSourceSecrets() {
 func (e *execution) installRuntimes(ctx context.Context) ([]toolchain.Mounted, error) {
 	mounted := make([]toolchain.Mounted, 0, len(e.j.spec.Runtimes))
 	ins := e.j.r.runtimeInstaller()
+	root := e.j.r.cfg.path(rtDirName)
 	for _, rt := range e.j.spec.Runtimes {
 		e.j.prog.set(runnerv1.Phase_PHASE_PREPARE, "准备 runtime "+rt.Name+" "+rt.Version)
+		if toolchain.Reused(root, rt.Digest) {
+			e.j.log.Printf("准备 runtime %s %s（%s）：已安装，将直接复用", rt.Name, rt.Version, rt.Platform)
+		} else {
+			e.j.log.Printf("准备 runtime %s %s（%s）：尚未安装", rt.Name, rt.Version, rt.Platform)
+		}
 		t := time.Now()
+		var lastLog time.Time
+		var lastStage string
+		ictx := toolchain.ContextWithInstallProgress(ctx, func(p toolchain.InstallProgress) {
+			detail := formatRuntimeProgress(rt, p, t)
+			e.j.prog.set(runnerv1.Phase_PHASE_PREPARE, detail)
+			now := time.Now()
+			if p.Stage != lastStage || lastLog.IsZero() || now.Sub(lastLog) >= progressLogInterval {
+				e.j.log.Printf("%s", detail)
+				lastStage, lastLog = p.Stage, now
+			}
+		})
 		ref := toolchain.Ref{Name: rt.Name, Version: rt.Version, Platform: rt.Platform, Digest: rt.Digest}
-		in, err := ins.Install(ctx, e.j.r.cfg.path(rtDirName), ref)
+		in, err := ins.Install(ictx, root, ref)
 		if err != nil {
 			return nil, infra(classRuntime, err)
 		}
@@ -244,6 +273,20 @@ func (e *execution) installRuntimes(ctx context.Context) ([]toolchain.Mounted, e
 		e.j.log.Printf("runtime %s %s（%s）：%s", rt.Name, rt.Version, rt.Platform, toolchain.InstallSummary(in.Reused, in.Source, in.Fallback, time.Since(t)))
 	}
 	return mounted, nil
+}
+
+func formatRuntimeProgress(rt *runnerv1.RuntimeRef, p toolchain.InstallProgress, start time.Time) string {
+	s := fmt.Sprintf("准备 runtime %s %s（%s）：%s", rt.Name, rt.Version, rt.Platform, p.Stage)
+	if p.Stage != toolchain.StageDownload {
+		return s
+	}
+	s += "，已下载 " + bytesize.Format(p.Received)
+	if p.Total > 0 {
+		s += " / " + bytesize.Format(p.Total)
+	} else {
+		s += "，总大小未知"
+	}
+	return s + "，已用时 " + time.Since(start).Round(time.Second).String()
 }
 
 // placeFetches 把上游 job 的输出放到工作区（阶段 5）。

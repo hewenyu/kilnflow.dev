@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -192,7 +193,20 @@ func (s *Service) credentialJob(ctx context.Context, runnerID int64, ref *runner
 
 // secrets 返回 job 引用的 secret（environment 级覆盖仓库级，仓库级覆盖账号级）。
 func (s *Service) secrets(ctx context.Context, c *credentialJob) (map[string]string, error) {
-	return store.SecretsFor(ctx, s.db, s.cfg.MasterKey, c.repo, c.env, c.job.Spec.Secrets)
+	got, err := store.SecretsFor(ctx, s.db, s.cfg.MasterKey, c.repo, c.env, c.job.Spec.Secrets)
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, name := range c.job.Spec.Secrets {
+		if _, ok := got[name]; !ok {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("secret %s 没有配置（kiln secret set）", strings.Join(missing, "、")))
+	}
+	return got, nil
 }
 
 // dependency 查找 job 的 repositories 中的仓库 name：必须与任务仓库 repo 在同一个 installation 下。不在 Kiln 中时只定向读取
@@ -462,6 +476,9 @@ func (s *Service) verifyResult(ctx context.Context, digest string) error {
 		var om cas.OutputManifest
 		if err := cas.ReadJSON(ctx, s.cas, od, &om); err != nil {
 			return fmt.Errorf("输出 %s 的 manifest：%w", name, err)
+		}
+		if om.Schema != cas.OutputSchema {
+			return fmt.Errorf("输出 %s 的 manifest 的 schema 不正确：%s", name, om.Schema)
 		}
 		for _, f := range om.Files {
 			if f.Symlink != "" {

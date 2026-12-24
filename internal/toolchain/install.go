@@ -50,6 +50,41 @@ type Installed struct {
 	Fallback *FallbackNotice
 }
 
+// InstallProgress 是安装过程中的阶段与下载进度。Total 小于等于 0 表示总大小未知。
+type InstallProgress struct {
+	Stage    string
+	Received int64
+	Total    int64
+}
+
+type installProgressKey struct{}
+
+const downloadBufSize = 32 << 10
+
+// ContextWithInstallProgress 把安装进度回调放进 ctx。回调可能被并发调用，由调用方保证安全。
+func ContextWithInstallProgress(ctx context.Context, fn func(InstallProgress)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, installProgressKey{}, fn)
+}
+
+func reportInstallProgress(ctx context.Context, p InstallProgress) {
+	fn, _ := ctx.Value(installProgressKey{}).(func(InstallProgress))
+	if fn != nil {
+		fn(p)
+	}
+}
+
+// Reused 判断 root 下是否已有该 digest 的完整安装。
+func Reused(root, digest string) bool {
+	if !cas.ValidDigest(digest) {
+		return false
+	}
+	_, err := readMeta(filepath.Join(root, strings.TrimPrefix(digest, cas.DigestPrefix)))
+	return err == nil
+}
+
 // Installer 按配置的下载源准备 runtime，并在实例内按源地址缓存发行索引。
 type Installer struct {
 	sources Sources
@@ -142,6 +177,7 @@ func (ins *Installer) install(ctx context.Context, root string, ref Ref) (*Insta
 	if m, err := readMeta(dir); err == nil {
 		return &Installed{Dir: dir, Meta: m, Reused: true}, nil
 	}
+	reportInstallProgress(ctx, InstallProgress{Stage: StageLock})
 	unlock, err := lockInstall(ctx, root, hex)
 	if err != nil {
 		return nil, err
@@ -201,6 +237,7 @@ func (ins *Installer) installWithScope(
 	imp importer,
 	ref Ref,
 ) (*Installed, error) {
+	reportInstallProgress(ctx, InstallProgress{Stage: StageLookup})
 	art, err := imp.artifactWith(ctx, sc, ref.Version, ref.Platform)
 	if err != nil {
 		return nil, err
@@ -227,6 +264,7 @@ func (ins *Installer) installWithScope(
 	if err := os.Chmod(tmpDir, 0o755); err != nil { //nolint:gosec // runtime 目录需要所有用户可读
 		return nil, err
 	}
+	reportInstallProgress(ctx, InstallProgress{Stage: StageExtract})
 	if err := extract(archive, art.Format, art.Strip, tmpDir); err != nil {
 		return nil, sc.fail(StageExtract, false, fmt.Errorf("解包 %s：%w", redact.URL(art.URL), err))
 	}
@@ -263,6 +301,7 @@ func downloadVerified(ctx context.Context, sc *sourceScope, dir, rawURL, want st
 		_ = os.Remove(f.Name())
 		return "", cerr
 	}
+	reportInstallProgress(ctx, InstallProgress{Stage: StageVerify})
 	if digest != want {
 		_ = os.Remove(f.Name())
 		return "", sc.fail(StageVerify, false, fmt.Errorf("发行包的 digest 为 %s，与 lockfile 中的 %s 不一致", digest, want))
@@ -289,8 +328,29 @@ func download(ctx context.Context, sc *sourceScope, rawURL string, w io.Writer) 
 	}
 	defer resp.Body.Close()
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(w, h), resp.Body); err != nil {
-		return "", fmt.Errorf("下载 %s：%w", redact.URL(rawURL), sc.sanitizeErr(err))
+	total := resp.ContentLength
+	reportInstallProgress(ctx, InstallProgress{Stage: StageDownload, Total: total})
+	buf := make([]byte, downloadBufSize)
+	var received int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", fmt.Errorf("下载 %s：%w", redact.URL(rawURL), sc.sanitizeErr(err))
+		}
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, err := w.Write(buf[:n]); err != nil {
+				return "", fmt.Errorf("下载 %s：%w", redact.URL(rawURL), sc.sanitizeErr(err))
+			}
+			_, _ = h.Write(buf[:n])
+			received += int64(n)
+			reportInstallProgress(ctx, InstallProgress{Stage: StageDownload, Received: received, Total: total})
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return "", fmt.Errorf("下载 %s：%w", redact.URL(rawURL), sc.sanitizeErr(readErr))
+		}
 	}
 	return cas.FormatDigest(h.Sum(nil)), nil
 }

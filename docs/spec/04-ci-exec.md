@@ -80,13 +80,13 @@
 * **`host`**：Runner 用户执行，`PATH = runtime + extra_path + 系统路径`，`HOME`/`TMPDIR` 隔离在 `work/<attempt>/`，结束杀进程树（SIGTERM → 10s SIGKILL）。
 * **`oci`**：每 job 独立容器（digest 固定镜像），runtime 只读挂 `/opt/kiln/rt/<name>`，有 `services` 时建独立网络，结束删容器/网络/卷（15s 强制停止）。
 * **代理与本机 runtime 下载源**：`[proxy.host]` 与 `[proxy.oci]`（禁止 `localhost`/`127.0.0.0/8`/`::1`）仅注入 `network: true` 的 job，大小写同步设置，不计入 action key；`[runtime_sources]` 为本机选择 runtime 发行包来源（契约见 [05 [K-CI-STORE]](05-ci-store.md#32-挂载并发安装与复用128)），两者的 URL 凭据均按 secret 脱敏。
-* **失败现场**：支持“重跑并保留现场”保留工作区 12 小时；心跳上报执行阶段与上传进度（`prepare`/`step`/`upload`/`cleanup`/`complete`）。
+* **失败现场**：支持“重跑并保留现场”保留工作区 12 小时；心跳上报执行阶段与上传进度（`prepare`/`step`/`upload`/`cleanup`/`complete`）。job 超时的结果仍为 `timed_out` / `timeout`，消息保留超时发生时的阶段、说明和已进行时间；runtime 准备开始即记录名称、版本、平台和是否已安装，下载期间节流写已下载字节（总大小未知时写明未知），URL 凭据脱敏。
 
 ### 3.2 按操作签发源码凭据（原 §8.4）
 
 每个短期 installation token 仅归属一次可观测结束的网络 git 操作（`contents: read`，单仓库，不续签，用后立即 `RevokeGitToken`，失败以 \~1h 到期兜底），**不写任何凭据文件**：
 
-1. 执行首个 RPC 为 `FetchSecrets`（同时做版本探测，旧 Server 返回 `Unimplemented` 时明确报错要求先升级 Server，绝不退化到 job 级 token）。
+1. 执行首个 RPC 为 `FetchSecrets`（同时做版本探测，旧 Server 返回 `Unimplemented` 时明确报错要求先升级 Server，绝不退化到 job 级 token）。引用了但没有配置的 secret 拒绝下发；Runner 发现缺少的名称时 job 以 `user` 失败，不把 `${{ secrets.NAME }}` 留给步骤。
 2. **源码拉取**：仓库锁内用 `cat-file --batch-check` 检查 bare 镜像（**只认** **`missing`** **行为缓存缺失**，命令失败、被信号终止或输出不完整一律按本地镜像检查失败，绝不签发 token）；仅缓存缺失时签发任务仓库只读 token（环境与宿主 git 配置/netrc 彻底隔离），fetch 退出后立即吊销；检出后校验 `input_digest` 与 Planner 一致。
 3. **Step 内 git（本仓历史 / 私有依赖** **`repositories`）**：每 job 建 0700 临时 unix socket 凭据通道，按 git 规则在已有 `GIT_CONFIG_COUNT` 后追加条目（非法原值不篡改、保留 git 原生拒绝；仅清空 `credential.helper` 并指向 `kiln-runner git-credential`、`useHttpPath=true`、禁用 askpass，不覆盖其余环境 git 配置），并建 `GIT_EXEC_PATH` 镜像目录（`git-remote-http(s)/ftp(s)` 替换为传输包装）。
    * **防旁路路径/配置等价护栏**：传输包装先执行三项认证冲突检查（URL 用户信息、`-z` 原始值非零长度的 `http.extraheader`——仅零长度才算清空、libcurl 读取的各 netrc 含主机名或 `default`；`netrc` 非普通文件、超大小上限或读超时一律按无法检查的冲突拒绝）；`NETRC`、`HOME`/账户主目录 `.netrc`、`git --exec-path` 助手与 `PATH` 相对项必须按实际消费者（`/bin/sh`/`git`/`libcurl`）的原始路径分量解析（`joinRaw`），**禁止提前词法** **`Join`/`Clean`** **消掉符号链接或** **`..`**；检查通过后再经通道开操作并保持长连接，首次 `get` 触发 `IssueGitToken`，连接关闭即吊销；不给凭据时回答 `quit=1` 阻止回落个人凭据；

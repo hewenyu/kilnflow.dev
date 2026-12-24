@@ -225,12 +225,12 @@ describe('连接器的网络 git', () => {
     let releaseLock!: () => void;
     const held = e.deps.repoLock.run(String(task.repoId), () => new Promise<void>((r) => (releaseLock = r)));
     let atRepoAdd: boolean[] | undefined;
-    let releaseAdd!: () => void;
+    const releaseAdds: Array<() => void> = [];
     e.orca.repoAddHold = (p) => {
       // 只管任务仓库的 clone（邮箱仓库也经 repoAdd 注册）
       if (!p.startsWith(e.deps.reposDir)) return undefined;
-      atRepoAdd = e.kiln.credentials.map((c) => c.revoked);
-      return new Promise<void>((r) => (releaseAdd = r));
+      atRepoAdd ??= e.kiln.credentials.map((c) => c.revoked);
+      return new Promise<void>((r) => releaseAdds.push(r));
     };
     const at = new Attempt(e.deps, task);
     const running = run(e, at);
@@ -242,7 +242,9 @@ describe('连接器的网络 git', () => {
     await waitFor(() => atRepoAdd !== undefined, 10_000, 'Orca 注册仓库');
     expect(e.kiln.issues).toHaveLength(1);
     expect(atRepoAdd).toEqual([true]);
-    releaseAdd();
+    // 准备和启动都会重新确认仓库登记，两次 repoAdd 都要放行
+    e.orca.repoAddHold = undefined;
+    for (const release of releaseAdds) release();
     await running;
     expect(e.kiln.completes[0]?.outcome).toBe(Outcome.SUCCEEDED);
   });

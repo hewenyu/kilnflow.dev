@@ -37,7 +37,7 @@ import { heartbeatTimeoutMs, type Kiln, retryable, serverDeclined, sleep, withRe
 import type { Logger } from './log.js';
 import { type AbortRecord, type Mailbox, runNotFound } from './mailbox.js';
 import { bindWorker, checkStart, releaseTerminal, settleStart, type StartCheck, type TerminalDeps } from './dispatch.js';
-import { dispatchNotFound, type Orca, type OrcaMessage, type WorkerInfo, type WorkerRef } from './orca.js';
+import { dispatchNotFound, type Orca, OrcaError, type OrcaMessage, type WorkerInfo, type WorkerRef } from './orca.js';
 import type { Services } from './services.js';
 import { LogShipper } from './logship.js';
 import { ciLogTailBytes, formatVerification } from './verification.js';
@@ -180,7 +180,15 @@ export function failed(errorClass: string, message: string): Result {
 }
 export function fromError(err: unknown): Result {
   if (err instanceof InfraError) return { outcome: Outcome.INFRA_ERROR, errorClass: err.errorClass, message: err.message };
+  if (err instanceof OrcaError) return { outcome: Outcome.INFRA_ERROR, errorClass: ErrorClass.orca, message: errMessage(err) };
   return { outcome: Outcome.INFRA_ERROR, errorClass: ErrorClass.prepare, message: errMessage(err) };
+}
+
+/** repoRegistrationLost 判断启动失败是不是 Orca 已经没有这个仓库登记（生产是 repo_not_found，替身也可能是 selector_not_found）。 */
+function repoRegistrationLost(err: unknown, detail: string): boolean {
+  const text = `${detail} ${err instanceof Error ? err.message : ''}`;
+  if (err instanceof OrcaError && (err.code === 'repo_not_found' || err.code === 'selector_not_found')) return true;
+  return text.includes('repo_not_found') || text.includes('selector_not_found');
 }
 
 /** SubstituteVars 是占位符要替换成的值（本机的路径、命令）。 */
@@ -729,6 +737,16 @@ export class Attempt {
     return await this.waitAndFinish();
   }
 
+  private async confirmOrcaRepo(clone: string): Promise<string> {
+    try {
+      const id = await this.d.orca.repoAdd(clone);
+      this.d.orcaRepoIds.set(clone, id);
+      return id;
+    } catch (err) {
+      throw new InfraError(ErrorClass.orca, `在 Orca 中确认仓库登记失败：${errMessage(err)}`, { cause: err });
+    }
+  }
+
   // ---- 准备 ----
 
   /** prepare 准备仓库、任务目录和测试服务。选题没有候选时直接返回结果（不启动 Agent）。 */
@@ -751,7 +769,7 @@ export class Attempt {
         (auth) => this.d.git.prepareClone(clone, sp.cloneUrl, [sp.sha, base], review?.prNumber ?? 0, auth, this.abort.signal),
         this.abort.signal,
       );
-      if (!this.d.orcaRepoIds.has(clone)) this.d.orcaRepoIds.set(clone, await this.d.orca.repoAdd(clone));
+      await this.confirmOrcaRepo(clone);
       return m;
     });
     // 审计必须从 base 开始（Agent 加载的说明不能来自被审的 PR）：拿不到 base 时不执行
@@ -863,11 +881,6 @@ export class Attempt {
       } catch (err) {
         throw new InfraError(ErrorClass.prepare, `准备 ${this.spec.agent} 的 kiln-task skill 失败：${errMessage(err)}`, { cause: err });
       }
-      let repoId = this.d.orcaRepoIds.get(clone);
-      if (!repoId) {
-        repoId = await this.d.orca.repoAdd(clone);
-        this.d.orcaRepoIds.set(clone, repoId);
-      }
       const { handle, runId } = await this.d.mailbox.ensure();
       const base = this.rec.baseCommit || this.spec.sha;
       // Orca 的 worker-start 在共用的 clone 中建 worktree，与准备仓库（fetch、worktree prune）互斥：fetch 读到建了一半的
@@ -875,6 +888,8 @@ export class Attempt {
       // 可能要等很久）在锁外。等锁是一次 await：停止检查放在拿到锁之后，检查与发出之间仍然没有 await。
       // 锁的顺序：attempt 只取 repoLock 这一把锁，持有期间调用的 journal.save、Orca 都不会再取 repoLock，没有循环等待。
       const sent = await this.d.repoLock.run(this.repoLockKey, async (): Promise<{ ref: WorkerRef } | { err: unknown }> => {
+        this.throwIfStopped();
+        const repoId = await this.confirmOrcaRepo(clone);
         this.throwIfStopped();
         // 先记下启动幂等键，再发出启动请求：响应丢失、连接器崩溃后都能查证，不再启动一份
         this.binding.startRequestId = randomUUID();
@@ -954,6 +969,8 @@ export class Attempt {
         case 'failed':
           // Run 不存在不是 Agent 的问题：不退避 Agent（邮箱已经在换新 Run）
           if (runNotFound(err)) throw new InfraError(ErrorClass.orca, `Orca 中已经没有连接器邮箱的 Run（Orca 的编排状态被重置），没有启动 Agent：${c.error}`);
+          // 仓库登记失效也不是 Agent 的问题：不退避 Agent
+          if (repoRegistrationLost(err, c.error)) throw new InfraError(ErrorClass.orca, `Orca 中已经没有连接器 clone 的仓库登记，没有启动 Agent：${c.error}`);
           this.d.agents.failed(this.spec.agent);
           throw new InfraError(ErrorClass.agent, `在 Orca 中启动 Agent 失败：${c.error}`);
         case 'absent':

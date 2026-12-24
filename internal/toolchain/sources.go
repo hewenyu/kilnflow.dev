@@ -29,6 +29,8 @@ const (
 	StageDownload = "下载发行包"
 	StageVerify   = "校验摘要"
 	StageExtract  = "解包"
+	StageLock     = "等待安装锁"
+	StageLookup   = "获取元信息"
 
 	maxRedirects = 10
 )

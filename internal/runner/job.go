@@ -57,7 +57,8 @@ type job struct {
 	hbMu sync.Mutex
 	// finishing 为 true 后 execute 已经返回、结果已经确定：心跳只续约（持续到提交结果之后），
 	// 不再记录取消、不再写日志，stale / cancelled 不再影响结果。
-	finishing bool
+	finishing    bool
+	timeoutScene string
 }
 
 func (r *Runner) newJob(spec *runnerv1.JobSpec) *job {
@@ -118,7 +119,7 @@ func (j *job) run(parent context.Context) {
 		msg := fmt.Sprintf("超过 %s 连不上 Kiln Server，Runner 已停止执行", j.maxDisconnected())
 		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: classDisconnected, msg: msg}
 	case errors.Is(context.Cause(tctx), errTimeout) && res.outcome != runnerv1.Outcome_OUTCOME_SUCCEEDED:
-		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_TIMED_OUT, class: classTimeout, msg: fmt.Sprintf("超过 %s", timeout)}
+		res = timeoutResult(timeout, j.timeoutScene, res)
 	case parent.Err() != nil && res.outcome != runnerv1.Outcome_OUTCOME_SUCCEEDED:
 		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: classRunnerShutdown, msg: "Runner 正在退出"}
 	}

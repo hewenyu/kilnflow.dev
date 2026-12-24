@@ -14,6 +14,25 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 )
 
+func TestTimeoutResultKeepsScene(t *testing.T) {
+	t.Parallel()
+	scene := formatTimeoutScene(&runnerv1.Progress{
+		Phase:          runnerv1.Phase_PHASE_PREPARE,
+		Detail:         "准备 runtime node 24.24.0（linux/amd64）：下载发行包，已下载 3.5 MiB，总大小未知",
+		PhaseElapsedMs: 263000,
+	})
+	got := timeoutResult(5*time.Minute, scene, &jobResult{msg: "runtime node@24.24.0：context deadline exceeded"})
+	if got.outcome != runnerv1.Outcome_OUTCOME_TIMED_OUT || got.class != classTimeout {
+		t.Fatalf("结果 = %+v", got)
+	}
+	if !strings.Contains(got.msg, "超过 5m0s") || !strings.Contains(got.msg, "下载发行包") || !strings.Contains(got.msg, "总大小未知") {
+		t.Errorf("超时消息 = %q", got.msg)
+	}
+	if strings.Contains(got.msg, "context deadline exceeded") {
+		t.Errorf("超时消息保留了取消错误：%q", got.msg)
+	}
+}
+
 // fakeClock 是可以手动拨动的时钟。
 type fakeClock struct {
 	mu sync.Mutex

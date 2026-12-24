@@ -175,6 +175,24 @@ func TestService_FetchSecrets(t *testing.T) {
 	}
 }
 
+func TestService_FetchSecrets_missing(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	r := h.enrollRunner()
+	repo := h.addRepo()
+	h.addJob(h.addRun(repo), func(j *jobRow) {
+		j.spec.Secrets = []string{"MISSING_TOKEN"}
+	})
+	ref := r.mustAcquire(1, 1)[0].Ref
+	resp, err := h.client.FetchSecrets(t.Context(), withAuth(r.token, &runnerv1.FetchSecretsRequest{Ref: ref}))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "MISSING_TOKEN") || resp != nil {
+		t.Fatalf("缺少 secret 时应拒绝下发：%+v %v", resp, err)
+	}
+	if _, err := h.client.FetchCredentials(t.Context(), withAuth(r.token, &runnerv1.FetchCredentialsRequest{Ref: ref})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("缺少 secret 时 FetchCredentials 也应拒绝：%v", err)
+	}
+}
+
 // IssueGitToken 对任务仓库和声明的依赖各签一枚只读 token，范围只有那一个仓库；未声明的仓库拒绝且不签发；同一 op_id 重试拿回
 // 同一枚，换了仓库的重试拒绝。
 func TestService_IssueGitToken_scope(t *testing.T) {

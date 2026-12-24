@@ -104,6 +104,38 @@ func TestResultFailures(t *testing.T) {
 			t.Fatalf("原因 = %q", w.Reason)
 		}
 	})
+	t.Run("交付分支不是这次 attempt 的", func(t *testing.T) {
+		h := newHarness(t, devConfigYML)
+		h.issue(1, "一", "a")
+		w, aid := h.claimed(1)
+		sha := h.push("not-an-attempt", w.BaseSHA, map[string]string{"stolen.go": "package demo\n"})
+		out := h.complete(aid, store.OutcomeSucceeded, &Delivery{Report: delivered([]int{1}, ""), Branch: "not-an-attempt", SHA: sha})
+		if out.Outcome != store.OutcomeFailed || out.ErrClass != errClassAIDelivery {
+			t.Fatalf("任务结果 = %+v", out)
+		}
+		h.wantState(w.ID, StateBlocked)
+		h.mustProcess()
+		if h.branchHead(w.Branch()) != "" {
+			t.Fatal("非 attempt 分支的交付推进了正式分支")
+		}
+		if n := h.queryInt(`SELECT count(*) FROM dev_branches WHERE branch=$1`, "not-an-attempt"); n != 0 {
+			t.Fatal("记下了非 attempt 分支")
+		}
+	})
+	t.Run("checkpoint 分支不是这次 attempt 的", func(t *testing.T) {
+		h := newHarness(t, devConfigYML)
+		h.issue(1, "一", "a")
+		w, aid := h.claimed(1)
+		cp := h.push("stolen-checkpoint", w.BaseSHA, map[string]string{"half.go": "package demo\n"})
+		h.complete(aid, store.OutcomeTimedOut, &Delivery{Branch: "stolen-checkpoint", SHA: cp, Checkpoint: true})
+		w = h.wantState(w.ID, StateBlocked)
+		if n := h.queryInt(`SELECT count(*) FROM dev_branches WHERE branch=$1`, "stolen-checkpoint"); n != 0 {
+			t.Fatal("记下了非 attempt 的 checkpoint 分支")
+		}
+		if strings.Contains(w.Reason, "stolen-checkpoint") {
+			t.Fatalf("受阻原因引用了伪造的 checkpoint：%q", w.Reason)
+		}
+	})
 	t.Run("不需要改代码", func(t *testing.T) {
 		h := newHarness(t, devConfigYML)
 		h.issue(1, "一", "a")
