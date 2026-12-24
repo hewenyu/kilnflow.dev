@@ -45,6 +45,7 @@ type Job struct {
 	Effects          bool
 	ForceExecute     bool
 	KeepOnFailure    bool
+	PlanTerminal     bool
 	CheckRunID       *int64
 	StartedStep      bool
 	LeaseExpiresAt   *time.Time
@@ -89,7 +90,7 @@ func (j *Job) LogID() int64 { return JobLogID(j.Kind, j.ID, j.CurrentAttemptID) 
 const jobCols = `id, kind, run_id, rerun, job_key, job_name, display_name, matrix, spec, platform, executor_kind, needs,
 	action_key, input_digest, environment, state, reason, epoch, attempt_count, priority, current_attempt_id,
 	cancel_requested, cancel_reason, result_manifest, cached_from_job_id, reused_from_job_id, follows_job_id, effects,
-	force_execute, keep_on_failure, check_run_id, started_step, lease_expires_at,
+	force_execute, keep_on_failure, plan_terminal, check_run_id, started_step, lease_expires_at,
 	queued_at, started_at, finished_at, created_at, last_skip_reason`
 
 func scanJob(row pgx.Row) (*Job, error) {
@@ -99,7 +100,7 @@ func scanJob(row pgx.Row) (*Job, error) {
 	err := row.Scan(&j.ID, &j.Kind, &runID, &j.Rerun, &j.JobKey, &j.JobName, &j.DisplayName, &matrix, &spec, &j.Platform, &j.Executor, &j.Needs,
 		&j.ActionKey, &j.InputDigest, &j.Environment, &j.State, &j.Reason, &j.Epoch, &j.AttemptCount, &j.Priority, &j.CurrentAttemptID,
 		&j.CancelRequested, &j.CancelReason, &j.ResultManifest, &j.CachedFrom, &j.ReusedFrom, &j.Follows, &j.Effects,
-		&j.ForceExecute, &j.KeepOnFailure, &j.CheckRunID, &j.StartedStep, &j.LeaseExpiresAt,
+		&j.ForceExecute, &j.KeepOnFailure, &j.PlanTerminal, &j.CheckRunID, &j.StartedStep, &j.LeaseExpiresAt,
 		&j.QueuedAt, &j.StartedAt, &j.FinishedAt, &j.CreatedAt, &j.WaitReason)
 	if err != nil {
 		return nil, err

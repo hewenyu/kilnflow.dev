@@ -41,3 +41,6 @@ ALTER TABLE attempts
 CREATE INDEX attempts_managed_open ON attempts (managed_pool) WHERE managed_pool IS NOT NULL AND outcome IS NULL;
 -- 每月用量
 CREATE INDEX attempts_managed_usage ON attempts (managed_pool, finished_at) WHERE exec_started_at IS NOT NULL;
+
+-- 标记该 job 的终态（skipped/failed）是由规划期直接决定，沿用上一次结果时一并继承，供重跑预检使用而无需按文案反推。
+ALTER TABLE jobs ADD COLUMN plan_terminal boolean NOT NULL DEFAULT false;

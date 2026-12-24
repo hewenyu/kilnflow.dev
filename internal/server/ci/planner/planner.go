@@ -459,11 +459,12 @@ func (p *Planner) insertJobs(ctx context.Context, tx pgx.Tx, runID int64, rerun 
 	keyToID := map[string]int64{}
 	for _, j := range pr.Jobs {
 		state, reason := store.JobWaiting, ""
+		planTerminal := false
 		switch {
 		case j.SkipReason != "":
-			state, reason = store.JobSkipped, j.SkipReason
+			state, reason, planTerminal = store.JobSkipped, j.SkipReason, true
 		case j.FailReason != "":
-			state, reason = store.JobFailed, j.FailReason
+			state, reason, planTerminal = store.JobFailed, j.FailReason, true
 		}
 		var reusedFrom *int64
 		var resultManifest *string
@@ -476,7 +477,7 @@ func (p *Planner) insertJobs(ctx context.Context, tx pgx.Tx, runID int64, rerun 
 				if opt.reuseReason != "" {
 					format = opt.reuseReason
 				}
-				state, reason = prev.State, fmt.Sprintf(format, prev.ID)
+				state, reason, planTerminal = prev.State, fmt.Sprintf(format, prev.ID), prev.PlanTerminal
 				reusedFrom, resultManifest, cachedFrom, actionKey = &prev.ID, prev.ResultManifest, prev.CachedFrom, prev.ActionKey
 			} else if opt.force[j.Key] {
 				force = true
@@ -497,12 +498,12 @@ func (p *Planner) insertJobs(ctx context.Context, tx pgx.Tx, runID int64, rerun 
 		var id int64
 		err := tx.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, rerun, job_key, job_name, display_name, matrix, spec, platform, executor_kind,
 			input_digest, environment, state, reason, priority, effects, force_execute, reused_from_job_id, result_manifest, cached_from_job_id,
-			action_key, keep_on_failure, finished_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,nullif($14,''),$15,$16,$17,$18,$19,$20,$21,$22,
-			CASE WHEN $23 THEN now() END) RETURNING id`,
+			action_key, keep_on_failure, plan_terminal, finished_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,nullif($14,''),$15,$16,$17,$18,$19,$20,$21,$22,$23,
+			CASE WHEN $24 THEN now() END) RETURNING id`,
 			j.Kind, runID, rerun, j.Key, j.JobID, j.DisplayName, matrix, store.MustJSON(j.Spec), j.Spec.Platform, j.Spec.Executor,
 			inputDigest, env, state, reason, priority, j.Spec.Effects, force, reusedFrom, resultManifest, cachedFrom,
-			actionKey, opt != nil && opt.keepOnFailure, state.Terminal()).Scan(&id)
+			actionKey, opt != nil && opt.keepOnFailure, planTerminal, state.Terminal()).Scan(&id)
 		if err != nil {
 			return fmt.Errorf("插入 job %s：%w", j.Key, err)
 		}

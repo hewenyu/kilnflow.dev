@@ -786,3 +786,56 @@ func TestSubmissionTime(t *testing.T) {
 		t.Fatalf("重跑的提交时间 %v 应晚于上一次 %v", again, first)
 	}
 }
+
+// TestPlanTerminalRecordedAndInheritedOnReuse：规划期直接跳过的 job 记为 plan_terminal=true，
+// 执行期因上游失败跳过的 job 为 plan_terminal=false；单任务重跑沿用结果时均准确继承 plan_terminal。
+func TestPlanTerminalRecordedAndInheritedOnReuse(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha := e.commit(map[string]string{wf("plan-term.yml"): `name: CI
+on:
+  push:
+    branches: [main]
+jobs:
+  a:
+    runs-on: linux/arm64
+    steps:
+      - run: echo a
+  dep-skip:
+    runs-on: linux/arm64
+    needs: [a]
+    steps:
+      - run: echo dep
+  plan-skip:
+    runs-on: linux/arm64
+    if: ${{ false }}
+    steps:
+      - run: echo skip
+  b:
+    runs-on: linux/arm64
+    steps:
+      - run: echo b
+`})
+	r := e.planOne(e.pushReq("refs/heads/main", sha))
+	j0 := e.jobs(r.ID, 0)
+	if !j0["plan-skip"].PlanTerminal {
+		t.Fatal("if=false 规划期跳过的 job 应标记 plan_terminal=true")
+	}
+	if j0["a"].PlanTerminal || j0["dep-skip"].PlanTerminal || j0["b"].PlanTerminal {
+		t.Fatalf("非规划期终态的 job 不应标记 plan_terminal=true：a=%v dep=%v b=%v",
+			j0["a"].PlanTerminal, j0["dep-skip"].PlanTerminal, j0["b"].PlanTerminal)
+	}
+
+	// 让 a 失败（dep-skip 因上游失败跳过）、b 成功，然后仅重跑 b（沿用 a、dep-skip、plan-skip）
+	e.finishRun(r.ID, map[string]store.JobState{"a": store.JobFailed, "dep-skip": store.JobSkipped})
+	if _, err := e.p.Rerun(e.ctx, RerunRequest{RunID: r.ID, Mode: store.RerunJob, JobID: j0["b"].ID, Actor: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	j1 := e.jobs(r.ID, 1)
+	if !j1["plan-skip"].PlanTerminal {
+		t.Fatal("沿用后的 plan-skip 应继承 plan_terminal=true")
+	}
+	if j1["dep-skip"].PlanTerminal || j1["a"].PlanTerminal {
+		t.Fatalf("沿用后的 dep-skip/a 应保持 plan_terminal=false：dep=%v a=%v", j1["dep-skip"].PlanTerminal, j1["a"].PlanTerminal)
+	}
+}

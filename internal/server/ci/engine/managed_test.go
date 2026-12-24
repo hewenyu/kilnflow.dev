@@ -574,4 +574,52 @@ func TestFinishAdvancesDownstreamTimestamps(t *testing.T) {
 			t.Fatalf("fail-fast 取消时间早于上游失败时间：sib.finished_at=%s < parent.finished_at=%s", sibFinished, parentFinished)
 		}
 	})
+
+	t.Run("上游成功触发同 key 跟随者沿用结果", func(t *testing.T) {
+		e := newEnv(t)
+		cached := jobOpts{name: "cached", spec: workflow.Spec{Cache: true}}
+		run1 := e.newRun(runOpts{})
+		leader := e.addJob(run1, cached)
+		e.advance(run1)
+		e.reserve(leader)
+		l := e.job(leader)
+		e.tx(func(tx pgx.Tx) error { return e.eng.MarkStarted(e.ctx, tx, leader, *l.CurrentAttemptID, l.Epoch) })
+
+		run2 := e.newRun(runOpts{})
+		follower := e.addJob(run2, cached)
+		e.advance(run2)
+		if f := e.wantJobState(follower, store.JobWaiting); f.Follows == nil || *f.Follows != leader {
+			t.Fatalf("应跟随 leader %d：%+v", leader, f)
+		}
+
+		tx, err := e.db.Begin(e.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(e.ctx) }()
+		time.Sleep(15 * time.Millisecond)
+		runs, err := cistore.LockRunsOfJob(e.ctx, tx, leader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lj, err := cistore.GetJob(e.ctx, tx, leader, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.eng.FinishAttempt(e.ctx, tx, lj, AttemptResult{Outcome: store.OutcomeSucceeded, Manifest: "sha256:m"}, runs); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		var leaderFinished, followerFinished time.Time
+		if err := e.db.QueryRow(e.ctx, `SELECT l.finished_at, f.finished_at FROM jobs l, jobs f WHERE l.id=$1 AND f.id=$2`,
+			leader, follower).Scan(&leaderFinished, &followerFinished); err != nil {
+			t.Fatal(err)
+		}
+		if followerFinished.Before(leaderFinished) {
+			t.Fatalf("跟随者沿用完成时间早于生产者结束时间：follower.finished_at=%s < leader.finished_at=%s", followerFinished, leaderFinished)
+		}
+	})
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -769,5 +770,81 @@ func TestManagedOnlyJobs(t *testing.T) {
 	got, err = ManagedOnlyJobs(h.ctx, h.db, gcp, []NamedRequirement{amd64OCI, pinnedPool})
 	if err != nil || !slices.Equal(got, []string{"pinned-cloud"}) {
 		t.Fatalf("兼容 Native 恢复接单后 = %v, %v，期望 [pinned-cloud]", got, err)
+	}
+}
+
+// TestClaimClockNotBeforeUpstreamFinishAndQueue：READ COMMITTED 下领取事务早于上游结束事务写入前启动时，
+// claim 必须按锁后 clock_timestamp() 写入 jobs.started_at、attempts.started_at 与 lease_expires_at，
+// 不得早于上游 finished_at 或下游 queued_at。
+func TestClaimClockNotBeforeUpstreamFinishAndQueue(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	native := h.addNative()
+	run := h.addRun(h.addRepo(2))
+	parent := h.addJob(run)
+	child := h.addJob(run, func(j *jobRow) { j.state = store.JobWaiting })
+	h.exec(`UPDATE jobs SET needs=ARRAY[$2]::bigint[] WHERE id=$1`, child, parent)
+
+	if res := h.acquireNative(native, 1); len(res.Claims) != 1 || res.Claims[0].Job.ID != parent {
+		t.Fatalf("首次领取父任务失败：%+v", res.Claims)
+	}
+
+	txA, err := h.db.Begin(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = txA.Rollback(h.ctx) }()
+	runs, err := cistore.LockRunsOfJob(h.ctx, txA, parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pj, err := cistore.GetJob(h.ctx, txA, parent, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 事务 B 在上游写入完成时间之前开启并固定事务起点 now()
+	txB, err := h.db.Begin(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = txB.Rollback(h.ctx) }()
+	var txBNow time.Time
+	if err := txB.QueryRow(h.ctx, `SELECT now()`).Scan(&txBNow); err != nil {
+		t.Fatal(err)
+	}
+
+	time.Sleep(15 * time.Millisecond)
+	if err := h.eng.FinishAttempt(h.ctx, txA, pj, engine.AttemptResult{Outcome: store.OutcomeSucceeded}, runs); err != nil {
+		t.Fatal(err)
+	}
+	if err := txA.Commit(h.ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var res Result[struct{}]
+	native.RequestID = "req-child"
+	if err := reserveTx(h.ctx, h.r, txB, Trigger{Native: native}, nil, nil, noPrepare, &res); err != nil {
+		t.Fatal(err)
+	}
+	if err := txB.Commit(h.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Claims) != 1 || res.Claims[0].Job.ID != child {
+		t.Fatalf("应领取到下游子任务 %d，实际 %+v", child, res.Claims)
+	}
+
+	var parentFinished, childQueued, childStarted, attemptStarted time.Time
+	if err := h.db.QueryRow(h.ctx, `SELECT p.finished_at, c.queued_at, c.started_at, a.started_at
+		FROM jobs p, jobs c JOIN attempts a ON a.id=c.current_attempt_id
+		WHERE p.id=$1 AND c.id=$2`, parent, child).Scan(&parentFinished, &childQueued, &childStarted, &attemptStarted); err != nil {
+		t.Fatal(err)
+	}
+	if childStarted.Before(childQueued) || childStarted.Before(parentFinished) {
+		t.Fatalf("下游领取开始时间倒挂：child.started=%s child.queued=%s parent.finished=%s txB.now=%s",
+			childStarted, childQueued, parentFinished, txBNow)
+	}
+	if !attemptStarted.Equal(childStarted) {
+		t.Fatalf("attempt.started_at 与 child.started_at 不一致：attempt=%s job=%s", attemptStarted, childStarted)
 	}
 }

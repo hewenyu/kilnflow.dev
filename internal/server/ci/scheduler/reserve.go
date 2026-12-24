@@ -924,22 +924,26 @@ func (r *Reserver) claim(ctx context.Context, tx pgx.Tx, t Trigger, self Resourc
 		pool, phase = &self.Managed.Key, cistore.PhaseReserved
 		reason = "已预留到" + self.Managed.label() + "，等待开始执行"
 	}
+	var nowTS time.Time
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&nowTS); err != nil {
+		return 0, 0, err
+	}
 	var startedAt *time.Time
 	if err := tx.QueryRow(ctx, `UPDATE jobs SET state='running', epoch=epoch+1, attempt_count=attempt_count+1,
-		lease_expires_at=now()+make_interval(secs => $2), started_at=CASE WHEN $4 THEN now() END, started_step=false, last_skip_reason=NULL,
-		reason=$3 WHERE id=$1 RETURNING epoch, started_at`, j.ID, r.cfg.LeaseTTL.Seconds(), reason, started).Scan(&epoch, &startedAt); err != nil {
+		lease_expires_at=$2::timestamptz+make_interval(secs => $3), started_at=CASE WHEN $5 THEN $2::timestamptz END, started_step=false, last_skip_reason=NULL,
+		reason=$4 WHERE id=$1 RETURNING epoch, started_at`, j.ID, nowTS, r.cfg.LeaseTTL.Seconds(), reason, started).Scan(&epoch, &startedAt); err != nil {
 		return 0, 0, err
 	}
 	var aid int64
-	if err := tx.QueryRow(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, managed_pool, phase, acquire_request_id)
-		VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, j.ID, epoch, runnerID, pool, phase, requestID).Scan(&aid); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, managed_pool, phase, acquire_request_id, started_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, j.ID, epoch, runnerID, pool, phase, requestID, nowTS).Scan(&aid); err != nil {
 		return 0, 0, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE jobs SET current_attempt_id=$2 WHERE id=$1`, j.ID, aid); err != nil {
 		return 0, 0, err
 	}
 	if started {
-		if _, err := tx.Exec(ctx, `UPDATE run_reruns SET started_at=coalesce(started_at, now()) WHERE run_id=$1 AND rerun=$2`, j.RunID, j.Rerun); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE run_reruns SET started_at=coalesce(started_at, $3) WHERE run_id=$1 AND rerun=$2`, j.RunID, j.Rerun, nowTS); err != nil {
 			return 0, 0, err
 		}
 	}
