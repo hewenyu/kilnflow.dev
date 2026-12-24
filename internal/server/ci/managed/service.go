@@ -149,10 +149,8 @@ func (s *Service) poolSnapshot(ctx context.Context, q store.Querier, p *Pool, no
 	if known {
 		prov, err := s.providerWith(ctx, q, p)
 		if err != nil {
-			if snap.Unavailable == "" {
-				snap.Unavailable = "初始化 Provider 失败：" + err.Error()
-				snap.StructuralUnavailable = true
-			}
+			snap.Unavailable = "初始化 Provider 失败：" + err.Error()
+			snap.StructuralUnavailable = true
 			return snap
 		}
 		if limit := prov.MaxTimeout(); limit > 0 {
@@ -568,26 +566,25 @@ func (s *Service) finishRejected(ctx context.Context, p *Pool, r scheduler.Reser
 		if err != nil {
 			return err
 		}
+		j, err := s.current(ctx, tx, r)
+		if err != nil && !errors.Is(err, engine.ErrStale) {
+			return err
+		}
+		if err == nil {
+			if err := s.engine.FinishObserved(ctx, tx, j, res, runs); err != nil {
+				if !errors.Is(err, engine.ErrStale) {
+					return err
+				}
+			} else {
+				finished = true
+			}
+		}
 		tag, err := tx.Exec(ctx, `UPDATE ci_managed_pools SET paused_until=clock_timestamp()+make_interval(secs => $2), last_error=$3 WHERE key=$1 AND updated_at=$4`,
 			p.Key, s.cfg.RejectPause.Seconds(), rejected.Error(), p.UpdatedAt)
 		if err != nil {
 			return err
 		}
 		paused = tag.RowsAffected() > 0
-		j, err := s.current(ctx, tx, r)
-		if errors.Is(err, engine.ErrStale) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if err := s.engine.FinishObserved(ctx, tx, j, res, runs); err != nil {
-			if errors.Is(err, engine.ErrStale) {
-				return nil
-			}
-			return err
-		}
-		finished = true
 		return nil
 	})
 	if err != nil {

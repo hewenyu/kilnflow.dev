@@ -392,6 +392,15 @@ func TestStaleSubmittingBecomesUnknown(t *testing.T) {
 	h.submittedAgo(id, defaultSubmitTimeout+recordTimeout+time.Second)
 	h.restart()
 	h.dispatch()
+
+	// 先让 Observe 失败，验证超时的 submitting 已在数据库中落库为 unknown 且未重提
+	h.prov.observeErr = errors.New("503 临时不可用")
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobRunning || got.Phase != string(cistore.PhaseUnknown) || got.Outcome != "" || h.prov.submitCount() != 1 {
+		t.Fatalf("超时后应已落库为 unknown 且不重提：job = %+v，提交 %d 次", got, h.prov.submitCount())
+	}
+
+	h.prov.observeErr = nil
 	h.reconcile()
 	got := h.job(id)
 	if got.Phase != string(cistore.PhaseQueued) || got.ExternalID != s.ExternalID || h.prov.submitCount() != 1 {
@@ -929,15 +938,52 @@ func TestRunAutoResumesAfterPauseAndBudget(t *testing.T) {
 		h.exec(`UPDATE attempts SET exec_started_at = date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC',
 			finished_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '6 minutes' WHERE id=$1`, s.AttemptID)
 
+		nextMonthStart := func(ts time.Time) time.Time {
+			u := ts.UTC()
+			y, m := u.Year(), u.Month()+1
+			if m > time.December {
+				y++
+				m = time.January
+			}
+			return time.Date(y, m, 1, 0, 0, 1, 0, time.UTC)
+		}
+		before := time.Now().UTC()
 		retryAt, err := h.svc.Dispatch(h.ctx)
+		after := time.Now().UTC()
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := nextUTCMonth(time.Now())
-		if retryAt.IsZero() || math.Abs(retryAt.Sub(want).Seconds()) > 2 {
-			t.Fatalf("预算耗尽后的 retryAt = %v，期望接近下个 UTC 月初 %v", retryAt, want)
+		wantMin, wantMax := nextMonthStart(before), nextMonthStart(after)
+		if retryAt.IsZero() || retryAt.Before(wantMin) || retryAt.After(wantMax) {
+			t.Fatalf("预算耗尽后的 retryAt = %v，期望落在下一 UTC 月初窗口 [%v, %v]", retryAt, wantMin, wantMax)
 		}
 	})
+}
+
+// TestNextUTCMonth 独立验证 nextUTCMonth 在普通月中、月末、闰年、跨年与非 UTC 时区下的字面结果。
+func TestNextUTCMonth(t *testing.T) {
+	shanghai := time.FixedZone("UTC+8", 8*3600)
+	pst := time.FixedZone("UTC-8", -8*3600)
+	tests := []struct {
+		name string
+		in   time.Time
+		want time.Time
+	}{
+		{"普通月中", time.Date(2026, 4, 15, 12, 30, 0, 0, time.UTC), time.Date(2026, 5, 1, 0, 0, 1, 0, time.UTC)},
+		{"31日月末", time.Date(2026, 1, 31, 23, 59, 59, 0, time.UTC), time.Date(2026, 2, 1, 0, 0, 1, 0, time.UTC)},
+		{"平年2月28日", time.Date(2026, 2, 28, 10, 0, 0, 0, time.UTC), time.Date(2026, 3, 1, 0, 0, 1, 0, time.UTC)},
+		{"闰年2月29日", time.Date(2024, 2, 29, 23, 59, 59, 0, time.UTC), time.Date(2024, 3, 1, 0, 0, 1, 0, time.UTC)},
+		{"12月跨年", time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC), time.Date(2027, 1, 1, 0, 0, 1, 0, time.UTC)},
+		{"东八区本地已跨月但UTC未跨月", time.Date(2026, 6, 1, 2, 0, 0, 0, shanghai), time.Date(2026, 6, 1, 0, 0, 1, 0, time.UTC)},
+		{"西八区本地未跨月但UTC已跨月", time.Date(2026, 12, 31, 20, 0, 0, 0, pst), time.Date(2027, 2, 1, 0, 0, 1, 0, time.UTC)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := nextUTCMonth(tt.in); !got.Equal(tt.want) {
+				t.Fatalf("nextUTCMonth(%s) = %s，期望 %s", tt.in, got, tt.want)
+			}
+		})
+	}
 }
 
 // TestRunRecoversAfterSkippedLockedCandidate：并发领取事务持有候选 job 行锁并最终未领取时，托管派发返回短重试时间，
@@ -1459,30 +1505,103 @@ func TestReconcileSlowPoolDoesNotBlockOtherPool(t *testing.T) {
 	}
 }
 
+// TestReconcileQueueFIFOAndDedup 确定性验证对账队列的 FIFO 顺序与同池去重更新语义：
+// 再次入队同一池时覆盖为最新批次且保留原有队位，不允许后来池插队或反转出队顺序。
+func TestReconcileQueueFIFOAndDedup(t *testing.T) {
+	svc := &Service{reconciling: map[string]bool{}}
+	q := newReconcileQueue()
+
+	batchA := poolBatch{key: "pool-a", items: []*inflight{{Pool: "pool-a"}}}
+	batchB1 := poolBatch{key: "pool-b", items: []*inflight{{Pool: "pool-b", ExternalID: "v1"}}}
+	batchB2 := poolBatch{key: "pool-b", items: []*inflight{{Pool: "pool-b", ExternalID: "v2"}}}
+	batchC := poolBatch{key: "pool-c", items: []*inflight{{Pool: "pool-c"}}}
+
+	q.enqueue(svc, []poolBatch{batchA, batchB1})
+	q.enqueue(svc, []poolBatch{batchB2, batchC})
+
+	gotA, ok := q.dequeue(svc)
+	if !ok || gotA.key != "pool-a" {
+		t.Fatalf("第 1 次出队 = (%+v, %v)，期望 pool-a", gotA, ok)
+	}
+	gotB, ok := q.dequeue(svc)
+	if !ok || gotB.key != "pool-b" || len(gotB.items) != 1 || gotB.items[0].ExternalID != "v2" {
+		t.Fatalf("第 2 次出队 = (%+v, %v)，期望 pool-b 最新批次 v2", gotB, ok)
+	}
+	gotC, ok := q.dequeue(svc)
+	if !ok || gotC.key != "pool-c" {
+		t.Fatalf("第 3 次出队 = (%+v, %v)，期望 pool-c", gotC, ok)
+	}
+	if extra, ok := q.dequeue(svc); ok {
+		t.Fatalf("队列应已空，却出队 %+v", extra)
+	}
+}
+
 // TestReconcileMorePoolsThanLimitFairness：活跃托管池数超过并发上限（maxReconcilePools = 8）时，去重 FIFO 队列确保
-// 排在后面的池（第 9 个池）也能及时收到取消与终态确认，不会被前 8 个池持续抢占饿死。
+// 8 个 worker 被占满时，先排队等待的池（p08）严格先于后入队的池（p09）拿到空槽并完成取消与收敛。
 func TestReconcileMorePoolsThanLimitFairness(t *testing.T) {
 	h := newHarness(t)
+	blockerTags := make(map[string]bool, maxReconcilePools)
 	for i := range maxReconcilePools {
 		key := fmt.Sprintf("p%02d", i)
 		h.savePool(func(p *Pool) { p.Key = key })
-		h.addJob(func(s *workflow.Spec) { s.Pool = key })
+		id := h.addJob(func(s *workflow.Spec) { s.Pool = key })
+		h.dispatch()
+		blockerTags[h.job(id).tag()] = true
 	}
-	lastKey := fmt.Sprintf("p%02d", maxReconcilePools)
-	h.savePool(func(p *Pool) {
-		p.Key = lastKey
-		p.Config = []byte(`{"project":"` + testNextProject + `"}`)
-	})
-	lastJob := h.addJob(func(s *workflow.Spec) { s.Pool = lastKey })
+
+	firstKey := fmt.Sprintf("p%02d", maxReconcilePools)
+	secondKey := fmt.Sprintf("p%02d", maxReconcilePools+1)
+	h.savePool(func(p *Pool) { p.Key = firstKey })
+	firstJob := h.addJob(func(s *workflow.Spec) { s.Pool = firstKey })
+	h.dispatch()
+	h.savePool(func(p *Pool) { p.Key = secondKey })
+	secondJob := h.addJob(func(s *workflow.Spec) { s.Pool = secondKey })
 	h.dispatch()
 
-	h.exec(`UPDATE jobs SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, lastJob, store.CancelByUser)
-	h.next.set(h.job(lastJob).tag(), Observation{State: StateEnded, End: EndCancelled})
+	firstTag, secondTag := h.job(firstJob).tag(), h.job(secondJob).tag()
+	for _, id := range []int64{firstJob, secondJob} {
+		h.exec(`UPDATE jobs SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, id, store.CancelByUser)
+	}
+	h.prov.set(firstTag, Observation{State: StateEnded, End: EndCancelled})
+	h.prov.set(secondTag, Observation{State: StateEnded, End: EndCancelled})
 
-	// 前 8 个池每轮短暂占满并发名额（略短于对账周期），确认第 9 个池仍在有限轮次内获得对账并收敛
-	h.prov.onObserve = func() { time.Sleep(15 * time.Millisecond) }
+	var (
+		seenMu  sync.Mutex
+		blocked = map[string]bool{}
+		picked  = map[string]bool{}
+	)
+	blockersEntered := make(chan string, maxReconcilePools)
+	releaseBlocker := make(chan struct{}, maxReconcilePools)
+	waitingOrder := make(chan string, 2)
 
-	h.svc.cfg.ReconcileInterval = 25 * time.Millisecond
+	h.prov.onObserveTag = func(tag, _ string) {
+		if blockerTags[tag] {
+			seenMu.Lock()
+			first := !blocked[tag]
+			blocked[tag] = true
+			seenMu.Unlock()
+			if first {
+				blockersEntered <- tag
+				<-releaseBlocker
+			}
+			return
+		}
+		if tag == firstTag || tag == secondTag {
+			seenMu.Lock()
+			first := !picked[tag]
+			picked[tag] = true
+			seenMu.Unlock()
+			if first {
+				if tag == firstTag {
+					waitingOrder <- firstKey
+				} else {
+					waitingOrder <- secondKey
+				}
+			}
+		}
+	}
+
+	h.svc.cfg.ReconcileInterval = 50 * time.Millisecond
 	ctx, cancel := context.WithCancel(h.ctx)
 	done := make(chan struct{})
 	go func() {
@@ -1490,22 +1609,49 @@ func TestReconcileMorePoolsThanLimitFairness(t *testing.T) {
 		h.svc.runReconcile(ctx)
 	}()
 
+	// 等前 8 个池全部占满 worker 屏障，确保 p08 与 p09 已按 FIFO 顺序在队列中等待
+	for i := range maxReconcilePools {
+		select {
+		case <-blockersEntered:
+		case <-time.After(3 * time.Second):
+			cancel()
+			close(releaseBlocker)
+			<-done
+			t.Fatalf("只进入 %d / %d 个阻塞池", i, maxReconcilePools)
+		}
+	}
+
+	// 只释放 1 个并发槽，先入队的 p08 必须严格先于后入队的 p09 进入 Observe
+	releaseBlocker <- struct{}{}
+	select {
+	case gotFirst := <-waitingOrder:
+		if gotFirst != firstKey {
+			close(releaseBlocker)
+			cancel()
+			<-done
+			t.Fatalf("首个获得空槽的等待池 = %s，期望先入队的 %s（FIFO 被破坏）", gotFirst, firstKey)
+		}
+	case <-time.After(3 * time.Second):
+		close(releaseBlocker)
+		cancel()
+		<-done
+		t.Fatal("释放空槽后等待池未进入 Observe")
+	}
+
+	close(releaseBlocker)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if h.job(lastJob).State == store.JobCancelled {
+		if h.job(firstJob).State == store.JobCancelled && h.job(secondJob).State == store.JobCancelled {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	got := h.job(lastJob)
-	h.next.mu.Lock()
-	cancels := len(h.next.cancels)
-	h.next.mu.Unlock()
+	gotFirst, gotSecond := h.job(firstJob), h.job(secondJob)
 	cancel()
 	<-done
 
-	if got.State != store.JobCancelled || cancels == 0 {
-		t.Fatalf("超过并发上限的第 9 个池未获得对账与取消：state=%s cancels=%d", got.State, cancels)
+	if gotFirst.State != store.JobCancelled || gotSecond.State != store.JobCancelled {
+		t.Fatalf("超过并发上限的等待池未收敛：first=%s second=%s", gotFirst.State, gotSecond.State)
 	}
 }
 
@@ -1887,7 +2033,7 @@ func TestSubmitLockWaitDoesNotConsumeAbsentWindow(t *testing.T) {
 			return nil
 		})
 	}()
-	<-lockHeld
+	waitLockHeld(t, lockHeld, releaseLock, lockErr)
 
 	submitDone := make(chan struct{})
 	go func() {
@@ -1988,7 +2134,7 @@ func TestMarkStartedLockWaitDoesNotInflateMonthlyUsage(t *testing.T) {
 			return nil
 		})
 	}()
-	<-lockHeld
+	waitLockHeld(t, lockHeld, releaseLock, lockErr)
 
 	startErr := make(chan error, 1)
 	go func() { startErr <- h.startErr(second) }()
@@ -2049,5 +2195,279 @@ func TestMarkStartedLockWaitDoesNotInflateMonthlyUsage(t *testing.T) {
 	}
 	if status := h.svc.Status(h.ctx, p); status != "" || p.UsedSeconds >= 60 {
 		t.Fatalf("刚开始执行不应因等锁时间触发预算耗尽：used=%.3fs status=%q", p.UsedSeconds, status)
+	}
+}
+
+// TestFinishAttemptLockWaitDoesNotInvertDuration：结束事务在等 run 锁期间，开始事务才写入 exec_started_at 并提交；
+// 结束事务拿到锁后必须使用锁后 clock_timestamp() 写入 finished_at，不能早于 exec_started_at / started_at 导致时长倒挂与月用量少计。
+func TestFinishAttemptLockWaitDoesNotInvertDuration(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.dispatch()
+	s := h.job(id)
+
+	lockHeld := make(chan struct{})
+	releaseStart := make(chan struct{})
+	startTxErr := make(chan error, 1)
+	go func() {
+		startTxErr <- h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+			if _, err := cistore.LockRunsOfJob(h.ctx, tx, id); err != nil {
+				return err
+			}
+			close(lockHeld)
+			<-releaseStart
+			return h.eng.MarkStarted(h.ctx, tx, id, s.AttemptID, s.Epoch)
+		})
+	}()
+	waitLockHeld(t, lockHeld, releaseStart, startTxErr)
+
+	// 在开始事务仍持 run 锁时发起结束事务，使其阻塞在 LockRunsOfJob 上
+	finishErr := make(chan error, 1)
+	go func() {
+		finishErr <- h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+			runs, err := cistore.LockRunsOfJob(h.ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			j, err := cistore.GetJob(h.ctx, tx, id, true)
+			if err != nil {
+				return err
+			}
+			return h.eng.FinishAttempt(h.ctx, tx, j, engine.AttemptResult{Outcome: store.OutcomeSucceeded}, runs)
+		})
+	}()
+
+	waitDeadline := time.Now().Add(2 * time.Second)
+	waiting := false
+	for time.Now().Before(waitDeadline) {
+		if err := h.db.QueryRow(h.ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE datname=current_database() AND wait_event_type='Lock'
+		)`).Scan(&waiting); err != nil {
+			close(releaseStart)
+			t.Fatalf("查询锁等待：%v（startErr=%v, finishErr=%v）", err, <-startTxErr, <-finishErr)
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !waiting {
+		close(releaseStart)
+		t.Fatalf("FinishAttempt 事务未进入等待 run 锁状态（startErr=%v, finishErr=%v）", <-startTxErr, <-finishErr)
+	}
+
+	// 推进时钟一段明显时长后再让开始事务写入 exec_started_at 并提交
+	time.Sleep(80 * time.Millisecond)
+	close(releaseStart)
+	if err := <-startTxErr; err != nil {
+		t.Fatalf("开始事务：%v（finishErr=%v）", err, <-finishErr)
+	}
+	if err := <-finishErr; err != nil {
+		t.Fatal(err)
+	}
+
+	var execStartedAt, attemptFinishedAt, jobStartedAt, jobFinishedAt, runFinishedAt, rerunStartedAt, rerunFinishedAt time.Time
+	if err := h.db.QueryRow(h.ctx, `SELECT a.exec_started_at, a.finished_at, j.started_at, j.finished_at, r.finished_at, rr.started_at, rr.finished_at
+		FROM jobs j
+		JOIN attempts a ON a.id=j.current_attempt_id
+		JOIN runs r ON r.id=j.run_id
+		JOIN run_reruns rr ON rr.run_id=j.run_id AND rr.rerun=j.rerun
+		WHERE j.id=$1`, id).Scan(&execStartedAt, &attemptFinishedAt, &jobStartedAt, &jobFinishedAt, &runFinishedAt, &rerunStartedAt, &rerunFinishedAt); err != nil {
+		t.Fatal(err)
+	}
+	if attemptFinishedAt.Before(execStartedAt) {
+		t.Fatalf("attempt 结束时间倒挂：finished=%s < exec_started=%s", attemptFinishedAt, execStartedAt)
+	}
+	if jobFinishedAt.Before(jobStartedAt) {
+		t.Fatalf("job 结束时间倒挂：finished=%s < started=%s", jobFinishedAt, jobStartedAt)
+	}
+	if runFinishedAt.Before(jobFinishedAt) || rerunFinishedAt.Before(rerunStartedAt) {
+		t.Fatalf("run/rerun 结束时间倒挂：run=%s job=%s rerunFinished=%s rerunStarted=%s",
+			runFinishedAt, jobFinishedAt, rerunFinishedAt, rerunStartedAt)
+	}
+	p, err := GetPool(h.ctx, h.db, testPool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.UsedSeconds <= 0 {
+		t.Fatalf("正常完成后月用量不应被倒挂夹成 0：used=%.6fs", p.UsedSeconds)
+	}
+}
+
+// TestProviderInitFailureOverridesTransientUnavailable：即使托管池同时处于暂停或当月预算耗尽状态，
+// Provider 初始化失败也必须打上 StructuralUnavailable=true，避免重跑预检在缺少平台时限上限时误判。
+func TestProviderInitFailureOverridesTransientUnavailable(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(h *harness)
+	}{
+		{
+			name: "叠加暂停状态",
+			setup: func(h *harness) {
+				h.exec(`UPDATE ci_managed_pools SET paused_until = now() + interval '10 minutes', last_error = '429 quota' WHERE key=$1`, testPool)
+			},
+		},
+		{
+			name: "叠加预算耗尽状态",
+			setup: func(h *harness) {
+				h.savePool(func(p *Pool) { p.MonthlyMinutes = 1 })
+				doneID := h.addJob()
+				h.dispatch()
+				h.start(doneID)
+				if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+					runs, err := cistore.LockRunsOfJob(h.ctx, tx, doneID)
+					if err != nil {
+						return err
+					}
+					j, err := cistore.GetJob(h.ctx, tx, doneID, true)
+					if err != nil {
+						return err
+					}
+					return h.eng.FinishAttempt(h.ctx, tx, j, engine.AttemptResult{Outcome: store.OutcomeSucceeded}, runs)
+				}); err != nil {
+					h.t.Fatal(err)
+				}
+				h.exec(`UPDATE attempts
+					SET exec_started_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '1 minute',
+						finished_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '3 minutes'
+					WHERE id=$1`, h.job(doneID).AttemptID)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.prov.maxTimeout = 24 * time.Hour
+			h.savePool()
+			tt.setup(h)
+
+			// 模拟冷启动主密钥不匹配导致 Provider 初始化失败
+			h.restart()
+			h.svc.cfg.MasterKey = []byte("fedcba9876543210fedcba9876543210")
+
+			pools, err := h.svc.Pools(h.ctx)
+			if err != nil || len(pools) != 1 {
+				t.Fatalf("Pools：%v %+v", err, pools)
+			}
+			if !pools[0].StructuralUnavailable || !strings.Contains(pools[0].Unusable(), "初始化 Provider 失败") {
+				t.Fatalf("临时不可用不应掩盖 Provider 初始化失败：structural=%v unusable=%q", pools[0].StructuralUnavailable, pools[0].Unusable())
+			}
+			row, err := GetPool(h.ctx, h.db, testPool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status := h.svc.Status(h.ctx, row); status != pools[0].Unusable() {
+				t.Fatalf("Status=%q 与 Unusable=%q 不一致", status, pools[0].Unusable())
+			}
+
+			// 1440 分钟超过原 24h 平台的 1425 分钟上限；Provider 初始化失败时池结构性不可用，不应被算作仅匹配托管池
+			longJob := scheduler.NamedRequirement{
+				Name: "long-1440m",
+				Req:  scheduler.RequirementsOf(&cistore.Job{Platform: "linux/amd64", Executor: workflow.ExecutorOCI, Spec: workflow.Spec{CPU: 1, MemoryBytes: gib, TimeoutMinutes: 1440}}),
+			}
+			managedOnly, err := scheduler.ManagedOnlyJobs(h.ctx, h.db, pools, []scheduler.NamedRequirement{longJob})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(managedOnly) != 0 {
+				t.Fatalf("Provider 初始化失败的池不应被静态预检视为可接单：managedOnly=%v", managedOnly)
+			}
+		})
+	}
+}
+
+// TestRejectedPauseAfterJobLockWait：平台拒提在 finishRejected 写暂停时间前等待 job 行锁时，
+// paused_until 必须在拿齐锁之后按 clock_timestamp() 计算，避免退避时间被等锁耗尽。
+func TestRejectedPauseAfterJobLockWait(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	h.svc.cfg.RejectPause = 150 * time.Millisecond
+
+	id := h.addJob()
+	res, err := scheduler.Reserve(h.ctx, h.svc.reserver, scheduler.Trigger{Managed: &scheduler.ManagedTrigger{Pool: testPool, Max: 1}}, nil, h.svc.prepare)
+	if err != nil || len(res.Claims) != 1 || res.Claims[0].Job.ID != id {
+		t.Fatalf("预留：%v %+v", err, res.Claims)
+	}
+	c := res.Claims[0]
+
+	h.prov.submitErr = &RejectedError{Err: errors.New("429 quota exceeded")}
+
+	lockHeld := make(chan struct{})
+	releaseLock := make(chan struct{})
+	lockErr := make(chan error, 1)
+	h.prov.onSubmit = func(context.Context, Submission) {
+		go func() {
+			lockErr <- h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+				var locked int64
+				if err := tx.QueryRow(h.ctx, `SELECT id FROM jobs WHERE id=$1 FOR UPDATE`, id).Scan(&locked); err != nil {
+					return err
+				}
+				close(lockHeld)
+				<-releaseLock
+				return nil
+			})
+		}()
+		select {
+		case <-lockHeld:
+		case <-time.After(2 * time.Second):
+		}
+	}
+
+	submitDone := make(chan bool, 1)
+	go func() {
+		submitDone <- h.svc.submit(h.ctx, testPool, scheduler.Reservation{JobID: c.Job.ID, AttemptID: c.AttemptID, Epoch: c.Epoch})
+	}()
+
+	waitLockHeld(t, lockHeld, releaseLock, lockErr)
+
+	waitDeadline := time.Now().Add(2 * time.Second)
+	waiting := false
+	for time.Now().Before(waitDeadline) {
+		if err := h.db.QueryRow(h.ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE datname=current_database() AND wait_event_type='Lock'
+		)`).Scan(&waiting); err != nil {
+			close(releaseLock)
+			<-submitDone
+			t.Fatalf("查询锁等待：%v（lockErr=%v）", err, <-lockErr)
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !waiting {
+		close(releaseLock)
+		<-submitDone
+		t.Fatalf("finishRejected 未进入等待 job 行锁状态（lockErr=%v）", <-lockErr)
+	}
+
+	// 持锁 250ms（大于 RejectPause=150ms），若在等 job 行锁前写 paused_until 则放锁瞬间已过期
+	time.Sleep(250 * time.Millisecond)
+	var releaseAt time.Time
+	if err := h.db.QueryRow(h.ctx, `SELECT clock_timestamp()`).Scan(&releaseAt); err != nil {
+		close(releaseLock)
+		<-submitDone
+		t.Fatalf("读取释放锁时间：%v（lockErr=%v）", err, <-lockErr)
+	}
+	close(releaseLock)
+	if err := <-lockErr; err != nil {
+		<-submitDone
+		t.Fatal(err)
+	}
+	paused := <-submitDone
+	if !paused {
+		t.Fatal("平台拒提应返回 paused=true")
+	}
+
+	p, err := GetPool(h.ctx, h.db, testPool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PausedUntil == nil || p.PausedUntil.Before(releaseAt.Add(h.svc.cfg.RejectPause)) {
+		t.Fatalf("暂停到期时间丢失了等锁时长：pausedUntil=%v releaseAt=%v want>=%v",
+			p.PausedUntil, releaseAt, releaseAt.Add(h.svc.cfg.RejectPause))
 	}
 }

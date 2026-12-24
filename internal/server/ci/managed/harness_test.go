@@ -65,10 +65,11 @@ type fakeProvider struct {
 	builds     map[string]*fakeBuild
 	cancels    []string
 	observes   int
-	// onSubmit、onObserve、onCancel 在对应方法开始/返回之前调用（不持锁）。
-	onSubmit  func(context.Context, Submission)
-	onObserve func()
-	onCancel  func(context.Context, string) error
+	// onSubmit、onObserve、onObserveTag、onCancel 在对应方法开始/返回之前调用（不持锁）。
+	onSubmit     func(context.Context, Submission)
+	onObserve    func()
+	onObserveTag func(tag, externalID string)
+	onCancel     func(context.Context, string) error
 }
 
 func newFakeProvider() *fakeProvider { return &fakeProvider{builds: map[string]*fakeBuild{}} }
@@ -110,6 +111,9 @@ func (f *fakeProvider) Submit(ctx context.Context, s Submission) (Submitted, err
 func (f *fakeProvider) Observe(ctx context.Context, tag, externalID string) (Observation, error) {
 	if f.onObserve != nil {
 		f.onObserve()
+	}
+	if f.onObserveTag != nil {
+		f.onObserveTag(tag, externalID)
 	}
 	if err := ctx.Err(); err != nil {
 		return Observation{}, err
@@ -432,4 +436,16 @@ func (h *harness) tokenValid(token string) bool {
 		h.t.Fatal(err)
 	}
 	return ok
+}
+
+func waitLockHeld(t *testing.T, lockHeld <-chan struct{}, releaseLock chan struct{}, lockErr <-chan error) {
+	t.Helper()
+	select {
+	case <-lockHeld:
+	case err := <-lockErr:
+		t.Fatalf("持锁准备失败：%v", err)
+	case <-time.After(2 * time.Second):
+		close(releaseLock)
+		t.Fatalf("等待持锁就绪超时（lockErr=%v）", <-lockErr)
+	}
 }

@@ -310,11 +310,15 @@ func runConclusion(jobs []*cistore.Job) store.Conclusion {
 func (e *Engine) finishRun(ctx context.Context, tx pgx.Tx, run *cistore.Run, jobs []*cistore.Job) error {
 	c := runConclusion(jobs)
 	state := c.RunState()
-	if _, err := tx.Exec(ctx, `UPDATE runs SET state=$2, finished_at=now(), updated_at=now() WHERE id=$1`, run.ID, state); err != nil {
+	var nowTS time.Time
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&nowTS); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE run_reruns SET state=$3, conclusion=$4, finished_at=now() WHERE run_id=$1 AND rerun=$2`,
-		run.ID, run.CurrentRerun, state, c); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE runs SET state=$2, finished_at=$3, updated_at=$3 WHERE id=$1`, run.ID, state, nowTS); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE run_reruns SET state=$3, conclusion=$4, finished_at=$5 WHERE run_id=$1 AND rerun=$2`,
+		run.ID, run.CurrentRerun, state, c, nowTS); err != nil {
 		return err
 	}
 	run.State = state
@@ -580,15 +584,19 @@ func (e *Engine) FinishAttempt(ctx context.Context, tx pgx.Tx, j *cistore.Job, r
 
 // applyFinish 结束 j 当前的 attempt，把 job 置为 state（store.JobPending 表示重新排队）并推进 run。
 func (e *Engine) applyFinish(ctx context.Context, tx pgx.Tx, j *cistore.Job, res AttemptResult, state store.JobState, reason string, lockedRuns []int64) error {
+	var nowTS time.Time
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&nowTS); err != nil {
+		return err
+	}
 	isPublish := j.Kind == workflow.JobKindPublish
 	if j.CurrentAttemptID != nil {
 		// 非 publish 路径额外带上 epoch 条件：晚到的、属于旧 epoch 的结果不能结束当前的 attempt（结果只提交一次，I5）。
 		// 托管 attempt 的 token 随 attempt 结束作废（不论怎么结束的）：它留在平台的执行记录里，不能在结束之后还能写日志。
-		sql := `UPDATE attempts SET outcome=$2, error_class=nullif($3,''), exit_code=$4, message=nullif($5,''), finished_at=now(), token_hash=NULL
+		sql := `UPDATE attempts SET outcome=$2, error_class=nullif($3,''), exit_code=$4, message=nullif($5,''), finished_at=$6, token_hash=NULL
 			WHERE id=$1 AND outcome IS NULL`
-		args := []any{*j.CurrentAttemptID, res.Outcome, res.ErrClass, res.ExitCode, res.Message}
+		args := []any{*j.CurrentAttemptID, res.Outcome, res.ErrClass, res.ExitCode, res.Message, nowTS}
 		if !isPublish {
-			sql += ` AND epoch=$6`
+			sql += ` AND epoch=$7`
 			args = append(args, j.Epoch)
 		}
 		tag, err := tx.Exec(ctx, sql, args...)
@@ -602,11 +610,11 @@ func (e *Engine) applyFinish(ctx context.Context, tx pgx.Tx, j *cistore.Job, res
 	// 非 publish 路径的 job 更新同样带 epoch 条件并检查 RowsAffected：epoch 已前进时返回 ErrStale，不覆盖新的 attempt。
 	if state == store.JobPending {
 		// 重排：queued_at 更新，提交时间（created_at）不变，所以仍排在更晚提交的 run 前面（cistore.QueueOrderSQL）
-		epochCond, args := "", []any{j.ID, reason, store.JobPending}
+		epochCond, args := "", []any{j.ID, reason, store.JobPending, nowTS}
 		if !isPublish {
-			epochCond, args = ` AND epoch=$4`, append(args, j.Epoch)
+			epochCond, args = ` AND epoch=$5`, append(args, j.Epoch)
 		}
-		tag, err := tx.Exec(ctx, `UPDATE jobs SET state=$3, lease_expires_at=NULL, queued_at=now(), reason=$2, started_step=false WHERE id=$1`+epochCond, args...)
+		tag, err := tx.Exec(ctx, `UPDATE jobs SET state=$3, lease_expires_at=NULL, queued_at=$4, reason=$2, started_step=false WHERE id=$1`+epochCond, args...)
 		if err != nil {
 			return err
 		}
@@ -620,11 +628,11 @@ func (e *Engine) applyFinish(ctx context.Context, tx pgx.Tx, j *cistore.Job, res
 	if state == store.JobSucceeded && res.Manifest != "" {
 		rm = &res.Manifest
 	}
-	epochCond, args := "", []any{j.ID, state, reason, rm}
+	epochCond, args := "", []any{j.ID, state, reason, rm, nowTS}
 	if !isPublish {
-		epochCond, args = ` AND epoch=$5`, append(args, j.Epoch)
+		epochCond, args = ` AND epoch=$6`, append(args, j.Epoch)
 	}
-	tag, err := tx.Exec(ctx, `UPDATE jobs SET state=$2, reason=nullif($3,''), result_manifest=$4, lease_expires_at=NULL, finished_at=now() WHERE id=$1`+epochCond, args...)
+	tag, err := tx.Exec(ctx, `UPDATE jobs SET state=$2, reason=nullif($3,''), result_manifest=$4, lease_expires_at=NULL, finished_at=$5 WHERE id=$1`+epochCond, args...)
 	if err != nil {
 		return err
 	}

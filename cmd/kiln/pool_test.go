@@ -101,7 +101,13 @@ func TestPoolUsage(t *testing.T) {
 		{"预算为负数", poolSetArgs("--monthly-minutes", "-4294967296"), "--monthly-minutes"},
 		{"预算刚超过上限", poolSetArgs("--monthly-minutes", "2147483648"), "--monthly-minutes"},
 		{"并发上限超出 int32（会绕回成别的正数）", poolSetArgs("--max-concurrent", "4294967298"), "--max-concurrent"},
+		{"set 布尔参数误用空格传值", poolSetArgs("--disabled", "false"), "--disabled=false"},
+		{"set 多余位置参数", poolSetArgs("extra"), "多余参数"},
 		{"delete 缺少 key", []string{"pool", "delete"}, "kiln pool delete --key K"},
+		{"delete 传入 set 专有参数", []string{"pool", "delete", "--key", "cloud", "--disabled", "false"}, "disabled"},
+		{"delete 多余位置参数", []string{"pool", "delete", "--key", "cloud", "extra"}, "多余参数"},
+		{"list 传入未知参数", []string{"pool", "list", "--key", "cloud"}, "key"},
+		{"list 多余位置参数", []string{"pool", "list", "extra"}, "多余参数"},
 		{"未知子命令", []string{"pool", "show"}, "kiln pool set|list|delete"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,7 +116,7 @@ func TestPoolUsage(t *testing.T) {
 			if got.code != exitUsage || !strings.Contains(got.stderr, tc.want) {
 				t.Errorf("退出码 %d，stderr %q，期望用法错误且包含 %q", got.code, got.stderr, tc.want)
 			}
-			if len(f.requests("SetManagedPool"))+len(f.requests("DeleteManagedPool")) != 0 {
+			if len(f.requests("SetManagedPool"))+len(f.requests("DeleteManagedPool"))+len(f.requests("ListManagedPools")) != 0 {
 				t.Error("不应发出请求")
 			}
 		})

@@ -28,7 +28,7 @@ func (e *Engine) Release(ctx context.Context, tx pgx.Tx, j *cistore.Job, message
 	if j.State != store.JobRunning || j.CurrentAttemptID == nil {
 		return ErrStale
 	}
-	tag, err := tx.Exec(ctx, `UPDATE attempts SET outcome=$3, error_class=$4, message=nullif($5,''), finished_at=now()
+	tag, err := tx.Exec(ctx, `UPDATE attempts SET outcome=$3, error_class=$4, message=nullif($5,''), finished_at=clock_timestamp()
 		WHERE id=$1 AND epoch=$2 AND managed_pool IS NOT NULL AND phase='reserved' AND outcome IS NULL`,
 		*j.CurrentAttemptID, j.Epoch, store.OutcomeInfraError, ErrClassReleased, message)
 	if err != nil {
@@ -117,17 +117,18 @@ func (e *Engine) cancelReserved(ctx context.Context, tx pgx.Tx, j *cistore.Job, 
 	if j.CurrentAttemptID == nil {
 		return ErrStale
 	}
-	tag, err := tx.Exec(ctx, `UPDATE attempts SET outcome=$3, finished_at=now()
-		WHERE id=$1 AND epoch=$2 AND managed_pool IS NOT NULL AND phase='reserved' AND outcome IS NULL`,
-		*j.CurrentAttemptID, j.Epoch, store.OutcomeCancelled)
+	var finishedAt time.Time
+	err := tx.QueryRow(ctx, `UPDATE attempts SET outcome=$3, finished_at=clock_timestamp()
+		WHERE id=$1 AND epoch=$2 AND managed_pool IS NOT NULL AND phase='reserved' AND outcome IS NULL RETURNING finished_at`,
+		*j.CurrentAttemptID, j.Epoch, store.OutcomeCancelled).Scan(&finishedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrStale
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrStale
-	}
-	tag, err = tx.Exec(ctx, `UPDATE jobs SET state=$4, cancel_reason=$2, reason=$3, finished_at=now(), lease_expires_at=NULL, follows_job_id=NULL
-		WHERE id=$1 AND epoch=$5`, j.ID, reason, reason.Text(), store.JobCancelled, j.Epoch)
+	tag, err := tx.Exec(ctx, `UPDATE jobs SET state=$4, cancel_reason=$2, reason=$3, finished_at=$6, lease_expires_at=NULL, follows_job_id=NULL
+		WHERE id=$1 AND epoch=$5`, j.ID, reason, reason.Text(), store.JobCancelled, j.Epoch, finishedAt)
 	if err != nil {
 		return err
 	}
