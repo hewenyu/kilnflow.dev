@@ -28,6 +28,8 @@ type rerunOptions struct {
 	prevRerun int
 	// reuseReason 是沿用的 job 的原因（%d 是被沿用的 job ID）；为空时是"沿用上一次运行的结果"。
 	reuseReason string
+	// pools 是托管池的调度快照（含 Provider 时限上限），供 KeepOnFailure 预检使用。
+	pools []scheduler.ManagedPool
 }
 
 // RerunRequest 是一次重跑请求。
@@ -74,6 +76,11 @@ func (p *Planner) Rerun(ctx context.Context, req RerunRequest) (int, error) {
 		return 0, err
 	}
 	opt.prevRerun = run.CurrentRerun
+	if req.KeepOnFailure && pr.ConfigError == "" {
+		if opt.pools, err = p.managedPools(ctx); err != nil {
+			return 0, err
+		}
+	}
 	var rerun int
 	created := false
 	err = p.db.Tx(ctx, func(tx pgx.Tx) error {
@@ -272,7 +279,7 @@ func (p *Planner) insertRerun(ctx context.Context, tx pgx.Tx, req RerunRequest, 
 		return 0, fmt.Errorf("run #%d 刚刚被重跑过，请重新发起重跑", req.RunID)
 	}
 	if req.KeepOnFailure && pr.ConfigError == "" {
-		if err := checkKeepWorkspaceRerun(ctx, tx, pr, opt); err != nil {
+		if err := checkKeepWorkspaceRerun(ctx, tx, opt.pools, pr, opt); err != nil {
 			return 0, err
 		}
 	}
@@ -316,10 +323,45 @@ func (p *Planner) insertRerun(ctx context.Context, tx pgx.Tx, req RerunRequest, 
 	return rerun, p.engine.AdvanceRun(ctx, tx, run.ID)
 }
 
-func checkKeepWorkspaceRerun(ctx context.Context, tx pgx.Tx, pr *plannedRun, opt *rerunOptions) error {
+func (p *Planner) managedPools(ctx context.Context) ([]scheduler.ManagedPool, error) {
+	if p.managed != nil {
+		return p.managed.Pools(ctx)
+	}
+	return scheduler.LoadStaticManagedPools(ctx, p.db)
+}
+
+func checkKeepWorkspaceRerun(ctx context.Context, tx pgx.Tx, pools []scheduler.ManagedPool, pr *plannedRun, opt *rerunOptions) error {
+	// 与 engine.AdvanceRun 一致：沿用非成功结果、规划期已跳过/失败，以及依赖它们的下游 job 都会确定跳过，不会进入执行队列。
+	blocked := make(map[string]bool, len(pr.Jobs))
+	for _, j := range pr.Jobs {
+		if prev, ok := opt.reuse[j.Key]; ok {
+			if prev.State != store.JobSucceeded {
+				blocked[j.Key] = true
+			}
+			continue
+		}
+		if j.SkipReason != "" || j.FailReason != "" {
+			blocked[j.Key] = true
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, j := range pr.Jobs {
+			if blocked[j.Key] || opt.reuse[j.Key] != nil {
+				continue
+			}
+			for _, need := range j.NeedsKeys {
+				if blocked[need] {
+					blocked[j.Key] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
 	var reqs []scheduler.NamedRequirement
 	for _, j := range pr.Jobs {
-		if j.Kind != workflow.JobKindNormal || opt.reuse[j.Key] != nil || j.SkipReason != "" || j.FailReason != "" {
+		if j.Kind != workflow.JobKindNormal || opt.reuse[j.Key] != nil || blocked[j.Key] {
 			continue
 		}
 		reqs = append(reqs, scheduler.NamedRequirement{
@@ -327,7 +369,7 @@ func checkKeepWorkspaceRerun(ctx context.Context, tx pgx.Tx, pr *plannedRun, opt
 			Req:  scheduler.RequirementsOf(&cistore.Job{Platform: j.Spec.Platform, Executor: j.Spec.Executor, Effects: j.Spec.Effects, Spec: *j.Spec}),
 		})
 	}
-	only, err := scheduler.ManagedOnlyJobs(ctx, tx, reqs)
+	only, err := scheduler.ManagedOnlyJobs(ctx, tx, pools, reqs)
 	if err != nil {
 		return err
 	}

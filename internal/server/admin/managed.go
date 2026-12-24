@@ -11,6 +11,7 @@ import (
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/managed"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -73,6 +74,14 @@ func (s *Service) ListManagedPools(ctx context.Context) ([]*apiv1.ManagedPool, [
 		out = append(out, s.managedPoolMsg(p))
 	}
 	return out, s.managed.ProviderNames(), nil
+}
+
+// ManagedPoolSnapshots 返回用于调度兼容性判断的托管池快照（含 Provider 时限上限）；未启用托管执行时回退到静态表查询。
+func (s *Service) ManagedPoolSnapshots(ctx context.Context) ([]scheduler.ManagedPool, error) {
+	if s.managed != nil {
+		return s.managed.Pools(ctx)
+	}
+	return scheduler.LoadStaticManagedPools(ctx, s.db)
 }
 
 // SetManagedPool 新建或覆盖一个托管池。credential 为空时保留已有的凭据；凭据只写入密文，不进入审计日志和错误信息。

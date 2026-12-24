@@ -424,29 +424,32 @@ func (d *Dashboard) jobRerunFor(ctx context.Context, j *cistore.Job, run *cistor
 		return nil, err
 	}
 	r := newJobRerun(j, jobs, run.Purged())
-	reqs := jobRerunRequirements(j, jobs, run.Purged())
-	if r.ManagedOnly, err = scheduler.ManagedOnlyJobs(ctx, d.db, reqs); err != nil {
+	pools, err := d.admin.ManagedPoolSnapshots(ctx)
+	if err != nil {
 		return nil, err
+	}
+	if len(pools) > 0 {
+		reqs := jobRerunRequirements(j, jobs, run.Purged())
+		if r.ManagedOnly, err = scheduler.ManagedOnlyJobs(ctx, d.db, pools, reqs); err != nil {
+			return nil, err
+		}
 	}
 	return r, nil
 }
 
 func jobRerunRequirements(j *cistore.Job, jobs []*cistore.Job, purged bool) []scheduler.NamedRequirement {
-	byID := make(map[int64]*cistore.Job, len(jobs))
-	for _, o := range jobs {
-		byID[o.ID] = o
-	}
 	down := downstreamIDs(j.ID, jobs)
-	var reqs []scheduler.NamedRequirement
+	reused := map[int64]bool{}
 	for _, o := range jobs {
-		if o.Kind != workflow.JobKindNormal || skippedByPlan(o, byID) {
+		if o.ID == j.ID || down[o.ID] {
 			continue
 		}
-		if o.ID == j.ID || down[o.ID] || (purged && o.ResultManifest != nil) {
-			reqs = append(reqs, scheduler.NamedRequirement{Name: o.DisplayName, Req: scheduler.RequirementsOf(o)})
+		if purged && o.ResultManifest != nil && o.Kind != workflow.JobKindPublish {
+			continue
 		}
+		reused[o.ID] = true
 	}
-	return reqs
+	return runnableRerunJobs(jobs, reused)
 }
 
 func downstreamIDs(id int64, jobs []*cistore.Job) map[int64]bool {

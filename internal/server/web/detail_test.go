@@ -17,6 +17,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -131,6 +132,29 @@ func TestSkippedByPlan(t *testing.T) {
 	}
 	if !skippedByPlan(jobs[5], byID) {
 		t.Error("无 reason 且上游全部成功时应视为规划期跳过")
+	}
+}
+
+func TestJobRerunRequirementsIgnoresReusedFailureDownstream(t *testing.T) {
+	upFailed := "上游 b 没有成功"
+	names := func(reqs []scheduler.NamedRequirement) []string {
+		out := make([]string, len(reqs))
+		for i, r := range reqs {
+			out[i] = r.Name
+		}
+		return out
+	}
+	jobs := []*cistore.Job{
+		{ID: 1, Kind: workflow.JobKindNormal, DisplayName: "a", State: store.JobFailed},
+		{ID: 2, Kind: workflow.JobKindNormal, DisplayName: "b", State: store.JobFailed},
+		{ID: 3, Kind: workflow.JobKindNormal, DisplayName: "cloud", State: store.JobSkipped, Needs: []int64{1, 2}, Reason: &upFailed},
+	}
+	if got := names(jobRerunRequirements(jobs[0], jobs, false)); !slices.Equal(got, []string{"a"}) {
+		t.Fatalf("b 沿用失败时 cloud 必跳过，待检查 job = %v，期望 [a]", got)
+	}
+	jobs[1].State = store.JobSucceeded
+	if got := names(jobRerunRequirements(jobs[0], jobs, false)); !slices.Equal(got, []string{"a", "cloud"}) {
+		t.Fatalf("b 沿用成功时 cloud 可能执行，待检查 job = %v，期望 [a cloud]", got)
 	}
 }
 

@@ -261,27 +261,64 @@ func (d *Dashboard) pageRun(w http.ResponseWriter, r *http.Request, _ *session) 
 }
 
 func (d *Dashboard) fillRerunManagedOnly(ctx context.Context, f *rerunForm, jobs []*cistore.Job, purged bool) error {
+	pools, err := d.admin.ManagedPoolSnapshots(ctx)
+	if err != nil || len(pools) == 0 {
+		return err
+	}
+	reusedFailed := map[int64]bool{}
+	for _, j := range jobs {
+		if j.Reusable(purged) {
+			reusedFailed[j.ID] = true
+		}
+	}
+	if f.ManagedOnlyFailed, err = scheduler.ManagedOnlyJobs(ctx, d.db, pools, runnableRerunJobs(jobs, reusedFailed)); err != nil {
+		return err
+	}
+	f.ManagedOnlyAll, err = scheduler.ManagedOnlyJobs(ctx, d.db, pools, runnableRerunJobs(jobs, nil))
+	return err
+}
+
+// runnableRerunJobs 按重跑复用结果与依赖图过滤出本轮可能进入执行队列的普通 job（规则同 planner.checkKeepWorkspaceRerun）。
+func runnableRerunJobs(jobs []*cistore.Job, reused map[int64]bool) []scheduler.NamedRequirement {
 	byID := make(map[int64]*cistore.Job, len(jobs))
 	for _, j := range jobs {
 		byID[j.ID] = j
 	}
-	var failedReqs, allReqs []scheduler.NamedRequirement
+	blocked := make(map[int64]bool, len(jobs))
 	for _, j := range jobs {
-		if j.Kind != workflow.JobKindNormal || skippedByPlan(j, byID) {
+		if reused[j.ID] {
+			if j.State != store.JobSucceeded {
+				blocked[j.ID] = true
+			}
 			continue
 		}
-		nr := scheduler.NamedRequirement{Name: j.DisplayName, Req: scheduler.RequirementsOf(j)}
-		allReqs = append(allReqs, nr)
-		if !j.Reusable(purged) {
-			failedReqs = append(failedReqs, nr)
+		if skippedByPlan(j, byID) {
+			blocked[j.ID] = true
 		}
 	}
-	var err error
-	if f.ManagedOnlyFailed, err = scheduler.ManagedOnlyJobs(ctx, d.db, failedReqs); err != nil {
-		return err
+	for changed := true; changed; {
+		changed = false
+		for _, j := range jobs {
+			if blocked[j.ID] || reused[j.ID] {
+				continue
+			}
+			for _, id := range j.Needs {
+				if blocked[id] {
+					blocked[j.ID] = true
+					changed = true
+					break
+				}
+			}
+		}
 	}
-	f.ManagedOnlyAll, err = scheduler.ManagedOnlyJobs(ctx, d.db, allReqs)
-	return err
+	var reqs []scheduler.NamedRequirement
+	for _, j := range jobs {
+		if j.Kind != workflow.JobKindNormal || reused[j.ID] || blocked[j.ID] {
+			continue
+		}
+		reqs = append(reqs, scheduler.NamedRequirement{Name: j.DisplayName, Req: scheduler.RequirementsOf(j)})
+	}
+	return reqs
 }
 
 // skippedByPlan 判断上一次运行中 skipped 的 job 是由规划期条件（if 为 false、Bot 策略等）跳过，而不是因上游失败被跳过。

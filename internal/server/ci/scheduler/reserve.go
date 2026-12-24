@@ -782,24 +782,20 @@ type NamedRequirement struct {
 	Req  Requirements
 }
 
-// ManagedOnlyJobs 返回 jobs 中没有任何兼容的 active 自有 Runner（含已上报的静态容量）、却仅能落到一次性托管池的 job 名称列表。
-// 用于在"失败时保留工作区"重跑前检查并提示限制；未配置托管池时直接返回 nil。
-func ManagedOnlyJobs(ctx context.Context, q store.Querier, jobs []NamedRequirement) ([]string, error) {
-	if len(jobs) == 0 {
-		return nil, nil
-	}
-	prows, err := q.Query(ctx, `SELECT key, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent FROM ci_managed_pools ORDER BY key`)
+// LoadStaticManagedPools 从 ci_managed_pools 构造不含 Provider 扩展限制的静态快照（未注入 ManagedSource 时的回退）。
+func LoadStaticManagedPools(ctx context.Context, q store.Querier) ([]ManagedPool, error) {
+	rows, err := q.Query(ctx, `SELECT key, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent FROM ci_managed_pools ORDER BY key`)
 	if err != nil {
 		return nil, err
 	}
-	var pools []*ManagedPool
-	for prows.Next() {
+	var pools []ManagedPool
+	for rows.Next() {
 		var (
 			p       ManagedPool
 			enabled bool
 		)
-		if err := prows.Scan(&p.Key, &enabled, &p.Platforms, &p.Caps, &p.PerJob.CPU, &p.PerJob.Memory, &p.MaxConcurrent); err != nil {
-			prows.Close()
+		if err := rows.Scan(&p.Key, &enabled, &p.Platforms, &p.Caps, &p.PerJob.CPU, &p.PerJob.Memory, &p.MaxConcurrent); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		p.Name, p.Pool, p.Executors = p.Key, p.Key, []string{string(workflow.ExecutorOCI)}
@@ -808,13 +804,16 @@ func ManagedOnlyJobs(ctx context.Context, q store.Querier, jobs []NamedRequireme
 		} else {
 			p.State = PoolDisabled
 		}
-		pools = append(pools, &p)
+		pools = append(pools, p)
 	}
-	prows.Close()
-	if err := prows.Err(); err != nil {
-		return nil, err
-	}
-	if len(pools) == 0 {
+	rows.Close()
+	return pools, rows.Err()
+}
+
+// ManagedOnlyJobs 返回 jobs 中没有任何兼容的 active 自有 Runner（含已上报的静态容量）、却存在兼容托管池（复用调度快照
+// pools 的 Mismatch 与 Fits 规则，含平台时限、executor、能力与资源）的 job 名称列表。pools 为空时直接返回 nil。
+func ManagedOnlyJobs(ctx context.Context, q store.Querier, pools []ManagedPool, jobs []NamedRequirement) ([]string, error) {
+	if len(jobs) == 0 || len(pools) == 0 {
 		return nil, nil
 	}
 	nrows, err := q.Query(ctx, `SELECT r.id, r.name, c.pool, c.platforms, c.executors, c.capacity
@@ -884,12 +883,9 @@ func hasCompatibleNative(natives []*NativeRunner, req Requirements) bool {
 	return false
 }
 
-func matchesAnyManagedPool(pools []*ManagedPool, req Requirements) bool {
-	for _, p := range pools {
-		if req.Pool != "" && req.Pool == p.Key {
-			return true
-		}
-		if p.Mismatch(req) == "" && p.Fits(req) {
+func matchesAnyManagedPool(pools []ManagedPool, req Requirements) bool {
+	for i := range pools {
+		if pools[i].Mismatch(req) == "" && pools[i].Fits(req) {
 			return true
 		}
 	}

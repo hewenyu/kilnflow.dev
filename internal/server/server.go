@@ -222,14 +222,14 @@ func (s *Server) init(ctx context.Context) error {
 		DB: s.db, CAS: s.cas, Outbox: s.outbox, Hub: s.hub, Log: s.log,
 		AttemptEnded: s.ciAttemptEnded, ReconcileGitCred: s.ciReconcileGitCred,
 	})
-	s.planner = planner.New(planner.Deps{DB: s.db, GitHub: s.gh, Git: git, Engine: s.engine, Outbox: s.outbox, Hub: s.hub, Log: s.log})
-	cicheck.New(cicheck.Config{AppID: s.cfg.GitHubAppID, PublicURL: s.cfg.PublicURL},
-		cicheck.Deps{DB: s.db, GitHub: s.gh, Logs: s.logs}).Register(s.outboxWorker)
-	// 托管池：把预留提交给外部平台并对账；它同时向调度核心提供池的快照
+	// 托管池：把预留提交给外部平台并对账；它同时向调度核心和重跑预检提供池的快照
 	s.managed = managed.New(managed.Config{PublicURL: s.cfg.PublicURL, MasterKey: s.cfg.MasterKey}, managed.Deps{
 		DB: s.db, Engine: s.engine, Hub: s.hub, Log: s.log,
 		Providers: map[string]managed.Factory{gcpcloudbuild.Name: gcpcloudbuild.New},
 	})
+	s.planner = planner.New(planner.Deps{DB: s.db, GitHub: s.gh, Git: git, Engine: s.engine, Outbox: s.outbox, Hub: s.hub, Log: s.log, Managed: s.managed})
+	cicheck.New(cicheck.Config{AppID: s.cfg.GitHubAppID, PublicURL: s.cfg.PublicURL},
+		cicheck.Deps{DB: s.db, GitHub: s.gh, Logs: s.logs}).Register(s.outboxWorker)
 	// 调度核心（PLAN #32）：Native Runner 的领取和托管池的预留都经过它
 	sched := scheduler.New(scheduler.Config{LeaseTTL: s.cfg.LeaseTTL},
 		scheduler.Deps{DB: s.db, Engine: s.engine, Outbox: s.outbox, Managed: s.managed, Log: s.log})

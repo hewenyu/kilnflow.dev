@@ -422,6 +422,65 @@ jobs:
 	}
 }
 
+// TestRerunJobKeepOnFailureIgnoresReusedFailureDownstream：单独重跑自有 Runner job a 时，
+// 若下游托管 job cloud 依赖的另一个上游 b 沿用失败结果，则 cloud 必定跳过，不应阻止 a 勾选"失败时保留工作区"；
+// 反之若 b 已成功沿用，则 cloud 会进入执行队列，应明确拒绝。
+func TestRerunJobKeepOnFailureIgnoresReusedFailureDownstream(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	const diamondWF = `name: diamond
+on:
+  push:
+    branches: [main]
+jobs:
+  a:
+    runs-on: linux/amd64
+    steps:
+      - run: echo a
+  b:
+    runs-on: linux/amd64
+    steps:
+      - run: echo b
+  cloud:
+    needs: [b, a]
+    pool: gcp-a
+    runs-on: linux/amd64
+    container: docker.io/library/alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    steps:
+      - run: echo cloud
+`
+	var runnerID int64
+	if err := e.db.QueryRow(e.ctx, `INSERT INTO runners (name, public_key) VALUES ('host-1', '\x00') RETURNING id`).Scan(&runnerID); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`INSERT INTO ci_runners (runner_id, pool, platforms, executors) VALUES ($1, 'default', '{linux/amd64}', '{host}')`, runnerID)
+	e.exec(`INSERT INTO ci_managed_pools (key, provider, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent, config, ciphertext, wrapped_dek)
+		VALUES ('gcp-a', 'gcp-cloudbuild', true, '{linux/amd64}', '{services,effects}', 4, 8589934592, 2, '{}', '\x00', '\x00')`)
+
+	sha := e.commit(map[string]string{wf("diamond.yml"): diamondWF})
+	// 场景 1：a、b 均失败、cloud 跳过 → 单独重跑 a 时 b 沿用失败，cloud 必跳过，允许保留工作区
+	r1 := e.planOne(e.pushReq("refs/heads/main", sha))
+	e.finishRun(r1.ID, map[string]store.JobState{"a": store.JobFailed, "b": store.JobFailed, "cloud": store.JobSkipped})
+	a1 := e.jobs(r1.ID, 0)["a"]
+	n, err := e.p.Rerun(e.ctx, RerunRequest{RunID: r1.ID, Mode: store.RerunJob, JobID: a1.ID, KeepOnFailure: true, Actor: "alice"})
+	if err != nil || n != 1 {
+		t.Fatalf("沿用失败上游导致下游必定跳过时应允许保留工作区重跑：n=%d err=%v", n, err)
+	}
+	jobs1 := e.jobs(r1.ID, 1)
+	if jobs1["a"].State != store.JobPending || !jobs1["a"].KeepOnFailure || jobs1["b"].ReusedFrom == nil || jobs1["cloud"].State != store.JobSkipped {
+		t.Fatalf("重跑结果不符：a=%+v b=%+v cloud=%+v", jobs1["a"], jobs1["b"], jobs1["cloud"])
+	}
+
+	// 场景 2：a 失败、b 成功 → 单独重跑 a 时 b 沿用成功，cloud 可能执行，应拒绝勾选保留工作区
+	sha2 := e.commit(map[string]string{wf("diamond.yml"): diamondWF, "note.txt": "second"})
+	r2 := e.planOne(e.pushReq("refs/heads/main", sha2))
+	e.finishRun(r2.ID, map[string]store.JobState{"a": store.JobFailed, "cloud": store.JobSkipped})
+	a2 := e.jobs(r2.ID, 0)["a"]
+	if _, err := e.p.Rerun(e.ctx, RerunRequest{RunID: r2.ID, Mode: store.RerunJob, JobID: a2.ID, KeepOnFailure: true, Actor: "alice"}); err == nil || !strings.Contains(err.Error(), "cloud") {
+		t.Fatalf("上游 b 成功时 cloud 可能执行，应拒绝保留工作区重跑：%v", err)
+	}
+}
+
 // TestRerunConfigError：重跑使用当前的配置（PLAN #6.6）。引用的 environment 已被删除时，
 // 新的 rerun 以配置错误直接失败，不插入 job。
 func TestRerunConfigError(t *testing.T) {

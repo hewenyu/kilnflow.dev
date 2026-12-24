@@ -1674,3 +1674,35 @@ func TestSavePoolRetryPreservesExplicitCredential(t *testing.T) {
 		}
 	})
 }
+
+// TestManagedOnlyJobsMatchesPoolSnapshot：重跑预检使用 Service.Pools 返回的真实快照（含 Provider 时限上限），
+// 对超过平台时限或只与池同名的 host 任务均不误判为仅能托管执行，与调度 Mismatch 一致。
+func TestManagedOnlyJobsMatchesPoolSnapshot(t *testing.T) {
+	h := newHarness(t)
+	h.prov.maxTimeout = 24 * time.Hour
+	h.savePool()
+
+	pools, err := h.svc.Pools(h.ctx)
+	if err != nil || len(pools) != 1 {
+		t.Fatalf("Pools：%v %+v", err, pools)
+	}
+	okJob := scheduler.NamedRequirement{
+		Name: "ok-oci",
+		Req:  scheduler.RequirementsOf(&cistore.Job{Platform: "linux/amd64", Executor: workflow.ExecutorOCI, Spec: workflow.Spec{CPU: 1, MemoryBytes: gib, TimeoutMinutes: 60}}),
+	}
+	longJob := scheduler.NamedRequirement{
+		Name: "too-long",
+		Req:  scheduler.RequirementsOf(&cistore.Job{Platform: "linux/amd64", Executor: workflow.ExecutorOCI, Spec: workflow.Spec{CPU: 1, MemoryBytes: gib, TimeoutMinutes: 1440}}),
+	}
+	hostJob := scheduler.NamedRequirement{
+		Name: "same-name-host",
+		Req:  scheduler.RequirementsOf(&cistore.Job{Platform: "linux/amd64", Executor: workflow.ExecutorHost, Spec: workflow.Spec{Pool: testPool, CPU: 1, MemoryBytes: gib, TimeoutMinutes: 60}}),
+	}
+	got, err := scheduler.ManagedOnlyJobs(h.ctx, h.db, pools, []scheduler.NamedRequirement{okJob, longJob, hostJob})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "ok-oci" {
+		t.Fatalf("ManagedOnlyJobs = %v，期望只有 [ok-oci]（long=%q host=%q）", got, pools[0].Mismatch(longJob.Req), pools[0].Mismatch(hostJob.Req))
+	}
+}

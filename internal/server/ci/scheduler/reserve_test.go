@@ -682,7 +682,7 @@ func TestKeepOnFailureSkipsManagedPoolAndUsesNative(t *testing.T) {
 	}
 }
 
-// TestManagedOnlyJobs：检查哪些待执行 job 仅匹配一次性托管池，在勾选"失败时保留工作区"重跑前给出准确反馈。
+// TestManagedOnlyJobs：检查哪些待执行 job 仅匹配一次性托管池，复用调度快照的平台时限、executor、能力与资源约束。
 func TestManagedOnlyJobs(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -694,21 +694,33 @@ func TestManagedOnlyJobs(t *testing.T) {
 		Name: "pinned-cloud",
 		Req:  RequirementsOf(&cistore.Job{Platform: "linux/amd64", Executor: workflow.ExecutorOCI, Spec: workflow.Spec{Pool: "gcp-a", CPU: 1, MemoryBytes: gib}}),
 	}
+	pinnedHost := NamedRequirement{
+		Name: "pinned-host",
+		Req:  RequirementsOf(&cistore.Job{Platform: "linux/amd64", Executor: workflow.ExecutorHost, Spec: workflow.Spec{Pool: "gcp-a", CPU: 1, MemoryBytes: gib}}),
+	}
+	overTimeout := NamedRequirement{
+		Name: "long-linux",
+		Req:  RequirementsOf(&cistore.Job{Platform: "linux/amd64", Executor: workflow.ExecutorOCI, Spec: workflow.Spec{CPU: 1, MemoryBytes: gib, TimeoutMinutes: 1440}}),
+	}
 	macHost := NamedRequirement{
 		Name: "build-mac",
 		Req:  RequirementsOf(&cistore.Job{Platform: "darwin/arm64", Executor: workflow.ExecutorHost, Spec: workflow.Spec{CPU: 1, MemoryBytes: gib}}),
 	}
 
 	// 没有托管池时不误报
-	got, err := ManagedOnlyJobs(h.ctx, h.db, []NamedRequirement{amd64OCI, pinnedPool, macHost})
+	got, err := ManagedOnlyJobs(h.ctx, h.db, nil, []NamedRequirement{amd64OCI, pinnedPool, pinnedHost, overTimeout, macHost})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("无托管池时 = %v, %v，期望空", got, err)
 	}
 
-	// 只有 linux/amd64 托管池 gcp-a 时，amd64OCI 与 pinnedPool 仅匹配托管池，macHost 不匹配托管池不误报
-	h.exec(`INSERT INTO ci_managed_pools (key, provider, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent, config, ciphertext, wrapped_dek)
-		VALUES ('gcp-a', 'gcp-cloudbuild', true, '{linux/amd64}', '{services,effects}', 4, $1, 2, '{}', '\x00', '\x00')`, 8*gib)
-	got, err = ManagedOnlyJobs(h.ctx, h.db, []NamedRequirement{amd64OCI, pinnedPool, macHost})
+	// 只有 linux/amd64 托管池 gcp-a（最大 job 时限 1425 分钟）时：
+	// amd64OCI 与 pinnedPool 仅匹配托管池；pinnedHost（executor 不兼容）、overTimeout（超时）、macHost（平台/executor 不兼容）都不误报
+	gcp := []ManagedPool{{
+		Key: "gcp-a", Name: "gcp-a", Pool: "gcp-a", Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
+		Caps: []string{CapServices, CapEffects}, PerJob: store.Resources{CPU: 4, Memory: 8 * gib}, MaxConcurrent: 2,
+		MaxTimeout: 1425 * time.Minute, State: PoolReady,
+	}}
+	got, err = ManagedOnlyJobs(h.ctx, h.db, gcp, []NamedRequirement{amd64OCI, pinnedPool, pinnedHost, overTimeout, macHost})
 	if err != nil || !slices.Equal(got, []string{"build-linux", "pinned-cloud"}) {
 		t.Fatalf("仅有托管池时 = %v, %v，期望 [build-linux pinned-cloud]", got, err)
 	}
@@ -718,7 +730,7 @@ func TestManagedOnlyJobs(t *testing.T) {
 		o.platforms = []string{"linux/amd64"}
 		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 1, Memory: 4 * gib}, MaxJobs: 1}
 	})
-	got, err = ManagedOnlyJobs(h.ctx, h.db, []NamedRequirement{amd64OCI, pinnedPool})
+	got, err = ManagedOnlyJobs(h.ctx, h.db, gcp, []NamedRequirement{amd64OCI, pinnedPool})
 	if err != nil || !slices.Equal(got, []string{"build-linux", "pinned-cloud"}) {
 		t.Fatalf("Native 容量不足时 = %v, %v，期望 [build-linux pinned-cloud]", got, err)
 	}
@@ -728,7 +740,7 @@ func TestManagedOnlyJobs(t *testing.T) {
 		o.platforms = []string{"linux/amd64"}
 		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 4, Memory: 8 * gib}, MaxJobs: 2}
 	})
-	got, err = ManagedOnlyJobs(h.ctx, h.db, []NamedRequirement{amd64OCI, pinnedPool})
+	got, err = ManagedOnlyJobs(h.ctx, h.db, gcp, []NamedRequirement{amd64OCI, pinnedPool})
 	if err != nil || !slices.Equal(got, []string{"pinned-cloud"}) {
 		t.Fatalf("存在兼容 Native 后 = %v, %v，期望 [pinned-cloud]", got, err)
 	}

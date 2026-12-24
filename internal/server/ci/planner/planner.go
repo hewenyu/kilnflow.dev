@@ -19,6 +19,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cicheck"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
 	"github.com/hewenyu/kilnflow.dev/internal/server/gitread"
 	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
@@ -44,16 +45,19 @@ type Deps struct {
 	Log *slog.Logger
 	// Git 读取并缓存 git 对象（组装层传入与 AI 审计的规划共用的一份）；为 nil 时用新建的。
 	Git *gitread.Reader
+	// Managed 提供托管池的调度快照（含 Provider 时限上限），用于重跑保留工作区的预检；为 nil 时回退到静态表查询。
+	Managed scheduler.ManagedSource
 }
 
 // Planner 为事件规划 workflow 并创建 run，也负责重跑和手动触发。
 type Planner struct {
-	db     *store.DB
-	gh     *gh.Client
-	engine *engine.Engine
-	outbox *outbox.Writer
-	hub    *notify.Hub
-	log    *slog.Logger
+	db      *store.DB
+	gh      *gh.Client
+	engine  *engine.Engine
+	outbox  *outbox.Writer
+	hub     *notify.Hub
+	log     *slog.Logger
+	managed scheduler.ManagedSource
 
 	git *gitread.Reader
 }
@@ -64,7 +68,7 @@ func New(d Deps) *Planner {
 	if git == nil {
 		git = gitread.New()
 	}
-	return &Planner{db: d.DB, gh: d.GitHub, engine: d.Engine, outbox: d.Outbox, hub: d.Hub, log: d.Log, git: git}
+	return &Planner{db: d.DB, gh: d.GitHub, engine: d.Engine, outbox: d.Outbox, hub: d.Hub, log: d.Log, managed: d.Managed, git: git}
 }
 
 // Request 是一次需要规划的事件。
