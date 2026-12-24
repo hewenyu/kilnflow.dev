@@ -1283,6 +1283,28 @@ func TestCancelDuringSubmitKeepsCancelReason(t *testing.T) {
 	}
 }
 
+// TestRejectedPauseWriteFailureDoesNotBurnRetries：平台拒提时若暂停池写入失败，整笔事务回滚，job 留在 submitting
+// 等待对账恢复，不会在池未暂停的情况下连续重试耗尽重试额度。
+func TestRejectedPauseWriteFailureDoesNotBurnRetries(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.prov.submitErr = &RejectedError{Err: errors.New("429 quota exceeded")}
+	h.exec(`ALTER TABLE ci_managed_pools ADD CONSTRAINT fail_pause CHECK (paused_until IS NULL)`)
+	h.svc.cfg.ReconcileInterval = time.Hour
+
+	ctx, cancel := context.WithTimeout(h.ctx, 400*time.Millisecond)
+	defer cancel()
+	h.svc.Run(ctx)
+
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("暂停写入失败后不应连续重试提交：submits=%d", n)
+	}
+	if got := h.job(id); got.State != store.JobRunning || got.Phase != string(cistore.PhaseSubmitting) || got.Attempts != 1 {
+		t.Fatalf("暂停写入失败应回滚重排并留在 submitting：job = %+v", got)
+	}
+}
+
 // TestDeleteRefusedWhileInFlight：还有没结束的执行时不能删除池（对账需要它的凭据）。
 func TestDeleteRefusedWhileInFlight(t *testing.T) {
 	h := newHarness(t)

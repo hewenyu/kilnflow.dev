@@ -472,37 +472,85 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 	// Server 正在退出时也要把结果记下：没记下的留在 submitting，重启后按结果不明对账
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
-	defer s.hub.All()
 	var rejected *RejectedError
 	switch {
 	case err == nil:
 		log.Info("已提交到托管池", "external", sub.ExternalID)
 		if err := s.db.Tx(rctx, func(tx pgx.Tx) error {
 			return s.engine.MarkQueued(rctx, tx, r.JobID, r.AttemptID, r.Epoch, sub.ExternalID, sub.URL)
-		}); err != nil && !errors.Is(err, engine.ErrStale) {
-			log.Error("记录提交结果失败，等待对账", "err", err)
+		}); err != nil {
+			if !errors.Is(err, engine.ErrStale) {
+				log.Error("记录提交结果失败，等待对账", "err", err)
+			}
+		} else {
+			s.hub.All()
 		}
 		return false
 	case errors.As(err, &rejected):
 		log.Warn("平台拒绝了提交，暂停这个池", "err", err, "pause", s.cfg.RejectPause)
-		msg := "托管池 " + p.Key + " 拒绝了提交：" + rejected.Error()
-		if err := s.finish(rctx, r, engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassRejected, Message: msg}); err != nil {
-			log.Error("记录提交被拒绝失败，等待对账", "err", err)
-		}
-		tag, err := s.db.Exec(rctx, `UPDATE ci_managed_pools SET paused_until=now()+make_interval(secs => $2), last_error=$3 WHERE key=$1 AND updated_at=$4`,
-			p.Key, s.cfg.RejectPause.Seconds(), rejected.Error(), p.UpdatedAt)
+		paused, err := s.finishRejected(rctx, p, r, rejected)
 		if err != nil {
-			log.Error("暂停托管池失败", "err", err)
-			return true
+			log.Error("记录提交被拒绝并暂停托管池失败，等待对账", "err", err)
 		}
-		return tag.RowsAffected() > 0
+		return paused
 	default:
 		log.Warn("提交结果不明，等待对账（不会重新提交）", "err", err)
-		if err := s.markUnknown(rctx, r); err != nil && !errors.Is(err, engine.ErrStale) {
-			log.Error("记录提交结果不明失败，等待对账", "err", err)
+		if err := s.markUnknown(rctx, r); err != nil {
+			if !errors.Is(err, engine.ErrStale) {
+				log.Error("记录提交结果不明失败，等待对账", "err", err)
+			}
+		} else {
+			s.hub.All()
 		}
 		return false
 	}
+}
+
+// finishRejected 在同一事务内按提交时的池版本暂停池并结束被拒绝的 attempt（重排 job）。暂停写入失败时整笔事务回滚、
+// 不唤醒派发，attempt 留在 submitting 等待对账恢复，避免未暂停而连续重试耗尽额度；池已更新时不暂停新配置。
+func (s *Service) finishRejected(ctx context.Context, p *Pool, r scheduler.Reservation, rejected *RejectedError) (paused bool, err error) {
+	msg := "托管池 " + p.Key + " 拒绝了提交：" + rejected.Error()
+	res := engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassRejected, Message: msg}
+	var finished bool
+	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+		paused, finished = false, false
+		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(p.Key)); err != nil {
+			return err
+		}
+		runs, err := cistore.LockRunsOfJob(ctx, tx, r.JobID)
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE ci_managed_pools SET paused_until=now()+make_interval(secs => $2), last_error=$3 WHERE key=$1 AND updated_at=$4`,
+			p.Key, s.cfg.RejectPause.Seconds(), rejected.Error(), p.UpdatedAt)
+		if err != nil {
+			return err
+		}
+		paused = tag.RowsAffected() > 0
+		j, err := s.current(ctx, tx, r)
+		if errors.Is(err, engine.ErrStale) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.engine.FinishObserved(ctx, tx, j, res, runs); err != nil {
+			if errors.Is(err, engine.ErrStale) {
+				return nil
+			}
+			return err
+		}
+		finished = true
+		return nil
+	})
+	if err != nil {
+		return true, err
+	}
+	if finished {
+		s.engine.AttemptEnded(ctx, r.AttemptID)
+	}
+	s.hub.All()
+	return paused, nil
 }
 
 // unfit 返回 j 不能提交到池 p 的原因（空表示可以）：池不存在、现在不接 job，或者 j 的平台、能力、资源、时限不再符合它。判断与
