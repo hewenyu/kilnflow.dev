@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -278,4 +279,63 @@ func TestFailureTextAndFlash(t *testing.T) {
 	if err != nil || !strings.HasPrefix(flashZH(t, v), "取消失败：服务器出错了（错误编号 ") || strings.Contains(v, "10.0.0.7") {
 		t.Errorf("内部错误的提示 = %q（%v）", v, err)
 	}
+}
+
+// TestPostRerunManagedOnlyFlashLocalized：当重跑勾选“失败时保留工作区”且包含仅匹配一次性托管池的 job 时，
+// run 与 job 两个 POST 入口均返回专用的多语言 flash 消息，英文界面不出现中文提示文案。
+func TestPostRerunManagedOnlyFlashLocalized(t *testing.T) {
+	t.Parallel()
+	e := newGitHubWebEnv(t)
+	wf := `name: build
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: linux/amd64
+    container:
+      image: alpine@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    steps:
+      - run: echo build
+`
+	if err := os.WriteFile(filepath.Join(e.repoDir, ".kiln/workflows/build.yml"), []byte(wf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, e.repoDir, "commit", "-q", "-am", "use oci build")
+	e.exec(`INSERT INTO ci_managed_pools (key, provider, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent, config, ciphertext, wrapped_dek)
+		VALUES ('cloud', 'gcp-cloudbuild', true, ARRAY['linux/amd64'], '{}', 4, $1, 2, '{}', '\x00', '\x00')`, 8<<30)
+
+	id := e.dispatch()
+	runPath := fmt.Sprintf("/runs/%d", id)
+	wantRedirect(t, "取消以准备重跑", e.post(e.alice, runPath+"/cancel", nil), runPath)
+	buildID := e.jobOf(id, 0, "build")
+	jobPath := fmt.Sprintf("/jobs/%d", buildID)
+
+	enDict := loadDict(t, "en")
+	hasHan := regexp.MustCompile(`\p{Han}`)
+	check := func(name, rawFlash string) {
+		t.Helper()
+		msg := parseFlash(rawFlash)
+		if msg.id != msgRunRerunManagedOnly {
+			t.Fatalf("%s：flash id = %q，期望 %q（raw=%q）", name, msg.id, msgRunRerunManagedOnly, rawFlash)
+		}
+		zh := flashZH(t, rawFlash)
+		mustHave(t, name+" 中文提示", zh, "重跑失败：", "仅匹配一次性托管池", "build")
+		rawTpl, ok := enDict[string(msg.id)]
+		if !ok {
+			t.Fatalf("英文词典缺少 %q", msg.id)
+		}
+		var tpl string
+		if err := json.Unmarshal(rawTpl, &tpl); err != nil {
+			t.Fatal(err)
+		}
+		en := strings.ReplaceAll(tpl, "{jobs}", fmt.Sprint(msg.params[argJobs]))
+		if !strings.Contains(en, "ephemeral managed pools") || !strings.Contains(en, "build") || hasHan.MatchString(en) {
+			t.Fatalf("%s：英文提示不符合预期：%q", name, en)
+		}
+	}
+
+	runFlash := wantRedirect(t, "重跑 run 被拒", e.post(e.alice, runPath+"/rerun", url.Values{"mode": {"all"}, "keep": {"on"}}), runPath)
+	check("POST /runs/{id}/rerun", runFlash)
+	jobFlash := wantRedirect(t, "重跑 job 被拒", e.post(e.alice, jobPath+"/rerun", url.Values{"keep": {"on"}}), jobPath)
+	check("POST /jobs/{id}/rerun", jobFlash)
 }

@@ -838,4 +838,45 @@ jobs:
 	if j1["dep-skip"].PlanTerminal || j1["a"].PlanTerminal {
 		t.Fatalf("沿用后的 dep-skip/a 应保持 plan_terminal=false：dep=%v a=%v", j1["dep-skip"].PlanTerminal, j1["a"].PlanTerminal)
 	}
+
+	// 验证放开策略后单任务重跑：若重新规划 gate 不会再失败（PlanTerminal 为 false），
+	// 但沿用上一次规划期失败的 gate 时仍须继承 prev.PlanTerminal=true（区分继承与重算）。
+	t.Run("策略放开后沿用规划期失败仍继承标记", func(t *testing.T) {
+		e := newEnv(t)
+		e.addEnvironment("staging", envOpts{refPolicy: []string{"refs/tags/*"}})
+		sha := e.commit(map[string]string{wf("gate.yml"): `name: Gate
+on:
+  push:
+    branches: [main]
+jobs:
+  gate:
+    runs-on: linux/arm64
+    environment: staging
+    steps:
+      - run: echo gate
+  other:
+    runs-on: linux/arm64
+    steps:
+      - run: echo other
+`})
+		r := e.planOne(e.pushReq("refs/heads/main", sha))
+		g0 := e.jobs(r.ID, 0)
+		if g0["gate"].State != store.JobFailed || !g0["gate"].PlanTerminal {
+			t.Fatalf("初次规划受限环境 gate 应失败且 plan_terminal=true：state=%s planTerminal=%v", g0["gate"].State, g0["gate"].PlanTerminal)
+		}
+		e.finishRun(r.ID, nil)
+
+		// 放开 staging 允许 main 分支，再仅重跑无关的 other（gate 沿用上一次失败结果）
+		e.exec(`UPDATE environments SET ref_policy='["refs/heads/main"]'::jsonb WHERE name='staging'`)
+		if _, err := e.p.Rerun(e.ctx, RerunRequest{RunID: r.ID, Mode: store.RerunJob, JobID: g0["other"].ID, Actor: "alice"}); err != nil {
+			t.Fatal(err)
+		}
+		g1 := e.jobs(r.ID, 1)
+		if g1["gate"].ReusedFrom == nil || *g1["gate"].ReusedFrom != g0["gate"].ID {
+			t.Fatalf("gate 应沿用上一次结果 #%d：reusedFrom=%v", g0["gate"].ID, g1["gate"].ReusedFrom)
+		}
+		if g1["gate"].State != store.JobFailed || !g1["gate"].PlanTerminal {
+			t.Fatalf("沿用 gate #%d 时丢失 plan_terminal：state=%s planTerminal=%v", g0["gate"].ID, g1["gate"].State, g1["gate"].PlanTerminal)
+		}
+	})
 }

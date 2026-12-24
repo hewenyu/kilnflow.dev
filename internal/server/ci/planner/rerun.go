@@ -330,6 +330,15 @@ func (p *Planner) managedPools(ctx context.Context) ([]scheduler.ManagedPool, er
 	return scheduler.LoadStaticManagedPools(ctx, p.db)
 }
 
+// KeepWorkspaceManagedOnlyError 表示勾选了“失败时保留工作区”的重跑包含仅匹配一次性托管池的 job。
+type KeepWorkspaceManagedOnlyError struct {
+	Jobs []string
+}
+
+func (e *KeepWorkspaceManagedOnlyError) Error() string {
+	return fmt.Sprintf("以下 job 仅匹配一次性托管池，不支持“失败时保留工作区”：%s（请取消勾选后再重跑，或添加兼容的自有 Runner）", strings.Join(e.Jobs, "、"))
+}
+
 func checkKeepWorkspaceRerun(ctx context.Context, tx pgx.Tx, pools []scheduler.ManagedPool, pr *plannedRun, opt *rerunOptions) error {
 	// 与 engine.AdvanceRun 一致：沿用非成功结果、规划期已跳过/失败，以及依赖它们的下游 job 都会确定跳过，不会进入执行队列。
 	blocked := make(map[string]bool, len(pr.Jobs))
@@ -374,7 +383,7 @@ func checkKeepWorkspaceRerun(ctx context.Context, tx pgx.Tx, pools []scheduler.M
 		return err
 	}
 	if len(only) > 0 {
-		return fmt.Errorf("以下 job 仅匹配一次性托管池，不支持“失败时保留工作区”：%s（请取消勾选后再重跑，或添加兼容的自有 Runner）", strings.Join(only, "、"))
+		return &KeepWorkspaceManagedOnlyError{Jobs: only}
 	}
 	return nil
 }

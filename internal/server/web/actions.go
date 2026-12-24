@@ -13,6 +13,7 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -28,11 +29,18 @@ func (d *Dashboard) postCancelRun(w http.ResponseWriter, r *http.Request, se *se
 	d.flashMsg(w, r, back, message(msgRunCancelled))
 }
 
+func (d *Dashboard) rerunFailureFlash(r *http.Request, err error) uiText {
+	if me, ok := errors.AsType[*planner.KeepWorkspaceManagedOnlyError](err); ok {
+		return message(msgRunRerunManagedOnly, strArg(argJobs, flashArgText(strings.Join(me.Jobs, ", "))))
+	}
+	return d.failureFlash(r, err, msgRunRerunFailed, msgRunRerunFailedRef)
+}
+
 func (d *Dashboard) postRerun(w http.ResponseWriter, r *http.Request, se *session) {
 	id := pathID(r)
 	n, err := d.admin.RerunRun(r.Context(), id, store.RerunMode(r.PostFormValue("mode")), se.Login, r.PostFormValue("keep") == "on")
 	if err != nil {
-		d.flashMsg(w, r, runURL(id), d.failureFlash(r, err, msgRunRerunFailed, msgRunRerunFailedRef))
+		d.flashMsg(w, r, runURL(id), d.rerunFailureFlash(r, err))
 		return
 	}
 	d.flashMsg(w, r, fmt.Sprintf("%s?rerun=%d", runURL(id), n), message(msgRunRerunCreated, intArg(argN, int64(n))))
@@ -50,7 +58,7 @@ func (d *Dashboard) postRerunJob(w http.ResponseWriter, r *http.Request, se *ses
 		d.adminPageError(w, r, err)
 		return
 	case err != nil:
-		d.flashMsg(w, r, jobURL(id), d.failureFlash(r, err, msgRunRerunFailed, msgRunRerunFailedRef))
+		d.flashMsg(w, r, jobURL(id), d.rerunFailureFlash(r, err))
 		return
 	}
 	d.flashMsg(w, r, fmt.Sprintf("%s?rerun=%d", runURL(runID), n), message(msgRunRerunCreated, intArg(argN, int64(n))))

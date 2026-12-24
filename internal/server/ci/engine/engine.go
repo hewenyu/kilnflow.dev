@@ -577,7 +577,7 @@ func (e *Engine) FinishAttempt(ctx context.Context, tx pgx.Tx, j *cistore.Job, r
 	}
 	state, reason := e.finishState(j, exec, res)
 	if state == store.JobRunning {
-		return e.MarkUnknown(ctx, tx, j, reason)
+		return e.MarkUnknown(ctx, tx, j)
 	}
 	return e.applyFinish(ctx, tx, j, res, state, reason, lockedRuns)
 }

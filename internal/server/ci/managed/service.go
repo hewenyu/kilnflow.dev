@@ -25,7 +25,7 @@ import (
 const (
 	// defaultReconcileInterval 是托管执行对账的周期。
 	defaultReconcileInterval = 15 * time.Second
-	// defaultReconcileTimeout 是单次对账（Cancel + Observe）的总时限，防止单个故障平台请求无限期挂死。
+	// defaultReconcileTimeout 是对账时单次平台调用（Cancel、Observe 各自独立计时）的时限，防止单个故障平台请求无限期挂死。
 	defaultReconcileTimeout = 30 * time.Second
 	// maxReconcilePools 是并发对账的最大托管池数。
 	maxReconcilePools    = 8
@@ -620,7 +620,7 @@ func (s *Service) markUnknown(ctx context.Context, r scheduler.Reservation) erro
 		if err != nil {
 			return err
 		}
-		return s.engine.MarkUnknown(ctx, tx, j, "托管执行的提交结果未知，等待对账（不会自动重新提交）")
+		return s.engine.MarkUnknown(ctx, tx, j)
 	})
 }
 

@@ -227,6 +227,7 @@
   "run.rerunCreated": "Started re-run {n}",
   "run.rerunFailed": "Couldn't re-run: {reason}",
   "run.rerunFailedRef": "Couldn't re-run: something went wrong on the server (error ID {ref}) and the operation may not have completed. Check the result before deciding whether to retry; if the problem persists, give the error ID to an administrator.",
+  "run.rerunManagedOnly": "Couldn't re-run: these jobs only match ephemeral managed pools, which don't support keeping the workspace on failure: {jobs} (uncheck the option to re-run, or add a compatible self-hosted runner)",
 
   "job.notFound": "There's no job #{value}: the number may be wrong, or the job has been cleaned up.",
   "job.rerunNotFound": "There's no job #{id}; nothing was done.",

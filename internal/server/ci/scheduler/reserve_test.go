@@ -834,10 +834,10 @@ func TestClaimClockNotBeforeUpstreamFinishAndQueue(t *testing.T) {
 		t.Fatalf("应领取到下游子任务 %d，实际 %+v", child, res.Claims)
 	}
 
-	var parentFinished, childQueued, childStarted, attemptStarted time.Time
-	if err := h.db.QueryRow(h.ctx, `SELECT p.finished_at, c.queued_at, c.started_at, a.started_at
+	var parentFinished, childQueued, childStarted, attemptStarted, leaseExpires time.Time
+	if err := h.db.QueryRow(h.ctx, `SELECT p.finished_at, c.queued_at, c.started_at, a.started_at, c.lease_expires_at
 		FROM jobs p, jobs c JOIN attempts a ON a.id=c.current_attempt_id
-		WHERE p.id=$1 AND c.id=$2`, parent, child).Scan(&parentFinished, &childQueued, &childStarted, &attemptStarted); err != nil {
+		WHERE p.id=$1 AND c.id=$2`, parent, child).Scan(&parentFinished, &childQueued, &childStarted, &attemptStarted, &leaseExpires); err != nil {
 		t.Fatal(err)
 	}
 	if childStarted.Before(childQueued) || childStarted.Before(parentFinished) {
@@ -846,5 +846,42 @@ func TestClaimClockNotBeforeUpstreamFinishAndQueue(t *testing.T) {
 	}
 	if !attemptStarted.Equal(childStarted) {
 		t.Fatalf("attempt.started_at 与 child.started_at 不一致：attempt=%s job=%s", attemptStarted, childStarted)
+	}
+	if wantLease := childStarted.Add(testLeaseTTL); !leaseExpires.Equal(wantLease) {
+		t.Fatalf("租约到期时间未使用锁后实时时刻：lease=%s want=%s（txB.now=%s）", leaseExpires, wantLease, txBNow)
+	}
+
+	// 全新 run 首次领取时，run_reruns.started_at 与 lease_expires_at 同样使用锁后 clock_timestamp()
+	freshRun := h.addRun(h.addRepo(2))
+	freshJob := h.addJob(freshRun)
+	txC, err := h.db.Begin(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = txC.Rollback(h.ctx) }()
+	var txCNow time.Time
+	if err := txC.QueryRow(h.ctx, `SELECT now()`).Scan(&txCNow); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	var res2 Result[struct{}]
+	native.RequestID = "req-fresh"
+	if err := reserveTx(h.ctx, h.r, txC, Trigger{Native: native}, nil, nil, noPrepare, &res2); err != nil {
+		t.Fatal(err)
+	}
+	if err := txC.Commit(h.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(res2.Claims) != 1 || res2.Claims[0].Job.ID != freshJob {
+		t.Fatalf("应领取全新 run 的首个 job %d，实际 %+v", freshJob, res2.Claims)
+	}
+	var freshStarted, freshLease, rerunStarted time.Time
+	if err := h.db.QueryRow(h.ctx, `SELECT j.started_at, j.lease_expires_at, rr.started_at
+		FROM jobs j JOIN run_reruns rr ON rr.run_id=j.run_id AND rr.rerun=j.rerun
+		WHERE j.id=$1`, freshJob).Scan(&freshStarted, &freshLease, &rerunStarted); err != nil {
+		t.Fatal(err)
+	}
+	if !freshStarted.After(txCNow) || !rerunStarted.Equal(freshStarted) || !freshLease.Equal(freshStarted.Add(testLeaseTTL)) {
+		t.Fatalf("首次领取时间戳不一致：txCNow=%s jobStarted=%s rerunStarted=%s lease=%s", txCNow, freshStarted, rerunStarted, freshLease)
 	}
 }

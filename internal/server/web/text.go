@@ -128,31 +128,32 @@ const (
 	msgRunNewInputs       msgID = "runNew.errInputs"
 	msgRunNewDispatched   msgID = "runNew.dispatched"
 
-	msgInputNoEquals      msgID = "runNew.inputNoEquals"
-	msgInputNoName        msgID = "runNew.inputNoName"
-	msgInputBadName       msgID = "runNew.inputBadName"
-	msgInputDuplicate     msgID = "runNew.inputDuplicate"
-	msgInputMissing       msgID = "runNew.inputMissing"
-	msgInputNotBool       msgID = "runNew.inputNotBoolean"
-	msgInputNotChoice     msgID = "runNew.inputNotChoice"
-	msgInputUndeclared    msgID = "runNew.inputUndeclared"
-	msgRunTitle           msgID = "run.pageTitle"
-	msgRunTitleFirst      msgID = "run.pageTitleFirst"
-	msgRunTitleRerun      msgID = "run.pageTitleRerun"
-	msgRunNotFound        msgID = "run.notFound"
-	msgRunActDispatch     msgID = "run.activityDispatch"
-	msgRunActCancel       msgID = "run.activityCancel"
-	msgRunActRerun        msgID = "run.activityRerun"
-	msgRunActRerunFailed  msgID = "run.activityRerunFailed"
-	msgRunActRerunAll     msgID = "run.activityRerunAll"
-	msgRunActRerunNoCache msgID = "run.activityRerunNoCache"
-	msgRunActRerunJob     msgID = "run.activityRerunJob"
-	msgRunCancelled       msgID = "run.cancelRequested"
-	msgRunCancelFailed    msgID = "run.cancelFailed"
-	msgRunCancelFailedRef msgID = "run.cancelFailedRef"
-	msgRunRerunCreated    msgID = "run.rerunCreated"
-	msgRunRerunFailed     msgID = "run.rerunFailed"
-	msgRunRerunFailedRef  msgID = "run.rerunFailedRef"
+	msgInputNoEquals       msgID = "runNew.inputNoEquals"
+	msgInputNoName         msgID = "runNew.inputNoName"
+	msgInputBadName        msgID = "runNew.inputBadName"
+	msgInputDuplicate      msgID = "runNew.inputDuplicate"
+	msgInputMissing        msgID = "runNew.inputMissing"
+	msgInputNotBool        msgID = "runNew.inputNotBoolean"
+	msgInputNotChoice      msgID = "runNew.inputNotChoice"
+	msgInputUndeclared     msgID = "runNew.inputUndeclared"
+	msgRunTitle            msgID = "run.pageTitle"
+	msgRunTitleFirst       msgID = "run.pageTitleFirst"
+	msgRunTitleRerun       msgID = "run.pageTitleRerun"
+	msgRunNotFound         msgID = "run.notFound"
+	msgRunActDispatch      msgID = "run.activityDispatch"
+	msgRunActCancel        msgID = "run.activityCancel"
+	msgRunActRerun         msgID = "run.activityRerun"
+	msgRunActRerunFailed   msgID = "run.activityRerunFailed"
+	msgRunActRerunAll      msgID = "run.activityRerunAll"
+	msgRunActRerunNoCache  msgID = "run.activityRerunNoCache"
+	msgRunActRerunJob      msgID = "run.activityRerunJob"
+	msgRunCancelled        msgID = "run.cancelRequested"
+	msgRunCancelFailed     msgID = "run.cancelFailed"
+	msgRunCancelFailedRef  msgID = "run.cancelFailedRef"
+	msgRunRerunCreated     msgID = "run.rerunCreated"
+	msgRunRerunFailed      msgID = "run.rerunFailed"
+	msgRunRerunFailedRef   msgID = "run.rerunFailedRef"
+	msgRunRerunManagedOnly msgID = "run.rerunManagedOnly"
 
 	msgJobNotFound          msgID = "job.notFound"
 	msgJobRerunNotFound     msgID = "job.rerunNotFound"
@@ -595,6 +596,7 @@ const (
 	argID      = "id"
 	argN       = "n"
 	argJob     = "job"
+	argJobs    = "jobs"
 	argAttempt = "attempt"
 	// argValue 是地址或表单中原样的输入值。
 	argValue = "value"
@@ -722,23 +724,24 @@ var messages = map[msgID]msgSpec{
 	msgInputNotChoice:     {params: map[string]paramKind{argName: paramString, argOptions: paramString}},
 	msgInputUndeclared:    {params: map[string]paramKind{argName: paramString}},
 
-	msgRunTitle:           {params: map[string]paramKind{argID: paramInt}},
-	msgRunTitleFirst:      {params: map[string]paramKind{argID: paramInt}},
-	msgRunTitleRerun:      {params: map[string]paramKind{argID: paramInt, argN: paramInt}},
-	msgRunNotFound:        {params: map[string]paramKind{argValue: paramString}},
-	msgRunActDispatch:     {},
-	msgRunActCancel:       {},
-	msgRunActRerun:        {params: map[string]paramKind{argN: paramInt}},
-	msgRunActRerunFailed:  {params: map[string]paramKind{argN: paramInt}},
-	msgRunActRerunAll:     {params: map[string]paramKind{argN: paramInt}},
-	msgRunActRerunNoCache: {params: map[string]paramKind{argN: paramInt}},
-	msgRunActRerunJob:     {params: map[string]paramKind{argJob: paramInt, argN: paramInt}},
-	msgRunCancelled:       {flash: true},
-	msgRunCancelFailed:    {params: map[string]paramKind{argReason: paramString}, flash: true},
-	msgRunCancelFailedRef: {params: map[string]paramKind{argRef: paramString}, flash: true},
-	msgRunRerunCreated:    {params: map[string]paramKind{argN: paramInt}, flash: true},
-	msgRunRerunFailed:     {params: map[string]paramKind{argReason: paramString}, flash: true},
-	msgRunRerunFailedRef:  {params: map[string]paramKind{argRef: paramString}, flash: true},
+	msgRunTitle:            {params: map[string]paramKind{argID: paramInt}},
+	msgRunTitleFirst:       {params: map[string]paramKind{argID: paramInt}},
+	msgRunTitleRerun:       {params: map[string]paramKind{argID: paramInt, argN: paramInt}},
+	msgRunNotFound:         {params: map[string]paramKind{argValue: paramString}},
+	msgRunActDispatch:      {},
+	msgRunActCancel:        {},
+	msgRunActRerun:         {params: map[string]paramKind{argN: paramInt}},
+	msgRunActRerunFailed:   {params: map[string]paramKind{argN: paramInt}},
+	msgRunActRerunAll:      {params: map[string]paramKind{argN: paramInt}},
+	msgRunActRerunNoCache:  {params: map[string]paramKind{argN: paramInt}},
+	msgRunActRerunJob:      {params: map[string]paramKind{argJob: paramInt, argN: paramInt}},
+	msgRunCancelled:        {flash: true},
+	msgRunCancelFailed:     {params: map[string]paramKind{argReason: paramString}, flash: true},
+	msgRunCancelFailedRef:  {params: map[string]paramKind{argRef: paramString}, flash: true},
+	msgRunRerunCreated:     {params: map[string]paramKind{argN: paramInt}, flash: true},
+	msgRunRerunFailed:      {params: map[string]paramKind{argReason: paramString}, flash: true},
+	msgRunRerunFailedRef:   {params: map[string]paramKind{argRef: paramString}, flash: true},
+	msgRunRerunManagedOnly: {params: map[string]paramKind{argJobs: paramString}, flash: true},
 
 	msgJobNotFound:          {params: map[string]paramKind{argValue: paramString}},
 	msgJobRerunNotFound:     {params: map[string]paramKind{argID: paramInt}},

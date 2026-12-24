@@ -88,7 +88,7 @@ func (e *Engine) MarkStarted(ctx context.Context, tx pgx.Tx, jobID, attemptID, e
 
 // MarkUnknown 把提交中或结果未知的托管 attempt 置为 unknown：attempt 不结束（outcome 仍为空），job 保持 running、继续占用配额，
 // 等待对账确认远端是否在执行（PLAN #32.6，I5）。已经开始执行（running）的不动：一次性 Runner 已经证明提交生效。
-func (e *Engine) MarkUnknown(ctx context.Context, tx pgx.Tx, j *cistore.Job, reason string) error {
+func (e *Engine) MarkUnknown(ctx context.Context, tx pgx.Tx, j *cistore.Job) error {
 	if j.CurrentAttemptID == nil {
 		return ErrStale
 	}
@@ -103,6 +103,7 @@ func (e *Engine) MarkUnknown(ctx context.Context, tx pgx.Tx, j *cistore.Job, rea
 	if j.CancelRequested {
 		return nil
 	}
+	reason := reasonUnknownSubmit
 	if _, err := tx.Exec(ctx, `UPDATE jobs SET reason=$2 WHERE id=$1`, j.ID, reason); err != nil {
 		return err
 	}
