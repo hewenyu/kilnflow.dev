@@ -3,6 +3,7 @@ package gcpcloudbuild_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -426,7 +427,13 @@ func TestParseConfig(t *testing.T) {
 			t.Errorf("%s：%s 应当报错", name, raw)
 		}
 	}
-	for _, raw := range []string{"", "null", "[]", `{"project":"p"} {}`} {
+	for _, raw := range []string{
+		"", "null", "[]", `{"project":"p"} {}`,
+		fmt.Sprintf(`{"Project":"demo-project-1","region":"us-central1","runner_image":%q}`, image),
+		fmt.Sprintf(`{"project":"demo-project-1","Project":"demo-project-2","region":"us-central1","runner_image":%q}`, image),
+		fmt.Sprintf(`{"project":"demo-project-1","project":"demo-project-2","region":"us-central1","runner_image":%q}`, image),
+		fmt.Sprintf(`{"project":123,"region":"us-central1","runner_image":%q}`, image),
+	} {
 		if _, err := gcpcloudbuild.ParseConfig(json.RawMessage(raw)); err == nil {
 			t.Errorf("%q 应当报错", raw)
 		}

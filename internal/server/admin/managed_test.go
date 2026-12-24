@@ -160,6 +160,12 @@ func TestManagedPoolGCPPlatformConstraint(t *testing.T) {
 	if _, err := e.svc.SetManagedPool(e.ctx, ok, f.KeyJSON(), "alice"); err != nil {
 		t.Fatalf("Cloud Build 声明 linux/amd64：%v", err)
 	}
+
+	// 同名不同大小写字段（project + Project）必须在保存前直接拒绝，避免入库 jsonb 重排后改变目标项目
+	ok.Config = `{"project":"demo-project-1","Project":"demo-project-2","region":"us-central1","runner_image":"ghcr.io/o/r@sha256:` + strings.Repeat("a", 64) + `"}`
+	if _, err := e.svc.SetManagedPool(e.ctx, ok, f.KeyJSON(), "alice"); !errors.Is(err, managed.ErrInvalid) {
+		t.Fatalf("大小写冲突字段应拒绝保存：err=%v", err)
+	}
 }
 
 func TestManagedPoolAuditAtomic(t *testing.T) {

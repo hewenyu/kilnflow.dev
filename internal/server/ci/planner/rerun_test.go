@@ -355,15 +355,19 @@ jobs:
 	}
 	e.finishRun(r.ID, map[string]store.JobState{"build": store.JobFailed})
 
-	// 登记一台兼容的 active 自有 Runner 后，勾选保留工作区允许重跑
+	// 登记一台兼容的 active 自有 Runner：排空（drain=true）时仍拒绝保留工作区，恢复接单后允许重跑
 	var runnerID int64
-	if err := e.db.QueryRow(e.ctx, `INSERT INTO runners (name, public_key) VALUES ('linux-1', '\x00') RETURNING id`).Scan(&runnerID); err != nil {
+	if err := e.db.QueryRow(e.ctx, `INSERT INTO runners (name, public_key, drain) VALUES ('linux-1', '\x00', true) RETURNING id`).Scan(&runnerID); err != nil {
 		t.Fatal(err)
 	}
 	e.exec(`INSERT INTO ci_runners (runner_id, pool, platforms, executors) VALUES ($1, 'default', '{linux/amd64}', '{oci}')`, runnerID)
+	if _, err := e.p.Rerun(e.ctx, RerunRequest{RunID: r.ID, Mode: store.RerunFailed, KeepOnFailure: true, Actor: "alice"}); err == nil || !strings.Contains(err.Error(), "仅匹配一次性托管池") {
+		t.Fatalf("唯一兼容自有 Runner 已排空时应拒绝保留工作区重跑：%v", err)
+	}
+	e.exec(`UPDATE runners SET drain=false WHERE id=$1`, runnerID)
 	n, err = e.p.Rerun(e.ctx, RerunRequest{RunID: r.ID, Mode: store.RerunFailed, KeepOnFailure: true, Actor: "alice"})
 	if err != nil || n != 2 {
-		t.Fatalf("存在兼容自有 Runner 时应允许保留工作区重跑：n=%d err=%v", n, err)
+		t.Fatalf("自有 Runner 恢复接单后应允许保留工作区重跑：n=%d err=%v", n, err)
 	}
 	if j := e.jobs(r.ID, 2)["build"]; j == nil || !j.KeepOnFailure {
 		t.Fatalf("新 job 应设置 keep_on_failure：%+v", j)

@@ -750,12 +750,24 @@ func TestManagedOnlyJobs(t *testing.T) {
 	}
 
 	// 添加一台容量足够的默认池 linux/amd64 Native Runner：build-linux 可走 Native，只剩显式绑定 gcp-a 的 pinned-cloud
-	h.addNative(func(o *nativeOpts) {
+	goodNative := h.addNative(func(o *nativeOpts) {
 		o.platforms = []string{"linux/amd64"}
 		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 4, Memory: 8 * gib}, MaxJobs: 2}
 	})
 	got, err = ManagedOnlyJobs(h.ctx, h.db, gcp, []NamedRequirement{amd64OCI, pinnedPool})
 	if err != nil || !slices.Equal(got, []string{"pinned-cloud"}) {
 		t.Fatalf("存在兼容 Native 后 = %v, %v，期望 [pinned-cloud]", got, err)
+	}
+
+	// 将唯一兼容的 Native Runner 排空（drain=true）后，build-linux 再次仅匹配托管池；恢复接单后恢复可走 Native
+	h.exec(`UPDATE runners SET drain=true WHERE id=$1`, goodNative.Runner.ID)
+	got, err = ManagedOnlyJobs(h.ctx, h.db, gcp, []NamedRequirement{amd64OCI, pinnedPool})
+	if err != nil || !slices.Equal(got, []string{"build-linux", "pinned-cloud"}) {
+		t.Fatalf("兼容 Native 排空后 = %v, %v，期望 [build-linux pinned-cloud]", got, err)
+	}
+	h.exec(`UPDATE runners SET drain=false WHERE id=$1`, goodNative.Runner.ID)
+	got, err = ManagedOnlyJobs(h.ctx, h.db, gcp, []NamedRequirement{amd64OCI, pinnedPool})
+	if err != nil || !slices.Equal(got, []string{"pinned-cloud"}) {
+		t.Fatalf("兼容 Native 恢复接单后 = %v, %v，期望 [pinned-cloud]", got, err)
 	}
 }

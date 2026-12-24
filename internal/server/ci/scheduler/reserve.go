@@ -810,14 +810,15 @@ func LoadStaticManagedPools(ctx context.Context, q store.Querier) ([]ManagedPool
 	return pools, rows.Err()
 }
 
-// ManagedOnlyJobs 返回 jobs 中没有任何兼容的 active 自有 Runner（含已上报的静态容量）、却存在兼容托管池（复用调度快照
-// pools 的 Mismatch 与 Fits 规则，含平台时限、executor、能力与资源）的 job 名称列表。pools 为空时直接返回 nil。
+// ManagedOnlyJobs 返回 jobs 中没有任何兼容的 active 且未排空（NOT r.drain）自有 Runner（含已上报的静态容量）、
+// 却存在兼容托管池（复用调度快照 pools 的 StaticMismatch 与 Fits 规则，含平台时限、executor、能力与资源）的 job 名称列表。
+// pools 为空时直接返回 nil。
 func ManagedOnlyJobs(ctx context.Context, q store.Querier, pools []ManagedPool, jobs []NamedRequirement) ([]string, error) {
 	if len(jobs) == 0 || len(pools) == 0 {
 		return nil, nil
 	}
 	nrows, err := q.Query(ctx, `SELECT r.id, r.name, c.pool, c.platforms, c.executors, c.capacity
-		FROM runners r JOIN ci_runners c ON c.runner_id=r.id WHERE r.state='active'`)
+		FROM runners r JOIN ci_runners c ON c.runner_id=r.id WHERE r.state='active' AND NOT r.drain`)
 	if err != nil {
 		return nil, err
 	}

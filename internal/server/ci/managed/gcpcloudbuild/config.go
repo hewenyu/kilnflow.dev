@@ -44,12 +44,49 @@ type Config struct {
 	LogsBucket string `json:"logs_bucket,omitempty"`
 }
 
-// ParseConfig 解析并校验池配置；未知字段报错。
+// ParseConfig 解析并校验池配置；按精确字段名匹配，拒绝未知字段、大小写变体与重复字段。
 func ParseConfig(raw json.RawMessage) (Config, error) {
-	var c Config
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&c); err != nil {
+	tok, err := dec.Token()
+	if err != nil {
+		return Config{}, fmt.Errorf("池配置无效：%w", err)
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return Config{}, errors.New("池配置无效：必须是 JSON 对象")
+	}
+	var c Config
+	seen := map[string]bool{}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return Config{}, fmt.Errorf("池配置无效：%w", err)
+		}
+		key, ok := kt.(string)
+		if !ok {
+			return Config{}, errors.New("池配置无效：对象键必须是字符串")
+		}
+		if seen[key] {
+			return Config{}, fmt.Errorf("池配置无效：字段 %q 重复", key)
+		}
+		seen[key] = true
+		dst := c.fieldPtr(key)
+		if dst == nil {
+			return Config{}, fmt.Errorf("池配置无效：不认识的字段 %q", key)
+		}
+		var val any
+		if err := dec.Decode(&val); err != nil {
+			return Config{}, fmt.Errorf("池配置无效：字段 %q：%w", key, err)
+		}
+		if val == nil {
+			continue
+		}
+		s, ok := val.(string)
+		if !ok {
+			return Config{}, fmt.Errorf("池配置无效：字段 %q 必须是字符串", key)
+		}
+		*dst = s
+	}
+	if _, err := dec.Token(); err != nil {
 		return Config{}, fmt.Errorf("池配置无效：%w", err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -59,6 +96,26 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 		return Config{}, fmt.Errorf("池配置无效：%w", err)
 	}
 	return c, nil
+}
+
+func (c *Config) fieldPtr(key string) *string {
+	switch key {
+	case "project":
+		return &c.Project
+	case "region":
+		return &c.Region
+	case "runner_image":
+		return &c.RunnerImage
+	case "machine_type":
+		return &c.MachineType
+	case "service_account":
+		return &c.ServiceAccount
+	case "logging":
+		return &c.Logging
+	case "logs_bucket":
+		return &c.LogsBucket
+	}
+	return nil
 }
 
 func (c *Config) validate() error {
