@@ -1702,7 +1702,6 @@ func TestDeletedPoolLeavesNoStaleCacheEntries(t *testing.T) {
 		h.savePool()
 		id := h.addJob()
 		h.prov.submitErr = &RejectedError{Err: errors.New("429 quota")}
-		h.svc.cfg.RejectPause = 30 * time.Millisecond
 		h.exec(`ALTER TABLE ci_managed_pools ADD CONSTRAINT fail_pause_late CHECK (paused_until IS NULL)`)
 
 		var saveErr error
@@ -1718,12 +1717,19 @@ func TestDeletedPoolLeavesNoStaleCacheEntries(t *testing.T) {
 		if !hooked || saveErr != nil {
 			t.Fatalf("未在暂停回滚后触发 Save：hooked=%v err=%v", hooked, saveErr)
 		}
+		// 删池之前且远在默认 5 分钟退避到期之前，旧版本票据已失效，绝不应把旧暂停写进 localPauses
+		h.svc.mu.Lock()
+		beforePauses := len(h.svc.localPauses)
+		beforeInflight := len(h.svc.inflight)
+		h.svc.mu.Unlock()
+		if beforePauses != 0 || beforeInflight != 0 {
+			t.Fatalf("池升级后迟到回退不应写入旧暂停或残留票据：localPauses=%d inflight=%d", beforePauses, beforeInflight)
+		}
 		h.submittedAgo(id, defaultSubmitTimeout+recordTimeout+testAbsentAfter+time.Second)
 		h.reconcile()
 		if err := h.svc.Delete(h.ctx, testPool); err != nil {
 			t.Fatalf("Delete 失败：%v", err)
 		}
-		time.Sleep(50 * time.Millisecond)
 		h.dispatch()
 		h.reconcile()
 		if _, err := h.svc.Pools(h.ctx); err != nil {
@@ -1734,7 +1740,7 @@ func TestDeletedPoolLeavesNoStaleCacheEntries(t *testing.T) {
 		pauses := len(h.svc.localPauses)
 		h.svc.mu.Unlock()
 		if pauses != 0 {
-			t.Fatalf("删池并到期后 localPauses 不应有残留：%d", pauses)
+			t.Fatalf("删池后 localPauses 不应有残留：%d", pauses)
 		}
 	})
 
@@ -1802,71 +1808,155 @@ func TestDeletedPoolLeavesNoStaleCacheEntries(t *testing.T) {
 	})
 }
 
-// TestOtherPoolChangeDuringDBOutageKeepsLocalPause：无关池 B 的保存叠加数据库故障（锁表超时）时，
+// TestOtherPoolChangeDuringDBOutageKeepsLocalPause：无关池 B 的新建或更新叠加数据库故障（锁表超时）时，
 // 池 A 在拒提写暂停失败后无需二次查库即可保留本地退避，解锁后不会提前提交同池第二个任务。
 func TestOtherPoolChangeDuringDBOutageKeepsLocalPause(t *testing.T) {
-	h := newHarness(t)
-	cfg := h.db.Pool.Config().Copy()
-	cfg.ConnConfig.RuntimeParams["lock_timeout"] = "150ms"
-	tp, err := pgxpool.NewWithConfig(h.ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name      string
+		precreate bool
+	}{
+		{"新建无关池B", false},
+		{"更新既有无关池B", true},
 	}
-	t.Cleanup(tp.Close)
-	rawDB := h.db
-	h.db = store.New(tp)
-	h.restart()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			cfg := h.db.Pool.Config().Copy()
+			cfg.ConnConfig.RuntimeParams["lock_timeout"] = "150ms"
+			tp, err := pgxpool.NewWithConfig(h.ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(tp.Close)
+			rawDB := h.db
+			h.db = store.New(tp)
+			h.restart()
 
-	h.savePool(func(p *Pool) { p.MaxConcurrent = 2 })
-	first, second := h.addJob(), h.addJob()
-	h.prov.submitErr = &RejectedError{Err: errors.New("429 quota")}
+			h.savePool(func(p *Pool) { p.MaxConcurrent = 2 })
+			if tt.precreate {
+				// 预建池 B 使 B 的初始版本严格大于 A，确保更新 B 时 oldVersion > poolA.Version
+				h.savePool(func(p *Pool) {
+					p.Key = "other-pool"
+					p.Enabled = false
+					p.MaxConcurrent = 1
+				})
+			}
+			first, second := h.addJob(), h.addJob()
+			h.prov.submitErr = &RejectedError{Err: errors.New("429 quota")}
 
-	lockHeld := make(chan struct{})
-	releaseLock := make(chan struct{})
-	lockErr := make(chan error, 1)
-	var otherSaveErr error
-	var hooked bool
-	h.prov.onSubmit = func(context.Context, Submission) {
-		if hooked {
-			return
-		}
-		hooked = true
-		// 提交期间保存无关的池 B，然后锁死 ci_managed_pools 模拟数据库写/读故障
-		otherSaveErr = h.svc.Save(h.ctx, pool(func(p *Pool) {
-			p.Key = "other-pool"
-			p.Enabled = false
-		}), []byte("credential"))
-		go func() {
-			lockErr <- rawDB.Tx(h.ctx, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(h.ctx, `LOCK TABLE ci_managed_pools IN ACCESS EXCLUSIVE MODE`); err != nil {
-					return err
+			lockHeld := make(chan struct{})
+			releaseLock := make(chan struct{})
+			lockErr := make(chan error, 1)
+			var otherSaveErr error
+			var hooked bool
+			h.prov.onSubmit = func(context.Context, Submission) {
+				if hooked {
+					return
 				}
-				close(lockHeld)
-				<-releaseLock
-				return nil
-			})
-		}()
-		waitLockHeld(t, lockHeld, releaseLock, lockErr)
-	}
+				hooked = true
+				var cred []byte
+				if !tt.precreate {
+					cred = []byte("credential")
+				}
+				otherSaveErr = h.svc.Save(h.ctx, pool(func(p *Pool) {
+					p.Key = "other-pool"
+					p.Enabled = false
+					p.MaxConcurrent = 2
+				}), cred)
+				go func() {
+					lockErr <- rawDB.Tx(h.ctx, func(tx pgx.Tx) error {
+						if _, err := tx.Exec(h.ctx, `LOCK TABLE ci_managed_pools IN ACCESS EXCLUSIVE MODE`); err != nil {
+							return err
+						}
+						close(lockHeld)
+						<-releaseLock
+						return nil
+					})
+				}()
+				waitLockHeld(t, lockHeld, releaseLock, lockErr)
+			}
 
-	h.dispatch()
-	close(releaseLock)
-	if err := <-lockErr; err != nil {
-		t.Fatalf("持锁事务：%v", err)
-	}
-	if !hooked || otherSaveErr != nil {
-		t.Fatalf("未触发无关池保存：hooked=%v err=%v", hooked, otherSaveErr)
-	}
-	if n := h.prov.submitCount(); n != 1 {
-		t.Fatalf("首次派发 submits=%d，期望 1", n)
-	}
+			h.dispatch()
+			close(releaseLock)
+			if err := <-lockErr; err != nil {
+				t.Fatalf("持锁事务：%v", err)
+			}
+			if !hooked || otherSaveErr != nil {
+				t.Fatalf("未触发无关池保存：hooked=%v err=%v", hooked, otherSaveErr)
+			}
+			if n := h.prov.submitCount(); n != 1 {
+				t.Fatalf("首次派发 submits=%d，期望 1", n)
+			}
 
-	// 数据库恢复且清除错误后，池 A 的版本未变且仍在本地 5 分钟退避期内，再次派发不得提前提交第二个任务
-	h.prov.onSubmit = nil
-	h.prov.submitErr = nil
-	h.dispatch()
-	if n := h.prov.submitCount(); n != 1 || h.job(first).Phase != string(cistore.PhaseSubmitting) || h.job(second).Phase != string(cistore.PhaseReserved) {
-		t.Fatalf("无关池变更叠加密钥/表故障不应丢失池 A 的本地退避：submits=%d first=%+v second=%+v", n, h.job(first), h.job(second))
+			// 数据库恢复且清除错误后，池 A 的版本未变且仍在本地 5 分钟退避期内，再次派发不得提前提交第二个任务
+			h.prov.onSubmit = nil
+			h.prov.submitErr = nil
+			h.dispatch()
+			if n := h.prov.submitCount(); n != 1 || h.job(first).Phase != string(cistore.PhaseSubmitting) || h.job(second).Phase != string(cistore.PhaseReserved) {
+				t.Fatalf("无关池变更叠加表故障不应丢失池 A 的本地退避：submits=%d first=%+v second=%+v", n, h.job(first), h.job(second))
+			}
+		})
+	}
+}
+
+// TestSubmitRetryReleasesInflightTickets：写提交意图事务在 COMMIT 时因 40001 重试（无论最终重试成功还是重试耗尽），
+// 每次重试前都必须释放上一次注册的在途 ticket，函数返回后 inflight 严格为空。
+func TestSubmitRetryReleasesInflightTickets(t *testing.T) {
+	tests := []struct {
+		name        string
+		failFirst   int
+		wantSubmits int
+		wantCalls   int64
+	}{
+		{"重试2次后成功", 2, 1, 3},
+		{"重试耗尽失败", 10, 0, 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.savePool()
+			id := h.addJob()
+			res, err := scheduler.Reserve(h.ctx, h.svc.reserver, scheduler.Trigger{Managed: &scheduler.ManagedTrigger{Pool: testPool, Max: 1}}, nil, h.svc.prepare)
+			if err != nil || len(res.Claims) != 1 || res.Claims[0].Job.ID != id {
+				t.Fatalf("预留：%v %+v", err, res.Claims)
+			}
+			c := res.Claims[0]
+
+			// 利用非事务序列与 DEFERRABLE INITIALLY DEFERRED 约束触发器，在 COMMIT 阶段（MarkSubmitting 与 beginVersionOp 之后）注入 40001
+			h.exec(`CREATE SEQUENCE test_submit_40001_seq`)
+			h.exec(fmt.Sprintf(`CREATE FUNCTION test_fail_submit_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				IF nextval('test_submit_40001_seq') <= %d THEN
+					RAISE EXCEPTION 'injected serialization failure' USING ERRCODE = '40001';
+				END IF;
+				RETURN NEW;
+			END;
+			$$`, tt.failFirst))
+			h.exec(`CREATE CONSTRAINT TRIGGER trg_fail_submit_commit
+				AFTER UPDATE OF phase ON attempts
+				DEFERRABLE INITIALLY DEFERRED
+				FOR EACH ROW WHEN (OLD.phase = 'reserved' AND NEW.phase = 'submitting')
+				EXECUTE FUNCTION test_fail_submit_commit()`)
+
+			h.svc.submit(h.ctx, testPool, scheduler.Reservation{JobID: c.Job.ID, AttemptID: c.AttemptID, Epoch: c.Epoch})
+
+			var calls int64
+			if err := h.db.QueryRow(h.ctx, `SELECT last_value FROM test_submit_40001_seq`).Scan(&calls); err != nil {
+				t.Fatal(err)
+			}
+			if calls != tt.wantCalls {
+				t.Fatalf("触发器调用次数 = %d，期望 %d", calls, tt.wantCalls)
+			}
+			if n := h.prov.submitCount(); n != tt.wantSubmits {
+				t.Fatalf("平台提交次数 = %d，期望 %d", n, tt.wantSubmits)
+			}
+			h.svc.mu.Lock()
+			inflight := len(h.svc.inflight)
+			h.svc.mu.Unlock()
+			if inflight != 0 {
+				t.Fatalf("提交事务重试后 inflight 不应残留票据：%d", inflight)
+			}
+		})
 	}
 }
 
