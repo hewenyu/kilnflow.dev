@@ -1305,6 +1305,58 @@ func TestRejectedPauseWriteFailureDoesNotBurnRetries(t *testing.T) {
 	}
 }
 
+// TestDispatchFairnessAcrossPools：排在前面的托管池持续释放槽位并有新任务时，单轮有进展批次数受上限约束，
+// 及时交回外层给后续空闲池派发机会，且返回立即重试时间继续处理剩余任务。
+func TestDispatchFairnessAcrossPools(t *testing.T) {
+	h := newHarness(t)
+	h.savePool(func(p *Pool) { p.Key = "a-busy" })
+	h.savePool(func(p *Pool) {
+		p.Key = "b-idle"
+		p.Config = []byte(`{"project":"` + testNextProject + `"}`)
+	})
+
+	bJob := h.addJob(func(s *workflow.Spec) { s.Pool = "b-idle" })
+	h.addJob(func(s *workflow.Spec) { s.Pool = "a-busy" })
+	h.addJob(func(s *workflow.Spec) { s.Pool = "a-busy" })
+
+	var (
+		prevTag  string
+		addedA   int
+		firstBAt = -1
+	)
+	const extraA = 20
+	h.prov.onSubmit = func(_ context.Context, s Submission) {
+		if prevTag != "" {
+			h.prov.set(prevTag, Observation{State: StateEnded, End: EndTimedOut})
+			h.reconcile()
+		}
+		prevTag = s.Tag
+		if addedA < extraA {
+			addedA++
+			h.addJob(func(sp *workflow.Spec) { sp.Pool = "a-busy" })
+		}
+	}
+	h.next.onSubmit = func(context.Context, Submission) {
+		if firstBAt < 0 {
+			firstBAt = h.prov.submitCount()
+		}
+	}
+
+	retryAt, err := h.svc.Dispatch(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstBAt < 0 || firstBAt >= extraA {
+		t.Fatalf("繁忙池 a 饿死了空闲池 b：firstBAt=%d aSubmits=%d bSubmits=%d", firstBAt, h.prov.submitCount(), h.next.submitCount())
+	}
+	if got := h.job(bJob); got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) {
+		t.Fatalf("b 池任务应已提交：%+v", got)
+	}
+	if retryAt.IsZero() || time.Until(retryAt) > time.Second {
+		t.Fatalf("交回外层后应返回立即重试时间以继续派发 a 池：retryAt=%v", retryAt)
+	}
+}
+
 // TestDeleteRefusedWhileInFlight：还有没结束的执行时不能删除池（对账需要它的凭据）。
 func TestDeleteRefusedWhileInFlight(t *testing.T) {
 	h := newHarness(t)

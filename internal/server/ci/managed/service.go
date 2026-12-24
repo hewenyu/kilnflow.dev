@@ -36,6 +36,8 @@ const (
 	// dispatchErrBackoffMin / dispatchErrBackoffMax 是派发遇临时错误后的指数退避范围。
 	dispatchErrBackoffMin = 500 * time.Millisecond
 	dispatchErrBackoffMax = 30 * time.Second
+	// maxProgressBatchesPerPool 是单次派发中单个池最多连续执行的有进展预留批次数，防止繁忙的池饿死排在后面的空闲池。
+	maxProgressBatchesPerPool = 4
 
 	errClassRejected = "infra.managed_rejected"
 	errClassAbsent   = "infra.managed_absent"
@@ -363,8 +365,9 @@ func (s *Service) dispatchPool(ctx context.Context, p *Pool) (time.Time, error) 
 		}
 	}
 	var (
-		cursor  *scheduler.Cursor
-		retryAt time.Time
+		cursor   *scheduler.Cursor
+		retryAt  time.Time
+		progress int
 	)
 	for ctx.Err() == nil {
 		res, err := scheduler.Reserve(ctx, s.reserver, scheduler.Trigger{Managed: &scheduler.ManagedTrigger{Pool: p.Key, Max: p.MaxConcurrent}}, cursor, s.prepare)
@@ -384,6 +387,10 @@ func (s *Service) dispatchPool(ctx context.Context, p *Pool) (time.Time, error) 
 		case res.Unavailable != "":
 			return retryAt, nil
 		case res.Failed > 0 || len(res.Claims) > 0:
+			progress++
+			if progress >= maxProgressBatchesPerPool {
+				return earlier(retryAt, time.Now()), nil
+			}
 			cursor = nil
 		case res.Next != nil:
 			cursor = res.Next
