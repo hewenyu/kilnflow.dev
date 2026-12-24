@@ -68,6 +68,9 @@ func (e *Engine) MarkStarted(ctx context.Context, tx pgx.Tx, jobID, attemptID, e
 		return err
 	}
 	reason := "在" + cistore.ManagedPoolLabel + pool + " 上执行"
+	if j.CancelRequested && j.Reason != nil {
+		reason = *j.Reason
+	}
 	if err := tx.QueryRow(ctx, `UPDATE jobs SET started_at=now(), lease_expires_at=NULL, reason=$2 WHERE id=$1 RETURNING started_at`,
 		j.ID, reason).Scan(&j.StartedAt); err != nil {
 		return err
@@ -92,6 +95,9 @@ func (e *Engine) MarkUnknown(ctx context.Context, tx pgx.Tx, j *cistore.Job, rea
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrStale
+	}
+	if j.CancelRequested {
+		return nil
 	}
 	if _, err := tx.Exec(ctx, `UPDATE jobs SET reason=$2 WHERE id=$1`, j.ID, reason); err != nil {
 		return err
@@ -183,6 +189,13 @@ func (e *Engine) currentJob(ctx context.Context, tx pgx.Tx, jobID, attemptID, ep
 }
 
 func (e *Engine) setManagedReason(ctx context.Context, tx pgx.Tx, j *cistore.Job, reason string) error {
+	if j.CancelRequested {
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET lease_expires_at=NULL WHERE id=$1`, j.ID); err != nil {
+			return err
+		}
+		j.LeaseExpiresAt = nil
+		return nil
+	}
 	if _, err := tx.Exec(ctx, `UPDATE jobs SET lease_expires_at=NULL, reason=$2 WHERE id=$1`, j.ID, reason); err != nil {
 		return err
 	}

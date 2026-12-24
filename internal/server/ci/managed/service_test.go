@@ -1231,6 +1231,58 @@ func TestStaleRejectedDoesNotPauseRotatedPool(t *testing.T) {
 	}
 }
 
+// TestCancelDuringSubmitKeepsCancelReason：提交在途期间用户取消 run，随后平台返回成功（MarkQueued）或结果不明（MarkUnknown）
+// 仍保留阶段与平台标识更新，但不得覆盖已受理取消的任务说明。
+func TestCancelDuringSubmitKeepsCancelReason(t *testing.T) {
+	tests := []struct {
+		name      string
+		submitErr error
+		wantPhase cistore.Phase
+		wantExtID bool
+	}{
+		{"提交成功回包", nil, cistore.PhaseQueued, true},
+		{"提交结果不明回包", errors.New("连接中断"), cistore.PhaseUnknown, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.savePool()
+			id := h.addJob()
+			h.prov.submitErr = tt.submitErr
+
+			var cancelReason string
+			h.prov.onSubmit = func(context.Context, Submission) {
+				var runID int64
+				if err := h.db.QueryRow(h.ctx, `SELECT run_id FROM jobs WHERE id=$1`, id).Scan(&runID); err != nil {
+					t.Errorf("查询 run_id：%v", err)
+					return
+				}
+				if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error { return h.eng.CancelRun(h.ctx, tx, runID, store.CancelByUser) }); err != nil {
+					t.Errorf("取消 run：%v", err)
+					return
+				}
+				cancelReason = h.job(id).Reason
+			}
+
+			h.dispatch()
+			got := h.job(id)
+			var cancelReq bool
+			if err := h.db.QueryRow(h.ctx, `SELECT cancel_requested FROM jobs WHERE id=$1`, id).Scan(&cancelReq); err != nil {
+				t.Fatal(err)
+			}
+			if !cancelReq || got.Phase != string(tt.wantPhase) {
+				t.Fatalf("cancel_requested=%v phase=%s，期望 true/%s", cancelReq, got.Phase, tt.wantPhase)
+			}
+			if tt.wantExtID && got.ExternalID == "" {
+				t.Fatalf("成功回包应记录 external_id：%+v", got)
+			}
+			if cancelReason == "" || got.Reason != cancelReason {
+				t.Fatalf("回包覆盖了取消原因：got=%q want=%q", got.Reason, cancelReason)
+			}
+		})
+	}
+}
+
 // TestDeleteRefusedWhileInFlight：还有没结束的执行时不能删除池（对账需要它的凭据）。
 func TestDeleteRefusedWhileInFlight(t *testing.T) {
 	h := newHarness(t)
