@@ -89,6 +89,7 @@ type Service struct {
 	prepare  scheduler.Prepare[struct{}]
 
 	mu          sync.Mutex
+	cacheGen    uint64
 	providers   map[string]cachedProvider
 	localPauses map[string]localPause
 	reconciling map[string]bool
@@ -136,11 +137,12 @@ func (s *Service) ProviderNames() []string { return slices.Sorted(maps.Keys(s.fa
 
 // Pools 实现 scheduler.ManagedSource。
 func (s *Service) Pools(ctx context.Context) ([]scheduler.ManagedPool, error) {
+	now := time.Now()
+	s.pruneExpiredLocalPauses(now)
 	list, err := ListPools(ctx, s.db)
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
 	out := make([]scheduler.ManagedPool, 0, len(list))
 	for _, p := range list {
 		out = append(out, s.poolSnapshot(ctx, s.db, p, now, true))
@@ -148,10 +150,44 @@ func (s *Service) Pools(ctx context.Context) ([]scheduler.ManagedPool, error) {
 	return out, nil
 }
 
-func (s *Service) setLocalPause(key string, updatedAt, until time.Time, reason string) {
+func (s *Service) currentCacheGen() uint64 {
 	s.mu.Lock()
-	if cur, ok := s.localPauses[key]; !ok || !cur.updatedAt.After(updatedAt) {
-		s.localPauses[key] = localPause{updatedAt: updatedAt, until: until, reason: reason}
+	defer s.mu.Unlock()
+	return s.cacheGen
+}
+
+func (s *Service) setLocalPauseIfCurrent(ctx context.Context, key string, updatedAt time.Time, startGen uint64, until time.Time, reason string) {
+	s.mu.Lock()
+	curGen := s.cacheGen
+	if curGen == startGen {
+		if cur, ok := s.localPauses[key]; !ok || !cur.updatedAt.After(updatedAt) {
+			s.localPauses[key] = localPause{updatedAt: updatedAt, until: until, reason: reason}
+		}
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+
+	// 提交之后发生过池配置变更：确认该版本仍是数据库当前版本再写本地暂停，避免已替换/已删除版本迟到回写。
+	var dbUpdatedAt time.Time
+	if err := s.db.QueryRow(ctx, `SELECT updated_at FROM ci_managed_pools WHERE key=$1`, key).Scan(&dbUpdatedAt); err != nil || !dbUpdatedAt.Equal(updatedAt) {
+		return
+	}
+	s.mu.Lock()
+	if s.cacheGen == curGen {
+		if cur, ok := s.localPauses[key]; !ok || !cur.updatedAt.After(updatedAt) {
+			s.localPauses[key] = localPause{updatedAt: updatedAt, until: until, reason: reason}
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) pruneExpiredLocalPauses(now time.Time) {
+	s.mu.Lock()
+	for k, lp := range s.localPauses {
+		if !lp.until.After(now) {
+			delete(s.localPauses, k)
+		}
 	}
 	s.mu.Unlock()
 }
@@ -161,22 +197,22 @@ func (s *Service) clearLocalPause(key string, updatedAt time.Time) {
 		return
 	}
 	s.mu.Lock()
-	if cur, ok := s.localPauses[key]; ok && cur.updatedAt.Equal(updatedAt) {
+	if cur, ok := s.localPauses[key]; ok && !cur.updatedAt.After(updatedAt) {
 		delete(s.localPauses, key)
 	}
 	s.mu.Unlock()
 }
 
 func (s *Service) clearPoolVersion(key string, updatedAt time.Time) {
-	if updatedAt.IsZero() {
-		return
-	}
 	s.mu.Lock()
-	if cur, ok := s.providers[key]; ok && cur.updatedAt.Equal(updatedAt) {
-		delete(s.providers, key)
-	}
-	if cur, ok := s.localPauses[key]; ok && cur.updatedAt.Equal(updatedAt) {
-		delete(s.localPauses, key)
+	s.cacheGen++
+	if !updatedAt.IsZero() {
+		if cur, ok := s.providers[key]; ok && !cur.updatedAt.After(updatedAt) {
+			delete(s.providers, key)
+		}
+		if cur, ok := s.localPauses[key]; ok && !cur.updatedAt.After(updatedAt) {
+			delete(s.localPauses, key)
+		}
 	}
 	s.mu.Unlock()
 }
@@ -299,8 +335,10 @@ func (s *Service) provider(ctx context.Context, p *Pool) (Provider, error) {
 }
 
 func (s *Service) providerWith(ctx context.Context, q store.Querier, p *Pool, cacheProvider bool) (Provider, error) {
+	var gen uint64
 	if cacheProvider {
 		s.mu.Lock()
+		gen = s.cacheGen
 		c, ok := s.providers[p.Key]
 		s.mu.Unlock()
 		if ok && c.updatedAt.Equal(p.UpdatedAt) {
@@ -311,7 +349,7 @@ func (s *Service) providerWith(ctx context.Context, q store.Querier, p *Pool, ca
 	if !ok {
 		return nil, fmt.Errorf("这个 Server 不支持 Provider %s", p.Provider)
 	}
-	cred, err := credential(ctx, q, s.cfg.MasterKey, p.Key)
+	cred, dbUpdatedAt, err := credentialWithVersion(ctx, q, s.cfg.MasterKey, p.Key)
 	if err != nil {
 		return nil, fmt.Errorf("读取托管池 %s 的凭据：%w", p.Key, err)
 	}
@@ -319,10 +357,12 @@ func (s *Service) providerWith(ctx context.Context, q store.Querier, p *Pool, ca
 	if err != nil {
 		return nil, fmt.Errorf("托管池 %s 的配置：%w", p.Key, err)
 	}
-	if cacheProvider {
+	if cacheProvider && dbUpdatedAt.Equal(p.UpdatedAt) {
 		s.mu.Lock()
-		if cur, ok := s.providers[p.Key]; !ok || !cur.updatedAt.After(p.UpdatedAt) {
-			s.providers[p.Key] = cachedProvider{updatedAt: p.UpdatedAt, p: prov}
+		if s.cacheGen == gen {
+			if cur, ok := s.providers[p.Key]; !ok || !cur.updatedAt.After(p.UpdatedAt) {
+				s.providers[p.Key] = cachedProvider{updatedAt: p.UpdatedAt, p: prov}
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -414,6 +454,8 @@ func (s *Service) Dispatch(ctx context.Context) (time.Time, error) {
 }
 
 func (s *Service) dispatch(ctx context.Context) (time.Time, error) {
+	now := time.Now()
+	s.pruneExpiredLocalPauses(now)
 	pools, err := ListPools(ctx, s.db)
 	if err != nil {
 		return time.Time{}, err
@@ -422,7 +464,6 @@ func (s *Service) dispatch(ctx context.Context) (time.Time, error) {
 		retryAt time.Time
 		errs    []error
 	)
-	now := time.Now()
 	for _, p := range pools {
 		if !p.Enabled {
 			continue
@@ -506,6 +547,7 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 		p       *Pool
 		// released 非空时预留已撤销，内容是原因。
 		released string
+		startGen uint64
 	)
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		released = ""
@@ -540,6 +582,7 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 			minutes = workflow.DefaultTimeoutMinutes
 		}
 		timeout = time.Duration(minutes)*time.Minute + s.cfg.TimeoutMargin
+		startGen = s.currentCacheGen()
 		return s.engine.MarkSubmitting(ctx, tx, r.JobID, r.AttemptID, r.Epoch, hash, tag)
 	})
 	if errors.Is(err, engine.ErrStale) {
@@ -599,7 +642,7 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 		log.Warn("平台拒绝了提交，暂停这个池", "err", err, "pause", s.cfg.RejectPause)
 		paused, err := s.finishRejected(rctx, p, r, rejected)
 		if err != nil {
-			s.setLocalPause(p.Key, p.UpdatedAt, time.Now().Add(s.cfg.RejectPause), rejected.Error())
+			s.setLocalPauseIfCurrent(rctx, p.Key, p.UpdatedAt, startGen, time.Now().Add(s.cfg.RejectPause), rejected.Error())
 			log.Error("记录提交被拒绝并暂停托管池失败，已在本地暂停该版本池并等待对账", "err", err)
 		} else {
 			s.clearLocalPause(p.Key, p.UpdatedAt)

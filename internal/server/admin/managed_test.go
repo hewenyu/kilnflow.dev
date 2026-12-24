@@ -341,7 +341,7 @@ func (t *credReadTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 	case sql == "rollback":
 		t.inTx = false
 	}
-	postRead := t.sawCommit && !t.inTx && strings.Contains(data.SQL, "SELECT ciphertext, wrapped_dek FROM ci_managed_pools")
+	postRead := t.sawCommit && !t.inTx && strings.Contains(data.SQL, "SELECT ciphertext, wrapped_dek")
 	t.mu.Unlock()
 	if postRead && t.onPostRead != nil {
 		t.onPostRead()

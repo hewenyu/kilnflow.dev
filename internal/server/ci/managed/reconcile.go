@@ -195,6 +195,7 @@ func (s *Service) reconcileWorker(ctx context.Context, q *reconcileQueue) {
 // Reconcile 用平台的观察推进在途的托管 attempt（只看越过预留、还没有结束的）：补上提交时没拿到的平台标识，把取消传给平台，
 // 结束平台上已经不在执行的。不同池按有界并发隔离对账，单个池或 attempt 的慢查询/失败不影响其他的。
 func (s *Service) Reconcile(ctx context.Context) error {
+	s.pruneExpiredLocalPauses(time.Now())
 	batches, err := s.loadInflightPools(ctx)
 	if err != nil {
 		return err

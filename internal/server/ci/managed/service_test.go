@@ -1621,6 +1621,113 @@ func TestLocalPausePreservedAcrossCommitRaces(t *testing.T) {
 	})
 }
 
+type rollbackHookTracer struct {
+	mu         sync.Mutex
+	onRollback func()
+}
+
+type rollbackHookKey struct{}
+
+func (t *rollbackHookTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.EqualFold(strings.TrimSpace(data.SQL), "rollback") {
+		return context.WithValue(ctx, rollbackHookKey{}, true)
+	}
+	return ctx
+}
+
+func (t *rollbackHookTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if data.Err != nil || ctx.Value(rollbackHookKey{}) == nil {
+		return
+	}
+	t.mu.Lock()
+	fn := t.onRollback
+	t.onRollback = nil
+	t.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// TestDeletedPoolLeavesNoStaleCacheEntries：池升级或删除后，迟到的旧版本本地暂停回退或旧快照 Status 读取
+// 均不得把失效版本写回并永久残留在进程内缓存中。
+func TestDeletedPoolLeavesNoStaleCacheEntries(t *testing.T) {
+	t.Run("暂停回滚后池已升级并删除不残留旧暂停", func(t *testing.T) {
+		h := newHarness(t)
+		tracer := &rollbackHookTracer{}
+		cfg := h.db.Pool.Config().Copy()
+		cfg.ConnConfig.Tracer = tracer
+		tp, err := pgxpool.NewWithConfig(h.ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(tp.Close)
+		h.db = store.New(tp)
+		h.restart()
+
+		h.savePool()
+		id := h.addJob()
+		h.prov.submitErr = &RejectedError{Err: errors.New("429 quota")}
+		h.svc.cfg.RejectPause = 30 * time.Millisecond
+		h.exec(`ALTER TABLE ci_managed_pools ADD CONSTRAINT fail_pause_late CHECK (paused_until IS NULL)`)
+
+		var saveErr error
+		var hooked bool
+		tracer.mu.Lock()
+		tracer.onRollback = func() {
+			hooked = true
+			saveErr = h.svc.Save(h.ctx, pool(func(p *Pool) { p.Enabled = false }), nil)
+		}
+		tracer.mu.Unlock()
+
+		h.dispatch()
+		if !hooked || saveErr != nil {
+			t.Fatalf("未在暂停回滚后触发 Save：hooked=%v err=%v", hooked, saveErr)
+		}
+		h.submittedAgo(id, defaultSubmitTimeout+recordTimeout+testAbsentAfter+time.Second)
+		h.reconcile()
+		if err := h.svc.Delete(h.ctx, testPool); err != nil {
+			t.Fatalf("Delete 失败：%v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		h.dispatch()
+		h.reconcile()
+		if _, err := h.svc.Pools(h.ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		h.svc.mu.Lock()
+		pauses := len(h.svc.localPauses)
+		h.svc.mu.Unlock()
+		if pauses != 0 {
+			t.Fatalf("删池并到期后 localPauses 不应有残留：%d", pauses)
+		}
+	})
+
+	t.Run("旧快照读取Provider后删池不残留旧缓存", func(t *testing.T) {
+		h := newHarness(t)
+		h.savePool()
+		v1, err := GetPool(h.ctx, h.db, testPool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.savePool(func(p *Pool) { p.MaxConcurrent = 4 })
+		// 用旧快照 v1 触发 Status，不得把旧版本 v1 写回 providers 缓存
+		_ = h.svc.Status(h.ctx, v1)
+		if err := h.svc.Delete(h.ctx, testPool); err != nil {
+			t.Fatalf("Delete 失败：%v", err)
+		}
+		h.dispatch()
+		h.reconcile()
+
+		h.svc.mu.Lock()
+		provs := len(h.svc.providers)
+		h.svc.mu.Unlock()
+		if provs != 0 {
+			t.Fatalf("删池后 providers 缓存不应残留旧版本：%d", provs)
+		}
+	})
+}
+
 // TestDispatchFairnessAcrossPools：排在前面的托管池持续释放槽位并有新任务时，单轮有进展批次数受上限约束，
 // 及时交回外层给后续空闲池派发机会，且返回立即重试时间继续处理剩余任务。
 func TestDispatchFairnessAcrossPools(t *testing.T) {

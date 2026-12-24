@@ -258,11 +258,25 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 
 // credential 解密池的平台凭据。
 func credential(ctx context.Context, q store.Querier, masterKey []byte, key string) ([]byte, error) {
-	var s secretbox.Sealed
-	if err := q.QueryRow(ctx, `SELECT ciphertext, wrapped_dek FROM ci_managed_pools WHERE key=$1`, key).Scan(&s.Ciphertext, &s.WrappedDEK); err != nil {
-		return nil, err
+	cred, _, err := credentialWithVersion(ctx, q, masterKey, key)
+	return cred, err
+}
+
+// credentialWithVersion 解密池的平台凭据，同时返回读取到的池版本 updated_at。
+func credentialWithVersion(ctx context.Context, q store.Querier, masterKey []byte, key string) ([]byte, time.Time, error) {
+	var (
+		s         secretbox.Sealed
+		updatedAt time.Time
+	)
+	if err := q.QueryRow(ctx, `SELECT ciphertext, wrapped_dek, updated_at FROM ci_managed_pools WHERE key=$1`, key).
+		Scan(&s.Ciphertext, &s.WrappedDEK, &updatedAt); err != nil {
+		return nil, time.Time{}, err
 	}
-	return secretbox.Open(masterKey, credentialAAD(key), s)
+	cred, err := secretbox.Open(masterKey, credentialAAD(key), s)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return cred, updatedAt, nil
 }
 
 // deletePool 删除池并返回被删除行的 updated_at；池不存在时返回 ErrNotFound，还有没结束的执行时返回 ErrInUse
