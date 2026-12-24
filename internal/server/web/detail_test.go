@@ -166,15 +166,29 @@ func TestJobRerunRequirementsIgnoresReusedFailureDownstream(t *testing.T) {
 		{ID: 11, Kind: workflow.JobKindNormal, DisplayName: "a", State: store.JobFailed, ReusedFrom: &reusedFrom, Reason: &reusedReason},
 		{ID: 12, Kind: workflow.JobKindNormal, DisplayName: "cloud", State: store.JobSkipped, Needs: []int64{11}, ReusedFrom: &reusedFrom, Reason: &reusedReason},
 	}
-	if got := names(runnableRerunJobs(reusedJobs, nil, map[int64]string{12: "上游 a 没有成功"})); !slices.Equal(got, []string{"a", "cloud"}) {
+	if got := names(runnableRerunJobs(reusedJobs, nil, map[int64]originJobInfo{12: {reason: "上游 a 没有成功"}})); !slices.Equal(got, []string{"a", "cloud"}) {
 		t.Fatalf("原始原因为上游失败时，全部重跑应纳入 cloud：%v，期望 [a cloud]", got)
 	}
-	if got := names(runnableRerunJobs(reusedJobs, nil, map[int64]string{12: "if 条件为 false"})); !slices.Equal(got, []string{"a"}) {
+	if got := names(runnableRerunJobs(reusedJobs, nil, map[int64]originJobInfo{12: {reason: "if 条件为 false"}})); !slices.Equal(got, []string{"a"}) {
 		t.Fatalf("原始原因为 if 条件为 false 时，即使上游失败也不应误纳入 cloud：%v，期望 [a]", got)
+	}
+
+	// 规划期失败（attempt_count=0、未排过队且有非空原因）及其必跳过下游在全部重跑中都不计入可执行任务
+	now := time.Now()
+	planFail := "environment prod 不允许 refs/heads/dev"
+	execFail := "exit status 1"
+	upGate := "上游 gate 没有成功"
+	planFailJobs := []*cistore.Job{
+		{ID: 21, Kind: workflow.JobKindNormal, DisplayName: "local", State: store.JobFailed, AttemptCount: 1, QueuedAt: &now, Reason: &execFail},
+		{ID: 22, Kind: workflow.JobKindNormal, DisplayName: "gate", State: store.JobFailed, Reason: &planFail},
+		{ID: 23, Kind: workflow.JobKindNormal, DisplayName: "cloud", State: store.JobSkipped, Needs: []int64{22}, Reason: &upGate},
+	}
+	if got := names(runnableRerunJobs(planFailJobs, nil, nil)); !slices.Equal(got, []string{"local"}) {
+		t.Fatalf("规划期失败的 gate 及其下游 cloud 不应列为可执行：%v，期望 [local]", got)
 	}
 }
 
-func TestOriginSkipReasonsTracesReusedChain(t *testing.T) {
+func TestOriginJobInfosTracesReusedChain(t *testing.T) {
 	t.Parallel()
 	e := newWebEnv(t)
 	runID := e.addRun(runOpts{state: store.RunFailed, rerun: 2})
@@ -187,25 +201,28 @@ func TestOriginSkipReasonsTracesReusedChain(t *testing.T) {
 		}
 		return id
 	}
-	// rerun 0：planSkip 因 if 条件跳过，depSkip 因上游失败跳过
+	// rerun 0：planSkip 因 if 条件跳过，depSkip 因上游失败跳过，planFail 在规划期失败
 	p0 := insert(0, "plan-skip", "skipped", "if 条件为 false", nil)
 	d0 := insert(0, "dep-skip", "skipped", "上游 a 没有成功", nil)
+	f0 := insert(0, "plan-fail", "failed", "environment prod 不允许 refs/heads/dev", nil)
 	// rerun 1 & rerun 2：连续沿用两次，reason 均被改写
 	p1 := insert(1, "plan-skip", "skipped", "沿用上一次运行的结果", &p0)
 	d1 := insert(1, "dep-skip", "skipped", "沿用上一次运行的结果", &d0)
+	f1 := insert(1, "plan-fail", "failed", "沿用上一次运行的结果", &f0)
 	p2 := insert(2, "plan-skip", "skipped", "沿用上一次运行的结果", &p1)
 	d2 := insert(2, "dep-skip", "skipped", "沿用上一次运行的结果", &d1)
+	f2 := insert(2, "plan-fail", "failed", "沿用上一次运行的结果", &f1)
 
 	jobs, err := cistore.RerunJobs(e.ctx, e.db, runID, 2, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	origins, err := originSkipReasons(e.ctx, e.db, jobs)
+	origins, err := originJobInfos(e.ctx, e.db, jobs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if origins[p2] != "if 条件为 false" || origins[d2] != "上游 a 没有成功" {
-		t.Fatalf("originSkipReasons = %v，期望 p2=if 条件为 false, d2=上游 a 没有成功", origins)
+	if origins[p2].reason != "if 条件为 false" || origins[d2].reason != "上游 a 没有成功" || origins[f2].reason != "environment prod 不允许 refs/heads/dev" || origins[f2].attempts != 0 || origins[f2].queued {
+		t.Fatalf("originJobInfos = %+v", origins)
 	}
 }
 

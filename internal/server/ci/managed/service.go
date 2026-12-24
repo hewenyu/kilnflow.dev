@@ -503,13 +503,26 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 	switch {
 	case err == nil:
 		log.Info("已提交到托管池", "external", sub.ExternalID)
+		var queued bool
 		if err := s.db.Tx(rctx, func(tx pgx.Tx) error {
-			return s.engine.MarkQueued(rctx, tx, r.JobID, r.AttemptID, r.Epoch, sub.ExternalID, sub.URL)
-		}); err != nil {
-			if !errors.Is(err, engine.ErrStale) {
-				log.Error("记录提交结果失败，等待对账", "err", err)
+			queued = false
+			err := s.engine.MarkQueued(rctx, tx, r.JobID, r.AttemptID, r.Epoch, sub.ExternalID, sub.URL)
+			if errors.Is(err, engine.ErrStale) {
+				// 一次性 Runner 可能在 Submit 回包前就已经完成并结束这次 attempt：保留其结果与后续 attempt 状态，只补齐缺失的平台标识和链接
+				_, berr := tx.Exec(rctx, `UPDATE attempts SET external_id=coalesce(nullif(external_id, ''), nullif($4, '')),
+					external_url=coalesce(nullif(external_url, ''), nullif($5, ''))
+					WHERE id=$1 AND job_id=$2 AND epoch=$3 AND submit_tag=$6`,
+					r.AttemptID, r.JobID, r.Epoch, sub.ExternalID, sub.URL, tag)
+				return berr
 			}
-		} else {
+			if err != nil {
+				return err
+			}
+			queued = true
+			return nil
+		}); err != nil {
+			log.Error("记录提交结果失败，等待对账", "err", err)
+		} else if queued {
 			s.hub.All()
 		}
 		return false

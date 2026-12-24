@@ -406,7 +406,7 @@
   "rerun.modeNoCache": "全部重跑（不用缓存）",
   "rerun.keep": "失败时保留工作区",
   "rerun.keepHint": "job 失败后在自有 Runner 上保留现场 12 小时，便于登录排查（不会派往一次性托管池）。",
-  "rerun.keepManagedOnly": "以下 job 仅匹配一次性托管池，不支持失败时保留工作区：{jobs}。",
+  "rerun.keepManagedOnly": "注意：以下 job 当前仅匹配一次性托管池，勾选后若本轮执行它们将在提交时被拒绝：{jobs}。",
 
   "run.pickerViewing": "正在查看{rerun}，切换查看其他运行",
   "run.pickerInvalid": "正在查看的运行无效，切换查看其他运行",

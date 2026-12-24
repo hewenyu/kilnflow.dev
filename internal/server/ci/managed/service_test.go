@@ -1736,3 +1736,47 @@ func TestReconcileUnknownEndedBackfillsExternalIDAndURL(t *testing.T) {
 		t.Fatalf("终态对账应补记平台标识与链接：outcome=%q id=%q url=%q，期望 infra_error/%q/%q", outcome, extID, extURL, wantID, wantURL)
 	}
 }
+
+// TestLateSubmitResponseBackfillsExternalIDAndURL：一次性 Runner 在 Submit 成功回包之前就已经取走任务并完成（Complete），
+// 迟到的成功回包不得改变已结束的 attempt/job 结果，但必须把缺失的 external_id 与 external_url 补记到对应 attempt 上。
+func TestLateSubmitResponseBackfillsExternalIDAndURL(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+
+	var submitTag string
+	h.prov.onSubmit = func(_ context.Context, sub Submission) {
+		submitTag = sub.Tag
+		h.start(id)
+		if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+			runs, err := cistore.LockRunsOfJob(h.ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			j, err := cistore.GetJob(h.ctx, tx, id, true)
+			if err != nil {
+				return err
+			}
+			return h.eng.FinishAttempt(h.ctx, tx, j, engine.AttemptResult{
+				Outcome: store.OutcomeFailed, ExitCode: 1, Message: "exit status 1",
+			}, runs)
+		}); err != nil {
+			t.Errorf("FinishAttempt：%v", err)
+		}
+	}
+
+	h.dispatch()
+	h.reconcile()
+
+	got := h.job(id)
+	var extURL string
+	if err := h.db.QueryRow(h.ctx, `SELECT coalesce(external_url, '') FROM attempts WHERE id=$1`, got.AttemptID).Scan(&extURL); err != nil {
+		t.Fatal(err)
+	}
+	wantID := "b-" + submitTag
+	wantURL := "https://console.example.com/" + wantID
+	if got.State != store.JobFailed || got.Outcome != string(store.OutcomeFailed) || got.ExternalID != wantID || extURL != wantURL {
+		t.Fatalf("迟到回包应保留 failed 结果并补齐平台标识与链接：state=%s outcome=%s id=%q url=%q，期望 failed/%q/%q",
+			got.State, got.Outcome, got.ExternalID, extURL, wantID, wantURL)
+	}
+}

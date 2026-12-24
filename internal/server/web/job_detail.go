@@ -429,7 +429,7 @@ func (d *Dashboard) jobRerunFor(ctx context.Context, j *cistore.Job, run *cistor
 		return nil, err
 	}
 	if len(pools) > 0 {
-		origins, err := originSkipReasons(ctx, d.db, jobs)
+		origins, err := originJobInfos(ctx, d.db, jobs)
 		if err != nil {
 			return nil, err
 		}
@@ -441,7 +441,7 @@ func (d *Dashboard) jobRerunFor(ctx context.Context, j *cistore.Job, run *cistor
 	return r, nil
 }
 
-func jobRerunRequirements(j *cistore.Job, jobs []*cistore.Job, purged bool, originReasons map[int64]string) []scheduler.NamedRequirement {
+func jobRerunRequirements(j *cistore.Job, jobs []*cistore.Job, purged bool, origins map[int64]originJobInfo) []scheduler.NamedRequirement {
 	down := downstreamIDs(j.ID, jobs)
 	reused := map[int64]bool{}
 	for _, o := range jobs {
@@ -453,7 +453,7 @@ func jobRerunRequirements(j *cistore.Job, jobs []*cistore.Job, purged bool, orig
 		}
 		reused[o.ID] = true
 	}
-	return runnableRerunJobs(jobs, reused, originReasons)
+	return runnableRerunJobs(jobs, reused, origins)
 }
 
 func downstreamIDs(id int64, jobs []*cistore.Job) map[int64]bool {

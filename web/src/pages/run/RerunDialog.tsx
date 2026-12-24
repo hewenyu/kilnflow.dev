@@ -125,14 +125,12 @@ export function RerunButton({ runID, form, current, state }: { runID: number; fo
 /** KeepWorkspace 是重跑对话框中的"失败时保留工作区"（run 和 job 的重跑共用）。 */
 export function KeepWorkspace({ managedOnly = [] }: { managedOnly?: string[] }) {
   const t = useT()
-  const [checked, setChecked] = useState(false)
-  const disabled = managedOnly.length > 0
   return (
-    <FormControl disabled={disabled}>
-      <Checkbox name="keep" checked={!disabled && checked} onChange={(e) => setChecked(e.target.checked)} />
+    <FormControl>
+      <Checkbox name="keep" />
       <FormControl.Label>{t('rerun.keep')}</FormControl.Label>
       <FormControl.Caption>
-        {disabled ? t('rerun.keepManagedOnly', { jobs: managedOnly.join(t('list.enum')) }) : t('rerun.keepHint')}
+        {managedOnly.length > 0 ? t('rerun.keepManagedOnly', { jobs: managedOnly.join(t('list.enum')) }) : t('rerun.keepHint')}
       </FormControl.Caption>
     </FormControl>
   )

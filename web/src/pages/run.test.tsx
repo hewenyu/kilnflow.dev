@@ -119,7 +119,7 @@ describe('run 详情页', () => {
     expect(purged.failed).toContain('2 个已成功的发布 job 沿用上一次的结果，不重新执行。')
   })
 
-  it('仅匹配一次性托管池的重跑禁用"失败时保留工作区"并提示限制，切换模式时随待执行任务更新', async () => {
+  it('仅匹配一次性托管池的重跑提示限制但允许勾选交由提交预检裁决，切换模式时随待执行任务更新', async () => {
     const env = withData(envelope(failedFixture), {
       Form: { ...failedForm, ManagedOnlyFailed: [], ManagedOnlyAll: ['build (linux/amd64)'] },
     })
@@ -128,13 +128,11 @@ describe('run 详情页', () => {
     const dialog = screen.getByRole('dialog')
     const keep = within(dialog).getByRole('checkbox', { name: '失败时保留工作区' })
     expect(keep).toBeEnabled()
-    await userEvent.click(keep)
-    expect(keep).toBeChecked()
+    expect(within(dialog).queryByText(/当前仅匹配一次性托管池/)).not.toBeInTheDocument()
 
     await userEvent.click(within(dialog).getByRole('radio', { name: '全部重跑（可命中缓存）' }))
-    expect(keep).toBeDisabled()
-    expect(keep).not.toBeChecked()
-    expect(within(dialog).getByText(/仅匹配一次性托管池，不支持失败时保留工作区：build \(linux\/amd64\)/)).toBeInTheDocument()
+    expect(keep).toBeEnabled()
+    expect(within(dialog).getByText(/以下 job 当前仅匹配一次性托管池，勾选后若本轮执行它们将在提交时被拒绝：build \(linux\/amd64\)/)).toBeInTheDocument()
   })
 
   it('产物已清理时说明清理时间，重跑对话框也说明无法沿用', async () => {
