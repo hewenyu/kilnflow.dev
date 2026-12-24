@@ -1,12 +1,12 @@
 package planner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"reflect"
+	"strings"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -67,12 +67,19 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 	if !workflow.SecretsNeedRepair(job.Spec) {
 		return nil
 	}
+	run, err := cistore.GetRun(ctx, p.db, job.RunID, false)
+	if err != nil {
+		return err
+	}
+	changed, err := p.varsChangedSince(ctx, run, job)
+	if err != nil {
+		return err
+	}
+	if changed {
+		return fmt.Errorf("job %d 规划后变量有过变更，不写回 secret 名单", job.ID)
+	}
 	pr, ok := cache[job.RunID]
 	if !ok {
-		run, err := cistore.GetRun(ctx, p.db, job.RunID, false)
-		if err != nil {
-			return err
-		}
 		pr, err = p.replan(ctx, run)
 		if err != nil {
 			return err
@@ -104,18 +111,52 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 	return err
 }
 
-func sameSecretDef(saved, fresh workflow.Spec) bool {
-	if !maps.Equal(saved.Env, fresh.Env) || !reflect.DeepEqual(saved.Signing, fresh.Signing) || !reflect.DeepEqual(saved.Release, fresh.Release) {
-		return false
+func (p *Planner) varsChangedSince(ctx context.Context, run *cistore.Run, job *cistore.Job) (bool, error) {
+	repo, err := store.GetRepo(ctx, p.db, run.RepoID)
+	if err != nil {
+		return false, err
 	}
-	if len(saved.Steps) != len(fresh.Steps) {
-		return false
+	rows, err := p.db.Query(ctx, `SELECT change FROM config_versions WHERE owner_id=$1 AND changed_at > $2`, repo.OwnerID, job.CreatedAt)
+	if err != nil {
+		return false, err
 	}
-	for i := range saved.Steps {
-		a, b := saved.Steps[i], fresh.Steps[i]
-		if a.Name != b.Name || a.Run != b.Run || a.Shell != b.Shell || a.WorkingDirectory != b.WorkingDirectory || a.ContinueOnError != b.ContinueOnError || !maps.Equal(a.Env, b.Env) {
-			return false
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return false, err
+		}
+		var change struct {
+			Op    string `json:"op"`
+			Scope string `json:"scope"`
+		}
+		if err := json.Unmarshal(raw, &change); err != nil {
+			return false, err
+		}
+		if change.Op != "variable.set" && change.Op != "variable.delete" {
+			continue
+		}
+		if varScopeAffects(repo, job.Spec.Environment, change.Scope) {
+			return true, nil
 		}
 	}
-	return true
+	return false, rows.Err()
+}
+
+func varScopeAffects(repo *store.Repo, environment, scope string) bool {
+	if strings.EqualFold(scope, repo.Owner) || strings.EqualFold(scope, repo.FullName()) {
+		return true
+	}
+	if environment == "" {
+		return false
+	}
+	return strings.EqualFold(scope, repo.Owner+"/"+environment) || strings.EqualFold(scope, repo.FullName()+"/"+environment)
+}
+
+func sameSecretDef(saved, fresh workflow.Spec) bool {
+	return sameJSON(saved.Env, fresh.Env) && sameJSON(saved.Steps, fresh.Steps) && sameJSON(saved.Signing, fresh.Signing) && sameJSON(saved.Release, fresh.Release)
+}
+
+func sameJSON(a, b any) bool {
+	return bytes.Equal(store.MustJSON(a), store.MustJSON(b))
 }

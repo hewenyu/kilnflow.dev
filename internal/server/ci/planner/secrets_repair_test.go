@@ -130,3 +130,84 @@ jobs:
 		t.Fatalf("另一个 job 没有修好：secrets=%v refs=%q", kept.Secrets, kept.SecretRefs)
 	}
 }
+
+func TestRepairReleaseIgnoresSourcePos(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha := e.commit(map[string]string{wf("rel.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: linux/arm64
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	job := e.jobs(run.ID, 0)["publish"]
+	if job == nil || !slices.Equal(job.Spec.Secrets, []string{"SITE"}) {
+		t.Fatalf("publish secrets = %+v", job)
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["publish"].Spec
+	if !slices.Equal(got.Secrets, []string{"SITE"}) || got.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("发布定义往返后没有修好：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairRefusesSameRenderedBranch(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'ENABLE', 'yes')`, e.repo.ID)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'EXAMPLE', $2)`, e.repo.ID, "${{ secrets.PROD }}")
+	sha := e.commit(map[string]string{wf("branch.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - if: vars.ENABLE == 'yes'
+        run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+      - if: vars.ENABLE != 'yes'
+        run: echo hi
+        env:
+          TOKEN: ${{ vars.EXAMPLE }}
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	if len(job.Spec.Steps) != 1 || job.Spec.Steps[0].Env["TOKEN"] != "${{ secrets.PROD }}" || !slices.Equal(job.Spec.Secrets, []string{"PROD"}) {
+		t.Fatalf("规划结果 steps=%+v secrets=%v", job.Spec.Steps, job.Spec.Secrets)
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`UPDATE variables SET value='no' WHERE scope_kind='repo' AND scope_id=$1 AND name='ENABLE'`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "ENABLE", "value": "no",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("条件步骤换成同样文本后仍写回了名单")
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("同文分支覆盖了旧名单：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+	}
+}

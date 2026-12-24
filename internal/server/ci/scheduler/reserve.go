@@ -223,7 +223,10 @@ func Reserve[T any](ctx context.Context, r *Reserver, t Trigger, after *Cursor, 
 		return res, err
 	}
 	if r.repairSecrets != nil {
-		if err := r.repairSecrets(ctx); err != nil && r.log != nil {
+		rctx, cancel := repairContext(ctx)
+		err := r.repairSecrets(rctx)
+		cancel()
+		if err != nil && r.log != nil {
 			r.log.Error("重新收集旧任务的 secret 引用", "err", err)
 		}
 	}
@@ -233,6 +236,22 @@ func Reserve[T any](ctx context.Context, r *Reserver, t Trigger, after *Cursor, 
 		return reserveTx(ctx, r, tx, t, poolMap(list), after, prepare, &res)
 	})
 	return res, err
+}
+
+// secretRepairBudget 是一次预留里重新收集旧 secret 引用的上限。超时后仍考察其他已就绪的 job。
+const secretRepairBudget = 2 * time.Second
+
+func repairContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	budget := secretRepairBudget
+	if deadline, ok := ctx.Deadline(); ok {
+		if remain := time.Until(deadline); remain < 2*budget {
+			budget = remain / 2
+		}
+	}
+	if budget <= 0 {
+		budget = time.Millisecond
+	}
+	return context.WithTimeout(ctx, budget)
 }
 
 func (r *Reserver) consider(sel *Selector, j *cistore.Job) (bool, error) {
