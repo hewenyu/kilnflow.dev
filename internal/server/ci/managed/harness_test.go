@@ -155,6 +155,19 @@ type credProvider struct {
 
 func (c *credProvider) Account() string { return c.acct }
 
+func (c *credProvider) Submit(ctx context.Context, s Submission) (Submitted, error) {
+	if c.revoked != nil && c.revoked() {
+		if c.onSubmit != nil {
+			c.onSubmit(ctx, s)
+		}
+		c.mu.Lock()
+		c.submits = append(c.submits, s)
+		c.mu.Unlock()
+		return Submitted{}, &RejectedError{Err: errors.New("401 service account key revoked")}
+	}
+	return c.fakeProvider.Submit(ctx, s)
+}
+
 func (c *credProvider) Observe(ctx context.Context, tag, externalID string) (Observation, error) {
 	if c.revoked != nil && c.revoked() {
 		return Observation{}, errors.New("401 service account key revoked")

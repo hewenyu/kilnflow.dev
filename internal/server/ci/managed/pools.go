@@ -212,7 +212,8 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 		}
 		if cred == nil {
 			tag, err := tx.Exec(ctx, `UPDATE ci_managed_pools SET provider=$2, enabled=$3, platforms=$4, capabilities=$5, cpu=$6, memory_bytes=$7,
-				max_concurrent=$8, monthly_minutes=$9, config=$10, paused_until=NULL, last_error='', updated_at=now() WHERE key=$1`,
+				max_concurrent=$8, monthly_minutes=$9, config=$10, paused_until=NULL, last_error='',
+				updated_at=greatest(now(), ci_managed_pools.updated_at + interval '1 microsecond') WHERE key=$1`,
 				p.Key, p.Provider, p.Enabled, p.Platforms, p.Capabilities, p.PerJob.CPU, p.PerJob.Memory, p.MaxConcurrent, p.MonthlyMinutes, p.Config)
 			if err == nil && tag.RowsAffected() == 0 {
 				return fmt.Errorf("%w：新建托管池必须提供凭据", ErrInvalid)
@@ -231,7 +232,7 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 				ON CONFLICT (key) DO UPDATE SET provider=EXCLUDED.provider, enabled=EXCLUDED.enabled, platforms=EXCLUDED.platforms,
 					capabilities=EXCLUDED.capabilities, cpu=EXCLUDED.cpu, memory_bytes=EXCLUDED.memory_bytes, max_concurrent=EXCLUDED.max_concurrent,
 					monthly_minutes=EXCLUDED.monthly_minutes, config=EXCLUDED.config, ciphertext=EXCLUDED.ciphertext, wrapped_dek=EXCLUDED.wrapped_dek,
-					paused_until=NULL, last_error='', updated_at=now()`,
+					paused_until=NULL, last_error='', updated_at=greatest(now(), ci_managed_pools.updated_at + interval '1 microsecond')`,
 				p.Key, p.Provider, p.Enabled, p.Platforms, p.Capabilities, p.PerJob.CPU, p.PerJob.Memory, p.MaxConcurrent, p.MonthlyMinutes, p.Config,
 				sealed.Ciphertext, sealed.WrappedDEK); err != nil {
 				return err

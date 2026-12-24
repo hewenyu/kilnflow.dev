@@ -557,7 +557,7 @@ func (e *Engine) finishState(j *cistore.Job, exec cistore.AttemptExec, res Attem
 	// 提交中或结果未知的托管执行遇到基础设施错误、失联：远端可能已经在执行，不重排，否则会产生第二个远端执行
 	case infra && exec.Managed() && (exec.Phase == cistore.PhaseSubmitting || exec.Phase == cistore.PhaseUnknown):
 		return store.JobRunning, reasonUnknownSubmit
-	case infra && j.Effects && exec.Submitted():
+	case infra && j.Effects && exec.Submitted() && !j.CancelRequested:
 		return store.JobFailed, reasonManagedEffects + "（" + res.ErrClass + "：" + res.Message + "）"
 	}
 	return e.nextState(j, res)

@@ -489,11 +489,13 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 		if err := s.finish(rctx, r, engine.AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: errClassRejected, Message: msg}); err != nil {
 			log.Error("记录提交被拒绝失败，等待对账", "err", err)
 		}
-		if _, err := s.db.Exec(rctx, `UPDATE ci_managed_pools SET paused_until=now()+make_interval(secs => $2), last_error=$3 WHERE key=$1`,
-			p.Key, s.cfg.RejectPause.Seconds(), rejected.Error()); err != nil {
+		tag, err := s.db.Exec(rctx, `UPDATE ci_managed_pools SET paused_until=now()+make_interval(secs => $2), last_error=$3 WHERE key=$1 AND updated_at=$4`,
+			p.Key, s.cfg.RejectPause.Seconds(), rejected.Error(), p.UpdatedAt)
+		if err != nil {
 			log.Error("暂停托管池失败", "err", err)
+			return true
 		}
-		return true
+		return tag.RowsAffected() > 0
 	default:
 		log.Warn("提交结果不明，等待对账（不会重新提交）", "err", err)
 		if err := s.markUnknown(rctx, r); err != nil && !errors.Is(err, engine.ErrStale) {

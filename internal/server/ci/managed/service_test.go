@@ -1136,6 +1136,101 @@ func TestMaxTimeoutBoundary(t *testing.T) {
 	}
 }
 
+// TestCancelledManagedEffectsFinishOrder：已请求取消的托管 effects 任务，不论由 Runner 先上报 infra.runner_shutdown 结束
+// 还是由平台对账 EndCancelled 结束，均收敛为 cancelled，且绝不自动重试。
+func TestCancelledManagedEffectsFinishOrder(t *testing.T) {
+	for _, completeFirst := range []bool{true, false} {
+		name := "对账先结束"
+		if completeFirst {
+			name = "Runner 先上报退出"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.savePool()
+			id := h.addJob(withEffects)
+			h.dispatch()
+			h.start(id)
+			s := h.job(id)
+
+			var runID int64
+			if err := h.db.QueryRow(h.ctx, `SELECT run_id FROM jobs WHERE id=$1`, id).Scan(&runID); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error { return h.eng.CancelRun(h.ctx, tx, runID, store.CancelByUser) }); err != nil {
+				t.Fatal(err)
+			}
+
+			if completeFirst {
+				if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+					runs, err := cistore.LockRunsOfJob(h.ctx, tx, id)
+					if err != nil {
+						return err
+					}
+					j, err := cistore.GetJob(h.ctx, tx, id, true)
+					if err != nil {
+						return err
+					}
+					return h.eng.FinishAttempt(h.ctx, tx, j, engine.AttemptResult{
+						Outcome:  store.OutcomeInfraError,
+						ErrClass: "infra.runner_shutdown",
+						Message:  "Runner 正在退出",
+					}, runs)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			h.prov.set(s.tag(), Observation{State: StateEnded, End: EndCancelled})
+			h.reconcile()
+
+			got := h.job(id)
+			if got.State != store.JobCancelled || got.Attempts != 1 || got.HasToken {
+				t.Fatalf("job = %+v，期望 cancelled、attempts=1 且作废 token", got)
+			}
+		})
+	}
+}
+
+// TestStaleRejectedDoesNotPauseRotatedPool：旧凭据发起 Submit 尚未返回期间管理员轮换了同账号新凭据，
+// 旧提交随后返回的 RejectedError 仍结束并重排该次 attempt，但不能覆盖新配置去暂停池，新凭据可立即提交成功。
+func TestStaleRejectedDoesNotPauseRotatedPool(t *testing.T) {
+	h := newHarness(t)
+	if err := h.svc.Save(h.ctx, pool(), []byte("acct:sa@demo:old")); err != nil {
+		t.Fatal(err)
+	}
+	h.revokeKey("old")
+	id := h.addJob()
+
+	rotated := false
+	h.prov.onSubmit = func(context.Context, Submission) {
+		h.prov.mu.Lock()
+		if rotated {
+			h.prov.mu.Unlock()
+			return
+		}
+		rotated = true
+		h.prov.mu.Unlock()
+		if err := h.svc.Save(h.ctx, pool(), []byte("acct:sa@demo:new")); err != nil {
+			t.Errorf("Submit 在途期间轮换同账号凭据失败：%v", err)
+		}
+	}
+
+	h.dispatch()
+	p, err := GetPool(h.ctx, h.db, testPool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PausedUntil != nil || h.svc.Status(p) != "" {
+		t.Fatalf("旧凭据迟到的拒绝不应暂停已轮换新凭据的池：paused=%v status=%q lastErr=%q", p.PausedUntil, h.svc.Status(p), p.LastError)
+	}
+	if n := h.prov.submitCount(); n != 2 {
+		t.Fatalf("旧提交被拒但不暂停池后，应立即用新凭据重试提交：submits=%d", n)
+	}
+	if got := h.job(id); got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) || got.Attempts != 2 {
+		t.Fatalf("轮换新凭据后 job = %+v，期望 running/queued 且 attempts=2", got)
+	}
+}
+
 // TestDeleteRefusedWhileInFlight：还有没结束的执行时不能删除池（对账需要它的凭据）。
 func TestDeleteRefusedWhileInFlight(t *testing.T) {
 	h := newHarness(t)
