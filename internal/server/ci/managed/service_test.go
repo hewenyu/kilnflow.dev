@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -134,14 +135,22 @@ func TestStartedAttemptIsNotAbsent(t *testing.T) {
 	// 在平台上排队的时间已经超过 job 的时限加余量，这时才开始执行
 	limit := testJobMinutes*time.Minute + defaultTimeoutMargin
 	h.submittedAgo(id, limit+5*time.Minute)
-	started := false
+	startErr := make(chan error, 1)
+	var startOnce sync.Once
 	h.prov.onObserve = func() {
-		if !started {
-			started = true
-			h.start(id)
-		}
+		startOnce.Do(func() {
+			startErr <- h.startErr(id)
+		})
 	}
 	h.reconcile()
+	select {
+	case err := <-startErr:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("Observe 回调没有触发模拟开始执行")
+	}
 	h.reconcile()
 	if got := h.job(id); got.State != store.JobRunning || got.Outcome != "" || got.Attempts != 1 || !h.tokenValid(token) {
 		t.Fatalf("刚开始执行的 attempt 被结束了：%+v", got)
@@ -292,9 +301,18 @@ func TestStartDuringObserveCountsAsRan(t *testing.T) {
 	h.dispatch()
 	s := h.job(id)
 	h.prov.set(s.tag(), Observation{State: StateEnded, End: EndFailed})
-	h.prov.onObserve = func() { h.start(id) }
+	startErr := make(chan error, 1)
+	h.prov.onObserve = func() { startErr <- h.startErr(id) }
 	h.exec(`UPDATE ci_managed_pools SET enabled=false`)
 	h.reconcile()
+	select {
+	case err := <-startErr:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("Observe 回调没有触发模拟开始执行")
+	}
 	if got := h.job(id); got.State != store.JobFailed || got.AttemptID != s.AttemptID || !strings.Contains(got.Reason, "不自动重试") {
 		t.Fatalf("job = %+v，期望 failed（不自动重试）", got)
 	}
@@ -1747,7 +1765,10 @@ func TestLateSubmitResponseBackfillsExternalIDAndURL(t *testing.T) {
 	var submitTag string
 	h.prov.onSubmit = func(_ context.Context, sub Submission) {
 		submitTag = sub.Tag
-		h.start(id)
+		if err := h.startErr(id); err != nil {
+			t.Errorf("开始执行：%v", err)
+			return
+		}
 		if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
 			runs, err := cistore.LockRunsOfJob(h.ctx, tx, id)
 			if err != nil {
@@ -1834,5 +1855,86 @@ func TestProviderInitFailureMarksPoolUnavailableAndReleases(t *testing.T) {
 		if j.State != store.JobPending || j.AttemptCount != 0 {
 			t.Fatalf("job %d 应保持 pending 且 attempt_count=0：state=%s attempts=%d reason=%v", id, j.State, j.AttemptCount, j.Reason)
 		}
+	}
+}
+
+// TestSubmitLockWaitDoesNotConsumeAbsentWindow：提交事务在等池锁期间消耗的时间不能算进平台可见性窗口（submitted_at
+// 必须在拿到锁并写下提交意图时以 clock_timestamp() 记录，而不是用事务开始时的 now()）。
+func TestSubmitLockWaitDoesNotConsumeAbsentWindow(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	h.svc.cfg.AbsentAfter = 500 * time.Millisecond
+
+	id := h.addJob()
+	res, err := scheduler.Reserve(h.ctx, h.svc.reserver, scheduler.Trigger{Managed: &scheduler.ManagedTrigger{Pool: testPool, Max: 1}}, nil, h.svc.prepare)
+	if err != nil || len(res.Claims) != 1 || res.Claims[0].Job.ID != id {
+		t.Fatalf("预留：%v %+v", err, res.Claims)
+	}
+	c := res.Claims[0]
+
+	h.prov.submitErr, h.prov.created, h.prov.hidden = errors.New("连接中断"), true, true
+
+	lockHeld := make(chan struct{})
+	releaseLock := make(chan struct{})
+	lockErr := make(chan error, 1)
+	go func() {
+		lockErr <- h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+			if err := store.LockXact(h.ctx, tx, scheduler.PoolLockKey(testPool)); err != nil {
+				return err
+			}
+			close(lockHeld)
+			<-releaseLock
+			return nil
+		})
+	}()
+	<-lockHeld
+
+	submitDone := make(chan struct{})
+	go func() {
+		defer close(submitDone)
+		h.svc.submit(h.ctx, testPool, scheduler.Reservation{JobID: c.Job.ID, AttemptID: c.AttemptID, Epoch: c.Epoch})
+	}()
+
+	waitDeadline := time.Now().Add(2 * time.Second)
+	waiting := false
+	for time.Now().Before(waitDeadline) {
+		if err := h.db.QueryRow(h.ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_locks
+			WHERE locktype='advisory' AND NOT granted
+			AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+		)`).Scan(&waiting); err != nil {
+			close(releaseLock)
+			<-submitDone
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !waiting {
+		close(releaseLock)
+		<-submitDone
+		t.Fatal("submit 事务未进入等待池锁状态")
+	}
+
+	// 持锁时长超过 AbsentAfter，确保若用 now() 记录 submitted_at 会立即超出可见性窗口
+	time.Sleep(700 * time.Millisecond)
+	close(releaseLock)
+	if err := <-lockErr; err != nil {
+		<-submitDone
+		t.Fatal(err)
+	}
+	<-submitDone
+
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("submitCount = %d，期望 1", n)
+	}
+	token := h.prov.submits[0].Token
+	h.reconcile()
+
+	s := h.job(id)
+	if s.State != store.JobRunning || s.Phase != string(cistore.PhaseUnknown) || s.Outcome != "" || s.Attempts != 1 || !h.tokenValid(token) {
+		t.Fatalf("等锁后首次对账仍在可见性窗口内，不应按不存在结束重排：%+v tokenValid=%v", s, h.tokenValid(token))
 	}
 }

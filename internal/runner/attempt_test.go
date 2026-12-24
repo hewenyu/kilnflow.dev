@@ -255,9 +255,7 @@ func TestRunAttemptBuildkit(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, log := completedJob(fs, 1)
-	if strings.Contains(got.GetMessage()+log, "没有开启") {
-		t.Fatalf("一次性 Runner 拒绝了需要 BuildKit 的 job：%s\n%s", got.GetMessage(), log)
-	}
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
 	if b, err := os.ReadFile(calls); err != nil || !strings.Contains(string(b), buildkit) {
 		t.Fatalf("没有用到 BuildKit 镜像：err=%v\n%s", err, b)
 	}

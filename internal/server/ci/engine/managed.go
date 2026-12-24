@@ -143,7 +143,7 @@ func (e *Engine) MarkSubmitting(ctx context.Context, tx pgx.Tx, jobID, attemptID
 		return err
 	}
 	var pool string
-	err = tx.QueryRow(ctx, `UPDATE attempts SET phase='submitting', token_hash=$3, submit_tag=nullif($4,''), submitted_at=now() WHERE id=$1 AND epoch=$2
+	err = tx.QueryRow(ctx, `UPDATE attempts SET phase='submitting', token_hash=$3, submit_tag=nullif($4,''), submitted_at=clock_timestamp() WHERE id=$1 AND epoch=$2
 		AND managed_pool IS NOT NULL AND phase='reserved' AND outcome IS NULL RETURNING managed_pool`, attemptID, epoch, tokenHash, submitTag).Scan(&pool)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrStale

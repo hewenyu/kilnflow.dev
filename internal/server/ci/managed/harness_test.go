@@ -372,15 +372,23 @@ type jobState struct {
 	HasToken   bool
 }
 
-func (h *harness) job(id int64) jobState {
-	h.t.Helper()
+func (h *harness) jobErr(id int64) (jobState, error) {
 	var s jobState
 	err := h.db.QueryRow(h.ctx, `SELECT j.state, coalesce(j.reason, ''), j.lease_expires_at, j.started_at, (SELECT count(*) FROM attempts WHERE job_id=j.id),
 			a.id, a.epoch, a.phase, coalesce(a.outcome, ''), coalesce(a.error_class, ''), coalesce(a.external_id, ''), coalesce(a.submit_tag, ''), a.token_hash IS NOT NULL
 		FROM jobs j JOIN attempts a ON a.job_id=j.id WHERE j.id=$1 ORDER BY a.id DESC LIMIT 1`, id).
 		Scan(&s.State, &s.Reason, &s.Lease, &s.Started, &s.Attempts, &s.AttemptID, &s.Epoch, &s.Phase, &s.Outcome, &s.ErrClass, &s.ExternalID, &s.SubmitTag, &s.HasToken)
 	if err != nil {
-		h.t.Fatalf("读取 job %d：%v", id, err)
+		return jobState{}, fmt.Errorf("读取 job %d：%w", id, err)
+	}
+	return s, nil
+}
+
+func (h *harness) job(id int64) jobState {
+	h.t.Helper()
+	s, err := h.jobErr(id)
+	if err != nil {
+		h.t.Fatal(err)
 	}
 	return s
 }
@@ -392,12 +400,22 @@ func (s jobState) tag() string {
 	return TagFor(s.AttemptID, s.Epoch)
 }
 
+func (h *harness) startErr(id int64) error {
+	s, err := h.jobErr(id)
+	if err != nil {
+		return err
+	}
+	if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error { return h.eng.MarkStarted(h.ctx, tx, id, s.AttemptID, s.Epoch) }); err != nil {
+		return fmt.Errorf("开始执行：%w", err)
+	}
+	return nil
+}
+
 // start 模拟一次性 Runner 取到任务（StartAttempt）。
 func (h *harness) start(id int64) {
 	h.t.Helper()
-	s := h.job(id)
-	if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error { return h.eng.MarkStarted(h.ctx, tx, id, s.AttemptID, s.Epoch) }); err != nil {
-		h.t.Fatalf("开始执行：%v", err)
+	if err := h.startErr(id); err != nil {
+		h.t.Fatal(err)
 	}
 }
 
