@@ -14,15 +14,16 @@ Status: implemented
 
 新规划的 Spec 带 `secret_refs: effective`，`Secrets` 只含生效引用。领取、独占账本、FetchSecrets 和发布解密只保留这份名单里仍以固定占位符出现的名称。占位符两侧各有一个空格。
 
-旧 Spec 没有这个标记。名单里的名称若已不在生效定义中，直接丢掉。若名称仍以占位符出现，只看最终文本分不清它是仍有效的引用，还是被覆盖的名称又出现在变量文本里。这时按该 run 的 workflow 和当前变量重新展开，只保留重新得到的名称里仍出现在已保存 Spec 中的那些，并写回标记。
+旧 Spec 没有这个标记。名单里的名称若已不在生效定义中，直接丢掉。若名称仍以占位符出现，只看最终文本分不清它是仍有效的引用，还是被覆盖的名称又出现在变量文本里。这时按该 run 的 workflow 和当前变量重新展开。只有重新得到的 env、steps、signing、release 与已保存 Spec 一致时，才只保留新名单里仍出现在已保存 Spec 中的那些名称并写回标记。不一致时不写回。领取和预留跳过仍待重新收集的 job；一个 job 修复失败不挡住其他 job。
 
 ## Alternatives considered
 
 - **只扫描最终字符串。** 落选：变量值可以是 `${{ secrets.EXAMPLE }}`，扫描分不清这是引用还是普通文本。
 - **只信任保存的 `Secrets`。** 落选：旧 Spec 的名单仍含已被覆盖的名称，缺少那个 secret 时 job 仍无法执行。
 - **旧 Spec 也只按最终文本和名单求交。** 落选：被覆盖的名称若又出现在变量文本里，求交会把它当成仍需配置的 secret。
+- **变量已经变化时仍用当前变量的重新展开覆盖名单。** 落选：条件步骤可能被新变量去掉，已保存步骤仍引用的 secret 会被写成空名单并标成生效引用。
 - **扫描时接受占位符两侧的任意空白。** 落选：变量可以把 `${{secrets.EXAMPLE}}` 当作普通文本写入 env。Runner 替换 secret 时也只认固定格式。
 
 ## Consequences
 
-覆盖后不再引用的 secret 不必配置。某个名称若仍被其他 step、signing 或发布字段引用，缺失时仍拒绝。变量里的示例文本不会让 job 被当成引用了 secret，也不会让独占账本和领取得出不同结论。升级前已规划、覆盖后又撞上同名变量文本的任务，领取前按原 workflow 恢复引用。回归测试是 `TestExpandOverrideDropsUnusedSecret`、`TestExpandSpacedLiteralTemplateIsNotSecret`、`TestReferencedSecretsIgnoresStaleList`、`TestRepairLegacyOverrideAndLiteral`、`TestRepairKeepsReferencedSecret`、`TestService_FetchSecrets_overriddenUnused`、`TestService_FetchSecrets_spacedTemplate`、`TestService_FetchSecrets_legacyOverrideLiteral` 和 `TestService_Acquire_exclusiveHostJobLedger`。
+覆盖后不再引用的 secret 不必配置。某个名称若仍被其他 step、signing 或发布字段引用，缺失时仍拒绝。变量里的示例文本不会让 job 被当成引用了 secret，也不会让独占账本和领取得出不同结论。同一 job 已下发同名 secret 时，Runner 仍替换变量文本里的相同占位符。升级前已规划、覆盖后又撞上同名变量文本的任务，领取前按原 workflow 恢复引用。规划后变量变了、已保存定义对不上时，名单保持未修复，这个 job 先不领取。回归测试是 `TestExpandOverrideDropsUnusedSecret`、`TestExpandSpacedLiteralTemplateIsNotSecret`、`TestReferencedSecretsIgnoresStaleList`、`TestRepairLegacyOverrideAndLiteral`、`TestRepairKeepsReferencedSecret`、`TestRepairRefusesChangedVars`、`TestReserveSkipsUnrepairedSecrets`、`TestService_FetchSecrets_overriddenUnused`、`TestService_FetchSecrets_spacedTemplate`、`TestService_FetchSecrets_legacyOverrideLiteral`、`TestService_Acquire_repairFailureKeepsSecretList` 和 `TestService_Acquire_exclusiveHostJobLedger`。

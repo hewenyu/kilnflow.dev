@@ -859,6 +859,28 @@ func TestExecuteSecrets(t *testing.T) {
 	}
 }
 
+func TestExecuteSubstitutesDeliveredSecretInVarText(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	r := newTestRunner(t, fs)
+	const secret = "s3cr3t-value-123"
+	fs.secrets = map[string]string{"TOKEN": secret}
+	job := hostJob(1, &runnerv1.Step{
+		Name: "cmp",
+		Run:  `if [ "$EXAMPLE" = "$REAL" ]; then echo collision; else echo preserved; fi`,
+	})
+	job.Env = map[string]string{"EXAMPLE": "${{ secrets.TOKEN }}", "REAL": "${{ secrets.TOKEN }}"}
+	job.SecretNames = []string{"TOKEN"}
+	got, log := runJob(t, r, fs, job)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+	if !strings.Contains(log, "collision") || strings.Contains(log, "preserved") {
+		t.Fatalf("同名 secret 下发后变量文本没有被替换：\n%s", log)
+	}
+	if strings.Contains(log, secret) {
+		t.Fatalf("日志中出现了 secret：\n%s", log)
+	}
+}
+
 func TestExecuteMissingSecretFails(t *testing.T) {
 	t.Parallel()
 	fs := newFakeServer(t)

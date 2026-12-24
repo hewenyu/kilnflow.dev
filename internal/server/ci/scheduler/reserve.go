@@ -235,6 +235,14 @@ func Reserve[T any](ctx context.Context, r *Reserver, t Trigger, after *Cursor, 
 	return res, err
 }
 
+func (r *Reserver) consider(sel *Selector, j *cistore.Job) (bool, error) {
+	if r.repairSecrets != nil && workflow.SecretsNeedRepair(j.Spec) {
+		sel.Skip[j.ID] = "旧任务的 secret 引用尚未重新收集"
+		return false, nil
+	}
+	return sel.Consider(j)
+}
+
 // pools 读取托管池的快照。Native 领取时托管池只用于等待原因（自有机器总是优先），读取失败不影响 Native 领取。
 func (r *Reserver) pools(ctx context.Context, t Trigger) ([]ManagedPool, error) {
 	if r.managed == nil {
@@ -342,7 +350,7 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t Trigger, po
 			stopped = true
 			break
 		}
-		stop, err := sel.Consider(j)
+		stop, err := r.consider(sel, j)
 		if err != nil {
 			return err
 		}

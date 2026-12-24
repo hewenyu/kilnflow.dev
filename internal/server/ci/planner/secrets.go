@@ -3,7 +3,10 @@ package planner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"reflect"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -39,12 +42,13 @@ func (p *Planner) RepairOpenSecrets(ctx context.Context) error {
 		return err
 	}
 	cache := map[int64]*plannedRun{}
+	var errs []error
 	for _, id := range ids {
 		if err := p.repairJobSecrets(ctx, id, cache); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // RepairJobSecrets 按这个 job 的 workflow 重新收集必需 secret。已经标记为生效引用的 Spec 不动。
@@ -78,23 +82,40 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 	if pr.ConfigError != "" {
 		return fmt.Errorf("重新规划 run %d：%s", job.RunID, pr.ConfigError)
 	}
-	var fresh []string
-	found := false
+	var fresh *workflow.Spec
 	for _, planned := range pr.Jobs {
 		if planned.Key == job.JobKey && planned.Spec != nil {
-			fresh = planned.Spec.Secrets
-			found = true
+			fresh = planned.Spec
 			break
 		}
 	}
-	if !found {
+	if fresh == nil {
 		return fmt.Errorf("重新规划后没有 job %s", job.JobKey)
 	}
+	if !sameSecretDef(job.Spec, *fresh) {
+		return fmt.Errorf("重新规划后 job %s 的定义与已保存的不一致，不写回 secret 名单", job.JobKey)
+	}
 	kept := workflow.ReferencedSecrets(workflow.Spec{
-		Secrets: fresh, Env: job.Spec.Env, Steps: job.Spec.Steps, Signing: job.Spec.Signing, Release: job.Spec.Release,
+		Secrets: fresh.Secrets, Env: job.Spec.Env, Steps: job.Spec.Steps, Signing: job.Spec.Signing, Release: job.Spec.Release,
 	})
 	job.Spec.Secrets = kept
 	job.Spec.SecretRefs = workflow.SecretRefsEffective
 	_, err = p.db.Exec(ctx, `UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
 	return err
+}
+
+func sameSecretDef(saved, fresh workflow.Spec) bool {
+	if !maps.Equal(saved.Env, fresh.Env) || !reflect.DeepEqual(saved.Signing, fresh.Signing) || !reflect.DeepEqual(saved.Release, fresh.Release) {
+		return false
+	}
+	if len(saved.Steps) != len(fresh.Steps) {
+		return false
+	}
+	for i := range saved.Steps {
+		a, b := saved.Steps[i], fresh.Steps[i]
+		if a.Name != b.Name || a.Run != b.Run || a.Shell != b.Shell || a.WorkingDirectory != b.WorkingDirectory || a.ContinueOnError != b.ContinueOnError || !maps.Equal(a.Env, b.Env) {
+			return false
+		}
+	}
+	return true
 }
