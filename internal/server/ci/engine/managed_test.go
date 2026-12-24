@@ -404,3 +404,174 @@ func TestFinishObservedNeedsSubmitted(t *testing.T) {
 		t.Fatalf("预留被结束了：phase=%s outcome=%v", ph, outcome)
 	}
 }
+
+// TestReservedEndClockNotBeforeAttemptStart：外层结束事务先开启、另一事务随后提交预留时，
+// Release 和 cancelReserved 写下的 finished_at 必须使用锁后 clock_timestamp()，不能早于 attempts.started_at；
+// 取消预留时 jobs.finished_at 与 attempts.finished_at 写入同一时刻。
+func TestReservedEndClockNotBeforeAttemptStart(t *testing.T) {
+	t.Parallel()
+	t.Run("Release", func(t *testing.T) {
+		e := newEnv(t)
+		run := e.newRun(runOpts{})
+		id := e.addJob(run, jobOpts{name: "rel"})
+		e.advance(run)
+
+		tx, err := e.db.Begin(e.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(e.ctx) }()
+		// 推进物理时间确保事务起点 now() 严格早于随后在独立事务提交的 attempts.started_at
+		time.Sleep(15 * time.Millisecond)
+		aid := e.reserve(id)
+
+		if _, err := cistore.LockRunsOfJob(e.ctx, tx, id); err != nil {
+			t.Fatal(err)
+		}
+		j, err := cistore.GetJob(e.ctx, tx, id, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.eng.Release(e.ctx, tx, j, "池已停用"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		var startedAt, finishedAt time.Time
+		if err := e.db.QueryRow(e.ctx, `SELECT started_at, finished_at FROM attempts WHERE id=$1`, aid).Scan(&startedAt, &finishedAt); err != nil {
+			t.Fatal(err)
+		}
+		if finishedAt.Before(startedAt) {
+			t.Fatalf("Release 的 attempt 结束时间早于开始时间：finished=%s < started=%s", finishedAt, startedAt)
+		}
+	})
+
+	t.Run("CancelReserved", func(t *testing.T) {
+		e := newEnv(t)
+		run := e.newRun(runOpts{})
+		id := e.addJob(run, jobOpts{name: "cancel"})
+		e.advance(run)
+
+		tx, err := e.db.Begin(e.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(e.ctx) }()
+		time.Sleep(15 * time.Millisecond)
+		aid := e.reserve(id)
+
+		if err := e.eng.CancelRun(e.ctx, tx, run, store.CancelByUser); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		var startedAt, attemptFinished, jobFinished time.Time
+		if err := e.db.QueryRow(e.ctx, `SELECT a.started_at, a.finished_at, j.finished_at
+			FROM jobs j JOIN attempts a ON a.id=$2 WHERE j.id=$1`, id, aid).Scan(&startedAt, &attemptFinished, &jobFinished); err != nil {
+			t.Fatal(err)
+		}
+		if attemptFinished.Before(startedAt) {
+			t.Fatalf("cancelReserved 的 attempt 结束时间早于开始时间：finished=%s < started=%s", attemptFinished, startedAt)
+		}
+		if !jobFinished.Equal(attemptFinished) {
+			t.Fatalf("cancelReserved 的 jobs.finished_at 与 attempts.finished_at 不一致：job=%s attempt=%s", jobFinished, attemptFinished)
+		}
+	})
+}
+
+// TestFinishAdvancesDownstreamTimestamps：同一事务内 FinishAttempt 结束上游并推进下游（入队、跳过或 fail-fast 取消）时，
+// 下游的 queued_at / finished_at 不得早于上游的 finished_at。
+func TestFinishAdvancesDownstreamTimestamps(t *testing.T) {
+	t.Parallel()
+	t.Run("上游成功触发下游入队", func(t *testing.T) {
+		e := newEnv(t)
+		run := e.newRun(runOpts{})
+		parent := e.addJob(run, jobOpts{name: "parent"})
+		child := e.addJob(run, jobOpts{name: "child", needs: []int64{parent}})
+		e.advance(run)
+		e.reserve(parent)
+		p := e.job(parent)
+		e.tx(func(tx pgx.Tx) error { return e.eng.MarkStarted(e.ctx, tx, parent, *p.CurrentAttemptID, p.Epoch) })
+
+		tx, err := e.db.Begin(e.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(e.ctx) }()
+		// 模拟事务开始后经过锁等待，使 now() 明显早于 clock_timestamp()
+		time.Sleep(15 * time.Millisecond)
+		runs, err := cistore.LockRunsOfJob(e.ctx, tx, parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pj, err := cistore.GetJob(e.ctx, tx, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.eng.FinishAttempt(e.ctx, tx, pj, AttemptResult{Outcome: store.OutcomeSucceeded}, runs); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		var parentFinished, childQueued time.Time
+		if err := e.db.QueryRow(e.ctx, `SELECT p.finished_at, c.queued_at FROM jobs p, jobs c WHERE p.id=$1 AND c.id=$2`,
+			parent, child).Scan(&parentFinished, &childQueued); err != nil {
+			t.Fatal(err)
+		}
+		if childQueued.Before(parentFinished) {
+			t.Fatalf("下游入队时间早于上游结束时间：child.queued_at=%s < parent.finished_at=%s", childQueued, parentFinished)
+		}
+	})
+
+	t.Run("上游失败触发下游跳过与 fail-fast 取消", func(t *testing.T) {
+		e := newEnv(t)
+		run := e.newRun(runOpts{})
+		parent := e.addJob(run, jobOpts{key: "m-a", name: "m", matrix: map[string]any{"v": "a"}, spec: workflow.Spec{FailFast: true}})
+		sib := e.addJob(run, jobOpts{key: "m-b", name: "m", matrix: map[string]any{"v": "b"}, spec: workflow.Spec{FailFast: true}})
+		child := e.addJob(run, jobOpts{name: "child", needs: []int64{parent}})
+		e.advance(run)
+		e.reserve(parent)
+		p := e.job(parent)
+		e.tx(func(tx pgx.Tx) error { return e.eng.MarkStarted(e.ctx, tx, parent, *p.CurrentAttemptID, p.Epoch) })
+
+		tx, err := e.db.Begin(e.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(e.ctx) }()
+		time.Sleep(15 * time.Millisecond)
+		runs, err := cistore.LockRunsOfJob(e.ctx, tx, parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pj, err := cistore.GetJob(e.ctx, tx, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.eng.FinishAttempt(e.ctx, tx, pj, AttemptResult{Outcome: store.OutcomeFailed, ExitCode: 1}, runs); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		var parentFinished, childFinished, sibFinished time.Time
+		if err := e.db.QueryRow(e.ctx, `SELECT p.finished_at, c.finished_at, s.finished_at
+			FROM jobs p, jobs c, jobs s WHERE p.id=$1 AND c.id=$2 AND s.id=$3`,
+			parent, child, sib).Scan(&parentFinished, &childFinished, &sibFinished); err != nil {
+			t.Fatal(err)
+		}
+		if childFinished.Before(parentFinished) {
+			t.Fatalf("下游跳过时间早于上游失败时间：child.finished_at=%s < parent.finished_at=%s", childFinished, parentFinished)
+		}
+		if sibFinished.Before(parentFinished) {
+			t.Fatalf("fail-fast 取消时间早于上游失败时间：sib.finished_at=%s < parent.finished_at=%s", sibFinished, parentFinished)
+		}
+	})
+}

@@ -255,7 +255,7 @@ func (e *Engine) MarkPending(ctx context.Context, tx pgx.Tx, j *cistore.Job) err
 	if j.Kind == workflow.JobKindPublish {
 		reason = "等待 Server 执行发布"
 	}
-	if _, err := tx.Exec(ctx, `UPDATE jobs SET state=$3, queued_at=now(), reason=$2 WHERE id=$1`, j.ID, reason, store.JobPending); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE jobs SET state=$3, queued_at=clock_timestamp(), reason=$2 WHERE id=$1`, j.ID, reason, store.JobPending); err != nil {
 		return err
 	}
 	j.State, j.Reason = store.JobPending, &reason
@@ -274,7 +274,7 @@ func (e *Engine) succeedFromJob(ctx context.Context, tx pgx.Tx, j, f *cistore.Jo
 // succeedWith 让 j 不执行、直接沿用 job src 产生的结果 manifest 并置为成功（命中缓存或同 key 合并）。
 func (e *Engine) succeedWith(ctx context.Context, tx pgx.Tx, j *cistore.Job, manifest *string, src int64, reason string) error {
 	if _, err := tx.Exec(ctx, `UPDATE jobs SET state=$5, result_manifest=$2, cached_from_job_id=$3, reason=$4,
-		finished_at=now(), follows_job_id=NULL WHERE id=$1`, j.ID, manifest, src, reason, store.JobSucceeded); err != nil {
+		finished_at=clock_timestamp(), follows_job_id=NULL WHERE id=$1`, j.ID, manifest, src, reason, store.JobSucceeded); err != nil {
 		return err
 	}
 	j.State, j.ResultManifest, j.CachedFrom, j.Reason, j.Follows = store.JobSucceeded, manifest, &src, &reason, nil
@@ -283,7 +283,7 @@ func (e *Engine) succeedWith(ctx context.Context, tx pgx.Tx, j *cistore.Job, man
 
 // SetTerminal 把非 running 的 job 直接置为终态。
 func (e *Engine) SetTerminal(ctx context.Context, tx pgx.Tx, j *cistore.Job, state store.JobState, reason string) error {
-	if _, err := tx.Exec(ctx, `UPDATE jobs SET state=$2, reason=$3, finished_at=now(), lease_expires_at=NULL, follows_job_id=NULL WHERE id=$1`,
+	if _, err := tx.Exec(ctx, `UPDATE jobs SET state=$2, reason=$3, finished_at=clock_timestamp(), lease_expires_at=NULL, follows_job_id=NULL WHERE id=$1`,
 		j.ID, state, reason); err != nil {
 		return err
 	}
@@ -703,7 +703,7 @@ func (e *Engine) advanceAfterFinish(ctx context.Context, tx pgx.Tx, lockedRuns [
 func (e *Engine) cancelJob(ctx context.Context, tx pgx.Tx, j *cistore.Job, reason store.CancelReason) error {
 	switch {
 	case j.State.Queued():
-		if _, err := tx.Exec(ctx, `UPDATE jobs SET state=$4, cancel_reason=$2, reason=$3, finished_at=now(), follows_job_id=NULL WHERE id=$1`,
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET state=$4, cancel_reason=$2, reason=$3, finished_at=clock_timestamp(), follows_job_id=NULL WHERE id=$1`,
 			j.ID, reason, reason.Text(), store.JobCancelled); err != nil {
 			return err
 		}

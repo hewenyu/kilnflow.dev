@@ -2378,6 +2378,95 @@ func TestProviderInitFailureOverridesTransientUnavailable(t *testing.T) {
 	}
 }
 
+// TestShortMaxTimeoutOverridesTransientUnavailable：Provider 正常初始化但平台最长时限不大于余量（0 < limit <= margin）时，
+// 即使叠加暂停或预算耗尽，也必须标记 StructuralUnavailable=true，确保重跑预检不把它当成无限时限的可接单托管池。
+func TestShortMaxTimeoutOverridesTransientUnavailable(t *testing.T) {
+	limits := []struct {
+		name  string
+		limit time.Duration
+	}{
+		{"等于余量", defaultTimeoutMargin},
+		{"小于余量", defaultTimeoutMargin - time.Minute},
+	}
+	transients := []struct {
+		name  string
+		setup func(h *harness)
+	}{
+		{
+			name: "叠加暂停状态",
+			setup: func(h *harness) {
+				h.exec(`UPDATE ci_managed_pools SET paused_until = now() + interval '1 hour', last_error = '429 quota' WHERE key=$1`, testPool)
+			},
+		},
+		{
+			name: "叠加预算耗尽状态",
+			setup: func(h *harness) {
+				h.savePool(func(p *Pool) { p.MonthlyMinutes = 1 })
+				doneID := h.addJob()
+				h.dispatch()
+				h.start(doneID)
+				if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+					runs, err := cistore.LockRunsOfJob(h.ctx, tx, doneID)
+					if err != nil {
+						return err
+					}
+					j, err := cistore.GetJob(h.ctx, tx, doneID, true)
+					if err != nil {
+						return err
+					}
+					return h.eng.FinishAttempt(h.ctx, tx, j, engine.AttemptResult{Outcome: store.OutcomeSucceeded}, runs)
+				}); err != nil {
+					h.t.Fatal(err)
+				}
+				h.exec(`UPDATE attempts
+					SET exec_started_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '1 minute',
+						finished_at = (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '2 minutes'
+					WHERE id=$1`, h.job(doneID).AttemptID)
+			},
+		},
+	}
+	for _, lt := range limits {
+		for _, tr := range transients {
+			t.Run(lt.name+"/"+tr.name, func(t *testing.T) {
+				h := newHarness(t)
+				h.savePool()
+				tr.setup(h)
+
+				h.prov.mu.Lock()
+				h.prov.maxTimeout = lt.limit
+				h.prov.mu.Unlock()
+
+				pools, err := h.svc.Pools(h.ctx)
+				if err != nil || len(pools) != 1 {
+					t.Fatalf("Pools：%v %+v", err, pools)
+				}
+				if !pools[0].StructuralUnavailable || !strings.Contains(pools[0].Unusable(), "平台最长时限") {
+					t.Fatalf("平台时限不足应标记为结构性不可用：structural=%v unusable=%q", pools[0].StructuralUnavailable, pools[0].Unusable())
+				}
+				row, err := GetPool(h.ctx, h.db, testPool)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if status := h.svc.Status(h.ctx, row); status != pools[0].Unusable() {
+					t.Fatalf("Status=%q 与 Unusable=%q 不一致", status, pools[0].Unusable())
+				}
+
+				job := scheduler.NamedRequirement{
+					Name: "normal-oci",
+					Req:  scheduler.RequirementsOf(&cistore.Job{Platform: "linux/amd64", Executor: workflow.ExecutorOCI, Spec: workflow.Spec{CPU: 1, MemoryBytes: gib, TimeoutMinutes: 10}}),
+				}
+				managedOnly, err := scheduler.ManagedOnlyJobs(h.ctx, h.db, pools, []scheduler.NamedRequirement{job})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(managedOnly) != 0 {
+					t.Fatalf("平台时限不足的池不应被静态预检视为可接单：managedOnly=%v", managedOnly)
+				}
+			})
+		}
+	}
+}
+
 // TestRejectedPauseAfterJobLockWait：平台拒提在 finishRejected 写暂停时间前等待 job 行锁时，
 // paused_until 必须在拿齐锁之后按 clock_timestamp() 计算，避免退避时间被等锁耗尽。
 func TestRejectedPauseAfterJobLockWait(t *testing.T) {
@@ -2420,7 +2509,22 @@ func TestRejectedPauseAfterJobLockWait(t *testing.T) {
 		submitDone <- h.svc.submit(h.ctx, testPool, scheduler.Reservation{JobID: c.Job.ID, AttemptID: c.AttemptID, Epoch: c.Epoch})
 	}()
 
-	waitLockHeld(t, lockHeld, releaseLock, lockErr)
+	select {
+	case <-lockHeld:
+	case err := <-lockErr:
+		<-submitDone
+		t.Fatalf("持锁准备失败：%v", err)
+	case paused := <-submitDone:
+		t.Fatalf("submit 在进入 onSubmit 持锁前已提前返回（paused=%v）", paused)
+	case <-time.After(2 * time.Second):
+		close(releaseLock)
+		select {
+		case err := <-lockErr:
+			t.Fatalf("等待持锁就绪超时（lockErr=%v）", err)
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("等待持锁就绪超时（持锁协程未退出）")
+		}
+	}
 
 	waitDeadline := time.Now().Add(2 * time.Second)
 	waiting := false

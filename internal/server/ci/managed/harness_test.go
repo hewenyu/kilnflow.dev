@@ -446,6 +446,11 @@ func waitLockHeld(t *testing.T, lockHeld <-chan struct{}, releaseLock chan struc
 		t.Fatalf("持锁准备失败：%v", err)
 	case <-time.After(2 * time.Second):
 		close(releaseLock)
-		t.Fatalf("等待持锁就绪超时（lockErr=%v）", <-lockErr)
+		select {
+		case err := <-lockErr:
+			t.Fatalf("等待持锁就绪超时（lockErr=%v）", err)
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("等待持锁就绪超时（持锁协程未退出）")
+		}
 	}
 }
