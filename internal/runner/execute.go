@@ -12,7 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"connectrpc.com/connect"
+
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
+
 	"github.com/hewenyu/kilnflow.dev/internal/bytesize"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
@@ -156,7 +159,11 @@ func (e *execution) fetchSecrets(ctx context.Context) error {
 		return runnerkit.Call(ctx, j.r.c, j.r.c.RPC().FetchSecrets, &runnerv1.FetchSecretsRequest{Ref: j.spec.Ref})
 	})
 	if err != nil {
-		return infra(classCredentials, oldServerError(err))
+		err = oldServerError(err)
+		if msg, ok := missingSecretRefusal(err); ok {
+			return userErrorf("%s", msg)
+		}
+		return infra(classCredentials, err)
 	}
 	var missing []string
 	for _, name := range j.spec.SecretNames {
@@ -172,6 +179,18 @@ func (e *execution) fetchSecrets(ctx context.Context) error {
 	}
 	e.secrets = resp.Secrets
 	return nil
+}
+
+func missingSecretRefusal(err error) (string, bool) {
+	var ce *connect.Error
+	if !errors.As(err, &ce) || ce.Code() != connect.CodeFailedPrecondition {
+		return "", false
+	}
+	msg := ce.Message()
+	if strings.HasPrefix(msg, "secret ") && strings.Contains(msg, "没有配置") {
+		return msg, true
+	}
+	return "", false
 }
 
 // fetchSource 拉取源码并检出到工作区（阶段 2）。

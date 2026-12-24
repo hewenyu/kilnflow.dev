@@ -792,6 +792,24 @@ func TestExecuteMissingSecretFails(t *testing.T) {
 	}
 }
 
+// Server 因缺少 secret 拒绝 FetchSecrets 时，job 以 user 失败，不按基础设施错误重试。
+func TestExecuteMissingSecretServerRejects(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	fs.secretsErr = connect.NewError(connect.CodeFailedPrecondition, errors.New("secret TOKEN 没有配置（kiln secret set）"))
+	r := newTestRunner(t, fs)
+	spec := hostJob(1, bash("use", "echo should-not-run"))
+	spec.SecretNames = []string{"TOKEN"}
+	got, log := runJob(t, r, fs, spec)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_FAILED, classUser)
+	if strings.Contains(log, "should-not-run") {
+		t.Errorf("缺少 secret 时步骤仍执行了：\n%s", log)
+	}
+	if !strings.Contains(got.Message, "TOKEN") {
+		t.Errorf("失败说明没有点名缺少的 secret：%q", got.Message)
+	}
+}
+
 // 提交给 Server 的结果说明（会显示在 Dashboard 和 Check Run 中）与日志一样脱敏：错误信息中可能带有命令输出。
 func TestExecuteResultMessageMasked(t *testing.T) {
 	t.Parallel()
@@ -1344,12 +1362,14 @@ func TestExecuteRuntimeDownloadTimeout(t *testing.T) {
 			_, _ = w.Write([]byte(sumHex + "  " + fileName + "\n"))
 		case "/node/v24.24.0/" + fileName:
 			flusher, _ := w.(http.Flusher)
-			n := min(64, len(tarball))
-			if _, err := w.Write(tarball[:n]); err != nil {
-				return
-			}
-			if flusher != nil {
-				flusher.Flush()
+			chunk := bytes.Repeat([]byte("n"), 32<<10)
+			for range 8 {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
 			}
 			<-r.Context().Done()
 		default:
@@ -1386,7 +1406,50 @@ func TestExecuteRuntimeDownloadTimeout(t *testing.T) {
 	if !strings.Contains(log, "尚未安装") || !strings.Contains(log, "已下载") {
 		t.Errorf("日志没有 runtime 准备或下载进度：\n%s", log)
 	}
-	if n := strings.Count(log, "已下载"); n > 3 {
+	if n := strings.Count(log, "已下载"); n > 2 {
 		t.Errorf("下载进度日志没有节流：%d 行\n%s", n, log)
+	}
+}
+
+// 发行包请求已发出、响应头还没到时超时，现场应停在下载阶段。
+func TestExecuteRuntimeDownloadWaitsForHeaders(t *testing.T) {
+	t.Parallel()
+	plat := runnerkit.NativePlatform()
+	arch := runtime.GOARCH
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	np := runtime.GOOS + "-" + arch
+	fileName := "node-v24.24.0-" + np + ".tar.gz"
+	tarball := testNodeTarGz(t, "node-v24.24.0-"+np, "#!/bin/sh\necho slow-node\n")
+	sumBytes := sha256.Sum256(tarball)
+	sumHex := hex.EncodeToString(sumBytes[:])
+	digest := cas.Digest(tarball)
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/node/v24.24.0/SHASUMS256.txt":
+			_, _ = w.Write([]byte(sumHex + "  " + fileName + "\n"))
+		case "/node/v24.24.0/" + fileName:
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mirror.Close)
+
+	fs := newFakeServer(t)
+	r := newTestRunner(t, fs, func(c *Config) {
+		c.RuntimeSources = toolchain.Sources{Node: mirror.URL + "/node"}
+	})
+	spec := hostJob(12, bash("check", "echo should-not-run"))
+	spec.TimeoutSeconds = 2
+	spec.Runtimes = []*runnerv1.RuntimeRef{{Name: "node", Version: "24.24.0", Platform: plat, Digest: digest}}
+	got, log := runJob(t, r, fs, spec)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_TIMED_OUT, classTimeout)
+	if !strings.Contains(got.Message, "下载发行包") || strings.Contains(got.Message, "获取元信息") {
+		t.Errorf("等待响应头时的超时现场应是下载阶段：%s", got.Message)
+	}
+	if !strings.Contains(log, "下载发行包") {
+		t.Errorf("日志没有进入下载阶段：\n%s", log)
 	}
 }

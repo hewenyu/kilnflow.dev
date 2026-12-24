@@ -322,6 +322,7 @@ func readMeta(dir string) (*Meta, error) {
 }
 
 func download(ctx context.Context, sc *sourceScope, rawURL string, w io.Writer) (string, error) {
+	reportInstallProgress(ctx, InstallProgress{Stage: StageDownload})
 	resp, err := sc.httpGet(ctx, rawURL)
 	if err != nil {
 		return "", err
