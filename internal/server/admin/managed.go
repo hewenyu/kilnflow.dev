@@ -101,17 +101,22 @@ func (s *Service) SetManagedPool(ctx context.Context, m *apiv1.ManagedPool, cred
 	if p.Capabilities == nil {
 		p.Capabilities = []string{}
 	}
+	var saved *managed.Pool
 	if err := s.managed.Save(ctx, p, cred, func(tx pgx.Tx) error {
-		return store.Audit(ctx, tx, actor, "managed_pool.set", map[string]any{
+		if err := store.Audit(ctx, tx, actor, "managed_pool.set", map[string]any{
 			"key": p.Key, "provider": p.Provider, "enabled": p.Enabled, "platforms": p.Platforms, "max_concurrent": p.MaxConcurrent,
 			"monthly_minutes": p.MonthlyMinutes, "credential_replaced": cred != nil,
-		})
+		}); err != nil {
+			return err
+		}
+		var err error
+		saved, err = managed.GetPool(ctx, tx, p.Key)
+		return err
 	}); err != nil {
 		return nil, err
 	}
-	saved, err := managed.GetPool(ctx, s.db, p.Key)
-	if err != nil || saved == nil {
-		return nil, err
+	if saved == nil {
+		return nil, nil
 	}
 	return s.managedPoolMsg(saved), nil
 }

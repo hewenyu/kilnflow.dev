@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,9 +29,13 @@ type inflight struct {
 	CancelRequested bool
 }
 
-// Reconcile 用平台的观察推进在途的托管 attempt（只看越过预留、还没有结束的）：补上提交时没拿到的平台标识，把取消传给平台，
-// 结束平台上已经不在执行的。单个 attempt 的失败不影响其他的，下一轮再试。
-func (s *Service) Reconcile(ctx context.Context) error {
+type poolBatch struct {
+	key   string
+	pool  *Pool
+	items []*inflight
+}
+
+func (s *Service) loadInflightPools(ctx context.Context) ([]poolBatch, error) {
 	rows, err := s.db.Query(ctx, `SELECT a.job_id, a.id, a.epoch, a.managed_pool, a.phase, coalesce(a.external_id, ''), coalesce(a.submit_tag, ''),
 			coalesce(extract(epoch FROM now() - a.submitted_at), 0)::float8,
 			CASE WHEN (j.spec->>'timeout_minutes')::int > 0 THEN (j.spec->>'timeout_minutes')::int ELSE $3 END, j.cancel_requested
@@ -38,7 +43,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		WHERE a.managed_pool IS NOT NULL AND a.outcome IS NULL AND a.phase <> $1 AND j.state=$2 ORDER BY a.id`,
 		cistore.PhaseReserved, store.JobRunning, workflow.DefaultTimeoutMinutes)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (*inflight, error) {
 		var a inflight
@@ -49,25 +54,118 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		return &a, err
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	pools := map[string]*Pool{}
+	var batches []poolBatch
+	idx := map[string]int{}
 	for _, a := range list {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		p, ok := pools[a.Pool]
+		i, ok := idx[a.Pool]
 		if !ok {
-			if p, err = GetPool(ctx, s.db, a.Pool); err != nil {
-				return err
+			p, err := GetPool(ctx, s.db, a.Pool)
+			if err != nil {
+				return nil, err
 			}
-			pools[a.Pool] = p
+			i = len(batches)
+			idx[a.Pool] = i
+			batches = append(batches, poolBatch{key: a.Pool, pool: p})
 		}
-		if err := s.reconcileOne(ctx, p, a); err != nil {
+		batches[i].items = append(batches[i].items, a)
+	}
+	return batches, nil
+}
+
+func (s *Service) tryStartPoolReconcile(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reconciling[key] {
+		return false
+	}
+	s.reconciling[key] = true
+	return true
+}
+
+func (s *Service) endPoolReconcile(key string) {
+	s.mu.Lock()
+	delete(s.reconciling, key)
+	s.mu.Unlock()
+}
+
+func (s *Service) reconcilePool(ctx context.Context, b poolBatch) {
+	for _, a := range b.items {
+		if ctx.Err() != nil {
+			return
+		}
+		rctx, cancel := context.WithTimeout(ctx, defaultReconcileTimeout)
+		err := s.reconcileOne(rctx, b.pool, a)
+		cancel()
+		if err != nil && ctx.Err() == nil {
 			s.log.Warn("托管执行对账失败，下一轮再试", "pool", a.Pool, "job", a.JobID, "attempt", a.AttemptID, "err", err)
 		}
 	}
+}
+
+// reconcileAsync 按池异步触发一轮有界并发对账，跳过当前已在对账中的池，避免单个慢池阻塞其他池的周期对账与取消。
+func (s *Service) reconcileAsync(ctx context.Context, wg *sync.WaitGroup, sem chan struct{}) error {
+	batches, err := s.loadInflightPools(ctx)
+	if err != nil {
+		return err
+	}
+	for _, b := range batches {
+		if !s.tryStartPoolReconcile(b.key) {
+			continue
+		}
+		select {
+		case sem <- struct{}{}:
+		default:
+			s.endPoolReconcile(b.key)
+			continue
+		}
+		wg.Go(func() {
+			defer func() {
+				<-sem
+				s.endPoolReconcile(b.key)
+			}()
+			s.reconcilePool(ctx, b)
+		})
+	}
 	return nil
+}
+
+// Reconcile 用平台的观察推进在途的托管 attempt（只看越过预留、还没有结束的）：补上提交时没拿到的平台标识，把取消传给平台，
+// 结束平台上已经不在执行的。不同池按有界并发隔离对账，单个池或 attempt 的慢查询/失败不影响其他的。
+func (s *Service) Reconcile(ctx context.Context) error {
+	batches, err := s.loadInflightPools(ctx)
+	if err != nil {
+		return err
+	}
+	if len(batches) == 0 {
+		return nil
+	}
+	sem := make(chan struct{}, maxReconcilePools)
+	var wg sync.WaitGroup
+	for _, b := range batches {
+		if ctx.Err() != nil {
+			break
+		}
+		if !s.tryStartPoolReconcile(b.key) {
+			continue
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			s.endPoolReconcile(b.key)
+			continue
+		}
+		wg.Go(func() {
+			defer func() {
+				<-sem
+				s.endPoolReconcile(b.key)
+			}()
+			s.reconcilePool(ctx, b)
+		})
+	}
+	wg.Wait()
+	return ctx.Err()
 }
 
 func (s *Service) reconcileOne(ctx context.Context, p *Pool, a *inflight) error {

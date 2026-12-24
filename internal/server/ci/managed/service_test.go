@@ -1357,6 +1357,76 @@ func TestDispatchFairnessAcrossPools(t *testing.T) {
 	}
 }
 
+// TestReconcileSlowPoolDoesNotBlockOtherPool：一个池的 Observe 阻塞跨过对账周期时，其他健康池仍按周期执行取消与终态确认，
+// 且慢池本身不会发生并发重入。
+func TestReconcileSlowPoolDoesNotBlockOtherPool(t *testing.T) {
+	h := newHarness(t)
+	h.savePool(func(p *Pool) { p.Key = "a-slow" })
+	h.savePool(func(p *Pool) {
+		p.Key = "b-fast"
+		p.Config = []byte(`{"project":"` + testNextProject + `"}`)
+	})
+
+	h.addJob(func(s *workflow.Spec) { s.Pool = "a-slow" })
+	second := h.addJob(func(s *workflow.Spec) { s.Pool = "b-fast" })
+	h.dispatch()
+
+	slowEntered := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	var slowCalls atomic.Int32
+	h.prov.onObserve = func() {
+		if slowCalls.Add(1) == 1 {
+			close(slowEntered)
+		}
+		<-releaseSlow
+	}
+
+	h.svc.cfg.ReconcileInterval = 20 * time.Millisecond
+	ctx, cancel := context.WithCancel(h.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.svc.runReconcile(ctx)
+	}()
+
+	select {
+	case <-slowEntered:
+	case <-time.After(2 * time.Second):
+		close(releaseSlow)
+		cancel()
+		<-done
+		t.Fatal("慢池没有进入 Observe")
+	}
+
+	// 在慢池持续阻塞期间给健康池写入取消并置平台终态，确认后续对账周期仍能取消并收敛健康池
+	h.exec(`UPDATE jobs SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, second, store.CancelByUser)
+	h.next.set(h.job(second).tag(), Observation{State: StateEnded, End: EndCancelled})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if h.job(second).State == store.JobCancelled {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	gotSecond := h.job(second)
+	slowCountWhileBlocked := slowCalls.Load()
+	h.next.mu.Lock()
+	fastCancels := len(h.next.cancels)
+	h.next.mu.Unlock()
+
+	close(releaseSlow)
+	cancel()
+	<-done
+
+	if gotSecond.State != store.JobCancelled || fastCancels == 0 {
+		t.Fatalf("慢池阻塞了健康池取消与收敛：state=%s fastCancels=%d", gotSecond.State, fastCancels)
+	}
+	if slowCountWhileBlocked != 1 {
+		t.Fatalf("慢池在对账未结束前被并发重入：calls=%d", slowCountWhileBlocked)
+	}
+}
+
 // TestDeleteRefusedWhileInFlight：还有没结束的执行时不能删除池（对账需要它的凭据）。
 func TestDeleteRefusedWhileInFlight(t *testing.T) {
 	h := newHarness(t)

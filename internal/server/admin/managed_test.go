@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -196,4 +197,31 @@ func TestManagedPoolAuditAtomic(t *testing.T) {
 			t.Fatalf("审计失败后池不应被删除：pools=%+v err=%v", pools, err)
 		}
 	})
+}
+
+func TestManagedPoolSetReturnsCommittedSnapshot(t *testing.T) {
+	e := newEnv(t)
+	e.withManaged()
+
+	// 并发保存与删除同一个空闲池：每次成功的 SetManagedPool 都应返回当次事务写入的完整非空快照
+	const rounds = 20
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range rounds * 2 {
+			_ = e.svc.DeleteManagedPool(e.ctx, "cloud", "bob")
+			time.Sleep(time.Millisecond)
+		}
+	})
+	for i := range rounds {
+		m := poolMsg()
+		m.MaxConcurrent = int32(i + 1)
+		got, err := e.svc.SetManagedPool(e.ctx, m, []byte("cred"), "alice")
+		if err != nil {
+			t.Fatalf("第 %d 轮 SetManagedPool：%v", i, err)
+		}
+		if got == nil || got.Key != "cloud" || got.Provider != testPoolProvider || got.MaxConcurrent != m.MaxConcurrent {
+			t.Fatalf("第 %d 轮返回了缺失或错配的池快照：got=%+v wantMax=%d", i, got, m.MaxConcurrent)
+		}
+	}
+	wg.Wait()
 }

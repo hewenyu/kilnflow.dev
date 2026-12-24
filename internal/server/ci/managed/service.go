@@ -23,8 +23,13 @@ import (
 )
 
 const (
+	// defaultReconcileInterval 是托管执行对账的周期。
 	defaultReconcileInterval = 15 * time.Second
-	defaultSubmitTimeout     = 30 * time.Second
+	// defaultReconcileTimeout 是单次对账（Cancel + Observe）的总时限，防止单个故障平台请求无限期挂死。
+	defaultReconcileTimeout = 30 * time.Second
+	// maxReconcilePools 是并发对账的最大托管池数。
+	maxReconcilePools    = 8
+	defaultSubmitTimeout = 30 * time.Second
 	// defaultAbsentAfter 是提交之后平台上多久查不到这次执行，才认定它不存在。
 	defaultAbsentAfter = 5 * time.Minute
 	// defaultRejectPause 是平台拒绝一次提交之后，池暂停派发的时间。
@@ -82,8 +87,9 @@ type Service struct {
 	reserver *scheduler.Reserver
 	prepare  scheduler.Prepare[struct{}]
 
-	mu        sync.Mutex
-	providers map[string]cachedProvider
+	mu          sync.Mutex
+	providers   map[string]cachedProvider
+	reconciling map[string]bool
 }
 
 type cachedProvider struct {
@@ -107,7 +113,7 @@ func New(cfg Config, d Deps) *Service {
 	def(&cfg.TimeoutMargin, defaultTimeoutMargin)
 	return &Service{
 		cfg: cfg, db: d.DB, engine: d.Engine, factories: d.Providers, hub: d.Hub, log: d.Log,
-		providers: map[string]cachedProvider{},
+		providers: map[string]cachedProvider{}, reconciling: map[string]bool{},
 	}
 }
 
@@ -297,12 +303,15 @@ func (s *Service) runDispatch(ctx context.Context) {
 func (s *Service) runReconcile(ctx context.Context) {
 	tick := time.NewTicker(s.cfg.ReconcileInterval)
 	defer tick.Stop()
+	sem := make(chan struct{}, maxReconcilePools)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if err := s.Reconcile(ctx); err != nil && ctx.Err() == nil {
+			if err := s.reconcileAsync(ctx, &wg, sem); err != nil && ctx.Err() == nil {
 				s.log.Error("托管执行对账失败", "err", err)
 			}
 		}
