@@ -1,7 +1,10 @@
 -- 托管执行的 Provider 契约（docs/spec/11-ci-managed.md）：托管池的配置，以及托管 attempt 提交到外部平台之后的记录。
 -- attempts.managed_pool 不加外键：删除池之后历史 attempt 仍显示它当时的 key。
+CREATE SEQUENCE ci_managed_pools_version_seq;
+
 CREATE TABLE ci_managed_pools (
   key             text PRIMARY KEY CHECK (key ~ '^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$'),
+  version         bigint NOT NULL DEFAULT nextval('ci_managed_pools_version_seq'),
   provider        text NOT NULL,
   enabled         boolean NOT NULL DEFAULT true,
   platforms       text[] NOT NULL CHECK (cardinality(platforms) > 0),

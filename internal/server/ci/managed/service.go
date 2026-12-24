@@ -89,21 +89,26 @@ type Service struct {
 	prepare  scheduler.Prepare[struct{}]
 
 	mu          sync.Mutex
-	cacheGen    uint64
 	providers   map[string]cachedProvider
 	localPauses map[string]localPause
+	inflight    map[string]map[*cacheTicket]struct{}
 	reconciling map[string]bool
 }
 
 type cachedProvider struct {
-	updatedAt time.Time
-	p         Provider
+	version int64
+	p       Provider
 }
 
 type localPause struct {
-	updatedAt time.Time
-	until     time.Time
-	reason    string
+	version int64
+	until   time.Time
+	reason  string
+}
+
+type cacheTicket struct {
+	version int64
+	stale   bool
 }
 
 var _ scheduler.ManagedSource = (*Service)(nil)
@@ -123,7 +128,8 @@ func New(cfg Config, d Deps) *Service {
 	def(&cfg.TimeoutMargin, defaultTimeoutMargin)
 	return &Service{
 		cfg: cfg, db: d.DB, engine: d.Engine, factories: d.Providers, hub: d.Hub, log: d.Log,
-		providers: map[string]cachedProvider{}, localPauses: map[string]localPause{}, reconciling: map[string]bool{},
+		providers: map[string]cachedProvider{}, localPauses: map[string]localPause{},
+		inflight: map[string]map[*cacheTicket]struct{}{}, reconciling: map[string]bool{},
 	}
 }
 
@@ -150,36 +156,43 @@ func (s *Service) Pools(ctx context.Context) ([]scheduler.ManagedPool, error) {
 	return out, nil
 }
 
-func (s *Service) currentCacheGen() uint64 {
+func (s *Service) beginVersionOp(key string, version int64) *cacheTicket {
+	t := &cacheTicket{version: version}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.cacheGen
+	set := s.inflight[key]
+	if set == nil {
+		set = map[*cacheTicket]struct{}{}
+		s.inflight[key] = set
+	}
+	set[t] = struct{}{}
+	s.mu.Unlock()
+	return t
 }
 
-func (s *Service) setLocalPauseIfCurrent(ctx context.Context, key string, updatedAt time.Time, startGen uint64, until time.Time, reason string) {
-	s.mu.Lock()
-	curGen := s.cacheGen
-	if curGen == startGen {
-		if cur, ok := s.localPauses[key]; !ok || !cur.updatedAt.After(updatedAt) {
-			s.localPauses[key] = localPause{updatedAt: updatedAt, until: until, reason: reason}
-		}
-		s.mu.Unlock()
+func (s *Service) endVersionOp(key string, t *cacheTicket) {
+	if t == nil {
 		return
 	}
+	s.mu.Lock()
+	if set := s.inflight[key]; set != nil {
+		delete(set, t)
+		if len(set) == 0 {
+			delete(s.inflight, key)
+		}
+	}
 	s.mu.Unlock()
+}
 
-	// 提交之后发生过池配置变更：确认该版本仍是数据库当前版本再写本地暂停，避免已替换/已删除版本迟到回写。
-	var dbUpdatedAt time.Time
-	if err := s.db.QueryRow(ctx, `SELECT updated_at FROM ci_managed_pools WHERE key=$1`, key).Scan(&dbUpdatedAt); err != nil || !dbUpdatedAt.Equal(updatedAt) {
-		return
-	}
+func (s *Service) setLocalPauseIfActive(key string, version int64, ticket *cacheTicket, until time.Time, reason string) bool {
 	s.mu.Lock()
-	if s.cacheGen == curGen {
-		if cur, ok := s.localPauses[key]; !ok || !cur.updatedAt.After(updatedAt) {
-			s.localPauses[key] = localPause{updatedAt: updatedAt, until: until, reason: reason}
-		}
+	defer s.mu.Unlock()
+	if ticket == nil || ticket.stale {
+		return false
 	}
-	s.mu.Unlock()
+	if cur, ok := s.localPauses[key]; !ok || cur.version <= version {
+		s.localPauses[key] = localPause{version: version, until: until, reason: reason}
+	}
+	return true
 }
 
 func (s *Service) pruneExpiredLocalPauses(now time.Time) {
@@ -192,26 +205,31 @@ func (s *Service) pruneExpiredLocalPauses(now time.Time) {
 	s.mu.Unlock()
 }
 
-func (s *Service) clearLocalPause(key string, updatedAt time.Time) {
-	if updatedAt.IsZero() {
+func (s *Service) clearLocalPause(key string, version int64) {
+	if version <= 0 {
 		return
 	}
 	s.mu.Lock()
-	if cur, ok := s.localPauses[key]; ok && !cur.updatedAt.After(updatedAt) {
+	if cur, ok := s.localPauses[key]; ok && cur.version <= version {
 		delete(s.localPauses, key)
 	}
 	s.mu.Unlock()
 }
 
-func (s *Service) clearPoolVersion(key string, updatedAt time.Time) {
+func (s *Service) clearPoolVersion(key string, oldVersion int64) {
+	if oldVersion <= 0 {
+		return
+	}
 	s.mu.Lock()
-	s.cacheGen++
-	if !updatedAt.IsZero() {
-		if cur, ok := s.providers[key]; ok && !cur.updatedAt.After(updatedAt) {
-			delete(s.providers, key)
-		}
-		if cur, ok := s.localPauses[key]; ok && !cur.updatedAt.After(updatedAt) {
-			delete(s.localPauses, key)
+	if cur, ok := s.providers[key]; ok && cur.version <= oldVersion {
+		delete(s.providers, key)
+	}
+	if cur, ok := s.localPauses[key]; ok && cur.version <= oldVersion {
+		delete(s.localPauses, key)
+	}
+	for t := range s.inflight[key] {
+		if t.version <= oldVersion {
+			t.stale = true
 		}
 	}
 	s.mu.Unlock()
@@ -227,7 +245,7 @@ func (s *Service) withLocalPause(p *Pool, now time.Time) *Pool {
 		ok = false
 	}
 	s.mu.Unlock()
-	if !ok || !lp.updatedAt.Equal(p.UpdatedAt) || (p.PausedUntil != nil && !lp.until.After(*p.PausedUntil)) {
+	if !ok || lp.version != p.Version || (p.PausedUntil != nil && !lp.until.After(*p.PausedUntil)) {
 		return p
 	}
 	cp := *p
@@ -310,22 +328,22 @@ func (s *Service) Save(ctx context.Context, p *Pool, cred []byte, hooks ...func(
 		}
 		return oldProv.Account() == newAcct
 	}
-	oldUpdatedAt, err := savePool(ctx, s.db, s.cfg.MasterKey, p, cred, sameAccount, hooks...)
+	oldVersion, err := savePool(ctx, s.db, s.cfg.MasterKey, p, cred, sameAccount, hooks...)
 	if err != nil {
 		return err
 	}
-	s.clearPoolVersion(p.Key, oldUpdatedAt)
+	s.clearPoolVersion(p.Key, oldVersion)
 	s.hub.All()
 	return nil
 }
 
 // Delete 删除一个池；还有没结束的执行时返回 ErrInUse。hooks 在同一事务提交前执行。
 func (s *Service) Delete(ctx context.Context, key string, hooks ...func(pgx.Tx) error) error {
-	oldUpdatedAt, err := deletePool(ctx, s.db, key, hooks...)
+	oldVersion, err := deletePool(ctx, s.db, key, hooks...)
 	if err != nil {
 		return err
 	}
-	s.clearPoolVersion(key, oldUpdatedAt)
+	s.clearPoolVersion(key, oldVersion)
 	return nil
 }
 
@@ -335,21 +353,22 @@ func (s *Service) provider(ctx context.Context, p *Pool) (Provider, error) {
 }
 
 func (s *Service) providerWith(ctx context.Context, q store.Querier, p *Pool, cacheProvider bool) (Provider, error) {
-	var gen uint64
+	var ticket *cacheTicket
 	if cacheProvider {
 		s.mu.Lock()
-		gen = s.cacheGen
 		c, ok := s.providers[p.Key]
 		s.mu.Unlock()
-		if ok && c.updatedAt.Equal(p.UpdatedAt) {
+		if ok && c.version == p.Version {
 			return c.p, nil
 		}
+		ticket = s.beginVersionOp(p.Key, p.Version)
+		defer s.endVersionOp(p.Key, ticket)
 	}
 	f, ok := s.factories[p.Provider]
 	if !ok {
 		return nil, fmt.Errorf("这个 Server 不支持 Provider %s", p.Provider)
 	}
-	cred, dbUpdatedAt, err := credentialWithVersion(ctx, q, s.cfg.MasterKey, p.Key)
+	cred, dbVersion, err := credentialWithVersion(ctx, q, s.cfg.MasterKey, p.Key)
 	if err != nil {
 		return nil, fmt.Errorf("读取托管池 %s 的凭据：%w", p.Key, err)
 	}
@@ -357,11 +376,11 @@ func (s *Service) providerWith(ctx context.Context, q store.Querier, p *Pool, ca
 	if err != nil {
 		return nil, fmt.Errorf("托管池 %s 的配置：%w", p.Key, err)
 	}
-	if cacheProvider && dbUpdatedAt.Equal(p.UpdatedAt) {
+	if cacheProvider && dbVersion == p.Version {
 		s.mu.Lock()
-		if s.cacheGen == gen {
-			if cur, ok := s.providers[p.Key]; !ok || !cur.updatedAt.After(p.UpdatedAt) {
-				s.providers[p.Key] = cachedProvider{updatedAt: p.UpdatedAt, p: prov}
+		if ticket != nil && !ticket.stale {
+			if cur, ok := s.providers[p.Key]; !ok || cur.version <= p.Version {
+				s.providers[p.Key] = cachedProvider{version: p.Version, p: prov}
 			}
 		}
 		s.mu.Unlock()
@@ -547,10 +566,19 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 		p       *Pool
 		// released 非空时预留已撤销，内容是原因。
 		released string
-		startGen uint64
+		ticket   *cacheTicket
 	)
+	defer func() {
+		if ticket != nil {
+			s.endVersionOp(key, ticket)
+		}
+	}()
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		released = ""
+		if ticket != nil {
+			s.endVersionOp(key, ticket)
+			ticket = nil
+		}
 		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(key)); err != nil {
 			return err
 		}
@@ -582,8 +610,11 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 			minutes = workflow.DefaultTimeoutMinutes
 		}
 		timeout = time.Duration(minutes)*time.Minute + s.cfg.TimeoutMargin
-		startGen = s.currentCacheGen()
-		return s.engine.MarkSubmitting(ctx, tx, r.JobID, r.AttemptID, r.Epoch, hash, tag)
+		if err := s.engine.MarkSubmitting(ctx, tx, r.JobID, r.AttemptID, r.Epoch, hash, tag); err != nil {
+			return err
+		}
+		ticket = s.beginVersionOp(key, p.Version)
+		return nil
 	})
 	if errors.Is(err, engine.ErrStale) {
 		return false
@@ -642,10 +673,13 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 		log.Warn("平台拒绝了提交，暂停这个池", "err", err, "pause", s.cfg.RejectPause)
 		paused, err := s.finishRejected(rctx, p, r, rejected)
 		if err != nil {
-			s.setLocalPauseIfCurrent(rctx, p.Key, p.UpdatedAt, startGen, time.Now().Add(s.cfg.RejectPause), rejected.Error())
-			log.Error("记录提交被拒绝并暂停托管池失败，已在本地暂停该版本池并等待对账", "err", err)
+			if s.setLocalPauseIfActive(p.Key, p.Version, ticket, time.Now().Add(s.cfg.RejectPause), rejected.Error()) {
+				log.Error("记录提交被拒绝并暂停托管池失败，已在本地暂停该版本池并等待对账", "err", err)
+			} else {
+				log.Error("记录提交被拒绝并暂停托管池失败，该池版本已更新或删除，等待对账", "err", err)
+			}
 		} else {
-			s.clearLocalPause(p.Key, p.UpdatedAt)
+			s.clearLocalPause(p.Key, p.Version)
 		}
 		return paused
 	default:
@@ -689,8 +723,8 @@ func (s *Service) finishRejected(ctx context.Context, p *Pool, r scheduler.Reser
 				finished = true
 			}
 		}
-		tag, err := tx.Exec(ctx, `UPDATE ci_managed_pools SET paused_until=clock_timestamp()+make_interval(secs => $2), last_error=$3 WHERE key=$1 AND updated_at=$4`,
-			p.Key, s.cfg.RejectPause.Seconds(), rejected.Error(), p.UpdatedAt)
+		tag, err := tx.Exec(ctx, `UPDATE ci_managed_pools SET paused_until=clock_timestamp()+make_interval(secs => $2), last_error=$3 WHERE key=$1 AND version=$4`,
+			p.Key, s.cfg.RejectPause.Seconds(), rejected.Error(), p.Version)
 		if err != nil {
 			return err
 		}

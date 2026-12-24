@@ -24,6 +24,7 @@ import (
 // Pool 是一个托管池的配置。Key 同时是 job 的 pool: 能指向的名称和 attempts.managed_pool 记录的标识。
 type Pool struct {
 	Key      string
+	Version  int64
 	Provider string
 	Enabled  bool
 	// Platforms 只能是 linux 平台：托管 job 在容器中执行（oci executor）。
@@ -61,7 +62,7 @@ var (
 const (
 	linuxPrefix      = "linux/"
 	secondsPerMinute = 60
-	poolCols         = `p.key, p.provider, p.enabled, p.platforms, p.capabilities, p.cpu, p.memory_bytes, p.max_concurrent, p.monthly_minutes,
+	poolCols         = `p.key, p.version, p.provider, p.enabled, p.platforms, p.capabilities, p.cpu, p.memory_bytes, p.max_concurrent, p.monthly_minutes,
 		p.config, p.paused_until, p.last_error, p.updated_at,
 		coalesce((SELECT sum(greatest(0, extract(epoch FROM coalesce(a.finished_at, m.now_ts) - greatest(a.exec_started_at, m.start))))
 			FROM attempts a, (SELECT ts AS now_ts, date_trunc('month', ts AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start FROM (SELECT clock_timestamp() AS ts) t) m
@@ -70,7 +71,7 @@ const (
 
 func scanPool(row pgx.Row) (*Pool, error) {
 	var p Pool
-	err := row.Scan(&p.Key, &p.Provider, &p.Enabled, &p.Platforms, &p.Capabilities, &p.PerJob.CPU, &p.PerJob.Memory, &p.MaxConcurrent,
+	err := row.Scan(&p.Key, &p.Version, &p.Provider, &p.Enabled, &p.Platforms, &p.Capabilities, &p.PerJob.CPU, &p.PerJob.Memory, &p.MaxConcurrent,
 		&p.MonthlyMinutes, &p.Config, &p.PausedUntil, &p.LastError, &p.UpdatedAt, &p.UsedSeconds)
 	return &p, err
 }
@@ -174,12 +175,12 @@ func (p *Pool) snapshot(known bool, now time.Time) scheduler.ManagedPool {
 	}
 }
 
-// savePool 写入池并返回被替换的旧版本 updated_at（新建时为零值）；credential 为 nil 时保留已有的凭据（新建时必须给）。
+// savePool 写入池并返回被替换的旧版本号（新建时为 0）；credential 为 nil 时保留已有的凭据（新建时必须给）。
 // 池有已经提交、还没结束的执行时，Provider 和配置不能改（对账要用提交时的目标去平台上找它们）；凭据只有在同一账号轮换
 // （sameAccount 返回真）或原样不变时才允许更新，以便旧凭据失效后恢复对账。其他字段可以改。hooks 在同一事务提交前执行。
-func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred []byte, sameAccount func(provider string, config json.RawMessage, oldCred []byte) bool, hooks ...func(pgx.Tx) error) (oldUpdatedAt time.Time, err error) {
+func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred []byte, sameAccount func(provider string, config json.RawMessage, oldCred []byte) bool, hooks ...func(pgx.Tx) error) (oldVersion int64, err error) {
 	err = db.Tx(ctx, func(tx pgx.Tx) error {
-		oldUpdatedAt = time.Time{}
+		oldVersion = 0
 		writeCred := cred
 		// 与预留、删除互斥：检查之后不会有新的预留用旧配置提交
 		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(p.Key)); err != nil {
@@ -192,11 +193,11 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 			relocated   bool
 			submitted   bool
 		)
-		err := tx.QueryRow(ctx, `SELECT p.provider, p.config, p.ciphertext, p.wrapped_dek, p.updated_at,
+		err := tx.QueryRow(ctx, `SELECT p.provider, p.config, p.ciphertext, p.wrapped_dek, p.version,
 				p.provider <> $2 OR p.config <> $3::jsonb,
 				EXISTS (SELECT 1 FROM attempts a WHERE a.managed_pool=p.key AND a.outcome IS NULL AND a.phase <> $4)
 			FROM ci_managed_pools p WHERE p.key=$1`, p.Key, p.Provider, p.Config, cistore.PhaseReserved).
-			Scan(&oldProvider, &oldConfig, &oldSealed.Ciphertext, &oldSealed.WrappedDEK, &oldUpdatedAt, &relocated, &submitted)
+			Scan(&oldProvider, &oldConfig, &oldSealed.Ciphertext, &oldSealed.WrappedDEK, &oldVersion, &relocated, &submitted)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -219,6 +220,7 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 		if writeCred == nil {
 			tag, err := tx.Exec(ctx, `UPDATE ci_managed_pools SET provider=$2, enabled=$3, platforms=$4, capabilities=$5, cpu=$6, memory_bytes=$7,
 				max_concurrent=$8, monthly_minutes=$9, config=$10, paused_until=NULL, last_error='',
+				version=nextval('ci_managed_pools_version_seq'),
 				updated_at=greatest(clock_timestamp(), ci_managed_pools.updated_at + interval '1 microsecond') WHERE key=$1`,
 				p.Key, p.Provider, p.Enabled, p.Platforms, p.Capabilities, p.PerJob.CPU, p.PerJob.Memory, p.MaxConcurrent, p.MonthlyMinutes, p.Config)
 			if err == nil && tag.RowsAffected() == 0 {
@@ -238,7 +240,8 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 				ON CONFLICT (key) DO UPDATE SET provider=EXCLUDED.provider, enabled=EXCLUDED.enabled, platforms=EXCLUDED.platforms,
 					capabilities=EXCLUDED.capabilities, cpu=EXCLUDED.cpu, memory_bytes=EXCLUDED.memory_bytes, max_concurrent=EXCLUDED.max_concurrent,
 					monthly_minutes=EXCLUDED.monthly_minutes, config=EXCLUDED.config, ciphertext=EXCLUDED.ciphertext, wrapped_dek=EXCLUDED.wrapped_dek,
-					paused_until=NULL, last_error='', updated_at=greatest(clock_timestamp(), ci_managed_pools.updated_at + interval '1 microsecond')`,
+					paused_until=NULL, last_error='', version=nextval('ci_managed_pools_version_seq'),
+					updated_at=greatest(clock_timestamp(), ci_managed_pools.updated_at + interval '1 microsecond')`,
 				p.Key, p.Provider, p.Enabled, p.Platforms, p.Capabilities, p.PerJob.CPU, p.PerJob.Memory, p.MaxConcurrent, p.MonthlyMinutes, p.Config,
 				sealed.Ciphertext, sealed.WrappedDEK); err != nil {
 				return err
@@ -253,7 +256,7 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 		}
 		return nil
 	})
-	return oldUpdatedAt, err
+	return oldVersion, err
 }
 
 // credential 解密池的平台凭据。
@@ -262,28 +265,28 @@ func credential(ctx context.Context, q store.Querier, masterKey []byte, key stri
 	return cred, err
 }
 
-// credentialWithVersion 解密池的平台凭据，同时返回读取到的池版本 updated_at。
-func credentialWithVersion(ctx context.Context, q store.Querier, masterKey []byte, key string) ([]byte, time.Time, error) {
+// credentialWithVersion 解密池的平台凭据，同时返回读取到的单调版本号 version。
+func credentialWithVersion(ctx context.Context, q store.Querier, masterKey []byte, key string) ([]byte, int64, error) {
 	var (
-		s         secretbox.Sealed
-		updatedAt time.Time
+		s       secretbox.Sealed
+		version int64
 	)
-	if err := q.QueryRow(ctx, `SELECT ciphertext, wrapped_dek, updated_at FROM ci_managed_pools WHERE key=$1`, key).
-		Scan(&s.Ciphertext, &s.WrappedDEK, &updatedAt); err != nil {
-		return nil, time.Time{}, err
+	if err := q.QueryRow(ctx, `SELECT ciphertext, wrapped_dek, version FROM ci_managed_pools WHERE key=$1`, key).
+		Scan(&s.Ciphertext, &s.WrappedDEK, &version); err != nil {
+		return nil, 0, err
 	}
 	cred, err := secretbox.Open(masterKey, credentialAAD(key), s)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, 0, err
 	}
-	return cred, updatedAt, nil
+	return cred, version, nil
 }
 
-// deletePool 删除池并返回被删除行的 updated_at；池不存在时返回 ErrNotFound，还有没结束的执行时返回 ErrInUse
+// deletePool 删除池并返回被删除行的单调版本号；池不存在时返回 ErrNotFound，还有没结束的执行时返回 ErrInUse
 // （对账需要池的凭据才能确认它们结束）。hooks 在同一事务提交前执行（只有实际删到行时才执行）。
-func deletePool(ctx context.Context, db *store.DB, key string, hooks ...func(pgx.Tx) error) (oldUpdatedAt time.Time, err error) {
+func deletePool(ctx context.Context, db *store.DB, key string, hooks ...func(pgx.Tx) error) (oldVersion int64, err error) {
 	err = db.Tx(ctx, func(tx pgx.Tx) error {
-		oldUpdatedAt = time.Time{}
+		oldVersion = 0
 		// 与预留互斥：删除期间不会有新的预留落到这个池上
 		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(key)); err != nil {
 			return err
@@ -295,7 +298,7 @@ func deletePool(ctx context.Context, db *store.DB, key string, hooks ...func(pgx
 		if open {
 			return ErrInUse
 		}
-		err := tx.QueryRow(ctx, `DELETE FROM ci_managed_pools WHERE key=$1 RETURNING updated_at`, key).Scan(&oldUpdatedAt)
+		err := tx.QueryRow(ctx, `DELETE FROM ci_managed_pools WHERE key=$1 RETURNING version`, key).Scan(&oldVersion)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -311,5 +314,5 @@ func deletePool(ctx context.Context, db *store.DB, key string, hooks ...func(pgx
 		}
 		return nil
 	})
-	return oldUpdatedAt, err
+	return oldVersion, err
 }

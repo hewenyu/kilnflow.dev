@@ -2,6 +2,7 @@ package managed
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1619,6 +1620,40 @@ func TestLocalPausePreservedAcrossCommitRaces(t *testing.T) {
 			t.Fatalf("Delete 返回清理误删了重建池的本地暂停：submits=%d first=%+v second=%+v", n, h.job(first), h.job(second))
 		}
 	})
+
+	t.Run("Delete时钟回拨后同名重建的新版本暂停不被误删", func(t *testing.T) {
+		h, tracer := newTracedHarness(t)
+		h.savePool(func(p *Pool) { p.MaxConcurrent = 2 })
+		// 模拟旧池 updated_at 领先于随后重建时的数据库时钟
+		h.exec(`UPDATE ci_managed_pools SET updated_at=clock_timestamp() + interval '1 minute' WHERE key=$1`, testPool)
+		first, second := h.addJob(), h.addJob()
+		h.prov.submitErr = &RejectedError{Err: errors.New("429 quota")}
+		h.exec(`ALTER TABLE ci_managed_pools ADD CONSTRAINT fail_pause_clock_skew CHECK (paused_until IS NULL)`)
+
+		var racedErr error
+		var raced bool
+		tracer.mu.Lock()
+		tracer.onCommit = func() {
+			raced = true
+			if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.MaxConcurrent = 2 }), []byte("credential")); err != nil {
+				racedErr = err
+				return
+			}
+			_, racedErr = h.svc.Dispatch(h.ctx)
+		}
+		tracer.mu.Unlock()
+
+		if err := h.svc.Delete(h.ctx, testPool); err != nil {
+			t.Fatal(err)
+		}
+		if !raced || racedErr != nil {
+			t.Fatalf("未触发时钟回拨后的 Delete 并发重建：raced=%v err=%v", raced, racedErr)
+		}
+		h.dispatch()
+		if n := h.prov.submitCount(); n != 1 || h.job(first).Phase != string(cistore.PhaseSubmitting) || h.job(second).Phase != string(cistore.PhaseReserved) {
+			t.Fatalf("时钟回拨下旧 Delete 误删了重建池的本地暂停：submits=%d first=%+v second=%+v", n, h.job(first), h.job(second))
+		}
+	})
 }
 
 type rollbackHookTracer struct {
@@ -1711,8 +1746,14 @@ func TestDeletedPoolLeavesNoStaleCacheEntries(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.savePool(func(p *Pool) { p.MaxConcurrent = 4 })
-		// 用旧快照 v1 触发 Status，不得把旧版本 v1 写回 providers 缓存
+		// 用旧快照 v1 触发 Status，删池前就已经不得把旧版本 v1 写回 providers 缓存
 		_ = h.svc.Status(h.ctx, v1)
+		h.svc.mu.Lock()
+		beforeDelete := len(h.svc.providers)
+		h.svc.mu.Unlock()
+		if beforeDelete != 0 {
+			t.Fatalf("旧快照 Status 返回后不应写入 providers 缓存：%d", beforeDelete)
+		}
 		if err := h.svc.Delete(h.ctx, testPool); err != nil {
 			t.Fatalf("Delete 失败：%v", err)
 		}
@@ -1726,6 +1767,107 @@ func TestDeletedPoolLeavesNoStaleCacheEntries(t *testing.T) {
 			t.Fatalf("删池后 providers 缓存不应残留旧版本：%d", provs)
 		}
 	})
+
+	t.Run("构造Provider期间发生删池不回写缓存", func(t *testing.T) {
+		h := newHarness(t)
+		h.savePool()
+		v1, err := GetPool(h.ctx, h.db, testPool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var (
+			deleted   bool
+			deleteErr error
+		)
+		origFactory := h.svc.factories[testProvider]
+		h.svc.factories[testProvider] = func(cfg json.RawMessage, cred []byte) (Provider, error) {
+			if !deleted {
+				deleted = true
+				deleteErr = h.svc.Delete(h.ctx, testPool)
+			}
+			return origFactory(cfg, cred)
+		}
+
+		_ = h.svc.Status(h.ctx, v1)
+		if !deleted || deleteErr != nil {
+			t.Fatalf("未在构造 Provider 期间触发删除：deleted=%v err=%v", deleted, deleteErr)
+		}
+		h.svc.mu.Lock()
+		provs := len(h.svc.providers)
+		inflight := len(h.svc.inflight)
+		h.svc.mu.Unlock()
+		if provs != 0 || inflight != 0 {
+			t.Fatalf("构造期间删池后不得回写或残留缓存：providers=%d inflight=%d", provs, inflight)
+		}
+	})
+}
+
+// TestOtherPoolChangeDuringDBOutageKeepsLocalPause：无关池 B 的保存叠加数据库故障（锁表超时）时，
+// 池 A 在拒提写暂停失败后无需二次查库即可保留本地退避，解锁后不会提前提交同池第二个任务。
+func TestOtherPoolChangeDuringDBOutageKeepsLocalPause(t *testing.T) {
+	h := newHarness(t)
+	cfg := h.db.Pool.Config().Copy()
+	cfg.ConnConfig.RuntimeParams["lock_timeout"] = "150ms"
+	tp, err := pgxpool.NewWithConfig(h.ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tp.Close)
+	rawDB := h.db
+	h.db = store.New(tp)
+	h.restart()
+
+	h.savePool(func(p *Pool) { p.MaxConcurrent = 2 })
+	first, second := h.addJob(), h.addJob()
+	h.prov.submitErr = &RejectedError{Err: errors.New("429 quota")}
+
+	lockHeld := make(chan struct{})
+	releaseLock := make(chan struct{})
+	lockErr := make(chan error, 1)
+	var otherSaveErr error
+	var hooked bool
+	h.prov.onSubmit = func(context.Context, Submission) {
+		if hooked {
+			return
+		}
+		hooked = true
+		// 提交期间保存无关的池 B，然后锁死 ci_managed_pools 模拟数据库写/读故障
+		otherSaveErr = h.svc.Save(h.ctx, pool(func(p *Pool) {
+			p.Key = "other-pool"
+			p.Enabled = false
+		}), []byte("credential"))
+		go func() {
+			lockErr <- rawDB.Tx(h.ctx, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(h.ctx, `LOCK TABLE ci_managed_pools IN ACCESS EXCLUSIVE MODE`); err != nil {
+					return err
+				}
+				close(lockHeld)
+				<-releaseLock
+				return nil
+			})
+		}()
+		waitLockHeld(t, lockHeld, releaseLock, lockErr)
+	}
+
+	h.dispatch()
+	close(releaseLock)
+	if err := <-lockErr; err != nil {
+		t.Fatalf("持锁事务：%v", err)
+	}
+	if !hooked || otherSaveErr != nil {
+		t.Fatalf("未触发无关池保存：hooked=%v err=%v", hooked, otherSaveErr)
+	}
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("首次派发 submits=%d，期望 1", n)
+	}
+
+	// 数据库恢复且清除错误后，池 A 的版本未变且仍在本地 5 分钟退避期内，再次派发不得提前提交第二个任务
+	h.prov.onSubmit = nil
+	h.prov.submitErr = nil
+	h.dispatch()
+	if n := h.prov.submitCount(); n != 1 || h.job(first).Phase != string(cistore.PhaseSubmitting) || h.job(second).Phase != string(cistore.PhaseReserved) {
+		t.Fatalf("无关池变更叠加密钥/表故障不应丢失池 A 的本地退避：submits=%d first=%+v second=%+v", n, h.job(first), h.job(second))
+	}
 }
 
 // TestDispatchFairnessAcrossPools：排在前面的托管池持续释放槽位并有新任务时，单轮有进展批次数受上限约束，
