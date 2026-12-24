@@ -1100,6 +1100,42 @@ func TestFullPageSkippedLockedCandidateTriggersRetry(t *testing.T) {
 	}
 }
 
+// TestMaxTimeoutBoundary：平台声明最大执行时限（如 Cloud Build 的 24 小时）时，扣除余量后恰好能容纳的 job 正常提交，
+// 超过上限的 job（1426、1440 分钟）在匹配阶段被拒绝并写出原因，不会向平台发越界请求或触发池暂停。
+func TestMaxTimeoutBoundary(t *testing.T) {
+	h := newHarness(t)
+	h.prov.maxTimeout = 24 * time.Hour
+	h.savePool()
+
+	tooLong1 := h.addJob(func(s *workflow.Spec) { s.TimeoutMinutes = 1426 })
+	tooLong2 := h.addJob(func(s *workflow.Spec) { s.TimeoutMinutes = 1440 })
+	okJob := h.addJob(func(s *workflow.Spec) { s.TimeoutMinutes = 1425 })
+	h.dispatch()
+
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("提交了 %d 次，期望只提交 1425 分钟的 1 个 job", n)
+	}
+	if sub := h.prov.submits[0]; sub.Timeout != 24*time.Hour {
+		t.Fatalf("1425 分钟 job 提交时限 = %s，期望 24h0m0s", sub.Timeout)
+	}
+	if got := h.job(okJob); got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) {
+		t.Fatalf("1425 分钟 job 应已提交：%+v", got)
+	}
+	for _, id := range []int64{tooLong1, tooLong2} {
+		var state store.JobState
+		var skip string
+		if err := h.db.QueryRow(h.ctx, `SELECT state, coalesce(last_skip_reason, '') FROM jobs WHERE id=$1`, id).Scan(&state, &skip); err != nil {
+			t.Fatal(err)
+		}
+		if state != store.JobPending || !strings.Contains(skip, "1425 分钟") {
+			t.Fatalf("超限 job %d：state=%s skip=%q，期望保持 pending 且提示 1425 分钟上限", id, state, skip)
+		}
+	}
+	if p, err := GetPool(h.ctx, h.db, testPool); err != nil || h.svc.Status(p) != "" {
+		t.Fatalf("超限 job 不应暂停池：status=%q err=%v", h.svc.Status(p), err)
+	}
+}
+
 // TestDeleteRefusedWhileInFlight：还有没结束的执行时不能删除池（对账需要它的凭据）。
 func TestDeleteRefusedWhileInFlight(t *testing.T) {
 	h := newHarness(t)

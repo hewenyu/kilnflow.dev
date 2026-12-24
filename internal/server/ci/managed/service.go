@@ -126,15 +126,33 @@ func (s *Service) Pools(ctx context.Context) ([]scheduler.ManagedPool, error) {
 	now := time.Now()
 	out := make([]scheduler.ManagedPool, 0, len(list))
 	for _, p := range list {
-		_, known := s.factories[p.Provider]
-		out = append(out, p.snapshot(known, now))
+		out = append(out, s.poolSnapshot(ctx, s.db, p, now))
 	}
 	return out, nil
 }
 
+// poolSnapshot 构造池 p 的调度快照，附带 Provider 声明的平台时限上限（扣除余量）。
+func (s *Service) poolSnapshot(ctx context.Context, q store.Querier, p *Pool, now time.Time) scheduler.ManagedPool {
+	_, known := s.factories[p.Provider]
+	snap := p.snapshot(known, now)
+	if known {
+		if prov, err := s.providerWith(ctx, q, p); err == nil {
+			if limit := prov.MaxTimeout(); limit > 0 {
+				if limit <= s.cfg.TimeoutMargin {
+					snap.Unavailable = fmt.Sprintf("平台最长时限（%s）不足以容纳余量（%s）", limit, s.cfg.TimeoutMargin)
+				} else {
+					snap.MaxTimeout = limit - s.cfg.TimeoutMargin
+				}
+			}
+		}
+	}
+	return snap
+}
+
 // Save 校验并保存一个池；cred 为 nil 时保留已有的凭据。配置和凭据交给 Provider 校验（不访问平台）。池有已经提交、还没结束的
 // 执行时不能改 Provider、配置或更换其他账号的凭据（ErrInUse）；允许在目标不变时轮换同一账号的新凭据以恢复对账。
-func (s *Service) Save(ctx context.Context, p *Pool, cred []byte) error {
+// hooks 在同一事务提交前执行（例如写入审计日志）；提交失败或回滚时不清除缓存也不唤醒派发。
+func (s *Service) Save(ctx context.Context, p *Pool, cred []byte, hooks ...func(pgx.Tx) error) error {
 	if err := p.validate(); err != nil {
 		return err
 	}
@@ -179,7 +197,7 @@ func (s *Service) Save(ctx context.Context, p *Pool, cred []byte) error {
 		}
 		return oldProv.Account() == newAcct
 	}
-	if err := savePool(ctx, s.db, s.cfg.MasterKey, p, cred, sameAccount); err != nil {
+	if err := savePool(ctx, s.db, s.cfg.MasterKey, p, cred, sameAccount, hooks...); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -189,9 +207,9 @@ func (s *Service) Save(ctx context.Context, p *Pool, cred []byte) error {
 	return nil
 }
 
-// Delete 删除一个池；还有没结束的执行时返回 ErrInUse。
-func (s *Service) Delete(ctx context.Context, key string) error {
-	if err := deletePool(ctx, s.db, key); err != nil {
+// Delete 删除一个池；还有没结束的执行时返回 ErrInUse。hooks 在同一事务提交前执行。
+func (s *Service) Delete(ctx context.Context, key string, hooks ...func(pgx.Tx) error) error {
+	if err := deletePool(ctx, s.db, key, hooks...); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -202,6 +220,10 @@ func (s *Service) Delete(ctx context.Context, key string) error {
 
 // provider 返回池的 Provider；池的配置没有变时复用同一个实例（它缓存着平台的 access token）。
 func (s *Service) provider(ctx context.Context, p *Pool) (Provider, error) {
+	return s.providerWith(ctx, s.db, p)
+}
+
+func (s *Service) providerWith(ctx context.Context, q store.Querier, p *Pool) (Provider, error) {
 	s.mu.Lock()
 	c, ok := s.providers[p.Key]
 	s.mu.Unlock()
@@ -212,7 +234,7 @@ func (s *Service) provider(ctx context.Context, p *Pool) (Provider, error) {
 	if !ok {
 		return nil, fmt.Errorf("这个 Server 不支持 Provider %s", p.Provider)
 	}
-	cred, err := credential(ctx, s.db, s.cfg.MasterKey, p.Key)
+	cred, err := credential(ctx, q, s.cfg.MasterKey, p.Key)
 	if err != nil {
 		return nil, fmt.Errorf("读取托管池 %s 的凭据：%w", p.Key, err)
 	}
@@ -404,7 +426,7 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 		if p, err = GetPool(ctx, tx, key); err != nil {
 			return err
 		}
-		if released = s.unfit(p, key, j); released != "" {
+		if released = s.unfit(ctx, tx, p, key, j); released != "" {
 			return s.engine.Release(ctx, tx, j, released)
 		}
 		var inflight int
@@ -481,14 +503,13 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 	}
 }
 
-// unfit 返回 j 不能提交到池 p 的原因（空表示可以）：池不存在、现在不接 job，或者 j 的平台、能力、资源不再符合它。判断与
+// unfit 返回 j 不能提交到池 p 的原因（空表示可以）：池不存在、现在不接 job，或者 j 的平台、能力、资源、时限不再符合它。判断与
 // 预留时相同（scheduler.ManagedPool）。
-func (s *Service) unfit(p *Pool, key string, j *cistore.Job) string {
+func (s *Service) unfit(ctx context.Context, q store.Querier, p *Pool, key string, j *cistore.Job) string {
 	if p == nil {
 		return cistore.ManagedPoolLabel + key + " 已删除"
 	}
-	_, known := s.factories[p.Provider]
-	snap := p.snapshot(known, time.Now())
+	snap := s.poolSnapshot(ctx, q, p, time.Now())
 	req := scheduler.RequirementsOf(j)
 	if why := snap.Mismatch(req); why != "" {
 		return why

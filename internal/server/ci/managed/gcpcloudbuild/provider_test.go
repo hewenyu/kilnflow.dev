@@ -451,4 +451,42 @@ func TestNewRejectsBadCredential(t *testing.T) {
 	if got := p.Account(); got != fakecloudbuild.Email {
 		t.Fatalf("Account = %q，期望 %q", got, fakecloudbuild.Email)
 	}
+	if got := p.MaxTimeout(); got != gcpcloudbuild.MaxBuildTimeout {
+		t.Fatalf("MaxTimeout = %s，期望 %s", got, gcpcloudbuild.MaxBuildTimeout)
+	}
+}
+
+func TestSubmitTimeoutLimit(t *testing.T) {
+	t.Parallel()
+	p, f := setup(t, baseConfig())
+	okSub := submission("kiln-a1-e1")
+	okSub.Timeout = gcpcloudbuild.MaxBuildTimeout
+	if _, err := p.Submit(t.Context(), okSub); err != nil {
+		t.Fatalf("24h 边界应接受：%v", err)
+	}
+	badSub := submission("kiln-a2-e1")
+	badSub.Timeout = gcpcloudbuild.MaxBuildTimeout + 15*time.Minute
+	var rejected *managed.RejectedError
+	if _, err := p.Submit(t.Context(), badSub); !errors.As(err, &rejected) {
+		t.Fatalf("超出 24h 应返回 RejectedError，实际 = %v", err)
+	}
+	if n := len(f.Builds()); n != 1 {
+		t.Fatalf("超限提交不应发往平台：builds=%d", n)
+	}
+	// 同时验证进程内替身本身拒绝超过 86400s 的 timeout
+	key, err := cloudbuild.ParseKey(f.KeyJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := cloudbuild.New(key, cloudbuild.Options{APIBase: f.URL, TokenURL: f.TokenURL, HTTPClient: f.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Create(t.Context(), cloudbuild.Location{Project: fakecloudbuild.Project, Region: region}, &cloudbuild.Build{
+		Steps:   []cloudbuild.Step{{Name: image, Args: []string{"attempt"}}},
+		Timeout: "87300s",
+	})
+	if !cloudbuild.IsStatus(err, http.StatusBadRequest) {
+		t.Fatalf("替身收到 87300s 超时：err = %v，期望 400", err)
+	}
 }

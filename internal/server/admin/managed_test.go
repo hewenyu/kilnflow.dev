@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -20,8 +21,9 @@ const testPoolProvider = "fake"
 
 type noProvider struct{}
 
-func (noProvider) Platforms() []string { return nil }
-func (noProvider) Account() string     { return "" }
+func (noProvider) Platforms() []string       { return nil }
+func (noProvider) Account() string           { return "" }
+func (noProvider) MaxTimeout() time.Duration { return 0 }
 
 func (noProvider) Submit(context.Context, managed.Submission) (managed.Submitted, error) {
 	return managed.Submitted{}, errors.New("测试中不提交")
@@ -155,4 +157,43 @@ func TestManagedPoolGCPPlatformConstraint(t *testing.T) {
 	if _, err := e.svc.SetManagedPool(e.ctx, ok, f.KeyJSON(), "alice"); err != nil {
 		t.Fatalf("Cloud Build 声明 linux/amd64：%v", err)
 	}
+}
+
+func TestManagedPoolAuditAtomic(t *testing.T) {
+	t.Run("保存时写审计失败回滚且不唤醒", func(t *testing.T) {
+		e := newEnv(t)
+		e.withManaged()
+		if _, err := e.db.Exec(e.ctx, `ALTER TABLE audit_log ADD CONSTRAINT test_fail_managed_audit CHECK (action NOT LIKE 'managed_pool.%') NOT VALID`); err != nil {
+			t.Fatal(err)
+		}
+		changed := e.svc.hub.JobsChanged()
+		if _, err := e.svc.SetManagedPool(e.ctx, poolMsg(), []byte("cred"), "alice"); err == nil {
+			t.Fatal("审计写入失败时 SetManagedPool 应返回错误")
+		}
+		if pools, _, err := e.svc.ListManagedPools(e.ctx); err != nil || len(pools) != 0 {
+			t.Fatalf("审计失败后池不应落库：pools=%+v err=%v", pools, err)
+		}
+		select {
+		case <-changed:
+			t.Fatal("保存回滚后不应唤醒调度器")
+		default:
+		}
+	})
+
+	t.Run("删除时写审计失败回滚", func(t *testing.T) {
+		e := newEnv(t)
+		e.withManaged()
+		if _, err := e.svc.SetManagedPool(e.ctx, poolMsg(), []byte("cred"), "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.db.Exec(e.ctx, `ALTER TABLE audit_log ADD CONSTRAINT test_fail_managed_audit CHECK (action NOT LIKE 'managed_pool.%') NOT VALID`); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.svc.DeleteManagedPool(e.ctx, "cloud", "alice"); err == nil {
+			t.Fatal("审计写入失败时 DeleteManagedPool 应返回错误")
+		}
+		if pools, _, err := e.svc.ListManagedPools(e.ctx); err != nil || len(pools) != 1 {
+			t.Fatalf("审计失败后池不应被删除：pools=%+v err=%v", pools, err)
+		}
+	})
 }

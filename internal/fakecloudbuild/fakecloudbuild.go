@@ -589,14 +589,24 @@ func isEmpty(v any) bool {
 	return false
 }
 
+const maxBuildTimeoutSeconds = 24 * 60 * 60
+
+func validBuildTimeout(s string) bool {
+	if !durationFmt.MatchString(s) {
+		return false
+	}
+	secs, err := strconv.ParseFloat(strings.TrimSuffix(s, "s"), 64)
+	return err == nil && secs > 0 && secs <= maxBuildTimeoutSeconds
+}
+
 func validateCreate(b *Build) string {
 	switch {
 	case b.ID != "" || b.Status != "" || b.LogURL != "" || b.CreateTime != "":
 		return "output only fields set"
 	case len(b.Steps) == 0:
 		return "Build must have at least one step"
-	case b.Timeout != "" && !durationFmt.MatchString(b.Timeout):
-		return "invalid timeout"
+	case b.Timeout != "" && !validBuildTimeout(b.Timeout):
+		return "invalid timeout: must be positive and at most 86400s"
 	case b.QueueTTL != "" && !durationFmt.MatchString(b.QueueTTL):
 		return "invalid queueTtl"
 	case b.ServiceAccount != "" && !saFmt.MatchString(b.ServiceAccount):

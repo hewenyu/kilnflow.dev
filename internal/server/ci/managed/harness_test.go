@@ -59,6 +59,7 @@ type fakeProvider struct {
 	hidden     bool
 	platforms  []string
 	account    string
+	maxTimeout time.Duration
 	cancelErr  error
 	observeErr error
 	builds     map[string]*fakeBuild
@@ -81,6 +82,12 @@ func (f *fakeProvider) Account() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.account
+}
+
+func (f *fakeProvider) MaxTimeout() time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.maxTimeout
 }
 
 func (f *fakeProvider) Submit(ctx context.Context, s Submission) (Submitted, error) {

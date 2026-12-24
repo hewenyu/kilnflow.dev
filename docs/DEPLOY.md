@@ -376,7 +376,7 @@ Kiln 自己的仓库就是这样配置的：`.kiln/agent/config.yml` 声明 `too
 
 ### 5.7 托管池（Google Cloud Build）
 
-托管池将 `linux/amd64` 容器 job 交由 Cloud Build 的 `kiln-runner attempt` 执行。自有 Runner 优先；放不下或排队超 10 秒才走托管池，`pool: <key>` 仅在该池执行。
+托管池将 `linux/amd64` 容器 job 交由 Cloud Build 的 `kiln-runner attempt` 执行。自有 Runner 优先；放不下或排队超 10 秒才走托管池。`pool: <key>` 同时匹配同名 Native 分组与托管池（见 [WORKFLOW.md](WORKFLOW.md)），需专用托管池时用与 Native 不同的名称。
 
 前提：`KILN_PUBLIC_URL` 公网可达；GCP 开启 Cloud Build API；备好 `roles/cloudbuild.builds.editor` 服务账号 JSON key。
 

@@ -52,7 +52,7 @@
 
 | 术语  | 定义  |
 |-----|-----|
-| **Pool** | 仅属于 **CI Runner** 的分组标签（`ci_runners.pool`，默认 `default`）；AI 节点不使用 pool |
+| **Pool** | 仅属于 **CI 领域**的执行资源分组：同时匹配 Native Runner 的 `ci_runners.pool`（默认 `default`）与托管池的 `ci_managed_pools.key`（同名时均匹配，按可用性与延迟择优）；AI 节点不使用 pool |
 | **Executor** | CI job 执行方式：`host`（宿主机）、`oci`（容器）；发布 job 由 Server 执行（`server`）；`tart` 未实现 |
 | **Platform** | `<os>/<arch>[/<abi>]`，如 `darwin/arm64`、`linux/amd64` |
 | **Run / Rerun / Job / Attempt** | **CI 领域**四层实体：`runs.dedupe_key` 唯一确定一次触发；`rerun` 从 0 递增；`job` 为 DAG/矩阵节点；`attempt` 为一次执行尝试（由 `epoch` 护栏） |
@@ -70,7 +70,7 @@
 | 领域  | 包含包 | 关键表 |
 |-----|-----|-----|
 | **共用（无领域判断）** | `internal/server/{auth,runnerauth,upgradectl,logstore,notify,outbox,store,repodir,checkrun,gitread,gitcred,runnerprogress}`、`internal/runnerkit`、`internal/upgrade` | `installations`、`repos`、`ref_heads`、`events`、`outbox`、`runners`、`enrollment_tokens`、`auth_nonces`、`runner_upgrade_requests`、`environments`、`variables`、`secrets`、`config_versions`、`npm_accounts`、`admin_binding`、`audit_log`、`kv`、`blobs` |
-| **CI 领域** | `internal/server/ci/{cistore,cicheck,planner,engine,scheduler,runnerapi,publish,retention}`、`internal/{workflow,expr,actionkey,runner}`、`cmd/kiln-runner` | `ci_runners`、`runner_cache_purges`、`runs`、`run_reruns`、`jobs`、`attempts`、`action_cache`、`releases`、`release_targets`、`image_publishes` |
+| **CI 领域** | `internal/server/ci/{cistore,cicheck,planner,engine,scheduler,managed,runnerapi,publish,retention}`、`internal/{workflow,expr,actionkey,runner}`、`cmd/kiln-runner` | `ci_runners`、`ci_managed_pools`、`runner_cache_purges`、`runs`、`run_reruns`、`jobs`、`attempts`、`action_cache`、`releases`、`release_targets`、`image_publishes` |
 | **AI 领域** | `internal/server/ai/...`（核心、`aispec`、`aiprompt`、`review`、`aidev`）、`internal/{agentcfg,aireport,devreport}`、`kiln-orca/`（TS） | `ai_runners`、`ai_runner_agents`、`ai_requests`、`ai_review_requests`、`ai_dev_requests`、`ai_tasks`、`ai_attempts`、`ai_reviews`、`dev_work_items`、`dev_work_item_issues`、`dev_issue_skips`、`dev_pool`、`dev_offers`、`dev_pull_origins`、`dev_pull_origin_checks`、`dev_reports`、`dev_comments`、`dev_branches`、`ai_repo_state` |
 | **合并领域** | `internal/server/{mergequeue,autotag,mqevents}`、`internal/mergecfg` | `merge_queue`、`merge_auto_candidates`、`auto_tags`、`auto_tag_candidates`、`pr_plans` |
 | **组装与展示** | `internal/server`、`ingest`、`admin`、`web`、`cmd/kiln`、`cmd/kiln-server` | 允许跨领域接线与展示 |

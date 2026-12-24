@@ -85,6 +85,8 @@ type Provider interface {
 	// Account 返回凭据对应的平台账号身份（例如服务账号邮箱）；非空时，池有在途执行仍允许在 Provider 和配置
 	// 不变的前提下轮换同一账号的新凭据，恢复旧凭据失效后的对账能力；返回空串时在途期间禁止更换凭据。
 	Account() string
+	// MaxTimeout 返回平台允许的单次执行最长时限（包含余量）；0 表示不限。
+	MaxTimeout() time.Duration
 	// Submit 提交一次执行。调用方保证同一个 Tag 至多调用一次。
 	Submit(ctx context.Context, s Submission) (Submitted, error)
 	// Observe 查一次执行：externalID 非空时按它查，否则按 tag 查。

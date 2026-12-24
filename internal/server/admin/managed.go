@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5"
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/managed"
@@ -100,12 +101,11 @@ func (s *Service) SetManagedPool(ctx context.Context, m *apiv1.ManagedPool, cred
 	if p.Capabilities == nil {
 		p.Capabilities = []string{}
 	}
-	if err := s.managed.Save(ctx, p, cred); err != nil {
-		return nil, err
-	}
-	if err := store.Audit(ctx, s.db, actor, "managed_pool.set", map[string]any{
-		"key": p.Key, "provider": p.Provider, "enabled": p.Enabled, "platforms": p.Platforms, "max_concurrent": p.MaxConcurrent,
-		"monthly_minutes": p.MonthlyMinutes, "credential_replaced": cred != nil,
+	if err := s.managed.Save(ctx, p, cred, func(tx pgx.Tx) error {
+		return store.Audit(ctx, tx, actor, "managed_pool.set", map[string]any{
+			"key": p.Key, "provider": p.Provider, "enabled": p.Enabled, "platforms": p.Platforms, "max_concurrent": p.MaxConcurrent,
+			"monthly_minutes": p.MonthlyMinutes, "credential_replaced": cred != nil,
+		})
 	}); err != nil {
 		return nil, err
 	}
@@ -128,10 +128,9 @@ func (s *Service) DeleteManagedPool(ctx context.Context, key, actor string) erro
 	if p == nil {
 		return &PoolNotFoundError{Key: key}
 	}
-	if err := s.managed.Delete(ctx, key); err != nil {
-		return err
-	}
-	return store.Audit(ctx, s.db, actor, "managed_pool.delete", map[string]any{"key": key})
+	return s.managed.Delete(ctx, key, func(tx pgx.Tx) error {
+		return store.Audit(ctx, tx, actor, "managed_pool.delete", map[string]any{"key": key})
+	})
 }
 
 func (s *Service) managedPoolMsg(p *managed.Pool) *apiv1.ManagedPool {

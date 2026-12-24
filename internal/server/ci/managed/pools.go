@@ -172,8 +172,8 @@ func (p *Pool) snapshot(known bool, now time.Time) scheduler.ManagedPool {
 
 // savePool 写入池；credential 为 nil 时保留已有的凭据（新建时必须给）。池有已经提交、还没结束的执行时，Provider 和配置
 // 不能改（对账要用提交时的目标去平台上找它们）；凭据只有在同一账号轮换（sameAccount 返回真）或原样不变时才允许更新，
-// 以便旧凭据失效后恢复对账。其他字段可以改。
-func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred []byte, sameAccount func(provider string, config json.RawMessage, oldCred []byte) bool) error {
+// 以便旧凭据失效后恢复对账。其他字段可以改。hooks 在同一事务提交前执行（例如写入审计日志）。
+func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred []byte, sameAccount func(provider string, config json.RawMessage, oldCred []byte) bool, hooks ...func(pgx.Tx) error) error {
 	return db.Tx(ctx, func(tx pgx.Tx) error {
 		// 与预留、删除互斥：检查之后不会有新的预留用旧配置提交
 		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(p.Key)); err != nil {
@@ -217,22 +217,34 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 			if err == nil && tag.RowsAffected() == 0 {
 				return fmt.Errorf("%w：新建托管池必须提供凭据", ErrInvalid)
 			}
-			return err
+			if err != nil {
+				return err
+			}
+		} else {
+			sealed, err := secretbox.Seal(masterKey, credentialAAD(p.Key), cred)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.Exec(ctx, `INSERT INTO ci_managed_pools (key, provider, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent,
+					monthly_minutes, config, ciphertext, wrapped_dek)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+				ON CONFLICT (key) DO UPDATE SET provider=EXCLUDED.provider, enabled=EXCLUDED.enabled, platforms=EXCLUDED.platforms,
+					capabilities=EXCLUDED.capabilities, cpu=EXCLUDED.cpu, memory_bytes=EXCLUDED.memory_bytes, max_concurrent=EXCLUDED.max_concurrent,
+					monthly_minutes=EXCLUDED.monthly_minutes, config=EXCLUDED.config, ciphertext=EXCLUDED.ciphertext, wrapped_dek=EXCLUDED.wrapped_dek,
+					paused_until=NULL, last_error='', updated_at=now()`,
+				p.Key, p.Provider, p.Enabled, p.Platforms, p.Capabilities, p.PerJob.CPU, p.PerJob.Memory, p.MaxConcurrent, p.MonthlyMinutes, p.Config,
+				sealed.Ciphertext, sealed.WrappedDEK); err != nil {
+				return err
+			}
 		}
-		sealed, err := secretbox.Seal(masterKey, credentialAAD(p.Key), cred)
-		if err != nil {
-			return err
+		for _, h := range hooks {
+			if h != nil {
+				if err := h(tx); err != nil {
+					return err
+				}
+			}
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO ci_managed_pools (key, provider, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent,
-				monthly_minutes, config, ciphertext, wrapped_dek)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-			ON CONFLICT (key) DO UPDATE SET provider=EXCLUDED.provider, enabled=EXCLUDED.enabled, platforms=EXCLUDED.platforms,
-				capabilities=EXCLUDED.capabilities, cpu=EXCLUDED.cpu, memory_bytes=EXCLUDED.memory_bytes, max_concurrent=EXCLUDED.max_concurrent,
-				monthly_minutes=EXCLUDED.monthly_minutes, config=EXCLUDED.config, ciphertext=EXCLUDED.ciphertext, wrapped_dek=EXCLUDED.wrapped_dek,
-				paused_until=NULL, last_error='', updated_at=now()`,
-			p.Key, p.Provider, p.Enabled, p.Platforms, p.Capabilities, p.PerJob.CPU, p.PerJob.Memory, p.MaxConcurrent, p.MonthlyMinutes, p.Config,
-			sealed.Ciphertext, sealed.WrappedDEK)
-		return err
+		return nil
 	})
 }
 
@@ -245,8 +257,8 @@ func credential(ctx context.Context, q store.Querier, masterKey []byte, key stri
 	return secretbox.Open(masterKey, credentialAAD(key), s)
 }
 
-// deletePool 删除池；还有没结束的执行时返回 ErrInUse（对账需要池的凭据才能确认它们结束）。
-func deletePool(ctx context.Context, db *store.DB, key string) error {
+// deletePool 删除池；还有没结束的执行时返回 ErrInUse（对账需要池的凭据才能确认它们结束）。hooks 在同一事务提交前执行。
+func deletePool(ctx context.Context, db *store.DB, key string, hooks ...func(pgx.Tx) error) error {
 	return db.Tx(ctx, func(tx pgx.Tx) error {
 		// 与预留互斥：删除期间不会有新的预留落到这个池上
 		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(key)); err != nil {
@@ -259,7 +271,16 @@ func deletePool(ctx context.Context, db *store.DB, key string) error {
 		if open {
 			return ErrInUse
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM ci_managed_pools WHERE key=$1`, key)
-		return err
+		if _, err := tx.Exec(ctx, `DELETE FROM ci_managed_pools WHERE key=$1`, key); err != nil {
+			return err
+		}
+		for _, h := range hooks {
+			if h != nil {
+				if err := h(tx); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 }

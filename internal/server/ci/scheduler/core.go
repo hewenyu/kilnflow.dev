@@ -46,15 +46,22 @@ type Requirements struct {
 	Resources store.Resources
 	// Caps 是需要的能力（workflow.CapBuildkit、workflow.CapSigning、CapServices、CapEffects），按这个顺序。
 	Caps []string
+	// Timeout 是 job 声明的执行时限（用于校验托管平台的时限上限）。
+	Timeout time.Duration
 	// Exclusive 表示需要独占 Native Runner（引用了 secret 的 host job，PLAN #8.5）。
 	Exclusive bool
 }
 
 // RequirementsOf 计算 job 的 Requirements。
 func RequirementsOf(j *cistore.Job) Requirements {
+	minutes := j.Spec.TimeoutMinutes
+	if minutes <= 0 {
+		minutes = workflow.DefaultTimeoutMinutes
+	}
 	r := Requirements{
 		Platform: j.Platform, Executor: j.Executor, Pool: j.Spec.Pool,
 		Resources: store.Resources{CPU: j.Spec.CPU, Memory: j.Spec.MemoryBytes},
+		Timeout:   time.Duration(minutes) * time.Minute,
 		Exclusive: j.Executor == workflow.ExecutorHost && len(j.Spec.Secrets) > 0,
 	}
 	for _, c := range []struct {
@@ -248,7 +255,9 @@ type ManagedPool struct {
 	PerJob store.Resources
 	// MaxConcurrent 是同时执行（包括已预留、已提交）的上限，必须为正数。
 	MaxConcurrent int
-	State         PoolState
+	// MaxTimeout 是这个池能接的 job 自身最长时限（已扣除平台余量）；0 表示不限。
+	MaxTimeout time.Duration
+	State      PoolState
 	// Unavailable 非空时不接任何 job，内容即原因（例如"本月预算已用完"）。
 	Unavailable string
 	// Running 是账本：当前 attempt 属于这个池、job 处于 running 的数量（不论 phase），加上本次已选中的。由 Reserver 填写。
@@ -283,12 +292,18 @@ func (p *ManagedPool) accepts() *accepts {
 	}
 }
 
-// Mismatch 返回池不能执行 req 的原因（空表示可以）：先检查池是否可用，再检查 pool、executor/平台和能力。
+// Mismatch 返回池不能执行 req 的原因（空表示可以）：先检查池是否可用，再检查 pool、executor/平台、能力和时限上限。
 func (p *ManagedPool) Mismatch(req Requirements) string {
 	if why := p.Unusable(); why != "" {
 		return why
 	}
-	return p.accepts().mismatch(req)
+	if why := p.accepts().mismatch(req); why != "" {
+		return why
+	}
+	if p.MaxTimeout > 0 && req.Timeout > p.MaxTimeout {
+		return fmt.Sprintf("%s 的最大 job 时限是 %d 分钟（job 需要 %d 分钟）", p.label(), int(p.MaxTimeout/time.Minute), int(req.Timeout/time.Minute))
+	}
+	return ""
 }
 
 // SlotFree 判断还有空闲的执行槽。

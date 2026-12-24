@@ -25,6 +25,8 @@ const (
 	Tag = "kiln"
 	// QueueTTL 是 build 在平台上排队的上限，超过后平台把它结束为 EXPIRED。
 	QueueTTL = time.Hour
+	// MaxBuildTimeout 是 Cloud Build 允许的单个 build 最长超时（24 小时 / 86400 秒）。
+	MaxBuildTimeout = 24 * time.Hour
 	// RunnerDir 是一次性 Runner 的数据目录（在 build 的 /workspace 中）。
 	RunnerDir = "/workspace/.kiln"
 
@@ -84,6 +86,9 @@ func (*Provider) Platforms() []string { return slices.Clone(supportedPlatforms) 
 // Account 返回服务账号邮箱，用于在途执行期间校验同一账号的凭据轮换。
 func (p *Provider) Account() string { return p.account }
 
+// MaxTimeout 返回 Cloud Build 允许的单次 build 最长时限（24 小时）。
+func (*Provider) MaxTimeout() time.Duration { return MaxBuildTimeout }
+
 // Submit 创建一个 build。只有平台明确没有创建时返回 *managed.RejectedError；不重试。
 func (p *Provider) Submit(ctx context.Context, s managed.Submission) (managed.Submitted, error) {
 	b, err := p.build(s)
@@ -114,6 +119,8 @@ func (p *Provider) build(s managed.Submission) (*cloudbuild.Build, error) {
 		return nil, errors.New("缺少 attempt token")
 	case s.Timeout <= 0:
 		return nil, errors.New("缺少执行时限")
+	case s.Timeout > MaxBuildTimeout:
+		return nil, fmt.Errorf("执行时限 %s 超过 Cloud Build 上限 %s", s.Timeout, MaxBuildTimeout)
 	}
 	b := &cloudbuild.Build{
 		Steps: []cloudbuild.Step{{
