@@ -176,6 +176,9 @@ func (s *rustGenerateSession) planWith(ctx context.Context, sc *sourceScope, ver
 		if m.Date != src.manifest.Date {
 			return bundle{}, sc.fail(StageVerify, false, fmt.Errorf("版本 %s 清单的发布日期为 %q，与 %s 清单的日期 %q 不一致", version, m.Date, src.spec, src.manifest.Date))
 		}
+		if gotVer, srcVer := strings.TrimSpace(m.Pkg["rust"].Version), strings.TrimSpace(src.manifest.Pkg["rust"].Version); gotVer != srcVer {
+			return bundle{}, sc.fail(StageVerify, false, fmt.Errorf("版本 %s 清单的 pkg.rust.version 为 %q，与 %s 清单的 %q 不一致", version, gotVer, src.spec, srcVer))
+		}
 		srcBundle, _, err := assembleRustBundle(src.manifest, src.cleanBase, version, platform, triple)
 		if err != nil {
 			return bundle{}, sc.fail(StageVerify, false, fmt.Errorf("版本 %s 清单与 %s 清单不一致：%w", version, src.spec, err))

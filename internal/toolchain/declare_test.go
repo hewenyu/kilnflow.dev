@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -435,4 +437,520 @@ func TestDeclFinderRustParseErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeclFinderRustUnreadableFiles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rust-toolchain.toml 无读权限时报错而不回退 Cargo.toml", func(t *testing.T) {
+		t.Parallel()
+		repo := writeRepo(t, map[string]string{
+			"go.mod":              "module demo\ngo 1.24\n",
+			"rust-toolchain.toml": "[toolchain]\nchannel = \"nightly\"\n",
+			"Cargo.toml":          "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+		})
+		p := filepath.Join(repo, "rust-toolchain.toml")
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, 0o644) })
+		if _, err := os.ReadFile(p); err == nil {
+			t.Skip("当前用户可读取 000 权限文件")
+		}
+		if _, err := findSources(t, repo, "rust"); err == nil || !strings.Contains(err.Error(), "读取 rust-toolchain.toml") {
+			t.Fatalf("不可读 rust-toolchain.toml 应报读取错误，实际：%v", err)
+		}
+		got, err := findSources(t, repo, "go")
+		if err != nil || !slices.Equal(got, []string{"go.mod go"}) {
+			t.Errorf("不可读 rust-toolchain.toml 不应影响 go 查找：%v, %v", got, err)
+		}
+	})
+
+	t.Run("rust-toolchain.toml 为目录时报错而不回退 Cargo.toml", func(t *testing.T) {
+		t.Parallel()
+		repo := writeRepo(t, map[string]string{
+			"go.mod":     "module demo\ngo 1.24\n",
+			"Cargo.toml": "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+		})
+		if err := os.Mkdir(filepath.Join(repo, "rust-toolchain.toml"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := findSources(t, repo, "rust"); err == nil || !strings.Contains(err.Error(), "读取 rust-toolchain.toml") {
+			t.Fatalf("目录型 rust-toolchain.toml 应报读取错误，实际：%v", err)
+		}
+		got, err := findSources(t, repo, "go")
+		if err != nil || !slices.Equal(got, []string{"go.mod go"}) {
+			t.Errorf("目录型 rust-toolchain.toml 不应影响 go 查找：%v, %v", got, err)
+		}
+	})
+
+	t.Run("断链软链接 rust-toolchain 报错而不回退 Cargo.toml", func(t *testing.T) {
+		t.Parallel()
+		repo := writeRepo(t, map[string]string{
+			"Cargo.toml": "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+		})
+		if err := os.Symlink("missing-toolchain.toml", filepath.Join(repo, "rust-toolchain")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := findSources(t, repo, "rust"); err == nil || !strings.Contains(err.Error(), "读取 rust-toolchain") {
+			t.Fatalf("断链 rust-toolchain 应报读取错误，实际：%v", err)
+		}
+	})
+}
+
+func findRustDecls(t *testing.T, files map[string]string) ([]declared, error) {
+	t.Helper()
+	f, err := newDeclFinder(context.Background(), writeRepo(t, files))
+	if err != nil {
+		return nil, err
+	}
+	return f.find("rust")
+}
+
+func TestDeclFinderCargoWorkspaceInheritance(t *testing.T) {
+	t.Parallel()
+
+	t.Run("显式指定成员文件或目录继承根工作区版本", func(t *testing.T) {
+		t.Parallel()
+		base := map[string]string{
+			"Cargo.toml":             "[workspace]\nmembers = [\"crates/demo\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+			"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+		}
+		for _, target := range []string{"crates/demo/Cargo.toml", "crates/demo"} {
+			files := maps.Clone(base)
+			files[ConfigPath] = fmt.Sprintf("[declarations]\nrust = %q\n", target)
+			got, err := findRustDecls(t, files)
+			if err != nil {
+				t.Fatalf("rust=%q：find = %v", target, err)
+			}
+			if len(got) != 1 || got[0].Spec != "1.85.1" || got[0].Source != "Cargo.toml workspace.package.rust-version" {
+				t.Errorf("rust=%q：got = %+v，期望 1.85.1（Cargo.toml workspace.package.rust-version）", target, got)
+			}
+		}
+	})
+
+	t.Run("多工作区 glob 与 package.workspace 显式继承", func(t *testing.T) {
+		t.Parallel()
+		base := map[string]string{
+			"ws-a/Cargo.toml":                 "[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nrust-version = \"1.84.0\"\n",
+			"ws-a/crates/demo/Cargo.toml":     "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+			"ws-b/Cargo.toml":                 "[workspace]\nmembers = [\"crates/**\", \"../ext/app\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+			"ws-b/crates/sub/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+			"ext/app/Cargo.toml":              "[package]\nname = \"app\"\nworkspace = \"../../ws-b\"\nrust-version.workspace = true\n",
+		}
+		for _, tc := range []struct {
+			target, wantSpec, wantSrc string
+		}{
+			{"ws-a/crates/demo", "1.84.0", "ws-a/Cargo.toml workspace.package.rust-version"},
+			{"ws-b/crates/sub/demo/Cargo.toml", "1.85.1", "ws-b/Cargo.toml workspace.package.rust-version"},
+			{"ext/app/Cargo.toml", "1.85.1", "ws-b/Cargo.toml workspace.package.rust-version"},
+		} {
+			files := maps.Clone(base)
+			files[ConfigPath] = fmt.Sprintf("[declarations]\nrust = %q\n", tc.target)
+			got, err := findRustDecls(t, files)
+			if err != nil {
+				t.Fatalf("rust=%q：find = %v", tc.target, err)
+			}
+			if len(got) != 1 || got[0].Spec != tc.wantSpec || got[0].Source != tc.wantSrc {
+				t.Errorf("rust=%q：got = %+v，期望 %s (%s)", tc.target, got, tc.wantSpec, tc.wantSrc)
+			}
+		}
+	})
+
+	t.Run("成员目录 rust-toolchain.toml 优先且子目录工作区自动扫描不重复", func(t *testing.T) {
+		t.Parallel()
+		files := map[string]string{
+			"ws/Cargo.toml":                      "[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+			"ws/crates/demo/Cargo.toml":          "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+			"ws/crates/demo/rust-toolchain.toml": "[toolchain]\nchannel = \"1.86.0\"\n",
+			ConfigPath:                           "[declarations]\nrust = \"ws/crates/demo\"\n",
+		}
+		got, err := findRustDecls(t, files)
+		if err != nil || len(got) != 1 || got[0].Spec != "1.86.0" {
+			t.Fatalf("目录显式声明应优先 rust-toolchain.toml：%v, %v", got, err)
+		}
+
+		autoFiles := map[string]string{
+			"ws/Cargo.toml":             "[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+			"ws/crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+		}
+		gotAuto, err := findRustDecls(t, autoFiles)
+		if err != nil || len(gotAuto) != 1 || gotAuto[0].Spec != "1.85.1" || gotAuto[0].Source != "ws/Cargo.toml workspace.package.rust-version" {
+			t.Fatalf("子目录工作区自动扫描应去重：%v, %v", gotAuto, err)
+		}
+	})
+
+	t.Run("路径依赖成员与精确成员覆盖父目录 exclude", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name  string
+			files map[string]string
+		}{
+			{
+				name: "经成员路径依赖加入工作区",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             "[workspace]\nmembers = [\"app\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+					"app/Cargo.toml":         "[package]\nname = \"app\"\n[dependencies]\ndemo = { path = \"../crates/demo\" }\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+				},
+			},
+			{
+				name: "经 workspace.dependencies 继承路径依赖加入工作区",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             "[workspace]\nmembers = [\"app\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n[workspace.dependencies]\ndemo = { path = \"crates/demo\" }\n",
+					"app/Cargo.toml":         "[package]\nname = \"app\"\n[dependencies]\ndemo.workspace = true\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+				},
+			},
+			{
+				name: "精确 members 项优先于父目录 exclude",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             "[workspace]\nmembers = [\"crates/demo\"]\nexclude = [\"crates\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+				},
+			},
+			{
+				name: "根 package 路径依赖且省略 members 时加入工作区",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             "[package]\nname = \"root\"\n[dependencies]\ndemo = { path = \"crates/demo\" }\n[workspace]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := findRustDecls(t, tc.files)
+				if err != nil || len(got) != 1 || got[0].Spec != "1.85.1" {
+					t.Fatalf("find = %+v, %v，期望 1.85.1", got, err)
+				}
+			})
+		}
+	})
+}
+
+func TestDeclFinderCargoWorkspaceErrorsAndGitIgnore(t *testing.T) {
+	t.Parallel()
+
+	t.Run("非法工作区继承边界均明确报错", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name  string
+			files map[string]string
+			want  string
+		}{
+			{
+				name: "成员被 workspace.exclude 排除",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/demo\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+				},
+				want: "未找到所属工作区的 workspace.package.rust-version",
+			},
+			{
+				name: "成员不在 workspace.members 列表内",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             "[workspace]\nmembers = [\"crates/other\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+				},
+				want: "crates/demo 不是 Cargo.toml 工作区的成员",
+			},
+			{
+				name: "省略 members 且无路径依赖时拒绝",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             "[workspace]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+				},
+				want: "crates/demo 不是 Cargo.toml 工作区的成员",
+			},
+			{
+				name: "空 members 且无路径依赖时拒绝",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             "[workspace]\nmembers = []\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+				},
+				want: "crates/demo 不是 Cargo.toml 工作区的成员",
+			},
+			{
+				name: "显式 package.workspace 不能绕过 exclude",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/demo\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nworkspace = \"../..\"\nrust-version.workspace = true\n",
+				},
+				want: "crates/demo 不是 Cargo.toml 工作区的成员",
+			},
+			{
+				name: "显式 package.workspace 不能授予非成员资格",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             "[workspace]\nmembers = [\"app\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+					"app/Cargo.toml":         "[package]\nname = \"app\"\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nworkspace = \"../..\"\nrust-version.workspace = true\n",
+				},
+				want: "crates/demo 不是 Cargo.toml 工作区的成员",
+			},
+			{
+				name: "工作区未定义 workspace.package.rust-version",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             "[workspace]\nmembers = [\"crates/demo\"]\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+				},
+				want: "Cargo.toml：未定义 workspace.package.rust-version",
+			},
+			{
+				name: "package.workspace 越出仓库根目录",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nworkspace = \"../../../outside\"\nrust-version.workspace = true\n",
+				},
+				want: "超出仓库根目录",
+			},
+			{
+				name: "自工作区缺少 workspace.package.rust-version 不向外层工作区回退",
+				files: map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             "[workspace]\nmembers = [\"crates/demo\"]\n[workspace.package]\nrust-version = \"1.84.0\"\n",
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n[workspace]\nmembers = [\"sub\"]\n",
+				},
+				want: "crates/demo/Cargo.toml：定义了 [workspace]",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if got, err := findRustDecls(t, tc.files); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("got=%v err=%v，期望错误包含 %q", got, err, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("中间层父 Cargo.toml 断链时报错而不静默跳过", func(t *testing.T) {
+		t.Parallel()
+		repo := writeRepo(t, map[string]string{
+			ConfigPath:                  "[declarations]\nrust = \"ws/crates/demo\"\n",
+			"Cargo.toml":                "[workspace]\nmembers = [\"ws/crates/demo\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+			"ws/crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+		})
+		if err := os.Symlink("missing.toml", filepath.Join(repo, "ws/Cargo.toml")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := findSources(t, repo, "rust"); err == nil || !strings.Contains(err.Error(), "读取 ws/Cargo.toml") {
+			t.Fatalf("中间层断链 Cargo.toml 应报读取错误，实际：%v", err)
+		}
+	})
+
+	t.Run("自动扫描不读取被 Git 忽略的工作区 Cargo.toml", func(t *testing.T) {
+		t.Parallel()
+		initGit := func(t *testing.T, repo string) {
+			t.Helper()
+			if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+				t.Skipf("git init：%v %s", err, out)
+			}
+			if out, err := exec.Command("git", "-C", repo, "add", ".").CombinedOutput(); err != nil {
+				t.Fatalf("git add：%v %s", err, out)
+			}
+		}
+
+		// 有外层可见工作区时，忽略的中间工作区不产生冲突，结果与删除忽略文件一致
+		baseFiles := map[string]string{
+			".gitignore":                      "group/ws/Cargo.toml\n",
+			"group/Cargo.toml":                "[workspace]\nmembers = [\"ws/crates/demo\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+			"group/ws/crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+		}
+		withIgnored := maps.Clone(baseFiles)
+		withIgnored["group/ws/Cargo.toml"] = "[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nrust-version = \"1.84.0\"\n"
+
+		repoWith := writeRepo(t, withIgnored)
+		initGit(t, repoWith)
+		repoClean := writeRepo(t, baseFiles)
+		initGit(t, repoClean)
+
+		fWith, err := newDeclFinder(context.Background(), repoWith)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotWith, err := fWith.find("rust")
+		if err != nil {
+			t.Fatalf("含忽略工作区清单时 find = %v", err)
+		}
+		fClean, err := newDeclFinder(context.Background(), repoClean)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotClean, err := fClean.find("rust")
+		if err != nil {
+			t.Fatalf("无忽略工作区清单时 find = %v", err)
+		}
+		if !slices.Equal(gotWith, gotClean) || len(gotWith) != 1 || gotWith[0].Spec != "1.85.1" {
+			t.Errorf("结果不一致：with=%+v clean=%+v", gotWith, gotClean)
+		}
+
+		// 仅有被忽略的工作区（无外层工作区），隐式上溯与 package.workspace 均不可读取它
+		for _, memberTOML := range []string{
+			"[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+			"[package]\nname = \"demo\"\nworkspace = \"../..\"\nrust-version.workspace = true\n",
+		} {
+			repo := writeRepo(t, map[string]string{
+				".gitignore":                "ws/Cargo.toml\n",
+				"ws/Cargo.toml":             "[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+				"ws/crates/demo/Cargo.toml": memberTOML,
+			})
+			initGit(t, repo)
+			if got, err := findSources(t, repo, "rust"); err == nil {
+				t.Fatalf("不应读取被 Git 忽略的 ws/Cargo.toml，实际返回 %v", got)
+			}
+		}
+	})
+}
+
+func TestDeclFinderCargoWorkspaceGlobAndLegacyDeps(t *testing.T) {
+	t.Parallel()
+
+	t.Run("显式 glob 仅访问匹配前缀不受无关不可读目录影响且支持隐藏成员目录", func(t *testing.T) {
+		t.Parallel()
+		repo := writeRepo(t, map[string]string{
+			ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+			"Cargo.toml":             "[workspace]\nmembers = [\"apps/*\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+			"apps/app/Cargo.toml":    "[package]\nname = \"app\"\n[dependencies]\ndemo = { path = \"../../crates/demo\" }\n",
+			"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+		})
+		otherDir := filepath.Join(repo, "other")
+		if err := os.Mkdir(otherDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(otherDir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(otherDir, 0o755) })
+		got, err := findSources(t, repo, "rust")
+		if err != nil || !slices.Equal(got, []string{"Cargo.toml workspace.package.rust-version"}) {
+			t.Fatalf("无关不可读目录不应阻断显式 glob 成员解析：%v, %v", got, err)
+		}
+
+		hiddenFiles := map[string]string{
+			ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+			"Cargo.toml":             "[workspace]\nmembers = [\".ap*\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+			".app/Cargo.toml":        "[package]\nname = \"app\"\n[dependencies]\ndemo = { path = \"../crates/demo\" }\n",
+			"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+		}
+		gotHidden, err := findRustDecls(t, hiddenFiles)
+		if err != nil || len(gotHidden) != 1 || gotHidden[0].Spec != "1.85.1" {
+			t.Fatalf("显式 glob .ap* 应匹配 .app 成员：%v, %v", gotHidden, err)
+		}
+	})
+
+	t.Run("exclude 按字面路径且 members 支持 Cargo 否定字符类 [!a]", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			wsTOML  string
+			wantErr bool
+		}{
+			{
+				name:   "exclude 中的通配符不展开",
+				wsTOML: "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/d*\", \"crates/*\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+			},
+			{
+				name:   "members 支持 [!a] 否定字符类",
+				wsTOML: "[workspace]\nmembers = [\"crates/[!a]emo\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+			},
+			{
+				name:    "members 不把 [^a] 当作否定字符类",
+				wsTOML:  "[workspace]\nmembers = [\"crates/[^a]emo\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+				wantErr: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := findRustDecls(t, map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             tc.wsTOML,
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+				})
+				if tc.wantErr {
+					if err == nil {
+						t.Fatalf("期望报错，实际返回 %+v", got)
+					}
+					return
+				}
+				if err != nil || len(got) != 1 || got[0].Spec != "1.85.1" {
+					t.Fatalf("got=%+v err=%v，期望 1.85.1", got, err)
+				}
+			})
+		}
+	})
+
+	t.Run("Edition 2021 支持下划线依赖表且规范表优先、2024 拒绝下划线表", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			wsTOML  string
+			appTOML string
+			wantErr bool
+		}{
+			{
+				name:    "2021 dev_dependencies",
+				wsTOML:  "[workspace]\nmembers = [\"app\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+				appTOML: "[package]\nname = \"app\"\nedition = \"2021\"\n[dev_dependencies]\ndemo = { path = \"../crates/demo\" }\n",
+			},
+			{
+				name:    "2021 build_dependencies",
+				wsTOML:  "[workspace]\nmembers = [\"app\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+				appTOML: "[package]\nname = \"app\"\nedition = \"2021\"\n[build_dependencies]\ndemo = { path = \"../crates/demo\" }\n",
+			},
+			{
+				name:    "2021 target dev_dependencies",
+				wsTOML:  "[workspace]\nmembers = [\"app\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+				appTOML: "[package]\nname = \"app\"\nedition = \"2021\"\n[target.\"cfg(unix)\".dev_dependencies]\ndemo = { path = \"../crates/demo\" }\n",
+			},
+			{
+				name:    "2021 同名规范表 dev-dependencies 优先于 dev_dependencies",
+				wsTOML:  "[workspace]\nmembers = [\"app\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+				appTOML: "[package]\nname = \"app\"\nedition = \"2021\"\n[dev-dependencies]\n[dev_dependencies]\ndemo = { path = \"../crates/demo\" }\n",
+				wantErr: true,
+			},
+			{
+				name:    "2024 拒绝 dev_dependencies",
+				wsTOML:  "[workspace]\nmembers = [\"app\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+				appTOML: "[package]\nname = \"app\"\nedition = \"2024\"\n[dev_dependencies]\ndemo = { path = \"../crates/demo\" }\n",
+				wantErr: true,
+			},
+			{
+				name:    "2024 经 workspace.package.edition 继承同样拒绝 dev_dependencies",
+				wsTOML:  "[workspace]\nmembers = [\"app\"]\n[workspace.package]\nedition = \"2024\"\nrust-version = \"1.85.1\"\n",
+				appTOML: "[package]\nname = \"app\"\nedition.workspace = true\n[dev_dependencies]\ndemo = { path = \"../crates/demo\" }\n",
+				wantErr: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := findRustDecls(t, map[string]string{
+					ConfigPath:               "[declarations]\nrust = \"crates/demo/Cargo.toml\"\n",
+					"Cargo.toml":             tc.wsTOML,
+					"app/Cargo.toml":         tc.appTOML,
+					"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+				})
+				if tc.wantErr {
+					if err == nil {
+						t.Fatalf("期望报错，实际返回 %+v", got)
+					}
+					return
+				}
+				if err != nil || len(got) != 1 || got[0].Spec != "1.85.1" {
+					t.Fatalf("got=%+v err=%v，期望 1.85.1", got, err)
+				}
+			})
+		}
+	})
 }

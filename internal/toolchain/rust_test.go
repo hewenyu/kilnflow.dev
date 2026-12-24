@@ -929,6 +929,13 @@ func TestRustPinnedStableConsistency(t *testing.T) {
 	if _, err := ins.Generate(context.Background(), repo, map[string][]string{"rust": {"darwin/arm64"}}, nil, discardf); err == nil || !strings.Contains(err.Error(), StageVerify) || !strings.Contains(err.Error(), "发布日期") {
 		t.Fatalf("仅日期错配应报 %s：%v", StageVerify, err)
 	}
+
+	// 同日且组件摘要一致但 pkg.rust.version 文本不同
+	diffVerText := strings.Replace(pinned.manifestTOML, `version = "1.85.1 (abc 2025-02-17)"`, `version = "1.85.1 (zzz 2025-02-17)"`, 1)
+	f.set(t, exactURL, []byte(diffVerText))
+	if _, err := ins.Generate(context.Background(), repo, map[string][]string{"rust": {"darwin/arm64"}}, nil, discardf); err == nil || !strings.Contains(err.Error(), StageVerify) || !strings.Contains(err.Error(), "pkg.rust.version") {
+		t.Fatalf("pkg.rust.version 文本错配应报 %s：%v", StageVerify, err)
+	}
 	if n := f.hitCount(t, relOff.manifestURL); n != 0 {
 		t.Errorf("清单一致性校验失败不应回退官方源，实际请求 %d 次", n)
 	}
@@ -1055,5 +1062,46 @@ func TestRustOldLockConsistencyAndMixedPlatforms(t *testing.T) {
 				"linux/amd64":  linuxRel.digest,
 			},
 		},
+	})
+}
+
+func TestRustGenerateUnreadableAndWorkspaceExplicit(t *testing.T) {
+	f := newFakeUpstream(t)
+	rel := registerFakeRust(t, f, OfficialRustSource, "channel-rust-1.85.1.toml", "1.85.1 (abc 2025-02-17)", "2025-02-17", "aarch64-apple-darwin", OfficialRustSource)
+
+	t.Run("rust-toolchain.toml 不可读时 Generate 报错而不回退锁定 Cargo 版本", func(t *testing.T) {
+		repo := writeRepo(t, map[string]string{
+			"rust-toolchain.toml": "[toolchain]\nchannel = \"nightly\"\n",
+			"Cargo.toml":          "[package]\nname = \"demo\"\nrust-version = \"1.85.1\"\n",
+		})
+		p := filepath.Join(repo, "rust-toolchain.toml")
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, 0o644) })
+		if _, err := os.ReadFile(p); err == nil {
+			t.Skip("当前用户可读取 000 权限文件")
+		}
+		if _, err := Generate(context.Background(), repo, map[string][]string{"rust": {"darwin/arm64"}}, nil, discardf); err == nil || !strings.Contains(err.Error(), "读取 rust-toolchain.toml") {
+			t.Fatalf("不可读 rust-toolchain.toml 时 Generate 应报错，实际：%v", err)
+		}
+	})
+
+	t.Run("显式指定继承工作区的成员文件与目录均可成功生成 lockfile", func(t *testing.T) {
+		base := map[string]string{
+			"Cargo.toml":             "[workspace]\nmembers = [\"crates/demo\"]\n[workspace.package]\nrust-version = \"1.85.1\"\n",
+			"crates/demo/Cargo.toml": "[package]\nname = \"demo\"\nrust-version.workspace = true\n",
+		}
+		for _, target := range []string{"crates/demo/Cargo.toml", "crates/demo"} {
+			files := maps.Clone(base)
+			files[ConfigPath] = fmt.Sprintf("[declarations]\nrust = %q\n", target)
+			lock, err := Generate(context.Background(), writeRepo(t, files), map[string][]string{"rust": {"darwin/arm64"}}, nil, discardf)
+			if err != nil {
+				t.Fatalf("rust=%q：Generate = %v", target, err)
+			}
+			assertLock(t, lock, map[string]*LockEntry{
+				"rust": {Name: "rust", Version: "1.85.1", Platforms: map[string]string{"darwin/arm64": rel.digest}},
+			})
+		}
 	})
 }
