@@ -376,9 +376,9 @@ Kiln 自己的仓库就是这样配置的：`.kiln/agent/config.yml` 声明 `too
 
 ### 5.7 托管池（Google Cloud Build）
 
-托管池将 `linux/amd64` 容器 job 交由 Cloud Build 的 `kiln-runner attempt` 执行；自有 Runner 优先，放不下或排队超 10 秒才走托管池。`pool: <key>` 同时匹配同名 Native 分组与托管池（[WORKFLOW.md](WORKFLOW.md)），需专用时请避开 Native 组名。
+托管池用 Cloud Build 的 `kiln-runner attempt` 跑 `linux/amd64` 容器 job；自有 Runner 优先，放不下或排队超 10 秒才用。`pool: <key>` 同时匹配同名 Native 组与托管池（[WORKFLOW.md](WORKFLOW.md)），需专用请避开 Native 组名。
 
-前提：`KILN_PUBLIC_URL` 公网可达；GCP 开启 Cloud Build API；具备 `roles/cloudbuild.builds.editor` 服务账号 JSON key。
+前提：`KILN_PUBLIC_URL` 公网可达；启用 Cloud Build API；提交账号 JSON key 需 `roles/cloudbuild.builds.editor`，使用 Compute Engine 默认执行账号或自定义 `service_account` 时须对该执行账号有 `iam.serviceAccounts.actAs`（如 `roles/iam.serviceAccountUser`）。
 
 ```bash
 cat > pool.json <<'JSON'
@@ -390,11 +390,11 @@ kiln pool list                # 本月用量、不可用原因
 kiln pool delete --key cloud  # 有未结束执行时拒绝
 ```
 
-`runner_image` 须按 digest 固定并与 Server 同版。`pool.json` 可选 `machine_type`（默认 `E2_STANDARD_2`，免费额度仅限此机型）及 `service_account`（须配 `logs_bucket`，或 `logging` 设 `CLOUD_LOGGING_ONLY`/`NONE` 且不设 `logs_bucket`）。`set` 按 `--key` 覆盖，省略 `--credential` 保留原密钥；有在途执行时禁改 `--provider`/`--config` 或换其他账号密钥（须先 `--disabled` 等结束），目标与账号不变时可直接用 `--credential` 轮换同账号新密钥恢复对账。
+`runner_image` 须固定 digest 且与 Server 同版。`pool.json` 可选 `machine_type`（默认 `E2_STANDARD_2`，免费额度限此机型）及 `service_account`（须配 `logs_bucket`，或设 `logging` 为 `CLOUD_LOGGING_ONLY`/`NONE` 且不配 `logs_bucket`）。`set` 按 `--key` 覆盖，省 `--credential` 留旧密钥；有在途时禁改 `--provider`/`--config` 或换账号（须先 `--disabled` 等结束），同目标账号可用 `--credential` 轮换密钥。
 
-- 一次性新机器：不支持失败保留工作区，源码/runtime/镜像均重拉（Docker Hub 匿名拉取易限流）。
-- Cloud Build 上限 24h，扣 15m 余量后仅接 `timeout-minutes ≤ 1425`；超限保持 `pending` 等自有 Runner。
-- `--monthly-minutes` 耗尽当月停接（估算值，以账单为准）；平台拒提暂停 5 分钟。
+- 一次性环境：不支持失败保留工作区，源码/runtime/镜像重拉（Docker Hub 匿名拉取易限流）。
+- Cloud Build 上限 24h，扣 15m 余量仅接 `timeout-minutes ≤ 1425`；超限留 `pending` 等自有 Runner。
+- `--monthly-minutes` 耗尽当月停接（估算值，以账单为准）；拒提暂停 5 分钟。
 - attempt token 经 build 环境变量下发（仅本次有效，不含 secret），可查 build 成员可见。
 
 ## 6. 第一个 workflow

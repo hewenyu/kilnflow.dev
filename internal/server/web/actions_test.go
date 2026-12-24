@@ -339,3 +339,72 @@ jobs:
 	jobFlash := wantRedirect(t, "重跑 job 被拒", e.post(e.alice, jobPath+"/rerun", url.Values{"keep": {"on"}}), jobPath)
 	check("POST /jobs/{id}/rerun", jobFlash)
 }
+
+// TestRunAndJobPagePopulatesManagedOnlyHints：GET /runs/{id} 与 GET /jobs/{id} 渲染重跑对话框数据时，
+// 真实填充按重跑模式计算的 ManagedOnlyFailed / ManagedOnlyAll 以及单 job 的 Rerun.ManagedOnly。
+func TestRunAndJobPagePopulatesManagedOnlyHints(t *testing.T) {
+	t.Parallel()
+	e := newGitHubWebEnv(t)
+	wf := `name: build
+on:
+  workflow_dispatch:
+jobs:
+  a:
+    runs-on: linux/amd64
+    container:
+      image: alpine@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    steps:
+      - run: echo a
+  b:
+    runs-on: linux/amd64
+    container:
+      image: alpine@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    steps:
+      - run: echo b
+`
+	if err := os.WriteFile(filepath.Join(e.repoDir, ".kiln/workflows/build.yml"), []byte(wf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, e.repoDir, "commit", "-q", "-am", "two oci jobs")
+	e.exec(`INSERT INTO ci_managed_pools (key, provider, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent, config, ciphertext, wrapped_dek)
+		VALUES ('cloud', 'gcp-cloudbuild', true, ARRAY['linux/amd64'], '{}', 4, $1, 2, '{}', '\x00', '\x00')`, 8<<30)
+
+	runID := e.dispatch()
+	aID := e.jobOf(runID, 0, "a")
+	bID := e.jobOf(runID, 0, "b")
+	// a 成功且带产物 manifest（按 failed 重跑会沿用），b 失败（按 failed 重跑需重新执行）
+	e.exec(`UPDATE jobs SET state='succeeded', result_manifest='sha256:a', finished_at=now() WHERE id=$1`, aID)
+	e.exec(`UPDATE jobs SET state='failed', finished_at=now() WHERE id=$1`, bID)
+	e.exec(`UPDATE runs SET state='failed', finished_at=now() WHERE id=$1`, runID)
+	e.exec(`UPDATE run_reruns SET state='failed', conclusion='failure', finished_at=now() WHERE run_id=$1 AND rerun=0`, runID)
+
+	runBody := e.get(e.alice, fmt.Sprintf("/runs/%d", runID)).Body.String()
+	runData := pageData[struct {
+		Form *struct {
+			ManagedOnlyFailed []string
+			ManagedOnlyAll    []string
+		}
+	}](t, runBody)
+	if runData.Form == nil {
+		t.Fatal("GET /runs 缺少 Form")
+	}
+	if got := strings.Join(runData.Form.ManagedOnlyFailed, ","); got != "b" {
+		t.Fatalf("GET /runs Form.ManagedOnlyFailed = %v，期望 [b]", runData.Form.ManagedOnlyFailed)
+	}
+	if got := strings.Join(runData.Form.ManagedOnlyAll, ","); got != "a,b" {
+		t.Fatalf("GET /runs Form.ManagedOnlyAll = %v，期望 [a b]", runData.Form.ManagedOnlyAll)
+	}
+
+	jobBody := e.get(e.alice, fmt.Sprintf("/jobs/%d", bID)).Body.String()
+	jobData := pageData[struct {
+		Rerun *struct {
+			ManagedOnly []string
+		}
+	}](t, jobBody)
+	if jobData.Rerun == nil {
+		t.Fatal("GET /jobs 缺少 Rerun")
+	}
+	if got := strings.Join(jobData.Rerun.ManagedOnly, ","); got != "b" {
+		t.Fatalf("GET /jobs Rerun.ManagedOnly = %v，期望 [b]", jobData.Rerun.ManagedOnly)
+	}
+}

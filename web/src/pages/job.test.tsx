@@ -460,6 +460,27 @@ describe('job 详情页的语言', () => {
     expect(within(dialog).getByRole('checkbox', { name: 'Keep the workspace on failure' })).toBeChecked()
   })
 
+  it('单 job 重跑对话框显示托管池限制提示且仍可勾选，切换英文后提示同步更新', async () => {
+    const parsed = jobPageSchema.parse(envelope(fixture).Data)
+    if (!parsed.Rerun) throw new Error('fixture 应包含 Rerun')
+    renderPage(page(fixture, { Rerun: { ...parsed.Rerun, ManagedOnly: ['test (linux/amd64)'] } }), '/jobs/412')
+    await userEvent.click(screen.getByRole('button', { name: '重跑这个 job' }))
+    const dialog = screen.getByRole('dialog')
+    const keep = within(dialog).getByRole('checkbox', { name: '失败时保留工作区' })
+    expect(keep).toBeEnabled()
+    expect(within(dialog).getByText(/以下 job 当前仅匹配一次性托管池，勾选后若本轮执行它们将在提交时被拒绝：test \(linux\/amd64\)/)).toBeInTheDocument()
+
+    await userEvent.click(keep)
+    expect(keep).toBeChecked()
+
+    await switchLocale('English')
+    expect(screen.getByRole('dialog')).toBe(dialog)
+    expect(within(dialog).getByRole('checkbox', { name: 'Keep the workspace on failure' })).toBeChecked()
+    const enHint = within(dialog).getByText(/these jobs currently only match ephemeral managed pools.*test \(linux\/amd64\)/)
+    expect(enHint).toBeInTheDocument()
+    expect(enHint.textContent).not.toMatch(/\p{Script=Han}/u)
+  })
+
   it('服务端的消息（无效的 attempt、没有日志的说明）按当前语言显示', () => {
     renderPage(page(cachedFixture), '/jobs/388', { locale: 'en' })
     expect(screen.getByText(/This job hit the cache and didn't execute; see job #377 for the log\./)).toBeInTheDocument()
