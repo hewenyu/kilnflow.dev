@@ -1,8 +1,8 @@
 package managed
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -130,7 +130,7 @@ func (s *Service) Pools(ctx context.Context) ([]scheduler.ManagedPool, error) {
 }
 
 // Save 校验并保存一个池；cred 为 nil 时保留已有的凭据。配置和凭据交给 Provider 校验（不访问平台）。池有已经提交、还没结束的
-// 执行时不能改 Provider、配置和凭据（ErrInUse）。
+// 执行时不能改 Provider、配置或更换其他账号的凭据（ErrInUse）；允许在目标不变时轮换同一账号的新凭据以恢复对账。
 func (s *Service) Save(ctx context.Context, p *Pool, cred []byte) error {
 	if err := p.validate(); err != nil {
 		return err
@@ -139,19 +139,16 @@ func (s *Service) Save(ctx context.Context, p *Pool, cred []byte) error {
 	if !ok {
 		return fmt.Errorf("%w：不支持 Provider %q（可以用 %v）", ErrInvalid, p.Provider, s.ProviderNames())
 	}
-	old, err := credential(ctx, s.db, s.cfg.MasterKey, p.Key)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows) && cred == nil:
-		return fmt.Errorf("%w：新建托管池必须提供凭据", ErrInvalid)
-	case err != nil && !errors.Is(err, pgx.ErrNoRows):
-		return err
-	case cred == nil || bytes.Equal(cred, old):
-		// 原样再给一遍的凭据不算更换：池有在途执行时也可以用完整的命令改其他字段
-		cred = nil
-	}
-	check := old
-	if cred != nil {
-		check = cred
+	check := cred
+	if check == nil {
+		old, err := credential(ctx, s.db, s.cfg.MasterKey, p.Key)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("%w：新建托管池必须提供凭据", ErrInvalid)
+		case err != nil:
+			return err
+		}
+		check = old
 	}
 	prov, err := f(p.Config, check)
 	if err != nil {
@@ -164,9 +161,27 @@ func (s *Service) Save(ctx context.Context, p *Pool, cred []byte) error {
 			}
 		}
 	}
-	if err := savePool(ctx, s.db, s.cfg.MasterKey, p, cred); err != nil {
+	sameAccount := func(oldProvider string, oldConfig json.RawMessage, oldCred []byte) bool {
+		newAcct := prov.Account()
+		if newAcct == "" {
+			return false
+		}
+		oldFactory, ok := s.factories[oldProvider]
+		if !ok {
+			return false
+		}
+		oldProv, err := oldFactory(oldConfig, oldCred)
+		if err != nil {
+			return false
+		}
+		return oldProv.Account() == newAcct
+	}
+	if err := savePool(ctx, s.db, s.cfg.MasterKey, p, cred, sameAccount); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	delete(s.providers, p.Key)
+	s.mu.Unlock()
 	s.hub.All()
 	return nil
 }
@@ -203,15 +218,22 @@ func (s *Service) provider(ctx context.Context, p *Pool) (Provider, error) {
 		return nil, fmt.Errorf("托管池 %s 的配置：%w", p.Key, err)
 	}
 	s.mu.Lock()
-	s.providers[p.Key] = cachedProvider{updatedAt: p.UpdatedAt, p: prov}
+	if cur, ok := s.providers[p.Key]; !ok || !cur.updatedAt.After(p.UpdatedAt) {
+		s.providers[p.Key] = cachedProvider{updatedAt: p.UpdatedAt, p: prov}
+	}
 	s.mu.Unlock()
 	return prov, nil
 }
 
-// Run 派发和对账，直到 ctx 结束：job 有变化（或让给自有 Runner 的等待到期）时派发，每隔 ReconcileInterval 对账一次。
+// Run 并发运行派发循环与定时对账循环，直到 ctx 结束：慢提交不会阻塞其他池的对账与取消。
 func (s *Service) Run(ctx context.Context) {
-	tick := time.NewTicker(s.cfg.ReconcileInterval)
-	defer tick.Stop()
+	var wg sync.WaitGroup
+	wg.Go(func() { s.runReconcile(ctx) })
+	s.runDispatch(ctx)
+	wg.Wait()
+}
+
+func (s *Service) runDispatch(ctx context.Context) {
 	for {
 		changed := s.hub.JobsChanged()
 		retryAt, err := s.Dispatch(ctx)
@@ -230,16 +252,27 @@ func (s *Service) Run(ctx context.Context) {
 		case <-ctx.Done():
 		case <-changed:
 		case <-retry:
-		case <-tick.C:
-			if err := s.Reconcile(ctx); err != nil && ctx.Err() == nil {
-				s.log.Error("托管执行对账失败", "err", err)
-			}
 		}
 		if timer != nil {
 			timer.Stop()
 		}
 		if ctx.Err() != nil {
 			return
+		}
+	}
+}
+
+func (s *Service) runReconcile(ctx context.Context) {
+	tick := time.NewTicker(s.cfg.ReconcileInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if err := s.Reconcile(ctx); err != nil && ctx.Err() == nil {
+				s.log.Error("托管执行对账失败", "err", err)
+			}
 		}
 	}
 }
@@ -322,6 +355,7 @@ func (s *Service) dispatchPool(ctx context.Context, p *Pool) (time.Time, error) 
 func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservation) (paused bool) {
 	log := s.log.With("pool", key, "job", r.JobID, "attempt", r.AttemptID)
 	token, hash := cistore.NewAttemptToken(r.AttemptID)
+	tag := NewSubmitTag(r.AttemptID, r.Epoch)
 	var (
 		timeout time.Duration
 		p       *Pool
@@ -361,7 +395,7 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 			minutes = workflow.DefaultTimeoutMinutes
 		}
 		timeout = time.Duration(minutes)*time.Minute + s.cfg.TimeoutMargin
-		return s.engine.MarkSubmitting(ctx, tx, r.JobID, r.AttemptID, r.Epoch, hash)
+		return s.engine.MarkSubmitting(ctx, tx, r.JobID, r.AttemptID, r.Epoch, hash, tag)
 	})
 	if errors.Is(err, engine.ErrStale) {
 		return false
@@ -382,7 +416,7 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 		err = &RejectedError{Err: err}
 	} else {
 		sctx, cancel := context.WithTimeout(ctx, s.cfg.SubmitTimeout)
-		sub, err = prov.Submit(sctx, Submission{Tag: TagFor(r.AttemptID, r.Epoch), ServerURL: s.cfg.PublicURL, Token: token, Timeout: timeout})
+		sub, err = prov.Submit(sctx, Submission{Tag: tag, ServerURL: s.cfg.PublicURL, Token: token, Timeout: timeout})
 		cancel()
 	}
 

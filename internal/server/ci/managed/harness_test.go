@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -55,13 +56,16 @@ type fakeProvider struct {
 	submitErr error
 	created   bool
 	// hidden 为 true 时按 tag 查不到（平台的列表还没有收敛）。
-	hidden    bool
-	platforms []string
-	cancelErr error
-	builds    map[string]*fakeBuild
-	cancels   []string
-	observes  int
-	// onObserve 在 Observe 返回之前调用（不持锁）：模拟对账读完列表之后、平台答复之前发生的事。
+	hidden     bool
+	platforms  []string
+	account    string
+	cancelErr  error
+	observeErr error
+	builds     map[string]*fakeBuild
+	cancels    []string
+	observes   int
+	// onSubmit、onObserve 在对应方法开始/返回之前调用（不持锁）。
+	onSubmit  func(context.Context, Submission)
 	onObserve func()
 }
 
@@ -73,7 +77,16 @@ func (f *fakeProvider) Platforms() []string {
 	return append([]string(nil), f.platforms...)
 }
 
-func (f *fakeProvider) Submit(_ context.Context, s Submission) (Submitted, error) {
+func (f *fakeProvider) Account() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.account
+}
+
+func (f *fakeProvider) Submit(ctx context.Context, s Submission) (Submitted, error) {
+	if f.onSubmit != nil {
+		f.onSubmit(ctx, s)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.submits = append(f.submits, s)
@@ -93,6 +106,9 @@ func (f *fakeProvider) Observe(_ context.Context, tag, externalID string) (Obser
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.observes++
+	if f.observeErr != nil {
+		return Observation{}, f.observeErr
+	}
 	for t, b := range f.builds {
 		if (externalID != "" && b.id == externalID) || (externalID == "" && t == tag && !f.hidden) {
 			o := b.obs
@@ -123,6 +139,29 @@ func (f *fakeProvider) submitCount() int {
 	return len(f.submits)
 }
 
+// credProvider 为测试中的同一账号凭据轮换模拟独立密钥状态（共享底层 builds，各自带账号与失效开关）。
+type credProvider struct {
+	*fakeProvider
+	acct    string
+	revoked func() bool
+}
+
+func (c *credProvider) Account() string { return c.acct }
+
+func (c *credProvider) Observe(ctx context.Context, tag, externalID string) (Observation, error) {
+	if c.revoked != nil && c.revoked() {
+		return Observation{}, errors.New("401 service account key revoked")
+	}
+	return c.fakeProvider.Observe(ctx, tag, externalID)
+}
+
+func (c *credProvider) Cancel(ctx context.Context, externalID string) error {
+	if c.revoked != nil && c.revoked() {
+		return errors.New("401 service account key revoked")
+	}
+	return c.fakeProvider.Cancel(ctx, externalID)
+}
+
 type harness struct {
 	t    *testing.T
 	ctx  context.Context
@@ -132,12 +171,15 @@ type harness struct {
 	prov *fakeProvider
 	// next 是池的配置改到 testNextProject 之后用的平台。
 	next *fakeProvider
-	seq  atomic.Int64
+	// revokedKeys 记录被撤销的测试凭据（格式 "acct:<account>:<keyID>" 中的 keyID）。
+	revokedMu   sync.Mutex
+	revokedKeys map[string]bool
+	seq         atomic.Int64
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{t: t, ctx: t.Context(), db: store.New(pgtest.Pool(t)), prov: newFakeProvider(), next: newFakeProvider()}
+	h := &harness{t: t, ctx: t.Context(), db: store.New(pgtest.Pool(t)), prov: newFakeProvider(), next: newFakeProvider(), revokedKeys: map[string]bool{}}
 	h.restart()
 	return h
 }
@@ -158,9 +200,21 @@ func (h *harness) restart() {
 	})
 }
 
+func (h *harness) revokeKey(keyID string) {
+	h.revokedMu.Lock()
+	h.revokedKeys[keyID] = true
+	h.revokedMu.Unlock()
+}
+
+func (h *harness) isRevoked(keyID string) bool {
+	h.revokedMu.Lock()
+	defer h.revokedMu.Unlock()
+	return h.revokedKeys[keyID]
+}
+
 // factory 是测试中的 Provider 构造函数：配置里 bad 为真时拒绝；project 为 testNextProject 时返回另一个平台 next（模拟池改到
-// 别的项目），否则返回 prov。
-func (h *harness) factory(cfg json.RawMessage, _ []byte) (Provider, error) {
+// 别的项目），否则返回 prov。凭据形如 "acct:<account>:<keyID>" 时返回绑定账号身份和撤销状态的包装器。
+func (h *harness) factory(cfg json.RawMessage, cred []byte) (Provider, error) {
 	var c struct {
 		Bad     bool
 		Project string
@@ -168,10 +222,18 @@ func (h *harness) factory(cfg json.RawMessage, _ []byte) (Provider, error) {
 	if err := json.Unmarshal(cfg, &c); err != nil || c.Bad {
 		return nil, errors.New("配置被 Provider 拒绝")
 	}
+	base := h.prov
 	if c.Project == testNextProject {
-		return h.next, nil
+		base = h.next
 	}
-	return h.prov, nil
+	if rest, ok := strings.CutPrefix(string(cred), "acct:"); ok {
+		acct, keyID, hasKey := strings.Cut(rest, ":")
+		if !hasKey || acct == "" || keyID == "" {
+			return nil, errors.New("凭据格式无效")
+		}
+		return &credProvider{fakeProvider: base, acct: acct, revoked: func() bool { return h.isRevoked(keyID) }}, nil
+	}
+	return base, nil
 }
 
 func (h *harness) nextSeq() int64 { return h.seq.Add(1) }
@@ -274,6 +336,7 @@ type jobState struct {
 	Outcome    string
 	ErrClass   string
 	ExternalID string
+	SubmitTag  string
 	HasToken   bool
 }
 
@@ -281,16 +344,21 @@ func (h *harness) job(id int64) jobState {
 	h.t.Helper()
 	var s jobState
 	err := h.db.QueryRow(h.ctx, `SELECT j.state, coalesce(j.reason, ''), j.lease_expires_at, j.started_at, (SELECT count(*) FROM attempts WHERE job_id=j.id),
-			a.id, a.epoch, a.phase, coalesce(a.outcome, ''), coalesce(a.error_class, ''), coalesce(a.external_id, ''), a.token_hash IS NOT NULL
+			a.id, a.epoch, a.phase, coalesce(a.outcome, ''), coalesce(a.error_class, ''), coalesce(a.external_id, ''), coalesce(a.submit_tag, ''), a.token_hash IS NOT NULL
 		FROM jobs j JOIN attempts a ON a.job_id=j.id WHERE j.id=$1 ORDER BY a.id DESC LIMIT 1`, id).
-		Scan(&s.State, &s.Reason, &s.Lease, &s.Started, &s.Attempts, &s.AttemptID, &s.Epoch, &s.Phase, &s.Outcome, &s.ErrClass, &s.ExternalID, &s.HasToken)
+		Scan(&s.State, &s.Reason, &s.Lease, &s.Started, &s.Attempts, &s.AttemptID, &s.Epoch, &s.Phase, &s.Outcome, &s.ErrClass, &s.ExternalID, &s.SubmitTag, &s.HasToken)
 	if err != nil {
 		h.t.Fatalf("读取 job %d：%v", id, err)
 	}
 	return s
 }
 
-func (s jobState) tag() string { return TagFor(s.AttemptID, s.Epoch) }
+func (s jobState) tag() string {
+	if s.SubmitTag != "" {
+		return s.SubmitTag
+	}
+	return TagFor(s.AttemptID, s.Epoch)
+}
 
 // start 模拟一次性 Runner 取到任务（StartAttempt）。
 func (h *harness) start(id int64) {

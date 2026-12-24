@@ -30,11 +30,12 @@ ALTER TABLE attempts
   -- 平台上这次执行的标识和页面
   ADD COLUMN external_id text,
   ADD COLUMN external_url text,
-  -- 写下提交意图的时间；一次性 Runner 开始执行的时间（按它计每月用量）
+  -- 写下提交意图的时间；这次提交独有的平台标记；一次性 Runner 开始执行的时间（按它计每月用量）
   ADD COLUMN submitted_at timestamptz,
+  ADD COLUMN submit_tag text,
   ADD COLUMN exec_started_at timestamptz,
   ADD CONSTRAINT attempts_managed_only CHECK (managed_pool IS NOT NULL
-    OR (token_hash IS NULL AND external_id IS NULL AND external_url IS NULL AND submitted_at IS NULL AND exec_started_at IS NULL));
+    OR (token_hash IS NULL AND external_id IS NULL AND external_url IS NULL AND submitted_at IS NULL AND submit_tag IS NULL AND exec_started_at IS NULL));
 
 -- 对账只看在途的托管 attempt
 CREATE INDEX attempts_managed_open ON attempts (managed_pool) WHERE managed_pool IS NOT NULL AND outcome IS NULL;

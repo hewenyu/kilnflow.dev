@@ -129,16 +129,16 @@ func (e *Engine) cancelReserved(ctx context.Context, tx pgx.Tx, j *cistore.Job, 
 	return cicheck.EnqueueJob(ctx, e.outbox, tx, j)
 }
 
-// MarkSubmitting 写下提交意图（reserved → submitting）并保存 attempt token 的摘要：这之后外部调用可能已经发生，预留的租约
-// 清空，Server 不再在本地判断它是否活着（I11）。attempt 不是 job 当前的或不在 reserved 时返回 ErrStale。
-func (e *Engine) MarkSubmitting(ctx context.Context, tx pgx.Tx, jobID, attemptID, epoch int64, tokenHash []byte) error {
+// MarkSubmitting 写下提交意图（reserved → submitting）并保存 attempt token 的摘要与这次提交独有的平台标记：这之后外部
+// 调用可能已经发生，预留的租约清空，Server 不再在本地判断它是否活着（I11）。attempt 不是 job 当前的或不在 reserved 时返回 ErrStale。
+func (e *Engine) MarkSubmitting(ctx context.Context, tx pgx.Tx, jobID, attemptID, epoch int64, tokenHash []byte, submitTag string) error {
 	j, err := e.currentJob(ctx, tx, jobID, attemptID, epoch)
 	if err != nil {
 		return err
 	}
 	var pool string
-	err = tx.QueryRow(ctx, `UPDATE attempts SET phase='submitting', token_hash=$3, submitted_at=now() WHERE id=$1 AND epoch=$2
-		AND managed_pool IS NOT NULL AND phase='reserved' AND outcome IS NULL RETURNING managed_pool`, attemptID, epoch, tokenHash).Scan(&pool)
+	err = tx.QueryRow(ctx, `UPDATE attempts SET phase='submitting', token_hash=$3, submit_tag=nullif($4,''), submitted_at=now() WHERE id=$1 AND epoch=$2
+		AND managed_pool IS NOT NULL AND phase='reserved' AND outcome IS NULL RETURNING managed_pool`, attemptID, epoch, tokenHash, submitTag).Scan(&pool)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrStale
 	}

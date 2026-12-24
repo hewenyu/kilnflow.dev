@@ -52,7 +52,9 @@ func (h *harness) submitManaged() *managedAttempt {
 	}
 	c := res.Claims[0]
 	token, hash := cistore.NewAttemptToken(c.AttemptID)
-	if err := h.db.Tx(ctx, func(tx pgx.Tx) error { return h.eng.MarkSubmitting(ctx, tx, id, c.AttemptID, c.Epoch, hash) }); err != nil {
+	if err := h.db.Tx(ctx, func(tx pgx.Tx) error {
+		return h.eng.MarkSubmitting(ctx, tx, id, c.AttemptID, c.Epoch, hash, "kiln-test")
+	}); err != nil {
 		h.t.Fatalf("写下提交意图：%v", err)
 	}
 	return &managedAttempt{h: h, job: id, ref: &runnerv1.AttemptRef{AttemptId: c.AttemptID, Epoch: c.Epoch}, token: token}

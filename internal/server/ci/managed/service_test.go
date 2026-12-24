@@ -1,6 +1,7 @@
 package managed
 
 import (
+	"context"
 	"errors"
 	"math"
 	"strings"
@@ -724,6 +725,126 @@ func TestSubmitRespectsReducedMaxConcurrent(t *testing.T) {
 	var count int
 	if err := h.db.QueryRow(h.ctx, `SELECT attempt_count FROM jobs WHERE id=$1`, second).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("撤销的预留不应计为尝试：attempt_count=%d，err=%v", count, err)
+	}
+}
+
+// TestRotateCredentialWhileInFlight：旧凭据失效后，在途期间仍禁止改配置或换到其他账号，但允许为同一账号轮换新凭据，
+// 刷新缓存并恢复对账收敛在途任务。
+func TestRotateCredentialWhileInFlight(t *testing.T) {
+	h := newHarness(t)
+	if err := h.svc.Save(h.ctx, pool(), []byte("acct:sa@demo:key-v1")); err != nil {
+		t.Fatalf("保存初始池：%v", err)
+	}
+	id := h.addJob()
+	h.dispatch()
+	s := h.job(id)
+	h.prov.set(s.tag(), Observation{State: StateEnded, End: EndFailed})
+	h.revokeKey("key-v1")
+
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobRunning {
+		t.Fatalf("旧凭据失效期间不应提前结束：%+v", got)
+	}
+	if err := h.svc.Save(h.ctx, pool(), []byte("acct:other@demo:key-v2")); !errors.Is(err, ErrInUse) {
+		t.Fatalf("在途时换到其他账号：err = %v，期望 ErrInUse", err)
+	}
+	if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.Config = []byte(`{"project":"` + testNextProject + `"}`) }), []byte("acct:sa@demo:key-v2")); !errors.Is(err, ErrInUse) {
+		t.Fatalf("在途时改配置并换同账号凭据：err = %v，期望 ErrInUse", err)
+	}
+	if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.Enabled = false }), []byte("acct:sa@demo:key-v2")); err != nil {
+		t.Fatalf("同一账号轮换凭据失败：%v", err)
+	}
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobPending || got.ErrClass != errClassLost || got.HasToken {
+		t.Fatalf("轮换新凭据后对账应收敛在途任务：%+v", got)
+	}
+}
+
+// TestSubmitTagUniqueAndPersisted：每次提交持久化独有随机标记，不与固定 TagFor 重合，重启后对账使用同一标记。
+func TestSubmitTagUniqueAndPersisted(t *testing.T) {
+	if a, b := NewSubmitTag(1, 1), NewSubmitTag(1, 1); a == b || a == TagFor(1, 1) || !strings.HasPrefix(a, TagFor(1, 1)+"-") {
+		t.Fatalf("NewSubmitTag 应生成带随机后缀的唯一标记：a=%q b=%q", a, b)
+	}
+	h := newHarness(t)
+	h.savePool()
+	id := h.addJob()
+	h.prov.submitErr, h.prov.created = errors.New("响应丢失"), true
+	h.dispatch()
+	s := h.job(id)
+	if s.SubmitTag == "" || s.SubmitTag == TagFor(s.AttemptID, s.Epoch) || !strings.HasPrefix(s.SubmitTag, TagFor(s.AttemptID, s.Epoch)+"-") {
+		t.Fatalf("持久化的 submit_tag = %q，期望以 %s- 开头", s.SubmitTag, TagFor(s.AttemptID, s.Epoch))
+	}
+	if h.prov.submits[0].Tag != s.SubmitTag {
+		t.Fatalf("Submit 用的标记 %q 与持久化 %q 不一致", h.prov.submits[0].Tag, s.SubmitTag)
+	}
+	// 在平台上放一条固定旧标记的失败构建，确认重启后对账用随机标记精确找回当前构建而非旧构建
+	h.prov.mu.Lock()
+	h.prov.builds[TagFor(s.AttemptID, s.Epoch)] = &fakeBuild{id: "old-failed", obs: Observation{State: StateEnded, End: EndFailed}}
+	h.prov.mu.Unlock()
+	h.prov.submitErr = nil
+	h.restart()
+	h.reconcile()
+	if got := h.job(id); got.State != store.JobRunning || got.Phase != string(cistore.PhaseQueued) || got.ExternalID != "b-"+s.SubmitTag {
+		t.Fatalf("重启后对账应找回随机标记对应的新构建：%+v", got)
+	}
+}
+
+// TestRunReconcileNotBlockedBySlowSubmit：慢提交阻塞派发循环时，定时对账与取消循环仍独立运行并及时收敛其他任务。
+func TestRunReconcileNotBlockedBySlowSubmit(t *testing.T) {
+	h := newHarness(t)
+	h.savePool()
+	first := h.addJob()
+	h.dispatch()
+	s := h.job(first)
+	h.exec(`UPDATE jobs SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, first, store.CancelByUser)
+	h.prov.set(s.tag(), Observation{State: StateEnded, End: EndCancelled})
+
+	h.addJob()
+	submitStarted := make(chan struct{})
+	h.prov.onSubmit = func(ctx context.Context, _ Submission) {
+		select {
+		case <-submitStarted:
+		default:
+			close(submitStarted)
+		}
+		<-ctx.Done()
+	}
+
+	h.svc.cfg.ReconcileInterval = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(h.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.svc.Run(ctx)
+	}()
+
+	select {
+	case <-submitStarted:
+	case <-time.After(3 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("第二个任务没有进入 Submit")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := h.job(first); got.State == store.JobCancelled {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	got := h.job(first)
+	cancel()
+	<-done
+
+	if got.State != store.JobCancelled || got.Outcome != string(store.OutcomeCancelled) {
+		t.Fatalf("慢提交阻塞了已取消任务的对账收敛：job = %+v", got)
+	}
+	h.prov.mu.Lock()
+	cancels, observes := len(h.prov.cancels), h.prov.observes
+	h.prov.mu.Unlock()
+	if cancels == 0 || observes == 0 {
+		t.Fatalf("对账未在慢提交期间运行：cancels=%d observes=%d", cancels, observes)
 	}
 }
 

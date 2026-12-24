@@ -45,9 +45,10 @@ var (
 
 // Provider 在一个 Cloud Build 项目和区域中执行一次性 Runner。
 type Provider struct {
-	cfg    Config
-	loc    cloudbuild.Location
-	client *cloudbuild.Client
+	cfg     Config
+	loc     cloudbuild.Location
+	account string
+	client  *cloudbuild.Client
 }
 
 var (
@@ -74,11 +75,14 @@ func NewWithOptions(config json.RawMessage, credential []byte, opts cloudbuild.O
 	if err != nil {
 		return nil, err
 	}
-	return &Provider{cfg: cfg, loc: cloudbuild.Location{Project: cfg.Project, Region: cfg.Region}, client: client}, nil
+	return &Provider{cfg: cfg, loc: cloudbuild.Location{Project: cfg.Project, Region: cfg.Region}, account: key.Email, client: client}, nil
 }
 
 // Platforms 返回 Cloud Build 支持的平台。
 func (*Provider) Platforms() []string { return slices.Clone(supportedPlatforms) }
+
+// Account 返回服务账号邮箱，用于在途执行期间校验同一账号的凭据轮换。
+func (p *Provider) Account() string { return p.account }
 
 // Submit 创建一个 build。只有平台明确没有创建时返回 *managed.RejectedError；不重试。
 func (p *Provider) Submit(ctx context.Context, s managed.Submission) (managed.Submitted, error) {
@@ -156,12 +160,14 @@ func (p *Provider) Observe(ctx context.Context, tag, externalID string) (managed
 	if len(builds) == 0 {
 		return managed.Observation{State: managed.StateAbsent}, nil
 	}
-	first := slices.MinFunc(builds, func(a, b cloudbuild.Build) int { return a.CreateTime.Compare(b.CreateTime) })
-	note := ""
 	if len(builds) > 1 {
-		note = fmt.Sprintf("标记 %s 对应 %d 个 build，取最早创建的 %s", tag, len(builds), first.ID)
+		ids := make([]string, len(builds))
+		for i, b := range builds {
+			ids[i] = b.ID
+		}
+		return managed.Observation{}, fmt.Errorf("按标记 %s 查到 %d 个 Cloud Build（%s），无法确定哪一个是当前执行", tag, len(builds), strings.Join(ids, "、"))
 	}
-	return observe(&first, note)
+	return observe(&builds[0], "")
 }
 
 func observe(b *cloudbuild.Build, note string) (managed.Observation, error) {

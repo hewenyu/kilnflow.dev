@@ -317,18 +317,19 @@ func TestObserveAbsent(t *testing.T) {
 	}
 }
 
-func TestObserveByTagTakesEarliest(t *testing.T) {
+func TestObserveByTagRejectsAmbiguous(t *testing.T) {
 	t.Parallel()
 	p, f := setup(t, baseConfig())
-	first := f.Insert(region, "kiln", "kiln-a5-e1")
-	second := f.Insert(region, "kiln", "kiln-a5-e1")
-	f.Set(second, fakecloudbuild.State{Status: "WORKING"})
+	oldBuild := f.Insert(region, "kiln", "kiln-a5-e1")
+	f.Set(oldBuild, fakecloudbuild.State{Status: "FAILURE"})
+	curBuild := f.Insert(region, "kiln", "kiln-a5-e1")
+	f.Set(curBuild, fakecloudbuild.State{Status: "WORKING"})
 	o, err := p.Observe(t.Context(), "kiln-a5-e1", "")
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		t.Fatalf("同标记存在多个 build 时应报错而非选定旧构建：Observation = %+v", o)
 	}
-	if o.ExternalID != first || o.State != managed.StateQueued || !strings.Contains(o.Detail, "2 个 build") {
-		t.Fatalf("Observation = %+v，期望最早的 %s 并说明有 2 个", o, first)
+	if !strings.Contains(err.Error(), "2 个 Cloud Build") {
+		t.Fatalf("err = %v，期望说明查到多个 Cloud Build", err)
 	}
 }
 
@@ -446,5 +447,8 @@ func TestNewRejectsBadCredential(t *testing.T) {
 	}
 	if got := p.Platforms(); !slices.Equal(got, []string{"linux/amd64"}) {
 		t.Fatalf("Platforms = %v，期望 [linux/amd64]", got)
+	}
+	if got := p.Account(); got != fakecloudbuild.Email {
+		t.Fatalf("Account = %q，期望 %q", got, fakecloudbuild.Email)
 	}
 }

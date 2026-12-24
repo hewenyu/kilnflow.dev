@@ -338,23 +338,24 @@ func TestSubmitTransitions(t *testing.T) {
 	aid, hash := *j.CurrentAttemptID, []byte{1, 2, 3}
 	mark := func(f func(tx pgx.Tx) error) error { return e.db.Tx(e.ctx, f) }
 
-	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkSubmitting(e.ctx, tx, id, aid, j.Epoch+1, hash) }); !errors.Is(err, ErrStale) {
+	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkSubmitting(e.ctx, tx, id, aid, j.Epoch+1, hash, "tag-1") }); !errors.Is(err, ErrStale) {
 		t.Fatalf("过期的 epoch：err = %v", err)
 	}
 	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkQueued(e.ctx, tx, id, aid, j.Epoch, "b-1", "") }); !errors.Is(err, ErrStale) {
 		t.Fatalf("还没有提交意图就记为已接受：err = %v", err)
 	}
-	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkSubmitting(e.ctx, tx, id, aid, j.Epoch, hash) }); err != nil {
+	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkSubmitting(e.ctx, tx, id, aid, j.Epoch, hash, "tag-1") }); err != nil {
 		t.Fatal(err)
 	}
 	var tokenSet, submitted bool
-	if err := e.db.QueryRow(e.ctx, `SELECT token_hash=$2, submitted_at IS NOT NULL FROM attempts WHERE id=$1`, aid, hash).Scan(&tokenSet, &submitted); err != nil {
+	var tag string
+	if err := e.db.QueryRow(e.ctx, `SELECT token_hash=$2, submitted_at IS NOT NULL, coalesce(submit_tag, '') FROM attempts WHERE id=$1`, aid, hash).Scan(&tokenSet, &submitted, &tag); err != nil {
 		t.Fatal(err)
 	}
-	if ph, _, _ := e.currentAttempt(id); ph != cistore.PhaseSubmitting || !tokenSet || !submitted || e.job(id).LeaseExpiresAt != nil {
-		t.Fatalf("写下提交意图之后：phase=%s token=%v submitted=%v lease=%v", ph, tokenSet, submitted, e.job(id).LeaseExpiresAt)
+	if ph, _, _ := e.currentAttempt(id); ph != cistore.PhaseSubmitting || !tokenSet || !submitted || tag != "tag-1" || e.job(id).LeaseExpiresAt != nil {
+		t.Fatalf("写下提交意图之后：phase=%s token=%v submitted=%v tag=%q lease=%v", ph, tokenSet, submitted, tag, e.job(id).LeaseExpiresAt)
 	}
-	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkSubmitting(e.ctx, tx, id, aid, j.Epoch, hash) }); !errors.Is(err, ErrStale) {
+	if err := mark(func(tx pgx.Tx) error { return e.eng.MarkSubmitting(e.ctx, tx, id, aid, j.Epoch, hash, "tag-1") }); !errors.Is(err, ErrStale) {
 		t.Fatalf("重复写提交意图：err = %v", err)
 	}
 

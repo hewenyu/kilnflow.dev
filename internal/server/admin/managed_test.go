@@ -21,6 +21,7 @@ const testPoolProvider = "fake"
 type noProvider struct{}
 
 func (noProvider) Platforms() []string { return nil }
+func (noProvider) Account() string     { return "" }
 
 func (noProvider) Submit(context.Context, managed.Submission) (managed.Submitted, error) {
 	return managed.Submitted{}, errors.New("测试中不提交")

@@ -4,6 +4,8 @@ package managed
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -80,6 +82,9 @@ func (e *RejectedError) Unwrap() error { return e.Err }
 type Provider interface {
 	// Platforms 返回这个平台支持的 linux 平台；返回空切片表示接受全部 linux 平台。
 	Platforms() []string
+	// Account 返回凭据对应的平台账号身份（例如服务账号邮箱）；非空时，池有在途执行仍允许在 Provider 和配置
+	// 不变的前提下轮换同一账号的新凭据，恢复旧凭据失效后的对账能力；返回空串时在途期间禁止更换凭据。
+	Account() string
 	// Submit 提交一次执行。调用方保证同一个 Tag 至多调用一次。
 	Submit(ctx context.Context, s Submission) (Submitted, error)
 	// Observe 查一次执行：externalID 非空时按它查，否则按 tag 查。
@@ -91,7 +96,14 @@ type Provider interface {
 // Factory 用池的配置和凭据构造 Provider，配置或凭据无效时返回错误。
 type Factory func(config json.RawMessage, credential []byte) (Provider, error)
 
-// TagFor 返回一次 attempt 在平台上的标记：小写字母、数字和连字符，各平台的标签规则都接受。
+// TagFor 返回兼容旧记录的确定性标记：小写字母、数字和连字符。新提交使用带随机后缀的 NewSubmitTag。
 func TagFor(attemptID, epoch int64) string {
 	return fmt.Sprintf("kiln-a%d-e%d", attemptID, epoch)
+}
+
+// NewSubmitTag 生成单次提交独有的平台标记，避免同一外部项目先后接入多个 Kiln 数据库时与历史构建撞名。
+func NewSubmitTag(attemptID, epoch int64) string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("kiln-a%d-e%d-%s", attemptID, epoch, hex.EncodeToString(b[:]))
 }

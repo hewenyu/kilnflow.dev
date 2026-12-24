@@ -21,6 +21,7 @@ type inflight struct {
 	Pool        string
 	Phase       cistore.Phase
 	ExternalID  string
+	SubmitTag   string
 	SinceSubmit time.Duration
 	// Timeout 是 job 的时限（平台按它加余量强制结束执行）。
 	Timeout         time.Duration
@@ -30,7 +31,7 @@ type inflight struct {
 // Reconcile 用平台的观察推进在途的托管 attempt（只看越过预留、还没有结束的）：补上提交时没拿到的平台标识，把取消传给平台，
 // 结束平台上已经不在执行的。单个 attempt 的失败不影响其他的，下一轮再试。
 func (s *Service) Reconcile(ctx context.Context) error {
-	rows, err := s.db.Query(ctx, `SELECT a.job_id, a.id, a.epoch, a.managed_pool, a.phase, coalesce(a.external_id, ''),
+	rows, err := s.db.Query(ctx, `SELECT a.job_id, a.id, a.epoch, a.managed_pool, a.phase, coalesce(a.external_id, ''), coalesce(a.submit_tag, ''),
 			coalesce(extract(epoch FROM now() - a.submitted_at), 0)::float8,
 			CASE WHEN (j.spec->>'timeout_minutes')::int > 0 THEN (j.spec->>'timeout_minutes')::int ELSE $3 END, j.cancel_requested
 		FROM attempts a JOIN jobs j ON j.current_attempt_id=a.id AND j.epoch=a.epoch
@@ -43,7 +44,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		var a inflight
 		var since float64
 		var minutes int
-		err := r.Scan(&a.JobID, &a.AttemptID, &a.Epoch, &a.Pool, &a.Phase, &a.ExternalID, &since, &minutes, &a.CancelRequested)
+		err := r.Scan(&a.JobID, &a.AttemptID, &a.Epoch, &a.Pool, &a.Phase, &a.ExternalID, &a.SubmitTag, &since, &minutes, &a.CancelRequested)
 		a.SinceSubmit, a.Timeout = time.Duration(since*float64(time.Second)), time.Duration(minutes)*time.Minute
 		return &a, err
 	})
@@ -92,7 +93,11 @@ func (s *Service) reconcileOne(ctx context.Context, p *Pool, a *inflight) error 
 	if a.CancelRequested && a.ExternalID != "" {
 		cancelErr = prov.Cancel(ctx, a.ExternalID)
 	}
-	obs, err := prov.Observe(ctx, TagFor(a.AttemptID, a.Epoch), a.ExternalID)
+	tag := a.SubmitTag
+	if tag == "" {
+		tag = TagFor(a.AttemptID, a.Epoch)
+	}
+	obs, err := prov.Observe(ctx, tag, a.ExternalID)
 	if err != nil {
 		if cancelErr != nil {
 			return fmt.Errorf("请求平台取消：%w；观察平台上的执行：%w", cancelErr, err)
