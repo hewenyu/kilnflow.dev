@@ -174,11 +174,12 @@ func (p *Pool) snapshot(known bool, now time.Time) scheduler.ManagedPool {
 	}
 }
 
-// savePool 写入池；credential 为 nil 时保留已有的凭据（新建时必须给）。池有已经提交、还没结束的执行时，Provider 和配置
-// 不能改（对账要用提交时的目标去平台上找它们）；凭据只有在同一账号轮换（sameAccount 返回真）或原样不变时才允许更新，
-// 以便旧凭据失效后恢复对账。其他字段可以改。hooks 在同一事务提交前执行（例如写入审计日志）。
-func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred []byte, sameAccount func(provider string, config json.RawMessage, oldCred []byte) bool, hooks ...func(pgx.Tx) error) error {
-	return db.Tx(ctx, func(tx pgx.Tx) error {
+// savePool 写入池并返回被替换的旧版本 updated_at（新建时为零值）；credential 为 nil 时保留已有的凭据（新建时必须给）。
+// 池有已经提交、还没结束的执行时，Provider 和配置不能改（对账要用提交时的目标去平台上找它们）；凭据只有在同一账号轮换
+// （sameAccount 返回真）或原样不变时才允许更新，以便旧凭据失效后恢复对账。其他字段可以改。hooks 在同一事务提交前执行。
+func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred []byte, sameAccount func(provider string, config json.RawMessage, oldCred []byte) bool, hooks ...func(pgx.Tx) error) (oldUpdatedAt time.Time, err error) {
+	err = db.Tx(ctx, func(tx pgx.Tx) error {
+		oldUpdatedAt = time.Time{}
 		writeCred := cred
 		// 与预留、删除互斥：检查之后不会有新的预留用旧配置提交
 		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(p.Key)); err != nil {
@@ -191,11 +192,11 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 			relocated   bool
 			submitted   bool
 		)
-		err := tx.QueryRow(ctx, `SELECT p.provider, p.config, p.ciphertext, p.wrapped_dek,
+		err := tx.QueryRow(ctx, `SELECT p.provider, p.config, p.ciphertext, p.wrapped_dek, p.updated_at,
 				p.provider <> $2 OR p.config <> $3::jsonb,
 				EXISTS (SELECT 1 FROM attempts a WHERE a.managed_pool=p.key AND a.outcome IS NULL AND a.phase <> $4)
 			FROM ci_managed_pools p WHERE p.key=$1`, p.Key, p.Provider, p.Config, cistore.PhaseReserved).
-			Scan(&oldProvider, &oldConfig, &oldSealed.Ciphertext, &oldSealed.WrappedDEK, &relocated, &submitted)
+			Scan(&oldProvider, &oldConfig, &oldSealed.Ciphertext, &oldSealed.WrappedDEK, &oldUpdatedAt, &relocated, &submitted)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -218,7 +219,7 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 		if writeCred == nil {
 			tag, err := tx.Exec(ctx, `UPDATE ci_managed_pools SET provider=$2, enabled=$3, platforms=$4, capabilities=$5, cpu=$6, memory_bytes=$7,
 				max_concurrent=$8, monthly_minutes=$9, config=$10, paused_until=NULL, last_error='',
-				updated_at=greatest(now(), ci_managed_pools.updated_at + interval '1 microsecond') WHERE key=$1`,
+				updated_at=greatest(clock_timestamp(), ci_managed_pools.updated_at + interval '1 microsecond') WHERE key=$1`,
 				p.Key, p.Provider, p.Enabled, p.Platforms, p.Capabilities, p.PerJob.CPU, p.PerJob.Memory, p.MaxConcurrent, p.MonthlyMinutes, p.Config)
 			if err == nil && tag.RowsAffected() == 0 {
 				return fmt.Errorf("%w：新建托管池必须提供凭据", ErrInvalid)
@@ -232,12 +233,12 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 				return err
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO ci_managed_pools (key, provider, enabled, platforms, capabilities, cpu, memory_bytes, max_concurrent,
-					monthly_minutes, config, ciphertext, wrapped_dek)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+					monthly_minutes, config, ciphertext, wrapped_dek, updated_at)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp())
 				ON CONFLICT (key) DO UPDATE SET provider=EXCLUDED.provider, enabled=EXCLUDED.enabled, platforms=EXCLUDED.platforms,
 					capabilities=EXCLUDED.capabilities, cpu=EXCLUDED.cpu, memory_bytes=EXCLUDED.memory_bytes, max_concurrent=EXCLUDED.max_concurrent,
 					monthly_minutes=EXCLUDED.monthly_minutes, config=EXCLUDED.config, ciphertext=EXCLUDED.ciphertext, wrapped_dek=EXCLUDED.wrapped_dek,
-					paused_until=NULL, last_error='', updated_at=greatest(now(), ci_managed_pools.updated_at + interval '1 microsecond')`,
+					paused_until=NULL, last_error='', updated_at=greatest(clock_timestamp(), ci_managed_pools.updated_at + interval '1 microsecond')`,
 				p.Key, p.Provider, p.Enabled, p.Platforms, p.Capabilities, p.PerJob.CPU, p.PerJob.Memory, p.MaxConcurrent, p.MonthlyMinutes, p.Config,
 				sealed.Ciphertext, sealed.WrappedDEK); err != nil {
 				return err
@@ -252,6 +253,7 @@ func savePool(ctx context.Context, db *store.DB, masterKey []byte, p *Pool, cred
 		}
 		return nil
 	})
+	return oldUpdatedAt, err
 }
 
 // credential 解密池的平台凭据。
@@ -263,10 +265,11 @@ func credential(ctx context.Context, q store.Querier, masterKey []byte, key stri
 	return secretbox.Open(masterKey, credentialAAD(key), s)
 }
 
-// deletePool 删除池；池不存在时返回 ErrNotFound，还有没结束的执行时返回 ErrInUse（对账需要池的凭据才能确认它们结束）。
-// hooks 在同一事务提交前执行（只有实际删到行时才执行）。
-func deletePool(ctx context.Context, db *store.DB, key string, hooks ...func(pgx.Tx) error) error {
-	return db.Tx(ctx, func(tx pgx.Tx) error {
+// deletePool 删除池并返回被删除行的 updated_at；池不存在时返回 ErrNotFound，还有没结束的执行时返回 ErrInUse
+// （对账需要池的凭据才能确认它们结束）。hooks 在同一事务提交前执行（只有实际删到行时才执行）。
+func deletePool(ctx context.Context, db *store.DB, key string, hooks ...func(pgx.Tx) error) (oldUpdatedAt time.Time, err error) {
+	err = db.Tx(ctx, func(tx pgx.Tx) error {
+		oldUpdatedAt = time.Time{}
 		// 与预留互斥：删除期间不会有新的预留落到这个池上
 		if err := store.LockXact(ctx, tx, scheduler.PoolLockKey(key)); err != nil {
 			return err
@@ -278,12 +281,12 @@ func deletePool(ctx context.Context, db *store.DB, key string, hooks ...func(pgx
 		if open {
 			return ErrInUse
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM ci_managed_pools WHERE key=$1`, key)
+		err := tx.QueryRow(ctx, `DELETE FROM ci_managed_pools WHERE key=$1 RETURNING updated_at`, key).Scan(&oldUpdatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return ErrNotFound
 		}
 		for _, h := range hooks {
 			if h != nil {
@@ -294,4 +297,5 @@ func deletePool(ctx context.Context, db *store.DB, key string, hooks ...func(pgx
 		}
 		return nil
 	})
+	return oldUpdatedAt, err
 }

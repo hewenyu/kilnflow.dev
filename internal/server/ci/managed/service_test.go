@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
@@ -1432,6 +1433,192 @@ func TestRejectedPauseWriteFailurePausesPoolBatch(t *testing.T) {
 	if s2 := h.job(second); s2.State != store.JobRunning || s2.Phase != string(cistore.PhaseQueued) {
 		t.Fatalf("第二个任务应已提交排队：%+v", s2)
 	}
+}
+
+type commitHookTracer struct {
+	mu       sync.Mutex
+	onCommit func()
+}
+
+type commitHookKey struct{}
+
+func (t *commitHookTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.EqualFold(strings.TrimSpace(data.SQL), "commit") {
+		return context.WithValue(ctx, commitHookKey{}, true)
+	}
+	return ctx
+}
+
+func (t *commitHookTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if data.Err != nil || ctx.Value(commitHookKey{}) == nil {
+		return
+	}
+	t.mu.Lock()
+	fn := t.onCommit
+	t.onCommit = nil
+	t.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// TestLocalPausePreservedAcrossStaleReads：旧快照 Status(v1) 与回滚事务内的 StatusInTx(draft)
+// 遇到版本不匹配时只忽略而不删除当前版本的本地暂停。
+func TestLocalPausePreservedAcrossStaleReads(t *testing.T) {
+	t.Run("读取旧快照不删除当前版本暂停", func(t *testing.T) {
+		h := newHarness(t)
+		h.savePool(func(p *Pool) { p.MaxConcurrent = 2 })
+		v1, err := GetPool(h.ctx, h.db, testPool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.savePool(func(p *Pool) { p.MaxConcurrent = 2; p.MonthlyMinutes = 100 })
+		first, second := h.addJob(), h.addJob()
+		h.prov.submitErr = &RejectedError{Err: errors.New("429 quota")}
+		h.exec(`ALTER TABLE ci_managed_pools ADD CONSTRAINT fail_pause_v1 CHECK (paused_until IS NULL)`)
+
+		h.dispatch()
+		if n := h.prov.submitCount(); n != 1 {
+			t.Fatalf("首次派发 submits=%d，期望 1", n)
+		}
+		// 用旧快照 v1 调用 Status，不得删除当前版本 v2 的本地暂停
+		_ = h.svc.Status(h.ctx, v1)
+
+		v2, err := GetPool(h.ctx, h.db, testPool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status := h.svc.Status(h.ctx, v2); status == "" {
+			t.Fatal("读取旧快照后当前版本 v2 的本地暂停被误删")
+		}
+		h.dispatch()
+		if n := h.prov.submitCount(); n != 1 || h.job(first).Phase != string(cistore.PhaseSubmitting) || h.job(second).Phase != string(cistore.PhaseReserved) {
+			t.Fatalf("读取旧快照后提前提交了第二个任务：submits=%d first=%+v second=%+v", n, h.job(first), h.job(second))
+		}
+	})
+
+	t.Run("回滚事务内的StatusInTx不删除当前版本暂停", func(t *testing.T) {
+		h := newHarness(t)
+		h.savePool(func(p *Pool) { p.MaxConcurrent = 2 })
+		first, second := h.addJob(), h.addJob()
+		h.prov.submitErr = &RejectedError{Err: errors.New("429 quota")}
+		h.exec(`ALTER TABLE ci_managed_pools ADD CONSTRAINT fail_pause_rb CHECK (paused_until IS NULL)`)
+
+		h.dispatch()
+		if n := h.prov.submitCount(); n != 1 {
+			t.Fatalf("首次派发 submits=%d，期望 1", n)
+		}
+		rollbackErr := errors.New("abort save")
+		err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.MaxConcurrent = 3 }), nil, func(tx pgx.Tx) error {
+			draft, err := GetPool(h.ctx, tx, testPool)
+			if err != nil {
+				return err
+			}
+			_ = h.svc.StatusInTx(h.ctx, tx, draft)
+			return rollbackErr
+		})
+		if !errors.Is(err, rollbackErr) {
+			t.Fatalf("Save err=%v，期望 %v", err, rollbackErr)
+		}
+
+		cur, err := GetPool(h.ctx, h.db, testPool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status := h.svc.Status(h.ctx, cur); status == "" {
+			t.Fatal("回滚事务内的 StatusInTx 误删了当前版本的本地暂停")
+		}
+		h.dispatch()
+		if n := h.prov.submitCount(); n != 1 || h.job(first).Phase != string(cistore.PhaseSubmitting) || h.job(second).Phase != string(cistore.PhaseReserved) {
+			t.Fatalf("回滚后提前提交了第二个任务：submits=%d first=%+v second=%+v", n, h.job(first), h.job(second))
+		}
+	})
+}
+
+// TestLocalPausePreservedAcrossCommitRaces：Save/Delete 提交后返回前，若并发 Dispatch 已为新版本或同名重建池
+// 建立了本地暂停，按被替换/删除旧版本精确清理不得误删新版本的本地暂停。
+func TestLocalPausePreservedAcrossCommitRaces(t *testing.T) {
+	newTracedHarness := func(t *testing.T) (*harness, *commitHookTracer) {
+		t.Helper()
+		h := newHarness(t)
+		tracer := &commitHookTracer{}
+		cfg := h.db.Pool.Config().Copy()
+		cfg.ConnConfig.Tracer = tracer
+		tp, err := pgxpool.NewWithConfig(h.ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(tp.Close)
+		h.db = store.New(tp)
+		h.restart()
+		return h, tracer
+	}
+
+	t.Run("Save提交后返回前并发建立的新版本暂停不被误删", func(t *testing.T) {
+		h, tracer := newTracedHarness(t)
+		h.savePool(func(p *Pool) { p.MaxConcurrent = 2 })
+		first, second := h.addJob(), h.addJob()
+		h.prov.submitErr = &RejectedError{Err: errors.New("429 quota")}
+		h.exec(`ALTER TABLE ci_managed_pools ADD CONSTRAINT fail_pause_save_race CHECK (paused_until IS NULL)`)
+
+		var racedErr error
+		var raced bool
+		tracer.mu.Lock()
+		tracer.onCommit = func() {
+			raced = true
+			_, racedErr = h.svc.Dispatch(h.ctx)
+		}
+		tracer.mu.Unlock()
+
+		if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.MaxConcurrent = 2; p.MonthlyMinutes = 200 }), nil); err != nil {
+			t.Fatal(err)
+		}
+		if !raced || racedErr != nil {
+			t.Fatalf("未触发 Save 提交后并发 Dispatch：raced=%v err=%v", raced, racedErr)
+		}
+		if n := h.prov.submitCount(); n != 1 {
+			t.Fatalf("并发 Dispatch submits=%d，期望 1", n)
+		}
+		h.dispatch()
+		if n := h.prov.submitCount(); n != 1 || h.job(first).Phase != string(cistore.PhaseSubmitting) || h.job(second).Phase != string(cistore.PhaseReserved) {
+			t.Fatalf("Save 返回清理误删了新版本的本地暂停：submits=%d first=%+v second=%+v", n, h.job(first), h.job(second))
+		}
+	})
+
+	t.Run("Delete提交后返回前同名重建并建立的新版本暂停不被误删", func(t *testing.T) {
+		h, tracer := newTracedHarness(t)
+		h.savePool(func(p *Pool) { p.MaxConcurrent = 2 })
+		first, second := h.addJob(), h.addJob()
+		h.prov.submitErr = &RejectedError{Err: errors.New("429 quota")}
+		h.exec(`ALTER TABLE ci_managed_pools ADD CONSTRAINT fail_pause_del_race CHECK (paused_until IS NULL)`)
+
+		var racedErr error
+		var raced bool
+		tracer.mu.Lock()
+		tracer.onCommit = func() {
+			raced = true
+			if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.MaxConcurrent = 2 }), []byte("credential")); err != nil {
+				racedErr = err
+				return
+			}
+			_, racedErr = h.svc.Dispatch(h.ctx)
+		}
+		tracer.mu.Unlock()
+
+		if err := h.svc.Delete(h.ctx, testPool); err != nil {
+			t.Fatal(err)
+		}
+		if !raced || racedErr != nil {
+			t.Fatalf("未触发 Delete 提交后同名重建与 Dispatch：raced=%v err=%v", raced, racedErr)
+		}
+		if n := h.prov.submitCount(); n != 1 {
+			t.Fatalf("并发 Dispatch submits=%d，期望 1", n)
+		}
+		h.dispatch()
+		if n := h.prov.submitCount(); n != 1 || h.job(first).Phase != string(cistore.PhaseSubmitting) || h.job(second).Phase != string(cistore.PhaseReserved) {
+			t.Fatalf("Delete 返回清理误删了重建池的本地暂停：submits=%d first=%+v second=%+v", n, h.job(first), h.job(second))
+		}
+	})
 }
 
 // TestDispatchFairnessAcrossPools：排在前面的托管池持续释放槽位并有新任务时，单轮有进展批次数受上限约束，

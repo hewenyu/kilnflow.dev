@@ -156,23 +156,42 @@ func (s *Service) setLocalPause(key string, updatedAt, until time.Time, reason s
 	s.mu.Unlock()
 }
 
-func (s *Service) clearLocalPause(key string) {
+func (s *Service) clearLocalPause(key string, updatedAt time.Time) {
+	if updatedAt.IsZero() {
+		return
+	}
 	s.mu.Lock()
-	delete(s.localPauses, key)
+	if cur, ok := s.localPauses[key]; ok && cur.updatedAt.Equal(updatedAt) {
+		delete(s.localPauses, key)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) clearPoolVersion(key string, updatedAt time.Time) {
+	if updatedAt.IsZero() {
+		return
+	}
+	s.mu.Lock()
+	if cur, ok := s.providers[key]; ok && cur.updatedAt.Equal(updatedAt) {
+		delete(s.providers, key)
+	}
+	if cur, ok := s.localPauses[key]; ok && cur.updatedAt.Equal(updatedAt) {
+		delete(s.localPauses, key)
+	}
 	s.mu.Unlock()
 }
 
 // withLocalPause 在数据库暂停写入失败回滚时，为同一版本的池套用进程内退避截止时间，
-// 防止普通唤醒在退避期内绕过池级暂停继续提交同池其他任务；池版本更新或到期后自动失效。
+// 防止普通唤醒在退避期内绕过池级暂停继续提交同池其他任务；版本不匹配时只忽略而不删除，仅到期或确认替换/删除旧版本时清理。
 func (s *Service) withLocalPause(p *Pool, now time.Time) *Pool {
 	s.mu.Lock()
 	lp, ok := s.localPauses[p.Key]
-	if ok && (!lp.updatedAt.Equal(p.UpdatedAt) || !lp.until.After(now)) {
+	if ok && !lp.until.After(now) {
 		delete(s.localPauses, p.Key)
 		ok = false
 	}
 	s.mu.Unlock()
-	if !ok || (p.PausedUntil != nil && !lp.until.After(*p.PausedUntil)) {
+	if !ok || !lp.updatedAt.Equal(p.UpdatedAt) || (p.PausedUntil != nil && !lp.until.After(*p.PausedUntil)) {
 		return p
 	}
 	cp := *p
@@ -255,26 +274,22 @@ func (s *Service) Save(ctx context.Context, p *Pool, cred []byte, hooks ...func(
 		}
 		return oldProv.Account() == newAcct
 	}
-	if err := savePool(ctx, s.db, s.cfg.MasterKey, p, cred, sameAccount, hooks...); err != nil {
+	oldUpdatedAt, err := savePool(ctx, s.db, s.cfg.MasterKey, p, cred, sameAccount, hooks...)
+	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	delete(s.providers, p.Key)
-	delete(s.localPauses, p.Key)
-	s.mu.Unlock()
+	s.clearPoolVersion(p.Key, oldUpdatedAt)
 	s.hub.All()
 	return nil
 }
 
 // Delete 删除一个池；还有没结束的执行时返回 ErrInUse。hooks 在同一事务提交前执行。
 func (s *Service) Delete(ctx context.Context, key string, hooks ...func(pgx.Tx) error) error {
-	if err := deletePool(ctx, s.db, key, hooks...); err != nil {
+	oldUpdatedAt, err := deletePool(ctx, s.db, key, hooks...)
+	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	delete(s.providers, key)
-	delete(s.localPauses, key)
-	s.mu.Unlock()
+	s.clearPoolVersion(key, oldUpdatedAt)
 	return nil
 }
 
@@ -587,7 +602,7 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 			s.setLocalPause(p.Key, p.UpdatedAt, time.Now().Add(s.cfg.RejectPause), rejected.Error())
 			log.Error("记录提交被拒绝并暂停托管池失败，已在本地暂停该版本池并等待对账", "err", err)
 		} else {
-			s.clearLocalPause(p.Key)
+			s.clearLocalPause(p.Key, p.UpdatedAt)
 		}
 		return paused
 	default:
