@@ -61,6 +61,13 @@ func (x *expander) jobContexts(j *Job, combo map[string]any, environment string)
 	return jobContexts{base: base, run: run, env: env, secrets: secrets}
 }
 
+func (cx jobContexts) secretText(in *interpolator, what, s string) (string, []string) {
+	used := &expr.Placeholder{Prefix: ctxSecrets, Used: map[string]bool{}}
+	env := maps.Clone(cx.env)
+	env[ctxSecrets] = used
+	return in.str(what, s, env), used.Names()
+}
+
 // matrixCtx 返回 job 变体的 matrix 上下文（没有矩阵时引用 matrix 得到空值）。
 func matrixCtx(j *Job, combo map[string]any) any {
 	if j.Strategy.Matrix != nil {
@@ -123,12 +130,21 @@ func (x *expander) expandJob(j *Job, combo map[string]any, order []string) (*Pla
 	}
 
 	var in interpolator
-	x.w.Env.Each(func(k, v string) { spec.Env[k] = in.str("env."+k, v, cx.env) })
-	j.Env.Each(func(k, v string) { spec.Env[k] = in.str("env."+k, v, cx.env) })
+	refs := &secretRefs{}
+	x.w.Env.Each(func(k, v string) {
+		out, names := cx.secretText(&in, "env."+k, v)
+		spec.Env[k] = out
+		refs.setEnv(k, names)
+	})
+	j.Env.Each(func(k, v string) {
+		out, names := cx.secretText(&in, "env."+k, v)
+		spec.Env[k] = out
+		refs.setEnv(k, names)
+	})
 	switch {
 	case j.Release != nil:
 		pj.Kind = JobKindPublish
-		expandRelease(spec, j, cx, &in)
+		expandRelease(spec, j, cx, &in, refs)
 	case j.Image != nil:
 		pj.Kind = JobKindImage
 		spec.Executor = ExecutorImage
@@ -137,18 +153,18 @@ func (x *expander) expandJob(j *Job, combo map[string]any, order []string) (*Pla
 		spec.Image = &im
 	default:
 		x.expandExecutor(spec, j, cx, &in)
-		expandSigning(spec, j, cx, &in)
+		expandSigning(spec, j, cx, &in, refs)
 		if j.Buildkit {
 			spec.BuildkitImage = BuildkitImage
 		}
 		expandIO(spec, j, cx, &in)
 		expandServices(spec, j, cx, &in)
-		x.expandSteps(spec, j, cx, &in)
+		x.expandSteps(spec, j, cx, &in, refs)
 	}
 	if err := in.err(); err != nil {
 		return nil, err
 	}
-	spec.Secrets = ReferencedSecrets(*spec)
+	spec.Secrets = refs.names()
 	x.finishJob(pj, j)
 	return pj, nil
 }

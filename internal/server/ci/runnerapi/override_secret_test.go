@@ -39,7 +39,7 @@ func TestService_FetchSecrets_stepStillReferences(t *testing.T) {
 	h.addJob(h.addRun(repo), func(j *jobRow) {
 		j.spec.Executor = workflow.ExecutorHost
 		j.spec.Env = map[string]string{"TOKEN": "local"}
-		j.spec.Secrets = nil
+		j.spec.Secrets = []string{"PROD"}
 		j.spec.Steps = []workflow.StepSpec{{Name: "use", Run: "true", Shell: "sh", Env: map[string]string{"OTHER": "${{ secrets.PROD }}"}}}
 	})
 	r := h.enrollRunner(func(o *runnerOpts) { o.executors = []string{"host"} })

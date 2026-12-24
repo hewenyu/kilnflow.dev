@@ -142,29 +142,50 @@ func (d *decoder) checkSigning(j *Job) {
 }
 
 // expandSigning 展开 signing：可以引用 vars、github、matrix 和 secrets，secret 保留占位符，由 Runner 替换。
-func expandSigning(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
+func expandSigning(spec *Spec, j *Job, cx jobContexts, in *interpolator, refs *secretRefs) {
 	if j.Signing == nil {
 		return
 	}
 	if !strings.HasPrefix(spec.Platform, "darwin/") {
 		in.fail(fmt.Errorf("signing 只能用于 macOS（runs-on: darwin/arm64 等），这个 job 的平台是 %q", spec.Platform))
 	}
-	s := &Signing{ProvisioningProfiles: in.strs("signing.provisioning-profiles", j.Signing.ProvisioningProfiles, cx.env)}
+	s := &Signing{}
+	if j.Signing.ProvisioningProfiles != nil {
+		s.ProvisioningProfiles = make([]string, len(j.Signing.ProvisioningProfiles))
+		for i, p := range j.Signing.ProvisioningProfiles {
+			var names []string
+			s.ProvisioningProfiles[i], names = cx.secretText(in, "signing.provisioning-profiles", p)
+			refs.add(names)
+		}
+	}
 	for _, c := range j.Signing.Certificates {
-		s.Certificates = append(s.Certificates, SigningCertificate{
-			P12:      in.str("signing.certificates.p12", c.P12, cx.env),
-			Password: in.str("signing.certificates.password", c.Password, cx.env),
-		})
+		var p12Names, passwordNames []string
+		cert := SigningCertificate{}
+		cert.P12, p12Names = cx.secretText(in, "signing.certificates.p12", c.P12)
+		cert.Password, passwordNames = cx.secretText(in, "signing.certificates.password", c.Password)
+		refs.add(p12Names)
+		refs.add(passwordNames)
+		s.Certificates = append(s.Certificates, cert)
 	}
 	if n := j.Signing.Notary; n != nil {
-		s.Notary = &Notary{
-			Profile:  in.str("signing.notary.profile", n.Profile, cx.env),
-			AppleID:  in.str("signing.notary.apple-id", n.AppleID, cx.env),
-			TeamID:   in.str("signing.notary.team-id", n.TeamID, cx.env),
-			Password: in.str("signing.notary.password", n.Password, cx.env),
-			Key:      in.str("signing.notary.key", n.Key, cx.env),
-			KeyID:    in.str("signing.notary.key-id", n.KeyID, cx.env),
-			Issuer:   in.str("signing.notary.issuer", n.Issuer, cx.env),
+		s.Notary = &Notary{}
+		fields := []struct {
+			what string
+			src  string
+			dst  *string
+		}{
+			{"signing.notary.profile", n.Profile, &s.Notary.Profile},
+			{"signing.notary.apple-id", n.AppleID, &s.Notary.AppleID},
+			{"signing.notary.team-id", n.TeamID, &s.Notary.TeamID},
+			{"signing.notary.password", n.Password, &s.Notary.Password},
+			{"signing.notary.key", n.Key, &s.Notary.Key},
+			{"signing.notary.key-id", n.KeyID, &s.Notary.KeyID},
+			{"signing.notary.issuer", n.Issuer, &s.Notary.Issuer},
+		}
+		for _, f := range fields {
+			var names []string
+			*f.dst, names = cx.secretText(in, f.what, f.src)
+			refs.add(names)
 		}
 		if p := s.Notary.Profile; p != "" && !notaryProfileRe.MatchString(p) {
 			in.fail(fmt.Errorf("signing.notary.profile %q 只能包含字母、数字、.、_ 和 -", p))

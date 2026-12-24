@@ -69,7 +69,7 @@ func newSpec(w *Workflow, j *Job) *Spec {
 // expandRelease 展开发布 job：由 Server 执行，不缓存。
 // release.images 的 name、tags、floating-tags 在规划时求值（可以引用 vars、github、matrix）；
 // username、password 还可以引用 secrets（PLAN #4.7），规划时保留占位符，由 Server 发布时解密替换。
-func expandRelease(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
+func expandRelease(spec *Spec, j *Job, cx jobContexts, in *interpolator, refs *secretRefs) {
 	spec.Executor = ExecutorServer
 	spec.Platform = PlatformServer
 	spec.Cache = false
@@ -81,8 +81,11 @@ func expandRelease(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
 		t.Name = in.str("release.images.name", t.Name, cx.run)
 		t.Tags = in.strs("release.images.tags", t.Tags, cx.run)
 		t.FloatingTags = in.strs("release.images.floating-tags", t.FloatingTags, cx.run)
-		t.Username = in.str("release.images.username", t.Username, cx.env)
-		t.Password = in.str("release.images.password", t.Password, cx.env)
+		var names []string
+		t.Username, names = cx.secretText(in, "release.images.username", t.Username)
+		refs.add(names)
+		t.Password, names = cx.secretText(in, "release.images.password", t.Password)
+		refs.add(names)
 		r.Images[i] = t
 	}
 	r.Uploads = make([]UploadTarget, len(j.Release.Uploads))
@@ -97,7 +100,9 @@ func expandRelease(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
 				t.Name = u.Hostname()
 			}
 		}
-		t.Token = in.str("release.uploads.token", t.Token, cx.env)
+		var names []string
+		t.Token, names = cx.secretText(in, "release.uploads.token", t.Token)
+		refs.add(names)
 		r.Uploads[i] = t
 	}
 	// 展开后复检重复的 url：表达式可能把静态写法绕过 parse 阶段的检查。两边都是字面量时 parse 已报告过。
@@ -184,7 +189,7 @@ func expandServices(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
 }
 
 // expandSteps 展开 steps：if 为 false 的 step 直接去掉。
-func (x *expander) expandSteps(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
+func (x *expander) expandSteps(spec *Spec, j *Job, cx jobContexts, in *interpolator, refs *secretRefs) {
 	shell := cmp.Or(j.Defaults.Shell, x.w.Defaults.Shell, defaultShell)
 	wd := cmp.Or(j.Defaults.WorkingDirectory, x.w.Defaults.WorkingDirectory)
 	for i, s := range j.Steps {
@@ -207,7 +212,11 @@ func (x *expander) expandSteps(spec *Spec, j *Job, cx jobContexts, in *interpola
 		}
 		if s.Env.Len() > 0 {
 			st.Env = map[string]string{}
-			s.Env.Each(func(k, v string) { st.Env[k] = in.str("steps.env."+k, v, cx.env) })
+			s.Env.Each(func(k, v string) {
+				var names []string
+				st.Env[k], names = cx.secretText(in, "steps.env."+k, v)
+				refs.add(names)
+			})
 		}
 		if st.Name == "" {
 			st.Name = firstLine(st.Run)

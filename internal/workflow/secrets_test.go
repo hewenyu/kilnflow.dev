@@ -54,7 +54,7 @@ jobs:
 func TestReferencedSecretsIgnoresStaleList(t *testing.T) {
 	spec := Spec{
 		Env:     map[string]string{"TOKEN": "local"},
-		Secrets: []string{"PROD"},
+		Secrets: []string{"PROD", "STEP", "P12", "P12_PASSWORD", "REG", "SITE"},
 		Steps:   []StepSpec{{Env: map[string]string{"OTHER": "${{ secrets.STEP }}"}}},
 		Signing: &Signing{Certificates: []SigningCertificate{{P12: "${{ secrets.P12 }}", Password: "${{ secrets.P12_PASSWORD }}"}}},
 		Release: &Release{
@@ -69,6 +69,13 @@ func TestReferencedSecretsIgnoresStaleList(t *testing.T) {
 	literal := Spec{Env: map[string]string{"TEMPLATE": "${{secrets.EXAMPLE}}"}}
 	if got := ReferencedSecrets(literal); len(got) != 0 {
 		t.Errorf("普通文本被当成 secret：%v", got)
+	}
+	spaced := Spec{
+		Env:     map[string]string{"TEMPLATE": "${{ secrets.EXAMPLE }}"},
+		Secrets: nil,
+	}
+	if got := ReferencedSecrets(spaced); len(got) != 0 {
+		t.Errorf("未记入 Secrets 的占位符文本被当成 secret：%v", got)
 	}
 }
 
@@ -94,5 +101,30 @@ jobs:
 	}
 	if len(j.Spec.Secrets) != 0 || j.SkipReason != "" {
 		t.Errorf("普通变量文本被当成 secret：secrets=%v skip=%q", j.Spec.Secrets, j.SkipReason)
+	}
+}
+
+func TestExpandSpacedLiteralTemplateIsNotSecret(t *testing.T) {
+	pc := ctx()
+	pc.SenderIsBot = true
+	pc.Vars = func(string) map[string]string {
+		return map[string]string{"EXAMPLE": "${{ secrets.EXAMPLE }}"}
+	}
+	p := mustExpand(t, `on: push
+jobs:
+  docs:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      TEMPLATE: ${{ vars.EXAMPLE }}
+    steps:
+      - run: echo docs
+`, pc)
+	j := planJob(t, p, "docs")
+	if j.Spec.Env["TEMPLATE"] != "${{ secrets.EXAMPLE }}" {
+		t.Fatalf("变量值没有原样保留：%q", j.Spec.Env["TEMPLATE"])
+	}
+	if len(j.Spec.Secrets) != 0 || j.SkipReason != "" {
+		t.Errorf("带空格的普通变量文本被当成 secret：secrets=%v skip=%q", j.Spec.Secrets, j.SkipReason)
 	}
 }

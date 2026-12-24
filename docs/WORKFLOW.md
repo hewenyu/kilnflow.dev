@@ -112,7 +112,7 @@ jobs:
 | `uses:` | `checkout` → `inputs`；`setup-*` → `runtimes`；`cache` → 不需要（依赖用 deps job）；`upload-artifact` / `download-artifact` → `outputs` / `fetch`；导入签名证书 → `signing`；其他不支持 |
 | `environment:` | 在 Kiln 中配置，不存在则规划报错。名称可用表达式（`github`、`inputs`、`matrix`、账号级和仓库级 `vars`），求出后再按它合并 job 的 `vars`；矩阵先于此展开，名称含表达式时矩阵里的 `vars` 只有账号级、仓库级 |
 | `vars.X` | Kiln 中配置，计入 action key；未定义为空串 |
-| `secrets.X` | Kiln 中配置，不计入 action key（以名称占位）。**只能用在** `env`（workflow / job / step）、`signing`、`release.images[].username/password`、`release.uploads[].token`；其中 password、token 和 `signing` 的 `p12`、密码、`key` **必须**引用 secret。`release.npm` 不写 token |
+| `secrets.X` | Kiln 中配置，不计入 action key（以名称占位）。**只能用在** `env`（workflow / job / step）、`signing`、`release.images[].username/password`、`release.uploads[].token`；其中 password、token 和 `signing` 的 `p12`、密码、`key` **必须**引用 secret。`release.npm` 不写 token。`vars` 的值不会被再当成 secret 引用 |
 | `permissions:`、`GITHUB_TOKEN`、`run-name` | 不提供（job 不访问 GitHub，发布由 Server 做） |
 
 ## 6. Kiln 特有的字段

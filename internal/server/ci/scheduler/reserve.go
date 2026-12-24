@@ -659,7 +659,6 @@ func loadNatives(ctx context.Context, tx pgx.Tx, self *NativeTrigger) (map[int64
 	// 账本：正在执行的 job 声明的资源（旧版 Runner 上报的空闲资源已经扣掉了它们，只计数）。托管 attempt 没有 Runner，
 	// 由 loadPoolLedger 统计
 	lrows, err := tx.Query(ctx, `SELECT a.runner_id, j.executor_kind, count(*),
-		count(*) FILTER (WHERE j.executor_kind='host' AND jsonb_array_length(coalesce(j.spec->'secrets','[]'))>0),
 		coalesce(sum((j.spec->>'cpu')::float8), 0), coalesce(sum((j.spec->>'memory_bytes')::bigint), 0)
 		FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id WHERE j.state='running' AND a.runner_id IS NOT NULL GROUP BY 1, 2`)
 	if err != nil {
@@ -669,9 +668,9 @@ func loadNatives(ctx context.Context, tx pgx.Tx, self *NativeTrigger) (map[int64
 	for lrows.Next() {
 		var id int64
 		var executor string
-		var n, excl int
+		var n int
 		var used store.Resources
-		if err := lrows.Scan(&id, &executor, &n, &excl, &used.CPU, &used.Memory); err != nil {
+		if err := lrows.Scan(&id, &executor, &n, &used.CPU, &used.Memory); err != nil {
 			return nil, err
 		}
 		f, ok := fl[id]
@@ -679,12 +678,40 @@ func loadNatives(ctx context.Context, tx pgx.Tx, self *NativeTrigger) (map[int64
 			continue
 		}
 		f.Running += n
-		f.Exclusive += excl
 		if f.Cap != nil {
 			f.Used[executor] = f.Used[executor].Add(used)
 		}
 	}
-	return fl, lrows.Err()
+	if err := lrows.Err(); err != nil {
+		return nil, err
+	}
+	lrows.Close()
+	hrows, err := tx.Query(ctx, `SELECT a.runner_id, j.spec
+		FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id
+		WHERE j.state='running' AND a.runner_id IS NOT NULL AND j.executor_kind='host'`)
+	if err != nil {
+		return nil, err
+	}
+	defer hrows.Close()
+	for hrows.Next() {
+		var id int64
+		var raw []byte
+		if err := hrows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		f, ok := fl[id]
+		if !ok {
+			continue
+		}
+		var spec workflow.Spec
+		if err := json.Unmarshal(raw, &spec); err != nil {
+			return nil, fmt.Errorf("host job spec：%w", err)
+		}
+		if len(workflow.ReferencedSecrets(spec)) > 0 {
+			f.Exclusive++
+		}
+	}
+	return fl, hrows.Err()
 }
 
 // loadPoolLedger 统计每个托管池的账本：当前 attempt 属于这个池、job 处于 running 的数量（phase 不限：预留、已提交、执行中、

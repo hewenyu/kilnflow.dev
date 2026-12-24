@@ -8,8 +8,55 @@ import (
 
 var secretPlaceholder = regexp.MustCompile(`\$\{\{ secrets\.([A-Za-z0-9_]+) \}\}`)
 
-// ReferencedSecrets 返回生效定义里仍出现的 secret 名称。
+type secretRefs struct {
+	env   map[string][]string
+	extra []string
+}
+
+func (r *secretRefs) setEnv(key string, names []string) {
+	if r.env == nil {
+		r.env = map[string][]string{}
+	}
+	r.env[key] = names
+}
+
+func (r *secretRefs) add(names []string) {
+	r.extra = append(r.extra, names...)
+}
+
+func (r *secretRefs) names() []string {
+	used := map[string]struct{}{}
+	for _, names := range r.env {
+		for _, name := range names {
+			used[name] = struct{}{}
+		}
+	}
+	for _, name := range r.extra {
+		used[name] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(used))
+}
+
+// ReferencedSecrets 返回 Spec.Secrets 里仍以固定占位符出现在生效定义中的名称。
 func ReferencedSecrets(s Spec) []string {
+	present := placeholderNames(s)
+	seen := map[string]struct{}{}
+	var out []string
+	for _, name := range s.Secrets {
+		if _, ok := present[name]; !ok {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func placeholderNames(s Spec) map[string]struct{} {
 	used := map[string]struct{}{}
 	add := func(v string) {
 		for _, m := range secretPlaceholder.FindAllStringSubmatch(v, -1) {
@@ -51,5 +98,5 @@ func ReferencedSecrets(s Spec) []string {
 			add(u.Token)
 		}
 	}
-	return slices.Sorted(maps.Keys(used))
+	return used
 }
