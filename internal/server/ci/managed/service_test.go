@@ -1379,6 +1379,61 @@ func TestRejectedPauseWriteFailureDoesNotBurnRetries(t *testing.T) {
 	}
 }
 
+// TestRejectedPauseWriteFailurePausesPoolBatch：并发池中有多个任务时，首个任务被平台拒提且暂停写入事务失败，
+// 同一版本的池必须在本地进入退避，普通唤醒不得在退避窗口内继续提交同批其他预留任务；更新池配置后立即解除本地退避。
+func TestRejectedPauseWriteFailurePausesPoolBatch(t *testing.T) {
+	h := newHarness(t)
+	h.savePool(func(p *Pool) { p.MaxConcurrent = 2 })
+	first, second := h.addJob(), h.addJob()
+	h.prov.submitErr = &RejectedError{Err: errors.New("429 quota exceeded")}
+	h.exec(`ALTER TABLE ci_managed_pools ADD CONSTRAINT fail_pause_batch CHECK (paused_until IS NULL)`)
+	h.svc.cfg.ReconcileInterval = time.Hour
+
+	ctx, cancel := context.WithTimeout(h.ctx, 300*time.Millisecond)
+	defer cancel()
+	var submits atomic.Int32
+	h.prov.onSubmit = func(context.Context, Submission) {
+		if submits.Add(1) >= 2 {
+			cancel()
+		}
+	}
+	h.svc.Run(ctx)
+
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("暂停写入失败后，退避窗口内不应继续提交同池第二个任务：submits=%d first=%+v second=%+v", n, h.job(first), h.job(second))
+	}
+	if s1, s2 := h.job(first), h.job(second); s1.Phase != string(cistore.PhaseSubmitting) || s2.Phase != string(cistore.PhaseReserved) {
+		t.Fatalf("期望 first=submitting second=reserved，实际 first=%+v second=%+v", s1, s2)
+	}
+
+	// 即使再通过普通唤醒触发 Dispatch，同一版本的池在退避期内仍不继续提交
+	retryAt, err := h.svc.Dispatch(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retryAt.IsZero() || time.Until(retryAt) <= 0 {
+		t.Fatalf("本地退避期间应返回未来恢复时间：retryAt=%v", retryAt)
+	}
+	if n := h.prov.submitCount(); n != 1 {
+		t.Fatalf("普通 Dispatch 不应提前放行本地退避中的池：submits=%d", n)
+	}
+
+	// 管理员恢复配置并保存新版本池后，本地退避立即解除，第二个预留任务被正常提交
+	h.prov.submitErr = nil
+	h.prov.onSubmit = nil
+	h.exec(`ALTER TABLE ci_managed_pools DROP CONSTRAINT fail_pause_batch`)
+	if err := h.svc.Save(h.ctx, pool(func(p *Pool) { p.MaxConcurrent = 3 }), nil); err != nil {
+		t.Fatal(err)
+	}
+	h.dispatch()
+	if n := h.prov.submitCount(); n != 2 {
+		t.Fatalf("更新池版本后应立即解除本地退避并提交第二个任务：submits=%d", n)
+	}
+	if s2 := h.job(second); s2.State != store.JobRunning || s2.Phase != string(cistore.PhaseQueued) {
+		t.Fatalf("第二个任务应已提交排队：%+v", s2)
+	}
+}
+
 // TestDispatchFairnessAcrossPools：排在前面的托管池持续释放槽位并有新任务时，单轮有进展批次数受上限约束，
 // 及时交回外层给后续空闲池派发机会，且返回立即重试时间继续处理剩余任务。
 func TestDispatchFairnessAcrossPools(t *testing.T) {

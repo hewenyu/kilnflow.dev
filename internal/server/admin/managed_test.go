@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/fakecloudbuild"
@@ -227,8 +229,8 @@ func TestManagedPoolSetReturnsCommittedSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("第 %d 轮 SetManagedPool：%v", i, err)
 		}
-		if got == nil || got.Key != "cloud" || got.Provider != testPoolProvider || got.MaxConcurrent != m.MaxConcurrent {
-			t.Fatalf("第 %d 轮返回了缺失或错配的池快照：got=%+v wantMax=%d", i, got, m.MaxConcurrent)
+		if got == nil || got.Key != "cloud" || got.Provider != testPoolProvider || got.MaxConcurrent != m.MaxConcurrent || got.Unavailable != "" {
+			t.Fatalf("第 %d 轮返回了缺失、错配或状态异常的池快照：got=%+v wantMax=%d", i, got, m.MaxConcurrent)
 		}
 	}
 	wg.Wait()
@@ -317,5 +319,77 @@ func TestManagedPoolListReportsProviderInitFailure(t *testing.T) {
 	}
 	if !strings.Contains(pools[0].Unavailable, "初始化 Provider 失败") || !strings.Contains(pools[0].Unavailable, "配置校验失败") {
 		t.Fatalf("列表应展示 Provider 初始化失败原因：unavailable=%q", pools[0].Unavailable)
+	}
+}
+
+type credReadTracer struct {
+	mu         sync.Mutex
+	inTx       bool
+	sawCommit  bool
+	onPostRead func()
+}
+
+func (t *credReadTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	sql := strings.ToLower(strings.TrimSpace(data.SQL))
+	t.mu.Lock()
+	switch {
+	case strings.HasPrefix(sql, "begin"):
+		t.inTx = true
+	case sql == "commit":
+		t.inTx = false
+		t.sawCommit = true
+	case sql == "rollback":
+		t.inTx = false
+	}
+	postRead := t.sawCommit && !t.inTx && strings.Contains(data.SQL, "SELECT ciphertext, wrapped_dek FROM ci_managed_pools")
+	t.mu.Unlock()
+	if postRead && t.onPostRead != nil {
+		t.onPostRead()
+	}
+	return ctx
+}
+
+func (*credReadTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestManagedPoolSetDoesNotRereadAfterCommit：SetManagedPool 在保存事务内完成快照与状态计算，
+// 事务提交后不再重读凭据；即使提交后瞬间有并发删除，响应的 Unavailable 仍准确反映本次提交的池版本。
+func TestManagedPoolSetDoesNotRereadAfterCommit(t *testing.T) {
+	e := newEnv(t)
+	e.withManaged()
+	deleter := e.svc.managed
+
+	var (
+		mu             sync.Mutex
+		postCommitRead bool
+	)
+	cfg := e.db.Pool.Config().Copy()
+	cfg.ConnConfig.Tracer = &credReadTracer{
+		onPostRead: func() {
+			mu.Lock()
+			postCommitRead = true
+			mu.Unlock()
+			// 若 SetManagedPool 在提交后仍回库读凭据，这里在独立连接上立即删除空闲池以复现误报初始化失败
+			_ = deleter.Delete(e.ctx, "cloud")
+		},
+	}
+	tracedPool, err := pgxpool.NewWithConfig(e.ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tracedPool.Close)
+	e.svc.managed = managed.New(managed.Config{PublicURL: "https://kiln.example.com", MasterKey: testMasterKey}, managed.Deps{
+		DB: store.New(tracedPool), Engine: e.svc.engine, Hub: e.svc.hub, Log: slog.New(slog.DiscardHandler),
+		Providers: map[string]managed.Factory{testPoolProvider: func(json.RawMessage, []byte) (managed.Provider, error) { return noProvider{}, nil }},
+	})
+
+	got, err := e.svc.SetManagedPool(e.ctx, poolMsg(), []byte("cred"), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	reread := postCommitRead
+	mu.Unlock()
+	if got == nil || got.Unavailable != "" || reread {
+		t.Fatalf("SetManagedPool 应在事务内完成状态计算，提交后不得重读凭据：got=%+v postCommitRead=%v", got, reread)
 	}
 }

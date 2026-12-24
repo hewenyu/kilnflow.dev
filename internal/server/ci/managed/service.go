@@ -90,12 +90,19 @@ type Service struct {
 
 	mu          sync.Mutex
 	providers   map[string]cachedProvider
+	localPauses map[string]localPause
 	reconciling map[string]bool
 }
 
 type cachedProvider struct {
 	updatedAt time.Time
 	p         Provider
+}
+
+type localPause struct {
+	updatedAt time.Time
+	until     time.Time
+	reason    string
 }
 
 var _ scheduler.ManagedSource = (*Service)(nil)
@@ -115,7 +122,7 @@ func New(cfg Config, d Deps) *Service {
 	def(&cfg.TimeoutMargin, defaultTimeoutMargin)
 	return &Service{
 		cfg: cfg, db: d.DB, engine: d.Engine, factories: d.Providers, hub: d.Hub, log: d.Log,
-		providers: map[string]cachedProvider{}, reconciling: map[string]bool{},
+		providers: map[string]cachedProvider{}, localPauses: map[string]localPause{}, reconciling: map[string]bool{},
 	}
 }
 
@@ -136,18 +143,53 @@ func (s *Service) Pools(ctx context.Context) ([]scheduler.ManagedPool, error) {
 	now := time.Now()
 	out := make([]scheduler.ManagedPool, 0, len(list))
 	for _, p := range list {
-		out = append(out, s.poolSnapshot(ctx, s.db, p, now))
+		out = append(out, s.poolSnapshot(ctx, s.db, p, now, true))
 	}
 	return out, nil
 }
 
+func (s *Service) setLocalPause(key string, updatedAt, until time.Time, reason string) {
+	s.mu.Lock()
+	if cur, ok := s.localPauses[key]; !ok || !cur.updatedAt.After(updatedAt) {
+		s.localPauses[key] = localPause{updatedAt: updatedAt, until: until, reason: reason}
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) clearLocalPause(key string) {
+	s.mu.Lock()
+	delete(s.localPauses, key)
+	s.mu.Unlock()
+}
+
+// withLocalPause 在数据库暂停写入失败回滚时，为同一版本的池套用进程内退避截止时间，
+// 防止普通唤醒在退避期内绕过池级暂停继续提交同池其他任务；池版本更新或到期后自动失效。
+func (s *Service) withLocalPause(p *Pool, now time.Time) *Pool {
+	s.mu.Lock()
+	lp, ok := s.localPauses[p.Key]
+	if ok && (!lp.updatedAt.Equal(p.UpdatedAt) || !lp.until.After(now)) {
+		delete(s.localPauses, p.Key)
+		ok = false
+	}
+	s.mu.Unlock()
+	if !ok || (p.PausedUntil != nil && !lp.until.After(*p.PausedUntil)) {
+		return p
+	}
+	cp := *p
+	until := lp.until
+	cp.PausedUntil = &until
+	cp.LastError = lp.reason
+	return &cp
+}
+
 // poolSnapshot 构造池 p 的调度快照，附带 Provider 声明的平台时限上限（扣除余量）。
 // Provider 无法初始化时（例如重启后主密钥不匹配或配置损坏）标记池不可用，避免在缺失时限约束的情况下误接任务。
-func (s *Service) poolSnapshot(ctx context.Context, q store.Querier, p *Pool, now time.Time) scheduler.ManagedPool {
+func (s *Service) poolSnapshot(ctx context.Context, q store.Querier, p *Pool, now time.Time, cacheProvider bool) scheduler.ManagedPool {
+	p = s.withLocalPause(p, now)
 	_, known := s.factories[p.Provider]
 	snap := p.snapshot(known, now)
 	if known {
-		prov, err := s.providerWith(ctx, q, p)
+		prov, err := s.providerWith(ctx, q, p, cacheProvider)
 		if err != nil {
 			snap.Unavailable = "初始化 Provider 失败：" + err.Error()
 			snap.StructuralUnavailable = true
@@ -218,6 +260,7 @@ func (s *Service) Save(ctx context.Context, p *Pool, cred []byte, hooks ...func(
 	}
 	s.mu.Lock()
 	delete(s.providers, p.Key)
+	delete(s.localPauses, p.Key)
 	s.mu.Unlock()
 	s.hub.All()
 	return nil
@@ -230,21 +273,24 @@ func (s *Service) Delete(ctx context.Context, key string, hooks ...func(pgx.Tx) 
 	}
 	s.mu.Lock()
 	delete(s.providers, key)
+	delete(s.localPauses, key)
 	s.mu.Unlock()
 	return nil
 }
 
 // provider 返回池的 Provider；池的配置没有变时复用同一个实例（它缓存着平台的 access token）。
 func (s *Service) provider(ctx context.Context, p *Pool) (Provider, error) {
-	return s.providerWith(ctx, s.db, p)
+	return s.providerWith(ctx, s.db, p, true)
 }
 
-func (s *Service) providerWith(ctx context.Context, q store.Querier, p *Pool) (Provider, error) {
-	s.mu.Lock()
-	c, ok := s.providers[p.Key]
-	s.mu.Unlock()
-	if ok && c.updatedAt.Equal(p.UpdatedAt) {
-		return c.p, nil
+func (s *Service) providerWith(ctx context.Context, q store.Querier, p *Pool, cacheProvider bool) (Provider, error) {
+	if cacheProvider {
+		s.mu.Lock()
+		c, ok := s.providers[p.Key]
+		s.mu.Unlock()
+		if ok && c.updatedAt.Equal(p.UpdatedAt) {
+			return c.p, nil
+		}
 	}
 	f, ok := s.factories[p.Provider]
 	if !ok {
@@ -258,11 +304,13 @@ func (s *Service) providerWith(ctx context.Context, q store.Querier, p *Pool) (P
 	if err != nil {
 		return nil, fmt.Errorf("托管池 %s 的配置：%w", p.Key, err)
 	}
-	s.mu.Lock()
-	if cur, ok := s.providers[p.Key]; !ok || !cur.updatedAt.After(p.UpdatedAt) {
-		s.providers[p.Key] = cachedProvider{updatedAt: p.UpdatedAt, p: prov}
+	if cacheProvider {
+		s.mu.Lock()
+		if cur, ok := s.providers[p.Key]; !ok || !cur.updatedAt.After(p.UpdatedAt) {
+			s.providers[p.Key] = cachedProvider{updatedAt: p.UpdatedAt, p: prov}
+		}
+		s.mu.Unlock()
 	}
-	s.mu.Unlock()
 	return prov, nil
 }
 
@@ -364,6 +412,7 @@ func (s *Service) dispatch(ctx context.Context) (time.Time, error) {
 		if !p.Enabled {
 			continue
 		}
+		p = s.withLocalPause(p, now)
 		_, known := s.factories[p.Provider]
 		if p.unavailable(known, now) != "" {
 			retryAt = earlier(retryAt, p.resumeAt(known, now))
@@ -535,7 +584,10 @@ func (s *Service) submit(ctx context.Context, key string, r scheduler.Reservatio
 		log.Warn("平台拒绝了提交，暂停这个池", "err", err, "pause", s.cfg.RejectPause)
 		paused, err := s.finishRejected(rctx, p, r, rejected)
 		if err != nil {
-			log.Error("记录提交被拒绝并暂停托管池失败，等待对账", "err", err)
+			s.setLocalPause(p.Key, p.UpdatedAt, time.Now().Add(s.cfg.RejectPause), rejected.Error())
+			log.Error("记录提交被拒绝并暂停托管池失败，已在本地暂停该版本池并等待对账", "err", err)
+		} else {
+			s.clearLocalPause(p.Key)
 		}
 		return paused
 	default:
@@ -603,7 +655,7 @@ func (s *Service) unfit(ctx context.Context, q store.Querier, p *Pool, key strin
 	if p == nil {
 		return cistore.ManagedPoolLabel + key + " 已删除"
 	}
-	snap := s.poolSnapshot(ctx, q, p, time.Now())
+	snap := s.poolSnapshot(ctx, q, p, time.Now(), true)
 	req := scheduler.RequirementsOf(j)
 	if why := snap.Mismatch(req); why != "" {
 		return why
@@ -684,6 +736,13 @@ func (s *Service) finishWith(ctx context.Context, r scheduler.Reservation, extID
 
 // Status 返回池现在不接 job 的原因（空表示可以接），与调度快照使用同一套初始化与时限检查。
 func (s *Service) Status(ctx context.Context, p *Pool) string {
-	snap := s.poolSnapshot(ctx, s.db, p, time.Now())
+	snap := s.poolSnapshot(ctx, s.db, p, time.Now(), true)
+	return snap.Unusable()
+}
+
+// StatusInTx 在当前持有池锁的事务内计算池状态（不写入 Provider 缓存，避免事务回滚污染缓存），
+// 用于保存响应在提交前确定快照状态，不受提交后并发删除影响。
+func (s *Service) StatusInTx(ctx context.Context, tx pgx.Tx, p *Pool) string {
+	snap := s.poolSnapshot(ctx, tx, p, time.Now(), false)
 	return snap.Unusable()
 }
