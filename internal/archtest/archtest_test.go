@@ -143,16 +143,17 @@ func classify(path string) (domain, bool) {
 
 // pkg 是 go list 输出的一个包。
 type pkg struct {
-	ImportPath string
-	Dir        string
-	GoFiles    []string
-	Deps       []string
+	ImportPath     string
+	Dir            string
+	GoFiles        []string
+	IgnoredGoFiles []string
+	Deps           []string
 }
 
 // listPackages 返回模块中全部包（不含测试文件）和它们的传递依赖。
 func listPackages(t *testing.T) []pkg {
 	t.Helper()
-	out, err := exec.CommandContext(t.Context(), "go", "list", "-json=ImportPath,Dir,GoFiles,Deps", modulePrefix+"...").Output()
+	out, err := exec.CommandContext(t.Context(), "go", "list", "-json=ImportPath,Dir,GoFiles,IgnoredGoFiles,Deps", modulePrefix+"...").Output()
 	if err != nil {
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			t.Fatalf("go list：%v\n%s", err, ee.Stderr)
@@ -532,5 +533,99 @@ func TestTablesClassified(t *testing.T) {
 		if !created[tbl] {
 			t.Errorf("归类的表 %s 在迁移中不存在", tbl)
 		}
+	}
+}
+
+// ---------- 包级 init() 与 unsafe 导入 ----------
+
+func initAndUnsafeViolations(fset *token.FileSet, filename string, src any) ([]string, error) {
+	f, err := parser.ParseFile(fset, filename, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, imp := range f.Imports {
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err == nil && p == "unsafe" {
+			out = append(out, "导入了 unsafe")
+		}
+	}
+	for _, decl := range f.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "init" {
+			out = append(out, "定义了包级 init()")
+		}
+	}
+	return out, nil
+}
+
+// TestNoGoInitOrUnsafe：业务 Go 源码不定义包级 init()（AGENTS.md §6），不导入 unsafe。
+func TestNoGoInitOrUnsafe(t *testing.T) {
+	t.Parallel()
+	fset := token.NewFileSet()
+	for _, p := range listPackages(t) {
+		rel := strings.TrimPrefix(p.ImportPath, modulePrefix)
+		if rel == "gen" || strings.HasPrefix(rel, "gen/") {
+			continue
+		}
+		files := slices.Concat(p.GoFiles, p.IgnoredGoFiles)
+		for _, f := range files {
+			if strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			vs, err := initAndUnsafeViolations(fset, filepath.Join(p.Dir, f), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, v := range vs {
+				t.Errorf("%s/%s：%s", rel, f, v)
+			}
+		}
+	}
+}
+
+func TestNoGoInitOrUnsafeDetects(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		src  string
+		want []string
+	}{
+		{
+			name: "包级 init()",
+			src:  "package x\nfunc init() {}\n",
+			want: []string{"定义了包级 init()"},
+		},
+		{
+			name: "直接导入 unsafe",
+			src:  "package x\nimport \"unsafe\"\nvar _ = unsafe.Sizeof(0)\n",
+			want: []string{"导入了 unsafe"},
+		},
+		{
+			name: "别名导入 unsafe",
+			src:  "package x\nimport u \"unsafe\"\nvar _ = u.Sizeof(0)\n",
+			want: []string{"导入了 unsafe"},
+		},
+		{
+			name: "点导入与行尾注释 unsafe",
+			src:  "package x\nimport (\n\t. \"unsafe\" // 注释\n)\nvar _ = Sizeof(0)\n",
+			want: []string{"导入了 unsafe"},
+		},
+		{
+			name: "普通字符串与方法名不误报",
+			src:  "package x\ntype T struct{}\nfunc (T) init() {}\nfunc review32() string {\n\treturn \"unsafe\"\n}\nconst s = `func init() {}`\n",
+			want: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := initAndUnsafeViolations(token.NewFileSet(), "x.go", tc.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

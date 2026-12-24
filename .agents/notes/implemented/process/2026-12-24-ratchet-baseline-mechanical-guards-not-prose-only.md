@@ -4,27 +4,26 @@ Status: implemented
 
 ## Problem
 
-`AGENTS.md` §6 与 `unslop` 约定禁止包级 `init()`、`unsafe`、TypeScript `as any`、无说明的 `@ts-ignore` / `@ts-expect-error` 及随意新增 `eslint-disable`，但仓库此前仅接入了文档预算、决策记录、链接和归属检查，尚未启用已部署在 `scripts/governance/ratchet-baseline.mjs` 的棘轮基线。只写在文档里的规则容易在后续会话中被局部绕过。
+`AGENTS.md` §6 与 `unslop` 约定禁止包级 `init()`、`unsafe`、TypeScript `as any`、无说明的 `@ts-ignore` / `@ts-expect-error` 及随意新增或扩大 `eslint-disable`，但仓库此前尚未启用已部署在 `scripts/governance/ratchet-baseline.mjs` 的棘轮基线，也缺少对 Go `init()` / `unsafe` 的自动阻断。只写在文档里的规则容易在后续会话中被局部绕过，而纯正则扫描代码本体则会对普通字符串字面量产生误报。
 
 ## Decision
 
-在 `scripts/governance/ratchet.config.json` 启用 5 条高信噪比、零误报的静态棘轮规则，并接入 `Makefile` 的 `lint-docs` 目标（CI 的 `governance` job 自动执行）：
+按“能用语法分析就用 AST，语法工具覆盖不到的注释抑制用棘轮”分工落地：
 
-- `no-go-init`：禁止非测试 Go 源码新增包级 `func init(`（当前 0 存量）。
-- `no-go-unsafe`：禁止非测试 Go 源码引入 `"unsafe"`（当前 0 存量）。
-- `no-ts-any-cast`：禁止非测试 TypeScript 源码使用 `as any`（当前 0 存量）。
-- `no-unexplained-ts-suppression`：禁止无具体说明的 `@ts-ignore` / `@ts-expect-error` / `@ts-nocheck`（当前 0 存量）。
-- `no-new-eslint-disable`：将非测试 TypeScript 源码中的 `eslint-disable` 冻结在现有 4 条 `no-control-regex` 存量指纹上，只减不增。
-
-每条规则都自带 `mustMatch` / `mustNotMatch` 自测，并在引入时通过人工注入违规的反例验证确认检查变红。
+- **Go AST 检查（`internal/archtest`）**：通过 `go/parser` 扫描非测试源码（含跨平台构建标签文件），禁止包级 `func init()` 与 `"unsafe"` 导入，避免正则误报 `return "unsafe"` 等字面量，并自带正反例单测。
+- **TypeScript `any` 检查（ESLint AST）**：沿用 `web/eslint.config.js`（`strictTypeChecked`）与 `kiln-orca/eslint.config.js`（`recommended`）已启用的 `@typescript-eslint/no-explicit-any`，避免正则误报含 `as any` 的提示文本。
+- **注释抑制棘轮（`scripts/governance/ratchet.config.json`，接入 `make lint-docs` 与 CI `governance` job）**：
+  - `no-unexplained-ts-suppression`：禁止无具体说明的 `@ts-ignore` / `@ts-expect-error` / `@ts-nocheck`（当前 0 存量）。
+  - `no-new-eslint-disable`：开启多行模式并匹配**完整抑制指令及规则名**，将非测试 TS 源码的 `eslint-disable` 冻结在现有 4 条 `no-control-regex` 存量上，新增指令或扩大已有豁免范围（如删去规则名改为 `/* eslint-disable */`）都会改变指纹并失败。
 
 ## Alternatives considered
 
-- **维持现状（仅靠 `AGENTS.md` 文本约定与人工审计）**：不增加维护成本，但无法在提交前和 CI 中自动阻断新增违规，尤其 `kiln-orca` 的 ESLint 配置比 `web` 更宽松，容易漏入 `as any` 或无说明类型抑制。
-- **将所有 Go `//nolint` 也纳入棘轮基线冻结**：能阻止新增 `//nolint`，但本仓库 `gosec`（如已知有界的 `int32(...)` 转换）与 `nilerr`（配置解析错误转为业务诊断返回）存在合理且受 `nolintlint` 强制说明理由的用法；棘轮不支持 `--add`，会错误阻塞正常业务 PR。
+- **用正则在 `ratchet.config.json` 中同时检查 Go `unsafe` 与 TS `as any`**：无需依赖 Go/ESLint，但正则无法区分导入/断言与普通字符串，已实测会误报 `return "unsafe"` 与含 `as any` 的提示文本，故移交 AST 工具负责。
+- **维持现状（仅靠 `AGENTS.md` 文本约定与人工审计）**：无法在提交前与 CI 中自动阻断新增或扩大的抑制指令。
+- **将所有 Go `//nolint` 也纳入棘轮基线冻结**：本仓库 `gosec`（已知有界的 `int32(...)` 转换）与 `nilerr` 存在合理且受 `nolintlint` 强制说明理由的用法，一刀切冻结会阻塞正常 PR。
 
 ## Consequences
 
-- `make lint-docs` 与 CI `governance` job 额外增加一次纯 Node 内置模块扫描（毫秒级，不联网、不装依赖）。
-- 清理现有 4 条 `eslint-disable` 中的任意一条后，需在同一个改动中运行 `node scripts/governance/ratchet-baseline.mjs --prune --base master` 同步缩小基线。
-- 未来若发现新的高频缺陷类别，通过 `ratchet-baseline.mjs --init-rule <id>` 增量接入并做反例验证。
+- `make lint-docs` 与 CI `governance` job 仅用 Node 内置模块校验 TS 抑制棘轮（毫秒级）；`make test-go` 与 CI `test` job 经 `internal/archtest` 做零误报的 Go AST 检查。
+- 清理现有 4 条 `eslint-disable` 中的任意一条后，需在同一改动中运行 `node scripts/governance/ratchet-baseline.mjs --prune --base master` 同步缩小基线。
+- 未来若需新增抑制或文本类门禁，优先评估能否由 AST linter 承担，其余再通过 `ratchet-baseline.mjs --init-rule <id>` 增量接入并做反例验证。

@@ -1,4 +1,5 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { create, toBinary } from '@bufbuild/protobuf';
@@ -181,17 +182,55 @@ describe('doctor 的 journal 检查', () => {
     expect(await checkJournal(new Journal(path.join(dir, 'file')))).toMatchObject({ ok: false, summary: expect.stringMatching(/ENOTDIR/) });
   });
 
-  it('sweepTemp 清理残留 .tmp 文件，不干扰并发 save 写入', async () => {
+  it('sweepTemp 清理残留 .tmp 文件，不删除正在写入尚未 rename 的临时文件', async () => {
     const j = new Journal(dir);
     await put('stale.json.dead.tmp', '{');
-    await Promise.all([
-      ...Array.from({ length: 10 }, (_, i) => j.save(record(String(100 + i)))),
-      j.sweepTemp(),
-    ]);
-    await j.sweepTemp();
+    const gate = gateRename(/100\.json\..+\.tmp$/);
+    let saving: Promise<void> | undefined;
+    try {
+      saving = j.save(record('100'));
+      await gate.hit;
+      await j.sweepTemp();
+      await expect(readFile(path.join(dir, 'stale.json.dead.tmp'), 'utf8')).rejects.toThrow(/ENOENT/);
+      expect((await readdir(dir)).filter((f) => f.startsWith('100.json.') && f.endsWith('.tmp'))).toHaveLength(1);
+      gate.release();
+      await saving;
+    } finally {
+      gate.restore();
+      await saving?.catch(() => undefined);
+    }
     const scan = await j.list();
-    expect(scan.records).toHaveLength(10);
+    expect(scan.records.map((r) => r.attemptId)).toEqual(['100']);
     expect(scan.unreadable).toEqual([]);
-    await expect(readFile(path.join(dir, 'stale.json.dead.tmp'), 'utf8')).rejects.toThrow(/ENOENT/);
+    expect((await readdir(dir)).filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
 });
+
+type Rename = (typeof import('node:fs/promises'))['rename'];
+const fsPromises = createRequire(import.meta.url)('node:fs/promises') as { rename: Rename };
+
+function gateRename(pattern: RegExp): { hit: Promise<void>; release: () => void; restore: () => void } {
+  const original = fsPromises.rename;
+  let release = (): void => undefined;
+  const blocked = new Promise<void>((r) => {
+    release = r;
+  });
+  let reached = (): void => undefined;
+  const hit = new Promise<void>((r) => {
+    reached = r;
+  });
+  fsPromises.rename = (async (...args: Parameters<Rename>) => {
+    if (pattern.test(String(args[0]))) {
+      reached();
+      await blocked;
+    }
+    return original(...args);
+  }) as Rename;
+  syncBuiltinESMExports();
+  const restore = (): void => {
+    release();
+    fsPromises.rename = original;
+    syncBuiltinESMExports();
+  };
+  return { hit, release, restore };
+}

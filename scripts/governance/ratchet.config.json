@@ -1,5 +1,5 @@
 {
-  "//": "scripts/governance/ratchet-baseline.mjs 的棘轮基线配置：禁止新增 Go init()/unsafe、TS as any、无理由 @ts-ignore/@ts-expect-error，并冻结现有 eslint-disable 存量（只减不增）。",
+  "//": "scripts/governance/ratchet-baseline.mjs 的棘轮基线配置：冻结现有 eslint-disable 存量（含完整规则名，防止扩大豁免范围）并禁止无说明的 @ts-* 抑制；Go init()/unsafe 由 internal/archtest AST 检查，TS any 由 ESLint AST（@typescript-eslint/no-explicit-any）检查。",
   "baseline": "scripts/governance/ratchet.baseline.json",
   "exclude": [
     "**/node_modules/**",
@@ -10,40 +10,6 @@
     "dist/**"
   ],
   "rules": [
-    {
-      "id": "no-go-init",
-      "pattern": "^func init\\(",
-      "include": ["cmd/**/*.go", "internal/**/*.go"],
-      "exclude": ["**/*_test.go"],
-      "mustMatch": ["func init() {"],
-      "mustNotMatch": ["func initStore() {", "// func init() {"],
-      "message": "依赖在构造时注入，不新增包级 init()（见 AGENTS.md §6）。"
-    },
-    {
-      "id": "no-go-unsafe",
-      "pattern": "^\\s*(?:import\\s+)?(?:(?:[A-Za-z_][A-Za-z0-9_]*|\\.)\\s+)?\"unsafe\"(?:\\s*(?:$|\\/\\/|\\/\\*))",
-      "include": ["cmd/**/*.go", "internal/**/*.go"],
-      "exclude": ["**/*_test.go"],
-      "mustMatch": [
-        "\t\"unsafe\"",
-        "import \"unsafe\"",
-        "import u \"unsafe\"",
-        "import . \"unsafe\"",
-        "\t. \"unsafe\"",
-        "\t\"unsafe\" // comment"
-      ],
-      "mustNotMatch": ["const s = \"unsafe\"", "\t\"unsafe/foo\""],
-      "message": "业务代码不引入 unsafe 包；确有平台底层需求时需评审并显式豁免。"
-    },
-    {
-      "id": "no-ts-any-cast",
-      "pattern": "\\bas\\s+any\\b",
-      "include": ["web/src/**/*.{ts,tsx}", "kiln-orca/src/**/*.ts"],
-      "exclude": ["**/*.d.ts", "**/*.test.{ts,tsx}"],
-      "mustMatch": ["const x = y as any"],
-      "mustNotMatch": ["const x = y as unknown as Config", "const company = 1"],
-      "message": "使用明确类型或在边界用 schema 校验，不用 `as any`。"
-    },
     {
       "id": "no-unexplained-ts-suppression",
       "pattern": "(?:\\/\\/+[ \\t/]*|\\/\\*+[ \\t*]*|^[ \\t*]*)@ts-(?:ignore|expect-error|nocheck)\\b(?![ \\t]*(?::|--|—)[ \\t]*(?!\\*\\/)\\S(?:(?!\\*\\/)[^\\r\\n]){6,}(?!\\*\\/)(?<!\\*)\\S)",
@@ -59,23 +25,25 @@
       "mustNotMatch": [
         "// @ts-expect-error: V8 bug in Node 18",
         "// @ts-expect-error -- upstream type omits signal option",
-        "const tag = '@ts-ignore'"
+        "const tag = '@ts-ignore'",
+        "export const helpText = 'Do not use as any in the connector';"
       ],
       "message": "修复根因类型，禁止无说明的 @ts-ignore / @ts-expect-error / @ts-nocheck。"
     },
     {
       "id": "no-new-eslint-disable",
-      "pattern": "(?:\\/\\/|\\/\\*)\\s*eslint-disable\\b",
+      "pattern": "(?:\\/\\/[ \\t]*eslint-disable(?:-(?:next-)?line)?[^\\r\\n]*|\\/\\*\\s*eslint-disable(?:-(?:next-)?line)?[\\s\\S]*?\\*\\/)",
       "multiline": true,
       "include": ["web/src/**/*.{ts,tsx}", "kiln-orca/src/**/*.ts"],
       "exclude": ["**/*.test.{ts,tsx}"],
       "mustMatch": [
         "// eslint-disable-next-line no-control-regex",
         "/* eslint-disable no-control-regex */",
+        "/* eslint-disable */",
         "/*\neslint-disable no-control-regex\n*/"
       ],
       "mustNotMatch": ["const msg = 'eslint-disable'"],
-      "message": "不新增 eslint-disable 抑制；修复根因或在配置中窄范围声明。"
+      "message": "不新增或扩大 eslint-disable 抑制；修复根因或在配置中窄范围声明。"
     }
   ]
 }
