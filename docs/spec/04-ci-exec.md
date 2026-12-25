@@ -57,7 +57,7 @@
 
 ### 2.2 硬约束、择优与延迟调度
 
-* **硬约束**：资源可用（active、未 drain）→ `pool` → 平台与 executor（`host` 仅原生平台，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`services`/`effects`）→ 独占（引用 secret 的 `host` job 独占 Runner）→ 槽位（`max_jobs` / `MaxConcurrent`）→ 资源装箱（Native 按静态容量减账本，默认 1 CPU / 1GiB）→ 仓库 `max_concurrency`（默认 8，含托管预留，不含 AI）→ 矩阵 `max-parallel`。旧 Spec 的必需 secret 尚未重新收集时，这次预留跳过该 job。预留前的重新收集有时限；超时的旧任务下一轮先获得整段时限，其余任务继续收集。同时仍领取其他已就绪的 job。
+* **硬约束**：资源可用（active、未 drain）→ `pool` → 平台与 executor（`host` 仅原生平台，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`services`/`effects`）→ 独占（引用 secret 的 `host` job 独占 Runner）→ 槽位（`max_jobs` / `MaxConcurrent`）→ 资源装箱（Native 按静态容量减账本，默认 1 CPU / 1GiB）→ 仓库 `max_concurrency`（默认 8，含托管预留，不含 AI）→ 矩阵 `max-parallel`。旧 Spec 的必需 secret 尚未重新收集时，这次预留跳过该 job。预留前的重新收集有时限；超时的旧任务下一轮先获得整段时限，整段仍超时则让出。同时仍领取其他已就绪的 job。
 * **预过滤超集不变量（I7）**：SQL 预过滤条件与核心判定共用 `accepts`，SQL 绝不排除核心可接受的 job。
 * **确定性择优**：Native 优先于托管池 → `ready` 优先于 `degraded` → 放下后剩余空闲多者优先（Native 先 CPU 后内存，托管按剩余槽位）→ ID/Key 打破并列。
 * **延迟调度（`SchedDelay = 10s`）**：存在严格更优的在线空闲资源时先跳过并写 `last_skip_reason`（并列时不让）；排队超过 10 秒不再跳过。

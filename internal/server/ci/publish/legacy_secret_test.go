@@ -196,6 +196,37 @@ func TestPublishCancelInterruptedWhenRepairFails(t *testing.T) {
 	e.wantJob(id, store.JobCancelled, "")
 }
 
+func TestPublishCancelInterruptedClosesRelease(t *testing.T) {
+	t.Parallel()
+	e := newUploadEnv(t)
+	r := e.tagRun("v1.2.0")
+	e.builds(r)
+	id := e.uploadJob(r, e.uploadRelease())
+	j, _, err := e.w.claimPublishJob(t.Context(), nil)
+	if err != nil || j == nil || j.ID != id {
+		t.Fatalf("领取：%v %v", j, err)
+	}
+	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag) VALUES ($1,$2,$3,'tester/myapp-src','v1.2.0')`, id, r.id, srcRepoID)
+	if err := e.w.ResetClaims(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Tx(t.Context(), func(tx pgx.Tx) error {
+		return e.eng.CancelRun(t.Context(), tx, r.id, store.CancelByUser)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.w.repairJob = func(context.Context, int64) error {
+		return errors.New("重新展开失败")
+	}
+	if !e.w.publishOnce(t.Context()) {
+		t.Fatal("已请求取消的中断发布应被结束")
+	}
+	e.wantJob(id, store.JobCancelled, "")
+	if rel := e.releaseRow(id); rel.State != store.OutcomeCancelled.ReleaseState() {
+		t.Fatalf("取消后发布记录状态 %s，期望 %s", rel.State, store.OutcomeCancelled.ReleaseState())
+	}
+}
+
 func TestPublishStageBIgnoresCancelOnResume(t *testing.T) {
 	t.Parallel()
 	e := newUploadEnv(t)

@@ -54,6 +54,7 @@ func (p *Planner) RepairOpenSecrets(ctx context.Context) error {
 			break
 		}
 		p.setSecretRepairCursor(id)
+		gaveFull := fullNext
 		jctx, cancel := splitRepairBudget(ctx, len(ids)-i, fullNext)
 		fullNext = false
 		err := p.repairJobSecrets(jctx, id, cache)
@@ -61,7 +62,11 @@ func (p *Planner) RepairOpenSecrets(ctx context.Context) error {
 		if err != nil {
 			errs = append(errs, err)
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(jctx.Err(), context.DeadlineExceeded) {
-				p.markSlowRepair(id)
+				if gaveFull {
+					p.clearSlowRepair(id)
+				} else {
+					p.markSlowRepair(id)
+				}
 			}
 			if p.engine != nil {
 				if derr := p.engine.DetachFollowersOfUnrepaired(ctx, id); derr != nil {
@@ -182,7 +187,7 @@ func (p *Planner) refuseChangedVars(ctx context.Context, q store.Querier, run *c
 }
 
 func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool) (bool, error) {
-	if !all && len(used) == 0 && job.Spec.Environment == "" {
+	if !all && len(used) == 0 {
 		return false, nil
 	}
 	repo, err := store.GetRepo(ctx, q, run.RepoID)

@@ -1065,3 +1065,136 @@ jobs:
 		t.Fatalf("续做中的发布名单 state=%s secrets=%v refs=%q", got.State, got.Spec.Secrets, got.Spec.SecretRefs)
 	}
 }
+
+func TestRepairStageBIgnoresEnvironmentCreate(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("prod", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "environment.upsert", "scope": testOwner, "name": "prod",
+	}))
+	sha := e.commit(map[string]string{wf("rel-env.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: linux/arm64
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    environment: prod
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	job := e.jobs(run.ID, 0)["publish"]
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL, state='running', started_at=now() WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at) VALUES ($1,$2,$3,'tester/demo','v1.0.0', now())`, job.ID, run.ID, e.repo.ID)
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["publish"].Spec
+	if !slices.Equal(got.Secrets, []string{"SITE"}) || got.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("阶段 B 续做没有写回名单：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairRefusesMissingReadAtWhenVarsUsed(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("prod", envOpts{})
+	var envID int64
+	if err := e.db.QueryRow(e.ctx, `SELECT id FROM environments WHERE owner_id=$1 AND repo_id IS NULL AND name='prod'`, e.repo.OwnerID).Scan(&envID); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('environment', $1, 'ENABLE', 'yes')`, envID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "environment.upsert", "scope": testOwner, "name": "prod",
+	}))
+	sha := e.commit(map[string]string{wf("env-vars.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    environment: prod
+    steps:
+      - if: vars.ENABLE == 'yes'
+        run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	if !slices.Equal(job.Spec.Secrets, []string{"PROD"}) {
+		t.Fatalf("规划名单 = %v", job.Spec.Secrets)
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("缺少读取时间且用到变量时，environment 创建记录没有阻止写回")
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("有歧义的旧名单被改写：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairOpenSecretsYieldsAfterFullBudget(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha1 := e.commit(map[string]string{wf("yield.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      TOKEN: ${{ secrets.PROD }}
+    steps:
+      - run: echo a
+`})
+	run1 := e.planOne(e.pushReq("refs/heads/main", sha1))
+	sha2 := e.commit(map[string]string{wf("yield.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      TOKEN: ${{ secrets.PROD }}
+    steps:
+      - run: echo b
+`})
+	run2 := e.planOne(e.pushReq("refs/heads/other", sha2))
+	for _, job := range []*cistore.Job{e.jobs(run1.ID, 0)["check"], e.jobs(run2.ID, 0)["check"]} {
+		job.Spec.SecretRefs = ""
+		e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	}
+	fresh := New(Deps{DB: e.db, GitHub: e.client, Engine: e.eng, Outbox: e.p.outbox, Hub: e.p.hub, Log: e.p.log, Git: gitread.New()})
+	e.gh.SetFault("GET /repos/"+e.repo.FullName()+"/git/trees/"+sha1, fakegithub.Fault{Times: 20, Pause: func() {
+		time.Sleep(3 * time.Second)
+	}})
+	e.gh.SetFault("GET /repos/"+e.repo.FullName()+"/git/trees/"+sha2, fakegithub.Fault{Times: 1, Status: 502})
+	for range 4 {
+		ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
+		_ = fresh.RepairOpenSecrets(ctx)
+		cancel()
+	}
+	got2 := e.jobs(run2.ID, 0)["check"].Spec
+	if workflow.SecretsNeedRepair(got2) || !slices.Equal(got2.Secrets, []string{"PROD"}) || got2.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("整段时限仍超时后，已恢复的任务没有得到修复：secrets=%v refs=%q", got2.Secrets, got2.SecretRefs)
+	}
+	got1 := e.jobs(run1.ID, 0)["check"].Spec
+	if !workflow.SecretsNeedRepair(got1) {
+		t.Fatal("一直超时的任务被标成已修复")
+	}
+}

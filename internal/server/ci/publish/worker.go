@@ -248,6 +248,10 @@ func (w *Worker) claimPublishJob(ctx context.Context, skip []int64) (j *cistore.
 				}
 				if cancellable {
 					handled = true
+					if _, err := tx.Exec(ctx, `UPDATE releases SET state=$2, error=NULL, updated_at=now() WHERE job_id=$1`,
+						cand.ID, store.OutcomeCancelled.ReleaseState()); err != nil {
+						return err
+					}
 					return w.engine.FinishAttempt(ctx, tx, cand, engine.AttemptResult{Outcome: store.OutcomeCancelled}, runs)
 				}
 			}
