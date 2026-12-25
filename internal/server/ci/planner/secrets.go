@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -18,7 +21,7 @@ func (p *Planner) RepairOpenSecrets(ctx context.Context) error {
 	if p.gh == nil {
 		return nil
 	}
-	rows, err := p.db.Query(ctx, `SELECT id, spec FROM jobs WHERE state IN ('waiting', 'pending', 'running')`)
+	rows, err := p.db.Query(ctx, `SELECT id, spec FROM jobs WHERE state IN ('waiting', 'pending', 'running') ORDER BY id`)
 	if err != nil {
 		return err
 	}
@@ -41,10 +44,19 @@ func (p *Planner) RepairOpenSecrets(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	ids = rotateIDs(ids, p.secretRepairCursor())
 	cache := map[int64]*plannedRun{}
 	var errs []error
-	for _, id := range ids {
-		if err := p.repairJobSecrets(ctx, id, cache); err != nil {
+	for i, id := range ids {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+		p.setSecretRepairCursor(id)
+		jctx, cancel := splitRepairBudget(ctx, len(ids)-i)
+		err := p.repairJobSecrets(jctx, id, cache)
+		cancel()
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -71,13 +83,6 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 	if err != nil {
 		return err
 	}
-	changed, err := p.varsChangedSince(ctx, run, job)
-	if err != nil {
-		return err
-	}
-	if changed {
-		return fmt.Errorf("job %d 规划后变量有过变更，不写回 secret 名单", job.ID)
-	}
 	pr, ok := cache[job.RunID]
 	if !ok {
 		pr, err = p.replan(ctx, run)
@@ -89,34 +94,68 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 	if pr.ConfigError != "" {
 		return fmt.Errorf("重新规划 run %d：%s", job.RunID, pr.ConfigError)
 	}
-	var fresh *workflow.Spec
+	var fresh *workflow.PlannedJob
 	for _, planned := range pr.Jobs {
 		if planned.Key == job.JobKey && planned.Spec != nil {
-			fresh = planned.Spec
+			fresh = planned
 			break
 		}
 	}
 	if fresh == nil {
 		return fmt.Errorf("重新规划后没有 job %s", job.JobKey)
 	}
-	if !sameSecretDef(job.Spec, *fresh) {
+	used, all := varsUsedByJob(pr, fresh.JobID)
+	if err := p.refuseChangedVars(ctx, p.db, run, job, used, all); err != nil {
+		return err
+	}
+	if !sameSecretDef(job.Spec, *fresh.Spec) {
 		return fmt.Errorf("重新规划后 job %s 的定义与已保存的不一致，不写回 secret 名单", job.JobKey)
 	}
 	kept := workflow.ReferencedSecrets(workflow.Spec{
-		Secrets: fresh.Secrets, Env: job.Spec.Env, Steps: job.Spec.Steps, Signing: job.Spec.Signing, Release: job.Spec.Release,
+		Secrets: fresh.Spec.Secrets, Env: job.Spec.Env, Steps: job.Spec.Steps, Signing: job.Spec.Signing, Release: job.Spec.Release,
 	})
 	job.Spec.Secrets = kept
 	job.Spec.SecretRefs = workflow.SecretRefsEffective
-	_, err = p.db.Exec(ctx, `UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
-	return err
+	return p.writeRepairedSecrets(ctx, run, job, used, all)
 }
 
-func (p *Planner) varsChangedSince(ctx context.Context, run *cistore.Run, job *cistore.Job) (bool, error) {
-	repo, err := store.GetRepo(ctx, p.db, run.RepoID)
+func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool) error {
+	return p.db.Tx(ctx, func(tx pgx.Tx) error {
+		locked, err := cistore.GetJob(ctx, tx, job.ID, true)
+		if err != nil {
+			return err
+		}
+		if !workflow.SecretsNeedRepair(locked.Spec) {
+			return nil
+		}
+		if err := p.refuseChangedVars(ctx, tx, run, locked, used, all); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+		return err
+	})
+}
+
+func (p *Planner) refuseChangedVars(ctx context.Context, q store.Querier, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool) error {
+	changed, err := p.varsChangedSince(ctx, q, run, job, used, all)
+	if err != nil {
+		return err
+	}
+	if changed {
+		return fmt.Errorf("job %d 规划后变量有过变更，不写回 secret 名单", job.ID)
+	}
+	return nil
+}
+
+func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool) (bool, error) {
+	if !all && len(used) == 0 {
+		return false, nil
+	}
+	repo, err := store.GetRepo(ctx, q, run.RepoID)
 	if err != nil {
 		return false, err
 	}
-	rows, err := p.db.Query(ctx, `SELECT change FROM config_versions WHERE owner_id=$1 AND changed_at > $2`, repo.OwnerID, job.CreatedAt)
+	rows, err := q.Query(ctx, `SELECT change FROM config_versions WHERE owner_id=$1 AND changed_at > $2`, repo.OwnerID, job.CreatedAt)
 	if err != nil {
 		return false, err
 	}
@@ -129,6 +168,7 @@ func (p *Planner) varsChangedSince(ctx context.Context, run *cistore.Run, job *c
 		var change struct {
 			Op    string `json:"op"`
 			Scope string `json:"scope"`
+			Name  string `json:"name"`
 		}
 		if err := json.Unmarshal(raw, &change); err != nil {
 			return false, err
@@ -136,7 +176,13 @@ func (p *Planner) varsChangedSince(ctx context.Context, run *cistore.Run, job *c
 		if change.Op != "variable.set" && change.Op != "variable.delete" {
 			continue
 		}
-		if varScopeAffects(repo, job.Spec.Environment, change.Scope) {
+		if !varScopeAffects(repo, job.Spec.Environment, change.Scope) {
+			continue
+		}
+		if all || change.Name == "" {
+			return true, nil
+		}
+		if _, ok := used[change.Name]; ok {
 			return true, nil
 		}
 	}
@@ -159,4 +205,44 @@ func sameSecretDef(saved, fresh workflow.Spec) bool {
 
 func sameJSON(a, b any) bool {
 	return bytes.Equal(store.MustJSON(a), store.MustJSON(b))
+}
+
+func (p *Planner) secretRepairCursor() int64 {
+	p.repairMu.Lock()
+	defer p.repairMu.Unlock()
+	return p.repairAfter
+}
+
+func (p *Planner) setSecretRepairCursor(id int64) {
+	p.repairMu.Lock()
+	p.repairAfter = id
+	p.repairMu.Unlock()
+}
+
+func rotateIDs(ids []int64, after int64) []int64 {
+	if after == 0 || len(ids) == 0 {
+		return ids
+	}
+	i := 0
+	for i < len(ids) && ids[i] <= after {
+		i++
+	}
+	if i == 0 || i == len(ids) {
+		return ids
+	}
+	out := make([]int64, 0, len(ids))
+	return append(append(out, ids[i:]...), ids[:i]...)
+}
+
+func splitRepairBudget(ctx context.Context, remainingJobs int) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok || remainingJobs <= 1 {
+		return context.WithCancel(ctx)
+	}
+	remain := time.Until(deadline)
+	budget := remain / 2
+	if budget <= 0 {
+		budget = time.Millisecond
+	}
+	return context.WithTimeout(ctx, budget)
 }

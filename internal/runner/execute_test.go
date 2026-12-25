@@ -867,13 +867,13 @@ func TestExecuteSubstitutesDeliveredSecretInVarText(t *testing.T) {
 	fs.secrets = map[string]string{"TOKEN": secret}
 	job := hostJob(1, &runnerv1.Step{
 		Name: "cmp",
-		Run:  `if [ "$EXAMPLE" = "$REAL" ]; then echo collision; else echo preserved; fi`,
+		Run:  `test "$EXAMPLE" = "` + secret + `" && test "$REAL" = "` + secret + `" && echo replaced`,
 	})
 	job.Env = map[string]string{"EXAMPLE": "${{ secrets.TOKEN }}", "REAL": "${{ secrets.TOKEN }}"}
 	job.SecretNames = []string{"TOKEN"}
 	got, log := runJob(t, r, fs, job)
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
-	if !strings.Contains(log, "collision") || strings.Contains(log, "preserved") {
+	if !strings.Contains(log, "replaced") {
 		t.Fatalf("同名 secret 下发后变量文本没有被替换：\n%s", log)
 	}
 	if strings.Contains(log, secret) {

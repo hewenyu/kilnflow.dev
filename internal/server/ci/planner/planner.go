@@ -56,6 +56,9 @@ type Planner struct {
 	log    *slog.Logger
 
 	git *gitread.Reader
+
+	repairMu    sync.Mutex
+	repairAfter int64
 }
 
 // New 返回 Planner。
