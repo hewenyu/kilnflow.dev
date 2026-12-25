@@ -95,7 +95,6 @@ func TestRepoConfig(t *testing.T) {
 	if !slices.Contains(c.Required, "ci/test") || !slices.Contains(c.Required, AIReview) {
 		t.Errorf("required %v，应包含 ci/test 和 %s", c.Required, AIReview)
 	}
-	// AI 审计通过后自动入队（PLAN #29.5）：关掉后需要手动加 kiln:merge
 	if !c.Auto {
 		t.Error("auto 应为 true：验证和 AI 审计通过后自动入队")
 	}

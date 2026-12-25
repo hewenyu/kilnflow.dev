@@ -1,0 +1,53 @@
+{
+  "Page": "ai_review",
+  "Title": { "id": "aiReview.pageTitle", "params": { "id": 101 } },
+  "Nav": "ai_reviews",
+  "Status": 200,
+  "Session": { "Login": "octocat", "Admin": true, "ViaToken": false, "Bound": true },
+  "CSRF": "csrf",
+  "OAuth": true,
+  "Active": 0,
+  "Flash": "",
+  "Data": {
+    "Run": {
+      "ID": 101,
+      "Repo": "acme/kilnflow.dev",
+      "Provider": "codex-cloud",
+      "Model": "",
+      "TriggerSource": "webhook",
+      "Sender": "octocat",
+      "PRNumber": 42,
+      "HeadRef": "feat/cloud-ai",
+      "HeadSHA": "0123456789abcdef0123456789abcdef01234567",
+      "BaseRef": "master",
+      "BaseSHA": "fedcba9876543210fedcba9876543210fedcba98",
+      "RulesCommit": "fedcba9876543210fedcba9876543210fedcba98",
+      "State": "succeeded",
+      "StateReason": "",
+      "ConfigError": "",
+      "Verdict": "no_issues",
+      "SummaryMarkdown": "All checks passed.",
+      "ReviewURL": "https://github.com/acme/kilnflow.dev/pull/42#pullrequestreview-1",
+      "Epoch": 1,
+      "AttemptCount": 1,
+      "CreatedAt": "Fri, 25 Dec 2026 10:00:00 GMT",
+      "StartedAt": "Fri, 25 Dec 2026 10:01:00 GMT",
+      "FinishedAt": "Fri, 25 Dec 2026 10:05:00 GMT",
+      "Report": null
+    },
+    "Attempts": [
+      {
+        "ID": 1,
+        "Number": 1,
+        "Epoch": 1,
+        "Phase": "succeeded",
+        "SessionID": "sess_cloud_1",
+        "SessionURL": "https://chatgpt.com/codex/tasks/sess_cloud_1",
+        "OutcomeReason": "",
+        "Verdict": "no_issues",
+        "StartedAt": "Fri, 25 Dec 2026 10:01:00 GMT",
+        "FinishedAt": "Fri, 25 Dec 2026 10:05:00 GMT"
+      }
+    ]
+  }
+}

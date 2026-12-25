@@ -23,8 +23,6 @@ const (
 	eventRepository               = "repository"
 	eventCheckRun                 = "check_run"
 	eventCheckSuite               = "check_suite"
-	// eventIssues 是 Issue 的 label、内容、状态变化（AI 开发，PLAN #26.11）。
-	eventIssues = "issues"
 )
 
 // 要处理的 webhook action（payload 中的 action）。
@@ -140,11 +138,6 @@ func repoNeedOf(typ, action string, head *eventHead) repoNeed {
 		if action == actionRerequested {
 			return needKnown
 		}
-	case eventIssues:
-		switch action {
-		case actionOpened, actionLabeled, actionUnlabeled, actionEdited, actionClosed, actionReopened:
-			return needKnown // 新建时就带 kiln:ready 的 Issue 只有 opened 事件
-		}
 	case eventRepository:
 		if isRepoMoved(action) || isDefaultBranchChanged(action, head) {
 			return needKnown
@@ -210,8 +203,6 @@ func (i *Ingester) processEvent(ctx context.Context, delivery, typ, action strin
 		return i.handleCheckSuiteRerequest(ctx, delivery, repo, payload, head.Sender.Login)
 	case eventRepository:
 		return i.handleRepositoryEvent(ctx, repo, action, &head)
-	case eventIssues:
-		return i.handleIssues(ctx, repo, action, payload, isSelf)
 	}
 	return "", nil
 }

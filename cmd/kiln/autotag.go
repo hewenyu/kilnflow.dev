@@ -51,20 +51,12 @@ func (a *app) autotag(ctx context.Context, args []string) error {
 	rows := make([][]string, 0, len(resp.Msg.Tags))
 	for _, t := range resp.Msg.Tags {
 		rows = append(rows, []string{
-			shorten.Hash(t.Sha), "#" + strconv.Itoa(int(t.Pr)), dashText(t.BaseRef), workItemText(t.WorkItemId), dashText(t.Tag), t.State,
+			shorten.Hash(t.Sha), "#" + strconv.Itoa(int(t.Pr)), dashText(t.BaseRef), dashText(t.Tag), t.State,
 			senderText(t.MergedBy, t.SenderIsBot), strings.Join(t.Labels, ","), t.Reason, ago(t.UpdatedAt),
 		})
 	}
-	a.table("commit\tPR\t目标分支\t工作项\ttag\t状态\t合并者\tlabel\t说明\t更新时间", rows)
+	a.table("commit\tPR\t目标分支\ttag\t状态\t合并者\tlabel\t说明\t更新时间", rows)
 	return nil
-}
-
-// workItemText 返回自动打 tag 记录关联的 AI 开发工作项（没有可信归属时为 -）。
-func workItemText(id int64) string {
-	if id <= 0 {
-		return "-"
-	}
-	return "工作项 #" + strconv.FormatInt(id, 10)
 }
 
 // senderText 返回真实的发布发起者；机器人时加上标识。

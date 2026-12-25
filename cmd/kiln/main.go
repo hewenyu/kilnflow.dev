@@ -26,9 +26,8 @@ const usage = `用法：kiln <命令> [参数]
   admin unbind                              解除绑定的 GitHub 账号（同时恢复 admin token 登录）
 
 Runner
-  runner token [--kind ci|ai] [--role review|development] [--pool P] [--ttl 分钟]
-                                            生成一次性注册令牌（--kind ai 用于 kiln-orca）
-  runner list                               CI Runner 列表：状态、平台、规格（核数 / 内存）、已分配 / 有效容量、本地缓存（AI 执行节点见 ai runners）
+  runner token [--pool P] [--ttl 分钟]      生成 CI Runner 一次性注册令牌
+  runner list                               CI Runner 列表：状态、平台、规格（核数 / 内存）、已分配 / 有效容量、本地缓存
   runner drain NAME | undrain NAME | revoke NAME
   runner delete NAME                        删除已吊销、没有未结束任务的 Runner（名称可重新注册，尝试记录保留名称）
   runner cache NAME                         Runner 上报的本地缓存：类别、仓库、大小、最后使用和到期时间，上一次清理的结果
@@ -51,21 +50,6 @@ Runner
   rerun-job JOB_ID                          重跑一个 job 及其下游
   dispatch REPO WORKFLOW [--ref REF] [-i key=value ...]
 
-AI（与 CI 的 run、job、Runner 分开）
-  ai review REPO [--ref REF]                手动触发 AI 审计（仓库需要 .kiln/agent/config.yml，由 AI 执行节点执行）
-  ai requests [--repo R] [--type review|develop] [--pr N] [--state S] [-n 30]
-                                            最近的 AI 请求（审计、开发）
-  ai show ID                                AI 请求详情和各平台任务
-  ai cancel ID                              取消 AI 请求
-  ai rerun ID [--mode failed|all] [--task TASK_ID]
-                                            重跑已结束的 AI 审计请求（默认只重跑没有成功的任务），建出新的请求
-  ai log TASK_ID [-f] [--attempt ID]        AI 任务的日志（-f 持续输出）
-  ai runners                                AI 执行节点：角色、状态、平台、协议版本、Orca / Docker、Agent
-  ai dev sync REPO                          从 GitHub 全量同步 AI 开发的任务池（有 kiln:ready 的打开的 Issue）
-  ai dev pause REPO | resume REPO           暂停 / 恢复新的领取（已有的工作项照常收尾）
-  ai dev list [REPO] [-n 50]                AI 开发的工作项：状态、Issue、PR、返修轮次、原因
-  ai dev stop ID | retry ID                 终止工作项（释放 Issue，PR 保持原样）/ 让受阻的工作项再返修一轮
-
 合并队列与自动 tag
   merge-queue list REPO                     合并队列：排队中的 PR 及其状态，最近合并 / 移出的 PR
   merge-queue add REPO PR | remove REPO PR  加入 / 移出合并队列（等同于给 PR 加上 / 去掉 label kiln:merge）
@@ -87,9 +71,15 @@ GitHub 请求
   outbox retry ID
 
 本地
-  lint [文件...]                            检查 .kiln/workflows/*.yml（不给文件时也检查 .kiln/merge.yml）
+  lint [文件...]                            检查 .kiln/workflows/*.yml（不给文件时也检查 .kiln/merge.yml 和 .kiln/agent/config.yml）
   runtime lock                              根据 workflow 和 go.mod、package.json 等生成 .kiln/runtimes.lock
                                             （monorepo 中可在 .kiln/runtimes.toml 的 [declarations] 指定声明文件）
+
+AI 审计
+  ai reviews [--repo R] [--state S] [-n 30] 查看云端 AI 审计记录
+  ai show ID                                查看审计详情、结论与尝试记录
+  ai review REPO (--pr N | --ref REF)       手动触发云端 AI 审计
+  ai rerun ID | ai cancel ID [--reason R]   重跑或取消 AI 审计
 
 环境变量 KILN_SERVER、KILN_ADMIN_TOKEN 可以覆盖保存的配置。
 `
@@ -152,6 +142,7 @@ func (a *app) commands() map[string]command {
 		"login":       a.login,
 		"admin":       a.admin,
 		"runner":      a.runner,
+		"ai":          a.aiCmd,
 		"repo":        a.repo,
 		"cache":       a.cache,
 		"runs":        a.runs,
@@ -161,7 +152,6 @@ func (a *app) commands() map[string]command {
 		"rerun":       a.rerun,
 		"rerun-job":   a.rerunJob,
 		"dispatch":    a.dispatch,
-		"ai":          a.ai,
 		"merge-queue": a.mergeQueue,
 		"autotag":     a.autotag,
 		"secret":      a.secret,

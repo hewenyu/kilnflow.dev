@@ -45,13 +45,6 @@ func (s *Server) routes() http.Handler {
 	handle("POST /repos/{owner}/{repo}/git/refs", s.createRef, contents)
 	h("GET /repos/{owner}/{repo}/branches", s.listBranches)
 	h("GET /repos/{owner}/{repo}/pulls", s.listPulls)
-	handle("POST /repos/{owner}/{repo}/pulls", s.createPull, pullRequests)
-	handle("PATCH /repos/{owner}/{repo}/pulls/{n}", s.editPull, pullRequests)
-	h("GET /repos/{owner}/{repo}/issues", s.listIssues)
-	// 创建 issue：Issues 或 Pull requests 的写权限都可以（与下面 issue 与 PR 共用的接口一致）
-	handle("POST /repos/{owner}/{repo}/issues", s.createIssue, issues, pullRequests)
-	handle("PATCH /repos/{owner}/{repo}/git/refs/{ref...}", s.updateRef, contents)
-	handle("DELETE /repos/{owner}/{repo}/git/refs/{ref...}", s.deleteRef, contents)
 	h("GET /repos/{owner}/{repo}/pulls/{n}", s.getPull)
 	handle("PUT /repos/{owner}/{repo}/pulls/{n}/update-branch", s.updateBranch, pullRequests)
 	handle("PUT /repos/{owner}/{repo}/pulls/{n}/merge", s.mergePull, contents)

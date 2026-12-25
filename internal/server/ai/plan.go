@@ -2,495 +2,821 @@ package ai
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"time"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/hewenyu/kilnflow.dev/internal/agentcfg"
+	"github.com/hewenyu/kilnflow.dev/internal/server/gitread"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
-// 规划请求（PLAN #30.6）：请求和它的任务在一个事务中建成；先取并发组的 advisory lock，在同一事务中处理取代（审计）或排队
-// （返修）。去重键相同的请求只建一个；GitHub 触发的重跑按 (family_id, delivery_id) 至多建一次。
+type PullRequestEvent struct {
+	Repo     *store.Repo
+	PRNumber int
+	HeadRef  string
+	HeadSHA  string
+	BaseRef  string
+	BaseSHA  string
+	Sender   string
+	Source   string
+}
 
-// NewRequest 是要建的请求。
-type NewRequest struct {
-	Type   string
-	RepoID int64
-	Event  string
-	Ref    string
-	SHA    string
-	// Trigger 是触发来源（审计：pull_request | manual），Source 是事件来源（webhook、dashboard、cli、aidev 等）。
-	Trigger, Source string
-	Sender          string
-	// DedupeKey 是首次请求的去重键；重跑为空。
-	DedupeKey string
-	// GroupKey 是并发组（同一仓库内有效），为空时没有并发组。
-	GroupKey string
-	// RerunOf 是被重跑的请求（首次请求为 nil）；DeliveryID 是触发重跑的 webhook delivery（Dashboard、CLI 的重跑为空）。
-	RerunOf    *Request
+type RerunRequest struct {
+	RunID      int64
+	Actor      string
 	DeliveryID string
-	// ConfigError 不为空时请求直接为 failed，没有任务。
-	ConfigError string
-	Warnings    string
-	Priority    int
-	Tasks       []NewTask
-	// Detail 在同一事务中写入类型的明细（ai_review_requests、ai_dev_requests）。
-	Detail func(ctx context.Context, tx pgx.Tx, requestID int64) error
 }
 
-// NewTask 是请求中的一个任务。
-type NewTask struct {
-	Key string
-	// Platforms 是可以执行这个任务的平台（Runner 平台，至少一个）：节点上报的平台在其中即可领取。
-	Platforms   []string
-	Agent       string
-	DisplayName string
-	// Spec 是冻结的执行输入（JSON 编码后写入 ai_tasks.spec）。
-	Spec           any
-	TimeoutMinutes int
-	// ReuseFrom 不为空时任务不执行，直接沿用这个已结束任务的结果和状态（重跑只重跑失败的、重跑单个任务、合并队列更新后
-	// 沿用审计）。
-	ReuseFrom   *Task
-	ReuseReason string
+type ManualRequest struct {
+	Repo     *store.Repo
+	PRNumber int
+	Ref      string
+	Actor    string
 }
 
-// Planned 是规划的结果。
-type Planned struct {
-	Request *Request
-	// Created 为假表示请求已经存在（去重键或 delivery 相同），返回的是已有的请求。
-	Created bool
-}
+type ciGateResult int
 
-// ReuseSource 返回沿用 t 的结果时记录的来源：t 本身也是沿用的时为它的来源（沿用不叠加）。
-func ReuseSource(t *Task) int64 {
-	if t.ReusedFrom != nil {
-		return *t.ReusedFrom
+const (
+	ciGateReady ciGateResult = iota
+	ciGateWaiting
+	ciGateFailed
+)
+
+func (s *Service) PlanPullRequest(ctx context.Context, ev PullRequestEvent) (*Run, error) {
+	if ev.Repo == nil || ev.PRNumber <= 0 || ev.HeadSHA == "" {
+		return nil, ErrInvalidArg
 	}
-	return t.ID
-}
+	groupKey := fmt.Sprintf("review:pr:%d", ev.PRNumber)
+	dedupeKey := fmt.Sprintf("pr:%d:%d:%s:%s", ev.Repo.ID, ev.PRNumber, ev.HeadSHA, ev.BaseSHA)
 
-// RequestByDedupeKey 返回去重键为 key 的请求，没有时为 nil。
-func RequestByDedupeKey(ctx context.Context, q store.Querier, key string) (*Request, error) {
-	list, err := QueryRequests(ctx, q, `dedupe_key=$1`, key)
-	if err != nil || len(list) == 0 {
+	if existing, err := s.getByDedupeKey(ctx, dedupeKey); err == nil {
+		return existing, nil
+	} else if !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
-	return list[0], nil
-}
 
-// RerunByDelivery 返回请求族 family 中由 webhook delivery 建的重跑，没有时为 nil。
-func RerunByDelivery(ctx context.Context, q store.Querier, family int64, delivery string) (*Request, error) {
-	list, err := QueryRequests(ctx, q, `family_id=$1 AND delivery_id=$2`, family, delivery)
-	if err != nil || len(list) == 0 {
-		return nil, err
+	headRaw, headFound, err := s.readRepoFile(ctx, ev.Repo, ev.HeadSHA, agentcfg.Path)
+	if err != nil {
+		return nil, fmt.Errorf("读取 PR 配置 %s：%w", agentcfg.Path, err)
 	}
-	return list[0], nil
-}
+	if !headFound {
+		if err := s.supersedeGroup(ctx, ev.Repo.ID, groupKey, 0, "PR 已移除 AI 审计配置"); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
 
-// Plan 建请求和它的任务。去重键（或者重跑的 delivery）相同的请求已经存在时返回已有的请求。
-func (c *Core) Plan(ctx context.Context, nr *NewRequest) (*Planned, error) {
-	typ, err := c.types.Get(nr.Type)
+	headCfg, parseErr := agentcfg.Parse(headRaw)
+	if parseErr != nil {
+		return s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, agentcfg.DefaultProvider, "", parseErr.Error())
+	}
+	if !headCfg.Review.IsEnabled() {
+		if err := s.supersedeGroup(ctx, ev.Repo.ID, groupKey, 0, "PR 已关闭 AI 审计"); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	if s.driver(headCfg.Review.Provider) == nil {
+		msg := fmt.Sprintf("未注册的云端审计驱动 %q", headCfg.Review.Provider)
+		return s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, headCfg.Review.Provider, headCfg.Review.Model, msg)
+	}
+
+	instRaw, allowedRepos, failRun, err := s.resolveBaseRules(ctx, ev, dedupeKey, groupKey, headCfg)
+	if err != nil || failRun != nil {
+		return failRun, err
+	}
+	sum := sha256.Sum256(instRaw)
+	rulesDigest := "sha256:" + hex.EncodeToString(sum[:])
+
+	now := s.now()
+	debounceSec := headCfg.Review.Trigger.Debounce()
+	initState, debounceUntil, readyAt, finishedAt, reason, err := s.initialReviewState(ctx, ev, headCfg, now, debounceSec)
 	if err != nil {
 		return nil, err
 	}
-	if nr.RerunOf != nil && !typ.Policy().Rerunnable {
-		return nil, ErrNotRerunnable
-	}
-	// 事务外先查一次（常见的重复事件不取并发组锁），取锁后再查一次
-	if r, err := c.existing(ctx, c.db, nr); err != nil || r != nil {
-		return &Planned{Request: r}, err
-	}
-	var out *Planned
-	err = c.db.Tx(ctx, func(tx pgx.Tx) error {
-		out = nil
-		if err := lockGroup(ctx, tx, nr.RepoID, nonEmpty(nr.GroupKey)); err != nil {
-			return err
-		}
-		r, err := c.existing(ctx, tx, nr)
-		if err != nil || r != nil {
-			out = &Planned{Request: r}
-			return err
-		}
-		r, err = c.insertRequest(ctx, tx, typ, nr)
+
+	var (
+		created   *Run
+		cancelled []RunSignal
+	)
+	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+		var err error
+		cancelled, err = s.supersedeGroupTx(ctx, tx, ev.Repo.ID, groupKey, 0, "已被新的提交取代")
 		if err != nil {
 			return err
 		}
-		out = &Planned{Request: r, Created: true}
+		created, err = scanRun(tx.QueryRow(ctx, `INSERT INTO ai_review_runs (
+			repo_id, repo_name, provider, model, trigger_source, sender,
+			pr_number, head_ref, head_sha, base_ref, base_sha, dedupe_key, group_key,
+			trigger_mode, fast_checks, debounce_seconds, debounce_until, max_concurrency,
+			bind_timeout_seconds, timeout_seconds, lost_retries,
+			rules_commit, rules_digest, instructions, allowed_repos,
+			state, state_reason, ready_at, finished_at, updated_at
+		) VALUES (
+			$1,$2,$3,$4,$5,$6,
+			$7,$8,$9,$10,$11,$12,$13,
+			$14,$15,$16,$17,$18,
+			$19,$20,$21,
+			$22,$23,$24,$25,
+			$26,$27,$28,$29,$30
+		) ON CONFLICT (dedupe_key) DO NOTHING
+		RETURNING `+runSelectCols,
+			ev.Repo.ID, ev.Repo.FullName(), headCfg.Review.Provider, headCfg.Review.Model, ev.Source, ev.Sender,
+			ev.PRNumber, ev.HeadRef, ev.HeadSHA, ev.BaseRef, ev.BaseSHA, dedupeKey, groupKey,
+			headCfg.Review.Trigger.Mode, headCfg.Review.Trigger.FastChecks, debounceSec, debounceUntil, headCfg.Review.Concurrency(),
+			headCfg.Review.BindTimeout(), headCfg.Review.Timeout()*60, headCfg.Review.Retries(),
+			ev.BaseSHA, rulesDigest, string(instRaw), allowedRepos,
+			initState, reason, readyAt, finishedAt, now,
+		))
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET family_id=id WHERE id=$1`, created.ID); err != nil {
+			return err
+		}
+		created.FamilyID = created.ID
+		if err := s.enqueueCheckRun(ctx, tx, created.ID); err != nil {
+			return err
+		}
+		if initState == StateCancelled {
+			if err := s.outbox.PRVerified(ctx, tx, ev.Repo.ID, ev.PRNumber, false); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
-	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == uniqueViolation {
-		// 并发规划同一个去重键（或同一个 delivery 的重跑）而没有并发组锁时，唯一索引挡住后一个：返回先建成的请求
-		if r, qerr := c.existing(ctx, c.db, nr); qerr == nil && r != nil {
-			return &Planned{Request: r}, nil
-		}
-	}
 	if err != nil {
 		return nil, err
 	}
-	if out.Created {
-		c.hub.All()
+	if created == nil {
+		return s.getByDedupeKey(ctx, dedupeKey)
 	}
-	return out, nil
+	s.hub.All()
+	for _, sig := range cancelled {
+		s.notifyCancelled(ctx, sig)
+	}
+	if created.State == StateReady {
+		s.notifyReady(ctx, created.signal(""))
+	}
+	return created, nil
 }
 
-// uniqueViolation 是 Postgres 违反唯一约束的错误码。
-const uniqueViolation = "23505"
-
-// ErrNotRerunnable 表示这类请求不能重跑（开发请求由 aidev 按工作项规划）。
-var ErrNotRerunnable = errors.New("AI 开发的请求不能重跑：受阻的工作项用 kiln ai dev retry（或 Dashboard 的重试），没有领取的 Issue 留在任务池中，由空闲的开发机重新选题")
-
-// existing 返回与 nr 相同的已有请求（去重键相同，或者同一个请求族中同一个 delivery 的重跑），没有时为 nil。
-func (c *Core) existing(ctx context.Context, q store.Querier, nr *NewRequest) (*Request, error) {
-	switch {
-	case nr.DedupeKey != "":
-		return RequestByDedupeKey(ctx, q, nr.DedupeKey)
-	case nr.RerunOf != nil && nr.DeliveryID != "":
-		return RerunByDelivery(ctx, q, nr.RerunOf.FamilyID, nr.DeliveryID)
-	}
-	return nil, nil
-}
-
-func nonEmpty(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
-}
-
-// insertRequest 在事务中建请求、明细和任务，处理并发组，写 Check Run 意图；请求建成即结束时（配置错误、全部沿用）执行结束钩子。
-func (c *Core) insertRequest(ctx context.Context, tx pgx.Tx, typ TaskType, nr *NewRequest) (*Request, error) {
-	pol := typ.Policy()
-	state := RequestActive
-	if nr.ConfigError == "" && pol.GroupMode == GroupQueue && nr.GroupKey != "" {
-		var active int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM ai_requests WHERE repo_id=$1 AND group_key=$2 AND state='active'`,
-			nr.RepoID, nr.GroupKey).Scan(&active); err != nil {
-			return nil, err
-		}
-		if active > 0 {
-			state = RequestQueued
-		}
-	}
-	var family, rerunOf *int64
-	if nr.RerunOf != nil {
-		family, rerunOf = &nr.RerunOf.FamilyID, &nr.RerunOf.ID
-	}
-	var id int64
-	err := tx.QueryRow(ctx, `WITH n AS (SELECT nextval('ai_requests_id_seq') AS id)
-		INSERT INTO ai_requests (id, type, repo_id, event, ref, sha, trigger, source, sender, dedupe_key, family_id, delivery_id, group_key,
-		  rerun_of, state, config_error, warnings)
-		SELECT n.id, $1, $2, $3, $4, $5, $6, $7, $8, nullif($9, ''), coalesce($10, n.id), nullif($11, ''), nullif($12, ''), $13, $14,
-		  nullif($15, ''), nullif($16, '') FROM n RETURNING id`,
-		nr.Type, nr.RepoID, nr.Event, nr.Ref, nr.SHA, nr.Trigger, nr.Source, nr.Sender, nr.DedupeKey, family, nr.DeliveryID, nr.GroupKey,
-		rerunOf, state, nr.ConfigError, nr.Warnings).Scan(&id)
-	if err != nil {
-		return nil, fmt.Errorf("建 AI 请求：%w", err)
-	}
-	if nr.Detail != nil {
-		if err := nr.Detail(ctx, tx, id); err != nil {
-			return nil, err
-		}
-	}
-	if nr.ConfigError == "" {
-		if err := c.insertTasks(ctx, tx, typ, id, state, nr); err != nil {
-			return nil, err
-		}
-	}
-	r, err := GetRequest(ctx, tx, id, true)
-	if err != nil {
-		return nil, err
-	}
-	if nr.ConfigError == "" && pol.GroupMode == GroupSupersede && nr.RerunOf == nil && nr.GroupKey != "" {
-		if err := c.supersede(ctx, tx, r); err != nil {
-			return nil, err
-		}
-	}
-	if nr.ConfigError == "" && pol.GroupMode == GroupQueue && nr.GroupKey != "" {
-		if err := c.dropQueued(ctx, tx, r); err != nil {
-			return nil, err
-		}
-	}
-	if err := c.enqueueRequestCheck(ctx, tx, typ, r); err != nil {
-		return nil, err
-	}
-	if nr.ConfigError != "" {
-		return r, c.finishRequest(ctx, tx, typ, r, RequestFailed)
-	}
-	return r, c.settle(ctx, tx, r)
-}
-
-// insertTasks 建请求的任务：请求 active 时为 pending，排队时为 waiting，沿用的直接为来源的状态。
-func (c *Core) insertTasks(ctx context.Context, tx pgx.Tx, typ TaskType, requestID int64, state RequestState, nr *NewRequest) error {
-	prio := nr.Priority
-	if prio == 0 {
-		prio = defaultPriority
-	}
-	for _, t := range nr.Tasks {
-		ts, reason := TaskPending, waitReason(typ, t.Platforms)
-		var reused *int64
-		if t.ReuseFrom != nil {
-			src := ReuseSource(t.ReuseFrom)
-			ts, reason, reused = t.ReuseFrom.State, t.ReuseReason, &src
-		} else if state == RequestQueued {
-			ts, reason = TaskWaiting, waitingReason
-		}
-		var id int64
-		if len(t.Platforms) == 0 {
-			return fmt.Errorf("建 AI 任务 %s：没有可以执行的平台", t.Key)
-		}
-		if err := tx.QueryRow(ctx, `INSERT INTO ai_tasks (request_id, key, type, platforms, agent, display_name, spec, state, reason, priority,
-			timeout_minutes, reused_from, queued_at, finished_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, CASE WHEN $8='pending' THEN now() END, CASE WHEN $12::bigint IS NOT NULL THEN now() END)
-			RETURNING id`, requestID, t.Key, nr.Type, t.Platforms, t.Agent, t.DisplayName, store.MustJSON(t.Spec), ts, reason, prio,
-			t.TimeoutMinutes, reused).Scan(&id); err != nil {
-			return fmt.Errorf("建 AI 任务 %s：%w", t.Key, err)
-		}
-		// 沿用的任务也建 Check Run：分支保护按名称要求的检查在新的 head 上也要有
-		if err := c.enqueueTaskCheck(ctx, tx, typ, id, requestID); err != nil {
+func (s *Service) createFailedConfigRun(ctx context.Context, ev PullRequestEvent, dedupeKey, groupKey, provider, model, cfgErr string) (*Run, error) {
+	now := s.now()
+	var (
+		created   *Run
+		cancelled []RunSignal
+	)
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		var err error
+		cancelled, err = s.supersedeGroupTx(ctx, tx, ev.Repo.ID, groupKey, 0, "已被新的提交取代")
+		if err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-// waitReason 是任务待领取时的说明：任务类型的说明和可以执行的平台（例如"等待 AI 审计节点领取（平台 darwin/arm64 或
-// linux/amd64）"），没有这些平台的节点在线时看得出在等什么。
-func waitReason(typ TaskType, platforms []string) string {
-	return fmt.Sprintf("%s（平台 %s）", typ.WaitReason(), PlatformsText(platforms))
-}
-
-const (
-	// defaultPriority 是任务的默认优先级（与 CI 的普通 run 相同）。
-	defaultPriority = 1
-	// waitingReason 是请求在并发组中排队时任务的说明。
-	waitingReason = "并发组中有执行中的请求，排队等待"
-)
-
-// CancelReason 是取消的原因（ai_tasks.cancel_reason）。
-type CancelReason string
-
-const (
-	CancelByUser       CancelReason = "user"
-	CancelSuperseded   CancelReason = "superseded"
-	CancelByQueue      CancelReason = "queue_replaced"
-	CancelPRClosed     CancelReason = "pr_closed"
-	CancelWorkItemDone CancelReason = "work_item"
-)
-
-// Text 是展示给用户的取消原因。
-func (r CancelReason) Text() string {
-	switch r {
-	case CancelSuperseded:
-		return "被同一个 PR 的新 head 的审计取代"
-	case CancelByQueue:
-		return "被排队中更新的请求取代"
-	case CancelPRClosed:
-		return "PR 已关闭"
-	case CancelWorkItemDone:
-		return "工作项已结束或终止"
-	}
-	return "已取消"
-}
-
-// supersede 取消同组中 head 不同的未结束请求（PLAN #30.6：审计的取代；重跑不取代，由调用方保证）。
-func (c *Core) supersede(ctx context.Context, tx pgx.Tx, r *Request) error {
-	ids, err := store.QueryIDs(ctx, tx, `SELECT id FROM ai_requests WHERE repo_id=$1 AND group_key=$2 AND state IN ('queued','active')
-		AND sha<>$3 AND id<>$4 ORDER BY id`, r.RepoID, *r.GroupKey, r.SHA, r.ID)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if err := c.cancelLocked(ctx, tx, id, CancelSuperseded); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// dropQueued 取消同组中排队的旧请求（排队只留最新的一个）。
-func (c *Core) dropQueued(ctx context.Context, tx pgx.Tx, r *Request) error {
-	ids, err := store.QueryIDs(ctx, tx, `SELECT id FROM ai_requests WHERE repo_id=$1 AND group_key=$2 AND state='queued' AND id<>$3 ORDER BY id`,
-		r.RepoID, *r.GroupKey, r.ID)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if err := c.cancelLocked(ctx, tx, id, CancelByQueue); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Cancel 取消请求：没有开始的任务立即结束，执行中的任务请求取消（由心跳下发，Runner 确认后结束）。已经结束的请求不变。
-func (c *Core) Cancel(ctx context.Context, requestID int64, reason CancelReason, actor string) error {
-	err := c.db.Tx(ctx, func(tx pgx.Tx) error { return c.CancelTx(ctx, tx, requestID, reason, actor) })
-	if err == nil {
-		c.hub.All()
-	}
-	return err
-}
-
-// CancelTx 在调用方的事务中取消请求（加锁顺序：并发组 → 请求 → 任务）。actor 不为空时写审计日志。
-func (c *Core) CancelTx(ctx context.Context, tx pgx.Tx, requestID int64, reason CancelReason, actor string) error {
-	r, err := GetRequest(ctx, tx, requestID, false)
-	if err != nil {
-		return err
-	}
-	if err := lockGroup(ctx, tx, r.RepoID, r.GroupKey); err != nil {
-		return err
-	}
-	if err := c.cancelLocked(ctx, tx, requestID, reason); err != nil {
-		return err
-	}
-	if actor == "" {
-		return nil
-	}
-	return store.Audit(ctx, tx, actor, "ai_request.cancel", map[string]any{"ai_request_id": requestID, "reason": string(reason)})
-}
-
-// cancelLocked 取消请求；调用方已经持有并发组的锁。
-func (c *Core) cancelLocked(ctx context.Context, tx pgx.Tx, requestID int64, reason CancelReason) error {
-	r, err := GetRequest(ctx, tx, requestID, true)
-	if err != nil || r.State.Terminal() {
-		return err
-	}
-	typ, err := c.types.Get(r.Type)
-	if err != nil {
-		return err
-	}
-	tasks, err := RequestTasks(ctx, tx, r.ID, true)
-	if err != nil {
-		return err
-	}
-	for _, t := range tasks {
-		switch {
-		case t.State.Queued():
-			if err := c.setTaskTerminal(ctx, tx, typ, t, TaskCancelled, reason.Text(), &reason); err != nil {
-				return err
-			}
-		case t.State == TaskRunning && !t.CancelRequested:
-			if _, err := tx.Exec(ctx, `UPDATE ai_tasks SET cancel_requested=true, cancel_reason=$2 WHERE id=$1`, t.ID, reason); err != nil {
-				return err
-			}
-		}
-	}
-	if r.State == RequestQueued {
-		return c.finishRequest(ctx, tx, typ, r, RequestCancelled)
-	}
-	return c.settle(ctx, tx, r)
-}
-
-// setTaskTerminal 把没有在执行的任务直接置为终态。
-func (c *Core) setTaskTerminal(ctx context.Context, tx pgx.Tx, typ TaskType, t *Task, state TaskState, reason string, cancel *CancelReason) error {
-	if _, err := tx.Exec(ctx, `UPDATE ai_tasks SET state=$2, reason=$3, cancel_reason=coalesce($4, cancel_reason), finished_at=now(),
-		lease_expires_at=NULL WHERE id=$1`, t.ID, state, reason, cancel); err != nil {
-		return err
-	}
-	t.State = state
-	return c.enqueueTaskCheck(ctx, tx, typ, t.ID, t.RequestID)
-}
-
-// settle 在请求的任务都结束后汇总请求的状态并执行结束钩子（PLAN #30.6）。调用方已经锁住请求。请求不是 active，或者还有
-// 未结束的任务时什么也不做。
-func (c *Core) settle(ctx context.Context, tx pgx.Tx, r *Request) error {
-	if r.State != RequestActive {
-		return nil
-	}
-	tasks, err := RequestTasks(ctx, tx, r.ID, false)
-	if err != nil {
-		return err
-	}
-	state := RequestSucceeded
-	skipped := len(tasks) > 0
-	for _, t := range tasks {
-		switch {
-		case !t.State.Terminal():
+		created, err = scanRun(tx.QueryRow(ctx, `INSERT INTO ai_review_runs (
+			repo_id, repo_name, provider, model, trigger_source, sender,
+			pr_number, head_ref, head_sha, base_ref, base_sha, dedupe_key, group_key,
+			config_error, state, state_reason, finished_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17)
+		ON CONFLICT (dedupe_key) DO NOTHING
+		RETURNING `+runSelectCols,
+			ev.Repo.ID, ev.Repo.FullName(), provider, model, ev.Source, ev.Sender,
+			ev.PRNumber, ev.HeadRef, ev.HeadSHA, ev.BaseRef, ev.BaseSHA, dedupeKey, groupKey,
+			cfgErr, StateFailed, cfgErr, now,
+		))
+		if errors.Is(err, ErrNotFound) {
 			return nil
-		case t.State.Failed():
-			state = RequestFailed
-		case t.State == TaskCancelled && state != RequestFailed:
-			state = RequestCancelled
 		}
-		skipped = skipped && t.State == TaskSkipped
-	}
-	if skipped {
-		state = RequestSkipped
-	}
-	typ, err := c.types.Get(r.Type)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET family_id=id WHERE id=$1`, created.ID); err != nil {
+			return err
+		}
+		created.FamilyID = created.ID
+		if err := s.enqueueCheckRun(ctx, tx, created.ID); err != nil {
+			return err
+		}
+		return s.outbox.PRVerified(ctx, tx, ev.Repo.ID, ev.PRNumber, false)
+	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.finishRequest(ctx, tx, typ, r, state)
+	if created == nil {
+		return s.getByDedupeKey(ctx, dedupeKey)
+	}
+	s.hub.All()
+	for _, sig := range cancelled {
+		s.notifyCancelled(ctx, sig)
+	}
+	return created, nil
 }
 
-// finishRequest 把请求置为终态并执行结束钩子（同一事务）：请求级 Check Run 意图、类型的钩子（PR review、通知合并队列、aidev）、
-// 释放并发组（启动排队的请求）。
-func (c *Core) finishRequest(ctx context.Context, tx pgx.Tx, typ TaskType, r *Request, state RequestState) error {
-	if _, err := tx.Exec(ctx, `UPDATE ai_requests SET state=$2, finished_at=now(), updated_at=now() WHERE id=$1`, r.ID, state); err != nil {
-		return err
+func (s *Service) readRepoFile(ctx context.Context, repo *store.Repo, sha, filePath string) ([]byte, bool, error) {
+	if s.gh == nil || s.git == nil {
+		return nil, false, errors.New("未配置 GitHub App 或 gitread")
 	}
-	r.State = state
-	now := time.Now()
-	r.FinishedAt = &now
-	if err := c.enqueueRequestCheck(ctx, tx, typ, r); err != nil {
-		return err
+	inst := s.gh.Inst(repo.InstallationID)
+	tree, err := s.git.Tree(ctx, inst, repo, sha)
+	if err != nil {
+		return nil, false, err
 	}
-	if err := typ.AfterFinish(ctx, tx, r); err != nil {
-		return err
+	blobSHA := gitread.FindBlob(tree, filePath)
+	if blobSHA == "" {
+		return nil, false, nil
 	}
-	return c.releaseGroup(ctx, tx, r)
+	data, err := s.git.Blob(ctx, inst, repo, blobSHA)
+	if err != nil {
+		return nil, false, err
+	}
+	return data, true, nil
 }
 
-// releaseGroup 在请求结束后启动并发组中排队的请求（组内没有其他执行中的请求时）。调用方已经持有并发组的锁。
-func (c *Core) releaseGroup(ctx context.Context, tx pgx.Tx, r *Request) error {
-	if r.GroupKey == nil {
+func (s *Service) evaluateCIGate(ctx context.Context, q store.Querier, repoID int64, pr int, headSHA, baseRef, mode string, fastChecks []string) (ciGateResult, error) {
+	if mode == agentcfg.TriggerParallel || s.ciVerif == nil || pr <= 0 {
+		return ciGateReady, nil
+	}
+	verifs, err := s.ciVerif(ctx, q, repoID, pr, headSHA, baseRef, mode == agentcfg.TriggerAfterFastCI)
+	if err != nil {
+		return ciGateWaiting, err
+	}
+	if len(verifs) == 0 {
+		return ciGateWaiting, nil
+	}
+	if mode == agentcfg.TriggerAfterFullCI {
+		for _, v := range verifs {
+			if v.Builtin {
+				continue
+			}
+			switch store.RunState(v.State) {
+			case store.RunSucceeded, store.RunSkipped:
+			case store.RunFailed, store.RunCancelled:
+				return ciGateFailed, nil
+			default:
+				return ciGateWaiting, nil
+			}
+		}
+		return ciGateReady, nil
+	}
+	status := map[string]string{}
+	for _, v := range verifs {
+		if v.Builtin {
+			continue
+		}
+		status[v.Source] = v.State
+		for _, j := range v.Jobs {
+			status[v.Source+"/"+j.Name] = j.State
+		}
+	}
+	for _, req := range fastChecks {
+		st, ok := status[req]
+		if !ok {
+			return ciGateWaiting, nil
+		}
+		switch store.RunState(st) {
+		case store.RunSucceeded, store.RunSkipped:
+		case store.RunFailed, store.RunCancelled:
+			return ciGateFailed, nil
+		default:
+			return ciGateWaiting, nil
+		}
+	}
+	return ciGateReady, nil
+}
+
+func (s *Service) OnCIVerificationChanged(ctx context.Context, repoID int64, pr int, headSHA string) error {
+	if pr <= 0 {
 		return nil
 	}
-	var active int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM ai_requests WHERE repo_id=$1 AND group_key=$2 AND state='active'`,
-		r.RepoID, *r.GroupKey).Scan(&active); err != nil || active > 0 {
-		return err
+	var ids []int64
+	if headSHA != "" {
+		var err error
+		ids, err = store.QueryIDs(ctx, s.db, `SELECT id FROM ai_review_runs WHERE repo_id=$1 AND pr_number=$2 AND head_sha=$3 AND state=$4 ORDER BY id`,
+			repoID, pr, headSHA, StateWaitingCI)
+		if err != nil {
+			return err
+		}
+	} else {
+		var err error
+		ids, err = store.QueryIDs(ctx, s.db, `SELECT id FROM ai_review_runs WHERE repo_id=$1 AND pr_number=$2 AND state=$3 ORDER BY id`,
+			repoID, pr, StateWaitingCI)
+		if err != nil {
+			return err
+		}
 	}
-	ids, err := store.QueryIDs(ctx, tx, `SELECT id FROM ai_requests WHERE repo_id=$1 AND group_key=$2 AND state='queued' ORDER BY id DESC LIMIT 1`,
-		r.RepoID, *r.GroupKey)
-	if err != nil || len(ids) == 0 {
-		return err
+	for _, id := range ids {
+		if _, err := s.advanceWaitingCI(ctx, id); err != nil {
+			return err
+		}
 	}
-	return c.activate(ctx, tx, ids[0])
+	return nil
 }
 
-// activate 把排队的请求置为 active，它的任务进入待领取。
-func (c *Core) activate(ctx context.Context, tx pgx.Tx, id int64) error {
-	r, err := GetRequest(ctx, tx, id, true)
-	if err != nil || r.State != RequestQueued {
-		return err
+func (s *Service) advanceWaitingCI(ctx context.Context, runID int64) (bool, error) {
+	now := s.now()
+	var (
+		readySig  *RunSignal
+		cancelSig *RunSignal
+	)
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, runID))
+		if errors.Is(err, ErrNotFound) || run.State != StateWaitingCI {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		gate, err := s.evaluateCIGate(ctx, tx, run.RepoID, run.PRNumber, run.HeadSHA, run.BaseRef, run.TriggerMode, run.FastChecks)
+		if err != nil {
+			return err
+		}
+		switch gate {
+		case ciGateReady:
+			if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET state=$2, ready_at=$3, updated_at=$3 WHERE id=$1`, run.ID, StateReady, now); err != nil {
+				return err
+			}
+			if err := s.enqueueCheckRun(ctx, tx, run.ID); err != nil {
+				return err
+			}
+			sig := run.signal("")
+			readySig = &sig
+		case ciGateFailed:
+			reason := "前置 CI 未通过"
+			if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET state=$2, state_reason=$3, finished_at=$4, updated_at=$4 WHERE id=$1`,
+				run.ID, StateCancelled, reason, now); err != nil {
+				return err
+			}
+			if err := s.enqueueCheckRun(ctx, tx, run.ID); err != nil {
+				return err
+			}
+			if err := s.outbox.PRVerified(ctx, tx, run.RepoID, run.PRNumber, false); err != nil {
+				return err
+			}
+			sig := run.signal(reason)
+			cancelSig = &sig
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
 	}
-	typ, err := c.types.Get(r.Type)
+	if readySig != nil {
+		s.hub.All()
+		s.notifyReady(ctx, *readySig)
+		return true, nil
+	}
+	if cancelSig != nil {
+		s.hub.All()
+		s.notifyCancelled(ctx, *cancelSig)
+		return true, nil
+	}
+	return false, nil
+}
+
+func (s *Service) CancelPullRequest(ctx context.Context, repoID int64, pr int, reason string) error {
+	if pr <= 0 {
+		return nil
+	}
+	return s.supersedeGroup(ctx, repoID, fmt.Sprintf("review:pr:%d", pr), 0, reason)
+}
+
+func (s *Service) CancelRun(ctx context.Context, runID int64, actor, reason string) (*Run, error) {
+	if reason == "" {
+		reason = "已取消"
+	}
+	if actor != "" {
+		reason = fmt.Sprintf("%s（%s）", reason, actor)
+	}
+	now := s.now()
+	var (
+		updated *Run
+		sig     *RunSignal
+	)
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, runID))
+		if err != nil {
+			return err
+		}
+		if !isOpenState(run.State) {
+			return ErrInvalidStat
+		}
+		if run.CurrentAttemptID != nil {
+			if _, err := tx.Exec(ctx, `UPDATE ai_review_attempts SET phase=$2, outcome_reason=$3, finished_at=$4 WHERE id=$1 AND phase IN ($5,$6)`,
+				*run.CurrentAttemptID, PhaseCancelled, reason, now, PhaseStarting, PhaseRunning); err != nil {
+				return err
+			}
+		}
+		updated, err = scanRun(tx.QueryRow(ctx, `UPDATE ai_review_runs SET state=$2, state_reason=$3, finished_at=$4, updated_at=$4 WHERE id=$1 RETURNING `+runSelectCols,
+			runID, StateCancelled, reason, now))
+		if err != nil {
+			return err
+		}
+		if err := s.enqueueCheckRun(ctx, tx, runID); err != nil {
+			return err
+		}
+		if updated.PRNumber > 0 {
+			return s.outbox.PRVerified(ctx, tx, updated.RepoID, updated.PRNumber, false)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if updated != nil {
+		s.hub.All()
+		ss := updated.signal(reason)
+		sig = &ss
+		s.notifyCancelled(ctx, *sig)
+	}
+	return updated, nil
+}
+
+func (s *Service) Rerun(ctx context.Context, req RerunRequest) (*Run, error) {
+	if req.RunID <= 0 {
+		return nil, ErrInvalidArg
+	}
+	orig, err := s.GetRun(ctx, req.RunID)
+	if err != nil {
+		return nil, err
+	}
+	if !isTerminalState(orig.State) {
+		return nil, ErrInvalidStat
+	}
+	if req.DeliveryID != "" {
+		if dup, err := scanRun(s.db.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE family_id=$1 AND delivery_id=$2`,
+			orig.FamilyID, req.DeliveryID)); err == nil {
+			return dup, nil
+		}
+	}
+	now := s.now()
+	var (
+		created   *Run
+		cancelled []RunSignal
+	)
+	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+		var err error
+		if orig.GroupKey != "" {
+			cancelled, err = s.supersedeGroupTx(ctx, tx, orig.RepoID, orig.GroupKey, 0, "已被重跑取代")
+			if err != nil {
+				return err
+			}
+		}
+		var delivery *string
+		if req.DeliveryID != "" {
+			delivery = &req.DeliveryID
+		}
+		created, err = scanRun(tx.QueryRow(ctx, `INSERT INTO ai_review_runs (
+			repo_id, repo_name, provider, model, trigger_source, sender,
+			pr_number, head_ref, head_sha, base_ref, base_sha, family_id, delivery_id, group_key, rerun_of,
+			trigger_mode, fast_checks, debounce_seconds, max_concurrency,
+			bind_timeout_seconds, timeout_seconds, lost_retries,
+			rules_commit, rules_digest, instructions, allowed_repos,
+			state, ready_at, updated_at
+		) VALUES (
+			$1,$2,$3,$4,'rerun',$5,
+			$6,$7,$8,$9,$10,$11,$12,$13,$14,
+			$15,$16,0,$17,
+			$18,$19,$20,
+			$21,$22,$23,$24,
+			$25,$26,$26
+		) RETURNING `+runSelectCols,
+			orig.RepoID, orig.RepoName, orig.Provider, orig.Model, req.Actor,
+			orig.PRNumber, orig.HeadRef, orig.HeadSHA, orig.BaseRef, orig.BaseSHA, orig.FamilyID, delivery, orig.GroupKey, orig.ID,
+			orig.TriggerMode, orig.FastChecks, orig.MaxConcurrency,
+			orig.BindTimeoutSeconds, orig.TimeoutSeconds, orig.LostRetries,
+			orig.RulesCommit, orig.RulesDigest, orig.Instructions, orig.AllowedRepos,
+			StateReady, now,
+		))
+		if err != nil {
+			return err
+		}
+		return s.enqueueCheckRun(ctx, tx, created.ID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.hub.All()
+	for _, sig := range cancelled {
+		s.notifyCancelled(ctx, sig)
+	}
+	s.notifyReady(ctx, created.signal(""))
+	return created, nil
+}
+
+func (s *Service) TriggerManual(ctx context.Context, req ManualRequest) (*Run, error) {
+	if req.Repo == nil {
+		return nil, ErrInvalidArg
+	}
+	if req.PRNumber > 0 {
+		if s.gh == nil {
+			return nil, errors.New("未配置 GitHub App")
+		}
+		pr, err := s.gh.Inst(req.Repo.InstallationID).GetPull(ctx, req.Repo.FullName(), req.PRNumber)
+		if err != nil {
+			return nil, err
+		}
+		return s.PlanPullRequest(ctx, PullRequestEvent{
+			Repo:     req.Repo,
+			PRNumber: pr.Number,
+			HeadRef:  pr.Head.Ref,
+			HeadSHA:  pr.Head.SHA,
+			BaseRef:  pr.Base.Ref,
+			BaseSHA:  pr.Base.SHA,
+			Sender:   req.Actor,
+			Source:   "manual",
+		})
+	}
+	if s.gh == nil {
+		return nil, errors.New("未配置 GitHub App")
+	}
+	fullRef, sha, err := gitread.ResolveRef(ctx, s.gh.Inst(req.Repo.InstallationID), req.Repo, req.Ref)
+	if err != nil {
+		return nil, err
+	}
+	cfgRaw, found, err := s.readRepoFile(ctx, req.Repo, sha, agentcfg.Path)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("提交 %s 中不存在 %s", sha, agentcfg.Path)
+	}
+	cfg, err := agentcfg.Parse(cfgRaw)
+	if err != nil {
+		return nil, err
+	}
+	if s.driver(cfg.Review.Provider) == nil {
+		return nil, fmt.Errorf("未注册的云端审计驱动 %q", cfg.Review.Provider)
+	}
+	instRaw, instFound, err := s.readRepoFile(ctx, req.Repo, sha, cfg.Review.Instructions)
+	if err != nil {
+		return nil, err
+	}
+	if !instFound {
+		return nil, fmt.Errorf("提交 %s 中不存在 %s", sha, cfg.Review.Instructions)
+	}
+	sum := sha256.Sum256(instRaw)
+	allowed := cfg.Review.AllowedRepositories
+	if len(allowed) == 0 {
+		allowed = []string{strings.ToLower(req.Repo.FullName())}
+	}
+	now := s.now()
+	var created *Run
+	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+		var err error
+		created, err = scanRun(tx.QueryRow(ctx, `INSERT INTO ai_review_runs (
+			repo_id, repo_name, provider, model, trigger_source, sender,
+			head_ref, head_sha, base_ref, base_sha,
+			trigger_mode, fast_checks, debounce_seconds, max_concurrency,
+			bind_timeout_seconds, timeout_seconds, lost_retries,
+			rules_commit, rules_digest, instructions, allowed_repos,
+			state, ready_at, updated_at
+		) VALUES (
+			$1,$2,$3,$4,'manual',$5,
+			$6,$7,$6,$7,
+			'parallel','{}',0,$8,
+			$9,$10,$11,
+			$7,$12,$13,$14,
+			$15,$16,$16
+		) RETURNING `+runSelectCols,
+			req.Repo.ID, req.Repo.FullName(), cfg.Review.Provider, cfg.Review.Model, req.Actor,
+			fullRef, sha, cfg.Review.Concurrency(),
+			cfg.Review.BindTimeout(), cfg.Review.Timeout()*60, cfg.Review.Retries(),
+			"sha256:"+hex.EncodeToString(sum[:]), string(instRaw), allowed,
+			StateReady, now,
+		))
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET family_id=id WHERE id=$1`, created.ID); err != nil {
+			return err
+		}
+		created.FamilyID = created.ID
+		return s.enqueueCheckRun(ctx, tx, created.ID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.hub.All()
+	s.notifyReady(ctx, created.signal(""))
+	return created, nil
+}
+
+func (s *Service) supersedeGroup(ctx context.Context, repoID int64, groupKey string, keepID int64, reason string) error {
+	var cancelled []RunSignal
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		var err error
+		cancelled, err = s.supersedeGroupTx(ctx, tx, repoID, groupKey, keepID, reason)
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE ai_requests SET state='active', updated_at=now() WHERE id=$1`, id); err != nil {
-		return err
+	if len(cancelled) > 0 {
+		s.hub.All()
+		for _, sig := range cancelled {
+			s.notifyCancelled(ctx, sig)
+		}
 	}
-	tasks, err := QueryTasks(ctx, tx, `request_id=$1 AND state='waiting' ORDER BY id`, id)
+	return nil
+}
+
+func (s *Service) supersedeGroupTx(ctx context.Context, tx pgx.Tx, repoID int64, groupKey string, keepID int64, reason string) ([]RunSignal, error) {
+	if groupKey == "" {
+		return nil, nil
+	}
+	now := s.now()
+	rows, err := tx.Query(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs
+		WHERE repo_id=$1 AND group_key=$2 AND id<>$3 AND state IN ('debouncing','waiting_ci','ready','running')
+		FOR UPDATE`, repoID, groupKey, keepID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, t := range tasks {
-		if _, err := tx.Exec(ctx, `UPDATE ai_tasks SET state='pending', queued_at=now(), reason=$2 WHERE id=$1`, t.ID, waitReason(typ, t.Platforms)); err != nil {
-			return err
+	var open []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
 		}
-		if err := c.enqueueTaskCheck(ctx, tx, typ, t.ID, id); err != nil {
-			return err
+		open = append(open, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sigs := make([]RunSignal, 0, len(open))
+	for _, r := range open {
+		if r.CurrentAttemptID != nil {
+			if _, err := tx.Exec(ctx, `UPDATE ai_review_attempts SET phase=$2, outcome_reason=$3, finished_at=$4 WHERE id=$1 AND phase IN ($5,$6)`,
+				*r.CurrentAttemptID, PhaseCancelled, reason, now, PhaseStarting, PhaseRunning); err != nil {
+				return nil, err
+			}
 		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET state=$2, state_reason=$3, finished_at=$4, updated_at=$4 WHERE id=$1`,
+			r.ID, StateCancelled, reason, now); err != nil {
+			return nil, err
+		}
+		if err := s.enqueueCheckRun(ctx, tx, r.ID); err != nil {
+			return nil, err
+		}
+		sigs = append(sigs, r.signal(reason))
 	}
-	r.State = RequestActive
-	if err := c.enqueueRequestCheck(ctx, tx, typ, r); err != nil {
-		return err
+	return sigs, nil
+}
+
+func (s *Service) getByDedupeKey(ctx context.Context, key string) (*Run, error) {
+	return scanRun(s.db.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE dedupe_key=$1`, key))
+}
+
+func (s *Service) GetRun(ctx context.Context, id int64) (*Run, error) {
+	return scanRun(s.db.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1`, id))
+}
+
+func (s *Service) ListAttempts(ctx context.Context, runID int64) ([]*Attempt, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, run_id, number, epoch, idempotency_key, environment_id,
+		session_id, session_url, task_brief, phase, bind_deadline, bound_at, execution_deadline,
+		outcome_reason, verdict, report, raw_output, started_at, finished_at
+		FROM ai_review_attempts WHERE run_id=$1 ORDER BY id DESC`, runID)
+	if err != nil {
+		return nil, err
 	}
-	return c.settle(ctx, tx, r)
+	defer rows.Close()
+	var out []*Attempt
+	for rows.Next() {
+		var a Attempt
+		if err := rows.Scan(&a.ID, &a.RunID, &a.Number, &a.Epoch, &a.IdempotencyKey, &a.EnvironmentID,
+			&a.SessionID, &a.SessionURL, &a.TaskBrief, &a.Phase, &a.BindDeadline, &a.BoundAt, &a.ExecutionDeadline,
+			&a.OutcomeReason, &a.Verdict, &a.ReportJSON, &a.RawOutput, &a.StartedAt, &a.FinishedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &a)
+	}
+	return out, rows.Err()
+}
+
+type ListFilter struct {
+	RepoID int64
+	State  string
+	Limit  int
+}
+
+func (s *Service) ListRuns(ctx context.Context, f ListFilter) ([]*Run, error) {
+	limit := f.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var (
+		clauses []string
+		args    []any
+	)
+	if f.RepoID > 0 {
+		args = append(args, f.RepoID)
+		clauses = append(clauses, fmt.Sprintf("repo_id=$%d", len(args)))
+	}
+	switch f.State {
+	case "", "all":
+	case "active":
+		clauses = append(clauses, "state IN ('debouncing','waiting_ci','ready','running')")
+	default:
+		args = append(args, f.State)
+		clauses = append(clauses, fmt.Sprintf("state=$%d", len(args)))
+	}
+	args = append(args, limit)
+	where := ""
+	if len(clauses) > 0 {
+		where = "WHERE " + strings.Join(clauses, " AND ")
+	}
+	rows, err := s.db.Query(ctx, fmt.Sprintf(`SELECT %s FROM ai_review_runs %s ORDER BY id DESC LIMIT $%d`, runSelectCols, where, len(args)), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) TerminalRunsOnSHA(ctx context.Context, repoID int64, sha string) ([]int64, error) {
+	return store.QueryIDs(ctx, s.db, `SELECT id FROM ai_review_runs
+		WHERE repo_id=$1 AND head_sha=$2 AND state IN ('succeeded','failed','cancelled')
+		ORDER BY id`, repoID, sha)
+}
+
+func (s *Service) GroupKeyForPR(pr int) string {
+	return fmt.Sprintf("review:pr:%d", pr)
+}
+
+func (s *Service) CheckRunName() string { return CheckName }
+
+func (s *Service) RegisterOutbox(handle func(kind string, h func(context.Context, []byte) error)) {
+	handle(KindCheckRun, s.HandleCheckRunOutbox)
+	handle(KindPRReview, s.HandlePRReviewOutbox)
+}
+
+func (s *Service) resolveBaseRules(ctx context.Context, ev PullRequestEvent, dedupeKey, groupKey string, headCfg *agentcfg.Config) ([]byte, []string, *Run, error) {
+	if ev.BaseSHA == "" {
+		run, err := s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, headCfg.Review.Provider, headCfg.Review.Model, "缺少目标分支 base_sha，无法读取可信审计规则")
+		return nil, nil, run, err
+	}
+	instPath := agentcfg.DefaultInstructionsPath
+	var allowedRepos []string
+	baseRaw, baseFound, err := s.readRepoFile(ctx, ev.Repo, ev.BaseSHA, agentcfg.Path)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("读取目标分支配置 %s：%w", agentcfg.Path, err)
+	}
+	if baseFound {
+		baseCfg, err := agentcfg.Parse(baseRaw)
+		if err != nil {
+			run, createErr := s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, headCfg.Review.Provider, headCfg.Review.Model, "目标分支配置无效："+err.Error())
+			return nil, nil, run, createErr
+		}
+		instPath = baseCfg.Review.Instructions
+		allowedRepos = baseCfg.Review.AllowedRepositories
+	}
+	instRaw, instFound, err := s.readRepoFile(ctx, ev.Repo, ev.BaseSHA, instPath)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("读取目标分支审计说明 %s：%w", instPath, err)
+	}
+	if !instFound {
+		msg := fmt.Sprintf("目标分支 %s 缺少审计说明文件 %s", ev.BaseSHA, instPath)
+		run, createErr := s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, headCfg.Review.Provider, headCfg.Review.Model, msg)
+		return nil, nil, run, createErr
+	}
+	if len(allowedRepos) == 0 {
+		allowedRepos = []string{strings.ToLower(ev.Repo.FullName())}
+	}
+	return instRaw, allowedRepos, nil, nil
+}
+
+func (s *Service) initialReviewState(ctx context.Context, ev PullRequestEvent, headCfg *agentcfg.Config, now timeVal, debounceSec int) (string, *timeVal, *timeVal, *timeVal, string, error) {
+	if debounceSec > 0 {
+		t := now.Add(seconds(debounceSec))
+		return StateDebouncing, &t, nil, nil, "", nil
+	}
+	gate, err := s.evaluateCIGate(ctx, s.db, ev.Repo.ID, ev.PRNumber, ev.HeadSHA, ev.BaseRef, headCfg.Review.Trigger.Mode, headCfg.Review.Trigger.FastChecks)
+	if err != nil {
+		return "", nil, nil, nil, "", err
+	}
+	switch gate {
+	case ciGateWaiting:
+		return StateWaitingCI, nil, nil, nil, "", nil
+	case ciGateFailed:
+		return StateCancelled, nil, nil, &now, "前置 CI 未通过", nil
+	default:
+		return StateReady, nil, &now, nil, "", nil
+	}
 }

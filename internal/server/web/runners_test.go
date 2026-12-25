@@ -336,7 +336,7 @@ func TestRunnerOpResult(t *testing.T) {
 		{rs[0], "revoke", []string{"已吊销 mini-01"}, "中断"},
 		{rs[0], "delete", []string{"已删除 mini-01", "名称可以重新注册"}, "中断"},
 	} {
-		got := textZH(t, runnerOpResult(&opTarget{Name: c.v.Name, Revoked: c.v.Revoked, Online: c.v.Online, Running: len(c.v.Jobs)}, c.op, time.Minute, 25*time.Second))
+		got := textZH(t, runnerOpResult(c.v, c.op, time.Minute, 25*time.Second))
 		for _, w := range c.wants {
 			if !strings.Contains(got, w) {
 				t.Errorf("%s %s：%q 中没有 %q", c.op, c.v.Name, got, w)
@@ -735,43 +735,7 @@ func TestPageRunnerNew(t *testing.T) {
 	if p := pageData[runnerNewData](t, e.get(e.alice, "/runners/new?name=-bad").Body.String()); p.Form.Values["name"] == "-bad" {
 		t.Error("不合法的名称不应预填")
 	}
-	// 重新注册 AI 执行节点时预填类型；无效的类型不预填
-	if p := pageData[runnerNewData](t, e.get(e.alice, "/runners/new?name=mac-03&kind=ai-dev").Body.String()); p.Form.Values["kind"] != formKindAIDev {
-		t.Errorf("类型应预填为 ai-dev：%+v", p.Form)
-	}
-	if p := pageData[runnerNewData](t, e.get(e.alice, "/runners/new?kind=gpu").Body.String()); p.Form.Values["kind"] != "" {
-		t.Errorf("无效的类型不应预填：%+v", p.Form)
-	}
 	wantStatus(t, "成员", e.get(e.bob, "/runners/new"), http.StatusForbidden)
-}
-
-// TestPostRunnerTokenRole：表单的 Runner 类型决定令牌的类型和 AI 执行节点的角色（PLAN #26.7）；无效的取值不生成令牌。
-func TestPostRunnerTokenRole(t *testing.T) {
-	t.Parallel()
-	e := newWebEnv(t)
-	w := e.post(e.alice, "/runners/token", url.Values{"kind": {"ai-admin"}})
-	wantStatus(t, "类型无效", w, http.StatusUnprocessableEntity)
-	mustHave(t, "页面", textZH(t, pageData[runnerNewData](t, w.Body.String()).Form.Errors["kind"]), "AI 开发节点")
-	if n := e.count(`SELECT count(*) FROM enrollment_tokens`); n != 0 {
-		t.Fatalf("类型无效时不应生成令牌：%d", n)
-	}
-	for i, tc := range []struct{ form, kind, role string }{
-		{"", store.RunnerKindCI, ""},
-		{"ai", store.RunnerKindAI, store.RunnerRoleReview},
-		{"ai-dev", store.RunnerKindAI, store.RunnerRoleDevelopment},
-	} {
-		id := fmt.Sprintf("%032x", i+1)
-		wantRedirect(t, tc.form, e.post(e.alice, "/runners/token", url.Values{"kind": {tc.form}, "request_id": {id}}), "/runners/enroll/"+id)
-		v := pageData[runnerNewData](t, e.get(e.alice, "/runners/enroll/"+id).Body.String()).Reveal
-		if v == nil || v.Kind != tc.kind || v.Role != tc.role {
-			t.Fatalf("%q：展示页 = %+v，应为 %s/%s", tc.form, v, tc.kind, tc.role)
-		}
-		var kind, role string
-		e.must(e.db.QueryRow(e.ctx, `SELECT kind, role FROM enrollment_tokens ORDER BY id DESC LIMIT 1`).Scan(&kind, &role))
-		if kind != tc.kind || role != tc.role {
-			t.Errorf("%q：令牌 = %s/%s，应为 %s/%s", tc.form, kind, role, tc.kind, tc.role)
-		}
-	}
 }
 
 // textOptionLabels 返回选项的文字。

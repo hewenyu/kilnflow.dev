@@ -118,9 +118,9 @@ func TestAutoEnqueueNewHeadWhileOldQueued(t *testing.T) {
 	}
 }
 
-// TestAutoEnqueueBotAuthorNoAutoTag：机器人（Renovate）的 PR 验证通过后自动入队、合并，
-// 自动打 tag 的记录照实写下机器人发起者，最终由发布策略跳过：不建 tag、不规划发布，Retry 之后仍然拒绝。
-func TestAutoEnqueueBotAuthorNoAutoTag(t *testing.T) {
+// TestAutoEnqueueBotAuthorAutoTag：机器人（Renovate）的 PR 验证通过后自动入队、合并，
+// 按 C18 记录机器人发起者并正常打 tag 与规划发布。
+func TestAutoEnqueueBotAuthorAutoTag(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.commit(map[string]string{".kiln/merge.yml": autoConfig + "tag: {}\n"}, "开启 auto 和 tag")
@@ -130,7 +130,7 @@ func TestAutoEnqueueBotAuthorNoAutoTag(t *testing.T) {
 	h.autoRuns(7, head, store.RunSucceeded, store.RunSucceeded)
 	h.nominate(7)
 	h.process()
-	e := h.wantState(7, StateMerged, "")
+	h.wantState(7, StateMerged, "")
 
 	var (
 		by  string
@@ -145,41 +145,22 @@ func TestAutoEnqueueBotAuthorNoAutoTag(t *testing.T) {
 	}
 
 	svc, pl := h.autoTagService()
-	tagState := func() (string, string) {
-		h.t.Helper()
-		var state, reason string
-		if err := h.db.QueryRow(h.ctx, `SELECT state, reason FROM auto_tags WHERE repo_id=$1 AND pr_number=7`, repoID).
-			Scan(&state, &reason); err != nil {
-			t.Fatal(err)
-		}
-		return state, reason
-	}
 	if err := svc.Process(h.ctx, repoID); err != nil {
 		t.Fatalf("自动打 tag：%v", err)
 	}
-	state, reason := tagState()
-	if state != autotag.StateSkipped || !strings.Contains(reason, "机器人") {
-		t.Fatalf("第三方机器人的 PR 应跳过并写明原因：state=%q reason=%q", state, reason)
-	}
-	if n := h.countRequests("POST /repos/" + h.repo.Owner + "/" + h.repo.Name + "/git/refs"); n != 0 {
-		t.Errorf("不应创建 tag：%d 个请求", n)
-	}
-	if reqs := pl.requests(); len(reqs) != 0 {
-		t.Errorf("不应规划发布：%+v", reqs)
-	}
-
-	// Retry 之后仍然拒绝：授权判断在认出已有 tag 之前
-	if err := svc.Retry(h.ctx, repoID, e.MergeSHA, testAccount); err != nil {
+	var state, reason string
+	if err := h.db.QueryRow(h.ctx, `SELECT state, reason FROM auto_tags WHERE repo_id=$1 AND pr_number=7`, repoID).
+		Scan(&state, &reason); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Process(h.ctx, repoID); err != nil {
-		t.Fatalf("重试后自动打 tag：%v", err)
+	if state != autotag.StatePlanned || reason != "" {
+		t.Fatalf("机器人 PR 应按 C18 自动打 tag 并规划发布：state=%q reason=%q", state, reason)
 	}
-	if state, reason := tagState(); state != autotag.StateSkipped || !strings.Contains(reason, "机器人") {
-		t.Fatalf("重试后仍应跳过：state=%q reason=%q", state, reason)
+	if n := h.countRequests("POST /repos/" + h.repo.Owner + "/" + h.repo.Name + "/git/refs"); n != 1 {
+		t.Errorf("应创建 1 个 tag：%d 个请求", n)
 	}
-	if reqs := pl.requests(); len(reqs) != 0 {
-		t.Errorf("重试后仍不应规划发布：%+v", reqs)
+	if reqs := pl.requests(); len(reqs) != 1 {
+		t.Errorf("应规划 1 次发布：%+v", reqs)
 	}
 }
 
@@ -202,14 +183,7 @@ func (p *tagPlannerStub) requests() []autotag.TagPush {
 	return append([]autotag.TagPush(nil), p.reqs...)
 }
 
-// unknownOrigin 是 DevOrigin 的替身：没有可信的 AI 开发工作项归属（第三方 PR）。
-type unknownOrigin struct{}
-
-func (unknownOrigin) Resolve(context.Context, store.Querier, int64, int, string, string) (autotag.DevOrigin, error) {
-	return autotag.DevOrigin{Kind: autotag.OriginUnknown}, nil
-}
-
-// autoTagService 返回用这个测试的数据库和模拟 GitHub 的自动打 tag 服务（来源判定是第三方 PR）。
+// autoTagService 返回用这个测试的数据库和模拟 GitHub 的自动打 tag 服务。
 func (h *harness) autoTagService() (*autotag.Service, *tagPlannerStub) {
 	h.t.Helper()
 	client := &gh.Client{AppID: h.fake.AppID, Key: testKey(), APIURL: h.fake.URL, UploadURL: h.fake.URL}
@@ -219,7 +193,7 @@ func (h *harness) autoTagService() (*autotag.Service, *tagPlannerStub) {
 		Forge: func(r *store.Repo) forge.Repo {
 			return forge.GitHub(client, r.InstallationID, r.FullName())
 		},
-		Planner: pl, Outbox: outbox.NewWriter(true), Log: slog.New(slog.DiscardHandler), DevOrigin: unknownOrigin{},
+		Planner: pl, Outbox: outbox.NewWriter(true), Log: slog.New(slog.DiscardHandler),
 	})
 	return svc, pl
 }

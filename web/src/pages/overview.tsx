@@ -12,7 +12,6 @@ import { PageHeader } from '../components/PageHeader'
 import { RunRow } from '../components/RunRow'
 import { runnerCountsSchema, runnerViewSchema, type RunnerCounts, type RunnerView } from '../components/RunnerSchema'
 import { RunnerIcon } from '../components/RunnerStatus'
-import { aiRunnerCountsSchema, type AIRunnerCounts } from './ai/schema'
 import { Ago } from '../components/Time'
 import { list, textSchema } from '../lib/envelope'
 import { runViewSchema, type RunView } from '../lib/schemas'
@@ -52,8 +51,6 @@ const schema = z.object({
   Stats: statsSchema,
   Runners: list(runnerViewSchema),
   RunnerCounts: runnerCountsSchema,
-  /** AI 执行节点的统计（AI 执行节点不在 Runners 中，见 AI 执行节点页面）。 */
-  AIRunnerCounts: aiRunnerCountsSchema,
   /** 没有列出的 Runner 数。 */
   MoreRunners: z.number(),
   /** 还没完成的初始设置（只给管理员看，全部完成后为空）。 */
@@ -221,29 +218,14 @@ function counts(t: (id: MsgKey, params?: Params) => string, online: number, offl
     .join(t('list.separator'))
 }
 
-/** AIRunners 是 AI 执行节点的一行统计（没有 AI 执行节点时不显示）。 */
-function AIRunners({ counts: c }: { counts: AIRunnerCounts }) {
-  const t = useT()
-  if (c.Total === 0) return null
-  return (
-    <p className={css.muted}>
-      <a href="/ai/runners">{t('nav.aiRunners')}</a>
-      {t('list.colon')}
-      {counts(t, c.Online, c.Offline, c.Tasks, 'overview.countAITasks')}
-    </p>
-  )
-}
-
 function Runners({
   runners,
   counts: c,
-  aiCounts,
   more,
   admin,
 }: {
   runners: RunnerView[]
   counts: RunnerCounts
-  aiCounts: AIRunnerCounts
   more: number
   admin: boolean
 }) {
@@ -287,7 +269,6 @@ function Runners({
           )}
         </p>
       )}
-      <AIRunners counts={aiCounts} />
     </section>
   )
 }
@@ -363,7 +344,7 @@ function Overview({ data, env }: PageProps<Data>) {
         </div>
         <aside className={css.aside} aria-label={t('overview.aside')}>
           <Day s={data.Stats} />
-          <Runners runners={data.Runners} counts={data.RunnerCounts} aiCounts={data.AIRunnerCounts} more={data.MoreRunners} admin={admin} />
+          <Runners runners={data.Runners} counts={data.RunnerCounts} more={data.MoreRunners} admin={admin} />
         </aside>
       </div>
     </div>

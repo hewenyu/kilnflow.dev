@@ -35,41 +35,30 @@ func (a *rpcAPI) CreateEnrollToken(ctx context.Context, req *connect.Request[api
 		return nil, invalid(fmt.Errorf("有效期太长：%d 分钟", req.Msg.TtlMinutes))
 	}
 	ttl := time.Duration(req.Msg.TtlMinutes) * time.Minute
-	tok, exp, err := a.s.CreateEnrollToken(ctx, req.Msg.Pool, req.Msg.Kind, req.Msg.Role, ttl, rpcActor(ctx))
+	tok, exp, err := a.s.CreateEnrollToken(ctx, req.Msg.Pool, ttl, rpcActor(ctx))
 	if err != nil {
 		return nil, err
 	}
 	return connect.NewResponse(&apiv1.CreateEnrollTokenResponse{Token: tok, ExpiresAt: exp.Unix()}), nil
 }
 
-// CreateEnrollToken 生成 Runner 的一次性注册令牌，在同一个事务中记录审计日志（没有审计记录的令牌不会生成）。
-// pool 为空时是 default；kind 为空时是 CI Runner 的令牌，不是 ci 或 ai 时返回 InvalidArgument；
-// ttl 不大于 0 时使用默认有效期（1 小时）。
-func (s *Service) CreateEnrollToken(ctx context.Context, pool, kind, role string, ttl time.Duration, actor string) (string, time.Time, error) {
+// CreateEnrollToken 生成 CI Runner 的一次性注册令牌，在同一个事务中记录审计日志（没有审计记录的令牌不会生成）。
+// pool 为空时是 default；ttl 不大于 0 时使用默认有效期（1 小时）。
+func (s *Service) CreateEnrollToken(ctx context.Context, pool string, ttl time.Duration, actor string) (string, time.Time, error) {
 	if ttl <= 0 {
 		ttl = defaultEnrollTokenTTL
 	}
 	if pool == "" {
 		pool = store.DefaultPool
 	}
-	if kind == "" {
-		kind = store.RunnerKindCI
-	}
-	if !store.ValidRunnerKind(kind) {
-		return "", time.Time{}, invalid(fmt.Errorf("无效的 Runner 类型 %q（%s 或 %s）", kind, store.RunnerKindCI, store.RunnerKindAI))
-	}
-	role, err := store.RunnerRole(kind, role)
-	if err != nil {
-		return "", time.Time{}, invalid(err)
-	}
 	var tok string
 	var exp time.Time
-	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		var err error
-		if tok, exp, err = auth.CreateEnrollToken(ctx, tx, pool, kind, role, ttl); err != nil {
+		if tok, exp, err = auth.CreateEnrollToken(ctx, tx, pool, ttl); err != nil {
 			return err
 		}
-		return store.Audit(ctx, tx, actor, "runner.token_create", map[string]any{"pool": pool, "kind": kind, "role": role})
+		return store.Audit(ctx, tx, actor, "runner.token_create", map[string]any{"pool": pool})
 	})
 	if err != nil {
 		return "", time.Time{}, err
@@ -190,7 +179,7 @@ func (a *rpcAPI) DeleteRunner(ctx context.Context, req *connect.Request[apiv1.De
 }
 
 // DeleteRunner 删除已吊销的 Runner（PLAN #9.3）：从列表中移除，名称可以重新注册。
-// 它的 attempt 属于结果、保留，记下 Runner 的名称（attempts、ai_attempts 的 runner_name）；缓存清理请求、认证随机数随之删除。
+// 它的 attempt 属于结果、保留，记下 Runner 的名称（attempts 的 runner_name）；缓存清理请求、认证随机数随之删除。
 // 没有吊销、或还有没结束的任务（吊销时正在执行、租约还没过期）时拒绝。
 // 锁住 runners 行：并发的同名注册会等到删除提交后再按新 Runner 注册（吊销的 Runner 也不能再领取任务）。
 func (s *Service) DeleteRunner(ctx context.Context, name, actor string) error {
@@ -207,30 +196,20 @@ func (s *Service) DeleteRunner(ctx context.Context, name, actor string) error {
 		if state != store.RunnerRevoked {
 			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("没有吊销 Runner %s，先吊销再删除", name))
 		}
-		// 两个领域分别检查执行中的任务（PLAN #30.9）：CI 的 job、AI 的任务
 		var running int
-		if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id
-				WHERE j.state='running' AND a.runner_id=$1)
-			+ (SELECT count(*) FROM ai_tasks t JOIN ai_attempts a ON a.id=t.current_attempt_id
-				WHERE t.state='running' AND a.runner_id=$1)`, id).Scan(&running); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id
+				WHERE j.state='running' AND a.runner_id=$1`, id).Scan(&running); err != nil {
 			return err
 		}
 		if running > 0 {
 			return connect.NewError(connect.CodeFailedPrecondition,
 				fmt.Errorf("%s 还有 %d 个任务没有结束（租约过期后判为 Runner 失联），之后再删除", name, running))
 		}
-		// attempt 属于结果、保留：两个领域的 attempt 都记下 Runner 的名称（删除后 runner_id 置空）
-		var attempts int64
-		for _, q := range []string{
-			`UPDATE attempts SET runner_name=$2 WHERE runner_id=$1`,
-			`UPDATE ai_attempts SET runner_name=$2 WHERE runner_id=$1`,
-		} {
-			tag, err := tx.Exec(ctx, q, id, name)
-			if err != nil {
-				return err
-			}
-			attempts += tag.RowsAffected()
+		tag, err := tx.Exec(ctx, `UPDATE attempts SET runner_name=$2 WHERE runner_id=$1`, id, name)
+		if err != nil {
+			return err
 		}
+		attempts := tag.RowsAffected()
 		for _, q := range []string{
 			`DELETE FROM auth_nonces WHERE runner_id=$1`,
 			`UPDATE enrollment_tokens SET runner_id=NULL WHERE runner_id=$1`,

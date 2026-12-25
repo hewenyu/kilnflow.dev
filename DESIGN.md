@@ -229,7 +229,7 @@ Primer `Label`。run / job / attempt 状态按大类映射（`labelVariant(state
 ### RunRow 与 Runner 行
 - **RunRow**：状态图标 / 标题与说明（仓库、事件、commit、提交者）/ ref / 时间与耗时；重跑和配置错误用 Label 标在标题后。
 - **CI Runner 行**：RunnerIcon / 名称 + pool + 状态 Label / 12px 键值和正在执行的 job / 管理员操作。连接（在线 / 离线 / 已吊销）和接单（接单中 / 已暂停接单）分成两个 Label；升级只显示一句状态，操作在详情页。
-- **CI Runner 与 AI 执行节点**：分开注册、分开列出，不是同一列表里的类型标签。注册页单选 Runner 类型（CI Runner、AI 审计节点、AI 开发节点），AI 节点的角色注册后不能改。`Runner`（`/runners`）只列 `kiln-runner`；`AI 执行节点`（`/ai/runners`）列执行机器上的 Orca + `kiln-orca`，行显示角色 Label（`accent`：AI 审计 / AI 开发）、连接与接单 Label、协议、并发、Orca / Docker / 本机 Agent 和正在执行的 AI 任务及其在 Orca 中的关联。升级只在 CI Runner 详情页按台操作；AI 执行节点在节点上用 `npm install -g @yuebanlaosiji/kilnflow-orca@latest && kiln-orca service restart` 升级。
+- **CI Runner 与云端 AI 审计**：`Runner`（`/runners`）只列执行 CI job 的 `kiln-runner` 机器并支持按台升级；云端 AI 审计在独立标签 `AI 审计`（`/ai/reviews`）中展示运行列表、详情、规则提交（`base_sha`）、尝试记录及重跑/取消操作。
 
 ### StatusIcon
 run / job / attempt 状态都用它，同 Actions、不自创：成功绿勾、失败红叉、执行中自绘琥珀转动圆环、排队 `DotFillIcon` 和等待上游 `ClockIcon`（琥珀）、取消 `StopIcon` 和跳过 `SkipIcon`（灰）、未知灰色 `AlertFillIcon`。RunnerIcon 同理：已吊销红叉、离线琥珀警告、执行中圆环、暂停接单灰色 `CircleSlashIcon`、空闲绿勾。旁有文字时 `aria-hidden`，单独出现必须有 `label`；定时刷新不能让它重新挂载（动画会从头开始）。
@@ -262,7 +262,6 @@ run / job / attempt 状态都用它，同 Actions、不自创：成功绿勾、�
 ### Job Graph 与 Log Viewer
 - **Job Graph**：浅灰画布按阶段从左到右；节点为 StatusIcon、名称和灰字（耗时 · Runner，或"沿用 #388 的结果""等待上游"），失败原因红字；放不下时横向滚动，可键盘聚焦。
 - **Log Viewer**：面板内设 `data-color-mode="dark"`；工具栏为搜索、上 / 下一个、"跟随最新输出"（仅仍在增长时）、下载；行号复制时不带；已清理或不可用时显示同为深色的说明框。
-- **AI 审计与开发**：不是 CI job，也不在 job 详情页显示；`AI 请求` / `AI 开发` 下有各自的请求页和任务页。任务页中，`AIReviewSection` 显示审计结论 Label、摘要、PR review 状态、编号的问题（严重程度、证据等级），不影响结论的部分单独标明，完整命令记录折叠；`AIDevelopSection` 用 `ReportBox` 展示选题与交付报告；日志（`LogViewer`）和 spec（`SpecSection`）与 job 页共用组件，attempt 列表由 AI 任务页各自渲染。排队中的 AI 任务在任务与请求页一并展示调度跳过原因（无合格节点、单任务失联冷却等）；工作项详情页在工作项关联 PR 时展示该 PR 各请求族最新 AI 审计的真实状态、原因、对应 head（区分当前 head 与历史 head）与直达请求页的链接，当前 head 的审计进入需人工处理的失败终态时给出前往请求页或运行 `kiln ai rerun <ID> --mode failed` 的提示，工作项保持 `pr_open`。
 
 ### Motion
 - 执行中圆环 1s 线性旋转；日志圆点 1.6s 呼吸；跳转进度条延迟 150ms 出现（快速跳转不闪）。

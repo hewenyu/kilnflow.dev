@@ -1,120 +1,104 @@
 package mcp
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"math"
 	"sort"
+	"strconv"
+	"strings"
 )
 
-// CanonicalJSON 将 v 编码为按字典序递归排序键的规范化 JSON，并拒绝 NaN/Inf。
 func CanonicalJSON(v any) ([]byte, error) {
-	if v == nil {
-		return []byte("null"), nil
-	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	var normalized any
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.UseNumber()
-	var parsed any
-	if err := dec.Decode(&parsed); err != nil {
+	if err := dec.Decode(&normalized); err != nil {
 		return nil, err
 	}
-	var buf bytes.Buffer
-	if err := writeCanonical(&buf, parsed); err != nil {
+	var b strings.Builder
+	if err := writeCanonical(&b, normalized); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	return []byte(b.String()), nil
 }
 
-func writeCanonical(buf *bytes.Buffer, v any) error {
+func Digest(v any) (string, error) {
+	canon, err := CanonicalJSON(v)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canon)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+func DigestBytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func writeCanonical(b *strings.Builder, v any) error {
 	switch x := v.(type) {
 	case nil:
-		buf.WriteString("null")
+		b.WriteString("null")
 	case bool:
 		if x {
-			buf.WriteString("true")
+			b.WriteString("true")
 		} else {
-			buf.WriteString("false")
+			b.WriteString("false")
 		}
 	case json.Number:
-		f, err := x.Float64()
-		if err == nil && (math.IsNaN(f) || math.IsInf(f, 0)) {
-			return errors.New("canonical JSON does not allow NaN or Inf")
+		s := x.String()
+		if _, err := strconv.ParseFloat(s, 64); err != nil {
+			return fmt.Errorf("invalid number %q: %w", s, err)
 		}
-		buf.WriteString(x.String())
-	case float64:
-		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return errors.New("canonical JSON does not allow NaN or Inf")
-		}
-		b, err := json.Marshal(x)
-		if err != nil {
-			return err
-		}
-		buf.Write(b)
+		b.WriteString(s)
 	case string:
-		b, err := json.Marshal(x)
+		enc, err := json.Marshal(x)
 		if err != nil {
 			return err
 		}
-		buf.Write(b)
+		b.Write(enc)
 	case []any:
-		buf.WriteByte('[')
+		b.WriteByte('[')
 		for i, item := range x {
 			if i > 0 {
-				buf.WriteByte(',')
+				b.WriteByte(',')
 			}
-			if err := writeCanonical(buf, item); err != nil {
+			if err := writeCanonical(b, item); err != nil {
 				return err
 			}
 		}
-		buf.WriteByte(']')
+		b.WriteByte(']')
 	case map[string]any:
 		keys := make([]string, 0, len(x))
 		for k := range x {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		buf.WriteByte('{')
+		b.WriteByte('{')
 		for i, k := range keys {
 			if i > 0 {
-				buf.WriteByte(',')
+				b.WriteByte(',')
 			}
-			kb, err := json.Marshal(k)
+			enc, err := json.Marshal(k)
 			if err != nil {
 				return err
 			}
-			buf.Write(kb)
-			buf.WriteByte(':')
-			if err := writeCanonical(buf, x[k]); err != nil {
+			b.Write(enc)
+			b.WriteByte(':')
+			if err := writeCanonical(b, x[k]); err != nil {
 				return err
 			}
 		}
-		buf.WriteByte('}')
+		b.WriteByte('}')
 	default:
-		return fmt.Errorf("unsupported canonical JSON value type %T", v)
+		return fmt.Errorf("unsupported canonical JSON type %T", v)
 	}
 	return nil
-}
-
-// SubscriptionID 根据认证主体、回调地址、事件名和规范化参数派生确定性订阅 ID。
-func SubscriptionID(subject, callbackURL, eventName string, canonicalArgs []byte) string {
-	h := sha256.New()
-	for _, part := range [][]byte{
-		[]byte(subject),
-		[]byte(callbackURL),
-		[]byte(eventName),
-		canonicalArgs,
-	} {
-		fmt.Fprintf(h, "%d:", len(part))
-		h.Write(part)
-		h.Write([]byte{'\n'})
-	}
-	return "sub_" + hex.EncodeToString(h.Sum(nil))[:24]
 }

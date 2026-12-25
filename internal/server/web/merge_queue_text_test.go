@@ -85,8 +85,8 @@ func TestMergeQueueNoteText(t *testing.T) {
 // TestAutoTagNoteText：自动打 tag 的每个原因码都映射为自己的消息；有领域层说明的，页面上的中文与它一致。
 func TestAutoTagNoteText(t *testing.T) {
 	p := autotag.NoteParams{
-		Tag: "v1.2.3", SHA: "0123456789abcdef0123", Branch: "dev", Release: "main", Label: autotag.LabelSkip, Login: "bot[bot]",
-		WorkItem: 12, Detail: "boom",
+		Tag: "v1.2.3", SHA: "0123456789abcdef0123", Branch: "dev", Release: "main", Label: autotag.LabelSkip,
+		Detail: "boom",
 	}
 	seen := map[msgID]string{}
 	for _, code := range autotag.ReasonCodes() {
@@ -106,20 +106,6 @@ func TestAutoTagNoteText(t *testing.T) {
 		zh := textZH(t, got)
 		if want := n.Text(); want != "" && zh != want {
 			t.Errorf("%s：页面上是 %q，领域层的说明是 %q", code, zh, want)
-		}
-	}
-	// AI 开发给出的归属说明（中文）与页面上的中文一致
-	for code, want := range map[string]string{
-		autotag.ReasonOriginChecking:     "AI 开发工作项 #12 的 PR 创建归属正在核验，确认后可重试",
-		autotag.ReasonOriginUnconfirmed:  "AI 开发工作项 #12 的 PR 创建归属尚未确认，确认后可重试",
-		autotag.ReasonOriginHeadMismatch: "PR 的来源分支与 AI 开发工作项 #12 的记录不一致，不自动发布",
-		autotag.ReasonOriginBaseMismatch: "PR 的目标分支与 AI 开发工作项 #12 的记录不一致，不自动发布",
-		autotag.ReasonOriginStopped:      "AI 开发工作项 #12 已终止，不自动发布",
-		autotag.ReasonOriginNoChange:     "AI 开发工作项 #12 没有改动，不自动发布",
-		autotag.ReasonOriginNoRecord:     "AI 开发工作项 #12 缺少领取或交付记录，不自动发布",
-	} {
-		if zh := textZH(t, autoTagNoteText(autotag.Note{Code: code, Params: p}, "")); zh != want {
-			t.Errorf("%s：页面上是 %q，应为 %q", code, zh, want)
 		}
 	}
 	for _, code := range []string{"", "future"} {

@@ -13,9 +13,8 @@ service AdminService {
   rpc UnbindAdmin(UnbindAdminRequest) returns (UnbindAdminResponse);
 
   rpc CreateEnrollToken(CreateEnrollTokenRequest) returns (CreateEnrollTokenResponse);
-  // ListRunners 返回 CI Runner（kiln-runner）；AI Runner 见 ListAIRunners（PLAN #30.9）。
+  // ListRunners 返回 CI Runner（kiln-runner）。
   rpc ListRunners(ListRunnersRequest) returns (ListRunnersResponse);
-  rpc ListAIRunners(ListAIRunnersRequest) returns (ListAIRunnersResponse);
   rpc RevokeRunner(RevokeRunnerRequest) returns (RevokeRunnerResponse);
   // DeleteRunner 删除已吊销、没有未结束任务的 Runner：从列表中移除，名称可以重新注册；它的尝试记录保留并记下名称。
   rpc DeleteRunner(DeleteRunnerRequest) returns (DeleteRunnerResponse);
@@ -38,20 +37,6 @@ service AdminService {
   rpc RerunRun(RerunRunRequest) returns (RerunRunResponse);
   rpc RerunJob(RerunJobRequest) returns (RerunJobResponse);
   rpc Dispatch(DispatchRequest) returns (DispatchResponse);
-  // TriggerAIReview 手动触发一次 AI 审计：审计指定的 commit（ref 或 sha），仓库需要有 .kiln/agent/config.yml。
-  rpc TriggerAIReview(TriggerAIReviewRequest) returns (TriggerAIReviewResponse);
-  // AI 请求（审计、开发，PLAN #30.9）：列出、详情（含各平台任务）、取消、重跑审计请求、读取任务的日志。
-  rpc ListAIRequests(ListAIRequestsRequest) returns (ListAIRequestsResponse);
-  rpc GetAIRequest(GetAIRequestRequest) returns (GetAIRequestResponse);
-  rpc CancelAIRequest(CancelAIRequestRequest) returns (CancelAIRequestResponse);
-  rpc RerunAIRequest(RerunAIRequestRequest) returns (RerunAIRequestResponse);
-  rpc GetAITaskLog(GetAITaskLogRequest) returns (GetAITaskLogResponse);
-  // AI 开发（PLAN #26.11）：从 GitHub 全量同步任务池、暂停 / 恢复仓库的新领取、列出工作项、终止或重试一个工作项。
-  rpc SyncAIDev(SyncAIDevRequest) returns (SyncAIDevResponse);
-  rpc PauseAIDev(PauseAIDevRequest) returns (PauseAIDevResponse);
-  rpc ListWorkItems(ListWorkItemsRequest) returns (ListWorkItemsResponse);
-  rpc StopWorkItem(StopWorkItemRequest) returns (StopWorkItemResponse);
-  rpc RetryWorkItem(RetryWorkItemRequest) returns (RetryWorkItemResponse);
   rpc GetJobLog(GetJobLogRequest) returns (GetJobLogResponse);
 
   rpc SetSecret(SetSecretRequest) returns (SetSecretResponse);
@@ -90,15 +75,19 @@ service AdminService {
 
   rpc ListOutbox(ListOutboxRequest) returns (ListOutboxResponse);
   rpc RetryOutbox(RetryOutboxRequest) returns (RetryOutboxResponse);
+
+  rpc ListAIReviews(ListAIReviewsRequest) returns (ListAIReviewsResponse);
+  rpc GetAIReview(GetAIReviewRequest) returns (GetAIReviewResponse);
+  rpc TriggerAIReview(TriggerAIReviewRequest) returns (TriggerAIReviewResponse);
+  rpc RerunAIReview(RerunAIReviewRequest) returns (RerunAIReviewResponse);
+  rpc CancelAIReview(CancelAIReviewRequest) returns (CancelAIReviewResponse);
 }
 
 message CreateEnrollTokenRequest {
   string pool = 1;
   int32 ttl_minutes = 2;
-  // 注册的 Runner 类型：ci（默认，kiln-runner）或 ai（kiln-orca）。
-  string kind = 3;
-  // AI Runner 的角色：review（默认，审计）或 development（开发）；CI Runner 不能设置（PLAN #26.7）。
-  string role = 4;
+  reserved 3, 4;
+  reserved "kind", "role";
 }
 
 message CreateEnrollTokenResponse {
@@ -129,176 +118,6 @@ message Runner {
   // AI 的字段移到 AIRunner（PLAN #30.9）。
   reserved 16, 17, 18;
   reserved "role", "ai_protocol", "agents";
-}
-
-// AIRunner 是一个 AI 执行节点（执行机器上的 Orca Server + kiln-orca 连接器，PLAN #33）。
-message AIRunner {
-  int64 id = 1;
-  string name = 2;
-  // review（审计）或 development（开发）。
-  string role = 3;
-  // 连接器（kiln-orca）的版本。
-  string version = 4;
-  // 显示状态：active、draining、offline、revoked（与 Runner.state 相同）。
-  string state = 5;
-  int64 last_seen_at = 6;
-  string platform = 7;
-  // 上报的 AI 协议版本；needs_upgrade 表示不是 Server 支持的版本（不派任务）。
-  int32 protocol = 8;
-  bool needs_upgrade = 9;
-  // 机器标识（展示用，不参与调度）。
-  string host_id = 10;
-  // Herdr 已经退役（PLAN #33.6）：原来的 11、12 号字段保留给 Orca 的状态。
-  reserved 11, 12;
-  reserved "herdr_state", "herdr_reason";
-  string docker_state = 13;
-  string docker_reason = 14;
-  // 执行中的任务数。
-  int32 running = 15;
-  repeated AIRunnerAgent agents = 16;
-  // 按台升级已经去掉（连接器用 npm 升级，PLAN #33.3）。
-  reserved 17;
-  reserved "upgrade";
-  // 同时执行的任务数上限（连接器配置 max_tasks）；running >= capacity 时不派任务。
-  int32 capacity = 18;
-  // Orca Server 的就绪状态（ready、unavailable、unknown）和原因，以及它的版本和 runtime id。
-  string orca_state = 19;
-  string orca_reason = 20;
-  string orca_version = 21;
-  string orca_runtime_id = 22;
-}
-
-// AIRunnerAgent 是 AI Runner 上的一个 Agent（Runner 配置为提供的）。
-message AIRunnerAgent {
-  // Agent ID（codex、claude-code）和显示名。
-  string agent = 1;
-  string name = 2;
-  string version = 3;
-  // 显示状态：available、unavailable、not_installed、unknown 等（ai.AgentShow*）。
-  string state = 4;
-  string reason = 5;
-  int64 checked_at = 6;
-  int64 backoff_until = 7;
-}
-
-message ListAIRunnersRequest {}
-
-message ListAIRunnersResponse {
-  repeated AIRunner runners = 1;
-}
-
-// AIRequest 是一个 AI 请求（一次审计或一次开发执行）。
-message AIRequest {
-  int64 id = 1;
-  // review 或 develop。
-  string type = 2;
-  string repo = 3;
-  string event = 4;
-  string ref = 5;
-  string sha = 6;
-  string trigger = 7;
-  string sender = 8;
-  // queued | active | succeeded | failed | cancelled | skipped
-  string state = 9;
-  // 审计的 PR；没有时为 0。
-  int32 pr_number = 10;
-  // 重跑的是哪个请求；首次请求为 0。
-  int64 rerun_of = 11;
-  int64 created_at = 12;
-  int64 finished_at = 13;
-  string config_error = 14;
-}
-
-// AITask 是 AI 请求在一个平台上的一次执行。
-message AITask {
-  int64 id = 1;
-  int64 request_id = 2;
-  string key = 3;
-  string display_name = 4;
-  // 当前 attempt 实际执行的平台（领取时节点上报的，例如 linux/amd64）；还没有领取时为空。
-  string platform = 5;
-  string agent = 6;
-  // waiting | pending | running | succeeded | failed | timed_out | cancelled | skipped
-  string state = 7;
-  string reason = 8;
-  // 沿用的结果来源任务；没有时为 0。
-  int64 reused_from = 9;
-  int32 attempt_count = 10;
-  // 当前 attempt 的 Runner（没有时为空）。
-  string runner = 11;
-  int64 started_at = 12;
-  int64 finished_at = 13;
-  // 当前 attempt 在 Orca 中的执行关联（PLAN #33.4）；任务还没有 attempt 时为空。
-  AIOrca orca = 14;
-  // 当前 attempt 的进度：连接器心跳上报的阶段（prepare、start、running、finishing）和说明。
-  string stage = 15;
-  string text = 16;
-  // 可以执行这个任务的平台（Runner 平台，至少一个）：一组平台时组内任一平台的节点都可以领取（PLAN #26.1）。
-  repeated string platforms = 17;
-}
-
-// AIOrca 是 AI 任务的一次执行在 Orca 中的关联（PLAN #33.4）：用于恢复、取消和从 Dashboard 定位。
-message AIOrca {
-  string runtime_id = 1;
-  string run_id = 2;
-  string task_id = 3;
-  string dispatch_id = 4;
-  string worktree_name = 5;
-  string worktree_path = 6;
-}
-
-message ListAIRequestsRequest {
-  // owner/name；为空表示全部仓库。
-  string repo = 1;
-  // review、develop；为空表示全部。
-  string type = 2;
-  int32 pr_number = 3;
-  string state = 4;
-  int32 limit = 5;
-}
-
-message ListAIRequestsResponse {
-  repeated AIRequest requests = 1;
-}
-
-message GetAIRequestRequest {
-  int64 id = 1;
-}
-
-message GetAIRequestResponse {
-  AIRequest request = 1;
-  repeated AITask tasks = 2;
-}
-
-message CancelAIRequestRequest {
-  int64 id = 1;
-}
-
-message CancelAIRequestResponse {}
-
-message RerunAIRequestRequest {
-  int64 id = 1;
-  // all、failed（默认）或 task（只重跑 task_id）。
-  string mode = 2;
-  int64 task_id = 3;
-}
-
-message RerunAIRequestResponse {
-  // 新的请求。
-  int64 id = 1;
-}
-
-message GetAITaskLogRequest {
-  int64 task_id = 1;
-  // 0 表示当前的 attempt。
-  int64 attempt_id = 2;
-  int64 offset = 3;
-}
-
-message GetAITaskLogResponse {
-  bytes data = 1;
-  int64 next_offset = 2;
-  bool finished = 3;
 }
 
 // RunnerUpgradeInfo 是一台 Runner 的自升级状态（PLAN #27.12–#27.14）。
@@ -796,23 +615,6 @@ message UnbindAdminRequest {}
 
 message UnbindAdminResponse {}
 
-message TriggerAIReviewRequest {
-  // owner/name
-  string repo = 1;
-  // 分支名、refs/heads/x 或 commit sha；为空时用默认分支。
-  string ref = 2;
-  // 幂等键：同一个 request_id 只创建一个 AI 审计请求。
-  string request_id = 3;
-}
-
-message TriggerAIReviewResponse {
-  reserved 1;
-  reserved "run_id";
-  string sha = 2;
-  // AI 审计请求的 ID（PLAN #30.4）。
-  int64 ai_request_id = 3;
-}
-
 // MergeQueueEntry 是合并队列中的一项（PR 的一次入队）。
 message MergeQueueEntry {
   int64 id = 1;
@@ -880,8 +682,8 @@ message AutoTag {
   int32 tries = 10;
   int64 created_at = 11;
   int64 updated_at = 12;
-  // 认定的 AI 开发工作项（审计关联；没有可信归属时为 0）。
-  int64 work_item_id = 13;
+  reserved 13;
+  reserved "work_item_id";
   // 真实的发布发起者是否是机器人。
   bool sender_is_bot = 14;
   // PR 的目标分支（PLAN #29.4）：只有合入发版分支的才会打 tag。旧记录为空。
@@ -954,94 +756,90 @@ message CheckRunnerUpgradeResponse {
   int32 count = 1;
 }
 
-message SyncAIDevRequest {
-  // owner/name
-  string repo = 1;
-}
-
-message SyncAIDevResponse {
-  // GitHub 上打开的、有 kiln:ready 的 Issue 数；complete 为假表示太多没有读完（没读到的不移出任务池）。
-  int32 listed = 1;
-  bool complete = 2;
-  // 任务池中有变化（加入、移出、内容变了）的 Issue 数。
-  int32 changed = 3;
-  // 同步后可选的 Issue 数（有空闲的开发机时开始选题）。
-  int32 candidates = 4;
-}
-
-message PauseAIDevRequest {
-  string repo = 1;
-  // true 暂停新的领取（已有的工作项照常收尾），false 恢复。
-  bool paused = 2;
-}
-
-message PauseAIDevResponse {}
-
-message ListWorkItemsRequest {
-  // 为空时列出全部仓库。
-  string repo = 1;
-  int32 limit = 2;
-}
-
-// WorkItem 是一个 AI 开发工作项（PLAN #26.8）。
-message WorkItem {
+message AIReviewRun {
   int64 id = 1;
   string repo = 2;
-  string state = 3;
-  repeated int32 issues = 4;
-  int32 pr_number = 5;
-  string branch = 6;
-  string head_sha = 7;
-  int32 fix_rounds = 8;
-  int32 max_fix_rounds = 9;
-  string agent = 10;
-  string reason = 11;
-  int64 created_at = 12;
-  int64 updated_at = 13;
-  // 交付改动了敏感路径、提交说明有关闭关键字等，PR 加了 kiln:hold（不自动入队）。
-  bool hold = 14;
-  // 领取之后有 Issue 的标题或正文被修改过。
-  bool requirements_changed = 15;
-  // 阶段（PLAN #31.3）：design | implement；design_first 表示先设计（有设计阶段）；design_pr 是已合并的设计 PR（没有时为 0）；
-  // impl_round 是实现的轮次；round_fixes 是本阶段、本轮因为审计、CI 没有通过的返修轮数，round_conflicts 是冲突返修的轮数
-  // （两者分开计，上限都是 max_fix_rounds，PLAN #26.11）。
-  string phase = 16;
-  bool design_first = 17;
-  int32 design_pr = 18;
-  int32 impl_round = 19;
-  int32 round_fixes = 20;
-  int32 round_conflicts = 21;
+  string provider = 3;
+  string model = 4;
+  string trigger_source = 5;
+  string sender = 6;
+  int32 pr_number = 7;
+  string head_ref = 8;
+  string head_sha = 9;
+  string base_ref = 10;
+  string base_sha = 11;
+  string rules_commit = 12;
+  string state = 13;
+  string state_reason = 14;
+  string config_error = 15;
+  string verdict = 16;
+  string summary_markdown = 17;
+  string review_url = 18;
+  int64 epoch = 19;
+  int32 attempt_count = 20;
+  int64 created_at = 21;
+  int64 started_at = 22;
+  int64 finished_at = 23;
+  string report_json = 24;
 }
 
-message ListWorkItemsResponse {
-  repeated WorkItem items = 1;
-  // 只列一个仓库时是它的 AI 开发占用（PLAN #26.9 I14：同一个仓库按工作项串行）；列全部仓库时没有。
-  RepoOccupancy occupancy = 2;
+message AIReviewAttempt {
+  int64 id = 1;
+  int32 number = 2;
+  int64 epoch = 3;
+  string phase = 4;
+  string session_id = 5;
+  string session_url = 6;
+  string outcome_reason = 7;
+  string verdict = 8;
+  int64 started_at = 9;
+  int64 finished_at = 10;
 }
 
-// RepoOccupancy 是仓库的 AI 开发占用：占用者是未结束的工作项中编号最小的，它合并或终止之后才开始下一项。
-message RepoOccupancy {
-  // 占用者（没有被占用时为 0）。
-  int64 work_item = 1;
-  // 不能开始新的工作项的原因（占用者、阶段 / 状态、它在等什么）；没有被占用时为空。
+message ListAIReviewsRequest {
+  string repo = 1;
+  string state = 2;
+  int32 limit = 3;
+}
+
+message ListAIReviewsResponse {
+  repeated AIReviewRun runs = 1;
+}
+
+message GetAIReviewRequest {
+  int64 id = 1;
+}
+
+message GetAIReviewResponse {
+  AIReviewRun run = 1;
+  repeated AIReviewAttempt attempts = 2;
+}
+
+message TriggerAIReviewRequest {
+  string repo = 1;
+  int32 pr_number = 2;
+  string ref = 3;
+}
+
+message TriggerAIReviewResponse {
+  AIReviewRun run = 1;
+}
+
+message RerunAIReviewRequest {
+  int64 id = 1;
+}
+
+message RerunAIReviewResponse {
+  AIReviewRun run = 1;
+}
+
+message CancelAIReviewRequest {
+  int64 id = 1;
   string reason = 2;
-  // 排在占用者之后的未结束的工作项（升级前留下的，按编号）。
-  repeated int64 waiting = 3;
 }
 
-message StopWorkItemRequest {
-  int64 id = 1;
+message CancelAIReviewResponse {
+  AIReviewRun run = 1;
 }
 
-message StopWorkItemResponse {}
-
-message RetryWorkItemRequest {
-  int64 id = 1;
-}
-
-// 返修 job 由仓库的执行者随后规划（与返修相同的路径），不在这里返回。
-message RetryWorkItemResponse {
-  reserved 1;
-  reserved "run_id";
-}
 

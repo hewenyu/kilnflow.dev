@@ -39,9 +39,6 @@ func TestRun(t *testing.T) {
 		{name: "drain 配置损坏", args: []string{"drain"}, wantCode: exitError, wantStderr: "config.toml"},
 		{name: "enroll 配置损坏", args: []string{"enroll", "--token", "x"}, wantCode: exitError, wantStderr: "config.toml"},
 		{name: "enroll -h 不读配置", args: []string{"enroll", "-h"}, wantCode: exitOK, wantStderr: "-server"},
-		{name: "toolchain info 不读配置", args: []string{"toolchain", "info"}, wantCode: exitOK, wantStdout: `{"format":1,"version":"`},
-		{name: "toolchain 缺少子命令", args: []string{"toolchain"}, wantCode: exitUsage, wantStderr: "需要子命令"},
-		{name: "toolchain ensure 缺少 --root", args: []string{"toolchain", "ensure"}, wantCode: exitUsage, wantStderr: "需要 --root"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -313,7 +310,7 @@ func TestVersionAndHelp(t *testing.T) {
 	}
 	for _, arg := range []string{"help", "-h", "--help"} {
 		code, stdout, _ := runCmd(arg)
-		if code != exitOK || stdout != usageText() {
+		if code != exitOK || stdout != usage {
 			t.Errorf("%s：%d %q", arg, code, stdout)
 		}
 	}

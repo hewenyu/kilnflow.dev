@@ -1,5 +1,5 @@
 import { CheckCircleFillIcon } from '@primer/octicons-react'
-import { Breadcrumbs, FormControl, Link, Radio, RadioGroup, TextInput } from '@primer/react'
+import { Breadcrumbs, FormControl, Link, TextInput } from '@primer/react'
 import { useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
@@ -24,10 +24,6 @@ const enrollSchema = z.object({
   Token: z.string(),
   Pool: z.string(),
   Name: z.string(),
-  /** ci（kiln-runner）或 ai（AI 执行节点的连接器 kiln-orca）。 */
-  Kind: z.string().default('ci'),
-  /** AI 执行节点的角色：review（审计）或 development（开发）；CI Runner 为空。 */
-  Role: z.string().default(''),
   Created: z.string(),
   Expires: z.string(),
   /** unused、used、expired */
@@ -55,12 +51,6 @@ const schema = z.object({
   Command: z.string(),
 })
 type Data = z.infer<typeof schema>
-
-/** formKind 返回生成令牌表单中的 Runner 类型取值：ci、ai（AI 审计）或 ai-dev（AI 开发）。 */
-export function formKind(kind: string, role: string): string {
-  if (kind !== 'ai') return 'ci'
-  return role === 'development' ? 'ai-dev' : 'ai'
-}
 
 /** TokenLeft 是令牌的剩余有效期：expired 表示已过期（样式按它决定，不看文字），minutes 是剩余的整分钟数。 */
 export interface TokenLeft {
@@ -156,11 +146,6 @@ function Prepare({ data }: { data: Data }) {
           <Trans id="runnerNew.prepDocker" tags={rich} />
         </li>
         <li>{t('runnerNew.prepSecrets')}</li>
-        <li>
-          <Trans id="runnerNew.prepAI" tags={rich} />
-          <Code code="npm install -g @yuebanlaosiji/kilnflow-orca" label={t('runnerNew.copyInstall')} />
-          <Trans id="runnerNew.prepAIAgents" params={{ home: `--home <${t('runnerNew.dataDir')}>` }} tags={rich} />
-        </li>
       </ul>
     </Step>
   )
@@ -186,7 +171,6 @@ function TokenForm({ data }: { data: Data }) {
   const t = useT()
   const f = data.Form
   const general = fieldError(f, '_')
-  const kindErr = fieldError(f, 'kind')
   return (
     <Form action="/runners/token" aria-labelledby="s2">
       <input type="hidden" name="request_id" value={data.RequestID} />
@@ -197,35 +181,6 @@ function TokenForm({ data }: { data: Data }) {
           </Callout>
         )}
         <div className={css.fields}>
-          <RadioGroup name="kind">
-            <RadioGroup.Label>{t('runnerNew.kind')}</RadioGroup.Label>
-            <FormControl>
-              <Radio value="ci" defaultChecked={(fieldValue(f, 'kind') || 'ci') === 'ci'} />
-              <FormControl.Label>{t('runnerKind.ci')}</FormControl.Label>
-              <FormControl.Caption>
-                <Trans id="runnerNew.kindCI" tags={rich} />
-              </FormControl.Caption>
-            </FormControl>
-            <FormControl>
-              <Radio value="ai" defaultChecked={fieldValue(f, 'kind') === 'ai'} />
-              <FormControl.Label>{t('runnerKind.aiReview')}</FormControl.Label>
-              <FormControl.Caption>
-                <Trans id="runnerNew.kindAIReview" tags={rich} />
-              </FormControl.Caption>
-            </FormControl>
-            <FormControl>
-              <Radio value="ai-dev" defaultChecked={fieldValue(f, 'kind') === 'ai-dev'} />
-              <FormControl.Label>{t('runnerKind.aiDev')}</FormControl.Label>
-              <FormControl.Caption>
-                <Trans id="runnerNew.kindAIDev" tags={rich} />
-              </FormControl.Caption>
-            </FormControl>
-            {kindErr && (
-              <RadioGroup.Validation variant="error">
-                <Msg text={kindErr} />
-              </RadioGroup.Validation>
-            )}
-          </RadioGroup>
           <Field
             form={f}
             name="pool"
@@ -286,11 +241,6 @@ function Regen({ data }: { data: Data }) {
       <input type="hidden" name="request_id" value={data.RegenID} />
       <input type="hidden" name="pool" value={fieldValue(data.Form, 'pool')} />
       <input type="hidden" name="name" value={fieldValue(data.Form, 'name')} />
-      <input
-        type="hidden"
-        name="kind"
-        value={data.Reveal ? formKind(data.Reveal.Kind, data.Reveal.Role) : fieldValue(data.Form, 'kind')}
-      />
       <SubmitButton>{t('runnerNew.regenerate')}</SubmitButton>
     </Form>
   )
@@ -303,7 +253,7 @@ function TokenStatus({ data, v, token }: { data: Data; v: Enroll; token: string 
   return (
     <Step n={2} title={t('runnerNew.tokenTitle')} done={v.Status === 'used'}>
       <p className={css.facts}>
-        {runnerKindLabel(v.Kind, v.Role, t)}
+        {runnerKindLabel('ci', t)}
         {v.Pool && (
           <>
             {' · '}
@@ -351,7 +301,7 @@ function TokenStatus({ data, v, token }: { data: Data; v: Enroll; token: string 
 
 function Existing({ r }: { r: RunnerView }) {
   const t = useT()
-  const params = { kind: runnerKindLabel(r.Kind, r.Role, t), conn: connLabel(r, t), name: r.Name }
+  const params = { kind: runnerKindLabel(r.Kind, t), conn: connLabel(r, t), name: r.Name }
   return (
     <Callout tone="warning" title={t('runnerNew.existingTitle', { name: r.Name })} className={css.gapTop}>
       {t(r.Pool ? 'runnerNew.existingFactsPool' : 'runnerNew.existingFacts', { ...params, pool: r.Pool })}
@@ -362,7 +312,6 @@ function Existing({ r }: { r: RunnerView }) {
 
 function Commands({ v, command }: { v: Enroll; command: string }) {
   const t = useT()
-  const ai = v.Kind === 'ai'
   const tags: Tags = { ...rich, m: (c) => <span className="mono">{c}</span> }
   return (
     <Step n={3} title={t('runnerNew.step3')} todo={!command}>
@@ -377,28 +326,12 @@ function Commands({ v, command }: { v: Enroll; command: string }) {
                 <Trans id="runnerNew.cmdEnroll" tags={tags} />
               )}
             </li>
-            {ai ? (
-              <>
-                <li>
-                  <Trans id="runnerNew.cmdDoctorAI" tags={tags} />
-                </li>
-                <li>
-                  <Trans id="runnerNew.cmdServiceAI" tags={tags} />
-                </li>
-                <li>
-                  <Trans id="runnerNew.cmdHomeAI" params={{ home: `--home <${t('runnerNew.dataDir')}>`, example: '--home ~/kiln-orca-dev' }} tags={tags} />
-                </li>
-              </>
-            ) : (
-              <>
-                <li>
-                  <Trans id="runnerNew.cmdDoctor" tags={tags} />
-                </li>
-                <li>
-                  <Trans id="runnerNew.cmdService" tags={tags} />
-                </li>
-              </>
-            )}
+            <li>
+              <Trans id="runnerNew.cmdDoctor" tags={tags} />
+            </li>
+            <li>
+              <Trans id="runnerNew.cmdService" tags={tags} />
+            </li>
           </ul>
           {v.Existing && <Existing r={v.Existing} />}
         </>
@@ -414,7 +347,6 @@ function Commands({ v, command }: { v: Enroll; command: string }) {
 function Online({ v, live }: { v: Enroll; live: boolean }) {
   const t = useT()
   const r = v.Runner
-  const bin = v.Kind === 'ai' ? 'kiln-orca' : 'kiln-runner'
   const online = v.Status === 'used' && r?.Accepting === true
   return (
     <Step n={4} title={t('runnerNew.step4')} done={online}>
@@ -440,7 +372,7 @@ function Online({ v, live }: { v: Enroll; live: boolean }) {
                 </p>
               ) : !r.Revoked && !r.Online ? (
                 <p className={css.p}>
-                  <Trans id="runnerNew.notConnected" params={{ install: `${bin} service install`, run: `${bin} run` }} tags={rich} />
+                  <Trans id="runnerNew.notConnected" params={{ install: 'kiln-runner service install', run: 'kiln-runner run' }} tags={rich} />
                 </p>
               ) : null}
             </>
@@ -454,7 +386,7 @@ function Online({ v, live }: { v: Enroll; live: boolean }) {
         )}
       </div>
       <p className={css.hint}>
-        <Link href={v.Kind === 'ai' ? '/ai/runners' : '/runners'}>{t(v.Kind === 'ai' ? 'runnerNew.viewAIList' : 'runnerNew.viewList')}</Link>
+        <Link href="/runners">{t('runnerNew.viewList')}</Link>
         {live && t('runnerNew.autoRefresh', { seconds: liveSeconds })}
       </p>
     </Step>

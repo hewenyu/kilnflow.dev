@@ -41,7 +41,7 @@ func TestCreateEnrollToken(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			before := time.Now()
-			tok, exp, err := CreateEnrollToken(ctx, db, tc.pool, "", "", 30*time.Minute)
+			tok, exp, err := CreateEnrollToken(ctx, db, tc.pool, 30*time.Minute)
 			if err != nil {
 				t.Fatalf("CreateEnrollToken：%v", err)
 			}
@@ -83,34 +83,8 @@ func (failingExecer) Exec(context.Context, string, ...any) (pgconn.CommandTag, e
 // 写入失败时不返回令牌（没有写入数据库的令牌不能用）。
 func TestCreateEnrollTokenWriteFails(t *testing.T) {
 	t.Parallel()
-	tok, exp, err := CreateEnrollToken(t.Context(), failingExecer{}, "", "", "", time.Minute)
+	tok, exp, err := CreateEnrollToken(t.Context(), failingExecer{}, "", time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "db down") || tok != "" || !exp.IsZero() {
 		t.Fatalf("CreateEnrollToken = %q %v %v，期望出错且不返回令牌", tok, exp, err)
-	}
-}
-
-// 令牌保存 AI 执行节点的角色：AI 为空时是审计；CI 不能有角色；无效的角色不写入。
-func TestCreateEnrollTokenRole(t *testing.T) {
-	t.Parallel()
-	db := store.New(pgtest.Pool(t))
-	ctx := t.Context()
-	for _, tc := range []struct{ kind, role, want string }{
-		{store.RunnerKindCI, "", ""},
-		{store.RunnerKindAI, "", store.RunnerRoleReview},
-		{store.RunnerKindAI, store.RunnerRoleDevelopment, store.RunnerRoleDevelopment},
-	} {
-		tok, _, err := CreateEnrollToken(ctx, db, "", tc.kind, tc.role, time.Minute)
-		if err != nil {
-			t.Fatalf("%s/%s：%v", tc.kind, tc.role, err)
-		}
-		var role string
-		if err := db.QueryRow(ctx, `SELECT role FROM enrollment_tokens WHERE token_hash=$1`, HashEnrollToken(tok)).Scan(&role); err != nil || role != tc.want {
-			t.Errorf("%s/%s：role = %q %v，应为 %q", tc.kind, tc.role, role, err, tc.want)
-		}
-	}
-	for _, tc := range []struct{ kind, role string }{{store.RunnerKindCI, store.RunnerRoleReview}, {store.RunnerKindAI, "admin"}} {
-		if tok, _, err := CreateEnrollToken(ctx, db, "", tc.kind, tc.role, time.Minute); err == nil || tok != "" {
-			t.Errorf("%s/%s 应被拒绝：%q %v", tc.kind, tc.role, tok, err)
-		}
 	}
 }

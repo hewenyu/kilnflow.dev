@@ -134,7 +134,7 @@ func newFixtureWith(t *testing.T, cfg Config) *fixture {
 	return f
 }
 
-var attempt = Attempt{Domain: DomainAI, ID: 7}
+var attempt = Attempt{Domain: Domain("other"), ID: 7}
 
 func key(op string) Key { return Key{Attempt: attempt, Epoch: 3, Op: op} }
 
@@ -1039,7 +1039,7 @@ func TestReconcile(t *testing.T) {
 		calls++
 		return running, fail
 	}
-	if n, err := f.reg.Reconcile(t.Context(), DomainAI, live); n != 0 || err != nil || calls != 0 {
+	if n, err := f.reg.Reconcile(t.Context(), Domain("other"), live); n != 0 || err != nil || calls != 0 {
 		t.Fatalf("没有记录时不应查询：n=%d err=%v calls=%d", n, err, calls)
 	}
 	if _, err := f.reg.Issue(t.Context(), key("op"), f.scope(f.repo, "read"), pass); err != nil {
@@ -1052,12 +1052,12 @@ func TestReconcile(t *testing.T) {
 	tok := f.onlyIssued(t)
 	// 查询失败：不失效
 	fail = errors.New("数据库不可用")
-	if n, err := f.reg.Reconcile(t.Context(), DomainAI, live); n != 0 || !errors.Is(err, fail) {
+	if n, err := f.reg.Reconcile(t.Context(), Domain("other"), live); n != 0 || !errors.Is(err, fail) {
 		t.Fatalf("查询失败时：n=%d err=%v", n, err)
 	}
 	// 仍在执行：不动
 	fail, running = nil, []int64{attempt.ID}
-	if n, err := f.reg.Reconcile(t.Context(), DomainAI, live); n != 0 || err != nil {
+	if n, err := f.reg.Reconcile(t.Context(), Domain("other"), live); n != 0 || err != nil {
 		t.Fatalf("仍在执行时：n=%d err=%v", n, err)
 	}
 	f.wait(t)
@@ -1066,7 +1066,7 @@ func TestReconcile(t *testing.T) {
 	}
 	// 已经结束：失效、吊销，之后不再签发
 	running = nil
-	if n, err := f.reg.Reconcile(t.Context(), DomainAI, live); n != 1 || err != nil {
+	if n, err := f.reg.Reconcile(t.Context(), Domain("other"), live); n != 1 || err != nil {
 		t.Fatalf("已经结束时：n=%d err=%v", n, err)
 	}
 	f.wait(t)
@@ -1076,14 +1076,14 @@ func TestReconcile(t *testing.T) {
 	if _, err := f.reg.Issue(t.Context(), key("op2"), f.scope(f.repo, "read"), pass); !errors.Is(err, ErrClosed) {
 		t.Fatalf("失效后不应再签发：%v", err)
 	}
-	if got := f.reg.holding(DomainAI); len(got) != 0 {
-		t.Errorf("失效后不应再有 AI 的记录：%v", got)
+	if got := f.reg.holding(Domain("other")); len(got) != 0 {
+		t.Errorf("失效后不应再有 other 领域的记录：%v", got)
 	}
 	if got := f.reg.holding(DomainCI); len(got) != 1 || got[0] != other.ID {
 		t.Errorf("另一个领域的记录不应受影响：%v", got)
 	}
 	before := calls
-	if _, err := f.reg.Reconcile(t.Context(), DomainAI, live); err != nil || calls != before {
+	if _, err := f.reg.Reconcile(t.Context(), Domain("other"), live); err != nil || calls != before {
 		t.Errorf("没有记录时不应查询：err=%v calls=%d→%d", err, before, calls)
 	}
 }

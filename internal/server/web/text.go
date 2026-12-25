@@ -97,8 +97,12 @@ const (
 
 // 总览与 CI 运行（总览、运行列表、启动构建、run 和 job 详情、日志）的消息。
 const (
-	msgNavOverview msgID = "nav.overview"
-	msgNavRuns     msgID = "nav.runs"
+	msgNavOverview         msgID = "nav.overview"
+	msgNavRuns             msgID = "nav.runs"
+	msgNavAIReviews        msgID = "nav.aiReviews"
+	msgAIReviewTitle       msgID = "aiReview.pageTitle"
+	msgAIReviewRerunFlash  msgID = "aiReview.rerunFlash"
+	msgAIReviewCancelFlash msgID = "aiReview.cancelFlash"
 
 	msgSetupReposTitle    msgID = "overview.setupReposTitle"
 	msgSetupReposText     msgID = "overview.setupReposText"
@@ -170,13 +174,11 @@ const (
 	msgJobLogNotRun         msgID = "job.logNotRun"
 	msgJobLogNone           msgID = "job.logNone"
 
-	msgLogBadAttempt          msgID = "log.errBadAttempt"
-	msgLogBadOffset           msgID = "log.errBadOffset"
-	msgLogJobNotFound         msgID = "log.errJobNotFound"
-	msgLogJobAttemptNotFound  msgID = "log.errJobAttemptNotFound"
-	msgLogTaskNotFound        msgID = "log.errTaskNotFound"
-	msgLogTaskAttemptNotFound msgID = "log.errTaskAttemptNotFound"
-	msgLogServer              msgID = "log.errServer"
+	msgLogBadAttempt         msgID = "log.errBadAttempt"
+	msgLogBadOffset          msgID = "log.errBadOffset"
+	msgLogJobNotFound        msgID = "log.errJobNotFound"
+	msgLogJobAttemptNotFound msgID = "log.errJobAttemptNotFound"
+	msgLogServer             msgID = "log.errServer"
 )
 
 // CI Runner 与 AI 执行节点（列表、详情、注册、本地缓存、按台升级）的消息。
@@ -185,10 +187,7 @@ const (
 	msgRunnerTitle      msgID = "runner.pageTitle"
 	msgRunnerCacheTitle msgID = "runnerCache.pageTitle"
 	msgRunnerNewTitle   msgID = "runnerNew.pageTitle"
-	msgAIRunnersTitle   msgID = "aiRunners.pageTitle"
-	msgAIRunnerTitle    msgID = "aiRunner.pageTitle"
 	msgRunnerNotFound   msgID = "runner.notFound"
-	msgAIRunnerNotFound msgID = "aiRunner.notFound"
 	msgRunnerOpUnknown  msgID = "runner.opUnknown"
 
 	msgRunnerFilterOnline    msgID = "runnerFilter.online"
@@ -210,9 +209,7 @@ const (
 	msgRunnerOpDeleted        msgID = "runnerOp.deleted"
 	msgRunnerOpRevoked        msgID = "runnerOp.revoked"
 	msgRunnerOpRevokedBusy    msgID = "runnerOp.revokedBusy"
-	msgRunnerOpRevokedBusyAI  msgID = "runnerOp.revokedBusyAI"
 
-	msgRunnerNewErrKind msgID = "runnerNew.errKind"
 	msgRunnerNewErrPool msgID = "runnerNew.errPool"
 	msgRunnerNewErrName msgID = "runnerNew.errName"
 
@@ -230,7 +227,6 @@ const (
 	msgUpgradeCheckFailedRef  msgID = "runnerUpgrade.checkFailedRef"
 	msgUpgradeRunnerMissing   msgID = "runnerUpgrade.runnerMissing"
 
-	msgUpgradeReasonAINode        msgID = "upgradeReason.aiNode"
 	msgUpgradeReasonRevoked       msgID = "upgradeReason.revoked"
 	msgUpgradeReasonUnsupported   msgID = "upgradeReason.unsupported"
 	msgUpgradeReasonNoLauncher    msgID = "upgradeReason.noLauncher"
@@ -258,63 +254,7 @@ const (
 )
 
 // AI 审计请求与任务、AI 开发工作项的消息。
-const (
-	msgAIRequestsTitle      msgID = "aiRequests.pageTitle"
-	msgAITypeReview         msgID = "aiType.review"
-	msgAITypeDevelop        msgID = "aiType.develop"
-	msgAIReqStateQueued     msgID = "aiRequestState.queued"
-	msgAIReqStateActive     msgID = "aiRequestState.active"
-	msgAIReqStateSucceeded  msgID = "aiRequestState.succeeded"
-	msgAIReqStateFailed     msgID = "aiRequestState.failed"
-	msgAIReqStateCancelled  msgID = "aiRequestState.cancelled"
-	msgAIReqStateSkipped    msgID = "aiRequestState.skipped"
-	msgAIRequestTitleReview msgID = "aiRequest.pageTitleReview"
-	msgAIRequestTitleDev    msgID = "aiRequest.pageTitleDevelop"
-	msgAIRequestCancelled   msgID = "aiRequest.cancelRequested"
-	msgAIRequestRerun       msgID = "aiRequest.rerunCreated"
-	msgAITaskTitleReview    msgID = "aiTask.pageTitleReview"
-	msgAITaskTitleDev       msgID = "aiTask.pageTitleDevelop"
-	msgAITaskNotFound       msgID = "aiTask.notFound"
-	msgAITaskRerunNotFound  msgID = "aiTask.rerunNotFound"
-	msgAITaskAttemptInvalid msgID = "aiTask.attemptInvalid"
-	msgAITaskAttemptMissing msgID = "aiTask.attemptMissing"
-	msgAITaskLogPurged      msgID = "aiTask.logPurged"
-	msgAITaskLogNoOutput    msgID = "aiTask.logNoOutput"
-	msgAITaskLogReused      msgID = "aiTask.logReused"
-	msgAITaskLogSkipped     msgID = "aiTask.logSkipped"
-	msgAITaskLogNotRun      msgID = "aiTask.logNotRun"
-
-	msgAIDevTitle          msgID = "aiDev.pageTitle"
-	msgAIDevTitleRepo      msgID = "aiDev.pageTitleRepo"
-	msgAIDevRepoNotFound   msgID = "aiDev.repoNotFound"
-	msgAIDevItemTitle      msgID = "aiDevItem.pageTitle"
-	msgAIDevItemNotFound   msgID = "aiDevItem.notFound"
-	msgAIDevSyncNoRepo     msgID = "aiDev.syncNoRepo"
-	msgAIDevSyncFailed     msgID = "aiDev.syncFailed"
-	msgAIDevSyncFailedRef  msgID = "aiDev.syncFailedRef"
-	msgAIDevSynced         msgID = "aiDev.synced"
-	msgAIDevSyncedPartial  msgID = "aiDev.syncedPartial"
-	msgAIDevPauseNoRepo    msgID = "aiDev.pauseNoRepo"
-	msgAIDevResumeNoRepo   msgID = "aiDev.resumeNoRepo"
-	msgAIDevPauseFailed    msgID = "aiDev.pauseFailed"
-	msgAIDevPauseFailedRef msgID = "aiDev.pauseFailedRef"
-	msgAIDevResumeFailed   msgID = "aiDev.resumeFailed"
-	msgAIDevResumeFailRef  msgID = "aiDev.resumeFailedRef"
-	msgAIDevPaused         msgID = "aiDev.paused"
-	msgAIDevResumed        msgID = "aiDev.resumed"
-	msgAIDevStopBadID      msgID = "aiDev.stopBadID"
-	msgAIDevRetryBadID     msgID = "aiDev.retryBadID"
-	msgAIDevStopFailed     msgID = "aiDev.stopFailed"
-	msgAIDevStopFailedRef  msgID = "aiDev.stopFailedRef"
-	msgAIDevRetryFailed    msgID = "aiDev.retryFailed"
-	msgAIDevRetryFailedRef msgID = "aiDev.retryFailedRef"
-	msgAIDevStopped        msgID = "aiDev.stopped"
-	msgAIDevRetried        msgID = "aiDev.retried"
-	msgAIDevItemMissing    msgID = "aiDev.itemMissing"
-	msgAIDevRepoMissing    msgID = "aiDev.repoMissing"
-	msgAIDevNotRetryable   msgID = "aiDev.notRetryable"
-	msgAIDevFinished       msgID = "aiDev.finished"
-)
+const ()
 
 // 合并队列与自动打 tag 的消息（页面标题、操作后的提示、队列项的状态和原因、自动打 tag 的原因，见 merge_queue_text.go）。
 const (
@@ -398,18 +338,6 @@ const (
 	msgATReasonNotTagBranch    msgID = "autoTagReason.notTagBranch"
 	msgATReasonNotDefault      msgID = "autoTagReason.notDefaultBranch"
 	msgATReasonSkipLabel       msgID = "autoTagReason.skipLabel"
-	msgATReasonDesignPR        msgID = "autoTagReason.designPR"
-	msgATReasonOriginChecking  msgID = "autoTagReason.originChecking"
-	msgATReasonOriginUnconfirm msgID = "autoTagReason.originUnconfirmed"
-	msgATReasonOriginPending   msgID = "autoTagReason.originPending"
-	msgATReasonOriginHead      msgID = "autoTagReason.originHeadMismatch"
-	msgATReasonOriginBase      msgID = "autoTagReason.originBaseMismatch"
-	msgATReasonOriginStopped   msgID = "autoTagReason.originStopped"
-	msgATReasonOriginNoChange  msgID = "autoTagReason.originNoChange"
-	msgATReasonOriginNoRecord  msgID = "autoTagReason.originNoRecord"
-	msgATReasonBotSender       msgID = "autoTagReason.botSender"
-	msgATReasonUnknownSender   msgID = "autoTagReason.unknownSender"
-	msgATReasonBotUnauthorized msgID = "autoTagReason.botUnauthorized"
 	msgATReasonAlreadyTagged   msgID = "autoTagReason.alreadyTagged"
 	msgATReasonVersionOrder    msgID = "autoTagReason.versionOrder"
 	msgATReasonVersionOverflow msgID = "autoTagReason.versionOverflow"
@@ -578,9 +506,6 @@ const (
 	msgActNpmSet                 msgID = "activity.npmSet"
 	msgActNpmDelete              msgID = "activity.npmDelete"
 	msgActConfigOther            msgID = "activity.configOther"
-	msgActAIReview               msgID = "activity.aiReviewTrigger"
-	msgActAICancel               msgID = "activity.aiRequestCancel"
-	msgActAIRerun                msgID = "activity.aiRequestRerun"
 )
 
 // 消息的参数名（同一个参数名在各条消息中的含义相同）。
@@ -696,8 +621,12 @@ var messages = map[msgID]msgSpec{
 	msgAccountBound:   {params: map[string]paramKind{argLogin: paramString}, flash: true},
 	msgAccountUnbound: {flash: true},
 
-	msgActionInternal:  {params: map[string]paramKind{argRef: paramString}},
-	msgAPIUnauthorized: {},
+	msgActionInternal:      {params: map[string]paramKind{argRef: paramString}},
+	msgNavAIReviews:        {},
+	msgAIReviewTitle:       {params: map[string]paramKind{argID: paramInt}},
+	msgAIReviewRerunFlash:  {params: map[string]paramKind{argID: paramInt}, flash: true},
+	msgAIReviewCancelFlash: {flash: true},
+	msgAPIUnauthorized:     {},
 
 	msgNavOverview: {}, msgNavRuns: {},
 	msgSetupReposTitle: {}, msgSetupReposText: {}, msgSetupReposAction: {},
@@ -757,18 +686,14 @@ var messages = map[msgID]msgSpec{
 	msgJobLogNone:           {},
 
 	msgLogBadAttempt: {}, msgLogBadOffset: {},
-	msgLogJobNotFound:         {params: map[string]paramKind{argID: paramInt}},
-	msgLogJobAttemptNotFound:  {params: map[string]paramKind{argID: paramInt, argAttempt: paramInt}},
-	msgLogTaskNotFound:        {params: map[string]paramKind{argID: paramInt}},
-	msgLogTaskAttemptNotFound: {params: map[string]paramKind{argID: paramInt, argAttempt: paramInt}},
-	msgLogServer:              {params: map[string]paramKind{argRef: paramString}},
+	msgLogJobNotFound:        {params: map[string]paramKind{argID: paramInt}},
+	msgLogJobAttemptNotFound: {params: map[string]paramKind{argID: paramInt, argAttempt: paramInt}},
+	msgLogServer:             {params: map[string]paramKind{argRef: paramString}},
 
-	msgRunnersTitle: {}, msgRunnerNewTitle: {}, msgAIRunnersTitle: {},
+	msgRunnersTitle: {}, msgRunnerNewTitle: {},
 	msgRunnerTitle:        {params: map[string]paramKind{argName: paramString}},
 	msgRunnerCacheTitle:   {params: map[string]paramKind{argName: paramString}},
-	msgAIRunnerTitle:      {params: map[string]paramKind{argName: paramString}},
 	msgRunnerNotFound:     {params: map[string]paramKind{argName: paramString}},
-	msgAIRunnerNotFound:   {params: map[string]paramKind{argName: paramString}},
 	msgRunnerOpUnknown:    {},
 	msgRunnerFilterOnline: {}, msgRunnerFilterAccepting: {}, msgRunnerFilterPaused: {},
 	msgRunnerFilterBusy: {}, msgRunnerFilterOffline: {}, msgRunnerFilterRevoked: {},
@@ -785,9 +710,8 @@ var messages = map[msgID]msgSpec{
 	msgRunnerOpDeleted:        {params: map[string]paramKind{argName: paramString}, flash: true},
 	msgRunnerOpRevoked:        {params: map[string]paramKind{argName: paramString}, flash: true},
 	msgRunnerOpRevokedBusy:    {params: map[string]paramKind{argName: paramString, argCount: paramInt, argLease: paramInt}, flash: true},
-	msgRunnerOpRevokedBusyAI:  {params: map[string]paramKind{argName: paramString, argCount: paramInt, argLease: paramInt}, flash: true},
 
-	msgRunnerNewErrKind: {}, msgRunnerNewErrPool: {}, msgRunnerNewErrName: {},
+	msgRunnerNewErrPool: {}, msgRunnerNewErrName: {},
 
 	msgUpgradeOpUnknown:       {},
 	msgUpgradeRequested:       {params: map[string]paramKind{argName: paramString, argVersion: paramString}, flash: true},
@@ -804,7 +728,6 @@ var messages = map[msgID]msgSpec{
 	msgUpgradeRunnerMissing:   {params: map[string]paramKind{argName: paramString}, flash: true},
 
 	// 不能升级的原因：页面数据中显示，也作为升级操作被拒绝后的提示（flash）
-	msgUpgradeReasonAINode:        {flash: true},
 	msgUpgradeReasonRevoked:       {flash: true},
 	msgUpgradeReasonUnsupported:   {params: map[string]paramKind{argProgram: paramString}, flash: true},
 	msgUpgradeReasonNoLauncher:    {params: map[string]paramKind{argProgram: paramString}, flash: true},
@@ -829,53 +752,6 @@ var messages = map[msgID]msgSpec{
 	msgCacheNoteBusy:       {params: map[string]paramKind{argName: paramString, argCount: paramInt}},
 	msgCacheNoteSharedKept: {},
 	msgCacheNoteUnknown:    {params: map[string]paramKind{argCode: paramString}},
-
-	msgAIRequestsTitle: {}, msgAITypeReview: {}, msgAITypeDevelop: {},
-	msgAIReqStateQueued: {}, msgAIReqStateActive: {}, msgAIReqStateSucceeded: {}, msgAIReqStateFailed: {},
-	msgAIReqStateCancelled: {}, msgAIReqStateSkipped: {},
-	msgAIRequestTitleReview: {params: map[string]paramKind{argID: paramInt}},
-	msgAIRequestTitleDev:    {params: map[string]paramKind{argID: paramInt}},
-	msgAIRequestCancelled:   {flash: true},
-	msgAIRequestRerun:       {params: map[string]paramKind{argID: paramInt, argFrom: paramInt}, flash: true},
-	msgAITaskTitleReview:    {params: map[string]paramKind{argName: paramString, argID: paramInt}},
-	msgAITaskTitleDev:       {params: map[string]paramKind{argName: paramString, argID: paramInt}},
-	msgAITaskNotFound:       {params: map[string]paramKind{argValue: paramString}},
-	msgAITaskRerunNotFound:  {params: map[string]paramKind{argID: paramInt}},
-	msgAITaskAttemptInvalid: {params: map[string]paramKind{argValue: paramString}},
-	msgAITaskAttemptMissing: {params: map[string]paramKind{argAttempt: paramInt}},
-	msgAITaskLogPurged:      {}, msgAITaskLogNoOutput: {}, msgAITaskLogSkipped: {}, msgAITaskLogNotRun: {},
-	msgAITaskLogReused: {params: map[string]paramKind{argTask: paramInt}},
-
-	msgAIDevTitle:          {},
-	msgAIDevTitleRepo:      {params: map[string]paramKind{argRepo: paramString}},
-	msgAIDevRepoNotFound:   {params: map[string]paramKind{argRepo: paramString}},
-	msgAIDevItemTitle:      {params: map[string]paramKind{argID: paramInt, argRepo: paramString}},
-	msgAIDevItemNotFound:   {params: map[string]paramKind{argID: paramInt}},
-	msgAIDevSyncNoRepo:     {flash: true},
-	msgAIDevSyncFailed:     {params: map[string]paramKind{argRepo: paramString, argReason: paramString}, flash: true},
-	msgAIDevSyncFailedRef:  {params: map[string]paramKind{argRepo: paramString, argRef: paramString}, flash: true},
-	msgAIDevSynced:         {params: map[string]paramKind{argRepo: paramString, argCount: paramInt, argLabel: paramString, argChanged: paramInt, argCandidates: paramInt}, flash: true},
-	msgAIDevSyncedPartial:  {params: map[string]paramKind{argRepo: paramString, argCount: paramInt, argLabel: paramString, argChanged: paramInt, argCandidates: paramInt}, flash: true},
-	msgAIDevPauseNoRepo:    {flash: true},
-	msgAIDevResumeNoRepo:   {flash: true},
-	msgAIDevPauseFailed:    {params: map[string]paramKind{argRepo: paramString, argReason: paramString}, flash: true},
-	msgAIDevPauseFailedRef: {params: map[string]paramKind{argRepo: paramString, argRef: paramString}, flash: true},
-	msgAIDevResumeFailed:   {params: map[string]paramKind{argRepo: paramString, argReason: paramString}, flash: true},
-	msgAIDevResumeFailRef:  {params: map[string]paramKind{argRepo: paramString, argRef: paramString}, flash: true},
-	msgAIDevPaused:         {params: map[string]paramKind{argRepo: paramString}, flash: true},
-	msgAIDevResumed:        {params: map[string]paramKind{argRepo: paramString}, flash: true},
-	msgAIDevStopBadID:      {flash: true},
-	msgAIDevRetryBadID:     {flash: true},
-	msgAIDevStopFailed:     {params: map[string]paramKind{argID: paramInt, argReason: paramString}, flash: true},
-	msgAIDevStopFailedRef:  {params: map[string]paramKind{argID: paramInt, argRef: paramString}, flash: true},
-	msgAIDevRetryFailed:    {params: map[string]paramKind{argID: paramInt, argReason: paramString}, flash: true},
-	msgAIDevRetryFailedRef: {params: map[string]paramKind{argID: paramInt, argRef: paramString}, flash: true},
-	msgAIDevStopped:        {params: map[string]paramKind{argID: paramInt}, flash: true},
-	msgAIDevRetried:        {params: map[string]paramKind{argID: paramInt}, flash: true},
-	msgAIDevItemMissing:    {params: map[string]paramKind{argID: paramInt}, flash: true},
-	msgAIDevRepoMissing:    {params: map[string]paramKind{argRepo: paramString}, flash: true},
-	msgAIDevNotRetryable:   {params: map[string]paramKind{argID: paramInt}, flash: true},
-	msgAIDevFinished:       {params: map[string]paramKind{argID: paramInt}, flash: true},
 
 	msgMQTitle:        {},
 	msgMQTitleRepo:    {params: map[string]paramKind{argRepo: paramString}},
@@ -950,7 +826,7 @@ var messages = map[msgID]msgSpec{
 	msgMQReasonRepoInactive:  {},
 	msgMQReasonMergedOutside: {},
 
-	msgATReasonRepoInactive: {}, msgATReasonOriginPending: {}, msgATReasonUnknownSender: {}, msgATReasonBotUnauthorized: {},
+	msgATReasonRepoInactive:    {},
 	msgATReasonAlreadyTagged:   {},
 	msgATReasonRetrying:        {params: map[string]paramKind{argDetail: paramString}},
 	msgATReasonConfigError:     {params: map[string]paramKind{argDetail: paramString}},
@@ -959,15 +835,6 @@ var messages = map[msgID]msgSpec{
 	msgATReasonNotTagBranch:    {params: map[string]paramKind{argBranch: paramString, argRelease: paramString}},
 	msgATReasonNotDefault:      {params: map[string]paramKind{argBranch: paramString, argRelease: paramString}},
 	msgATReasonSkipLabel:       {params: map[string]paramKind{argLabel: paramString}},
-	msgATReasonDesignPR:        {params: map[string]paramKind{argItem: paramInt}},
-	msgATReasonOriginChecking:  {params: map[string]paramKind{argItem: paramInt}},
-	msgATReasonOriginUnconfirm: {params: map[string]paramKind{argItem: paramInt}},
-	msgATReasonOriginHead:      {params: map[string]paramKind{argItem: paramInt}},
-	msgATReasonOriginBase:      {params: map[string]paramKind{argItem: paramInt}},
-	msgATReasonOriginStopped:   {params: map[string]paramKind{argItem: paramInt}},
-	msgATReasonOriginNoChange:  {params: map[string]paramKind{argItem: paramInt}},
-	msgATReasonOriginNoRecord:  {params: map[string]paramKind{argItem: paramInt}},
-	msgATReasonBotSender:       {params: map[string]paramKind{argLogin: paramString}},
 	msgATReasonVersionOrder:    {params: map[string]paramKind{argTag: paramString}},
 	msgATReasonVersionOverflow: {params: map[string]paramKind{argTag: paramString}},
 	msgATReasonTagOccupied:     {params: map[string]paramKind{argTag: paramString, argSHA: paramString}},
@@ -1132,9 +999,6 @@ var messages = map[msgID]msgSpec{
 	msgActNpmSet:                 {params: map[string]paramKind{argAccount: paramString, argScope: paramString}},
 	msgActNpmDelete:              {params: map[string]paramKind{argAccount: paramString}},
 	msgActConfigOther:            {params: map[string]paramKind{argOp: paramString}},
-	msgActAIReview:               {params: map[string]paramKind{argID: paramInt, argRepo: paramString, argGitRef: paramString}},
-	msgActAICancel:               {params: map[string]paramKind{argID: paramInt}},
-	msgActAIRerun:                {params: map[string]paramKind{argID: paramInt, argRequest: paramInt}},
 }
 
 // uiText 是页面数据中的一段文字：消息（id 加参数，前端按当前语言显示），或原样显示的文字（raw）。零值是空串。

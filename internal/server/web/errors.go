@@ -132,22 +132,16 @@ func (d *Dashboard) adminPageError(w http.ResponseWriter, r *http.Request, err e
 	d.serverError(w, r, err)
 }
 
-// logSubject 是日志接口读取的对象：CI 的 job 或 AI 任务（找不到时的说明不同）。
+// logSubject 是日志接口读取的对象：CI 的 job。
 type logSubject int
 
 const (
 	logOfJob logSubject = iota + 1
-	logOfAITask
 )
 
 // notFound 返回找不到对象（attempt 为 0）或指定的 attempt 时的消息。
 func (s logSubject) notFound(id, attempt int64) uiText {
-	switch {
-	case s == logOfAITask && attempt != 0:
-		return message(msgLogTaskAttemptNotFound, intArg(argID, id), intArg(argAttempt, attempt))
-	case s == logOfAITask:
-		return message(msgLogTaskNotFound, intArg(argID, id))
-	case attempt != 0:
+	if attempt != 0 {
 		return message(msgLogJobAttemptNotFound, intArg(argID, id), intArg(argAttempt, attempt))
 	}
 	return message(msgLogJobNotFound, intArg(argID, id))

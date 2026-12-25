@@ -165,7 +165,7 @@ func (a *app) showRunnerUpgrade(ctx context.Context) func(apiv1connect.AdminServ
 		fmt.Fprintln(a.stdout)
 		rows := make([][]string, 0, len(runners.Msg.Runners))
 		for _, r := range runners.Msg.Runners {
-			rows = append(rows, upgradeRow(r.Name, kindText(runnerKindCI), r.Version, r.GetUpgrade()))
+			rows = append(rows, upgradeRow(r.Name, "CI", r.Version, r.GetUpgrade()))
 		}
 		a.table("名称\t类型\t版本\t最新版本\t升级\t说明", rows)
 		return nil

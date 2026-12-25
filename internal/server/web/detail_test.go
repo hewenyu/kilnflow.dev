@@ -738,20 +738,6 @@ func TestJobStages(t *testing.T) {
 	}
 }
 
-// AI 审计发布的 PR review 的链接与页面上其他指向 GitHub 的链接规则相同：只在使用 github.com 时生成
-// （原来固定指向 github.com，GitHub API 是其他地址时链接是错的）。
-func TestPRReviewURL(t *testing.T) {
-	t.Parallel()
-	d, _, _ := testDashboard(t, "")
-	if got := prReviewURL(d.githubWeb(), "acme/kiln", 74, 3123456789); got != "https://github.com/acme/kiln/pull/74#pullrequestreview-3123456789" {
-		t.Errorf("github.com：%q", got)
-	}
-	d.cfg.GitHubAPIURL = "https://ghe.example.com/api/v3"
-	if got := prReviewURL(d.githubWeb(), "acme/kiln", 74, 1); got != "" {
-		t.Errorf("其他 GitHub API 地址时不应生成链接：%q", got)
-	}
-}
-
 func TestOverviewStatsRate(t *testing.T) {
 	for _, c := range []struct {
 		s    overviewStats

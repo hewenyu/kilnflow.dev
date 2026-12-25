@@ -9,10 +9,8 @@ import missingFixture from '../../dev/fixtures/runner_new.missing.json'
 import revealFixture from '../../dev/fixtures/runner_new.reveal.json'
 import shownFixture from '../../dev/fixtures/runner_new.shown.json'
 import usedFixture from '../../dev/fixtures/runner_new.used.json'
-import aiFixture from '../../dev/fixtures/runner_new.ai.json'
-import aiDevFixture from '../../dev/fixtures/runner_new.aidev.json'
 import { chineseLeft, envelope, renderPage, switchLocale, tFor } from '../test/render'
-import { expiresText, formKind, tokenLeft } from './runner_new'
+import { expiresText, tokenLeft } from './runner_new'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -22,67 +20,6 @@ afterEach(() => {
 const token = 'kiln_enroll_7Hq2xV9pLmN4cR8sT1wY6zB3'
 
 describe('注册新的 Runner', () => {
-  it('表单可以选择 CI Runner、AI 审计节点或 AI 开发节点，默认 CI', () => {
-    renderPage(envelope(fixture), '/runners/new')
-    expect(screen.getByRole('radio', { name: 'CI Runner' })).toBeChecked()
-    for (const [name, value] of [
-      ['AI 审计节点', 'ai'],
-      ['AI 开发节点', 'ai-dev'],
-    ]) {
-      const r = screen.getByRole('radio', { name })
-      expect(r).not.toBeChecked()
-      expect(r).toHaveAttribute('name', 'kind')
-      expect(r).toHaveAttribute('value', value)
-    }
-  })
-
-  it('AI 开发节点的令牌：展示角色，重新生成时沿用开发角色', () => {
-    vi.useFakeTimers({ now: Date.parse('2026-11-05T05:30:00-08:00'), shouldAdvanceTime: true })
-    renderPage(envelope(aiDevFixture), '/runners/enroll/3f1c2a9b8e7d6c5b4a39281706f5e4d3')
-    expect(screen.getByText(/AI 开发节点 · pool/)).toBeInTheDocument()
-    expect(screen.getByText(new RegExp(`kiln-orca enroll --server https://kiln.example.com --token ${token}`))).toBeInTheDocument()
-  })
-
-  it('AI 开发节点的令牌已经显示过：重新生成的表单沿用开发角色', () => {
-    vi.useFakeTimers({ now: Date.parse('2026-11-05T05:30:00-08:00'), shouldAdvanceTime: true })
-    const shown = structuredClone(aiDevFixture)
-    shown.Data.Reveal.Token = ''
-    shown.Data.Command = ''
-    renderPage(envelope(shown), '/runners/enroll/3f1c2a9b8e7d6c5b4a39281706f5e4d3')
-    expect(screen.getByRole('button', { name: '重新生成令牌' })).toBeInTheDocument()
-    expect(document.querySelector('form[action="/runners/token"] input[name="kind"]')).toHaveValue('ai-dev')
-  })
-
-  it('formKind 把类型和角色换回表单的取值', () => {
-    expect(formKind('ci', '')).toBe('ci')
-    expect(formKind('ai', 'review')).toBe('ai')
-    expect(formKind('ai', '')).toBe('ai')
-    expect(formKind('ai', 'development')).toBe('ai-dev')
-  })
-
-  it('AI 执行节点的令牌给出 kiln-orca 的命令和说明', () => {
-    vi.useFakeTimers({ now: Date.parse('2026-11-05T05:30:00-08:00'), shouldAdvanceTime: true })
-    renderPage(envelope(aiFixture), '/runners/enroll/3f1c2a9b8e7d6c5b4a39281706f5e4d3')
-    expect(screen.getByText(new RegExp(`kiln-orca enroll --server https://kiln.example.com --token ${token}`))).toBeInTheDocument()
-    expect(screen.getByText(/AI 审计节点 · pool/)).toBeInTheDocument()
-    expect(screen.getByText(/检查注册、与 Server 的连接、Orca、Agent、git 和 Docker/)).toBeInTheDocument()
-    expect(screen.getByText('kiln-orca run')).toBeInTheDocument()
-    // 第一步：用 npm 安装连接器；同一台机器的第二个节点用 --home
-    expect(screen.getByText('npm install -g @yuebanlaosiji/kilnflow-orca')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '复制安装命令' })).toBeInTheDocument()
-    expect(screen.getByText('--home ~/kiln-orca-dev')).toBeInTheDocument()
-    expect(screen.queryByText(/herdr|kiln-ai-runner/i)).not.toBeInTheDocument()
-  })
-
-  it('AI 执行节点已注册但没有连接时，提示用 kiln-orca 启动服务', () => {
-    const used = structuredClone(usedFixture)
-    const r = used.Data.Reveal.Runner
-    Object.assign(used.Data.Reveal, { Kind: 'ai', Role: 'review', Runner: { ...r, Online: false, Accepting: false, ConnLabel: '离线' } })
-    renderPage(envelope(used), '/runners/enroll/x')
-    expect(screen.getByText('kiln-orca service install')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '在 AI 执行节点列表中查看' })).toHaveAttribute('href', '/ai/runners')
-  })
-
   it('第一步说明准备工作，第二步是生成令牌的表单', () => {
     renderPage(envelope(fixture), '/runners/new')
     expect(screen.getByText('curl -fsS https://kiln.example.com/healthz')).toBeInTheDocument()
@@ -205,7 +142,6 @@ describe('注册新的 Runner', () => {
     expect(screen.getByRole('heading', { name: 'Register a new runner', level: 1 })).toBeInTheDocument()
     expect(screen.getByText('No token was generated')).toBeInTheDocument()
     expect(screen.getByText(/A pool may contain only letters, digits/)).toBeInTheDocument()
-    expect(screen.getByRole('radio', { name: 'AI development runner' })).toHaveAttribute('value', 'ai-dev')
     expect(screen.getByRole('button', { name: 'Generate registration token' })).toBeInTheDocument()
     expect(screen.queryByText(/只能包含|生成注册令牌|准备机器/)).not.toBeInTheDocument()
     expect(chineseLeft(document.body)).toEqual([])
@@ -213,23 +149,20 @@ describe('注册新的 Runner', () => {
 
   it('英文：一次性展示页、命令说明和上线状态没有残留的中文界面文字', () => {
     vi.useFakeTimers({ now: Date.parse('2026-11-05T05:30:00-08:00'), shouldAdvanceTime: true })
-    renderPage(envelope(aiFixture), '/runners/enroll/3f1c2a9b8e7d6c5b4a39281706f5e4d3', { locale: 'en' })
+    renderPage(envelope(revealFixture), '/runners/enroll/3f1c2a9b8e7d6c5b4a39281706f5e4d3', { locale: 'en' })
     expect(screen.getByText('The token is shown only this once')).toBeInTheDocument()
-    expect(screen.getByText(/^AI review runner · pool/)).toBeInTheDocument()
     expect(chineseLeft(document.body)).toEqual([])
     renderPage(envelope(usedFixture), '/runners/enroll/x', { locale: 'en' })
     expect(screen.getByText('Online and ready for jobs.')).toBeInTheDocument()
   })
 
-  it('表单填写到一半时切换语言：输入和选择保留，文字立即切换', async () => {
+  it('表单填写到一半时切换语言：输入保留，文字立即切换', async () => {
     renderPage(envelope(fixture), '/runners/new')
     const name = screen.getByRole('textbox', { name: 'Runner 名称（可选）' })
     await userEvent.type(name, 'mini-09')
-    await userEvent.click(screen.getByRole('radio', { name: 'AI 审计节点' }))
     await switchLocale('English')
     expect(screen.getByRole('textbox', { name: 'Runner name (optional)' })).toBe(name)
     expect(name).toHaveValue('mini-09')
-    expect(screen.getByRole('radio', { name: 'AI review runner' })).toBeChecked()
     expect(screen.getByRole('button', { name: 'Generate registration token' })).toBeInTheDocument()
   })
 })

@@ -18,7 +18,7 @@ import (
 	"time"
 
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/review"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
@@ -59,8 +59,6 @@ type Deps struct {
 	// GitHub 没有配置 GitHub App 时为 nil，此时 webhook 返回 503，对账和刷新仓库不执行。
 	GitHub  *gh.Client
 	Planner *planner.Planner
-	// Reviews 规划、重跑和取消 AI 审计（PLAN #30.6）；为 nil 时不处理 AI 审计。
-	Reviews *review.Reviews
 	// Outbox 在记下 PR 规划完成的事务中提名自动入队。
 	Outbox *outbox.Writer
 	// Engine 用于取消被删除分支和已关闭 PR 的 run。
@@ -73,36 +71,16 @@ type Deps struct {
 	MergeQueue MergeQueue
 	// AutoTag 记下合并进默认分支的 commit（PLAN #29.4）；为 nil 时不记录。
 	AutoTag AutoTag
-	// AIDev 处理 AI 开发的 Issue 和 PR 事件（PLAN #26.11）；为 nil 时不处理。
-	AIDev AIDev
-	// CloudReview 接收 PR 事件的只读影子通知（Milestone A 演练，默认 nil）；失败不阻断现有规划。
-	CloudReview CloudReviewObserver
+	// Reviews 接入云端 AI 审计规划、取消和重跑。
+	Reviews Reviews
 }
 
-type CloudReviewObserver interface {
-	ObservePullRequest(ctx context.Context, repo *store.Repo, pr int, headRef, headSHA, baseRef, baseSHA string, closed bool)
-}
-
-// AIDev 是 ingest 用到的 AI 开发操作（*aidev.Service，经 server 适配）。
-type AIDev interface {
-	// IssueEvent 处理 issues 事件（action、Issue 编号和内容、变化的 label、发送者），返回处理结果的说明。
-	IssueEvent(ctx context.Context, repoID int64, ev IssueEvent) (string, error)
-	// PullClosed 处理工作项的 PR 被关闭（merged 为真表示合并，mergeSHA 是合并得到的 commit），返回处理结果的说明。headRef
-	// 是 PR 的来源分支（fork 来的 PR 为空），headSHA 是合并时 PR 的 head（没有合并时为空）。
-	PullClosed(ctx context.Context, repoID int64, pr int, headRef, headSHA string, merged bool, mergeSHA, sender string) (string, error)
-	// PullHead 记下工作项的 PR 的新 head。
-	PullHead(ctx context.Context, repoID int64, pr int, head string) error
-}
-
-// IssueEvent 是一个 issues 事件中 AI 开发需要的内容：Issue 的当前内容（任务池按它更新）、变化的 label、发送者。
-type IssueEvent struct {
-	Action, Title, Body, Label, Sender string
-	Number                             int
-	Open                               bool
-	Labels                             []string
-	URL                                string
-	UpdatedAt                          time.Time
-	FromSelf                           bool
+type Reviews interface {
+	PlanPullRequest(ctx context.Context, ev ai.PullRequestEvent) (*ai.Run, error)
+	CancelPullRequest(ctx context.Context, repoID int64, pr int, reason string) error
+	GetRun(ctx context.Context, id int64) (*ai.Run, error)
+	Rerun(ctx context.Context, req ai.RerunRequest) (*ai.Run, error)
+	TerminalRunsOnSHA(ctx context.Context, repoID int64, sha string) ([]int64, error)
 }
 
 // AutoTag 是 ingest 用到的自动打 tag 操作（*autotag.Service）。
@@ -122,20 +100,18 @@ type MergeQueue interface {
 
 // Ingester 接收 webhook、处理事件，执行显式的刷新仓库和补对账，以及（开启时）周期对账。
 type Ingester struct {
-	cfg         Config
-	db          *store.DB
-	gh          *gh.Client
-	planner     *planner.Planner
-	reviews     *review.Reviews
-	outbox      *outbox.Writer
-	engine      *engine.Engine
-	hub         *notify.Hub
-	log         *slog.Logger
-	isSelf      func(login string) bool
-	queue       MergeQueue
-	autoTag     AutoTag
-	aiDev       AIDev
-	cloudReview CloudReviewObserver
+	cfg     Config
+	db      *store.DB
+	gh      *gh.Client
+	planner *planner.Planner
+	outbox  *outbox.Writer
+	engine  *engine.Engine
+	hub     *notify.Hub
+	log     *slog.Logger
+	isSelf  func(login string) bool
+	queue   MergeQueue
+	autoTag AutoTag
+	reviews Reviews
 	// pushChainLimit 是规划 push 时最多向前追溯的过时事件数（maxPushChain，测试中调小）。
 	pushChainLimit int
 	// stateTimeout 是记录事件结果的时限；测试中可调小，验证慢处理返回后仍能落盘。
@@ -145,7 +121,7 @@ type Ingester struct {
 // New 返回 Ingester。
 func New(cfg Config, d Deps) *Ingester {
 	return &Ingester{
-		cfg: cfg, db: d.DB, gh: d.GitHub, planner: d.Planner, reviews: d.Reviews, outbox: d.Outbox, engine: d.Engine, hub: d.Hub, log: d.Log, isSelf: d.IsSelf, queue: d.MergeQueue, autoTag: d.AutoTag, aiDev: d.AIDev, cloudReview: d.CloudReview,
+		cfg: cfg, db: d.DB, gh: d.GitHub, planner: d.Planner, outbox: d.Outbox, engine: d.Engine, hub: d.Hub, log: d.Log, isSelf: d.IsSelf, queue: d.MergeQueue, autoTag: d.AutoTag, reviews: d.Reviews,
 		pushChainLimit: maxPushChain,
 		stateTimeout:   eventStateTimeout,
 	}

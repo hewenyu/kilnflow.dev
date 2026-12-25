@@ -22,8 +22,6 @@ import (
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/randtoken"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aidev"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/review"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
@@ -57,19 +55,16 @@ type Deps struct {
 	MergeQueue *mergequeue.Service
 	// AutoTag 是自动打 tag（PLAN #29.4）；为 nil 时重试返回错误。
 	AutoTag *autotag.Service
-	// AIDev 是 AI 开发（PLAN #26.11）；为 nil 时开始、暂停、终止、重试返回错误（查看照常）。
-	AIDev *aidev.Service
-	// AI 是 AI 领域的核心（取消请求、任务的日志，PLAN #30）；Reviews 触发和重跑 AI 审计。为 nil 时这些操作返回 FailedPrecondition。
-	AI      *ai.Core
-	Reviews *review.Reviews
-	// OutboxRetryHooks 是手动重试 outbox 记录时按记录类型调用的钩子（例如 PR review 恢复为 pending，由组装层注入）。
+	// AI 是云端 AI 审计服务。
+	AI *ai.Service
+	// OutboxRetryHooks 是手动重试 outbox 记录时按记录类型调用的钩子（由组装层注入）。
 	OutboxRetryHooks map[string]outbox.RetryHook
 	Hub              *notify.Hub
 	Log              *slog.Logger
 }
 
 // Service 执行管理操作。按职责分布在 admin.go、binding.go、runs.go、outputs.go、runners.go、runner_cache.go、settings.go、
-// docker.go、npm.go、mergequeue.go、ai.go 和 aidev.go 中；AdminService 的认证和错误处理见 rpc.go。
+// docker.go、npm.go、mergequeue.go、autotag.go 和 ai.go 中；AdminService 的认证和错误处理见 rpc.go。
 type Service struct {
 	cfg        Config
 	db         *store.DB
@@ -80,9 +75,7 @@ type Service struct {
 	cas        cas.Store
 	mergeQueue *mergequeue.Service
 	autoTag    *autotag.Service
-	aiDev      *aidev.Service
-	ai         *ai.Core
-	reviews    *review.Reviews
+	ai         *ai.Service
 	retryHooks map[string]outbox.RetryHook
 	hub        *notify.Hub
 	log        *slog.Logger
@@ -92,8 +85,8 @@ type Service struct {
 func New(cfg Config, deps Deps) *Service {
 	return &Service{
 		cfg: cfg, db: deps.DB, engine: deps.Engine, planner: deps.Planner, ingest: deps.Ingest,
-		logs: deps.Logs, cas: deps.CAS, mergeQueue: deps.MergeQueue, autoTag: deps.AutoTag, aiDev: deps.AIDev,
-		ai: deps.AI, reviews: deps.Reviews, retryHooks: deps.OutboxRetryHooks, hub: deps.Hub, log: deps.Log,
+		logs: deps.Logs, cas: deps.CAS, mergeQueue: deps.MergeQueue, autoTag: deps.AutoTag, ai: deps.AI,
+		retryHooks: deps.OutboxRetryHooks, hub: deps.Hub, log: deps.Log,
 	}
 }
 
@@ -287,14 +280,6 @@ func clampInt32[T int | int64](n T) int32 {
 		return math.MinInt32
 	}
 	return int32(n)
-}
-
-// unixOrZero 返回 t 的 Unix 秒数，nil 时为 0（protobuf 的计数字段没有"未知"）。
-func unixOrZero(t *time.Time) int64 {
-	if t == nil {
-		return 0
-	}
-	return t.Unix()
 }
 
 func deref(s *string) string {

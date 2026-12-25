@@ -20,21 +20,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/airunner/v2/airunnerv2connect"
 	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1/runnerv1connect"
-	"github.com/hewenyu/kilnflow.dev/internal/agentcfg"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	"github.com/hewenyu/kilnflow.dev/internal/db"
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
-	"github.com/hewenyu/kilnflow.dev/internal/mergecfg"
-	"github.com/hewenyu/kilnflow.dev/internal/rpcerr"
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aidev"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/cloudreview"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/review"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ai/driver/codexmcp"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cicheck"
@@ -116,24 +110,21 @@ type Server struct {
 	runnerAPI *runnerapi.Service
 	// publish 领取并执行发布 job。
 	publish *publish.Worker
+	// ai 是云端 AI 审计引擎，codexMCP 是内置的 Codex Cloud MCP 驱动。
+	ai       *ai.Service
+	codexMCP *codexmcp.Driver
 	// mergeQueue 是合并队列（PLAN #28）。
 	mergeQueue *mergequeue.Service
 	// autoTag 给经过 PR 合入默认分支的 commit 打 tag 并规划发布（PLAN #29.4）。
 	autoTag *autotag.Service
-	// runnerAuth 是 Runner 的注册与认证（CI、AI 共用，PLAN #30.5）。
+	// runnerAuth 是 Runner 的注册与认证。
 	runnerAuth *runnerauth.Auth
-	// gitCred 是按操作签发 git 凭据的登记（PLAN #33.13），CI、AI 共用这一个实例；
-	// 没有配置 GitHub App 时为 nil。
-	gitCred *gitcred.Registry
-	// ai 是 AI 领域的核心（请求、任务、调度、生命周期，PLAN #30.6），reviews 规划 AI 审计，aiDev 是 AI 开发。
-	ai          *ai.Core
-	reviews     *review.Reviews
-	aiDev       *aidev.Service
-	cloudReview *cloudreview.Service
-	admin       *admin.Service
-	dashboard   *web.Dashboard
-	retention   *retention.Collector
-	ops         *opGate
+	// gitCred 是按操作签发 git 凭据的登记；没有配置 GitHub App 时为 nil。
+	gitCred   *gitcred.Registry
+	admin     *admin.Service
+	dashboard *web.Dashboard
+	retention *retention.Collector
+	ops       *opGate
 }
 
 // New 连接数据库、执行迁移并初始化 Server。
@@ -191,19 +182,14 @@ func (s *Server) init(ctx context.Context) error {
 	s.outboxWorker = outbox.NewWorker(outbox.Deps{DB: s.db, Hub: s.hub, Log: s.log})
 	s.runnerAuth = runnerauth.New(s.db, s.keys, map[string]runnerauth.EnrollHook{
 		store.RunnerKindCI: runnerapi.EnrollHook,
-		store.RunnerKindAI: ai.EnrollHook,
 	})
 	git := gitread.New()
 	if s.gh != nil {
 		s.gitCred = gitcred.New(gitcred.Config{}, gitcred.Deps{GitHub: s.gh, Log: s.log})
 	}
 	var forgeFor mergequeue.ForgeFunc
-	var tokenForge aidev.TokenForgeFunc
 	if s.gh != nil {
 		forgeFor = func(r *store.Repo) forge.Repo { return forge.GitHub(s.gh, r.InstallationID, r.FullName()) }
-		tokenForge = func(r *store.Repo, token string) forge.Repo {
-			return forge.GitHubWithToken(s.gh, r.InstallationID, token, r.FullName())
-		}
 	}
 
 	// CI
@@ -238,74 +224,32 @@ func (s *Server) init(ctx context.Context) error {
 	})
 
 	// AI
-	aiLogs, err := logstore.New(filepath.Join(s.cfg.DataDir, logDir, aiLogDir))
-	if err != nil {
-		return err
-	}
-	s.aiDev = aidev.New(aidev.Deps{
-		DB: s.db, Forge: aidev.ForgeFunc(forgeFor), TokenForge: tokenForge, GitHub: s.gh, CIResults: ciResults{}, Outbox: s.outbox, Hub: s.hub, Log: s.log,
-		HoldLabel: mergecfg.HoldLabel, ReleaseSkipLabel: autotag.LabelSkip, BranchTTL: s.cfg.Retention,
-		CheckSelf: s.checkSelf,
-		PullRecorded: func(ctx context.Context, tx pgx.Tx, repoID int64, pr int) error {
-			return mqevents.KickMergeQueue(ctx, s.outbox, tx, repoID, pr)
-		},
+	s.ai = ai.New(ai.Config{PublicURL: s.cfg.PublicURL, AppID: s.cfg.GitHubAppID}, ai.Deps{
+		DB: s.db, GitHub: s.gh, Git: git, Outbox: s.outbox, Hub: s.hub, Log: s.log,
+		CIVerifications: engine.PRVerifications,
 	})
-	s.ai = ai.New(ai.Config{
-		LeaseTTL:        s.cfg.AILeaseTTL,
-		CancelGrace:     s.cfg.CancelGrace,
-		AcquireLongPoll: s.cfg.AcquireLongPoll,
-		SweepInterval:   s.cfg.SweepInterval,
-		PublicURL:       s.cfg.PublicURL,
-		AppID:           s.cfg.GitHubAppID,
-	}, ai.Deps{
-		DB: s.db, GitHub: s.gh, GitCred: s.gitCred, Logs: aiLogs, Outbox: s.outbox, Auth: s.runnerAuth, Hub: s.hub, Log: s.log,
-		Types: ai.NewRegistry(review.NewType(s.outbox, s.outbox), s.aiDev.TaskType()),
+	s.codexMCP = codexmcp.New(codexmcp.Config{
+		PublicURL: s.cfg.PublicURL, StaticToken: s.cfg.AIMCPToken, MasterKey: s.cfg.MasterKey,
+	}, codexmcp.Deps{
+		DB: s.db, AI: s.ai, Outbox: s.outbox, BrowserAuth: serverBrowserAuth{s}, Log: s.log,
 	})
-	s.aiDev.SetCore(s.ai)
-	s.ai.SetDevHandler(s.aiDev)
-	s.ai.SetIdleHook(s.aiDev.RunnerIdle)
-	s.ai.SetVerifications(ciVerifications{db: s.db, logs: s.logs, publicURL: s.cfg.PublicURL})
-	s.reviews = review.New(review.Deps{
-		DB: s.db, GitHub: s.gh, Core: s.ai, Git: git, UpdatedFrom: mergequeue.UpdatedFrom, Log: s.log,
-		BaseCtx: s.ops.Context(), Track: s.ops.Track,
+	s.ai.RegisterDriver(s.codexMCP)
+	s.ai.RegisterOutbox(func(kind string, h func(context.Context, []byte) error) {
+		s.outboxWorker.Handle(kind, h)
 	})
-	s.outboxWorker.Handle(ai.KindTaskCheck, s.ai.DeliverTaskCheck)
-	s.outboxWorker.Handle(ai.KindRequestCheck, s.ai.DeliverRequestCheck)
-	s.outboxWorker.Handle(review.KindPRReview, review.NewPublisher(s.db, s.gh, s.cfg.PublicURL).Deliver)
-	s.outboxWorker.HandleDead(review.KindPRReview, review.OnDead)
-	s.outboxWorker.Handle(aidev.KindRepo, s.aiDev.HandleOutbox)
+	s.outboxWorker.Handle(codexmcp.KindWebhook, s.codexMCP.HandleWebhookOutbox)
 
 	// 合并
 	s.mergeQueue = mergequeue.New(mergequeue.Deps{
 		DB: s.db, Forge: forgeFor, Outbox: s.outbox, Hub: s.hub, Log: s.log, PublicURL: s.cfg.PublicURL,
-		Verifications: []store.VerificationSource{engine.PRVerifications, review.PRVerifications},
-		HoldPending:   aidev.HoldPending,
-		DevConflicts:  devConflicts{s.aiDev},
+		Verifications: []store.VerificationSource{engine.PRVerifications, s.ai.PRVerifications},
 	})
 	s.outboxWorker.Handle(mqevents.KindMergeQueue, s.mergeQueue.HandleOutbox)
 	s.autoTag = autotag.New(autotag.Deps{
 		DB: s.db, Forge: autotag.ForgeFunc(forgeFor), Planner: tagPlanner{s.planner}, Outbox: s.outbox, Hub: s.hub, Log: s.log,
-		DevOrigin: devTagOrigin{},
 	})
 	s.outboxWorker.Handle(mqevents.KindAutoTag, s.autoTag.HandleOutbox)
 	s.outboxWorker.Handle(outbox.KindPRVerified, s.handlePRVerified)
-
-	var cloudObs ingest.CloudReviewObserver
-	if s.cfg.AICloudReview {
-		s.cloudReview = cloudreview.New(cloudreview.Config{
-			PublicURL:          s.cfg.PublicURL,
-			MasterKey:          s.cfg.MasterKey,
-			AdminToken:         s.cfg.AdminToken,
-			EnableDirectUpload: s.cfg.AICloudDirectUpload,
-			SweepInterval:      s.cfg.SweepInterval,
-		}, cloudreview.Deps{
-			DB:          s.db,
-			CI:          cloudCISnapshot{db: s.db, logs: s.logs, publicURL: s.cfg.PublicURL, forge: forgeFor},
-			BrowserAuth: cloudBrowserAuth{s: s},
-			Log:         s.log,
-		})
-		cloudObs = cloudReviewObserver{svc: s.cloudReview, forge: forgeFor, log: s.log}
-	}
 
 	// 事件接入、保留策略、管理操作、Dashboard
 	s.ingest = ingest.New(ingest.Config{
@@ -315,17 +259,15 @@ func (s *Server) init(ctx context.Context) error {
 		ReconcileDelay:    s.cfg.ReconcileDelay,
 		ReconcileRepos:    s.cfg.ReconcileRepos,
 	}, ingest.Deps{
-		DB: s.db, GitHub: s.gh, Planner: s.planner, Reviews: s.reviews, Outbox: s.outbox, Engine: s.engine, Hub: s.hub, Log: s.log,
-		IsSelf: s.isSelf, MergeQueue: s.mergeQueue, AutoTag: s.autoTag, AIDev: aiDevEvents{s.aiDev}, CloudReview: cloudObs,
+		DB: s.db, GitHub: s.gh, Planner: s.planner, Outbox: s.outbox, Engine: s.engine, Hub: s.hub, Log: s.log,
+		IsSelf: s.isSelf, MergeQueue: s.mergeQueue, AutoTag: s.autoTag, Reviews: s.ai,
 	})
 	s.retention = retention.New(retention.Config{
 		Retention: s.cfg.Retention, Interval: s.cfg.RetentionInterval, PublishWorkDir: publishDir,
 	}, retention.Deps{DB: s.db, CAS: s.cas, Logs: s.logs, Log: s.log, Purgers: []retention.Purger{s.ai}})
 	s.admin = admin.New(admin.Config{MasterKey: s.cfg.MasterKey}, admin.Deps{
-		DB: s.db, Engine: s.engine, Planner: s.planner, Ingest: s.ingest, Logs: s.logs, CAS: s.cas, MergeQueue: s.mergeQueue, AutoTag: s.autoTag,
-		AIDev: s.aiDev, AI: s.ai, Reviews: s.reviews,
-		OutboxRetryHooks: map[string]outbox.RetryHook{review.KindPRReview: review.OnRetry},
-		Hub:              s.hub, Log: s.log,
+		DB: s.db, Engine: s.engine, Planner: s.planner, Ingest: s.ingest, Logs: s.logs, CAS: s.cas,
+		MergeQueue: s.mergeQueue, AutoTag: s.autoTag, AI: s.ai, Hub: s.hub, Log: s.log,
 	})
 	s.dashboard, err = web.New(web.Config{
 		PublicURL:          s.cfg.PublicURL,
@@ -335,10 +277,25 @@ func (s *Server) init(ctx context.Context) error {
 		Admins:             s.cfg.Admins,
 		Users:              s.cfg.Users,
 		LeaseTTL:           s.cfg.LeaseTTL,
-		AILeaseTTL:         s.cfg.AILeaseTTL,
 		AcquireLongPoll:    s.cfg.AcquireLongPoll,
-	}, web.Deps{DB: s.db, Admin: s.admin, Keys: s.keys, Log: s.log, AppSlug: s.appSlug})
+	}, web.Deps{DB: s.db, Admin: s.admin, Keys: s.keys, Log: s.log, AppSlug: s.appSlug, AI: s.ai})
 	return err
+}
+
+type serverBrowserAuth struct{ s *Server }
+
+func (a serverBrowserAuth) AdminBrowserSession(r *http.Request) (string, string, bool, error) {
+	if a.s.dashboard == nil {
+		return "", "", false, nil
+	}
+	return a.s.dashboard.AdminBrowserSession(r)
+}
+
+func (a serverBrowserAuth) LoginRedirectURL(next string) string {
+	if a.s.dashboard == nil {
+		return "/login"
+	}
+	return a.s.dashboard.LoginRedirectURL(next)
 }
 
 // ciAttemptEnded 在 CI attempt 结束的事务提交之后使它在签发登记中失效：吊销它的全部源码 token，之后不再签发
@@ -372,14 +329,10 @@ func (s *Server) waitGitCred() {
 	}
 }
 
-// logDir 是数据目录中的日志目录（CI attempt 的日志），aiLogDir 是其中 AI attempt 的日志的子目录（PLAN #30.4）。
-const (
-	logDir   = "logs"
-	aiLogDir = "ai"
-)
+// logDir 是数据目录中的日志目录（CI attempt 的日志）。
+const logDir = "logs"
 
-// handlePRVerified 处理 PR 的一个验证（CI 的 PR run、AI 审计请求）结束的事件（PLAN #30.3）：通过时提名自动入队；通知合并队列
-// 和 AI 开发的执行者。在一个事务中写入，失败时整条记录重试（写入都按 key 合并，重复无害）。
+// handlePRVerified 处理 PR 的一个验证结束的事件：通过时提名自动入队并通知合并队列。
 func (s *Server) handlePRVerified(ctx context.Context, payload []byte) error {
 	var p outbox.PRVerifiedPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
@@ -391,227 +344,20 @@ func (s *Server) handlePRVerified(ctx context.Context, payload []byte) error {
 				return err
 			}
 		}
-		if err := mqevents.KickMergeQueue(ctx, s.outbox, tx, p.RepoID, p.PR); err != nil {
-			return err
-		}
-		return s.aiDev.Kick(ctx, tx, p.RepoID, p.PR)
+		return mqevents.KickMergeQueue(ctx, s.outbox, tx, p.RepoID, p.PR)
 	})
 	if err == nil {
 		s.hub.KickOutbox()
 	}
+	if s.ai != nil {
+		if aerr := s.ai.OnCIVerificationChanged(ctx, p.RepoID, p.PR, ""); aerr != nil {
+			s.log.Warn("通知 AI 审计前置 CI 变更失败", "repo", p.RepoID, "pr", p.PR, "err", aerr)
+		}
+	}
 	return err
 }
 
-// ciResults 用 CI 的数据实现 aidev.CIResults（AI 开发的返修读取 PR head 上的 CI 结果，PLAN #30.3）。
-type ciResults struct{}
-
-func (ciResults) Settled(ctx context.Context, q store.Querier, repoID int64, pr int, head string) (int, bool, []aidev.CIFailure, error) {
-	runs, done, failures, err := engine.PRSettled(ctx, q, repoID, pr, head)
-	out := make([]aidev.CIFailure, 0, len(failures))
-	for _, f := range failures {
-		out = append(out, aidev.CIFailure{JobID: f.JobID, Name: f.Name, Reason: f.Reason, ErrClass: f.ErrClass})
-	}
-	return runs, done, out, err
-}
-
-// ciVerifications 用 CI 的数据实现 ai.Verifications（AI 的 Agent 查询 PR 或 commit 最新的 CI 验证，PLAN #33.9）。
-type ciVerifications struct {
-	db        *store.DB
-	logs      *logstore.Store
-	publicURL string
-}
-
-func (v ciVerifications) Latest(ctx context.Context, repoID int64, sha string, logTailBytes int64) (*ai.Verification, error) {
-	res, err := engine.LatestVerification(ctx, v.db, v.logs, v.publicURL, repoID, sha, logTailBytes)
-	if err != nil {
-		return nil, err
-	}
-	out := &ai.Verification{SHA: res.SHA, State: res.State}
-	for _, j := range res.FailedJobs {
-		out.FailedJobs = append(out.FailedJobs, ai.FailedJob{
-			Name: j.Name, Reason: j.Reason, ErrClass: j.ErrClass, LogTail: j.LogTail, LogExpired: j.LogExpired, URL: j.URL,
-		})
-	}
-	return out, nil
-}
-
-type cloudCISnapshot struct {
-	db        *store.DB
-	logs      *logstore.Store
-	publicURL string
-	forge     func(*store.Repo) forge.Repo
-}
-
-func (c cloudCISnapshot) readRequiredChecks(ctx context.Context, repoID int64) []string {
-	if c.forge == nil {
-		return nil
-	}
-	repo, err := store.GetRepo(ctx, c.db, repoID)
-	if err != nil || repo == nil || repo.DefaultBranch == "" {
-		return nil
-	}
-	data, err := c.forge(repo).ReadFile(ctx, repo.DefaultBranch, mergecfg.Path)
-	if err != nil || data == nil {
-		return nil
-	}
-	cfg, err := mergecfg.Parse(data)
-	if err != nil {
-		return nil
-	}
-	return cfg.Required
-}
-
-func (c cloudCISnapshot) Snapshot(ctx context.Context, repoID int64, pr int, headSHA, baseRef string) (*cloudreview.CISnapshot, error) {
-	snap := &cloudreview.CISnapshot{
-		HeadSHA:    headSHA,
-		CapturedAt: time.Now().UTC(),
-		Checks:     []cloudreview.CICheck{},
-	}
-	if pr > 0 && baseRef != "" {
-		snap.Required = c.readRequiredChecks(ctx, repoID)
-		vs, err := engine.PRVerifications(ctx, c.db, repoID, pr, headSHA, baseRef, true)
-		if err != nil {
-			return nil, err
-		}
-		for _, v := range vs {
-			snap.Checks = append(snap.Checks, cloudreview.CICheck{
-				Name:  v.Source,
-				State: v.State,
-			})
-			if v.State != "succeeded" && v.State != "skipped" {
-				snap.Incomplete = true
-			}
-			for _, j := range v.Jobs {
-				snap.Checks = append(snap.Checks, cloudreview.CICheck{
-					Name:  v.Source + "/" + j.Name,
-					State: j.State,
-				})
-				if j.State != "succeeded" && j.State != "skipped" {
-					snap.Incomplete = true
-				}
-			}
-		}
-		return snap, nil
-	}
-	lv, err := engine.LatestVerification(ctx, c.db, c.logs, c.publicURL, repoID, headSHA, 0)
-	if err != nil {
-		return nil, err
-	}
-	snap.Incomplete = lv.State == engine.VerifyPending
-	snap.Checks = append(snap.Checks, cloudreview.CICheck{
-		Name:  "ci",
-		State: lv.State,
-	})
-	return snap, nil
-}
-
-type cloudBrowserAuth struct{ s *Server }
-
-func (a cloudBrowserAuth) AdminSession(r *http.Request) (*cloudreview.AdminSession, error) {
-	if a.s.dashboard == nil {
-		return nil, nil
-	}
-	login, csrf, ok, err := a.s.dashboard.AdminBrowserSession(r)
-	if err != nil || !ok {
-		return nil, err
-	}
-	return &cloudreview.AdminSession{Login: login, CSRFToken: csrf}, nil
-}
-
-func (a cloudBrowserAuth) LoginURL(next string) string {
-	if a.s.dashboard == nil {
-		return "/login"
-	}
-	return a.s.dashboard.LoginRedirectURL(next)
-}
-
-type cloudReviewObserver struct {
-	svc   *cloudreview.Service
-	forge func(*store.Repo) forge.Repo
-	log   *slog.Logger
-}
-
-func (o cloudReviewObserver) loadConfig(ctx context.Context, repo *store.Repo, pr int, baseSHA string, in *cloudreview.EnqueueInput) bool {
-	if o.forge == nil {
-		return true
-	}
-	fr := o.forge(repo)
-	data, err := fr.ReadFile(ctx, baseSHA, agentcfg.ConfigPath)
-	if err != nil {
-		o.log.Warn("cloudreview shadow read agent config failed", "repo", repo.FullName(), "pr", pr, "err", err)
-		return false
-	}
-	if data == nil {
-		return false
-	}
-	cfg, err := agentcfg.Parse(data)
-	if err != nil {
-		o.log.Warn("cloudreview shadow parse agent config failed", "repo", repo.FullName(), "pr", pr, "err", err)
-		return false
-	}
-	if !cfg.PullRequestTrigger() {
-		return false
-	}
-	in.RepoExecution = cfg.Review.Execution
-	in.TriggerMode = cfg.ReviewTriggerMode()
-	in.FastChecks = cfg.ReviewFastChecks()
-	in.DebounceSeconds = cfg.ReviewDebounceSeconds()
-	in.MaxConcurrency = cfg.Review.MaxConcurrency
-	in.BindTimeoutSeconds = int(cfg.ReviewBindTimeout() / time.Second)
-	in.TimeoutSeconds = int(cfg.ReviewTimeout() / time.Second)
-	in.ResultGraceSeconds = int(cfg.ReviewResultGrace() / time.Second)
-	in.LostRetries = cfg.ReviewLostRetries()
-	in.AllowedRepos = cfg.Requirements.Repositories
-	for _, instPath := range []string{cfg.CloudInstructionsPath(), cfg.InstructionsPath()} {
-		if instPath == "" {
-			continue
-		}
-		if instData, ierr := fr.ReadFile(ctx, baseSHA, instPath); ierr == nil && len(instData) > 0 {
-			if len(instData) > agentcfg.MaxInstructionsSize {
-				instData = instData[:agentcfg.MaxInstructionsSize]
-			}
-			in.Instructions = string(instData)
-			break
-		}
-	}
-	return true
-}
-
-func (o cloudReviewObserver) ObservePullRequest(ctx context.Context, repo *store.Repo, pr int, headRef, headSHA, baseRef, baseSHA string, closed bool) {
-	if o.svc == nil || repo == nil || pr == 0 {
-		return
-	}
-	if closed {
-		if err := o.svc.CancelPR(ctx, repo.ID, pr, "pr_closed"); err != nil {
-			o.log.Warn("cloudreview shadow cancel failed", "repo", repo.FullName(), "pr", pr, "err", err)
-		}
-		return
-	}
-	if headSHA == "" || baseSHA == "" {
-		return
-	}
-	in := cloudreview.EnqueueInput{
-		RepoID:        repo.ID,
-		RepoName:      repo.FullName(),
-		Mode:          cloudreview.ModePRDiff,
-		TriggerSource: "webhook_shadow",
-		PRNumber:      pr,
-		HeadRef:       headRef,
-		HeadSHA:       headSHA,
-		BaseRef:       baseRef,
-		BaseSHA:       baseSHA,
-		RulesCommit:   baseSHA,
-	}
-	if !o.loadConfig(ctx, repo, pr, baseSHA, &in) {
-		return
-	}
-	if _, err := o.svc.EnqueueTask(ctx, in); err != nil {
-		o.log.Warn("cloudreview shadow enqueue failed", "repo", repo.FullName(), "pr", pr, "err", err)
-	}
-}
-
-// tagPlanner 用 CI 的规划器实现 autotag.Planner：自动打出的 tag 按 push 事件规划，保留真实的发布发起者和它是否是机器人
-// （AI 开发的可信实现 PR 由 Kiln 的 Bot 合并，可信自动 tag 的规则放行它的 secret 和发布 job，PLAN #29.4）。
+// tagPlanner 用 CI 的规划器实现 autotag.Planner：自动打出的 tag 按 push 事件规划，保留真实的发布发起者和它是否是机器人。
 type tagPlanner struct{ p *planner.Planner }
 
 func (t tagPlanner) PlanTagPush(ctx context.Context, ev autotag.TagPush) ([]int64, error) {
@@ -619,90 +365,6 @@ func (t tagPlanner) PlanTagPush(ctx context.Context, ev autotag.TagPush) ([]int6
 		Repo: ev.Repo, Event: gitref.EventPush, Ref: gitref.TagPrefix + ev.Tag, SHA: ev.SHA,
 		SenderLogin: ev.Sender, SenderIsBot: ev.SenderIsBot, Source: store.SourceAutoTag,
 	})
-}
-
-// devTagOrigin 用 AI 开发的归属判定实现 autotag.OriginResolver（PLAN #29.4、#30.3）：合并领域不依赖 AI 领域的类型。
-type devTagOrigin struct{}
-
-// devOriginKinds 把 aidev 的来源类别换成自动打 tag 的。
-var devOriginKinds = map[aidev.AutoTagOriginKind]autotag.OriginKind{
-	aidev.AutoTagOriginUnknown:        autotag.OriginUnknown,
-	aidev.AutoTagOriginImplementation: autotag.OriginImplementation,
-	aidev.AutoTagOriginDesign:         autotag.OriginDesign,
-	aidev.AutoTagOriginRecording:      autotag.OriginRecording,
-	aidev.AutoTagOriginDenied:         autotag.OriginDenied,
-}
-
-// devOriginReasons 把 aidev 不自动发布的原因码换成自动打 tag 的（不认识的为空，Dashboard 原样显示中文说明）。
-var devOriginReasons = map[string]string{
-	aidev.AutoTagReasonDesign:       autotag.ReasonDesignPR,
-	aidev.AutoTagReasonChecking:     autotag.ReasonOriginChecking,
-	aidev.AutoTagReasonUnconfirmed:  autotag.ReasonOriginUnconfirmed,
-	aidev.AutoTagReasonHeadMismatch: autotag.ReasonOriginHeadMismatch,
-	aidev.AutoTagReasonBaseMismatch: autotag.ReasonOriginBaseMismatch,
-	aidev.AutoTagReasonStopped:      autotag.ReasonOriginStopped,
-	aidev.AutoTagReasonNoChange:     autotag.ReasonOriginNoChange,
-	aidev.AutoTagReasonNoRecord:     autotag.ReasonOriginNoRecord,
-}
-
-func (devTagOrigin) Resolve(ctx context.Context, q store.Querier, repoID int64, pr int, headRef, baseRef string) (autotag.DevOrigin, error) {
-	o, err := aidev.ResolveAutoTagOrigin(ctx, q, repoID, pr, headRef, baseRef)
-	if err != nil {
-		return autotag.DevOrigin{}, err
-	}
-	kind, ok := devOriginKinds[o.Kind]
-	if !ok {
-		return autotag.DevOrigin{}, fmt.Errorf("未知的 PR 来源 %d", o.Kind)
-	}
-	return autotag.DevOrigin{
-		Kind: kind, WorkItemID: o.WorkItemID, Phase: o.Phase, ImplRound: o.ImplRound, BaseRef: o.BaseRef,
-		CreatorLogin: o.CreatorLogin, DeliveryTaskID: o.DeliveryTaskID, Issues: o.Issues, Reason: o.Reason,
-		ReasonCode: devOriginReasons[o.ReasonCode],
-	}, nil
-}
-
-// devConflicts 用 AI 开发实现 mergequeue.DevConflicts（合并冲突按 PR 的归属交回 AI 开发返修，PLAN #28.3、#30.3）：合并领域
-// 不依赖 aidev 的类型。
-type devConflicts struct{ s *aidev.Service }
-
-// devOwnerKinds 把 aidev 的归属换成合并队列的。
-var devOwnerKinds = map[aidev.OwnerKind]mergequeue.DevOwnerKind{
-	aidev.OwnerNone: mergequeue.DevOwnerNone, aidev.OwnerActive: mergequeue.DevOwnerActive,
-	aidev.OwnerEnded: mergequeue.DevOwnerEnded, aidev.OwnerRecording: mergequeue.DevOwnerRecording,
-}
-
-func (devConflicts) Owner(ctx context.Context, q store.Querier, repoID int64, pr int, headRef string) (mergequeue.DevOwner, error) {
-	o, err := aidev.Owner(ctx, q, repoID, pr, headRef)
-	if err != nil {
-		return mergequeue.DevOwner{}, err
-	}
-	kind, ok := devOwnerKinds[o.Kind]
-	if !ok {
-		return mergequeue.DevOwner{}, fmt.Errorf("未知的 PR 归属 %d", o.Kind)
-	}
-	return mergequeue.DevOwner{Kind: kind, WorkItem: o.WorkItem, State: o.State, BaseRef: o.BaseRef}, nil
-}
-
-func (d devConflicts) HandBack(ctx context.Context, tx pgx.Tx, c mergequeue.DevConflict) (bool, error) {
-	return d.s.HandBack(ctx, tx, aidev.Conflict{RepoID: c.RepoID, PR: c.PR, HeadRef: c.HeadRef, Head: c.Head, BaseRef: c.BaseRef, Base: c.Base})
-}
-
-// aiDevEvents 把 ingest 的 AI 开发事件交给 aidev（ingest 不依赖 aidev 的类型）。
-type aiDevEvents struct{ s *aidev.Service }
-
-func (a aiDevEvents) IssueEvent(ctx context.Context, repoID int64, ev ingest.IssueEvent) (string, error) {
-	return a.s.HandleIssueEvent(ctx, aidev.IssueEvent{
-		RepoID: repoID, Action: ev.Action, Number: ev.Number, Title: ev.Title, Body: ev.Body, Open: ev.Open, Labels: ev.Labels, URL: ev.URL,
-		UpdatedAt: ev.UpdatedAt, Label: ev.Label, Sender: ev.Sender, FromSelf: ev.FromSelf,
-	})
-}
-
-func (a aiDevEvents) PullClosed(ctx context.Context, repoID int64, pr int, headRef, headSHA string, merged bool, mergeSHA, sender string) (string, error) {
-	return a.s.HandlePullClosed(ctx, repoID, aidev.ClosedPull{Number: pr, HeadRef: headRef, HeadSHA: headSHA, Merged: merged, MergeSHA: mergeSHA}, sender)
-}
-
-func (a aiDevEvents) PullHead(ctx context.Context, repoID int64, pr int, head string) error {
-	return a.s.HandlePullHead(ctx, repoID, pr, head)
 }
 
 // Close 停止接纳新的同步规划、取消在途操作，等它们结束后关闭数据库。
@@ -799,14 +461,11 @@ func (s *Server) Handler() http.Handler {
 	route, h := runnerv1connect.NewRunnerServiceHandler(s.runnerAPI, connect.WithReadMaxBytes(maxRPCMessage),
 		connect.WithInterceptors(runnerapi.ErrorInterceptor(s.log)))
 	mux.Handle(route, h)
-	route, h = airunnerv2connect.NewAIRunnerServiceHandler(s.ai.RunnerService(), connect.WithReadMaxBytes(maxRPCMessage),
-		connect.WithInterceptors(rpcerr.ErrorInterceptor(s.log, "AI 执行节点 API 内部错误")))
-	mux.Handle(route, h)
 	route, h = admin.NewHandler(s.admin, s.keys, connect.WithReadMaxBytes(maxRPCMessage))
 	mux.Handle(route, h)
 	mux.HandleFunc("/cas/{digest}", s.handleCAS)
-	if s.cloudReview != nil {
-		s.cloudReview.RegisterRoutes(mux)
+	if s.codexMCP != nil {
+		s.codexMCP.RegisterRoutes(mux)
 	}
 	s.dashboard.Register(mux)
 	return mux
@@ -815,9 +474,6 @@ func (s *Server) Handler() http.Handler {
 // Run 启动后台循环和 HTTP 服务，直到 ctx 结束；返回前先停止接纳并取消进行中的同步规划，再等待后台循环退出。
 func (s *Server) Run(ctx context.Context) error {
 	if err := s.engine.ExtendLeasesOnStartup(ctx); err != nil {
-		return err
-	}
-	if err := s.ai.ExtendLeasesOnStartup(ctx); err != nil {
 		return err
 	}
 	if err := s.publish.ResetClaims(ctx); err != nil {
@@ -843,15 +499,13 @@ func (s *Server) Run(ctx context.Context) error {
 	wg.Go(func() { s.ingest.Run(bgCtx) })
 	wg.Go(func() { s.outboxWorker.Run(bgCtx) })
 	wg.Go(func() { s.engine.RunSweeper(bgCtx) })
-	wg.Go(func() { s.ai.RunSweeper(bgCtx) })
 	wg.Go(func() { s.publish.Run(bgCtx) })
 	wg.Go(func() { s.ingest.RunReconcile(bgCtx) })
 	wg.Go(func() { s.retention.Run(bgCtx) })
 	wg.Go(func() { s.mergeQueue.Run(bgCtx) })
 	wg.Go(func() { s.autoTag.Run(bgCtx) })
-	wg.Go(func() { s.aiDev.Run(bgCtx) })
-	if s.cloudReview != nil {
-		wg.Go(func() { s.cloudReview.Run(bgCtx) })
+	if s.ai != nil {
+		wg.Go(func() { s.ai.RunSweeper(bgCtx, s.cfg.SweepInterval) })
 	}
 
 	srv := &http.Server{Addr: s.cfg.Listen, Handler: logRequests(s.log, s.Handler()), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
@@ -907,12 +561,8 @@ func (w *statusWriter) Flush() {
 	}
 }
 
-// runnerServicePath、aiRunnerServicePath 是 Runner 的服务（CI 的 RunnerService、AI 的 AIRunnerService）的路由前缀
-// （Connect 的路径为 /<服务全名>/<方法>）。
-const (
-	runnerServicePath   = "/" + runnerv1connect.RunnerServiceName + "/"
-	aiRunnerServicePath = "/" + airunnerv2connect.AIRunnerServiceName + "/"
-)
+// runnerServicePath 是 RunnerService 的路由前缀（Connect 的路径为 /<服务全名>/<方法>）。
+const runnerServicePath = "/" + runnerv1connect.RunnerServiceName + "/"
 
 // logRequests 以 debug 级别记录 HTTP 请求；不记录 Dashboard 前端的静态文件、healthz 和 Runner 成功的高频调用。
 func logRequests(log *slog.Logger, h http.Handler) http.Handler {
@@ -920,7 +570,7 @@ func logRequests(log *slog.Logger, h http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		h.ServeHTTP(sw, r)
-		runner := strings.HasPrefix(r.URL.Path, runnerServicePath) || strings.HasPrefix(r.URL.Path, aiRunnerServicePath)
+		runner := strings.HasPrefix(r.URL.Path, runnerServicePath)
 		if runner && sw.status < http.StatusBadRequest {
 			return // Runner 的高频调用不记录
 		}

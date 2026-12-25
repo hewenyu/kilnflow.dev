@@ -1,5 +1,3 @@
-// Package mcp 实现无外部依赖的 MCP Streamable HTTP / 2.0 JSON-RPC 服务端分发、
-// 严格 Schema 校验、Standard Webhooks 签名验签与防 SSRF 回调投递。
 package mcp
 
 import (
@@ -18,26 +16,27 @@ import (
 )
 
 const (
-	ProtocolVersion2025    = "2025-03-26"
-	ProtocolVersion2024    = "2024-11-05"
-	ProtocolVersion2026    = "2026-07-28"
-	MaxRPCBodyBytes        = 256 << 10
-	CodeParseError         = -32700
-	CodeInvalidRequest     = -32600
-	CodeMethodNotFound     = -32601
-	CodeInvalidParams      = -32602
-	CodeInternalError      = -32603
-	CodeCallbackError      = -32015
-	CodeUnauthorized       = -32001
-	CodeForbidden          = -32003
-	CodeConflict           = -32009
-	ReasonChallengeFailed  = "challenge_failed"
-	ReasonCallbackTimeout  = "timeout"
-	ReasonCallbackRejected = "callback_rejected"
-	ReasonCallbackInvalid  = "invalid_callback"
+	ProtocolVersion20251125 = "2025-11-25"
+	ProtocolVersion20250618 = "2025-06-18"
+	ProtocolVersion20250326 = "2025-03-26"
+	ProtocolVersion20241105 = "2024-11-05"
+	MaxRPCBodyBytes         = 1 << 20
+	CodeParseError          = -32700
+	CodeInvalidRequest      = -32600
+	CodeMethodNotFound      = -32601
+	CodeInvalidParams       = -32602
+	CodeInternalError       = -32603
+	CodeUnauthorized        = -32001
+	CodeForbidden           = -32003
+	CodeConflict            = -32009
 )
 
-var supportedVersions = []string{ProtocolVersion2026, ProtocolVersion2025, ProtocolVersion2024}
+var SupportedVersions = []string{
+	ProtocolVersion20251125,
+	ProtocolVersion20250618,
+	ProtocolVersion20250326,
+	ProtocolVersion20241105,
+}
 
 type RPCError struct {
 	Code    int    `json:"code"`
@@ -51,14 +50,6 @@ func (e *RPCError) Error() string {
 
 func NewRPCError(code int, msg string, data any) *RPCError {
 	return &RPCError{Code: code, Message: msg, Data: data}
-}
-
-func CallbackError(reason, msg string) *RPCError {
-	return &RPCError{
-		Code:    CodeCallbackError,
-		Message: msg,
-		Data:    map[string]any{"reason": reason},
-	}
 }
 
 type ToolResult struct {
@@ -103,7 +94,7 @@ type SubscribeRequest struct {
 	Arguments json.RawMessage `json:"arguments"`
 	Delivery  DeliveryTarget  `json:"delivery"`
 	Cursor    *string         `json:"cursor"`
-	TTLMs     *int64          `json:"ttlMs"`
+	Meta      json.RawMessage `json:"_meta"`
 }
 
 type DeliveryTarget struct {
@@ -113,10 +104,7 @@ type DeliveryTarget struct {
 }
 
 type SubscribeResponse struct {
-	ID            string  `json:"id"`
-	RefreshBefore *string `json:"refreshBefore"`
-	Cursor        *string `json:"cursor"`
-	Truncated     bool    `json:"truncated"`
+	ID string `json:"id"`
 }
 
 type UnsubscribeRequest struct {
@@ -126,6 +114,7 @@ type UnsubscribeRequest struct {
 		Mode string `json:"mode"`
 		URL  string `json:"url"`
 	} `json:"delivery"`
+	Meta json.RawMessage `json:"_meta"`
 }
 
 type EventsHandler interface {
@@ -143,32 +132,28 @@ type ServerConfig struct {
 
 type Server struct {
 	cfg       ServerConfig
-	tools     map[string]ToolDef
-	toolOrder []string
-	resources map[string]ResourceDef
-	resOrder  []string
+	tools     []ToolDef
+	toolMap   map[string]ToolDef
+	resources []ResourceDef
+	resMap    map[string]ResourceDef
 }
 
 func NewServer(cfg ServerConfig) *Server {
 	return &Server{
-		cfg:       cfg,
-		tools:     map[string]ToolDef{},
-		resources: map[string]ResourceDef{},
+		cfg:     cfg,
+		toolMap: map[string]ToolDef{},
+		resMap:  map[string]ResourceDef{},
 	}
 }
 
 func (s *Server) RegisterTool(def ToolDef) {
-	if _, exists := s.tools[def.Name]; !exists {
-		s.toolOrder = append(s.toolOrder, def.Name)
-	}
-	s.tools[def.Name] = def
+	s.tools = append(s.tools, def)
+	s.toolMap[def.Name] = def
 }
 
 func (s *Server) RegisterResource(def ResourceDef) {
-	if _, exists := s.resources[def.URI]; !exists {
-		s.resOrder = append(s.resOrder, def.URI)
-	}
-	s.resources[def.URI] = def
+	s.resources = append(s.resources, def)
+	s.resMap[def.URI] = def
 }
 
 type rpcRequest struct {
@@ -191,24 +176,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST, OPTIONS")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if ct := r.Header.Get("Content-Type"); ct != "" {
-		mt, _, err := mime.ParseMediaType(ct)
-		if err != nil || mt != "application/json" {
-			writeJSONRPC(w, http.StatusUnsupportedMediaType, rpcResponse{
-				JSONRPC: "2.0",
-				Error:   NewRPCError(CodeInvalidRequest, "Content-Type must be application/json", nil),
-			})
-			return
-		}
+	ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || ct != "application/json" {
+		writeJSONRPC(w, http.StatusUnsupportedMediaType, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   NewRPCError(CodeInvalidRequest, "Content-Type must be application/json", nil),
+		})
+		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, MaxRPCBodyBytes+1))
 	if err != nil {
 		writeJSONRPC(w, http.StatusBadRequest, rpcResponse{
 			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
 			Error:   NewRPCError(CodeParseError, "failed to read request body", nil),
 		})
 		return
@@ -216,7 +200,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(body) > MaxRPCBodyBytes {
 		writeJSONRPC(w, http.StatusRequestEntityTooLarge, rpcResponse{
 			JSONRPC: "2.0",
-			Error:   NewRPCError(CodeInvalidRequest, "request body exceeds 256 KiB limit", nil),
+			ID:      json.RawMessage("null"),
+			Error:   NewRPCError(CodeInvalidRequest, "request body too large", nil),
 		})
 		return
 	}
@@ -224,6 +209,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := decodeStrict(body, &req); err != nil {
 		writeJSONRPC(w, http.StatusBadRequest, rpcResponse{
 			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
 			Error:   NewRPCError(CodeParseError, "invalid JSON-RPC payload", nil),
 		})
 		return
@@ -232,73 +218,37 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONRPC(w, http.StatusBadRequest, rpcResponse{
 			JSONRPC: "2.0",
 			ID:      nullIfEmpty(req.ID),
-			Error:   NewRPCError(CodeInvalidRequest, "jsonrpc must be '2.0' and method is required", nil),
+			Error:   NewRPCError(CodeInvalidRequest, "jsonrpc 2.0 and method are required", nil),
 		})
 		return
 	}
-	isNotification := len(bytes.TrimSpace(req.ID)) == 0
-	if isNotification {
-		if req.Method == "notifications/initialized" || req.Method == "notifications/cancelled" {
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
+	if len(bytes.TrimSpace(req.ID)) == 0 && strings.HasPrefix(req.Method, "notifications/") {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	result, rpcErr := s.dispatch(r.Context(), req.Method, req.Params)
-	if rpcErr != nil {
-		writeJSONRPC(w, http.StatusOK, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Error:   rpcErr,
-		})
-		return
-	}
-	writeJSONRPC(w, http.StatusOK, rpcResponse{
-		JSONRPC: "2.0",
-		ID:      req.ID,
-		Result:  result,
-	})
-}
-
-func (s *Server) capabilities() map[string]any {
-	caps := map[string]any{"tools": map[string]any{}}
-	if len(s.resources) > 0 {
-		caps["resources"] = map[string]any{}
-	}
-	if s.cfg.Events != nil {
-		caps["events"] = map[string]any{}
-	}
-	return caps
+	resp := rpcResponse{JSONRPC: "2.0", ID: nullIfEmpty(req.ID), Result: result, Error: rpcErr}
+	writeJSONRPC(w, http.StatusOK, resp)
 }
 
 func (s *Server) dispatch(ctx context.Context, method string, params json.RawMessage) (any, *RPCError) {
 	switch method {
 	case "initialize":
 		return s.handleInitialize(params)
-	case "server/discover":
-		return map[string]any{
-			"resultType":        "complete",
-			"supportedVersions": supportedVersions,
-			"capabilities":      s.capabilities(),
-			"serverInfo": map[string]any{
-				"name":    s.cfg.Name,
-				"version": s.cfg.Version,
-			},
-			"instructions": s.cfg.Instructions,
-		}, nil
+	case "notifications/initialized":
+		return map[string]any{}, nil
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		return s.handleToolsList(), nil
+		return s.handleToolsList(params)
 	case "tools/call":
 		return s.handleToolsCall(ctx, params)
 	case "resources/list":
-		return s.handleResourcesList(), nil
+		return s.handleResourcesList(params)
 	case "resources/read":
 		return s.handleResourcesRead(ctx, params)
 	case "events/list":
-		return s.handleEventsList(ctx)
+		return s.handleEventsList(ctx, params)
 	case "events/subscribe":
 		return s.handleEventsSubscribe(ctx, params)
 	case "events/unsubscribe":
@@ -310,20 +260,30 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 
 func (s *Server) handleInitialize(params json.RawMessage) (any, *RPCError) {
 	var p struct {
-		ProtocolVersion string `json:"protocolVersion"`
+		ProtocolVersion string          `json:"protocolVersion"`
+		Capabilities    json.RawMessage `json:"capabilities"`
+		ClientInfo      json.RawMessage `json:"clientInfo"`
+		Meta            json.RawMessage `json:"_meta"`
 	}
 	if len(bytes.TrimSpace(params)) > 0 {
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, NewRPCError(CodeInvalidParams, "invalid initialize params", nil)
 		}
 	}
-	ver := ProtocolVersion2025
-	if slices.Contains(supportedVersions, p.ProtocolVersion) {
-		ver = p.ProtocolVersion
+	version := ProtocolVersion20251125
+	if slices.Contains(SupportedVersions, p.ProtocolVersion) {
+		version = p.ProtocolVersion
+	}
+	caps := map[string]any{
+		"tools":     map[string]any{},
+		"resources": map[string]any{},
+	}
+	if s.cfg.Events != nil {
+		caps["events"] = map[string]any{}
 	}
 	return map[string]any{
-		"protocolVersion": ver,
-		"capabilities":    s.capabilities(),
+		"protocolVersion": version,
+		"capabilities":    caps,
 		"serverInfo": map[string]any{
 			"name":    s.cfg.Name,
 			"version": s.cfg.Version,
@@ -332,38 +292,57 @@ func (s *Server) handleInitialize(params json.RawMessage) (any, *RPCError) {
 	}, nil
 }
 
-func (s *Server) handleToolsList() any {
-	tools := make([]map[string]any, 0, len(s.toolOrder))
-	for _, name := range s.toolOrder {
-		def := s.tools[name]
-		item := map[string]any{
-			"name":        def.Name,
-			"description": def.Description,
-			"inputSchema": def.InputSchema,
-		}
-		if def.Title != "" {
-			item["title"] = def.Title
-		}
-		if def.OutputSchema != nil {
-			item["outputSchema"] = def.OutputSchema
-		}
-		if def.Annotations != nil {
-			item["annotations"] = def.Annotations
-		}
-		tools = append(tools, item)
+type listParams struct {
+	Cursor *string         `json:"cursor"`
+	Meta   json.RawMessage `json:"_meta"`
+}
+
+func decodeOptionalParams(params json.RawMessage, dst any) *RPCError {
+	if len(bytes.TrimSpace(params)) == 0 {
+		return nil
 	}
-	return map[string]any{"tools": tools}
+	if err := decodeStrict(params, dst); err != nil {
+		return NewRPCError(CodeInvalidParams, "invalid params: "+err.Error(), nil)
+	}
+	return nil
+}
+
+func (s *Server) handleToolsList(params json.RawMessage) (any, *RPCError) {
+	var p listParams
+	if rpcErr := decodeOptionalParams(params, &p); rpcErr != nil {
+		return nil, rpcErr
+	}
+	out := make([]map[string]any, 0, len(s.tools))
+	for _, t := range s.tools {
+		item := map[string]any{
+			"name":        t.Name,
+			"description": t.Description,
+			"inputSchema": t.InputSchema,
+		}
+		if t.Title != "" {
+			item["title"] = t.Title
+		}
+		if t.OutputSchema != nil {
+			item["outputSchema"] = t.OutputSchema
+		}
+		if t.Annotations != nil {
+			item["annotations"] = t.Annotations
+		}
+		out = append(out, item)
+	}
+	return map[string]any{"tools": out}, nil
 }
 
 func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (any, *RPCError) {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
+		Meta      json.RawMessage `json:"_meta"`
 	}
-	if err := decodeStrict(params, &p); err != nil || p.Name == "" {
-		return nil, NewRPCError(CodeInvalidParams, "tools/call requires name and arguments", nil)
+	if err := decodeStrict(params, &p); err != nil {
+		return nil, NewRPCError(CodeInvalidParams, "invalid tools/call params", nil)
 	}
-	def, ok := s.tools[p.Name]
+	def, ok := s.toolMap[p.Name]
 	if !ok {
 		return nil, NewRPCError(CodeMethodNotFound, "unknown tool: "+p.Name, nil)
 	}
@@ -373,7 +352,7 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 	}
 	if def.InputSchema != nil {
 		if err := ValidateSchema(def.InputSchema, args); err != nil {
-			return nil, NewRPCError(CodeInvalidParams, err.Error(), map[string]any{"code": "invalid_arguments"})
+			return nil, NewRPCError(CodeInvalidParams, err.Error(), nil)
 		}
 	}
 	res, err := def.Handler(ctx, args)
@@ -381,38 +360,40 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 		if re, ok := errors.AsType[*RPCError](err); ok {
 			return nil, re
 		}
-		return nil, NewRPCError(CodeInternalError, err.Error(), nil)
+		return &ToolResult{
+			Content: []ContentItem{{Type: "text", Text: err.Error()}},
+			IsError: true,
+		}, nil
 	}
 	return res, nil
 }
 
-func (s *Server) handleResourcesList() any {
-	list := make([]map[string]any, 0, len(s.resOrder))
-	for _, uri := range s.resOrder {
-		def := s.resources[uri]
-		item := map[string]any{
-			"uri":  def.URI,
-			"name": def.Name,
-		}
-		if def.Description != "" {
-			item["description"] = def.Description
-		}
-		if def.MimeType != "" {
-			item["mimeType"] = def.MimeType
-		}
-		list = append(list, item)
+func (s *Server) handleResourcesList(params json.RawMessage) (any, *RPCError) {
+	var p listParams
+	if rpcErr := decodeOptionalParams(params, &p); rpcErr != nil {
+		return nil, rpcErr
 	}
-	return map[string]any{"resources": list}
+	out := make([]map[string]any, 0, len(s.resources))
+	for _, res := range s.resources {
+		out = append(out, map[string]any{
+			"uri":         res.URI,
+			"name":        res.Name,
+			"description": res.Description,
+			"mimeType":    res.MimeType,
+		})
+	}
+	return map[string]any{"resources": out}, nil
 }
 
 func (s *Server) handleResourcesRead(ctx context.Context, params json.RawMessage) (any, *RPCError) {
 	var p struct {
-		URI string `json:"uri"`
+		URI  string          `json:"uri"`
+		Meta json.RawMessage `json:"_meta"`
 	}
-	if err := decodeStrict(params, &p); err != nil || p.URI == "" {
-		return nil, NewRPCError(CodeInvalidParams, "resources/read requires uri", nil)
+	if err := decodeStrict(params, &p); err != nil {
+		return nil, NewRPCError(CodeInvalidParams, "invalid resources/read params", nil)
 	}
-	def, ok := s.resources[p.URI]
+	def, ok := s.resMap[p.URI]
 	if !ok {
 		return nil, NewRPCError(CodeInvalidParams, "unknown resource: "+p.URI, nil)
 	}
@@ -420,29 +401,28 @@ func (s *Server) handleResourcesRead(ctx context.Context, params json.RawMessage
 	if err != nil {
 		return nil, NewRPCError(CodeInternalError, err.Error(), nil)
 	}
-	mimeType := def.MimeType
-	if mimeType == "" {
-		mimeType = "text/markdown"
-	}
 	return map[string]any{
-		"contents": []map[string]any{
-			{"uri": def.URI, "mimeType": mimeType, "text": text},
-		},
+		"contents": []map[string]any{{
+			"uri":      def.URI,
+			"mimeType": def.MimeType,
+			"text":     text,
+		}},
 	}, nil
 }
 
-func (s *Server) handleEventsList(ctx context.Context) (any, *RPCError) {
+func (s *Server) handleEventsList(ctx context.Context, params json.RawMessage) (any, *RPCError) {
 	if s.cfg.Events == nil {
 		return nil, NewRPCError(CodeMethodNotFound, "events capability not enabled", nil)
 	}
-	defs, err := s.cfg.Events.ListEvents(ctx)
+	var p listParams
+	if rpcErr := decodeOptionalParams(params, &p); rpcErr != nil {
+		return nil, rpcErr
+	}
+	events, err := s.cfg.Events.ListEvents(ctx)
 	if err != nil {
-		if re, ok := errors.AsType[*RPCError](err); ok {
-			return nil, re
-		}
 		return nil, NewRPCError(CodeInternalError, err.Error(), nil)
 	}
-	return map[string]any{"events": defs}, nil
+	return map[string]any{"events": events}, nil
 }
 
 func (s *Server) handleEventsSubscribe(ctx context.Context, params json.RawMessage) (any, *RPCError) {
@@ -453,11 +433,8 @@ func (s *Server) handleEventsSubscribe(ctx context.Context, params json.RawMessa
 	if err := decodeStrict(params, &req); err != nil {
 		return nil, NewRPCError(CodeInvalidParams, "invalid events/subscribe params", nil)
 	}
-	if req.Name == "" {
-		return nil, NewRPCError(CodeInvalidParams, "event name is required", nil)
-	}
-	if req.Delivery.Mode != "webhook" {
-		return nil, NewRPCError(CodeInvalidParams, "only webhook delivery mode is supported", nil)
+	if req.Name == "" || req.Delivery.Mode != "webhook" {
+		return nil, NewRPCError(CodeInvalidParams, "name and delivery.mode=webhook are required", nil)
 	}
 	if len(bytes.TrimSpace(req.Arguments)) == 0 {
 		req.Arguments = json.RawMessage(`{}`)
@@ -521,7 +498,6 @@ func writeJSONRPC(w http.ResponseWriter, status int, resp rpcResponse) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// ValidateSchema 对 JSON 载荷执行严格的子集校验（type、required、additionalProperties、enum、length、bounds、oneOf）。
 func ValidateSchema(schema map[string]any, raw json.RawMessage) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -664,7 +640,7 @@ func schemaType(schema map[string]any) string {
 	}
 }
 
-func matchesType(joined string, raw any, val any) bool {
+func matchesType(joined string, raw, val any) bool {
 	if _, ok := raw.(string); ok {
 		return matchesSingleType(joined, val)
 	}

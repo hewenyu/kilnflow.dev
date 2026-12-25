@@ -70,7 +70,6 @@ var domains = map[string]domain{
 	"internal/server/ai": aiDom,
 	"internal/agentcfg":  aiDom,
 	"internal/aireport":  aiDom,
-	"internal/devreport": aiDom,
 	// 合并
 	"internal/server/mergequeue": merge,
 	"internal/server/autotag":    merge,
@@ -113,9 +112,7 @@ var domains = map[string]domain{
 	"internal/semver":     lib,
 	"internal/shorten":    lib,
 	"internal/toolchain":  lib,
-	// kiln-runner toolchain 子命令：AI 执行节点的连接器借用 CI Runner 二进制中的安装代码（PLAN #33.12），只依赖库
-	"internal/toolchainctl": lib,
-	"internal/upload":       lib,
+	"internal/upload":     lib,
 }
 
 // allowed 是每个领域可以依赖的领域（PLAN #30.3：CI 与 AI 互不依赖，共用不依赖任何领域，合并只依赖接口）。
@@ -242,12 +239,12 @@ func TestDepViolationsDetects(t *testing.T) {
 		"internal/server/ingest":     {"internal/server/ci/planner", "internal/server/ai/review", "internal/server/mergequeue"},
 		"internal/server/newpkg":     {},
 		"internal/server/ci/cistore": {"internal/server/store"},
-		"internal/server/ai/review":  {"internal/server/outbox", "internal/agentcfg"},
+		"internal/server/ai/review":  {"internal/server/outbox", "internal/aireport"},
 		"internal/server/store":      {"internal/shorten"},
 		"internal/shorten":           {},
 		"internal/workflow":          {"internal/expr"},
 		"internal/expr":              {"internal/shorten"},
-		"internal/agentcfg":          {},
+		"internal/aireport":          {},
 		"internal/server/mqevents":   {"internal/server/outbox"},
 		"internal/server/ci/planner": {"internal/workflow"},
 	}
@@ -408,15 +405,8 @@ var tables = map[string]domain{
 	"action_cache": ci, "attempts": ci, "ci_runners": ci, "image_publishes": ci, "jobs": ci, "release_targets": ci,
 	"releases": ci, "run_reruns": ci, "runner_cache_purges": ci, "runs": ci,
 	// AI
-	"ai_attempts": aiDom, "ai_dev_requests": aiDom, "ai_repo_state": aiDom, "ai_requests": aiDom, "ai_review_requests": aiDom,
-	"ai_reviews": aiDom, "ai_runner_agents": aiDom, "ai_runners": aiDom, "ai_tasks": aiDom, "dev_branches": aiDom,
-	"dev_comments": aiDom, "dev_issue_skips": aiDom, "dev_offers": aiDom, "dev_pool": aiDom, "dev_pull_origins": aiDom,
-	"dev_pull_origin_checks": aiDom,
-	"dev_reports":            aiDom, "dev_work_item_issues": aiDom, "dev_work_items": aiDom,
-	"ai_mcp_principals": aiDom, "ai_mcp_oauth_clients": aiDom, "ai_mcp_oauth_codes": aiDom,
-	"ai_mcp_tokens": aiDom, "ai_mcp_verified_callbacks": aiDom, "ai_mcp_subscriptions": aiDom,
-	"ai_mcp_deliveries": aiDom, "ai_cloud_tasks": aiDom, "ai_cloud_attempts": aiDom,
-	"ai_cloud_acquire_refs": aiDom, "ai_cloud_uploads": aiDom,
+	"ai_cloud_oauth_clients": aiDom, "ai_cloud_oauth_grants": aiDom, "ai_cloud_subscriptions": aiDom,
+	"ai_review_runs": aiDom, "ai_review_attempts": aiDom,
 	// 合并
 	"auto_tag_candidates": merge, "auto_tags": merge, "merge_auto_candidates": merge, "merge_queue": merge, "pr_plans": merge,
 }
@@ -427,6 +417,14 @@ var droppedTables = []string{
 	"doc_watermarks", "doc_webhook_deliveries", "doc_delta_issues",
 	"repo_doc_bindings", "work_item_doc_snapshots", "work_item_doc_freezes", "doc_snapshot_sets", "doc_snapshot_docs",
 	"repo_decision_docs", "dev_decision_syncs",
+	"ai_attempts", "ai_dev_requests", "ai_repo_state", "ai_requests", "ai_review_requests",
+	"ai_reviews", "ai_runner_agents", "ai_runners", "ai_tasks", "dev_branches",
+	"dev_comments", "dev_issue_skips", "dev_offers", "dev_pool", "dev_pull_origins",
+	"dev_pull_origin_checks", "dev_reports", "dev_work_item_issues", "dev_work_items",
+	"ai_mcp_principals", "ai_mcp_oauth_clients", "ai_mcp_oauth_codes",
+	"ai_mcp_tokens", "ai_mcp_verified_callbacks", "ai_mcp_subscriptions",
+	"ai_mcp_deliveries", "ai_cloud_tasks", "ai_cloud_attempts",
+	"ai_cloud_acquire_refs", "ai_cloud_uploads",
 }
 
 // tableRef 匹配 SQL 中引用表的位置（FROM、JOIN、INTO、UPDATE、DELETE FROM、TABLE 之后的标识符）。
@@ -487,9 +485,9 @@ func TestTableOwnership(t *testing.T) {
 func TestSQLTablesDetects(t *testing.T) {
 	t.Parallel()
 	src := "package x\n" +
-		"const a = `SELECT r.id FROM runs r JOIN jobs j ON j.run_id=r.id LEFT JOIN ai_tasks t ON true`\n" +
+		"const a = `SELECT r.id FROM runs r JOIN jobs j ON j.run_id=r.id LEFT JOIN pr_plans t ON true`\n" +
 		"const b = \"INSERT INTO outbox (k) VALUES (1)\"\n" +
-		"const c = `update merge_queue set x=1; DELETE FROM dev_offers; ALTER TABLE ci_runners ADD x int`\n" +
+		"const c = `update merge_queue set x=1; DELETE FROM auto_tags; ALTER TABLE ci_runners ADD x int`\n" +
 		"const d = \"来自 from main 的说明，from unknown_table\"\n"
 	got, err := sqlTables(token.NewFileSet(), "x.go", src)
 	if err != nil {
@@ -500,7 +498,7 @@ func TestSQLTablesDetects(t *testing.T) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	want := []string{"ai_tasks", "ci_runners", "dev_offers", "jobs", "merge_queue", "outbox", "runs"}
+	want := []string{"auto_tags", "ci_runners", "jobs", "merge_queue", "outbox", "pr_plans", "runs"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("识别的表 = %v，期望 %v", names, want)
 	}

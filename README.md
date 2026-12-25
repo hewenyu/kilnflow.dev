@@ -29,7 +29,7 @@
 
 ## 项目简介
 
-**Kiln** 是一套面向独立开发者与小团队的自托管持续集成系统：由一台轻量控制面（`kiln-server` + Postgres）和任意多台构建机（`kiln-runner`）组成。workflow 直接写在仓库的 `.kiln/workflows/*.yml` 中，触发后由你自己的机器执行，状态原样回报为 GitHub Check Run，多目标发布则由 Server 集中完成；需要时还可以接入 AI 执行节点（`kiln-orca` + Orca），让 Codex / Claude Code 自动独立审计 PR，甚至从 Issue 自主设计、编码、提 PR 并走完合并发版闭环。
+**Kiln** 是一套面向独立开发者与小团队的自托管持续集成系统：由一台轻量控制面（`kiln-server` + Postgres）和任意多台构建机（`kiln-runner`）组成。workflow 直接写在仓库的 `.kiln/workflows/*.yml` 中，触发后由你自己的机器执行，状态原样回报为 GitHub Check Run，多目标发布则由 Server 集中完成；PR 审计通过可插拔云端 AI 驱动（首个驱动为 `codex-cloud` MCP）运行，结果发为 Check Run 与 PR review 并接入合并队列门禁。
 
 如果你有闲置的 **Mac mini、家庭 Linux 主机或云主机**，主要写 Go / TypeScript，不想再受限于 GitHub Actions 的分钟数与计费策略，同时又想保留 GitHub 风格的清爽体验与可追溯的状态视图——Kiln 就是为此而生。
 
@@ -46,7 +46,7 @@
 - **输入不变就不重跑**：按 job 的全部输入计算 action key，命中分布式缓存的 job 直接成功，不占构建机、不浪费时间。
 - **发布集中在 Server**：推送 `v*` tag 后由 Server 统一发布到 GitHub Release、npm、Docker Hub 或自建 HTTP 下载站；发布凭据不下发到构建机，支持从私有仓库跨仓库发布到同账号的公开仓库。
 - **内置合并队列与自动发版**：每个仓库独立串行合并队列，按最新状态重判；PR 验证与审计通过后可自动入队合并、按 `.kiln/merge.yml` 自动打下一个版本 tag 并规划发布。
-- **原生 AI 审计与开发闭环**：执行机上的 Orca 经连接器 `kiln-orca` 领取任务，由 Codex 或 Claude Code 完成 PR 独立审计（发为 PR review）或从标记 `kiln:ready` 的 Issue 自动开发并开 PR；严格保证**审计 Agent 与开发 Agent 相互独立**。
+- **可插拔云端 AI 审计**：经 `internal/server/ai` 与开放驱动接口接入云端 Agent（首个驱动为 `codex-cloud` MCP），以单管理员 OAuth 2.1（`S256` PKCE）或静态 Bearer 鉴权，基线规则取自目标分支 `ev.BaseSHA`，结果回写 Check Run、PR review 并接入合并队列门禁。
 - **极简运维**：Runner 一次性令牌一条命令接入，支持 Dashboard 按台自升级与启动失败自动回滚；受管理的 Go / Node / pnpm / Bun runtime 按版本复用，30 天未用自动回收。
 - **一切状态可追问**：唯一状态源在 Server 的 Postgres 中，内嵌 GitHub 风格 Dashboard（React + Primer）与 `kiln` CLI，随时查清每个 job 为什么排队、为什么失败。
 
@@ -167,7 +167,7 @@ push 后 GitHub 提交页会出现 `ci (push)`、`ci / test (push)` Check Run；
 |---|---|
 | 配置 secret / 变量 / environment，tag 自动发布到 Release、npm、Docker Hub | [DEPLOY #7](docs/DEPLOY.md#7-secret变量environment发布) |
 | PR 加 `kiln:merge` 自动入队合并、合并后自动打 tag 发版 | [DEPLOY #8.1](docs/DEPLOY.md#81-合并队列)、[#8.2](docs/DEPLOY.md#82-合并后自动打-tag) |
-| 接入 Orca + `kiln-orca` 开启 AI 独立审计与 Issue 自动开发 | [DEPLOY #5.6](docs/DEPLOY.md#56-ai-执行节点orca--kiln-orca)、[#8.3](docs/DEPLOY.md#83-ai-开发) |
+| 配置可插拔云端 AI 审计与 `codex-cloud` MCP 驱动 | [07-ai-core](docs/spec/07-ai-core.md) |
 | Runner 配置、按台升级、缓存管理与日常运维 | [DEPLOY #5](docs/DEPLOY.md#5-runner)、[#8](docs/DEPLOY.md#8-日常操作) |
 
 ---
@@ -179,7 +179,6 @@ push 后 GitHub 提交页会出现 `ci (push)`、`ci / test (push)` Check Run；
 | `kiln-server` | Docker Hub 镜像 `docker.io/hewenyulucky/kilnflow`；或 [GitHub Release](https://github.com/hewenyu/kilnflow.dev/releases/latest) 二进制 | `linux-arm64`、`linux-amd64`、`darwin-arm64`（镜像仅 Linux） |
 | `kiln-runner` | [GitHub Release](https://github.com/hewenyu/kilnflow.dev/releases/latest) 二进制；或 npm `@yuebanlaosiji/kilnflow-runner-<os>-<arch>` | `darwin-arm64`、`linux-arm64`、`linux-amd64` |
 | `kiln`（CLI） | [GitHub Release](https://github.com/hewenyu/kilnflow.dev/releases/latest) 二进制 | `darwin-arm64`、`linux-arm64`、`linux-amd64` |
-| `kiln-orca`（AI 节点连接器） | npm `@yuebanlaosiji/kilnflow-orca`（需 Node.js 24+） | 跨平台 |
 
 Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashboard 按台升级（失败自动回滚）；Server 通过更新容器镜像手动升级。
 
@@ -190,21 +189,20 @@ Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashbo
 ```text
                  webhook                        长轮询（仅出站）
   GitHub ───────────────────▶ kiln-server ◀──────────── kiln-runner × N   CI：主机 / Docker / BuildKit
-  (App)  ◀── Check Run、Release、──┤  │   ◀──────────── kiln-orca × N     AI 审计 / 开发：Orca + Codex / Claude Code
-             PR review             │  Postgres（唯一状态源）
+  (App)  ◀── Check Run、Release、──┤  │
+                                   │  Postgres（唯一状态源）
                        Dashboard ──┘
                        kiln CLI
 ```
 
 | 组件 | 职责 | 部署位置 |
 |---|---|---|
-| **GitHub App** | 推送 push、PR、tag、Issue 事件；承载 Check Run、Release、PR review | 你的 GitHub 账号 |
+| **GitHub App** | 推送 push、PR、tag、Issue 事件；承载 Check Run、Release | 你的 GitHub 账号 |
 | **`kiln-server`** | 唯一控制面：事件接收、规划调度、对外写操作（发布、合并、打 tag、评论），内嵌 Dashboard | 公网可达的小 VPS（配 Postgres） |
 | **`kiln-runner`** | 无状态 CI Runner：领取 job，在宿主机或 Docker 容器中执行并回传日志与产物 | 任意数量构建机 |
-| **`kiln-orca`** | AI 执行节点连接器：领取审计/开发任务，交由本机 Orca 驱动 Codex / Claude Code 并交回结果 | 安装了 Orca 与 Agent 的机器 |
 | **`kiln`** | 命令行工具：登录、签发令牌、查日志、重跑、配置 secret 等，与 Dashboard 共用 Admin API | 开发机 |
 
-> CI 与 AI 在领域模型、数据表、调度与通信协议（`runner.v1` vs `airunner.v2`）上彻底隔离，仅共享认证、日志、存储、outbox 等基础设施机制。
+> CI 与 AI 在领域模型、数据表、调度与协议上隔离，仅共享认证、日志、存储、outbox 等基础设施机制。
 
 ---
 
@@ -212,13 +210,12 @@ Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashbo
 
 | 文档 | 说明 |
 |---|---|
-| [docs/DEPLOY.md](docs/DEPLOY.md) | 完整部署与运维手册：GitHub App、Server、Runner、AI 节点、workflow、发布、排查与升级 |
+| [docs/DEPLOY.md](docs/DEPLOY.md) | 完整部署与运维手册：GitHub App、Server、Runner、workflow、发布、排查与升级 |
 | [docs/WORKFLOW.md](docs/WORKFLOW.md) | `.kiln/workflows/*.yml` 语法规范、上下文表达式、`.kiln/runtimes.lock` 与 `kiln lint` |
 | [docs/PLAN.md](docs/PLAN.md) | 设计索引：`docs/spec/` 各领域规格的目录与 `PLAN #x.y` 映射 |
 | [docs/decisions.md](docs/decisions.md) | 已确认的决定（C1–C23、D1–D12）正文 |
 | [.agents/notes/](.agents/notes/README.md) | 决策记录：为什么这样设计、否决过什么 |
 | [docs/UPLOAD-PROTOCOL.md](docs/UPLOAD-PROTOCOL.md) | HTTP 上传协议（`release.uploads`），供自建下载站实现服务端 |
-| [kiln-orca/README.md](kiln-orca/README.md) | AI 执行节点连接器 `kiln-orca` 安装与命令说明 |
 | [PRODUCT.md](PRODUCT.md) / [DESIGN.md](DESIGN.md) | Dashboard 产品定位与 Primer 设计系统契约 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献流程、提交规范与测试要求 |
 | [AGENTS.md](AGENTS.md) | 给 AI 工具和人共用的项目说明：决定索引、代码地图、约定 |
@@ -230,12 +227,11 @@ Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashbo
 ```text
 .
 ├── cmd/                    # 三个 Go 入口：kiln-server、kiln-runner、kiln
-├── internal/server/        # Server 核心：ci/、ai/、mergequeue、autotag 及共用设施
+├── internal/server/        # Server 核心：ci/、mergequeue、autotag 及共用设施
 ├── internal/runner/        # CI Runner 执行引擎
 ├── internal/runnerkit/     # Runner 配置、注册、日志上传与自升级
 ├── internal/workflow/      # workflow 解析、表达式求值与 action key
-├── kiln-orca/              # AI 执行节点连接器（TypeScript）
-├── proto/ → gen/           # Protobuf 协议定义与 Go/TS 生成代码
+├── proto/ → gen/           # Protobuf 协议定义与 Go 生成代码
 ├── web/                    # Dashboard 前端（React + @primer/react + Vite，内嵌进 kiln-server）
 ├── migrations/             # Postgres 自动迁移脚本
 ├── deploy/                 # Docker Compose 与环境变量模板
@@ -253,10 +249,9 @@ Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashbo
 
 ```bash
 cd web && pnpm install --frozen-lockfile && cd ..
-cd kiln-orca && pnpm install --frozen-lockfile && cd ..
 
-make lint                   # 多平台 golangci-lint + go mod tidy -diff + web / kiln-orca lint & tsc + 文档检查
-make test                   # go vet + go test -race（含 Postgres）+ web / kiln-orca vitest
+make lint                   # 多平台 golangci-lint + go mod tidy -diff + web lint & tsc + 文档检查
+make test                   # go vet + go test -race（含 Postgres）+ web vitest
 make web build              # 构建前端并编译 cmd/ 二进制到 dist/local/
 make fmt                    # gofumpt + goimports
 go run ./cmd/kiln lint      # 修改 .kiln/ 后校验 workflow

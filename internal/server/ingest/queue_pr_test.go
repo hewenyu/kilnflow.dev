@@ -2,18 +2,7 @@ package ingest
 
 import (
 	"testing"
-
-	"github.com/hewenyu/kilnflow.dev/internal/agentcfg"
 )
-
-// reviewConfig 是开启 AI 审计的 .kiln/agent/config.yml（PR 事件同时规划 AI 审计请求）。
-const reviewConfig = `version: 1
-agent: codex
-review:
-  required_platforms:
-    - os: macos
-      arch: arm64
-`
 
 // planned 返回 PR 的 head 是否按目标分支 base 规划完成（pr_plans）。
 func (h *harness) planned(pr int, head, base string) bool {
@@ -62,52 +51,6 @@ func TestPullRequestPlanFailureNotMarked(t *testing.T) {
 	}
 	if h.planned(7, missing, "main") {
 		t.Fatal("规划失败时不应记为规划完成")
-	}
-}
-
-// TestPullRequestFromSelfReusesAudit：合并队列更新 PR 分支后，本 App 触发的 synchronize 把"来自本 App"传给审计的规划，
-// 新 head 沿用旧 head 的 AI 审计（PLAN #28.4）；同样的提交由其他人触发时照常审计。
-func TestPullRequestFromSelfReusesAudit(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name   string
-		sender string
-		reuse  bool
-	}{{"本 App 触发", testBot, true}, {"其他 Bot 触发", "other[bot]", false}} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			h := newHarness(t)
-			h.git.commit(map[string]string{agentcfg.ConfigPath: reviewConfig}, "开启 AI 审计")
-			h.git.git("checkout", "-q", "-b", "feature")
-			old := h.git.commit(map[string]string{"f.txt": "1\n"}, "feature")
-			h.git.git("checkout", "-q", "main")
-			h.git.commit(map[string]string{"main.txt": "moved\n"}, "main 前进")
-			h.git.git("checkout", "-q", "feature")
-			h.git.git("merge", "-q", "--no-edit", "main")
-			merged := h.git.head("HEAD")
-
-			h.deliverOK("pull_request", h.prPayload(h.demo, "opened", 7, "feature", old, "main"))
-			olds := h.reviewRequests(old)
-			if len(olds) != 1 {
-				t.Fatalf("旧 head 的审计请求 = %+v", olds)
-			}
-			h.exec(`UPDATE ai_tasks SET state='succeeded', finished_at=now() WHERE request_id=$1`, olds[0].id)
-			h.exec(`UPDATE ai_requests SET state='succeeded', finished_at=now() WHERE id=$1`, olds[0].id)
-			h.exec(`INSERT INTO merge_queue (repo_id, pr_number, head_sha, action, action_head) VALUES ($1,7,$2,'updating',$2)`, demoRepoID, old)
-
-			h.deliverOK("pull_request", withSender(h.prPayload(h.demo, "synchronize", 7, "feature", merged, "main"), tt.sender, "Bot"))
-			news := h.reviewRequests(merged)
-			if len(news) != 1 {
-				t.Fatalf("新 head 的审计请求 = %+v", news)
-			}
-			reused := news[0].reused
-			if reused != tt.reuse {
-				t.Fatalf("沿用审计 = %v，期望 %v", reused, tt.reuse)
-			}
-			if news[0].sender != tt.sender {
-				t.Fatalf("审计请求的发送者 = %q，期望 %q", news[0].sender, tt.sender)
-			}
-		})
 	}
 }
 

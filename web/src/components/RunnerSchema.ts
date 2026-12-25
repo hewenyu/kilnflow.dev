@@ -114,9 +114,8 @@ export const runnerViewSchema = z.object({
   ID: z.number(),
   Name: z.string(),
   Pool: z.string(),
-  /** ci | ai；Role 为 review | development。 */
+  /** ci。 */
   Kind: z.string().default('ci'),
-  Role: z.string().default(''),
   URL: z.string(),
   Platforms: list(z.string()),
   Executors: list(z.string()),
@@ -154,9 +153,8 @@ export function connLabel(r: Pick<RunnerConn, 'Revoked' | 'Online'>, t: TFn): st
   return t(r.Online ? 'runnerConn.online' : 'runnerConn.offline')
 }
 
-export function runnerKindLabel(kind: string, role: string, t: TFn): string {
-  if (kind !== 'ai') return t('runnerKind.ci')
-  return t(role === 'development' ? 'runnerKind.aiDev' : 'runnerKind.aiReview')
+export function runnerKindLabel(_kind: string, t: TFn): string {
+  return t('runnerKind.ci')
 }
 
 export function runnerIdle(r: RunnerConn, t: TFn): string {

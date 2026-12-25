@@ -7,14 +7,9 @@ import Runs from './runs'
 import RunNew from './run_new'
 import Run from './run'
 import Job from './job'
+import AIReviews from './ai_reviews'
+import AIReview from './ai_review'
 import MergeQueue from './merge_queue'
-import AIDev from './ai_dev'
-import AIDevItem from './ai_dev_item'
-import AIRequests from './ai_requests'
-import AIRequest from './ai_request'
-import AITask from './ai_task'
-import AIRunners from './ai_runners'
-import AIRunnerDetail from './ai_runner'
 import Runners from './runners'
 import RunnerDetail from './runner'
 import RunnerNew from './runner_new'
@@ -43,14 +38,9 @@ export const pages = {
   run_new: RunNew,
   run: Run,
   job: Job,
+  ai_reviews: AIReviews,
+  ai_review: AIReview,
   merge_queue: MergeQueue,
-  ai_dev: AIDev,
-  ai_dev_item: AIDevItem,
-  ai_requests: AIRequests,
-  ai_request: AIRequest,
-  ai_task: AITask,
-  ai_runners: AIRunners,
-  ai_runner: AIRunnerDetail,
   runners: Runners,
   runner: RunnerDetail,
   runner_new: RunnerNew,

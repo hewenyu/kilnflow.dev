@@ -276,7 +276,7 @@ function Runner({ data, env }: PageProps<Data>) {
     <div className={css.page}>
       <PageHeader
         title={r.Name}
-        description={t('runner.description', { kind: runnerKindLabel(r.Kind, r.Role, t), pool: r.Pool })}
+        description={t('runner.description', { kind: runnerKindLabel(r.Kind, t), pool: r.Pool })}
         actions={
           <>
             <LinkButton href="/runners" leadingVisual={ArrowLeftIcon}>

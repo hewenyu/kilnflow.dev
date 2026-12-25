@@ -22,13 +22,9 @@ const (
 )
 
 type CreateEnrollTokenRequest struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	Pool       string                 `protobuf:"bytes,1,opt,name=pool,proto3" json:"pool,omitempty"`
-	TtlMinutes int32                  `protobuf:"varint,2,opt,name=ttl_minutes,json=ttlMinutes,proto3" json:"ttl_minutes,omitempty"`
-	// 注册的 Runner 类型：ci（默认，kiln-runner）或 ai（kiln-orca）。
-	Kind string `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
-	// AI Runner 的角色：review（默认，审计）或 development（开发）；CI Runner 不能设置（PLAN #26.7）。
-	Role          string `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Pool          string                 `protobuf:"bytes,1,opt,name=pool,proto3" json:"pool,omitempty"`
+	TtlMinutes    int32                  `protobuf:"varint,2,opt,name=ttl_minutes,json=ttlMinutes,proto3" json:"ttl_minutes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -75,20 +71,6 @@ func (x *CreateEnrollTokenRequest) GetTtlMinutes() int32 {
 		return x.TtlMinutes
 	}
 	return 0
-}
-
-func (x *CreateEnrollTokenRequest) GetKind() string {
-	if x != nil {
-		return x.Kind
-	}
-	return ""
-}
-
-func (x *CreateEnrollTokenRequest) GetRole() string {
-	if x != nil {
-		return x.Role
-	}
-	return ""
 }
 
 type CreateEnrollTokenResponse struct {
@@ -303,1321 +285,6 @@ func (x *Runner) GetUpgrade() *RunnerUpgradeInfo {
 	return nil
 }
 
-// AIRunner 是一个 AI 执行节点（执行机器上的 Orca Server + kiln-orca 连接器，PLAN #33）。
-type AIRunner struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Id    int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	Name  string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	// review（审计）或 development（开发）。
-	Role string `protobuf:"bytes,3,opt,name=role,proto3" json:"role,omitempty"`
-	// 连接器（kiln-orca）的版本。
-	Version string `protobuf:"bytes,4,opt,name=version,proto3" json:"version,omitempty"`
-	// 显示状态：active、draining、offline、revoked（与 Runner.state 相同）。
-	State      string `protobuf:"bytes,5,opt,name=state,proto3" json:"state,omitempty"`
-	LastSeenAt int64  `protobuf:"varint,6,opt,name=last_seen_at,json=lastSeenAt,proto3" json:"last_seen_at,omitempty"`
-	Platform   string `protobuf:"bytes,7,opt,name=platform,proto3" json:"platform,omitempty"`
-	// 上报的 AI 协议版本；needs_upgrade 表示不是 Server 支持的版本（不派任务）。
-	Protocol     int32 `protobuf:"varint,8,opt,name=protocol,proto3" json:"protocol,omitempty"`
-	NeedsUpgrade bool  `protobuf:"varint,9,opt,name=needs_upgrade,json=needsUpgrade,proto3" json:"needs_upgrade,omitempty"`
-	// 机器标识（展示用，不参与调度）。
-	HostId       string `protobuf:"bytes,10,opt,name=host_id,json=hostId,proto3" json:"host_id,omitempty"`
-	DockerState  string `protobuf:"bytes,13,opt,name=docker_state,json=dockerState,proto3" json:"docker_state,omitempty"`
-	DockerReason string `protobuf:"bytes,14,opt,name=docker_reason,json=dockerReason,proto3" json:"docker_reason,omitempty"`
-	// 执行中的任务数。
-	Running int32            `protobuf:"varint,15,opt,name=running,proto3" json:"running,omitempty"`
-	Agents  []*AIRunnerAgent `protobuf:"bytes,16,rep,name=agents,proto3" json:"agents,omitempty"`
-	// 同时执行的任务数上限（连接器配置 max_tasks）；running >= capacity 时不派任务。
-	Capacity int32 `protobuf:"varint,18,opt,name=capacity,proto3" json:"capacity,omitempty"`
-	// Orca Server 的就绪状态（ready、unavailable、unknown）和原因，以及它的版本和 runtime id。
-	OrcaState     string `protobuf:"bytes,19,opt,name=orca_state,json=orcaState,proto3" json:"orca_state,omitempty"`
-	OrcaReason    string `protobuf:"bytes,20,opt,name=orca_reason,json=orcaReason,proto3" json:"orca_reason,omitempty"`
-	OrcaVersion   string `protobuf:"bytes,21,opt,name=orca_version,json=orcaVersion,proto3" json:"orca_version,omitempty"`
-	OrcaRuntimeId string `protobuf:"bytes,22,opt,name=orca_runtime_id,json=orcaRuntimeId,proto3" json:"orca_runtime_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *AIRunner) Reset() {
-	*x = AIRunner{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AIRunner) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AIRunner) ProtoMessage() {}
-
-func (x *AIRunner) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AIRunner.ProtoReflect.Descriptor instead.
-func (*AIRunner) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *AIRunner) GetId() int64 {
-	if x != nil {
-		return x.Id
-	}
-	return 0
-}
-
-func (x *AIRunner) GetName() string {
-	if x != nil {
-		return x.Name
-	}
-	return ""
-}
-
-func (x *AIRunner) GetRole() string {
-	if x != nil {
-		return x.Role
-	}
-	return ""
-}
-
-func (x *AIRunner) GetVersion() string {
-	if x != nil {
-		return x.Version
-	}
-	return ""
-}
-
-func (x *AIRunner) GetState() string {
-	if x != nil {
-		return x.State
-	}
-	return ""
-}
-
-func (x *AIRunner) GetLastSeenAt() int64 {
-	if x != nil {
-		return x.LastSeenAt
-	}
-	return 0
-}
-
-func (x *AIRunner) GetPlatform() string {
-	if x != nil {
-		return x.Platform
-	}
-	return ""
-}
-
-func (x *AIRunner) GetProtocol() int32 {
-	if x != nil {
-		return x.Protocol
-	}
-	return 0
-}
-
-func (x *AIRunner) GetNeedsUpgrade() bool {
-	if x != nil {
-		return x.NeedsUpgrade
-	}
-	return false
-}
-
-func (x *AIRunner) GetHostId() string {
-	if x != nil {
-		return x.HostId
-	}
-	return ""
-}
-
-func (x *AIRunner) GetDockerState() string {
-	if x != nil {
-		return x.DockerState
-	}
-	return ""
-}
-
-func (x *AIRunner) GetDockerReason() string {
-	if x != nil {
-		return x.DockerReason
-	}
-	return ""
-}
-
-func (x *AIRunner) GetRunning() int32 {
-	if x != nil {
-		return x.Running
-	}
-	return 0
-}
-
-func (x *AIRunner) GetAgents() []*AIRunnerAgent {
-	if x != nil {
-		return x.Agents
-	}
-	return nil
-}
-
-func (x *AIRunner) GetCapacity() int32 {
-	if x != nil {
-		return x.Capacity
-	}
-	return 0
-}
-
-func (x *AIRunner) GetOrcaState() string {
-	if x != nil {
-		return x.OrcaState
-	}
-	return ""
-}
-
-func (x *AIRunner) GetOrcaReason() string {
-	if x != nil {
-		return x.OrcaReason
-	}
-	return ""
-}
-
-func (x *AIRunner) GetOrcaVersion() string {
-	if x != nil {
-		return x.OrcaVersion
-	}
-	return ""
-}
-
-func (x *AIRunner) GetOrcaRuntimeId() string {
-	if x != nil {
-		return x.OrcaRuntimeId
-	}
-	return ""
-}
-
-// AIRunnerAgent 是 AI Runner 上的一个 Agent（Runner 配置为提供的）。
-type AIRunnerAgent struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Agent ID（codex、claude-code）和显示名。
-	Agent   string `protobuf:"bytes,1,opt,name=agent,proto3" json:"agent,omitempty"`
-	Name    string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Version string `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
-	// 显示状态：available、unavailable、not_installed、unknown 等（ai.AgentShow*）。
-	State         string `protobuf:"bytes,4,opt,name=state,proto3" json:"state,omitempty"`
-	Reason        string `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
-	CheckedAt     int64  `protobuf:"varint,6,opt,name=checked_at,json=checkedAt,proto3" json:"checked_at,omitempty"`
-	BackoffUntil  int64  `protobuf:"varint,7,opt,name=backoff_until,json=backoffUntil,proto3" json:"backoff_until,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *AIRunnerAgent) Reset() {
-	*x = AIRunnerAgent{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AIRunnerAgent) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AIRunnerAgent) ProtoMessage() {}
-
-func (x *AIRunnerAgent) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AIRunnerAgent.ProtoReflect.Descriptor instead.
-func (*AIRunnerAgent) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *AIRunnerAgent) GetAgent() string {
-	if x != nil {
-		return x.Agent
-	}
-	return ""
-}
-
-func (x *AIRunnerAgent) GetName() string {
-	if x != nil {
-		return x.Name
-	}
-	return ""
-}
-
-func (x *AIRunnerAgent) GetVersion() string {
-	if x != nil {
-		return x.Version
-	}
-	return ""
-}
-
-func (x *AIRunnerAgent) GetState() string {
-	if x != nil {
-		return x.State
-	}
-	return ""
-}
-
-func (x *AIRunnerAgent) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
-}
-
-func (x *AIRunnerAgent) GetCheckedAt() int64 {
-	if x != nil {
-		return x.CheckedAt
-	}
-	return 0
-}
-
-func (x *AIRunnerAgent) GetBackoffUntil() int64 {
-	if x != nil {
-		return x.BackoffUntil
-	}
-	return 0
-}
-
-type ListAIRunnersRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListAIRunnersRequest) Reset() {
-	*x = ListAIRunnersRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListAIRunnersRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListAIRunnersRequest) ProtoMessage() {}
-
-func (x *ListAIRunnersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListAIRunnersRequest.ProtoReflect.Descriptor instead.
-func (*ListAIRunnersRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{5}
-}
-
-type ListAIRunnersResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Runners       []*AIRunner            `protobuf:"bytes,1,rep,name=runners,proto3" json:"runners,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListAIRunnersResponse) Reset() {
-	*x = ListAIRunnersResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[6]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListAIRunnersResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListAIRunnersResponse) ProtoMessage() {}
-
-func (x *ListAIRunnersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[6]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListAIRunnersResponse.ProtoReflect.Descriptor instead.
-func (*ListAIRunnersResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{6}
-}
-
-func (x *ListAIRunnersResponse) GetRunners() []*AIRunner {
-	if x != nil {
-		return x.Runners
-	}
-	return nil
-}
-
-// AIRequest 是一个 AI 请求（一次审计或一次开发执行）。
-type AIRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Id    int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	// review 或 develop。
-	Type    string `protobuf:"bytes,2,opt,name=type,proto3" json:"type,omitempty"`
-	Repo    string `protobuf:"bytes,3,opt,name=repo,proto3" json:"repo,omitempty"`
-	Event   string `protobuf:"bytes,4,opt,name=event,proto3" json:"event,omitempty"`
-	Ref     string `protobuf:"bytes,5,opt,name=ref,proto3" json:"ref,omitempty"`
-	Sha     string `protobuf:"bytes,6,opt,name=sha,proto3" json:"sha,omitempty"`
-	Trigger string `protobuf:"bytes,7,opt,name=trigger,proto3" json:"trigger,omitempty"`
-	Sender  string `protobuf:"bytes,8,opt,name=sender,proto3" json:"sender,omitempty"`
-	// queued | active | succeeded | failed | cancelled | skipped
-	State string `protobuf:"bytes,9,opt,name=state,proto3" json:"state,omitempty"`
-	// 审计的 PR；没有时为 0。
-	PrNumber int32 `protobuf:"varint,10,opt,name=pr_number,json=prNumber,proto3" json:"pr_number,omitempty"`
-	// 重跑的是哪个请求；首次请求为 0。
-	RerunOf       int64  `protobuf:"varint,11,opt,name=rerun_of,json=rerunOf,proto3" json:"rerun_of,omitempty"`
-	CreatedAt     int64  `protobuf:"varint,12,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	FinishedAt    int64  `protobuf:"varint,13,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
-	ConfigError   string `protobuf:"bytes,14,opt,name=config_error,json=configError,proto3" json:"config_error,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *AIRequest) Reset() {
-	*x = AIRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AIRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AIRequest) ProtoMessage() {}
-
-func (x *AIRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AIRequest.ProtoReflect.Descriptor instead.
-func (*AIRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *AIRequest) GetId() int64 {
-	if x != nil {
-		return x.Id
-	}
-	return 0
-}
-
-func (x *AIRequest) GetType() string {
-	if x != nil {
-		return x.Type
-	}
-	return ""
-}
-
-func (x *AIRequest) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-func (x *AIRequest) GetEvent() string {
-	if x != nil {
-		return x.Event
-	}
-	return ""
-}
-
-func (x *AIRequest) GetRef() string {
-	if x != nil {
-		return x.Ref
-	}
-	return ""
-}
-
-func (x *AIRequest) GetSha() string {
-	if x != nil {
-		return x.Sha
-	}
-	return ""
-}
-
-func (x *AIRequest) GetTrigger() string {
-	if x != nil {
-		return x.Trigger
-	}
-	return ""
-}
-
-func (x *AIRequest) GetSender() string {
-	if x != nil {
-		return x.Sender
-	}
-	return ""
-}
-
-func (x *AIRequest) GetState() string {
-	if x != nil {
-		return x.State
-	}
-	return ""
-}
-
-func (x *AIRequest) GetPrNumber() int32 {
-	if x != nil {
-		return x.PrNumber
-	}
-	return 0
-}
-
-func (x *AIRequest) GetRerunOf() int64 {
-	if x != nil {
-		return x.RerunOf
-	}
-	return 0
-}
-
-func (x *AIRequest) GetCreatedAt() int64 {
-	if x != nil {
-		return x.CreatedAt
-	}
-	return 0
-}
-
-func (x *AIRequest) GetFinishedAt() int64 {
-	if x != nil {
-		return x.FinishedAt
-	}
-	return 0
-}
-
-func (x *AIRequest) GetConfigError() string {
-	if x != nil {
-		return x.ConfigError
-	}
-	return ""
-}
-
-// AITask 是 AI 请求在一个平台上的一次执行。
-type AITask struct {
-	state       protoimpl.MessageState `protogen:"open.v1"`
-	Id          int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	RequestId   int64                  `protobuf:"varint,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	Key         string                 `protobuf:"bytes,3,opt,name=key,proto3" json:"key,omitempty"`
-	DisplayName string                 `protobuf:"bytes,4,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
-	// 当前 attempt 实际执行的平台（领取时节点上报的，例如 linux/amd64）；还没有领取时为空。
-	Platform string `protobuf:"bytes,5,opt,name=platform,proto3" json:"platform,omitempty"`
-	Agent    string `protobuf:"bytes,6,opt,name=agent,proto3" json:"agent,omitempty"`
-	// waiting | pending | running | succeeded | failed | timed_out | cancelled | skipped
-	State  string `protobuf:"bytes,7,opt,name=state,proto3" json:"state,omitempty"`
-	Reason string `protobuf:"bytes,8,opt,name=reason,proto3" json:"reason,omitempty"`
-	// 沿用的结果来源任务；没有时为 0。
-	ReusedFrom   int64 `protobuf:"varint,9,opt,name=reused_from,json=reusedFrom,proto3" json:"reused_from,omitempty"`
-	AttemptCount int32 `protobuf:"varint,10,opt,name=attempt_count,json=attemptCount,proto3" json:"attempt_count,omitempty"`
-	// 当前 attempt 的 Runner（没有时为空）。
-	Runner     string `protobuf:"bytes,11,opt,name=runner,proto3" json:"runner,omitempty"`
-	StartedAt  int64  `protobuf:"varint,12,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
-	FinishedAt int64  `protobuf:"varint,13,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
-	// 当前 attempt 在 Orca 中的执行关联（PLAN #33.4）；任务还没有 attempt 时为空。
-	Orca *AIOrca `protobuf:"bytes,14,opt,name=orca,proto3" json:"orca,omitempty"`
-	// 当前 attempt 的进度：连接器心跳上报的阶段（prepare、start、running、finishing）和说明。
-	Stage string `protobuf:"bytes,15,opt,name=stage,proto3" json:"stage,omitempty"`
-	Text  string `protobuf:"bytes,16,opt,name=text,proto3" json:"text,omitempty"`
-	// 可以执行这个任务的平台（Runner 平台，至少一个）：一组平台时组内任一平台的节点都可以领取（PLAN #26.1）。
-	Platforms     []string `protobuf:"bytes,17,rep,name=platforms,proto3" json:"platforms,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *AITask) Reset() {
-	*x = AITask{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[8]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AITask) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AITask) ProtoMessage() {}
-
-func (x *AITask) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[8]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AITask.ProtoReflect.Descriptor instead.
-func (*AITask) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{8}
-}
-
-func (x *AITask) GetId() int64 {
-	if x != nil {
-		return x.Id
-	}
-	return 0
-}
-
-func (x *AITask) GetRequestId() int64 {
-	if x != nil {
-		return x.RequestId
-	}
-	return 0
-}
-
-func (x *AITask) GetKey() string {
-	if x != nil {
-		return x.Key
-	}
-	return ""
-}
-
-func (x *AITask) GetDisplayName() string {
-	if x != nil {
-		return x.DisplayName
-	}
-	return ""
-}
-
-func (x *AITask) GetPlatform() string {
-	if x != nil {
-		return x.Platform
-	}
-	return ""
-}
-
-func (x *AITask) GetAgent() string {
-	if x != nil {
-		return x.Agent
-	}
-	return ""
-}
-
-func (x *AITask) GetState() string {
-	if x != nil {
-		return x.State
-	}
-	return ""
-}
-
-func (x *AITask) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
-}
-
-func (x *AITask) GetReusedFrom() int64 {
-	if x != nil {
-		return x.ReusedFrom
-	}
-	return 0
-}
-
-func (x *AITask) GetAttemptCount() int32 {
-	if x != nil {
-		return x.AttemptCount
-	}
-	return 0
-}
-
-func (x *AITask) GetRunner() string {
-	if x != nil {
-		return x.Runner
-	}
-	return ""
-}
-
-func (x *AITask) GetStartedAt() int64 {
-	if x != nil {
-		return x.StartedAt
-	}
-	return 0
-}
-
-func (x *AITask) GetFinishedAt() int64 {
-	if x != nil {
-		return x.FinishedAt
-	}
-	return 0
-}
-
-func (x *AITask) GetOrca() *AIOrca {
-	if x != nil {
-		return x.Orca
-	}
-	return nil
-}
-
-func (x *AITask) GetStage() string {
-	if x != nil {
-		return x.Stage
-	}
-	return ""
-}
-
-func (x *AITask) GetText() string {
-	if x != nil {
-		return x.Text
-	}
-	return ""
-}
-
-func (x *AITask) GetPlatforms() []string {
-	if x != nil {
-		return x.Platforms
-	}
-	return nil
-}
-
-// AIOrca 是 AI 任务的一次执行在 Orca 中的关联（PLAN #33.4）：用于恢复、取消和从 Dashboard 定位。
-type AIOrca struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RuntimeId     string                 `protobuf:"bytes,1,opt,name=runtime_id,json=runtimeId,proto3" json:"runtime_id,omitempty"`
-	RunId         string                 `protobuf:"bytes,2,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	TaskId        string                 `protobuf:"bytes,3,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	DispatchId    string                 `protobuf:"bytes,4,opt,name=dispatch_id,json=dispatchId,proto3" json:"dispatch_id,omitempty"`
-	WorktreeName  string                 `protobuf:"bytes,5,opt,name=worktree_name,json=worktreeName,proto3" json:"worktree_name,omitempty"`
-	WorktreePath  string                 `protobuf:"bytes,6,opt,name=worktree_path,json=worktreePath,proto3" json:"worktree_path,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *AIOrca) Reset() {
-	*x = AIOrca{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[9]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AIOrca) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AIOrca) ProtoMessage() {}
-
-func (x *AIOrca) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[9]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AIOrca.ProtoReflect.Descriptor instead.
-func (*AIOrca) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{9}
-}
-
-func (x *AIOrca) GetRuntimeId() string {
-	if x != nil {
-		return x.RuntimeId
-	}
-	return ""
-}
-
-func (x *AIOrca) GetRunId() string {
-	if x != nil {
-		return x.RunId
-	}
-	return ""
-}
-
-func (x *AIOrca) GetTaskId() string {
-	if x != nil {
-		return x.TaskId
-	}
-	return ""
-}
-
-func (x *AIOrca) GetDispatchId() string {
-	if x != nil {
-		return x.DispatchId
-	}
-	return ""
-}
-
-func (x *AIOrca) GetWorktreeName() string {
-	if x != nil {
-		return x.WorktreeName
-	}
-	return ""
-}
-
-func (x *AIOrca) GetWorktreePath() string {
-	if x != nil {
-		return x.WorktreePath
-	}
-	return ""
-}
-
-type ListAIRequestsRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// owner/name；为空表示全部仓库。
-	Repo string `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	// review、develop；为空表示全部。
-	Type          string `protobuf:"bytes,2,opt,name=type,proto3" json:"type,omitempty"`
-	PrNumber      int32  `protobuf:"varint,3,opt,name=pr_number,json=prNumber,proto3" json:"pr_number,omitempty"`
-	State         string `protobuf:"bytes,4,opt,name=state,proto3" json:"state,omitempty"`
-	Limit         int32  `protobuf:"varint,5,opt,name=limit,proto3" json:"limit,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListAIRequestsRequest) Reset() {
-	*x = ListAIRequestsRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[10]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListAIRequestsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListAIRequestsRequest) ProtoMessage() {}
-
-func (x *ListAIRequestsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[10]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListAIRequestsRequest.ProtoReflect.Descriptor instead.
-func (*ListAIRequestsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{10}
-}
-
-func (x *ListAIRequestsRequest) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-func (x *ListAIRequestsRequest) GetType() string {
-	if x != nil {
-		return x.Type
-	}
-	return ""
-}
-
-func (x *ListAIRequestsRequest) GetPrNumber() int32 {
-	if x != nil {
-		return x.PrNumber
-	}
-	return 0
-}
-
-func (x *ListAIRequestsRequest) GetState() string {
-	if x != nil {
-		return x.State
-	}
-	return ""
-}
-
-func (x *ListAIRequestsRequest) GetLimit() int32 {
-	if x != nil {
-		return x.Limit
-	}
-	return 0
-}
-
-type ListAIRequestsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Requests      []*AIRequest           `protobuf:"bytes,1,rep,name=requests,proto3" json:"requests,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListAIRequestsResponse) Reset() {
-	*x = ListAIRequestsResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[11]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListAIRequestsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListAIRequestsResponse) ProtoMessage() {}
-
-func (x *ListAIRequestsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[11]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListAIRequestsResponse.ProtoReflect.Descriptor instead.
-func (*ListAIRequestsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{11}
-}
-
-func (x *ListAIRequestsResponse) GetRequests() []*AIRequest {
-	if x != nil {
-		return x.Requests
-	}
-	return nil
-}
-
-type GetAIRequestRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetAIRequestRequest) Reset() {
-	*x = GetAIRequestRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[12]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetAIRequestRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetAIRequestRequest) ProtoMessage() {}
-
-func (x *GetAIRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[12]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetAIRequestRequest.ProtoReflect.Descriptor instead.
-func (*GetAIRequestRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{12}
-}
-
-func (x *GetAIRequestRequest) GetId() int64 {
-	if x != nil {
-		return x.Id
-	}
-	return 0
-}
-
-type GetAIRequestResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Request       *AIRequest             `protobuf:"bytes,1,opt,name=request,proto3" json:"request,omitempty"`
-	Tasks         []*AITask              `protobuf:"bytes,2,rep,name=tasks,proto3" json:"tasks,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetAIRequestResponse) Reset() {
-	*x = GetAIRequestResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[13]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetAIRequestResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetAIRequestResponse) ProtoMessage() {}
-
-func (x *GetAIRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[13]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetAIRequestResponse.ProtoReflect.Descriptor instead.
-func (*GetAIRequestResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{13}
-}
-
-func (x *GetAIRequestResponse) GetRequest() *AIRequest {
-	if x != nil {
-		return x.Request
-	}
-	return nil
-}
-
-func (x *GetAIRequestResponse) GetTasks() []*AITask {
-	if x != nil {
-		return x.Tasks
-	}
-	return nil
-}
-
-type CancelAIRequestRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CancelAIRequestRequest) Reset() {
-	*x = CancelAIRequestRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[14]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CancelAIRequestRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CancelAIRequestRequest) ProtoMessage() {}
-
-func (x *CancelAIRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[14]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CancelAIRequestRequest.ProtoReflect.Descriptor instead.
-func (*CancelAIRequestRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{14}
-}
-
-func (x *CancelAIRequestRequest) GetId() int64 {
-	if x != nil {
-		return x.Id
-	}
-	return 0
-}
-
-type CancelAIRequestResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CancelAIRequestResponse) Reset() {
-	*x = CancelAIRequestResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[15]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CancelAIRequestResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CancelAIRequestResponse) ProtoMessage() {}
-
-func (x *CancelAIRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[15]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CancelAIRequestResponse.ProtoReflect.Descriptor instead.
-func (*CancelAIRequestResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{15}
-}
-
-type RerunAIRequestRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Id    int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	// all、failed（默认）或 task（只重跑 task_id）。
-	Mode          string `protobuf:"bytes,2,opt,name=mode,proto3" json:"mode,omitempty"`
-	TaskId        int64  `protobuf:"varint,3,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RerunAIRequestRequest) Reset() {
-	*x = RerunAIRequestRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[16]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RerunAIRequestRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RerunAIRequestRequest) ProtoMessage() {}
-
-func (x *RerunAIRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[16]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RerunAIRequestRequest.ProtoReflect.Descriptor instead.
-func (*RerunAIRequestRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{16}
-}
-
-func (x *RerunAIRequestRequest) GetId() int64 {
-	if x != nil {
-		return x.Id
-	}
-	return 0
-}
-
-func (x *RerunAIRequestRequest) GetMode() string {
-	if x != nil {
-		return x.Mode
-	}
-	return ""
-}
-
-func (x *RerunAIRequestRequest) GetTaskId() int64 {
-	if x != nil {
-		return x.TaskId
-	}
-	return 0
-}
-
-type RerunAIRequestResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// 新的请求。
-	Id            int64 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RerunAIRequestResponse) Reset() {
-	*x = RerunAIRequestResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[17]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RerunAIRequestResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RerunAIRequestResponse) ProtoMessage() {}
-
-func (x *RerunAIRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[17]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RerunAIRequestResponse.ProtoReflect.Descriptor instead.
-func (*RerunAIRequestResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{17}
-}
-
-func (x *RerunAIRequestResponse) GetId() int64 {
-	if x != nil {
-		return x.Id
-	}
-	return 0
-}
-
-type GetAITaskLogRequest struct {
-	state  protoimpl.MessageState `protogen:"open.v1"`
-	TaskId int64                  `protobuf:"varint,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	// 0 表示当前的 attempt。
-	AttemptId     int64 `protobuf:"varint,2,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
-	Offset        int64 `protobuf:"varint,3,opt,name=offset,proto3" json:"offset,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetAITaskLogRequest) Reset() {
-	*x = GetAITaskLogRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[18]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetAITaskLogRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetAITaskLogRequest) ProtoMessage() {}
-
-func (x *GetAITaskLogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[18]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetAITaskLogRequest.ProtoReflect.Descriptor instead.
-func (*GetAITaskLogRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{18}
-}
-
-func (x *GetAITaskLogRequest) GetTaskId() int64 {
-	if x != nil {
-		return x.TaskId
-	}
-	return 0
-}
-
-func (x *GetAITaskLogRequest) GetAttemptId() int64 {
-	if x != nil {
-		return x.AttemptId
-	}
-	return 0
-}
-
-func (x *GetAITaskLogRequest) GetOffset() int64 {
-	if x != nil {
-		return x.Offset
-	}
-	return 0
-}
-
-type GetAITaskLogResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Data          []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
-	NextOffset    int64                  `protobuf:"varint,2,opt,name=next_offset,json=nextOffset,proto3" json:"next_offset,omitempty"`
-	Finished      bool                   `protobuf:"varint,3,opt,name=finished,proto3" json:"finished,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetAITaskLogResponse) Reset() {
-	*x = GetAITaskLogResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[19]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetAITaskLogResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetAITaskLogResponse) ProtoMessage() {}
-
-func (x *GetAITaskLogResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[19]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetAITaskLogResponse.ProtoReflect.Descriptor instead.
-func (*GetAITaskLogResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{19}
-}
-
-func (x *GetAITaskLogResponse) GetData() []byte {
-	if x != nil {
-		return x.Data
-	}
-	return nil
-}
-
-func (x *GetAITaskLogResponse) GetNextOffset() int64 {
-	if x != nil {
-		return x.NextOffset
-	}
-	return 0
-}
-
-func (x *GetAITaskLogResponse) GetFinished() bool {
-	if x != nil {
-		return x.Finished
-	}
-	return false
-}
-
 // RunnerUpgradeInfo 是一台 Runner 的自升级状态（PLAN #27.12–#27.14）。
 type RunnerUpgradeInfo struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1650,7 +317,7 @@ type RunnerUpgradeInfo struct {
 
 func (x *RunnerUpgradeInfo) Reset() {
 	*x = RunnerUpgradeInfo{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[20]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1662,7 +329,7 @@ func (x *RunnerUpgradeInfo) String() string {
 func (*RunnerUpgradeInfo) ProtoMessage() {}
 
 func (x *RunnerUpgradeInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[20]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1675,7 +342,7 @@ func (x *RunnerUpgradeInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunnerUpgradeInfo.ProtoReflect.Descriptor instead.
 func (*RunnerUpgradeInfo) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{20}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *RunnerUpgradeInfo) GetState() string {
@@ -1803,7 +470,7 @@ type RunnerUpgradeRequest struct {
 
 func (x *RunnerUpgradeRequest) Reset() {
 	*x = RunnerUpgradeRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[21]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1815,7 +482,7 @@ func (x *RunnerUpgradeRequest) String() string {
 func (*RunnerUpgradeRequest) ProtoMessage() {}
 
 func (x *RunnerUpgradeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[21]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1828,7 +495,7 @@ func (x *RunnerUpgradeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunnerUpgradeRequest.ProtoReflect.Descriptor instead.
 func (*RunnerUpgradeRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{21}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *RunnerUpgradeRequest) GetId() int64 {
@@ -1897,7 +564,7 @@ type ResourceAmount struct {
 
 func (x *ResourceAmount) Reset() {
 	*x = ResourceAmount{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[22]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1909,7 +576,7 @@ func (x *ResourceAmount) String() string {
 func (*ResourceAmount) ProtoMessage() {}
 
 func (x *ResourceAmount) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[22]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1922,7 +589,7 @@ func (x *ResourceAmount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResourceAmount.ProtoReflect.Descriptor instead.
 func (*ResourceAmount) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{22}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ResourceAmount) GetCpu() float64 {
@@ -1958,7 +625,7 @@ type RunnerCapacity struct {
 
 func (x *RunnerCapacity) Reset() {
 	*x = RunnerCapacity{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[23]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1970,7 +637,7 @@ func (x *RunnerCapacity) String() string {
 func (*RunnerCapacity) ProtoMessage() {}
 
 func (x *RunnerCapacity) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[23]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1983,7 +650,7 @@ func (x *RunnerCapacity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunnerCapacity.ProtoReflect.Descriptor instead.
 func (*RunnerCapacity) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{23}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *RunnerCapacity) GetMachine() *ResourceAmount {
@@ -2049,7 +716,7 @@ type RunnerCacheEntry struct {
 
 func (x *RunnerCacheEntry) Reset() {
 	*x = RunnerCacheEntry{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[24]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2061,7 +728,7 @@ func (x *RunnerCacheEntry) String() string {
 func (*RunnerCacheEntry) ProtoMessage() {}
 
 func (x *RunnerCacheEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[24]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2074,7 +741,7 @@ func (x *RunnerCacheEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunnerCacheEntry.ProtoReflect.Descriptor instead.
 func (*RunnerCacheEntry) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{24}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *RunnerCacheEntry) GetKind() string {
@@ -2158,7 +825,7 @@ type RunnerCacheFailure struct {
 
 func (x *RunnerCacheFailure) Reset() {
 	*x = RunnerCacheFailure{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[25]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2170,7 +837,7 @@ func (x *RunnerCacheFailure) String() string {
 func (*RunnerCacheFailure) ProtoMessage() {}
 
 func (x *RunnerCacheFailure) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[25]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2183,7 +850,7 @@ func (x *RunnerCacheFailure) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunnerCacheFailure.ProtoReflect.Descriptor instead.
 func (*RunnerCacheFailure) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{25}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *RunnerCacheFailure) GetKind() string {
@@ -2227,7 +894,7 @@ type RunnerCachePurge struct {
 
 func (x *RunnerCachePurge) Reset() {
 	*x = RunnerCachePurge{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[26]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2239,7 +906,7 @@ func (x *RunnerCachePurge) String() string {
 func (*RunnerCachePurge) ProtoMessage() {}
 
 func (x *RunnerCachePurge) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[26]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2252,7 +919,7 @@ func (x *RunnerCachePurge) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunnerCachePurge.ProtoReflect.Descriptor instead.
 func (*RunnerCachePurge) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{26}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *RunnerCachePurge) GetId() int64 {
@@ -2341,7 +1008,7 @@ type GetRunnerCacheRequest struct {
 
 func (x *GetRunnerCacheRequest) Reset() {
 	*x = GetRunnerCacheRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[27]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2353,7 +1020,7 @@ func (x *GetRunnerCacheRequest) String() string {
 func (*GetRunnerCacheRequest) ProtoMessage() {}
 
 func (x *GetRunnerCacheRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[27]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2366,7 +1033,7 @@ func (x *GetRunnerCacheRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRunnerCacheRequest.ProtoReflect.Descriptor instead.
 func (*GetRunnerCacheRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{27}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *GetRunnerCacheRequest) GetName() string {
@@ -2396,7 +1063,7 @@ type GetRunnerCacheResponse struct {
 
 func (x *GetRunnerCacheResponse) Reset() {
 	*x = GetRunnerCacheResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[28]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2408,7 +1075,7 @@ func (x *GetRunnerCacheResponse) String() string {
 func (*GetRunnerCacheResponse) ProtoMessage() {}
 
 func (x *GetRunnerCacheResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[28]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2421,7 +1088,7 @@ func (x *GetRunnerCacheResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRunnerCacheResponse.ProtoReflect.Descriptor instead.
 func (*GetRunnerCacheResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{28}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *GetRunnerCacheResponse) GetGeneratedAt() int64 {
@@ -2504,7 +1171,7 @@ type PurgeRunnerCacheRequest struct {
 
 func (x *PurgeRunnerCacheRequest) Reset() {
 	*x = PurgeRunnerCacheRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[29]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2516,7 +1183,7 @@ func (x *PurgeRunnerCacheRequest) String() string {
 func (*PurgeRunnerCacheRequest) ProtoMessage() {}
 
 func (x *PurgeRunnerCacheRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[29]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2529,7 +1196,7 @@ func (x *PurgeRunnerCacheRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PurgeRunnerCacheRequest.ProtoReflect.Descriptor instead.
 func (*PurgeRunnerCacheRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{29}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *PurgeRunnerCacheRequest) GetName() string {
@@ -2584,7 +1251,7 @@ type PurgeRunnerCacheResponse struct {
 
 func (x *PurgeRunnerCacheResponse) Reset() {
 	*x = PurgeRunnerCacheResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[30]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2596,7 +1263,7 @@ func (x *PurgeRunnerCacheResponse) String() string {
 func (*PurgeRunnerCacheResponse) ProtoMessage() {}
 
 func (x *PurgeRunnerCacheResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[30]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2609,7 +1276,7 @@ func (x *PurgeRunnerCacheResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PurgeRunnerCacheResponse.ProtoReflect.Descriptor instead.
 func (*PurgeRunnerCacheResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{30}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *PurgeRunnerCacheResponse) GetMatched() []*RunnerCacheEntry {
@@ -2655,7 +1322,7 @@ type ListRunnersRequest struct {
 
 func (x *ListRunnersRequest) Reset() {
 	*x = ListRunnersRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[31]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2667,7 +1334,7 @@ func (x *ListRunnersRequest) String() string {
 func (*ListRunnersRequest) ProtoMessage() {}
 
 func (x *ListRunnersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[31]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2680,7 +1347,7 @@ func (x *ListRunnersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRunnersRequest.ProtoReflect.Descriptor instead.
 func (*ListRunnersRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{31}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{14}
 }
 
 type ListRunnersResponse struct {
@@ -2692,7 +1359,7 @@ type ListRunnersResponse struct {
 
 func (x *ListRunnersResponse) Reset() {
 	*x = ListRunnersResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[32]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2704,7 +1371,7 @@ func (x *ListRunnersResponse) String() string {
 func (*ListRunnersResponse) ProtoMessage() {}
 
 func (x *ListRunnersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[32]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2717,7 +1384,7 @@ func (x *ListRunnersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRunnersResponse.ProtoReflect.Descriptor instead.
 func (*ListRunnersResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{32}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ListRunnersResponse) GetRunners() []*Runner {
@@ -2736,7 +1403,7 @@ type RevokeRunnerRequest struct {
 
 func (x *RevokeRunnerRequest) Reset() {
 	*x = RevokeRunnerRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[33]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2748,7 +1415,7 @@ func (x *RevokeRunnerRequest) String() string {
 func (*RevokeRunnerRequest) ProtoMessage() {}
 
 func (x *RevokeRunnerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[33]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2761,7 +1428,7 @@ func (x *RevokeRunnerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeRunnerRequest.ProtoReflect.Descriptor instead.
 func (*RevokeRunnerRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{33}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *RevokeRunnerRequest) GetName() string {
@@ -2779,7 +1446,7 @@ type RevokeRunnerResponse struct {
 
 func (x *RevokeRunnerResponse) Reset() {
 	*x = RevokeRunnerResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[34]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2791,7 +1458,7 @@ func (x *RevokeRunnerResponse) String() string {
 func (*RevokeRunnerResponse) ProtoMessage() {}
 
 func (x *RevokeRunnerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[34]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2804,7 +1471,7 @@ func (x *RevokeRunnerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeRunnerResponse.ProtoReflect.Descriptor instead.
 func (*RevokeRunnerResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{34}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{17}
 }
 
 type DeleteRunnerRequest struct {
@@ -2816,7 +1483,7 @@ type DeleteRunnerRequest struct {
 
 func (x *DeleteRunnerRequest) Reset() {
 	*x = DeleteRunnerRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[35]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2828,7 +1495,7 @@ func (x *DeleteRunnerRequest) String() string {
 func (*DeleteRunnerRequest) ProtoMessage() {}
 
 func (x *DeleteRunnerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[35]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2841,7 +1508,7 @@ func (x *DeleteRunnerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteRunnerRequest.ProtoReflect.Descriptor instead.
 func (*DeleteRunnerRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{35}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *DeleteRunnerRequest) GetName() string {
@@ -2859,7 +1526,7 @@ type DeleteRunnerResponse struct {
 
 func (x *DeleteRunnerResponse) Reset() {
 	*x = DeleteRunnerResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[36]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2871,7 +1538,7 @@ func (x *DeleteRunnerResponse) String() string {
 func (*DeleteRunnerResponse) ProtoMessage() {}
 
 func (x *DeleteRunnerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[36]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2884,7 +1551,7 @@ func (x *DeleteRunnerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteRunnerResponse.ProtoReflect.Descriptor instead.
 func (*DeleteRunnerResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{36}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{19}
 }
 
 type DrainRunnerRequest struct {
@@ -2898,7 +1565,7 @@ type DrainRunnerRequest struct {
 
 func (x *DrainRunnerRequest) Reset() {
 	*x = DrainRunnerRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[37]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2910,7 +1577,7 @@ func (x *DrainRunnerRequest) String() string {
 func (*DrainRunnerRequest) ProtoMessage() {}
 
 func (x *DrainRunnerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[37]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2923,7 +1590,7 @@ func (x *DrainRunnerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DrainRunnerRequest.ProtoReflect.Descriptor instead.
 func (*DrainRunnerRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{37}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *DrainRunnerRequest) GetName() string {
@@ -2948,7 +1615,7 @@ type DrainRunnerResponse struct {
 
 func (x *DrainRunnerResponse) Reset() {
 	*x = DrainRunnerResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[38]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2960,7 +1627,7 @@ func (x *DrainRunnerResponse) String() string {
 func (*DrainRunnerResponse) ProtoMessage() {}
 
 func (x *DrainRunnerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[38]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2973,7 +1640,7 @@ func (x *DrainRunnerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DrainRunnerResponse.ProtoReflect.Descriptor instead.
 func (*DrainRunnerResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{38}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{21}
 }
 
 type Repo struct {
@@ -2990,7 +1657,7 @@ type Repo struct {
 
 func (x *Repo) Reset() {
 	*x = Repo{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[39]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3002,7 +1669,7 @@ func (x *Repo) String() string {
 func (*Repo) ProtoMessage() {}
 
 func (x *Repo) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[39]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3015,7 +1682,7 @@ func (x *Repo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Repo.ProtoReflect.Descriptor instead.
 func (*Repo) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{39}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *Repo) GetId() int64 {
@@ -3068,7 +1735,7 @@ type ListReposRequest struct {
 
 func (x *ListReposRequest) Reset() {
 	*x = ListReposRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[40]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3080,7 +1747,7 @@ func (x *ListReposRequest) String() string {
 func (*ListReposRequest) ProtoMessage() {}
 
 func (x *ListReposRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[40]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3093,7 +1760,7 @@ func (x *ListReposRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListReposRequest.ProtoReflect.Descriptor instead.
 func (*ListReposRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{40}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{23}
 }
 
 type ListReposResponse struct {
@@ -3105,7 +1772,7 @@ type ListReposResponse struct {
 
 func (x *ListReposResponse) Reset() {
 	*x = ListReposResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[41]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3117,7 +1784,7 @@ func (x *ListReposResponse) String() string {
 func (*ListReposResponse) ProtoMessage() {}
 
 func (x *ListReposResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[41]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3130,7 +1797,7 @@ func (x *ListReposResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListReposResponse.ProtoReflect.Descriptor instead.
 func (*ListReposResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{41}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ListReposResponse) GetRepos() []*Repo {
@@ -3148,7 +1815,7 @@ type SyncInstallationsRequest struct {
 
 func (x *SyncInstallationsRequest) Reset() {
 	*x = SyncInstallationsRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[42]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3160,7 +1827,7 @@ func (x *SyncInstallationsRequest) String() string {
 func (*SyncInstallationsRequest) ProtoMessage() {}
 
 func (x *SyncInstallationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[42]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3173,7 +1840,7 @@ func (x *SyncInstallationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncInstallationsRequest.ProtoReflect.Descriptor instead.
 func (*SyncInstallationsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{42}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{25}
 }
 
 type SyncInstallationsResponse struct {
@@ -3186,7 +1853,7 @@ type SyncInstallationsResponse struct {
 
 func (x *SyncInstallationsResponse) Reset() {
 	*x = SyncInstallationsResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[43]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3198,7 +1865,7 @@ func (x *SyncInstallationsResponse) String() string {
 func (*SyncInstallationsResponse) ProtoMessage() {}
 
 func (x *SyncInstallationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[43]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3211,7 +1878,7 @@ func (x *SyncInstallationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncInstallationsResponse.ProtoReflect.Descriptor instead.
 func (*SyncInstallationsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{43}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *SyncInstallationsResponse) GetInstallations() int32 {
@@ -3238,7 +1905,7 @@ type ReconcileRepoRequest struct {
 
 func (x *ReconcileRepoRequest) Reset() {
 	*x = ReconcileRepoRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[44]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3250,7 +1917,7 @@ func (x *ReconcileRepoRequest) String() string {
 func (*ReconcileRepoRequest) ProtoMessage() {}
 
 func (x *ReconcileRepoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[44]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3263,7 +1930,7 @@ func (x *ReconcileRepoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileRepoRequest.ProtoReflect.Descriptor instead.
 func (*ReconcileRepoRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{44}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ReconcileRepoRequest) GetRepo() string {
@@ -3289,7 +1956,7 @@ type ReconcileRepoResponse struct {
 
 func (x *ReconcileRepoResponse) Reset() {
 	*x = ReconcileRepoResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[45]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3301,7 +1968,7 @@ func (x *ReconcileRepoResponse) String() string {
 func (*ReconcileRepoResponse) ProtoMessage() {}
 
 func (x *ReconcileRepoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[45]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3314,7 +1981,7 @@ func (x *ReconcileRepoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileRepoResponse.ProtoReflect.Descriptor instead.
 func (*ReconcileRepoResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{45}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ReconcileRepoResponse) GetRepo() string {
@@ -3368,7 +2035,7 @@ type BumpCacheSaltRequest struct {
 
 func (x *BumpCacheSaltRequest) Reset() {
 	*x = BumpCacheSaltRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[46]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3380,7 +2047,7 @@ func (x *BumpCacheSaltRequest) String() string {
 func (*BumpCacheSaltRequest) ProtoMessage() {}
 
 func (x *BumpCacheSaltRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[46]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3393,7 +2060,7 @@ func (x *BumpCacheSaltRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BumpCacheSaltRequest.ProtoReflect.Descriptor instead.
 func (*BumpCacheSaltRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{46}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *BumpCacheSaltRequest) GetRepo() string {
@@ -3411,7 +2078,7 @@ type BumpCacheSaltResponse struct {
 
 func (x *BumpCacheSaltResponse) Reset() {
 	*x = BumpCacheSaltResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[47]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3423,7 +2090,7 @@ func (x *BumpCacheSaltResponse) String() string {
 func (*BumpCacheSaltResponse) ProtoMessage() {}
 
 func (x *BumpCacheSaltResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[47]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3436,7 +2103,7 @@ func (x *BumpCacheSaltResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BumpCacheSaltResponse.ProtoReflect.Descriptor instead.
 func (*BumpCacheSaltResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{47}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{30}
 }
 
 type Run struct {
@@ -3458,7 +2125,7 @@ type Run struct {
 
 func (x *Run) Reset() {
 	*x = Run{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[48]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3470,7 +2137,7 @@ func (x *Run) String() string {
 func (*Run) ProtoMessage() {}
 
 func (x *Run) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[48]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3483,7 +2150,7 @@ func (x *Run) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Run.ProtoReflect.Descriptor instead.
 func (*Run) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{48}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *Run) GetId() int64 {
@@ -3588,7 +2255,7 @@ type Job struct {
 
 func (x *Job) Reset() {
 	*x = Job{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[49]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3600,7 +2267,7 @@ func (x *Job) String() string {
 func (*Job) ProtoMessage() {}
 
 func (x *Job) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[49]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3613,7 +2280,7 @@ func (x *Job) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Job.ProtoReflect.Descriptor instead.
 func (*Job) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{49}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *Job) GetId() int64 {
@@ -3738,7 +2405,7 @@ type ListRunsRequest struct {
 
 func (x *ListRunsRequest) Reset() {
 	*x = ListRunsRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[50]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3750,7 +2417,7 @@ func (x *ListRunsRequest) String() string {
 func (*ListRunsRequest) ProtoMessage() {}
 
 func (x *ListRunsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[50]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3763,7 +2430,7 @@ func (x *ListRunsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRunsRequest.ProtoReflect.Descriptor instead.
 func (*ListRunsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{50}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ListRunsRequest) GetRepo() string {
@@ -3789,7 +2456,7 @@ type ListRunsResponse struct {
 
 func (x *ListRunsResponse) Reset() {
 	*x = ListRunsResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[51]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3801,7 +2468,7 @@ func (x *ListRunsResponse) String() string {
 func (*ListRunsResponse) ProtoMessage() {}
 
 func (x *ListRunsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[51]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3814,7 +2481,7 @@ func (x *ListRunsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRunsResponse.ProtoReflect.Descriptor instead.
 func (*ListRunsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{51}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ListRunsResponse) GetRuns() []*Run {
@@ -3833,7 +2500,7 @@ type GetRunRequest struct {
 
 func (x *GetRunRequest) Reset() {
 	*x = GetRunRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[52]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3845,7 +2512,7 @@ func (x *GetRunRequest) String() string {
 func (*GetRunRequest) ProtoMessage() {}
 
 func (x *GetRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[52]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3858,7 +2525,7 @@ func (x *GetRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRunRequest.ProtoReflect.Descriptor instead.
 func (*GetRunRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{52}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *GetRunRequest) GetId() int64 {
@@ -3878,7 +2545,7 @@ type GetRunResponse struct {
 
 func (x *GetRunResponse) Reset() {
 	*x = GetRunResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[53]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3890,7 +2557,7 @@ func (x *GetRunResponse) String() string {
 func (*GetRunResponse) ProtoMessage() {}
 
 func (x *GetRunResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[53]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3903,7 +2570,7 @@ func (x *GetRunResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRunResponse.ProtoReflect.Descriptor instead.
 func (*GetRunResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{53}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *GetRunResponse) GetRun() *Run {
@@ -3929,7 +2596,7 @@ type CancelRunRequest struct {
 
 func (x *CancelRunRequest) Reset() {
 	*x = CancelRunRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[54]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3941,7 +2608,7 @@ func (x *CancelRunRequest) String() string {
 func (*CancelRunRequest) ProtoMessage() {}
 
 func (x *CancelRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[54]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3954,7 +2621,7 @@ func (x *CancelRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelRunRequest.ProtoReflect.Descriptor instead.
 func (*CancelRunRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{54}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *CancelRunRequest) GetId() int64 {
@@ -3972,7 +2639,7 @@ type CancelRunResponse struct {
 
 func (x *CancelRunResponse) Reset() {
 	*x = CancelRunResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[55]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3984,7 +2651,7 @@ func (x *CancelRunResponse) String() string {
 func (*CancelRunResponse) ProtoMessage() {}
 
 func (x *CancelRunResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[55]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3997,7 +2664,7 @@ func (x *CancelRunResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelRunResponse.ProtoReflect.Descriptor instead.
 func (*CancelRunResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{55}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{38}
 }
 
 type RerunRunRequest struct {
@@ -4011,7 +2678,7 @@ type RerunRunRequest struct {
 
 func (x *RerunRunRequest) Reset() {
 	*x = RerunRunRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[56]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4023,7 +2690,7 @@ func (x *RerunRunRequest) String() string {
 func (*RerunRunRequest) ProtoMessage() {}
 
 func (x *RerunRunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[56]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4036,7 +2703,7 @@ func (x *RerunRunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RerunRunRequest.ProtoReflect.Descriptor instead.
 func (*RerunRunRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{56}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *RerunRunRequest) GetId() int64 {
@@ -4062,7 +2729,7 @@ type RerunRunResponse struct {
 
 func (x *RerunRunResponse) Reset() {
 	*x = RerunRunResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[57]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4074,7 +2741,7 @@ func (x *RerunRunResponse) String() string {
 func (*RerunRunResponse) ProtoMessage() {}
 
 func (x *RerunRunResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[57]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4087,7 +2754,7 @@ func (x *RerunRunResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RerunRunResponse.ProtoReflect.Descriptor instead.
 func (*RerunRunResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{57}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *RerunRunResponse) GetRerun() int32 {
@@ -4106,7 +2773,7 @@ type RerunJobRequest struct {
 
 func (x *RerunJobRequest) Reset() {
 	*x = RerunJobRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[58]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4118,7 +2785,7 @@ func (x *RerunJobRequest) String() string {
 func (*RerunJobRequest) ProtoMessage() {}
 
 func (x *RerunJobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[58]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4131,7 +2798,7 @@ func (x *RerunJobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RerunJobRequest.ProtoReflect.Descriptor instead.
 func (*RerunJobRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{58}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *RerunJobRequest) GetJobId() int64 {
@@ -4150,7 +2817,7 @@ type RerunJobResponse struct {
 
 func (x *RerunJobResponse) Reset() {
 	*x = RerunJobResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[59]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4162,7 +2829,7 @@ func (x *RerunJobResponse) String() string {
 func (*RerunJobResponse) ProtoMessage() {}
 
 func (x *RerunJobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[59]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4175,7 +2842,7 @@ func (x *RerunJobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RerunJobResponse.ProtoReflect.Descriptor instead.
 func (*RerunJobResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{59}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *RerunJobResponse) GetRerun() int32 {
@@ -4200,7 +2867,7 @@ type DispatchRequest struct {
 
 func (x *DispatchRequest) Reset() {
 	*x = DispatchRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[60]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4212,7 +2879,7 @@ func (x *DispatchRequest) String() string {
 func (*DispatchRequest) ProtoMessage() {}
 
 func (x *DispatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[60]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4225,7 +2892,7 @@ func (x *DispatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DispatchRequest.ProtoReflect.Descriptor instead.
 func (*DispatchRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{60}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *DispatchRequest) GetRepo() string {
@@ -4272,7 +2939,7 @@ type DispatchResponse struct {
 
 func (x *DispatchResponse) Reset() {
 	*x = DispatchResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[61]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4284,7 +2951,7 @@ func (x *DispatchResponse) String() string {
 func (*DispatchResponse) ProtoMessage() {}
 
 func (x *DispatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[61]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4297,7 +2964,7 @@ func (x *DispatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DispatchResponse.ProtoReflect.Descriptor instead.
 func (*DispatchResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{61}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *DispatchResponse) GetRunId() int64 {
@@ -4319,7 +2986,7 @@ type GetJobLogRequest struct {
 
 func (x *GetJobLogRequest) Reset() {
 	*x = GetJobLogRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[62]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4331,7 +2998,7 @@ func (x *GetJobLogRequest) String() string {
 func (*GetJobLogRequest) ProtoMessage() {}
 
 func (x *GetJobLogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[62]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4344,7 +3011,7 @@ func (x *GetJobLogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetJobLogRequest.ProtoReflect.Descriptor instead.
 func (*GetJobLogRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{62}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *GetJobLogRequest) GetJobId() int64 {
@@ -4379,7 +3046,7 @@ type GetJobLogResponse struct {
 
 func (x *GetJobLogResponse) Reset() {
 	*x = GetJobLogResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[63]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4391,7 +3058,7 @@ func (x *GetJobLogResponse) String() string {
 func (*GetJobLogResponse) ProtoMessage() {}
 
 func (x *GetJobLogResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[63]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4404,7 +3071,7 @@ func (x *GetJobLogResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetJobLogResponse.ProtoReflect.Descriptor instead.
 func (*GetJobLogResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{63}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *GetJobLogResponse) GetData() []byte {
@@ -4441,7 +3108,7 @@ type Scope struct {
 
 func (x *Scope) Reset() {
 	*x = Scope{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[64]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4453,7 +3120,7 @@ func (x *Scope) String() string {
 func (*Scope) ProtoMessage() {}
 
 func (x *Scope) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[64]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4466,7 +3133,7 @@ func (x *Scope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Scope.ProtoReflect.Descriptor instead.
 func (*Scope) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{64}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *Scope) GetAccount() string {
@@ -4501,7 +3168,7 @@ type SetSecretRequest struct {
 
 func (x *SetSecretRequest) Reset() {
 	*x = SetSecretRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[65]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4513,7 +3180,7 @@ func (x *SetSecretRequest) String() string {
 func (*SetSecretRequest) ProtoMessage() {}
 
 func (x *SetSecretRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[65]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4526,7 +3193,7 @@ func (x *SetSecretRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetSecretRequest.ProtoReflect.Descriptor instead.
 func (*SetSecretRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{65}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *SetSecretRequest) GetScope() *Scope {
@@ -4558,7 +3225,7 @@ type SetSecretResponse struct {
 
 func (x *SetSecretResponse) Reset() {
 	*x = SetSecretResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[66]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4570,7 +3237,7 @@ func (x *SetSecretResponse) String() string {
 func (*SetSecretResponse) ProtoMessage() {}
 
 func (x *SetSecretResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[66]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4583,7 +3250,7 @@ func (x *SetSecretResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetSecretResponse.ProtoReflect.Descriptor instead.
 func (*SetSecretResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{66}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{49}
 }
 
 type DeleteSecretRequest struct {
@@ -4596,7 +3263,7 @@ type DeleteSecretRequest struct {
 
 func (x *DeleteSecretRequest) Reset() {
 	*x = DeleteSecretRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[67]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4608,7 +3275,7 @@ func (x *DeleteSecretRequest) String() string {
 func (*DeleteSecretRequest) ProtoMessage() {}
 
 func (x *DeleteSecretRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[67]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4621,7 +3288,7 @@ func (x *DeleteSecretRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSecretRequest.ProtoReflect.Descriptor instead.
 func (*DeleteSecretRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{67}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *DeleteSecretRequest) GetScope() *Scope {
@@ -4646,7 +3313,7 @@ type DeleteSecretResponse struct {
 
 func (x *DeleteSecretResponse) Reset() {
 	*x = DeleteSecretResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[68]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4658,7 +3325,7 @@ func (x *DeleteSecretResponse) String() string {
 func (*DeleteSecretResponse) ProtoMessage() {}
 
 func (x *DeleteSecretResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[68]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4671,7 +3338,7 @@ func (x *DeleteSecretResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSecretResponse.ProtoReflect.Descriptor instead.
 func (*DeleteSecretResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{68}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{51}
 }
 
 type SecretInfo struct {
@@ -4684,7 +3351,7 @@ type SecretInfo struct {
 
 func (x *SecretInfo) Reset() {
 	*x = SecretInfo{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[69]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4696,7 +3363,7 @@ func (x *SecretInfo) String() string {
 func (*SecretInfo) ProtoMessage() {}
 
 func (x *SecretInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[69]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4709,7 +3376,7 @@ func (x *SecretInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecretInfo.ProtoReflect.Descriptor instead.
 func (*SecretInfo) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{69}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *SecretInfo) GetName() string {
@@ -4735,7 +3402,7 @@ type ListSecretsRequest struct {
 
 func (x *ListSecretsRequest) Reset() {
 	*x = ListSecretsRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[70]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4747,7 +3414,7 @@ func (x *ListSecretsRequest) String() string {
 func (*ListSecretsRequest) ProtoMessage() {}
 
 func (x *ListSecretsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[70]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4760,7 +3427,7 @@ func (x *ListSecretsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSecretsRequest.ProtoReflect.Descriptor instead.
 func (*ListSecretsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{70}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *ListSecretsRequest) GetScope() *Scope {
@@ -4779,7 +3446,7 @@ type ListSecretsResponse struct {
 
 func (x *ListSecretsResponse) Reset() {
 	*x = ListSecretsResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[71]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4791,7 +3458,7 @@ func (x *ListSecretsResponse) String() string {
 func (*ListSecretsResponse) ProtoMessage() {}
 
 func (x *ListSecretsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[71]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4804,7 +3471,7 @@ func (x *ListSecretsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSecretsResponse.ProtoReflect.Descriptor instead.
 func (*ListSecretsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{71}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ListSecretsResponse) GetSecrets() []*SecretInfo {
@@ -4830,7 +3497,7 @@ type SetNpmAccountRequest struct {
 
 func (x *SetNpmAccountRequest) Reset() {
 	*x = SetNpmAccountRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[72]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4842,7 +3509,7 @@ func (x *SetNpmAccountRequest) String() string {
 func (*SetNpmAccountRequest) ProtoMessage() {}
 
 func (x *SetNpmAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[72]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4855,7 +3522,7 @@ func (x *SetNpmAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetNpmAccountRequest.ProtoReflect.Descriptor instead.
 func (*SetNpmAccountRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{72}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *SetNpmAccountRequest) GetAccount() string {
@@ -4895,7 +3562,7 @@ type SetNpmAccountResponse struct {
 
 func (x *SetNpmAccountResponse) Reset() {
 	*x = SetNpmAccountResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[73]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4907,7 +3574,7 @@ func (x *SetNpmAccountResponse) String() string {
 func (*SetNpmAccountResponse) ProtoMessage() {}
 
 func (x *SetNpmAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[73]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4920,7 +3587,7 @@ func (x *SetNpmAccountResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetNpmAccountResponse.ProtoReflect.Descriptor instead.
 func (*SetNpmAccountResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{73}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *SetNpmAccountResponse) GetAccount() *NpmAccount {
@@ -4939,7 +3606,7 @@ type DeleteNpmAccountRequest struct {
 
 func (x *DeleteNpmAccountRequest) Reset() {
 	*x = DeleteNpmAccountRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[74]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4951,7 +3618,7 @@ func (x *DeleteNpmAccountRequest) String() string {
 func (*DeleteNpmAccountRequest) ProtoMessage() {}
 
 func (x *DeleteNpmAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[74]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4964,7 +3631,7 @@ func (x *DeleteNpmAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteNpmAccountRequest.ProtoReflect.Descriptor instead.
 func (*DeleteNpmAccountRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{74}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *DeleteNpmAccountRequest) GetAccount() string {
@@ -4982,7 +3649,7 @@ type DeleteNpmAccountResponse struct {
 
 func (x *DeleteNpmAccountResponse) Reset() {
 	*x = DeleteNpmAccountResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[75]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4994,7 +3661,7 @@ func (x *DeleteNpmAccountResponse) String() string {
 func (*DeleteNpmAccountResponse) ProtoMessage() {}
 
 func (x *DeleteNpmAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[75]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5007,7 +3674,7 @@ func (x *DeleteNpmAccountResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteNpmAccountResponse.ProtoReflect.Descriptor instead.
 func (*DeleteNpmAccountResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{75}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{58}
 }
 
 type ListNpmAccountsRequest struct {
@@ -5018,7 +3685,7 @@ type ListNpmAccountsRequest struct {
 
 func (x *ListNpmAccountsRequest) Reset() {
 	*x = ListNpmAccountsRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[76]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5030,7 +3697,7 @@ func (x *ListNpmAccountsRequest) String() string {
 func (*ListNpmAccountsRequest) ProtoMessage() {}
 
 func (x *ListNpmAccountsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[76]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5043,7 +3710,7 @@ func (x *ListNpmAccountsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNpmAccountsRequest.ProtoReflect.Descriptor instead.
 func (*ListNpmAccountsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{76}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{59}
 }
 
 type ListNpmAccountsResponse struct {
@@ -5055,7 +3722,7 @@ type ListNpmAccountsResponse struct {
 
 func (x *ListNpmAccountsResponse) Reset() {
 	*x = ListNpmAccountsResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[77]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5067,7 +3734,7 @@ func (x *ListNpmAccountsResponse) String() string {
 func (*ListNpmAccountsResponse) ProtoMessage() {}
 
 func (x *ListNpmAccountsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[77]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5080,7 +3747,7 @@ func (x *ListNpmAccountsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNpmAccountsResponse.ProtoReflect.Descriptor instead.
 func (*ListNpmAccountsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{77}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *ListNpmAccountsResponse) GetAccounts() []*NpmAccount {
@@ -5104,7 +3771,7 @@ type NpmAccount struct {
 
 func (x *NpmAccount) Reset() {
 	*x = NpmAccount{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[78]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5116,7 +3783,7 @@ func (x *NpmAccount) String() string {
 func (*NpmAccount) ProtoMessage() {}
 
 func (x *NpmAccount) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[78]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5129,7 +3796,7 @@ func (x *NpmAccount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NpmAccount.ProtoReflect.Descriptor instead.
 func (*NpmAccount) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{78}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *NpmAccount) GetAccount() string {
@@ -5178,7 +3845,7 @@ type SetVariableRequest struct {
 
 func (x *SetVariableRequest) Reset() {
 	*x = SetVariableRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[79]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5190,7 +3857,7 @@ func (x *SetVariableRequest) String() string {
 func (*SetVariableRequest) ProtoMessage() {}
 
 func (x *SetVariableRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[79]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5203,7 +3870,7 @@ func (x *SetVariableRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetVariableRequest.ProtoReflect.Descriptor instead.
 func (*SetVariableRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{79}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *SetVariableRequest) GetScope() *Scope {
@@ -5235,7 +3902,7 @@ type SetVariableResponse struct {
 
 func (x *SetVariableResponse) Reset() {
 	*x = SetVariableResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[80]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5247,7 +3914,7 @@ func (x *SetVariableResponse) String() string {
 func (*SetVariableResponse) ProtoMessage() {}
 
 func (x *SetVariableResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[80]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5260,7 +3927,7 @@ func (x *SetVariableResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetVariableResponse.ProtoReflect.Descriptor instead.
 func (*SetVariableResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{80}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{63}
 }
 
 type DeleteVariableRequest struct {
@@ -5273,7 +3940,7 @@ type DeleteVariableRequest struct {
 
 func (x *DeleteVariableRequest) Reset() {
 	*x = DeleteVariableRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[81]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5285,7 +3952,7 @@ func (x *DeleteVariableRequest) String() string {
 func (*DeleteVariableRequest) ProtoMessage() {}
 
 func (x *DeleteVariableRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[81]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5298,7 +3965,7 @@ func (x *DeleteVariableRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteVariableRequest.ProtoReflect.Descriptor instead.
 func (*DeleteVariableRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{81}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *DeleteVariableRequest) GetScope() *Scope {
@@ -5323,7 +3990,7 @@ type DeleteVariableResponse struct {
 
 func (x *DeleteVariableResponse) Reset() {
 	*x = DeleteVariableResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[82]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5335,7 +4002,7 @@ func (x *DeleteVariableResponse) String() string {
 func (*DeleteVariableResponse) ProtoMessage() {}
 
 func (x *DeleteVariableResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[82]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5348,7 +4015,7 @@ func (x *DeleteVariableResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteVariableResponse.ProtoReflect.Descriptor instead.
 func (*DeleteVariableResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{82}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{65}
 }
 
 type Variable struct {
@@ -5361,7 +4028,7 @@ type Variable struct {
 
 func (x *Variable) Reset() {
 	*x = Variable{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[83]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5373,7 +4040,7 @@ func (x *Variable) String() string {
 func (*Variable) ProtoMessage() {}
 
 func (x *Variable) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[83]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5386,7 +4053,7 @@ func (x *Variable) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Variable.ProtoReflect.Descriptor instead.
 func (*Variable) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{83}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *Variable) GetName() string {
@@ -5412,7 +4079,7 @@ type ListVariablesRequest struct {
 
 func (x *ListVariablesRequest) Reset() {
 	*x = ListVariablesRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[84]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5424,7 +4091,7 @@ func (x *ListVariablesRequest) String() string {
 func (*ListVariablesRequest) ProtoMessage() {}
 
 func (x *ListVariablesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[84]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5437,7 +4104,7 @@ func (x *ListVariablesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVariablesRequest.ProtoReflect.Descriptor instead.
 func (*ListVariablesRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{84}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *ListVariablesRequest) GetScope() *Scope {
@@ -5456,7 +4123,7 @@ type ListVariablesResponse struct {
 
 func (x *ListVariablesResponse) Reset() {
 	*x = ListVariablesResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[85]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5468,7 +4135,7 @@ func (x *ListVariablesResponse) String() string {
 func (*ListVariablesResponse) ProtoMessage() {}
 
 func (x *ListVariablesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[85]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5481,7 +4148,7 @@ func (x *ListVariablesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVariablesResponse.ProtoReflect.Descriptor instead.
 func (*ListVariablesResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{85}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *ListVariablesResponse) GetVariables() []*Variable {
@@ -5505,7 +4172,7 @@ type Environment struct {
 
 func (x *Environment) Reset() {
 	*x = Environment{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[86]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5517,7 +4184,7 @@ func (x *Environment) String() string {
 func (*Environment) ProtoMessage() {}
 
 func (x *Environment) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[86]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5530,7 +4197,7 @@ func (x *Environment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Environment.ProtoReflect.Descriptor instead.
 func (*Environment) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{86}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *Environment) GetName() string {
@@ -5577,7 +4244,7 @@ type UpsertEnvironmentRequest struct {
 
 func (x *UpsertEnvironmentRequest) Reset() {
 	*x = UpsertEnvironmentRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[87]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5589,7 +4256,7 @@ func (x *UpsertEnvironmentRequest) String() string {
 func (*UpsertEnvironmentRequest) ProtoMessage() {}
 
 func (x *UpsertEnvironmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[87]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5602,7 +4269,7 @@ func (x *UpsertEnvironmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertEnvironmentRequest.ProtoReflect.Descriptor instead.
 func (*UpsertEnvironmentRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{87}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *UpsertEnvironmentRequest) GetEnvironment() *Environment {
@@ -5620,7 +4287,7 @@ type UpsertEnvironmentResponse struct {
 
 func (x *UpsertEnvironmentResponse) Reset() {
 	*x = UpsertEnvironmentResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[88]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5632,7 +4299,7 @@ func (x *UpsertEnvironmentResponse) String() string {
 func (*UpsertEnvironmentResponse) ProtoMessage() {}
 
 func (x *UpsertEnvironmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[88]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5645,7 +4312,7 @@ func (x *UpsertEnvironmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertEnvironmentResponse.ProtoReflect.Descriptor instead.
 func (*UpsertEnvironmentResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{88}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{71}
 }
 
 type DeleteEnvironmentRequest struct {
@@ -5657,7 +4324,7 @@ type DeleteEnvironmentRequest struct {
 
 func (x *DeleteEnvironmentRequest) Reset() {
 	*x = DeleteEnvironmentRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[89]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5669,7 +4336,7 @@ func (x *DeleteEnvironmentRequest) String() string {
 func (*DeleteEnvironmentRequest) ProtoMessage() {}
 
 func (x *DeleteEnvironmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[89]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5682,7 +4349,7 @@ func (x *DeleteEnvironmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEnvironmentRequest.ProtoReflect.Descriptor instead.
 func (*DeleteEnvironmentRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{89}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *DeleteEnvironmentRequest) GetScope() *Scope {
@@ -5700,7 +4367,7 @@ type DeleteEnvironmentResponse struct {
 
 func (x *DeleteEnvironmentResponse) Reset() {
 	*x = DeleteEnvironmentResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[90]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5712,7 +4379,7 @@ func (x *DeleteEnvironmentResponse) String() string {
 func (*DeleteEnvironmentResponse) ProtoMessage() {}
 
 func (x *DeleteEnvironmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[90]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5725,7 +4392,7 @@ func (x *DeleteEnvironmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEnvironmentResponse.ProtoReflect.Descriptor instead.
 func (*DeleteEnvironmentResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{90}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{73}
 }
 
 type ListEnvironmentsRequest struct {
@@ -5737,7 +4404,7 @@ type ListEnvironmentsRequest struct {
 
 func (x *ListEnvironmentsRequest) Reset() {
 	*x = ListEnvironmentsRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[91]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5749,7 +4416,7 @@ func (x *ListEnvironmentsRequest) String() string {
 func (*ListEnvironmentsRequest) ProtoMessage() {}
 
 func (x *ListEnvironmentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[91]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5762,7 +4429,7 @@ func (x *ListEnvironmentsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEnvironmentsRequest.ProtoReflect.Descriptor instead.
 func (*ListEnvironmentsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{91}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *ListEnvironmentsRequest) GetAccount() string {
@@ -5781,7 +4448,7 @@ type ListEnvironmentsResponse struct {
 
 func (x *ListEnvironmentsResponse) Reset() {
 	*x = ListEnvironmentsResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[92]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5793,7 +4460,7 @@ func (x *ListEnvironmentsResponse) String() string {
 func (*ListEnvironmentsResponse) ProtoMessage() {}
 
 func (x *ListEnvironmentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[92]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5806,7 +4473,7 @@ func (x *ListEnvironmentsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEnvironmentsResponse.ProtoReflect.Descriptor instead.
 func (*ListEnvironmentsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{92}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *ListEnvironmentsResponse) GetEnvironments() []*Environment {
@@ -5831,7 +4498,7 @@ type OutboxItem struct {
 
 func (x *OutboxItem) Reset() {
 	*x = OutboxItem{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[93]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5843,7 +4510,7 @@ func (x *OutboxItem) String() string {
 func (*OutboxItem) ProtoMessage() {}
 
 func (x *OutboxItem) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[93]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5856,7 +4523,7 @@ func (x *OutboxItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OutboxItem.ProtoReflect.Descriptor instead.
 func (*OutboxItem) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{93}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *OutboxItem) GetId() int64 {
@@ -5918,7 +4585,7 @@ type ListOutboxRequest struct {
 
 func (x *ListOutboxRequest) Reset() {
 	*x = ListOutboxRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[94]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5930,7 +4597,7 @@ func (x *ListOutboxRequest) String() string {
 func (*ListOutboxRequest) ProtoMessage() {}
 
 func (x *ListOutboxRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[94]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5943,7 +4610,7 @@ func (x *ListOutboxRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListOutboxRequest.ProtoReflect.Descriptor instead.
 func (*ListOutboxRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{94}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *ListOutboxRequest) GetState() string {
@@ -5962,7 +4629,7 @@ type ListOutboxResponse struct {
 
 func (x *ListOutboxResponse) Reset() {
 	*x = ListOutboxResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[95]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5974,7 +4641,7 @@ func (x *ListOutboxResponse) String() string {
 func (*ListOutboxResponse) ProtoMessage() {}
 
 func (x *ListOutboxResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[95]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5987,7 +4654,7 @@ func (x *ListOutboxResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListOutboxResponse.ProtoReflect.Descriptor instead.
 func (*ListOutboxResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{95}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *ListOutboxResponse) GetItems() []*OutboxItem {
@@ -6006,7 +4673,7 @@ type RetryOutboxRequest struct {
 
 func (x *RetryOutboxRequest) Reset() {
 	*x = RetryOutboxRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[96]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6018,7 +4685,7 @@ func (x *RetryOutboxRequest) String() string {
 func (*RetryOutboxRequest) ProtoMessage() {}
 
 func (x *RetryOutboxRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[96]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6031,7 +4698,7 @@ func (x *RetryOutboxRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetryOutboxRequest.ProtoReflect.Descriptor instead.
 func (*RetryOutboxRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{96}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *RetryOutboxRequest) GetId() int64 {
@@ -6049,7 +4716,7 @@ type RetryOutboxResponse struct {
 
 func (x *RetryOutboxResponse) Reset() {
 	*x = RetryOutboxResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[97]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6061,7 +4728,7 @@ func (x *RetryOutboxResponse) String() string {
 func (*RetryOutboxResponse) ProtoMessage() {}
 
 func (x *RetryOutboxResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[97]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6074,7 +4741,7 @@ func (x *RetryOutboxResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetryOutboxResponse.ProtoReflect.Descriptor instead.
 func (*RetryOutboxResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{97}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{80}
 }
 
 type GetAdminBindingRequest struct {
@@ -6085,7 +4752,7 @@ type GetAdminBindingRequest struct {
 
 func (x *GetAdminBindingRequest) Reset() {
 	*x = GetAdminBindingRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[98]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6097,7 +4764,7 @@ func (x *GetAdminBindingRequest) String() string {
 func (*GetAdminBindingRequest) ProtoMessage() {}
 
 func (x *GetAdminBindingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[98]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6110,7 +4777,7 @@ func (x *GetAdminBindingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAdminBindingRequest.ProtoReflect.Descriptor instead.
 func (*GetAdminBindingRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{98}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{81}
 }
 
 type GetAdminBindingResponse struct {
@@ -6128,7 +4795,7 @@ type GetAdminBindingResponse struct {
 
 func (x *GetAdminBindingResponse) Reset() {
 	*x = GetAdminBindingResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[99]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6140,7 +4807,7 @@ func (x *GetAdminBindingResponse) String() string {
 func (*GetAdminBindingResponse) ProtoMessage() {}
 
 func (x *GetAdminBindingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[99]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6153,7 +4820,7 @@ func (x *GetAdminBindingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAdminBindingResponse.ProtoReflect.Descriptor instead.
 func (*GetAdminBindingResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{99}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *GetAdminBindingResponse) GetBound() bool {
@@ -6207,7 +4874,7 @@ type SetTokenLoginRequest struct {
 
 func (x *SetTokenLoginRequest) Reset() {
 	*x = SetTokenLoginRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[100]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6219,7 +4886,7 @@ func (x *SetTokenLoginRequest) String() string {
 func (*SetTokenLoginRequest) ProtoMessage() {}
 
 func (x *SetTokenLoginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[100]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6232,7 +4899,7 @@ func (x *SetTokenLoginRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetTokenLoginRequest.ProtoReflect.Descriptor instead.
 func (*SetTokenLoginRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{100}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *SetTokenLoginRequest) GetEnabled() bool {
@@ -6250,7 +4917,7 @@ type SetTokenLoginResponse struct {
 
 func (x *SetTokenLoginResponse) Reset() {
 	*x = SetTokenLoginResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[101]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6262,7 +4929,7 @@ func (x *SetTokenLoginResponse) String() string {
 func (*SetTokenLoginResponse) ProtoMessage() {}
 
 func (x *SetTokenLoginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[101]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6275,7 +4942,7 @@ func (x *SetTokenLoginResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetTokenLoginResponse.ProtoReflect.Descriptor instead.
 func (*SetTokenLoginResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{101}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{84}
 }
 
 type UnbindAdminRequest struct {
@@ -6286,7 +4953,7 @@ type UnbindAdminRequest struct {
 
 func (x *UnbindAdminRequest) Reset() {
 	*x = UnbindAdminRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[102]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6298,7 +4965,7 @@ func (x *UnbindAdminRequest) String() string {
 func (*UnbindAdminRequest) ProtoMessage() {}
 
 func (x *UnbindAdminRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[102]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6311,7 +4978,7 @@ func (x *UnbindAdminRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnbindAdminRequest.ProtoReflect.Descriptor instead.
 func (*UnbindAdminRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{102}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{85}
 }
 
 type UnbindAdminResponse struct {
@@ -6322,7 +4989,7 @@ type UnbindAdminResponse struct {
 
 func (x *UnbindAdminResponse) Reset() {
 	*x = UnbindAdminResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[103]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6334,7 +5001,7 @@ func (x *UnbindAdminResponse) String() string {
 func (*UnbindAdminResponse) ProtoMessage() {}
 
 func (x *UnbindAdminResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[103]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6347,123 +5014,7 @@ func (x *UnbindAdminResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnbindAdminResponse.ProtoReflect.Descriptor instead.
 func (*UnbindAdminResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{103}
-}
-
-type TriggerAIReviewRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// owner/name
-	Repo string `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	// 分支名、refs/heads/x 或 commit sha；为空时用默认分支。
-	Ref string `protobuf:"bytes,2,opt,name=ref,proto3" json:"ref,omitempty"`
-	// 幂等键：同一个 request_id 只创建一个 AI 审计请求。
-	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *TriggerAIReviewRequest) Reset() {
-	*x = TriggerAIReviewRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[104]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *TriggerAIReviewRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*TriggerAIReviewRequest) ProtoMessage() {}
-
-func (x *TriggerAIReviewRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[104]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use TriggerAIReviewRequest.ProtoReflect.Descriptor instead.
-func (*TriggerAIReviewRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{104}
-}
-
-func (x *TriggerAIReviewRequest) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-func (x *TriggerAIReviewRequest) GetRef() string {
-	if x != nil {
-		return x.Ref
-	}
-	return ""
-}
-
-func (x *TriggerAIReviewRequest) GetRequestId() string {
-	if x != nil {
-		return x.RequestId
-	}
-	return ""
-}
-
-type TriggerAIReviewResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Sha   string                 `protobuf:"bytes,2,opt,name=sha,proto3" json:"sha,omitempty"`
-	// AI 审计请求的 ID（PLAN #30.4）。
-	AiRequestId   int64 `protobuf:"varint,3,opt,name=ai_request_id,json=aiRequestId,proto3" json:"ai_request_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *TriggerAIReviewResponse) Reset() {
-	*x = TriggerAIReviewResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[105]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *TriggerAIReviewResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*TriggerAIReviewResponse) ProtoMessage() {}
-
-func (x *TriggerAIReviewResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[105]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use TriggerAIReviewResponse.ProtoReflect.Descriptor instead.
-func (*TriggerAIReviewResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{105}
-}
-
-func (x *TriggerAIReviewResponse) GetSha() string {
-	if x != nil {
-		return x.Sha
-	}
-	return ""
-}
-
-func (x *TriggerAIReviewResponse) GetAiRequestId() int64 {
-	if x != nil {
-		return x.AiRequestId
-	}
-	return 0
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{86}
 }
 
 // MergeQueueEntry 是合并队列中的一项（PR 的一次入队）。
@@ -6493,7 +5044,7 @@ type MergeQueueEntry struct {
 
 func (x *MergeQueueEntry) Reset() {
 	*x = MergeQueueEntry{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[106]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6505,7 +5056,7 @@ func (x *MergeQueueEntry) String() string {
 func (*MergeQueueEntry) ProtoMessage() {}
 
 func (x *MergeQueueEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[106]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6518,7 +5069,7 @@ func (x *MergeQueueEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MergeQueueEntry.ProtoReflect.Descriptor instead.
 func (*MergeQueueEntry) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{106}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *MergeQueueEntry) GetId() int64 {
@@ -6615,7 +5166,7 @@ type ListMergeQueueRequest struct {
 
 func (x *ListMergeQueueRequest) Reset() {
 	*x = ListMergeQueueRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[107]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6627,7 +5178,7 @@ func (x *ListMergeQueueRequest) String() string {
 func (*ListMergeQueueRequest) ProtoMessage() {}
 
 func (x *ListMergeQueueRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[107]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6640,7 +5191,7 @@ func (x *ListMergeQueueRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMergeQueueRequest.ProtoReflect.Descriptor instead.
 func (*ListMergeQueueRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{107}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *ListMergeQueueRequest) GetRepo() string {
@@ -6662,7 +5213,7 @@ type ListMergeQueueResponse struct {
 
 func (x *ListMergeQueueResponse) Reset() {
 	*x = ListMergeQueueResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[108]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6674,7 +5225,7 @@ func (x *ListMergeQueueResponse) String() string {
 func (*ListMergeQueueResponse) ProtoMessage() {}
 
 func (x *ListMergeQueueResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[108]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6687,7 +5238,7 @@ func (x *ListMergeQueueResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMergeQueueResponse.ProtoReflect.Descriptor instead.
 func (*ListMergeQueueResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{108}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *ListMergeQueueResponse) GetQueued() []*MergeQueueEntry {
@@ -6714,7 +5265,7 @@ type AddToMergeQueueRequest struct {
 
 func (x *AddToMergeQueueRequest) Reset() {
 	*x = AddToMergeQueueRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[109]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6726,7 +5277,7 @@ func (x *AddToMergeQueueRequest) String() string {
 func (*AddToMergeQueueRequest) ProtoMessage() {}
 
 func (x *AddToMergeQueueRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[109]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6739,7 +5290,7 @@ func (x *AddToMergeQueueRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddToMergeQueueRequest.ProtoReflect.Descriptor instead.
 func (*AddToMergeQueueRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{109}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *AddToMergeQueueRequest) GetRepo() string {
@@ -6766,7 +5317,7 @@ type AddToMergeQueueResponse struct {
 
 func (x *AddToMergeQueueResponse) Reset() {
 	*x = AddToMergeQueueResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[110]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6778,7 +5329,7 @@ func (x *AddToMergeQueueResponse) String() string {
 func (*AddToMergeQueueResponse) ProtoMessage() {}
 
 func (x *AddToMergeQueueResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[110]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6791,7 +5342,7 @@ func (x *AddToMergeQueueResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddToMergeQueueResponse.ProtoReflect.Descriptor instead.
 func (*AddToMergeQueueResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{110}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *AddToMergeQueueResponse) GetAdded() bool {
@@ -6811,7 +5362,7 @@ type RemoveFromMergeQueueRequest struct {
 
 func (x *RemoveFromMergeQueueRequest) Reset() {
 	*x = RemoveFromMergeQueueRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[111]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6823,7 +5374,7 @@ func (x *RemoveFromMergeQueueRequest) String() string {
 func (*RemoveFromMergeQueueRequest) ProtoMessage() {}
 
 func (x *RemoveFromMergeQueueRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[111]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6836,7 +5387,7 @@ func (x *RemoveFromMergeQueueRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveFromMergeQueueRequest.ProtoReflect.Descriptor instead.
 func (*RemoveFromMergeQueueRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{111}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *RemoveFromMergeQueueRequest) GetRepo() string {
@@ -6861,7 +5412,7 @@ type RemoveFromMergeQueueResponse struct {
 
 func (x *RemoveFromMergeQueueResponse) Reset() {
 	*x = RemoveFromMergeQueueResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[112]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6873,7 +5424,7 @@ func (x *RemoveFromMergeQueueResponse) String() string {
 func (*RemoveFromMergeQueueResponse) ProtoMessage() {}
 
 func (x *RemoveFromMergeQueueResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[112]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6886,7 +5437,7 @@ func (x *RemoveFromMergeQueueResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveFromMergeQueueResponse.ProtoReflect.Descriptor instead.
 func (*RemoveFromMergeQueueResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{112}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{93}
 }
 
 // AutoTag 是一个合并进默认分支的 commit 的自动打 tag 记录。
@@ -6906,8 +5457,6 @@ type AutoTag struct {
 	Tries     int32  `protobuf:"varint,10,opt,name=tries,proto3" json:"tries,omitempty"`
 	CreatedAt int64  `protobuf:"varint,11,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt int64  `protobuf:"varint,12,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	// 认定的 AI 开发工作项（审计关联；没有可信归属时为 0）。
-	WorkItemId int64 `protobuf:"varint,13,opt,name=work_item_id,json=workItemId,proto3" json:"work_item_id,omitempty"`
 	// 真实的发布发起者是否是机器人。
 	SenderIsBot bool `protobuf:"varint,14,opt,name=sender_is_bot,json=senderIsBot,proto3" json:"sender_is_bot,omitempty"`
 	// PR 的目标分支（PLAN #29.4）：只有合入发版分支的才会打 tag。旧记录为空。
@@ -6918,7 +5467,7 @@ type AutoTag struct {
 
 func (x *AutoTag) Reset() {
 	*x = AutoTag{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[113]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6930,7 +5479,7 @@ func (x *AutoTag) String() string {
 func (*AutoTag) ProtoMessage() {}
 
 func (x *AutoTag) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[113]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6943,7 +5492,7 @@ func (x *AutoTag) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutoTag.ProtoReflect.Descriptor instead.
 func (*AutoTag) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{113}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *AutoTag) GetId() int64 {
@@ -7030,13 +5579,6 @@ func (x *AutoTag) GetUpdatedAt() int64 {
 	return 0
 }
 
-func (x *AutoTag) GetWorkItemId() int64 {
-	if x != nil {
-		return x.WorkItemId
-	}
-	return 0
-}
-
 func (x *AutoTag) GetSenderIsBot() bool {
 	if x != nil {
 		return x.SenderIsBot
@@ -7062,7 +5604,7 @@ type ListAutoTagsRequest struct {
 
 func (x *ListAutoTagsRequest) Reset() {
 	*x = ListAutoTagsRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[114]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7074,7 +5616,7 @@ func (x *ListAutoTagsRequest) String() string {
 func (*ListAutoTagsRequest) ProtoMessage() {}
 
 func (x *ListAutoTagsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[114]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7087,7 +5629,7 @@ func (x *ListAutoTagsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAutoTagsRequest.ProtoReflect.Descriptor instead.
 func (*ListAutoTagsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{114}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *ListAutoTagsRequest) GetRepo() string {
@@ -7114,7 +5656,7 @@ type ListAutoTagsResponse struct {
 
 func (x *ListAutoTagsResponse) Reset() {
 	*x = ListAutoTagsResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[115]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7126,7 +5668,7 @@ func (x *ListAutoTagsResponse) String() string {
 func (*ListAutoTagsResponse) ProtoMessage() {}
 
 func (x *ListAutoTagsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[115]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7139,7 +5681,7 @@ func (x *ListAutoTagsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAutoTagsResponse.ProtoReflect.Descriptor instead.
 func (*ListAutoTagsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{115}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *ListAutoTagsResponse) GetTags() []*AutoTag {
@@ -7160,7 +5702,7 @@ type RetryAutoTagRequest struct {
 
 func (x *RetryAutoTagRequest) Reset() {
 	*x = RetryAutoTagRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[116]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7172,7 +5714,7 @@ func (x *RetryAutoTagRequest) String() string {
 func (*RetryAutoTagRequest) ProtoMessage() {}
 
 func (x *RetryAutoTagRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[116]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7185,7 +5727,7 @@ func (x *RetryAutoTagRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetryAutoTagRequest.ProtoReflect.Descriptor instead.
 func (*RetryAutoTagRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{116}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *RetryAutoTagRequest) GetRepo() string {
@@ -7210,7 +5752,7 @@ type RetryAutoTagResponse struct {
 
 func (x *RetryAutoTagResponse) Reset() {
 	*x = RetryAutoTagResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[117]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7222,7 +5764,7 @@ func (x *RetryAutoTagResponse) String() string {
 func (*RetryAutoTagResponse) ProtoMessage() {}
 
 func (x *RetryAutoTagResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[117]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7235,7 +5777,7 @@ func (x *RetryAutoTagResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetryAutoTagResponse.ProtoReflect.Descriptor instead.
 func (*RetryAutoTagResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{117}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{98}
 }
 
 type GetRunnerUpgradeRequest struct {
@@ -7246,7 +5788,7 @@ type GetRunnerUpgradeRequest struct {
 
 func (x *GetRunnerUpgradeRequest) Reset() {
 	*x = GetRunnerUpgradeRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[118]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7258,7 +5800,7 @@ func (x *GetRunnerUpgradeRequest) String() string {
 func (*GetRunnerUpgradeRequest) ProtoMessage() {}
 
 func (x *GetRunnerUpgradeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[118]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7271,7 +5813,7 @@ func (x *GetRunnerUpgradeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRunnerUpgradeRequest.ProtoReflect.Descriptor instead.
 func (*GetRunnerUpgradeRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{118}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{99}
 }
 
 type GetRunnerUpgradeResponse struct {
@@ -7285,7 +5827,7 @@ type GetRunnerUpgradeResponse struct {
 
 func (x *GetRunnerUpgradeResponse) Reset() {
 	*x = GetRunnerUpgradeResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[119]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7297,7 +5839,7 @@ func (x *GetRunnerUpgradeResponse) String() string {
 func (*GetRunnerUpgradeResponse) ProtoMessage() {}
 
 func (x *GetRunnerUpgradeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[119]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7310,7 +5852,7 @@ func (x *GetRunnerUpgradeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRunnerUpgradeResponse.ProtoReflect.Descriptor instead.
 func (*GetRunnerUpgradeResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{119}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *GetRunnerUpgradeResponse) GetRegistry() string {
@@ -7337,7 +5879,7 @@ type SetRunnerUpgradeRegistryRequest struct {
 
 func (x *SetRunnerUpgradeRegistryRequest) Reset() {
 	*x = SetRunnerUpgradeRegistryRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[120]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7349,7 +5891,7 @@ func (x *SetRunnerUpgradeRegistryRequest) String() string {
 func (*SetRunnerUpgradeRegistryRequest) ProtoMessage() {}
 
 func (x *SetRunnerUpgradeRegistryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[120]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7362,7 +5904,7 @@ func (x *SetRunnerUpgradeRegistryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRunnerUpgradeRegistryRequest.ProtoReflect.Descriptor instead.
 func (*SetRunnerUpgradeRegistryRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{120}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *SetRunnerUpgradeRegistryRequest) GetRegistry() string {
@@ -7380,7 +5922,7 @@ type SetRunnerUpgradeRegistryResponse struct {
 
 func (x *SetRunnerUpgradeRegistryResponse) Reset() {
 	*x = SetRunnerUpgradeRegistryResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[121]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7392,7 +5934,7 @@ func (x *SetRunnerUpgradeRegistryResponse) String() string {
 func (*SetRunnerUpgradeRegistryResponse) ProtoMessage() {}
 
 func (x *SetRunnerUpgradeRegistryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[121]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7405,7 +5947,7 @@ func (x *SetRunnerUpgradeRegistryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRunnerUpgradeRegistryResponse.ProtoReflect.Descriptor instead.
 func (*SetRunnerUpgradeRegistryResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{121}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{102}
 }
 
 type RequestRunnerUpgradeRequest struct {
@@ -7421,7 +5963,7 @@ type RequestRunnerUpgradeRequest struct {
 
 func (x *RequestRunnerUpgradeRequest) Reset() {
 	*x = RequestRunnerUpgradeRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[122]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7433,7 +5975,7 @@ func (x *RequestRunnerUpgradeRequest) String() string {
 func (*RequestRunnerUpgradeRequest) ProtoMessage() {}
 
 func (x *RequestRunnerUpgradeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[122]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7446,7 +5988,7 @@ func (x *RequestRunnerUpgradeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestRunnerUpgradeRequest.ProtoReflect.Descriptor instead.
 func (*RequestRunnerUpgradeRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{122}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *RequestRunnerUpgradeRequest) GetRunner() string {
@@ -7474,7 +6016,7 @@ type RequestRunnerUpgradeResponse struct {
 
 func (x *RequestRunnerUpgradeResponse) Reset() {
 	*x = RequestRunnerUpgradeResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[123]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7486,7 +6028,7 @@ func (x *RequestRunnerUpgradeResponse) String() string {
 func (*RequestRunnerUpgradeResponse) ProtoMessage() {}
 
 func (x *RequestRunnerUpgradeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[123]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7499,7 +6041,7 @@ func (x *RequestRunnerUpgradeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestRunnerUpgradeResponse.ProtoReflect.Descriptor instead.
 func (*RequestRunnerUpgradeResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{123}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *RequestRunnerUpgradeResponse) GetRequest() *RunnerUpgradeRequest {
@@ -7525,7 +6067,7 @@ type CancelRunnerUpgradeRequest struct {
 
 func (x *CancelRunnerUpgradeRequest) Reset() {
 	*x = CancelRunnerUpgradeRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[124]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7537,7 +6079,7 @@ func (x *CancelRunnerUpgradeRequest) String() string {
 func (*CancelRunnerUpgradeRequest) ProtoMessage() {}
 
 func (x *CancelRunnerUpgradeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[124]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7550,7 +6092,7 @@ func (x *CancelRunnerUpgradeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelRunnerUpgradeRequest.ProtoReflect.Descriptor instead.
 func (*CancelRunnerUpgradeRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{124}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *CancelRunnerUpgradeRequest) GetRunner() string {
@@ -7569,7 +6111,7 @@ type CancelRunnerUpgradeResponse struct {
 
 func (x *CancelRunnerUpgradeResponse) Reset() {
 	*x = CancelRunnerUpgradeResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[125]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7581,7 +6123,7 @@ func (x *CancelRunnerUpgradeResponse) String() string {
 func (*CancelRunnerUpgradeResponse) ProtoMessage() {}
 
 func (x *CancelRunnerUpgradeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[125]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7594,7 +6136,7 @@ func (x *CancelRunnerUpgradeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelRunnerUpgradeResponse.ProtoReflect.Descriptor instead.
 func (*CancelRunnerUpgradeResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{125}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *CancelRunnerUpgradeResponse) GetRequest() *RunnerUpgradeRequest {
@@ -7614,7 +6156,7 @@ type CheckRunnerUpgradeRequest struct {
 
 func (x *CheckRunnerUpgradeRequest) Reset() {
 	*x = CheckRunnerUpgradeRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[126]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7626,7 +6168,7 @@ func (x *CheckRunnerUpgradeRequest) String() string {
 func (*CheckRunnerUpgradeRequest) ProtoMessage() {}
 
 func (x *CheckRunnerUpgradeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[126]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7639,7 +6181,7 @@ func (x *CheckRunnerUpgradeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRunnerUpgradeRequest.ProtoReflect.Descriptor instead.
 func (*CheckRunnerUpgradeRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{126}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{107}
 }
 
 func (x *CheckRunnerUpgradeRequest) GetRunner() string {
@@ -7659,7 +6201,7 @@ type CheckRunnerUpgradeResponse struct {
 
 func (x *CheckRunnerUpgradeResponse) Reset() {
 	*x = CheckRunnerUpgradeResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[127]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7671,7 +6213,7 @@ func (x *CheckRunnerUpgradeResponse) String() string {
 func (*CheckRunnerUpgradeResponse) ProtoMessage() {}
 
 func (x *CheckRunnerUpgradeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[127]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7684,7 +6226,7 @@ func (x *CheckRunnerUpgradeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRunnerUpgradeResponse.ProtoReflect.Descriptor instead.
 func (*CheckRunnerUpgradeResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{127}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *CheckRunnerUpgradeResponse) GetCount() int32 {
@@ -7694,29 +6236,51 @@ func (x *CheckRunnerUpgradeResponse) GetCount() int32 {
 	return 0
 }
 
-type SyncAIDevRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// owner/name
-	Repo          string `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+type AIReviewRun struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Id              int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Repo            string                 `protobuf:"bytes,2,opt,name=repo,proto3" json:"repo,omitempty"`
+	Provider        string                 `protobuf:"bytes,3,opt,name=provider,proto3" json:"provider,omitempty"`
+	Model           string                 `protobuf:"bytes,4,opt,name=model,proto3" json:"model,omitempty"`
+	TriggerSource   string                 `protobuf:"bytes,5,opt,name=trigger_source,json=triggerSource,proto3" json:"trigger_source,omitempty"`
+	Sender          string                 `protobuf:"bytes,6,opt,name=sender,proto3" json:"sender,omitempty"`
+	PrNumber        int32                  `protobuf:"varint,7,opt,name=pr_number,json=prNumber,proto3" json:"pr_number,omitempty"`
+	HeadRef         string                 `protobuf:"bytes,8,opt,name=head_ref,json=headRef,proto3" json:"head_ref,omitempty"`
+	HeadSha         string                 `protobuf:"bytes,9,opt,name=head_sha,json=headSha,proto3" json:"head_sha,omitempty"`
+	BaseRef         string                 `protobuf:"bytes,10,opt,name=base_ref,json=baseRef,proto3" json:"base_ref,omitempty"`
+	BaseSha         string                 `protobuf:"bytes,11,opt,name=base_sha,json=baseSha,proto3" json:"base_sha,omitempty"`
+	RulesCommit     string                 `protobuf:"bytes,12,opt,name=rules_commit,json=rulesCommit,proto3" json:"rules_commit,omitempty"`
+	State           string                 `protobuf:"bytes,13,opt,name=state,proto3" json:"state,omitempty"`
+	StateReason     string                 `protobuf:"bytes,14,opt,name=state_reason,json=stateReason,proto3" json:"state_reason,omitempty"`
+	ConfigError     string                 `protobuf:"bytes,15,opt,name=config_error,json=configError,proto3" json:"config_error,omitempty"`
+	Verdict         string                 `protobuf:"bytes,16,opt,name=verdict,proto3" json:"verdict,omitempty"`
+	SummaryMarkdown string                 `protobuf:"bytes,17,opt,name=summary_markdown,json=summaryMarkdown,proto3" json:"summary_markdown,omitempty"`
+	ReviewUrl       string                 `protobuf:"bytes,18,opt,name=review_url,json=reviewUrl,proto3" json:"review_url,omitempty"`
+	Epoch           int64                  `protobuf:"varint,19,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	AttemptCount    int32                  `protobuf:"varint,20,opt,name=attempt_count,json=attemptCount,proto3" json:"attempt_count,omitempty"`
+	CreatedAt       int64                  `protobuf:"varint,21,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	StartedAt       int64                  `protobuf:"varint,22,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	FinishedAt      int64                  `protobuf:"varint,23,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
+	ReportJson      string                 `protobuf:"bytes,24,opt,name=report_json,json=reportJson,proto3" json:"report_json,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
-func (x *SyncAIDevRequest) Reset() {
-	*x = SyncAIDevRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[128]
+func (x *AIReviewRun) Reset() {
+	*x = AIReviewRun{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *SyncAIDevRequest) String() string {
+func (x *AIReviewRun) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*SyncAIDevRequest) ProtoMessage() {}
+func (*AIReviewRun) ProtoMessage() {}
 
-func (x *SyncAIDevRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[128]
+func (x *AIReviewRun) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7727,465 +6291,319 @@ func (x *SyncAIDevRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use SyncAIDevRequest.ProtoReflect.Descriptor instead.
-func (*SyncAIDevRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{128}
+// Deprecated: Use AIReviewRun.ProtoReflect.Descriptor instead.
+func (*AIReviewRun) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{109}
 }
 
-func (x *SyncAIDevRequest) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-type SyncAIDevResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// GitHub 上打开的、有 kiln:ready 的 Issue 数；complete 为假表示太多没有读完（没读到的不移出任务池）。
-	Listed   int32 `protobuf:"varint,1,opt,name=listed,proto3" json:"listed,omitempty"`
-	Complete bool  `protobuf:"varint,2,opt,name=complete,proto3" json:"complete,omitempty"`
-	// 任务池中有变化（加入、移出、内容变了）的 Issue 数。
-	Changed int32 `protobuf:"varint,3,opt,name=changed,proto3" json:"changed,omitempty"`
-	// 同步后可选的 Issue 数（有空闲的开发机时开始选题）。
-	Candidates    int32 `protobuf:"varint,4,opt,name=candidates,proto3" json:"candidates,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SyncAIDevResponse) Reset() {
-	*x = SyncAIDevResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[129]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SyncAIDevResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SyncAIDevResponse) ProtoMessage() {}
-
-func (x *SyncAIDevResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[129]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SyncAIDevResponse.ProtoReflect.Descriptor instead.
-func (*SyncAIDevResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{129}
-}
-
-func (x *SyncAIDevResponse) GetListed() int32 {
-	if x != nil {
-		return x.Listed
-	}
-	return 0
-}
-
-func (x *SyncAIDevResponse) GetComplete() bool {
-	if x != nil {
-		return x.Complete
-	}
-	return false
-}
-
-func (x *SyncAIDevResponse) GetChanged() int32 {
-	if x != nil {
-		return x.Changed
-	}
-	return 0
-}
-
-func (x *SyncAIDevResponse) GetCandidates() int32 {
-	if x != nil {
-		return x.Candidates
-	}
-	return 0
-}
-
-type PauseAIDevRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Repo  string                 `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	// true 暂停新的领取（已有的工作项照常收尾），false 恢复。
-	Paused        bool `protobuf:"varint,2,opt,name=paused,proto3" json:"paused,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *PauseAIDevRequest) Reset() {
-	*x = PauseAIDevRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[130]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *PauseAIDevRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*PauseAIDevRequest) ProtoMessage() {}
-
-func (x *PauseAIDevRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[130]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use PauseAIDevRequest.ProtoReflect.Descriptor instead.
-func (*PauseAIDevRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{130}
-}
-
-func (x *PauseAIDevRequest) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-func (x *PauseAIDevRequest) GetPaused() bool {
-	if x != nil {
-		return x.Paused
-	}
-	return false
-}
-
-type PauseAIDevResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *PauseAIDevResponse) Reset() {
-	*x = PauseAIDevResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[131]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *PauseAIDevResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*PauseAIDevResponse) ProtoMessage() {}
-
-func (x *PauseAIDevResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[131]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use PauseAIDevResponse.ProtoReflect.Descriptor instead.
-func (*PauseAIDevResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{131}
-}
-
-type ListWorkItemsRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// 为空时列出全部仓库。
-	Repo          string `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	Limit         int32  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListWorkItemsRequest) Reset() {
-	*x = ListWorkItemsRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[132]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListWorkItemsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListWorkItemsRequest) ProtoMessage() {}
-
-func (x *ListWorkItemsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[132]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListWorkItemsRequest.ProtoReflect.Descriptor instead.
-func (*ListWorkItemsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{132}
-}
-
-func (x *ListWorkItemsRequest) GetRepo() string {
-	if x != nil {
-		return x.Repo
-	}
-	return ""
-}
-
-func (x *ListWorkItemsRequest) GetLimit() int32 {
-	if x != nil {
-		return x.Limit
-	}
-	return 0
-}
-
-// WorkItem 是一个 AI 开发工作项（PLAN #26.8）。
-type WorkItem struct {
-	state        protoimpl.MessageState `protogen:"open.v1"`
-	Id           int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	Repo         string                 `protobuf:"bytes,2,opt,name=repo,proto3" json:"repo,omitempty"`
-	State        string                 `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"`
-	Issues       []int32                `protobuf:"varint,4,rep,packed,name=issues,proto3" json:"issues,omitempty"`
-	PrNumber     int32                  `protobuf:"varint,5,opt,name=pr_number,json=prNumber,proto3" json:"pr_number,omitempty"`
-	Branch       string                 `protobuf:"bytes,6,opt,name=branch,proto3" json:"branch,omitempty"`
-	HeadSha      string                 `protobuf:"bytes,7,opt,name=head_sha,json=headSha,proto3" json:"head_sha,omitempty"`
-	FixRounds    int32                  `protobuf:"varint,8,opt,name=fix_rounds,json=fixRounds,proto3" json:"fix_rounds,omitempty"`
-	MaxFixRounds int32                  `protobuf:"varint,9,opt,name=max_fix_rounds,json=maxFixRounds,proto3" json:"max_fix_rounds,omitempty"`
-	Agent        string                 `protobuf:"bytes,10,opt,name=agent,proto3" json:"agent,omitempty"`
-	Reason       string                 `protobuf:"bytes,11,opt,name=reason,proto3" json:"reason,omitempty"`
-	CreatedAt    int64                  `protobuf:"varint,12,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	UpdatedAt    int64                  `protobuf:"varint,13,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	// 交付改动了敏感路径、提交说明有关闭关键字等，PR 加了 kiln:hold（不自动入队）。
-	Hold bool `protobuf:"varint,14,opt,name=hold,proto3" json:"hold,omitempty"`
-	// 领取之后有 Issue 的标题或正文被修改过。
-	RequirementsChanged bool `protobuf:"varint,15,opt,name=requirements_changed,json=requirementsChanged,proto3" json:"requirements_changed,omitempty"`
-	// 阶段（PLAN #31.3）：design | implement；design_first 表示先设计（有设计阶段）；design_pr 是已合并的设计 PR（没有时为 0）；
-	// impl_round 是实现的轮次；round_fixes 是本阶段、本轮因为审计、CI 没有通过的返修轮数，round_conflicts 是冲突返修的轮数
-	// （两者分开计，上限都是 max_fix_rounds，PLAN #26.11）。
-	Phase          string `protobuf:"bytes,16,opt,name=phase,proto3" json:"phase,omitempty"`
-	DesignFirst    bool   `protobuf:"varint,17,opt,name=design_first,json=designFirst,proto3" json:"design_first,omitempty"`
-	DesignPr       int32  `protobuf:"varint,18,opt,name=design_pr,json=designPr,proto3" json:"design_pr,omitempty"`
-	ImplRound      int32  `protobuf:"varint,19,opt,name=impl_round,json=implRound,proto3" json:"impl_round,omitempty"`
-	RoundFixes     int32  `protobuf:"varint,20,opt,name=round_fixes,json=roundFixes,proto3" json:"round_fixes,omitempty"`
-	RoundConflicts int32  `protobuf:"varint,21,opt,name=round_conflicts,json=roundConflicts,proto3" json:"round_conflicts,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *WorkItem) Reset() {
-	*x = WorkItem{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[133]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *WorkItem) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*WorkItem) ProtoMessage() {}
-
-func (x *WorkItem) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[133]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use WorkItem.ProtoReflect.Descriptor instead.
-func (*WorkItem) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{133}
-}
-
-func (x *WorkItem) GetId() int64 {
+func (x *AIReviewRun) GetId() int64 {
 	if x != nil {
 		return x.Id
 	}
 	return 0
 }
 
-func (x *WorkItem) GetRepo() string {
+func (x *AIReviewRun) GetRepo() string {
 	if x != nil {
 		return x.Repo
 	}
 	return ""
 }
 
-func (x *WorkItem) GetState() string {
+func (x *AIReviewRun) GetProvider() string {
 	if x != nil {
-		return x.State
+		return x.Provider
 	}
 	return ""
 }
 
-func (x *WorkItem) GetIssues() []int32 {
+func (x *AIReviewRun) GetModel() string {
 	if x != nil {
-		return x.Issues
+		return x.Model
 	}
-	return nil
+	return ""
 }
 
-func (x *WorkItem) GetPrNumber() int32 {
+func (x *AIReviewRun) GetTriggerSource() string {
+	if x != nil {
+		return x.TriggerSource
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetSender() string {
+	if x != nil {
+		return x.Sender
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetPrNumber() int32 {
 	if x != nil {
 		return x.PrNumber
 	}
 	return 0
 }
 
-func (x *WorkItem) GetBranch() string {
+func (x *AIReviewRun) GetHeadRef() string {
 	if x != nil {
-		return x.Branch
+		return x.HeadRef
 	}
 	return ""
 }
 
-func (x *WorkItem) GetHeadSha() string {
+func (x *AIReviewRun) GetHeadSha() string {
 	if x != nil {
 		return x.HeadSha
 	}
 	return ""
 }
 
-func (x *WorkItem) GetFixRounds() int32 {
+func (x *AIReviewRun) GetBaseRef() string {
 	if x != nil {
-		return x.FixRounds
-	}
-	return 0
-}
-
-func (x *WorkItem) GetMaxFixRounds() int32 {
-	if x != nil {
-		return x.MaxFixRounds
-	}
-	return 0
-}
-
-func (x *WorkItem) GetAgent() string {
-	if x != nil {
-		return x.Agent
+		return x.BaseRef
 	}
 	return ""
 }
 
-func (x *WorkItem) GetReason() string {
+func (x *AIReviewRun) GetBaseSha() string {
 	if x != nil {
-		return x.Reason
+		return x.BaseSha
 	}
 	return ""
 }
 
-func (x *WorkItem) GetCreatedAt() int64 {
+func (x *AIReviewRun) GetRulesCommit() string {
+	if x != nil {
+		return x.RulesCommit
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetStateReason() string {
+	if x != nil {
+		return x.StateReason
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetConfigError() string {
+	if x != nil {
+		return x.ConfigError
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetVerdict() string {
+	if x != nil {
+		return x.Verdict
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetSummaryMarkdown() string {
+	if x != nil {
+		return x.SummaryMarkdown
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetReviewUrl() string {
+	if x != nil {
+		return x.ReviewUrl
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *AIReviewRun) GetAttemptCount() int32 {
+	if x != nil {
+		return x.AttemptCount
+	}
+	return 0
+}
+
+func (x *AIReviewRun) GetCreatedAt() int64 {
 	if x != nil {
 		return x.CreatedAt
 	}
 	return 0
 }
 
-func (x *WorkItem) GetUpdatedAt() int64 {
+func (x *AIReviewRun) GetStartedAt() int64 {
 	if x != nil {
-		return x.UpdatedAt
+		return x.StartedAt
 	}
 	return 0
 }
 
-func (x *WorkItem) GetHold() bool {
+func (x *AIReviewRun) GetFinishedAt() int64 {
 	if x != nil {
-		return x.Hold
+		return x.FinishedAt
 	}
-	return false
+	return 0
 }
 
-func (x *WorkItem) GetRequirementsChanged() bool {
+func (x *AIReviewRun) GetReportJson() string {
 	if x != nil {
-		return x.RequirementsChanged
+		return x.ReportJson
 	}
-	return false
+	return ""
 }
 
-func (x *WorkItem) GetPhase() string {
+type AIReviewAttempt struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Number        int32                  `protobuf:"varint,2,opt,name=number,proto3" json:"number,omitempty"`
+	Epoch         int64                  `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	Phase         string                 `protobuf:"bytes,4,opt,name=phase,proto3" json:"phase,omitempty"`
+	SessionId     string                 `protobuf:"bytes,5,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	SessionUrl    string                 `protobuf:"bytes,6,opt,name=session_url,json=sessionUrl,proto3" json:"session_url,omitempty"`
+	OutcomeReason string                 `protobuf:"bytes,7,opt,name=outcome_reason,json=outcomeReason,proto3" json:"outcome_reason,omitempty"`
+	Verdict       string                 `protobuf:"bytes,8,opt,name=verdict,proto3" json:"verdict,omitempty"`
+	StartedAt     int64                  `protobuf:"varint,9,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	FinishedAt    int64                  `protobuf:"varint,10,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AIReviewAttempt) Reset() {
+	*x = AIReviewAttempt{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[110]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AIReviewAttempt) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AIReviewAttempt) ProtoMessage() {}
+
+func (x *AIReviewAttempt) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[110]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AIReviewAttempt.ProtoReflect.Descriptor instead.
+func (*AIReviewAttempt) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{110}
+}
+
+func (x *AIReviewAttempt) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *AIReviewAttempt) GetNumber() int32 {
+	if x != nil {
+		return x.Number
+	}
+	return 0
+}
+
+func (x *AIReviewAttempt) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *AIReviewAttempt) GetPhase() string {
 	if x != nil {
 		return x.Phase
 	}
 	return ""
 }
 
-func (x *WorkItem) GetDesignFirst() bool {
+func (x *AIReviewAttempt) GetSessionId() string {
 	if x != nil {
-		return x.DesignFirst
+		return x.SessionId
 	}
-	return false
+	return ""
 }
 
-func (x *WorkItem) GetDesignPr() int32 {
+func (x *AIReviewAttempt) GetSessionUrl() string {
 	if x != nil {
-		return x.DesignPr
+		return x.SessionUrl
+	}
+	return ""
+}
+
+func (x *AIReviewAttempt) GetOutcomeReason() string {
+	if x != nil {
+		return x.OutcomeReason
+	}
+	return ""
+}
+
+func (x *AIReviewAttempt) GetVerdict() string {
+	if x != nil {
+		return x.Verdict
+	}
+	return ""
+}
+
+func (x *AIReviewAttempt) GetStartedAt() int64 {
+	if x != nil {
+		return x.StartedAt
 	}
 	return 0
 }
 
-func (x *WorkItem) GetImplRound() int32 {
+func (x *AIReviewAttempt) GetFinishedAt() int64 {
 	if x != nil {
-		return x.ImplRound
+		return x.FinishedAt
 	}
 	return 0
 }
 
-func (x *WorkItem) GetRoundFixes() int32 {
-	if x != nil {
-		return x.RoundFixes
-	}
-	return 0
-}
-
-func (x *WorkItem) GetRoundConflicts() int32 {
-	if x != nil {
-		return x.RoundConflicts
-	}
-	return 0
-}
-
-type ListWorkItemsResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Items []*WorkItem            `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
-	// 只列一个仓库时是它的 AI 开发占用（PLAN #26.9 I14：同一个仓库按工作项串行）；列全部仓库时没有。
-	Occupancy     *RepoOccupancy `protobuf:"bytes,2,opt,name=occupancy,proto3" json:"occupancy,omitempty"`
+type ListAIReviewsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Repo          string                 `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	State         string                 `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	Limit         int32                  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *ListWorkItemsResponse) Reset() {
-	*x = ListWorkItemsResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[134]
+func (x *ListAIReviewsRequest) Reset() {
+	*x = ListAIReviewsRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *ListWorkItemsResponse) String() string {
+func (x *ListAIReviewsRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*ListWorkItemsResponse) ProtoMessage() {}
+func (*ListAIReviewsRequest) ProtoMessage() {}
 
-func (x *ListWorkItemsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[134]
+func (x *ListAIReviewsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8196,53 +6614,54 @@ func (x *ListWorkItemsResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use ListWorkItemsResponse.ProtoReflect.Descriptor instead.
-func (*ListWorkItemsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{134}
+// Deprecated: Use ListAIReviewsRequest.ProtoReflect.Descriptor instead.
+func (*ListAIReviewsRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{111}
 }
 
-func (x *ListWorkItemsResponse) GetItems() []*WorkItem {
+func (x *ListAIReviewsRequest) GetRepo() string {
 	if x != nil {
-		return x.Items
+		return x.Repo
 	}
-	return nil
+	return ""
 }
 
-func (x *ListWorkItemsResponse) GetOccupancy() *RepoOccupancy {
+func (x *ListAIReviewsRequest) GetState() string {
 	if x != nil {
-		return x.Occupancy
+		return x.State
 	}
-	return nil
+	return ""
 }
 
-// RepoOccupancy 是仓库的 AI 开发占用：占用者是未结束的工作项中编号最小的，它合并或终止之后才开始下一项。
-type RepoOccupancy struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// 占用者（没有被占用时为 0）。
-	WorkItem int64 `protobuf:"varint,1,opt,name=work_item,json=workItem,proto3" json:"work_item,omitempty"`
-	// 不能开始新的工作项的原因（占用者、阶段 / 状态、它在等什么）；没有被占用时为空。
-	Reason string `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
-	// 排在占用者之后的未结束的工作项（升级前留下的，按编号）。
-	Waiting       []int64 `protobuf:"varint,3,rep,packed,name=waiting,proto3" json:"waiting,omitempty"`
+func (x *ListAIReviewsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type ListAIReviewsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Runs          []*AIReviewRun         `protobuf:"bytes,1,rep,name=runs,proto3" json:"runs,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *RepoOccupancy) Reset() {
-	*x = RepoOccupancy{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[135]
+func (x *ListAIReviewsResponse) Reset() {
+	*x = ListAIReviewsResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *RepoOccupancy) String() string {
+func (x *ListAIReviewsResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*RepoOccupancy) ProtoMessage() {}
+func (*ListAIReviewsResponse) ProtoMessage() {}
 
-func (x *RepoOccupancy) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[135]
+func (x *ListAIReviewsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8253,204 +6672,411 @@ func (x *RepoOccupancy) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use RepoOccupancy.ProtoReflect.Descriptor instead.
-func (*RepoOccupancy) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{135}
+// Deprecated: Use ListAIReviewsResponse.ProtoReflect.Descriptor instead.
+func (*ListAIReviewsResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{112}
 }
 
-func (x *RepoOccupancy) GetWorkItem() int64 {
+func (x *ListAIReviewsResponse) GetRuns() []*AIReviewRun {
 	if x != nil {
-		return x.WorkItem
+		return x.Runs
+	}
+	return nil
+}
+
+type GetAIReviewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAIReviewRequest) Reset() {
+	*x = GetAIReviewRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[113]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAIReviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAIReviewRequest) ProtoMessage() {}
+
+func (x *GetAIReviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[113]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAIReviewRequest.ProtoReflect.Descriptor instead.
+func (*GetAIReviewRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{113}
+}
+
+func (x *GetAIReviewRequest) GetId() int64 {
+	if x != nil {
+		return x.Id
 	}
 	return 0
 }
 
-func (x *RepoOccupancy) GetReason() string {
+type GetAIReviewResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Run           *AIReviewRun           `protobuf:"bytes,1,opt,name=run,proto3" json:"run,omitempty"`
+	Attempts      []*AIReviewAttempt     `protobuf:"bytes,2,rep,name=attempts,proto3" json:"attempts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAIReviewResponse) Reset() {
+	*x = GetAIReviewResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[114]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAIReviewResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAIReviewResponse) ProtoMessage() {}
+
+func (x *GetAIReviewResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[114]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAIReviewResponse.ProtoReflect.Descriptor instead.
+func (*GetAIReviewResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{114}
+}
+
+func (x *GetAIReviewResponse) GetRun() *AIReviewRun {
+	if x != nil {
+		return x.Run
+	}
+	return nil
+}
+
+func (x *GetAIReviewResponse) GetAttempts() []*AIReviewAttempt {
+	if x != nil {
+		return x.Attempts
+	}
+	return nil
+}
+
+type TriggerAIReviewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Repo          string                 `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	PrNumber      int32                  `protobuf:"varint,2,opt,name=pr_number,json=prNumber,proto3" json:"pr_number,omitempty"`
+	Ref           string                 `protobuf:"bytes,3,opt,name=ref,proto3" json:"ref,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TriggerAIReviewRequest) Reset() {
+	*x = TriggerAIReviewRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[115]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TriggerAIReviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TriggerAIReviewRequest) ProtoMessage() {}
+
+func (x *TriggerAIReviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[115]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TriggerAIReviewRequest.ProtoReflect.Descriptor instead.
+func (*TriggerAIReviewRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{115}
+}
+
+func (x *TriggerAIReviewRequest) GetRepo() string {
+	if x != nil {
+		return x.Repo
+	}
+	return ""
+}
+
+func (x *TriggerAIReviewRequest) GetPrNumber() int32 {
+	if x != nil {
+		return x.PrNumber
+	}
+	return 0
+}
+
+func (x *TriggerAIReviewRequest) GetRef() string {
+	if x != nil {
+		return x.Ref
+	}
+	return ""
+}
+
+type TriggerAIReviewResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Run           *AIReviewRun           `protobuf:"bytes,1,opt,name=run,proto3" json:"run,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TriggerAIReviewResponse) Reset() {
+	*x = TriggerAIReviewResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[116]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TriggerAIReviewResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TriggerAIReviewResponse) ProtoMessage() {}
+
+func (x *TriggerAIReviewResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[116]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TriggerAIReviewResponse.ProtoReflect.Descriptor instead.
+func (*TriggerAIReviewResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{116}
+}
+
+func (x *TriggerAIReviewResponse) GetRun() *AIReviewRun {
+	if x != nil {
+		return x.Run
+	}
+	return nil
+}
+
+type RerunAIReviewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RerunAIReviewRequest) Reset() {
+	*x = RerunAIReviewRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[117]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RerunAIReviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RerunAIReviewRequest) ProtoMessage() {}
+
+func (x *RerunAIReviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[117]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RerunAIReviewRequest.ProtoReflect.Descriptor instead.
+func (*RerunAIReviewRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{117}
+}
+
+func (x *RerunAIReviewRequest) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+type RerunAIReviewResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Run           *AIReviewRun           `protobuf:"bytes,1,opt,name=run,proto3" json:"run,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RerunAIReviewResponse) Reset() {
+	*x = RerunAIReviewResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[118]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RerunAIReviewResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RerunAIReviewResponse) ProtoMessage() {}
+
+func (x *RerunAIReviewResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[118]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RerunAIReviewResponse.ProtoReflect.Descriptor instead.
+func (*RerunAIReviewResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{118}
+}
+
+func (x *RerunAIReviewResponse) GetRun() *AIReviewRun {
+	if x != nil {
+		return x.Run
+	}
+	return nil
+}
+
+type CancelAIReviewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelAIReviewRequest) Reset() {
+	*x = CancelAIReviewRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[119]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelAIReviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelAIReviewRequest) ProtoMessage() {}
+
+func (x *CancelAIReviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[119]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelAIReviewRequest.ProtoReflect.Descriptor instead.
+func (*CancelAIReviewRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{119}
+}
+
+func (x *CancelAIReviewRequest) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *CancelAIReviewRequest) GetReason() string {
 	if x != nil {
 		return x.Reason
 	}
 	return ""
 }
 
-func (x *RepoOccupancy) GetWaiting() []int64 {
+type CancelAIReviewResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Run           *AIReviewRun           `protobuf:"bytes,1,opt,name=run,proto3" json:"run,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelAIReviewResponse) Reset() {
+	*x = CancelAIReviewResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[120]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelAIReviewResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelAIReviewResponse) ProtoMessage() {}
+
+func (x *CancelAIReviewResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[120]
 	if x != nil {
-		return x.Waiting
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelAIReviewResponse.ProtoReflect.Descriptor instead.
+func (*CancelAIReviewResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{120}
+}
+
+func (x *CancelAIReviewResponse) GetRun() *AIReviewRun {
+	if x != nil {
+		return x.Run
 	}
 	return nil
-}
-
-type StopWorkItemRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StopWorkItemRequest) Reset() {
-	*x = StopWorkItemRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[136]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StopWorkItemRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StopWorkItemRequest) ProtoMessage() {}
-
-func (x *StopWorkItemRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[136]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StopWorkItemRequest.ProtoReflect.Descriptor instead.
-func (*StopWorkItemRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{136}
-}
-
-func (x *StopWorkItemRequest) GetId() int64 {
-	if x != nil {
-		return x.Id
-	}
-	return 0
-}
-
-type StopWorkItemResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StopWorkItemResponse) Reset() {
-	*x = StopWorkItemResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[137]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StopWorkItemResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StopWorkItemResponse) ProtoMessage() {}
-
-func (x *StopWorkItemResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[137]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StopWorkItemResponse.ProtoReflect.Descriptor instead.
-func (*StopWorkItemResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{137}
-}
-
-type RetryWorkItemRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RetryWorkItemRequest) Reset() {
-	*x = RetryWorkItemRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[138]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RetryWorkItemRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RetryWorkItemRequest) ProtoMessage() {}
-
-func (x *RetryWorkItemRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[138]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RetryWorkItemRequest.ProtoReflect.Descriptor instead.
-func (*RetryWorkItemRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{138}
-}
-
-func (x *RetryWorkItemRequest) GetId() int64 {
-	if x != nil {
-		return x.Id
-	}
-	return 0
-}
-
-// 返修 job 由仓库的执行者随后规划（与返修相同的路径），不在这里返回。
-type RetryWorkItemResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RetryWorkItemResponse) Reset() {
-	*x = RetryWorkItemResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[139]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RetryWorkItemResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RetryWorkItemResponse) ProtoMessage() {}
-
-func (x *RetryWorkItemResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[139]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RetryWorkItemResponse.ProtoReflect.Descriptor instead.
-func (*RetryWorkItemResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{139}
 }
 
 var File_kiln_api_v1_admin_proto protoreflect.FileDescriptor
 
 const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\n" +
-	"\x17kiln/api/v1/admin.proto\x12\vkiln.api.v1\"w\n" +
+	"\x17kiln/api/v1/admin.proto\x12\vkiln.api.v1\"g\n" +
 	"\x18CreateEnrollTokenRequest\x12\x12\n" +
 	"\x04pool\x18\x01 \x01(\tR\x04pool\x12\x1f\n" +
 	"\vttl_minutes\x18\x02 \x01(\x05R\n" +
-	"ttlMinutes\x12\x12\n" +
-	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x12\n" +
-	"\x04role\x18\x04 \x01(\tR\x04role\"P\n" +
+	"ttlMinutesJ\x04\b\x03\x10\x04J\x04\b\x04\x10\x05R\x04kindR\x04role\"P\n" +
 	"\x19CreateEnrollTokenResponse\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1d\n" +
 	"\n" +
@@ -8476,125 +7102,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\aupgrade\x18\x0f \x01(\v2\x1e.kiln.api.v1.RunnerUpgradeInfoR\aupgrade\x1aB\n" +
 	"\x14HostFingerprintEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x10\x10\x11J\x04\b\x11\x10\x12J\x04\b\x12\x10\x13R\x04roleR\vai_protocolR\x06agents\"\xfd\x04\n" +
-	"\bAIRunner\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
-	"\x04role\x18\x03 \x01(\tR\x04role\x12\x18\n" +
-	"\aversion\x18\x04 \x01(\tR\aversion\x12\x14\n" +
-	"\x05state\x18\x05 \x01(\tR\x05state\x12 \n" +
-	"\flast_seen_at\x18\x06 \x01(\x03R\n" +
-	"lastSeenAt\x12\x1a\n" +
-	"\bplatform\x18\a \x01(\tR\bplatform\x12\x1a\n" +
-	"\bprotocol\x18\b \x01(\x05R\bprotocol\x12#\n" +
-	"\rneeds_upgrade\x18\t \x01(\bR\fneedsUpgrade\x12\x17\n" +
-	"\ahost_id\x18\n" +
-	" \x01(\tR\x06hostId\x12!\n" +
-	"\fdocker_state\x18\r \x01(\tR\vdockerState\x12#\n" +
-	"\rdocker_reason\x18\x0e \x01(\tR\fdockerReason\x12\x18\n" +
-	"\arunning\x18\x0f \x01(\x05R\arunning\x122\n" +
-	"\x06agents\x18\x10 \x03(\v2\x1a.kiln.api.v1.AIRunnerAgentR\x06agents\x12\x1a\n" +
-	"\bcapacity\x18\x12 \x01(\x05R\bcapacity\x12\x1d\n" +
-	"\n" +
-	"orca_state\x18\x13 \x01(\tR\torcaState\x12\x1f\n" +
-	"\vorca_reason\x18\x14 \x01(\tR\n" +
-	"orcaReason\x12!\n" +
-	"\forca_version\x18\x15 \x01(\tR\vorcaVersion\x12&\n" +
-	"\x0forca_runtime_id\x18\x16 \x01(\tR\rorcaRuntimeIdJ\x04\b\v\x10\fJ\x04\b\f\x10\rJ\x04\b\x11\x10\x12R\vherdr_stateR\fherdr_reasonR\aupgrade\"\xc5\x01\n" +
-	"\rAIRunnerAgent\x12\x14\n" +
-	"\x05agent\x18\x01 \x01(\tR\x05agent\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
-	"\aversion\x18\x03 \x01(\tR\aversion\x12\x14\n" +
-	"\x05state\x18\x04 \x01(\tR\x05state\x12\x16\n" +
-	"\x06reason\x18\x05 \x01(\tR\x06reason\x12\x1d\n" +
-	"\n" +
-	"checked_at\x18\x06 \x01(\x03R\tcheckedAt\x12#\n" +
-	"\rbackoff_until\x18\a \x01(\x03R\fbackoffUntil\"\x16\n" +
-	"\x14ListAIRunnersRequest\"H\n" +
-	"\x15ListAIRunnersResponse\x12/\n" +
-	"\arunners\x18\x01 \x03(\v2\x15.kiln.api.v1.AIRunnerR\arunners\"\xe0\x02\n" +
-	"\tAIRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
-	"\x04type\x18\x02 \x01(\tR\x04type\x12\x12\n" +
-	"\x04repo\x18\x03 \x01(\tR\x04repo\x12\x14\n" +
-	"\x05event\x18\x04 \x01(\tR\x05event\x12\x10\n" +
-	"\x03ref\x18\x05 \x01(\tR\x03ref\x12\x10\n" +
-	"\x03sha\x18\x06 \x01(\tR\x03sha\x12\x18\n" +
-	"\atrigger\x18\a \x01(\tR\atrigger\x12\x16\n" +
-	"\x06sender\x18\b \x01(\tR\x06sender\x12\x14\n" +
-	"\x05state\x18\t \x01(\tR\x05state\x12\x1b\n" +
-	"\tpr_number\x18\n" +
-	" \x01(\x05R\bprNumber\x12\x19\n" +
-	"\brerun_of\x18\v \x01(\x03R\arerunOf\x12\x1d\n" +
-	"\n" +
-	"created_at\x18\f \x01(\x03R\tcreatedAt\x12\x1f\n" +
-	"\vfinished_at\x18\r \x01(\x03R\n" +
-	"finishedAt\x12!\n" +
-	"\fconfig_error\x18\x0e \x01(\tR\vconfigError\"\xdb\x03\n" +
-	"\x06AITask\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1d\n" +
-	"\n" +
-	"request_id\x18\x02 \x01(\x03R\trequestId\x12\x10\n" +
-	"\x03key\x18\x03 \x01(\tR\x03key\x12!\n" +
-	"\fdisplay_name\x18\x04 \x01(\tR\vdisplayName\x12\x1a\n" +
-	"\bplatform\x18\x05 \x01(\tR\bplatform\x12\x14\n" +
-	"\x05agent\x18\x06 \x01(\tR\x05agent\x12\x14\n" +
-	"\x05state\x18\a \x01(\tR\x05state\x12\x16\n" +
-	"\x06reason\x18\b \x01(\tR\x06reason\x12\x1f\n" +
-	"\vreused_from\x18\t \x01(\x03R\n" +
-	"reusedFrom\x12#\n" +
-	"\rattempt_count\x18\n" +
-	" \x01(\x05R\fattemptCount\x12\x16\n" +
-	"\x06runner\x18\v \x01(\tR\x06runner\x12\x1d\n" +
-	"\n" +
-	"started_at\x18\f \x01(\x03R\tstartedAt\x12\x1f\n" +
-	"\vfinished_at\x18\r \x01(\x03R\n" +
-	"finishedAt\x12'\n" +
-	"\x04orca\x18\x0e \x01(\v2\x13.kiln.api.v1.AIOrcaR\x04orca\x12\x14\n" +
-	"\x05stage\x18\x0f \x01(\tR\x05stage\x12\x12\n" +
-	"\x04text\x18\x10 \x01(\tR\x04text\x12\x1c\n" +
-	"\tplatforms\x18\x11 \x03(\tR\tplatforms\"\xc2\x01\n" +
-	"\x06AIOrca\x12\x1d\n" +
-	"\n" +
-	"runtime_id\x18\x01 \x01(\tR\truntimeId\x12\x15\n" +
-	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12\x17\n" +
-	"\atask_id\x18\x03 \x01(\tR\x06taskId\x12\x1f\n" +
-	"\vdispatch_id\x18\x04 \x01(\tR\n" +
-	"dispatchId\x12#\n" +
-	"\rworktree_name\x18\x05 \x01(\tR\fworktreeName\x12#\n" +
-	"\rworktree_path\x18\x06 \x01(\tR\fworktreePath\"\x88\x01\n" +
-	"\x15ListAIRequestsRequest\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x12\n" +
-	"\x04type\x18\x02 \x01(\tR\x04type\x12\x1b\n" +
-	"\tpr_number\x18\x03 \x01(\x05R\bprNumber\x12\x14\n" +
-	"\x05state\x18\x04 \x01(\tR\x05state\x12\x14\n" +
-	"\x05limit\x18\x05 \x01(\x05R\x05limit\"L\n" +
-	"\x16ListAIRequestsResponse\x122\n" +
-	"\brequests\x18\x01 \x03(\v2\x16.kiln.api.v1.AIRequestR\brequests\"%\n" +
-	"\x13GetAIRequestRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\"s\n" +
-	"\x14GetAIRequestResponse\x120\n" +
-	"\arequest\x18\x01 \x01(\v2\x16.kiln.api.v1.AIRequestR\arequest\x12)\n" +
-	"\x05tasks\x18\x02 \x03(\v2\x13.kiln.api.v1.AITaskR\x05tasks\"(\n" +
-	"\x16CancelAIRequestRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\"\x19\n" +
-	"\x17CancelAIRequestResponse\"T\n" +
-	"\x15RerunAIRequestRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
-	"\x04mode\x18\x02 \x01(\tR\x04mode\x12\x17\n" +
-	"\atask_id\x18\x03 \x01(\x03R\x06taskId\"(\n" +
-	"\x16RerunAIRequestResponse\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\"e\n" +
-	"\x13GetAITaskLogRequest\x12\x17\n" +
-	"\atask_id\x18\x01 \x01(\x03R\x06taskId\x12\x1d\n" +
-	"\n" +
-	"attempt_id\x18\x02 \x01(\x03R\tattemptId\x12\x16\n" +
-	"\x06offset\x18\x03 \x01(\x03R\x06offset\"g\n" +
-	"\x14GetAITaskLogResponse\x12\x12\n" +
-	"\x04data\x18\x01 \x01(\fR\x04data\x12\x1f\n" +
-	"\vnext_offset\x18\x02 \x01(\x03R\n" +
-	"nextOffset\x12\x1a\n" +
-	"\bfinished\x18\x03 \x01(\bR\bfinished\"\x86\x04\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x10\x10\x11J\x04\b\x11\x10\x12J\x04\b\x12\x10\x13R\x04roleR\vai_protocolR\x06agents\"\x86\x04\n" +
 	"\x11RunnerUpgradeInfo\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x16\n" +
 	"\x06target\x18\x02 \x01(\tR\x06target\x12\x14\n" +
@@ -8926,15 +7434,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\"\x17\n" +
 	"\x15SetTokenLoginResponse\"\x14\n" +
 	"\x12UnbindAdminRequest\"\x15\n" +
-	"\x13UnbindAdminResponse\"]\n" +
-	"\x16TriggerAIReviewRequest\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x10\n" +
-	"\x03ref\x18\x02 \x01(\tR\x03ref\x12\x1d\n" +
-	"\n" +
-	"request_id\x18\x03 \x01(\tR\trequestId\"]\n" +
-	"\x17TriggerAIReviewResponse\x12\x10\n" +
-	"\x03sha\x18\x02 \x01(\tR\x03sha\x12\"\n" +
-	"\rai_request_id\x18\x03 \x01(\x03R\vaiRequestIdJ\x04\b\x01\x10\x02R\x06run_id\"\xc7\x02\n" +
+	"\x13UnbindAdminResponse\"\xc7\x02\n" +
 	"\x0fMergeQueueEntry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x0e\n" +
 	"\x02pr\x18\x02 \x01(\x05R\x02pr\x12\x14\n" +
@@ -8965,7 +7465,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x1bRemoveFromMergeQueueRequest\x12\x12\n" +
 	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x0e\n" +
 	"\x02pr\x18\x02 \x01(\x05R\x02pr\"\x1e\n" +
-	"\x1cRemoveFromMergeQueueResponse\"\xfd\x02\n" +
+	"\x1cRemoveFromMergeQueueResponse\"\xef\x02\n" +
 	"\aAutoTag\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x10\n" +
 	"\x03sha\x18\x02 \x01(\tR\x03sha\x12\x0e\n" +
@@ -8981,11 +7481,9 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\n" +
 	"created_at\x18\v \x01(\x03R\tcreatedAt\x12\x1d\n" +
 	"\n" +
-	"updated_at\x18\f \x01(\x03R\tupdatedAt\x12 \n" +
-	"\fwork_item_id\x18\r \x01(\x03R\n" +
-	"workItemId\x12\"\n" +
+	"updated_at\x18\f \x01(\x03R\tupdatedAt\x12\"\n" +
 	"\rsender_is_bot\x18\x0e \x01(\bR\vsenderIsBot\x12\x19\n" +
-	"\bbase_ref\x18\x0f \x01(\tR\abaseRef\"?\n" +
+	"\bbase_ref\x18\x0f \x01(\tR\abaseRefJ\x04\b\r\x10\x0eR\fwork_item_id\"?\n" +
 	"\x13ListAutoTagsRequest\x12\x12\n" +
 	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x14\n" +
 	"\x05limit\x18\x02 \x01(\x05R\x05limit\"@\n" +
@@ -9015,71 +7513,86 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x19CheckRunnerUpgradeRequest\x12\x16\n" +
 	"\x06runner\x18\x01 \x01(\tR\x06runner\"2\n" +
 	"\x1aCheckRunnerUpgradeResponse\x12\x14\n" +
-	"\x05count\x18\x01 \x01(\x05R\x05count\"&\n" +
-	"\x10SyncAIDevRequest\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\"\x81\x01\n" +
-	"\x11SyncAIDevResponse\x12\x16\n" +
-	"\x06listed\x18\x01 \x01(\x05R\x06listed\x12\x1a\n" +
-	"\bcomplete\x18\x02 \x01(\bR\bcomplete\x12\x18\n" +
-	"\achanged\x18\x03 \x01(\x05R\achanged\x12\x1e\n" +
-	"\n" +
-	"candidates\x18\x04 \x01(\x05R\n" +
-	"candidates\"?\n" +
-	"\x11PauseAIDevRequest\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x16\n" +
-	"\x06paused\x18\x02 \x01(\bR\x06paused\"\x14\n" +
-	"\x12PauseAIDevResponse\"@\n" +
-	"\x14ListWorkItemsRequest\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x14\n" +
-	"\x05limit\x18\x02 \x01(\x05R\x05limit\"\xe3\x04\n" +
-	"\bWorkItem\x12\x0e\n" +
+	"\x05count\x18\x01 \x01(\x05R\x05count\"\xc9\x05\n" +
+	"\vAIReviewRun\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
-	"\x04repo\x18\x02 \x01(\tR\x04repo\x12\x14\n" +
-	"\x05state\x18\x03 \x01(\tR\x05state\x12\x16\n" +
-	"\x06issues\x18\x04 \x03(\x05R\x06issues\x12\x1b\n" +
-	"\tpr_number\x18\x05 \x01(\x05R\bprNumber\x12\x16\n" +
-	"\x06branch\x18\x06 \x01(\tR\x06branch\x12\x19\n" +
-	"\bhead_sha\x18\a \x01(\tR\aheadSha\x12\x1d\n" +
+	"\x04repo\x18\x02 \x01(\tR\x04repo\x12\x1a\n" +
+	"\bprovider\x18\x03 \x01(\tR\bprovider\x12\x14\n" +
+	"\x05model\x18\x04 \x01(\tR\x05model\x12%\n" +
+	"\x0etrigger_source\x18\x05 \x01(\tR\rtriggerSource\x12\x16\n" +
+	"\x06sender\x18\x06 \x01(\tR\x06sender\x12\x1b\n" +
+	"\tpr_number\x18\a \x01(\x05R\bprNumber\x12\x19\n" +
+	"\bhead_ref\x18\b \x01(\tR\aheadRef\x12\x19\n" +
+	"\bhead_sha\x18\t \x01(\tR\aheadSha\x12\x19\n" +
+	"\bbase_ref\x18\n" +
+	" \x01(\tR\abaseRef\x12\x19\n" +
+	"\bbase_sha\x18\v \x01(\tR\abaseSha\x12!\n" +
+	"\frules_commit\x18\f \x01(\tR\vrulesCommit\x12\x14\n" +
+	"\x05state\x18\r \x01(\tR\x05state\x12!\n" +
+	"\fstate_reason\x18\x0e \x01(\tR\vstateReason\x12!\n" +
+	"\fconfig_error\x18\x0f \x01(\tR\vconfigError\x12\x18\n" +
+	"\averdict\x18\x10 \x01(\tR\averdict\x12)\n" +
+	"\x10summary_markdown\x18\x11 \x01(\tR\x0fsummaryMarkdown\x12\x1d\n" +
 	"\n" +
-	"fix_rounds\x18\b \x01(\x05R\tfixRounds\x12$\n" +
-	"\x0emax_fix_rounds\x18\t \x01(\x05R\fmaxFixRounds\x12\x14\n" +
-	"\x05agent\x18\n" +
-	" \x01(\tR\x05agent\x12\x16\n" +
-	"\x06reason\x18\v \x01(\tR\x06reason\x12\x1d\n" +
+	"review_url\x18\x12 \x01(\tR\treviewUrl\x12\x14\n" +
+	"\x05epoch\x18\x13 \x01(\x03R\x05epoch\x12#\n" +
+	"\rattempt_count\x18\x14 \x01(\x05R\fattemptCount\x12\x1d\n" +
 	"\n" +
-	"created_at\x18\f \x01(\x03R\tcreatedAt\x12\x1d\n" +
+	"created_at\x18\x15 \x01(\x03R\tcreatedAt\x12\x1d\n" +
 	"\n" +
-	"updated_at\x18\r \x01(\x03R\tupdatedAt\x12\x12\n" +
-	"\x04hold\x18\x0e \x01(\bR\x04hold\x121\n" +
-	"\x14requirements_changed\x18\x0f \x01(\bR\x13requirementsChanged\x12\x14\n" +
-	"\x05phase\x18\x10 \x01(\tR\x05phase\x12!\n" +
-	"\fdesign_first\x18\x11 \x01(\bR\vdesignFirst\x12\x1b\n" +
-	"\tdesign_pr\x18\x12 \x01(\x05R\bdesignPr\x12\x1d\n" +
+	"started_at\x18\x16 \x01(\x03R\tstartedAt\x12\x1f\n" +
+	"\vfinished_at\x18\x17 \x01(\x03R\n" +
+	"finishedAt\x12\x1f\n" +
+	"\vreport_json\x18\x18 \x01(\tR\n" +
+	"reportJson\"\xa6\x02\n" +
+	"\x0fAIReviewAttempt\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x16\n" +
+	"\x06number\x18\x02 \x01(\x05R\x06number\x12\x14\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x12\x14\n" +
+	"\x05phase\x18\x04 \x01(\tR\x05phase\x12\x1d\n" +
 	"\n" +
-	"impl_round\x18\x13 \x01(\x05R\timplRound\x12\x1f\n" +
-	"\vround_fixes\x18\x14 \x01(\x05R\n" +
-	"roundFixes\x12'\n" +
-	"\x0fround_conflicts\x18\x15 \x01(\x05R\x0eroundConflicts\"~\n" +
-	"\x15ListWorkItemsResponse\x12+\n" +
-	"\x05items\x18\x01 \x03(\v2\x15.kiln.api.v1.WorkItemR\x05items\x128\n" +
-	"\toccupancy\x18\x02 \x01(\v2\x1a.kiln.api.v1.RepoOccupancyR\toccupancy\"^\n" +
-	"\rRepoOccupancy\x12\x1b\n" +
-	"\twork_item\x18\x01 \x01(\x03R\bworkItem\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x18\n" +
-	"\awaiting\x18\x03 \x03(\x03R\awaiting\"%\n" +
-	"\x13StopWorkItemRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\"\x16\n" +
-	"\x14StopWorkItemResponse\"&\n" +
-	"\x14RetryWorkItemRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x03R\x02id\"%\n" +
-	"\x15RetryWorkItemResponseJ\x04\b\x01\x10\x02R\x06run_id2\xb8'\n" +
+	"session_id\x18\x05 \x01(\tR\tsessionId\x12\x1f\n" +
+	"\vsession_url\x18\x06 \x01(\tR\n" +
+	"sessionUrl\x12%\n" +
+	"\x0eoutcome_reason\x18\a \x01(\tR\routcomeReason\x12\x18\n" +
+	"\averdict\x18\b \x01(\tR\averdict\x12\x1d\n" +
+	"\n" +
+	"started_at\x18\t \x01(\x03R\tstartedAt\x12\x1f\n" +
+	"\vfinished_at\x18\n" +
+	" \x01(\x03R\n" +
+	"finishedAt\"V\n" +
+	"\x14ListAIReviewsRequest\x12\x12\n" +
+	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x14\n" +
+	"\x05state\x18\x02 \x01(\tR\x05state\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\x05R\x05limit\"E\n" +
+	"\x15ListAIReviewsResponse\x12,\n" +
+	"\x04runs\x18\x01 \x03(\v2\x18.kiln.api.v1.AIReviewRunR\x04runs\"$\n" +
+	"\x12GetAIReviewRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x03R\x02id\"{\n" +
+	"\x13GetAIReviewResponse\x12*\n" +
+	"\x03run\x18\x01 \x01(\v2\x18.kiln.api.v1.AIReviewRunR\x03run\x128\n" +
+	"\battempts\x18\x02 \x03(\v2\x1c.kiln.api.v1.AIReviewAttemptR\battempts\"[\n" +
+	"\x16TriggerAIReviewRequest\x12\x12\n" +
+	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x1b\n" +
+	"\tpr_number\x18\x02 \x01(\x05R\bprNumber\x12\x10\n" +
+	"\x03ref\x18\x03 \x01(\tR\x03ref\"E\n" +
+	"\x17TriggerAIReviewResponse\x12*\n" +
+	"\x03run\x18\x01 \x01(\v2\x18.kiln.api.v1.AIReviewRunR\x03run\"&\n" +
+	"\x14RerunAIReviewRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x03R\x02id\"C\n" +
+	"\x15RerunAIReviewResponse\x12*\n" +
+	"\x03run\x18\x01 \x01(\v2\x18.kiln.api.v1.AIReviewRunR\x03run\"?\n" +
+	"\x15CancelAIReviewRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"D\n" +
+	"\x16CancelAIReviewResponse\x12*\n" +
+	"\x03run\x18\x01 \x01(\v2\x18.kiln.api.v1.AIReviewRunR\x03run2\xdf\"\n" +
 	"\fAdminService\x12\\\n" +
 	"\x0fGetAdminBinding\x12#.kiln.api.v1.GetAdminBindingRequest\x1a$.kiln.api.v1.GetAdminBindingResponse\x12V\n" +
 	"\rSetTokenLogin\x12!.kiln.api.v1.SetTokenLoginRequest\x1a\".kiln.api.v1.SetTokenLoginResponse\x12P\n" +
 	"\vUnbindAdmin\x12\x1f.kiln.api.v1.UnbindAdminRequest\x1a .kiln.api.v1.UnbindAdminResponse\x12b\n" +
 	"\x11CreateEnrollToken\x12%.kiln.api.v1.CreateEnrollTokenRequest\x1a&.kiln.api.v1.CreateEnrollTokenResponse\x12P\n" +
-	"\vListRunners\x12\x1f.kiln.api.v1.ListRunnersRequest\x1a .kiln.api.v1.ListRunnersResponse\x12V\n" +
-	"\rListAIRunners\x12!.kiln.api.v1.ListAIRunnersRequest\x1a\".kiln.api.v1.ListAIRunnersResponse\x12S\n" +
+	"\vListRunners\x12\x1f.kiln.api.v1.ListRunnersRequest\x1a .kiln.api.v1.ListRunnersResponse\x12S\n" +
 	"\fRevokeRunner\x12 .kiln.api.v1.RevokeRunnerRequest\x1a!.kiln.api.v1.RevokeRunnerResponse\x12S\n" +
 	"\fDeleteRunner\x12 .kiln.api.v1.DeleteRunnerRequest\x1a!.kiln.api.v1.DeleteRunnerResponse\x12P\n" +
 	"\vDrainRunner\x12\x1f.kiln.api.v1.DrainRunnerRequest\x1a .kiln.api.v1.DrainRunnerResponse\x12Y\n" +
@@ -9094,19 +7607,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\tCancelRun\x12\x1d.kiln.api.v1.CancelRunRequest\x1a\x1e.kiln.api.v1.CancelRunResponse\x12G\n" +
 	"\bRerunRun\x12\x1c.kiln.api.v1.RerunRunRequest\x1a\x1d.kiln.api.v1.RerunRunResponse\x12G\n" +
 	"\bRerunJob\x12\x1c.kiln.api.v1.RerunJobRequest\x1a\x1d.kiln.api.v1.RerunJobResponse\x12G\n" +
-	"\bDispatch\x12\x1c.kiln.api.v1.DispatchRequest\x1a\x1d.kiln.api.v1.DispatchResponse\x12\\\n" +
-	"\x0fTriggerAIReview\x12#.kiln.api.v1.TriggerAIReviewRequest\x1a$.kiln.api.v1.TriggerAIReviewResponse\x12Y\n" +
-	"\x0eListAIRequests\x12\".kiln.api.v1.ListAIRequestsRequest\x1a#.kiln.api.v1.ListAIRequestsResponse\x12S\n" +
-	"\fGetAIRequest\x12 .kiln.api.v1.GetAIRequestRequest\x1a!.kiln.api.v1.GetAIRequestResponse\x12\\\n" +
-	"\x0fCancelAIRequest\x12#.kiln.api.v1.CancelAIRequestRequest\x1a$.kiln.api.v1.CancelAIRequestResponse\x12Y\n" +
-	"\x0eRerunAIRequest\x12\".kiln.api.v1.RerunAIRequestRequest\x1a#.kiln.api.v1.RerunAIRequestResponse\x12S\n" +
-	"\fGetAITaskLog\x12 .kiln.api.v1.GetAITaskLogRequest\x1a!.kiln.api.v1.GetAITaskLogResponse\x12J\n" +
-	"\tSyncAIDev\x12\x1d.kiln.api.v1.SyncAIDevRequest\x1a\x1e.kiln.api.v1.SyncAIDevResponse\x12M\n" +
-	"\n" +
-	"PauseAIDev\x12\x1e.kiln.api.v1.PauseAIDevRequest\x1a\x1f.kiln.api.v1.PauseAIDevResponse\x12V\n" +
-	"\rListWorkItems\x12!.kiln.api.v1.ListWorkItemsRequest\x1a\".kiln.api.v1.ListWorkItemsResponse\x12S\n" +
-	"\fStopWorkItem\x12 .kiln.api.v1.StopWorkItemRequest\x1a!.kiln.api.v1.StopWorkItemResponse\x12V\n" +
-	"\rRetryWorkItem\x12!.kiln.api.v1.RetryWorkItemRequest\x1a\".kiln.api.v1.RetryWorkItemResponse\x12J\n" +
+	"\bDispatch\x12\x1c.kiln.api.v1.DispatchRequest\x1a\x1d.kiln.api.v1.DispatchResponse\x12J\n" +
 	"\tGetJobLog\x12\x1d.kiln.api.v1.GetJobLogRequest\x1a\x1e.kiln.api.v1.GetJobLogResponse\x12J\n" +
 	"\tSetSecret\x12\x1d.kiln.api.v1.SetSecretRequest\x1a\x1e.kiln.api.v1.SetSecretResponse\x12S\n" +
 	"\fDeleteSecret\x12 .kiln.api.v1.DeleteSecretRequest\x1a!.kiln.api.v1.DeleteSecretResponse\x12P\n" +
@@ -9132,7 +7633,12 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x12CheckRunnerUpgrade\x12&.kiln.api.v1.CheckRunnerUpgradeRequest\x1a'.kiln.api.v1.CheckRunnerUpgradeResponse\x12M\n" +
 	"\n" +
 	"ListOutbox\x12\x1e.kiln.api.v1.ListOutboxRequest\x1a\x1f.kiln.api.v1.ListOutboxResponse\x12P\n" +
-	"\vRetryOutbox\x12\x1f.kiln.api.v1.RetryOutboxRequest\x1a .kiln.api.v1.RetryOutboxResponseB\xa5\x01\n" +
+	"\vRetryOutbox\x12\x1f.kiln.api.v1.RetryOutboxRequest\x1a .kiln.api.v1.RetryOutboxResponse\x12V\n" +
+	"\rListAIReviews\x12!.kiln.api.v1.ListAIReviewsRequest\x1a\".kiln.api.v1.ListAIReviewsResponse\x12P\n" +
+	"\vGetAIReview\x12\x1f.kiln.api.v1.GetAIReviewRequest\x1a .kiln.api.v1.GetAIReviewResponse\x12\\\n" +
+	"\x0fTriggerAIReview\x12#.kiln.api.v1.TriggerAIReviewRequest\x1a$.kiln.api.v1.TriggerAIReviewResponse\x12V\n" +
+	"\rRerunAIReview\x12!.kiln.api.v1.RerunAIReviewRequest\x1a\".kiln.api.v1.RerunAIReviewResponse\x12Y\n" +
+	"\x0eCancelAIReview\x12\".kiln.api.v1.CancelAIReviewRequest\x1a#.kiln.api.v1.CancelAIReviewResponseB\xa5\x01\n" +
 	"\x0fcom.kiln.api.v1B\n" +
 	"AdminProtoP\x01Z8github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1;apiv1\xa2\x02\x03KAX\xaa\x02\vKiln.Api.V1\xca\x02\vKiln\\Api\\V1\xe2\x02\x17Kiln\\Api\\V1\\GPBMetadata\xea\x02\rKiln::Api::V1b\x06proto3"
 
@@ -9148,321 +7654,286 @@ func file_kiln_api_v1_admin_proto_rawDescGZIP() []byte {
 	return file_kiln_api_v1_admin_proto_rawDescData
 }
 
-var file_kiln_api_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 143)
+var file_kiln_api_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 124)
 var file_kiln_api_v1_admin_proto_goTypes = []any{
 	(*CreateEnrollTokenRequest)(nil),         // 0: kiln.api.v1.CreateEnrollTokenRequest
 	(*CreateEnrollTokenResponse)(nil),        // 1: kiln.api.v1.CreateEnrollTokenResponse
 	(*Runner)(nil),                           // 2: kiln.api.v1.Runner
-	(*AIRunner)(nil),                         // 3: kiln.api.v1.AIRunner
-	(*AIRunnerAgent)(nil),                    // 4: kiln.api.v1.AIRunnerAgent
-	(*ListAIRunnersRequest)(nil),             // 5: kiln.api.v1.ListAIRunnersRequest
-	(*ListAIRunnersResponse)(nil),            // 6: kiln.api.v1.ListAIRunnersResponse
-	(*AIRequest)(nil),                        // 7: kiln.api.v1.AIRequest
-	(*AITask)(nil),                           // 8: kiln.api.v1.AITask
-	(*AIOrca)(nil),                           // 9: kiln.api.v1.AIOrca
-	(*ListAIRequestsRequest)(nil),            // 10: kiln.api.v1.ListAIRequestsRequest
-	(*ListAIRequestsResponse)(nil),           // 11: kiln.api.v1.ListAIRequestsResponse
-	(*GetAIRequestRequest)(nil),              // 12: kiln.api.v1.GetAIRequestRequest
-	(*GetAIRequestResponse)(nil),             // 13: kiln.api.v1.GetAIRequestResponse
-	(*CancelAIRequestRequest)(nil),           // 14: kiln.api.v1.CancelAIRequestRequest
-	(*CancelAIRequestResponse)(nil),          // 15: kiln.api.v1.CancelAIRequestResponse
-	(*RerunAIRequestRequest)(nil),            // 16: kiln.api.v1.RerunAIRequestRequest
-	(*RerunAIRequestResponse)(nil),           // 17: kiln.api.v1.RerunAIRequestResponse
-	(*GetAITaskLogRequest)(nil),              // 18: kiln.api.v1.GetAITaskLogRequest
-	(*GetAITaskLogResponse)(nil),             // 19: kiln.api.v1.GetAITaskLogResponse
-	(*RunnerUpgradeInfo)(nil),                // 20: kiln.api.v1.RunnerUpgradeInfo
-	(*RunnerUpgradeRequest)(nil),             // 21: kiln.api.v1.RunnerUpgradeRequest
-	(*ResourceAmount)(nil),                   // 22: kiln.api.v1.ResourceAmount
-	(*RunnerCapacity)(nil),                   // 23: kiln.api.v1.RunnerCapacity
-	(*RunnerCacheEntry)(nil),                 // 24: kiln.api.v1.RunnerCacheEntry
-	(*RunnerCacheFailure)(nil),               // 25: kiln.api.v1.RunnerCacheFailure
-	(*RunnerCachePurge)(nil),                 // 26: kiln.api.v1.RunnerCachePurge
-	(*GetRunnerCacheRequest)(nil),            // 27: kiln.api.v1.GetRunnerCacheRequest
-	(*GetRunnerCacheResponse)(nil),           // 28: kiln.api.v1.GetRunnerCacheResponse
-	(*PurgeRunnerCacheRequest)(nil),          // 29: kiln.api.v1.PurgeRunnerCacheRequest
-	(*PurgeRunnerCacheResponse)(nil),         // 30: kiln.api.v1.PurgeRunnerCacheResponse
-	(*ListRunnersRequest)(nil),               // 31: kiln.api.v1.ListRunnersRequest
-	(*ListRunnersResponse)(nil),              // 32: kiln.api.v1.ListRunnersResponse
-	(*RevokeRunnerRequest)(nil),              // 33: kiln.api.v1.RevokeRunnerRequest
-	(*RevokeRunnerResponse)(nil),             // 34: kiln.api.v1.RevokeRunnerResponse
-	(*DeleteRunnerRequest)(nil),              // 35: kiln.api.v1.DeleteRunnerRequest
-	(*DeleteRunnerResponse)(nil),             // 36: kiln.api.v1.DeleteRunnerResponse
-	(*DrainRunnerRequest)(nil),               // 37: kiln.api.v1.DrainRunnerRequest
-	(*DrainRunnerResponse)(nil),              // 38: kiln.api.v1.DrainRunnerResponse
-	(*Repo)(nil),                             // 39: kiln.api.v1.Repo
-	(*ListReposRequest)(nil),                 // 40: kiln.api.v1.ListReposRequest
-	(*ListReposResponse)(nil),                // 41: kiln.api.v1.ListReposResponse
-	(*SyncInstallationsRequest)(nil),         // 42: kiln.api.v1.SyncInstallationsRequest
-	(*SyncInstallationsResponse)(nil),        // 43: kiln.api.v1.SyncInstallationsResponse
-	(*ReconcileRepoRequest)(nil),             // 44: kiln.api.v1.ReconcileRepoRequest
-	(*ReconcileRepoResponse)(nil),            // 45: kiln.api.v1.ReconcileRepoResponse
-	(*BumpCacheSaltRequest)(nil),             // 46: kiln.api.v1.BumpCacheSaltRequest
-	(*BumpCacheSaltResponse)(nil),            // 47: kiln.api.v1.BumpCacheSaltResponse
-	(*Run)(nil),                              // 48: kiln.api.v1.Run
-	(*Job)(nil),                              // 49: kiln.api.v1.Job
-	(*ListRunsRequest)(nil),                  // 50: kiln.api.v1.ListRunsRequest
-	(*ListRunsResponse)(nil),                 // 51: kiln.api.v1.ListRunsResponse
-	(*GetRunRequest)(nil),                    // 52: kiln.api.v1.GetRunRequest
-	(*GetRunResponse)(nil),                   // 53: kiln.api.v1.GetRunResponse
-	(*CancelRunRequest)(nil),                 // 54: kiln.api.v1.CancelRunRequest
-	(*CancelRunResponse)(nil),                // 55: kiln.api.v1.CancelRunResponse
-	(*RerunRunRequest)(nil),                  // 56: kiln.api.v1.RerunRunRequest
-	(*RerunRunResponse)(nil),                 // 57: kiln.api.v1.RerunRunResponse
-	(*RerunJobRequest)(nil),                  // 58: kiln.api.v1.RerunJobRequest
-	(*RerunJobResponse)(nil),                 // 59: kiln.api.v1.RerunJobResponse
-	(*DispatchRequest)(nil),                  // 60: kiln.api.v1.DispatchRequest
-	(*DispatchResponse)(nil),                 // 61: kiln.api.v1.DispatchResponse
-	(*GetJobLogRequest)(nil),                 // 62: kiln.api.v1.GetJobLogRequest
-	(*GetJobLogResponse)(nil),                // 63: kiln.api.v1.GetJobLogResponse
-	(*Scope)(nil),                            // 64: kiln.api.v1.Scope
-	(*SetSecretRequest)(nil),                 // 65: kiln.api.v1.SetSecretRequest
-	(*SetSecretResponse)(nil),                // 66: kiln.api.v1.SetSecretResponse
-	(*DeleteSecretRequest)(nil),              // 67: kiln.api.v1.DeleteSecretRequest
-	(*DeleteSecretResponse)(nil),             // 68: kiln.api.v1.DeleteSecretResponse
-	(*SecretInfo)(nil),                       // 69: kiln.api.v1.SecretInfo
-	(*ListSecretsRequest)(nil),               // 70: kiln.api.v1.ListSecretsRequest
-	(*ListSecretsResponse)(nil),              // 71: kiln.api.v1.ListSecretsResponse
-	(*SetNpmAccountRequest)(nil),             // 72: kiln.api.v1.SetNpmAccountRequest
-	(*SetNpmAccountResponse)(nil),            // 73: kiln.api.v1.SetNpmAccountResponse
-	(*DeleteNpmAccountRequest)(nil),          // 74: kiln.api.v1.DeleteNpmAccountRequest
-	(*DeleteNpmAccountResponse)(nil),         // 75: kiln.api.v1.DeleteNpmAccountResponse
-	(*ListNpmAccountsRequest)(nil),           // 76: kiln.api.v1.ListNpmAccountsRequest
-	(*ListNpmAccountsResponse)(nil),          // 77: kiln.api.v1.ListNpmAccountsResponse
-	(*NpmAccount)(nil),                       // 78: kiln.api.v1.NpmAccount
-	(*SetVariableRequest)(nil),               // 79: kiln.api.v1.SetVariableRequest
-	(*SetVariableResponse)(nil),              // 80: kiln.api.v1.SetVariableResponse
-	(*DeleteVariableRequest)(nil),            // 81: kiln.api.v1.DeleteVariableRequest
-	(*DeleteVariableResponse)(nil),           // 82: kiln.api.v1.DeleteVariableResponse
-	(*Variable)(nil),                         // 83: kiln.api.v1.Variable
-	(*ListVariablesRequest)(nil),             // 84: kiln.api.v1.ListVariablesRequest
-	(*ListVariablesResponse)(nil),            // 85: kiln.api.v1.ListVariablesResponse
-	(*Environment)(nil),                      // 86: kiln.api.v1.Environment
-	(*UpsertEnvironmentRequest)(nil),         // 87: kiln.api.v1.UpsertEnvironmentRequest
-	(*UpsertEnvironmentResponse)(nil),        // 88: kiln.api.v1.UpsertEnvironmentResponse
-	(*DeleteEnvironmentRequest)(nil),         // 89: kiln.api.v1.DeleteEnvironmentRequest
-	(*DeleteEnvironmentResponse)(nil),        // 90: kiln.api.v1.DeleteEnvironmentResponse
-	(*ListEnvironmentsRequest)(nil),          // 91: kiln.api.v1.ListEnvironmentsRequest
-	(*ListEnvironmentsResponse)(nil),         // 92: kiln.api.v1.ListEnvironmentsResponse
-	(*OutboxItem)(nil),                       // 93: kiln.api.v1.OutboxItem
-	(*ListOutboxRequest)(nil),                // 94: kiln.api.v1.ListOutboxRequest
-	(*ListOutboxResponse)(nil),               // 95: kiln.api.v1.ListOutboxResponse
-	(*RetryOutboxRequest)(nil),               // 96: kiln.api.v1.RetryOutboxRequest
-	(*RetryOutboxResponse)(nil),              // 97: kiln.api.v1.RetryOutboxResponse
-	(*GetAdminBindingRequest)(nil),           // 98: kiln.api.v1.GetAdminBindingRequest
-	(*GetAdminBindingResponse)(nil),          // 99: kiln.api.v1.GetAdminBindingResponse
-	(*SetTokenLoginRequest)(nil),             // 100: kiln.api.v1.SetTokenLoginRequest
-	(*SetTokenLoginResponse)(nil),            // 101: kiln.api.v1.SetTokenLoginResponse
-	(*UnbindAdminRequest)(nil),               // 102: kiln.api.v1.UnbindAdminRequest
-	(*UnbindAdminResponse)(nil),              // 103: kiln.api.v1.UnbindAdminResponse
-	(*TriggerAIReviewRequest)(nil),           // 104: kiln.api.v1.TriggerAIReviewRequest
-	(*TriggerAIReviewResponse)(nil),          // 105: kiln.api.v1.TriggerAIReviewResponse
-	(*MergeQueueEntry)(nil),                  // 106: kiln.api.v1.MergeQueueEntry
-	(*ListMergeQueueRequest)(nil),            // 107: kiln.api.v1.ListMergeQueueRequest
-	(*ListMergeQueueResponse)(nil),           // 108: kiln.api.v1.ListMergeQueueResponse
-	(*AddToMergeQueueRequest)(nil),           // 109: kiln.api.v1.AddToMergeQueueRequest
-	(*AddToMergeQueueResponse)(nil),          // 110: kiln.api.v1.AddToMergeQueueResponse
-	(*RemoveFromMergeQueueRequest)(nil),      // 111: kiln.api.v1.RemoveFromMergeQueueRequest
-	(*RemoveFromMergeQueueResponse)(nil),     // 112: kiln.api.v1.RemoveFromMergeQueueResponse
-	(*AutoTag)(nil),                          // 113: kiln.api.v1.AutoTag
-	(*ListAutoTagsRequest)(nil),              // 114: kiln.api.v1.ListAutoTagsRequest
-	(*ListAutoTagsResponse)(nil),             // 115: kiln.api.v1.ListAutoTagsResponse
-	(*RetryAutoTagRequest)(nil),              // 116: kiln.api.v1.RetryAutoTagRequest
-	(*RetryAutoTagResponse)(nil),             // 117: kiln.api.v1.RetryAutoTagResponse
-	(*GetRunnerUpgradeRequest)(nil),          // 118: kiln.api.v1.GetRunnerUpgradeRequest
-	(*GetRunnerUpgradeResponse)(nil),         // 119: kiln.api.v1.GetRunnerUpgradeResponse
-	(*SetRunnerUpgradeRegistryRequest)(nil),  // 120: kiln.api.v1.SetRunnerUpgradeRegistryRequest
-	(*SetRunnerUpgradeRegistryResponse)(nil), // 121: kiln.api.v1.SetRunnerUpgradeRegistryResponse
-	(*RequestRunnerUpgradeRequest)(nil),      // 122: kiln.api.v1.RequestRunnerUpgradeRequest
-	(*RequestRunnerUpgradeResponse)(nil),     // 123: kiln.api.v1.RequestRunnerUpgradeResponse
-	(*CancelRunnerUpgradeRequest)(nil),       // 124: kiln.api.v1.CancelRunnerUpgradeRequest
-	(*CancelRunnerUpgradeResponse)(nil),      // 125: kiln.api.v1.CancelRunnerUpgradeResponse
-	(*CheckRunnerUpgradeRequest)(nil),        // 126: kiln.api.v1.CheckRunnerUpgradeRequest
-	(*CheckRunnerUpgradeResponse)(nil),       // 127: kiln.api.v1.CheckRunnerUpgradeResponse
-	(*SyncAIDevRequest)(nil),                 // 128: kiln.api.v1.SyncAIDevRequest
-	(*SyncAIDevResponse)(nil),                // 129: kiln.api.v1.SyncAIDevResponse
-	(*PauseAIDevRequest)(nil),                // 130: kiln.api.v1.PauseAIDevRequest
-	(*PauseAIDevResponse)(nil),               // 131: kiln.api.v1.PauseAIDevResponse
-	(*ListWorkItemsRequest)(nil),             // 132: kiln.api.v1.ListWorkItemsRequest
-	(*WorkItem)(nil),                         // 133: kiln.api.v1.WorkItem
-	(*ListWorkItemsResponse)(nil),            // 134: kiln.api.v1.ListWorkItemsResponse
-	(*RepoOccupancy)(nil),                    // 135: kiln.api.v1.RepoOccupancy
-	(*StopWorkItemRequest)(nil),              // 136: kiln.api.v1.StopWorkItemRequest
-	(*StopWorkItemResponse)(nil),             // 137: kiln.api.v1.StopWorkItemResponse
-	(*RetryWorkItemRequest)(nil),             // 138: kiln.api.v1.RetryWorkItemRequest
-	(*RetryWorkItemResponse)(nil),            // 139: kiln.api.v1.RetryWorkItemResponse
-	nil,                                      // 140: kiln.api.v1.Runner.HostFingerprintEntry
-	nil,                                      // 141: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
-	nil,                                      // 142: kiln.api.v1.DispatchRequest.InputsEntry
+	(*RunnerUpgradeInfo)(nil),                // 3: kiln.api.v1.RunnerUpgradeInfo
+	(*RunnerUpgradeRequest)(nil),             // 4: kiln.api.v1.RunnerUpgradeRequest
+	(*ResourceAmount)(nil),                   // 5: kiln.api.v1.ResourceAmount
+	(*RunnerCapacity)(nil),                   // 6: kiln.api.v1.RunnerCapacity
+	(*RunnerCacheEntry)(nil),                 // 7: kiln.api.v1.RunnerCacheEntry
+	(*RunnerCacheFailure)(nil),               // 8: kiln.api.v1.RunnerCacheFailure
+	(*RunnerCachePurge)(nil),                 // 9: kiln.api.v1.RunnerCachePurge
+	(*GetRunnerCacheRequest)(nil),            // 10: kiln.api.v1.GetRunnerCacheRequest
+	(*GetRunnerCacheResponse)(nil),           // 11: kiln.api.v1.GetRunnerCacheResponse
+	(*PurgeRunnerCacheRequest)(nil),          // 12: kiln.api.v1.PurgeRunnerCacheRequest
+	(*PurgeRunnerCacheResponse)(nil),         // 13: kiln.api.v1.PurgeRunnerCacheResponse
+	(*ListRunnersRequest)(nil),               // 14: kiln.api.v1.ListRunnersRequest
+	(*ListRunnersResponse)(nil),              // 15: kiln.api.v1.ListRunnersResponse
+	(*RevokeRunnerRequest)(nil),              // 16: kiln.api.v1.RevokeRunnerRequest
+	(*RevokeRunnerResponse)(nil),             // 17: kiln.api.v1.RevokeRunnerResponse
+	(*DeleteRunnerRequest)(nil),              // 18: kiln.api.v1.DeleteRunnerRequest
+	(*DeleteRunnerResponse)(nil),             // 19: kiln.api.v1.DeleteRunnerResponse
+	(*DrainRunnerRequest)(nil),               // 20: kiln.api.v1.DrainRunnerRequest
+	(*DrainRunnerResponse)(nil),              // 21: kiln.api.v1.DrainRunnerResponse
+	(*Repo)(nil),                             // 22: kiln.api.v1.Repo
+	(*ListReposRequest)(nil),                 // 23: kiln.api.v1.ListReposRequest
+	(*ListReposResponse)(nil),                // 24: kiln.api.v1.ListReposResponse
+	(*SyncInstallationsRequest)(nil),         // 25: kiln.api.v1.SyncInstallationsRequest
+	(*SyncInstallationsResponse)(nil),        // 26: kiln.api.v1.SyncInstallationsResponse
+	(*ReconcileRepoRequest)(nil),             // 27: kiln.api.v1.ReconcileRepoRequest
+	(*ReconcileRepoResponse)(nil),            // 28: kiln.api.v1.ReconcileRepoResponse
+	(*BumpCacheSaltRequest)(nil),             // 29: kiln.api.v1.BumpCacheSaltRequest
+	(*BumpCacheSaltResponse)(nil),            // 30: kiln.api.v1.BumpCacheSaltResponse
+	(*Run)(nil),                              // 31: kiln.api.v1.Run
+	(*Job)(nil),                              // 32: kiln.api.v1.Job
+	(*ListRunsRequest)(nil),                  // 33: kiln.api.v1.ListRunsRequest
+	(*ListRunsResponse)(nil),                 // 34: kiln.api.v1.ListRunsResponse
+	(*GetRunRequest)(nil),                    // 35: kiln.api.v1.GetRunRequest
+	(*GetRunResponse)(nil),                   // 36: kiln.api.v1.GetRunResponse
+	(*CancelRunRequest)(nil),                 // 37: kiln.api.v1.CancelRunRequest
+	(*CancelRunResponse)(nil),                // 38: kiln.api.v1.CancelRunResponse
+	(*RerunRunRequest)(nil),                  // 39: kiln.api.v1.RerunRunRequest
+	(*RerunRunResponse)(nil),                 // 40: kiln.api.v1.RerunRunResponse
+	(*RerunJobRequest)(nil),                  // 41: kiln.api.v1.RerunJobRequest
+	(*RerunJobResponse)(nil),                 // 42: kiln.api.v1.RerunJobResponse
+	(*DispatchRequest)(nil),                  // 43: kiln.api.v1.DispatchRequest
+	(*DispatchResponse)(nil),                 // 44: kiln.api.v1.DispatchResponse
+	(*GetJobLogRequest)(nil),                 // 45: kiln.api.v1.GetJobLogRequest
+	(*GetJobLogResponse)(nil),                // 46: kiln.api.v1.GetJobLogResponse
+	(*Scope)(nil),                            // 47: kiln.api.v1.Scope
+	(*SetSecretRequest)(nil),                 // 48: kiln.api.v1.SetSecretRequest
+	(*SetSecretResponse)(nil),                // 49: kiln.api.v1.SetSecretResponse
+	(*DeleteSecretRequest)(nil),              // 50: kiln.api.v1.DeleteSecretRequest
+	(*DeleteSecretResponse)(nil),             // 51: kiln.api.v1.DeleteSecretResponse
+	(*SecretInfo)(nil),                       // 52: kiln.api.v1.SecretInfo
+	(*ListSecretsRequest)(nil),               // 53: kiln.api.v1.ListSecretsRequest
+	(*ListSecretsResponse)(nil),              // 54: kiln.api.v1.ListSecretsResponse
+	(*SetNpmAccountRequest)(nil),             // 55: kiln.api.v1.SetNpmAccountRequest
+	(*SetNpmAccountResponse)(nil),            // 56: kiln.api.v1.SetNpmAccountResponse
+	(*DeleteNpmAccountRequest)(nil),          // 57: kiln.api.v1.DeleteNpmAccountRequest
+	(*DeleteNpmAccountResponse)(nil),         // 58: kiln.api.v1.DeleteNpmAccountResponse
+	(*ListNpmAccountsRequest)(nil),           // 59: kiln.api.v1.ListNpmAccountsRequest
+	(*ListNpmAccountsResponse)(nil),          // 60: kiln.api.v1.ListNpmAccountsResponse
+	(*NpmAccount)(nil),                       // 61: kiln.api.v1.NpmAccount
+	(*SetVariableRequest)(nil),               // 62: kiln.api.v1.SetVariableRequest
+	(*SetVariableResponse)(nil),              // 63: kiln.api.v1.SetVariableResponse
+	(*DeleteVariableRequest)(nil),            // 64: kiln.api.v1.DeleteVariableRequest
+	(*DeleteVariableResponse)(nil),           // 65: kiln.api.v1.DeleteVariableResponse
+	(*Variable)(nil),                         // 66: kiln.api.v1.Variable
+	(*ListVariablesRequest)(nil),             // 67: kiln.api.v1.ListVariablesRequest
+	(*ListVariablesResponse)(nil),            // 68: kiln.api.v1.ListVariablesResponse
+	(*Environment)(nil),                      // 69: kiln.api.v1.Environment
+	(*UpsertEnvironmentRequest)(nil),         // 70: kiln.api.v1.UpsertEnvironmentRequest
+	(*UpsertEnvironmentResponse)(nil),        // 71: kiln.api.v1.UpsertEnvironmentResponse
+	(*DeleteEnvironmentRequest)(nil),         // 72: kiln.api.v1.DeleteEnvironmentRequest
+	(*DeleteEnvironmentResponse)(nil),        // 73: kiln.api.v1.DeleteEnvironmentResponse
+	(*ListEnvironmentsRequest)(nil),          // 74: kiln.api.v1.ListEnvironmentsRequest
+	(*ListEnvironmentsResponse)(nil),         // 75: kiln.api.v1.ListEnvironmentsResponse
+	(*OutboxItem)(nil),                       // 76: kiln.api.v1.OutboxItem
+	(*ListOutboxRequest)(nil),                // 77: kiln.api.v1.ListOutboxRequest
+	(*ListOutboxResponse)(nil),               // 78: kiln.api.v1.ListOutboxResponse
+	(*RetryOutboxRequest)(nil),               // 79: kiln.api.v1.RetryOutboxRequest
+	(*RetryOutboxResponse)(nil),              // 80: kiln.api.v1.RetryOutboxResponse
+	(*GetAdminBindingRequest)(nil),           // 81: kiln.api.v1.GetAdminBindingRequest
+	(*GetAdminBindingResponse)(nil),          // 82: kiln.api.v1.GetAdminBindingResponse
+	(*SetTokenLoginRequest)(nil),             // 83: kiln.api.v1.SetTokenLoginRequest
+	(*SetTokenLoginResponse)(nil),            // 84: kiln.api.v1.SetTokenLoginResponse
+	(*UnbindAdminRequest)(nil),               // 85: kiln.api.v1.UnbindAdminRequest
+	(*UnbindAdminResponse)(nil),              // 86: kiln.api.v1.UnbindAdminResponse
+	(*MergeQueueEntry)(nil),                  // 87: kiln.api.v1.MergeQueueEntry
+	(*ListMergeQueueRequest)(nil),            // 88: kiln.api.v1.ListMergeQueueRequest
+	(*ListMergeQueueResponse)(nil),           // 89: kiln.api.v1.ListMergeQueueResponse
+	(*AddToMergeQueueRequest)(nil),           // 90: kiln.api.v1.AddToMergeQueueRequest
+	(*AddToMergeQueueResponse)(nil),          // 91: kiln.api.v1.AddToMergeQueueResponse
+	(*RemoveFromMergeQueueRequest)(nil),      // 92: kiln.api.v1.RemoveFromMergeQueueRequest
+	(*RemoveFromMergeQueueResponse)(nil),     // 93: kiln.api.v1.RemoveFromMergeQueueResponse
+	(*AutoTag)(nil),                          // 94: kiln.api.v1.AutoTag
+	(*ListAutoTagsRequest)(nil),              // 95: kiln.api.v1.ListAutoTagsRequest
+	(*ListAutoTagsResponse)(nil),             // 96: kiln.api.v1.ListAutoTagsResponse
+	(*RetryAutoTagRequest)(nil),              // 97: kiln.api.v1.RetryAutoTagRequest
+	(*RetryAutoTagResponse)(nil),             // 98: kiln.api.v1.RetryAutoTagResponse
+	(*GetRunnerUpgradeRequest)(nil),          // 99: kiln.api.v1.GetRunnerUpgradeRequest
+	(*GetRunnerUpgradeResponse)(nil),         // 100: kiln.api.v1.GetRunnerUpgradeResponse
+	(*SetRunnerUpgradeRegistryRequest)(nil),  // 101: kiln.api.v1.SetRunnerUpgradeRegistryRequest
+	(*SetRunnerUpgradeRegistryResponse)(nil), // 102: kiln.api.v1.SetRunnerUpgradeRegistryResponse
+	(*RequestRunnerUpgradeRequest)(nil),      // 103: kiln.api.v1.RequestRunnerUpgradeRequest
+	(*RequestRunnerUpgradeResponse)(nil),     // 104: kiln.api.v1.RequestRunnerUpgradeResponse
+	(*CancelRunnerUpgradeRequest)(nil),       // 105: kiln.api.v1.CancelRunnerUpgradeRequest
+	(*CancelRunnerUpgradeResponse)(nil),      // 106: kiln.api.v1.CancelRunnerUpgradeResponse
+	(*CheckRunnerUpgradeRequest)(nil),        // 107: kiln.api.v1.CheckRunnerUpgradeRequest
+	(*CheckRunnerUpgradeResponse)(nil),       // 108: kiln.api.v1.CheckRunnerUpgradeResponse
+	(*AIReviewRun)(nil),                      // 109: kiln.api.v1.AIReviewRun
+	(*AIReviewAttempt)(nil),                  // 110: kiln.api.v1.AIReviewAttempt
+	(*ListAIReviewsRequest)(nil),             // 111: kiln.api.v1.ListAIReviewsRequest
+	(*ListAIReviewsResponse)(nil),            // 112: kiln.api.v1.ListAIReviewsResponse
+	(*GetAIReviewRequest)(nil),               // 113: kiln.api.v1.GetAIReviewRequest
+	(*GetAIReviewResponse)(nil),              // 114: kiln.api.v1.GetAIReviewResponse
+	(*TriggerAIReviewRequest)(nil),           // 115: kiln.api.v1.TriggerAIReviewRequest
+	(*TriggerAIReviewResponse)(nil),          // 116: kiln.api.v1.TriggerAIReviewResponse
+	(*RerunAIReviewRequest)(nil),             // 117: kiln.api.v1.RerunAIReviewRequest
+	(*RerunAIReviewResponse)(nil),            // 118: kiln.api.v1.RerunAIReviewResponse
+	(*CancelAIReviewRequest)(nil),            // 119: kiln.api.v1.CancelAIReviewRequest
+	(*CancelAIReviewResponse)(nil),           // 120: kiln.api.v1.CancelAIReviewResponse
+	nil,                                      // 121: kiln.api.v1.Runner.HostFingerprintEntry
+	nil,                                      // 122: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
+	nil,                                      // 123: kiln.api.v1.DispatchRequest.InputsEntry
 }
 var file_kiln_api_v1_admin_proto_depIdxs = []int32{
-	140, // 0: kiln.api.v1.Runner.host_fingerprint:type_name -> kiln.api.v1.Runner.HostFingerprintEntry
-	23,  // 1: kiln.api.v1.Runner.capacity:type_name -> kiln.api.v1.RunnerCapacity
-	20,  // 2: kiln.api.v1.Runner.upgrade:type_name -> kiln.api.v1.RunnerUpgradeInfo
-	4,   // 3: kiln.api.v1.AIRunner.agents:type_name -> kiln.api.v1.AIRunnerAgent
-	3,   // 4: kiln.api.v1.ListAIRunnersResponse.runners:type_name -> kiln.api.v1.AIRunner
-	9,   // 5: kiln.api.v1.AITask.orca:type_name -> kiln.api.v1.AIOrca
-	7,   // 6: kiln.api.v1.ListAIRequestsResponse.requests:type_name -> kiln.api.v1.AIRequest
-	7,   // 7: kiln.api.v1.GetAIRequestResponse.request:type_name -> kiln.api.v1.AIRequest
-	8,   // 8: kiln.api.v1.GetAIRequestResponse.tasks:type_name -> kiln.api.v1.AITask
-	21,  // 9: kiln.api.v1.RunnerUpgradeInfo.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
-	22,  // 10: kiln.api.v1.RunnerCapacity.machine:type_name -> kiln.api.v1.ResourceAmount
-	22,  // 11: kiln.api.v1.RunnerCapacity.reserved:type_name -> kiln.api.v1.ResourceAmount
-	141, // 12: kiln.api.v1.RunnerCapacity.executor_limits:type_name -> kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
-	22,  // 13: kiln.api.v1.RunnerCapacity.allocatable:type_name -> kiln.api.v1.ResourceAmount
-	22,  // 14: kiln.api.v1.RunnerCapacity.allocated:type_name -> kiln.api.v1.ResourceAmount
-	25,  // 15: kiln.api.v1.RunnerCachePurge.failures:type_name -> kiln.api.v1.RunnerCacheFailure
-	24,  // 16: kiln.api.v1.GetRunnerCacheResponse.entries:type_name -> kiln.api.v1.RunnerCacheEntry
-	25,  // 17: kiln.api.v1.GetRunnerCacheResponse.gc_failures:type_name -> kiln.api.v1.RunnerCacheFailure
-	26,  // 18: kiln.api.v1.GetRunnerCacheResponse.purges:type_name -> kiln.api.v1.RunnerCachePurge
-	24,  // 19: kiln.api.v1.PurgeRunnerCacheResponse.matched:type_name -> kiln.api.v1.RunnerCacheEntry
-	24,  // 20: kiln.api.v1.PurgeRunnerCacheResponse.retained_shared:type_name -> kiln.api.v1.RunnerCacheEntry
-	2,   // 21: kiln.api.v1.ListRunnersResponse.runners:type_name -> kiln.api.v1.Runner
-	39,  // 22: kiln.api.v1.ListReposResponse.repos:type_name -> kiln.api.v1.Repo
-	48,  // 23: kiln.api.v1.ListRunsResponse.runs:type_name -> kiln.api.v1.Run
-	48,  // 24: kiln.api.v1.GetRunResponse.run:type_name -> kiln.api.v1.Run
-	49,  // 25: kiln.api.v1.GetRunResponse.jobs:type_name -> kiln.api.v1.Job
-	142, // 26: kiln.api.v1.DispatchRequest.inputs:type_name -> kiln.api.v1.DispatchRequest.InputsEntry
-	64,  // 27: kiln.api.v1.SetSecretRequest.scope:type_name -> kiln.api.v1.Scope
-	64,  // 28: kiln.api.v1.DeleteSecretRequest.scope:type_name -> kiln.api.v1.Scope
-	64,  // 29: kiln.api.v1.ListSecretsRequest.scope:type_name -> kiln.api.v1.Scope
-	69,  // 30: kiln.api.v1.ListSecretsResponse.secrets:type_name -> kiln.api.v1.SecretInfo
-	78,  // 31: kiln.api.v1.SetNpmAccountResponse.account:type_name -> kiln.api.v1.NpmAccount
-	78,  // 32: kiln.api.v1.ListNpmAccountsResponse.accounts:type_name -> kiln.api.v1.NpmAccount
-	64,  // 33: kiln.api.v1.SetVariableRequest.scope:type_name -> kiln.api.v1.Scope
-	64,  // 34: kiln.api.v1.DeleteVariableRequest.scope:type_name -> kiln.api.v1.Scope
-	64,  // 35: kiln.api.v1.ListVariablesRequest.scope:type_name -> kiln.api.v1.Scope
-	83,  // 36: kiln.api.v1.ListVariablesResponse.variables:type_name -> kiln.api.v1.Variable
-	86,  // 37: kiln.api.v1.UpsertEnvironmentRequest.environment:type_name -> kiln.api.v1.Environment
-	64,  // 38: kiln.api.v1.DeleteEnvironmentRequest.scope:type_name -> kiln.api.v1.Scope
-	86,  // 39: kiln.api.v1.ListEnvironmentsResponse.environments:type_name -> kiln.api.v1.Environment
-	93,  // 40: kiln.api.v1.ListOutboxResponse.items:type_name -> kiln.api.v1.OutboxItem
-	106, // 41: kiln.api.v1.ListMergeQueueResponse.queued:type_name -> kiln.api.v1.MergeQueueEntry
-	106, // 42: kiln.api.v1.ListMergeQueueResponse.recent:type_name -> kiln.api.v1.MergeQueueEntry
-	113, // 43: kiln.api.v1.ListAutoTagsResponse.tags:type_name -> kiln.api.v1.AutoTag
-	21,  // 44: kiln.api.v1.RequestRunnerUpgradeResponse.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
-	21,  // 45: kiln.api.v1.CancelRunnerUpgradeResponse.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
-	133, // 46: kiln.api.v1.ListWorkItemsResponse.items:type_name -> kiln.api.v1.WorkItem
-	135, // 47: kiln.api.v1.ListWorkItemsResponse.occupancy:type_name -> kiln.api.v1.RepoOccupancy
-	22,  // 48: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry.value:type_name -> kiln.api.v1.ResourceAmount
-	98,  // 49: kiln.api.v1.AdminService.GetAdminBinding:input_type -> kiln.api.v1.GetAdminBindingRequest
-	100, // 50: kiln.api.v1.AdminService.SetTokenLogin:input_type -> kiln.api.v1.SetTokenLoginRequest
-	102, // 51: kiln.api.v1.AdminService.UnbindAdmin:input_type -> kiln.api.v1.UnbindAdminRequest
-	0,   // 52: kiln.api.v1.AdminService.CreateEnrollToken:input_type -> kiln.api.v1.CreateEnrollTokenRequest
-	31,  // 53: kiln.api.v1.AdminService.ListRunners:input_type -> kiln.api.v1.ListRunnersRequest
-	5,   // 54: kiln.api.v1.AdminService.ListAIRunners:input_type -> kiln.api.v1.ListAIRunnersRequest
-	33,  // 55: kiln.api.v1.AdminService.RevokeRunner:input_type -> kiln.api.v1.RevokeRunnerRequest
-	35,  // 56: kiln.api.v1.AdminService.DeleteRunner:input_type -> kiln.api.v1.DeleteRunnerRequest
-	37,  // 57: kiln.api.v1.AdminService.DrainRunner:input_type -> kiln.api.v1.DrainRunnerRequest
-	27,  // 58: kiln.api.v1.AdminService.GetRunnerCache:input_type -> kiln.api.v1.GetRunnerCacheRequest
-	29,  // 59: kiln.api.v1.AdminService.PurgeRunnerCache:input_type -> kiln.api.v1.PurgeRunnerCacheRequest
-	40,  // 60: kiln.api.v1.AdminService.ListRepos:input_type -> kiln.api.v1.ListReposRequest
-	42,  // 61: kiln.api.v1.AdminService.SyncInstallations:input_type -> kiln.api.v1.SyncInstallationsRequest
-	44,  // 62: kiln.api.v1.AdminService.ReconcileRepo:input_type -> kiln.api.v1.ReconcileRepoRequest
-	46,  // 63: kiln.api.v1.AdminService.BumpCacheSalt:input_type -> kiln.api.v1.BumpCacheSaltRequest
-	50,  // 64: kiln.api.v1.AdminService.ListRuns:input_type -> kiln.api.v1.ListRunsRequest
-	52,  // 65: kiln.api.v1.AdminService.GetRun:input_type -> kiln.api.v1.GetRunRequest
-	54,  // 66: kiln.api.v1.AdminService.CancelRun:input_type -> kiln.api.v1.CancelRunRequest
-	56,  // 67: kiln.api.v1.AdminService.RerunRun:input_type -> kiln.api.v1.RerunRunRequest
-	58,  // 68: kiln.api.v1.AdminService.RerunJob:input_type -> kiln.api.v1.RerunJobRequest
-	60,  // 69: kiln.api.v1.AdminService.Dispatch:input_type -> kiln.api.v1.DispatchRequest
-	104, // 70: kiln.api.v1.AdminService.TriggerAIReview:input_type -> kiln.api.v1.TriggerAIReviewRequest
-	10,  // 71: kiln.api.v1.AdminService.ListAIRequests:input_type -> kiln.api.v1.ListAIRequestsRequest
-	12,  // 72: kiln.api.v1.AdminService.GetAIRequest:input_type -> kiln.api.v1.GetAIRequestRequest
-	14,  // 73: kiln.api.v1.AdminService.CancelAIRequest:input_type -> kiln.api.v1.CancelAIRequestRequest
-	16,  // 74: kiln.api.v1.AdminService.RerunAIRequest:input_type -> kiln.api.v1.RerunAIRequestRequest
-	18,  // 75: kiln.api.v1.AdminService.GetAITaskLog:input_type -> kiln.api.v1.GetAITaskLogRequest
-	128, // 76: kiln.api.v1.AdminService.SyncAIDev:input_type -> kiln.api.v1.SyncAIDevRequest
-	130, // 77: kiln.api.v1.AdminService.PauseAIDev:input_type -> kiln.api.v1.PauseAIDevRequest
-	132, // 78: kiln.api.v1.AdminService.ListWorkItems:input_type -> kiln.api.v1.ListWorkItemsRequest
-	136, // 79: kiln.api.v1.AdminService.StopWorkItem:input_type -> kiln.api.v1.StopWorkItemRequest
-	138, // 80: kiln.api.v1.AdminService.RetryWorkItem:input_type -> kiln.api.v1.RetryWorkItemRequest
-	62,  // 81: kiln.api.v1.AdminService.GetJobLog:input_type -> kiln.api.v1.GetJobLogRequest
-	65,  // 82: kiln.api.v1.AdminService.SetSecret:input_type -> kiln.api.v1.SetSecretRequest
-	67,  // 83: kiln.api.v1.AdminService.DeleteSecret:input_type -> kiln.api.v1.DeleteSecretRequest
-	70,  // 84: kiln.api.v1.AdminService.ListSecrets:input_type -> kiln.api.v1.ListSecretsRequest
-	79,  // 85: kiln.api.v1.AdminService.SetVariable:input_type -> kiln.api.v1.SetVariableRequest
-	81,  // 86: kiln.api.v1.AdminService.DeleteVariable:input_type -> kiln.api.v1.DeleteVariableRequest
-	84,  // 87: kiln.api.v1.AdminService.ListVariables:input_type -> kiln.api.v1.ListVariablesRequest
-	87,  // 88: kiln.api.v1.AdminService.UpsertEnvironment:input_type -> kiln.api.v1.UpsertEnvironmentRequest
-	89,  // 89: kiln.api.v1.AdminService.DeleteEnvironment:input_type -> kiln.api.v1.DeleteEnvironmentRequest
-	91,  // 90: kiln.api.v1.AdminService.ListEnvironments:input_type -> kiln.api.v1.ListEnvironmentsRequest
-	72,  // 91: kiln.api.v1.AdminService.SetNpmAccount:input_type -> kiln.api.v1.SetNpmAccountRequest
-	74,  // 92: kiln.api.v1.AdminService.DeleteNpmAccount:input_type -> kiln.api.v1.DeleteNpmAccountRequest
-	76,  // 93: kiln.api.v1.AdminService.ListNpmAccounts:input_type -> kiln.api.v1.ListNpmAccountsRequest
-	107, // 94: kiln.api.v1.AdminService.ListMergeQueue:input_type -> kiln.api.v1.ListMergeQueueRequest
-	109, // 95: kiln.api.v1.AdminService.AddToMergeQueue:input_type -> kiln.api.v1.AddToMergeQueueRequest
-	111, // 96: kiln.api.v1.AdminService.RemoveFromMergeQueue:input_type -> kiln.api.v1.RemoveFromMergeQueueRequest
-	114, // 97: kiln.api.v1.AdminService.ListAutoTags:input_type -> kiln.api.v1.ListAutoTagsRequest
-	116, // 98: kiln.api.v1.AdminService.RetryAutoTag:input_type -> kiln.api.v1.RetryAutoTagRequest
-	118, // 99: kiln.api.v1.AdminService.GetRunnerUpgrade:input_type -> kiln.api.v1.GetRunnerUpgradeRequest
-	120, // 100: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:input_type -> kiln.api.v1.SetRunnerUpgradeRegistryRequest
-	122, // 101: kiln.api.v1.AdminService.RequestRunnerUpgrade:input_type -> kiln.api.v1.RequestRunnerUpgradeRequest
-	124, // 102: kiln.api.v1.AdminService.CancelRunnerUpgrade:input_type -> kiln.api.v1.CancelRunnerUpgradeRequest
-	126, // 103: kiln.api.v1.AdminService.CheckRunnerUpgrade:input_type -> kiln.api.v1.CheckRunnerUpgradeRequest
-	94,  // 104: kiln.api.v1.AdminService.ListOutbox:input_type -> kiln.api.v1.ListOutboxRequest
-	96,  // 105: kiln.api.v1.AdminService.RetryOutbox:input_type -> kiln.api.v1.RetryOutboxRequest
-	99,  // 106: kiln.api.v1.AdminService.GetAdminBinding:output_type -> kiln.api.v1.GetAdminBindingResponse
-	101, // 107: kiln.api.v1.AdminService.SetTokenLogin:output_type -> kiln.api.v1.SetTokenLoginResponse
-	103, // 108: kiln.api.v1.AdminService.UnbindAdmin:output_type -> kiln.api.v1.UnbindAdminResponse
-	1,   // 109: kiln.api.v1.AdminService.CreateEnrollToken:output_type -> kiln.api.v1.CreateEnrollTokenResponse
-	32,  // 110: kiln.api.v1.AdminService.ListRunners:output_type -> kiln.api.v1.ListRunnersResponse
-	6,   // 111: kiln.api.v1.AdminService.ListAIRunners:output_type -> kiln.api.v1.ListAIRunnersResponse
-	34,  // 112: kiln.api.v1.AdminService.RevokeRunner:output_type -> kiln.api.v1.RevokeRunnerResponse
-	36,  // 113: kiln.api.v1.AdminService.DeleteRunner:output_type -> kiln.api.v1.DeleteRunnerResponse
-	38,  // 114: kiln.api.v1.AdminService.DrainRunner:output_type -> kiln.api.v1.DrainRunnerResponse
-	28,  // 115: kiln.api.v1.AdminService.GetRunnerCache:output_type -> kiln.api.v1.GetRunnerCacheResponse
-	30,  // 116: kiln.api.v1.AdminService.PurgeRunnerCache:output_type -> kiln.api.v1.PurgeRunnerCacheResponse
-	41,  // 117: kiln.api.v1.AdminService.ListRepos:output_type -> kiln.api.v1.ListReposResponse
-	43,  // 118: kiln.api.v1.AdminService.SyncInstallations:output_type -> kiln.api.v1.SyncInstallationsResponse
-	45,  // 119: kiln.api.v1.AdminService.ReconcileRepo:output_type -> kiln.api.v1.ReconcileRepoResponse
-	47,  // 120: kiln.api.v1.AdminService.BumpCacheSalt:output_type -> kiln.api.v1.BumpCacheSaltResponse
-	51,  // 121: kiln.api.v1.AdminService.ListRuns:output_type -> kiln.api.v1.ListRunsResponse
-	53,  // 122: kiln.api.v1.AdminService.GetRun:output_type -> kiln.api.v1.GetRunResponse
-	55,  // 123: kiln.api.v1.AdminService.CancelRun:output_type -> kiln.api.v1.CancelRunResponse
-	57,  // 124: kiln.api.v1.AdminService.RerunRun:output_type -> kiln.api.v1.RerunRunResponse
-	59,  // 125: kiln.api.v1.AdminService.RerunJob:output_type -> kiln.api.v1.RerunJobResponse
-	61,  // 126: kiln.api.v1.AdminService.Dispatch:output_type -> kiln.api.v1.DispatchResponse
-	105, // 127: kiln.api.v1.AdminService.TriggerAIReview:output_type -> kiln.api.v1.TriggerAIReviewResponse
-	11,  // 128: kiln.api.v1.AdminService.ListAIRequests:output_type -> kiln.api.v1.ListAIRequestsResponse
-	13,  // 129: kiln.api.v1.AdminService.GetAIRequest:output_type -> kiln.api.v1.GetAIRequestResponse
-	15,  // 130: kiln.api.v1.AdminService.CancelAIRequest:output_type -> kiln.api.v1.CancelAIRequestResponse
-	17,  // 131: kiln.api.v1.AdminService.RerunAIRequest:output_type -> kiln.api.v1.RerunAIRequestResponse
-	19,  // 132: kiln.api.v1.AdminService.GetAITaskLog:output_type -> kiln.api.v1.GetAITaskLogResponse
-	129, // 133: kiln.api.v1.AdminService.SyncAIDev:output_type -> kiln.api.v1.SyncAIDevResponse
-	131, // 134: kiln.api.v1.AdminService.PauseAIDev:output_type -> kiln.api.v1.PauseAIDevResponse
-	134, // 135: kiln.api.v1.AdminService.ListWorkItems:output_type -> kiln.api.v1.ListWorkItemsResponse
-	137, // 136: kiln.api.v1.AdminService.StopWorkItem:output_type -> kiln.api.v1.StopWorkItemResponse
-	139, // 137: kiln.api.v1.AdminService.RetryWorkItem:output_type -> kiln.api.v1.RetryWorkItemResponse
-	63,  // 138: kiln.api.v1.AdminService.GetJobLog:output_type -> kiln.api.v1.GetJobLogResponse
-	66,  // 139: kiln.api.v1.AdminService.SetSecret:output_type -> kiln.api.v1.SetSecretResponse
-	68,  // 140: kiln.api.v1.AdminService.DeleteSecret:output_type -> kiln.api.v1.DeleteSecretResponse
-	71,  // 141: kiln.api.v1.AdminService.ListSecrets:output_type -> kiln.api.v1.ListSecretsResponse
-	80,  // 142: kiln.api.v1.AdminService.SetVariable:output_type -> kiln.api.v1.SetVariableResponse
-	82,  // 143: kiln.api.v1.AdminService.DeleteVariable:output_type -> kiln.api.v1.DeleteVariableResponse
-	85,  // 144: kiln.api.v1.AdminService.ListVariables:output_type -> kiln.api.v1.ListVariablesResponse
-	88,  // 145: kiln.api.v1.AdminService.UpsertEnvironment:output_type -> kiln.api.v1.UpsertEnvironmentResponse
-	90,  // 146: kiln.api.v1.AdminService.DeleteEnvironment:output_type -> kiln.api.v1.DeleteEnvironmentResponse
-	92,  // 147: kiln.api.v1.AdminService.ListEnvironments:output_type -> kiln.api.v1.ListEnvironmentsResponse
-	73,  // 148: kiln.api.v1.AdminService.SetNpmAccount:output_type -> kiln.api.v1.SetNpmAccountResponse
-	75,  // 149: kiln.api.v1.AdminService.DeleteNpmAccount:output_type -> kiln.api.v1.DeleteNpmAccountResponse
-	77,  // 150: kiln.api.v1.AdminService.ListNpmAccounts:output_type -> kiln.api.v1.ListNpmAccountsResponse
-	108, // 151: kiln.api.v1.AdminService.ListMergeQueue:output_type -> kiln.api.v1.ListMergeQueueResponse
-	110, // 152: kiln.api.v1.AdminService.AddToMergeQueue:output_type -> kiln.api.v1.AddToMergeQueueResponse
-	112, // 153: kiln.api.v1.AdminService.RemoveFromMergeQueue:output_type -> kiln.api.v1.RemoveFromMergeQueueResponse
-	115, // 154: kiln.api.v1.AdminService.ListAutoTags:output_type -> kiln.api.v1.ListAutoTagsResponse
-	117, // 155: kiln.api.v1.AdminService.RetryAutoTag:output_type -> kiln.api.v1.RetryAutoTagResponse
-	119, // 156: kiln.api.v1.AdminService.GetRunnerUpgrade:output_type -> kiln.api.v1.GetRunnerUpgradeResponse
-	121, // 157: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:output_type -> kiln.api.v1.SetRunnerUpgradeRegistryResponse
-	123, // 158: kiln.api.v1.AdminService.RequestRunnerUpgrade:output_type -> kiln.api.v1.RequestRunnerUpgradeResponse
-	125, // 159: kiln.api.v1.AdminService.CancelRunnerUpgrade:output_type -> kiln.api.v1.CancelRunnerUpgradeResponse
-	127, // 160: kiln.api.v1.AdminService.CheckRunnerUpgrade:output_type -> kiln.api.v1.CheckRunnerUpgradeResponse
-	95,  // 161: kiln.api.v1.AdminService.ListOutbox:output_type -> kiln.api.v1.ListOutboxResponse
-	97,  // 162: kiln.api.v1.AdminService.RetryOutbox:output_type -> kiln.api.v1.RetryOutboxResponse
-	106, // [106:163] is the sub-list for method output_type
-	49,  // [49:106] is the sub-list for method input_type
-	49,  // [49:49] is the sub-list for extension type_name
-	49,  // [49:49] is the sub-list for extension extendee
-	0,   // [0:49] is the sub-list for field type_name
+	121, // 0: kiln.api.v1.Runner.host_fingerprint:type_name -> kiln.api.v1.Runner.HostFingerprintEntry
+	6,   // 1: kiln.api.v1.Runner.capacity:type_name -> kiln.api.v1.RunnerCapacity
+	3,   // 2: kiln.api.v1.Runner.upgrade:type_name -> kiln.api.v1.RunnerUpgradeInfo
+	4,   // 3: kiln.api.v1.RunnerUpgradeInfo.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
+	5,   // 4: kiln.api.v1.RunnerCapacity.machine:type_name -> kiln.api.v1.ResourceAmount
+	5,   // 5: kiln.api.v1.RunnerCapacity.reserved:type_name -> kiln.api.v1.ResourceAmount
+	122, // 6: kiln.api.v1.RunnerCapacity.executor_limits:type_name -> kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
+	5,   // 7: kiln.api.v1.RunnerCapacity.allocatable:type_name -> kiln.api.v1.ResourceAmount
+	5,   // 8: kiln.api.v1.RunnerCapacity.allocated:type_name -> kiln.api.v1.ResourceAmount
+	8,   // 9: kiln.api.v1.RunnerCachePurge.failures:type_name -> kiln.api.v1.RunnerCacheFailure
+	7,   // 10: kiln.api.v1.GetRunnerCacheResponse.entries:type_name -> kiln.api.v1.RunnerCacheEntry
+	8,   // 11: kiln.api.v1.GetRunnerCacheResponse.gc_failures:type_name -> kiln.api.v1.RunnerCacheFailure
+	9,   // 12: kiln.api.v1.GetRunnerCacheResponse.purges:type_name -> kiln.api.v1.RunnerCachePurge
+	7,   // 13: kiln.api.v1.PurgeRunnerCacheResponse.matched:type_name -> kiln.api.v1.RunnerCacheEntry
+	7,   // 14: kiln.api.v1.PurgeRunnerCacheResponse.retained_shared:type_name -> kiln.api.v1.RunnerCacheEntry
+	2,   // 15: kiln.api.v1.ListRunnersResponse.runners:type_name -> kiln.api.v1.Runner
+	22,  // 16: kiln.api.v1.ListReposResponse.repos:type_name -> kiln.api.v1.Repo
+	31,  // 17: kiln.api.v1.ListRunsResponse.runs:type_name -> kiln.api.v1.Run
+	31,  // 18: kiln.api.v1.GetRunResponse.run:type_name -> kiln.api.v1.Run
+	32,  // 19: kiln.api.v1.GetRunResponse.jobs:type_name -> kiln.api.v1.Job
+	123, // 20: kiln.api.v1.DispatchRequest.inputs:type_name -> kiln.api.v1.DispatchRequest.InputsEntry
+	47,  // 21: kiln.api.v1.SetSecretRequest.scope:type_name -> kiln.api.v1.Scope
+	47,  // 22: kiln.api.v1.DeleteSecretRequest.scope:type_name -> kiln.api.v1.Scope
+	47,  // 23: kiln.api.v1.ListSecretsRequest.scope:type_name -> kiln.api.v1.Scope
+	52,  // 24: kiln.api.v1.ListSecretsResponse.secrets:type_name -> kiln.api.v1.SecretInfo
+	61,  // 25: kiln.api.v1.SetNpmAccountResponse.account:type_name -> kiln.api.v1.NpmAccount
+	61,  // 26: kiln.api.v1.ListNpmAccountsResponse.accounts:type_name -> kiln.api.v1.NpmAccount
+	47,  // 27: kiln.api.v1.SetVariableRequest.scope:type_name -> kiln.api.v1.Scope
+	47,  // 28: kiln.api.v1.DeleteVariableRequest.scope:type_name -> kiln.api.v1.Scope
+	47,  // 29: kiln.api.v1.ListVariablesRequest.scope:type_name -> kiln.api.v1.Scope
+	66,  // 30: kiln.api.v1.ListVariablesResponse.variables:type_name -> kiln.api.v1.Variable
+	69,  // 31: kiln.api.v1.UpsertEnvironmentRequest.environment:type_name -> kiln.api.v1.Environment
+	47,  // 32: kiln.api.v1.DeleteEnvironmentRequest.scope:type_name -> kiln.api.v1.Scope
+	69,  // 33: kiln.api.v1.ListEnvironmentsResponse.environments:type_name -> kiln.api.v1.Environment
+	76,  // 34: kiln.api.v1.ListOutboxResponse.items:type_name -> kiln.api.v1.OutboxItem
+	87,  // 35: kiln.api.v1.ListMergeQueueResponse.queued:type_name -> kiln.api.v1.MergeQueueEntry
+	87,  // 36: kiln.api.v1.ListMergeQueueResponse.recent:type_name -> kiln.api.v1.MergeQueueEntry
+	94,  // 37: kiln.api.v1.ListAutoTagsResponse.tags:type_name -> kiln.api.v1.AutoTag
+	4,   // 38: kiln.api.v1.RequestRunnerUpgradeResponse.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
+	4,   // 39: kiln.api.v1.CancelRunnerUpgradeResponse.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
+	109, // 40: kiln.api.v1.ListAIReviewsResponse.runs:type_name -> kiln.api.v1.AIReviewRun
+	109, // 41: kiln.api.v1.GetAIReviewResponse.run:type_name -> kiln.api.v1.AIReviewRun
+	110, // 42: kiln.api.v1.GetAIReviewResponse.attempts:type_name -> kiln.api.v1.AIReviewAttempt
+	109, // 43: kiln.api.v1.TriggerAIReviewResponse.run:type_name -> kiln.api.v1.AIReviewRun
+	109, // 44: kiln.api.v1.RerunAIReviewResponse.run:type_name -> kiln.api.v1.AIReviewRun
+	109, // 45: kiln.api.v1.CancelAIReviewResponse.run:type_name -> kiln.api.v1.AIReviewRun
+	5,   // 46: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry.value:type_name -> kiln.api.v1.ResourceAmount
+	81,  // 47: kiln.api.v1.AdminService.GetAdminBinding:input_type -> kiln.api.v1.GetAdminBindingRequest
+	83,  // 48: kiln.api.v1.AdminService.SetTokenLogin:input_type -> kiln.api.v1.SetTokenLoginRequest
+	85,  // 49: kiln.api.v1.AdminService.UnbindAdmin:input_type -> kiln.api.v1.UnbindAdminRequest
+	0,   // 50: kiln.api.v1.AdminService.CreateEnrollToken:input_type -> kiln.api.v1.CreateEnrollTokenRequest
+	14,  // 51: kiln.api.v1.AdminService.ListRunners:input_type -> kiln.api.v1.ListRunnersRequest
+	16,  // 52: kiln.api.v1.AdminService.RevokeRunner:input_type -> kiln.api.v1.RevokeRunnerRequest
+	18,  // 53: kiln.api.v1.AdminService.DeleteRunner:input_type -> kiln.api.v1.DeleteRunnerRequest
+	20,  // 54: kiln.api.v1.AdminService.DrainRunner:input_type -> kiln.api.v1.DrainRunnerRequest
+	10,  // 55: kiln.api.v1.AdminService.GetRunnerCache:input_type -> kiln.api.v1.GetRunnerCacheRequest
+	12,  // 56: kiln.api.v1.AdminService.PurgeRunnerCache:input_type -> kiln.api.v1.PurgeRunnerCacheRequest
+	23,  // 57: kiln.api.v1.AdminService.ListRepos:input_type -> kiln.api.v1.ListReposRequest
+	25,  // 58: kiln.api.v1.AdminService.SyncInstallations:input_type -> kiln.api.v1.SyncInstallationsRequest
+	27,  // 59: kiln.api.v1.AdminService.ReconcileRepo:input_type -> kiln.api.v1.ReconcileRepoRequest
+	29,  // 60: kiln.api.v1.AdminService.BumpCacheSalt:input_type -> kiln.api.v1.BumpCacheSaltRequest
+	33,  // 61: kiln.api.v1.AdminService.ListRuns:input_type -> kiln.api.v1.ListRunsRequest
+	35,  // 62: kiln.api.v1.AdminService.GetRun:input_type -> kiln.api.v1.GetRunRequest
+	37,  // 63: kiln.api.v1.AdminService.CancelRun:input_type -> kiln.api.v1.CancelRunRequest
+	39,  // 64: kiln.api.v1.AdminService.RerunRun:input_type -> kiln.api.v1.RerunRunRequest
+	41,  // 65: kiln.api.v1.AdminService.RerunJob:input_type -> kiln.api.v1.RerunJobRequest
+	43,  // 66: kiln.api.v1.AdminService.Dispatch:input_type -> kiln.api.v1.DispatchRequest
+	45,  // 67: kiln.api.v1.AdminService.GetJobLog:input_type -> kiln.api.v1.GetJobLogRequest
+	48,  // 68: kiln.api.v1.AdminService.SetSecret:input_type -> kiln.api.v1.SetSecretRequest
+	50,  // 69: kiln.api.v1.AdminService.DeleteSecret:input_type -> kiln.api.v1.DeleteSecretRequest
+	53,  // 70: kiln.api.v1.AdminService.ListSecrets:input_type -> kiln.api.v1.ListSecretsRequest
+	62,  // 71: kiln.api.v1.AdminService.SetVariable:input_type -> kiln.api.v1.SetVariableRequest
+	64,  // 72: kiln.api.v1.AdminService.DeleteVariable:input_type -> kiln.api.v1.DeleteVariableRequest
+	67,  // 73: kiln.api.v1.AdminService.ListVariables:input_type -> kiln.api.v1.ListVariablesRequest
+	70,  // 74: kiln.api.v1.AdminService.UpsertEnvironment:input_type -> kiln.api.v1.UpsertEnvironmentRequest
+	72,  // 75: kiln.api.v1.AdminService.DeleteEnvironment:input_type -> kiln.api.v1.DeleteEnvironmentRequest
+	74,  // 76: kiln.api.v1.AdminService.ListEnvironments:input_type -> kiln.api.v1.ListEnvironmentsRequest
+	55,  // 77: kiln.api.v1.AdminService.SetNpmAccount:input_type -> kiln.api.v1.SetNpmAccountRequest
+	57,  // 78: kiln.api.v1.AdminService.DeleteNpmAccount:input_type -> kiln.api.v1.DeleteNpmAccountRequest
+	59,  // 79: kiln.api.v1.AdminService.ListNpmAccounts:input_type -> kiln.api.v1.ListNpmAccountsRequest
+	88,  // 80: kiln.api.v1.AdminService.ListMergeQueue:input_type -> kiln.api.v1.ListMergeQueueRequest
+	90,  // 81: kiln.api.v1.AdminService.AddToMergeQueue:input_type -> kiln.api.v1.AddToMergeQueueRequest
+	92,  // 82: kiln.api.v1.AdminService.RemoveFromMergeQueue:input_type -> kiln.api.v1.RemoveFromMergeQueueRequest
+	95,  // 83: kiln.api.v1.AdminService.ListAutoTags:input_type -> kiln.api.v1.ListAutoTagsRequest
+	97,  // 84: kiln.api.v1.AdminService.RetryAutoTag:input_type -> kiln.api.v1.RetryAutoTagRequest
+	99,  // 85: kiln.api.v1.AdminService.GetRunnerUpgrade:input_type -> kiln.api.v1.GetRunnerUpgradeRequest
+	101, // 86: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:input_type -> kiln.api.v1.SetRunnerUpgradeRegistryRequest
+	103, // 87: kiln.api.v1.AdminService.RequestRunnerUpgrade:input_type -> kiln.api.v1.RequestRunnerUpgradeRequest
+	105, // 88: kiln.api.v1.AdminService.CancelRunnerUpgrade:input_type -> kiln.api.v1.CancelRunnerUpgradeRequest
+	107, // 89: kiln.api.v1.AdminService.CheckRunnerUpgrade:input_type -> kiln.api.v1.CheckRunnerUpgradeRequest
+	77,  // 90: kiln.api.v1.AdminService.ListOutbox:input_type -> kiln.api.v1.ListOutboxRequest
+	79,  // 91: kiln.api.v1.AdminService.RetryOutbox:input_type -> kiln.api.v1.RetryOutboxRequest
+	111, // 92: kiln.api.v1.AdminService.ListAIReviews:input_type -> kiln.api.v1.ListAIReviewsRequest
+	113, // 93: kiln.api.v1.AdminService.GetAIReview:input_type -> kiln.api.v1.GetAIReviewRequest
+	115, // 94: kiln.api.v1.AdminService.TriggerAIReview:input_type -> kiln.api.v1.TriggerAIReviewRequest
+	117, // 95: kiln.api.v1.AdminService.RerunAIReview:input_type -> kiln.api.v1.RerunAIReviewRequest
+	119, // 96: kiln.api.v1.AdminService.CancelAIReview:input_type -> kiln.api.v1.CancelAIReviewRequest
+	82,  // 97: kiln.api.v1.AdminService.GetAdminBinding:output_type -> kiln.api.v1.GetAdminBindingResponse
+	84,  // 98: kiln.api.v1.AdminService.SetTokenLogin:output_type -> kiln.api.v1.SetTokenLoginResponse
+	86,  // 99: kiln.api.v1.AdminService.UnbindAdmin:output_type -> kiln.api.v1.UnbindAdminResponse
+	1,   // 100: kiln.api.v1.AdminService.CreateEnrollToken:output_type -> kiln.api.v1.CreateEnrollTokenResponse
+	15,  // 101: kiln.api.v1.AdminService.ListRunners:output_type -> kiln.api.v1.ListRunnersResponse
+	17,  // 102: kiln.api.v1.AdminService.RevokeRunner:output_type -> kiln.api.v1.RevokeRunnerResponse
+	19,  // 103: kiln.api.v1.AdminService.DeleteRunner:output_type -> kiln.api.v1.DeleteRunnerResponse
+	21,  // 104: kiln.api.v1.AdminService.DrainRunner:output_type -> kiln.api.v1.DrainRunnerResponse
+	11,  // 105: kiln.api.v1.AdminService.GetRunnerCache:output_type -> kiln.api.v1.GetRunnerCacheResponse
+	13,  // 106: kiln.api.v1.AdminService.PurgeRunnerCache:output_type -> kiln.api.v1.PurgeRunnerCacheResponse
+	24,  // 107: kiln.api.v1.AdminService.ListRepos:output_type -> kiln.api.v1.ListReposResponse
+	26,  // 108: kiln.api.v1.AdminService.SyncInstallations:output_type -> kiln.api.v1.SyncInstallationsResponse
+	28,  // 109: kiln.api.v1.AdminService.ReconcileRepo:output_type -> kiln.api.v1.ReconcileRepoResponse
+	30,  // 110: kiln.api.v1.AdminService.BumpCacheSalt:output_type -> kiln.api.v1.BumpCacheSaltResponse
+	34,  // 111: kiln.api.v1.AdminService.ListRuns:output_type -> kiln.api.v1.ListRunsResponse
+	36,  // 112: kiln.api.v1.AdminService.GetRun:output_type -> kiln.api.v1.GetRunResponse
+	38,  // 113: kiln.api.v1.AdminService.CancelRun:output_type -> kiln.api.v1.CancelRunResponse
+	40,  // 114: kiln.api.v1.AdminService.RerunRun:output_type -> kiln.api.v1.RerunRunResponse
+	42,  // 115: kiln.api.v1.AdminService.RerunJob:output_type -> kiln.api.v1.RerunJobResponse
+	44,  // 116: kiln.api.v1.AdminService.Dispatch:output_type -> kiln.api.v1.DispatchResponse
+	46,  // 117: kiln.api.v1.AdminService.GetJobLog:output_type -> kiln.api.v1.GetJobLogResponse
+	49,  // 118: kiln.api.v1.AdminService.SetSecret:output_type -> kiln.api.v1.SetSecretResponse
+	51,  // 119: kiln.api.v1.AdminService.DeleteSecret:output_type -> kiln.api.v1.DeleteSecretResponse
+	54,  // 120: kiln.api.v1.AdminService.ListSecrets:output_type -> kiln.api.v1.ListSecretsResponse
+	63,  // 121: kiln.api.v1.AdminService.SetVariable:output_type -> kiln.api.v1.SetVariableResponse
+	65,  // 122: kiln.api.v1.AdminService.DeleteVariable:output_type -> kiln.api.v1.DeleteVariableResponse
+	68,  // 123: kiln.api.v1.AdminService.ListVariables:output_type -> kiln.api.v1.ListVariablesResponse
+	71,  // 124: kiln.api.v1.AdminService.UpsertEnvironment:output_type -> kiln.api.v1.UpsertEnvironmentResponse
+	73,  // 125: kiln.api.v1.AdminService.DeleteEnvironment:output_type -> kiln.api.v1.DeleteEnvironmentResponse
+	75,  // 126: kiln.api.v1.AdminService.ListEnvironments:output_type -> kiln.api.v1.ListEnvironmentsResponse
+	56,  // 127: kiln.api.v1.AdminService.SetNpmAccount:output_type -> kiln.api.v1.SetNpmAccountResponse
+	58,  // 128: kiln.api.v1.AdminService.DeleteNpmAccount:output_type -> kiln.api.v1.DeleteNpmAccountResponse
+	60,  // 129: kiln.api.v1.AdminService.ListNpmAccounts:output_type -> kiln.api.v1.ListNpmAccountsResponse
+	89,  // 130: kiln.api.v1.AdminService.ListMergeQueue:output_type -> kiln.api.v1.ListMergeQueueResponse
+	91,  // 131: kiln.api.v1.AdminService.AddToMergeQueue:output_type -> kiln.api.v1.AddToMergeQueueResponse
+	93,  // 132: kiln.api.v1.AdminService.RemoveFromMergeQueue:output_type -> kiln.api.v1.RemoveFromMergeQueueResponse
+	96,  // 133: kiln.api.v1.AdminService.ListAutoTags:output_type -> kiln.api.v1.ListAutoTagsResponse
+	98,  // 134: kiln.api.v1.AdminService.RetryAutoTag:output_type -> kiln.api.v1.RetryAutoTagResponse
+	100, // 135: kiln.api.v1.AdminService.GetRunnerUpgrade:output_type -> kiln.api.v1.GetRunnerUpgradeResponse
+	102, // 136: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:output_type -> kiln.api.v1.SetRunnerUpgradeRegistryResponse
+	104, // 137: kiln.api.v1.AdminService.RequestRunnerUpgrade:output_type -> kiln.api.v1.RequestRunnerUpgradeResponse
+	106, // 138: kiln.api.v1.AdminService.CancelRunnerUpgrade:output_type -> kiln.api.v1.CancelRunnerUpgradeResponse
+	108, // 139: kiln.api.v1.AdminService.CheckRunnerUpgrade:output_type -> kiln.api.v1.CheckRunnerUpgradeResponse
+	78,  // 140: kiln.api.v1.AdminService.ListOutbox:output_type -> kiln.api.v1.ListOutboxResponse
+	80,  // 141: kiln.api.v1.AdminService.RetryOutbox:output_type -> kiln.api.v1.RetryOutboxResponse
+	112, // 142: kiln.api.v1.AdminService.ListAIReviews:output_type -> kiln.api.v1.ListAIReviewsResponse
+	114, // 143: kiln.api.v1.AdminService.GetAIReview:output_type -> kiln.api.v1.GetAIReviewResponse
+	116, // 144: kiln.api.v1.AdminService.TriggerAIReview:output_type -> kiln.api.v1.TriggerAIReviewResponse
+	118, // 145: kiln.api.v1.AdminService.RerunAIReview:output_type -> kiln.api.v1.RerunAIReviewResponse
+	120, // 146: kiln.api.v1.AdminService.CancelAIReview:output_type -> kiln.api.v1.CancelAIReviewResponse
+	97,  // [97:147] is the sub-list for method output_type
+	47,  // [47:97] is the sub-list for method input_type
+	47,  // [47:47] is the sub-list for extension type_name
+	47,  // [47:47] is the sub-list for extension extendee
+	0,   // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_kiln_api_v1_admin_proto_init() }
@@ -9476,7 +7947,7 @@ func file_kiln_api_v1_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kiln_api_v1_admin_proto_rawDesc), len(file_kiln_api_v1_admin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   143,
+			NumMessages:   124,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

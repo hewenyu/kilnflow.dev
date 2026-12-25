@@ -16,7 +16,5 @@
   "PRODUCT.md": 950,
   "README.md": 4000,
   "CONTRIBUTING.md": 1150,
-  ".kiln/agent/review.md": 3600,
-  ".kiln/agent/development.md": 3500,
-  "kiln-orca/README.md": 500
+  ".kiln/agent/review.md": 3600
 }

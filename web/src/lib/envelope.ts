@@ -24,7 +24,7 @@ export const envelopeSchema = z.object({
   Page: z.string(),
   /** 页面标题（document.title）。 */
   Title: textSchema,
-  /** 当前所在的导航标签（overview、runs、merge_queue、ai_dev、runners、settings、login、error）。 */
+  /** 当前所在的导航标签（overview、runs、merge_queue、runners、settings、login、error）。 */
   Nav: z.string(),
   Status: z.number(),
   Session: sessionSchema.nullable(),

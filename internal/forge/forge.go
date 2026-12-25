@@ -46,32 +46,8 @@ type Repo interface {
 	// CreateTag 创建指向 commit sha 的轻量 tag。tag 已经存在时返回 ErrTagExists（不会移动已有的 tag，所以可以放心重试）；
 	// 没有权限等原因被拒时返回 *RejectedError。
 	CreateTag(ctx context.Context, name, sha string) error
-
-	// 以下是 AI 开发（PLAN #26.11，dev.go）用到的操作。
-
-	// ListIssues 返回带 label 的打开的 Issue（不含 PR），按创建时间从早到晚，逐页读取，最多读 limit 条（含 PR）；
-	// complete 为假表示还有没有读到的。
-	ListIssues(ctx context.Context, label string, limit int) (list []IssueContent, complete bool, err error)
-	// GetIssue 读取一个 Issue；不存在、是 PR、没有权限时返回 *RejectedError。
-	GetIssue(ctx context.Context, number int) (*IssueContent, error)
 	// BranchHead 返回分支指向的 commit；分支不存在时返回空。
 	BranchHead(ctx context.Context, branch string) (string, error)
-	// CreateBranch 创建指向 sha 的分支；已经存在时返回 ErrBranchExists（不移动）。
-	CreateBranch(ctx context.Context, branch, sha string) error
-	// FastForward 把分支快进到 sha；不是快进时返回 ErrNotFastForward（分支不变）。
-	FastForward(ctx context.Context, branch, sha string) error
-	// DeleteBranch 删除分支；不存在时不算错误。
-	DeleteBranch(ctx context.Context, branch string) error
-	// Diff 返回 head 相对 base 多出的提交数、改动的文件和提交说明（没有多出的提交时只有 Ahead）。
-	Diff(ctx context.Context, base, head string) (*Diff, error)
-	// PullsByHead 返回 head 分支为 branch（同一仓库）的 PR，包括已关闭、已合并的，按编号升序。
-	PullsByHead(ctx context.Context, branch string) ([]Pull, error)
-	// CreatePull 创建 PR，返回编号。同一个 head 已经有打开的 PR 时返回 ErrPullExists；被拒时返回 *RejectedError。
-	CreatePull(ctx context.Context, title, head, base, body string) (int, error)
-	// EditPullBody 修改 PR 的描述。
-	EditPullBody(ctx context.Context, number int, body string) error
-	// CreateIssue 创建一个 issue，返回编号；被平台拒绝（没有 Issues 权限等）时返回 *RejectedError。
-	CreateIssue(ctx context.Context, title, body string, labels []string) (int, error)
 }
 
 // Tag 是一个 tag 和它指向的 commit。

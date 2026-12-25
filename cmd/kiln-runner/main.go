@@ -25,7 +25,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/logging"
 	"github.com/hewenyu/kilnflow.dev/internal/runner"
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
-	"github.com/hewenyu/kilnflow.dev/internal/toolchainctl"
 )
 
 const usage = `用法：kiln-runner <命令> [参数]
@@ -48,9 +47,7 @@ const usage = `用法：kiln-runner <命令> [参数]
   version
   git-credential get | store | erase                由 step 中的 git 调用：经本 job 的凭据通道取得这次传输的只读 token；
                                                     git exec 镜像中的 git-remote-http(s) 也是 kiln-runner（传输包装）
-  toolchain …                                       给 AI 执行节点的连接器（kiln-orca）安装、回收任务用的工具链（PLAN #33.12）；
-                                                    不读配置、不连接 Server，目录由 --root 给出：
-%s
+
 数据目录：$KILN_RUNNER_DIR，默认 ~/kiln（config.toml、密钥、缓存、工作区）
 日志：KILN_DEBUG 设置后输出调试日志；KILN_LOG_FORMAT 为 text（默认）或 json；
       KILN_LOG_DIR 设置后 run 的日志写到该目录中按天切分的 runner-<日期>.log，保留 7 天（service install 自动设置）
@@ -105,7 +102,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func (a *app) execute(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		fmt.Fprint(a.stderr, usageText())
+		fmt.Fprint(a.stderr, usage)
 		return &usageError{}
 	}
 	cmd, rest := args[0], args[1:]
@@ -127,31 +124,15 @@ func (a *app) execute(ctx context.Context, args []string) error {
 		return a.gc(ctx, rest)
 	case "cache":
 		return a.cache(ctx, rest)
-	case "toolchain":
-		return a.toolchain(ctx, rest)
 	case "version", "--version", "-v":
 		fmt.Fprintln(a.stdout, "kiln-runner", buildinfo.Version())
 		return nil
 	case "help", "-h", "--help":
-		fmt.Fprint(a.stdout, usageText())
+		fmt.Fprint(a.stdout, usage)
 		return nil
 	default:
 		return usageErrorf("未知的命令 %s\n运行 kiln-runner help 查看用法", cmd)
 	}
-}
-
-// usageText 是完整的用法（toolchain 子命令的用法由 toolchainctl 给出）。
-func usageText() string { return fmt.Sprintf(usage, toolchainctl.Usage) }
-
-// toolchain 执行 toolchain 子命令（toolchainctl）：不读配置、不取数据目录锁、不连接 Server。
-func (a *app) toolchain(ctx context.Context, args []string) error {
-	err := toolchainctl.Run(ctx, args, a.stdin, a.stdout, a.stderr, toolchainctl.Options{
-		TempRetention: runnerkit.Retention, Remove: runnerkit.RemoveTree,
-	})
-	if ue, ok := errors.AsType[*toolchainctl.UsageError](err); ok {
-		return &usageError{msg: ue.Msg}
-	}
-	return err
 }
 
 // exitCode 输出错误并把它映射为退出码。

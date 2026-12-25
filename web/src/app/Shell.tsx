@@ -1,13 +1,11 @@
 import {
-  CodeReviewIcon,
-  CopilotIcon,
-  CpuIcon,
   GearIcon,
   GitMergeQueueIcon,
   GlobeIcon,
   HomeIcon,
   PlayIcon,
   ServerIcon,
+  ShieldCheckIcon,
   SignOutIcon,
   XIcon,
 } from "@primer/octicons-react";
@@ -59,6 +57,13 @@ const tabs: readonly {
   { nav: "overview", href: "/", label: "nav.overview", icon: HomeIcon, admin: false },
   { nav: "runs", href: "/runs", label: "nav.runs", icon: PlayIcon, admin: false },
   {
+    nav: "ai_reviews",
+    href: "/ai/reviews",
+    label: "nav.aiReviews",
+    icon: ShieldCheckIcon,
+    admin: false,
+  },
+  {
     nav: "merge_queue",
     href: "/merge-queue",
     label: "nav.mergeQueue",
@@ -66,31 +71,10 @@ const tabs: readonly {
     admin: false,
   },
   {
-    nav: "ai_requests",
-    href: "/ai/requests",
-    label: "nav.aiRequests",
-    icon: CodeReviewIcon,
-    admin: false,
-  },
-  {
-    nav: "ai_dev",
-    href: "/ai-dev",
-    label: "nav.aiDev",
-    icon: CopilotIcon,
-    admin: false,
-  },
-  {
     nav: "runners",
     href: "/runners",
     label: "nav.runners",
     icon: ServerIcon,
-    admin: false,
-  },
-  {
-    nav: "ai_runners",
-    href: "/ai/runners",
-    label: "nav.aiRunners",
-    icon: CpuIcon,
     admin: false,
   },
   {

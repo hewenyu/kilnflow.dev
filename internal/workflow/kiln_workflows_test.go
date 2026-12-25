@@ -110,7 +110,7 @@ func TestKilnWorkflowsPRBuildOnly(t *testing.T) {
 					builds++
 				}
 			}
-			wantBuilds, wantSkipped := 5, 1 // web + 三平台 build + kiln-orca
+			wantBuilds, wantSkipped := 4, 1 // web + 三平台 build
 			if name == "docker.yml" {
 				wantBuilds, wantSkipped = 2, 2
 			}
@@ -248,9 +248,6 @@ func TestKilnReleasePlan(t *testing.T) {
 				case "build":
 					checkReleaseBuild(t, j, tag)
 					variants[j.JobID] = append(variants[j.JobID], j)
-				case "kiln-orca":
-					checkReleaseOrca(t, j, ciWebContainer, tag)
-					variants[j.JobID] = append(variants[j.JobID], j)
 				case "publish":
 					if publish != nil {
 						t.Fatal("应只有 1 个 publish job")
@@ -321,15 +318,7 @@ func checkReleaseAssets(t *testing.T, publish *PlannedJob, variants map[string][
 func checkReleaseNpm(t *testing.T, publish *PlannedJob, variants map[string][]*PlannedJob, gctx map[string]any) {
 	t.Helper()
 	var got, want []string
-	orca := 0
 	for _, n := range publish.Spec.Release.Npm {
-		if n.From == "kiln-orca.package" {
-			orca++
-			if n.Name != "kilnflow-orca" || n.Access != NpmAccessPublic || n.AllowSourceName || len(n.Files) != 0 || len(n.Package) != 0 {
-				t.Errorf("kiln-orca 应原样公开发布为 kilnflow-orca，不放开源仓库名检查：%+v", n)
-			}
-			continue
-		}
 		if n.Access != NpmAccessPublic || !n.AllowSourceName || len(n.Files) != 0 {
 			t.Errorf("npm 目标应公开发布上游输出中的唯一文件：%+v", n)
 		}
@@ -349,9 +338,6 @@ func checkReleaseNpm(t *testing.T, publish *PlannedJob, variants map[string][]*P
 			}
 			got = append(got, n.From+" "+interpolateFor(t, n.Name, j, gctx)+" os="+eval(n.Package["os"])+" cpu="+eval(n.Package["cpu"]))
 		}
-	}
-	if orca != 1 {
-		t.Errorf("应有 1 个 kiln-orca 的 npm 包，实际 %d 个", orca)
 	}
 	for _, b := range releaseBinaries {
 		if b.program != "kiln-runner" {
@@ -400,46 +386,12 @@ func ciContainers(t *testing.T) (goImage, webImage string) {
 	return goImage, webImage
 }
 
-// TestKilnCIOrcaContainer 检查 ci.yml 的 kiln-orca job：连接器的测试用真实的 git，必须用带 git 的完整 Node 镜像（不是 web 用的
-// slim 镜像），固定 digest，只取 kiln-orca/。
-func TestKilnCIOrcaContainer(t *testing.T) {
-	_, webImage := ciContainers(t)
-	var sp *Spec
-	for _, j := range Expand(loadKilnWorkflow(t, "ci.yml"), PlanContext{GitHub: tagPushContext("v1.2.3"), Inputs: map[string]string{}}).Jobs {
-		if j.JobID == "kiln-orca" {
-			sp = j.Spec
-		}
-	}
-	if sp == nil {
-		t.Fatal("ci.yml 应有 kiln-orca job")
-	}
-	if !strings.HasPrefix(sp.Container, "docker.io/library/node@sha256:") || sp.Container == webImage {
-		t.Errorf("kiln-orca 应使用固定 digest 的官方 Node 完整镜像（带 git），不是 web 的 slim 镜像：%q", sp.Container)
-	}
-	if !slices.Equal(sp.Inputs, []string{"kiln-orca/"}) {
-		t.Errorf("kiln-orca 应只取 kiln-orca/：%v", sp.Inputs)
-	}
-}
-
 // checkReleaseWeb 检查 release.yml 的 web job：与 ci.yml 相同的 Node 镜像，构建产物交给 build 内嵌进 kiln-server。
 func checkReleaseWeb(t *testing.T, sp *Spec, ciWebContainer string) {
 	t.Helper()
 	if sp.Container != ciWebContainer || len(sp.Outputs) != 1 || sp.Outputs[0].Name != "dist" ||
 		sp.Outputs[0].Path != "internal/server/web/ui/dist/" {
 		t.Errorf("web 应在 %s 中构建并输出 dist：%s %+v", ciWebContainer, sp.Container, sp.Outputs)
-	}
-}
-
-// checkReleaseOrca 检查 release.yml 的 kiln-orca job：与 ci.yml 的 web 相同的 Node 镜像，只取 kiln-orca/，版本取 tag，
-// 输出打好的 dist/kiln-orca.tgz。
-func checkReleaseOrca(t *testing.T, j *PlannedJob, ciWebContainer, tag string) {
-	t.Helper()
-	sp := j.Spec
-	if sp.Container != ciWebContainer || !slices.Equal(sp.Inputs, []string{"kiln-orca/"}) || sp.Env["VERSION"] != tag {
-		t.Errorf("kiln-orca 应在 %s 中只用 kiln-orca/ 打包、版本取 tag %s：%s %v %q", ciWebContainer, tag, sp.Container, sp.Inputs, sp.Env["VERSION"])
-	}
-	if len(sp.Outputs) != 1 || sp.Outputs[0].Name != "package" || sp.Outputs[0].Path != "dist/kiln-orca.tgz" {
-		t.Errorf("kiln-orca 应输出 package: dist/kiln-orca.tgz：%+v", sp.Outputs)
 	}
 }
 
@@ -550,7 +502,7 @@ func TestKilnNodeJobsUsePnpmRuntime(t *testing.T) {
 		v, _, _ = strings.Cut(v, "+")
 		return v
 	}
-	wantDir := map[string]string{"web": "web", "kiln-orca": "kiln-orca"}
+	wantDir := map[string]string{"web": "web"}
 	for _, name := range []string{"ci.yml", "release.yml"} {
 		p := Expand(loadKilnWorkflow(t, name), PlanContext{GitHub: tagPushContext("v1.2.3"), Inputs: map[string]string{}})
 		seen := 0

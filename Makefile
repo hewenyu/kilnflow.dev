@@ -6,7 +6,7 @@ TARGETS := darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
 BINS := kiln-server kiln-runner kiln
 # build 构建 cmd/ 下的全部命令（kiln-server、kiln-runner、kiln）。
 
-.PHONY: build web test test-go test-web test-orca lint lint-go lint-web lint-orca lint-docs fmt generate dist clean
+.PHONY: build web test test-go test-web lint lint-go lint-web lint-docs fmt generate dist clean
 
 # Dashboard 前端（web/，React + Primer）构建到 internal/server/web/ui/dist/，由 go:embed 内嵌进 kiln-server。
 # build 不依赖它：没有构建前端时 kiln-server 的 Dashboard 显示提示页；发布（dist、release.yml、镜像）都先构建前端。
@@ -17,16 +17,11 @@ web/node_modules: web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml
 	cd web && pnpm install --frozen-lockfile
 	@touch web/node_modules
 
-# AI 执行节点的连接器（kiln-orca/，TypeScript，PLAN #33.3）。
-kiln-orca/node_modules: kiln-orca/package.json kiln-orca/pnpm-lock.yaml kiln-orca/pnpm-workspace.yaml
-	cd kiln-orca && pnpm install --frozen-lockfile
-	@touch kiln-orca/node_modules
-
 build:
 	@mkdir -p dist/local
 	go build -trimpath -ldflags '$(LDFLAGS)' -o dist/local/ ./cmd/...
 
-test: test-go test-web test-orca
+test: test-go test-web
 
 test-go:
 	go vet ./...
@@ -36,10 +31,7 @@ test-go:
 test-web: web/node_modules
 	cd web && pnpm test
 
-test-orca: kiln-orca/node_modules
-	cd kiln-orca && pnpm test
-
-lint: lint-go lint-web lint-orca lint-docs
+lint: lint-go lint-web lint-docs
 
 # golangci-lint 的版本由 tools/golangci/go.mod 锁定，用 go tool 运行（不用本机安装的版本）；规则见 .golangci.yml。
 GOLANGCI_TOOL := -modfile=tools/golangci/go.mod golangci-lint
@@ -75,9 +67,6 @@ lint-go:
 lint-web: web/node_modules
 	cd web && pnpm lint
 
-lint-orca: kiln-orca/node_modules
-	cd kiln-orca && pnpm lint
-
 # 文档治理（scripts/governance/，只依赖 Node 内置模块）：字数预算、决策记录格式、Markdown 相对链接、路径到文档的归属配置。
 # .claude/skills/、.agents/skills/ 是按 skills-lock.json 安装的第三方内容，不查它们内部的链接。
 GOVERNANCE := node scripts/governance
@@ -91,11 +80,10 @@ lint-docs:
 fmt:
 	$(GOLANGCI_LINT) fmt ./...
 
-# Go 的生成代码在 gen/；连接器用到的 runner.v1、airunner.v2 另外生成 TypeScript 到 kiln-orca/src/gen/。
-generate: kiln-orca/node_modules
+# Go 的生成代码在 gen/。
+generate:
 	go tool -modfile=tools/go.mod buf lint
 	go tool -modfile=tools/go.mod buf generate
-	go tool -modfile=tools/go.mod buf generate --template kiln-orca/buf.gen.yaml --path proto/kiln/runner/v1 --path proto/kiln/airunner/v2
 
 # 与 release.yml 相同：一个二进制一个文件 dist/release/<程序名>-<os>-<arch>，加 SHA256SUMS。
 dist: web

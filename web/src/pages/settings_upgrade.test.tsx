@@ -27,9 +27,9 @@ describe('设置 · Runner 升级', () => {
       return within(tr)
     }
     expect(runners.getByRole('link', { name: 'mini-01' })).toHaveAttribute('href', '/runners/detail/mini-01')
-    // 只列 CI Runner，不再标注类型；AI 执行节点用 npm 升级，不在这里
+    // 只列 CI Runner，不再标注类型
     expect(runners.queryByText('CI Runner')).not.toBeInTheDocument()
-    expect(screen.getByText(/AI 执行节点不在这里，连接器 kiln-orca 在节点上用 npm 升级/)).toBeInTheDocument()
+    expect(screen.queryByText(/kiln-orca/)).not.toBeInTheDocument()
     expect(row('mini-01').getByText('正在下载：0.4.3')).toBeInTheDocument()
     expect(row('mini-02').getByText('升级到 0.4.3 失败')).toBeInTheDocument()
     expect(row('linux-01').getByText('不能按台升级')).toBeInTheDocument()

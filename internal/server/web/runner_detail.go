@@ -48,11 +48,6 @@ func (d *Dashboard) pageRunner(w http.ResponseWriter, r *http.Request, _ *sessio
 		return
 	}
 	if v == nil {
-		// AI 执行节点的详情在 AI 执行节点页面
-		if a, err := d.aiRunnerByName(ctx, name); err == nil && a != nil {
-			d.redirect(w, r, aiRunnerURL(name))
-			return
-		}
 		d.notFoundText(w, r, message(msgRunnerNotFound, strArg(argName, name)))
 		return
 	}
@@ -81,15 +76,12 @@ func (d *Dashboard) pageRunner(w http.ResponseWriter, r *http.Request, _ *sessio
 func (d *Dashboard) postRunnerUpgradeOp(w http.ResponseWriter, r *http.Request, se *session) {
 	ctx := r.Context()
 	name, op := r.PathValue("name"), r.PathValue("op")
-	v, err := d.runnerTarget(ctx, name)
+	v, err := d.runnerByName(ctx, name)
 	if err != nil {
 		d.serverError(w, r, err)
 		return
 	}
 	back := runnerURL(name)
-	if v != nil && v.AI {
-		back = aiRunnerURL(name)
-	}
 	var msg uiText
 	switch op {
 	case upgradeOpStart:

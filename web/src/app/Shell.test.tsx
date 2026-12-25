@@ -14,11 +14,9 @@ describe("外壳", () => {
     expect(links.map((l) => l.getAttribute("href"))).toEqual([
       "/",
       "/runs",
+      "/ai/reviews",
       "/merge-queue",
-      "/ai/requests",
-      "/ai-dev",
       "/runners",
-      "/ai/runners",
       "/settings",
     ]);
     expect(within(nav).getByRole("link", { name: /运行/ })).toHaveAttribute(

@@ -34,10 +34,10 @@ const row = (name: string) => {
 }
 
 describe('Runner 列表', () => {
-  it('只列出 CI Runner，说明中链接到 AI 执行节点页面', () => {
+  it('只列出 CI Runner，说明中不再链接 AI 执行节点页面', () => {
     renderPage(envelope(fixture), '/runners')
-    const header = screen.getByText(/执行 job 的机器（kiln-runner）/)
-    expect(within(header).getByRole('link', { name: 'AI 执行节点' })).toHaveAttribute('href', '/ai/runners')
+    expect(screen.getByText('执行 job 的机器（kiln-runner），只向 Server 发出站连接。')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'AI 执行节点' })).not.toBeInTheDocument()
     expect(row('mini-01').queryByText('Agent')).not.toBeInTheDocument()
   })
 

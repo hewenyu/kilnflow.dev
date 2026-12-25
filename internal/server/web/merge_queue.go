@@ -96,8 +96,6 @@ type autoTagView struct {
 	// MergedBy 是真实的发布发起者（人，或者合并 PR 的机器人）；SenderIsBot 表示它是机器人。
 	MergedBy    string
 	SenderIsBot bool
-	// WorkItemID 是认定的 AI 开发工作项（0 表示没有可信归属）。
-	WorkItemID int64
 	// Source 是记录的来源：queue（合并队列合入）或 webhook（在队列之外合入）。
 	Source string
 	// State 是 pending、tagging、tagged、planned、skipped 或 failed。
@@ -113,16 +111,12 @@ type autoTagView struct {
 }
 
 func newAutoTagView(r *autotag.Record) autoTagView {
-	v := autoTagView{
+	return autoTagView{
 		SHA: r.SHA, PR: r.PR, BaseRef: r.BaseRef, Labels: r.Labels, MergedBy: r.MergedBy, SenderIsBot: r.SenderIsBot, Source: r.Source,
 		State: r.State,
 		Tag:   r.Tag, Reason: autoTagNoteText(r.ReasonNote, r.Reason), Tries: r.Tries, Created: r.CreatedAt, Updated: r.UpdatedAt,
 		Retryable: r.State == autotag.StateFailed || r.State == autotag.StateSkipped,
 	}
-	if r.WorkItemID != nil {
-		v.WorkItemID = *r.WorkItemID
-	}
-	return v
 }
 
 // mergeQueuePage 是合并队列页的数据。
