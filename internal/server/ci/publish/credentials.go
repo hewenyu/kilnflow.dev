@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -68,15 +67,7 @@ func (w *Worker) recheckAuthorization(ctx context.Context, pj *publishJob) error
 func (w *Worker) publishCredentials(ctx context.Context, pj *publishJob, withNpm bool) (map[string]store.ResolvedSecret, *store.NpmCredentials, error) {
 	j := pj.job
 	if w.repairJob != nil && workflow.SecretsNeedRepair(j.Spec) {
-		if err := w.repairJob(ctx, j.ID); err != nil {
-			return nil, nil, err
-		}
-		fresh, err := cistore.GetJob(ctx, w.db, j.ID, false)
-		if err != nil {
-			return nil, nil, err
-		}
-		pj.job = fresh
-		j = fresh
+		return nil, nil, fmt.Errorf("旧任务的 secret 引用尚未重新收集")
 	}
 	env, err := w.publishEnvironment(ctx, pj)
 	if err != nil {

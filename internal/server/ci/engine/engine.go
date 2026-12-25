@@ -235,22 +235,34 @@ func (e *Engine) reuseByActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 	case !errors.Is(err, pgx.ErrNoRows):
 		return false, err
 	}
-	var other int64
-	err = tx.QueryRow(ctx, `SELECT id FROM jobs WHERE action_key=$1 AND state IN ('pending','running') AND id<>$2
-		AND NOT force_execute ORDER BY id LIMIT 1`, *j.ActionKey, j.ID).Scan(&other)
-	switch {
-	case err == nil:
-		reason := fmt.Sprintf("等待 action key 相同的 job #%d", other)
-		if _, err := tx.Exec(ctx, `UPDATE jobs SET follows_job_id=$2, reason=$3 WHERE id=$1`, j.ID, other, reason); err != nil {
-			return false, err
-		}
-		j.Follows, j.Reason = &other, &reason
-		return true, cicheck.EnqueueJob(ctx, e.outbox, tx, j)
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
-	default:
+	other, err := followTarget(ctx, tx, *j.ActionKey, j.ID)
+	if err != nil {
 		return false, err
 	}
+	if other == 0 {
+		return false, nil
+	}
+	reason := fmt.Sprintf("等待 action key 相同的 job #%d", other)
+	if _, err := tx.Exec(ctx, `UPDATE jobs SET follows_job_id=$2, reason=$3 WHERE id=$1`, j.ID, other, reason); err != nil {
+		return false, err
+	}
+	j.Follows, j.Reason = &other, &reason
+	return true, cicheck.EnqueueJob(ctx, e.outbox, tx, j)
+}
+
+func followTarget(ctx context.Context, tx pgx.Tx, key string, self int64) (int64, error) {
+	others, err := cistore.QueryJobs(ctx, tx, `action_key=$1 AND state IN ('pending','running') AND id<>$2
+		AND NOT force_execute ORDER BY id`, key, self)
+	if err != nil {
+		return 0, err
+	}
+	for _, cand := range others {
+		if workflow.SecretsNeedRepair(cand.Spec) {
+			continue
+		}
+		return cand.ID, nil
+	}
+	return 0, nil
 }
 
 // MarkPending 把就绪的 job 送入队列。
@@ -496,7 +508,65 @@ func (e *Engine) RefreshOpenActionKeys(ctx context.Context, tx pgx.Tx, runID int
 			return err
 		}
 	}
+	return e.remergePending(ctx, tx, runIDs)
+}
+
+func (e *Engine) remergePending(ctx context.Context, tx pgx.Tx, runIDs []int64) error {
+	if err := cistore.LockActionKeyMerge(ctx, tx); err != nil {
+		return err
+	}
+	jobs, err := cistore.QueryJobs(ctx, tx, `run_id = ANY($1) AND state='pending' AND kind='normal' ORDER BY id FOR UPDATE`, runIDs)
+	if err != nil {
+		return err
+	}
+	advanced := map[int64]struct{}{}
+	for _, j := range jobs {
+		if j.ActionKey == nil || workflow.SecretsNeedRepair(j.Spec) || !j.Spec.Cache || j.Effects || j.ForceExecute {
+			continue
+		}
+		done, err := e.reusePending(ctx, tx, j)
+		if err != nil {
+			return err
+		}
+		if done && j.State == store.JobSucceeded {
+			advanced[j.RunID] = struct{}{}
+		}
+	}
+	for id := range advanced {
+		if err := e.AdvanceRun(ctx, tx, id); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func (e *Engine) reusePending(ctx context.Context, tx pgx.Tx, j *cistore.Job) (bool, error) {
+	var manifest string
+	var producer int64
+	err := tx.QueryRow(ctx, `UPDATE action_cache SET last_hit_at=now() WHERE action_key=$1 AND NOT suspect
+		RETURNING manifest_digest, producer_job_id`, *j.ActionKey).Scan(&manifest, &producer)
+	switch {
+	case err == nil:
+		var producerRun int64
+		if err := tx.QueryRow(ctx, `SELECT coalesce(run_id, 0) FROM jobs WHERE id=$1`, producer).Scan(&producerRun); err != nil {
+			return false, err
+		}
+		reason := fmt.Sprintf("命中缓存（来自 run #%d 的 job #%d）", producerRun, producer)
+		return true, e.succeedWith(ctx, tx, j, &manifest, producer, reason)
+	case !errors.Is(err, pgx.ErrNoRows):
+		return false, err
+	}
+	other, err := followTarget(ctx, tx, *j.ActionKey, j.ID)
+	if err != nil || other == 0 {
+		return false, err
+	}
+	reason := fmt.Sprintf("等待 action key 相同的 job #%d", other)
+	if _, err := tx.Exec(ctx, `UPDATE jobs SET state=$4, follows_job_id=$2, reason=$3, queued_at=NULL WHERE id=$1`,
+		j.ID, other, reason, store.JobWaiting); err != nil {
+		return false, err
+	}
+	j.State, j.Follows, j.Reason = store.JobWaiting, &other, &reason
+	return true, cicheck.EnqueueJob(ctx, e.outbox, tx, j)
 }
 
 // LockActionKeyRefresh 按加锁顺序锁住这次重算 action key 要推进的 run：当前 run，以及跟随其中 job 的 run。

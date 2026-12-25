@@ -25,6 +25,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/upload"
+	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
 const (
@@ -115,7 +116,14 @@ func (w *Worker) Run(ctx context.Context) {
 
 // publishOnce 领取一个待发布（或中断后需要继续）的发布 job 并执行，返回是否做了事。
 func (w *Worker) publishOnce(ctx context.Context) bool {
-	j, handled, err := w.claimPublishJob(ctx)
+	skip, err := w.repairPendingPublish(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			w.log.Error("重新收集发布任务的 secret 引用", "err", err)
+		}
+		return false
+	}
+	j, handled, err := w.claimPublishJob(ctx, skip)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Error("领取发布 job", "err", err)
@@ -128,6 +136,10 @@ func (w *Worker) publishOnce(ctx context.Context) bool {
 	if j == nil {
 		return handled
 	}
+	return w.runClaimedPublish(ctx, j)
+}
+
+func (w *Worker) runClaimedPublish(ctx context.Context, j *cistore.Job) bool {
 	plog := &publishLog{w: w, id: logstore.PublishLogID(j.ID)}
 	plog.printf("开始发布（job #%d）", j.ID)
 	perr := w.publishJob(ctx, j, plog)
@@ -152,18 +164,58 @@ func (w *Worker) publishOnce(ctx context.Context) bool {
 	return true
 }
 
+func (w *Worker) repairPendingPublish(ctx context.Context) ([]int64, error) {
+	if w.repairJob == nil {
+		return nil, nil
+	}
+	ids, err := store.QueryIDs(ctx, w.db, `SELECT id FROM jobs WHERE kind='publish' AND state='pending' ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	var skip []int64
+	for _, id := range ids {
+		job, err := cistore.GetJob(ctx, w.db, id, false)
+		if err != nil {
+			return nil, err
+		}
+		if !workflow.SecretsNeedRepair(job.Spec) {
+			continue
+		}
+		if err := w.repairJob(ctx, id); err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			w.log.Error("重新收集发布任务的 secret 引用", "job", id, "err", err)
+		}
+		fresh, err := cistore.GetJob(ctx, w.db, id, false)
+		if err != nil {
+			return nil, err
+		}
+		if workflow.SecretsNeedRepair(fresh.Spec) {
+			skip = append(skip, id)
+			if _, err := w.db.Exec(ctx, `UPDATE jobs SET last_skip_reason=$2 WHERE id=$1 AND state='pending'`, id, "旧任务的 secret 引用尚未重新收集"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return skip, nil
+}
+
 // claimablePublish 是可以领取的发布 job：pending 的，以及 running 但没有执行标记（或标记已过期）的。
 const claimablePublish = `kind='publish' AND (state='pending' OR (state='running' AND (lease_expires_at IS NULL OR lease_expires_at < now())))`
 
 // claimPublishJob 领取一个发布 job：pending 的置为 running，并标记为正在由本进程执行；
 // running 的（中断后没有标记，或者标记已过期，见 publishClaimTTL）继续执行。
 // 返回 nil 表示没有需要执行的 job；handled 表示改变了某个 job 的状态（包括直接取消了已请求取消的 job）。
-func (w *Worker) claimPublishJob(ctx context.Context) (j *cistore.Job, handled bool, err error) {
+func (w *Worker) claimPublishJob(ctx context.Context, skip []int64) (j *cistore.Job, handled bool, err error) {
+	if skip == nil {
+		skip = []int64{}
+	}
 	err = w.db.Tx(ctx, func(tx pgx.Tx) error {
 		j, handled = nil, false
 		// 先不加锁选出候选，按加锁顺序锁住它的 run（取消时要推进 run）后再锁 job 并复查条件（cistore.LockRuns）。
 		// 发布 worker 每个进程只有一个，不需要 SKIP LOCKED 分配候选。
-		ids, err := store.QueryIDs(ctx, tx, `SELECT id FROM jobs WHERE `+claimablePublish+` ORDER BY state DESC, `+cistore.QueueOrderSQL+` LIMIT 1`)
+		ids, err := store.QueryIDs(ctx, tx, `SELECT id FROM jobs WHERE `+claimablePublish+` AND NOT (id = ANY($1)) ORDER BY state DESC, `+cistore.QueueOrderSQL+` LIMIT 1`, skip)
 		if err != nil || len(ids) == 0 {
 			return err
 		}

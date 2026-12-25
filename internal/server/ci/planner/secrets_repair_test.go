@@ -744,3 +744,118 @@ jobs:
 		t.Fatalf("迁移旧行名单被改写：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
 	}
 }
+
+func TestRepairBlockedLeaderDoesNotStallNewRun(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'LABEL', 'web')`, e.repo.ID)
+	sha := e.commit(map[string]string{wf("blocked.yml"): `on: push
+jobs:
+  build:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - run: echo hi
+  check:
+    needs: [build]
+    runs-on: linux/arm64
+    env:
+      TOKEN: ${{ secrets.PROD }}
+      LABEL: ${{ vars.LABEL }}
+    steps:
+      - run: test "$TOKEN" = configured
+`})
+	old := e.planOne(e.pushReq("refs/heads/main", sha))
+	check := e.jobs(old.ID, 0)["check"]
+	check.Spec.SecretRefs = ""
+	if len(check.Spec.Secrets) == 0 {
+		check.Spec.Secrets = []string{"PROD"}
+	}
+	e.exec(`UPDATE jobs SET spec=$2, action_key=NULL, vars_read_at=NULL WHERE id=$1`, check.ID, store.MustJSON(check.Spec))
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "LABEL", "value": "web",
+	}))
+	build := e.jobs(old.ID, 0)["build"]
+	e.exec(`UPDATE jobs SET state='succeeded', result_manifest=$2, finished_at=now(), follows_job_id=NULL WHERE id=$1`, build.ID, testManifest)
+	if err := e.db.Tx(e.ctx, func(tx pgx.Tx) error { return e.eng.AdvanceRun(e.ctx, tx, old.ID) }); err != nil {
+		t.Fatal(err)
+	}
+	check = e.jobs(old.ID, 0)["check"]
+	if check.State != store.JobPending || !workflow.SecretsNeedRepair(check.Spec) {
+		t.Fatalf("旧任务 state=%s repair=%v", check.State, workflow.SecretsNeedRepair(check.Spec))
+	}
+	if err := e.p.RepairJobSecrets(e.ctx, check.ID); err == nil {
+		t.Fatal("配置历史应阻止旧任务写回名单")
+	}
+	next := e.planOne(e.pushReq("refs/heads/other", sha))
+	build2 := e.jobs(next.ID, 0)["build"]
+	e.exec(`UPDATE jobs SET state='succeeded', result_manifest=$2, finished_at=now(), follows_job_id=NULL WHERE id=$1`, build2.ID, testManifest)
+	if err := e.db.Tx(e.ctx, func(tx pgx.Tx) error { return e.eng.AdvanceRun(e.ctx, tx, next.ID) }); err != nil {
+		t.Fatal(err)
+	}
+	fresh := e.jobs(next.ID, 0)["check"]
+	check = e.jobs(old.ID, 0)["check"]
+	if fresh.Follows != nil && *fresh.Follows == check.ID {
+		t.Fatalf("新任务跟随了未修复的旧任务：state=%s", fresh.State)
+	}
+	if fresh.State != store.JobPending {
+		t.Fatalf("新任务应独立进入 pending，实际 state=%s follows=%v", fresh.State, fresh.Follows)
+	}
+}
+
+func TestRepairSameKeyKeepsOnePending(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha := e.commit(map[string]string{wf("same.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    env:
+      TOKEN: ${{ secrets.PROD }}
+    steps:
+      - run: echo "$TOKEN"
+`})
+	first := e.planOne(e.pushReq("refs/heads/main", sha))
+	second := e.planOne(e.pushReq("refs/heads/other", sha))
+	leader := e.jobs(first.ID, 0)["check"]
+	follower := e.jobs(second.ID, 0)["check"]
+	if leader.State != store.JobPending || follower.Follows == nil || *follower.Follows != leader.ID {
+		t.Fatalf("修复前 leader=%s follower=%s follows=%v", leader.State, follower.State, follower.Follows)
+	}
+	oldKey := "legacy-shared-key"
+	for _, item := range []*cistore.Job{leader, follower} {
+		item.Spec.SecretRefs = ""
+		if len(item.Spec.Secrets) == 0 {
+			item.Spec.Secrets = []string{"PROD"}
+		}
+		e.exec(`UPDATE jobs SET spec=$2, action_key=$3, vars_read_at=NULL WHERE id=$1`, item.ID, store.MustJSON(item.Spec), oldKey)
+	}
+	e.exec(`UPDATE jobs SET state='waiting', follows_job_id=$2 WHERE id=$1`, follower.ID, leader.ID)
+	if err := e.p.RepairOpenSecrets(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	leader = e.jobs(first.ID, 0)["check"]
+	follower = e.jobs(second.ID, 0)["check"]
+	if leader.Spec.SecretRefs != workflow.SecretRefsEffective || follower.Spec.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("修复后 refs = %q / %q", leader.Spec.SecretRefs, follower.Spec.SecretRefs)
+	}
+	if leader.ActionKey == nil || follower.ActionKey == nil || *leader.ActionKey != *follower.ActionKey {
+		t.Fatalf("修复后 key 不同：%v / %v", leader.ActionKey, follower.ActionKey)
+	}
+	pending := 0
+	for _, job := range []*cistore.Job{leader, follower} {
+		if job.State == store.JobPending {
+			pending++
+		}
+	}
+	if pending != 1 {
+		t.Fatalf("同 key 修复后应只留一个 pending：states=%s/%s follows=%v/%v", leader.State, follower.State, leader.Follows, follower.Follows)
+	}
+	waiting := leader
+	if follower.State == store.JobWaiting {
+		waiting = follower
+	}
+	if waiting.State != store.JobWaiting || waiting.Follows == nil {
+		t.Fatalf("另一个任务应继续跟随：states=%s/%s follows=%v/%v", leader.State, follower.State, leader.Follows, follower.Follows)
+	}
+}

@@ -14,7 +14,7 @@ Status: implemented
 
 旧 Spec 的名称若已不在生效定义中则丢掉。仍以占位符出现时，按原 workflow 和当前变量重新展开。env、steps、signing、release 须与已保存 Spec 一致，比较不含行列号。从读取变量起，用到的变量或 environment 有过变更则不写回，展开后再核对一次。被 job 覆盖的 workflow 变量不算用到。缺少读取时间时，相关配置有过变更就不写回。已开始执行的 job 不改名单。对不上时保持待修复；领取和预留跳过这些 job。重新收集有时限，一个 job 失败不挡住其他 job。
 
-action key 计入排序后的生效 secret 名称，版本为 2。写回后只重算尚未开始执行的 job，并取消 key 不再相同的跟随，包括其他 run。已领取的 attempt 保持原 key，完成时按它写缓存。沿用结果前核对双方 key 和名单。secret 的值不计入。
+action key 计入排序后的生效 secret 名称，版本为 2。写回后只重算尚未开始执行的 job，并取消 key 不再相同的跟随，包括其他 run。已领取的 attempt 保持原 key，完成时按它写缓存。沿用结果前核对双方 key 和名单。名单尚未修复的 job 不作为跟随对象。写回后，尚未领取的 pending job 再做缓存和跟随判定。发布 job 在进入 running 之前重新收集旧名单；收集失败时保持 pending，其他发布 job 仍可领取。secret 的值不计入。
 
 ## Alternatives considered
 
@@ -33,6 +33,9 @@ action key 计入排序后的生效 secret 名称，版本为 2。写回后只�
 - **执行中的 job 也重算 key。** 落选：旧 attempt 的结果会写到新 key 下。
 - **跟随者在对方成功后直接沿用结果。** 落选：其他 run 可能拿到名单不同的结果。
 - **缺少读取时间时回退到入库时间。** 落选：入库前的变更会被漏掉。
+- **未修复的 pending job 仍可被跟随。** 落选：调度会跳过它，跟随者会一直等待。
+- **修复后只推进 waiting 的 job。** 落选：被拆开的同 key 任务会同时排队。
+- **发布领取后再修复名单。** 落选：执行中的 job 不再改名单，修复直接返回。
 
 ## Consequences
 
