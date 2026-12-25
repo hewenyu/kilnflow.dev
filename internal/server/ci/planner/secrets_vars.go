@@ -193,7 +193,7 @@ func (c *varCollector) add(ss ...string) {
 		return
 	}
 	for _, s := range ss {
-		refs, err := expr.StringRefs(s)
+		refs, err := expr.StringRefsLive(s)
 		if err != nil {
 			c.all = true
 			return

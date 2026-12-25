@@ -103,3 +103,36 @@ func TestStringRefsCases(t *testing.T) {
 		})
 	}
 }
+
+func TestStringRefsLiveSkipsConstantShortCircuit(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want []string
+	}{
+		{"真值常量跳过右侧", "${{ 'stable' || vars.UNUSED }}", nil},
+		{"假值常量读取右侧", "${{ '' || vars.ENABLE }}", []string{"vars.ENABLE"}},
+		{"&& 假值跳过右侧", "${{ false && vars.UNUSED }}", nil},
+		{"&& 真值读取右侧", "${{ true && vars.ENABLE }}", []string{"vars.ENABLE"}},
+		{"左侧非常量两侧都算", "${{ vars.FLAG || vars.UNUSED }}", []string{"vars.FLAG", "vars.UNUSED"}},
+		{"常量表达式决定短路", "${{ ('a' == 'a') || vars.UNUSED }}", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := StringRefsLive(c.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("StringRefsLive(%q) = %q，期望 %q", c.src, got, c.want)
+			}
+		})
+	}
+	refs, err := StringRefs("${{ 'stable' || vars.UNUSED }}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(refs, []string{"vars.UNUSED"}) {
+		t.Fatalf("StringRefs 仍应列出写在表达式里的引用：%q", refs)
+	}
+}

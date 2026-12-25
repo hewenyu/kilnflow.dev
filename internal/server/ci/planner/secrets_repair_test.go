@@ -1110,6 +1110,100 @@ jobs:
 	}
 }
 
+func TestRepairStageBIgnoresShortCircuitVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("prod", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "environment.upsert", "scope": testOwner, "name": "prod",
+	}))
+	sha := e.commit(map[string]string{wf("rel-short.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: linux/arm64
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    environment: prod
+    env:
+      CHANNEL: ${{ 'stable' || vars.UNUSED }}
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	job := e.jobs(run.ID, 0)["publish"]
+	if job.Spec.Env["CHANNEL"] != "stable" {
+		t.Fatalf("展开 CHANNEL=%q", job.Spec.Env["CHANNEL"])
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL, state='running', started_at=now() WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at) VALUES ($1,$2,$3,'tester/demo','v1.0.0', now())`, job.ID, run.ID, e.repo.ID)
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["publish"].Spec
+	if !slices.Equal(got.Secrets, []string{"SITE"}) || got.SecretRefs != workflow.SecretRefsEffective || got.Env["CHANNEL"] != "stable" {
+		t.Fatalf("短路未读取的变量挡住了写回：secrets=%v refs=%q env=%v", got.Secrets, got.SecretRefs, got.Env)
+	}
+}
+
+func TestRepairRefusesEvaluatedShortCircuitVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("prod", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "environment.upsert", "scope": testOwner, "name": "prod",
+	}))
+	sha := e.commit(map[string]string{wf("rel-live.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: linux/arm64
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    environment: prod
+    env:
+      CHANNEL: ${{ '' || vars.ENABLE }}
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	job := e.jobs(run.ID, 0)["publish"]
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL, state='running', started_at=now() WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("短路右侧真正读到的变量没有阻止写回")
+	}
+	got := e.jobs(run.ID, 0)["publish"].Spec
+	if got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("读到变量的旧名单被改写：refs=%q", got.SecretRefs)
+	}
+}
+
 func TestRepairRefusesMissingReadAtWhenVarsUsed(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
