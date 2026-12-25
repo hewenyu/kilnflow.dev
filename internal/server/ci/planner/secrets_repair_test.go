@@ -1159,6 +1159,125 @@ jobs:
 	}
 }
 
+func TestRepairStageBIgnoresChainedShortCircuitVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("prod", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "environment.upsert", "scope": testOwner, "name": "prod",
+	}))
+	sha := e.commit(map[string]string{wf("rel-chain.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: linux/arm64
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    environment: prod
+    env:
+      CHANNEL: ${{ 'stable' || vars.UNUSED || vars.OTHER }}
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	job := e.jobs(run.ID, 0)["publish"]
+	if job.Spec.Env["CHANNEL"] != "stable" {
+		t.Fatalf("展开 CHANNEL=%q", job.Spec.Env["CHANNEL"])
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL, state='running', started_at=now() WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at) VALUES ($1,$2,$3,'tester/demo','v1.0.0', now())`, job.ID, run.ID, e.repo.ID)
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["publish"].Spec
+	if !slices.Equal(got.Secrets, []string{"SITE"}) || got.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("连续短路未读取的变量挡住了写回：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairIgnoresNeverRunStepVars(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha := e.commit(map[string]string{wf("skip.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+      - if: false
+        run: echo skip
+        env:
+          UNUSED: ${{ vars.UNUSED }}
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	if len(job.Spec.Steps) != 1 || !slices.Equal(job.Spec.Secrets, []string{"PROD"}) {
+		t.Fatalf("展开 steps=%d secrets=%v", len(job.Spec.Steps), job.Spec.Secrets)
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": testOwner, "name": "UNUSED", "value": "x",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("固定跳过的步骤挡住了写回：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairRefusesConditionalStepVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'FLAG', 'yes')`, e.repo.ID)
+	sha := e.commit(map[string]string{wf("cond.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+      - if: vars.FLAG == 'yes'
+        run: echo maybe
+        env:
+          LABEL: ${{ vars.LABEL }}
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "FLAG", "value": "no",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("条件会读到的变量没有阻止写回")
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("条件变量变化后名单被改写：refs=%q", got.SecretRefs)
+	}
+}
+
 func TestRepairRefusesEvaluatedShortCircuitVar(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

@@ -77,8 +77,11 @@ func (c *varCollector) job(j *workflow.Job) {
 	}
 	c.add(j.Repositories...)
 	for _, st := range j.Steps {
-		c.add(st.ID, st.Name, st.Run, st.Shell, st.WorkingDirectory)
 		c.cond(st.If)
+		if stepNeverRuns(st.If) {
+			continue
+		}
+		c.add(st.ID, st.Name, st.Run, st.Shell, st.WorkingDirectory)
 		c.ordered(st.Env)
 	}
 	c.signing(j.Signing)
@@ -174,6 +177,11 @@ func (c *varCollector) any(v any) {
 
 func (c *varCollector) ordered(m *workflow.OrderedMap) {
 	m.Each(func(_, v string) { c.add(v) })
+}
+
+func stepNeverRuns(cond string) bool {
+	value, known := expr.ConstantCondition(cond)
+	return known && !value
 }
 
 func (c *varCollector) cond(s string) {

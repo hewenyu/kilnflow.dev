@@ -116,6 +116,8 @@ func TestStringRefsLiveSkipsConstantShortCircuit(t *testing.T) {
 		{"&& 真值读取右侧", "${{ true && vars.ENABLE }}", []string{"vars.ENABLE"}},
 		{"左侧非常量两侧都算", "${{ vars.FLAG || vars.UNUSED }}", []string{"vars.FLAG", "vars.UNUSED"}},
 		{"常量表达式决定短路", "${{ ('a' == 'a') || vars.UNUSED }}", nil},
+		{"连续短路跳过后续变量", "${{ 'stable' || vars.UNUSED || vars.OTHER }}", nil},
+		{"嵌套短路跳过后续变量", "${{ ('stable' || vars.UNUSED) || vars.OTHER }}", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
