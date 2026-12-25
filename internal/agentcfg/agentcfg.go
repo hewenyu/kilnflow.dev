@@ -29,6 +29,8 @@ const (
 	ConfigPath = Dir + "/config.yml"
 	// DefaultReviewInstructions 是审计说明的默认路径（可选）。
 	DefaultReviewInstructions = Dir + "/review.md"
+	// DefaultCloudReviewInstructions 是 Codex Cloud 审计说明的默认路径（可选，存在时优先于 review.md）。
+	DefaultCloudReviewInstructions = Dir + "/review-cloud.md"
 	// DefaultDevelopmentInstructions 是开发说明的默认路径（可选，PLAN #26.7）。
 	DefaultDevelopmentInstructions = Dir + "/development.md"
 )
@@ -187,18 +189,81 @@ type Publish struct {
 	ReviewComments *bool `yaml:"review_comments"`
 }
 
+// 审计调度触发模式（review.scheduling.trigger）。
+const (
+	TriggerAfterFastCI = "after_fast_ci"
+	TriggerAfterFullCI = "after_full_ci"
+	TriggerParallel    = "parallel"
+)
+
+// 模型策略校验模式（review.execution.model_verification）。
+const (
+	ModelVerifyWarn    = "warn"
+	ModelVerifyEnforce = "enforce"
+)
+
+// 思考强度、服务等级与执行模式。
+const (
+	EffortLow      = "low"
+	EffortMedium   = "medium"
+	EffortHigh     = "high"
+	EffortXHigh    = "xhigh"
+	EffortMax      = "max"
+	EffortUltra    = "ultra"
+	TierStandard   = "standard"
+	TierFast       = "fast"
+	ExecStandard   = "standard"
+	ExecPersistent = "persistent"
+)
+
+// 云审计调度与租约默认值及上下限。
+const (
+	DefaultDebounceSeconds = 45
+	MaxDebounceSeconds     = 3600
+	DefaultBindTimeout     = 5 * time.Minute
+	minBindTimeout         = 30 * time.Second
+	maxBindTimeout         = 30 * time.Minute
+	DefaultResultGrace     = 10 * time.Minute
+	minResultGrace         = time.Minute
+	maxResultGrace         = time.Hour
+	DefaultLostRetries     = 2
+	maxLostRetries         = 5
+)
+
+// ReviewScheduling 是可选的云审计调度策略。
+type ReviewScheduling struct {
+	Trigger         string   `yaml:"trigger"`
+	FastChecks      []string `yaml:"fast_checks"`
+	DebounceSeconds *int     `yaml:"debounce_seconds"`
+}
+
+// ReviewExecution 是可选的云审计模型与执行策略。
+type ReviewExecution struct {
+	Model             string `yaml:"model"`
+	ReasoningEffort   string `yaml:"reasoning_effort"`
+	ServiceTier       string `yaml:"service_tier"`
+	ExecutionMode     string `yaml:"execution_mode"`
+	ModelVerification string `yaml:"model_verification"`
+}
+
 // Review 是审计的配置。
 type Review struct {
 	Enabled *bool `yaml:"enabled"`
 	// Agent 是审计可以使用的 Agent（按优先级，PLAN #33.7）：写一个或一个列表。审计这个工作项的 PR 时选第一个
 	// 没有开发过它的 Agent（dev_agents）；不写时沿用顶层的 agent（一期写法），都不写为 codex。解析后总是填好、去重。
-	Agent             AgentList  `yaml:"agent"`
-	Instructions      string     `yaml:"instructions"`
-	MaxConcurrency    int        `yaml:"max_concurrency"`
-	RequiredPlatforms []Platform `yaml:"required_platforms"`
-	Triggers          Triggers   `yaml:"triggers"`
-	Timeout           string     `yaml:"timeout"`
-	Publish           Publish    `yaml:"publish"`
+	Agent             AgentList         `yaml:"agent"`
+	Instructions      string            `yaml:"instructions"`
+	CloudInstructions string            `yaml:"cloud_instructions"`
+	MaxConcurrency    int               `yaml:"max_concurrency"`
+	RequiredPlatforms []Platform        `yaml:"required_platforms"`
+	Triggers          Triggers          `yaml:"triggers"`
+	Timeout           string            `yaml:"timeout"`
+	BindTimeout       string            `yaml:"bind_timeout"`
+	ResultGrace       string            `yaml:"result_grace"`
+	LostRetries       *int              `yaml:"lost_retries"`
+	Scheduling        *ReviewScheduling `yaml:"scheduling"`
+	Execution         *ReviewExecution  `yaml:"execution"`
+	Publish           Publish           `yaml:"publish"`
 }
 
 // Requirements 是开发与审计共用的需求。
@@ -335,6 +400,56 @@ func (c *Config) ReviewTimeout() time.Duration {
 	return d
 }
 
+// ReviewBindTimeout 返回云审计会话绑定超时。
+func (c *Config) ReviewBindTimeout() time.Duration {
+	if c.Review.BindTimeout == "" {
+		return DefaultBindTimeout
+	}
+	d, _ := time.ParseDuration(c.Review.BindTimeout)
+	return d
+}
+
+// ReviewResultGrace 返回云审计结果接收宽限期。
+func (c *Config) ReviewResultGrace() time.Duration {
+	if c.Review.ResultGrace == "" {
+		return DefaultResultGrace
+	}
+	d, _ := time.ParseDuration(c.Review.ResultGrace)
+	return d
+}
+
+// ReviewLostRetries 返回云审计绑定失联自动重排次数上限。
+func (c *Config) ReviewLostRetries() int {
+	if c.Review.LostRetries == nil {
+		return DefaultLostRetries
+	}
+	return *c.Review.LostRetries
+}
+
+// ReviewTriggerMode 返回云审计触发模式（默认 after_fast_ci）。
+func (c *Config) ReviewTriggerMode() string {
+	if c.Review.Scheduling == nil || c.Review.Scheduling.Trigger == "" {
+		return TriggerAfterFastCI
+	}
+	return c.Review.Scheduling.Trigger
+}
+
+// ReviewDebounceSeconds 返回云审计防抖窗口秒数（默认 45）。
+func (c *Config) ReviewDebounceSeconds() int {
+	if c.Review.Scheduling == nil || c.Review.Scheduling.DebounceSeconds == nil {
+		return DefaultDebounceSeconds
+	}
+	return *c.Review.Scheduling.DebounceSeconds
+}
+
+// ReviewFastChecks 返回云审计声明的快速检查列表（去重副本）。
+func (c *Config) ReviewFastChecks() []string {
+	if c.Review.Scheduling == nil || len(c.Review.Scheduling.FastChecks) == 0 {
+		return nil
+	}
+	return slices.Clone(c.Review.Scheduling.FastChecks)
+}
+
 // DevelopmentEnabled 判断是否启用开发（写了 development 段、没有关闭，顶层也没有关闭）。
 func (c *Config) DevelopmentEnabled() bool {
 	return boolOr(c.Enabled, true) && c.Development != nil && boolOr(c.Development.Enabled, true)
@@ -387,6 +502,14 @@ func (c *Config) InstructionsPath() string {
 		return strings.TrimPrefix(c.Review.Instructions, "./")
 	}
 	return DefaultReviewInstructions
+}
+
+// CloudInstructionsPath 返回 Codex Cloud 审计说明的路径（仓库相对路径）。
+func (c *Config) CloudInstructionsPath() string {
+	if c.Review.CloudInstructions != "" {
+		return strings.TrimPrefix(c.Review.CloudInstructions, "./")
+	}
+	return DefaultCloudReviewInstructions
 }
 
 // Services 返回需要的标准测试服务（已排序、去重）。
@@ -496,6 +619,12 @@ func (c *Config) validate() error {
 	if err := checkRelPath("review.instructions", r.Instructions); err != nil {
 		return err
 	}
+	if err := checkRelPath("review.cloud_instructions", r.CloudInstructions); err != nil {
+		return err
+	}
+	if err := c.validateReviewCloud(); err != nil {
+		return err
+	}
 	if err := c.validateDevelopment(); err != nil {
 		return err
 	}
@@ -601,6 +730,93 @@ func (c *Config) validateAgents() error {
 		}
 	}
 	c.Review.Agent = out
+	return nil
+}
+
+func (c *Config) validateReviewCloud() error {
+	r := &c.Review
+	if r.BindTimeout != "" {
+		d, err := time.ParseDuration(r.BindTimeout)
+		if err != nil {
+			return fmt.Errorf("review.bind_timeout %q 无效：%w", r.BindTimeout, err)
+		}
+		if d < minBindTimeout || d > maxBindTimeout {
+			return fmt.Errorf("review.bind_timeout 必须在 %s 到 %s 之间", minBindTimeout, maxBindTimeout)
+		}
+	}
+	if r.ResultGrace != "" {
+		d, err := time.ParseDuration(r.ResultGrace)
+		if err != nil {
+			return fmt.Errorf("review.result_grace %q 无效：%w", r.ResultGrace, err)
+		}
+		if d < minResultGrace || d > maxResultGrace {
+			return fmt.Errorf("review.result_grace 必须在 %s 到 %s 之间", minResultGrace, maxResultGrace)
+		}
+	}
+	if r.LostRetries != nil && (*r.LostRetries < 0 || *r.LostRetries > maxLostRetries) {
+		return fmt.Errorf("review.lost_retries 必须在 0 到 %d 之间", maxLostRetries)
+	}
+	if s := r.Scheduling; s != nil {
+		if err := validateReviewScheduling(s); err != nil {
+			return err
+		}
+	}
+	if e := r.Execution; e != nil {
+		if err := validateReviewExecution(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateReviewScheduling(s *ReviewScheduling) error {
+	switch s.Trigger {
+	case "", TriggerAfterFastCI, TriggerAfterFullCI, TriggerParallel:
+	default:
+		return fmt.Errorf("review.scheduling.trigger %q 无效（只支持 %s、%s、%s）",
+			s.Trigger, TriggerAfterFastCI, TriggerAfterFullCI, TriggerParallel)
+	}
+	if s.DebounceSeconds != nil && (*s.DebounceSeconds < 0 || *s.DebounceSeconds > MaxDebounceSeconds) {
+		return fmt.Errorf("review.scheduling.debounce_seconds 必须在 0 到 %d 之间", MaxDebounceSeconds)
+	}
+	out := make([]string, 0, len(s.FastChecks))
+	for _, check := range s.FastChecks {
+		name := strings.TrimSpace(check)
+		if name == "" {
+			return errors.New("review.scheduling.fast_checks 不能包含空字符串")
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	s.FastChecks = out
+	return nil
+}
+
+func validateReviewExecution(e *ReviewExecution) error {
+	if e.Model != "" && strings.TrimSpace(e.Model) == "" {
+		return errors.New("review.execution.model 不能为空白")
+	}
+	switch e.ReasoningEffort {
+	case "", EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax, EffortUltra:
+	default:
+		return fmt.Errorf("review.execution.reasoning_effort %q 无效", e.ReasoningEffort)
+	}
+	switch e.ServiceTier {
+	case "", TierStandard, TierFast:
+	default:
+		return fmt.Errorf("review.execution.service_tier %q 无效（只支持 %s、%s）", e.ServiceTier, TierStandard, TierFast)
+	}
+	switch e.ExecutionMode {
+	case "", ExecStandard, ExecPersistent:
+	default:
+		return fmt.Errorf("review.execution.execution_mode %q 无效（只支持 %s、%s）", e.ExecutionMode, ExecStandard, ExecPersistent)
+	}
+	switch e.ModelVerification {
+	case "", ModelVerifyWarn, ModelVerifyEnforce:
+	default:
+		return fmt.Errorf("review.execution.model_verification %q 无效（只支持 %s、%s）", e.ModelVerification, ModelVerifyWarn, ModelVerifyEnforce)
+	}
 	return nil
 }
 

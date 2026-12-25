@@ -71,13 +71,13 @@
 |-----|-----|-----|
 | **共用（无领域判断）** | `internal/server/{auth,runnerauth,upgradectl,logstore,notify,outbox,store,repodir,checkrun,gitread,gitcred,runnerprogress}`、`internal/runnerkit`、`internal/upgrade` | `installations`、`repos`、`ref_heads`、`events`、`outbox`、`runners`、`enrollment_tokens`、`auth_nonces`、`runner_upgrade_requests`、`environments`、`variables`、`secrets`、`config_versions`、`npm_accounts`、`admin_binding`、`audit_log`、`kv`、`blobs` |
 | **CI 领域** | `internal/server/ci/{cistore,cicheck,planner,engine,scheduler,runnerapi,publish,retention}`、`internal/{workflow,expr,actionkey,runner}`、`cmd/kiln-runner` | `ci_runners`、`runner_cache_purges`、`runs`、`run_reruns`、`jobs`、`attempts`、`action_cache`、`releases`、`release_targets`、`image_publishes` |
-| **AI 领域** | `internal/server/ai/...`（核心、`aispec`、`aiprompt`、`review`、`aidev`）、`internal/{agentcfg,aireport,devreport}`、`kiln-orca/`（TS） | `ai_runners`、`ai_runner_agents`、`ai_requests`、`ai_review_requests`、`ai_dev_requests`、`ai_tasks`、`ai_attempts`、`ai_reviews`、`dev_work_items`、`dev_work_item_issues`、`dev_issue_skips`、`dev_pool`、`dev_offers`、`dev_pull_origins`、`dev_pull_origin_checks`、`dev_reports`、`dev_comments`、`dev_branches`、`ai_repo_state` |
+| **AI 领域** | `internal/server/ai/...`（核心、`aispec`、`aiprompt`、`review`、`aidev`、`cloudreview`）、`internal/{agentcfg,aireport,devreport}`、`kiln-orca/`（TS） | `ai_runners`、`ai_runner_agents`、`ai_requests`、`ai_review_requests`、`ai_dev_requests`、`ai_tasks`、`ai_attempts`、`ai_reviews`、`dev_work_items`、`dev_work_item_issues`、`dev_issue_skips`、`dev_pool`、`dev_offers`、`dev_pull_origins`、`dev_pull_origin_checks`、`dev_reports`、`dev_comments`、`dev_branches`、`ai_repo_state`、`ai_mcp_*`、`ai_cloud_*` |
 | **合并领域** | `internal/server/{mergequeue,autotag,mqevents}`、`internal/mergecfg` | `merge_queue`、`merge_auto_candidates`、`auto_tags`、`auto_tag_candidates`、`pr_plans` |
 | **组装与展示** | `internal/server`、`ingest`、`admin`、`web`、`cmd/kiln`、`cmd/kiln-server` | 允许跨领域接线与展示 |
 
 **强依赖约束（`internal/archtest`** **自动验证）**：
 
-1. CI 不依赖 AI，AI 不依赖 CI（含传递依赖）；共用包与通用库（`github`/`forge`/`cas`/`toolchain`/`toolchainctl`/`npm`/`oci`/`upload` 等）不依赖任何领域；
+1. CI 不依赖 AI，AI 不依赖 CI（含传递依赖）；共用包与通用库（`github`/`forge`/`cas`/`mcp`/`toolchain`/`toolchainctl`/`npm`/`oci`/`upload` 等）不依赖任何领域；
 2. 合并领域只依赖共用包与下列接口；AI 领域禁止依赖任何终端驱动（`TestAINoTerminal`）；CI 调度核心 `ci/scheduler` 禁止依赖任何 proto/Connect 协议包（`TestProtocolFree`）；
 3. 各包 SQL 只允许访问本领域与共用表；新增包、新迁移表必须先在 `internal/archtest` 归类。
 

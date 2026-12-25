@@ -101,6 +101,7 @@ var domains = map[string]domain{
 	"internal/gittest":    lib,
 	"internal/httpretry":  lib,
 	"internal/logging":    lib,
+	"internal/mcp":        lib,
 	"internal/npm":        lib,
 	"internal/oci":        lib,
 	"internal/pgtest":     lib,
@@ -412,6 +413,10 @@ var tables = map[string]domain{
 	"dev_comments": aiDom, "dev_issue_skips": aiDom, "dev_offers": aiDom, "dev_pool": aiDom, "dev_pull_origins": aiDom,
 	"dev_pull_origin_checks": aiDom,
 	"dev_reports":            aiDom, "dev_work_item_issues": aiDom, "dev_work_items": aiDom,
+	"ai_mcp_principals": aiDom, "ai_mcp_oauth_clients": aiDom, "ai_mcp_oauth_codes": aiDom,
+	"ai_mcp_tokens": aiDom, "ai_mcp_verified_callbacks": aiDom, "ai_mcp_subscriptions": aiDom,
+	"ai_mcp_deliveries": aiDom, "ai_cloud_tasks": aiDom, "ai_cloud_attempts": aiDom,
+	"ai_cloud_acquire_refs": aiDom, "ai_cloud_uploads": aiDom,
 	// 合并
 	"auto_tag_candidates": merge, "auto_tags": merge, "merge_auto_candidates": merge, "merge_queue": merge, "pr_plans": merge,
 }

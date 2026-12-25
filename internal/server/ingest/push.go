@@ -199,6 +199,9 @@ func (i *Ingester) pullClosed(ctx context.Context, repo *store.Repo, number int,
 			return "", err
 		}
 	}
+	if i.cloudReview != nil {
+		i.cloudReview.ObservePullRequest(ctx, repo, number, headRef, "", "", "", true)
+	}
 	msg := fmt.Sprintf("PR 已关闭，取消 %d 个 run", len(ids))
 	if reviews > 0 {
 		msg += fmt.Sprintf("、%d 个 AI 审计请求", reviews)
@@ -326,6 +329,9 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 	n, err := i.planEvent(ctx, ev)
 	if err != nil {
 		return "", err
+	}
+	if i.cloudReview != nil {
+		i.cloudReview.ObservePullRequest(ctx, repo, pr.Number, pr.Head.Ref, pr.Head.SHA, pr.Base.Ref, pr.Base.SHA, false)
 	}
 	i.setRefHead(ctx, repo.ID, ref, pr.Head.SHA, pr.Head.SHA, pr.Base.Ref)
 	if err := i.notifyQueue(ctx, repo.ID, pr.Number); err != nil {

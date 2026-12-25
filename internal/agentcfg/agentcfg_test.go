@@ -394,3 +394,137 @@ func TestRepoConfig(t *testing.T) {
 		t.Fatalf("审计说明 %d 字节，超过 %d KiB", len(ins), MaxInstructionsSize>>10)
 	}
 }
+
+func TestReviewSchedulingAndExecution(t *testing.T) {
+	t.Parallel()
+	defaults, err := Parse([]byte("version: 1\nreview:\n  required_platforms:\n    - {os: linux, arch: amd64}\n"))
+	if err != nil {
+		t.Fatalf("Parse default: %v", err)
+	}
+	if got := defaults.ReviewTriggerMode(); got != TriggerAfterFastCI {
+		t.Errorf("ReviewTriggerMode = %q, want %q", got, TriggerAfterFastCI)
+	}
+	if got := defaults.ReviewDebounceSeconds(); got != DefaultDebounceSeconds {
+		t.Errorf("ReviewDebounceSeconds = %d, want %d", got, DefaultDebounceSeconds)
+	}
+	if got := defaults.ReviewBindTimeout(); got != DefaultBindTimeout {
+		t.Errorf("ReviewBindTimeout = %s, want %s", got, DefaultBindTimeout)
+	}
+	if got := defaults.ReviewResultGrace(); got != DefaultResultGrace {
+		t.Errorf("ReviewResultGrace = %s, want %s", got, DefaultResultGrace)
+	}
+	if got := defaults.ReviewLostRetries(); got != DefaultLostRetries {
+		t.Errorf("ReviewLostRetries = %d, want %d", got, DefaultLostRetries)
+	}
+
+	raw := `version: 1
+review:
+  required_platforms:
+    - {os: linux, arch: amd64}
+  bind_timeout: 3m
+  result_grace: 15m
+  lost_retries: 0
+  scheduling:
+    trigger: after_fast_ci
+    fast_checks: ["ci/lint", "ci/unit", "ci/lint"]
+    debounce_seconds: 0
+  execution:
+    model: GPT-6.3-Astra
+    reasoning_effort: xhigh
+    service_tier: fast
+    execution_mode: persistent
+    model_verification: enforce
+`
+	c, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse scheduling/execution: %v", err)
+	}
+	if got := c.ReviewTriggerMode(); got != TriggerAfterFastCI {
+		t.Errorf("trigger = %q", got)
+	}
+	if got := c.ReviewDebounceSeconds(); got != 0 {
+		t.Errorf("debounce = %d, want 0", got)
+	}
+	if got := c.ReviewFastChecks(); !slices.Equal(got, []string{"ci/lint", "ci/unit"}) {
+		t.Errorf("fast_checks = %v, want deduplicated [ci/lint ci/unit]", got)
+	}
+	if got := c.ReviewBindTimeout(); got != 3*time.Minute {
+		t.Errorf("bind_timeout = %s", got)
+	}
+	if got := c.ReviewResultGrace(); got != 15*time.Minute {
+		t.Errorf("result_grace = %s", got)
+	}
+	if got := c.ReviewLostRetries(); got != 0 {
+		t.Errorf("lost_retries = %d", got)
+	}
+	if c.Review.Execution == nil || c.Review.Execution.ReasoningEffort != EffortXHigh ||
+		c.Review.Execution.ServiceTier != TierFast || c.Review.Execution.ExecutionMode != ExecPersistent ||
+		c.Review.Execution.ModelVerification != ModelVerifyEnforce {
+		t.Errorf("unexpected execution config: %+v", c.Review.Execution)
+	}
+
+	for _, trig := range []string{TriggerAfterFastCI, TriggerAfterFullCI, TriggerParallel} {
+		cfg, err := Parse([]byte("version: 1\nreview:\n  required_platforms:\n    - {os: linux, arch: amd64}\n  scheduling:\n    trigger: " + trig + "\n    debounce_seconds: 3600\n"))
+		if err != nil {
+			t.Fatalf("trigger %s failed: %v", trig, err)
+		}
+		if cfg.ReviewTriggerMode() != trig || cfg.ReviewDebounceSeconds() != MaxDebounceSeconds {
+			t.Errorf("trigger=%q debounce=%d", cfg.ReviewTriggerMode(), cfg.ReviewDebounceSeconds())
+		}
+	}
+}
+
+func TestReviewSchedulingAndExecutionErrors(t *testing.T) {
+	t.Parallel()
+	const base = "version: 1\nreview:\n  required_platforms:\n    - {os: linux, arch: amd64}\n"
+	cases := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{"invalid trigger", base + "  scheduling:\n    trigger: on_merge\n", "trigger"},
+		{"empty fast_checks item", base + "  scheduling:\n    fast_checks: [\"  \"]\n", "fast_checks"},
+		{"negative debounce", base + "  scheduling:\n    debounce_seconds: -1\n", "debounce_seconds"},
+		{"debounce too large", base + "  scheduling:\n    debounce_seconds: 3601\n", "debounce_seconds"},
+		{"invalid reasoning_effort", base + "  execution:\n    reasoning_effort: turbo\n", "reasoning_effort"},
+		{"invalid service_tier", base + "  execution:\n    service_tier: priority\n", "service_tier"},
+		{"invalid execution_mode", base + "  execution:\n    execution_mode: background\n", "execution_mode"},
+		{"invalid model_verification", base + "  execution:\n    model_verification: skip\n", "model_verification"},
+		{"bind_timeout too short", base + "  bind_timeout: 10s\n", "bind_timeout"},
+		{"bind_timeout too long", base + "  bind_timeout: 31m\n", "bind_timeout"},
+		{"result_grace too short", base + "  result_grace: 30s\n", "result_grace"},
+		{"result_grace too long", base + "  result_grace: 61m\n", "result_grace"},
+		{"lost_retries negative", base + "  lost_retries: -1\n", "lost_retries"},
+		{"lost_retries too large", base + "  lost_retries: 6\n", "lost_retries"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse([]byte(tc.yaml))
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("%s: err = %v, want substring %q", tc.name, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestCloudInstructionsConfig(t *testing.T) {
+	t.Parallel()
+	base, err := Parse([]byte("version: 1\nreview:\n  required_platforms:\n    - {os: linux, arch: amd64}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := base.CloudInstructionsPath(); got != DefaultCloudReviewInstructions {
+		t.Fatalf("default CloudInstructionsPath = %q, want %q", got, DefaultCloudReviewInstructions)
+	}
+	custom, err := Parse([]byte("version: 1\nreview:\n  cloud_instructions: ./.kiln/agent/custom-cloud.md\n  required_platforms:\n    - {os: linux, arch: amd64}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := custom.CloudInstructionsPath(); got != ".kiln/agent/custom-cloud.md" {
+		t.Fatalf("custom CloudInstructionsPath = %q", got)
+	}
+	if _, err := Parse([]byte("version: 1\nreview:\n  cloud_instructions: ../outside.md\n  required_platforms:\n    - {os: linux, arch: amd64}\n")); err == nil || !strings.Contains(err.Error(), "review.cloud_instructions") {
+		t.Fatalf("expected path traversal rejection, got %v", err)
+	}
+}

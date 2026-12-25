@@ -116,6 +116,8 @@ const usage = `kiln-server [--env-file FILE]：Kiln 的控制面。配置来自�
   KILN_ADMINS / KILN_USERS     可选：可以用 GitHub 登录 Dashboard 的账号
   KILN_LEASE_TTL               可选：CI Runner 租约时长，默认 60s
   KILN_AI_LEASE_TTL            可选：AI 执行节点租约时长，默认 5m
+  KILN_AI_CLOUD_REVIEW         可选：开启 Dot / Codex Cloud MCP 审计演练端点（Milestone A，默认 false）
+  KILN_AI_CLOUD_DIRECT_UPLOAD  可选：开启演练端点的受限临时只写 PUT 直传试验（须同时开启上一项，默认 false）
   KILN_RECONCILE_INTERVAL      可选：周期对账的间隔（至少 1m），默认不对账，只按 webhook 事件工作
   KILN_RECONCILE_REPOS         可选：周期对账的范围，owner/name 逗号分隔，* 表示全部仓库（与上一项同时设置）
   KILN_RETENTION               可选：run 结束后日志、产物、缓存等过程数据的保留时间（例如 12h、7d，至少 1h），默认 12h；
