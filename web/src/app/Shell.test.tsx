@@ -14,6 +14,7 @@ describe("外壳", () => {
     expect(links.map((l) => l.getAttribute("href"))).toEqual([
       "/",
       "/runs",
+      "/ai/reviews",
       "/merge-queue",
       "/runners",
       "/settings",

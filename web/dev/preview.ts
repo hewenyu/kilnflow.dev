@@ -13,6 +13,8 @@ const routes: [RegExp, string][] = [
   [/^\/runs\/new$/, 'run_new'],
   [/^\/runs\/\d+$/, 'run'],
   [/^\/jobs\/\d+$/, 'job'],
+  [/^\/ai\/reviews$/, 'ai_reviews'],
+  [/^\/ai\/reviews\/\d+$/, 'ai_review'],
   [/^\/merge-queue$/, 'merge_queue'],
   [/^\/runners$/, 'runners'],
   [/^\/runners\/(new|enroll\/\d+)$/, 'runner_new'],

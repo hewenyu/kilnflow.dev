@@ -92,11 +92,11 @@ func TestRepoConfig(t *testing.T) {
 	if c.Method != MethodSquash {
 		t.Errorf("method %q，应为 %s", c.Method, MethodSquash)
 	}
-	if !slices.Contains(c.Required, "ci/test") {
-		t.Errorf("required %v，应包含 ci/test", c.Required)
+	if !slices.Contains(c.Required, "ci/test") || !slices.Contains(c.Required, AIReview) {
+		t.Errorf("required %v，应包含 ci/test 和 %s", c.Required, AIReview)
 	}
-	if c.Auto {
-		t.Error("PR1 期间暂未启用 ai-review，auto 应为 false")
+	if !c.Auto {
+		t.Error("auto 应为 true：验证和 AI 审计通过后自动入队")
 	}
 	// Kiln 靠合并后自动打 tag 发版（PLAN #29.4）：删掉 tag 配置后合并不再打 tag、不再发布
 	if c.Tag == nil || c.Tag.PrefixOr() != "v" || c.Tag.Initial != "0.1.0" {

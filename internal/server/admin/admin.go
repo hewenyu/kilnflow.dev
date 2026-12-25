@@ -21,6 +21,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/randtoken"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
@@ -54,6 +55,8 @@ type Deps struct {
 	MergeQueue *mergequeue.Service
 	// AutoTag 是自动打 tag（PLAN #29.4）；为 nil 时重试返回错误。
 	AutoTag *autotag.Service
+	// AI 是云端 AI 审计服务。
+	AI *ai.Service
 	// OutboxRetryHooks 是手动重试 outbox 记录时按记录类型调用的钩子（由组装层注入）。
 	OutboxRetryHooks map[string]outbox.RetryHook
 	Hub              *notify.Hub
@@ -61,7 +64,7 @@ type Deps struct {
 }
 
 // Service 执行管理操作。按职责分布在 admin.go、binding.go、runs.go、outputs.go、runners.go、runner_cache.go、settings.go、
-// docker.go、npm.go、mergequeue.go 和 autotag.go 中；AdminService 的认证和错误处理见 rpc.go。
+// docker.go、npm.go、mergequeue.go、autotag.go 和 ai.go 中；AdminService 的认证和错误处理见 rpc.go。
 type Service struct {
 	cfg        Config
 	db         *store.DB
@@ -72,6 +75,7 @@ type Service struct {
 	cas        cas.Store
 	mergeQueue *mergequeue.Service
 	autoTag    *autotag.Service
+	ai         *ai.Service
 	retryHooks map[string]outbox.RetryHook
 	hub        *notify.Hub
 	log        *slog.Logger
@@ -81,7 +85,7 @@ type Service struct {
 func New(cfg Config, deps Deps) *Service {
 	return &Service{
 		cfg: cfg, db: deps.DB, engine: deps.Engine, planner: deps.Planner, ingest: deps.Ingest,
-		logs: deps.Logs, cas: deps.CAS, mergeQueue: deps.MergeQueue, autoTag: deps.AutoTag,
+		logs: deps.Logs, cas: deps.CAS, mergeQueue: deps.MergeQueue, autoTag: deps.AutoTag, ai: deps.AI,
 		retryHooks: deps.OutboxRetryHooks, hub: deps.Hub, log: deps.Log,
 	}
 }

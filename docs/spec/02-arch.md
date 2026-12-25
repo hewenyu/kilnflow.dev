@@ -141,5 +141,5 @@
 * **核心逻辑**：纯函数状态机 `Transition(state, event)` 表驱动覆盖全部组合；
 * **存储与事务**：真实 Postgres（`internal/pgtest`，经 `KILN_TEST_DATABASE_URL` 或本机 `initdb`，**跳过不算通过**）；
 * **进程内替身**：`internal/fakegithub`、`internal/oci/ocitest`、`internal/fakeupload`、`internal/fakenpm`；
-* **前端与连接器**：`web/` 用 vitest + Testing Library 组件测试；`kiln-orca/` 用 vitest + Orca 真实输出契约测试样本；
+* **前端与协议**：`web/` 用 vitest + Testing Library 组件测试；`internal/mcp` 与 `internal/server/ai/driver/codexmcp` 用 Go 单元与进程内功能测试；
 * **边界检查**：`internal/archtest`（依赖方向、表归属、协议隔离、无终端驱动）。

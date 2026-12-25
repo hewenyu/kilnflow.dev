@@ -265,6 +265,38 @@ jobs:
 			wantStdout: []string{"保留给 Kiln 的 AI 审计"},
 		},
 		{
+			name: "agent 配置有效且 ai-review 可作为 required",
+			files: map[string]string{
+				".kiln/workflows/ci.yml": okWorkflow,
+				".kiln/agent/config.yml": "version: 2\nreview:\n  provider: grok-cloud\n  instructions: .kiln/agent/review.md\n  trigger:\n    mode: after_fast_ci\n    fast_checks: [ci/build]\n",
+				".kiln/agent/review.md":  "# review\n",
+				".kiln/merge.yml":        "required: [ci/build, ai-review]\nauto: true\n",
+			},
+			wantCode:   exitOK,
+			wantStdout: []string{"✓ 1 个 workflow 没有问题"},
+		},
+		{
+			name: "agent 配置引用不存在的 instructions 文件",
+			files: map[string]string{
+				".kiln/workflows/ci.yml": okWorkflow,
+				".kiln/agent/config.yml": "version: 2\nreview:\n  instructions: .kiln/agent/missing.md\n",
+			},
+			wantCode:   exitError,
+			wantStdout: []string{"错误：.kiln/agent/config.yml：review.instructions 文件不存在：.kiln/agent/missing.md"},
+			wantStderr: ".kiln/agent/config.yml 检查未通过",
+		},
+		{
+			name: "agent 配置显式禁用 review 时 required ai-review 报错",
+			files: map[string]string{
+				".kiln/workflows/ci.yml": okWorkflow,
+				".kiln/agent/config.yml": "version: 2\nreview:\n  enabled: false\n",
+				".kiln/merge.yml":        "required: [ai-review]\n",
+			},
+			wantCode:   exitError,
+			wantStdout: []string{"required 的 ai-review：当前未启用 AI 审计"},
+			wantStderr: ".kiln/merge.yml 检查未通过",
+		},
+		{
 			name:       "指定文件时不检查合并配置",
 			files:      map[string]string{".kiln/workflows/ci.yml": okWorkflow, ".kiln/merge.yml": "method: fast\n"},
 			args:       []string{".kiln/workflows/ci.yml"},

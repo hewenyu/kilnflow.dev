@@ -118,6 +118,7 @@ const usage = `kiln-server [--env-file FILE]：Kiln 的控制面。配置来自�
   KILN_RECONCILE_INTERVAL      可选：周期对账的间隔（至少 1m），默认不对账，只按 webhook 事件工作
   KILN_RECONCILE_REPOS         可选：周期对账的范围，owner/name 逗号分隔，* 表示全部仓库（与上一项同时设置）
   KILN_RETENTION               可选：run 结束后日志、产物、缓存等过程数据的保留时间（例如 12h、7d，至少 1h），默认 12h；
+  KILN_AI_MCP_TOKEN[_FILE]     可选：云端 AI 审计 MCP 静态 Bearer token（至少 16 个字符），用于无 OAuth 接入
                                超过后只保留结果（状态、耗时、原因），每小时检查一次
   KILN_DEBUG                   设置后输出调试日志
   KILN_LOG_FORMAT              日志格式：text（默认）或 json

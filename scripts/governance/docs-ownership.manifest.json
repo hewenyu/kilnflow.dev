@@ -86,7 +86,14 @@
     },
     {
       "id": "ai-core",
-      "paths": ["internal/aireport/**"],
+      "paths": [
+        "internal/aireport/**",
+        "internal/agentcfg/**",
+        "internal/mcp/**",
+        "internal/server/ai/**",
+        ".kiln/agent/**",
+        "migrations/0050_ai_cloud_review.sql"
+      ],
       "exclude": ["**/*_test.go"],
       "docs": ["docs/spec/07-ai-core.md"],
       "read": [".kiln/agent/review.md"]

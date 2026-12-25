@@ -6,27 +6,49 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-type planned struct{ runs int }
+type planned struct {
+	runs    int
+	reviews int
+}
 
-func (p planned) total() int { return p.runs }
+func (p planned) total() int { return p.runs + p.reviews }
 
 func (p planned) String() string {
+	if p.reviews > 0 {
+		return fmt.Sprintf("新建 %d 个 run，%d 个 AI 审计", p.runs, p.reviews)
+	}
 	return fmt.Sprintf("新建 %d 个 run", p.runs)
 }
 
 func (i *Ingester) planEvent(ctx context.Context, ev *planner.Request) (planned, error) {
 	ids, err := i.planner.PlanEvent(ctx, ev)
 	n := planned{runs: len(ids)}
-	if ev.Event != workflow.EventPullRequest {
+	if ev.Event != workflow.EventPullRequest || err != nil {
 		return n, err
 	}
-	if err != nil {
-		return n, err
+	if i.reviews != nil && ev.PRNumber > 0 {
+		run, rerr := i.reviews.PlanPullRequest(ctx, ai.PullRequestEvent{
+			Repo:     ev.Repo,
+			PRNumber: ev.PRNumber,
+			HeadRef:  ev.HeadRef,
+			HeadSHA:  ev.SHA,
+			BaseRef:  ev.BaseRef,
+			BaseSHA:  ev.BaseSHA,
+			Sender:   ev.SenderLogin,
+			Source:   "webhook",
+		})
+		if rerr != nil {
+			return n, rerr
+		}
+		if run != nil {
+			n.reviews = 1
+		}
 	}
 	return n, i.markPRPlanned(ctx, ev)
 }

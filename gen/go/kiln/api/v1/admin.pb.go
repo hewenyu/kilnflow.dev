@@ -6236,6 +6236,838 @@ func (x *CheckRunnerUpgradeResponse) GetCount() int32 {
 	return 0
 }
 
+type AIReviewRun struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Id              int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Repo            string                 `protobuf:"bytes,2,opt,name=repo,proto3" json:"repo,omitempty"`
+	Provider        string                 `protobuf:"bytes,3,opt,name=provider,proto3" json:"provider,omitempty"`
+	Model           string                 `protobuf:"bytes,4,opt,name=model,proto3" json:"model,omitempty"`
+	TriggerSource   string                 `protobuf:"bytes,5,opt,name=trigger_source,json=triggerSource,proto3" json:"trigger_source,omitempty"`
+	Sender          string                 `protobuf:"bytes,6,opt,name=sender,proto3" json:"sender,omitempty"`
+	PrNumber        int32                  `protobuf:"varint,7,opt,name=pr_number,json=prNumber,proto3" json:"pr_number,omitempty"`
+	HeadRef         string                 `protobuf:"bytes,8,opt,name=head_ref,json=headRef,proto3" json:"head_ref,omitempty"`
+	HeadSha         string                 `protobuf:"bytes,9,opt,name=head_sha,json=headSha,proto3" json:"head_sha,omitempty"`
+	BaseRef         string                 `protobuf:"bytes,10,opt,name=base_ref,json=baseRef,proto3" json:"base_ref,omitempty"`
+	BaseSha         string                 `protobuf:"bytes,11,opt,name=base_sha,json=baseSha,proto3" json:"base_sha,omitempty"`
+	RulesCommit     string                 `protobuf:"bytes,12,opt,name=rules_commit,json=rulesCommit,proto3" json:"rules_commit,omitempty"`
+	State           string                 `protobuf:"bytes,13,opt,name=state,proto3" json:"state,omitempty"`
+	StateReason     string                 `protobuf:"bytes,14,opt,name=state_reason,json=stateReason,proto3" json:"state_reason,omitempty"`
+	ConfigError     string                 `protobuf:"bytes,15,opt,name=config_error,json=configError,proto3" json:"config_error,omitempty"`
+	Verdict         string                 `protobuf:"bytes,16,opt,name=verdict,proto3" json:"verdict,omitempty"`
+	SummaryMarkdown string                 `protobuf:"bytes,17,opt,name=summary_markdown,json=summaryMarkdown,proto3" json:"summary_markdown,omitempty"`
+	ReviewUrl       string                 `protobuf:"bytes,18,opt,name=review_url,json=reviewUrl,proto3" json:"review_url,omitempty"`
+	Epoch           int64                  `protobuf:"varint,19,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	AttemptCount    int32                  `protobuf:"varint,20,opt,name=attempt_count,json=attemptCount,proto3" json:"attempt_count,omitempty"`
+	CreatedAt       int64                  `protobuf:"varint,21,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	StartedAt       int64                  `protobuf:"varint,22,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	FinishedAt      int64                  `protobuf:"varint,23,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
+	ReportJson      string                 `protobuf:"bytes,24,opt,name=report_json,json=reportJson,proto3" json:"report_json,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *AIReviewRun) Reset() {
+	*x = AIReviewRun{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[109]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AIReviewRun) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AIReviewRun) ProtoMessage() {}
+
+func (x *AIReviewRun) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[109]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AIReviewRun.ProtoReflect.Descriptor instead.
+func (*AIReviewRun) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{109}
+}
+
+func (x *AIReviewRun) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *AIReviewRun) GetRepo() string {
+	if x != nil {
+		return x.Repo
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetTriggerSource() string {
+	if x != nil {
+		return x.TriggerSource
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetSender() string {
+	if x != nil {
+		return x.Sender
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetPrNumber() int32 {
+	if x != nil {
+		return x.PrNumber
+	}
+	return 0
+}
+
+func (x *AIReviewRun) GetHeadRef() string {
+	if x != nil {
+		return x.HeadRef
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetHeadSha() string {
+	if x != nil {
+		return x.HeadSha
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetBaseRef() string {
+	if x != nil {
+		return x.BaseRef
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetBaseSha() string {
+	if x != nil {
+		return x.BaseSha
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetRulesCommit() string {
+	if x != nil {
+		return x.RulesCommit
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetStateReason() string {
+	if x != nil {
+		return x.StateReason
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetConfigError() string {
+	if x != nil {
+		return x.ConfigError
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetVerdict() string {
+	if x != nil {
+		return x.Verdict
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetSummaryMarkdown() string {
+	if x != nil {
+		return x.SummaryMarkdown
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetReviewUrl() string {
+	if x != nil {
+		return x.ReviewUrl
+	}
+	return ""
+}
+
+func (x *AIReviewRun) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *AIReviewRun) GetAttemptCount() int32 {
+	if x != nil {
+		return x.AttemptCount
+	}
+	return 0
+}
+
+func (x *AIReviewRun) GetCreatedAt() int64 {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return 0
+}
+
+func (x *AIReviewRun) GetStartedAt() int64 {
+	if x != nil {
+		return x.StartedAt
+	}
+	return 0
+}
+
+func (x *AIReviewRun) GetFinishedAt() int64 {
+	if x != nil {
+		return x.FinishedAt
+	}
+	return 0
+}
+
+func (x *AIReviewRun) GetReportJson() string {
+	if x != nil {
+		return x.ReportJson
+	}
+	return ""
+}
+
+type AIReviewAttempt struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Number        int32                  `protobuf:"varint,2,opt,name=number,proto3" json:"number,omitempty"`
+	Epoch         int64                  `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	Phase         string                 `protobuf:"bytes,4,opt,name=phase,proto3" json:"phase,omitempty"`
+	SessionId     string                 `protobuf:"bytes,5,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	SessionUrl    string                 `protobuf:"bytes,6,opt,name=session_url,json=sessionUrl,proto3" json:"session_url,omitempty"`
+	OutcomeReason string                 `protobuf:"bytes,7,opt,name=outcome_reason,json=outcomeReason,proto3" json:"outcome_reason,omitempty"`
+	Verdict       string                 `protobuf:"bytes,8,opt,name=verdict,proto3" json:"verdict,omitempty"`
+	StartedAt     int64                  `protobuf:"varint,9,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	FinishedAt    int64                  `protobuf:"varint,10,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AIReviewAttempt) Reset() {
+	*x = AIReviewAttempt{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[110]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AIReviewAttempt) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AIReviewAttempt) ProtoMessage() {}
+
+func (x *AIReviewAttempt) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[110]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AIReviewAttempt.ProtoReflect.Descriptor instead.
+func (*AIReviewAttempt) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{110}
+}
+
+func (x *AIReviewAttempt) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *AIReviewAttempt) GetNumber() int32 {
+	if x != nil {
+		return x.Number
+	}
+	return 0
+}
+
+func (x *AIReviewAttempt) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *AIReviewAttempt) GetPhase() string {
+	if x != nil {
+		return x.Phase
+	}
+	return ""
+}
+
+func (x *AIReviewAttempt) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *AIReviewAttempt) GetSessionUrl() string {
+	if x != nil {
+		return x.SessionUrl
+	}
+	return ""
+}
+
+func (x *AIReviewAttempt) GetOutcomeReason() string {
+	if x != nil {
+		return x.OutcomeReason
+	}
+	return ""
+}
+
+func (x *AIReviewAttempt) GetVerdict() string {
+	if x != nil {
+		return x.Verdict
+	}
+	return ""
+}
+
+func (x *AIReviewAttempt) GetStartedAt() int64 {
+	if x != nil {
+		return x.StartedAt
+	}
+	return 0
+}
+
+func (x *AIReviewAttempt) GetFinishedAt() int64 {
+	if x != nil {
+		return x.FinishedAt
+	}
+	return 0
+}
+
+type ListAIReviewsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Repo          string                 `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	State         string                 `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	Limit         int32                  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAIReviewsRequest) Reset() {
+	*x = ListAIReviewsRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[111]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAIReviewsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAIReviewsRequest) ProtoMessage() {}
+
+func (x *ListAIReviewsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[111]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAIReviewsRequest.ProtoReflect.Descriptor instead.
+func (*ListAIReviewsRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{111}
+}
+
+func (x *ListAIReviewsRequest) GetRepo() string {
+	if x != nil {
+		return x.Repo
+	}
+	return ""
+}
+
+func (x *ListAIReviewsRequest) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *ListAIReviewsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type ListAIReviewsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Runs          []*AIReviewRun         `protobuf:"bytes,1,rep,name=runs,proto3" json:"runs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAIReviewsResponse) Reset() {
+	*x = ListAIReviewsResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[112]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAIReviewsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAIReviewsResponse) ProtoMessage() {}
+
+func (x *ListAIReviewsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[112]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAIReviewsResponse.ProtoReflect.Descriptor instead.
+func (*ListAIReviewsResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{112}
+}
+
+func (x *ListAIReviewsResponse) GetRuns() []*AIReviewRun {
+	if x != nil {
+		return x.Runs
+	}
+	return nil
+}
+
+type GetAIReviewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAIReviewRequest) Reset() {
+	*x = GetAIReviewRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[113]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAIReviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAIReviewRequest) ProtoMessage() {}
+
+func (x *GetAIReviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[113]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAIReviewRequest.ProtoReflect.Descriptor instead.
+func (*GetAIReviewRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{113}
+}
+
+func (x *GetAIReviewRequest) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+type GetAIReviewResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Run           *AIReviewRun           `protobuf:"bytes,1,opt,name=run,proto3" json:"run,omitempty"`
+	Attempts      []*AIReviewAttempt     `protobuf:"bytes,2,rep,name=attempts,proto3" json:"attempts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAIReviewResponse) Reset() {
+	*x = GetAIReviewResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[114]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAIReviewResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAIReviewResponse) ProtoMessage() {}
+
+func (x *GetAIReviewResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[114]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAIReviewResponse.ProtoReflect.Descriptor instead.
+func (*GetAIReviewResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{114}
+}
+
+func (x *GetAIReviewResponse) GetRun() *AIReviewRun {
+	if x != nil {
+		return x.Run
+	}
+	return nil
+}
+
+func (x *GetAIReviewResponse) GetAttempts() []*AIReviewAttempt {
+	if x != nil {
+		return x.Attempts
+	}
+	return nil
+}
+
+type TriggerAIReviewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Repo          string                 `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	PrNumber      int32                  `protobuf:"varint,2,opt,name=pr_number,json=prNumber,proto3" json:"pr_number,omitempty"`
+	Ref           string                 `protobuf:"bytes,3,opt,name=ref,proto3" json:"ref,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TriggerAIReviewRequest) Reset() {
+	*x = TriggerAIReviewRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[115]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TriggerAIReviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TriggerAIReviewRequest) ProtoMessage() {}
+
+func (x *TriggerAIReviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[115]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TriggerAIReviewRequest.ProtoReflect.Descriptor instead.
+func (*TriggerAIReviewRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{115}
+}
+
+func (x *TriggerAIReviewRequest) GetRepo() string {
+	if x != nil {
+		return x.Repo
+	}
+	return ""
+}
+
+func (x *TriggerAIReviewRequest) GetPrNumber() int32 {
+	if x != nil {
+		return x.PrNumber
+	}
+	return 0
+}
+
+func (x *TriggerAIReviewRequest) GetRef() string {
+	if x != nil {
+		return x.Ref
+	}
+	return ""
+}
+
+type TriggerAIReviewResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Run           *AIReviewRun           `protobuf:"bytes,1,opt,name=run,proto3" json:"run,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TriggerAIReviewResponse) Reset() {
+	*x = TriggerAIReviewResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[116]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TriggerAIReviewResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TriggerAIReviewResponse) ProtoMessage() {}
+
+func (x *TriggerAIReviewResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[116]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TriggerAIReviewResponse.ProtoReflect.Descriptor instead.
+func (*TriggerAIReviewResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{116}
+}
+
+func (x *TriggerAIReviewResponse) GetRun() *AIReviewRun {
+	if x != nil {
+		return x.Run
+	}
+	return nil
+}
+
+type RerunAIReviewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RerunAIReviewRequest) Reset() {
+	*x = RerunAIReviewRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[117]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RerunAIReviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RerunAIReviewRequest) ProtoMessage() {}
+
+func (x *RerunAIReviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[117]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RerunAIReviewRequest.ProtoReflect.Descriptor instead.
+func (*RerunAIReviewRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{117}
+}
+
+func (x *RerunAIReviewRequest) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+type RerunAIReviewResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Run           *AIReviewRun           `protobuf:"bytes,1,opt,name=run,proto3" json:"run,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RerunAIReviewResponse) Reset() {
+	*x = RerunAIReviewResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[118]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RerunAIReviewResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RerunAIReviewResponse) ProtoMessage() {}
+
+func (x *RerunAIReviewResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[118]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RerunAIReviewResponse.ProtoReflect.Descriptor instead.
+func (*RerunAIReviewResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{118}
+}
+
+func (x *RerunAIReviewResponse) GetRun() *AIReviewRun {
+	if x != nil {
+		return x.Run
+	}
+	return nil
+}
+
+type CancelAIReviewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelAIReviewRequest) Reset() {
+	*x = CancelAIReviewRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[119]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelAIReviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelAIReviewRequest) ProtoMessage() {}
+
+func (x *CancelAIReviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[119]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelAIReviewRequest.ProtoReflect.Descriptor instead.
+func (*CancelAIReviewRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{119}
+}
+
+func (x *CancelAIReviewRequest) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *CancelAIReviewRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type CancelAIReviewResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Run           *AIReviewRun           `protobuf:"bytes,1,opt,name=run,proto3" json:"run,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelAIReviewResponse) Reset() {
+	*x = CancelAIReviewResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[120]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelAIReviewResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelAIReviewResponse) ProtoMessage() {}
+
+func (x *CancelAIReviewResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[120]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelAIReviewResponse.ProtoReflect.Descriptor instead.
+func (*CancelAIReviewResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{120}
+}
+
+func (x *CancelAIReviewResponse) GetRun() *AIReviewRun {
+	if x != nil {
+		return x.Run
+	}
+	return nil
+}
+
 var File_kiln_api_v1_admin_proto protoreflect.FileDescriptor
 
 const file_kiln_api_v1_admin_proto_rawDesc = "" +
@@ -6681,7 +7513,80 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x19CheckRunnerUpgradeRequest\x12\x16\n" +
 	"\x06runner\x18\x01 \x01(\tR\x06runner\"2\n" +
 	"\x1aCheckRunnerUpgradeResponse\x12\x14\n" +
-	"\x05count\x18\x01 \x01(\x05R\x05count2\xa4\x1f\n" +
+	"\x05count\x18\x01 \x01(\x05R\x05count\"\xc9\x05\n" +
+	"\vAIReviewRun\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
+	"\x04repo\x18\x02 \x01(\tR\x04repo\x12\x1a\n" +
+	"\bprovider\x18\x03 \x01(\tR\bprovider\x12\x14\n" +
+	"\x05model\x18\x04 \x01(\tR\x05model\x12%\n" +
+	"\x0etrigger_source\x18\x05 \x01(\tR\rtriggerSource\x12\x16\n" +
+	"\x06sender\x18\x06 \x01(\tR\x06sender\x12\x1b\n" +
+	"\tpr_number\x18\a \x01(\x05R\bprNumber\x12\x19\n" +
+	"\bhead_ref\x18\b \x01(\tR\aheadRef\x12\x19\n" +
+	"\bhead_sha\x18\t \x01(\tR\aheadSha\x12\x19\n" +
+	"\bbase_ref\x18\n" +
+	" \x01(\tR\abaseRef\x12\x19\n" +
+	"\bbase_sha\x18\v \x01(\tR\abaseSha\x12!\n" +
+	"\frules_commit\x18\f \x01(\tR\vrulesCommit\x12\x14\n" +
+	"\x05state\x18\r \x01(\tR\x05state\x12!\n" +
+	"\fstate_reason\x18\x0e \x01(\tR\vstateReason\x12!\n" +
+	"\fconfig_error\x18\x0f \x01(\tR\vconfigError\x12\x18\n" +
+	"\averdict\x18\x10 \x01(\tR\averdict\x12)\n" +
+	"\x10summary_markdown\x18\x11 \x01(\tR\x0fsummaryMarkdown\x12\x1d\n" +
+	"\n" +
+	"review_url\x18\x12 \x01(\tR\treviewUrl\x12\x14\n" +
+	"\x05epoch\x18\x13 \x01(\x03R\x05epoch\x12#\n" +
+	"\rattempt_count\x18\x14 \x01(\x05R\fattemptCount\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\x15 \x01(\x03R\tcreatedAt\x12\x1d\n" +
+	"\n" +
+	"started_at\x18\x16 \x01(\x03R\tstartedAt\x12\x1f\n" +
+	"\vfinished_at\x18\x17 \x01(\x03R\n" +
+	"finishedAt\x12\x1f\n" +
+	"\vreport_json\x18\x18 \x01(\tR\n" +
+	"reportJson\"\xa6\x02\n" +
+	"\x0fAIReviewAttempt\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x16\n" +
+	"\x06number\x18\x02 \x01(\x05R\x06number\x12\x14\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x12\x14\n" +
+	"\x05phase\x18\x04 \x01(\tR\x05phase\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x05 \x01(\tR\tsessionId\x12\x1f\n" +
+	"\vsession_url\x18\x06 \x01(\tR\n" +
+	"sessionUrl\x12%\n" +
+	"\x0eoutcome_reason\x18\a \x01(\tR\routcomeReason\x12\x18\n" +
+	"\averdict\x18\b \x01(\tR\averdict\x12\x1d\n" +
+	"\n" +
+	"started_at\x18\t \x01(\x03R\tstartedAt\x12\x1f\n" +
+	"\vfinished_at\x18\n" +
+	" \x01(\x03R\n" +
+	"finishedAt\"V\n" +
+	"\x14ListAIReviewsRequest\x12\x12\n" +
+	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x14\n" +
+	"\x05state\x18\x02 \x01(\tR\x05state\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\x05R\x05limit\"E\n" +
+	"\x15ListAIReviewsResponse\x12,\n" +
+	"\x04runs\x18\x01 \x03(\v2\x18.kiln.api.v1.AIReviewRunR\x04runs\"$\n" +
+	"\x12GetAIReviewRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x03R\x02id\"{\n" +
+	"\x13GetAIReviewResponse\x12*\n" +
+	"\x03run\x18\x01 \x01(\v2\x18.kiln.api.v1.AIReviewRunR\x03run\x128\n" +
+	"\battempts\x18\x02 \x03(\v2\x1c.kiln.api.v1.AIReviewAttemptR\battempts\"[\n" +
+	"\x16TriggerAIReviewRequest\x12\x12\n" +
+	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x1b\n" +
+	"\tpr_number\x18\x02 \x01(\x05R\bprNumber\x12\x10\n" +
+	"\x03ref\x18\x03 \x01(\tR\x03ref\"E\n" +
+	"\x17TriggerAIReviewResponse\x12*\n" +
+	"\x03run\x18\x01 \x01(\v2\x18.kiln.api.v1.AIReviewRunR\x03run\"&\n" +
+	"\x14RerunAIReviewRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x03R\x02id\"C\n" +
+	"\x15RerunAIReviewResponse\x12*\n" +
+	"\x03run\x18\x01 \x01(\v2\x18.kiln.api.v1.AIReviewRunR\x03run\"?\n" +
+	"\x15CancelAIReviewRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"D\n" +
+	"\x16CancelAIReviewResponse\x12*\n" +
+	"\x03run\x18\x01 \x01(\v2\x18.kiln.api.v1.AIReviewRunR\x03run2\xdf\"\n" +
 	"\fAdminService\x12\\\n" +
 	"\x0fGetAdminBinding\x12#.kiln.api.v1.GetAdminBindingRequest\x1a$.kiln.api.v1.GetAdminBindingResponse\x12V\n" +
 	"\rSetTokenLogin\x12!.kiln.api.v1.SetTokenLoginRequest\x1a\".kiln.api.v1.SetTokenLoginResponse\x12P\n" +
@@ -6728,7 +7633,12 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x12CheckRunnerUpgrade\x12&.kiln.api.v1.CheckRunnerUpgradeRequest\x1a'.kiln.api.v1.CheckRunnerUpgradeResponse\x12M\n" +
 	"\n" +
 	"ListOutbox\x12\x1e.kiln.api.v1.ListOutboxRequest\x1a\x1f.kiln.api.v1.ListOutboxResponse\x12P\n" +
-	"\vRetryOutbox\x12\x1f.kiln.api.v1.RetryOutboxRequest\x1a .kiln.api.v1.RetryOutboxResponseB\xa5\x01\n" +
+	"\vRetryOutbox\x12\x1f.kiln.api.v1.RetryOutboxRequest\x1a .kiln.api.v1.RetryOutboxResponse\x12V\n" +
+	"\rListAIReviews\x12!.kiln.api.v1.ListAIReviewsRequest\x1a\".kiln.api.v1.ListAIReviewsResponse\x12P\n" +
+	"\vGetAIReview\x12\x1f.kiln.api.v1.GetAIReviewRequest\x1a .kiln.api.v1.GetAIReviewResponse\x12\\\n" +
+	"\x0fTriggerAIReview\x12#.kiln.api.v1.TriggerAIReviewRequest\x1a$.kiln.api.v1.TriggerAIReviewResponse\x12V\n" +
+	"\rRerunAIReview\x12!.kiln.api.v1.RerunAIReviewRequest\x1a\".kiln.api.v1.RerunAIReviewResponse\x12Y\n" +
+	"\x0eCancelAIReview\x12\".kiln.api.v1.CancelAIReviewRequest\x1a#.kiln.api.v1.CancelAIReviewResponseB\xa5\x01\n" +
 	"\x0fcom.kiln.api.v1B\n" +
 	"AdminProtoP\x01Z8github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1;apiv1\xa2\x02\x03KAX\xaa\x02\vKiln.Api.V1\xca\x02\vKiln\\Api\\V1\xe2\x02\x17Kiln\\Api\\V1\\GPBMetadata\xea\x02\rKiln::Api::V1b\x06proto3"
 
@@ -6744,7 +7654,7 @@ func file_kiln_api_v1_admin_proto_rawDescGZIP() []byte {
 	return file_kiln_api_v1_admin_proto_rawDescData
 }
 
-var file_kiln_api_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 112)
+var file_kiln_api_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 124)
 var file_kiln_api_v1_admin_proto_goTypes = []any{
 	(*CreateEnrollTokenRequest)(nil),         // 0: kiln.api.v1.CreateEnrollTokenRequest
 	(*CreateEnrollTokenResponse)(nil),        // 1: kiln.api.v1.CreateEnrollTokenResponse
@@ -6855,18 +7765,30 @@ var file_kiln_api_v1_admin_proto_goTypes = []any{
 	(*CancelRunnerUpgradeResponse)(nil),      // 106: kiln.api.v1.CancelRunnerUpgradeResponse
 	(*CheckRunnerUpgradeRequest)(nil),        // 107: kiln.api.v1.CheckRunnerUpgradeRequest
 	(*CheckRunnerUpgradeResponse)(nil),       // 108: kiln.api.v1.CheckRunnerUpgradeResponse
-	nil,                                      // 109: kiln.api.v1.Runner.HostFingerprintEntry
-	nil,                                      // 110: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
-	nil,                                      // 111: kiln.api.v1.DispatchRequest.InputsEntry
+	(*AIReviewRun)(nil),                      // 109: kiln.api.v1.AIReviewRun
+	(*AIReviewAttempt)(nil),                  // 110: kiln.api.v1.AIReviewAttempt
+	(*ListAIReviewsRequest)(nil),             // 111: kiln.api.v1.ListAIReviewsRequest
+	(*ListAIReviewsResponse)(nil),            // 112: kiln.api.v1.ListAIReviewsResponse
+	(*GetAIReviewRequest)(nil),               // 113: kiln.api.v1.GetAIReviewRequest
+	(*GetAIReviewResponse)(nil),              // 114: kiln.api.v1.GetAIReviewResponse
+	(*TriggerAIReviewRequest)(nil),           // 115: kiln.api.v1.TriggerAIReviewRequest
+	(*TriggerAIReviewResponse)(nil),          // 116: kiln.api.v1.TriggerAIReviewResponse
+	(*RerunAIReviewRequest)(nil),             // 117: kiln.api.v1.RerunAIReviewRequest
+	(*RerunAIReviewResponse)(nil),            // 118: kiln.api.v1.RerunAIReviewResponse
+	(*CancelAIReviewRequest)(nil),            // 119: kiln.api.v1.CancelAIReviewRequest
+	(*CancelAIReviewResponse)(nil),           // 120: kiln.api.v1.CancelAIReviewResponse
+	nil,                                      // 121: kiln.api.v1.Runner.HostFingerprintEntry
+	nil,                                      // 122: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
+	nil,                                      // 123: kiln.api.v1.DispatchRequest.InputsEntry
 }
 var file_kiln_api_v1_admin_proto_depIdxs = []int32{
-	109, // 0: kiln.api.v1.Runner.host_fingerprint:type_name -> kiln.api.v1.Runner.HostFingerprintEntry
+	121, // 0: kiln.api.v1.Runner.host_fingerprint:type_name -> kiln.api.v1.Runner.HostFingerprintEntry
 	6,   // 1: kiln.api.v1.Runner.capacity:type_name -> kiln.api.v1.RunnerCapacity
 	3,   // 2: kiln.api.v1.Runner.upgrade:type_name -> kiln.api.v1.RunnerUpgradeInfo
 	4,   // 3: kiln.api.v1.RunnerUpgradeInfo.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
 	5,   // 4: kiln.api.v1.RunnerCapacity.machine:type_name -> kiln.api.v1.ResourceAmount
 	5,   // 5: kiln.api.v1.RunnerCapacity.reserved:type_name -> kiln.api.v1.ResourceAmount
-	110, // 6: kiln.api.v1.RunnerCapacity.executor_limits:type_name -> kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
+	122, // 6: kiln.api.v1.RunnerCapacity.executor_limits:type_name -> kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
 	5,   // 7: kiln.api.v1.RunnerCapacity.allocatable:type_name -> kiln.api.v1.ResourceAmount
 	5,   // 8: kiln.api.v1.RunnerCapacity.allocated:type_name -> kiln.api.v1.ResourceAmount
 	8,   // 9: kiln.api.v1.RunnerCachePurge.failures:type_name -> kiln.api.v1.RunnerCacheFailure
@@ -6880,7 +7802,7 @@ var file_kiln_api_v1_admin_proto_depIdxs = []int32{
 	31,  // 17: kiln.api.v1.ListRunsResponse.runs:type_name -> kiln.api.v1.Run
 	31,  // 18: kiln.api.v1.GetRunResponse.run:type_name -> kiln.api.v1.Run
 	32,  // 19: kiln.api.v1.GetRunResponse.jobs:type_name -> kiln.api.v1.Job
-	111, // 20: kiln.api.v1.DispatchRequest.inputs:type_name -> kiln.api.v1.DispatchRequest.InputsEntry
+	123, // 20: kiln.api.v1.DispatchRequest.inputs:type_name -> kiln.api.v1.DispatchRequest.InputsEntry
 	47,  // 21: kiln.api.v1.SetSecretRequest.scope:type_name -> kiln.api.v1.Scope
 	47,  // 22: kiln.api.v1.DeleteSecretRequest.scope:type_name -> kiln.api.v1.Scope
 	47,  // 23: kiln.api.v1.ListSecretsRequest.scope:type_name -> kiln.api.v1.Scope
@@ -6900,102 +7822,118 @@ var file_kiln_api_v1_admin_proto_depIdxs = []int32{
 	94,  // 37: kiln.api.v1.ListAutoTagsResponse.tags:type_name -> kiln.api.v1.AutoTag
 	4,   // 38: kiln.api.v1.RequestRunnerUpgradeResponse.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
 	4,   // 39: kiln.api.v1.CancelRunnerUpgradeResponse.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
-	5,   // 40: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry.value:type_name -> kiln.api.v1.ResourceAmount
-	81,  // 41: kiln.api.v1.AdminService.GetAdminBinding:input_type -> kiln.api.v1.GetAdminBindingRequest
-	83,  // 42: kiln.api.v1.AdminService.SetTokenLogin:input_type -> kiln.api.v1.SetTokenLoginRequest
-	85,  // 43: kiln.api.v1.AdminService.UnbindAdmin:input_type -> kiln.api.v1.UnbindAdminRequest
-	0,   // 44: kiln.api.v1.AdminService.CreateEnrollToken:input_type -> kiln.api.v1.CreateEnrollTokenRequest
-	14,  // 45: kiln.api.v1.AdminService.ListRunners:input_type -> kiln.api.v1.ListRunnersRequest
-	16,  // 46: kiln.api.v1.AdminService.RevokeRunner:input_type -> kiln.api.v1.RevokeRunnerRequest
-	18,  // 47: kiln.api.v1.AdminService.DeleteRunner:input_type -> kiln.api.v1.DeleteRunnerRequest
-	20,  // 48: kiln.api.v1.AdminService.DrainRunner:input_type -> kiln.api.v1.DrainRunnerRequest
-	10,  // 49: kiln.api.v1.AdminService.GetRunnerCache:input_type -> kiln.api.v1.GetRunnerCacheRequest
-	12,  // 50: kiln.api.v1.AdminService.PurgeRunnerCache:input_type -> kiln.api.v1.PurgeRunnerCacheRequest
-	23,  // 51: kiln.api.v1.AdminService.ListRepos:input_type -> kiln.api.v1.ListReposRequest
-	25,  // 52: kiln.api.v1.AdminService.SyncInstallations:input_type -> kiln.api.v1.SyncInstallationsRequest
-	27,  // 53: kiln.api.v1.AdminService.ReconcileRepo:input_type -> kiln.api.v1.ReconcileRepoRequest
-	29,  // 54: kiln.api.v1.AdminService.BumpCacheSalt:input_type -> kiln.api.v1.BumpCacheSaltRequest
-	33,  // 55: kiln.api.v1.AdminService.ListRuns:input_type -> kiln.api.v1.ListRunsRequest
-	35,  // 56: kiln.api.v1.AdminService.GetRun:input_type -> kiln.api.v1.GetRunRequest
-	37,  // 57: kiln.api.v1.AdminService.CancelRun:input_type -> kiln.api.v1.CancelRunRequest
-	39,  // 58: kiln.api.v1.AdminService.RerunRun:input_type -> kiln.api.v1.RerunRunRequest
-	41,  // 59: kiln.api.v1.AdminService.RerunJob:input_type -> kiln.api.v1.RerunJobRequest
-	43,  // 60: kiln.api.v1.AdminService.Dispatch:input_type -> kiln.api.v1.DispatchRequest
-	45,  // 61: kiln.api.v1.AdminService.GetJobLog:input_type -> kiln.api.v1.GetJobLogRequest
-	48,  // 62: kiln.api.v1.AdminService.SetSecret:input_type -> kiln.api.v1.SetSecretRequest
-	50,  // 63: kiln.api.v1.AdminService.DeleteSecret:input_type -> kiln.api.v1.DeleteSecretRequest
-	53,  // 64: kiln.api.v1.AdminService.ListSecrets:input_type -> kiln.api.v1.ListSecretsRequest
-	62,  // 65: kiln.api.v1.AdminService.SetVariable:input_type -> kiln.api.v1.SetVariableRequest
-	64,  // 66: kiln.api.v1.AdminService.DeleteVariable:input_type -> kiln.api.v1.DeleteVariableRequest
-	67,  // 67: kiln.api.v1.AdminService.ListVariables:input_type -> kiln.api.v1.ListVariablesRequest
-	70,  // 68: kiln.api.v1.AdminService.UpsertEnvironment:input_type -> kiln.api.v1.UpsertEnvironmentRequest
-	72,  // 69: kiln.api.v1.AdminService.DeleteEnvironment:input_type -> kiln.api.v1.DeleteEnvironmentRequest
-	74,  // 70: kiln.api.v1.AdminService.ListEnvironments:input_type -> kiln.api.v1.ListEnvironmentsRequest
-	55,  // 71: kiln.api.v1.AdminService.SetNpmAccount:input_type -> kiln.api.v1.SetNpmAccountRequest
-	57,  // 72: kiln.api.v1.AdminService.DeleteNpmAccount:input_type -> kiln.api.v1.DeleteNpmAccountRequest
-	59,  // 73: kiln.api.v1.AdminService.ListNpmAccounts:input_type -> kiln.api.v1.ListNpmAccountsRequest
-	88,  // 74: kiln.api.v1.AdminService.ListMergeQueue:input_type -> kiln.api.v1.ListMergeQueueRequest
-	90,  // 75: kiln.api.v1.AdminService.AddToMergeQueue:input_type -> kiln.api.v1.AddToMergeQueueRequest
-	92,  // 76: kiln.api.v1.AdminService.RemoveFromMergeQueue:input_type -> kiln.api.v1.RemoveFromMergeQueueRequest
-	95,  // 77: kiln.api.v1.AdminService.ListAutoTags:input_type -> kiln.api.v1.ListAutoTagsRequest
-	97,  // 78: kiln.api.v1.AdminService.RetryAutoTag:input_type -> kiln.api.v1.RetryAutoTagRequest
-	99,  // 79: kiln.api.v1.AdminService.GetRunnerUpgrade:input_type -> kiln.api.v1.GetRunnerUpgradeRequest
-	101, // 80: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:input_type -> kiln.api.v1.SetRunnerUpgradeRegistryRequest
-	103, // 81: kiln.api.v1.AdminService.RequestRunnerUpgrade:input_type -> kiln.api.v1.RequestRunnerUpgradeRequest
-	105, // 82: kiln.api.v1.AdminService.CancelRunnerUpgrade:input_type -> kiln.api.v1.CancelRunnerUpgradeRequest
-	107, // 83: kiln.api.v1.AdminService.CheckRunnerUpgrade:input_type -> kiln.api.v1.CheckRunnerUpgradeRequest
-	77,  // 84: kiln.api.v1.AdminService.ListOutbox:input_type -> kiln.api.v1.ListOutboxRequest
-	79,  // 85: kiln.api.v1.AdminService.RetryOutbox:input_type -> kiln.api.v1.RetryOutboxRequest
-	82,  // 86: kiln.api.v1.AdminService.GetAdminBinding:output_type -> kiln.api.v1.GetAdminBindingResponse
-	84,  // 87: kiln.api.v1.AdminService.SetTokenLogin:output_type -> kiln.api.v1.SetTokenLoginResponse
-	86,  // 88: kiln.api.v1.AdminService.UnbindAdmin:output_type -> kiln.api.v1.UnbindAdminResponse
-	1,   // 89: kiln.api.v1.AdminService.CreateEnrollToken:output_type -> kiln.api.v1.CreateEnrollTokenResponse
-	15,  // 90: kiln.api.v1.AdminService.ListRunners:output_type -> kiln.api.v1.ListRunnersResponse
-	17,  // 91: kiln.api.v1.AdminService.RevokeRunner:output_type -> kiln.api.v1.RevokeRunnerResponse
-	19,  // 92: kiln.api.v1.AdminService.DeleteRunner:output_type -> kiln.api.v1.DeleteRunnerResponse
-	21,  // 93: kiln.api.v1.AdminService.DrainRunner:output_type -> kiln.api.v1.DrainRunnerResponse
-	11,  // 94: kiln.api.v1.AdminService.GetRunnerCache:output_type -> kiln.api.v1.GetRunnerCacheResponse
-	13,  // 95: kiln.api.v1.AdminService.PurgeRunnerCache:output_type -> kiln.api.v1.PurgeRunnerCacheResponse
-	24,  // 96: kiln.api.v1.AdminService.ListRepos:output_type -> kiln.api.v1.ListReposResponse
-	26,  // 97: kiln.api.v1.AdminService.SyncInstallations:output_type -> kiln.api.v1.SyncInstallationsResponse
-	28,  // 98: kiln.api.v1.AdminService.ReconcileRepo:output_type -> kiln.api.v1.ReconcileRepoResponse
-	30,  // 99: kiln.api.v1.AdminService.BumpCacheSalt:output_type -> kiln.api.v1.BumpCacheSaltResponse
-	34,  // 100: kiln.api.v1.AdminService.ListRuns:output_type -> kiln.api.v1.ListRunsResponse
-	36,  // 101: kiln.api.v1.AdminService.GetRun:output_type -> kiln.api.v1.GetRunResponse
-	38,  // 102: kiln.api.v1.AdminService.CancelRun:output_type -> kiln.api.v1.CancelRunResponse
-	40,  // 103: kiln.api.v1.AdminService.RerunRun:output_type -> kiln.api.v1.RerunRunResponse
-	42,  // 104: kiln.api.v1.AdminService.RerunJob:output_type -> kiln.api.v1.RerunJobResponse
-	44,  // 105: kiln.api.v1.AdminService.Dispatch:output_type -> kiln.api.v1.DispatchResponse
-	46,  // 106: kiln.api.v1.AdminService.GetJobLog:output_type -> kiln.api.v1.GetJobLogResponse
-	49,  // 107: kiln.api.v1.AdminService.SetSecret:output_type -> kiln.api.v1.SetSecretResponse
-	51,  // 108: kiln.api.v1.AdminService.DeleteSecret:output_type -> kiln.api.v1.DeleteSecretResponse
-	54,  // 109: kiln.api.v1.AdminService.ListSecrets:output_type -> kiln.api.v1.ListSecretsResponse
-	63,  // 110: kiln.api.v1.AdminService.SetVariable:output_type -> kiln.api.v1.SetVariableResponse
-	65,  // 111: kiln.api.v1.AdminService.DeleteVariable:output_type -> kiln.api.v1.DeleteVariableResponse
-	68,  // 112: kiln.api.v1.AdminService.ListVariables:output_type -> kiln.api.v1.ListVariablesResponse
-	71,  // 113: kiln.api.v1.AdminService.UpsertEnvironment:output_type -> kiln.api.v1.UpsertEnvironmentResponse
-	73,  // 114: kiln.api.v1.AdminService.DeleteEnvironment:output_type -> kiln.api.v1.DeleteEnvironmentResponse
-	75,  // 115: kiln.api.v1.AdminService.ListEnvironments:output_type -> kiln.api.v1.ListEnvironmentsResponse
-	56,  // 116: kiln.api.v1.AdminService.SetNpmAccount:output_type -> kiln.api.v1.SetNpmAccountResponse
-	58,  // 117: kiln.api.v1.AdminService.DeleteNpmAccount:output_type -> kiln.api.v1.DeleteNpmAccountResponse
-	60,  // 118: kiln.api.v1.AdminService.ListNpmAccounts:output_type -> kiln.api.v1.ListNpmAccountsResponse
-	89,  // 119: kiln.api.v1.AdminService.ListMergeQueue:output_type -> kiln.api.v1.ListMergeQueueResponse
-	91,  // 120: kiln.api.v1.AdminService.AddToMergeQueue:output_type -> kiln.api.v1.AddToMergeQueueResponse
-	93,  // 121: kiln.api.v1.AdminService.RemoveFromMergeQueue:output_type -> kiln.api.v1.RemoveFromMergeQueueResponse
-	96,  // 122: kiln.api.v1.AdminService.ListAutoTags:output_type -> kiln.api.v1.ListAutoTagsResponse
-	98,  // 123: kiln.api.v1.AdminService.RetryAutoTag:output_type -> kiln.api.v1.RetryAutoTagResponse
-	100, // 124: kiln.api.v1.AdminService.GetRunnerUpgrade:output_type -> kiln.api.v1.GetRunnerUpgradeResponse
-	102, // 125: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:output_type -> kiln.api.v1.SetRunnerUpgradeRegistryResponse
-	104, // 126: kiln.api.v1.AdminService.RequestRunnerUpgrade:output_type -> kiln.api.v1.RequestRunnerUpgradeResponse
-	106, // 127: kiln.api.v1.AdminService.CancelRunnerUpgrade:output_type -> kiln.api.v1.CancelRunnerUpgradeResponse
-	108, // 128: kiln.api.v1.AdminService.CheckRunnerUpgrade:output_type -> kiln.api.v1.CheckRunnerUpgradeResponse
-	78,  // 129: kiln.api.v1.AdminService.ListOutbox:output_type -> kiln.api.v1.ListOutboxResponse
-	80,  // 130: kiln.api.v1.AdminService.RetryOutbox:output_type -> kiln.api.v1.RetryOutboxResponse
-	86,  // [86:131] is the sub-list for method output_type
-	41,  // [41:86] is the sub-list for method input_type
-	41,  // [41:41] is the sub-list for extension type_name
-	41,  // [41:41] is the sub-list for extension extendee
-	0,   // [0:41] is the sub-list for field type_name
+	109, // 40: kiln.api.v1.ListAIReviewsResponse.runs:type_name -> kiln.api.v1.AIReviewRun
+	109, // 41: kiln.api.v1.GetAIReviewResponse.run:type_name -> kiln.api.v1.AIReviewRun
+	110, // 42: kiln.api.v1.GetAIReviewResponse.attempts:type_name -> kiln.api.v1.AIReviewAttempt
+	109, // 43: kiln.api.v1.TriggerAIReviewResponse.run:type_name -> kiln.api.v1.AIReviewRun
+	109, // 44: kiln.api.v1.RerunAIReviewResponse.run:type_name -> kiln.api.v1.AIReviewRun
+	109, // 45: kiln.api.v1.CancelAIReviewResponse.run:type_name -> kiln.api.v1.AIReviewRun
+	5,   // 46: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry.value:type_name -> kiln.api.v1.ResourceAmount
+	81,  // 47: kiln.api.v1.AdminService.GetAdminBinding:input_type -> kiln.api.v1.GetAdminBindingRequest
+	83,  // 48: kiln.api.v1.AdminService.SetTokenLogin:input_type -> kiln.api.v1.SetTokenLoginRequest
+	85,  // 49: kiln.api.v1.AdminService.UnbindAdmin:input_type -> kiln.api.v1.UnbindAdminRequest
+	0,   // 50: kiln.api.v1.AdminService.CreateEnrollToken:input_type -> kiln.api.v1.CreateEnrollTokenRequest
+	14,  // 51: kiln.api.v1.AdminService.ListRunners:input_type -> kiln.api.v1.ListRunnersRequest
+	16,  // 52: kiln.api.v1.AdminService.RevokeRunner:input_type -> kiln.api.v1.RevokeRunnerRequest
+	18,  // 53: kiln.api.v1.AdminService.DeleteRunner:input_type -> kiln.api.v1.DeleteRunnerRequest
+	20,  // 54: kiln.api.v1.AdminService.DrainRunner:input_type -> kiln.api.v1.DrainRunnerRequest
+	10,  // 55: kiln.api.v1.AdminService.GetRunnerCache:input_type -> kiln.api.v1.GetRunnerCacheRequest
+	12,  // 56: kiln.api.v1.AdminService.PurgeRunnerCache:input_type -> kiln.api.v1.PurgeRunnerCacheRequest
+	23,  // 57: kiln.api.v1.AdminService.ListRepos:input_type -> kiln.api.v1.ListReposRequest
+	25,  // 58: kiln.api.v1.AdminService.SyncInstallations:input_type -> kiln.api.v1.SyncInstallationsRequest
+	27,  // 59: kiln.api.v1.AdminService.ReconcileRepo:input_type -> kiln.api.v1.ReconcileRepoRequest
+	29,  // 60: kiln.api.v1.AdminService.BumpCacheSalt:input_type -> kiln.api.v1.BumpCacheSaltRequest
+	33,  // 61: kiln.api.v1.AdminService.ListRuns:input_type -> kiln.api.v1.ListRunsRequest
+	35,  // 62: kiln.api.v1.AdminService.GetRun:input_type -> kiln.api.v1.GetRunRequest
+	37,  // 63: kiln.api.v1.AdminService.CancelRun:input_type -> kiln.api.v1.CancelRunRequest
+	39,  // 64: kiln.api.v1.AdminService.RerunRun:input_type -> kiln.api.v1.RerunRunRequest
+	41,  // 65: kiln.api.v1.AdminService.RerunJob:input_type -> kiln.api.v1.RerunJobRequest
+	43,  // 66: kiln.api.v1.AdminService.Dispatch:input_type -> kiln.api.v1.DispatchRequest
+	45,  // 67: kiln.api.v1.AdminService.GetJobLog:input_type -> kiln.api.v1.GetJobLogRequest
+	48,  // 68: kiln.api.v1.AdminService.SetSecret:input_type -> kiln.api.v1.SetSecretRequest
+	50,  // 69: kiln.api.v1.AdminService.DeleteSecret:input_type -> kiln.api.v1.DeleteSecretRequest
+	53,  // 70: kiln.api.v1.AdminService.ListSecrets:input_type -> kiln.api.v1.ListSecretsRequest
+	62,  // 71: kiln.api.v1.AdminService.SetVariable:input_type -> kiln.api.v1.SetVariableRequest
+	64,  // 72: kiln.api.v1.AdminService.DeleteVariable:input_type -> kiln.api.v1.DeleteVariableRequest
+	67,  // 73: kiln.api.v1.AdminService.ListVariables:input_type -> kiln.api.v1.ListVariablesRequest
+	70,  // 74: kiln.api.v1.AdminService.UpsertEnvironment:input_type -> kiln.api.v1.UpsertEnvironmentRequest
+	72,  // 75: kiln.api.v1.AdminService.DeleteEnvironment:input_type -> kiln.api.v1.DeleteEnvironmentRequest
+	74,  // 76: kiln.api.v1.AdminService.ListEnvironments:input_type -> kiln.api.v1.ListEnvironmentsRequest
+	55,  // 77: kiln.api.v1.AdminService.SetNpmAccount:input_type -> kiln.api.v1.SetNpmAccountRequest
+	57,  // 78: kiln.api.v1.AdminService.DeleteNpmAccount:input_type -> kiln.api.v1.DeleteNpmAccountRequest
+	59,  // 79: kiln.api.v1.AdminService.ListNpmAccounts:input_type -> kiln.api.v1.ListNpmAccountsRequest
+	88,  // 80: kiln.api.v1.AdminService.ListMergeQueue:input_type -> kiln.api.v1.ListMergeQueueRequest
+	90,  // 81: kiln.api.v1.AdminService.AddToMergeQueue:input_type -> kiln.api.v1.AddToMergeQueueRequest
+	92,  // 82: kiln.api.v1.AdminService.RemoveFromMergeQueue:input_type -> kiln.api.v1.RemoveFromMergeQueueRequest
+	95,  // 83: kiln.api.v1.AdminService.ListAutoTags:input_type -> kiln.api.v1.ListAutoTagsRequest
+	97,  // 84: kiln.api.v1.AdminService.RetryAutoTag:input_type -> kiln.api.v1.RetryAutoTagRequest
+	99,  // 85: kiln.api.v1.AdminService.GetRunnerUpgrade:input_type -> kiln.api.v1.GetRunnerUpgradeRequest
+	101, // 86: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:input_type -> kiln.api.v1.SetRunnerUpgradeRegistryRequest
+	103, // 87: kiln.api.v1.AdminService.RequestRunnerUpgrade:input_type -> kiln.api.v1.RequestRunnerUpgradeRequest
+	105, // 88: kiln.api.v1.AdminService.CancelRunnerUpgrade:input_type -> kiln.api.v1.CancelRunnerUpgradeRequest
+	107, // 89: kiln.api.v1.AdminService.CheckRunnerUpgrade:input_type -> kiln.api.v1.CheckRunnerUpgradeRequest
+	77,  // 90: kiln.api.v1.AdminService.ListOutbox:input_type -> kiln.api.v1.ListOutboxRequest
+	79,  // 91: kiln.api.v1.AdminService.RetryOutbox:input_type -> kiln.api.v1.RetryOutboxRequest
+	111, // 92: kiln.api.v1.AdminService.ListAIReviews:input_type -> kiln.api.v1.ListAIReviewsRequest
+	113, // 93: kiln.api.v1.AdminService.GetAIReview:input_type -> kiln.api.v1.GetAIReviewRequest
+	115, // 94: kiln.api.v1.AdminService.TriggerAIReview:input_type -> kiln.api.v1.TriggerAIReviewRequest
+	117, // 95: kiln.api.v1.AdminService.RerunAIReview:input_type -> kiln.api.v1.RerunAIReviewRequest
+	119, // 96: kiln.api.v1.AdminService.CancelAIReview:input_type -> kiln.api.v1.CancelAIReviewRequest
+	82,  // 97: kiln.api.v1.AdminService.GetAdminBinding:output_type -> kiln.api.v1.GetAdminBindingResponse
+	84,  // 98: kiln.api.v1.AdminService.SetTokenLogin:output_type -> kiln.api.v1.SetTokenLoginResponse
+	86,  // 99: kiln.api.v1.AdminService.UnbindAdmin:output_type -> kiln.api.v1.UnbindAdminResponse
+	1,   // 100: kiln.api.v1.AdminService.CreateEnrollToken:output_type -> kiln.api.v1.CreateEnrollTokenResponse
+	15,  // 101: kiln.api.v1.AdminService.ListRunners:output_type -> kiln.api.v1.ListRunnersResponse
+	17,  // 102: kiln.api.v1.AdminService.RevokeRunner:output_type -> kiln.api.v1.RevokeRunnerResponse
+	19,  // 103: kiln.api.v1.AdminService.DeleteRunner:output_type -> kiln.api.v1.DeleteRunnerResponse
+	21,  // 104: kiln.api.v1.AdminService.DrainRunner:output_type -> kiln.api.v1.DrainRunnerResponse
+	11,  // 105: kiln.api.v1.AdminService.GetRunnerCache:output_type -> kiln.api.v1.GetRunnerCacheResponse
+	13,  // 106: kiln.api.v1.AdminService.PurgeRunnerCache:output_type -> kiln.api.v1.PurgeRunnerCacheResponse
+	24,  // 107: kiln.api.v1.AdminService.ListRepos:output_type -> kiln.api.v1.ListReposResponse
+	26,  // 108: kiln.api.v1.AdminService.SyncInstallations:output_type -> kiln.api.v1.SyncInstallationsResponse
+	28,  // 109: kiln.api.v1.AdminService.ReconcileRepo:output_type -> kiln.api.v1.ReconcileRepoResponse
+	30,  // 110: kiln.api.v1.AdminService.BumpCacheSalt:output_type -> kiln.api.v1.BumpCacheSaltResponse
+	34,  // 111: kiln.api.v1.AdminService.ListRuns:output_type -> kiln.api.v1.ListRunsResponse
+	36,  // 112: kiln.api.v1.AdminService.GetRun:output_type -> kiln.api.v1.GetRunResponse
+	38,  // 113: kiln.api.v1.AdminService.CancelRun:output_type -> kiln.api.v1.CancelRunResponse
+	40,  // 114: kiln.api.v1.AdminService.RerunRun:output_type -> kiln.api.v1.RerunRunResponse
+	42,  // 115: kiln.api.v1.AdminService.RerunJob:output_type -> kiln.api.v1.RerunJobResponse
+	44,  // 116: kiln.api.v1.AdminService.Dispatch:output_type -> kiln.api.v1.DispatchResponse
+	46,  // 117: kiln.api.v1.AdminService.GetJobLog:output_type -> kiln.api.v1.GetJobLogResponse
+	49,  // 118: kiln.api.v1.AdminService.SetSecret:output_type -> kiln.api.v1.SetSecretResponse
+	51,  // 119: kiln.api.v1.AdminService.DeleteSecret:output_type -> kiln.api.v1.DeleteSecretResponse
+	54,  // 120: kiln.api.v1.AdminService.ListSecrets:output_type -> kiln.api.v1.ListSecretsResponse
+	63,  // 121: kiln.api.v1.AdminService.SetVariable:output_type -> kiln.api.v1.SetVariableResponse
+	65,  // 122: kiln.api.v1.AdminService.DeleteVariable:output_type -> kiln.api.v1.DeleteVariableResponse
+	68,  // 123: kiln.api.v1.AdminService.ListVariables:output_type -> kiln.api.v1.ListVariablesResponse
+	71,  // 124: kiln.api.v1.AdminService.UpsertEnvironment:output_type -> kiln.api.v1.UpsertEnvironmentResponse
+	73,  // 125: kiln.api.v1.AdminService.DeleteEnvironment:output_type -> kiln.api.v1.DeleteEnvironmentResponse
+	75,  // 126: kiln.api.v1.AdminService.ListEnvironments:output_type -> kiln.api.v1.ListEnvironmentsResponse
+	56,  // 127: kiln.api.v1.AdminService.SetNpmAccount:output_type -> kiln.api.v1.SetNpmAccountResponse
+	58,  // 128: kiln.api.v1.AdminService.DeleteNpmAccount:output_type -> kiln.api.v1.DeleteNpmAccountResponse
+	60,  // 129: kiln.api.v1.AdminService.ListNpmAccounts:output_type -> kiln.api.v1.ListNpmAccountsResponse
+	89,  // 130: kiln.api.v1.AdminService.ListMergeQueue:output_type -> kiln.api.v1.ListMergeQueueResponse
+	91,  // 131: kiln.api.v1.AdminService.AddToMergeQueue:output_type -> kiln.api.v1.AddToMergeQueueResponse
+	93,  // 132: kiln.api.v1.AdminService.RemoveFromMergeQueue:output_type -> kiln.api.v1.RemoveFromMergeQueueResponse
+	96,  // 133: kiln.api.v1.AdminService.ListAutoTags:output_type -> kiln.api.v1.ListAutoTagsResponse
+	98,  // 134: kiln.api.v1.AdminService.RetryAutoTag:output_type -> kiln.api.v1.RetryAutoTagResponse
+	100, // 135: kiln.api.v1.AdminService.GetRunnerUpgrade:output_type -> kiln.api.v1.GetRunnerUpgradeResponse
+	102, // 136: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:output_type -> kiln.api.v1.SetRunnerUpgradeRegistryResponse
+	104, // 137: kiln.api.v1.AdminService.RequestRunnerUpgrade:output_type -> kiln.api.v1.RequestRunnerUpgradeResponse
+	106, // 138: kiln.api.v1.AdminService.CancelRunnerUpgrade:output_type -> kiln.api.v1.CancelRunnerUpgradeResponse
+	108, // 139: kiln.api.v1.AdminService.CheckRunnerUpgrade:output_type -> kiln.api.v1.CheckRunnerUpgradeResponse
+	78,  // 140: kiln.api.v1.AdminService.ListOutbox:output_type -> kiln.api.v1.ListOutboxResponse
+	80,  // 141: kiln.api.v1.AdminService.RetryOutbox:output_type -> kiln.api.v1.RetryOutboxResponse
+	112, // 142: kiln.api.v1.AdminService.ListAIReviews:output_type -> kiln.api.v1.ListAIReviewsResponse
+	114, // 143: kiln.api.v1.AdminService.GetAIReview:output_type -> kiln.api.v1.GetAIReviewResponse
+	116, // 144: kiln.api.v1.AdminService.TriggerAIReview:output_type -> kiln.api.v1.TriggerAIReviewResponse
+	118, // 145: kiln.api.v1.AdminService.RerunAIReview:output_type -> kiln.api.v1.RerunAIReviewResponse
+	120, // 146: kiln.api.v1.AdminService.CancelAIReview:output_type -> kiln.api.v1.CancelAIReviewResponse
+	97,  // [97:147] is the sub-list for method output_type
+	47,  // [47:97] is the sub-list for method input_type
+	47,  // [47:47] is the sub-list for extension type_name
+	47,  // [47:47] is the sub-list for extension extendee
+	0,   // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_kiln_api_v1_admin_proto_init() }
@@ -7009,7 +7947,7 @@ func file_kiln_api_v1_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kiln_api_v1_admin_proto_rawDesc), len(file_kiln_api_v1_admin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   112,
+			NumMessages:   124,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
