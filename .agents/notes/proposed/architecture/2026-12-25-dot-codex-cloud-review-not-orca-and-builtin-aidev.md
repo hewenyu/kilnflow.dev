@@ -13,9 +13,9 @@ Status: proposed
 Milestone A 在 `kiln-server` 内新增可选模块（`KILN_AI_CLOUD_REVIEW`，默认关闭）：
 
 1. **存储与领域隔离**：新增独立的 `ai_mcp_*`、`ai_cloud_*` 表与 `internal/mcp`、`internal/server/ai/cloudreview` 包，只读查询 `dev_work_items.dev_agents` 做独立性核查；演练任务不写 `ai_requests` / `ai_reviews`，不发 GitHub Check Run、PR Review 或 `pr.verified` 事件，不影响合并队列。
-2. **协议与鉴权**：对外暴露 MCP 端点（OAuth 2.1 PKCE `S256`、RFC 9728/8414 元数据及主体级 `allowed_repos` 隔离）、版本化首唤手册资源 `kiln://mcp/review-handbook/v1`、两个 Standard Webhooks 签名事件（`review.ready`、`review.cancelled`，支持双密钥轮换、订阅刷新与 `410`/`413` 死信停发）和四个工具（`acquire_review`、`sync_review_session`、`submit_review`、`get_review_status`）。
-3. **调度与三段式租约**：支持 `after_fast_ci`、`after_full_ci`、`parallel` 触发模式与防抖窗口（默认 45 秒）；绑定超时（默认 5 分钟，隔离并告警潜在配额泄漏，有限重排 2 次）、硬执行时限（默认 60 分钟，进度更新不续期）与结果接收宽限期（默认 10 分钟，仅接收 `completed_at <= execution_deadline`）；`review.execution` 支持 `warn` 与 `enforce` 两种模型策略核验模式。
-4. **交付与脱敏**：主路径接收 UTF-8 不超过 16 KiB 的紧凑 JSON 报告；可选只写 `PUT` 直传回执路径默认关闭（`KILN_AI_CLOUD_DIRECT_UPLOAD`）；持久化前剥离本机路径、`Bearer`、`whsec_` 及直传查询令牌。
+2. **协议与鉴权**：对外暴露 MCP 端点（OAuth 2.1 PKCE `S256`、RFC 9728/8414 元数据、复用 Dashboard 管理员会话的浏览器授权确认页及主体级 `allowed_repos` 与订阅 `repo` 过滤）、版本化首唤手册资源 `kiln://mcp/review-handbook/v1`、两个 Standard Webhooks 签名事件（`review.ready` 下发稳定 `data.acquire_ref`，`review.cancelled`）和四个工具（`acquire_review`、`sync_review_session`、`submit_review`、`get_review_status`）。
+3. **调度与三段式租约**：支持 `after_fast_ci`、`after_full_ci`、`parallel` 触发模式、防抖窗口（默认 45 秒）、`review.cloud_instructions`（默认 `.kiln/agent/review-cloud.md` 优先于 `review.md`）与 CI/Cloud 分工说明；PR 新范围先取消旧任务再去重；绑定超时（默认 5 分钟，隔离并告警潜在配额泄漏，有限重排 2 次）、硬执行时限（默认 60 分钟，进度更新不续期）与结果接收宽限期（默认 10 分钟，返回 `reconcile` 且仅接收 `completed_at <= execution_deadline`）；`review.execution` 支持 `warn` 与 `enforce`。
+4. **交付与脱敏**：主路径接收 UTF-8 不超过 16 KiB 的紧凑 JSON 报告；可选只写 `PUT` 直传回执路径默认关闭（`KILN_AI_CLOUD_DIRECT_UPLOAD`，有效期随租约派生且须提交精确 SHA）；全部持久化副本（含 `raw_report`）入库前剥离本机路径、`Bearer`、`whsec_` 及直传令牌并留存原文 SHA-256。
 
 ## Alternatives considered
 

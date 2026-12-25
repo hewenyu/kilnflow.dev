@@ -118,6 +118,11 @@ func (s *Service) EnqueueTask(ctx context.Context, in EnqueueInput) (int64, erro
 			in.RepoID, in.PRNumber, in.HeadSHA, in.BaseRef).Scan(&gen); err != nil {
 			return err
 		}
+		if in.PRNumber > 0 && in.RerunOf == 0 && in.Mode != ModeManualSnapshot {
+			if err := s.supersedeOtherScopeTx(ctx, tx, in.RepoID, groupKey, in.Mode, in.HeadSHA, in.BaseRef, in.BaseSHA, now, "superseded"); err != nil {
+				return err
+			}
+		}
 		dedupeKey := fmt.Sprintf("%s:g%d", dedupeBase, gen)
 		switch {
 		case in.RerunOf > 0:
@@ -136,12 +141,6 @@ func (s *Service) EnqueueTask(ctx context.Context, in EnqueueInput) (int64, erro
 				return nil
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-		}
-
-		if in.PRNumber > 0 && in.RerunOf == 0 {
-			if err := s.supersedeGroupTx(ctx, tx, in.RepoID, groupKey, now, "superseded"); err != nil {
 				return err
 			}
 		}
@@ -218,6 +217,27 @@ func (s *Service) lookupDevAgents(ctx context.Context, q store.Querier, repoID i
 	return agents, rows.Err()
 }
 
+func (s *Service) supersedeOtherScopeTx(ctx context.Context, tx pgx.Tx, repoID int64, groupKey, mode, headSHA, baseRef, baseSHA string, now time.Time, reason string) error {
+	rows, err := tx.Query(ctx, `SELECT id FROM ai_cloud_tasks
+		WHERE repo_id=$1 AND group_key=$2
+		  AND state IN ('debouncing','waiting_ci','ready','running')
+		  AND NOT (mode=$3 AND head_sha=$4 AND base_ref=$5 AND base_sha=$6)
+		ORDER BY id FOR UPDATE`, repoID, groupKey, mode, headSHA, baseRef, baseSHA)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := s.cancelTaskTx(ctx, tx, id, reason, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) supersedeGroupTx(ctx context.Context, tx pgx.Tx, repoID int64, groupKey string, now time.Time, reason string) error {
 	rows, err := tx.Query(ctx, `SELECT id FROM ai_cloud_tasks
 		WHERE repo_id=$1 AND group_key=$2 AND state IN ('debouncing','waiting_ci','ready','running')
@@ -284,6 +304,11 @@ func (s *Service) cancelTaskTx(ctx context.Context, tx pgx.Tx, taskID int64, rea
 			return err
 		}
 	}
+	if state == TaskRunning {
+		if err := s.notifyIfNextReadyTx(ctx, tx, now); err != nil {
+			return err
+		}
+	}
 	_ = epoch
 	return nil
 }
@@ -314,23 +339,38 @@ func (s *Service) cancelAttemptTx(ctx context.Context, tx pgx.Tx, repoName strin
 	return s.enqueueCancelledTx(ctx, tx, repoName, attemptID, attEpoch, sid, reason, now)
 }
 
+const evalBatchSize = 100
+
 func (s *Service) EvaluatePending(ctx context.Context) error {
 	now := s.now()
-	rows, err := s.db.Query(ctx, `SELECT id FROM ai_cloud_tasks
-		WHERE state IN ('debouncing','waiting_ci') AND (debounce_until IS NULL OR debounce_until <= $1)
-		ORDER BY id LIMIT 100`, now)
-	if err != nil {
-		return err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
-			return s.evaluateTaskTx(ctx, tx, id, now)
-		}); err != nil {
-			s.log.Warn("cloudreview evaluate task failed", "task", id, "err", err)
+	visited := make([]int64, 0, evalBatchSize)
+	for ctx.Err() == nil {
+		rows, err := s.db.Query(ctx, `SELECT id FROM ai_cloud_tasks
+			WHERE state IN ('debouncing','waiting_ci')
+			  AND (debounce_until IS NULL OR debounce_until <= $1)
+			  AND NOT (id = ANY($2))
+			ORDER BY (state = 'debouncing') DESC, updated_at ASC, id ASC
+			LIMIT $3`, now, visited, evalBatchSize)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		for _, id := range ids {
+			visited = append(visited, id)
+			if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+				return s.evaluateTaskTx(ctx, tx, id, now)
+			}); err != nil {
+				s.log.Warn("cloudreview evaluate task failed", "task", id, "err", err)
+			}
+		}
+		if len(ids) < evalBatchSize {
+			return nil
 		}
 	}
 	return nil

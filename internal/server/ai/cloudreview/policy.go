@@ -214,6 +214,9 @@ func VerifySessionPolicy(requested Policy, declared *Policy, evidence []PolicyEv
 		if !known {
 			continue
 		}
+		if seen[ev.Field] {
+			return false, nil, "duplicate_evidence: multiple entries for " + ev.Field
+		}
 		seen[ev.Field] = true
 		switch ev.Status {
 		case EvidenceVerified:

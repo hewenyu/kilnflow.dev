@@ -29,6 +29,8 @@ const (
 	ConfigPath = Dir + "/config.yml"
 	// DefaultReviewInstructions 是审计说明的默认路径（可选）。
 	DefaultReviewInstructions = Dir + "/review.md"
+	// DefaultCloudReviewInstructions 是 Codex Cloud 审计说明的默认路径（可选，存在时优先于 review.md）。
+	DefaultCloudReviewInstructions = Dir + "/review-cloud.md"
 	// DefaultDevelopmentInstructions 是开发说明的默认路径（可选，PLAN #26.7）。
 	DefaultDevelopmentInstructions = Dir + "/development.md"
 )
@@ -251,6 +253,7 @@ type Review struct {
 	// 没有开发过它的 Agent（dev_agents）；不写时沿用顶层的 agent（一期写法），都不写为 codex。解析后总是填好、去重。
 	Agent             AgentList         `yaml:"agent"`
 	Instructions      string            `yaml:"instructions"`
+	CloudInstructions string            `yaml:"cloud_instructions"`
 	MaxConcurrency    int               `yaml:"max_concurrency"`
 	RequiredPlatforms []Platform        `yaml:"required_platforms"`
 	Triggers          Triggers          `yaml:"triggers"`
@@ -501,6 +504,14 @@ func (c *Config) InstructionsPath() string {
 	return DefaultReviewInstructions
 }
 
+// CloudInstructionsPath 返回 Codex Cloud 审计说明的路径（仓库相对路径）。
+func (c *Config) CloudInstructionsPath() string {
+	if c.Review.CloudInstructions != "" {
+		return strings.TrimPrefix(c.Review.CloudInstructions, "./")
+	}
+	return DefaultCloudReviewInstructions
+}
+
 // Services 返回需要的标准测试服务（已排序、去重）。
 func (c *Config) Services() []string {
 	s := slices.Clone(c.Requirements.Services)
@@ -606,6 +617,9 @@ func (c *Config) validate() error {
 		return errors.New("review.triggers.schedule（周期审计）暂不支持")
 	}
 	if err := checkRelPath("review.instructions", r.Instructions); err != nil {
+		return err
+	}
+	if err := checkRelPath("review.cloud_instructions", r.CloudInstructions); err != nil {
 		return err
 	}
 	if err := c.validateReviewCloud(); err != nil {

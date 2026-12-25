@@ -75,7 +75,7 @@ const (
 	DefaultSweepInterval   = 5 * time.Second
 	DefaultDeliveryBatch   = 20
 	DefaultMaxDeliverTries = 8
-	DefaultUploadTTL       = 20 * time.Minute
+	DefaultUploadTTL       = 75 * time.Minute
 	DefaultUploadMaxPuts   = 1
 	DefaultUploadMaxBytes  = 512 << 10
 	DefaultOAuthCodeTTL    = 5 * time.Minute
@@ -84,6 +84,16 @@ const (
 
 	defaultCloudAgent = "codex"
 )
+
+type AdminSession struct {
+	Login     string
+	CSRFToken string
+}
+
+type BrowserAuth interface {
+	AdminSession(r *http.Request) (*AdminSession, error)
+	LoginURL(next string) string
+}
 
 type CICheck struct {
 	Name   string `json:"name"`
@@ -122,6 +132,7 @@ type Config struct {
 type Deps struct {
 	DB            *store.DB
 	CI            CIProvider
+	BrowserAuth   BrowserAuth
 	Log           *slog.Logger
 	WebhookClient *http.Client
 	Now           func() time.Time
@@ -131,6 +142,7 @@ type Service struct {
 	cfg           Config
 	db            *store.DB
 	ci            CIProvider
+	browserAuth   BrowserAuth
 	log           *slog.Logger
 	webhookClient *http.Client
 	now           func() time.Time
@@ -152,9 +164,6 @@ func New(cfg Config, d Deps) *Service {
 	}
 	if cfg.RenotifyInterval <= 0 {
 		cfg.RenotifyInterval = DefaultRenotifyAfter
-	}
-	if cfg.UploadTTL <= 0 {
-		cfg.UploadTTL = DefaultUploadTTL
 	}
 	if cfg.UploadMaxBytes <= 0 {
 		cfg.UploadMaxBytes = DefaultUploadMaxBytes
@@ -178,6 +187,7 @@ func New(cfg Config, d Deps) *Service {
 		cfg:           cfg,
 		db:            d.DB,
 		ci:            d.CI,
+		browserAuth:   d.BrowserAuth,
 		log:           log,
 		webhookClient: d.WebhookClient,
 		now:           now,

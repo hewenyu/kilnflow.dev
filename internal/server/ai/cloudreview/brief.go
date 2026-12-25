@@ -9,13 +9,13 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/aireport"
 )
 
-const FirstWakeInstructions = `你是只读审计调度执行器。收到 review.ready 时向订阅绑定的 Server 调用 acquire_review。只在 action 为 start_new 时，使用返回的完整 codex_task_brief 和指定策略启动一次独立 Codex Cloud 会话。用 sync_review_session 登记会话并等待结果。向 submit_review 提交紧凑报告、upload_receipt 或结构化失败，收到 result_ack 即完成交付。next_ready_available 为真时可继续领取。收到 review.cancelled、遇到超时或状态不明时先用 get_review_status 对账。不要猜测状态、生成摘要、重写报告或操作 GitHub。`
+const FirstWakeInstructions = `你是只读审计调度执行器。收到 review.ready 时向订阅绑定的 Server 调用 acquire_review，原样传递事件 data.acquire_ref（或上次回执的 continuation_ref）作为 acquire_ref。只在 action 为 start_new 时，使用返回的完整 codex_task_brief 和指定策略启动一次独立 Codex Cloud 会话。用 sync_review_session 登记会话并等待结果。向 submit_review 提交紧凑报告、upload_receipt 或结构化失败，收到 result_ack 即完成交付。next_ready_available 为真时可继续领取。收到 review.cancelled、遇到超时或状态不明时先用 get_review_status 对账。不要猜测状态、生成摘要、重写报告或操作 GitHub。`
 
 func HandbookText() string {
 	return "# Kiln Cloud Review 首次唤醒指南（" + BriefTemplateV + "）\n\n" +
 		FirstWakeInstructions + "\n\n" +
 		"## 业务调用顺序\n\n" +
-		"1. `acquire_review`：传入 `wake_ref` 或上次回执的 `continuation_ref`，仅在 `action=start_new` 时启动独立会话。\n" +
+		"1. `acquire_review`：原样传入 `review.ready` 事件 `data.acquire_ref` 或上次回执的 `continuation_ref`（作为 `acquire_ref`），仅在 `action=start_new` 时启动独立会话。\n" +
 		"2. `sync_review_session`：绑定 `attempt_id`、`epoch`、`correlation_id`、`session_id`、启动选择 `declared_selection` 与平台证据 `evidence`；进度更新不会延长硬截止时间。\n" +
 		"3. `submit_review`：三选一提交 `compact_report`（UTF-8 <= 16,384 字节）、`upload_receipt` 或 `failure`（确认未启动允许 `pre_start_failed`）。\n" +
 		"4. `get_review_status`：断连、取消、超时或确认丢失时只读对账。\n\n" +
@@ -100,6 +100,11 @@ func RenderTaskBrief(in BriefInput) (string, error) {
 	if len(in.AllowedRepos) > 0 {
 		fmt.Fprintf(&b, "- allowed_repositories: %s\n", strings.Join(in.AllowedRepos, ", "))
 	}
+
+	b.WriteString("\n## Cloud 执行环境与 CI 职责分工\n")
+	b.WriteString("- 本会话运行在只读隔离的 Codex Cloud 沙箱中，不包含 `kiln-orca` 或本地常驻节点工具。若下方仓库说明（如 `.kiln/agent/review.md`）要求给命令加 `kiln-orca task … exec --` 前缀或依赖本机节点进程，请忽略 `kiln-orca` 前缀，直接使用沙箱工具链；沙箱中不可用的可选服务或工具记入 `unverified` 或 `env_notes`，不要猜测通过或误报代码 finding。\n")
+	b.WriteString("- CI 与 Cloud 分工：全量多平台 lint、`go mod tidy -diff`、全量 `-race` 测试矩阵与前端套件由 Kiln CI 承担（见下方 CI 快照）；Cloud 聚焦代码正确性、并发与事务、认证与安全边界、架构与领域规则、文档同步、轻量定向测试，并在隔离临时副本中做 1–3 处变异验证（保持工作区干净）。不要把未完成的 CI 项当作已通过，也不要把 CI 结果冒充为本地复现。\n")
+	b.WriteString("- 版本与共同祖先核对：严格校验指定 `head_sha` 与 `base_sha` 的 Git 对象及共同祖先（`git diff <base_sha>...<head_sha>`），禁止使用浮动分支或 `refs/pull/N/merge`。\n")
 
 	b.WriteString("\n## 审计依据\n")
 	fmt.Fprintf(&b, "- rules_commit: %s\n- rules_digest: %s\n", in.RulesCommit, in.RulesDigest)

@@ -1,7 +1,7 @@
 package cloudreview
 
 import (
-	"cmp"
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -52,6 +52,17 @@ func allowsRepoList(allowed []string, repo string) bool {
 	return false
 }
 
+func (p *Principal) envForRepo(repo string) (EnvBinding, bool) {
+	env, ok := p.Environments[strings.ToLower(repo)]
+	if !ok || env.EnvironmentID == "" {
+		env, ok = p.Environments["*"]
+	}
+	if !ok || env.EnvironmentID == "" {
+		return EnvBinding{}, false
+	}
+	return env, true
+}
+
 type principalCtxKey struct{}
 
 func withPrincipal(ctx context.Context, p *Principal) context.Context {
@@ -86,6 +97,7 @@ func (s *Service) RegisterMCP(srv *mcp.Server) {
 			"required":             []string{"acquire_ref"},
 			"properties": map[string]any{
 				"acquire_ref": map[string]any{"type": "string", "minLength": 1, "maxLength": 200},
+				"repo":        map[string]any{"type": "string", "minLength": 1, "maxLength": 200},
 			},
 		},
 		Handler: s.handleAcquireReview,
@@ -167,6 +179,23 @@ func jsonToolResult(v any, isErr bool) *mcp.ToolResult {
 	}
 }
 
+const claimBatchSize = 50
+
+type acquireScope struct {
+	preIssued  bool
+	idle       bool
+	restricted bool
+	allowed    []string
+	repoFilter string
+}
+
+func (sc acquireScope) allows(repo string) bool {
+	if !sc.restricted {
+		return true
+	}
+	return slices.Contains(sc.allowed, strings.ToLower(repo))
+}
+
 func (s *Service) handleAcquireReview(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	p, err := principalFromContext(ctx)
 	if err != nil {
@@ -177,9 +206,14 @@ func (s *Service) handleAcquireReview(ctx context.Context, raw json.RawMessage) 
 	}
 	var args struct {
 		AcquireRef string `json:"acquire_ref"`
+		Repo       string `json:"repo"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return nil, mcp.NewRPCError(mcp.CodeInvalidParams, "invalid acquire_review arguments", nil)
+	}
+	reqRepo := strings.ToLower(strings.TrimSpace(args.Repo))
+	if reqRepo != "" && !p.AllowsRepo(reqRepo) {
+		return nil, mcp.NewRPCError(mcp.CodeForbidden, "principal is not authorized for repo "+args.Repo, nil)
 	}
 	now := s.now()
 	var resp map[string]any
@@ -191,17 +225,19 @@ func (s *Service) handleAcquireReview(ctx context.Context, raw json.RawMessage) 
 		if pState != "active" {
 			return mcp.NewRPCError(mcp.CodeUnauthorized, "principal revoked", nil)
 		}
-		var mappedAttempt int64
-		err := tx.QueryRow(ctx, `SELECT attempt_id FROM ai_cloud_acquire_refs WHERE principal_id=$1 AND acquire_ref=$2`,
-			p.ID, args.AcquireRef).Scan(&mappedAttempt)
-		if err == nil {
-			resp, err = s.reconcileAttemptTx(ctx, tx, p.ID, mappedAttempt, "", now)
+		scope, replay, err := s.resolveAcquireScopeTx(ctx, tx, p.ID, args.AcquireRef, reqRepo, now)
+		if err != nil {
 			return err
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
+		if replay != nil {
+			resp = replay
+			return nil
 		}
-		resp, err = s.claimNextTaskTx(ctx, tx, p, args.AcquireRef, now)
+		if scope.idle {
+			resp = map[string]any{"action": ActionIdle}
+			return nil
+		}
+		resp, err = s.claimNextTaskTx(ctx, tx, p, args.AcquireRef, scope, now)
 		return err
 	})
 	if err != nil {
@@ -210,213 +246,345 @@ func (s *Service) handleAcquireReview(ctx context.Context, raw json.RawMessage) 
 	return jsonToolResult(resp, false), nil
 }
 
-func (s *Service) claimNextTaskTx(ctx context.Context, tx pgx.Tx, p *Principal, acquireRef string, now time.Time) (map[string]any, error) {
+func (s *Service) resolveAcquireScopeTx(
+	ctx context.Context, tx pgx.Tx, principalID int64, acquireRef, reqRepo string, now time.Time,
+) (acquireScope, map[string]any, error) {
+	var (
+		mappedAttempt *int64
+		refRepoFilter string
+	)
+	err := tx.QueryRow(ctx, `SELECT attempt_id, repo_filter FROM ai_cloud_acquire_refs
+		WHERE principal_id=$1 AND acquire_ref=$2 FOR UPDATE`, principalID, acquireRef).
+		Scan(&mappedAttempt, &refRepoFilter)
+	if err == nil {
+		if mappedAttempt != nil {
+			replay, rerr := s.reconcileAttemptTx(ctx, tx, principalID, *mappedAttempt, "", now)
+			return acquireScope{}, replay, rerr
+		}
+		return resolvePreIssuedScope(strings.ToLower(strings.TrimSpace(refRepoFilter)), reqRepo)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return acquireScope{}, nil, err
+	}
+	return s.resolveSubscribedScopeTx(ctx, tx, principalID, reqRepo, now)
+}
+
+func resolvePreIssuedScope(refRepo, reqRepo string) (acquireScope, map[string]any, error) {
+	sc := acquireScope{preIssued: true}
+	if reqRepo != "" && refRepo != "" && reqRepo != refRepo {
+		return acquireScope{}, nil, mcp.NewRPCError(mcp.CodeForbidden, "repo does not match acquire_ref scope", map[string]any{"code": "repo_scope_mismatch"})
+	}
+	chosen := refRepo
+	if chosen == "" {
+		chosen = reqRepo
+	}
+	if chosen != "" {
+		sc.restricted = true
+		sc.allowed = []string{chosen}
+		sc.repoFilter = chosen
+	}
+	return sc, nil, nil
+}
+
+func (s *Service) resolveSubscribedScopeTx(
+	ctx context.Context, tx pgx.Tx, principalID int64, reqRepo string, now time.Time,
+) (acquireScope, map[string]any, error) {
+	var totalSubs int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM ai_mcp_subscriptions
+		WHERE principal_id=$1 AND event_name=$2`, principalID, EventReviewReady).Scan(&totalSubs); err != nil {
+		return acquireScope{}, nil, err
+	}
+	sc := acquireScope{}
+	if totalSubs > 0 {
+		rows, err := tx.Query(ctx, `SELECT repo_filter FROM ai_mcp_subscriptions
+			WHERE principal_id=$1 AND event_name=$2 AND state='active'
+			  AND (refresh_before IS NULL OR refresh_before > $3)`, principalID, EventReviewReady, now)
+		if err != nil {
+			return acquireScope{}, nil, err
+		}
+		filters, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return acquireScope{}, nil, err
+		}
+		if len(filters) == 0 {
+			sc.idle = true
+			return sc, nil, nil
+		}
+		if !slices.Contains(filters, "") {
+			sc.restricted = true
+			for _, f := range filters {
+				nf := strings.ToLower(strings.TrimSpace(f))
+				if nf != "" && !slices.Contains(sc.allowed, nf) {
+					sc.allowed = append(sc.allowed, nf)
+				}
+			}
+		}
+	}
+	if reqRepo != "" {
+		if sc.restricted && !slices.Contains(sc.allowed, reqRepo) {
+			return acquireScope{}, nil, mcp.NewRPCError(mcp.CodeForbidden, "repo is not covered by active review.ready subscription", map[string]any{"code": "repo_scope_mismatch"})
+		}
+		sc.restricted = true
+		sc.allowed = []string{reqRepo}
+		sc.repoFilter = reqRepo
+	} else if sc.restricted && len(sc.allowed) == 1 {
+		sc.repoFilter = sc.allowed[0]
+	}
+	return sc, nil, nil
+}
+
+type readyCandidate struct {
+	id, repoID, epoch                int64
+	repoName, mode, headRef, headSHA string
+	baseRef, baseSHA, risk, scopeRef string
+	policyRef, rulesCommit           string
+	rulesDigest, instructions        string
+	prNum, maxConc, bindSec, timeSec int
+	graceSec, readyGen               int
+	priority                         int
+	orderAt                          time.Time
+	policyRaw, priorRaw, ciRaw       []byte
+	allowedRepos                     []string
+}
+
+func queryReadyBatchTx(ctx context.Context, tx pgx.Tx, hasCursor bool, curPri int, curOrder time.Time, curID int64) ([]readyCandidate, error) {
 	rows, err := tx.Query(ctx, `SELECT id, repo_id, repo_name, mode, pr_number, head_ref, head_sha, base_ref, base_sha,
 			max_concurrency, bind_timeout_seconds, timeout_seconds, result_grace_seconds,
 			risk_tier, requested_policy, scope_ref, policy_ref, rules_commit, rules_digest,
-			instructions, allowed_repos, prior_findings, ci_snapshot, ready_gen, epoch
+			instructions, allowed_repos, prior_findings, ci_snapshot, ready_gen, epoch,
+			priority, coalesce(ready_at, created_at)
 		FROM ai_cloud_tasks
 		WHERE state='ready'
-		ORDER BY priority DESC, ready_at, id
-		LIMIT 50 FOR UPDATE SKIP LOCKED`)
+		  AND (
+		    NOT $1
+		    OR priority < $2
+		    OR (priority = $2 AND coalesce(ready_at, created_at) > $3)
+		    OR (priority = $2 AND coalesce(ready_at, created_at) = $3 AND id > $4)
+		  )
+		ORDER BY priority DESC, coalesce(ready_at, created_at) ASC, id ASC
+		LIMIT $5 FOR UPDATE SKIP LOCKED`,
+		hasCursor, curPri, curOrder, curID, claimBatchSize)
 	if err != nil {
 		return nil, err
 	}
-	type cand struct {
-		id, repoID, epoch                int64
-		repoName, mode, headRef, headSHA string
-		baseRef, baseSHA, risk, scopeRef string
-		policyRef, rulesCommit           string
-		rulesDigest, instructions        string
-		prNum, maxConc, bindSec, timeSec int
-		graceSec, readyGen               int
-		policyRaw, priorRaw, ciRaw       []byte
-		allowedRepos                     []string
-	}
-	cands, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (cand, error) {
-		var c cand
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (readyCandidate, error) {
+		var c readyCandidate
 		err := r.Scan(&c.id, &c.repoID, &c.repoName, &c.mode, &c.prNum, &c.headRef, &c.headSHA, &c.baseRef, &c.baseSHA,
 			&c.maxConc, &c.bindSec, &c.timeSec, &c.graceSec,
 			&c.risk, &c.policyRaw, &c.scopeRef, &c.policyRef, &c.rulesCommit, &c.rulesDigest,
-			&c.instructions, &c.allowedRepos, &c.priorRaw, &c.ciRaw, &c.readyGen, &c.epoch)
+			&c.instructions, &c.allowedRepos, &c.priorRaw, &c.ciRaw, &c.readyGen, &c.epoch,
+			&c.priority, &c.orderAt)
 		return c, err
 	})
-	if err != nil {
-		return nil, err
-	}
-	for _, c := range cands {
-		if !p.AllowsRepo(c.repoName) {
-			_, _ = tx.Exec(ctx, `UPDATE ai_cloud_tasks SET last_skip_reason='principal_repo_unauthorized' WHERE id=$1`, c.id)
-			continue
-		}
-		env, ok := p.Environments[strings.ToLower(c.repoName)]
-		if !ok || env.EnvironmentID == "" {
-			env, ok = p.Environments["*"]
-		}
-		if !ok || env.EnvironmentID == "" {
-			_, _ = tx.Exec(ctx, `UPDATE ai_cloud_tasks SET last_skip_reason='missing_environment_binding' WHERE id=$1`, c.id)
-			continue
-		}
-		if err := store.LockXact(ctx, tx, fmt.Sprintf("kiln:ai-cloud-quota:%d", c.repoID)); err != nil {
-			return nil, err
-		}
-		var running int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM ai_cloud_tasks WHERE repo_id=$1 AND state='running'`, c.repoID).Scan(&running); err != nil {
-			return nil, err
-		}
-		if running >= c.maxConc {
-			_, _ = tx.Exec(ctx, `UPDATE ai_cloud_tasks SET last_skip_reason=$2 WHERE id=$1`,
-				c.id, fmt.Sprintf("repo_concurrency_limit:%d", c.maxConc))
-			continue
-		}
-		var pol Policy
-		if err := json.Unmarshal(c.policyRaw, &pol); err != nil {
-			return nil, err
-		}
-		if err := ValidatePolicyCombination(s.models, pol); err != nil {
-			_, _ = tx.Exec(ctx, `UPDATE ai_cloud_tasks SET state='blocked', state_reason=$2, updated_at=$3 WHERE id=$1`,
-				c.id, err.Error(), now)
-			continue
-		}
-		nextEpoch := c.epoch + 1
-		idempotencyKey := fmt.Sprintf("acq:%s:%d:%d", p.Subject, c.id, c.readyGen)
-		corrID := "corr_" + randtoken.New(16)
-		bindDeadline := now.Add(time.Duration(c.bindSec) * time.Second)
-		uploadTarget := ""
-		var uploadSlot, uploadToken string
-		if s.cfg.EnableDirectUpload {
-			uploadSlot = "upl_" + randtoken.New(12)
-			uploadToken = randtoken.New(24)
-			uploadTarget = fmt.Sprintf("%s/mcp/uploads/%s?token=%s", strings.TrimRight(s.cfg.PublicURL, "/"), uploadSlot, uploadToken)
-		}
-		brief, err := RenderTaskBrief(BriefInput{
-			TaskID:         c.id,
-			AttemptID:      0,
-			Epoch:          nextEpoch,
-			CorrelationID:  corrID,
-			RepoID:         c.repoID,
-			RepoName:       c.repoName,
-			EnvironmentID:  env.EnvironmentID,
-			Workdir:        env.Workdir,
-			Mode:           c.mode,
-			PRNumber:       c.prNum,
-			HeadRef:        c.headRef,
-			HeadSHA:        c.headSHA,
-			BaseRef:        c.baseRef,
-			BaseSHA:        c.baseSHA,
-			ScopeRef:       c.scopeRef,
-			PolicyRef:      c.policyRef,
-			Policy:         pol,
-			RulesCommit:    c.rulesCommit,
-			RulesDigest:    c.rulesDigest,
-			Instructions:   c.instructions,
-			AllowedRepos:   c.allowedRepos,
-			PriorFindings:  c.priorRaw,
-			CISnapshot:     c.ciRaw,
-			Deadline:       now.Add(time.Duration(c.timeSec) * time.Second),
-			UploadTarget:   uploadTarget,
-			UploadMaxBytes: s.cfg.UploadMaxBytes,
-		})
+}
+
+func (s *Service) claimNextTaskTx(
+	ctx context.Context, tx pgx.Tx, p *Principal, acquireRef string, scope acquireScope, now time.Time,
+) (map[string]any, error) {
+	var (
+		hasCursor bool
+		curPri    int
+		curOrder  time.Time
+		curID     int64
+	)
+	for {
+		cands, err := queryReadyBatchTx(ctx, tx, hasCursor, curPri, curOrder, curID)
 		if err != nil {
-			_, _ = tx.Exec(ctx, `UPDATE ai_cloud_tasks SET state='blocked', state_reason=$2, updated_at=$3 WHERE id=$1`,
-				c.id, "brief_incomplete:"+err.Error(), now)
-			continue
-		}
-		snap := PolicySnapshot{RiskTier: c.risk, Requested: pol}
-		var attemptID int64
-		if err := tx.QueryRow(ctx, `INSERT INTO ai_cloud_attempts (
-				task_id, epoch, ready_gen, principal_id, idempotency_key, correlation_id,
-				environment_id, workdir, scope_ref, policy_ref, policy_snapshot,
-				task_brief, task_brief_digest, phase, launch_granted, bind_deadline, created_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'starting',true,$14,$15)
-			RETURNING id`,
-			c.id, nextEpoch, c.readyGen, p.ID, idempotencyKey, corrID,
-			env.EnvironmentID, env.Workdir, c.scopeRef, c.policyRef, mustJSON(snap),
-			ScrubUploadTokens(brief), sha256Hex([]byte(ScrubUploadTokens(brief))), bindDeadline, now,
-		).Scan(&attemptID); err != nil {
 			return nil, err
 		}
-		brief, _ = RenderTaskBrief(BriefInput{
-			TaskID:         c.id,
-			AttemptID:      attemptID,
-			Epoch:          nextEpoch,
-			CorrelationID:  corrID,
-			RepoID:         c.repoID,
-			RepoName:       c.repoName,
-			EnvironmentID:  env.EnvironmentID,
-			Workdir:        env.Workdir,
-			Mode:           c.mode,
-			PRNumber:       c.prNum,
-			HeadRef:        c.headRef,
-			HeadSHA:        c.headSHA,
-			BaseRef:        c.baseRef,
-			BaseSHA:        c.baseSHA,
-			ScopeRef:       c.scopeRef,
-			PolicyRef:      c.policyRef,
-			Policy:         pol,
-			RulesCommit:    c.rulesCommit,
-			RulesDigest:    c.rulesDigest,
-			Instructions:   c.instructions,
-			AllowedRepos:   c.allowedRepos,
-			PriorFindings:  c.priorRaw,
-			CISnapshot:     c.ciRaw,
-			Deadline:       now.Add(time.Duration(c.timeSec) * time.Second),
-			UploadTarget:   uploadTarget,
-			UploadMaxBytes: s.cfg.UploadMaxBytes,
-		})
-		sanitizedBrief := ScrubUploadTokens(brief)
-		if _, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts SET task_brief=$2, task_brief_digest=$3 WHERE id=$1`,
-			attemptID, sanitizedBrief, sha256Hex([]byte(sanitizedBrief))); err != nil {
-			return nil, err
+		if len(cands) == 0 {
+			return map[string]any{"action": ActionIdle}, nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
-			SET state='running', state_reason='acquired', last_skip_reason='', epoch=$2,
-			    attempt_count=attempt_count+1, current_attempt_id=$3, started_at=coalesce(started_at, $4), updated_at=$4
-			WHERE id=$1`, c.id, nextEpoch, attemptID, now); err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO ai_cloud_acquire_refs (principal_id, acquire_ref, attempt_id, created_at)
-			VALUES ($1,$2,$3,$4)`, p.ID, acquireRef, attemptID, now); err != nil {
-			return nil, err
-		}
-		resp := map[string]any{
-			"action":            ActionStartNew,
-			"task_id":           c.id,
-			"attempt_id":        attemptID,
-			"epoch":             nextEpoch,
-			"correlation_id":    corrID,
-			"idempotency_key":   idempotencyKey,
-			"bind_deadline":     bindDeadline.UTC().Format(time.RFC3339),
-			"scope_ref":         c.scopeRef,
-			"policy_ref":        c.policyRef,
-			"policy_snapshot":   snap,
-			"repo_id":           c.repoID,
-			"repository":        c.repoName,
-			"environment_id":    env.EnvironmentID,
-			"mode":              c.mode,
-			"codex_task_brief":  brief,
-			"task_brief_digest": sha256Hex([]byte(sanitizedBrief)),
-		}
-		if uploadSlot != "" {
-			exp := now.Add(s.cfg.UploadTTL)
-			if _, err := tx.Exec(ctx, `INSERT INTO ai_cloud_uploads (
-					slot_id, attempt_id, epoch, principal_id, token_hash, expires_at, max_bytes, max_puts, created_at
-				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-				uploadSlot, attemptID, nextEpoch, p.ID, sha256Bytes([]byte(uploadToken)), exp,
-				s.cfg.UploadMaxBytes, s.cfg.UploadMaxPuts, now); err != nil {
+		for _, c := range cands {
+			resp, claimed, err := s.tryClaimCandidateTx(ctx, tx, p, acquireRef, scope, c, now)
+			if err != nil {
 				return nil, err
 			}
-			resp["upload_target"] = map[string]any{
-				"method":     http.MethodPut,
-				"url":        uploadTarget,
-				"expires_at": exp.UTC().Format(time.RFC3339),
-				"max_bytes":  s.cfg.UploadMaxBytes,
-				"max_puts":   s.cfg.UploadMaxPuts,
+			if claimed {
+				return resp, nil
 			}
 		}
-		return resp, nil
+		if len(cands) < claimBatchSize {
+			return map[string]any{"action": ActionIdle}, nil
+		}
+		last := cands[len(cands)-1]
+		hasCursor = true
+		curPri = last.priority
+		curOrder = last.orderAt
+		curID = last.id
 	}
-	return map[string]any{"action": ActionIdle}, nil
+}
+
+func recordSkipReasonTx(ctx context.Context, tx pgx.Tx, taskID int64, reason string) {
+	_, _ = tx.Exec(ctx, `UPDATE ai_cloud_tasks SET last_skip_reason=$2 WHERE id=$1 AND last_skip_reason IS DISTINCT FROM $2`, taskID, reason)
+}
+
+func blockTaskTx(ctx context.Context, tx pgx.Tx, taskID int64, reason string, now time.Time) error {
+	_, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks SET state='blocked', state_reason=$2, updated_at=$3 WHERE id=$1`,
+		taskID, reason, now)
+	return err
+}
+
+func (s *Service) tryClaimCandidateTx(
+	ctx context.Context, tx pgx.Tx, p *Principal, acquireRef string, scope acquireScope, c readyCandidate, now time.Time,
+) (map[string]any, bool, error) {
+	if !p.AllowsRepo(c.repoName) {
+		recordSkipReasonTx(ctx, tx, c.id, "principal_repo_unauthorized")
+		return nil, false, nil
+	}
+	if !scope.allows(c.repoName) {
+		recordSkipReasonTx(ctx, tx, c.id, "subscription_repo_filtered")
+		return nil, false, nil
+	}
+	env, ok := p.envForRepo(c.repoName)
+	if !ok {
+		recordSkipReasonTx(ctx, tx, c.id, "missing_environment_binding")
+		return nil, false, nil
+	}
+	if err := store.LockXact(ctx, tx, fmt.Sprintf("kiln:ai-cloud-quota:%d", c.repoID)); err != nil {
+		return nil, false, err
+	}
+	var running int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM ai_cloud_tasks WHERE repo_id=$1 AND state='running'`, c.repoID).Scan(&running); err != nil {
+		return nil, false, err
+	}
+	if running >= c.maxConc {
+		recordSkipReasonTx(ctx, tx, c.id, fmt.Sprintf("repo_concurrency_limit:%d", c.maxConc))
+		return nil, false, nil
+	}
+	var pol Policy
+	if err := json.Unmarshal(c.policyRaw, &pol); err != nil {
+		return nil, false, err
+	}
+	if err := ValidatePolicyCombination(s.models, pol); err != nil {
+		return nil, false, blockTaskTx(ctx, tx, c.id, err.Error(), now)
+	}
+	nextEpoch := c.epoch + 1
+	idempotencyKey := fmt.Sprintf("acq:%s:%d:%d", p.Subject, c.id, c.readyGen)
+	corrID := "corr_" + randtoken.New(16)
+	bindDeadline := now.Add(time.Duration(c.bindSec) * time.Second)
+	uploadTarget := ""
+	var uploadSlot, uploadToken string
+	if s.cfg.EnableDirectUpload {
+		uploadSlot = "upl_" + randtoken.New(12)
+		uploadToken = randtoken.New(24)
+		uploadTarget = fmt.Sprintf("%s/mcp/uploads/%s?token=%s", strings.TrimRight(s.cfg.PublicURL, "/"), uploadSlot, uploadToken)
+	}
+	briefIn := BriefInput{
+		TaskID:         c.id,
+		Epoch:          nextEpoch,
+		CorrelationID:  corrID,
+		RepoID:         c.repoID,
+		RepoName:       c.repoName,
+		EnvironmentID:  env.EnvironmentID,
+		Workdir:        env.Workdir,
+		Mode:           c.mode,
+		PRNumber:       c.prNum,
+		HeadRef:        c.headRef,
+		HeadSHA:        c.headSHA,
+		BaseRef:        c.baseRef,
+		BaseSHA:        c.baseSHA,
+		ScopeRef:       c.scopeRef,
+		PolicyRef:      c.policyRef,
+		Policy:         pol,
+		RulesCommit:    c.rulesCommit,
+		RulesDigest:    c.rulesDigest,
+		Instructions:   c.instructions,
+		AllowedRepos:   c.allowedRepos,
+		PriorFindings:  c.priorRaw,
+		CISnapshot:     c.ciRaw,
+		Deadline:       now.Add(time.Duration(c.timeSec) * time.Second),
+		UploadTarget:   uploadTarget,
+		UploadMaxBytes: s.cfg.UploadMaxBytes,
+	}
+	brief, err := RenderTaskBrief(briefIn)
+	if err != nil {
+		return nil, false, blockTaskTx(ctx, tx, c.id, "brief_incomplete:"+err.Error(), now)
+	}
+	snap := PolicySnapshot{RiskTier: c.risk, Requested: pol}
+	var attemptID int64
+	if err := tx.QueryRow(ctx, `INSERT INTO ai_cloud_attempts (
+			task_id, epoch, ready_gen, principal_id, idempotency_key, correlation_id,
+			environment_id, workdir, scope_ref, policy_ref, policy_snapshot,
+			task_brief, task_brief_digest, phase, launch_granted, bind_deadline, created_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'starting',true,$14,$15)
+		RETURNING id`,
+		c.id, nextEpoch, c.readyGen, p.ID, idempotencyKey, corrID,
+		env.EnvironmentID, env.Workdir, c.scopeRef, c.policyRef, mustJSON(snap),
+		ScrubUploadTokens(brief), sha256Hex([]byte(ScrubUploadTokens(brief))), bindDeadline, now,
+	).Scan(&attemptID); err != nil {
+		return nil, false, err
+	}
+	briefIn.AttemptID = attemptID
+	brief, _ = RenderTaskBrief(briefIn)
+	sanitizedBrief := ScrubUploadTokens(brief)
+	if _, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts SET task_brief=$2, task_brief_digest=$3 WHERE id=$1`,
+		attemptID, sanitizedBrief, sha256Hex([]byte(sanitizedBrief))); err != nil {
+		return nil, false, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
+		SET state='running', state_reason='acquired', last_skip_reason='', epoch=$2,
+		    attempt_count=attempt_count+1, current_attempt_id=$3, started_at=coalesce(started_at, $4), updated_at=$4
+		WHERE id=$1`, c.id, nextEpoch, attemptID, now); err != nil {
+		return nil, false, err
+	}
+	if err := bindAcquireRefTx(ctx, tx, p.ID, acquireRef, attemptID, scope, now); err != nil {
+		return nil, false, err
+	}
+	resp := map[string]any{
+		"action":            ActionStartNew,
+		"task_id":           c.id,
+		"attempt_id":        attemptID,
+		"epoch":             nextEpoch,
+		"correlation_id":    corrID,
+		"idempotency_key":   idempotencyKey,
+		"bind_deadline":     bindDeadline.UTC().Format(time.RFC3339),
+		"scope_ref":         c.scopeRef,
+		"policy_ref":        c.policyRef,
+		"policy_snapshot":   snap,
+		"repo_id":           c.repoID,
+		"repository":        c.repoName,
+		"environment_id":    env.EnvironmentID,
+		"mode":              c.mode,
+		"codex_task_brief":  brief,
+		"task_brief_digest": sha256Hex([]byte(sanitizedBrief)),
+	}
+	if uploadSlot != "" {
+		uploadTTL := time.Duration(c.bindSec+c.timeSec+c.graceSec) * time.Second
+		if uploadTTL <= 0 {
+			uploadTTL = DefaultUploadTTL
+		}
+		if s.cfg.UploadTTL > 0 {
+			uploadTTL = s.cfg.UploadTTL
+		}
+		exp := now.Add(uploadTTL)
+		if _, err := tx.Exec(ctx, `INSERT INTO ai_cloud_uploads (
+				slot_id, attempt_id, epoch, principal_id, token_hash, expires_at, max_bytes, max_puts, created_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+			uploadSlot, attemptID, nextEpoch, p.ID, sha256Bytes([]byte(uploadToken)), exp,
+			s.cfg.UploadMaxBytes, s.cfg.UploadMaxPuts, now); err != nil {
+			return nil, false, err
+		}
+		resp["upload_target"] = map[string]any{
+			"method":     http.MethodPut,
+			"url":        uploadTarget,
+			"expires_at": exp.UTC().Format(time.RFC3339),
+			"max_bytes":  s.cfg.UploadMaxBytes,
+			"max_puts":   s.cfg.UploadMaxPuts,
+		}
+	}
+	return resp, true, nil
+}
+
+func bindAcquireRefTx(ctx context.Context, tx pgx.Tx, principalID int64, acquireRef string, attemptID int64, scope acquireScope, now time.Time) error {
+	if scope.preIssued {
+		_, err := tx.Exec(ctx, `UPDATE ai_cloud_acquire_refs SET attempt_id=$3 WHERE principal_id=$1 AND acquire_ref=$2`,
+			principalID, acquireRef, attemptID)
+		return err
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO ai_cloud_acquire_refs (principal_id, acquire_ref, attempt_id, repo_filter, created_at)
+		VALUES ($1,$2,$3,$4,$5)`, principalID, acquireRef, attemptID, scope.repoFilter, now)
+	return err
 }
 
 type syncSessionArgs struct {
@@ -432,6 +600,60 @@ type syncSessionArgs struct {
 	ArchiveError      string           `json:"archive_error"`
 }
 
+type lockedAttempt struct {
+	taskID, ownerID, attEpoch, repoID int64
+	repoName, mode, envID             string
+	scopeRef, policyRef, phase        string
+	corrID, archiveState, failCode    string
+	headSHA, baseSHA                  string
+	taskState, taskReason             string
+	taskEpoch                         int64
+	taskCurrentAttemptID              *int64
+	boundSession                      *string
+	bindDeadline                      time.Time
+	execDeadline, graceDeadline       *time.Time
+	polSnapRaw                        []byte
+	timeoutSec, graceSec              int
+	finalKey, subDigest               *string
+	resultAckRaw                      []byte
+	cancelReq                         bool
+}
+
+func (st lockedAttempt) isCurrentActive(attemptID int64) bool {
+	return !st.cancelReq &&
+		st.taskState == TaskRunning &&
+		st.taskCurrentAttemptID != nil &&
+		*st.taskCurrentAttemptID == attemptID &&
+		st.taskEpoch == st.attEpoch &&
+		(st.phase == PhaseStarting || st.phase == PhaseRunning)
+}
+
+func loadLockedAttemptAndTaskTx(ctx context.Context, tx pgx.Tx, attemptID int64) (lockedAttempt, error) {
+	var st lockedAttempt
+	if err := tx.QueryRow(ctx, `SELECT task_id FROM ai_cloud_attempts WHERE id=$1`, attemptID).Scan(&st.taskID); err != nil {
+		return lockedAttempt{}, err
+	}
+	if err := tx.QueryRow(ctx, `SELECT repo_id, repo_name, mode, head_sha, base_sha,
+			state, state_reason, epoch, current_attempt_id, cancel_requested,
+			timeout_seconds, result_grace_seconds
+		FROM ai_cloud_tasks WHERE id=$1 FOR UPDATE`, st.taskID).
+		Scan(&st.repoID, &st.repoName, &st.mode, &st.headSHA, &st.baseSHA,
+			&st.taskState, &st.taskReason, &st.taskEpoch, &st.taskCurrentAttemptID, &st.cancelReq,
+			&st.timeoutSec, &st.graceSec); err != nil {
+		return lockedAttempt{}, err
+	}
+	if err := tx.QueryRow(ctx, `SELECT principal_id, epoch, correlation_id, environment_id,
+			scope_ref, policy_ref, phase, session_id, bind_deadline, execution_deadline, grace_deadline,
+			policy_snapshot, final_key, submission_digest, result_ack, archive_state, failure_code
+		FROM ai_cloud_attempts WHERE id=$1 FOR UPDATE`, attemptID).
+		Scan(&st.ownerID, &st.attEpoch, &st.corrID, &st.envID,
+			&st.scopeRef, &st.policyRef, &st.phase, &st.boundSession, &st.bindDeadline, &st.execDeadline, &st.graceDeadline,
+			&st.polSnapRaw, &st.finalKey, &st.subDigest, &st.resultAckRaw, &st.archiveState, &st.failCode); err != nil {
+		return lockedAttempt{}, err
+	}
+	return st, nil
+}
+
 func (s *Service) handleSyncSession(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	p, err := principalFromContext(ctx)
 	if err != nil {
@@ -444,58 +666,38 @@ func (s *Service) handleSyncSession(ctx context.Context, raw json.RawMessage) (*
 	now := s.now()
 	var resp map[string]any
 	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		var (
-			taskID, ownerID, attEpoch   int64
-			corrID, phase               string
-			boundSession                *string
-			bindDeadline                time.Time
-			execDeadline, graceDeadline *time.Time
-			polSnapRaw                  []byte
-			timeoutSec, graceSec        int
-			taskState                   string
-			cancelReq                   bool
-			repoName                    string
-		)
-		err := tx.QueryRow(ctx, `SELECT a.task_id, a.principal_id, a.epoch, a.correlation_id, a.phase,
-				a.session_id, a.bind_deadline, a.execution_deadline, a.grace_deadline, a.policy_snapshot,
-				t.timeout_seconds, t.result_grace_seconds, t.state, t.cancel_requested, t.repo_name
-			FROM ai_cloud_attempts a
-			JOIN ai_cloud_tasks t ON t.id=a.task_id
-			WHERE a.id=$1 FOR UPDATE`, args.AttemptID).
-			Scan(&taskID, &ownerID, &attEpoch, &corrID, &phase,
-				&boundSession, &bindDeadline, &execDeadline, &graceDeadline, &polSnapRaw,
-				&timeoutSec, &graceSec, &taskState, &cancelReq, &repoName)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && (ownerID != p.ID || attEpoch != args.Epoch || corrID != args.CorrelationID)) {
+		st, err := loadLockedAttemptAndTaskTx(ctx, tx, args.AttemptID)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && (st.ownerID != p.ID || st.attEpoch != args.Epoch || st.corrID != args.CorrelationID)) {
 			return mcp.NewRPCError(mcp.CodeConflict, "stale or mismatched attempt binding", map[string]any{"code": "stale_epoch"})
 		}
 		if err != nil {
 			return err
 		}
 		if args.Lifecycle == "archive_requested" || args.Lifecycle == "archived" || args.Lifecycle == "archive_failed" {
-			resp, err = s.handleArchiveSyncTx(ctx, tx, args.AttemptID, phase, boundSession, args.SessionID, args.Lifecycle, args.ArchiveError, now)
+			resp, err = s.handleArchiveSyncTx(ctx, tx, args.AttemptID, st.phase, st.boundSession, args.SessionID, args.Lifecycle, args.ArchiveError, now)
 			return err
 		}
-		if cancelReq || phase == PhaseCancelled || phase == PhaseTimedOut || phase == PhaseSucceeded || phase == PhaseFailed {
+		if !st.isCurrentActive(args.AttemptID) {
 			resp = map[string]any{
 				"action":     ActionStop,
 				"attempt_id": args.AttemptID,
-				"epoch":      attEpoch,
-				"phase":      phase,
-				"task_state": taskState,
+				"epoch":      st.attEpoch,
+				"phase":      st.phase,
+				"task_state": st.taskState,
 			}
 			return nil
 		}
 		if args.SessionID == "" {
 			return mcp.NewRPCError(mcp.CodeInvalidParams, "session_id is required when binding or updating session", nil)
 		}
-		if boundSession != nil && *boundSession != args.SessionID {
+		if st.boundSession != nil && *st.boundSession != args.SessionID {
 			return mcp.NewRPCError(mcp.CodeConflict, "attempt is already bound to a different session_id", map[string]any{"code": "session_mismatch"})
 		}
-		if phase == PhaseStarting {
-			resp, err = s.bindSessionTx(ctx, tx, args, taskID, attEpoch, repoName, bindDeadline, polSnapRaw, timeoutSec, graceSec, now)
+		if st.phase == PhaseStarting {
+			resp, err = s.bindSessionTx(ctx, tx, args, st, now)
 			return err
 		}
-		resp, err = s.updateProgressTx(ctx, tx, args.AttemptID, attEpoch, *boundSession, execDeadline, graceDeadline, args.Progress, now)
+		resp, err = s.updateProgressTx(ctx, tx, args.AttemptID, st.attEpoch, *st.boundSession, st.execDeadline, st.graceDeadline, args.Progress, now)
 		return err
 	})
 	if err != nil {
@@ -505,15 +707,13 @@ func (s *Service) handleSyncSession(ctx context.Context, raw json.RawMessage) (*
 }
 
 func (s *Service) bindSessionTx(
-	ctx context.Context, tx pgx.Tx, args syncSessionArgs,
-	taskID, attEpoch int64, repoName string, bindDeadline time.Time, polSnapRaw []byte,
-	timeoutSec, graceSec int, now time.Time,
+	ctx context.Context, tx pgx.Tx, args syncSessionArgs, st lockedAttempt, now time.Time,
 ) (map[string]any, error) {
-	if now.After(bindDeadline) {
+	if now.After(st.bindDeadline) {
 		return map[string]any{"action": ActionStop, "attempt_id": args.AttemptID, "reason": "bind_deadline_expired"}, nil
 	}
 	var snap PolicySnapshot
-	if err := json.Unmarshal(polSnapRaw, &snap); err != nil {
+	if err := json.Unmarshal(st.polSnapRaw, &snap); err != nil {
 		return nil, err
 	}
 	ok, unverified, blockReason := VerifySessionPolicy(snap.Requested, args.DeclaredSelection, args.Evidence)
@@ -523,18 +723,22 @@ func (s *Service) bindSessionTx(
 	snap.Verified = ok && len(unverified) == 0
 	snap.BlockReason = blockReason
 	if !ok {
-		return s.blockPolicyTx(ctx, tx, taskID, args.AttemptID, attEpoch, repoName, args.SessionID, snap, blockReason, now)
+		return s.blockPolicyTx(ctx, tx, st, args.AttemptID, args.SessionID, snap, blockReason, now)
 	}
-	execDL := now.Add(time.Duration(timeoutSec) * time.Second)
-	graceDL := execDL.Add(time.Duration(graceSec) * time.Second)
+	execDL := now.Add(time.Duration(st.timeoutSec) * time.Second)
+	graceDL := execDL.Add(time.Duration(st.graceSec) * time.Second)
 	prog := []byte("{}")
 	if len(args.Progress) > 0 {
-		prog = mustJSON(args.Progress)
+		var serr error
+		prog, serr = scrubJSONBytes(mustJSON(args.Progress))
+		if serr != nil {
+			return nil, serr
+		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts
 		SET phase='running', session_id=$2, session_url=$3, bound_at=$4,
 		    execution_deadline=$5, grace_deadline=$6, policy_snapshot=$7, progress=$8
-		WHERE id=$1`,
+		WHERE id=$1 AND phase='starting'`,
 		args.AttemptID, args.SessionID, args.SessionURL, now, execDL, graceDL, mustJSON(snap), prog); err != nil {
 		if strings.Contains(err.Error(), "ai_cloud_attempts_session") {
 			return nil, mcp.NewRPCError(mcp.CodeConflict, "session_id is already bound to another attempt", map[string]any{"code": "session_in_use"})
@@ -544,7 +748,7 @@ func (s *Service) bindSessionTx(
 	return map[string]any{
 		"action":             ActionResumeSession,
 		"attempt_id":         args.AttemptID,
-		"epoch":              attEpoch,
+		"epoch":              st.attEpoch,
 		"session_id":         args.SessionID,
 		"execution_deadline": execDL.UTC().Format(time.RFC3339),
 		"grace_deadline":     graceDL.UTC().Format(time.RFC3339),
@@ -553,28 +757,36 @@ func (s *Service) bindSessionTx(
 }
 
 func (s *Service) blockPolicyTx(
-	ctx context.Context, tx pgx.Tx, taskID, attemptID, attEpoch int64,
-	repoName, sessionID string, snap PolicySnapshot, blockReason string, now time.Time,
+	ctx context.Context, tx pgx.Tx, st lockedAttempt, attemptID int64,
+	sessionID string, snap PolicySnapshot, blockReason string, now time.Time,
 ) (map[string]any, error) {
+	tag, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
+		SET state='failed', state_reason=$2, finished_at=$3, updated_at=$3
+		WHERE id=$1 AND current_attempt_id=$4 AND epoch=$5 AND state='running'`,
+		st.taskID, blockReason, now, attemptID, st.attEpoch)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() != 1 {
+		return nil, mcp.NewRPCError(mcp.CodeConflict, "attempt is no longer active for task", map[string]any{"code": "stale_attempt"})
+	}
 	if _, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts
 		SET phase='failed', launch_granted=false, policy_snapshot=$2,
 		    failure_stage='policy_verification', failure_code='policy_blocked',
 		    failure_message=$3, finished_at=$4
-		WHERE id=$1`, attemptID, mustJSON(snap), blockReason, now); err != nil {
+		WHERE id=$1 AND phase='starting'`, attemptID, mustJSON(snap), blockReason, now); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
-		SET state='failed', state_reason=$2, finished_at=$3, updated_at=$3
-		WHERE id=$1`, taskID, blockReason, now); err != nil {
+	if err := s.enqueueCancelledTx(ctx, tx, st.repoName, attemptID, st.attEpoch, sessionID, "policy_blocked", now); err != nil {
 		return nil, err
 	}
-	if err := s.enqueueCancelledTx(ctx, tx, repoName, attemptID, attEpoch, sessionID, "policy_blocked", now); err != nil {
+	if err := s.notifyIfNextReadyTx(ctx, tx, now); err != nil {
 		return nil, err
 	}
 	return map[string]any{
 		"action":          ActionStop,
 		"attempt_id":      attemptID,
-		"epoch":           attEpoch,
+		"epoch":           st.attEpoch,
 		"policy_snapshot": snap,
 		"reason":          blockReason,
 	}, nil
@@ -584,6 +796,17 @@ func (s *Service) updateProgressTx(
 	ctx context.Context, tx pgx.Tx, attemptID, attEpoch int64,
 	sessionID string, execDeadline, graceDeadline *time.Time, progress map[string]any, now time.Time,
 ) (map[string]any, error) {
+	if graceDeadline != nil && now.After(*graceDeadline) {
+		return map[string]any{
+			"action":             ActionStop,
+			"attempt_id":         attemptID,
+			"epoch":              attEpoch,
+			"session_id":         sessionID,
+			"execution_deadline": execDeadline.UTC().Format(time.RFC3339),
+			"grace_deadline":     graceDeadline.UTC().Format(time.RFC3339),
+			"reason":             "grace_deadline_expired",
+		}, nil
+	}
 	resp := map[string]any{
 		"action":             ActionResumeSession,
 		"attempt_id":         attemptID,
@@ -593,11 +816,16 @@ func (s *Service) updateProgressTx(
 		"grace_deadline":     graceDeadline.UTC().Format(time.RFC3339),
 	}
 	if execDeadline != nil && now.After(*execDeadline) {
+		resp["action"] = ActionReconcile
 		resp["notice"] = "execution_deadline_reached_only_final_result_accepted"
 		return resp, nil
 	}
 	if len(progress) > 0 {
-		if _, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts SET progress=$2 WHERE id=$1`, attemptID, mustJSON(progress)); err != nil {
+		scrubbed, err := scrubJSONBytes(mustJSON(progress))
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts SET progress=$2 WHERE id=$1`, attemptID, scrubbed); err != nil {
 			return nil, err
 		}
 	}
@@ -643,7 +871,7 @@ func (s *Service) handleArchiveSyncTx(ctx context.Context, tx pgx.Tx, attemptID 
 			"session_id":    *boundSession,
 		}, nil
 	default:
-		cleanErr := ScrubUploadTokens(mcp.ScrubSecretText(archiveErr))
+		cleanErr := scrubCloudText(archiveErr)
 		if _, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts
 			SET archive_state='failed', archive_attempts=archive_attempts+1, archive_error=$2
 			WHERE id=$1`, attemptID, cleanErr); err != nil {
@@ -682,18 +910,6 @@ type submitReviewArgs struct {
 	CompactReport   *string         `json:"compact_report"`
 	UploadReceipt   string          `json:"upload_receipt"`
 	Failure         *failurePayload `json:"failure"`
-}
-
-type submitAttemptRow struct {
-	taskID, ownerID, attEpoch, repoID int64
-	repoName, mode, envID             string
-	scopeRef, policyRef, phase        string
-	headSHA, baseSHA                  string
-	boundSession                      *string
-	execDeadline, graceDeadline       *time.Time
-	finalKey, subDigest               *string
-	resultAckRaw                      []byte
-	cancelReq                         bool
 }
 
 type submitOutcome struct {
@@ -735,7 +951,7 @@ func (s *Service) handleSubmitReview(ctx context.Context, raw json.RawMessage) (
 	var resp map[string]any
 
 	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		st, err := loadSubmitAttemptTx(ctx, tx, args.AttemptID)
+		st, err := loadLockedAttemptAndTaskTx(ctx, tx, args.AttemptID)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && (st.ownerID != p.ID || st.attEpoch != args.Epoch)) {
 			return mcp.NewRPCError(mcp.CodeConflict, "stale or unauthorized attempt", map[string]any{"code": "stale_epoch"})
 		}
@@ -749,7 +965,7 @@ func (s *Service) handleSubmitReview(ctx context.Context, raw json.RawMessage) (
 			resp, err = replayFinalizedAttempt(st, digest)
 			return err
 		}
-		if err := checkSubmitWindow(st, args.CompletedAt, now); err != nil {
+		if err := validateSubmitState(st, args, now); err != nil {
 			return err
 		}
 		out, err := s.resolveSubmitOutcomeTx(ctx, tx, p, st, args, now)
@@ -759,7 +975,7 @@ func (s *Service) handleSubmitReview(ctx context.Context, raw json.RawMessage) (
 		if out.retryableErr != nil {
 			return out.retryableErr
 		}
-		resp, err = s.persistSubmitOutcomeTx(ctx, tx, st, args.AttemptID, digest, out, now)
+		resp, err = s.persistSubmitOutcomeTx(ctx, tx, p, st, args.AttemptID, digest, out, now)
 		return err
 	})
 	if err != nil {
@@ -785,21 +1001,7 @@ func checkExactlyOneSubmitMode(args submitReviewArgs) error {
 	return nil
 }
 
-func loadSubmitAttemptTx(ctx context.Context, tx pgx.Tx, attemptID int64) (submitAttemptRow, error) {
-	var st submitAttemptRow
-	err := tx.QueryRow(ctx, `SELECT a.task_id, a.principal_id, a.epoch, a.environment_id, a.scope_ref, a.policy_ref,
-			a.phase, a.session_id, a.execution_deadline, a.grace_deadline, a.final_key, a.submission_digest, a.result_ack,
-			t.repo_id, t.repo_name, t.mode, t.head_sha, t.base_sha, t.cancel_requested
-		FROM ai_cloud_attempts a
-		JOIN ai_cloud_tasks t ON t.id=a.task_id
-		WHERE a.id=$1 FOR UPDATE`, attemptID).
-		Scan(&st.taskID, &st.ownerID, &st.attEpoch, &st.envID, &st.scopeRef, &st.policyRef,
-			&st.phase, &st.boundSession, &st.execDeadline, &st.graceDeadline, &st.finalKey, &st.subDigest, &st.resultAckRaw,
-			&st.repoID, &st.repoName, &st.mode, &st.headSHA, &st.baseSHA, &st.cancelReq)
-	return st, err
-}
-
-func replayFinalizedAttempt(st submitAttemptRow, digest string) (map[string]any, error) {
+func replayFinalizedAttempt(st lockedAttempt, digest string) (map[string]any, error) {
 	if st.subDigest != nil && *st.subDigest == digest && len(st.resultAckRaw) > 0 {
 		var ack map[string]any
 		if err := json.Unmarshal(st.resultAckRaw, &ack); err != nil {
@@ -811,13 +1013,32 @@ func replayFinalizedAttempt(st submitAttemptRow, digest string) (map[string]any,
 	return nil, mcp.NewRPCError(mcp.CodeConflict, "attempt already finalized with different content", map[string]any{"code": "result_conflict"})
 }
 
-func checkSubmitWindow(st submitAttemptRow, completedAtRaw string, now time.Time) error {
-	if st.cancelReq || st.phase == PhaseCancelled {
+func validateSubmitState(st lockedAttempt, args submitReviewArgs, now time.Time) error {
+	if st.cancelReq || st.phase == PhaseCancelled || st.taskState == TaskCancelled {
 		return mcp.NewRPCError(mcp.CodeConflict, "attempt has been cancelled or superseded", map[string]any{"code": "cancelled"})
 	}
-	if st.phase == PhaseTimedOut {
+	if st.phase == PhaseTimedOut || st.taskState == TaskTimedOut {
 		return mcp.NewRPCError(mcp.CodeConflict, "attempt has timed out", map[string]any{"code": "timed_out"})
 	}
+	if st.taskCurrentAttemptID == nil || *st.taskCurrentAttemptID != args.AttemptID || st.taskEpoch != st.attEpoch || st.taskState != TaskRunning {
+		return mcp.NewRPCError(mcp.CodeConflict, "attempt is no longer active for task", map[string]any{"code": "stale_attempt"})
+	}
+	if args.Failure != nil && args.Failure.Stage == PreStartFailed {
+		if st.phase != PhaseStarting || st.boundSession != nil {
+			return mcp.NewRPCError(mcp.CodeConflict, "pre_start_failed is only accepted before session binding", map[string]any{"code": "invalid_phase"})
+		}
+		if now.After(st.bindDeadline) {
+			return mcp.NewRPCError(mcp.CodeConflict, "bind deadline expired", map[string]any{"code": "bind_expired"})
+		}
+		return nil
+	}
+	if st.phase != PhaseRunning || st.boundSession == nil {
+		return mcp.NewRPCError(mcp.CodeConflict, "attempt is not in running phase with a bound session", map[string]any{"code": "invalid_phase"})
+	}
+	return checkSubmitWindow(st, args.CompletedAt, now)
+}
+
+func checkSubmitWindow(st lockedAttempt, completedAtRaw string, now time.Time) error {
 	if st.graceDeadline != nil && now.After(*st.graceDeadline) {
 		return mcp.NewRPCError(mcp.CodeConflict, "result grace deadline expired", map[string]any{"code": "grace_expired"})
 	}
@@ -830,7 +1051,26 @@ func checkSubmitWindow(st submitAttemptRow, completedAtRaw string, now time.Time
 	return nil
 }
 
-func (s *Service) resolveSubmitOutcomeTx(ctx context.Context, tx pgx.Tx, p *Principal, st submitAttemptRow, args submitReviewArgs, now time.Time) (submitOutcome, error) {
+func verifySubmitScope(st lockedAttempt, args submitReviewArgs) error {
+	if st.boundSession == nil || args.SessionID == "" || args.SessionID != *st.boundSession {
+		return mcp.NewRPCError(mcp.CodeConflict, "session_id missing or does not match bound session", map[string]any{"code": "session_mismatch"})
+	}
+	if args.RepoID != 0 && args.RepoID != st.repoID {
+		return mcp.NewRPCError(mcp.CodeConflict, "repo_id mismatch", map[string]any{"code": "scope_mismatch"})
+	}
+	if args.EnvironmentID != "" && args.EnvironmentID != st.envID {
+		return mcp.NewRPCError(mcp.CodeConflict, "environment_id mismatch", map[string]any{"code": "env_mismatch"})
+	}
+	if args.ReviewedHeadSHA == "" || args.ReviewedHeadSHA != st.headSHA {
+		return mcp.NewRPCError(mcp.CodeConflict, "reviewed_head_sha mismatch", map[string]any{"code": "sha_mismatch"})
+	}
+	if st.mode != ModeManualSnapshot && (args.ReviewedBaseSHA == "" || args.ReviewedBaseSHA != st.baseSHA) {
+		return mcp.NewRPCError(mcp.CodeConflict, "reviewed_base_sha mismatch", map[string]any{"code": "base_sha_mismatch"})
+	}
+	return nil
+}
+
+func (s *Service) resolveSubmitOutcomeTx(ctx context.Context, tx pgx.Tx, p *Principal, st lockedAttempt, args submitReviewArgs, now time.Time) (submitOutcome, error) {
 	switch {
 	case args.Failure != nil:
 		return buildFailureOutcome(st, args)
@@ -841,16 +1081,26 @@ func (s *Service) resolveSubmitOutcomeTx(ctx context.Context, tx pgx.Tx, p *Prin
 	}
 }
 
-func buildFailureOutcome(st submitAttemptRow, args submitReviewArgs) (submitOutcome, error) {
-	if st.boundSession == nil && args.Failure.Stage != PreStartFailed {
-		return submitOutcome{}, mcp.NewRPCError(mcp.CodeInvalidParams, "unbound attempt may only submit pre_start_failed", map[string]any{"code": "invalid_failure_stage"})
+func buildFailureOutcome(st lockedAttempt, args submitReviewArgs) (submitOutcome, error) {
+	if args.Failure.Stage != PreStartFailed && args.Failure.Stage != "execution_failed" {
+		return submitOutcome{}, mcp.NewRPCError(mcp.CodeInvalidParams, "failure.stage must be pre_start_failed or execution_failed", map[string]any{"code": "invalid_failure_stage"})
+	}
+	if strings.TrimSpace(args.Failure.ReasonCode) == "" {
+		return submitOutcome{}, mcp.NewRPCError(mcp.CodeInvalidParams, "failure.reason_code is required", nil)
+	}
+	if st.boundSession != nil && args.SessionID != "" && args.SessionID != *st.boundSession {
+		return submitOutcome{}, mcp.NewRPCError(mcp.CodeConflict, "session_id does not match bound session", map[string]any{"code": "session_mismatch"})
+	}
+	missing := make([]string, len(args.Failure.MissingConditions))
+	for i, item := range args.Failure.MissingConditions {
+		missing[i] = scrubCloudText(item)
 	}
 	return submitOutcome{
 		subMode:      SubModeFailure,
 		failStage:    args.Failure.Stage,
 		failCode:     args.Failure.ReasonCode,
-		failMsg:      ScrubUploadTokens(mcp.ScrubSecretText(args.Failure.Message)),
-		missingConds: nonNilSlice(args.Failure.MissingConditions),
+		failMsg:      scrubCloudText(args.Failure.Message),
+		missingConds: missing,
 		taskState:    TaskFailed,
 		attemptPhase: PhaseFailed,
 		stateReason:  args.Failure.Stage + ":" + args.Failure.ReasonCode,
@@ -859,21 +1109,9 @@ func buildFailureOutcome(st submitAttemptRow, args submitReviewArgs) (submitOutc
 	}, nil
 }
 
-func buildCompactOutcome(st submitAttemptRow, args submitReviewArgs) (submitOutcome, error) {
-	if st.boundSession == nil || args.SessionID == "" || args.SessionID != *st.boundSession {
-		return submitOutcome{}, mcp.NewRPCError(mcp.CodeConflict, "session_id missing or does not match bound session", map[string]any{"code": "session_mismatch"})
-	}
-	if args.RepoID != 0 && args.RepoID != st.repoID {
-		return submitOutcome{}, mcp.NewRPCError(mcp.CodeConflict, "repo_id mismatch", map[string]any{"code": "scope_mismatch"})
-	}
-	if args.EnvironmentID != "" && args.EnvironmentID != st.envID {
-		return submitOutcome{}, mcp.NewRPCError(mcp.CodeConflict, "environment_id mismatch", map[string]any{"code": "env_mismatch"})
-	}
-	if args.ReviewedHeadSHA != st.headSHA {
-		return submitOutcome{}, mcp.NewRPCError(mcp.CodeConflict, "reviewed_head_sha mismatch", map[string]any{"code": "sha_mismatch"})
-	}
-	if st.mode != ModeManualSnapshot && args.ReviewedBaseSHA != st.baseSHA {
-		return submitOutcome{}, mcp.NewRPCError(mcp.CodeConflict, "reviewed_base_sha mismatch", map[string]any{"code": "base_sha_mismatch"})
+func buildCompactOutcome(st lockedAttempt, args submitReviewArgs) (submitOutcome, error) {
+	if err := verifySubmitScope(st, args); err != nil {
+		return submitOutcome{}, err
 	}
 	raw := []byte(*args.CompactReport)
 	if len(raw) > CompactMaxBytes {
@@ -893,6 +1131,11 @@ func buildCompactOutcome(st submitAttemptRow, args submitReviewArgs) (submitOutc
 	if args.Verdict != "" && args.Verdict != rep.Verdict {
 		return submitOutcome{}, mcp.NewRPCError(mcp.CodeConflict, "declared verdict does not match report verdict", map[string]any{"code": "verdict_mismatch"})
 	}
+	origHash := sha256Hex(raw)
+	scrubbedRaw, err := scrubJSONBytes(raw)
+	if err != nil {
+		return submitOutcome{}, err
+	}
 	taskState, attemptPhase, stateReason := verdictTaskOutcome(rep.Verdict)
 	return submitOutcome{
 		subMode:      SubModeCompact,
@@ -900,15 +1143,15 @@ func buildCompactOutcome(st submitAttemptRow, args submitReviewArgs) (submitOutc
 		taskState:    taskState,
 		attemptPhase: attemptPhase,
 		stateReason:  stateReason,
-		rawReport:    raw,
-		rawHash:      sha256Hex(raw),
+		rawReport:    scrubbedRaw,
+		rawHash:      origHash,
 		parsedJSON:   rep.Marshal(),
 		headSHA:      args.ReviewedHeadSHA,
 		baseSHA:      args.ReviewedBaseSHA,
 	}, nil
 }
 
-func (s *Service) buildReceiptOutcomeTx(ctx context.Context, tx pgx.Tx, p *Principal, st submitAttemptRow, args submitReviewArgs, now time.Time) (submitOutcome, error) {
+func (s *Service) buildReceiptOutcomeTx(ctx context.Context, tx pgx.Tx, p *Principal, st lockedAttempt, args submitReviewArgs, now time.Time) (submitOutcome, error) {
 	if !s.cfg.EnableDirectUpload {
 		return submitOutcome{}, mcp.NewRPCError(mcp.CodeForbidden, "direct upload path is disabled", map[string]any{"code": "upload_disabled"})
 	}
@@ -936,11 +1179,8 @@ func (s *Service) buildReceiptOutcomeTx(ctx context.Context, tx pgx.Tx, p *Princ
 	if uConsumed != nil {
 		return submitOutcome{}, mcp.NewRPCError(mcp.CodeConflict, "upload_receipt already consumed", map[string]any{"code": "receipt_reused"})
 	}
-	if args.ReviewedHeadSHA != "" && args.ReviewedHeadSHA != st.headSHA {
-		return submitOutcome{}, mcp.NewRPCError(mcp.CodeConflict, "reviewed_head_sha mismatch", map[string]any{"code": "sha_mismatch"})
-	}
-	if args.ReviewedBaseSHA != "" && st.mode != ModeManualSnapshot && args.ReviewedBaseSHA != st.baseSHA {
-		return submitOutcome{}, mcp.NewRPCError(mcp.CodeConflict, "reviewed_base_sha mismatch", map[string]any{"code": "base_sha_mismatch"})
+	if err := verifySubmitScope(st, args); err != nil {
+		return submitOutcome{}, err
 	}
 	rep, rerr := validateCloudReport(uRaw, false)
 	if rerr != nil {
@@ -949,25 +1189,25 @@ func (s *Service) buildReceiptOutcomeTx(ctx context.Context, tx pgx.Tx, p *Princ
 	if args.Verdict != "" && args.Verdict != rep.Verdict {
 		return submitOutcome{}, mcp.NewRPCError(mcp.CodeConflict, "declared verdict does not match uploaded report verdict", map[string]any{"code": "verdict_mismatch"})
 	}
+	scrubbedRaw, err := scrubJSONBytes(uRaw)
+	if err != nil {
+		return submitOutcome{}, err
+	}
 	if _, err := tx.Exec(ctx, `UPDATE ai_cloud_uploads SET consumed_at=$2 WHERE receipt_id=$1`, args.UploadReceipt, now); err != nil {
 		return submitOutcome{}, err
 	}
 	taskState, attemptPhase, stateReason := verdictTaskOutcome(rep.Verdict)
-	baseSHA := args.ReviewedBaseSHA
-	if st.mode != ModeManualSnapshot {
-		baseSHA = cmp.Or(args.ReviewedBaseSHA, st.baseSHA)
-	}
 	return submitOutcome{
 		subMode:      SubModeReceipt,
 		verdict:      rep.Verdict,
 		taskState:    taskState,
 		attemptPhase: attemptPhase,
 		stateReason:  stateReason,
-		rawReport:    uRaw,
+		rawReport:    scrubbedRaw,
 		rawHash:      uHash,
 		parsedJSON:   rep.Marshal(),
-		headSHA:      cmp.Or(args.ReviewedHeadSHA, st.headSHA),
-		baseSHA:      baseSHA,
+		headSHA:      args.ReviewedHeadSHA,
+		baseSHA:      args.ReviewedBaseSHA,
 	}, nil
 }
 
@@ -978,19 +1218,54 @@ func verdictTaskOutcome(verdict string) (taskState, attemptPhase, stateReason st
 	return TaskFailed, PhaseFailed, verdict
 }
 
-func (s *Service) persistSubmitOutcomeTx(ctx context.Context, tx pgx.Tx, st submitAttemptRow, attemptID int64, digest string, out submitOutcome, now time.Time) (map[string]any, error) {
+func (s *Service) hasClaimableNextTx(ctx context.Context, tx pgx.Tx, p *Principal, repoFilter string) (bool, error) {
+	rows, err := tx.Query(ctx, `SELECT DISTINCT t.repo_name
+		FROM ai_cloud_tasks t
+		WHERE t.state='ready'
+		  AND (SELECT count(*) FROM ai_cloud_tasks r WHERE r.repo_id=t.repo_id AND r.state='running') < t.max_concurrency`)
+	if err != nil {
+		return false, err
+	}
+	repos, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return false, err
+	}
+	filter := strings.ToLower(strings.TrimSpace(repoFilter))
+	for _, repo := range repos {
+		if !p.AllowsRepo(repo) {
+			continue
+		}
+		if filter != "" && strings.ToLower(repo) != filter {
+			continue
+		}
+		if _, ok := p.envForRepo(repo); ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *Service) persistSubmitOutcomeTx(
+	ctx context.Context, tx pgx.Tx, p *Principal, st lockedAttempt, attemptID int64, digest string, out submitOutcome, now time.Time,
+) (map[string]any, error) {
 	finalID := fmt.Sprintf("attempt:%d:final", attemptID)
-	if _, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
+	taskTag, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
 		SET state=$2, state_reason=$3, finished_at=$4, updated_at=$4
-		WHERE id=$1`, st.taskID, out.taskState, out.stateReason, now); err != nil {
+		WHERE id=$1 AND current_attempt_id=$5 AND epoch=$6 AND state='running'`,
+		st.taskID, out.taskState, out.stateReason, now, attemptID, st.attEpoch)
+	if err != nil {
 		return nil, err
 	}
-	var hasNext bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM ai_cloud_tasks t
-		WHERE t.state='ready'
-		  AND (SELECT count(*) FROM ai_cloud_tasks r WHERE r.repo_id=t.repo_id AND r.state='running') < t.max_concurrency
-	)`).Scan(&hasNext); err != nil {
+	if taskTag.RowsAffected() != 1 {
+		return nil, mcp.NewRPCError(mcp.CodeConflict, "attempt is no longer active for task", map[string]any{"code": "stale_attempt"})
+	}
+	var repoFilter string
+	err = tx.QueryRow(ctx, `SELECT repo_filter FROM ai_cloud_acquire_refs WHERE attempt_id=$1 ORDER BY created_at LIMIT 1`, attemptID).Scan(&repoFilter)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	hasNext, err := s.hasClaimableNextTx(ctx, tx, p, repoFilter)
+	if err != nil {
 		return nil, err
 	}
 	ack := map[string]any{
@@ -1008,21 +1283,30 @@ func (s *Service) persistSubmitOutcomeTx(ctx context.Context, tx pgx.Tx, st subm
 		"next_ready_available": hasNext,
 	}
 	if hasNext {
-		ack["continuation_ref"] = "cont_" + randtoken.New(16)
-		if err := s.notifyIfNextReadyTx(ctx, tx, now); err != nil {
+		contRef := "cont_" + randtoken.New(16)
+		if _, err := tx.Exec(ctx, `INSERT INTO ai_cloud_acquire_refs (principal_id, acquire_ref, attempt_id, repo_filter, created_at)
+			VALUES ($1,$2,NULL,$3,$4)`, p.ID, contRef, repoFilter, now); err != nil {
 			return nil, err
 		}
+		ack["continuation_ref"] = contRef
 	}
-	if _, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts
+	attTag, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts
 		SET phase=$2, launch_granted=false, final_key=$3, submission_digest=$4, submission_mode=$5,
 		    verdict=$6, failure_stage=$7, failure_code=$8, failure_message=$9, missing_conditions=$10,
 		    reviewed_head_sha=$11, reviewed_base_sha=$12, raw_report=$13, raw_report_sha256=$14,
 		    parsed_report=$15, result_ack=$16, finished_at=$17
-		WHERE id=$1`,
+		WHERE id=$1 AND phase IN ('starting','running') AND final_key IS NULL`,
 		attemptID, out.attemptPhase, finalID, digest, out.subMode,
 		out.verdict, out.failStage, out.failCode, out.failMsg, nonNilSlice(out.missingConds),
 		out.headSHA, out.baseSHA, out.rawReport, out.rawHash,
-		out.parsedJSON, mustJSON(ack), now); err != nil {
+		out.parsedJSON, mustJSON(ack), now)
+	if err != nil {
+		return nil, err
+	}
+	if attTag.RowsAffected() != 1 {
+		return nil, mcp.NewRPCError(mcp.CodeConflict, "attempt is no longer active", map[string]any{"code": "stale_attempt"})
+	}
+	if err := s.notifyIfNextReadyTx(ctx, tx, now); err != nil {
 		return nil, err
 	}
 	return ack, nil
@@ -1043,9 +1327,7 @@ func validateCloudReport(raw []byte, checkCompactLines bool) (*aireport.Report, 
 			}
 		}
 	}
-	rep = rep.Rewrite(func(s string) string {
-		return ScrubUploadTokens(mcp.ScrubSecretText(aireport.ScrubLocalPaths(s)))
-	})
+	rep = rep.Rewrite(scrubCloudText)
 	return rep, nil
 }
 
@@ -1071,7 +1353,8 @@ func (s *Service) handleGetStatus(ctx context.Context, raw json.RawMessage) (*mc
 	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
 		attemptID := args.AttemptID
 		if attemptID == 0 {
-			err := tx.QueryRow(ctx, `SELECT attempt_id FROM ai_cloud_acquire_refs WHERE principal_id=$1 AND acquire_ref=$2`,
+			err := tx.QueryRow(ctx, `SELECT attempt_id FROM ai_cloud_acquire_refs
+				WHERE principal_id=$1 AND acquire_ref=$2 AND attempt_id IS NOT NULL`,
 				p.ID, args.AcquireRef).Scan(&attemptID)
 			if errors.Is(err, pgx.ErrNoRows) {
 				resp = map[string]any{"action": ActionIdle}
@@ -1091,79 +1374,66 @@ func (s *Service) handleGetStatus(ctx context.Context, raw json.RawMessage) (*mc
 }
 
 func (s *Service) reconcileAttemptTx(ctx context.Context, tx pgx.Tx, principalID, attemptID int64, reqSession string, now time.Time) (map[string]any, error) {
-	var (
-		taskID, ownerID, epoch int64
-		phase, archiveState    string
-		sessionID              *string
-		bindDL                 time.Time
-		execDL, graceDL        *time.Time
-		resultAckRaw           []byte
-		taskState, taskReason  string
-		failCode               string
-	)
-	err := tx.QueryRow(ctx, `SELECT a.task_id, a.principal_id, a.epoch, a.phase, a.archive_state,
-			a.session_id, a.bind_deadline, a.execution_deadline, a.grace_deadline, a.result_ack, a.failure_code,
-			t.state, t.state_reason
-		FROM ai_cloud_attempts a
-		JOIN ai_cloud_tasks t ON t.id=a.task_id
-		WHERE a.id=$1`, attemptID).
-		Scan(&taskID, &ownerID, &epoch, &phase, &archiveState,
-			&sessionID, &bindDL, &execDL, &graceDL, &resultAckRaw, &failCode,
-			&taskState, &taskReason)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && ownerID != principalID) {
+	st, err := loadLockedAttemptAndTaskTx(ctx, tx, attemptID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && st.ownerID != principalID) {
 		return nil, mcp.NewRPCError(mcp.CodeForbidden, "attempt not found or not owned by principal", nil)
 	}
 	if err != nil {
 		return nil, err
 	}
 	sid := ""
-	if sessionID != nil {
-		sid = *sessionID
+	if st.boundSession != nil {
+		sid = *st.boundSession
 	}
 	if reqSession != "" && sid != "" && reqSession != sid {
 		return nil, mcp.NewRPCError(mcp.CodeConflict, "session_id mismatch", map[string]any{"code": "session_mismatch"})
 	}
 	action := ActionStop
-	switch phase {
+	notice := ""
+	switch st.phase {
 	case PhaseStarting:
-		if now.After(bindDL) {
-			action = ActionStop
-		} else {
+		if st.isCurrentActive(attemptID) && !now.After(st.bindDeadline) {
 			action = ActionReconcile
 		}
 	case PhaseRunning:
-		if graceDL != nil && now.After(*graceDL) {
-			action = ActionStop
-		} else {
-			action = ActionResumeSession
+		if st.isCurrentActive(attemptID) && (st.graceDeadline == nil || !now.After(*st.graceDeadline)) {
+			if st.execDeadline != nil && now.After(*st.execDeadline) {
+				action = ActionReconcile
+				notice = "execution_deadline_reached_only_final_result_accepted"
+			} else {
+				action = ActionResumeSession
+			}
 		}
 	default:
-		if sid != "" && archiveState != ArchiveArchived {
+		if sid != "" && st.archiveState != ArchiveArchived {
 			action = ActionArchiveSession
 		}
 	}
 	out := map[string]any{
 		"action":        action,
-		"task_id":       taskID,
+		"task_id":       st.taskID,
 		"attempt_id":    attemptID,
-		"epoch":         epoch,
-		"phase":         phase,
-		"task_state":    taskState,
-		"reason":        taskReason,
-		"failure_code":  failCode,
+		"epoch":         st.attEpoch,
+		"phase":         st.phase,
+		"task_state":    st.taskState,
+		"reason":        st.taskReason,
+		"failure_code":  st.failCode,
 		"session_id":    sid,
-		"archive_state": archiveState,
-		"bind_deadline": bindDL.UTC().Format(time.RFC3339),
+		"archive_state": st.archiveState,
+		"bind_deadline": st.bindDeadline.UTC().Format(time.RFC3339),
 	}
-	if execDL != nil {
-		out["execution_deadline"] = execDL.UTC().Format(time.RFC3339)
+	if notice != "" {
+		out["notice"] = notice
 	}
-	if graceDL != nil {
-		out["grace_deadline"] = graceDL.UTC().Format(time.RFC3339)
+	if st.execDeadline != nil {
+		out["execution_deadline"] = st.execDeadline.UTC().Format(time.RFC3339)
 	}
-	if len(resultAckRaw) > 0 {
+	if st.graceDeadline != nil {
+		out["grace_deadline"] = st.graceDeadline.UTC().Format(time.RFC3339)
+	}
+	if len(st.resultAckRaw) > 0 {
 		var ack map[string]any
-		if json.Unmarshal(resultAckRaw, &ack) == nil {
+		if json.Unmarshal(st.resultAckRaw, &ack) == nil {
 			out["result_ack"] = ack["result_ack"]
 		}
 	}
@@ -1174,6 +1444,41 @@ var uploadTokenRE = regexp.MustCompile(`(/mcp/uploads/upl_[A-Za-z0-9_-]+\?token=
 
 func ScrubUploadTokens(s string) string {
 	return uploadTokenRE.ReplaceAllString(s, "${1}<redacted>")
+}
+
+func scrubCloudText(s string) string {
+	return ScrubUploadTokens(mcp.ScrubSecretText(aireport.ScrubLocalPaths(s)))
+}
+
+func scrubJSONBytes(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var val any
+	if err := dec.Decode(&val); err != nil {
+		return nil, err
+	}
+	return json.Marshal(scrubJSONValue(val))
+}
+
+func scrubJSONValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return scrubCloudText(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = scrubJSONValue(item)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, item := range x {
+			out[scrubCloudText(k)] = scrubJSONValue(item)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func (s *Service) handleUpload(w http.ResponseWriter, r *http.Request) {
@@ -1192,78 +1497,20 @@ func (s *Service) handleUpload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing upload slot or token", http.StatusUnauthorized)
 		return
 	}
-	now := s.now()
-	body, err := io.ReadAll(io.LimitReader(r.Body, int64(s.cfg.UploadMaxBytes)+1))
+	body, status, respErr := s.readValidatedUploadBody(w, r)
+	if status != 0 {
+		http.Error(w, respErr, status)
+		return
+	}
+	origHash := sha256Hex(body)
+	scrubbedBody, err := scrubJSONBytes(body)
 	if err != nil {
-		http.Error(w, "failed to read upload body", http.StatusBadRequest)
+		http.Error(w, "invalid report JSON", http.StatusBadRequest)
 		return
 	}
-	if len(body) > s.cfg.UploadMaxBytes {
-		http.Error(w, "upload exceeds configured max bytes", http.StatusRequestEntityTooLarge)
-		return
-	}
-	if !utf8.Valid(body) {
-		http.Error(w, "upload must be valid UTF-8", http.StatusBadRequest)
-		return
-	}
-	if _, err := aireport.ParseAgent(body); err != nil {
-		http.Error(w, "invalid report JSON: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	hash := sha256Hex(body)
 	receiptID := "rcpt_" + randtoken.New(16)
-	var status int
-	var respErr string
-
-	err = s.db.Tx(r.Context(), func(tx pgx.Tx) error {
-		var (
-			tokenHash         []byte
-			expiresAt         time.Time
-			maxBytes, maxPuts int
-			putCount          int
-			phase             string
-			graceDL           *time.Time
-			cancelReq         bool
-		)
-		err := tx.QueryRow(r.Context(), `SELECT u.token_hash, u.expires_at, u.max_bytes, u.max_puts, u.put_count,
-				a.phase, a.grace_deadline, t.cancel_requested
-			FROM ai_cloud_uploads u
-			JOIN ai_cloud_attempts a ON a.id=u.attempt_id
-			JOIN ai_cloud_tasks t ON t.id=a.task_id
-			WHERE u.slot_id=$1 FOR UPDATE OF u`, slot).
-			Scan(&tokenHash, &expiresAt, &maxBytes, &maxPuts, &putCount, &phase, &graceDL, &cancelReq)
-		if errors.Is(err, pgx.ErrNoRows) {
-			status, respErr = http.StatusNotFound, "upload slot not found"
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if subtle.ConstantTimeCompare(sha256Bytes([]byte(tok)), tokenHash) != 1 {
-			status, respErr = http.StatusUnauthorized, "invalid upload token"
-			return nil
-		}
-		if now.After(expiresAt) {
-			status, respErr = http.StatusGone, "upload slot expired"
-			return nil
-		}
-		if cancelReq || (phase != PhaseStarting && phase != PhaseRunning) || (graceDL != nil && now.After(*graceDL)) {
-			status, respErr = http.StatusConflict, "attempt is no longer accepting uploads"
-			return nil
-		}
-		if len(body) > maxBytes {
-			status, respErr = http.StatusRequestEntityTooLarge, "upload exceeds slot max_bytes"
-			return nil
-		}
-		if putCount >= maxPuts {
-			status, respErr = http.StatusConflict, "upload attempt limit exceeded"
-			return nil
-		}
-		_, err = tx.Exec(r.Context(), `UPDATE ai_cloud_uploads
-			SET put_count=put_count+1, receipt_id=$2, raw_report=$3, raw_sha256=$4, uploaded_at=$5
-			WHERE slot_id=$1`, slot, receiptID, body, hash, now)
-		return err
-	})
+	now := s.now()
+	status, respErr, err = s.storeUploadTx(r.Context(), slot, tok, receiptID, scrubbedBody, origHash, len(body), now)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -1277,7 +1524,85 @@ func (s *Service) handleUpload(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"upload_receipt": receiptID,
-		"sha256":         hash,
+		"sha256":         origHash,
 		"bytes":          len(body),
 	})
+}
+
+func (s *Service) readValidatedUploadBody(_ http.ResponseWriter, r *http.Request) ([]byte, int, string) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, int64(s.cfg.UploadMaxBytes)+1))
+	if err != nil {
+		return nil, http.StatusBadRequest, "failed to read upload body"
+	}
+	if len(body) > s.cfg.UploadMaxBytes {
+		return nil, http.StatusRequestEntityTooLarge, "upload exceeds configured max bytes"
+	}
+	if !utf8.Valid(body) {
+		return nil, http.StatusBadRequest, "upload must be valid UTF-8"
+	}
+	if _, err := aireport.ParseAgent(body); err != nil {
+		return nil, http.StatusBadRequest, "invalid report JSON: " + err.Error()
+	}
+	return body, 0, ""
+}
+
+func (s *Service) storeUploadTx(
+	ctx context.Context, slot, tok, receiptID string, scrubbedBody []byte, origHash string, origBytes int, now time.Time,
+) (int, string, error) {
+	var status int
+	var respErr string
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		var uAttempt int64
+		if err := tx.QueryRow(ctx, `SELECT attempt_id FROM ai_cloud_uploads WHERE slot_id=$1`, slot).Scan(&uAttempt); errors.Is(err, pgx.ErrNoRows) {
+			status, respErr = http.StatusNotFound, "upload slot not found"
+			return nil
+		} else if err != nil {
+			return err
+		}
+		st, err := loadLockedAttemptAndTaskTx(ctx, tx, uAttempt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			status, respErr = http.StatusNotFound, "upload slot not found"
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var (
+			uEpoch            int64
+			tokenHash         []byte
+			expiresAt         time.Time
+			maxBytes, maxPuts int
+			putCount          int
+		)
+		if err := tx.QueryRow(ctx, `SELECT epoch, token_hash, expires_at, max_bytes, max_puts, put_count
+			FROM ai_cloud_uploads WHERE slot_id=$1 FOR UPDATE`, slot).
+			Scan(&uEpoch, &tokenHash, &expiresAt, &maxBytes, &maxPuts, &putCount); err != nil {
+			return err
+		}
+		if subtle.ConstantTimeCompare(sha256Bytes([]byte(tok)), tokenHash) != 1 {
+			status, respErr = http.StatusUnauthorized, "invalid upload token"
+			return nil
+		}
+		if now.After(expiresAt) {
+			status, respErr = http.StatusGone, "upload slot expired"
+			return nil
+		}
+		if !st.isCurrentActive(uAttempt) || st.attEpoch != uEpoch || (st.graceDeadline != nil && now.After(*st.graceDeadline)) {
+			status, respErr = http.StatusConflict, "attempt is no longer accepting uploads"
+			return nil
+		}
+		if origBytes > maxBytes {
+			status, respErr = http.StatusRequestEntityTooLarge, "upload exceeds slot max_bytes"
+			return nil
+		}
+		if putCount >= maxPuts {
+			status, respErr = http.StatusConflict, "upload attempt limit exceeded"
+			return nil
+		}
+		_, err = tx.Exec(ctx, `UPDATE ai_cloud_uploads
+			SET put_count=put_count+1, receipt_id=$2, raw_report=$3, raw_sha256=$4, uploaded_at=$5
+			WHERE slot_id=$1`, slot, receiptID, scrubbedBody, origHash, now)
+		return err
+	})
+	return status, respErr, err
 }

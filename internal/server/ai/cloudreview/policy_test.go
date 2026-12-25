@@ -148,4 +148,12 @@ func TestVerifySessionPolicy(t *testing.T) {
 			t.Fatalf("got ok=%v reason=%q", ok, reason)
 		}
 	})
+	t.Run("duplicate evidence field blocked", func(t *testing.T) {
+		t.Parallel()
+		ev := append(allVerifiedEvidence(base), PolicyEvidence{Field: "model", Status: EvidenceUnexposed})
+		ok, _, reason := VerifySessionPolicy(base, &base, ev)
+		if ok || !strings.Contains(reason, "duplicate_evidence") {
+			t.Fatalf("got ok=%v reason=%q", ok, reason)
+		}
+	})
 }

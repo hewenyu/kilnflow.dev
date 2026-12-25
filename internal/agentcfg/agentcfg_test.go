@@ -507,3 +507,24 @@ func TestReviewSchedulingAndExecutionErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestCloudInstructionsConfig(t *testing.T) {
+	t.Parallel()
+	base, err := Parse([]byte("version: 1\nreview:\n  required_platforms:\n    - {os: linux, arch: amd64}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := base.CloudInstructionsPath(); got != DefaultCloudReviewInstructions {
+		t.Fatalf("default CloudInstructionsPath = %q, want %q", got, DefaultCloudReviewInstructions)
+	}
+	custom, err := Parse([]byte("version: 1\nreview:\n  cloud_instructions: ./.kiln/agent/custom-cloud.md\n  required_platforms:\n    - {os: linux, arch: amd64}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := custom.CloudInstructionsPath(); got != ".kiln/agent/custom-cloud.md" {
+		t.Fatalf("custom CloudInstructionsPath = %q", got)
+	}
+	if _, err := Parse([]byte("version: 1\nreview:\n  cloud_instructions: ../outside.md\n  required_platforms:\n    - {os: linux, arch: amd64}\n")); err == nil || !strings.Contains(err.Error(), "review.cloud_instructions") {
+		t.Fatalf("expected path traversal rejection, got %v", err)
+	}
+}

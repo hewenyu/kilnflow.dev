@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
 	"net/url"
 	"slices"
@@ -32,6 +33,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/mcp", s.authMiddleware(mcpSrv))
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.handleProtectedResourceMetadata)
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", s.handleProtectedResourceMetadata)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.handleAuthServerMetadata)
 	mux.HandleFunc("POST /mcp/oauth/register", s.handleOAuthRegister)
 	mux.HandleFunc("GET /mcp/oauth/authorize", s.handleOAuthAuthorizeGet)
@@ -195,42 +197,309 @@ func (s *Service) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Service) handleOAuthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"authorization_endpoint": s.publicBase() + "/mcp/oauth/authorize",
-		"client_id":              q.Get("client_id"),
-		"redirect_uri":           q.Get("redirect_uri"),
-		"resource":               q.Get("resource"),
-		"scope":                  ScopeReview,
-		"code_challenge_method":  q.Get("code_challenge_method"),
-	})
+type oauthPrincipalOption struct {
+	Subject      string
+	Name         string
+	AllowedRepos string
 }
 
-func (s *Service) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request) {
-	if !s.validAdmin(r) {
+type oauthConsentView struct {
+	AdminLogin   string
+	ClientName   string
+	ClientID     string
+	RedirectURI  string
+	Resource     string
+	Scope        string
+	Challenge    string
+	Method       string
+	State        string
+	CSRFToken    string
+	Principals   []oauthPrincipalOption
+	ErrorMessage string
+}
+
+var oauthConsentTpl = template.Must(template.New("oauth-consent").Parse(`<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>授权 MCP Cloud Review</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f6f8fa;color:#1f2328;margin:0;padding:32px 16px}
+.card{max-width:560px;margin:0 auto;background:#fff;border:1px solid #d0d7de;border-radius:8px;padding:24px}
+h1{font-size:20px;margin:0 0 12px}
+.meta{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:12px;font-size:13px;margin:16px 0;word-break:break-all}
+.meta div{margin:4px 0}
+label{display:block;font-weight:600;margin:16px 0 6px;font-size:14px}
+select{width:100%;padding:8px;border:1px solid #d0d7de;border-radius:6px;font-size:14px;background:#fff}
+.warn{background:#fff8c5;border:1px solid #d4a72c;border-radius:6px;padding:12px;font-size:13px;margin:12px 0}
+.err{background:#ffebe9;border:1px solid #ff818266;border-radius:6px;padding:12px;font-size:13px;margin:12px 0;color:#82071e}
+.actions{display:flex;gap:12px;margin-top:20px}
+button{padding:8px 16px;border-radius:6px;border:1px solid #d0d7de;font-size:14px;cursor:pointer}
+.primary{background:#1f883d;color:#fff;border-color:#1f883d}
+.primary:disabled{opacity:.5;cursor:not-allowed}
+</style>
+</head>
+<body>
+<div class="card">
+<h1>授权 Dot / Codex Cloud 连接 Kiln</h1>
+{{if .ErrorMessage}}
+<div class="err">{{.ErrorMessage}}</div>
+{{else}}
+<p>当前管理员：<strong>{{.AdminLogin}}</strong></p>
+<div class="meta">
+<div><strong>客户端：</strong>{{.ClientName}}（<code>{{.ClientID}}</code>）</div>
+<div><strong>回调地址：</strong><code>{{.RedirectURI}}</code></div>
+<div><strong>目标资源：</strong><code>{{.Resource}}</code></div>
+<div><strong>权限范围：</strong><code>{{.Scope}}</code>（仅只读演练审计端点）</div>
+</div>
+{{if not .Principals}}
+<div class="warn">当前没有可用的 MCP 主体。请先通过 <code>POST /mcp/admin/principals</code> 创建至少一个启用状态的主体后再批准连接。</div>
+{{end}}
+<form method="post" action="/mcp/oauth/authorize">
+<input type="hidden" name="client_id" value="{{.ClientID}}">
+<input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
+<input type="hidden" name="resource" value="{{.Resource}}">
+<input type="hidden" name="response_type" value="code">
+<input type="hidden" name="code_challenge" value="{{.Challenge}}">
+<input type="hidden" name="code_challenge_method" value="{{.Method}}">
+<input type="hidden" name="state" value="{{.State}}">
+<input type="hidden" name="scope" value="{{.Scope}}">
+<input type="hidden" name="csrf" value="{{.CSRFToken}}">
+{{if .Principals}}
+<label for="subject">选择授权的 MCP 主体</label>
+<select id="subject" name="subject" required>
+{{range .Principals}}
+<option value="{{.Subject}}">{{.Name}} ({{.Subject}}) — {{.AllowedRepos}}</option>
+{{end}}
+</select>
+{{end}}
+<div class="actions">
+<button type="submit" name="decision" value="approve" class="primary"{{if not .Principals}} disabled{{end}}>批准连接</button>
+<button type="submit" name="decision" value="deny">拒绝</button>
+</div>
+</form>
+{{end}}
+</div>
+</body>
+</html>`))
+
+func writeOAuthHTML(w http.ResponseWriter, status int, view oauthConsentView) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
+	w.WriteHeader(status)
+	_ = oauthConsentTpl.Execute(w, view)
+}
+
+func (s *Service) validateOAuthAuthorizeClient(ctx context.Context, clientID, redirectURI string) (string, bool) {
+	if clientID == "" || redirectURI == "" {
+		return "", false
+	}
+	var (
+		clientName       string
+		allowedRedirects []string
+	)
+	if err := s.db.QueryRow(ctx, `SELECT client_name, redirect_uris FROM ai_mcp_oauth_clients WHERE client_id=$1`, clientID).
+		Scan(&clientName, &allowedRedirects); err != nil {
+		return "", false
+	}
+	if !slices.Contains(allowedRedirects, redirectURI) {
+		return "", false
+	}
+	if clientName == "" {
+		clientName = clientID
+	}
+	return clientName, true
+}
+
+func validateOAuthScope(scope string) bool {
+	if strings.TrimSpace(scope) == "" {
+		return true
+	}
+	for tok := range strings.FieldsSeq(scope) {
+		if tok != ScopeReview {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) redirectOAuthError(w http.ResponseWriter, r *http.Request, redirectURI, state, errCode string) {
+	u, err := url.Parse(redirectURI)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": errCode})
+		return
+	}
+	vq := u.Query()
+	vq.Set("error", errCode)
+	vq.Set("iss", s.publicBase())
+	if state != "" {
+		vq.Set("state", state)
+	}
+	u.RawQuery = vq.Encode()
+	http.Redirect(w, r, u.String(), http.StatusFound) //nolint:gosec // redirectURI 已与已登记客户端的白名单逐字比对
+}
+
+func safeLoginRedirect(loginURL string) string {
+	if !strings.HasPrefix(loginURL, "/") || strings.HasPrefix(loginURL, "//") {
+		return "/login"
+	}
+	return loginURL
+}
+
+func (s *Service) writeOAuthClientError(w http.ResponseWriter, r *http.Request, msg string) {
+	accept := r.Header.Get("Accept")
+	if strings.Contains(accept, "application/json") && !strings.Contains(accept, "text/html") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": msg})
+		return
+	}
+	writeOAuthHTML(w, http.StatusBadRequest, oauthConsentView{ErrorMessage: msg})
+}
+
+func (s *Service) handleOAuthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	clientID := q.Get("client_id")
+	redirectURI := q.Get("redirect_uri")
+	clientName, ok := s.validateOAuthAuthorizeClient(r.Context(), clientID, redirectURI)
+	if !ok {
+		s.writeOAuthClientError(w, r, "无效的 client_id 或未登记的 redirect_uri，已拒绝重定向。")
+		return
+	}
+	state := q.Get("state")
+	if rt := q.Get("response_type"); rt != "" && rt != "code" {
+		s.redirectOAuthError(w, r, redirectURI, state, "unsupported_response_type")
+		return
+	}
+	if !validateOAuthScope(q.Get("scope")) {
+		s.redirectOAuthError(w, r, redirectURI, state, "invalid_scope")
+		return
+	}
+	resource := q.Get("resource")
+	challenge := q.Get("code_challenge")
+	method := q.Get("code_challenge_method")
+	if method != "S256" || challenge == "" || resource != s.publicBase()+"/mcp" {
+		s.redirectOAuthError(w, r, redirectURI, state, "invalid_request")
+		return
+	}
+	adminLogin := "admin"
+	csrf := ""
+	if s.browserAuth != nil {
+		sess, err := s.browserAuth.AdminSession(r)
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if sess == nil {
+			http.Redirect(w, r, safeLoginRedirect(s.browserAuth.LoginURL(r.URL.RequestURI())), http.StatusSeeOther) //nolint:gosec // safeLoginRedirect 只允许单斜杠开头的站内路径
+			return
+		}
+		adminLogin = sess.Login
+		csrf = sess.CSRFToken
+	} else if !s.validAdmin(r) {
 		http.Error(w, "admin authorization required", http.StatusUnauthorized)
 		return
 	}
+	rows, err := s.db.Query(r.Context(), `SELECT subject, name, allowed_repos FROM ai_mcp_principals WHERE state='active' ORDER BY id`)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	principals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (oauthPrincipalOption, error) {
+		var (
+			opt   oauthPrincipalOption
+			repos []string
+		)
+		if serr := row.Scan(&opt.Subject, &opt.Name, &repos); serr != nil {
+			return oauthPrincipalOption{}, serr
+		}
+		opt.AllowedRepos = strings.Join(repos, ", ")
+		if opt.AllowedRepos == "" {
+			opt.AllowedRepos = "无仓库"
+		}
+		return opt, nil
+	})
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	writeOAuthHTML(w, http.StatusOK, oauthConsentView{
+		AdminLogin:  adminLogin,
+		ClientName:  clientName,
+		ClientID:    clientID,
+		RedirectURI: redirectURI,
+		Resource:    resource,
+		Scope:       ScopeReview,
+		Challenge:   challenge,
+		Method:      method,
+		State:       state,
+		CSRFToken:   csrf,
+		Principals:  principals,
+	})
+}
+
+func (s *Service) authorizePostActor(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if s.validAdmin(r) {
+		return "admin", true
+	}
+	if s.browserAuth == nil {
+		http.Error(w, "admin authorization required", http.StatusUnauthorized)
+		return "", false
+	}
+	sess, err := s.browserAuth.AdminSession(r)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return "", false
+	}
+	if sess == nil {
+		if strings.Contains(r.Header.Get("Accept"), "text/html") {
+			http.Redirect(w, r, safeLoginRedirect(s.browserAuth.LoginURL("/")), http.StatusSeeOther)
+			return "", false
+		}
+		http.Error(w, "admin authorization required", http.StatusUnauthorized)
+		return "", false
+	}
+	gotCSRF := r.PostFormValue("csrf")
+	if sess.CSRFToken == "" || subtle.ConstantTimeCompare([]byte(gotCSRF), []byte(sess.CSRFToken)) != 1 {
+		http.Error(w, "invalid csrf token", http.StatusForbidden)
+		return "", false
+	}
+	return sess.Login, true
+}
+
+func (s *Service) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 	if err := r.ParseForm(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
 		return
 	}
+	actor, ok := s.authorizePostActor(w, r)
+	if !ok {
+		return
+	}
 	clientID := r.FormValue("client_id")
 	redirectURI := r.FormValue("redirect_uri")
+	if _, valid := s.validateOAuthAuthorizeClient(r.Context(), clientID, redirectURI); !valid {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client"})
+		return
+	}
+	state := r.FormValue("state")
+	if r.FormValue("decision") == "deny" {
+		_ = store.Audit(r.Context(), s.db, actor, "ai_mcp_oauth.deny", map[string]any{"client_id": clientID})
+		s.redirectOAuthError(w, r, redirectURI, state, "access_denied")
+		return
+	}
 	resource := r.FormValue("resource")
 	challenge := r.FormValue("code_challenge")
 	method := r.FormValue("code_challenge_method")
-	state := r.FormValue("state")
 	subject := r.FormValue("subject")
-	if method != "S256" || challenge == "" || resource != s.publicBase()+"/mcp" || subject == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
+	if !validateOAuthScope(r.FormValue("scope")) {
+		s.redirectOAuthError(w, r, redirectURI, state, "invalid_scope")
 		return
 	}
-	var allowedRedirects []string
-	if err := s.db.QueryRow(r.Context(), `SELECT redirect_uris FROM ai_mcp_oauth_clients WHERE client_id=$1`, clientID).
-		Scan(&allowedRedirects); err != nil || !slices.Contains(allowedRedirects, redirectURI) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client"})
+	if method != "S256" || challenge == "" || resource != s.publicBase()+"/mcp" || subject == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
 		return
 	}
 	var pid int64
@@ -247,6 +516,7 @@ func (s *Service) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "server_error"})
 		return
 	}
+	_ = store.Audit(r.Context(), s.db, actor, "ai_mcp_oauth.authorize", map[string]any{"client_id": clientID, "principal_id": pid, "subject": subject})
 	u, _ := url.Parse(redirectURI)
 	vq := u.Query()
 	vq.Set("code", code)

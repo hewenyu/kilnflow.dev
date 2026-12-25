@@ -299,9 +299,10 @@ func (s *Server) init(ctx context.Context) error {
 			EnableDirectUpload: s.cfg.AICloudDirectUpload,
 			SweepInterval:      s.cfg.SweepInterval,
 		}, cloudreview.Deps{
-			DB:  s.db,
-			CI:  cloudCISnapshot{db: s.db, logs: s.logs, publicURL: s.cfg.PublicURL, forge: forgeFor},
-			Log: s.log,
+			DB:          s.db,
+			CI:          cloudCISnapshot{db: s.db, logs: s.logs, publicURL: s.cfg.PublicURL, forge: forgeFor},
+			BrowserAuth: cloudBrowserAuth{s: s},
+			Log:         s.log,
 		})
 		cloudObs = cloudReviewObserver{svc: s.cloudReview, forge: forgeFor, log: s.log}
 	}
@@ -504,6 +505,26 @@ func (c cloudCISnapshot) Snapshot(ctx context.Context, repoID int64, pr int, hea
 	return snap, nil
 }
 
+type cloudBrowserAuth struct{ s *Server }
+
+func (a cloudBrowserAuth) AdminSession(r *http.Request) (*cloudreview.AdminSession, error) {
+	if a.s.dashboard == nil {
+		return nil, nil
+	}
+	login, csrf, ok, err := a.s.dashboard.AdminBrowserSession(r)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return &cloudreview.AdminSession{Login: login, CSRFToken: csrf}, nil
+}
+
+func (a cloudBrowserAuth) LoginURL(next string) string {
+	if a.s.dashboard == nil {
+		return "/login"
+	}
+	return a.s.dashboard.LoginRedirectURL(next)
+}
+
 type cloudReviewObserver struct {
 	svc   *cloudreview.Service
 	forge func(*store.Repo) forge.Repo
@@ -541,12 +562,16 @@ func (o cloudReviewObserver) loadConfig(ctx context.Context, repo *store.Repo, p
 	in.ResultGraceSeconds = int(cfg.ReviewResultGrace() / time.Second)
 	in.LostRetries = cfg.ReviewLostRetries()
 	in.AllowedRepos = cfg.Requirements.Repositories
-	if instPath := cfg.InstructionsPath(); instPath != "" {
+	for _, instPath := range []string{cfg.CloudInstructionsPath(), cfg.InstructionsPath()} {
+		if instPath == "" {
+			continue
+		}
 		if instData, ierr := fr.ReadFile(ctx, baseSHA, instPath); ierr == nil && len(instData) > 0 {
 			if len(instData) > agentcfg.MaxInstructionsSize {
 				instData = instData[:agentcfg.MaxInstructionsSize]
 			}
 			in.Instructions = string(instData)
+			break
 		}
 	}
 	return true

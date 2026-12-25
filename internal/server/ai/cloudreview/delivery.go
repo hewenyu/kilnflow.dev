@@ -46,10 +46,11 @@ func (s *Service) ListEvents(context.Context) ([]mcp.EventDef, error) {
 			PayloadSchema: map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
-				"required":             []string{"queue_hint"},
+				"required":             []string{"acquire_ref", "queue_hint"},
 				"properties": map[string]any{
-					"queue_hint": map[string]any{"type": "string"},
-					"repo":       map[string]any{"type": "string"},
+					"acquire_ref": map[string]any{"type": "string", "minLength": 1},
+					"queue_hint":  map[string]any{"type": "string"},
+					"repo":        map[string]any{"type": "string"},
 				},
 			},
 		},
@@ -239,7 +240,7 @@ func (s *Service) Unsubscribe(ctx context.Context, req mcp.UnsubscribeRequest) e
 }
 
 func (s *Service) enqueueReadyTx(ctx context.Context, tx pgx.Tx, repoName string, now time.Time) error {
-	rows, err := tx.Query(ctx, `SELECT s.id, s.repo_filter, p.allowed_repos
+	rows, err := tx.Query(ctx, `SELECT s.id, s.principal_id, s.repo_filter, p.allowed_repos
 		FROM ai_mcp_subscriptions s
 		JOIN ai_mcp_principals p ON p.id=s.principal_id
 		WHERE s.event_name='review.ready' AND s.state='active' AND p.state='active'
@@ -249,12 +250,13 @@ func (s *Service) enqueueReadyTx(ctx context.Context, tx pgx.Tx, repoName string
 	}
 	type subRow struct {
 		id           string
+		principalID  int64
 		repoFilter   string
 		allowedRepos []string
 	}
 	subs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (subRow, error) {
 		var item subRow
-		err := r.Scan(&item.id, &item.repoFilter, &item.allowedRepos)
+		err := r.Scan(&item.id, &item.principalID, &item.repoFilter, &item.allowedRepos)
 		return item, err
 	})
 	if err != nil {
@@ -270,7 +272,8 @@ func (s *Service) enqueueReadyTx(ctx context.Context, tx pgx.Tx, repoName string
 		}
 		eventID := "evt_rdy_" + randtoken.New(12)
 		coalesceKey := "ready:" + sub.id
-		data := map[string]any{"queue_hint": "ready"}
+		acquireRef := "wake_" + randtoken.New(16)
+		data := map[string]any{"acquire_ref": acquireRef, "queue_hint": "ready"}
 		if sub.repoFilter != "" {
 			data["repo"] = sub.repoFilter
 		}
@@ -282,12 +285,29 @@ func (s *Service) enqueueReadyTx(ctx context.Context, tx pgx.Tx, repoName string
 			"data":      data,
 			"cursor":    nil,
 		})
-		if _, err := tx.Exec(ctx, `INSERT INTO ai_mcp_deliveries (
+		var persistedPayload []byte
+		if err := tx.QueryRow(ctx, `INSERT INTO ai_mcp_deliveries (
 				event_id, subscription_id, event_name, coalesce_key, occurred_at, payload, state, next_attempt_at, updated_at
 			) VALUES ($1,$2,$3,$4,$5,$6,'pending',$5,$5)
 			ON CONFLICT (coalesce_key) WHERE state = 'pending' AND attempts = 0 AND coalesce_key IS NOT NULL
-			DO UPDATE SET occurred_at=EXCLUDED.occurred_at, updated_at=EXCLUDED.updated_at`,
-			eventID, sub.id, EventReviewReady, coalesceKey, now, payload); err != nil {
+			DO UPDATE SET occurred_at=EXCLUDED.occurred_at, updated_at=EXCLUDED.updated_at
+			RETURNING payload`,
+			eventID, sub.id, EventReviewReady, coalesceKey, now, payload).Scan(&persistedPayload); err != nil {
+			return err
+		}
+		var envelope struct {
+			Data struct {
+				AcquireRef string `json:"acquire_ref"`
+			} `json:"data"`
+		}
+		persistedRef := acquireRef
+		if json.Unmarshal(persistedPayload, &envelope) == nil && envelope.Data.AcquireRef != "" {
+			persistedRef = envelope.Data.AcquireRef
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO ai_cloud_acquire_refs (principal_id, acquire_ref, attempt_id, repo_filter, created_at)
+			VALUES ($1,$2,NULL,$3,$4)
+			ON CONFLICT (principal_id, acquire_ref) DO NOTHING`,
+			sub.principalID, persistedRef, sub.repoFilter, now); err != nil {
 			return err
 		}
 	}
@@ -531,70 +551,77 @@ func (s *Service) SweepOnce(ctx context.Context) error {
 	return err
 }
 
+const sweepBatchSize = 100
+
 func (s *Service) sweepBindTimeouts(ctx context.Context) error {
 	now := s.now()
-	rows, err := s.db.Query(ctx, `SELECT a.id, a.task_id FROM ai_cloud_attempts a
-		JOIN ai_cloud_tasks t ON t.id=a.task_id AND t.current_attempt_id=a.id
-		WHERE a.phase='starting' AND a.bind_deadline <= $1
-		ORDER BY a.id LIMIT 100`, now)
-	if err != nil {
-		return err
-	}
 	type pair struct{ attemptID, taskID int64 }
-	pairs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (pair, error) {
-		var p pair
-		err := r.Scan(&p.attemptID, &p.taskID)
-		return p, err
-	})
-	if err != nil {
-		return err
-	}
-	for _, p := range pairs {
-		if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
-			var (
-				repoName    string
-				state       string
-				curAtt      *int64
-				epoch       int64
-				lostCount   int
-				lostRetries int
-				readyGen    int
-				cancelReq   bool
-			)
-			err := tx.QueryRow(ctx, `SELECT repo_name, state, current_attempt_id, epoch, lost_count, lost_retries, ready_gen, cancel_requested
-				FROM ai_cloud_tasks WHERE id=$1 FOR UPDATE`, p.taskID).
-				Scan(&repoName, &state, &curAtt, &epoch, &lostCount, &lostRetries, &readyGen, &cancelReq)
-			if err != nil || state != TaskRunning || curAtt == nil || *curAtt != p.attemptID {
-				return err
-			}
-			tag, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts
-				SET phase='failed', launch_granted=false, failure_stage='bind', failure_code='infra.bind_timeout',
-				    failure_message='session bind deadline expired; stale launch isolated', quota_leak_warned=true, finished_at=$2
-				WHERE id=$1 AND phase='starting' AND bind_deadline <= $2`, p.attemptID, now)
-			if err != nil || tag.RowsAffected() == 0 {
-				return err
-			}
-			s.log.Warn("cloudreview bind timeout isolated; stale cloud session may still consume quota",
-				"task", p.taskID, "attempt", p.attemptID, "epoch", epoch)
-			if err := s.enqueueCancelledTx(ctx, tx, repoName, p.attemptID, epoch, "", "bind_timeout", now); err != nil {
-				return err
-			}
-			if !cancelReq && lostCount < lostRetries {
-				nextLost := lostCount + 1
-				if _, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
-					SET state='ready', state_reason=$2, lost_count=$3, ready_gen=$4, ready_at=$5, last_notified_at=$5, updated_at=$5
-					WHERE id=$1`,
-					p.taskID, fmt.Sprintf("bind_timeout_requeued:%d/%d", nextLost, lostRetries), nextLost, readyGen+1, now); err != nil {
+	for ctx.Err() == nil {
+		rows, err := s.db.Query(ctx, `SELECT a.id, a.task_id FROM ai_cloud_attempts a
+			JOIN ai_cloud_tasks t ON t.id=a.task_id AND t.current_attempt_id=a.id
+			WHERE a.phase='starting' AND a.bind_deadline <= $1
+			ORDER BY a.id LIMIT $2`, now, sweepBatchSize)
+		if err != nil {
+			return err
+		}
+		pairs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (pair, error) {
+			var p pair
+			err := r.Scan(&p.attemptID, &p.taskID)
+			return p, err
+		})
+		if err != nil {
+			return err
+		}
+		for _, p := range pairs {
+			if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+				var (
+					repoName    string
+					state       string
+					curAtt      *int64
+					epoch       int64
+					lostCount   int
+					lostRetries int
+					readyGen    int
+					cancelReq   bool
+				)
+				err := tx.QueryRow(ctx, `SELECT repo_name, state, current_attempt_id, epoch, lost_count, lost_retries, ready_gen, cancel_requested
+					FROM ai_cloud_tasks WHERE id=$1 FOR UPDATE`, p.taskID).
+					Scan(&repoName, &state, &curAtt, &epoch, &lostCount, &lostRetries, &readyGen, &cancelReq)
+				if err != nil || state != TaskRunning || curAtt == nil || *curAtt != p.attemptID {
 					return err
 				}
-				return s.enqueueReadyTx(ctx, tx, repoName, now)
+				tag, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts
+					SET phase='failed', launch_granted=false, failure_stage='bind', failure_code='infra.bind_timeout',
+					    failure_message='session bind deadline expired; stale launch isolated', quota_leak_warned=true, finished_at=$2
+					WHERE id=$1 AND phase='starting' AND bind_deadline <= $2`, p.attemptID, now)
+				if err != nil || tag.RowsAffected() == 0 {
+					return err
+				}
+				s.log.Warn("cloudreview bind timeout isolated; stale cloud session may still consume quota",
+					"task", p.taskID, "attempt", p.attemptID, "epoch", epoch)
+				if err := s.enqueueCancelledTx(ctx, tx, repoName, p.attemptID, epoch, "", "bind_timeout", now); err != nil {
+					return err
+				}
+				if !cancelReq && lostCount < lostRetries {
+					nextLost := lostCount + 1
+					if _, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
+						SET state='ready', state_reason=$2, lost_count=$3, ready_gen=$4, ready_at=$5, last_notified_at=$5, updated_at=$5
+						WHERE id=$1`,
+						p.taskID, fmt.Sprintf("bind_timeout_requeued:%d/%d", nextLost, lostRetries), nextLost, readyGen+1, now); err != nil {
+						return err
+					}
+					return s.enqueueReadyTx(ctx, tx, repoName, now)
+				}
+				_, err = tx.Exec(ctx, `UPDATE ai_cloud_tasks
+					SET state='failed', state_reason='bind_timeout_exhausted', finished_at=$2, updated_at=$2
+					WHERE id=$1`, p.taskID, now)
+				return err
+			}); err != nil {
+				s.log.Warn("cloudreview sweep bind timeout failed", "task", p.taskID, "err", err)
 			}
-			_, err = tx.Exec(ctx, `UPDATE ai_cloud_tasks
-				SET state='failed', state_reason='bind_timeout_exhausted', finished_at=$2, updated_at=$2
-				WHERE id=$1`, p.taskID, now)
-			return err
-		}); err != nil {
-			s.log.Warn("cloudreview sweep bind timeout failed", "task", p.taskID, "err", err)
+		}
+		if len(pairs) < sweepBatchSize {
+			return nil
 		}
 	}
 	return nil
@@ -602,55 +629,60 @@ func (s *Service) sweepBindTimeouts(ctx context.Context) error {
 
 func (s *Service) sweepExecutionDeadlines(ctx context.Context) error {
 	now := s.now()
-	rows, err := s.db.Query(ctx, `SELECT a.id, a.task_id FROM ai_cloud_attempts a
-		JOIN ai_cloud_tasks t ON t.id=a.task_id AND t.current_attempt_id=a.id
-		WHERE a.phase='running' AND a.grace_deadline IS NOT NULL AND a.grace_deadline <= $1
-		ORDER BY a.id LIMIT 100`, now)
-	if err != nil {
-		return err
-	}
 	type pair struct{ attemptID, taskID int64 }
-	pairs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (pair, error) {
-		var p pair
-		err := r.Scan(&p.attemptID, &p.taskID)
-		return p, err
-	})
-	if err != nil {
-		return err
-	}
-	for _, p := range pairs {
-		if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
-			var (
-				repoName string
-				state    string
-				curAtt   *int64
-				epoch    int64
-			)
-			err := tx.QueryRow(ctx, `SELECT repo_name, state, current_attempt_id, epoch FROM ai_cloud_tasks WHERE id=$1 FOR UPDATE`, p.taskID).
-				Scan(&repoName, &state, &curAtt, &epoch)
-			if err != nil || state != TaskRunning || curAtt == nil || *curAtt != p.attemptID {
-				return err
+	for ctx.Err() == nil {
+		rows, err := s.db.Query(ctx, `SELECT a.id, a.task_id FROM ai_cloud_attempts a
+			JOIN ai_cloud_tasks t ON t.id=a.task_id AND t.current_attempt_id=a.id
+			WHERE a.phase='running' AND a.grace_deadline IS NOT NULL AND a.grace_deadline <= $1
+			ORDER BY a.id LIMIT $2`, now, sweepBatchSize)
+		if err != nil {
+			return err
+		}
+		pairs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (pair, error) {
+			var p pair
+			err := r.Scan(&p.attemptID, &p.taskID)
+			return p, err
+		})
+		if err != nil {
+			return err
+		}
+		for _, p := range pairs {
+			if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+				var (
+					repoName string
+					state    string
+					curAtt   *int64
+					epoch    int64
+				)
+				err := tx.QueryRow(ctx, `SELECT repo_name, state, current_attempt_id, epoch FROM ai_cloud_tasks WHERE id=$1 FOR UPDATE`, p.taskID).
+					Scan(&repoName, &state, &curAtt, &epoch)
+				if err != nil || state != TaskRunning || curAtt == nil || *curAtt != p.attemptID {
+					return err
+				}
+				var sessionID string
+				tag, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts
+					SET phase='timed_out', launch_granted=false, failure_stage='timeout', failure_code='execution_timeout',
+					    failure_message='execution and result grace deadline expired', finished_at=$2
+					WHERE id=$1 AND phase='running' AND grace_deadline <= $2`, p.attemptID, now)
+				if err != nil || tag.RowsAffected() == 0 {
+					return err
+				}
+				_ = tx.QueryRow(ctx, `SELECT coalesce(session_id, '') FROM ai_cloud_attempts WHERE id=$1`, p.attemptID).Scan(&sessionID)
+				if _, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
+					SET state='timed_out', state_reason='execution_timeout', finished_at=$2, updated_at=$2
+					WHERE id=$1`, p.taskID, now); err != nil {
+					return err
+				}
+				if err := s.enqueueCancelledTx(ctx, tx, repoName, p.attemptID, epoch, sessionID, "execution_timeout", now); err != nil {
+					return err
+				}
+				return s.notifyIfNextReadyTx(ctx, tx, now)
+			}); err != nil {
+				s.log.Warn("cloudreview sweep timeout failed", "task", p.taskID, "err", err)
 			}
-			var sessionID string
-			tag, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts
-				SET phase='timed_out', launch_granted=false, failure_stage='timeout', failure_code='execution_timeout',
-				    failure_message='execution and result grace deadline expired', finished_at=$2
-				WHERE id=$1 AND phase='running' AND grace_deadline <= $2`, p.attemptID, now)
-			if err != nil || tag.RowsAffected() == 0 {
-				return err
-			}
-			_ = tx.QueryRow(ctx, `SELECT coalesce(session_id, '') FROM ai_cloud_attempts WHERE id=$1`, p.attemptID).Scan(&sessionID)
-			if _, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
-				SET state='timed_out', state_reason='execution_timeout', finished_at=$2, updated_at=$2
-				WHERE id=$1`, p.taskID, now); err != nil {
-				return err
-			}
-			if err := s.enqueueCancelledTx(ctx, tx, repoName, p.attemptID, epoch, sessionID, "execution_timeout", now); err != nil {
-				return err
-			}
-			return s.notifyIfNextReadyTx(ctx, tx, now)
-		}); err != nil {
-			s.log.Warn("cloudreview sweep timeout failed", "task", p.taskID, "err", err)
+		}
+		if len(pairs) < sweepBatchSize {
+			return nil
 		}
 	}
 	return nil

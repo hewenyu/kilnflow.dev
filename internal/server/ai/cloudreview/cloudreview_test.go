@@ -175,7 +175,7 @@ func newHarness(t *testing.T, enableUpload bool) *harness {
 		VerifyCacheTTL:     6 * time.Hour,
 		RenewalLead:        24 * time.Hour,
 		RenotifyInterval:   2 * time.Minute,
-		UploadTTL:          20 * time.Minute,
+		UploadTTL:          0,
 		UploadMaxBytes:     256 << 10,
 		UploadMaxPuts:      1,
 	}
@@ -558,7 +558,16 @@ func (h *harness) verifyChecklist1EventsAndLoop(oauthTok, tok string) (subReadyI
 		t.Fatalf("new key failed: env=%v err=%v", env, err)
 	}
 
-	acq := h.callTool(oauthTok, "acquire_review", map[string]any{"acquire_ref": "wake_1"})
+	var readyEnv struct {
+		Data struct {
+			AcquireRef string `json:"acquire_ref"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(evs[0].body, &readyEnv); err != nil || readyEnv.Data.AcquireRef == "" {
+		t.Fatalf("review.ready missing data.acquire_ref: body=%s err=%v", evs[0].body, err)
+	}
+
+	acq := h.callTool(oauthTok, "acquire_review", map[string]any{"acquire_ref": readyEnv.Data.AcquireRef})
 	if mustStr(t, acq["action"]) != ActionStartNew {
 		t.Fatalf("expected start_new, got %v", acq)
 	}
@@ -693,7 +702,7 @@ func TestChecklist2ModesLeaseGraceAndArchive(t *testing.T) {
 		}
 		acq := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "mode_" + mode})
 		brief := mustStr(t, acq["codex_task_brief"])
-		if !strings.Contains(brief, sha) || strings.Contains(brief, "kiln-orca") || !strings.Contains(brief, mustStr(t, acq["scope_ref"])) {
+		if !strings.Contains(brief, sha) || !strings.Contains(brief, "不包含 `kiln-orca`") || !strings.Contains(brief, "忽略 `kiln-orca` 前缀") || !strings.Contains(brief, mustStr(t, acq["scope_ref"])) {
 			t.Fatalf("bad brief for mode %s: %s", mode, brief)
 		}
 		h.callTool(tok, "submit_review", map[string]any{
@@ -1293,42 +1302,48 @@ func (h *harness) verifyChecklist4DirectUpload(tok string) {
 	}
 
 	_, verdictErr := h.callToolMaybeErr(tok, "submit_review", map[string]any{
-		"attempt_id":     mustInt64(t, acq2["attempt_id"]),
-		"epoch":          mustInt64(t, acq2["epoch"]),
-		"scope_ref":      mustStr(t, acq2["scope_ref"]),
-		"policy_ref":     mustStr(t, acq2["policy_ref"]),
-		"session_id":     "sess_c4_2",
-		"verdict":        "no_issues",
-		"upload_receipt": receipt,
+		"attempt_id":        mustInt64(t, acq2["attempt_id"]),
+		"epoch":             mustInt64(t, acq2["epoch"]),
+		"scope_ref":         mustStr(t, acq2["scope_ref"]),
+		"policy_ref":        mustStr(t, acq2["policy_ref"]),
+		"session_id":        "sess_c4_2",
+		"reviewed_head_sha": testHeadSHA2,
+		"reviewed_base_sha": testBaseSHA1,
+		"verdict":           "no_issues",
+		"upload_receipt":    receipt,
 	})
 	if got := errCode(t, verdictErr); got != "verdict_mismatch" {
 		t.Fatalf("expected verdict_mismatch, got %s", got)
 	}
 
 	h.callTool(tok, "submit_review", map[string]any{
-		"attempt_id":     mustInt64(t, acq2["attempt_id"]),
-		"epoch":          mustInt64(t, acq2["epoch"]),
-		"scope_ref":      mustStr(t, acq2["scope_ref"]),
-		"policy_ref":     mustStr(t, acq2["policy_ref"]),
-		"session_id":     "sess_c4_2",
-		"upload_receipt": receipt,
+		"attempt_id":        mustInt64(t, acq2["attempt_id"]),
+		"epoch":             mustInt64(t, acq2["epoch"]),
+		"scope_ref":         mustStr(t, acq2["scope_ref"]),
+		"policy_ref":        mustStr(t, acq2["policy_ref"]),
+		"session_id":        "sess_c4_2",
+		"reviewed_head_sha": testHeadSHA2,
+		"reviewed_base_sha": testBaseSHA1,
+		"upload_receipt":    receipt,
 	})
 	var revHead, revBase string
 	_ = h.db.QueryRow(t.Context(), `SELECT reviewed_head_sha, reviewed_base_sha FROM ai_cloud_attempts WHERE id=$1`, mustInt64(t, acq2["attempt_id"])).Scan(&revHead, &revBase)
 	if revHead != testHeadSHA2 || revBase != testBaseSHA1 {
-		t.Fatalf("expected defaulted SHAs (%s, %s), got (%s, %s)", testHeadSHA2, testBaseSHA1, revHead, revBase)
+		t.Fatalf("expected SHAs (%s, %s), got (%s, %s)", testHeadSHA2, testBaseSHA1, revHead, revBase)
 	}
 	_ = h.db.QueryRow(t.Context(), `SELECT state FROM ai_cloud_tasks WHERE id=$1`, t2).Scan(&t2State)
 	if t2State != TaskFailed {
 		t.Fatalf("issues_found must transition task to failed, got %s", t2State)
 	}
 	_, reuseErr := h.callToolMaybeErr(tok, "submit_review", map[string]any{
-		"attempt_id":     mustInt64(t, acq3["attempt_id"]),
-		"epoch":          mustInt64(t, acq3["epoch"]),
-		"scope_ref":      mustStr(t, acq3["scope_ref"]),
-		"policy_ref":     mustStr(t, acq3["policy_ref"]),
-		"session_id":     "sess_c4_3",
-		"upload_receipt": receipt,
+		"attempt_id":        mustInt64(t, acq3["attempt_id"]),
+		"epoch":             mustInt64(t, acq3["epoch"]),
+		"scope_ref":         mustStr(t, acq3["scope_ref"]),
+		"policy_ref":        mustStr(t, acq3["policy_ref"]),
+		"session_id":        "sess_c4_3",
+		"reviewed_head_sha": testHeadSHA3,
+		"reviewed_base_sha": testBaseSHA1,
+		"upload_receipt":    receipt,
 	})
 	if got := errCode(t, reuseErr); got != "receipt_mismatch" && got != "receipt_reused" {
 		t.Fatalf("expected receipt rejection, got %s", got)
@@ -1367,4 +1382,596 @@ func (h *harness) doUploadPUT(target, body string) (int, map[string]any) {
 	var data map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&data)
 	return resp.StatusCode, data
+}
+
+func TestReviewBoundaryRegressions(t *testing.T) {
+	t.Parallel()
+	t.Run("stale_attempt_cannot_corrupt_new_attempt", testStaleAttemptCannotCorruptNew)
+	t.Run("ready_event_carries_stable_acquire_ref", testReadyEventCarriesStableAcquireRef)
+	t.Run("sha_rollback_a_to_b_to_a_cancels_b", testSHARollbackCancelsB)
+	t.Run("raw_report_scrubbed_before_persistence", testRawReportScrubbedBeforePersistence)
+	t.Run("subscription_repo_filter_bounds_acquire", testSubscriptionRepoFilterBoundsAcquire)
+	t.Run("evaluate_pending_fairness_over_100_waiting", testEvaluatePendingFairness)
+	t.Run("acquire_candidates_fairness_over_50_full_slot", testAcquireCandidatesFairness)
+	t.Run("grace_period_returns_reconcile_not_resume", testGracePeriodReturnsReconcile)
+	t.Run("direct_upload_requires_exact_shas_and_30m_ttl", testDirectUploadExactSHAsAndTTL)
+	t.Run("cloud_task_brief_orca_free_division_of_labor", testCloudTaskBriefOrcaFree)
+}
+
+func testStaleAttemptCannotCorruptNew(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("dot-stale", []string{"owner/repo"}, map[string]EnvBinding{
+		"owner/repo": {EnvironmentID: "env_r", Workdir: "/repo"},
+	})
+	taskID, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 201,
+		HeadRef: "feat/201", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, BindTimeoutSeconds: 300, LostRetries: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acqA := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "wake_a"})
+	h.clock.Advance(6 * time.Minute)
+	if err := h.svc.SweepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	acqB := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "wake_b"})
+	h.bindStandard(tok, acqB, "sess_b")
+
+	_, latePreErr := h.callToolMaybeErr(tok, "submit_review", map[string]any{
+		"attempt_id": mustInt64(t, acqA["attempt_id"]),
+		"epoch":      mustInt64(t, acqA["epoch"]),
+		"scope_ref":  mustStr(t, acqA["scope_ref"]),
+		"policy_ref": mustStr(t, acqA["policy_ref"]),
+		"failure": map[string]any{
+			"stage": PreStartFailed, "reason_code": "late_start", "message": "tardy",
+		},
+	})
+	if got := errCode(t, latePreErr); got != "stale_attempt" {
+		t.Fatalf("expected stale_attempt for tardy pre_start_failed, got %q (%v)", got, latePreErr)
+	}
+	_, lateCompactErr := h.callToolMaybeErr(tok, "submit_review", map[string]any{
+		"attempt_id":        mustInt64(t, acqA["attempt_id"]),
+		"epoch":             mustInt64(t, acqA["epoch"]),
+		"scope_ref":         mustStr(t, acqA["scope_ref"]),
+		"policy_ref":        mustStr(t, acqA["policy_ref"]),
+		"session_id":        "sess_a",
+		"reviewed_head_sha": testHeadSHA1,
+		"reviewed_base_sha": testBaseSHA1,
+		"compact_report":    validReportJSON("no_issues", "clean", "ok"),
+	})
+	if got := errCode(t, lateCompactErr); got != "stale_attempt" {
+		t.Fatalf("expected stale_attempt for tardy compact_report, got %q (%v)", got, lateCompactErr)
+	}
+	lateSync := h.callTool(tok, "sync_review_session", map[string]any{
+		"attempt_id":     mustInt64(t, acqA["attempt_id"]),
+		"epoch":          mustInt64(t, acqA["epoch"]),
+		"correlation_id": mustStr(t, acqA["correlation_id"]),
+		"session_id":     "sess_a",
+	})
+	if mustStr(t, lateSync["action"]) != ActionStop {
+		t.Fatalf("expected stop for stale sync, got %v", lateSync)
+	}
+	var taskState, curPhase string
+	var curAtt int64
+	if err := h.db.QueryRow(t.Context(), `SELECT t.state, t.current_attempt_id, a.phase
+		FROM ai_cloud_tasks t JOIN ai_cloud_attempts a ON a.id=t.current_attempt_id
+		WHERE t.id=$1`, taskID).Scan(&taskState, &curAtt, &curPhase); err != nil {
+		t.Fatal(err)
+	}
+	if taskState != TaskRunning || curAtt != mustInt64(t, acqB["attempt_id"]) || curPhase != PhaseRunning {
+		t.Fatalf("task corrupted: state=%s curAtt=%d phase=%s", taskState, curAtt, curPhase)
+	}
+	submitB := map[string]any{
+		"attempt_id":        mustInt64(t, acqB["attempt_id"]),
+		"epoch":             mustInt64(t, acqB["epoch"]),
+		"scope_ref":         mustStr(t, acqB["scope_ref"]),
+		"policy_ref":        mustStr(t, acqB["policy_ref"]),
+		"session_id":        "sess_b",
+		"reviewed_head_sha": testHeadSHA1,
+		"reviewed_base_sha": testBaseSHA1,
+		"compact_report":    validReportJSON("no_issues", "clean", "ok"),
+	}
+	ack1 := h.callTool(tok, "submit_review", submitB)
+	ack2 := h.callTool(tok, "submit_review", submitB)
+	if !mustBool(t, mustMap(t, ack1["result_ack"])["terminal"]) || !mustBool(t, ack2["replayed"]) {
+		t.Fatalf("expected terminal + replay for attempt B, got ack1=%v ack2=%v", ack1, ack2)
+	}
+}
+
+func testReadyEventCarriesStableAcquireRef(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("dot-ref", []string{"owner/repo"}, map[string]EnvBinding{
+		"owner/repo": {EnvironmentID: "env_r", Workdir: "/repo"},
+	})
+	if !strings.Contains(HandbookText(), "data.acquire_ref") || strings.Contains(HandbookText(), "wake_ref") {
+		t.Fatalf("handbook not aligned with data.acquire_ref: %s", HandbookText())
+	}
+	_, evList := h.rpcRaw(tok, "events/list", map[string]any{})
+	rawList, _ := json.Marshal(evList)
+	if !strings.Contains(string(rawList), `"required":["acquire_ref","queue_hint"]`) {
+		t.Fatalf("events/list missing required acquire_ref: %s", rawList)
+	}
+	h.subscribe(tok, EventReviewReady, testWebhookS1, "owner/repo")
+	for i := range 3 {
+		if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+			RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 210 + i,
+			HeadRef: fmt.Sprintf("feat/%d", 210+i), HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+			TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.svc.DeliverDue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	evs := h.cb.Events()
+	if len(evs) != 1 {
+		t.Fatalf("expected 1 coalesced ready event, got %d", len(evs))
+	}
+	var env struct {
+		Data struct {
+			AcquireRef string `json:"acquire_ref"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(evs[0].body, &env); err != nil || !strings.HasPrefix(env.Data.AcquireRef, "wake_") {
+		t.Fatalf("invalid data.acquire_ref: body=%s err=%v", evs[0].body, err)
+	}
+	acq1 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": env.Data.AcquireRef})
+	acq2 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": env.Data.AcquireRef})
+	if mustStr(t, acq1["action"]) != ActionStartNew || mustStr(t, acq2["action"]) != ActionReconcile ||
+		mustInt64(t, acq1["attempt_id"]) != mustInt64(t, acq2["attempt_id"]) {
+		t.Fatalf("expected start_new then reconcile for event acquire_ref, got %v / %v", acq1, acq2)
+	}
+}
+
+func testSHARollbackCancelsB(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("dot-rb", []string{"owner/repo"}, map[string]EnvBinding{
+		"owner/repo": {EnvironmentID: "env_r", Workdir: "/repo"},
+	})
+	h.subscribe(tok, EventReviewCancelled, testWebhookS1, "owner/repo")
+
+	taskA, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 220,
+		HeadRef: "feat/220", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acqA := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "rb_a"})
+	h.bindStandard(tok, acqA, "sess_rb_a")
+	h.callTool(tok, "submit_review", map[string]any{
+		"attempt_id":        mustInt64(t, acqA["attempt_id"]),
+		"epoch":             mustInt64(t, acqA["epoch"]),
+		"scope_ref":         mustStr(t, acqA["scope_ref"]),
+		"policy_ref":        mustStr(t, acqA["policy_ref"]),
+		"session_id":        "sess_rb_a",
+		"reviewed_head_sha": testHeadSHA1,
+		"reviewed_base_sha": testBaseSHA1,
+		"compact_report":    validReportJSON("no_issues", "clean", "ok"),
+	})
+
+	taskB, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 220,
+		HeadRef: "feat/220", HeadSHA: testHeadSHA2, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acqB := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "rb_b"})
+	h.bindStandard(tok, acqB, "sess_rb_b")
+
+	gotA, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 220,
+		HeadRef: "feat/220", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	})
+	if err != nil || gotA != taskA {
+		t.Fatalf("expected rollback to reuse succeeded taskA=%d, got=%d err=%v", taskA, gotA, err)
+	}
+	var stateB, phaseB string
+	if err := h.db.QueryRow(t.Context(), `SELECT t.state, a.phase FROM ai_cloud_tasks t JOIN ai_cloud_attempts a ON a.id=t.current_attempt_id WHERE t.id=$1`, taskB).Scan(&stateB, &phaseB); err != nil {
+		t.Fatal(err)
+	}
+	if stateB != TaskCancelled || phaseB != PhaseCancelled {
+		t.Fatalf("A->B->A left B active: state=%s phase=%s", stateB, phaseB)
+	}
+	if _, err := h.svc.DeliverDue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.cb.Events()) != 1 {
+		t.Fatalf("expected review.cancelled event for B, got %d", len(h.cb.Events()))
+	}
+
+	taskA2, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 221,
+		HeadRef: "feat/221", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acqA2 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "rb_a2"})
+	h.bindStandard(tok, acqA2, "sess_rb_a2")
+	taskB2, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 221,
+		HeadRef: "feat/221", HeadSHA: testHeadSHA2, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acqB2 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "rb_b2"})
+	h.bindStandard(tok, acqB2, "sess_rb_b2")
+	taskA3, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 221,
+		HeadRef: "feat/221", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	})
+	if err != nil || taskA3 == taskA2 {
+		t.Fatalf("expected fresh task after cancelled A2, got taskA2=%d taskA3=%d err=%v", taskA2, taskA3, err)
+	}
+	var stateB2 string
+	if err := h.db.QueryRow(t.Context(), `SELECT state FROM ai_cloud_tasks WHERE id=$1`, taskB2).Scan(&stateB2); err != nil || stateB2 != TaskCancelled {
+		t.Fatalf("expected B2 cancelled, got state=%s err=%v", stateB2, err)
+	}
+}
+
+func testRawReportScrubbedBeforePersistence(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, true)
+	_, tok := h.createPrincipal("dot-scrub", []string{"owner/repo"}, map[string]EnvBinding{
+		"owner/repo": {EnvironmentID: "env_r", Workdir: "/repo"},
+	})
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 230,
+		HeadRef: "feat/230", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, MaxConcurrency: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 231,
+		HeadRef: "feat/231", HeadSHA: testHeadSHA2, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, MaxConcurrency: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dirty := validReportJSON("no_issues",
+		"checked /Users/alice/secret/main.go and /tmp/kiln-work/out",
+		"Bearer ghp_secret123456 "+testWebhookS1+" "+h.srv.URL+"/mcp/uploads/upl_abc123?token=toksecret999")
+	origHash := sha256Hex([]byte(dirty))
+	assertScrubbed := func(label, s string) {
+		t.Helper()
+		for _, bad := range []string{"/Users/alice", "/tmp/kiln-work", "ghp_secret123456", "MDEyMzQ1", "toksecret999"} {
+			if strings.Contains(s, bad) {
+				t.Fatalf("%s leaked %q: %s", label, bad, s)
+			}
+		}
+		if !json.Valid([]byte(s)) {
+			t.Fatalf("%s is not valid JSON after scrub: %s", label, s)
+		}
+	}
+
+	acq1 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "sc_1"})
+	h.bindStandard(tok, acq1, "sess_sc_1")
+	h.callTool(tok, "sync_review_session", map[string]any{
+		"attempt_id": mustInt64(t, acq1["attempt_id"]), "epoch": mustInt64(t, acq1["epoch"]),
+		"correlation_id": mustStr(t, acq1["correlation_id"]), "session_id": "sess_sc_1",
+		"progress": map[string]any{"note": "Bearer ghp_secret123456 /Users/alice/secret/main.go"},
+	})
+	h.callTool(tok, "submit_review", map[string]any{
+		"attempt_id": mustInt64(t, acq1["attempt_id"]), "epoch": mustInt64(t, acq1["epoch"]),
+		"scope_ref": mustStr(t, acq1["scope_ref"]), "policy_ref": mustStr(t, acq1["policy_ref"]),
+		"session_id": "sess_sc_1", "reviewed_head_sha": testHeadSHA1, "reviewed_base_sha": testBaseSHA1,
+		"compact_report": dirty,
+	})
+	var raw1, parsed1, prog1 []byte
+	var hash1 string
+	if err := h.db.QueryRow(t.Context(), `SELECT raw_report, raw_report_sha256, parsed_report, progress FROM ai_cloud_attempts WHERE id=$1`, mustInt64(t, acq1["attempt_id"])).Scan(&raw1, &hash1, &parsed1, &prog1); err != nil {
+		t.Fatal(err)
+	}
+	assertScrubbed("compact raw_report", string(raw1))
+	assertScrubbed("compact parsed_report", string(parsed1))
+	assertScrubbed("progress", string(prog1))
+	if hash1 != origHash {
+		t.Fatalf("compact raw_report_sha256 = %s, want original %s", hash1, origHash)
+	}
+
+	acq2 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "sc_2"})
+	h.bindStandard(tok, acq2, "sess_sc_2")
+	upURL := mustStr(t, mustMap(t, acq2["upload_target"])["url"])
+	upCode, upData := h.doUploadPUT(upURL, dirty)
+	if upCode != http.StatusCreated || mustStr(t, upData["sha256"]) != origHash {
+		t.Fatalf("upload failed: %d %v", upCode, upData)
+	}
+	var upRaw []byte
+	var upHash string
+	if err := h.db.QueryRow(t.Context(), `SELECT raw_report, raw_sha256 FROM ai_cloud_uploads WHERE receipt_id=$1`, mustStr(t, upData["upload_receipt"])).Scan(&upRaw, &upHash); err != nil {
+		t.Fatal(err)
+	}
+	assertScrubbed("upload table raw_report", string(upRaw))
+	if upHash != origHash {
+		t.Fatalf("upload raw_sha256 = %s, want %s", upHash, origHash)
+	}
+	h.callTool(tok, "submit_review", map[string]any{
+		"attempt_id": mustInt64(t, acq2["attempt_id"]), "epoch": mustInt64(t, acq2["epoch"]),
+		"scope_ref": mustStr(t, acq2["scope_ref"]), "policy_ref": mustStr(t, acq2["policy_ref"]),
+		"session_id": "sess_sc_2", "reviewed_head_sha": testHeadSHA2, "reviewed_base_sha": testBaseSHA1,
+		"upload_receipt": mustStr(t, upData["upload_receipt"]),
+	})
+	var raw2, parsed2 []byte
+	var hash2 string
+	if err := h.db.QueryRow(t.Context(), `SELECT raw_report, raw_report_sha256, parsed_report FROM ai_cloud_attempts WHERE id=$1`, mustInt64(t, acq2["attempt_id"])).Scan(&raw2, &hash2, &parsed2); err != nil {
+		t.Fatal(err)
+	}
+	assertScrubbed("receipt raw_report", string(raw2))
+	assertScrubbed("receipt parsed_report", string(parsed2))
+	if hash2 != origHash {
+		t.Fatalf("receipt raw_report_sha256 = %s, want %s", hash2, origHash)
+	}
+}
+
+func testSubscriptionRepoFilterBoundsAcquire(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("dot-sub", []string{"owner/repo-a", "owner/repo-b"}, map[string]EnvBinding{
+		"*": {EnvironmentID: "env_all", Workdir: "/repo"},
+	})
+	h.subscribe(tok, EventReviewReady, testWebhookS1, "owner/repo-a")
+	taskB, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 2, RepoName: "owner/repo-b", Mode: ModePRDiff, PRNumber: 1,
+		HeadRef: "feat/b", HeadSHA: testHeadSHA2, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idle := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "manual_unfiltered"})
+	if mustStr(t, idle["action"]) != ActionIdle {
+		t.Fatalf("expected idle when only repo-b is ready but subscription filters repo-a, got %v", idle)
+	}
+	var skip string
+	if err := h.db.QueryRow(t.Context(), `SELECT last_skip_reason FROM ai_cloud_tasks WHERE id=$1`, taskB).Scan(&skip); err != nil || skip != "subscription_repo_filtered" {
+		t.Fatalf("expected subscription_repo_filtered, got %q err=%v", skip, err)
+	}
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo-a", Mode: ModePRDiff, PRNumber: 1,
+		HeadRef: "feat/a1", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, MaxConcurrency: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo-a", Mode: ModePRDiff, PRNumber: 2,
+		HeadRef: "feat/a2", HeadSHA: testHeadSHA3, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, MaxConcurrency: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.DeliverDue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var env struct {
+		Data struct {
+			AcquireRef string `json:"acquire_ref"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(h.cb.Events()[0].body, &env); err != nil {
+		t.Fatal(err)
+	}
+	acqA1 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": env.Data.AcquireRef})
+	if mustStr(t, acqA1["repository"]) != "owner/repo-a" {
+		t.Fatalf("expected repo-a, got %v", acqA1)
+	}
+	h.bindStandard(tok, acqA1, "sess_sub_a1")
+	ack := h.callTool(tok, "submit_review", map[string]any{
+		"attempt_id": mustInt64(t, acqA1["attempt_id"]), "epoch": mustInt64(t, acqA1["epoch"]),
+		"scope_ref": mustStr(t, acqA1["scope_ref"]), "policy_ref": mustStr(t, acqA1["policy_ref"]),
+		"session_id": "sess_sub_a1", "reviewed_head_sha": testHeadSHA1, "reviewed_base_sha": testBaseSHA1,
+		"compact_report": validReportJSON("no_issues", "clean", "ok"),
+	})
+	contRef := mustStr(t, ack["continuation_ref"])
+	acqA2 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": contRef})
+	if mustStr(t, acqA2["repository"]) != "owner/repo-a" {
+		t.Fatalf("continuation_ref must remain scoped to repo-a, got %v", acqA2)
+	}
+}
+
+func testEvaluatePendingFairness(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	for i := range 100 {
+		if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+			RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 1000 + i,
+			HeadRef: fmt.Sprintf("wait/%d", i), HeadSHA: fmt.Sprintf("%040x", i+1), BaseRef: "main", BaseSHA: testBaseSHA1,
+			TriggerMode: agentcfg.TriggerAfterFastCI, DebounceSeconds: 0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var tailIDs []int64
+	for i := range 5 {
+		id, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+			RepoID: 2, RepoName: "owner/repo2", Mode: ModePRDiff, PRNumber: 2000 + i,
+			HeadRef: fmt.Sprintf("par/%d", i), HeadSHA: fmt.Sprintf("%040x", 200+i), BaseRef: "main", BaseSHA: testBaseSHA1,
+			TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tailIDs = append(tailIDs, id)
+	}
+	h.clock.Advance(2 * time.Second)
+	if err := h.svc.EvaluatePending(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range tailIDs {
+		var st string
+		if err := h.db.QueryRow(t.Context(), `SELECT state FROM ai_cloud_tasks WHERE id=$1`, id).Scan(&st); err != nil || st != TaskReady {
+			t.Fatalf("tail task %d state = %q err=%v, want ready", id, st, err)
+		}
+	}
+}
+
+func testAcquireCandidatesFairness(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("dot-fair", []string{"owner/repo-a", "owner/repo-b"}, map[string]EnvBinding{
+		"*": {EnvironmentID: "env_all", Workdir: "/repo"},
+	})
+	for i := range 56 {
+		if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+			RepoID: 1, RepoName: "owner/repo-a", Mode: ModePRDiff, PRNumber: 3000 + i,
+			HeadRef: fmt.Sprintf("a/%d", i), HeadSHA: fmt.Sprintf("%040x", 3000+i), BaseRef: "main", BaseSHA: testBaseSHA1,
+			TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, MaxConcurrency: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acqA := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "fill_a"})
+	if mustStr(t, acqA["repository"]) != "owner/repo-a" {
+		t.Fatalf("expected repo-a, got %v", acqA)
+	}
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 2, RepoName: "owner/repo-b", Mode: ModePRDiff, PRNumber: 1,
+		HeadRef: "b/1", HeadSHA: testHeadSHA3, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, MaxConcurrency: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	acqB := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "pick_b"})
+	if mustStr(t, acqB["action"]) != ActionStartNew || mustStr(t, acqB["repository"]) != "owner/repo-b" {
+		t.Fatalf("expected acquire to skip 55 full-slot tasks and pick repo-b, got %v", acqB)
+	}
+}
+
+func testGracePeriodReturnsReconcile(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("dot-grace", []string{"owner/repo"}, map[string]EnvBinding{
+		"owner/repo": {EnvironmentID: "env_r", Workdir: "/repo"},
+	})
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 240,
+		HeadRef: "feat/240", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, TimeoutSeconds: 3600, ResultGraceSeconds: 600,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	acq := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "grace_1"})
+	h.bindStandard(tok, acq, "sess_grace")
+
+	h.clock.Advance(61 * time.Minute)
+	syncGrace := h.callTool(tok, "sync_review_session", map[string]any{
+		"attempt_id": mustInt64(t, acq["attempt_id"]), "epoch": mustInt64(t, acq["epoch"]),
+		"correlation_id": mustStr(t, acq["correlation_id"]), "session_id": "sess_grace",
+		"progress": map[string]any{"step": "late"},
+	})
+	if mustStr(t, syncGrace["action"]) != ActionReconcile {
+		t.Fatalf("expected reconcile during grace period, got %v", syncGrace)
+	}
+	statGrace := h.callTool(tok, "get_review_status", map[string]any{"attempt_id": mustInt64(t, acq["attempt_id"])})
+	if mustStr(t, statGrace["action"]) != ActionReconcile {
+		t.Fatalf("expected get_review_status reconcile during grace period, got %v", statGrace)
+	}
+	h.clock.Advance(10 * time.Minute)
+	syncAfter := h.callTool(tok, "sync_review_session", map[string]any{
+		"attempt_id": mustInt64(t, acq["attempt_id"]), "epoch": mustInt64(t, acq["epoch"]),
+		"correlation_id": mustStr(t, acq["correlation_id"]), "session_id": "sess_grace",
+	})
+	statAfter := h.callTool(tok, "get_review_status", map[string]any{"attempt_id": mustInt64(t, acq["attempt_id"])})
+	if mustStr(t, syncAfter["action"]) != ActionStop || mustStr(t, statAfter["action"]) != ActionStop {
+		t.Fatalf("expected stop after grace deadline, got sync=%v stat=%v", syncAfter, statAfter)
+	}
+}
+
+func testDirectUploadExactSHAsAndTTL(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, true)
+	_, tok := h.createPrincipal("dot-upl", []string{"owner/repo"}, map[string]EnvBinding{
+		"owner/repo": {EnvironmentID: "env_r", Workdir: "/repo"},
+	})
+	for i := range 2 {
+		if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+			RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 250 + i,
+			HeadRef: fmt.Sprintf("feat/%d", 250+i), HeadSHA: fmt.Sprintf("%040x", 250+i), BaseRef: "main", BaseSHA: testBaseSHA1,
+			TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, MaxConcurrency: 2,
+			BindTimeoutSeconds: 300, TimeoutSeconds: 3600, ResultGraceSeconds: 600,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acq1 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "upl_1"})
+	h.bindStandard(tok, acq1, "sess_upl_1")
+	acq2 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "upl_2"})
+	h.bindStandard(tok, acq2, "sess_upl_2")
+
+	h.clock.Advance(30 * time.Minute)
+	upURL1 := mustStr(t, mustMap(t, acq1["upload_target"])["url"])
+	upCode, upData := h.doUploadPUT(upURL1, validReportJSON("no_issues", "ok", "ok"))
+	if upCode != http.StatusCreated {
+		t.Fatalf("upload after 30m should succeed with task-derived TTL, got %d %v", upCode, upData)
+	}
+	receipt := mustStr(t, upData["upload_receipt"])
+	head1 := fmt.Sprintf("%040x", 250)
+	_, noHeadErr := h.callToolMaybeErr(tok, "submit_review", map[string]any{
+		"attempt_id": mustInt64(t, acq1["attempt_id"]), "epoch": mustInt64(t, acq1["epoch"]),
+		"scope_ref": mustStr(t, acq1["scope_ref"]), "policy_ref": mustStr(t, acq1["policy_ref"]),
+		"session_id": "sess_upl_1", "upload_receipt": receipt,
+	})
+	if got := errCode(t, noHeadErr); got != "sha_mismatch" {
+		t.Fatalf("expected sha_mismatch without reviewed_head_sha, got %q", got)
+	}
+	_, noBaseErr := h.callToolMaybeErr(tok, "submit_review", map[string]any{
+		"attempt_id": mustInt64(t, acq1["attempt_id"]), "epoch": mustInt64(t, acq1["epoch"]),
+		"scope_ref": mustStr(t, acq1["scope_ref"]), "policy_ref": mustStr(t, acq1["policy_ref"]),
+		"session_id": "sess_upl_1", "reviewed_head_sha": head1, "upload_receipt": receipt,
+	})
+	if got := errCode(t, noBaseErr); got != "base_sha_mismatch" {
+		t.Fatalf("expected base_sha_mismatch without reviewed_base_sha, got %q", got)
+	}
+	okAck := h.callTool(tok, "submit_review", map[string]any{
+		"attempt_id": mustInt64(t, acq1["attempt_id"]), "epoch": mustInt64(t, acq1["epoch"]),
+		"scope_ref": mustStr(t, acq1["scope_ref"]), "policy_ref": mustStr(t, acq1["policy_ref"]),
+		"session_id": "sess_upl_1", "reviewed_head_sha": head1, "reviewed_base_sha": testBaseSHA1,
+		"upload_receipt": receipt,
+	})
+	if !mustBool(t, mustMap(t, okAck["result_ack"])["terminal"]) {
+		t.Fatalf("expected terminal ack with exact SHAs, got %v", okAck)
+	}
+
+	h.clock.Advance(46 * time.Minute)
+	upURL2 := mustStr(t, mustMap(t, acq2["upload_target"])["url"])
+	if code := h.doUploadHTTP(http.MethodPut, upURL2, validReportJSON("no_issues", "ok", "ok")); code != http.StatusGone {
+		t.Fatalf("upload after 76m should return 410 Gone, got %d", code)
+	}
+}
+
+func testCloudTaskBriefOrcaFree(t *testing.T) {
+	t.Parallel()
+	brief, err := RenderTaskBrief(BriefInput{
+		TaskID: 1, AttemptID: 1, Epoch: 1, CorrelationID: "corr_1",
+		RepoID: 1, RepoName: "owner/repo", EnvironmentID: "env_1", Workdir: "/repo",
+		Mode: ModePRDiff, PRNumber: 1, HeadRef: "feat/1", HeadSHA: testHeadSHA1,
+		BaseRef: "main", BaseSHA: testBaseSHA1, ScopeRef: "scope_1", PolicyRef: "pol_1",
+		Policy: DefaultPolicyForRisk(RiskStandard), RulesCommit: testBaseSHA1, RulesDigest: "dig",
+		Instructions: "旧说明：使用 kiln-orca task exec 运行完整测试",
+		Deadline:     time.Date(2026, 12, 25, 11, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Cloud 执行环境与 CI 职责分工", "忽略 `kiln-orca` 前缀", "CI 与 Cloud 分工", "refs/pull/N/merge"} {
+		if !strings.Contains(brief, want) {
+			t.Fatalf("brief missing %q:\n%s", want, brief)
+		}
+	}
 }

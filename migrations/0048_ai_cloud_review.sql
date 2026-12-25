@@ -152,7 +152,7 @@ CREATE TABLE ai_cloud_tasks (
   finished_at          timestamptz
 );
 CREATE INDEX ai_cloud_tasks_ready ON ai_cloud_tasks (priority DESC, ready_at, id) WHERE state = 'ready';
-CREATE INDEX ai_cloud_tasks_waiting ON ai_cloud_tasks (repo_id, id) WHERE state IN ('debouncing', 'waiting_ci');
+CREATE INDEX ai_cloud_tasks_waiting ON ai_cloud_tasks (updated_at, id) WHERE state IN ('debouncing', 'waiting_ci');
 CREATE INDEX ai_cloud_tasks_running ON ai_cloud_tasks (repo_id, id) WHERE state = 'running';
 CREATE INDEX ai_cloud_tasks_open_group ON ai_cloud_tasks (repo_id, group_key) WHERE state IN ('debouncing', 'waiting_ci', 'ready', 'running');
 
@@ -215,7 +215,8 @@ ALTER TABLE ai_cloud_tasks
 CREATE TABLE ai_cloud_acquire_refs (
   principal_id bigint      NOT NULL REFERENCES ai_mcp_principals(id) ON DELETE CASCADE,
   acquire_ref  text        NOT NULL,
-  attempt_id   bigint      NOT NULL REFERENCES ai_cloud_attempts(id) ON DELETE CASCADE,
+  attempt_id   bigint      REFERENCES ai_cloud_attempts(id) ON DELETE CASCADE,
+  repo_filter  text        NOT NULL DEFAULT '',
   created_at   timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (principal_id, acquire_ref)
 );

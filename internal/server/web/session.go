@@ -268,6 +268,20 @@ func (d *Dashboard) csrfToken(se *session) string {
 	return d.keys.SessionSig(fmt.Sprintf("csrf:%s:%d", se.Login, se.Exp))[:22]
 }
 
+// AdminBrowserSession 返回当前请求的 Dashboard 管理员会话与 CSRF token；未登录或非管理员时 ok 为 false。
+func (d *Dashboard) AdminBrowserSession(r *http.Request) (login, csrf string, ok bool, err error) {
+	se, _, err := d.sessionState(r)
+	if err != nil || se == nil || !se.Admin() {
+		return "", "", false, err
+	}
+	return se.Login, d.csrfToken(se), true, nil
+}
+
+// LoginRedirectURL 返回登录后回到站内地址 next 的 Dashboard 登录页地址。
+func (d *Dashboard) LoginRedirectURL(next string) string {
+	return loginURL(next, "")
+}
+
 // oauthEnabled 表示是否可以用 GitHub 登录。
 func (d *Dashboard) oauthEnabled() bool { return d.cfg.GitHubClientID != "" }
 
