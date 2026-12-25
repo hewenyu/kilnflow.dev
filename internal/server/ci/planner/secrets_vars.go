@@ -199,6 +199,30 @@ func (c *varCollector) cond(s string) {
 	c.add("${{ " + s + " }}")
 }
 
+func varChoosesSecrets(pr *plannedRun, jobID, name string) bool {
+	if pr == nil || pr.Plan == nil || pr.Plan.Workflow == nil {
+		return true
+	}
+	j := pr.Plan.Workflow.Job(jobID)
+	if j == nil {
+		return true
+	}
+	c := varCollector{names: map[string]struct{}{}}
+	c.cond(j.If)
+	if j.Concurrency != nil {
+		c.cond(j.Concurrency.CancelInProgress)
+	}
+	c.matrix(j.Strategy.Matrix)
+	for _, st := range j.Steps {
+		c.cond(st.If)
+	}
+	if c.all {
+		return true
+	}
+	_, ok := c.names[name]
+	return ok
+}
+
 func varsRef(ref string) (name string, vars bool, all bool) {
 	head, rest, found := strings.Cut(ref, ".")
 	if !strings.EqualFold(head, "vars") {

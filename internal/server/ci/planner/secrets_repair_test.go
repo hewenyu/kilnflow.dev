@@ -1755,3 +1755,200 @@ jobs:
 		t.Fatal("一直超时的任务被标成已修复")
 	}
 }
+
+func TestRepairStageBIgnoresUnrelatedMatrixLimit(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("prod", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'AXIS', '[1]')`, e.repo.ID)
+	sha := e.commit(map[string]string{wf("rel-matrix.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: linux/arm64
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  extra:
+    runs-on: linux/arm64
+    strategy:
+      matrix:
+        x: ${{ fromJSON(vars.AXIS) }}
+        y: ${{ fromJSON(vars.AXIS) }}
+    steps:
+      - run: echo extra
+  publish:
+    needs: [build]
+    environment: prod
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	publish := e.jobs(run.ID, 0)["publish"]
+	publish.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL, state='running', started_at=now() WHERE id=$1`, publish.ID, store.MustJSON(publish.Spec))
+	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at) VALUES ($1,$2,$3,'tester/demo','v1.0.0', now())`, publish.ID, run.ID, e.repo.ID)
+	e.exec(`UPDATE variables SET value='[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]' WHERE scope_kind='repo' AND scope_id=$1 AND name='AXIS'`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "AXIS", "value": "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]",
+	}))
+	for range 2 {
+		if err := e.p.RepairJobSecrets(e.ctx, publish.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := e.jobs(run.ID, 0)["publish"]
+	if got.State != "running" || !slices.Equal(got.Spec.Secrets, []string{"SITE"}) || got.Spec.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("无关矩阵超限后发布名单没有写回：state=%s secrets=%v refs=%q", got.State, got.Spec.Secrets, got.Spec.SecretRefs)
+	}
+}
+
+func TestRepairIgnoresCollidingEnvironmentVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("demo", envOpts{})
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'MODE', 'repo')`, e.repo.ID)
+	sha := e.commit(map[string]string{wf("scope.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      MODE: ${{ vars.MODE }}
+      TOKEN: ${{ secrets.PROD }}
+    steps:
+      - run: echo hi
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	var envID int64
+	if err := e.db.QueryRow(e.ctx, `SELECT id FROM environments WHERE owner_id=$1 AND repo_id IS NULL AND name='demo'`, e.repo.OwnerID).Scan(&envID); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('environment', $1, 'MODE', 'env')`, envID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": testOwner + "/demo", "name": "MODE", "value": "env",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if got.Env["MODE"] != "repo" || !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("同名 environment 的变量挡住了写回：env=%v secrets=%v refs=%q", got.Env, got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairRefusesCollidingRepoVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("demo", envOpts{})
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'MODE', 'repo')`, e.repo.ID)
+	sha := e.commit(map[string]string{wf("scope-repo.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      MODE: ${{ vars.MODE }}
+      TOKEN: ${{ secrets.PROD }}
+    steps:
+      - run: echo hi
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`UPDATE variables SET value='changed' WHERE scope_kind='repo' AND scope_id=$1 AND name='MODE'`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "MODE", "value": "changed",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("仓库变量变化后仍写回了名单")
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) || got.Env["MODE"] != "repo" {
+		t.Fatalf("仓库变量变化后名单被改写：refs=%q env=%v", got.SecretRefs, got.Env)
+	}
+}
+
+func TestRepairIgnoresTypedEnvironmentVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("demo", envOpts{})
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'MODE', 'yes')`, e.repo.ID)
+	sha := e.commit(map[string]string{wf("scope-typed.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - if: vars.MODE == 'yes'
+        run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	if len(job.Spec.Steps) != 1 || job.Spec.Steps[0].Env["TOKEN"] != "${{ secrets.PROD }}" {
+		t.Fatalf("steps = %+v", job.Spec.Steps)
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	var envID int64
+	if err := e.db.QueryRow(e.ctx, `SELECT id FROM environments WHERE owner_id=$1 AND repo_id IS NULL AND name='demo'`, e.repo.OwnerID).Scan(&envID); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": testOwner + "/demo", "scope_kind": "environment", "scope_id": envID, "name": "MODE", "value": "no",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if len(got.Steps) != 1 || !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("带类型的 environment 变量挡住了写回：steps=%+v secrets=%v refs=%q", got.Steps, got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairRefusesCollidingConditionVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("demo", envOpts{})
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'MODE', 'yes')`, e.repo.ID)
+	sha := e.commit(map[string]string{wf("scope-if.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - if: vars.MODE == 'yes'
+        run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": testOwner + "/demo", "name": "MODE", "value": "no",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("标签无法区分且变量出现在条件里时仍写回了名单")
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("条件变量的旧名单被改写：refs=%q", got.SecretRefs)
+	}
+}

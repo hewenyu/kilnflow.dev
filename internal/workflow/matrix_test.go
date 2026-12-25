@@ -256,6 +256,31 @@ func TestExpandMaxJobs(t *testing.T) {
 	wantDiag(t, p.Diags, fmt.Sprintf("矩阵展开后共有 %d 个 job，超过上限 %d", 2*17*8, MaxJobs))
 }
 
+func TestExpandJobIgnoresEarlierJobs(t *testing.T) {
+	vals := make([]string, 17)
+	for i := range vals {
+		vals[i] = strconv.Itoa(i)
+	}
+	list := "[" + strings.Join(vals, ", ") + "]"
+	src := "on: push\njobs:\n" +
+		"  a: { runs-on: linux/arm64, strategy: { matrix: { v: " + list + ", w: [0, 1, 2, 3, 4, 5, 6, 7] } }, steps: [{run: x}] }\n" +
+		"  b: { runs-on: linux/arm64, strategy: { matrix: { v: " + list + ", w: [0, 1, 2, 3, 4, 5, 6, 7] } }, steps: [{run: y}] }\n"
+	w := mustParse(t, src)
+	full := Expand(w, ctx())
+	wantDiag(t, full.Diags, fmt.Sprintf("矩阵展开后共有 %d 个 job，超过上限 %d", 2*17*8, MaxJobs))
+	one := ExpandJob(w, ctx(), "b")
+	if one.Diags.HasErrors() || len(one.Jobs) != 17*8 || one.Jobs[0].Spec == nil {
+		t.Fatalf("只展开 b：%d 个变体，diags=%v", len(one.Jobs), one.Diags)
+	}
+	alone := ExpandJob(w, ctx(), "a")
+	if alone.Diags.HasErrors() || len(alone.Jobs) != 17*8 {
+		t.Fatalf("只展开 a：%d 个变体，diags=%v", len(alone.Jobs), alone.Diags)
+	}
+	over := matrixJob("        a: " + list + "\n        b: " + list[:len(list)-5] + "]\n")
+	huge := ExpandJob(mustParse(t, over), ctx(), "a")
+	wantDiag(t, huge.Diags, fmt.Sprintf("job a 的矩阵：展开后有 %d 个变体，超过单个 run 的 job 上限 %d", 17*16, MaxJobs))
+}
+
 // exclude 逐一比较的次数（组合数 × exclude 项数）有上限，不会让规划长时间占满 CPU。
 func TestExpandMatrixExcludeWorkLimit(t *testing.T) {
 	var b strings.Builder

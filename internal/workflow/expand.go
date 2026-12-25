@@ -148,34 +148,57 @@ func (x *expander) expandConcurrency() {
 	x.p.CancelInProgress = cancel
 }
 
+// ExpandJob 只展开 jobID 的矩阵变体。单个 job 的变体数仍受 MaxJobs 限制。
+func ExpandJob(w *Workflow, pc PlanContext, jobID string) *Plan {
+	x := newExpander(w, pc)
+	j := w.Job(jobID)
+	if j == nil {
+		x.errf(Pos{}, "没有 job %s", jobID)
+		return x.p
+	}
+	x.expandOneJob(j)
+	return x.p
+}
+
 // expandJobs 展开每个 job 的矩阵，返回 job ID → 变体。
 func (x *expander) expandJobs() map[string][]*PlannedJob {
 	variants := map[string][]*PlannedJob{}
 	for _, j := range x.w.Jobs {
-		combos, order, err := expandMatrix(j, x.baseCtx(staticEnvironment(j)))
-		if err != nil {
-			x.errf(j.Pos, "job %s 的矩阵：%v", j.ID, err)
-			continue
+		jobs, stop := x.expandOneJob(j)
+		if len(jobs) > 0 {
+			variants[j.ID] = jobs
 		}
-		// 合计超过上限时立即停止：剩下的变体不必再展开（展开每个变体都要对全部 step 求值）。
-		if len(x.p.Jobs)+len(combos) > MaxJobs {
-			x.errf(Pos{}, "矩阵展开后共有 %d 个 job，超过上限 %d", len(x.p.Jobs)+len(combos), MaxJobs)
+		if stop {
 			return variants
-		}
-		for _, combo := range combos {
-			pj, err := x.expandJob(j, combo, order)
-			if err != nil {
-				x.errs(j.Pos, "job "+j.ID+"：", err)
-				continue
-			}
-			variants[j.ID] = append(variants[j.ID], pj)
-			x.p.Jobs = append(x.p.Jobs, pj)
-		}
-		if len(combos) == 0 {
-			x.errf(j.Pos, "job %s 的矩阵展开后为空", j.ID)
 		}
 	}
 	return variants
+}
+
+func (x *expander) expandOneJob(j *Job) ([]*PlannedJob, bool) {
+	combos, order, err := expandMatrix(j, x.baseCtx(staticEnvironment(j)))
+	if err != nil {
+		x.errf(j.Pos, "job %s 的矩阵：%v", j.ID, err)
+		return nil, false
+	}
+	if len(x.p.Jobs)+len(combos) > MaxJobs {
+		x.errf(Pos{}, "矩阵展开后共有 %d 个 job，超过上限 %d", len(x.p.Jobs)+len(combos), MaxJobs)
+		return nil, true
+	}
+	var jobs []*PlannedJob
+	for _, combo := range combos {
+		pj, err := x.expandJob(j, combo, order)
+		if err != nil {
+			x.errs(j.Pos, "job "+j.ID+"：", err)
+			continue
+		}
+		jobs = append(jobs, pj)
+		x.p.Jobs = append(x.p.Jobs, pj)
+	}
+	if len(combos) == 0 {
+		x.errf(j.Pos, "job %s 的矩阵展开后为空", j.ID)
+	}
+	return jobs, false
 }
 
 // checkUnique 检查显示名、job_key 不重复。

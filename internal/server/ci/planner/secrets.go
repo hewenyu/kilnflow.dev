@@ -116,6 +116,12 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 		}
 	}
 	if fresh == nil {
+		fresh, err = p.expandSavedJob(ctx, run, pr, job)
+		if err != nil {
+			return err
+		}
+	}
+	if fresh == nil {
 		if pr.ConfigError != "" {
 			return fmt.Errorf("重新规划 run %d：%s", job.RunID, pr.ConfigError)
 		}
@@ -131,7 +137,7 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 		}
 	}
 	used, all := varsUsedByJob(pr, fresh.JobID)
-	if err := p.refuseChangedVars(ctx, p.db, run, job, used, all); err != nil {
+	if err := p.refuseChangedVars(ctx, p.db, run, pr, job, used, all); err != nil {
 		return err
 	}
 	if !sameSecretDef(job.Spec, *fresh.Spec) {
@@ -142,7 +148,7 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 	})
 	job.Spec.Secrets = kept
 	job.Spec.SecretRefs = workflow.SecretRefsEffective
-	return p.writeRepairedSecrets(ctx, run, job, used, all)
+	return p.writeRepairedSecrets(ctx, run, pr, job, used, all)
 }
 
 func (p *Planner) repairJobConfigOK(ctx context.Context, run *cistore.Run, pr *plannedRun, fresh *workflow.PlannedJob) (bool, error) {
@@ -159,7 +165,7 @@ func (p *Planner) repairJobConfigOK(ctx context.Context, run *cistore.Run, pr *p
 	return p.checkJobEnvironment(ctx, in, envs, fresh, &d)
 }
 
-func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool) error {
+func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, pr *plannedRun, job *cistore.Job, used map[string]struct{}, all bool) error {
 	return p.db.Tx(ctx, func(tx pgx.Tx) error {
 		if p.engine != nil {
 			if err := p.engine.LockActionKeyRefresh(ctx, tx, run.ID); err != nil {
@@ -185,7 +191,7 @@ func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, jo
 		if !workflow.SecretsNeedRepair(locked.Spec) || (locked.State == store.JobRunning && locked.Kind != workflow.JobKindPublish) {
 			return nil
 		}
-		if err := p.refuseChangedVars(ctx, tx, run, locked, used, all); err != nil {
+		if err := p.refuseChangedVars(ctx, tx, run, pr, locked, used, all); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec)); err != nil {
@@ -198,8 +204,8 @@ func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, jo
 	})
 }
 
-func (p *Planner) refuseChangedVars(ctx context.Context, q store.Querier, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool) error {
-	changed, err := p.varsChangedSince(ctx, q, run, job, used, all)
+func (p *Planner) refuseChangedVars(ctx context.Context, q store.Querier, run *cistore.Run, pr *plannedRun, job *cistore.Job, used map[string]struct{}, all bool) error {
+	changed, err := p.varsChangedSince(ctx, q, run, pr, job, used, all)
 	if err != nil {
 		return err
 	}
@@ -209,7 +215,7 @@ func (p *Planner) refuseChangedVars(ctx context.Context, q store.Querier, run *c
 	return nil
 }
 
-func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool) (bool, error) {
+func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *cistore.Run, pr *plannedRun, job *cistore.Job, used map[string]struct{}, all bool) (bool, error) {
 	if !all && len(used) == 0 {
 		return false, nil
 	}
@@ -225,25 +231,35 @@ func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *ci
 	if err != nil {
 		return false, err
 	}
-	defer rows.Close()
+	var changes []configChange
 	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
+			rows.Close()
 			return false, err
 		}
-		var change struct {
-			Op    string `json:"op"`
-			Scope string `json:"scope"`
-			Name  string `json:"name"`
-		}
+		var change configChange
 		if err := json.Unmarshal(raw, &change); err != nil {
+			rows.Close()
 			return false, err
 		}
-		if configChangeAffectsJob(repo, job.Spec.Environment, used, all, change.Op, change.Scope, change.Name) {
+		changes = append(changes, change)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return false, err
+	}
+	for _, change := range changes {
+		affects, err := p.configChangeAffectsJob(ctx, q, repo, pr, job, used, all, change)
+		if err != nil {
+			return false, err
+		}
+		if affects {
 			return true, nil
 		}
 	}
-	return false, rows.Err()
+	return false, nil
 }
 
 func varsReadBound(ctx context.Context, q store.Querier, job *cistore.Job) (time.Time, error) {
@@ -257,24 +273,85 @@ func varsReadBound(ctx context.Context, q store.Querier, job *cistore.Job) (time
 	return time.Time{}, nil
 }
 
-func configChangeAffectsJob(repo *store.Repo, environment string, used map[string]struct{}, all bool, op, scope, name string) bool {
-	switch op {
+type configChange struct {
+	Op        string `json:"op"`
+	Scope     string `json:"scope"`
+	ScopeKind string `json:"scope_kind"`
+	ScopeID   int64  `json:"scope_id"`
+	Name      string `json:"name"`
+}
+
+func (p *Planner) configChangeAffectsJob(ctx context.Context, q store.Querier, repo *store.Repo, pr *plannedRun, job *cistore.Job, used map[string]struct{}, all bool, change configChange) (bool, error) {
+	switch change.Op {
 	case "variable.set", "variable.delete":
-		if !varScopeAffects(repo, environment, scope) {
-			return false
+		affects, err := p.varChangeAffects(ctx, q, repo, pr, job, used, all, change)
+		if err != nil || !affects {
+			return false, err
 		}
-		if all || name == "" {
-			return true
+		if all || change.Name == "" {
+			return true, nil
 		}
-		_, ok := used[name]
-		return ok
+		_, ok := used[change.Name]
+		return ok, nil
 	case "environment.upsert":
-		return environmentUpsertAffects(repo, environment, scope, name)
+		return environmentUpsertAffects(repo, job.Spec.Environment, change.Scope, change.Name), nil
 	case "environment.delete":
-		return environmentDeleteAffects(repo, environment, scope)
+		return environmentDeleteAffects(repo, job.Spec.Environment, change.Scope), nil
 	default:
-		return false
+		return false, nil
 	}
+}
+
+func (p *Planner) varChangeAffects(ctx context.Context, q store.Querier, repo *store.Repo, pr *plannedRun, job *cistore.Job, used map[string]struct{}, all bool, change configChange) (bool, error) {
+	if change.ScopeKind != "" && change.ScopeID != 0 {
+		return typedVarScopeAffects(ctx, q, repo, job.Spec.Environment, change)
+	}
+	if !varScopeAffects(repo, job.Spec.Environment, change.Scope) {
+		return false, nil
+	}
+	if !strings.EqualFold(change.Scope, repo.FullName()) {
+		return true, nil
+	}
+	collide, err := accountEnvNamedRepo(ctx, q, repo)
+	if err != nil || !collide {
+		return !collide && err == nil, err
+	}
+	if all || change.Name == "" {
+		return true, nil
+	}
+	if _, ok := used[change.Name]; !ok {
+		return false, nil
+	}
+	return varChoosesSecrets(pr, job.JobName, change.Name), nil
+}
+
+func typedVarScopeAffects(ctx context.Context, q store.Querier, repo *store.Repo, environment string, change configChange) (bool, error) {
+	switch store.ScopeKind(change.ScopeKind) {
+	case store.ScopeOwner:
+		return change.ScopeID == repo.OwnerID, nil
+	case store.ScopeRepo:
+		return change.ScopeID == repo.ID, nil
+	case store.ScopeEnvironment:
+		if environment == "" {
+			return false, nil
+		}
+		env, err := store.LookupEnvironment(ctx, q, repo.ID, environment)
+		if err != nil || env == nil {
+			return false, err
+		}
+		return env.ID == change.ScopeID, nil
+	default:
+		return varScopeAffects(repo, environment, change.Scope), nil
+	}
+}
+
+func accountEnvNamedRepo(ctx context.Context, q store.Querier, repo *store.Repo) (bool, error) {
+	var id int64
+	err := q.QueryRow(ctx, `SELECT id FROM environments WHERE owner_id=$1 AND repo_id IS NULL AND lower(name)=lower($2)`, repo.OwnerID, repo.Name).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func environmentUpsertAffects(repo *store.Repo, environment, scope, name string) bool {

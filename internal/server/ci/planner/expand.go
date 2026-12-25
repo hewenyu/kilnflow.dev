@@ -81,35 +81,7 @@ func (p *Planner) expandRun(ctx context.Context, in *expandInput, pr *plannedRun
 	}
 	envs := &envLookup{db: p.db, repoID: in.Repo.ID, cache: map[string]*store.Environment{}}
 	var varsErr error
-	pc := workflow.PlanContext{
-		GitHub:         in.GitHub.Map(),
-		Inputs:         in.Inputs,
-		CommitTime:     ct,
-		SenderIsBot:    in.SenderIsBot,
-		TrustedAutoTag: in.TrustedAutoTag,
-		Vars: func(env string) map[string]string {
-			var e *store.Environment
-			if env != "" {
-				var err error
-				if e, err = envs.get(ctx, env); err != nil {
-					varsErr = err
-					return nil
-				}
-			}
-			v, err := store.VariablesFor(ctx, p.db, in.Repo, e)
-			if err != nil {
-				varsErr = err
-			}
-			return v
-		},
-		CheckRuntime: func(name, platform string) error {
-			if lockErr != nil {
-				return lockErr
-			}
-			_, _, _, err := lock.Resolve(name, platform)
-			return err
-		},
-	}
+	pc := p.planContext(ctx, in, ct, lock, lockErr, envs, &varsErr)
 	plan := workflow.Expand(in.Workflow, pc)
 	if varsErr != nil {
 		return varsErr
@@ -146,6 +118,86 @@ func (p *Planner) expandRun(ctx context.Context, in *expandInput, pr *plannedRun
 	pr.Warnings = strings.Join(dedupStrings(d.warns), "\n")
 	pr.Jobs = plan.Jobs
 	return nil
+}
+
+func (p *Planner) planContext(ctx context.Context, in *expandInput, ct int64, lock *toolchain.Lock, lockErr error, envs *envLookup, varsErr *error) workflow.PlanContext {
+	return workflow.PlanContext{
+		GitHub:         in.GitHub.Map(),
+		Inputs:         in.Inputs,
+		CommitTime:     ct,
+		SenderIsBot:    in.SenderIsBot,
+		TrustedAutoTag: in.TrustedAutoTag,
+		Vars: func(env string) map[string]string {
+			var e *store.Environment
+			if env != "" {
+				var err error
+				if e, err = envs.get(ctx, env); err != nil {
+					*varsErr = err
+					return nil
+				}
+			}
+			v, err := store.VariablesFor(ctx, p.db, in.Repo, e)
+			if err != nil {
+				*varsErr = err
+			}
+			return v
+		},
+		CheckRuntime: func(name, platform string) error {
+			if lockErr != nil {
+				return lockErr
+			}
+			_, _, _, err := lock.Resolve(name, platform)
+			return err
+		},
+	}
+}
+
+func (p *Planner) expandSavedJob(ctx context.Context, run *cistore.Run, pr *plannedRun, job *cistore.Job) (*workflow.PlannedJob, error) {
+	if pr == nil || pr.Plan == nil || pr.Plan.Workflow == nil {
+		return nil, nil
+	}
+	repo, err := store.GetRepo(ctx, p.db, run.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	inst := p.gh.Inst(repo.InstallationID)
+	tree, err := p.tree(ctx, inst, repo, run.SHA)
+	if err != nil {
+		return nil, err
+	}
+	if tree.Truncated {
+		return nil, nil
+	}
+	ct := pr.CommitTime
+	if ct == 0 {
+		ct, err = p.commitTime(ctx, inst, repo, run.GitHubCtx.SHA)
+		if err != nil {
+			return nil, fmt.Errorf("读取 commit：%w", err)
+		}
+	}
+	in := &expandInput{
+		Inst: inst, Repo: repo, Tree: tree, Workflow: pr.Plan.Workflow, GitHub: run.GitHubCtx, Inputs: run.Inputs, SenderIsBot: run.SenderIsBot,
+		TrustedAutoTag: isTrustedAutoTag(run.Source, run.Event, run.Ref),
+	}
+	lock, lockErr, err := p.runtimeLock(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	envs := &envLookup{db: p.db, repoID: repo.ID, cache: map[string]*store.Environment{}}
+	var varsErr error
+	plan := workflow.ExpandJob(pr.Plan.Workflow, p.planContext(ctx, in, ct, lock, lockErr, envs, &varsErr), job.JobName)
+	if varsErr != nil {
+		return nil, varsErr
+	}
+	if plan.Diags.HasErrors() {
+		return nil, fmt.Errorf("重新展开 job %s：%s", job.JobKey, plan.Diags.Errors().Error())
+	}
+	for _, planned := range plan.Jobs {
+		if planned.Key == job.JobKey && planned.Spec != nil {
+			return planned, nil
+		}
+	}
+	return nil, fmt.Errorf("重新展开后没有 job %s", job.JobKey)
 }
 
 // runtimeLock 读取仓库中的 runtime lockfile。lockfile 不存在时返回 nil；
