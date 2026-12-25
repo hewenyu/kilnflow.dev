@@ -33,19 +33,17 @@ const (
 	NonceRetention = 10 * time.Minute
 )
 
-// Enrolled 是注册的结果：Runner ID，以及由令牌决定的类型、CI Runner 的 pool 和 AI 执行节点的角色。
+// Enrolled 是注册的结果：Runner ID，以及由令牌决定的类型和 pool。
 type Enrolled struct {
 	ID   int64
 	Name string
 	Kind string
 	Pool string
-	Role string
 	// Details 是注册请求中领域的信息（EnrollRequest.Details），原样交给钩子。
 	Details any
 }
 
-// EnrollHook 在注册的事务中写入领域自己的 Runner 记录（ci_runners、ai_runners）。同名 Runner 重新注册时也会调用：
-// 领域的记录与令牌不符（例如 AI 审计节点 用开发令牌重新注册）时返回 Reject 的错误，整个注册回滚。
+// EnrollHook 在注册的事务中写入领域自己的 Runner 记录（ci_runners）。
 type EnrollHook func(ctx context.Context, tx pgx.Tx, e Enrolled) error
 
 // Auth 是 Runner 的注册与认证。
@@ -55,7 +53,7 @@ type Auth struct {
 	hooks map[string]EnrollHook
 }
 
-// New 返回 Auth。hooks 按 Runner 类型（store.RunnerKindCI、store.RunnerKindAI）给出领域的注册钩子。
+// New 返回 Auth。hooks 按 Runner 类型给出注册钩子。
 func New(db *store.DB, keys *auth.Keys, hooks map[string]EnrollHook) *Auth {
 	return &Auth{db: db, keys: keys, hooks: hooks}
 }
@@ -71,7 +69,7 @@ type EnrollRequest struct {
 }
 
 // Enroll 用一次性 token 注册 Runner。同名 Runner 已存在时更新它的公钥（重新注册同一台机器）；同名的 Runner 是另一种类型时
-// 拒绝（不能用 AI 令牌覆盖 CI Runner）。领域的钩子在同一事务中写入领域的记录。
+// 拒绝。领域的钩子在同一事务中写入领域的记录。
 func (a *Auth) Enroll(ctx context.Context, req EnrollRequest) (Enrolled, error) {
 	var e Enrolled
 	if len(req.PublicKey) != ed25519.PublicKeySize {
@@ -83,8 +81,8 @@ func (a *Auth) Enroll(ctx context.Context, req EnrollRequest) (Enrolled, error) 
 	e.Name, e.Details = req.Name, req.Details
 	err := a.db.Tx(ctx, func(tx pgx.Tx) error {
 		var tid int64
-		err := tx.QueryRow(ctx, `SELECT id, pool, kind, role FROM enrollment_tokens WHERE token_hash=$1 AND used_at IS NULL AND expires_at > now() FOR UPDATE`,
-			auth.HashEnrollToken(req.Token)).Scan(&tid, &e.Pool, &e.Kind, &e.Role)
+		err := tx.QueryRow(ctx, `SELECT id, pool, kind FROM enrollment_tokens WHERE token_hash=$1 AND used_at IS NULL AND expires_at > now() FOR UPDATE`,
+			auth.HashEnrollToken(req.Token)).Scan(&tid, &e.Pool, &e.Kind)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Reject("enroll token 无效、已使用或已过期")
 		}
@@ -120,16 +118,13 @@ func (a *Auth) Enroll(ctx context.Context, req EnrollRequest) (Enrolled, error) 
 		if _, err := tx.Exec(ctx, `UPDATE enrollment_tokens SET used_at=now(), runner_id=$2 WHERE id=$1`, tid, e.ID); err != nil {
 			return err
 		}
-		return store.Audit(ctx, tx, "runner:"+req.Name, "runner.enroll", map[string]any{"runner_id": e.ID, "pool": e.Pool, "kind": e.Kind, "role": e.Role})
+		return store.Audit(ctx, tx, "runner:"+req.Name, "runner.enroll", map[string]any{"runner_id": e.ID, "pool": e.Pool, "kind": e.Kind})
 	})
 	return e, err
 }
 
 // KindLabel 返回 Runner 类型的显示名称（前后带空格，用在句子中）。
-func KindLabel(kind string) string {
-	if kind == store.RunnerKindAI {
-		return " AI 执行节点 "
-	}
+func KindLabel(string) string {
 	return " CI Runner "
 }
 

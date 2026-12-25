@@ -35,7 +35,7 @@
 | Server 过程数据（日志、job 产物、未命中 `action_cache`、已处理 `events`/`outbox`/注册令牌） | **12 小时**（`KILN_RETENTION`，最低 `1h`） |
 | Runner 本地过程缓存（`cas/`、`git/`、`toolcache/`、`buildkit/`、失败现场、拉取镜像、runtime 安装残留） | **12 小时**（镜像不论是否在用，拉取满 12h 即删） |
 | Runner 装好的 runtime（`rt/<digest>/`）与 AI 工具链（`toolchains/<digest>/`） | **30 天未用**，或超过容量上限（默认 `5Gi`）按最久未用淘汰，排在缓存之后 |
-| 服务自身日志（`kiln-server` / `kiln-runner` / `kiln-orca`） | **7 天**（按天切分） |
+| 服务自身日志（`kiln-server` / `kiln-runner`） | **7 天**（按天切分） |
 
 ### 1.3 GC 机制
 
@@ -91,14 +91,13 @@
   * 冷安装全程走生效源，覆盖 Go 发行索引与归档、Node `SHASUMS256.txt` 与归档、pnpm 包及平台原生包 `@pnpm/exe.<os>-<arch>` 元数据与 tarball（未改写 `dist.tarball` 的 `https://registry.npmjs.org/` 前缀自动改写到生效源）、Bun `SHASUMS256.txt` 与归档。
   * 源 URL 含 userinfo 时仅对同源请求附带 Basic 认证，跨主机重定向自动剥离 `Authorization`；`doctor`、任务日志与失败上报全程隐藏凭据，日志标明本地复用、实际下载源或具体失败环节（版本索引、版本元数据、校验清单、下载发行包、校验摘要、解包）。
   * 始终用仓库锁定的 SHA-256 校验清单与实际下载包体。默认镜像不可用不自动回退（`fallback_to_official = false`）；设为 `true` 时仅在索引/元数据/清单/下载请求失败且未取消时回退官方源重试一次，**SHA-256 摘要校验不匹配与解包失败绝不回退**。
-* **AI 共用**：`kiln-orca` 通过 `kiln-runner toolchain ensure|gc` 共用完全相同的安装/锁/回收代码（目录独立在连接器 `toolchains/` 下）。
 
 
 ---
 
 ## 4. CI Runner 按台自升级（原 §27，C16）
 
-仅适用于 `kiln-runner`（`kiln-orca` 由用户直接 `npm` 升级，`kiln-server` 手动换镜像）。
+仅适用于 `kiln-runner`（`kiln-server` 手动换镜像）。
 
 * **升级包与查询**：公开 npm 包 `@yuebanlaosiji/kilnflow-runner-<os>-<arch>`（单二进制 `package/kiln-runner`）。Runner 自己从 Server 级无凭据配置 `runner_upgrade.registry`（默认官方，与账号级 npm 发布配置/token 完全无关）后台查询 `dist-tags.latest`（成功每小时、失败每 10 分钟，或 `upgrade_check` 立即查），Server 不保存包也不访问 npm。
 * **按台触发**：管理员在 Runner 详情页或 `kiln runner upgrade start RUNNER [VERSION]` 触发创建 `runner_upgrade_requests`（每台至多一个 `pending`，`generation` 从 1000 递增），随 `Acquire` 下发；其中可选的 `VERSION` **仅用于确认目标仍等于该 Runner 当前上报的** **`latest`**（不是任意版本安装接口，版本已漂移时直接拒绝）。

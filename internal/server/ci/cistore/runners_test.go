@@ -14,8 +14,7 @@ func TestListCIRunners(t *testing.T) {
 	db := newDB(t)
 	mustExec(t, db, `INSERT INTO runners (id, name, kind, public_key, version, state, drain, last_seen_at) VALUES
 		(1, 'mac-mini', 'ci', '\x00', 'v0.1.0', 'active', false, '2026-10-01T00:00:00Z'),
-		(2, 'builder', 'ci', '\x00', 'v0.2.0', 'revoked', true, NULL),
-		(3, 'reviewer', 'ai', '\x00', '', 'active', false, NULL)`)
+		(2, 'builder', 'ci', '\x00', 'v0.2.0', 'revoked', true, NULL)`)
 	mustExec(t, db, `INSERT INTO ci_runners (runner_id, pool, platforms, executors, capabilities, capacity) VALUES
 		(1, 'default', '{darwin/arm64}', '{host,tart}', '{"host_fingerprint":{"os":"darwin","arch":"arm64"}}', '{"max_jobs":3}'),
 		(2, 'linux', '{linux/amd64,linux/arm64}', '{oci}', '{}', NULL)`)
@@ -55,7 +54,7 @@ func TestListCIRunners(t *testing.T) {
 
 	t.Run("只列出 CI Runner，忽略 Kind 条件", func(t *testing.T) {
 		t.Parallel()
-		got, err := ListCIRunners(t.Context(), db, store.RunnerFilter{Kind: store.RunnerKindAI})
+		got, err := ListCIRunners(t.Context(), db, store.RunnerFilter{Kind: "other"})
 		if err != nil {
 			t.Fatal(err)
 		}

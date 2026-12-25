@@ -25,10 +25,9 @@ import (
 // 列出每台 Runner 正在执行的 job；注册新的 Runner 分步骤引导，一次性令牌经 POST → 重定向后只展示一次。
 // 暂停接单（drain）、恢复、吊销和生成令牌仍由 admin.Service 执行，语义不变。
 
-// defaultLeaseTTL、defaultAILeaseTTL、defaultAcquireLongPoll 是没有配置对应时长时页面上说明的默认值（与 Server 一致）。
+// defaultLeaseTTL、defaultAcquireLongPoll 是没有配置对应时长时页面上说明的默认值（与 Server 一致）。
 const (
 	defaultLeaseTTL        = 60 * time.Second
-	defaultAILeaseTTL      = 5 * time.Minute
 	defaultAcquireLongPoll = 25 * time.Second
 )
 
@@ -50,17 +49,16 @@ const (
 	runnerStateRevoked   = "revoked"
 )
 
-// runnerView 是 CI Runners 页面上的一台 CI Runner（AI 执行节点在 AI 执行节点页面，见 ai_runners.go）。
+// runnerView 是 CI Runners 页面上的一台 CI Runner。
 type runnerView struct {
 	ID         int64
 	Name, Pool string
-	// Kind 是 Runner 类型（ci；注册页上的 AI 执行节点为 ai），Role 是 AI 执行节点的角色（review、development，CI Runner 为空），
-	// 前端按它们显示类型名称；URL 是它的详情页。
-	Kind, Role, URL string
-	Platforms       []string
-	Executors       []string
-	Version         string
-	Revoked         bool
+	// Kind 是 Runner 类型（ci），URL 是它的详情页。
+	Kind, URL string
+	Platforms []string
+	Executors []string
+	Version   string
+	Revoked   bool
 	// Drain 表示已暂停接单（Server 上的 drain 标记）。
 	Drain bool
 	// Online 表示最近 admin.RunnerOfflineAfter 内联系过 Server（见 admin.RunnerOnline）。
@@ -357,13 +355,6 @@ func (d *Dashboard) leaseTTL() time.Duration {
 	return defaultLeaseTTL
 }
 
-func (d *Dashboard) aiLeaseTTL() time.Duration {
-	if d.cfg.AILeaseTTL > 0 {
-		return d.cfg.AILeaseTTL
-	}
-	return defaultAILeaseTTL
-}
-
 func (d *Dashboard) longPoll() time.Duration {
 	if d.cfg.AcquireLongPoll > 0 {
 		return d.cfg.AcquireLongPoll
@@ -423,9 +414,6 @@ type enrollView struct {
 	// Token 只在第一次打开展示页时有值；之后为空，页面说明令牌已经显示过。
 	Token      string
 	Pool, Name string
-	// Kind 是令牌注册出的 Runner 类型：ci（kiln-runner）或 ai（执行机器上的 kiln-orca 连接器）；Role 是 AI 执行节点的角色
-	// （review、development）。
-	Kind, Role string
 	Created    time.Time
 	Expires    time.Time
 	Status     enrollStatus
@@ -458,16 +446,11 @@ func (p *runnerNewPage) Command() string {
 	if v == nil || v.Token == "" {
 		return ""
 	}
-	// AI 执行节点的连接器（kiln-orca，npm 包）有自己的一套命令（PLAN #33.3）
-	bin := "kiln-runner"
-	if v.Kind == store.RunnerKindAI {
-		bin = "kiln-orca"
-	}
-	cmd := bin + " enroll --server " + p.PublicURL + " --token " + v.Token
+	cmd := "kiln-runner enroll --server " + p.PublicURL + " --token " + v.Token
 	if v.Name != "" {
 		cmd += " --name " + v.Name
 	}
-	return cmd + "\n" + bin + " doctor\n" + bin + " service install"
+	return cmd + "\nkiln-runner doctor\nkiln-runner service install"
 }
 
 // enrollReveal 是一个等待展示的注册令牌，只保存在内存中（Server 重启后丢失，令牌本身仍然有效）。
@@ -477,8 +460,6 @@ type enrollReveal struct {
 	tokenHash  string
 	token      string
 	pool, name string
-	// kind 是令牌注册出的 Runner 类型（ci 或 ai），role 是 AI 执行节点的角色（review 或 development）。
-	kind, role string
 	created    time.Time
 	expires    time.Time
 }
@@ -586,19 +567,13 @@ func (d *Dashboard) renderRunnerNew(w http.ResponseWriter, r *http.Request, p *r
 	d.renderPage(w, r, "runner_new", message(msgRunnerNewTitle), p, status)
 }
 
-// pageRunnerNew 是注册新的 Runner 的第一步：准备条件和生成令牌的表单。地址中的 pool、name、kind 用于预填（例如重新注册被吊销的
-// Runner；kind 取注册表单的取值 ci、ai、ai-dev）。
+// pageRunnerNew 是注册新的 Runner 的第一步：准备条件和生成令牌的表单。地址中的 pool、name 用于预填。
 func (d *Dashboard) pageRunnerNew(w http.ResponseWriter, r *http.Request, _ *session) {
 	f := newForm()
 	q := r.URL.Query()
 	for _, k := range []string{"pool", "name"} {
 		if v := strings.TrimSpace(q.Get(k)); enrollNamePattern.MatchString(v) {
 			f.Values[k] = v
-		}
-	}
-	if v := q.Get("kind"); v != "" {
-		if _, _, ok := runnerKindRole(v); ok {
-			f.Values["kind"] = v
 		}
 	}
 	p, err := d.newRunnerPage(r.Context(), f)
@@ -609,30 +584,13 @@ func (d *Dashboard) pageRunnerNew(w http.ResponseWriter, r *http.Request, _ *ses
 	d.renderRunnerNew(w, r, p, http.StatusOK)
 }
 
-// enrolledRunner 返回满足条件（ID 或名称）的 Runner：CI Runner，或换成同样摘要的 AI 执行节点（Runner 名称在两种 Runner 中唯一）；
-// 不存在时返回 nil。
+// enrolledRunner 返回满足条件（ID 或名称）的 CI Runner；不存在时返回 nil。
 func (d *Dashboard) enrolledRunner(ctx context.Context, f store.RunnerFilter) (*runnerView, error) {
 	list, err := d.loadRunners(ctx, f)
-	if err != nil {
+	if err != nil || len(list) == 0 {
 		return nil, err
 	}
-	if len(list) > 0 {
-		return list[0], nil
-	}
-	var id int64
-	err = d.db.QueryRow(ctx, `SELECT id FROM runners WHERE kind=$1 AND ($2::bigint=0 OR id=$2) AND ($3::text='' OR name=$3)`,
-		store.RunnerKindAI, f.ID, f.Name).Scan(&id)
-	if isNotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	ai, err := d.loadAIRunners(ctx, id)
-	if err != nil || len(ai) == 0 {
-		return nil, err
-	}
-	return ai[0].asRunnerView(), nil
+	return list[0], nil
 }
 
 // pageRunnerEnroll 是生成令牌后的一次性展示页：第一次打开时显示令牌和命令，之后（刷新、返回）只显示令牌的状态，
@@ -654,7 +612,7 @@ func (d *Dashboard) pageRunnerEnroll(w http.ResponseWriter, r *http.Request, se 
 		d.renderRunnerNew(w, r, p, http.StatusNotFound)
 		return
 	}
-	v := &enrollView{ID: id, Token: rv.token, Pool: rv.pool, Name: rv.name, Kind: rv.kind, Role: rv.role, Created: rv.created, Expires: rv.expires}
+	v := &enrollView{ID: id, Token: rv.token, Pool: rv.pool, Name: rv.name, Created: rv.created, Expires: rv.expires}
 	var runnerID *int64
 	err = d.db.QueryRow(ctx, `SELECT expires_at, used_at, runner_id FROM enrollment_tokens WHERE token_hash=$1`, rv.tokenHash).
 		Scan(&v.Expires, &v.UsedAt, &runnerID)

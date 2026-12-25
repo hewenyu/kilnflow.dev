@@ -3,8 +3,6 @@ package ingest
 import (
 	"strings"
 	"testing"
-
-	"github.com/hewenyu/kilnflow.dev/internal/agentcfg"
 )
 
 // sendDeferred 投递一个事件但不立即处理：模拟第一次处理失败、按退避等待重试（之后用 retryNow 让它到期）。
@@ -24,10 +22,7 @@ func (h *harness) retryNow(delivery string) eventRow {
 	return h.event(delivery)
 }
 
-// aiReviewKey 是 runStates 中 AI 审计请求的键。
-const aiReviewKey = "ai-review"
-
-// runStates 返回 sha 上各 workflow 的 run 状态，以及 AI 审计请求的状态（键为 aiReviewKey）。
+// runStates 返回 sha 上各 workflow 的 run 状态。
 func (h *harness) runStates(sha string) map[string]string {
 	h.t.Helper()
 	m := map[string]string{}
@@ -36,51 +31,14 @@ func (h *harness) runStates(sha string) map[string]string {
 			m[r.Workflow] = r.State
 		}
 	}
-	for _, r := range h.reviewRequests(sha) {
-		m[aiReviewKey] = r.state
-	}
 	return m
 }
 
-// reviewRequest 是一个 AI 审计请求的状态和它的任务。
-type reviewRequest struct {
-	id     int64
-	state  string
-	sender string
-	// reused 表示全部任务都沿用了之前的结果。
-	reused bool
-}
-
-// reviewRequests 返回 demo 仓库 sha 上的 AI 审计请求（按 ID 排序）。
-func (h *harness) reviewRequests(sha string) []reviewRequest {
-	h.t.Helper()
-	rows, err := h.db.Query(h.ctx, `SELECT q.id, q.state, q.sender, coalesce(bool_and(t.reused_from IS NOT NULL), false)
-		FROM ai_requests q LEFT JOIN ai_tasks t ON t.request_id=q.id WHERE q.repo_id=$1 AND q.sha=$2 AND q.type='review'
-		GROUP BY q.id ORDER BY q.id`, demoRepoID, sha)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	defer rows.Close()
-	var out []reviewRequest
-	for rows.Next() {
-		var r reviewRequest
-		if err := rows.Scan(&r.id, &r.state, &r.sender, &r.reused); err != nil {
-			h.t.Fatal(err)
-		}
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		h.t.Fatal(err)
-	}
-	return out
-}
-
-// TestPullRequestSupersededRetry：H1 的事件第一次处理失败，H2 的事件先规划并开始审计；H1 重试时已经过时，
-// 不新建 run、不按 cancel-in-progress 取消 H2 的审计，ref_heads 仍是 H2。
+// TestPullRequestSupersededRetry：H1 的事件第一次处理失败，H2 的事件先规划；H1 重试时已经过时，
+// 不新建 run、不按 cancel-in-progress 取消 H2，ref_heads 仍是 H2。
 func TestPullRequestSupersededRetry(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.git.commit(map[string]string{agentcfg.ConfigPath: reviewConfig}, "开启 AI 审计")
 	h.git.git("checkout", "-q", "-b", "feature")
 	h1 := h.git.commit(map[string]string{"f.txt": "1\n"}, "h1")
 	h2 := h.git.commit(map[string]string{"f.txt": "2\n"}, "h2")
@@ -88,8 +46,8 @@ func TestPullRequestSupersededRetry(t *testing.T) {
 	d1 := h.sendDeferred("pull_request", h.prPayload(h.demo, "synchronize", 7, "feature", h1, "main"))
 	h.deliverOK("pull_request", h.prPayload(h.demo, "synchronize", 7, "feature", h2, "main"))
 	before := h.runStates(h2)
-	if len(before) != 2 {
-		t.Fatalf("H2 的 run 和审计请求 = %v，期望 CI 和 AI 审计各一个", before)
+	if len(before) != 1 {
+		t.Fatalf("H2 的 run = %v，期望 1 个 CI run", before)
 	}
 
 	e := h.retryNow(d1)
@@ -97,7 +55,7 @@ func TestPullRequestSupersededRetry(t *testing.T) {
 		t.Fatalf("H1 的事件 = %+v，期望按过时处理", e)
 	}
 	if got := h.runStates(h1); len(got) != 0 {
-		t.Fatalf("过时的事件新建了 run 或审计请求：%v", got)
+		t.Fatalf("过时的事件新建了 run：%v", got)
 	}
 	got := h.runStates(h2)
 	for wf, st := range before {

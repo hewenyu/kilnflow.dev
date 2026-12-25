@@ -21,16 +21,10 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
-	"github.com/hewenyu/kilnflow.dev/internal/forge"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
-	"github.com/hewenyu/kilnflow.dev/internal/mergecfg"
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aidev"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/review"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
-	"github.com/hewenyu/kilnflow.dev/internal/server/gitread"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ingest"
 	"github.com/hewenyu/kilnflow.dev/internal/server/logstore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
@@ -117,9 +111,7 @@ type testEnv struct {
 	db   *store.DB
 	svc  *Service
 	logs *logstore.Store
-	// aiLogs 是 AI attempt 的日志。
-	aiLogs *logstore.Store
-	cas    *cas.FSStore
+	cas  *cas.FSStore
 	// gh 是模拟的 GitHub（newGitHubEnv 才有），repoDir 是它的仓库 tester/demo 的本地 git 仓库。
 	gh      *fakegithub.Server
 	repoDir string
@@ -181,29 +173,12 @@ func newEnvWith(t *testing.T, o envOpts) *testEnv {
 	ing := ingest.New(ingest.Config{AllowedAccounts: map[string]bool{testAccount: true}}, ingest.Deps{
 		DB: e.db, GitHub: client, Planner: pl, Engine: eng, Hub: hub, Log: log, IsSelf: func(string) bool { return false },
 	})
-	var forgeFor aidev.ForgeFunc
-	if client != nil {
-		forgeFor = func(r *store.Repo) forge.Repo { return forge.GitHub(client, r.InstallationID, r.FullName()) }
-	}
-	dev := aidev.New(aidev.Deps{DB: e.db, Forge: forgeFor, GitHub: client, Outbox: ob, Hub: hub, Log: log, HoldLabel: mergecfg.HoldLabel})
-	if e.aiLogs, err = logstore.New(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	core := ai.New(ai.Config{LeaseTTL: time.Minute, CancelGrace: time.Minute, AcquireLongPoll: time.Second, SweepInterval: time.Hour},
-		ai.Deps{DB: e.db, GitHub: client, Logs: e.aiLogs, Outbox: ob, Hub: hub, Log: log, Types: ai.NewRegistry(review.NewType(ob, noEvents{}), dev.TaskType())})
-	dev.SetCore(core)
-	reviews := review.New(review.Deps{DB: e.db, GitHub: client, Core: core, Git: gitread.New(), Log: log})
 	e.svc = New(Config{MasterKey: mk}, Deps{
-		DB: e.db, Engine: eng, Planner: pl, Ingest: ing, Logs: e.logs, CAS: e.cas, AI: core, Reviews: reviews, AIDev: dev, Hub: hub, Log: log,
+		DB: e.db, Engine: eng, Planner: pl, Ingest: ing, Logs: e.logs, CAS: e.cas, Hub: hub, Log: log,
 	})
 	e.seedRepo()
 	return e
 }
-
-// noEvents 是测试中审计请求结束的事件（不转交其他领域）。
-type noEvents struct{}
-
-func (noEvents) PRVerified(context.Context, store.Execer, int64, int, bool) error { return nil }
 
 // gitRepo 在临时目录中创建只有一个提交（分支 main）的 git 仓库。
 func gitRepo(t *testing.T, files map[string]string) string {

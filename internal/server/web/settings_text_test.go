@@ -270,7 +270,6 @@ func TestActivityText(t *testing.T) {
 		{entry("config.npm.set", "account", "tester", "scope", "@acme", "registry", npm.DefaultRegistry), "保存了 tester 的 npm 配置（@acme）"},
 		{entry("config.npm.delete", "account", "tester"), "删除了 tester 的 npm 配置"},
 		{entry("config.something.new"), "修改了配置 something.new"},
-		{entry("ai_request.cancel", "ai_request_id", float64(5)), "取消了 AI 请求 #5"},
 	} {
 		got := c.e.Text()
 		if got.id == "" {

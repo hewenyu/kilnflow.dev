@@ -91,8 +91,6 @@ func TestLogSubjectNotFound(t *testing.T) {
 	}{
 		{logOfJob, 3, 0, "没有 job #3"},
 		{logOfJob, 3, 9, "job #3 没有尝试 #9"},
-		{logOfAITask, 5, 0, "没有 AI 任务 #5"},
-		{logOfAITask, 5, 8, "AI 任务 #5 没有 attempt #8"},
 	} {
 		if got := textZH(t, c.s.notFound(c.id, c.attempt)); got != c.want {
 			t.Errorf("notFound(%d, %d) = %q，应为 %q", c.id, c.attempt, got, c.want)

@@ -1,8 +1,5 @@
 {
   "no-new-eslint-disable": {
-    "kiln-orca/src/host/escape.ts": {
-      "922d435bcae52417": 3
-    },
     "web/src/pages/job/log.ts": {
       "922d435bcae52417": 2
     }

@@ -27,9 +27,7 @@ import (
 //   - session.go：登录、会话和登录后的跳转；account.go：登录与身份（绑定 GitHub 账号）、成员、活动；actions.go：run、job、Runner、outbox 和仓库的表单操作。
 //   - runs.go：运行列表和启动构建；run_detail.go、job_detail.go：run 和 job 详情页（日志、产物下载）。
 //   - merge_queue.go：合并队列页、入队和移除，以及 run 详情页上 PR 的队列状态。
-//   - ai_requests.go：AI 请求和 AI 任务页（日志、审计和开发报告、取消和重跑、旧链接的跳转）；ai_runners.go：AI 执行节点页面。
-//   - ai_dev.go：AI 开发页（工作项列表、任务池和详情）、同步任务池、暂停 / 恢复、终止和重试。
-//   - runners.go：CI Runner 页面和注册新的 Runner（CI 和 AI）；runner_cache.go：Runner 的本地缓存页和清理请求。
+//   - runners.go：CI Runner 页面和注册新的 Runner；runner_cache.go：Runner 的本地缓存页和清理请求。
 //   - settings.go：设置分区页面和 environment；settings_scope.go：作用域配置页、变量和 secret；settings_npm.go：账号级 npm 配置；settings_docker.go：Docker Hub 连接；
 //     settings_upgrade.go：Runner 升级（registry、每台 Runner 的版本一览）。
 //   - runner_detail.go：Runner 详情页和按台升级。
@@ -40,7 +38,6 @@ var pageNavs = map[string]string{
 	"settings_docker": "settings", "settings_npm": "settings", "settings_vars": "settings", "settings_scope": "settings", "settings_item": "settings",
 	"settings_envs": "settings", "settings_env_new": "settings", "settings_repos": "settings", "settings_ops": "settings",
 	"settings_account": "settings", "settings_members": "settings", "settings_activity": "settings", "settings_upgrade": "settings",
-	"ai_dev_item": "ai_dev", "ai_request": "ai_requests", "ai_task": "ai_requests", "ai_runner": "ai_runners",
 }
 
 // GitHub 的地址。
@@ -65,8 +62,6 @@ type Config struct {
 	Users  map[string]bool
 	// LeaseTTL 是 CI Runner 租约的有效期（Runners 页面说明吊销后正在执行的任务多久被判为失联）；0 表示默认的 60 秒。
 	LeaseTTL time.Duration
-	// AILeaseTTL 是 AI 执行节点租约的有效期（AI 执行节点页面说明吊销后正在执行的任务多久被判为失联）；0 表示默认的 5 分钟。
-	AILeaseTTL time.Duration
 	// AcquireLongPoll 是 Runner 一轮领取（长轮询）的最长时间：暂停接单在 Runner 正在进行的一轮领取结束后才生效；0 表示默认的 25 秒。
 	AcquireLongPoll time.Duration
 }
@@ -212,23 +207,6 @@ func (d *Dashboard) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+mergeQueuePath+"/add", d.web(true, d.postMergeQueueAdd))
 	mux.HandleFunc("POST "+mergeQueuePath+"/remove", d.web(true, d.postMergeQueueRemove))
 	mux.HandleFunc("POST "+mergeQueuePath+"/autotag/retry", d.web(true, d.postAutoTagRetry))
-	mux.HandleFunc("GET "+aiDevPath, d.page(d.web(false, d.pageAIDev)))
-	mux.HandleFunc("GET "+aiDevPath+"/{id}", d.page(d.web(false, d.pageAIDevItem)))
-	mux.HandleFunc("POST "+aiDevPath+"/sync", d.web(true, d.postAIDevSync))
-	mux.HandleFunc("POST "+aiDevPath+"/pause", d.web(true, d.postAIDevPause))
-	mux.HandleFunc("POST "+aiDevPath+"/resume", d.web(true, d.postAIDevResume))
-	mux.HandleFunc("POST "+aiDevPath+"/stop", d.web(true, d.postAIDevStop))
-	mux.HandleFunc("POST "+aiDevPath+"/retry", d.web(true, d.postAIDevRetry))
-	mux.HandleFunc("GET "+aiRequestsPath, d.page(d.web(false, d.pageAIRequests)))
-	mux.HandleFunc("GET "+aiRequestsPath+"/{id}", d.page(d.web(false, d.pageAIRequest)))
-	mux.HandleFunc("POST "+aiRequestsPath+"/{id}/cancel", d.web(false, d.postCancelAIRequest))
-	mux.HandleFunc("POST "+aiRequestsPath+"/{id}/rerun", d.web(false, d.postRerunAIRequest))
-	mux.HandleFunc("GET /ai/tasks/{id}", d.page(d.web(false, d.pageAITask)))
-	mux.HandleFunc("GET /ai/tasks/{id}/log", d.webAPI(d.getAITaskLog))
-	mux.HandleFunc("GET /ai/tasks/{id}/log/download", d.web(false, d.getAITaskLogDownload))
-	mux.HandleFunc("POST /ai/tasks/{id}/rerun", d.web(false, d.postRerunAITask))
-	mux.HandleFunc("GET "+aiRunnersPath, d.page(d.web(false, d.pageAIRunners)))
-	mux.HandleFunc("GET "+aiRunnersPath+"/{name}", d.page(d.web(false, d.pageAIRunner)))
 	mux.HandleFunc("GET /runners", d.page(d.web(false, d.pageRunners)))
 	mux.HandleFunc("GET /runners/new", d.page(d.web(true, d.pageRunnerNew)))
 	mux.HandleFunc("GET /runners/enroll/{id}", d.page(d.web(true, d.pageRunnerEnroll)))

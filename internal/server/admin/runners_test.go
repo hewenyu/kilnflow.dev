@@ -7,7 +7,6 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -232,7 +231,7 @@ func TestService_CreateEnrollToken(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			start := time.Now()
-			tok, exp, err := e.svc.CreateEnrollToken(e.ctx, c.pool, "", "", c.ttl, testActor)
+			tok, exp, err := e.svc.CreateEnrollToken(e.ctx, c.pool, c.ttl, testActor)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -269,60 +268,16 @@ func TestService_CreateEnrollToken(t *testing.T) {
 	}
 }
 
-// TestService_CreateEnrollTokenAuditFailure：审计日志写入失败时不生成令牌（令牌和审计在同一个事务中），
-// 修复前令牌已经写入并返回，只记录一条告警。
+// TestService_CreateEnrollTokenAuditFailure：审计日志写入失败时不生成令牌（令牌和审计在同一个事务中）。
 func TestService_CreateEnrollTokenAuditFailure(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.failOn("audit_log", "INSERT", "NEW.action = 'runner.token_create'")
-	tok, _, err := e.svc.CreateEnrollToken(e.ctx, "", "", "", 0, testActor)
+	tok, _, err := e.svc.CreateEnrollToken(e.ctx, "", 0, testActor)
 	if err == nil || tok != "" {
 		t.Fatalf("审计失败时应返回错误、不返回令牌：tok=%q err=%v", tok, err)
 	}
 	if n := e.count(`SELECT count(*) FROM enrollment_tokens`); n != 0 {
 		t.Errorf("审计失败时写入了 %d 个令牌", n)
-	}
-	_, _, err = e.svc.CreateEnrollToken(e.ctx, "", "gpu", "", 0, testActor)
-	wantCode(t, "无效的 Runner 类型", err, connect.CodeInvalidArgument)
-	_, _, err = e.svc.CreateEnrollToken(e.ctx, "", store.RunnerKindCI, store.RunnerRoleDevelopment, 0, testActor)
-	wantCode(t, "CI Runner 不能有角色", err, connect.CodeInvalidArgument)
-}
-
-// TestService_DeleteRunnerAI：AI 执行节点还有执行中的 AI 任务时不能删除；删除后 AI 的 attempt 保留并记下 Runner 的名称。
-func TestService_DeleteRunnerAI(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	rev := e.addAIRunner("reviewer", store.RunnerRoleReview, nil)
-	req := e.addAIRequest(aiRequestOpts{pr: 3})
-	running := e.addAITask(req, aiTaskOpts{state: ai.TaskRunning})
-	att := e.addAIAttempt(running, rev, "", "")
-	done := e.addAITask(req, aiTaskOpts{key: "linux-amd64", state: ai.TaskSucceeded})
-	e.addAIAttempt(done, rev, "", store.OutcomeSucceeded)
-	if err := e.svc.RevokeRunner(e.ctx, "reviewer", testActor); err != nil {
-		t.Fatal(err)
-	}
-	err := e.svc.DeleteRunner(e.ctx, "reviewer", testActor)
-	wantCode(t, "还有执行中的 AI 任务", err, connect.CodeFailedPrecondition)
-	if err != nil && !strings.Contains(err.Error(), "1 个任务没有结束") {
-		t.Errorf("错误应说明未结束的任务数：%v", err)
-	}
-
-	e.exec(`UPDATE ai_tasks SET state='failed' WHERE id=$1`, running)
-	if err := e.svc.DeleteRunner(e.ctx, "reviewer", testActor); err != nil {
-		t.Fatal(err)
-	}
-	e.wantAudit("runner.delete", testActor, map[string]any{"name": "reviewer", "runner_id": rev, "attempts": 2})
-	if n := e.count(`SELECT count(*) FROM ai_attempts WHERE runner_id IS NULL AND runner_name='reviewer'`); n != 2 {
-		t.Errorf("删除后记下名称的 AI attempt 有 %d 个，应为 2", n)
-	}
-	if n := e.count(`SELECT count(*) FROM ai_runners WHERE runner_id=$1`, rev); n != 0 {
-		t.Errorf("删除后 ai_runners 中还有 %d 行", n)
-	}
-	d, err := e.svc.AIRequest(e.ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a := d.Attempts[running]; a == nil || a.Runner != "reviewer" {
-		t.Errorf("删除后任务的 Runner = %+v（attempt %d），应为 reviewer", a, att)
 	}
 }

@@ -13,7 +13,7 @@ go run ./cmd/kiln lint   # 校验 .kiln/workflows
 ```
 
 - 前端依赖用 `cd web && pnpm install --frozen-lockfile` 安装。
-- 本仓库声明了受管理的工具链（`.kiln/agent/config.yml` 的 `requirements.tools: [go, node, pnpm]`）：本说明中的每条 `go`、`make`、`pnpm` 命令（包括依赖安装和下面的变异验证）都在前面加上任务说明给出的 `kiln-orca task … exec --` 执行，用它准备好的 Go、Node、pnpm（版本与 `.kiln/runtimes.lock` 一致）；不要用本机 PATH 中的版本，也不要自己安装、下载别的版本或写包装脚本。golangci-lint 是 `go tool`（版本由 `tools/golangci/go.mod` 锁定），经 exec 运行 `make lint` 即可，不要另外安装。工具链本身的问题写进 unverified，不作为 finding。
+- golangci-lint 是 `go tool`（版本由 `tools/golangci/go.mod` 锁定），运行 `make lint` 即可，不要另外安装。工具链本身的问题写进 unverified，不作为 finding。
 - 任何一条失败，并且失败由本次改动引起：作为 finding 报告（severity high，evidence reproduced），在 proof 中写清命令、退出码和关键输出。
 - 失败与本次改动无关（master 上同样失败、网络或环境问题）：不作为 finding。最终解决了的写进 env_notes，没能解决、导致相关验证没有完成的写进 unverified，并说明原因。
 - 每条命令的结果写进 checks（kind=suite，每项一行，例如"make test：Go race 测试和 195 个前端测试通过"）。
@@ -60,14 +60,14 @@ go run ./cmd/kiln lint   # 校验 .kiln/workflows
 
 ```bash
 mkdir -p "$TMP/mut" && git archive HEAD | tar -x -C "$TMP/mut"   # $TMP 用 prompt 给出的临时目录，不改动仓库
-cd "$TMP/mut" && <还原修复 / 反转条件 / 删掉一行校验> && <task exec 命令> go test -race -run '<相关测试>' ./<包>/
+cd "$TMP/mut" && <还原修复 / 反转条件 / 删掉一行校验> && go test -race -run '<相关测试>' ./<包>/
 ```
 
 - 改坏后测试仍然通过：这个测试是无效的，作为 finding 报告（severity medium；如果它是这个修复唯一的测试，则为 high），写清改了哪一行、跑了什么、结果如何，evidence 为 reproduced。
 - 每个 PR 至少变异 1–3 处；每处变异写进 checks（kind=mutation，改坏后测试失败为 passed），命令写进 commands_run（outcome 为 expected_failure，note 写明"变异：……，预期失败，实际……"）。
 - PR 声称修复的每个问题，验证通过后写进 checks（kind=change），不要写成 finding。
 
-**被跳过的测试**：用 `<task exec 命令> go test -v -run '<相关测试>' ./<包>/ 2>&1 | grep -E -- '--- SKIP'` 确认相关测试没有被跳过。数据库测试在本次审计中应当真的连上了 `KILN_TEST_DATABASE_URL`；新加的 `t.Skip` 必须有正当理由。
+**被跳过的测试**：用 `go test -v -run '<相关测试>' ./<包>/ 2>&1 | grep -E -- '--- SKIP'` 确认相关测试没有被跳过。数据库测试在本次审计中应当真的连上了 `KILN_TEST_DATABASE_URL`；新加的 `t.Skip` 必须有正当理由。
 
 **常见的无效测试**，发现即报告：
 

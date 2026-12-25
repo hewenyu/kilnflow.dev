@@ -1,5 +1,5 @@
-// Package gitcred 是 Server 按操作签发与吊销 git 凭据的内存登记（docs/spec/08-orca.md §5、PLAN #33.13），
-// AI 与 CI 领域共用。日志不输出 token 原文，仅记录 Fingerprint。
+// Package gitcred 是 Server 按操作签发与吊销 git 凭据的内存登记，
+// 供 CI Runner 使用。日志不输出 token 原文，仅记录 Fingerprint。
 package gitcred
 
 import (
@@ -45,12 +45,11 @@ var (
 	ErrCheckFailed = errors.New("交出 git 凭据前的最终检查没有完成，这个操作已经关闭")
 )
 
-// Domain 是操作所属的领域：AI 与 CI 的 attempt 编号各自独立。
+// Domain 是操作所属的领域。
 type Domain string
 
 // 领域。
 const (
-	DomainAI Domain = "ai"
 	DomainCI Domain = "ci"
 )
 

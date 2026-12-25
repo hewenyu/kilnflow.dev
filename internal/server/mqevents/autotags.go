@@ -35,9 +35,7 @@ type AutoTagRecord struct {
 	// DefaultBranchAtMerge 是合并那一刻仓库的默认分支（省略 tag.branch 时它是发版分支）：默认分支改过名后，迟到的 webhook
 	// 仍按合并当时的默认分支裁决。未知时为空（按仓库现在的默认分支）。
 	DefaultBranchAtMerge string
-	// WorkItemID 是已知的 AI 开发工作项归属（判定由自动打 tag 的执行者完成，这里通常为空）。
-	WorkItemID *int64
-	Source     string // AutoTagFromQueue | AutoTagFromWebhook
+	Source               string // AutoTagFromQueue | AutoTagFromWebhook
 }
 
 // RecordAutoTag 记下一次经过 PR 的合并，返回是否新写入（或者重新激活）了记录。调用方随后写 outbox（EnqueueAutoTag）
@@ -48,7 +46,7 @@ type AutoTagRecord struct {
 //  1. 旧记录是因为合入的不是发版分支而跳过的（skip_code=branch_not_release），而这次它从另一个分支合入——例如 PR#10
 //     先被合入 dev（fast-forward 后 dev 与 master 指向同一个 commit），随后 dev -> master 的合并产生同一个
 //     merge_commit_sha。这时按新的分支重新裁决，否则发版分支上的合并永远拿不到 tag。已进入 tagging/tagged/planned
-//     （可能已经建出 tag）、failed 或其他业务跳过（release:skip、设计 PR、拒绝）的记录绝不覆盖。
+//     （可能已经建出 tag）、failed 或其他业务跳过（release:skip 等）的记录绝不覆盖。
 //  2. 旧记录还是 pending（执行者还没处理），这次从另一个分支合入：不能直接覆盖（否则乱序晚到的 dev webhook 会把还没处理
 //     的 master 合并反过来盖掉），先作为待裁决候选记进 auto_tag_candidates。执行者离开 pending 之前按候选里能发版的那
 //     一条重新裁决（autotag.decide），并清空这个 commit 的候选。已经 tagging/tagged/planned/failed、其他业务跳过或者
@@ -64,14 +62,14 @@ func RecordAutoTag(ctx context.Context, q recordQuerier, r AutoTagRecord) (bool,
 	}
 	// 旧记录因为不是发版分支跳过、这次从另一个分支合入：重新激活（ON CONFLICT DO UPDATE 会锁住父行）
 	tag, err := q.Exec(ctx, `INSERT INTO auto_tags (repo_id, sha, pr_number, labels, merged_by, sender_is_bot, head_ref, base_ref,
-		default_branch_at_merge, work_item_id, source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+		default_branch_at_merge, source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 		ON CONFLICT (repo_id, sha) DO UPDATE SET
 			pr_number=EXCLUDED.pr_number, labels=EXCLUDED.labels, merged_by=EXCLUDED.merged_by,
 			sender_is_bot=EXCLUDED.sender_is_bot, head_ref=EXCLUDED.head_ref, base_ref=EXCLUDED.base_ref,
-			default_branch_at_merge=EXCLUDED.default_branch_at_merge, work_item_id=NULL, source=EXCLUDED.source,
+			default_branch_at_merge=EXCLUDED.default_branch_at_merge, source=EXCLUDED.source,
 			state='pending', tag='', reason='', reason_code='', reason_params='{}', skip_code='', tries=0, updated_at=now()
-		WHERE auto_tags.state='skipped' AND auto_tags.skip_code=$12 AND auto_tags.base_ref <> EXCLUDED.base_ref`,
-		r.RepoID, r.SHA, r.PR, labels, r.MergedBy, r.SenderIsBot, r.HeadRef, r.BaseRef, r.DefaultBranchAtMerge, r.WorkItemID, r.Source,
+		WHERE auto_tags.state='skipped' AND auto_tags.skip_code=$11 AND auto_tags.base_ref <> EXCLUDED.base_ref`,
+		r.RepoID, r.SHA, r.PR, labels, r.MergedBy, r.SenderIsBot, r.HeadRef, r.BaseRef, r.DefaultBranchAtMerge, r.Source,
 		SkipCodeBranchNotRelease)
 	if err != nil {
 		return false, err
@@ -92,7 +90,7 @@ func RecordAutoTag(ctx context.Context, q recordQuerier, r AutoTagRecord) (bool,
 		// 上面的 ON CONFLICT DO UPDATE 因为并发（执行者在同一个窗口里把它置为 branch_not_release 跳过）没有命中：在锁下
 		// 重新激活，绝不丢掉发版分支上的合并。
 		if _, err := q.Exec(ctx, `UPDATE auto_tags SET pr_number=$2, labels=$3, merged_by=$4, sender_is_bot=$5, head_ref=$6,
-			base_ref=$7, default_branch_at_merge=$8, work_item_id=NULL, source=$9, state='pending', tag='', reason='',
+			base_ref=$7, default_branch_at_merge=$8, source=$9, state='pending', tag='', reason='',
 			reason_code='', reason_params='{}', skip_code='', tries=0, updated_at=now() WHERE id=$1`,
 			id, r.PR, labels, r.MergedBy, r.SenderIsBot, r.HeadRef, r.BaseRef, r.DefaultBranchAtMerge, r.Source); err != nil {
 			return false, err

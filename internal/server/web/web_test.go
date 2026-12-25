@@ -26,18 +26,13 @@ import (
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
 	"github.com/hewenyu/kilnflow.dev/internal/gittest"
-	"github.com/hewenyu/kilnflow.dev/internal/mergecfg"
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aidev"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/review"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
-	"github.com/hewenyu/kilnflow.dev/internal/server/gitread"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ingest"
 	"github.com/hewenyu/kilnflow.dev/internal/server/logstore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mergequeue"
@@ -125,23 +120,16 @@ func TestPagesRender(t *testing.T) {
 			Entries: []activityEntry{{ID: 2, Actor: "alice", Action: "run.cancel", Detail: map[string]any{"run_id": float64(7)}, At: now}},
 		},
 		"merge_queue":      testMergeQueuePage(now),
-		"ai_dev":           testAIDevPage(now),
-		"ai_dev_item":      testAIDevItemPage(now),
 		"settings_upgrade": testRunnerUpgradePage(now),
 		"runner":           testRunnerPage(now),
-		"ai_requests":      testAIRequestsPage(now),
-		"ai_request":       testAIRequestPage(now),
-		"ai_task":          testAITaskPage(now),
-		"ai_runners":       testAIRunnersPage(now),
-		"ai_runner":        &aiRunnerPage{Runner: testAIRunner(now), OfflineAfter: 120, LongPoll: 25},
 		"settings_ops": &opsPage{
 			Section: sectionOps, App: "kiln", PublicURL: "https://kiln.example.com", Version: "dev",
 			Outbox: []*outbox.Item{{ID: 1, DedupeKey: "checkrun:job:1", Kind: "checkrun.job", State: "dead", Attempts: 3, LastError: "boom", UpdatedAt: now}},
 		},
 	}
-	// 全部 32 个页面（前端 web/src/pages 中每个页面组件对应一个）
-	if len(cases) != 32 {
-		t.Fatalf("应有 32 个页面的测试数据，实际 %d 个", len(cases))
+	// 全部 25 个页面（前端 web/src/pages 中每个页面组件对应一个）
+	if len(cases) != 25 {
+		t.Fatalf("应有 25 个页面的测试数据，实际 %d 个", len(cases))
 	}
 	for page, data := range cases {
 		t.Run(page, func(t *testing.T) {
@@ -339,10 +327,8 @@ type webEnv struct {
 	d    *Dashboard
 	mux  *http.ServeMux
 	logs *logstore.Store
-	// aiLogs 是 AI attempt 的日志。
-	aiLogs *logstore.Store
-	cas    *cas.FSStore
-	log    *syncBuffer
+	cas  *cas.FSStore
+	log  *syncBuffer
 	// gh 是模拟的 GitHub（newGitHubWebEnv 才有），repoDir 是它的仓库 tester/demo 的本地 git 仓库。
 	gh      *fakegithub.Server
 	ghRepo  *fakegithub.Repo
@@ -409,17 +395,9 @@ func newWebEnvWith(t *testing.T, github bool) *webEnv {
 	ing := ingest.New(ingest.Config{AllowedAccounts: map[string]bool{testAccount: true}}, ingest.Deps{
 		DB: e.db, GitHub: client, Planner: pl, Engine: eng, Hub: hub, Log: log, IsSelf: func(string) bool { return false },
 	})
-	dev := aidev.New(aidev.Deps{DB: e.db, Forge: aidev.ForgeFunc(forgeFor), GitHub: client, Outbox: ob, Hub: hub, Log: log, BranchTTL: testBranchTTL, HoldLabel: mergecfg.HoldLabel})
-	if e.aiLogs, err = logstore.New(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	core := ai.New(ai.Config{LeaseTTL: time.Minute, CancelGrace: time.Minute, AcquireLongPoll: time.Second, SweepInterval: time.Hour},
-		ai.Deps{DB: e.db, GitHub: client, Logs: e.aiLogs, Outbox: ob, Hub: hub, Log: log, Types: ai.NewRegistry(review.NewType(ob, noEvents{}), dev.TaskType())})
-	dev.SetCore(core)
 	e.svc = admin.New(admin.Config{MasterKey: []byte("0123456789abcdef0123456789abcdef")}, admin.Deps{
 		DB: e.db, Engine: eng, Planner: pl, Ingest: ing, Logs: e.logs, CAS: e.cas, MergeQueue: mq, Hub: hub, Log: log,
 		AutoTag: autotag.New(autotag.Deps{DB: e.db, Planner: tagPlanner{pl}, Outbox: ob, Hub: hub, Log: log}),
-		AI:      core, Reviews: review.New(review.Deps{DB: e.db, GitHub: client, Core: core, Git: gitread.New(), Log: log}), AIDev: dev,
 	})
 	keys := auth.NewKeys([]byte("token-key"), []byte("cas-key"), testAdminToken)
 	e.d, err = New(cfg, Deps{DB: e.db, Admin: e.svc, Keys: keys, Log: log, AppSlug: func() string { return "kiln-test" }})
@@ -443,11 +421,6 @@ func (t tagPlanner) PlanTagPush(ctx context.Context, ev autotag.TagPush) ([]int6
 		SenderLogin: ev.Sender, Source: store.SourceAutoTag,
 	})
 }
-
-// noEvents 是测试中审计请求结束的事件（不转交其他领域）。
-type noEvents struct{}
-
-func (noEvents) PRVerified(context.Context, store.Execer, int64, int, bool) error { return nil }
 
 // login 返回 login 用 GitHub 登录的会话（有效期一小时），角色按配置确定。
 func (e *webEnv) login(login string) *client {

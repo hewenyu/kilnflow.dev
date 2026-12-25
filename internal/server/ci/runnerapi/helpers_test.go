@@ -172,8 +172,6 @@ type testRunner struct {
 	pool  string
 	priv  ed25519.PrivateKey
 	token string
-	// role 是注册时 Server 返回的角色（AI 执行节点）。
-	role string
 	// state 是 Acquire 时上报的状态。
 	state *runnerv1.RunnerState
 }
@@ -181,8 +179,6 @@ type testRunner struct {
 // runnerOpts 描述要注册的 Runner。
 type runnerOpts struct {
 	pool      string
-	kind      string
-	role      string
 	platforms []string
 	executors []string
 }
@@ -195,7 +191,7 @@ func (h *harness) enrollRunner(opts ...func(*runnerOpts)) *testRunner {
 	for _, f := range opts {
 		f(&o)
 	}
-	tok, _, err := auth.CreateEnrollToken(h.t.Context(), h.db, o.pool, o.kind, o.role, time.Hour)
+	tok, _, err := auth.CreateEnrollToken(h.t.Context(), h.db, o.pool, time.Hour)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -213,7 +209,7 @@ func (h *harness) enrollRunner(opts ...func(*runnerOpts)) *testRunner {
 	if err != nil {
 		h.t.Fatalf("Enroll：%v", err)
 	}
-	r.id, r.pool, r.role = resp.Msg.RunnerId, resp.Msg.Pool, resp.Msg.Role
+	r.id, r.pool = resp.Msg.RunnerId, resp.Msg.Pool
 	ar, err := h.client.Authenticate(h.t.Context(), connect.NewRequest(r.authRequest(time.Now(), randNonce())))
 	if err != nil {
 		h.t.Fatalf("Authenticate：%v", err)

@@ -48,9 +48,6 @@ const (
 	// AdminServiceListRunnersProcedure is the fully-qualified name of the AdminService's ListRunners
 	// RPC.
 	AdminServiceListRunnersProcedure = "/kiln.api.v1.AdminService/ListRunners"
-	// AdminServiceListAIRunnersProcedure is the fully-qualified name of the AdminService's
-	// ListAIRunners RPC.
-	AdminServiceListAIRunnersProcedure = "/kiln.api.v1.AdminService/ListAIRunners"
 	// AdminServiceRevokeRunnerProcedure is the fully-qualified name of the AdminService's RevokeRunner
 	// RPC.
 	AdminServiceRevokeRunnerProcedure = "/kiln.api.v1.AdminService/RevokeRunner"
@@ -89,37 +86,6 @@ const (
 	AdminServiceRerunJobProcedure = "/kiln.api.v1.AdminService/RerunJob"
 	// AdminServiceDispatchProcedure is the fully-qualified name of the AdminService's Dispatch RPC.
 	AdminServiceDispatchProcedure = "/kiln.api.v1.AdminService/Dispatch"
-	// AdminServiceTriggerAIReviewProcedure is the fully-qualified name of the AdminService's
-	// TriggerAIReview RPC.
-	AdminServiceTriggerAIReviewProcedure = "/kiln.api.v1.AdminService/TriggerAIReview"
-	// AdminServiceListAIRequestsProcedure is the fully-qualified name of the AdminService's
-	// ListAIRequests RPC.
-	AdminServiceListAIRequestsProcedure = "/kiln.api.v1.AdminService/ListAIRequests"
-	// AdminServiceGetAIRequestProcedure is the fully-qualified name of the AdminService's GetAIRequest
-	// RPC.
-	AdminServiceGetAIRequestProcedure = "/kiln.api.v1.AdminService/GetAIRequest"
-	// AdminServiceCancelAIRequestProcedure is the fully-qualified name of the AdminService's
-	// CancelAIRequest RPC.
-	AdminServiceCancelAIRequestProcedure = "/kiln.api.v1.AdminService/CancelAIRequest"
-	// AdminServiceRerunAIRequestProcedure is the fully-qualified name of the AdminService's
-	// RerunAIRequest RPC.
-	AdminServiceRerunAIRequestProcedure = "/kiln.api.v1.AdminService/RerunAIRequest"
-	// AdminServiceGetAITaskLogProcedure is the fully-qualified name of the AdminService's GetAITaskLog
-	// RPC.
-	AdminServiceGetAITaskLogProcedure = "/kiln.api.v1.AdminService/GetAITaskLog"
-	// AdminServiceSyncAIDevProcedure is the fully-qualified name of the AdminService's SyncAIDev RPC.
-	AdminServiceSyncAIDevProcedure = "/kiln.api.v1.AdminService/SyncAIDev"
-	// AdminServicePauseAIDevProcedure is the fully-qualified name of the AdminService's PauseAIDev RPC.
-	AdminServicePauseAIDevProcedure = "/kiln.api.v1.AdminService/PauseAIDev"
-	// AdminServiceListWorkItemsProcedure is the fully-qualified name of the AdminService's
-	// ListWorkItems RPC.
-	AdminServiceListWorkItemsProcedure = "/kiln.api.v1.AdminService/ListWorkItems"
-	// AdminServiceStopWorkItemProcedure is the fully-qualified name of the AdminService's StopWorkItem
-	// RPC.
-	AdminServiceStopWorkItemProcedure = "/kiln.api.v1.AdminService/StopWorkItem"
-	// AdminServiceRetryWorkItemProcedure is the fully-qualified name of the AdminService's
-	// RetryWorkItem RPC.
-	AdminServiceRetryWorkItemProcedure = "/kiln.api.v1.AdminService/RetryWorkItem"
 	// AdminServiceGetJobLogProcedure is the fully-qualified name of the AdminService's GetJobLog RPC.
 	AdminServiceGetJobLogProcedure = "/kiln.api.v1.AdminService/GetJobLog"
 	// AdminServiceSetSecretProcedure is the fully-qualified name of the AdminService's SetSecret RPC.
@@ -203,9 +169,8 @@ type AdminServiceClient interface {
 	// UnbindAdmin 解除管理员绑定的 GitHub 账号，同时恢复 Dashboard 的 admin token 登录。
 	UnbindAdmin(context.Context, *connect.Request[v1.UnbindAdminRequest]) (*connect.Response[v1.UnbindAdminResponse], error)
 	CreateEnrollToken(context.Context, *connect.Request[v1.CreateEnrollTokenRequest]) (*connect.Response[v1.CreateEnrollTokenResponse], error)
-	// ListRunners 返回 CI Runner（kiln-runner）；AI Runner 见 ListAIRunners（PLAN #30.9）。
+	// ListRunners 返回 CI Runner（kiln-runner）。
 	ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error)
-	ListAIRunners(context.Context, *connect.Request[v1.ListAIRunnersRequest]) (*connect.Response[v1.ListAIRunnersResponse], error)
 	RevokeRunner(context.Context, *connect.Request[v1.RevokeRunnerRequest]) (*connect.Response[v1.RevokeRunnerResponse], error)
 	// DeleteRunner 删除已吊销、没有未结束任务的 Runner：从列表中移除，名称可以重新注册；它的尝试记录保留并记下名称。
 	DeleteRunner(context.Context, *connect.Request[v1.DeleteRunnerRequest]) (*connect.Response[v1.DeleteRunnerResponse], error)
@@ -226,20 +191,6 @@ type AdminServiceClient interface {
 	RerunRun(context.Context, *connect.Request[v1.RerunRunRequest]) (*connect.Response[v1.RerunRunResponse], error)
 	RerunJob(context.Context, *connect.Request[v1.RerunJobRequest]) (*connect.Response[v1.RerunJobResponse], error)
 	Dispatch(context.Context, *connect.Request[v1.DispatchRequest]) (*connect.Response[v1.DispatchResponse], error)
-	// TriggerAIReview 手动触发一次 AI 审计：审计指定的 commit（ref 或 sha），仓库需要有 .kiln/agent/config.yml。
-	TriggerAIReview(context.Context, *connect.Request[v1.TriggerAIReviewRequest]) (*connect.Response[v1.TriggerAIReviewResponse], error)
-	// AI 请求（审计、开发，PLAN #30.9）：列出、详情（含各平台任务）、取消、重跑审计请求、读取任务的日志。
-	ListAIRequests(context.Context, *connect.Request[v1.ListAIRequestsRequest]) (*connect.Response[v1.ListAIRequestsResponse], error)
-	GetAIRequest(context.Context, *connect.Request[v1.GetAIRequestRequest]) (*connect.Response[v1.GetAIRequestResponse], error)
-	CancelAIRequest(context.Context, *connect.Request[v1.CancelAIRequestRequest]) (*connect.Response[v1.CancelAIRequestResponse], error)
-	RerunAIRequest(context.Context, *connect.Request[v1.RerunAIRequestRequest]) (*connect.Response[v1.RerunAIRequestResponse], error)
-	GetAITaskLog(context.Context, *connect.Request[v1.GetAITaskLogRequest]) (*connect.Response[v1.GetAITaskLogResponse], error)
-	// AI 开发（PLAN #26.11）：从 GitHub 全量同步任务池、暂停 / 恢复仓库的新领取、列出工作项、终止或重试一个工作项。
-	SyncAIDev(context.Context, *connect.Request[v1.SyncAIDevRequest]) (*connect.Response[v1.SyncAIDevResponse], error)
-	PauseAIDev(context.Context, *connect.Request[v1.PauseAIDevRequest]) (*connect.Response[v1.PauseAIDevResponse], error)
-	ListWorkItems(context.Context, *connect.Request[v1.ListWorkItemsRequest]) (*connect.Response[v1.ListWorkItemsResponse], error)
-	StopWorkItem(context.Context, *connect.Request[v1.StopWorkItemRequest]) (*connect.Response[v1.StopWorkItemResponse], error)
-	RetryWorkItem(context.Context, *connect.Request[v1.RetryWorkItemRequest]) (*connect.Response[v1.RetryWorkItemResponse], error)
 	GetJobLog(context.Context, *connect.Request[v1.GetJobLogRequest]) (*connect.Response[v1.GetJobLogResponse], error)
 	SetSecret(context.Context, *connect.Request[v1.SetSecretRequest]) (*connect.Response[v1.SetSecretResponse], error)
 	DeleteSecret(context.Context, *connect.Request[v1.DeleteSecretRequest]) (*connect.Response[v1.DeleteSecretResponse], error)
@@ -314,12 +265,6 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			httpClient,
 			baseURL+AdminServiceListRunnersProcedure,
 			connect.WithSchema(adminServiceMethods.ByName("ListRunners")),
-			connect.WithClientOptions(opts...),
-		),
-		listAIRunners: connect.NewClient[v1.ListAIRunnersRequest, v1.ListAIRunnersResponse](
-			httpClient,
-			baseURL+AdminServiceListAIRunnersProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ListAIRunners")),
 			connect.WithClientOptions(opts...),
 		),
 		revokeRunner: connect.NewClient[v1.RevokeRunnerRequest, v1.RevokeRunnerResponse](
@@ -410,72 +355,6 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			httpClient,
 			baseURL+AdminServiceDispatchProcedure,
 			connect.WithSchema(adminServiceMethods.ByName("Dispatch")),
-			connect.WithClientOptions(opts...),
-		),
-		triggerAIReview: connect.NewClient[v1.TriggerAIReviewRequest, v1.TriggerAIReviewResponse](
-			httpClient,
-			baseURL+AdminServiceTriggerAIReviewProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("TriggerAIReview")),
-			connect.WithClientOptions(opts...),
-		),
-		listAIRequests: connect.NewClient[v1.ListAIRequestsRequest, v1.ListAIRequestsResponse](
-			httpClient,
-			baseURL+AdminServiceListAIRequestsProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ListAIRequests")),
-			connect.WithClientOptions(opts...),
-		),
-		getAIRequest: connect.NewClient[v1.GetAIRequestRequest, v1.GetAIRequestResponse](
-			httpClient,
-			baseURL+AdminServiceGetAIRequestProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("GetAIRequest")),
-			connect.WithClientOptions(opts...),
-		),
-		cancelAIRequest: connect.NewClient[v1.CancelAIRequestRequest, v1.CancelAIRequestResponse](
-			httpClient,
-			baseURL+AdminServiceCancelAIRequestProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("CancelAIRequest")),
-			connect.WithClientOptions(opts...),
-		),
-		rerunAIRequest: connect.NewClient[v1.RerunAIRequestRequest, v1.RerunAIRequestResponse](
-			httpClient,
-			baseURL+AdminServiceRerunAIRequestProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("RerunAIRequest")),
-			connect.WithClientOptions(opts...),
-		),
-		getAITaskLog: connect.NewClient[v1.GetAITaskLogRequest, v1.GetAITaskLogResponse](
-			httpClient,
-			baseURL+AdminServiceGetAITaskLogProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("GetAITaskLog")),
-			connect.WithClientOptions(opts...),
-		),
-		syncAIDev: connect.NewClient[v1.SyncAIDevRequest, v1.SyncAIDevResponse](
-			httpClient,
-			baseURL+AdminServiceSyncAIDevProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("SyncAIDev")),
-			connect.WithClientOptions(opts...),
-		),
-		pauseAIDev: connect.NewClient[v1.PauseAIDevRequest, v1.PauseAIDevResponse](
-			httpClient,
-			baseURL+AdminServicePauseAIDevProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("PauseAIDev")),
-			connect.WithClientOptions(opts...),
-		),
-		listWorkItems: connect.NewClient[v1.ListWorkItemsRequest, v1.ListWorkItemsResponse](
-			httpClient,
-			baseURL+AdminServiceListWorkItemsProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ListWorkItems")),
-			connect.WithClientOptions(opts...),
-		),
-		stopWorkItem: connect.NewClient[v1.StopWorkItemRequest, v1.StopWorkItemResponse](
-			httpClient,
-			baseURL+AdminServiceStopWorkItemProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("StopWorkItem")),
-			connect.WithClientOptions(opts...),
-		),
-		retryWorkItem: connect.NewClient[v1.RetryWorkItemRequest, v1.RetryWorkItemResponse](
-			httpClient,
-			baseURL+AdminServiceRetryWorkItemProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("RetryWorkItem")),
 			connect.WithClientOptions(opts...),
 		),
 		getJobLog: connect.NewClient[v1.GetJobLogRequest, v1.GetJobLogResponse](
@@ -638,7 +517,6 @@ type adminServiceClient struct {
 	unbindAdmin              *connect.Client[v1.UnbindAdminRequest, v1.UnbindAdminResponse]
 	createEnrollToken        *connect.Client[v1.CreateEnrollTokenRequest, v1.CreateEnrollTokenResponse]
 	listRunners              *connect.Client[v1.ListRunnersRequest, v1.ListRunnersResponse]
-	listAIRunners            *connect.Client[v1.ListAIRunnersRequest, v1.ListAIRunnersResponse]
 	revokeRunner             *connect.Client[v1.RevokeRunnerRequest, v1.RevokeRunnerResponse]
 	deleteRunner             *connect.Client[v1.DeleteRunnerRequest, v1.DeleteRunnerResponse]
 	drainRunner              *connect.Client[v1.DrainRunnerRequest, v1.DrainRunnerResponse]
@@ -654,17 +532,6 @@ type adminServiceClient struct {
 	rerunRun                 *connect.Client[v1.RerunRunRequest, v1.RerunRunResponse]
 	rerunJob                 *connect.Client[v1.RerunJobRequest, v1.RerunJobResponse]
 	dispatch                 *connect.Client[v1.DispatchRequest, v1.DispatchResponse]
-	triggerAIReview          *connect.Client[v1.TriggerAIReviewRequest, v1.TriggerAIReviewResponse]
-	listAIRequests           *connect.Client[v1.ListAIRequestsRequest, v1.ListAIRequestsResponse]
-	getAIRequest             *connect.Client[v1.GetAIRequestRequest, v1.GetAIRequestResponse]
-	cancelAIRequest          *connect.Client[v1.CancelAIRequestRequest, v1.CancelAIRequestResponse]
-	rerunAIRequest           *connect.Client[v1.RerunAIRequestRequest, v1.RerunAIRequestResponse]
-	getAITaskLog             *connect.Client[v1.GetAITaskLogRequest, v1.GetAITaskLogResponse]
-	syncAIDev                *connect.Client[v1.SyncAIDevRequest, v1.SyncAIDevResponse]
-	pauseAIDev               *connect.Client[v1.PauseAIDevRequest, v1.PauseAIDevResponse]
-	listWorkItems            *connect.Client[v1.ListWorkItemsRequest, v1.ListWorkItemsResponse]
-	stopWorkItem             *connect.Client[v1.StopWorkItemRequest, v1.StopWorkItemResponse]
-	retryWorkItem            *connect.Client[v1.RetryWorkItemRequest, v1.RetryWorkItemResponse]
 	getJobLog                *connect.Client[v1.GetJobLogRequest, v1.GetJobLogResponse]
 	setSecret                *connect.Client[v1.SetSecretRequest, v1.SetSecretResponse]
 	deleteSecret             *connect.Client[v1.DeleteSecretRequest, v1.DeleteSecretResponse]
@@ -715,11 +582,6 @@ func (c *adminServiceClient) CreateEnrollToken(ctx context.Context, req *connect
 // ListRunners calls kiln.api.v1.AdminService.ListRunners.
 func (c *adminServiceClient) ListRunners(ctx context.Context, req *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error) {
 	return c.listRunners.CallUnary(ctx, req)
-}
-
-// ListAIRunners calls kiln.api.v1.AdminService.ListAIRunners.
-func (c *adminServiceClient) ListAIRunners(ctx context.Context, req *connect.Request[v1.ListAIRunnersRequest]) (*connect.Response[v1.ListAIRunnersResponse], error) {
-	return c.listAIRunners.CallUnary(ctx, req)
 }
 
 // RevokeRunner calls kiln.api.v1.AdminService.RevokeRunner.
@@ -795,61 +657,6 @@ func (c *adminServiceClient) RerunJob(ctx context.Context, req *connect.Request[
 // Dispatch calls kiln.api.v1.AdminService.Dispatch.
 func (c *adminServiceClient) Dispatch(ctx context.Context, req *connect.Request[v1.DispatchRequest]) (*connect.Response[v1.DispatchResponse], error) {
 	return c.dispatch.CallUnary(ctx, req)
-}
-
-// TriggerAIReview calls kiln.api.v1.AdminService.TriggerAIReview.
-func (c *adminServiceClient) TriggerAIReview(ctx context.Context, req *connect.Request[v1.TriggerAIReviewRequest]) (*connect.Response[v1.TriggerAIReviewResponse], error) {
-	return c.triggerAIReview.CallUnary(ctx, req)
-}
-
-// ListAIRequests calls kiln.api.v1.AdminService.ListAIRequests.
-func (c *adminServiceClient) ListAIRequests(ctx context.Context, req *connect.Request[v1.ListAIRequestsRequest]) (*connect.Response[v1.ListAIRequestsResponse], error) {
-	return c.listAIRequests.CallUnary(ctx, req)
-}
-
-// GetAIRequest calls kiln.api.v1.AdminService.GetAIRequest.
-func (c *adminServiceClient) GetAIRequest(ctx context.Context, req *connect.Request[v1.GetAIRequestRequest]) (*connect.Response[v1.GetAIRequestResponse], error) {
-	return c.getAIRequest.CallUnary(ctx, req)
-}
-
-// CancelAIRequest calls kiln.api.v1.AdminService.CancelAIRequest.
-func (c *adminServiceClient) CancelAIRequest(ctx context.Context, req *connect.Request[v1.CancelAIRequestRequest]) (*connect.Response[v1.CancelAIRequestResponse], error) {
-	return c.cancelAIRequest.CallUnary(ctx, req)
-}
-
-// RerunAIRequest calls kiln.api.v1.AdminService.RerunAIRequest.
-func (c *adminServiceClient) RerunAIRequest(ctx context.Context, req *connect.Request[v1.RerunAIRequestRequest]) (*connect.Response[v1.RerunAIRequestResponse], error) {
-	return c.rerunAIRequest.CallUnary(ctx, req)
-}
-
-// GetAITaskLog calls kiln.api.v1.AdminService.GetAITaskLog.
-func (c *adminServiceClient) GetAITaskLog(ctx context.Context, req *connect.Request[v1.GetAITaskLogRequest]) (*connect.Response[v1.GetAITaskLogResponse], error) {
-	return c.getAITaskLog.CallUnary(ctx, req)
-}
-
-// SyncAIDev calls kiln.api.v1.AdminService.SyncAIDev.
-func (c *adminServiceClient) SyncAIDev(ctx context.Context, req *connect.Request[v1.SyncAIDevRequest]) (*connect.Response[v1.SyncAIDevResponse], error) {
-	return c.syncAIDev.CallUnary(ctx, req)
-}
-
-// PauseAIDev calls kiln.api.v1.AdminService.PauseAIDev.
-func (c *adminServiceClient) PauseAIDev(ctx context.Context, req *connect.Request[v1.PauseAIDevRequest]) (*connect.Response[v1.PauseAIDevResponse], error) {
-	return c.pauseAIDev.CallUnary(ctx, req)
-}
-
-// ListWorkItems calls kiln.api.v1.AdminService.ListWorkItems.
-func (c *adminServiceClient) ListWorkItems(ctx context.Context, req *connect.Request[v1.ListWorkItemsRequest]) (*connect.Response[v1.ListWorkItemsResponse], error) {
-	return c.listWorkItems.CallUnary(ctx, req)
-}
-
-// StopWorkItem calls kiln.api.v1.AdminService.StopWorkItem.
-func (c *adminServiceClient) StopWorkItem(ctx context.Context, req *connect.Request[v1.StopWorkItemRequest]) (*connect.Response[v1.StopWorkItemResponse], error) {
-	return c.stopWorkItem.CallUnary(ctx, req)
-}
-
-// RetryWorkItem calls kiln.api.v1.AdminService.RetryWorkItem.
-func (c *adminServiceClient) RetryWorkItem(ctx context.Context, req *connect.Request[v1.RetryWorkItemRequest]) (*connect.Response[v1.RetryWorkItemResponse], error) {
-	return c.retryWorkItem.CallUnary(ctx, req)
 }
 
 // GetJobLog calls kiln.api.v1.AdminService.GetJobLog.
@@ -986,9 +793,8 @@ type AdminServiceHandler interface {
 	// UnbindAdmin 解除管理员绑定的 GitHub 账号，同时恢复 Dashboard 的 admin token 登录。
 	UnbindAdmin(context.Context, *connect.Request[v1.UnbindAdminRequest]) (*connect.Response[v1.UnbindAdminResponse], error)
 	CreateEnrollToken(context.Context, *connect.Request[v1.CreateEnrollTokenRequest]) (*connect.Response[v1.CreateEnrollTokenResponse], error)
-	// ListRunners 返回 CI Runner（kiln-runner）；AI Runner 见 ListAIRunners（PLAN #30.9）。
+	// ListRunners 返回 CI Runner（kiln-runner）。
 	ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error)
-	ListAIRunners(context.Context, *connect.Request[v1.ListAIRunnersRequest]) (*connect.Response[v1.ListAIRunnersResponse], error)
 	RevokeRunner(context.Context, *connect.Request[v1.RevokeRunnerRequest]) (*connect.Response[v1.RevokeRunnerResponse], error)
 	// DeleteRunner 删除已吊销、没有未结束任务的 Runner：从列表中移除，名称可以重新注册；它的尝试记录保留并记下名称。
 	DeleteRunner(context.Context, *connect.Request[v1.DeleteRunnerRequest]) (*connect.Response[v1.DeleteRunnerResponse], error)
@@ -1009,20 +815,6 @@ type AdminServiceHandler interface {
 	RerunRun(context.Context, *connect.Request[v1.RerunRunRequest]) (*connect.Response[v1.RerunRunResponse], error)
 	RerunJob(context.Context, *connect.Request[v1.RerunJobRequest]) (*connect.Response[v1.RerunJobResponse], error)
 	Dispatch(context.Context, *connect.Request[v1.DispatchRequest]) (*connect.Response[v1.DispatchResponse], error)
-	// TriggerAIReview 手动触发一次 AI 审计：审计指定的 commit（ref 或 sha），仓库需要有 .kiln/agent/config.yml。
-	TriggerAIReview(context.Context, *connect.Request[v1.TriggerAIReviewRequest]) (*connect.Response[v1.TriggerAIReviewResponse], error)
-	// AI 请求（审计、开发，PLAN #30.9）：列出、详情（含各平台任务）、取消、重跑审计请求、读取任务的日志。
-	ListAIRequests(context.Context, *connect.Request[v1.ListAIRequestsRequest]) (*connect.Response[v1.ListAIRequestsResponse], error)
-	GetAIRequest(context.Context, *connect.Request[v1.GetAIRequestRequest]) (*connect.Response[v1.GetAIRequestResponse], error)
-	CancelAIRequest(context.Context, *connect.Request[v1.CancelAIRequestRequest]) (*connect.Response[v1.CancelAIRequestResponse], error)
-	RerunAIRequest(context.Context, *connect.Request[v1.RerunAIRequestRequest]) (*connect.Response[v1.RerunAIRequestResponse], error)
-	GetAITaskLog(context.Context, *connect.Request[v1.GetAITaskLogRequest]) (*connect.Response[v1.GetAITaskLogResponse], error)
-	// AI 开发（PLAN #26.11）：从 GitHub 全量同步任务池、暂停 / 恢复仓库的新领取、列出工作项、终止或重试一个工作项。
-	SyncAIDev(context.Context, *connect.Request[v1.SyncAIDevRequest]) (*connect.Response[v1.SyncAIDevResponse], error)
-	PauseAIDev(context.Context, *connect.Request[v1.PauseAIDevRequest]) (*connect.Response[v1.PauseAIDevResponse], error)
-	ListWorkItems(context.Context, *connect.Request[v1.ListWorkItemsRequest]) (*connect.Response[v1.ListWorkItemsResponse], error)
-	StopWorkItem(context.Context, *connect.Request[v1.StopWorkItemRequest]) (*connect.Response[v1.StopWorkItemResponse], error)
-	RetryWorkItem(context.Context, *connect.Request[v1.RetryWorkItemRequest]) (*connect.Response[v1.RetryWorkItemResponse], error)
 	GetJobLog(context.Context, *connect.Request[v1.GetJobLogRequest]) (*connect.Response[v1.GetJobLogResponse], error)
 	SetSecret(context.Context, *connect.Request[v1.SetSecretRequest]) (*connect.Response[v1.SetSecretResponse], error)
 	DeleteSecret(context.Context, *connect.Request[v1.DeleteSecretRequest]) (*connect.Response[v1.DeleteSecretResponse], error)
@@ -1093,12 +885,6 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		AdminServiceListRunnersProcedure,
 		svc.ListRunners,
 		connect.WithSchema(adminServiceMethods.ByName("ListRunners")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceListAIRunnersHandler := connect.NewUnaryHandler(
-		AdminServiceListAIRunnersProcedure,
-		svc.ListAIRunners,
-		connect.WithSchema(adminServiceMethods.ByName("ListAIRunners")),
 		connect.WithHandlerOptions(opts...),
 	)
 	adminServiceRevokeRunnerHandler := connect.NewUnaryHandler(
@@ -1189,72 +975,6 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		AdminServiceDispatchProcedure,
 		svc.Dispatch,
 		connect.WithSchema(adminServiceMethods.ByName("Dispatch")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceTriggerAIReviewHandler := connect.NewUnaryHandler(
-		AdminServiceTriggerAIReviewProcedure,
-		svc.TriggerAIReview,
-		connect.WithSchema(adminServiceMethods.ByName("TriggerAIReview")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceListAIRequestsHandler := connect.NewUnaryHandler(
-		AdminServiceListAIRequestsProcedure,
-		svc.ListAIRequests,
-		connect.WithSchema(adminServiceMethods.ByName("ListAIRequests")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceGetAIRequestHandler := connect.NewUnaryHandler(
-		AdminServiceGetAIRequestProcedure,
-		svc.GetAIRequest,
-		connect.WithSchema(adminServiceMethods.ByName("GetAIRequest")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceCancelAIRequestHandler := connect.NewUnaryHandler(
-		AdminServiceCancelAIRequestProcedure,
-		svc.CancelAIRequest,
-		connect.WithSchema(adminServiceMethods.ByName("CancelAIRequest")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceRerunAIRequestHandler := connect.NewUnaryHandler(
-		AdminServiceRerunAIRequestProcedure,
-		svc.RerunAIRequest,
-		connect.WithSchema(adminServiceMethods.ByName("RerunAIRequest")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceGetAITaskLogHandler := connect.NewUnaryHandler(
-		AdminServiceGetAITaskLogProcedure,
-		svc.GetAITaskLog,
-		connect.WithSchema(adminServiceMethods.ByName("GetAITaskLog")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceSyncAIDevHandler := connect.NewUnaryHandler(
-		AdminServiceSyncAIDevProcedure,
-		svc.SyncAIDev,
-		connect.WithSchema(adminServiceMethods.ByName("SyncAIDev")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServicePauseAIDevHandler := connect.NewUnaryHandler(
-		AdminServicePauseAIDevProcedure,
-		svc.PauseAIDev,
-		connect.WithSchema(adminServiceMethods.ByName("PauseAIDev")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceListWorkItemsHandler := connect.NewUnaryHandler(
-		AdminServiceListWorkItemsProcedure,
-		svc.ListWorkItems,
-		connect.WithSchema(adminServiceMethods.ByName("ListWorkItems")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceStopWorkItemHandler := connect.NewUnaryHandler(
-		AdminServiceStopWorkItemProcedure,
-		svc.StopWorkItem,
-		connect.WithSchema(adminServiceMethods.ByName("StopWorkItem")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceRetryWorkItemHandler := connect.NewUnaryHandler(
-		AdminServiceRetryWorkItemProcedure,
-		svc.RetryWorkItem,
-		connect.WithSchema(adminServiceMethods.ByName("RetryWorkItem")),
 		connect.WithHandlerOptions(opts...),
 	)
 	adminServiceGetJobLogHandler := connect.NewUnaryHandler(
@@ -1419,8 +1139,6 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceCreateEnrollTokenHandler.ServeHTTP(w, r)
 		case AdminServiceListRunnersProcedure:
 			adminServiceListRunnersHandler.ServeHTTP(w, r)
-		case AdminServiceListAIRunnersProcedure:
-			adminServiceListAIRunnersHandler.ServeHTTP(w, r)
 		case AdminServiceRevokeRunnerProcedure:
 			adminServiceRevokeRunnerHandler.ServeHTTP(w, r)
 		case AdminServiceDeleteRunnerProcedure:
@@ -1451,28 +1169,6 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceRerunJobHandler.ServeHTTP(w, r)
 		case AdminServiceDispatchProcedure:
 			adminServiceDispatchHandler.ServeHTTP(w, r)
-		case AdminServiceTriggerAIReviewProcedure:
-			adminServiceTriggerAIReviewHandler.ServeHTTP(w, r)
-		case AdminServiceListAIRequestsProcedure:
-			adminServiceListAIRequestsHandler.ServeHTTP(w, r)
-		case AdminServiceGetAIRequestProcedure:
-			adminServiceGetAIRequestHandler.ServeHTTP(w, r)
-		case AdminServiceCancelAIRequestProcedure:
-			adminServiceCancelAIRequestHandler.ServeHTTP(w, r)
-		case AdminServiceRerunAIRequestProcedure:
-			adminServiceRerunAIRequestHandler.ServeHTTP(w, r)
-		case AdminServiceGetAITaskLogProcedure:
-			adminServiceGetAITaskLogHandler.ServeHTTP(w, r)
-		case AdminServiceSyncAIDevProcedure:
-			adminServiceSyncAIDevHandler.ServeHTTP(w, r)
-		case AdminServicePauseAIDevProcedure:
-			adminServicePauseAIDevHandler.ServeHTTP(w, r)
-		case AdminServiceListWorkItemsProcedure:
-			adminServiceListWorkItemsHandler.ServeHTTP(w, r)
-		case AdminServiceStopWorkItemProcedure:
-			adminServiceStopWorkItemHandler.ServeHTTP(w, r)
-		case AdminServiceRetryWorkItemProcedure:
-			adminServiceRetryWorkItemHandler.ServeHTTP(w, r)
 		case AdminServiceGetJobLogProcedure:
 			adminServiceGetJobLogHandler.ServeHTTP(w, r)
 		case AdminServiceSetSecretProcedure:
@@ -1552,10 +1248,6 @@ func (UnimplementedAdminServiceHandler) ListRunners(context.Context, *connect.Re
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListRunners is not implemented"))
 }
 
-func (UnimplementedAdminServiceHandler) ListAIRunners(context.Context, *connect.Request[v1.ListAIRunnersRequest]) (*connect.Response[v1.ListAIRunnersResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListAIRunners is not implemented"))
-}
-
 func (UnimplementedAdminServiceHandler) RevokeRunner(context.Context, *connect.Request[v1.RevokeRunnerRequest]) (*connect.Response[v1.RevokeRunnerResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.RevokeRunner is not implemented"))
 }
@@ -1614,50 +1306,6 @@ func (UnimplementedAdminServiceHandler) RerunJob(context.Context, *connect.Reque
 
 func (UnimplementedAdminServiceHandler) Dispatch(context.Context, *connect.Request[v1.DispatchRequest]) (*connect.Response[v1.DispatchResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.Dispatch is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) TriggerAIReview(context.Context, *connect.Request[v1.TriggerAIReviewRequest]) (*connect.Response[v1.TriggerAIReviewResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.TriggerAIReview is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) ListAIRequests(context.Context, *connect.Request[v1.ListAIRequestsRequest]) (*connect.Response[v1.ListAIRequestsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListAIRequests is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) GetAIRequest(context.Context, *connect.Request[v1.GetAIRequestRequest]) (*connect.Response[v1.GetAIRequestResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetAIRequest is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) CancelAIRequest(context.Context, *connect.Request[v1.CancelAIRequestRequest]) (*connect.Response[v1.CancelAIRequestResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.CancelAIRequest is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) RerunAIRequest(context.Context, *connect.Request[v1.RerunAIRequestRequest]) (*connect.Response[v1.RerunAIRequestResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.RerunAIRequest is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) GetAITaskLog(context.Context, *connect.Request[v1.GetAITaskLogRequest]) (*connect.Response[v1.GetAITaskLogResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetAITaskLog is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) SyncAIDev(context.Context, *connect.Request[v1.SyncAIDevRequest]) (*connect.Response[v1.SyncAIDevResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.SyncAIDev is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) PauseAIDev(context.Context, *connect.Request[v1.PauseAIDevRequest]) (*connect.Response[v1.PauseAIDevResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.PauseAIDev is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) ListWorkItems(context.Context, *connect.Request[v1.ListWorkItemsRequest]) (*connect.Response[v1.ListWorkItemsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListWorkItems is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) StopWorkItem(context.Context, *connect.Request[v1.StopWorkItemRequest]) (*connect.Response[v1.StopWorkItemResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.StopWorkItem is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) RetryWorkItem(context.Context, *connect.Request[v1.RetryWorkItemRequest]) (*connect.Response[v1.RetryWorkItemResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.RetryWorkItem is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) GetJobLog(context.Context, *connect.Request[v1.GetJobLogRequest]) (*connect.Response[v1.GetJobLogResponse], error) {

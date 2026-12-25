@@ -194,7 +194,6 @@ func mqStatusTone(e *mergequeue.Entry) string {
 // autoTagNoteText 返回自动打 tag 的原因（autotag.Note）的消息；raw 是领域层记下的中文说明（没有原因码或者不认识时原样显示）。
 func autoTagNoteText(n autotag.Note, raw string) uiText {
 	p := n.Params
-	item := intArg(argItem, p.WorkItem)
 	switch n.Code {
 	case autotag.ReasonRepoInactive:
 		return message(msgATReasonRepoInactive)
@@ -212,30 +211,6 @@ func autoTagNoteText(n autotag.Note, raw string) uiText {
 		return message(msgATReasonNotDefault, strArg(argBranch, p.Branch), strArg(argRelease, p.Release))
 	case autotag.ReasonSkipLabel:
 		return message(msgATReasonSkipLabel, strArg(argLabel, p.Label))
-	case autotag.ReasonDesignPR:
-		return message(msgATReasonDesignPR, item)
-	case autotag.ReasonOriginChecking:
-		return message(msgATReasonOriginChecking, item)
-	case autotag.ReasonOriginUnconfirmed:
-		return message(msgATReasonOriginUnconfirm, item)
-	case autotag.ReasonOriginPending:
-		return message(msgATReasonOriginPending)
-	case autotag.ReasonOriginHeadMismatch:
-		return message(msgATReasonOriginHead, item)
-	case autotag.ReasonOriginBaseMismatch:
-		return message(msgATReasonOriginBase, item)
-	case autotag.ReasonOriginStopped:
-		return message(msgATReasonOriginStopped, item)
-	case autotag.ReasonOriginNoChange:
-		return message(msgATReasonOriginNoChange, item)
-	case autotag.ReasonOriginNoRecord:
-		return message(msgATReasonOriginNoRecord, item)
-	case autotag.ReasonBotSender:
-		return message(msgATReasonBotSender, strArg(argLogin, p.Login))
-	case autotag.ReasonUnknownSender:
-		return message(msgATReasonUnknownSender)
-	case autotag.ReasonBotUnauthorized:
-		return message(msgATReasonBotUnauthorized)
 	case autotag.ReasonAlreadyTagged:
 		return message(msgATReasonAlreadyTagged)
 	case autotag.ReasonVersionOrder:

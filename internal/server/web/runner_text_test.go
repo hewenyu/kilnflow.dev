@@ -15,7 +15,6 @@ func TestUpgradeReasonText(t *testing.T) {
 		r    upgradectl.Reason
 		want msgID
 	}{
-		{upgradectl.Reason{Code: upgradectl.ReasonAINode}, msgUpgradeReasonAINode},
 		{upgradectl.Reason{Code: upgradectl.ReasonRevoked}, msgUpgradeReasonRevoked},
 		{upgradectl.Reason{Code: upgradectl.ReasonUnsupported}, msgUpgradeReasonUnsupported},
 		{upgradectl.Reason{Code: upgradectl.ReasonNoLauncher}, msgUpgradeReasonNoLauncher},
@@ -35,11 +34,8 @@ func TestUpgradeReasonText(t *testing.T) {
 			t.Errorf("%s：消息 %q，应为 %q", c.r.Code, got.id, c.want)
 			continue
 		}
-		// AI 执行节点的说明在 CLI 中带 npm 的安装命令（含 <scope> 占位），页面上不写占位：其余与 CLI 的中文说明相同
-		if c.r.Code != upgradectl.ReasonAINode {
-			if zh := textZH(t, got); zh != c.r.String() {
-				t.Errorf("%s：页面上是 %q，CLI 的说明是 %q", c.r.Code, zh, c.r.String())
-			}
+		if zh := textZH(t, got); zh != c.r.String() {
+			t.Errorf("%s：页面上是 %q，CLI 的说明是 %q", c.r.Code, zh, c.r.String())
 		}
 		// 能作为升级操作被拒绝后的提示放进地址
 		if _, err := flashValue(fitFlash(got)); err != nil {

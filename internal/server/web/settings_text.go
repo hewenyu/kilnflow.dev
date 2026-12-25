@@ -154,9 +154,6 @@ func (d *Dashboard) settingsFailureFlash(r *http.Request, err error, withReason,
 
 // Text 返回这条活动的说明（不含操作者）：已知的操作是消息，参数是审计记录中的原始值；不认识的操作原样显示操作名。
 func (e activityEntry) Text() uiText {
-	if t := e.aiText(); !t.IsZero() {
-		return t
-	}
 	if t := e.text(); !t.IsZero() {
 		return t
 	}
@@ -180,20 +177,6 @@ func (e activityEntry) detailInt(k string) int64 {
 	return int64(v)
 }
 
-// aiText 返回 AI 请求的活动的说明；不是时为空。
-func (e activityEntry) aiText() uiText {
-	switch e.Action {
-	case "ai_review.trigger":
-		return message(msgActAIReview, intArg(argID, e.detailInt("ai_request_id")),
-			strArg(argRepo, e.detailStr("repo")), strArg(argGitRef, e.detailStr("ref")))
-	case "ai_request.cancel":
-		return message(msgActAICancel, intArg(argID, e.detailInt("ai_request_id")))
-	case "ai_request.rerun":
-		return message(msgActAIRerun, intArg(argID, e.detailInt("ai_request_id")), intArg(argRequest, e.detailInt("rerun")))
-	}
-	return uiText{}
-}
-
 // activityPlain 是只有一个文字参数（或没有参数）的活动：操作 → 消息和参数名（参数名为空表示没有参数）、审计记录中的键。
 var activityPlain = map[string]struct {
 	id       msgID
@@ -213,7 +196,7 @@ var activityPlain = map[string]struct {
 	"admin.token_login.enable":  {msgActTokenEnable, "", ""},
 }
 
-// text 返回 AI 请求和配置修改之外的活动的说明；不认识的操作为空。
+// text 返回配置修改之外的活动的说明；不认识的操作为空。
 func (e activityEntry) text() uiText {
 	if p, ok := activityPlain[e.Action]; ok {
 		if p.arg == "" {

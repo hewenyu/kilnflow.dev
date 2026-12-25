@@ -46,12 +46,9 @@ const (
 	envMasterKey            = "KILN_MASTER_KEY"
 	envMasterKeyFile        = "KILN_MASTER_KEY_FILE"
 	envLeaseTTL             = "KILN_LEASE_TTL"
-	envAILeaseTTL           = "KILN_AI_LEASE_TTL"
 	envReconcileInterval    = "KILN_RECONCILE_INTERVAL"
 	envReconcileRepos       = "KILN_RECONCILE_REPOS"
 	envRetention            = "KILN_RETENTION"
-	envAICloudReview        = "KILN_AI_CLOUD_REVIEW"
-	envAICloudDirectUpload  = "KILN_AI_CLOUD_DIRECT_UPLOAD"
 )
 
 const (
@@ -61,8 +58,6 @@ const (
 	defaultDataDir = "./kiln-data"
 	// defaultLeaseTTL 是 CI Runner 租约的默认时长。
 	defaultLeaseTTL = 60 * time.Second
-	// defaultAILeaseTTL 是 AI 执行节点租约的默认时长（与 CI 独立，覆盖短断连保活）。
-	defaultAILeaseTTL = 5 * time.Minute
 	// minAdminTokenLen 是管理 token 的最短长度。
 	minAdminTokenLen = 16
 	// minReconcileInterval 是周期对账的最小间隔。
@@ -96,7 +91,6 @@ type Config struct {
 	MasterKey  []byte
 
 	LeaseTTL        time.Duration
-	AILeaseTTL      time.Duration
 	AcquireLongPoll time.Duration
 	InfraRetryMax   int
 	CancelGrace     time.Duration
@@ -108,17 +102,14 @@ type Config struct {
 	// ReconcileRepos 是周期对账的范围（KILN_RECONCILE_REPOS）：仓库全名（小写），"*" 表示全部启用中的仓库。
 	ReconcileRepos []string
 	// Retention 是 run 结束后日志和产物等过程数据的保留时间（KILN_RETENTION，默认 12 小时，PLAN #10.3）。
-	Retention           time.Duration
-	RetentionInterval   time.Duration
-	CASChunkSize        int64
-	AICloudReview       bool
-	AICloudDirectUpload bool
+	Retention         time.Duration
+	RetentionInterval time.Duration
+	CASChunkSize      int64
 }
 
 // setDefaults 填写时间间隔等默认值（PLAN #20.1）。
 func (c *Config) setDefaults() {
 	c.LeaseTTL = defaultLeaseTTL
-	c.AILeaseTTL = defaultAILeaseTTL
 	c.AcquireLongPoll = 25 * time.Second
 	c.InfraRetryMax = 2
 	c.CancelGrace = 30 * time.Second
@@ -218,11 +209,6 @@ func LoadConfig() (*Config, error) {
 	} else if ok {
 		c.LeaseTTL = d
 	}
-	if d, ok, err := parsePositiveDurationEnv(envAILeaseTTL); err != nil {
-		return nil, err
-	} else if ok {
-		c.AILeaseTTL = d
-	}
 	if s := os.Getenv(envRetention); s != "" {
 		d, err := parseRetention(s)
 		if err != nil {
@@ -230,27 +216,7 @@ func LoadConfig() (*Config, error) {
 		}
 		c.Retention = d
 	}
-	if err := c.loadAICloudConfig(); err != nil {
-		return nil, err
-	}
 	return c, nil
-}
-
-func (c *Config) loadAICloudConfig() error {
-	if b, ok, err := parseBoolEnv(envAICloudReview); err != nil {
-		return err
-	} else if ok {
-		c.AICloudReview = b
-	}
-	if b, ok, err := parseBoolEnv(envAICloudDirectUpload); err != nil {
-		return err
-	} else if ok {
-		c.AICloudDirectUpload = b
-	}
-	if c.AICloudDirectUpload && !c.AICloudReview {
-		return fmt.Errorf("开启 %s 需要同时开启 %s", envAICloudDirectUpload, envAICloudReview)
-	}
-	return nil
 }
 
 // defaultPublicURL 是没有设置 KILN_PUBLIC_URL 时由监听地址推出的地址：监听所有地址（:8080、0.0.0.0:8080）时用 localhost，
@@ -378,18 +344,6 @@ func parsePositiveDurationEnv(env string) (time.Duration, bool, error) {
 		return 0, false, fmt.Errorf("%s 无效：%s，应大于 0", env, s)
 	}
 	return d, true, nil
-}
-
-func parseBoolEnv(env string) (bool, bool, error) {
-	s := strings.TrimSpace(os.Getenv(env))
-	if s == "" {
-		return false, false, nil
-	}
-	b, err := strconv.ParseBool(s)
-	if err != nil {
-		return false, false, fmt.Errorf("%s 无效：%q，应为 true 或 false", env, s)
-	}
-	return b, true, nil
 }
 
 func splitSet(s string) map[string]bool {

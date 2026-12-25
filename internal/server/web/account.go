@@ -318,18 +318,10 @@ func (d *Dashboard) preconditionOrError(w http.ResponseWriter, r *http.Request, 
 	d.serverError(w, r, err)
 }
 
-// Link 返回活动相关页面的地址（run、AI 请求、Runner），没有时为空。
+// Link 返回活动相关页面的地址（run、Runner），没有时为空。
 func (e activityEntry) Link() string {
 	if v, ok := e.Detail["run_id"].(float64); ok && v > 0 {
 		return runURL(int64(v))
-	}
-	if strings.HasPrefix(e.Action, "ai_") {
-		// 重跑指向新的请求
-		for _, k := range []string{"rerun", "ai_request_id"} {
-			if v, ok := e.Detail[k].(float64); ok && v > 0 {
-				return aiRequestURL(int64(v))
-			}
-		}
 	}
 	if strings.HasPrefix(e.Action, "runner.") && e.Action != "runner.token_create" {
 		return "/runners"

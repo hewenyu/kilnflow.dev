@@ -50,8 +50,6 @@ type ReasonCode string
 // 原因码。Blocker 给出前 10 个（现在不能请求升级的原因），RunnerInfos 另外给出 ReasonUpgrading；
 // 其余只出现在 *RefusedError 中。
 const (
-	// ReasonAINode：AI 执行节点没有按台升级（连接器用 npm 升级）。
-	ReasonAINode ReasonCode = "ai_node"
 	// ReasonRevoked：Runner 已吊销。
 	ReasonRevoked ReasonCode = "revoked"
 	// ReasonUnsupported：Runner 没有上报过升级状态（版本不支持按台升级）。
@@ -92,8 +90,6 @@ func (r Reason) IsZero() bool { return r.Code == "" }
 // String 返回原因的中文说明（CLI 的 kiln runner list、日志和 RunnerUpgradeInfo.reason）；没有原因时为空。
 func (r Reason) String() string {
 	switch r.Code {
-	case ReasonAINode:
-		return "AI 执行节点没有按台升级：在执行机器上用 npm 升级连接器（npm i -g @<scope>/kiln-orca）"
 	case ReasonRevoked:
 		return "Runner 已吊销"
 	case ReasonUnsupported:
@@ -172,11 +168,8 @@ func SetRegistry(ctx context.Context, db *store.DB, registry, actor string) erro
 
 // Blocker 返回现在不能请求升级的原因（零值表示可以升级到 st.Latest）。current 是 Runner 上报的版本，kind 是 Runner 类型。
 // 离线的 Runner 可以请求（上线后执行），这里不判断。
-func Blocker(kind, current string, revoked bool, st *runnerv1.UpgradeStatus) Reason {
+func Blocker(_, current string, revoked bool, st *runnerv1.UpgradeStatus) Reason {
 	switch {
-	case kind == store.RunnerKindAI:
-		// AI 执行节点的连接器（kiln-orca）用 npm 升级，Server 不参与（PLAN #33.3）
-		return Reason{Code: ReasonAINode}
 	case revoked:
 		return Reason{Code: ReasonRevoked}
 	case st == nil:

@@ -2,61 +2,33 @@ package ingest
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/review"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-// planned 是一个事件新建的 CI run 和 AI 审计请求的数量。
-type planned struct{ runs, reviews int }
+type planned struct{ runs int }
 
-// total 返回新建的总数。
-func (p planned) total() int { return p.runs + p.reviews }
+func (p planned) total() int { return p.runs }
 
-// String 返回事件的处理结果（没有新建 AI 审计请求时不提）。
 func (p planned) String() string {
-	s := fmt.Sprintf("新建 %d 个 run", p.runs)
-	if p.reviews > 0 {
-		s += fmt.Sprintf("、%d 个 AI 审计请求", p.reviews)
-	}
-	return s
+	return fmt.Sprintf("新建 %d 个 run", p.runs)
 }
 
-// planEvent 规划事件：CI 的 workflow，PR 事件还有 AI 审计（PLAN #30.6）。两边互不阻断：一方出错（例如配置错误、读取失败）
-// 不影响另一方，出错时整个事件稍后重试，已经建成的按去重键跳过。PR 事件两边都规划完成后写 pr_plans。
 func (i *Ingester) planEvent(ctx context.Context, ev *planner.Request) (planned, error) {
 	ids, err := i.planner.PlanEvent(ctx, ev)
 	n := planned{runs: len(ids)}
 	if ev.Event != workflow.EventPullRequest {
 		return n, err
 	}
-	if i.reviews != nil {
-		id, aiErr := i.reviews.PlanEvent(ctx, reviewEvent(ev))
-		if id != 0 {
-			n.reviews++
-		}
-		if aiErr != nil {
-			err = errors.Join(err, fmt.Errorf("规划 AI 审计：%w", aiErr))
-		}
-	}
 	if err != nil {
 		return n, err
 	}
 	return n, i.markPRPlanned(ctx, ev)
-}
-
-// reviewEvent 把 PR 事件转换为 AI 审计的规划输入。
-func reviewEvent(ev *planner.Request) *review.Event {
-	return &review.Event{
-		Repo: ev.Repo, Event: ev.Event, Ref: ev.Ref, SHA: ev.SHA, Action: ev.Action, PRNumber: ev.PRNumber, BaseRef: ev.BaseRef,
-		BaseSHA: ev.BaseSHA, HeadRef: ev.HeadRef, Sender: ev.SenderLogin, FromSelf: ev.FromSelf, Source: ev.Source,
-	}
 }
 
 // markPRPlanned 记录 PR 的 head 已经按目标分支规划完成（pr_plans，合并队列据此判断，PLAN #28.3、#30.3）。

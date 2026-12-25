@@ -90,7 +90,7 @@
 2. **源码拉取**：仓库锁内用 `cat-file --batch-check` 检查 bare 镜像（**只认** **`missing`** **行为缓存缺失**，命令失败、被信号终止或输出不完整一律按本地镜像检查失败，绝不签发 token）；仅缓存缺失时签发任务仓库只读 token（环境与宿主 git 配置/netrc 彻底隔离），fetch 退出后立即吊销；检出后校验 `input_digest` 与 Planner 一致。
 3. **Step 内 git（本仓历史 / 私有依赖** **`repositories`）**：每 job 建 0700 临时 unix socket 凭据通道，按 git 规则在已有 `GIT_CONFIG_COUNT` 后追加条目（非法原值不篡改、保留 git 原生拒绝；仅清空 `credential.helper` 并指向 `kiln-runner git-credential`、`useHttpPath=true`、禁用 askpass，不覆盖其余环境 git 配置），并建 `GIT_EXEC_PATH` 镜像目录（`git-remote-http(s)/ftp(s)` 替换为传输包装）。
    * **防旁路路径/配置等价护栏**：传输包装先执行三项认证冲突检查（URL 用户信息、`-z` 原始值非零长度的 `http.extraheader`——仅零长度才算清空、libcurl 读取的各 netrc 含主机名或 `default`；`netrc` 非普通文件、超大小上限或读超时一律按无法检查的冲突拒绝）；`NETRC`、`HOME`/账户主目录 `.netrc`、`git --exec-path` 助手与 `PATH` 相对项必须按实际消费者（`/bin/sh`/`git`/`libcurl`）的原始路径分量解析（`joinRaw`），**禁止提前词法** **`Join`/`Clean`** **消掉符号链接或** **`..`**；检查通过后再经通道开操作并保持长连接，首次 `get` 触发 `IssueGitToken`，连接关闭即吊销；不给凭据时回答 `quit=1` 阻止回落个人凭据；
-   * `oci` 将 socket 目录与静态链接 `kiln-runner` 挂载进容器，启动脚本在子 shell 中清理可能残留的外层 `kiln-orca`/`kiln` 私有变量并按容器内 `git --exec-path` 建镜像（仅限 Linux 同核容器 + 静态 `kiln-runner`）；
+   * `oci` 将 socket 目录与静态链接 `kiln-runner` 挂载进容器，启动脚本在子 shell 中按容器内 `git --exec-path` 建镜像（仅限 Linux 同核容器 + 静态 `kiln-runner`）；
    * job 收尾先停签发并关闭全部打开操作（最多 8 并发、总等 30s）；CI sweeper 周期对账 `gitcred` 登记与 `attempts`，补发漏掉的 `AttemptEnded` 失效通知。
 
 ### 3.3 macOS 代码签名与公证（`signing`）

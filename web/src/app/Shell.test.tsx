@@ -15,10 +15,7 @@ describe("外壳", () => {
       "/",
       "/runs",
       "/merge-queue",
-      "/ai/requests",
-      "/ai-dev",
       "/runners",
-      "/ai/runners",
       "/settings",
     ]);
     expect(within(nav).getByRole("link", { name: /运行/ })).toHaveAttribute(

@@ -773,7 +773,7 @@ func TestService_enrollAuthenticateInternalError(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	r := h.enrollRunner()
-	tok, _, err := auth.CreateEnrollToken(t.Context(), h.db, "", "", "", time.Hour)
+	tok, _, err := auth.CreateEnrollToken(t.Context(), h.db, "", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cicheck"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -56,18 +55,7 @@ func (i *Ingester) handleCheckSuiteRerequest(ctx context.Context, delivery strin
 			i.log.Warn("重跑", "run", id, "err", err)
 		}
 	}
-	reviews := 0
-	if i.reviews != nil {
-		// AI 审计（PLAN #30.6）：每个请求族最新的一次，同一个 delivery 至多重跑一次
-		if reviews, err = i.reviews.RerunHead(ctx, repo.ID, p.CheckSuite.HeadSHA, githubActor(sender), delivery); err != nil {
-			return "", err
-		}
-	}
-	msg := fmt.Sprintf("重跑 %d 个 run", len(ids))
-	if reviews > 0 {
-		msg += fmt.Sprintf("、%d 个 AI 审计请求", reviews)
-	}
-	return msg, nil
+	return fmt.Sprintf("重跑 %d 个 run", len(ids)), nil
 }
 
 // rerunFailed 处理重跑失败：GitHub 限流时返回错误，等恢复后重试事件；其他原因（例如 run 还没有结束）只记录，不重试。
@@ -82,16 +70,6 @@ func rerunFailed(err error) (string, error) {
 // external_id 指向的 run 必须属于事件的仓库 repo，否则丢弃（不让一个仓库的事件重跑另一个仓库的 run）。
 // 重跑本身失败（例如 run 还没有结束）时只记录原因，不重试事件；事件重试时按 delivery 去重，不会重复重跑。
 func (i *Ingester) handleRerequest(ctx context.Context, delivery string, repo *store.Repo, externalID, sender string) (string, error) {
-	// AI 的 Check Run（ai-task:<id>、ai-request:<id>，PLAN #30.5）
-	if i.reviews != nil {
-		at, err := ai.ResolveExternalID(externalID)
-		switch {
-		case err == nil:
-			return i.rerequestAI(ctx, delivery, repo, at, sender)
-		case !errors.Is(err, ai.ErrUnknownExternalID):
-			return dropEvent("external_id 无效：" + externalID)
-		}
-	}
 	target, err := cicheck.ParseExternalID(externalID)
 	if errors.Is(err, cicheck.ErrUnknownExternalID) {
 		return "", nil
@@ -128,16 +106,4 @@ func (i *Ingester) handleRerequest(ctx context.Context, delivery string, repo *s
 		return rerunFailed(err)
 	}
 	return fmt.Sprintf("重跑 run #%d 的 job #%d（rerun %d）", runID, target.JobID, r), nil
-}
-
-// rerequestAI 处理 AI 审计的 Check Run 上的 "Re-run"：任务的 Check Run 重跑这个任务，请求的 Check Run 重跑没有成功的任务。
-func (i *Ingester) rerequestAI(ctx context.Context, delivery string, repo *store.Repo, target ai.CheckTarget, sender string) (string, error) {
-	r, found, err := i.reviews.Rerequest(ctx, repo.ID, target, githubActor(sender), delivery)
-	if !found && err == nil {
-		return dropEvent("找不到 AI 审计")
-	}
-	if err != nil {
-		return rerunFailed(err)
-	}
-	return fmt.Sprintf("重跑 AI 审计（请求 #%d）", r.ID), nil
 }

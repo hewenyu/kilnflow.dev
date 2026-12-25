@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -156,34 +155,6 @@ jobs:
 			wantStdout: []string{"runtime go 在 .kiln/runtimes.lock 中没有平台 darwin/arm64 的条目"},
 		},
 		{
-			name: "AI 任务的工具链在 lockfile 中缺少平台",
-			files: map[string]string{
-				".kiln/workflows/ci.yml": okWorkflow, toolchain.LockPath: goLock,
-				".kiln/agent/config.yml": "version: 1\nrequirements: {tools: [go]}\nreview:\n  required_platforms:\n    - {os: macos, arch: arm64}\n",
-			},
-			wantCode:   exitError,
-			wantStdout: []string{"错误：.kiln/agent/config.yml：requirements.tools 的 go（darwin/arm64）：runtime go 在 .kiln/runtimes.lock 中没有平台 darwin/arm64 的条目"},
-			wantStderr: ".kiln/agent/config.yml 的工具链检查未通过（运行 kiln runtime lock）",
-		},
-		{
-			name: "没有 workflow 时也检查 AI 任务的工具链",
-			files: map[string]string{
-				".kiln/agent/config.yml": "version: 1\nrequirements: {tools: [go]}\nreview:\n  required_platforms:\n    - {os: macos, arch: arm64}\n",
-			},
-			wantCode:   exitError,
-			wantStdout: []string{"仓库中没有 .kiln/runtimes.lock", "没有找到 .kiln/workflows/*.yml"},
-			wantStderr: "工具链检查未通过",
-		},
-		{
-			name: "AI 任务的工具链在 lockfile 中都有",
-			files: map[string]string{
-				".kiln/workflows/ci.yml": okWorkflow, toolchain.LockPath: strings.Replace(goLock, "\"linux/arm64\"", "\"darwin/arm64\"", 1),
-				".kiln/agent/config.yml": "version: 1\nrequirements: {tools: [go]}\nreview:\n  required_platforms:\n    - {os: macos, arch: arm64}\n",
-			},
-			wantCode:   exitOK,
-			wantStdout: []string{"✓ 1 个 workflow 没有问题"},
-		},
-		{
 			name:       "lockfile 损坏",
 			files:      map[string]string{".kiln/workflows/ci.yml": goWorkflow, toolchain.LockPath: "[go\n"},
 			wantCode:   exitError,
@@ -252,8 +223,8 @@ jobs:
 		{
 			name: "required 引用的验证都存在",
 			files: map[string]string{
-				".kiln/workflows/ci.yml": okWorkflow, ".kiln/agent/config.yml": "version: 1\nagent: codex\nreview:\n  required_platforms: [{ os: macos, arch: arm64 }]\n",
-				".kiln/merge.yml": "required: [ci, ci/build, ai-review]\n",
+				".kiln/workflows/ci.yml": okWorkflow,
+				".kiln/merge.yml":        "required: [ci, ci/build]\n",
 			},
 			wantCode:   exitOK,
 			wantStdout: []string{"✓ 1 个 workflow 没有问题"},
@@ -270,7 +241,7 @@ jobs:
 				"错误：.kiln/merge.yml：required 的 ci/test：ci.yml 中没有 job test",
 				"required 的 release：.kiln/workflows/release.yml（或 .yaml）不存在",
 				"required 的 nightly：nightly.yml 不在 pull_request 时触发",
-				"required 的 ai-review：仓库没有 .kiln/agent/config.yml",
+				"required 的 ai-review：当前未启用 AI 审计",
 				"required 的 ai-review/x：ai-review 没有 job",
 			},
 			wantStderr: ".kiln/merge.yml 检查未通过",
@@ -283,34 +254,15 @@ jobs:
 			wantStdout: []string{
 				"没有找到 .kiln/workflows/*.yml",
 				"required 的 ci/test：.kiln/workflows/ci.yml（或 .yaml）不存在",
-				"required 的 ai-review：仓库没有 .kiln/agent/config.yml",
+				"required 的 ai-review：当前未启用 AI 审计",
 			},
 			wantStderr: ".kiln/merge.yml 检查未通过",
-		},
-		{
-			name: "只有 AI 审计时 required 的 ai-review 通过",
-			files: map[string]string{
-				".kiln/agent/config.yml": "version: 1\nagent: codex\nreview:\n  required_platforms: [{ os: macos, arch: arm64 }]\n",
-				".kiln/merge.yml":        "required: [ai-review]\n",
-			},
-			wantCode:   exitOK,
-			wantStdout: []string{"没有找到 .kiln/workflows/*.yml"},
 		},
 		{
 			name:       "ai-review.yml 是保留的文件名",
 			files:      map[string]string{".kiln/workflows/ai-review.yml": okWorkflow},
 			wantCode:   exitError,
 			wantStdout: []string{"保留给 Kiln 的 AI 审计"},
-		},
-		{
-			name: "required 的 ai-review 没有开启 PR 审计",
-			files: map[string]string{
-				".kiln/workflows/ci.yml": okWorkflow,
-				".kiln/agent/config.yml": "version: 1\nagent: codex\nreview:\n  required_platforms: [{ os: macos, arch: arm64 }]\n  triggers: { pull_request: false }\n", ".kiln/merge.yml": "required: [ai-review]\n",
-			},
-			wantCode:   exitError,
-			wantStdout: []string{"required 的 ai-review：.kiln/agent/config.yml 没有开启 PR 审计"},
-			wantStderr: ".kiln/merge.yml 检查未通过",
 		},
 		{
 			name:       "指定文件时不检查合并配置",
@@ -455,13 +407,7 @@ func TestRuntimeLock(t *testing.T) {
 			name:       "没有 job 使用 runtime",
 			files:      map[string]string{".kiln/workflows/ci.yml": okWorkflow},
 			wantCode:   exitOK,
-			wantStdout: "workflow 中没有 job 使用 runtimes，.kiln/agent/config.yml 也没有 requirements.tools，不需要 lockfile",
-		},
-		{
-			name:       "AI 配置无效",
-			files:      map[string]string{".kiln/workflows/ci.yml": okWorkflow, ".kiln/agent/config.yml": "version: 1\nrequirements: {tools: [ruby]}\n"},
-			wantCode:   exitError,
-			wantStderr: `requirements.tools 中的 "ruby" 不是内置 runtime`,
+			wantStdout: "workflow 中没有 job 使用 runtimes，不需要 lockfile",
 		},
 		{
 			name:       "没有 workflow",
@@ -527,42 +473,5 @@ func TestRuntimeUsage(t *testing.T) {
 		if got.code != exitUsage || !strings.Contains(got.stderr, "用法：kiln runtime lock") {
 			t.Errorf("%v：退出码 = %d，stderr = %q；期望用法错误", args, got.code, got.stderr)
 		}
-	}
-}
-
-// lockPlatforms：workflow 的 runtimes 与 AI 任务的工具链（requirements.tools，PLAN #33.12）合并为 lockfile 要锁定的平台；
-// 只有 AI 配置的仓库同样需要 lockfile，同一个 runtime 的平台取并集、排序、去重。
-func TestLockPlatforms(t *testing.T) {
-	aiConfig := "version: 1\nrequirements: {tools: [go, node]}\nreview:\n  required_platforms:\n    - {os: macos, arch: arm64}\n"
-	tests := []struct {
-		name  string
-		files map[string]string
-		want  map[string][]string
-	}{
-		{name: "只有 AI 配置", files: map[string]string{".kiln/agent/config.yml": aiConfig}, want: map[string][]string{"go": {"darwin/arm64"}, "node": {"darwin/arm64"}}},
-		{name: "只有 workflow", files: map[string]string{".kiln/workflows/ci.yml": goWorkflow}, want: map[string][]string{"go": {"linux/arm64"}}},
-		{
-			name:  "CI 与 AI 合并",
-			files: map[string]string{".kiln/workflows/ci.yml": goWorkflow, ".kiln/agent/config.yml": aiConfig},
-			want:  map[string][]string{"go": {"darwin/arm64", "linux/arm64"}, "node": {"darwin/arm64"}},
-		},
-		{
-			name:  "同一平台去重",
-			files: map[string]string{".kiln/workflows/ci.yml": strings.Replace(goWorkflow, "linux/arm64", "darwin/arm64", 1), ".kiln/agent/config.yml": aiConfig},
-			want:  map[string][]string{"go": {"darwin/arm64"}, "node": {"darwin/arm64"}},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			root := localRepo(t, tt.files)
-			plans, diags := localPlans(root, workflowFiles(root, nil), nil, false)
-			if diags.HasErrors() {
-				t.Fatalf("workflow 有错误：%v", diags)
-			}
-			got, err := lockPlatforms(root, plans)
-			if err != nil || !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("lockPlatforms = %v, %v，期望 %v", got, err, tt.want)
-			}
-		})
 	}
 }

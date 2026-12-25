@@ -1,6 +1,7 @@
 package fakegithub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -415,4 +416,38 @@ func (s *Server) removeLabel(w http.ResponseWriter, r *http.Request) {
 	}
 	*labels = slices.Delete(*labels, i, i+1)
 	writeJSON(w, http.StatusOK, []any{})
+}
+
+func (s *Server) listPulls(w http.ResponseWriter, r *http.Request) {
+	rp := s.repo(w, r)
+	if rp == nil {
+		return
+	}
+	q := r.URL.Query()
+	state := cmp.Or(q.Get("state"), "open")
+	head := q.Get("head")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var list []*Pull
+	prefix := strings.ToLower(rp.FullName()) + "#"
+	for k, p := range s.pulls {
+		if !strings.HasPrefix(k, prefix) || (state != "all" && p.State != state) {
+			continue
+		}
+		if head != "" && !strings.EqualFold(head, rp.Owner+":"+p.HeadRef) {
+			continue
+		}
+		list = append(list, p)
+	}
+	slices.SortFunc(list, func(a, b *Pull) int { return cmp.Compare(b.Number, a.Number) })
+	if q.Get("direction") == "asc" {
+		slices.Reverse(list)
+	}
+	out := []any{}
+	if firstPage(r) {
+		for _, p := range list {
+			out = append(out, s.pullJSON(rp, p))
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }

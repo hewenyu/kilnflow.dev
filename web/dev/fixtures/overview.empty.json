@@ -1,113 +1,104 @@
 {
- "Page": "overview",
- "Title": {
-  "id": "nav.overview"
- },
- "Nav": "overview",
- "Status": 200,
- "Session": {
-  "Login": "admin",
-  "Admin": true,
-  "ViaToken": true,
-  "Bound": false
- },
- "CSRF": "preview",
- "OAuth": true,
- "Active": 0,
- "Flash": "",
- "Data": {
-  "Me": "",
-  "Running": null,
-  "Queued": null,
-  "Failures": null,
-  "Mine": null,
-  "Stats": {
-   "Total": 0,
-   "Succeeded": 0,
-   "Failed": 0,
-   "Cancelled": 0,
-   "Active": 0,
-   "Rate": ""
+  "Page": "overview",
+  "Title": {
+    "id": "nav.overview"
   },
-  "Runners": null,
-  "RunnerCounts": {
-   "Total": 0,
-   "Online": 0,
-   "Accepting": 0,
-   "Paused": 0,
-   "Offline": 0,
-   "Revoked": 0,
-   "Jobs": 0
+  "Nav": "overview",
+  "Status": 200,
+  "Session": {
+    "Login": "admin",
+    "Admin": true,
+    "ViaToken": true,
+    "Bound": false
   },
-  "AIRunnerCounts": {
-   "Total": 0,
-   "Online": 0,
-   "Accepting": 0,
-   "Paused": 0,
-   "Offline": 0,
-   "Revoked": 0,
-   "Tasks": 0
-  },
-  "MoreRunners": 0,
-  "Setup": [
-   {
-    "Key": "repos",
-    "Title": {
-     "id": "overview.setupReposTitle"
+  "CSRF": "preview",
+  "OAuth": true,
+  "Active": 0,
+  "Flash": "",
+  "Data": {
+    "Me": "",
+    "Running": null,
+    "Queued": null,
+    "Failures": null,
+    "Mine": null,
+    "Stats": {
+      "Total": 0,
+      "Succeeded": 0,
+      "Failed": 0,
+      "Cancelled": 0,
+      "Active": 0,
+      "Rate": ""
     },
-    "Text": {
-     "id": "overview.setupReposText"
+    "Runners": null,
+    "RunnerCounts": {
+      "Total": 0,
+      "Online": 0,
+      "Accepting": 0,
+      "Paused": 0,
+      "Offline": 0,
+      "Revoked": 0,
+      "Jobs": 0
     },
-    "URL": "/settings/repos",
-    "Action": {
-     "id": "overview.setupReposAction"
-    },
-    "Done": false
-   },
-   {
-    "Key": "runner",
-    "Title": {
-     "id": "overview.setupRunnerTitle"
-    },
-    "Text": {
-     "id": "overview.setupRunnerText"
-    },
-    "URL": "/runners/new",
-    "Action": {
-     "id": "overview.setupRunnerAction"
-    },
-    "Done": false
-   },
-   {
-    "Key": "bind",
-    "Title": {
-     "id": "overview.setupBindTitle"
-    },
-    "Text": {
-     "id": "overview.setupBindText"
-    },
-    "URL": "/settings/account",
-    "Action": {
-     "id": "overview.setupBindAction"
-    },
-    "Done": false
-   },
-   {
-    "Key": "token",
-    "Title": {
-     "id": "overview.setupTokenTitle"
-    },
-    "Text": {
-     "id": "overview.setupTokenText"
-    },
-    "URL": "/settings/account",
-    "Action": {
-     "id": "overview.setupTokenAction"
-    },
-    "Done": false
-   }
-  ],
-  "SetupDone": 0,
-  "MineURL": ""
- }
+    "MoreRunners": 0,
+    "Setup": [
+      {
+        "Key": "repos",
+        "Title": {
+          "id": "overview.setupReposTitle"
+        },
+        "Text": {
+          "id": "overview.setupReposText"
+        },
+        "URL": "/settings/repos",
+        "Action": {
+          "id": "overview.setupReposAction"
+        },
+        "Done": false
+      },
+      {
+        "Key": "runner",
+        "Title": {
+          "id": "overview.setupRunnerTitle"
+        },
+        "Text": {
+          "id": "overview.setupRunnerText"
+        },
+        "URL": "/runners/new",
+        "Action": {
+          "id": "overview.setupRunnerAction"
+        },
+        "Done": false
+      },
+      {
+        "Key": "bind",
+        "Title": {
+          "id": "overview.setupBindTitle"
+        },
+        "Text": {
+          "id": "overview.setupBindText"
+        },
+        "URL": "/settings/account",
+        "Action": {
+          "id": "overview.setupBindAction"
+        },
+        "Done": false
+      },
+      {
+        "Key": "token",
+        "Title": {
+          "id": "overview.setupTokenTitle"
+        },
+        "Text": {
+          "id": "overview.setupTokenText"
+        },
+        "URL": "/settings/account",
+        "Action": {
+          "id": "overview.setupTokenAction"
+        },
+        "Done": false
+      }
+    ],
+    "SetupDone": 0,
+    "MineURL": ""
+  }
 }

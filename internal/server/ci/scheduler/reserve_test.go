@@ -365,22 +365,21 @@ func TestLedgerWithManagedAttempt(t *testing.T) {
 	}
 }
 
-// TestAIRunnerNotCandidate：AI 执行节点（没有 ci_runners 行）不会出现在 CI 调度的快照中，也不出现在等待原因中（I8）。
-func TestAIRunnerNotCandidate(t *testing.T) {
+// TestRunnerWithoutCIRowNotCandidate：没有 ci_runners 行的 Runner 不会出现在 CI 调度的快照中，也不出现在等待原因中。
+func TestRunnerWithoutCIRowNotCandidate(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	var ai int64
-	if err := h.db.QueryRow(h.ctx, `INSERT INTO runners (name, public_key, kind, last_seen_at) VALUES ('ai-1', '\x00', 'ai', now()) RETURNING id`).Scan(&ai); err != nil {
+	var other int64
+	if err := h.db.QueryRow(h.ctx, `INSERT INTO runners (name, public_key, kind, last_seen_at) VALUES ('orphan-1', '\x00', 'ci', now()) RETURNING id`).Scan(&other); err != nil {
 		t.Fatal(err)
 	}
-	h.exec(`INSERT INTO ai_runners (runner_id, role, platform) VALUES ($1, 'review', 'linux/arm64')`, ai)
 	native := h.addNative()
 	if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
 		natives, err := loadNatives(h.ctx, tx, nil)
 		if err != nil {
 			return err
 		}
-		if _, ok := natives[ai]; ok || len(natives) != 1 || natives[native.Runner.ID] == nil {
+		if _, ok := natives[other]; ok || len(natives) != 1 || natives[native.Runner.ID] == nil {
 			t.Errorf("快照 = %v，只应有 CI Runner %d", natives, native.Runner.ID)
 		}
 		return nil
@@ -389,8 +388,8 @@ func TestAIRunnerNotCandidate(t *testing.T) {
 	}
 	big := h.pendingJob(func(j *jobRow) { j.spec.CPU = 64 })
 	h.acquireNative(native, 1)
-	if s := h.job(big); s.State != store.JobPending || strings.Contains(s.SkipReason, "ai-1") {
-		t.Fatalf("等待原因不应提到 AI 执行节点：%+v", s)
+	if s := h.job(big); s.State != store.JobPending || strings.Contains(s.SkipReason, "orphan-1") {
+		t.Fatalf("等待原因不应提到缺少 ci_runners 行的 Runner：%+v", s)
 	}
 }
 

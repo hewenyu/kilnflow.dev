@@ -19,7 +19,7 @@
 ### 1.1 App 权限与事件过滤
 
 * **权限**：Contents RW、Checks RW、Issues RW、Metadata R、Pull requests RW；安装范围 `Only on this account`。使用 Rulesets 保护 tag 的仓库须将 App 加入 bypass 列表。
-* **Token 分级**：App JWT（9 分钟缓存）→ Installation token（按 installation 缓存，过期前 5 分钟刷新）；CI 与 AI 执行节点所需的 git token 全部由 Server **按操作单独签发、单仓库窄权限、用后吊销**（见 [04 [K-CI-EXEC]](04-ci-exec.md)、[08 [K-ORCA]](08-orca.md)）。
+* **Token 分级**：App JWT（9 分钟缓存）→ Installation token（按 installation 缓存，过期前 5 分钟刷新）；CI Runner 所需的 git token 由 Server **按操作单独签发、单仓库窄权限、用后吊销**（见 [04 [K-CI-EXEC]](04-ci-exec.md)）。
 * **Ingest 流水线**：HMAC 验签 → `events` 按 `delivery_id` 去重 → 202 立即响应 → 后台异步三道过滤（账号白名单 + 授权仓库定向校验 + 本 App 推送的 tag 仅更新 `ref_heads`；本 App 分支 push 与 PR 事件照常处理）。
 * **过时事件判定**：按 `events.received_at` 顺序判定；已有同一 PR 状态变化或同一 ref 更新 `after` 的较新事件时，旧事件按过时忽略；连续未规划成功的分支 push 向前合并 `before` 范围用于 `paths` 匹配（最多回溯 100 条）。
 * **对账（C12）**：默认不做周期对账；支持显式补对账（Dashboard / `kiln repo reconcile`），首次对账只记基线不触发构建（防误发布历史 tag）；可选开启周期对账（须同时设 `KILN_RECONCILE_INTERVAL` 与 `KILN_RECONCILE_REPOS`，限流剩余低于 20% 自动跳过）。

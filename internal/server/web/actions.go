@@ -56,22 +56,6 @@ func (d *Dashboard) postRerunJob(w http.ResponseWriter, r *http.Request, se *ses
 	d.flashMsg(w, r, fmt.Sprintf("%s?rerun=%d", runURL(runID), n), message(msgRunRerunCreated, intArg(argN, int64(n))))
 }
 
-// formKindAIDev 是注册表单中"AI 开发节点"的取值（AI 执行节点，角色为开发）。
-const formKindAIDev = "ai-dev"
-
-// runnerKindRole 把注册表单的 Runner 类型换成 Runner 的类型和角色：空和 ci 是 CI Runner，ai 是 AI 审计，ai-dev 是 AI 开发。
-func runnerKindRole(v string) (kind, role string, ok bool) {
-	switch v {
-	case "", store.RunnerKindCI:
-		return store.RunnerKindCI, "", true
-	case store.RunnerKindAI:
-		return store.RunnerKindAI, store.RunnerRoleReview, true
-	case formKindAIDev:
-		return store.RunnerKindAI, store.RunnerRoleDevelopment, true
-	}
-	return "", "", false
-}
-
 // postRunnerToken 生成 Runner 的一次性注册令牌，重定向到一次性展示页（POST → 重定向）：令牌不出现在地址中，
 // 刷新展示页不会重新提交表单、生成新令牌。同一个表单（请求 ID）重复提交只生成一个令牌。
 func (d *Dashboard) postRunnerToken(w http.ResponseWriter, r *http.Request, se *session) {
@@ -79,13 +63,6 @@ func (d *Dashboard) postRunnerToken(w http.ResponseWriter, r *http.Request, se *
 	f := newForm()
 	pool, name := strings.TrimSpace(r.PostFormValue("pool")), strings.TrimSpace(r.PostFormValue("name"))
 	f.Values["pool"], f.Values["name"] = pool, name
-	// Runner 类型：ci（kiln-runner，默认）、ai（kiln-orca 审计）或 ai-dev（kiln-orca 开发，PLAN #26.7、PLAN #33）
-	formKind := strings.TrimSpace(r.PostFormValue("kind"))
-	f.Values["kind"] = formKind
-	kind, role, ok := runnerKindRole(formKind)
-	if !ok {
-		f.failText("kind", message(msgRunnerNewErrKind))
-	}
 	if pool != "" && !enrollNamePattern.MatchString(pool) {
 		f.failText("pool", message(msgRunnerNewErrPool))
 	}
@@ -98,28 +75,23 @@ func (d *Dashboard) postRunnerToken(w http.ResponseWriter, r *http.Request, se *
 	}
 	if !f.Failed() {
 		err := d.reveals.ensure(id, se.Login, func() (*enrollReveal, error) {
-			// 生成一旦开始就做完，不随请求取消：否则令牌已经写入数据库、请求却被取消，
-			// 结果没有保存下来，用同一个表单重试会再生成一个有效的令牌。
 			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), enrollCreateTimeout)
 			defer cancel()
-			tok, exp, err := d.admin.CreateEnrollToken(cctx, pool, kind, role, 0, se.Login) // ttl 为 0：默认有效期 1 小时
+			tok, exp, err := d.admin.CreateEnrollToken(cctx, pool, 0, se.Login)
 			if err != nil {
 				return nil, err
 			}
-			// 令牌已经生成：之后不再有会失败的步骤，结果一定保存（展示页按哈希查询令牌的状态）
-			v := &enrollReveal{tokenHash: auth.HashEnrollToken(tok), token: tok, pool: pool, kind: kind, role: role, name: name, created: time.Now(), expires: exp}
+			v := &enrollReveal{tokenHash: auth.HashEnrollToken(tok), token: tok, pool: pool, name: name, created: time.Now(), expires: exp}
 			if v.pool == "" {
 				v.pool = store.DefaultPool
 			}
 			return v, nil
 		})
 		if err == nil {
-			// 第一次提交生成令牌；重复提交（包括并发的）回到同一个令牌，不再生成
 			w.Header().Set("Cache-Control", "no-store")
 			d.redirect(w, r, "/runners/enroll/"+id)
 			return
 		}
-		// 表单上方的标题已经说明"没有生成令牌"：这里只给原因（内部错误是错误编号）
 		f.failText(formGeneral, d.failureText(r, err))
 	}
 	p, err := d.newRunnerPage(ctx, f)
@@ -140,7 +112,7 @@ func (d *Dashboard) postRunnerOp(w http.ResponseWriter, r *http.Request, se *ses
 		return
 	}
 	back := runnersURL(r.PostFormValue("state"), r.PostFormValue("pool"))
-	v, err := d.runnerTarget(ctx, name)
+	v, err := d.runnerByName(ctx, name)
 	if err != nil {
 		d.serverError(w, r, err)
 		return
@@ -148,9 +120,6 @@ func (d *Dashboard) postRunnerOp(w http.ResponseWriter, r *http.Request, se *ses
 	if v == nil {
 		d.flashMsg(w, r, back, message(msgRunnerOpNotFound, strArg(argName, name)))
 		return
-	}
-	if v.AI {
-		back = aiRunnersPath
 	}
 	switch {
 	case op == runnerOpDelete && !v.Revoked:
@@ -176,8 +145,8 @@ func (d *Dashboard) postRunnerOp(w http.ResponseWriter, r *http.Request, se *ses
 }
 
 // runnerOpResult 返回操作成功后的提示；v 是操作前的 Runner，lease 是租约有效期，poll 是一轮领取的最长时间。
-func runnerOpResult(v *opTarget, op string, lease, poll time.Duration) uiText {
-	n, name := int64(v.Running), strArg(argName, v.Name)
+func runnerOpResult(v *runnerView, op string, lease, poll time.Duration) uiText {
+	n, name := int64(len(v.Jobs)), strArg(argName, v.Name)
 	switch op {
 	case runnerOpDrain:
 		if n > 0 {
@@ -192,12 +161,8 @@ func runnerOpResult(v *opTarget, op string, lease, poll time.Duration) uiText {
 	case runnerOpDelete:
 		return message(msgRunnerOpDeleted, name)
 	}
-	switch {
-	case n == 0:
+	if n == 0 {
 		return message(msgRunnerOpRevoked, name)
-	case v.AI:
-		// AI 任务领取后不自动重试（PLAN #33.6）
-		return message(msgRunnerOpRevokedBusyAI, name, intArg(argCount, n), intArg(argLease, seconds(lease)))
 	}
 	return message(msgRunnerOpRevokedBusy, name, intArg(argCount, n), intArg(argLease, seconds(lease)))
 }

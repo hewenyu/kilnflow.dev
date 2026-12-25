@@ -503,6 +503,23 @@ func (d *Dashboard) getLog(w http.ResponseWriter, r *http.Request, _ *session) {
 	writeLogChunk(w, r, d, l)
 }
 
+func writeLogChunk(w http.ResponseWriter, r *http.Request, d *Dashboard, l *admin.LogChunk) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("X-Next-Offset", strconv.FormatInt(l.Next, 10))
+	h.Set("X-Finished", strconv.FormatBool(l.Finished))
+	h.Set("X-Job-State", l.State)
+	h.Set("X-Job-Terminal", strconv.FormatBool(l.Terminal))
+	h.Set("X-Attempt", strconv.FormatInt(l.Attempt, 10))
+	h.Set("X-Current-Attempt", strconv.FormatInt(l.CurrentAttempt, 10))
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	//nolint:gosec // 以 text/plain + nosniff 返回，浏览器不会当作 HTML 解析
+	if _, err := w.Write(l.Data); err != nil {
+		d.log.Debug("发送日志", "path", r.URL.Path, "err", err)
+	}
+}
+
 // parseOptionalInt 解析可选的整数参数（空字符串为 0）。
 func parseOptionalInt(v string) (int64, error) {
 	if v == "" {

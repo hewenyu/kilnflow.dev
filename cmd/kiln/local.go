@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/hewenyu/kilnflow.dev/internal/agentcfg"
 	"github.com/hewenyu/kilnflow.dev/internal/mergecfg"
 	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
@@ -110,18 +108,13 @@ func (a *app) lint(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	toolsErr, err := a.lintAgentTools(root, len(args) == 0)
-	if err != nil {
-		return err
-	}
 	files := workflowFiles(root, args)
 	if len(files) == 0 {
 		fmt.Fprintln(a.stdout, "没有找到 "+workflow.Dir+"/*.yml")
 		if mergeCfg != nil && mergeErr == nil {
-			// 没有 workflow 时 required 引用的 workflow 都不存在，ai-review 仍要求有 AI 审计配置
 			mergeErr = a.lintRequired(root, mergeCfg, nil)
 		}
-		return errors.Join(mergeErr, toolsErr)
+		return mergeErr
 	}
 	lock, err := readLock(root)
 	if err != nil {
@@ -143,10 +136,10 @@ func (a *app) lint(ctx context.Context, args []string) error {
 		mergeErr = a.lintRequired(root, mergeCfg, plans)
 	}
 	if diags.HasErrors() {
-		return errors.Join(errors.New("workflow 检查未通过"), toolsErr)
+		return errors.New("workflow 检查未通过")
 	}
-	if err := errors.Join(mergeErr, toolsErr); err != nil {
-		return err
+	if mergeErr != nil {
+		return mergeErr
 	}
 	fmt.Fprintf(a.stdout, "✓ %d 个 workflow 没有问题\n", len(files))
 	return nil
@@ -172,9 +165,8 @@ func (a *app) lintMergeConfig(root string, all bool) (cfg *mergecfg.Config, chec
 	return cfg, nil, nil
 }
 
-// lintRequired 检查 required 引用的验证在仓库中存在（PLAN #28.3）：workflow 文件和其中的 job，ai-review 要求有
-// AI 审计配置。写错的名字在合并时会让每个 PR 都被移出队列，这里提前报告。
-func (a *app) lintRequired(root string, cfg *mergecfg.Config, plans []*workflow.Plan) error {
+// lintRequired 检查 required 引用的验证在仓库中存在（PLAN #28.3）：workflow 文件和其中的 job，ai-review 要求已启用 AI 审计。
+func (a *app) lintRequired(_ string, cfg *mergecfg.Config, plans []*workflow.Plan) error {
 	wfs := map[string]*workflow.Workflow{}
 	for _, p := range plans {
 		wfs[workflow.BaseName(filepath.Base(p.Workflow.File))] = p.Workflow // File 是相对仓库根目录的路径
@@ -184,7 +176,7 @@ func (a *app) lintRequired(root string, cfg *mergecfg.Config, plans []*workflow.
 		var why string
 		switch w := wfs[r.Workflow]; {
 		case r.Workflow == mergecfg.AIReview:
-			why = aiReviewRequiredProblem(root, r)
+			why = aiReviewRequiredProblem(r)
 		case w == nil:
 			why = fmt.Sprintf("%s/%s.yml（或 .yaml）不存在", workflow.Dir, r.Workflow)
 		case w.On.PullRequest == nil:
@@ -222,23 +214,11 @@ func (a *app) lintRequired(root string, cfg *mergecfg.Config, plans []*workflow.
 	return nil
 }
 
-// aiReviewRequiredProblem 检查 required 中的 ai-review：不能带 job，仓库要有 AI 审计配置并在 PR 时审计。
-func aiReviewRequiredProblem(root string, r mergecfg.Requirement) string {
+func aiReviewRequiredProblem(r mergecfg.Requirement) string {
 	if r.Job != "" {
 		return "ai-review 没有 job，只能写 ai-review"
 	}
-	b, err := os.ReadFile(filepath.Join(root, agentcfg.ConfigPath))
-	if err != nil {
-		return "仓库没有 " + agentcfg.ConfigPath + "（没有开启 AI 审计）"
-	}
-	c, err := agentcfg.Parse(b)
-	switch {
-	case err != nil:
-		return agentcfg.ConfigPath + " 无效：" + err.Error()
-	case !c.PullRequestTrigger():
-		return agentcfg.ConfigPath + " 没有开启 PR 审计（review.triggers.pull_request），PR 不会有审计 run"
-	}
-	return ""
+	return "当前未启用 AI 审计"
 }
 
 // runtime 处理 runtime 子命令：目前只有 lock。
@@ -267,12 +247,9 @@ func (a *app) runtimeLock(ctx context.Context) error {
 		}
 		return errors.New("workflow 有错误，先修复（kiln lint）")
 	}
-	platforms, err := lockPlatforms(root, plans)
-	if err != nil {
-		return err
-	}
+	platforms := workflow.RuntimePlatforms(plans)
 	if len(platforms) == 0 {
-		fmt.Fprintln(a.stdout, "workflow 中没有 job 使用 runtimes，"+agentcfg.ConfigPath+" 也没有 requirements.tools，不需要 lockfile")
+		fmt.Fprintln(a.stdout, "workflow 中没有 job 使用 runtimes，不需要 lockfile")
 		return nil
 	}
 	progress := func(format string, args ...any) { fmt.Fprintf(a.stderr, format+"\n", args...) }
@@ -289,67 +266,6 @@ func (a *app) runtimeLock(ctx context.Context) error {
 	}
 	fmt.Fprintln(a.stdout, "已写入", toolchain.LockPath)
 	return nil
-}
-
-// lockPlatforms 返回 lockfile 要锁定的 runtime 和平台：workflow 的 runtimes 与 AI 任务的工具链（.kiln/agent/config.yml 的
-// requirements.tools，PLAN #33.12）共用这份 lockfile，同一个 runtime 的平台取并集（排序、去重）。
-func lockPlatforms(root string, plans []*workflow.Plan) (map[string][]string, error) {
-	platforms := workflow.RuntimePlatforms(plans)
-	tools, err := agentToolPlatforms(root)
-	if err != nil {
-		return nil, err
-	}
-	for name, plats := range tools {
-		platforms[name] = slices.Compact(slices.Sorted(slices.Values(append(platforms[name], plats...))))
-	}
-	return platforms, nil
-}
-
-// agentToolPlatforms 返回 AI 任务的工具链需要锁定的平台（.kiln/agent/config.yml 的 requirements.tools，见
-// agentcfg.Config.ToolPlatforms）；没有这个文件时为 nil，文件无效时返回错误。
-func agentToolPlatforms(root string) (map[string][]string, error) {
-	b, err := os.ReadFile(filepath.Join(root, agentcfg.ConfigPath))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	c, err := agentcfg.Parse(b)
-	if err != nil {
-		return nil, err
-	}
-	return c.ToolPlatforms(), nil
-}
-
-// lintAgentTools 检查 AI 任务的工具链（只在检查整个仓库时检查，all）在 lockfile 中都有各平台的条目：缺少时 Server
-// 规划的任务以配置错误失败。问题输出到 stdout 并返回 check 非空；读取失败时返回 err。.kiln/agent/config.yml 不存在或无效
-// 时不在这里报告（无效由 Server 规划时说明）。
-func (a *app) lintAgentTools(root string, all bool) (check, err error) {
-	if !all {
-		return nil, nil
-	}
-	tools, cfgErr := agentToolPlatforms(root)
-	if cfgErr != nil || len(tools) == 0 {
-		return nil, nil //nolint:nilerr // 配置本身的错误不在这里报告
-	}
-	lock, err := readLock(root)
-	if err != nil {
-		return nil, fmt.Errorf("%s：%w", toolchain.LockPath, err)
-	}
-	bad := false
-	for _, name := range slices.Sorted(maps.Keys(tools)) {
-		for _, plat := range tools[name] {
-			if _, err := toolchain.ResolveRefs(lock, []string{name}, plat); err != nil {
-				bad = true
-				fmt.Fprintf(a.stdout, "错误：%s：requirements.tools 的 %s（%s）：%v\n", agentcfg.ConfigPath, name, plat, err)
-			}
-		}
-	}
-	if bad {
-		return errors.New(agentcfg.ConfigPath + " 的工具链检查未通过（运行 kiln runtime lock）"), nil
-	}
-	return nil, nil
 }
 
 // lintContexts 返回 lint 时用来展开 workflow 的几种典型事件：推送分支、推送 tag、PR。

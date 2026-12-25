@@ -195,34 +195,6 @@ func (f *fakeAdmin) RerunJob(_ context.Context, r *connect.Request[apiv1.RerunJo
 	return handle[apiv1.RerunJobResponse](f, "RerunJob", r)
 }
 
-func (f *fakeAdmin) TriggerAIReview(_ context.Context, r *connect.Request[apiv1.TriggerAIReviewRequest]) (*connect.Response[apiv1.TriggerAIReviewResponse], error) {
-	return handle[apiv1.TriggerAIReviewResponse](f, "TriggerAIReview", r)
-}
-
-func (f *fakeAdmin) ListAIRequests(_ context.Context, r *connect.Request[apiv1.ListAIRequestsRequest]) (*connect.Response[apiv1.ListAIRequestsResponse], error) {
-	return handle[apiv1.ListAIRequestsResponse](f, "ListAIRequests", r)
-}
-
-func (f *fakeAdmin) GetAIRequest(_ context.Context, r *connect.Request[apiv1.GetAIRequestRequest]) (*connect.Response[apiv1.GetAIRequestResponse], error) {
-	return handle[apiv1.GetAIRequestResponse](f, "GetAIRequest", r)
-}
-
-func (f *fakeAdmin) CancelAIRequest(_ context.Context, r *connect.Request[apiv1.CancelAIRequestRequest]) (*connect.Response[apiv1.CancelAIRequestResponse], error) {
-	return handle[apiv1.CancelAIRequestResponse](f, "CancelAIRequest", r)
-}
-
-func (f *fakeAdmin) RerunAIRequest(_ context.Context, r *connect.Request[apiv1.RerunAIRequestRequest]) (*connect.Response[apiv1.RerunAIRequestResponse], error) {
-	return handle[apiv1.RerunAIRequestResponse](f, "RerunAIRequest", r)
-}
-
-func (f *fakeAdmin) GetAITaskLog(_ context.Context, r *connect.Request[apiv1.GetAITaskLogRequest]) (*connect.Response[apiv1.GetAITaskLogResponse], error) {
-	return handle[apiv1.GetAITaskLogResponse](f, "GetAITaskLog", r)
-}
-
-func (f *fakeAdmin) ListAIRunners(_ context.Context, r *connect.Request[apiv1.ListAIRunnersRequest]) (*connect.Response[apiv1.ListAIRunnersResponse], error) {
-	return handle[apiv1.ListAIRunnersResponse](f, "ListAIRunners", r)
-}
-
 func (f *fakeAdmin) Dispatch(_ context.Context, r *connect.Request[apiv1.DispatchRequest]) (*connect.Response[apiv1.DispatchResponse], error) {
 	return handle[apiv1.DispatchResponse](f, "Dispatch", r)
 }
@@ -607,26 +579,6 @@ func (f *fakeAdmin) CancelRunnerUpgrade(_ context.Context, r *connect.Request[ap
 
 func (f *fakeAdmin) CheckRunnerUpgrade(_ context.Context, r *connect.Request[apiv1.CheckRunnerUpgradeRequest]) (*connect.Response[apiv1.CheckRunnerUpgradeResponse], error) {
 	return handle[apiv1.CheckRunnerUpgradeResponse](f, "CheckRunnerUpgrade", r)
-}
-
-func (f *fakeAdmin) SyncAIDev(_ context.Context, r *connect.Request[apiv1.SyncAIDevRequest]) (*connect.Response[apiv1.SyncAIDevResponse], error) {
-	return handle[apiv1.SyncAIDevResponse](f, "SyncAIDev", r)
-}
-
-func (f *fakeAdmin) PauseAIDev(_ context.Context, r *connect.Request[apiv1.PauseAIDevRequest]) (*connect.Response[apiv1.PauseAIDevResponse], error) {
-	return handle[apiv1.PauseAIDevResponse](f, "PauseAIDev", r)
-}
-
-func (f *fakeAdmin) ListWorkItems(_ context.Context, r *connect.Request[apiv1.ListWorkItemsRequest]) (*connect.Response[apiv1.ListWorkItemsResponse], error) {
-	return handle[apiv1.ListWorkItemsResponse](f, "ListWorkItems", r)
-}
-
-func (f *fakeAdmin) StopWorkItem(_ context.Context, r *connect.Request[apiv1.StopWorkItemRequest]) (*connect.Response[apiv1.StopWorkItemResponse], error) {
-	return handle[apiv1.StopWorkItemResponse](f, "StopWorkItem", r)
-}
-
-func (f *fakeAdmin) RetryWorkItem(_ context.Context, r *connect.Request[apiv1.RetryWorkItemRequest]) (*connect.Response[apiv1.RetryWorkItemResponse], error) {
-	return handle[apiv1.RetryWorkItemResponse](f, "RetryWorkItem", r)
 }
 
 // CLI 的重定向策略：admin token 只发给配置的 Server；https 不降级到 http。

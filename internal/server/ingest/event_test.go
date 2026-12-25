@@ -38,12 +38,6 @@ func TestRepoNeedOf(t *testing.T) {
 		{"仓库编辑", "repository", "edited", eventHead{}, needNone},
 		{"修改仓库的默认分支", "repository", "edited", eventHead{Changes: eventChanges{DefaultBranch: &base}}, needKnown},
 		{"其他事件", "issues", "assigned", eventHead{}, needNone},
-		{"新建 Issue（可能已带 kiln:ready）", "issues", "opened", eventHead{}, needKnown},
-		{"Issue 加标签（AI 开发）", "issues", "labeled", eventHead{}, needKnown},
-		{"Issue 去掉标签", "issues", "unlabeled", eventHead{}, needKnown},
-		{"Issue 编辑", "issues", "edited", eventHead{}, needKnown},
-		{"Issue 关闭", "issues", "closed", eventHead{}, needKnown},
-		{"Issue 重新打开", "issues", "reopened", eventHead{}, needKnown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,7 +68,6 @@ func TestProcessEventIgnored(t *testing.T) {
 		{"PR 指定 reviewer", "pull_request", h.prPayload(h.demo, "review_requested", 1, "feature", sha, "main"), ""},
 		{"PR 加标签（仓库不在 Kiln 中）", "pull_request", h.prPayload(h.demo, "labeled", 1, "feature", sha, "main"), "仓库不在 Kiln 中，忽略"},
 		{"其他事件", "issues", map[string]any{"action": "assigned", "installation": inst, "repository": repoJSON}, ""},
-		{"Issue 加标签（仓库不在 Kiln 中）", "issues", map[string]any{"action": "labeled", "installation": inst, "repository": repoJSON}, "仓库不在 Kiln 中，忽略"},
 		{"没有 installation", "push", map[string]any{"ref": "refs/heads/main", "after": sha, "repository": repoJSON}, "没有 installation，忽略"},
 		{"没有仓库", "push", map[string]any{"ref": "refs/heads/main", "after": sha, "installation": inst}, "没有仓库，忽略"},
 		{"删除分支（仓库不在 Kiln 中）", "push", h.deletePayload(h.demo, "refs/heads/old", sha), "仓库不在 Kiln 中，忽略"},

@@ -281,15 +281,11 @@ func TestPageRun_MergeQueue(t *testing.T) {
 	}
 }
 
-// addAutoTag 直接写入一条自动打 tag 记录；workItem 为 0 表示没有认定的 AI 开发工作项。
-func (e *webEnv) addAutoTag(repoID int64, sha string, pr int, state, tag, reason string, workItem int64, bot bool) {
+// addAutoTag 直接写入一条自动打 tag 记录。
+func (e *webEnv) addAutoTag(repoID int64, sha string, pr int, state, tag, reason string, bot bool) {
 	e.t.Helper()
-	var item *int64
-	if workItem > 0 {
-		item = &workItem
-	}
-	e.exec(`INSERT INTO auto_tags (repo_id, sha, pr_number, labels, merged_by, sender_is_bot, work_item_id, source, state, tag, reason)
-		VALUES ($1,$2,$3,ARRAY['minor'],'alice',$7,$8,'webhook',$4,$5,$6)`, repoID, sha, pr, state, tag, reason, bot, item)
+	e.exec(`INSERT INTO auto_tags (repo_id, sha, pr_number, labels, merged_by, sender_is_bot, source, state, tag, reason)
+		VALUES ($1,$2,$3,ARRAY['minor'],'alice',$7,'webhook',$4,$5,$6)`, repoID, sha, pr, state, tag, reason, bot)
 }
 
 // 合并队列页列出自动打 tag 的记录（PLAN #29）：只有自动打 tag 记录（在队列之外合入）的仓库也列出；失败和跳过的可以重试，
@@ -298,8 +294,8 @@ func TestMergeQueueAutoTags(t *testing.T) {
 	t.Parallel()
 	e := newWebEnv(t)
 	const failedSHA, plannedSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	e.addAutoTag(testRepoID, plannedSHA, 3, autotag.StatePlanned, "v0.2.0", "", 12, true)
-	e.addAutoTag(testRepoID, failedSHA, 4, autotag.StateFailed, "v0.3.0", "创建 tag 被拒绝：App 需要 Contents 写权限", 0, false)
+	e.addAutoTag(testRepoID, plannedSHA, 3, autotag.StatePlanned, "v0.2.0", "", true)
+	e.addAutoTag(testRepoID, failedSHA, 4, autotag.StateFailed, "v0.3.0", "创建 tag 被拒绝：App 需要 Contents 写权限", false)
 
 	p := pageData[mergeQueuePage](t, e.get(e.bob, mergeQueuePath).Body.String())
 	if len(p.Queues) != 1 || p.Queues[0].Repo != testRepo || len(p.Queues[0].AutoTags) != 2 {
@@ -308,9 +304,8 @@ func TestMergeQueueAutoTags(t *testing.T) {
 	f, pl := p.Queues[0].AutoTags[0], p.Queues[0].AutoTags[1]
 	expect(t, "失败的记录（新的在前）", f, f.SHA == failedSHA, f.PR == 4, f.State == autotag.StateFailed, f.Tag == "v0.3.0",
 		isRaw(f.Reason, "创建 tag 被拒绝：App 需要 Contents 写权限"), f.Retryable, f.MergedBy == "alice", f.Source == "webhook", len(f.Labels) == 1,
-		!f.SenderIsBot, f.WorkItemID == 0)
-	// 机器人合并的可信 AI 开发实现 PR：列出真实的发送者和认定的工作项
-	expect(t, "已规划的记录", pl, pl.State == autotag.StatePlanned, !pl.Retryable, pl.SenderIsBot, pl.WorkItemID == 12)
+		!f.SenderIsBot)
+	expect(t, "已规划的记录", pl, pl.State == autotag.StatePlanned, !pl.Retryable, pl.SenderIsBot)
 
 	form := func(sha string) url.Values { return url.Values{"repo": {testRepo}, "sha": {sha}} }
 	wantStatus(t, "成员重试", e.post(e.bob, mergeQueuePath+"/autotag/retry", form(failedSHA)), http.StatusForbidden)
@@ -353,7 +348,7 @@ func TestPageMergeQueue_Text(t *testing.T) {
 	e.exec(`INSERT INTO auto_tags (repo_id, sha, pr_number, merged_by, source, state, reason, reason_code, reason_params)
 		VALUES ($1, 'aaaa', 4, 'alice', 'webhook', 'skipped', '目标分支 dev 不是发版分支 main，不自动打 tag', 'not_default_branch',
 		'{"branch":"dev","release":"main"}')`, testRepoID)
-	e.addAutoTag(testRepoID, "bbbb", 5, autotag.StateFailed, "", "暂时失败，稍后重试：旧的说明", 0, false)
+	e.addAutoTag(testRepoID, "bbbb", 5, autotag.StateFailed, "", "暂时失败，稍后重试：旧的说明", false)
 
 	body := e.get(e.bob, mergeQueuePath).Body.String()
 	wantPageZH(t, body, "merge_queue", "merge_queue", "合并队列")

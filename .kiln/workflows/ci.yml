@@ -1,5 +1,5 @@
-# Kiln 自己的 CI：在 Linux ARM64 Docker 环境中检查、测试和构建（Dashboard 前端 web/、AI 执行节点的连接器 kiln-orca/、
-# Go 的检查和测试、带版本号的构建、文档检查分成五个 job）。
+# Kiln 自己的 CI：在 Linux ARM64 Docker 环境中检查、测试和构建（Dashboard 前端 web/、
+# Go 的检查和测试、带版本号的构建、文档检查分成四个 job）。
 name: ci
 on:
   push:
@@ -33,32 +33,9 @@ jobs:
         run: cd web && pnpm exec vite build
     outputs:
       dist: internal/server/web/ui/dist/
-  kiln-orca:
-    runs-on: linux/arm64
-    # 官方 Node 26 完整镜像（node:26-bookworm，基于 buildpack-deps，自带 git）；固定 digest。测试用真实的 git，
-    # web 用的 slim 镜像没有 git。
-    container: docker.io/library/node@sha256:b7087bc4d973034b30854b378ba107f9fab622b47514cb7e2592e41b8bab8d49
-    inputs: [kiln-orca/]
-    # pnpm 是 Runner 管理的 runtime（版本和摘要在 runtimes.lock，取自 package.json 的 packageManager），不在 job 里安装。
-    # go 也是：test/goprivate.test.ts 用真实的 go 验证 task exec 设置的 GOPRIVATE（找不到 go 时测试失败，不跳过）。
-    runtimes: [pnpm, go]
-    network: true            # 安装依赖
-    # pnpm 的包存储（按内容寻址、自校验）：依赖不变时不再下载。
-    toolcache:
-      - { name: pnpm-store, env: PNPM_CONFIG_STORE_DIR }
-    resources: { cpu: 2, memory: 2Gi }
-    timeout-minutes: 20
-    steps:
-      - name: 安装依赖
-        run: |
-          cd kiln-orca && pnpm install --frozen-lockfile
-      - name: lint 和类型检查
-        run: cd kiln-orca && pnpm lint
-      - name: 测试
-        run: cd kiln-orca && pnpm test
   governance:
     runs-on: linux/arm64
-    # 官方 Node 26 完整镜像（自带 make），与 kiln-orca 同一个 digest。检查脚本只用 Node 内置模块，不安装依赖、不联网。
+    # 官方 Node 26 完整镜像（自带 make）。检查脚本只用 Node 内置模块，不安装依赖、不联网。
     container: docker.io/library/node@sha256:b7087bc4d973034b30854b378ba107f9fab622b47514cb7e2592e41b8bab8d49
     # 链接检查要看到被链接的文件（包括默认排除的 .kiln/workflows），所以检出整个仓库。
     inputs: ["**"]
