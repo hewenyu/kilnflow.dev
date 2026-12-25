@@ -1399,6 +1399,11 @@ func TestReviewBoundaryRegressions(t *testing.T) {
 	t.Run("cloud_task_brief_orca_free_division_of_labor", testCloudTaskBriefOrcaFree)
 	t.Run("dot_stateless_recovery_and_receipt_replay", testDotStatelessRecoveryAndReplay)
 	t.Run("unsubscribed_preissued_ref_cannot_claim_new_task", testUnsubscribedPreIssuedRefCannotClaim)
+	t.Run("policy_blocked_persists_session_for_reconcile_and_archive", testPolicyBlockedPersistsSession)
+	t.Run("expired_subscription_resubscribe_invalidates_old_ref_while_early_renewal_keeps_it", testExpiredSubResubscribeVsRenewal)
+	t.Run("reconcile_rejects_conflicting_identifiers", testReconcileRejectsConflictingIDs)
+	t.Run("archived_state_is_irreversible", testArchivedStateIrreversible)
+	t.Run("principal_revocation_isolates_active_attempts_and_tokens", testPrincipalRevocationIsolates)
 }
 
 func testStaleAttemptCannotCorruptNew(t *testing.T) {
@@ -2188,5 +2193,261 @@ func testUnsubscribedPreIssuedRefCannotClaim(t *testing.T) {
 	acqB := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": wakeBNew})
 	if mustStr(t, acqB["action"]) != ActionStartNew || mustStr(t, acqB["repository"]) != "owner/repo-b" {
 		t.Fatalf("expected start_new for repo-b via wakeBNew, got %v", acqB)
+	}
+}
+
+func testPolicyBlockedPersistsSession(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("dot-polblk", []string{"owner/repo"}, map[string]EnvBinding{
+		"owner/repo": {EnvironmentID: "env_p", Workdir: "/repo"},
+	})
+	for i := range 2 {
+		if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+			RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 500 + i,
+			HeadRef: fmt.Sprintf("feat/%d", 500+i), HeadSHA: fmt.Sprintf("%040x", 500+i), BaseRef: "main", BaseSHA: testBaseSHA1,
+			TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, MaxConcurrency: 2, BindTimeoutSeconds: 300, LostRetries: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acq1 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "pol_blk_1"})
+	low := Policy{DefaultModel, agentcfg.EffortLow, agentcfg.TierStandard, agentcfg.ExecStandard, agentcfg.ModelVerifyWarn}
+	blk := h.callTool(tok, "sync_review_session", map[string]any{
+		"attempt_id": mustInt64(t, acq1["attempt_id"]), "epoch": mustInt64(t, acq1["epoch"]),
+		"correlation_id": mustStr(t, acq1["correlation_id"]), "session_id": "sess_low_1",
+		"declared_selection": low, "evidence": allVerifiedEvidence(low),
+	})
+	if mustStr(t, blk["action"]) != ActionStop || mustStr(t, blk["session_id"]) != "sess_low_1" {
+		t.Fatalf("policy block must stop and return session_id, got %v", blk)
+	}
+	rec := h.callTool(tok, "get_review_status", map[string]any{"acquire_ref": "pol_blk_1"})
+	if mustStr(t, rec["action"]) != ActionArchiveSession || mustStr(t, rec["session_id"]) != "sess_low_1" {
+		t.Fatalf("expected archive_session with sess_low_1, got %v", rec)
+	}
+	req := h.callTool(tok, "sync_review_session", map[string]any{
+		"attempt_id": mustInt64(t, acq1["attempt_id"]), "epoch": mustInt64(t, acq1["epoch"]),
+		"correlation_id": mustStr(t, acq1["correlation_id"]), "session_id": "sess_low_1",
+		"lifecycle": "archive_requested",
+	})
+	done := h.callTool(tok, "sync_review_session", map[string]any{
+		"attempt_id": mustInt64(t, acq1["attempt_id"]), "epoch": mustInt64(t, acq1["epoch"]),
+		"correlation_id": mustStr(t, acq1["correlation_id"]), "session_id": "sess_low_1",
+		"lifecycle": "archived",
+	})
+	if mustStr(t, req["archive_state"]) != ArchiveConfirmed || mustStr(t, done["archive_state"]) != ArchiveArchived {
+		t.Fatalf("expected confirmed then archived on policy-blocked session, got %v / %v", req, done)
+	}
+
+	acq2 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "bind_exp_1"})
+	h.clock.Advance(6 * time.Minute)
+	std := DefaultPolicy()
+	exp := h.callTool(tok, "sync_review_session", map[string]any{
+		"attempt_id": mustInt64(t, acq2["attempt_id"]), "epoch": mustInt64(t, acq2["epoch"]),
+		"correlation_id": mustStr(t, acq2["correlation_id"]), "session_id": "sess_exp_bind",
+		"declared_selection": std, "evidence": allVerifiedEvidence(std),
+	})
+	if mustStr(t, exp["action"]) != ActionStop || mustStr(t, exp["session_id"]) != "sess_exp_bind" {
+		t.Fatalf("expired bind must stop and persist session_id, got %v", exp)
+	}
+	rec2 := h.callTool(tok, "get_review_status", map[string]any{"acquire_ref": "bind_exp_1"})
+	if mustStr(t, rec2["action"]) != ActionArchiveSession || mustStr(t, rec2["session_id"]) != "sess_exp_bind" {
+		t.Fatalf("expired bind attempt should be archivable, got %v", rec2)
+	}
+}
+
+func testExpiredSubResubscribeVsRenewal(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("dot-exp", []string{"owner/repo"}, map[string]EnvBinding{
+		"owner/repo": {EnvironmentID: "env_e", Workdir: "/repo"},
+	})
+	subWithTTL := func(ttlMs int64) {
+		t.Helper()
+		code, resp := h.rpcRaw(tok, "events/subscribe", map[string]any{
+			"name": EventReviewReady, "arguments": map[string]any{"repo": "owner/repo"},
+			"delivery": map[string]any{"mode": "webhook", "url": h.cb.srv.URL + "/hook", "secret": testWebhookS1},
+			"ttlMs":    ttlMs,
+		})
+		if code != http.StatusOK || resp["error"] != nil {
+			t.Fatalf("subscribe failed: %d %v", code, resp)
+		}
+	}
+	subWithTTL(3_600_000)
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 510,
+		HeadRef: "feat/510", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.DeliverDue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wakeEarly := latestReadyRefForRepo(t, h.cb.Events(), "owner/repo")
+	h.clock.Advance(30 * time.Minute)
+	subWithTTL(3_600_000)
+	acq1 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": wakeEarly})
+	if mustStr(t, acq1["action"]) != ActionStartNew {
+		t.Fatalf("early renewal must preserve unclaimed wakeEarly, got %v", acq1)
+	}
+
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 511,
+		HeadRef: "feat/511", HeadSHA: testHeadSHA2, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, MaxConcurrency: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.DeliverDue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wakeExp := latestReadyRefForRepo(t, h.cb.Events(), "owner/repo")
+	h.clock.Advance(61 * time.Minute)
+	if got := mustStr(t, h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": wakeExp})["action"]); got != ActionIdle {
+		t.Fatalf("expired subscription should return idle, got %s", got)
+	}
+	subWithTTL(3_600_000)
+	if got := mustStr(t, h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": wakeExp})["action"]); got != ActionIdle {
+		t.Fatalf("stale pre-expiry wakeExp must stay idle after resubscribe, got %s", got)
+	}
+}
+
+func testReconcileRejectsConflictingIDs(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("dot-id", []string{"owner/repo", "owner/other"}, map[string]EnvBinding{
+		"*": {EnvironmentID: "env_id", Workdir: "/repo"},
+	})
+	for i := range 2 {
+		if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+			RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 520 + i,
+			HeadRef: fmt.Sprintf("feat/%d", 520+i), HeadSHA: fmt.Sprintf("%040x", 520+i), BaseRef: "main", BaseSHA: testBaseSHA1,
+			TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, MaxConcurrency: 2,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acqA := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "id_a"})
+	acqB := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "id_b"})
+	h.bindStandard(tok, acqB, "sess_id_b")
+
+	_, mismatchErr := h.callToolMaybeErr(tok, "get_review_status", map[string]any{
+		"acquire_ref": "id_a", "attempt_id": mustInt64(t, acqB["attempt_id"]), "epoch": mustInt64(t, acqB["epoch"]),
+	})
+	if got := errCode(t, mismatchErr); got != "attempt_mismatch" {
+		t.Fatalf("expected attempt_mismatch for mixed acquire_ref/attempt_id, got %q", got)
+	}
+	_, unboundErr := h.callToolMaybeErr(tok, "get_review_status", map[string]any{
+		"acquire_ref": "never_bound", "session_id": "sess_x",
+	})
+	if got := errCode(t, unboundErr); got != "attempt_mismatch" {
+		t.Fatalf("expected attempt_mismatch for unbound ref with session_id, got %q", got)
+	}
+	_, sessErr := h.callToolMaybeErr(tok, "get_review_status", map[string]any{
+		"attempt_id": mustInt64(t, acqA["attempt_id"]), "session_id": "sess_ghost",
+	})
+	if got := errCode(t, sessErr); got != "session_mismatch" {
+		t.Fatalf("expected session_mismatch for unbound attempt with session_id, got %q", got)
+	}
+	_, repoErr := h.callToolMaybeErr(tok, "acquire_review", map[string]any{
+		"acquire_ref": "id_a", "repo": "owner/other",
+	})
+	if got := errCode(t, repoErr); got != "repo_scope_mismatch" {
+		t.Fatalf("expected repo_scope_mismatch for bound ref with wrong repo, got %q", got)
+	}
+}
+
+func testArchivedStateIrreversible(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("dot-arch", []string{"owner/repo"}, map[string]EnvBinding{
+		"owner/repo": {EnvironmentID: "env_a", Workdir: "/repo"},
+	})
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 530,
+		HeadRef: "feat/530", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	acq := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "arch_1"})
+	h.bindStandard(tok, acq, "sess_arch_1")
+	h.callTool(tok, "submit_review", map[string]any{
+		"attempt_id": mustInt64(t, acq["attempt_id"]), "epoch": mustInt64(t, acq["epoch"]),
+		"scope_ref": mustStr(t, acq["scope_ref"]), "policy_ref": mustStr(t, acq["policy_ref"]),
+		"session_id": "sess_arch_1", "reviewed_head_sha": testHeadSHA1, "reviewed_base_sha": testBaseSHA1,
+		"compact_report": validReportJSON("no_issues", "clean", "ok"),
+	})
+	h.callTool(tok, "sync_review_session", map[string]any{
+		"attempt_id": mustInt64(t, acq["attempt_id"]), "epoch": mustInt64(t, acq["epoch"]),
+		"correlation_id": mustStr(t, acq["correlation_id"]), "session_id": "sess_arch_1",
+		"lifecycle": "archived",
+	})
+	for _, lc := range []string{"archive_failed", "archive_requested", "archived"} {
+		res := h.callTool(tok, "sync_review_session", map[string]any{
+			"attempt_id": mustInt64(t, acq["attempt_id"]), "epoch": mustInt64(t, acq["epoch"]),
+			"correlation_id": mustStr(t, acq["correlation_id"]), "session_id": "sess_arch_1",
+			"lifecycle": lc, "archive_error": "late error",
+		})
+		if mustStr(t, res["action"]) != ActionStop || !mustBool(t, res["archive_ack"]) || mustStr(t, res["archive_state"]) != ArchiveArchived {
+			t.Fatalf("lifecycle %s after archived returned %v", lc, res)
+		}
+	}
+	var dbState, dbErr string
+	if err := h.db.QueryRow(t.Context(), `SELECT archive_state, archive_error FROM ai_cloud_attempts WHERE id=$1`, mustInt64(t, acq["attempt_id"])).Scan(&dbState, &dbErr); err != nil {
+		t.Fatal(err)
+	}
+	if dbState != ArchiveArchived || dbErr != "" {
+		t.Fatalf("archived state mutated in DB: state=%q err=%q", dbState, dbErr)
+	}
+}
+
+func testPrincipalRevocationIsolates(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, true)
+	_, tok1 := h.createPrincipal("dot-rev-1", []string{"owner/repo"}, map[string]EnvBinding{
+		"owner/repo": {EnvironmentID: "env_1", Workdir: "/repo"},
+	})
+	_, tok2 := h.createPrincipal("dot-rev-2", []string{"owner/repo"}, map[string]EnvBinding{
+		"owner/repo": {EnvironmentID: "env_2", Workdir: "/repo"},
+	})
+	oauthTok1 := h.runOAuthPKCEFlow("dot-rev-1")
+	t1, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 540,
+		HeadRef: "feat/540", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, MaxConcurrency: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acq1 := h.callTool(tok1, "acquire_review", map[string]any{"acquire_ref": "rev_1"})
+	upURL := mustStr(t, mustMap(t, acq1["upload_target"])["url"])
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 541,
+		HeadRef: "feat/541", HeadSHA: testHeadSHA2, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0, MaxConcurrency: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.RevokePrincipal(t.Context(), "dot-rev-1"); err != nil {
+		t.Fatal(err)
+	}
+	var t1State, t1Reason string
+	if err := h.db.QueryRow(t.Context(), `SELECT state, state_reason FROM ai_cloud_tasks WHERE id=$1`, t1).Scan(&t1State, &t1Reason); err != nil {
+		t.Fatal(err)
+	}
+	if t1State != TaskFailed || t1Reason != "principal_revoked" {
+		t.Fatalf("expected task 1 failed/principal_revoked, got %s/%s", t1State, t1Reason)
+	}
+	if code := h.doUploadHTTP(http.MethodPut, upURL, validReportJSON("no_issues", "ok", "ok")); code != http.StatusUnauthorized {
+		t.Fatalf("revoked principal upload should return 401, got %d", code)
+	}
+	if code, _ := h.rpcRaw(oauthTok1, "tools/list", map[string]any{}); code != http.StatusUnauthorized {
+		t.Fatalf("revoked OAuth token should return 401, got %d", code)
+	}
+	acq2 := h.callTool(tok2, "acquire_review", map[string]any{"acquire_ref": "rev_2"})
+	if mustStr(t, acq2["action"]) != ActionStartNew {
+		t.Fatalf("principal 2 should claim task 2 immediately after revocation freed slot, got %v", acq2)
 	}
 }

@@ -151,10 +151,25 @@ func (s *Service) Subscribe(ctx context.Context, req mcp.SubscribeRequest) (*mcp
 	refreshBefore := s.computeRefreshBefore(now, req.TTLMs)
 
 	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		var oldCT, oldDEK []byte
-		var curState string
-		err := tx.QueryRow(ctx, `SELECT secret_ciphertext, secret_wrapped_dek, state FROM ai_mcp_subscriptions WHERE id=$1 FOR UPDATE`, subID).
-			Scan(&oldCT, &oldDEK, &curState)
+		var pState string
+		if err := tx.QueryRow(ctx, `SELECT state FROM ai_mcp_principals WHERE id=$1 FOR UPDATE`, p.ID).Scan(&pState); err != nil {
+			return err
+		}
+		if pState != "active" {
+			return mcp.NewRPCError(mcp.CodeUnauthorized, "principal revoked", nil)
+		}
+		var (
+			oldCT, oldDEK         []byte
+			oldPrevCT, oldPrevDEK []byte
+			oldPrevUntil          *time.Time
+			oldRefresh            *time.Time
+			curState              string
+		)
+		err := tx.QueryRow(ctx, `SELECT secret_ciphertext, secret_wrapped_dek,
+				prev_secret_ciphertext, prev_secret_wrapped_dek, prev_secret_until,
+				refresh_before, state
+			FROM ai_mcp_subscriptions WHERE id=$1 FOR UPDATE`, subID).
+			Scan(&oldCT, &oldDEK, &oldPrevCT, &oldPrevDEK, &oldPrevUntil, &oldRefresh, &curState)
 		if errors.Is(err, pgx.ErrNoRows) {
 			_, err = tx.Exec(ctx, `INSERT INTO ai_mcp_subscriptions (
 					id, principal_id, event_name, arguments, repo_filter, callback_url,
@@ -169,21 +184,24 @@ func (s *Service) Subscribe(ctx context.Context, req mcp.SubscribeRequest) (*mcp
 		}
 		var prevCT, prevDEK []byte
 		var prevUntil *time.Time
-		if curState == "active" && len(oldCT) > 0 && len(oldDEK) > 0 {
-			oldKey, oerr := secretbox.Open(s.cfg.MasterKey, eventAAD(subID, "cur"), secretbox.Sealed{Ciphertext: oldCT, WrappedDEK: oldDEK})
-			if oerr == nil && string(oldKey) != string(key) {
-				if prevSealed, serr := secretbox.Seal(s.cfg.MasterKey, eventAAD(subID, "prev"), oldKey); serr == nil {
-					prevCT, prevDEK = prevSealed.Ciphertext, prevSealed.WrappedDEK
-					t := now.Add(secretRotateWindow)
-					prevUntil = &t
-				}
+		wasLive := curState == "active" && (oldRefresh == nil || oldRefresh.After(now))
+		if !wasLive {
+			if _, err := tx.Exec(ctx, `UPDATE ai_cloud_acquire_refs SET invalidated=true
+				WHERE principal_id=$1 AND subscription_id=$2 AND attempt_id IS NULL`, p.ID, subID); err != nil {
+				return err
 			}
+			if _, err := tx.Exec(ctx, `UPDATE ai_mcp_deliveries SET state='dead', last_error='subscription_expired_or_reset', updated_at=$2
+				WHERE subscription_id=$1 AND state='pending'`, subID, now); err != nil {
+				return err
+			}
+		} else {
+			prevCT, prevDEK, prevUntil = s.rotatePrevSecret(subID, key, oldCT, oldDEK, oldPrevCT, oldPrevDEK, oldPrevUntil, now)
 		}
 		_, err = tx.Exec(ctx, `UPDATE ai_mcp_subscriptions
 			SET secret_ciphertext=$2, secret_wrapped_dek=$3,
-			    prev_secret_ciphertext=coalesce($4, prev_secret_ciphertext),
-			    prev_secret_wrapped_dek=coalesce($5, prev_secret_wrapped_dek),
-			    prev_secret_until=coalesce($6, prev_secret_until),
+			    prev_secret_ciphertext=$4,
+			    prev_secret_wrapped_dek=$5,
+			    prev_secret_until=$6,
 			    refresh_before=$7, state='active', renewal_alerted_at=NULL, updated_at=$8
 			WHERE id=$1`,
 			subID, sealed.Ciphertext, sealed.WrappedDEK, prevCT, prevDEK, prevUntil, refreshBefore, now)
@@ -203,6 +221,22 @@ func (s *Service) Subscribe(ctx context.Context, req mcp.SubscribeRequest) (*mcp
 		Cursor:        nil,
 		Truncated:     false,
 	}, nil
+}
+
+func (s *Service) rotatePrevSecret(subID string, key, oldCT, oldDEK, oldPrevCT, oldPrevDEK []byte, oldPrevUntil *time.Time, now time.Time) (prevCT, prevDEK []byte, prevUntil *time.Time) {
+	if len(oldCT) > 0 && len(oldDEK) > 0 {
+		oldKey, oerr := secretbox.Open(s.cfg.MasterKey, eventAAD(subID, "cur"), secretbox.Sealed{Ciphertext: oldCT, WrappedDEK: oldDEK})
+		if oerr == nil && string(oldKey) != string(key) {
+			if prevSealed, serr := secretbox.Seal(s.cfg.MasterKey, eventAAD(subID, "prev"), oldKey); serr == nil {
+				t := now.Add(secretRotateWindow)
+				return prevSealed.Ciphertext, prevSealed.WrappedDEK, &t
+			}
+		}
+	}
+	if oldPrevUntil != nil && oldPrevUntil.After(now) && len(oldPrevCT) > 0 && len(oldPrevDEK) > 0 {
+		return oldPrevCT, oldPrevDEK, oldPrevUntil
+	}
+	return nil, nil, nil
 }
 
 func (s *Service) computeRefreshBefore(now time.Time, ttlMs *int64) *time.Time {
@@ -493,6 +527,11 @@ func (s *Service) ExpireAndAlertSubscriptions(ctx context.Context) error {
 		WHERE r.subscription_id=s.id AND r.attempt_id IS NULL AND NOT r.invalidated AND s.state <> 'active'`); err != nil {
 		return err
 	}
+	if _, err := s.db.Exec(ctx, `UPDATE ai_mcp_deliveries d SET state='dead', last_error='subscription_inactive', updated_at=$1
+		FROM ai_mcp_subscriptions s
+		WHERE d.subscription_id=s.id AND d.state='pending' AND s.state <> 'active'`, now); err != nil {
+		return err
+	}
 	rows, err := s.db.Query(ctx, `UPDATE ai_mcp_subscriptions
 		SET renewal_alerted_at=$1, updated_at=$1
 		WHERE state='active' AND refresh_before IS NOT NULL
@@ -614,9 +653,11 @@ func (s *Service) sweepBindTimeouts(ctx context.Context) error {
 				if err != nil || tag.RowsAffected() == 0 {
 					return err
 				}
+				var sessionID string
+				_ = tx.QueryRow(ctx, `SELECT coalesce(session_id, '') FROM ai_cloud_attempts WHERE id=$1`, p.attemptID).Scan(&sessionID)
 				s.log.Warn("cloudreview bind timeout isolated; stale cloud session may still consume quota",
 					"task", p.taskID, "attempt", p.attemptID, "epoch", epoch)
-				if err := s.enqueueCancelledTx(ctx, tx, repoName, p.attemptID, epoch, "", "bind_timeout", now); err != nil {
+				if err := s.enqueueCancelledTx(ctx, tx, repoName, p.attemptID, epoch, sessionID, "bind_timeout", now); err != nil {
 					return err
 				}
 				if !cancelReq && lostCount < lostRetries {
@@ -629,10 +670,12 @@ func (s *Service) sweepBindTimeouts(ctx context.Context) error {
 					}
 					return s.enqueueReadyTx(ctx, tx, repoName, now)
 				}
-				_, err = tx.Exec(ctx, `UPDATE ai_cloud_tasks
+				if _, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
 					SET state='failed', state_reason='bind_timeout_exhausted', finished_at=$2, updated_at=$2
-					WHERE id=$1`, p.taskID, now)
-				return err
+					WHERE id=$1`, p.taskID, now); err != nil {
+					return err
+				}
+				return s.notifyIfNextReadyTx(ctx, tx, now)
 			}); err != nil {
 				s.log.Warn("cloudreview sweep bind timeout failed", "task", p.taskID, "err", err)
 			}

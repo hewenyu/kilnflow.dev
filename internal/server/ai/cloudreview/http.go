@@ -137,8 +137,55 @@ func (s *Service) RevokePrincipal(ctx context.Context, subject string) error {
 		if _, err := tx.Exec(ctx, `UPDATE ai_mcp_tokens SET revoked_at=$2 WHERE principal_id=$1 AND revoked_at IS NULL`, pid, now); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE ai_mcp_subscriptions SET state='revoked', updated_at=$2 WHERE principal_id=$1 AND state='active'`, pid, now)
-		return err
+		if _, err := tx.Exec(ctx, `DELETE FROM ai_mcp_oauth_codes WHERE principal_id=$1 AND used_at IS NULL`, pid); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_mcp_subscriptions SET state='revoked', updated_at=$2 WHERE principal_id=$1 AND state='active'`, pid, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_mcp_deliveries d SET state='dead', last_error='principal_revoked', updated_at=$2
+			FROM ai_mcp_subscriptions s
+			WHERE d.subscription_id=s.id AND s.principal_id=$1 AND d.state='pending'`, pid, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_cloud_acquire_refs SET invalidated=true
+			WHERE principal_id=$1 AND attempt_id IS NULL`, pid); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT t.id, t.current_attempt_id
+			FROM ai_cloud_tasks t
+			JOIN ai_cloud_attempts a ON a.id=t.current_attempt_id
+			WHERE a.principal_id=$1 AND t.state='running' AND a.phase IN ('starting','running')
+			ORDER BY t.id FOR UPDATE`, pid)
+		if err != nil {
+			return err
+		}
+		type activePair struct{ taskID, attemptID int64 }
+		pairs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (activePair, error) {
+			var p activePair
+			err := r.Scan(&p.taskID, &p.attemptID)
+			return p, err
+		})
+		if err != nil {
+			return err
+		}
+		for _, pair := range pairs {
+			if _, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
+				SET state='failed', state_reason='principal_revoked', finished_at=$2, updated_at=$2
+				WHERE id=$1 AND state='running' AND current_attempt_id=$3`, pair.taskID, now, pair.attemptID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts
+				SET phase='failed', launch_granted=false, failure_stage='auth', failure_code='principal_revoked',
+				    failure_message='principal revoked while attempt active', quota_leak_warned=true, finished_at=$2
+				WHERE id=$1 AND phase IN ('starting','running')`, pair.attemptID, now); err != nil {
+				return err
+			}
+		}
+		if len(pairs) > 0 {
+			return s.notifyIfNextReadyTx(ctx, tx, now)
+		}
+		return nil
 	})
 }
 
@@ -556,8 +603,10 @@ func (s *Service) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 				expiresAt                               time.Time
 				usedAt                                  *time.Time
 			)
-			err := tx.QueryRow(r.Context(), `SELECT client_id, principal_id, redirect_uri, resource, scope, code_challenge, expires_at, used_at
-				FROM ai_mcp_oauth_codes WHERE code_hash=$1 FOR UPDATE`, sha256Bytes([]byte(code))).
+			err := tx.QueryRow(r.Context(), `SELECT c.client_id, c.principal_id, c.redirect_uri, c.resource, c.scope, c.code_challenge, c.expires_at, c.used_at
+				FROM ai_mcp_oauth_codes c
+				JOIN ai_mcp_principals p ON p.id=c.principal_id
+				WHERE c.code_hash=$1 AND p.state='active' FOR UPDATE OF c`, sha256Bytes([]byte(code))).
 				Scan(&storedClient, &pid, &storedRedirect, &storedRes, &scope, &challenge, &expiresAt, &usedAt)
 			if err != nil {
 				return errors.New("invalid_grant")
@@ -581,6 +630,7 @@ func (s *Service) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 	case "refresh_token":
 		rt := r.FormValue("refresh_token")
 		resource := r.FormValue("resource")
+		reqClient := r.FormValue("client_id")
 		if rt == "" || resource != s.publicBase()+"/mcp" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
 			return
@@ -592,10 +642,15 @@ func (s *Service) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 			var rExp *time.Time
 			var revoked *time.Time
 			var storedRes string
-			err := tx.QueryRow(r.Context(), `SELECT id, principal_id, client_id, resource, scope, refresh_expires_at, revoked_at
-				FROM ai_mcp_tokens WHERE refresh_token_hash=$1 FOR UPDATE`, sha256Bytes([]byte(rt))).
+			err := tx.QueryRow(r.Context(), `SELECT t.id, t.principal_id, t.client_id, t.resource, t.scope, t.refresh_expires_at, t.revoked_at
+				FROM ai_mcp_tokens t
+				JOIN ai_mcp_principals p ON p.id=t.principal_id
+				WHERE t.refresh_token_hash=$1 AND p.state='active' FOR UPDATE OF t`, sha256Bytes([]byte(rt))).
 				Scan(&tid, &pid, &clientID, &storedRes, &scope, &rExp, &revoked)
 			if err != nil || revoked != nil || rExp == nil || now.After(*rExp) || storedRes != resource {
+				return errors.New("invalid_grant")
+			}
+			if reqClient != "" && clientID != "" && reqClient != clientID {
 				return errors.New("invalid_grant")
 			}
 			_, err = tx.Exec(r.Context(), `UPDATE ai_mcp_tokens SET revoked_at=$2 WHERE id=$1`, tid, now)
@@ -714,20 +769,27 @@ func (s *Service) handleAdminRerunTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid task id"})
 		return
 	}
-	var in EnqueueInput
-	var reqPolicy []byte
-	var prior []byte
+	var (
+		in        EnqueueInput
+		state     string
+		reqPolicy []byte
+		prior     []byte
+	)
 	err := s.db.QueryRow(r.Context(), `SELECT repo_id, repo_name, mode, pr_number, head_ref, head_sha, base_ref, base_sha,
 			trigger_mode, fast_checks, debounce_seconds, max_concurrency, bind_timeout_seconds, timeout_seconds,
 			result_grace_seconds, lost_retries, priority, requested_policy, rules_commit, instructions,
-			allowed_repos, prior_findings
+			allowed_repos, prior_findings, state
 		FROM ai_cloud_tasks WHERE id=$1`, taskID).
 		Scan(&in.RepoID, &in.RepoName, &in.Mode, &in.PRNumber, &in.HeadRef, &in.HeadSHA, &in.BaseRef, &in.BaseSHA,
 			&in.TriggerMode, &in.FastChecks, &in.DebounceSeconds, &in.MaxConcurrency, &in.BindTimeoutSeconds, &in.TimeoutSeconds,
 			&in.ResultGraceSeconds, &in.LostRetries, &in.Priority, &reqPolicy, &in.RulesCommit, &in.Instructions,
-			&in.AllowedRepos, &prior)
+			&in.AllowedRepos, &prior, &state)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	if state == TaskDebouncing || state == TaskWaitingCI || state == TaskReady || state == TaskRunning {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "cannot rerun non-terminal task"})
 		return
 	}
 	var ov PolicyOverride
