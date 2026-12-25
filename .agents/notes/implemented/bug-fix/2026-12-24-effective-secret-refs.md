@@ -4,17 +4,17 @@ Status: implemented
 
 ## Problem
 
-展开时 workflow 级 `env` 先插值，job 级同名变量再覆盖。secret 名称却取两次插值的并集。job 把 `TOKEN` 覆盖成 `local` 后，生效环境不再引用 `PROD`，名单仍包含它，缺少该 secret 时 job 无法执行。
+workflow 级 `env` 先插值，job 覆盖同名变量后，secret 名单仍取两次插值的并集。`TOKEN` 被改成 `local` 后不再引用 `PROD`，缺少它时 job 仍无法执行。
 
-后来改成扫描最终文本里的 `${{ secrets.NAME }}`。变量值可以是同样的普通文本，扫描会把它当成引用。领取按扫描结果判断独占，账本仍看保存的名单，两次结论可以不一致。
+后来扫描最终文本。变量值可以是同样的普通文本，领取和账本会得出不同结论。
 
 ## Decision
 
 展开时记录生效字段里真正求值到的 `secrets` 名称，覆盖同名 env 时替换该键。新 Spec 带 `secret_refs: effective`。领取、独占、FetchSecrets 和发布解密只保留名单里仍以固定占位符出现的名称。
 
-旧 Spec 的名称若已不在生效定义中则丢掉。仍以占位符出现时，按原 workflow 和当前变量重新展开。env、steps、signing、release 须与已保存 Spec 一致，比较不含行列号。从读取变量起，用到的变量或 environment 有过变更则不写回，展开后再核对一次。被 job 覆盖的 workflow 变量不算用到。缺少读取时间时，相关配置有过变更就不写回。已开始执行的 job 不改名单。对不上时保持待修复；领取和预留跳过这些 job。重新收集有时限，一个 job 失败不挡住其他 job。
+旧 Spec 的名称若已不在生效定义中则丢掉。仍以占位符出现时，按原 workflow 重新展开；env、steps、signing、release 须与已保存 Spec 一致，比较不含行列号。从读取变量起，用到的变量或 environment 有过变更则不写回，展开后再核对。被覆盖的 workflow 变量不算用到。缺少读取时间时，相关配置有过变更就不写回。已开始执行的 CI job 不改名单。对不上时保持待修复，领取和预留跳过。重新收集有时限，一个失败不挡住其他 job。
 
-action key 计入排序后的生效 secret 名称，版本为 2。写回后只重算尚未开始执行的 job，并取消 key 不再相同的跟随，包括其他 run。已领取的 attempt 保持原 key，完成时按它写缓存。沿用结果前核对双方 key 和名单。名单尚未修复的 job 不作为跟随对象。写回后，尚未领取的 pending job 再做缓存和跟随判定。发布 job 在进入 running 之前重新收集旧名单；收集失败时保持 pending，其他发布 job 仍可领取。secret 的值不计入。
+action key 计入排序后的生效 secret 名称，版本为 2。写回后只重算尚未开始执行的 job，并取消 key 不再相同的跟随。已领取的 attempt 保持原 key，完成时按它写缓存。沿用结果前核对双方 key 和名单。名单尚未修复的 job 不作为跟随对象；修复受阻时解开已有跟随。拒绝沿用或解除跟随时，尚未执行的 job 作废旧 key 再重算。写回后，尚未领取的 pending job 再做缓存和跟随判定。发布在进入 running 前收集旧名单，领取时再核对；失败则保持 pending，其他发布仍可领取。续做中的发布可以改名单，因为它不写缓存；暂时无法核对时保持 running。值不计入。
 
 ## Alternatives considered
 
@@ -33,10 +33,13 @@ action key 计入排序后的生效 secret 名称，版本为 2。写回后只�
 - **执行中的 job 也重算 key。** 落选：旧 attempt 的结果会写到新 key 下。
 - **跟随者在对方成功后直接沿用结果。** 落选：其他 run 可能拿到名单不同的结果。
 - **缺少读取时间时回退到入库时间。** 落选：入库前的变更会被漏掉。
-- **未修复的 pending job 仍可被跟随。** 落选：调度会跳过它，跟随者会一直等待。
+- **未修复的 pending job 仍可被跟随。** 落选：调度会跳过它，已有跟随者会一直等待。
 - **修复后只推进 waiting 的 job。** 落选：被拆开的同 key 任务会同时排队。
-- **发布领取后再修复名单。** 落选：执行中的 job 不再改名单，修复直接返回。
+- **发布领取后再修复名单。** 落选：当时的修复会跳过执行中的 job。
+- **拒绝沿用后继续使用旧 action key。** 落选：空名单的跟随者会命中旧缓存。
+- **续做时名单未核对立刻失败。** 落选：中断的发布无法恢复。
+- **执行中的 CI job 也改名单。** 落选：旧 attempt 的 key 与名单会不一致。
 
 ## Consequences
 
-覆盖后不再引用的 secret 不必配置。变量示例文本不会被当成引用。旧任务领取前恢复引用；变量、environment 或定义对不上时保持未修复。名单不同的 job 不再共用缓存或互相跟随。回归测试见 `secrets_repair_test.go` 以及 actionkey、workflow、runnerapi、runner 的 secret 用例。
+覆盖后不再引用的 secret 不必配置。变量文本不会被当成引用。旧任务领取前恢复引用；对不上时保持未修复。名单不同的 job 不再共用缓存或互相跟随。回归测试见 `secrets_repair_test.go`、`legacy_secret_test.go`。

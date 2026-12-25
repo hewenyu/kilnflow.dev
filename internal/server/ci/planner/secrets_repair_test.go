@@ -859,3 +859,161 @@ jobs:
 		t.Fatalf("另一个任务应继续跟随：states=%s/%s follows=%v/%v", leader.State, follower.State, leader.Follows, follower.Follows)
 	}
 }
+
+func TestRepairRejectsLegacyCacheForLiteralFollower(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'EXAMPLE', $2)`, e.repo.ID, "${{ secrets.PROD }}")
+	sha := e.commit(map[string]string{wf("legacy-follow.yml"): `on: push
+jobs:
+  real:
+    runs-on: linux/arm64
+    env:
+      TOKEN: ${{ secrets.PROD }}
+    steps:
+      - run: test "$TOKEN" = configured
+  literal:
+    runs-on: linux/arm64
+    env:
+      TOKEN: ${{ vars.EXAMPLE }}
+    steps:
+      - run: test "$TOKEN" = configured
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	jobs := e.jobs(run.ID, 0)
+	leader, literal := jobs["real"], jobs["literal"]
+	oldKey := "legacy-v1-key"
+	leader.Spec.SecretRefs = ""
+	leader.Spec.Secrets = []string{"PROD"}
+	literal.Spec.SecretRefs = ""
+	literal.Spec.Secrets = nil
+	e.exec(`UPDATE jobs SET spec=$2, action_key=$3, state='running', epoch=1, started_at=now() WHERE id=$1`, leader.ID, store.MustJSON(leader.Spec), oldKey)
+	e.exec(`UPDATE jobs SET spec=$2, action_key=$3, state='waiting', follows_job_id=$4 WHERE id=$1`, literal.ID, store.MustJSON(literal.Spec), oldKey, leader.ID)
+	var attemptID int64
+	if err := e.db.QueryRow(e.ctx, `INSERT INTO attempts (job_id, epoch, runner_name, acquire_request_id) VALUES ($1,1,'r','req') RETURNING id`, leader.ID).Scan(&attemptID); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE jobs SET current_attempt_id=$2 WHERE id=$1`, leader.ID, attemptID)
+	if err := e.p.RepairOpenSecrets(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Tx(e.ctx, func(tx pgx.Tx) error {
+		runs, err := cistore.LockRunsOfJob(e.ctx, tx, leader.ID)
+		if err != nil {
+			return err
+		}
+		locked, err := cistore.GetJob(e.ctx, tx, leader.ID, true)
+		if err != nil {
+			return err
+		}
+		return e.eng.FinishAttempt(e.ctx, tx, locked, engine.AttemptResult{Outcome: store.OutcomeSucceeded, Manifest: testManifest}, runs)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	literal = e.jobs(run.ID, 0)["literal"]
+	if literal.CachedFrom != nil || literal.State == store.JobSucceeded {
+		t.Fatalf("空名单跟随者沿用了旧 key 的结果：state=%s cached_from=%v", literal.State, literal.CachedFrom)
+	}
+	if literal.State != store.JobPending {
+		t.Fatalf("空名单跟随者应重新排队，实际 state=%s", literal.State)
+	}
+	if literal.ActionKey == nil || *literal.ActionKey == oldKey {
+		t.Fatalf("跟随者仍使用旧 key：%v", literal.ActionKey)
+	}
+}
+
+func TestRepairBlockedLeaderReleasesFollower(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'LABEL', 'web')`, e.repo.ID)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'EXAMPLE', $2)`, e.repo.ID, "${{ secrets.PROD }}")
+	sha := e.commit(map[string]string{wf("blocked-follow.yml"): `on: push
+jobs:
+  real:
+    runs-on: linux/arm64
+    env:
+      TOKEN: ${{ secrets.PROD }}
+      LABEL: ${{ vars.LABEL }}
+    steps:
+      - run: test "$TOKEN" = configured
+  literal:
+    runs-on: linux/arm64
+    env:
+      TOKEN: ${{ vars.EXAMPLE }}
+    steps:
+      - run: test "$TOKEN" = configured
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	jobs := e.jobs(run.ID, 0)
+	leader, literal := jobs["real"], jobs["literal"]
+	oldKey := "legacy-v1-key"
+	leader.Spec.SecretRefs = ""
+	leader.Spec.Secrets = []string{"PROD"}
+	literal.Spec.SecretRefs = ""
+	literal.Spec.Secrets = nil
+	e.exec(`UPDATE jobs SET spec=$2, action_key=$3, vars_read_at=NULL, state='pending' WHERE id=$1`, leader.ID, store.MustJSON(leader.Spec), oldKey)
+	e.exec(`UPDATE jobs SET spec=$2, action_key=$3, vars_read_at=NULL, state='waiting', follows_job_id=$4 WHERE id=$1`, literal.ID, store.MustJSON(literal.Spec), oldKey, leader.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.delete", "scope": e.repo.FullName(), "name": "LABEL",
+	}))
+	if err := e.db.Tx(e.ctx, func(tx pgx.Tx) error { return e.eng.AdvanceRun(e.ctx, tx, run.ID) }); err != nil {
+		t.Fatal(err)
+	}
+	literal = e.jobs(run.ID, 0)["literal"]
+	if literal.Follows != nil || literal.State != store.JobPending {
+		t.Fatalf("推进后跟随者仍等待不能领取的旧任务：state=%s follows=%v", literal.State, literal.Follows)
+	}
+	e.exec(`UPDATE jobs SET state='waiting', follows_job_id=$2, action_key=$3 WHERE id=$1`, literal.ID, leader.ID, oldKey)
+	if err := e.p.RepairOpenSecrets(e.ctx); err == nil {
+		t.Fatal("配置历史应阻止旧任务写回名单")
+	}
+	leader = e.jobs(run.ID, 0)["real"]
+	literal = e.jobs(run.ID, 0)["literal"]
+	if !workflow.SecretsNeedRepair(leader.Spec) || leader.State != store.JobPending {
+		t.Fatalf("leader state=%s repair=%v", leader.State, workflow.SecretsNeedRepair(leader.Spec))
+	}
+	if literal.Follows != nil {
+		t.Fatalf("跟随者仍指向不能领取的旧任务：follows=%d state=%s", *literal.Follows, literal.State)
+	}
+	if literal.State != store.JobPending {
+		t.Fatalf("跟随者应独立就绪，实际 state=%s", literal.State)
+	}
+}
+
+func TestRepairRunningPublishRewritesRefs(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha := e.commit(map[string]string{wf("rel-running.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: linux/arm64
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	job := e.jobs(run.ID, 0)["publish"]
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, state='running', started_at=now() WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["publish"]
+	if got.State != store.JobRunning || got.Spec.SecretRefs != workflow.SecretRefsEffective || !slices.Equal(got.Spec.Secrets, []string{"SITE"}) {
+		t.Fatalf("续做中的发布名单 state=%s secrets=%v refs=%q", got.State, got.Spec.Secrets, got.Spec.SecretRefs)
+	}
+}

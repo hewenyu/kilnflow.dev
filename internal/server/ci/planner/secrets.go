@@ -58,6 +58,11 @@ func (p *Planner) RepairOpenSecrets(ctx context.Context) error {
 		cancel()
 		if err != nil {
 			errs = append(errs, err)
+			if p.engine != nil {
+				if derr := p.engine.DetachFollowersOfUnrepaired(ctx, id); derr != nil {
+					errs = append(errs, derr)
+				}
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -76,7 +81,7 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 	if err != nil {
 		return err
 	}
-	if !workflow.SecretsNeedRepair(job.Spec) || job.State == store.JobRunning {
+	if !workflow.SecretsNeedRepair(job.Spec) || (job.State == store.JobRunning && job.Kind != workflow.JobKindPublish) {
 		return nil
 	}
 	run, err := cistore.GetRun(ctx, p.db, job.RunID, false)
@@ -142,7 +147,7 @@ func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, jo
 		if locked == nil {
 			return fmt.Errorf("run %d 中没有 job %d", run.ID, job.ID)
 		}
-		if !workflow.SecretsNeedRepair(locked.Spec) || locked.State == store.JobRunning {
+		if !workflow.SecretsNeedRepair(locked.Spec) || (locked.State == store.JobRunning && locked.Kind != workflow.JobKindPublish) {
 			return nil
 		}
 		if err := p.refuseChangedVars(ctx, tx, run, locked, used, all); err != nil {

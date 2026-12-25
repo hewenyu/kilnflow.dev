@@ -152,14 +152,13 @@ func (e *Engine) advanceWaitingJob(ctx context.Context, tx pgx.Tx, run *cistore.
 				return false, err
 			}
 			return true, nil
-		case !f.State.Terminal():
+		case f.State == store.JobWaiting || f.State == store.JobRunning || (f.State == store.JobPending && !workflow.SecretsNeedRepair(f.Spec)):
 			return false, nil
 		default:
-			// 被跟随的 job 没有成功，或成功后 key / 名单已经对不上：不继承，重新做就绪判定（PLAN #6.1）
-			if _, err := tx.Exec(ctx, `UPDATE jobs SET follows_job_id=NULL WHERE id=$1`, j.ID); err != nil {
+			// 被跟随的 job 没有成功、成功后 key / 名单对不上，或仍是不能领取的 pending：不继承，重新做就绪判定
+			if err := clearFollow(ctx, tx, j); err != nil {
 				return false, err
 			}
-			j.Follows = nil
 		}
 	}
 	ready, bad := true, ""
@@ -624,11 +623,60 @@ func canInheritActionKey(j, leader *cistore.Job) bool {
 }
 
 func clearFollow(ctx context.Context, tx pgx.Tx, j *cistore.Job) error {
-	if _, err := tx.Exec(ctx, `UPDATE jobs SET follows_job_id=NULL WHERE id=$1`, j.ID); err != nil {
+	if j.State == store.JobRunning {
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET follows_job_id=NULL WHERE id=$1`, j.ID); err != nil {
+			return err
+		}
+		j.Follows = nil
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE jobs SET follows_job_id=NULL, action_key=NULL, key_parts=NULL WHERE id=$1`, j.ID); err != nil {
 		return err
 	}
-	j.Follows = nil
+	j.Follows, j.ActionKey = nil, nil
 	return nil
+}
+
+func (e *Engine) DetachFollowersOfUnrepaired(ctx context.Context, leaderID int64) error {
+	return e.db.Tx(ctx, func(tx pgx.Tx) error {
+		runs, err := cistore.LockRunsOfJob(ctx, tx, leaderID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SELECT id FROM jobs WHERE run_id = ANY($1) ORDER BY id FOR UPDATE`, runs); err != nil {
+			return err
+		}
+		leader, err := cistore.GetJob(ctx, tx, leaderID, false)
+		if err != nil {
+			return err
+		}
+		if leader.State != store.JobPending || !workflow.SecretsNeedRepair(leader.Spec) {
+			return nil
+		}
+		followers, err := cistore.QueryJobs(ctx, tx, `follows_job_id=$1 AND state='waiting' ORDER BY id`, leaderID)
+		if err != nil {
+			return err
+		}
+		seen := map[int64]struct{}{}
+		var followRuns []int64
+		for _, f := range followers {
+			if err := clearFollow(ctx, tx, f); err != nil {
+				return err
+			}
+			if _, ok := seen[f.RunID]; ok {
+				continue
+			}
+			seen[f.RunID] = struct{}{}
+			followRuns = append(followRuns, f.RunID)
+		}
+		slices.Sort(followRuns)
+		for _, id := range followRuns {
+			if err := e.AdvanceRun(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // executorKeyPart 是 action key 中描述 executor 的部分。

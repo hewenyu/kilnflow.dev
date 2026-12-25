@@ -23,7 +23,7 @@
 
   1. 计算 `action_key`（含已确定的上游 manifest digest；发布 job 跳过缓存直达第 4 步）；
   2. 可缓存（`cache: true`、非 `effects`、非 `force_execute`）且 `action_cache` 命中非 suspect 条目 → 直接 `succeeded`（记 `cached_from_job_id`，不占 Runner、不下发 secret）；
-  3. 可缓存且存在同 `action_key`、非 `force_execute`、名单已按生效引用收集的 `pending`/`running` job → 保持 `waiting`、`follows_job_id` 指向之（**同 key 合并**；缓存命中、跟随和写缓存持有同一把合并锁；被跟随者成功则同事务成功，失败则清空 `follows_job_id` 重新判定，**不继承失败**）。名单写回并重算 key 后，尚未领取的 `pending` job 再做一次缓存和跟随判定；
+  3. 可缓存且存在同 `action_key`、非 `force_execute`、名单已按生效引用收集的 `pending`/`running` job → 保持 `waiting`、`follows_job_id` 指向之（**同 key 合并**；缓存命中、跟随和写缓存持有同一把合并锁；被跟随者成功则同事务成功，失败则清空 `follows_job_id` 重新判定，**不继承失败**）。未修复的 pending 不再被跟随（[03](03-ci-workflow.md)）。写回后尚未领取的 pending 再判定缓存和跟随；
   4. 否则 → `pending`，进程内唤醒 Acquire 长轮询。
 * **Run 结论**：有 `failed`/`timed_out` → `failure`；否则有 `cancel_reason != fail_fast` 的 `cancelled` → `cancelled`；否则 `success`（`skipped` 不影响）。PR run 结束同事务写 outbox `pr.verified`。
 

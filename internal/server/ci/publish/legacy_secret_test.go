@@ -73,3 +73,96 @@ func TestPublishRepairFailureLetsOtherJobRun(t *testing.T) {
 		t.Fatalf("修复失败的发布 job 应保持 pending，实际 %s", state)
 	}
 }
+
+func TestPublishResumesLegacyRunningJob(t *testing.T) {
+	t.Parallel()
+	e := newUploadEnv(t)
+	r := e.tagRun("v1.2.0")
+	e.builds(r)
+	id := e.uploadJob(r, e.uploadRelease())
+	j, _, err := e.w.claimPublishJob(t.Context(), nil)
+	if err != nil || j == nil || j.ID != id {
+		t.Fatalf("领取：%v %v", j, err)
+	}
+	var repairedWhileRunning bool
+	e.w.repairJob = func(ctx context.Context, jobID int64) error {
+		got, err := cistore.GetJob(ctx, e.db, jobID, false)
+		if err != nil {
+			return err
+		}
+		if got.State == store.JobRunning {
+			repairedWhileRunning = true
+		}
+		got.Spec.SecretRefs = workflow.SecretRefsEffective
+		_, err = e.db.Exec(ctx, `UPDATE jobs SET spec=$2 WHERE id=$1`, jobID, store.MustJSON(got.Spec))
+		return err
+	}
+	if err := e.w.ResetClaims(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !e.w.publishOnce(t.Context()) {
+		t.Fatal("续做应处理中断的发布")
+	}
+	if !repairedWhileRunning {
+		t.Fatal("续做前没有核对旧名单")
+	}
+	e.wantJob(id, store.JobSucceeded, "")
+}
+
+func TestPublishResumeRepairFailureKeepsRunning(t *testing.T) {
+	t.Parallel()
+	e := newUploadEnv(t)
+	r := e.tagRun("v1.2.0")
+	e.builds(r)
+	id := e.uploadJob(r, e.uploadRelease())
+	j, _, err := e.w.claimPublishJob(t.Context(), nil)
+	if err != nil || j == nil || j.ID != id {
+		t.Fatalf("领取：%v %v", j, err)
+	}
+	e.w.repairJob = func(context.Context, int64) error {
+		return errors.New("重新展开失败")
+	}
+	if err := e.w.ResetClaims(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if e.w.publishOnce(t.Context()) {
+		t.Fatal("名单仍未核对时不应把中断的发布做完")
+	}
+	state, reason := e.jobResult(id)
+	if state != store.JobRunning {
+		t.Fatalf("暂时无法核对时应保持 running，实际 %s（%s）", state, reason)
+	}
+}
+
+func TestPublishClaimRechecksLatePendingRepair(t *testing.T) {
+	t.Parallel()
+	e := newUploadEnv(t)
+	r := e.tagRun("v1.2.0")
+	e.builds(r)
+	id := e.uploadJob(r, e.uploadRelease())
+	e.exec(`UPDATE jobs SET state='waiting', queued_at=NULL WHERE id=$1`, id)
+	e.w.repairJob = func(ctx context.Context, jobID int64) error {
+		got, err := cistore.GetJob(ctx, e.db, jobID, false)
+		if err != nil {
+			return err
+		}
+		got.Spec.SecretRefs = workflow.SecretRefsEffective
+		_, err = e.db.Exec(ctx, `UPDATE jobs SET spec=$2 WHERE id=$1`, jobID, store.MustJSON(got.Spec))
+		return err
+	}
+	if _, err := e.w.repairPendingPublish(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE jobs SET state='pending', queued_at=now() WHERE id=$1`, id)
+	j, _, err := e.w.claimPublishJob(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j != nil {
+		t.Fatalf("名单未修复的发布 job 被领取：state=%s refs=%q", j.State, j.Spec.SecretRefs)
+	}
+	state, reason := e.jobResult(id)
+	if state != store.JobPending {
+		t.Fatalf("发布 job 状态 %s（%s），期望 pending", state, reason)
+	}
+}
