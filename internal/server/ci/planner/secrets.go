@@ -108,9 +108,6 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 		}
 		cache[job.RunID] = pr
 	}
-	if pr.ConfigError != "" {
-		return fmt.Errorf("重新规划 run %d：%s", job.RunID, pr.ConfigError)
-	}
 	var fresh *workflow.PlannedJob
 	for _, planned := range pr.Jobs {
 		if planned.Key == job.JobKey && planned.Spec != nil {
@@ -119,7 +116,19 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 		}
 	}
 	if fresh == nil {
+		if pr.ConfigError != "" {
+			return fmt.Errorf("重新规划 run %d：%s", job.RunID, pr.ConfigError)
+		}
 		return fmt.Errorf("重新规划后没有 job %s", job.JobKey)
+	}
+	if pr.ConfigError != "" {
+		ok, err := p.repairJobConfigOK(ctx, run, pr, fresh)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("重新规划 run %d：%s", job.RunID, pr.ConfigError)
+		}
 	}
 	used, all := varsUsedByJob(pr, fresh.JobID)
 	if err := p.refuseChangedVars(ctx, p.db, run, job, used, all); err != nil {
@@ -134,6 +143,20 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 	job.Spec.Secrets = kept
 	job.Spec.SecretRefs = workflow.SecretRefsEffective
 	return p.writeRepairedSecrets(ctx, run, job, used, all)
+}
+
+func (p *Planner) repairJobConfigOK(ctx context.Context, run *cistore.Run, pr *plannedRun, fresh *workflow.PlannedJob) (bool, error) {
+	if pr.Plan == nil || pr.Plan.Workflow == nil {
+		return false, nil
+	}
+	repo, err := store.GetRepo(ctx, p.db, run.RepoID)
+	if err != nil {
+		return false, err
+	}
+	in := &expandInput{Repo: repo, Workflow: pr.Plan.Workflow, GitHub: run.GitHubCtx}
+	envs := &envLookup{db: p.db, repoID: repo.ID, cache: map[string]*store.Environment{}}
+	var d planDiags
+	return p.checkJobEnvironment(ctx, in, envs, fresh, &d)
 }
 
 func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool) error {

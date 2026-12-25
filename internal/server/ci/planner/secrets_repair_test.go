@@ -1160,6 +1160,96 @@ jobs:
 	}
 }
 
+func TestRepairStageBIgnoresDeletedBuildEnvironment(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("buildenv", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	e.addEnvironment("prod", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	sha := e.commit(map[string]string{wf("rel-buildenv.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: linux/arm64
+    environment: buildenv
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    environment: prod
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	jobs := e.jobs(run.ID, 0)
+	build, publish := jobs["build"], jobs["publish"]
+	e.exec(`UPDATE jobs SET state='succeeded', result_manifest=$2, finished_at=now(), follows_job_id=NULL WHERE id=$1`, build.ID, testManifest)
+	publish.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL, state='running', started_at=now() WHERE id=$1`, publish.ID, store.MustJSON(publish.Spec))
+	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at) VALUES ($1,$2,$3,'tester/demo','v1.0.0', now())`, publish.ID, run.ID, e.repo.ID)
+	e.exec(`DELETE FROM environments WHERE owner_id=$1 AND name='buildenv'`, e.repo.OwnerID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "environment.delete", "scope": testOwner + "/buildenv",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, publish.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["publish"].Spec
+	if !slices.Equal(got.Secrets, []string{"SITE"}) || got.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("已完成构建的 environment 删除后发布名单没有写回：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairRefusesDeletedPublishEnvironment(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("prod", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	sha := e.commit(map[string]string{wf("rel-prod.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: linux/arm64
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    environment: prod
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	publish := e.jobs(run.ID, 0)["publish"]
+	publish.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=now(), state='running', started_at=now() WHERE id=$1`, publish.ID, store.MustJSON(publish.Spec))
+	e.exec(`DELETE FROM environments WHERE owner_id=$1 AND name='prod'`, e.repo.OwnerID)
+	if err := e.p.RepairJobSecrets(e.ctx, publish.ID); err == nil {
+		t.Fatal("发布自己的 environment 删除后仍写回了名单")
+	}
+	got := e.jobs(run.ID, 0)["publish"].Spec
+	if got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("发布 environment 删除后名单被改写：refs=%q", got.SecretRefs)
+	}
+}
+
 func TestRepairStageBIgnoresPublishDefaultDir(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
