@@ -61,8 +61,6 @@ type overviewPage struct {
 	RunnerCounts    runnerCounts
 	// MoreRunners 是没有列出的 Runner 数。
 	MoreRunners int
-	// AIRunnerCounts 是 AI 执行节点的统计（AI 执行节点不在 Runners 中，见 AI 执行节点页面）。
-	AIRunnerCounts aiRunnerCounts
 	// Setup 是还没完成的初始设置（只给管理员看，全部完成后为空）；SetupDone 是已完成的项数。
 	Setup     []setupItem
 	SetupDone int
@@ -123,12 +121,6 @@ func (d *Dashboard) pageOverview(w http.ResponseWriter, r *http.Request, se *ses
 		return
 	}
 	p.RunnerCounts = countRunners(runners)
-	aiRunners, err := d.loadAIRunners(ctx, 0)
-	if err != nil {
-		d.serverError(w, r, err)
-		return
-	}
-	p.AIRunnerCounts = countAIRunners(aiRunners)
 	for _, v := range runners {
 		if v.Revoked {
 			continue

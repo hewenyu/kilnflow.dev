@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,8 +46,6 @@ func TestRunnerUpgradePage(t *testing.T) {
 	e := newWebEnv(t)
 	e.addRunner("mini-01", runnerOpts{})
 	e.addRunner("gone", runnerOpts{state: "revoked"})
-	// AI 执行节点没有按台升级（连接器用 npm 升级，PLAN #33.3），不列在这个页面
-	aiNode := e.addAIRunner("reviewer", store.RunnerRoleReview, nil)
 
 	wantStatus(t, "成员打开 Runner 升级", e.get(e.bob, runnerUpgradeURL), http.StatusForbidden)
 	wantStatus(t, "成员修改 registry", e.post(e.bob, runnerUpgradeURL+"/registry", url.Values{"registry": {"https://npm.example/"}}), http.StatusForbidden)
@@ -61,9 +58,7 @@ func TestRunnerUpgradePage(t *testing.T) {
 	p := pageData[runnerUpgradePage](t, w.Body.String())
 	expect(t, "初始页面", p, p.Section == sectionUpgrade, p.Registry == "", p.DefaultRegistry == "https://registry.npmjs.org/",
 		len(p.Runners) == 1 && p.Runners[0].Name == "mini-01", p.Runners[0].Upgrade != nil, p.Form != nil,
-		p.Runners[0].Kind == store.RunnerKindCI && p.Runners[0].URL == runnerURL("mini-01"),
-		// AI 执行节点不在这个页面
-		aiNode != 0, !slices.ContainsFunc(p.Runners, func(r *runnerView) bool { return r.Name == "reviewer" }))
+		p.Runners[0].Kind == store.RunnerKindCI && p.Runners[0].URL == runnerURL("mini-01"))
 
 	// 校验失败时回填地址；带用户信息（可能是凭据）时不回填，页面上也没有
 	for _, c := range []struct{ what, registry, want, kept string }{
@@ -98,8 +93,7 @@ func TestRunnerUpgradePage(t *testing.T) {
 	}
 
 	flash = wantRedirect(t, "全部检查更新", e.post(e.alice, runnerUpgradeURL+"/check", nil), runnerUpgradeURL)
-	// CI Runner 和 AI 执行节点都检查
-	if flashZH(t, flash) != "已请求 2 台 Runner 查询最新版本：在线的 Runner 下一次连接 Server 时查询（最长约 20 秒）。" || e.count(`SELECT count(*) FROM runners WHERE upgrade_check=1`) != 2 {
+	if flashZH(t, flash) != "已请求 1 台 Runner 查询最新版本：在线的 Runner 下一次连接 Server 时查询（最长约 20 秒）。" || e.count(`SELECT count(*) FROM runners WHERE upgrade_check=1`) != 1 {
 		t.Errorf("全部检查更新（不含已吊销的）：%q", flash)
 	}
 }

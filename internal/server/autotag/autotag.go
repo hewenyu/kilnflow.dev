@@ -56,44 +56,6 @@ type TagPush struct {
 	SenderIsBot bool
 }
 
-// OriginKind 是一个 PR 的来源类别（DevOrigin.Kind）。由 AI 开发决定（OriginResolver），自动打 tag 自己做裁决，不依赖
-// AI 领域的类型（PLAN #30.3）。
-type OriginKind int
-
-const (
-	// OriginUnknown：没有可信的 AI 开发工作项归属。
-	OriginUnknown OriginKind = iota
-	// OriginImplementation：可信的 AI 开发实现 PR，机器人发起时也可以自动发布。
-	OriginImplementation
-	// OriginDesign：AI 开发工作项的设计 PR，不打版本 tag。
-	OriginDesign
-	// OriginRecording：工作项的 PR 创建归属还没有确认，等确认后重试。
-	OriginRecording
-	// OriginDenied：有归属但状态、证据或分支不满足自动发布。
-	OriginDenied
-)
-
-// DevOrigin 是一个 PR 的来源及其依据（PLAN #29.4）。
-type DevOrigin struct {
-	Kind           OriginKind
-	WorkItemID     int64
-	Phase          string
-	ImplRound      int
-	BaseRef        string
-	CreatorLogin   string
-	DeliveryTaskID int64
-	Issues         []int
-	// Reason 是不自动发布的中文说明；ReasonCode 是同一个原因的原因码（ReasonOrigin*、ReasonDesignPR，由组装层从 AI 开发的
-	// 原因码换过来；为空表示没有或者不认识）。
-	Reason     string
-	ReasonCode string
-}
-
-// OriginResolver 判断一个 PR 的来源（AI 开发的实现，PLAN #29.4、#30.3）；必须使用调用方传入的 q。
-type OriginResolver interface {
-	Resolve(ctx context.Context, q store.Querier, repoID int64, pr int, headRef, baseRef string) (DevOrigin, error)
-}
-
 // Planner 规划 tag 的 push 事件，返回建出的 run（组装层用 CI 的规划器实现，PLAN #30.3）。重复规划按去重键不会建出第二个 run。
 type Planner interface {
 	PlanTagPush(ctx context.Context, ev TagPush) ([]int64, error)
@@ -111,24 +73,21 @@ type Deps struct {
 	Outbox  *outbox.Writer
 	Hub     *notify.Hub
 	Log     *slog.Logger
-	// DevOrigin 判断 PR 是否来自可信的 AI 开发实现工作项（PLAN #30.3，由组装层用 aidev 实现）；为 nil 时视为未知来源。
-	DevOrigin OriginResolver
 }
 
 // Service 是自动打 tag 的执行者。
 type Service struct {
-	db        *store.DB
-	forge     ForgeFunc
-	planner   Planner
-	outbox    *outbox.Writer
-	hub       *notify.Hub
-	log       *slog.Logger
-	devOrigin OriginResolver
+	db      *store.DB
+	forge   ForgeFunc
+	planner Planner
+	outbox  *outbox.Writer
+	hub     *notify.Hub
+	log     *slog.Logger
 }
 
 // New 返回 Service。
 func New(d Deps) *Service {
-	return &Service{db: d.DB, forge: d.Forge, planner: d.Planner, outbox: d.Outbox, hub: d.Hub, log: d.Log, devOrigin: d.DevOrigin}
+	return &Service{db: d.DB, forge: d.Forge, planner: d.Planner, outbox: d.Outbox, hub: d.Hub, log: d.Log}
 }
 
 // Record 是 auto_tags 的一行。
@@ -145,35 +104,26 @@ type Record struct {
 	// DefaultBranchAtMerge 是合并那一刻仓库的默认分支（未知时为空）；省略 tag.branch 时它是发版分支。
 	DefaultBranchAtMerge string `json:"default_branch_at_merge"`
 	// SkipCode 是结构化的跳过原因码（SkipCodeBranchNotRelease 等；不是跳过时为空）。
-	SkipCode   string `json:"skip_code"`
-	WorkItemID *int64 `json:"work_item_id"`
-	Source     string `json:"source"`
-	State      string `json:"state"`
-	Tag        string `json:"tag"`
-	Reason     string `json:"reason"`
+	SkipCode string `json:"skip_code"`
+	Source   string `json:"source"`
+	State    string `json:"state"`
+	Tag      string `json:"tag"`
+	Reason   string `json:"reason"`
 	// ReasonNote 是 Reason 的原因码和原始参数（Dashboard 按语言显示，见 notes.go）；升级前的旧记录原因码为空。
 	ReasonNote Note      `json:"-"`
 	Tries      int       `json:"tries"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
-	// 以下是这次处理中认定的 AI 开发归属（审计用，不落库）。
-	OriginPhase   string `json:"-"`
-	OriginRound   int    `json:"-"`
-	OriginIssues  []int  `json:"-"`
-	OriginCreator string `json:"-"`
-	// OriginWorkItemID 是来源判定认定的工作项编号（诊断用：归属未确认、设计、拒绝时不写进 work_item_id 可信列，审计里仍
-	// 记下它便于排查）。
-	OriginWorkItemID int64 `json:"-"`
 }
 
 const recordCols = `id, repo_id, sha, pr_number, labels, merged_by, sender_is_bot, head_ref, base_ref, default_branch_at_merge,
-	skip_code, work_item_id, source, state, tag, reason, reason_code, reason_params, tries, created_at, updated_at`
+	skip_code, source, state, tag, reason, reason_code, reason_params, tries, created_at, updated_at`
 
 func scanRecords(rows pgx.Rows) ([]*Record, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*Record, error) {
 		var x Record
 		err := r.Scan(&x.ID, &x.RepoID, &x.SHA, &x.PR, &x.Labels, &x.MergedBy, &x.SenderIsBot, &x.HeadRef, &x.BaseRef,
-			&x.DefaultBranchAtMerge, &x.SkipCode, &x.WorkItemID, &x.Source, &x.State, &x.Tag, &x.Reason, &x.ReasonNote.Code,
+			&x.DefaultBranchAtMerge, &x.SkipCode, &x.Source, &x.State, &x.Tag, &x.Reason, &x.ReasonNote.Code,
 			&x.ReasonNote.Params, &x.Tries, &x.CreatedAt, &x.UpdatedAt)
 		return &x, err
 	})
@@ -238,7 +188,7 @@ var ErrNotRetryable = errors.New("只能重试失败或跳过的记录")
 func (s *Service) Retry(ctx context.Context, repoID int64, sha, actor string) error {
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE auto_tags SET state='pending', tag='', reason='', reason_code='', reason_params='{}', skip_code='',
-			work_item_id=NULL, updated_at=now() WHERE repo_id=$1 AND sha=$2 AND state IN ('failed','skipped')`, repoID, sha)
+			updated_at=now() WHERE repo_id=$1 AND sha=$2 AND state IN ('failed','skipped')`, repoID, sha)
 		if err != nil {
 			return err
 		}
@@ -551,7 +501,7 @@ func (p *pass) resolveCandidates(ctx context.Context, r *Record, mergeDefault st
 				continue
 			}
 			tag, err := tx.Exec(ctx, `UPDATE auto_tags SET pr_number=$2, labels=$3, merged_by=$4, sender_is_bot=$5, head_ref=$6,
-				base_ref=$7, default_branch_at_merge=$8, source=$9, work_item_id=NULL, tag='', reason='', reason_code='', reason_params='{}',
+				base_ref=$7, default_branch_at_merge=$8, source=$9, tag='', reason='', reason_code='', reason_params='{}',
 				skip_code='', updated_at=now() WHERE id=$1 AND state='pending'`,
 				r.ID, c.PR, c.Labels, c.MergedBy, c.SenderIsBot, c.HeadRef, c.BaseRef, c.DefaultBranchAtMerge, c.Source)
 			if err != nil {
@@ -592,7 +542,7 @@ func (p *pass) resolveCandidates(ctx context.Context, r *Record, mergeDefault st
 	case candidatePromoted:
 		r.PR, r.Labels, r.MergedBy, r.SenderIsBot, r.HeadRef = promoted.PR, promoted.Labels, promoted.MergedBy, promoted.SenderIsBot, promoted.HeadRef
 		r.BaseRef, r.DefaultBranchAtMerge, r.Source = promoted.BaseRef, promoted.DefaultBranchAtMerge, promoted.Source
-		r.WorkItemID, r.Tag, r.Reason, r.ReasonNote, r.SkipCode = nil, "", "", Note{}, ""
+		r.Tag, r.Reason, r.ReasonNote, r.SkipCode = "", "", Note{}, ""
 	case candidateSkipped:
 		r.State, r.Reason, r.ReasonNote, r.SkipCode = StateSkipped, skipNote.Text(), skipNote, SkipCodeBranchNotRelease
 	case candidateMoved:
@@ -628,9 +578,6 @@ func (p *pass) finishNote(ctx context.Context, r *Record, state string, why Note
 // finish 把记录结束为 state（skipped / failed）并写审计日志：reason 是中文说明，why 是同一个原因的原因码（零值表示没有）。
 // r.SkipCode 是结构化的跳过原因码（不跳过时为空）。
 func (p *pass) finish(ctx context.Context, r *Record, state, reason string, why Note, action string) error {
-	// 写审计之前只读补齐来源详情：tagging 崩溃恢复后内存中的来源字段已经丢失（例如恢复后创建 tag 被平台明确拒绝、转到
-	// failed）。只用于审计，补齐失败只记 warn，不改变状态转移（T2 续做）。
-	p.s.enrichOrigin(ctx, p.conn, r)
 	return store.TxOn(ctx, p.conn, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE auto_tags SET state=$2, reason=$3, reason_code=$5, reason_params=$6, skip_code=$4,
 			updated_at=now() WHERE id=$1`, r.ID, state, shorten.Text(reason, maxReasonLen), r.SkipCode, why.Code, why.Params); err != nil {
@@ -647,34 +594,16 @@ func (p *pass) finish(ctx context.Context, r *Record, state, reason string, why 
 	})
 }
 
-// auditFields 返回审计日志中的发布依据（PLAN #29.7）：哪一次合并、打的 tag、真实的发起者是不是机器人、来源，以及认定的
-// AI 开发工作项（有的话；可信列为空时用诊断用的编号）。阶段、轮次、Issue 只在这次处理的来源判定之后有值。
+// auditFields 返回审计日志中的发布依据（PLAN #29.7）：哪一次合并、打的 tag、真实的发起者是不是机器人、来源。
 func auditFields(r *Record) map[string]any {
-	m := map[string]any{
+	return map[string]any{
 		"repo_id": r.RepoID, "sha": r.SHA, "pr": r.PR, "tag": r.Tag, "merged_by": r.MergedBy,
 		"sender_is_bot": r.SenderIsBot, "source": r.Source,
 	}
-	id := r.OriginWorkItemID
-	if r.WorkItemID != nil {
-		id = *r.WorkItemID
-	}
-	if id > 0 {
-		issues := r.OriginIssues
-		if issues == nil {
-			issues = []int{}
-		}
-		m["work_item_id"] = id
-		m["phase"] = r.OriginPhase
-		m["impl_round"] = r.OriginRound
-		m["issues"] = issues
-		m["creator"] = r.OriginCreator
-	}
-	return m
 }
 
-// decide 是 pending 的处理（PLAN #29.4 第 1–4 步）：读配置、判断 PR 的来源、检查 label、检查发布授权——这些都在认出已经
-// 建好的 tag、计算版本号之前：已有版本 tag 的 commit 被第三方 Bot 合并、或者来自设计 PR 时，Retry 也必须拒绝（否则"已有
-// tag 就认下来"会绕过授权）。之后检查提交顺序、计算版本号，先写下 tag 名（tagging）。
+// decide 是 pending 的处理：读配置、按目标分支裁决、检查 release:skip label、认出已有的 tag、检查提交顺序、计算版本号，
+// 先写下 tag 名（tagging）。
 func (p *pass) decide(ctx context.Context, r *Record) error {
 	if err := p.loadConfig(ctx); err != nil {
 		return err
@@ -682,13 +611,7 @@ func (p *pass) decide(ctx context.Context, r *Record) error {
 	if p.cfgErr != "" {
 		return &permanentError{note(ReasonConfigError, NoteParams{Detail: p.cfgErr})}
 	}
-	// 先按目标分支裁决是否发版（PLAN #29.4）：不合入发版分支的合并正常打 tag 之前就跳过，不进来源判定、不检查
-	// label、不算版本号。合并那一刻的默认分支是省略 tag.branch 时的发版分支（默认分支改过名时也按合并当时判断）。
 	mergeDefault := cmp.Or(r.DefaultBranchAtMerge, p.repo.DefaultBranch)
-	// 记录还是 pending 时同一个 commit 从另一个分支合入（候选）：当前分支不是发版分支时按候选重新裁决，找到能发版的那一条
-	// 就用它继续（例如乱序到达的 dev webhook 不能把还没处理的 master 合并盖掉）。锁父行、读候选、晋级或跳过、清候选在
-	// 同一个事务中完成：mqevents.RecordAutoTag 也在同一行上 FOR UPDATE，两者串行化（并发测试见 branches_test.go）。
-	// 没有 tag: 配置时不在这里晋级（无论如何都不会打 tag），交给下面的 finish 记下"没有 tag:"并清候选。
 	if _, code, skip := branchVerdict(r.BaseRef, p.cfg.Tag, mergeDefault); skip && code == SkipCodeBranchNotRelease && p.cfg.Tag != nil {
 		outcome, err := p.resolveCandidates(ctx, r, mergeDefault)
 		if err != nil {
@@ -696,12 +619,10 @@ func (p *pass) decide(ctx context.Context, r *Record) error {
 		}
 		switch outcome {
 		case candidateSkipped:
-			// 没有能发版的候选：事务里已经记为 skipped 并清空候选
 			return nil
 		case candidatePromoted:
 			mergeDefault = cmp.Or(r.DefaultBranchAtMerge, p.repo.DefaultBranch)
 		case candidateMoved:
-			// 记录已经不是 pending（不应发生：持有仓库锁时只有这里改变状态）：按重新读到的状态继续
 			return nil
 		}
 	}
@@ -715,32 +636,9 @@ func (p *pass) decide(ctx context.Context, r *Record) error {
 		r.SkipCode = code
 		return p.finishNote(ctx, r, StateSkipped, why, "autotag.skipped")
 	}
-	origin := DevOrigin{Kind: OriginUnknown}
-	if p.s.devOrigin != nil {
-		o, err := p.s.devOrigin.Resolve(ctx, p.conn, r.RepoID, r.PR, r.HeadRef, r.BaseRef)
-		if err != nil {
-			// 判断不出来时保持 pending，由 outbox 重试：不能把查询失败伪装成策略拒绝
-			return fmt.Errorf("判断 PR #%d 的来源：%w", r.PR, err)
-		}
-		origin = o
-		r.OriginPhase, r.OriginRound, r.OriginIssues, r.OriginCreator = o.Phase, o.ImplRound, o.Issues, o.CreatorLogin
-		r.OriginWorkItemID = o.WorkItemID
-	}
-	// 只有可信的实现 PR 才把工作项写进 work_item_id 可信列（恢复保护、审计关联用）；未知、归属未确认、设计、拒绝都不写，
-	// 有旧值时清回 NULL。诊断用的编号留在审计说明和原因里。
-	if err := p.setWorkItem(ctx, r, trustedWorkItem(origin)); err != nil {
-		return err
-	}
 	bump, skip := BumpFor(r.Labels)
 	if skip {
 		return p.finishNote(ctx, r, StateSkipped, Note{Code: ReasonSkipLabel, Params: NoteParams{Label: LabelSkip}}, "autotag.skipped")
-	}
-	if origin.Kind == OriginDesign {
-		reason, why := originNote(origin, Note{Code: ReasonDesignPR, Params: NoteParams{WorkItem: origin.WorkItemID}})
-		return p.finish(ctx, r, StateSkipped, reason, why, "autotag.skipped")
-	}
-	if ok, reason, why := authorizeRelease(r, origin); !ok {
-		return p.finish(ctx, r, StateSkipped, reason, why, "autotag.skipped")
 	}
 	prefix := p.cfg.Tag.PrefixOr()
 	tags, err := p.knownTags(ctx, prefix)
@@ -802,79 +700,6 @@ func branchVerdict(baseRef string, t *mergecfg.TagConfig, mergeDefault string) (
 	return Note{Code: ReasonNotDefaultBranch, Params: NoteParams{Branch: baseRef, Release: mergeDefault}}, SkipCodeBranchNotRelease, true
 }
 
-// authorizeRelease 判断这条记录是否可以自动发布（PLAN #29.4）：人是发起者时总是允许；机器人（或者未知）是发起者时，
-// 只有可信的 AI 开发实现工作项才允许——Kiln 的 Bot 合并 AI 开发的实现 PR 属于这种情况。返回不允许的原因。
-//
-// 例外：AI 开发工作项的 PR 创建归属正在核验（创建 PR 的响应丢失、合并事件先到）时，无论人类还是机器人合并都先跳过——归属
-// 核验完成、补记之后可以 Retry。否则设计 PR 被人类合并、归属还没核验时会被误打 tag 并发布。
-func authorizeRelease(r *Record, origin DevOrigin) (bool, string, Note) {
-	if origin.Kind == OriginRecording {
-		reason, why := originNote(origin, Note{Code: ReasonOriginPending})
-		return false, reason, why
-	}
-	if !r.SenderIsBot && r.MergedBy != "" {
-		return true, "", Note{}
-	}
-	if origin.Kind == OriginImplementation {
-		return true, "", Note{}
-	}
-	if origin.Kind == OriginDenied && origin.Reason != "" {
-		reason, why := originNote(origin, Note{})
-		return false, reason, why
-	}
-	why := Note{Code: ReasonUnknownSender}
-	if r.MergedBy != "" {
-		why = Note{Code: ReasonBotSender, Params: NoteParams{Login: r.MergedBy}}
-	}
-	return false, why.Text(), why
-}
-
-// trustedWorkItem 返回要持久化到 auto_tags.work_item_id 的可信工作项：只有可信的 AI 开发实现 PR 才记（恢复保护、审计关联
-// 用）；其他来源（未知、归属未确认、设计、拒绝）返回 0，不写可信列。
-func trustedWorkItem(o DevOrigin) int64 {
-	if o.Kind == OriginImplementation && o.WorkItemID > 0 {
-		return o.WorkItemID
-	}
-	return 0
-}
-
-// setWorkItem 记下认定的 AI 开发工作项（审计关联），之后的状态更新都带着它；id 为 0 时清回 NULL（不写入不可信的工作项）。
-func (p *pass) setWorkItem(ctx context.Context, r *Record, id int64) error {
-	switch {
-	case id == 0:
-		if r.WorkItemID == nil {
-			return nil
-		}
-		if _, err := p.conn.Exec(ctx, `UPDATE auto_tags SET work_item_id=NULL, updated_at=now() WHERE id=$1`, r.ID); err != nil {
-			return err
-		}
-		r.WorkItemID = nil
-		return nil
-	case r.WorkItemID != nil && *r.WorkItemID == id:
-		return nil
-	}
-	if _, err := p.conn.Exec(ctx, `UPDATE auto_tags SET work_item_id=$2, updated_at=now() WHERE id=$1`, r.ID, id); err != nil {
-		return err
-	}
-	r.WorkItemID = &id
-	return nil
-}
-
-// enrichOrigin 在写 autotag.tagged / autotag.planned 审计之前，按工作项归属只读补齐阶段、轮次、Issue 和创建者（重查数据库：
-// tagging / tagged 崩溃恢复后内存中的来源详情已经丢失）。只用于审计，查询出错只记 warn 日志，绝不重新否决已经授权的
-// 记录（T2 续做）。必须使用调用方传入的 q（持有仓库锁的连接，连接池上限为 1 时再借连接会死锁）。
-func (s *Service) enrichOrigin(ctx context.Context, q store.Querier, r *Record) {
-	if r.WorkItemID == nil || s.devOrigin == nil || r.OriginPhase != "" {
-		return
-	}
-	o, err := s.devOrigin.Resolve(ctx, q, r.RepoID, r.PR, r.HeadRef, r.BaseRef)
-	if err != nil {
-		s.log.Warn("自动打 tag：补齐审计中的来源详情失败", "repo_id", r.RepoID, "pr", r.PR, "err", err)
-		return
-	}
-	r.OriginPhase, r.OriginRound, r.OriginIssues, r.OriginCreator = o.Phase, o.ImplRound, o.Issues, o.CreatorLogin
-}
-
 // knownTags 返回带前缀的版本 tag（名字 → commit）：平台上的，加上 Kiln 自己记下的（平台的列表可能滞后，PLAN #29.4）。
 func (p *pass) knownTags(ctx context.Context, prefix string) (map[string]string, error) {
 	list, err := p.f.Tags(ctx, prefix, func(name string) bool { return IsVersionTag(prefix, name) })
@@ -908,12 +733,8 @@ func (p *pass) knownTags(ctx context.Context, prefix string) (map[string]string,
 }
 
 // ensureTag 是 tagging 的处理（第 5 步）：按名字读 tag——指向这个 commit 就完成；不存在就创建（名字被占用会失败，
-// 不会建出第二个）；指向别处（期间有人手动建了）就回到 pending 重新计算。机器人发起、又没有已落库的可信工作项归属的
-// 记录不创建 tag（防止未经授权的异常记录绕过 decide）。
+// 不会建出第二个）；指向别处（期间有人手动建了）就回到 pending 重新计算。
 func (p *pass) ensureTag(ctx context.Context, r *Record) error {
-	if r.SenderIsBot && r.WorkItemID == nil {
-		return p.finishNote(ctx, r, StateFailed, unauthorizedBotReason, "autotag.failed")
-	}
 	commit, err := p.f.TagCommit(ctx, r.Tag)
 	if err != nil {
 		return fmt.Errorf("读取 tag %s：%w", r.Tag, err)
@@ -947,9 +768,8 @@ func (p *pass) ensureTag(ctx context.Context, r *Record) error {
 	return p.setState(ctx, r, StatePending, "", Note{Code: ReasonTagOccupied, Params: NoteParams{Tag: r.Tag, SHA: commit}})
 }
 
-// tagged 记下 tag 已经存在且指向这个 commit。写审计之前只读补齐来源详情（tagging 崩溃恢复后内存中的详情已经丢失）。
+// tagged 记下 tag 已经存在且指向这个 commit。
 func (p *pass) tagged(ctx context.Context, r *Record) error {
-	p.s.enrichOrigin(ctx, p.conn, r)
 	return store.TxOn(ctx, p.conn, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE auto_tags SET state=$2, updated_at=now() WHERE id=$1`, r.ID, StateTagged); err != nil {
 			return err
@@ -962,30 +782,9 @@ func (p *pass) tagged(ctx context.Context, r *Record) error {
 	})
 }
 
-// unauthorizedBotReason 是机器人发起、又没有已落库的可信 AI 开发实现工作项归属时的失败原因（恢复保护）。
-var unauthorizedBotReason = Note{Code: ReasonBotUnauthorized}
-
-// plan 是 tagged 的处理（第 6 步）：规划这个 tag 的 push 事件。发送者是真实的发布发起者（人，或者 Kiln 的 Bot——AI 开发
-// 的可信实现 PR 由 Bot 合并，规划时保留 SenderIsBot，由可信自动 tag 的规则放行发布）；重复规划按去重键不会建出第二个
-// run（T2）；只有把 tagged 改成 planned 的那一次写审计日志。机器人发起、又没有已落库的可信工作项归属的记录不规划发布
-// （防止未经授权的异常记录绕过 decide）。
+// plan 是 tagged 的处理（第 6 步）：规划这个 tag 的 push 事件（SourceAutoTag 放行可信自动 tag 的发布）。
+// 重复规划按去重键不会建出第二个 run（T2）；只有把 tagged 改成 planned 的那一次写审计日志。
 func (s *Service) plan(ctx context.Context, repo *store.Repo, r *Record) error {
-	// 审计之前只读补齐来源详情（tagged 崩溃恢复后内存中的详情已经丢失），用连接池（规划本身就不持有仓库锁）。
-	s.enrichOrigin(ctx, s.db, r)
-	if r.SenderIsBot && r.WorkItemID == nil {
-		return s.db.Tx(ctx, func(tx pgx.Tx) error {
-			why := unauthorizedBotReason
-			tag, err := tx.Exec(ctx, `UPDATE auto_tags SET state=$2, reason=$3, reason_code=$5, reason_params=$6, updated_at=now()
-				WHERE id=$1 AND state=$4`, r.ID, StateFailed, why.Text(), StateTagged, why.Code, why.Params)
-			if err != nil || tag.RowsAffected() == 0 {
-				return err
-			}
-			r.State, r.Reason, r.ReasonNote = StateFailed, why.Text(), why
-			detail := auditFields(r)
-			detail["reason"] = why.Text()
-			return store.Audit(ctx, tx, auditActor, "autotag.failed", detail)
-		})
-	}
 	ids, err := s.planner.PlanTagPush(ctx, TagPush{Repo: repo, Tag: r.Tag, SHA: r.SHA, Sender: r.MergedBy, SenderIsBot: r.SenderIsBot})
 	if err != nil {
 		return fmt.Errorf("规划 tag %s 的发布：%w", r.Tag, err)

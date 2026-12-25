@@ -48,8 +48,8 @@ func (s *Service) Enroll(ctx context.Context, req *connect.Request[runnerv1.Enro
 	if err != nil {
 		return nil, err
 	}
-	s.log.Info("Runner 已注册", "name", m.Name, "id", e.ID, "pool", e.Pool, "kind", e.Kind, "role", e.Role)
-	return connect.NewResponse(&runnerv1.EnrollResponse{RunnerId: e.ID, Pool: e.Pool, Kind: e.Kind, Role: e.Role}), nil
+	s.log.Info("Runner 已注册", "name", m.Name, "id", e.ID, "pool", e.Pool, "kind", e.Kind)
+	return connect.NewResponse(&runnerv1.EnrollResponse{RunnerId: e.ID, Pool: e.Pool, Kind: e.Kind}), nil
 }
 
 // Authenticate 校验 Runner 对时间戳和随机数的签名，签发短期 access token（PLAN #9.3）。

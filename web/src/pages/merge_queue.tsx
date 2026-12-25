@@ -33,11 +33,6 @@ const autoTagSchema = z.object({
     .boolean()
     .optional()
     .transform((v) => v ?? false),
-  /** 认定的 AI 开发工作项；0 表示没有可信归属。 */
-  WorkItemID: z
-    .number()
-    .optional()
-    .transform((v) => v ?? 0),
   /** queue（合并队列合入）或 webhook（在队列之外合入）。 */
   Source: z.string(),
   /** pending、tagging、tagged、planned、skipped、failed。 */
@@ -239,12 +234,6 @@ function AutoTagRow({ data, q, t, admin }: { data: Data; q: Queue; t: AutoTag; a
           />
           {t.BaseRef && ` → ${t.BaseRef}`}
           {t.MergedBy && tr(t.SenderIsBot ? 'mergeQueue.mergedByBot' : 'mergeQueue.mergedBy', { login: t.MergedBy })}
-          {t.WorkItemID > 0 && (
-            <>
-              {' · '}
-              <a href={`/ai-dev/${t.WorkItemID}`}>{tr('mergeQueue.workItem', { id: t.WorkItemID })}</a>
-            </>
-          )}
           {t.Labels.length > 0 && tr('mergeQueue.labels', { labels: t.Labels.join(tr('mergeQueue.labelSep')) })} · <Ago t={t.Updated} />
           {t.Tries > 1 && tr('mergeQueue.tries', { count: t.Tries })}
         </p>

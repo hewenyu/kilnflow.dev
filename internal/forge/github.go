@@ -22,12 +22,6 @@ func GitHub(c *gh.Client, installation int64, fullName string) Repo {
 	return &gitHubRepo{inst: c.Inst(installation), name: fullName}
 }
 
-// GitHubWithToken 同 GitHub，但全部请求用给定的 installation token（例如按操作签发、只覆盖这个仓库和所需权限的 token），
-// 不用共用客户端缓存的完整权限 token。
-func GitHubWithToken(c *gh.Client, installation int64, token, fullName string) Repo {
-	return &gitHubRepo{inst: c.InstWithToken(installation, token), name: fullName}
-}
-
 func (r *gitHubRepo) GetPull(ctx context.Context, number int) (*Pull, error) {
 	p, err := r.inst.GetPull(ctx, r.name, number)
 	if err != nil {
@@ -268,4 +262,15 @@ func (r *gitHubRepo) ReadFile(ctx context.Context, ref, path string) ([]byte, er
 		return nil, nil
 	}
 	return data, err
+}
+
+func (r *gitHubRepo) BranchHead(ctx context.Context, branch string) (string, error) {
+	ref, err := r.inst.GetRef(ctx, r.name, "heads/"+branch)
+	if gh.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", rejectForbidden(err)
+	}
+	return ref.Object.SHA, nil
 }

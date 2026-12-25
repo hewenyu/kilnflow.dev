@@ -1,7 +1,6 @@
 package store
 
 import (
-	"fmt"
 	"slices"
 	"time"
 )
@@ -254,43 +253,17 @@ const (
 // DefaultPool 是没有指定 pool 时 Runner 所在的 pool。
 const DefaultPool = "default"
 
-// runners.kind 与 enrollment_tokens.kind 的取值：Runner 的类型由注册令牌决定。
+// runners.kind 与 enrollment_tokens.kind 的取值。
 const (
 	// RunnerKindCI 是 kiln-runner（CI Runner），执行 workflow 的普通 job。
 	RunnerKindCI = "ci"
-	// RunnerKindAI 是 AI 执行节点（执行机器上的 kiln-orca 连接器，PLAN #33），只领取 AI 任务。
-	RunnerKindAI = "ai"
 )
 
-// RunnerOnlineWindow 是 Runner 算作在线的最近一次领取的时间范围（长轮询约 25 秒一次）：调度择优、AI 开发判断有没有空闲的
-// 开发机都按它。
+// RunnerOnlineWindow 是 Runner 算作在线的最近一次领取的时间范围（长轮询约 25 秒一次）。
 const RunnerOnlineWindow = time.Minute
 
 // ValidRunnerKind 判断 k 是否是合法的 Runner 类型。
-func ValidRunnerKind(k string) bool { return k == RunnerKindCI || k == RunnerKindAI }
-
-// AI 执行节点的角色（runners.role，PLAN #26.7）：由注册令牌决定，Runner 继承且不能修改。
-const (
-	// RunnerRoleReview 只领取 AI 审计 job。
-	RunnerRoleReview = "review"
-	// RunnerRoleDevelopment 只领取 AI 开发 job。
-	RunnerRoleDevelopment = "development"
-)
-
-// RunnerRole 校验并返回 kind 类型的 Runner 的角色：CI Runner 没有角色（必须为空）；AI 执行节点为空时是审计。
-func RunnerRole(kind, role string) (string, error) {
-	switch {
-	case kind != RunnerKindAI && role != "":
-		return "", fmt.Errorf("只有 AI 执行节点有角色（%s 或 %s），CI Runner 不能设置", RunnerRoleReview, RunnerRoleDevelopment)
-	case kind != RunnerKindAI:
-		return "", nil
-	case role == "":
-		return RunnerRoleReview, nil
-	case role == RunnerRoleReview || role == RunnerRoleDevelopment:
-		return role, nil
-	}
-	return "", fmt.Errorf("无效的 AI 执行节点角色 %q（%s 或 %s）", role, RunnerRoleReview, RunnerRoleDevelopment)
-}
+func ValidRunnerKind(k string) bool { return k == RunnerKindCI }
 
 // outbox.state 的取值。
 const (

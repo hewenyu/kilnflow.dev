@@ -15,7 +15,7 @@ func TestAutotagCommands(t *testing.T) {
 	cfg, f, _ := loggedIn(t)
 	at := time.Now().Add(-time.Minute).Unix()
 	f.reply("ListAutoTags", &apiv1.ListAutoTagsResponse{Tags: []*apiv1.AutoTag{
-		{Sha: "abcdef1234567890", Pr: 7, Tag: "v0.1.42", State: "planned", MergedBy: "kiln-test[bot]", SenderIsBot: true, WorkItemId: 12, Labels: []string{"release:minor"}, UpdatedAt: at},
+		{Sha: "abcdef1234567890", Pr: 7, Tag: "v0.1.42", State: "planned", MergedBy: "kiln-test[bot]", SenderIsBot: true, Labels: []string{"release:minor"}, UpdatedAt: at},
 		{Sha: "1234567890abcdef", Pr: 8, State: "failed", Reason: "没有权限", UpdatedAt: at},
 	}})
 	got := runApp(t, cfg, "", "autotag", "list", "alice/demo", "-n", "10")
@@ -23,7 +23,7 @@ func TestAutotagCommands(t *testing.T) {
 		t.Fatalf("退出码 %d：%s", got.code, got.stderr)
 	}
 	wantRequest(t, f, "ListAutoTags", &apiv1.ListAutoTagsRequest{Repo: "alice/demo", Limit: 10})
-	for _, want := range []string{"#7", "v0.1.42", "planned", "release:minor", "工作项 #12", "kiln-test[bot]（机器人）", "#8", "没有权限"} {
+	for _, want := range []string{"#7", "v0.1.42", "planned", "release:minor", "kiln-test[bot]（机器人）", "#8", "没有权限"} {
 		if !strings.Contains(got.stdout, want) {
 			t.Errorf("输出 %q 中没有 %q", got.stdout, want)
 		}

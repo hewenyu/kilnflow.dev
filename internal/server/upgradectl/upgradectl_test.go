@@ -347,7 +347,7 @@ func TestRegistryAndCheck(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	a := e.addRunner("mac-a", store.RunnerKindCI, "v0.1.40")
-	b := e.addRunner("mac-b", store.RunnerKindAI, "v0.1.40")
+	b := e.addRunner("mac-b", store.RunnerKindCI, "v0.1.40")
 	if res := e.acquire(a, "mac-a", "v0.1.40", status(StateIdle, "0.1.42")); res.Registry != "" || res.Check != 0 {
 		t.Fatalf("默认：%+v", res)
 	}
@@ -374,8 +374,8 @@ func TestRegistryAndCheck(t *testing.T) {
 	if !infos[a].Info.CheckPending || !infos[a].Info.CanUpgrade || infos[a].Info.Latest != "0.1.42" || !infos[a].Reason.IsZero() {
 		t.Fatalf("mac-a：%+v", infos[a])
 	}
-	if infos[b].Info.CanUpgrade || !strings.Contains(infos[b].Info.Reason, "没有按台升级") || infos[b].Reason.Code != ReasonAINode {
-		t.Fatalf("AI 执行节点不按台升级（PLAN #33.3）：%+v", infos[b])
+	if infos[b].Info.CanUpgrade || !strings.Contains(infos[b].Info.Reason, "不支持按台升级") || infos[b].Reason.Code != ReasonUnsupported {
+		t.Fatalf("未上报升级状态的 Runner 不支持按台升级：%+v", infos[b])
 	}
 	st := status(StateIdle, "0.1.42")
 	st.CheckSeq = 1

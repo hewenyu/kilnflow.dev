@@ -29,13 +29,9 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
 	"github.com/hewenyu/kilnflow.dev/internal/gittest"
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/review"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/gitread"
-	"github.com/hewenyu/kilnflow.dev/internal/server/logstore"
-	"github.com/hewenyu/kilnflow.dev/internal/server/mergequeue"
 	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -202,8 +198,6 @@ type harness struct {
 	deliveries atomic.Int64
 	// queue 记录对合并队列的调用。
 	queue *recordingQueue
-	// aiDev 记录交给 AI 开发的 issues 事件。
-	aiDev *recordingAIDev
 }
 
 // newHarness 创建测试环境：白名单为 testAccount，仓库 tester/demo 带 ciWorkflow，Kiln 中还没有任何 installation 和仓库。
@@ -253,7 +247,7 @@ func newHarness(t *testing.T, opts ...func(*harnessOpts)) *harness {
 	return h
 }
 
-// build 组装 engine、planner、AI 审计和 Ingester（与 server.init 相同的接线）。
+// build 组装 engine、planner 和 Ingester（与 server.init 相同的接线）。
 func (h *harness) build(cfg Config, client *gh.Client) {
 	log := slog.New(slog.DiscardHandler)
 	w := outbox.NewWriter(client != nil)
@@ -262,25 +256,13 @@ func (h *harness) build(cfg Config, client *gh.Client) {
 	})
 	git := gitread.New()
 	p := planner.New(planner.Deps{DB: h.db, GitHub: client, Git: git, Engine: h.engine, Outbox: w, Hub: h.hub, Log: log})
-	aiLogs, err := logstore.New(h.t.TempDir())
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	core := ai.New(ai.Config{LeaseTTL: time.Minute, CancelGrace: time.Minute, SweepInterval: time.Hour}, ai.Deps{
-		DB: h.db, GitHub: client, Logs: aiLogs, Outbox: w, Hub: h.hub, Log: log,
-		Types: ai.NewRegistry(review.NewType(w, w)),
-	})
-	reviews := review.New(review.Deps{DB: h.db, GitHub: client, Core: core, Git: git, UpdatedFrom: mergequeue.UpdatedFrom, Log: log})
 	if h.queue == nil {
 		h.queue = &recordingQueue{}
 	}
-	if h.aiDev == nil {
-		h.aiDev = &recordingAIDev{}
-	}
 	h.ing = New(cfg, Deps{
-		DB: h.db, GitHub: client, Planner: p, Reviews: reviews, Outbox: w, Engine: h.engine, Hub: h.hub, Log: log,
+		DB: h.db, GitHub: client, Planner: p, Outbox: w, Engine: h.engine, Hub: h.hub, Log: log,
 		IsSelf:     func(login string) bool { return strings.EqualFold(login, testBot) },
-		MergeQueue: h.queue, AIDev: h.aiDev,
+		MergeQueue: h.queue,
 	})
 }
 

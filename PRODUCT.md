@@ -20,21 +20,21 @@ Kiln 是自托管 CI，替代 GitHub Actions 构建 Go/TS 二进制和各类 run
 
 ## Operating Context
 
-- 架构：GitHub App（事件与结果展示）+ Server（Go，公网小 VPS）+ Runner（只发出站连接；CI Runner `kiln-runner`，AI 执行节点是常驻的 Orca 加连接器 `kiln-orca`，负责 AI 审计与开发）+ Dashboard。
+- 架构：GitHub App（事件与结果展示）+ Server（Go，公网小 VPS）+ CI Runner（`kiln-runner`，只发出站连接）+ Dashboard。
 - Dashboard：React + `@primer/react` SPA（`web/`），构建后内嵌于 kiln-server；页面地址、登录、权限和页面数据（JSON）由 `internal/server/web` 提供；列表和进行中的页面每 5 秒重取数据原处更新，日志实时追加。
-- 页面：总览；运行（列表、run 详情、job 详情与日志、启动构建）；合并队列；AI 开发（工作项列表、工作项详情）；AI 请求与任务；Runner（列表、详情与按台升级、本地缓存、注册）；设置（连接与发布凭据、变量与密钥、环境、仓库、Runner 升级、运维；登录与身份、成员、活动）；登录、错误页。
+- 页面：总览；运行（列表、run 详情、job 详情与日志、启动构建）；合并队列；Runner（列表、详情与按台升级、本地缓存、注册）；设置（连接与发布凭据、变量与密钥、环境、仓库、Runner 升级、运维；登录与身份、成员、活动）；登录、错误页。
 - 只服务自有私有仓库；只做 CI，不做 CD，无审批 / 人工门禁。
 
 ## Capabilities and Constraints
 
-- 界面支持简体中文（默认）和英文，用户可以随时切换（选择保存在浏览器中）；术语沿用 Actions（run、job、workflow、Runner、environment、secret、Re-run）。日志、仓库名、提交说明、AI 报告等原始内容按原文显示。
+- 界面支持简体中文（默认）和英文，用户可以随时切换（选择保存在浏览器中）；术语沿用 Actions（run、job、workflow、Runner、environment、secret、Re-run）。日志、仓库名、提交说明等原始内容按原文显示。
 - 不支持 `uses:`；fork PR 一律丢弃；secret 和发布凭据（Docker Hub、npm token）只写不读。
 - 保留策略：日志、产物、缓存等过程数据只存 12 小时，之后只留结果，页面需说明已清理。
 - 窄屏（≤1011 / ≤767 / ≤543px，两种语言）和键盘靠人工验收；尊重"减少动态效果"，跟随系统深色模式。
 
 ## Brand Commitments
 
-- 品牌名 Kiln（已确定），二进制 `kiln-server`、`kiln-runner`、`kiln`，AI 执行节点连接器 `kiln-orca`；保留窑形标识。
+- 品牌名 Kiln（已确定），二进制 `kiln-server`、`kiln-runner`、`kiln`；保留窑形标识。
 - 用户明确要求 GitHub / Primer 风格（配色含深色模式、系统字体、Octicons），仓库页式顶栏 + 下划线标签，run / job 详情仿 Actions 运行页。理由：Kiln 本就是替代 GitHub runner 的。
 
 ## Evidence on Hand

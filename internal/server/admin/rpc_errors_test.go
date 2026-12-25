@@ -185,8 +185,6 @@ func TestRPC_CreateEnrollTokenTTL(t *testing.T) {
 		_, err := cl.CreateEnrollToken(e.ctx, req(&apiv1.CreateEnrollTokenRequest{TtlMinutes: ttl}))
 		wantCode(t, fmt.Sprintf("有效期 %d 分钟", ttl), err, connect.CodeInvalidArgument)
 	}
-	_, err := cl.CreateEnrollToken(e.ctx, req(&apiv1.CreateEnrollTokenRequest{Kind: "gpu"}))
-	wantCode(t, "无效的类型", err, connect.CodeInvalidArgument)
 	if n := e.count(`SELECT count(*) FROM enrollment_tokens`); n != 0 {
 		t.Errorf("拒绝的请求生成了 %d 个令牌", n)
 	}

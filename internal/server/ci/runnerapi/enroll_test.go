@@ -22,7 +22,7 @@ func TestService_Enroll(t *testing.T) {
 	h := newHarness(t)
 	ctx := t.Context()
 	newToken := func(pool string, ttl time.Duration) string {
-		tok, _, err := auth.CreateEnrollToken(ctx, h.db, pool, "", "", ttl)
+		tok, _, err := auth.CreateEnrollToken(ctx, h.db, pool, ttl)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,7 +98,7 @@ func TestService_Enroll(t *testing.T) {
 func TestService_Enroll_withoutState(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	tok, _, err := auth.CreateEnrollToken(t.Context(), h.db, "", "", "", time.Hour)
+	tok, _, err := auth.CreateEnrollToken(t.Context(), h.db, "", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestService_Enroll_reenrollSameName(t *testing.T) {
 	r := h.enrollRunner(withPool("gpu"))
 	h.exec(`UPDATE runners SET state='revoked', drain=true WHERE id=$1`, r.id)
 
-	tok, _, err := auth.CreateEnrollToken(t.Context(), h.db, "", "", "", time.Hour)
+	tok, _, err := auth.CreateEnrollToken(t.Context(), h.db, "", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

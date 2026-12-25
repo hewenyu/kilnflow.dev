@@ -147,107 +147,6 @@ func TestServerCommands(t *testing.T) {
 			method: "CreateEnrollToken", request: &apiv1.CreateEnrollTokenRequest{Pool: "mac", TtlMinutes: 10},
 		},
 		{
-			name: "runner token --kind ai", args: []string{"runner", "token", "--kind", "ai"},
-			method: "CreateEnrollToken", request: &apiv1.CreateEnrollTokenRequest{TtlMinutes: 60, Kind: "ai"},
-		},
-		{
-			name: "runner token --role development", args: []string{"runner", "token", "--kind", "ai", "--role", "development"},
-			method: "CreateEnrollToken", request: &apiv1.CreateEnrollTokenRequest{TtlMinutes: 60, Kind: "ai", Role: "development"},
-		},
-		{
-			name: "ai review", args: []string{"ai", "review", "o/r", "--ref", "feat"},
-			setup: func(f *fakeAdmin) {
-				f.reply("TriggerAIReview", &apiv1.TriggerAIReviewResponse{AiRequestId: 12, Sha: "abc"})
-			},
-			method: "TriggerAIReview", request: &apiv1.TriggerAIReviewRequest{Repo: "o/r", Ref: "feat"},
-			stdout: []string{"已创建 AI 审计请求 #12（commit abc）"},
-		},
-		{
-			name: "ai requests 带筛选", args: []string{"ai", "requests", "--repo", "o/r", "--type", "review", "--pr", "7", "--state", "failed", "-n", "5"},
-			setup: func(f *fakeAdmin) {
-				f.reply("ListAIRequests", &apiv1.ListAIRequestsResponse{Requests: []*apiv1.AIRequest{
-					{Id: 9, Type: "review", State: "failed", Repo: "o/r", PrNumber: 7, Ref: "refs/pull/7/head", Sha: testSHA, RerunOf: 8},
-					{Id: 3, Type: "develop", State: "succeeded", Repo: "o/r", Ref: "refs/heads/main", Sha: "abc"},
-				}})
-			},
-			method: "ListAIRequests", request: &apiv1.ListAIRequestsRequest{Repo: "o/r", Type: "review", PrNumber: 7, State: "failed", Limit: 5},
-			stdout: []string{
-				"请求 类型 状态 仓库 PR ref commit 重跑 创建",
-				"#9 审计 failed o/r #7 refs/pull/7/head 0123456789ab #8 -",
-				"#3 开发 succeeded o/r - refs/heads/main abc - -",
-			},
-		},
-		{
-			name: "ai requests 默认 30 条", args: []string{"ai", "requests"},
-			method: "ListAIRequests", request: &apiv1.ListAIRequestsRequest{Limit: 30},
-		},
-		{
-			name: "ai show", args: []string{"ai", "show", "#9"},
-			setup: func(f *fakeAdmin) {
-				f.reply("GetAIRequest", &apiv1.GetAIRequestResponse{
-					Request: &apiv1.AIRequest{Id: 9, Type: "review", State: "failed", Repo: "o/r", Event: "pull_request", Ref: "refs/pull/7/head", Sha: testSHA, PrNumber: 7, RerunOf: 8},
-					Tasks: []*apiv1.AITask{
-						{
-							Id: 31, DisplayName: "codex · macos-arm64", State: "failed", Platform: "darwin/arm64", Agent: "codex", Runner: "mini",
-							Reason: "AI 审计发现 1 个问题", Stage: "running", Text: "审计中",
-							Orca: &apiv1.AIOrca{RunId: "run-1", DispatchId: "dispatch-1", WorktreeName: "kiln-a31-e1"},
-						},
-						{Id: 32, DisplayName: "codex · linux-amd64", State: "succeeded", Platform: "linux/amd64", Agent: "codex", ReusedFrom: 20},
-						// 一组平台、还没有领取：显示可以执行的平台
-						{Id: 33, DisplayName: "codex · any", State: "pending", Platforms: []string{"darwin/arm64", "linux/amd64"}, Agent: "codex"},
-					},
-				})
-			},
-			method: "GetAIRequest", request: &apiv1.GetAIRequestRequest{Id: 9},
-			contains: []string{
-				"AI 审计请求 #9 failed o/r pull_request refs/pull/7/head@0123456", "/ai/requests/9", "PR #7", "重跑自 #8",
-				"31 codex · macos-arm64 failed darwin/arm64 codex mini running 审计中 AI 审计发现 1 个问题", "succeeded（沿用 #20）",
-				"33 codex · any pending darwin/arm64|linux/amd64 codex",
-				"任务 31 在 Orca 中：run run-1，dispatch dispatch-1，worktree kiln-a31-e1",
-			},
-		},
-		{
-			name: "ai cancel", args: []string{"ai", "cancel", "9"},
-			method: "CancelAIRequest", request: &apiv1.CancelAIRequestRequest{Id: 9},
-			stdout: []string{"已请求取消 AI 请求 #9"},
-		},
-		{
-			name: "ai rerun 默认只重跑没有成功的", args: []string{"ai", "rerun", "9"},
-			setup:  func(f *fakeAdmin) { f.reply("RerunAIRequest", &apiv1.RerunAIRequestResponse{Id: 10}) },
-			method: "RerunAIRequest", request: &apiv1.RerunAIRequestRequest{Id: 9},
-			stdout: []string{"已创建 AI 审计请求 #10"},
-		},
-		{
-			name: "ai rerun --mode all", args: []string{"ai", "rerun", "--mode", "all", "9"},
-			method: "RerunAIRequest", request: &apiv1.RerunAIRequestRequest{Id: 9, Mode: "all"},
-		},
-		{
-			name: "ai rerun --task", args: []string{"ai", "rerun", "9", "--task", "31"},
-			method: "RerunAIRequest", request: &apiv1.RerunAIRequestRequest{Id: 9, Mode: "task", TaskId: 31},
-		},
-		{
-			name: "ai runners", args: []string{"ai", "runners"},
-			setup: func(f *fakeAdmin) {
-				f.reply("ListAIRunners", &apiv1.ListAIRunnersResponse{Runners: []*apiv1.AIRunner{
-					{
-						Name: "mac", Role: "review", State: "active", Platform: "darwin/arm64", Protocol: 5, OrcaState: "ready", DockerState: "unavailable",
-						Agents:  []*apiv1.AIRunnerAgent{{Agent: "codex", State: "available"}, {Agent: "claude-code", State: "backoff"}},
-						Running: 1, Capacity: 2, Version: "v0.3.0",
-					},
-					{
-						Name: "dev", Role: "development", State: "offline", Platform: "darwin/arm64", Protocol: 4, NeedsUpgrade: true,
-						OrcaState: "unknown", DockerState: "unknown", Version: "v0.2.0",
-					},
-				}})
-			},
-			method: "ListAIRunners", request: &apiv1.ListAIRunnersRequest{},
-			stdout: []string{
-				"名称 角色 状态 平台 协议 Orca Docker Agent 运行中 版本 最后在线",
-				"mac 审计 active darwin/arm64 5 ready unavailable codex:available,claude-code:backoff 1/2 v0.3.0 -",
-				"dev 开发 offline darwin/arm64 4（需升级） unknown unknown 0/0 v0.2.0 -",
-			},
-		},
-		{
 			name: "runner token 默认 60 分钟", args: []string{"runner", "token"},
 			method: "CreateEnrollToken", request: &apiv1.CreateEnrollTokenRequest{TtlMinutes: 60},
 		},
@@ -462,12 +361,6 @@ func TestRunnerTokenOutput(t *testing.T) {
 			t.Errorf("stdout = %q，应包含 %q", got.stdout, want)
 		}
 	}
-	// AI 执行节点的令牌提示连接器自己的命令（kiln-orca，PLAN #33.3）
-	f.reply("CreateEnrollToken", &apiv1.CreateEnrollTokenResponse{Token: "kiln-enroll-ai", ExpiresAt: 1})
-	got = runApp(t, cfg, "", "runner", "token", "--kind", "ai")
-	if !strings.Contains(got.stdout, "kiln-orca enroll --server "+url+" --token kiln-enroll-ai") || !strings.Contains(got.stdout, "kiln-orca service install") {
-		t.Errorf("AI 令牌的提示 = %q", got.stdout)
-	}
 }
 
 // 令牌的到期时间：当天只写时刻；--ttl 超过一天时带上日期，修复前只写时刻，会被误读为当天到期。
@@ -585,61 +478,6 @@ func TestLogs(t *testing.T) {
 	}
 }
 
-// TestAILog：ai log 按 offset 读到没有新数据为止；-f 在任务结束后退出；--attempt 指定 attempt。
-func TestAILog(t *testing.T) {
-	tests := []struct {
-		name     string
-		args     []string
-		chunks   []*apiv1.GetAITaskLogResponse
-		want     string
-		requests []*apiv1.GetAITaskLogRequest
-	}{
-		{
-			name:     "按 offset 读到没有新数据为止",
-			args:     []string{"ai", "log", "31", "--attempt", "40"},
-			chunks:   []*apiv1.GetAITaskLogResponse{{Data: []byte("第一段\n"), NextOffset: 10}, {NextOffset: 10}},
-			want:     "第一段\n",
-			requests: []*apiv1.GetAITaskLogRequest{{TaskId: 31, AttemptId: 40}, {TaskId: 31, AttemptId: 40, Offset: 10}},
-		},
-		{
-			name:     "-f 在任务结束后退出",
-			args:     []string{"ai", "log", "-f", "31"},
-			chunks:   []*apiv1.GetAITaskLogResponse{{Data: []byte("x"), NextOffset: 1}, {NextOffset: 1, Finished: true}},
-			want:     "x",
-			requests: []*apiv1.GetAITaskLogRequest{{TaskId: 31}, {TaskId: 31, Offset: 1}},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, f, _ := loggedIn(t)
-			for _, c := range tt.chunks {
-				f.reply("GetAITaskLog", c)
-			}
-			got := runApp(t, cfg, "", tt.args...)
-			if got.code != exitOK || got.stdout != tt.want {
-				t.Fatalf("退出码 = %d，stdout = %q（期望 %q），stderr = %q", got.code, got.stdout, tt.want, got.stderr)
-			}
-			reqs := f.requests("GetAITaskLog")
-			if len(reqs) != len(tt.requests) {
-				t.Fatalf("GetAITaskLog 请求了 %d 次，期望 %d 次", len(reqs), len(tt.requests))
-			}
-			for i, want := range tt.requests {
-				if !proto.Equal(reqs[i], want) {
-					t.Errorf("第 %d 个请求 = %v，期望 %v", i, reqs[i], want)
-				}
-			}
-		})
-	}
-	// --task 与 --mode 不能同时使用；未知的子命令
-	cfg, _, _ := loggedIn(t)
-	if got := runApp(t, cfg, "", "ai", "rerun", "9", "--task", "1", "--mode", "all"); got.code == exitOK || !strings.Contains(got.stderr, "不能同时使用") {
-		t.Errorf("--task 与 --mode：%d %q", got.code, got.stderr)
-	}
-	if got := runApp(t, cfg, "", "ai", "bogus"); got.code == exitOK || !strings.Contains(got.stderr, "ai requests") {
-		t.Errorf("未知的子命令：%d %q", got.code, got.stderr)
-	}
-}
-
 // logs -f 等待新日志时被中断（Ctrl-C）：退出码 130。
 func TestLogsFollowInterrupted(t *testing.T) {
 	cfg, f, _ := loggedIn(t)
@@ -728,11 +566,6 @@ func TestUsageErrors(t *testing.T) {
 		{name: "logs 非数字 ID", args: []string{"logs", "x"}, want: "需要数字 ID：x"},
 		{name: "logs attempt 不是数字", args: []string{"logs", "1", "--attempt", "x"}, want: "kiln logs："},
 		{name: "runs -n 不是数字", args: []string{"runs", "-n", "many"}, want: "需要整数"},
-		{name: "runner token kind 无效", args: []string{"runner", "token", "--kind", "gpu"}, want: "--kind 只能是 ci 或 ai：gpu"},
-		{name: "runner token CI 不能有角色", args: []string{"runner", "token", "--role", "review"}, want: "--role 只用于 --kind ai"},
-		{name: "runner token 角色无效", args: []string{"runner", "token", "--kind", "ai", "--role", "admin"}, want: "--role 只能是 review 或 development：admin"},
-		{name: "ai review 缺少仓库", args: []string{"ai", "review"}, want: "用法：kiln ai review REPO"},
-		{name: "ai 未知子命令", args: []string{"ai", "fix"}, want: "未知的子命令 ai fix"},
 		{name: "dispatch 缺少 workflow", args: []string{"dispatch", "o/r"}, want: "用法：kiln dispatch REPO WORKFLOW"},
 		{name: "dispatch 输入没有等号", args: []string{"dispatch", "o/r", "ci.yml", "-i", "k"}, want: "输入应写成 key=value：k"},
 		{name: "runner 未知子命令", args: []string{"runner", "bogus"}, want: "未知的子命令 runner bogus"},

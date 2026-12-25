@@ -13,7 +13,7 @@ func TestListRunners(t *testing.T) {
 	mustExec(t, db, `INSERT INTO runners (id, name, kind, public_key, version, state, drain, last_seen_at) VALUES
 		(1, 'mac-mini', 'ci', '\x00', 'v0.1.0', 'active', false, '2026-10-01T00:00:00Z'),
 		(2, 'builder', 'ci', '\x00', 'v0.2.0', 'revoked', true, NULL),
-		(3, 'zeta', 'ai', '\x00', '', 'active', true, NULL)`)
+		(3, 'zeta', 'ci', '\x00', '', 'active', true, NULL)`)
 
 	t.Run("字段完整读出", func(t *testing.T) {
 		t.Parallel()
@@ -61,10 +61,10 @@ func TestListRunners(t *testing.T) {
 		{"零值列出全部并按名称排序", RunnerFilter{}, []string{"builder", "mac-mini", "zeta"}},
 		{"按 ID", RunnerFilter{ID: 3}, []string{"zeta"}},
 		{"按名称", RunnerFilter{Name: "mac-mini"}, []string{"mac-mini"}},
-		{"按类型", RunnerFilter{Kind: RunnerKindAI}, []string{"zeta"}},
+		{"按类型", RunnerFilter{Kind: RunnerKindCI}, []string{"builder", "mac-mini", "zeta"}},
 		{"ID 和名称同时满足", RunnerFilter{ID: 2, Name: "builder"}, []string{"builder"}},
 		{"ID 和名称不一致", RunnerFilter{ID: 1, Name: "builder"}, nil},
-		{"ID 和类型不一致", RunnerFilter{ID: 1, Kind: RunnerKindAI}, nil},
+		{"ID 和类型不一致", RunnerFilter{ID: 1, Kind: "other"}, nil},
 		{"不存在的 ID", RunnerFilter{ID: 99}, nil},
 		{"名称区分大小写", RunnerFilter{Name: "Builder"}, nil},
 	}

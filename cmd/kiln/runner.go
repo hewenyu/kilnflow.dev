@@ -66,55 +66,20 @@ func (a *app) runner(ctx context.Context, args []string) error {
 	return nil
 }
 
-// Runner 的类型（与 Server 的 runners.kind 相同）。
-const (
-	runnerKindCI = "ci"
-	runnerKindAI = "ai"
-)
-
-// AI 执行节点的角色（与 Server 的 ai_runners.role 相同，PLAN #26.7）。
-const (
-	runnerRoleReview      = "review"
-	runnerRoleDevelopment = "development"
-)
-
 func (a *app) runnerToken(ctx context.Context, args []string) error {
 	fs := newFlags("runner token")
 	pool := fs.String("pool", "", "pool，默认 default")
 	ttl := int32Flag(fs, "ttl", 60, "有效期（分钟）")
-	kind := fs.String("kind", runnerKindCI, "Runner 类型：ci（kiln-runner）或 ai（执行机器上的 kiln-orca 连接器）")
-	role := fs.String("role", "", "AI 执行节点的角色：review（审计，默认）或 development（开发）；注册后不能修改")
 	if _, err := a.parse(fs, args); err != nil {
 		return err
-	}
-	switch {
-	case *role != "" && *kind != runnerKindAI:
-		return usageErrorf("--role 只用于 --kind ai")
-	case *role != "" && *role != runnerRoleReview && *role != runnerRoleDevelopment:
-		return usageErrorf("--role 只能是 review 或 development：%s", *role)
-	}
-	switch *kind {
-	case runnerKindCI, runnerKindAI:
-	default:
-		return usageErrorf("--kind 只能是 ci 或 ai：%s", *kind)
 	}
 	cl, err := a.client()
 	if err != nil {
 		return err
 	}
-	r := &apiv1.CreateEnrollTokenRequest{Pool: *pool, TtlMinutes: *ttl, Role: *role}
-	if *kind != runnerKindCI {
-		r.Kind = *kind
-	}
-	resp, err := cl.CreateEnrollToken(ctx, req(r))
+	resp, err := cl.CreateEnrollToken(ctx, req(&apiv1.CreateEnrollTokenRequest{Pool: *pool, TtlMinutes: *ttl}))
 	if err != nil {
 		return err
-	}
-	if *kind == runnerKindAI {
-		// AI 执行节点的连接器是 npm 包 kiln-orca（PLAN #33.3）：注册和安装服务用它自己的命令
-		fmt.Fprintf(a.stdout, "%s\n\n在执行机器上执行（%s 前有效，只能使用一次）：\n  kiln-orca enroll --server %s --token %s\n"+
-			"  kiln-orca service install\n", resp.Msg.Token, expiryText(time.Unix(resp.Msg.ExpiresAt, 0), time.Now()), a.server, resp.Msg.Token)
-		return nil
 	}
 	fmt.Fprintf(a.stdout, "%s\n\n在 Runner 机器上执行（%s 前有效，只能使用一次）：\n  kiln-runner enroll --server %s --token %s\n"+
 		"  kiln-runner service install\n", resp.Msg.Token, expiryText(time.Unix(resp.Msg.ExpiresAt, 0), time.Now()), a.server, resp.Msg.Token)
@@ -156,14 +121,6 @@ func (a *app) runnerList(ctx context.Context) error {
 	}
 	a.table("名称\t状态\tpool\t平台\texecutor\t规格\t已分配 / 可分配\t运行中\t缓存\t版本\t最后在线", rows)
 	return nil
-}
-
-// kindText 返回 Runner 类型的显示名称：ci 为 CI，ai 为 AI。
-func kindText(k string) string {
-	if k == runnerKindAI {
-		return "AI"
-	}
-	return "CI"
 }
 
 // resources 返回"2 核 / 1.9 GiB"这样的写法；nil 为 "-"。

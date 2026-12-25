@@ -1,7 +1,4 @@
 import {
-  CodeReviewIcon,
-  CopilotIcon,
-  CpuIcon,
   GearIcon,
   GitMergeQueueIcon,
   GlobeIcon,
@@ -66,31 +63,10 @@ const tabs: readonly {
     admin: false,
   },
   {
-    nav: "ai_requests",
-    href: "/ai/requests",
-    label: "nav.aiRequests",
-    icon: CodeReviewIcon,
-    admin: false,
-  },
-  {
-    nav: "ai_dev",
-    href: "/ai-dev",
-    label: "nav.aiDev",
-    icon: CopilotIcon,
-    admin: false,
-  },
-  {
     nav: "runners",
     href: "/runners",
     label: "nav.runners",
     icon: ServerIcon,
-    admin: false,
-  },
-  {
-    nav: "ai_runners",
-    href: "/ai/runners",
-    label: "nav.aiRunners",
-    icon: CpuIcon,
     admin: false,
   },
   {

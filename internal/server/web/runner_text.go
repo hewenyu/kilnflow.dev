@@ -20,8 +20,6 @@ func upgradeReasonText(r upgradectl.Reason) uiText {
 	switch r.Code {
 	case "":
 		return uiText{}
-	case upgradectl.ReasonAINode:
-		return message(msgUpgradeReasonAINode)
 	case upgradectl.ReasonRevoked:
 		return message(msgUpgradeReasonRevoked)
 	case upgradectl.ReasonUnsupported:

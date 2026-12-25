@@ -3,8 +3,7 @@
   "version": 1,
   "roles": {
     "doc-steward": ["docs/AGENTS.md", ".agents/notes/README.md"],
-    "reviewer": [".kiln/agent/review.md", "docs/decisions.md"],
-    "developer": [".kiln/agent/development.md", "docs/decisions.md"]
+    "reviewer": [".kiln/agent/review.md", "docs/decisions.md"]
   },
   "owners": [
     {
@@ -51,7 +50,6 @@
         "internal/server/ci/retention/**",
         "internal/server/logstore/**",
         "internal/toolchain/**",
-        "internal/toolchainctl/**",
         "internal/upgrade/**",
         "internal/runnerkit/upgrade*.go",
         "internal/server/upgradectl/**"
@@ -88,16 +86,10 @@
     },
     {
       "id": "ai-core",
-      "paths": ["internal/server/ai/**", "internal/mcp/**", "internal/agentcfg/**", "internal/aireport/**", "internal/devreport/**"],
+      "paths": ["internal/aireport/**"],
       "exclude": ["**/*_test.go"],
       "docs": ["docs/spec/07-ai-core.md"],
-      "read": [".kiln/agent/review.md", ".kiln/agent/development.md"]
-    },
-    {
-      "id": "orca",
-      "paths": ["kiln-orca/src/**", "kiln-orca/skills/**", "proto/kiln/airunner/**"],
-      "exclude": ["kiln-orca/src/gen/**"],
-      "docs": ["docs/spec/08-orca.md", "kiln-orca/README.md"]
+      "read": [".kiln/agent/review.md"]
     },
     {
       "id": "dashboard",

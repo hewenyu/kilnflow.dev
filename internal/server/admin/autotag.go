@@ -51,15 +51,11 @@ func (s *Service) RetryAutoTag(ctx context.Context, repo, sha, actor string) err
 }
 
 func autoTagMsg(r *autotag.Record) *apiv1.AutoTag {
-	m := &apiv1.AutoTag{
+	return &apiv1.AutoTag{
 		Id: r.ID, Sha: r.SHA, Pr: int32(r.PR), Labels: r.Labels, MergedBy: r.MergedBy, Source: r.Source, //nolint:gosec // PR 号不会超过 int32
 		State: r.State, Tag: r.Tag, Reason: r.Reason, Tries: int32(r.Tries), SenderIsBot: r.SenderIsBot, //nolint:gosec // 重试次数不会超过 int32
 		CreatedAt: r.CreatedAt.Unix(), UpdatedAt: r.UpdatedAt.Unix(), BaseRef: r.BaseRef,
 	}
-	if r.WorkItemID != nil {
-		m.WorkItemId = *r.WorkItemID
-	}
-	return m
 }
 
 func (a *rpcAPI) ListAutoTags(ctx context.Context, req *connect.Request[apiv1.ListAutoTagsRequest]) (*connect.Response[apiv1.ListAutoTagsResponse], error) {

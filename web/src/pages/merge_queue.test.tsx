@@ -52,9 +52,7 @@ describe('合并队列', () => {
     expect(within(failed).getByText(/在队列之外/)).toHaveTextContent('，label minor')
     expect(within(planned).getByRole('link', { name: 'v0.4.2' })).toHaveAttribute('href', 'https://github.com/acme/kiln/releases/tag/v0.4.2')
     expect(within(planned).getByText(/经合并队列/)).toBeInTheDocument()
-    // 机器人合并的可信 AI 开发实现 PR：显示机器人和认定的工作项
     expect(within(planned).getByText(/（kiln\[bot\]，机器人）/)).toBeInTheDocument()
-    expect(within(planned).getByRole('link', { name: '工作项 #12' })).toHaveAttribute('href', '/ai-dev/12')
     expect(within(failed).queryByText(/机器人/)).not.toBeInTheDocument()
     expect(screen.queryByRole('list', { name: 'acme/notes 自动打 tag 的记录' })).not.toBeInTheDocument()
 
@@ -266,7 +264,6 @@ describe('合并队列（英文与切换语言）', () => {
     expect(within(failed).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
     expect(within(failed).getByRole('form', { name: 'Retry auto-tag for 1a2b3c4' })).toBeInTheDocument()
     expect(within(planned).getByText(/merged through the merge queue/)).toHaveTextContent('(kiln[bot], bot)')
-    expect(within(planned).getByRole('link', { name: 'Work item #12' })).toHaveAttribute('href', '/ai-dev/12')
     expect(within(skipped).getByText('Skipped')).toBeInTheDocument()
     expect(within(skipped).getByText('Version not decided yet')).toBeInTheDocument()
     expect(within(skipped).getByText(/^PR 有 release:skip/)).toBeInTheDocument()

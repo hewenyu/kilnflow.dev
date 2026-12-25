@@ -43,11 +43,8 @@
 | **登录** | `/login` | GitHub OAuth 为主，admin token 登录可在绑定后关闭 |
 | **总览** | `/` | 管理员初始设置清单、进行中/排队 run、24h 统计、最近失败、我发起的 run、Runner 概况 |
 | **CI 运行** | `/runs`、`/runs/new`、`/runs/<id>`、`/jobs/<id>` | 服务端筛选与游标分页（只含 CI）；`workflow_dispatch` 启动；run 依赖图与重跑；job 实时深色日志、产物下载、发布目标结果、调度/排队解释 |
-| **合并队列** | `/merge-queue` | 按仓库展示排队中 PR、最近合并/出队（标明“冲突：已交给 AI 开发 / 等待提交者解决”）与自动打 tag 记录；管理员入队、移出、重试 tag |
-| **AI 请求与任务** | `/ai/requests`、`/ai/requests/<id>`、`/ai/tasks/<id>` | 按仓库/类型/状态/PR 筛选；查看多平台任务、attempt 在 Orca 中的 run/dispatch/worktree 关联、实时日志、AI 审计报告（标明“Agent 自报”）与 PR review 发布状态、开发报告；取消与审计重跑 |
-| **AI 开发** | `/ai-dev`、`/ai-dev/<id>` | 工作项列表、仓库占用状态（C23）与暂停领取状态；单仓视角展示任务池（可选/已领/`kiln:skip`/等待依赖）；详情页展示 Issue 完成度、阶段（设计/实现）、审计/冲突返修轮数、报告、评论意图、与 attempt 分支；管理员同步任务池、暂停/恢复、终止、再返修一轮 |
+| **合并队列** | `/merge-queue` | 按仓库展示排队中 PR、最近合并/出队与自动打 tag 记录；管理员入队、移出、重试 tag |
 | **CI Runner** | `/runners`、`/runners/new`、`/runners/detail/<name>`、`/runners/cache/<name>` | 仅 CI Runner：连接与接单双 Label、按台 npm 自升级、本地缓存预览与按范围清理、注册（一次性令牌仅首次展示）、drain/吊销/删除 |
-| **AI 执行节点** | `/ai/runners`、`/ai/runners/<name>` | 仅 AI 节点（Orca + `kiln-orca`）：角色（审计/开发）、连接器版本、协议版本（过期提示升级）、各 Agent 可用/退避状态、并发槽位、Orca/Docker/工具链就绪、在途任务；共用暂停/吊销/删除，无按台升级 |
 | **设置（管理员）** | `/settings/*` | 连接与发布凭据（Docker Hub、npm）、变量与密钥（secret 只写不读）、环境（标出仓库对账号覆盖）、仓库（刷新、补对账）、Runner 升级、运维（outbox 重试）、登录与身份、成员、审计活动日志 |
 
 

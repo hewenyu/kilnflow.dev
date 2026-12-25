@@ -65,11 +65,11 @@ beforeEach(() => {
 describe('全站 fixtures 的英文界面', () => {
   it('覆盖全部页面的 fixtures', () => {
     const pages = new Set(cases.map((c) => envelope(c.json).Page))
-    expect(cases.length).toBeGreaterThanOrEqual(88)
-    for (const p of ['overview', 'runs', 'run', 'run_new', 'job', 'merge_queue', 'ai_dev', 'ai_dev_item', 'ai_requests', 'ai_request', 'ai_task']) {
+    expect(cases.length).toBeGreaterThanOrEqual(78)
+    for (const p of ['overview', 'runs', 'run', 'run_new', 'job', 'merge_queue']) {
       expect(pages).toContain(p)
     }
-    for (const p of ['runners', 'runner', 'runner_new', 'runner_cache', 'ai_runners', 'ai_runner', 'settings', 'settings_scope', 'login', 'error']) {
+    for (const p of ['runners', 'runner', 'runner_new', 'runner_cache', 'settings', 'settings_scope', 'login', 'error']) {
       expect(pages).toContain(p)
     }
   })

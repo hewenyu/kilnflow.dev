@@ -1160,11 +1160,9 @@ type EnrollResponse struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	RunnerId int64                  `protobuf:"varint,1,opt,name=runner_id,json=runnerId,proto3" json:"runner_id,omitempty"`
 	Pool     string                 `protobuf:"bytes,2,opt,name=pool,proto3" json:"pool,omitempty"`
-	// Runner 的类型，由注册令牌决定（Server 授权，客户端不能修改）：ci（kiln-runner）或 ai（kiln-orca）。
-	// 旧版 Server 不返回（为空），客户端据此拒绝注册，避免把 AI 执行节点当成 CI Runner 使用。
-	Kind string `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
-	// AI Runner 的角色，由注册令牌决定：review（审计）或 development（开发）；CI Runner 为空（PLAN #26.7）。
-	Role          string `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"`
+	// Runner 的类型，由注册令牌决定（Server 授权，客户端不能修改）：ci（kiln-runner）。
+	// 旧版 Server 不返回（为空），客户端据此拒绝注册。
+	Kind          string `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1216,13 +1214,6 @@ func (x *EnrollResponse) GetPool() string {
 func (x *EnrollResponse) GetKind() string {
 	if x != nil {
 		return x.Kind
-	}
-	return ""
-}
-
-func (x *EnrollResponse) GetRole() string {
-	if x != nil {
-		return x.Role
 	}
 	return ""
 }
@@ -3921,12 +3912,11 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
 	"public_key\x18\x03 \x01(\fR\tpublicKey\x121\n" +
-	"\x05state\x18\x04 \x01(\v2\x1b.kiln.runner.v1.RunnerStateR\x05state\"i\n" +
+	"\x05state\x18\x04 \x01(\v2\x1b.kiln.runner.v1.RunnerStateR\x05state\"a\n" +
 	"\x0eEnrollResponse\x12\x1b\n" +
 	"\trunner_id\x18\x01 \x01(\x03R\brunnerId\x12\x12\n" +
 	"\x04pool\x18\x02 \x01(\tR\x04pool\x12\x12\n" +
-	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x12\n" +
-	"\x04role\x18\x04 \x01(\tR\x04role\"\x84\x01\n" +
+	"\x04kind\x18\x03 \x01(\tR\x04kindJ\x04\b\x04\x10\x05R\x04role\"\x84\x01\n" +
 	"\x13AuthenticateRequest\x12\x1b\n" +
 	"\trunner_id\x18\x01 \x01(\x03R\brunnerId\x12\x1c\n" +
 	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\x12\x14\n" +

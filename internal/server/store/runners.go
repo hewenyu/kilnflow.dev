@@ -7,14 +7,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Runner 的查询（共用的身份部分）。CI Runner 的平台、容量等在 ci_runners（cistore.ListCIRunners），AI 执行节点的角色、
-// Agent 等在 ai_runners（ai.ListRunners）。在线、暂停接单等显示状态由 admin 推出。
+// Runner 的查询（共用的身份部分）。CI Runner 的平台、容量等在 ci_runners（cistore.ListCIRunners）。在线、暂停接单等显示状态由 admin 推出。
 
 // Runner 是 runners 表中的一台 Runner（共用的身份字段）。
 type Runner struct {
 	ID   int64
 	Name string
-	// Kind 是 Runner 的类型（RunnerKindCI 或 RunnerKindAI），注册后不变。
+	// Kind 是 Runner 的类型（RunnerKindCI），注册后不变。
 	Kind    string
 	Version string
 	// State 是 runners.state（RunnerActive 或 RunnerRevoked）。

@@ -443,7 +443,7 @@ function Runners({ data, env }: PageProps<Data>) {
     <div className={css.page}>
       <PageHeader
         title={t('runners.title')}
-        description={<Trans id="runners.description" tags={{ link: (s) => <a href="/ai/runners">{s}</a> }} />}
+        description={t('runners.description')}
         actions={
           admin && (
             <>

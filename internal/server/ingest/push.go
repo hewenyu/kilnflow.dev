@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -125,58 +124,8 @@ func (i *Ingester) handlePush(ctx context.Context, delivery string, repo *store.
 	return n.String(), nil
 }
 
-// joinResult 把附加的说明接到事件结果后面（附加为空时不变）。
-func joinResult(result, extra string) string {
-	if extra == "" {
-		return result
-	}
-	return result + "；" + extra
-}
-
-// handleIssues 处理 issues 事件（AI 开发，PLAN #26.11）：PR 也会产生 issues 事件之外的 pull_request 事件，这里忽略 PR。
-func (i *Ingester) handleIssues(ctx context.Context, repo *store.Repo, action string, payload []byte, isSelf bool) (string, error) {
-	if i.aiDev == nil {
-		return "", nil
-	}
-	var p struct {
-		Issue struct {
-			Number      int                     `json:"number"`
-			Title       string                  `json:"title"`
-			Body        *string                 `json:"body"`
-			State       string                  `json:"state"`
-			Labels      []struct{ Name string } `json:"labels"`
-			HTMLURL     string                  `json:"html_url"`
-			UpdatedAt   time.Time               `json:"updated_at"`
-			PullRequest *json.RawMessage        `json:"pull_request"`
-		} `json:"issue"`
-		Label struct {
-			Name string `json:"name"`
-		} `json:"label"`
-		Sender ghSender `json:"sender"`
-	}
-	if err := json.Unmarshal(payload, &p); err != nil {
-		return dropEvent("payload 无法解析：" + err.Error())
-	}
-	if p.Issue.PullRequest != nil {
-		return "PR 的 issues 事件，忽略", nil
-	}
-	body := ""
-	if p.Issue.Body != nil {
-		body = *p.Issue.Body
-	}
-	labels := make([]string, 0, len(p.Issue.Labels))
-	for _, l := range p.Issue.Labels {
-		labels = append(labels, l.Name)
-	}
-	return i.aiDev.IssueEvent(ctx, repo.ID, IssueEvent{
-		Action: action, Number: p.Issue.Number, Title: p.Issue.Title, Body: body, Open: p.Issue.State == "open", Labels: labels,
-		URL: p.Issue.HTMLURL, UpdatedAt: p.Issue.UpdatedAt, Label: p.Label.Name, Sender: p.Sender.Login, FromSelf: isSelf,
-	})
-}
-
-// pullClosed 处理 PR 被关闭（事件没有过时）：取消它的 run，通知合并队列；没有合并时终止 AI 开发的工作项。autoTag、aiDev
-// 是之前处理合并得到的说明（自动打 tag、AI 开发）。
-func (i *Ingester) pullClosed(ctx context.Context, repo *store.Repo, number int, headRef string, merged bool, sender, autoTag, aiDev string) (string, error) {
+// pullClosed 处理 PR 被关闭（事件没有过时）：取消它的 run，通知合并队列。autoTag 是之前处理合并得到的说明。
+func (i *Ingester) pullClosed(ctx context.Context, repo *store.Repo, number int, autoTag string) (string, error) {
 	i.setRefHead(ctx, repo.ID, workflow.PullRef(number), "", "", "")
 	ids, err := store.QueryIDs(ctx, i.db, `SELECT id FROM runs WHERE repo_id=$1 AND pr_number=$2 AND state IN ('active','queued')`, repo.ID, number)
 	if err != nil {
@@ -185,44 +134,10 @@ func (i *Ingester) pullClosed(ctx context.Context, repo *store.Repo, number int,
 	if err := i.cancelRuns(ctx, ids, store.CancelPRClosed); err != nil {
 		return "", err
 	}
-	reviews := 0
-	if i.reviews != nil {
-		if reviews, err = i.reviews.CancelPR(ctx, repo.ID, number); err != nil {
-			return "", err
-		}
-	}
 	if err := i.notifyQueue(ctx, repo.ID, number); err != nil {
 		return "", err
 	}
-	if !merged {
-		if aiDev, err = i.aiDevPullClosed(ctx, repo.ID, number, headRef, "", false, "", sender); err != nil {
-			return "", err
-		}
-	}
-	if i.cloudReview != nil {
-		i.cloudReview.ObservePullRequest(ctx, repo, number, headRef, "", "", "", true)
-	}
-	msg := fmt.Sprintf("PR 已关闭，取消 %d 个 run", len(ids))
-	if reviews > 0 {
-		msg += fmt.Sprintf("、%d 个 AI 审计请求", reviews)
-	}
-	return joinResult(msg+autoTag, aiDev), nil
-}
-
-// aiDevPullClosed 通知 AI 开发 PR 被关闭（没有配置 AI 开发时什么也不做），返回处理结果的说明。
-func (i *Ingester) aiDevPullClosed(ctx context.Context, repoID int64, pr int, headRef, headSHA string, merged bool, mergeSHA, sender string) (string, error) {
-	if i.aiDev == nil {
-		return "", nil
-	}
-	return i.aiDev.PullClosed(ctx, repoID, pr, headRef, headSHA, merged, mergeSHA, sender)
-}
-
-// aiDevPullHead 通知 AI 开发 PR 的 head 变了（没有配置 AI 开发时什么也不做）。
-func (i *Ingester) aiDevPullHead(ctx context.Context, repoID int64, pr int, head string) error {
-	if i.aiDev == nil {
-		return nil
-	}
-	return i.aiDev.PullHead(ctx, repoID, pr, head)
+	return fmt.Sprintf("PR 已关闭，取消 %d 个 run", len(ids)) + autoTag, nil
 }
 
 // notifyQueue 在 PR pr（0 表示任意 PR）在合并队列中时通知队列的执行者。
@@ -265,8 +180,7 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 	}
 	pr := p.PullRequest
 	ref := workflow.PullRef(pr.Number)
-	autoTag, aiDev := "", ""
-	// 来源分支只用于关联 AI 开发的工作项（正式分支 kiln/dev-<id>），fork 来的同名分支不算
+	autoTag := ""
 	headRef := pr.Head.Ref
 	if gh.IsFork(pr.Head, pr.Base) {
 		headRef = ""
@@ -284,10 +198,6 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 			pr.Labels, gh.IsFork(pr.Head, pr.Base), isSelf); err != nil {
 			return "", err
 		}
-		// AI 开发的工作项按阶段推进（PLAN #26.11、#31.3）
-		if aiDev, err = i.aiDevPullClosed(ctx, repo.ID, pr.Number, headRef, pr.Head.SHA, true, pr.MergeCommitSHA, p.Sender.Login); err != nil {
-			return "", err
-		}
 	}
 	if action == actionClosed || prTriggersBuild(action, p.Changes.Base != nil) {
 		// 关闭（取消 run）和规划都以 PR 最新的状态为准
@@ -299,13 +209,7 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 		}
 	}
 	if action == actionClosed {
-		return i.pullClosed(ctx, repo, pr.Number, headRef, pr.Merged, p.Sender.Login, autoTag, aiDev)
-	}
-	if prTriggersBuild(action, p.Changes.Base != nil) {
-		// 工作项的 PR：以新的 head 为准判断返修（人推送了新 commit）
-		if err := i.aiDevPullHead(ctx, repo.ID, pr.Number, pr.Head.SHA); err != nil {
-			return "", err
-		}
+		return i.pullClosed(ctx, repo, pr.Number, autoTag)
 	}
 	// fork 来的 PR 一律丢弃（PLAN #16.1）
 	if gh.IsFork(pr.Head, pr.Base) {
@@ -329,9 +233,6 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 	n, err := i.planEvent(ctx, ev)
 	if err != nil {
 		return "", err
-	}
-	if i.cloudReview != nil {
-		i.cloudReview.ObservePullRequest(ctx, repo, pr.Number, pr.Head.Ref, pr.Head.SHA, pr.Base.Ref, pr.Base.SHA, false)
 	}
 	i.setRefHead(ctx, repo.ID, ref, pr.Head.SHA, pr.Head.SHA, pr.Base.Ref)
 	if err := i.notifyQueue(ctx, repo.ID, pr.Number); err != nil {

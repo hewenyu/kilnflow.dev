@@ -25,14 +25,6 @@ describe('总览', () => {
     expect(screen.getByRole('link', { name: /失败\s*3/ })).toHaveAttribute('href', '/runs?state=failed')
     expect(screen.getByText('2 在线，1 离线，3 个任务')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'mini-01' })).toHaveAttribute('href', expect.stringMatching(/^\/runners#r-\d+$/))
-    // AI 执行节点单独一行统计，链接到 AI 执行节点页面
-    const ai = screen.getByText(/：1 在线，1 离线，1 个 AI 任务/)
-    expect(within(ai).getByRole('link', { name: 'AI 执行节点' })).toHaveAttribute('href', '/ai/runners')
-  })
-
-  it('没有 AI 执行节点时不显示 AI 执行节点的统计', () => {
-    renderPage(envelope(emptyFixture))
-    expect(screen.queryByText(/个 AI 任务|AI 执行节点：/)).not.toBeInTheDocument()
   })
 
   it('管理员看到初始设置清单和进度', () => {

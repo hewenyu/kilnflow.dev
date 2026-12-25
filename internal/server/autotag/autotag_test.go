@@ -702,3 +702,28 @@ func TestSingleExecutor(t *testing.T) {
 	}
 	h.mustProcess()
 }
+
+func TestBotSenderTagsAndSkips(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, tagConfig)
+	c1 := h.commit(nil, "bot PR")
+	if _, err := h.svc.Record(h.ctx, mqevents.AutoTagRecord{
+		RepoID: repoID, SHA: c1, PR: 1, MergedBy: "dependabot[bot]", SenderIsBot: true, Source: mqevents.AutoTagFromWebhook,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c2 := h.commit(nil, "bot PR skipped")
+	if _, err := h.svc.Record(h.ctx, mqevents.AutoTagRecord{
+		RepoID: repoID, SHA: c2, PR: 2, Labels: []string{LabelSkip}, MergedBy: "dependabot[bot]", SenderIsBot: true, Source: mqevents.AutoTagFromWebhook,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.mustProcess()
+	h.wantState(c1, StatePlanned, "v0.1.0")
+	r2 := h.wantState(c2, StateSkipped, "")
+	h.wantReason(r2, ReasonSkipLabel)
+	reqs := h.planner.requests()
+	if len(reqs) != 1 || reqs[0].Tag != "v0.1.0" || !reqs[0].SenderIsBot || reqs[0].Sender != "dependabot[bot]" {
+		t.Fatalf("规划请求：%+v", reqs)
+	}
+}
