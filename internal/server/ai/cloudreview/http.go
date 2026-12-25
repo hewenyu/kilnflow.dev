@@ -719,12 +719,12 @@ func (s *Service) handleAdminRerunTask(w http.ResponseWriter, r *http.Request) {
 	var prior []byte
 	err := s.db.QueryRow(r.Context(), `SELECT repo_id, repo_name, mode, pr_number, head_ref, head_sha, base_ref, base_sha,
 			trigger_mode, fast_checks, debounce_seconds, max_concurrency, bind_timeout_seconds, timeout_seconds,
-			result_grace_seconds, lost_retries, priority, risk_tier, requested_policy, rules_commit, instructions,
+			result_grace_seconds, lost_retries, priority, requested_policy, rules_commit, instructions,
 			allowed_repos, prior_findings
 		FROM ai_cloud_tasks WHERE id=$1`, taskID).
 		Scan(&in.RepoID, &in.RepoName, &in.Mode, &in.PRNumber, &in.HeadRef, &in.HeadSHA, &in.BaseRef, &in.BaseSHA,
 			&in.TriggerMode, &in.FastChecks, &in.DebounceSeconds, &in.MaxConcurrency, &in.BindTimeoutSeconds, &in.TimeoutSeconds,
-			&in.ResultGraceSeconds, &in.LostRetries, &in.Priority, &in.RiskTier, &reqPolicy, &in.RulesCommit, &in.Instructions,
+			&in.ResultGraceSeconds, &in.LostRetries, &in.Priority, &reqPolicy, &in.RulesCommit, &in.Instructions,
 			&in.AllowedRepos, &prior)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
@@ -753,19 +753,19 @@ func (s *Service) handleAdminGetTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var (
-		repoName, mode, state, reason, skipReason, risk string
-		headSHA, baseSHA                                string
-		readyAt, startedAt, finishedAt                  *time.Time
-		createdAt                                       time.Time
-		epoch                                           int64
-		lostCount                                       int
-		polRaw, ciRaw                                   []byte
+		repoName, mode, state, reason, skipReason string
+		headSHA, baseSHA                          string
+		readyAt, startedAt, finishedAt            *time.Time
+		createdAt                                 time.Time
+		epoch                                     int64
+		lostCount                                 int
+		polRaw, ciRaw                             []byte
 	)
-	err := s.db.QueryRow(r.Context(), `SELECT repo_name, mode, state, state_reason, last_skip_reason, risk_tier,
+	err := s.db.QueryRow(r.Context(), `SELECT repo_name, mode, state, state_reason, last_skip_reason,
 			head_sha, base_sha, epoch, lost_count, requested_policy, ci_snapshot,
 			created_at, ready_at, started_at, finished_at
 		FROM ai_cloud_tasks WHERE id=$1`, taskID).
-		Scan(&repoName, &mode, &state, &reason, &skipReason, &risk,
+		Scan(&repoName, &mode, &state, &reason, &skipReason,
 			&headSHA, &baseSHA, &epoch, &lostCount, &polRaw, &ciRaw,
 			&createdAt, &readyAt, &startedAt, &finishedAt)
 	if err != nil {
@@ -855,7 +855,6 @@ func (s *Service) handleAdminGetTask(w http.ResponseWriter, r *http.Request) {
 		"state":            state,
 		"state_reason":     reason,
 		"last_skip_reason": skipReason,
-		"risk_tier":        risk,
 		"head_sha":         headSHA,
 		"base_sha":         baseSHA,
 		"epoch":            epoch,

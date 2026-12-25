@@ -123,7 +123,6 @@ CREATE TABLE ai_cloud_tasks (
   result_grace_seconds int         NOT NULL DEFAULT 600,
   lost_retries         int         NOT NULL DEFAULT 2,
   priority             int         NOT NULL DEFAULT 1,
-  risk_tier            text        NOT NULL DEFAULT 'standard' CHECK (risk_tier IN ('standard', 'high', 'deep')),
   requested_policy     jsonb       NOT NULL,
   scope_ref            text        NOT NULL,
   policy_ref           text        NOT NULL,
@@ -213,11 +212,13 @@ ALTER TABLE ai_cloud_tasks
   FOREIGN KEY (current_attempt_id) REFERENCES ai_cloud_attempts(id);
 
 CREATE TABLE ai_cloud_acquire_refs (
-  principal_id bigint      NOT NULL REFERENCES ai_mcp_principals(id) ON DELETE CASCADE,
-  acquire_ref  text        NOT NULL,
-  attempt_id   bigint      REFERENCES ai_cloud_attempts(id) ON DELETE CASCADE,
-  repo_filter  text        NOT NULL DEFAULT '',
-  created_at   timestamptz NOT NULL DEFAULT now(),
+  principal_id    bigint      NOT NULL REFERENCES ai_mcp_principals(id) ON DELETE CASCADE,
+  acquire_ref     text        NOT NULL,
+  attempt_id      bigint      REFERENCES ai_cloud_attempts(id) ON DELETE CASCADE,
+  subscription_id text        REFERENCES ai_mcp_subscriptions(id) ON DELETE SET NULL,
+  repo_filter     text        NOT NULL DEFAULT '',
+  invalidated     boolean     NOT NULL DEFAULT false,
+  created_at      timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (principal_id, acquire_ref)
 );
 

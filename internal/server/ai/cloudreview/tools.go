@@ -2,6 +2,7 @@ package cloudreview
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -187,6 +188,7 @@ type acquireScope struct {
 	restricted bool
 	allowed    []string
 	repoFilter string
+	subID      *string
 }
 
 func (sc acquireScope) allows(repo string) bool {
@@ -246,22 +248,41 @@ func (s *Service) handleAcquireReview(ctx context.Context, raw json.RawMessage) 
 	return jsonToolResult(resp, false), nil
 }
 
+func subscriptionActiveTx(ctx context.Context, tx pgx.Tx, principalID int64, subID string, now time.Time) (bool, error) {
+	var (
+		state   string
+		refresh *time.Time
+	)
+	err := tx.QueryRow(ctx, `SELECT state, refresh_before FROM ai_mcp_subscriptions WHERE id=$1 AND principal_id=$2`,
+		subID, principalID).Scan(&state, &refresh)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return state == "active" && (refresh == nil || refresh.After(now)), nil
+}
+
 func (s *Service) resolveAcquireScopeTx(
 	ctx context.Context, tx pgx.Tx, principalID int64, acquireRef, reqRepo string, now time.Time,
 ) (acquireScope, map[string]any, error) {
 	var (
 		mappedAttempt *int64
+		subID         *string
 		refRepoFilter string
+		invalidated   bool
 	)
-	err := tx.QueryRow(ctx, `SELECT attempt_id, repo_filter FROM ai_cloud_acquire_refs
+	err := tx.QueryRow(ctx, `SELECT attempt_id, subscription_id, repo_filter, invalidated FROM ai_cloud_acquire_refs
 		WHERE principal_id=$1 AND acquire_ref=$2 FOR UPDATE`, principalID, acquireRef).
-		Scan(&mappedAttempt, &refRepoFilter)
+		Scan(&mappedAttempt, &subID, &refRepoFilter, &invalidated)
 	if err == nil {
 		if mappedAttempt != nil {
-			replay, rerr := s.reconcileAttemptTx(ctx, tx, principalID, *mappedAttempt, "", now)
+			replay, rerr := s.reconcileAttemptTx(ctx, tx, principalID, *mappedAttempt, 0, "", now)
 			return acquireScope{}, replay, rerr
 		}
-		return resolvePreIssuedScope(strings.ToLower(strings.TrimSpace(refRepoFilter)), reqRepo)
+		sc, serr := s.resolvePreIssuedScopeTx(ctx, tx, principalID, subID, strings.ToLower(strings.TrimSpace(refRepoFilter)), reqRepo, invalidated, now)
+		return sc, nil, serr
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return acquireScope{}, nil, err
@@ -269,21 +290,93 @@ func (s *Service) resolveAcquireScopeTx(
 	return s.resolveSubscribedScopeTx(ctx, tx, principalID, reqRepo, now)
 }
 
-func resolvePreIssuedScope(refRepo, reqRepo string) (acquireScope, map[string]any, error) {
-	sc := acquireScope{preIssued: true}
+func (s *Service) resolvePreIssuedScopeTx(
+	ctx context.Context, tx pgx.Tx, principalID int64, subID *string, refRepo, reqRepo string, invalidated bool, now time.Time,
+) (acquireScope, error) {
 	if reqRepo != "" && refRepo != "" && reqRepo != refRepo {
-		return acquireScope{}, nil, mcp.NewRPCError(mcp.CodeForbidden, "repo does not match acquire_ref scope", map[string]any{"code": "repo_scope_mismatch"})
+		return acquireScope{}, mcp.NewRPCError(mcp.CodeForbidden, "repo does not match acquire_ref scope", map[string]any{"code": "repo_scope_mismatch"})
 	}
-	chosen := refRepo
-	if chosen == "" {
-		chosen = reqRepo
+	if invalidated {
+		return acquireScope{idle: true}, nil
 	}
-	if chosen != "" {
+	if subID != nil {
+		active, err := subscriptionActiveTx(ctx, tx, principalID, *subID, now)
+		if err != nil {
+			return acquireScope{}, err
+		}
+		if !active {
+			return acquireScope{idle: true}, nil
+		}
+	}
+	subScope, _, err := s.resolveSubscribedScopeTx(ctx, tx, principalID, "", now)
+	if err != nil {
+		return acquireScope{}, err
+	}
+	if subScope.idle {
+		return acquireScope{idle: true}, nil
+	}
+	if refRepo != "" && subScope.restricted && !slices.Contains(subScope.allowed, refRepo) {
+		return acquireScope{idle: true}, nil
+	}
+	if reqRepo != "" && subScope.restricted && !slices.Contains(subScope.allowed, reqRepo) {
+		return acquireScope{}, mcp.NewRPCError(mcp.CodeForbidden, "repo is not covered by active review.ready subscription", map[string]any{"code": "repo_scope_mismatch"})
+	}
+	sc := acquireScope{preIssued: true, subID: subID}
+	if chosen := cmp.Or(refRepo, reqRepo); chosen != "" {
 		sc.restricted = true
 		sc.allowed = []string{chosen}
 		sc.repoFilter = chosen
+	} else {
+		sc.restricted = subScope.restricted
+		sc.allowed = subScope.allowed
+		sc.repoFilter = subScope.repoFilter
 	}
-	return sc, nil, nil
+	return sc, nil
+}
+
+type subEntry struct {
+	id     string
+	filter string
+}
+
+func applyActiveSubscriptions(sc *acquireScope, activeSubs []subEntry) {
+	hasWildcard := false
+	for _, sub := range activeSubs {
+		nf := strings.ToLower(strings.TrimSpace(sub.filter))
+		if nf == "" {
+			hasWildcard = true
+			break
+		}
+		if !slices.Contains(sc.allowed, nf) {
+			sc.allowed = append(sc.allowed, nf)
+		}
+	}
+	if hasWildcard {
+		sc.allowed = nil
+	} else {
+		sc.restricted = true
+	}
+	if len(activeSubs) == 1 {
+		id := activeSubs[0].id
+		sc.subID = &id
+	}
+}
+
+func matchSubID(activeSubs []subEntry, reqRepo string) *string {
+	var matched string
+	for _, sub := range activeSubs {
+		if strings.ToLower(strings.TrimSpace(sub.filter)) != reqRepo {
+			continue
+		}
+		if matched != "" {
+			return nil
+		}
+		matched = sub.id
+	}
+	if matched == "" {
+		return nil
+	}
+	return &matched
 }
 
 func (s *Service) resolveSubscribedScopeTx(
@@ -295,40 +388,42 @@ func (s *Service) resolveSubscribedScopeTx(
 		return acquireScope{}, nil, err
 	}
 	sc := acquireScope{}
+	var activeSubs []subEntry
 	if totalSubs > 0 {
-		rows, err := tx.Query(ctx, `SELECT repo_filter FROM ai_mcp_subscriptions
+		rows, err := tx.Query(ctx, `SELECT id, repo_filter FROM ai_mcp_subscriptions
 			WHERE principal_id=$1 AND event_name=$2 AND state='active'
 			  AND (refresh_before IS NULL OR refresh_before > $3)`, principalID, EventReviewReady, now)
 		if err != nil {
 			return acquireScope{}, nil, err
 		}
-		filters, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		activeSubs, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (subEntry, error) {
+			var it subEntry
+			err := r.Scan(&it.id, &it.filter)
+			return it, err
+		})
 		if err != nil {
 			return acquireScope{}, nil, err
 		}
-		if len(filters) == 0 {
+		if len(activeSubs) == 0 {
 			sc.idle = true
 			return sc, nil, nil
 		}
-		if !slices.Contains(filters, "") {
-			sc.restricted = true
-			for _, f := range filters {
-				nf := strings.ToLower(strings.TrimSpace(f))
-				if nf != "" && !slices.Contains(sc.allowed, nf) {
-					sc.allowed = append(sc.allowed, nf)
-				}
-			}
-		}
+		applyActiveSubscriptions(&sc, activeSubs)
 	}
-	if reqRepo != "" {
-		if sc.restricted && !slices.Contains(sc.allowed, reqRepo) {
-			return acquireScope{}, nil, mcp.NewRPCError(mcp.CodeForbidden, "repo is not covered by active review.ready subscription", map[string]any{"code": "repo_scope_mismatch"})
+	if reqRepo == "" {
+		if sc.restricted && len(sc.allowed) == 1 {
+			sc.repoFilter = sc.allowed[0]
 		}
-		sc.restricted = true
-		sc.allowed = []string{reqRepo}
-		sc.repoFilter = reqRepo
-	} else if sc.restricted && len(sc.allowed) == 1 {
-		sc.repoFilter = sc.allowed[0]
+		return sc, nil, nil
+	}
+	if sc.restricted && !slices.Contains(sc.allowed, reqRepo) {
+		return acquireScope{}, nil, mcp.NewRPCError(mcp.CodeForbidden, "repo is not covered by active review.ready subscription", map[string]any{"code": "repo_scope_mismatch"})
+	}
+	sc.restricted = true
+	sc.allowed = []string{reqRepo}
+	sc.repoFilter = reqRepo
+	if len(activeSubs) > 1 {
+		sc.subID = matchSubID(activeSubs, reqRepo)
 	}
 	return sc, nil, nil
 }
@@ -336,7 +431,7 @@ func (s *Service) resolveSubscribedScopeTx(
 type readyCandidate struct {
 	id, repoID, epoch                int64
 	repoName, mode, headRef, headSHA string
-	baseRef, baseSHA, risk, scopeRef string
+	baseRef, baseSHA, scopeRef       string
 	policyRef, rulesCommit           string
 	rulesDigest, instructions        string
 	prNum, maxConc, bindSec, timeSec int
@@ -350,7 +445,7 @@ type readyCandidate struct {
 func queryReadyBatchTx(ctx context.Context, tx pgx.Tx, hasCursor bool, curPri int, curOrder time.Time, curID int64) ([]readyCandidate, error) {
 	rows, err := tx.Query(ctx, `SELECT id, repo_id, repo_name, mode, pr_number, head_ref, head_sha, base_ref, base_sha,
 			max_concurrency, bind_timeout_seconds, timeout_seconds, result_grace_seconds,
-			risk_tier, requested_policy, scope_ref, policy_ref, rules_commit, rules_digest,
+			requested_policy, scope_ref, policy_ref, rules_commit, rules_digest,
 			instructions, allowed_repos, prior_findings, ci_snapshot, ready_gen, epoch,
 			priority, coalesce(ready_at, created_at)
 		FROM ai_cloud_tasks
@@ -371,7 +466,7 @@ func queryReadyBatchTx(ctx context.Context, tx pgx.Tx, hasCursor bool, curPri in
 		var c readyCandidate
 		err := r.Scan(&c.id, &c.repoID, &c.repoName, &c.mode, &c.prNum, &c.headRef, &c.headSHA, &c.baseRef, &c.baseSHA,
 			&c.maxConc, &c.bindSec, &c.timeSec, &c.graceSec,
-			&c.risk, &c.policyRaw, &c.scopeRef, &c.policyRef, &c.rulesCommit, &c.rulesDigest,
+			&c.policyRaw, &c.scopeRef, &c.policyRef, &c.rulesCommit, &c.rulesDigest,
 			&c.instructions, &c.allowedRepos, &c.priorRaw, &c.ciRaw, &c.readyGen, &c.epoch,
 			&c.priority, &c.orderAt)
 		return c, err
@@ -501,7 +596,7 @@ func (s *Service) tryClaimCandidateTx(
 	if err != nil {
 		return nil, false, blockTaskTx(ctx, tx, c.id, "brief_incomplete:"+err.Error(), now)
 	}
-	snap := PolicySnapshot{RiskTier: c.risk, Requested: pol}
+	snap := PolicySnapshot{Requested: pol}
 	var attemptID int64
 	if err := tx.QueryRow(ctx, `INSERT INTO ai_cloud_attempts (
 			task_id, epoch, ready_gen, principal_id, idempotency_key, correlation_id,
@@ -582,8 +677,8 @@ func bindAcquireRefTx(ctx context.Context, tx pgx.Tx, principalID int64, acquire
 			principalID, acquireRef, attemptID)
 		return err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO ai_cloud_acquire_refs (principal_id, acquire_ref, attempt_id, repo_filter, created_at)
-		VALUES ($1,$2,$3,$4,$5)`, principalID, acquireRef, attemptID, scope.repoFilter, now)
+	_, err := tx.Exec(ctx, `INSERT INTO ai_cloud_acquire_refs (principal_id, acquire_ref, attempt_id, subscription_id, repo_filter, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6)`, principalID, acquireRef, attemptID, scope.subID, scope.repoFilter, now)
 	return err
 }
 
@@ -602,10 +697,11 @@ type syncSessionArgs struct {
 
 type lockedAttempt struct {
 	taskID, ownerID, attEpoch, repoID int64
-	repoName, mode, envID             string
+	repoName, mode, envID, workdir    string
+	idempotencyKey, briefDigest       string
 	scopeRef, policyRef, phase        string
 	corrID, archiveState, failCode    string
-	headSHA, baseSHA                  string
+	headSHA, baseSHA, sessionURL      string
 	taskState, taskReason             string
 	taskEpoch                         int64
 	taskCurrentAttemptID              *int64
@@ -642,12 +738,12 @@ func loadLockedAttemptAndTaskTx(ctx context.Context, tx pgx.Tx, attemptID int64)
 			&st.timeoutSec, &st.graceSec); err != nil {
 		return lockedAttempt{}, err
 	}
-	if err := tx.QueryRow(ctx, `SELECT principal_id, epoch, correlation_id, environment_id,
-			scope_ref, policy_ref, phase, session_id, bind_deadline, execution_deadline, grace_deadline,
+	if err := tx.QueryRow(ctx, `SELECT principal_id, epoch, idempotency_key, correlation_id, environment_id, workdir,
+			scope_ref, policy_ref, task_brief_digest, phase, session_id, session_url, bind_deadline, execution_deadline, grace_deadline,
 			policy_snapshot, final_key, submission_digest, result_ack, archive_state, failure_code
 		FROM ai_cloud_attempts WHERE id=$1 FOR UPDATE`, attemptID).
-		Scan(&st.ownerID, &st.attEpoch, &st.corrID, &st.envID,
-			&st.scopeRef, &st.policyRef, &st.phase, &st.boundSession, &st.bindDeadline, &st.execDeadline, &st.graceDeadline,
+		Scan(&st.ownerID, &st.attEpoch, &st.idempotencyKey, &st.corrID, &st.envID, &st.workdir,
+			&st.scopeRef, &st.policyRef, &st.briefDigest, &st.phase, &st.boundSession, &st.sessionURL, &st.bindDeadline, &st.execDeadline, &st.graceDeadline,
 			&st.polSnapRaw, &st.finalKey, &st.subDigest, &st.resultAckRaw, &st.archiveState, &st.failCode); err != nil {
 		return lockedAttempt{}, err
 	}
@@ -1218,7 +1314,10 @@ func verdictTaskOutcome(verdict string) (taskState, attemptPhase, stateReason st
 	return TaskFailed, PhaseFailed, verdict
 }
 
-func (s *Service) hasClaimableNextTx(ctx context.Context, tx pgx.Tx, p *Principal, repoFilter string) (bool, error) {
+func (s *Service) hasClaimableNextTx(ctx context.Context, tx pgx.Tx, p *Principal, scope acquireScope) (bool, error) {
+	if scope.idle {
+		return false, nil
+	}
 	rows, err := tx.Query(ctx, `SELECT DISTINCT t.repo_name
 		FROM ai_cloud_tasks t
 		WHERE t.state='ready'
@@ -1230,12 +1329,8 @@ func (s *Service) hasClaimableNextTx(ctx context.Context, tx pgx.Tx, p *Principa
 	if err != nil {
 		return false, err
 	}
-	filter := strings.ToLower(strings.TrimSpace(repoFilter))
 	for _, repo := range repos {
-		if !p.AllowsRepo(repo) {
-			continue
-		}
-		if filter != "" && strings.ToLower(repo) != filter {
+		if !p.AllowsRepo(repo) || !scope.allows(repo) {
 			continue
 		}
 		if _, ok := p.envForRepo(repo); ok {
@@ -1259,12 +1354,20 @@ func (s *Service) persistSubmitOutcomeTx(
 	if taskTag.RowsAffected() != 1 {
 		return nil, mcp.NewRPCError(mcp.CodeConflict, "attempt is no longer active for task", map[string]any{"code": "stale_attempt"})
 	}
-	var repoFilter string
-	err = tx.QueryRow(ctx, `SELECT repo_filter FROM ai_cloud_acquire_refs WHERE attempt_id=$1 ORDER BY created_at LIMIT 1`, attemptID).Scan(&repoFilter)
+	var (
+		subID      *string
+		repoFilter string
+	)
+	err = tx.QueryRow(ctx, `SELECT subscription_id, repo_filter FROM ai_cloud_acquire_refs WHERE attempt_id=$1 ORDER BY created_at LIMIT 1`, attemptID).
+		Scan(&subID, &repoFilter)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	hasNext, err := s.hasClaimableNextTx(ctx, tx, p, repoFilter)
+	contScope, err := s.resolvePreIssuedScopeTx(ctx, tx, p.ID, subID, strings.ToLower(strings.TrimSpace(repoFilter)), "", false, now)
+	if err != nil {
+		return nil, err
+	}
+	hasNext, err := s.hasClaimableNextTx(ctx, tx, p, contScope)
 	if err != nil {
 		return nil, err
 	}
@@ -1284,8 +1387,8 @@ func (s *Service) persistSubmitOutcomeTx(
 	}
 	if hasNext {
 		contRef := "cont_" + randtoken.New(16)
-		if _, err := tx.Exec(ctx, `INSERT INTO ai_cloud_acquire_refs (principal_id, acquire_ref, attempt_id, repo_filter, created_at)
-			VALUES ($1,$2,NULL,$3,$4)`, p.ID, contRef, repoFilter, now); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO ai_cloud_acquire_refs (principal_id, acquire_ref, attempt_id, subscription_id, repo_filter, created_at)
+			VALUES ($1,$2,NULL,$3,$4,$5)`, p.ID, contRef, subID, repoFilter, now); err != nil {
 			return nil, err
 		}
 		ack["continuation_ref"] = contRef
@@ -1364,7 +1467,7 @@ func (s *Service) handleGetStatus(ctx context.Context, raw json.RawMessage) (*mc
 				return err
 			}
 		}
-		resp, err = s.reconcileAttemptTx(ctx, tx, p.ID, attemptID, args.SessionID, now)
+		resp, err = s.reconcileAttemptTx(ctx, tx, p.ID, attemptID, args.Epoch, args.SessionID, now)
 		return err
 	})
 	if err != nil {
@@ -1373,13 +1476,55 @@ func (s *Service) handleGetStatus(ctx context.Context, raw json.RawMessage) (*mc
 	return jsonToolResult(resp, false), nil
 }
 
-func (s *Service) reconcileAttemptTx(ctx context.Context, tx pgx.Tx, principalID, attemptID int64, reqSession string, now time.Time) (map[string]any, error) {
+func reconcileAction(st lockedAttempt, attemptID int64, sid string, now time.Time) (action, notice string) {
+	switch st.phase {
+	case PhaseStarting:
+		if st.isCurrentActive(attemptID) && !now.After(st.bindDeadline) {
+			return ActionReconcile, ""
+		}
+	case PhaseRunning:
+		if st.isCurrentActive(attemptID) && (st.graceDeadline == nil || !now.After(*st.graceDeadline)) {
+			if st.execDeadline != nil && now.After(*st.execDeadline) {
+				return ActionReconcile, "execution_deadline_reached_only_final_result_accepted"
+			}
+			return ActionResumeSession, ""
+		}
+	default:
+		if sid != "" && st.archiveState != ArchiveArchived {
+			return ActionArchiveSession, ""
+		}
+	}
+	return ActionStop, ""
+}
+
+func restoreResultAck(out map[string]any, raw []byte) {
+	if len(raw) == 0 {
+		return
+	}
+	var ack map[string]any
+	if json.Unmarshal(raw, &ack) != nil {
+		return
+	}
+	out["result_ack"] = ack["result_ack"]
+	out["replayed"] = true
+	if v, ok := ack["next_ready_available"]; ok {
+		out["next_ready_available"] = v
+	}
+	if v, ok := ack["continuation_ref"]; ok && v != "" {
+		out["continuation_ref"] = v
+	}
+}
+
+func (s *Service) reconcileAttemptTx(ctx context.Context, tx pgx.Tx, principalID, attemptID, reqEpoch int64, reqSession string, now time.Time) (map[string]any, error) {
 	st, err := loadLockedAttemptAndTaskTx(ctx, tx, attemptID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && st.ownerID != principalID) {
 		return nil, mcp.NewRPCError(mcp.CodeForbidden, "attempt not found or not owned by principal", nil)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if reqEpoch > 0 && reqEpoch != st.attEpoch {
+		return nil, mcp.NewRPCError(mcp.CodeConflict, "epoch mismatch", map[string]any{"code": "stale_epoch"})
 	}
 	sid := ""
 	if st.boundSession != nil {
@@ -1388,39 +1533,40 @@ func (s *Service) reconcileAttemptTx(ctx context.Context, tx pgx.Tx, principalID
 	if reqSession != "" && sid != "" && reqSession != sid {
 		return nil, mcp.NewRPCError(mcp.CodeConflict, "session_id mismatch", map[string]any{"code": "session_mismatch"})
 	}
-	action := ActionStop
-	notice := ""
-	switch st.phase {
-	case PhaseStarting:
-		if st.isCurrentActive(attemptID) && !now.After(st.bindDeadline) {
-			action = ActionReconcile
-		}
-	case PhaseRunning:
-		if st.isCurrentActive(attemptID) && (st.graceDeadline == nil || !now.After(*st.graceDeadline)) {
-			if st.execDeadline != nil && now.After(*st.execDeadline) {
-				action = ActionReconcile
-				notice = "execution_deadline_reached_only_final_result_accepted"
-			} else {
-				action = ActionResumeSession
-			}
-		}
-	default:
-		if sid != "" && st.archiveState != ArchiveArchived {
-			action = ActionArchiveSession
-		}
+	action, notice := reconcileAction(st, attemptID, sid, now)
+	var snap PolicySnapshot
+	if len(st.polSnapRaw) > 0 {
+		_ = json.Unmarshal(st.polSnapRaw, &snap)
 	}
 	out := map[string]any{
-		"action":        action,
-		"task_id":       st.taskID,
-		"attempt_id":    attemptID,
-		"epoch":         st.attEpoch,
-		"phase":         st.phase,
-		"task_state":    st.taskState,
-		"reason":        st.taskReason,
-		"failure_code":  st.failCode,
-		"session_id":    sid,
-		"archive_state": st.archiveState,
-		"bind_deadline": st.bindDeadline.UTC().Format(time.RFC3339),
+		"action":            action,
+		"launch_granted":    false,
+		"task_id":           st.taskID,
+		"attempt_id":        attemptID,
+		"epoch":             st.attEpoch,
+		"correlation_id":    st.corrID,
+		"idempotency_key":   st.idempotencyKey,
+		"scope_ref":         st.scopeRef,
+		"policy_ref":        st.policyRef,
+		"policy_snapshot":   snap,
+		"task_brief_digest": st.briefDigest,
+		"repo_id":           st.repoID,
+		"repository":        st.repoName,
+		"environment_id":    st.envID,
+		"workdir":           st.workdir,
+		"mode":              st.mode,
+		"head_sha":          st.headSHA,
+		"base_sha":          st.baseSHA,
+		"phase":             st.phase,
+		"task_state":        st.taskState,
+		"reason":            st.taskReason,
+		"failure_code":      st.failCode,
+		"session_id":        sid,
+		"archive_state":     st.archiveState,
+		"bind_deadline":     st.bindDeadline.UTC().Format(time.RFC3339),
+	}
+	if st.sessionURL != "" {
+		out["session_url"] = st.sessionURL
 	}
 	if notice != "" {
 		out["notice"] = notice
@@ -1431,12 +1577,7 @@ func (s *Service) reconcileAttemptTx(ctx context.Context, tx pgx.Tx, principalID
 	if st.graceDeadline != nil {
 		out["grace_deadline"] = st.graceDeadline.UTC().Format(time.RFC3339)
 	}
-	if len(st.resultAckRaw) > 0 {
-		var ack map[string]any
-		if json.Unmarshal(st.resultAckRaw, &ack) == nil {
-			out["result_ack"] = ack["result_ack"]
-		}
-	}
+	restoreResultAck(out, st.resultAckRaw)
 	return out, nil
 }
 

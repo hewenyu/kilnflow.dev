@@ -234,9 +234,20 @@ func (s *Service) Unsubscribe(ctx context.Context, req mcp.UnsubscribeRequest) e
 		return err
 	}
 	subID := mcp.SubscriptionID(p.Subject, req.Delivery.URL, req.Name, canon)
-	_, err = s.db.Exec(ctx, `UPDATE ai_mcp_subscriptions SET state='unsubscribed', updated_at=$3
-		WHERE id=$1 AND principal_id=$2`, subID, p.ID, s.now())
-	return err
+	now := s.now()
+	return s.db.Tx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE ai_mcp_subscriptions SET state='unsubscribed', updated_at=$3
+			WHERE id=$1 AND principal_id=$2`, subID, p.ID, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_mcp_deliveries SET state='dead', last_error='unsubscribed', updated_at=$2
+			WHERE subscription_id=$1 AND state='pending'`, subID, now); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE ai_cloud_acquire_refs SET invalidated=true
+			WHERE principal_id=$1 AND subscription_id=$2 AND attempt_id IS NULL`, p.ID, subID)
+		return err
+	})
 }
 
 func (s *Service) enqueueReadyTx(ctx context.Context, tx pgx.Tx, repoName string, now time.Time) error {
@@ -304,10 +315,10 @@ func (s *Service) enqueueReadyTx(ctx context.Context, tx pgx.Tx, repoName string
 		if json.Unmarshal(persistedPayload, &envelope) == nil && envelope.Data.AcquireRef != "" {
 			persistedRef = envelope.Data.AcquireRef
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO ai_cloud_acquire_refs (principal_id, acquire_ref, attempt_id, repo_filter, created_at)
-			VALUES ($1,$2,NULL,$3,$4)
+		if _, err := tx.Exec(ctx, `INSERT INTO ai_cloud_acquire_refs (principal_id, acquire_ref, attempt_id, subscription_id, repo_filter, created_at)
+			VALUES ($1,$2,NULL,$3,$4,$5)
 			ON CONFLICT (principal_id, acquire_ref) DO NOTHING`,
-			sub.principalID, persistedRef, sub.repoFilter, now); err != nil {
+			sub.principalID, persistedRef, sub.id, sub.repoFilter, now); err != nil {
 			return err
 		}
 	}
@@ -459,6 +470,7 @@ func (s *Service) DeliverDue(ctx context.Context) (int, error) {
 				it.id, res.Status, errMsg, now)
 			if res.Status == http.StatusGone {
 				_, _ = s.db.Exec(ctx, `UPDATE ai_mcp_subscriptions SET state='unsubscribed', updated_at=$2 WHERE id=$1`, it.subID, now)
+				_, _ = s.db.Exec(ctx, `UPDATE ai_cloud_acquire_refs SET invalidated=true WHERE subscription_id=$1 AND attempt_id IS NULL`, it.subID)
 			}
 			s.log.Warn("cloudreview mcp event delivery dead", "event_id", it.eventID, "sub", it.subID, "status", res.Status, "attempts", tries, "err", errMsg)
 			continue
@@ -474,6 +486,11 @@ func (s *Service) ExpireAndAlertSubscriptions(ctx context.Context) error {
 	now := s.now()
 	if _, err := s.db.Exec(ctx, `UPDATE ai_mcp_subscriptions SET state='expired', updated_at=$1
 		WHERE state='active' AND refresh_before IS NOT NULL AND refresh_before <= $1`, now); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE ai_cloud_acquire_refs r SET invalidated=true
+		FROM ai_mcp_subscriptions s
+		WHERE r.subscription_id=s.id AND r.attempt_id IS NULL AND NOT r.invalidated AND s.state <> 'active'`); err != nil {
 		return err
 	}
 	rows, err := s.db.Query(ctx, `UPDATE ai_mcp_subscriptions

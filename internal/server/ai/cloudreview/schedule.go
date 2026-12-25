@@ -26,8 +26,6 @@ type EnqueueInput struct {
 	HeadSHA            string
 	BaseRef            string
 	BaseSHA            string
-	ChangedPaths       []string
-	RiskTier           string
 	PolicyOverride     *PolicyOverride
 	RepoExecution      *agentcfg.ReviewExecution
 	TriggerMode        string
@@ -89,8 +87,7 @@ func (s *Service) EnqueueTask(ctx context.Context, in EnqueueInput) (int64, erro
 	if err := normalizeEnqueueInput(&in); err != nil {
 		return 0, err
 	}
-	risk := ClassifyRisk(in.ChangedPaths, in.RiskTier)
-	policy := MergePolicy(DefaultPolicyForRisk(risk), in.RepoExecution, in.PolicyOverride)
+	policy := MergePolicy(DefaultPolicy(), in.RepoExecution, in.PolicyOverride)
 	groupKey := "cloud-review:manual:" + in.HeadSHA
 	if in.PRNumber > 0 {
 		groupKey = fmt.Sprintf("cloud-review:pr:%d", in.PRNumber)
@@ -170,19 +167,19 @@ func (s *Service) EnqueueTask(ctx context.Context, in EnqueueInput) (int64, erro
 				repo_id, repo_name, mode, trigger_source, pr_number, head_ref, head_sha, base_ref, base_sha,
 				dedupe_key, dedupe_gen, group_key, rerun_of, trigger_mode, fast_checks, debounce_seconds, debounce_until,
 				max_concurrency, bind_timeout_seconds, timeout_seconds, result_grace_seconds, lost_retries,
-				priority, risk_tier, requested_policy, scope_ref, policy_ref, rules_commit, rules_digest, instructions,
+				priority, requested_policy, scope_ref, policy_ref, rules_commit, rules_digest, instructions,
 				allowed_repos, prior_findings, dev_agents, state, state_reason, created_at, updated_at
 			) VALUES (
 				$1,$2,$3,$4,$5,$6,$7,$8,$9,
 				$10,$11,$12,$13,$14,$15,$16,$17,
 				$18,$19,$20,$21,$22,
-				$23,$24,$25,$26,$27,$28,$29,$30,
-				$31,$32,$33,$34,$35,$36,$36
+				$23,$24,$25,$26,$27,$28,$29,
+				$30,$31,$32,$33,$34,$35,$35
 			) RETURNING id`,
 			in.RepoID, in.RepoName, in.Mode, in.TriggerSource, in.PRNumber, in.HeadRef, in.HeadSHA, in.BaseRef, in.BaseSHA,
 			dedupeKey, gen, groupKey, rerunOf, in.TriggerMode, nonNilSlice(in.FastChecks), in.DebounceSeconds, &debounceUntil,
 			in.MaxConcurrency, in.BindTimeoutSeconds, in.TimeoutSeconds, in.ResultGraceSeconds, in.LostRetries,
-			in.Priority, risk, mustJSON(policy), scopeRef, policyRef, in.RulesCommit, rulesDigest, in.Instructions,
+			in.Priority, mustJSON(policy), scopeRef, policyRef, in.RulesCommit, rulesDigest, in.Instructions,
 			nonNilSlice(in.AllowedRepos), priorJSON, nonNilSlice(devAgents), state, reason, now,
 		).Scan(&taskID); err != nil {
 			return err

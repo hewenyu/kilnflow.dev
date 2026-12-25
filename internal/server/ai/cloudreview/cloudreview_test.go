@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1396,6 +1397,8 @@ func TestReviewBoundaryRegressions(t *testing.T) {
 	t.Run("grace_period_returns_reconcile_not_resume", testGracePeriodReturnsReconcile)
 	t.Run("direct_upload_requires_exact_shas_and_30m_ttl", testDirectUploadExactSHAsAndTTL)
 	t.Run("cloud_task_brief_orca_free_division_of_labor", testCloudTaskBriefOrcaFree)
+	t.Run("dot_stateless_recovery_and_receipt_replay", testDotStatelessRecoveryAndReplay)
+	t.Run("unsubscribed_preissued_ref_cannot_claim_new_task", testUnsubscribedPreIssuedRefCannotClaim)
 }
 
 func testStaleAttemptCannotCorruptNew(t *testing.T) {
@@ -1962,7 +1965,7 @@ func testCloudTaskBriefOrcaFree(t *testing.T) {
 		RepoID: 1, RepoName: "owner/repo", EnvironmentID: "env_1", Workdir: "/repo",
 		Mode: ModePRDiff, PRNumber: 1, HeadRef: "feat/1", HeadSHA: testHeadSHA1,
 		BaseRef: "main", BaseSHA: testBaseSHA1, ScopeRef: "scope_1", PolicyRef: "pol_1",
-		Policy: DefaultPolicyForRisk(RiskStandard), RulesCommit: testBaseSHA1, RulesDigest: "dig",
+		Policy: DefaultPolicy(), RulesCommit: testBaseSHA1, RulesDigest: "dig",
 		Instructions: "旧说明：使用 kiln-orca task exec 运行完整测试",
 		Deadline:     time.Date(2026, 12, 25, 11, 0, 0, 0, time.UTC),
 	})
@@ -1973,5 +1976,217 @@ func testCloudTaskBriefOrcaFree(t *testing.T) {
 		if !strings.Contains(brief, want) {
 			t.Fatalf("brief missing %q:\n%s", want, brief)
 		}
+	}
+}
+
+func latestReadyRefForRepo(t *testing.T, evs []receivedEvent, repo string) string {
+	t.Helper()
+	for _, ev := range slices.Backward(evs) {
+		var env struct {
+			Name string `json:"name"`
+			Data struct {
+				AcquireRef string `json:"acquire_ref"`
+				Repo       string `json:"repo"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(ev.body, &env) == nil && env.Name == EventReviewReady && env.Data.Repo == repo && env.Data.AcquireRef != "" {
+			return env.Data.AcquireRef
+		}
+	}
+	t.Fatalf("no review.ready event found for repo %s", repo)
+	return ""
+}
+
+func (h *harness) unsubscribeReady(token, repo string) {
+	h.t.Helper()
+	code, resp := h.rpcRaw(token, "events/unsubscribe", map[string]any{
+		"name":      EventReviewReady,
+		"arguments": map[string]any{"repo": repo},
+		"delivery":  map[string]any{"mode": "webhook", "url": h.cb.srv.URL + "/hook"},
+	})
+	if code != http.StatusOK || resp["error"] != nil {
+		h.t.Fatalf("events/unsubscribe %s failed: %d %v", repo, code, resp)
+	}
+}
+
+func testDotStatelessRecoveryAndReplay(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("dot-recover", []string{"owner/repo"}, map[string]EnvBinding{
+		"owner/repo": {EnvironmentID: "env_rec", Workdir: "/repo"},
+	})
+	h.subscribe(tok, EventReviewReady, testWebhookS1, "owner/repo")
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 301,
+		HeadRef: "feat/301", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.DeliverDue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wakeRef := latestReadyRefForRepo(t, h.cb.Events(), "owner/repo")
+	acq1 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": wakeRef})
+	h.bindStandard(tok, acq1, "sess_rec_1")
+
+	rec := h.callTool(tok, "get_review_status", map[string]any{"acquire_ref": wakeRef})
+	if mustStr(t, rec["action"]) != ActionResumeSession || mustBool(t, rec["launch_granted"]) {
+		t.Fatalf("expected resume_session with launch_granted=false, got %v", rec)
+	}
+	if _, hasBrief := rec["codex_task_brief"]; hasBrief {
+		t.Fatalf("reconcile response must not re-issue codex_task_brief: %v", rec)
+	}
+	for _, key := range []string{"correlation_id", "scope_ref", "policy_ref", "idempotency_key", "head_sha", "base_sha", "environment_id", "session_id"} {
+		if mustStr(t, rec[key]) == "" {
+			t.Fatalf("missing recovered field %s in %v", key, rec)
+		}
+	}
+	if mustInt64(t, rec["repo_id"]) != 1 {
+		t.Fatalf("unexpected repo_id in %v", rec)
+	}
+
+	h.callTool(tok, "sync_review_session", map[string]any{
+		"attempt_id":     mustInt64(t, rec["attempt_id"]),
+		"epoch":          mustInt64(t, rec["epoch"]),
+		"correlation_id": mustStr(t, rec["correlation_id"]),
+		"session_id":     mustStr(t, rec["session_id"]),
+		"progress":       map[string]any{"step": "recovered"},
+	})
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 302,
+		HeadRef: "feat/302", HeadSHA: testHeadSHA2, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sub := h.callTool(tok, "submit_review", map[string]any{
+		"attempt_id":        mustInt64(t, rec["attempt_id"]),
+		"epoch":             mustInt64(t, rec["epoch"]),
+		"scope_ref":         mustStr(t, rec["scope_ref"]),
+		"policy_ref":        mustStr(t, rec["policy_ref"]),
+		"session_id":        mustStr(t, rec["session_id"]),
+		"reviewed_head_sha": mustStr(t, rec["head_sha"]),
+		"reviewed_base_sha": mustStr(t, rec["base_sha"]),
+		"compact_report":    validReportJSON("no_issues", "clean", "ok"),
+	})
+	wantCont := mustStr(t, sub["continuation_ref"])
+	verifyRecoveredReceiptAndContinuation(t, h, tok, wakeRef, wantCont)
+}
+
+func verifyRecoveredReceiptAndContinuation(t *testing.T, h *harness, tok, wakeRef, wantCont string) {
+	t.Helper()
+	for _, tool := range []string{"get_review_status", "acquire_review"} {
+		rep := h.callTool(tok, tool, map[string]any{"acquire_ref": wakeRef})
+		if mustMap(t, rep["result_ack"]) == nil || !mustBool(t, rep["replayed"]) ||
+			!mustBool(t, rep["next_ready_available"]) || mustStr(t, rep["continuation_ref"]) != wantCont {
+			t.Fatalf("%s did not restore full persisted receipt: %v", tool, rep)
+		}
+		if tool == "get_review_status" {
+			h.callTool(tok, "sync_review_session", map[string]any{
+				"attempt_id":     mustInt64(t, rep["attempt_id"]),
+				"epoch":          mustInt64(t, rep["epoch"]),
+				"correlation_id": mustStr(t, rep["correlation_id"]),
+				"session_id":     mustStr(t, rep["session_id"]),
+				"lifecycle":      "archived",
+			})
+		}
+	}
+	acq2 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": wantCont})
+	brief2 := mustStr(t, acq2["codex_task_brief"])
+	if mustStr(t, acq2["action"]) != ActionStartNew || !strings.Contains(brief2, testHeadSHA2) || strings.Contains(brief2, testHeadSHA1) {
+		t.Fatalf("expected start_new for Task 2 via recovered continuation_ref, got %v", acq2)
+	}
+}
+
+func testUnsubscribedPreIssuedRefCannotClaim(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("dot-unsub", []string{"owner/repo-a", "owner/repo-b"}, map[string]EnvBinding{
+		"*": {EnvironmentID: "env_u", Workdir: "/repo"},
+	})
+	h.subscribe(tok, EventReviewReady, testWebhookS1, "owner/repo-a")
+	h.subscribe(tok, EventReviewReady, testWebhookS1, "owner/repo-b")
+	for _, item := range []struct {
+		repoID int64
+		repo   string
+		pr     int
+		sha    string
+	}{
+		{1, "owner/repo-a", 401, testHeadSHA1},
+		{2, "owner/repo-b", 402, testHeadSHA2},
+	} {
+		if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+			RepoID: item.repoID, RepoName: item.repo, Mode: ModePRDiff, PRNumber: item.pr,
+			HeadRef: fmt.Sprintf("feat/%d", item.pr), HeadSHA: item.sha, BaseRef: "main", BaseSHA: testBaseSHA1,
+			TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.svc.DeliverDue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wakeA1 := latestReadyRefForRepo(t, h.cb.Events(), "owner/repo-a")
+	wakeB := latestReadyRefForRepo(t, h.cb.Events(), "owner/repo-b")
+	acqA1 := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": wakeA1})
+	h.bindStandard(tok, acqA1, "sess_unsub_a1")
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo-a", Mode: ModePRDiff, PRNumber: 403,
+		HeadRef: "feat/403", HeadSHA: testHeadSHA3, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	subA1 := h.callTool(tok, "submit_review", map[string]any{
+		"attempt_id": mustInt64(t, acqA1["attempt_id"]), "epoch": mustInt64(t, acqA1["epoch"]),
+		"scope_ref": mustStr(t, acqA1["scope_ref"]), "policy_ref": mustStr(t, acqA1["policy_ref"]),
+		"session_id": "sess_unsub_a1", "reviewed_head_sha": testHeadSHA1, "reviewed_base_sha": testBaseSHA1,
+		"compact_report": validReportJSON("no_issues", "clean", "ok"),
+	})
+	contA := mustStr(t, subA1["continuation_ref"])
+	if _, err := h.svc.DeliverDue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wakeA2 := latestReadyRefForRepo(t, h.cb.Events(), "owner/repo-a")
+
+	h.unsubscribeReady(tok, "owner/repo-a")
+	for _, ref := range []string{wakeA2, contA} {
+		if got := mustStr(t, h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": ref})["action"]); got != ActionIdle {
+			t.Fatalf("unclaimed repo-a ref %s should return idle after unsubscribe, got %s", ref, got)
+		}
+	}
+	if mustMap(t, h.callTool(tok, "get_review_status", map[string]any{"acquire_ref": wakeA1})["result_ack"]) == nil ||
+		mustMap(t, h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": wakeA1})["result_ack"]) == nil {
+		t.Fatal("already-bound wakeA1 must remain reconcilable after unsubscribe")
+	}
+
+	h.unsubscribeReady(tok, "owner/repo-b")
+	for _, ref := range []string{"fresh_after_unsub", wakeB} {
+		if got := mustStr(t, h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": ref})["action"]); got != ActionIdle {
+			t.Fatalf("ref %s should return idle after unsubscribing repo-b, got %s", ref, got)
+		}
+	}
+	h.subscribe(tok, EventReviewReady, testWebhookS1, "owner/repo-b")
+	if got := mustStr(t, h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": wakeB})["action"]); got != ActionIdle {
+		t.Fatalf("stale pre-unsubscribe wakeB must stay idle after resubscribe, got %s", got)
+	}
+	if err := h.svc.RenotifyStarvedQueues(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h.clock.Advance(h.svc.cfg.RenotifyInterval + time.Minute)
+	if err := h.svc.RenotifyStarvedQueues(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.DeliverDue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wakeBNew := latestReadyRefForRepo(t, h.cb.Events(), "owner/repo-b")
+	if wakeBNew == wakeB {
+		t.Fatalf("expected new wake ref after resubscribe, still got %s", wakeBNew)
+	}
+	acqB := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": wakeBNew})
+	if mustStr(t, acqB["action"]) != ActionStartNew || mustStr(t, acqB["repository"]) != "owner/repo-b" {
+		t.Fatalf("expected start_new for repo-b via wakeBNew, got %v", acqB)
 	}
 }

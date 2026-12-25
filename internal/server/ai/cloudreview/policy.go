@@ -10,10 +10,6 @@ import (
 )
 
 const (
-	RiskStandard = "standard"
-	RiskHigh     = "high"
-	RiskDeep     = "deep"
-
 	DefaultModel      = "GPT-6.3-Astra"
 	EvidenceVerified  = "verified"
 	EvidenceUnexposed = "platform_unexposed"
@@ -68,7 +64,6 @@ type PolicyEvidence struct {
 }
 
 type PolicySnapshot struct {
-	RiskTier         string           `json:"risk_tier"`
 	Requested        Policy           `json:"requested"`
 	Declared         *Policy          `json:"declared,omitempty"`
 	Evidence         []PolicyEvidence `json:"evidence,omitempty"`
@@ -77,45 +72,10 @@ type PolicySnapshot struct {
 	BlockReason      string           `json:"block_reason,omitempty"`
 }
 
-var highRiskPrefixes = []string{
-	"migrations/",
-	"internal/archtest/",
-	"internal/server/auth/",
-	"internal/secretbox/",
-	"internal/server/runnerauth/",
-	"internal/server/gitcred/",
-	".kiln/",
-	"AGENTS.md",
-	"docs/decisions.md",
-}
-
-func ClassifyRisk(paths []string, explicit string) string {
-	switch explicit {
-	case RiskHigh, RiskDeep, RiskStandard:
-		return explicit
-	}
-	for _, p := range paths {
-		norm := strings.TrimPrefix(p, "./")
-		for _, prefix := range highRiskPrefixes {
-			if norm == prefix || strings.HasPrefix(norm, prefix) {
-				return RiskHigh
-			}
-		}
-	}
-	return RiskStandard
-}
-
-func DefaultPolicyForRisk(risk string) Policy {
-	effort := agentcfg.EffortXHigh
-	switch risk {
-	case RiskHigh:
-		effort = agentcfg.EffortMax
-	case RiskDeep:
-		effort = agentcfg.EffortUltra
-	}
+func DefaultPolicy() Policy {
 	return Policy{
 		Model:             DefaultModel,
-		ReasoningEffort:   effort,
+		ReasoningEffort:   agentcfg.EffortXHigh,
 		ServiceTier:       agentcfg.TierStandard,
 		ExecutionMode:     agentcfg.ExecStandard,
 		ModelVerification: agentcfg.ModelVerifyWarn,

@@ -16,25 +16,25 @@ func allVerifiedEvidence(p Policy) []PolicyEvidence {
 	}
 }
 
-func TestClassifyRiskAndMergePolicy(t *testing.T) {
+func TestDefaultAndMergePolicy(t *testing.T) {
 	t.Parallel()
-	if got := ClassifyRisk([]string{"internal/mcp/webhooks.go"}, ""); got != RiskStandard {
-		t.Errorf("standard path risk = %q", got)
+	def := DefaultPolicy()
+	if def.Model != DefaultModel || def.ReasoningEffort != agentcfg.EffortXHigh ||
+		def.ServiceTier != agentcfg.TierStandard || def.ExecutionMode != agentcfg.ExecStandard ||
+		def.ModelVerification != agentcfg.ModelVerifyWarn {
+		t.Errorf("unexpected default policy: %+v", def)
 	}
-	if got := ClassifyRisk([]string{"migrations/0048_ai_cloud_review.sql"}, ""); got != RiskHigh {
-		t.Errorf("migration path risk = %q", got)
+	repoCfg := &agentcfg.ReviewExecution{
+		ReasoningEffort: agentcfg.EffortMax,
+		ServiceTier:     agentcfg.TierStandard,
 	}
-	if got := ClassifyRisk([]string{"internal/server/auth/auth.go"}, ""); got != RiskHigh {
-		t.Errorf("auth path risk = %q", got)
+	fromRepo := MergePolicy(def, repoCfg, nil)
+	if fromRepo.Model != DefaultModel || fromRepo.ReasoningEffort != agentcfg.EffortMax ||
+		fromRepo.ServiceTier != agentcfg.TierStandard || fromRepo.ExecutionMode != agentcfg.ExecStandard ||
+		fromRepo.ModelVerification != agentcfg.ModelVerifyWarn {
+		t.Errorf("unexpected repo-merged policy: %+v", fromRepo)
 	}
-	if got := ClassifyRisk([]string{"README.md"}, RiskDeep); got != RiskDeep {
-		t.Errorf("explicit deep risk = %q", got)
-	}
-	defHigh := DefaultPolicyForRisk(RiskHigh)
-	if defHigh.ReasoningEffort != agentcfg.EffortMax || defHigh.ModelVerification != agentcfg.ModelVerifyWarn {
-		t.Errorf("unexpected high-risk default: %+v", defHigh)
-	}
-	merged := MergePolicy(defHigh,
+	merged := MergePolicy(def,
 		&agentcfg.ReviewExecution{ReasoningEffort: agentcfg.EffortXHigh, ServiceTier: agentcfg.TierFast},
 		&PolicyOverride{ExecutionMode: agentcfg.ExecPersistent, ModelVerification: agentcfg.ModelVerifyEnforce},
 	)
@@ -77,7 +77,7 @@ func TestValidatePolicyCombination(t *testing.T) {
 
 func TestVerifySessionPolicy(t *testing.T) {
 	t.Parallel()
-	base := DefaultPolicyForRisk(RiskStandard)
+	base := DefaultPolicy()
 	enforce := base
 	enforce.ModelVerification = agentcfg.ModelVerifyEnforce
 
