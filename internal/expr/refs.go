@@ -204,7 +204,7 @@ func analyzeBinary(x binary) liveInfo {
 
 func constantIfNoRefs(n Node, out []string) liveInfo {
 	info := liveInfo{refs: out}
-	if len(out) == 0 && len(refs(n)) == 0 {
+	if len(out) == 0 {
 		if v, err := eval(n, nil); err == nil {
 			info.val, info.known = v, true
 		}

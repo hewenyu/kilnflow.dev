@@ -1160,6 +1160,170 @@ jobs:
 	}
 }
 
+func TestRepairStageBIgnoresPublishDefaultDir(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("prod", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "environment.upsert", "scope": testOwner, "name": "prod",
+	}))
+	sha := e.commit(map[string]string{wf("rel-dir.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+defaults:
+  run:
+    working-directory: ${{ vars.BUILD_DIR }}
+jobs:
+  build:
+    runs-on: linux/arm64
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    environment: prod
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	job := e.jobs(run.ID, 0)["publish"]
+	if len(job.Spec.Steps) != 0 || !slices.Equal(job.Spec.Secrets, []string{"SITE"}) {
+		t.Fatalf("发布展开 steps=%d secrets=%v", len(job.Spec.Steps), job.Spec.Secrets)
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL, state='running', started_at=now() WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at) VALUES ($1,$2,$3,'tester/demo','v1.0.0', now())`, job.ID, run.ID, e.repo.ID)
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["publish"].Spec
+	if !slices.Equal(got.Secrets, []string{"SITE"}) || got.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("发布 job 的默认工作目录挡住了写回：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairRefusesInheritedWorkingDirectoryVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha := e.commit(map[string]string{wf("inherit-dir.yml"): `on: push
+defaults:
+  run:
+    working-directory: ${{ vars.BUILD_DIR }}
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": testOwner, "name": "BUILD_DIR", "value": "out",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("步骤沿用的工作目录变量没有阻止写回")
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("工作目录变量变化后名单被改写：refs=%q", got.SecretRefs)
+	}
+}
+
+func TestRepairIgnoresOverriddenWorkingDirectoryVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha := e.commit(map[string]string{wf("override-dir.yml"): `on: push
+defaults:
+  run:
+    working-directory: ${{ vars.UNUSED }}
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - run: echo hi
+        working-directory: .
+        env:
+          TOKEN: ${{ secrets.PROD }}
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": testOwner, "name": "UNUSED", "value": "x",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("被步骤覆盖的工作目录挡住了写回：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairStageBIgnoresComparedShortCircuitVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("prod", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "environment.upsert", "scope": testOwner, "name": "prod",
+	}))
+	sha := e.commit(map[string]string{wf("rel-cmp.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: linux/arm64
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    environment: prod
+    env:
+      CHANNEL: ${{ ('stable' || vars.UNUSED) == 'stable' && 'stable' || vars.OTHER }}
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	job := e.jobs(run.ID, 0)["publish"]
+	if job.Spec.Env["CHANNEL"] != "stable" {
+		t.Fatalf("展开 CHANNEL=%q", job.Spec.Env["CHANNEL"])
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL, state='running', started_at=now() WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at) VALUES ($1,$2,$3,'tester/demo','v1.0.0', now())`, job.ID, run.ID, e.repo.ID)
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["publish"].Spec
+	if !slices.Equal(got.Secrets, []string{"SITE"}) || got.SecretRefs != workflow.SecretRefsEffective || got.Env["CHANNEL"] != "stable" {
+		t.Fatalf("比较后未读取的变量挡住了写回：secrets=%v refs=%q env=%v", got.Secrets, got.SecretRefs, got.Env)
+	}
+}
+
 func TestRepairStageBIgnoresChainedShortCircuitVar(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

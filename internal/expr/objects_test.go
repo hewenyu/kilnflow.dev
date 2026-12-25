@@ -122,6 +122,7 @@ func TestStringRefsLiveSkipsConstantShortCircuit(t *testing.T) {
 		{"假值属性继续读取右侧", "${{ fromJSON('{\"ok\":false}').ok || vars.FLAG }}", []string{"vars.FLAG"}},
 		{"真值属性跳过右侧", "${{ fromJSON('{\"ok\":true}').ok || vars.UNUSED }}", nil},
 		{"常量数组下标跳过右侧", "${{ fromJSON('[\"stable\"]')[0] || vars.UNUSED }}", nil},
+		{"比较后的短路跳过未求值变量", "${{ ('stable' || vars.UNUSED) == 'stable' && 'stable' || vars.OTHER }}", nil},
 		{"大写上下文仍列出变量", "${{ VARS.FLAG }}", []string{"VARS.FLAG"}},
 	}
 	for _, c := range cases {

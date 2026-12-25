@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/hewenyu/kilnflow.dev/internal/expr"
@@ -25,12 +26,11 @@ func varsUsedByJob(pr *plannedRun, jobID string) (map[string]struct{}, bool) {
 		}
 		c.add(v)
 	})
-	c.add(w.Defaults.Shell, w.Defaults.WorkingDirectory)
 	if w.Concurrency != nil {
 		c.add(w.Concurrency.Group)
 		c.cond(w.Concurrency.CancelInProgress)
 	}
-	c.job(j)
+	c.job(w, j)
 	if c.all {
 		return nil, true
 	}
@@ -42,10 +42,9 @@ type varCollector struct {
 	all   bool
 }
 
-func (c *varCollector) job(j *workflow.Job) {
+func (c *varCollector) job(w *workflow.Workflow, j *workflow.Job) {
 	c.add(j.Name, j.RunsOn, j.Pool, j.Host, j.Container, j.VM, j.Environment, j.EnvironmentURL, j.Resources.Memory)
 	c.cond(j.If)
-	c.add(j.Defaults.Shell, j.Defaults.WorkingDirectory)
 	c.ordered(j.Env)
 	if j.Concurrency != nil {
 		c.add(j.Concurrency.Group)
@@ -76,13 +75,17 @@ func (c *varCollector) job(j *workflow.Job) {
 		c.add(svc.Command...)
 	}
 	c.add(j.Repositories...)
-	for _, st := range j.Steps {
-		c.cond(st.If)
-		if stepNeverRuns(st.If) {
-			continue
+	if j.Release == nil && j.Image == nil {
+		shell := cmp.Or(j.Defaults.Shell, w.Defaults.Shell)
+		wd := cmp.Or(j.Defaults.WorkingDirectory, w.Defaults.WorkingDirectory)
+		for _, st := range j.Steps {
+			c.cond(st.If)
+			if stepNeverRuns(st.If) {
+				continue
+			}
+			c.add(st.ID, st.Name, st.Run, cmp.Or(st.Shell, shell), cmp.Or(st.WorkingDirectory, wd))
+			c.ordered(st.Env)
 		}
-		c.add(st.ID, st.Name, st.Run, st.Shell, st.WorkingDirectory)
-		c.ordered(st.Env)
 	}
 	c.signing(j.Signing)
 	c.release(j.Release)
