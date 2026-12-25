@@ -1,12 +1,25 @@
-# 07 [K-AI-CORE] AI 领域现状（重构过渡态）
+# 07 [K-AI-CORE] 云端 AI 审计与可插拔驱动
 
-* **关联红线**：Git `AGENTS.md` C15、C19–C20
+* **关联红线**：Git `AGENTS.md` C10、C15、C18–C23
 * **依赖规格**：[02 [K-ARCH-01]](02-arch.md)、[06 [K-GH-REL]](06-github-release.md)
+* **决策记录**：[可插拔云端 AI 审计与多云端驱动](../../.agents/notes/implemented/architecture/2026-12-25-cloud-ai-review-and-pluggable-drivers-not-orca-and-builtin-aidev.md)
 
-> **导读**：本阶段已彻底卸载旧版常驻 Orca 执行节点、内置 AI 开发与演练表（迁移 `0049_drop_legacy_ai.sql`），仅保留零表的纯报告解析库与审计标准文档；新的可插拔云端 AI 审计方案见 [.agents/notes/proposed/](../../.agents/notes/proposed/architecture/2026-12-25-dot-codex-cloud-review-not-orca-and-builtin-aidev.md)。
+## 1. 模块组成
 
-## 1. 保留资产
+* **`internal/aireport`**：纯报告解析与校验库，规范化 Agent 输出的 `aireport` v2 JSON（`verdict`、`findings[]`、`checks[]`、`unverified`、`env_notes`、`preexisting`、`commands_run`）。
+* **`internal/agentcfg`**：严格解析 `.kiln/agent/config.yml`（`version: 1|2`），`review.provider` 与 `review.model` 为开放字符串（默认 `codex-cloud`），定义说明文件路径、允许仓库、触发模式（`parallel`、`after_fast_ci`、`after_full_ci`）、防抖与超时参数。
+* **`internal/mcp`**：无外部依赖的 MCP Streamable HTTP JSON-RPC 2.0 协议库（上限 `1 << 20` 字节，兼容 `2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`，允许可选 `_meta`/`cursor`）及 Standard Webhooks 签名与防 SSRF 校验。
+* **`internal/server/ai`**：AI 审计状态机与调度核心（驱动注册表、`PlanPullRequest`、CI 门禁、单事务领取 `epoch+1`、会话绑定、超时回收重试、`ai.check_run` / `ai.pr_review` outbox、合并队列 `PRVerifications`、`retention.Purger`）。
+* **`internal/server/ai/driver/codexmcp`**：首个内置驱动（`codex-cloud`），实现单管理员一键 OAuth 2.1（强制 `S256` PKCE，复用 Dashboard 会话）与可选静态 Bearer（`KILN_AI_MCP_TOKEN[_FILE]`），提供手册资源 `kiln://mcp/review-handbook/v1`、4 个工具（`acquire_review`、`bind_review_session`、`get_review_status`、`submit_review`）及 `ai.mcp_webhook` 订阅推送。
 
-* **`internal/aireport`**：纯库，无数据库表与网络依赖，负责校验并规范化 Agent 审计报告 JSON（`verdict`、`findings[]`、`checks[]`、`unverified`、`env_notes`、`preexisting`、`commands_run`）。
-* **`.kiln/agent/review.md`**：本仓库的 PR 审计说明与变异验证标准。
-* **`mergequeue.DevOwner` 接口**：合并队列保留扩展接口，当前运行态无活跃 AI 开发实现。
+## 2. 数据表（迁移 `0050_ai_cloud_review.sql`）
+
+* `ai_cloud_oauth_clients`、`ai_cloud_oauth_grants`：OAuth 客户端与授权码/令牌哈希。
+* `ai_cloud_subscriptions`：加密保存的 Webhook 订阅（`review.ready`、`review.cancelled`）。
+* `ai_review_runs`、`ai_review_attempts`：审计运行结果与单次尝试（过程字段 `task_brief`/`raw_output`/`instructions` 在保留期后清空，保留 `verdict`/`report`/`summary_markdown`/`review_url`）。
+
+## 3. 安全与一致性约束
+
+* **基线规则防篡改**：PR 的启用开关与配置语法检查读取 `ev.SHA`，权威 `instructions` 与 `allowed_repositories` 始终读取目标分支 `ev.BaseSHA`。
+* **单次写入防脑裂**：`AcquireNext` 在同一事务选中、`epoch+1` 并创建 attempt（C22）；`BindSession` 与 `SubmitResult` 严格校验 `epoch`；`ingest` 在 `markPRPlanned` 之前同步调用 `PlanPullRequest`。
+* **AI 开发接口**：`mergequeue.DevOwner` 接口保留以便后续接入多云端 AI 开发。

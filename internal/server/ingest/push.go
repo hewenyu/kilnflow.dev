@@ -134,6 +134,11 @@ func (i *Ingester) pullClosed(ctx context.Context, repo *store.Repo, number int,
 	if err := i.cancelRuns(ctx, ids, store.CancelPRClosed); err != nil {
 		return "", err
 	}
+	if i.reviews != nil {
+		if err := i.reviews.CancelPullRequest(ctx, repo.ID, number, "PR 已关闭"); err != nil {
+			return "", err
+		}
+	}
 	if err := i.notifyQueue(ctx, repo.ID, number); err != nil {
 		return "", err
 	}
@@ -328,6 +333,11 @@ func accountLogin(a *gh.Account) string {
 // handleQueueAction 处理只与合并队列有关的 PR 事件（PLAN #28.2）：加上 kiln:merge 即入队；去掉 label、转为 draft 时
 // 通知执行者（由它出队）。本 App 自己加、去 label 产生的事件同样处理，入队和出队都是幂等的。
 func (i *Ingester) handleQueueAction(ctx context.Context, repo *store.Repo, action string, pr int, head, base, label, sender string) (string, error) {
+	if action == actionConvertedToDraft && i.reviews != nil {
+		if err := i.reviews.CancelPullRequest(ctx, repo.ID, pr, "PR 已转为草稿"); err != nil {
+			return "", err
+		}
+	}
 	if i.queue == nil {
 		return "", nil
 	}

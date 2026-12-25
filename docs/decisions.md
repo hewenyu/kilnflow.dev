@@ -22,7 +22,7 @@
 | C12 | 默认事件驱动，不在启动或定时全量扫描 | 漏掉的事件靠显式补对账或可选的周期对账 |
 | C13 | 只写模块的功能测试和单元测试，不写端到端测试 | 外部系统用进程内替身 |
 | C14 | Dashboard 用 GitHub 风格，React + `@primer/react`，内嵌在 kiln-server | 概念、位置、图标与 GitHub Actions 一致（[DESIGN.md](../DESIGN.md)） |
-| C15 | `kiln-runner` 专注执行 CI job。AI 审计报告格式由 `internal/aireport` 维护；外部 AI 审计执行器正在按可插拔云端驱动方式重构（见 `.agents/notes/proposed/`），本阶段不含内置 AI 执行节点或 Orca 连接器 | CI 保持精简稳定；AI 按多云端演进 |
+| C15 | `kiln-runner` 专注执行 CI job。AI 审计报告格式由 `internal/aireport` 维护；PR 审计由 `internal/server/ai` 通过可插拔云端驱动接口调度（首个驱动为 `codex-cloud` MCP），支持单管理员 OAuth 2.1（`S256` PKCE）与可选静态 Bearer | CI 保持精简稳定；AI 按多云端演进 |
 | C16 | Runner 升级包发布到 npm（公开），不签名；npm 的 registry、scope、token 按账号在 Kiln 中配置，workflow 只写包的短名；Runner 自己从 npm 查询最新版本、下载核对，管理员在 Runner 详情页按台升级；Runner 本地只留两个版本，由固定的启动器切换和回滚；Server 由用户手动换镜像升级 | Server 不保存升级包、不访问 npm（C10 不变）；`release.npm` 不写凭据 |
 | C17 | 合并队列由 Kiln 自己实现（不用平台的 merge queue / auto-merge），写操作由 Server 调平台 API 执行；每个仓库只有一个执行者，每次按最新状态重新判断，允许合并的目标分支由 `.kiln/merge.yml` 的 `branches` 配置、各分支独立排队；现在只接 GitHub，队列只依赖平台接口 | 不需要分支保护；没有"判断"和"执行"之间的异步间隔；以后接其他平台只需实现接口 |
 | C18 | 经过 PR 合入发版分支（`tag.branch`，不写时是合并那一刻的默认分支）的非 fork commit（无 `release:skip`，无论合并者是人还是机器人）由 Server 按仓库规则（`.kiln/merge.yml` 的 `tag:`）打 tag，并直接规划这个 tag 的发布；合入其他允许合并的分支的合并不打 tag，同一个 commit 随后从发版分支合入时重新裁决；开启 `auto` 的仓库（`required` 须含 `ai-review`）在验证和 AI 审计通过后自动入队 | 发版只需要合并 PR；发布仍然只由 tag 触发 |

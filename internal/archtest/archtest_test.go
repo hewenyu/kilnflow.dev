@@ -68,6 +68,7 @@ var domains = map[string]domain{
 	"cmd/kiln-runner":    ci,
 	// AI
 	"internal/server/ai": aiDom,
+	"internal/agentcfg":  aiDom,
 	"internal/aireport":  aiDom,
 	// 合并
 	"internal/server/mergequeue": merge,
@@ -99,6 +100,7 @@ var domains = map[string]domain{
 	"internal/gittest":    lib,
 	"internal/httpretry":  lib,
 	"internal/logging":    lib,
+	"internal/mcp":        lib,
 	"internal/npm":        lib,
 	"internal/oci":        lib,
 	"internal/pgtest":     lib,
@@ -402,6 +404,9 @@ var tables = map[string]domain{
 	// CI
 	"action_cache": ci, "attempts": ci, "ci_runners": ci, "image_publishes": ci, "jobs": ci, "release_targets": ci,
 	"releases": ci, "run_reruns": ci, "runner_cache_purges": ci, "runs": ci,
+	// AI
+	"ai_cloud_oauth_clients": aiDom, "ai_cloud_oauth_grants": aiDom, "ai_cloud_subscriptions": aiDom,
+	"ai_review_runs": aiDom, "ai_review_attempts": aiDom,
 	// 合并
 	"auto_tag_candidates": merge, "auto_tags": merge, "merge_auto_candidates": merge, "merge_queue": merge, "pr_plans": merge,
 }

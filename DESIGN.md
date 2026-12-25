@@ -229,7 +229,7 @@ Primer `Label`。run / job / attempt 状态按大类映射（`labelVariant(state
 ### RunRow 与 Runner 行
 - **RunRow**：状态图标 / 标题与说明（仓库、事件、commit、提交者）/ ref / 时间与耗时；重跑和配置错误用 Label 标在标题后。
 - **CI Runner 行**：RunnerIcon / 名称 + pool + 状态 Label / 12px 键值和正在执行的 job / 管理员操作。连接（在线 / 离线 / 已吊销）和接单（接单中 / 已暂停接单）分成两个 Label；升级只显示一句状态，操作在详情页。
-- **CI Runner 与 AI 执行节点**：分开注册、分开列出，不是同一列表里的类型标签。注册页单选 Runner 类型（CI Runner、AI 审计节点、AI 开发节点），AI 节点的角色注册后不能改。`Runner`（`/runners`）只列 `kiln-runner`；`AI 执行节点`（`/ai/runners`）列执行机器上的 Orca + `kiln-orca`，行显示角色 Label（`accent`：AI 审计 / AI 开发）、连接与接单 Label、协议、并发、Orca / Docker / 本机 Agent 和正在执行的 AI 任务及其在 Orca 中的关联。升级只在 CI Runner 详情页按台操作；AI 执行节点在节点上用 `npm install -g @yuebanlaosiji/kilnflow-orca@latest && kiln-orca service restart` 升级。
+- **CI Runner 与云端 AI 审计**：`Runner`（`/runners`）只列执行 CI job 的 `kiln-runner` 机器并支持按台升级；云端 AI 审计在独立标签 `AI 审计`（`/ai/reviews`）中展示运行列表、详情、规则提交（`base_sha`）、尝试记录及重跑/取消操作。
 
 ### StatusIcon
 run / job / attempt 状态都用它，同 Actions、不自创：成功绿勾、失败红叉、执行中自绘琥珀转动圆环、排队 `DotFillIcon` 和等待上游 `ClockIcon`（琥珀）、取消 `StopIcon` 和跳过 `SkipIcon`（灰）、未知灰色 `AlertFillIcon`。RunnerIcon 同理：已吊销红叉、离线琥珀警告、执行中圆环、暂停接单灰色 `CircleSlashIcon`、空闲绿勾。旁有文字时 `aria-hidden`，单独出现必须有 `label`；定时刷新不能让它重新挂载（动画会从头开始）。

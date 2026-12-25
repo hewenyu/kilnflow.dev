@@ -97,8 +97,12 @@ const (
 
 // 总览与 CI 运行（总览、运行列表、启动构建、run 和 job 详情、日志）的消息。
 const (
-	msgNavOverview msgID = "nav.overview"
-	msgNavRuns     msgID = "nav.runs"
+	msgNavOverview         msgID = "nav.overview"
+	msgNavRuns             msgID = "nav.runs"
+	msgNavAIReviews        msgID = "nav.aiReviews"
+	msgAIReviewTitle       msgID = "aiReview.pageTitle"
+	msgAIReviewRerunFlash  msgID = "aiReview.rerunFlash"
+	msgAIReviewCancelFlash msgID = "aiReview.cancelFlash"
 
 	msgSetupReposTitle    msgID = "overview.setupReposTitle"
 	msgSetupReposText     msgID = "overview.setupReposText"
@@ -617,8 +621,12 @@ var messages = map[msgID]msgSpec{
 	msgAccountBound:   {params: map[string]paramKind{argLogin: paramString}, flash: true},
 	msgAccountUnbound: {flash: true},
 
-	msgActionInternal:  {params: map[string]paramKind{argRef: paramString}},
-	msgAPIUnauthorized: {},
+	msgActionInternal:      {params: map[string]paramKind{argRef: paramString}},
+	msgNavAIReviews:        {},
+	msgAIReviewTitle:       {params: map[string]paramKind{argID: paramInt}},
+	msgAIReviewRerunFlash:  {params: map[string]paramKind{argID: paramInt}, flash: true},
+	msgAIReviewCancelFlash: {flash: true},
+	msgAPIUnauthorized:     {},
 
 	msgNavOverview: {}, msgNavRuns: {},
 	msgSetupReposTitle: {}, msgSetupReposText: {}, msgSetupReposAction: {},

@@ -75,6 +75,12 @@ service AdminService {
 
   rpc ListOutbox(ListOutboxRequest) returns (ListOutboxResponse);
   rpc RetryOutbox(RetryOutboxRequest) returns (RetryOutboxResponse);
+
+  rpc ListAIReviews(ListAIReviewsRequest) returns (ListAIReviewsResponse);
+  rpc GetAIReview(GetAIReviewRequest) returns (GetAIReviewResponse);
+  rpc TriggerAIReview(TriggerAIReviewRequest) returns (TriggerAIReviewResponse);
+  rpc RerunAIReview(RerunAIReviewRequest) returns (RerunAIReviewResponse);
+  rpc CancelAIReview(CancelAIReviewRequest) returns (CancelAIReviewResponse);
 }
 
 message CreateEnrollTokenRequest {
@@ -749,4 +755,91 @@ message CheckRunnerUpgradeResponse {
   // 请求检查的 Runner 数量。
   int32 count = 1;
 }
+
+message AIReviewRun {
+  int64 id = 1;
+  string repo = 2;
+  string provider = 3;
+  string model = 4;
+  string trigger_source = 5;
+  string sender = 6;
+  int32 pr_number = 7;
+  string head_ref = 8;
+  string head_sha = 9;
+  string base_ref = 10;
+  string base_sha = 11;
+  string rules_commit = 12;
+  string state = 13;
+  string state_reason = 14;
+  string config_error = 15;
+  string verdict = 16;
+  string summary_markdown = 17;
+  string review_url = 18;
+  int64 epoch = 19;
+  int32 attempt_count = 20;
+  int64 created_at = 21;
+  int64 started_at = 22;
+  int64 finished_at = 23;
+  string report_json = 24;
+}
+
+message AIReviewAttempt {
+  int64 id = 1;
+  int32 number = 2;
+  int64 epoch = 3;
+  string phase = 4;
+  string session_id = 5;
+  string session_url = 6;
+  string outcome_reason = 7;
+  string verdict = 8;
+  int64 started_at = 9;
+  int64 finished_at = 10;
+}
+
+message ListAIReviewsRequest {
+  string repo = 1;
+  string state = 2;
+  int32 limit = 3;
+}
+
+message ListAIReviewsResponse {
+  repeated AIReviewRun runs = 1;
+}
+
+message GetAIReviewRequest {
+  int64 id = 1;
+}
+
+message GetAIReviewResponse {
+  AIReviewRun run = 1;
+  repeated AIReviewAttempt attempts = 2;
+}
+
+message TriggerAIReviewRequest {
+  string repo = 1;
+  int32 pr_number = 2;
+  string ref = 3;
+}
+
+message TriggerAIReviewResponse {
+  AIReviewRun run = 1;
+}
+
+message RerunAIReviewRequest {
+  int64 id = 1;
+}
+
+message RerunAIReviewResponse {
+  AIReviewRun run = 1;
+}
+
+message CancelAIReviewRequest {
+  int64 id = 1;
+  string reason = 2;
+}
+
+message CancelAIReviewResponse {
+  AIReviewRun run = 1;
+}
+
 

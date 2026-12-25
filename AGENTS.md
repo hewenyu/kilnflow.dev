@@ -37,7 +37,7 @@
 - **C12** 默认事件驱动，不在启动或定时全量扫描。
 - **C13** 只写单元测试和模块功能测试，不写端到端测试；外部系统用进程内替身。
 - **C14** Dashboard 用 GitHub 风格，React + `@primer/react`，内嵌在 kiln-server。
-- **C15** 审计报告格式为 `internal/aireport`；云端 AI 审计与可插拔驱动正在重构（见 `.agents/notes/proposed/`），本阶段暂未接入外部 AI 执行器。
+- **C15** 审计报告格式为 `internal/aireport`；云端 AI 审计经 `internal/server/ai` 与可插拔驱动接口接入（首个驱动为 `codex-cloud` MCP）。
 - **C16** Runner 升级包发布到公开 npm，不签名；管理员按台升级，本地留两个版本可回滚；Server 手动换镜像。
 - **C17** 合并队列由 Kiln 自己实现，不用平台的 merge queue / auto-merge；每个仓库一个执行者，每次按最新状态重新判断。
 - **C18** 经 PR 合入发版分支的非 fork PR commit（无 `release:skip`，无论合并者是人或机器人）由 Server 按 `.kiln/merge.yml` 打 tag 并规划发布；`auto: true` 须含 `ai-review`。
