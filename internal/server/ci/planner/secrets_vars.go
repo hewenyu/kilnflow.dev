@@ -98,7 +98,7 @@ func (c *varCollector) job(w *workflow.Workflow, j *workflow.Job) {
 		wd := cmp.Or(j.Defaults.WorkingDirectory, w.Defaults.WorkingDirectory)
 		for _, st := range j.Steps {
 			c.cond(st.If)
-			if stepNeverRuns(st.If) {
+			if c.stepNeverRuns(st.If) {
 				continue
 			}
 			c.add(st.ID, st.Name, st.Run, cmp.Or(st.Shell, shell), cmp.Or(st.WorkingDirectory, wd))
@@ -200,9 +200,31 @@ func (c *varCollector) ordered(m *workflow.OrderedMap) {
 	m.Each(func(_, v string) { c.add(v) })
 }
 
-func stepNeverRuns(cond string) bool {
-	value, known := expr.ConstantCondition(cond)
+func (c *varCollector) stepNeverRuns(cond string) bool {
+	value, known := conditionKnown(cond, c.ctx)
 	return known && !value
+}
+
+func conditionKnown(cond string, ctx expr.Context) (bool, bool) {
+	if ctx == nil {
+		return expr.ConstantCondition(cond)
+	}
+	ok, err := expr.EvalCondition(cond, knownConditionContext(ctx))
+	if err != nil {
+		return false, false
+	}
+	return ok, true
+}
+
+func knownConditionContext(ctx expr.Context) expr.Context {
+	out := expr.Context{}
+	for k, v := range ctx {
+		if strings.EqualFold(k, "vars") || strings.EqualFold(k, "secrets") {
+			continue
+		}
+		out[k] = v
+	}
+	return out
 }
 
 func (c *varCollector) cond(s string) {

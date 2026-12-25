@@ -118,7 +118,7 @@ func TestStringRefsLiveSkipsConstantShortCircuit(t *testing.T) {
 		{"常量表达式决定短路", "${{ ('a' == 'a') || vars.UNUSED }}", nil},
 		{"连续短路跳过后续变量", "${{ 'stable' || vars.UNUSED || vars.OTHER }}", nil},
 		{"嵌套短路跳过后续变量", "${{ ('stable' || vars.UNUSED) || vars.OTHER }}", nil},
-		{"动态下标保留其中的变量", "${{ github[vars.FLAG] }}", []string{"vars.FLAG", "github"}},
+		{"动态下标保留其中的变量", "${{ github[vars.FLAG] }}", []string{"github", "vars.FLAG"}},
 		{"假值属性继续读取右侧", "${{ fromJSON('{\"ok\":false}').ok || vars.FLAG }}", []string{"vars.FLAG"}},
 		{"真值属性跳过右侧", "${{ fromJSON('{\"ok\":true}').ok || vars.UNUSED }}", nil},
 		{"常量数组下标跳过右侧", "${{ fromJSON('[\"stable\"]')[0] || vars.UNUSED }}", nil},
@@ -180,7 +180,7 @@ func TestStringRefsLiveSkipsConstantShortCircuit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got, []string{"vars.FLAG", "github", "vars.CHANNEL"}) {
+	if !slices.Equal(got, []string{"github", "vars.FLAG", "vars.CHANNEL"}) {
 		t.Fatalf("动态下标不能把 github 对象当成已知值：%q", got)
 	}
 	got, err = StringRefsLiveContext("${{ matrix.os || vars.CHANNEL }}", Context{
@@ -191,5 +191,15 @@ func TestStringRefsLiveSkipsConstantShortCircuit(t *testing.T) {
 	}
 	if !slices.Equal(got, []string{"matrix.os"}) {
 		t.Fatalf("已保存的 matrix 没有短路：%q", got)
+	}
+	got, err = StringRefsLiveContext("${{ github[format('ref')] || vars.CHANNEL }}", Context{
+		"github": map[string]any{"ref": "refs/tags/v1.0.0"},
+		"vars":   map[string]string{"CHANNEL": "next"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"github"}) {
+		t.Fatalf("已知下标没有读到已保存的 github.ref：%q", got)
 	}
 }

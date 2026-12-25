@@ -155,14 +155,13 @@ func analyzeLiveIn(n Node, ctx Context) liveInfo {
 func analyzeAccess(n Node, ctx Context) liveInfo {
 	var out []string
 	walk := func(n Node) { out = append(out, analyzeLiveIn(n, ctx).refs...) }
-	if c, ok, complete := fullChain(n, walk); ok {
+	c, ok, complete := fullChain(n, walk)
+	if ok && complete {
 		if c != "" {
 			out = append(out, c)
 		}
-		if complete {
-			if v, known := knownContext(ctx, c); known {
-				return liveInfo{refs: out, val: v, known: true}
-			}
+		if v, known := knownContext(ctx, c); known {
+			return liveInfo{refs: out, val: v, known: true}
 		}
 		return liveInfo{refs: out}
 	}
@@ -171,6 +170,12 @@ func analyzeAccess(n Node, ctx Context) liveInfo {
 		return knownProperty(analyzeLiveIn(y.target, ctx), y.name)
 	case index:
 		return knownIndex(analyzeLiveIn(y.target, ctx), analyzeLiveIn(y.key, ctx))
+	}
+	if ok {
+		if c != "" {
+			out = append(out, c)
+		}
+		return liveInfo{refs: out}
 	}
 	return liveInfo{}
 }

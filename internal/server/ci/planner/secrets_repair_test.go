@@ -1965,6 +1965,98 @@ jobs:
 	}
 }
 
+func TestRepairStageBIgnoresIndexedGitHubRef(t *testing.T) {
+	t.Parallel()
+	e, job := stageBChannelJob(t, `${{ github[format('ref')] || vars.CHANNEL }}`)
+	e.exec(`UPDATE variables SET value='next' WHERE scope_kind='repo' AND scope_id=$1 AND name='CHANNEL'`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "CHANNEL", "value": "next",
+	}))
+	for range 2 {
+		if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := e.jobs(job.RunID, 0)["publish"]
+	if got.State != "running" || got.Spec.Env["CHANNEL"] != "refs/tags/v1.0.0" || !slices.Equal(got.Spec.Secrets, []string{"SITE"}) || got.Spec.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("已知下标没有短路：state=%s channel=%q secrets=%v refs=%q", got.State, got.Spec.Env["CHANNEL"], got.Spec.Secrets, got.Spec.SecretRefs)
+	}
+}
+
+func TestRepairIgnoresSavedRefSkippedStep(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha := e.commit(map[string]string{wf("skip-ref.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+      - if: github.ref == 'refs/heads/other'
+        run: echo skip
+        env:
+          UNUSED: ${{ vars.UNUSED }}
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	if len(job.Spec.Steps) != 1 || !slices.Equal(job.Spec.Secrets, []string{"PROD"}) {
+		t.Fatalf("展开 steps=%d secrets=%v", len(job.Spec.Steps), job.Spec.Secrets)
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": testOwner, "name": "UNUSED", "value": "x",
+	}))
+	for range 2 {
+		if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := e.jobs(run.ID, 0)["check"]
+	if got.State != "pending" || !slices.Equal(got.Spec.Secrets, []string{"PROD"}) || got.Spec.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("已保存的 ref 排除的步骤挡住了写回：state=%s secrets=%v refs=%q", got.State, got.Spec.Secrets, got.Spec.SecretRefs)
+	}
+}
+
+func TestRepairRefusesSavedRefTakenStepVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha := e.commit(map[string]string{wf("take-ref.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+      - if: github.ref == 'refs/heads/main'
+        run: echo take
+        env:
+          UNUSED: ${{ vars.UNUSED }}
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	if len(job.Spec.Steps) != 2 {
+		t.Fatalf("展开 steps=%d", len(job.Spec.Steps))
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": testOwner, "name": "UNUSED", "value": "x",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("已保存的 ref 会执行的步骤没有阻止写回")
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("会执行步骤的旧名单被改写：refs=%q", got.SecretRefs)
+	}
+}
+
 func TestRepairStageBIgnoresGitHubRefShortCircuit(t *testing.T) {
 	t.Parallel()
 	e, job := stageBChannelJob(t, `${{ github.ref || vars.CHANNEL }}`)
