@@ -182,6 +182,8 @@ describe('OrcaCli 对照 Orca 1.4.258 的输出', () => {
     expect(await fixed('request-show-absent').orca.requestShow('u')).toEqual({ state: 'absent' });
     const failed = cli(() => patched('request-show-completed', (r) => Object.assign(r.receipt as Json, { state: 'failed', lastError: '没有就绪' })));
     expect(await failed.orca.requestShow('u')).toEqual({ state: 'failed', error: '没有就绪', dispatchId: 'ctx_000000000001' });
+    const structuredFailed = cli(() => JSON.stringify({ ok: true, result: { state: 'failed', error: { code: 'repo_not_found', message: 'Repository not found' } } }));
+    expect(await structuredFailed.orca.requestShow('u')).toEqual({ state: 'failed', error: 'Repository not found', errorCode: 'repo_not_found' });
     const strange = cli(() => patched('request-show-absent', (r) => (r.state = 'weird')));
     await expect(strange.orca.requestShow('u')).rejects.toMatchObject({ code: 'bad_output' });
   });

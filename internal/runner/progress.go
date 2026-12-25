@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/bytesize"
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
 	"github.com/hewenyu/kilnflow.dev/internal/shorten"
+	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
 )
 
 // 执行阶段与进度：Runner 在心跳中上报，Dashboard 据此说明 job 正在做什么；
@@ -252,10 +254,26 @@ func timeoutResult(timeout time.Duration, scene string, prev *jobResult) *jobRes
 	if scene != "" {
 		msg += "，超时发生时：" + scene
 	}
-	if prev != nil && usefulTimeoutContext(prev.msg) {
-		msg += "；" + prev.msg
+	if detail := timeoutContext(prev); detail != "" {
+		msg += "；" + detail
 	}
 	return &jobResult{outcome: runnerv1.Outcome_OUTCOME_TIMED_OUT, class: classTimeout, msg: msg}
+}
+
+func timeoutContext(prev *jobResult) string {
+	if prev == nil {
+		return ""
+	}
+	if fe, ok := errors.AsType[*toolchain.FallbackError](prev.err); ok && fe.Err != nil && !usefulTimeoutContext(fe.Err.Error()) {
+		if fe.Notice != nil && usefulTimeoutContext(fe.Notice.Reason) {
+			return fmt.Sprintf("源 %s %s失败（%s）", fe.Notice.FromSource, fe.Notice.Stage, fe.Notice.Reason)
+		}
+		return ""
+	}
+	if usefulTimeoutContext(prev.msg) {
+		return prev.msg
+	}
+	return ""
 }
 
 func usefulTimeoutContext(msg string) bool {

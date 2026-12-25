@@ -281,7 +281,7 @@ func TestService_Variables(t *testing.T) {
 	if len(sets) != 7 {
 		t.Fatalf("variable.set 的审计日志有 %d 条，应为 7 条", len(sets))
 	}
-	if d := sets[2].Detail; sets[2].Actor != testActor || d["scope"] != "tester/demo" || d["scope_kind"] != "repo" || d["name"] != "CHANNEL" || d["value"] != "repo" || d["op"] != "variable.set" {
+	if d := sets[2].Detail; sets[2].Actor != testActor || d["scope"] != "tester/demo" || d["name"] != "CHANNEL" || d["value"] != "repo" || d["op"] != "variable.set" {
 		t.Errorf("审计日志 = %+v", sets[2])
 	}
 	dels := e.audits("config.variable.delete")

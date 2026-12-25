@@ -1,7 +1,7 @@
 import { errMessage } from './errors.js';
 import type { BindingRecord, JournalRecord } from './journal.js';
 import type { Logger } from './log.js';
-import { isDefinite, type Orca, releaseRefusedFix, releaseWorker, type ReleaseOutcome, StartFailedError, type WorkerRef } from './orca.js';
+import { isDefinite, type Orca, OrcaError, releaseRefusedFix, releaseWorker, type ReleaseOutcome, StartFailedError, type WorkerRef } from './orca.js';
 
 // Orca 中 dispatch 的查证与回收（PLAN #33.4）：拿到一次启动请求的结果（worker-start 的错误、request-show 的回答）之后对
 // journal 记录做什么、释放一个 dispatch 的终端之后记录怎么变，只在这里定义。调用方（Attempt.verifyStart、Attempt.stopAgent、
@@ -20,7 +20,7 @@ import { isDefinite, type Orca, releaseRefusedFix, releaseWorker, type ReleaseOu
  */
 export type StartCheck =
   | { kind: 'started'; worker: WorkerRef }
-  | { kind: 'failed'; error: string; dispatchId: string }
+  | { kind: 'failed'; error: string; errorCode?: string; dispatchId: string }
   | { kind: 'pending' }
   | { kind: 'absent' }
   | { kind: 'unknown'; error: string };
@@ -47,10 +47,14 @@ export async function checkStart(orca: Orca, requestId: string, startErr?: unkno
   switch (info.state) {
     case 'completed':
       return info.worker ? { kind: 'started', worker: info.worker } : { kind: 'unknown', error: 'request-show 报告 completed 但没有回执' };
-    case 'failed':
-      return { kind: 'failed', error: why(info.error ?? ''), dispatchId: leftover || (info.dispatchId ?? '') };
-    case 'absent':
-      return isDefinite(startErr) ? { kind: 'failed', error: why(''), dispatchId: leftover } : { kind: 'absent' };
+    case 'failed': {
+      const errorCode = info.errorCode || (startErr instanceof OrcaError ? startErr.code : undefined);
+      return { kind: 'failed', error: why(info.error ?? ''), ...(errorCode ? { errorCode } : {}), dispatchId: leftover || (info.dispatchId ?? '') };
+    }
+    case 'absent': {
+      const errorCode = startErr instanceof OrcaError ? startErr.code : undefined;
+      return isDefinite(startErr) ? { kind: 'failed', error: why(''), ...(errorCode ? { errorCode } : {}), dispatchId: leftover } : { kind: 'absent' };
+    }
     case 'pending':
       return { kind: 'pending' };
     default: {

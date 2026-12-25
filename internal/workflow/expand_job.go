@@ -47,7 +47,6 @@ type jobContexts struct {
 	// env 在 run 的基础上加上 secrets（占位符），用于 env 和发布凭证。
 	env     expr.Context
 	secrets *expr.Placeholder
-	vars    *varTracker
 }
 
 // jobContexts 返回展开 job 时使用的上下文；vars 按 environment（已求值的名称）→ 仓库 → 账号的优先级合并。
@@ -59,16 +58,14 @@ func (x *expander) jobContexts(j *Job, combo map[string]any, environment string)
 	secrets := &expr.Placeholder{Prefix: ctxSecrets, Used: map[string]bool{}}
 	env := maps.Clone(run)
 	env[ctxSecrets] = secrets
-	return jobContexts{base: base, run: run, env: env, secrets: secrets, vars: x.vars}
+	return jobContexts{base: base, run: run, env: env, secrets: secrets}
 }
 
 func (cx jobContexts) secretText(in *interpolator, what, s string) (string, []string) {
-	return cx.vars.secretField(func() (string, []string) {
-		used := &expr.Placeholder{Prefix: ctxSecrets, Used: map[string]bool{}}
-		env := maps.Clone(cx.env)
-		env[ctxSecrets] = used
-		return in.str(what, s, env), used.Names()
-	})
+	used := &expr.Placeholder{Prefix: ctxSecrets, Used: map[string]bool{}}
+	env := maps.Clone(cx.env)
+	env[ctxSecrets] = used
+	return in.str(what, s, env), used.Names()
 }
 
 // matrixCtx 返回 job 变体的 matrix 上下文（没有矩阵时引用 matrix 得到空值）。
@@ -101,22 +98,13 @@ func staticEnvironment(j *Job) string {
 
 // expandJob 展开一个矩阵变体。
 func (x *expander) expandJob(j *Job, combo map[string]any, order []string) (*PlannedJob, error) {
-	var environment string
-	var err error
-	x.vars.control(func() {
-		environment, err = x.environmentName(j, combo)
-	})
+	environment, err := x.environmentName(j, combo)
 	if err != nil {
-		x.vars.failAll()
 		return nil, fmt.Errorf("environment：%w", err)
 	}
 	cx := x.jobContexts(j, combo, environment)
-	var name string
-	x.vars.control(func() {
-		name, err = displayName(j, combo, order, cx.base)
-	})
+	name, err := displayName(j, combo, order, cx.base)
 	if err != nil {
-		x.vars.failAll()
 		return nil, err
 	}
 	pj := &PlannedJob{JobID: j.ID, Key: JobKey(j.ID, combo), DisplayName: name, Matrix: combo, MatrixKeys: order, Kind: JobKindNormal}
@@ -124,12 +112,8 @@ func (x *expander) expandJob(j *Job, combo map[string]any, order []string) (*Pla
 	pj.Spec = spec
 
 	if j.If != "" {
-		var ok bool
-		x.vars.control(func() {
-			ok, err = expr.EvalCondition(j.If, cx.base)
-		})
+		ok, err := expr.EvalCondition(j.If, cx.base)
 		if err != nil {
-			x.vars.failAll()
 			return nil, fmt.Errorf("if：%w", err)
 		}
 		if !ok {
@@ -138,12 +122,8 @@ func (x *expander) expandJob(j *Job, combo map[string]any, order []string) (*Pla
 	}
 	if j.Environment != "" {
 		spec.Environment = environment
-		var u string
-		x.vars.control(func() {
-			u, err = expr.Interpolate(j.EnvironmentURL, cx.base)
-		})
+		u, err := expr.Interpolate(j.EnvironmentURL, cx.base)
 		if err != nil {
-			x.vars.failAll()
 			return nil, fmt.Errorf("environment.url：%w", err)
 		}
 		spec.EnvironmentURL = u
@@ -151,18 +131,7 @@ func (x *expander) expandJob(j *Job, combo map[string]any, order []string) (*Pla
 
 	var in interpolator
 	refs := &secretRefs{}
-	var overridden map[string]bool
-	if x.vars != nil && j.Env.Len() > 0 {
-		overridden = map[string]bool{}
-		j.Env.Each(func(k, _ string) { overridden[k] = true })
-	}
 	x.w.Env.Each(func(k, v string) {
-		if overridden[k] {
-			x.vars.mute(func() {
-				cx.secretText(&in, "env."+k, v)
-			})
-			return
-		}
 		out, names := cx.secretText(&in, "env."+k, v)
 		spec.Env[k] = out
 		refs.setEnv(k, names)
@@ -183,38 +152,19 @@ func (x *expander) expandJob(j *Job, combo map[string]any, order []string) (*Pla
 		im := *j.Image
 		spec.Image = &im
 	default:
-		x.vars.control(func() {
-			x.expandExecutor(spec, j, cx, &in)
-		})
+		x.expandExecutor(spec, j, cx, &in)
 		expandSigning(spec, j, cx, &in, refs)
 		if j.Buildkit {
 			spec.BuildkitImage = BuildkitImage
 		}
-		x.vars.control(func() {
-			expandIO(spec, j, cx, &in)
-			expandServices(spec, j, cx, &in)
-		})
+		expandIO(spec, j, cx, &in)
+		expandServices(spec, j, cx, &in)
 		x.expandSteps(spec, j, cx, &in, refs)
 	}
-	if x.vars != nil && len(j.Fetch) > 0 {
-		x.vars.control(func() {
-			fctx := x.baseCtx(spec.Environment)
-			fctx[ctxMatrix] = matrixCtx(j, combo)
-			for _, f := range j.Fetch {
-				for _, k := range slices.Sorted(maps.Keys(f.Matrix)) {
-					if _, err := expr.Interpolate(f.Matrix[k], fctx); err != nil {
-						in.fail(fmt.Errorf("fetch.matrix.%s：%w", k, err))
-					}
-				}
-			}
-		})
-	}
 	if err := in.err(); err != nil {
-		x.vars.failAll()
 		return nil, err
 	}
 	spec.Secrets = refs.names()
-	spec.SecretRefs = SecretRefsEffective
 	x.finishJob(pj, j)
 	return pj, nil
 }

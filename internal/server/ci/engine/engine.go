@@ -147,18 +147,19 @@ func (e *Engine) advanceWaitingJob(ctx context.Context, tx pgx.Tx, run *cistore.
 			return false, err
 		}
 		switch {
-		case f.State == store.JobSucceeded && canInheritActionKey(j, f):
+		case f.State == store.JobSucceeded:
 			if err := e.succeedFromJob(ctx, tx, j, f, fmt.Sprintf("与 job #%d 的 action key 相同，沿用它的结果", f.ID)); err != nil {
 				return false, err
 			}
 			return true, nil
-		case f.State == store.JobWaiting || f.State == store.JobRunning || (f.State == store.JobPending && !workflow.SecretsNeedRepair(f.Spec)):
+		case !f.State.Terminal():
 			return false, nil
 		default:
-			// 被跟随的 job 没有成功、成功后 key / 名单对不上，或仍是不能领取的 pending：不继承，重新做就绪判定
-			if err := clearFollow(ctx, tx, j); err != nil {
+			// 被跟随的 job 没有成功：不继承失败，重新做就绪判定（PLAN #6.1）
+			if _, err := tx.Exec(ctx, `UPDATE jobs SET follows_job_id=NULL WHERE id=$1`, j.ID); err != nil {
 				return false, err
 			}
+			j.Follows = nil
 		}
 	}
 	ready, bad := true, ""
@@ -210,9 +211,6 @@ func (e *Engine) reuseByActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 		}
 		j.ActionKey = &key
 	}
-	if workflow.SecretsNeedRepair(j.Spec) {
-		return false, nil
-	}
 	if !j.Spec.Cache || j.Effects || j.ForceExecute {
 		return false, nil
 	}
@@ -234,34 +232,22 @@ func (e *Engine) reuseByActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 	case !errors.Is(err, pgx.ErrNoRows):
 		return false, err
 	}
-	other, err := followTarget(ctx, tx, *j.ActionKey, j.ID)
-	if err != nil {
-		return false, err
-	}
-	if other == 0 {
-		return false, nil
-	}
-	reason := fmt.Sprintf("等待 action key 相同的 job #%d", other)
-	if _, err := tx.Exec(ctx, `UPDATE jobs SET follows_job_id=$2, reason=$3 WHERE id=$1`, j.ID, other, reason); err != nil {
-		return false, err
-	}
-	j.Follows, j.Reason = &other, &reason
-	return true, cicheck.EnqueueJob(ctx, e.outbox, tx, j)
-}
-
-func followTarget(ctx context.Context, tx pgx.Tx, key string, self int64) (int64, error) {
-	others, err := cistore.QueryJobs(ctx, tx, `action_key=$1 AND state IN ('pending','running') AND id<>$2
-		AND NOT force_execute ORDER BY id`, key, self)
-	if err != nil {
-		return 0, err
-	}
-	for _, cand := range others {
-		if workflow.SecretsNeedRepair(cand.Spec) {
-			continue
+	var other int64
+	err = tx.QueryRow(ctx, `SELECT id FROM jobs WHERE action_key=$1 AND state IN ('pending','running') AND id<>$2
+		AND NOT force_execute ORDER BY id LIMIT 1`, *j.ActionKey, j.ID).Scan(&other)
+	switch {
+	case err == nil:
+		reason := fmt.Sprintf("等待 action key 相同的 job #%d", other)
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET follows_job_id=$2, reason=$3 WHERE id=$1`, j.ID, other, reason); err != nil {
+			return false, err
 		}
-		return cand.ID, nil
+		j.Follows, j.Reason = &other, &reason
+		return true, cicheck.EnqueueJob(ctx, e.outbox, tx, j)
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	default:
+		return false, err
 	}
-	return 0, nil
 }
 
 // MarkPending 把就绪的 job 送入队列。
@@ -435,248 +421,6 @@ func (e *Engine) computeActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 		in.FetchTo = append(in.FetchTo, f.To)
 	}
 	return actionkey.Compute(in)
-}
-
-// RefreshOpenActionKeys 按当前 Spec 重算尚未结束、且还没开始执行的 job 的 action key。
-// 已领取的 attempt 保持领取时的 key。生效 secret 名单变化后，旧 key 不能再用来跟随或命中缓存。
-func (e *Engine) RefreshOpenActionKeys(ctx context.Context, tx pgx.Tx, runID int64) error {
-	if err := e.LockActionKeyRefresh(ctx, tx, runID); err != nil {
-		return err
-	}
-	runIDs, err := runsForActionKeyRefresh(ctx, tx, runID)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `SELECT id FROM jobs WHERE run_id = ANY($1) ORDER BY id FOR UPDATE`, runIDs); err != nil {
-		return err
-	}
-	run, err := cistore.GetRun(ctx, tx, runID, true)
-	if err != nil {
-		return err
-	}
-	if run.State != store.RunActive {
-		return nil
-	}
-	jobs, err := cistore.RerunJobs(ctx, tx, run.ID, run.CurrentRerun, true)
-	if err != nil {
-		return err
-	}
-	byID := map[int64]*cistore.Job{}
-	for _, j := range jobs {
-		byID[j.ID] = j
-	}
-	for _, j := range jobs {
-		if j.Kind != workflow.JobKindNormal || j.State.Terminal() || j.State == store.JobRunning || j.ActionKey == nil {
-			continue
-		}
-		key, parts, err := e.computeActionKey(ctx, tx, run, j, jobs)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE jobs SET action_key=$2, key_parts=$3 WHERE id=$1`, j.ID, key, store.MustJSON(parts)); err != nil {
-			return err
-		}
-		j.ActionKey = &key
-	}
-	if err := cistore.LockActionKeyMerge(ctx, tx); err != nil {
-		return err
-	}
-	for _, j := range jobs {
-		if j.Follows == nil {
-			continue
-		}
-		leader := byID[*j.Follows]
-		if leader == nil {
-			leader, err = cistore.GetJob(ctx, tx, *j.Follows, false)
-			if err != nil {
-				return err
-			}
-		}
-		if canInheritActionKey(j, leader) {
-			continue
-		}
-		if err := clearFollow(ctx, tx, j); err != nil {
-			return err
-		}
-	}
-	if err := detachExternalFollowers(ctx, tx, jobs); err != nil {
-		return err
-	}
-	for _, id := range runIDs {
-		if err := e.AdvanceRun(ctx, tx, id); err != nil {
-			return err
-		}
-	}
-	return e.remergePending(ctx, tx, runIDs)
-}
-
-func (e *Engine) remergePending(ctx context.Context, tx pgx.Tx, runIDs []int64) error {
-	if err := cistore.LockActionKeyMerge(ctx, tx); err != nil {
-		return err
-	}
-	jobs, err := cistore.QueryJobs(ctx, tx, `run_id = ANY($1) AND state='pending' AND kind='normal' ORDER BY id FOR UPDATE`, runIDs)
-	if err != nil {
-		return err
-	}
-	advanced := map[int64]struct{}{}
-	for _, j := range jobs {
-		if j.ActionKey == nil || workflow.SecretsNeedRepair(j.Spec) || !j.Spec.Cache || j.Effects || j.ForceExecute {
-			continue
-		}
-		done, err := e.reusePending(ctx, tx, j)
-		if err != nil {
-			return err
-		}
-		if done && j.State == store.JobSucceeded {
-			advanced[j.RunID] = struct{}{}
-		}
-	}
-	for id := range advanced {
-		if err := e.AdvanceRun(ctx, tx, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (e *Engine) reusePending(ctx context.Context, tx pgx.Tx, j *cistore.Job) (bool, error) {
-	var manifest string
-	var producer int64
-	err := tx.QueryRow(ctx, `UPDATE action_cache SET last_hit_at=now() WHERE action_key=$1 AND NOT suspect
-		RETURNING manifest_digest, producer_job_id`, *j.ActionKey).Scan(&manifest, &producer)
-	switch {
-	case err == nil:
-		var producerRun int64
-		if err := tx.QueryRow(ctx, `SELECT coalesce(run_id, 0) FROM jobs WHERE id=$1`, producer).Scan(&producerRun); err != nil {
-			return false, err
-		}
-		reason := fmt.Sprintf("命中缓存（来自 run #%d 的 job #%d）", producerRun, producer)
-		return true, e.succeedWith(ctx, tx, j, &manifest, producer, reason)
-	case !errors.Is(err, pgx.ErrNoRows):
-		return false, err
-	}
-	other, err := followTarget(ctx, tx, *j.ActionKey, j.ID)
-	if err != nil || other == 0 {
-		return false, err
-	}
-	reason := fmt.Sprintf("等待 action key 相同的 job #%d", other)
-	if _, err := tx.Exec(ctx, `UPDATE jobs SET state=$4, follows_job_id=$2, reason=$3, queued_at=NULL WHERE id=$1`,
-		j.ID, other, reason, store.JobWaiting); err != nil {
-		return false, err
-	}
-	j.State, j.Follows, j.Reason = store.JobWaiting, &other, &reason
-	return true, cicheck.EnqueueJob(ctx, e.outbox, tx, j)
-}
-
-// LockActionKeyRefresh 按加锁顺序锁住这次重算 action key 要推进的 run：当前 run，以及跟随其中 job 的 run。
-func (e *Engine) LockActionKeyRefresh(ctx context.Context, tx pgx.Tx, runID int64) error {
-	ids, err := runsForActionKeyRefresh(ctx, tx, runID)
-	if err != nil {
-		return err
-	}
-	if err := cistore.LockRuns(ctx, tx, ids); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `SELECT id FROM jobs WHERE run_id = ANY($1) ORDER BY id FOR UPDATE`, ids)
-	return err
-}
-
-func runsForActionKeyRefresh(ctx context.Context, tx pgx.Tx, runID int64) ([]int64, error) {
-	ids, err := store.QueryIDs(ctx, tx, `SELECT $1::bigint
-		UNION SELECT f.run_id FROM jobs leader
-		JOIN jobs f ON f.follows_job_id = leader.id
-		WHERE leader.run_id=$1 AND f.run_id IS NOT NULL`, runID)
-	if err != nil {
-		return nil, err
-	}
-	slices.Sort(ids)
-	return ids, nil
-}
-
-func detachExternalFollowers(ctx context.Context, tx pgx.Tx, leaders []*cistore.Job) error {
-	byID := map[int64]*cistore.Job{}
-	ids := make([]int64, 0, len(leaders))
-	for _, j := range leaders {
-		byID[j.ID] = j
-		ids = append(ids, j.ID)
-	}
-	followers, err := cistore.QueryJobs(ctx, tx, `follows_job_id = ANY($1) AND state='waiting' ORDER BY id`, ids)
-	if err != nil {
-		return err
-	}
-	for _, f := range followers {
-		if canInheritActionKey(f, byID[*f.Follows]) {
-			continue
-		}
-		if err := clearFollow(ctx, tx, f); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func canInheritActionKey(j, leader *cistore.Job) bool {
-	if j == nil || leader == nil || workflow.SecretsNeedRepair(j.Spec) || workflow.SecretsNeedRepair(leader.Spec) {
-		return false
-	}
-	return j.ActionKey != nil && leader.ActionKey != nil && *j.ActionKey == *leader.ActionKey
-}
-
-func clearFollow(ctx context.Context, tx pgx.Tx, j *cistore.Job) error {
-	if j.State == store.JobRunning {
-		if _, err := tx.Exec(ctx, `UPDATE jobs SET follows_job_id=NULL WHERE id=$1`, j.ID); err != nil {
-			return err
-		}
-		j.Follows = nil
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `UPDATE jobs SET follows_job_id=NULL, action_key=NULL, key_parts=NULL WHERE id=$1`, j.ID); err != nil {
-		return err
-	}
-	j.Follows, j.ActionKey = nil, nil
-	return nil
-}
-
-func (e *Engine) DetachFollowersOfUnrepaired(ctx context.Context, leaderID int64) error {
-	return e.db.Tx(ctx, func(tx pgx.Tx) error {
-		runs, err := cistore.LockRunsOfJob(ctx, tx, leaderID)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `SELECT id FROM jobs WHERE run_id = ANY($1) ORDER BY id FOR UPDATE`, runs); err != nil {
-			return err
-		}
-		leader, err := cistore.GetJob(ctx, tx, leaderID, false)
-		if err != nil {
-			return err
-		}
-		if leader.State != store.JobPending || !workflow.SecretsNeedRepair(leader.Spec) {
-			return nil
-		}
-		followers, err := cistore.QueryJobs(ctx, tx, `follows_job_id=$1 AND state='waiting' ORDER BY id`, leaderID)
-		if err != nil {
-			return err
-		}
-		seen := map[int64]struct{}{}
-		var followRuns []int64
-		for _, f := range followers {
-			if err := clearFollow(ctx, tx, f); err != nil {
-				return err
-			}
-			if _, ok := seen[f.RunID]; ok {
-				continue
-			}
-			seen[f.RunID] = struct{}{}
-			followRuns = append(followRuns, f.RunID)
-		}
-		slices.Sort(followRuns)
-		for _, id := range followRuns {
-			if err := e.AdvanceRun(ctx, tx, id); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 // executorKeyPart 是 action key 中描述 executor 的部分。

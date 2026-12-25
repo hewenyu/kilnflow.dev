@@ -159,12 +159,10 @@ type Spec struct {
 	Environment    string            `json:"environment,omitempty"`
 	EnvironmentURL string            `json:"environment_url,omitempty"`
 	Secrets        []string          `json:"secrets,omitempty"`
-	// SecretRefs 为 effective 时，Secrets 只含生效字段里真正求值到的名称。旧 Spec 没有这个标记。
-	SecretRefs  string    `json:"secret_refs,omitempty"`
-	FailFast    bool      `json:"fail_fast"`
-	MaxParallel int       `json:"max_parallel,omitempty"`
-	Release     *Release  `json:"release,omitempty"`
-	Image       *ImageJob `json:"image,omitempty"`
+	FailFast       bool              `json:"fail_fast"`
+	MaxParallel    int               `json:"max_parallel,omitempty"`
+	Release        *Release          `json:"release,omitempty"`
+	Image          *ImageJob         `json:"image,omitempty"`
 	// RuntimeRefs 由 Planner 根据 lockfile 填写。
 	RuntimeRefs []RuntimeRef `json:"runtime_refs,omitempty"`
 }

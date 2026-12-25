@@ -40,7 +40,7 @@ func TestWorker_claimPublishJob(t *testing.T) {
 	id := e.publishJob(r, ghRelease())
 	ctx := t.Context()
 
-	j, handled, err := e.w.claimPublishJob(ctx, nil)
+	j, handled, err := e.w.claimPublishJob(ctx)
 	if err != nil || j == nil || j.ID != id || !handled {
 		t.Fatalf("应领取发布 job %d：%v %v %v", id, j, handled, err)
 	}
@@ -52,7 +52,7 @@ func TestWorker_claimPublishJob(t *testing.T) {
 		t.Fatalf("领取时应写入 Check Run 同步记录：%d %v", outbox, err)
 	}
 
-	if j, handled, err := e.w.claimPublishJob(ctx, nil); err != nil || j != nil || handled {
+	if j, handled, err := e.w.claimPublishJob(ctx); err != nil || j != nil || handled {
 		t.Fatalf("正在执行的发布 job 不应被再次领取：%v %v %v", j, handled, err)
 	}
 
@@ -62,7 +62,7 @@ func TestWorker_claimPublishJob(t *testing.T) {
 	if c := e.claimRow(normal); !c.Leased {
 		t.Fatal("ResetClaims 不应清掉普通 job 的租约")
 	}
-	j, _, err = e.w.claimPublishJob(ctx, nil)
+	j, _, err = e.w.claimPublishJob(ctx)
 	if err != nil || j == nil || j.ID != id {
 		t.Fatalf("ResetClaims 后应继续领取中断的发布 job：%v %v", j, err)
 	}
@@ -72,7 +72,7 @@ func TestWorker_claimPublishJob(t *testing.T) {
 
 	// 标记过期（上一次结束 job 失败）：重新领取，不需要等 Server 重启
 	e.exec(`UPDATE jobs SET lease_expires_at=now()-interval '1 second' WHERE id=$1`, id)
-	j, _, err = e.w.claimPublishJob(ctx, nil)
+	j, _, err = e.w.claimPublishJob(ctx)
 	if err != nil || j == nil || j.ID != id {
 		t.Fatalf("标记过期后应重新领取发布 job：%v %v", j, err)
 	}
@@ -90,7 +90,7 @@ func TestWorker_claimPublishOrder(t *testing.T) {
 	// 先插入的 late 属于后提交的 run
 	e.exec(`UPDATE jobs SET created_at=now() - interval '1 hour' WHERE id=$1`, early)
 	for _, want := range []int64{early, late} {
-		j, _, err := e.w.claimPublishJob(t.Context(), nil)
+		j, _, err := e.w.claimPublishJob(t.Context())
 		if err != nil || j == nil || j.ID != want {
 			t.Fatalf("应领取先提交的发布 job %d：%v %v", want, j, err)
 		}

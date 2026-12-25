@@ -70,8 +70,6 @@ type Deps struct {
 	Engine *engine.Engine
 	// Scheduler 是 CI 调度核心的原子预留入口：Acquire 经它选 job 并领取（PLAN #32）。
 	Scheduler *scheduler.Reserver
-	// RepairJobSecrets 在下发 secret 前重新收集旧 Spec 的必需名称；nil 表示不修复。
-	RepairJobSecrets func(context.Context, int64) error
 	// Hub 用于 Acquire 的长轮询，以及状态变化后唤醒各组件。
 	Hub *notify.Hub
 	Log *slog.Logger
@@ -83,16 +81,15 @@ type Service struct {
 	db  *store.DB
 	gh  *gh.Client
 	// gitcred 没有配置 GitHub App 时为 nil。
-	gitcred   *gitcred.Registry
-	cas       cas.Store
-	keys      *auth.Keys
-	auth      *runnerauth.Auth
-	logs      *logstore.Store
-	engine    *engine.Engine
-	sched     *scheduler.Reserver
-	repairJob func(context.Context, int64) error
-	hub       *notify.Hub
-	log       *slog.Logger
+	gitcred *gitcred.Registry
+	cas     cas.Store
+	keys    *auth.Keys
+	auth    *runnerauth.Auth
+	logs    *logstore.Store
+	engine  *engine.Engine
+	sched   *scheduler.Reserver
+	hub     *notify.Hub
+	log     *slog.Logger
 }
 
 var _ runnerv1connect.RunnerServiceHandler = (*Service)(nil)
@@ -101,7 +98,7 @@ var _ runnerv1connect.RunnerServiceHandler = (*Service)(nil)
 func New(cfg Config, d Deps) *Service {
 	return &Service{
 		cfg: cfg, db: d.DB, gh: d.GitHub, gitcred: d.GitCred, cas: d.CAS, keys: d.Keys, auth: d.Auth, logs: d.Logs,
-		engine: d.Engine, sched: d.Scheduler, repairJob: d.RepairJobSecrets, hub: d.Hub, log: d.Log,
+		engine: d.Engine, sched: d.Scheduler, hub: d.Hub, log: d.Log,
 	}
 }
 
@@ -168,15 +165,6 @@ func (s *Service) credentialJob(ctx context.Context, runnerID int64, ref *runner
 	j, err := s.attemptJob(ctx, s.db, runnerID, ref, false)
 	if err != nil {
 		return nil, err
-	}
-	if s.repairJob != nil && workflow.SecretsNeedRepair(j.Spec) {
-		if err := s.repairJob(ctx, j.ID); err != nil {
-			return nil, connect.NewError(connect.CodeUnavailable, fmt.Errorf("重新收集 secret 引用：%w", err))
-		}
-		j, err = s.attemptJob(ctx, s.db, runnerID, ref, false)
-		if err != nil {
-			return nil, err
-		}
 	}
 	run, err := cistore.GetRun(ctx, s.db, j.RunID, false)
 	if err != nil {

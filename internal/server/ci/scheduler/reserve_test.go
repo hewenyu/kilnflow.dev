@@ -646,23 +646,3 @@ func TestReserveBatchSkipReasons(t *testing.T) {
 		t.Errorf("矩阵 job 的跳过原因 = %q", s.SkipReason)
 	}
 }
-
-func TestReserveSkipsUnrepairedSecrets(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.r.repairSecrets = func(context.Context) error { return errors.New("workflow read timeout") }
-	h.pools.set(pool(testPoolKey, 2))
-	stale := h.pendingJob(func(j *jobRow) {
-		j.priority = 5
-		j.spec.Secrets = []string{"PROD"}
-		j.spec.Env = map[string]string{"TOKEN": "${{ secrets.PROD }}"}
-	})
-	ready := h.pendingJob()
-	res := h.reserveManaged(testPoolKey, 2, nil)
-	if !slices.Equal(claimedIDs(res), []int64{ready}) {
-		t.Fatalf("预留 = %v，期望只领 %d", claimedIDs(res), ready)
-	}
-	if s := h.job(stale); s.State != store.JobPending || !strings.Contains(s.SkipReason, "secret 引用尚未重新收集") {
-		t.Fatalf("未修复的 job = %+v", s)
-	}
-}

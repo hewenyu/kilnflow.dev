@@ -42,6 +42,7 @@ export interface RequestInfo {
   /** completed 时的回执。 */
   worker?: WorkerRef;
   error?: string;
+  errorCode?: string;
   /** failed 时 Orca 已经建了的 dispatch（可能留下了终端，要 worker-release 回收）；没有时为空。 */
   dispatchId?: string;
 }
@@ -637,7 +638,12 @@ export class OrcaCli implements Orca {
       return rc.kind === 'started' ? { state, worker: rc.ref } : { state: 'failed', error: rc.error, dispatchId: rc.dispatchId };
     }
     if (state === 'pending' || state === 'absent') return { state };
-    if (state === 'failed') return { state, error: str(obj(r.error).message) || str(r.error) || str(r.interpretation) };
+    if (state === 'failed') {
+      const errObj = obj(r.error);
+      const errorCode = str(errObj.code);
+      const error = str(errObj.message) || str(r.error) || str(r.interpretation);
+      return errorCode ? { state, error, errorCode } : { state, error };
+    }
     throw new OrcaError('bad_output', `orca ${cmd} 返回了未知的状态 ${state}`);
   }
 

@@ -57,7 +57,7 @@
 
 ### 2.2 硬约束、择优与延迟调度
 
-* **硬约束**：资源可用（active、未 drain）→ `pool` → 平台与 executor（`host` 仅原生平台，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`services`/`effects`）→ 独占（引用 secret 的 `host` job 独占 Runner）→ 槽位（`max_jobs` / `MaxConcurrent`）→ 资源装箱（Native 按静态容量减账本，默认 1 CPU / 1GiB）→ 仓库 `max_concurrency`（默认 8，含托管预留，不含 AI）→ 矩阵 `max-parallel`。旧 Spec 的必需 secret 尚未重新收集时，这次预留跳过该 job。预留前的重新收集有时限；超时的旧任务下一轮先获得整段时限，整段仍超时则让出。同时仍领取其他已就绪的 job。
+* **硬约束**：资源可用（active、未 drain）→ `pool` → 平台与 executor（`host` 仅原生平台，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`services`/`effects`）→ 独占（引用 secret 的 `host` job 独占 Runner）→ 槽位（`max_jobs` / `MaxConcurrent`）→ 资源装箱（Native 按静态容量减账本，默认 1 CPU / 1GiB）→ 仓库 `max_concurrency`（默认 8，含托管预留，不含 AI）→ 矩阵 `max-parallel`。
 * **预过滤超集不变量（I7）**：SQL 预过滤条件与核心判定共用 `accepts`，SQL 绝不排除核心可接受的 job。
 * **确定性择优**：Native 优先于托管池 → `ready` 优先于 `degraded` → 放下后剩余空闲多者优先（Native 先 CPU 后内存，托管按剩余槽位）→ ID/Key 打破并列。
 * **延迟调度（`SchedDelay = 10s`）**：存在严格更优的在线空闲资源时先跳过并写 `last_skip_reason`（并列时不让）；排队超过 10 秒不再跳过。
@@ -81,7 +81,7 @@
 * **`host`**：Runner 用户执行，`PATH = runtime + extra_path + 系统路径`，`HOME`/`TMPDIR` 隔离在 `work/<attempt>/`，结束杀进程树（SIGTERM → 10s SIGKILL）。
 * **`oci`**：每 job 独立容器（digest 固定镜像），runtime 只读挂 `/opt/kiln/rt/<name>`，有 `services` 时建独立网络，结束删容器/网络/卷（15s 强制停止）。
 * **代理与本机 runtime 下载源**：`[proxy.host]` 与 `[proxy.oci]`（禁止 `localhost`/`127.0.0.0/8`/`::1`）仅注入 `network: true` 的 job，大小写同步设置，不计入 action key；`[runtime_sources]` 为本机选择 runtime 发行包来源（契约见 [05 [K-CI-STORE]](05-ci-store.md#32-挂载并发安装与复用128)），两者的 URL 凭据均按 secret 脱敏。
-* **失败现场**：支持“重跑并保留现场”保留工作区 12 小时；心跳上报执行阶段与上传进度（`prepare`/`step`/`upload`/`cleanup`/`complete`）。job 超时的结果仍为 `timed_out` / `timeout`，消息保留超时发生时的阶段、说明和已进行时间，不含随后等待进程退出的时间；runtime 准备开始即记录名称、版本、平台和是否已安装；发起发行包请求时进入下载阶段，等待响应头时总大小未知；下载期间节流写已下载字节，URL 凭据脱敏。
+* **失败现场**：支持“重跑并保留现场”保留工作区 12 小时；心跳上报执行阶段与上传进度（`prepare`/`step`/`upload`/`cleanup`/`complete`）。job 超时的结果仍为 `timed_out` / `timeout`，消息保留超时发生时的阶段、说明和已进行时间，不含随后等待进程退出的时间；主源失败后回退官方源超时时保留主源失败原因并去掉原始取消错误；runtime 准备开始即记录名称、版本、平台和是否已安装；发起发行包请求时进入下载阶段，等待响应头时总大小未知；下载期间节流写已下载字节，URL 凭据脱敏。
 
 ### 3.2 按操作签发源码凭据（原 §8.4）
 

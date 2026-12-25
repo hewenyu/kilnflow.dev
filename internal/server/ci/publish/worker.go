@@ -25,7 +25,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/upload"
-	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
 const (
@@ -66,8 +65,6 @@ type Deps struct {
 	Logs *logstore.Store
 	Hub  *notify.Hub
 	Log  *slog.Logger
-	// RepairJobSecrets 在解密发布凭据前重新收集旧 Spec 的必需 secret；nil 表示不修复。
-	RepairJobSecrets func(context.Context, int64) error
 }
 
 // Worker 领取并执行发布 job。
@@ -84,15 +81,14 @@ type Worker struct {
 	// uploadOpts 调整 HTTP 上传的客户端（测试中调小重试的退避）。
 	uploadOpts []upload.Option
 	// npmOpts 调整 npm registry 的客户端（测试中调小重试的退避）。
-	npmOpts   []npm.Option
-	repairJob func(context.Context, int64) error
+	npmOpts []npm.Option
 }
 
 // New 返回发布 worker。
 func New(cfg Config, d Deps) *Worker {
 	return &Worker{
 		cfg: cfg, db: d.DB, gh: d.GitHub, cas: d.CAS, engine: d.Engine, outbox: d.Outbox,
-		logs: d.Logs, hub: d.Hub, log: d.Log, repairJob: d.RepairJobSecrets,
+		logs: d.Logs, hub: d.Hub, log: d.Log,
 	}
 }
 
@@ -116,14 +112,7 @@ func (w *Worker) Run(ctx context.Context) {
 
 // publishOnce 领取一个待发布（或中断后需要继续）的发布 job 并执行，返回是否做了事。
 func (w *Worker) publishOnce(ctx context.Context) bool {
-	skip, err := w.repairPendingPublish(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			w.log.Error("重新收集发布任务的 secret 引用", "err", err)
-		}
-		return false
-	}
-	j, handled, err := w.claimPublishJob(ctx, skip)
+	j, handled, err := w.claimPublishJob(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Error("领取发布 job", "err", err)
@@ -136,10 +125,6 @@ func (w *Worker) publishOnce(ctx context.Context) bool {
 	if j == nil {
 		return handled
 	}
-	return w.runClaimedPublish(ctx, j)
-}
-
-func (w *Worker) runClaimedPublish(ctx context.Context, j *cistore.Job) bool {
 	plog := &publishLog{w: w, id: logstore.PublishLogID(j.ID)}
 	plog.printf("开始发布（job #%d）", j.ID)
 	perr := w.publishJob(ctx, j, plog)
@@ -164,127 +149,51 @@ func (w *Worker) runClaimedPublish(ctx context.Context, j *cistore.Job) bool {
 	return true
 }
 
-func (w *Worker) repairPendingPublish(ctx context.Context) ([]int64, error) {
-	if w.repairJob == nil {
-		return nil, nil
-	}
-	ids, err := store.QueryIDs(ctx, w.db, `SELECT id FROM jobs WHERE `+claimablePublish+` ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	var skip []int64
-	for _, id := range ids {
-		job, err := cistore.GetJob(ctx, w.db, id, false)
-		if err != nil {
-			return nil, err
-		}
-		if !workflow.SecretsNeedRepair(job.Spec) {
-			continue
-		}
-		if err := w.repairJob(ctx, id); err != nil {
-			if ctx.Err() != nil {
-				return nil, err
-			}
-			w.log.Error("重新收集发布任务的 secret 引用", "job", id, "err", err)
-		}
-		fresh, err := cistore.GetJob(ctx, w.db, id, false)
-		if err != nil {
-			return nil, err
-		}
-		if workflow.SecretsNeedRepair(fresh.Spec) {
-			cancellable, err := w.publishCancelPending(ctx, fresh)
-			if err != nil {
-				return nil, err
-			}
-			if cancellable {
-				continue
-			}
-			skip = append(skip, id)
-			if _, err := w.db.Exec(ctx, `UPDATE jobs SET last_skip_reason=$2 WHERE id=$1 AND state='pending'`, id, "旧任务的 secret 引用尚未重新收集"); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return skip, nil
-}
-
 // claimablePublish 是可以领取的发布 job：pending 的，以及 running 但没有执行标记（或标记已过期）的。
 const claimablePublish = `kind='publish' AND (state='pending' OR (state='running' AND (lease_expires_at IS NULL OR lease_expires_at < now())))`
 
 // claimPublishJob 领取一个发布 job：pending 的置为 running，并标记为正在由本进程执行；
 // running 的（中断后没有标记，或者标记已过期，见 publishClaimTTL）继续执行。
 // 返回 nil 表示没有需要执行的 job；handled 表示改变了某个 job 的状态（包括直接取消了已请求取消的 job）。
-func (w *Worker) claimPublishJob(ctx context.Context, skip []int64) (j *cistore.Job, handled bool, err error) {
-	if skip == nil {
-		skip = []int64{}
-	}
-	for {
-		var skipped int64
-		err = w.db.Tx(ctx, func(tx pgx.Tx) error {
-			j, handled, skipped = nil, false, 0
-			// 先不加锁选出候选，按加锁顺序锁住它的 run（取消时要推进 run）后再锁 job 并复查条件（cistore.LockRuns）。
-			// 发布 worker 每个进程只有一个，不需要 SKIP LOCKED 分配候选。
-			ids, err := store.QueryIDs(ctx, tx, `SELECT id FROM jobs WHERE `+claimablePublish+` AND NOT (id = ANY($1)) ORDER BY state DESC, `+cistore.QueueOrderSQL+` LIMIT 1`, skip)
-			if err != nil || len(ids) == 0 {
-				return err
-			}
-			runs, err := cistore.LockRunsOfJob(ctx, tx, ids[0])
-			if err != nil {
-				return err
-			}
-			jobs, err := cistore.QueryJobs(ctx, tx, claimablePublish+` AND id=$1 FOR UPDATE`, ids[0])
-			if err != nil || len(jobs) == 0 {
-				return err
-			}
-			cand := jobs[0]
-			if cand.CancelRequested {
-				cancellable := cand.State == store.JobPending
-				if cand.State == store.JobRunning {
-					started, err := publishCommitStarted(ctx, tx, cand.ID)
-					if err != nil {
-						return err
-					}
-					cancellable = !started
-				}
-				if cancellable {
-					handled = true
-					if _, err := tx.Exec(ctx, `UPDATE releases SET state=$2, error=NULL, updated_at=now() WHERE job_id=$1`,
-						cand.ID, store.OutcomeCancelled.ReleaseState()); err != nil {
-						return err
-					}
-					return w.engine.FinishAttempt(ctx, tx, cand, engine.AttemptResult{Outcome: store.OutcomeCancelled}, runs)
-				}
-			}
-			if w.repairJob != nil && workflow.SecretsNeedRepair(cand.Spec) {
-				skipped = cand.ID
-				if cand.State == store.JobPending {
-					_, err := tx.Exec(ctx, `UPDATE jobs SET last_skip_reason=$2 WHERE id=$1 AND state='pending'`, cand.ID, "旧任务的 secret 引用尚未重新收集")
-					return err
-				}
-				return nil
-			}
-			handled = true
-			if cand.State == store.JobPending {
-				if _, err := tx.Exec(ctx, `UPDATE jobs SET state='running', started_at=now(), reason='正在发布', attempt_count=attempt_count+1 WHERE id=$1`, cand.ID); err != nil {
-					return err
-				}
-				cand.State = store.JobRunning
-				if err := cicheck.EnqueueJob(ctx, w.outbox, tx, cand); err != nil {
-					return err
-				}
-			}
-			// 用租约字段标记"正在由本进程执行"；进程重启后由 ResetClaims 清掉，让中断的发布继续
-			if _, err := tx.Exec(ctx, `UPDATE jobs SET lease_expires_at=now() + make_interval(secs => $2) WHERE id=$1`, cand.ID, publishClaimTTL.Seconds()); err != nil {
-				return err
-			}
-			j = cand
-			return nil
-		})
-		if err != nil || skipped == 0 {
-			return j, handled, err
+func (w *Worker) claimPublishJob(ctx context.Context) (j *cistore.Job, handled bool, err error) {
+	err = w.db.Tx(ctx, func(tx pgx.Tx) error {
+		j, handled = nil, false
+		// 先不加锁选出候选，按加锁顺序锁住它的 run（取消时要推进 run）后再锁 job 并复查条件（cistore.LockRuns）。
+		// 发布 worker 每个进程只有一个，不需要 SKIP LOCKED 分配候选。
+		ids, err := store.QueryIDs(ctx, tx, `SELECT id FROM jobs WHERE `+claimablePublish+` ORDER BY state DESC, `+cistore.QueueOrderSQL+` LIMIT 1`)
+		if err != nil || len(ids) == 0 {
+			return err
 		}
-		skip = append(skip, skipped)
-	}
+		runs, err := cistore.LockRunsOfJob(ctx, tx, ids[0])
+		if err != nil {
+			return err
+		}
+		jobs, err := cistore.QueryJobs(ctx, tx, claimablePublish+` AND id=$1 FOR UPDATE`, ids[0])
+		if err != nil || len(jobs) == 0 {
+			return err
+		}
+		cand := jobs[0]
+		handled = true
+		if cand.State == store.JobPending {
+			if cand.CancelRequested {
+				return w.engine.FinishAttempt(ctx, tx, cand, engine.AttemptResult{Outcome: store.OutcomeCancelled}, runs)
+			}
+			if _, err := tx.Exec(ctx, `UPDATE jobs SET state='running', started_at=now(), reason='正在发布', attempt_count=attempt_count+1 WHERE id=$1`, cand.ID); err != nil {
+				return err
+			}
+			cand.State = store.JobRunning
+			if err := cicheck.EnqueueJob(ctx, w.outbox, tx, cand); err != nil {
+				return err
+			}
+		}
+		// 用租约字段标记"正在由本进程执行"；进程重启后由 ResetClaims 清掉，让中断的发布继续
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET lease_expires_at=now() + make_interval(secs => $2) WHERE id=$1`, cand.ID, publishClaimTTL.Seconds()); err != nil {
+			return err
+		}
+		j = cand
+		return nil
+	})
+	return j, handled, err
 }
 
 // finishPublishJob 记录发布结果并结束 job。
@@ -304,27 +213,6 @@ func (w *Worker) finishPublishJob(ctx context.Context, jobID int64, res engine.A
 		}
 		return w.engine.FinishAttempt(ctx, tx, j, res, runs)
 	})
-}
-
-func (w *Worker) publishCancelPending(ctx context.Context, job *cistore.Job) (bool, error) {
-	if !job.CancelRequested {
-		return false, nil
-	}
-	if job.State == store.JobPending {
-		return true, nil
-	}
-	if job.State != store.JobRunning {
-		return false, nil
-	}
-	var started bool
-	err := w.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM releases WHERE job_id=$1 AND commit_started_at IS NOT NULL)`, job.ID).Scan(&started)
-	return !started, err
-}
-
-func publishCommitStarted(ctx context.Context, tx pgx.Tx, jobID int64) (bool, error) {
-	var started bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM releases WHERE job_id=$1 AND commit_started_at IS NOT NULL)`, jobID).Scan(&started)
-	return started, err
 }
 
 // ResetClaims 在启动时（启动发布循环之前）清掉上一个进程留下的执行标记，让中断的发布继续执行。

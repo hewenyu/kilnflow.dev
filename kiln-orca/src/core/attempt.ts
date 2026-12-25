@@ -185,9 +185,10 @@ export function fromError(err: unknown): Result {
 }
 
 /** repoRegistrationLost 判断启动失败是不是 Orca 已经没有这个仓库登记（生产是 repo_not_found，替身也可能是 selector_not_found）。 */
-function repoRegistrationLost(err: unknown, detail: string): boolean {
-  const text = `${detail} ${err instanceof Error ? err.message : ''}`;
+function repoRegistrationLost(err: unknown, detail: string, code?: string): boolean {
+  if (code === 'repo_not_found' || code === 'selector_not_found') return true;
   if (err instanceof OrcaError && (err.code === 'repo_not_found' || err.code === 'selector_not_found')) return true;
+  const text = `${detail} ${err instanceof Error ? err.message : ''}`;
   return text.includes('repo_not_found') || text.includes('selector_not_found');
 }
 
@@ -968,9 +969,9 @@ export class Attempt {
           return c.worker;
         case 'failed':
           // Run 不存在不是 Agent 的问题：不退避 Agent（邮箱已经在换新 Run）
-          if (runNotFound(err)) throw new InfraError(ErrorClass.orca, `Orca 中已经没有连接器邮箱的 Run（Orca 的编排状态被重置），没有启动 Agent：${c.error}`);
+          if (runNotFound(err) || c.errorCode === 'run_not_found') throw new InfraError(ErrorClass.orca, `Orca 中已经没有连接器邮箱的 Run（Orca 的编排状态被重置），没有启动 Agent：${c.error}`);
           // 仓库登记失效也不是 Agent 的问题：不退避 Agent
-          if (repoRegistrationLost(err, c.error)) throw new InfraError(ErrorClass.orca, `Orca 中已经没有连接器 clone 的仓库登记，没有启动 Agent：${c.error}`);
+          if (repoRegistrationLost(err, c.error, c.errorCode)) throw new InfraError(ErrorClass.orca, `Orca 中已经没有连接器 clone 的仓库登记，没有启动 Agent：${c.error}`);
           this.d.agents.failed(this.spec.agent);
           throw new InfraError(ErrorClass.agent, `在 Orca 中启动 Agent 失败：${c.error}`);
         case 'absent':

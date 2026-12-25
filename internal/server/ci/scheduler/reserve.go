@@ -46,25 +46,22 @@ type Deps struct {
 	Outbox *outbox.Writer
 	// Managed 是托管池的来源；nil 表示没有托管池。
 	Managed ManagedSource
-	// RepairSecrets 在预留前重新收集旧 Spec 的必需 secret；nil 表示不修复。
-	RepairSecrets func(context.Context) error
-	Log           *slog.Logger
+	Log     *slog.Logger
 }
 
 // Reserver 是原子预留入口。调用方在事务提交后负责唤醒（notify.Hub.All）。
 type Reserver struct {
-	cfg           Config
-	db            *store.DB
-	engine        *engine.Engine
-	outbox        *outbox.Writer
-	managed       ManagedSource
-	repairSecrets func(context.Context) error
-	log           *slog.Logger
+	cfg     Config
+	db      *store.DB
+	engine  *engine.Engine
+	outbox  *outbox.Writer
+	managed ManagedSource
+	log     *slog.Logger
 }
 
 // New 返回 Reserver。
 func New(cfg Config, d Deps) *Reserver {
-	return &Reserver{cfg: cfg, db: d.DB, engine: d.Engine, outbox: d.Outbox, managed: d.Managed, repairSecrets: d.RepairSecrets, log: d.Log}
+	return &Reserver{cfg: cfg, db: d.DB, engine: d.Engine, outbox: d.Outbox, managed: d.Managed, log: d.Log}
 }
 
 var (
@@ -222,44 +219,12 @@ func Reserve[T any](ctx context.Context, r *Reserver, t Trigger, after *Cursor, 
 	if err != nil {
 		return res, err
 	}
-	if r.repairSecrets != nil {
-		rctx, cancel := repairContext(ctx)
-		err := r.repairSecrets(rctx)
-		cancel()
-		if err != nil && r.log != nil {
-			r.log.Error("重新收集旧任务的 secret 引用", "err", err)
-		}
-	}
 	err = r.db.Tx(ctx, func(tx pgx.Tx) error {
 		// 每次尝试（store.DB.Tx 遇到可重试的错误会重来）都从零建立结果和账本：上一次尝试中选中计入的不能留下
 		res = Result[T]{}
 		return reserveTx(ctx, r, tx, t, poolMap(list), after, prepare, &res)
 	})
 	return res, err
-}
-
-// secretRepairBudget 是一次预留里重新收集旧 secret 引用的上限。超时后仍考察其他已就绪的 job。
-const secretRepairBudget = 2 * time.Second
-
-func repairContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	budget := secretRepairBudget
-	if deadline, ok := ctx.Deadline(); ok {
-		if remain := time.Until(deadline); remain < 2*budget {
-			budget = remain / 2
-		}
-	}
-	if budget <= 0 {
-		budget = time.Millisecond
-	}
-	return context.WithTimeout(ctx, budget)
-}
-
-func (r *Reserver) consider(sel *Selector, j *cistore.Job) (bool, error) {
-	if r.repairSecrets != nil && workflow.SecretsNeedRepair(j.Spec) {
-		sel.Skip[j.ID] = "旧任务的 secret 引用尚未重新收集"
-		return false, nil
-	}
-	return sel.Consider(j)
 }
 
 // pools 读取托管池的快照。Native 领取时托管池只用于等待原因（自有机器总是优先），读取失败不影响 Native 领取。
@@ -369,7 +334,7 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t Trigger, po
 			stopped = true
 			break
 		}
-		stop, err := r.consider(sel, j)
+		stop, err := sel.Consider(j)
 		if err != nil {
 			return err
 		}

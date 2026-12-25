@@ -2328,6 +2328,21 @@ describe('Orca 仓库登记失效', () => {
     expect([c.errorClass, backoff]).toEqual([ErrorClass.orca, 0]);
   });
 
+  it('丢失回执后查证明示结构化错误码 repo_not_found（消息不含错误码）仍记为 infra.orca，不退避 Agent', async () => {
+    env = await makeEnv(() => Promise.resolve());
+    const e = env;
+    e.orca.workerStart = async (o) => {
+      e.orca.starts.push(o);
+      throw new Error('response lost');
+    };
+    e.orca.requestShowFn = () => ({ state: 'failed', error: 'Repository not found', errorCode: 'repo_not_found' });
+    const sha = await e.origin.branchSha('master');
+    await run(e, new Attempt(e.deps, reviewTask(e.origin, { sha, baseSha: sha })));
+    const c = completed(e);
+    const backoff = e.deps.agents.snapshot().find((a) => a.name === 'claude-code')?.backoffUntil ?? -1;
+    expect([c.errorClass, backoff]).toEqual([ErrorClass.orca, 0]);
+  });
+
   it('启动时仓库登记明确失败记为 infra.orca，不退避 Agent', async () => {
     env = await makeEnv(() => Promise.resolve());
     const e = env;

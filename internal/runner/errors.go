@@ -66,14 +66,14 @@ func infra(class string, err error) error {
 // resultFromErr 把执行过程中的错误转换为 job 结果。
 func resultFromErr(err error) *jobResult {
 	if errors.Is(err, errCancelled) {
-		return &jobResult{outcome: runnerv1.Outcome_OUTCOME_CANCELLED, msg: err.Error()}
+		return &jobResult{outcome: runnerv1.Outcome_OUTCOME_CANCELLED, msg: err.Error(), err: err}
 	}
 	if ue, ok := errors.AsType[*userError](err); ok {
-		return &jobResult{outcome: runnerv1.Outcome_OUTCOME_FAILED, class: classUser, exitCode: ue.exitCode, msg: ue.msg}
+		return &jobResult{outcome: runnerv1.Outcome_OUTCOME_FAILED, class: classUser, exitCode: ue.exitCode, msg: ue.msg, err: err}
 	}
 	class := classExec
 	if ie, ok := errors.AsType[*infraError](err); ok {
 		class = ie.class
 	}
-	return &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: class, msg: err.Error()}
+	return &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: class, msg: err.Error(), err: err}
 }

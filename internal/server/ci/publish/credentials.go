@@ -66,9 +66,6 @@ func (w *Worker) recheckAuthorization(ctx context.Context, pj *publishJob) error
 // run 由 tag push 触发、environment 存在且 ref 策略允许。
 func (w *Worker) publishCredentials(ctx context.Context, pj *publishJob, withNpm bool) (map[string]store.ResolvedSecret, *store.NpmCredentials, error) {
 	j := pj.job
-	if w.repairJob != nil && workflow.SecretsNeedRepair(j.Spec) {
-		return nil, nil, errors.New("旧任务的 secret 引用尚未重新收集")
-	}
 	env, err := w.publishEnvironment(ctx, pj)
 	if err != nil {
 		return nil, nil, err

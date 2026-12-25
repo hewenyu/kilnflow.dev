@@ -2,6 +2,8 @@ package runner
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -12,6 +14,7 @@ import (
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
+	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
 )
 
 func TestTimeoutResultKeepsScene(t *testing.T) {
@@ -30,6 +33,25 @@ func TestTimeoutResultKeepsScene(t *testing.T) {
 	}
 	if strings.Contains(got.msg, "context deadline exceeded") {
 		t.Errorf("超时消息保留了取消错误：%q", got.msg)
+	}
+}
+
+func TestTimeoutResultKeepsPrimaryErrorOnFallbackTimeout(t *testing.T) {
+	t.Parallel()
+	wrapped := fmt.Errorf("runtime node@24.24.0（linux/amd64）：%w", &toolchain.FallbackError{
+		Notice: &toolchain.FallbackNotice{
+			FromSource: "https://mirror.example/node",
+			Stage:      toolchain.StageDownload,
+			Reason:     "HTTP 502 Bad Gateway",
+		},
+		Err: context.DeadlineExceeded,
+	})
+	got := timeoutResult(5*time.Minute, "准备 runtime node", resultFromErr(wrapped))
+	if !strings.Contains(got.msg, "源 https://mirror.example/node 下载发行包失败（HTTP 502 Bad Gateway）") {
+		t.Fatalf("超时消息丢失了主源失败原因：%q", got.msg)
+	}
+	if strings.Contains(got.msg, "context deadline exceeded") {
+		t.Fatalf("超时消息保留了取消错误：%q", got.msg)
 	}
 }
 

@@ -206,11 +206,22 @@ func (ins *Installer) install(ctx context.Context, root string, ref Ref) (*Insta
 	official := OfficialResolvedSource(ref.Name)
 	fallbackInstalled, fallbackErr := ins.installFromSource(ctx, root, dir, imp, ref, official)
 	if fallbackErr != nil {
-		return nil, fmt.Errorf("源 %s %s失败（%s）；回退官方源失败：%w", notice.FromSource, notice.Stage, notice.Reason, fallbackErr)
+		return nil, &FallbackError{Notice: notice, Err: fallbackErr}
 	}
 	fallbackInstalled.Fallback = notice
 	return fallbackInstalled, nil
 }
+
+type FallbackError struct {
+	Notice *FallbackNotice
+	Err    error
+}
+
+func (e *FallbackError) Error() string {
+	return fmt.Sprintf("源 %s %s失败（%s）；回退官方源失败：%v", e.Notice.FromSource, e.Notice.Stage, e.Notice.Reason, e.Err)
+}
+
+func (e *FallbackError) Unwrap() error { return e.Err }
 
 func (ins *Installer) installFromSource(
 	ctx context.Context,

@@ -75,6 +75,7 @@ type jobResult struct {
 	exitCode int
 	msg      string
 	manifest string
+	err      error
 }
 
 func (j *job) run(parent context.Context) {

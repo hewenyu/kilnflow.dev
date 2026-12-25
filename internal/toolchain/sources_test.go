@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -538,6 +539,35 @@ func TestInstaller_FallbackToOfficial(t *testing.T) {
 		}
 		if officialHits != 0 {
 			t.Errorf("ctx 取消后不应回退官方源，实际请求官方源 %d 次", officialHits)
+		}
+	})
+
+	t.Run("主源502后回退官方源超时返回FallbackError", func(t *testing.T) {
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "bad-mirror.example.test" {
+					return &http.Response{
+						StatusCode: http.StatusBadGateway,
+						Status:     "502 Bad Gateway",
+						Body:       io.NopCloser(strings.NewReader("bad gateway")),
+						Header:     make(http.Header),
+						Request:    req,
+					}, nil
+				}
+				return nil, context.DeadlineExceeded
+			}),
+		}
+		ins := NewInstaller(Sources{
+			Node:               "https://bad-mirror.example.test/node",
+			FallbackToOfficial: true,
+		}, client)
+		_, err := ins.Install(context.Background(), t.TempDir(), ref)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("应包装 context.DeadlineExceeded：%v", err)
+		}
+		fe, ok := errors.AsType[*FallbackError](err)
+		if !ok || fe.Notice == nil || !strings.Contains(fe.Notice.Reason, "502") {
+			t.Fatalf("FallbackError 丢失了主源 502 原因：%#v", err)
 		}
 	})
 }

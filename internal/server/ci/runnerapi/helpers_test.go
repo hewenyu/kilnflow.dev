@@ -78,8 +78,6 @@ type harnessOpts struct {
 	gitcred gitcred.Config
 	// casChunkSize 是下发给 Runner 的 CAS 分片字节上限（0 表示默认）。
 	casChunkSize int64
-	repairOpen   func(context.Context) error
-	repairJob    func(context.Context, int64) error
 }
 
 func newHarness(t *testing.T, opts ...func(*harnessOpts)) *harness {
@@ -121,10 +119,9 @@ func newHarness(t *testing.T, opts ...func(*harnessOpts)) *harness {
 	master := bytes.Repeat([]byte{7}, secretbox.KeySize)
 	keys := auth.NewKeys([]byte("token-key"), []byte("cas-key"), "admin")
 	ra := runnerauth.New(db, keys, map[string]runnerauth.EnrollHook{store.RunnerKindCI: EnrollHook})
-	sched := scheduler.New(scheduler.Config{LeaseTTL: testLeaseTTL}, scheduler.Deps{DB: db, Engine: eng, Outbox: ob, Managed: o.managed, RepairSecrets: o.repairOpen, Log: log})
+	sched := scheduler.New(scheduler.Config{LeaseTTL: testLeaseTTL}, scheduler.Deps{DB: db, Engine: eng, Outbox: ob, Managed: o.managed, Log: log})
 	svc := New(Config{LeaseTTL: testLeaseTTL, AcquireLongPoll: o.longPoll, MasterKey: master, CASChunkSize: o.casChunkSize}, Deps{
 		DB: db, GitHub: o.github, GitCred: reg, CAS: casStore, Keys: keys, Logs: ls, Engine: eng, Scheduler: sched, Hub: hub, Log: log, Auth: ra,
-		RepairJobSecrets: o.repairJob,
 	})
 	mux := http.NewServeMux()
 	mux.Handle(runnerv1connect.NewRunnerServiceHandler(svc, connect.WithInterceptors(ErrorInterceptor(log))))

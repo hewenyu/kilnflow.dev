@@ -194,13 +194,8 @@ func (x *expander) expandSteps(spec *Spec, j *Job, cx jobContexts, in *interpola
 	wd := cmp.Or(j.Defaults.WorkingDirectory, x.w.Defaults.WorkingDirectory)
 	for i, s := range j.Steps {
 		if s.If != "" {
-			var ok bool
-			var err error
-			x.vars.control(func() {
-				ok, err = expr.EvalCondition(s.If, cx.base)
-			})
+			ok, err := expr.EvalCondition(s.If, cx.base)
 			if err != nil {
-				x.vars.failAll()
 				in.fail(fmt.Errorf("steps[%d].if：%w", i, err))
 				continue
 			}

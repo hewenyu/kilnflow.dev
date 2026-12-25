@@ -63,9 +63,6 @@ func (d *planDiags) warnf(format string, args ...any) {
 // expandRun 展开 workflow：求值、矩阵、校验 environment、计算输入摘要、解析 runtime。
 // 也用于重跑时按当前配置重新规划（PLAN #6.6）。
 func (p *Planner) expandRun(ctx context.Context, in *expandInput, pr *plannedRun) error {
-	if err := p.db.QueryRow(ctx, `SELECT now(), pg_current_snapshot()::text`).Scan(&pr.VarsReadAt, &pr.VarsReadSnapshot); err != nil {
-		return err
-	}
 	if in.Tree.Truncated {
 		pr.ConfigError = "仓库的 git tree 过大（GitHub 返回 truncated），v0 暂不支持"
 		return nil
@@ -81,7 +78,35 @@ func (p *Planner) expandRun(ctx context.Context, in *expandInput, pr *plannedRun
 	}
 	envs := &envLookup{db: p.db, repoID: in.Repo.ID, cache: map[string]*store.Environment{}}
 	var varsErr error
-	pc := p.planContext(ctx, in, ct, lock, lockErr, envs, &varsErr)
+	pc := workflow.PlanContext{
+		GitHub:         in.GitHub.Map(),
+		Inputs:         in.Inputs,
+		CommitTime:     ct,
+		SenderIsBot:    in.SenderIsBot,
+		TrustedAutoTag: in.TrustedAutoTag,
+		Vars: func(env string) map[string]string {
+			var e *store.Environment
+			if env != "" {
+				var err error
+				if e, err = envs.get(ctx, env); err != nil {
+					varsErr = err
+					return nil
+				}
+			}
+			v, err := store.VariablesFor(ctx, p.db, in.Repo, e)
+			if err != nil {
+				varsErr = err
+			}
+			return v
+		},
+		CheckRuntime: func(name, platform string) error {
+			if lockErr != nil {
+				return lockErr
+			}
+			_, _, _, err := lock.Resolve(name, platform)
+			return err
+		},
+	}
 	plan := workflow.Expand(in.Workflow, pc)
 	if varsErr != nil {
 		return varsErr
@@ -118,38 +143,6 @@ func (p *Planner) expandRun(ctx context.Context, in *expandInput, pr *plannedRun
 	pr.Warnings = strings.Join(dedupStrings(d.warns), "\n")
 	pr.Jobs = plan.Jobs
 	return nil
-}
-
-func (p *Planner) planContext(ctx context.Context, in *expandInput, ct int64, lock *toolchain.Lock, lockErr error, envs *envLookup, varsErr *error) workflow.PlanContext {
-	return workflow.PlanContext{
-		GitHub:         in.GitHub.Map(),
-		Inputs:         in.Inputs,
-		CommitTime:     ct,
-		SenderIsBot:    in.SenderIsBot,
-		TrustedAutoTag: in.TrustedAutoTag,
-		Vars: func(env string) map[string]string {
-			var e *store.Environment
-			if env != "" {
-				var err error
-				if e, err = envs.get(ctx, env); err != nil {
-					*varsErr = err
-					return nil
-				}
-			}
-			v, err := store.VariablesFor(ctx, p.db, in.Repo, e)
-			if err != nil {
-				*varsErr = err
-			}
-			return v
-		},
-		CheckRuntime: func(name, platform string) error {
-			if lockErr != nil {
-				return lockErr
-			}
-			_, _, _, err := lock.Resolve(name, platform)
-			return err
-		},
-	}
 }
 
 // runtimeLock 读取仓库中的 runtime lockfile。lockfile 不存在时返回 nil；
