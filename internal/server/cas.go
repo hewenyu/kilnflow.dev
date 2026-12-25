@@ -83,12 +83,16 @@ func (s *Server) handleCASPut(w http.ResponseWriter, r *http.Request, digest str
 		s.casPutError(w, digest, body.err, err)
 		return
 	}
-	if err := s.recordBlobDone(r.Context(), digest, n); err != nil {
+	bctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), casRecordTimeout)
+	defer cancel()
+	if err := s.recordBlobDone(bctx, digest, n); err != nil {
 		s.casServerError(w, "记录对象", digest, err)
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
 }
+
+const casRecordTimeout = 5 * time.Second
 
 func (s *Server) handleCASCreateUpload(w http.ResponseWriter, r *http.Request, digest string) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -201,7 +205,9 @@ func (s *Server) handleCASAppendUpload(w http.ResponseWriter, r *http.Request, d
 	}
 	w.Header().Set(cas.HeaderUploadOffset, strconv.FormatInt(newOffset, 10))
 	if complete {
-		if err := s.recordBlobDone(r.Context(), digest, newOffset); err != nil {
+		bctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), casRecordTimeout)
+		defer cancel()
+		if err := s.recordBlobDone(bctx, digest, newOffset); err != nil {
 			s.casServerError(w, "记录对象", digest, err)
 			return
 		}

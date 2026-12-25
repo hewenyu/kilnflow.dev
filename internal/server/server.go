@@ -174,7 +174,7 @@ func (s *Server) init(ctx context.Context) error {
 		}
 		s.gh = &gh.Client{
 			AppID: s.cfg.GitHubAppID, Key: key, APIURL: s.cfg.GitHubAPIURL, UploadURL: s.cfg.GitHubUploadURL,
-			HTTP: &http.Client{Timeout: githubHTTPTimeout},
+			HTTP: &http.Client{Timeout: githubHTTPTimeout, CheckRedirect: gh.SafeRedirect},
 		}
 	}
 	// 共用的机制

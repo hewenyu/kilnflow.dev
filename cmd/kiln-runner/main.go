@@ -373,20 +373,22 @@ func (a *app) gc(ctx context.Context, args []string) error {
 	if unlock != nil {
 		defer unlock()
 	}
-	opts := runner.GCOptions{Docker: runner.DockerIfAvailable(ctx, cfg), Evict: !running}
-	if st, err := cfg.LoadState(); err == nil {
-		opts.LabelID = st.RunnerID
-		if !running {
+	var rep *runner.GCReport
+	if running {
+		rep = &runner.GCReport{
+			Notes: []string{"kiln-runner 服务正在运行：跳过手动清理，避免与活跃任务并发冲突（服务会在空闲时自动执行）"},
+		}
+	} else {
+		opts := runner.GCOptions{Docker: runner.DockerIfAvailable(ctx, cfg), Evict: true}
+		if st, err := cfg.LoadState(); err == nil {
+			opts.LabelID = st.RunnerID
 			opts.RunnerID = st.RunnerID
 		}
-	}
-	runGC := a.runGC
-	if runGC == nil {
-		runGC = runner.GC
-	}
-	rep := runGC(ctx, cfg, opts, log)
-	if running {
-		rep.Notes = append(rep.Notes, "kiln-runner 服务正在运行：只按保留期清理，跳过按容量回收和残留容器的清理（服务会在空闲时自己执行）")
+		runGC := a.runGC
+		if runGC == nil {
+			runGC = runner.GC
+		}
+		rep = runGC(ctx, cfg, opts, log)
 	}
 	if asJSON {
 		enc := json.NewEncoder(a.stdout)

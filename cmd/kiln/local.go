@@ -119,6 +119,9 @@ func (a *app) lint(ctx context.Context, args []string) error {
 		if mergeCfg != nil && mergeErr == nil {
 			mergeErr = a.lintRequired(root, mergeCfg, agentCfg, nil)
 		}
+		if agentCfg != nil && agentErr == nil {
+			agentErr = a.lintAgentFastChecks(agentCfg, nil)
+		}
 		if agentErr != nil {
 			return agentErr
 		}

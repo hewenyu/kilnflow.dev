@@ -299,6 +299,11 @@ func (c *repoReconcile) pulls(ctx context.Context) error {
 		if err := c.plan(ctx, req, p.Head.SHA); err != nil {
 			return err
 		}
+		if c.i.queue != nil {
+			if err := c.i.queue.Notify(ctx, c.repo.ID, p.Number); err != nil {
+				c.i.log.Warn("对账：通知合并队列", "repo", c.repo.FullName(), "pr", p.Number, "err", err)
+			}
+		}
 	}
 	return nil
 }

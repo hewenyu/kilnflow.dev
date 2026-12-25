@@ -409,13 +409,22 @@ func (sc *sourceScope) httpClient() *http.Client {
 	return &hc
 }
 
+const maxJSONSize int64 = 32 << 20
+
 func (sc *sourceScope) getJSON(ctx context.Context, rawURL string, v any) error {
 	resp, err := sc.httpGet(ctx, rawURL)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONSize+1))
+	if err != nil {
+		return sc.sanitizeErr(err)
+	}
+	if int64(len(b)) > maxJSONSize {
+		return fmt.Errorf("读取 %s：JSON 响应超过 %d MiB 上限", redact.URL(rawURL), maxJSONSize>>20)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
 		return sc.sanitizeErr(err)
 	}
 	return nil

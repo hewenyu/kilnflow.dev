@@ -60,11 +60,13 @@ func (w *Worker) publishJob(ctx context.Context, j *cistore.Job, plog *publishLo
 		return err
 	}
 	recs := targetRecords(np, gp, r)
-	if _, err := w.db.Exec(ctx, `INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag) VALUES ($1,$2,$3,$4,$5)
-		ON CONFLICT (job_id) DO UPDATE SET state='running', error=NULL, updated_at=now()`, j.ID, pj.run.ID, pj.src.ID, targetSummary(recs), pj.tag); err != nil {
+	var commitStarted bool
+	if err := w.db.QueryRow(ctx, `INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag) VALUES ($1,$2,$3,$4,$5)
+		ON CONFLICT (job_id) DO UPDATE SET state='running', error=NULL, updated_at=now()
+		RETURNING commit_started_at IS NOT NULL`, j.ID, pj.run.ID, pj.src.ID, targetSummary(recs), pj.tag).Scan(&commitStarted); err != nil {
 		return err
 	}
-	if err := w.initTargets(ctx, j.ID, recs); err != nil {
+	if err := w.initTargets(ctx, j.ID, recs, commitStarted); err != nil {
 		return err
 	}
 
@@ -105,8 +107,10 @@ func (w *Worker) publishJob(ctx context.Context, j *cistore.Job, plog *publishLo
 
 	// ---------- 阶段 A：暂存 ----------
 	w.releaseStage(ctx, j.ID, stageStaging, map[string]any{})
-	if err := w.checkTag(ctx, pj); err != nil {
-		return err
+	if !commitStarted {
+		if err := w.checkTag(ctx, pj); err != nil {
+			return err
+		}
 	}
 	// 确认 tag 之后对所有发布 job（包括只有 release.github 的）再次校验发布授权：environment 存在、ref 策略、
 	// 跨仓库的允许发布仓库列表。不再只在需要凭据的目标之前检查。

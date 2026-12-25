@@ -51,16 +51,28 @@ func extract(file, format string, strip int, dest string) error {
 		if err != nil {
 			return err
 		}
-		return x.tar(tar.NewReader(gz))
+		defer gz.Close()
+		if err := x.tar(tar.NewReader(gz)); err != nil {
+			return err
+		}
+		return x.verifySymlinks()
 	case formatZip:
 		zr, err := zip.OpenReader(file)
 		if err != nil {
 			return err
 		}
 		defer zr.Close()
-		return x.zip(&zr.Reader)
+		if err := x.zip(&zr.Reader); err != nil {
+			return err
+		}
+		return x.verifySymlinks()
 	}
 	return fmt.Errorf("不支持的归档格式 %s", format)
+}
+
+type recordedLink struct {
+	name   string
+	target string
 }
 
 // extractor 把归档条目写入 root。
@@ -68,6 +80,7 @@ type extractor struct {
 	root   *os.Root
 	strip  int
 	remain int64 // 还允许写入的字节数
+	links  []recordedLink
 }
 
 func (x *extractor) tar(tr *tar.Reader) error {
@@ -216,7 +229,82 @@ func (x *extractor) symlink(name, target string) error {
 	if err := x.prepare(name); err != nil {
 		return err
 	}
-	return x.root.Symlink(target, name)
+	if err := x.root.Symlink(target, name); err != nil {
+		return err
+	}
+	x.links = append(x.links, recordedLink{name: name, target: target})
+	return nil
+}
+
+const maxSymlinkHops = 40
+
+func (x *extractor) verifySymlinks() error {
+	for _, l := range x.links {
+		if err := x.checkLinkChain(l.name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (x *extractor) checkLinkChain(start string) error {
+	seen := 0
+	cur := filepath.ToSlash(filepath.Clean(start))
+	if cur == "." || !filepath.IsLocal(cur) {
+		return fmt.Errorf("归档中的符号链接 %s 路径无效", start)
+	}
+	resolved := ""
+	rest := strings.Split(cur, "/")
+	for len(rest) > 0 {
+		seg := rest[0]
+		rest = rest[1:]
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if resolved == "" {
+				return fmt.Errorf("归档中的符号链接 %s 指向解包目录之外", start)
+			}
+			dir := filepath.ToSlash(filepath.Dir(resolved))
+			if dir == "." {
+				resolved = ""
+			} else {
+				resolved = dir
+			}
+			continue
+		}
+		next := seg
+		if resolved != "" {
+			next = resolved + "/" + seg
+		}
+		st, err := x.root.Lstat(next)
+		if errors.Is(err, fs.ErrNotExist) {
+			resolved = next
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if st.Mode()&os.ModeSymlink == 0 {
+			resolved = next
+			continue
+		}
+		seen++
+		if seen > maxSymlinkHops {
+			return fmt.Errorf("归档中的符号链接 %s 跳转超过 %d 层", start, maxSymlinkHops)
+		}
+		target, err := x.root.Readlink(next)
+		if err != nil {
+			return err
+		}
+		if target == "" || filepath.IsAbs(target) {
+			return fmt.Errorf("归档中的符号链接 %s 指向解包目录之外：%s", start, target)
+		}
+		parts := strings.Split(filepath.ToSlash(target), "/")
+		parts = append(parts, rest...)
+		rest = parts
+	}
+	return nil
 }
 
 func (x *extractor) link(name, rawTarget string) error {

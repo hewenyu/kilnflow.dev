@@ -288,7 +288,7 @@ func (s *Service) Enqueue(ctx context.Context, repoID int64, pr int, head, baseR
 // wake 唤醒 outbox worker 投递刚写入的通知。
 func (s *Service) wake() {
 	if s.hub != nil {
-		s.hub.All()
+		s.hub.KickOutbox()
 	}
 }
 

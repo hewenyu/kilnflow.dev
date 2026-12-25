@@ -282,6 +282,8 @@ func readMeta(dir string) (*Meta, error) {
 	return &m, nil
 }
 
+const maxArchiveSize int64 = 2 << 30
+
 func download(ctx context.Context, sc *sourceScope, rawURL string, w io.Writer) (string, error) {
 	resp, err := sc.httpGet(ctx, rawURL)
 	if err != nil {
@@ -289,8 +291,12 @@ func download(ctx context.Context, sc *sourceScope, rawURL string, w io.Writer) 
 	}
 	defer resp.Body.Close()
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(w, h), resp.Body); err != nil {
+	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(resp.Body, maxArchiveSize+1))
+	if err != nil {
 		return "", fmt.Errorf("下载 %s：%w", redact.URL(rawURL), sc.sanitizeErr(err))
+	}
+	if n > maxArchiveSize {
+		return "", fmt.Errorf("下载 %s：超过 %d GiB 上限", redact.URL(rawURL), maxArchiveSize>>30)
 	}
 	return cas.FormatDigest(h.Sum(nil)), nil
 }

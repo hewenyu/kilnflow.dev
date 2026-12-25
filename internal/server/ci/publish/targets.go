@@ -139,28 +139,38 @@ func targetSummary(recs []targetRec) string {
 	return strings.Join(out, ", ")
 }
 
-// initTargets 在发布 job 开始执行时（包括重启后继续）重建它的目标记录，全部为 pending。
-func (w *Worker) initTargets(ctx context.Context, jobID int64, recs []targetRec) error {
+func (w *Worker) initTargets(ctx context.Context, jobID int64, recs []targetRec, commitStarted bool) error {
 	return w.db.Tx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM release_targets WHERE job_id=$1`, jobID); err != nil {
-			return err
+		if !commitStarted {
+			if _, err := tx.Exec(ctx, `DELETE FROM release_targets WHERE job_id=$1`, jobID); err != nil {
+				return err
+			}
+			for _, r := range recs {
+				if _, err := tx.Exec(ctx, `INSERT INTO release_targets (job_id, seq, kind, name, target) VALUES ($1,$2,$3,$4,$5)`,
+					jobID, r.seq, r.kind, r.name, r.target); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 		for _, r := range recs {
-			if _, err := tx.Exec(ctx, `INSERT INTO release_targets (job_id, seq, kind, name, target) VALUES ($1,$2,$3,$4,$5)`,
-				jobID, r.seq, r.kind, r.name, r.target); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO release_targets (job_id, seq, kind, name, target) VALUES ($1,$2,$3,$4,$5)
+				ON CONFLICT (job_id, seq) DO NOTHING`, jobID, r.seq, r.kind, r.name, r.target); err != nil {
 				return err
 			}
 		}
-		return nil
+		_, err := tx.Exec(ctx, `UPDATE release_targets SET error=NULL, updated_at=now() WHERE job_id=$1 AND state <> 'committed'`, jobID)
+		return err
 	})
 }
 
-// setTarget 记录目标的状态和结果（detail 合并到已有的结果中）。只用于展示和 latest 的判断，失败时记录告警。
 func (w *Worker) setTarget(ctx context.Context, jobID int64, seq int, state string, detail map[string]any) {
 	if detail == nil {
 		detail = map[string]any{}
 	}
-	if _, err := w.db.Exec(ctx, `UPDATE release_targets SET state=$3, detail=detail || $4::jsonb, error=NULL, updated_at=now() WHERE job_id=$1 AND seq=$2`,
+	if _, err := w.db.Exec(ctx, `UPDATE release_targets
+		SET state=$3, detail=detail || $4::jsonb, error=NULL, updated_at=now()
+		WHERE job_id=$1 AND seq=$2 AND ($3 <> 'staged' OR state <> 'committed')`,
 		jobID, seq, state, store.MustJSON(detail)); err != nil {
 		w.log.Warn("记录发布目标", "job", jobID, "seq", seq, "err", err)
 	}

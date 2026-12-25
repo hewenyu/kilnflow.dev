@@ -250,7 +250,7 @@ func (s *Service) RetryOutbox(ctx context.Context, id int64, actor string) error
 	if err != nil {
 		return err
 	}
-	s.hub.All()
+	s.hub.KickOutbox()
 	return nil
 }
 

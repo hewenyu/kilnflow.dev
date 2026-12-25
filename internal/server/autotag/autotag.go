@@ -175,7 +175,7 @@ func (s *Service) Record(ctx context.Context, r mqevents.AutoTagRecord) (bool, e
 		return mqevents.EnqueueAutoTag(ctx, s.outbox, tx, r.RepoID)
 	})
 	if added && err == nil && s.hub != nil {
-		s.hub.All()
+		s.hub.KickOutbox()
 	}
 	return added, err
 }
@@ -201,7 +201,7 @@ func (s *Service) Retry(ctx context.Context, repoID int64, sha, actor string) er
 		return mqevents.EnqueueAutoTag(ctx, s.outbox, tx, repoID)
 	})
 	if err == nil && s.hub != nil {
-		s.hub.All()
+		s.hub.KickOutbox()
 	}
 	return err
 }

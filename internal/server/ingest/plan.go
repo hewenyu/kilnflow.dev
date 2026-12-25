@@ -76,7 +76,7 @@ func (i *Ingester) markPRPlanned(ctx context.Context, ev *planner.Request) error
 		return fmt.Errorf("记录 PR #%d 的规划：%w", ev.PRNumber, err)
 	}
 	if nominated {
-		i.hub.All()
+		i.hub.KickOutbox()
 	}
 	return nil
 }

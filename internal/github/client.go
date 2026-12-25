@@ -36,23 +36,26 @@ const (
 // 并在重定向时阻止 https 降级、跨 origin 时去掉 Authorization（防止把 installation token 发给其他主机）。
 var defaultHTTP = &http.Client{
 	Timeout:       defaultHTTPTimeout,
-	CheckRedirect: safeRedirect,
+	CheckRedirect: SafeRedirect,
 }
 
-// errInsecureRedirect 表示默认客户端拒绝从 https 重定向到 http。
 var errInsecureRedirect = errors.New("拒绝从 https 重定向到 http（凭据会以明文传输）")
 
-// safeRedirect 是默认客户端的重定向策略：拒绝 https→http 降级，跨 origin（协议 + 主机 + 端口）时去掉
+// SafeRedirect 是默认客户端的重定向策略：拒绝任何 https→http 降级，跨 origin（协议 + 主机 + 端口）时去掉
 // Authorization，并限制重定向次数。
-func safeRedirect(req *http.Request, via []*http.Request) error {
+func SafeRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) == 0 {
 		return nil
 	}
 	if len(via) >= maxHTTPRedirects {
 		return fmt.Errorf("重定向超过 %d 次", maxHTTPRedirects)
 	}
-	if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
-		return errInsecureRedirect
+	if req.URL.Scheme != "https" {
+		for _, v := range via {
+			if v.URL.Scheme == "https" {
+				return errInsecureRedirect
+			}
+		}
 	}
 	if !sameOrigin(via[0].URL, req.URL) {
 		req.Header.Del("Authorization")
@@ -115,7 +118,12 @@ func (c *Client) uploads() string {
 
 func (c *Client) httpc() *http.Client {
 	if c.HTTP != nil {
-		return c.HTTP
+		if c.HTTP.CheckRedirect != nil {
+			return c.HTTP
+		}
+		cp := *c.HTTP
+		cp.CheckRedirect = SafeRedirect
+		return &cp
 	}
 	return defaultHTTP
 }

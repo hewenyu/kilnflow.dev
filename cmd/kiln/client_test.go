@@ -19,6 +19,7 @@ import (
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1/apiv1connect"
+	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 )
 
 // testToken 是假 Server 接受的 admin token。
@@ -614,18 +615,18 @@ func TestSafeRedirect(t *testing.T) {
 	}
 	via := []*http.Request{newReq("https://kiln.example.com/x")}
 
-	if err := safeRedirect(newReq("http://kiln.example.com/x"), via); err == nil {
+	if err := gh.SafeRedirect(newReq("http://kiln.example.com/x"), via); err == nil {
 		t.Error("https → http 应被拒绝")
 	}
 	other := newReq("https://evil.example.com/x")
-	if err := safeRedirect(other, via); err != nil {
+	if err := gh.SafeRedirect(other, via); err != nil {
 		t.Fatal(err)
 	}
 	if h := other.Header.Get("Authorization"); h != "" {
 		t.Errorf("跨 origin 仍带凭据：%q", h)
 	}
 	same := newReq("https://kiln.example.com/y")
-	if err := safeRedirect(same, via); err != nil {
+	if err := gh.SafeRedirect(same, via); err != nil {
 		t.Fatal(err)
 	}
 	if h := same.Header.Get("Authorization"); h != "Bearer admin-token" {
@@ -633,7 +634,7 @@ func TestSafeRedirect(t *testing.T) {
 	}
 	// 默认端口归一化：https://host:443 与 https://host 是同一个 origin。
 	explicit := newReq("https://kiln.example.com:443/y")
-	if err := safeRedirect(explicit, via); err != nil {
+	if err := gh.SafeRedirect(explicit, via); err != nil {
 		t.Fatal(err)
 	}
 	if h := explicit.Header.Get("Authorization"); h != "Bearer admin-token" {
@@ -641,15 +642,15 @@ func TestSafeRedirect(t *testing.T) {
 	}
 	// 任意历史跳是 https 时不允许降级：原始是 http，中间升级到 https，再降回 http。
 	upgraded := []*http.Request{newReq("http://kiln.example.com/x"), newReq("https://kiln.example.com/y")}
-	if err := safeRedirect(newReq("http://kiln.example.com/z"), upgraded); err == nil {
+	if err := gh.SafeRedirect(newReq("http://kiln.example.com/z"), upgraded); err == nil {
 		t.Error("历史跳为 https 时降级到 http 应被拒绝")
 	}
 	// 重定向次数上限。
-	many := make([]*http.Request, maxRedirects)
+	many := make([]*http.Request, 10)
 	for i := range many {
 		many[i] = newReq("https://kiln.example.com/x")
 	}
-	if err := safeRedirect(newReq("https://kiln.example.com/y"), many); err == nil {
+	if err := gh.SafeRedirect(newReq("https://kiln.example.com/y"), many); err == nil {
 		t.Error("超过重定向上限应被拒绝")
 	}
 }

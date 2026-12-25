@@ -75,9 +75,6 @@ func (p *Planner) Dispatch(ctx context.Context, req *DispatchRequest) (int64, er
 		return 0, err
 	}
 	wf := req.Workflow
-	if !strings.HasSuffix(wf, ".yml") && !strings.HasSuffix(wf, ".yaml") {
-		wf += ".yml"
-	}
 	ref, sha, err := p.resolveDispatchRef(ctx, repo, req.Ref)
 	if err != nil {
 		return 0, err
@@ -100,7 +97,12 @@ func (p *Planner) Dispatch(ctx context.Context, req *DispatchRequest) (int64, er
 		}
 		return id, nil
 	}
-	p.auditBestEffort(ctx, req.Actor, "run.dispatch", map[string]any{"run_id": ids[0], "repo": repo.FullName(), "workflow": wf, "ref": ref})
+	wfFile := wf
+	_ = p.db.QueryRow(ctx, `SELECT workflow FROM runs WHERE id=$1`, ids[0]).Scan(&wfFile)
+	if wfFile == "" {
+		wfFile = wf
+	}
+	p.auditBestEffort(ctx, req.Actor, "run.dispatch", map[string]any{"run_id": ids[0], "repo": repo.FullName(), "workflow": wfFile, "ref": ref})
 	return ids[0], nil
 }
 
