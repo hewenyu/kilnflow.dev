@@ -136,7 +136,7 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 			return fmt.Errorf("重新规划 run %d：%s", job.RunID, pr.ConfigError)
 		}
 	}
-	used, all := varsUsedByJob(pr, fresh.JobID)
+	used, all := varsUsedByJob(pr, job, run)
 	if err := p.refuseChangedVars(ctx, p.db, run, pr, job, used, all); err != nil {
 		return err
 	}
@@ -227,14 +227,16 @@ func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *ci
 	if err != nil {
 		return false, err
 	}
-	rows, err := q.Query(ctx, `SELECT change FROM config_versions WHERE owner_id=$1 AND changed_at >= $2`, repo.OwnerID, since)
+	rows, err := q.Query(ctx, `SELECT change, changed_at FROM config_versions WHERE owner_id=$1 AND changed_at >= $2`, repo.OwnerID, since)
 	if err != nil {
 		return false, err
 	}
+	missingReadAt := since.IsZero()
 	var changes []configChange
 	for rows.Next() {
 		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
+		var changedAt time.Time
+		if err := rows.Scan(&raw, &changedAt); err != nil {
 			rows.Close()
 			return false, err
 		}
@@ -243,6 +245,7 @@ func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *ci
 			rows.Close()
 			return false, err
 		}
+		change.changedAt = changedAt
 		changes = append(changes, change)
 	}
 	err = rows.Err()
@@ -251,7 +254,10 @@ func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *ci
 		return false, err
 	}
 	for _, change := range changes {
-		affects, err := p.configChangeAffectsJob(ctx, q, repo, pr, job, used, all, change)
+		if missingReadAt && environmentChangeBeforeJob(change, job.CreatedAt) {
+			continue
+		}
+		affects, err := p.configChangeAffectsJob(ctx, q, repo, pr, run, job, used, all, change)
 		if err != nil {
 			return false, err
 		}
@@ -279,12 +285,20 @@ type configChange struct {
 	ScopeKind string `json:"scope_kind"`
 	ScopeID   int64  `json:"scope_id"`
 	Name      string `json:"name"`
+	changedAt time.Time
 }
 
-func (p *Planner) configChangeAffectsJob(ctx context.Context, q store.Querier, repo *store.Repo, pr *plannedRun, job *cistore.Job, used map[string]struct{}, all bool, change configChange) (bool, error) {
+func environmentChangeBeforeJob(change configChange, created time.Time) bool {
+	if change.Op != "environment.upsert" && change.Op != "environment.delete" {
+		return false
+	}
+	return change.changedAt.Before(created)
+}
+
+func (p *Planner) configChangeAffectsJob(ctx context.Context, q store.Querier, repo *store.Repo, pr *plannedRun, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool, change configChange) (bool, error) {
 	switch change.Op {
 	case "variable.set", "variable.delete":
-		affects, err := p.varChangeAffects(ctx, q, repo, pr, job, used, all, change)
+		affects, err := p.varChangeAffects(ctx, q, repo, pr, run, job, used, all, change)
 		if err != nil || !affects {
 			return false, err
 		}
@@ -302,7 +316,7 @@ func (p *Planner) configChangeAffectsJob(ctx context.Context, q store.Querier, r
 	}
 }
 
-func (p *Planner) varChangeAffects(ctx context.Context, q store.Querier, repo *store.Repo, pr *plannedRun, job *cistore.Job, used map[string]struct{}, all bool, change configChange) (bool, error) {
+func (p *Planner) varChangeAffects(ctx context.Context, q store.Querier, repo *store.Repo, pr *plannedRun, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool, change configChange) (bool, error) {
 	if change.ScopeKind != "" && change.ScopeID != 0 {
 		return typedVarScopeAffects(ctx, q, repo, job.Spec.Environment, change)
 	}
@@ -322,7 +336,7 @@ func (p *Planner) varChangeAffects(ctx context.Context, q store.Querier, repo *s
 	if _, ok := used[change.Name]; !ok {
 		return false, nil
 	}
-	return varChoosesSecrets(pr, job.JobName, change.Name), nil
+	return varChoosesSecrets(pr, run, job, change.Name), nil
 }
 
 func typedVarScopeAffects(ctx context.Context, q store.Querier, repo *store.Repo, environment string, change configChange) (bool, error) {

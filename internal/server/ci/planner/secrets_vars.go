@@ -5,19 +5,20 @@ import (
 	"strings"
 
 	"github.com/hewenyu/kilnflow.dev/internal/expr"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-func varsUsedByJob(pr *plannedRun, jobID string) (map[string]struct{}, bool) {
-	if pr == nil || pr.Plan == nil || pr.Plan.Workflow == nil {
+func varsUsedByJob(pr *plannedRun, job *cistore.Job, run *cistore.Run) (map[string]struct{}, bool) {
+	if pr == nil || pr.Plan == nil || pr.Plan.Workflow == nil || job == nil {
 		return nil, true
 	}
 	w := pr.Plan.Workflow
-	j := w.Job(jobID)
+	j := w.Job(job.JobName)
 	if j == nil {
 		return nil, true
 	}
-	c := varCollector{names: map[string]struct{}{}}
+	c := varCollector{names: map[string]struct{}{}, ctx: repairContext(run, job, j)}
 	overridden := map[string]struct{}{}
 	j.Env.Each(func(k, _ string) { overridden[k] = struct{}{} })
 	w.Env.Each(func(k, v string) {
@@ -40,6 +41,23 @@ func varsUsedByJob(pr *plannedRun, jobID string) (map[string]struct{}, bool) {
 type varCollector struct {
 	names map[string]struct{}
 	all   bool
+	ctx   expr.Context
+}
+
+func repairContext(run *cistore.Run, job *cistore.Job, j *workflow.Job) expr.Context {
+	ctx := expr.Context{}
+	if run != nil {
+		ctx["github"] = run.GitHubCtx.Map()
+		if run.Inputs != nil {
+			ctx["inputs"] = run.Inputs
+		}
+	}
+	if j != nil && j.Strategy.Matrix != nil && job != nil {
+		ctx["matrix"] = expr.Strict{Name: "matrix", Fields: job.Matrix}
+	} else {
+		ctx["matrix"] = expr.Lenient{}
+	}
+	return ctx
 }
 
 func (c *varCollector) job(w *workflow.Workflow, j *workflow.Job) {
@@ -199,15 +217,15 @@ func (c *varCollector) cond(s string) {
 	c.add("${{ " + s + " }}")
 }
 
-func varChoosesSecrets(pr *plannedRun, jobID, name string) bool {
-	if pr == nil || pr.Plan == nil || pr.Plan.Workflow == nil {
+func varChoosesSecrets(pr *plannedRun, run *cistore.Run, job *cistore.Job, name string) bool {
+	if pr == nil || pr.Plan == nil || pr.Plan.Workflow == nil || job == nil {
 		return true
 	}
-	j := pr.Plan.Workflow.Job(jobID)
+	j := pr.Plan.Workflow.Job(job.JobName)
 	if j == nil {
 		return true
 	}
-	c := varCollector{names: map[string]struct{}{}}
+	c := varCollector{names: map[string]struct{}{}, ctx: repairContext(run, job, j)}
 	c.cond(j.If)
 	if j.Concurrency != nil {
 		c.cond(j.Concurrency.CancelInProgress)
@@ -243,7 +261,7 @@ func (c *varCollector) add(ss ...string) {
 		return
 	}
 	for _, s := range ss {
-		refs, err := expr.StringRefsLive(s)
+		refs, err := expr.StringRefsLiveContext(s, c.ctx)
 		if err != nil {
 			c.all = true
 			return

@@ -1151,6 +1151,10 @@ jobs:
 	job.Spec.SecretRefs = ""
 	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL, state='running', started_at=now() WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
 	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at) VALUES ($1,$2,$3,'tester/demo','v1.0.0', now())`, job.ID, run.ID, e.repo.ID)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'UNUSED', 'next')`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "UNUSED", "value": "next",
+	}))
 	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -1626,6 +1630,7 @@ func TestRepairRefusesEvaluatedShortCircuitVar(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.addEnvironment("prod", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'ENABLE', 'yes')`, e.repo.ID)
 	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
 		"op": "environment.upsert", "scope": testOwner, "name": "prod",
 	}))
@@ -1656,8 +1661,15 @@ jobs:
 `})
 	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
 	job := e.jobs(run.ID, 0)["publish"]
+	if job.Spec.Env["CHANNEL"] != "yes" {
+		t.Fatalf("展开 CHANNEL=%q", job.Spec.Env["CHANNEL"])
+	}
 	job.Spec.SecretRefs = ""
 	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL, state='running', started_at=now() WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`UPDATE variables SET value='no' WHERE scope_kind='repo' AND scope_id=$1 AND name='ENABLE'`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "ENABLE", "value": "no",
+	}))
 	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
 		t.Fatal("短路右侧真正读到的变量没有阻止写回")
 	}
@@ -1676,9 +1688,6 @@ func TestRepairRefusesMissingReadAtWhenVarsUsed(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('environment', $1, 'ENABLE', 'yes')`, envID)
-	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
-		"op": "environment.upsert", "scope": testOwner, "name": "prod",
-	}))
 	sha := e.commit(map[string]string{wf("env-vars.yml"): `on: push
 jobs:
   check:
@@ -1698,6 +1707,9 @@ jobs:
 	}
 	job.Spec.SecretRefs = ""
 	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "environment.upsert", "scope": testOwner, "name": "prod",
+	}))
 	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
 		t.Fatal("缺少读取时间且用到变量时，environment 创建记录没有阻止写回")
 	}
@@ -1951,4 +1963,98 @@ jobs:
 	if got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
 		t.Fatalf("条件变量的旧名单被改写：refs=%q", got.SecretRefs)
 	}
+}
+
+func TestRepairStageBIgnoresGitHubRefShortCircuit(t *testing.T) {
+	t.Parallel()
+	e, job := stageBChannelJob(t, `${{ github.ref || vars.CHANNEL }}`)
+	e.exec(`UPDATE variables SET value='next' WHERE scope_kind='repo' AND scope_id=$1 AND name='CHANNEL'`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "CHANNEL", "value": "next",
+	}))
+	for range 2 {
+		if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := e.jobs(job.RunID, 0)["publish"]
+	if got.State != "running" || got.Spec.Env["CHANNEL"] != "refs/tags/v1.0.0" || !slices.Equal(got.Spec.Secrets, []string{"SITE"}) || got.Spec.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("已保存的 ref 没有短路：state=%s channel=%q secrets=%v refs=%q", got.State, got.Spec.Env["CHANNEL"], got.Spec.Secrets, got.Spec.SecretRefs)
+	}
+}
+
+func TestRepairStageBRepairsUnchangedChannel(t *testing.T) {
+	t.Parallel()
+	repairStageBChannel(t, `${{ vars.CHANNEL }}`, "stable")
+}
+
+func TestRepairStageBRefusesChangedChannel(t *testing.T) {
+	t.Parallel()
+	e, job := stageBChannelJob(t, `${{ vars.CHANNEL }}`)
+	e.exec(`UPDATE variables SET value='next' WHERE scope_kind='repo' AND scope_id=$1 AND name='CHANNEL'`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "CHANNEL", "value": "next",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("CHANNEL 变化后仍写回了名单")
+	}
+	got := e.jobs(job.RunID, 0)["publish"]
+	if got.State != "running" || !workflow.SecretsNeedRepair(got.Spec) || got.Spec.Env["CHANNEL"] != "stable" {
+		t.Fatalf("变量变化后名单被改写：state=%s refs=%q env=%v", got.State, got.Spec.SecretRefs, got.Spec.Env)
+	}
+}
+
+func repairStageBChannel(t *testing.T, channel, want string) {
+	t.Helper()
+	e, job := stageBChannelJob(t, channel)
+	for range 2 {
+		if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := e.jobs(job.RunID, 0)["publish"]
+	if got.State != "running" || got.Spec.Env["CHANNEL"] != want || !slices.Equal(got.Spec.Secrets, []string{"SITE"}) || got.Spec.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("阶段 B 没有写回名单：state=%s channel=%q secrets=%v refs=%q", got.State, got.Spec.Env["CHANNEL"], got.Spec.Secrets, got.Spec.SecretRefs)
+	}
+}
+
+func stageBChannelJob(t *testing.T, channel string) (*testEnv, *cistore.Job) {
+	t.Helper()
+	e := newEnv(t)
+	e.addEnvironment("prod", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'CHANNEL', 'stable')`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "environment.upsert", "scope": testOwner, "name": "prod",
+	}))
+	sha := e.commit(map[string]string{wf("rel-channel.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: linux/arm64
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    environment: prod
+    env:
+      CHANNEL: ` + channel + `
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	job := e.jobs(run.ID, 0)["publish"]
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL, state='running', started_at=now() WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at) VALUES ($1,$2,$3,'tester/demo','v1.0.0', now())`, job.ID, run.ID, e.repo.ID)
+	return e, job
 }

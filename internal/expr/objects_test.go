@@ -124,6 +124,7 @@ func TestStringRefsLiveSkipsConstantShortCircuit(t *testing.T) {
 		{"常量数组下标跳过右侧", "${{ fromJSON('[\"stable\"]')[0] || vars.UNUSED }}", nil},
 		{"比较后的短路跳过未求值变量", "${{ ('stable' || vars.UNUSED) == 'stable' && 'stable' || vars.OTHER }}", nil},
 		{"大写上下文仍列出变量", "${{ VARS.FLAG }}", []string{"VARS.FLAG"}},
+		{"没有上下文时 github.ref 不能短路", "${{ github.ref || vars.CHANNEL }}", []string{"github.ref", "vars.CHANNEL"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -142,5 +143,53 @@ func TestStringRefsLiveSkipsConstantShortCircuit(t *testing.T) {
 	}
 	if !slices.Equal(refs, []string{"vars.UNUSED"}) {
 		t.Fatalf("StringRefs 仍应列出写在表达式里的引用：%q", refs)
+	}
+	got, err := StringRefsLiveContext("${{ github.ref || vars.CHANNEL }}", Context{
+		"github": map[string]any{"ref": "refs/tags/v1.0.0"},
+		"vars":   map[string]string{"CHANNEL": "stable"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"github.ref"}) {
+		t.Fatalf("已保存的 github.ref 没有短路：%q", got)
+	}
+	got, err = StringRefsLiveContext("${{ github.ref == 'refs/tags/v1.0.0' && 'stable' || vars.CHANNEL }}", Context{
+		"github": map[string]any{"ref": "refs/tags/v1.0.0"},
+		"vars":   map[string]string{"CHANNEL": "next"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"github.ref"}) {
+		t.Fatalf("已保存的比较结果没有短路：%q", got)
+	}
+	got, err = StringRefsLiveContext("${{ github.ref || vars.CHANNEL }}", Context{
+		"github": map[string]any{"ref": ""},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"github.ref", "vars.CHANNEL"}) {
+		t.Fatalf("空的 github.ref 仍应读取右侧：%q", got)
+	}
+	got, err = StringRefsLiveContext("${{ github[vars.FLAG] || vars.CHANNEL }}", Context{
+		"github": map[string]any{"ref": "refs/tags/v1.0.0"},
+		"vars":   map[string]string{"FLAG": "ref", "CHANNEL": "stable"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"vars.FLAG", "github", "vars.CHANNEL"}) {
+		t.Fatalf("动态下标不能把 github 对象当成已知值：%q", got)
+	}
+	got, err = StringRefsLiveContext("${{ matrix.os || vars.CHANNEL }}", Context{
+		"matrix": Strict{Name: "matrix", Fields: map[string]any{"os": "linux"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"matrix.os"}) {
+		t.Fatalf("已保存的 matrix 没有短路：%q", got)
 	}
 }
