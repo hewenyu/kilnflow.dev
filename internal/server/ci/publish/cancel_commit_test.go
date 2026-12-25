@@ -100,12 +100,21 @@ func TestCancelDuringCommitThenRestart(t *testing.T) {
 		t.Fatal("进入阶段 B 后不应再记录取消请求")
 	}
 
-	// 重启：清掉执行标记后重新执行，必须完成 GitHub Release 的正式发布并成功。
+	// 重启：即使源 tag 已删除，阶段 B 续做仍须跳过 checkTag、保留已提交的 npm 目标并完成 GitHub Release。
+	e.exec(`UPDATE release_targets SET detail=detail || '{"marker":"keep"}'::jsonb WHERE job_id=$1 AND state='committed'`, job)
+	git(e.t, e.dir, "tag", "-d", "v1.2.0")
 	if err := e.w.ResetClaims(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	e.publish()
 	e.wantJob(job, store.JobSucceeded, "")
+	var npmState, marker string
+	if err := e.db.QueryRow(t.Context(), `SELECT state, coalesce(detail->>'marker','') FROM release_targets WHERE job_id=$1 AND kind='npm'`, job).Scan(&npmState, &marker); err != nil {
+		t.Fatal(err)
+	}
+	if npmState != targetCommitted || marker != "keep" {
+		t.Fatalf("阶段 B 续做应保留已提交的目标：state=%s marker=%q", npmState, marker)
+	}
 	if rel := e.oneRelease(srcRepo); rel.Draft {
 		t.Fatalf("重启续做后应正式发布 GitHub Release：%+v", rel)
 	}

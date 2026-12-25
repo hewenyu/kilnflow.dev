@@ -348,3 +348,22 @@ func TestCloseIssueErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateBranchAndMergeForbiddenIsAuthError(t *testing.T) {
+	t.Parallel()
+	fake := fakegithub.New("alice")
+	t.Cleanup(fake.Close)
+	repo := &fakegithub.Repo{ID: 1, Owner: "alice", Name: "demo", Dir: t.TempDir(), Private: true}
+	fake.AddRepo(repo)
+	fake.SetPull(repo, fakegithub.Pull{Number: 1, HeadRef: "feat", HeadSHA: "aaaa", BaseRef: "main"})
+	fake.SetFault("PUT /repos/alice/demo/pulls/1/update-branch", fakegithub.Fault{Status: http.StatusForbidden})
+	client := &gh.Client{AppID: fake.AppID, Key: testKey(), APIURL: fake.URL, UploadURL: fake.URL}
+	f := GitHub(client, fake.InstallationID, repo.FullName())
+	if err := f.UpdateBranch(t.Context(), 1, "aaaa"); !IsRejected(err) || !IsAuthError(err) {
+		t.Fatalf("UpdateBranch 403 应同时为 RejectedError 和 AuthError：%v", err)
+	}
+	fake.SetFault("PUT /repos/alice/demo/pulls/1/merge", fakegithub.Fault{Status: http.StatusForbidden})
+	if _, err := f.Merge(t.Context(), 1, "squash", "aaaa"); !IsRejected(err) || !IsAuthError(err) {
+		t.Fatalf("Merge 403 应同时为 RejectedError 和 AuthError：%v", err)
+	}
+}

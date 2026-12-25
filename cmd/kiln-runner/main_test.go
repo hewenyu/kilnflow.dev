@@ -132,10 +132,17 @@ func TestGCWhileServiceRunning(t *testing.T) {
 	if err != nil || running {
 		t.Fatalf("TryLockDataDir = %v %v", running, err)
 	}
-	code, stdout, stderr := runCmd("gc")
+	var out, errOut strings.Builder
+	called := false
+	a := &app{stdout: &out, stderr: &errOut, runGC: func(ctx context.Context, c *runner.Config, opts runner.GCOptions, log *slog.Logger) *runner.GCReport {
+		called = true
+		return runner.GC(ctx, c, opts, log)
+	}}
+	code := a.exitCode(a.execute(t.Context(), []string{"gc"}))
+	stdout, stderr := out.String(), errOut.String()
 	unlock()
-	if code != exitOK || !strings.Contains(stdout, "服务正在运行") {
-		t.Errorf("退出码 = %d，stdout = %q，stderr = %q", code, stdout, stderr)
+	if code != exitOK || called || !strings.Contains(stdout, "服务正在运行") {
+		t.Errorf("退出码 = %d，called = %v，stdout = %q，stderr = %q", code, called, stdout, stderr)
 	}
 
 	if code, _, stderr := runCmd("gc"); code != exitOK {

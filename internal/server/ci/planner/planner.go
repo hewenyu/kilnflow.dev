@@ -246,18 +246,28 @@ func (p *Planner) PlanEvent(ctx context.Context, ev *Request) ([]int64, error) {
 // planWorkflows 规划 workflow 目录中被事件触发的 workflow（ev.Workflow 非空时只规划这一个），返回新建的 run ID。
 func (p *Planner) planWorkflows(ctx context.Context, inst *gh.Inst, ev *Request, tree *gh.Tree) ([]int64, error) {
 	files := workflowFiles(tree)
+	targetWF := ev.Workflow
+	if targetWF != "" && !strings.HasSuffix(targetWF, ".yml") && !strings.HasSuffix(targetWF, ".yaml") {
+		if _, ok := files[targetWF+".yml"]; ok {
+			targetWF += ".yml"
+		} else if _, ok := files[targetWF+".yaml"]; ok {
+			targetWF += ".yaml"
+		} else {
+			targetWF += ".yml"
+		}
+	}
 	names := make([]string, 0, len(files))
 	for n := range files {
-		if ev.Workflow != "" && n != ev.Workflow {
+		if targetWF != "" && n != targetWF {
 			continue
 		}
 		names = append(names, n)
 	}
 	slices.Sort(names)
-	if ev.Workflow != "" && len(names) == 0 {
+	if targetWF != "" && len(names) == 0 {
 		return nil, &DispatchError{
-			Field: "workflow", Code: DispatchWorkflowMissing, Subject: ev.Workflow, SHA: ev.SHA,
-			Err: fmt.Errorf("%s 中没有 %s/%s", shorten.Hash(ev.SHA), workflow.Dir, ev.Workflow),
+			Field: "workflow", Code: DispatchWorkflowMissing, Subject: targetWF, SHA: ev.SHA,
+			Err: fmt.Errorf("%s 中没有 %s/%s", shorten.Hash(ev.SHA), workflow.Dir, targetWF),
 		}
 	}
 	if len(names) > 0 {
@@ -461,10 +471,13 @@ func (p *Planner) insertJobs(ctx context.Context, tx pgx.Tx, runID int64, rerun 
 		case j.FailReason != "":
 			state, reason = store.JobFailed, j.FailReason
 		}
-		var reusedFrom *int64
-		var resultManifest *string
-		var cachedFrom *int64
-		var actionKey *string
+		var (
+			reusedFrom     *int64
+			resultManifest *string
+			cachedFrom     *int64
+			actionKey      *string
+			cancelReason   *string
+		)
 		force := false
 		if opt != nil {
 			if prev, ok := opt.reuse[j.Key]; ok {
@@ -474,6 +487,7 @@ func (p *Planner) insertJobs(ctx context.Context, tx pgx.Tx, runID int64, rerun 
 				}
 				state, reason = prev.State, fmt.Sprintf(format, prev.ID)
 				reusedFrom, resultManifest, cachedFrom, actionKey = &prev.ID, prev.ResultManifest, prev.CachedFrom, prev.ActionKey
+				cancelReason = prev.CancelReason
 			} else if opt.force[j.Key] {
 				force = true
 			}
@@ -492,12 +506,12 @@ func (p *Planner) insertJobs(ctx context.Context, tx pgx.Tx, runID int64, rerun 
 		}
 		var id int64
 		err := tx.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, rerun, job_key, job_name, display_name, matrix, spec, platform, executor_kind,
-			input_digest, environment, state, reason, priority, effects, force_execute, reused_from_job_id, result_manifest, cached_from_job_id,
+			input_digest, environment, state, reason, cancel_reason, priority, effects, force_execute, reused_from_job_id, result_manifest, cached_from_job_id,
 			action_key, keep_on_failure, finished_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,nullif($14,''),$15,$16,$17,$18,$19,$20,$21,$22,
-			CASE WHEN $23 THEN now() END) RETURNING id`,
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,nullif($14,''),$15,$16,$17,$18,$19,$20,$21,$22,$23,
+			CASE WHEN $24 THEN now() END) RETURNING id`,
 			j.Kind, runID, rerun, j.Key, j.JobID, j.DisplayName, matrix, store.MustJSON(j.Spec), j.Spec.Platform, j.Spec.Executor,
-			inputDigest, env, state, reason, priority, j.Spec.Effects, force, reusedFrom, resultManifest, cachedFrom,
+			inputDigest, env, state, reason, cancelReason, priority, j.Spec.Effects, force, reusedFrom, resultManifest, cachedFrom,
 			actionKey, opt != nil && opt.keepOnFailure, state.Terminal()).Scan(&id)
 		if err != nil {
 			return fmt.Errorf("插入 job %s：%w", j.Key, err)

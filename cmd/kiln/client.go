@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1/apiv1connect"
+	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 )
 
 // 请求超时：日志等接口可能返回较多数据，留足时间；登录只验证 token。
@@ -130,49 +130,8 @@ func authed(token string) connect.UnaryInterceptorFunc {
 }
 
 func newClient(c cliConfig, timeout time.Duration) apiv1connect.AdminServiceClient {
-	hc := &http.Client{Timeout: timeout, CheckRedirect: safeRedirect}
+	hc := &http.Client{Timeout: timeout, CheckRedirect: gh.SafeRedirect}
 	return apiv1connect.NewAdminServiceClient(hc, c.Server, connect.WithInterceptors(authed(c.Token)))
-}
-
-// maxRedirects 是允许的最大重定向次数（与 net/http 的默认值一致）。
-const maxRedirects = 10
-
-// safeRedirect 是 CLI 的重定向策略：admin token 只发给配置的 Server。拒绝 https 降级到 http（任何一跳是 https
-// 都不允许后续变回 http）、限制重定向次数，跨 origin（协议 + 主机 + 有效端口）时去掉 Authorization。
-func safeRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) == 0 {
-		return nil
-	}
-	if len(via) >= maxRedirects {
-		return fmt.Errorf("重定向次数超过 %d 次", maxRedirects)
-	}
-	if req.URL.Scheme != "https" {
-		for _, v := range via {
-			if v.URL.Scheme == "https" {
-				return errors.New("拒绝从 https 重定向到 http（admin token 会以明文传输）")
-			}
-		}
-	}
-	if !sameOrigin(via[0].URL, req.URL) {
-		req.Header.Del("Authorization")
-	}
-	return nil
-}
-
-// sameOrigin 判断两个地址的协议、主机名和有效端口是否相同（省略端口时按协议补默认端口）。
-func sameOrigin(a, b *url.URL) bool {
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) && portOf(a) == portOf(b)
-}
-
-// portOf 返回地址的有效端口：显式端口，或协议对应的默认端口（https 443、http 80）。
-func portOf(u *url.URL) string {
-	if p := u.Port(); p != "" {
-		return p
-	}
-	if strings.EqualFold(u.Scheme, "https") {
-		return "443"
-	}
-	return "80"
 }
 
 // client 按保存的配置创建 AdminService 客户端，并记下 Server 地址。

@@ -98,12 +98,6 @@ func TestRerunModes(t *testing.T) {
 			name: "重跑失败的 job：它及下游重新规划", mode: store.RerunJob, job: "b",
 			want: map[string]string{"a": reused, "b": pending, "c": waiting, "d": reused},
 		},
-		{
-			name: "重跑叶子 job", mode: store.RerunJob, job: "c",
-			// c 的上游 b 沿用失败的结果，c 随即被跳过
-			want:  map[string]string{"a": reused, "b": reused, "c": "skipped", "d": reused},
-			ended: true,
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -263,6 +257,51 @@ func TestRerunRejected(t *testing.T) {
 	}
 	if r := e.run(runID); r.CurrentRerun != 1 {
 		t.Fatalf("被拒绝的重跑不应改变 run：current_rerun=%d", r.CurrentRerun)
+	}
+}
+
+func TestRerunJobBlocksSkippedDownstreamAndPreservesCancelReason(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	runID, prev := chainRun(e)
+	if _, err := e.p.Rerun(e.ctx, RerunRequest{RunID: runID, Mode: store.RerunJob, JobID: prev["c"].ID}); err == nil || !strings.Contains(err.Error(), "前置任务") {
+		t.Fatalf("重跑 skipped 下游应报错：%v", err)
+	}
+
+	e2 := newEnv(t)
+	sha := e2.commit(map[string]string{wf("m.yml"): `
+on: push
+jobs:
+  m:
+    runs-on: linux/arm64
+    strategy:
+      matrix: { v: [1, 2] }
+    steps: [{ run: ok }]
+`})
+	mRun := e2.planOne(e2.pushReq("refs/heads/main", sha)).ID
+	mJobs := e2.jobs(mRun, 0)
+	var failedID int64
+	for k, j := range mJobs {
+		if strings.Contains(k, "1") {
+			failedID = j.ID
+			e2.exec(`UPDATE jobs SET state='failed' WHERE id=$1`, j.ID)
+		} else {
+			e2.exec(`UPDATE jobs SET state='cancelled', cancel_reason='fail_fast' WHERE id=$1`, j.ID)
+		}
+	}
+	e2.exec(`UPDATE runs SET state='failed', finished_at=now() WHERE id=$1`, mRun)
+	r2, err := e2.p.Rerun(e2.ctx, RerunRequest{RunID: mRun, Mode: store.RerunJob, JobID: failedID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	for _, j := range e2.jobs(mRun, r2) {
+		if j.State == store.JobCancelled && j.CancelReason != nil {
+			reasons = append(reasons, *j.CancelReason)
+		}
+	}
+	if !slices.Contains(reasons, "fail_fast") {
+		t.Fatalf("沿用 fail_fast 取消的兄弟变体应保留 cancel_reason，实际：%v", reasons)
 	}
 }
 

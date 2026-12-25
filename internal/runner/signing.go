@@ -401,7 +401,6 @@ func cleanStaleKeychains(ctx context.Context, workRoot string, log *slog.Logger)
 	if !signingSupported() {
 		return
 	}
-	stale, _ := filepath.Glob(filepath.Join(workRoot, "*", signingDirName, keychainName))
 	root := canonicalPath(workRoot) + string(filepath.Separator)
 	u, err := user.Current()
 	if err != nil {
@@ -417,15 +416,68 @@ func cleanStaleKeychains(ctx context.Context, workRoot string, log *slog.Logger)
 	if err != nil {
 		log.Warn("从 Runner 用户的搜索列表中移除残留的临时 keychain", "err", err)
 	}
-	for _, kc := range stale {
-		if _, err := us.security(ctx, "delete-keychain", kc); err != nil {
-			log.Warn("删除残留的临时 keychain", "keychain", kc, "err", err)
+	dirs, _ := filepath.Glob(filepath.Join(workRoot, "*", signingDirName))
+	for _, dir := range dirs {
+		kc := filepath.Join(dir, keychainName)
+		if fileExists(kc) {
+			if _, err := us.security(ctx, "delete-keychain", kc); err != nil {
+				log.Warn("删除残留的临时 keychain", "keychain", kc, "err", err)
+			}
+			log.Info("已删除残留的临时 keychain（Runner 在 job 执行中被强行结束时留下的）", "keychain", kc)
 		}
-		if err := os.RemoveAll(filepath.Dir(kc)); err != nil {
-			log.Warn("删除残留的临时 keychain", "dir", filepath.Dir(kc), "err", err)
+		cleanProfileManifest(dir, profileDirsForHome(u.HomeDir), log)
+		if err := os.RemoveAll(dir); err != nil {
+			log.Warn("删除残留的临时 keychain", "dir", dir, "err", err)
 		}
-		log.Info("已删除残留的临时 keychain（Runner 在 job 执行中被强行结束时留下的）", "keychain", kc)
 	}
+}
+
+const profileManifestName = "profiles.json"
+
+func profileDirsForHome(home string) []string {
+	if home == "" {
+		return nil
+	}
+	return userProfileDirs(home)
+}
+
+func recordProfileManifest(dir string, paths []string) error {
+	b, err := json.Marshal(paths)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, profileManifestName), b, 0o600)
+}
+
+func cleanProfileManifest(dir string, allowedDirs []string, log *slog.Logger) {
+	b, err := os.ReadFile(filepath.Join(dir, profileManifestName))
+	if err != nil {
+		return
+	}
+	var paths []string
+	if err := json.Unmarshal(b, &paths); err != nil {
+		log.Warn("解析残留 provisioning profile 清单失败", "dir", dir, "err", err)
+		return
+	}
+	for _, p := range paths {
+		if !inAllowedProfileDir(p, allowedDirs) {
+			continue
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Warn("删除残留 provisioning profile", "path", p, "err", err)
+		}
+	}
+}
+
+func inAllowedProfileDir(p string, dirs []string) bool {
+	cp := filepath.Clean(p)
+	for _, d := range dirs {
+		cd := filepath.Clean(d) + string(filepath.Separator)
+		if strings.HasPrefix(cp, cd) && filepath.Dir(cp) == filepath.Clean(d) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseSearchList 解析 security list-keychains 的输出（每行一个带引号的路径）。
@@ -601,6 +653,9 @@ func (k *keychain) installProfile(ctx context.Context, n int, b64 string, profil
 			return "", infra(classPrepare, err)
 		}
 		k.profiles = append(k.profiles, dst)
+		if err := recordProfileManifest(k.dir, k.profiles); err != nil {
+			k.log.Printf("警告：记录 provisioning profile 清单失败：%v", err)
+		}
 	}
 	k.log.Printf("已安装 provisioning profile %d：%s（UUID %s，团队 %s，到期 %s）", n, field("Name", "raw"), uuid,
 		field("TeamIdentifier.0", "raw"), field("ExpirationDate", "raw"))

@@ -165,6 +165,21 @@ func TestDispatchErrors(t *testing.T) {
 	}
 }
 
+func TestDispatchResolvesYAMLWithoutSuffix(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.commit(map[string]string{
+		wf("alt.yaml"): dispatchWorkflow,
+	})
+	id, err := e.p.Dispatch(e.ctx, &DispatchRequest{Repo: "tester/demo", Workflow: "alt", Ref: "main", Source: SourceCLI})
+	if err != nil || id == 0 {
+		t.Fatalf("省略后缀触发 .yaml 应成功：id=%d err=%v", id, err)
+	}
+	if r := e.run(id); r.Workflow != "alt.yaml" {
+		t.Fatalf("workflow = %q，期望 alt.yaml", r.Workflow)
+	}
+}
+
 // TestDispatchWorkflows：列出 ref 下的 workflow 及能否手动触发（按文件名排序），不建 run。
 func TestDispatchWorkflows(t *testing.T) {
 	t.Parallel()

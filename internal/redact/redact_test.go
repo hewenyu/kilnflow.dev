@@ -113,9 +113,19 @@ func TestURLAndURLSecrets(t *testing.T) {
 	secrets := redact.URLSecrets(
 		"https://deploy:pass%3Aword@mirror.example.com/node",
 		"https://only-token@mirror.example.com/npm",
+		"https://ghp_secret123:@mirror.example.com/pkg",
+		"https://ghp_dummy:x-oauth-basic@github.com/o/r",
+		"deploy:s3cr3t@mirror.example.com/node",
 		"https://user:bad%zzsecret@mirror.example.com/broken",
 	)
-	for _, want := range []string{"pass:word", "pass%3Aword", "deploy:pass:word", "only-token", "only-token:", "bad%zzsecret"} {
+	for _, want := range []string{
+		"pass:word", "pass%3Aword", "deploy:pass:word",
+		"only-token", "only-token:",
+		"ghp_secret123", "ghp_secret123:",
+		"ghp_dummy", "ghp_dummy:x-oauth-basic",
+		"s3cr3t", "deploy:s3cr3t",
+		"bad%zzsecret",
+	} {
 		if !slices.Contains(secrets, want) {
 			t.Errorf("URLSecrets = %v，缺少 %q", secrets, want)
 		}
