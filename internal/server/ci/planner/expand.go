@@ -63,7 +63,7 @@ func (d *planDiags) warnf(format string, args ...any) {
 // expandRun 展开 workflow：求值、矩阵、校验 environment、计算输入摘要、解析 runtime。
 // 也用于重跑时按当前配置重新规划（PLAN #6.6）。
 func (p *Planner) expandRun(ctx context.Context, in *expandInput, pr *plannedRun) error {
-	if err := p.db.QueryRow(ctx, `SELECT now()`).Scan(&pr.VarsReadAt); err != nil {
+	if err := p.db.QueryRow(ctx, `SELECT now(), pg_current_snapshot()::text`).Scan(&pr.VarsReadAt, &pr.VarsReadSnapshot); err != nil {
 		return err
 	}
 	if in.Tree.Truncated {
@@ -150,54 +150,6 @@ func (p *Planner) planContext(ctx context.Context, in *expandInput, ct int64, lo
 			return err
 		},
 	}
-}
-
-func (p *Planner) expandSavedJob(ctx context.Context, run *cistore.Run, pr *plannedRun, job *cistore.Job) (*workflow.PlannedJob, error) {
-	if pr == nil || pr.Plan == nil || pr.Plan.Workflow == nil {
-		return nil, nil
-	}
-	repo, err := store.GetRepo(ctx, p.db, run.RepoID)
-	if err != nil {
-		return nil, err
-	}
-	inst := p.gh.Inst(repo.InstallationID)
-	tree, err := p.tree(ctx, inst, repo, run.SHA)
-	if err != nil {
-		return nil, err
-	}
-	if tree.Truncated {
-		return nil, nil
-	}
-	ct := pr.CommitTime
-	if ct == 0 {
-		ct, err = p.commitTime(ctx, inst, repo, run.GitHubCtx.SHA)
-		if err != nil {
-			return nil, fmt.Errorf("读取 commit：%w", err)
-		}
-	}
-	in := &expandInput{
-		Inst: inst, Repo: repo, Tree: tree, Workflow: pr.Plan.Workflow, GitHub: run.GitHubCtx, Inputs: run.Inputs, SenderIsBot: run.SenderIsBot,
-		TrustedAutoTag: isTrustedAutoTag(run.Source, run.Event, run.Ref),
-	}
-	lock, lockErr, err := p.runtimeLock(ctx, in)
-	if err != nil {
-		return nil, err
-	}
-	envs := &envLookup{db: p.db, repoID: repo.ID, cache: map[string]*store.Environment{}}
-	var varsErr error
-	plan := workflow.ExpandJob(pr.Plan.Workflow, p.planContext(ctx, in, ct, lock, lockErr, envs, &varsErr), job.JobName)
-	if varsErr != nil {
-		return nil, varsErr
-	}
-	if plan.Diags.HasErrors() {
-		return nil, fmt.Errorf("重新展开 job %s：%s", job.JobKey, plan.Diags.Errors().Error())
-	}
-	for _, planned := range plan.Jobs {
-		if planned.Key == job.JobKey && planned.Spec != nil {
-			return planned, nil
-		}
-	}
-	return nil, fmt.Errorf("重新展开后没有 job %s", job.JobKey)
 }
 
 // runtimeLock 读取仓库中的 runtime lockfile。lockfile 不存在时返回 nil；

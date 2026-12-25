@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,8 +14,17 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
+
+type repairWorkflow struct {
+	in      *expandInput
+	wf      *workflow.Workflow
+	ct      int64
+	lock    *toolchain.Lock
+	lockErr error
+}
 
 // RepairOpenSecrets 重新收集尚未结束的旧 Spec 的必需 secret。旧名单和变量文本撞名时，最终字符串分不出引用。
 func (p *Planner) RepairOpenSecrets(ctx context.Context) error {
@@ -45,7 +55,7 @@ func (p *Planner) RepairOpenSecrets(ctx context.Context) error {
 		return err
 	}
 	ids = p.orderRepairIDs(ids)
-	cache := map[int64]*plannedRun{}
+	cache := map[int64]*repairWorkflow{}
 	var errs []error
 	fullNext := p.hasSlowRepair(ids)
 	for i, id := range ids {
@@ -82,10 +92,83 @@ func (p *Planner) RepairOpenSecrets(ctx context.Context) error {
 
 // RepairJobSecrets 按这个 job 的 workflow 重新收集必需 secret。已经标记为生效引用的 Spec 不动。
 func (p *Planner) RepairJobSecrets(ctx context.Context, jobID int64) error {
-	return p.repairJobSecrets(ctx, jobID, map[int64]*plannedRun{})
+	return p.repairJobSecrets(ctx, jobID, map[int64]*repairWorkflow{})
 }
 
-func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[int64]*plannedRun) error {
+func (p *Planner) loadRepairWorkflow(ctx context.Context, run *cistore.Run) (*repairWorkflow, error) {
+	repo, err := store.GetRepo(ctx, p.db, run.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	inst := p.gh.Inst(repo.InstallationID)
+	tree, err := p.tree(ctx, inst, repo, run.SHA)
+	if err != nil {
+		return nil, err
+	}
+	if tree.Truncated {
+		return nil, fmt.Errorf("重新规划 run %d：仓库的 git tree 过大（GitHub 返回 truncated），v0 暂不支持", run.ID)
+	}
+	blobSHA, ok := workflowFiles(tree)[run.Workflow]
+	if !ok {
+		return nil, fmt.Errorf("commit %s 中已经没有 %s", run.SHA, run.Workflow)
+	}
+	data, err := p.blob(ctx, inst, repo, blobSHA)
+	if err != nil {
+		return nil, err
+	}
+	wf, diags := workflow.Parse(run.Workflow, data)
+	if diags.HasErrors() {
+		return nil, fmt.Errorf("重新规划 run %d：%s", run.ID, diags.Errors().Error())
+	}
+	ct, err := p.commitTime(ctx, inst, repo, run.GitHubCtx.SHA)
+	if err != nil {
+		return nil, fmt.Errorf("读取 commit：%w", err)
+	}
+	in := &expandInput{
+		Inst: inst, Repo: repo, Tree: tree, Workflow: wf, GitHub: run.GitHubCtx, Inputs: run.Inputs, SenderIsBot: run.SenderIsBot,
+		TrustedAutoTag: isTrustedAutoTag(run.Source, run.Event, run.Ref),
+	}
+	lock, lockErr, err := p.runtimeLock(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	return &repairWorkflow{in: in, wf: wf, ct: ct, lock: lock, lockErr: lockErr}, nil
+}
+
+func (p *Planner) expandRepairJob(ctx context.Context, rw *repairWorkflow, job *cistore.Job) (*workflow.PlannedJob, workflow.VarUsage, []string, error) {
+	envs := &envLookup{db: p.db, repoID: rw.in.Repo.ID, cache: map[string]*store.Environment{}}
+	var varsErr error
+	pc := p.planContext(ctx, rw.in, rw.ct, rw.lock, rw.lockErr, envs, &varsErr)
+	plan, fresh, usage := workflow.ExpandJobVariant(rw.wf, pc, job.JobName, job.JobKey)
+	if varsErr != nil {
+		return nil, usage, nil, varsErr
+	}
+	if plan.Diags.HasErrors() {
+		return nil, usage, nil, fmt.Errorf("重新展开 job %s：%s", job.JobKey, plan.Diags.Errors().Error())
+	}
+	if fresh == nil || fresh.Spec == nil {
+		return nil, usage, nil, fmt.Errorf("重新规划后没有 job %s", job.JobKey)
+	}
+	var d planDiags
+	ok, err := p.checkJobEnvironment(ctx, rw.in, envs, fresh, &d)
+	if err != nil {
+		return nil, usage, nil, err
+	}
+	if !ok || len(d.errs) > 0 {
+		return nil, usage, nil, fmt.Errorf("重新展开 job %s：%s", job.JobKey, strings.Join(dedupStrings(d.errs), "\n"))
+	}
+	guaranteed := workflow.GuaranteedSecrets(rw.wf, pc, job.JobName, job.Matrix)
+	return fresh, usage, guaranteed, nil
+}
+
+func jobCanRepairSecrets(job *cistore.Job) bool {
+	if !workflow.SecretsNeedRepair(job.Spec) || job.State.Terminal() {
+		return false
+	}
+	return job.State != store.JobRunning || job.Kind == workflow.JobKindPublish
+}
+
+func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[int64]*repairWorkflow) error {
 	if p.gh == nil {
 		return errNoGitHubApp
 	}
@@ -93,79 +176,42 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 	if err != nil {
 		return err
 	}
-	if !workflow.SecretsNeedRepair(job.Spec) || (job.State == store.JobRunning && job.Kind != workflow.JobKindPublish) {
+	if !jobCanRepairSecrets(job) {
 		return nil
 	}
 	run, err := cistore.GetRun(ctx, p.db, job.RunID, false)
 	if err != nil {
 		return err
 	}
-	pr, ok := cache[job.RunID]
+	rw, ok := cache[job.RunID]
 	if !ok {
-		pr, err = p.replan(ctx, run)
+		rw, err = p.loadRepairWorkflow(ctx, run)
 		if err != nil {
 			return err
 		}
-		cache[job.RunID] = pr
+		cache[job.RunID] = rw
 	}
-	var fresh *workflow.PlannedJob
-	for _, planned := range pr.Jobs {
-		if planned.Key == job.JobKey && planned.Spec != nil {
-			fresh = planned
-			break
-		}
+	fresh, usage, guaranteed, err := p.expandRepairJob(ctx, rw, job)
+	if err != nil {
+		return err
 	}
-	if fresh == nil {
-		fresh, err = p.expandSavedJob(ctx, run, pr, job)
-		if err != nil {
-			return err
-		}
-	}
-	if fresh == nil {
-		if pr.ConfigError != "" {
-			return fmt.Errorf("重新规划 run %d：%s", job.RunID, pr.ConfigError)
-		}
-		return fmt.Errorf("重新规划后没有 job %s", job.JobKey)
-	}
-	if pr.ConfigError != "" {
-		ok, err := p.repairJobConfigOK(ctx, run, pr, fresh)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("重新规划 run %d：%s", job.RunID, pr.ConfigError)
-		}
-	}
-	used, all := varsUsedByJob(pr, job, run)
-	if err := p.refuseChangedVars(ctx, p.db, run, pr, job, used, all); err != nil {
+	cand := workflow.ReferencedSecrets(job.Spec)
+	kept := workflow.ReferencedSecrets(workflow.Spec{
+		Secrets: fresh.Spec.Secrets, Env: job.Spec.Env, Steps: job.Spec.Steps, Signing: job.Spec.Signing, Release: job.Spec.Release,
+	})
+	unambiguous := slices.Equal(guaranteed, cand) && slices.Equal(kept, cand)
+	if err := p.refuseChangedVars(ctx, p.db, run, job, usage, unambiguous); err != nil {
 		return err
 	}
 	if !sameSecretDef(job.Spec, *fresh.Spec) {
 		return fmt.Errorf("重新规划后 job %s 的定义与已保存的不一致，不写回 secret 名单", job.JobKey)
 	}
-	kept := workflow.ReferencedSecrets(workflow.Spec{
-		Secrets: fresh.Spec.Secrets, Env: job.Spec.Env, Steps: job.Spec.Steps, Signing: job.Spec.Signing, Release: job.Spec.Release,
-	})
 	job.Spec.Secrets = kept
 	job.Spec.SecretRefs = workflow.SecretRefsEffective
-	return p.writeRepairedSecrets(ctx, run, pr, job, used, all)
+	return p.writeRepairedSecrets(ctx, run, job, usage, unambiguous)
 }
 
-func (p *Planner) repairJobConfigOK(ctx context.Context, run *cistore.Run, pr *plannedRun, fresh *workflow.PlannedJob) (bool, error) {
-	if pr.Plan == nil || pr.Plan.Workflow == nil {
-		return false, nil
-	}
-	repo, err := store.GetRepo(ctx, p.db, run.RepoID)
-	if err != nil {
-		return false, err
-	}
-	in := &expandInput{Repo: repo, Workflow: pr.Plan.Workflow, GitHub: run.GitHubCtx}
-	envs := &envLookup{db: p.db, repoID: repo.ID, cache: map[string]*store.Environment{}}
-	var d planDiags
-	return p.checkJobEnvironment(ctx, in, envs, fresh, &d)
-}
-
-func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, pr *plannedRun, job *cistore.Job, used map[string]struct{}, all bool) error {
+func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, job *cistore.Job, usage workflow.VarUsage, unambiguous bool) error {
 	return p.db.Tx(ctx, func(tx pgx.Tx) error {
 		if p.engine != nil {
 			if err := p.engine.LockActionKeyRefresh(ctx, tx, run.ID); err != nil {
@@ -188,10 +234,10 @@ func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, pr
 		if locked == nil {
 			return fmt.Errorf("run %d 中没有 job %d", run.ID, job.ID)
 		}
-		if !workflow.SecretsNeedRepair(locked.Spec) || (locked.State == store.JobRunning && locked.Kind != workflow.JobKindPublish) {
+		if !jobCanRepairSecrets(locked) {
 			return nil
 		}
-		if err := p.refuseChangedVars(ctx, tx, run, pr, locked, used, all); err != nil {
+		if err := p.refuseChangedVars(ctx, tx, run, locked, usage, unambiguous); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec)); err != nil {
@@ -204,8 +250,8 @@ func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, pr
 	})
 }
 
-func (p *Planner) refuseChangedVars(ctx context.Context, q store.Querier, run *cistore.Run, pr *plannedRun, job *cistore.Job, used map[string]struct{}, all bool) error {
-	changed, err := p.varsChangedSince(ctx, q, run, pr, job, used, all)
+func (p *Planner) refuseChangedVars(ctx context.Context, q store.Querier, run *cistore.Run, job *cistore.Job, usage workflow.VarUsage, unambiguous bool) error {
+	changed, err := p.varsChangedSince(ctx, q, run, job, usage, unambiguous)
 	if err != nil {
 		return err
 	}
@@ -215,19 +261,24 @@ func (p *Planner) refuseChangedVars(ctx context.Context, q store.Querier, run *c
 	return nil
 }
 
-func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *cistore.Run, pr *plannedRun, job *cistore.Job, used map[string]struct{}, all bool) (bool, error) {
-	if !all && len(used) == 0 {
+func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *cistore.Run, job *cistore.Job, usage workflow.VarUsage, unambiguous bool) (bool, error) {
+	if usage.Empty() {
 		return false, nil
 	}
 	repo, err := store.GetRepo(ctx, q, run.RepoID)
 	if err != nil {
 		return false, err
 	}
-	since, err := varsReadBound(ctx, q, job)
+	since, snapshot, err := varsReadWatermark(ctx, q, job)
 	if err != nil {
 		return false, err
 	}
-	rows, err := q.Query(ctx, `SELECT change, changed_at FROM config_versions WHERE owner_id=$1 AND changed_at >= $2`, repo.OwnerID, since)
+	var rows pgx.Rows
+	if !since.IsZero() && snapshot != "" {
+		rows, err = q.Query(ctx, `SELECT change, changed_at FROM config_versions WHERE owner_id=$1 AND (changed_at >= $2 OR NOT pg_visible_in_snapshot(changed_xid, $3::pg_snapshot))`, repo.OwnerID, since, snapshot)
+	} else {
+		rows, err = q.Query(ctx, `SELECT change, changed_at FROM config_versions WHERE owner_id=$1 AND changed_at >= $2`, repo.OwnerID, since)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -254,10 +305,10 @@ func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *ci
 		return false, err
 	}
 	for _, change := range changes {
-		if missingReadAt && environmentChangeBeforeJob(change, job.CreatedAt) {
+		if missingReadAt && configChangeBeforeJob(change, job.CreatedAt, unambiguous) {
 			continue
 		}
-		affects, err := p.configChangeAffectsJob(ctx, q, repo, pr, run, job, used, all, change)
+		affects, err := p.configChangeAffectsJob(ctx, q, repo, job, usage, change)
 		if err != nil {
 			return false, err
 		}
@@ -268,15 +319,20 @@ func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *ci
 	return false, nil
 }
 
-func varsReadBound(ctx context.Context, q store.Querier, job *cistore.Job) (time.Time, error) {
+func varsReadWatermark(ctx context.Context, q store.Querier, job *cistore.Job) (time.Time, string, error) {
 	var readAt *time.Time
-	if err := q.QueryRow(ctx, `SELECT vars_read_at FROM jobs WHERE id=$1`, job.ID).Scan(&readAt); err != nil {
-		return time.Time{}, err
+	var snap *string
+	if err := q.QueryRow(ctx, `SELECT vars_read_at, vars_read_snapshot::text FROM jobs WHERE id=$1`, job.ID).Scan(&readAt, &snap); err != nil {
+		return time.Time{}, "", err
 	}
-	if readAt != nil {
-		return *readAt, nil
+	if readAt == nil {
+		return time.Time{}, "", nil
 	}
-	return time.Time{}, nil
+	var snapshot string
+	if snap != nil {
+		snapshot = *snap
+	}
+	return *readAt, snapshot, nil
 }
 
 type configChange struct {
@@ -288,25 +344,28 @@ type configChange struct {
 	changedAt time.Time
 }
 
-func environmentChangeBeforeJob(change configChange, created time.Time) bool {
-	if change.Op != "environment.upsert" && change.Op != "environment.delete" {
+func configChangeBeforeJob(change configChange, created time.Time, unambiguous bool) bool {
+	if !change.changedAt.Before(created) {
 		return false
 	}
-	return change.changedAt.Before(created)
+	switch change.Op {
+	case "environment.upsert", "environment.delete":
+		return true
+	case "variable.set", "variable.delete":
+		return unambiguous
+	default:
+		return false
+	}
 }
 
-func (p *Planner) configChangeAffectsJob(ctx context.Context, q store.Querier, repo *store.Repo, pr *plannedRun, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool, change configChange) (bool, error) {
+func (p *Planner) configChangeAffectsJob(ctx context.Context, q store.Querier, repo *store.Repo, job *cistore.Job, usage workflow.VarUsage, change configChange) (bool, error) {
 	switch change.Op {
 	case "variable.set", "variable.delete":
-		affects, err := p.varChangeAffects(ctx, q, repo, pr, run, job, used, all, change)
+		affects, err := p.varChangeAffects(ctx, q, repo, job, usage, change)
 		if err != nil || !affects {
 			return false, err
 		}
-		if all || change.Name == "" {
-			return true, nil
-		}
-		_, ok := used[change.Name]
-		return ok, nil
+		return change.Name == "" || usage.Uses(change.Name), nil
 	case "environment.upsert":
 		return environmentUpsertAffects(repo, job.Spec.Environment, change.Scope, change.Name), nil
 	case "environment.delete":
@@ -316,7 +375,7 @@ func (p *Planner) configChangeAffectsJob(ctx context.Context, q store.Querier, r
 	}
 }
 
-func (p *Planner) varChangeAffects(ctx context.Context, q store.Querier, repo *store.Repo, pr *plannedRun, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool, change configChange) (bool, error) {
+func (p *Planner) varChangeAffects(ctx context.Context, q store.Querier, repo *store.Repo, job *cistore.Job, usage workflow.VarUsage, change configChange) (bool, error) {
 	if change.ScopeKind != "" && change.ScopeID != 0 {
 		return typedVarScopeAffects(ctx, q, repo, job.Spec.Environment, change)
 	}
@@ -330,13 +389,10 @@ func (p *Planner) varChangeAffects(ctx context.Context, q store.Querier, repo *s
 	if err != nil || !collide {
 		return !collide && err == nil, err
 	}
-	if all || change.Name == "" {
+	if strings.EqualFold(job.Spec.Environment, repo.Name) {
 		return true, nil
 	}
-	if _, ok := used[change.Name]; !ok {
-		return false, nil
-	}
-	return varChoosesSecrets(pr, run, job, change.Name), nil
+	return change.Name == "" || (usage.Uses(change.Name) && usage.Chooses(change.Name)), nil
 }
 
 func typedVarScopeAffects(ctx context.Context, q store.Querier, repo *store.Repo, environment string, change configChange) (bool, error) {
@@ -393,7 +449,11 @@ func varScopeAffects(repo *store.Repo, environment, scope string) bool {
 }
 
 func sameSecretDef(saved, fresh workflow.Spec) bool {
-	return sameJSON(saved.Env, fresh.Env) && sameJSON(saved.Steps, fresh.Steps) && sameJSON(saved.Signing, fresh.Signing) && sameJSON(saved.Release, fresh.Release)
+	return saved.Environment == fresh.Environment &&
+		sameJSON(saved.Env, fresh.Env) &&
+		sameJSON(saved.Steps, fresh.Steps) &&
+		sameJSON(saved.Signing, fresh.Signing) &&
+		sameJSON(saved.Release, fresh.Release)
 }
 
 func sameJSON(a, b any) bool {

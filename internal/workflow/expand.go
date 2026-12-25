@@ -39,6 +39,7 @@ type expander struct {
 	github expr.Strict
 	inputs expr.Lenient
 	kiln   expr.Strict
+	vars   *varTracker
 }
 
 // Expand 对 workflow 求值并展开矩阵。返回的 Diags 有错误时整个 workflow 规划失败。
@@ -126,7 +127,11 @@ func (x *expander) baseCtx(env string) expr.Context {
 	for k, v := range x.pc.Vars(env) {
 		vars[k] = v
 	}
-	return expr.Context{ctxGitHub: x.github, ctxInputs: x.inputs, ctxVars: vars}
+	var ctxV any = vars
+	if x.vars != nil {
+		ctxV = &trackedVars{values: vars, tracker: x.vars}
+	}
+	return expr.Context{ctxGitHub: x.github, ctxInputs: x.inputs, ctxVars: ctxV}
 }
 
 // expandConcurrency 对 run 级 concurrency 求值。

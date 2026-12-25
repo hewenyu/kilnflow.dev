@@ -2150,3 +2150,333 @@ jobs:
 	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at) VALUES ($1,$2,$3,'tester/demo','v1.0.0', now())`, job.ID, run.ID, e.repo.ID)
 	return e, job
 }
+
+func TestRepairStageBIgnoresKnownVarIndex(t *testing.T) {
+	t.Parallel()
+	e, job := stageBChannelJob(t, `${{ vars[format('OPTIONAL')] || 'stable' }}`)
+	if job.Spec.Env["CHANNEL"] != "stable" {
+		t.Fatalf("展开 CHANNEL = %q，期望 stable", job.Spec.Env["CHANNEL"])
+	}
+	e.exec(`UPDATE variables SET value='next' WHERE scope_kind='repo' AND scope_id=$1 AND name='CHANNEL'`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "CHANNEL", "value": "next",
+	}))
+	for range 2 {
+		if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := e.jobs(job.RunID, 0)["publish"]
+	if got.State != "running" || got.Spec.Env["CHANNEL"] != "stable" || !slices.Equal(got.Spec.Secrets, []string{"SITE"}) || got.Spec.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("已知 vars 下标误触发全量变量依赖：state=%s channel=%q secrets=%v refs=%q", got.State, got.Spec.Env["CHANNEL"], got.Spec.Secrets, got.Spec.SecretRefs)
+	}
+}
+
+func TestRepairIgnoresDispatchBooleanFalseSkippedStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		inputs map[string]string
+	}{
+		{name: "explicit_false", inputs: map[string]string{"enabled": "false"}},
+		{name: "default_false", inputs: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			sha := e.commit(map[string]string{wf("dispatch-bool.yml"): `on:
+  workflow_dispatch:
+    inputs:
+      enabled:
+        type: boolean
+        default: false
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+      - if: inputs.enabled
+        run: echo skip
+        env:
+          EXTRA: ${{ vars.EXTRA }}
+`})
+			req := &Request{
+				Repo: e.repo, Event: workflow.EventWorkflowDispatch, Ref: "refs/heads/main", SHA: sha,
+				Workflow: "dispatch-bool.yml", Inputs: tc.inputs, RequestID: "req-" + tc.name, SenderLogin: testOwner, Source: SourceDashboard,
+			}
+			run := e.planOne(req)
+			job := e.jobs(run.ID, 0)["check"]
+			if len(job.Spec.Steps) != 1 || !slices.Equal(job.Spec.Secrets, []string{"PROD"}) {
+				t.Fatalf("steps=%d secrets=%v", len(job.Spec.Steps), job.Spec.Secrets)
+			}
+			job.Spec.SecretRefs = ""
+			e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+			e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'EXTRA', 'v1')`, e.repo.ID)
+			e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+				"op": "variable.set", "scope": e.repo.FullName(), "name": "EXTRA", "value": "v1",
+			}))
+			if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+				t.Fatal(err)
+			}
+			got := e.jobs(run.ID, 0)["check"].Spec
+			if !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != workflow.SecretRefsEffective {
+				t.Fatalf("布尔 false 跳过的步骤挡住了修复：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+			}
+		})
+	}
+}
+
+func TestRepairRefusesDispatchBooleanTrueTakenStep(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha := e.commit(map[string]string{wf("dispatch-bool-true.yml"): `on:
+  workflow_dispatch:
+    inputs:
+      enabled:
+        type: boolean
+        default: false
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+      - if: inputs.enabled
+        run: echo take
+        env:
+          EXTRA: ${{ vars.EXTRA }}
+`})
+	req := &Request{
+		Repo: e.repo, Event: workflow.EventWorkflowDispatch, Ref: "refs/heads/main", SHA: sha,
+		Workflow: "dispatch-bool-true.yml", Inputs: map[string]string{"enabled": "true"}, RequestID: "req-true", SenderLogin: testOwner, Source: SourceDashboard,
+	}
+	run := e.planOne(req)
+	job := e.jobs(run.ID, 0)["check"]
+	if len(job.Spec.Steps) != 2 {
+		t.Fatalf("steps=%d", len(job.Spec.Steps))
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "EXTRA", "value": "v1",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("布尔 true 执行的步骤读取 EXTRA 变更后仍写回了名单")
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("旧名单被改写：refs=%q", got.SecretRefs)
+	}
+}
+
+func TestRepairStageBIgnoresPreJobVariableCreate(t *testing.T) {
+	t.Parallel()
+	e, job := stageBChannelJob(t, `${{ vars.CHANNEL }}`)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by, changed_at) VALUES ($1, $2, 'admin', now() - interval '1 hour')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "CHANNEL", "value": "stable",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(job.RunID, 0)["publish"]
+	if got.State != "running" || got.Spec.Env["CHANNEL"] != "stable" || !slices.Equal(got.Spec.Secrets, []string{"SITE"}) || got.Spec.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("创建前的变量记录挡住了无歧义阶段 B 恢复：state=%s channel=%q secrets=%v refs=%q", got.State, got.Spec.Env["CHANNEL"], got.Spec.Secrets, got.Spec.SecretRefs)
+	}
+}
+
+func TestRepairIgnoresOtherMatrixVariantVars(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'MAC_ONLY', 'v1')`, e.repo.ID)
+	sha := e.commit(map[string]string{wf("matrix-var.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    strategy:
+      matrix:
+        os: [linux, darwin]
+    env:
+      MAC: ${{ matrix.os == 'darwin' && vars.MAC_ONLY || '' }}
+      TOKEN: ${{ secrets.PROD }}
+    steps:
+      - run: echo hi
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	jobs := e.jobs(run.ID, 0)
+	linuxJob := jobs["check{os=linux}"]
+	darwinJob := jobs["check{os=darwin}"]
+	for _, j := range []*cistore.Job{linuxJob, darwinJob} {
+		j.Spec.SecretRefs = ""
+		e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, j.ID, store.MustJSON(j.Spec))
+	}
+	e.exec(`UPDATE variables SET value='v2' WHERE scope_kind='repo' AND scope_id=$1 AND name='MAC_ONLY'`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "MAC_ONLY", "value": "v2",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, linuxJob.ID); err != nil {
+		t.Fatalf("其他矩阵变体读到的变量不应挡住 linux 变体：%v", err)
+	}
+	if err := e.p.RepairJobSecrets(e.ctx, darwinJob.ID); err == nil {
+		t.Fatal("darwin 变体读到的变量变化后仍写回了名单")
+	}
+	jobs = e.jobs(run.ID, 0)
+	if jobs["check{os=linux}"].Spec.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("linux 变体未修复：refs=%q", jobs["check{os=linux}"].Spec.SecretRefs)
+	}
+	if !workflow.SecretsNeedRepair(jobs["check{os=darwin}"].Spec) {
+		t.Fatalf("darwin 变体不应修复：refs=%q", jobs["check{os=darwin}"].Spec.SecretRefs)
+	}
+}
+
+func TestRepairRefusesCollidingTernarySecretVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("demo", envOpts{})
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'MODE', 'yes')`, e.repo.ID)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'EXAMPLE', $2)`, e.repo.ID, "${{ secrets.PROD }}")
+	sha := e.commit(map[string]string{wf("scope-ternary.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      TOKEN: ${{ vars.MODE == 'yes' && secrets.PROD || vars.EXAMPLE }}
+    steps:
+      - run: echo hi
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": testOwner + "/demo", "name": "MODE", "value": "no",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("env 中三元表达式选择 secret 的变量在标签碰撞时仍写回了名单")
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("旧名单被改写：refs=%q", got.SecretRefs)
+	}
+}
+
+func TestRepairRefusesInFlightVarTxStartedBeforePlan(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'ENABLE', 'yes')`, e.repo.ID)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'EXAMPLE', $2)`, e.repo.ID, "${{ secrets.PROD }}")
+	sha := e.commit(map[string]string{wf("mvcc-var.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - if: vars.ENABLE == 'yes'
+        run: echo real
+        env:
+          TOKEN: ${{ secrets.PROD }}
+      - if: vars.ENABLE != 'yes'
+        run: echo real
+        env:
+          TOKEN: ${{ vars.EXAMPLE }}
+`})
+	tx1, err := e.db.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx1.Rollback(e.ctx) }()
+	if _, err := tx1.Exec(e.ctx, `UPDATE variables SET value='no' WHERE scope_kind='repo' AND scope_id=$1 AND name='ENABLE'`, e.repo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordConfigChange(e.ctx, tx1, e.repo.OwnerID, "admin", "variable.set", map[string]any{
+		"scope": e.repo.FullName(), "scope_kind": string(store.ScopeRepo), "scope_id": e.repo.ID, "name": "ENABLE", "value": "no",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	if !slices.Equal(job.Spec.Secrets, []string{"PROD"}) {
+		t.Fatalf("规划未读到旧值 ENABLE=yes：secrets=%v", job.Spec.Secrets)
+	}
+	if err := tx1.Commit(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var changedAt, varsReadAt time.Time
+	if err := e.db.QueryRow(e.ctx, `SELECT changed_at FROM config_versions WHERE owner_id=$1 AND change->>'name'='ENABLE' ORDER BY version DESC LIMIT 1`, e.repo.OwnerID).Scan(&changedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.QueryRow(e.ctx, `SELECT vars_read_at FROM jobs WHERE id=$1`, job.ID).Scan(&varsReadAt); err != nil {
+		t.Fatal(err)
+	}
+	if !changedAt.Before(varsReadAt) {
+		t.Fatalf("期望制造 changed_at < vars_read_at 倒挂：changed_at=%s vars_read_at=%s", changedAt, varsReadAt)
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("规划快照时未提交、随后提交的变量变更漏网，仍写回了名单")
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != "" {
+		t.Fatalf("旧名单被改写：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairRefusesReleaseFetchMatrixVarChange(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("prod", envOpts{refPolicy: []string{"refs/tags/v*"}})
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'REL_OS', 'linux')`, e.repo.ID)
+	sha := e.commit(map[string]string{wf("rel-fetch-matrix.yml"): `name: rel
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: linux/arm64
+    strategy:
+      matrix:
+        os: [linux, darwin]
+    steps:
+      - run: mkdir -p dist && echo x > dist/app
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    environment: prod
+    fetch:
+      - from: build.bin
+        to: out
+        matrix:
+          os: ${{ vars.REL_OS }}
+    release:
+      assets:
+        - from: build.bin
+          name: app
+      uploads:
+        - name: site
+          url: https://example.com/api/releases
+          token: ${{ secrets.SITE }}
+`})
+	run := e.planOne(e.pushReq("refs/tags/v1.0.0", sha))
+	publish := e.jobs(run.ID, 0)["publish"]
+	publish.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2 WHERE id=$1`, publish.ID, store.MustJSON(publish.Spec))
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "scope_kind": string(store.ScopeRepo), "scope_id": e.repo.ID, "name": "REL_OS", "value": "darwin",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, publish.ID); err == nil {
+		t.Fatal("release job 的 fetch.matrix 引用的变量变更后仍写回了名单")
+	}
+	got := e.jobs(run.ID, 0)["publish"].Spec
+	if got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("旧名单被改写：refs=%q", got.SecretRefs)
+	}
+}

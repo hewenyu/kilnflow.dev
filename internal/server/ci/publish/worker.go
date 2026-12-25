@@ -265,9 +265,6 @@ func (w *Worker) claimPublishJob(ctx context.Context, skip []int64) (j *cistore.
 			}
 			handled = true
 			if cand.State == store.JobPending {
-				if cand.CancelRequested {
-					return w.engine.FinishAttempt(ctx, tx, cand, engine.AttemptResult{Outcome: store.OutcomeCancelled}, runs)
-				}
 				if _, err := tx.Exec(ctx, `UPDATE jobs SET state='running', started_at=now(), reason='正在发布', attempt_count=attempt_count+1 WHERE id=$1`, cand.ID); err != nil {
 					return err
 				}
