@@ -7,8 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/gitread"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
@@ -559,5 +562,185 @@ jobs:
 	got := e.jobs(run.ID, 0)["check"].Spec
 	if got.Env["LABEL"] != "fixed" || !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != workflow.SecretRefsEffective {
 		t.Fatalf("覆盖字段里的变量挡住了修复：env=%v secrets=%v refs=%q", got.Env, got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairRunningKeepsAttemptKey(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'EXAMPLE', $2)`, e.repo.ID, "${{ secrets.PROD }}")
+	sha := e.commit(map[string]string{wf("running.yml"): `on: push
+env:
+  TOKEN: ${{ secrets.PROD }}
+jobs:
+  check:
+    runs-on: linux/arm64
+    env:
+      TOKEN: ${{ vars.EXAMPLE }}
+    steps:
+      - run: test "$TOKEN" = configured
+  other:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      TOKEN: ${{ vars.EXAMPLE }}
+    steps:
+      - run: echo hi
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	jobs := e.jobs(run.ID, 0)
+	job, other := jobs["check"], jobs["other"]
+	oldKey := "legacy-running-key"
+	for _, item := range []*cistore.Job{job, other} {
+		item.Spec.Secrets = []string{"PROD"}
+		item.Spec.SecretRefs = ""
+		e.exec(`UPDATE jobs SET spec=$2 WHERE id=$1`, item.ID, store.MustJSON(item.Spec))
+	}
+	e.exec(`UPDATE jobs SET action_key=$2, state='running', epoch=1, started_step=true, started_at=now() WHERE id=$1`, job.ID, oldKey)
+	var attemptID int64
+	if err := e.db.QueryRow(e.ctx, `INSERT INTO attempts (job_id, epoch, runner_name, acquire_request_id) VALUES ($1,1,'r','req') RETURNING id`, job.ID).Scan(&attemptID); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE jobs SET current_attempt_id=$2 WHERE id=$1`, job.ID, attemptID)
+	if err := e.p.RepairOpenSecrets(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)
+	job, other = got["check"], got["other"]
+	if job.State != store.JobRunning || deref(job.ActionKey) != oldKey || !slices.Equal(job.Spec.Secrets, []string{"PROD"}) || job.Spec.SecretRefs != "" {
+		t.Fatalf("执行中的 job 被改写：state=%s key=%q secrets=%v refs=%q", job.State, deref(job.ActionKey), job.Spec.Secrets, job.Spec.SecretRefs)
+	}
+	if len(other.Spec.Secrets) != 0 || other.Spec.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("同 run 的待执行 job 没有修好：secrets=%v refs=%q", other.Spec.Secrets, other.Spec.SecretRefs)
+	}
+	if err := e.db.Tx(e.ctx, func(tx pgx.Tx) error {
+		runs, err := cistore.LockRunsOfJob(e.ctx, tx, job.ID)
+		if err != nil {
+			return err
+		}
+		locked, err := cistore.GetJob(e.ctx, tx, job.ID, true)
+		if err != nil {
+			return err
+		}
+		return e.eng.FinishAttempt(e.ctx, tx, locked, engine.AttemptResult{Outcome: store.OutcomeSucceeded, Manifest: testManifest}, runs)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next := e.planOne(e.pushReq("refs/heads/next", sha))
+	cached := e.jobs(next.ID, 0)["check"]
+	if cached.CachedFrom != nil || cached.State == store.JobSucceeded {
+		t.Fatalf("新规划命中了旧 attempt 的结果：state=%s cached_from=%v", cached.State, cached.CachedFrom)
+	}
+}
+
+func TestRepairLeaderDoesNotHandResultToOtherRun(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'EXAMPLE', $2)`, e.repo.ID, "${{ secrets.PROD }}")
+	sha := e.commit(map[string]string{wf("cross.yml"): `on: push
+jobs:
+  literal:
+    runs-on: linux/arm64
+    env:
+      TOKEN: ${{ vars.EXAMPLE }}
+    steps:
+      - run: test "$TOKEN" = configured
+  real:
+    runs-on: linux/arm64
+    env:
+      TOKEN: ${{ secrets.PROD }}
+    steps:
+      - run: test "$TOKEN" = configured
+`})
+	leaderRun := e.planOne(e.pushReq("refs/heads/main", sha))
+	followRun := e.planOne(e.pushReq("refs/heads/other", sha))
+	leader := e.jobs(leaderRun.ID, 0)["literal"]
+	follower := e.jobs(followRun.ID, 0)["real"]
+	oldKey := "legacy-shared-key"
+	for _, item := range []*cistore.Job{leader, follower} {
+		item.Spec.Secrets = []string{"PROD"}
+		item.Spec.SecretRefs = ""
+		e.exec(`UPDATE jobs SET spec=$2, action_key=$3 WHERE id=$1`, item.ID, store.MustJSON(item.Spec), oldKey)
+	}
+	e.exec(`UPDATE jobs SET state='waiting', follows_job_id=$2 WHERE id=$1`, follower.ID, leader.ID)
+	if err := e.p.RepairJobSecrets(e.ctx, leader.ID); err != nil {
+		t.Fatal(err)
+	}
+	leader = e.jobs(leaderRun.ID, 0)["literal"]
+	follower = e.jobs(followRun.ID, 0)["real"]
+	if len(leader.Spec.Secrets) != 0 || !slices.Equal(follower.Spec.Secrets, []string{"PROD"}) {
+		t.Fatalf("只修复了 leader 之后名单 = %v / %v", leader.Spec.Secrets, follower.Spec.Secrets)
+	}
+	if follower.Follows != nil {
+		t.Fatalf("leader 改键后其他 run 仍在跟随：%v", follower.Follows)
+	}
+	e.exec(`UPDATE jobs SET state='waiting', follows_job_id=$2 WHERE id=$1`, follower.ID, leader.ID)
+	e.exec(`UPDATE jobs SET state='running', epoch=1, started_at=now() WHERE id=$1`, leader.ID)
+	var attemptID int64
+	if err := e.db.QueryRow(e.ctx, `INSERT INTO attempts (job_id, epoch, runner_name, acquire_request_id) VALUES ($1,1,'r','req') RETURNING id`, leader.ID).Scan(&attemptID); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE jobs SET current_attempt_id=$2 WHERE id=$1`, leader.ID, attemptID)
+	if err := e.db.Tx(e.ctx, func(tx pgx.Tx) error {
+		runs, err := cistore.LockRunsOfJob(e.ctx, tx, leader.ID)
+		if err != nil {
+			return err
+		}
+		locked, err := cistore.GetJob(e.ctx, tx, leader.ID, true)
+		if err != nil {
+			return err
+		}
+		return e.eng.FinishAttempt(e.ctx, tx, locked, engine.AttemptResult{Outcome: store.OutcomeSucceeded, Manifest: testManifest}, runs)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	follower = e.jobs(followRun.ID, 0)["real"]
+	if follower.State == store.JobSucceeded || follower.CachedFrom != nil {
+		t.Fatalf("跟随者沿用了名单不同的结果：state=%s cached_from=%v", follower.State, follower.CachedFrom)
+	}
+}
+
+func TestRepairRefusesMigratedMissingVarsReadAt(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'ENABLE', 'yes')`, e.repo.ID)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'EXAMPLE', $2)`, e.repo.ID, "${{ secrets.PROD }}")
+	sha := e.commit(map[string]string{wf("migrated.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - if: vars.ENABLE == 'yes'
+        run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+      - if: vars.ENABLE != 'yes'
+        run: echo hi
+        env:
+          TOKEN: ${{ vars.EXAMPLE }}
+`})
+	first := e.planOne(e.pushReq("refs/heads/main", sha))
+	pr, err := e.p.replan(e.ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE variables SET value='no' WHERE scope_kind='repo' AND scope_id=$1 AND name='ENABLE'`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "ENABLE", "value": "no",
+	}))
+	id, err := e.p.createRun(e.ctx, e.pushReq("refs/heads/other", sha), "audit-migrated", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := e.jobs(id, 0)["check"]
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("缺少变量读取时间时，入库前的变量变更没有阻止写回")
+	}
+	got := e.jobs(id, 0)["check"].Spec
+	if !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("迁移旧行名单被改写：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
 	}
 }

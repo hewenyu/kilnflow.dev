@@ -21,7 +21,7 @@ func (p *Planner) RepairOpenSecrets(ctx context.Context) error {
 	if p.gh == nil {
 		return nil
 	}
-	rows, err := p.db.Query(ctx, `SELECT id, spec FROM jobs WHERE state IN ('waiting', 'pending', 'running') ORDER BY id`)
+	rows, err := p.db.Query(ctx, `SELECT id, spec FROM jobs WHERE state IN ('waiting', 'pending') ORDER BY id`)
 	if err != nil {
 		return err
 	}
@@ -76,7 +76,7 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 	if err != nil {
 		return err
 	}
-	if !workflow.SecretsNeedRepair(job.Spec) {
+	if !workflow.SecretsNeedRepair(job.Spec) || job.State == store.JobRunning {
 		return nil
 	}
 	run, err := cistore.GetRun(ctx, p.db, job.RunID, false)
@@ -121,7 +121,11 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 
 func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool) error {
 	return p.db.Tx(ctx, func(tx pgx.Tx) error {
-		if err := cistore.LockRuns(ctx, tx, []int64{run.ID}); err != nil {
+		if p.engine != nil {
+			if err := p.engine.LockActionKeyRefresh(ctx, tx, run.ID); err != nil {
+				return err
+			}
+		} else if err := cistore.LockRuns(ctx, tx, []int64{run.ID}); err != nil {
 			return err
 		}
 		jobs, err := cistore.RerunJobs(ctx, tx, run.ID, run.CurrentRerun, true)
@@ -138,7 +142,7 @@ func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, jo
 		if locked == nil {
 			return fmt.Errorf("run %d 中没有 job %d", run.ID, job.ID)
 		}
-		if !workflow.SecretsNeedRepair(locked.Spec) {
+		if !workflow.SecretsNeedRepair(locked.Spec) || locked.State == store.JobRunning {
 			return nil
 		}
 		if err := p.refuseChangedVars(ctx, tx, run, locked, used, all); err != nil {
@@ -173,8 +177,8 @@ func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *ci
 	if err != nil {
 		return false, err
 	}
-	var since time.Time
-	if err := q.QueryRow(ctx, `SELECT coalesce(vars_read_at, created_at) FROM jobs WHERE id=$1`, job.ID).Scan(&since); err != nil {
+	since, err := varsReadBound(ctx, q, job)
+	if err != nil {
 		return false, err
 	}
 	rows, err := q.Query(ctx, `SELECT change FROM config_versions WHERE owner_id=$1 AND changed_at >= $2`, repo.OwnerID, since)
@@ -200,6 +204,17 @@ func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *ci
 		}
 	}
 	return false, rows.Err()
+}
+
+func varsReadBound(ctx context.Context, q store.Querier, job *cistore.Job) (time.Time, error) {
+	var readAt *time.Time
+	if err := q.QueryRow(ctx, `SELECT vars_read_at FROM jobs WHERE id=$1`, job.ID).Scan(&readAt); err != nil {
+		return time.Time{}, err
+	}
+	if readAt != nil {
+		return *readAt, nil
+	}
+	return time.Time{}, nil
 }
 
 func configChangeAffectsJob(repo *store.Repo, environment string, used map[string]struct{}, all bool, op, scope, name string) bool {

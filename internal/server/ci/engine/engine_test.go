@@ -344,8 +344,8 @@ func TestReadiness_FollowCachedJob(t *testing.T) {
 	leader := e.addJob(run, jobOpts{name: "leader"})
 	follower := e.addJob(run, jobOpts{name: "follower"})
 	// 直接构造：leader 已成功且结果来自 job 42，follower 正在跟随它
-	e.exec(`UPDATE jobs SET state='succeeded', result_manifest='sha256:m', cached_from_job_id=42, finished_at=now() WHERE id=$1`, leader)
-	e.exec(`UPDATE jobs SET follows_job_id=$2 WHERE id=$1`, follower, leader)
+	e.exec(`UPDATE jobs SET state='succeeded', result_manifest='sha256:m', cached_from_job_id=42, action_key='same', finished_at=now() WHERE id=$1`, leader)
+	e.exec(`UPDATE jobs SET follows_job_id=$2, action_key='same' WHERE id=$1`, follower, leader)
 	e.advance(run)
 	f := e.wantJobState(follower, store.JobSucceeded)
 	if f.CachedFrom == nil || *f.CachedFrom != 42 || deref(f.ResultManifest) != "sha256:m" {
