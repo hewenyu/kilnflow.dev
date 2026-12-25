@@ -511,9 +511,12 @@ func (a cloudBrowserAuth) AdminSession(r *http.Request) (*cloudreview.AdminSessi
 	if a.s.dashboard == nil {
 		return nil, nil
 	}
-	login, csrf, ok, err := a.s.dashboard.AdminBrowserSession(r)
+	login, csrf, isAdmin, ok, err := a.s.dashboard.BrowserSession(r)
 	if err != nil || !ok {
 		return nil, err
+	}
+	if !isAdmin {
+		return &cloudreview.AdminSession{Login: login, NonAdmin: true}, nil
 	}
 	return &cloudreview.AdminSession{Login: login, CSRFToken: csrf}, nil
 }

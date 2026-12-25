@@ -19,6 +19,8 @@ import (
 
 const (
 	ProtocolVersion2025    = "2025-03-26"
+	ProtocolVersion202506  = "2025-06-18"
+	ProtocolVersion202511  = "2025-11-25"
 	ProtocolVersion2024    = "2024-11-05"
 	ProtocolVersion2026    = "2026-07-28"
 	MaxRPCBodyBytes        = 256 << 10
@@ -37,7 +39,7 @@ const (
 	ReasonCallbackInvalid  = "invalid_callback"
 )
 
-var supportedVersions = []string{ProtocolVersion2026, ProtocolVersion2025, ProtocolVersion2024}
+var supportedVersions = []string{ProtocolVersion2026, ProtocolVersion202511, ProtocolVersion202506, ProtocolVersion2025, ProtocolVersion2024}
 
 type RPCError struct {
 	Code    int    `json:"code"`
@@ -104,6 +106,7 @@ type SubscribeRequest struct {
 	Delivery  DeliveryTarget  `json:"delivery"`
 	Cursor    *string         `json:"cursor"`
 	TTLMs     *int64          `json:"ttlMs"`
+	Meta      json.RawMessage `json:"_meta,omitempty"`
 }
 
 type DeliveryTarget struct {
@@ -126,6 +129,7 @@ type UnsubscribeRequest struct {
 		Mode string `json:"mode"`
 		URL  string `json:"url"`
 	} `json:"delivery"`
+	Meta json.RawMessage `json:"_meta,omitempty"`
 }
 
 type EventsHandler interface {
@@ -139,6 +143,7 @@ type ServerConfig struct {
 	Version      string
 	Instructions string
 	Events       EventsHandler
+	OnRPC        func(ctx context.Context, method string, rpcErr *RPCError)
 }
 
 type Server struct {
@@ -198,54 +203,62 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		mt, _, err := mime.ParseMediaType(ct)
 		if err != nil || mt != "application/json" {
+			rpcErr := NewRPCError(CodeInvalidRequest, "Content-Type must be application/json", nil)
+			s.notifyRPC(r.Context(), "", rpcErr)
 			writeJSONRPC(w, http.StatusUnsupportedMediaType, rpcResponse{
 				JSONRPC: "2.0",
-				Error:   NewRPCError(CodeInvalidRequest, "Content-Type must be application/json", nil),
+				Error:   rpcErr,
 			})
 			return
 		}
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, MaxRPCBodyBytes+1))
 	if err != nil {
+		rpcErr := NewRPCError(CodeParseError, "failed to read request body", nil)
+		s.notifyRPC(r.Context(), "", rpcErr)
 		writeJSONRPC(w, http.StatusBadRequest, rpcResponse{
 			JSONRPC: "2.0",
-			Error:   NewRPCError(CodeParseError, "failed to read request body", nil),
+			Error:   rpcErr,
 		})
 		return
 	}
 	if len(body) > MaxRPCBodyBytes {
+		rpcErr := NewRPCError(CodeInvalidRequest, "request body exceeds 256 KiB limit", nil)
+		s.notifyRPC(r.Context(), "", rpcErr)
 		writeJSONRPC(w, http.StatusRequestEntityTooLarge, rpcResponse{
 			JSONRPC: "2.0",
-			Error:   NewRPCError(CodeInvalidRequest, "request body exceeds 256 KiB limit", nil),
+			Error:   rpcErr,
 		})
 		return
 	}
 	var req rpcRequest
 	if err := decodeStrict(body, &req); err != nil {
+		rpcErr := NewRPCError(CodeParseError, "invalid JSON-RPC payload", nil)
+		s.notifyRPC(r.Context(), "", rpcErr)
 		writeJSONRPC(w, http.StatusBadRequest, rpcResponse{
 			JSONRPC: "2.0",
-			Error:   NewRPCError(CodeParseError, "invalid JSON-RPC payload", nil),
+			Error:   rpcErr,
 		})
 		return
 	}
 	if req.JSONRPC != "2.0" || req.Method == "" {
+		rpcErr := NewRPCError(CodeInvalidRequest, "jsonrpc must be '2.0' and method is required", nil)
+		s.notifyRPC(r.Context(), req.Method, rpcErr)
 		writeJSONRPC(w, http.StatusBadRequest, rpcResponse{
 			JSONRPC: "2.0",
 			ID:      nullIfEmpty(req.ID),
-			Error:   NewRPCError(CodeInvalidRequest, "jsonrpc must be '2.0' and method is required", nil),
+			Error:   rpcErr,
 		})
 		return
 	}
 	isNotification := len(bytes.TrimSpace(req.ID)) == 0
 	if isNotification {
-		if req.Method == "notifications/initialized" || req.Method == "notifications/cancelled" {
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
+		s.notifyRPC(r.Context(), req.Method, nil)
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	result, rpcErr := s.dispatch(r.Context(), req.Method, req.Params)
+	s.notifyRPC(r.Context(), req.Method, rpcErr)
 	if rpcErr != nil {
 		writeJSONRPC(w, http.StatusOK, rpcResponse{
 			JSONRPC: "2.0",
@@ -259,6 +272,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ID:      req.ID,
 		Result:  result,
 	})
+}
+
+func (s *Server) notifyRPC(ctx context.Context, method string, rpcErr *RPCError) {
+	if s.cfg.OnRPC != nil {
+		s.cfg.OnRPC(ctx, method, rpcErr)
+	}
 }
 
 func (s *Server) capabilities() map[string]any {
@@ -359,6 +378,7 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
+		Meta      json.RawMessage `json:"_meta,omitempty"`
 	}
 	if err := decodeStrict(params, &p); err != nil || p.Name == "" {
 		return nil, NewRPCError(CodeInvalidParams, "tools/call requires name and arguments", nil)
@@ -407,7 +427,8 @@ func (s *Server) handleResourcesList() any {
 
 func (s *Server) handleResourcesRead(ctx context.Context, params json.RawMessage) (any, *RPCError) {
 	var p struct {
-		URI string `json:"uri"`
+		URI  string          `json:"uri"`
+		Meta json.RawMessage `json:"_meta,omitempty"`
 	}
 	if err := decodeStrict(params, &p); err != nil || p.URI == "" {
 		return nil, NewRPCError(CodeInvalidParams, "resources/read requires uri", nil)

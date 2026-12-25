@@ -40,11 +40,14 @@ describe('inApp', () => {
     ['/ai/tasks/123/log/download?attempt=31', null],
     ['/jobs/7/log', null],
     ['/jobs/7/download', null],
+    ['/mcp', null],
+    ['/mcp/oauth/authorize?client_id=cli_1&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fconnector_platform_oauth_redirect&response_type=code&scope=mcp%3Areview&code_challenge=ch&code_challenge_method=S256&state=st1', null],
+    ['/.well-known/oauth-protected-resource', null],
   ])('%s 整页请求（不经过前端路由）', (href, want) => {
     expect(inApp(href)).toBe(want)
   })
 
-  it.each(['/ai/tasks/123', '/ai/tasks/123?attempt=31', '/ai/tasks/123/other', '/runs'])('%s 在前端内跳转', (href) => {
+  it.each(['/ai/tasks/123', '/ai/tasks/123?attempt=31', '/ai/tasks/123/other', '/runs', '/settings', '/mcp-other'])('%s 在前端内跳转', (href) => {
     expect(inApp(href)?.pathname).toBe(new URL(href, window.location.href).pathname)
   })
 })

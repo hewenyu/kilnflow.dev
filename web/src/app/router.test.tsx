@@ -147,6 +147,14 @@ describe('前端内跳转', () => {
     expect(calls.map((c) => c.url)).toEqual(['/ai/tasks/123'])
   })
 
+  it('指向 MCP 授权页的链接整页跳转，不被前端路由拦截', async () => {
+    const authTarget = '/mcp/oauth/authorize?client_id=cli_1&state=st_1'
+    respond = () => json(errorPage('x'))
+    renderPage(errorPage('已登录', [{ Label: '继续授权', URL: authTarget, Primary: true }]), '/login')
+    expect(await clickAndWatch(screen.getByRole('link', { name: '继续授权' }))).toBe(false)
+    expect(calls).toHaveLength(0)
+  })
+
   it('首次打开取数据失败时显示原因，不整页重新加载（否则会无限刷新）', async () => {
     respond = () => json({ unexpected: true })
     renderPage(null, '/runs')
@@ -191,6 +199,73 @@ describe('表单提交', () => {
     expect(body.get('csrf')).toBe('tok')
     expect(await screen.findByText(/admin token 不正确/)).toBeInTheDocument()
     expect(window.location.pathname).toBe('/login')
+  })
+
+  function stubLocationAssign() {
+    const loc = window.location
+    const assign = vi.fn()
+    vi.stubGlobal('location', {
+      href: loc.href,
+      origin: loc.origin,
+      protocol: loc.protocol,
+      host: loc.host,
+      hostname: loc.hostname,
+      port: loc.port,
+      pathname: loc.pathname,
+      search: loc.search,
+      hash: loc.hash,
+      assign,
+      replace: vi.fn(),
+      reload: vi.fn(),
+    })
+    return assign
+  }
+
+  it('登录后重定向到 MCP 授权页时整页跳转并保留参数，不走 JSON 加载', async () => {
+    const authTarget =
+      '/mcp/oauth/authorize?client_id=cli_1&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fconnector_platform_oauth_redirect&state=st_1'
+    respond = (c) => {
+      if (c.method === 'POST' && c.url === '/login') {
+        return json({ Redirect: authTarget })
+      }
+      return new Response('<!doctype html><title>authorize</title>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      })
+    }
+    const start = withData(envelope(tokenFixture, { CSRF: 'tok' }), {
+      Next: authTarget,
+      Form: { Values: {}, Errors: {}, Failed: false },
+    })
+    renderPage(start, '/login?next=' + encodeURIComponent(authTarget))
+    const assign = stubLocationAssign()
+    await userEvent.type(screen.getByLabelText(/admin token/, { selector: 'input' }), 'secret-1')
+    await userEvent.click(screen.getByRole('button', { name: '用 admin token 登录' }))
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(authTarget))
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.method).toBe('POST')
+    expect(calls[0]?.url).toBe('/login')
+    expect(screen.queryByText(/服务器返回了 200/)).not.toBeInTheDocument()
+  })
+
+  it('登录后重定向到普通 Dashboard 页面仍走前端内跳转', async () => {
+    respond = (c) => {
+      if (c.method === 'POST' && c.url === '/login') {
+        return json({ Redirect: '/runs?state=failed' })
+      }
+      return json(errorPage('运行列表'))
+    }
+    const start = withData(envelope(tokenFixture, { CSRF: 'tok' }), {
+      Next: '/runs?state=failed',
+      Form: { Values: {}, Errors: {}, Failed: false },
+    })
+    renderPage(start, '/login?next=%2Fruns%3Fstate%3Dfailed')
+    const assign = stubLocationAssign()
+    await userEvent.type(screen.getByLabelText(/admin token/, { selector: 'input' }), 'secret-1')
+    await userEvent.click(screen.getByRole('button', { name: '用 admin token 登录' }))
+    expect(await screen.findByRole('heading', { level: 1, name: '运行列表' })).toBeInTheDocument()
+    expect(assign).not.toHaveBeenCalled()
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(['POST /login', 'GET /runs?state=failed'])
   })
 })
 

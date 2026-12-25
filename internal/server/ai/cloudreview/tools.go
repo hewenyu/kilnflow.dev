@@ -38,21 +38,6 @@ type EnvBinding struct {
 	Workdir       string `json:"workdir"`
 }
 
-func (p *Principal) AllowsRepo(repo string) bool {
-	return allowsRepoList(p.AllowedRepos, strings.ToLower(repo))
-}
-
-func allowsRepoList(allowed []string, repo string) bool {
-	repo = strings.ToLower(repo)
-	for _, item := range allowed {
-		a := strings.ToLower(strings.TrimSpace(item))
-		if a == "*" || a == repo {
-			return true
-		}
-	}
-	return false
-}
-
 func (p *Principal) envForRepo(repo string) (EnvBinding, bool) {
 	env, ok := p.Environments[strings.ToLower(repo)]
 	if !ok || env.EnvironmentID == "" {
@@ -214,9 +199,6 @@ func (s *Service) handleAcquireReview(ctx context.Context, raw json.RawMessage) 
 		return nil, mcp.NewRPCError(mcp.CodeInvalidParams, "invalid acquire_review arguments", nil)
 	}
 	reqRepo := strings.ToLower(strings.TrimSpace(args.Repo))
-	if reqRepo != "" && !p.AllowsRepo(reqRepo) {
-		return nil, mcp.NewRPCError(mcp.CodeForbidden, "principal is not authorized for repo "+args.Repo, nil)
-	}
 	now := s.now()
 	var resp map[string]any
 	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
@@ -480,10 +462,11 @@ func (s *Service) claimNextTaskTx(
 	ctx context.Context, tx pgx.Tx, p *Principal, acquireRef string, scope acquireScope, now time.Time,
 ) (map[string]any, error) {
 	var (
-		hasCursor bool
-		curPri    int
-		curOrder  time.Time
-		curID     int64
+		hasCursor       bool
+		curPri          int
+		curOrder        time.Time
+		curID           int64
+		missingEnvRepos []string
 	)
 	for {
 		cands, err := queryReadyBatchTx(ctx, tx, hasCursor, curPri, curOrder, curID)
@@ -491,25 +474,46 @@ func (s *Service) claimNextTaskTx(
 			return nil, err
 		}
 		if len(cands) == 0 {
-			return map[string]any{"action": ActionIdle}, nil
+			return s.idleOrMissingEnv(p, missingEnvRepos), nil
 		}
 		for _, c := range cands {
-			resp, claimed, err := s.tryClaimCandidateTx(ctx, tx, p, acquireRef, scope, c, now)
+			resp, claimed, missingEnv, err := s.tryClaimCandidateTx(ctx, tx, p, acquireRef, scope, c, now)
 			if err != nil {
 				return nil, err
 			}
 			if claimed {
 				return resp, nil
 			}
+			if missingEnv && !slices.Contains(missingEnvRepos, c.repoName) {
+				missingEnvRepos = append(missingEnvRepos, c.repoName)
+			}
 		}
 		if len(cands) < claimBatchSize {
-			return map[string]any{"action": ActionIdle}, nil
+			return s.idleOrMissingEnv(p, missingEnvRepos), nil
 		}
 		last := cands[len(cands)-1]
 		hasCursor = true
 		curPri = last.priority
 		curOrder = last.orderAt
 		curID = last.id
+	}
+}
+
+func (s *Service) idleOrMissingEnv(p *Principal, missingEnvRepos []string) map[string]any {
+	if len(missingEnvRepos) == 0 {
+		return map[string]any{"action": ActionIdle}
+	}
+	s.log.Warn("cloudreview acquire skipped: missing environment binding",
+		"stage", "acquire_review",
+		"reason", "missing_environment_binding",
+		"subject", p.Subject,
+		"repos", missingEnvRepos,
+	)
+	return map[string]any{
+		"action":                    ActionIdle,
+		"reason":                    "missing_environment_binding",
+		"missing_environment_repos": missingEnvRepos,
+		"diagnostic":                fmt.Sprintf("MCP 主体 %q 尚未为仓库 %s 绑定 Codex Cloud environment_id；OAuth 连接已生效，但绑定云执行环境后才能领取启动审计任务", p.Subject, strings.Join(missingEnvRepos, ", ")),
 	}
 }
 
@@ -525,37 +529,33 @@ func blockTaskTx(ctx context.Context, tx pgx.Tx, taskID int64, reason string, no
 
 func (s *Service) tryClaimCandidateTx(
 	ctx context.Context, tx pgx.Tx, p *Principal, acquireRef string, scope acquireScope, c readyCandidate, now time.Time,
-) (map[string]any, bool, error) {
-	if !p.AllowsRepo(c.repoName) {
-		recordSkipReasonTx(ctx, tx, c.id, "principal_repo_unauthorized")
-		return nil, false, nil
-	}
+) (map[string]any, bool, bool, error) {
 	if !scope.allows(c.repoName) {
 		recordSkipReasonTx(ctx, tx, c.id, "subscription_repo_filtered")
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	env, ok := p.envForRepo(c.repoName)
 	if !ok {
 		recordSkipReasonTx(ctx, tx, c.id, "missing_environment_binding")
-		return nil, false, nil
+		return nil, false, true, nil
 	}
 	if err := store.LockXact(ctx, tx, fmt.Sprintf("kiln:ai-cloud-quota:%d", c.repoID)); err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	var running int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM ai_cloud_tasks WHERE repo_id=$1 AND state='running'`, c.repoID).Scan(&running); err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if running >= c.maxConc {
 		recordSkipReasonTx(ctx, tx, c.id, fmt.Sprintf("repo_concurrency_limit:%d", c.maxConc))
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	var pol Policy
 	if err := json.Unmarshal(c.policyRaw, &pol); err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if err := ValidatePolicyCombination(s.models, pol); err != nil {
-		return nil, false, blockTaskTx(ctx, tx, c.id, err.Error(), now)
+		return nil, false, false, blockTaskTx(ctx, tx, c.id, err.Error(), now)
 	}
 	nextEpoch := c.epoch + 1
 	idempotencyKey := fmt.Sprintf("acq:%s:%d:%d", p.Subject, c.id, c.readyGen)
@@ -597,7 +597,7 @@ func (s *Service) tryClaimCandidateTx(
 	}
 	brief, err := RenderTaskBrief(briefIn)
 	if err != nil {
-		return nil, false, blockTaskTx(ctx, tx, c.id, "brief_incomplete:"+err.Error(), now)
+		return nil, false, false, blockTaskTx(ctx, tx, c.id, "brief_incomplete:"+err.Error(), now)
 	}
 	snap := PolicySnapshot{Requested: pol}
 	var attemptID int64
@@ -611,23 +611,23 @@ func (s *Service) tryClaimCandidateTx(
 		env.EnvironmentID, env.Workdir, c.scopeRef, c.policyRef, mustJSON(snap),
 		ScrubUploadTokens(brief), sha256Hex([]byte(ScrubUploadTokens(brief))), bindDeadline, now,
 	).Scan(&attemptID); err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	briefIn.AttemptID = attemptID
 	brief, _ = RenderTaskBrief(briefIn)
 	sanitizedBrief := ScrubUploadTokens(brief)
 	if _, err := tx.Exec(ctx, `UPDATE ai_cloud_attempts SET task_brief=$2, task_brief_digest=$3 WHERE id=$1`,
 		attemptID, sanitizedBrief, sha256Hex([]byte(sanitizedBrief))); err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE ai_cloud_tasks
 		SET state='running', state_reason='acquired', last_skip_reason='', epoch=$2,
 		    attempt_count=attempt_count+1, current_attempt_id=$3, started_at=coalesce(started_at, $4), updated_at=$4
 		WHERE id=$1`, c.id, nextEpoch, attemptID, now); err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if err := bindAcquireRefTx(ctx, tx, p.ID, acquireRef, attemptID, scope, now); err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	resp := map[string]any{
 		"action":            ActionStartNew,
@@ -661,7 +661,7 @@ func (s *Service) tryClaimCandidateTx(
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
 			uploadSlot, attemptID, nextEpoch, p.ID, sha256Bytes([]byte(uploadToken)), exp,
 			s.cfg.UploadMaxBytes, s.cfg.UploadMaxPuts, now); err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		resp["upload_target"] = map[string]any{
 			"method":     http.MethodPut,
@@ -671,7 +671,7 @@ func (s *Service) tryClaimCandidateTx(
 			"max_puts":   s.cfg.UploadMaxPuts,
 		}
 	}
-	return resp, true, nil
+	return resp, true, false, nil
 }
 
 func bindAcquireRefTx(ctx context.Context, tx pgx.Tx, principalID int64, acquireRef string, attemptID int64, scope acquireScope, now time.Time) error {
@@ -1500,7 +1500,7 @@ func (s *Service) hasClaimableNextTx(ctx context.Context, tx pgx.Tx, p *Principa
 		return false, err
 	}
 	for _, repo := range repos {
-		if !p.AllowsRepo(repo) || !scope.allows(repo) {
+		if !scope.allows(repo) {
 			continue
 		}
 		if _, ok := p.envForRepo(repo); ok {

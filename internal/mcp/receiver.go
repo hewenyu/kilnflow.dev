@@ -53,6 +53,9 @@ type Receiver struct {
 var (
 	secretLeakRE      = regexp.MustCompile(`whsec_[A-Za-z0-9+/=_-]{8,}`)
 	bearerLeakRE      = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
+	basicLeakRE       = regexp.MustCompile(`(?i)(Basic\s+)[A-Za-z0-9+/=_-]{8,}`)
+	kmcpTokenRE       = regexp.MustCompile(`kmcp_(?:at_|rt_)?[A-Za-z0-9_-]{8,}`)
+	oauthCodeRE       = regexp.MustCompile(`code_[A-Za-z0-9_-]{24,}`)
 	promptInjectionRE = regexp.MustCompile(`(?i)(ignore\s+(?:all\s+|previous\s+)?instructions|system\s*prompt|grant\s+admin|execute\s+arbitrary|exfiltrate|disregard\s+rules|忽略(?:之前|上述|所有)(?:规则|指令)|授予管理员|提权执行)`)
 )
 
@@ -86,7 +89,10 @@ func NewReceiver(cfg ReceiverConfig) (*Receiver, error) {
 
 func ScrubSecretText(s string) string {
 	s = secretLeakRE.ReplaceAllString(s, "whsec_<redacted>")
-	return bearerLeakRE.ReplaceAllString(s, "${1}<redacted>")
+	s = bearerLeakRE.ReplaceAllString(s, "${1}<redacted>")
+	s = basicLeakRE.ReplaceAllString(s, "${1}<redacted>")
+	s = kmcpTokenRE.ReplaceAllString(s, "kmcp_<redacted>")
+	return oauthCodeRE.ReplaceAllString(s, "code_<redacted>")
 }
 
 func ContainsInjection(s string) bool {

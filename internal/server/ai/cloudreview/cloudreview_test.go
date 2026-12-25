@@ -530,10 +530,10 @@ func (h *harness) verifyChecklist1EventsAndLoop(oauthTok, tok string) (subReadyI
 		t.Fatal(err)
 	}
 	if got := mustStr(t, h.callTool(oauthTok, "acquire_review", map[string]any{"acquire_ref": "wake_unauth"})["action"]); got != ActionIdle {
-		t.Fatalf("expected idle for unauthorized repo, got %s", got)
+		t.Fatalf("expected idle for subscription-filtered repo, got %s", got)
 	}
 	var skipReason string
-	if err := h.db.QueryRow(t.Context(), `SELECT last_skip_reason FROM ai_cloud_tasks WHERE id=$1`, unauthTaskID).Scan(&skipReason); err != nil || skipReason != "principal_repo_unauthorized" {
+	if err := h.db.QueryRow(t.Context(), `SELECT last_skip_reason FROM ai_cloud_tasks WHERE id=$1`, unauthTaskID).Scan(&skipReason); err != nil || skipReason != "subscription_repo_filtered" {
 		t.Fatalf("unexpected skipReason=%q err=%v", skipReason, err)
 	}
 
@@ -2449,5 +2449,370 @@ func testPrincipalRevocationIsolates(t *testing.T) {
 	acq2 := h.callTool(tok2, "acquire_review", map[string]any{"acquire_ref": "rev_2"})
 	if mustStr(t, acq2["action"]) != ActionStartNew {
 		t.Fatalf("principal 2 should claim task 2 immediately after revocation freed slot, got %v", acq2)
+	}
+}
+
+func TestServerDispatchTrustedNoRepoAllowlist(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, tok := h.createPrincipal("legacy-single-repo", []string{"owner/only-one"}, map[string]EnvBinding{
+		"*": {EnvironmentID: "env_default", Workdir: "/workspace"},
+	})
+	h.subscribe(tok, EventReviewReady, testWebhookS1, "")
+	if _, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 42, RepoName: "owner/another-repo", Mode: ModePRDiff, PRNumber: 7,
+		HeadRef: "feat/7", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	delivered, err := h.svc.DeliverDue(t.Context())
+	if err != nil || delivered != 1 {
+		t.Fatalf("expected review.ready delivery for trusted server task, delivered=%d err=%v", delivered, err)
+	}
+	evs := h.cb.Events()
+	if len(evs) != 1 {
+		t.Fatalf("expected 1 review.ready event, got %d", len(evs))
+	}
+	acq := h.callTool(tok, "acquire_review", map[string]any{"acquire_ref": "wake_trusted"})
+	if got := mustStr(t, acq["action"]); got != ActionStartNew {
+		t.Fatalf("expected legacy single-repo principal to claim trusted server task, got %v", acq)
+	}
+	if got := mustStr(t, acq["repository"]); got != "owner/another-repo" {
+		t.Fatalf("unexpected claimed repository %q", got)
+	}
+}
+
+func TestMissingEnvironmentDiagnosticAndUpdate(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	_, _ = h.createPrincipal("dot-no-env", nil, nil)
+	oauthTok := h.runOAuthPKCEFlow("dot-no-env")
+	taskID, err := h.svc.EnqueueTask(t.Context(), EnqueueInput{
+		RepoID: 1, RepoName: "owner/repo", Mode: ModePRDiff, PRNumber: 12,
+		HeadRef: "feat/12", HeadSHA: testHeadSHA1, BaseRef: "main", BaseSHA: testBaseSHA1,
+		TriggerMode: agentcfg.TriggerParallel, DebounceSeconds: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	adminGet := func(path string) (int, map[string]any) {
+		t.Helper()
+		req, rerr := http.NewRequestWithContext(t.Context(), http.MethodGet, h.srv.URL+path, nil)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		req.Header.Set("Authorization", "Bearer "+testAdminTok)
+		resp, derr := http.DefaultClient.Do(req)
+		if derr != nil {
+			t.Fatal(derr)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	idle := h.callTool(oauthTok, "acquire_review", map[string]any{"acquire_ref": "wake_no_env"})
+	if mustStr(t, idle["action"]) != ActionIdle || mustStr(t, idle["reason"]) != "missing_environment_binding" {
+		t.Fatalf("expected missing_environment_binding diagnostic, got %v", idle)
+	}
+	repos, ok := idle["missing_environment_repos"].([]any)
+	if !ok || len(repos) != 1 || repos[0] != "owner/repo" {
+		t.Fatalf("unexpected missing_environment_repos: %v", idle)
+	}
+	if strings.TrimSpace(mustStr(t, idle["diagnostic"])) == "" {
+		t.Fatalf("expected non-empty diagnostic, got %v", idle)
+	}
+
+	stCode, taskData := adminGet(fmt.Sprintf("/mcp/admin/tasks/%d", taskID))
+	if stCode != http.StatusOK || mustStr(t, taskData["last_skip_reason"]) != "missing_environment_binding" || strings.TrimSpace(mustStr(t, taskData["diagnostic"])) == "" {
+		t.Fatalf("unexpected task detail diagnostic: code=%d body=%v", stCode, taskData)
+	}
+
+	pCode, pList := adminGet("/mcp/admin/principals")
+	if pCode != http.StatusOK {
+		t.Fatalf("list principals failed: %d %v", pCode, pList)
+	}
+	items, _ := pList["principals"].([]any)
+	if len(items) != 1 || mustMap(t, items[0])["execution_ready"] != false {
+		t.Fatalf("expected execution_ready=false before env binding, got %v", pList)
+	}
+
+	updReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.srv.URL+"/mcp/admin/principals/dot-no-env/environments",
+		strings.NewReader(`{"environments":{"owner/repo":{"environment_id":"env_late","workdir":"/repo"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updReq.Header.Set("Authorization", "Bearer "+testAdminTok)
+	updReq.Header.Set("Content-Type", "application/json")
+	updResp, err := http.DefaultClient.Do(updReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updResp.Body.Close()
+	if updResp.StatusCode != http.StatusOK {
+		t.Fatalf("update environments failed: %d", updResp.StatusCode)
+	}
+
+	_, pListAfter := adminGet("/mcp/admin/principals")
+	itemsAfter, _ := pListAfter["principals"].([]any)
+	if len(itemsAfter) != 1 || mustMap(t, itemsAfter[0])["execution_ready"] != true {
+		t.Fatalf("expected execution_ready=true after env binding, got %v", pListAfter)
+	}
+
+	acq := h.callTool(oauthTok, "acquire_review", map[string]any{"acquire_ref": "wake_after_env"})
+	if mustStr(t, acq["action"]) != ActionStartNew || mustStr(t, acq["environment_id"]) != "env_late" {
+		t.Fatalf("expected start_new after binding env, got %v", acq)
+	}
+	h.bindStandard(oauthTok, acq, "sess_after_env")
+	subRes := h.callTool(oauthTok, "submit_review", map[string]any{
+		"attempt_id":        acq["attempt_id"],
+		"epoch":             acq["epoch"],
+		"scope_ref":         acq["scope_ref"],
+		"policy_ref":        acq["policy_ref"],
+		"session_id":        "sess_after_env",
+		"reviewed_head_sha": testHeadSHA1,
+		"reviewed_base_sha": testBaseSHA1,
+		"compact_report":    validReportJSON("no_issues", "ok", "ok"),
+	})
+	if mustMap(t, subRes["result_ack"])["verdict"] != "no_issues" {
+		t.Fatalf("unexpected submit_review response: %v", subRes)
+	}
+}
+
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestOAuthBasicAuthCompatibilityAndRedactedLogs(t *testing.T) {
+	t.Parallel()
+	pool, err := db.Open(t.Context(), pgtest.URL(t))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	sdb := store.New(pool)
+	var logBuf syncLogBuffer
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	svc := New(Config{
+		PublicURL:  srv.URL,
+		MasterKey:  testMasterKey,
+		AdminToken: testAdminTok,
+	}, Deps{
+		DB:  sdb,
+		Log: slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		Now: newFakeClock().Now,
+	})
+	svc.RegisterRoutes(mux)
+
+	if _, _, err := svc.CreatePrincipal(t.Context(), "chatgpt-dot", "ChatGPT Dot", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	noRedir := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	regReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/mcp/oauth/register",
+		strings.NewReader(`{"client_name":"ChatGPT","redirect_uris":["https://chatgpt.com/connector_platform_oauth_redirect"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	regResp, err := noRedir.Do(regReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var regData map[string]any
+	_ = json.NewDecoder(regResp.Body).Decode(&regData)
+	regResp.Body.Close()
+	clientID := mustStr(t, regData["client_id"])
+
+	verifier := "chatgpt-pkce-verifier-0123456789abcdefghijk"
+	authForm := url.Values{
+		"client_id":             {clientID},
+		"redirect_uri":          {"https://chatgpt.com/connector_platform_oauth_redirect"},
+		"scope":                 {"mcp:review offline_access"},
+		"code_challenge":        {pkceS256(verifier)},
+		"code_challenge_method": {"S256"},
+		"subject":               {"chatgpt-dot"},
+		"state":                 {"st-gpt"},
+	}
+	authReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/mcp/oauth/authorize", strings.NewReader(authForm.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	authReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	authReq.Header.Set("Authorization", "Bearer "+testAdminTok)
+	authResp, err := noRedir.Do(authReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authResp.Body.Close()
+	loc, err := url.Parse(authResp.Header.Get("Location"))
+	if err != nil || authResp.StatusCode != http.StatusFound {
+		t.Fatalf("unexpected authorize redirect: %d %q %v", authResp.StatusCode, authResp.Header.Get("Location"), err)
+	}
+	code := loc.Query().Get("code")
+	basicHeader := "Basic " + base64.StdEncoding.EncodeToString([]byte(clientID+":"))
+
+	postToken := func(form url.Values, authHeader string) (int, map[string]any) {
+		t.Helper()
+		req, rerr := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/mcp/oauth/token", strings.NewReader(form.Encode()))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if authHeader != "" {
+			req.Header.Set("Authorization", authHeader)
+		}
+		resp, derr := noRedir.Do(req)
+		if derr != nil {
+			t.Fatal(derr)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	assertOAuthTokenRejections(t, postToken, clientID, code, verifier, basicHeader)
+
+	st, tokData := postToken(url.Values{
+		"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {"https://chatgpt.com/connector_platform_oauth_redirect"},
+		"code_verifier": {verifier},
+	}, basicHeader)
+	if st != http.StatusOK {
+		t.Fatalf("Basic Auth token exchange failed: %d %v", st, tokData)
+	}
+	accessTok := mustStr(t, tokData["access_token"])
+	refreshTok := mustStr(t, tokData["refresh_token"])
+
+	var usedAt *time.Time
+	if err := sdb.QueryRow(t.Context(), `SELECT used_at FROM ai_mcp_oauth_codes WHERE code_hash=$1`, sha256Bytes([]byte(code))).Scan(&usedAt); err != nil || usedAt == nil {
+		t.Fatalf("expected oauth code marked used, usedAt=%v err=%v", usedAt, err)
+	}
+	if st2, body := postToken(url.Values{
+		"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {"https://chatgpt.com/connector_platform_oauth_redirect"},
+		"code_verifier": {verifier},
+	}, basicHeader); st2 != http.StatusBadRequest || body["error_description"] != "code_already_used" {
+		t.Fatalf("expected code_already_used, got %d %v", st2, body)
+	}
+
+	stRef, refData := postToken(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshTok}}, basicHeader)
+	if stRef != http.StatusOK || mustStr(t, refData["access_token"]) == accessTok {
+		t.Fatalf("Basic Auth refresh failed: %d %v", stRef, refData)
+	}
+	rotatedTok := mustStr(t, refData["access_token"])
+
+	assertMCPChallengeAndRedactedLogs(t, srv.URL, rotatedTok, &logBuf,
+		[]string{code, verifier, accessTok, refreshTok, rotatedTok, strings.TrimPrefix(basicHeader, "Basic "), "kmcp_at_invalidtokenvalue1234"})
+}
+
+func assertOAuthTokenRejections(t *testing.T, postToken func(url.Values, string) (int, map[string]any), clientID, code, verifier, basicHeader string) {
+	t.Helper()
+	const cbURI = "https://chatgpt.com/connector_platform_oauth_redirect"
+	cases := []struct {
+		name string
+		form url.Values
+		auth string
+		want string
+	}{
+		{
+			name: "client_id_mismatch",
+			form: url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {cbURI}, "code_verifier": {verifier}},
+			auth: "Basic " + base64.StdEncoding.EncodeToString([]byte("wrong-client:")),
+			want: "client_id_mismatch",
+		},
+		{
+			name: "conflicting_client_id",
+			form: url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {clientID}, "redirect_uri": {cbURI}, "code_verifier": {verifier}},
+			auth: "Basic " + base64.StdEncoding.EncodeToString([]byte("other-client:")),
+			want: "conflicting_client_id",
+		},
+		{
+			name: "redirect_uri_mismatch",
+			form: url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {"https://evil.example/cb"}, "code_verifier": {verifier}},
+			auth: basicHeader,
+			want: "redirect_uri_mismatch",
+		},
+		{
+			name: "resource_mismatch",
+			form: url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {cbURI}, "resource": {"https://other.example/mcp"}, "code_verifier": {verifier}},
+			auth: basicHeader,
+			want: "resource does not match MCP endpoint",
+		},
+		{
+			name: "pkce_mismatch",
+			form: url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {cbURI}, "code_verifier": {"wrong-verifier"}},
+			auth: basicHeader,
+			want: "pkce_mismatch",
+		},
+	}
+	for _, tc := range cases {
+		if st, body := postToken(tc.form, tc.auth); st != http.StatusBadRequest || body["error_description"] != tc.want {
+			t.Fatalf("%s: expected %q, got %d %v", tc.name, tc.want, st, body)
+		}
+	}
+}
+
+func assertMCPChallengeAndRedactedLogs(t *testing.T, baseURL, rotatedTok string, logBuf *syncLogBuffer, secrets []string) {
+	t.Helper()
+	badMCPReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badMCPReq.Header.Set("Authorization", "Bearer kmcp_at_invalidtokenvalue1234")
+	badMCPReq.Header.Set("Content-Type", "application/json")
+	badMCPResp, err := http.DefaultClient.Do(badMCPReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badMCPResp.Body.Close()
+	if badMCPResp.StatusCode != http.StatusUnauthorized || !strings.Contains(badMCPResp.Header.Get("WWW-Authenticate"), `error="invalid_token"`) {
+		t.Fatalf("expected invalid_token challenge, got %d %q", badMCPResp.StatusCode, badMCPResp.Header.Get("WWW-Authenticate"))
+	}
+
+	initReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL+"/mcp",
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initReq.Header.Set("Authorization", "Bearer "+rotatedTok)
+	initReq.Header.Set("Content-Type", "application/json")
+	initResp, err := http.DefaultClient.Do(initReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var initBody map[string]any
+	_ = json.NewDecoder(initResp.Body).Decode(&initBody)
+	initResp.Body.Close()
+	if initResp.StatusCode != http.StatusOK || mustMap(t, initBody["result"])["protocolVersion"] != mcp.ProtocolVersion202506 {
+		t.Fatalf("expected initialize 2025-06-18 success, got %d %v", initResp.StatusCode, initBody)
+	}
+
+	logs := logBuf.String()
+	for _, want := range []string{"stage=oauth_token", "reason=client_id_mismatch", "reason=conflicting_client_id", "reason=redirect_uri_mismatch", "reason=resource_mismatch", "reason=pkce_mismatch", "reason=code_already_used", "stage=mcp_auth", "reason=invalid_or_expired_token", "stage=mcp_initialize"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("expected log fragment %q in:\n%s", want, logs)
+		}
+	}
+	for _, secret := range secrets {
+		if strings.Contains(logs, secret) {
+			t.Fatalf("secret leaked in logs (%q):\n%s", secret, logs)
+		}
 	}
 }

@@ -228,17 +228,48 @@ func TestReceiverValidationRotationAndInjection(t *testing.T) {
 	if scrubbed := ScrubSecretText("leaked " + secNew); strings.Contains(scrubbed, secNew) || !strings.Contains(scrubbed, "whsec_<redacted>") {
 		t.Fatalf("ScrubSecretText failed: %q", scrubbed)
 	}
+	for _, tc := range []struct {
+		raw  string
+		leak string
+		want string
+	}{
+		{"Authorization: Basic Y2xpXzEyMzQ1Njc4Og==", "Y2xpXzEyMzQ1Njc4Og==", "Basic <redacted>"},
+		{"token kmcp_at_0123456789abcdef", "0123456789abcdef", "kmcp_<redacted>"},
+		{"refresh kmcp_rt_fedcba9876543210", "fedcba9876543210", "kmcp_<redacted>"},
+		{"code code_0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef", "code_<redacted>"},
+	} {
+		got := ScrubSecretText(tc.raw)
+		if strings.Contains(got, tc.leak) || !strings.Contains(got, tc.want) {
+			t.Fatalf("ScrubSecretText(%q) = %q, want %q without %q", tc.raw, got, tc.want, tc.leak)
+		}
+	}
+	if got := ScrubSecretText(`"evidence":"code_evidence"`); got != `"evidence":"code_evidence"` {
+		t.Fatalf("ScrubSecretText must preserve code_evidence, got %q", got)
+	}
 	if len(alerts) < 5 {
 		t.Fatalf("expected security alerts, got %v", alerts)
 	}
 }
 
+type noopEvents struct{}
+
+func (noopEvents) ListEvents(context.Context) ([]EventDef, error) { return nil, nil }
+func (noopEvents) Subscribe(context.Context, SubscribeRequest) (*SubscribeResponse, error) {
+	return &SubscribeResponse{ID: "sub_1"}, nil
+}
+func (noopEvents) Unsubscribe(context.Context, UnsubscribeRequest) error { return nil }
+
 func TestMCPServerInitializeDiscoverAndSchema(t *testing.T) {
 	t.Parallel()
+	var rpcMethods []string
 	srv := NewServer(ServerConfig{
 		Name:         "test-mcp",
 		Version:      "1.0",
 		Instructions: "first wake",
+		Events:       noopEvents{},
+		OnRPC: func(_ context.Context, method string, _ *RPCError) {
+			rpcMethods = append(rpcMethods, method)
+		},
 	})
 	srv.RegisterTool(ToolDef{
 		Name:        "ping_tool",
@@ -278,10 +309,12 @@ func TestMCPServerInitializeDiscoverAndSchema(t *testing.T) {
 		return out
 	}
 
-	initResp := call(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`)
-	initResult, ok := initResp["result"].(map[string]any)
-	if !ok || initResult["protocolVersion"] != ProtocolVersion2025 {
-		t.Fatalf("unexpected initialize result: %v", initResp)
+	for _, ver := range []string{ProtocolVersion2025, ProtocolVersion202506, ProtocolVersion202511} {
+		initResp := call(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + ver + `"}}`)
+		initResult, ok := initResp["result"].(map[string]any)
+		if !ok || initResult["protocolVersion"] != ver {
+			t.Fatalf("initialize version %s got %v", ver, initResp)
+		}
 	}
 	discResp := call(`{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{}}`)
 	discResult, ok := discResp["result"].(map[string]any)
@@ -296,11 +329,11 @@ func TestMCPServerInitializeDiscoverAndSchema(t *testing.T) {
 	if badTool["error"] == nil {
 		t.Fatalf("expected strict schema rejection, got %v", badTool)
 	}
-	okTool := call(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ping_tool","arguments":{"count":2}}}`)
+	okTool := call(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ping_tool","arguments":{"count":2},"_meta":{"progressToken":"p1"}}}`)
 	if okTool["error"] != nil {
-		t.Fatalf("expected valid tool call, got %v", okTool)
+		t.Fatalf("expected valid tool call with _meta, got %v", okTool)
 	}
-	resResp := call(`{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"kiln://handbook/v1"}}`)
+	resResp := call(`{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"kiln://handbook/v1","_meta":{"progressToken":"p2"}}}`)
 	resResult, ok := resResp["result"].(map[string]any)
 	if !ok {
 		t.Fatalf("unexpected resource read: %v", resResp)
@@ -316,5 +349,16 @@ func TestMCPServerInitializeDiscoverAndSchema(t *testing.T) {
 	text, ok := firstContent["text"].(string)
 	if !ok || !strings.Contains(text, "handbook content") {
 		t.Fatalf("unexpected resource read: %v", resResp)
+	}
+	subResp := call(`{"jsonrpc":"2.0","id":6,"method":"events/subscribe","params":{"name":"review.ready","delivery":{"mode":"webhook","url":"https://cb.example/hook","secret":"whsec_dummy"},"_meta":{"progressToken":"p3"}}}`)
+	if subResp["error"] != nil {
+		t.Fatalf("expected events/subscribe with _meta to succeed, got %v", subResp)
+	}
+	unsubResp := call(`{"jsonrpc":"2.0","id":7,"method":"events/unsubscribe","params":{"name":"review.ready","delivery":{"mode":"webhook","url":"https://cb.example/hook"},"_meta":{"progressToken":"p4"}}}`)
+	if unsubResp["error"] != nil {
+		t.Fatalf("expected events/unsubscribe with _meta to succeed, got %v", unsubResp)
+	}
+	if len(rpcMethods) == 0 || rpcMethods[0] != "initialize" {
+		t.Fatalf("expected OnRPC to capture methods, got %v", rpcMethods)
 	}
 }

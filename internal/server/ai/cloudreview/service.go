@@ -88,6 +88,7 @@ const (
 type AdminSession struct {
 	Login     string
 	CSRFToken string
+	NonAdmin  bool
 }
 
 type BrowserAuth interface {

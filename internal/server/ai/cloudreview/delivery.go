@@ -108,9 +108,6 @@ func (s *Service) Subscribe(ctx context.Context, req mcp.SubscribeRequest) (*mcp
 	if err := json.Unmarshal(req.Arguments, &args); err != nil {
 		return nil, mcp.NewRPCError(mcp.CodeInvalidParams, "invalid event arguments", nil)
 	}
-	if args.Repo != "" && !p.AllowsRepo(args.Repo) {
-		return nil, mcp.NewRPCError(mcp.CodeForbidden, "principal is not authorized for repo "+args.Repo, nil)
-	}
 	canon, err := mcp.CanonicalJSON(map[string]any{})
 	if args.Repo != "" {
 		canon, err = mcp.CanonicalJSON(map[string]any{"repo": strings.ToLower(args.Repo)})
@@ -285,7 +282,7 @@ func (s *Service) Unsubscribe(ctx context.Context, req mcp.UnsubscribeRequest) e
 }
 
 func (s *Service) enqueueReadyTx(ctx context.Context, tx pgx.Tx, repoName string, now time.Time) error {
-	rows, err := tx.Query(ctx, `SELECT s.id, s.principal_id, s.repo_filter, p.allowed_repos
+	rows, err := tx.Query(ctx, `SELECT s.id, s.principal_id, s.repo_filter
 		FROM ai_mcp_subscriptions s
 		JOIN ai_mcp_principals p ON p.id=s.principal_id
 		WHERE s.event_name='review.ready' AND s.state='active' AND p.state='active'
@@ -294,14 +291,13 @@ func (s *Service) enqueueReadyTx(ctx context.Context, tx pgx.Tx, repoName string
 		return err
 	}
 	type subRow struct {
-		id           string
-		principalID  int64
-		repoFilter   string
-		allowedRepos []string
+		id          string
+		principalID int64
+		repoFilter  string
 	}
 	subs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (subRow, error) {
 		var item subRow
-		err := r.Scan(&item.id, &item.principalID, &item.repoFilter, &item.allowedRepos)
+		err := r.Scan(&item.id, &item.principalID, &item.repoFilter)
 		return item, err
 	})
 	if err != nil {
@@ -309,9 +305,6 @@ func (s *Service) enqueueReadyTx(ctx context.Context, tx pgx.Tx, repoName string
 	}
 	repoLower := strings.ToLower(repoName)
 	for _, sub := range subs {
-		if !allowsRepoList(sub.allowedRepos, repoLower) {
-			continue
-		}
 		if sub.repoFilter != "" && sub.repoFilter != repoLower {
 			continue
 		}
@@ -360,7 +353,7 @@ func (s *Service) enqueueReadyTx(ctx context.Context, tx pgx.Tx, repoName string
 }
 
 func (s *Service) enqueueCancelledTx(ctx context.Context, tx pgx.Tx, repoName string, attemptID, epoch int64, sessionID, reason string, now time.Time) error {
-	rows, err := tx.Query(ctx, `SELECT s.id, s.repo_filter, p.allowed_repos
+	rows, err := tx.Query(ctx, `SELECT s.id, s.repo_filter
 		FROM ai_mcp_subscriptions s
 		JOIN ai_mcp_principals p ON p.id=s.principal_id
 		WHERE s.event_name='review.cancelled' AND s.state='active' AND p.state='active'
@@ -369,13 +362,12 @@ func (s *Service) enqueueCancelledTx(ctx context.Context, tx pgx.Tx, repoName st
 		return err
 	}
 	type subRow struct {
-		id           string
-		repoFilter   string
-		allowedRepos []string
+		id         string
+		repoFilter string
 	}
 	subs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (subRow, error) {
 		var item subRow
-		err := r.Scan(&item.id, &item.repoFilter, &item.allowedRepos)
+		err := r.Scan(&item.id, &item.repoFilter)
 		return item, err
 	})
 	if err != nil {
@@ -383,9 +375,6 @@ func (s *Service) enqueueCancelledTx(ctx context.Context, tx pgx.Tx, repoName st
 	}
 	repoLower := strings.ToLower(repoName)
 	for _, sub := range subs {
-		if !allowsRepoList(sub.allowedRepos, repoLower) {
-			continue
-		}
 		if sub.repoFilter != "" && sub.repoFilter != repoLower {
 			continue
 		}

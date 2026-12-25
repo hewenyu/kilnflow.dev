@@ -11,6 +11,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -22,12 +23,17 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
+const newPrincipalOption = "__new__"
+
+var subjectSlugRE = regexp.MustCompile(`[^a-z0-9]+`)
+
 func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mcpSrv := mcp.NewServer(mcp.ServerConfig{
 		Name:         "kiln-cloud-review",
 		Version:      ProtocolVersion,
 		Instructions: FirstWakeInstructions,
 		Events:       s,
+		OnRPC:        s.observeMCPRPC,
 	})
 	s.RegisterMCP(mcpSrv)
 
@@ -35,19 +41,42 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.handleProtectedResourceMetadata)
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", s.handleProtectedResourceMetadata)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.handleAuthServerMetadata)
+	mux.HandleFunc("GET /.well-known/openid-configuration", s.handleAuthServerMetadata)
 	mux.HandleFunc("POST /mcp/oauth/register", s.handleOAuthRegister)
 	mux.HandleFunc("GET /mcp/oauth/authorize", s.handleOAuthAuthorizeGet)
 	mux.HandleFunc("POST /mcp/oauth/authorize", s.handleOAuthAuthorizePost)
 	mux.HandleFunc("POST /mcp/oauth/token", s.handleOAuthToken)
 	mux.HandleFunc("/mcp/uploads/{slot}", s.handleUpload)
 
+	mux.HandleFunc("GET /mcp/admin/principals", s.adminOnly(s.handleAdminListPrincipals))
 	mux.HandleFunc("POST /mcp/admin/principals", s.adminOnly(s.handleAdminCreatePrincipal))
+	mux.HandleFunc("POST /mcp/admin/principals/{subject}/environments", s.adminOnly(s.handleAdminUpdatePrincipalEnvironments))
 	mux.HandleFunc("POST /mcp/admin/principals/{subject}/revoke", s.adminOnly(s.handleAdminRevokePrincipal))
 	mux.HandleFunc("POST /mcp/admin/tasks", s.adminOnly(s.handleAdminEnqueueTask))
 	mux.HandleFunc("POST /mcp/admin/tasks/{id}/cancel", s.adminOnly(s.handleAdminCancelTask))
 	mux.HandleFunc("POST /mcp/admin/tasks/{id}/rerun", s.adminOnly(s.handleAdminRerunTask))
 	mux.HandleFunc("GET /mcp/admin/tasks/{id}", s.adminOnly(s.handleAdminGetTask))
 	mux.HandleFunc("POST /mcp/admin/sweep", s.adminOnly(s.handleAdminSweep))
+}
+
+func (s *Service) observeMCPRPC(ctx context.Context, method string, rpcErr *mcp.RPCError) {
+	subj := ""
+	if p, err := principalFromContext(ctx); err == nil {
+		subj = p.Subject
+	}
+	if rpcErr != nil {
+		s.log.Warn("cloudreview mcp rpc failed",
+			"stage", "mcp_rpc",
+			"rpc_method", method,
+			"rpc_code", rpcErr.Code,
+			"reason", mcp.ScrubSecretText(rpcErr.Message),
+			"subject", subj,
+		)
+		return
+	}
+	if method == "initialize" {
+		s.log.Info("cloudreview mcp initialize", "stage", "mcp_initialize", "subject", subj)
+	}
 }
 
 func (s *Service) publicBase() string {
@@ -62,21 +91,26 @@ func (s *Service) authMiddleware(next http.Handler) http.HandlerFunc {
 		}
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || strings.TrimSpace(tok) == "" {
-			s.writeUnauthorized(w)
+			s.writeUnauthorized(w, false)
 			return
 		}
 		p, err := s.authenticateToken(r.Context(), strings.TrimSpace(tok))
 		if err != nil {
-			s.writeUnauthorized(w)
+			s.log.Warn("cloudreview mcp auth failed", "stage", "mcp_auth", "reason", "invalid_or_expired_token", "http_method", r.Method)
+			s.writeUnauthorized(w, true)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), p)))
 	}
 }
 
-func (s *Service) writeUnauthorized(w http.ResponseWriter) {
+func (s *Service) writeUnauthorized(w http.ResponseWriter, invalidToken bool) {
 	meta := s.publicBase() + "/.well-known/oauth-protected-resource"
-	w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s", scope="%s"`, meta, ScopeReview))
+	if invalidToken {
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer error="invalid_token", resource_metadata="%s", scope="%s"`, meta, ScopeReview))
+	} else {
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s", scope="%s"`, meta, ScopeReview))
+	}
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
@@ -109,15 +143,39 @@ func (s *Service) authenticateToken(ctx context.Context, rawToken string) (*Prin
 	return &p, nil
 }
 
+func normalizeEnvironments(envs map[string]EnvBinding) map[string]EnvBinding {
+	normEnvs := map[string]EnvBinding{}
+	for k, v := range envs {
+		key := strings.ToLower(strings.TrimSpace(k))
+		if key == "" {
+			continue
+		}
+		envID := strings.TrimSpace(v.EnvironmentID)
+		if envID == "" {
+			continue
+		}
+		normEnvs[key] = EnvBinding{EnvironmentID: envID, Workdir: strings.TrimSpace(v.Workdir)}
+	}
+	return normEnvs
+}
+
+func hasUsableEnvironment(envs map[string]EnvBinding) bool {
+	for _, b := range envs {
+		if strings.TrimSpace(b.EnvironmentID) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) CreatePrincipal(ctx context.Context, subject, name string, allowedRepos []string, envs map[string]EnvBinding) (int64, string, error) {
+	subject = strings.TrimSpace(subject)
+	name = strings.TrimSpace(name)
 	if subject == "" || name == "" {
 		return 0, "", errors.New("subject and name are required")
 	}
 	tok := "kmcp_" + randtoken.New(24)
-	normEnvs := map[string]EnvBinding{}
-	for k, v := range envs {
-		normEnvs[strings.ToLower(k)] = v
-	}
+	normEnvs := normalizeEnvironments(envs)
 	var id int64
 	err := s.db.QueryRow(ctx, `INSERT INTO ai_mcp_principals (subject, name, token_hash, scopes, allowed_repos, environments, state, created_at)
 		VALUES ($1,$2,$3,$4,$5,$6,'active',$7)
@@ -125,6 +183,81 @@ func (s *Service) CreatePrincipal(ctx context.Context, subject, name string, all
 		subject, name, sha256Bytes([]byte(tok)), []string{ScopeReview}, nonNilSlice(allowedRepos), mustJSON(normEnvs), s.now(),
 	).Scan(&id)
 	return id, tok, err
+}
+
+func (s *Service) UpdatePrincipalEnvironments(ctx context.Context, subject string, envs map[string]EnvBinding) error {
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		return errors.New("subject is required")
+	}
+	return s.db.Tx(ctx, func(tx pgx.Tx) error {
+		var envRaw []byte
+		if err := tx.QueryRow(ctx, `SELECT environments FROM ai_mcp_principals WHERE subject=$1 AND state='active' FOR UPDATE`, subject).Scan(&envRaw); err != nil {
+			return err
+		}
+		merged := map[string]EnvBinding{}
+		if len(envRaw) > 0 {
+			_ = json.Unmarshal(envRaw, &merged)
+		}
+		for k, v := range envs {
+			key := strings.ToLower(strings.TrimSpace(k))
+			if key == "" {
+				continue
+			}
+			envID := strings.TrimSpace(v.EnvironmentID)
+			if envID == "" {
+				delete(merged, key)
+				continue
+			}
+			merged[key] = EnvBinding{EnvironmentID: envID, Workdir: strings.TrimSpace(v.Workdir)}
+		}
+		_, err := tx.Exec(ctx, `UPDATE ai_mcp_principals SET environments=$2 WHERE subject=$1 AND state='active'`, subject, mustJSON(merged))
+		return err
+	})
+}
+
+type PrincipalSummary struct {
+	ID             int64                 `json:"id"`
+	Subject        string                `json:"subject"`
+	Name           string                `json:"name"`
+	State          string                `json:"state"`
+	Scopes         []string              `json:"scopes"`
+	Environments   map[string]EnvBinding `json:"environments"`
+	ExecutionReady bool                  `json:"execution_ready"`
+	CreatedAt      string                `json:"created_at"`
+	LastUsedAt     string                `json:"last_used_at,omitempty"`
+}
+
+func (s *Service) ListPrincipals(ctx context.Context) ([]PrincipalSummary, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, subject, name, state, scopes, environments, created_at, last_used_at
+		FROM ai_mcp_principals ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PrincipalSummary{}
+	for rows.Next() {
+		var (
+			item     PrincipalSummary
+			envRaw   []byte
+			created  time.Time
+			lastUsed *time.Time
+		)
+		if err := rows.Scan(&item.ID, &item.Subject, &item.Name, &item.State, &item.Scopes, &envRaw, &created, &lastUsed); err != nil {
+			return nil, err
+		}
+		item.Environments = map[string]EnvBinding{}
+		if len(envRaw) > 0 {
+			_ = json.Unmarshal(envRaw, &item.Environments)
+		}
+		item.ExecutionReady = item.State == "active" && hasUsableEnvironment(item.Environments)
+		item.CreatedAt = created.UTC().Format(time.RFC3339)
+		if lastUsed != nil {
+			item.LastUsedAt = lastUsed.UTC().Format(time.RFC3339)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 func (s *Service) RevokePrincipal(ctx context.Context, subject string) error {
@@ -192,9 +325,10 @@ func (s *Service) RevokePrincipal(ctx context.Context, subject string) error {
 func (s *Service) handleProtectedResourceMetadata(w http.ResponseWriter, _ *http.Request) {
 	base := s.publicBase()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"resource":              base + "/mcp",
-		"authorization_servers": []string{base},
-		"scopes_supported":      []string{ScopeReview},
+		"resource":                 base + "/mcp",
+		"authorization_servers":    []string{base},
+		"scopes_supported":         []string{ScopeReview},
+		"bearer_methods_supported": []string{"header"},
 	})
 }
 
@@ -214,18 +348,37 @@ func (s *Service) handleAuthServerMetadata(w http.ResponseWriter, _ *http.Reques
 	})
 }
 
+func validRedirectURI(ru string) bool {
+	if ru == "" || strings.Contains(ru, "#") {
+		return false
+	}
+	u, err := url.Parse(ru)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme == "http" {
+		h := u.Hostname()
+		return h == "localhost" || h == "127.0.0.1" || h == "::1"
+	}
+	return false
+}
+
 func (s *Service) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ClientName   string   `json:"client_name"`
 		RedirectURIs []string `json:"redirect_uris"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil || len(req.RedirectURIs) == 0 {
+		s.log.Warn("cloudreview oauth register failed", "stage", "oauth_register", "reason", "invalid_client_metadata")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client_metadata"})
 		return
 	}
 	for _, ru := range req.RedirectURIs {
-		u, err := url.Parse(ru)
-		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && (u.Scheme != "http" || u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1")) {
+		if !validRedirectURI(ru) {
+			s.log.Warn("cloudreview oauth register failed", "stage", "oauth_register", "reason", "invalid_redirect_uri")
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_redirect_uri"})
 			return
 		}
@@ -233,21 +386,25 @@ func (s *Service) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	clientID := "cli_" + randtoken.New(16)
 	if _, err := s.db.Exec(r.Context(), `INSERT INTO ai_mcp_oauth_clients (client_id, client_name, redirect_uris, created_at)
 		VALUES ($1,$2,$3,$4)`, clientID, req.ClientName, req.RedirectURIs, s.now()); err != nil {
+		s.log.Error("cloudreview oauth register failed", "stage", "oauth_register", "reason", "db_error", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "server_error"})
 		return
 	}
+	s.log.Info("cloudreview oauth client registered", "stage", "oauth_register", "client_id", clientID, "client_name", req.ClientName, "redirect_count", len(req.RedirectURIs))
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"client_id":                  clientID,
 		"client_name":                req.ClientName,
 		"redirect_uris":              req.RedirectURIs,
 		"token_endpoint_auth_method": "none",
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
 	})
 }
 
 type oauthPrincipalOption struct {
-	Subject      string
-	Name         string
-	AllowedRepos string
+	Subject    string
+	Name       string
+	EnvSummary string
 }
 
 type oauthConsentView struct {
@@ -263,6 +420,7 @@ type oauthConsentView struct {
 	CSRFToken    string
 	Principals   []oauthPrincipalOption
 	ErrorMessage string
+	LoginLink    string
 }
 
 var oauthConsentTpl = template.Must(template.New("oauth-consent").Parse(`<!doctype html>
@@ -277,14 +435,17 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;backgrou
 h1{font-size:20px;margin:0 0 12px}
 .meta{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:12px;font-size:13px;margin:16px 0;word-break:break-all}
 .meta div{margin:4px 0}
-label{display:block;font-weight:600;margin:16px 0 6px;font-size:14px}
-select{width:100%;padding:8px;border:1px solid #d0d7de;border-radius:6px;font-size:14px;background:#fff}
-.warn{background:#fff8c5;border:1px solid #d4a72c;border-radius:6px;padding:12px;font-size:13px;margin:12px 0}
+label{display:block;font-weight:600;margin:14px 0 6px;font-size:14px}
+select,input[type=text]{width:100%;box-sizing:border-box;padding:8px;border:1px solid #d0d7de;border-radius:6px;font-size:14px;background:#fff}
+.hint{font-size:12px;color:#57606a;margin:6px 0 0;line-height:1.5}
+.info{background:#ddf4ff;border:1px solid #54aeff66;border-radius:6px;padding:12px;font-size:13px;margin:12px 0;line-height:1.5}
 .err{background:#ffebe9;border:1px solid #ff818266;border-radius:6px;padding:12px;font-size:13px;margin:12px 0;color:#82071e}
+details{margin-top:14px;border:1px solid #d0d7de;border-radius:6px;padding:10px 12px}
+summary{cursor:pointer;font-size:13px;font-weight:600}
 .actions{display:flex;gap:12px;margin-top:20px}
 button{padding:8px 16px;border-radius:6px;border:1px solid #d0d7de;font-size:14px;cursor:pointer}
 .primary{background:#1f883d;color:#fff;border-color:#1f883d}
-.primary:disabled{opacity:.5;cursor:not-allowed}
+a.btn{display:inline-block;margin-top:12px;padding:8px 14px;border-radius:6px;border:1px solid #d0d7de;text-decoration:none;color:#1f2328;font-size:14px}
 </style>
 </head>
 <body>
@@ -292,6 +453,7 @@ button{padding:8px 16px;border-radius:6px;border:1px solid #d0d7de;font-size:14p
 <h1>授权 Dot / Codex Cloud 连接 Kiln</h1>
 {{if .ErrorMessage}}
 <div class="err">{{.ErrorMessage}}</div>
+{{if .LoginLink}}<a class="btn" href="{{.LoginLink}}">切换管理员账号登录</a>{{end}}
 {{else}}
 <p>当前管理员：<strong>{{.AdminLogin}}</strong></p>
 <div class="meta">
@@ -300,9 +462,10 @@ button{padding:8px 16px;border-radius:6px;border:1px solid #d0d7de;font-size:14p
 <div><strong>目标资源：</strong><code>{{.Resource}}</code></div>
 <div><strong>权限范围：</strong><code>{{.Scope}}</code>（仅只读演练审计端点）</div>
 </div>
-{{if not .Principals}}
-<div class="warn">当前没有可用的 MCP 主体。请先通过 <code>POST /mcp/admin/principals</code> 创建至少一个启用状态的主体后再批准连接。</div>
-{{end}}
+<div class="info">
+批准后客户端将以 <code>mcp:review</code> 权限接入 <code>/mcp</code>，直接接收并执行 Kiln Server 派发的只读审计任务（不要求逐仓白名单）。
+<br>OAuth 连接成功不代表云执行环境已就绪：启动云会话前需绑定 Codex Cloud <code>environment_id</code>（可在下方填写默认环境 ID，或之后调用 <code>POST /mcp/admin/principals/{subject}/environments</code> 按仓库或 <code>*</code> 绑定）。
+</div>
 <form method="post" action="/mcp/oauth/authorize">
 <input type="hidden" name="client_id" value="{{.ClientID}}">
 <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
@@ -314,15 +477,35 @@ button{padding:8px 16px;border-radius:6px;border:1px solid #d0d7de;font-size:14p
 <input type="hidden" name="scope" value="{{.Scope}}">
 <input type="hidden" name="csrf" value="{{.CSRFToken}}">
 {{if .Principals}}
-<label for="subject">选择授权的 MCP 主体</label>
+<label for="subject">选择授权的连接身份</label>
 <select id="subject" name="subject" required>
 {{range .Principals}}
-<option value="{{.Subject}}">{{.Name}} ({{.Subject}}) — {{.AllowedRepos}}</option>
+<option value="{{.Subject}}">{{.Name}} ({{.Subject}}) — {{.EnvSummary}}</option>
 {{end}}
+<option value="__new__">+ 新建连接身份</option>
 </select>
+<details>
+<summary>新建连接身份的可选设置（上方选择“+ 新建连接身份”时生效）</summary>
+<label for="principal_name">连接身份名称</label>
+<input id="principal_name" type="text" name="principal_name" value="{{.ClientName}}" maxlength="100">
+<label for="environment_id">默认云环境 ID（可选）</label>
+<input id="environment_id" type="text" name="environment_id" placeholder="例如 env_xxx" maxlength="200">
+<label for="workdir">工作目录（可选）</label>
+<input id="workdir" type="text" name="workdir" placeholder="例如 /workspace" maxlength="300">
+</details>
+{{else}}
+<input type="hidden" name="subject" value="__new__">
+<p class="hint">当前尚无可用连接身份，点击「批准连接」将自动新建并完成授权。</p>
+<label for="principal_name">连接身份名称</label>
+<input id="principal_name" type="text" name="principal_name" value="{{.ClientName}}" maxlength="100">
+<label for="environment_id">默认云环境 ID（可选）</label>
+<input id="environment_id" type="text" name="environment_id" placeholder="例如 env_xxx" maxlength="200">
+<p class="hint">可先留空完成 OAuth 连接；绑定前执行任务领取会返回 <code>missing_environment_binding</code> 诊断。</p>
+<label for="workdir">工作目录（可选）</label>
+<input id="workdir" type="text" name="workdir" placeholder="例如 /workspace" maxlength="300">
 {{end}}
 <div class="actions">
-<button type="submit" name="decision" value="approve" class="primary"{{if not .Principals}} disabled{{end}}>批准连接</button>
+<button type="submit" name="decision" value="approve" class="primary">批准连接</button>
 <button type="submit" name="decision" value="deny">拒绝</button>
 </div>
 </form>
@@ -331,11 +514,33 @@ button{padding:8px 16px;border-radius:6px;border:1px solid #d0d7de;font-size:14p
 </body>
 </html>`))
 
+func oauthRedirectOrigin(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return ""
+	}
+	origin := u.Scheme + "://" + u.Host
+	if strings.ContainsAny(origin, " \t\r\n;,'\"") {
+		return ""
+	}
+	return origin
+}
+
 func writeOAuthHTML(w http.ResponseWriter, status int, view oauthConsentView) {
+	// Chromium/WebKit 会对表单 POST 返回的 302 跨域回调重定向校验 form-action，这里仅放行自身与已校验的回调 origin。
+	formAction := "form-action 'self'"
+	if origin := oauthRedirectOrigin(view.RedirectURI); origin != "" {
+		formAction += " " + origin
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; "+formAction)
 	w.WriteHeader(status)
 	_ = oauthConsentTpl.Execute(w, view)
 }
@@ -366,11 +571,20 @@ func validateOAuthScope(scope string) bool {
 		return true
 	}
 	for tok := range strings.FieldsSeq(scope) {
-		if tok != ScopeReview {
+		if tok != ScopeReview && tok != "offline_access" {
 			return false
 		}
 	}
 	return true
+}
+
+func (s *Service) resolveOAuthResource(raw string) (string, bool) {
+	want := s.publicBase() + "/mcp"
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" || trimmed == want {
+		return want, true
+	}
+	return "", false
 }
 
 func (s *Service) redirectOAuthError(w http.ResponseWriter, r *http.Request, redirectURI, state, errCode string) {
@@ -411,22 +625,30 @@ func (s *Service) handleOAuthAuthorizeGet(w http.ResponseWriter, r *http.Request
 	redirectURI := q.Get("redirect_uri")
 	clientName, ok := s.validateOAuthAuthorizeClient(r.Context(), clientID, redirectURI)
 	if !ok {
+		s.log.Warn("cloudreview oauth authorize rejected", "stage", "oauth_authorize", "reason", "invalid_client_or_redirect_uri", "client_id", clientID)
 		s.writeOAuthClientError(w, r, "无效的 client_id 或未登记的 redirect_uri，已拒绝重定向。")
 		return
 	}
 	state := q.Get("state")
 	if rt := q.Get("response_type"); rt != "" && rt != "code" {
+		s.log.Warn("cloudreview oauth authorize rejected", "stage", "oauth_authorize", "reason", "unsupported_response_type", "client_id", clientID)
 		s.redirectOAuthError(w, r, redirectURI, state, "unsupported_response_type")
 		return
 	}
 	if !validateOAuthScope(q.Get("scope")) {
+		s.log.Warn("cloudreview oauth authorize rejected", "stage", "oauth_authorize", "reason", "invalid_scope", "client_id", clientID)
 		s.redirectOAuthError(w, r, redirectURI, state, "invalid_scope")
 		return
 	}
-	resource := q.Get("resource")
+	resource, resOK := s.resolveOAuthResource(q.Get("resource"))
 	challenge := q.Get("code_challenge")
 	method := q.Get("code_challenge_method")
-	if method != "S256" || challenge == "" || resource != s.publicBase()+"/mcp" {
+	if method != "S256" || challenge == "" || !resOK {
+		reason := "invalid_request"
+		if !resOK {
+			reason = "resource_mismatch"
+		}
+		s.log.Warn("cloudreview oauth authorize rejected", "stage", "oauth_authorize", "reason", reason, "client_id", clientID)
 		s.redirectOAuthError(w, r, redirectURI, state, "invalid_request")
 		return
 	}
@@ -442,28 +664,41 @@ func (s *Service) handleOAuthAuthorizeGet(w http.ResponseWriter, r *http.Request
 			http.Redirect(w, r, safeLoginRedirect(s.browserAuth.LoginURL(r.URL.RequestURI())), http.StatusSeeOther) //nolint:gosec // safeLoginRedirect 只允许单斜杠开头的站内路径
 			return
 		}
+		if sess.NonAdmin {
+			s.log.Warn("cloudreview oauth authorize rejected", "stage", "oauth_authorize", "reason", "non_admin_session", "client_id", clientID, "login", sess.Login)
+			writeOAuthHTML(w, http.StatusForbidden, oauthConsentView{
+				ErrorMessage: fmt.Sprintf("当前登录账号 %s 不是管理员，无法批准 MCP OAuth 授权。", sess.Login),
+				LoginLink:    safeLoginRedirect(s.browserAuth.LoginURL(r.URL.RequestURI())),
+			})
+			return
+		}
 		adminLogin = sess.Login
 		csrf = sess.CSRFToken
 	} else if !s.validAdmin(r) {
 		http.Error(w, "admin authorization required", http.StatusUnauthorized)
 		return
 	}
-	rows, err := s.db.Query(r.Context(), `SELECT subject, name, allowed_repos FROM ai_mcp_principals WHERE state='active' ORDER BY id`)
+	rows, err := s.db.Query(r.Context(), `SELECT subject, name, environments FROM ai_mcp_principals WHERE state='active' ORDER BY id`)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 	principals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (oauthPrincipalOption, error) {
 		var (
-			opt   oauthPrincipalOption
-			repos []string
+			opt    oauthPrincipalOption
+			envRaw []byte
 		)
-		if serr := row.Scan(&opt.Subject, &opt.Name, &repos); serr != nil {
+		if serr := row.Scan(&opt.Subject, &opt.Name, &envRaw); serr != nil {
 			return oauthPrincipalOption{}, serr
 		}
-		opt.AllowedRepos = strings.Join(repos, ", ")
-		if opt.AllowedRepos == "" {
-			opt.AllowedRepos = "无仓库"
+		envs := map[string]EnvBinding{}
+		if len(envRaw) > 0 {
+			_ = json.Unmarshal(envRaw, &envs)
+		}
+		if n := countUsableEnvironments(envs); n > 0 {
+			opt.EnvSummary = fmt.Sprintf("已绑定 %d 个环境", n)
+		} else {
+			opt.EnvSummary = "未绑定云环境"
 		}
 		return opt, nil
 	})
@@ -484,6 +719,27 @@ func (s *Service) handleOAuthAuthorizeGet(w http.ResponseWriter, r *http.Request
 		CSRFToken:   csrf,
 		Principals:  principals,
 	})
+}
+
+func countUsableEnvironments(envs map[string]EnvBinding) int {
+	n := 0
+	for _, b := range envs {
+		if strings.TrimSpace(b.EnvironmentID) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+func newAutoPrincipalSubject(name string) string {
+	slug := strings.Trim(subjectSlugRE.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "-"), "-")
+	if len(slug) > 20 {
+		slug = strings.TrimRight(slug[:20], "-")
+	}
+	if slug == "" {
+		slug = "client"
+	}
+	return "mcp-" + slug + "-" + randtoken.New(6)
 }
 
 func (s *Service) authorizePostActor(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -507,6 +763,10 @@ func (s *Service) authorizePostActor(w http.ResponseWriter, r *http.Request) (st
 		http.Error(w, "admin authorization required", http.StatusUnauthorized)
 		return "", false
 	}
+	if sess.NonAdmin {
+		http.Error(w, "admin role required", http.StatusForbidden)
+		return "", false
+	}
 	gotCSRF := r.PostFormValue("csrf")
 	if sess.CSRFToken == "" || subtle.ConstantTimeCompare([]byte(gotCSRF), []byte(sess.CSRFToken)) != 1 {
 		http.Error(w, "invalid csrf token", http.StatusForbidden)
@@ -515,42 +775,98 @@ func (s *Service) authorizePostActor(w http.ResponseWriter, r *http.Request) (st
 	return sess.Login, true
 }
 
+func (s *Service) resolveAuthorizePrincipal(r *http.Request, actor, clientName string) (int64, string, error) {
+	subject := strings.TrimSpace(r.FormValue("subject"))
+	if subject == "" {
+		var activeCount int
+		if err := s.db.QueryRow(r.Context(), `SELECT count(*) FROM ai_mcp_principals WHERE state='active'`).Scan(&activeCount); err != nil {
+			return 0, "", err
+		}
+		if activeCount != 0 {
+			return 0, "", errors.New("invalid_subject")
+		}
+		subject = newPrincipalOption
+	}
+	if subject == newPrincipalOption {
+		name := strings.TrimSpace(r.FormValue("principal_name"))
+		if name == "" {
+			name = strings.TrimSpace(clientName)
+		}
+		if name == "" {
+			name = "MCP Reviewer"
+		}
+		autoSubject := newAutoPrincipalSubject(name)
+		var envs map[string]EnvBinding
+		if envID := strings.TrimSpace(r.FormValue("environment_id")); envID != "" {
+			envs = map[string]EnvBinding{
+				"*": {EnvironmentID: envID, Workdir: strings.TrimSpace(r.FormValue("workdir"))},
+			}
+		}
+		pid, _, err := s.CreatePrincipal(r.Context(), autoSubject, name, nil, envs)
+		if err != nil {
+			return 0, "", err
+		}
+		_ = store.Audit(r.Context(), s.db, actor, "ai_mcp_principal.create", map[string]any{
+			"principal_id": pid,
+			"subject":      autoSubject,
+			"via":          "oauth_authorize",
+		})
+		return pid, autoSubject, nil
+	}
+	var pid int64
+	if err := s.db.QueryRow(r.Context(), `SELECT id FROM ai_mcp_principals WHERE subject=$1 AND state='active'`, subject).Scan(&pid); err != nil {
+		return 0, "", errors.New("invalid_subject")
+	}
+	return pid, subject, nil
+}
+
 func (s *Service) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 	if err := r.ParseForm(); err != nil {
+		s.log.Warn("cloudreview oauth authorize post failed", "stage", "oauth_authorize_post", "reason", "invalid_form")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
 		return
 	}
 	actor, ok := s.authorizePostActor(w, r)
 	if !ok {
+		s.log.Warn("cloudreview oauth authorize post failed", "stage", "oauth_authorize_post", "reason", "unauthorized_or_csrf")
 		return
 	}
 	clientID := r.FormValue("client_id")
 	redirectURI := r.FormValue("redirect_uri")
-	if _, valid := s.validateOAuthAuthorizeClient(r.Context(), clientID, redirectURI); !valid {
+	clientName, valid := s.validateOAuthAuthorizeClient(r.Context(), clientID, redirectURI)
+	if !valid {
+		s.log.Warn("cloudreview oauth authorize post failed", "stage", "oauth_authorize_post", "reason", "invalid_client", "client_id", clientID)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client"})
 		return
 	}
 	state := r.FormValue("state")
 	if r.FormValue("decision") == "deny" {
 		_ = store.Audit(r.Context(), s.db, actor, "ai_mcp_oauth.deny", map[string]any{"client_id": clientID})
+		s.log.Info("cloudreview oauth authorization denied", "stage", "oauth_authorize_post", "client_id", clientID, "actor", actor)
 		s.redirectOAuthError(w, r, redirectURI, state, "access_denied")
 		return
 	}
-	resource := r.FormValue("resource")
+	resource, resOK := s.resolveOAuthResource(r.FormValue("resource"))
 	challenge := r.FormValue("code_challenge")
 	method := r.FormValue("code_challenge_method")
-	subject := r.FormValue("subject")
 	if !validateOAuthScope(r.FormValue("scope")) {
+		s.log.Warn("cloudreview oauth authorize post failed", "stage", "oauth_authorize_post", "reason", "invalid_scope", "client_id", clientID)
 		s.redirectOAuthError(w, r, redirectURI, state, "invalid_scope")
 		return
 	}
-	if method != "S256" || challenge == "" || resource != s.publicBase()+"/mcp" || subject == "" {
+	if method != "S256" || challenge == "" || !resOK {
+		reason := "invalid_request"
+		if !resOK {
+			reason = "resource_mismatch"
+		}
+		s.log.Warn("cloudreview oauth authorize post failed", "stage", "oauth_authorize_post", "reason", reason, "client_id", clientID)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
 		return
 	}
-	var pid int64
-	if err := s.db.QueryRow(r.Context(), `SELECT id FROM ai_mcp_principals WHERE subject=$1 AND state='active'`, subject).Scan(&pid); err != nil {
+	pid, subject, err := s.resolveAuthorizePrincipal(r, actor, clientName)
+	if err != nil {
+		s.log.Warn("cloudreview oauth authorize post failed", "stage", "oauth_authorize_post", "reason", "invalid_subject", "client_id", clientID)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_subject"})
 		return
 	}
@@ -560,10 +876,12 @@ func (s *Service) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Reques
 			code_hash, client_id, principal_id, redirect_uri, resource, scope, code_challenge, expires_at, created_at
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
 		sha256Bytes([]byte(code)), clientID, pid, redirectURI, resource, ScopeReview, challenge, now.Add(DefaultOAuthCodeTTL), now); err != nil {
+		s.log.Error("cloudreview oauth authorize post failed", "stage", "oauth_authorize_post", "reason", "db_error", "client_id", clientID, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "server_error"})
 		return
 	}
 	_ = store.Audit(r.Context(), s.db, actor, "ai_mcp_oauth.authorize", map[string]any{"client_id": clientID, "principal_id": pid, "subject": subject})
+	s.log.Info("cloudreview oauth code issued", "stage", "oauth_authorize_post", "client_id", clientID, "principal_id", pid, "subject", subject)
 	u, _ := url.Parse(redirectURI)
 	vq := u.Query()
 	vq.Set("code", code)
@@ -575,95 +893,235 @@ func (s *Service) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Reques
 	http.Redirect(w, r, u.String(), http.StatusFound)
 }
 
+type oauthClientAuth struct {
+	clientID string
+	hasBasic bool
+	hasForm  bool
+}
+
+func extractOAuthClientID(r *http.Request) (oauthClientAuth, string) {
+	var out oauthClientAuth
+	formID := r.FormValue("client_id")
+	out.hasForm = formID != ""
+	if r.Header.Get("Authorization") != "" {
+		basicUser, _, ok := r.BasicAuth()
+		if !ok {
+			return out, "malformed_authorization_header"
+		}
+		unesc, err := url.QueryUnescape(basicUser)
+		if err != nil {
+			return out, "malformed_authorization_header"
+		}
+		out.hasBasic = true
+		if out.hasForm && unesc != "" && unesc != formID {
+			return out, "conflicting_client_id"
+		}
+		out.clientID = unesc
+	}
+	if out.clientID == "" {
+		out.clientID = formID
+	}
+	return out, ""
+}
+
+type tokenErrMeta struct {
+	grantType   string
+	oauthErr    string
+	reason      string
+	desc        string
+	clientAuth  oauthClientAuth
+	hasResource bool
+}
+
+func (s *Service) writeOAuthTokenError(w http.ResponseWriter, status int, m tokenErrMeta) {
+	s.log.Warn("cloudreview oauth token failed",
+		"stage", "oauth_token",
+		"grant_type", m.grantType,
+		"reason", m.reason,
+		"client_id", m.clientAuth.clientID,
+		"has_basic_auth", m.clientAuth.hasBasic,
+		"has_form_client_id", m.clientAuth.hasForm,
+		"has_resource", m.hasResource,
+	)
+	writeJSON(w, status, map[string]any{"error": m.oauthErr, "error_description": m.desc})
+}
+
 func (s *Service) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
+		s.writeOAuthTokenError(w, http.StatusBadRequest, tokenErrMeta{
+			oauthErr: "invalid_request", reason: "invalid_form", desc: "invalid form body",
+		})
+		return
+	}
+	grantType := r.FormValue("grant_type")
+	hasResource := strings.TrimSpace(r.FormValue("resource")) != ""
+	clientAuth, authErr := extractOAuthClientID(r)
+	if authErr != "" {
+		s.writeOAuthTokenError(w, http.StatusBadRequest, tokenErrMeta{
+			grantType: grantType, oauthErr: "invalid_client", reason: authErr, desc: authErr, clientAuth: clientAuth, hasResource: hasResource,
+		})
 		return
 	}
 	now := s.now()
-	switch r.FormValue("grant_type") {
+	switch grantType {
 	case "authorization_code":
-		code := r.FormValue("code")
-		clientID := r.FormValue("client_id")
-		redirectURI := r.FormValue("redirect_uri")
-		resource := r.FormValue("resource")
-		verifier := r.FormValue("code_verifier")
-		if code == "" || verifier == "" || resource != s.publicBase()+"/mcp" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-			return
-		}
-		var (
-			pid       int64
-			challenge string
-			scope     string
-		)
-		err := s.db.Tx(r.Context(), func(tx pgx.Tx) error {
-			var (
-				storedClient, storedRedirect, storedRes string
-				expiresAt                               time.Time
-				usedAt                                  *time.Time
-			)
-			err := tx.QueryRow(r.Context(), `SELECT c.client_id, c.principal_id, c.redirect_uri, c.resource, c.scope, c.code_challenge, c.expires_at, c.used_at
-				FROM ai_mcp_oauth_codes c
-				JOIN ai_mcp_principals p ON p.id=c.principal_id
-				WHERE c.code_hash=$1 AND p.state='active' FOR UPDATE OF c`, sha256Bytes([]byte(code))).
-				Scan(&storedClient, &pid, &storedRedirect, &storedRes, &scope, &challenge, &expiresAt, &usedAt)
-			if err != nil {
-				return errors.New("invalid_grant")
-			}
-			if usedAt != nil || now.After(expiresAt) || storedClient != clientID || storedRedirect != redirectURI || storedRes != resource {
-				return errors.New("invalid_grant")
-			}
-			sum := sha256.Sum256([]byte(verifier))
-			gotChallenge := base64.RawURLEncoding.EncodeToString(sum[:])
-			if subtle.ConstantTimeCompare([]byte(gotChallenge), []byte(challenge)) != 1 {
-				return errors.New("invalid_grant")
-			}
-			_, err = tx.Exec(r.Context(), `UPDATE ai_mcp_oauth_codes SET used_at=$2 WHERE code_hash=$1`, sha256Bytes([]byte(code)), now)
-			return err
-		})
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-			return
-		}
-		s.issueOAuthTokens(w, r, pid, clientID, resource, scope, now)
+		s.handleAuthorizationCodeGrant(w, r, clientAuth, hasResource, now)
 	case "refresh_token":
-		rt := r.FormValue("refresh_token")
-		resource := r.FormValue("resource")
-		reqClient := r.FormValue("client_id")
-		if rt == "" || resource != s.publicBase()+"/mcp" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-			return
-		}
-		var pid int64
-		var clientID, scope string
-		err := s.db.Tx(r.Context(), func(tx pgx.Tx) error {
-			var tid int64
-			var rExp *time.Time
-			var revoked *time.Time
-			var storedRes string
-			err := tx.QueryRow(r.Context(), `SELECT t.id, t.principal_id, t.client_id, t.resource, t.scope, t.refresh_expires_at, t.revoked_at
-				FROM ai_mcp_tokens t
-				JOIN ai_mcp_principals p ON p.id=t.principal_id
-				WHERE t.refresh_token_hash=$1 AND p.state='active' FOR UPDATE OF t`, sha256Bytes([]byte(rt))).
-				Scan(&tid, &pid, &clientID, &storedRes, &scope, &rExp, &revoked)
-			if err != nil || revoked != nil || rExp == nil || now.After(*rExp) || storedRes != resource {
-				return errors.New("invalid_grant")
-			}
-			if reqClient != "" && clientID != "" && reqClient != clientID {
-				return errors.New("invalid_grant")
-			}
-			_, err = tx.Exec(r.Context(), `UPDATE ai_mcp_tokens SET revoked_at=$2 WHERE id=$1`, tid, now)
-			return err
-		})
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-			return
-		}
-		s.issueOAuthTokens(w, r, pid, clientID, resource, scope, now)
+		s.handleRefreshTokenGrant(w, r, clientAuth, hasResource, now)
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"})
+		s.writeOAuthTokenError(w, http.StatusBadRequest, tokenErrMeta{
+			grantType: grantType, oauthErr: "unsupported_grant_type", reason: "unsupported_grant_type", desc: "unsupported grant_type", clientAuth: clientAuth, hasResource: hasResource,
+		})
 	}
+}
+
+func (s *Service) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Request, clientAuth oauthClientAuth, hasResource bool, now time.Time) {
+	code := r.FormValue("code")
+	redirectURI := r.FormValue("redirect_uri")
+	verifier := r.FormValue("code_verifier")
+	if code == "" || verifier == "" {
+		s.writeOAuthTokenError(w, http.StatusBadRequest, tokenErrMeta{
+			grantType: "authorization_code", oauthErr: "invalid_grant", reason: "missing_code_or_verifier", desc: "code and code_verifier are required", clientAuth: clientAuth, hasResource: hasResource,
+		})
+		return
+	}
+	resource, resOK := s.resolveOAuthResource(r.FormValue("resource"))
+	if !resOK {
+		s.writeOAuthTokenError(w, http.StatusBadRequest, tokenErrMeta{
+			grantType: "authorization_code", oauthErr: "invalid_grant", reason: "resource_mismatch", desc: "resource does not match MCP endpoint", clientAuth: clientAuth, hasResource: hasResource,
+		})
+		return
+	}
+	var (
+		pid          int64
+		storedClient string
+		scope        string
+		failReason   string
+	)
+	err := s.db.Tx(r.Context(), func(tx pgx.Tx) error {
+		var (
+			storedRedirect, storedRes, challenge, pState string
+			expiresAt                                    time.Time
+			usedAt                                       *time.Time
+		)
+		err := tx.QueryRow(r.Context(), `SELECT c.client_id, c.principal_id, c.redirect_uri, c.resource, c.scope, c.code_challenge, c.expires_at, c.used_at, p.state
+			FROM ai_mcp_oauth_codes c
+			JOIN ai_mcp_principals p ON p.id=c.principal_id
+			WHERE c.code_hash=$1 FOR UPDATE OF c`, sha256Bytes([]byte(code))).
+			Scan(&storedClient, &pid, &storedRedirect, &storedRes, &scope, &challenge, &expiresAt, &usedAt, &pState)
+		if err != nil || pState != "active" {
+			failReason = "code_not_found_or_inactive_principal"
+			return errors.New(failReason)
+		}
+		if usedAt != nil {
+			failReason = "code_already_used"
+			return errors.New(failReason)
+		}
+		if now.After(expiresAt) {
+			failReason = "code_expired"
+			return errors.New(failReason)
+		}
+		if clientAuth.clientID != "" && storedClient != clientAuth.clientID {
+			failReason = "client_id_mismatch"
+			return errors.New(failReason)
+		}
+		if storedRedirect != redirectURI {
+			failReason = "redirect_uri_mismatch"
+			return errors.New(failReason)
+		}
+		if storedRes != resource {
+			failReason = "resource_mismatch"
+			return errors.New(failReason)
+		}
+		sum := sha256.Sum256([]byte(verifier))
+		gotChallenge := base64.RawURLEncoding.EncodeToString(sum[:])
+		if subtle.ConstantTimeCompare([]byte(gotChallenge), []byte(challenge)) != 1 {
+			failReason = "pkce_mismatch"
+			return errors.New(failReason)
+		}
+		_, err = tx.Exec(r.Context(), `UPDATE ai_mcp_oauth_codes SET used_at=$2 WHERE code_hash=$1`, sha256Bytes([]byte(code)), now)
+		return err
+	})
+	if err != nil {
+		if failReason == "" {
+			failReason = "db_error"
+		}
+		s.writeOAuthTokenError(w, http.StatusBadRequest, tokenErrMeta{
+			grantType: "authorization_code", oauthErr: "invalid_grant", reason: failReason, desc: failReason, clientAuth: clientAuth, hasResource: hasResource,
+		})
+		return
+	}
+	s.log.Info("cloudreview oauth token issued", "stage", "oauth_token", "grant_type", "authorization_code", "client_id", storedClient, "principal_id", pid)
+	s.issueOAuthTokens(w, r, pid, storedClient, resource, scope, now)
+}
+
+func (s *Service) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request, clientAuth oauthClientAuth, hasResource bool, now time.Time) {
+	rt := r.FormValue("refresh_token")
+	if rt == "" {
+		s.writeOAuthTokenError(w, http.StatusBadRequest, tokenErrMeta{
+			grantType: "refresh_token", oauthErr: "invalid_grant", reason: "missing_refresh_token", desc: "refresh_token is required", clientAuth: clientAuth, hasResource: hasResource,
+		})
+		return
+	}
+	resource, resOK := s.resolveOAuthResource(r.FormValue("resource"))
+	if !resOK {
+		s.writeOAuthTokenError(w, http.StatusBadRequest, tokenErrMeta{
+			grantType: "refresh_token", oauthErr: "invalid_grant", reason: "resource_mismatch", desc: "resource does not match MCP endpoint", clientAuth: clientAuth, hasResource: hasResource,
+		})
+		return
+	}
+	var (
+		pid          int64
+		storedClient string
+		scope        string
+		failReason   string
+	)
+	err := s.db.Tx(r.Context(), func(tx pgx.Tx) error {
+		var (
+			tid               int64
+			rExp, revoked     *time.Time
+			storedRes, pState string
+		)
+		err := tx.QueryRow(r.Context(), `SELECT t.id, t.principal_id, t.client_id, t.resource, t.scope, t.refresh_expires_at, t.revoked_at, p.state
+			FROM ai_mcp_tokens t
+			JOIN ai_mcp_principals p ON p.id=t.principal_id
+			WHERE t.refresh_token_hash=$1 FOR UPDATE OF t`, sha256Bytes([]byte(rt))).
+			Scan(&tid, &pid, &storedClient, &storedRes, &scope, &rExp, &revoked, &pState)
+		if err != nil || pState != "active" {
+			failReason = "refresh_not_found_or_inactive_principal"
+			return errors.New(failReason)
+		}
+		if revoked != nil {
+			failReason = "refresh_revoked"
+			return errors.New(failReason)
+		}
+		if rExp == nil || now.After(*rExp) {
+			failReason = "refresh_expired"
+			return errors.New(failReason)
+		}
+		if storedRes != resource {
+			failReason = "resource_mismatch"
+			return errors.New(failReason)
+		}
+		if clientAuth.clientID != "" && storedClient != "" && storedClient != clientAuth.clientID {
+			failReason = "client_id_mismatch"
+			return errors.New(failReason)
+		}
+		_, err = tx.Exec(r.Context(), `UPDATE ai_mcp_tokens SET revoked_at=$2 WHERE id=$1`, tid, now)
+		return err
+	})
+	if err != nil {
+		if failReason == "" {
+			failReason = "db_error"
+		}
+		s.writeOAuthTokenError(w, http.StatusBadRequest, tokenErrMeta{
+			grantType: "refresh_token", oauthErr: "invalid_grant", reason: failReason, desc: failReason, clientAuth: clientAuth, hasResource: hasResource,
+		})
+		return
+	}
+	s.log.Info("cloudreview oauth token issued", "stage", "oauth_token", "grant_type", "refresh_token", "client_id", storedClient, "principal_id", pid)
+	s.issueOAuthTokens(w, r, pid, storedClient, resource, scope, now)
 }
 
 func (s *Service) issueOAuthTokens(w http.ResponseWriter, r *http.Request, pid int64, clientID, resource, scope string, now time.Time) {
@@ -702,6 +1160,36 @@ func (s *Service) adminOnly(h http.HandlerFunc) http.HandlerFunc {
 		}
 		h(w, r)
 	}
+}
+
+func (s *Service) handleAdminListPrincipals(w http.ResponseWriter, r *http.Request) {
+	items, err := s.ListPrincipals(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"principals": items})
+}
+
+func (s *Service) handleAdminUpdatePrincipalEnvironments(w http.ResponseWriter, r *http.Request) {
+	subj := r.PathValue("subject")
+	var req struct {
+		Environments map[string]EnvBinding `json:"environments"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := s.UpdatePrincipalEnvironments(r.Context(), subj, req.Environments); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "active principal not found"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	_ = store.Audit(r.Context(), s.db, "admin", "ai_mcp_principal.environments", map[string]any{"subject": subj})
+	writeJSON(w, http.StatusOK, map[string]any{"subject": subj, "updated": true})
 }
 
 func (s *Service) handleAdminCreatePrincipal(w http.ResponseWriter, r *http.Request) {
@@ -928,6 +1416,9 @@ func (s *Service) handleAdminGetTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if readyAt != nil && startedAt != nil {
 		out["queue_wait_ms"] = startedAt.Sub(*readyAt).Milliseconds()
+	}
+	if state == TaskReady && skipReason == "missing_environment_binding" {
+		out["diagnostic"] = fmt.Sprintf("任务已就绪，但最近尝试领取的 MCP 主体尚未为仓库 %s（或默认 *）绑定 Codex Cloud environment_id", repoName)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

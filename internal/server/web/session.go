@@ -270,11 +270,23 @@ func (d *Dashboard) csrfToken(se *session) string {
 
 // AdminBrowserSession 返回当前请求的 Dashboard 管理员会话与 CSRF token；未登录或非管理员时 ok 为 false。
 func (d *Dashboard) AdminBrowserSession(r *http.Request) (login, csrf string, ok bool, err error) {
-	se, _, err := d.sessionState(r)
-	if err != nil || se == nil || !se.Admin() {
+	login, csrf, isAdmin, ok, err := d.BrowserSession(r)
+	if err != nil || !ok || !isAdmin {
 		return "", "", false, err
 	}
-	return se.Login, d.csrfToken(se), true, nil
+	return login, csrf, true, nil
+}
+
+// BrowserSession 返回当前请求的 Dashboard 会话与角色；未登录时 ok 为 false。
+func (d *Dashboard) BrowserSession(r *http.Request) (login, csrf string, isAdmin, ok bool, err error) {
+	se, _, err := d.sessionState(r)
+	if err != nil || se == nil {
+		return "", "", false, false, err
+	}
+	if !se.Admin() {
+		return se.Login, "", false, true, nil
+	}
+	return se.Login, d.csrfToken(se), true, true, nil
 }
 
 // LoginRedirectURL 返回登录后回到站内地址 next 的 Dashboard 登录页地址。
