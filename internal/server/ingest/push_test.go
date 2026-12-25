@@ -170,8 +170,6 @@ func TestPushPlanFailureKeepsRefHead(t *testing.T) {
 	}
 }
 
-// TestPullRequest：PR 的 opened / synchronize / reopened 规划 run；edited 只在修改了目标分支时重新规划；
-// closed 取消 run；fork 来的 PR 丢弃；本 App 触发的照常规划；PR 作者是 Bot 时标记 sender_is_bot（PLAN #7.2、#16.1、#28.4）。
 func TestPullRequest(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -210,14 +208,14 @@ func TestPullRequest(t *testing.T) {
 		fork := maps.Clone(field(t, head, "repo"))
 		fork["id"] = 999
 		head["repo"] = fork
-	}, "fork 来的 PR，丢弃", 2)
-	// 不知道 head、base 属于哪个仓库（fork 已删除时 head.repo 为 null）：按 fork 丢弃，不规划
+	}, "tester/demo#7 未触发检查：fork PR 未打开或缺少有效的 head、base 信息", 2)
+	// GitHub 删除 fork 后会返回 head.repo = null。
 	head3 := h.git.commit(map[string]string{"f.txt": "3\n"}, "feature 3")
 	step("没有仓库信息的 PR", "synchronize", head3, "main", func(p map[string]any) {
 		pr := field(t, p, "pull_request")
 		field(t, pr, "head")["repo"] = nil
 		field(t, pr, "base")["repo"] = nil
-	}, "fork 来的 PR，丢弃", 2)
+	}, "tester/demo#7 未触发检查：PR 来源仓库缺失或目标仓库不符", 2)
 	// 本 App 触发（合并队列更新 PR 分支）：照常规划，不算 Bot；同一个 head 已经规划过
 	step("本 App 触发", "synchronize", head2, "main", func(p map[string]any) { withSender(p, testBot, "Bot") }, "新建 0 个 run", 2)
 

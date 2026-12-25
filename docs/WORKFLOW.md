@@ -10,6 +10,7 @@
   2. 表达式只支持规划时可求值的部分（#7），执行前即可确定 job 定义和 action key。
   3. PR 构建 head commit，不是合并提交（`AGENTS.md` C3）。
   4. 工作区没有 `.git`、不注入 `GITHUB_*`，用 `${{ github.* }}` 显式写（#7）。
+- [协作者的 fork PR](DEPLOY.md#协作者的-fork-pr) 只运行检查。请把普通测试与发布、签名、引用 secret、声明 `repositories`、`buildkit: true` 或 `effects: true` 的 job 分开，后者会跳过。工具缓存不挂载，结果缓存与并发组按来源仓库隔离。
 
 ## 2. 目录结构
 
@@ -98,7 +99,7 @@ jobs:
 | Actions | Kiln |
 |---|---|
 | `on: push` | `branches`、`branches-ignore`、`tags`、`tags-ignore`、`paths`、`paths-ignore`；`paths` 只对分支 push 生效 |
-| `on: pull_request` | `branches`（匹配 base）、`branches-ignore`、`paths`、`paths-ignore`、`types`（只支持 `opened`、`synchronize`、`reopened`、`ready_for_review`，默认前三个）；忽略 fork PR |
+| `on: pull_request` | `branches`（匹配 base）、`branches-ignore`、`paths`、`paths-ignore`、`types`（只支持 `opened`、`synchronize`、`reopened`、`ready_for_review`，默认前三个），fork PR 限制见 #1 |
 | `on: workflow_dispatch` | `inputs` 支持 `string`、`boolean`、`choice`（须有 `options`）；Dashboard 或 `kiln dispatch REPO WORKFLOW [--ref] [-i k=v]` 触发 |
 | `on: schedule` | 只解析，**尚未实现**（设计：按 UTC 在默认分支最新 commit 上运行，走缓存） |
 | `runs-on: [self-hosted, macOS, ARM64]` | `runs-on: darwin/arm64`：`darwin` / `linux` 加 `arm64` / `amd64`（可再加 `/gnu`、`/musl`），可用表达式；另可加 `pool:` |

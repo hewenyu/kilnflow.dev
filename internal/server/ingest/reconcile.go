@@ -2,6 +2,8 @@ package ingest
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +13,7 @@ import (
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
+	"github.com/hewenyu/kilnflow.dev/internal/server/repodir"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -176,6 +179,7 @@ type ReconcileResult struct {
 	Baseline bool
 	// Branches、Tags、Pulls 是 GitHub 上的分支、tag 和打开的 PR 数；Runs 是补上的 run 数。
 	Branches, Tags, Pulls, Runs int
+	SkippedPulls                []string
 }
 
 // ReconcileRepo 对一个仓库对账：列出它的分支、tag 和打开的 PR，与 ref_heads 比较，为漏掉的变化规划 run。
@@ -277,8 +281,17 @@ func (c *repoReconcile) pulls(ctx context.Context) error {
 	}
 	c.res.Pulls = len(pulls)
 	for _, p := range pulls {
-		if gh.IsFork(p.Head, p.Base) {
-			continue // fork 来的 PR 一律丢弃
+		if err := repodir.CheckPull(ctx, c.inst, c.repo, &p); err != nil {
+			if isRateLimited(err) {
+				return err
+			}
+			reason, denied := errors.AsType[repodir.PullDenied](err)
+			if !denied {
+				c.i.log.Warn("对账：查询 PR 作者权限", "repo", c.repo.FullName(), "pr", p.Number, "err", err)
+				reason = repodir.PermissionLookupFailed
+			}
+			c.res.SkippedPulls = append(c.res.SkippedPulls, fmt.Sprintf("PR #%d 未触发检查：%s", p.Number, reason))
+			continue
 		}
 		ref := workflow.PullRef(p.Number)
 		old, ok := c.known[ref]
@@ -291,11 +304,7 @@ func (c *repoReconcile) pulls(ctx context.Context) error {
 		if !ok {
 			action = actionOpened
 		}
-		req := &planner.Request{
-			Repo: c.repo, Event: workflow.EventPullRequest, Ref: ref, SHA: p.Head.SHA, Action: action,
-			PRNumber: p.Number, BaseRef: p.Base.Ref, BaseSHA: p.Base.SHA, HeadRef: p.Head.Ref, SenderLogin: p.User.Login,
-			SenderIsBot: p.User.Type == senderTypeBot, Source: planner.SourceReconcile,
-		}
+		req := pullRequest(c.repo, &p, action, planner.SourceReconcile)
 		if err := c.plan(ctx, req, p.Head.SHA); err != nil {
 			return err
 		}

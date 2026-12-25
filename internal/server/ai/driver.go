@@ -171,6 +171,7 @@ type Run struct {
 	TriggerSource      string
 	Sender             string
 	PRNumber           int
+	HeadRepoID         int64
 	HeadRef            string
 	HeadSHA            string
 	BaseRef            string

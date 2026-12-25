@@ -111,6 +111,9 @@ func (p *Planner) expandRun(ctx context.Context, in *expandInput, pr *plannedRun
 	if varsErr != nil {
 		return varsErr
 	}
+	if id := in.GitHub.ForkRepoID; id != 0 && plan.ConcurrencyGroup != "" {
+		plan.ConcurrencyGroup = fmt.Sprintf("fork:%d:%s", id, plan.ConcurrencyGroup)
+	}
 	pr.Plan = plan
 	pr.Name = in.Workflow.Name
 	var d planDiags
@@ -126,6 +129,12 @@ func (p *Planner) expandRun(ctx context.Context, in *expandInput, pr *plannedRun
 	for _, j := range plan.Jobs {
 		if j.Spec == nil {
 			continue
+		}
+		if in.GitHub.ForkRepoID != 0 {
+			j.Spec.Toolcache = nil
+			if j.SkipReason == "" {
+				j.SkipReason = j.Spec.ForkSkipReason()
+			}
 		}
 		ok, err := p.checkJobEnvironment(ctx, in, envs, j, &d)
 		if err != nil {

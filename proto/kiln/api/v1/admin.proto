@@ -325,6 +325,8 @@ message ReconcileRepoResponse {
   int32 pulls = 5;
   // 补上的 run 数。
   int32 runs = 6;
+  // 按 PR 列出本次对账中未通过来源或权限校验的原因。
+  repeated string skipped_pulls = 7;
 }
 
 message BumpCacheSaltRequest {

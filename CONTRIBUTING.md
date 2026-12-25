@@ -44,6 +44,6 @@ PR 会由 Kiln 的 AI 审计（AI 执行节点上的 Agent）按 [`.kiln/agent/r
 
 - 本仓库分支的 PR 会跑 Kiln CI（`ci`、`release`、`docker` 的构建）和 AI 审计（`ai-review`），审计结论发布为 PR review，行内评论指向具体行。
 - 通过后由合并队列合并（[`.kiln/merge.yml`](.kiln/merge.yml)：验证和 AI 审计通过后自动入队，不想自动合并就加 label `kiln:hold`）；合并后 Kiln 自动打版本 tag 并发布，PR 加 `release:minor` / `release:major` 升次版本 / 主版本，`release:skip` 不发版。
-- **fork 的 PR 不构建、不审计**（Kiln 只构建自有代码，PLAN #16.1），所以第 2、3 节的本地结果尤其重要：维护者先看你贴的结果，值得才迁到本仓库分支跑 CI 和 AI 审计。
+- 拥有本仓库写权限的协作者从个人 fork 提交 PR 可触发[受限 CI 和 AI 审计](docs/DEPLOY.md#协作者的-fork-pr)。其他 fork PR 请附上第 2、3 节的本地结果，供维护者判断是否迁到本仓库分支验证。
 - 对 finding 有异议就在对应评论下回复理由；不要只回"已修复"，要说明改了什么。
 - 推送新 commit 会取消旧审计并重新审计。

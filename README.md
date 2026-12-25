@@ -69,7 +69,7 @@
 
 这些是 Kiln 明确的设计取舍与安全原则，便于你在部署前快速评估是否契合自己的场景：
 
-- **只服务自有私有仓库**：GitHub App 仅接受白名单账号（`KILN_ALLOWED_ACCOUNTS`）的安装，**所有 fork PR 一律拒绝构建与审计**，不提供放开开关，以此保证受控信任边界。
+- **只服务自有私有仓库**。GitHub App 仅接受白名单账号（`KILN_ALLOWED_ACCOUNTS`）的安装。拥有目标仓库写权限的协作者从个人 fork 提交 PR 时，可触发[受限 CI 和 AI 审计](docs/DEPLOY.md#协作者的-fork-pr)。
 - **凭据最小化与隔离**：
   - 所有发布 token、secret 均使用主密钥信封加密存储在 Server 侧，不下发给构建机或浏览器；
   - CI 与 AI 的 git 凭据均为 Server 按单次网络操作签发的短期单仓库 installation token，**操作结束立即吊销**，构建机与 AI 执行机无需配置个人 git 凭据或 SSH Key；
@@ -262,7 +262,7 @@ go run ./cmd/kiln lint      # 修改 .kiln/ 后校验 workflow
 **参与贡献**（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）：
 - 建议先开 Issue 讨论需求或 Bug，一个 PR 只解决一件事；
 - 本地需跑通 `make lint`、`make test`，提交前可参考 [.kiln/agent/review.md](.kiln/agent/review.md) 做一轮自查；
-- 由于安全边界限制，**fork PR 不会触发本仓库的自动构建与审计**，请在 PR 中附上本地验证结果。
+- 请在 PR 中附上本地验证结果。没有目标仓库写权限的贡献者提交的 fork PR 不会触发检查。
 
 ---
 

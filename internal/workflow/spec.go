@@ -167,6 +167,23 @@ type Spec struct {
 	RuntimeRefs []RuntimeRef `json:"runtime_refs,omitempty"`
 }
 
+func (s *Spec) ForkSkipReason() string {
+	switch {
+	case s.Release != nil:
+		return "fork PR 不执行发布"
+	case s.Signing != nil || len(s.Secrets) != 0:
+		return "fork PR 不下发 secret 或签名凭据"
+	case len(s.Repositories) != 0:
+		return "fork PR 不访问额外的依赖仓库"
+	case s.Effects:
+		return "fork PR 不执行声明了 effects 的 job"
+	case s.BuildkitImage != "":
+		return "fork PR 不启动特权 BuildKit 容器"
+	default:
+		return ""
+	}
+}
+
 // RuntimeRef 是 lockfile 解析出的 runtime。
 type RuntimeRef struct {
 	Name     string `json:"name"`

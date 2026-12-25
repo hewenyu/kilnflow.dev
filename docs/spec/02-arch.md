@@ -9,7 +9,7 @@
 > 1. **唯一真相源**：所有业务状态在 Postgres；GitHub Check Run 只是投影。
 > 2. **业务级外部写操作由 Server 独占**：Check Run、合并/tag 与多目标发布全部由 Server 经 outbox / publisher / 仓库执行者完成，无幂等键的最多尝试一次（C19）；唯一的窄例外是 CI 中显式声明 `effects: true` 的 job。
 > 3. **CI 与 AI 领域严格隔离（C20）**：零跨领域直接/传递包依赖，表归属由 `internal/archtest` 强制校验。
-> 4. **四道安全闸门（C2）**：私有 App → `KILN_ALLOWED_ACCOUNTS` 白名单（非白名单自动卸载）→ fork PR 直接丢弃 → Bot 不下发 secret。
+> 4. **四道安全闸门（C2）**：私有 App → `KILN_ALLOWED_ACCOUNTS` 白名单（非白名单自动卸载）→ PR 来源与写权限校验 → Bot 不下发 secret。
 
 
 ---
@@ -105,7 +105,10 @@
 
 1. **私有 GitHub App**：安装范围 `Only on this account`。
 2. **账号白名单**：`KILN_ALLOWED_ACCOUNTS` 校验，非白名单 installation 丢弃事件并自动调 API 卸载。
-3. **Fork PR 丢弃**：`head.repo.id != base.repo.id` 直接丢弃，不建 run/Check Run，不进合并队列与自动打 tag，不提供开关。
+3. **PR 检查资格**。来源和目标仓库 ID 必须有效，base 仓库须为事件的目标仓库。同仓 PR 沿用既有规则。跨仓 PR 还须满足以下全部条件，缺失、无法确认或查询失败时不建 CI、AI 审计或 Check Run。
+   * PR 打开，编号、head 和 base 的分支及提交 SHA 完整。作者为 GitHub 用户，作者 ID 等于来源仓库所有者 ID。
+   * 用目标仓库的 installation 查询 `GET /repos/{owner}/{repo}/collaborators/{login}/permission`，响应用户 ID、登录名与作者一致。仅接受 `permission` 为 `write`、`maintain` 或 `admin`。GitHub 将维护权限归入写权限，将分级处理权限归入只读。自定义角色名、`author_association`、提交记录与 webhook 发送人均不授予资格。
+   * 授权范围限于[CI 检查](03-ci-workflow.md)与[云端审计](07-ai-core.md)。所有 fork PR 均排除在合并队列和自动打 tag 之外，无开关。
 4. **Bot 不下发 secret**：`sender_is_bot`（含 Dependabot/Renovate；**本 App 自己合并/更新分支不算 Bot**）的 run 中，引用 secret 的 job 与发布 job 规划时直接 `skipped`。
 
 ### 5.2 威胁与对策

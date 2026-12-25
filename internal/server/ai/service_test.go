@@ -187,7 +187,7 @@ func TestPlanReadsRulesFromBaseSHANotHeadSHA(t *testing.T) {
 	}, "head")
 
 	run, err := h.svc.PlanPullRequest(t.Context(), PullRequestEvent{
-		Repo: h.repo, PRNumber: 7, HeadRef: "feature", HeadSHA: headSHA, BaseRef: "main", BaseSHA: baseSHA, Sender: "alice", Source: "webhook",
+		Repo: h.repo, HeadRepoID: h.repo.ID, PRNumber: 7, HeadRef: "feature", HeadSHA: headSHA, BaseRef: "main", BaseSHA: baseSHA, Sender: "alice", Source: "webhook",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -204,6 +204,13 @@ func TestPlanReadsRulesFromBaseSHANotHeadSHA(t *testing.T) {
 	if len(run.AllowedRepos) != 1 || run.AllowedRepos[0] != "alice/demo" {
 		t.Fatalf("必须只读取目标分支的 allowed_repositories，实际：%v", run.AllowedRepos)
 	}
+	if _, err := h.svc.CancelRun(t.Context(), run.ID, "admin", ""); err != nil {
+		t.Fatal(err)
+	}
+	next, err := h.svc.Rerun(t.Context(), RerunRequest{RunID: run.ID, Actor: "admin"})
+	if err != nil || next.HeadRepoID != h.repo.ID || next.HeadSHA != headSHA {
+		t.Fatalf("同仓重跑应沿用已保存的来源和提交：%+v, %v", next, err)
+	}
 }
 
 func TestSubmitResultRejectsStaleEpochAndSavesReport(t *testing.T) {
@@ -213,7 +220,7 @@ func TestSubmitResultRejectsStaleEpochAndSavesReport(t *testing.T) {
 		".kiln/agent/review.md":  "规则",
 	})
 	run, err := h.svc.PlanPullRequest(t.Context(), PullRequestEvent{
-		Repo: h.repo, PRNumber: 9, HeadRef: "f", HeadSHA: baseSHA, BaseRef: "main", BaseSHA: baseSHA, Sender: "alice", Source: "webhook",
+		Repo: h.repo, HeadRepoID: h.repo.ID, PRNumber: 9, HeadRef: "f", HeadSHA: baseSHA, BaseRef: "main", BaseSHA: baseSHA, Sender: "alice", Source: "webhook",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +265,7 @@ func TestAfterFastCIAndSweeperRetry(t *testing.T) {
 		".kiln/agent/review.md":  "规则",
 	})
 	run, err := h.svc.PlanPullRequest(t.Context(), PullRequestEvent{
-		Repo: h.repo, PRNumber: 12, HeadRef: "f", HeadSHA: baseSHA, BaseRef: "main", BaseSHA: baseSHA, Sender: "alice", Source: "webhook",
+		Repo: h.repo, HeadRepoID: h.repo.ID, PRNumber: 12, HeadRef: "f", HeadSHA: baseSHA, BaseRef: "main", BaseSHA: baseSHA, Sender: "alice", Source: "webhook",
 	})
 	if err != nil || run.State != StateDebouncing {
 		t.Fatalf("期望 debouncing，实际 %+v err=%v", run, err)

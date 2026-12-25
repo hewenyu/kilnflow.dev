@@ -53,7 +53,7 @@ Settings → Developer settings → GitHub Apps → New GitHub App：
 | **Contents: Read and write** | 读代码、发 Release、合并 PR、自动打 tag |
 | **Checks: Read and write** | Check Run |
 | **Issues: Read and write** | 合并后关闭 `Closes #N` 关联的 issue 并留言 |
-| **Metadata: Read-only** | 必选 |
+| **Metadata: Read-only** | 必选，含查询 PR 作者在目标仓库的有效权限 |
 | **Pull requests: Read and write** | 读 PR、发 AI 审计 review、更新分支、加去 label、评论 |
 
 创建后记下 **App ID**（`KILN_GITHUB_APP_ID`）；**Generate a private key**，`.pem` 即 `KILN_GITHUB_PRIVATE_KEY_FILE`；**Install App** 装到你的账号并选择仓库（跨仓库发布的目标仓库也要选）；用 GitHub 登录 Dashboard 时生成 Client secret、记下 Client ID。已有的 App 加权限后，要在 Settings → Applications → Installed GitHub Apps 中批准才生效。
@@ -122,6 +122,14 @@ KILN_RECONCILE_REPOS=owner/repo  # owner/name 逗号分隔；* 表示全部
 ```
 
 **保留**（PLAN #10.3）：日志、产物在 run 结束 12 小时后删除（之后要看日志只能重跑），缓存条目在创建或最后命中 12 小时后删除；每小时清理，记在"设置 → 活动"的 `retention.collect`。`KILN_RETENTION=12h`（也可写 `1d`、`7d`，至少 `1h`）。
+
+#### 协作者的 fork PR
+
+有目标仓库写权限（Write、Maintain、Admin）的用户从**本人名下的 fork** 提交 PR 时，Kiln 按[检查资格](spec/02-arch.md#51-信任边界四道防线)校验作者身份，再按 workflow 触发条件和 AI 配置规划。App 只需安装在目标仓库，协作者无需加入 `KILN_ALLOWED_ACCOUNTS`。只读、Triage、曾提交过代码或仅由维护者操作 PR 都不够。
+
+* **检查未触发时**，运行 `kiln repo reconcile owner/repo`。它会列出跳过的 PR 编号及原因，也会补上漏掉的任务。确认邀请已接受、作者有写权限、来源仓库存在、App 能读取目标仓库和权限。恢复后再次补对账，首次对账仅记基线时可重新投递 PR 事件。每次新提交和重跑都复查权限。撤权不追溯取消已有任务，必要时手动取消。
+* **源码和凭据**。CI 从目标仓库按 PR head SHA 取源码。目标仓库无法读取该提交时，检查 App 对该仓库的安装范围和 PR 的 `refs/pull/N/head`。不向 fork 签发访问令牌。需要 secret、签名、额外仓库、特权 BuildKit、`effects` 或发布的 job 会跳过，详见 [workflow 手册](WORKFLOW.md#1-设计原则)。
+* **运行环境**。只给可信协作者写权限，确保其 fork 分支的推送者也可信。CI 执行 head 中的脚本，`host` 使用 Runner 用户权限。请隔离宿主凭据、网络和代理。云端审计只允许读取目标仓库，部署方须在云端会话中落实只读权限，禁用写操作和额外仓库访问。
 
 ## 5. Runner
 
@@ -271,7 +279,7 @@ review:
   # lost_retries: 2
 ```
 
-- **规则防篡改边界**：启用开关与配置语法检查读取 PR `head`（`ev.SHA`），权威的 `instructions` 与 `allowed_repositories` 始终读取目标分支 `base`（`ev.BaseSHA`）。
+- 同仓 PR 使用 head 的开关与运行参数，审计说明和依赖仓库范围由 base 决定。[fork PR](#协作者的-fork-pr) 的所有配置和审计说明都取自 base，云端会话按 head SHA 核对待审代码。
 - **接入 `/mcp`**：支持两种认证方式——复用 Dashboard 管理员会话的单管理员一键 OAuth 2.1（强制 `S256` PKCE，兼容 `[::1]`、`BasicAuth`、可选 `resource` 及 `/oauth/*` 与 `/mcp/oauth/*` 双路径），以及可选静态 Bearer（`KILN_AI_MCP_TOKEN` / `KILN_AI_MCP_TOKEN_FILE`）。
 - **协议与工具**：暴露只读手册资源 `kiln://mcp/review-handbook/v1` 及 4 个工具（`acquire_review`、`bind_review_session`、`get_review_status`、`submit_review`），单事务领取（`epoch+1`），`submit_review` 严格校验 `epoch`。
 - **结果与保留**：结论写回 `ai-review` Check Run 与幂等 PR Review，可供 `.kiln/merge.yml` 的 `required: [ai-review]` 与 `auto: true` 使用；过程数据保留 12 小时，最终审计结果长期保留。
@@ -468,7 +476,7 @@ kiln var set APPLE_ID you@example.com --repo owner/myapp
 
 ### 8.1 合并队列
 
-PR 加 label `kiln:merge`（或 run 页"加入合并队列"、`kiln merge-queue add owner/repo <PR>`）入队，验证通过后由 App 合并（落后时先更新分支、重跑 CI）并关闭 `Closes #N` 的 issue（PLAN #28），不需要分支保护。
+仅同仓 PR 可加 label `kiln:merge`（或 run 页"加入合并队列"、`kiln merge-queue add owner/repo <PR>`）入队，验证通过后由 App 合并（落后时先更新分支、重跑 CI）并关闭 `Closes #N` 的 issue（PLAN #28），不需要分支保护。
 
 验证失败、冲突、新 commit、转为 draft 时移出并在 PR 上评论原因，处理后重新加 label。手动移出：去掉 label 或 `kiln merge-queue remove owner/repo <PR>`。状态：`/merge-queue?repo=owner/name` 或 `kiln merge-queue list owner/repo`。
 
@@ -499,6 +507,7 @@ tag:  # 可选：合并后自动打 tag（#8.2）
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| fork PR 没有检查 | 作者权限不足、来源不完整或 GitHub 权限查询失败 | 运行 [补对账](#协作者的-fork-pr) 查看原因并核对 PR 触发条件 |
 | push 后没有 run | webhook 没送达；账号不在 `KILN_ALLOWED_ACCOUNTS`；`on:` 不匹配 | Server 日志搜 `webhook`；App 的 "Advanced → Recent Deliveries"；补对账或重新投递 |
 | job 一直排队 | Runner 离线、平台不对、资源不够 | job 页面看原因；`kiln runner list` |
 | 排队："Runner … 没有开启 buildkit" | 没开 buildkit | `config.toml` 设 `buildkit = true` 并重启 |

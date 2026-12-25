@@ -11,6 +11,7 @@ func renderTaskBrief(r *Run) string {
 	fmt.Fprintf(&b, "- 仓库：%s\n", r.RepoName)
 	if r.PRNumber > 0 {
 		fmt.Fprintf(&b, "- PR：#%d\n", r.PRNumber)
+		fmt.Fprintf(&b, "- 从目标仓库按提交 %s 取源码，核对 HEAD 与该 SHA 一致再审计。\n", r.HeadSHA)
 	}
 	if r.BaseRef != "" {
 		fmt.Fprintf(&b, "- 目标分支：%s（%s）\n", r.BaseRef, r.BaseSHA)

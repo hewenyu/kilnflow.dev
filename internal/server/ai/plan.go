@@ -11,19 +11,23 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/agentcfg"
+	gh "github.com/hewenyu/kilnflow.dev/internal/github"
+	"github.com/hewenyu/kilnflow.dev/internal/gitref"
 	"github.com/hewenyu/kilnflow.dev/internal/server/gitread"
+	"github.com/hewenyu/kilnflow.dev/internal/server/repodir"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
 type PullRequestEvent struct {
-	Repo     *store.Repo
-	PRNumber int
-	HeadRef  string
-	HeadSHA  string
-	BaseRef  string
-	BaseSHA  string
-	Sender   string
-	Source   string
+	Repo       *store.Repo
+	PRNumber   int
+	HeadRepoID int64
+	HeadRef    string
+	HeadSHA    string
+	BaseRef    string
+	BaseSHA    string
+	Sender     string
+	Source     string
 }
 
 type RerunRequest struct {
@@ -48,11 +52,20 @@ const (
 )
 
 func (s *Service) PlanPullRequest(ctx context.Context, ev PullRequestEvent) (*Run, error) {
-	if ev.Repo == nil || ev.PRNumber <= 0 || ev.HeadSHA == "" {
+	if ev.Repo == nil || ev.PRNumber <= 0 || ev.HeadRepoID <= 0 || ev.HeadSHA == "" {
 		return nil, ErrInvalidArg
 	}
 	groupKey := fmt.Sprintf("review:pr:%d", ev.PRNumber)
 	dedupeKey := fmt.Sprintf("pr:%d:%d:%s:%s", ev.Repo.ID, ev.PRNumber, ev.HeadSHA, ev.BaseSHA)
+	configSHA := ev.HeadSHA
+	if ev.HeadRepoID != ev.Repo.ID {
+		if ev.BaseSHA == "" {
+			return nil, ErrInvalidArg
+		}
+		dedupeKey = fmt.Sprintf("fork:%d:%s", ev.HeadRepoID, dedupeKey)
+		configSHA = ev.BaseSHA
+		ev.HeadRef = gitref.PullHead(ev.PRNumber)
+	}
 
 	if existing, err := s.getByDedupeKey(ctx, dedupeKey); err == nil {
 		return existing, nil
@@ -60,42 +73,41 @@ func (s *Service) PlanPullRequest(ctx context.Context, ev PullRequestEvent) (*Ru
 		return nil, err
 	}
 
-	headRaw, headFound, err := s.readRepoFile(ctx, ev.Repo, ev.HeadSHA, agentcfg.Path)
+	raw, found, err := s.readRepoFile(ctx, ev.Repo, configSHA, agentcfg.Path)
 	if err != nil {
 		return nil, fmt.Errorf("读取 PR 配置 %s：%w", agentcfg.Path, err)
 	}
-	if !headFound {
-		if err := s.supersedeGroup(ctx, ev.Repo.ID, groupKey, 0, "PR 已移除 AI 审计配置"); err != nil {
+	if !found {
+		if err := s.supersedeGroup(ctx, ev.Repo.ID, groupKey, 0, "缺少 AI 审计配置"); err != nil {
 			return nil, err
 		}
 		return nil, nil
 	}
 
-	headCfg, parseErr := agentcfg.Parse(headRaw)
+	cfg, parseErr := agentcfg.Parse(raw)
 	if parseErr != nil {
 		return s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, agentcfg.DefaultProvider, "", parseErr.Error())
 	}
-	if !headCfg.Review.IsEnabled() {
+	if !cfg.Review.IsEnabled() {
 		if err := s.supersedeGroup(ctx, ev.Repo.ID, groupKey, 0, "PR 已关闭 AI 审计"); err != nil {
 			return nil, err
 		}
 		return nil, nil
 	}
-	if s.driver(headCfg.Review.Provider) == nil {
-		msg := fmt.Sprintf("未注册的云端审计驱动 %q", headCfg.Review.Provider)
-		return s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, headCfg.Review.Provider, headCfg.Review.Model, msg)
+	if s.driver(cfg.Review.Provider) == nil {
+		msg := fmt.Sprintf("未注册的云端审计驱动 %q", cfg.Review.Provider)
+		return s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, cfg.Review.Provider, cfg.Review.Model, msg)
 	}
 
-	instRaw, allowedRepos, failRun, err := s.resolveBaseRules(ctx, ev, dedupeKey, groupKey, headCfg)
+	instRaw, allowedRepos, failRun, err := s.resolveBaseRules(ctx, ev, dedupeKey, groupKey, cfg)
 	if err != nil || failRun != nil {
 		return failRun, err
 	}
-	sum := sha256.Sum256(instRaw)
-	rulesDigest := "sha256:" + hex.EncodeToString(sum[:])
+	rulesDigest := instructionsDigest(instRaw)
 
 	now := s.now()
-	debounceSec := headCfg.Review.Trigger.Debounce()
-	initState, debounceUntil, readyAt, finishedAt, reason, err := s.initialReviewState(ctx, ev, headCfg, now, debounceSec)
+	debounceSec := cfg.Review.Trigger.Debounce()
+	initState, debounceUntil, readyAt, finishedAt, reason, err := s.initialReviewState(ctx, ev, cfg, now, debounceSec)
 	if err != nil {
 		return nil, err
 	}
@@ -116,22 +128,22 @@ func (s *Service) PlanPullRequest(ctx context.Context, ev PullRequestEvent) (*Ru
 			trigger_mode, fast_checks, debounce_seconds, debounce_until, max_concurrency,
 			bind_timeout_seconds, timeout_seconds, lost_retries,
 			rules_commit, rules_digest, instructions, allowed_repos,
-			state, state_reason, ready_at, finished_at, updated_at
+			state, state_reason, ready_at, finished_at, updated_at, head_repo_id
 		) VALUES (
 			$1,$2,$3,$4,$5,$6,
 			$7,$8,$9,$10,$11,$12,$13,
 			$14,$15,$16,$17,$18,
 			$19,$20,$21,
 			$22,$23,$24,$25,
-			$26,$27,$28,$29,$30
+			$26,$27,$28,$29,$30,$31
 		) ON CONFLICT (dedupe_key) DO NOTHING
 		RETURNING `+runSelectCols,
-			ev.Repo.ID, ev.Repo.FullName(), headCfg.Review.Provider, headCfg.Review.Model, ev.Source, ev.Sender,
+			ev.Repo.ID, ev.Repo.FullName(), cfg.Review.Provider, cfg.Review.Model, ev.Source, ev.Sender,
 			ev.PRNumber, ev.HeadRef, ev.HeadSHA, ev.BaseRef, ev.BaseSHA, dedupeKey, groupKey,
-			headCfg.Review.Trigger.Mode, headCfg.Review.Trigger.FastChecks, debounceSec, debounceUntil, headCfg.Review.Concurrency(),
-			headCfg.Review.BindTimeout(), headCfg.Review.Timeout()*60, headCfg.Review.Retries(),
+			cfg.Review.Trigger.Mode, cfg.Review.Trigger.FastChecks, debounceSec, debounceUntil, cfg.Review.Concurrency(),
+			cfg.Review.BindTimeout(), cfg.Review.Timeout()*60, cfg.Review.Retries(),
 			ev.BaseSHA, rulesDigest, string(instRaw), allowedRepos,
-			initState, reason, readyAt, finishedAt, now,
+			initState, reason, readyAt, finishedAt, now, ev.HeadRepoID,
 		))
 		if errors.Is(err, ErrNotFound) {
 			return nil
@@ -184,13 +196,13 @@ func (s *Service) createFailedConfigRun(ctx context.Context, ev PullRequestEvent
 		created, err = scanRun(tx.QueryRow(ctx, `INSERT INTO ai_review_runs (
 			repo_id, repo_name, provider, model, trigger_source, sender,
 			pr_number, head_ref, head_sha, base_ref, base_sha, dedupe_key, group_key,
-			config_error, state, state_reason, finished_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17)
+			config_error, state, state_reason, finished_at, updated_at, head_repo_id
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17,$18)
 		ON CONFLICT (dedupe_key) DO NOTHING
 		RETURNING `+runSelectCols,
 			ev.Repo.ID, ev.Repo.FullName(), provider, model, ev.Source, ev.Sender,
 			ev.PRNumber, ev.HeadRef, ev.HeadSHA, ev.BaseRef, ev.BaseSHA, dedupeKey, groupKey,
-			cfgErr, StateFailed, cfgErr, now,
+			cfgErr, StateFailed, cfgErr, now, ev.HeadRepoID,
 		))
 		if errors.Is(err, ErrNotFound) {
 			return nil
@@ -218,6 +230,36 @@ func (s *Service) createFailedConfigRun(ctx context.Context, ev PullRequestEvent
 		s.notifyCancelled(ctx, sig)
 	}
 	return created, nil
+}
+
+func instructionsDigest(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func (s *Service) readRulesAt(ctx context.Context, repo *store.Repo, sha string) (*agentcfg.Config, []byte, error) {
+	cfgRaw, found, err := s.readRepoFile(ctx, repo, sha, agentcfg.Path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !found {
+		return nil, nil, fmt.Errorf("提交 %s 中不存在 %s", sha, agentcfg.Path)
+	}
+	cfg, err := agentcfg.Parse(cfgRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.driver(cfg.Review.Provider) == nil {
+		return nil, nil, fmt.Errorf("未注册的云端审计驱动 %q", cfg.Review.Provider)
+	}
+	instRaw, instFound, err := s.readRepoFile(ctx, repo, sha, cfg.Review.Instructions)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !instFound {
+		return nil, nil, fmt.Errorf("提交 %s 中不存在 %s", sha, cfg.Review.Instructions)
+	}
+	return cfg, instRaw, nil
 }
 
 func (s *Service) readRepoFile(ctx context.Context, repo *store.Repo, sha, filePath string) ([]byte, bool, error) {
@@ -454,6 +496,13 @@ func (s *Service) Rerun(ctx context.Context, req RerunRequest) (*Run, error) {
 		if dup, err := scanRun(s.db.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE family_id=$1 AND delivery_id=$2`,
 			orig.FamilyID, req.DeliveryID)); err == nil {
 			return dup, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+	}
+	if orig.PRNumber > 0 && orig.HeadRepoID != orig.RepoID {
+		if err := s.checkPullRerun(ctx, orig); err != nil {
+			return nil, err
 		}
 	}
 	now := s.now()
@@ -479,21 +528,21 @@ func (s *Service) Rerun(ctx context.Context, req RerunRequest) (*Run, error) {
 			trigger_mode, fast_checks, debounce_seconds, max_concurrency,
 			bind_timeout_seconds, timeout_seconds, lost_retries,
 			rules_commit, rules_digest, instructions, allowed_repos,
-			state, ready_at, updated_at
+			state, ready_at, updated_at, head_repo_id
 		) VALUES (
 			$1,$2,$3,$4,'rerun',$5,
 			$6,$7,$8,$9,$10,$11,$12,$13,$14,
 			$15,$16,0,$17,
 			$18,$19,$20,
 			$21,$22,$23,$24,
-			$25,$26,$26
+			$25,$26,$26,$27
 		) RETURNING `+runSelectCols,
 			orig.RepoID, orig.RepoName, orig.Provider, orig.Model, req.Actor,
 			orig.PRNumber, orig.HeadRef, orig.HeadSHA, orig.BaseRef, orig.BaseSHA, orig.FamilyID, delivery, orig.GroupKey, orig.ID,
 			orig.TriggerMode, orig.FastChecks, orig.MaxConcurrency,
 			orig.BindTimeoutSeconds, orig.TimeoutSeconds, orig.LostRetries,
 			orig.RulesCommit, orig.RulesDigest, orig.Instructions, orig.AllowedRepos,
-			StateReady, now,
+			StateReady, now, orig.HeadRepoID,
 		))
 		if err != nil {
 			return err
@@ -511,28 +560,63 @@ func (s *Service) Rerun(ctx context.Context, req RerunRequest) (*Run, error) {
 	return created, nil
 }
 
+func (s *Service) checkPullRerun(ctx context.Context, orig *Run) error {
+	repo, err := store.GetRepo(ctx, s.db, orig.RepoID)
+	if err != nil {
+		return err
+	}
+	pr, err := repodir.PullForChecks(ctx, s.gh, repo, orig.PRNumber)
+	if err != nil {
+		return err
+	}
+	if orig.HeadRepoID == 0 && !gh.IsFork(pr.Head, pr.Base) {
+		orig.HeadRepoID = repo.ID
+		return nil
+	}
+	if orig.HeadRepoID != pr.Head.Repo.ID || pr.Head.SHA != orig.HeadSHA || pr.Base.Ref != orig.BaseRef || pr.Base.SHA != orig.BaseSHA {
+		return errors.New("fork PR 的来源、head 或目标分支已改变，请按当前 PR 发起审计")
+	}
+	if orig.ConfigError != "" || orig.RulesCommit != orig.BaseSHA ||
+		len(orig.AllowedRepos) != 1 || !strings.EqualFold(orig.AllowedRepos[0], repo.FullName()) {
+		return errors.New("无法复用 fork PR 的审计规则，请检查目标分支配置后发起新审计")
+	}
+	if orig.PurgedAt != nil {
+		_, rules, err := s.readRulesAt(ctx, repo, orig.BaseSHA)
+		if err != nil {
+			return err
+		}
+		if instructionsDigest(rules) != orig.RulesDigest {
+			return errors.New("重新读取的目标分支审计说明与原摘要不符")
+		}
+		orig.Instructions = string(rules)
+	}
+	return nil
+}
+
 func (s *Service) TriggerManual(ctx context.Context, req ManualRequest) (*Run, error) {
 	if req.Repo == nil {
 		return nil, ErrInvalidArg
 	}
 	if req.PRNumber > 0 {
-		if s.gh == nil {
-			return nil, errors.New("未配置 GitHub App")
-		}
-		pr, err := s.gh.Inst(req.Repo.InstallationID).GetPull(ctx, req.Repo.FullName(), req.PRNumber)
+		pr, err := repodir.PullForChecks(ctx, s.gh, req.Repo, req.PRNumber)
 		if err != nil {
 			return nil, err
 		}
-		return s.PlanPullRequest(ctx, PullRequestEvent{
-			Repo:     req.Repo,
-			PRNumber: pr.Number,
-			HeadRef:  pr.Head.Ref,
-			HeadSHA:  pr.Head.SHA,
-			BaseRef:  pr.Base.Ref,
-			BaseSHA:  pr.Base.SHA,
-			Sender:   req.Actor,
-			Source:   "manual",
+		run, err := s.PlanPullRequest(ctx, PullRequestEvent{
+			Repo:       req.Repo,
+			PRNumber:   pr.Number,
+			HeadRepoID: pr.Head.Repo.ID,
+			HeadRef:    pr.Head.Ref,
+			HeadSHA:    pr.Head.SHA,
+			BaseRef:    pr.Base.Ref,
+			BaseSHA:    pr.Base.SHA,
+			Sender:     req.Actor,
+			Source:     "manual",
 		})
+		if err == nil && run == nil {
+			return nil, errors.New("仓库未启用 PR 的 AI 审计")
+		}
+		return run, err
 	}
 	if s.gh == nil {
 		return nil, errors.New("未配置 GitHub App")
@@ -541,28 +625,10 @@ func (s *Service) TriggerManual(ctx context.Context, req ManualRequest) (*Run, e
 	if err != nil {
 		return nil, err
 	}
-	cfgRaw, found, err := s.readRepoFile(ctx, req.Repo, sha, agentcfg.Path)
+	cfg, instRaw, err := s.readRulesAt(ctx, req.Repo, sha)
 	if err != nil {
 		return nil, err
 	}
-	if !found {
-		return nil, fmt.Errorf("提交 %s 中不存在 %s", sha, agentcfg.Path)
-	}
-	cfg, err := agentcfg.Parse(cfgRaw)
-	if err != nil {
-		return nil, err
-	}
-	if s.driver(cfg.Review.Provider) == nil {
-		return nil, fmt.Errorf("未注册的云端审计驱动 %q", cfg.Review.Provider)
-	}
-	instRaw, instFound, err := s.readRepoFile(ctx, req.Repo, sha, cfg.Review.Instructions)
-	if err != nil {
-		return nil, err
-	}
-	if !instFound {
-		return nil, fmt.Errorf("提交 %s 中不存在 %s", sha, cfg.Review.Instructions)
-	}
-	sum := sha256.Sum256(instRaw)
 	allowed := cfg.Review.AllowedRepositories
 	if len(allowed) == 0 {
 		allowed = []string{strings.ToLower(req.Repo.FullName())}
@@ -589,7 +655,7 @@ func (s *Service) TriggerManual(ctx context.Context, req ManualRequest) (*Run, e
 			req.Repo.ID, req.Repo.FullName(), cfg.Review.Provider, cfg.Review.Model, req.Actor,
 			fullRef, sha, cfg.Review.Concurrency(),
 			cfg.Review.BindTimeout(), cfg.Review.Timeout()*60, cfg.Review.Retries(),
-			"sha256:"+hex.EncodeToString(sum[:]), string(instRaw), allowed,
+			instructionsDigest(instRaw), string(instRaw), allowed,
 			StateReady, now,
 		))
 		if err != nil {
@@ -767,25 +833,28 @@ func (s *Service) RegisterOutbox(handle func(kind string, h func(context.Context
 	handle(KindPRReview, s.HandlePRReviewOutbox)
 }
 
-func (s *Service) resolveBaseRules(ctx context.Context, ev PullRequestEvent, dedupeKey, groupKey string, headCfg *agentcfg.Config) ([]byte, []string, *Run, error) {
+func (s *Service) resolveBaseRules(ctx context.Context, ev PullRequestEvent, dedupeKey, groupKey string, cfg *agentcfg.Config) ([]byte, []string, *Run, error) {
 	if ev.BaseSHA == "" {
-		run, err := s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, headCfg.Review.Provider, headCfg.Review.Model, "缺少目标分支 base_sha，无法读取可信审计规则")
+		run, err := s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, cfg.Review.Provider, cfg.Review.Model, "缺少目标分支 base_sha，无法读取可信审计规则")
 		return nil, nil, run, err
 	}
-	instPath := agentcfg.DefaultInstructionsPath
+	instPath := cfg.Review.Instructions
 	var allowedRepos []string
-	baseRaw, baseFound, err := s.readRepoFile(ctx, ev.Repo, ev.BaseSHA, agentcfg.Path)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("读取目标分支配置 %s：%w", agentcfg.Path, err)
-	}
-	if baseFound {
-		baseCfg, err := agentcfg.Parse(baseRaw)
+	if ev.HeadRepoID == ev.Repo.ID {
+		instPath = agentcfg.DefaultInstructionsPath
+		baseRaw, baseFound, err := s.readRepoFile(ctx, ev.Repo, ev.BaseSHA, agentcfg.Path)
 		if err != nil {
-			run, createErr := s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, headCfg.Review.Provider, headCfg.Review.Model, "目标分支配置无效："+err.Error())
-			return nil, nil, run, createErr
+			return nil, nil, nil, fmt.Errorf("读取目标分支配置 %s：%w", agentcfg.Path, err)
 		}
-		instPath = baseCfg.Review.Instructions
-		allowedRepos = baseCfg.Review.AllowedRepositories
+		if baseFound {
+			baseCfg, err := agentcfg.Parse(baseRaw)
+			if err != nil {
+				run, createErr := s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, cfg.Review.Provider, cfg.Review.Model, "目标分支配置无效："+err.Error())
+				return nil, nil, run, createErr
+			}
+			instPath = baseCfg.Review.Instructions
+			allowedRepos = baseCfg.Review.AllowedRepositories
+		}
 	}
 	instRaw, instFound, err := s.readRepoFile(ctx, ev.Repo, ev.BaseSHA, instPath)
 	if err != nil {
@@ -793,7 +862,7 @@ func (s *Service) resolveBaseRules(ctx context.Context, ev PullRequestEvent, ded
 	}
 	if !instFound {
 		msg := fmt.Sprintf("目标分支 %s 缺少审计说明文件 %s", ev.BaseSHA, instPath)
-		run, createErr := s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, headCfg.Review.Provider, headCfg.Review.Model, msg)
+		run, createErr := s.createFailedConfigRun(ctx, ev, dedupeKey, groupKey, cfg.Review.Provider, cfg.Review.Model, msg)
 		return nil, nil, run, createErr
 	}
 	if len(allowedRepos) == 0 {
@@ -802,12 +871,12 @@ func (s *Service) resolveBaseRules(ctx context.Context, ev PullRequestEvent, ded
 	return instRaw, allowedRepos, nil, nil
 }
 
-func (s *Service) initialReviewState(ctx context.Context, ev PullRequestEvent, headCfg *agentcfg.Config, now timeVal, debounceSec int) (string, *timeVal, *timeVal, *timeVal, string, error) {
+func (s *Service) initialReviewState(ctx context.Context, ev PullRequestEvent, cfg *agentcfg.Config, now timeVal, debounceSec int) (string, *timeVal, *timeVal, *timeVal, string, error) {
 	if debounceSec > 0 {
 		t := now.Add(seconds(debounceSec))
 		return StateDebouncing, &t, nil, nil, "", nil
 	}
-	gate, err := s.evaluateCIGate(ctx, s.db, ev.Repo.ID, ev.PRNumber, ev.HeadSHA, ev.BaseRef, headCfg.Review.Trigger.Mode, headCfg.Review.Trigger.FastChecks)
+	gate, err := s.evaluateCIGate(ctx, s.db, ev.Repo.ID, ev.PRNumber, ev.HeadSHA, ev.BaseRef, cfg.Review.Trigger.Mode, cfg.Review.Trigger.FastChecks)
 	if err != nil {
 		return "", nil, nil, nil, "", err
 	}

@@ -69,14 +69,15 @@ func New(d Deps) *Planner {
 
 // Request 是一次需要规划的事件。
 type Request struct {
-	Repo     *store.Repo
-	Event    string // push | pull_request | workflow_dispatch
-	Ref      string
-	SHA      string
-	Before   string // 分支 push 的 before
-	Action   string // pull_request 的 action
-	PRNumber int
-	BaseRef  string
+	Repo       *store.Repo
+	Event      string // push | pull_request | workflow_dispatch
+	Ref        string
+	SHA        string
+	Before     string // 分支 push 的 before
+	Action     string // pull_request 的 action
+	PRNumber   int
+	ForkRepoID int64
+	BaseRef    string
 	// BaseSHA 是 PR 目标分支当前的 commit（AI 审计用来确定改动范围）。
 	BaseSHA     string
 	HeadRef     string
@@ -153,6 +154,7 @@ func githubContext(ev *Request) cistore.GitHubCtx {
 	}
 	if ev.Event == workflow.EventPullRequest {
 		g.HeadRef, g.BaseRef = ev.HeadRef, ev.BaseRef
+		g.ForkRepoID = ev.ForkRepoID
 	}
 	return g
 }

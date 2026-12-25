@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mergequeue"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
+	"github.com/hewenyu/kilnflow.dev/internal/server/repodir"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -155,20 +157,8 @@ func (i *Ingester) notifyQueue(ctx context.Context, repoID int64, pr int) error 
 
 func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo *store.Repo, action string, payload []byte, isSelf bool) (string, error) {
 	var p struct {
-		Number      int `json:"number"`
-		PullRequest struct {
-			Number int        `json:"number"`
-			State  string     `json:"state"`
-			Head   gh.PRRef   `json:"head"`
-			Base   gh.PRRef   `json:"base"`
-			User   gh.Account `json:"user"`
-			// 以下只在 closed 时使用（自动打 tag，PLAN #29.4）
-			Merged         bool        `json:"merged"`
-			MergeCommitSHA string      `json:"merge_commit_sha"`
-			MergedBy       *gh.Account `json:"merged_by"`
-			Labels         []gh.Label  `json:"labels"`
-		} `json:"pull_request"`
-		Changes struct {
+		PullRequest gh.Pull `json:"pull_request"`
+		Changes     struct {
 			Base *json.RawMessage `json:"base"`
 		} `json:"changes"`
 		Label struct {
@@ -186,10 +176,7 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 	pr := p.PullRequest
 	ref := workflow.PullRef(pr.Number)
 	autoTag := ""
-	headRef := pr.Head.Ref
-	if gh.IsFork(pr.Head, pr.Base) {
-		headRef = ""
-	}
+	fork := gh.IsFork(pr.Head, pr.Base) || pr.Base.Repo.ID != repo.ID
 	if action == actionClosed && pr.Merged {
 		// 合并是不会撤销的事实：在判断事件是否过时之前记录
 		var err error
@@ -199,8 +186,8 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 		if defaultBranch == "" {
 			defaultBranch = repo.DefaultBranch
 		}
-		if autoTag, err = i.recordMerged(ctx, repo, defaultBranch, pr.Number, headRef, pr.Base.Ref, pr.MergeCommitSHA, pr.MergedBy, &pr.User,
-			pr.Labels, gh.IsFork(pr.Head, pr.Base), isSelf); err != nil {
+		if autoTag, err = i.recordMerged(ctx, repo, defaultBranch, pr.Number, pr.Head.Ref, pr.Base.Ref, pr.MergeCommitSHA, pr.MergedBy, &pr.User,
+			pr.Labels, fork, isSelf); err != nil {
 			return "", err
 		}
 	}
@@ -216,30 +203,36 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 	if action == actionClosed {
 		return i.pullClosed(ctx, repo, pr.Number, autoTag)
 	}
-	// fork 来的 PR 一律丢弃（PLAN #16.1）
-	if gh.IsFork(pr.Head, pr.Base) {
-		return "fork 来的 PR，丢弃", nil
-	}
 	if isQueueAction(action) {
+		if fork && action != actionConvertedToDraft {
+			return dropEvent("fork PR 不进入合并队列")
+		}
 		return i.handleQueueAction(ctx, repo, action, pr.Number, pr.Head.SHA, pr.Base.Ref, p.Label.Name, p.Sender.Login)
 	}
 	if !prTriggersBuild(action, p.Changes.Base != nil) {
 		return "", nil
 	}
+	if err := repodir.CheckPull(ctx, i.gh.Inst(repo.InstallationID), repo, &pr.PullRequest); err != nil {
+		if denied, ok := errors.AsType[repodir.PullDenied](err); ok {
+			return dropEvent(fmt.Sprintf("%s#%d 未触发检查：%s", repo.FullName(), pr.Number, denied))
+		}
+		return "", fmt.Errorf("%s#%d：%w", repo.FullName(), pr.Number, err)
+	}
 	if action == actionEdited {
 		// 修改了目标分支：按推送处理，重新规划
 		action = actionSynchronize
 	}
-	ev := &planner.Request{
-		Repo: repo, Event: workflow.EventPullRequest, Ref: ref, SHA: pr.Head.SHA, Action: action, PRNumber: pr.Number,
-		BaseRef: pr.Base.Ref, BaseSHA: pr.Base.SHA, HeadRef: pr.Head.Ref, SenderLogin: p.Sender.Login,
-		SenderIsBot: (p.Sender.Type == senderTypeBot && !isSelf) || pr.User.Type == senderTypeBot, FromSelf: isSelf, Source: planner.SourceWebhook,
-	}
+	ev := pullRequest(repo, &pr.PullRequest, action, planner.SourceWebhook)
+	ev.SenderLogin, ev.FromSelf = p.Sender.Login, isSelf
+	ev.SenderIsBot = ev.SenderIsBot || (p.Sender.Type == senderTypeBot && !isSelf)
 	n, err := i.planEvent(ctx, ev)
 	if err != nil {
 		return "", err
 	}
 	i.setRefHead(ctx, repo.ID, ref, pr.Head.SHA, pr.Head.SHA, pr.Base.Ref)
+	if fork {
+		return n.String(), nil
+	}
 	if err := i.notifyQueue(ctx, repo.ID, pr.Number); err != nil {
 		return "", err
 	}

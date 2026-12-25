@@ -384,6 +384,9 @@ func (e *Engine) computeActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 		Executor:     executorKeyPart(&sp),
 		Services:     servicesKeyPart(sp.Services),
 	}
+	if id := run.GitHubCtx.ForkRepoID; id != 0 {
+		in.Salt = fmt.Sprintf("%s:fork:%d", in.Salt, id)
+	}
 	for _, r := range sp.RuntimeRefs {
 		in.Runtimes = append(in.Runtimes, [2]string{r.Name, r.Digest})
 	}

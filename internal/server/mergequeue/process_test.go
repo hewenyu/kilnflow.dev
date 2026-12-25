@@ -1158,6 +1158,22 @@ func TestBusy(t *testing.T) {
 	}
 }
 
+func TestAddFork(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.fake.SetPull(h.repo, fakegithub.Pull{Number: 7, HeadRef: "feature", HeadSHA: h.branch("feature"), ForkRepoID: 999})
+	repo, err := store.GetRepo(h.ctx, h.db, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added, err := h.svc.Add(h.ctx, repo, 7, "admin"); err == nil || added || !strings.Contains(err.Error(), "fork") {
+		t.Fatalf("fork 不应入队：%v，%v", added, err)
+	}
+	if p := h.pull(7); len(p.Labels) != 0 {
+		t.Fatalf("拒绝入队时不应打标签：%v", p.Labels)
+	}
+}
+
 // TestAddRemove：Dashboard / CLI 入队时加 label、记录 head；移除时去掉 label，由执行者出队（不评论）。
 func TestAddRemove(t *testing.T) {
 	t.Parallel()

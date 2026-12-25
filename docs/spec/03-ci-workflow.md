@@ -30,7 +30,9 @@
 * **无** **`uses:`**：`checkout` → `inputs`，`setup-*` → `runtimes`，`cache` → `deps job` + `outputs`/`fetch` 或 `toolcache`，`upload/download-artifact` → `outputs`/`fetch`，签名证书 → `signing`。
 * **触发事件**：
   * `push`：`branches`/`tags`/`paths`（含 `-ignore`）；`paths` 仅对分支 push 生效；
-  * `pull_request`：`branches`（匹配 base）、`paths`、`types`（仅 `opened`/`synchronize`/`reopened`/`ready_for_review`，默认前三）；fork PR 一律丢弃；
+  * `pull_request`：`branches`（匹配 base）、`paths`、`types`（仅 `opened`/`synchronize`/`reopened`/`ready_for_review`，默认前三）。通过[来源校验](02-arch.md#51-信任边界四道防线)的 fork PR 也按 head SHA 读取 workflow。
+    * Server 把来源仓库 ID 存在 `github_ctx.fork_repo_id`，不暴露给表达式。并发组按来源仓库 ID 加前缀。重跑先核对来源、head SHA 与目标分支，再按同一限制规划。
+    * 跳过发布、签名、引用 secret、声明额外仓库、`buildkit: true` 或 `effects: true` 的 job。普通 job 不挂载 `toolcache`，缓存范围见[存储规格](05-ci-store.md)。
   * `workflow_dispatch`：支持 `string`/`boolean`/`choice` inputs；
   * `schedule`：语法允许解析，**尚未实现触发**。
 * **三种互斥 job 类型**：每个 job 只能是 `steps`（Runner 执行）、`release`（Server 发布，见 [06 [K-GH-REL]](06-github-release.md)）或 `image`（未实现）之一；后两者禁止写 `runs-on`/`container`/`runtimes`。

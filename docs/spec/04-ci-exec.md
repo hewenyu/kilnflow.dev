@@ -84,6 +84,8 @@
 
 ### 3.2 按操作签发源码凭据（原 §8.4）
 
+fork PR 的任务仓库始终是目标仓库，Runner 从该仓库按 head SHA 获取源码。凭据接口按已存的来源和 job 规格复核[执行限制](03-ci-workflow.md)，仅允许目标仓库只读源码令牌。
+
 每个短期 installation token 仅归属一次可观测结束的网络 git 操作（`contents: read`，单仓库，不续签，用后立即 `RevokeGitToken`，失败以 \~1h 到期兜底），**不写任何凭据文件**：
 
 1. 执行首个 RPC 为 `FetchSecrets`（同时做版本探测，旧 Server 返回 `Unimplemented` 时明确报错要求先升级 Server，绝不退化到 job 级 token）。

@@ -1,14 +1,17 @@
 package ingest
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
+	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
+	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
@@ -26,6 +29,18 @@ func (p planned) String() string {
 	return fmt.Sprintf("新建 %d 个 run", p.runs)
 }
 
+func pullRequest(repo *store.Repo, pr *gh.PullRequest, action, source string) *planner.Request {
+	ev := &planner.Request{
+		Repo: repo, Event: workflow.EventPullRequest, Ref: workflow.PullRef(pr.Number), SHA: pr.Head.SHA,
+		Action: action, PRNumber: pr.Number, BaseRef: pr.Base.Ref, BaseSHA: pr.Base.SHA, HeadRef: pr.Head.Ref,
+		SenderLogin: pr.User.Login, SenderIsBot: pr.User.Type == senderTypeBot, Source: source,
+	}
+	if gh.IsFork(pr.Head, pr.Base) {
+		ev.ForkRepoID = pr.Head.Repo.ID
+	}
+	return ev
+}
+
 func (i *Ingester) planEvent(ctx context.Context, ev *planner.Request) (planned, error) {
 	ids, err := i.planner.PlanEvent(ctx, ev)
 	n := planned{runs: len(ids)}
@@ -34,14 +49,15 @@ func (i *Ingester) planEvent(ctx context.Context, ev *planner.Request) (planned,
 	}
 	if i.reviews != nil && ev.PRNumber > 0 {
 		run, rerr := i.reviews.PlanPullRequest(ctx, ai.PullRequestEvent{
-			Repo:     ev.Repo,
-			PRNumber: ev.PRNumber,
-			HeadRef:  ev.HeadRef,
-			HeadSHA:  ev.SHA,
-			BaseRef:  ev.BaseRef,
-			BaseSHA:  ev.BaseSHA,
-			Sender:   ev.SenderLogin,
-			Source:   "webhook",
+			Repo:       ev.Repo,
+			PRNumber:   ev.PRNumber,
+			HeadRef:    ev.HeadRef,
+			HeadSHA:    ev.SHA,
+			BaseRef:    ev.BaseRef,
+			BaseSHA:    ev.BaseSHA,
+			Sender:     ev.SenderLogin,
+			Source:     ev.Source,
+			HeadRepoID: cmp.Or(ev.ForkRepoID, ev.Repo.ID),
 		})
 		if rerr != nil {
 			return n, rerr
@@ -53,11 +69,6 @@ func (i *Ingester) planEvent(ctx context.Context, ev *planner.Request) (planned,
 	return n, i.markPRPlanned(ctx, ev)
 }
 
-// markPRPlanned 记录 PR 的 head 已经按目标分支规划完成（pr_plans，合并队列据此判断，PLAN #28.3、#30.3）。
-// 只增不改：乱序到达的旧 head 事件不会影响新 head 的记录。写入失败时事件稍后重试（按去重键不会重复规划）。
-// 新记下时同一事务中记为自动入队的候选（PLAN #29.5）：验证可能在规划完成之前就已经结束并提名过，当时执行者看到规划没有
-// 完成会丢掉候选，重试的规划不再新建、也就不会再提名。目标分支是否允许自动合并由执行者按 .kiln/merge.yml 裁决
-// （PLAN #28.5），这里不按分支过滤。
 func (i *Ingester) markPRPlanned(ctx context.Context, ev *planner.Request) error {
 	if ev.PRNumber == 0 {
 		return nil
@@ -66,7 +77,7 @@ func (i *Ingester) markPRPlanned(ctx context.Context, ev *planner.Request) error
 	err := i.db.Tx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO pr_plans (repo_id, pr_number, sha, base_ref) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
 			ev.Repo.ID, ev.PRNumber, ev.SHA, ev.BaseRef)
-		if err != nil || tag.RowsAffected() == 0 {
+		if err != nil || tag.RowsAffected() == 0 || ev.ForkRepoID != 0 {
 			return err
 		}
 		nominated = true

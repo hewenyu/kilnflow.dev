@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,8 +77,6 @@ func (h *harness) baselineDone(id int64) bool {
 	return h.repo(id).BaselineDone
 }
 
-// TestReconcileRepo：第一次对账只记录基线、不构建；之后补上漏掉的分支推送、新 tag 和 PR 推送，
-// fork 来的 PR 丢弃；没有变化时不做任何事（PLAN #7.3）。
 func TestReconcileRepo(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -101,7 +100,8 @@ func TestReconcileRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := ReconcileResult{Repo: "tester/demo", Baseline: true, Branches: 2, Tags: 1, Pulls: 2}
-	if res != want {
+	want.SkippedPulls = []string{"PR #5 未触发检查：fork PR 未打开或缺少有效的 head、base 信息"}
+	if !reflect.DeepEqual(res, want) {
 		t.Fatalf("第一次对账 = %+v，期望 %+v", res, want)
 	}
 	if !h.baselineDone(demoRepoID) || len(h.runs(demoRepoID)) != 0 {
@@ -116,7 +116,7 @@ func TestReconcileRepo(t *testing.T) {
 		t.Errorf("附注 tag 的 object_sha = %s，期望 tag 对象 %s", obj, v1Obj)
 	}
 	if _, _, ok := h.refHead(demoRepoID, "refs/pull/5/head"); ok {
-		t.Error("fork 来的 PR 不应记录")
+		t.Error("来源不完整的 fork PR 不应记录")
 	}
 	if base := h.refBase(demoRepoID, "refs/pull/4/head"); base != "" {
 		t.Errorf("基线没有规划 PR，base_ref = %q，期望为空", base)
@@ -137,7 +137,7 @@ func TestReconcileRepo(t *testing.T) {
 	}
 	// feature 分支的推送不匹配 ci.yml（只有 main），不产生 run，但 ref_heads 照常更新
 	want = ReconcileResult{Repo: "tester/demo", Branches: 2, Tags: 2, Pulls: 1, Runs: 4}
-	if res != want {
+	if !reflect.DeepEqual(res, want) {
 		t.Fatalf("第二次对账 = %+v，期望 %+v", res, want)
 	}
 	got := map[string]string{}

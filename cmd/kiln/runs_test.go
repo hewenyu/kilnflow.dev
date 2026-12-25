@@ -264,10 +264,13 @@ func TestServerCommands(t *testing.T) {
 		{
 			name: "repo reconcile", args: []string{"repo", "reconcile", "o/app"},
 			setup: func(f *fakeAdmin) {
-				f.reply("ReconcileRepo", &apiv1.ReconcileRepoResponse{Repo: "o/app", Branches: 3, Tags: 2, Pulls: 1, Runs: 4})
+				f.reply("ReconcileRepo", &apiv1.ReconcileRepoResponse{
+					Repo: "o/app", Branches: 3, Tags: 2, Pulls: 1, Runs: 4,
+					SkippedPulls: []string{"PR #7 未触发检查：PR 作者没有目标仓库写权限"},
+				})
 			},
 			method: "ReconcileRepo", request: &apiv1.ReconcileRepoRequest{Repo: "o/app"},
-			stdout: []string{"o/app：3 个分支、2 个 tag、1 个打开的 PR，补上 4 个 run"},
+			stdout: []string{"o/app：3 个分支、2 个 tag、1 个打开的 PR，补上 4 个 run", "PR #7 未触发检查：PR 作者没有目标仓库写权限"},
 		},
 		{
 			name: "repo reconcile 第一次只记录基线", args: []string{"repo", "reconcile", "o/app"},

@@ -317,6 +317,9 @@ func (s *Service) Add(ctx context.Context, repo *store.Repo, pr int, actor strin
 	if p.State != forge.PullOpen {
 		return false, fmt.Errorf("PR #%d 不是打开的", pr)
 	}
+	if p.Fork {
+		return false, errors.New(reasonText(ReasonFork, NoteParams{}))
+	}
 	if !p.HasLabel(Label) {
 		if err := f.AddLabel(ctx, pr, Label); err != nil {
 			return false, fmt.Errorf("给 PR #%d 加 %s：%w", pr, Label, err)

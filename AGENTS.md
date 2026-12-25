@@ -24,7 +24,7 @@
 改动不能违反这些决定。下面是索引，完整正文只在 [docs/decisions.md](docs/decisions.md)；判断一个改动是否违反时读正文。要改先和用户确认，再同时更新正文和本索引；涉及已确认决定的提案在决策记录中声明 `confirmed_decision`。
 
 - **C1** Server 在公网小 VPS，Runner 在家里或云上，只发出站连接。
-- **C2** 只服务自有私有仓库：只接受自己账号或组织的安装，fork PR 一律丢弃，不提供开关。
+- **C2** 只服务自有私有仓库，只接受自己账号或组织的安装。仅目标仓库有写权限的作者从本人 fork 提交的 PR 可触发受限 CI 和 AI 审计，无开关。
 - **C3** PR 构建 head commit，不构建 `refs/pull/N/merge`。
 - **C4** 发布目标只有 GitHub Release、npm、容器镜像、HTTP 上传，全部由 Server 执行；不用 SSH，不做 S3。
 - **C5** Kiln 用 Kiln 构建、测试、打包和发布自己。

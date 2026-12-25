@@ -423,8 +423,29 @@ func TestComputeActionKey_Fetch(t *testing.T) {
 	}
 }
 
-// TestComputeActionKey_Parts：action key 由 PLAN #11.1 列出的各部分决定：spec 相同则 key 相同；
-// 仓库的 cache_salt、输入摘要、step、环境变量、输出、runtime、services、executor 任一变化都得到不同的 key。
+func TestForkCacheIsolation(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	key := func(fork int64) string {
+		t.Helper()
+		run := e.newRun(runOpts{})
+		if fork != 0 {
+			e.exec(`UPDATE runs SET github_ctx=jsonb_build_object('fork_repo_id', $2::bigint) WHERE id=$1`, run, fork)
+		}
+		job := e.addJob(run, jobOpts{input: "same"})
+		e.advance(run)
+		k := e.job(job).ActionKey
+		if k == nil {
+			t.Fatal("没有计算 action key")
+		}
+		return *k
+	}
+	a := key(999)
+	if a != key(999) || a == key(0) || a == key(998) {
+		t.Fatal("fork 缓存只能在同一来源仓库内复用")
+	}
+}
+
 func TestComputeActionKey_Parts(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

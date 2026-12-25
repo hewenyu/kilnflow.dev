@@ -168,6 +168,11 @@ func (s *Service) credentialJob(ctx context.Context, runnerID int64, ref *runner
 	if err != nil {
 		return nil, err
 	}
+	if run.GitHubCtx.ForkRepoID != 0 {
+		if reason := j.Spec.ForkSkipReason(); reason != "" {
+			return nil, connect.NewError(connect.CodePermissionDenied, errors.New(reason))
+		}
+	}
 	repo, err := store.GetRepo(ctx, s.db, run.RepoID)
 	if err != nil {
 		return nil, err

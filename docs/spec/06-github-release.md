@@ -23,6 +23,7 @@
 * **Ingest 流水线**：HMAC 验签 → `events` 按 `delivery_id` 去重 → 202 立即响应 → 后台异步三道过滤（账号白名单 + 授权仓库定向校验 + 本 App 推送的 tag 仅更新 `ref_heads`；本 App 分支 push 与 PR 事件照常处理）。
 * **过时事件判定**：按 `events.received_at` 顺序判定；已有同一 PR 状态变化或同一 ref 更新 `after` 的较新事件时，旧事件按过时忽略；连续未规划成功的分支 push 向前合并 `before` 范围用于 `paths` 匹配（最多回溯 100 条）。
 * **对账（C12）**：默认不做周期对账；支持显式补对账（Dashboard / `kiln repo reconcile`），首次对账只记基线不触发构建（防误发布历史 tag）；可选开启周期对账（须同时设 `KILN_RECONCILE_INTERVAL` 与 `KILN_RECONCILE_REPOS`，限流剩余低于 20% 自动跳过）。
+* **fork PR**。每次触发检查的 webhook、对账、按 PR 手动审计和重跑均复查[作者写权限](02-arch.md#51-信任边界四道防线)。拒绝时记录事件结果或返回跳过原因，保留上次处理的 `ref_heads`。权限查询异常时 webhook 走事件重试，对账等下一轮，限流沿用 installation 冷却。撤权阻止新任务，已授权任务仍绑定原 SHA。关闭和转草稿照常执行取消逻辑。
 
 ### 1.2 Check Run 与速率预算
 
@@ -67,7 +68,7 @@
 ### 3.1 入队、多目标分支队列与冲突交回（C23）
 
 * **允许合并的目标分支（`branches`）**：`.kiln/merge.yml` 可选配置精确短分支名列表 `branches`（省略默认 `[<仓库默认分支>]`，拒绝通配符/空白/重复/显式空数组）。队列按平台最新 `pull.BaseRef` 分组，每条目标分支拥有独立队首与 `maxSteps` 推进预算；`action_base` 与 `UpdatedFrom` 严格按目标分支隔离，防止 PR 改投目标分支后误接受旧更新提交或误沿用审计；`.kiln/merge.yml` 有配置错误时一律等待不误出队。
-* **入队**：PR 打 `kiln:merge`、Dashboard/CLI 操作，或开启 `auto: true` 自动入队；按目标分支分组、按入队先后处理各分支队首。
+* **入队**仅限同仓 PR。规划完成时记录 `pr_plans`，仅对同仓 PR 在同一事务中提名自动入队。通过 `kiln:merge`、Dashboard/CLI 或 `auto: true` 入队，按目标分支分组、按入队先后处理各分支队首。
 * **核心检查序**：已合并 → 继续未完出队 → 已关闭/无 label → fork/非允许目标分支/draft → head 变化（非队列更新或目标分支改投则出队/重置）→ 更新分支等待（10m 重试、3 次超时出队）→ `.kiln/merge.yml` 有效 → `pr_plans` 规划完成 → 无失败/取消验证 → 非空验证且满足 `required` → 落后则 `UpdateBranch` → 不落后则带 `expected_head_sha` 合并。
 * **合并冲突按归属分流（I15、I17、I18）**：平台报冲突且复读确认 `mergeable=false && mergeable_state=dirty` 时，仅按 Server 记录的工作项与 PR 归属（且目标分支匹配 `DevOwner.BaseRef`）判断：
   * 属于活跃 AI 开发工作项 → **同事务**出队（`removal=conflict_dev`）并交回工作项启动冲突返修；

@@ -146,7 +146,7 @@ func (e *RateLimitedError) Error() string {
 	return fmt.Sprintf("被 GitHub 限流，%s 后再试（已经补上的 run 不会重复）", e.Until.Local().Format(time.DateTime))
 }
 
-// ReconcileRepo 对一个仓库补对账（用户显式操作，PLAN #7.3）：只请求这个仓库的分支、tag 和打开的 PR，补上漏掉的事件，并写审计日志。
+// ReconcileRepo 对一个仓库补对账（用户显式操作，PLAN #7.3），补上漏掉的事件，并写审计日志。
 // 被 GitHub 限流时返回 *RateLimitedError，稍后再试即可（已经补上的不会重复）。
 func (s *Service) ReconcileRepo(ctx context.Context, fullName, actor string) (ingest.ReconcileResult, error) {
 	repo, err := store.FindRepo(ctx, s.db, fullName)
@@ -155,6 +155,9 @@ func (s *Service) ReconcileRepo(ctx context.Context, fullName, actor string) (in
 	}
 	res, err := s.ingest.ReconcileRepo(ctx, repo.ID)
 	detail := map[string]any{"repo": repo.FullName(), "baseline": res.Baseline, "runs": res.Runs}
+	if len(res.SkippedPulls) > 0 {
+		detail["skipped_pulls"] = res.SkippedPulls
+	}
 	if err != nil {
 		detail["error"] = err.Error()
 	}
@@ -173,6 +176,7 @@ func (a *rpcAPI) ReconcileRepo(ctx context.Context, req *connect.Request[apiv1.R
 	return connect.NewResponse(&apiv1.ReconcileRepoResponse{
 		Repo: res.Repo, Baseline: res.Baseline,
 		Branches: clampInt32(res.Branches), Tags: clampInt32(res.Tags), Pulls: clampInt32(res.Pulls), Runs: clampInt32(res.Runs),
+		SkippedPulls: res.SkippedPulls,
 	}), nil
 }
 

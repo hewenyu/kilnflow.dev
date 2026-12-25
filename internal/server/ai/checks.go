@@ -156,7 +156,7 @@ func scanRun(row pgx.Row) (*Run, error) {
 	var r Run
 	err := row.Scan(
 		&r.ID, &r.RepoID, &r.RepoName, &r.Provider, &r.Model, &r.TriggerSource, &r.Sender,
-		&r.PRNumber, &r.HeadRef, &r.HeadSHA, &r.BaseRef, &r.BaseSHA, &r.FamilyID, &r.GroupKey, &r.RerunOf,
+		&r.PRNumber, &r.HeadRepoID, &r.HeadRef, &r.HeadSHA, &r.BaseRef, &r.BaseSHA, &r.FamilyID, &r.GroupKey, &r.RerunOf,
 		&r.TriggerMode, &r.FastChecks, &r.DebounceSeconds, &r.DebounceUntil, &r.MaxConcurrency,
 		&r.BindTimeoutSeconds, &r.TimeoutSeconds, &r.LostRetries, &r.RulesCommit, &r.RulesDigest,
 		&r.Instructions, &r.AllowedRepos, &r.ConfigError, &r.Warnings, &r.State, &r.StateReason,
@@ -174,7 +174,7 @@ func scanRun(row pgx.Row) (*Run, error) {
 }
 
 const runSelectCols = `id, repo_id, repo_name, provider, model, trigger_source, sender,
-	pr_number, head_ref, head_sha, base_ref, base_sha, coalesce(family_id, id), group_key, rerun_of,
+	pr_number, head_repo_id, head_ref, head_sha, base_ref, base_sha, coalesce(family_id, id), group_key, rerun_of,
 	trigger_mode, fast_checks, debounce_seconds, debounce_until, max_concurrency,
 	bind_timeout_seconds, timeout_seconds, lost_retries, rules_commit, rules_digest,
 	instructions, allowed_repos, config_error, warnings, state, state_reason,

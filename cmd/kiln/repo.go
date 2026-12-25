@@ -65,6 +65,9 @@ func (a *app) repoReconcile(ctx context.Context, args []string) error {
 	if m.Baseline {
 		fmt.Fprintln(a.stdout, "这是第一次对账：之前没有记录过的 ref 只记录为基线，不构建")
 	}
+	for _, reason := range m.SkippedPulls {
+		fmt.Fprintln(a.stdout, reason)
+	}
 	return nil
 }
 

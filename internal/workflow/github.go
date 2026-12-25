@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"strconv"
 	"strings"
 
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
@@ -33,7 +32,7 @@ const (
 
 // PullRef 返回 PR head commit 的 ref（PR 构建 head commit，不构建 GitHub 生成的合并提交）。
 func PullRef(number int) string {
-	return RefPrefixPull + strconv.Itoa(number) + "/head"
+	return gitref.PullHead(number)
 }
 
 // RefInfo 返回 ref 对应的 github.ref_type 和 github.ref_name。PR 的 ref（refs/pull/<n>/head）按分支处理，
@@ -60,10 +59,10 @@ type GitHubContext struct {
 	HeadRef         string `json:"head_ref"`
 	BaseRef         string `json:"base_ref"`
 	Actor           string `json:"actor"`
+	ForkRepoID      int64  `json:"fork_repo_id,omitempty"`
 }
 
-// Map 返回表达式求值使用的形式（PlanContext.GitHub，键与 JSON 字段名相同）。所有字段总是存在，
-// 所以不论事件类型，workflow 都可以引用任何一个字段。
+// Map 返回表达式可引用的字段，不含 ForkRepoID。
 func (g *GitHubContext) Map() map[string]any {
 	return map[string]any{
 		"event_name":       g.EventName,

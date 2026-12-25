@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -46,6 +47,8 @@ func (i *Ingester) handleCheckSuiteRerequest(ctx context.Context, delivery strin
 	if err != nil {
 		return "", err
 	}
+	var failed []string
+	var n planned
 	for _, id := range ids {
 		req := planner.RerunRequest{RunID: id, Mode: store.RerunFailed, Actor: githubActor(sender), DeliveryID: delivery}
 		if _, err := i.planner.Rerun(ctx, req); err != nil {
@@ -54,7 +57,10 @@ func (i *Ingester) handleCheckSuiteRerequest(ctx context.Context, delivery strin
 				return "", err
 			}
 			i.log.Warn("重跑", "run", id, "err", err)
+			failed = append(failed, fmt.Sprintf("run #%d：%v", id, err))
+			continue
 		}
+		n.runs++
 	}
 	if i.reviews != nil {
 		aiIDs, err := i.reviews.TerminalRunsOnSHA(ctx, repo.ID, p.CheckSuite.HeadSHA)
@@ -63,11 +69,24 @@ func (i *Ingester) handleCheckSuiteRerequest(ctx context.Context, delivery strin
 		}
 		for _, id := range aiIDs {
 			if _, err := i.reviews.Rerun(ctx, ai.RerunRequest{RunID: id, Actor: githubActor(sender), DeliveryID: delivery}); err != nil {
+				if _, ok := gh.RateLimited(err); ok {
+					return "", err
+				}
 				i.log.Warn("重跑 AI 审计", "run", id, "err", err)
+				failed = append(failed, fmt.Sprintf("AI 审计 #%d：%v", id, err))
+				continue
 			}
+			n.reviews++
 		}
 	}
-	return fmt.Sprintf("重跑 %d 个 run", len(ids)), nil
+	result := fmt.Sprintf("重跑 %d 个 run", n.runs)
+	if n.reviews > 0 {
+		result += fmt.Sprintf("，%d 个 AI 审计", n.reviews)
+	}
+	if len(failed) > 0 {
+		result += "，重跑失败：" + strings.Join(failed, "；")
+	}
+	return result, nil
 }
 
 // rerunFailed 处理重跑失败：GitHub 限流时返回错误，等恢复后重试事件；其他原因（例如 run 还没有结束）只记录，不重试。

@@ -19,6 +19,7 @@ func TestAuthKindPerEndpoint(t *testing.T) {
 	f.handle("DELETE /app/installations/7", rawReply(http.StatusNoContent, ""))
 	f.handle("GET /repos/o/r", jsonReply(http.StatusOK, repo))
 	f.handle("GET /repositories/3", jsonReply(http.StatusOK, repo))
+	f.handle("GET /repos/o/r/collaborators/alice/permission", jsonReply(http.StatusOK, map[string]any{"permission": "write"}))
 
 	ctx := t.Context()
 	app := []func() error{
@@ -29,6 +30,7 @@ func TestAuthKindPerEndpoint(t *testing.T) {
 	installation := []func() error{
 		func() error { _, err := c.Inst(7).GetRepo(ctx, "o/r"); return err },
 		func() error { _, err := c.Inst(7).GetRepoByID(ctx, 3); return err },
+		func() error { _, err := c.Inst(7).GetCollaboratorPermission(ctx, "o/r", "alice"); return err },
 	}
 	for _, call := range append(app, installation...) {
 		if err := call(); err != nil {
@@ -208,7 +210,6 @@ func TestListOpenPulls(t *testing.T) {
 	}
 }
 
-// TestIsFork：只有 head 和 base 明确属于同一个仓库时才不是 fork；不知道仓库（fork 已删除、payload 不完整）时按 fork 丢弃。
 func TestIsFork(t *testing.T) {
 	ref := func(id int64) PRRef { return PRRef{Repo: Repository{ID: id}} }
 	tests := []struct {

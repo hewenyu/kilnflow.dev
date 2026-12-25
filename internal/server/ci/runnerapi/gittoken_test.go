@@ -175,8 +175,29 @@ func TestService_FetchSecrets(t *testing.T) {
 	}
 }
 
-// IssueGitToken 对任务仓库和声明的依赖各签一枚只读 token，范围只有那一个仓库；未声明的仓库拒绝且不签发；同一 op_id 重试拿回
-// 同一枚，换了仓库的重试拒绝。
+func TestForkCredentials(t *testing.T) {
+	t.Parallel()
+	g := newGitHarness(t)
+	g.exec(`UPDATE runs SET github_ctx='{"fork_repo_id":999}' WHERE id=(SELECT run_id FROM jobs WHERE id=$1)`, g.jobID)
+	if _, err := g.issue("dep", "tester/lib"); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("不应为 fork 下发依赖仓库 token：%v", err)
+	}
+	g.exec(`UPDATE jobs SET spec='{"secrets":["TOKEN"]}' WHERE id=$1`, g.jobID)
+	g.setSecret(store.ScopeRepo, g.app, "TOKEN", "value")
+	if _, err := g.client.FetchSecrets(t.Context(), withAuth(g.runner.token, &runnerv1.FetchSecretsRequest{Ref: g.ref})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("不应为 fork 下发 secret：%v", err)
+	}
+	if _, err := g.client.FetchCredentials(t.Context(), withAuth(g.runner.token, &runnerv1.FetchCredentialsRequest{Ref: g.ref})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("旧凭据接口也应拒绝：%v", err)
+	}
+	g.exec(`UPDATE jobs SET spec='{}' WHERE id=$1`, g.jobID)
+	g.mustIssue("checkout", "tester/app")
+	if tokens := g.tokens(); len(tokens) != 1 || !slices.Equal(tokens[0].RepoIDs, []int64{g.app}) ||
+		!maps.Equal(tokens[0].Permissions, map[string]string{"contents": "read"}) {
+		t.Fatalf("fork 只能签发目标仓库的只读 token，实际签发 %d 枚", len(tokens))
+	}
+}
+
 func TestService_IssueGitToken_scope(t *testing.T) {
 	t.Parallel()
 	g := newGitHarness(t)

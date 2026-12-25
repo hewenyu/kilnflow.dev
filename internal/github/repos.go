@@ -152,10 +152,21 @@ type PRRef struct {
 	Repo Repository `json:"repo"`
 }
 
-// IsFork 判断 head、base 所属的 PR 是否来自另一个仓库（fork，PLAN #16.1 一律丢弃）。
-// 不知道 head 或 base 属于哪个仓库（fork 已删除时 head.repo 为 null、payload 不完整）时也当作 fork：宁可丢弃，不放过。
+// IsFork 在无法确认 head 和 base 同仓时返回 true，包括 fork 已删除、head.repo 为 null 的情况。
 func IsFork(head, base PRRef) bool {
 	return head.Repo.ID == 0 || base.Repo.ID == 0 || head.Repo.ID != base.Repo.ID
+}
+
+// CollaboratorPermission 是 GitHub 合并各渠道授权后的基础权限，maintain 映射到 write，triage 映射到 read。
+type CollaboratorPermission struct {
+	Permission string  `json:"permission"`
+	User       Account `json:"user"`
+}
+
+func (i *Inst) GetCollaboratorPermission(ctx context.Context, repo, login string) (*CollaboratorPermission, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	return call[CollaboratorPermission](ctx, i.Do, http.MethodGet,
+		"/repos/"+esc(owner)+"/"+esc(name)+"/collaborators/"+esc(login)+"/permission", nil)
 }
 
 // PullRequest 是 PR 的基本信息。

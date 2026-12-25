@@ -9,7 +9,7 @@
 | # | 决定 | 带来的简化 |
 |---|---|---|
 | C1 | Server 在公网小 VPS，Runner 在家里或云上 | webhook 直达，无需隧道；家里断电不影响接收和调度 |
-| C2 | 只服务自有私有仓库：只接受自己账号或组织的安装，fork PR 一律丢弃 | 被构建的代码都可信：无需信任分级，`host` executor 可放心用，VM 隔离不是安全前提 |
+| C2 | 只服务自有私有仓库，只接受自己账号或组织的安装。仅有目标仓库写权限的作者从本人 fork 提交的 PR 可触发[受限检查](spec/02-arch.md#51-信任边界四道防线)，无开关 | GitHub 统一管理写权限。检查资格不授予发布、合并队列或自动打 tag 权限 |
 | C3 | PR 构建 head commit，不构建 `refs/pull/N/merge` | Check Run 挂在 head sha；PR 与分支 push 可共用缓存 |
 | C4 | 发布目标：GitHub Release、npm、容器镜像、HTTP 上传（`release.uploads`）；asset 由 `release.assets` 统一打包，各文件类目标共用；不用 SSH，不做 S3；Homebrew 以后再做 | 发布全部由 Server 执行 |
 | C5 | Kiln 用 Kiln 构建、测试、打包和发布自己（含依赖 Postgres 的测试） | 需要 `services`；自身 workflow 见 PLAN #21.1 |

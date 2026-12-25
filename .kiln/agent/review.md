@@ -24,7 +24,7 @@ go run ./cmd/kiln lint   # 校验 .kiln/workflows
 按下面的顺序看，前面的比后面的重要。每个维度先读相关代码，再下结论。
 
 1. **正确性**：并发与事务（同一事务中领取、epoch+1、签发租约；状态变更必须带 epoch 条件）、状态机的每个转移、错误是否被吞掉、边界条件（空、零、超长、重复、乱序）、资源泄漏（goroutine、连接、文件、临时目录、容器）、context 取消与超时。
-2. **安全**：认证与授权边界（Runner、CLI、Dashboard、webhook 验签）、secret 是否可能进入日志或报告、外部输入（webhook、workflow、Agent 报告、上传的文件）是否都被校验、路径穿越、fork PR 是否仍被丢弃。
+2. **安全**：认证与授权边界（Runner、CLI、Dashboard、webhook 验签）、secret 是否可能进入日志或报告、外部输入（webhook、workflow、Agent 报告、上传的文件）是否都被校验、路径穿越、fork PR 的检查资格与执行权限是否符合 C2。
 3. **内聚与耦合**：
    - 包按领域归类，由 `internal/archtest` 强制检查：**库**（`lib`，不含领域判断的客户端、协议、工具）、**共用**（`shared`，Runner 身份、outbox、日志、仓库等共用机制）、**CI**（`ci`）、**AI**（`aiDom`）、**合并**（`merge`）、**组装与展示**（`assembly`：`internal/server`、`ingest`、`admin`、`web`、`cmd/kiln`、`cmd/kiln-server`）。
    - 依赖只允许向下：`lib` 只依赖 `lib`；`shared` 只依赖 `shared`/`lib`；`ci`、`aiDom`、`merge` 三大业务领域各自只依赖本领域加 `shared`/`lib`，**互不直接导入**——跨领域只通过接口在组装层接线，也不跨领域共享表，或直查、外键引用对方专有的表（表归属同样由 `internal/archtest` 检查）。出现反向依赖，或为绕开边界引入全局变量、回调注册，都是问题。

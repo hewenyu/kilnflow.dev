@@ -10,6 +10,7 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cicheck"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/repodir"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -103,6 +104,18 @@ func (p *Planner) replan(ctx context.Context, run *cistore.Run) (*plannedRun, er
 	repo, err := store.GetRepo(ctx, p.db, run.RepoID)
 	if err != nil {
 		return nil, err
+	}
+	if id := run.GitHubCtx.ForkRepoID; id != 0 {
+		if run.PRNumber == nil {
+			return nil, errors.New("fork PR 缺少编号")
+		}
+		pull, err := repodir.PullForChecks(ctx, p.gh, repo, *run.PRNumber)
+		if err != nil {
+			return nil, err
+		}
+		if pull.Head.Repo.ID != id || pull.Head.SHA != run.SHA || pull.Base.Ref != run.GitHubCtx.BaseRef {
+			return nil, errors.New("fork PR 的来源、head 或目标分支已改变，不能重跑旧提交")
+		}
 	}
 	inst := p.gh.Inst(repo.InstallationID)
 	tree, err := p.tree(ctx, inst, repo, run.SHA)

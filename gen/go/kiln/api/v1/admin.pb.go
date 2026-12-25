@@ -1949,7 +1949,9 @@ type ReconcileRepoResponse struct {
 	Tags     int32 `protobuf:"varint,4,opt,name=tags,proto3" json:"tags,omitempty"`
 	Pulls    int32 `protobuf:"varint,5,opt,name=pulls,proto3" json:"pulls,omitempty"`
 	// 补上的 run 数。
-	Runs          int32 `protobuf:"varint,6,opt,name=runs,proto3" json:"runs,omitempty"`
+	Runs int32 `protobuf:"varint,6,opt,name=runs,proto3" json:"runs,omitempty"`
+	// 按 PR 列出本次对账中未通过来源或权限校验的原因。
+	SkippedPulls  []string `protobuf:"bytes,7,rep,name=skipped_pulls,json=skippedPulls,proto3" json:"skipped_pulls,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2024,6 +2026,13 @@ func (x *ReconcileRepoResponse) GetRuns() int32 {
 		return x.Runs
 	}
 	return 0
+}
+
+func (x *ReconcileRepoResponse) GetSkippedPulls() []string {
+	if x != nil {
+		return x.SkippedPulls
+	}
+	return nil
 }
 
 type BumpCacheSaltRequest struct {
@@ -7234,14 +7243,15 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\rinstallations\x18\x01 \x01(\x05R\rinstallations\x12\x14\n" +
 	"\x05repos\x18\x02 \x01(\x05R\x05repos\"*\n" +
 	"\x14ReconcileRepoRequest\x12\x12\n" +
-	"\x04repo\x18\x01 \x01(\tR\x04repo\"\xa1\x01\n" +
+	"\x04repo\x18\x01 \x01(\tR\x04repo\"\xc6\x01\n" +
 	"\x15ReconcileRepoResponse\x12\x12\n" +
 	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x1a\n" +
 	"\bbaseline\x18\x02 \x01(\bR\bbaseline\x12\x1a\n" +
 	"\bbranches\x18\x03 \x01(\x05R\bbranches\x12\x12\n" +
 	"\x04tags\x18\x04 \x01(\x05R\x04tags\x12\x14\n" +
 	"\x05pulls\x18\x05 \x01(\x05R\x05pulls\x12\x12\n" +
-	"\x04runs\x18\x06 \x01(\x05R\x04runs\"*\n" +
+	"\x04runs\x18\x06 \x01(\x05R\x04runs\x12#\n" +
+	"\rskipped_pulls\x18\a \x03(\tR\fskippedPulls\"*\n" +
 	"\x14BumpCacheSaltRequest\x12\x12\n" +
 	"\x04repo\x18\x01 \x01(\tR\x04repo\"\x17\n" +
 	"\x15BumpCacheSaltResponse\"\xf8\x01\n" +
