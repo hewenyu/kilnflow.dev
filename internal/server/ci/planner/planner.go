@@ -60,6 +60,7 @@ type Planner struct {
 
 	repairMu    sync.Mutex
 	repairAfter int64
+	repairSlow  map[int64]struct{}
 }
 
 // New 返回 Planner。

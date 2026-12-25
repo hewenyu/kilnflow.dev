@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
@@ -164,5 +166,90 @@ func TestPublishClaimRechecksLatePendingRepair(t *testing.T) {
 	state, reason := e.jobResult(id)
 	if state != store.JobPending {
 		t.Fatalf("发布 job 状态 %s（%s），期望 pending", state, reason)
+	}
+}
+
+func TestPublishCancelInterruptedWhenRepairFails(t *testing.T) {
+	t.Parallel()
+	e := newUploadEnv(t)
+	r := e.tagRun("v1.2.0")
+	e.builds(r)
+	id := e.uploadJob(r, e.uploadRelease())
+	j, _, err := e.w.claimPublishJob(t.Context(), nil)
+	if err != nil || j == nil || j.ID != id {
+		t.Fatalf("领取：%v %v", j, err)
+	}
+	if err := e.w.ResetClaims(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Tx(t.Context(), func(tx pgx.Tx) error {
+		return e.eng.CancelRun(t.Context(), tx, r.id, store.CancelByUser)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.w.repairJob = func(context.Context, int64) error {
+		return errors.New("重新展开失败")
+	}
+	if !e.w.publishOnce(t.Context()) {
+		t.Fatal("已请求取消的中断发布应被结束")
+	}
+	e.wantJob(id, store.JobCancelled, "")
+}
+
+func TestPublishStageBIgnoresCancelOnResume(t *testing.T) {
+	t.Parallel()
+	e := newUploadEnv(t)
+	r := e.tagRun("v1.2.0")
+	e.builds(r)
+	id := e.uploadJob(r, e.uploadRelease())
+	j, _, err := e.w.claimPublishJob(t.Context(), nil)
+	if err != nil || j == nil || j.ID != id {
+		t.Fatalf("领取：%v %v", j, err)
+	}
+	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at)
+		VALUES ($1,$2,$3,'tester/myapp-src','v1.2.0', now())`, id, r.id, srcRepoID)
+	e.exec(`UPDATE jobs SET cancel_requested=true, spec = jsonb_set(spec, '{secret_refs}', '"effective"') WHERE id=$1`, id)
+	if err := e.w.ResetClaims(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.w.repairJob = func(context.Context, int64) error { return nil }
+	claimed, _, err := e.w.claimPublishJob(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed == nil || claimed.ID != id {
+		t.Fatal("阶段 B 的中断发布应继续被领取")
+	}
+	state, reason := e.jobResult(id)
+	if state != store.JobRunning {
+		t.Fatalf("阶段 B 应保持 running，实际 %s（%s）", state, reason)
+	}
+}
+
+func TestPublishStageBRepairFailureKeepsRunning(t *testing.T) {
+	t.Parallel()
+	e := newUploadEnv(t)
+	r := e.tagRun("v1.2.0")
+	e.builds(r)
+	id := e.uploadJob(r, e.uploadRelease())
+	j, _, err := e.w.claimPublishJob(t.Context(), nil)
+	if err != nil || j == nil || j.ID != id {
+		t.Fatalf("领取：%v %v", j, err)
+	}
+	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at)
+		VALUES ($1,$2,$3,'tester/myapp-src','v1.2.0', now())`, id, r.id, srcRepoID)
+	e.exec(`UPDATE jobs SET cancel_requested=true WHERE id=$1`, id)
+	if err := e.w.ResetClaims(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.w.repairJob = func(context.Context, int64) error {
+		return errors.New("重新展开失败")
+	}
+	if e.w.publishOnce(t.Context()) {
+		t.Fatal("阶段 B 且名单未核对时不应结束发布")
+	}
+	state, reason := e.jobResult(id)
+	if state != store.JobRunning {
+		t.Fatalf("阶段 B 应保持 running，实际 %s（%s）", state, reason)
 	}
 }

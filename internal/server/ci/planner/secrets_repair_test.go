@@ -347,6 +347,54 @@ jobs:
 	}
 }
 
+func TestRepairOpenSecretsGivesTimedOutJobFullBudget(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha1 := e.commit(map[string]string{wf("budget.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      TOKEN: ${{ secrets.PROD }}
+    steps:
+      - run: echo a
+`})
+	run1 := e.planOne(e.pushReq("refs/heads/main", sha1))
+	sha2 := e.commit(map[string]string{wf("budget.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      TOKEN: ${{ secrets.PROD }}
+    steps:
+      - run: echo b
+`})
+	run2 := e.planOne(e.pushReq("refs/heads/other", sha2))
+	j1 := e.jobs(run1.ID, 0)["check"]
+	j2 := e.jobs(run2.ID, 0)["check"]
+	for _, job := range []*cistore.Job{j1, j2} {
+		job.Spec.SecretRefs = ""
+		e.exec(`UPDATE jobs SET spec=$2, vars_read_at=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	}
+	fresh := New(Deps{DB: e.db, GitHub: e.client, Engine: e.eng, Outbox: e.p.outbox, Hub: e.p.hub, Log: e.p.log, Git: gitread.New()})
+	delay := func() { time.Sleep(1250 * time.Millisecond) }
+	e.gh.SetFault("GET /repos/"+e.repo.FullName()+"/git/trees/"+sha1, fakegithub.Fault{Times: 12, Pause: delay})
+	e.gh.SetFault("GET /repos/"+e.repo.FullName()+"/git/trees/"+sha2, fakegithub.Fault{Times: 12, Pause: delay})
+	for range 3 {
+		ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
+		_ = fresh.RepairOpenSecrets(ctx)
+		cancel()
+	}
+	for _, runID := range []int64{run1.ID, run2.ID} {
+		got := e.jobs(runID, 0)["check"].Spec
+		if workflow.SecretsNeedRepair(got) || got.SecretRefs != workflow.SecretRefsEffective {
+			t.Fatalf("run %d 三轮后仍未修复：refs=%q", runID, got.SecretRefs)
+		}
+	}
+}
+
 func TestCacheSeparatesSecretRefs(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

@@ -192,6 +192,13 @@ func (w *Worker) repairPendingPublish(ctx context.Context) ([]int64, error) {
 			return nil, err
 		}
 		if workflow.SecretsNeedRepair(fresh.Spec) {
+			cancellable, err := w.publishCancelPending(ctx, fresh)
+			if err != nil {
+				return nil, err
+			}
+			if cancellable {
+				continue
+			}
 			skip = append(skip, id)
 			if _, err := w.db.Exec(ctx, `UPDATE jobs SET last_skip_reason=$2 WHERE id=$1 AND state='pending'`, id, "旧任务的 secret 引用尚未重新收集"); err != nil {
 				return nil, err
@@ -230,6 +237,20 @@ func (w *Worker) claimPublishJob(ctx context.Context, skip []int64) (j *cistore.
 				return err
 			}
 			cand := jobs[0]
+			if cand.CancelRequested {
+				cancellable := cand.State == store.JobPending
+				if cand.State == store.JobRunning {
+					started, err := publishCommitStarted(ctx, tx, cand.ID)
+					if err != nil {
+						return err
+					}
+					cancellable = !started
+				}
+				if cancellable {
+					handled = true
+					return w.engine.FinishAttempt(ctx, tx, cand, engine.AttemptResult{Outcome: store.OutcomeCancelled}, runs)
+				}
+			}
 			if w.repairJob != nil && workflow.SecretsNeedRepair(cand.Spec) {
 				skipped = cand.ID
 				if cand.State == store.JobPending {
@@ -282,6 +303,27 @@ func (w *Worker) finishPublishJob(ctx context.Context, jobID int64, res engine.A
 		}
 		return w.engine.FinishAttempt(ctx, tx, j, res, runs)
 	})
+}
+
+func (w *Worker) publishCancelPending(ctx context.Context, job *cistore.Job) (bool, error) {
+	if !job.CancelRequested {
+		return false, nil
+	}
+	if job.State == store.JobPending {
+		return true, nil
+	}
+	if job.State != store.JobRunning {
+		return false, nil
+	}
+	var started bool
+	err := w.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM releases WHERE job_id=$1 AND commit_started_at IS NOT NULL)`, job.ID).Scan(&started)
+	return !started, err
+}
+
+func publishCommitStarted(ctx context.Context, tx pgx.Tx, jobID int64) (bool, error) {
+	var started bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM releases WHERE job_id=$1 AND commit_started_at IS NOT NULL)`, jobID).Scan(&started)
+	return started, err
 }
 
 // ResetClaims 在启动时（启动发布循环之前）清掉上一个进程留下的执行标记，让中断的发布继续执行。

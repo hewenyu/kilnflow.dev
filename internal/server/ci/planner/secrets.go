@@ -44,26 +44,33 @@ func (p *Planner) RepairOpenSecrets(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	ids = rotateIDs(ids, p.secretRepairCursor())
+	ids = p.orderRepairIDs(ids)
 	cache := map[int64]*plannedRun{}
 	var errs []error
+	fullNext := p.hasSlowRepair(ids)
 	for i, id := range ids {
 		if err := ctx.Err(); err != nil {
 			errs = append(errs, err)
 			break
 		}
 		p.setSecretRepairCursor(id)
-		jctx, cancel := splitRepairBudget(ctx, len(ids)-i)
+		jctx, cancel := splitRepairBudget(ctx, len(ids)-i, fullNext)
+		fullNext = false
 		err := p.repairJobSecrets(jctx, id, cache)
 		cancel()
 		if err != nil {
 			errs = append(errs, err)
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(jctx.Err(), context.DeadlineExceeded) {
+				p.markSlowRepair(id)
+			}
 			if p.engine != nil {
 				if derr := p.engine.DetachFollowersOfUnrepaired(ctx, id); derr != nil {
 					errs = append(errs, derr)
 				}
 			}
+			continue
 		}
+		p.clearSlowRepair(id)
 	}
 	return errors.Join(errs...)
 }
@@ -301,9 +308,9 @@ func rotateIDs(ids []int64, after int64) []int64 {
 	return append(append(out, ids[i:]...), ids[:i]...)
 }
 
-func splitRepairBudget(ctx context.Context, remainingJobs int) (context.Context, context.CancelFunc) {
+func splitRepairBudget(ctx context.Context, remainingJobs int, full bool) (context.Context, context.CancelFunc) {
 	deadline, ok := ctx.Deadline()
-	if !ok || remainingJobs <= 1 {
+	if !ok || remainingJobs <= 1 || full {
 		return context.WithCancel(ctx)
 	}
 	remain := time.Until(deadline)
@@ -312,4 +319,48 @@ func splitRepairBudget(ctx context.Context, remainingJobs int) (context.Context,
 		budget = time.Millisecond
 	}
 	return context.WithTimeout(ctx, budget)
+}
+
+func (p *Planner) orderRepairIDs(ids []int64) []int64 {
+	ids = rotateIDs(ids, p.secretRepairCursor())
+	p.repairMu.Lock()
+	defer p.repairMu.Unlock()
+	if len(p.repairSlow) == 0 {
+		return ids
+	}
+	var slow, rest []int64
+	for _, id := range ids {
+		if _, ok := p.repairSlow[id]; ok {
+			slow = append(slow, id)
+			continue
+		}
+		rest = append(rest, id)
+	}
+	return append(slow, rest...)
+}
+
+func (p *Planner) hasSlowRepair(ids []int64) bool {
+	p.repairMu.Lock()
+	defer p.repairMu.Unlock()
+	for _, id := range ids {
+		if _, ok := p.repairSlow[id]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Planner) markSlowRepair(id int64) {
+	p.repairMu.Lock()
+	defer p.repairMu.Unlock()
+	if p.repairSlow == nil {
+		p.repairSlow = map[int64]struct{}{}
+	}
+	p.repairSlow[id] = struct{}{}
+}
+
+func (p *Planner) clearSlowRepair(id int64) {
+	p.repairMu.Lock()
+	defer p.repairMu.Unlock()
+	delete(p.repairSlow, id)
 }

@@ -37,7 +37,7 @@
 
 ## 2. 两阶段多目标发布（原 §13.4、§13.6–13.9、§21.1）
 
-发布 job（`release:`，无 steps）永不缓存，由 Server 唯一 publisher 串行执行（先续做中断项），仅允许 `tag push` 触发且须声明已存在的 `environment`。续做前核对该 job 的生效 secret 名单；暂时无法核对时保持 `running`，不把这次发布标为失败。
+发布 job（`release:`，无 steps）永不缓存，由 Server 唯一 publisher 串行执行（先续做中断项），仅允许 `tag push` 触发且须声明已存在的 `environment`。续做前核对该 job 的生效 secret 名单；暂时无法核对时保持 `running`，不把这次发布标为失败。提交前已请求取消的中断发布结束为 `cancelled`；阶段 B 仍不可取消。
 
 ### 2.1 三阶段流水线（0 准备 → A 暂存 → B 提交）
 
