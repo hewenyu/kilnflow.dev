@@ -22,6 +22,7 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/airunner/v2/airunnerv2connect"
 	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1/runnerv1connect"
+	"github.com/hewenyu/kilnflow.dev/internal/agentcfg"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	"github.com/hewenyu/kilnflow.dev/internal/db"
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
@@ -32,6 +33,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/aidev"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ai/cloudreview"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai/review"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
@@ -124,13 +126,14 @@ type Server struct {
 	// 没有配置 GitHub App 时为 nil。
 	gitCred *gitcred.Registry
 	// ai 是 AI 领域的核心（请求、任务、调度、生命周期，PLAN #30.6），reviews 规划 AI 审计，aiDev 是 AI 开发。
-	ai        *ai.Core
-	reviews   *review.Reviews
-	aiDev     *aidev.Service
-	admin     *admin.Service
-	dashboard *web.Dashboard
-	retention *retention.Collector
-	ops       *opGate
+	ai          *ai.Core
+	reviews     *review.Reviews
+	aiDev       *aidev.Service
+	cloudReview *cloudreview.Service
+	admin       *admin.Service
+	dashboard   *web.Dashboard
+	retention   *retention.Collector
+	ops         *opGate
 }
 
 // New 连接数据库、执行迁移并初始化 Server。
@@ -287,6 +290,22 @@ func (s *Server) init(ctx context.Context) error {
 	s.outboxWorker.Handle(mqevents.KindAutoTag, s.autoTag.HandleOutbox)
 	s.outboxWorker.Handle(outbox.KindPRVerified, s.handlePRVerified)
 
+	var cloudObs ingest.CloudReviewObserver
+	if s.cfg.AICloudReview {
+		s.cloudReview = cloudreview.New(cloudreview.Config{
+			PublicURL:          s.cfg.PublicURL,
+			MasterKey:          s.cfg.MasterKey,
+			AdminToken:         s.cfg.AdminToken,
+			EnableDirectUpload: s.cfg.AICloudDirectUpload,
+			SweepInterval:      s.cfg.SweepInterval,
+		}, cloudreview.Deps{
+			DB:  s.db,
+			CI:  cloudCISnapshot{db: s.db, logs: s.logs, publicURL: s.cfg.PublicURL, forge: forgeFor},
+			Log: s.log,
+		})
+		cloudObs = cloudReviewObserver{svc: s.cloudReview, forge: forgeFor, log: s.log}
+	}
+
 	// 事件接入、保留策略、管理操作、Dashboard
 	s.ingest = ingest.New(ingest.Config{
 		WebhookSecret:     s.cfg.GitHubWebhookSecret,
@@ -296,7 +315,7 @@ func (s *Server) init(ctx context.Context) error {
 		ReconcileRepos:    s.cfg.ReconcileRepos,
 	}, ingest.Deps{
 		DB: s.db, GitHub: s.gh, Planner: s.planner, Reviews: s.reviews, Outbox: s.outbox, Engine: s.engine, Hub: s.hub, Log: s.log,
-		IsSelf: s.isSelf, MergeQueue: s.mergeQueue, AutoTag: s.autoTag, AIDev: aiDevEvents{s.aiDev},
+		IsSelf: s.isSelf, MergeQueue: s.mergeQueue, AutoTag: s.autoTag, AIDev: aiDevEvents{s.aiDev}, CloudReview: cloudObs,
 	})
 	s.retention = retention.New(retention.Config{
 		Retention: s.cfg.Retention, Interval: s.cfg.RetentionInterval, PublishWorkDir: publishDir,
@@ -413,6 +432,157 @@ func (v ciVerifications) Latest(ctx context.Context, repoID int64, sha string, l
 		})
 	}
 	return out, nil
+}
+
+type cloudCISnapshot struct {
+	db        *store.DB
+	logs      *logstore.Store
+	publicURL string
+	forge     func(*store.Repo) forge.Repo
+}
+
+func (c cloudCISnapshot) readRequiredChecks(ctx context.Context, repoID int64) []string {
+	if c.forge == nil {
+		return nil
+	}
+	repo, err := store.GetRepo(ctx, c.db, repoID)
+	if err != nil || repo == nil || repo.DefaultBranch == "" {
+		return nil
+	}
+	data, err := c.forge(repo).ReadFile(ctx, repo.DefaultBranch, mergecfg.Path)
+	if err != nil || data == nil {
+		return nil
+	}
+	cfg, err := mergecfg.Parse(data)
+	if err != nil {
+		return nil
+	}
+	return cfg.Required
+}
+
+func (c cloudCISnapshot) Snapshot(ctx context.Context, repoID int64, pr int, headSHA, baseRef string) (*cloudreview.CISnapshot, error) {
+	snap := &cloudreview.CISnapshot{
+		HeadSHA:    headSHA,
+		CapturedAt: time.Now().UTC(),
+		Checks:     []cloudreview.CICheck{},
+	}
+	if pr > 0 && baseRef != "" {
+		snap.Required = c.readRequiredChecks(ctx, repoID)
+		vs, err := engine.PRVerifications(ctx, c.db, repoID, pr, headSHA, baseRef, true)
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range vs {
+			snap.Checks = append(snap.Checks, cloudreview.CICheck{
+				Name:  v.Source,
+				State: v.State,
+			})
+			if v.State != "succeeded" && v.State != "skipped" {
+				snap.Incomplete = true
+			}
+			for _, j := range v.Jobs {
+				snap.Checks = append(snap.Checks, cloudreview.CICheck{
+					Name:  v.Source + "/" + j.Name,
+					State: j.State,
+				})
+				if j.State != "succeeded" && j.State != "skipped" {
+					snap.Incomplete = true
+				}
+			}
+		}
+		return snap, nil
+	}
+	lv, err := engine.LatestVerification(ctx, c.db, c.logs, c.publicURL, repoID, headSHA, 0)
+	if err != nil {
+		return nil, err
+	}
+	snap.Incomplete = lv.State == engine.VerifyPending
+	snap.Checks = append(snap.Checks, cloudreview.CICheck{
+		Name:  "ci",
+		State: lv.State,
+	})
+	return snap, nil
+}
+
+type cloudReviewObserver struct {
+	svc   *cloudreview.Service
+	forge func(*store.Repo) forge.Repo
+	log   *slog.Logger
+}
+
+func (o cloudReviewObserver) loadConfig(ctx context.Context, repo *store.Repo, pr int, baseSHA string, in *cloudreview.EnqueueInput) bool {
+	if o.forge == nil {
+		return true
+	}
+	fr := o.forge(repo)
+	data, err := fr.ReadFile(ctx, baseSHA, agentcfg.ConfigPath)
+	if err != nil {
+		o.log.Warn("cloudreview shadow read agent config failed", "repo", repo.FullName(), "pr", pr, "err", err)
+		return false
+	}
+	if data == nil {
+		return false
+	}
+	cfg, err := agentcfg.Parse(data)
+	if err != nil {
+		o.log.Warn("cloudreview shadow parse agent config failed", "repo", repo.FullName(), "pr", pr, "err", err)
+		return false
+	}
+	if !cfg.PullRequestTrigger() {
+		return false
+	}
+	in.RepoExecution = cfg.Review.Execution
+	in.TriggerMode = cfg.ReviewTriggerMode()
+	in.FastChecks = cfg.ReviewFastChecks()
+	in.DebounceSeconds = cfg.ReviewDebounceSeconds()
+	in.MaxConcurrency = cfg.Review.MaxConcurrency
+	in.BindTimeoutSeconds = int(cfg.ReviewBindTimeout() / time.Second)
+	in.TimeoutSeconds = int(cfg.ReviewTimeout() / time.Second)
+	in.ResultGraceSeconds = int(cfg.ReviewResultGrace() / time.Second)
+	in.LostRetries = cfg.ReviewLostRetries()
+	in.AllowedRepos = cfg.Requirements.Repositories
+	if instPath := cfg.InstructionsPath(); instPath != "" {
+		if instData, ierr := fr.ReadFile(ctx, baseSHA, instPath); ierr == nil && len(instData) > 0 {
+			if len(instData) > agentcfg.MaxInstructionsSize {
+				instData = instData[:agentcfg.MaxInstructionsSize]
+			}
+			in.Instructions = string(instData)
+		}
+	}
+	return true
+}
+
+func (o cloudReviewObserver) ObservePullRequest(ctx context.Context, repo *store.Repo, pr int, headRef, headSHA, baseRef, baseSHA string, closed bool) {
+	if o.svc == nil || repo == nil || pr == 0 {
+		return
+	}
+	if closed {
+		if err := o.svc.CancelPR(ctx, repo.ID, pr, "pr_closed"); err != nil {
+			o.log.Warn("cloudreview shadow cancel failed", "repo", repo.FullName(), "pr", pr, "err", err)
+		}
+		return
+	}
+	if headSHA == "" || baseSHA == "" {
+		return
+	}
+	in := cloudreview.EnqueueInput{
+		RepoID:        repo.ID,
+		RepoName:      repo.FullName(),
+		Mode:          cloudreview.ModePRDiff,
+		TriggerSource: "webhook_shadow",
+		PRNumber:      pr,
+		HeadRef:       headRef,
+		HeadSHA:       headSHA,
+		BaseRef:       baseRef,
+		BaseSHA:       baseSHA,
+		RulesCommit:   baseSHA,
+	}
+	if !o.loadConfig(ctx, repo, pr, baseSHA, &in) {
+		return
+	}
+	if _, err := o.svc.EnqueueTask(ctx, in); err != nil {
+		o.log.Warn("cloudreview shadow enqueue failed", "repo", repo.FullName(), "pr", pr, "err", err)
+	}
 }
 
 // tagPlanner 用 CI 的规划器实现 autotag.Planner：自动打出的 tag 按 push 事件规划，保留真实的发布发起者和它是否是机器人
@@ -610,6 +780,9 @@ func (s *Server) Handler() http.Handler {
 	route, h = admin.NewHandler(s.admin, s.keys, connect.WithReadMaxBytes(maxRPCMessage))
 	mux.Handle(route, h)
 	mux.HandleFunc("/cas/{digest}", s.handleCAS)
+	if s.cloudReview != nil {
+		s.cloudReview.RegisterRoutes(mux)
+	}
 	s.dashboard.Register(mux)
 	return mux
 }
@@ -652,6 +825,9 @@ func (s *Server) Run(ctx context.Context) error {
 	wg.Go(func() { s.mergeQueue.Run(bgCtx) })
 	wg.Go(func() { s.autoTag.Run(bgCtx) })
 	wg.Go(func() { s.aiDev.Run(bgCtx) })
+	if s.cloudReview != nil {
+		wg.Go(func() { s.cloudReview.Run(bgCtx) })
+	}
 
 	srv := &http.Server{Addr: s.cfg.Listen, Handler: logRequests(s.log, s.Handler()), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
 	return serveHTTP(ctx, srv, shutdownGrace, shutdownTimeout, func() {

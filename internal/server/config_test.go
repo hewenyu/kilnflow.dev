@@ -18,7 +18,7 @@ var configEnvs = []string{
 	envPublicURL, envListen, envDatabaseURL, envDataDir, envGitHubWebhookSecret, envGitHubAPIURL, envGitHubUploadURL,
 	envGitHubClientID, envGitHubClientSecret, envAllowedAccounts, envAdmins, envUsers, envAdminToken, envAdminTokenFile,
 	envGitHubAppID, envGitHubPrivateKey, envGitHubPrivateKeyFile, envMasterKey, envMasterKeyFile, envLeaseTTL, envAILeaseTTL,
-	envReconcileInterval, envReconcileRepos, envRetention,
+	envReconcileInterval, envReconcileRepos, envRetention, envAICloudReview, envAICloudDirectUpload,
 }
 
 // testMasterKey 是 32 字节的主密钥。
@@ -379,4 +379,60 @@ func TestLoadEnvFileInvalidLine(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "bad.env:1") {
 		t.Fatalf("LoadEnvFile() error = %v，期望指出 bad.env:1", err)
 	}
+}
+
+func TestLoadAICloudConfig(t *testing.T) {
+	t.Run("defaults disabled", func(t *testing.T) {
+		setConfigEnv(t, minimalEnv())
+		c, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.AICloudReview || c.AICloudDirectUpload {
+			t.Fatalf("expected both flags false by default, got review=%v upload=%v", c.AICloudReview, c.AICloudDirectUpload)
+		}
+	})
+	t.Run("review only enabled", func(t *testing.T) {
+		env := minimalEnv()
+		env[envAICloudReview] = "true"
+		setConfigEnv(t, env)
+		c, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.AICloudReview || c.AICloudDirectUpload {
+			t.Fatalf("unexpected flags review=%v upload=%v", c.AICloudReview, c.AICloudDirectUpload)
+		}
+	})
+	t.Run("both enabled", func(t *testing.T) {
+		env := minimalEnv()
+		env[envAICloudReview] = "true"
+		env[envAICloudDirectUpload] = "true"
+		setConfigEnv(t, env)
+		c, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.AICloudReview || !c.AICloudDirectUpload {
+			t.Fatalf("expected both flags true, got review=%v upload=%v", c.AICloudReview, c.AICloudDirectUpload)
+		}
+	})
+	t.Run("direct upload without review rejected", func(t *testing.T) {
+		env := minimalEnv()
+		env[envAICloudDirectUpload] = "true"
+		setConfigEnv(t, env)
+		_, err := LoadConfig()
+		if err == nil || !strings.Contains(err.Error(), envAICloudDirectUpload) || !strings.Contains(err.Error(), envAICloudReview) {
+			t.Fatalf("expected cross-flag error, got %v", err)
+		}
+	})
+	t.Run("invalid boolean rejected", func(t *testing.T) {
+		env := minimalEnv()
+		env[envAICloudReview] = "maybe"
+		setConfigEnv(t, env)
+		_, err := LoadConfig()
+		if err == nil || !strings.Contains(err.Error(), envAICloudReview) {
+			t.Fatalf("expected env name in error, got %v", err)
+		}
+	})
 }

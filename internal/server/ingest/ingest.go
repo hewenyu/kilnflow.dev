@@ -75,6 +75,12 @@ type Deps struct {
 	AutoTag AutoTag
 	// AIDev 处理 AI 开发的 Issue 和 PR 事件（PLAN #26.11）；为 nil 时不处理。
 	AIDev AIDev
+	// CloudReview 接收 PR 事件的只读影子通知（Milestone A 演练，默认 nil）；失败不阻断现有规划。
+	CloudReview CloudReviewObserver
+}
+
+type CloudReviewObserver interface {
+	ObservePullRequest(ctx context.Context, repo *store.Repo, pr int, headRef, headSHA, baseRef, baseSHA string, closed bool)
 }
 
 // AIDev 是 ingest 用到的 AI 开发操作（*aidev.Service，经 server 适配）。
@@ -116,19 +122,20 @@ type MergeQueue interface {
 
 // Ingester 接收 webhook、处理事件，执行显式的刷新仓库和补对账，以及（开启时）周期对账。
 type Ingester struct {
-	cfg     Config
-	db      *store.DB
-	gh      *gh.Client
-	planner *planner.Planner
-	reviews *review.Reviews
-	outbox  *outbox.Writer
-	engine  *engine.Engine
-	hub     *notify.Hub
-	log     *slog.Logger
-	isSelf  func(login string) bool
-	queue   MergeQueue
-	autoTag AutoTag
-	aiDev   AIDev
+	cfg         Config
+	db          *store.DB
+	gh          *gh.Client
+	planner     *planner.Planner
+	reviews     *review.Reviews
+	outbox      *outbox.Writer
+	engine      *engine.Engine
+	hub         *notify.Hub
+	log         *slog.Logger
+	isSelf      func(login string) bool
+	queue       MergeQueue
+	autoTag     AutoTag
+	aiDev       AIDev
+	cloudReview CloudReviewObserver
 	// pushChainLimit 是规划 push 时最多向前追溯的过时事件数（maxPushChain，测试中调小）。
 	pushChainLimit int
 	// stateTimeout 是记录事件结果的时限；测试中可调小，验证慢处理返回后仍能落盘。
@@ -138,7 +145,7 @@ type Ingester struct {
 // New 返回 Ingester。
 func New(cfg Config, d Deps) *Ingester {
 	return &Ingester{
-		cfg: cfg, db: d.DB, gh: d.GitHub, planner: d.Planner, reviews: d.Reviews, outbox: d.Outbox, engine: d.Engine, hub: d.Hub, log: d.Log, isSelf: d.IsSelf, queue: d.MergeQueue, autoTag: d.AutoTag, aiDev: d.AIDev,
+		cfg: cfg, db: d.DB, gh: d.GitHub, planner: d.Planner, reviews: d.Reviews, outbox: d.Outbox, engine: d.Engine, hub: d.Hub, log: d.Log, isSelf: d.IsSelf, queue: d.MergeQueue, autoTag: d.AutoTag, aiDev: d.AIDev, cloudReview: d.CloudReview,
 		pushChainLimit: maxPushChain,
 		stateTimeout:   eventStateTimeout,
 	}

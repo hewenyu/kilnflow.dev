@@ -77,3 +77,17 @@
   * **CI / 审计返修**：非 infra CI 失败或审计 `issues_found` 触发，上限 `max_fix_rounds`（本轮按 `fix_rounds - round_base - round_conflicts` 计）；交付须逐条给出 finding 处置（`fixed`/`rejected`/`duplicate`/`unable`），全部拒采纳无新提交时转 `blocked` 交人裁决；
   * **合并冲突返修（C23，I15–I18）**：合并队列交回确认冲突后单开冲突返修（独立计 `round_conflicts`，上限同 `max_fix_rounds`），合并最新目标分支（不 rebase），正式分支只快进，新 head 重走 CI 与独立审计。
 * **核心数据库不变量**：`I1` 一 Issue 至多一活跃工作项；`I3` 一次执行至多领取一次；`I4` epoch 校验；`I5` 正式分支只快进；`I6` 一工作项一轮至多一 PR；`I7` 仅 `full` 关闭 Issue；`I8` 审计与开发 Agent 独立；`I9` 交付由 git 与 GitHub 实核；`I10–I13` 设计/实现轮次隔离；`I14–I18` 同仓串行与冲突交回原子性。
+
+---
+
+## 5. Dot / Codex Cloud MCP 审计演练（可选）
+
+`internal/server/ai/cloudreview` 与通用协议库 `internal/mcp` 提供默认关闭的 MCP 审计演练端点（`KILN_AI_CLOUD_REVIEW=true` 启用），与生产 Orca 审计、PR Review、Check Run 及合并队列完全隔离：
+
+* **独立存储**：使用 `ai_mcp_principals`、`ai_mcp_oauth_clients`、`ai_mcp_oauth_codes`、`ai_mcp_tokens`、`ai_mcp_verified_callbacks`、`ai_mcp_subscriptions`、`ai_mcp_deliveries`、`ai_cloud_tasks`、`ai_cloud_attempts`、`ai_cloud_acquire_refs`、`ai_cloud_uploads`；仅只读查询 `dev_work_items.dev_agents` 做独立性核查，不写 `ai_requests` / `ai_reviews` 或 `outbox`。
+* **认证与发现**：`/mcp` 支持主体令牌与 OAuth 2.1（PKCE `S256`、`refresh_token` 轮换），提供 RFC 9728 / 8414 元数据端点；主体按 `allowed_repos` 和预授权 `environments` 隔离。
+* **事件与工具**：暴露版本化手册资源 `kiln://mcp/review-handbook/v1`、两个 Standard Webhooks 签名事件（`review.ready`、`review.cancelled`，含 challenge 验证、防 SSRF 拨号、密钥轮换双签名、未发 `review.ready` 合并投递与 `410`/`413` 死信停发）和四个工具：`acquire_review`（`acquire_ref` 幂等对账）、`sync_review_session`（会话绑定、策略核验、进度更新与终态归档握手）、`submit_review`（三选一提交与 `result_ack` 幂等重放）、`get_review_status`（只读对账）。
+* **调度与策略**：`.kiln/agent/config.yml` 支持可选 `review.scheduling`（`after_fast_ci`、`after_full_ci`、`parallel`、`fast_checks`、`debounce_seconds` 默认 `45`）和 `review.execution`（`model`、`reasoning_effort`、`service_tier`、`execution_mode`、`model_verification` 为 `warn` 或 `enforce`）。`declared_selection` 与请求不符或采集错误在两种模式下均阻塞；仅平台未暴露字段在 `warn` 下放行并记录 `unverified_fields`。
+* **三段式租约**：`bind_timeout` 默认 `5m`（超时隔离、标 `quota_leak_warned`，按 `lost_retries` 默认 `2` 有限重排）；执行时限默认 `60m`（进度更新不续期）；`result_grace` 默认 `10m`（仅接收 `completed_at <= execution_deadline`）。
+* **报告与可选直传**：主路径接收 UTF-8 不超过 16 KiB 的紧凑 JSON（`commands_run.note` 最多 20 行）；可选只写 `PUT /mcp/uploads/{slot}?token=...` 由 `KILN_AI_CLOUD_DIRECT_UPLOAD=true` 控制（默认关闭），仅凭回执提交且持久化前脱敏本机路径、`Bearer`、`whsec_` 与直传令牌。`GET /mcp/admin/tasks/{id}` 返回阶段延迟指标。
+
