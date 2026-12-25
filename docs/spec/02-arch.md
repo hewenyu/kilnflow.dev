@@ -135,7 +135,7 @@
   * `ref` 策略：完整 ref glob（如 `refs/tags/v*`、`refs/pull/*`），规划时校验，不符直接失败、永不调度；
   * `publish-to`：允许跨仓库发布的目标仓库白名单；
   * **无审批人、无等待门禁（C8）**。
-* **版本化与缓存**：修改均写 `config_versions` 与 `audit_log`；变量值进入 action key，secret 不进 action key（轮换不触发重建）。
+* **版本化与缓存**：修改均写 `config_versions` 与 `audit_log`；变量值进入 action key，secret 的值不进 action key（轮换不触发重建），生效引用的名称计入。
 
 ### 5.4 Dashboard 访问控制
 

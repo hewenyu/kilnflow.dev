@@ -121,9 +121,22 @@ func (p *Planner) repairJobSecrets(ctx context.Context, jobID int64, cache map[i
 
 func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool) error {
 	return p.db.Tx(ctx, func(tx pgx.Tx) error {
-		locked, err := cistore.GetJob(ctx, tx, job.ID, true)
+		if err := cistore.LockRuns(ctx, tx, []int64{run.ID}); err != nil {
+			return err
+		}
+		jobs, err := cistore.RerunJobs(ctx, tx, run.ID, run.CurrentRerun, true)
 		if err != nil {
 			return err
+		}
+		var locked *cistore.Job
+		for _, j := range jobs {
+			if j.ID == job.ID {
+				locked = j
+				break
+			}
+		}
+		if locked == nil {
+			return fmt.Errorf("run %d 中没有 job %d", run.ID, job.ID)
 		}
 		if !workflow.SecretsNeedRepair(locked.Spec) {
 			return nil
@@ -131,8 +144,13 @@ func (p *Planner) writeRepairedSecrets(ctx context.Context, run *cistore.Run, jo
 		if err := p.refuseChangedVars(ctx, tx, run, locked, used, all); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
-		return err
+		if _, err = tx.Exec(ctx, `UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec)); err != nil {
+			return err
+		}
+		if p.engine == nil {
+			return nil
+		}
+		return p.engine.RefreshOpenActionKeys(ctx, tx, run.ID)
 	})
 }
 
@@ -148,14 +166,18 @@ func (p *Planner) refuseChangedVars(ctx context.Context, q store.Querier, run *c
 }
 
 func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *cistore.Run, job *cistore.Job, used map[string]struct{}, all bool) (bool, error) {
-	if !all && len(used) == 0 {
+	if !all && len(used) == 0 && job.Spec.Environment == "" {
 		return false, nil
 	}
 	repo, err := store.GetRepo(ctx, q, run.RepoID)
 	if err != nil {
 		return false, err
 	}
-	rows, err := q.Query(ctx, `SELECT change FROM config_versions WHERE owner_id=$1 AND changed_at > $2`, repo.OwnerID, job.CreatedAt)
+	var since time.Time
+	if err := q.QueryRow(ctx, `SELECT coalesce(vars_read_at, created_at) FROM jobs WHERE id=$1`, job.ID).Scan(&since); err != nil {
+		return false, err
+	}
+	rows, err := q.Query(ctx, `SELECT change FROM config_versions WHERE owner_id=$1 AND changed_at >= $2`, repo.OwnerID, since)
 	if err != nil {
 		return false, err
 	}
@@ -173,20 +195,45 @@ func (p *Planner) varsChangedSince(ctx context.Context, q store.Querier, run *ci
 		if err := json.Unmarshal(raw, &change); err != nil {
 			return false, err
 		}
-		if change.Op != "variable.set" && change.Op != "variable.delete" {
-			continue
-		}
-		if !varScopeAffects(repo, job.Spec.Environment, change.Scope) {
-			continue
-		}
-		if all || change.Name == "" {
-			return true, nil
-		}
-		if _, ok := used[change.Name]; ok {
+		if configChangeAffectsJob(repo, job.Spec.Environment, used, all, change.Op, change.Scope, change.Name) {
 			return true, nil
 		}
 	}
 	return false, rows.Err()
+}
+
+func configChangeAffectsJob(repo *store.Repo, environment string, used map[string]struct{}, all bool, op, scope, name string) bool {
+	switch op {
+	case "variable.set", "variable.delete":
+		if !varScopeAffects(repo, environment, scope) {
+			return false
+		}
+		if all || name == "" {
+			return true
+		}
+		_, ok := used[name]
+		return ok
+	case "environment.upsert":
+		return environmentUpsertAffects(repo, environment, scope, name)
+	case "environment.delete":
+		return environmentDeleteAffects(repo, environment, scope)
+	default:
+		return false
+	}
+}
+
+func environmentUpsertAffects(repo *store.Repo, environment, scope, name string) bool {
+	if environment == "" || !strings.EqualFold(name, environment) {
+		return false
+	}
+	return strings.EqualFold(scope, repo.Owner) || strings.EqualFold(scope, repo.FullName())
+}
+
+func environmentDeleteAffects(repo *store.Repo, environment, scope string) bool {
+	if environment == "" {
+		return false
+	}
+	return strings.EqualFold(scope, repo.Owner+"/"+environment) || strings.EqualFold(scope, repo.FullName()+"/"+environment)
 }
 
 func varScopeAffects(repo *store.Repo, environment, scope string) bool {

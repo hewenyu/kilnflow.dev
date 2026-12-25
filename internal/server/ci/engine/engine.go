@@ -386,6 +386,7 @@ func (e *Engine) computeActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 		Outputs:      map[string]string{},
 		Executor:     executorKeyPart(&sp),
 		Services:     servicesKeyPart(sp.Services),
+		Secrets:      workflow.ReferencedSecrets(sp),
 	}
 	for _, r := range sp.RuntimeRefs {
 		in.Runtimes = append(in.Runtimes, [2]string{r.Name, r.Digest})
@@ -420,6 +421,59 @@ func (e *Engine) computeActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 		in.FetchTo = append(in.FetchTo, f.To)
 	}
 	return actionkey.Compute(in)
+}
+
+// RefreshOpenActionKeys 按当前 Spec 重算尚未结束的 job 的 action key。
+// 生效 secret 名单变化后，旧 key 不能再用来跟随或命中缓存。
+func (e *Engine) RefreshOpenActionKeys(ctx context.Context, tx pgx.Tx, runID int64) error {
+	if err := cistore.LockRuns(ctx, tx, []int64{runID}); err != nil {
+		return err
+	}
+	run, err := cistore.GetRun(ctx, tx, runID, true)
+	if err != nil {
+		return err
+	}
+	if run.State != store.RunActive {
+		return nil
+	}
+	jobs, err := cistore.RerunJobs(ctx, tx, run.ID, run.CurrentRerun, true)
+	if err != nil {
+		return err
+	}
+	byID := map[int64]*cistore.Job{}
+	for _, j := range jobs {
+		byID[j.ID] = j
+	}
+	for _, j := range jobs {
+		if j.Kind != workflow.JobKindNormal || j.State.Terminal() || j.ActionKey == nil {
+			continue
+		}
+		key, parts, err := e.computeActionKey(ctx, tx, run, j, jobs)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET action_key=$2, key_parts=$3 WHERE id=$1`, j.ID, key, store.MustJSON(parts)); err != nil {
+			return err
+		}
+		j.ActionKey = &key
+	}
+	if err := cistore.LockActionKeyMerge(ctx, tx); err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		if j.Follows == nil {
+			continue
+		}
+		leader := byID[*j.Follows]
+		if leader != nil && leader.ActionKey != nil && j.ActionKey != nil && *leader.ActionKey == *j.ActionKey {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET follows_job_id=NULL WHERE id=$1`, j.ID); err != nil {
+			return err
+		}
+		j.Follows = nil
+	}
+	return e.AdvanceRun(ctx, tx, runID)
 }
 
 // executorKeyPart 是 action key 中描述 executor 的部分。

@@ -112,7 +112,7 @@ jobs:
 | `uses:` | `checkout` → `inputs`；`setup-*` → `runtimes`；`cache` → 不需要（依赖用 deps job）；`upload-artifact` / `download-artifact` → `outputs` / `fetch`；导入签名证书 → `signing`；其他不支持 |
 | `environment:` | 在 Kiln 中配置，不存在则规划报错。名称可用表达式（`github`、`inputs`、`matrix`、账号级和仓库级 `vars`），求出后再按它合并 job 的 `vars`；矩阵先于此展开，名称含表达式时矩阵里的 `vars` 只有账号级、仓库级 |
 | `vars.X` | Kiln 中配置，计入 action key；未定义为空串 |
-| `secrets.X` | Kiln 中配置，不计入 action key（以名称占位）。**只能用在** `env`（workflow / job / step）、`signing`、`release.images[].username/password`、`release.uploads[].token`；其中 password、token 和 `signing` 的 `p12`、密码、`key` **必须**引用 secret。`release.npm` 不写 token。`vars` 的值不算新的 secret 引用；同一 job 已因真实引用下发同名 secret 时，Runner 仍替换各处相同的占位符 |
+| `secrets.X` | Kiln 中配置，secret 的值不计入 action key（以名称占位），生效引用的名称计入。**只能用在** `env`（workflow / job / step）、`signing`、`release.images[].username/password`、`release.uploads[].token`；其中 password、token 和 `signing` 的 `p12`、密码、`key` **必须**引用 secret。`release.npm` 不写 token。`vars` 的值不算新的 secret 引用；同一 job 已因真实引用下发同名 secret 时，Runner 仍替换各处相同的占位符 |
 | `permissions:`、`GITHUB_TOKEN`、`run-name` | 不提供（job 不访问 GitHub，发布由 Server 做） |
 
 ## 6. Kiln 特有的字段
@@ -231,7 +231,7 @@ Runner 在执行 step 前建立 job 专用的临时 keychain 并导入下列内�
 | `vars` | 规划时读取，优先级 environment → 仓库 → 账号 | 是 |
 | `kiln` | `workspace`（工作区路径，执行时替换）；`commit_time`（`github.sha` 的 committer 时间，Unix 秒）。不能用在 `if`、job 的 `name`、`environment` | `workspace` 以占位符、`commit_time` 以值进入 |
 | `platform` | `os`、`arch`，只能用在 `image` job 的 `files[].select` | 是 |
-| `secrets` | secret 名称，只能出现在 #5 规定的位置 | 否；Runner 运行时或 Server 发布时注入 |
+| `secrets` | secret 名称，只能出现在 #5 规定的位置 | 生效引用的名称计入；值不计入。Runner 运行时或 Server 发布时注入 |
 
 引用不支持的上下文或字段报错。**表达式**是 Actions 的子集，求值规则同 Actions（字符串比较不区分大小写，`contains` / `startsWith` / `endsWith` 遇到对象返回 false，`join` 的参数不是数组时基本类型返回它自己的字符串形式、对象返回空字符串，`toJSON` 不转义 `<>&`，单个表达式最长 21000 字节，嵌套（括号、`!`、下标、函数参数）最多 100 层）：字面量（单引号字符串、数字、`true`、`false`、`null`）、`a.b`、`a['b']`、比较与逻辑运算符、括号；函数 `contains`、`startsWith`、`endsWith`、`format`、`join`、`toJSON`、`fromJSON`。表达式结果（`format`、`join`、`toJSON` 的构造结果和插值后的字符串）上限为 **1 MiB**（1048576 字节），嵌套调用也无法放大超过它，超过时规划报错。不支持 `hashFiles` 和状态函数（`success()`、`failure()`、`always()`、`cancelled()`）。
 

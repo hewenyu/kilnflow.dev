@@ -113,7 +113,7 @@ func TestComputeDoesNotMutateInput(t *testing.T) {
 	if k1 != k2 {
 		t.Fatalf("runtime 顺序不同导致 action key 不同：%s != %s", k1, k2)
 	}
-	if len(parts) != 14 || parts["runtimes"] == "" {
+	if len(parts) != 15 || parts["runtimes"] == "" || parts["secrets"] == "" {
 		t.Fatalf("parts = %v", parts)
 	}
 }
@@ -128,6 +128,7 @@ func TestComputeNilEqualsEmpty(t *testing.T) {
 	k2, _, err := Compute(Input{
 		Salt: "s", Runtimes: [][2]string{}, Env: map[string]string{}, Steps: []map[string]any{},
 		Outputs: map[string]string{}, Upstream: [][2]string{}, FetchTo: []string{}, Services: []any{}, Repositories: []string{},
+		Secrets: []string{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +139,36 @@ func TestComputeNilEqualsEmpty(t *testing.T) {
 	// 固定值：算法或注入字段变化时必须同时递增 Version
 	if want := goldenEmptyKey; k1 != want {
 		t.Fatalf("action key = %s，期望 %s（修改算法时请递增 Version）", k1, want)
+	}
+}
+
+func TestComputeSecretsOrderIndependent(t *testing.T) {
+	t.Parallel()
+	secrets := []string{"B", "A"}
+	orig := slices.Clone(secrets)
+	in := Input{Salt: "s", Secrets: secrets}
+	k1, _, err := Compute(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(secrets, orig) {
+		t.Fatalf("Compute 修改了调用方的 Secrets：%v", secrets)
+	}
+	in.Secrets = []string{"A", "B"}
+	k2, _, err := Compute(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k1 != k2 {
+		t.Fatalf("secret 名称顺序不同导致 action key 不同：%s != %s", k1, k2)
+	}
+	in.Secrets = []string{"A"}
+	k3, _, err := Compute(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k1 == k3 {
+		t.Fatal("生效 secret 名称不同时 action key 应不同")
 	}
 }
 
@@ -154,7 +185,7 @@ func TestInputDigestOrderIndependent(t *testing.T) {
 }
 
 // goldenEmptyKey 是 Compute(Input{Salt: "s"}) 的结果（与重构前的实现一致）。
-const goldenEmptyKey = "369e826af6a742faa7a260ef932bea56d5e5d4d1fb4837e3539ba6d7ce23a6c4"
+const goldenEmptyKey = "d3b0aaf938d0b03c47e24227a63e3faa486da0033156a276d441f00c58c8d6ef"
 
 func TestInputDigestContent(t *testing.T) {
 	t.Parallel()

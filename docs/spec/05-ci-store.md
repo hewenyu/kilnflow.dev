@@ -58,7 +58,7 @@
 
 ### 2.1 计算公式
 
-`action_key = sha256(JCS(payload))`，包含字段： `v`（当前 1）、`salt`（`repo.cache_salt`，`kiln cache bump` 重置）、`platform`、`executor`（oci 镜像 / buildkit 镜像 / host profile 名 / signing 占位）、`inputs`（`input_digest`）、`runtimes`（排序）、`env`（合并插值后，secret 以占位符）、`steps`（已去 `if: false`）、`outputs`、`upstream`（`job_key.output` + 上游 manifest digest）、`fetch_to`、`services`（排序）、`network`、`repositories`。
+`action_key = sha256(JCS(payload))`，包含字段： `v`（当前 2）、`salt`（`repo.cache_salt`，`kiln cache bump` 重置）、`platform`、`executor`（oci 镜像 / buildkit 镜像 / host profile 名 / signing 占位）、`inputs`（`input_digest`）、`runtimes`（排序）、`env`（合并插值后，secret 以占位符）、`steps`（已去 `if: false`）、`outputs`、`upstream`（`job_key.output` + 上游 manifest digest）、`fetch_to`、`services`（排序）、`network`、`repositories`、`secrets`（排序后的生效引用名称）。
 
 * **明确不计入**：secret 实际值、environment 名称、Runner 身份、时间、未声明文件、`toolcache`、`resources`、`timeout-minutes`、`pool`、`reproducible`、`cache`、名称、`extra_path`、代理、本机 runtime 下载源。
 * **共享与写入**：分支/PR/tag 及当前内容相同的仓库共用缓存；仅 Server 在 `Complete` 校验 epoch 后写入；命中顺延 `last_hit_at`；各段哈希保存在 `jobs.key_parts`。

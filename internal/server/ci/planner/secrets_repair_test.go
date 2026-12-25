@@ -343,3 +343,221 @@ jobs:
 		t.Fatal("慢任务在本轮被标成已修复")
 	}
 }
+
+func TestCacheSeparatesSecretRefs(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'EXAMPLE', $2)`, e.repo.ID, "${{ secrets.PROD }}")
+	sha := e.commit(map[string]string{wf("cache.yml"): `on: push
+env:
+  TOKEN: ${{ secrets.PROD }}
+jobs:
+  real:
+    runs-on: linux/arm64
+    steps:
+      - run: test "$TOKEN" = configured
+  literal:
+    runs-on: linux/arm64
+    env:
+      TOKEN: ${{ vars.EXAMPLE }}
+    steps:
+      - run: test "$TOKEN" = configured
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	jobs := e.jobs(run.ID, 0)
+	secretJob, literal := jobs["real"], jobs["literal"]
+	if !slices.Equal(secretJob.Spec.Secrets, []string{"PROD"}) || len(literal.Spec.Secrets) != 0 {
+		t.Fatalf("引用名单 = %v / %v", secretJob.Spec.Secrets, literal.Spec.Secrets)
+	}
+	if secretJob.ActionKey == nil || literal.ActionKey == nil || *secretJob.ActionKey == *literal.ActionKey {
+		t.Fatalf("引用名单不同但 action key 相同：%v / %v", deref(secretJob.ActionKey), deref(literal.ActionKey))
+	}
+	if secretJob.Follows != nil || literal.Follows != nil {
+		t.Fatalf("引用名单不同的 job 发生了跟随：real=%v literal=%v", secretJob.Follows, literal.Follows)
+	}
+}
+
+func TestRepairLegacyCacheRekeysFollow(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'EXAMPLE', $2)`, e.repo.ID, "${{ secrets.PROD }}")
+	sha := e.commit(map[string]string{wf("cache.yml"): `on: push
+env:
+  TOKEN: ${{ secrets.PROD }}
+jobs:
+  real:
+    runs-on: linux/arm64
+    steps:
+      - run: test "$TOKEN" = configured
+  literal:
+    runs-on: linux/arm64
+    env:
+      TOKEN: ${{ vars.EXAMPLE }}
+    steps:
+      - run: test "$TOKEN" = configured
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	jobs := e.jobs(run.ID, 0)
+	secretJob, literal := jobs["real"], jobs["literal"]
+	for _, job := range []*cistore.Job{secretJob, literal} {
+		job.Spec.Secrets = []string{"PROD"}
+		job.Spec.SecretRefs = ""
+		e.exec(`UPDATE jobs SET spec=$2, action_key=$3, state='pending', follows_job_id=NULL WHERE id=$1`, job.ID, store.MustJSON(job.Spec), *secretJob.ActionKey)
+	}
+	e.exec(`UPDATE jobs SET state='waiting', follows_job_id=$2 WHERE id=$1`, literal.ID, secretJob.ID)
+	if err := e.p.RepairOpenSecrets(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)
+	secretJob, literal = got["real"], got["literal"]
+	if !slices.Equal(secretJob.Spec.Secrets, []string{"PROD"}) || len(literal.Spec.Secrets) != 0 {
+		t.Fatalf("修复后名单 = %v / %v", secretJob.Spec.Secrets, literal.Spec.Secrets)
+	}
+	if secretJob.ActionKey == nil || literal.ActionKey == nil || *secretJob.ActionKey == *literal.ActionKey {
+		t.Fatalf("修复后 action key 仍相同：%v / %v", deref(secretJob.ActionKey), deref(literal.ActionKey))
+	}
+	if literal.Follows != nil {
+		t.Fatalf("修复后仍跟随：%v", literal.Follows)
+	}
+}
+
+func TestRepairRefusesShadowedEnvironment(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.addEnvironment("prod", envOpts{})
+	var envID int64
+	if err := e.db.QueryRow(e.ctx, `SELECT id FROM environments WHERE owner_id=$1 AND repo_id IS NULL AND name='prod'`, e.repo.OwnerID).Scan(&envID); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('environment', $1, 'ENABLE', 'yes')`, envID)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('environment', $1, 'EXAMPLE', $2)`, envID, "${{ secrets.PROD }}")
+	sha := e.commit(map[string]string{wf("shadow.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    environment: prod
+    steps:
+      - if: vars.ENABLE == 'yes'
+        run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+      - if: vars.ENABLE != 'yes'
+        run: echo hi
+        env:
+          TOKEN: ${{ vars.EXAMPLE }}
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	if !slices.Equal(job.Spec.Secrets, []string{"PROD"}) || job.Spec.Steps[0].Env["TOKEN"] != "${{ secrets.PROD }}" {
+		t.Fatalf("规划结果 secrets=%v steps=%+v", job.Spec.Secrets, job.Spec.Steps)
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.addEnvironment("prod", envOpts{repoLevel: true})
+	var repoEnvID int64
+	if err := e.db.QueryRow(e.ctx, `SELECT id FROM environments WHERE owner_id=$1 AND repo_id=$2 AND name='prod'`, e.repo.OwnerID, e.repo.ID).Scan(&repoEnvID); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('environment', $1, 'ENABLE', 'no')`, repoEnvID)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('environment', $1, 'EXAMPLE', $2)`, repoEnvID, "${{ secrets.PROD }}")
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "environment.upsert", "scope": e.repo.FullName(), "name": "prod",
+	}))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("同名仓库环境覆盖后仍写回了名单")
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != "" || !workflow.SecretsNeedRepair(got) {
+		t.Fatalf("环境切换后名单被改写：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairRefusesVarChangeBeforeInsert(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'ENABLE', 'yes')`, e.repo.ID)
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'EXAMPLE', $2)`, e.repo.ID, "${{ secrets.PROD }}")
+	sha := e.commit(map[string]string{wf("branch.yml"): `on: push
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    steps:
+      - if: vars.ENABLE == 'yes'
+        run: echo hi
+        env:
+          TOKEN: ${{ secrets.PROD }}
+      - if: vars.ENABLE != 'yes'
+        run: echo hi
+        env:
+          TOKEN: ${{ vars.EXAMPLE }}
+`})
+	first := e.planOne(e.pushReq("refs/heads/main", sha))
+	saved := e.jobs(first.ID, 0)["check"]
+	if !slices.Equal(saved.Spec.Secrets, []string{"PROD"}) {
+		t.Fatalf("首次规划名单 = %v", saved.Spec.Secrets)
+	}
+	pr, err := e.p.replan(e.ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE variables SET value='no' WHERE scope_kind='repo' AND scope_id=$1 AND name='ENABLE'`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "ENABLE", "value": "no",
+	}))
+	req := e.pushReq("refs/heads/other", sha)
+	id, err := e.p.createRun(e.ctx, req, "audit-before-insert", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := e.jobs(id, 0)["check"]
+	if job.Spec.Steps[0].Env["TOKEN"] != "${{ secrets.PROD }}" || !slices.Equal(job.Spec.Secrets, []string{"PROD"}) {
+		t.Fatalf("入库的仍是旧展开：steps=%+v secrets=%v", job.Spec.Steps, job.Spec.Secrets)
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	if err := e.p.RepairJobSecrets(e.ctx, job.ID); err == nil {
+		t.Fatal("规划后、入库前的变量变更没有阻止写回")
+	}
+	got := e.jobs(id, 0)["check"].Spec
+	if !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != "" {
+		t.Fatalf("入库前变量变更后名单被改写：secrets=%v refs=%q", got.Secrets, got.SecretRefs)
+	}
+}
+
+func TestRepairIgnoresOverriddenWorkflowVar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sha := e.commit(map[string]string{wf("override.yml"): `on: push
+env:
+  LABEL: ${{ vars.UNUSED }}
+jobs:
+  check:
+    runs-on: linux/arm64
+    cache: false
+    env:
+      LABEL: fixed
+      TOKEN: ${{ secrets.PROD }}
+    steps:
+      - run: echo hi
+`})
+	run := e.planOne(e.pushReq("refs/heads/main", sha))
+	job := e.jobs(run.ID, 0)["check"]
+	if job.Spec.Env["LABEL"] != "fixed" || !slices.Equal(job.Spec.Secrets, []string{"PROD"}) {
+		t.Fatalf("规划结果 env=%v secrets=%v", job.Spec.Env, job.Spec.Secrets)
+	}
+	job.Spec.SecretRefs = ""
+	e.exec(`UPDATE jobs SET spec=$2 WHERE id=$1`, job.ID, store.MustJSON(job.Spec))
+	e.exec(`INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('repo', $1, 'UNUSED', 'x')`, e.repo.ID)
+	e.exec(`INSERT INTO config_versions (owner_id, change, changed_by) VALUES ($1, $2, 'admin')`, e.repo.OwnerID, store.MustJSON(map[string]any{
+		"op": "variable.set", "scope": e.repo.FullName(), "name": "UNUSED", "value": "x",
+	}))
+	if err := e.p.RepairOpenSecrets(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := e.jobs(run.ID, 0)["check"].Spec
+	if got.Env["LABEL"] != "fixed" || !slices.Equal(got.Secrets, []string{"PROD"}) || got.SecretRefs != workflow.SecretRefsEffective {
+		t.Fatalf("覆盖字段里的变量挡住了修复：env=%v secrets=%v refs=%q", got.Env, got.Secrets, got.SecretRefs)
+	}
+}

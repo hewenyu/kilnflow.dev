@@ -17,7 +17,14 @@ func varsUsedByJob(pr *plannedRun, jobID string) (map[string]struct{}, bool) {
 		return nil, true
 	}
 	c := varCollector{names: map[string]struct{}{}}
-	c.ordered(w.Env)
+	overridden := map[string]struct{}{}
+	j.Env.Each(func(k, _ string) { overridden[k] = struct{}{} })
+	w.Env.Each(func(k, v string) {
+		if _, ok := overridden[k]; ok {
+			return
+		}
+		c.add(v)
+	})
 	c.add(w.Defaults.Shell, w.Defaults.WorkingDirectory)
 	if w.Concurrency != nil {
 		c.add(w.Concurrency.Group)

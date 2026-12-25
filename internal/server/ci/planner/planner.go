@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -200,6 +201,7 @@ type plannedRun struct {
 	InputDigests map[string]string // job_key → 输入摘要
 	Jobs         []*workflow.PlannedJob
 	CommitTime   int64
+	VarsReadAt   time.Time
 }
 
 // changedFileList 是一次变更文件查询的结果。
@@ -494,14 +496,18 @@ func (p *Planner) insertJobs(ctx context.Context, tx pgx.Tx, runID int64, rerun 
 			matrix = store.MustJSON(j.Matrix)
 		}
 		var id int64
+		var varsRead any
+		if !pr.VarsReadAt.IsZero() {
+			varsRead = pr.VarsReadAt
+		}
 		err := tx.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, rerun, job_key, job_name, display_name, matrix, spec, platform, executor_kind,
 			input_digest, environment, state, reason, priority, effects, force_execute, reused_from_job_id, result_manifest, cached_from_job_id,
-			action_key, keep_on_failure, finished_at)
+			action_key, keep_on_failure, finished_at, vars_read_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,nullif($14,''),$15,$16,$17,$18,$19,$20,$21,$22,
-			CASE WHEN $23 THEN now() END) RETURNING id`,
+			CASE WHEN $23 THEN now() END, $24) RETURNING id`,
 			j.Kind, runID, rerun, j.Key, j.JobID, j.DisplayName, matrix, store.MustJSON(j.Spec), j.Spec.Platform, j.Spec.Executor,
 			inputDigest, env, state, reason, priority, j.Spec.Effects, force, reusedFrom, resultManifest, cachedFrom,
-			actionKey, opt != nil && opt.keepOnFailure, state.Terminal()).Scan(&id)
+			actionKey, opt != nil && opt.keepOnFailure, state.Terminal(), varsRead).Scan(&id)
 		if err != nil {
 			return fmt.Errorf("插入 job %s：%w", j.Key, err)
 		}

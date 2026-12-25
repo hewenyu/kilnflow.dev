@@ -58,7 +58,7 @@
 | `inputs` | `workflow_dispatch` 输入，其他事件为空串 | 是               |
 | `vars` | 规划时按 `environment > 仓库 > 账号` 合并读取；`environment` 名称本身含表达式时，矩阵先展开且此时只含账号/仓库级 `vars` | 是               |
 | `kiln` | `workspace`（规划期不展开，保持占位符至 Runner 替换）、`commit_time`（commit committer Unix 秒）；不可用于 `if`/`name`/`environment` | `workspace` 占位符、`commit_time` 值 |
-| `secrets` | 仅允许用于 `env`、`signing`、`release.images[].username/password`、`release.uploads[].token`（其中密码/token/证书密钥必须引用 secret；`release.npm` 禁止写凭据）。必需名称来自生效字段里真正的 `secrets` 引用；job 覆盖同名 workflow `env` 后，被盖掉的引用不计。变量值里即使出现同样的 `${{ secrets.NAME }}` 文本也不算引用。已保存的旧 Spec 若名单里的名称仍以占位符出现，领取和下发前按该 run 的 workflow 重新收集生效引用，且重新展开的 env、steps、signing、release 须与已保存的一致（只比较 `jobs.spec` 里保存的字段），否则不写回；规划之后该 job 用到的变量有过变更时也不写回，重新展开之后再核对一次这些变量；名单里的名称已不在生效定义中时直接丢掉。同名 secret 已因真实引用下发时，Runner 仍替换各处相同的占位符 | 否（仅按名称占位）       |
+| `secrets` | 仅允许用于 `env`、`signing`、`release.images[].username/password`、`release.uploads[].token`（其中密码/token/证书密钥必须引用 secret；`release.npm` 禁止写凭据）。必需名称来自生效字段里真正的 `secrets` 引用；job 覆盖同名 workflow `env` 后，被盖掉的引用不计。变量值里即使出现同样的 `${{ secrets.NAME }}` 文本也不算引用。已保存的旧 Spec 若名单里的名称仍以占位符出现，领取和下发前按该 run 的 workflow 重新收集生效引用，且重新展开的 env、steps、signing、release 须与已保存的一致（只比较 `jobs.spec` 里保存的字段），否则不写回；从读取变量起，该 job 用到的变量或它引用的 environment 有过变更时也不写回，重新展开之后再核对一次；job 覆盖掉的 workflow `env` 里的变量不算用到；名单写回后按新名单重算 action key，并取消不再相同的跟随；名单里的名称已不在生效定义中时直接丢掉。同名 secret 已因真实引用下发时，Runner 仍替换各处相同的占位符 | 生效引用的名称计入；secret 值不计入       |
 
 * **表达式子集**：支持字面量、属性访问、比较与逻辑运算、括号，以及 `contains`/`startsWith`/`endsWith`/`format`/`join`/`toJSON`/`fromJSON`（单个表达式上限 21,000 字节）；不支持 `hashFiles` 与状态函数。
 * **`SOURCE_DATE_EPOCH`**：默认固定 `315532800`；需真实提交时间显式设 `${{ kiln.commit_time }}`（进入 action key）。

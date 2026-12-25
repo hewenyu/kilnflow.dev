@@ -63,6 +63,9 @@ func (d *planDiags) warnf(format string, args ...any) {
 // expandRun 展开 workflow：求值、矩阵、校验 environment、计算输入摘要、解析 runtime。
 // 也用于重跑时按当前配置重新规划（PLAN #6.6）。
 func (p *Planner) expandRun(ctx context.Context, in *expandInput, pr *plannedRun) error {
+	if err := p.db.QueryRow(ctx, `SELECT now()`).Scan(&pr.VarsReadAt); err != nil {
+		return err
+	}
 	if in.Tree.Truncated {
 		pr.ConfigError = "仓库的 git tree 过大（GitHub 返回 truncated），v0 暂不支持"
 		return nil

@@ -17,7 +17,7 @@ import (
 )
 
 // Version 是算法版本。修改算法或 Kiln 注入的固定环境变量时递增，让全部缓存失效。
-const Version = 1
+const Version = 2
 
 // git tree 条目的文件模式（ls-tree 输出的八进制字符串）。
 const (
@@ -67,6 +67,7 @@ type Input struct {
 	Services     []any
 	Network      bool
 	Repositories []string
+	Secrets      []string // 生效引用的 secret 名称，计算时按名称排序（不修改调用方的切片）
 }
 
 // orEmpty 把 nil 切片换成空切片，让 JSON 中输出 [] 而不是 null。
@@ -90,6 +91,8 @@ func Compute(in Input) (string, map[string]string, error) {
 	// 复制后再排序，避免修改调用方的底层数组
 	runtimes := slices.Clone(orEmpty(in.Runtimes))
 	slices.SortFunc(runtimes, func(a, b [2]string) int { return cmp.Compare(a[0], b[0]) })
+	secrets := slices.Clone(orEmpty(in.Secrets))
+	slices.Sort(secrets)
 	doc := map[string]any{
 		"v":            Version,
 		"salt":         in.Salt,
@@ -105,6 +108,7 @@ func Compute(in Input) (string, map[string]string, error) {
 		"services":     orEmpty(in.Services),
 		"network":      in.Network,
 		"repositories": orEmpty(in.Repositories),
+		"secrets":      secrets,
 	}
 	parts := make(map[string]string, len(doc))
 	for k, v := range doc {

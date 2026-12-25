@@ -178,7 +178,7 @@ func (x *expander) finishJob(pj *PlannedJob, j *Job) {
 		pj.FailReason = notImplemented(j)
 	}
 	if len(spec.Secrets) > 0 && spec.Cache && pj.Kind == JobKindNormal {
-		x.warnf(j.Pos, "job %s 引用了 secrets 却没有设置 cache: false；secret 不计入 action key（PLAN #11.3）", j.ID)
+		x.warnf(j.Pos, "job %s 引用了 secrets 却没有设置 cache: false；secret 的值不计入 action key（PLAN #11.3）", j.ID)
 	}
 	// Bot 规则（PLAN #16.1）：可信的自动 tag push 保留 SenderIsBot，但允许执行 secret 和发布 job（#29.4）
 	if x.pc.SenderIsBot && !x.pc.TrustedAutoTag && pj.SkipReason == "" {
