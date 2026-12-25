@@ -196,6 +196,21 @@ func (c *varCollector) cond(s string) {
 	c.add("${{ " + s + " }}")
 }
 
+func varsRef(ref string) (name string, vars bool, all bool) {
+	head, rest, found := strings.Cut(ref, ".")
+	if !strings.EqualFold(head, "vars") {
+		return "", false, false
+	}
+	if !found {
+		return "", true, true
+	}
+	name, _, _ = strings.Cut(rest, ".")
+	if name == "" {
+		return "", false, false
+	}
+	return name, true, false
+}
+
 func (c *varCollector) add(ss ...string) {
 	if c.all {
 		return
@@ -207,18 +222,14 @@ func (c *varCollector) add(ss ...string) {
 			return
 		}
 		for _, ref := range refs {
-			if ref == "vars" {
+			name, vars, all := varsRef(ref)
+			if all {
 				c.all = true
 				return
 			}
-			name, ok := strings.CutPrefix(ref, "vars.")
-			if !ok || name == "" {
-				continue
+			if vars {
+				c.names[name] = struct{}{}
 			}
-			if i := strings.IndexByte(name, '.'); i >= 0 {
-				name = name[:i]
-			}
-			c.names[name] = struct{}{}
 		}
 	}
 }

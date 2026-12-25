@@ -70,6 +70,10 @@ func evalIndex(n index, ctx Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return indexValue(t, k)
+}
+
+func indexValue(t, k any) (any, error) {
 	if arr, ok := t.([]any); ok {
 		f := toNumber(k)
 		// 先按浮点数判断范围，避免超大的数转换成 int 时溢出

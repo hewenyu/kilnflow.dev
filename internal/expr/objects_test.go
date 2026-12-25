@@ -118,6 +118,11 @@ func TestStringRefsLiveSkipsConstantShortCircuit(t *testing.T) {
 		{"常量表达式决定短路", "${{ ('a' == 'a') || vars.UNUSED }}", nil},
 		{"连续短路跳过后续变量", "${{ 'stable' || vars.UNUSED || vars.OTHER }}", nil},
 		{"嵌套短路跳过后续变量", "${{ ('stable' || vars.UNUSED) || vars.OTHER }}", nil},
+		{"动态下标保留其中的变量", "${{ github[vars.FLAG] }}", []string{"vars.FLAG", "github"}},
+		{"假值属性继续读取右侧", "${{ fromJSON('{\"ok\":false}').ok || vars.FLAG }}", []string{"vars.FLAG"}},
+		{"真值属性跳过右侧", "${{ fromJSON('{\"ok\":true}').ok || vars.UNUSED }}", nil},
+		{"常量数组下标跳过右侧", "${{ fromJSON('[\"stable\"]')[0] || vars.UNUSED }}", nil},
+		{"大写上下文仍列出变量", "${{ VARS.FLAG }}", []string{"VARS.FLAG"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -124,21 +124,7 @@ func analyzeLive(n Node) liveInfo {
 	case literal:
 		return liveInfo{val: x.v, known: true}
 	case ident, property, index:
-		var out []string
-		walk := func(n Node) { out = append(out, analyzeLive(n).refs...) }
-		if c, ok := chain(x, walk); ok {
-			return liveInfo{refs: []string{c}}
-		}
-		switch y := x.(type) {
-		case property:
-			return analyzeLive(y.target)
-		case index:
-			info := analyzeLive(y.target)
-			info.refs = append(info.refs, analyzeLive(y.key).refs...)
-			info.known = false
-			return info
-		}
-		return liveInfo{}
+		return analyzeAccess(x)
 	case unary:
 		info := analyzeLive(x.x)
 		if info.known {
@@ -146,38 +132,82 @@ func analyzeLive(n Node) liveInfo {
 		}
 		return info
 	case binary:
-		left := analyzeLive(x.l)
-		if x.op == opAnd || x.op == opOr {
-			if left.known && ((x.op == opOr && truthy(left.val)) || (x.op == opAnd && !truthy(left.val))) {
-				return left
-			}
-			right := analyzeLive(x.r)
-			info := liveInfo{refs: append(left.refs, right.refs...)}
-			if left.known && right.known {
-				info.val, info.known = right.val, true
-			}
-			return info
-		}
-		right := analyzeLive(x.r)
-		info := liveInfo{refs: append(left.refs, right.refs...)}
-		if len(info.refs) == 0 && len(refs(n)) == 0 {
-			if v, err := eval(n, nil); err == nil {
-				info.val, info.known = v, true
-			}
-		}
-		return info
+		return analyzeBinary(x)
 	case call:
 		var out []string
 		for _, a := range x.args {
 			out = append(out, analyzeLive(a).refs...)
 		}
-		info := liveInfo{refs: out}
-		if len(out) == 0 && len(refs(n)) == 0 {
-			if v, err := eval(n, nil); err == nil {
-				info.val, info.known = v, true
-			}
+		return constantIfNoRefs(x, out)
+	}
+	return liveInfo{}
+}
+
+func analyzeAccess(n Node) liveInfo {
+	var out []string
+	walk := func(n Node) { out = append(out, analyzeLive(n).refs...) }
+	if c, ok := chain(n, walk); ok {
+		if c != "" {
+			out = append(out, c)
+		}
+		return liveInfo{refs: out}
+	}
+	switch y := n.(type) {
+	case property:
+		return knownProperty(analyzeLive(y.target), y.name)
+	case index:
+		return knownIndex(analyzeLive(y.target), analyzeLive(y.key))
+	}
+	return liveInfo{}
+}
+
+func knownProperty(info liveInfo, name string) liveInfo {
+	if !info.known {
+		return info
+	}
+	v, err := getProp(info.val, name)
+	if err != nil {
+		info.known = false
+		info.val = nil
+		return info
+	}
+	info.val = v
+	return info
+}
+
+func knownIndex(target, key liveInfo) liveInfo {
+	info := liveInfo{refs: append(target.refs, key.refs...)}
+	if target.known && key.known {
+		if v, err := indexValue(target.val, key.val); err == nil {
+			info.val, info.known = v, true
+		}
+	}
+	return info
+}
+
+func analyzeBinary(x binary) liveInfo {
+	left := analyzeLive(x.l)
+	if x.op == opAnd || x.op == opOr {
+		if left.known && ((x.op == opOr && truthy(left.val)) || (x.op == opAnd && !truthy(left.val))) {
+			return left
+		}
+		right := analyzeLive(x.r)
+		info := liveInfo{refs: append(left.refs, right.refs...)}
+		if left.known && right.known {
+			info.val, info.known = right.val, true
 		}
 		return info
 	}
-	return liveInfo{}
+	right := analyzeLive(x.r)
+	return constantIfNoRefs(x, append(left.refs, right.refs...))
+}
+
+func constantIfNoRefs(n Node, out []string) liveInfo {
+	info := liveInfo{refs: out}
+	if len(out) == 0 && len(refs(n)) == 0 {
+		if v, err := eval(n, nil); err == nil {
+			info.val, info.known = v, true
+		}
+	}
+	return info
 }
