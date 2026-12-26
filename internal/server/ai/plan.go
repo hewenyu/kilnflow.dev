@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -125,7 +126,7 @@ func (s *Service) planPullRequestTx(
 	if err := store.LockXact(ctx, tx, groupLockKey(ev.Repo.ID, groupKey)); err != nil {
 		return nil, false, err
 	}
-	existing, err := replayPlanTx(ctx, tx, dedupeKey)
+	existing, err := replayPlanTx(ctx, tx, dedupeKey, allowedRepos)
 	if err != nil {
 		return nil, false, err
 	}
@@ -194,7 +195,7 @@ func (s *Service) planPullRequestTx(
 }
 
 // 去重键在首条记录上，实际生效的是这个 PR 最近一次规划或重跑的结果。
-func replayPlanTx(ctx context.Context, tx pgx.Tx, dedupeKey string) (*Run, error) {
+func replayPlanTx(ctx context.Context, tx pgx.Tx, dedupeKey string, allowedRepos []string) (*Run, error) {
 	var firstID, repoID int64
 	var pr int
 	err := tx.QueryRow(ctx, `SELECT id, repo_id, pr_number FROM ai_review_runs WHERE dedupe_key=$1`, dedupeKey).
@@ -209,7 +210,7 @@ func replayPlanTx(ctx context.Context, tx pgx.Tx, dedupeKey string) (*Run, error
 	if err != nil {
 		return nil, err
 	}
-	if latest.FamilyID == firstID && latest.State != StateCancelled {
+	if latest.FamilyID == firstID && latest.State != StateCancelled && slices.Equal(latest.AllowedRepos, allowedRepos) {
 		return latest, nil
 	}
 	if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET dedupe_key=NULL WHERE id=$1`, firstID); err != nil {
@@ -241,7 +242,7 @@ func (s *Service) tryCarryOverTx(
 	if err != nil {
 		return nil, err
 	}
-	if prev.State != StateSucceeded || prev.RulesDigest != rulesDigest {
+	if prev.State != StateSucceeded || prev.RulesDigest != rulesDigest || !slices.Equal(prev.AllowedRepos, allowedRepos) {
 		return nil, nil
 	}
 	if err := s.supersedeGroupTx(ctx, tx, ev.Repo.ID, groupKey, 0, "已被新的提交取代"); err != nil {
@@ -304,7 +305,7 @@ func (s *Service) createFailedConfigRun(ctx context.Context, ev PullRequestEvent
 		if err := store.LockXact(ctx, tx, groupLockKey(ev.Repo.ID, groupKey)); err != nil {
 			return err
 		}
-		existing, err := replayPlanTx(ctx, tx, dedupeKey)
+		existing, err := replayPlanTx(ctx, tx, dedupeKey, nil)
 		if err != nil {
 			return err
 		}

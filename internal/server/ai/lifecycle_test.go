@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -143,20 +144,59 @@ func TestReplanKeepsActiveRerun(t *testing.T) {
 	}
 }
 
+func (h *harness) completeReview(ev PullRequestEvent) *Run {
+	h.t.Helper()
+	ctx := h.t.Context()
+	first := h.planReady(ev)
+	acq, err := h.svc.AcquireNext(ctx, AcquireRequest{Provider: first.Provider})
+	if err != nil || acq.Run == nil {
+		h.t.Fatalf("领取失败：%+v err=%v", acq, err)
+	}
+	result, err := h.svc.SubmitResult(ctx, SubmitRequest{
+		RunID: first.ID, Epoch: acq.Run.Epoch, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues),
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return result.Run
+}
+
+func TestReplanChangedRepositories(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		fromSelf bool
+	}{{"同一提交", false}, {"合并队列更新分支", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, ev := newParallelReview(t)
+			first := h.completeReview(ev)
+			const config = ".kiln/agent/config.yml"
+			ev.BaseSHA = h.git.commit(map[string]string{
+				config: h.git.run("show", ev.BaseSHA+":"+config) + "\n  allowed_repositories: [alice/demo, alice/lib]\n",
+			}, "只调整审计所需仓库")
+			if tc.fromSelf {
+				ev.HeadSHA = h.git.commit(map[string]string{"file": "2"}, "更新分支")
+				ev.FromSelf = true
+				h.svc.updatedFrom = func(context.Context, store.Querier, int64, int, string, string) (string, error) {
+					return first.HeadSHA, nil
+				}
+			}
+			current := h.planReady(ev)
+			if current.ID == first.ID || current.RulesCommit != ev.BaseSHA || !slices.Equal(current.AllowedRepos, []string{"alice/demo", "alice/lib"}) {
+				t.Fatalf("仓库范围变化后应重新规划：%+v", current)
+			}
+			if replay := h.planReady(ev); replay.ID != current.ID {
+				t.Fatalf("仓库范围未变化时应复用 %d，实际为 %d", current.ID, replay.ID)
+			}
+		})
+	}
+}
+
 func TestReplanRestoredRules(t *testing.T) {
 	t.Parallel()
 	h, ev := newParallelReview(t)
 	ctx := t.Context()
-	first := h.planReady(ev)
-	acq, err := h.svc.AcquireNext(ctx, AcquireRequest{Provider: first.Provider})
-	if err != nil || acq.Run == nil {
-		t.Fatalf("领取失败：%+v err=%v", acq, err)
-	}
-	if _, err := h.svc.SubmitResult(ctx, SubmitRequest{
-		RunID: first.ID, Epoch: acq.Run.Epoch, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	first := h.completeReview(ev)
 	ev.BaseSHA = h.git.commit(map[string]string{".kiln/agent/review.md": "新规则"}, "修改规则")
 	obsolete := h.planReady(ev)
 	ev.BaseSHA = h.git.commit(map[string]string{".kiln/agent/review.md": "规则"}, "还原规则")
