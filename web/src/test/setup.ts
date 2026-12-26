@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
-import { afterEach } from 'vitest'
+import { afterEach, vi } from 'vitest'
 
 // jsdom 没有的浏览器接口（Primer 的组件用到）：matchMedia 总是不匹配，ResizeObserver、IntersectionObserver 不回调。
 {
@@ -41,6 +41,8 @@ Object.defineProperty(HTMLElement.prototype, 'togglePopover', { configurable: tr
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   // 语言选择保存在浏览器存储中：用例之间不互相影响
   window.localStorage.clear()
   document.documentElement.lang = ''

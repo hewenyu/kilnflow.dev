@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -535,5 +536,36 @@ func TestKilnNodeJobsUsePnpmRuntime(t *testing.T) {
 		if seen != len(wantDir) {
 			t.Errorf("%s 中找到 %d 个 Node job，应为 %d 个", name, seen, len(wantDir))
 		}
+	}
+}
+
+func TestKilnCITestJobLintCacheAndCPU(t *testing.T) {
+	t.Parallel()
+	p := Expand(loadKilnWorkflow(t, "ci.yml"), PlanContext{GitHub: tagPushContext("v1.2.3"), Inputs: map[string]string{}})
+	if p.Diags.HasErrors() {
+		t.Fatal(p.Diags)
+	}
+	var found bool
+	for _, j := range p.Jobs {
+		if j.JobID != "test" {
+			continue
+		}
+		found = true
+		sp := j.Spec
+		for _, want := range []ToolCache{
+			{Name: "gomod", Env: "GOMODCACHE"},
+			{Name: "gocache", Env: "GOCACHE"},
+			{Name: "golangci-lint", Env: "GOLANGCI_LINT_CACHE"},
+		} {
+			if !slices.Contains(sp.Toolcache, want) {
+				t.Errorf("ci.yml 的 test job 缺少 toolcache %+v：实际 %+v", want, sp.Toolcache)
+			}
+		}
+		if want := strconv.Itoa(int(sp.CPU)); sp.Env["GOMAXPROCS"] != want {
+			t.Errorf("ci.yml 的 test job GOMAXPROCS = %q，应等于 CPU 配额 %q", sp.Env["GOMAXPROCS"], want)
+		}
+	}
+	if !found {
+		t.Fatal("ci.yml 中没有 test job")
 	}
 }
