@@ -32,7 +32,7 @@
   * `push`：`branches`/`tags`/`paths`（含 `-ignore`）；`paths` 仅对分支 push 生效；
   * `pull_request`：`branches`（匹配 base）、`paths`、`types`（仅 `opened`/`synchronize`/`reopened`/`ready_for_review`，默认前三）；fork PR 一律丢弃；
   * `workflow_dispatch`：支持 `string`/`boolean`/`choice` inputs；
-  * `schedule`：语法允许解析，**尚未实现触发**。
+  * `schedule`：语法允许解析，**尚未实现触发**（`Expand` / `kiln lint` 会输出警告）。
 * **三种互斥 job 类型**：每个 job 只能是 `steps`（Runner 执行）、`release`（Server 发布，见 [06 [K-GH-REL]](06-github-release.md)）或 `image`（未实现）之一；后两者禁止写 `runs-on`/`container`/`runtimes`。
 * **关键 Kiln 字段语义**：
   * `inputs`（默认整个仓库不含 `.kiln/workflows/`）：doublestar glob，`/` 结尾表目录，`!` 排除（最后匹配生效）；**未声明的文件执行时不可见**；符号链接按目标文本计入不跟随；子模块按 gitlink commit sha 计入、当前不检出。

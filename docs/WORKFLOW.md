@@ -100,7 +100,7 @@ jobs:
 | `on: push` | `branches`、`branches-ignore`、`tags`、`tags-ignore`、`paths`、`paths-ignore`；`paths` 只对分支 push 生效 |
 | `on: pull_request` | `branches`（匹配 base）、`branches-ignore`、`paths`、`paths-ignore`、`types`（只支持 `opened`、`synchronize`、`reopened`、`ready_for_review`，默认前三个）；忽略 fork PR |
 | `on: workflow_dispatch` | `inputs` 支持 `string`、`boolean`、`choice`（须有 `options`）；Dashboard 或 `kiln dispatch REPO WORKFLOW [--ref] [-i k=v]` 触发 |
-| `on: schedule` | 只解析，**尚未实现**（设计：按 UTC 在默认分支最新 commit 上运行，走缓存） |
+| `on: schedule` | 只解析并给出警告，**尚未实现** |
 | `runs-on: [self-hosted, macOS, ARM64]` | `runs-on: darwin/arm64`：`darwin` / `linux` 加 `arm64` / `amd64`（可再加 `/gnu`、`/musl`），可用表达式；另可加 `pool:` |
 | `container:` | `<镜像>` 或 `{image: …}`，须 digest 固定，用 oci executor（没写用 host）；只支持 `image`（`env` 写在 job 级） |
 | — | `vm:`：Tart 镜像（OCI 引用，带 digest），tart executor；**尚未实现** |

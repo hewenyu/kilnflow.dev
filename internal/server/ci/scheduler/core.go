@@ -432,6 +432,15 @@ func (s *Snapshot) Better(self Resource, req Requirements) (best Resource, ok bo
 	return best, ok
 }
 
+func (s *Snapshot) hasCompatible(req Requirements) bool {
+	for _, r := range s.resources() {
+		if r.Mismatch(req) == "" {
+			return true
+		}
+	}
+	return false
+}
+
 // WaitReason 返回没有资源能放下 req 时的等待原因：需要多少，各兼容资源的容量和当前空闲。
 func (s *Snapshot) WaitReason(req Requirements) string {
 	need := req.Resources
@@ -538,7 +547,9 @@ func (p *Selector) Full() bool { return len(p.Chosen) >= p.max || !p.self.SlotFr
 func (p *Selector) Consider(j *cistore.Job) (bool, error) {
 	req := RequirementsOf(j)
 	if why := p.self.Mismatch(req); why != "" {
-		p.Skip[j.ID] = why
+		if !p.snap.hasCompatible(req) {
+			p.Skip[j.ID] = why
+		}
 		return false, nil
 	}
 	// 独占只作用于 Native（托管池不能有 host executor，每个托管 job 本来就独占自己的执行环境）

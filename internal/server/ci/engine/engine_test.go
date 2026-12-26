@@ -510,8 +510,8 @@ func TestExecutorKeyPart(t *testing.T) {
 	if a["signing"] == nil {
 		t.Fatalf("signing 应计入 action key：%v", a)
 	}
-	ka, _, errA := actionkey.Compute(actionkey.Input{Executor: a})
-	kb, _, errB := actionkey.Compute(actionkey.Input{Executor: b})
+	ka, errA := actionkey.Compute(actionkey.Input{Executor: a})
+	kb, errB := actionkey.Compute(actionkey.Input{Executor: b})
 	if errA != nil || errB != nil || ka == kb {
 		t.Fatalf("引用不同的 secret 应得到不同的 action key：%v %v", errA, errB)
 	}

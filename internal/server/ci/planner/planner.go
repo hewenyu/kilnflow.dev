@@ -245,6 +245,9 @@ func (p *Planner) PlanEvent(ctx context.Context, ev *Request) ([]int64, error) {
 
 // planWorkflows 规划 workflow 目录中被事件触发的 workflow（ev.Workflow 非空时只规划这一个），返回新建的 run ID。
 func (p *Planner) planWorkflows(ctx context.Context, inst *gh.Inst, ev *Request, tree *gh.Tree) ([]int64, error) {
+	if tree.Truncated {
+		return nil, fmt.Errorf("仓库文件树超过 GitHub 单次返回上限（sha=%s），无法可靠枚举 %s", shorten.Hash(ev.SHA), workflow.Dir)
+	}
 	files := workflowFiles(tree)
 	targetWF := ev.Workflow
 	if targetWF != "" && !strings.HasSuffix(targetWF, ".yml") && !strings.HasSuffix(targetWF, ".yaml") {

@@ -97,7 +97,7 @@ func TestComputeDoesNotMutateInput(t *testing.T) {
 	rts := [][2]string{{"node", "sha256:b"}, {"go", "sha256:a"}}
 	orig := slices.Clone(rts)
 	in := Input{Platform: "linux/arm64", Runtimes: rts}
-	k1, parts, err := Compute(in)
+	k1, err := Compute(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,26 +106,23 @@ func TestComputeDoesNotMutateInput(t *testing.T) {
 	}
 	// runtime 的声明顺序不影响 action key
 	in.Runtimes = [][2]string{{"go", "sha256:a"}, {"node", "sha256:b"}}
-	k2, _, err := Compute(in)
+	k2, err := Compute(in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if k1 != k2 {
 		t.Fatalf("runtime 顺序不同导致 action key 不同：%s != %s", k1, k2)
 	}
-	if len(parts) != 14 || parts["runtimes"] == "" {
-		t.Fatalf("parts = %v", parts)
-	}
 }
 
 // 空字段与显式空值的 action key 必须一致（nil 切片和 map 输出 [] / {}）。
 func TestComputeNilEqualsEmpty(t *testing.T) {
 	t.Parallel()
-	k1, _, err := Compute(Input{Salt: "s"})
+	k1, err := Compute(Input{Salt: "s"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	k2, _, err := Compute(Input{
+	k2, err := Compute(Input{
 		Salt: "s", Runtimes: [][2]string{}, Env: map[string]string{}, Steps: []map[string]any{},
 		Outputs: map[string]string{}, Upstream: [][2]string{}, FetchTo: []string{}, Services: []any{}, Repositories: []string{},
 	})
@@ -214,7 +211,7 @@ func fullInput() Input {
 // 每个字段都参与 action key：只改一个字段时，key 和该字段的分项哈希都变化，其他分项不变。
 func TestComputeEachFieldAffectsKey(t *testing.T) {
 	t.Parallel()
-	baseKey, baseParts, err := Compute(fullInput())
+	baseKey, err := Compute(fullInput())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,21 +238,12 @@ func TestComputeEachFieldAffectsKey(t *testing.T) {
 			t.Parallel()
 			in := fullInput()
 			c.mutate(&in)
-			key, parts, err := Compute(in)
+			key, err := Compute(in)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if key == baseKey {
 				t.Errorf("修改 %s 后 action key 没有变化", c.part)
-			}
-			for k, v := range parts {
-				changed := v != baseParts[k]
-				if k == c.part && !changed {
-					t.Errorf("分项 %s 应当变化", k)
-				}
-				if k != c.part && changed {
-					t.Errorf("只修改了 %s，分项 %s 却变化了", c.part, k)
-				}
 			}
 		})
 	}
@@ -266,12 +254,12 @@ func TestComputeUpstreamOrderMatters(t *testing.T) {
 	t.Parallel()
 	in := fullInput()
 	in.Upstream = [][2]string{{"a.x", "1"}, {"b.y", "2"}}
-	k1, _, err := Compute(in)
+	k1, err := Compute(in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	in.Upstream = [][2]string{{"b.y", "2"}, {"a.x", "1"}}
-	k2, _, err := Compute(in)
+	k2, err := Compute(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,12 +281,12 @@ func TestComputeRejectsUnsupportedValues(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			key, parts, err := Compute(c.in)
+			key, err := Compute(c.in)
 			if err == nil {
 				t.Fatalf("期望报错，得到 key %s", key)
 			}
-			if key != "" || parts != nil {
-				t.Errorf("出错时不应返回结果：%q %v", key, parts)
+			if key != "" {
+				t.Errorf("出错时不应返回结果：%q", key)
 			}
 		})
 	}

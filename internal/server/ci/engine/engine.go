@@ -231,7 +231,7 @@ func (e *Engine) reuseByActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 	}
 	var other int64
 	err = tx.QueryRow(ctx, `SELECT id FROM jobs WHERE action_key=$1 AND state IN ('pending','running') AND id<>$2
-		AND NOT force_execute ORDER BY id LIMIT 1`, *j.ActionKey, j.ID).Scan(&other)
+		AND NOT force_execute AND NOT effects AND coalesce((spec->>'cache')::boolean, false) ORDER BY id LIMIT 1`, *j.ActionKey, j.ID).Scan(&other)
 	switch {
 	case err == nil:
 		reason := fmt.Sprintf("等待 action key 相同的 job #%d", other)
@@ -416,8 +416,7 @@ func (e *Engine) computeActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 		in.Upstream = append(in.Upstream, [2]string{f.JobKey + "." + f.Output, d})
 		in.FetchTo = append(in.FetchTo, f.To)
 	}
-	key, _, err := actionkey.Compute(in)
-	return key, err
+	return actionkey.Compute(in)
 }
 
 // executorKeyPart 是 action key 中描述 executor 的部分。
@@ -600,14 +599,14 @@ func (e *Engine) FinishAttempt(ctx context.Context, tx pgx.Tx, j *cistore.Job, r
 		if !isPublish {
 			epochCond, args = ` AND epoch=$4`, append(args, j.Epoch)
 		}
-		tag, err := tx.Exec(ctx, `UPDATE jobs SET state=$3, lease_expires_at=NULL, queued_at=now(), reason=$2, started_step=false WHERE id=$1`+epochCond, args...)
+		tag, err := tx.Exec(ctx, `UPDATE jobs SET state=$3, lease_expires_at=NULL, started_at=NULL, queued_at=now(), reason=$2, started_step=false WHERE id=$1`+epochCond, args...)
 		if err != nil {
 			return err
 		}
 		if !isPublish && tag.RowsAffected() == 0 {
 			return ErrStale
 		}
-		j.State = store.JobPending
+		j.State, j.StartedAt = store.JobPending, nil
 		return cicheck.EnqueueJob(ctx, e.outbox, tx, j)
 	}
 	var rm *string
@@ -628,6 +627,8 @@ func (e *Engine) FinishAttempt(ctx context.Context, tx pgx.Tx, j *cistore.Job, r
 	j.State, j.ResultManifest = state, rm
 	if reason != "" {
 		j.Reason = &reason
+	} else {
+		j.Reason = nil
 	}
 	if err := writeActionCache(ctx, tx, j); err != nil {
 		return err
@@ -660,7 +661,7 @@ func (e *Engine) failFast(ctx context.Context, tx pgx.Tx, j *cistore.Job) error 
 	if !j.State.Failed() || !j.Spec.FailFast || len(j.Matrix) == 0 || j.RunID == 0 {
 		return nil
 	}
-	sibs, err := cistore.QueryJobs(ctx, tx, `run_id=$1 AND rerun=$2 AND job_name=$3 AND id<>$4 AND state <> ALL($5) FOR UPDATE`,
+	sibs, err := cistore.QueryJobs(ctx, tx, `run_id=$1 AND rerun=$2 AND job_name=$3 AND id<>$4 AND state <> ALL($5) ORDER BY id FOR UPDATE`,
 		j.RunID, j.Rerun, j.JobName, j.ID, store.TerminalJobStateArgs())
 	if err != nil {
 		return err

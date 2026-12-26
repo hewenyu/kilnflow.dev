@@ -85,8 +85,8 @@ func orEmptyMap[M ~map[K]V, K comparable, V any](m M) M {
 	return m
 }
 
-// Compute 返回 action key（hex）和各组成部分的哈希（供"缓存解释"使用）。
-func Compute(in Input) (string, map[string]string, error) {
+// Compute 返回 action key（hex）。
+func Compute(in Input) (string, error) {
 	// 复制后再排序，避免修改调用方的底层数组
 	runtimes := slices.Clone(orEmpty(in.Runtimes))
 	slices.SortFunc(runtimes, func(a, b [2]string) int { return cmp.Compare(a[0], b[0]) })
@@ -106,19 +106,11 @@ func Compute(in Input) (string, map[string]string, error) {
 		"network":      in.Network,
 		"repositories": orEmpty(in.Repositories),
 	}
-	parts := make(map[string]string, len(doc))
-	for k, v := range doc {
-		b, err := Canonical(v)
-		if err != nil {
-			return "", nil, err
-		}
-		parts[k] = Sum(b)
-	}
 	b, err := Canonical(doc)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	return Sum(b), parts, nil
+	return Sum(b), nil
 }
 
 // Sum 返回 sha256 的 hex。

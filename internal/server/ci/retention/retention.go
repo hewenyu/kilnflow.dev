@@ -315,24 +315,27 @@ func (c *Collector) expireCache(ctx context.Context, cutoff time.Time, res *Resu
 
 // deleteRows 删除超过保留期的 webhook 事件（已处理的）、outbox 记录（已投递或放弃的）和注册令牌（已过期的）。
 func (c *Collector) deleteRows(ctx context.Context, cutoff time.Time, res *Result) error {
+	deadRetention := max(7*24*time.Hour, c.cfg.Retention)
+	deadCutoff := cutoff.Add(c.cfg.Retention - deadRetention)
 	steps := []struct {
 		name string
 		sql  string
-		args []any // $1 总是 cutoff，其后是这里的参数
+		args []any
 		n    *int64
 	}{
-		{"webhook 事件", `DELETE FROM events WHERE processed_at < $1`, nil, &res.Events},
-		{"outbox 记录", `DELETE FROM outbox WHERE updated_at < $1 AND state = ANY($2)`, []any{[]string{store.OutboxDone, store.OutboxDead}}, &res.Outbox},
-		{"注册令牌", `DELETE FROM enrollment_tokens WHERE expires_at < $1`, nil, &res.EnrollTokens},
+		{"webhook 事件", `DELETE FROM events WHERE processed_at < $1`, []any{cutoff}, &res.Events},
+		{"已完成 outbox 记录", `DELETE FROM outbox WHERE updated_at < $1 AND state = $2`, []any{cutoff, store.OutboxDone}, &res.Outbox},
+		{"死信 outbox 记录", `DELETE FROM outbox WHERE updated_at < $1 AND state = $2`, []any{deadCutoff, store.OutboxDead}, &res.Outbox},
+		{"注册令牌", `DELETE FROM enrollment_tokens WHERE expires_at < $1`, []any{cutoff}, &res.EnrollTokens},
 	}
 	var errs []error
 	for _, st := range steps {
-		tag, err := c.db.Exec(ctx, st.sql, append([]any{cutoff}, st.args...)...)
+		tag, err := c.db.Exec(ctx, st.sql, st.args...)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("清理%s：%w", st.name, err))
 			continue
 		}
-		*st.n = tag.RowsAffected()
+		*st.n += tag.RowsAffected()
 	}
 	return errors.Join(errs...)
 }

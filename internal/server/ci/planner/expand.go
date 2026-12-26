@@ -77,6 +77,7 @@ func (p *Planner) expandRun(ctx context.Context, in *expandInput, pr *plannedRun
 		return err
 	}
 	envs := &envLookup{db: p.db, repoID: in.Repo.ID, cache: map[string]*store.Environment{}}
+	varsCache := map[string]map[string]string{}
 	var varsErr error
 	pc := workflow.PlanContext{
 		GitHub:         in.GitHub.Map(),
@@ -85,6 +86,9 @@ func (p *Planner) expandRun(ctx context.Context, in *expandInput, pr *plannedRun
 		SenderIsBot:    in.SenderIsBot,
 		TrustedAutoTag: in.TrustedAutoTag,
 		Vars: func(env string) map[string]string {
+			if cached, ok := varsCache[env]; ok {
+				return cached
+			}
 			var e *store.Environment
 			if env != "" {
 				var err error
@@ -96,7 +100,9 @@ func (p *Planner) expandRun(ctx context.Context, in *expandInput, pr *plannedRun
 			v, err := store.VariablesFor(ctx, p.db, in.Repo, e)
 			if err != nil {
 				varsErr = err
+				return nil
 			}
+			varsCache[env] = v
 			return v
 		},
 		CheckRuntime: func(name, platform string) error {
