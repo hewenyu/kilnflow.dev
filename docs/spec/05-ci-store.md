@@ -71,12 +71,12 @@
 
 ### 3.1 内置 Importer 与 `kiln runtime lock`
 
-当前支持 **Go、Node、pnpm、Bun**（`darwin`/`linux` × `arm64`/`amd64`），Runner 直接按本机生效的下载源（默认各工具官方源，见 `3.2`）获取并用 `.kiln/runtimes.lock` 锁定的 SHA-256 校验（不经 CAS）：
+当前支持 **Go、Node、pnpm、Bun**（`darwin`/`linux`/`windows` × `arm64`/`amd64`；Windows 使用 `.zip` 归档与 `.cmd`/硬链接包装，无需符号链接特权），Runner 直接按本机生效的下载源（默认各工具官方源，见 `3.2`）获取并用 `.kiln/runtimes.lock` 锁定的 SHA-256 校验（不经 CAS）：
 
 * **版本推导优先级**：
   * Go：`go.work` > `go.mod`（`toolchain` > `go` 行）；
   * Node：`package.json` `devEngines.runtime` > `.node-version`/`.nvmrc` > `engines.node`；
-  * pnpm/Bun：`packageManager` > `devEngines.runtime`（pnpm 12+ 按平台锁定 `@pnpm/exe.<os>-<arch>` 原生 glibc 包，旧 JS 版为 `any`）。
+  * pnpm/Bun：`packageManager` > `devEngines.runtime`（pnpm 12+ 按平台锁定 `@pnpm/exe.<os>-<arch>` 原生包，覆盖 Linux glibc、macOS 与 Windows，旧 JS 版为 `any`）。
 * **Monorepo 查找**：`.kiln/runtimes.toml` `[declarations]` > 根目录 > Git 已跟踪及未忽略的未跟踪项目文件（跳过隐藏目录、`node_modules`、`vendor`、`testdata`；非 Git 目录按同规则遍历；多版本歧义则报错）。
 * **平台集**：自动合并所有 workflow 所需平台写入 `.kiln/runtimes.lock`。
 * **Go 工具约定**：golangci-lint、buf 等 Go 工具经独立 `go.mod` 的 `go tool -modfile=...` 锁定运行，无需做 runtime。
@@ -102,8 +102,8 @@
 * **升级包与查询**：公开 npm 包 `@yuebanlaosiji/kilnflow-runner-<os>-<arch>`（单二进制 `package/kiln-runner`）。Runner 自己从 Server 级无凭据配置 `runner_upgrade.registry`（默认官方，与账号级 npm 发布配置/token 完全无关）后台查询 `dist-tags.latest`（成功每小时、失败每 10 分钟，或 `upgrade_check` 立即查），Server 不保存包也不访问 npm。
 * **按台触发**：管理员在 Runner 详情页或 `kiln runner upgrade start RUNNER [VERSION]` 触发创建 `runner_upgrade_requests`（每台至多一个 `pending`，`generation` 从 1000 递增），随 `Acquire` 下发；其中可选的 `VERSION` **仅用于确认目标仍等于该 Runner 当前上报的** **`latest`**（不是任意版本安装接口，版本已漂移时直接拒绝）。
 * **本地双版本 + 固定启动器（`bin/`）**：
-  * `bin/launcher/kiln-runner launch` 为 launchd/systemd 服务入口（升级不替换），加 `state.lock` 读 `state.json` 后 `exec` 目标版本；
-  * 流程：**后台下载并流式核对 sha512（上限 512 MiB）+ 运行** **`version`** **自检** → **本地排空（不改 Server drain，等在途 job 结束）** → **原子写** **`trial{version, boots: 0}`** **并** **`exec`** **启动器** → **启动器** **`boots+1`** **拉起试用版** → **新版本完成 Authenticate + 首次空 Acquire 后确认晋升** **`current`、旧版降** **`previous`、删多余版本**；
+  * `bin/launcher/kiln-runner launch` 为 launchd/systemd/Windows Service SCM 服务入口（升级不替换），加 `state.lock` 读 `state.json` 后拉起目标版本（Unix 用 `execve` 替换进程；Windows 由常驻 `launch` 监管子进程，工作进程排空写 `trial` 后以切换退出码 `75` 退出触发启动器立即切换，实现无 `execve` 切换）；
+  * 流程：**后台下载并流式核对 sha512（上限 512 MiB）+ 运行** **`version`** **自检** → **本地排空（不改 Server drain，等在途 job 结束）** → **原子写** **`trial{version, boots: 0}`** **并交回启动器（Unix `exec` / Windows 退出码 `75`）** → **启动器** **`boots+1`** **拉起试用版** → **新版本完成 Authenticate + 首次空 Acquire 后确认晋升** **`current`、旧版降** **`previous`、删多余版本**；
   * **核对失败的分类**：integrity 或包内容不符、`version` 自检的输出或退出码不对时，这一轮失败并把 `(version, generation)` 写入 `failed`；自检的 `exec` 暂时失败时（刚写完的程序返回 `ETXTBSY`）先重试，仍然失败只结束这一轮，不写入 `failed`。
   * **自动回滚**：启动失败、被拒绝、崩溃或 10 分钟未确认则以非 0 退出交服务拉起，连续 **3 次**未确认自动回滚 `current` 并将该 `(version, generation)` 写入 `failed` 阻止循环。
 * **逃生开关**：前台 `run` 或 `config.toml` 设 `upgrade = false` 仅上报 `manual`、不切换；不自动升级，坏版本隔离在单台机器。

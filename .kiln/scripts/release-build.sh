@@ -20,19 +20,26 @@ host="$(go env GOHOSTOS)/$(go env GOHOSTARCH)"
 target="$(go env GOOS)/$(go env GOARCH)"
 [ "${host}" = "${expected}" ] && [ "${target}" = "${expected}" ] || { echo "必须在 ${expected} 编译：Go host=${host} target=${target}"; exit 1; }
 
+ext=""
+if [ "${TARGETOS}" = windows ]; then
+  ext=".exe"
+fi
+
 M=github.com/hewenyu/kilnflow.dev
 mkdir -p dist
 for b in "$@"; do
-  go build -trimpath -ldflags "-s -w -X $M/internal/buildinfo.version=${VERSION}" -o "dist/${b}" "./cmd/${b}"
+  go build -trimpath -ldflags "-s -w -X $M/internal/buildinfo.version=${VERSION}" -o "dist/${b}${ext}" "./cmd/${b}"
 done
 
 for b in "$@"; do
-  info=$(go version -m "dist/${b}")
+  info=$(go version -m "dist/${b}${ext}")
+  info="${info//$'\r'/}"
   for kv in "GOOS=${TARGETOS}" "GOARCH=${TARGETARCH}" "CGO_ENABLED=0"; do
-    grep -Eq "^[[:space:]]+build[[:space:]]+${kv}\$" <<<"$info" || { echo "dist/${b} 不是 ${kv}"; exit 1; }
+    grep -Eq "^[[:space:]]+build[[:space:]]+${kv}\$" <<<"$info" || { echo "dist/${b}${ext} 不是 ${kv}"; exit 1; }
   done
-  got=$("dist/${b}" version)
-  [ "${got}" = "${b} ${VERSION}" ] || { echo "dist/${b} version 输出 ${got}，应为 ${b} ${VERSION}"; exit 1; }
+  got=$("dist/${b}${ext}" version)
+  got="${got%$'\r'}"
+  [ "${got}" = "${b} ${VERSION}" ] || { echo "dist/${b}${ext} version 输出 ${got}，应为 ${b} ${VERSION}"; exit 1; }
 done
 
 ls -l dist

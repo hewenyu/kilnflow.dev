@@ -12,6 +12,7 @@ import (
 // validate 做跨字段的结构校验：needs、输出引用、执行方式、digest 和 secrets 的使用位置。
 func (d *decoder) validate(wf *Workflow) {
 	d.checkNeeds(wf)
+	d.noSecrets(nil, "defaults.run.shell", wf.Defaults.Shell)
 	for _, j := range wf.Jobs {
 		d.checkRefs(wf, j)
 		d.checkExecutor(j)
@@ -135,26 +136,38 @@ func (d *decoder) checkDigests(j *Job) {
 	}
 }
 
-// checkSecrets 检查 secrets 只出现在 env 中（发布 job 的凭证字段除外，PLAN #4.5）。
-func (d *decoder) checkSecrets(j *Job) {
-	check := func(what, s string) {
-		refs, err := expr.StringRefs(s)
-		if err != nil {
+func (d *decoder) noSecrets(j *Job, what, s string) {
+	refs, err := expr.StringRefs(s)
+	if err != nil {
+		if j == nil {
+			d.diags = append(d.diags, Diag{File: d.file, Msg: fmt.Sprintf("%s：%v", what, err)})
+		} else {
 			d.errJob(j, Pos{}, "job %s 的 %s：%v", j.ID, what, err)
-			return
 		}
-		if refersTo(refs, ctxSecrets) {
+		return
+	}
+	if refersTo(refs, ctxSecrets) {
+		if j == nil {
+			d.diags = append(d.diags, Diag{File: d.file, Msg: what + " 不能引用 secrets；secrets 只能用在 env 中（PLAN #4.5）"})
+		} else {
 			d.errJob(j, Pos{}, "job %s 的 %s 不能引用 secrets；secrets 只能用在 env 中（PLAN #4.5）", j.ID, what)
 		}
 	}
+}
+
+// checkSecrets 检查 secrets 只出现在 env 中（发布 job 的凭证字段除外，PLAN #4.5）。
+func (d *decoder) checkSecrets(j *Job) {
+	check := func(what, s string) { d.noSecrets(j, what, s) }
 	check("if", j.If)
 	check("runs-on", j.RunsOn)
 	check("name", j.Name)
 	check("container", j.Container)
+	check("defaults.run.shell", j.Defaults.Shell)
 	for _, s := range j.Steps {
 		check("steps.run", s.Run)
 		check("steps.if", s.If)
 		check("steps.name", s.Name)
+		check("steps.shell", s.Shell)
 		check("steps.working-directory", s.WorkingDirectory)
 	}
 	j.Outputs.Each(func(k, v string) { check("outputs."+k, v) })

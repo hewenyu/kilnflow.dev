@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1101,7 +1102,7 @@ func hostJob(attempt int64, steps ...*runnerv1.Step) *runnerv1.JobSpec {
 
 // bash 返回执行 script 的 step。
 func bash(name, script string) *runnerv1.Step {
-	return &runnerv1.Step{Name: name, Run: script}
+	return &runnerv1.Step{Name: name, Run: script, Shell: "bash"}
 }
 
 // runJob 直接执行 spec（不经过 Acquire），返回提交的结果和完整日志。
@@ -1175,6 +1176,9 @@ func readJSONBlob(t *testing.T, fs *fakeServer, digest string, v any) {
 // 并按需输出 inspect 等命令的结果。返回命令路径和日志路径。
 func fakeDocker(t *testing.T) (bin, log string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fakeDocker 需要 /bin/sh")
+	}
 	dir := t.TempDir()
 	bin = filepath.Join(dir, "docker")
 	log = filepath.Join(dir, "calls.log")
@@ -1233,8 +1237,12 @@ func newTestShipper(t *testing.T, fs *fakeServer) *runnerkit.LogShipper {
 // 上限（104 字节），所以建在 /tmp 下（取 EvalSymlinks，macOS 上是 /private/tmp），测试结束时删除。
 func shortTempDir(t *testing.T) string {
 	t.Helper()
+	parent := "/tmp"
+	if runtime.GOOS == "windows" {
+		parent = ""
+	}
 	//nolint:usetesting // t.TempDir() 的路径太长，见上
-	d, err := os.MkdirTemp("/tmp", "kr-")
+	d, err := os.MkdirTemp(parent, "kr-")
 	if err != nil {
 		t.Fatal(err)
 	}

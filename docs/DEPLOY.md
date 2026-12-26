@@ -4,13 +4,15 @@
 
 ## 1. 获取程序
 
-每个程序一个文件，文件名不带版本号，都在 Release 中：`kiln`（CLI）、`kiln-runner` 有 darwin-arm64、linux-arm64、linux-amd64，`kiln-runner` 也有 npm 包 `@yuebanlaosiji/kilnflow-runner-<os>-<arch>`；`kiln-server`（Linux、macOS）另有镜像 `hewenyulucky/kilnflow`（`linux/arm64`、`linux/amd64`）。
+每个程序一个文件，文件名不带版本号，都在 Release 中：`kiln`（CLI）、`kiln-runner` 有 `darwin-arm64`、`linux-arm64`、`linux-amd64`、`windows-amd64.exe`、`windows-arm64.exe`，`kiln-runner` 也有 npm 包 `@yuebanlaosiji/kilnflow-runner-<os>-<arch>`（含 `windows-amd64`、`windows-arm64`）；`kiln-server`（Linux、macOS）另有镜像 `hewenyulucky/kilnflow`（`linux/arm64`、`linux/amd64`）。
 
 ```bash
-# Release：<程序名>-<os>-<arch>，校验和在 SHA256SUMS
+# Release：<程序名>-<os>-<arch>（Windows 带 .exe），校验和在 SHA256SUMS
 curl -fL -o kiln-runner https://github.com/hewenyu/kilnflow.dev/releases/latest/download/kiln-runner-darwin-arm64
 chmod +x kiln-runner && sudo mv kiln-runner /usr/local/bin/
-# npm：包中只有这一个程序，在 package/ 下
+# Windows PowerShell（注意用 curl.exe 而非 PowerShell 别名 curl）：
+# curl.exe -fL -o kiln-runner.exe https://github.com/hewenyu/kilnflow.dev/releases/latest/download/kiln-runner-windows-amd64.exe
+# npm：包中只有这一个程序，在 package/ 下（Windows 为 package/kiln-runner.exe）
 npm pack @yuebanlaosiji/kilnflow-runner-linux-amd64
 tar -xzf yuebanlaosiji-kilnflow-runner-linux-amd64-*.tgz package/kiln-runner
 ```
@@ -143,16 +145,16 @@ kiln-runner doctor
 kiln-runner service install  # 复制为启动器和当前版本，安装并启动开机自启的服务
 ```
 
-| | macOS | Linux |
-|---|---|---|
-| 服务 | LaunchAgent `dev.kiln.runner`（`~/Library/LaunchAgents/dev.kiln.runner.plist`） | systemd 用户服务 `kiln-runner`（`~/.config/systemd/user/kiln-runner.service`） |
-| 入口 | `~/kiln/bin/launcher/kiln-runner launch` | 同左 |
-| 重启 | `launchctl kickstart -k gui/$(id -u)/dev.kiln.runner` | `systemctl --user restart kiln-runner` |
-| 日志 | `~/kiln/logs/runner-<日期>.log`，保留 7 天；`runner.out.log` 只有启动失败和崩溃 | 同左；启动失败和崩溃在 `journalctl --user -u kiln-runner` |
+| | macOS | Linux | Windows |
+|---|---|---|---|
+| 服务 | LaunchAgent `dev.kiln.runner`（`~/Library/LaunchAgents/dev.kiln.runner.plist`） | systemd 用户服务 `kiln-runner`（`~/.config/systemd/user/kiln-runner.service`） | Windows 服务 `kiln-runner`（管理员 PowerShell 执行 `kiln-runner service install`） |
+| 入口 | `~/kiln/bin/launcher/kiln-runner launch` | 同左 | `%USERPROFILE%\kiln\bin\launcher\kiln-runner.exe launch` |
+| 重启 | `launchctl kickstart -k gui/$(id -u)/dev.kiln.runner` | `systemctl --user restart kiln-runner` | `Restart-Service kiln-runner` |
+| 日志 | `~/kiln/logs/runner-<日期>.log`，保留 7 天；`runner.out.log` 只有启动失败和崩溃 | 同左；启动失败和崩溃在 `journalctl --user -u kiln-runner` | `%USERPROFILE%\kiln\logs\runner-<日期>.log`，保留 7 天；`runner.out.log` 只有启动失败和崩溃 |
 
-Linux 还要执行一次 `sudo loginctl enable-linger "$USER"`（无人登录时继续运行）。服务的 `PATH` 取自执行 `service install` 的 shell。其他命令：`run`（前台）、`service uninstall`、`version`。
+Linux 还要执行一次 `sudo loginctl enable-linger "$USER"`（无人登录时继续运行）；Windows 用普通账号完成 `enroll` 与 `doctor`，安装或卸载服务时改用管理员 PowerShell（检查连通性时用 `curl.exe -fsS`）。服务的 `PATH` 取自执行 `service install` 的环境。其他命令：`run`（前台）、`service uninstall`、`version`。
 
-**什么时候会被自动拉起**：服务（launchd `KeepAlive` 的 `SuccessfulExit=false`、systemd `Restart=on-failure`）只在 Runner 以非 0 退出或被信号杀死时重启。Runner 收到 SIGTERM / SIGINT（`kill <pid>`、`systemctl --user stop`、Ctrl-C）时等正在执行的任务结束后以 0 退出，**不会**被拉起；被吊销后以 0 退出，同样不会被反复拉起；出错退出（例如连不上 Server、试用的新版本没有通过确认）、崩溃、`kill -9` 后会被拉起（systemd 等 5 秒；launchd 按它的节流，两次启动至少间隔 10 秒）。手工停止后用上表的“重启”命令再启动。服务定义只在 `service install` 时写入，旧版本装的服务文件不会自动更新：升级到新版本后重新执行一次 `kiln-runner service install` 即可（会重启服务，旧进程等正在执行的任务结束后退出）。数据目录的路径中有 `%`、`$`、空格等字符时服务定义照样正确；systemd 不接受可执行文件的路径中有引号、反斜杠、控制字符，Linux 上这时 `service install` 报错且不改动任何东西，换一个数据目录（`KILN_RUNNER_DIR`）再安装。
+**什么时候会被自动拉起**：服务（launchd `KeepAlive` 的 `SuccessfulExit=false`、systemd `Restart=on-failure`、Windows SCM 失败 5 秒自动重启）只在 Runner 以非 0 退出或被信号杀死时重启。Runner 收到停止信号（`kill <pid>`、`systemctl --user stop`、`Stop-Service kiln-runner`、Ctrl-C）时等正在执行的任务结束后以 0 退出，**不会**被拉起；被吊销后以 0 退出，同样不会被反复拉起；出错退出（例如连不上 Server、试用的新版本没有通过确认）、崩溃、`kill -9` 后会被拉起（systemd 与 Windows SCM 等 5 秒；launchd 按它的节流，两次启动至少间隔 10 秒）。手工停止后用上表的“重启”命令再启动。服务定义只在 `service install` 时写入，旧版本装的服务文件不会自动更新：升级到新版本后重新执行一次 `kiln-runner service install` 即可（会重启服务，旧进程等正在执行的任务结束后退出）。数据目录的路径中有 `%`、`$`、空格等字符时服务定义照样正确；systemd 不接受可执行文件的路径中有引号、反斜杠、控制字符，Linux 上这时 `service install` 报错且不改动任何东西，换一个数据目录（`KILN_RUNNER_DIR`）再安装。
 
 **oci executor**：`docker info` 可用即启用（数据目录要共享给 docker 虚拟机，见 #9）。Apple Silicon 要 `linux/amd64` 时设 `oci_platforms`（需 Rosetta / QEMU）。
 

@@ -293,7 +293,8 @@ func TestExpandExecutorErrors(t *testing.T) {
 		job  string
 		want string
 	}{
-		{"未知平台", "{ runs-on: windows/amd64, steps: [{run: x}] }", `job a：runs-on "windows/amd64" 不是已知平台`},
+		{"未知平台", "{ runs-on: freebsd/amd64, steps: [{run: x}] }", `job a：runs-on "freebsd/amd64" 不是已知平台`},
+		{"Windows 不支持 container", "{ runs-on: windows/amd64, container: 'docker.io/library/debian@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', steps: [{run: x}] }", "job a：container 只能用于 linux/* 平台（当前 runs-on 为 windows/amd64）"},
 		{"runs-on 表达式出错", "{ runs-on: '${{ nope }}', steps: [{run: x}] }", "job a：runs-on：表达式"},
 		{"表达式展开后的 container 没有 digest", "{ runs-on: linux/arm64, container: '${{ github.ref_name }}', steps: [{run: x}] }", "job a：container 必须用 digest 固定：main"},
 		{"多个错误都报告", "{ runs-on: linux/arm64, env: { A: '${{ x }}' }, steps: [{ run: '${{ y }}' }] }", "job a：steps.run：表达式 \"y\""},
@@ -306,11 +307,75 @@ func TestExpandExecutorErrors(t *testing.T) {
 	}
 }
 
+func TestExpandDefaultShellByPlatform(t *testing.T) {
+	cases := []struct {
+		name     string
+		platform string
+		extra    string
+		want     string
+	}{
+		{"Linux 默认 bash", "linux/amd64", "", "bash"},
+		{"macOS 默认 bash", "darwin/arm64", "", "bash"},
+		{"Windows amd64 默认 pwsh", "windows/amd64", "", "pwsh"},
+		{"Windows arm64 默认 pwsh", "windows/arm64", "", "pwsh"},
+		{"Windows 显式指定 defaults.run.shell", "windows/amd64", "defaults: { run: { shell: bash } }, ", "bash"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := mustExpand(t, "on: push\njobs:\n  a: { runs-on: "+c.platform+", "+c.extra+"steps: [{run: x}] }\n", ctx())
+			if got := planJob(t, p, "a").Spec.Steps[0].Shell; got != c.want {
+				t.Errorf("Shell = %q，期望 %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestExpandRejectsBackslashPaths(t *testing.T) {
+	pc := ctx()
+	pc.Vars = func(string) map[string]string { return map[string]string{"SUB": `a\b`} }
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "outputs 含反斜杠",
+			src:  "on: push\njobs:\n  a: { runs-on: windows/amd64, outputs: { bin: 'dist\\app.exe' }, steps: [{run: x}] }\n",
+			want: "outputs.bin 不能包含反斜杠",
+		},
+		{
+			name: "fetch.to 含反斜杠",
+			src: "on: push\njobs:\n" +
+				"  build: { runs-on: windows/amd64, outputs: { bin: dist/app.exe }, steps: [{run: x}] }\n" +
+				"  test: { needs: [build], runs-on: windows/amd64, fetch: [{ from: build.bin, to: 'in\\bin' }], steps: [{run: x}] }\n",
+			want: "fetch.to 不能包含反斜杠",
+		},
+		{
+			name: "steps.working-directory 含反斜杠",
+			src:  "on: push\njobs:\n  a: { runs-on: windows/amd64, steps: [{ run: x, working-directory: 'sub\\dir' }] }\n",
+			want: "steps.working-directory 不能包含反斜杠",
+		},
+		{
+			name: "表达式展开后的 working-directory 含反斜杠",
+			src:  "on: push\njobs:\n  a: { runs-on: windows/amd64, defaults: { run: { working-directory: '${{ vars.SUB }}' } }, steps: [{ run: x }] }\n",
+			want: "steps.working-directory 不能包含反斜杠",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := expandSrc(t, c.src, pc)
+			wantDiag(t, p.Diags, c.want)
+		})
+	}
+}
+
 func TestValidPlatform(t *testing.T) {
 	for p, want := range map[string]bool{
 		"linux/arm64": true, "linux/amd64": true, "darwin/arm64": true, "darwin/amd64": true,
+		"windows/amd64": true, "windows/arm64": true,
 		"linux/arm64/musl": true, "linux/amd64/gnu": true,
-		"windows/amd64": false, "linux/386": false, "linux/arm64/uclibc": false, "linux": false, "": false, PlatformServer: false,
+		"windows/amd64/gnu": false, "windows/amd64/musl": false,
+		"linux/386": false, "linux/arm64/uclibc": false, "linux": false, "": false, PlatformServer: false,
 	} {
 		if got := ValidPlatform(p); got != want {
 			t.Errorf("ValidPlatform(%q) = %v，期望 %v", p, got, want)

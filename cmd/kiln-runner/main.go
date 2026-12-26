@@ -96,6 +96,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		<-ctx.Done()
 		stop()
 	}()
+	if os.Getenv(runnerkit.StopEOFEnv) == "1" {
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			stop()
+		}()
+	}
 	a := &app{stdin: os.Stdin, stdout: stdout, stderr: stderr}
 	return a.exitCode(a.execute(ctx, args))
 }
@@ -112,8 +118,7 @@ func (a *app) execute(ctx context.Context, args []string) error {
 	case "run":
 		return a.runForeground(ctx)
 	case "launch":
-		// 服务入口（PLAN #27.7）：按 bin/state.json 选版本，exec 它的 run（只在失败时返回）
-		return runnerkit.Launch(runner.DefaultDir(), runner.Program.Name, []string{"run"}, syscall.Exec)
+		return runner.Launch(ctx, runner.DefaultDir())
 	case "service":
 		return a.service(ctx, rest)
 	case "drain", "undrain":
@@ -139,6 +144,9 @@ func (a *app) execute(ctx context.Context, args []string) error {
 func (a *app) exitCode(err error) int {
 	if err == nil || errors.Is(err, flag.ErrHelp) {
 		return exitOK
+	}
+	if errors.Is(err, runnerkit.ErrSwitchVersion) {
+		return runnerkit.ExitSwitchCode
 	}
 	if ue, ok := errors.AsType[*usageError](err); ok {
 		if ue.msg != "" {

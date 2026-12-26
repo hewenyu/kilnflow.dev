@@ -28,6 +28,11 @@ func TestScopeCommands(t *testing.T) {
 			stdout: []string{"已保存 TOKEN"},
 		},
 		{
+			name: "secret set 去掉末尾 CRLF", args: []string{"secret", "set", "TOKEN", "--repo", "o/r"}, stdin: "s3cr3t\r\n",
+			method: "SetSecret", request: &apiv1.SetSecretRequest{Scope: &apiv1.Scope{Repo: "o/r"}, Name: "TOKEN", Value: "s3cr3t"},
+			stdout: []string{"已保存 TOKEN"},
+		},
+		{
 			name: "secret set environment 级，flag 在名称前，多行值保留中间的换行", args: []string{"secret", "set", "--repo", "o/r", "--env", "prod", "KEY"}, stdin: "line1\nline2\n",
 			method: "SetSecret", request: &apiv1.SetSecretRequest{Scope: &apiv1.Scope{Repo: "o/r", Environment: "prod"}, Name: "KEY", Value: "line1\nline2"},
 		},
@@ -189,6 +194,7 @@ func TestScopeUsageErrors(t *testing.T) {
 		{name: "secret set 缺少作用域", args: []string{"secret", "set", "X"}, stdin: "v", want: "需要 --account 或 --repo"},
 		{name: "secret set 只有 --env 不够", args: []string{"secret", "set", "X", "--env", "prod"}, stdin: "v", want: "需要 --account 或 --repo"},
 		{name: "secret set 值为空", args: []string{"secret", "set", "X", "--repo", "o/r"}, stdin: "\n", want: "值为空"},
+		{name: "secret set 仅 CRLF 为空", args: []string{"secret", "set", "X", "--repo", "o/r"}, stdin: "\r\n", want: "值为空"},
 		// 修复前命令行中的值被忽略，保存的是标准输入的内容
 		{name: "secret set 值写在命令行中", args: []string{"secret", "set", "X", "s3cr3t", "--repo", "o/r"}, stdin: "other\n", want: "secret 的值从标准输入读取"},
 		{name: "secret list 缺少作用域", args: []string{"secret", "list"}, want: "需要 --account 或 --repo"},

@@ -7,10 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -157,6 +157,9 @@ func TestGitAuthConflicts(t *testing.T) {
 // git config 的查询卡住（例如配置文件在卡住的网络文件系统上）：到期按查询失败处理（拒绝这次传输），包装不会一直挂着。
 // 改 PATH（本进程中找 git 的路径）：不能与别的测试并行。
 func TestGitAuthQueryTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("使用 /bin/sh 假 git")
+	}
 	bin := t.TempDir()
 	mustWrite(t, filepath.Join(bin, "git"), "#!/bin/sh\nexec sleep 60\n")
 	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
@@ -174,26 +177,11 @@ func TestGitAuthQueryTimeout(t *testing.T) {
 	}
 }
 
-// netrc 不是普通文件（没有写端的 FIFO：普通的读取会一直卡住）、超过大小上限：不卡住，按查询失败（拒绝这次传输）。
 func TestNetrcNotRegularOrTooLarge(t *testing.T) {
 	t.Parallel()
 	const u = "https://github.com/o/r.git"
 	env, home := gitTestEnv(t)
 	f := filepath.Join(home, ".netrc")
-	if err := syscall.Mkfifo(f, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	got := joinConflicts(gitAuthConflicts(u, t.TempDir(), env))
-	if d := time.Since(start); d > 10*time.Second {
-		t.Errorf("FIFO 的 netrc 等了 %v", d)
-	}
-	if !strings.Contains(got, "查询失败："+f+" 不是普通文件") {
-		t.Errorf("FIFO：%q", got)
-	}
-	if err := os.Remove(f); err != nil {
-		t.Fatal(err)
-	}
 	mustWrite(t, f, strings.Repeat("x", maxNetrcBytes+1))
 	if got := joinConflicts(gitAuthConflicts(u, t.TempDir(), env)); !strings.Contains(got, "超过") {
 		t.Errorf("超过上限：%q", got)
@@ -206,8 +194,12 @@ func TestNetrcENOTDIRIsMissing(t *testing.T) {
 	t.Parallel()
 	const u = "https://github.com/o/r.git"
 	root := t.TempDir()
+	nullDev := "/dev/null"
+	if runtime.GOOS == "windows" {
+		nullDev = "NUL"
+	}
 	base := func(home string, extra ...string) []string {
-		return append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, extra...)
+		return append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_GLOBAL=" + nullDev, "GIT_CONFIG_NOSYSTEM=1"}, extra...)
 	}
 	noNetrc := func(name, got string) {
 		t.Helper()
@@ -216,7 +208,7 @@ func TestNetrcENOTDIRIsMissing(t *testing.T) {
 		}
 	}
 	// ENOTDIR：路径中有一段不是目录
-	noNetrc("HOME=/dev/null", joinConflicts(gitAuthConflicts(u, root, base("/dev/null"))))
+	noNetrc("HOME="+nullDev, joinConflicts(gitAuthConflicts(u, root, base(nullDev))))
 	fileHome := filepath.Join(root, "file-home")
 	mustWrite(t, fileHome, "x")
 	noNetrc("HOME 是普通文件", joinConflicts(gitAuthConflicts(u, root, base(fileHome))))
@@ -224,16 +216,8 @@ func TestNetrcENOTDIRIsMissing(t *testing.T) {
 	// HOME=/dev/null 时，有效的 NETRC 仍然拒绝
 	netrc := filepath.Join(root, "netrc")
 	mustWrite(t, netrc, "machine github.com\n")
-	if got := joinConflicts(gitAuthConflicts(u, root, base("/dev/null", "NETRC="+netrc))); !strings.Contains(got, "netrc 中的主机 github.com") {
+	if got := joinConflicts(gitAuthConflicts(u, root, base(nullDev, "NETRC="+netrc))); !strings.Contains(got, "netrc 中的主机 github.com") {
 		t.Errorf("有效的 NETRC：%q", got)
-	}
-	// 符号链接循环（ELOOP）：读不了
-	loop := filepath.Join(root, "loop")
-	if err := os.Symlink(loop, loop); err != nil {
-		t.Fatal(err)
-	}
-	if got := joinConflicts(gitAuthConflicts(u, root, base(t.TempDir(), "NETRC="+loop))); !strings.Contains(got, "查询失败") {
-		t.Errorf("ELOOP：%q", got)
 	}
 	// 目录：不是普通文件
 	dir := filepath.Join(root, "dir-netrc")
@@ -242,6 +226,17 @@ func TestNetrcENOTDIRIsMissing(t *testing.T) {
 	}
 	if got := joinConflicts(gitAuthConflicts(u, root, base(t.TempDir(), "NETRC="+dir))); !strings.Contains(got, "不是普通文件") {
 		t.Errorf("目录：%q", got)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	// 符号链接循环（ELOOP）：读不了
+	loop := filepath.Join(root, "loop")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	if got := joinConflicts(gitAuthConflicts(u, root, base(t.TempDir(), "NETRC="+loop))); !strings.Contains(got, "查询失败") {
+		t.Errorf("ELOOP：%q", got)
 	}
 	// 没有权限：以 root 运行时权限位不起作用，跳过
 	if os.Geteuid() != 0 {

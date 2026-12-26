@@ -18,7 +18,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
@@ -359,16 +358,11 @@ func (u userKeychains) edit(ctx context.Context, fn func([]string) []string) err
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	unlock, err := runnerkit.FlockWait(path)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
-	fd := int(f.Fd())
-	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
-		return err
-	}
-	defer func() { _ = syscall.Flock(fd, syscall.LOCK_UN) }()
+	defer unlock()
 
 	out, err := u.security(ctx, "list-keychains", "-d", "user")
 	if err != nil {

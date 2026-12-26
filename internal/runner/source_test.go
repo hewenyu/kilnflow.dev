@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,7 +42,7 @@ func TestCheckout(t *testing.T) {
 		t.Fatalf("a.txt = %q, %v", b, err)
 	}
 	st, err := os.Stat(filepath.Join(dest, "bin", "run.sh"))
-	if err != nil || st.Mode().Perm()&0o111 == 0 {
+	if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0) {
 		t.Fatalf("bin/run.sh：%v %v", st, err)
 	}
 	if target, err := os.Readlink(filepath.Join(dest, "link")); err != nil || target != "a.txt" {
@@ -121,8 +122,12 @@ func TestGitEnvFrom(t *testing.T) {
 		"SSL_CERT_FILE=/ca.pem", "SSL_CERT_DIR=/cas", "GIT_SSL_CAINFO=/gitca.pem", "GIT_SSL_CAPATH=/gitcapath", "LC_ALL=C",
 	}
 	fixed := func(extra ...[2]string) []string {
+		nullPath := "/dev/null"
+		if runtime.GOOS == "windows" {
+			nullPath = "NUL"
+		}
 		env := []string{
-			"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "HOME=/dev/null", "GIT_TERMINAL_PROMPT=0",
+			"GIT_CONFIG_GLOBAL=" + nullPath, "GIT_CONFIG_NOSYSTEM=1", "HOME=" + nullPath, "GIT_TERMINAL_PROMPT=0",
 			"GIT_CONFIG_COUNT=" + strconv.Itoa(6+len(extra)),
 		}
 		config := append([][2]string{
@@ -341,7 +346,11 @@ func sourceHelper(t *testing.T, name string) {
 func sourceHelperEnv(t *testing.T) {
 	t.Helper()
 	keep := map[string]string{}
-	for _, k := range []string{"PATH", "TMPDIR"} {
+	keys := []string{"PATH", "TMPDIR"}
+	if runtime.GOOS == "windows" {
+		keys = append(keys, "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+	}
+	for _, k := range keys {
 		if v, ok := os.LookupEnv(k); ok {
 			keep[k] = v
 		}

@@ -74,7 +74,7 @@
   - 仅在用户显式配置的范围内运行，不采集遥测数据，不上传本地私有信息。
 - **专注 CI，不做 CD**：不设审批流或人工门禁，发布仅由 `v*` tag 触发。
 - **不兼容 Marketplace Action**：不支持 `uses:`；表达式仅支持规划期可求值的上下文（`github`、`matrix`、`inputs`、`vars`、`secrets` 等）。
-- **平台支持**：Runner 支持 `darwin/arm64`、`linux/arm64`、`linux/amd64`；Windows 产物通过交叉编译产出。
+- **平台支持**：Runner 原生支持 `darwin/arm64`、`linux/arm64`、`linux/amd64`、`windows/amd64`、`windows/arm64`（`host` executor），亦支持跨平台交叉编译。
 - **轻量存储（过程数据保留 12 小时）**：日志、产物、缓存到期自动清理，长期仅保留元数据与结果；正式产物由发布目标持久化。
 
 ---
@@ -88,7 +88,7 @@
 | 组件 | 要求 |
 |---|---|
 | **Server** | 一台装有 Docker Compose 的 Linux 主机，具备 GitHub 可访问的 HTTPS 公网入口（反代或 Cloudflare Tunnel / Tailscale Funnel，转发至 `127.0.0.1:8080`） |
-| **Runner** | 一台构建机（`darwin/arm64`、`linux/arm64` 或 `linux/amd64`），可与 Server 同机 |
+| **Runner** | 一台构建机（`darwin/arm64`、`linux/arm64`、`linux/amd64`、`windows/amd64` 或 `windows/arm64`），可与 Server 同机 |
 | **仓库** | 一个属于你自己 GitHub 账号的私有仓库（下以 Go 仓库为例） |
 
 ### 1. 创建 GitHub App
@@ -174,8 +174,8 @@ push 后 GitHub 提交页会出现 `ci (push)`、`ci / test (push)` Check Run；
 | 组件 | 获取方式 | 支持平台 |
 |---|---|---|
 | `kiln-server` | Docker Hub 镜像 `docker.io/hewenyulucky/kilnflow`；或 [GitHub Release](https://github.com/hewenyu/kilnflow.dev/releases/latest) 二进制 | `linux-arm64`、`linux-amd64`、`darwin-arm64`（镜像仅 Linux） |
-| `kiln-runner` | [GitHub Release](https://github.com/hewenyu/kilnflow.dev/releases/latest) 二进制；或 npm `@yuebanlaosiji/kilnflow-runner-<os>-<arch>` | `darwin-arm64`、`linux-arm64`、`linux-amd64` |
-| `kiln`（CLI） | [GitHub Release](https://github.com/hewenyu/kilnflow.dev/releases/latest) 二进制 | `darwin-arm64`、`linux-arm64`、`linux-amd64` |
+| `kiln-runner` | [GitHub Release](https://github.com/hewenyu/kilnflow.dev/releases/latest) 二进制；或 npm `@yuebanlaosiji/kilnflow-runner-<os>-<arch>` | `darwin-arm64`、`linux-arm64`、`linux-amd64`、`windows-amd64`、`windows-arm64` |
+| `kiln`（CLI） | [GitHub Release](https://github.com/hewenyu/kilnflow.dev/releases/latest) 二进制 | `darwin-arm64`、`linux-arm64`、`linux-amd64`、`windows-amd64`、`windows-arm64` |
 
 Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashboard 按台升级（失败自动回滚）；Server 通过更新容器镜像手动升级。
 

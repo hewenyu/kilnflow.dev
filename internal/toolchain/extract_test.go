@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -69,7 +70,7 @@ func TestExtractTarGz(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(filepath.Join(dest, "bin", "go"))
-	if err != nil || st.Mode().Perm()&0o111 == 0 {
+	if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0) {
 		t.Fatalf("bin/go：%v %v", st, err)
 	}
 	if target, err := os.Readlink(filepath.Join(dest, "bin", "alias")); err != nil || target != "go" {
@@ -124,6 +125,21 @@ func TestExtractRejectsEscape(t *testing.T) {
 			return []tarEntry{
 				{name: "pkg/d1/d2/d3/link", typ: tar.TypeSymlink, link: "../../.."},
 				{name: "pkg/escape", typ: tar.TypeSymlink, link: "d1/d2/d3/link/../../outside"},
+			}
+		}},
+		{"Windows 盘符绝对路径符号链接", func(string) []tarEntry {
+			return []tarEntry{
+				{name: "pkg/a", typ: tar.TypeSymlink, link: `C:\Windows\System32`},
+			}
+		}},
+		{"Windows 根相对反斜杠符号链接", func(string) []tarEntry {
+			return []tarEntry{
+				{name: "pkg/a", typ: tar.TypeSymlink, link: `\Windows\System32`},
+			}
+		}},
+		{"Windows UNC 符号链接", func(string) []tarEntry {
+			return []tarEntry{
+				{name: "pkg/a", typ: tar.TypeSymlink, link: `\\server\share\file`},
 			}
 		}},
 	}
@@ -295,5 +311,35 @@ func TestExtractInvalidArchives(t *testing.T) {
 				t.Fatalf("extract = %v，期望包含 %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestIsAbsLinkTarget(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		target string
+		want   bool
+	}{
+		{"/etc", true},
+		{"/etc/passwd", true},
+		{`\Windows`, true},
+		{`\Windows\System32`, true},
+		{`\\server\share`, true},
+		{`\\server\share\file`, true},
+		{`C:\Windows`, true},
+		{`C:/Windows`, true},
+		{`C:relative`, true},
+		{`d:\foo`, true},
+		{"bun", false},
+		{"../lib/npm", false},
+		{"bin/go", false},
+	}
+	for _, tc := range cases {
+		if got := isAbsLinkTarget(tc.target); got != tc.want {
+			t.Errorf("isAbsLinkTarget(%q) = %v，期望 %v", tc.target, got, tc.want)
+		}
+		if tc.want && linkInside("a", tc.target) {
+			t.Errorf("linkInside(a, %q) = true，期望拒绝", tc.target)
+		}
 	}
 }

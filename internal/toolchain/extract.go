@@ -297,7 +297,7 @@ func (x *extractor) checkLinkChain(start string) error {
 		if err != nil {
 			return err
 		}
-		if target == "" || filepath.IsAbs(target) {
+		if target == "" || isAbsLinkTarget(target) {
 			return fmt.Errorf("归档中的符号链接 %s 指向解包目录之外：%s", start, target)
 		}
 		parts := strings.Split(filepath.ToSlash(target), "/")
@@ -330,10 +330,22 @@ func (x *extractor) link(name, rawTarget string) error {
 
 // linkInside 判断符号链接 name → target 按字面解析后是否仍在根目录之内。
 func linkInside(name, target string) bool {
-	if target == "" || filepath.IsAbs(target) {
+	if target == "" || isAbsLinkTarget(target) {
 		return false
 	}
 	return filepath.IsLocal(filepath.Join(filepath.Dir(name), target))
+}
+
+func isAbsLinkTarget(target string) bool {
+	return filepath.IsAbs(target) ||
+		filepath.VolumeName(target) != "" ||
+		strings.HasPrefix(target, "/") ||
+		strings.HasPrefix(target, `\`) ||
+		hasDrivePrefix(target)
+}
+
+func hasDrivePrefix(p string) bool {
+	return len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z'))
 }
 
 func stripPath(name string, strip int) (string, bool) {

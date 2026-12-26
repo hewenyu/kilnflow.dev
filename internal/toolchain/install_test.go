@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -44,6 +45,14 @@ func TestInstall(t *testing.T) {
 			},
 		},
 		{
+			name: "go（windows zip）",
+			ref:  Ref{Name: "go", Version: "1.24.4", Platform: "windows/amd64", Digest: rel.goWin.digest},
+			files: []installed{
+				{path: "bin/go.exe", content: "go1.24.4-win", exec: true},
+				{path: "VERSION", content: "go1.24.4"},
+			},
+		},
+		{
 			name: "node",
 			ref:  Ref{Name: "node", Version: "22.11.0", Platform: "linux/amd64", Digest: rel.nodeLinux.digest},
 			files: []installed{
@@ -52,12 +61,22 @@ func TestInstall(t *testing.T) {
 			},
 		},
 		{
+			name: "node（windows zip，根目录可执行文件）",
+			ref:  Ref{Name: "node", Version: "22.11.0", Platform: "windows/amd64", Digest: rel.nodeWin.digest},
+			files: []installed{
+				{path: "node.exe", content: "node-win", exec: true},
+				{path: "npm.cmd", content: "npm-win", exec: true},
+			},
+		},
+		{
 			name: "pnpm（平台无关，生成启动脚本）",
 			ref:  Ref{Name: "pnpm", Version: "9.12.0", Platform: anyPlatform, Digest: rel.pnpm.digest},
 			files: []installed{
 				{path: "bin/pnpm.cjs", content: "pnpm"},
 				{path: ".kiln-bin/pnpm", content: "#!/bin/sh\nexec node \"$(dirname \"$0\")/../bin/pnpm.cjs\" \"$@\"\n", exec: true},
+				{path: ".kiln-bin/pnpm.cmd", content: "@echo off\r\nnode \"%~dp0\\..\\bin\\pnpm.cjs\" %*\r\n", exec: true},
 				{path: ".kiln-bin/pnpx", content: "#!/bin/sh\nexec node \"$(dirname \"$0\")/../bin/pnpx.cjs\" \"$@\"\n", exec: true},
+				{path: ".kiln-bin/pnpx.cmd", content: "@echo off\r\nnode \"%~dp0\\..\\bin\\pnpx.cjs\" %*\r\n", exec: true},
 			},
 		},
 		{
@@ -70,11 +89,29 @@ func TestInstall(t *testing.T) {
 			},
 		},
 		{
+			name: "pnpm（windows 原生可执行文件）",
+			ref:  Ref{Name: "pnpm", Version: "12.14.0", Platform: "windows/amd64", Digest: rel.pnpmWinX64.digest},
+			files: []installed{
+				{path: "pnpm.exe", content: "native pnpm win", exec: true},
+				{path: ".kiln-bin/pnpm.exe", content: "native pnpm win", exec: true},
+				{path: ".kiln-bin/pnpx.cmd", content: "@echo off\r\n\"%~dp0pnpm.exe\" dlx %*\r\n", exec: true},
+				{path: ".kiln-bin/pnpx", content: "#!/bin/sh\nexec \"$(dirname \"$0\")/pnpm.exe\" dlx \"$@\"\n", exec: true},
+			},
+		},
+		{
 			name: "bun（zip，bunx 链接到 bun）",
 			ref:  Ref{Name: "bun", Version: "1.1.30", Platform: "linux/amd64", Digest: rel.bunLinux.digest},
 			files: []installed{
 				{path: "bun", content: "bun", exec: true},
 				{path: "bunx", link: "bun"},
+			},
+		},
+		{
+			name: "bun（windows zip，bunx.exe 副本）",
+			ref:  Ref{Name: "bun", Version: "1.1.30", Platform: "windows/amd64", Digest: rel.bunWin.digest},
+			files: []installed{
+				{path: "bun.exe", content: "bun-win", exec: true},
+				{path: "bunx.exe", content: "bun-win", exec: true},
 			},
 		},
 	}
@@ -88,7 +125,7 @@ func TestInstall(t *testing.T) {
 			if want := filepath.Join(root, strings.TrimPrefix(tc.ref.Digest, cas.DigestPrefix)); dir != want {
 				t.Errorf("目录 = %s，期望 %s", dir, want)
 			}
-			wantMeta := &Meta{Name: tc.ref.Name, Version: tc.ref.Version, Platform: tc.ref.Platform, Digest: tc.ref.Digest, Env: importers[tc.ref.Name].Env()}
+			wantMeta := &Meta{Name: tc.ref.Name, Version: tc.ref.Version, Platform: tc.ref.Platform, Digest: tc.ref.Digest, Env: importers[tc.ref.Name].Env(tc.ref.Platform)}
 			if !reflect.DeepEqual(m, wantMeta) {
 				t.Errorf("Meta = %+v，期望 %+v", m, wantMeta)
 			}
@@ -96,9 +133,10 @@ func TestInstall(t *testing.T) {
 			if onDisk, err := readMeta(dir); err != nil || !reflect.DeepEqual(onDisk, wantMeta) {
 				t.Errorf("磁盘上的元数据 = %+v, %v", onDisk, err)
 			}
-			// runtime 目录所有用户可读
-			if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o755 {
-				t.Errorf("目录权限 = %v, %v，期望 0755", st.Mode().Perm(), err)
+			if runtime.GOOS != "windows" {
+				if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o755 {
+					t.Errorf("目录权限 = %v, %v，期望 0755", st.Mode().Perm(), err)
+				}
 			}
 			for _, want := range tc.files {
 				assertInstalled(t, dir, want)
@@ -164,7 +202,7 @@ func TestInstallWaitsForOtherProcess(t *testing.T) {
 		t.Fatalf("等锁期间下载了 %d 次", n)
 	}
 	// "另一个进程"装好后释放
-	want := &Meta{Name: "go", Version: "1.24.4", Platform: "linux/amd64", Digest: ref.Digest, Env: goImporter{}.Env()}
+	want := &Meta{Name: "go", Version: "1.24.4", Platform: "linux/amd64", Digest: ref.Digest, Env: goImporter{}.Env("linux/amd64")}
 	b, err := json.Marshal(want)
 	if err != nil {
 		t.Fatal(err)
@@ -311,8 +349,8 @@ func TestInstallErrors(t *testing.T) {
 		},
 		{
 			name: "平台没有发行包",
-			ref:  Ref{Name: "go", Version: "1.24.4", Platform: "windows/amd64", Digest: rel.goLinux.digest},
-			want: []string{"没有 windows/amd64 平台"},
+			ref:  Ref{Name: "go", Version: "1.24.4", Platform: "freebsd/amd64", Digest: rel.goLinux.digest},
+			want: []string{"没有 freebsd/amd64 平台"},
 		},
 		{
 			name: "下载 404",
@@ -417,7 +455,7 @@ func TestInstallUsesExistingMeta(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	want := &Meta{Name: "node", Version: "22.11.0", Platform: "linux/amd64", Digest: digest, Env: nodeImporter{}.Env()}
+	want := &Meta{Name: "node", Version: "22.11.0", Platform: "linux/amd64", Digest: digest, Env: nodeImporter{}.Env("linux/amd64")}
 	b, err := json.Marshal(want)
 	if err != nil {
 		t.Fatal(err)
@@ -436,10 +474,10 @@ func TestInstallUsesExistingMeta(t *testing.T) {
 
 func TestApplyEnv(t *testing.T) {
 	t.Parallel()
-	goMeta := &Meta{Env: goImporter{}.Env()}
-	nodeMeta := &Meta{Env: nodeImporter{}.Env()}
-	pnpmMeta := &Meta{Env: pnpmImporter{}.Env()}
-	bunMeta := &Meta{Env: bunImporter{}.Env()}
+	goMeta := &Meta{Env: goImporter{}.Env("linux/amd64")}
+	nodeMeta := &Meta{Env: nodeImporter{}.Env("linux/amd64")}
+	pnpmMeta := &Meta{Env: pnpmImporter{}.Env("linux/amd64")}
+	bunMeta := &Meta{Env: bunImporter{}.Env("linux/amd64")}
 	cases := []struct {
 		name    string
 		base    map[string]string
@@ -546,7 +584,7 @@ func assertInstalled(t *testing.T, dir string, want installed) {
 	}
 	if want.link != "" {
 		target, err := os.Readlink(p)
-		if err != nil || target != want.link {
+		if err != nil || filepath.ToSlash(target) != want.link {
 			t.Errorf("%s → %q, %v，期望 → %q", want.path, target, err, want.link)
 		}
 		return
@@ -555,8 +593,10 @@ func assertInstalled(t *testing.T, dir string, want installed) {
 	if err != nil || string(b) != want.content {
 		t.Errorf("%s 的内容 = %q, %v，期望 %q", want.path, b, err, want.content)
 	}
-	if exec := st.Mode()&0o111 != 0; exec != want.exec {
-		t.Errorf("%s 的权限 = %v，期望可执行 = %v", want.path, st.Mode(), want.exec)
+	if runtime.GOOS != "windows" {
+		if exec := st.Mode()&0o111 != 0; exec != want.exec {
+			t.Errorf("%s 的权限 = %v，期望可执行 = %v", want.path, st.Mode(), want.exec)
+		}
 	}
 }
 
@@ -574,6 +614,44 @@ func assertNoTemp(t *testing.T, root string) {
 	}
 }
 
+func TestApplyEnvWithSep(t *testing.T) {
+	t.Parallel()
+	goMeta := &Meta{Env: goImporter{}.Env("windows/amd64")}
+	nodeMeta := &Meta{Env: nodeImporter{}.Env("windows/amd64")}
+	pnpmMeta := &Meta{Env: pnpmImporter{}.Env("windows/amd64")}
+	bunMeta := &Meta{Env: bunImporter{}.Env("windows/amd64")}
+	if want := []string{"."}; !slices.Equal(nodeMeta.Env["PATH"].PrependPaths, want) {
+		t.Fatalf("Windows Node PATH = %v，期望 %v", nodeMeta.Env["PATH"].PrependPaths, want)
+	}
+
+	env := map[string]string{"PATH": `C:\Windows\System32`}
+	mounts := []Mounted{
+		{Mount: `C:\kiln\rt\go\`, Meta: goMeta},
+		{Mount: `C:\kiln\rt\node`, Meta: nodeMeta},
+		{Mount: `C:\kiln\rt\pnpm\`, Meta: pnpmMeta},
+		{Mount: `C:\kiln\rt\bun`, Meta: bunMeta},
+	}
+	if err := ApplyEnvWithSep(env, mounts, ";"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"PATH":        `C:\kiln\rt\go\bin;C:\kiln\rt\node;C:\kiln\rt\pnpm\.kiln-bin;C:\kiln\rt\bun;C:\Windows\System32`,
+		"GOROOT":      `C:\kiln\rt\go\`,
+		"GOTOOLCHAIN": "local",
+	}
+	if !reflect.DeepEqual(env, want) {
+		t.Errorf("env = %v，期望 %v", env, want)
+	}
+
+	envFallback := map[string]string{"PATH": "/usr/bin"}
+	if err := ApplyEnvWithSep(envFallback, []Mounted{{Mount: "/rt/node", Meta: &Meta{Env: nodeImporter{}.Env("linux/amd64")}}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := envFallback["PATH"]; got != "/rt/node/bin:/usr/bin" {
+		t.Errorf("空分隔符 PATH = %q，期望 /rt/node/bin:/usr/bin", got)
+	}
+}
+
 // 只有 bin/pnpm.mjs 的 JavaScript 发行包：启动脚本执行 .mjs 入口。
 func TestPnpmPostExtractMJS(t *testing.T) {
 	dir := t.TempDir()
@@ -583,12 +661,14 @@ func TestPnpmPostExtractMJS(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(dir, "bin", "pnpm.mjs"), "pnpm")
 	writeFile(t, filepath.Join(dir, "bin", "pnpx.mjs"), "pnpx")
-	if err := (pnpmImporter{}).PostExtract(dir); err != nil {
+	if err := (pnpmImporter{}).PostExtract(dir, anyPlatform); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
-		"pnpm": "#!/bin/sh\nexec node \"$(dirname \"$0\")/../bin/pnpm.mjs\" \"$@\"\n",
-		"pnpx": "#!/bin/sh\nexec node \"$(dirname \"$0\")/../bin/pnpx.mjs\" \"$@\"\n",
+		"pnpm":     "#!/bin/sh\nexec node \"$(dirname \"$0\")/../bin/pnpm.mjs\" \"$@\"\n",
+		"pnpm.cmd": "@echo off\r\nnode \"%~dp0\\..\\bin\\pnpm.mjs\" %*\r\n",
+		"pnpx":     "#!/bin/sh\nexec node \"$(dirname \"$0\")/../bin/pnpx.mjs\" \"$@\"\n",
+		"pnpx.cmd": "@echo off\r\nnode \"%~dp0\\..\\bin\\pnpx.mjs\" %*\r\n",
 	} {
 		b, err := os.ReadFile(filepath.Join(dir, shimDir, name))
 		if err != nil || string(b) != want {

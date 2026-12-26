@@ -100,11 +100,11 @@ jobs:
 | `on: pull_request` | `branches`（匹配 base）、`branches-ignore`、`paths`、`paths-ignore`、`types`（只支持 `opened`、`synchronize`、`reopened`、`ready_for_review`，默认前三个）；忽略 fork PR |
 | `on: workflow_dispatch` | `inputs` 支持 `string`、`boolean`、`choice`（须有 `options`）；Dashboard 或 `kiln dispatch REPO WORKFLOW [--ref] [-i k=v]` 触发。`kiln lint` 校验默认值。触发时按目标提交校验，留空取默认值，缺少必填项、值不合法或名称未声明时不创建 run |
 | `on: schedule` | 只解析并给出警告，**尚未实现** |
-| `runs-on: [self-hosted, macOS, ARM64]` | `runs-on: darwin/arm64`：`darwin` / `linux` 加 `arm64` / `amd64`（可再加 `/gnu`、`/musl`），可用表达式；另可加 `pool:` |
-| `container:` | `<镜像>` 或 `{image: …}`，须 digest 固定，用 oci executor（没写用 host）；只支持 `image`（`env` 写在 job 级） |
+| `runs-on: [self-hosted, macOS, ARM64]` | `runs-on: darwin/arm64`：`darwin` / `linux` / `windows` 加 `arm64` / `amd64`（`linux` 可再加 `/gnu`、`/musl`），可用表达式；另可加 `pool:` |
+| `container:` | `<镜像>` 或 `{image: …}`，须 digest 固定，仅支持 `linux/*`（用 oci executor，没写用 host）；只支持 `image`（`env` 写在 job 级） |
 | — | `vm:`：Tart 镜像（OCI 引用，带 digest），tart executor；**尚未实现** |
 | `strategy.matrix`（`include`、`exclude`、`fail-fast`、`max-parallel`）、`env`、`defaults.run`、`needs`、`timeout-minutes`、`environment`（名称或 `{name, url}`） | 相同。不支持 job 级 `continue-on-error` |
-| `steps[]` 的 `id`、`name`、`if`、`run`、`shell`、`working-directory`、`env`、`continue-on-error` | 相同（`run` 必填）；`if` 为 false 的 step 规划时去掉；不支持 `timeout-minutes`。`shell` 默认 `bash`（`--noprofile --norc -eo pipefail`），另有 `sh`、`python` 或含 `{0}` 的自定义命令 |
+| `steps[]` 的 `id`、`name`、`if`、`run`、`shell`、`working-directory`、`env`、`continue-on-error` | 相同（`run` 必填）；`if` 为 false 规划时去掉；不支持 `timeout-minutes`。`shell` 在 Linux/macOS 默认 `bash`（`--noprofile --norc -eo pipefail`），Windows 默认 `pwsh`，另支持 `powershell`、`cmd`、`bash`、`sh`、`python` 或含 `{0}` 的自定义命令 |
 | `concurrency` | workflow 级相同，`cancel-in-progress` 默认 `false`；job 级**未实现** |
 | `services:` | 只支持 `image`、`env`，另加 `command`（覆盖默认命令）；按服务名访问，无需 `ports` |
 | `if:` | 只能引用 `github`、`matrix`、`inputs`、`vars`，规划时求值，false 则 job 为 skipped |
@@ -128,7 +128,7 @@ jobs:
 | `reproducible` | `false` | 只是标记，供**尚未实现**的抽样校验和 `release.verify-reproducible` 用 |
 | `cache` | `true` | `false` 时每次执行、不写缓存；`effects` job、发布 job 强制 `false` |
 | `resources` | `{cpu: 1, memory: 1Gi}` | 按 Runner 有效容量装箱，超过所有兼容 Runner 则一直等；oci 用 `--cpus`、`--memory` 强制，host 不限制 |
-| `toolcache` | 无 | `[{name, env}]`：每个 `(Runner, 执行身份, 仓库, 平台, name)` 一个持久目录，`env` 指向它。`name` 是安全的单段标识符（字母或数字开头，只含字母、数字、点、下划线和连字符，最长 64 字符，不含 `..`、路径分隔符和冒号）；`env` 是合法环境变量名（`[A-Za-z_][A-Za-z0-9_]*`，不以 `__` 开头），不能覆写 `PATH`、`HOME`、`TMPDIR`、`SHELL`、`IFS`、`ENV`、`BASH_ENV`、`LD_PRELOAD`、`LD_LIBRARY_PATH` 及 `LD_*`、`DYLD_*`、`GIT_*`、`KILN_*`、`__*` 前缀。**不计入 action key**，只用于会自校验缓存、支持并发的工具（如 `GOCACHE`） |
+| `toolcache` | 无 | `[{name, env}]`：按 `(Runner, 执行身份, 仓库, 平台, name)` 隔离的持久目录，`env` 指向它。`name` 为安全单段标识（字母/数字开头，含字母、数字、`.`、`_`、`-`，最长 64 字符，不含 `..`/分隔符/冒号）；`env` 为合法变量名（`[A-Za-z_][A-Za-z0-9_]*`，不以 `__` 开头），不能覆写（大小写不敏感）`PATH`、`HOME`、`TMPDIR`、`SHELL`、`IFS`、`ENV`、`BASH_ENV`、`LD_PRELOAD`、`LD_LIBRARY_PATH` 及 `LD_*`、`DYLD_*`、`GIT_*`、`KILN_*`、`__*` 前缀。**不计入 action key**，仅用于自校验且支持并发的工具缓存（如 `GOCACHE`） |
 | `services` | 无 | `{<服务名>: {image, env, command}}`，只用于带 `container:` 的 job；服务名与 `toolcache.name` 同一规则（字母或数字开头，只含字母、数字、点、下划线和连字符，最长 64 字符，不含 `..`）；`image`（含表达式展开后的结果）必须固定为 `@sha256:<64 位小写十六进制>`；按服务名访问；有 HEALTHCHECK 时等 healthy 再跑第一个 step（最多 2 分钟，超时或容器退出按 `infra.prepare` 失败，附服务最后几行日志）；`env` 不能引用 secret；镜像 digest、env、command 计入 action key |
 | `repositories` | 无 | 额外只读访问的仓库（`owner/name`，须同一 installation），拉私有依赖用；计入 action key |
 | `pool` | 无（任意） | 只在该 pool 的 Runner 上执行 |

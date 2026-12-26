@@ -218,6 +218,31 @@ func TestGeneratePnpmNative(t *testing.T) {
 	}
 }
 
+func TestGenerateWindows(t *testing.T) {
+	f := newFakeUpstream(t)
+	rel := registerAll(t, f)
+	repo := writeRepo(t, map[string]string{
+		"go.mod":       "module x\n\ngo 1.24\n",
+		"package.json": `{"packageManager":"pnpm@12.14.0","devEngines":{"runtime":[{"name":"node","version":"22.11.0"},{"name":"bun","version":"1.1.30"}]}}`,
+	})
+	needs := map[string][]string{
+		"go":   {"windows/amd64"},
+		"node": {"windows/amd64"},
+		"pnpm": {"windows/amd64"},
+		"bun":  {"windows/amd64"},
+	}
+	lock, err := Generate(context.Background(), repo, needs, nil, discardf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertLock(t, lock, map[string]*LockEntry{
+		"go":   {Name: "go", Version: "1.24.4", Platforms: map[string]string{"windows/amd64": rel.goWin.digest}},
+		"node": {Name: "node", Version: "22.11.0", Platforms: map[string]string{"windows/amd64": rel.nodeWin.digest}},
+		"pnpm": {Name: "pnpm", Version: "12.14.0", Platforms: map[string]string{"windows/amd64": rel.pnpmWinX64.digest}},
+		"bun":  {Name: "bun", Version: "1.1.30", Platforms: map[string]string{"windows/amd64": rel.bunWin.digest}},
+	})
+}
+
 func TestGenerateErrors(t *testing.T) {
 	f := newFakeUpstream(t)
 	registerAll(t, f)
@@ -230,12 +255,12 @@ func TestGenerateErrors(t *testing.T) {
 		{name: "不是内置 runtime", files: nil, needs: map[string][]string{"deno": {"linux/amd64"}}, want: "不是内置 runtime"},
 		{name: "没有版本声明", files: nil, needs: map[string][]string{"go": {"linux/amd64"}}, want: "找不到 runtime go 的版本声明"},
 		{name: "版本不存在", files: map[string]string{"go.mod": "module x\ngo 1.21\n"}, needs: map[string][]string{"go": {"linux/amd64"}}, want: `go.mod go = "1.21"`},
-		{name: "平台没有发行包", files: map[string]string{"go.mod": "module x\ngo 1.24\n"}, needs: map[string][]string{"go": {"windows/amd64"}}, want: "没有 windows/amd64 平台的 Go 1.24.4 发行包"},
-		{name: "Node 不支持的平台", files: map[string]string{".nvmrc": "22"}, needs: map[string][]string{"node": {"windows/arm64"}}, want: "没有 windows/arm64 平台的 Node 发行包"},
+		{name: "平台没有发行包", files: map[string]string{"go.mod": "module x\ngo 1.24\n"}, needs: map[string][]string{"go": {"freebsd/amd64"}}, want: "没有 freebsd/amd64 平台的 Go 1.24.4 发行包"},
+		{name: "Node 不支持的平台", files: map[string]string{".nvmrc": "22"}, needs: map[string][]string{"node": {"freebsd/amd64"}}, want: "没有 freebsd/amd64 平台的 Node 发行包"},
 		{name: "SHASUMS 中没有该平台", files: map[string]string{".nvmrc": "22"}, needs: map[string][]string{"node": {"linux/arm64"}}, want: "SHASUMS256.txt 中没有 node-v22.11.0-linux-arm64.tar.gz"},
 		// 假上游中没有 pnpm 9.11.0 的版本元数据
 		{name: "上游 404", files: map[string]string{"package.json": `{"packageManager":"pnpm@9.11.0"}`}, needs: map[string][]string{"pnpm": {"linux/amd64"}}, want: "404"},
-		{name: "pnpm 原生发行中没有该平台", files: map[string]string{"package.json": `{"packageManager":"pnpm@12.14.0"}`}, needs: map[string][]string{"pnpm": {"windows/amd64"}}, want: "没有 windows/amd64 平台的 pnpm 发行包"},
+		{name: "pnpm 原生发行中没有该平台", files: map[string]string{"package.json": `{"packageManager":"pnpm@12.14.0"}`}, needs: map[string][]string{"pnpm": {"freebsd/amd64"}}, want: "没有 freebsd/amd64 平台的 pnpm 发行包"},
 		{name: "npm 中没有满足范围的版本", files: map[string]string{"package.json": `{"packageManager":"pnpm@^11"}`}, needs: map[string][]string{"pnpm": {"linux/amd64"}}, want: `找不到满足 "^11" 的 pnpm 版本`},
 	}
 	for _, tc := range cases {

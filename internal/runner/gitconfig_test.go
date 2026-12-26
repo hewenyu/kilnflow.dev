@@ -3,6 +3,7 @@ package runner
 import (
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,6 +46,9 @@ func gitRejectsCount(t *testing.T, count string) bool {
 // 开始追加（镜像原有的项仍可读，Kiln 的项可读），git 拒绝时什么都不改（git 照样失败）；用完的 KILN_GIT_CONFIG_* 都 unset。
 func TestGitConfigCountMatchesGit(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("OCI 容器 /bin/sh 测试")
+	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("需要 git")
 	}
@@ -123,6 +127,9 @@ func TestAppendGitConfigMatchesGit(t *testing.T) {
 // 仍可读。用真实的 git 读启动脚本之后的环境。
 func TestOCIGitConfigAfterImageHelper(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("OCI 容器 /bin/sh 测试")
+	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("需要 git")
 	}
@@ -150,6 +157,9 @@ func TestOCIGitConfigAfterImageHelper(t *testing.T) {
 // git --exec-path 的输出只去掉末尾的那一个换行：以空格结尾的 exec 目录原样返回，能据此建出镜像。
 func TestGitExecPathKeepsTrailingSpace(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows NTFS 不允许目录名以空格结尾")
+	}
 	root := t.TempDir()
 	core := root + "/core " // 以空格结尾
 	if err := os.Mkdir(core, 0o755); err != nil {

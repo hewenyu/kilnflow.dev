@@ -91,7 +91,7 @@ func (a *app) secretSet(ctx context.Context, pos []string, scope func() (*apiv1.
 	if len(b) > maxSecretSize {
 		return usageErrorf("secret 的值超过 %d 字节", maxSecretSize)
 	}
-	v := strings.TrimRight(string(b), "\n")
+	v := strings.TrimRight(string(b), "\r\n")
 	if v == "" {
 		return usageErrorf("值为空")
 	}

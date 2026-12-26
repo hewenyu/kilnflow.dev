@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
@@ -41,8 +42,8 @@ type importer interface {
 	ResolveVersion(ctx context.Context, spec string) (string, error)
 	Artifact(ctx context.Context, version, platform string) (artifact, error)
 	artifactWith(ctx context.Context, sc *sourceScope, version, platform string) (artifact, error)
-	Env() map[string]EnvSpec
-	PostExtract(dir string) error
+	Env(platform string) map[string]EnvSpec
+	PostExtract(dir, platform string) error
 }
 
 var importers = map[string]importer{
@@ -211,6 +212,10 @@ func (goImporter) artifactWith(ctx context.Context, sc *sourceScope, version, pl
 	if err != nil {
 		return artifact{}, sc.fail(StageIndex, false, err)
 	}
+	wantFormat := formatTarGz
+	if goos == "windows" {
+		wantFormat = formatZip
+	}
 	idx := sc.ins.goIndexFor(sc.cleanBase + "/?mode=json&include=all")
 	art, err := findInIndex(ctx, sc, idx, func(rels []goRelease) (artifact, error) {
 		listed := false
@@ -220,14 +225,14 @@ func (goImporter) artifactWith(ctx context.Context, sc *sourceScope, version, pl
 			}
 			listed = true
 			for _, f := range r.Files {
-				if f.OS == goos && f.Arch == goarch && f.Kind == "archive" && strings.HasSuffix(f.Filename, "."+formatTarGz) {
+				if f.OS == goos && f.Arch == goarch && f.Kind == "archive" && strings.HasSuffix(f.Filename, "."+wantFormat) {
 					if !validArchiveFilename(f.Filename) {
 						return artifact{}, fmt.Errorf("索引中的文件名 %q 无效", f.Filename)
 					}
 					return artifact{
 						URL:    sc.cleanBase + "/" + f.Filename,
 						SHA256: f.SHA256,
-						Format: formatTarGz,
+						Format: wantFormat,
 						Strip:  1,
 					}, nil
 				}
@@ -245,7 +250,7 @@ func (goImporter) artifactWith(ctx context.Context, sc *sourceScope, version, pl
 	return art, nil
 }
 
-func (goImporter) Env() map[string]EnvSpec {
+func (goImporter) Env(string) map[string]EnvSpec {
 	return map[string]EnvSpec{
 		"PATH":        {PrependPaths: []string{"bin"}},
 		"GOROOT":      {Path: "."},
@@ -253,7 +258,7 @@ func (goImporter) Env() map[string]EnvSpec {
 	}
 }
 
-func (goImporter) PostExtract(string) error { return nil }
+func (goImporter) PostExtract(string, string) error { return nil }
 
 type nodeImporter struct{}
 
@@ -351,10 +356,17 @@ func nodePlatform(platform string) (string, error) {
 	case "amd64":
 		arch = "x64"
 	}
-	if arch == "" || (goos != "darwin" && goos != "linux") {
+	if arch == "" {
 		return "", fmt.Errorf("没有 %s 平台的 Node 发行包", platform)
 	}
-	return goos + "-" + arch, nil
+	switch goos {
+	case "darwin", "linux":
+		return goos + "-" + arch, nil
+	case "windows":
+		return "win-" + arch, nil
+	default:
+		return "", fmt.Errorf("没有 %s 平台的 Node 发行包", platform)
+	}
 }
 
 func (n nodeImporter) Artifact(ctx context.Context, version, platform string) (artifact, error) {
@@ -370,7 +382,11 @@ func (nodeImporter) artifactWith(ctx context.Context, sc *sourceScope, version, 
 	if err != nil {
 		return artifact{}, sc.fail(StageChecksum, false, err)
 	}
-	file := fmt.Sprintf("node-v%s-%s.%s", version, np, formatTarGz)
+	format := formatTarGz
+	if strings.HasPrefix(platform, "windows/") {
+		format = formatZip
+	}
+	file := fmt.Sprintf("node-v%s-%s.%s", version, np, format)
 	sums, err := sc.getText(ctx, fmt.Sprintf("%s/v%s/SHASUMS256.txt", sc.cleanBase, version))
 	if err != nil {
 		return artifact{}, sc.fail(StageChecksum, true, err)
@@ -382,16 +398,19 @@ func (nodeImporter) artifactWith(ctx context.Context, sc *sourceScope, version, 
 	return artifact{
 		URL:    fmt.Sprintf("%s/v%s/%s", sc.cleanBase, version, file),
 		SHA256: sum,
-		Format: formatTarGz,
+		Format: format,
 		Strip:  1,
 	}, nil
 }
 
-func (nodeImporter) Env() map[string]EnvSpec {
+func (nodeImporter) Env(platform string) map[string]EnvSpec {
+	if strings.HasPrefix(platform, "windows/") {
+		return map[string]EnvSpec{"PATH": {PrependPaths: []string{"."}}}
+	}
 	return map[string]EnvSpec{"PATH": {PrependPaths: []string{"bin"}}}
 }
 
-func (nodeImporter) PostExtract(string) error { return nil }
+func (nodeImporter) PostExtract(string, string) error { return nil }
 
 type pnpmImporter struct{}
 
@@ -476,10 +495,17 @@ func pnpmExePackage(platform string) (string, error) {
 	case "amd64":
 		arch = "x64"
 	}
-	if arch == "" || (goos != "darwin" && goos != "linux") {
+	if arch == "" {
 		return "", fmt.Errorf("没有 %s 平台的 pnpm 发行包", platform)
 	}
-	return pnpmExePrefix + goos + "-" + arch, nil
+	switch goos {
+	case "darwin", "linux":
+		return pnpmExePrefix + goos + "-" + arch, nil
+	case "windows":
+		return pnpmExePrefix + "win32-" + arch, nil
+	default:
+		return "", fmt.Errorf("没有 %s 平台的 pnpm 发行包", platform)
+	}
 }
 
 func resolveNPMPackageTarball(rawTarball, cleanBase string) (string, error) {
@@ -539,15 +565,18 @@ func (pnpmImporter) artifactWith(ctx context.Context, sc *sourceScope, version, 
 	return artifact{URL: tarball, Integrity: m.Dist.Integrity, Format: formatTarGz, Strip: 1}, nil
 }
 
-func (pnpmImporter) Env() map[string]EnvSpec {
+func (pnpmImporter) Env(string) map[string]EnvSpec {
 	return map[string]EnvSpec{"PATH": {PrependPaths: []string{shimDir}}}
 }
 
-const pnpmNativeBin = "pnpm"
+const (
+	pnpmNativeBin    = "pnpm"
+	pnpmNativeWinBin = "pnpm.exe"
+)
 
 var pnpmScriptExts = []string{".cjs", ".mjs"}
 
-func (pnpmImporter) PostExtract(dir string) error {
+func (pnpmImporter) PostExtract(dir, _ string) error {
 	isFile := func(rel string) bool {
 		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel)))
 		return err == nil && info.Mode().IsRegular()
@@ -559,6 +588,21 @@ func (pnpmImporter) PostExtract(dir string) error {
 		if isFile("bin/pnpm" + ext) {
 			return writeShims(dir, map[string]string{"pnpm": "bin/pnpm" + ext, "pnpx": "bin/pnpx" + ext})
 		}
+	}
+	if isFile(pnpmNativeWinBin) {
+		bin := filepath.Join(dir, shimDir)
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			return err
+		}
+		if err := linkOrCopyFile(filepath.Join(dir, pnpmNativeWinBin), filepath.Join(bin, pnpmNativeWinBin)); err != nil {
+			return err
+		}
+		pnpxCmd := "@echo off\r\n\"%~dp0pnpm.exe\" dlx %*\r\n"
+		if err := os.WriteFile(filepath.Join(bin, "pnpx.cmd"), []byte(pnpxCmd), 0o755); err != nil {
+			return err
+		}
+		pnpx := "#!/bin/sh\nexec \"$(dirname \"$0\")/pnpm.exe\" dlx \"$@\"\n"
+		return os.WriteFile(filepath.Join(bin, "pnpx"), []byte(pnpx), 0o755)
 	}
 	if !isFile(pnpmNativeBin) {
 		return errors.New("发行包中没有 pnpm 的可执行文件或入口脚本")
@@ -615,11 +659,15 @@ func bunTarget(platform string) (string, error) {
 	case "amd64":
 		arch = "x64"
 	}
-	if arch == "" || (goos != "darwin" && goos != "linux") {
+	if arch == "" || (goos != "darwin" && goos != "linux" && goos != "windows") {
+		return "", fmt.Errorf("没有 %s 平台的 Bun 发行包", platform)
+	}
+	musl := strings.HasSuffix(platform, "/musl")
+	if musl && goos != "linux" {
 		return "", fmt.Errorf("没有 %s 平台的 Bun 发行包", platform)
 	}
 	t := "bun-" + goos + "-" + arch
-	if strings.HasSuffix(platform, "/musl") {
+	if musl {
 		t += "-musl"
 	}
 	return t, nil
@@ -651,10 +699,17 @@ func (bunImporter) artifactWith(ctx context.Context, sc *sourceScope, version, p
 	return artifact{URL: base + file, SHA256: sum, Format: formatZip, Strip: 1}, nil
 }
 
-func (bunImporter) Env() map[string]EnvSpec {
+func (bunImporter) Env(string) map[string]EnvSpec {
 	return map[string]EnvSpec{"PATH": {PrependPaths: []string{"."}}}
 }
 
-func (bunImporter) PostExtract(dir string) error {
-	return writeShims(dir, map[string]string{"bunx": ""})
+func (bunImporter) PostExtract(dir, _ string) error {
+	winBin := filepath.Join(dir, "bun.exe")
+	if info, err := os.Lstat(winBin); err == nil && info.Mode().IsRegular() {
+		return linkOrCopyFile(winBin, filepath.Join(dir, "bunx.exe"))
+	}
+	if err := os.Symlink("bun", filepath.Join(dir, "bunx")); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return nil
 }

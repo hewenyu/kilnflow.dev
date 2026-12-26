@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -388,6 +389,9 @@ func TestGCDockerIgnoresWarnings(t *testing.T) {
 // 读取 docker 的 CPU 和内存时同样只取 stdout。
 func TestDockerLimitsIgnoresWarnings(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake docker 脚本需要 /bin/sh")
+	}
 	inner := filepath.Join(t.TempDir(), "docker")
 	if err := os.WriteFile(inner, []byte("#!/bin/sh\necho '8 17179869184'\n"), 0o755); err != nil {
 		t.Fatal(err)

@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
@@ -206,15 +205,6 @@ func readAttemptRepo(root string) int64 {
 	return m.RepoID
 }
 
-// diskUsage 返回 dir 所在文件系统的总量和可用量（非特权用户可用的部分）。
-func diskUsage(dir string) (total, free int64, ok bool) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
-		return 0, 0, false
-	}
-	return blockUsage(st.Blocks, st.Bavail, toInt64(st.Bsize))
-}
-
 // blockUsage 按块数和块大小算出总量和可用量。块大小不是正数时（文件系统报告的值不合理）按查不到处理，不用它算出的
 // 容量做判断。
 func blockUsage(blocks, avail uint64, bsize int64) (total, free int64, ok bool) {
@@ -223,9 +213,6 @@ func blockUsage(blocks, avail uint64, bsize int64) (total, free int64, ok bool) 
 	}
 	return int64(blocks) * bsize, int64(avail) * bsize, true //nolint:gosec // 块数远小于 int64 的范围
 }
-
-// toInt64 转换 Statfs_t.Bsize：它在 darwin 上是 uint32，在 linux 上是 int64（直接转换在 linux 上会被 unconvert 报告）。
-func toInt64[T uint32 | int64](v T) int64 { return int64(v) }
 
 // GCFailure 是一个没有删除成功的对象。
 type GCFailure struct {

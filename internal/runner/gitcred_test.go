@@ -67,7 +67,7 @@ func TestStepGitFetchPerTransport(t *testing.T) {
 	sha := g.addRepo(t, "o/r", map[string]string{"a.txt": "hello\n"})
 	g.addRepo(t, "o/dep", map[string]string{"dep.txt": "dep\n"})
 	r := newTestRunner(t, fs, func(c *Config) { c.KeepWorkspaces = true })
-	step := &runnerv1.Step{Name: "fetch", Run: `git init -q d && cd d
+	step := &runnerv1.Step{Name: "fetch", Shell: "bash", Run: `git init -q d && cd d
 git fetch -q "$DEP" main && test "$(git show FETCH_HEAD:dep.txt)" = dep
 git fetch -q "$SELF" main && test "$(git show FETCH_HEAD:a.txt)" = hello
 env > "$KILN_WORKSPACE/env.txt"`, Env: map[string]string{"DEP": g.url("o/dep"), "SELF": g.url("o/r")}}
@@ -106,6 +106,7 @@ env > "$KILN_WORKSPACE/env.txt"`, Env: map[string]string{"DEP": g.url("o/dep"), 
 	}
 	// job 结束时关闭了凭据通道：socket 不在了，step 留下的进程连不上
 	for line := range strings.SplitSeq(string(env), "\n") {
+		line = strings.TrimRight(line, "\r")
 		if sock, ok := strings.CutPrefix(line, gitSocketEnv+"="); ok {
 			if _, err := os.Stat(sock); !os.IsNotExist(err) {
 				t.Errorf("job 结束后凭据通道的 socket %s 仍在：%v", sock, err)
@@ -131,7 +132,7 @@ func TestStepGitUndeclaredRepo(t *testing.T) {
 	r := newTestRunner(t, fs)
 	ws := workflow.WorkspacePlaceholder
 	step := &runnerv1.Step{
-		Name: "fetch", Run: `cat > "$KILN_WORKSPACE/askpass.sh" <<'EOF'
+		Name: "fetch", Shell: "bash", Run: `cat > "$KILN_WORKSPACE/askpass.sh" <<'EOF'
 #!/bin/sh
 touch "$KILN_WORKSPACE/askpass-called"
 echo p
@@ -173,7 +174,7 @@ func TestStepGitAuthConflict(t *testing.T) {
 	sha := g.addRepo(t, "o/r", map[string]string{"a.txt": "hello\n"})
 	r := newTestRunner(t, fs)
 	const header = "Authorization: Basic c2VjcmV0LWhlYWRlcg=="
-	step := &runnerv1.Step{Name: "fetch", Run: `git config --global http.extraHeader "` + header + `"
+	step := &runnerv1.Step{Name: "fetch", Shell: "bash", Run: `git config --global http.extraHeader "` + header + `"
 if git ls-remote "$SELF" 2>err.txt; then exit 1; fi
 cat err.txt
 grep -q 'http.extraheader' err.txt`, Env: map[string]string{"SELF": g.url("o/r")}}
@@ -237,7 +238,7 @@ func TestServerRolledBackAfterProbe(t *testing.T) {
 	fs.mu.Lock()
 	fs.legacyGit = true
 	fs.mu.Unlock()
-	got, log = runJob(t, r, fs, job(2, &runnerv1.Step{Name: "fetch", Run: `git ls-remote "$SELF"`, Env: map[string]string{"SELF": g.url("o/r")}}))
+	got, log = runJob(t, r, fs, job(2, &runnerv1.Step{Name: "fetch", Shell: "bash", Run: `git ls-remote "$SELF"`, Env: map[string]string{"SELF": g.url("o/r")}}))
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_FAILED, classUser)
 	if !strings.Contains(log, "kiln-runner："+errServerTooOld.Error()) {
 		t.Errorf("git 的输出中没有原因：\n%s", log)
@@ -274,7 +275,7 @@ func TestJobExitRevokesLateToken(t *testing.T) {
 	}
 	fs.revokeHook = func(m *runnerv1.RevokeGitTokenRequest) { revoked <- m }
 	fs.mu.Unlock()
-	spec := hostJob(1, &runnerv1.Step{Name: "fetch", Run: `git ls-remote "$DEP"`, Env: map[string]string{"DEP": g.url("o/dep")}})
+	spec := hostJob(1, &runnerv1.Step{Name: "fetch", Shell: "bash", Run: `git ls-remote "$DEP"`, Env: map[string]string{"DEP": g.url("o/dep")}})
 	spec.Source = g.source(1, "o/r", sha)
 	spec.Repositories = []string{"o/dep"}
 	fs.register(spec)

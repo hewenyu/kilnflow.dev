@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
@@ -57,7 +58,7 @@ func TestPlaceFetch(t *testing.T) {
 		t.Fatalf("placeFetch = %d, %v", n, err)
 	}
 	st, err := os.Stat(filepath.Join(ws, "deps", "bin", "tool"))
-	if err != nil || st.Mode().Perm()&0o111 == 0 {
+	if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0) {
 		t.Fatalf("bin/tool：%v %v", st, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(ws, "deps", "README")); err != nil || string(b) != "text" {

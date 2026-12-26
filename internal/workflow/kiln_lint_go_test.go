@@ -4,12 +4,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 // 跨平台文件清单生成或比对失败时，不能把未检查的包当成没有差异。
 func TestKilnLintPlatformFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("lint-go.sh 依赖 Unix shell 环境")
+	}
 	const goStub = `#!/bin/sh
 case "$1 $2" in
   "tool -n") echo echo ;;

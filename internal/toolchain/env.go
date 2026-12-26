@@ -3,6 +3,7 @@ package toolchain
 import (
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -55,23 +56,36 @@ func Environment(mounts []Mounted) (*Env, error) {
 
 // Apply 把设置合并进 env：Set 覆盖原值，Prepend 的路径用 ":" 加在原值之前（原值为空时只有这些路径）。
 func (e *Env) Apply(env map[string]string) {
+	e.ApplyWithSep(env, ":")
+}
+
+// ApplyWithSep 把设置合并进 env：Set 覆盖原值，Prepend 的路径用 listSep（为空时退回 ":"）加在原值之前。
+func (e *Env) ApplyWithSep(env map[string]string, listSep string) {
+	if listSep == "" {
+		listSep = ":"
+	}
 	maps.Copy(env, e.Set)
 	for _, name := range e.Order {
 		parts := e.Prepend[name]
 		if old := env[name]; old != "" {
 			parts = append(slices.Clip(parts), old)
 		}
-		env[name] = strings.Join(parts, ":")
+		env[name] = strings.Join(parts, listSep)
 	}
 }
 
 // ApplyEnv 根据 runtime 的挂载点计算环境变量并合并进 env（见 Environment、Env.Apply）。
 func ApplyEnv(env map[string]string, mounts []Mounted) error {
+	return ApplyEnvWithSep(env, mounts, ":")
+}
+
+// ApplyEnvWithSep 根据 runtime 的挂载点计算环境变量并按 listSep 合并进 env（见 Environment、Env.ApplyWithSep）。
+func ApplyEnvWithSep(env map[string]string, mounts []Mounted, listSep string) error {
 	e, err := Environment(mounts)
 	if err != nil {
 		return err
 	}
-	e.Apply(env)
+	e.ApplyWithSep(env, listSep)
 	return nil
 }
 
@@ -79,5 +93,9 @@ func joinMount(mount, rel string) string {
 	if rel == "" || rel == "." {
 		return mount
 	}
-	return strings.TrimRight(mount, "/") + "/" + strings.TrimPrefix(rel, "./")
+	rel = strings.TrimPrefix(rel, "./")
+	if filepath.VolumeName(mount) != "" || strings.ContainsRune(mount, '\\') {
+		return strings.TrimRight(mount, `/\`) + `\` + strings.ReplaceAll(rel, "/", `\`)
+	}
+	return strings.TrimRight(mount, "/") + "/" + rel
 }

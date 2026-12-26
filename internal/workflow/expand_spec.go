@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/hewenyu/kilnflow.dev/internal/expr"
 	"github.com/hewenyu/kilnflow.dev/internal/upload"
@@ -126,7 +127,7 @@ func (x *expander) expandExecutor(spec *Spec, j *Job, cx jobContexts, in *interp
 	spec.Platform = in.str("runs-on", j.RunsOn, cx.run)
 	platformOK := len(in.errs) == before
 	if platformOK && !ValidPlatform(spec.Platform) {
-		in.fail(fmt.Errorf("runs-on %q 不是已知平台（例如 darwin/arm64、linux/arm64、linux/amd64）", spec.Platform))
+		in.fail(fmt.Errorf("runs-on %q 不是已知平台（例如 darwin/arm64、linux/arm64、linux/amd64、windows/amd64）", spec.Platform))
 		platformOK = false
 	}
 	spec.Container = in.str("container", j.Container, cx.run)
@@ -135,6 +136,9 @@ func (x *expander) expandExecutor(spec *Spec, j *Job, cx jobContexts, in *interp
 	switch {
 	case spec.Container != "":
 		executor = ExecutorOCI
+		if platformOK && !strings.HasPrefix(spec.Platform, "linux/") {
+			in.fail(fmt.Errorf("container 只能用于 linux/* 平台（当前 runs-on 为 %s）", spec.Platform))
+		}
 		if !hasPinnedDigest(spec.Container) {
 			in.fail(fmt.Errorf("container 必须用 digest 固定：%s", spec.Container))
 		}
@@ -152,15 +156,32 @@ func (x *expander) expandExecutor(spec *Spec, j *Job, cx jobContexts, in *interp
 	}
 }
 
+func defaultShellForPlatform(platform string) string {
+	if strings.HasPrefix(platform, "windows/") {
+		return "pwsh"
+	}
+	return defaultShell
+}
+
+func checkSlashPath(in *interpolator, what, p string) {
+	if strings.ContainsRune(p, '\\') {
+		in.fail(fmt.Errorf("%s 不能包含反斜杠，请统一使用 / 分隔路径：%q", what, p))
+	}
+}
+
 // expandIO 展开 inputs、outputs 和 fetch 的目标路径（fetch 的上游在 resolveDeps 中填写）。
 func expandIO(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
 	spec.InputsDefault = j.Inputs == nil
 	spec.Inputs = in.strs("inputs", j.Inputs, cx.run)
 	j.Outputs.Each(func(k, v string) {
-		spec.Outputs = append(spec.Outputs, NamedPath{Name: k, Path: in.str("outputs."+k, v, cx.run)})
+		p := in.str("outputs."+k, v, cx.run)
+		checkSlashPath(in, "outputs."+k, p)
+		spec.Outputs = append(spec.Outputs, NamedPath{Name: k, Path: p})
 	})
 	for _, f := range j.Fetch {
-		spec.Fetch = append(spec.Fetch, FetchRef{To: in.str("fetch.to", f.To, cx.run)})
+		to := in.str("fetch.to", f.To, cx.run)
+		checkSlashPath(in, "fetch.to", to)
+		spec.Fetch = append(spec.Fetch, FetchRef{To: to})
 	}
 }
 
@@ -180,7 +201,7 @@ func expandServices(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
 
 // expandSteps 展开 steps：if 为 false 的 step 直接去掉。
 func (x *expander) expandSteps(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
-	shell := cmp.Or(j.Defaults.Shell, x.w.Defaults.Shell, defaultShell)
+	shell := cmp.Or(j.Defaults.Shell, x.w.Defaults.Shell, defaultShellForPlatform(spec.Platform))
 	wd := cmp.Or(j.Defaults.WorkingDirectory, x.w.Defaults.WorkingDirectory)
 	for i, s := range j.Steps {
 		if s.If != "" {
@@ -193,11 +214,13 @@ func (x *expander) expandSteps(spec *Spec, j *Job, cx jobContexts, in *interpola
 				continue
 			}
 		}
+		stepWD := in.str("steps.working-directory", cmp.Or(s.WorkingDirectory, wd), cx.run)
+		checkSlashPath(in, "steps.working-directory", stepWD)
 		st := StepSpec{
 			Name:             in.str("steps.name", s.Name, cx.run),
 			Run:              in.str("steps.run", s.Run, cx.run),
 			Shell:            cmp.Or(s.Shell, shell),
-			WorkingDirectory: in.str("steps.working-directory", cmp.Or(s.WorkingDirectory, wd), cx.run),
+			WorkingDirectory: stepWD,
 			ContinueOnError:  s.ContinueOnError,
 		}
 		if s.Env.Len() > 0 {

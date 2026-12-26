@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
@@ -28,8 +29,15 @@ func TestDoctor(t *testing.T) {
 		if all || ok["注册"] || !strings.Contains(detail["注册"], "还没有注册") {
 			t.Errorf("all = %v，注册 = %v（%s）", all, ok["注册"], detail["注册"])
 		}
-		if !ok["git"] || !ok["bash"] {
-			t.Errorf("git = %v，bash = %v", ok["git"], ok["bash"])
+		if !ok["git"] {
+			t.Errorf("git = %v", ok["git"])
+		}
+		if runtime.GOOS == "windows" {
+			if !ok["pwsh"] && !ok["powershell"] {
+				t.Errorf("pwsh = %v，powershell = %v", ok["pwsh"], ok["powershell"])
+			}
+		} else if !ok["bash"] {
+			t.Errorf("bash = %v", ok["bash"])
 		}
 		if _, checked := ok["docker（oci executor，可选）"]; checked {
 			t.Error("关闭 docker 时不检查 docker")

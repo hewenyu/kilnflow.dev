@@ -1,6 +1,9 @@
 package upgrade
 
-import "strings"
+import (
+	"runtime"
+	"strings"
+)
 
 // Scope 是 Runner 升级包的 npm scope（PLAN #27.11）：Kiln 自己的 release.yml 发布为 @yuebanlaosiji/kilnflow-<程序名去掉 kiln>-<os>-<arch>，
 // 每种 Runner、每个平台一个包，包中只有这一个程序。
@@ -21,8 +24,15 @@ func PackageName(program, goos, goarch string) string {
 	return Scope + "/" + PackagePrefix + strings.TrimPrefix(program, programPrefix) + "-" + goos + "-" + goarch
 }
 
+func PackageFileFor(program, goos string) string {
+	if goos == "windows" {
+		return "package/" + program + ".exe"
+	}
+	return "package/" + program
+}
+
 // PackageFile 返回升级包中程序的路径（npm tarball 的条目都在 package/ 下）。
-func PackageFile(program string) string { return "package/" + program }
+func PackageFile(program string) string { return PackageFileFor(program, runtime.GOOS) }
 
 // Registry 返回实际使用的 registry：configured 为空时是官方 registry。
 func Registry(configured string) string {

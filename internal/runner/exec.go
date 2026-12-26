@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -38,6 +39,7 @@ type executor interface {
 	cacheDomain() string
 	// basePath 是系统 PATH（runtime 的路径会加在它前面）。
 	basePath() string
+	pathListSep() string
 	// jobEnv 在全部 step 共用的环境变量中加入这种执行环境特有的变量。在加入 runtime 的环境变量之前调用，
 	// 只设置 runtime 不会设置的变量。
 	jobEnv(env map[string]string)
@@ -127,28 +129,88 @@ func stepScriptName(index int) string { return fmt.Sprintf("kiln-step-%d.sh", in
 // stepEnvName 返回第 index 个 step 的环境变量文件名（oci executor 使用，放在 TMPDIR 中）。
 func stepEnvName(index int) string { return fmt.Sprintf("kiln-env-%d.sh", index) }
 
+func effectiveShell(shell string, container bool, goos string) string {
+	if shell == "" && !container && goos == "windows" {
+		return "pwsh"
+	}
+	return shell
+}
+
+func prepareStepScript(shell, script string, index int, container bool, goos string) (string, []byte) {
+	switch effectiveShell(shell, container, goos) {
+	case "pwsh", "powershell":
+		body := "\xef\xbb\xbf$ErrorActionPreference = 'Stop'\n" + script + "\nif ((Test-Path -LiteralPath variable:\\LASTEXITCODE) -and ($LASTEXITCODE -ne 0)) { exit $LASTEXITCODE }\n"
+		return fmt.Sprintf("kiln-step-%d.ps1", index), []byte(body)
+	case "cmd":
+		norm := strings.ReplaceAll(strings.ReplaceAll(script, "\r\n", "\n"), "\r", "\n")
+		norm = strings.ReplaceAll(norm, "\n", "\r\n")
+		return fmt.Sprintf("kiln-step-%d.cmd", index), []byte("@echo off\r\n" + norm)
+	case "python":
+		return fmt.Sprintf("kiln-step-%d.py", index), []byte(script)
+	default:
+		return stepScriptName(index), []byte(script)
+	}
+}
+
+func pwshCommand(exe, file string) []string {
+	return []string{exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file}
+}
+
 // shellCommand 返回执行脚本文件的命令（与 GitHub Actions 的 shell 写法一致）。
 func shellCommand(shell, script string, container bool) ([]string, error) {
+	return shellCommandFor(shell, script, container, runtime.GOOS)
+}
+
+func shellCommandFor(shell, script string, container bool, goos string) ([]string, error) {
+	isWinHost := !container && goos == "windows"
 	switch shell {
 	case "":
 		if container {
 			// 镜像中没有 bash 时退回 sh
 			return []string{"sh", "-c", `if command -v bash >/dev/null 2>&1; then exec bash --noprofile --norc -eo pipefail "$0"; else exec sh -e "$0"; fi`, script}, nil
 		}
+		if isWinHost {
+			return pwshCommand("pwsh", script), nil
+		}
 		return []string{"bash", "--noprofile", "--norc", "-eo", "pipefail", script}, nil
+	case "pwsh":
+		return pwshCommand("pwsh", script), nil
+	case "powershell":
+		return pwshCommand("powershell", script), nil
+	case "cmd":
+		if !isWinHost {
+			return nil, userErrorf("shell %q 仅支持 Windows 宿主机", shell)
+		}
+		return []string{"cmd.exe", "/D", "/E:ON", "/V:OFF", "/C", script}, nil
 	case "bash":
-		return []string{"bash", "--noprofile", "--norc", "-eo", "pipefail", script}, nil
+		p := script
+		if isWinHost {
+			p = strings.ReplaceAll(script, "\\", "/")
+		}
+		return []string{"bash", "--noprofile", "--norc", "-eo", "pipefail", p}, nil
 	case "sh":
-		return []string{"sh", "-e", script}, nil
+		p := script
+		if isWinHost {
+			p = strings.ReplaceAll(script, "\\", "/")
+		}
+		return []string{"sh", "-e", p}, nil
 	case "python":
+		if isWinHost {
+			return []string{"python", script}, nil
+		}
 		return []string{"python3", script}, nil
 	}
 	if !strings.Contains(shell, "{0}") {
-		return nil, userErrorf("不支持的 shell %q（可用 bash、sh、python，或包含 {0} 的自定义命令）", shell)
+		return nil, userErrorf("不支持的 shell %q（可用 pwsh、powershell、cmd、bash、sh、python，或包含 {0} 的自定义命令）", shell)
 	}
-	var out []string
-	for f := range strings.FieldsSeq(shell) {
-		out = append(out, strings.ReplaceAll(f, "{0}", script))
+	fields := strings.Fields(shell)
+	scriptArg := script
+	if isWinHost && len(fields) > 0 && (fields[0] == "sh" || fields[0] == "bash") {
+		scriptArg = strings.ReplaceAll(script, "\\", "/")
+	}
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		out = append(out, strings.ReplaceAll(f, "{0}", scriptArg))
 	}
 	return out, nil
 }

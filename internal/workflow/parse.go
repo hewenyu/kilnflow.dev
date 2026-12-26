@@ -347,7 +347,7 @@ func (d *decoder) checkJobKind(j *Job, k *yaml.Node, hasSteps bool) {
 func (d *decoder) parseRunsOn(v *yaml.Node) string {
 	l := d.strList(v)
 	if len(l) != 1 {
-		d.errAt(v, "runs-on 应为一个平台，例如 linux/arm64、darwin/arm64")
+		d.errAt(v, "runs-on 应为一个平台，例如 linux/arm64、darwin/arm64、windows/amd64")
 		return ""
 	}
 	return l[0]

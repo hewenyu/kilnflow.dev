@@ -2,11 +2,9 @@ package toolchain
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -41,16 +39,13 @@ func lockInstall(ctx context.Context, root, hex string) (func(), error) {
 		return nil, err
 	}
 	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return func() {
-				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-				_ = f.Close()
-			}, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+		unlock, locked, err := tryFlock(f)
+		if err != nil {
 			_ = f.Close()
 			return nil, err
+		}
+		if locked {
+			return unlock, nil
 		}
 		select {
 		case <-ctx.Done():

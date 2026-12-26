@@ -72,6 +72,7 @@ func TestLogShipperMasksSecrets(t *testing.T) {
 	const secret = "p@ss w/rd+42"
 	l.AddSecret(secret)
 	l.AddSecret("first-line-xyz\nsecond-line-abc")
+	l.AddSecret("crlf-line-one\r\ncrlf-line-two")
 	l.AddSecret("abc") // 太短，不脱敏
 	lines := []string{
 		"raw=" + secret,
@@ -79,6 +80,8 @@ func TestLogShipperMasksSecrets(t *testing.T) {
 		"query=" + url.QueryEscape(secret),
 		"path=" + url.PathEscape(secret),
 		"multi=second-line-abc",
+		"crlf1=crlf-line-one",
+		"crlf2=crlf-line-two",
 		"short=abc",
 	}
 	// secret 被拆在两次写入中也要脱敏（按整行处理）
@@ -91,7 +94,7 @@ func TestLogShipperMasksSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.Close()
-	want := "raw=***\nb64=***\nquery=***\npath=***\nmulti=***\nshort=abc\n"
+	want := "raw=***\nb64=***\nquery=***\npath=***\nmulti=***\ncrlf1=***\ncrlf2=***\nshort=abc\n"
 	if got := fs.log(); got != want {
 		t.Errorf("日志 = %q，期望 %q", got, want)
 	}

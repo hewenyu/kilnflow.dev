@@ -76,7 +76,11 @@ func (l *LogShipper) AddSecret(v string) {
 		v: true, base64.StdEncoding.EncodeToString([]byte(v)): true,
 		base64.RawStdEncoding.EncodeToString([]byte(v)): true, url.QueryEscape(v): true, url.PathEscape(v): true,
 	}
-	for line := range strings.SplitSeq(v, "\n") {
+	norm := strings.ReplaceAll(v, "\r\n", "\n")
+	if norm != v {
+		forms[norm] = true
+	}
+	for line := range strings.SplitSeq(norm, "\n") {
 		if len(strings.TrimSpace(line)) >= minSecretLen {
 			forms[line] = true
 		}

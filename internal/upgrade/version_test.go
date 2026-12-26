@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -49,8 +50,17 @@ func TestPackageName(t *testing.T) {
 	if got := PackageName(ProgramCI, "darwin", "arm64"); got != "@yuebanlaosiji/kilnflow-runner-darwin-arm64" {
 		t.Errorf("PackageName = %q", got)
 	}
-	if PackageFile(ProgramCI) != "package/kiln-runner" {
-		t.Error("PackageFile")
+	for goos, want := range map[string]string{
+		"windows": "package/kiln-runner.exe",
+		"linux":   "package/kiln-runner",
+		"darwin":  "package/kiln-runner",
+	} {
+		if got := PackageFileFor(ProgramCI, goos); got != want {
+			t.Errorf("PackageFileFor(%q, %q) = %q，期望 %q", ProgramCI, goos, got, want)
+		}
+	}
+	if got, want := PackageFile(ProgramCI), PackageFileFor(ProgramCI, runtime.GOOS); got != want {
+		t.Errorf("PackageFile = %q，期望 %q", got, want)
 	}
 	if Registry("") != DefaultRegistry || Registry(" ") != DefaultRegistry || Registry("https://r.example/") != "https://r.example/" {
 		t.Error("Registry")
