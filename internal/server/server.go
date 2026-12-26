@@ -227,6 +227,13 @@ func (s *Server) init(ctx context.Context) error {
 	s.ai = ai.New(ai.Config{PublicURL: s.cfg.PublicURL, AppID: s.cfg.GitHubAppID}, ai.Deps{
 		DB: s.db, GitHub: s.gh, Git: git, Outbox: s.outbox, Hub: s.hub, Log: s.log,
 		CIVerifications: engine.PRVerifications,
+		UpdatedFrom:     mergequeue.UpdatedFrom,
+		PRPlanned: func(ctx context.Context, q store.Querier, repoID int64, pr int, head, baseRef string) (bool, error) {
+			var planned bool
+			err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pr_plans WHERE repo_id=$1 AND pr_number=$2 AND sha=$3 AND base_ref=$4)`,
+				repoID, pr, head, baseRef).Scan(&planned)
+			return planned, err
+		},
 	})
 	s.codexMCP = codexmcp.New(codexmcp.Config{
 		PublicURL: s.cfg.PublicURL, StaticToken: s.cfg.AIMCPToken, MasterKey: s.cfg.MasterKey,

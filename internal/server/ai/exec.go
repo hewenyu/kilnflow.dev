@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/aireport"
+	"github.com/hewenyu/kilnflow.dev/internal/release"
 )
 
 type AcquireRequest struct {
@@ -63,26 +64,54 @@ type SubmitResult struct {
 
 func (s *Service) AcquireNext(ctx context.Context, req AcquireRequest) (*AcquireResult, error) {
 	now := s.now()
-	if req.IdempotencyKey != "" {
-		res, found, err := s.replayAcquire(ctx, req.IdempotencyKey)
-		if err != nil {
-			return nil, err
-		}
-		if found {
-			return res, nil
-		}
-	}
-	var out *AcquireResult
+	repoFilter := strings.TrimSpace(req.RepoFilter)
+	provider := strings.TrimSpace(req.Provider)
+	var (
+		out     *AcquireResult
+		kickBox bool
+	)
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		if req.IdempotencyKey != "" {
+			res, found, err := s.replayAcquireTx(ctx, tx, req.IdempotencyKey)
+			if err != nil {
+				return err
+			}
+			if found {
+				out = res
+				return nil
+			}
+		}
+		var candRepoID int64
+		err := tx.QueryRow(ctx, `SELECT r.repo_id FROM ai_review_runs r
+			WHERE r.state = 'ready'
+			  AND ($1 = '' OR lower(r.repo_name) = lower($1))
+			  AND ($2 = '' OR r.provider = $2)
+			  AND (SELECT count(*) FROM ai_review_runs r2 WHERE r2.repo_id = r.repo_id AND r2.state = 'running') < r.max_concurrency
+			ORDER BY r.ready_at ASC NULLS FIRST, r.id ASC
+			LIMIT 1`, repoFilter, provider).Scan(&candRepoID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var lockedRepoID int64
+		if err := tx.QueryRow(ctx, `SELECT id FROM repos WHERE id=$1 FOR UPDATE`, candRepoID).Scan(&lockedRepoID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
 		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs r
-			WHERE r.state = $1
+			WHERE r.state = 'ready'
+			  AND r.repo_id = $1
 			  AND ($2 = '' OR lower(r.repo_name) = lower($2))
 			  AND ($3 = '' OR r.provider = $3)
-			  AND (SELECT count(*) FROM ai_review_runs r2 WHERE r2.repo_id = r.repo_id AND r2.state = $4) < r.max_concurrency
+			  AND (SELECT count(*) FROM ai_review_runs r2 WHERE r2.repo_id = r.repo_id AND r2.state = 'running') < r.max_concurrency
 			ORDER BY r.ready_at ASC NULLS FIRST, r.id ASC
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1`,
-			StateReady, strings.TrimSpace(req.RepoFilter), strings.TrimSpace(req.Provider), StateRunning))
+			lockedRepoID, repoFilter, provider))
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
@@ -112,17 +141,17 @@ func (s *Service) AcquireNext(ctx context.Context, req AcquireRequest) (*Acquire
 			return err
 		}
 		run, err = scanRun(tx.QueryRow(ctx, `UPDATE ai_review_runs
-			SET state=$2, epoch=$3, attempt_count=$4, current_attempt_id=$5,
-			    started_at=coalesce(started_at, $6), updated_at=$6
+			SET state='running', epoch=$2, attempt_count=$3, current_attempt_id=$4, updated_at=$5
 			WHERE id=$1
 			RETURNING `+runSelectCols,
-			run.ID, StateRunning, run.Epoch, run.AttemptCount, att.ID, now))
+			run.ID, run.Epoch, run.AttemptCount, att.ID, now))
 		if err != nil {
 			return err
 		}
 		if err := s.enqueueCheckRun(ctx, tx, run.ID); err != nil {
 			return err
 		}
+		kickBox = true
 		out = &AcquireResult{
 			Action:            "start_new",
 			Run:               run,
@@ -139,16 +168,18 @@ func (s *Service) AcquireNext(ctx context.Context, req AcquireRequest) (*Acquire
 	if out == nil {
 		return &AcquireResult{Action: "idle"}, nil
 	}
-	s.hub.All()
+	if kickBox {
+		s.hub.KickOutbox()
+	}
 	return out, nil
 }
 
-func (s *Service) replayAcquire(ctx context.Context, idemKey string) (*AcquireResult, bool, error) {
+func (s *Service) replayAcquireTx(ctx context.Context, tx pgx.Tx, idemKey string) (*AcquireResult, bool, error) {
 	var att Attempt
-	err := s.db.QueryRow(ctx, `SELECT id, run_id, number, epoch, idempotency_key, environment_id,
+	err := tx.QueryRow(ctx, `SELECT id, run_id, number, epoch, idempotency_key, environment_id,
 		session_id, session_url, task_brief, phase, bind_deadline, bound_at, execution_deadline,
 		outcome_reason, verdict, report, raw_output, started_at, finished_at
-		FROM ai_review_attempts WHERE idempotency_key=$1 ORDER BY id DESC LIMIT 1`, idemKey).
+		FROM ai_review_attempts WHERE idempotency_key=$1 ORDER BY id DESC LIMIT 1 FOR UPDATE`, idemKey).
 		Scan(&att.ID, &att.RunID, &att.Number, &att.Epoch, &att.IdempotencyKey, &att.EnvironmentID,
 			&att.SessionID, &att.SessionURL, &att.TaskBrief, &att.Phase, &att.BindDeadline, &att.BoundAt, &att.ExecutionDeadline,
 			&att.OutcomeReason, &att.Verdict, &att.ReportJSON, &att.RawOutput, &att.StartedAt, &att.FinishedAt)
@@ -158,7 +189,7 @@ func (s *Service) replayAcquire(ctx context.Context, idemKey string) (*AcquireRe
 	if err != nil {
 		return nil, false, err
 	}
-	run, err := s.GetRun(ctx, att.RunID)
+	run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, att.RunID))
 	if err != nil {
 		return nil, false, err
 	}
@@ -176,8 +207,13 @@ func (s *Service) replayAcquire(ctx context.Context, idemKey string) (*AcquireRe
 }
 
 func (s *Service) BindSession(ctx context.Context, req BindRequest) (*Attempt, error) {
-	if req.RunID <= 0 || req.Epoch <= 0 || strings.TrimSpace(req.SessionID) == "" {
+	sessionID := strings.TrimSpace(req.SessionID)
+	sessionURL := strings.TrimSpace(req.SessionURL)
+	if req.RunID <= 0 || req.Epoch <= 0 || sessionID == "" {
 		return nil, ErrInvalidArg
+	}
+	if sessionURL != "" && !release.SafeWebURL(sessionURL) {
+		return nil, fmt.Errorf("%w：session_url 必须是有效的 http/https 地址", ErrInvalidArg)
 	}
 	now := s.now()
 	var att Attempt
@@ -189,7 +225,7 @@ func (s *Service) BindSession(ctx context.Context, req BindRequest) (*Attempt, e
 		if run.Epoch != req.Epoch || run.State != StateRunning {
 			return ErrStaleEpoch
 		}
-		return tx.QueryRow(ctx, `UPDATE ai_review_attempts
+		if err := tx.QueryRow(ctx, `UPDATE ai_review_attempts
 			SET session_id=$3,
 			    session_url=CASE WHEN $4<>'' THEN $4 ELSE session_url END,
 			    environment_id=CASE WHEN $5<>'' THEN $5 ELSE environment_id END,
@@ -199,15 +235,22 @@ func (s *Service) BindSession(ctx context.Context, req BindRequest) (*Attempt, e
 			RETURNING id, run_id, number, epoch, idempotency_key, environment_id,
 				session_id, session_url, task_brief, phase, bind_deadline, bound_at, execution_deadline,
 				outcome_reason, verdict, report, raw_output, started_at, finished_at`,
-			req.RunID, req.Epoch, strings.TrimSpace(req.SessionID), strings.TrimSpace(req.SessionURL),
+			req.RunID, req.Epoch, sessionID, sessionURL,
 			strings.TrimSpace(req.EnvironmentID), now, PhaseRunning,
 		).Scan(&att.ID, &att.RunID, &att.Number, &att.Epoch, &att.IdempotencyKey, &att.EnvironmentID,
 			&att.SessionID, &att.SessionURL, &att.TaskBrief, &att.Phase, &att.BindDeadline, &att.BoundAt, &att.ExecutionDeadline,
-			&att.OutcomeReason, &att.Verdict, &att.ReportJSON, &att.RawOutput, &att.StartedAt, &att.FinishedAt)
+			&att.OutcomeReason, &att.Verdict, &att.ReportJSON, &att.RawOutput, &att.StartedAt, &att.FinishedAt); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET started_at=coalesce(started_at, $2), updated_at=$2 WHERE id=$1`, req.RunID, now); err != nil {
+			return err
+		}
+		return s.enqueueCheckRun(ctx, tx, req.RunID)
 	})
 	if err != nil {
 		return nil, err
 	}
+	s.hub.KickOutbox()
 	return &att, nil
 }
 
@@ -248,19 +291,19 @@ func (s *Service) SubmitResult(ctx context.Context, req SubmitRequest) (*SubmitR
 		if err != nil {
 			return nil, fmt.Errorf("%w：审计报告校验失败：%w", ErrInvalidArg, err)
 		}
-		parsedReport = rep
-		cleanJSON, err = json.Marshal(rep)
+		parsedReport = rep.Rewrite(aireport.ScrubLocalPaths)
+		cleanJSON, err = json.Marshal(parsedReport)
 		if err != nil {
 			return nil, err
 		}
-		verdict = rep.Verdict
-		if rep.Verdict == aireport.VerdictNoIssues {
+		verdict = parsedReport.Verdict
+		if parsedReport.Verdict == aireport.VerdictNoIssues {
 			finalState = StateSucceeded
 			attPhase = PhaseSucceeded
 		} else {
 			finalState = StateFailed
 			attPhase = PhaseFailed
-			reason = rep.Summary
+			reason = parsedReport.Summary
 		}
 	case "failed":
 		finalState = StateFailed
@@ -333,7 +376,7 @@ func (s *Service) SubmitResult(ctx context.Context, req SubmitRequest) (*SubmitR
 		return nil, err
 	}
 	if !replayed {
-		s.hub.All()
+		s.hub.KickOutbox()
 	}
 	return &SubmitResult{Run: updated, Replayed: replayed}, nil
 }

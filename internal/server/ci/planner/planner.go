@@ -84,6 +84,7 @@ type Request struct {
 	SenderIsBot bool
 	// FromSelf 表示事件由本 App 触发（合并队列更新 PR 分支等，PLAN #28.4）。
 	FromSelf bool
+	Draft    bool
 	Source   string // Source* 之一
 	Inputs   map[string]string
 	// workflow_dispatch：只规划这一个文件。

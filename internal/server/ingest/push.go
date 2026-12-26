@@ -159,6 +159,7 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 		PullRequest struct {
 			Number int        `json:"number"`
 			State  string     `json:"state"`
+			Draft  bool       `json:"draft"`
 			Head   gh.PRRef   `json:"head"`
 			Base   gh.PRRef   `json:"base"`
 			User   gh.Account `json:"user"`
@@ -233,7 +234,7 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 	ev := &planner.Request{
 		Repo: repo, Event: workflow.EventPullRequest, Ref: ref, SHA: pr.Head.SHA, Action: action, PRNumber: pr.Number,
 		BaseRef: pr.Base.Ref, BaseSHA: pr.Base.SHA, HeadRef: pr.Head.Ref, SenderLogin: p.Sender.Login,
-		SenderIsBot: (p.Sender.Type == senderTypeBot && !isSelf) || pr.User.Type == senderTypeBot, FromSelf: isSelf, Source: planner.SourceWebhook,
+		SenderIsBot: (p.Sender.Type == senderTypeBot && !isSelf) || pr.User.Type == senderTypeBot, FromSelf: isSelf, Draft: pr.Draft, Source: planner.SourceWebhook,
 	}
 	n, err := i.planEvent(ctx, ev)
 	if err != nil {

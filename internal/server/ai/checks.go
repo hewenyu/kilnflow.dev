@@ -78,7 +78,11 @@ func (s *Service) HandleCheckRunOutbox(ctx context.Context, payload []byte) erro
 	case StateDebouncing, StateWaitingCI, StateReady:
 		cr.Status = gh.CheckStatusQueued
 	case StateRunning:
-		cr.Status = gh.CheckStatusInProgress
+		if run.StartedAt == nil {
+			cr.Status = gh.CheckStatusQueued
+		} else {
+			cr.Status = gh.CheckStatusInProgress
+		}
 	case StateSucceeded:
 		checkrun.SetCompleted(cr, "success", run.FinishedAt)
 	case StateFailed:
@@ -119,6 +123,9 @@ func checkRunTitle(run *Run) string {
 	case StateReady:
 		return "AI 审计等待云端领取"
 	case StateRunning:
+		if run.StartedAt == nil {
+			return "AI 审计已分配，等待云端会话绑定"
+		}
 		return fmt.Sprintf("AI 审计执行中（%s）", run.Provider)
 	case StateSucceeded:
 		return "AI 审计通过（无阻塞问题）"
@@ -161,7 +168,7 @@ func scanRun(row pgx.Row) (*Run, error) {
 		&r.BindTimeoutSeconds, &r.TimeoutSeconds, &r.LostRetries, &r.RulesCommit, &r.RulesDigest,
 		&r.Instructions, &r.AllowedRepos, &r.ConfigError, &r.Warnings, &r.State, &r.StateReason,
 		&r.Epoch, &r.AttemptCount, &r.LostCount, &r.CurrentAttemptID, &r.CheckRunID, &r.Verdict,
-		&r.ReportJSON, &r.SummaryMarkdown, &r.ReviewURL, &r.CreatedAt, &r.ReadyAt, &r.StartedAt,
+		&r.ReportJSON, &r.SummaryMarkdown, &r.ReviewURL, &r.ReviewState, &r.CreatedAt, &r.ReadyAt, &r.StartedAt,
 		&r.FinishedAt, &r.PurgedAt, &r.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -179,5 +186,5 @@ const runSelectCols = `id, repo_id, repo_name, provider, model, trigger_source, 
 	bind_timeout_seconds, timeout_seconds, lost_retries, rules_commit, rules_digest,
 	instructions, allowed_repos, config_error, warnings, state, state_reason,
 	epoch, attempt_count, lost_count, current_attempt_id, check_run_id, verdict,
-	report, summary_markdown, review_url, created_at, ready_at, started_at,
+	report, summary_markdown, review_url, review_state, created_at, ready_at, started_at,
 	finished_at, purged_at, updated_at`

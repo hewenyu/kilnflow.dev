@@ -29,11 +29,14 @@ func (s *Service) HandlePRReviewOutbox(ctx context.Context, payload []byte) erro
 		return fmt.Errorf("解析 ai.pr_review payload：%w", err)
 	}
 	run, err := s.GetRun(ctx, p.RunID)
-	if errors.Is(err, ErrNotFound) || run.PRNumber <= 0 || len(run.ReportJSON) == 0 || run.ReviewURL != "" {
+	if errors.Is(err, ErrNotFound) || run.PRNumber <= 0 || len(run.ReportJSON) == 0 {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if run.ReviewURL != "" || run.ReviewState == ReviewPublished || run.ReviewState == ReviewUnknown {
+		return nil
 	}
 	repo, err := store.GetRepo(ctx, s.db, run.RepoID)
 	if err != nil {
@@ -46,40 +49,80 @@ func (s *Service) HandlePRReviewOutbox(ctx context.Context, payload []byte) erro
 	inst := s.gh.Inst(repo.InstallationID)
 	marker := reviewMarker(run.ID)
 	existing, err := inst.ListPullReviews(ctx, repo.FullName(), run.PRNumber)
-	if err == nil {
-		for _, rv := range existing {
-			if strings.Contains(rv.Body, marker) {
-				url := fmt.Sprintf("https://github.com/%s/pull/%d#pullrequestreview-%d", repo.FullName(), run.PRNumber, rv.ID)
-				_, err = s.db.Exec(ctx, `UPDATE ai_review_runs SET review_url=$2, updated_at=$3 WHERE id=$1`, run.ID, url, s.now())
-				return err
-			}
+	if err != nil {
+		return fmt.Errorf("读取 PR #%d review 列表：%w", run.PRNumber, err)
+	}
+	for _, rv := range existing {
+		if !isBotAccount(rv.User) || !strings.Contains(rv.Body, marker) {
+			continue
 		}
+		url := fmt.Sprintf("https://github.com/%s/pull/%d#pullrequestreview-%d", repo.FullName(), run.PRNumber, rv.ID)
+		_, err = s.db.Exec(ctx, `UPDATE ai_review_runs SET review_state='published', review_url=$2, updated_at=$3 WHERE id=$1`, run.ID, url, s.now())
+		return err
 	}
-	body, comments := renderReviewBody(run, rep)
-	ghComments := make([]gh.ReviewComment, 0, len(comments))
-	for _, c := range comments {
-		ghComments = append(ghComments, gh.ReviewComment{
-			Path: c.Path,
-			Line: c.Line,
-			Side: "RIGHT",
-			Body: c.Body,
-		})
-	}
-	req := &gh.PullReview{
-		Body:     body,
-		CommitID: run.HeadSHA,
-		Event:    "COMMENT",
-		Comments: ghComments,
-	}
-	created, err := inst.CreatePullReview(ctx, repo.FullName(), run.PRNumber, req)
-	if err != nil && len(req.Comments) > 0 {
-		req.Comments = nil
-		created, err = inst.CreatePullReview(ctx, repo.FullName(), run.PRNumber, req)
-	}
+	tag, err := s.db.Exec(ctx, `UPDATE ai_review_runs SET review_state='publishing', updated_at=$2 WHERE id=$1 AND review_state='pending'`, run.ID, s.now())
 	if err != nil {
 		return err
 	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+
+	body, comments := renderReviewBody(run, rep)
+	ghComments := filterCommentableComments(ctx, inst, repo.FullName(), run.PRNumber, comments)
+	req := &gh.PullReview{
+		Body:     body,
+		CommitID: run.HeadSHA,
+		Event:    gh.ReviewEventComment,
+		Comments: ghComments,
+	}
+	created, err := inst.CreatePullReview(ctx, repo.FullName(), run.PRNumber, req)
+	if err != nil && gh.IsUnprocessable(err) && len(req.Comments) > 0 {
+		req.Comments = nil
+		created, err = inst.CreatePullReview(ctx, repo.FullName(), run.PRNumber, req)
+	}
+	if err != nil && gh.IsUnprocessable(err) && req.CommitID != "" {
+		req.CommitID = ""
+		created, err = inst.CreatePullReview(ctx, repo.FullName(), run.PRNumber, req)
+	}
+	if err != nil {
+		_, _ = s.db.Exec(ctx, `UPDATE ai_review_runs SET review_state='unknown', updated_at=$2 WHERE id=$1`, run.ID, s.now())
+		s.log.Warn("发布 PR review 失败，按 C19 标记为 unknown 不再自动重试", "run", run.ID, "repo", repo.FullName(), "pr", run.PRNumber, "err", err)
+		return nil
+	}
 	url := fmt.Sprintf("https://github.com/%s/pull/%d#pullrequestreview-%d", repo.FullName(), run.PRNumber, created.ID)
-	_, err = s.db.Exec(ctx, `UPDATE ai_review_runs SET review_url=$2, updated_at=$3 WHERE id=$1`, run.ID, url, s.now())
+	_, err = s.db.Exec(ctx, `UPDATE ai_review_runs SET review_state='published', review_url=$2, updated_at=$3 WHERE id=$1`, run.ID, url, s.now())
 	return err
+}
+
+func isBotAccount(u *gh.Account) bool {
+	return u != nil && (u.Type == "Bot" || strings.HasSuffix(u.Login, "[bot]"))
+}
+
+func filterCommentableComments(ctx context.Context, inst *gh.Inst, repo string, pr int, comments []inlineComment) []gh.ReviewComment {
+	if len(comments) == 0 {
+		return nil
+	}
+	files, err := inst.ListPullFilePatches(ctx, repo, pr)
+	if err != nil {
+		return nil
+	}
+	allowed := make(map[string]map[int]bool, len(files))
+	for _, f := range files {
+		if f.Patch != "" {
+			allowed[f.Filename] = gh.CommentableLines(f.Patch)
+		}
+	}
+	out := make([]gh.ReviewComment, 0, len(comments))
+	for _, c := range comments {
+		if lines := allowed[c.Path]; lines[c.Line] {
+			out = append(out, gh.ReviewComment{
+				Path: c.Path,
+				Line: c.Line,
+				Side: "RIGHT",
+				Body: c.Body,
+			})
+		}
+	}
+	return out
 }
