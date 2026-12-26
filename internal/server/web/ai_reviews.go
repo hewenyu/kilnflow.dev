@@ -69,6 +69,7 @@ type aiReviewsPage struct {
 type aiReviewDetailPage struct {
 	Run      aiReviewView
 	Attempts []aiAttemptView
+	CanRerun bool
 }
 
 func toAIReviewView(r *ai.Run) aiReviewView {
@@ -159,7 +160,7 @@ func (d *Dashboard) pageAIReviews(w http.ResponseWriter, r *http.Request, _ *ses
 	d.renderPage(w, r, "ai_reviews", message(msgNavAIReviews), page, http.StatusOK)
 }
 
-func (d *Dashboard) pageAIReview(w http.ResponseWriter, r *http.Request, _ *session) {
+func (d *Dashboard) pageAIReview(w http.ResponseWriter, r *http.Request, se *session) {
 	id := pathID(r)
 	if id <= 0 || d.admin == nil || !d.admin.AIEnabled() {
 		d.notFound(w, r, "")
@@ -173,6 +174,14 @@ func (d *Dashboard) pageAIReview(w http.ResponseWriter, r *http.Request, _ *sess
 	if err != nil {
 		d.serverError(w, r, err)
 		return
+	}
+	var canRerun bool
+	if se.Admin() {
+		canRerun, err = d.admin.CanRerunAIReview(r.Context(), run)
+		if err != nil {
+			d.serverError(w, r, err)
+			return
+		}
 	}
 	attViews := make([]aiAttemptView, 0, len(atts))
 	for _, a := range atts {
@@ -196,6 +205,7 @@ func (d *Dashboard) pageAIReview(w http.ResponseWriter, r *http.Request, _ *sess
 	d.renderPage(w, r, "ai_review", message(msgAIReviewTitle, intArg(argID, run.ID)), &aiReviewDetailPage{
 		Run:      toAIReviewView(run),
 		Attempts: attViews,
+		CanRerun: canRerun,
 	}, http.StatusOK)
 }
 

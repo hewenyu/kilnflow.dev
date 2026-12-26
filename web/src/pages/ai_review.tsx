@@ -43,6 +43,7 @@ const reportSchema = z.object({
 const schema = z.object({
   Run: aiReviewViewSchema,
   Attempts: list(attemptSchema),
+  CanRerun: z.boolean(),
 })
 
 type Data = z.infer<typeof schema>
@@ -130,7 +131,7 @@ function AIReviewDetail({ data, env }: PageProps<Data>) {
                 {t('aiReview.cancelConfirmBody')}
               </ConfirmForm>
             )}
-            {admin && !open && (
+            {admin && data.CanRerun && (
               <ConfirmForm
                 action={`/ai/reviews/${r.ID}/rerun`}
                 button={t('aiReview.rerun')}

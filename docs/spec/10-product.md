@@ -43,7 +43,7 @@
 | **登录** | `/login` | GitHub OAuth 为主，admin token 登录可在绑定后关闭，按 IP 限制失败频率 |
 | **总览** | `/` | 管理员初始设置清单与 dead outbox 告警横幅、进行中/排队 run、24h 统计、最近失败、我发起的 run、Runner 概况 |
 | **CI 运行** | `/runs`、`/runs/new`、`/runs/<id>`、`/jobs/<id>` | 服务端筛选与游标分页（只含 CI）；`workflow_dispatch` 启动；run 依赖图与重跑；job 实时深色日志（大日志首次只加载末尾 2 MiB，`tail=1` / `X-Log-Start`）、产物下载、发布目标结果、调度/排队解释 |
-| **AI 审计** | `/ai/reviews`、`/ai/reviews/<id>` | 云端 AI 审计列表支持仓库和状态筛选、游标分页，空列表也自动更新。详情展示规则基线提交（`base_sha`）、报告和尝试记录，有 PR Review 投递时持续更新至发布成功或结果不明。管理员可手动指定 PR 或 ref、重跑、取消及核对或重发结果不明的 Review |
+| **AI 审计** | `/ai/reviews`、`/ai/reviews/<id>` | 云端 AI 审计列表支持仓库和状态筛选、游标分页，空列表也自动更新。详情展示规则基线提交（`base_sha`）、报告和尝试记录，有 PR Review 投递时持续更新至发布成功或结果不明。管理员可手动指定 PR 或 ref、取消及核对或重发结果不明的 Review。重跑入口与服务端共用状态、规则保留、驱动和最新审计链检查 |
 | **合并队列** | `/merge-queue` | 按仓库展示排队中 PR、最近 20 条合并或出队记录和最近 10 条可见自动打 tag 记录。按仓库批量查询，空队列也自动更新。管理员可入队、移出、重试 tag，对关闭失败或结果不明的关联 issue 可重试或标记已处理 |
 | **CI Runner** | `/runners`、`/runners/new`、`/runners/detail/<name>`、`/runners/cache/<name>` | 仅 CI Runner：连接与接单双 Label、按台 npm 自升级、本地缓存预览与按范围清理、注册（一次性令牌仅首次展示）、drain/吊销/删除 |
 | **设置（管理员）** | `/settings/*` | 连接与发布凭据（Docker Hub、npm）、变量与密钥（secret 只写不读）、环境（标出仓库对账号覆盖）、仓库（按事件更新，支持手动刷新与补对账）、Runner 升级、运维（outbox 重试）、登录与身份、成员、审计活动日志 |

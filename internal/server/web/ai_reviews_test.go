@@ -3,6 +3,7 @@ package web
 import (
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
@@ -24,6 +25,45 @@ func TestAIReviewRepoFilter(t *testing.T) {
 			t.Errorf("%s 的仓库筛选器没有当前仓库：%+v", c.login, p)
 		}
 	}
+}
+
+type reviewPageDriver struct{ ai.Driver }
+
+func (reviewPageDriver) Name() string { return "codex-cloud" }
+
+func TestAIReviewRerunAvailability(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+	reviews := ai.New(ai.Config{}, ai.Deps{DB: e.db})
+	reviews.RegisterDriver(reviewPageDriver{})
+	e.d.admin = admin.New(admin.Config{}, admin.Deps{DB: e.db, AI: reviews})
+	add := func(instructions, configError string) int64 {
+		t.Helper()
+		var id int64
+		err := e.db.QueryRow(e.ctx, `INSERT INTO ai_review_runs
+			(repo_id, repo_name, pr_number, group_key, head_sha, instructions, config_error, state)
+			VALUES ($1, 'tester/demo', 17, $2, 'abc', $3, $4, 'failed') RETURNING id`,
+			testRepoID, reviews.GroupKeyForPR(17), instructions, configError).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	check := func(c *client, id int64, want bool) {
+		t.Helper()
+		w := e.get(c, aiReviewsPath+"/"+strconv.FormatInt(id, 10))
+		wantStatus(t, "审计详情", w, http.StatusOK)
+		page := pageData[aiReviewDetailPage](t, w.Body.String())
+		if page.CanRerun != want {
+			t.Errorf("%s 对审计 %d 的重跑入口为 %v，期望 %v", c.login, id, page.CanRerun, want)
+		}
+	}
+	first := add("规则", "")
+	check(e.alice, first, true)
+	check(e.bob, first, false)
+	check(e.alice, add("规则", "配置错误"), false)
+	check(e.alice, first, false)
+	check(e.alice, add("", ""), false)
 }
 
 func TestAIReviewDeliveryState(t *testing.T) {

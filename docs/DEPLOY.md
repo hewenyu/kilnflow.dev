@@ -274,7 +274,7 @@ review:
 - **规则防篡改边界**：启用开关与配置语法检查读取 PR `head`（`ev.SHA`），权威的 `instructions` 与 `allowed_repositories` 始终读取目标分支 `base`（`ev.BaseSHA`）。
 - **接入 `/mcp`**：支持两种认证方式——复用 Dashboard 管理员会话的单管理员一键 OAuth 2.1（强制 `S256` PKCE，兼容 `[::1]`、`BasicAuth`、可选 `resource` 及 `/oauth/*` 与 `/mcp/oauth/*` 双路径），以及可选静态 Bearer（`KILN_AI_MCP_TOKEN` / `KILN_AI_MCP_TOKEN_FILE`）。
 - **协议与工具**：暴露只读手册资源 `kiln://mcp/review-handbook/v1` 及 4 个工具（`acquire_review`、`bind_review_session`、`get_review_status`、`submit_review`），单事务领取（`epoch+1`），`submit_review` 严格校验 `epoch`。
-- **结果与保留**：结论写回 `ai-review` Check Run 与幂等 PR Review，可供 `.kiln/merge.yml` 的 `required: [ai-review]` 与 `auto: true` 使用；过程数据保留 12 小时，最终审计结果长期保留。
+- **结果与保留**：结论写回 `ai-review` Check Run 与幂等 PR Review，可供 `.kiln/merge.yml` 的 `required: [ai-review]` 与 `auto: true` 使用；过程数据保留 12 小时，最终审计结果长期保留。审计说明清理后仍可查看报告，不能再直接重跑该记录。
 
 ## 6. 第一个 workflow
 

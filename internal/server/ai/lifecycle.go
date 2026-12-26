@@ -96,6 +96,34 @@ func (s *Service) CancelRun(ctx context.Context, runID int64, actor, reason stri
 	return updated, nil
 }
 
+func (s *Service) CheckRerun(ctx context.Context, q store.Querier, orig *Run) error {
+	if orig == nil {
+		return ErrInvalidArg
+	}
+	if !isTerminalState(orig.State) {
+		return ErrInvalidStat
+	}
+	if orig.ConfigError != "" {
+		return fmt.Errorf("%w：配置错误的审计记录不能直接重跑", ErrInvalidArg)
+	}
+	if strings.TrimSpace(orig.Instructions) == "" {
+		return fmt.Errorf("%w：审计说明已清理或为空，不能重跑", ErrInvalidArg)
+	}
+	if s.driver(orig.Provider) == nil {
+		return fmt.Errorf("%w：未注册的云端审计驱动 %q", ErrInvalidArg, orig.Provider)
+	}
+	if orig.GroupKey != "" {
+		var latestFamily int64
+		if err := q.QueryRow(ctx, `SELECT coalesce(family_id, id)`+latestPRRun, orig.RepoID, orig.PRNumber).Scan(&latestFamily); err != nil {
+			return err
+		}
+		if latestFamily != orig.FamilyID {
+			return fmt.Errorf("%w：PR 已有新的审计，不能重跑旧检查", ErrInvalidStat)
+		}
+	}
+	return nil
+}
+
 func (s *Service) Rerun(ctx context.Context, req RerunRequest) (*Run, error) {
 	if req.RunID <= 0 {
 		return nil, ErrInvalidArg
@@ -103,18 +131,6 @@ func (s *Service) Rerun(ctx context.Context, req RerunRequest) (*Run, error) {
 	orig, err := s.GetRun(ctx, req.RunID)
 	if err != nil {
 		return nil, err
-	}
-	if !isTerminalState(orig.State) {
-		return nil, ErrInvalidStat
-	}
-	if orig.ConfigError != "" {
-		return nil, fmt.Errorf("%w：配置错误的审计记录不能直接重跑", ErrInvalidArg)
-	}
-	if strings.TrimSpace(orig.Instructions) == "" {
-		return nil, fmt.Errorf("%w：审计说明已清理或为空，不能重跑", ErrInvalidArg)
-	}
-	if s.driver(orig.Provider) == nil {
-		return nil, fmt.Errorf("%w：未注册的云端审计驱动 %q", ErrInvalidArg, orig.Provider)
 	}
 	lockKey := orig.GroupKey
 	if lockKey == "" {
@@ -138,17 +154,11 @@ func (s *Service) Rerun(ctx context.Context, req RerunRequest) (*Run, error) {
 				return err
 			}
 		}
-		if orig.GroupKey != "" {
-			var latestFamily int64
-			if err := tx.QueryRow(ctx, `SELECT coalesce(family_id, id)`+latestPRRun, orig.RepoID, orig.PRNumber).Scan(&latestFamily); err != nil {
-				return err
-			}
-			if latestFamily != orig.FamilyID {
-				return fmt.Errorf("%w：PR 已有新的审计，不能重跑旧检查", ErrInvalidStat)
-			}
-			if err := s.supersedeGroupTx(ctx, tx, orig.RepoID, orig.GroupKey, 0, "已被重跑取代"); err != nil {
-				return err
-			}
+		if err := s.CheckRerun(ctx, tx, orig); err != nil {
+			return err
+		}
+		if err := s.supersedeGroupTx(ctx, tx, orig.RepoID, orig.GroupKey, 0, "已被重跑取代"); err != nil {
+			return err
 		}
 		now := s.now()
 		created, err = scanRun(tx.QueryRow(ctx, `INSERT INTO ai_review_runs (

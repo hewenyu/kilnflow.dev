@@ -96,6 +96,18 @@ func (s *Service) TriggerAIReview(ctx context.Context, repoName string, pr int, 
 	return r, nil
 }
 
+func (s *Service) CanRerunAIReview(ctx context.Context, run *ai.Run) (bool, error) {
+	svc, err := s.requireAI()
+	if err != nil {
+		return false, err
+	}
+	err = svc.CheckRerun(ctx, s.db, run)
+	if errors.Is(err, ai.ErrInvalidStat) || errors.Is(err, ai.ErrInvalidArg) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (s *Service) RerunAIReview(ctx context.Context, id int64, actor string) (*ai.Run, error) {
 	svc, err := s.requireAI()
 	if err != nil {

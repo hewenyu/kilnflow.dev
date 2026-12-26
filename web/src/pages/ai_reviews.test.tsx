@@ -8,7 +8,6 @@ import { json, stubFetch } from '../test/fetch'
 import { envelope, renderPage, withData } from '../test/render'
 
 afterEach(() => {
-  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 
@@ -55,6 +54,13 @@ describe('AI 审计页面', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'AI 审计 #101' })).toBeInTheDocument()
     expect(screen.getByText(/sess_cloud_1/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重新审计' })).toBeInTheDocument()
+  })
+
+  it('说明已清理等不可重跑的审计仍能查阅报告', () => {
+    renderPage(withData(envelope(detailFixture), { CanRerun: false }), '/ai/reviews/101')
+    expect(screen.getByText(detailFixture.Data.Run.SummaryMarkdown)).toBeInTheDocument()
+    expect(screen.getByText(/sess_cloud_1/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重新审计' })).not.toBeInTheDocument()
   })
 
   it('Review 状态未知时仅管理员看到核对和重发按钮', () => {
