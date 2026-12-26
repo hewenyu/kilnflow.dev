@@ -96,7 +96,7 @@ func TestGitExecRawPath(t *testing.T) {
 	mustWrite(t, filepath.Join(l.w, "core", "git-upload-pack"), "decoy-pack")
 	src := l.w + "/link/../core" // git --exec-path 的输出
 	mirror := filepath.Join(l.root, "mirror")
-	if err := buildGitExecMirror(mirror, src, "/bin/false"); err != nil {
+	if err := buildGitExecMirrorWith(mirror, src, "/bin/false", os.Symlink); err != nil {
 		t.Fatal(err)
 	}
 	if m := marker(t, filepath.Join(mirror, "git-upload-pack")); m != "real-pack" {

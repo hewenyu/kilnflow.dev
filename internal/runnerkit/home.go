@@ -1,6 +1,5 @@
-// Package runnerkit 是 Runner 的共用机制（PLAN #30.3）：数据目录与身份、注册与认证、调用与重试、日志上传、自升级与启动器、
-// 服务安装、数据目录锁和 drain。现在只有 kiln-runner（CI）使用；AI 执行节点是独立的 npm 连接器（kiln-orca，PLAN #33），
-// 不复用这里。只放机制，不含领域判断；不依赖 internal/runner 及其领域包（依赖测试检查）。
+// Package runnerkit 是 CI Runner 的共用机制（PLAN #30.3）：数据目录与身份、注册与认证、调用与重试、日志上传、
+// 自升级与启动器、服务安装、数据目录锁和 drain。只放机制，不含领域判断；不依赖 internal/runner 及其领域包（依赖测试检查）。
 package runnerkit
 
 import (
@@ -18,7 +17,7 @@ import (
 	"time"
 )
 
-// 数据目录中两种 Runner 共用的部分（PLAN #8.3），路径都相对于数据目录。
+// 数据目录中的共用文件与子目录（PLAN #8.3），路径都相对于数据目录。
 const (
 	// ConfigFileName 是配置文件。
 	ConfigFileName = "config.toml"
@@ -40,14 +39,12 @@ const (
 	GCInterval = time.Hour
 )
 
-// Program 描述一种 Runner 程序（kiln-runner）：命令名、注册令牌的类型、数据目录和服务的名称。
+// Program 描述 Runner 程序（kiln-runner）：命令名、注册令牌的类型、数据目录和服务的名称。
 type Program struct {
 	// Name 是命令名，也是自升级布局和 npm 包中的程序名。
 	Name string
-	// Kind 是这个程序接受的注册令牌的 Runner 类型（ci | ai）。
+	// Kind 是这个程序接受的注册令牌的 Runner 类型（ci）。
 	Kind string
-	// WrongKind 返回注册令牌的类型（kind）不是 Kind 时的错误说明。
-	WrongKind func(kind string) string
 	// DirEnv 是指定数据目录的环境变量；DefaultDir 是主目录下的默认数据目录名。
 	DirEnv, DefaultDir string
 	// LogName 是服务日志文件名的前缀：logs/<LogName>-<日期>.log。

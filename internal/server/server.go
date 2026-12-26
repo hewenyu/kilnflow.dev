@@ -46,7 +46,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
 	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
-	"github.com/hewenyu/kilnflow.dev/internal/server/runnerauth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/server/web"
 
@@ -117,14 +116,17 @@ type Server struct {
 	mergeQueue *mergequeue.Service
 	// autoTag 给经过 PR 合入默认分支的 commit 打 tag 并规划发布（PLAN #29.4）。
 	autoTag *autotag.Service
-	// runnerAuth 是 Runner 的注册与认证。
-	runnerAuth *runnerauth.Auth
 	// gitCred 是按操作签发 git 凭据的登记；没有配置 GitHub App 时为 nil。
 	gitCred   *gitcred.Registry
 	admin     *admin.Service
 	dashboard *web.Dashboard
 	retention *retention.Collector
-	ops       *opGate
+
+	appMu     sync.Mutex
+	appClosed bool
+	appWG     sync.WaitGroup
+	appCtx    context.Context
+	appCancel context.CancelFunc
 }
 
 // New 连接数据库、执行迁移并初始化 Server。
@@ -143,17 +145,19 @@ func New(ctx context.Context, cfg *Config, log *slog.Logger) (*Server, error) {
 	}
 	sdb := store.New(pool)
 	sdb.Log = log
+	appCtx, appCancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:  cfg,
-		db:   sdb,
-		cas:  &cas.FSStore{Root: filepath.Join(cfg.DataDir, "cas")},
-		logs: logs,
-		log:  log,
-		hub:  notify.NewHub(),
-		ops:  newOpGate(),
+		cfg:       cfg,
+		db:        sdb,
+		cas:       &cas.FSStore{Root: filepath.Join(cfg.DataDir, "cas")},
+		logs:      logs,
+		log:       log,
+		hub:       notify.NewHub(),
+		appCtx:    appCtx,
+		appCancel: appCancel,
 	}
 	if err := s.init(ctx); err != nil {
-		s.ops.StopAccepting()
+		s.stopAppLoad()
 		pool.Close()
 		return nil, err
 	}
@@ -180,9 +184,6 @@ func (s *Server) init(ctx context.Context) error {
 	// 共用的机制
 	s.outbox = outbox.NewWriter(s.gh != nil)
 	s.outboxWorker = outbox.NewWorker(outbox.Deps{DB: s.db, Hub: s.hub, Log: s.log})
-	s.runnerAuth = runnerauth.New(s.db, s.keys, map[string]runnerauth.EnrollHook{
-		store.RunnerKindCI: runnerapi.EnrollHook,
-	})
 	git := gitread.New()
 	if s.gh != nil {
 		s.gitCred = gitcred.New(gitcred.Config{}, gitcred.Deps{GitHub: s.gh, Log: s.log})
@@ -198,7 +199,7 @@ func (s *Server) init(ctx context.Context) error {
 		LeaseTTL:       s.cfg.LeaseTTL,
 		CancelGrace:    s.cfg.CancelGrace,
 		SweepInterval:  s.cfg.SweepInterval,
-		NonceRetention: runnerauth.NonceRetention,
+		NonceRetention: runnerapi.NonceRetention,
 	}, engine.Deps{
 		DB: s.db, CAS: s.cas, Outbox: s.outbox, Hub: s.hub, Log: s.log,
 		AttemptEnded: s.ciAttemptEnded, ReconcileGitCred: s.ciReconcileGitCred,
@@ -215,7 +216,7 @@ func (s *Server) init(ctx context.Context) error {
 		MasterKey:       s.cfg.MasterKey,
 		CASChunkSize:    s.cfg.CASChunkSize,
 	}, runnerapi.Deps{
-		DB: s.db, GitHub: s.gh, GitCred: s.gitCred, CAS: s.cas, Keys: s.keys, Auth: s.runnerAuth, Logs: s.logs,
+		DB: s.db, GitHub: s.gh, GitCred: s.gitCred, CAS: s.cas, Keys: s.keys, Logs: s.logs,
 		Engine: s.engine, Scheduler: sched, Hub: s.hub, Log: s.log,
 	})
 	publishDir := filepath.Join(s.cfg.DataDir, "publish")
@@ -309,7 +310,7 @@ func (a serverBrowserAuth) LoginRedirectURL(next string) string {
 // （engine.Deps.AttemptEnded）。
 func (s *Server) ciAttemptEnded(ctx context.Context, attemptID int64) {
 	if s.gitCred != nil {
-		s.gitCred.Invalidate(ctx, runnerapi.GitCredAttempt(attemptID))
+		s.gitCred.Invalidate(ctx, attemptID)
 	}
 }
 
@@ -319,7 +320,7 @@ func (s *Server) ciReconcileGitCred(ctx context.Context, running func(ctx contex
 	if s.gitCred == nil {
 		return nil
 	}
-	_, err := s.gitCred.Reconcile(ctx, gitcred.DomainCI, running)
+	_, err := s.gitCred.Reconcile(ctx, running)
 	return err
 }
 
@@ -374,9 +375,22 @@ func (t tagPlanner) PlanTagPush(ctx context.Context, ev autotag.TagPush) ([]int6
 	})
 }
 
-// Close 停止接纳新的同步规划、取消在途操作，等它们结束后关闭数据库。
+func (s *Server) stopAppLoad() {
+	s.appMu.Lock()
+	defer s.appMu.Unlock()
+	if s.appClosed {
+		return
+	}
+	s.appClosed = true
+	if s.appCancel != nil {
+		s.appCancel()
+	}
+}
+
+// Close 停止接纳新的后台 App 信息读取、取消在途请求，等它们结束后关闭数据库。
 func (s *Server) Close() {
-	s.ops.Close()
+	s.stopAppLoad()
+	s.appWG.Wait()
 	s.db.Close()
 }
 
@@ -419,19 +433,19 @@ func (s *Server) appNow() *appInfo {
 	if !s.appTried.CompareAndSwap(last, now) {
 		return nil // 别的 goroutine 正在重试
 	}
-	// 后台重试属于服务生命周期：服务退出时取消并等它结束，不泄漏 goroutine。测试中直接构造的 Server
-	// 没有 ops（nil），退回 Background。
 	ctx := context.Background()
-	done := func() {}
-	if s.ops != nil {
-		var err error
-		if done, err = s.ops.Track(); err != nil {
-			return nil // 服务正在退出，不再发起新的请求
-		}
-		ctx = s.ops.Context()
+	s.appMu.Lock()
+	if s.appClosed {
+		s.appMu.Unlock()
+		return nil
 	}
+	if s.appCtx != nil {
+		ctx = s.appCtx
+	}
+	s.appWG.Add(1)
+	s.appMu.Unlock()
 	go func() {
-		defer done()
+		defer s.appWG.Done()
 		s.loadApp(ctx)
 	}()
 	return nil
@@ -501,8 +515,7 @@ func (s *Server) Run(ctx context.Context) error {
 		wg.Wait()
 		s.waitGitCred()
 	}()
-	// 先停止接纳并取消在途同步操作，再停止后台循环（defer 后进先出）。
-	defer s.ops.StopAccepting()
+	defer s.stopAppLoad()
 	wg.Go(func() { s.ingest.Run(bgCtx) })
 	wg.Go(func() { s.outboxWorker.Run(bgCtx) })
 	wg.Go(func() { s.engine.RunSweeper(bgCtx) })
@@ -518,7 +531,7 @@ func (s *Server) Run(ctx context.Context) error {
 	srv := &http.Server{Addr: s.cfg.Listen, Handler: logRequests(s.log, s.Handler()), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
 	return serveHTTP(ctx, srv, shutdownGrace, shutdownTimeout, func() {
 		s.log.Info("kiln-server 已启动", "listen", s.cfg.Listen, "public_url", s.cfg.PublicURL, "version", buildinfo.Version())
-	}, s.ops.StopAccepting)
+	}, s.stopAppLoad)
 }
 
 // serveHTTP 运行 srv 直到 ctx 结束，然后优雅退出：先等进行中的请求自然结束 grace，再取消仍未结束的请求的 ctx

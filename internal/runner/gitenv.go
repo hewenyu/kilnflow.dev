@@ -46,10 +46,9 @@ func gitRefusingHelper(reason string) string {
 	return "!f() { printf '%s\\n' " + shQuote("kiln-runner："+reason) + " >&2; echo quit=1; }; f"
 }
 
-// gitWrapperEnvKeys 和 gitWrapperEnvPrefixes 是外层 kiln-orca task exec 与凭据通道的私有变量：继承下来会让 step 中的 git
-// 递归套用外层的传输包装，被外层按宿主凭据冲突拒绝。按变量名和前缀（配置项编号不定）清理，之后再注入本次
-// 合法的值。GIT_CONFIG_KEY_<n> / GIT_CONFIG_VALUE_<n> 不在这里：workflow 与 step 用它们追加配置是既有契约，照常保留。
-var gitWrapperEnvKeys = []string{"GIT_EXEC_PATH", "KILN_ORCA_GIT_OP", gitOpEnv, gitOpErrorEnv, gitSocketEnv, gitRealExecEnv, ociGitConfigN}
+// gitWrapperEnvKeys 和 gitWrapperEnvPrefixes 是凭据通道与传输包装的私有变量，按变量名和前缀清理后再注入本次合法的值。
+// GIT_CONFIG_KEY_<n> / GIT_CONFIG_VALUE_<n> 不在这里：workflow 与 step 用它们追加配置是既有契约，照常保留。
+var gitWrapperEnvKeys = []string{"GIT_EXEC_PATH", gitOpEnv, gitOpErrorEnv, gitSocketEnv, gitRealExecEnv, ociGitConfigN}
 
 var gitWrapperEnvPrefixes = []string{ociGitConfigKey, ociGitConfigValue}
 
@@ -151,14 +150,8 @@ const maxGitConfigCountDigits = len("2147483647")
 
 const gitExecMirrorDir = "git-exec"
 
-// buildGitExecMirror 在 dir 建 src（git 的 exec 目录）的镜像：其中的文件逐个符号链接（子模块等要用到 git-sh-i18n 之类的
-// 脚本，不能只放远程助手），远程助手换成指向 exe（kiln-runner）的符号链接。
-func buildGitExecMirror(dir, src, exe string) error {
-	return buildGitExecMirrorWith(dir, src, exe, os.Symlink)
-}
-
-// buildGitExecMirrorWith 同 buildGitExecMirror，用 link 建符号链接（测试中注入失败）。先在 dir 旁边的临时目录（以 . 开头）
-// 中建完整，再改名为 dir 发布：中途失败时删除临时目录，dir 不会以不完整的样子出现，也不占用这个名字。
+// buildGitExecMirrorWith 在 dir 建 src（git 的 exec 目录）的镜像，用 link 建符号链接（生产传 os.Symlink，测试中可注入失败）。
+// 先在 dir 旁边的临时目录（以 . 开头）中建完整，再改名为 dir 发布：中途失败时删除临时目录，dir 不会以不完整的样子出现，也不占用这个名字。
 func buildGitExecMirrorWith(dir, src, exe string, link func(oldname, newname string) error) error {
 	entries, err := os.ReadDir(src)
 	if err != nil {
@@ -306,7 +299,7 @@ const ociShellIFS = "IFS=' \t\n'\n"
 // 带换行、下一行长得像 export KILN_GIT_CONFIG_KEY_…=，也只会多 unset 一个（通常不存在的）私有前缀名，不会误拆普通变量名或
 // 注入命令。
 func ociGitResetScript() string {
-	fixed := []string{"GIT_EXEC_PATH", gitRealExecEnv, gitOpEnv, gitOpErrorEnv, gitSocketEnv, "KILN_ORCA_GIT_OP", "GIT_ASKPASS", "SSH_ASKPASS", ociGitConfigN}
+	fixed := []string{"GIT_EXEC_PATH", gitRealExecEnv, gitOpEnv, gitOpErrorEnv, gitSocketEnv, "GIT_ASKPASS", "SSH_ASKPASS", ociGitConfigN}
 	// 用 ; 连接成单行：step 启动脚本的其余部分也拼在这个 sh -c 参数里，单行不改变调用方按行拆分 docker 调用的方式。
 	return ociGitResetFunc + `() ( export -p | { out='unset ` + strings.Join(fixed, " ") + `'; while IFS= read -r line; do ` +
 		`case $line in (*=*) ;; (*) continue ;; esac; ` +
@@ -368,7 +361,7 @@ var ociGitTools = []string{"cksum", "cut", "ln", "mkdir", "mv", "rm"}
 // 都检查结果，完整建好才改名发布（已有时复用），然后导出 GIT_EXEC_PATH 和 KILN_GIT_EXEC_REAL。缺少要用的命令或任何一步
 // 失败时不导出 GIT_EXEC_PATH，而是导出 KILN_GIT_OP_ERROR（原因）：git 要凭据时 credential helper 给出这个说明、不给凭据。
 // prepare 中用它检查（checkGit），声明了 repositories 的 job 因此失败。开头总是先 unset GIT_EXEC_PATH、KILN_GIT_EXEC_REAL、
-// KILN_GIT_OP、KILN_GIT_OP_ERROR、KILN_ORCA_GIT_OP：单独调用（checkGit）或降级时不残留外层或镜像 ENV 中的旧值。
+// KILN_GIT_OP、KILN_GIT_OP_ERROR：单独调用（checkGit）或降级时不残留外层或镜像 ENV 中的旧值。
 // `KILN_GIT_SOCKET` 是本次 step 合法的输入，不清。git --exec-path 的输出只去掉末尾的那一个换行（命令
 // 替换会去掉全部，所以先加一个哨兵）；cksum 的结果只用作目录名中的校验值（数字），不受尾部换行影响。
 func ociGitSetupScript() string {
@@ -384,7 +377,7 @@ fail() {
 printf 'export ` + gitOpErrorEnv + `=%s\n' "$(q "Kiln 无法在容器中建 git exec 镜像（$1），容器中的 git 拿不到 Kiln 的凭据")"
 exit 0
 }
-printf 'unset GIT_EXEC_PATH ` + gitRealExecEnv + ` ` + gitOpEnv + ` ` + gitOpErrorEnv + ` KILN_ORCA_GIT_OP\n'
+printf 'unset GIT_EXEC_PATH ` + gitRealExecEnv + ` ` + gitOpEnv + ` ` + gitOpErrorEnv + `\n'
 command -v git >/dev/null 2>&1 || exit 0
 for c in ` + strings.Join(ociGitTools, " ") + `; do
 command -v "$c" >/dev/null 2>&1 || fail "容器中没有 $c"

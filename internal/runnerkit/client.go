@@ -197,7 +197,7 @@ func (c *Client) authenticate(ctx context.Context) (string, time.Time, error) {
 	defer cancel()
 	nonce := rand.Text()
 	ts := time.Now().Unix()
-	// 签名的消息格式必须与 Server 端的校验一致（internal/server/runnerauth/runnerauth.go）
+	// 签名的消息格式必须与 Server 端的校验一致（internal/server/ci/runnerapi/auth.go）
 	msg := fmt.Sprintf("kiln-runner-auth:%d:%d:%s", c.id, ts, nonce)
 	resp, err := c.rpc.Authenticate(ctx, connect.NewRequest(&runnerv1.AuthenticateRequest{
 		RunnerId: c.id, Timestamp: ts, Nonce: nonce, Signature: ed25519.Sign(c.key, []byte(msg)),

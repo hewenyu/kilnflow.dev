@@ -319,12 +319,12 @@ func TestJobExitRevokesLateToken(t *testing.T) {
 	}
 }
 
-// 外层 kiln-orca task exec / 凭据通道的私有变量不会继承到 step 的环境；workflow / step 用
+// 凭据通道的私有变量不会继承到 step 的环境；workflow / step 用
 // GIT_CONFIG_COUNT、GIT_CONFIG_KEY_<n> 追加配置的既有契约照常保留。
 func TestGitAccessClearsOuterWrapper(t *testing.T) {
 	t.Parallel()
 	env := map[string]string{
-		"GIT_EXEC_PATH": "/outer", "KILN_ORCA_GIT_OP": "op", "KILN_GIT_OP": "op2", "KILN_GIT_OP_ERROR": "e",
+		"GIT_EXEC_PATH": "/outer", "KILN_GIT_OP": "op2", "KILN_GIT_OP_ERROR": "e",
 		"KILN_GIT_SOCKET": "/s", "KILN_GIT_EXEC_REAL": "/r", "KILN_GIT_CONFIG_N": "4",
 		"KILN_GIT_CONFIG_KEY_0": "k", "KILN_GIT_CONFIG_VALUE_0": "v", "KILN_GIT_CONFIG_KEY_7": "k7", "KILN_GIT_CONFIG_VALUE_7": "v7",
 		"GIT_ASKPASS": "/ap", "SSH_ASKPASS": "/sap", "GIT_TERMINAL_PROMPT": "1",
@@ -332,7 +332,7 @@ func TestGitAccessClearsOuterWrapper(t *testing.T) {
 	}
 	clearGitWrapperEnv(env)
 	for _, k := range []string{
-		"GIT_EXEC_PATH", "KILN_ORCA_GIT_OP", "KILN_GIT_OP", "KILN_GIT_OP_ERROR", "KILN_GIT_SOCKET", "KILN_GIT_EXEC_REAL", "KILN_GIT_CONFIG_N",
+		"GIT_EXEC_PATH", "KILN_GIT_OP", "KILN_GIT_OP_ERROR", "KILN_GIT_SOCKET", "KILN_GIT_EXEC_REAL", "KILN_GIT_CONFIG_N",
 		"KILN_GIT_CONFIG_KEY_0", "KILN_GIT_CONFIG_VALUE_0", "KILN_GIT_CONFIG_KEY_7", "KILN_GIT_CONFIG_VALUE_7",
 	} {
 		if _, ok := env[k]; ok {
@@ -343,15 +343,13 @@ func TestGitAccessClearsOuterWrapper(t *testing.T) {
 		t.Errorf("workflow / step 的 GIT_CONFIG_* 不应被清掉：%v", env)
 	}
 	// apply 先清掉污染，再注入本次合法的值
-	env = map[string]string{"GIT_EXEC_PATH": "/outer", "KILN_ORCA_GIT_OP": "op", "KILN_GIT_SOCKET": "/old", "GIT_ASKPASS": "/ap", "GIT_TERMINAL_PROMPT": "1"}
+	env = map[string]string{"GIT_EXEC_PATH": "/outer", "KILN_GIT_SOCKET": "/old", "GIT_ASKPASS": "/ap", "GIT_TERMINAL_PROMPT": "1"}
 	(&gitAccess{scope: "https://github.com", helper: "!h", socket: "/new", execPath: "/mirror", realExecPath: "/real"}).apply(env)
 	if env["GIT_EXEC_PATH"] != "/mirror" || env[gitRealExecEnv] != "/real" || env[gitSocketEnv] != "/new" {
 		t.Errorf("本次合法的值没有注入：%v", env)
 	}
-	for _, k := range []string{"KILN_ORCA_GIT_OP", "GIT_ASKPASS"} {
-		if _, ok := env[k]; ok {
-			t.Errorf("%s 没有被清掉：%v", k, env)
-		}
+	if _, ok := env["GIT_ASKPASS"]; ok {
+		t.Errorf("GIT_ASKPASS 没有被清掉：%v", env)
 	}
 	if env["GIT_TERMINAL_PROMPT"] != "0" {
 		t.Errorf("GIT_TERMINAL_PROMPT = %q", env["GIT_TERMINAL_PROMPT"])

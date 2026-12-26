@@ -36,14 +36,9 @@ const (
 // （同一 op_id 的重放要拿到同一枚）。
 const auditTimeout = 10 * time.Second
 
-// GitCredAttempt 返回 CI attempt 在签发登记中的标识（组装层据此在 attempt 结束后调用 gitcred.Registry.Invalidate）。
-func GitCredAttempt(attemptID int64) gitcred.Attempt {
-	return gitcred.Attempt{Domain: gitcred.DomainCI, ID: attemptID}
-}
-
 // gitKey 返回操作在签发登记中的键。
 func gitKey(ref *runnerv1.AttemptRef, op string) gitcred.Key {
-	return gitcred.Key{Attempt: GitCredAttempt(ref.GetAttemptId()), Epoch: ref.GetEpoch(), Op: op}
+	return gitcred.Key{AttemptID: ref.GetAttemptId(), Epoch: ref.GetEpoch(), Op: op}
 }
 
 // validOp 校验请求中的 AttemptRef 和 op_id。
@@ -110,14 +105,14 @@ func (s *Service) IssueGitToken(ctx context.Context, req *connect.Request[runner
 	tok, err := s.gitcred.Issue(ctx, key, scope, func(ctx context.Context) error { return leasedAttempt(ctx, s.db, id, m.Ref) })
 	actor := fmt.Sprintf("runner:%d", id)
 	detail := map[string]any{
-		"runner_id": id, "attempt_id": key.ID, "epoch": key.Epoch, "op": key.Op, "job_id": c.job.ID,
+		"runner_id": id, "attempt_id": key.AttemptID, "epoch": key.Epoch, "op": key.Op, "job_id": c.job.ID,
 		"repository": scope.Repository, "permissions": scope.Permissions,
 	}
 	if errors.Is(err, gitcred.ErrUnknown) {
 		// 可能有一枚谁也没拿到的 token：持久记下（到期时间是估计值），这条审计失败不改变返回码
 		detail["expires_at"], detail["expires_at_estimated"] = time.Now().Add(gh.TokenLifetime), true
 		if aerr := s.audit(ctx, actor, auditGitIssueUnknown, detail); aerr != nil {
-			s.log.Warn("记录源码 token 签发结果不明的审计日志失败", "attempt", key.ID, "op", key.Op, "err", aerr)
+			s.log.Warn("记录源码 token 签发结果不明的审计日志失败", "attempt", key.AttemptID, "op", key.Op, "err", aerr)
 		}
 	}
 	if err != nil {

@@ -14,8 +14,6 @@
         "internal/server/gitread/**",
         "internal/server/notify/**",
         "internal/server/repodir/**",
-        "internal/server/runnerauth/**",
-        "internal/server/runnerprogress/**",
         "internal/server/store/**",
         "migrations/**"
       ],

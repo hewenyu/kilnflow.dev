@@ -105,8 +105,8 @@ func TestGitEnvFrom(t *testing.T) {
 		// 命令行 / 环境变量形式的配置注入
 		"GIT_CONFIG=/f", "GIT_CONFIG_PARAMETERS=x", "GIT_CONFIG_COUNT=9", "GIT_CONFIG_KEY_0=k0", "GIT_CONFIG_VALUE_0=v0",
 		"GIT_CONFIG_KEY_9=k9", "GIT_CONFIG_VALUE_9=v9",
-		// 外层包装与凭据通道的私有变量
-		"GIT_EXEC_PATH=/outer", "KILN_ORCA_GIT_OP=op", "KILN_GIT_OP=op2", "KILN_GIT_OP_ERROR=e", "KILN_GIT_SOCKET=/s", "KILN_GIT_EXEC_REAL=/r", "KILN_GIT_CONFIG_N=4",
+		// 凭据通道的私有变量
+		"GIT_EXEC_PATH=/outer", "KILN_GIT_OP=op2", "KILN_GIT_OP_ERROR=e", "KILN_GIT_SOCKET=/s", "KILN_GIT_EXEC_REAL=/r", "KILN_GIT_CONFIG_N=4",
 		"KILN_GIT_CONFIG_KEY_0=k", "KILN_GIT_CONFIG_VALUE_0=v",
 		// 认证、协议、TLS 与调试覆盖
 		"GIT_TERMINAL_PROMPT=1", "GIT_ASKPASS=/ap", "SSH_ASKPASS=/sap", "GIT_SSH=/ssh", "GIT_SSH_COMMAND=ssh -v", "GIT_SSL_NO_VERIFY=1",
@@ -298,7 +298,7 @@ func TestGitEnvDropsOuterWrapper(t *testing.T) {
 		"KILN_TEST_GIT_HELPER=1", "KILN_TEST_REPO="+repo, "KILN_TEST_URL="+srv.URL+"/a/b.git", "KILN_TEST_TOKEN=tok",
 		"GIT_EXEC_PATH="+sentinel,
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=X-Evil: 1",
-		"KILN_ORCA_GIT_OP=outer", "GIT_DIR="+filepath.Join(t.TempDir(), "nope"), "GIT_ASKPASS=/nonexistent",
+		"GIT_DIR="+filepath.Join(t.TempDir(), "nope"), "GIT_ASKPASS=/nonexistent",
 	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

@@ -651,7 +651,7 @@ func TestHostGitPerStepPath(t *testing.T) {
 	}
 	// 另一个 git：exec 目录是 realDir 的副本（逐个符号链接），其余照常交给系统的 git
 	other := t.TempDir()
-	if err := buildGitExecMirror(filepath.Join(other, "core"), realDir, "/bin/false"); err != nil {
+	if err := buildGitExecMirrorWith(filepath.Join(other, "core"), realDir, "/bin/false", os.Symlink); err != nil {
 		t.Fatal(err)
 	}
 	sys, err := lookPathOrSkip(t, "git")
@@ -1172,7 +1172,7 @@ func TestHostGitRelativePath(t *testing.T) {
 	}
 	// 项目自带的 git：exec 目录是 realDir 的副本，其余照常交给系统的 git
 	projectGit := func(bin, core string) {
-		if err := buildGitExecMirror(core, realDir, "/bin/false"); err != nil {
+		if err := buildGitExecMirrorWith(core, realDir, "/bin/false", os.Symlink); err != nil {
 			t.Fatal(err)
 		}
 		mustWrite(t, filepath.Join(bin, "git"), "#!/bin/sh\nif [ \"$1\" = --exec-path ]; then pwd > '"+core+".cwd'; echo '"+core+"'; exit 0; fi\nexec '"+sys+"' \"$@\"\n")
@@ -1466,7 +1466,7 @@ func TestHostGitEmptyPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	core := filepath.Join(d.root, "core-step")
-	if err := buildGitExecMirror(core, realDir, "/bin/false"); err != nil {
+	if err := buildGitExecMirrorWith(core, realDir, "/bin/false", os.Symlink); err != nil {
 		t.Fatal(err)
 	}
 	step := filepath.Join(d.ws, "sub")

@@ -9,8 +9,20 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/semver"
 )
 
-// ProgramCI 是自升级的程序名（按台升级只针对 CI Runner；AI 执行节点的连接器用 npm 升级，PLAN #33.3）。
+// ProgramCI 是自升级的程序名（按台升级只针对 CI Runner）。
 const ProgramCI = "kiln-runner"
+
+const (
+	StateIdle        = "idle"
+	StateDownloading = "downloading"
+	StateReady       = "ready"
+	StateDraining    = "draining"
+	StateSwitching   = "switching"
+	StateConfirmed   = "confirmed"
+	StateFailed      = "failed"
+	StateRolledBack  = "rolled_back"
+	StateManual      = "manual"
+)
 
 // versionRe 是升级用的严格 semver：X.Y.Z 或 X.Y.Z-<预发布>，不带 v，没有前导零，预发布只含字母、数字、点和连字符
 // （每一段都可以含连字符，例如 1.3.0-rc-1）。
