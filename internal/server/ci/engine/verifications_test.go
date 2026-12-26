@@ -39,7 +39,7 @@ func (e *env) prJob(runID int64, rerun int, name string, state store.JobState, r
 	return id
 }
 
-// TestPRVerifications：只返回 PR head 针对 baseRef 的 pull_request run；来源是 workflow 文件名去掉扩展名，不是内建验证；
+// TestPRVerifications：只返回 PR head 针对 baseRef 的 pull_request run；来源是 workflow 文件名去掉扩展名；
 // withJobs 时带上当前这次运行的 job。
 func TestPRVerifications(t *testing.T) {
 	t.Parallel()
@@ -49,7 +49,7 @@ func TestPRVerifications(t *testing.T) {
 	e.prJob(ci, 0, "old", store.JobFailed, "", "")
 	e.prJob(ci, 1, "build", store.JobSucceeded, "", "")
 	e.prJob(ci, 1, "test", store.JobSkipped, "", "")
-	review := e.prRun(7, head, "main", "ai-review.yaml", "fake", store.RunActive, 0)
+	lint := e.prRun(7, head, "main", "lint.yaml", "Lint", store.RunActive, 0)
 	e.prRun(7, head, "release", "ci.yml", "CI", store.RunSucceeded, 0) // 其他 base
 	e.prRun(7, "h0", "main", "ci.yml", "CI", store.RunSucceeded, 0)    // 其他 head
 	e.prRun(8, head, "main", "ci.yml", "CI", store.RunSucceeded, 0)    // 其他 PR
@@ -64,10 +64,10 @@ func TestPRVerifications(t *testing.T) {
 		{ID: ci, Name: "CI", Source: "ci", State: string(store.RunSucceeded), Jobs: []store.VerificationJob{
 			{Name: "build", State: string(store.JobSucceeded)}, {Name: "test", State: string(store.JobSkipped)},
 		}},
-		{ID: review, Name: "fake", Source: "ai-review", State: string(store.RunActive)},
+		{ID: lint, Name: "Lint", Source: "lint", State: string(store.RunActive)},
 	}
 	if !slices.EqualFunc(got, want, func(a, b store.Verification) bool {
-		return a.ID == b.ID && a.Name == b.Name && a.Source == b.Source && a.State == b.State && !a.Builtin && slices.Equal(a.Jobs, b.Jobs)
+		return a.ID == b.ID && a.Name == b.Name && a.Source == b.Source && a.State == b.State && slices.Equal(a.Jobs, b.Jobs)
 	}) {
 		t.Fatalf("PRVerifications = %+v，期望 %+v", got, want)
 	}

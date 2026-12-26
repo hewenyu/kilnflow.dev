@@ -42,7 +42,7 @@ type Deps struct {
 	// Hub 在新建 run 后唤醒各组件。
 	Hub *notify.Hub
 	Log *slog.Logger
-	// Git 读取并缓存 git 对象（组装层传入与 AI 审计的规划共用的一份）；为 nil 时用新建的。
+	// Git 读取并缓存 git 对象；为 nil 时用新建的。
 	Git *gitread.Reader
 }
 
@@ -77,7 +77,7 @@ type Request struct {
 	Action   string // pull_request 的 action
 	PRNumber int
 	BaseRef  string
-	// BaseSHA 是 PR 目标分支当前的 commit（AI 审计用来确定改动范围）。
+	// BaseSHA 是 PR 目标分支当前的 commit。
 	BaseSHA     string
 	HeadRef     string
 	SenderLogin string

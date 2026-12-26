@@ -215,14 +215,6 @@ func (e activityEntry) text() uiText {
 		return message(msgActRunCancel, run)
 	case "run.rerun":
 		return e.rerunText(run)
-	case "ai.review.trigger":
-		return message(msgActAIReviewTrigger, intArg(argRun, e.detailInt("ai_run_id")))
-	case "ai.review.rerun":
-		return message(msgActAIReviewRerun, intArg(argRun, e.detailInt("ai_run_id")))
-	case "ai.review.cancel":
-		return message(msgActAIReviewCancel, intArg(argRun, e.detailInt("ai_run_id")))
-	case "ai.review.reconcile":
-		return message(msgActAIReviewReconcile, intArg(argRun, e.detailInt("ai_run_id")))
 	case "outbox.retry":
 		return message(msgActOutboxRetry, intArg(argID, e.detailInt("id")))
 	case "admin.bind":

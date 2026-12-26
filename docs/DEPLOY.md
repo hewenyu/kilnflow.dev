@@ -4,7 +4,7 @@
 
 ## 1. 获取程序
 
-每个程序一个文件，文件名不带版本号，都在 Release 中：`kiln`（CLI）、`kiln-runner` 有 darwin-arm64、linux-arm64、linux-amd64，`kiln-runner` 也有 npm 包 `@yuebanlaosiji/kilnflow-runner-<os>-<arch>`；`kiln-server`（Linux、macOS）另有镜像 `hewenyulucky/kilnflow`（`linux/arm64`、`linux/amd64`）。云端 AI 审计内置于 `kiln-server`，无需额外安装连接器（见 #5.6）。
+每个程序一个文件，文件名不带版本号，都在 Release 中：`kiln`（CLI）、`kiln-runner` 有 darwin-arm64、linux-arm64、linux-amd64，`kiln-runner` 也有 npm 包 `@yuebanlaosiji/kilnflow-runner-<os>-<arch>`；`kiln-server`（Linux、macOS）另有镜像 `hewenyulucky/kilnflow`（`linux/arm64`、`linux/amd64`）。
 
 ```bash
 # Release：<程序名>-<os>-<arch>，校验和在 SHA256SUMS
@@ -54,7 +54,7 @@ Settings → Developer settings → GitHub Apps → New GitHub App：
 | **Checks: Read and write** | Check Run |
 | **Issues: Read and write** | 合并后关闭 `Closes #N` 关联的 issue 并留言 |
 | **Metadata: Read-only** | 必选 |
-| **Pull requests: Read and write** | 读 PR、发 AI 审计 review、更新分支、加去 label、评论 |
+| **Pull requests: Read and write** | 读 PR、更新分支、加去 label、评论 |
 
 创建后记下 **App ID**（`KILN_GITHUB_APP_ID`）；**Generate a private key**，`.pem` 即 `KILN_GITHUB_PRIVATE_KEY_FILE`；**Install App** 装到你的账号并选择仓库（跨仓库发布的目标仓库也要选）；用 GitHub 登录 Dashboard 时生成 Client secret、记下 Client ID。已有的 App 加权限后，要在 Settings → Applications → Installed GitHub Apps 中批准才生效。
 
@@ -79,7 +79,6 @@ openssl rand -hex 32  # → KILN_MASTER_KEY（务必备份：丢失后已保存�
 | `KILN_GITHUB_CLIENT_ID`、`KILN_GITHUB_CLIENT_SECRET` | Dashboard 的 GitHub 登录，两项同时设置 |
 | `KILN_ADMINS`、`KILN_USERS` | 能用 GitHub 登录的管理员、成员（成员只能查看、手动触发、取消和重跑） |
 | `KILN_LEASE_TTL` | CI Runner 租约时长（默认 `60s`） |
-| `KILN_AI_MCP_TOKEN` | 可选，云端 AI 审计 MCP 静态 Bearer 令牌（至少 16 字符；也可用 `KILN_AI_MCP_TOKEN_FILE`），与单管理员 OAuth 2.1 二选一或并存 |
 
 环境中已有的变量优先于 `--env-file`。
 
@@ -248,33 +247,6 @@ Runner 等手上的 job 结束后切换，新版本连续 3 次启动都没连�
 > **CI 先升级 Server，再升级 Runner**。按操作签发源码凭据（PLAN #8.4）之后的 Runner 只用 `FetchSecrets` / `IssueGitToken` / `RevokeGitToken`，不再调用旧的 `FetchCredentials`；遇到旧 Server 时每个 job 以 `infra.credentials` 失败，原因是"Server 版本过旧，不支持按操作签发的源码凭据，请先升级 Server"（不退化到旧方式）。Server 升级后再回滚到旧版本时，step 中受管的 git 访问同样以这个原因失败（写在 git 的输出中）。旧 Runner 在新 Server 下照常工作。
 
 **暂停、吊销、删除**（Dashboard 也可）：`kiln runner drain NAME` / `undrain NAME` 暂停 / 恢复接单；`kiln runner revoke NAME` 吊销；`kiln runner delete NAME` 删除已吊销的（没有未结束的任务时；名称可重新注册）。构建机上 `kiln-runner drain` / `undrain` 本机停止 / 恢复领取（Dashboard 不显示）。
-
-### 5.6 云端 AI 审计（Codex Cloud MCP 与可插拔驱动）
-
-Kiln 将 PR AI 审计托管到外部云端 AI 执行环境。默认驱动为 `codex-cloud`（MCP），`review.provider` 与 `review.model` 为开放字符串，后续可按驱动注册表接入其他云端平台。
-
-**仓库开启审计**：添加 `.kiln/agent/config.yml` 与审计说明文件（默认 `.kiln/agent/review.md`）：
-
-```yaml
-version: 2
-review:
-  enabled: true
-  provider: codex-cloud  # 开放字符串，默认 codex-cloud
-  # model: o4-mini       # 可选
-  instructions: .kiln/agent/review.md
-  trigger:
-    mode: after_fast_ci        # parallel | after_fast_ci | after_full_ci
-    fast_checks: [ci/test]     # after_fast_ci 时等待的前置检查
-    debounce_seconds: 60
-  # allowed_repositories: [acme/lib]
-  # timeout_minutes: 45
-  # lost_retries: 2
-```
-
-- **规则防篡改边界**：启用开关与配置语法检查读取 PR `head`（`ev.SHA`），权威的 `instructions` 与 `allowed_repositories` 始终读取目标分支 `base`（`ev.BaseSHA`）。
-- **接入 `/mcp`**：支持两种认证方式——复用 Dashboard 管理员会话的单管理员一键 OAuth 2.1（强制 `S256` PKCE，兼容 `[::1]`、`BasicAuth`、可选 `resource` 及 `/oauth/*` 与 `/mcp/oauth/*` 双路径），以及可选静态 Bearer（`KILN_AI_MCP_TOKEN` / `KILN_AI_MCP_TOKEN_FILE`）。
-- **协议与工具**：暴露只读手册资源 `kiln://mcp/review-handbook/v1` 及 4 个工具（`acquire_review`、`bind_review_session`、`get_review_status`、`submit_review`），单事务领取（`epoch+1`），`submit_review` 严格校验 `epoch`。
-- **结果与保留**：结论写回 `ai-review` Check Run 与幂等 PR Review，可供 `.kiln/merge.yml` 的 `required: [ai-review]` 与 `auto: true` 使用；过程数据保留 12 小时，最终审计结果长期保留。审计说明清理后仍可查看报告，不能再直接重跑该记录。
 
 ## 6. 第一个 workflow
 
@@ -458,13 +430,10 @@ kiln var set APPLE_ID you@example.com --repo owner/myapp
 | 重跑未成功的 / 全部 / 不用缓存 | run 页面"重跑"；或 Check Run 的 "Re-run" | `kiln rerun <run> --mode failed\|all\|all_no_cache` |
 | 重跑一个 job 及其下游 | job 页面"重跑这个 job…" | `kiln rerun-job <job>` |
 | 手动触发（需要 `on: workflow_dispatch`） | 运行 →"启动构建"（`/runs/new`） | `kiln dispatch owner/repo ci.yml --ref main [-i key=value]` |
-| 手动触发 AI 审计 | AI 审计（`/ai/reviews`）"触发审计" | `kiln ai review owner/repo (--pr N \| --ref REF)` |
-| 看 AI 审计记录与尝试 | AI 审计（`/ai/reviews`，详情 `/ai/reviews/<id>`） | `kiln ai reviews [--repo R] [--state S] [-n N]`、`kiln ai show <id>` |
-| 取消、重跑、核对 AI 审计 | AI 审计详情页"取消""重新审计""核对 GitHub 状态""重新发送 Review"；或 Check Run 的 "Re-run" | `kiln ai cancel <id> [--reason 原因]`、`kiln ai rerun <id>`、`kiln ai reconcile <id> [--republish]` |
 | 让仓库缓存全部失效 | — | `kiln cache bump owner/repo` |
 | GitHub 请求失败（Check Run 没更新） | 设置 → 运维（outbox） | `kiln outbox --state dead`、`kiln outbox retry <id>` |
 
-**界面语言**：Dashboard 支持简体中文和英文，不需要在 Server 上配置。第一次打开时按浏览器的语言偏好（中文为简体中文，英文为英文，都不是时为简体中文）；在头像菜单的"语言"（未登录时在页面右上角）中切换，选择保存在这个浏览器中，刷新、重新登录后保持。CLI 和 GitHub 上的 Check Run、PR review、评论不受影响。
+**界面语言**：Dashboard 支持简体中文和英文，不需要在 Server 上配置。第一次打开时按浏览器的语言偏好（中文为简体中文，英文为英文，都不是时为简体中文）；在头像菜单的"语言"（未登录时在页面右上角）中切换，选择保存在这个浏览器中，刷新、重新登录后保持。CLI 和 GitHub 上的 Check Run、评论不受影响。
 
 ### 8.1 合并队列
 
@@ -476,10 +445,9 @@ PR 加 label `kiln:merge`（或 run 页"加入合并队列"、`kiln merge-queue 
 
 ```yaml
 method: squash  # squash（默认）| merge | rebase
-required:  # 必须存在并成功的验证：<workflow> 或 <workflow>/<job>（不带 .yml）；ai-review 是 AI 审计
+required:  # 必须存在并成功的验证：<workflow> 或 <workflow>/<job>（不带 .yml）
   - ci/test
-  - ai-review
-auto: true  # 可选：验证全部通过后自动入队；要求 required 中有 ai-review
+auto: true  # 可选：验证全部通过后自动入队；须配置非空 required
 branches: [main, dev]  # 可选：允许合并到的目标分支，不写时只允许仓库的默认分支
 tag:  # 可选：合并后自动打 tag（#8.2）
   prefix: v  # 默认 v
@@ -511,8 +479,6 @@ tag:  # 可选：合并后自动打 tag（#8.2）
 | 镜像发布"认证失败" | 凭据不对 | 查 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`（PAT 需 Read & Write） |
 | "不可变 tag 已指向其他 digest" | 该版本发布过不同内容 | 换新版本号 |
 | 签名身份为 0 或 `unable to build chain` | .p12 没带证书链 | 重新导出带链的 .p12，或装 G2 Developer ID 中间证书（https://www.apple.com/certificateauthority/） |
-| AI 审计一直处于 `waiting_ci` 或 `ready` | `trigger.mode` 设了 `after_fast_ci` / `after_full_ci` 但前置 CI 尚未全绿，或云端 AI 驱动尚未调用 `acquire_review` 领取 | 在 Dashboard `/ai/reviews/<id>` 或 `kiln ai show <id>` 查看原因；确认云端 MCP 客户端已通过 OAuth 2.1 或 `KILN_AI_MCP_TOKEN` 连接 `/mcp` |
-| AI 审计超时重试或失败 | 云端会话未在 `timeout_minutes` 内绑定或提交结论，或 `.kiln/agent/config.yml` 配置有误 | 查看 `kiln ai show <id>` 中的 `规则提交`、`配置错误` 与 Attempts；修好后执行 `kiln ai rerun <id>` |
 | CI job 失败（`infra.credentials`）："Server 版本过旧，不支持按操作签发的源码凭据" | Runner 比 Server 新（或 Server 回滚了） | 先升级 Server（#5.5）；step 中 git 报同样的原因时也是这样 |
 | step 中 git 报"kiln-runner：拒绝这次 git 传输…会带上别的凭据的配置" | 执行环境中有对这个地址生效的 `http.extraheader`、地址中带用户名密码，或 `~/.netrc` 中有这个主机或 `default`（host executor 以 Runner 用户运行，读得到它的全局 git 配置和 netrc） | 按说明中的键和来源去掉这些配置；Kiln 不使用机器上的个人凭据 |
 | step 中 git 报"kiln-runner：地址 … 不是任务仓库 …，也不在 job 的 repositories 中" | 访问了没有声明的私有仓库 | 在 job 的 `repositories` 中声明（同一 installation） |

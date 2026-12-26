@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -30,9 +29,6 @@ const (
 func Parse(file string, data []byte) (*Workflow, Diags) {
 	d := &decoder{file: file}
 	wf := &Workflow{File: file, Name: BaseName(file), Env: NewOrderedMap(), jobIndex: map[string]*Job{}}
-	if BaseName(filepath.Base(file)) == ReservedName {
-		d.diags = append(d.diags, Diag{File: file, Msg: "文件名 " + filepath.Base(file) + " 保留给 Kiln 的 AI 审计，请改用其他文件名"})
-	}
 	var root yaml.Node
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(&root); err != nil && !errors.Is(err, io.EOF) {

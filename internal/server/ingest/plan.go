@@ -6,63 +6,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-type planned struct {
-	runs    int
-	reviews int
-}
-
-func (p planned) total() int { return p.runs + p.reviews }
-
-func (p planned) String() string {
-	if p.reviews > 0 {
-		return fmt.Sprintf("新建 %d 个 run，%d 个 AI 审计", p.runs, p.reviews)
-	}
-	return fmt.Sprintf("新建 %d 个 run", p.runs)
-}
-
-func (i *Ingester) planEvent(ctx context.Context, ev *planner.Request) (planned, error) {
+func (i *Ingester) planEvent(ctx context.Context, ev *planner.Request) (int, error) {
 	ids, err := i.planner.PlanEvent(ctx, ev)
-	n := planned{runs: len(ids)}
+	n := len(ids)
 	if ev.Event != workflow.EventPullRequest || err != nil {
 		return n, err
 	}
-	reviews, rerr := i.planAIReview(ctx, ev)
-	if rerr != nil {
-		return n, rerr
-	}
-	n.reviews = reviews
 	return n, i.markPRPlanned(ctx, ev)
-}
-
-func (i *Ingester) planAIReview(ctx context.Context, ev *planner.Request) (int, error) {
-	if i.reviews == nil || ev.PRNumber <= 0 {
-		return 0, nil
-	}
-	if ev.Draft {
-		return 0, i.reviews.CancelPullRequest(ctx, ev.Repo.ID, ev.PRNumber, "PR 为草稿")
-	}
-	run, err := i.reviews.PlanPullRequest(ctx, ai.PullRequestEvent{
-		Repo:      ev.Repo,
-		PRNumber:  ev.PRNumber,
-		HeadRef:   ev.HeadRef,
-		HeadSHA:   ev.SHA,
-		BaseRef:   ev.BaseRef,
-		BaseSHA:   ev.BaseSHA,
-		Sender:    ev.SenderLogin,
-		Source:    "webhook",
-		FromSelf:  ev.FromSelf,
-		CIPlanned: true,
-	})
-	if err != nil || run == nil {
-		return 0, err
-	}
-	return 1, nil
 }
 
 // markPRPlanned 记录 PR 的 head 已经按目标分支规划完成（pr_plans，合并队列据此判断，PLAN #28.3、#30.3）。

@@ -14,7 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// HoldLabel 是 PR 上表示不自动入队的 label（手动入队不受影响，PLAN #29.5）。AI 开发改动了敏感路径时给 PR 加上它。
+// HoldLabel 是 PR 上表示不自动入队的 label（手动入队不受影响，PLAN #29.5）。
 const HoldLabel = "kiln:hold"
 
 // Path 是配置文件在仓库中的路径。
@@ -36,21 +36,17 @@ const (
 	MethodRebase = "rebase"
 )
 
-// AIReview 是 required 中表示 AI 审计的名字（AI 审计的 run 不来自 .kiln/workflows 中的文件）。
-const AIReview = "ai-review"
-
 // Config 是 .kiln/merge.yml。
 type Config struct {
 	// Method 是合并方式，默认 squash。
 	Method string `yaml:"method"`
 	// Required 是合并前必须存在并成功的验证（PLAN #28.3）：<workflow> 或 <workflow>/<job>。workflow 是
-	// .kiln/workflows 中的文件名去掉 .yml / .yaml（AI 审计为 ai-review），job 是 workflow 中的 job ID（矩阵的全部变体）。
+	// .kiln/workflows 中的文件名去掉 .yml / .yaml，job 是 workflow 中的 job ID（矩阵的全部变体）。
 	// 从默认分支读取：PR 删掉或改名必需的 workflow、job 时不能合并。
 	Required []string `yaml:"required"`
 	// Requirements 是解析后的 Required。
 	Requirements []Requirement `yaml:"-"`
-	// Auto 为真时，PR 的 head 验证全部通过、AI 审计无问题时自动入队（PLAN #29.5）。要求 required 中有 ai-review：
-	// 自动入队靠 AI 审计放行，必须保证合并之前审计存在并通过。
+	// Auto 为真时，PR 的 head 验证全部通过时自动入队（PLAN #29.5），要求 required 至少配置一项验证。
 	Auto bool `yaml:"auto"`
 	// Branches 是允许合并队列 / 自动入队的目标分支（PLAN #28.5）：短分支名，大小写敏感，精确匹配，不支持通配符。
 	// 省略时只允许仓库默认分支（完全向后兼容）。显式写空列表或 null 是配置错误：维护者本想关闭队列、却静默退回默认
@@ -252,7 +248,7 @@ func Parse(data []byte) (*Config, error) {
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s：%w", Path, err)
 	}
-	// 与 workflow、AI 配置一致：之后的文档（包括空文档）和语法错误不能被静默忽略
+	// 与 workflow 一致：之后的文档（包括空文档）和语法错误不能被静默忽略
 	var extra yaml.Node
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		if err != nil {
@@ -277,8 +273,8 @@ func Parse(data []byte) (*Config, error) {
 		return nil, err
 	}
 	c.Requirements = reqs
-	if c.Auto && !slices.Contains(c.Required, AIReview) {
-		return nil, fmt.Errorf("%s：auto: true 需要在 required 中包含 %s（自动入队靠 AI 审计放行，合并前审计必须存在并通过）", Path, AIReview)
+	if c.Auto && len(c.Required) == 0 {
+		return nil, fmt.Errorf("%s：auto: true 需要在 required 中配置至少一项验证", Path)
 	}
 	if explicit.emptyBranches {
 		return nil, fmt.Errorf("%s：branches 不能是空列表或 null；只想允许仓库默认分支时不写 branches", Path)

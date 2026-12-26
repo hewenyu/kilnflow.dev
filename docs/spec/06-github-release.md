@@ -1,7 +1,7 @@
 # 06 [K-GH-REL] GitHub 集成、多目标发布、合并队列与自动打 tag
 
 * **关联红线**：Git `AGENTS.md` C2–C5、C12、C17–C19；D8、D12
-* **依赖规格**：[02 [K-ARCH-01]](02-arch.md)、[03 [K-CI-WF]](03-ci-workflow.md)、[04 [K-CI-EXEC]](04-ci-exec.md)、[07 [K-AI-CORE]](07-ai-core.md)
+* **依赖规格**：[02 [K-ARCH-01]](02-arch.md)、[03 [K-CI-WF]](03-ci-workflow.md)、[04 [K-CI-EXEC]](04-ci-exec.md)
 * **旧章节映射**：`PLAN §7.2–7.3`、`§13.1–13.9`、`§20.4`、`§21.1`、`§28`、`§29`
 * **版本伴生契约**：HTTP 上传协议 v1 见 Git `docs/UPLOAD-PROTOCOL.md`；部署/CLI 操作见 Git `docs/DEPLOY.md`。
 
@@ -9,7 +9,7 @@
 >
 > 1. **先打 tag 再发布**：只有 `tag push` 触发发布；四类发布目标（GitHub Release、npm、镜像、HTTP 上传）全部由 Server 两阶段提交，已发布版本不可覆盖。
 > 2. **单仓库单一执行者（C17–C19）**：合并队列与自动打 tag 各持仓库级 advisory lock，每次按最新状态重新判定；无幂等键外部写（评论、关闭 issue）先写意图、最多尝试一次。
-> 3. **PR 无法绕过审计**：`.kiln/merge.yml` 与审计说明一律从默认分支 / PR `base` 读取；`auto: true` 必须要求 `required` 含 `ai-review`。
+> 3. **PR 无法绕过门禁**：`.kiln/merge.yml` 一律从默认分支读取；`auto: true` 须配置非空 `required`。
 
 
 ---
@@ -27,8 +27,7 @@
 ### 1.2 Check Run 与速率预算
 
 * **命名与不可变** **`external_id`**：
-  * CI 汇总：`<workflow> (<event>)` → `run:<run_id>:<rerun>`；CI job：`<workflow> / <job 显示名> (<event>)` → `job:<job_id>`；
-  * AI 审计：`ai-review` → `ai-review:<run_id>`。
+  * CI 汇总：`<workflow> (<event>)` → `run:<run_id>:<rerun>`；CI job：`<workflow> / <job 显示名> (<event>)` → `job:<job_id>`。
 * **幂等创建**：创建前按名称列出该 commit 上本 App 的 Check Run，匹配 `external_id` 复用，防崩溃重创；失败/超时附最后 50 行日志；被 `paths` 排除仍建 `skipped` 汇总 Check Run。
 * **速率保护**：outbox 同对象合并；限流按 installation 暂停至 `Retry-After` / `X-RateLimit-Reset + 1s`，推迟不计重试次数。
 
@@ -64,13 +63,13 @@
 
 仅依赖平台接口 `forge.Repo`（不依赖 GitHub 分支保护），每个仓库单一执行者持 session advisory lock（`kiln:mergequeue:<repo_id>`），每步经纯函数 `decide(snapshot)` 判定（单轮最多 20 步），5 分钟兜底扫描非空仓库。
 
-### 3.1 入队、多目标分支队列与冲突处理（C23）
+### 3.1 入队、多目标分支队列与冲突处理
 
-* **允许合并的目标分支（`branches`）**：`.kiln/merge.yml` 可选配置精确短分支名列表 `branches`（省略默认 `[<仓库默认分支>]`，拒绝通配符/空白/重复/显式空数组）。队列按平台最新 `pull.BaseRef` 分组，每条目标分支拥有独立队首与 `maxSteps` 推进预算；`action_base` 与 `UpdatedFrom` 严格按目标分支隔离，防止 PR 改投目标分支后误接受旧更新提交或误沿用审计；`.kiln/merge.yml` 有配置错误时一律等待不误出队。
+* **允许合并的目标分支（`branches`）**：`.kiln/merge.yml` 可选配置精确短分支名列表 `branches`（省略默认 `[<仓库默认分支>]`，拒绝通配符/空白/重复/显式空数组）。队列按平台最新 `pull.BaseRef` 分组，每条目标分支拥有独立队首与 `maxSteps` 推进预算；`action_base` 与 `UpdatedFrom` 严格按目标分支隔离，防止 PR 改投目标分支后误接受旧更新提交；`.kiln/merge.yml` 有配置错误时一律等待不误出队。
 * **入队**：PR 打 `kiln:merge`、Dashboard/CLI 操作，或开启 `auto: true` 自动入队；按目标分支分组、按入队先后处理各分支队首。
 * **核心检查序**：已合并 → 继续未完出队 → 已关闭/无 label → fork/非允许目标分支/draft → head 变化（非队列更新或目标分支改投则出队/重置）→ 更新分支等待（10m 重试、3 次超时出队）→ `.kiln/merge.yml` 有效 → `pr_plans` 规划完成 → 无失败/取消验证 → 非空验证且满足 `required` → 落后则 `UpdateBranch` → 不落后则带 `expected_head_sha` 合并。
-* **合并冲突处理（C23）**：队列保留 `mergequeue.DevOwner` 接口以便后续接入多云端 AI 开发；平台报冲突且复读确认 `mergeable=false && mergeable_state=dirty` 时，当前普通及第三方 PR 均以 `removal=conflict_author` 出队并评论请提交者处理。
-* **队列更新分支后重新验证**：队列更新分支产生的新 head commit 重新触发 CI 与云端 AI 审计规划。
+* **合并冲突处理**：平台报冲突且复读确认 `mergeable=false && mergeable_state=dirty` 时，PR 统一以 `removal=conflict_author` 出队并评论请提交者处理。
+* **队列更新分支后重新验证**：队列更新分支产生的新 head commit 重新触发 CI 规划。
 
 ### 3.2 关闭关联 Issue 与 C19 至多一次（§29.8）
 
@@ -90,5 +89,4 @@
   * `T3`：版本顺序严格单调且已有最大版本 tag 所在 commit 必为本次祖先（防晚到旧 commit 抢高版本号）；`tag.branch` 为唯一发版分支（省略默认仓库默认分支，允许独立于 `branches`，如 `branches: [dev]` + `tag.branch: master`），同 SHA 在多分支合并时通过 `auto_tag_candidates`（迁移 `0044`）在 `auto_tags` 行锁下支持 fast-forward 晋级；
   * `T4`：经 PR 合入发版分支的非 fork PR commit（无 `release:skip`，无论合并者是人或机器人）由 Server 记录并触发自动打 tag 与发布规划（C18）。
 * **状态推进**：持仓库锁 `kiln:autotag:<repo_id>` 串行执行 `pending → tagging（先落 tag 名意图再建 ref）→ tagged →（释放锁后）planned`，崩溃重试按名称查 tag 幂等收敛。确认 tag 后独立计算规划失败次数，耗尽重试次数后保留 tag，手动重试从 `tagged` 继续。
-* **自动入队**：开启 `auto: true`（`required` 须含 `ai-review`）时，验证通过、未挂 `kiln:hold` 且该 head 未被移出队列时，先加 `kiln:merge` 再入队。
-* **审计防自放行（§29.6）**：PR 审计说明路径与内容一律从 PR `base` commit 读取，并计算 `policy_digest`。
+* **自动入队**：开启 `auto: true`（须配置非空 `required`）时，验证通过、未挂 `kiln:hold` 且该 head 未被移出队列时，先加 `kiln:merge` 再入队。

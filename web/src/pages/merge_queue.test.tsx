@@ -122,11 +122,10 @@ describe('合并队列', () => {
     const recent = within(kiln).getByRole('list', { name: 'acme/kiln 最近结束的 PR' })
     const done = within(recent).getAllByRole('listitem')
     expect(done).toHaveLength(6)
-    const [merged, removed, outside, handedBack, author, gaveUp] = done
-    if (!merged || !removed || !outside || !handedBack || !author || !gaveUp) throw new Error('应有 6 个最近结束的项')
-    // 冲突出队按 PR 的归属：AI 开发的交回返修，第三方的等提交者
-    expect(within(handedBack).getByText('冲突：已交给 AI 开发')).toBeInTheDocument()
-    expect(within(handedBack).getByText(/已交给 AI 开发返修（工作项 #12）/)).toBeInTheDocument()
+    const [merged, removed, outside, conflict, author, gaveUp] = done
+    if (!merged || !removed || !outside || !conflict || !author || !gaveUp) throw new Error('应有 6 个最近结束的项')
+    expect(within(conflict).getByText('冲突：等待提交者解决')).toBeInTheDocument()
+    expect(within(conflict).getByText(/与目标分支 main（5e6f7a8b9c0d）冲突，请提交者把目标分支合并进来（或 rebase）解决冲突/)).toBeInTheDocument()
     expect(within(author).getByText('冲突：等待提交者解决')).toBeInTheDocument()
     expect(within(removed).queryByText(/^冲突：/)).not.toBeInTheDocument()
     expect(within(merged).getByText('已合并')).toBeInTheDocument()
@@ -249,15 +248,15 @@ describe('合并队列（英文与切换语言）', () => {
     expect(within(first).getByRole('button', { name: 'Remove' })).toBeInTheDocument()
 
     const recent = within(screen.getByRole('list', { name: 'Recently finished PRs in acme/kiln' }))
-    const [merged, removed, outside, handedBack, author, gaveUp] = recent.getAllByRole('listitem')
-    if (!merged || !removed || !outside || !handedBack || !author || !gaveUp) throw new Error('应有 6 个最近结束的项')
+    const [merged, removed, outside, conflict, author, gaveUp] = recent.getAllByRole('listitem')
+    if (!merged || !removed || !outside || !conflict || !author || !gaveUp) throw new Error('应有 6 个最近结束的项')
     expect(within(merged).getByText('Merged', { selector: label })).toBeInTheDocument()
     expect(within(merged).getByText(/Closed linked issues #101/)).not.toHaveClass('reason')
     expect(within(removed).getByText('Removed', { selector: label })).toBeInTheDocument()
     expect(within(removed).getByText(/^验证失败：ci\.yml（run #131）失败/)).toHaveClass('reason')
     expect(within(outside).getByText(/^The PR was merged outside the merge queue/)).toBeInTheDocument()
-    expect(within(handedBack).getByText('Conflict: handed to AI development')).toBeInTheDocument()
-    expect(within(handedBack).getByText(/^Conflicts with the target branch main \(5e6f7a8b9c0d\); handed back to AI development to fix \(work item #12\)/)).toHaveClass('reason')
+    expect(within(conflict).getByText('Conflict: waiting for the author')).toBeInTheDocument()
+    expect(within(conflict).getByText(/^Conflicts with the target branch main \(5e6f7a8b9c0d\); the author needs to merge the target branch in \(or rebase\) to resolve it/)).toHaveClass('reason')
     expect(within(author).getByText('Conflict: waiting for the author')).toBeInTheDocument()
     // 关闭关联 issue 失败：英文界面同样按语义级别突出显示，与译文无关
     expect(within(gaveUp).getByText(/Couldn't close linked issues after 5 attempts; gave up: 403/)).toHaveClass('reason')

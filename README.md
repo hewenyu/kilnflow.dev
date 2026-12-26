@@ -4,7 +4,7 @@
 
 # Kiln (`kilnflow.dev`)
 
-**用你自己的机器构建、测试、AI 审计并发布 GitHub 私有仓库的自托管 CI**
+**用你自己的机器构建、测试并发布 GitHub 私有仓库的自托管 CI**
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg?style=flat-square)](LICENSE)
 [![Latest Release](https://img.shields.io/github/v/release/hewenyu/kilnflow.dev?sort=semver&style=flat-square)](https://github.com/hewenyu/kilnflow.dev/releases/latest)
@@ -29,11 +29,11 @@
 
 ## 项目简介
 
-**Kiln** 是一套面向独立开发者与小团队的自托管持续集成系统：由一台轻量控制面（`kiln-server` + Postgres）和任意多台构建机（`kiln-runner`）组成。workflow 直接写在仓库的 `.kiln/workflows/*.yml` 中，触发后由你自己的机器执行，状态原样回报为 GitHub Check Run，多目标发布则由 Server 集中完成；PR 审计通过可插拔云端 AI 驱动（首个驱动为 `codex-cloud` MCP）运行，结果发为 Check Run 与 PR review 并接入合并队列门禁。
+**Kiln** 是一套面向独立开发者与小团队的自托管持续集成系统：由一台轻量控制面（`kiln-server` + Postgres）和任意多台构建机（`kiln-runner`）组成。workflow 直接写在仓库的 `.kiln/workflows/*.yml` 中，触发后由你自己的机器执行，状态原样回报为 GitHub Check Run，多目标发布则由 Server 集中完成；内置合并队列与自动打 tag，专注稳定、精简的 CI 流水线。
 
 如果你有闲置的 **Mac mini、家庭 Linux 主机或云主机**，主要写 Go / TypeScript，不想再受限于 GitHub Actions 的分钟数与计费策略，同时又想保留 GitHub 风格的清爽体验与可追溯的状态视图——Kiln 就是为此而生。
 
-> **Dogfooding**：Kiln 本身就是用 Kiln 构建、测试、AI 审计、合并并发布的——仓库里的 [`.kiln/`](.kiln/) 就是它自己的生产级配置。
+> **Dogfooding**：Kiln 本身就是用 Kiln 构建、测试、合并并发布的——仓库里的 [`.kiln/`](.kiln/) 就是它自己的生产级配置。
 
 ---
 
@@ -45,8 +45,7 @@
 - **零门槛迁移语法**：`.kiln/workflows/*.yml` 沿用 GitHub Actions 熟悉结构（`on`、`jobs`、`needs`、`if`、矩阵、并发组、`services`、`container:`），写过 Actions 就能上手。
 - **输入不变就不重跑**：按 job 的全部输入计算 action key，命中分布式缓存的 job 直接成功，不占构建机、不浪费时间。
 - **发布集中在 Server**：推送 `v*` tag 后由 Server 统一发布到 GitHub Release、npm、Docker Hub 或自建 HTTP 下载站；发布凭据不下发到构建机，支持从私有仓库跨仓库发布到同账号的公开仓库。
-- **内置合并队列与自动发版**：每个仓库独立串行合并队列，按最新状态重判；PR 验证与审计通过后可自动入队合并、按 `.kiln/merge.yml` 自动打下一个版本 tag 并规划发布。
-- **可插拔云端 AI 审计**：经 `internal/server/ai` 与开放驱动接口接入云端 Agent（首个驱动为 `codex-cloud` MCP），以单管理员 OAuth 2.1（`S256` PKCE）或静态 Bearer 鉴权，基线规则取自目标分支 `ev.BaseSHA`，结果回写 Check Run、PR review 并接入合并队列门禁。
+- **内置合并队列与自动发版**：每个仓库独立串行合并队列，按最新状态重判；PR 所需 CI 验证通过后可自动入队合并、按 `.kiln/merge.yml` 自动打下一个版本 tag 并规划发布。
 - **极简运维**：Runner 一次性令牌一条命令接入，支持 Dashboard 按台自升级与启动失败自动回滚；受管理的 Go / Node / pnpm / Bun runtime 按版本复用，30 天未用自动回收。
 - **一切状态可追问**：唯一状态源在 Server 的 Postgres 中，内嵌 GitHub 风格 Dashboard（React + Primer）与 `kiln` CLI，随时查清每个 job 为什么排队、为什么失败。
 
@@ -60,7 +59,6 @@
 | 缓存与回收 | 基于 action key 的分布式缓存、git bare 镜像、OCI 镜像缓存；Runner 本地容量上限与自动 GC |
 | 多目标发布 | GitHub Release、npm（含各平台 Runner 升级包）、Docker Hub、HTTP 上传；asset 统一打包、支持跨仓库发布 |
 | 合并与发版 | 内置合并队列（不依赖 GitHub 分支保护）、支持多目标分支独立排队、合入发版分支后自动打 tag |
-| 云端 AI 审计 | 可插拔云端驱动（默认 `codex-cloud` MCP），基线规则防篡改，回写 Check Run 与 PR review 并接入合并门禁 |
 | 运维与管理 | 一次性注册令牌、Runner 按台升级与回滚、排空、缓存清单、补对账；Server 内嵌 Dashboard；完整 `kiln` CLI |
 
 ---
@@ -69,7 +67,7 @@
 
 这些是 Kiln 明确的设计取舍与安全原则，便于你在部署前快速评估是否契合自己的场景：
 
-- **只服务自有私有仓库**：GitHub App 仅接受白名单账号（`KILN_ALLOWED_ACCOUNTS`）的安装，**所有 fork PR 一律拒绝构建与审计**，不提供放开开关，以此保证受控信任边界。
+- **只服务自有私有仓库**：GitHub App 仅接受白名单账号（`KILN_ALLOWED_ACCOUNTS`）的安装，**所有 fork PR 一律拒绝构建**，不提供放开开关，以此保证受控信任边界。
 - **凭据最小化与隔离**：
   - 所有发布 token、secret 均使用主密钥信封加密存储在 Server 侧，不下发给构建机或浏览器；
   - CI Runner 的 git 凭据为 Server 按单次网络操作签发的短期单仓库 installation token，**操作结束立即吊销**，构建机无需配置个人 git 凭据或 SSH Key；
@@ -167,7 +165,6 @@ push 后 GitHub 提交页会出现 `ci (push)`、`ci / test (push)` Check Run；
 |---|---|
 | 配置 secret / 变量 / environment，tag 自动发布到 Release、npm、Docker Hub | [DEPLOY #7](docs/DEPLOY.md#7-secret变量environment发布) |
 | PR 加 `kiln:merge` 自动入队合并、合并后自动打 tag 发版 | [DEPLOY #8.1](docs/DEPLOY.md#81-合并队列)、[#8.2](docs/DEPLOY.md#82-合并后自动打-tag) |
-| 配置可插拔云端 AI 审计与 `codex-cloud` MCP 驱动 | [07-ai-core](docs/spec/07-ai-core.md) |
 | Runner 配置、按台升级、缓存管理与日常运维 | [DEPLOY #5](docs/DEPLOY.md#5-runner)、[#8](docs/DEPLOY.md#8-日常操作) |
 
 ---
@@ -202,8 +199,6 @@ Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashbo
 | **`kiln-runner`** | 无状态 CI Runner：领取 job，在宿主机或 Docker 容器中执行并回传日志与产物 | 任意数量构建机 |
 | **`kiln`** | 命令行工具：登录、签发令牌、查日志、重跑、配置 secret 等，与 Dashboard 共用 Admin API | 开发机 |
 
-> CI 与 AI 在领域模型、数据表、调度与协议上隔离，仅共享认证、日志、存储、outbox 等基础设施机制。
-
 ---
 
 ## 文档索引
@@ -227,7 +222,7 @@ Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashbo
 ```text
 .
 ├── cmd/                    # 三个 Go 入口：kiln-server、kiln-runner、kiln
-├── internal/server/        # Server 核心：ci/、ai/、mergequeue、autotag 及共用设施
+├── internal/server/        # Server 核心：ci/、mergequeue、autotag 及共用设施
 ├── internal/runner/        # CI Runner 执行引擎
 ├── internal/runnerkit/     # Runner 配置、注册、日志上传与自升级
 ├── internal/workflow/      # workflow 解析、表达式求值与 action key
@@ -238,7 +233,7 @@ Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashbo
 ├── docs/                   # 现状文档：spec/ 各领域规格、decisions.md 已确认的决定、部署与 workflow 手册
 ├── .agents/notes/          # 决策记录：为什么这样设计、否决过什么
 ├── scripts/governance/     # 文档字数预算、链接、决策记录格式的检查脚本
-└── .kiln/                  # Kiln 自身的 CI/发布 workflow、合并配置与 AI 审计说明
+└── .kiln/                  # Kiln 自身的 CI/发布 workflow 与合并配置
 ```
 
 ---
@@ -261,16 +256,16 @@ go run ./cmd/kiln lint      # 修改 .kiln/ 后校验 workflow
 
 **参与贡献**（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）：
 - 建议先开 Issue 讨论需求或 Bug，一个 PR 只解决一件事；
-- 本地需跑通 `make lint`、`make test`，提交前可参考 [.kiln/agent/review.md](.kiln/agent/review.md) 做一轮自查；
-- 由于安全边界限制，**fork PR 不会触发本仓库的自动构建与审计**，请在 PR 中附上本地验证结果。
+- 本地需跑通 `make lint`、`make test`，提交前对照正确性、安全、测试有效性与文档同步做一轮自查；
+- 由于安全边界限制，**fork PR 不会触发本仓库的自动构建**，请在 PR 中附上本地验证结果。
 
 ---
 
 ## 项目状态
 
-Kiln 已处于**长期活跃自用与持续演进**阶段：CI、多目标发布、合并队列、自动打 tag、云端 AI 审计、Runner 按台自升级等核心链路已在自身仓库稳定运行，正式构建产物发布在 [GitHub Releases](https://github.com/hewenyu/kilnflow.dev/releases)。
+Kiln 已处于**长期活跃自用与持续演进**阶段：CI、多目标发布、合并队列、自动打 tag、Runner 按台自升级等核心链路已在自身仓库稳定运行，正式构建产物发布在 [GitHub Releases](https://github.com/hewenyu/kilnflow.dev/releases)。
 
-后续规划方向：cosign 镜像签名、provenance 与 SBOM、`on: schedule` 定时触发、通知与监控指标、本地复现命令 `kiln run`、macOS 虚拟机执行器（tart）、弹性伸缩以及周期性 AI 审计。
+后续规划方向：cosign 镜像签名、provenance 与 SBOM、`on: schedule` 定时触发、通知与监控指标、本地复现命令 `kiln run`、macOS 虚拟机执行器（tart）以及弹性伸缩。
 
 ---
 

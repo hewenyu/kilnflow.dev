@@ -303,7 +303,7 @@ func TestQueueMergedNotPreemptedWithoutAppIdentity(t *testing.T) {
 
 // TestMergedPullQueueOwnershipBoundaries 覆盖 recordMerged 委托给合并队列的互补边界（PLAN #29.4）：
 // 队列正在合并、但期间由人手动合并时 webhook 必须按事件快照记录（队列按"在队列之外合并"处理，不写 auto_tags）；
-// 队列已经合并的（merge_sha 相同、没有出队原因）webhook 不重复写；队列没有记录的 Bot 合并（例如 AI 开发 PR、外部
+// 队列已经合并的（merge_sha 相同、没有出队原因）webhook 不重复写；队列没有记录的 Bot 合并（例如外部
 // Bot）webhook 照常记录，不静默丢弃；合并者是机器人（类型 Bot，或者 login 带 [bot] 后缀）或者未知、队列又正在合并时，
 // 一律委托队列，由队列按冻结的 label 记下——两边的判定必须互补，不能同时跳过。
 func TestMergedPullQueueOwnershipBoundaries(t *testing.T) {

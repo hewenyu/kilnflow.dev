@@ -13,7 +13,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
-	"github.com/hewenyu/kilnflow.dev/internal/mergecfg"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
@@ -21,7 +20,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-const autoConfig = "auto: true\nrequired: [ci, ai-review]\n"
+const autoConfig = "auto: true\nrequired: [ci, lint]\n"
 
 // openAutoPR 打开一个没有 kiln:merge 的 PR（等待自动入队），labels 是 PR 上的其他 label。
 func (h *harness) openAutoPR(n int, branch, head string, labels ...string) {
@@ -29,14 +28,14 @@ func (h *harness) openAutoPR(n int, branch, head string, labels ...string) {
 	h.fake.SetPull(h.repo, fakegithub.Pull{Number: n, Title: "PR " + branch, HeadRef: branch, HeadSHA: head, Labels: labels})
 }
 
-// autoRuns 记下 head 按默认分支规划完成，CI 和 AI 审计的 run 分别处于 ci、ai。
-func (h *harness) autoRuns(n int, head string, ci, ai store.RunState) {
+// autoRuns 记下 head 按默认分支规划完成，ci 和 lint 的 run 分别处于 ci、lint。
+func (h *harness) autoRuns(n int, head string, ci, lint store.RunState) {
 	h.t.Helper()
 	h.planned(n, head, "main")
 	for _, r := range []struct {
 		wf    string
 		state store.RunState
-	}{{"ci.yml", ci}, {mergecfg.AIReview, ai}} {
+	}{{"ci.yml", ci}, {"lint.yml", lint}} {
 		h.exec(`INSERT INTO runs (repo_id, workflow, workflow_name, event, ref, sha, source, dedupe_key, pr_number, state, github_ctx)
 			VALUES ($1,$2,$2,'pull_request',$3,$4,'webhook',gen_random_uuid()::text,$5,$6,'{"base_ref":"main"}')`,
 			repoID, r.wf, workflow.PullRef(n), head, n, string(r.state))
@@ -63,7 +62,7 @@ func (h *harness) candidates() []int {
 	return out
 }
 
-// TestAutoEnqueue（PLAN #29.5）：开启 auto 的仓库，CI 和 AI 审计都通过时自动加 label、入队并合并；操作者记为 auto，
+// TestAutoEnqueue（PLAN #29.5）：开启 auto 的仓库，必需验证都通过时自动加 label、入队并合并；操作者记为 auto，
 // 自动打 tag 的发送者是 PR 作者。
 func TestAutoEnqueue(t *testing.T) {
 	t.Parallel()
@@ -72,7 +71,7 @@ func TestAutoEnqueue(t *testing.T) {
 	head := h.branch("feature")
 	h.openAutoPR(7, "feature", head)
 
-	// AI 审计还没结束：不入队，候选丢掉（审计结束时会再提名）
+	// lint 还没结束：不入队，候选丢掉（结束时会再提名）
 	h.autoRuns(7, head, store.RunSucceeded, store.RunActive)
 	h.nominate(7)
 	h.process()
@@ -237,39 +236,39 @@ func TestAutoEnqueueLostLabelResponse(t *testing.T) {
 func TestAutoEnqueueConditions(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name   string
-		yml    string
-		labels []string
-		ci, ai store.RunState
-		setup  func(h *harness, n int, head string)
+		name     string
+		yml      string
+		labels   []string
+		ci, lint store.RunState
+		setup    func(h *harness, n int, head string)
 	}{
-		{name: "没有开启 auto", yml: "required: [ci, ai-review]\n", ci: store.RunSucceeded, ai: store.RunSucceeded},
-		{name: "配置错误", yml: "auto: true\nrequired: [ci]\n", ci: store.RunSucceeded, ai: store.RunSucceeded},
-		{name: "kiln:hold", yml: autoConfig, labels: []string{HoldLabel}, ci: store.RunSucceeded, ai: store.RunSucceeded},
-		{name: "AI 审计没有通过", yml: autoConfig, ci: store.RunSucceeded, ai: store.RunFailed},
-		{name: "没有 AI 审计 run", yml: autoConfig, ci: store.RunSucceeded, ai: store.RunSucceeded, setup: func(h *harness, n int, _ string) {
-			h.exec(`DELETE FROM runs WHERE pr_number=$1 AND workflow=$2`, n, mergecfg.AIReview)
+		{name: "没有开启 auto", yml: "required: [ci, lint]\n", ci: store.RunSucceeded, lint: store.RunSucceeded},
+		{name: "配置错误", yml: "auto: true\n", ci: store.RunSucceeded, lint: store.RunSucceeded},
+		{name: "kiln:hold", yml: autoConfig, labels: []string{HoldLabel}, ci: store.RunSucceeded, lint: store.RunSucceeded},
+		{name: "必需验证没有通过", yml: autoConfig, ci: store.RunSucceeded, lint: store.RunFailed},
+		{name: "没有必需的 lint run", yml: autoConfig, ci: store.RunSucceeded, lint: store.RunSucceeded, setup: func(h *harness, n int, _ string) {
+			h.exec(`DELETE FROM runs WHERE pr_number=$1 AND workflow='lint.yml'`, n)
 		}},
-		{name: "全部跳过", yml: "auto: true\nrequired: [ai-review]\n", ci: store.RunSkipped, ai: store.RunSkipped},
+		{name: "全部跳过", yml: "auto: true\nrequired: [lint]\n", ci: store.RunSkipped, lint: store.RunSkipped},
 		{
-			name: "必需的 job 被跳过", yml: "auto: true\nrequired: [ci/test, ai-review]\n", ci: store.RunSucceeded, ai: store.RunSucceeded,
+			name: "必需的 job 被跳过", yml: "auto: true\nrequired: [ci/test, lint]\n", ci: store.RunSucceeded, lint: store.RunSucceeded,
 			setup: func(h *harness, n int, _ string) {
 				h.exec(`INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state)
 					SELECT 'normal', id, 'test', 'test', 'test', '{}', 'linux/arm64', 'oci', 'skipped' FROM runs WHERE pr_number=$1 AND workflow='ci.yml'`, n)
 			},
 		},
-		{name: "CI 失败", yml: autoConfig, ci: store.RunFailed, ai: store.RunSucceeded},
-		{name: "draft", yml: autoConfig, ci: store.RunSucceeded, ai: store.RunSucceeded, setup: func(h *harness, n int, _ string) {
+		{name: "CI 失败", yml: autoConfig, ci: store.RunFailed, lint: store.RunSucceeded},
+		{name: "draft", yml: autoConfig, ci: store.RunSucceeded, lint: store.RunSucceeded, setup: func(h *harness, n int, _ string) {
 			h.fake.UpdatePull(h.repo, n, func(p *fakegithub.Pull) { p.Draft = true })
 		}},
-		{name: "没有按默认分支规划", yml: autoConfig, ci: store.RunSucceeded, ai: store.RunSucceeded, setup: func(h *harness, n int, head string) {
+		{name: "没有按默认分支规划", yml: autoConfig, ci: store.RunSucceeded, lint: store.RunSucceeded, setup: func(h *harness, n int, head string) {
 			h.exec(`DELETE FROM pr_plans WHERE pr_number=$1`, n)
 		}},
-		{name: "这个 head 被移出过队列", yml: autoConfig, ci: store.RunSucceeded, ai: store.RunSucceeded, setup: func(h *harness, n int, head string) {
+		{name: "这个 head 被移出过队列", yml: autoConfig, ci: store.RunSucceeded, lint: store.RunSucceeded, setup: func(h *harness, n int, head string) {
 			h.exec(`INSERT INTO merge_queue (repo_id, pr_number, head_sha, enqueued_by, state, reason, finished_at)
 				VALUES ($1,$2,$3,'github:alice','removed','去掉了 kiln:merge label',now())`, repoID, n, head)
 		}},
-		{name: "目标不是默认分支", yml: autoConfig, ci: store.RunSucceeded, ai: store.RunSucceeded, setup: func(h *harness, n int, _ string) {
+		{name: "目标不是默认分支", yml: autoConfig, ci: store.RunSucceeded, lint: store.RunSucceeded, setup: func(h *harness, n int, _ string) {
 			h.git("branch", "release")
 			h.fake.UpdatePull(h.repo, n, func(p *fakegithub.Pull) { p.BaseRef = "release" })
 		}},
@@ -281,7 +280,7 @@ func TestAutoEnqueueConditions(t *testing.T) {
 			h.commit(map[string]string{".kiln/merge.yml": tc.yml}, "配置")
 			head := h.branch("feature")
 			h.openAutoPR(7, "feature", head, tc.labels...)
-			h.autoRuns(7, head, tc.ci, tc.ai)
+			h.autoRuns(7, head, tc.ci, tc.lint)
 			if tc.setup != nil {
 				tc.setup(h, 7, head)
 			}
@@ -360,7 +359,7 @@ func TestNominateDuringCheck(t *testing.T) {
 	h.openAutoPR(7, "feature", head)
 	h.autoRuns(7, head, store.RunSucceeded, store.RunActive)
 	h.nominate(7)
-	// 读 PR 时（已经读完候选）AI 审计结束并提名
+	// 读 PR 时（已经读完候选）lint 结束并提名
 	h.svc.forge = wrapForge(h.svc.forge, func(f forge.Repo) forge.Repo {
 		return &nominateOnGetPull{Repo: f, fn: func() {
 			h.setRuns(7, head, store.RunSucceeded)

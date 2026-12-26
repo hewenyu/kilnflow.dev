@@ -5,5 +5,5 @@ required:
   - ci/test
   - ci/build
   - ci/governance
-auto: false
+auto: true
 tag: {}

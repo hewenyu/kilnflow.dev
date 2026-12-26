@@ -364,7 +364,7 @@ func (p *pass) waitingStatus(base string, pos int) Note {
 //
 // 升级前的旧行（base_ref 为空）只回填 base_ref，绝不动 action=updating 和 action_head。真实的改投在一条 SQL 中原子更新
 // base_ref 并清掉 action_head / action_base；action=updating 时同时重置更新意图（清空 action_at、次数和状态）。这样无论是
-// 更新期间改投还是 acceptHead 之后改投，都不会留下"旧分支的 action_head + 新分支的 base_ref"这种会让审计沿用跨分支的组合，
+// 更新期间改投还是 acceptHead 之后改投，都不会留下"旧分支的 action_head + 新分支的 base_ref"的组合，
 // 也没有两条 SQL 之间的中间窗口。
 func (p *pass) observeBase(ctx context.Context, e *Entry, base string) (bool, error) {
 	if base == "" || base == e.BaseRef {
@@ -497,7 +497,7 @@ func (p *pass) snapshot(ctx context.Context, e *Entry, expectedBase string) (*sn
 	return s, "", nil
 }
 
-// loadRuns 读取 head 针对目标分支的验证（CI 的 pull_request run、AI 审计请求，PLAN #30.3）；配置了必需的 job 时同时读取
+// loadRuns 读取 head 针对目标分支的验证（CI 的 pull_request run，PLAN #30.3）；配置了必需的 job 时同时读取
 // job。全部来源在同一个 REPEATABLE READ 事务中读取（同一个快照）：分开读时，中间提交的重跑会让旧一轮已结束的 run 配上
 // 新一轮还没执行的 job，把正在重跑的 PR 当成验证没有成功而出队。
 func (p *pass) loadRuns(ctx context.Context, s *snapshot, pr int, head string) error {
@@ -519,7 +519,7 @@ func (p *pass) loadRuns(ctx context.Context, s *snapshot, pr int, head string) e
 		return err
 	}
 	for _, v := range all {
-		info := runInfo{ID: v.ID, Name: v.Name, State: store.RunState(v.State), Source: v.Source, Builtin: v.Builtin}
+		info := runInfo{ID: v.ID, Name: v.Name, State: store.RunState(v.State), Source: v.Source}
 		for _, j := range v.Jobs {
 			info.Jobs = append(info.Jobs, jobInfo{Name: j.Name, State: store.JobState(j.State)})
 		}
@@ -586,8 +586,7 @@ func (p *pass) setStatus(ctx context.Context, e *Entry, n Note) error {
 	return err
 }
 
-// acceptHead 记录新的 head。action_head 保留（上一次从哪个 head 更新），规划新 head 的审计时据此沿用旧 head 的审计
-// （synchronize 事件可能在这之后才处理）。
+// acceptHead 记录新的 head，保留 action_head。
 func (p *pass) acceptHead(ctx context.Context, e *Entry, head string) error {
 	_, err := p.conn.Exec(ctx, `UPDATE merge_queue SET head_sha=$2, action='none', action_at=NULL, action_tries=0,
 		status='', status_code='', status_params='{}', updated_at=now() WHERE id=$1 AND state='queued'`, e.ID, head)
@@ -600,9 +599,9 @@ func (p *pass) remove(ctx context.Context, e *Entry, pull *forge.Pull, d decisio
 	reason := shorten.Text(d.Reason, maxReasonLen)
 	if d.Comment && (e.Action != actionRemoving || e.Reason != reason || e.ReasonNote.Code != d.ReasonNote.Code) {
 		st := Note{Code: StatusRemoving}
-		if _, err := p.conn.Exec(ctx, `UPDATE merge_queue SET action='removing', reason=$2, reason_code=$5, reason_params=$6, removal=$3,
-			conflict_base=$4, status=$7, status_code=$8, status_params=$9, updated_at=now() WHERE id=$1 AND state='queued'`,
-			e.ID, reason, d.Removal, d.ConflictBase, d.ReasonNote.Code, d.ReasonNote.Params, st.Text(), st.Code, st.Params); err != nil {
+		if _, err := p.conn.Exec(ctx, `UPDATE merge_queue SET action='removing', reason=$2, reason_code=$4, reason_params=$5, removal=$3,
+			status=$6, status_code=$7, status_params=$8, updated_at=now() WHERE id=$1 AND state='queued'`,
+			e.ID, reason, d.Removal, d.ReasonNote.Code, d.ReasonNote.Params, st.Text(), st.Code, st.Params); err != nil {
 			return err
 		}
 	}
@@ -612,26 +611,16 @@ func (p *pass) remove(ctx context.Context, e *Entry, pull *forge.Pull, d decisio
 		}
 	}
 	if d.Comment && pull.State == forge.PullOpen && e.CommentState != commentAttempted {
-		body := p.removalComment(d.Reason)
-		if d.Removal == RemovalConflictDev {
-			body = p.handBackComment(d.Reason)
-		}
-		if err := p.comment(ctx, e, body); err != nil {
+		if err := p.comment(ctx, e, p.removalComment(d.Reason)); err != nil {
 			return err
 		}
 	}
 	return p.tx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE merge_queue SET state='removed', reason=$2, reason_code=$5, reason_params=$6, removal=$3,
-			conflict_base=$4, status='', status_code='', status_params='{}', action='none', finished_at=now(), updated_at=now()
-			WHERE id=$1 AND state='queued'`, e.ID, reason, d.Removal, d.ConflictBase, d.ReasonNote.Code, d.ReasonNote.Params)
+		tag, err := tx.Exec(ctx, `UPDATE merge_queue SET state='removed', reason=$2, reason_code=$4, reason_params=$5, removal=$3,
+			status='', status_code='', status_params='{}', action='none', finished_at=now(), updated_at=now()
+			WHERE id=$1 AND state='queued'`, e.ID, reason, d.Removal, d.ReasonNote.Code, d.ReasonNote.Params)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
-		}
-		// 交回 AI 开发与出队在同一个事务中（PLAN #28.3，I15）：要么都生效，要么都不生效
-		if d.Removal == RemovalConflictDev {
-			if err := p.handBack(ctx, tx, e, pull, d); err != nil {
-				return err
-			}
 		}
 		// 因为推送了新的 commit 出队：新 head 的提名可能在旧 head 还排队时到达、被丢掉了（验证先于这次处理完成），
 		// 这里重新提名，由自动入队检查新 head（PLAN #29.5）。没有开启 auto 时检查只读配置、丢掉候选
@@ -677,43 +666,6 @@ func (p *pass) removalComment(reason string) string {
 		body += fmt.Sprintf("（[合并队列](%s/merge-queue?repo=%s)）", strings.TrimSuffix(p.s.publicURL, "/"), url.QueryEscape(p.repo.FullName()))
 	}
 	return body
-}
-
-// handBackComment 返回冲突交回 AI 开发时在 PR 上的评论：不需要人重新加 label，新的 commit 验证通过后按合并策略重新入队。
-func (p *pass) handBackComment(reason string) string {
-	body := fmt.Sprintf("**Kiln 合并队列**：已将这个 PR 移出队列。\n\n原因：%s\n\n"+
-		"AI 开发会把目标分支合并进来、解决冲突并更新这个 PR；新的 commit 经过 CI 和 AI 审计后按合并策略重新入队，不需要手动操作。", reason)
-	if p.s.publicURL != "" {
-		body += fmt.Sprintf("（[合并队列](%s/merge-queue?repo=%s)）", strings.TrimSuffix(p.s.publicURL, "/"), url.QueryEscape(p.repo.FullName()))
-	}
-	return body
-}
-
-// handBack 在出队的事务 tx 中把冲突交回 AI 开发的工作项（Deps.DevConflicts）。工作项期间已经结束、换了 PR，或者 PR 的
-// 目标分支不是工作项的目标分支（记下意图之后改投的）时不交回：出队改记为等待人处理（评论已经发出，说明以队列记录和
-// Dashboard 为准）。
-func (p *pass) handBack(ctx context.Context, tx pgx.Tx, e *Entry, pull *forge.Pull, d decision) error {
-	ok := false
-	if p.s.devConflicts != nil && pull != nil {
-		var err error
-		if ok, err = p.s.devConflicts.HandBack(ctx, tx, DevConflict{
-			RepoID: e.RepoID, PR: e.PR, HeadRef: pull.HeadRef, Head: e.HeadSHA, BaseRef: pull.BaseRef, Base: d.ConflictBase,
-		}); err != nil {
-			return err
-		}
-	}
-	if ok {
-		return nil
-	}
-	p.s.log.Warn("合并队列：负责冲突 PR 的 AI 开发工作项已经结束或目标分支不同，改为等待人处理", "repo", p.repo.FullName(), "pr", e.PR)
-	// 原因码沿用冲突的参数；升级前记下的旧原因没有原因码，只追加说明
-	n := Note{}
-	if d.ReasonNote.Code == ReasonConflictDev {
-		n = Note{Code: ReasonConflictDevUnavailable, Params: d.ReasonNote.Params}
-	}
-	_, err := tx.Exec(ctx, `UPDATE merge_queue SET removal=$2, reason=$3, reason_code=$4, reason_params=$5 WHERE id=$1`, e.ID,
-		RemovalConflictAuthor, shorten.Text(d.Reason+devUnavailableSuffix, maxReasonLen), n.Code, n.Params)
-	return err
 }
 
 // finishMerged 记录 PR 已经合并。reason 说明不是由队列合并的（由队列合并时为零值）。由队列合并时同时标记为要关闭关联的
@@ -793,8 +745,7 @@ func OwnsMerge(ctx context.Context, q store.Querier, repoID int64, pr int, sha s
 }
 
 // update 请求更新 PR 分支：先记录请求（中途崩溃后下一次处理会等待而不是重复请求），再调用平台。记录更新意图时一并
-// 写下这次更新的目标分支（action_base 和展示用的 base_ref）：期间 PR 改投别的分支时，接受新 head 和审计沿用
-// （UpdatedFrom）都不能跨分支。
+// 写下这次更新的目标分支（action_base 和展示用的 base_ref）：期间 PR 改投别的分支时，接受新 head 不能跨分支。
 func (p *pass) update(ctx context.Context, e *Entry, pull *forge.Pull) (bool, error) {
 	// action_at 与判断超时用同一个时钟（s.now）
 	st := Note{Code: StatusUpdating}
@@ -816,7 +767,6 @@ func (p *pass) update(ctx context.Context, e *Entry, pull *forge.Pull) (bool, er
 	case errors.Is(err, forge.ErrMergeConflict):
 		return p.conflict(ctx, e, pull.BaseRef, err)
 	case forge.IsRejected(err):
-		// 没有权限、其他原因被拒：出队并评论原因，不交给 AI 开发（不是冲突）
 		return false, p.remove(ctx, e, pull, removeWithComment(note(ReasonUpdateRejected, NoteParams{Detail: err.Error()})))
 	}
 	// 暂时失败：结果未知（平台可能已经接受了请求，只是响应丢失），保留更新意图和 action_head，清空请求时间并且不计这次请求。
@@ -844,12 +794,11 @@ func (p *pass) retryUpdate(ctx context.Context, e *Entry, status Note, counted b
 }
 
 // conflict 处理平台对更新分支回答合并冲突（PLAN #28.3）：再读一次 PR，平台的 mergeability 也确认冲突（mergeable=false、
-// mergeable_state=dirty）才算冲突（I17），按 PR 的归属处理——AI 开发的工作项负责、PR 的目标分支仍是工作项的目标分支的
-// 出队并交回返修，其余的出队、请提交者（或人）解决。mergeability 还没有计算完成（或者与 422 矛盾：期间目标分支又前进了）时不算冲突：保留更新意图稍后重新请求，计入
-// 次数，用完按超时出队（不交给 AI 开发）。
+// mergeable_state=dirty）才算冲突（I17），出队并请提交者（或人）解决。mergeability 还没有计算完成（或者与 422 矛盾：
+// 期间目标分支又前进了）时不算冲突：保留更新意图稍后重新请求，计入次数，用完按超时出队。
 //
-// expectedBase 是请求更新时的目标分支（pull.BaseRef）。期间 PR 改投了别的分支时，这次冲突不再属于这条分支：不归因、
-// 不交回，直接重走调度（PLAN #28.5）。
+// expectedBase 是请求更新时的目标分支（pull.BaseRef）。期间 PR 改投了别的分支时，这次冲突不再属于这条分支：
+// 直接重走调度（PLAN #28.5）。
 func (p *pass) conflict(ctx context.Context, e *Entry, expectedBase string, cause error) (bool, error) {
 	cur, err := p.f.GetPull(ctx, e.PR)
 	if err != nil {
@@ -869,33 +818,9 @@ func (p *pass) conflict(ctx context.Context, e *Entry, expectedBase string, caus
 	if err != nil {
 		return false, p.retryUpdate(ctx, e, note(StatusBaseReadFailed, NoteParams{Detail: err.Error()}), false, err)
 	}
-	owner := DevOwner{}
-	if p.s.devConflicts != nil {
-		if owner, err = p.s.devConflicts.Owner(ctx, p.conn, p.repo.ID, e.PR, cur.HeadRef); err != nil {
-			return false, err
-		}
-	}
 	params := NoteParams{Branch: cur.BaseRef, SHA: base}
-	code, removal := ReasonConflictAuthor, RemovalConflictAuthor
-	switch owner.Kind {
-	case DevOwnerRecording:
-		// AI 开发刚建了这个 PR、还没记下编号：等它记下（记下时通知合并队列），不出队、不评论
-		params.WorkItem = owner.WorkItem
-		return true, p.retryUpdate(ctx, e, Note{Code: StatusConflictRecording, Params: params}, false, nil)
-	case DevOwnerActive:
-		params.WorkItem = owner.WorkItem
-		if owner.BaseRef != cur.BaseRef {
-			// PR 改投了别的目标分支（例如默认分支改了名）：工作项的目标分支、交付核对和返修输入都按它开始时的目标分支，
-			// 交回会让 AI 开发合并旧的目标分支，解决不了这个冲突。不自动返修，请人处理
-			code, params.From = ReasonConflictRetargeted, owner.BaseRef
-			break
-		}
-		code, removal = ReasonConflictDev, RemovalConflictDev
-	case DevOwnerEnded:
-		code, params.WorkItem, params.State = ReasonConflictEnded, owner.WorkItem, owner.State
-	}
-	d := removeWithComment(Note{Code: code, Params: params})
-	d.Removal, d.ConflictBase = removal, base
+	d := removeWithComment(Note{Code: ReasonConflictAuthor, Params: params})
+	d.Removal = RemovalConflictAuthor
 	p.s.log.Info("合并队列：PR 与目标分支冲突", "repo", p.repo.FullName(), "pr", e.PR, "head", e.HeadSHA, "base", base, "removal", d.Removal)
 	return false, p.remove(ctx, e, cur, d)
 }

@@ -12,7 +12,6 @@
 | [spec/](PLAN.md) | 系统现在怎么运转：架构、领域边界、状态机、协议语义，每个领域一篇 | 决策理由、计划、历史、字段清单（以 `proto/`、`migrations/` 为准） |
 | [DEPLOY.md](DEPLOY.md)、[WORKFLOW.md](WORKFLOW.md)、[UPLOAD-PROTOCOL.md](UPLOAD-PROTOCOL.md)、[I18N.md](I18N.md) | 面向使用者的手册和契约 | 设计理由 |
 | [PRODUCT.md](../PRODUCT.md)、[DESIGN.md](../DESIGN.md) | Dashboard 的产品定位、视觉与组件契约 | 后端设计 |
-| `.kiln/agent/*.md` | 审计标准 | 项目通用约定（在根 `AGENTS.md`） |
 | `docs/postmortem/` | 事故复盘：唯一可以讲经过的地方 | — |
 | [.agents/notes/](../.agents/notes/README.md) | 决策的原因和被否决的方案 | 现状说明 |
 

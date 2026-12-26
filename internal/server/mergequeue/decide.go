@@ -22,9 +22,8 @@ type runInfo struct {
 	ID    int64
 	Name  string
 	State store.RunState
-	// Source 是验证的来源（store.Verification.Source），Builtin 表示内建的验证（AI 审计）。
-	Source  string
-	Builtin bool
+	// Source 是验证的来源（store.Verification.Source）。
+	Source string
 	// Jobs 是当前这次运行（rerun）的 job（只在配置了必需的 job 时读取）。
 	Jobs []jobInfo
 }
@@ -35,10 +34,9 @@ type jobInfo struct {
 	State store.JobState
 }
 
-// satisfies 判断验证是否属于必需的验证 req：AI 审计只认内建的 AI 审计，其他验证按来源（workflow 文件名去掉
-// .yml / .yaml）匹配。.kiln/workflows 中名为 ai-review.yml 的普通 workflow 不能冒充 AI 审计。
+// satisfies 判断验证是否属于必需的验证 req（按来源即 workflow 文件名去掉 .yml / .yaml 匹配）。
 func (r *runInfo) satisfies(req mergecfg.Requirement) bool {
-	return r.Source == req.Workflow && r.Builtin == (req.Workflow == mergecfg.AIReview)
+	return r.Source == req.Workflow
 }
 
 // snapshot 是处理一个队列项时读到的状态。
@@ -93,9 +91,8 @@ type decision struct {
 	Comment    bool
 	DropLabel  bool
 	Head       string
-	// Removal、ConflictBase 是出队的类别和冲突时默认分支的 head（见 Entry）。
-	Removal      string
-	ConflictBase string
+	// Removal 是出队的类别（见 Entry）。
+	Removal string
 }
 
 func wait(status Note) decision {
@@ -125,7 +122,6 @@ func decidePull(s *snapshot) (decision, bool) {
 		// 上一次自动出队没有完成（例如评论失败）：按记下的原因继续（关闭的 PR 不评论）
 		return decision{
 			Kind: actRemove, Reason: e.Reason, ReasonNote: e.ReasonNote, Comment: true, DropLabel: p.HasLabel(Label), Removal: e.Removal,
-			ConflictBase: e.ConflictBase,
 		}, true
 	case p.State == forge.PullClosed:
 		// 关闭的 PR 不评论；去掉 label，重新打开时不会被当成仍在队列中
@@ -250,7 +246,7 @@ func decide(s *snapshot) decision {
 	if e.Action == actionUpdating {
 		if e.ActionAt == nil {
 			if e.ActionTries >= maxUpdateTries {
-				// 计了次数的等待（平台回答冲突、PR 的可合并状态却一直没有确认）用完：出队，不交给 AI 开发
+				// 计了次数的等待（平台回答冲突、PR 的可合并状态却一直没有确认）用完：出队
 				return removeWithComment(updateExhausted(e.ActionTries, e.Status, e.StatusNote))
 			}
 			// 上一次请求暂时失败（结果未知）或者在等平台计算可合并状态，新 head 也没有到：重新请求

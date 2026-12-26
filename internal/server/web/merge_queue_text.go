@@ -37,8 +37,8 @@ func runList(runs []mergequeue.RunRef) string {
 }
 
 // conflictArgs 是冲突原因的共同参数：目标分支和它的 head（短 SHA）。
-func conflictArgs(p mergequeue.NoteParams, more ...msgArg) []msgArg {
-	return append([]msgArg{strArg(argBranch, p.Branch), strArg(argSHA, shorten.Hash(p.SHA))}, more...)
+func conflictArgs(p mergequeue.NoteParams) []msgArg {
+	return []msgArg{strArg(argBranch, p.Branch), strArg(argSHA, shorten.Hash(p.SHA))}
 }
 
 // mqNoteText 返回合并队列的状态或原因（mergequeue.Note）的消息；raw 是领域层记下的中文说明（没有原因码或者不认识时原样显示）。
@@ -79,8 +79,6 @@ func mqStatusText(code string, p mergequeue.NoteParams) uiText {
 		return message(msgMQStatusMergeability, strArg(argState, p.State))
 	case mergequeue.StatusBaseReadFailed:
 		return message(msgMQStatusBaseRead, strArg(argDetail, p.Detail))
-	case mergequeue.StatusConflictRecording:
-		return message(msgMQStatusConflictRec, conflictArgs(p, intArg(argItem, p.WorkItem))...)
 	case mergequeue.StatusClosingIssues:
 		return message(msgMQStatusClosingIssues)
 	case mergequeue.StatusIssuesDone:
@@ -144,14 +142,6 @@ func mqReasonText(code string, p mergequeue.NoteParams) uiText {
 		return message(msgMQReasonMergeRejected, strArg(argDetail, p.Detail))
 	case mergequeue.ReasonConflictAuthor:
 		return message(msgMQReasonConflictAuthor, conflictArgs(p)...)
-	case mergequeue.ReasonConflictDev:
-		return message(msgMQReasonConflictDev, conflictArgs(p, intArg(argItem, p.WorkItem))...)
-	case mergequeue.ReasonConflictRetargeted:
-		return message(msgMQReasonConflictRetarget, conflictArgs(p, intArg(argItem, p.WorkItem), strArg(argFromBranch, p.From))...)
-	case mergequeue.ReasonConflictEnded:
-		return message(msgMQReasonConflictEnded, conflictArgs(p, intArg(argItem, p.WorkItem), strArg(argState, p.State))...)
-	case mergequeue.ReasonConflictDevUnavailable:
-		return message(msgMQReasonConflictGone, conflictArgs(p, intArg(argItem, p.WorkItem))...)
 	case mergequeue.ReasonRepoInactive:
 		return message(msgMQReasonRepoInactive)
 	case mergequeue.ReasonMergedOutside:

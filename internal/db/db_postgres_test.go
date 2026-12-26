@@ -291,8 +291,8 @@ func TestMigrate_PRDedupeKeyBaseRef(t *testing.T) {
 			"42:lint.yml:pull_request:refs/pull/5/head:aaaa:main",
 		},
 		{
-			"ai-review", "pull_request", "refs/pull/5/head", "42:ai-review:pull_request:refs/pull/5/head:aaaa:main", `{"base_ref":"main"}`,
-			"42:ai-review:pull_request:refs/pull/5/head:aaaa:main",
+			"release", "pull_request", "refs/pull/5/head", "42:release:pull_request:refs/pull/5/head:aaaa:main", `{"base_ref":"main"}`,
+			"42:release:pull_request:refs/pull/5/head:aaaa:main",
 		},
 		{"ci.yml", "push", "refs/heads/main", "42:ci.yml:push:refs/heads/main:aaaa", `{}`, "42:ci.yml:push:refs/heads/main:aaaa"},
 	}

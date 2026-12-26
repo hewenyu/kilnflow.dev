@@ -18,8 +18,8 @@ import (
 // 新旧按 Kiln 收到事件的先后（events.received_at）判断，不按 commit 时间（force push 后不可靠），也不向 GitHub 查询
 // （synchronize 刚到时 API 可能还是旧的 head，会把新事件误判为过时）。GitHub 投递顺序本身颠倒（旧事件确实最后收到）时判断不出来。
 
-// prSnapshot 是 pull_request 事件 payload 中 PR 当时的状态。每个 pull_request 事件（包括 labeled 等）都带着它，
-// 草稿状态只影响审计，不影响 opened 等事件触发的 CI。
+// prSnapshot 是 pull_request 事件 payload 中 PR 当时的状态。每个 pull_request 事件（包括 labeled 等）都带着它；
+// 草稿状态不影响 opened 等事件触发的 CI。
 type prSnapshot struct {
 	Number int
 	State  string // open、closed

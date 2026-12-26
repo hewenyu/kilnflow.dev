@@ -121,7 +121,7 @@ func (i *Ingester) handlePush(ctx context.Context, delivery string, repo *store.
 			return "", err
 		}
 	}
-	return n.String(), nil
+	return fmt.Sprintf("新建 %d 个 run", n), nil
 }
 
 // pullClosed 处理 PR 被关闭（事件没有过时）：取消它的 run，通知合并队列。autoTag 是之前处理合并得到的说明。
@@ -133,11 +133,6 @@ func (i *Ingester) pullClosed(ctx context.Context, repo *store.Repo, number int,
 	}
 	if err := i.cancelRuns(ctx, ids, store.CancelPRClosed); err != nil {
 		return "", err
-	}
-	if i.reviews != nil {
-		if err := i.reviews.CancelPullRequest(ctx, repo.ID, number, "PR 已关闭"); err != nil {
-			return "", err
-		}
 	}
 	if err := i.notifyQueue(ctx, repo.ID, number); err != nil {
 		return "", err
@@ -248,7 +243,7 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 			return "", err
 		}
 	}
-	return n.String(), nil
+	return fmt.Sprintf("新建 %d 个 run", n), nil
 }
 
 // recordMerged 记下经过 PR 合入的 commit，由自动打 tag 的执行者处理（PLAN #29.4，T4）。返回附在事件结果后的说明。
@@ -256,7 +251,7 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 // 和合并那一刻的默认分支裁决。
 //
 // 发布的真实发起者：合并者是人是发送者；为空或是机器人时取 PR 作者；都是机器人或未知时照实记下 sender_is_bot，交给
-// 自动打 tag 统一裁决（Kiln 的 Bot 合并 AI 开发的实现 PR 可以发布，第三方 Bot 的 PR 仍然不发布）。
+// 自动打 tag 统一裁决（第三方 Bot 的 PR 不发布）。
 //
 // 不记录：fork 来的 PR（PLAN #16.1）。由本 App（合并队列）合并的：队列在合并的同一事务中已经按请求
 // 合并时的 label 记下，这里不重复记（会用未冻结的 label）；但队列没有记录的本 App 合并（结果不明、后来才看到已合并）
@@ -332,11 +327,6 @@ func accountLogin(a *gh.Account) string {
 // handleQueueAction 处理只与合并队列有关的 PR 事件（PLAN #28.2）：加上 kiln:merge 即入队；去掉 label、转为 draft 时
 // 通知执行者（由它出队）。本 App 自己加、去 label 产生的事件同样处理，入队和出队都是幂等的。
 func (i *Ingester) handleQueueAction(ctx context.Context, repo *store.Repo, action string, pr int, head, base, label, sender string) (string, error) {
-	if action == actionConvertedToDraft && i.reviews != nil {
-		if err := i.reviews.CancelPullRequest(ctx, repo.ID, pr, "PR 已转为草稿"); err != nil {
-			return "", err
-		}
-	}
 	if i.queue == nil {
 		return "", nil
 	}

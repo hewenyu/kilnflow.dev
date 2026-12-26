@@ -1,6 +1,7 @@
 # Agent Note: 可插拔云端 AI 审计与多云端驱动（替代 Orca 与内置 AI 开发）
 
 Status: implemented
+Archived: 2026-12-26
 
 confirmed_decision: C10, C15, C18, C20, C21, C23, D4, D5, D8, D9
 

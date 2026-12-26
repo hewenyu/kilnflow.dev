@@ -1,14 +1,8 @@
 package ingest
 
 import (
-	"context"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
-
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
-	"github.com/hewenyu/kilnflow.dev/internal/server/gitread"
 )
 
 // sendDeferred 投递一个事件但不立即处理：模拟第一次处理失败、按退避等待重试（之后用 retryNow 让它到期）。
@@ -40,36 +34,21 @@ func (h *harness) runStates(sha string) map[string]string {
 	return m
 }
 
-type reviewDriver struct{}
-
-func (reviewDriver) Name() string                                                { return "codex-cloud" }
-func (reviewDriver) NotifyReady(context.Context, pgx.Tx, ai.RunSignal) error     { return nil }
-func (reviewDriver) NotifyCancelled(context.Context, pgx.Tx, ai.RunSignal) error { return nil }
-
 func TestPullRequestDraftRetry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		old, latest string
 		wantCI      bool
-		wantReviews int
 	}{
-		{actionConvertedToDraft, actionReadyForReview, false, 1},
-		{actionReadyForReview, actionConvertedToDraft, false, 0},
-		{actionOpened, actionConvertedToDraft, true, 0},
-		{actionSynchronize, actionReadyForReview, true, 1},
+		{actionConvertedToDraft, actionReadyForReview, false},
+		{actionReadyForReview, actionConvertedToDraft, false},
+		{actionOpened, actionConvertedToDraft, true},
+		{actionSynchronize, actionReadyForReview, true},
 	} {
 		t.Run(tc.old+"-"+tc.latest, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
-			reviews := ai.New(ai.Config{AppID: h.fake.AppID}, ai.Deps{
-				DB: h.db, GitHub: h.ing.gh, Git: gitread.New(), Outbox: h.ing.outbox, Hub: h.hub,
-			})
-			reviews.RegisterDriver(reviewDriver{})
-			h.ing.reviews = reviews
-			base := h.git.commit(map[string]string{
-				".kiln/agent/config.yml": "version: 2\nreview:\n  provider: codex-cloud\n  trigger:\n    mode: parallel\n    debounce_seconds: 0\n",
-				".kiln/agent/review.md":  "规则",
-			}, "审计设置")
+			base := h.git.commit(map[string]string{"base.txt": "base"}, "base")
 			h.git.git("checkout", "-q", "-b", "feature")
 			head := h.git.commit(map[string]string{"a.txt": "a"}, "feature")
 			payload := func(action string, draft bool) map[string]any {
@@ -88,10 +67,6 @@ func TestPullRequestDraftRetry(t *testing.T) {
 			}
 			if got := h.runStates(head); (len(got) != 0) != tc.wantCI {
 				t.Errorf("CI 应按原始事件规划，实际 %v", got)
-			}
-			runs, err := reviews.ListRuns(h.ctx, ai.ListFilter{State: "active"})
-			if err != nil || len(runs) != tc.wantReviews {
-				t.Errorf("审计应以最新草稿状态为准，活动记录 %d，err=%v", len(runs), err)
 			}
 		})
 	}

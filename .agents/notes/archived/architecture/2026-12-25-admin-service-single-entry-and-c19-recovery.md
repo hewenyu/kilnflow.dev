@@ -1,6 +1,7 @@
 # Agent Note: 收拢 AI 审计操作至 admin.Service 并提供 C19 不确定状态人工恢复入口
 
 Status: implemented
+Archived: 2026-12-26
 
 ## Problem
 

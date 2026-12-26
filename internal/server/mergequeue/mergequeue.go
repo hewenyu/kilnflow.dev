@@ -1,5 +1,5 @@
 // Package mergequeue 实现合并队列（PLAN #28）：PR 加 label kiln:merge 即入队，按入队顺序一次处理一个；
-// 队首的 head 验证通过（pull_request run 全部通过，包括 AI 审计）且不落后于默认分支时合并，落后时更新 PR 分支，
+// 队首的 head 验证通过（pull_request run 全部通过）且不落后于默认分支时合并，落后时更新 PR 分支，
 // 等新 head 验证通过后再合并。
 //
 // 每个仓库只有一个执行者（Process，持有仓库级的 advisory lock），每次按最新状态重新判断（decide）。webhook、run 结束、
@@ -62,61 +62,12 @@ type Deps struct {
 	Log *slog.Logger
 	// PublicURL 是 Dashboard 的地址，用于 PR 评论中的链接；可以为空。
 	PublicURL string
-	// Verifications 是 PR 的验证来源（CI、AI 审计），由组装层注入（PLAN #30.3）。
+	// Verifications 是 PR 的验证来源（CI），由组装层注入（PLAN #30.3）。
 	Verifications []store.VerificationSource
-	// DevConflicts 是 AI 开发对合并冲突的处理（PLAN #28.3、#30.3），由组装层注入；为 nil 时所有冲突的 PR 都按第三方处理
-	// （出队、请提交者解决）。
-	DevConflicts DevConflicts
-}
-
-// DevConflicts 是 AI 开发对合并冲突的处理（PLAN #30.3，AI → 合并）：在合并队列持有锁的连接、事务上调用。
-type DevConflicts interface {
-	// Owner 返回仓库 repoID 的 PR pr（head 分支 headRef）由哪个 AI 开发的工作项负责（只读）。只按 Server 记录的工作项与
-	// PR 判断，不看作者、分支名或正文标记。
-	Owner(ctx context.Context, q store.Querier, repoID int64, pr int, headRef string) (DevOwner, error)
-	// HandBack 在事务 tx 中把冲突交给负责 PR 的工作项（记下冲突的 head 和 base，通知 AI 开发的执行者）。返回 false 表示
-	// 工作项期间已经结束或换了 PR。
-	HandBack(ctx context.Context, tx pgx.Tx, c DevConflict) (bool, error)
-}
-
-// DevOwnerKind 是冲突的 PR 的归属。
-type DevOwnerKind int
-
-const (
-	// DevOwnerNone：没有 AI 开发的工作项负责（第三方 PR）：出队，请提交者解决。
-	DevOwnerNone DevOwnerKind = iota
-	// DevOwnerActive：未结束的工作项负责：出队并交回 AI 开发返修。
-	DevOwnerActive
-	// DevOwnerEnded：负责它的工作项已经结束：出队，不自动返修，需要人处理。
-	DevOwnerEnded
-	// DevOwnerRecording：工作项建了 PR、还没记下编号：等它记下之后再判断（不出队、不评论）。
-	DevOwnerRecording
-)
-
-// DevOwner 是冲突的 PR 的归属：Kind 不是 DevOwnerNone 时 WorkItem 是负责的工作项，State 是它的状态；DevOwnerActive 时
-// BaseRef 是工作项本阶段的目标分支（AI 开发只能把这个分支合并进来解决冲突）。
-type DevOwner struct {
-	Kind     DevOwnerKind
-	WorkItem int64
-	State    string
-	BaseRef  string
-}
-
-// DevConflict 是交回 AI 开发的一个冲突：仓库的 PR（head 分支 HeadRef）在 Head 上与目标分支 BaseRef（默认分支）的 Base 冲突。
-type DevConflict struct {
-	RepoID  int64
-	PR      int
-	HeadRef string
-	Head    string
-	BaseRef string
-	Base    string
 }
 
 // merge_queue.removal 的取值：自动出队的类别（其他出队为空）。
 const (
-	// RemovalConflictDev：与目标分支冲突，已交回 AI 开发返修。自动入队时"merge commit 的父提交是被移出的 head"一条不适用
-	// （AI 解决冲突产生的正是这种 commit，autoenqueue.go）。
-	RemovalConflictDev = "conflict_dev"
 	// RemovalConflictAuthor：与目标分支冲突，等待提交者（或人）解决。
 	RemovalConflictAuthor = "conflict_author"
 )
@@ -132,14 +83,12 @@ type Service struct {
 	now       func() time.Time
 	// verifications 是 PR 的验证来源。
 	verifications []store.VerificationSource
-	devConflicts  DevConflicts
 }
 
 // New 返回 Service。
 func New(d Deps) *Service {
 	return &Service{
 		db: d.DB, forge: d.Forge, outbox: d.Outbox, hub: d.Hub, log: d.Log, publicURL: d.PublicURL, now: time.Now, verifications: d.Verifications,
-		devConflicts: d.DevConflicts,
 	}
 }
 
@@ -150,14 +99,14 @@ type Entry struct {
 	PR      int
 	State   string
 	HeadSHA string
-	// BaseRef 是排队项最近观测到的目标分支（PLAN #28.5）：用于展示、按目标分支计算排位、action=updating 期间 PR 改投
-	// 目标分支的检测，以及审计沿用核对。调度时以平台上的 PR 目标分支为唯一权威，读到后回填这里。旧行为空串。
+	// BaseRef 是排队项最近观测到的目标分支（PLAN #28.5）：用于展示、按目标分支计算排位和 action=updating 期间 PR 改投
+	// 目标分支的检测。调度时以平台上的 PR 目标分支为唯一权威，读到后回填这里。旧行为空串。
 	BaseRef    string
 	EnqueuedBy string
 	Action     string
 	ActionHead string
-	// ActionBase 是发起 action=updating 时那次更新的目标分支（PLAN #28.5）：期间 PR 改投分支时，接受更新产生的新 head 和
-	// 审计沿用都按它核对，绝不把 dev 更新出来的合并提交当成 main 的更新。旧行为空串（未知，按 BaseRef 兼容判断）。
+	// ActionBase 是发起 action=updating 时那次更新的目标分支（PLAN #28.5）：期间 PR 改投分支时，接受更新产生的新 head
+	// 按它核对，绝不把 dev 更新出来的合并提交当成 main 的更新。旧行为空串（未知，按 BaseRef 兼容判断）。
 	ActionBase  string
 	ActionAt    *time.Time
 	ActionTries int
@@ -173,10 +122,8 @@ type Entry struct {
 	// MergeLabels 是请求合并时 PR 的 label（merge_labels，与 action=merging 一起写下；nil 表示没有记下）：自动打 tag 用它
 	// 决定版本号，合并的响应丢失后重新读到的 label 可能已经被人整理过（PLAN #29.4）。
 	MergeLabels []string
-	// Removal 是自动出队的类别（RemovalConflictDev、RemovalConflictAuthor，其他出队为空）；ConflictBase 是交回 AI 开发时
-	// 默认分支的 head。与 action=removing 一起记下：评论之后崩溃时，重试也知道要交回。
-	Removal      string
-	ConflictBase string
+	// Removal 是自动出队的类别（RemovalConflictAuthor，其他出队为空）。
+	Removal string
 	// IssuesState、IssuesTries 是队列合并后关闭关联 issue 的进度（pending、done、failed；不需要关闭时为空）和失败次数。
 	IssuesState string
 	IssuesTries int
@@ -186,7 +133,7 @@ type Entry struct {
 }
 
 const entryCols = `id, repo_id, pr_number, state, head_sha, base_ref, enqueued_by, action, action_head, action_base, action_at, action_tries,
-	status, reason, status_code, status_params, reason_code, reason_params, merge_sha, comment_state, merge_labels, removal, conflict_base,
+	status, reason, status_code, status_params, reason_code, reason_params, merge_sha, comment_state, merge_labels, removal,
 	issues_state, issues_tries, enqueued_at, updated_at, finished_at`
 
 func scanEntries(rows pgx.Rows) ([]*Entry, error) {
@@ -194,7 +141,7 @@ func scanEntries(rows pgx.Rows) ([]*Entry, error) {
 		var e Entry
 		err := r.Scan(&e.ID, &e.RepoID, &e.PR, &e.State, &e.HeadSHA, &e.BaseRef, &e.EnqueuedBy, &e.Action, &e.ActionHead, &e.ActionBase,
 			&e.ActionAt, &e.ActionTries, &e.Status, &e.Reason, &e.StatusNote.Code, &e.StatusNote.Params, &e.ReasonNote.Code,
-			&e.ReasonNote.Params, &e.MergeSHA, &e.CommentState, &e.MergeLabels, &e.Removal, &e.ConflictBase, &e.IssuesState, &e.IssuesTries,
+			&e.ReasonNote.Params, &e.MergeSHA, &e.CommentState, &e.MergeLabels, &e.Removal, &e.IssuesState, &e.IssuesTries,
 			&e.EnqueuedAt, &e.UpdatedAt, &e.FinishedAt)
 		return &e, err
 	})
@@ -235,25 +182,6 @@ func Latest(ctx context.Context, q store.Querier, repoID int64, pr int) (*Entry,
 		return nil, err
 	}
 	return es[0], nil
-}
-
-// UpdatedFrom 返回队列为 PR 更新分支时的旧 head（action_head）：PR 正在排队，并且正在更新分支，或者已经接受了新 head head
-// （接受时 action_head 保留）。不是这种情况时返回空。规划新 head 的 AI 审计时据此沿用旧 head 的审计（PLAN #28.4）；
-// 新 head 是否真的由这次更新产生（父提交）由调用方确认。
-//
-// baseRef 是这次要审计的目标分支：只按发起更新时记下的 action_base 判断，不能看展示用的 base_ref——acceptHead 之后 PR
-// 改投分支时 action_head 保留、base_ref 已经换成新分支，看 base_ref 会让 main 的审计沿用 dev 那次更新的旧结论
-// （PLAN #28.5）。升级前的旧行没有 action_base，退回按 base_ref（为空时放行）兼容判断。
-func UpdatedFrom(ctx context.Context, q store.Querier, repoID int64, pr int, head, baseRef string) (string, error) {
-	var from string
-	err := q.QueryRow(ctx, `SELECT action_head FROM merge_queue WHERE repo_id=$1 AND pr_number=$2 AND state='queued'
-		AND (action=$4 OR head_sha=$3)
-		AND ((action_base<>'' AND action_base=$5) OR (action_base='' AND (base_ref='' OR base_ref=$5)))`,
-		repoID, pr, head, actionUpdating, baseRef).Scan(&from)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return from, err
 }
 
 // Enqueue 把 PR 加入队列（PR 已经在队列中时什么也不做），并通知执行者。head 是入队时 PR 的 head（可以为空，

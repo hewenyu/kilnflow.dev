@@ -18,7 +18,6 @@ import (
 	"time"
 
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
@@ -71,16 +70,6 @@ type Deps struct {
 	MergeQueue MergeQueue
 	// AutoTag 记下合并进默认分支的 commit（PLAN #29.4）；为 nil 时不记录。
 	AutoTag AutoTag
-	// Reviews 接入云端 AI 审计规划、取消和重跑。
-	Reviews Reviews
-}
-
-type Reviews interface {
-	PlanPullRequest(ctx context.Context, ev ai.PullRequestEvent) (*ai.Run, error)
-	CancelPullRequest(ctx context.Context, repoID int64, pr int, reason string) error
-	GetRun(ctx context.Context, id int64) (*ai.Run, error)
-	Rerun(ctx context.Context, req ai.RerunRequest) (*ai.Run, error)
-	TerminalRunsOnSHA(ctx context.Context, repoID int64, sha string) ([]int64, error)
 }
 
 // AutoTag 是 ingest 用到的自动打 tag 操作（*autotag.Service）。
@@ -111,7 +100,6 @@ type Ingester struct {
 	isSelf  func(login string) bool
 	queue   MergeQueue
 	autoTag AutoTag
-	reviews Reviews
 	// pushChainLimit 是规划 push 时最多向前追溯的过时事件数（maxPushChain，测试中调小）。
 	pushChainLimit int
 	// stateTimeout 是记录事件结果的时限；测试中可调小，验证慢处理返回后仍能落盘。
@@ -121,7 +109,7 @@ type Ingester struct {
 // New 返回 Ingester。
 func New(cfg Config, d Deps) *Ingester {
 	return &Ingester{
-		cfg: cfg, db: d.DB, gh: d.GitHub, planner: d.Planner, outbox: d.Outbox, engine: d.Engine, hub: d.Hub, log: d.Log, isSelf: d.IsSelf, queue: d.MergeQueue, autoTag: d.AutoTag, reviews: d.Reviews,
+		cfg: cfg, db: d.DB, gh: d.GitHub, planner: d.Planner, outbox: d.Outbox, engine: d.Engine, hub: d.Hub, log: d.Log, isSelf: d.IsSelf, queue: d.MergeQueue, autoTag: d.AutoTag,
 		pushChainLimit: maxPushChain,
 		stateTimeout:   eventStateTimeout,
 	}

@@ -7,7 +7,7 @@
 
 > **导读与核心不变量**： Kiln 沿用 GitHub Actions 写法，但去掉 `uses:` 与运行时表达式，使**所有 job 定义、依赖图与输入摘要在规划期即可静态确定**，从而在不占用 Runner 的前提下直接命中内容寻址缓存。
 >
-> 1. 配置一律在 `.kiln/` 下，绝不放在 `.github/workflows/`；`ai-review.yml`/`.yaml` 为保留名。
+> 1. 配置一律在 `.kiln/` 下，绝不放在 `.github/workflows/`。
 > 2. 所有表达式必须在规划期可求值；不支持 `steps.*.outputs` 或状态函数。
 > 3. 工作区只检出 `inputs` 声明的文件、无 `.git`、不注入 `GITHUB_*`；PR 始终构建 `head.sha`。
 
@@ -18,11 +18,10 @@
 
 ```text
 .kiln/
-  workflows/*.yml    # 每个文件一个 CI workflow；保留名 ai-review.yml 禁止使用
+  workflows/*.yml    # 每个文件一个 CI workflow
   runtimes.lock      # 由 `kiln runtime lock` 生成，按平台锁定 runtime 版本与 sha256
   runtimes.toml      # 可选，monorepo 的 [declarations] 版本声明路径
   merge.yml          # 可选，合并队列、自动入队与自动打 tag 规则（见 K-GH-REL）
-  agent/config.yml   # 可选，AI 审计与开发配置（见 K-AI-CORE）
 ```
 
 与 GitHub Actions 的关键语义边界：
@@ -73,7 +72,7 @@
 ```text
 plan(event):
   1. 解析目标 commit sha（push 用 after；PR 用 head.sha；tag 逐层剥开 annotated tag 至 commit）
-  2. 经 Git Trees API（recursive）读取 .kiln/workflows/*.yml、runtimes.lock、agent/config.yml（一律读被构建 commit）
+  2. 经 Git Trees API（recursive）读取 .kiln/workflows/*.yml、runtimes.lock（一律读被构建 commit）
      - 当前若 tree 返回 truncated=true，规划直接报配置错误（延迟计算 key 尚未实现）
   3. 逐 workflow 匹配触发条件，构造 runs.dedupe_key（已存在则幂等跳过）：
      - push:            <repo_id>:<wf>:push:<ref>:<sha>
@@ -86,7 +85,7 @@ plan(event):
      input_digest = sha256( 按 path 字节序拼接 "path\0mode\0object_sha\n" )
   7. 无上游 job 直接进入就绪判定（算 action key → 查缓存 → 同 key 合并 → pending）；有上游为 waiting
   8. 单事务落库 run / jobs、写 Check Run outbox、处理并发组
-  9. PR 事件与 AI 审计规划互不阻断，两边都完成后写入 pr_plans
+  9. PR 事件规划完成后写入 pr_plans
 ```
 
 

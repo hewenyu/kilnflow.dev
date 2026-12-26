@@ -14,7 +14,6 @@
 | 写 workflow、查表达式与上下文 | [docs/WORKFLOW.md](docs/WORKFLOW.md) |
 | 部署、配置、使用 | [docs/DEPLOY.md](docs/DEPLOY.md) |
 | HTTP 上传协议 | [docs/UPLOAD-PROTOCOL.md](docs/UPLOAD-PROTOCOL.md) |
-| 审计标准（也是写代码的标准） | [.kiln/agent/review.md](.kiln/agent/review.md) |
 | 贡献流程 | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Dashboard 产品与设计 | [PRODUCT.md](PRODUCT.md)、[DESIGN.md](DESIGN.md)、[docs/I18N.md](docs/I18N.md) |
 | 进行中的工作 | `gh issue list` |
@@ -37,34 +36,34 @@
 - **C12** 默认事件驱动，不在启动或定时全量扫描。
 - **C13** 只写单元测试和模块功能测试，不写端到端测试；外部系统用进程内替身。
 - **C14** Dashboard 用 GitHub 风格，React + `@primer/react`，内嵌在 kiln-server。
-- **C15** 审计报告格式为 `internal/aireport`；云端 AI 审计经 `internal/server/ai` 与可插拔驱动接口接入（首个驱动为 `codex-cloud` MCP）。
+- **C15** Kiln（`kiln-server` 与 `kiln-runner`）专注 CI、多目标发布、合并队列与自动打 tag，不内置 AI 开发或 AI 审计（AI 与沙箱算力作为外部独立系统解耦演进）。
 - **C16** Runner 升级包发布到公开 npm，不签名；管理员按台升级，本地留两个版本可回滚；Server 手动换镜像。
 - **C17** 合并队列由 Kiln 自己实现，不用平台的 merge queue / auto-merge；每个仓库一个执行者，每次按最新状态重新判断。
-- **C18** 经 PR 合入发版分支的非 fork PR commit（无 `release:skip`，无论合并者是人或机器人）由 Server 按 `.kiln/merge.yml` 打 tag 并规划发布；`auto: true` 须含 `ai-review`。
+- **C18** 经 PR 合入发版分支的非 fork PR commit（无 `release:skip`，无论合并者是人或机器人）由 Server 按 `.kiln/merge.yml` 打 tag 并规划发布；`auto: true` 须配置非空 `required`，验证通过后自动入队。
 - **C19** 需要排队、互斥的场景沿用合并队列的做法（状态在 Postgres，每个对象一个执行者）；没有幂等键的外部写操作先写意图、最多尝试一次。
-- **C20** CI 与 AI 在领域上彻底分开：各自的表、调度、生命周期和协议，只共用代码层面的机制。
-- **C21** （历史约定，重构期暂缓）内置 AI 开发已卸载，后续按多云端方式重新接入。
+- **C20** （已退役）原“CI 与 AI 领域拆分”随内置 AI 卸载废止；Server 保留共用、CI、合并与组装边界，由 `internal/archtest` 强制校验。
+- **C21** （已退役）内置 AI 开发已卸载，并入 C15 独立解耦策略。
 - **C22** 领取（Native）或预留（托管）即 `running`：同一事务中选中、`epoch+1`、创建 attempt，两者走同一个调度核心。
-- **C23** （历史约定，重构期暂缓）合并队列保留 `DevOwner` 接口以便后续接入；当前第三方及普通 PR 冲突由提交者处理。
+- **C23** （已退役）合并队列不再保留 `DevOwner` AI 冲突接管接口，PR 合并冲突统一出队并评论请提交者处理。
 
 ## 3. 代码地图
 
 | 位置 | 内容 |
 |---|---|
 | `cmd/` | `kiln-server`、`kiln-runner`、`kiln` 三个入口 |
-| `internal/server/` | Server 组装层（跨领域接口在这里接线）；按领域分为 `ci/`、`ai/`（云端 AI 审计调度与驱动）、合并（`mergequeue`、`autotag`、`mqevents`）和共用（`store`、`outbox`、`gitcred`、`logstore` 等） |
+| `internal/server/` | Server 组装层（跨领域接口在这里接线）；按领域分为 `ci/`、合并（`mergequeue`、`autotag`、`mqevents`）和共用（`store`、`outbox`、`gitcred`、`logstore` 等） |
 | `internal/server/ci/` | CI 领域：`engine`（状态机与执行）、`planner`（规划）、`publish`（发布）、`runnerapi`、`cistore`、`scheduler`、`cicheck`、`retention` |
 | `internal/runner/`、`internal/runnerkit` | CI Runner；它的配置、注册、认证、日志上传、升级、服务安装 |
 | `internal/archtest` | 领域边界检查（依赖、表归属）；新包、新表要先在这里归类 |
 | `internal/workflow`、`expr`、`actionkey` | workflow 解析、表达式、action key |
 | `internal/github`、`forge` | GitHub 客户端；平台接口（合并队列只依赖它） |
-| `internal/aireport`、`internal/mergecfg` | AI 审计报告解析与重写（零表纯库）、`.kiln/merge.yml` |
+| `internal/mergecfg` | `.kiln/merge.yml` 解析与校验 |
 | `internal/npm`、`oci`、`upload`、`release` | 发布协议与打包 |
 | `internal/upgrade`、`toolchain` | Runner 自升级共用部分；runtime |
 | `proto/` → `gen/` | CI Runner（`runner.v1`）、Admin API |
 | `migrations/` | Postgres 迁移，启动时自动执行 |
 | `web/` | Dashboard 前端（Vite + TS + pnpm） |
-| `.kiln/` | Kiln 自己的 workflows、`merge.yml`、`agent/review.md` |
+| `.kiln/` | Kiln 自己的 workflows、`merge.yml`、`runtimes.lock` 与 `scripts/` |
 | `docs/`、`.agents/notes/` | 现状文档（[docs/AGENTS.md](docs/AGENTS.md)）；决策记录（[README](.agents/notes/README.md)） |
 | `scripts/governance/` | 文档与决策记录的检查脚本及其配置 |
 
@@ -98,16 +97,16 @@ go run ./cmd/kiln lint   # 改了 .kiln/ 时
 - **已发布的格式只追加。** 不改已合入的迁移和已发布的 proto 字段编号；新增迁移，删字段时 `reserved`。
 - **依赖在构造时注入。** Server 组件不新增包级可变状态；不写魔法数字；同一个值、同一条规则只定义一次。
 - **只写单元测试和模块功能测试**（C13）。替身：Postgres `internal/pgtest`、GitHub `internal/fakegithub`、镜像仓库 `internal/oci/ocitest`、HTTP 上传 `internal/fakeupload`、npm `internal/fakenpm`，前端 vitest 组件测试。
-- **测试和检查必须能失败。** 改坏代码时测试要变红（审计会做变异验证）；新增或改动的检查先造一个违规确认它报错。
+- **测试和检查必须能失败。** 改坏代码时测试要变红（提交前做变异验证）；新增或改动的检查先造一个违规确认它报错。
 
 ## 7. 协作约定
 
 - 用中文沟通；文档、注释、提交信息用中文。
 - 交互会话中，提交或推送前先征求用户同意；不在 `master` 上直接提交，先建分支。
 - 只跑能让这次改动的回归变红的最窄检查，如实报告跑了哪些命令；完整矩阵由 CI 负责。
-- PR 描述关联 issue（`Fixes #N` 只用于完整解决的 issue）。本仓库 PR 跑 CI，暂停自动 AI 审计和自动入队；手动入队和发版流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
-- 回复审计 finding 时说明改了什么或不采纳的理由，不要只写"已修复"。
-- 被要求做审计或审查时：只产出报告、PR review 或 issue，不改代码、不留下临时测试文件，除非用户明确要求修复。
+- PR 描述关联 issue（`Fixes #N` 只用于完整解决的 issue）。本仓库 PR 跑 `ci`；`.kiln/merge.yml` 开了 `auto: true`，所需 CI 验证通过后自动入队、squash 合并并打下一个补丁版本 tag（`release:minor` / `release:major` / `release:skip` 改变版本递增，`kiln:hold` 不自动入队）。
+- 回复审查意见时说明改了什么或不采纳的理由，不要只写"已修复"。
+- 被要求做审查时：只产出报告、PR review 或 issue，不改代码、不留下临时测试文件，除非用户明确要求修复。
 
 ## 8. 修改本文件
 

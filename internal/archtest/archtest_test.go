@@ -28,7 +28,6 @@ const (
 	// shared 是共用的机制（Runner 身份、outbox 投递、日志、通知、仓库等共用表），不依赖任何领域。
 	shared domain = "共用"
 	ci     domain = "CI"
-	aiDom  domain = "AI"
 	merge  domain = "合并"
 	// assembly 是组装层与展示层（server、ingest、web、admin、CLI），可以依赖全部领域。
 	assembly domain = "组装"
@@ -64,10 +63,6 @@ var domains = map[string]domain{
 	"internal/actionkey": ci,
 	"internal/runner":    ci,
 	"cmd/kiln-runner":    ci,
-	// AI
-	"internal/server/ai": aiDom,
-	"internal/agentcfg":  aiDom,
-	"internal/aireport":  aiDom,
 	// 合并
 	"internal/server/mergequeue": merge,
 	"internal/server/autotag":    merge,
@@ -98,7 +93,6 @@ var domains = map[string]domain{
 	"internal/gittest":    lib,
 	"internal/httpretry":  lib,
 	"internal/logging":    lib,
-	"internal/mcp":        lib,
 	"internal/npm":        lib,
 	"internal/oci":        lib,
 	"internal/pgtest":     lib,
@@ -113,14 +107,13 @@ var domains = map[string]domain{
 	"internal/upload":     lib,
 }
 
-// allowed 是每个领域可以依赖的领域（PLAN #30.3：CI 与 AI 互不依赖，共用不依赖任何领域，合并只依赖接口）。
+// allowed 是每个领域可以依赖的领域（PLAN #30.3：CI 与合并互不依赖，共用不依赖任何领域，合并只依赖接口）。
 var allowed = map[domain][]domain{
 	shared:   {shared, lib},
 	lib:      {lib},
 	ci:       {ci, shared, lib},
-	aiDom:    {aiDom, shared, lib},
 	merge:    {merge, shared, lib},
-	assembly: {assembly, ci, aiDom, merge, shared, lib},
+	assembly: {assembly, ci, merge, shared, lib},
 }
 
 // classify 返回包 path（相对模块根）的领域；没有归类时 ok 为 false。
@@ -274,27 +267,24 @@ func TestDependencies(t *testing.T) {
 func TestDepViolationsDetects(t *testing.T) {
 	t.Parallel()
 	graph := map[string][]string{
-		"internal/server/ci/engine":  {"internal/server/store", "internal/server/ai/review"},
-		"internal/server/ai/aidev":   {"internal/server/store", "internal/workflow"},
-		"internal/server/mergequeue": {"internal/server/ci/cistore"},
+		"internal/server/ci/engine":  {"internal/server/store", "internal/server/mergequeue"},
+		"internal/server/mergequeue": {"internal/server/ci/cistore", "internal/workflow"},
 		"internal/server/outbox":     {"internal/server/mqevents"},
-		"internal/server/ingest":     {"internal/server/ci/planner", "internal/server/ai/review", "internal/server/mergequeue"},
+		"internal/server/ingest":     {"internal/server/ci/planner", "internal/server/mergequeue"},
 		"internal/server/newpkg":     {},
 		"internal/server/ci/cistore": {"internal/server/store"},
-		"internal/server/ai/review":  {"internal/server/outbox", "internal/aireport"},
 		"internal/server/store":      {"internal/shorten"},
 		"internal/shorten":           {},
 		"internal/workflow":          {"internal/expr"},
 		"internal/expr":              {"internal/shorten"},
-		"internal/aireport":          {},
 		"internal/server/mqevents":   {"internal/server/outbox"},
 		"internal/server/ci/planner": {"internal/workflow"},
 	}
 	violations, unclassified := depViolations(graph)
 	want := []string{
-		"internal/server/ai/aidev（AI）→ internal/workflow（CI）",
-		"internal/server/ci/engine（CI）→ internal/server/ai/review（AI）",
+		"internal/server/ci/engine（CI）→ internal/server/mergequeue（合并）",
 		"internal/server/mergequeue（合并）→ internal/server/ci/cistore（CI）",
+		"internal/server/mergequeue（合并）→ internal/workflow（CI）",
 		"internal/server/outbox（共用）→ internal/server/mqevents（合并）",
 	}
 	if !slices.Equal(violations, want) {
@@ -364,70 +354,6 @@ func TestProtocolViolationsDetects(t *testing.T) {
 	}
 }
 
-// aiNoTerminal 是 AI 领域不能依赖的终端适配与终端控制库：云端 AI 审计经可插拔驱动接口调度，不驱动终端或解析终端输出。
-var aiNoTerminal = []string{
-	modulePrefix + "internal/aiagent",
-	modulePrefix + "internal/herdr",
-	modulePrefix + "internal/airunner",
-	"github.com/creack/pty",
-	"golang.org/x/term",
-}
-
-// aiTerminalViolations 返回 AI 领域依赖了终端适配、终端解析包的包（"包 → 依赖"）。deps 的键是相对模块根的包路径，
-// 值是完整的导入路径（含传递依赖）。
-func aiTerminalViolations(deps map[string][]string) []string {
-	var out []string
-	for p, ds := range deps {
-		if d, ok := classify(p); !ok || d != aiDom {
-			continue
-		}
-		for _, dep := range ds {
-			for _, banned := range aiNoTerminal {
-				if dep == banned || strings.HasPrefix(dep, banned+"/") {
-					out = append(out, fmt.Sprintf("%s → %s", p, dep))
-					break
-				}
-			}
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-// TestAINoTerminal：AI 领域不依赖终端适配、终端解析的包（直接或传递）。
-func TestAINoTerminal(t *testing.T) {
-	t.Parallel()
-	deps := map[string][]string{}
-	for _, p := range listPackages(t) {
-		deps[strings.TrimPrefix(p.ImportPath, modulePrefix)] = p.Deps
-	}
-	for _, v := range aiTerminalViolations(deps) {
-		t.Errorf("AI 领域出现了终端适配：%s", v)
-	}
-}
-
-// TestAITerminalViolationsDetects：检查本身能发现 AI 领域引入 kiln-ai-runner 的包或 pty 库，不误报其他领域。
-func TestAITerminalViolationsDetects(t *testing.T) {
-	t.Parallel()
-	deps := map[string][]string{
-		"internal/server/ai":                    {modulePrefix + "internal/aiagent"},
-		"internal/server/ai/aidev":              {modulePrefix + "internal/server/store", modulePrefix + "internal/herdr"},
-		"internal/server/ai/review":             {"github.com/creack/pty", "golang.org/x/term"},
-		"internal/server/ci/engine":             {modulePrefix + "internal/aiagent"},
-		"internal/server/ai/aiprompt/prompts/x": {modulePrefix + "internal/server/store"},
-	}
-	got := aiTerminalViolations(deps)
-	want := []string{
-		"internal/server/ai → " + modulePrefix + "internal/aiagent",
-		"internal/server/ai/aidev → " + modulePrefix + "internal/herdr",
-		"internal/server/ai/review → github.com/creack/pty",
-		"internal/server/ai/review → golang.org/x/term",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("违规 = %q\n期望 %q", got, want)
-	}
-}
-
 // tables 是每张表所属的领域。迁移中新建的表要先在这里归类（TestTablesClassified）。
 var tables = map[string]domain{
 	// 共用
@@ -438,9 +364,6 @@ var tables = map[string]domain{
 	// CI
 	"action_cache": ci, "attempts": ci, "ci_runners": ci, "image_publishes": ci, "jobs": ci, "release_targets": ci,
 	"releases": ci, "run_reruns": ci, "runner_cache_purges": ci, "runs": ci,
-	// AI
-	"ai_cloud_oauth_clients": aiDom, "ai_cloud_oauth_grants": aiDom, "ai_cloud_subscriptions": aiDom,
-	"ai_review_runs": aiDom, "ai_review_attempts": aiDom,
 	// 合并
 	"auto_tag_candidates": merge, "auto_tags": merge, "merge_auto_candidates": merge, "merge_queue": merge, "pr_plans": merge,
 }
@@ -474,7 +397,7 @@ func sqlTables(fset *token.FileSet, name string, src any) (map[string]bool, erro
 	return out, nil
 }
 
-// TestTableOwnership：CI 的包不出现 AI 的表，AI 的包不出现 CI 的表，合并的包只出现合并和共用的表，共用的包只出现共用的表
+// TestTableOwnership：CI 和合并互不访问对方的表，合并的包只出现合并和共用的表，共用的包只出现共用的表
 // （PLAN #30.3）。组装层不限。只扫描非测试文件。
 func TestTableOwnership(t *testing.T) {
 	t.Parallel()

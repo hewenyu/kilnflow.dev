@@ -95,10 +95,6 @@ func (w *Workflow) Job(id string) *Job { return w.jobIndex[id] }
 // Base 返回 workflow 文件名去掉 .yml / .yaml。
 func (w *Workflow) Base() string { return BaseName(w.File) }
 
-// ReservedName 是 Kiln 内建的 AI 审计占用的 workflow 名字（runs.workflow、Check Run 名称和 .kiln/merge.yml 的
-// required 中都用它）：.kiln/workflows 中不能有 ai-review.yml / ai-review.yaml，否则普通 workflow 会与 AI 审计混淆。
-const ReservedName = "ai-review"
-
 // BaseName 返回文件名去掉 .yml / .yaml。
 func BaseName(file string) string {
 	return strings.TrimSuffix(strings.TrimSuffix(file, ".yml"), ".yaml")

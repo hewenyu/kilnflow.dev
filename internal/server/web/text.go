@@ -99,23 +99,8 @@ const (
 
 // 总览与 CI 运行（总览、运行列表、启动构建、run 和 job 详情、日志）的消息。
 const (
-	msgNavOverview              msgID = "nav.overview"
-	msgNavRuns                  msgID = "nav.runs"
-	msgNavAIReviews             msgID = "nav.aiReviews"
-	msgAIReviewTitle            msgID = "aiReview.pageTitle"
-	msgAIReviewTriggerFlash     msgID = "aiReview.triggerFlash"
-	msgAIReviewTriggerBad       msgID = "aiReview.triggerBadTarget"
-	msgAIReviewTriggerFail      msgID = "aiReview.triggerFailed"
-	msgAIReviewTriggerFailRef   msgID = "aiReview.triggerFailedRef"
-	msgAIReviewRerunFlash       msgID = "aiReview.rerunFlash"
-	msgAIReviewCancelFlash      msgID = "aiReview.cancelFlash"
-	msgAIReviewRerunFailed      msgID = "aiReview.rerunFailed"
-	msgAIReviewRerunFailedRef   msgID = "aiReview.rerunFailedRef"
-	msgAIReviewCancelFailed     msgID = "aiReview.cancelFailed"
-	msgAIReviewCancelFailedRef  msgID = "aiReview.cancelFailedRef"
-	msgAIReviewReconcileOk      msgID = "aiReview.reconcileFlash"
-	msgAIReviewReconcileFail    msgID = "aiReview.reconcileFailed"
-	msgAIReviewReconcileFailRef msgID = "aiReview.reconcileFailedRef"
+	msgNavOverview msgID = "nav.overview"
+	msgNavRuns     msgID = "nav.runs"
 
 	msgSetupReposTitle    msgID = "overview.setupReposTitle"
 	msgSetupReposText     msgID = "overview.setupReposText"
@@ -310,7 +295,6 @@ const (
 	msgMQStatusConflictRead     msgID = "mqStatus.conflictReadFailed"
 	msgMQStatusMergeability     msgID = "mqStatus.mergeability"
 	msgMQStatusBaseRead         msgID = "mqStatus.baseReadFailed"
-	msgMQStatusConflictRec      msgID = "mqStatus.conflictRecording"
 	msgMQStatusClosingIssues    msgID = "mqStatus.closingIssues"
 	msgMQStatusIssuesClosed     msgID = "mqStatus.issuesClosed"
 	msgMQStatusIssuesUnknown    msgID = "mqStatus.issuesUnknown"
@@ -337,10 +321,6 @@ const (
 	msgMQReasonUpdateRejected    msgID = "mqReason.updateRejected"
 	msgMQReasonMergeRejected     msgID = "mqReason.mergeRejected"
 	msgMQReasonConflictAuthor    msgID = "mqReason.conflictAuthor"
-	msgMQReasonConflictDev       msgID = "mqReason.conflictDev"
-	msgMQReasonConflictRetarget  msgID = "mqReason.conflictRetargeted"
-	msgMQReasonConflictEnded     msgID = "mqReason.conflictEnded"
-	msgMQReasonConflictGone      msgID = "mqReason.conflictDevUnavailable"
 	msgMQReasonRepoInactive      msgID = "mqReason.repoInactive"
 	msgMQReasonMergedOutside     msgID = "mqReason.mergedOutside"
 
@@ -497,10 +477,6 @@ const (
 	msgActRunRerunFirst          msgID = "activity.runRerunFirst"
 	msgActRunRerunJob            msgID = "activity.runRerunJob"
 	msgActRunRerunJobFirst       msgID = "activity.runRerunJobFirst"
-	msgActAIReviewTrigger        msgID = "activity.aiReviewTrigger"
-	msgActAIReviewRerun          msgID = "activity.aiReviewRerun"
-	msgActAIReviewCancel         msgID = "activity.aiReviewCancel"
-	msgActAIReviewReconcile      msgID = "activity.aiReviewReconcile"
 	msgActRunnerDrain            msgID = "activity.runnerDrain"
 	msgActRunnerUndrain          msgID = "activity.runnerUndrain"
 	msgActRunnerRevoke           msgID = "activity.runnerRevoke"
@@ -567,29 +543,27 @@ const (
 	argPoll  = "poll"
 	argLease = "lease"
 	argAt    = "at"
-	argItem  = "item"
 	argLabel = "label"
-	// 合并队列与自动打 tag：argPR 是 PR 号；argBranch 是 PR 的目标分支，argFromBranch 是 AI 开发工作项开始时的目标分支，
+	// 合并队列与自动打 tag：argPR 是 PR 号；argBranch 是 PR 的目标分支，
 	// argRelease 是发版分支，argAllowed 是允许合并的分支（已连接）；argPos 是排在第几个；argDone、argTotal 是已结束的和全部的
 	// run 数；argTries 是第几次尝试；argChecks、argRuns 是缺少或没有成功的验证、没有通过的 run（已连接）；argSHA 是短 SHA；
-	// argState 是原样的状态值（PR 的可合并状态、工作项的状态）；argClosed、argUnknown 是已关闭的和结果不明的 issue（已连接）；
+	// argState 是原样的状态值（PR 的可合并状态）；argClosed、argUnknown 是已关闭的和结果不明的 issue（已连接）；
 	// argTag 是 tag 名。
-	argPR         = "pr"
-	argBranch     = "branch"
-	argFromBranch = "fromBranch"
-	argRelease    = "release"
-	argAllowed    = "allowed"
-	argPos        = "pos"
-	argDone       = "done"
-	argTotal      = "total"
-	argTries      = "tries"
-	argChecks     = "checks"
-	argRuns       = "runs"
-	argSHA        = "sha"
-	argState      = "state"
-	argClosed     = "closed"
-	argUnknown    = "unknown"
-	argTag        = "tag"
+	argPR      = "pr"
+	argBranch  = "branch"
+	argRelease = "release"
+	argAllowed = "allowed"
+	argPos     = "pos"
+	argDone    = "done"
+	argTotal   = "total"
+	argTries   = "tries"
+	argChecks  = "checks"
+	argRuns    = "runs"
+	argSHA     = "sha"
+	argState   = "state"
+	argClosed  = "closed"
+	argUnknown = "unknown"
+	argTag     = "tag"
 )
 
 // 设置页消息的参数名。
@@ -633,23 +607,8 @@ var messages = map[msgID]msgSpec{
 	msgAccountBound:   {params: map[string]paramKind{argLogin: paramString}, flash: true},
 	msgAccountUnbound: {flash: true},
 
-	msgActionInternal:           {params: map[string]paramKind{argRef: paramString}},
-	msgNavAIReviews:             {},
-	msgAIReviewTitle:            {params: map[string]paramKind{argID: paramInt}},
-	msgAIReviewTriggerFlash:     {params: map[string]paramKind{argID: paramInt}, flash: true},
-	msgAIReviewTriggerBad:       {flash: true},
-	msgAIReviewTriggerFail:      {params: map[string]paramKind{argReason: paramString}, flash: true},
-	msgAIReviewTriggerFailRef:   {params: map[string]paramKind{argRef: paramString}, flash: true},
-	msgAIReviewRerunFlash:       {params: map[string]paramKind{argID: paramInt}, flash: true},
-	msgAIReviewCancelFlash:      {flash: true},
-	msgAIReviewRerunFailed:      {params: map[string]paramKind{argReason: paramString}, flash: true},
-	msgAIReviewRerunFailedRef:   {params: map[string]paramKind{argRef: paramString}, flash: true},
-	msgAIReviewCancelFailed:     {params: map[string]paramKind{argReason: paramString}, flash: true},
-	msgAIReviewCancelFailedRef:  {params: map[string]paramKind{argRef: paramString}, flash: true},
-	msgAIReviewReconcileOk:      {flash: true},
-	msgAIReviewReconcileFail:    {params: map[string]paramKind{argReason: paramString}, flash: true},
-	msgAIReviewReconcileFailRef: {params: map[string]paramKind{argRef: paramString}, flash: true},
-	msgAPIUnauthorized:          {},
+	msgActionInternal:  {params: map[string]paramKind{argRef: paramString}},
+	msgAPIUnauthorized: {},
 
 	msgNavOverview: {}, msgNavRuns: {},
 	msgSetupReposTitle: {}, msgSetupReposText: {}, msgSetupReposAction: {},
@@ -818,7 +777,6 @@ var messages = map[msgID]msgSpec{
 	msgMQStatusConflictRead:     {params: map[string]paramKind{argDetail: paramString}},
 	msgMQStatusMergeability:     {params: map[string]paramKind{argState: paramString}},
 	msgMQStatusBaseRead:         {params: map[string]paramKind{argDetail: paramString}},
-	msgMQStatusConflictRec:      {params: map[string]paramKind{argBranch: paramString, argSHA: paramString, argItem: paramInt}},
 	msgMQStatusClosingIssues:    {},
 	msgMQStatusIssuesClosed:     {params: map[string]paramKind{argClosed: paramString}},
 	msgMQStatusIssuesUnknown:    {params: map[string]paramKind{argUnknown: paramString}},
@@ -842,16 +800,8 @@ var messages = map[msgID]msgSpec{
 	msgMQReasonUpdateRejected:    {params: map[string]paramKind{argDetail: paramString}},
 	msgMQReasonMergeRejected:     {params: map[string]paramKind{argDetail: paramString}},
 	msgMQReasonConflictAuthor:    {params: map[string]paramKind{argBranch: paramString, argSHA: paramString}},
-	msgMQReasonConflictDev:       {params: map[string]paramKind{argBranch: paramString, argSHA: paramString, argItem: paramInt}},
-	msgMQReasonConflictRetarget: {params: map[string]paramKind{
-		argBranch: paramString, argSHA: paramString, argItem: paramInt, argFromBranch: paramString,
-	}},
-	msgMQReasonConflictEnded: {params: map[string]paramKind{
-		argBranch: paramString, argSHA: paramString, argItem: paramInt, argState: paramString,
-	}},
-	msgMQReasonConflictGone:  {params: map[string]paramKind{argBranch: paramString, argSHA: paramString, argItem: paramInt}},
-	msgMQReasonRepoInactive:  {},
-	msgMQReasonMergedOutside: {},
+	msgMQReasonRepoInactive:      {},
+	msgMQReasonMergedOutside:     {},
 
 	msgATReasonRepoInactive:    {},
 	msgATReasonAlreadyTagged:   {},
@@ -1003,10 +953,6 @@ var messages = map[msgID]msgSpec{
 	msgActRunRerunFirst:          {params: map[string]paramKind{argRun: paramInt}},
 	msgActRunRerunJob:            {params: map[string]paramKind{argRun: paramInt, argJob: paramInt, argN: paramInt}},
 	msgActRunRerunJobFirst:       {params: map[string]paramKind{argRun: paramInt, argJob: paramInt}},
-	msgActAIReviewTrigger:        {params: map[string]paramKind{argRun: paramInt}},
-	msgActAIReviewRerun:          {params: map[string]paramKind{argRun: paramInt}},
-	msgActAIReviewCancel:         {params: map[string]paramKind{argRun: paramInt}},
-	msgActAIReviewReconcile:      {params: map[string]paramKind{argRun: paramInt}},
 	msgActRunnerDrain:            {params: map[string]paramKind{argName: paramString}},
 	msgActRunnerUndrain:          {params: map[string]paramKind{argName: paramString}},
 	msgActRunnerRevoke:           {params: map[string]paramKind{argName: paramString}},

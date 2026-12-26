@@ -21,13 +21,13 @@ func req(items ...string) []mergecfg.Requirement {
 	return out
 }
 
-// ciRun 是 .kiln/workflows/ci.yml 的 run；aiRun 是 AI 审计的 run。
+// ciRun 是 .kiln/workflows/ci.yml 的 run；lintRun 是 .kiln/workflows/lint.yml 的 run。
 func ciRun(state store.RunState, jobs ...jobInfo) runInfo {
 	return runInfo{ID: 1, Name: "ci", State: state, Source: "ci", Jobs: jobs}
 }
 
-func aiRun(state store.RunState) runInfo {
-	return runInfo{ID: 2, Name: "AI 审计", State: state, Source: mergecfg.AIReview, Builtin: true}
+func lintRun(state store.RunState) runInfo {
+	return runInfo{ID: 2, Name: "Lint", State: state, Source: "lint"}
 }
 
 // TestDecide 覆盖 PLAN #28.3 决策表的每一行。
@@ -43,7 +43,7 @@ func TestDecide(t *testing.T) {
 		}
 		return p
 	}
-	passed := []runInfo{{ID: 1, Name: "CI", State: store.RunSucceeded}, {ID: 2, Name: "AI 审计", State: store.RunSucceeded}}
+	passed := []runInfo{{ID: 1, Name: "CI", State: store.RunSucceeded}, {ID: 2, Name: "Lint", State: store.RunSucceeded}}
 	tests := []struct {
 		name string
 		s    snapshot
@@ -166,13 +166,13 @@ func TestDecide(t *testing.T) {
 		},
 		{
 			name: "验证中",
-			s:    snapshot{Pull: openPull(nil), Processed: true, Runs: []runInfo{passed[0], {ID: 2, Name: "AI 审计", State: store.RunActive}}},
+			s:    snapshot{Pull: openPull(nil), Processed: true, Runs: []runInfo{passed[0], {ID: 2, Name: "Lint", State: store.RunActive}}},
 			want: wait(Note{Code: StatusWaitRuns, Params: NoteParams{Done: 1, Total: 2}}),
 		},
 		{
 			name: "验证失败（有的还在跑也出队）",
 			s: snapshot{Pull: openPull(nil), Processed: true, Runs: []runInfo{
-				{ID: 1, Name: "CI", State: store.RunFailed}, {ID: 2, Name: "AI 审计", State: store.RunActive},
+				{ID: 1, Name: "CI", State: store.RunFailed}, {ID: 2, Name: "Lint", State: store.RunActive},
 			}},
 			want:   decision{Kind: actRemove, Comment: true, DropLabel: true},
 			reason: "验证没有通过：CI（run #1，failed）",
@@ -214,7 +214,7 @@ func TestDecide(t *testing.T) {
 		},
 		{
 			name:   "必需的 workflow 没有 run（PR 删掉了它）",
-			s:      snapshot{Pull: openPull(nil), Processed: true, Required: req("ci/test", "ai-review"), Runs: []runInfo{aiRun(store.RunSucceeded)}},
+			s:      snapshot{Pull: openPull(nil), Processed: true, Required: req("ci/test", "lint"), Runs: []runInfo{lintRun(store.RunSucceeded)}},
 			want:   decision{Kind: actRemove, Comment: true, DropLabel: true},
 			reason: "缺少必需的验证：ci/test",
 		},
@@ -222,7 +222,7 @@ func TestDecide(t *testing.T) {
 			name: "必需的 job 不存在（PR 删掉或改名了它），不等其他 run 结束",
 			s: snapshot{
 				Pull: openPull(nil), Processed: true, Required: req("ci/test"),
-				Runs: []runInfo{ciRun(store.RunActive, jobInfo{"lint", store.JobRunning}), aiRun(store.RunActive)},
+				Runs: []runInfo{ciRun(store.RunActive, jobInfo{"lint", store.JobRunning}), lintRun(store.RunActive)},
 			},
 			want:   decision{Kind: actRemove, Comment: true, DropLabel: true},
 			reason: "缺少必需的验证：ci/test",
@@ -254,26 +254,16 @@ func TestDecide(t *testing.T) {
 			reason: "ci/build",
 		},
 		{
-			// 普通 workflow ai-review.yml 不能冒充 AI 审计（PR 删掉 AI 审计配置、加上一个什么都不做的 ai-review.yml）
-			name: "普通 workflow ai-review.yml 不算 AI 审计",
-			s: snapshot{
-				Pull: openPull(nil), Processed: true, Required: req("ai-review"),
-				Runs: []runInfo{{ID: 3, Name: "ai-review", State: store.RunSucceeded, Source: "ai-review"}},
-			},
-			want:   decision{Kind: actRemove, Comment: true, DropLabel: true},
-			reason: "缺少必需的验证：ai-review",
-		},
-		{
 			name:   "必需的 run 被跳过",
-			s:      snapshot{Pull: openPull(nil), Processed: true, Required: req("ai-review"), Runs: []runInfo{ciRun(store.RunSucceeded), aiRun(store.RunSkipped)}},
+			s:      snapshot{Pull: openPull(nil), Processed: true, Required: req("lint"), Runs: []runInfo{ciRun(store.RunSucceeded), lintRun(store.RunSkipped)}},
 			want:   decision{Kind: actRemove, Comment: true, DropLabel: true},
-			reason: "必需的验证没有成功：ai-review",
+			reason: "必需的验证没有成功：lint",
 		},
 		{
 			name: "必需的验证全部成功（矩阵的全部变体）",
 			s: snapshot{
-				Pull: openPull(nil), Processed: true, Required: req("ci", "ci/build", "ai-review"),
-				Runs: []runInfo{ciRun(store.RunSucceeded, jobInfo{"build", store.JobSucceeded}, jobInfo{"build", store.JobSucceeded}), aiRun(store.RunSucceeded)},
+				Pull: openPull(nil), Processed: true, Required: req("ci", "ci/build", "lint"),
+				Runs: []runInfo{ciRun(store.RunSucceeded, jobInfo{"build", store.JobSucceeded}, jobInfo{"build", store.JobSucceeded}), lintRun(store.RunSucceeded)},
 			},
 			want: decision{Kind: actMerge},
 		},

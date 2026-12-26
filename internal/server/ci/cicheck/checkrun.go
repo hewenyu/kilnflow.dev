@@ -160,7 +160,7 @@ func ParseExternalID(id string) (CheckTarget, error) {
 	return CheckTarget{}, ErrUnknownExternalID
 }
 
-// JobURL 返回 Dashboard 中 job 的地址；RunURL 返回 run 的地址。Check Run 的 Details URL 和 AI 报告里的链接共用这两条规则。
+// JobURL 返回 Dashboard 中 job 的地址；RunURL 返回 run 的地址。Check Run 的 Details URL 共用这两条规则。
 // 没有配置 PublicURL 时返回空串：拼出 "/jobs/5" 这样的相对地址在 Dashboard 之外没有意义。
 func JobURL(publicURL string, jobID int64) string {
 	if publicURL == "" {

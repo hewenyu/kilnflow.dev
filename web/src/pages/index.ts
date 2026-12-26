@@ -7,8 +7,6 @@ import Runs from './runs'
 import RunNew from './run_new'
 import Run from './run'
 import Job from './job'
-import AIReviews from './ai_reviews'
-import AIReview from './ai_review'
 import MergeQueue from './merge_queue'
 import Runners from './runners'
 import RunnerDetail from './runner'
@@ -38,8 +36,6 @@ export const pages = {
   run_new: RunNew,
   run: Run,
   job: Job,
-  ai_reviews: AIReviews,
-  ai_review: AIReview,
   merge_queue: MergeQueue,
   runners: Runners,
   runner: RunnerDetail,

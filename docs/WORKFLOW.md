@@ -4,7 +4,7 @@
 
 ## 1. 设计原则
 
-- **位置**：`.kiln/workflows/*.yml`（或 `.yaml`），一个文件一个 workflow；不放 `.github/workflows/`（会被 Actions 执行）。文件名 `ai-review.yml` / `.yaml` 保留给内建的 AI 审计，用了报错。
+- **位置**：`.kiln/workflows/*.yml`（或 `.yaml`），一个文件一个 workflow；不放 `.github/workflows/`（会被 Actions 执行）。
 - **语法沿用 Actions**（差异见 #5），主要不同：
   1. 不运行 `uses:`，改用声明式字段，缓存全自动。
   2. 表达式只支持规划时可求值的部分（#7），执行前即可确定 job 定义和 action key。
@@ -21,7 +21,6 @@
   runtimes.lock    # `kiln runtime lock` 生成（#8）
   runtimes.toml    # 可选：monorepo 中指定版本声明的位置
   merge.yml        # 可选：合并队列、合并后自动打 tag
-  agent/config.yml # 可选：AI 审计
 ```
 
 ## 3. 示例：`ci.yml`（Go + TS）

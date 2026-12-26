@@ -76,13 +76,6 @@ service AdminService {
 
   rpc ListOutbox(ListOutboxRequest) returns (ListOutboxResponse);
   rpc RetryOutbox(RetryOutboxRequest) returns (RetryOutboxResponse);
-
-  rpc ListAIReviews(ListAIReviewsRequest) returns (ListAIReviewsResponse);
-  rpc GetAIReview(GetAIReviewRequest) returns (GetAIReviewResponse);
-  rpc TriggerAIReview(TriggerAIReviewRequest) returns (TriggerAIReviewResponse);
-  rpc RerunAIReview(RerunAIReviewRequest) returns (RerunAIReviewResponse);
-  rpc CancelAIReview(CancelAIReviewRequest) returns (CancelAIReviewResponse);
-  rpc ReconcileAIReview(ReconcileAIReviewRequest) returns (ReconcileAIReviewResponse);
 }
 
 message CreateEnrollTokenRequest {
@@ -632,8 +625,7 @@ message MergeQueueEntry {
   string merge_sha = 8;
   int64 enqueued_at = 9;
   int64 finished_at = 10;
-  // 自动出队的类别（PLAN #28.3）：conflict_dev（与目标分支冲突，已交给 AI 开发返修）、conflict_author（冲突，等待提交者
-  // 或人解决）；其他出队为空。
+  // 自动出队的类别：conflict_author（与目标分支冲突，等待提交者或人解决）；其他出队为空。
   string removal = 11;
   // PR 最近观测到的目标分支（PLAN #28.5）：合并队列按目标分支分别排队。旧记录为空。
   string base_ref = 12;
@@ -757,103 +749,6 @@ message CheckRunnerUpgradeRequest {
 message CheckRunnerUpgradeResponse {
   // 请求检查的 Runner 数量。
   int32 count = 1;
-}
-
-message AIReviewRun {
-  int64 id = 1;
-  string repo = 2;
-  string provider = 3;
-  string model = 4;
-  string trigger_source = 5;
-  string sender = 6;
-  int32 pr_number = 7;
-  string head_ref = 8;
-  string head_sha = 9;
-  string base_ref = 10;
-  string base_sha = 11;
-  string rules_commit = 12;
-  string state = 13;
-  string state_reason = 14;
-  string config_error = 15;
-  string verdict = 16;
-  string summary_markdown = 17;
-  string review_url = 18;
-  int64 epoch = 19;
-  int32 attempt_count = 20;
-  int64 created_at = 21;
-  int64 started_at = 22;
-  int64 finished_at = 23;
-  string report_json = 24;
-  string review_state = 25;
-}
-
-message AIReviewAttempt {
-  int64 id = 1;
-  int32 number = 2;
-  int64 epoch = 3;
-  string phase = 4;
-  string session_id = 5;
-  string session_url = 6;
-  string outcome_reason = 7;
-  string verdict = 8;
-  int64 started_at = 9;
-  int64 finished_at = 10;
-}
-
-message ListAIReviewsRequest {
-  string repo = 1;
-  string state = 2;
-  int32 limit = 3;
-  int64 before_id = 4;
-}
-
-message ListAIReviewsResponse {
-  repeated AIReviewRun runs = 1;
-}
-
-message GetAIReviewRequest {
-  int64 id = 1;
-}
-
-message GetAIReviewResponse {
-  AIReviewRun run = 1;
-  repeated AIReviewAttempt attempts = 2;
-}
-
-message TriggerAIReviewRequest {
-  string repo = 1;
-  int32 pr_number = 2;
-  string ref = 3;
-}
-
-message TriggerAIReviewResponse {
-  AIReviewRun run = 1;
-}
-
-message RerunAIReviewRequest {
-  int64 id = 1;
-}
-
-message RerunAIReviewResponse {
-  AIReviewRun run = 1;
-}
-
-message CancelAIReviewRequest {
-  int64 id = 1;
-  string reason = 2;
-}
-
-message CancelAIReviewResponse {
-  AIReviewRun run = 1;
-}
-
-message ReconcileAIReviewRequest {
-  int64 id = 1;
-  string action = 2;
-}
-
-message ReconcileAIReviewResponse {
-  AIReviewRun run = 1;
 }
 
 message ResolveMergeQueueIssuesRequest {

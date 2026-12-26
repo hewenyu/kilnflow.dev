@@ -60,7 +60,7 @@ type Deps struct {
 	CAS  Blobs
 	Logs *logstore.Store
 	Log  *slog.Logger
-	// Purgers 是其他领域的清理（AI 的过程数据，PLAN #30.1），由组装层注入，每轮清理时调用。
+	// Purgers 是其他领域的清理，由组装层注入，每轮清理时调用。
 	Purgers []Purger
 }
 

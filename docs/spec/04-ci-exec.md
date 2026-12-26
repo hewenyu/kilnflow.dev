@@ -1,6 +1,6 @@
 # 04 [K-CI-EXEC] CI Job 生命周期、统一调度、Runner 执行器与协议
 
-* **关联红线**：Git `AGENTS.md` C2、C3、C15、C20、C22；D2、D4、D5、D9、D11
+* **关联红线**：Git `AGENTS.md` C2、C3、C15、C22；D2、D4、D5、D9、D11
 * **依赖规格**：[02 [K-ARCH-01]](02-arch.md)、[03 [K-CI-WF]](03-ci-workflow.md)、[05 [K-CI-STORE]](05-ci-store.md)
 * **旧章节映射**：`PLAN §6`、`§7.1/7.5–7.8`、`§8`（除 GC）、`§9`、`§14`、`§17.1`、`§32`
 
@@ -8,7 +8,7 @@
 >
 > 1. **每个 job 至多提交一次结果（D11）**：所有状态变更带 `epoch = $2 AND state = 'running'`；过期上报一律 `STALE_EPOCH`。
 > 2. **领取或预留即** **`running`（C22）**：同事务选中、`epoch+1`、创建 attempt；未真正开始前 `jobs.started_at IS NULL`。
-> 3. **AI 永不混入 CI**：`jobs` 只承载 CI `normal` 与 `publish` job；CI 调度快照只读 `ci_runners`，`runner.v1` 仅服务 CI Runner。
+> 3. **调度与协议边界**：`jobs` 只承载 CI `normal` 与 `publish` job；CI 调度快照只读 `ci_runners`，`runner.v1` 仅服务 CI Runner。
 
 
 ---
@@ -56,7 +56,7 @@
 
 ### 2.2 硬约束、择优与延迟调度
 
-* **硬约束**：资源可用（active、未 drain）→ `pool` → 平台与 executor（`host` 仅原生平台，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`services`/`effects`）→ 独占（引用 secret 的 `host` job 独占 Runner）→ 槽位（`max_jobs` / `MaxConcurrent`）→ 资源装箱（Native 按静态容量减账本，默认 1 CPU / 1GiB）→ 仓库 `max_concurrency`（默认 8，含托管预留，不含 AI）→ 矩阵 `max-parallel`。
+* **硬约束**：资源可用（active、未 drain）→ `pool` → 平台与 executor（`host` 仅原生平台，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`services`/`effects`）→ 独占（引用 secret 的 `host` job 独占 Runner）→ 槽位（`max_jobs` / `MaxConcurrent`）→ 资源装箱（Native 按静态容量减账本，默认 1 CPU / 1GiB）→ 仓库 `max_concurrency`（默认 8，含托管预留）→ 矩阵 `max-parallel`。
 * **预过滤超集不变量（I7）**：SQL 预过滤条件与核心判定共用 `accepts`，SQL 绝不排除核心可接受的 job。
 * **确定性择优**：Native 优先于托管池 → `ready` 优先于 `degraded` → 放下后剩余空闲多者优先（Native 先 CPU 后内存，托管按剩余槽位）→ ID/Key 打破并列。
 * **延迟调度（`SchedDelay = 10s`）**：存在严格更优的在线空闲资源时先跳过并写 `last_skip_reason`（并列时不让）；排队超过 10 秒不再跳过。

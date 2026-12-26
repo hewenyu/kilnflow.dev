@@ -3,7 +3,7 @@
   "version": 1,
   "roles": {
     "doc-steward": ["docs/AGENTS.md", ".agents/notes/README.md"],
-    "reviewer": [".kiln/agent/review.md", "docs/decisions.md"]
+    "reviewer": ["docs/decisions.md"]
   },
   "owners": [
     {
@@ -100,20 +100,6 @@
       "paths": ["internal/upload/**"],
       "exclude": ["**/*_test.go"],
       "docs": ["docs/UPLOAD-PROTOCOL.md", "docs/spec/06-github-release.md"]
-    },
-    {
-      "id": "ai-core",
-      "paths": [
-        "internal/aireport/**",
-        "internal/agentcfg/**",
-        "internal/mcp/**",
-        "internal/server/ai/**",
-        ".kiln/agent/**",
-        "migrations/005*_ai_*.sql"
-      ],
-      "exclude": ["**/*_test.go"],
-      "docs": ["docs/spec/07-ai-core.md"],
-      "read": [".kiln/agent/review.md"]
     },
     {
       "id": "dashboard",
