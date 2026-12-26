@@ -24,8 +24,6 @@ type rerunOptions struct {
 	purged bool
 	// prevRerun 是规划时 run 的 current_rerun（reuse 中的 job 来自这一次运行）；创建 rerun 时在 run 的行锁下复查。
 	prevRerun int
-	// reuseReason 是沿用的 job 的原因（%d 是被沿用的 job ID）；为空时是"沿用上一次运行的结果"。
-	reuseReason string
 }
 
 // RerunRequest 是一次重跑请求。
@@ -117,7 +115,7 @@ func (p *Planner) replan(ctx context.Context, run *cistore.Run) (*plannedRun, er
 	if err != nil {
 		return nil, err
 	}
-	pr := &plannedRun{File: run.Workflow, Name: run.WorkflowName, BlobSHA: blobSHA, State: store.RunActive}
+	pr := &plannedRun{File: run.Workflow, Name: run.WorkflowName, State: store.RunActive}
 	wf, diags := workflow.Parse(run.Workflow, data)
 	if diags.HasErrors() {
 		pr.ConfigError = diags.Errors().Error()

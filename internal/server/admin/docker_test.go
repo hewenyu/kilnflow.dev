@@ -12,11 +12,11 @@ import (
 // dockerScope 是账号 tester 的 Docker Hub 连接所在的作用域。
 var dockerScope = &apiv1.Scope{Account: testAccount, Environment: DockerEnvName}
 
-// configRows 返回 environment、变量、secret、审计日志和配置版本的总行数（用来确认失败的操作没有留下任何东西）。
+// configRows 返回 environment、变量、secret 和审计日志的总行数（用来确认失败的操作没有留下任何东西）。
 func (e *testEnv) configRows() map[string]int {
 	e.t.Helper()
 	out := map[string]int{}
-	for _, table := range []string{"environments", "variables", "secrets", "audit_log", "config_versions"} {
+	for _, table := range []string{"environments", "variables", "secrets", "audit_log"} {
 		out[table] = e.count(`SELECT count(*) FROM ` + table)
 	}
 	return out
@@ -55,7 +55,7 @@ func TestService_SaveDockerConnection(t *testing.T) {
 	}
 
 	// 再次保存（连接已存在）：只写入有变化的部分；令牌为空表示不修改，ref 策略不变
-	before := e.count(`SELECT count(*) FROM config_versions`)
+	before := e.count(`SELECT count(*) FROM audit_log WHERE action LIKE 'config.%'`)
 	e.must(e.svc.SaveDockerConnection(e.ctx, &DockerConnection{
 		Account: testAccount, Environment: DockerEnvName, RefPolicy: []string{"refs/heads/*"}, Namespace: new("team2"),
 	}, "carol"))
@@ -65,7 +65,7 @@ func TestService_SaveDockerConnection(t *testing.T) {
 	if after := e.secretMeta(dockerScope, DockerTokenSecret); after.Version != tok.Version {
 		t.Errorf("令牌为空时不应修改访问令牌")
 	}
-	if n := e.count(`SELECT count(*) FROM config_versions`) - before; n != 1 {
+	if n := e.count(`SELECT count(*) FROM audit_log WHERE action LIKE 'config.%'`) - before; n != 1 {
 		t.Errorf("只修改命名空间应只有 1 个配置变更，实际 %d 个", n)
 	}
 	if envs, _ := e.svc.ListEnvironments(e.ctx, testAccount); !slices.Equal(envs[0].RefPolicy, []string{"refs/tags/v*"}) {

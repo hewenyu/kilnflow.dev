@@ -205,7 +205,6 @@ type Run struct {
 	Instructions       string
 	AllowedRepos       []string
 	ConfigError        string
-	Warnings           string
 	State              string
 	StateReason        string
 	Epoch              int64

@@ -74,12 +74,12 @@ describe('其他', () => {
   it('下载地址：指定 attempt 时带上', () => {
     expect(logDownloadURL('/jobs/412', 0)).toBe('/jobs/412/log/download')
     expect(logDownloadURL('/jobs/412', 31)).toBe('/jobs/412/log/download?attempt=31')
-    expect(logDownloadURL('/ai/tasks/9', 4)).toBe('/ai/tasks/9/log/download?attempt=4')
+    expect(logDownloadURL('/jobs/9', 4)).toBe('/jobs/9/log/download?attempt=4')
   })
 
   it('阅读位置：键和格式校验', () => {
     expect(storageKey('/jobs/412', 'current')).toBe('kiln-log:/jobs/412:current')
-    expect(storageKey('/ai/tasks/412', 'current')).not.toBe(storageKey('/jobs/412', 'current'))
+    expect(storageKey('/jobs/413', 'current')).not.toBe(storageKey('/jobs/412', 'current'))
     expect(parsePosition('{"follow":false,"top":320}')).toEqual({ follow: false, top: 320 })
     expect(parsePosition('{"follow":"no","top":1}')).toBeNull()
     expect(parsePosition('not json')).toBeNull()

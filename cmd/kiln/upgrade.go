@@ -124,8 +124,8 @@ func upgradeRequestText(u *apiv1.RunnerUpgradeInfo) string {
 	return s
 }
 
-// upgradeRow 返回升级一览中的一行：名称、类型、版本、最新版本、升级请求、说明。
-func upgradeRow(name, kind, version string, u *apiv1.RunnerUpgradeInfo) []string {
+// upgradeRow 返回升级一览中的一行：名称、版本、最新版本、升级请求、说明。
+func upgradeRow(name, version string, u *apiv1.RunnerUpgradeInfo) []string {
 	latest := dashText(u.GetLatest())
 	if u.GetCheckedAt() != 0 {
 		latest += "（" + ago(u.GetCheckedAt()) + " 前）"
@@ -140,7 +140,7 @@ func upgradeRow(name, kind, version string, u *apiv1.RunnerUpgradeInfo) []string
 	if e := u.GetCheckError(); e != "" && u.GetLatest() != "" {
 		note += "；最后一次查询失败：" + truncate(e, 60)
 	}
-	return []string{name, kind, dashText(version), latest, upgradeRequestText(u), dashText(note)}
+	return []string{name, dashText(version), latest, upgradeRequestText(u), dashText(note)}
 }
 
 func (a *app) showRunnerUpgrade(ctx context.Context) func(apiv1connect.AdminServiceClient) error {
@@ -154,7 +154,6 @@ func (a *app) showRunnerUpgrade(ctx context.Context) func(apiv1connect.AdminServ
 		} else {
 			fmt.Fprintf(a.stdout, "registry：%s\n", m.Registry)
 		}
-		// 按台升级只针对 CI Runner：AI 执行节点的连接器用 npm 升级，Server 不参与（PLAN #33.3）
 		runners, err := cl.ListRunners(ctx, req(&apiv1.ListRunnersRequest{}))
 		if err != nil {
 			return err
@@ -165,9 +164,9 @@ func (a *app) showRunnerUpgrade(ctx context.Context) func(apiv1connect.AdminServ
 		fmt.Fprintln(a.stdout)
 		rows := make([][]string, 0, len(runners.Msg.Runners))
 		for _, r := range runners.Msg.Runners {
-			rows = append(rows, upgradeRow(r.Name, "CI", r.Version, r.GetUpgrade()))
+			rows = append(rows, upgradeRow(r.Name, r.Version, r.GetUpgrade()))
 		}
-		a.table("名称\t类型\t版本\t最新版本\t升级\t说明", rows)
+		a.table("名称\t版本\t最新版本\t升级\t说明", rows)
 		return nil
 	}
 }

@@ -58,9 +58,6 @@ type harness struct {
 	dir  string
 	svc  *Service
 	now  time.Time
-	// holds 是有待加 kiln:hold 的 PR 编号和 head 分支（Deps.HoldPending 的替身）。
-	holdsMu sync.Mutex
-	holds   map[any]bool
 	// failComments 是接下来在 PR 上评论时被限流（请求没有发出，可以重试）的次数。
 	failComments atomic.Int32
 	// failMerges 是接下来合并时被限流（请求没有发出，平台明确没有执行）的次数。
@@ -226,12 +223,7 @@ func newHarnessDB(t *testing.T, db *store.DB) *harness {
 		},
 		Outbox: outbox.NewWriter(true), Log: slog.New(slog.DiscardHandler), PublicURL: "https://kiln.example",
 		Verifications: []store.VerificationSource{testVerifications},
-		HoldPending: func(_ context.Context, _ store.Querier, repo int64, pr int, headRef string) (bool, error) {
-			h.holdsMu.Lock()
-			defer h.holdsMu.Unlock()
-			return repo == repoID && (h.holds[pr] || h.holds[headRef]), nil
-		},
-		DevConflicts: h.dev,
+		DevConflicts:  h.dev,
 	})
 	h.svc.now = func() time.Time { return h.now }
 	return h
@@ -346,21 +338,21 @@ func (h *harness) setRuns(n int, head string, state store.RunState) {
 func (h *harness) wantAutoTag(n int, sha, mergedBy, source string, labels ...string) {
 	h.t.Helper()
 	var (
-		gotSHA, gotBy, gotSource, gotHead, gotBase string
-		gotLabels                                  []string
-		gotBot                                     bool
-		notes                                      int
+		gotSHA, gotBy, gotSource, gotBase string
+		gotLabels                         []string
+		gotBot                            bool
+		notes                             int
 	)
-	if err := h.db.QueryRow(h.ctx, `SELECT sha, merged_by, source, labels, head_ref, base_ref, sender_is_bot
+	if err := h.db.QueryRow(h.ctx, `SELECT sha, merged_by, source, labels, base_ref, sender_is_bot
 		FROM auto_tags WHERE repo_id=$1 AND pr_number=$2`, repoID, n).
-		Scan(&gotSHA, &gotBy, &gotSource, &gotLabels, &gotHead, &gotBase, &gotBot); err != nil {
+		Scan(&gotSHA, &gotBy, &gotSource, &gotLabels, &gotBase, &gotBot); err != nil {
 		h.t.Fatalf("PR #%d 的自动打 tag 记录：%v", n, err)
 	}
 	if gotSHA != sha || gotBy != mergedBy || gotSource != source || !slices.Equal(gotLabels, labels) {
 		h.t.Fatalf("PR #%d 的自动打 tag 记录：%s %s %s %v，想要 %s %s %s %v", n, gotSHA, gotBy, gotSource, gotLabels, sha, mergedBy, source, labels)
 	}
-	if gotHead == "" || gotBase != "main" || gotBot {
-		h.t.Fatalf("PR #%d 的自动打 tag 记录：head=%q base=%q sender_is_bot=%v", n, gotHead, gotBase, gotBot)
+	if gotBase != "main" || gotBot {
+		h.t.Fatalf("PR #%d 的自动打 tag 记录：base=%q sender_is_bot=%v", n, gotBase, gotBot)
 	}
 	if err := h.db.QueryRow(h.ctx, `SELECT count(*) FROM outbox WHERE kind=$1`, mqevents.KindAutoTag).Scan(&notes); err != nil || notes == 0 {
 		h.t.Fatalf("应通知自动打 tag 的执行者：%d（%v）", notes, err)

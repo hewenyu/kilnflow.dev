@@ -121,7 +121,7 @@ func (s *Service) setSecretTx(ctx context.Context, tx pgx.Tx, ref *store.ScopeRe
 		updated_by=EXCLUDED.updated_by, updated_at=now(), version=nextval('secret_versions')`, ref.Kind, ref.ID, name, sealed.Ciphertext, sealed.WrappedDEK, actor); err != nil {
 		return err
 	}
-	return store.RecordConfigChange(ctx, tx, ref.OwnerID, actor, "secret.set", map[string]any{"scope": ref.Label, "name": name})
+	return store.RecordConfigChange(ctx, tx, actor, "secret.set", map[string]any{"scope": ref.Label, "name": name})
 }
 
 func (a *rpcAPI) DeleteSecret(ctx context.Context, req *connect.Request[apiv1.DeleteSecretRequest]) (*connect.Response[apiv1.DeleteSecretResponse], error) {
@@ -143,7 +143,7 @@ func deleteSecretTx(ctx context.Context, tx pgx.Tx, ref *store.ScopeRef, name, a
 	if _, err := tx.Exec(ctx, `DELETE FROM secrets WHERE scope_kind=$1 AND scope_id=$2 AND name=$3`, ref.Kind, ref.ID, name); err != nil {
 		return err
 	}
-	return store.RecordConfigChange(ctx, tx, ref.OwnerID, actor, "secret.delete", map[string]any{"scope": ref.Label, "name": name})
+	return store.RecordConfigChange(ctx, tx, actor, "secret.delete", map[string]any{"scope": ref.Label, "name": name})
 }
 
 func (a *rpcAPI) ListSecrets(ctx context.Context, req *connect.Request[apiv1.ListSecretsRequest]) (*connect.Response[apiv1.ListSecretsResponse], error) {
@@ -187,7 +187,7 @@ func setVariableTx(ctx context.Context, tx pgx.Tx, ref *store.ScopeRef, name, va
 		ON CONFLICT (scope_kind, scope_id, name) DO UPDATE SET value=EXCLUDED.value`, ref.Kind, ref.ID, name, value); err != nil {
 		return err
 	}
-	return store.RecordConfigChange(ctx, tx, ref.OwnerID, actor, "variable.set", map[string]any{"scope": ref.Label, "name": name, "value": value})
+	return store.RecordConfigChange(ctx, tx, actor, "variable.set", map[string]any{"scope": ref.Label, "name": name, "value": value})
 }
 
 func (a *rpcAPI) DeleteVariable(ctx context.Context, req *connect.Request[apiv1.DeleteVariableRequest]) (*connect.Response[apiv1.DeleteVariableResponse], error) {
@@ -209,7 +209,7 @@ func deleteVariableTx(ctx context.Context, tx pgx.Tx, ref *store.ScopeRef, name,
 	if _, err := tx.Exec(ctx, `DELETE FROM variables WHERE scope_kind=$1 AND scope_id=$2 AND name=$3`, ref.Kind, ref.ID, name); err != nil {
 		return err
 	}
-	return store.RecordConfigChange(ctx, tx, ref.OwnerID, actor, "variable.delete", map[string]any{"scope": ref.Label, "name": name})
+	return store.RecordConfigChange(ctx, tx, actor, "variable.delete", map[string]any{"scope": ref.Label, "name": name})
 }
 
 func (a *rpcAPI) ListVariables(ctx context.Context, req *connect.Request[apiv1.ListVariablesRequest]) (*connect.Response[apiv1.ListVariablesResponse], error) {
@@ -306,7 +306,7 @@ func upsertEnvironmentTx(ctx context.Context, tx pgx.Tx, e *apiv1.Environment, a
 			return err
 		}
 	}
-	return store.RecordConfigChange(ctx, tx, ref.OwnerID, actor, "environment.upsert", map[string]any{
+	return store.RecordConfigChange(ctx, tx, actor, "environment.upsert", map[string]any{
 		"scope": ref.Label, "name": e.Name, "ref_policy": policy, "allowed_publish_repos": publish,
 	})
 }
@@ -335,7 +335,7 @@ func (s *Service) DeleteEnvironment(ctx context.Context, sc *apiv1.Scope, actor 
 		if _, err := tx.Exec(ctx, `DELETE FROM environments WHERE id=$1`, ref.ID); err != nil {
 			return err
 		}
-		return store.RecordConfigChange(ctx, tx, ref.OwnerID, actor, "environment.delete", map[string]any{"scope": ref.Label})
+		return store.RecordConfigChange(ctx, tx, actor, "environment.delete", map[string]any{"scope": ref.Label})
 	})
 }
 

@@ -58,15 +58,12 @@ func (i *Ingester) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var head struct {
-		Action       string `json:"action"`
-		Installation struct {
-			ID int64 `json:"id"`
-		} `json:"installation"`
+		Action string `json:"action"`
 	}
-	// head 只用于填写 events 的索引列；结构不符的 JSON 照样保存，由 processEvent 丢弃（不是 JSON 的请求体写不进 jsonb 列，返回 500；GitHub 的 webhook 总是 JSON）
+	// head 只用于填写 events 的 action 索引列；结构不符的 JSON 照样保存，由 processEvent 丢弃（不是 JSON 的请求体写不进 jsonb 列，返回 500；GitHub 的 webhook 总是 JSON）
 	_ = json.Unmarshal(body, &head)
-	_, err = i.db.Exec(r.Context(), `INSERT INTO events (delivery_id, event_type, action, installation_id, payload) VALUES ($1,$2,nullif($3,''),$4,$5)
-		ON CONFLICT (delivery_id) DO NOTHING`, delivery, event, head.Action, head.Installation.ID, body)
+	_, err = i.db.Exec(r.Context(), `INSERT INTO events (delivery_id, event_type, action, payload) VALUES ($1,$2,nullif($3,''),$4)
+		ON CONFLICT (delivery_id) DO NOTHING`, delivery, event, head.Action, body)
 	if err != nil {
 		i.log.Error("保存 webhook", "err", err)
 		http.Error(w, "保存失败", http.StatusInternalServerError)

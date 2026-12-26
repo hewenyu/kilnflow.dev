@@ -93,13 +93,12 @@ func TestHandleWebhook(t *testing.T) {
 				return
 			}
 			var typ, action string
-			var inst int64
-			if err := h.db.QueryRow(h.ctx, `SELECT event_type, action, installation_id FROM events WHERE delivery_id=$1`, tt.saved).
-				Scan(&typ, &action, &inst); err != nil {
+			if err := h.db.QueryRow(h.ctx, `SELECT event_type, action FROM events WHERE delivery_id=$1`, tt.saved).
+				Scan(&typ, &action); err != nil {
 				t.Fatal(err)
 			}
-			if typ != tt.wantType || action != "opened" || inst != 777 {
-				t.Fatalf("事件的索引列 = (%s, %s, %d)，期望 (%s, opened, 777)", typ, action, inst, tt.wantType)
+			if typ != tt.wantType || action != "opened" {
+				t.Fatalf("事件的索引列 = (%s, %s)，期望 (%s, opened)", typ, action, tt.wantType)
 			}
 		})
 	}

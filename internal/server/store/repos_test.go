@@ -157,7 +157,7 @@ func TestUpsertInstallation(t *testing.T) {
 	}
 
 	// 已标记卸载的 installation 重新安装后恢复
-	if err := DeactivateInstallation(ctx, db, 1); err != nil {
+	if err := db.Tx(ctx, func(tx pgx.Tx) error { return DeactivateInstallation(ctx, tx, 1) }); err != nil {
 		t.Fatal(err)
 	}
 	if s := installationState(t, db, 1); s != InstallationDeleted {
@@ -194,7 +194,9 @@ func TestMarkInstallationDeleted(t *testing.T) {
 		insertRepo(t, db, 11, 1, 100, "alice", "b")
 		insertRepo(t, db, 20, 2, 100, "alice", "c") // 其他 installation 的仓库不受影响
 		// payload 中的账号信息不覆盖已有记录
-		if err := MarkInstallationDeleted(t.Context(), db, InstallationMeta{ID: 1, AccountID: 100, AccountLogin: "renamed", Suspended: true}); err != nil {
+		if err := db.Tx(t.Context(), func(tx pgx.Tx) error {
+			return MarkInstallationDeleted(t.Context(), tx, InstallationMeta{ID: 1, AccountID: 100, AccountLogin: "renamed", Suspended: true})
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := *getInstallation(t, db, 1), (installationRow{AccountID: 100, AccountLogin: "alice", Type: "Organization", Deleted: true}); got != want {
@@ -209,7 +211,9 @@ func TestMarkInstallationDeleted(t *testing.T) {
 	t.Run("本地没有记录：记下一条已卸载的记录", func(t *testing.T) {
 		t.Parallel()
 		db := newDB(t)
-		if err := MarkInstallationDeleted(t.Context(), db, InstallationMeta{ID: 5, AccountID: 500, AccountLogin: "carol"}); err != nil {
+		if err := db.Tx(t.Context(), func(tx pgx.Tx) error {
+			return MarkInstallationDeleted(t.Context(), tx, InstallationMeta{ID: 5, AccountID: 500, AccountLogin: "carol"})
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := *getInstallation(t, db, 5), (installationRow{AccountID: 500, AccountLogin: "carol", Type: "User", Deleted: true}); got != want {
@@ -229,7 +233,7 @@ func TestDeactivateInstallation(t *testing.T) {
 	}
 	insertRepo(t, db, 10, 1, 100, "alice", "a")
 	insertRepo(t, db, 20, 2, 100, "alice", "b")
-	if err := DeactivateInstallation(t.Context(), db, 1); err != nil {
+	if err := db.Tx(t.Context(), func(tx pgx.Tx) error { return DeactivateInstallation(t.Context(), tx, 1) }); err != nil {
 		t.Fatal(err)
 	}
 	if s := installationState(t, db, 1); s != InstallationDeleted {
@@ -241,7 +245,7 @@ func TestDeactivateInstallation(t *testing.T) {
 	}
 
 	// 本地没有记录时不新建记录（与 MarkInstallationDeleted 不同）
-	if err := DeactivateInstallation(t.Context(), db, 9); err != nil {
+	if err := db.Tx(t.Context(), func(tx pgx.Tx) error { return DeactivateInstallation(t.Context(), tx, 9) }); err != nil {
 		t.Fatal(err)
 	}
 	if r := getInstallation(t, db, 9); r != nil {

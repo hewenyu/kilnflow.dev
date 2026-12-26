@@ -7,7 +7,7 @@ import { liveSeconds, useLive } from '../app/live'
 import { Callout } from '../components/Callout'
 import { CopyButton } from '../components/CopyButton'
 import { Form, SubmitButton } from '../components/Form'
-import { connLabel, runnerKindLabel, runnerViewSchema, type RunnerView, type TFn } from '../components/RunnerSchema'
+import { connLabel, runnerViewSchema, type RunnerView, type TFn } from '../components/RunnerSchema'
 import { RunnerLabels } from '../components/RunnerStatus'
 import { Ago, secondMs, useNow } from '../components/Time'
 import { Msg, Trans, useLocale, useT, type Tags } from '../i18n/locale'
@@ -253,7 +253,7 @@ function TokenStatus({ data, v, token }: { data: Data; v: Enroll; token: string 
   return (
     <Step n={2} title={t('runnerNew.tokenTitle')} done={v.Status === 'used'}>
       <p className={css.facts}>
-        {runnerKindLabel('ci', t)}
+        {t('runnerKind.ci')}
         {v.Pool && (
           <>
             {' · '}
@@ -301,7 +301,7 @@ function TokenStatus({ data, v, token }: { data: Data; v: Enroll; token: string 
 
 function Existing({ r }: { r: RunnerView }) {
   const t = useT()
-  const params = { kind: runnerKindLabel(r.Kind, t), conn: connLabel(r, t), name: r.Name }
+  const params = { kind: t('runnerKind.ci'), conn: connLabel(r, t), name: r.Name }
   return (
     <Callout tone="warning" title={t('runnerNew.existingTitle', { name: r.Name })} className={css.gapTop}>
       {t(r.Pool ? 'runnerNew.existingFactsPool' : 'runnerNew.existingFacts', { ...params, pool: r.Pool })}

@@ -1,7 +1,6 @@
 package outbox
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -62,12 +61,7 @@ func TestRetry(t *testing.T) {
 	h.exec(`UPDATE outbox SET state='dead', attempts=20, next_attempt_at=now()+interval '1 day' WHERE dedupe_key=$1`, key)
 	id := h.mustRow(key).ID
 
-	var hooked []byte
-	hooks := map[string]RetryHook{testKind: func(_ context.Context, _ pgx.Tx, payload []byte) error { hooked = payload; return nil }}
-	h.tx(func(tx pgx.Tx) error { return Retry(h.ctx, tx, id, hooks) })
-	if len(hooked) == 0 {
-		t.Fatal("重试时应调用这类记录注册的 RetryHook")
-	}
+	h.tx(func(tx pgx.Tx) error { return Retry(h.ctx, tx, id) })
 	if r := h.mustRow(key); r.State != store.OutboxPending || r.Attempts != 0 {
 		t.Fatalf("重试后 = %+v，期望 pending、attempts=0", r)
 	}
@@ -79,7 +73,7 @@ func TestRetry(t *testing.T) {
 		t.Fatalf("Check Run 有 %d 个，期望 1 个", c)
 	}
 
-	err := h.db.Tx(h.ctx, func(tx pgx.Tx) error { return Retry(h.ctx, tx, 987654, hooks) })
+	err := h.db.Tx(h.ctx, func(tx pgx.Tx) error { return Retry(h.ctx, tx, 987654) })
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("重试不存在的记录：%v，期望 ErrNotFound", err)
 	}

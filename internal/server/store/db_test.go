@@ -196,7 +196,7 @@ func TestQueriesReportDatabaseErrors(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-			return RecordConfigChange(ctx, tx, 1, "a", "op", nil)
+			return RecordConfigChange(ctx, tx, "a", "op", nil)
 		},
 		"FindRepo": func() error {
 			_, err := FindRepo(ctx, db, "a/b")
@@ -209,18 +209,28 @@ func TestQueriesReportDatabaseErrors(t *testing.T) {
 			_, err := GetInstallationState(ctx, db, 1)
 			return err
 		},
-		"MarkInstallationDeleted": func() error { return MarkInstallationDeleted(ctx, db, InstallationMeta{ID: 1}) },
-		"DeactivateInstallation":  func() error { return DeactivateInstallation(ctx, db, 1) },
+		"MarkInstallationDeleted": func() error {
+			tx, err := db.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+			return MarkInstallationDeleted(ctx, tx, InstallationMeta{ID: 1})
+		},
+		"DeactivateInstallation": func() error {
+			tx, err := db.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+			return DeactivateInstallation(ctx, tx, 1)
+		},
 		"RepoStates": func() error {
 			_, err := RepoStates(ctx, db, []int64{1})
 			return err
 		},
 		"LoadSyncStatus": func() error {
 			_, err := LoadSyncStatus(ctx, db)
-			return err
-		},
-		"ListRunners": func() error {
-			_, err := ListRunners(ctx, db, RunnerFilter{})
 			return err
 		},
 		"LookupEnvironment": func() error {

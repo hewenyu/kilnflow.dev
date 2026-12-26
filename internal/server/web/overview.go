@@ -74,27 +74,56 @@ func (d *Dashboard) pageOverview(w http.ResponseWriter, r *http.Request, se *ses
 		p.MineURL = runFilter{Actor: p.Me}.url("", 0)
 	}
 	type runList struct {
-		dst *[]runView
-		f   cistore.RunFilter
+		dst   *[]runView
+		f     cistore.RunFilter
+		runs  []*cistore.Run
+		names []string
 	}
 	lists := []runList{
-		{&p.Running, cistore.RunFilter{State: store.RunActive, Limit: overviewActiveLimit}},
-		{&p.Queued, cistore.RunFilter{State: store.RunQueued, Limit: overviewActiveLimit}},
-		{&p.Failures, cistore.RunFilter{State: store.RunFailed, Limit: overviewRecentLimit}},
+		{dst: &p.Running, f: cistore.RunFilter{State: store.RunActive, Limit: overviewActiveLimit}},
+		{dst: &p.Queued, f: cistore.RunFilter{State: store.RunQueued, Limit: overviewActiveLimit}},
+		{dst: &p.Failures, f: cistore.RunFilter{State: store.RunFailed, Limit: overviewRecentLimit}},
 	}
 	if p.Me != "" {
-		lists = append(lists, runList{&p.Mine, cistore.RunFilter{Actor: p.Me, Limit: overviewRecentLimit}})
+		lists = append(lists, runList{dst: &p.Mine, f: cistore.RunFilter{Actor: p.Me, Limit: overviewRecentLimit}})
 	}
-	for _, l := range lists {
-		runs, names, err := cistore.QueryRuns(ctx, d.db, &l.f)
+	var uniqueRuns []*cistore.Run
+	var uniqueNames []string
+	seen := map[int64]bool{}
+	for idx := range lists {
+		runs, names, err := cistore.QueryRuns(ctx, d.db, &lists[idx].f)
 		if err != nil {
 			d.serverError(w, r, err)
 			return
 		}
-		if *l.dst, err = d.runViews(ctx, runs, names); err != nil {
+		lists[idx].runs = runs
+		lists[idx].names = names
+		for i, run := range runs {
+			if seen[run.ID] {
+				continue
+			}
+			seen[run.ID] = true
+			uniqueRuns = append(uniqueRuns, run)
+			uniqueNames = append(uniqueNames, names[i])
+		}
+	}
+	byID := map[int64]runView{}
+	if len(uniqueRuns) > 0 {
+		views, err := d.runViews(ctx, uniqueRuns, uniqueNames)
+		if err != nil {
 			d.serverError(w, r, err)
 			return
 		}
+		for _, v := range views {
+			byID[v.ID] = v
+		}
+	}
+	for _, l := range lists {
+		out := make([]runView, len(l.runs))
+		for i, run := range l.runs {
+			out[i] = byID[run.ID]
+		}
+		*l.dst = out
 	}
 	counts, err := cistore.RunCounts(ctx, d.db, time.Now().Add(-overviewWindow))
 	if err != nil {

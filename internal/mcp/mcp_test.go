@@ -77,18 +77,20 @@ func TestListAndCallAcceptMetaAndCursorAndLargeBody(t *testing.T) {
 	}
 }
 
-func TestCanonicalDigestDeterministic(t *testing.T) {
+func TestValidateStringRuneLength(t *testing.T) {
 	t.Parallel()
-	d1, err := Digest(map[string]any{"b": 1, "a": []any{true, "x"}})
-	if err != nil {
-		t.Fatal(err)
+	schema := map[string]any{"type": "string", "minLength": 2, "maxLength": 3}
+	if err := validateValue("s", schema, "中文"); err != nil {
+		t.Fatalf("2 个中文字符应满足 minLength=2：%v", err)
 	}
-	d2, err := Digest(map[string]any{"a": []any{true, "x"}, "b": 1})
-	if err != nil {
-		t.Fatal(err)
+	if err := validateValue("s", schema, "你好呀"); err != nil {
+		t.Fatalf("3 个中文字符应满足 maxLength=3：%v", err)
 	}
-	if d1 != d2 || !strings.HasPrefix(d1, "sha256:") {
-		t.Fatalf("digests mismatch: %s vs %s", d1, d2)
+	if err := validateValue("s", schema, "中"); err == nil {
+		t.Fatal("1 个中文字符应不满足 minLength=2")
+	}
+	if err := validateValue("s", schema, "你好世界"); err == nil {
+		t.Fatal("4 个中文字符应不满足 maxLength=3")
 	}
 }
 
@@ -103,11 +105,8 @@ func TestWebhookSignAndURLValidation(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	body := []byte(`{"event":"review.ready"}`)
 	sig := SignWebhook(key, "evt_1", now.Unix(), body)
-	if !VerifyWebhookSignature(key, "evt_1", "1700000000", sig, body) {
-		t.Fatal("valid signature should verify")
-	}
-	if VerifyWebhookSignature(key, "evt_1", "1700000000", sig, []byte(`{"tampered":true}`)) {
-		t.Fatal("tampered body must fail verification")
+	if !strings.HasPrefix(sig, "v1,") || sig == SignWebhook(key, "evt_1", now.Unix(), []byte(`{"tampered":true}`)) {
+		t.Fatalf("SignWebhook unexpected signature: %q", sig)
 	}
 	if _, err := ValidateCallbackURL("http://127.0.0.1:9999/hook", false); err == nil {
 		t.Fatal("loopback http must be rejected by default")

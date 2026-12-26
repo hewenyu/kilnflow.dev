@@ -36,24 +36,16 @@ func List(ctx context.Context, q store.Querier, states []string, limit int) ([]*
 	return pgx.CollectRows(rows, pgx.RowToAddrOfStructByPos[Item])
 }
 
-// RetryHook 在手动重试一条记录时与重新排队在同一事务中调用（例如把发布失败的 PR review 恢复为 pending）。
-type RetryHook func(ctx context.Context, tx pgx.Tx, payload []byte) error
-
-// Retry 把 outbox 记录重新排队（清零重试次数，立即投递），并调用这类记录注册的 RetryHook。记录不存在时返回 ErrNotFound。
+// Retry 把 outbox 记录重新排队（清零重试次数，立即投递）。记录不存在时返回 ErrNotFound。
 // 在调用方的事务中执行；投递 worker 由调用方在提交后唤醒。
-func Retry(ctx context.Context, tx pgx.Tx, id int64, hooks map[string]RetryHook) error {
-	var kind string
-	var payload []byte
-	err := tx.QueryRow(ctx, `UPDATE outbox SET state=$2, attempts=0, next_attempt_at=now(), updated_at=now() WHERE id=$1 RETURNING kind, payload`,
-		id, store.OutboxPending).Scan(&kind, &payload)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
+func Retry(ctx context.Context, tx pgx.Tx, id int64) error {
+	tag, err := tx.Exec(ctx, `UPDATE outbox SET state=$2, attempts=0, next_attempt_at=now(), updated_at=now() WHERE id=$1`,
+		id, store.OutboxPending)
 	if err != nil {
 		return err
 	}
-	if h := hooks[kind]; h != nil {
-		return h(ctx, tx, payload)
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

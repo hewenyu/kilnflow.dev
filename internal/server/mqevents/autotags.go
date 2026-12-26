@@ -30,7 +30,6 @@ type AutoTagRecord struct {
 	// MergedBy 是规划发布时的发送者（GitHub login）；SenderIsBot 表示真实发起者是机器人（或者未知）。
 	MergedBy    string
 	SenderIsBot bool
-	HeadRef     string // PR 的来源分支（未知时为空）
 	BaseRef     string // PR 的目标分支（未知时为空）
 	// DefaultBranchAtMerge 是合并那一刻仓库的默认分支（省略 tag.branch 时它是发版分支）：默认分支改过名后，迟到的 webhook
 	// 仍按合并当时的默认分支裁决。未知时为空（按仓库现在的默认分支）。
@@ -61,15 +60,15 @@ func RecordAutoTag(ctx context.Context, q recordQuerier, r AutoTagRecord) (bool,
 		labels = []string{}
 	}
 	// 旧记录因为不是发版分支跳过、这次从另一个分支合入：重新激活（ON CONFLICT DO UPDATE 会锁住父行）
-	tag, err := q.Exec(ctx, `INSERT INTO auto_tags (repo_id, sha, pr_number, labels, merged_by, sender_is_bot, head_ref, base_ref,
-		default_branch_at_merge, source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+	tag, err := q.Exec(ctx, `INSERT INTO auto_tags (repo_id, sha, pr_number, labels, merged_by, sender_is_bot, base_ref,
+		default_branch_at_merge, source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
 		ON CONFLICT (repo_id, sha) DO UPDATE SET
 			pr_number=EXCLUDED.pr_number, labels=EXCLUDED.labels, merged_by=EXCLUDED.merged_by,
-			sender_is_bot=EXCLUDED.sender_is_bot, head_ref=EXCLUDED.head_ref, base_ref=EXCLUDED.base_ref,
+			sender_is_bot=EXCLUDED.sender_is_bot, base_ref=EXCLUDED.base_ref,
 			default_branch_at_merge=EXCLUDED.default_branch_at_merge, source=EXCLUDED.source,
 			state='pending', tag='', reason='', reason_code='', reason_params='{}', skip_code='', tries=0, updated_at=now()
-		WHERE auto_tags.state='skipped' AND auto_tags.skip_code=$11 AND auto_tags.base_ref <> EXCLUDED.base_ref`,
-		r.RepoID, r.SHA, r.PR, labels, r.MergedBy, r.SenderIsBot, r.HeadRef, r.BaseRef, r.DefaultBranchAtMerge, r.Source,
+		WHERE auto_tags.state='skipped' AND auto_tags.skip_code=$10 AND auto_tags.base_ref <> EXCLUDED.base_ref`,
+		r.RepoID, r.SHA, r.PR, labels, r.MergedBy, r.SenderIsBot, r.BaseRef, r.DefaultBranchAtMerge, r.Source,
 		SkipCodeBranchNotRelease)
 	if err != nil {
 		return false, err
@@ -89,19 +88,19 @@ func RecordAutoTag(ctx context.Context, q recordQuerier, r AutoTagRecord) (bool,
 	case state == "skipped" && skipCode == SkipCodeBranchNotRelease && baseRef != r.BaseRef:
 		// 上面的 ON CONFLICT DO UPDATE 因为并发（执行者在同一个窗口里把它置为 branch_not_release 跳过）没有命中：在锁下
 		// 重新激活，绝不丢掉发版分支上的合并。
-		if _, err := q.Exec(ctx, `UPDATE auto_tags SET pr_number=$2, labels=$3, merged_by=$4, sender_is_bot=$5, head_ref=$6,
-			base_ref=$7, default_branch_at_merge=$8, source=$9, state='pending', tag='', reason='',
+		if _, err := q.Exec(ctx, `UPDATE auto_tags SET pr_number=$2, labels=$3, merged_by=$4, sender_is_bot=$5,
+			base_ref=$6, default_branch_at_merge=$7, source=$8, state='pending', tag='', reason='',
 			reason_code='', reason_params='{}', skip_code='', tries=0, updated_at=now() WHERE id=$1`,
-			id, r.PR, labels, r.MergedBy, r.SenderIsBot, r.HeadRef, r.BaseRef, r.DefaultBranchAtMerge, r.Source); err != nil {
+			id, r.PR, labels, r.MergedBy, r.SenderIsBot, r.BaseRef, r.DefaultBranchAtMerge, r.Source); err != nil {
 			return false, err
 		}
 		return true, nil
 	case state == "pending" && baseRef != r.BaseRef:
 		// 记录还在 pending 而这次来自另一个分支：先留作候选，由执行者裁决
 		cand, err := q.Exec(ctx, `INSERT INTO auto_tag_candidates (repo_id, sha, pr_number, labels, merged_by, sender_is_bot,
-			head_ref, base_ref, default_branch_at_merge, source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+			base_ref, default_branch_at_merge, source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
 			ON CONFLICT (repo_id, sha, base_ref) DO NOTHING`,
-			r.RepoID, r.SHA, r.PR, labels, r.MergedBy, r.SenderIsBot, r.HeadRef, r.BaseRef, r.DefaultBranchAtMerge, r.Source)
+			r.RepoID, r.SHA, r.PR, labels, r.MergedBy, r.SenderIsBot, r.BaseRef, r.DefaultBranchAtMerge, r.Source)
 		if err != nil {
 			return false, err
 		}

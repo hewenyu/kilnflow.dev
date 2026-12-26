@@ -187,10 +187,6 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 	pr := p.PullRequest
 	ref := workflow.PullRef(pr.Number)
 	autoTag := ""
-	headRef := pr.Head.Ref
-	if gh.IsFork(pr.Head, pr.Base) {
-		headRef = ""
-	}
 	if action == actionClosed && pr.Merged {
 		// 合并是不会撤销的事实：在判断事件是否过时之前记录
 		var err error
@@ -200,7 +196,7 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 		if defaultBranch == "" {
 			defaultBranch = repo.DefaultBranch
 		}
-		if autoTag, err = i.recordMerged(ctx, repo, defaultBranch, pr.Number, headRef, pr.Base.Ref, pr.MergeCommitSHA, pr.MergedBy, &pr.User,
+		if autoTag, err = i.recordMerged(ctx, repo, defaultBranch, pr.Number, pr.Base.Ref, pr.MergeCommitSHA, pr.MergedBy, &pr.User,
 			pr.Labels, gh.IsFork(pr.Head, pr.Base), isSelf); err != nil {
 			return "", err
 		}
@@ -271,7 +267,7 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 // 交给这里按合并那一刻的 label 记录，人合并不会丢。
 //
 // defaultBranch 是合并那一刻的默认分支（事件中的 repository.default_branch）。
-func (i *Ingester) recordMerged(ctx context.Context, repo *store.Repo, defaultBranch string, pr int, headRef, base, sha string,
+func (i *Ingester) recordMerged(ctx context.Context, repo *store.Repo, defaultBranch string, pr int, base, sha string,
 	by, author *gh.Account, labels []gh.Label, fork, isSelf bool,
 ) (string, error) {
 	if i.autoTag == nil || sha == "" || fork {
@@ -293,7 +289,7 @@ func (i *Ingester) recordMerged(ctx context.Context, repo *store.Repo, defaultBr
 	}
 	added, err := i.autoTag.Record(ctx, mqevents.AutoTagRecord{
 		RepoID: repo.ID, SHA: sha, PR: pr, Labels: names, MergedBy: sender, SenderIsBot: senderIsBot,
-		HeadRef: headRef, BaseRef: base, DefaultBranchAtMerge: defaultBranch, Source: mqevents.AutoTagFromWebhook,
+		BaseRef: base, DefaultBranchAtMerge: defaultBranch, Source: mqevents.AutoTagFromWebhook,
 	})
 	if err != nil {
 		return "", fmt.Errorf("记录合并的 commit：%w", err)

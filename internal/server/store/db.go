@@ -128,7 +128,7 @@ func MustJSON(v any) []byte {
 // advisoryUnlockTimeout 是释放会话级 advisory lock 的时限：解锁也要有期限，不能因为连接卡死而永远不返回。
 const advisoryUnlockTimeout = 5 * time.Second
 
-// TryAdvisoryLock 在 conn 上尝试获取会话级 advisory lock（key），与 WithAdvisoryLock 是同一把键（hashtextextended）。
+// TryAdvisoryLock 在 conn 上尝试获取会话级 advisory lock（key，哈希方式为 hashtextextended）。
 // 拿到时返回释放函数 ok 为真；没拿到时释放函数为 nil。释放函数有期限（advisoryUnlockTimeout），释放失败时关闭连接
 // （可能仍持有会话锁的连接不能回到连接池）并返回错误。调用方必须在拿到锁之后调用释放函数。
 func TryAdvisoryLock(ctx context.Context, conn *pgxpool.Conn, key string) (unlock func(context.Context) error, ok bool, err error) {
@@ -147,26 +147,4 @@ func TryAdvisoryLock(ctx context.Context, conn *pgxpool.Conn, key string) (unloc
 		}
 		return nil
 	}, true, nil
-}
-
-// WithAdvisoryLock 在一条专用连接上持有会话级 advisory lock（key）执行 fn，结束后释放。fn 必须用传入的 conn 执行锁内事务
-// （store.TxOn(ctx, conn, ...)），不要在持锁时再向同一连接池借连接——否则连接池较小时会与等待同一把锁的请求互相等待。
-func (db *DB) WithAdvisoryLock(ctx context.Context, key string, fn func(context.Context, *pgxpool.Conn) error) error {
-	conn, err := db.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended($1, 0))`, key); err != nil {
-		return err
-	}
-	defer func() {
-		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), advisoryUnlockTimeout)
-		defer cancel()
-		if _, err := conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, key); err != nil {
-			// 解锁结果不明：这条连接可能仍持有会话锁，绝不能放回池中给别人复用。关闭底层连接，pgxpool 会丢弃它。
-			_ = conn.Conn().Close(unlockCtx)
-		}
-	}()
-	return fn(ctx, conn)
 }

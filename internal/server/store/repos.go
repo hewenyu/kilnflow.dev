@@ -53,27 +53,6 @@ func GetRepo(ctx context.Context, q Querier, id int64) (*Repo, error) {
 	return r, nil
 }
 
-// ReposByIDs 按 ID 批量读取仓库，返回 id → 仓库（不存在的 ID 不在结果中）。供一次处理多个仓库时避免逐个查询。
-func ReposByIDs(ctx context.Context, q Querier, ids []int64) (map[int64]*Repo, error) {
-	out := make(map[int64]*Repo, len(ids))
-	if len(ids) == 0 {
-		return out, nil
-	}
-	rows, err := q.Query(ctx, `SELECT `+repoCols+` FROM repos WHERE id = ANY($1)`, ids)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		r, err := scanRepo(rows)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out[r.ID] = r
-	}
-	return out, rows.Err()
-}
-
 // ErrRepoNotFound 表示仓库没有同步到 Kiln（或已停用）。
 var ErrRepoNotFound = errors.New("仓库不在 Kiln 中")
 
@@ -95,11 +74,6 @@ func (e *RepoNameError) Error() string { return "仓库应写成 owner/name：" 
 // 名称不是 owner/name 时返回 *RepoNameError。
 func FindRepo(ctx context.Context, q Querier, fullName string) (*Repo, error) {
 	return findRepo(ctx, q, fullName, true)
-}
-
-// FindRepoAny 按全名查找仓库，包括已停用的仓库。只读查看历史配置时使用；配置写入仍用 FindRepo。
-func FindRepoAny(ctx context.Context, q Querier, fullName string) (*Repo, error) {
-	return findRepo(ctx, q, fullName, false)
 }
 
 func findRepo(ctx context.Context, q Querier, fullName string, activeOnly bool) (*Repo, error) {
@@ -170,25 +144,24 @@ func GetInstallationState(ctx context.Context, q Querier, id int64) (Installatio
 	return InstallationActive, nil
 }
 
-// MarkInstallationDeleted 标记 installation 已卸载并停用它的仓库。本地还没有记录时也记下一条已卸载的记录，
+// MarkInstallationDeleted 在事务中标记 installation 已卸载并停用它的仓库。本地还没有记录时也记下一条已卸载的记录，
 // 之后晚到的旧事件据此知道它已经卸载。
-func MarkInstallationDeleted(ctx context.Context, q Execer, m InstallationMeta) error {
-	_, err := q.Exec(ctx, `INSERT INTO installations (id, account_id, account_login, account_type, suspended, deleted)
+func MarkInstallationDeleted(ctx context.Context, tx pgx.Tx, m InstallationMeta) error {
+	_, err := tx.Exec(ctx, `INSERT INTO installations (id, account_id, account_login, account_type, suspended, deleted)
 		VALUES ($1,$2,$3,coalesce(nullif($4,''),'User'),$5,true) ON CONFLICT (id) DO UPDATE SET deleted=true, updated_at=now()`,
 		m.ID, m.AccountID, m.AccountLogin, m.AccountType, m.Suspended)
 	if err != nil {
 		return err
 	}
-	return deactivateRepos(ctx, q, m.ID)
+	return deactivateRepos(ctx, tx, m.ID)
 }
 
-// DeactivateInstallation 标记本地已有的 installation 已卸载并停用它的仓库。两条写入应在同一事务中执行，
-// 否则 installation 已标记卸载而仓库仍然启用时，之后的刷新不会再处理它。
-func DeactivateInstallation(ctx context.Context, q Execer, id int64) error {
-	if _, err := q.Exec(ctx, `UPDATE installations SET deleted=true, updated_at=now() WHERE id=$1`, id); err != nil {
+// DeactivateInstallation 在事务中标记本地已有的 installation 已卸载并停用它的仓库。
+func DeactivateInstallation(ctx context.Context, tx pgx.Tx, id int64) error {
+	if _, err := tx.Exec(ctx, `UPDATE installations SET deleted=true, updated_at=now() WHERE id=$1`, id); err != nil {
 		return err
 	}
-	return deactivateRepos(ctx, q, id)
+	return deactivateRepos(ctx, tx, id)
 }
 
 // deactivateRepos 停用 installation 下的全部仓库。

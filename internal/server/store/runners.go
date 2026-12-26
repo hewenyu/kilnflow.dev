@@ -1,10 +1,7 @@
 package store
 
 import (
-	"context"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // Runner 的查询（共用的身份部分）。CI Runner 的平台、容量等在 ci_runners（cistore.ListCIRunners）。在线、暂停接单等显示状态由 admin 推出。
@@ -48,16 +45,3 @@ const RunnerWhere = `($1::bigint=0 OR r.id=$1) AND ($2::text='' OR r.name=$2) AN
 
 // Args 返回 RunnerWhere 的参数。
 func (f RunnerFilter) Args() []any { return []any{f.ID, f.Name, f.Kind} }
-
-// ListRunners 返回满足条件的 Runner，按名称排序。
-func ListRunners(ctx context.Context, q Querier, f RunnerFilter) ([]*Runner, error) {
-	rows, err := q.Query(ctx, `SELECT `+RunnerCols+` FROM runners r WHERE `+RunnerWhere+` ORDER BY r.name`, f.Args()...)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Runner, error) {
-		var r Runner
-		err := row.Scan(r.ScanDest()...)
-		return &r, err
-	})
-}

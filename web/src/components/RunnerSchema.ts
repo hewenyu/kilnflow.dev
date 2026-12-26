@@ -153,10 +153,6 @@ export function connLabel(r: Pick<RunnerConn, 'Revoked' | 'Online'>, t: TFn): st
   return t(r.Online ? 'runnerConn.online' : 'runnerConn.offline')
 }
 
-export function runnerKindLabel(_kind: string, t: TFn): string {
-  return t('runnerKind.ci')
-}
-
 export function runnerIdle(r: RunnerConn, t: TFn): string {
   if (r.Revoked) return t('runnerIdle.revoked')
   if (!r.Online) return t(r.Drain ? 'runnerIdle.offlinePaused' : 'runnerIdle.offline')

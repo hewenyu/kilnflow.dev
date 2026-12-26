@@ -29,11 +29,6 @@ func RunnerRevoked() *connect.Error {
 	return connect.NewError(connect.CodePermissionDenied, errors.New(ReasonRunnerRevoked))
 }
 
-// AlreadyExists 返回 attempt 已经提交过内容不同的结果的错误。
-func AlreadyExists() *connect.Error {
-	return connect.NewError(connect.CodeAlreadyExists, errors.New(ReasonAlreadyExists))
-}
-
 // IsStaleEpoch 判断 err 是否是 Server 返回的 epoch 过期错误。
 func IsStaleEpoch(err error) bool {
 	return is(err, connect.CodeFailedPrecondition, ReasonStaleEpoch)
