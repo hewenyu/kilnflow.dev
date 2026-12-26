@@ -17,14 +17,14 @@ func TestMain(m *testing.M) {
 // Init 建出真实的仓库：分支、文件内容、返回的 SHA 与 git 自己读到的一致，工作区是干净的。
 func TestInit(t *testing.T) {
 	dir := t.TempDir()
-	sha := Init(t, dir, "main", map[string]string{"README.md": "demo\n", ".kiln/agent/config.yml": "version: 1\n"})
+	sha := Init(t, dir, "main", map[string]string{"README.md": "demo\n", ".kiln/merge.yml": "method: squash\n"})
 	if got := revParse(t, dir, "HEAD"); got != sha {
 		t.Errorf("Init 返回的 SHA = %s，git rev-parse HEAD = %s", got, sha)
 	}
 	if got := revParse(t, dir, "--abbrev-ref", "HEAD"); got != "main" {
 		t.Errorf("当前分支 = %s，应为 main", got)
 	}
-	for name, want := range map[string]string{"README.md": "demo\n", ".kiln/agent/config.yml": "version: 1\n"} {
+	for name, want := range map[string]string{"README.md": "demo\n", ".kiln/merge.yml": "method: squash\n"} {
 		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
 		if err != nil || string(b) != want {
 			t.Errorf("%s = %q %v，应为 %q", name, b, err, want)

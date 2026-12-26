@@ -5,7 +5,6 @@ import {
   HomeIcon,
   PlayIcon,
   ServerIcon,
-  ShieldCheckIcon,
   SignOutIcon,
   XIcon,
 } from "@primer/octicons-react";
@@ -56,13 +55,6 @@ const tabs: readonly {
 }[] = [
   { nav: "overview", href: "/", label: "nav.overview", icon: HomeIcon, admin: false },
   { nav: "runs", href: "/runs", label: "nav.runs", icon: PlayIcon, admin: false },
-  {
-    nav: "ai_reviews",
-    href: "/ai/reviews",
-    label: "nav.aiReviews",
-    icon: ShieldCheckIcon,
-    admin: false,
-  },
   {
     nav: "merge_queue",
     href: "/merge-queue",

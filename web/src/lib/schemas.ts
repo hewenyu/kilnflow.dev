@@ -140,7 +140,7 @@ export const mergeQueueEntrySchema = z.object({
     .string()
     .optional()
     .transform((v) => v ?? ''),
-  /** conflict_dev | conflict_author | "" */
+  /** conflict_author | "" */
   Removal: z.string(),
   MergeSHA: z.string(),
   IssuesFailed: z

@@ -47,7 +47,7 @@ type mergeQueueEntry struct {
 	Status, Reason uiText
 	// StatusTone 是状态的语义级别（toneBad：失败；toneWarn：需要人确认；其余为空）：页面按它决定样式，不看译文。
 	StatusTone string
-	// Removal 是自动出队的类别（mergequeue.RemovalConflictDev、RemovalConflictAuthor；其他为空）。
+	// Removal 是自动出队的类别（mergequeue.RemovalConflictAuthor；其他为空）。
 	Removal      string
 	MergeSHA     string
 	IssuesFailed bool

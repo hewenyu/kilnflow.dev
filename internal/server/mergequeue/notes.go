@@ -22,7 +22,7 @@ type Note struct {
 
 // NoteParams 是状态和原因的原始参数（JSONB）：只有原因码用到的字段有值。
 type NoteParams struct {
-	// Branch 是 PR 的目标分支；From 是 AI 开发工作项开始时的目标分支（PR 改投之前）。
+	// Branch 是 PR 的目标分支；From 为历史兼容字段（原目标分支）。
 	Branch string `json:"branch,omitempty"`
 	From   string `json:"from,omitempty"`
 	// Allowed 是配置允许合并的目标分支。
@@ -42,7 +42,7 @@ type NoteParams struct {
 	Runs   []RunRef `json:"runs,omitempty"`
 	// SHA 是冲突时目标分支的 head。
 	SHA string `json:"sha,omitempty"`
-	// WorkItem 是负责 PR 的 AI 开发工作项；State 是工作项的状态，或者 PR 的可合并状态（mergeable_state）。
+	// WorkItem 为历史兼容字段；State 是 PR 的可合并状态（mergeable_state）。
 	WorkItem int64  `json:"work_item,omitempty"`
 	State    string `json:"state,omitempty"`
 	// Closed、Unknown 是已关闭的和关闭结果不明的关联 issue。
@@ -82,8 +82,6 @@ const (
 	StatusMergeability = "mergeability_pending"
 	// StatusBaseReadFailed：读取目标分支失败（Detail），稍后重试。
 	StatusBaseReadFailed = "base_read_failed"
-	// StatusConflictRecording：与目标分支（Branch、SHA）冲突，等待 AI 开发记下 PR 归属（WorkItem）。
-	StatusConflictRecording = "conflict_recording"
 	// StatusClosingIssues：队列合并之后正在关闭关联的 issue。
 	StatusClosingIssues = "closing_issues"
 	// StatusIssuesDone：关联的 issue 处理完了：已关闭的（Closed）和结果不明、需要人工确认的（Unknown）。
@@ -121,13 +119,8 @@ const (
 	// ReasonUpdateRejected、ReasonMergeRejected：平台拒绝更新 PR 分支、拒绝合并（Detail）。
 	ReasonUpdateRejected = "update_rejected"
 	ReasonMergeRejected  = "merge_rejected"
-	// 与目标分支（Branch、SHA）冲突：等待提交者解决；已交给 AI 开发返修（WorkItem）；PR 改投了别的目标分支（From → Branch）；
-	// 负责的工作项已经结束（State）；记下交回之后工作项已经结束或者目标分支不同（ReasonConflictDevUnavailable）。
-	ReasonConflictAuthor         = "conflict_author"
-	ReasonConflictDev            = "conflict_dev"
-	ReasonConflictRetargeted     = "conflict_retargeted"
-	ReasonConflictEnded          = "conflict_ended"
-	ReasonConflictDevUnavailable = "conflict_dev_unavailable"
+	// ReasonConflictAuthor：与目标分支（Branch、SHA）冲突，等待提交者解决。
+	ReasonConflictAuthor = "conflict_author"
 	// ReasonRepoInactive：仓库已停用。
 	ReasonRepoInactive = "repo_inactive"
 	// ReasonMergedOutside：PR 在合并队列之外被合并（finishMerged 的 reason 非空表示不是队列合并的）。
@@ -138,7 +131,7 @@ const (
 func StatusCodes() []string {
 	return []string{
 		StatusWaitPlan, StatusConfigError, StatusUpdating, StatusWaitRuns, StatusPosition, StatusPositionBranch, StatusRemoving,
-		StatusMerging, StatusUpdateRetry, StatusConflictReadFailed, StatusMergeability, StatusBaseReadFailed, StatusConflictRecording,
+		StatusMerging, StatusUpdateRetry, StatusConflictReadFailed, StatusMergeability, StatusBaseReadFailed,
 		StatusClosingIssues, StatusIssuesDone, StatusIssuesRetry, StatusIssuesGaveUp, StatusIssuesInactive,
 	}
 }
@@ -148,8 +141,7 @@ func ReasonCodes() []string {
 	return []string{
 		ReasonPRClosed, ReasonLabelRemoved, ReasonFork, ReasonDraft, ReasonNewCommit, ReasonUpdateStalled, ReasonUpdateUnconfirmed,
 		ReasonUpdateTimeout, ReasonChecksFailed, ReasonNoChecks, ReasonMissingRequired, ReasonRequiredFailed, ReasonBranchNotAllowed,
-		ReasonUpdateRejected, ReasonMergeRejected, ReasonConflictAuthor, ReasonConflictDev, ReasonConflictRetargeted, ReasonConflictEnded,
-		ReasonConflictDevUnavailable, ReasonRepoInactive, ReasonMergedOutside,
+		ReasonUpdateRejected, ReasonMergeRejected, ReasonConflictAuthor, ReasonRepoInactive, ReasonMergedOutside,
 	}
 }
 
@@ -161,9 +153,6 @@ func note(code string, p NoteParams) Note {
 
 // permissionHint 是平台拒绝读取或关闭 issue 时附在原因后面的说明。
 const permissionHint = "（GitHub App 需要 Issues 的读写权限，见 DEPLOY.md #3）"
-
-// devUnavailableSuffix 是冲突交回 AI 开发时工作项已经结束或目标分支不同、改为等待人处理时附在原因后面的说明。
-const devUnavailableSuffix = "；负责它的 AI 开发工作项已经结束或者目标分支不同，不自动返修，需要人处理"
 
 // Text 返回中文说明（写进 status / reason，CLI、日志和评论用）。没有原因码时为空。
 func (n Note) Text() string {
@@ -200,8 +189,6 @@ func statusText(code string, p NoteParams) (string, bool) {
 		return fmt.Sprintf("平台报告冲突，但 PR 的可合并状态是 %s（可能还在计算）：等待 GitHub 确认后重新更新 PR 分支", p.State), true
 	case StatusBaseReadFailed:
 		return "读取目标分支失败，稍后重试：" + p.Detail, true
-	case StatusConflictRecording:
-		return fmt.Sprintf("%s：等待 AI 开发记下 PR 归属（工作项 #%d）", conflictWhat(p), p.WorkItem), true
 	case StatusClosingIssues:
 		return "正在关闭关联的 issue", true
 	case StatusIssuesDone:
@@ -260,15 +247,6 @@ func reasonText(code string, p NoteParams) string {
 		return "合并被拒绝：" + p.Detail
 	case ReasonConflictAuthor:
 		return conflictWhat(p) + "，请提交者把目标分支合并进来（或 rebase）解决冲突"
-	case ReasonConflictDev:
-		return fmt.Sprintf("%s，已交给 AI 开发返修（工作项 #%d）", conflictWhat(p), p.WorkItem)
-	case ReasonConflictRetargeted:
-		return fmt.Sprintf("%s；PR 的目标分支已从 AI 开发工作项 #%d 的目标分支 %s 改为 %s，不自动返修，需要人处理",
-			conflictWhat(p), p.WorkItem, p.From, p.Branch)
-	case ReasonConflictEnded:
-		return fmt.Sprintf("%s；负责它的 AI 开发工作项 #%d 已经结束（%s），不自动返修，需要人处理", conflictWhat(p), p.WorkItem, p.State)
-	case ReasonConflictDevUnavailable:
-		return reasonText(ReasonConflictDev, p) + devUnavailableSuffix
 	case ReasonRepoInactive:
 		return "仓库已停用（GitHub App 不再能访问这个仓库），移出队列"
 	case ReasonMergedOutside:

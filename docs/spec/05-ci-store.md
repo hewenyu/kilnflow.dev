@@ -31,7 +31,7 @@
 
 | 类别  | 保留规则 |
 |-----|------|
-| 业务结果（run/job/attempt 状态、发布记录、AI 审计结果与报告、合并队列、自动打 tag、审计日志） | **永久** |
+| 业务结果（run/job/attempt 状态、发布记录、合并队列、自动打 tag、审计日志） | **永久** |
 | Server 过程数据（日志、job 产物、未命中 `action_cache`、已处理 `events`/已完成 `outbox`/注册令牌；死信 `outbox` 保留至少 7 天） | **12 小时**（`KILN_RETENTION`，最低 `1h`） |
 | Runner 本地过程缓存（`cas/`、`git/`、`toolcache/`、`buildkit/`、失败现场、拉取镜像、runtime 安装残留） | **12 小时**（镜像不论是否在用，拉取满 12h 即删） |
 | Runner 装好的 runtime（`rt/<digest>/`） | **30 天未用**，或超过容量上限（默认 `5Gi`）按最久未用淘汰，排在缓存之后 |
@@ -42,7 +42,7 @@
 * **Server GC（每小时）**：
 
 
-  1. 在 run 行锁下删除超期 run 日志并记 `runs.purged_at`（与重跑互斥）；调用 AI 域 `Purger` 清理超期 AI 过程数据；
+  1. 在 run 行锁下删除超期 run 日志并记 `runs.purged_at`（与重跑互斥）；
   2. 删除过期 `action_cache`、events、outbox、注册令牌及残留 `publish/`；
   3. 只读快照内从未清理 job manifest 与有效缓存条目出发做可达性标记（读 manifest 出错则本轮不清除）；
   4. 行锁复查不可达且 `last_ref_at` 过期对象并删除，写审计 `retention.collect`。

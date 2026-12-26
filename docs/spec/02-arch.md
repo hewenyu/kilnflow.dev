@@ -1,14 +1,14 @@
 # 02 [K-ARCH-01] 系统架构、领域边界、数据归属与安全模型
 
-* **关联红线**：Git `AGENTS.md` C1–C2、C8–C11、C13、C20
+* **关联红线**：Git `AGENTS.md` C1–C2、C8–C11、C13
 * **依赖规格**：[docs/PLAN.md](../PLAN.md)、[decisions.md](../decisions.md)
-* **旧章节映射**：`PLAN §2`、`§3`、`§5`、`§16`、`§19.1`、`§30.1–§30.3`、`§25` 相关实现对齐
+* **旧章节映射**：`PLAN §2`、`§3`、`§5`、`§16`、`§19.1`、`§25` 相关实现对齐
 
 > **导读与核心不变量**： Kiln 是自托管单实例控制面（Go `kiln-server` + Postgres）加无状态出站 CI 执行器（Go `kiln-runner`）。
 >
 > 1. **唯一真相源**：所有业务状态在 Postgres；GitHub Check Run 只是投影。
 > 2. **业务级外部写操作由 Server 独占**：Check Run、合并/tag 与多目标发布全部由 Server 经 outbox / publisher / 仓库执行者完成，无幂等键的最多尝试一次（C19）；唯一的窄例外是 CI 中显式声明 `effects: true` 的 job。
-> 3. **CI 与 AI 领域严格隔离（C20）**：零跨领域直接/传递包依赖，表归属由 `internal/archtest` 强制校验。
+> 3. **三领域与组装边界**：共用、CI、合并三领域零跨领域非法包依赖，表归属由 `internal/archtest` 强制校验。
 > 4. **四道安全闸门（C2）**：私有 App → `KILN_ALLOWED_ACCOUNTS` 白名单（非白名单自动卸载）→ fork PR 直接丢弃 → Bot 不下发 secret。
 
 
@@ -25,7 +25,6 @@
  │ kiln-server (Go，公网 VPS，单实例)                               │
  │  组装层: ingest / admin / web (内嵌 React+Primer Dashboard)      │
  │  CI 域:  planner -> engine <-> scheduler <-> runnerapi / publish │
- │  AI 域:  ai -> driver/codexmcp                                   │
  │  合并域: mergequeue / autotag / mqevents                         │
  │  共用:   store / outbox / auth / gitcred / logstore              │
  │  存储:   Postgres（唯一状态） + 本地 KILN_DATA_DIR（CAS、日志）   │
@@ -63,26 +62,26 @@
 
 ---
 
-## 3. 四领域拆分与依赖规则（C20，`internal/archtest` 强制校验）
+## 3. 三领域拆分与依赖规则（`internal/archtest` 强制校验）
+
+当前 Postgres 共 **32 张活跃表**（共用 17 + CI 10 + 合并 5）：
 
 | 领域  | 包含包 | 关键表 |
 |-----|-----|-----|
 | **共用（无领域判断）** | `internal/server/{auth,upgradectl,logstore,notify,outbox,store,repodir,checkrun,gitread,gitcred}`、`internal/upgrade` | `installations`、`repos`、`ref_heads`、`events`、`outbox`、`runners`、`enrollment_tokens`、`auth_nonces`、`runner_upgrade_requests`、`environments`、`variables`、`secrets`、`npm_accounts`、`admin_binding`、`audit_log`、`kv`、`blobs` |
 | **CI 领域** | `internal/server/ci/{cistore,cicheck,planner,engine,scheduler,runnerapi,publish,retention}`、`internal/{workflow,expr,actionkey,runner,runnerkit}`、`cmd/kiln-runner` | `ci_runners`、`runner_cache_purges`、`runs`、`run_reruns`、`jobs`、`attempts`、`action_cache`、`releases`、`release_targets`、`image_publishes` |
-| **AI 领域** | `internal/server/ai`（含 `driver/codexmcp`）、`internal/agentcfg`、`internal/aireport` | `ai_review_runs`、`ai_review_attempts`、`ai_cloud_oauth_clients`、`ai_cloud_oauth_grants`、`ai_cloud_subscriptions` |
 | **合并领域** | `internal/server/{mergequeue,autotag,mqevents}`、`internal/mergecfg` | `merge_queue`、`merge_auto_candidates`、`auto_tags`、`auto_tag_candidates`、`pr_plans` |
 | **组装与展示** | `internal/server`、`ingest`、`admin`、`web`、`cmd/kiln`、`cmd/kiln-server` | 允许跨领域接线与展示 |
 
 **强依赖约束（`internal/archtest` 自动验证）**：
 
-1. CI 不依赖 AI，AI 不依赖 CI（含传递依赖）；共用包与通用库（`github`/`forge`/`cas`/`toolchain`/`mcp`/`npm`/`oci`/`upload` 等）不依赖任何领域；
-2. 合并领域只依赖共用包与接口；AI 领域禁止依赖任何终端驱动（`TestAINoTerminal`）；CI 调度核心 `ci/scheduler` 禁止依赖任何 proto/Connect 协议包（`TestProtocolFree`）；
+1. 共用包与通用库（`github`/`forge`/`cas`/`toolchain`/`npm`/`oci`/`upload` 等）不依赖任何业务领域；
+2. 合并领域只依赖共用包与接口；CI 调度核心 `ci/scheduler` 禁止依赖任何 proto/Connect 协议包（`TestProtocolFree`）；
 3. 各包 SQL 只允许访问本领域与共用表；新增包、新迁移表必须先在 `internal/archtest` 归类。
 
 **跨领域接线接口（全部由 `internal/server` 组装注入）**：
 
-* `store.VerificationSource`（CI 与 AI 各自提供 `PRVerifications`）
-* `mergequeue.Deps.DevConflicts`（按 C23 保留接口，当前无活跃 AI 开发实现）
+* `store.VerificationSource`（由 CI 提供 `PRVerifications`）
 * `autotag.Planner`（CI Planner → 自动打 tag 后直接规划 push）
 * `pr_plans`（归属合并领域表，由组装层 `ingest` 在规划完成后写入）
 
@@ -137,10 +136,10 @@
 
 ## 6. 测试与验证准则（C13）
 
-**只写单元测试与模块功能测试，不写端到端测试**，测试必须在关键逻辑被改坏时失败（AI 审计强制执行变异验证）：
+**只写单元测试与模块功能测试，不写端到端测试**，测试必须在关键逻辑被改坏时失败（提交前做变异验证）：
 
 * **核心逻辑**：纯函数状态机 `Transition(state, event)` 表驱动覆盖全部组合；
 * **存储与事务**：真实 Postgres（`internal/pgtest`，经 `KILN_TEST_DATABASE_URL` 或本机 `initdb`，**跳过不算通过**）；
 * **进程内替身**：`internal/fakegithub`、`internal/oci/ocitest`、`internal/fakeupload`、`internal/fakenpm`；
-* **前端与协议**：`web/` 用 vitest + Testing Library 组件测试；`internal/mcp` 与 `internal/server/ai/driver/codexmcp` 用 Go 单元与进程内功能测试；
-* **边界检查**：`internal/archtest`（依赖方向、表归属、协议隔离、无终端驱动）。
+* **前端组件**：`web/` 用 vitest + Testing Library 组件测试；
+* **边界检查**：`internal/archtest`（依赖方向、表归属、协议隔离）。

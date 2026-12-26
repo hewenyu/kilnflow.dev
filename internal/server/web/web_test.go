@@ -119,8 +119,6 @@ func TestPagesRender(t *testing.T) {
 			Section: sectionActivity, Actor: "alice", Actors: []string{"alice", "bob"}, OlderURL: "/settings/activity?before=1",
 			Entries: []activityEntry{{ID: 2, Actor: "alice", Action: "run.cancel", Detail: map[string]any{"run_id": float64(7)}, At: now}},
 		},
-		"ai_reviews":       &aiReviewsPage{State: "all", Runs: []aiReviewView{{ID: 1, Repo: "tester/demo", Provider: "codex-cloud", State: "succeeded", Verdict: "no_issues"}}},
-		"ai_review":        &aiReviewDetailPage{Run: aiReviewView{ID: 1, Repo: "tester/demo", Provider: "codex-cloud", State: "succeeded", Verdict: "no_issues"}, Attempts: []aiAttemptView{{ID: 1, Number: 1, Epoch: 1, Phase: "succeeded"}}},
 		"merge_queue":      testMergeQueuePage(now),
 		"settings_upgrade": testRunnerUpgradePage(now),
 		"runner":           testRunnerPage(now),
@@ -129,9 +127,8 @@ func TestPagesRender(t *testing.T) {
 			Outbox: []*outbox.Item{{ID: 1, DedupeKey: "checkrun:job:1", Kind: "checkrun.job", State: "dead", Attempts: 3, LastError: "boom", UpdatedAt: now}},
 		},
 	}
-	// 全部 27 个页面（前端 web/src/pages 中每个页面组件对应一个）
-	if len(cases) != 27 {
-		t.Fatalf("应有 27 个页面的测试数据，实际 %d 个", len(cases))
+	if len(cases) != 25 {
+		t.Fatalf("应有 25 个页面的测试数据，实际 %d 个", len(cases))
 	}
 	for page, data := range cases {
 		t.Run(page, func(t *testing.T) {

@@ -71,15 +71,9 @@ GitHub 请求
   outbox retry ID
 
 本地
-  lint [文件...]                            检查 .kiln/workflows/*.yml（不给文件时也检查 .kiln/merge.yml 和 .kiln/agent/config.yml）
+  lint [文件...]                            检查 .kiln/workflows/*.yml（不给文件时也检查 .kiln/merge.yml）
   runtime lock                              根据 workflow 和 go.mod、package.json 等生成 .kiln/runtimes.lock
                                             （monorepo 中可在 .kiln/runtimes.toml 的 [declarations] 指定声明文件）
-
-AI 审计
-  ai reviews [--repo R] [--state S] [-n 30] 查看云端 AI 审计记录
-  ai show ID                                查看审计详情、结论与尝试记录
-  ai review REPO (--pr N | --ref REF)       手动触发云端 AI 审计
-  ai rerun ID | ai cancel ID [--reason R]   重跑或取消 AI 审计
 
 环境变量 KILN_SERVER、KILN_ADMIN_TOKEN 可以覆盖保存的配置。
 `
@@ -142,7 +136,6 @@ func (a *app) commands() map[string]command {
 		"login":       a.login,
 		"admin":       a.admin,
 		"runner":      a.runner,
-		"ai":          a.aiCmd,
 		"repo":        a.repo,
 		"cache":       a.cache,
 		"runs":        a.runs,

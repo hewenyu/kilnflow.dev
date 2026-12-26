@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
@@ -29,7 +28,6 @@ const maxFormBodyBytes = 1 << 20
 //     text.go：页面数据中的文字（消息与原样文字，各领域的消息在 *_text.go）；form.go：表单状态；errors.go：错误页。
 //   - session.go：登录、会话和登录后的跳转；account.go：登录与身份（绑定 GitHub 账号）、成员、活动；actions.go：run、job、Runner、outbox 和仓库的表单操作。
 //   - runs.go：运行列表和启动构建；run_detail.go、job_detail.go：run 和 job 详情页（日志、产物下载）。
-//   - ai_reviews.go：云端 AI 审计列表、详情、重跑与取消。
 //   - merge_queue.go：合并队列页、入队和移除，以及 run 详情页上 PR 的队列状态。
 //   - runners.go：CI Runner 页面和注册新的 Runner；runner_cache.go：Runner 的本地缓存页和清理请求。
 //   - settings.go：设置分区页面和 environment；settings_scope.go：作用域配置页、变量和 secret；settings_npm.go：账号级 npm 配置；settings_docker.go：Docker Hub 连接；
@@ -38,7 +36,7 @@ const maxFormBodyBytes = 1 << 20
 
 // pageNavs 是页面在顶部导航中高亮的一项（不在表中的页面高亮与页面同名的一项）。
 var pageNavs = map[string]string{
-	"run_new": "runs", "run": "runs", "job": "runs", "ai_review": "ai_reviews", "runner_new": "runners", "runner_cache": "runners", "runner": "runners",
+	"run_new": "runs", "run": "runs", "job": "runs", "runner_new": "runners", "runner_cache": "runners", "runner": "runners",
 	"settings_docker": "settings", "settings_npm": "settings", "settings_vars": "settings", "settings_scope": "settings", "settings_item": "settings",
 	"settings_envs": "settings", "settings_env_new": "settings", "settings_repos": "settings", "settings_ops": "settings",
 	"settings_account": "settings", "settings_members": "settings", "settings_activity": "settings", "settings_upgrade": "settings",
@@ -79,8 +77,6 @@ type Deps struct {
 	Log  *slog.Logger
 	// AppSlug 返回 GitHub App 的 slug（未知时为空），显示在设置页。
 	AppSlug func() string
-	// AI 是云端 AI 审计服务。
-	AI *ai.Service
 }
 
 // Dashboard 是 Dashboard 的 HTTP 处理器集合，用 Register 注册路由。
@@ -88,7 +84,6 @@ type Dashboard struct {
 	cfg     Config
 	db      *store.DB
 	admin   *admin.Service
-	ai      *ai.Service
 	keys    *auth.Keys
 	log     *slog.Logger
 	appSlug func() string
@@ -111,7 +106,7 @@ type Dashboard struct {
 // New 返回 Dashboard。
 func New(cfg Config, deps Deps) (*Dashboard, error) {
 	return &Dashboard{
-		cfg: cfg, db: deps.DB, admin: deps.Admin, ai: deps.AI, keys: deps.Keys, log: deps.Log, appSlug: deps.AppSlug,
+		cfg: cfg, db: deps.DB, admin: deps.Admin, keys: deps.Keys, log: deps.Log, appSlug: deps.AppSlug,
 		httpClient:   &http.Client{Timeout: 30 * time.Second},
 		githubURL:    githubWebURL,
 		reveals:      newEnrollReveals(),
@@ -226,12 +221,6 @@ func (d *Dashboard) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /jobs/{id}/log/download", d.web(false, d.getLogDownload))
 	mux.HandleFunc("GET /jobs/{id}/download", d.web(false, d.getOutput))
 	mux.HandleFunc("POST /jobs/{id}/rerun", d.web(false, d.postRerunJob))
-	mux.HandleFunc("GET "+aiReviewsPath, d.page(d.web(false, d.pageAIReviews)))
-	mux.HandleFunc("POST "+aiReviewsPath+"/trigger", d.web(true, d.postAIReviewTrigger))
-	mux.HandleFunc("GET "+aiReviewsPath+"/{id}", d.page(d.web(false, d.pageAIReview)))
-	mux.HandleFunc("POST "+aiReviewsPath+"/{id}/rerun", d.web(true, d.postAIReviewRerun))
-	mux.HandleFunc("POST "+aiReviewsPath+"/{id}/cancel", d.web(true, d.postAIReviewCancel))
-	mux.HandleFunc("POST "+aiReviewsPath+"/{id}/reconcile", d.web(true, d.postAIReviewReconcile))
 	mux.HandleFunc("GET "+mergeQueuePath, d.page(d.web(false, d.pageMergeQueue)))
 	mux.HandleFunc("POST "+mergeQueuePath+"/add", d.web(true, d.postMergeQueueAdd))
 	mux.HandleFunc("POST "+mergeQueuePath+"/remove", d.web(true, d.postMergeQueueRemove))

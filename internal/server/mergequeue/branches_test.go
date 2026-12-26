@@ -11,7 +11,6 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
-	"github.com/hewenyu/kilnflow.dev/internal/mergecfg"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -227,25 +226,18 @@ func (h *harness) conflictPRBase(n int, branch, base string) string {
 	return head
 }
 
-// TestConflictOnOtherBase：非默认目标分支上的冲突按当前的目标分支归因：读取的是这条分支的 head，记下的冲突目标分支、
-// 交回 AI 开发的 BaseRef 都是这条分支，评论也说明这条分支。
+// TestConflictOnOtherBase：非默认目标分支上的冲突按当前的目标分支出队并评论说明这条分支。
 func TestConflictOnOtherBase(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.commit(map[string]string{".kiln/merge.yml": "branches: [main, dev]\n"}, "允许多个目标分支")
 	h.targetBranch("dev")
-	head := h.conflictPRBase(7, "kiln/dev-3", "dev")
-	h.dev.setOwner(7, DevOwner{Kind: DevOwnerActive, BaseRef: "dev", WorkItem: 3, State: "pr_open"})
+	h.conflictPRBase(7, "feature-dev", "dev")
 
 	h.process()
-	e := h.wantState(7, StateRemoved, "已交给 AI 开发返修（工作项 #3）")
-	base := h.git("rev-parse", "dev")
-	if e.Removal != RemovalConflictDev || e.ConflictBase != base {
-		t.Fatalf("出队记录：removal=%q base=%q，dev 的 head 是 %s", e.Removal, e.ConflictBase, base)
-	}
-	want := []DevConflict{{RepoID: repoID, PR: 7, HeadRef: "kiln/dev-3", Head: head, BaseRef: "dev", Base: base}}
-	if got := h.dev.backs(); !slices.Equal(got, want) {
-		t.Fatalf("交回 = %+v，想要 %+v", got, want)
+	e := h.wantState(7, StateRemoved, "请提交者")
+	if e.Removal != RemovalConflictAuthor {
+		t.Fatalf("出队记录：removal=%q", e.Removal)
 	}
 	p := h.pull(7)
 	if len(p.Comments) != 1 || !strings.Contains(p.Comments[0], "目标分支 dev") || slices.Contains(p.Labels, Label) {
@@ -265,14 +257,13 @@ func (f rebaseForge) UpdateBranch(_ context.Context, number int, _ string) error
 }
 
 // TestConflictAfterBaseChange：请求更新时读到的目标分支和平台回答冲突时 PR 的目标分支不同（期间改投了分支）：这次
-// 冲突不再属于这条分支，不归因、不交回、不评论，按最新的目标分支重新评估。
+// 冲突不再属于这条分支，不评论、不出队，按最新的目标分支重新评估。
 func TestConflictAfterBaseChange(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.commit(map[string]string{".kiln/merge.yml": "branches: [main, dev]\n"}, "允许多个目标分支")
 	h.targetBranch("dev")
-	h.conflictPRBase(7, "kiln/dev-3", "dev")
-	h.dev.setOwner(7, DevOwner{Kind: DevOwnerActive, BaseRef: "dev", WorkItem: 3, State: "pr_open"})
+	h.conflictPRBase(7, "feature-dev", "dev")
 	base := h.svc.forge
 	h.svc.forge = func(r *store.Repo) forge.Repo { return rebaseForge{Repo: base(r), h: h} }
 
@@ -280,9 +271,6 @@ func TestConflictAfterBaseChange(t *testing.T) {
 	e := h.entry(7)
 	if e.State != StateQueued || e.BaseRef != "main" {
 		t.Fatalf("应按改投后的目标分支重新评估：%+v", e)
-	}
-	if got := h.dev.backs(); len(got) != 0 {
-		t.Fatalf("改投目标分支后不应交回 AI 开发：%+v", got)
 	}
 	p := h.pull(7)
 	if len(p.Comments) != 0 || !slices.Contains(p.Labels, Label) {
@@ -293,49 +281,20 @@ func TestConflictAfterBaseChange(t *testing.T) {
 	}
 }
 
-// TestUpdatedFromBaseIsolation（PLAN #28.5）：审计沿用（UpdatedFrom）只在目标分支一致时返回队列更新前的 head；
-// 升级前的旧行（base_ref 为空）照常返回。
-func TestUpdatedFromBaseIsolation(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	for _, e := range []struct {
-		pr   int
-		head string
-		base string
-	}{
-		{7, "new7", "dev"},
-		{8, "new8", ""},
-	} {
-		if _, err := h.svc.Enqueue(h.ctx, repoID, e.pr, e.head, e.base, "github:"+testAccount); err != nil {
-			t.Fatal(err)
-		}
-		h.exec(`UPDATE merge_queue SET action='updating', action_head=$2 WHERE repo_id=$1 AND pr_number=$3`, repoID, "old", e.pr)
-	}
-	if from, err := UpdatedFrom(h.ctx, h.db, repoID, 7, "new7", "dev"); err != nil || from != "old" {
-		t.Fatalf("目标分支一致时应返回更新前的 head：%q（%v）", from, err)
-	}
-	if from, err := UpdatedFrom(h.ctx, h.db, repoID, 7, "new7", "main"); err != nil || from != "" {
-		t.Fatalf("目标分支不同时不应沿用：%q（%v）", from, err)
-	}
-	if from, err := UpdatedFrom(h.ctx, h.db, repoID, 8, "new8", "main"); err != nil || from != "old" {
-		t.Fatalf("旧行（base_ref 为空）应照常返回：%q（%v）", from, err)
-	}
-}
-
 // openAutoPRBase 打开一个没有 kiln:merge 的 PR（目标分支 base，等待自动入队）。
 func (h *harness) openAutoPRBase(n int, branch, head, base string) {
 	h.t.Helper()
 	h.fake.SetPull(h.repo, fakegithub.Pull{Number: n, Title: "PR " + branch, HeadRef: branch, HeadSHA: head, BaseRef: base})
 }
 
-// autoRunsBase 记下 head 按目标分支 base 规划完成，CI 和 AI 审计的 run 分别处于 ci、ai。
-func (h *harness) autoRunsBase(n int, head, base string, ci, ai store.RunState) {
+// autoRunsBase 记下 head 按目标分支 base 规划完成，ci 和 lint 的 run 分别处于 ci、lint。
+func (h *harness) autoRunsBase(n int, head, base string, ci, lint store.RunState) {
 	h.t.Helper()
 	h.planned(n, head, base)
 	for _, r := range []struct {
 		wf    string
 		state store.RunState
-	}{{"ci.yml", ci}, {mergecfg.AIReview, ai}} {
+	}{{"ci.yml", ci}, {"lint.yml", lint}} {
 		h.exec(`INSERT INTO runs (repo_id, workflow, workflow_name, event, ref, sha, source, dedupe_key, pr_number, state, github_ctx)
 			VALUES ($1,$2,$2,'pull_request',$3,$4,'webhook',gen_random_uuid()::text,$5,$6,$7)`,
 			repoID, r.wf, workflow.PullRef(n), head, n, string(r.state), fmt.Sprintf(`{"base_ref":%q}`, base))
@@ -347,15 +306,15 @@ func (h *harness) autoRunsBase(n int, head, base string, ci, ai store.RunState) 
 func TestAutoEnqueueAllowedBranches(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.commit(map[string]string{".kiln/merge.yml": "auto: true\nrequired: [ci, ai-review]\nbranches: [dev]\ntag: {}\n"}, "开启 auto")
+	h.commit(map[string]string{".kiln/merge.yml": "auto: true\nrequired: [ci, lint]\nbranches: [dev]\ntag: {}\n"}, "开启 auto")
 	h.targetBranch("dev")
 	devHead := h.branchFrom("feature-dev", "dev")
 	h.openAutoPRBase(7, "feature-dev", devHead, "dev")
 	h.autoRunsBase(7, devHead, "dev", store.RunSucceeded, store.RunSucceeded)
 	h.nominate(7)
 
-	botHead := h.branchFrom("kiln/dev-4", "dev")
-	h.openAutoPRBase(9, "kiln/dev-4", botHead, "dev")
+	botHead := h.branchFrom("bot-update", "dev")
+	h.openAutoPRBase(9, "bot-update", botHead, "dev")
 	h.fake.UpdatePull(h.repo, 9, func(p *fakegithub.Pull) { p.Author = h.fake.AppSlug + "[bot]" })
 	h.autoRunsBase(9, botHead, "dev", store.RunSucceeded, store.RunSucceeded)
 	h.nominate(9)
@@ -426,14 +385,12 @@ func (h *harness) prepareForTest() (*pass, []string) {
 }
 
 // TestRetargetRejectsUpdateFromOldBase：PR 在 dev 上发起更新（action_base=dev，action_head=H1），更新产生 H2=(H1, dev)
-// 之后 PR 改投回 main：H2 不能被当成 main 的更新接受（否则 dev 的改动混进 main），审计沿用也不能跨分支。真实的
-// review.queueReuse 正是用 UpdatedFrom 判断来源，这里断言它的判断依据。
+// 之后 PR 改投回 main：H2 不能被当成 main 的更新接受（否则 dev 的改动混进 main）。
 func TestRetargetRejectsUpdateFromOldBase(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.commit(map[string]string{".kiln/merge.yml": "branches: [main, dev]\n"}, "config")
 	h.targetBranch("dev")
-	// feature 上先有 H1（按 main 验证、审计过），随后把 dev 合并进来，队列的更新产生了 H2
 	h.git("checkout", "-q", "-b", "feature", "main")
 	h1 := h.commit(map[string]string{"feature.txt": "x\n"}, "H1")
 	h.git("merge", "-q", "--no-ff", "-m", "Merge dev", "dev")
@@ -446,14 +403,6 @@ func TestRetargetRejectsUpdateFromOldBase(t *testing.T) {
 	h.exec(`UPDATE merge_queue SET action='updating', action_head=$2, action_base='dev', base_ref='dev', action_at=now()
 		WHERE repo_id=$1 AND pr_number=7`, repoID, h1)
 
-	// 审计沿用不跨分支：main 拿不到 dev 那次更新的旧 head，dev 仍拿得到
-	if from, err := UpdatedFrom(h.ctx, h.db, repoID, 7, h2, "main"); err != nil || from != "" {
-		t.Fatalf("改投 main 后不应沿用 dev 那次更新：%q（%v）", from, err)
-	}
-	if from, err := UpdatedFrom(h.ctx, h.db, repoID, 7, h2, "dev"); err != nil || from != h1 {
-		t.Fatalf("dev 的更新旧 head = %q（%v），想要 %s", from, err, h1)
-	}
-
 	h.process()
 	h.wantState(7, StateRemoved, "推送了新的 commit")
 	if h.pull(7).Merged {
@@ -461,9 +410,9 @@ func TestRetargetRejectsUpdateFromOldBase(t *testing.T) {
 	}
 }
 
-// TestRetargetAfterAcceptHeadDoesNotReuse：PR 在 dev 上接受了更新产生的 H2（action=none，action_head=H1 保留），之后改投
-// main（head 不变）：真实的 prepare 只回填目标分支并清掉更新意图，审计沿用按 action_base 判断，不会跨分支沿用 H1。
-func TestRetargetAfterAcceptHeadDoesNotReuse(t *testing.T) {
+// TestRetargetAfterAcceptHeadClearsIntent：PR 在 dev 上接受了更新产生的 H2（action=none，action_head=H1 保留），之后改投
+// main（head 不变）：真实的 prepare 回填目标分支并清掉更新意图。
+func TestRetargetAfterAcceptHeadClearsIntent(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.commit(map[string]string{".kiln/merge.yml": "branches: [main, dev]\n"}, "config")
@@ -486,35 +435,10 @@ func TestRetargetAfterAcceptHeadDoesNotReuse(t *testing.T) {
 	if !slices.Equal(groups, []string{"main"}) {
 		t.Fatalf("分组 = %v，想要 [main]", groups)
 	}
-	if from, err := UpdatedFrom(h.ctx, h.db, repoID, 7, h2, "main"); err != nil || from != "" {
-		t.Fatalf("acceptHead 后改投 main 不应沿用 dev 那次更新：%q（%v）", from, err)
-	}
 	e := h.entry(7)
 	if e.BaseRef != "main" || e.Action != actionNone || e.ActionHead != "" || e.ActionBase != "" {
 		t.Fatalf("改投后：base=%q action=%q action_head=%q action_base=%q，想要只回填 main 并清掉更新意图",
 			e.BaseRef, e.Action, e.ActionHead, e.ActionBase)
-	}
-}
-
-// TestUpdatedFromPrefersActionBase：升级或并发写留下的行可能 base_ref 已经是新分支（展示用），但更新意图里的
-// action_base 还是旧分支；审计沿用必须按 action_base 判断，否则 main 会沿用 dev 那次更新的旧 head。
-func TestUpdatedFromPrefersActionBase(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h1 := h.branch("feature")
-	h2 := h.branchFrom("feature-2", h1)
-	h.fake.SetPull(h.repo, fakegithub.Pull{Number: 7, Title: "PR", HeadRef: "feature-2", HeadSHA: h2, BaseRef: "main", Labels: []string{Label}})
-	if _, err := h.svc.Enqueue(h.ctx, repoID, 7, h2, "main", "github:"+testAccount); err != nil {
-		t.Fatal(err)
-	}
-	// 展示用的 base_ref 已换成 main，但这次更新是在 dev 上发起的
-	h.exec(`UPDATE merge_queue SET action='none', action_head=$2, action_base='dev', base_ref='main' WHERE repo_id=$1 AND pr_number=7`, repoID, h1)
-
-	if from, err := UpdatedFrom(h.ctx, h.db, repoID, 7, h2, "main"); err != nil || from != "" {
-		t.Fatalf("main 不应沿用 dev 那次更新：%q（%v）", from, err)
-	}
-	if from, err := UpdatedFrom(h.ctx, h.db, repoID, 7, h2, "dev"); err != nil || from != h1 {
-		t.Fatalf("dev 应沿用旧 head %s：%q（%v）", h1, from, err)
 	}
 }
 

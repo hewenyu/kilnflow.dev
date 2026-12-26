@@ -161,24 +161,6 @@ const (
 	// AdminServiceRetryOutboxProcedure is the fully-qualified name of the AdminService's RetryOutbox
 	// RPC.
 	AdminServiceRetryOutboxProcedure = "/kiln.api.v1.AdminService/RetryOutbox"
-	// AdminServiceListAIReviewsProcedure is the fully-qualified name of the AdminService's
-	// ListAIReviews RPC.
-	AdminServiceListAIReviewsProcedure = "/kiln.api.v1.AdminService/ListAIReviews"
-	// AdminServiceGetAIReviewProcedure is the fully-qualified name of the AdminService's GetAIReview
-	// RPC.
-	AdminServiceGetAIReviewProcedure = "/kiln.api.v1.AdminService/GetAIReview"
-	// AdminServiceTriggerAIReviewProcedure is the fully-qualified name of the AdminService's
-	// TriggerAIReview RPC.
-	AdminServiceTriggerAIReviewProcedure = "/kiln.api.v1.AdminService/TriggerAIReview"
-	// AdminServiceRerunAIReviewProcedure is the fully-qualified name of the AdminService's
-	// RerunAIReview RPC.
-	AdminServiceRerunAIReviewProcedure = "/kiln.api.v1.AdminService/RerunAIReview"
-	// AdminServiceCancelAIReviewProcedure is the fully-qualified name of the AdminService's
-	// CancelAIReview RPC.
-	AdminServiceCancelAIReviewProcedure = "/kiln.api.v1.AdminService/CancelAIReview"
-	// AdminServiceReconcileAIReviewProcedure is the fully-qualified name of the AdminService's
-	// ReconcileAIReview RPC.
-	AdminServiceReconcileAIReviewProcedure = "/kiln.api.v1.AdminService/ReconcileAIReview"
 )
 
 // AdminServiceClient is a client for the kiln.api.v1.AdminService service.
@@ -246,12 +228,6 @@ type AdminServiceClient interface {
 	CheckRunnerUpgrade(context.Context, *connect.Request[v1.CheckRunnerUpgradeRequest]) (*connect.Response[v1.CheckRunnerUpgradeResponse], error)
 	ListOutbox(context.Context, *connect.Request[v1.ListOutboxRequest]) (*connect.Response[v1.ListOutboxResponse], error)
 	RetryOutbox(context.Context, *connect.Request[v1.RetryOutboxRequest]) (*connect.Response[v1.RetryOutboxResponse], error)
-	ListAIReviews(context.Context, *connect.Request[v1.ListAIReviewsRequest]) (*connect.Response[v1.ListAIReviewsResponse], error)
-	GetAIReview(context.Context, *connect.Request[v1.GetAIReviewRequest]) (*connect.Response[v1.GetAIReviewResponse], error)
-	TriggerAIReview(context.Context, *connect.Request[v1.TriggerAIReviewRequest]) (*connect.Response[v1.TriggerAIReviewResponse], error)
-	RerunAIReview(context.Context, *connect.Request[v1.RerunAIReviewRequest]) (*connect.Response[v1.RerunAIReviewResponse], error)
-	CancelAIReview(context.Context, *connect.Request[v1.CancelAIReviewRequest]) (*connect.Response[v1.CancelAIReviewResponse], error)
-	ReconcileAIReview(context.Context, *connect.Request[v1.ReconcileAIReviewRequest]) (*connect.Response[v1.ReconcileAIReviewResponse], error)
 }
 
 // NewAdminServiceClient constructs a client for the kiln.api.v1.AdminService service. By default,
@@ -541,42 +517,6 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("RetryOutbox")),
 			connect.WithClientOptions(opts...),
 		),
-		listAIReviews: connect.NewClient[v1.ListAIReviewsRequest, v1.ListAIReviewsResponse](
-			httpClient,
-			baseURL+AdminServiceListAIReviewsProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ListAIReviews")),
-			connect.WithClientOptions(opts...),
-		),
-		getAIReview: connect.NewClient[v1.GetAIReviewRequest, v1.GetAIReviewResponse](
-			httpClient,
-			baseURL+AdminServiceGetAIReviewProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("GetAIReview")),
-			connect.WithClientOptions(opts...),
-		),
-		triggerAIReview: connect.NewClient[v1.TriggerAIReviewRequest, v1.TriggerAIReviewResponse](
-			httpClient,
-			baseURL+AdminServiceTriggerAIReviewProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("TriggerAIReview")),
-			connect.WithClientOptions(opts...),
-		),
-		rerunAIReview: connect.NewClient[v1.RerunAIReviewRequest, v1.RerunAIReviewResponse](
-			httpClient,
-			baseURL+AdminServiceRerunAIReviewProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("RerunAIReview")),
-			connect.WithClientOptions(opts...),
-		),
-		cancelAIReview: connect.NewClient[v1.CancelAIReviewRequest, v1.CancelAIReviewResponse](
-			httpClient,
-			baseURL+AdminServiceCancelAIReviewProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("CancelAIReview")),
-			connect.WithClientOptions(opts...),
-		),
-		reconcileAIReview: connect.NewClient[v1.ReconcileAIReviewRequest, v1.ReconcileAIReviewResponse](
-			httpClient,
-			baseURL+AdminServiceReconcileAIReviewProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ReconcileAIReview")),
-			connect.WithClientOptions(opts...),
-		),
 	}
 }
 
@@ -628,12 +568,6 @@ type adminServiceClient struct {
 	checkRunnerUpgrade       *connect.Client[v1.CheckRunnerUpgradeRequest, v1.CheckRunnerUpgradeResponse]
 	listOutbox               *connect.Client[v1.ListOutboxRequest, v1.ListOutboxResponse]
 	retryOutbox              *connect.Client[v1.RetryOutboxRequest, v1.RetryOutboxResponse]
-	listAIReviews            *connect.Client[v1.ListAIReviewsRequest, v1.ListAIReviewsResponse]
-	getAIReview              *connect.Client[v1.GetAIReviewRequest, v1.GetAIReviewResponse]
-	triggerAIReview          *connect.Client[v1.TriggerAIReviewRequest, v1.TriggerAIReviewResponse]
-	rerunAIReview            *connect.Client[v1.RerunAIReviewRequest, v1.RerunAIReviewResponse]
-	cancelAIReview           *connect.Client[v1.CancelAIReviewRequest, v1.CancelAIReviewResponse]
-	reconcileAIReview        *connect.Client[v1.ReconcileAIReviewRequest, v1.ReconcileAIReviewResponse]
 }
 
 // GetAdminBinding calls kiln.api.v1.AdminService.GetAdminBinding.
@@ -866,36 +800,6 @@ func (c *adminServiceClient) RetryOutbox(ctx context.Context, req *connect.Reque
 	return c.retryOutbox.CallUnary(ctx, req)
 }
 
-// ListAIReviews calls kiln.api.v1.AdminService.ListAIReviews.
-func (c *adminServiceClient) ListAIReviews(ctx context.Context, req *connect.Request[v1.ListAIReviewsRequest]) (*connect.Response[v1.ListAIReviewsResponse], error) {
-	return c.listAIReviews.CallUnary(ctx, req)
-}
-
-// GetAIReview calls kiln.api.v1.AdminService.GetAIReview.
-func (c *adminServiceClient) GetAIReview(ctx context.Context, req *connect.Request[v1.GetAIReviewRequest]) (*connect.Response[v1.GetAIReviewResponse], error) {
-	return c.getAIReview.CallUnary(ctx, req)
-}
-
-// TriggerAIReview calls kiln.api.v1.AdminService.TriggerAIReview.
-func (c *adminServiceClient) TriggerAIReview(ctx context.Context, req *connect.Request[v1.TriggerAIReviewRequest]) (*connect.Response[v1.TriggerAIReviewResponse], error) {
-	return c.triggerAIReview.CallUnary(ctx, req)
-}
-
-// RerunAIReview calls kiln.api.v1.AdminService.RerunAIReview.
-func (c *adminServiceClient) RerunAIReview(ctx context.Context, req *connect.Request[v1.RerunAIReviewRequest]) (*connect.Response[v1.RerunAIReviewResponse], error) {
-	return c.rerunAIReview.CallUnary(ctx, req)
-}
-
-// CancelAIReview calls kiln.api.v1.AdminService.CancelAIReview.
-func (c *adminServiceClient) CancelAIReview(ctx context.Context, req *connect.Request[v1.CancelAIReviewRequest]) (*connect.Response[v1.CancelAIReviewResponse], error) {
-	return c.cancelAIReview.CallUnary(ctx, req)
-}
-
-// ReconcileAIReview calls kiln.api.v1.AdminService.ReconcileAIReview.
-func (c *adminServiceClient) ReconcileAIReview(ctx context.Context, req *connect.Request[v1.ReconcileAIReviewRequest]) (*connect.Response[v1.ReconcileAIReviewResponse], error) {
-	return c.reconcileAIReview.CallUnary(ctx, req)
-}
-
 // AdminServiceHandler is an implementation of the kiln.api.v1.AdminService service.
 type AdminServiceHandler interface {
 	// GetAdminBinding 返回管理员绑定的 GitHub 账号，以及 Dashboard 是否允许用 admin token 登录。
@@ -961,12 +865,6 @@ type AdminServiceHandler interface {
 	CheckRunnerUpgrade(context.Context, *connect.Request[v1.CheckRunnerUpgradeRequest]) (*connect.Response[v1.CheckRunnerUpgradeResponse], error)
 	ListOutbox(context.Context, *connect.Request[v1.ListOutboxRequest]) (*connect.Response[v1.ListOutboxResponse], error)
 	RetryOutbox(context.Context, *connect.Request[v1.RetryOutboxRequest]) (*connect.Response[v1.RetryOutboxResponse], error)
-	ListAIReviews(context.Context, *connect.Request[v1.ListAIReviewsRequest]) (*connect.Response[v1.ListAIReviewsResponse], error)
-	GetAIReview(context.Context, *connect.Request[v1.GetAIReviewRequest]) (*connect.Response[v1.GetAIReviewResponse], error)
-	TriggerAIReview(context.Context, *connect.Request[v1.TriggerAIReviewRequest]) (*connect.Response[v1.TriggerAIReviewResponse], error)
-	RerunAIReview(context.Context, *connect.Request[v1.RerunAIReviewRequest]) (*connect.Response[v1.RerunAIReviewResponse], error)
-	CancelAIReview(context.Context, *connect.Request[v1.CancelAIReviewRequest]) (*connect.Response[v1.CancelAIReviewResponse], error)
-	ReconcileAIReview(context.Context, *connect.Request[v1.ReconcileAIReviewRequest]) (*connect.Response[v1.ReconcileAIReviewResponse], error)
 }
 
 // NewAdminServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1252,42 +1150,6 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("RetryOutbox")),
 		connect.WithHandlerOptions(opts...),
 	)
-	adminServiceListAIReviewsHandler := connect.NewUnaryHandler(
-		AdminServiceListAIReviewsProcedure,
-		svc.ListAIReviews,
-		connect.WithSchema(adminServiceMethods.ByName("ListAIReviews")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceGetAIReviewHandler := connect.NewUnaryHandler(
-		AdminServiceGetAIReviewProcedure,
-		svc.GetAIReview,
-		connect.WithSchema(adminServiceMethods.ByName("GetAIReview")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceTriggerAIReviewHandler := connect.NewUnaryHandler(
-		AdminServiceTriggerAIReviewProcedure,
-		svc.TriggerAIReview,
-		connect.WithSchema(adminServiceMethods.ByName("TriggerAIReview")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceRerunAIReviewHandler := connect.NewUnaryHandler(
-		AdminServiceRerunAIReviewProcedure,
-		svc.RerunAIReview,
-		connect.WithSchema(adminServiceMethods.ByName("RerunAIReview")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceCancelAIReviewHandler := connect.NewUnaryHandler(
-		AdminServiceCancelAIReviewProcedure,
-		svc.CancelAIReview,
-		connect.WithSchema(adminServiceMethods.ByName("CancelAIReview")),
-		connect.WithHandlerOptions(opts...),
-	)
-	adminServiceReconcileAIReviewHandler := connect.NewUnaryHandler(
-		AdminServiceReconcileAIReviewProcedure,
-		svc.ReconcileAIReview,
-		connect.WithSchema(adminServiceMethods.ByName("ReconcileAIReview")),
-		connect.WithHandlerOptions(opts...),
-	)
 	return "/kiln.api.v1.AdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AdminServiceGetAdminBindingProcedure:
@@ -1382,18 +1244,6 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceListOutboxHandler.ServeHTTP(w, r)
 		case AdminServiceRetryOutboxProcedure:
 			adminServiceRetryOutboxHandler.ServeHTTP(w, r)
-		case AdminServiceListAIReviewsProcedure:
-			adminServiceListAIReviewsHandler.ServeHTTP(w, r)
-		case AdminServiceGetAIReviewProcedure:
-			adminServiceGetAIReviewHandler.ServeHTTP(w, r)
-		case AdminServiceTriggerAIReviewProcedure:
-			adminServiceTriggerAIReviewHandler.ServeHTTP(w, r)
-		case AdminServiceRerunAIReviewProcedure:
-			adminServiceRerunAIReviewHandler.ServeHTTP(w, r)
-		case AdminServiceCancelAIReviewProcedure:
-			adminServiceCancelAIReviewHandler.ServeHTTP(w, r)
-		case AdminServiceReconcileAIReviewProcedure:
-			adminServiceReconcileAIReviewHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1585,28 +1435,4 @@ func (UnimplementedAdminServiceHandler) ListOutbox(context.Context, *connect.Req
 
 func (UnimplementedAdminServiceHandler) RetryOutbox(context.Context, *connect.Request[v1.RetryOutboxRequest]) (*connect.Response[v1.RetryOutboxResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.RetryOutbox is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) ListAIReviews(context.Context, *connect.Request[v1.ListAIReviewsRequest]) (*connect.Response[v1.ListAIReviewsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListAIReviews is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) GetAIReview(context.Context, *connect.Request[v1.GetAIReviewRequest]) (*connect.Response[v1.GetAIReviewResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetAIReview is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) TriggerAIReview(context.Context, *connect.Request[v1.TriggerAIReviewRequest]) (*connect.Response[v1.TriggerAIReviewResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.TriggerAIReview is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) RerunAIReview(context.Context, *connect.Request[v1.RerunAIReviewRequest]) (*connect.Response[v1.RerunAIReviewResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.RerunAIReview is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) CancelAIReview(context.Context, *connect.Request[v1.CancelAIReviewRequest]) (*connect.Response[v1.CancelAIReviewResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.CancelAIReview is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) ReconcileAIReview(context.Context, *connect.Request[v1.ReconcileAIReviewRequest]) (*connect.Response[v1.ReconcileAIReviewResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ReconcileAIReview is not implemented"))
 }

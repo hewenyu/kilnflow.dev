@@ -14,7 +14,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
-// 自动入队（PLAN #29.5）：开启了 auto 的仓库，PR 的验证全部通过（包括 AI 审计无问题）时由执行者给 PR 加上 kiln:merge 并入队。
+// 自动入队（PLAN #29.5）：开启了 auto 的仓库，PR 的验证全部通过时由执行者给 PR 加上 kiln:merge 并入队。
 //
 // 候选（merge_auto_candidates）在 PR 的 run 结束、PR 去掉 kiln:hold、转为 ready 时记下（Nominate、outbox.NominateAutoMerge），
 // 由仓库的执行者在同一次处理中检查：条件每次按最新状态重新判断，不满足就丢掉候选，之后的事件会再记下。
@@ -91,18 +91,17 @@ func (p *pass) autoEnqueueOne(ctx context.Context, pr int) (bool, error) {
 		return false, nil
 	}
 	var queued bool
-	var removed, notHandedBack []string
+	var removed []string
 	if err := p.conn.QueryRow(ctx, `SELECT
 			EXISTS(SELECT 1 FROM merge_queue WHERE repo_id=$1 AND pr_number=$2 AND state='queued'),
-			ARRAY(SELECT DISTINCT head_sha FROM merge_queue WHERE repo_id=$1 AND pr_number=$2 AND state='removed'),
-			ARRAY(SELECT DISTINCT head_sha FROM merge_queue WHERE repo_id=$1 AND pr_number=$2 AND state='removed' AND removal<>$3)`,
-		p.repo.ID, pr, RemovalConflictDev).Scan(&queued, &removed, &notHandedBack); err != nil {
+			ARRAY(SELECT DISTINCT head_sha FROM merge_queue WHERE repo_id=$1 AND pr_number=$2 AND state='removed')`,
+		p.repo.ID, pr).Scan(&queued, &removed); err != nil {
 		return false, err
 	}
 	if queued {
 		return false, nil
 	}
-	if again, err := p.removedBefore(ctx, pull.HeadSHA, removed, notHandedBack); err != nil || again {
+	if again, err := p.removedBefore(ctx, pull.HeadSHA, removed); err != nil || again {
 		return false, err
 	}
 	s := &snapshot{Pull: pull, DefaultBranch: p.repo.DefaultBranch, Required: p.cfg.Requirements, Now: p.s.now()}
@@ -141,20 +140,19 @@ func (p *pass) autoEnqueueOne(ctx context.Context, pr int) (bool, error) {
 	return added, err
 }
 
-// removedBefore 判断 head 是否被移出过队列（PLAN #29.5）：队列更新分支生成的 merge commit 命中 parentRule 同样视作已移出，
-// 因冲突交回 AI 开发的 head 不进 parentRule 以便返修后重新入队。
-func (p *pass) removedBefore(ctx context.Context, head string, removed, parentRule []string) (bool, error) {
+// removedBefore 判断 head 是否被移出过队列（PLAN #29.5）：队列更新分支生成的 merge commit 若父提交命中 removed 同样视作已移出。
+func (p *pass) removedBefore(ctx context.Context, head string, removed []string) (bool, error) {
 	if slices.Contains(removed, head) {
 		return true, nil
 	}
-	if len(parentRule) == 0 {
+	if len(removed) == 0 {
 		return false, nil
 	}
 	parents, err := p.f.CommitParents(ctx, head)
 	if err != nil {
 		return false, fmt.Errorf("读取 %s 的父提交：%w", head, err)
 	}
-	return len(parents) == 2 && slices.ContainsFunc(parents, func(s string) bool { return slices.Contains(parentRule, s) }), nil
+	return len(parents) == 2 && slices.ContainsFunc(parents, func(s string) bool { return slices.Contains(removed, s) }), nil
 }
 
 // autoPullEligible 判断 PR 本身是否可以自动入队：打开、不是 draft、不是 fork、目标是允许合并的分支、没有 kiln:hold。
@@ -164,7 +162,7 @@ func autoPullEligible(p *forge.Pull, cfg *mergecfg.Config, defaultBranch string)
 }
 
 // autoVerified 判断 head 的验证是否全部通过（与合并前的判断相同，PLAN #28.3）：按默认分支规划完成，run 全部结束、
-// 没有失败、至少一个没被跳过，必需的验证（auto 要求其中有 ai-review，只有结论 no_issues 的审计 run 成功）都存在且成功。
+// 没有失败、至少一个没被跳过，必需的验证都存在且成功。
 func autoVerified(s *snapshot) bool {
 	if !s.Processed || len(s.Runs) == 0 {
 		return false

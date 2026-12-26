@@ -10,9 +10,9 @@ import (
 
 // mqSampleParams 是契约测试中原因码的参数：每个原因码只用到其中的一部分。
 var mqSampleParams = mergequeue.NoteParams{
-	Branch: "dev", From: "main", Allowed: []string{"main", "dev"}, Pos: 2, Done: 1, Total: 3, Tries: 2, Detail: "boom",
-	Checks: []string{"ci", "ai-review"}, Runs: []mergequeue.RunRef{{Name: "CI", ID: 3, State: "failed"}},
-	SHA: "0123456789abcdef0123", WorkItem: 12, State: "stopped", Closed: []int{3, 4},
+	Branch: "dev", Allowed: []string{"main", "dev"}, Pos: 2, Done: 1, Total: 3, Tries: 2, Detail: "boom",
+	Checks: []string{"ci", "ci/test"}, Runs: []mergequeue.RunRef{{Name: "CI", ID: 3, State: "failed"}},
+	SHA: "0123456789abcdef0123", State: "stopped", Closed: []int{3, 4},
 }
 
 // zhList 把领域层中文说明中的列表分隔符换成消息参数的分隔符（参数是纯文字，不按语言连接）。

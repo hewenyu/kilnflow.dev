@@ -430,33 +430,3 @@
 .progressWarn {
   color: var(--fgColor-attention);
 }
-
-/* AI 审计的结果 */
-.finding {
-  display: block;
-}
-
-.findingTitle {
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--base-size-8);
-  align-items: center;
-}
-
-.findingLoc {
-  color: var(--fgColor-muted);
-  font-size: var(--text-body-size-small);
-}
-
-.findingBody {
-  margin: var(--base-size-8) 0 0;
-}
-.preWrap {
-  white-space: pre-wrap;
-}
-
-.aiList {
-  margin: var(--base-size-8) 0 0;
-  padding-left: var(--base-size-20);
-}

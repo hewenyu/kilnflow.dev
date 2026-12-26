@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cicheck"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -56,20 +55,6 @@ func (i *Ingester) handleCheckSuiteRerequest(ctx context.Context, delivery strin
 			i.log.Warn("重跑", "run", id, "err", err)
 		}
 	}
-	if i.reviews != nil {
-		aiIDs, err := i.reviews.TerminalRunsOnSHA(ctx, repo.ID, p.CheckSuite.HeadSHA)
-		if err != nil {
-			return "", err
-		}
-		for _, id := range aiIDs {
-			if _, err := i.reviews.Rerun(ctx, ai.RerunRequest{RunID: id, Actor: githubActor(sender), DeliveryID: delivery}); err != nil {
-				if _, ok := gh.RateLimited(err); ok {
-					return "", err
-				}
-				i.log.Warn("重跑 AI 审计", "run", id, "err", err)
-			}
-		}
-	}
 	return fmt.Sprintf("重跑 %d 个 run", len(ids)), nil
 }
 
@@ -85,20 +70,6 @@ func rerunFailed(err error) (string, error) {
 // external_id 指向的 run 必须属于事件的仓库 repo，否则丢弃（不让一个仓库的事件重跑另一个仓库的 run）。
 // 重跑本身失败（例如 run 还没有结束）时只记录原因，不重试事件；事件重试时按 delivery 去重，不会重复重跑。
 func (i *Ingester) handleRerequest(ctx context.Context, delivery string, repo *store.Repo, externalID, sender string) (string, error) {
-	if aiRunID, ok := ai.ParseExternalID(externalID); ok && i.reviews != nil {
-		orig, err := i.reviews.GetRun(ctx, aiRunID)
-		if errors.Is(err, ai.ErrNotFound) || (err == nil && orig.RepoID != repo.ID) {
-			return dropEvent("找不到 AI 审计记录")
-		}
-		if err != nil {
-			return "", err
-		}
-		next, err := i.reviews.Rerun(ctx, ai.RerunRequest{RunID: aiRunID, Actor: githubActor(sender), DeliveryID: delivery})
-		if err != nil {
-			return rerunFailed(err)
-		}
-		return fmt.Sprintf("重跑 AI 审计 #%d（新建 #%d）", aiRunID, next.ID), nil
-	}
 	target, err := cicheck.ParseExternalID(externalID)
 	if errors.Is(err, cicheck.ErrUnknownExternalID) {
 		return "", nil

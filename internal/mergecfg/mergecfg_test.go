@@ -54,11 +54,11 @@ func TestParse(t *testing.T) {
 
 // required：<workflow> 或 <workflow>/<job>，workflow 不带扩展名，不能重复。
 func TestParseRequired(t *testing.T) {
-	c, err := Parse([]byte("required: [ci, ci/test, ai-review, release.v2/build_all]\n"))
+	c, err := Parse([]byte("required: [ci, ci/test, lint, release.v2/build_all]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Requirement{{"ci", ""}, {"ci", "test"}, {AIReview, ""}, {"release.v2", "build_all"}}
+	want := []Requirement{{"ci", ""}, {"ci", "test"}, {"lint", ""}, {"release.v2", "build_all"}}
 	if !slices.Equal(c.Requirements, want) {
 		t.Fatalf("Requirements = %v，期望 %v", c.Requirements, want)
 	}
@@ -79,7 +79,7 @@ func TestParseRequired(t *testing.T) {
 	}
 }
 
-// Kiln 仓库自己的 .kiln/merge.yml：合并队列用 squash 合并，要求 CI 的测试和 AI 审计，审计通过后自动入队，合并后自动打 tag。
+// Kiln 仓库自己的 .kiln/merge.yml：合并队列用 squash 合并，要求 CI 验证，通过后自动入队，合并后自动打 tag。
 func TestRepoConfig(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", Path))
 	if err != nil {
@@ -92,11 +92,11 @@ func TestRepoConfig(t *testing.T) {
 	if c.Method != MethodSquash {
 		t.Errorf("method %q，应为 %s", c.Method, MethodSquash)
 	}
-	if !slices.Contains(c.Required, "ci/test") || !slices.Contains(c.Required, AIReview) {
-		t.Errorf("required %v，应包含 ci/test 和 %s", c.Required, AIReview)
+	if !slices.Contains(c.Required, "ci/test") || slices.Contains(c.Required, "ai-review") {
+		t.Errorf("required %v，应包含 ci/test 且不包含 ai-review", c.Required)
 	}
 	if !c.Auto {
-		t.Error("auto 应为 true：验证和 AI 审计通过后自动入队")
+		t.Error("auto 应为 true：必需验证通过后自动入队")
 	}
 	// Kiln 靠合并后自动打 tag 发版（PLAN #29.4）：删掉 tag 配置后合并不再打 tag、不再发布
 	if c.Tag == nil || c.Tag.PrefixOr() != "v" || c.Tag.Initial != "0.1.0" {
@@ -104,9 +104,9 @@ func TestRepoConfig(t *testing.T) {
 	}
 }
 
-// TestParseAutoTag：auto 要求 required 中有 ai-review；tag 的前缀和初始版本的默认值与校验。
+// TestParseAutoTag：auto 要求 required 至少有一项验证；tag 的前缀和初始版本的默认值与校验。
 func TestParseAutoTag(t *testing.T) {
-	c, err := Parse([]byte("auto: true\nrequired: [ci, ai-review]\ntag: {}\n"))
+	c, err := Parse([]byte("auto: true\nrequired: [ci]\ntag: {}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,8 +121,8 @@ func TestParseAutoTag(t *testing.T) {
 		t.Fatalf("没有 tag: 时不打 tag：%+v", c)
 	}
 	for in, wantErr := range map[string]string{
-		"auto: true\n":                  "ai-review",
-		"auto: true\nrequired: [ci]\n":  "ai-review",
+		"auto: true\n":                  "至少一项验证",
+		"auto: true\nrequired: []\n":    "至少一项验证",
 		"tag:\n  prefix: ../v\n":        "tag.prefix",
 		"tag:\n  prefix: -v\n":          "tag.prefix",
 		"tag:\n  prefix: a..b\n":        "tag.prefix",

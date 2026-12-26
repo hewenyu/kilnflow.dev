@@ -49,8 +49,6 @@ const (
 	envReconcileInterval    = "KILN_RECONCILE_INTERVAL"
 	envReconcileRepos       = "KILN_RECONCILE_REPOS"
 	envRetention            = "KILN_RETENTION"
-	envAIMCPToken           = "KILN_AI_MCP_TOKEN"
-	envAIMCPTokenFile       = "KILN_AI_MCP_TOKEN_FILE"
 )
 
 const (
@@ -90,7 +88,6 @@ type Config struct {
 	Users  map[string]bool
 
 	AdminToken string
-	AIMCPToken string
 	MasterKey  []byte
 
 	LeaseTTL        time.Duration
@@ -148,7 +145,6 @@ func LoadConfig() (*Config, error) {
 		Admins:              splitSet(os.Getenv(envAdmins)),
 		Users:               splitSet(os.Getenv(envUsers)),
 		AdminToken:          os.Getenv(envAdminToken),
-		AIMCPToken:          strings.TrimSpace(os.Getenv(envAIMCPToken)),
 	}
 	c.setDefaults()
 	if c.PublicURL == "" {
@@ -171,9 +167,6 @@ func LoadConfig() (*Config, error) {
 	}
 	if len(c.AdminToken) < minAdminTokenLen {
 		return nil, fmt.Errorf("需要设置 %s（至少 %d 个字符），kiln CLI 和 Dashboard 登录使用它", envAdminToken, minAdminTokenLen)
-	}
-	if err := c.loadAIMCPToken(); err != nil {
-		return nil, err
 	}
 	if s := os.Getenv(envGitHubAppID); s != "" {
 		id, err := strconv.ParseInt(s, 10, 64)
@@ -224,22 +217,6 @@ func LoadConfig() (*Config, error) {
 		c.Retention = d
 	}
 	return c, nil
-}
-
-func (c *Config) loadAIMCPToken() error {
-	if c.AIMCPToken == "" {
-		if f := os.Getenv(envAIMCPTokenFile); f != "" {
-			b, err := readConfigFile(f)
-			if err != nil {
-				return err
-			}
-			c.AIMCPToken = strings.TrimSpace(string(b))
-		}
-	}
-	if c.AIMCPToken != "" && len(c.AIMCPToken) < minAdminTokenLen {
-		return fmt.Errorf("%s 至少需要 %d 个字符", envAIMCPToken, minAdminTokenLen)
-	}
-	return nil
 }
 
 // defaultPublicURL 是没有设置 KILN_PUBLIC_URL 时由监听地址推出的地址：监听所有地址（:8080、0.0.0.0:8080）时用 localhost，

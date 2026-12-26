@@ -181,7 +181,7 @@ components:
 内容区居中限宽 1280px（`--kiln-container`），内边距 24 / 32 / 48px（≤767px 左右和上 16px），顶栏、标签导航、通知条同宽对齐；登录页例外，居中 340px。间距取 4 的倍数：Box 内 12 16，区块间 16 或 24，分节 Subhead 上方 40。
 
 - **总览**：初始设置清单（管理员）在最上方；运行分区 + 右侧 296px 栏（今日统计、Runner）。
-- **run / job 详情**：共用 RunHeader 和 256px 侧栏（切换时不动）。run 主栏：通知、触发摘要、job 图、活动；job 主栏：job 名称和信息、通知、日志，再按类型显示产物或发布结果，然后是尝试、job spec。云端 AI 审计不在 job 详情页，见 `AI 审计`（`/ai/reviews`）页。
+- **run / job 详情**：共用 RunHeader 和 256px 侧栏（切换时不动）。run 主栏：通知、触发摘要、job 图、活动；job 主栏：job 名称和信息、通知、日志，再按类型显示产物或发布结果，然后是尝试、job spec。
 - **Runner**：CI Runner 列表为一个 Box（标题行是可点的分类计数和筛选菜单），详情为概况、升级、升级记录三个 Box。合并队列每个仓库一个 Box。
 - **设置**：256px NavList + 内容，表单最宽 640px。
 
@@ -229,15 +229,14 @@ Primer `Label`。run / job / attempt 状态按大类映射（`labelVariant(state
 ### RunRow 与 Runner 行
 - **RunRow**：状态图标 / 标题与说明（仓库、事件、commit、提交者）/ ref / 时间与耗时；重跑和配置错误用 Label 标在标题后。
 - **CI Runner 行**：RunnerIcon / 名称 + pool + 状态 Label / 12px 键值和正在执行的 job / 管理员操作。连接（在线 / 离线 / 已吊销）和接单（接单中 / 已暂停接单）分成两个 Label；升级只显示一句状态，操作在详情页。
-- **CI Runner 与云端 AI 审计**：`Runner`（`/runners`）只列执行 CI job 的 `kiln-runner` 机器并支持按台升级；云端 AI 审计在独立标签 `AI 审计`（`/ai/reviews`）中展示运行列表、详情、规则提交（`base_sha`）、尝试记录及重跑/取消操作。
 
 ### StatusIcon
 run / job / attempt 状态都用它，同 Actions、不自创：成功绿勾、失败红叉、执行中自绘琥珀转动圆环、排队 `DotFillIcon` 和等待上游 `ClockIcon`（琥珀）、取消 `StopIcon` 和跳过 `SkipIcon`（灰）、未知灰色 `AlertFillIcon`。RunnerIcon 同理：已吊销红叉、离线琥珀警告、执行中圆环、暂停接单灰色 `CircleSlashIcon`、空闲绿勾。旁有文字时 `aria-hidden`，单独出现必须有 `label`；定时刷新不能让它重新挂载（动画会从头开始）。
 
 ### Navigation
 - **顶栏**：左 32px 窑形标识 + "Kiln"，右 24px 头像菜单（身份、登录与身份、退出登录）。
-- **UnderlineNav**：总览、运行、AI 审计、合并队列、Runner、设置（仅管理员），各带 Octicon；"运行"显示进行中 run 的计数。
-- **PageHeader**（总览、运行、AI 审计、合并队列、Runner 列表和详情、本地缓存）：标题 + 至多一行灰字说明，右侧操作；子页面的返回按钮也放在右侧；长说明放帮助 details。
+- **UnderlineNav**：总览、运行、合并队列、Runner、设置（仅管理员），各带 Octicon；"运行"显示进行中 run 的计数。
+- **PageHeader**（总览、运行、合并队列、Runner 列表和详情、本地缓存）：标题 + 至多一行灰字说明，右侧操作；子页面的返回按钮也放在右侧；长说明放帮助 details。
 - **RunHeader**（run / job 详情）：位置行（运行 / 仓库 / #ID）、24px 状态图标 + run 标题 + 补充 Label、右侧操作、底部分隔线。
 - **Subhead**（设置页）：下边线，右侧操作或状态 Label，下方灰字说明；子页在标题中用 Crumbs（"环境 / release"）；`danger` 时标题变红。
 - **SettingsLayout / RunSidebar**：NavList（设置分"构建""账号"两组；run 侧栏为"概要" + "Jobs"，job 前带 StatusIcon），sticky。
@@ -270,7 +269,7 @@ run / job / attempt 状态都用它，同 Actions、不自创：成功绿勾、�
 ### Copy
 - 界面支持简体中文（`zh-CN`，默认）和英文（`en`）：按用户手动选择、浏览器语言、`zh-CN` 的顺序决定，头像菜单和未登录页面右上角可以切换，切换立即生效、不重新加载页面。所有给人看的文字（含 `aria-label`、`title`、`placeholder`、表格的 `data-label`、确认对话框）都从词典取，不在组件中写死；服务端给消息键和原始参数，不拼文案；`make lint` 中的 ESLint 规则 `kiln/no-hardcoded-ui-text` 拦截写死的中文和英文界面文字。词典、写法和检查见 [docs/I18N.md](docs/I18N.md)。
 - 中文文案：Actions 术语保留英文（run、job、workflow、Runner、environment、secret、tag、pool、executor），Re-run 译"重跑"；中文与英文 / 数字间留空格（"6 个 job"）。英文文案用 GitHub 的说法（"Re-run"、"In progress"、"Queued"），句首大写，按钮用动词开头。
-- 原始内容不翻译：日志、仓库名、分支 / tag / commit 标题、job 名、产物名和 AI 报告。
+- 原始内容不翻译：日志、仓库名、分支 / tag / commit 标题、job 名和产物名。
 - 相对时间（"13 分钟前" / "13 minutes ago"，悬停显示具体时间），耗时"3 分 30 秒" / "3m 30s"；日期时间按浏览器的时区和语言格式化；长版本号和 SHA 缩短，完整值放 `title` 或复制按钮。
 - 按钮动词开头并说清对象（"重跑这个 job""取消运行""升级到 0.1.44…"）。
 - 状态、空状态、失败都给原因和下一步。

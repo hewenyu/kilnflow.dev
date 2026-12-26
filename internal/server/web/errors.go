@@ -157,7 +157,7 @@ func apiError(w http.ResponseWriter, status int, t uiText) {
 	_ = json.NewEncoder(w).Encode(t)
 }
 
-// logError 把读取日志时 admin.Service 的错误转换为接口的响应：NotFound 为 404（id 是 job 或 AI 任务，attempt 为 0 表示当前尝试），
+// logError 把读取日志时 admin.Service 的错误转换为接口的响应：NotFound 为 404（id 是 job，attempt 为 0 表示当前尝试），
 // 其他为 500，只给错误编号（不显示内部错误）。不按错误原文判断：找不到的是对象本身还是指定的 attempt，由请求的参数决定。
 // 浏览器直接打开的地址用 adminPageError（错误页）。
 func (d *Dashboard) logError(w http.ResponseWriter, r *http.Request, subj logSubject, id, attempt int64, err error) {

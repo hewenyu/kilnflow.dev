@@ -2,7 +2,7 @@
 
 本文件是 `C1–C23` 和 `D1–D12` 的唯一正文；[AGENTS.md](../AGENTS.md) 只保留每条一行的索引。改动不能违反这些决定。
 
-要改某一条：先和用户确认，再在同一个 PR 中更新本文件和 `AGENTS.md` 的索引。Kiln 的 AI 开发在 PR 的决策记录中声明 `confirmed_decision` 并写明理由，这样的 PR 会暂停（`kiln:hold`）等用户确认（C21）。
+要改某一条：先和用户确认，再在同一个 PR 中更新本文件和 `AGENTS.md` 的索引，并在决策记录中声明 `confirmed_decision` 写明理由。
 
 ## C1–C23 根本决定
 
@@ -22,15 +22,15 @@
 | C12 | 默认事件驱动，不在启动或定时全量扫描 | 漏掉的事件靠显式补对账或可选的周期对账 |
 | C13 | 只写模块的功能测试和单元测试，不写端到端测试 | 外部系统用进程内替身 |
 | C14 | Dashboard 用 GitHub 风格，React + `@primer/react`，内嵌在 kiln-server | 概念、位置、图标与 GitHub Actions 一致（[DESIGN.md](../DESIGN.md)） |
-| C15 | `kiln-runner` 专注执行 CI job。AI 审计报告格式由 `internal/aireport` 维护；PR 审计由 `internal/server/ai` 通过可插拔云端驱动接口调度（首个驱动为 `codex-cloud` MCP），支持单管理员 OAuth 2.1（`S256` PKCE）与可选静态 Bearer | CI 保持精简稳定；AI 按多云端演进 |
+| C15 | Kiln（`kiln-server` 与 `kiln-runner`）专注 CI、多目标发布、合并队列与自动打 tag，不内置 AI 开发或 AI 审计（AI 与沙箱算力作为外部独立系统解耦演进） | CI 保持精简稳定；AI 算力按独立系统演进 |
 | C16 | Runner 升级包发布到 npm（公开），不签名；npm 的 registry、scope、token 按账号在 Kiln 中配置，workflow 只写包的短名；Runner 自己从 npm 查询最新版本、下载核对，管理员在 Runner 详情页按台升级；Runner 本地只留两个版本，由固定的启动器切换和回滚；Server 由用户手动换镜像升级 | Server 不保存升级包、不访问 npm（C10 不变）；`release.npm` 不写凭据 |
 | C17 | 合并队列由 Kiln 自己实现（不用平台的 merge queue / auto-merge），写操作由 Server 调平台 API 执行；每个仓库只有一个执行者，每次按最新状态重新判断，允许合并的目标分支由 `.kiln/merge.yml` 的 `branches` 配置、各分支独立排队；现在只接 GitHub，队列只依赖平台接口 | 不需要分支保护；没有"判断"和"执行"之间的异步间隔；以后接其他平台只需实现接口 |
-| C18 | 经过 PR 合入发版分支（`tag.branch`，不写时是合并那一刻的默认分支）的非 fork commit（无 `release:skip`，无论合并者是人还是机器人）由 Server 按仓库规则（`.kiln/merge.yml` 的 `tag:`）打 tag，并直接规划这个 tag 的发布；合入其他允许合并的分支的合并不打 tag，同一个 commit 随后从发版分支合入时重新裁决；开启 `auto` 的仓库（`required` 须含 `ai-review`）在验证和 AI 审计通过后自动入队 | 发版只需要合并 PR；发布仍然只由 tag 触发 |
+| C18 | 经过 PR 合入发版分支（`tag.branch`，不写时是合并那一刻的默认分支）的非 fork commit（无 `release:skip`，无论合并者是人或机器人）由 Server 按仓库规则（`.kiln/merge.yml` 的 `tag:`）打 tag，并直接规划这个 tag 的发布；合入其他允许合并的分支的合并不打 tag，同一个 commit 随后从发版分支合入时重新裁决；开启 `auto: true` 的仓库须配置非空 `required`，验证通过后自动入队 | 发版只需要合并 PR；发布仍然只由 tag 触发 |
 | C19 | 需要排队、互斥或按顺序执行的场景（同一对象上的多个写操作、重试、并发事件等），按场景考虑沿用合并队列的做法自己实现：状态在 Postgres 中，每个对象只有一个执行者（advisory lock），不依赖外部平台的队列，也不拆成互相独立的异步任务。"每次按最新状态重新判断"只用于幂等或带条件的写操作（合并带期望的 head、建 tag 时名字被占用会失败）；**没有幂等键的外部写操作（评论、关闭 issue）先写意图、最多尝试一次**：调用前记下"已尝试"，结果不明时不再重试，按之后读到的状态记为完成或"结果未知"交给人（2026-11-09 用户决定）。是否采用看场景，简单的单次通知仍可直接用 outbox | 可控：顺序、重试、失败原因都在一处，可在 Dashboard 中看到；不会因为响应丢失或读到滞后的副本重复评论、重复关闭 |
-| C20 | CI 与 AI 在领域上彻底分开：AI 任务不放在 `jobs` / `runs` / `attempts`，有自己的表、调度、生命周期和协议；两边只共用代码层面的机制（认证、升级、租约工具、日志、CAS、outbox）。CI 求稳，AI 按频繁演进设计（2026-11-10 用户决定） | AI 加任务类型、换驱动、改协议时不牵动 CI |
-| C21 | （重构期暂缓）内置 AI 开发已卸载，后续按多云端方式重新接入 | 避免维护两套异构开发流 |
+| C20 | （已退役）原“CI 与 AI 领域拆分”随内置 AI 卸载废止；Server 保留共用、CI、合并与组装边界，由 `internal/archtest` 强制校验 | 保留三领域与组装层边界 |
+| C21 | （已退役）内置 AI 开发已卸载，并入 C15 独立解耦策略 | 不再内置 AI 开发子系统 |
 | C22 | 领取（Native）或预留（托管）即 `running`：同一事务中选中、`epoch+1`、创建 attempt。Native Runner 领取时签发租约、立即开始执行；托管执行在实际开始前由 attempt 的 `phase` 区分已预留、已提交、已在外部排队，期间占用配额但 `jobs.started_at` 为空、Check Run 显示 queued；Native 与托管经同一个调度核心和原子预留入口（2026-11-11 用户确认） | 不加 job 状态，所有按 `running` 计数的规则（仓库并发、max-parallel、同 key 合并）自动计入预留；同一个 job 不会被两种触发方式各领一次 |
-| C23 | （重构期暂缓）合并队列保留 `DevOwner` 接口以便后续接入；当前 PR 冲突由提交者处理 | 保持合并队列接口稳定 |
+| C23 | （已退役）合并队列不再保留 `DevOwner` AI 冲突接管接口，PR 合并冲突统一出队并评论请提交者处理 | 冲突处理单一路径，接口更简洁 |
 
 ## D1–D12 架构决策
 

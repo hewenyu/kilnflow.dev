@@ -335,8 +335,8 @@ func TestPageMergeQueue_Text(t *testing.T) {
 	e.exec(`INSERT INTO merge_queue (repo_id, pr_number, state, status, status_code, status_params)
 		VALUES ($1, 12, 'queued', '等待验证：1/2 个 run 已结束', 'wait_runs', '{"done":1,"total":2}')`, testRepoID)
 	e.exec(`INSERT INTO merge_queue (repo_id, pr_number, state, reason, reason_code, reason_params, removal, finished_at)
-		VALUES ($1, 11, 'removed', '与目标分支 main（0123456789ab）冲突，已交给 AI 开发返修（工作项 #12）', 'conflict_dev',
-		'{"branch":"main","sha":"0123456789abcdef","work_item":12}', 'conflict_dev', now() - interval '3 minutes')`, testRepoID)
+		VALUES ($1, 11, 'removed', '与目标分支 main（0123456789ab）冲突，请提交者把目标分支合并进来（或 rebase）解决冲突', 'conflict_author',
+		'{"branch":"main","sha":"0123456789abcdef"}', 'conflict_author', now() - interval '3 minutes')`, testRepoID)
 	e.exec(`INSERT INTO merge_queue (repo_id, pr_number, state, merge_sha, status, status_code, status_params, issues_state, issues_tries,
 		finished_at) VALUES ($1, 10, 'merged', 'abc', '关闭关联的 issue 失败（第 1 次，稍后重试）：403', 'issues_retry',
 		'{"tries":1,"detail":"403","rejected":true}', 'pending', 1, now() - interval '2 minutes')`, testRepoID)
@@ -366,7 +366,7 @@ func TestPageMergeQueue_Text(t *testing.T) {
 		textZH(t, failing.Status) != "关闭关联的 issue 失败（第 1 次，稍后重试）：403（GitHub App 需要 Issues 的读写权限，见 DEPLOY.md #3）" {
 		t.Errorf("关闭失败：状态 %+v（%s），级别 %q", failing.Status, textZH(t, failing.Status), failing.StatusTone)
 	}
-	if removed.Reason.id != msgMQReasonConflictDev || textZH(t, removed.Reason) != "与目标分支 main（0123456789ab）冲突，已交给 AI 开发返修（工作项 #12）" ||
+	if removed.Reason.id != msgMQReasonConflictAuthor || textZH(t, removed.Reason) != "与目标分支 main（0123456789ab）冲突，请提交者把目标分支合并进来（或 rebase）解决冲突" ||
 		removed.StatusTone != toneNone {
 		t.Errorf("冲突出队：原因 %+v，级别 %q", removed.Reason, removed.StatusTone)
 	}

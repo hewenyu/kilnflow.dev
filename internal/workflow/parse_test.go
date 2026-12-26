@@ -73,17 +73,6 @@ func TestParseFileLevelDiags(t *testing.T) {
 	}
 }
 
-// ai-review 保留给内建的 AI 审计：同名的普通 workflow 会被当成 AI 审计（合并队列的必需验证、Check Run 名称）。
-func TestParseReservedName(t *testing.T) {
-	for _, f := range []string{"ai-review.yml", "ai-review.yaml", ".kiln/workflows/ai-review.yml"} {
-		_, diags := Parse(f, []byte("on: pull_request\n"+okJob))
-		wantDiag(t, diags, "保留给 Kiln 的 AI 审计")
-	}
-	if _, diags := Parse("ai-review-extra.yml", []byte("on: pull_request\n"+okJob)); diags.HasErrors() {
-		t.Fatalf("ai-review-extra.yml 不应报错：%v", diags)
-	}
-}
-
 // on 的各种写法和其中的错误。
 func TestParseOn(t *testing.T) {
 	t.Run("单个事件名", func(t *testing.T) {

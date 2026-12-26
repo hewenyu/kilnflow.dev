@@ -28,8 +28,6 @@ import (
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai/driver/codexmcp"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cicheck"
@@ -110,9 +108,6 @@ type Server struct {
 	runnerAPI *runnerapi.Service
 	// publish 领取并执行发布 job。
 	publish *publish.Worker
-	// ai 是云端 AI 审计引擎，codexMCP 是内置的 Codex Cloud MCP 驱动。
-	ai       *ai.Service
-	codexMCP *codexmcp.Driver
 	// mergeQueue 是合并队列（PLAN #28）。
 	mergeQueue *mergequeue.Service
 	// autoTag 给经过 PR 合入默认分支的 commit 打 tag 并规划发布（PLAN #29.4）。
@@ -165,7 +160,7 @@ func New(ctx context.Context, cfg *Config, log *slog.Logger) (*Server, error) {
 	return s, nil
 }
 
-// init 读取密钥、创建 GitHub 客户端，并组装 CI、AI、合并三个领域和管理操作、Dashboard（PLAN #30.3：领域之间只通过这里注入的
+// init 读取密钥、创建 GitHub 客户端，并组装 CI、合并两个领域和管理操作、Dashboard（PLAN #30.3：领域之间只通过这里注入的
 // 接口和 outbox 事件交互）。
 func (s *Server) init(ctx context.Context) error {
 	var err error
@@ -225,33 +220,10 @@ func (s *Server) init(ctx context.Context) error {
 		DB: s.db, GitHub: s.gh, CAS: s.cas, Engine: s.engine, Outbox: s.outbox, Logs: s.logs, Hub: s.hub, Log: s.log,
 	})
 
-	// AI
-	s.ai = ai.New(ai.Config{PublicURL: s.cfg.PublicURL, AppID: s.cfg.GitHubAppID}, ai.Deps{
-		DB: s.db, GitHub: s.gh, Git: git, Outbox: s.outbox, Hub: s.hub, Log: s.log,
-		CIVerifications: engine.PRVerifications,
-		UpdatedFrom:     mergequeue.UpdatedFrom,
-		PRPlanned: func(ctx context.Context, q store.Querier, repoID int64, pr int, head, baseRef string) (bool, error) {
-			var planned bool
-			err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pr_plans WHERE repo_id=$1 AND pr_number=$2 AND sha=$3 AND base_ref=$4)`,
-				repoID, pr, head, baseRef).Scan(&planned)
-			return planned, err
-		},
-	})
-	s.codexMCP = codexmcp.New(codexmcp.Config{
-		PublicURL: s.cfg.PublicURL, StaticToken: s.cfg.AIMCPToken, MasterKey: s.cfg.MasterKey,
-	}, codexmcp.Deps{
-		DB: s.db, AI: s.ai, Outbox: s.outbox, BrowserAuth: serverBrowserAuth{s}, Log: s.log,
-	})
-	s.ai.RegisterDriver(s.codexMCP)
-	s.ai.RegisterOutbox(func(kind string, h func(context.Context, []byte) error) {
-		s.outboxWorker.Handle(kind, h)
-	})
-	s.outboxWorker.Handle(codexmcp.KindWebhook, s.codexMCP.HandleWebhookOutbox)
-
 	// 合并
 	s.mergeQueue = mergequeue.New(mergequeue.Deps{
 		DB: s.db, Forge: forgeFor, Outbox: s.outbox, Hub: s.hub, Log: s.log, PublicURL: s.cfg.PublicURL,
-		Verifications: []store.VerificationSource{engine.PRVerifications, s.ai.PRVerifications},
+		Verifications: []store.VerificationSource{engine.PRVerifications},
 	})
 	s.outboxWorker.Handle(mqevents.KindMergeQueue, s.mergeQueue.HandleOutbox)
 	s.autoTag = autotag.New(autotag.Deps{
@@ -269,14 +241,14 @@ func (s *Server) init(ctx context.Context) error {
 		ReconcileRepos:    s.cfg.ReconcileRepos,
 	}, ingest.Deps{
 		DB: s.db, GitHub: s.gh, Planner: s.planner, Outbox: s.outbox, Engine: s.engine, Hub: s.hub, Log: s.log,
-		IsSelf: s.isSelf, MergeQueue: s.mergeQueue, AutoTag: s.autoTag, Reviews: s.ai,
+		IsSelf: s.isSelf, MergeQueue: s.mergeQueue, AutoTag: s.autoTag,
 	})
 	s.retention = retention.New(retention.Config{
 		Retention: s.cfg.Retention, Interval: s.cfg.RetentionInterval, PublishWorkDir: publishDir,
-	}, retention.Deps{DB: s.db, CAS: s.cas, Logs: s.logs, Log: s.log, Purgers: []retention.Purger{s.ai}})
+	}, retention.Deps{DB: s.db, CAS: s.cas, Logs: s.logs, Log: s.log})
 	s.admin = admin.New(admin.Config{MasterKey: s.cfg.MasterKey}, admin.Deps{
 		DB: s.db, Engine: s.engine, Planner: s.planner, Ingest: s.ingest, Logs: s.logs, CAS: s.cas,
-		MergeQueue: s.mergeQueue, AutoTag: s.autoTag, AI: s.ai, Hub: s.hub, Log: s.log,
+		MergeQueue: s.mergeQueue, AutoTag: s.autoTag, Hub: s.hub, Log: s.log,
 	})
 	s.dashboard, err = web.New(web.Config{
 		PublicURL:          s.cfg.PublicURL,
@@ -287,24 +259,8 @@ func (s *Server) init(ctx context.Context) error {
 		Users:              s.cfg.Users,
 		LeaseTTL:           s.cfg.LeaseTTL,
 		AcquireLongPoll:    s.cfg.AcquireLongPoll,
-	}, web.Deps{DB: s.db, Admin: s.admin, Keys: s.keys, Log: s.log, AppSlug: s.appSlug, AI: s.ai})
+	}, web.Deps{DB: s.db, Admin: s.admin, Keys: s.keys, Log: s.log, AppSlug: s.appSlug})
 	return err
-}
-
-type serverBrowserAuth struct{ s *Server }
-
-func (a serverBrowserAuth) AdminBrowserSession(r *http.Request) (string, string, bool, error) {
-	if a.s.dashboard == nil {
-		return "", "", false, nil
-	}
-	return a.s.dashboard.AdminBrowserSession(r)
-}
-
-func (a serverBrowserAuth) LoginRedirectURL(next string) string {
-	if a.s.dashboard == nil {
-		return "/login"
-	}
-	return a.s.dashboard.LoginRedirectURL(next)
 }
 
 // ciAttemptEnded 在 CI attempt 结束的事务提交之后使它在签发登记中失效：吊销它的全部源码 token，之后不再签发
@@ -357,11 +313,6 @@ func (s *Server) handlePRVerified(ctx context.Context, payload []byte) error {
 	})
 	if err == nil {
 		s.hub.KickOutbox()
-	}
-	if s.ai != nil {
-		if aerr := s.ai.OnCIVerificationChanged(ctx, p.RepoID, p.PR, ""); aerr != nil {
-			s.log.Warn("通知 AI 审计前置 CI 变更失败", "repo", p.RepoID, "pr", p.PR, "err", aerr)
-		}
 	}
 	return err
 }
@@ -486,9 +437,6 @@ func (s *Server) Handler() http.Handler {
 	route, h = admin.NewHandler(s.admin, s.keys, connect.WithReadMaxBytes(maxRPCMessage))
 	mux.Handle(route, h)
 	mux.HandleFunc("/cas/{digest}", s.handleCAS)
-	if s.codexMCP != nil {
-		s.codexMCP.RegisterRoutes(mux)
-	}
 	s.dashboard.Register(mux)
 	return mux
 }
@@ -525,11 +473,6 @@ func (s *Server) Run(ctx context.Context) error {
 	wg.Go(func() { s.runLoop(bgCtx, "retention", s.retention.Run) })
 	wg.Go(func() { s.runLoop(bgCtx, "mergequeue", s.mergeQueue.Run) })
 	wg.Go(func() { s.runLoop(bgCtx, "autotag", s.autoTag.Run) })
-	if s.ai != nil {
-		wg.Go(func() {
-			s.runLoop(bgCtx, "ai-sweeper", func(c context.Context) { s.ai.RunSweeper(c, s.cfg.SweepInterval) })
-		})
-	}
 
 	srv := &http.Server{Addr: s.cfg.Listen, Handler: logRequests(s.log, s.Handler()), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
 	return serveHTTP(ctx, srv, shutdownGrace, shutdownTimeout, func() {

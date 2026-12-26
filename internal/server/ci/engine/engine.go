@@ -320,7 +320,7 @@ func (e *Engine) finishRun(ctx context.Context, tx pgx.Tx, run *cistore.Run, job
 		return err
 	}
 	if run.Event == workflow.EventPullRequest && run.PRNumber != nil {
-		// PR 的验证结束：组装层通知合并队列、提名自动入队（没有失败时）、通知 AI 开发的执行者（PLAN #30.3）
+		// PR 的验证结束：组装层通知合并队列、提名自动入队（没有失败时）（PLAN #30.3）
 		if err := e.outbox.PRVerified(ctx, tx, run.RepoID, *run.PRNumber, state == store.RunSucceeded || state == store.RunSkipped); err != nil {
 			return err
 		}

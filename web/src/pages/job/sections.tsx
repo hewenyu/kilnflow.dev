@@ -699,7 +699,7 @@ export function AttemptsSection({ p }: { p: JobPage }) {
   )
 }
 
-/** SpecSection 是 job spec 或 AI 任务的执行输入（JSON，原文不翻译），默认收起；title 不传时为"Job spec"。 */
+/** SpecSection 是 job spec（JSON，原文不翻译），默认收起；title 不传时为"Job spec"。 */
 export function SpecSection({ spec, title }: { spec: string; title?: string }) {
   const t = useT()
   return (

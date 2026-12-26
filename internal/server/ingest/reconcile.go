@@ -152,20 +152,20 @@ func (i *Ingester) refHeads(ctx context.Context, repoID int64) (map[string]refHe
 	return known, nil
 }
 
-// planMissed 为对账发现的变化规划 run 和 AI 审计，成功后把 ref 记入 ref_heads，返回新建的 run 和审计请求数。
+// planMissed 为对账发现的变化规划 run，成功后把 ref 记入 ref_heads，返回新建的 run 数。
 // 只有 GitHub 限流时返回错误（这个仓库本轮停止对账）；其他错误只记录，不更新 ref_heads，
 // 下一轮对账重试（PlanEvent 按 dedupe_key 去重）。
 func (i *Ingester) planMissed(ctx context.Context, req *planner.Request, object string) (int, error) {
 	n, err := i.planEvent(ctx, req)
 	if isRateLimited(err) {
-		return n.total(), err
+		return n, err
 	}
 	if err != nil {
 		i.log.Warn("对账：规划", "repo", req.Repo.FullName(), "event", req.Event, "ref", req.Ref, "err", err)
-		return n.total(), nil
+		return n, nil
 	}
 	i.setRefHead(ctx, req.Repo.ID, req.Ref, req.SHA, object, req.BaseRef)
-	return n.total(), nil
+	return n, nil
 }
 
 // ReconcileResult 是一个仓库的对账结果。

@@ -144,9 +144,8 @@ function QueuedRow({ data, q, e, n, head, admin }: { data: Data; q: Queue; e: Me
   )
 }
 
-/** removals 是冲突出队的类别（PLAN #28.3）：按 PR 的归属，AI 开发的 PR 交回返修，其余的等提交者解决。 */
-const removals: Record<string, { text: MsgKey; variant: 'accent' | 'attention' }> = {
-  conflict_dev: { text: 'mergeQueue.removalDev', variant: 'accent' },
+/** removals 是冲突出队的类别（PLAN #28.3）：等提交者解决冲突。 */
+const removals: Record<string, { text: MsgKey; variant: 'attention' }> = {
   conflict_author: { text: 'mergeQueue.removalAuthor', variant: 'attention' },
 }
 

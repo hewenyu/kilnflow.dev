@@ -274,7 +274,7 @@ type LogChunk struct {
 	Next  int64
 	// Finished 表示日志不会再增长（attempt 已结束且已读到末尾）。
 	Finished bool
-	// State 是 job（或 AI 任务）当前的状态，Terminal 表示已经结束（Dashboard 用它们判断是否需要刷新页面）。
+	// State 是 job 当前的状态，Terminal 表示已经结束（Dashboard 用它们判断是否需要刷新页面）。
 	State    string
 	Terminal bool
 	// Attempt 是实际读取的 attempt（发布 job、还没有 attempt 时为 0）。

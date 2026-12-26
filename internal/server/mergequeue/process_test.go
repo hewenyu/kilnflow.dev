@@ -24,7 +24,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/gittest"
-	"github.com/hewenyu/kilnflow.dev/internal/mergecfg"
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
@@ -76,62 +75,6 @@ type harness struct {
 	afterMerge func()
 	// afterComment 非空时在评论成功之后执行一次（例如取消这次处理的 context，模拟评论生效后、记录下一步之前进程中断）。
 	afterComment func()
-	// dev 是 Deps.DevConflicts 的替身（AI 开发对冲突的处理）。
-	dev *fakeDev
-}
-
-// fakeDev 是 DevConflicts 的替身：owners 是 PR 的归属（没有的是第三方），handBacks 是成功交回的冲突。
-type fakeDev struct {
-	mu        sync.Mutex
-	owners    map[int]DevOwner
-	handBacks []DevConflict
-	// refuse 为真时 HandBack 返回 false（工作项期间结束了）；fail 非 nil 时下一次 HandBack 返回它（事务回滚）。
-	refuse bool
-	fail   error
-}
-
-func (d *fakeDev) Owner(_ context.Context, _ store.Querier, repo int64, pr int, _ string) (DevOwner, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if repo != repoID {
-		return DevOwner{}, nil
-	}
-	return d.owners[pr], nil
-}
-
-func (d *fakeDev) HandBack(ctx context.Context, tx pgx.Tx, c DevConflict) (bool, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if err := d.fail; err != nil {
-		d.fail = nil
-		return false, err
-	}
-	// 在调用方的事务中：看得到同一事务中刚出队的记录
-	var state string
-	if err := tx.QueryRow(ctx, `SELECT state FROM merge_queue WHERE repo_id=$1 AND pr_number=$2 ORDER BY id DESC LIMIT 1`, c.RepoID, c.PR).
-		Scan(&state); err != nil {
-		return false, err
-	}
-	if state != StateRemoved {
-		return false, errors.New("交回时队列项还没有出队（不在同一个事务中）")
-	}
-	if d.refuse {
-		return false, nil
-	}
-	d.handBacks = append(d.handBacks, c)
-	return true, nil
-}
-
-func (d *fakeDev) setOwner(pr int, o DevOwner) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.owners[pr] = o
-}
-
-func (d *fakeDev) backs() []DevConflict {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.handBacks)
 }
 
 // flakyForge 让评论按 harness.failComments 失败、更新分支和合并按 harness.loseUpdateResponses、loseMergeResponses 丢失响应、
@@ -207,7 +150,7 @@ func newHarnessDB(t *testing.T, db *store.DB) *harness {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("没有 git")
 	}
-	h := &harness{t: t, ctx: t.Context(), db: db, dir: t.TempDir(), now: time.Now(), dev: &fakeDev{owners: map[int]DevOwner{}}}
+	h := &harness{t: t, ctx: t.Context(), db: db, dir: t.TempDir(), now: time.Now()}
 	gittest.Init(t, h.dir, "main", map[string]string{"README.md": "demo\n"})
 	h.fake = fakegithub.New(testAccount)
 	t.Cleanup(h.fake.Close)
@@ -223,14 +166,12 @@ func newHarnessDB(t *testing.T, db *store.DB) *harness {
 		},
 		Outbox: outbox.NewWriter(true), Log: slog.New(slog.DiscardHandler), PublicURL: "https://kiln.example",
 		Verifications: []store.VerificationSource{testVerifications},
-		DevConflicts:  h.dev,
 	})
 	h.svc.now = func() time.Time { return h.now }
 	return h
 }
 
-// testVerifications 是测试用的验证来源：PR head 的 pull_request run（与 CI 的来源相同的条件，在调用方的事务中读取）；
-// workflow 正好是 ai-review（没有扩展名）的 run 模拟内建的 AI 审计（AI 的来源由 ai/review 的测试覆盖）。
+// testVerifications 是测试用的验证来源：PR head 的 pull_request run（与 CI 的来源相同的条件，在调用方的事务中读取）。
 func testVerifications(ctx context.Context, q store.Querier, repo int64, pr int, head, baseRef string, withJobs bool) ([]store.Verification, error) {
 	rows, err := q.Query(ctx, `SELECT r.id, r.workflow_name, r.workflow, r.state,
 			COALESCE(array_agg(j.job_name ORDER BY j.id) FILTER (WHERE j.id IS NOT NULL), '{}'),
@@ -248,7 +189,7 @@ func testVerifications(ctx context.Context, q store.Querier, repo int64, pr int,
 		if err := row.Scan(&v.ID, &v.Name, &file, &v.State, &names, &states); err != nil {
 			return v, err
 		}
-		v.Source, v.Builtin = workflow.BaseName(file), file == mergecfg.AIReview
+		v.Source = workflow.BaseName(file)
 		for i, n := range names {
 			v.Jobs = append(v.Jobs, store.VerificationJob{Name: n, State: states[i]})
 		}
@@ -764,7 +705,7 @@ func TestRemovals(t *testing.T) {
 	}
 }
 
-// TestUpdateConflict：第三方 PR（没有 AI 开发的工作项负责）与目标分支冲突：出队、请提交者解决，不交给 AI 开发。
+// TestUpdateConflict：PR 与目标分支冲突时出队并请提交者解决。
 func TestUpdateConflict(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -781,8 +722,8 @@ func TestUpdateConflict(t *testing.T) {
 		!strings.Contains(p.Comments[0], "重新加上 `"+Label+"`") {
 		t.Fatalf("PR = %+v", p)
 	}
-	if e.Removal != RemovalConflictAuthor || e.ConflictBase != h.git("rev-parse", "main") || len(h.dev.backs()) != 0 {
-		t.Fatalf("第三方 PR 的冲突：removal=%q base=%q，交回 %v", e.Removal, e.ConflictBase, h.dev.backs())
+	if e.Removal != RemovalConflictAuthor {
+		t.Fatalf("冲突出队记录：removal=%q", e.Removal)
 	}
 }
 
@@ -889,16 +830,13 @@ func TestUpdateForbidden(t *testing.T) {
 	})
 	h.verified(7, head, store.RunSucceeded)
 
-	h.dev.setOwner(7, DevOwner{Kind: DevOwnerActive, BaseRef: "main", WorkItem: 1})
-
 	h.process()
 	e := h.wantState(7, StateRemoved, "Resource not accessible by integration")
 	if p := h.pull(7); len(p.Comments) != 1 || slices.Contains(p.Labels, Label) {
 		t.Fatalf("PR = %+v", p)
 	}
-	// 没有权限不是冲突：即使是 AI 开发的 PR 也不交回
-	if e.Removal != "" || len(h.dev.backs()) != 0 {
-		t.Fatalf("没有权限时：removal=%q，交回 %v", e.Removal, h.dev.backs())
+	if e.Removal != "" {
+		t.Fatalf("没有权限时：removal=%q", e.Removal)
 	}
 }
 
@@ -1001,7 +939,7 @@ func TestConfig(t *testing.T) {
 func TestRequired(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.commit(map[string]string{".kiln/merge.yml": "required: [ci/test, ai-review]\n"}, "要求 ci/test 和 AI 审计")
+	h.commit(map[string]string{".kiln/merge.yml": "required: [ci/test, lint]\n"}, "要求 ci/test 和 lint")
 	run := func(n int, head, wf, name string, jobs map[string]store.JobState) {
 		h.t.Helper()
 		var id int64
@@ -1016,12 +954,12 @@ func TestRequired(t *testing.T) {
 		}
 	}
 
-	// PR #7 删掉了 ci.yml 中的 test job：lint 和 AI 审计都通过也不合并
+	// PR #7 删掉了 ci.yml 中的 test job：其他 job 和 lint 都通过也不合并
 	head := h.branch("drop-test")
 	h.openPR(7, "drop-test", head)
 	h.planned(7, head, "main")
-	run(7, head, "ci.yml", "ci", map[string]store.JobState{"lint": store.JobSucceeded})
-	run(7, head, mergecfg.AIReview, "AI 审计", map[string]store.JobState{"review": store.JobSucceeded})
+	run(7, head, "ci.yml", "ci", map[string]store.JobState{"check": store.JobSucceeded})
+	run(7, head, "lint.yml", "Lint", map[string]store.JobState{"lint": store.JobSucceeded})
 	h.process()
 	h.wantState(7, StateRemoved, "缺少必需的验证：ci/test")
 	if p := h.pull(7); p.Merged || len(p.Comments) != 1 || !strings.Contains(p.Comments[0], "ci/test") {
@@ -1032,8 +970,8 @@ func TestRequired(t *testing.T) {
 	head = h.branch("ok")
 	h.openPR(8, "ok", head)
 	h.planned(8, head, "main")
-	run(8, head, "ci.yml", "ci", map[string]store.JobState{"lint": store.JobSucceeded, "test": store.JobSucceeded})
-	run(8, head, mergecfg.AIReview, "AI 审计", map[string]store.JobState{"review": store.JobSucceeded})
+	run(8, head, "ci.yml", "ci", map[string]store.JobState{"check": store.JobSucceeded, "test": store.JobSucceeded})
+	run(8, head, "lint.yml", "Lint", map[string]store.JobState{"lint": store.JobSucceeded})
 	h.process()
 	h.wantState(8, StateMerged, "")
 }

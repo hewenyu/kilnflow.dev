@@ -134,14 +134,13 @@
             "EnqueuedBy": "auto",
             "Status": "",
             "Reason": {
-              "id": "mqReason.conflictDev",
+              "id": "mqReason.conflictAuthor",
               "params": {
                 "branch": "main",
-                "sha": "5e6f7a8b9c0d",
-                "item": 12
+                "sha": "5e6f7a8b9c0d"
               }
             },
-            "Removal": "conflict_dev",
+            "Removal": "conflict_author",
             "MergeSHA": "",
             "EnqueuedAt": "2026-11-07T15:10:00-08:00",
             "FinishedAt": "2026-11-07T15:20:00-08:00",

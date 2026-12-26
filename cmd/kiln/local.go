@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/hewenyu/kilnflow.dev/internal/agentcfg"
 	"github.com/hewenyu/kilnflow.dev/internal/mergecfg"
 	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
@@ -109,21 +108,11 @@ func (a *app) lint(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	agentCfg, agentErr, err := a.lintAgentConfig(root, len(args) == 0)
-	if err != nil {
-		return err
-	}
 	files := workflowFiles(root, args)
 	if len(files) == 0 {
 		fmt.Fprintln(a.stdout, "没有找到 "+workflow.Dir+"/*.yml")
 		if mergeCfg != nil && mergeErr == nil {
-			mergeErr = a.lintRequired(root, mergeCfg, agentCfg, nil)
-		}
-		if agentCfg != nil && agentErr == nil {
-			agentErr = a.lintAgentFastChecks(agentCfg, nil)
-		}
-		if agentErr != nil {
-			return agentErr
+			mergeErr = a.lintRequired(root, mergeCfg, nil)
 		}
 		return mergeErr
 	}
@@ -144,16 +133,10 @@ func (a *app) lint(ctx context.Context, args []string) error {
 		}
 	}
 	if mergeCfg != nil && mergeErr == nil && !diags.HasErrors() {
-		mergeErr = a.lintRequired(root, mergeCfg, agentCfg, plans)
-	}
-	if agentCfg != nil && agentErr == nil && !diags.HasErrors() {
-		agentErr = a.lintAgentFastChecks(agentCfg, plans)
+		mergeErr = a.lintRequired(root, mergeCfg, plans)
 	}
 	if diags.HasErrors() {
 		return errors.New("workflow 检查未通过")
-	}
-	if agentErr != nil {
-		return agentErr
 	}
 	if mergeErr != nil {
 		return mergeErr
@@ -182,76 +165,16 @@ func (a *app) lintMergeConfig(root string, all bool) (cfg *mergecfg.Config, chec
 	return cfg, nil, nil
 }
 
-func (a *app) lintAgentConfig(root string, all bool) (cfg *agentcfg.Config, check, err error) {
-	if !all {
-		return nil, nil, nil
-	}
-	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(agentcfg.Path)))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, nil
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	if cfg, err = agentcfg.Parse(b); err != nil {
-		fmt.Fprintf(a.stdout, "错误：%v\n", err)
-		return nil, errors.New(agentcfg.Path + " 检查未通过"), nil
-	}
-	if cfg.Review.IsEnabled() {
-		instPath := filepath.Join(root, filepath.FromSlash(cfg.Review.Instructions))
-		if _, err := os.Stat(instPath); err != nil { //nolint:gosec // instructions 已在 agentcfg.Parse 校验为仓库内相对路径
-			fmt.Fprintf(a.stdout, "错误：%s：review.instructions 文件不存在：%s\n", agentcfg.Path, cfg.Review.Instructions)
-			return cfg, errors.New(agentcfg.Path + " 检查未通过"), nil
-		}
-	}
-	return cfg, nil, nil
-}
-
-func (a *app) lintAgentFastChecks(cfg *agentcfg.Config, plans []*workflow.Plan) error {
-	if !cfg.Review.IsEnabled() || len(cfg.Review.Trigger.FastChecks) == 0 {
-		return nil
-	}
-	wfs := map[string]*workflow.Workflow{}
-	for _, p := range plans {
-		wfs[workflow.BaseName(filepath.Base(p.Workflow.File))] = p.Workflow
-	}
-	bad := false
-	for _, item := range cfg.Review.Trigger.FastChecks {
-		wfName, jobName, _ := strings.Cut(item, "/")
-		w := wfs[wfName]
-		var why string
-		switch {
-		case w == nil:
-			why = fmt.Sprintf("%s/%s.yml（或 .yaml）不存在", workflow.Dir, wfName)
-		case w.On.PullRequest == nil:
-			why = filepath.Base(w.File) + " 不在 pull_request 时触发"
-		case jobName != "" && w.Job(jobName) == nil:
-			why = fmt.Sprintf("%s 中没有 job %s", filepath.Base(w.File), jobName)
-		}
-		if why != "" {
-			bad = true
-			fmt.Fprintf(a.stdout, "错误：%s：fast_checks 的 %s：%s\n", agentcfg.Path, item, why)
-		}
-	}
-	if bad {
-		return errors.New(agentcfg.Path + " 检查未通过")
-	}
-	return nil
-}
-
-// lintRequired 检查 required 引用的验证在仓库中存在（PLAN #28.3）：workflow 文件和其中的 job，ai-review 要求已启用 AI 审计。
-func (a *app) lintRequired(_ string, cfg *mergecfg.Config, agentCfg *agentcfg.Config, plans []*workflow.Plan) error {
+// lintRequired 检查 required 引用的验证在仓库中存在（PLAN #28.3）：workflow 文件和其中的 job。
+func (a *app) lintRequired(_ string, cfg *mergecfg.Config, plans []*workflow.Plan) error {
 	wfs := map[string]*workflow.Workflow{}
 	for _, p := range plans {
 		wfs[workflow.BaseName(filepath.Base(p.Workflow.File))] = p.Workflow // File 是相对仓库根目录的路径
 	}
-	aiEnabled := agentCfg != nil && agentCfg.Review.IsEnabled()
 	bad := false
 	for _, r := range cfg.Requirements {
 		var why string
 		switch w := wfs[r.Workflow]; {
-		case r.Workflow == mergecfg.AIReview:
-			why = aiReviewRequiredProblem(r, aiEnabled)
 		case w == nil:
 			why = fmt.Sprintf("%s/%s.yml（或 .yaml）不存在", workflow.Dir, r.Workflow)
 		case w.On.PullRequest == nil:
@@ -270,7 +193,7 @@ func (a *app) lintRequired(_ string, cfg *mergecfg.Config, agentCfg *agentcfg.Co
 		seen := make(map[string]bool, len(cfg.Requirements))
 		for _, r := range cfg.Requirements {
 			w := wfs[r.Workflow]
-			if r.Workflow == mergecfg.AIReview || w == nil || w.On.PullRequest == nil || seen[r.Workflow] {
+			if w == nil || w.On.PullRequest == nil || seen[r.Workflow] {
 				continue
 			}
 			seen[r.Workflow] = true
@@ -287,16 +210,6 @@ func (a *app) lintRequired(_ string, cfg *mergecfg.Config, agentCfg *agentcfg.Co
 		return errors.New(mergecfg.Path + " 检查未通过")
 	}
 	return nil
-}
-
-func aiReviewRequiredProblem(r mergecfg.Requirement, enabled bool) string {
-	if r.Job != "" {
-		return "ai-review 没有 job，只能写 ai-review"
-	}
-	if !enabled {
-		return "当前未启用 AI 审计"
-	}
-	return ""
 }
 
 // runtime 处理 runtime 子命令：目前只有 lock。

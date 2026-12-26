@@ -272,30 +272,6 @@ func (f *fakeAdmin) RetryOutbox(_ context.Context, r *connect.Request[apiv1.Retr
 	return handle[apiv1.RetryOutboxResponse](f, "RetryOutbox", r)
 }
 
-func (f *fakeAdmin) ListAIReviews(_ context.Context, r *connect.Request[apiv1.ListAIReviewsRequest]) (*connect.Response[apiv1.ListAIReviewsResponse], error) {
-	return handle[apiv1.ListAIReviewsResponse](f, "ListAIReviews", r)
-}
-
-func (f *fakeAdmin) GetAIReview(_ context.Context, r *connect.Request[apiv1.GetAIReviewRequest]) (*connect.Response[apiv1.GetAIReviewResponse], error) {
-	return handle[apiv1.GetAIReviewResponse](f, "GetAIReview", r)
-}
-
-func (f *fakeAdmin) TriggerAIReview(_ context.Context, r *connect.Request[apiv1.TriggerAIReviewRequest]) (*connect.Response[apiv1.TriggerAIReviewResponse], error) {
-	return handle[apiv1.TriggerAIReviewResponse](f, "TriggerAIReview", r)
-}
-
-func (f *fakeAdmin) RerunAIReview(_ context.Context, r *connect.Request[apiv1.RerunAIReviewRequest]) (*connect.Response[apiv1.RerunAIReviewResponse], error) {
-	return handle[apiv1.RerunAIReviewResponse](f, "RerunAIReview", r)
-}
-
-func (f *fakeAdmin) CancelAIReview(_ context.Context, r *connect.Request[apiv1.CancelAIReviewRequest]) (*connect.Response[apiv1.CancelAIReviewResponse], error) {
-	return handle[apiv1.CancelAIReviewResponse](f, "CancelAIReview", r)
-}
-
-func (f *fakeAdmin) ReconcileAIReview(_ context.Context, r *connect.Request[apiv1.ReconcileAIReviewRequest]) (*connect.Response[apiv1.ReconcileAIReviewResponse], error) {
-	return handle[apiv1.ReconcileAIReviewResponse](f, "ReconcileAIReview", r)
-}
-
 func (f *fakeAdmin) ResolveMergeQueueIssues(_ context.Context, r *connect.Request[apiv1.ResolveMergeQueueIssuesRequest]) (*connect.Response[apiv1.ResolveMergeQueueIssuesResponse], error) {
 	return handle[apiv1.ResolveMergeQueueIssuesResponse](f, "ResolveMergeQueueIssues", r)
 }
