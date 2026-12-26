@@ -110,8 +110,8 @@ jobs:
         - { from: build.server, archive: none, name: "kiln-server-${{ matrix.os }}-${{ matrix.arch }}" }
         - { from: build.runner, archive: none, name: "kiln-runner-${{ matrix.os }}-${{ matrix.arch }}" }
         - { from: build.cli, archive: none, name: "kiln-${{ matrix.os }}-${{ matrix.arch }}" }
-        - { from: windows.runner, archive: none, name: kiln-runner-windows-amd64.exe }
-        - { from: windows.cli, archive: none, name: kiln-windows-amd64.exe }
+        - { from: windows.runner, archive: none, name: kiln-runner-windows-amd64 }
+        - { from: windows.cli, archive: none, name: kiln-windows-amd64 }
       github: {}   # 发布到本仓库的 GitHub Release
       npm:
         - from: windows.runner
