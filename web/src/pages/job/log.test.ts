@@ -16,6 +16,16 @@ describe('stripAnsi', () => {
     expect(b).toEqual({ text: 'green', pending: ESC })
     expect(stripAnsi(b.pending, '[0m done')).toEqual({ text: ' done', pending: '' })
   })
+
+  it('去掉 OSC 序列（BEL 和 ST 结尾，支持跨分片）', () => {
+    expect(stripAnsi('', `a${ESC}]0;window title\x07b`)).toEqual({ text: 'ab', pending: '' })
+    expect(stripAnsi('', `a${ESC}]8;;https://example.com${ESC}\\link${ESC}]8;;${ESC}\\b`)).toEqual({ text: 'alinkb', pending: '' })
+    const p1 = stripAnsi('', `x${ESC}]0;part`)
+    expect(p1).toEqual({ text: 'x', pending: `${ESC}]0;part` })
+    const p2 = stripAnsi(p1.pending, `ial${ESC}`)
+    expect(p2).toEqual({ text: '', pending: `${ESC}]0;partial${ESC}` })
+    expect(stripAnsi(p2.pending, '\\y')).toEqual({ text: 'y', pending: '' })
+  })
 })
 
 describe('parseLogMeta', () => {
@@ -32,8 +42,12 @@ describe('parseLogMeta', () => {
     })
 
   it('解析服务端的响应头（布尔值是 true / false）', () => {
-    expect(parseLogMeta(headers())).toEqual({ next: 1024, finished: true, state: 'failed', terminal: true, attempt: 31, current: 32 })
-    expect(parseLogMeta(headers({ 'X-Finished': 'false', 'X-Job-Terminal': 'false' }))).toMatchObject({ finished: false, terminal: false })
+    expect(parseLogMeta(headers())).toEqual({ start: 0, next: 1024, finished: true, state: 'failed', terminal: true, attempt: 31, current: 32 })
+    expect(parseLogMeta(headers({ 'X-Log-Start': '512', 'X-Finished': 'false', 'X-Job-Terminal': 'false' }))).toMatchObject({
+      start: 512,
+      finished: false,
+      terminal: false,
+    })
   })
 
   it('不是日志时返回 null：HTML、缺少 X-Next-Offset、offset 无效', () => {

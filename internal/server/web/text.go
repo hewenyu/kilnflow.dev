@@ -42,13 +42,14 @@ type msgSpec struct {
 
 // 服务端给出的消息。新增消息时在 messages 中登记，并在两种语言的词典中加上文案。
 const (
-	msgLoginTitle         msgID = "login.pageTitle"
-	msgLoginNoticeExpired msgID = "login.noticeExpired"
-	msgLoginNoticeRevoked msgID = "login.noticeRevoked"
-	msgLoginNoticeLogout  msgID = "login.noticeLogout"
-	msgLoginErrAdminOff   msgID = "login.errTokenDisabled"
-	msgLoginErrAdminEmpty msgID = "login.errTokenEmpty"
-	msgLoginErrAdminWrong msgID = "login.errTokenInvalid"
+	msgLoginTitle          msgID = "login.pageTitle"
+	msgLoginNoticeExpired  msgID = "login.noticeExpired"
+	msgLoginNoticeRevoked  msgID = "login.noticeRevoked"
+	msgLoginNoticeLogout   msgID = "login.noticeLogout"
+	msgLoginErrAdminOff    msgID = "login.errTokenDisabled"
+	msgLoginErrAdminEmpty  msgID = "login.errTokenEmpty"
+	msgLoginErrAdminWrong  msgID = "login.errTokenInvalid"
+	msgLoginErrRateLimited msgID = "login.errRateLimited"
 
 	msgErrLinkRetry          msgID = "error.linkRetry"
 	msgErrLinkBack           msgID = "error.linkBack"
@@ -66,6 +67,7 @@ const (
 	msgErrNotFoundHeading    msgID = "error.notFoundHeading"
 	msgErrNotFoundReason     msgID = "error.notFoundReason"
 	msgErrBadRequestHeading  msgID = "error.badRequestHeading"
+	msgErrFormInvalid        msgID = "error.formInvalid"
 	msgErrForbiddenHeading   msgID = "error.forbiddenHeading"
 	msgErrForbiddenReason    msgID = "error.forbiddenReason"
 	msgErrCSRFHeading        msgID = "error.csrfHeading"
@@ -97,16 +99,23 @@ const (
 
 // 总览与 CI 运行（总览、运行列表、启动构建、run 和 job 详情、日志）的消息。
 const (
-	msgNavOverview             msgID = "nav.overview"
-	msgNavRuns                 msgID = "nav.runs"
-	msgNavAIReviews            msgID = "nav.aiReviews"
-	msgAIReviewTitle           msgID = "aiReview.pageTitle"
-	msgAIReviewRerunFlash      msgID = "aiReview.rerunFlash"
-	msgAIReviewCancelFlash     msgID = "aiReview.cancelFlash"
-	msgAIReviewRerunFailed     msgID = "aiReview.rerunFailed"
-	msgAIReviewRerunFailedRef  msgID = "aiReview.rerunFailedRef"
-	msgAIReviewCancelFailed    msgID = "aiReview.cancelFailed"
-	msgAIReviewCancelFailedRef msgID = "aiReview.cancelFailedRef"
+	msgNavOverview              msgID = "nav.overview"
+	msgNavRuns                  msgID = "nav.runs"
+	msgNavAIReviews             msgID = "nav.aiReviews"
+	msgAIReviewTitle            msgID = "aiReview.pageTitle"
+	msgAIReviewTriggerFlash     msgID = "aiReview.triggerFlash"
+	msgAIReviewTriggerBad       msgID = "aiReview.triggerBadTarget"
+	msgAIReviewTriggerFail      msgID = "aiReview.triggerFailed"
+	msgAIReviewTriggerFailRef   msgID = "aiReview.triggerFailedRef"
+	msgAIReviewRerunFlash       msgID = "aiReview.rerunFlash"
+	msgAIReviewCancelFlash      msgID = "aiReview.cancelFlash"
+	msgAIReviewRerunFailed      msgID = "aiReview.rerunFailed"
+	msgAIReviewRerunFailedRef   msgID = "aiReview.rerunFailedRef"
+	msgAIReviewCancelFailed     msgID = "aiReview.cancelFailed"
+	msgAIReviewCancelFailedRef  msgID = "aiReview.cancelFailedRef"
+	msgAIReviewReconcileOk      msgID = "aiReview.reconcileFlash"
+	msgAIReviewReconcileFail    msgID = "aiReview.reconcileFailed"
+	msgAIReviewReconcileFailRef msgID = "aiReview.reconcileFailedRef"
 
 	msgSetupReposTitle    msgID = "overview.setupReposTitle"
 	msgSetupReposText     msgID = "overview.setupReposText"
@@ -257,9 +266,6 @@ const (
 	msgCacheNoteUnknown    msgID = "cacheNote.unknown"
 )
 
-// AI 审计请求与任务、AI 开发工作项的消息。
-const ()
-
 // 合并队列与自动打 tag 的消息（页面标题、操作后的提示、队列项的状态和原因、自动打 tag 的原因，见 merge_queue_text.go）。
 const (
 	msgMQTitle        msgID = "mergeQueue.pageTitle"
@@ -281,6 +287,10 @@ const (
 	msgMQRemoveNoForge    msgID = "mergeQueue.removeNoForge"
 	msgMQRemoveRepoMiss   msgID = "mergeQueue.removeRepoMissing"
 	msgMQRemoveRequested  msgID = "mergeQueue.removeRequested"
+	msgMQIssuesRetried    msgID = "mergeQueue.issuesRetried"
+	msgMQIssuesDismissed  msgID = "mergeQueue.issuesDismissed"
+	msgMQIssuesFailed     msgID = "mergeQueue.issuesFailed"
+	msgMQIssuesFailedRef  msgID = "mergeQueue.issuesFailedRef"
 	msgATRetryMissing     msgID = "autoTag.retryMissing"
 	msgATNotRetryable     msgID = "autoTag.notRetryable"
 	msgATRetryFailed      msgID = "autoTag.retryFailed"
@@ -489,6 +499,7 @@ const (
 	msgActAIReviewTrigger        msgID = "activity.aiReviewTrigger"
 	msgActAIReviewRerun          msgID = "activity.aiReviewRerun"
 	msgActAIReviewCancel         msgID = "activity.aiReviewCancel"
+	msgActAIReviewReconcile      msgID = "activity.aiReviewReconcile"
 	msgActRunnerDrain            msgID = "activity.runnerDrain"
 	msgActRunnerUndrain          msgID = "activity.runnerUndrain"
 	msgActRunnerRevoke           msgID = "activity.runnerRevoke"
@@ -555,15 +566,8 @@ const (
 	argPoll  = "poll"
 	argLease = "lease"
 	argAt    = "at"
-	// argFrom 是被重跑的 AI 请求；argTask、argRequest、argItem 是 AI 任务、AI 请求和工作项的编号。
-	argFrom    = "from"
-	argTask    = "task"
-	argRequest = "request"
-	argItem    = "item"
-	// argLabel 是 GitHub 的 label；argChanged、argCandidates 是同步任务池时变化的和可选的 Issue 数。
-	argLabel      = "label"
-	argChanged    = "changed"
-	argCandidates = "candidates"
+	argItem  = "item"
+	argLabel = "label"
 	// 合并队列与自动打 tag：argPR 是 PR 号；argBranch 是 PR 的目标分支，argFromBranch 是 AI 开发工作项开始时的目标分支，
 	// argRelease 是发版分支，argAllowed 是允许合并的分支（已连接）；argPos 是排在第几个；argDone、argTotal 是已结束的和全部的
 	// run 数；argTries 是第几次尝试；argChecks、argRuns 是缺少或没有成功的验证、没有通过的 run（已连接）；argSHA 是短 SHA；
@@ -611,12 +615,12 @@ const (
 // messages 是服务端给出的全部消息（只读）。
 var messages = map[msgID]msgSpec{
 	msgLoginTitle: {}, msgLoginNoticeExpired: {}, msgLoginNoticeRevoked: {}, msgLoginNoticeLogout: {},
-	msgLoginErrAdminOff: {}, msgLoginErrAdminEmpty: {}, msgLoginErrAdminWrong: {},
+	msgLoginErrAdminOff: {}, msgLoginErrAdminEmpty: {}, msgLoginErrAdminWrong: {}, msgLoginErrRateLimited: {},
 
 	msgErrLinkRetry: {}, msgErrLinkBack: {}, msgErrLinkRuns: {}, msgErrLinkLogin: {}, msgErrLinkLoginAsAdmin: {},
 	msgErrLinkBackToLogin: {}, msgErrLinkRelogin: {}, msgErrLinkGitHubRelogin: {}, msgErrLinkGitHubRetry: {}, msgErrLinkAccount: {},
 	msgErrServerHeading: {}, msgErrServerReasonGet: {}, msgErrServerReasonPost: {},
-	msgErrNotFoundHeading: {}, msgErrNotFoundReason: {}, msgErrBadRequestHeading: {},
+	msgErrNotFoundHeading: {}, msgErrNotFoundReason: {}, msgErrBadRequestHeading: {}, msgErrFormInvalid: {},
 	msgErrForbiddenHeading: {}, msgErrForbiddenReason: {params: map[string]paramKind{argLogin: paramString}},
 	msgErrCSRFHeading: {}, msgErrCSRFReason: {},
 	msgErrOAuthOffHeading: {}, msgErrOAuthOffReason: {}, msgErrOAuthBadHeading: {}, msgErrOAuthBadReason: {}, msgErrOAuthBrowserReason: {},
@@ -628,16 +632,23 @@ var messages = map[msgID]msgSpec{
 	msgAccountBound:   {params: map[string]paramKind{argLogin: paramString}, flash: true},
 	msgAccountUnbound: {flash: true},
 
-	msgActionInternal:          {params: map[string]paramKind{argRef: paramString}},
-	msgNavAIReviews:            {},
-	msgAIReviewTitle:           {params: map[string]paramKind{argID: paramInt}},
-	msgAIReviewRerunFlash:      {params: map[string]paramKind{argID: paramInt}, flash: true},
-	msgAIReviewCancelFlash:     {flash: true},
-	msgAIReviewRerunFailed:     {params: map[string]paramKind{argReason: paramString}, flash: true},
-	msgAIReviewRerunFailedRef:  {params: map[string]paramKind{argRef: paramString}, flash: true},
-	msgAIReviewCancelFailed:    {params: map[string]paramKind{argReason: paramString}, flash: true},
-	msgAIReviewCancelFailedRef: {params: map[string]paramKind{argRef: paramString}, flash: true},
-	msgAPIUnauthorized:         {},
+	msgActionInternal:           {params: map[string]paramKind{argRef: paramString}},
+	msgNavAIReviews:             {},
+	msgAIReviewTitle:            {params: map[string]paramKind{argID: paramInt}},
+	msgAIReviewTriggerFlash:     {params: map[string]paramKind{argID: paramInt}, flash: true},
+	msgAIReviewTriggerBad:       {flash: true},
+	msgAIReviewTriggerFail:      {params: map[string]paramKind{argReason: paramString}, flash: true},
+	msgAIReviewTriggerFailRef:   {params: map[string]paramKind{argRef: paramString}, flash: true},
+	msgAIReviewRerunFlash:       {params: map[string]paramKind{argID: paramInt}, flash: true},
+	msgAIReviewCancelFlash:      {flash: true},
+	msgAIReviewRerunFailed:      {params: map[string]paramKind{argReason: paramString}, flash: true},
+	msgAIReviewRerunFailedRef:   {params: map[string]paramKind{argRef: paramString}, flash: true},
+	msgAIReviewCancelFailed:     {params: map[string]paramKind{argReason: paramString}, flash: true},
+	msgAIReviewCancelFailedRef:  {params: map[string]paramKind{argRef: paramString}, flash: true},
+	msgAIReviewReconcileOk:      {flash: true},
+	msgAIReviewReconcileFail:    {params: map[string]paramKind{argReason: paramString}, flash: true},
+	msgAIReviewReconcileFailRef: {params: map[string]paramKind{argRef: paramString}, flash: true},
+	msgAPIUnauthorized:          {},
 
 	msgNavOverview: {}, msgNavRuns: {},
 	msgSetupReposTitle: {}, msgSetupReposText: {}, msgSetupReposAction: {},
@@ -783,6 +794,10 @@ var messages = map[msgID]msgSpec{
 	msgMQRemoveNoForge:    {params: map[string]paramKind{argRepo: paramString, argPR: paramInt}, flash: true},
 	msgMQRemoveRepoMiss:   {params: map[string]paramKind{argRepo: paramString}, flash: true},
 	msgMQRemoveRequested:  {params: map[string]paramKind{argRepo: paramString, argPR: paramInt, argLabel: paramString}, flash: true},
+	msgMQIssuesRetried:    {params: map[string]paramKind{argRepo: paramString, argPR: paramInt}, flash: true},
+	msgMQIssuesDismissed:  {params: map[string]paramKind{argRepo: paramString, argPR: paramInt}, flash: true},
+	msgMQIssuesFailed:     {params: map[string]paramKind{argRepo: paramString, argPR: paramInt, argReason: paramString}, flash: true},
+	msgMQIssuesFailedRef:  {params: map[string]paramKind{argRepo: paramString, argPR: paramInt, argRef: paramString}, flash: true},
 	msgATRetryMissing:     {flash: true},
 	msgATNotRetryable:     {params: map[string]paramKind{argSHA: paramString}, flash: true},
 	msgATRetryFailed:      {params: map[string]paramKind{argSHA: paramString, argReason: paramString}, flash: true},
@@ -989,6 +1004,7 @@ var messages = map[msgID]msgSpec{
 	msgActAIReviewTrigger:        {params: map[string]paramKind{argRun: paramInt}},
 	msgActAIReviewRerun:          {params: map[string]paramKind{argRun: paramInt}},
 	msgActAIReviewCancel:         {params: map[string]paramKind{argRun: paramInt}},
+	msgActAIReviewReconcile:      {params: map[string]paramKind{argRun: paramInt}},
 	msgActRunnerDrain:            {params: map[string]paramKind{argName: paramString}},
 	msgActRunnerUndrain:          {params: map[string]paramKind{argName: paramString}},
 	msgActRunnerRevoke:           {params: map[string]paramKind{argName: paramString}},

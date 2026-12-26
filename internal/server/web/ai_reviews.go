@@ -2,16 +2,20 @@ package web
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
+	"connectrpc.com/connect"
+
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
-	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
-const aiReviewsPath = "/ai/reviews"
+const (
+	aiReviewsPath     = "/ai/reviews"
+	aiReviewsPageSize = 50
+)
 
 type aiReviewView struct {
 	ID              int64
@@ -55,8 +59,11 @@ type aiAttemptView struct {
 }
 
 type aiReviewsPage struct {
-	State string
-	Runs  []aiReviewView
+	State      string
+	Repo       string
+	Repos      []string
+	NextBefore int64
+	Runs       []aiReviewView
 }
 
 type aiReviewDetailPage struct {
@@ -110,12 +117,13 @@ func toAIReviewView(r *ai.Run, withDetail bool) aiReviewView {
 	}
 }
 
-func (d *Dashboard) pageAIReviews(w http.ResponseWriter, r *http.Request, _ *session) {
-	if d.ai == nil {
+func (d *Dashboard) pageAIReviews(w http.ResponseWriter, r *http.Request, se *session) {
+	if d.admin == nil || !d.admin.AIEnabled() {
 		d.renderPage(w, r, "ai_reviews", message(msgNavAIReviews), &aiReviewsPage{State: "all", Runs: []aiReviewView{}}, http.StatusOK)
 		return
 	}
-	state := r.URL.Query().Get("state")
+	q := r.URL.Query()
+	state := q.Get("state")
 	switch state {
 	case "", "all", "active", "succeeded", "failed", "cancelled":
 	default:
@@ -124,34 +132,50 @@ func (d *Dashboard) pageAIReviews(w http.ResponseWriter, r *http.Request, _ *ses
 	if state == "" {
 		state = "all"
 	}
-	runs, err := d.ai.ListRuns(r.Context(), ai.ListFilter{State: state, Limit: 50})
-	if err != nil {
+	repo := strings.TrimSpace(q.Get("repo"))
+	beforeID, _ := parseOptionalInt(q.Get("before"))
+	if beforeID < 0 {
+		beforeID = 0
+	}
+	runs, err := d.admin.ListAIReviews(r.Context(), repo, state, beforeID, aiReviewsPageSize+1)
+	if connect.CodeOf(err) == connect.CodeNotFound {
+		runs = nil
+	} else if err != nil {
 		d.serverError(w, r, err)
 		return
+	}
+	var nextBefore int64
+	if len(runs) > aiReviewsPageSize {
+		runs = runs[:aiReviewsPageSize]
+		nextBefore = runs[len(runs)-1].ID
 	}
 	views := make([]aiReviewView, 0, len(runs))
 	for _, run := range runs {
 		views = append(views, toAIReviewView(run, false))
 	}
-	d.renderPage(w, r, "ai_reviews", message(msgNavAIReviews), &aiReviewsPage{State: state, Runs: views}, http.StatusOK)
+	page := &aiReviewsPage{State: state, Repo: repo, NextBefore: nextBefore, Runs: views}
+	if se.Admin() && d.db != nil {
+		repos, err := d.activeRepos(r.Context())
+		if err != nil {
+			d.serverError(w, r, err)
+			return
+		}
+		page.Repos = repos
+	}
+	d.renderPage(w, r, "ai_reviews", message(msgNavAIReviews), page, http.StatusOK)
 }
 
 func (d *Dashboard) pageAIReview(w http.ResponseWriter, r *http.Request, _ *session) {
 	id := pathID(r)
-	if id <= 0 || d.ai == nil {
+	if id <= 0 || d.admin == nil || !d.admin.AIEnabled() {
 		d.notFound(w, r, "")
 		return
 	}
-	run, err := d.ai.GetRun(r.Context(), id)
-	if errors.Is(err, ai.ErrNotFound) {
+	run, atts, err := d.admin.GetAIReview(r.Context(), id)
+	if connect.CodeOf(err) == connect.CodeNotFound {
 		d.notFound(w, r, "")
 		return
 	}
-	if err != nil {
-		d.serverError(w, r, err)
-		return
-	}
-	atts, err := d.ai.ListAttempts(r.Context(), run.ID)
 	if err != nil {
 		d.serverError(w, r, err)
 		return
@@ -181,19 +205,52 @@ func (d *Dashboard) pageAIReview(w http.ResponseWriter, r *http.Request, _ *sess
 	}, http.StatusOK)
 }
 
+func (d *Dashboard) postAIReviewTrigger(w http.ResponseWriter, r *http.Request, se *session) {
+	if d.admin == nil || !d.admin.AIEnabled() {
+		d.notFound(w, r, "")
+		return
+	}
+	repo := strings.TrimSpace(r.PostFormValue("repo"))
+	rawPR := strings.TrimPrefix(strings.TrimSpace(r.PostFormValue("pr")), "#")
+	ref := strings.TrimSpace(r.PostFormValue("ref"))
+	var pr int
+	if rawPR != "" {
+		n, err := strconv.Atoi(rawPR)
+		if err != nil || n <= 0 {
+			d.flashMsg(w, r, aiReviewsPath, message(msgAIReviewTriggerBad))
+			return
+		}
+		pr = n
+	}
+	if repo == "" || (pr == 0 && ref == "") || (pr > 0 && ref != "") {
+		d.flashMsg(w, r, aiReviewsPath, message(msgAIReviewTriggerBad))
+		return
+	}
+	run, err := d.admin.TriggerAIReview(r.Context(), repo, pr, ref, se.Login)
+	if err != nil {
+		if isAIReviewClientErr(err) {
+			d.flashMsg(w, r, aiReviewsPath, d.failureFlash(r, err, msgAIReviewTriggerFail, msgAIReviewTriggerFailRef))
+			return
+		}
+		d.serverError(w, r, err)
+		return
+	}
+	d.flashMsg(w, r, aiReviewsPath+"/"+strconv.FormatInt(run.ID, 10), message(msgAIReviewTriggerFlash, intArg(argID, run.ID)))
+}
+
 func (d *Dashboard) postAIReviewRerun(w http.ResponseWriter, r *http.Request, se *session) {
 	id := pathID(r)
-	if id <= 0 || d.ai == nil {
+	if id <= 0 || d.admin == nil || !d.admin.AIEnabled() {
 		d.notFound(w, r, "")
 		return
 	}
 	back := aiReviewsPath + "/" + strconv.FormatInt(id, 10)
-	next, err := d.ai.Rerun(r.Context(), ai.RerunRequest{RunID: id, Actor: se.Login})
-	if errors.Is(err, ai.ErrNotFound) {
+	next, err := d.admin.RerunAIReview(r.Context(), id, se.Login)
+	if connect.CodeOf(err) == connect.CodeNotFound {
 		d.notFound(w, r, "")
 		return
 	}
-	if errors.Is(err, ai.ErrInvalidStat) || errors.Is(err, ai.ErrInvalidArg) {
+	if isAIReviewClientErr(err) {
 		d.flashMsg(w, r, back, d.failureFlash(r, err, msgAIReviewRerunFailed, msgAIReviewRerunFailedRef))
 		return
 	}
@@ -201,33 +258,55 @@ func (d *Dashboard) postAIReviewRerun(w http.ResponseWriter, r *http.Request, se
 		d.serverError(w, r, err)
 		return
 	}
-	if err := store.Audit(r.Context(), d.db, se.Login, "ai.review.rerun", map[string]any{"orig_id": id, "ai_run_id": next.ID}); err != nil {
-		d.log.Warn("记录审计日志失败", "err", err)
-	}
 	d.flashMsg(w, r, aiReviewsPath+"/"+strconv.FormatInt(next.ID, 10), message(msgAIReviewRerunFlash, intArg(argID, next.ID)))
 }
 
 func (d *Dashboard) postAIReviewCancel(w http.ResponseWriter, r *http.Request, se *session) {
 	id := pathID(r)
-	if id <= 0 || d.ai == nil {
+	if id <= 0 || d.admin == nil || !d.admin.AIEnabled() {
 		d.notFound(w, r, "")
 		return
 	}
 	back := aiReviewsPath + "/" + strconv.FormatInt(id, 10)
-	if _, err := d.ai.CancelRun(r.Context(), id, se.Login, "Dashboard 手动取消"); err != nil {
-		if errors.Is(err, ai.ErrNotFound) {
+	if _, err := d.admin.CancelAIReview(r.Context(), id, se.Login, "Dashboard 手动取消"); err != nil {
+		if connect.CodeOf(err) == connect.CodeNotFound {
 			d.notFound(w, r, "")
 			return
 		}
-		if errors.Is(err, ai.ErrInvalidStat) || errors.Is(err, ai.ErrInvalidArg) {
+		if isAIReviewClientErr(err) {
 			d.flashMsg(w, r, back, d.failureFlash(r, err, msgAIReviewCancelFailed, msgAIReviewCancelFailedRef))
 			return
 		}
 		d.serverError(w, r, err)
 		return
 	}
-	if err := store.Audit(r.Context(), d.db, se.Login, "ai.review.cancel", map[string]any{"ai_run_id": id, "reason": "Dashboard 手动取消"}); err != nil {
-		d.log.Warn("记录审计日志失败", "err", err)
-	}
 	d.flashMsg(w, r, back, message(msgAIReviewCancelFlash))
+}
+
+func (d *Dashboard) postAIReviewReconcile(w http.ResponseWriter, r *http.Request, se *session) {
+	id := pathID(r)
+	if id <= 0 || d.admin == nil || !d.admin.AIEnabled() {
+		d.notFound(w, r, "")
+		return
+	}
+	back := aiReviewsPath + "/" + strconv.FormatInt(id, 10)
+	republish := r.PostFormValue("action") == "republish"
+	if _, err := d.admin.ReconcileAIReview(r.Context(), id, republish, se.Login); err != nil {
+		if connect.CodeOf(err) == connect.CodeNotFound {
+			d.notFound(w, r, "")
+			return
+		}
+		if isAIReviewClientErr(err) {
+			d.flashMsg(w, r, back, d.failureFlash(r, err, msgAIReviewReconcileFail, msgAIReviewReconcileFailRef))
+			return
+		}
+		d.serverError(w, r, err)
+		return
+	}
+	d.flashMsg(w, r, back, message(msgAIReviewReconcileOk))
+}
+
+func isAIReviewClientErr(err error) bool {
+	code := connect.CodeOf(err)
+	return code == connect.CodeFailedPrecondition || code == connect.CodeInvalidArgument || code == connect.CodeNotFound
 }

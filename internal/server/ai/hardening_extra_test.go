@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/hewenyu/kilnflow.dev/internal/aireport"
+	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -189,5 +190,98 @@ func TestCarryOverUnpublishedDoesNotFabricatePublished(t *testing.T) {
 	}
 	if r2.State != StateSucceeded || r2.ReviewState != ReviewPending || r2.ReviewURL != "" {
 		t.Fatalf("未发布且无 review_url 的前序审计不应被伪造为 published：%+v", r2)
+	}
+}
+
+func TestReconcileReviewRecheckAndRepublish(t *testing.T) {
+	t.Parallel()
+	h, baseSHA := newHarness(t, map[string]string{
+		".kiln/agent/config.yml": "version: 2\nreview:\n  provider: codex-cloud\n  trigger:\n    mode: parallel\n    debounce_seconds: 0\n",
+		".kiln/agent/review.md":  "规则",
+	})
+	rep := string(sampleReportJSON(aireport.VerdictNoIssues))
+
+	r1, err := h.svc.PlanPullRequest(t.Context(), PullRequestEvent{
+		Repo: h.repo, PRNumber: 104, HeadRef: "f1", HeadSHA: baseSHA, BaseRef: "main", BaseSHA: baseSHA, Sender: "alice", Source: "webhook",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(t.Context(), `UPDATE ai_review_runs SET state='succeeded', report=$2::jsonb, review_state='unknown' WHERE id=$1`, r1.ID, rep); err != nil {
+		t.Fatal(err)
+	}
+	h.fake.AddReview(h.repo.FullName(), 104, fakegithub.Review{
+		Body: reviewMarker(r1.ID),
+		User: &fakegithub.ReviewUser{ID: 1, Login: "kiln[bot]", Type: "Bot"},
+	})
+	got, err := h.svc.ReconcileReview(t.Context(), r1.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ReviewState != ReviewPublished || got.ReviewURL == "" {
+		t.Fatalf("GitHub 已有 bot 标记时应回填 published 与 URL：%+v", got)
+	}
+
+	r2, err := h.svc.PlanPullRequest(t.Context(), PullRequestEvent{
+		Repo: h.repo, PRNumber: 105, HeadRef: "f2", HeadSHA: baseSHA, BaseRef: "main", BaseSHA: baseSHA, Sender: "alice", Source: "webhook",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(t.Context(), `UPDATE ai_review_runs SET state='succeeded', report=$2::jsonb, review_state='unknown' WHERE id=$1`, r2.ID, rep); err != nil {
+		t.Fatal(err)
+	}
+	still, err := h.svc.ReconcileReview(t.Context(), r2.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if still.ReviewState != ReviewUnknown {
+		t.Fatalf("无标记且 republish=false 时应保持 unknown，实际 %s", still.ReviewState)
+	}
+	requeued, err := h.svc.ReconcileReview(t.Context(), r2.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requeued.ReviewState != ReviewPending {
+		t.Fatalf("无标记且 republish=true 时应回到 pending，实际 %s", requeued.ReviewState)
+	}
+	var outboxCount int
+	if err := h.db.QueryRow(t.Context(), `SELECT count(*) FROM outbox WHERE dedupe_key=$1 AND state='pending'`, fmt.Sprintf("ai-pr-review:%d", r2.ID)).Scan(&outboxCount); err != nil {
+		t.Fatal(err)
+	}
+	if outboxCount != 1 {
+		t.Fatalf("republish 后应有 1 条 pending outbox，实际 %d", outboxCount)
+	}
+}
+
+func TestListRunsBeforeID(t *testing.T) {
+	t.Parallel()
+	h, baseSHA := newHarness(t, map[string]string{
+		".kiln/agent/config.yml": "version: 2\nreview:\n  provider: codex-cloud\n  trigger:\n    mode: parallel\n    debounce_seconds: 0\n",
+		".kiln/agent/review.md":  "规则",
+	})
+	ids := make([]int64, 3)
+	for i := range ids {
+		r, err := h.svc.PlanPullRequest(t.Context(), PullRequestEvent{
+			Repo: h.repo, PRNumber: 200 + i, HeadRef: fmt.Sprintf("b%d", i), HeadSHA: baseSHA, BaseRef: "main", BaseSHA: baseSHA, Sender: "alice", Source: "webhook",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = r.ID
+	}
+	page1, err := h.svc.ListRuns(t.Context(), ListFilter{Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page1) != 2 || page1[0].ID != ids[2] || page1[1].ID != ids[1] {
+		t.Fatalf("第一页应返回最新 2 条 %v，实际 %+v", ids[1:], page1)
+	}
+	page2, err := h.svc.ListRuns(t.Context(), ListFilter{BeforeID: page1[1].ID, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page2) != 1 || page2[0].ID != ids[0] {
+		t.Fatalf("第二页应返回最旧 1 条 %d，实际 %+v", ids[0], page2)
 	}
 }

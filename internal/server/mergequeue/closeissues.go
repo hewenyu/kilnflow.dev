@@ -2,6 +2,7 @@ package mergequeue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
+	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/shorten"
 )
@@ -262,7 +264,7 @@ func (p *pass) recordIssuesFailure(ctx context.Context, e *mergedEntry, cause er
 	tries := e.Tries + 1
 	params := NoteParams{Tries: tries, Detail: cause.Error(), Rejected: forge.IsRejected(cause)}
 	state, code := issuesPending, StatusIssuesRetry
-	if forge.IsNotFoundOrGone(cause) || p.s.now().Sub(e.Finished) >= closeIssuesGiveUp {
+	if forge.IsNotFoundOrGone(cause) || (tries > 1 && p.s.now().Sub(e.Finished) >= closeIssuesGiveUp) {
 		state, code = issuesFailed, StatusIssuesGaveUp
 	}
 	st := note(code, params)
@@ -271,6 +273,68 @@ func (p *pass) recordIssuesFailure(ctx context.Context, e *mergedEntry, cause er
 		updated_at=now() WHERE id=$1 AND issues_state=$5`,
 		e.ID, state, tries, shorten.Text(st.Text(), maxReasonLen), issuesPending, st.Code, st.Params)
 	return err
+}
+
+var ErrIssuesNotResolvable = errors.New("该队列项没有待处理的关联 issue 异常")
+
+func (s *Service) ResolveIssues(ctx context.Context, repo *store.Repo, pr int, dismiss bool, actor string) error {
+	var woke bool
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		var (
+			id     int64
+			params NoteParams
+		)
+		err := tx.QueryRow(ctx, `SELECT id, status_params FROM merge_queue
+			WHERE repo_id=$1 AND pr_number=$2 AND state=$3
+				AND (issues_state=$4 OR (issues_state=$5 AND status_code=$6 AND jsonb_array_length(coalesce(status_params->'unknown','[]'::jsonb))>0))
+			ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+			repo.ID, pr, StateMerged, issuesFailed, issuesDone, StatusIssuesDone).Scan(&id, &params)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrIssuesNotResolvable
+		}
+		if err != nil {
+			return err
+		}
+		if dismiss {
+			st := Note{}
+			if len(params.Closed) > 0 {
+				st = Note{Code: StatusIssuesDone, Params: NoteParams{Closed: params.Closed}}
+			}
+			if _, err := tx.Exec(ctx, `UPDATE merge_queue SET issues_state=$2, status=$3, status_code=$4, status_params=$5, updated_at=now() WHERE id=$1`,
+				id, issuesDone, st.Text(), st.Code, st.Params); err != nil {
+				return err
+			}
+			return store.Audit(ctx, tx, actor, "mergequeue.issues_dismissed", map[string]any{"repo_id": repo.ID, "pr": pr, "queue_id": id})
+		}
+		st := statusClosingIssues
+		if _, err := tx.Exec(ctx, `UPDATE merge_queue SET
+			issues_state=$2,
+			issues_tries=0,
+			issues=CASE WHEN issues IS NULL THEN NULL ELSE coalesce((
+				SELECT jsonb_object_agg(key, CASE WHEN value='"unknown"'::jsonb THEN '"closing"'::jsonb ELSE value END)
+				FROM jsonb_each(issues)
+			), '{}'::jsonb) END,
+			status=$3,
+			status_code=$4,
+			status_params=$5,
+			updated_at=now()
+			WHERE id=$1`,
+			id, issuesPending, st.Text(), st.Code, st.Params); err != nil {
+			return err
+		}
+		if err := store.Audit(ctx, tx, actor, "mergequeue.issues_retried", map[string]any{"repo_id": repo.ID, "pr": pr, "queue_id": id}); err != nil {
+			return err
+		}
+		woke = true
+		return mqevents.KickMergeQueue(ctx, s.outbox, tx, repo.ID, pr)
+	})
+	if err != nil {
+		return err
+	}
+	if woke {
+		s.wake()
+	}
+	return nil
 }
 
 // closeComment 返回关闭 issue 时的留言。

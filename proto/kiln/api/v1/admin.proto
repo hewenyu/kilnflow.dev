@@ -57,6 +57,7 @@ service AdminService {
   rpc ListMergeQueue(ListMergeQueueRequest) returns (ListMergeQueueResponse);
   rpc AddToMergeQueue(AddToMergeQueueRequest) returns (AddToMergeQueueResponse);
   rpc RemoveFromMergeQueue(RemoveFromMergeQueueRequest) returns (RemoveFromMergeQueueResponse);
+  rpc ResolveMergeQueueIssues(ResolveMergeQueueIssuesRequest) returns (ResolveMergeQueueIssuesResponse);
 
   // 自动打 tag（PLAN #29.4）：合并进默认分支的 commit 打 tag 的记录；失败或跳过的可以重试。
   rpc ListAutoTags(ListAutoTagsRequest) returns (ListAutoTagsResponse);
@@ -81,6 +82,7 @@ service AdminService {
   rpc TriggerAIReview(TriggerAIReviewRequest) returns (TriggerAIReviewResponse);
   rpc RerunAIReview(RerunAIReviewRequest) returns (RerunAIReviewResponse);
   rpc CancelAIReview(CancelAIReviewRequest) returns (CancelAIReviewResponse);
+  rpc ReconcileAIReview(ReconcileAIReviewRequest) returns (ReconcileAIReviewResponse);
 }
 
 message CreateEnrollTokenRequest {
@@ -635,6 +637,7 @@ message MergeQueueEntry {
   string removal = 11;
   // PR 最近观测到的目标分支（PLAN #28.5）：合并队列按目标分支分别排队。旧记录为空。
   string base_ref = 12;
+  string issues_state = 13;
 }
 
 message ListMergeQueueRequest {
@@ -781,6 +784,7 @@ message AIReviewRun {
   int64 started_at = 22;
   int64 finished_at = 23;
   string report_json = 24;
+  string review_state = 25;
 }
 
 message AIReviewAttempt {
@@ -800,6 +804,7 @@ message ListAIReviewsRequest {
   string repo = 1;
   string state = 2;
   int32 limit = 3;
+  int64 before_id = 4;
 }
 
 message ListAIReviewsResponse {
@@ -841,5 +846,22 @@ message CancelAIReviewRequest {
 message CancelAIReviewResponse {
   AIReviewRun run = 1;
 }
+
+message ReconcileAIReviewRequest {
+  int64 id = 1;
+  string action = 2;
+}
+
+message ReconcileAIReviewResponse {
+  AIReviewRun run = 1;
+}
+
+message ResolveMergeQueueIssuesRequest {
+  string repo = 1;
+  int32 pr = 2;
+  string action = 3;
+}
+
+message ResolveMergeQueueIssuesResponse {}
 
 

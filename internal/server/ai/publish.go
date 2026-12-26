@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/hewenyu/kilnflow.dev/internal/aireport"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -100,6 +102,64 @@ func (s *Service) HandlePRReviewOutbox(ctx context.Context, payload []byte) erro
 	url := fmt.Sprintf("https://github.com/%s/pull/%d#pullrequestreview-%d", repo.FullName(), run.PRNumber, created.ID)
 	_, err = s.db.Exec(ctx, `UPDATE ai_review_runs SET review_state='published', review_url=$2, updated_at=$3 WHERE id=$1`, run.ID, url, s.now())
 	return err
+}
+
+func (s *Service) ReconcileReview(ctx context.Context, runID int64, republish bool) (*Run, error) {
+	if s.gh == nil {
+		return nil, errors.New("未配置 GitHub App")
+	}
+	run, err := s.GetRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if run.ReviewState == ReviewPublished {
+		return run, nil
+	}
+	if run.PRNumber <= 0 || len(run.ReportJSON) == 0 || (run.ReviewState != ReviewUnknown && run.ReviewState != ReviewPublishing) {
+		return nil, ErrInvalidStat
+	}
+	repo, err := store.GetRepo(ctx, s.db, run.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	inst := s.gh.Inst(repo.InstallationID)
+	marker := reviewMarker(run.ID)
+	existing, err := inst.ListPullReviews(ctx, repo.FullName(), run.PRNumber)
+	if err != nil {
+		return nil, fmt.Errorf("读取 PR #%d review 列表：%w", run.PRNumber, err)
+	}
+	for _, rv := range existing {
+		if !isBotAccount(rv.User) || !strings.Contains(rv.Body, marker) {
+			continue
+		}
+		url := fmt.Sprintf("https://github.com/%s/pull/%d#pullrequestreview-%d", repo.FullName(), run.PRNumber, rv.ID)
+		return scanRun(s.db.QueryRow(ctx, `UPDATE ai_review_runs SET review_state='published', review_url=$2, updated_at=$3 WHERE id=$1 RETURNING `+runSelectCols, run.ID, url, s.now()))
+	}
+	if !republish {
+		return run, nil
+	}
+	var updated *Run
+	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+		r, terr := scanRun(tx.QueryRow(ctx, `UPDATE ai_review_runs SET review_state='pending', updated_at=$2 WHERE id=$1 AND review_state IN ('unknown','publishing') RETURNING `+runSelectCols, run.ID, s.now()))
+		if errors.Is(terr, ErrNotFound) {
+			return nil
+		}
+		if terr != nil {
+			return terr
+		}
+		updated = r
+		return s.enqueuePRReview(ctx, tx, run.ID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if updated == nil {
+		return s.GetRun(ctx, runID)
+	}
+	if s.hub != nil {
+		s.hub.KickOutbox()
+	}
+	return updated, nil
 }
 
 func isBotAccount(u *gh.Account) bool {

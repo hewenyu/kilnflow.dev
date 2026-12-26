@@ -50,6 +50,19 @@ describe('总览', () => {
     expect(screen.getByText(/请管理员注册一台/)).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: '注册一台' })).not.toBeInTheDocument()
   })
+
+  it('存在 dead outbox 时仅管理员看到告警横幅', () => {
+    const env = envelope(setupFixture)
+    const { unmount } = renderPage(withData(env, { OutboxDead: 3 }))
+    expect(screen.getByText('有 3 条 Outbox 投递失败（dead）')).toBeInTheDocument()
+    const links = screen.getAllByRole('link', { name: '查看运维页' })
+    expect(links.length).toBeGreaterThan(0)
+    expect(links[0]).toHaveAttribute('href', '/settings/ops')
+    unmount()
+
+    renderPage(withData({ ...env, Session: env.Session && { ...env.Session, Admin: false } }, { OutboxDead: 3 }))
+    expect(screen.queryByText('有 3 条 Outbox 投递失败（dead）')).not.toBeInTheDocument()
+  })
 })
 
 describe('总览的语言', () => {

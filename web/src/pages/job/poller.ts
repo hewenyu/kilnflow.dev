@@ -19,6 +19,7 @@ export interface LogSink {
   status: (s: LogStatus) => void
   attempt: (next: number, prev: number) => void
   jobState: (state: string) => void
+  truncated?: () => void
   /** 首次读完已有日志（恢复阅读位置的时机）。 */
   caughtUp: () => void
 }
@@ -43,9 +44,19 @@ export class LogPoller {
   private stopped = false
   private inflight = false
   private caughtUp = false
+  private tailChecked = false
   private lastState: string
   private readonly fetchFn: typeof fetch
   private ctl: AbortController | undefined
+  private readonly onVisibility = (): void => {
+    if (this.stopped) return
+    if (this.isHidden()) {
+      clearTimeout(this.timer)
+      this.timer = undefined
+      return
+    }
+    if (!this.inflight && this.timer === undefined) void this.poll()
+  }
 
   constructor(private readonly opts: PollerOptions) {
     this.attempt = opts.attempt
@@ -55,20 +66,28 @@ export class LogPoller {
 
   start(): void {
     this.stopped = false
-    void this.poll()
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibility)
+    if (!this.isHidden()) void this.poll()
   }
 
   stop(): void {
     this.stopped = true
     clearTimeout(this.timer)
+    this.timer = undefined
     this.ctl?.abort()
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisibility)
   }
 
   retryNow(): void {
     if (this.inflight) return
     clearTimeout(this.timer)
+    this.timer = undefined
     this.stopped = false
     void this.poll()
+  }
+
+  private isHidden(): boolean {
+    return typeof document !== 'undefined' && document.hidden
   }
 
   private isStopped(): boolean {
@@ -77,11 +96,14 @@ export class LogPoller {
 
   private later(ms: number): void {
     clearTimeout(this.timer)
+    this.timer = undefined
+    if (this.stopped || this.isHidden()) return
     this.timer = setTimeout(() => void this.poll(), ms)
   }
 
   private halt(s: LogStatus): void {
     this.stopped = true
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisibility)
     this.opts.sink.status(s)
   }
 
@@ -96,6 +118,7 @@ export class LogPoller {
     const prev = this.attempt
     this.attempt = next
     this.offset = 0
+    this.tailChecked = false
     this.decoder = new TextDecoder()
     this.opts.sink.reset()
     this.opts.sink.attempt(next, prev)
@@ -104,8 +127,9 @@ export class LogPoller {
 
   private async poll(): Promise<void> {
     this.timer = undefined
-    if (this.stopped || this.inflight) return
+    if (this.stopped || this.inflight || this.isHidden()) return
     const { base, explicit, sink } = this.opts
+    const tail = !this.tailChecked && this.offset === 0 ? '&tail=1' : ''
     let res: Response
     let buf: ArrayBuffer | null = null
     let notFound: Text = ''
@@ -113,7 +137,7 @@ export class LogPoller {
     this.ctl = ctl
     this.inflight = true
     try {
-      res = await this.fetchFn(`${base}/log?attempt=${this.attempt}&offset=${this.offset}`, {
+      res = await this.fetchFn(`${base}/log?attempt=${this.attempt}&offset=${this.offset}${tail}`, {
         cache: 'no-store',
         credentials: 'same-origin',
         signal: ctl.signal,
@@ -152,6 +176,10 @@ export class LogPoller {
       return
     }
     this.failures = 0
+    if (tail) {
+      this.tailChecked = true
+      if (meta.start > 0) sink.truncated?.()
+    }
     if (!this.attempt && meta.attempt) {
       this.attempt = meta.attempt
       sink.attempt(meta.attempt, 0)
@@ -177,8 +205,8 @@ export class LogPoller {
       this.later(pollMs)
       return
     }
-    const tail = this.decoder.decode()
-    if (tail) sink.append(tail)
+    const tailText = this.decoder.decode()
+    if (tailText) sink.append(tailText)
     if (!explicit && meta.current && meta.current !== this.attempt) {
       this.switchTo(meta.current)
       return
@@ -188,8 +216,7 @@ export class LogPoller {
       this.later(nextStepMs)
       return
     }
-    this.stopped = true
-    sink.status(sink.shown() === 0 ? { kind: 'empty' } : { kind: 'complete' })
+    this.halt(sink.shown() === 0 ? { kind: 'empty' } : { kind: 'complete' })
   }
 }
 

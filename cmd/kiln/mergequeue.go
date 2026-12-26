@@ -10,7 +10,7 @@ import (
 )
 
 // mergeQueueUsage 是 merge-queue 子命令的用法。
-const mergeQueueUsage = "用法：kiln merge-queue list REPO | add REPO PR | remove REPO PR"
+const mergeQueueUsage = "用法：kiln merge-queue list REPO | add REPO PR | remove REPO PR | resolve-issues REPO PR [--dismiss]"
 
 // mergeQueueMerged 是合并队列中已合并的项的状态（与 Server 的 merge_queue.state 相同）。
 const mergeQueueMerged = "merged"
@@ -18,14 +18,19 @@ const mergeQueueMerged = "merged"
 // mergeQueue 管理合并队列（PLAN #28）：list、add、remove。add / remove 等同于给 PR 加上、去掉 label kiln:merge。
 func (a *app) mergeQueue(ctx context.Context, args []string) error {
 	sub, rest := splitSub(args)
-	pos, err := a.parse(newFlags("merge-queue "+sub), rest)
+	fs := newFlags("merge-queue " + sub)
+	var dismiss *bool
+	if sub == "resolve-issues" {
+		dismiss = fs.Bool("dismiss", false, "标记关联 issue 异常已人工处理")
+	}
+	pos, err := a.parse(fs, rest)
 	if err != nil {
 		return err
 	}
 	var pr int32
 	switch {
 	case sub == "list" && len(pos) == 1:
-	case (sub == "add" || sub == "remove") && len(pos) == 2:
+	case (sub == "add" || sub == "remove" || sub == "resolve-issues") && len(pos) == 2:
 		// PR 号在协议中是 int32：超出范围的直接拒绝，不截断成另一个 PR
 		n, err := strconv.ParseInt(pos[1], 10, 32)
 		if err != nil || n <= 0 {
@@ -56,6 +61,19 @@ func (a *app) mergeQueue(ctx context.Context, args []string) error {
 			return err
 		}
 		fmt.Fprintf(a.stdout, "已去掉 %s#%d 的 kiln:merge，合并队列稍后将它移出\n", repo, pr)
+	case "resolve-issues":
+		action := "retry"
+		if dismiss != nil && *dismiss {
+			action = "dismiss"
+		}
+		if _, err := cl.ResolveMergeQueueIssues(ctx, req(&apiv1.ResolveMergeQueueIssuesRequest{Repo: repo, Pr: pr, Action: action})); err != nil {
+			return err
+		}
+		if action == "dismiss" {
+			fmt.Fprintf(a.stdout, "已将 %s#%d 的关联 issue 异常标记为已处理\n", repo, pr)
+		} else {
+			fmt.Fprintf(a.stdout, "已重新排队处理 %s#%d 的关联 issue\n", repo, pr)
+		}
 	default:
 		resp, err := cl.ListMergeQueue(ctx, req(&apiv1.ListMergeQueueRequest{Repo: repo}))
 		if err != nil {

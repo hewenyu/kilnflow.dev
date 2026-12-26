@@ -84,7 +84,7 @@ describe('job 详情页', () => {
     renderPage(page(fixture), '/jobs/412')
     expect(await screen.findByText('日志已完整加载（2 行）。')).toBeInTheDocument()
     expect(Array.from(document.querySelectorAll('.kiln-log-line'), (l) => l.textContent)).toEqual(['ok  pkg', '--- FAIL: TestRerun'])
-    expect(calls[0]?.url).toBe('/jobs/412/log?attempt=31&offset=0')
+    expect(calls[0]?.url).toBe('/jobs/412/log?attempt=31&offset=0&tail=1')
     expect(screen.getByRole('link', { name: '下载完整日志' })).toHaveAttribute('href', '/jobs/412/log/download?attempt=31')
     // download 属性让浏览器自己下载，前端路由也不接管这次点击
     expect(screen.getByRole('link', { name: '下载完整日志' })).toHaveAttribute('download')

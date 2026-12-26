@@ -1,10 +1,12 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"connectrpc.com/connect"
 	"github.com/jackc/pgx/v5"
@@ -22,7 +24,8 @@ const (
 	defaultRunListLimit = 30
 	maxRunListLimit     = 500
 	// logChunk 是一次读取日志的最大字节数。
-	logChunk = 1 << 20
+	logChunk            = 1 << 20
+	initialLogTailBytes = 2 << 20
 )
 
 func toAPIRun(r *cistore.Run, repo string) *apiv1.Run {
@@ -162,7 +165,7 @@ func (s *Service) CancelRun(ctx context.Context, id int64, actor string) error {
 		return notFound("没有 run #%d", id)
 	}
 	if err == nil {
-		s.hub.All()
+		s.kickAll()
 	}
 	return err
 }
@@ -266,8 +269,9 @@ func (a *rpcAPI) GetJobLog(ctx context.Context, req *connect.Request[apiv1.GetJo
 
 // LogChunk 是一次日志读取的结果。
 type LogChunk struct {
-	Data []byte
-	Next int64
+	Data  []byte
+	Start int64
+	Next  int64
 	// Finished 表示日志不会再增长（attempt 已结束且已读到末尾）。
 	Finished bool
 	// State 是 job（或 AI 任务）当前的状态，Terminal 表示已经结束（Dashboard 用它们判断是否需要刷新页面）。
@@ -329,6 +333,10 @@ func (s *Service) resolveLog(ctx context.Context, jobID, attemptID int64) (*logS
 // JobLog 从 offset 开始读取 job 的日志。attemptID 为 0 时读取当前 attempt。
 // offset 为负数时返回 InvalidArgument；job 不存在、attempt 不属于这个 job 时返回 NotFound。
 func (s *Service) JobLog(ctx context.Context, jobID, attemptID, offset int64) (*LogChunk, error) {
+	return s.JobLogTail(ctx, jobID, attemptID, offset, false)
+}
+
+func (s *Service) JobLogTail(ctx context.Context, jobID, attemptID, offset int64, tail bool) (*LogChunk, error) {
 	if offset < 0 {
 		return nil, invalid(fmt.Errorf("offset 不能为负数：%d", offset))
 	}
@@ -344,10 +352,36 @@ func (s *Service) JobLog(ctx context.Context, jobID, attemptID, offset int64) (*
 		res.Finished = src.ended
 		return res, nil
 	}
-	res.Data, res.Next, err = s.logs.Read(src.id, offset, logChunk)
+	start := offset
+	if tail && offset == 0 {
+		size, err := s.logs.Size(src.id)
+		if err != nil {
+			return nil, err
+		}
+		if size > initialLogTailBytes {
+			start = size - initialLogTailBytes
+		}
+	}
+	res.Data, res.Next, err = s.logs.Read(src.id, start, logChunk)
 	if err != nil {
 		return nil, err
 	}
+	if start > offset && len(res.Data) > 0 {
+		if nl := bytes.IndexByte(res.Data, '\n'); nl >= 0 && nl+1 < len(res.Data) {
+			start += int64(nl + 1)
+			res.Data = res.Data[nl+1:]
+		} else {
+			skip := 0
+			for skip < len(res.Data) && skip < utf8.UTFMax && !utf8.RuneStart(res.Data[skip]) {
+				skip++
+			}
+			if skip > 0 && skip < len(res.Data) {
+				start += int64(skip)
+				res.Data = res.Data[skip:]
+			}
+		}
+	}
+	res.Start = start
 	res.Finished = src.ended && len(res.Data) == 0
 	return res, nil
 }

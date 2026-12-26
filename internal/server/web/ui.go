@@ -228,7 +228,7 @@ func (d *Dashboard) serveIndexWith(w http.ResponseWriter, status int, p *uiPage)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// 不允许被其他网站嵌入（点击劫持：在透明的 iframe 中诱导管理员点击吊销、删除等按钮）
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
 		d.log.Debug("发送 index.html", "err", err)

@@ -292,6 +292,14 @@ func (f *fakeAdmin) CancelAIReview(_ context.Context, r *connect.Request[apiv1.C
 	return handle[apiv1.CancelAIReviewResponse](f, "CancelAIReview", r)
 }
 
+func (f *fakeAdmin) ReconcileAIReview(_ context.Context, r *connect.Request[apiv1.ReconcileAIReviewRequest]) (*connect.Response[apiv1.ReconcileAIReviewResponse], error) {
+	return handle[apiv1.ReconcileAIReviewResponse](f, "ReconcileAIReview", r)
+}
+
+func (f *fakeAdmin) ResolveMergeQueueIssues(_ context.Context, r *connect.Request[apiv1.ResolveMergeQueueIssuesRequest]) (*connect.Response[apiv1.ResolveMergeQueueIssuesResponse], error) {
+	return handle[apiv1.ResolveMergeQueueIssuesResponse](f, "ResolveMergeQueueIssues", r)
+}
+
 // serveAdmin 启动假 Server，返回它的地址。
 func serveAdmin(t *testing.T, f *fakeAdmin) string {
 	t.Helper()

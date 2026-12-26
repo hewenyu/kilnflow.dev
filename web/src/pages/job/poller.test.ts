@@ -5,6 +5,7 @@ import { LogPoller, type LogSink, type LogStatus } from './poller'
 // 日志轮询：用假的 fetch 和假的计时器。
 
 interface Meta {
+  start?: number
   next: number
   finished?: boolean
   state?: string
@@ -24,6 +25,7 @@ const logRes = (body: string, m: Meta) =>
       'X-Job-Terminal': String(m.terminal ?? false),
       'X-Attempt': String(m.attempt ?? 31),
       'X-Current-Attempt': String(m.current ?? 31),
+      ...(m.start ? { 'X-Log-Start': String(m.start) } : {}),
     },
   })
 
@@ -45,6 +47,7 @@ function setup(responses: (Response | Error)[], opts: { base?: string; attempt?:
   const states: string[] = []
   let caught = 0
   let resets = 0
+  let truncations = 0
   const sink: LogSink = {
     append: (t) => {
       text += t
@@ -57,12 +60,15 @@ function setup(responses: (Response | Error)[], opts: { base?: string; attempt?:
     status: (s) => statuses.push(s),
     attempt: (next, prev) => attempts.push([next, prev]),
     jobState: (s) => states.push(s),
+    truncated: () => {
+      truncations++
+    },
     caughtUp: () => {
       caught++
     },
   }
   const p = new LogPoller({ base: opts.base ?? '/jobs/412', attempt: opts.attempt ?? 0, explicit: opts.explicit ?? false, state: opts.state ?? 'running', sink, fetchFn })
-  return { p, urls, fetchFn, statuses, attempts, states, text: () => text, caught: () => caught, resets: () => resets }
+  return { p, urls, fetchFn, statuses, attempts, states, text: () => text, caught: () => caught, resets: () => resets, truncations: () => truncations }
 }
 
 beforeEach(() => {
@@ -71,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true })
 })
 
 const last = (s: LogStatus[]) => s[s.length - 1]
@@ -80,14 +87,14 @@ describe('LogPoller', () => {
     const t = setup([logRes('x\n', { next: 2 })], { base: '/jobs/9' })
     t.p.start()
     await vi.advanceTimersByTimeAsync(0)
-    expect(t.urls[0]).toBe('/jobs/9/log?attempt=0&offset=0')
+    expect(t.urls[0]).toBe('/jobs/9/log?attempt=0&offset=0&tail=1')
   })
 
   it('一段一段读完已有内容，再每 1.5 秒取新输出', async () => {
     const t = setup([logRes('line 1\n', { next: 7 }), logRes('line 2\n', { next: 14 }), logRes('', { next: 14 }), logRes('line 3\n', { next: 21 })])
     t.p.start()
     await vi.advanceTimersByTimeAsync(0)
-    expect(t.urls).toEqual(['/jobs/412/log?attempt=0&offset=0', '/jobs/412/log?attempt=31&offset=7', '/jobs/412/log?attempt=31&offset=14'])
+    expect(t.urls).toEqual(['/jobs/412/log?attempt=0&offset=0&tail=1', '/jobs/412/log?attempt=31&offset=7', '/jobs/412/log?attempt=31&offset=14'])
     expect(t.attempts).toEqual([[31, 0]])
     expect(t.text()).toBe('line 1\nline 2\n')
     expect(t.caught()).toBe(1)
@@ -122,8 +129,27 @@ describe('LogPoller', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(t.resets()).toBe(1)
     expect(t.attempts).toEqual([[32, 31]])
-    expect(t.urls[2]).toBe('/jobs/412/log?attempt=32&offset=0')
+    expect(t.urls[2]).toBe('/jobs/412/log?attempt=32&offset=0&tail=1')
     expect(t.text()).toBe('new\n')
+  })
+
+  it('首次请求返回 X-Log-Start 时通知 truncated，页面隐藏时暂停轮询并在可见时恢复', async () => {
+    const t = setup([logRes('tail\n', { start: 100, next: 105 }), logRes('', { next: 105 }), logRes('more\n', { next: 110 })])
+    t.p.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.truncations()).toBe(1)
+    expect(t.urls).toEqual(['/jobs/412/log?attempt=0&offset=0&tail=1', '/jobs/412/log?attempt=31&offset=105'])
+
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(t.urls).toHaveLength(2)
+
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.urls[2]).toBe('/jobs/412/log?attempt=31&offset=105')
+    expect(t.text()).toBe('tail\nmore\n')
   })
 
   it('指定了 attempt 时不切换；尝试结束但 job 没结束时等 3 秒看下一步', async () => {

@@ -5,8 +5,8 @@ export const nextStepMs = 3000
 export const searchLimit = 5000
 
 // 匹配不完整/完整的 ANSI CSI 控制序列（ESC 为控制字符）
-const partialEscape = /\x1b(\[[0-9;?]*[ -/]*)?$/
-const ansi = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
+const partialEscape = /\x1b(\[[0-9;?]*[ -/]*|\][^\x07\x1b]*\x1b?)?$/
+const ansi = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g
 
 /** 去除 ANSI 转义；pending 拼接跨分片截断的序列。 */
 export function stripAnsi(pending: string, chunk: string): { text: string; pending: string } {
@@ -20,6 +20,7 @@ export function backoff(base: number, failures: number, max: number): number {
 }
 
 export interface LogMeta {
+  start: number
   next: number
   finished: boolean
   state: string
@@ -39,6 +40,7 @@ export function parseLogMeta(h: Headers): LogMeta | null {
     return Number.isFinite(v) ? v : 0
   }
   return {
+    start: Math.max(0, int('X-Log-Start')),
     next: n,
     finished: h.get('X-Finished') === 'true',
     state: h.get('X-Job-State') ?? '',

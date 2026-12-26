@@ -132,6 +132,9 @@ const (
 	// AdminServiceRemoveFromMergeQueueProcedure is the fully-qualified name of the AdminService's
 	// RemoveFromMergeQueue RPC.
 	AdminServiceRemoveFromMergeQueueProcedure = "/kiln.api.v1.AdminService/RemoveFromMergeQueue"
+	// AdminServiceResolveMergeQueueIssuesProcedure is the fully-qualified name of the AdminService's
+	// ResolveMergeQueueIssues RPC.
+	AdminServiceResolveMergeQueueIssuesProcedure = "/kiln.api.v1.AdminService/ResolveMergeQueueIssues"
 	// AdminServiceListAutoTagsProcedure is the fully-qualified name of the AdminService's ListAutoTags
 	// RPC.
 	AdminServiceListAutoTagsProcedure = "/kiln.api.v1.AdminService/ListAutoTags"
@@ -173,6 +176,9 @@ const (
 	// AdminServiceCancelAIReviewProcedure is the fully-qualified name of the AdminService's
 	// CancelAIReview RPC.
 	AdminServiceCancelAIReviewProcedure = "/kiln.api.v1.AdminService/CancelAIReview"
+	// AdminServiceReconcileAIReviewProcedure is the fully-qualified name of the AdminService's
+	// ReconcileAIReview RPC.
+	AdminServiceReconcileAIReviewProcedure = "/kiln.api.v1.AdminService/ReconcileAIReview"
 )
 
 // AdminServiceClient is a client for the kiln.api.v1.AdminService service.
@@ -224,6 +230,7 @@ type AdminServiceClient interface {
 	ListMergeQueue(context.Context, *connect.Request[v1.ListMergeQueueRequest]) (*connect.Response[v1.ListMergeQueueResponse], error)
 	AddToMergeQueue(context.Context, *connect.Request[v1.AddToMergeQueueRequest]) (*connect.Response[v1.AddToMergeQueueResponse], error)
 	RemoveFromMergeQueue(context.Context, *connect.Request[v1.RemoveFromMergeQueueRequest]) (*connect.Response[v1.RemoveFromMergeQueueResponse], error)
+	ResolveMergeQueueIssues(context.Context, *connect.Request[v1.ResolveMergeQueueIssuesRequest]) (*connect.Response[v1.ResolveMergeQueueIssuesResponse], error)
 	// 自动打 tag（PLAN #29.4）：合并进默认分支的 commit 打 tag 的记录；失败或跳过的可以重试。
 	ListAutoTags(context.Context, *connect.Request[v1.ListAutoTagsRequest]) (*connect.Response[v1.ListAutoTagsResponse], error)
 	RetryAutoTag(context.Context, *connect.Request[v1.RetryAutoTagRequest]) (*connect.Response[v1.RetryAutoTagResponse], error)
@@ -244,6 +251,7 @@ type AdminServiceClient interface {
 	TriggerAIReview(context.Context, *connect.Request[v1.TriggerAIReviewRequest]) (*connect.Response[v1.TriggerAIReviewResponse], error)
 	RerunAIReview(context.Context, *connect.Request[v1.RerunAIReviewRequest]) (*connect.Response[v1.RerunAIReviewResponse], error)
 	CancelAIReview(context.Context, *connect.Request[v1.CancelAIReviewRequest]) (*connect.Response[v1.CancelAIReviewResponse], error)
+	ReconcileAIReview(context.Context, *connect.Request[v1.ReconcileAIReviewRequest]) (*connect.Response[v1.ReconcileAIReviewResponse], error)
 }
 
 // NewAdminServiceClient constructs a client for the kiln.api.v1.AdminService service. By default,
@@ -473,6 +481,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("RemoveFromMergeQueue")),
 			connect.WithClientOptions(opts...),
 		),
+		resolveMergeQueueIssues: connect.NewClient[v1.ResolveMergeQueueIssuesRequest, v1.ResolveMergeQueueIssuesResponse](
+			httpClient,
+			baseURL+AdminServiceResolveMergeQueueIssuesProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ResolveMergeQueueIssues")),
+			connect.WithClientOptions(opts...),
+		),
 		listAutoTags: connect.NewClient[v1.ListAutoTagsRequest, v1.ListAutoTagsResponse](
 			httpClient,
 			baseURL+AdminServiceListAutoTagsProcedure,
@@ -557,6 +571,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("CancelAIReview")),
 			connect.WithClientOptions(opts...),
 		),
+		reconcileAIReview: connect.NewClient[v1.ReconcileAIReviewRequest, v1.ReconcileAIReviewResponse](
+			httpClient,
+			baseURL+AdminServiceReconcileAIReviewProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ReconcileAIReview")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -598,6 +618,7 @@ type adminServiceClient struct {
 	listMergeQueue           *connect.Client[v1.ListMergeQueueRequest, v1.ListMergeQueueResponse]
 	addToMergeQueue          *connect.Client[v1.AddToMergeQueueRequest, v1.AddToMergeQueueResponse]
 	removeFromMergeQueue     *connect.Client[v1.RemoveFromMergeQueueRequest, v1.RemoveFromMergeQueueResponse]
+	resolveMergeQueueIssues  *connect.Client[v1.ResolveMergeQueueIssuesRequest, v1.ResolveMergeQueueIssuesResponse]
 	listAutoTags             *connect.Client[v1.ListAutoTagsRequest, v1.ListAutoTagsResponse]
 	retryAutoTag             *connect.Client[v1.RetryAutoTagRequest, v1.RetryAutoTagResponse]
 	getRunnerUpgrade         *connect.Client[v1.GetRunnerUpgradeRequest, v1.GetRunnerUpgradeResponse]
@@ -612,6 +633,7 @@ type adminServiceClient struct {
 	triggerAIReview          *connect.Client[v1.TriggerAIReviewRequest, v1.TriggerAIReviewResponse]
 	rerunAIReview            *connect.Client[v1.RerunAIReviewRequest, v1.RerunAIReviewResponse]
 	cancelAIReview           *connect.Client[v1.CancelAIReviewRequest, v1.CancelAIReviewResponse]
+	reconcileAIReview        *connect.Client[v1.ReconcileAIReviewRequest, v1.ReconcileAIReviewResponse]
 }
 
 // GetAdminBinding calls kiln.api.v1.AdminService.GetAdminBinding.
@@ -794,6 +816,11 @@ func (c *adminServiceClient) RemoveFromMergeQueue(ctx context.Context, req *conn
 	return c.removeFromMergeQueue.CallUnary(ctx, req)
 }
 
+// ResolveMergeQueueIssues calls kiln.api.v1.AdminService.ResolveMergeQueueIssues.
+func (c *adminServiceClient) ResolveMergeQueueIssues(ctx context.Context, req *connect.Request[v1.ResolveMergeQueueIssuesRequest]) (*connect.Response[v1.ResolveMergeQueueIssuesResponse], error) {
+	return c.resolveMergeQueueIssues.CallUnary(ctx, req)
+}
+
 // ListAutoTags calls kiln.api.v1.AdminService.ListAutoTags.
 func (c *adminServiceClient) ListAutoTags(ctx context.Context, req *connect.Request[v1.ListAutoTagsRequest]) (*connect.Response[v1.ListAutoTagsResponse], error) {
 	return c.listAutoTags.CallUnary(ctx, req)
@@ -864,6 +891,11 @@ func (c *adminServiceClient) CancelAIReview(ctx context.Context, req *connect.Re
 	return c.cancelAIReview.CallUnary(ctx, req)
 }
 
+// ReconcileAIReview calls kiln.api.v1.AdminService.ReconcileAIReview.
+func (c *adminServiceClient) ReconcileAIReview(ctx context.Context, req *connect.Request[v1.ReconcileAIReviewRequest]) (*connect.Response[v1.ReconcileAIReviewResponse], error) {
+	return c.reconcileAIReview.CallUnary(ctx, req)
+}
+
 // AdminServiceHandler is an implementation of the kiln.api.v1.AdminService service.
 type AdminServiceHandler interface {
 	// GetAdminBinding 返回管理员绑定的 GitHub 账号，以及 Dashboard 是否允许用 admin token 登录。
@@ -913,6 +945,7 @@ type AdminServiceHandler interface {
 	ListMergeQueue(context.Context, *connect.Request[v1.ListMergeQueueRequest]) (*connect.Response[v1.ListMergeQueueResponse], error)
 	AddToMergeQueue(context.Context, *connect.Request[v1.AddToMergeQueueRequest]) (*connect.Response[v1.AddToMergeQueueResponse], error)
 	RemoveFromMergeQueue(context.Context, *connect.Request[v1.RemoveFromMergeQueueRequest]) (*connect.Response[v1.RemoveFromMergeQueueResponse], error)
+	ResolveMergeQueueIssues(context.Context, *connect.Request[v1.ResolveMergeQueueIssuesRequest]) (*connect.Response[v1.ResolveMergeQueueIssuesResponse], error)
 	// 自动打 tag（PLAN #29.4）：合并进默认分支的 commit 打 tag 的记录；失败或跳过的可以重试。
 	ListAutoTags(context.Context, *connect.Request[v1.ListAutoTagsRequest]) (*connect.Response[v1.ListAutoTagsResponse], error)
 	RetryAutoTag(context.Context, *connect.Request[v1.RetryAutoTagRequest]) (*connect.Response[v1.RetryAutoTagResponse], error)
@@ -933,6 +966,7 @@ type AdminServiceHandler interface {
 	TriggerAIReview(context.Context, *connect.Request[v1.TriggerAIReviewRequest]) (*connect.Response[v1.TriggerAIReviewResponse], error)
 	RerunAIReview(context.Context, *connect.Request[v1.RerunAIReviewRequest]) (*connect.Response[v1.RerunAIReviewResponse], error)
 	CancelAIReview(context.Context, *connect.Request[v1.CancelAIReviewRequest]) (*connect.Response[v1.CancelAIReviewResponse], error)
+	ReconcileAIReview(context.Context, *connect.Request[v1.ReconcileAIReviewRequest]) (*connect.Response[v1.ReconcileAIReviewResponse], error)
 }
 
 // NewAdminServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1158,6 +1192,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("RemoveFromMergeQueue")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceResolveMergeQueueIssuesHandler := connect.NewUnaryHandler(
+		AdminServiceResolveMergeQueueIssuesProcedure,
+		svc.ResolveMergeQueueIssues,
+		connect.WithSchema(adminServiceMethods.ByName("ResolveMergeQueueIssues")),
+		connect.WithHandlerOptions(opts...),
+	)
 	adminServiceListAutoTagsHandler := connect.NewUnaryHandler(
 		AdminServiceListAutoTagsProcedure,
 		svc.ListAutoTags,
@@ -1242,6 +1282,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("CancelAIReview")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceReconcileAIReviewHandler := connect.NewUnaryHandler(
+		AdminServiceReconcileAIReviewProcedure,
+		svc.ReconcileAIReview,
+		connect.WithSchema(adminServiceMethods.ByName("ReconcileAIReview")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/kiln.api.v1.AdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AdminServiceGetAdminBindingProcedure:
@@ -1316,6 +1362,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceAddToMergeQueueHandler.ServeHTTP(w, r)
 		case AdminServiceRemoveFromMergeQueueProcedure:
 			adminServiceRemoveFromMergeQueueHandler.ServeHTTP(w, r)
+		case AdminServiceResolveMergeQueueIssuesProcedure:
+			adminServiceResolveMergeQueueIssuesHandler.ServeHTTP(w, r)
 		case AdminServiceListAutoTagsProcedure:
 			adminServiceListAutoTagsHandler.ServeHTTP(w, r)
 		case AdminServiceRetryAutoTagProcedure:
@@ -1344,6 +1392,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceRerunAIReviewHandler.ServeHTTP(w, r)
 		case AdminServiceCancelAIReviewProcedure:
 			adminServiceCancelAIReviewHandler.ServeHTTP(w, r)
+		case AdminServiceReconcileAIReviewProcedure:
+			adminServiceReconcileAIReviewHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1497,6 +1547,10 @@ func (UnimplementedAdminServiceHandler) RemoveFromMergeQueue(context.Context, *c
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.RemoveFromMergeQueue is not implemented"))
 }
 
+func (UnimplementedAdminServiceHandler) ResolveMergeQueueIssues(context.Context, *connect.Request[v1.ResolveMergeQueueIssuesRequest]) (*connect.Response[v1.ResolveMergeQueueIssuesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ResolveMergeQueueIssues is not implemented"))
+}
+
 func (UnimplementedAdminServiceHandler) ListAutoTags(context.Context, *connect.Request[v1.ListAutoTagsRequest]) (*connect.Response[v1.ListAutoTagsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListAutoTags is not implemented"))
 }
@@ -1551,4 +1605,8 @@ func (UnimplementedAdminServiceHandler) RerunAIReview(context.Context, *connect.
 
 func (UnimplementedAdminServiceHandler) CancelAIReview(context.Context, *connect.Request[v1.CancelAIReviewRequest]) (*connect.Response[v1.CancelAIReviewResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.CancelAIReview is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ReconcileAIReview(context.Context, *connect.Request[v1.ReconcileAIReviewRequest]) (*connect.Response[v1.ReconcileAIReviewResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ReconcileAIReview is not implemented"))
 }

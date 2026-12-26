@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -338,20 +340,28 @@ func (d *Dashboard) pageLogin(w http.ResponseWriter, r *http.Request) {
 // handleLogin 用 admin token 登录。token 不正确时重新显示登录页（401），在字段旁说明，保留安全的 next，不回显 token；
 // 关闭了 token 登录时返回 403。管理员绑定了 GitHub 账号时，登录的身份就是这个账号。
 func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !d.parseFormBody(w, r) {
+		return
+	}
 	tok := r.PostFormValue("token")
 	p, err := d.newLoginPage(r.Context(), r.PostFormValue("next"))
 	if err != nil {
 		d.serverError(w, r, err)
 		return
 	}
+	ip := clientIP(r)
 	status := http.StatusUnauthorized
 	switch {
 	case !p.TokenLogin:
 		status = http.StatusForbidden
 		p.Form.failText(formGeneral, message(msgLoginErrAdminOff))
+	case !d.loginLimiter.allow(ip):
+		status = http.StatusTooManyRequests
+		p.Form.failText(formGeneral, message(msgLoginErrRateLimited))
 	case tok == "":
 		p.Form.failText("token", message(msgLoginErrAdminEmpty))
 	case !d.keys.ValidAdminToken(tok):
+		d.loginLimiter.recordFailure(ip)
 		p.Form.failText("token", message(msgLoginErrAdminWrong))
 	}
 	if p.Form.Failed() {
@@ -359,6 +369,7 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 		d.renderPage(w, r, "login", message(msgLoginTitle), p, status)
 		return
 	}
+	d.loginLimiter.reset(ip)
 	se := session{Login: admin.TokenActor, Via: viaToken}
 	if bind, err := d.adminBinding(r.Context()); err != nil {
 		d.serverError(w, r, err)
@@ -371,9 +382,104 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 	d.redirect(w, r, p.Next)
 }
 
+const (
+	loginMaxFailures    = 5
+	loginFailureWindow  = time.Minute
+	loginLimiterMaxKeys = 4096
+)
+
+type loginAttemptState struct {
+	failures int
+	resetAt  time.Time
+}
+
+type loginLimiter struct {
+	mu      sync.Mutex
+	clock   func() time.Time
+	entries map[string]loginAttemptState
+}
+
+func newLoginLimiter(clock func() time.Time) *loginLimiter {
+	return &loginLimiter{clock: clock, entries: map[string]loginAttemptState{}}
+}
+
+func (l *loginLimiter) allow(ip string) bool {
+	if l == nil {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st, ok := l.entries[ip]
+	if !ok {
+		return true
+	}
+	if !l.clock().Before(st.resetAt) {
+		delete(l.entries, ip)
+		return true
+	}
+	return st.failures < loginMaxFailures
+}
+
+func (l *loginLimiter) recordFailure(ip string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.clock()
+	st, ok := l.entries[ip]
+	if !ok || !now.Before(st.resetAt) {
+		if !ok && len(l.entries) >= loginLimiterMaxKeys {
+			l.evictLocked(now)
+		}
+		st = loginAttemptState{resetAt: now.Add(loginFailureWindow)}
+	}
+	st.failures++
+	l.entries[ip] = st
+}
+
+func (l *loginLimiter) evictLocked(now time.Time) {
+	var (
+		oldestKey string
+		oldestExp time.Time
+	)
+	for k, v := range l.entries {
+		if !now.Before(v.resetAt) {
+			delete(l.entries, k)
+			continue
+		}
+		if oldestKey == "" || v.resetAt.Before(oldestExp) {
+			oldestKey, oldestExp = k, v.resetAt
+		}
+	}
+	if len(l.entries) >= loginLimiterMaxKeys && oldestKey != "" {
+		delete(l.entries, oldestKey)
+	}
+}
+
+func (l *loginLimiter) reset(ip string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	delete(l.entries, ip)
+	l.mu.Unlock()
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && host != "" {
+		return host
+	}
+	return r.RemoteAddr
+}
+
 // handleLogout 退出登录：清除会话 cookie 后跳转到登录页。只接受 POST 并校验 CSRF，其他网站不能让用户被动退出；
 // 没有有效会话（已过期或已经退出）时不需要 CSRF，直接清除并跳转。
 func (d *Dashboard) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if !d.parseFormBody(w, r) {
+		return
+	}
 	if se := d.getSession(r); se != nil && !d.validCSRF(r, se) {
 		d.csrfFailed(w, r)
 		return

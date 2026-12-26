@@ -318,8 +318,8 @@ func TestUIShellAndAssets(t *testing.T) {
 		t.Errorf("Content-Type %q，Cache-Control %q", w.Header().Get("Content-Type"), w.Header().Get("Cache-Control"))
 	}
 	// 不允许被其他网站嵌入（点击劫持）
-	if w.Header().Get("X-Frame-Options") != "DENY" || w.Header().Get("Content-Security-Policy") != "frame-ancestors 'none'" {
-		t.Errorf("index.html 应禁止被嵌入：X-Frame-Options %q，CSP %q", w.Header().Get("X-Frame-Options"), w.Header().Get("Content-Security-Policy"))
+	if csp := w.Header().Get("Content-Security-Policy"); w.Header().Get("X-Frame-Options") != "DENY" || !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "script-src 'self'") {
+		t.Errorf("index.html 应禁止被嵌入并收紧脚本来源：X-Frame-Options %q，CSP %q", w.Header().Get("X-Frame-Options"), csp)
 	}
 	// 前端取数据：未登录时跳转到登录页（JSON）
 	if got := redirectTarget(t, "前端取数据", serve(mux, testReq{target: "/runs/12"})); got != "/login?next=%2Fruns%2F12" {

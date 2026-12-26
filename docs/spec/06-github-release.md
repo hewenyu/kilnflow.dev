@@ -75,7 +75,7 @@
 ### 3.2 关闭关联 Issue 与 C19 至多一次（§29.8）
 
 * App 合并 PR 不会自动触发 GitHub `Closes #N`，由队列执行者在请求合并时经 GraphQL `closingIssuesReferences` 一次性冻结当时仍打开的同仓关联 Issue（最多 50 个），合并后逐个留言并关闭（24 小时放弃）。
-* **无幂等键写操作铁律（C19）**：出队评论（`comment_state=attempted`）、关闭 Issue 的留言与关闭（`pending → commenting → closing → closed`）在调用前落盘意图；明确未生效（4xx/限流）清标重试；**结果不明（网络/超时/5xx，`forge.Uncertain`）绝不重试**，只读核对状态或标 `unknown` 交人。
+* **无幂等键写操作铁律（C19）**：出队评论（`comment_state=attempted`）、关闭 Issue 的留言与关闭（`pending → commenting → closing → closed`）在调用前落盘意图；明确未生效（4xx/限流）清标重试；**结果不明（网络/超时/5xx，`forge.Uncertain`）绝不重试**，只读核对状态或标 `unknown` 交人；人工经 `ResolveIssues` 恢复时，`retry` 将 `unknown` 回退为 `closing`（先查平台状态、不重复留言）并重置重试计数，`dismiss` 记为已处理并写入审计日志。
 
 
 ---
