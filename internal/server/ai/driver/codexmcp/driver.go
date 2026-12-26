@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hewenyu/kilnflow.dev/internal/aireport"
 	"github.com/hewenyu/kilnflow.dev/internal/mcp"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
@@ -165,5 +166,8 @@ func handbookText() string {
 2. 启动云端只读审计会话后立即调用 bind_review_session(run_id, epoch, session_id, session_url?)。
 3. 过程中可调用 get_review_status(run_id, epoch)；若 cancelled 为 true，停止执行。
 4. 完成后调用 submit_review(run_id, epoch, outcome="report", report=<aireport v2 JSON，不含 version 字段>)；若无法完成则传 outcome="failed" 和 reason。
-`
+
+## Report JSON Schema (aireport v2)
+
+` + "```json\n" + aireport.Schema() + "\n```\n"
 }

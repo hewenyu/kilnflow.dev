@@ -97,7 +97,7 @@ func evaluateFastCheck(req string, bySource map[string]store.Verification, check
 			return ciGateWaiting, err
 		}
 		if ok {
-			return ciGateReady, nil
+			return ciGateFailed, nil
 		}
 		return ciGateWaiting, nil
 	}

@@ -68,6 +68,9 @@ func (d *Driver) handleAuthServerMetadata(w http.ResponseWriter, _ *http.Request
 const (
 	maxRedirectURIs    = 10
 	maxOAuthFormBytes  = 64 << 10
+	maxOAuthClients    = 64
+	maxClientNameRunes = 256
+	oauthRegisterLock  = int64(0x6b696c6e_6f617574)
 	refreshGraceWindow = 2 * time.Minute
 )
 
@@ -92,11 +95,54 @@ func (d *Driver) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	clientID := "kiln_" + randtoken.New(16)
 	name := strings.TrimSpace(req.ClientName)
-	if _, err := d.db.Exec(r.Context(), `INSERT INTO ai_cloud_oauth_clients (client_id, client_name, redirect_uris) VALUES ($1,$2,$3)`,
-		clientID, name, req.RedirectURIs); err != nil {
+	if len([]rune(name)) > maxClientNameRunes {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "client_name 过长")
+		return
+	}
+	clientID := "kiln_" + randtoken.New(16)
+	now := d.now()
+	full := false
+	err := d.db.Tx(r.Context(), func(tx pgx.Tx) error {
+		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock($1)`, oauthRegisterLock); err != nil {
+			return err
+		}
+		var count int
+		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM ai_cloud_oauth_clients`).Scan(&count); err != nil {
+			return err
+		}
+		if count >= maxOAuthClients {
+			if _, err := tx.Exec(r.Context(), `DELETE FROM ai_cloud_oauth_clients c
+				WHERE c.client_id IN (
+					SELECT c2.client_id FROM ai_cloud_oauth_clients c2
+					WHERE NOT EXISTS (
+						SELECT 1 FROM ai_cloud_oauth_grants g
+						WHERE g.client_id = c2.client_id AND g.revoked_at IS NULL
+						  AND (g.refresh_expires_at > $1 OR g.access_expires_at > $1 OR g.code_expires_at > $1)
+					)
+					ORDER BY c2.created_at ASC, c2.client_id ASC
+					LIMIT $2
+				)`, now, count-maxOAuthClients+1); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM ai_cloud_oauth_clients`).Scan(&count); err != nil {
+				return err
+			}
+			if count >= maxOAuthClients {
+				full = true
+				return nil
+			}
+		}
+		_, err := tx.Exec(r.Context(), `INSERT INTO ai_cloud_oauth_clients (client_id, client_name, redirect_uris, created_at) VALUES ($1,$2,$3,$4)`,
+			clientID, name, req.RedirectURIs, now)
+		return err
+	})
+	if err != nil {
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "保存客户端失败")
+		return
+	}
+	if full {
+		writeOAuthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "已达到 OAuth 客户端数量上限")
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -172,6 +218,10 @@ func (d *Driver) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 	}
 	if subtle.ConstantTimeCompare([]byte(r.FormValue("csrf")), []byte(csrf)) != 1 {
 		writeOAuthError(w, http.StatusForbidden, "access_denied", "CSRF 校验失败")
+		return
+	}
+	if r.FormValue("decision") == "deny" {
+		writeOAuthError(w, http.StatusForbidden, "access_denied", "用户拒绝授权")
 		return
 	}
 	clientID := r.FormValue("client_id")

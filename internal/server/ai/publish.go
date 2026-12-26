@@ -65,11 +65,18 @@ func (s *Service) HandlePRReviewOutbox(ctx context.Context, payload []byte) erro
 		return err
 	}
 	if tag.RowsAffected() == 0 {
+		if run.ReviewState == ReviewPublishing {
+			_, uerr := s.db.Exec(ctx, `UPDATE ai_review_runs SET review_state='unknown', updated_at=$2 WHERE id=$1 AND review_state='publishing'`, run.ID, s.now())
+			if uerr != nil {
+				return uerr
+			}
+			s.log.Warn("PR review 停留在 publishing 且未在 GitHub 找到幂等标记，按 C19 标记为 unknown", "run", run.ID, "repo", repo.FullName(), "pr", run.PRNumber)
+		}
 		return nil
 	}
 
 	body, comments := renderReviewBody(run, rep)
-	ghComments := filterCommentableComments(ctx, inst, repo.FullName(), run.PRNumber, comments)
+	ghComments := s.filterCommentableComments(ctx, inst, repo.FullName(), run.PRNumber, comments)
 	req := &gh.PullReview{
 		Body:     body,
 		CommitID: run.HeadSHA,
@@ -99,12 +106,13 @@ func isBotAccount(u *gh.Account) bool {
 	return u != nil && (u.Type == "Bot" || strings.HasSuffix(u.Login, "[bot]"))
 }
 
-func filterCommentableComments(ctx context.Context, inst *gh.Inst, repo string, pr int, comments []inlineComment) []gh.ReviewComment {
+func (s *Service) filterCommentableComments(ctx context.Context, inst *gh.Inst, repo string, pr int, comments []inlineComment) []gh.ReviewComment {
 	if len(comments) == 0 {
 		return nil
 	}
 	files, err := inst.ListPullFilePatches(ctx, repo, pr)
 	if err != nil {
+		s.log.Warn("读取 PR diff patch 失败，降级为不附带行内评论", "repo", repo, "pr", pr, "err", err)
 		return nil
 	}
 	allowed := make(map[string]map[int]bool, len(files))

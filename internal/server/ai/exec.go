@@ -72,7 +72,7 @@ func (s *Service) AcquireNext(ctx context.Context, req AcquireRequest) (*Acquire
 	)
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		if req.IdempotencyKey != "" {
-			res, found, err := s.replayAcquireTx(ctx, tx, req.IdempotencyKey)
+			res, found, err := s.replayAcquireTx(ctx, tx, req.IdempotencyKey, provider, repoFilter)
 			if err != nil {
 				return err
 			}
@@ -174,7 +174,7 @@ func (s *Service) AcquireNext(ctx context.Context, req AcquireRequest) (*Acquire
 	return out, nil
 }
 
-func (s *Service) replayAcquireTx(ctx context.Context, tx pgx.Tx, idemKey string) (*AcquireResult, bool, error) {
+func (s *Service) replayAcquireTx(ctx context.Context, tx pgx.Tx, idemKey, provider, repoFilter string) (*AcquireResult, bool, error) {
 	var att Attempt
 	err := tx.QueryRow(ctx, `SELECT id, run_id, number, epoch, idempotency_key, environment_id,
 		session_id, session_url, task_brief, phase, bind_deadline, bound_at, execution_deadline,
@@ -194,6 +194,12 @@ func (s *Service) replayAcquireTx(ctx context.Context, tx pgx.Tx, idemKey string
 		return nil, false, err
 	}
 	if run.State != StateRunning || run.Epoch != att.Epoch {
+		return nil, false, nil
+	}
+	if provider != "" && run.Provider != provider {
+		return nil, false, nil
+	}
+	if repoFilter != "" && !strings.EqualFold(run.RepoName, repoFilter) {
 		return nil, false, nil
 	}
 	return &AcquireResult{
@@ -268,7 +274,7 @@ func (s *Service) GetStatus(ctx context.Context, runID, epoch int64) (*StatusRes
 		Epoch:       run.Epoch,
 		State:       run.State,
 		Phase:       phase,
-		Cancelled:   run.State == StateCancelled || (epoch > 0 && run.Epoch != epoch),
+		Cancelled:   run.State == StateCancelled || (epoch > 0 && (run.Epoch != epoch || run.State != StateRunning)),
 		StateReason: run.StateReason,
 	}, nil
 }
@@ -343,14 +349,15 @@ func (s *Service) SubmitResult(ctx context.Context, req SubmitRequest) (*SubmitR
 			summary, _ = renderReviewBody(run, parsedReport)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE ai_review_attempts
-			SET phase=$3, outcome_reason=$4, verdict=$5, report=$6, raw_output=$7, finished_at=$8
+			SET phase=$3, outcome_reason=$4, verdict=$5, report=$6, raw_output=$7,
+			    started_at=coalesce(started_at, $8), finished_at=$8
 			WHERE run_id=$1 AND epoch=$2`,
 			run.ID, req.Epoch, attPhase, reason, verdict, nullableJSON(cleanJSON), req.RawOutput, now); err != nil {
 			return err
 		}
 		updated, err = scanRun(tx.QueryRow(ctx, `UPDATE ai_review_runs
 			SET state=$2, state_reason=$3, verdict=$4, report=$5, summary_markdown=$6,
-			    finished_at=$7, updated_at=$7
+			    started_at=coalesce(started_at, $7), finished_at=$7, updated_at=$7
 			WHERE id=$1
 			RETURNING `+runSelectCols,
 			run.ID, finalState, reason, verdict, nullableJSON(cleanJSON), summary, now))

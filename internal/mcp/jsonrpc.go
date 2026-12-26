@@ -516,7 +516,7 @@ func validateValue(path string, schema map[string]any, val any) error {
 		return validateOneOf(path, oneOf, val)
 	}
 	if allowed, ok := schema["enum"].([]any); ok {
-		if !slices.ContainsFunc(allowed, func(a any) bool { return fmt.Sprint(a) == fmt.Sprint(val) }) {
+		if !slices.ContainsFunc(allowed, func(a any) bool { return jsonEnumEqual(a, val) }) {
 			return fmt.Errorf("%s has disallowed enum value", path)
 		}
 	}
@@ -535,6 +535,38 @@ func validateValue(path string, schema map[string]any, val any) error {
 		return validateObject(path, schema, x)
 	}
 	return nil
+}
+
+func jsonEnumEqual(allowed, val any) bool {
+	if allowed == nil || val == nil {
+		return allowed == nil && val == nil
+	}
+	switch a := allowed.(type) {
+	case string:
+		b, ok := val.(string)
+		return ok && a == b
+	case bool:
+		b, ok := val.(bool)
+		return ok && a == b
+	case json.Number:
+		b, ok := val.(json.Number)
+		return ok && a.String() == b.String()
+	case float64:
+		switch b := val.(type) {
+		case float64:
+			return a == b
+		case json.Number:
+			f, err := b.Float64()
+			return err == nil && a == f
+		}
+		return false
+	case int:
+		return jsonEnumEqual(float64(a), val)
+	case int64:
+		return jsonEnumEqual(float64(a), val)
+	default:
+		return fmt.Sprint(allowed) == fmt.Sprint(val)
+	}
 }
 
 func validateOneOf(path string, oneOf []any, val any) error {

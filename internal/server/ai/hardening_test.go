@@ -154,6 +154,10 @@ func TestCarryOverFromMergeQueueUpdatedBranch(t *testing.T) {
 	if _, err := h.svc.SubmitResult(t.Context(), SubmitRequest{RunID: r1.ID, Epoch: acq.Run.Epoch, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues)}); err != nil {
 		t.Fatal(err)
 	}
+	const prevURL = "https://github.com/alice/demo/pull/30#pullrequestreview-1"
+	if _, err := h.db.Exec(t.Context(), `UPDATE ai_review_runs SET review_state='published', review_url=$2 WHERE id=$1`, r1.ID, prevURL); err != nil {
+		t.Fatal(err)
+	}
 	readyBefore := len(h.driver.ready)
 	r2, err := h.svc.PlanPullRequest(t.Context(), PullRequestEvent{
 		Repo: h.repo, PRNumber: 30, HeadRef: "feature", HeadSHA: head2, BaseRef: "main", BaseSHA: baseSHA, Sender: "kiln[bot]", Source: "webhook", FromSelf: true,
@@ -161,8 +165,8 @@ func TestCarryOverFromMergeQueueUpdatedBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r2.State != StateSucceeded || r2.ReviewState != ReviewPublished {
-		t.Fatalf("合并队列更新应直接沿用已通过的 AI 审计：%+v", r2)
+	if r2.State != StateSucceeded || r2.ReviewState != ReviewPublished || r2.ReviewURL != prevURL {
+		t.Fatalf("合并队列更新应直接沿用已通过且已发布的 AI 审计：%+v", r2)
 	}
 	if len(h.driver.ready) != readyBefore {
 		t.Fatal("沿用结果不应重复唤醒云端驱动")
