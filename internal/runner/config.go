@@ -34,9 +34,6 @@ const (
 // Program 是 kiln-runner：注册令牌的类型为 ci，数据目录默认 ~/kiln（$KILN_RUNNER_DIR）。
 var Program = &runnerkit.Program{
 	Name: "kiln-runner", Kind: "ci",
-	WrongKind: func(kind string) string {
-		return fmt.Sprintf("这是 %s 类型 Runner 的注册令牌，请用 AI 执行节点的连接器（kiln-orca）注册；kiln-runner 需要 CI Runner 的令牌（kiln runner token）", kind)
-	},
 	DirEnv: "KILN_RUNNER_DIR", DefaultDir: "kiln", LogName: "runner",
 	LaunchdLabel: "dev.kiln.runner", SystemdUnit: "kiln-runner", Description: "Kiln runner",
 }

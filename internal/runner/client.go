@@ -88,20 +88,6 @@ func casUploadURL(c *runnerkit.Client, u, uploadID string) (string, error) {
 	return parsed.String(), nil
 }
 
-// casPut 以单次整文件 PUT 上传文件到预签名地址。
-func casPut(ctx context.Context, c *runnerkit.Client, u, file string, sent func(int64)) error {
-	f, err := os.Open(file)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	return casPutSection(ctx, c, u, f, st.Size(), sent)
-}
-
 func casPutSection(ctx context.Context, c *runnerkit.Client, u string, r io.ReaderAt, size int64, sent func(int64)) error {
 	var body io.Reader = io.NewSectionReader(r, 0, size)
 	if sent != nil {
@@ -570,10 +556,6 @@ func casGet(ctx context.Context, c *runnerkit.Client, u string) (io.ReadCloser, 
 		return nil, fmt.Errorf("下载失败：HTTP %d %s", resp.StatusCode, msg)
 	}
 	return resp.Body, nil
-}
-
-func readErrorBody(r io.Reader) string {
-	return readCASErrorBody(r, nil)
 }
 
 func readCASErrorBody(r io.Reader, u *url.URL) string {

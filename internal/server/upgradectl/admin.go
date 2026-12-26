@@ -166,9 +166,9 @@ func SetRegistry(ctx context.Context, db *store.DB, registry, actor string) erro
 	})
 }
 
-// Blocker 返回现在不能请求升级的原因（零值表示可以升级到 st.Latest）。current 是 Runner 上报的版本，kind 是 Runner 类型。
+// Blocker 返回现在不能请求升级的原因（零值表示可以升级到 st.Latest）。current 是 Runner 上报的版本。
 // 离线的 Runner 可以请求（上线后执行），这里不判断。
-func Blocker(_, current string, revoked bool, st *runnerv1.UpgradeStatus) Reason {
+func Blocker(current string, revoked bool, st *runnerv1.UpgradeStatus) Reason {
 	switch {
 	case revoked:
 		return Reason{Code: ReasonRevoked}
@@ -192,10 +192,10 @@ func Blocker(_, current string, revoked bool, st *runnerv1.UpgradeStatus) Reason
 
 // lockedRunner 是锁住的 Runner 行。
 type lockedRunner struct {
-	ID                  int64
-	Kind, Version, Name string
-	Revoked             bool
-	Status              *runnerv1.UpgradeStatus
+	ID            int64
+	Version, Name string
+	Revoked       bool
+	Status        *runnerv1.UpgradeStatus
 }
 
 // lockRunner 按名称锁住 Runner 行（先锁 Runner 再锁请求，与 Acquire 记录状态的顺序相同）。
@@ -205,8 +205,8 @@ func lockRunner(ctx context.Context, tx pgx.Tx, name string) (*lockedRunner, err
 		state string
 		raw   []byte
 	)
-	err := tx.QueryRow(ctx, `SELECT id, kind, version, state, upgrade FROM runners WHERE name=$1 FOR UPDATE`, name).
-		Scan(&r.ID, &r.Kind, &r.Version, &state, &raw)
+	err := tx.QueryRow(ctx, `SELECT id, version, state, upgrade FROM runners WHERE name=$1 FOR UPDATE`, name).
+		Scan(&r.ID, &r.Version, &state, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrRunnerNotFound
 	}
@@ -274,7 +274,7 @@ func RequestUpgrade(ctx context.Context, db *store.DB, runner, expect, actor str
 				return err
 			}
 		}
-		if reason := Blocker(r.Kind, r.Version, r.Revoked, r.Status); !reason.IsZero() {
+		if reason := Blocker(r.Version, r.Revoked, r.Status); !reason.IsZero() {
 			return &RefusedError{Msg: runner + "：" + reason.String(), Reason: reason}
 		}
 		latest := r.Status.Latest
@@ -288,7 +288,7 @@ func RequestUpgrade(ctx context.Context, db *store.DB, runner, expect, actor str
 		}
 		created = true
 		return store.Audit(ctx, tx, actor, "runner.upgrade.requested", map[string]any{
-			"runner_id": r.ID, "runner": runner, "kind": r.Kind, "from": r.Version, "to": latest, "request_id": req.Id,
+			"runner_id": r.ID, "runner": runner, "from": r.Version, "to": latest, "request_id": req.Id,
 		})
 	})
 	return req, created, err
@@ -310,12 +310,12 @@ func CancelUpgrade(ctx context.Context, db *store.DB, runner, actor string) (*ap
 			reason := Reason{Code: ReasonNoPending}
 			return refusedf(reason, "%s %s", runner, reason)
 		}
-		if st := r.Status; st != nil && st.State == StateSwitching && upgrade.Normalize(st.Target) == req.Version {
+		if st := r.Status; st != nil && st.State == upgrade.StateSwitching && upgrade.Normalize(st.Target) == req.Version {
 			reason := Reason{Code: ReasonSwitching, Version: req.Version}
 			return refusedf(reason, "%s %s", runner, reason)
 		}
 		if err := finish(ctx, tx, req.Id, RequestCancelled, "", actor, map[string]any{
-			"runner_id": r.ID, "runner": runner, "kind": r.Kind, "to": req.Version,
+			"runner_id": r.ID, "runner": runner, "to": req.Version,
 		}); err != nil {
 			return err
 		}
@@ -377,15 +377,15 @@ type RunnerInfo struct {
 
 // RunnerInfos 返回 Runner 的升级信息（ids 中的每一个）：上报的状态、最新版本、最近一次请求，以及现在能否请求升级。
 func RunnerInfos(ctx context.Context, q store.Querier, ids []int64) (map[int64]RunnerInfo, error) {
-	rows, err := q.Query(ctx, `SELECT id, kind, version, state, upgrade, upgrade_check FROM runners WHERE id = ANY($1)`, ids)
+	rows, err := q.Query(ctx, `SELECT id, version, state, upgrade, upgrade_check FROM runners WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
 	type row struct {
-		ID                   int64
-		Kind, Version, State string
-		Status               []byte
-		Check                int64
+		ID             int64
+		Version, State string
+		Status         []byte
+		Check          int64
 	}
 	rs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[row])
 	if err != nil {
@@ -405,7 +405,7 @@ func RunnerInfos(ctx context.Context, q store.Querier, ids []int64) (map[int64]R
 			info.Package, info.Latest, info.CheckedAt, info.CheckError = st.Package, st.Latest, st.CheckedAt, st.CheckError
 			info.CheckPending = r.State == store.RunnerActive && st.CheckSeq < r.Check
 		}
-		reason := Blocker(r.Kind, r.Version, r.State != store.RunnerActive, st)
+		reason := Blocker(r.Version, r.State != store.RunnerActive, st)
 		if req := info.Request; req != nil && req.State == RequestPending && reason.IsZero() {
 			reason = Reason{Code: ReasonUpgrading, Version: req.Version}
 		}

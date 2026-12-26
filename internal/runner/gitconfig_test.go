@@ -166,7 +166,7 @@ func TestGitExecPathKeepsTrailingSpace(t *testing.T) {
 		t.Fatalf("gitExecPath = %q, %v；期望 %q", got, err, core)
 	}
 	mirror := root + "/mirror"
-	if err := buildGitExecMirror(mirror, got, "/bin/false"); err != nil {
+	if err := buildGitExecMirrorWith(mirror, got, "/bin/false", os.Symlink); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(mirror + "/git-upload-pack"); err != nil || string(b) != "real" {

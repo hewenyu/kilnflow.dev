@@ -34,7 +34,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/logstore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
-	"github.com/hewenyu/kilnflow.dev/internal/server/runnerauth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -104,24 +103,23 @@ func newHarness(t *testing.T, opts ...func(*harnessOpts)) *harness {
 	}
 	ended := func(ctx context.Context, attemptID int64) {
 		if reg != nil {
-			reg.Invalidate(ctx, GitCredAttempt(attemptID))
+			reg.Invalidate(ctx, attemptID)
 		}
 	}
 	reconcile := func(ctx context.Context, running func(ctx context.Context, ids []int64) ([]int64, error)) error {
 		if reg == nil {
 			return nil
 		}
-		_, err := reg.Reconcile(ctx, gitcred.DomainCI, running)
+		_, err := reg.Reconcile(ctx, running)
 		return err
 	}
 	eng := engine.New(engine.Config{InfraRetryMax: 2, LeaseTTL: testLeaseTTL},
 		engine.Deps{DB: db, CAS: casStore, Outbox: ob, Hub: hub, Log: log, AttemptEnded: ended, ReconcileGitCred: reconcile})
 	master := bytes.Repeat([]byte{7}, secretbox.KeySize)
 	keys := auth.NewKeys([]byte("token-key"), []byte("cas-key"), "admin")
-	ra := runnerauth.New(db, keys, map[string]runnerauth.EnrollHook{store.RunnerKindCI: EnrollHook})
 	sched := scheduler.New(scheduler.Config{LeaseTTL: testLeaseTTL}, scheduler.Deps{DB: db, Engine: eng, Outbox: ob, Managed: o.managed, Log: log})
 	svc := New(Config{LeaseTTL: testLeaseTTL, AcquireLongPoll: o.longPoll, MasterKey: master, CASChunkSize: o.casChunkSize}, Deps{
-		DB: db, GitHub: o.github, GitCred: reg, CAS: casStore, Keys: keys, Logs: ls, Engine: eng, Scheduler: sched, Hub: hub, Log: log, Auth: ra,
+		DB: db, GitHub: o.github, GitCred: reg, CAS: casStore, Keys: keys, Logs: ls, Engine: eng, Scheduler: sched, Hub: hub, Log: log,
 	})
 	mux := http.NewServeMux()
 	mux.Handle(runnerv1connect.NewRunnerServiceHandler(svc, connect.WithInterceptors(ErrorInterceptor(log))))

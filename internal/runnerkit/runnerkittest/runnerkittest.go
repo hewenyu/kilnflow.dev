@@ -1,4 +1,4 @@
-// Package runnerkittest 是两种 Runner 的测试共用的替身：自升级布局中的假程序。只在测试中使用。
+// Package runnerkittest 是 Runner 测试共用的替身：自升级布局中的假程序。只在测试中使用。
 package runnerkittest
 
 import (

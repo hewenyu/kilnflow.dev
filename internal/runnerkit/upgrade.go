@@ -34,18 +34,7 @@ import (
 // 运行 version 核对；然后排空（不领新任务，等正在执行的 job 结束），写 trial 后 exec 启动器；新版本完成第一次 Acquire
 // 后确认。
 
-// 升级状态（UpgradeStatus.state，与 Server 的 upgradectl 相同）。
-const (
-	UpgradeIdle        = "idle"
-	UpgradeDownloading = "downloading"
-	UpgradeReady       = "ready"
-	UpgradeDraining    = "draining"
-	UpgradeSwitching   = "switching"
-	UpgradeConfirmed   = "confirmed"
-	UpgradeFailed      = "failed"
-	UpgradeRolledBack  = "rolled_back"
-	UpgradeManual      = "manual"
-)
+// 升级状态（UpgradeStatus.state）统一定义在 internal/upgrade（upgrade.State*）。
 
 const (
 	// maxPackageSize 是 tarball 的大小上限（多了就失败）。
@@ -149,7 +138,7 @@ func newUpgraderVersion(h *Home, enabled bool, log *slog.Logger, version string,
 		started: time.Now(), registry: upgrade.DefaultRegistry,
 	}
 	u.pkg = upgrade.PackageName(u.l.prog, runtime.GOOS, runtime.GOARCH)
-	u.status.State = UpgradeIdle
+	u.status.State = upgrade.StateIdle
 	u.status.Package = u.pkg
 	if viaLauncher && u.l.installed() {
 		if st, err := u.l.load(); err == nil {
@@ -163,10 +152,10 @@ func newUpgraderVersion(h *Home, enabled bool, log *slog.Logger, version string,
 		u.status.Current, u.status.Previous = u.boot.Current, u.boot.Previous
 		if t := u.boot.Trial; t != nil && t.Version == u.version {
 			u.confirmPending = true
-			u.status.State, u.status.Target = UpgradeSwitching, t.Version
+			u.status.State, u.status.Target = upgrade.StateSwitching, t.Version
 		}
 		if rb := u.boot.RolledBack; rb != nil && !u.confirmPending {
-			u.status.State, u.status.Target, u.status.Error = UpgradeRolledBack, rb.Version, rb.Reason
+			u.status.State, u.status.Target, u.status.Error = upgrade.StateRolledBack, rb.Version, rb.Reason
 		}
 	}
 	return u
@@ -264,7 +253,7 @@ func (u *Upgrader) Confirm() error {
 		// 期间执行了 service install（trial 被清掉、current 换了）：本进程不再是试用版本，照常运行，等安装重启服务
 		u.log.Warn("自升级：启动状态已被其他进程修改，不确认", "version", trial)
 		u.confirmPending = false
-		u.set(UpgradeIdle, "", "")
+		u.set(upgrade.StateIdle, "", "")
 		return nil
 	case err != nil:
 		u.log.Error("自升级：确认新版本失败（退出，下次启动按试用计次）", "err", err)
@@ -273,7 +262,7 @@ func (u *Upgrader) Confirm() error {
 	u.confirmPending = false
 	u.baseCurrent, u.basePrevious = u.boot.Current, u.boot.Previous
 	u.status.Current, u.status.Previous = u.boot.Current, u.boot.Previous
-	u.set(UpgradeConfirmed, u.boot.Current, "")
+	u.set(upgrade.StateConfirmed, u.boot.Current, "")
 	u.log.Info("自升级：新版本已确认", "version", u.boot.Current, "previous", u.boot.Previous)
 	u.prune()
 	return nil
@@ -450,7 +439,7 @@ func (u *Upgrader) handle(ctx context.Context, d *runnerv1.UpgradeDirective) boo
 		u.fail(d.Version, d.Generation, "指令中的版本号无效")
 		return false
 	case u.disabled:
-		u.set(UpgradeManual, d.Version, "config.toml 中 upgrade = false，需要手动升级")
+		u.set(upgrade.StateManual, d.Version, "config.toml 中 upgrade = false，需要手动升级")
 		return false
 	case u.boot != nil && u.boot.failedAt(d.Version, d.Generation):
 		return false // 失败过（回滚、integrity 不符），等管理员重试
@@ -463,17 +452,17 @@ func (u *Upgrader) handle(ctx context.Context, d *runnerv1.UpgradeDirective) boo
 	}
 	if u.ready == d.Version {
 		if !u.launched {
-			u.set(UpgradeManual, d.Version, "没有经过启动器运行（前台 run 或旧的服务），需要手动升级或重新执行 service install")
+			u.set(upgrade.StateManual, d.Version, "没有经过启动器运行（前台 run 或旧的服务），需要手动升级或重新执行 service install")
 			return false
 		}
-		u.setGen(UpgradeDraining, d.Version, d.Generation, "")
+		u.setGen(upgrade.StateDraining, d.Version, d.Generation, "")
 		return true
 	}
 	if u.busy {
 		return false
 	}
 	u.busy = true
-	u.setGen(UpgradeDownloading, d.Version, d.Generation, "")
+	u.setGen(upgrade.StateDownloading, d.Version, d.Generation, "")
 	if u.boot != nil && u.boot.RolledBack != nil {
 		_ = u.update(func(st *BootState) error { st.RolledBack = nil; return nil })
 	}
@@ -485,8 +474,8 @@ func (u *Upgrader) handle(ctx context.Context, d *runnerv1.UpgradeDirective) boo
 // 下一次 Acquire 没有指令时再改回 idle。
 func (u *Upgrader) withdraw() {
 	u.target, u.targetGen = "", 0
-	if u.status.State == UpgradeReady || u.status.State == UpgradeDraining {
-		u.set(UpgradeIdle, "", "")
+	if u.status.State == upgrade.StateReady || u.status.State == upgrade.StateDraining {
+		u.set(upgrade.StateIdle, "", "")
 	}
 }
 
@@ -510,15 +499,15 @@ func (u *Upgrader) download(ctx context.Context, version string, gen int64, regi
 	if d.Version != u.target {
 		// 下载期间指令换了（撤回、改成别的版本）：结果作废，不替换已经选定的排空目标；上报的下载中改回 idle
 		u.log.Info("自升级：下载完成时指令已经换了，丢弃", "version", d.Version, "target", u.target, "err", err)
-		if u.status.State == UpgradeDownloading && u.status.Target == d.Version {
-			u.set(UpgradeIdle, "", "")
+		if u.status.State == upgrade.StateDownloading && u.status.Target == d.Version {
+			u.set(upgrade.StateIdle, "", "")
 		}
 		u.prune()
 		return
 	}
 	if err == nil {
 		u.ready = d.Version
-		u.setGen(UpgradeReady, d.Version, d.Generation, "")
+		u.setGen(upgrade.StateReady, d.Version, d.Generation, "")
 		u.log.Info("自升级：新版本已下载并核对", "version", d.Version)
 		u.prune()
 		return
@@ -530,7 +519,7 @@ func (u *Upgrader) download(ctx context.Context, version string, gen int64, regi
 // fail 记下 generation 为 gen 的这一轮失败（调用方持有 mu）：上报 failed（带原因和 generation），Server 收到后结束请求；
 // 本进程不再尝试这一轮（不论 Server 什么时候收到，failed 都一直上报，不会因为时间到期变回 idle 而丢失失败结果）。
 func (u *Upgrader) fail(version string, gen int64, msg string) {
-	u.setGen(UpgradeFailed, version, gen, msg)
+	u.setGen(upgrade.StateFailed, version, gen, msg)
 	u.failedGen = max(u.failedGen, gen)
 }
 
@@ -755,7 +744,7 @@ func (u *Upgrader) SwitchTo() error {
 		u.mu.Unlock()
 		return err
 	}
-	u.setGen(UpgradeSwitching, v, u.targetGen, "")
+	u.setGen(upgrade.StateSwitching, v, u.targetGen, "")
 	u.mu.Unlock()
 	u.log.Info("自升级：切换到新版本", "version", v)
 	execFn := u.exec
