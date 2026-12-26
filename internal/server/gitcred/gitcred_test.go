@@ -134,9 +134,9 @@ func newFixtureWith(t *testing.T, cfg Config) *fixture {
 	return f
 }
 
-var attempt = Attempt{Domain: Domain("other"), ID: 7}
+const attempt int64 = 7
 
-func key(op string) Key { return Key{Attempt: attempt, Epoch: 3, Op: op} }
+func key(op string) Key { return Key{AttemptID: attempt, Epoch: 3, Op: op} }
 
 func (f *fixture) scope(r *fakegithub.Repo, perm string) Scope {
 	return Scope{Installation: f.fake.InstallationID, RepoID: r.ID, Repository: r.FullName(), Permissions: map[string]string{"contents": perm}}
@@ -232,7 +232,7 @@ func (f *fixture) waitWaiters(t *testing.T, k Key, n int) {
 	for {
 		f.reg.mu.Lock()
 		got := 0
-		if o := f.reg.attempts[k.Attempt].ops[opKey{k.Epoch, k.Op}]; o != nil {
+		if o := f.reg.attempts[k.AttemptID].ops[opKey{k.Epoch, k.Op}]; o != nil {
 			got = o.waiters
 		}
 		f.reg.mu.Unlock()
@@ -336,7 +336,7 @@ func TestIssue_ClosedWhileIssuing(t *testing.T) {
 				panic(err)
 			}
 		}},
-		{"attempt 失效", func(f *fixture, k Key) { f.reg.Invalidate(context.Background(), k.Attempt) }},
+		{"attempt 失效", func(f *fixture, k Key) { f.reg.Invalidate(context.Background(), k.AttemptID) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -520,7 +520,7 @@ func TestOpsIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherAttempt := Key{Attempt{Domain: DomainCI, ID: attempt.ID}, 3, "op-a"}
+	otherAttempt := Key{AttemptID: attempt + 1, Epoch: 3, Op: "op-a"}
 	c, err := f.reg.Issue(t.Context(), otherAttempt, s, pass)
 	if err != nil {
 		t.Fatal(err)
@@ -537,7 +537,7 @@ func TestOpsIndependent(t *testing.T) {
 	f.reg.Invalidate(t.Context(), attempt)
 	f.wait(t)
 	if !f.revoked(t, b.Token) || f.revoked(t, c.Token) {
-		t.Error("AI attempt 失效应吊销它的 op-b，不影响 CI 中编号相同的 attempt")
+		t.Error("attempt 失效应吊销它的 op-b，不影响另一个 attempt")
 	}
 }
 
@@ -562,7 +562,7 @@ func TestIssue_UnknownOutcome(t *testing.T) {
 	}
 	w := warns[0]
 	if w["level"] != "WARN" || w["expires_at_estimated"] != true || !logTime(t, w["expires_at"]).Equal(f.clock.now().Add(gh.TokenLifetime)) ||
-		w["op"] != "op-1" || w["attempt"] != float64(attempt.ID) || w["repository"] != f.repo.FullName() {
+		w["op"] != "op-1" || w["attempt"] != float64(attempt) || w["repository"] != f.repo.FullName() {
 		t.Errorf("warn 的字段：%v", w)
 	}
 	// 模拟 GitHub 中有一枚谁也没拿到的 token：登记中没有它，关闭不吊销它（只能到期）
@@ -759,7 +759,7 @@ func TestRevokeEnded(t *testing.T) {
 	if _, err := f.reg.Issue(t.Context(), k2, f.scope(f.repo, "read"), pass); !errors.Is(err, ErrClosed) {
 		t.Errorf("补吊销后操作应关闭：%v", err)
 	}
-	if err := f.reg.RevokeEnded(t.Context(), Key{Attempt: attempt}, 1, ""); err == nil {
+	if err := f.reg.RevokeEnded(t.Context(), Key{AttemptID: attempt}, 1, ""); err == nil {
 		t.Error("没有 op_id 应拒绝")
 	}
 }
@@ -852,7 +852,7 @@ func TestInvalidate_Retention(t *testing.T) {
 		t.Fatalf("失效后应拒绝：%v", err)
 	}
 	f.clock.add(DefaultRetention - time.Second)
-	f.reg.Invalidate(t.Context(), Attempt{Domain: DomainCI, ID: 1})
+	f.reg.Invalidate(t.Context(), 1)
 	f.reg.mu.Lock()
 	_, kept := f.reg.attempts[attempt]
 	f.reg.mu.Unlock()
@@ -860,7 +860,7 @@ func TestInvalidate_Retention(t *testing.T) {
 		t.Fatal("保留期内不应删除")
 	}
 	f.clock.add(time.Second)
-	f.reg.Invalidate(t.Context(), Attempt{Domain: DomainCI, ID: 2})
+	f.reg.Invalidate(t.Context(), 2)
 	f.reg.mu.Lock()
 	_, kept = f.reg.attempts[attempt]
 	n := len(f.reg.attempts)
@@ -875,13 +875,13 @@ func TestIssue_InvalidArguments(t *testing.T) {
 	f := newFixture(t)
 	s := f.scope(f.repo, "read")
 	for name, call := range map[string]func() error{
-		"没有 op_id": func() error { _, err := f.reg.Issue(t.Context(), Key{Attempt: attempt}, s, pass); return err },
+		"没有 op_id": func() error { _, err := f.reg.Issue(t.Context(), Key{AttemptID: attempt}, s, pass); return err },
 		"没有权限": func() error {
 			_, err := f.reg.Issue(t.Context(), key("op"), Scope{Installation: 1, RepoID: 1}, pass)
 			return err
 		},
 		"没有最终检查":     func() error { _, err := f.reg.Issue(t.Context(), key("op"), s, nil); return err },
-		"关闭没有 op_id": func() error { return f.reg.Close(t.Context(), Key{Attempt: attempt}, 1, "") },
+		"关闭没有 op_id": func() error { return f.reg.Close(t.Context(), Key{AttemptID: attempt}, 1, "") },
 	} {
 		if call() == nil {
 			t.Errorf("%s：应拒绝", name)
@@ -1039,25 +1039,25 @@ func TestReconcile(t *testing.T) {
 		calls++
 		return running, fail
 	}
-	if n, err := f.reg.Reconcile(t.Context(), Domain("other"), live); n != 0 || err != nil || calls != 0 {
+	if n, err := f.reg.Reconcile(t.Context(), live); n != 0 || err != nil || calls != 0 {
 		t.Fatalf("没有记录时不应查询：n=%d err=%v calls=%d", n, err, calls)
 	}
 	if _, err := f.reg.Issue(t.Context(), key("op"), f.scope(f.repo, "read"), pass); err != nil {
 		t.Fatal(err)
 	}
-	other := Attempt{Domain: DomainCI, ID: attempt.ID} // 另一个领域、同一个编号
+	const other int64 = attempt + 1
 	f.reg.mu.Lock()
 	f.reg.attemptLocked(other)
 	f.reg.mu.Unlock()
 	tok := f.onlyIssued(t)
 	// 查询失败：不失效
 	fail = errors.New("数据库不可用")
-	if n, err := f.reg.Reconcile(t.Context(), Domain("other"), live); n != 0 || !errors.Is(err, fail) {
+	if n, err := f.reg.Reconcile(t.Context(), live); n != 0 || !errors.Is(err, fail) {
 		t.Fatalf("查询失败时：n=%d err=%v", n, err)
 	}
 	// 仍在执行：不动
-	fail, running = nil, []int64{attempt.ID}
-	if n, err := f.reg.Reconcile(t.Context(), Domain("other"), live); n != 0 || err != nil {
+	fail, running = nil, []int64{attempt, other}
+	if n, err := f.reg.Reconcile(t.Context(), live); n != 0 || err != nil {
 		t.Fatalf("仍在执行时：n=%d err=%v", n, err)
 	}
 	f.wait(t)
@@ -1065,8 +1065,8 @@ func TestReconcile(t *testing.T) {
 		t.Fatal("仍在执行的 attempt 的 token 不应被吊销")
 	}
 	// 已经结束：失效、吊销，之后不再签发
-	running = nil
-	if n, err := f.reg.Reconcile(t.Context(), Domain("other"), live); n != 1 || err != nil {
+	running = []int64{other}
+	if n, err := f.reg.Reconcile(t.Context(), live); n != 1 || err != nil {
 		t.Fatalf("已经结束时：n=%d err=%v", n, err)
 	}
 	f.wait(t)
@@ -1076,14 +1076,18 @@ func TestReconcile(t *testing.T) {
 	if _, err := f.reg.Issue(t.Context(), key("op2"), f.scope(f.repo, "read"), pass); !errors.Is(err, ErrClosed) {
 		t.Fatalf("失效后不应再签发：%v", err)
 	}
-	if got := f.reg.holding(Domain("other")); len(got) != 0 {
-		t.Errorf("失效后不应再有 other 领域的记录：%v", got)
+	if got := f.reg.holding(); len(got) != 1 || got[0] != other {
+		t.Errorf("失效后应只剩另一个 attempt：%v", got)
 	}
-	if got := f.reg.holding(DomainCI); len(got) != 1 || got[0] != other.ID {
-		t.Errorf("另一个领域的记录不应受影响：%v", got)
+	running = nil
+	if n, err := f.reg.Reconcile(t.Context(), live); n != 1 || err != nil {
+		t.Fatalf("另一个 attempt 结束后：n=%d err=%v", n, err)
+	}
+	if got := f.reg.holding(); len(got) != 0 {
+		t.Errorf("全部失效后不应再有记录：%v", got)
 	}
 	before := calls
-	if _, err := f.reg.Reconcile(t.Context(), Domain("other"), live); err != nil || calls != before {
+	if _, err := f.reg.Reconcile(t.Context(), live); err != nil || calls != before {
 		t.Errorf("没有记录时不应查询：err=%v calls=%d→%d", err, before, calls)
 	}
 }
@@ -1095,7 +1099,7 @@ func TestReconcile_Batches(t *testing.T) {
 	total := 2*reconcileBatch + 1
 	f.reg.mu.Lock()
 	for i := range total {
-		f.reg.attemptLocked(Attempt{Domain: DomainCI, ID: int64(i + 1)})
+		f.reg.attemptLocked(int64(i + 1))
 	}
 	f.reg.mu.Unlock()
 	var sizes []int
@@ -1103,14 +1107,14 @@ func TestReconcile_Batches(t *testing.T) {
 		sizes = append(sizes, len(ids))
 		return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return id == 1 }), nil
 	}
-	n, err := f.reg.Reconcile(t.Context(), DomainCI, live)
+	n, err := f.reg.Reconcile(t.Context(), live)
 	if err != nil || n != 1 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
 	if !slices.Equal(sizes, []int{reconcileBatch, reconcileBatch, 1}) {
 		t.Errorf("每批的数量：%v", sizes)
 	}
-	if got := f.reg.holding(DomainCI); len(got) != total-1 || slices.Contains(got, 1) {
+	if got := f.reg.holding(); len(got) != total-1 || slices.Contains(got, 1) {
 		t.Errorf("只有 attempt 1 应失效，剩下 %d 个", len(got))
 	}
 }

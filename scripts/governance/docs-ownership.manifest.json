@@ -14,8 +14,6 @@
         "internal/server/gitread/**",
         "internal/server/notify/**",
         "internal/server/repodir/**",
-        "internal/server/runnerauth/**",
-        "internal/server/runnerprogress/**",
         "internal/server/store/**",
         "migrations/**"
       ],
@@ -92,7 +90,7 @@
         "internal/mcp/**",
         "internal/server/ai/**",
         ".kiln/agent/**",
-        "migrations/0050_ai_cloud_review.sql"
+        "migrations/005*_ai_*.sql"
       ],
       "exclude": ["**/*_test.go"],
       "docs": ["docs/spec/07-ai-core.md"],

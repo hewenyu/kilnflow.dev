@@ -90,10 +90,10 @@ func (r *gitHubRepo) UpdateBranch(ctx context.Context, number int, expectedHead 
 		case strings.Contains(msg, "merge conflict"):
 			return fmt.Errorf("%w：%s", ErrMergeConflict, ae.Message)
 		}
-		return &RejectedError{Message: ae.Message}
+		return &RejectedError{Message: ae.Message, Cause: err}
 	case http.StatusForbidden:
 		// 没有权限（例如不能写 PR 分支）
-		return &RejectedError{Message: ae.Message}
+		return &RejectedError{Message: ae.Message, Cause: err}
 	}
 	return err
 }
@@ -116,7 +116,7 @@ func (r *gitHubRepo) Merge(ctx context.Context, number int, method, expectedHead
 		return "", err
 	case ae.Status == http.StatusMethodNotAllowed, ae.Status == http.StatusUnprocessableEntity, ae.Status == http.StatusForbidden:
 		// 不能合并（冲突、方式不允许、没有权限等）
-		return "", &RejectedError{Message: ae.Message}
+		return "", &RejectedError{Message: ae.Message, Cause: err}
 	}
 	return "", err
 }

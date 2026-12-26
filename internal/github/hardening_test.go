@@ -25,7 +25,7 @@ func TestSafeRedirect(t *testing.T) {
 	t.Run("https 降级到 http 被拒绝", func(t *testing.T) {
 		t.Parallel()
 		via := []*http.Request{newReq("https://api.github.com/x")}
-		err := safeRedirect(newReq("http://api.github.com/x"), via)
+		err := SafeRedirect(newReq("http://api.github.com/x"), via)
 		if !errors.Is(err, errInsecureRedirect) {
 			t.Fatalf("err = %v，期望 errInsecureRedirect", err)
 		}
@@ -35,7 +35,7 @@ func TestSafeRedirect(t *testing.T) {
 		t.Parallel()
 		via := []*http.Request{newReq("https://api.github.com/x")}
 		req := newReq("https://evil.example/x")
-		if err := safeRedirect(req, via); err != nil {
+		if err := SafeRedirect(req, via); err != nil {
 			t.Fatal(err)
 		}
 		if h := req.Header.Get("Authorization"); h != "" {
@@ -47,7 +47,7 @@ func TestSafeRedirect(t *testing.T) {
 		t.Parallel()
 		via := []*http.Request{newReq("https://api.github.com/x")}
 		req := newReq("https://API.GITHUB.COM:443/y")
-		if err := safeRedirect(req, via); err != nil {
+		if err := SafeRedirect(req, via); err != nil {
 			t.Fatal(err)
 		}
 		if h := req.Header.Get("Authorization"); h != "token secret" {
@@ -59,7 +59,7 @@ func TestSafeRedirect(t *testing.T) {
 		t.Parallel()
 		via := []*http.Request{newReq("https://api.github.com/x")}
 		req := newReq("https://api.github.com:8443/y")
-		if err := safeRedirect(req, via); err != nil {
+		if err := SafeRedirect(req, via); err != nil {
 			t.Fatal(err)
 		}
 		if h := req.Header.Get("Authorization"); h != "" {
@@ -74,15 +74,27 @@ func TestSafeRedirect(t *testing.T) {
 		for i := range via {
 			via[i] = first
 		}
-		if err := safeRedirect(newReq("https://api.github.com/y"), via); err == nil {
+		if err := SafeRedirect(newReq("https://api.github.com/y"), via); err == nil {
 			t.Fatal("超过上限应报错")
 		}
 	})
 
 	t.Run("没有之前的请求", func(t *testing.T) {
 		t.Parallel()
-		if err := safeRedirect(newReq("https://api.github.com/x"), nil); err != nil {
+		if err := SafeRedirect(newReq("https://api.github.com/x"), nil); err != nil {
 			t.Fatalf("第一次跳转不应报错：%v", err)
+		}
+	})
+
+	t.Run("自定义 HTTP 客户端缺省补齐 SafeRedirect", func(t *testing.T) {
+		t.Parallel()
+		c := &Client{HTTP: &http.Client{}}
+		hc := c.httpc()
+		if hc.CheckRedirect == nil {
+			t.Fatal("httpc() 应自动补齐 CheckRedirect")
+		}
+		if err := hc.CheckRedirect(newReq("http://api.github.com/x"), []*http.Request{newReq("https://api.github.com/x")}); !errors.Is(err, errInsecureRedirect) {
+			t.Fatalf("err = %v，期望 errInsecureRedirect", err)
 		}
 	})
 }

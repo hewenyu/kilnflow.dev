@@ -76,11 +76,11 @@ afterEach(() => {
 const last = (s: LogStatus[]) => s[s.length - 1]
 
 describe('LogPoller', () => {
-  it('AI 任务的日志从 /ai/tasks/{id}/log 读取', async () => {
-    const t = setup([logRes('x\n', { next: 2 })], { base: '/ai/tasks/9' })
+  it('指定 base 时日志从 <base>/log 读取', async () => {
+    const t = setup([logRes('x\n', { next: 2 })], { base: '/jobs/9' })
     t.p.start()
     await vi.advanceTimersByTimeAsync(0)
-    expect(t.urls[0]).toBe('/ai/tasks/9/log?attempt=0&offset=0')
+    expect(t.urls[0]).toBe('/jobs/9/log?attempt=0&offset=0')
   })
 
   it('一段一段读完已有内容，再每 1.5 秒取新输出', async () => {

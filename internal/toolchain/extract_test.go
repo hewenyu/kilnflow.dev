@@ -120,6 +120,12 @@ func TestExtractRejectsEscape(t *testing.T) {
 				{name: "pkg/h", typ: tar.TypeLink, link: "pkg/s"},
 			}
 		}},
+		{"链式符号链接跳出解包目录", func(string) []tarEntry {
+			return []tarEntry{
+				{name: "pkg/d1/d2/d3/link", typ: tar.TypeSymlink, link: "../../.."},
+				{name: "pkg/escape", typ: tar.TypeSymlink, link: "d1/d2/d3/link/../../outside"},
+			}
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

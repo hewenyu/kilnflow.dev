@@ -181,8 +181,8 @@ components:
 内容区居中限宽 1280px（`--kiln-container`），内边距 24 / 32 / 48px（≤767px 左右和上 16px），顶栏、标签导航、通知条同宽对齐；登录页例外，居中 340px。间距取 4 的倍数：Box 内 12 16，区块间 16 或 24，分节 Subhead 上方 40。
 
 - **总览**：初始设置清单（管理员）在最上方；运行分区 + 右侧 296px 栏（今日统计、Runner）。
-- **run / job 详情**：共用 RunHeader 和 256px 侧栏（切换时不动）。run 主栏：通知、触发摘要、job 图、活动；job 主栏：job 名称和信息、通知、日志，再按类型显示产物或发布结果，然后是尝试、job spec。AI 审计和 AI 开发不在 job 详情页，见 `AI 请求` / `AI 开发` 下的任务页。
-- **Runner**：CI Runner 列表为一个 Box（标题行是可点的分类计数和筛选菜单），详情为概况、升级、升级记录三个 Box；AI 执行节点列表同为 Box，详情只有概况（连接器在节点上用 npm 升级，没有按台升级）。合并队列每个仓库一个 Box。
+- **run / job 详情**：共用 RunHeader 和 256px 侧栏（切换时不动）。run 主栏：通知、触发摘要、job 图、活动；job 主栏：job 名称和信息、通知、日志，再按类型显示产物或发布结果，然后是尝试、job spec。云端 AI 审计不在 job 详情页，见 `AI 审计`（`/ai/reviews`）页。
+- **Runner**：CI Runner 列表为一个 Box（标题行是可点的分类计数和筛选菜单），详情为概况、升级、升级记录三个 Box。合并队列每个仓库一个 Box。
 - **设置**：256px NavList + 内容，表单最宽 640px。
 
 断点（Primer 1012 / 768 / 544px）：
@@ -221,7 +221,7 @@ components:
 只用 Primer `Button` / `LinkButton` / `IconButton`。列表行和工具栏 `size="small"`，页头默认尺寸。图标按钮 `variant="invisible"`，必须有 `aria-label`（兼作悬停提示）。SubmitButton 提交中 loading 并禁用。
 
 ### Labels（状态徽标）
-Primer `Label`。run / job / attempt 状态按大类映射（`labelVariant(stateTone())`）：成功 `success`、失败 `danger`、执行中和排队 `attention`、其他 `secondary`。其他状态照此取色（在线 `success`、离线 `attention`、已吊销 `danger`）；`accent` 表示当前 / 进行中 / 已保存未验证和 AI 执行节点的角色 Label，`secondary` 为中性信息，`done` 只用于已合并。
+Primer `Label`。run / job / attempt 状态按大类映射（`labelVariant(stateTone())`）：成功 `success`、失败 `danger`、执行中和排队 `attention`、其他 `secondary`。其他状态照此取色（在线 `success`、离线 `attention`、已吊销 `danger`）；`accent` 表示当前 / 进行中 / 已保存未验证，`secondary` 为中性信息，`done` 只用于已合并。
 
 ### Box / Cards
 列表一律用 Box：BoxHeader 浅灰，标题后可放 CounterLabel，右侧放操作或统计；BoxRow 间淡边线，`hoverable` 时整行悬停变浅灰；BoxFooter 灰字（"共 N 台，更新于…"）。Box 内再分节用浅灰小标题行；表格放在 Box 内，表头浅灰、12px；危险 Box 用于设置页危险区。
@@ -236,8 +236,8 @@ run / job / attempt 状态都用它，同 Actions、不自创：成功绿勾、�
 
 ### Navigation
 - **顶栏**：左 32px 窑形标识 + "Kiln"，右 24px 头像菜单（身份、登录与身份、退出登录）。
-- **UnderlineNav**：总览、运行、合并队列、AI 请求、AI 开发、Runner、AI 执行节点、设置（仅管理员），各带 Octicon；"运行"显示进行中 run 的计数。
-- **PageHeader**（总览、运行、合并队列、AI 请求、AI 开发、Runner 与 AI 执行节点列表和详情、本地缓存）：标题 + 至多一行灰字说明，右侧操作；子页面的返回按钮也放在右侧；长说明放帮助 details。
+- **UnderlineNav**：总览、运行、AI 审计、合并队列、Runner、设置（仅管理员），各带 Octicon；"运行"显示进行中 run 的计数。
+- **PageHeader**（总览、运行、AI 审计、合并队列、Runner 列表和详情、本地缓存）：标题 + 至多一行灰字说明，右侧操作；子页面的返回按钮也放在右侧；长说明放帮助 details。
 - **RunHeader**（run / job 详情）：位置行（运行 / 仓库 / #ID）、24px 状态图标 + run 标题 + 补充 Label、右侧操作、底部分隔线。
 - **Subhead**（设置页）：下边线，右侧操作或状态 Label，下方灰字说明；子页在标题中用 Crumbs（"环境 / release"）；`danger` 时标题变红。
 - **SettingsLayout / RunSidebar**：NavList（设置分"构建""账号"两组；run 侧栏为"概要" + "Jobs"，job 前带 StatusIcon），sticky。

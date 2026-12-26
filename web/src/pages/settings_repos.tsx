@@ -2,7 +2,6 @@ import { LockIcon, RepoIcon } from '@primer/octicons-react'
 import { Button, Label, LinkButton, TextInput } from '@primer/react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
-import { liveSeconds, useLive } from '../app/live'
 import { Box, BoxRow } from '../components/Box'
 import { Form, SubmitButton } from '../components/Form'
 import { SettingsLayout } from '../components/SettingsLayout'
@@ -12,7 +11,7 @@ import { list } from '../lib/envelope'
 import { Crumbs, settingsTags, withAgo } from './settings/common'
 import css from './settings_repos.module.css'
 
-// 设置 · 仓库：可搜索、分页的仓库列表，每 5 秒自动更新；pick=env 时是新建仓库级 environment 的仓库选择器。
+// 设置 · 仓库：可搜索、分页的仓库列表；pick=env 时是新建仓库级 environment 的仓库选择器。
 
 const repoSchema = z.object({
   FullName: z.string(),
@@ -134,7 +133,6 @@ function RepoRow({ r, data }: { r: Repo; data: Data }) {
 
 function SettingsRepos({ data }: PageProps<Data>) {
   const t = useT()
-  useLive(true)
   const pick = data.Pick !== ''
   const clearURL = pick ? `/settings/repos?pick=${encodeURIComponent(data.Pick)}` : '/settings/repos'
   return (
@@ -159,7 +157,7 @@ function SettingsRepos({ data }: PageProps<Data>) {
                 <SubmitButton>{t('repos.refresh')}</SubmitButton>
               </Form>
             }
-            description={t('repos.description', { seconds: liveSeconds })}
+            description={t('repos.description')}
           >
             {t('settingsNav.repos')}
           </Subhead>

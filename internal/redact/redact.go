@@ -100,6 +100,8 @@ func HasURLUserInfo(raw string) bool {
 	return rawUserinfo(raw) != ""
 }
 
+const oauthBasicPlaceholder = "x-oauth-basic"
+
 // URLSecrets 提取一组 URL 中需要脱敏的凭据（解码值、原样编码值、规范编码值和 Basic 认证拼接形式）。
 func URLSecrets(rawURLs ...string) []string {
 	out := []string{}
@@ -114,21 +116,29 @@ func URLSecrets(rawURLs ...string) []string {
 		rawInfo := rawUserinfo(s)
 		rawName, rawPw, rawHasPw := strings.Cut(rawInfo, ":")
 		u, err := url.Parse(s)
+		if (err != nil || u.User == nil) && rawInfo != "" && !strings.Contains(s, "://") && !strings.HasPrefix(s, "//") {
+			u, err = url.Parse("http://" + s)
+		}
 		if err != nil || u.User == nil {
 			if rawInfo != "" {
-				if rawHasPw {
+				if rawHasPw && rawPw != "" && rawPw != oauthBasicPlaceholder {
 					add(rawPw, rawInfo)
 				} else {
-					add(rawName, rawName+":")
+					add(rawName, rawName+":", rawInfo)
 				}
 			}
 			continue
 		}
 		canonName, canonPw, _ := strings.Cut(u.User.String(), ":")
-		if pw, ok := u.User.Password(); ok {
-			add(pw, rawPw, canonPw, u.User.Username()+":"+pw)
+		name := u.User.Username()
+		pw, ok := u.User.Password()
+		if ok && pw != "" && pw != oauthBasicPlaceholder {
+			add(pw, rawPw, canonPw, name+":"+pw)
 		} else {
-			add(u.User.Username(), rawName, canonName, u.User.Username()+":")
+			add(name, rawName, canonName, name+":")
+			if pw != "" {
+				add(name + ":" + pw)
+			}
 		}
 	}
 	return out
@@ -139,11 +149,12 @@ func rawUserinfo(s string) string {
 		s = rest
 	} else if after, ok := strings.CutPrefix(s, "//"); ok {
 		s = after
-	} else {
-		return ""
 	}
 	if i := strings.IndexAny(s, "/?#"); i >= 0 {
 		s = s[:i]
+	}
+	if strings.ContainsAny(s, " \t\r\n") {
+		return ""
 	}
 	if i := strings.LastIndex(s, "@"); i >= 0 {
 		return s[:i]

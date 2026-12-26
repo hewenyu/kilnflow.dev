@@ -19,19 +19,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/upgrade"
 )
 
-// Runner 上报的升级状态（UpgradeStatus.state）。
-const (
-	StateIdle        = "idle"
-	StateDownloading = "downloading"
-	StateReady       = "ready"
-	StateDraining    = "draining"
-	StateSwitching   = "switching"
-	StateConfirmed   = "confirmed"
-	StateFailed      = "failed"
-	StateRolledBack  = "rolled_back"
-	StateManual      = "manual"
-)
-
 // 升级请求的状态（runner_upgrade_requests.state）。
 const (
 	RequestPending   = "pending"
@@ -46,17 +33,10 @@ const auditActor = "runner-upgrade"
 // maxErrorLen 是请求中记下的错误的长度上限。
 const maxErrorLen = 1000
 
-// DBTX 是可以查询和执行写语句的连接（*store.DB 或 pgx.Tx）。
-type DBTX interface {
-	store.Querier
-	store.Execer
-}
-
 // AcquireRunner 是 Acquire 时的 Runner。
 type AcquireRunner struct {
 	ID   int64
 	Name string
-	Kind string
 	// Version 是这次上报的版本（buildinfo，发布构建带 v）。
 	Version string
 	// Status 是这次上报的升级状态（旧 Runner 为 nil）。
@@ -118,20 +98,20 @@ func Refresh(ctx context.Context, q store.Querier, runnerID int64) (*Result, err
 func settle(id int64, version, current string, st *runnerv1.UpgradeStatus) (state, msg string) {
 	target, cur := upgrade.Normalize(st.Target), upgrade.Normalize(current)
 	switch {
-	case cur == version && st.State != StateSwitching:
+	case cur == version && st.State != upgrade.StateSwitching:
 		// 新版本在本地确认（写 state.json）之后才上报 confirmed；试用中（switching）的上报不算成功：确认可能失败、会回滚
 		return RequestSucceeded, ""
-	case cur != "" && upgrade.Compare(cur, version) > 0 && st.State != StateSwitching:
+	case cur != "" && upgrade.Compare(cur, version) > 0 && st.State != upgrade.StateSwitching:
 		// 期间手动升级到了更高的版本：不再执行（否则 Runner 会降级）
 		return RequestCancelled, "Runner 已经是更高的版本 " + cur
-	case st.State == StateFailed && target == version && st.Generation == id:
+	case st.State == upgrade.StateFailed && target == version && st.Generation == id:
 		return RequestFailed, nonEmpty(st.Error, "升级失败")
 	case slices.ContainsFunc(st.Failed, func(f *runnerv1.FailedVersion) bool { return f.Version == version && f.Generation >= id }):
-		if st.State == StateRolledBack && target == version {
+		if st.State == upgrade.StateRolledBack && target == version {
 			return RequestFailed, "新版本没有通过确认，已回滚到原来的版本：" + nonEmpty(st.Error, "原因未知")
 		}
 		return RequestFailed, "Runner 记录了这个版本这一轮安装失败（升级包核对不符或启动后回滚），不会再尝试；重新请求升级会再试一次"
-	case st.State == StateManual && target == version:
+	case st.State == upgrade.StateManual && target == version:
 		return RequestFailed, nonEmpty(st.Error, "需要手动升级")
 	}
 	return "", ""
@@ -176,7 +156,7 @@ func recordStatus(ctx context.Context, db *store.DB, r AcquireRunner) error {
 			return nil
 		}
 		return finish(ctx, tx, id, state, msg, auditActor, map[string]any{
-			"runner_id": r.ID, "runner": r.Name, "kind": r.Kind, "from": from, "to": version, "version": r.Version,
+			"runner_id": r.ID, "runner": r.Name, "from": from, "to": version, "version": r.Version,
 		})
 	})
 }

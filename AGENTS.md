@@ -52,7 +52,7 @@
 | 位置 | 内容 |
 |---|---|
 | `cmd/` | `kiln-server`、`kiln-runner`、`kiln` 三个入口 |
-| `internal/server/` | Server 组装层（跨领域接口在这里接线）；按领域分为 `ci/`、合并（`mergequeue`、`autotag`、`mqevents`）和共用（`store`、`outbox`、`runnerauth`、`gitcred` 等） |
+| `internal/server/` | Server 组装层（跨领域接口在这里接线）；按领域分为 `ci/`、`ai/`（云端 AI 审计调度与驱动）、合并（`mergequeue`、`autotag`、`mqevents`）和共用（`store`、`outbox`、`gitcred`、`logstore` 等） |
 | `internal/server/ci/` | CI 领域：`engine`（状态机与执行）、`planner`（规划）、`publish`（发布）、`runnerapi`、`cistore`、`scheduler`、`cicheck`、`retention` |
 | `internal/runner/`、`internal/runnerkit` | CI Runner；它的配置、注册、认证、日志上传、升级、服务安装 |
 | `internal/archtest` | 领域边界检查（依赖、表归属）；新包、新表要先在这里归类 |

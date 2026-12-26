@@ -185,14 +185,12 @@ func TestReadiness_CacheNotUsed(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	tests := []struct {
-		name    string
-		opts    jobOpts
-		suspect bool
+		name string
+		opts jobOpts
 	}{
-		{"条目可疑", jobOpts{spec: workflow.Spec{Cache: true}}, true},
-		{"cache: false", jobOpts{}, false},
-		{"effects", jobOpts{spec: workflow.Spec{Cache: true}, effects: true}, false},
-		{"force_execute", jobOpts{spec: workflow.Spec{Cache: true}, force: true}, false},
+		{"cache: false", jobOpts{}},
+		{"effects", jobOpts{spec: workflow.Spec{Cache: true}, effects: true}},
+		{"force_execute", jobOpts{spec: workflow.Spec{Cache: true}, force: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -204,7 +202,7 @@ func TestReadiness_CacheNotUsed(t *testing.T) {
 			// 先计算出 action key，再放入一个同 key 的缓存条目，然后重新做就绪判定
 			e.advance(run)
 			key := deref(e.job(j).ActionKey)
-			e.exec(`INSERT INTO action_cache (action_key, manifest_digest, producer_job_id, suspect) VALUES ($1, 'sha256:old', 1, $2)`, key, tt.suspect)
+			e.exec(`INSERT INTO action_cache (action_key, manifest_digest, producer_job_id) VALUES ($1, 'sha256:old', 1)`, key)
 			e.exec(`UPDATE jobs SET state='waiting' WHERE id=$1`, j)
 			e.advance(run)
 			if got := e.wantJobState(j, store.JobPending); got.CachedFrom != nil {
@@ -387,10 +385,6 @@ func TestComputeActionKey_Fetch(t *testing.T) {
 		a, b, c := downJob(e, "merkle", out1), downJob(e, "merkle", out1), downJob(e, "merkle", out2)
 		if a.ActionKey == nil || a.State != store.JobPending {
 			t.Fatalf("下游应计算出 action key 并排队：%s %v", a.State, a.ActionKey)
-		}
-		var parts []byte
-		if err := e.db.QueryRow(e.ctx, `SELECT key_parts FROM jobs WHERE id=$1`, a.ID).Scan(&parts); err != nil || len(parts) < 3 {
-			t.Fatalf("应保存 key_parts：%s %v", parts, err)
 		}
 		// b 与 a 的 key 相同，此时 a 正在排队，b 跟随 a
 		if deref(b.ActionKey) != deref(a.ActionKey) || b.Follows == nil || *b.Follows != a.ID {
@@ -730,7 +724,7 @@ func TestWriteActionCache(t *testing.T) {
 	tests := []struct {
 		name string
 		opts jobOpts
-		// existing 是 job 执行期间出现的缓存条目："" 表示没有，"ok" 正常，"suspect" 可疑。
+		// existing 是 job 执行期间出现的缓存条目："" 表示没有，"ok" 正常。
 		existing    string
 		outcome     store.Outcome
 		wantFresh   bool // 期望条目为本次结果
@@ -738,7 +732,6 @@ func TestWriteActionCache(t *testing.T) {
 	}{
 		{name: "插入新条目", opts: jobOpts{spec: workflow.Spec{Cache: true}}, outcome: store.OutcomeSucceeded, wantFresh: true},
 		{name: "并发重复执行保留旧条目", opts: jobOpts{spec: workflow.Spec{Cache: true}}, existing: "ok", outcome: store.OutcomeSucceeded},
-		{name: "覆盖可疑条目", opts: jobOpts{spec: workflow.Spec{Cache: true}}, existing: "suspect", outcome: store.OutcomeSucceeded, wantFresh: true},
 		{name: "强制执行覆盖", opts: jobOpts{spec: workflow.Spec{Cache: true}, force: true}, existing: "ok", outcome: store.OutcomeSucceeded, wantFresh: true},
 		{name: "失败不写入", opts: jobOpts{spec: workflow.Spec{Cache: true}}, outcome: store.OutcomeFailed, wantMissing: true},
 		{name: "不可缓存不写入", opts: jobOpts{}, outcome: store.OutcomeSucceeded, wantMissing: true},
@@ -755,8 +748,8 @@ func TestWriteActionCache(t *testing.T) {
 			e.claim(id)
 			key := deref(e.job(id).ActionKey)
 			if tt.existing != "" {
-				e.exec(`INSERT INTO action_cache (action_key, manifest_digest, producer_job_id, suspect) VALUES ($1,$2,$3,$4)`,
-					key, old, oldProducer, tt.existing == "suspect")
+				e.exec(`INSERT INTO action_cache (action_key, manifest_digest, producer_job_id) VALUES ($1,$2,$3)`,
+					key, old, oldProducer)
 			}
 			e.finish(id, AttemptResult{Outcome: tt.outcome, Manifest: fresh})
 			ent := e.cacheEntry(key)
@@ -766,8 +759,8 @@ func TestWriteActionCache(t *testing.T) {
 					t.Fatalf("不应写入缓存：%+v", ent)
 				}
 			case tt.wantFresh:
-				if ent == nil || ent.Manifest != fresh || ent.Producer != id || ent.Suspect {
-					t.Fatalf("缓存条目 = %+v，期望本次结果（producer %d）且不可疑", ent, id)
+				if ent == nil || ent.Manifest != fresh || ent.Producer != id {
+					t.Fatalf("缓存条目 = %+v，期望本次结果（producer %d）", ent, id)
 				}
 			default:
 				if ent == nil || ent.Manifest != old || ent.Producer != oldProducer {

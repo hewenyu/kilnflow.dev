@@ -489,7 +489,7 @@ func waitState(t *testing.T, u *Upgrader, d *runnerv1.UpgradeDirective) bool {
 	for {
 		drain := u.handle(t.Context(), d)
 		st := u.StatusMsg()
-		if st.State != UpgradeDownloading {
+		if st.State != upgrade.StateDownloading {
 			return drain
 		}
 		if time.Now().After(deadline) {
@@ -507,7 +507,7 @@ func TestUpgradeSwitchAndConfirm(t *testing.T) {
 	installVersion(t, e.l, "0.5.0", 0) // 不在 current / previous 中的旧版本，确认后删除
 	u := e.upgraderAt("1.0.0")
 	d := e.serve("1.1.0", goodPackage(t, "1.1.0"), 4)
-	if !waitState(t, u, d) || u.StatusMsg().State != UpgradeDraining {
+	if !waitState(t, u, d) || u.StatusMsg().State != upgrade.StateDraining {
 		t.Fatalf("下载核对后应排空：%+v", u.StatusMsg())
 	}
 	if err := u.SwitchTo(); err == nil {
@@ -551,7 +551,7 @@ func TestUpgradeSwitchAndConfirm(t *testing.T) {
 	if !e.l.usable("1.0.0") || !e.l.usable("1.1.0") {
 		t.Error("current 和 previous 应保留")
 	}
-	if s := nu.StatusMsg(); s.State != UpgradeConfirmed || s.Current != "1.1.0" || s.Previous != "1.0.0" || !s.Launcher {
+	if s := nu.StatusMsg(); s.State != upgrade.StateConfirmed || s.Current != "1.1.0" || s.Previous != "1.0.0" || !s.Launcher {
 		t.Errorf("上报的状态：%+v", s)
 	}
 }
@@ -570,10 +570,10 @@ func TestUpgradeWithdrawn(t *testing.T) {
 		if u.handle(t.Context(), w) {
 			t.Fatal("指令撤回后不应排空")
 		}
-		if st := u.StatusMsg(); st.State != UpgradeIdle || st.Target != "" {
+		if st := u.StatusMsg(); st.State != upgrade.StateIdle || st.Target != "" {
 			t.Fatalf("指令撤回后应改回 idle：%+v", st)
 		}
-		if !u.handle(t.Context(), d) || u.StatusMsg().State != UpgradeDraining {
+		if !u.handle(t.Context(), d) || u.StatusMsg().State != upgrade.StateDraining {
 			t.Fatalf("再次下发时应直接排空：%+v", u.StatusMsg())
 		}
 	}
@@ -672,7 +672,7 @@ func TestUpgradeStaleDownloadKeepsDrainTarget(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if st := u.StatusMsg(); st.State != UpgradeDraining || st.Target != "1.1.0" {
+	if st := u.StatusMsg(); st.State != upgrade.StateDraining || st.Target != "1.1.0" {
 		t.Fatalf("旧下载完成后排空目标应仍是 1.1.0：%+v", st)
 	}
 	var written *BootState
@@ -749,7 +749,7 @@ func TestServiceInstallThenFailureRecorded(t *testing.T) {
 	bad := e.serve("1.1.0", goodPackage(t, "1.1.0"), 1)
 	e.dist("1.1.0", func(d *npm.Dist) { d.Integrity = integrityOf([]byte("other")) })
 	waitState(t, u, bad)
-	if st := u.StatusMsg(); st.State != UpgradeFailed || len(st.Failed) != 1 {
+	if st := u.StatusMsg(); st.State != upgrade.StateFailed || len(st.Failed) != 1 {
 		t.Fatalf("integrity 不符应记入失败：%+v", st)
 	}
 	if !waitState(t, u, e.serve("1.1.0", goodPackage(t, "1.1.0"), 2)) {
@@ -804,14 +804,14 @@ func TestForegroundIntegrityFailure(t *testing.T) {
 	d := e.serve("1.1.0", goodPackage(t, "1.1.0"), 1000)
 	e.dist("1.1.0", func(d *npm.Dist) { d.Integrity = integrityOf([]byte("other")) })
 	waitState(t, u, d)
-	if st := u.StatusMsg(); st.State != UpgradeFailed || st.Generation != 1000 || len(st.Failed) != 0 {
+	if st := u.StatusMsg(); st.State != upgrade.StateFailed || st.Generation != 1000 || len(st.Failed) != 0 {
 		t.Fatalf("integrity 不符应上报这一轮的 failed：%+v", st)
 	}
-	if u.handle(t.Context(), d) || u.StatusMsg().State != UpgradeFailed {
+	if u.handle(t.Context(), d) || u.StatusMsg().State != upgrade.StateFailed {
 		t.Fatalf("同一 generation 不应再尝试：%+v", u.StatusMsg())
 	}
 	waitState(t, u, &runnerv1.UpgradeDirective{Version: "1.1.0", Generation: 1001})
-	if st := u.StatusMsg(); st.State != UpgradeFailed || st.Generation != 1001 {
+	if st := u.StatusMsg(); st.State != upgrade.StateFailed || st.Generation != 1001 {
 		t.Fatalf("重新请求时应再试一次：%+v", st)
 	}
 }
@@ -832,10 +832,10 @@ func TestIntegrityFailureNotRecorded(t *testing.T) {
 	if err := os.Remove(lockPath); err != nil {
 		t.Fatal(err)
 	}
-	if st := u.StatusMsg(); st.State != UpgradeFailed || st.Generation != 1000 || len(st.Failed) != 0 {
+	if st := u.StatusMsg(); st.State != upgrade.StateFailed || st.Generation != 1000 || len(st.Failed) != 0 {
 		t.Fatalf("应上报这一轮的 failed（没有记下失败）：%+v", st)
 	}
-	if u.handle(t.Context(), d) || u.StatusMsg().State != UpgradeFailed {
+	if u.handle(t.Context(), d) || u.StatusMsg().State != upgrade.StateFailed {
 		t.Fatalf("同一 generation 不应再尝试：%+v", u.StatusMsg())
 	}
 }
@@ -896,22 +896,22 @@ func TestUpgradeFailureKeepsFailed(t *testing.T) {
 	d := e.serve("1.1.0", data, 1000)
 	e.setPkg("/kiln-runner-1.1.0.tgz", nil) // 404
 	waitState(t, u, d)
-	if st := u.StatusMsg(); st.State != UpgradeFailed || st.Target != "1.1.0" || st.Generation != 1000 || len(st.Failed) != 0 || st.Error == "" {
+	if st := u.StatusMsg(); st.State != upgrade.StateFailed || st.Target != "1.1.0" || st.Generation != 1000 || len(st.Failed) != 0 || st.Error == "" {
 		t.Fatalf("下载失败应上报这一轮的 failed（带原因）：%+v", st)
 	}
 	e.setPkg("/kiln-runner-1.1.0.tgz", data)
 	if u.handle(t.Context(), d) {
 		t.Fatal("同一 generation 不应再尝试")
 	}
-	if st := u.StatusMsg(); st.State != UpgradeFailed || st.Generation != 1000 {
+	if st := u.StatusMsg(); st.State != upgrade.StateFailed || st.Generation != 1000 {
 		t.Fatalf("一直上报这一轮的 failed：%+v", st)
 	}
 	// 请求结束后 Server 不再下发：失败结果仍然保留（页面显示原因）
 	u.handle(t.Context(), nil)
-	if st := u.StatusMsg(); st.State != UpgradeFailed || st.Generation != 1000 {
+	if st := u.StatusMsg(); st.State != upgrade.StateFailed || st.Generation != 1000 {
 		t.Fatalf("撤回指令后仍上报这一轮的 failed：%+v", st)
 	}
-	if !waitState(t, u, &runnerv1.UpgradeDirective{Version: "1.1.0", Generation: 1001}) || u.StatusMsg().State != UpgradeDraining {
+	if !waitState(t, u, &runnerv1.UpgradeDirective{Version: "1.1.0", Generation: 1001}) || u.StatusMsg().State != upgrade.StateDraining {
 		t.Fatalf("管理员重新请求应立即重新下载：%+v", u.StatusMsg())
 	}
 }
@@ -931,12 +931,12 @@ func TestUpgradeRecordedFailureKeepsFailed(t *testing.T) {
 	retry := &runnerv1.UpgradeDirective{Version: "1.1.0", Generation: 1001}
 	waitState(t, u, retry)
 	st := u.StatusMsg()
-	if st.State != UpgradeFailed || st.Generation != 1001 || !slices.ContainsFunc(st.Failed, func(f *runnerv1.FailedVersion) bool {
+	if st.State != upgrade.StateFailed || st.Generation != 1001 || !slices.ContainsFunc(st.Failed, func(f *runnerv1.FailedVersion) bool {
 		return f.Version == "1.1.0" && f.Generation == 1001
 	}) {
 		t.Fatalf("记入失败列表的失败应一直上报 failed：%+v", st)
 	}
-	if u.handle(t.Context(), retry) || u.StatusMsg().State != UpgradeFailed {
+	if u.handle(t.Context(), retry) || u.StatusMsg().State != upgrade.StateFailed {
 		t.Fatalf("同一 generation 不应再尝试：%+v", u.StatusMsg())
 	}
 }
@@ -1012,7 +1012,7 @@ func TestUpgradeRejectsBadPackages(t *testing.T) {
 			if waitState(t, u, d) {
 				t.Fatal("坏的包不应进入排空")
 			}
-			if s := u.StatusMsg(); s.State != UpgradeFailed || s.Error == "" {
+			if s := u.StatusMsg(); s.State != upgrade.StateFailed || s.Error == "" {
 				t.Fatalf("应上报失败：%+v", s)
 			}
 			if e.l.usable("1.1.0") {
@@ -1032,7 +1032,7 @@ func TestUpgradeRejectsBadPackages(t *testing.T) {
 			}
 			if tc.final {
 				// 同一 generation 不再下载；generation 变大后重新下载
-				if u.handle(t.Context(), d); u.StatusMsg().State != UpgradeFailed {
+				if u.handle(t.Context(), d); u.StatusMsg().State != upgrade.StateFailed {
 					t.Fatalf("同一 generation 不应重试：%+v", u.StatusMsg())
 				}
 				e.mu.Lock()
@@ -1069,7 +1069,7 @@ func TestUpgradeRetriesBusyProgram(t *testing.T) {
 		return runProgramVersion(ctx, program)
 	}
 	d := e.serve("1.1.0", goodPackage(t, "1.1.0"), 4)
-	if !waitState(t, u, d) || u.StatusMsg().State != UpgradeDraining {
+	if !waitState(t, u, d) || u.StatusMsg().State != upgrade.StateDraining {
 		t.Fatalf("程序暂时不能执行时应重试后完成核对：%+v", u.StatusMsg())
 	}
 	if got := runs.Load(); got != versionBusyRetries+1 {
@@ -1097,7 +1097,7 @@ func TestUpgradeBusyProgramNotRecordedAsBadPackage(t *testing.T) {
 		t.Fatal("核对没有完成不应进入排空")
 	}
 	s := u.StatusMsg()
-	if s.State != UpgradeFailed || !strings.Contains(s.Error, syscall.ETXTBSY.Error()) {
+	if s.State != upgrade.StateFailed || !strings.Contains(s.Error, syscall.ETXTBSY.Error()) {
 		t.Fatalf("应上报这一轮失败和暂时的原因：%+v", s)
 	}
 	if strings.Contains(s.Error, errIntegrity.Error()) {
@@ -1126,12 +1126,12 @@ func TestUpgradeManual(t *testing.T) {
 	if waitState(t, fg, d) {
 		t.Fatal("前台运行不应排空")
 	}
-	if !fg.handle(t.Context(), d) && fg.StatusMsg().State != UpgradeManual {
+	if !fg.handle(t.Context(), d) && fg.StatusMsg().State != upgrade.StateManual {
 		t.Fatalf("前台运行应上报需要手动升级：%+v", fg.StatusMsg())
 	}
 	off := false
 	dis := e.upgraderAt("1.0.0", func(c *Common) { c.Upgrade = &off })
-	if dis.handle(t.Context(), d) || dis.StatusMsg().State != UpgradeManual {
+	if dis.handle(t.Context(), d) || dis.StatusMsg().State != upgrade.StateManual {
 		t.Fatalf("upgrade = false 时应上报需要手动升级：%+v", dis.StatusMsg())
 	}
 }
@@ -1221,7 +1221,7 @@ func TestUpgradeVersionLenMatchesLauncher(t *testing.T) {
 	e := newUpEnv(t)
 	u := e.upgraderAt("1.0.0")
 	d := e.serve(tooLong, goodPackage(t, tooLong), 1)
-	if u.handle(t.Context(), d) || u.StatusMsg().State != UpgradeFailed {
+	if u.handle(t.Context(), d) || u.StatusMsg().State != upgrade.StateFailed {
 		t.Fatalf("超长的版本号应拒绝：%+v", u.StatusMsg())
 	}
 }
@@ -1492,7 +1492,6 @@ func TestUpgradeStatusReportsDisabled(t *testing.T) {
 var testProgram = &Program{
 	Name: "kiln-runner", Kind: "ci", DirEnv: "KILN_RUNNER_DIR", DefaultDir: "kiln", LogName: "runner",
 	LaunchdLabel: "dev.kiln.runner", SystemdUnit: "kiln-runner", Description: "Kiln runner",
-	WrongKind: func(kind string) string { return "令牌类型 " + kind },
 }
 
 // TestTrialDeadlineCancelsHangingRequest（独立审查发现）：试用的新版本在试用期限到期时取消进行中的认证（Server 或代理

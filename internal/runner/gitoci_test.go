@@ -888,7 +888,7 @@ func TestOCIGitSetupExecPathBytes(t *testing.T) {
 func TestOCIGitResetScript(t *testing.T) {
 	t.Parallel()
 	script := "export GIT_EXEC_PATH=/outer KILN_GIT_EXEC_REAL=/real KILN_GIT_OP=op KILN_GIT_OP_ERROR=err KILN_GIT_SOCKET=/sock " +
-		"KILN_ORCA_GIT_OP=op2 GIT_ASKPASS=/ap SSH_ASKPASS=/sap KILN_GIT_CONFIG_N=4 " +
+		"GIT_ASKPASS=/ap SSH_ASKPASS=/sap KILN_GIT_CONFIG_N=4 " +
 		"KILN_GIT_CONFIG_KEY_0=k KILN_GIT_CONFIG_VALUE_0=v KILN_GIT_CONFIG_KEY_3=k3 KILN_GIT_CONFIG_VALUE_3=v3 " +
 		"KILN_GIT_CONFIG_KEY_7=k7 KILN_GIT_CONFIG_VALUE_7=v7 KILN_GIT_CONFIG_KEY_999=k999 KILN_GIT_CONFIG_VALUE_999=v999 " +
 		"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=wf " +
@@ -896,14 +896,14 @@ func TestOCIGitResetScript(t *testing.T) {
 		// 普通变量的值里有换行，下一行长得像暂存键：只应多 unset 一个不存在的私有前缀名，MULTILINE 本身原样保留。
 		"export MULTILINE='line1\nexport KILN_GIT_CONFIG_KEY_5=fake'\n" +
 		ociGitResetScript() +
-		`printf '%s\n' "${GIT_EXEC_PATH-}|${KILN_GIT_EXEC_REAL-}|${KILN_GIT_OP-}|${KILN_GIT_OP_ERROR-}|${KILN_GIT_SOCKET-}|${KILN_ORCA_GIT_OP-}|${GIT_ASKPASS-}|${SSH_ASKPASS-}|${KILN_GIT_CONFIG_N-}|${KILN_GIT_CONFIG_KEY_0-}|${KILN_GIT_CONFIG_VALUE_3-}|${KILN_GIT_CONFIG_KEY_7-}|${KILN_GIT_CONFIG_VALUE_7-}|${KILN_GIT_CONFIG_KEY_999-}|${KILN_GIT_CONFIG_VALUE_999-}|${GIT_CONFIG_COUNT-}|${GIT_CONFIG_KEY_0-}|${USER_VAR-}|${KILN_OTHER-}"
+		`printf '%s\n' "${GIT_EXEC_PATH-}|${KILN_GIT_EXEC_REAL-}|${KILN_GIT_OP-}|${KILN_GIT_OP_ERROR-}|${KILN_GIT_SOCKET-}|${GIT_ASKPASS-}|${SSH_ASKPASS-}|${KILN_GIT_CONFIG_N-}|${KILN_GIT_CONFIG_KEY_0-}|${KILN_GIT_CONFIG_VALUE_3-}|${KILN_GIT_CONFIG_KEY_7-}|${KILN_GIT_CONFIG_VALUE_7-}|${KILN_GIT_CONFIG_KEY_999-}|${KILN_GIT_CONFIG_VALUE_999-}|${GIT_CONFIG_COUNT-}|${GIT_CONFIG_KEY_0-}|${USER_VAR-}|${KILN_OTHER-}"
 printf 'ML=%s\n' "$MULTILINE"
 printf 'IFS=[%s]\n' "$IFS"`
 	out, err := exec.Command("sh", "-c", script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("sh：%v：%s", err, out)
 	}
-	want := strings.Join([]string{"", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "1", "user.name", "keep", "keep2"}, "|")
+	want := strings.Join([]string{"", "", "", "", "", "", "", "", "", "", "", "", "", "", "1", "user.name", "keep", "keep2"}, "|")
 	got := string(out)
 	if line, _, _ := strings.Cut(got, "\n"); line != want {
 		t.Errorf("清理后 = %q\n期望 %q（GIT_CONFIG_*、用户变量应保持原样）", line, want)
@@ -920,14 +920,14 @@ printf 'IFS=[%s]\n' "$IFS"`
 // KILN_GIT_SOCKET 是本次 step 合法的输入，保留。
 func TestOCIGitSetupScriptClearsStale(t *testing.T) {
 	t.Parallel()
-	script := "export GIT_EXEC_PATH=/old KILN_GIT_EXEC_REAL=/oldreal KILN_GIT_OP=old KILN_GIT_OP_ERROR=olderr KILN_GIT_SOCKET=/oldsock KILN_ORCA_GIT_OP=oldorca\n" +
+	script := "export GIT_EXEC_PATH=/old KILN_GIT_EXEC_REAL=/oldreal KILN_GIT_OP=old KILN_GIT_OP_ERROR=olderr KILN_GIT_SOCKET=/oldsock\n" +
 		"PATH=/nonexistent\n" + ociGitSetupScript() +
-		`printf '%s,%s,%s,%s,%s,%s\n' "${GIT_EXEC_PATH-}" "${KILN_GIT_EXEC_REAL-}" "${KILN_GIT_OP-}" "${KILN_GIT_OP_ERROR-}" "${KILN_GIT_SOCKET-}" "${KILN_ORCA_GIT_OP-}"`
+		`printf '%s,%s,%s,%s,%s\n' "${GIT_EXEC_PATH-}" "${KILN_GIT_EXEC_REAL-}" "${KILN_GIT_OP-}" "${KILN_GIT_OP_ERROR-}" "${KILN_GIT_SOCKET-}"`
 	out, err := exec.Command("sh", "-c", script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("sh：%v：%s", err, out)
 	}
-	if got, want := strings.TrimSpace(string(out)), ",,,,/oldsock,"; got != want {
+	if got, want := strings.TrimSpace(string(out)), ",,,,/oldsock"; got != want {
 		t.Errorf("降级后 = %q，期望 %q", got, want)
 	}
 }

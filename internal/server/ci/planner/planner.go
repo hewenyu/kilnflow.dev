@@ -84,6 +84,7 @@ type Request struct {
 	SenderIsBot bool
 	// FromSelf 表示事件由本 App 触发（合并队列更新 PR 分支等，PLAN #28.4）。
 	FromSelf bool
+	Draft    bool
 	Source   string // Source* 之一
 	Inputs   map[string]string
 	// workflow_dispatch：只规划这一个文件。
@@ -189,7 +190,6 @@ func priorityFor(ev *Request) int {
 type plannedRun struct {
 	File         string
 	Name         string
-	BlobSHA      string
 	State        store.RunState // active | skipped
 	ConfigError  string
 	Warnings     string
@@ -246,18 +246,28 @@ func (p *Planner) PlanEvent(ctx context.Context, ev *Request) ([]int64, error) {
 // planWorkflows 规划 workflow 目录中被事件触发的 workflow（ev.Workflow 非空时只规划这一个），返回新建的 run ID。
 func (p *Planner) planWorkflows(ctx context.Context, inst *gh.Inst, ev *Request, tree *gh.Tree) ([]int64, error) {
 	files := workflowFiles(tree)
+	targetWF := ev.Workflow
+	if targetWF != "" && !strings.HasSuffix(targetWF, ".yml") && !strings.HasSuffix(targetWF, ".yaml") {
+		if _, ok := files[targetWF+".yml"]; ok {
+			targetWF += ".yml"
+		} else if _, ok := files[targetWF+".yaml"]; ok {
+			targetWF += ".yaml"
+		} else {
+			targetWF += ".yml"
+		}
+	}
 	names := make([]string, 0, len(files))
 	for n := range files {
-		if ev.Workflow != "" && n != ev.Workflow {
+		if targetWF != "" && n != targetWF {
 			continue
 		}
 		names = append(names, n)
 	}
 	slices.Sort(names)
-	if ev.Workflow != "" && len(names) == 0 {
+	if targetWF != "" && len(names) == 0 {
 		return nil, &DispatchError{
-			Field: "workflow", Code: DispatchWorkflowMissing, Subject: ev.Workflow, SHA: ev.SHA,
-			Err: fmt.Errorf("%s 中没有 %s/%s", shorten.Hash(ev.SHA), workflow.Dir, ev.Workflow),
+			Field: "workflow", Code: DispatchWorkflowMissing, Subject: targetWF, SHA: ev.SHA,
+			Err: fmt.Errorf("%s 中没有 %s/%s", shorten.Hash(ev.SHA), workflow.Dir, targetWF),
 		}
 	}
 	if len(names) > 0 {
@@ -297,7 +307,7 @@ func (p *Planner) planWorkflow(ctx context.Context, inst *gh.Inst, ev *Request, 
 		return 0, fmt.Errorf("读取 %s：%w", file, err)
 	}
 	wf, diags := workflow.Parse(file, data)
-	pr := &plannedRun{File: file, Name: wf.Name, BlobSHA: blobSHA, State: store.RunActive}
+	pr := &plannedRun{File: file, Name: wf.Name, State: store.RunActive}
 	onParsed := wf.On.Push != nil || wf.On.PullRequest != nil || wf.On.WorkflowDispatch != nil || len(wf.On.Schedule) > 0
 	if onParsed || !diags.HasErrors() {
 		m, err := wf.Match(workflow.Event{Name: ev.Event, Ref: ev.Ref, Action: ev.Action, BaseRef: ev.BaseRef, ChangedFiles: changedFiles})
@@ -358,12 +368,12 @@ func (p *Planner) createRunWith(ctx context.Context, ev *Request, key string, pr
 		}
 		err := tx.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, workflow_name, event, ref, sha, source, dedupe_key, pr_number,
 			sender_login, sender_is_bot, concurrency_key, cancel_in_progress, state, config_error, warnings, github_ctx, inputs,
-			commit_time, workflow_blob_sha, priority, finished_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,nullif($15,''),nullif($16,''),$17,$18,$19,$20,$21, CASE WHEN $22 THEN now() END)
+			commit_time, priority, finished_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,nullif($15,''),nullif($16,''),$17,$18,$19,$20, CASE WHEN $21 THEN now() END)
 			ON CONFLICT (dedupe_key) DO NOTHING RETURNING id`,
 			ev.Repo.ID, pr.File, pr.Name, ev.Event, ev.Ref, ev.SHA, ev.Source, key, prNum,
 			ev.SenderLogin, ev.SenderIsBot, concKey, cancelInProgress, state, pr.ConfigError, pr.Warnings, store.MustJSON(githubContext(ev)), store.MustJSON(inputs),
-			pr.CommitTime, pr.BlobSHA, priorityFor(ev), state.Terminal()).Scan(&runID)
+			pr.CommitTime, priorityFor(ev), state.Terminal()).Scan(&runID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -461,19 +471,19 @@ func (p *Planner) insertJobs(ctx context.Context, tx pgx.Tx, runID int64, rerun 
 		case j.FailReason != "":
 			state, reason = store.JobFailed, j.FailReason
 		}
-		var reusedFrom *int64
-		var resultManifest *string
-		var cachedFrom *int64
-		var actionKey *string
+		var (
+			reusedFrom     *int64
+			resultManifest *string
+			cachedFrom     *int64
+			actionKey      *string
+			cancelReason   *string
+		)
 		force := false
 		if opt != nil {
 			if prev, ok := opt.reuse[j.Key]; ok {
-				format := "沿用上一次运行的结果（job #%d）"
-				if opt.reuseReason != "" {
-					format = opt.reuseReason
-				}
-				state, reason = prev.State, fmt.Sprintf(format, prev.ID)
+				state, reason = prev.State, fmt.Sprintf("沿用上一次运行的结果（job #%d）", prev.ID)
 				reusedFrom, resultManifest, cachedFrom, actionKey = &prev.ID, prev.ResultManifest, prev.CachedFrom, prev.ActionKey
+				cancelReason = prev.CancelReason
 			} else if opt.force[j.Key] {
 				force = true
 			}
@@ -492,12 +502,12 @@ func (p *Planner) insertJobs(ctx context.Context, tx pgx.Tx, runID int64, rerun 
 		}
 		var id int64
 		err := tx.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, rerun, job_key, job_name, display_name, matrix, spec, platform, executor_kind,
-			input_digest, environment, state, reason, priority, effects, force_execute, reused_from_job_id, result_manifest, cached_from_job_id,
+			input_digest, environment, state, reason, cancel_reason, priority, effects, force_execute, reused_from_job_id, result_manifest, cached_from_job_id,
 			action_key, keep_on_failure, finished_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,nullif($14,''),$15,$16,$17,$18,$19,$20,$21,$22,
-			CASE WHEN $23 THEN now() END) RETURNING id`,
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,nullif($14,''),$15,$16,$17,$18,$19,$20,$21,$22,$23,
+			CASE WHEN $24 THEN now() END) RETURNING id`,
 			j.Kind, runID, rerun, j.Key, j.JobID, j.DisplayName, matrix, store.MustJSON(j.Spec), j.Spec.Platform, j.Spec.Executor,
-			inputDigest, env, state, reason, priority, j.Spec.Effects, force, reusedFrom, resultManifest, cachedFrom,
+			inputDigest, env, state, reason, cancelReason, priority, j.Spec.Effects, force, reusedFrom, resultManifest, cachedFrom,
 			actionKey, opt != nil && opt.keepOnFailure, state.Terminal()).Scan(&id)
 		if err != nil {
 			return fmt.Errorf("插入 job %s：%w", j.Key, err)

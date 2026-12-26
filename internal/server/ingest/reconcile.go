@@ -294,10 +294,15 @@ func (c *repoReconcile) pulls(ctx context.Context) error {
 		req := &planner.Request{
 			Repo: c.repo, Event: workflow.EventPullRequest, Ref: ref, SHA: p.Head.SHA, Action: action,
 			PRNumber: p.Number, BaseRef: p.Base.Ref, BaseSHA: p.Base.SHA, HeadRef: p.Head.Ref, SenderLogin: p.User.Login,
-			SenderIsBot: p.User.Type == senderTypeBot, Source: planner.SourceReconcile,
+			SenderIsBot: p.User.Type == senderTypeBot, Draft: p.Draft, Source: planner.SourceReconcile,
 		}
 		if err := c.plan(ctx, req, p.Head.SHA); err != nil {
 			return err
+		}
+		if c.i.queue != nil {
+			if err := c.i.queue.Notify(ctx, c.repo.ID, p.Number); err != nil {
+				c.i.log.Warn("对账：通知合并队列", "repo", c.repo.FullName(), "pr", p.Number, "err", err)
+			}
 		}
 	}
 	return nil

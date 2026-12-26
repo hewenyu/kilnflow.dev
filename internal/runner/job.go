@@ -292,13 +292,6 @@ func (j *job) beatOnce(parent context.Context) {
 	}
 }
 
-func durIf(d time.Duration) string {
-	if d < time.Second {
-		return ""
-	}
-	return "，下载用时 " + d.Round(time.Second).String()
-}
-
 // appendLog 把日志追加到 Server（runnerkit.LogShipper 的 AppendFunc）。
 func (j *job) appendLog(ctx context.Context, offset int64, data []byte) (int64, error) {
 	resp, err := runnerkit.Call(ctx, j.r.c, j.r.c.RPC().AppendLog, &runnerv1.AppendLogRequest{Ref: j.spec.Ref, Offset: offset, Data: data})

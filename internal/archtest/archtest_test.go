@@ -45,22 +45,20 @@ const serverRoot = "internal/server"
 // domains 按包路径前缀（相对模块根）归类，最长的前缀优先。没有归类的包让 TestDependencies 失败（新包要先归类）。
 var domains = map[string]domain{
 	// 共用
-	"internal/server/auth":           shared,
-	"internal/server/upgradectl":     shared,
-	"internal/server/logstore":       shared,
-	"internal/server/notify":         shared,
-	"internal/server/outbox":         shared,
-	"internal/server/store":          shared,
-	"internal/server/repodir":        shared,
-	"internal/server/runnerauth":     shared,
-	"internal/server/runnerprogress": shared,
-	"internal/server/checkrun":       shared,
-	"internal/server/gitread":        shared,
-	"internal/server/gitcred":        shared,
-	"internal/runnerkit":             shared,
-	"internal/upgrade":               shared,
+	"internal/server/auth":       shared,
+	"internal/server/upgradectl": shared,
+	"internal/server/logstore":   shared,
+	"internal/server/notify":     shared,
+	"internal/server/outbox":     shared,
+	"internal/server/store":      shared,
+	"internal/server/repodir":    shared,
+	"internal/server/checkrun":   shared,
+	"internal/server/gitread":    shared,
+	"internal/server/gitcred":    shared,
+	"internal/upgrade":           shared,
 	// CI
 	"internal/server/ci": ci,
+	"internal/runnerkit": ci,
 	"internal/workflow":  ci,
 	"internal/expr":      ci,
 	"internal/actionkey": ci,
@@ -397,7 +395,7 @@ func TestAITerminalViolationsDetects(t *testing.T) {
 // tables 是每张表所属的领域。迁移中新建的表要先在这里归类（TestTablesClassified）。
 var tables = map[string]domain{
 	// 共用
-	"admin_binding": shared, "audit_log": shared, "auth_nonces": shared, "blobs": shared, "config_versions": shared,
+	"admin_binding": shared, "audit_log": shared, "auth_nonces": shared, "blobs": shared,
 	"enrollment_tokens": shared, "environments": shared, "events": shared, "installations": shared, "kv": shared,
 	"npm_accounts": shared, "outbox": shared, "ref_heads": shared, "repos": shared, "runner_upgrade_requests": shared,
 	"runners": shared, "secrets": shared, "variables": shared,
@@ -409,22 +407,6 @@ var tables = map[string]domain{
 	"ai_review_runs": aiDom, "ai_review_attempts": aiDom,
 	// 合并
 	"auto_tag_candidates": merge, "auto_tags": merge, "merge_auto_candidates": merge, "merge_queue": merge, "pr_plans": merge,
-}
-
-// droppedTables 是迁移中建过、之后删掉的表。
-var droppedTables = []string{
-	"runner_releases", "runner_upgrade_source", "runner_upgrade_targets",
-	"doc_watermarks", "doc_webhook_deliveries", "doc_delta_issues",
-	"repo_doc_bindings", "work_item_doc_snapshots", "work_item_doc_freezes", "doc_snapshot_sets", "doc_snapshot_docs",
-	"repo_decision_docs", "dev_decision_syncs",
-	"ai_attempts", "ai_dev_requests", "ai_repo_state", "ai_requests", "ai_review_requests",
-	"ai_reviews", "ai_runner_agents", "ai_runners", "ai_tasks", "dev_branches",
-	"dev_comments", "dev_issue_skips", "dev_offers", "dev_pool", "dev_pull_origins",
-	"dev_pull_origin_checks", "dev_reports", "dev_work_item_issues", "dev_work_items",
-	"ai_mcp_principals", "ai_mcp_oauth_clients", "ai_mcp_oauth_codes",
-	"ai_mcp_tokens", "ai_mcp_verified_callbacks", "ai_mcp_subscriptions",
-	"ai_mcp_deliveries", "ai_cloud_tasks", "ai_cloud_attempts",
-	"ai_cloud_acquire_refs", "ai_cloud_uploads",
 }
 
 // tableRef 匹配 SQL 中引用表的位置（FROM、JOIN、INTO、UPDATE、DELETE FROM、TABLE 之后的标识符）。
@@ -504,37 +486,53 @@ func TestSQLTablesDetects(t *testing.T) {
 	}
 }
 
-// createdTables 匹配迁移中建表的语句。
-var createdTables = regexp.MustCompile(`(?i)CREATE TABLE (?:IF NOT EXISTS )?([a-z_][a-z0-9_]*)`)
+// tableDDL 匹配迁移中按顺序执行的建表和删表语句。
+var tableDDL = regexp.MustCompile(`(?i)\b(CREATE|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?([a-z_][a-z0-9_]*)`)
 
-// TestTablesClassified：迁移中建的每张表（删掉的除外）都已归类，归类的表都存在。
+func applyTableDDL(live map[string]bool, sql string) {
+	for _, m := range tableDDL.FindAllStringSubmatch(sql, -1) {
+		name := strings.ToLower(m[2])
+		if strings.EqualFold(m[1], "CREATE") {
+			live[name] = true
+		} else {
+			delete(live, name)
+		}
+	}
+}
+
+func TestApplyTableDDL(t *testing.T) {
+	t.Parallel()
+	live := map[string]bool{}
+	applyTableDDL(live, "CREATE TABLE alpha (id int); CREATE TABLE IF NOT EXISTS beta (id int); DROP TABLE alpha; CREATE TABLE alpha (id int); DROP TABLE IF EXISTS beta;")
+	if !live["alpha"] || live["beta"] {
+		t.Fatalf("重放结果 = %v，期望仅保留 alpha", live)
+	}
+}
+
+// TestTablesClassified：按迁移顺序重放 CREATE/DROP TABLE 后，存活的每张表都已归类，归类的表都存在。
 func TestTablesClassified(t *testing.T) {
 	t.Parallel()
 	files, err := filepath.Glob(filepath.Join("..", "..", "migrations", "*.sql"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("没有找到迁移：%v", err)
 	}
-	created := map[string]bool{}
+	slices.Sort(files)
+	live := map[string]bool{}
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range createdTables.FindAllStringSubmatch(string(data), -1) {
-			created[strings.ToLower(m[1])] = true
-		}
+		applyTableDDL(live, string(data))
 	}
-	for _, d := range droppedTables {
-		delete(created, d)
-	}
-	for tbl := range created {
+	for tbl := range live {
 		if _, ok := tables[tbl]; !ok {
 			t.Errorf("表 %s 没有归类：在 archtest_test.go 的 tables 中加上它的领域", tbl)
 		}
 	}
 	for tbl := range tables {
-		if !created[tbl] {
-			t.Errorf("归类的表 %s 在迁移中不存在", tbl)
+		if !live[tbl] {
+			t.Errorf("归类的表 %s 在迁移中不存在或已被删除", tbl)
 		}
 	}
 }

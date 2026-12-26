@@ -765,7 +765,7 @@ func (p *pass) recordAutoTag(ctx context.Context, tx pgx.Tx, e *Entry, pull *for
 	}
 	added, err := mqevents.RecordAutoTag(ctx, tx, mqevents.AutoTagRecord{
 		RepoID: e.RepoID, SHA: mergeSHA, PR: e.PR, Labels: labels, MergedBy: sender, SenderIsBot: senderIsBot,
-		HeadRef: pull.HeadRef, BaseRef: pull.BaseRef, DefaultBranchAtMerge: p.repo.DefaultBranch, Source: mqevents.AutoTagFromQueue,
+		BaseRef: pull.BaseRef, DefaultBranchAtMerge: p.repo.DefaultBranch, Source: mqevents.AutoTagFromQueue,
 	})
 	if err != nil || !added {
 		return err

@@ -3,9 +3,12 @@ package ai
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/server/gitread"
@@ -27,6 +30,11 @@ const (
 	StateFailed     = "failed"
 	StateCancelled  = "cancelled"
 	StateSkipped    = "skipped"
+
+	ReviewPending    = "pending"
+	ReviewPublishing = "publishing"
+	ReviewPublished  = "published"
+	ReviewUnknown    = "unknown"
 
 	PhaseStarting  = "starting"
 	PhaseRunning   = "running"
@@ -65,8 +73,8 @@ type RunSignal struct {
 
 type Driver interface {
 	Name() string
-	NotifyReady(ctx context.Context, sig RunSignal) error
-	NotifyCancelled(ctx context.Context, sig RunSignal) error
+	NotifyReady(ctx context.Context, tx pgx.Tx, sig RunSignal) error
+	NotifyCancelled(ctx context.Context, tx pgx.Tx, sig RunSignal) error
 }
 
 type Config struct {
@@ -82,19 +90,23 @@ type Deps struct {
 	Hub             *notify.Hub
 	Log             *slog.Logger
 	CIVerifications store.VerificationSource
+	UpdatedFrom     func(ctx context.Context, q store.Querier, repoID int64, pr int, head, baseRef string) (string, error)
+	PRPlanned       func(ctx context.Context, q store.Querier, repoID int64, pr int, head, baseRef string) (bool, error)
 	Now             func() time.Time
 }
 
 type Service struct {
-	cfg     Config
-	db      *store.DB
-	gh      *gh.Client
-	git     *gitread.Reader
-	outbox  *outbox.Writer
-	hub     *notify.Hub
-	log     *slog.Logger
-	ciVerif store.VerificationSource
-	nowFn   func() time.Time
+	cfg         Config
+	db          *store.DB
+	gh          *gh.Client
+	git         *gitread.Reader
+	outbox      *outbox.Writer
+	hub         *notify.Hub
+	log         *slog.Logger
+	ciVerif     store.VerificationSource
+	updatedFrom func(ctx context.Context, q store.Querier, repoID int64, pr int, head, baseRef string) (string, error)
+	prPlanned   func(ctx context.Context, q store.Querier, repoID int64, pr int, head, baseRef string) (bool, error)
+	nowFn       func() time.Time
 
 	mu      sync.RWMutex
 	drivers map[string]Driver
@@ -110,16 +122,18 @@ func New(cfg Config, d Deps) *Service {
 		nowFn = time.Now
 	}
 	return &Service{
-		cfg:     cfg,
-		db:      d.DB,
-		gh:      d.GitHub,
-		git:     d.Git,
-		outbox:  d.Outbox,
-		hub:     d.Hub,
-		log:     log,
-		ciVerif: d.CIVerifications,
-		nowFn:   nowFn,
-		drivers: map[string]Driver{},
+		cfg:         cfg,
+		db:          d.DB,
+		gh:          d.GitHub,
+		git:         d.Git,
+		outbox:      d.Outbox,
+		hub:         d.Hub,
+		log:         log,
+		ciVerif:     d.CIVerifications,
+		updatedFrom: d.UpdatedFrom,
+		prPlanned:   d.PRPlanned,
+		nowFn:       nowFn,
+		drivers:     map[string]Driver{},
 	}
 }
 
@@ -142,24 +156,24 @@ func (s *Service) now() time.Time {
 	return s.nowFn().UTC()
 }
 
-func (s *Service) notifyReady(ctx context.Context, sig RunSignal) {
-	d := s.driver(sig.Provider)
-	if d == nil {
-		return
-	}
-	if err := d.NotifyReady(ctx, sig); err != nil {
-		s.log.Warn("通知云端审计驱动就绪失败", "provider", sig.Provider, "run", sig.RunID, "err", err)
-	}
+func groupLockKey(repoID int64, groupKey string) string {
+	return fmt.Sprintf("kiln:ai-group:%d:%s", repoID, groupKey)
 }
 
-func (s *Service) notifyCancelled(ctx context.Context, sig RunSignal) {
+func (s *Service) notifyReadyTx(ctx context.Context, tx pgx.Tx, sig RunSignal) error {
 	d := s.driver(sig.Provider)
 	if d == nil {
-		return
+		return nil
 	}
-	if err := d.NotifyCancelled(ctx, sig); err != nil {
-		s.log.Warn("通知云端审计驱动取消失败", "provider", sig.Provider, "run", sig.RunID, "err", err)
+	return d.NotifyReady(ctx, tx, sig)
+}
+
+func (s *Service) notifyCancelledTx(ctx context.Context, tx pgx.Tx, sig RunSignal) error {
+	d := s.driver(sig.Provider)
+	if d == nil {
+		return nil
 	}
+	return d.NotifyCancelled(ctx, tx, sig)
 }
 
 type Run struct {
@@ -191,7 +205,6 @@ type Run struct {
 	Instructions       string
 	AllowedRepos       []string
 	ConfigError        string
-	Warnings           string
 	State              string
 	StateReason        string
 	Epoch              int64
@@ -203,6 +216,7 @@ type Run struct {
 	ReportJSON         []byte
 	SummaryMarkdown    string
 	ReviewURL          string
+	ReviewState        string
 	CreatedAt          time.Time
 	ReadyAt            *time.Time
 	StartedAt          *time.Time

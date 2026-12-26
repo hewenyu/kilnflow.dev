@@ -32,25 +32,37 @@ func (i *Ingester) planEvent(ctx context.Context, ev *planner.Request) (planned,
 	if ev.Event != workflow.EventPullRequest || err != nil {
 		return n, err
 	}
-	if i.reviews != nil && ev.PRNumber > 0 {
-		run, rerr := i.reviews.PlanPullRequest(ctx, ai.PullRequestEvent{
-			Repo:     ev.Repo,
-			PRNumber: ev.PRNumber,
-			HeadRef:  ev.HeadRef,
-			HeadSHA:  ev.SHA,
-			BaseRef:  ev.BaseRef,
-			BaseSHA:  ev.BaseSHA,
-			Sender:   ev.SenderLogin,
-			Source:   "webhook",
-		})
-		if rerr != nil {
-			return n, rerr
-		}
-		if run != nil {
-			n.reviews = 1
-		}
+	reviews, rerr := i.planAIReview(ctx, ev)
+	if rerr != nil {
+		return n, rerr
 	}
+	n.reviews = reviews
 	return n, i.markPRPlanned(ctx, ev)
+}
+
+func (i *Ingester) planAIReview(ctx context.Context, ev *planner.Request) (int, error) {
+	if i.reviews == nil || ev.PRNumber <= 0 {
+		return 0, nil
+	}
+	if ev.Draft {
+		return 0, i.reviews.CancelPullRequest(ctx, ev.Repo.ID, ev.PRNumber, "PR 为草稿")
+	}
+	run, err := i.reviews.PlanPullRequest(ctx, ai.PullRequestEvent{
+		Repo:      ev.Repo,
+		PRNumber:  ev.PRNumber,
+		HeadRef:   ev.HeadRef,
+		HeadSHA:   ev.SHA,
+		BaseRef:   ev.BaseRef,
+		BaseSHA:   ev.BaseSHA,
+		Sender:    ev.SenderLogin,
+		Source:    "webhook",
+		FromSelf:  ev.FromSelf,
+		CIPlanned: true,
+	})
+	if err != nil || run == nil {
+		return 0, err
+	}
+	return 1, nil
 }
 
 // markPRPlanned 记录 PR 的 head 已经按目标分支规划完成（pr_plans，合并队列据此判断，PLAN #28.3、#30.3）。
@@ -76,7 +88,7 @@ func (i *Ingester) markPRPlanned(ctx context.Context, ev *planner.Request) error
 		return fmt.Errorf("记录 PR #%d 的规划：%w", ev.PRNumber, err)
 	}
 	if nominated {
-		i.hub.All()
+		i.hub.KickOutbox()
 	}
 	return nil
 }

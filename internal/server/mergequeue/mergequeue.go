@@ -64,8 +64,6 @@ type Deps struct {
 	PublicURL string
 	// Verifications 是 PR 的验证来源（CI、AI 审计），由组装层注入（PLAN #30.3）。
 	Verifications []store.VerificationSource
-	// HoldPending 判断 PR 是否有待加的 kiln:hold（AI 开发的工作项，PLAN #26.12），由组装层注入；为 nil 表示没有。
-	HoldPending HoldPendingFunc
 	// DevConflicts 是 AI 开发对合并冲突的处理（PLAN #28.3、#30.3），由组装层注入；为 nil 时所有冲突的 PR 都按第三方处理
 	// （出队、请提交者解决）。
 	DevConflicts DevConflicts
@@ -123,10 +121,6 @@ const (
 	RemovalConflictAuthor = "conflict_author"
 )
 
-// HoldPendingFunc 判断仓库 repoID 的 PR pr（head 分支 headRef）是否是 AI 开发的工作项的 PR、而工作项决定要加 kiln:hold
-// 但还没有确认加上。加上之后 PR 有 label，按 label 判断。
-type HoldPendingFunc func(ctx context.Context, q store.Querier, repoID int64, pr int, headRef string) (bool, error)
-
 // Service 是合并队列：入队、移除、列出，以及执行者 Process。
 type Service struct {
 	db        *store.DB
@@ -138,7 +132,6 @@ type Service struct {
 	now       func() time.Time
 	// verifications 是 PR 的验证来源。
 	verifications []store.VerificationSource
-	holdPending   HoldPendingFunc
 	devConflicts  DevConflicts
 }
 
@@ -146,7 +139,7 @@ type Service struct {
 func New(d Deps) *Service {
 	return &Service{
 		db: d.DB, forge: d.Forge, outbox: d.Outbox, hub: d.Hub, log: d.Log, publicURL: d.PublicURL, now: time.Now, verifications: d.Verifications,
-		holdPending: d.HoldPending, devConflicts: d.DevConflicts,
+		devConflicts: d.DevConflicts,
 	}
 }
 
@@ -288,7 +281,7 @@ func (s *Service) Enqueue(ctx context.Context, repoID int64, pr int, head, baseR
 // wake 唤醒 outbox worker 投递刚写入的通知。
 func (s *Service) wake() {
 	if s.hub != nil {
-		s.hub.All()
+		s.hub.KickOutbox()
 	}
 }
 

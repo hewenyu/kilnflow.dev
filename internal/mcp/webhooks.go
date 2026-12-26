@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -182,23 +181,6 @@ func SignWebhook(key []byte, eventID string, ts int64, body []byte) string {
 	mac.Write([]byte(eventID + "." + strconv.FormatInt(ts, 10) + "."))
 	mac.Write(body)
 	return "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
-}
-
-func VerifyWebhookSignature(key []byte, eventID, ts, sigHeader string, body []byte) bool {
-	if len(key) == 0 || eventID == "" || ts == "" || sigHeader == "" {
-		return false
-	}
-	unixTS, err := strconv.ParseInt(ts, 10, 64)
-	if err != nil {
-		return false
-	}
-	want := []byte(SignWebhook(key, eventID, unixTS, body))
-	for part := range strings.FieldsSeq(sigHeader) {
-		if subtle.ConstantTimeCompare([]byte(part), want) == 1 {
-			return true
-		}
-	}
-	return false
 }
 
 type WebhookDelivery struct {

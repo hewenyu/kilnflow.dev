@@ -45,28 +45,14 @@ var (
 	ErrCheckFailed = errors.New("交出 git 凭据前的最终检查没有完成，这个操作已经关闭")
 )
 
-// Domain 是操作所属的领域。
-type Domain string
-
-// 领域。
-const (
-	DomainCI Domain = "ci"
-)
-
-// Attempt 标识一个 attempt。
-type Attempt struct {
-	Domain Domain
-	ID     int64
-}
-
-// Key 标识一个操作：attempt、领取的 epoch 和客户端生成的 op_id。
+// Key 标识一个操作：attemptID、领取的 epoch 和客户端生成的 op_id。
 type Key struct {
-	Attempt
-	Epoch int64
-	Op    string
+	AttemptID int64
+	Epoch     int64
+	Op        string
 }
 
-func (k Key) valid() bool { return k.Domain != "" && k.ID > 0 && k.Op != "" }
+func (k Key) valid() bool { return k.AttemptID > 0 && k.Op != "" }
 
 // Scope 是一枚 token 的范围：installation 下的一个仓库和权限（例如 {"contents": "read"}）。
 type Scope struct {
@@ -83,7 +69,7 @@ func (s Scope) equal(o Scope) bool {
 	return s.Installation == o.Installation && s.RepoID == o.RepoID && maps.Equal(s.Permissions, o.Permissions)
 }
 
-// Check 是交出 token 之前的最终检查（由 AI、CI 各自提供）：在数据库中确认 attempt 的归属、epoch、状态、租约未过期，
+// Check 是交出 token 之前的最终检查：在数据库中确认 attempt 的归属、epoch、状态、租约未过期，
 // Runner 未被吊销。返回的错误原样交给调用方。
 type Check func(ctx context.Context) error
 
@@ -125,7 +111,7 @@ type Registry struct {
 	now func() time.Time
 
 	mu       sync.Mutex
-	attempts map[Attempt]*attemptState
+	attempts map[int64]*attemptState
 	// expired 是已失效的 attempt，按失效时间排序，保留 cfg.Retention 后从 attempts 中删除。
 	expired []expiry
 	// pending 是在后台吊销中的失效批数；idle 在 pending 由正数变为 0 时关闭（Wait）。
@@ -146,8 +132,8 @@ type opKey struct {
 }
 
 type expiry struct {
-	attempt Attempt
-	at      time.Time
+	attemptID int64
+	at        time.Time
 }
 
 // op 是一个操作。done 关闭之后 tok、err 不再改变；closed、waiters 由 Registry.mu 保护。
@@ -187,7 +173,7 @@ func New(cfg Config, d Deps) *Registry {
 	if now == nil {
 		now = time.Now
 	}
-	return &Registry{cfg: cfg, gh: d.GitHub, log: d.Log, now: now, attempts: map[Attempt]*attemptState{}}
+	return &Registry{cfg: cfg, gh: d.GitHub, log: d.Log, now: now, attempts: map[int64]*attemptState{}}
 }
 
 // Fingerprint 返回 token 在日志中的指纹（SHA-256 的前缀），不能还原 token。
@@ -256,7 +242,7 @@ func (r *Registry) join(key Key, scope Scope) (o *op, leader bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pruneLocked()
-	a := r.attemptLocked(key.Attempt)
+	a := r.attemptLocked(key.AttemptID)
 	if a.invalid {
 		return nil, false, ErrClosed
 	}
@@ -339,7 +325,7 @@ func (r *Registry) Close(ctx context.Context, key Key, installation int64, token
 	var revoke []revocation
 	r.mu.Lock()
 	r.pruneLocked()
-	a := r.attemptLocked(key.Attempt)
+	a := r.attemptLocked(key.AttemptID)
 	k := opKey{key.Epoch, key.Op}
 	o := a.ops[k]
 	switch {
@@ -385,7 +371,7 @@ func (r *Registry) closeExisting(ctx context.Context, key Key, installation int6
 	r.mu.Lock()
 	r.pruneLocked()
 	var o *op
-	if a := r.attempts[key.Attempt]; a != nil {
+	if a := r.attempts[key.AttemptID]; a != nil {
 		o = a.ops[opKey{key.Epoch, key.Op}]
 	}
 	if o != nil {
@@ -403,25 +389,25 @@ func (r *Registry) closeExisting(ctx context.Context, key Key, installation int6
 	return nil
 }
 
-// Invalidate 使 attempt 失效（终态）：同步关闭它的全部操作，返回之后同一 attempt 的签发一律拒绝；已登记的 token 在后台
+// Invalidate 使 attemptID 失效（终态）：同步关闭它的全部操作，返回之后同一 attempt 的签发一律拒绝；已登记的 token 在后台
 // 吊销（并发，共用 InvalidateTimeout 的总时限，不随 ctx 取消），调用方不等 GitHub，需要等吊销结束时调用 Wait。调用方在
 // attempt 结束的事务提交之后调用（完成、取消、超时、sweeper 判定租约过期）。吊销失败只记 warn。
-func (r *Registry) Invalidate(ctx context.Context, attempt Attempt) {
+func (r *Registry) Invalidate(ctx context.Context, attemptID int64) {
 	var revoke []revocation
 	r.mu.Lock()
 	r.pruneLocked()
-	a := r.attemptLocked(attempt)
+	a := r.attemptLocked(attemptID)
 	if a.invalid {
 		r.mu.Unlock()
 		return
 	}
 	for k, o := range a.ops {
-		if rv, ok := r.closeLocked(Key{attempt, k.epoch, k.id}, o); ok {
+		if rv, ok := r.closeLocked(Key{attemptID, k.epoch, k.id}, o); ok {
 			revoke = append(revoke, rv)
 		}
 	}
 	a.ops, a.invalid = nil, true
-	r.expired = append(r.expired, expiry{attempt, r.now()})
+	r.expired = append(r.expired, expiry{attemptID, r.now()})
 	if len(revoke) == 0 {
 		r.mu.Unlock()
 		return
@@ -434,17 +420,17 @@ func (r *Registry) Invalidate(ctx context.Context, attempt Attempt) {
 	go r.revokeBatch(context.WithoutCancel(ctx), revoke, "attempt 结束")
 }
 
-// Live 返回 ids 中在数据库里仍在执行（还没有结束）的 attempt：领域查询自己的表，只读。
+// Live 返回 ids 中在数据库里仍在执行（还没有结束）的 attempt（只读）。
 type Live func(ctx context.Context, ids []int64) ([]int64, error)
 
-// Reconcile 补上漏掉的失效通知（领域的 sweeper 每个周期调用一次）：domain 中有记录、还没有失效的 attempt 分批（每批最多
+// Reconcile 补上漏掉的失效通知（sweeper 每个周期调用一次）：有记录、还没有失效的 attempt 分批（每批最多
 // reconcileBatch 个）交给 live，不在结果中的（已经结束或不存在）调用 Invalidate。结束 attempt 的事务已经提交、调用方却
-// 收到错误（提交确认丢失）或在通知之前出错时，领域之后不会再选中这个 attempt，由这里在下一个周期补上。只做"已结束 →
+// 收到错误（提交确认丢失）或在通知之前出错时，之后不会再选中这个 attempt，由这里在下一个周期补上。只做"已结束 →
 // 失效"这一个方向：live 返回的不动。查询失败时返回错误，没有处理的批次等下一个周期；没有记录时不调用 live。返回交给
 // Invalidate 的 attempt 数。
-func (r *Registry) Reconcile(ctx context.Context, domain Domain, live Live) (int, error) {
+func (r *Registry) Reconcile(ctx context.Context, live Live) (int, error) {
 	n := 0
-	for batch := range slices.Chunk(r.holding(domain), reconcileBatch) {
+	for batch := range slices.Chunk(r.holding(), reconcileBatch) {
 		alive, err := live(ctx, batch)
 		if err != nil {
 			return n, err
@@ -455,8 +441,8 @@ func (r *Registry) Reconcile(ctx context.Context, domain Domain, live Live) (int
 		}
 		for _, id := range batch {
 			if !running[id] {
-				r.log.Info("git 凭据对账：attempt 已经结束，使它失效", "domain", domain, "attempt", id)
-				r.Invalidate(ctx, Attempt{domain, id})
+				r.log.Info("git 凭据对账：attempt 已经结束，使它失效", "attempt", id)
+				r.Invalidate(ctx, id)
 				n++
 			}
 		}
@@ -464,14 +450,14 @@ func (r *Registry) Reconcile(ctx context.Context, domain Domain, live Live) (int
 	return n, nil
 }
 
-// holding 返回 domain 中有记录、还没有失效的 attempt（升序）。
-func (r *Registry) holding(domain Domain) []int64 {
+// holding 返回有记录、还没有失效的 attemptID（升序）。
+func (r *Registry) holding() []int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var ids []int64
-	for a, st := range r.attempts {
-		if a.Domain == domain && !st.invalid {
-			ids = append(ids, a.ID)
+	for id, st := range r.attempts {
+		if !st.invalid {
+			ids = append(ids, id)
 		}
 	}
 	slices.Sort(ids)
@@ -560,11 +546,11 @@ func (r *Registry) revokeWithin(ctx context.Context, rv revocation, reason strin
 	r.log.Info("吊销 git 凭据", attrs...)
 }
 
-func (r *Registry) attemptLocked(a Attempt) *attemptState {
-	st := r.attempts[a]
+func (r *Registry) attemptLocked(id int64) *attemptState {
+	st := r.attempts[id]
 	if st == nil {
 		st = &attemptState{ops: map[opKey]*op{}}
-		r.attempts[a] = st
+		r.attempts[id] = st
 	}
 	return st
 }
@@ -576,8 +562,8 @@ func (r *Registry) pruneLocked() {
 		if now.Sub(e.at) < r.cfg.Retention {
 			break
 		}
-		if st := r.attempts[e.attempt]; st != nil && st.invalid {
-			delete(r.attempts, e.attempt)
+		if st := r.attempts[e.attemptID]; st != nil && st.invalid {
+			delete(r.attempts, e.attemptID)
 		}
 		n++
 	}
@@ -586,7 +572,7 @@ func (r *Registry) pruneLocked() {
 
 func (r *Registry) scopeAttrs(key Key, scope Scope) []any {
 	return []any{
-		"domain", key.Domain, "attempt", key.ID, "epoch", key.Epoch, "op", key.Op,
+		"attempt", key.AttemptID, "epoch", key.Epoch, "op", key.Op,
 		"repository", scope.Repository, "permissions", scope.Permissions,
 	}
 }

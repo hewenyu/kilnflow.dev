@@ -12,7 +12,7 @@ web
 
 ## Product Purpose
 
-Kiln 是自托管 CI，替代 GitHub Actions 构建 Go/TS 二进制和各类 runtime，发布到 GitHub Release、npm、容器镜像、HTTP 上传目标；另有合并队列、自动打 tag、AI 审计和 AI 开发。Dashboard 是查看和操作一切状态的入口（GitHub Check Run、PR review 只是投影）。成功标准：打开即知在跑什么、哪里坏了、为什么，一两步内能重跑或处理。
+Kiln 是自托管 CI，替代 GitHub Actions 构建 Go/TS 二进制和各类 runtime，发布到 GitHub Release、npm、容器镜像、HTTP 上传目标；另有合并队列、自动打 tag 和云端 AI 审计。Dashboard 是查看和操作一切状态的入口（GitHub Check Run、PR review 只是投影）。成功标准：打开即知在跑什么、哪里坏了、为什么，一两步内能重跑或处理。
 
 ## Positioning
 
@@ -22,7 +22,7 @@ Kiln 是自托管 CI，替代 GitHub Actions 构建 Go/TS 二进制和各类 run
 
 - 架构：GitHub App（事件与结果展示）+ Server（Go，公网小 VPS）+ CI Runner（`kiln-runner`，只发出站连接）+ Dashboard。
 - Dashboard：React + `@primer/react` SPA（`web/`），构建后内嵌于 kiln-server；页面地址、登录、权限和页面数据（JSON）由 `internal/server/web` 提供；列表和进行中的页面每 5 秒重取数据原处更新，日志实时追加。
-- 页面：总览；运行（列表、run 详情、job 详情与日志、启动构建）；合并队列；Runner（列表、详情与按台升级、本地缓存、注册）；设置（连接与发布凭据、变量与密钥、环境、仓库、Runner 升级、运维；登录与身份、成员、活动）；登录、错误页。
+- 页面：总览；运行（列表、run 详情、job 详情与日志、启动构建）；AI 审计（列表、详情与审计报告）；合并队列；Runner（列表、详情与按台升级、本地缓存、注册）；设置（连接与发布凭据、变量与密钥、环境、仓库、Runner 升级、运维；登录与身份、成员、活动）；登录、错误页。
 - 只服务自有私有仓库；只做 CI，不做 CD，无审批 / 人工门禁。
 
 ## Capabilities and Constraints

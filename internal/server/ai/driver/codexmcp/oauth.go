@@ -65,17 +65,25 @@ func (d *Driver) handleAuthServerMetadata(w http.ResponseWriter, _ *http.Request
 	})
 }
 
+const (
+	maxRedirectURIs    = 10
+	maxOAuthFormBytes  = 64 << 10
+	refreshGraceWindow = 2 * time.Minute
+)
+
+var errOAuthGrantInvalid = errors.New("授权凭据无效或已过期")
+
 func (d *Driver) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ClientName   string   `json:"client_name"`
 		RedirectURIs []string `json:"redirect_uris"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxOAuthFormBytes)).Decode(&req); err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "请求体无法解析")
 		return
 	}
-	if len(req.RedirectURIs) == 0 {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", "必须提供 redirect_uris")
+	if len(req.RedirectURIs) == 0 || len(req.RedirectURIs) > maxRedirectURIs {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", "redirect_uris 数量必须在 1 到 10 之间")
 		return
 	}
 	for _, raw := range req.RedirectURIs {
@@ -118,6 +126,9 @@ func (d *Driver) handleOAuthAuthorizeGet(w http.ResponseWriter, r *http.Request)
 	scope := q.Get("scope")
 	if scope == "" {
 		scope = ScopeReview
+	} else if scope != ScopeReview {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "不支持的 scope")
+		return
 	}
 	if q.Get("response_type") != "code" || method != "S256" || challenge == "" {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "需要 response_type=code 与 S256 PKCE code_challenge")
@@ -154,6 +165,7 @@ func (d *Driver) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 	if err != nil || !ok {
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxOAuthFormBytes)
 	if err := r.ParseForm(); err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "表单无法解析")
 		return
@@ -173,6 +185,9 @@ func (d *Driver) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 	scope := r.FormValue("scope")
 	if scope == "" {
 		scope = ScopeReview
+	} else if scope != ScopeReview {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "不支持的 scope")
+		return
 	}
 	if method != "S256" || challenge == "" {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "必须使用 S256 PKCE")
@@ -206,6 +221,7 @@ func (d *Driver) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 }
 
 func (d *Driver) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxOAuthFormBytes)
 	if err := r.ParseForm(); err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "表单无法解析")
 		return
@@ -259,27 +275,35 @@ func (d *Driver) exchangeCode(w http.ResponseWriter, r *http.Request, clientID, 
 		if err := tx.QueryRow(r.Context(), `SELECT id, client_id, redirect_uri, code_challenge, resource, scope, code_expires_at, code_used_at
 			FROM ai_cloud_oauth_grants WHERE code_hash=$1 FOR UPDATE`, sha256Sum(code)).
 			Scan(&id, &storedClient, &storedRedir, &storedChall, &storedRes, &scope, &codeExpiresAt, &codeUsedAt); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errOAuthGrantInvalid
+			}
 			return err
 		}
 		if codeUsedAt != nil || !codeExpiresAt.After(now) || storedClient != clientID || storedRes != resource {
-			return errors.New("授权码无效或已过期")
+			return errOAuthGrantInvalid
 		}
 		if redirectURI != "" && redirectURI != storedRedir {
-			return errors.New("redirect_uri 不匹配")
+			return errOAuthGrantInvalid
 		}
 		if !verifyPKCES256(verifier, storedChall) {
-			return errors.New("PKCE code_verifier 校验失败")
+			return errOAuthGrantInvalid
 		}
 		_, err := tx.Exec(r.Context(), `UPDATE ai_cloud_oauth_grants
 			SET code_used_at=$2, access_token_hash=$3, refresh_token_hash=$4,
-			    access_expires_at=$5, refresh_expires_at=$6, last_used_at=$2
+			    access_expires_at=$5, refresh_expires_at=$6
 			WHERE id=$1`,
 			id, now, sha256Sum(accessToken), sha256Sum(refreshToken),
 			now.Add(defaultAccessTTL), now.Add(defaultRefreshTTL))
 		return err
 	})
 	if err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", err.Error())
+		if errors.Is(err, errOAuthGrantInvalid) {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", errOAuthGrantInvalid.Error())
+		} else {
+			d.log.Warn("OAuth 兑换授权码失败", "err", err)
+			writeOAuthError(w, http.StatusInternalServerError, "server_error", "处理授权码失败")
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -312,24 +336,36 @@ func (d *Driver) exchangeRefresh(w http.ResponseWriter, r *http.Request, clientI
 		if err := tx.QueryRow(r.Context(), `SELECT id, client_id, resource, scope, refresh_expires_at, revoked_at
 			FROM ai_cloud_oauth_grants WHERE refresh_token_hash=$1 FOR UPDATE`, sha256Sum(refresh)).
 			Scan(&id, &storedClient, &storedRes, &scope, &expiresAt, &revokedAt); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errOAuthGrantInvalid
+			}
 			return err
 		}
 		if revokedAt != nil || expiresAt == nil || !expiresAt.After(now) || storedRes != resource {
-			return errors.New("refresh_token 无效或已过期")
+			return errOAuthGrantInvalid
 		}
 		if clientID != "" && clientID != storedClient {
-			return errors.New("client_id 不匹配")
+			return errOAuthGrantInvalid
 		}
 		_, err := tx.Exec(r.Context(), `UPDATE ai_cloud_oauth_grants
-			SET access_token_hash=$2, refresh_token_hash=$3,
-			    access_expires_at=$4, refresh_expires_at=$5, last_used_at=$6
+			SET prev_access_token_hash=access_token_hash,
+			    prev_access_expires_at=$6,
+			    access_token_hash=$2,
+			    refresh_token_hash=$3,
+			    access_expires_at=$4,
+			    refresh_expires_at=$5
 			WHERE id=$1`,
 			id, sha256Sum(newAccess), sha256Sum(newRefresh),
-			now.Add(defaultAccessTTL), now.Add(defaultRefreshTTL), now)
+			now.Add(defaultAccessTTL), now.Add(defaultRefreshTTL), now.Add(refreshGraceWindow))
 		return err
 	})
 	if err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", err.Error())
+		if errors.Is(err, errOAuthGrantInvalid) {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", errOAuthGrantInvalid.Error())
+		} else {
+			d.log.Warn("OAuth 刷新令牌失败", "err", err)
+			writeOAuthError(w, http.StatusInternalServerError, "server_error", "刷新令牌失败")
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -344,13 +380,11 @@ func (d *Driver) exchangeRefresh(w http.ResponseWriter, r *http.Request, clientI
 func (d *Driver) verifyAccessToken(ctx context.Context, raw string) error {
 	now := d.now()
 	var id int64
-	if err := d.db.QueryRow(ctx, `SELECT id FROM ai_cloud_oauth_grants
-		WHERE access_token_hash=$1 AND revoked_at IS NULL AND access_expires_at > $2 AND resource=$3`,
-		sha256Sum(raw), now, d.resourceURL()).Scan(&id); err != nil {
-		return err
-	}
-	_, _ = d.db.Exec(ctx, `UPDATE ai_cloud_oauth_grants SET last_used_at=$2 WHERE id=$1`, id, now)
-	return nil
+	return d.db.QueryRow(ctx, `SELECT id FROM ai_cloud_oauth_grants
+		WHERE ((access_token_hash=$1 AND access_expires_at > $2)
+		    OR (prev_access_token_hash=$1 AND prev_access_expires_at > $2))
+		  AND revoked_at IS NULL AND resource=$3`,
+		sha256Sum(raw), now, d.resourceURL()).Scan(&id)
 }
 
 func (d *Driver) checkBrowserAdmin(w http.ResponseWriter, r *http.Request) (string, string, bool, error) {

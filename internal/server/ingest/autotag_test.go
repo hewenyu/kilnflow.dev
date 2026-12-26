@@ -81,10 +81,10 @@ func TestMergedPullRecorded(t *testing.T) {
 	}
 	want := mqevents.AutoTagRecord{
 		RepoID: demoRepoID, SHA: mergedPullSHA, PR: 7, Labels: []string{"release:minor", "bug"}, MergedBy: "bob",
-		HeadRef: "feature", BaseRef: "main", Source: mqevents.AutoTagFromWebhook,
+		BaseRef: "main", Source: mqevents.AutoTagFromWebhook,
 	}
 	if recs := rec.take(); len(recs) != 1 || recs[0].SHA != want.SHA || recs[0].PR != want.PR || recs[0].MergedBy != want.MergedBy ||
-		recs[0].HeadRef != want.HeadRef || recs[0].BaseRef != want.BaseRef || recs[0].DefaultBranchAtMerge != "main" ||
+		recs[0].BaseRef != want.BaseRef || recs[0].DefaultBranchAtMerge != "main" ||
 		recs[0].Source != want.Source || recs[0].RepoID != want.RepoID || !slices.Equal(recs[0].Labels, want.Labels) {
 		t.Fatalf("记录：%+v，想要 %+v", recs, want)
 	}
@@ -288,7 +288,7 @@ func TestQueueMergedNotPreemptedWithoutAppIdentity(t *testing.T) {
 			// 队列恢复落库：按冻结的 label 写，必须写进去并且保留
 			added, err := mqevents.RecordAutoTag(h.ctx, h.db, mqevents.AutoTagRecord{
 				RepoID: demoRepoID, SHA: sha, PR: 7, Labels: []string{"release:skip"}, MergedBy: testAccount,
-				HeadRef: "feature", BaseRef: "main", Source: mqevents.AutoTagFromQueue,
+				BaseRef: "main", Source: mqevents.AutoTagFromQueue,
 			})
 			if err != nil || !added {
 				t.Fatalf("队列恢复写 auto_tags：added=%v err=%v", added, err)

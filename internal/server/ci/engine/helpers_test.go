@@ -353,14 +353,13 @@ func (e *env) resultManifest(outputs map[string]string) string {
 type cacheEntry struct {
 	Manifest string
 	Producer int64
-	Suspect  bool
 	Hit      bool
 }
 
 // cacheEntry 返回 action key 的缓存条目；不存在时返回 nil。
 func (e *env) cacheEntry(key string) *cacheEntry {
 	e.t.Helper()
-	rows, err := e.db.Query(e.ctx, `SELECT manifest_digest, producer_job_id, suspect, last_hit_at IS NOT NULL FROM action_cache WHERE action_key=$1`, key)
+	rows, err := e.db.Query(e.ctx, `SELECT manifest_digest, producer_job_id, last_hit_at IS NOT NULL FROM action_cache WHERE action_key=$1`, key)
 	if err != nil {
 		e.t.Fatal(err)
 	}

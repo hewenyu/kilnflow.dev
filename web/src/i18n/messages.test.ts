@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { matchLocale } from './locale-id'
 import { dictionary, isMsgKey, locales, missingParam, msg, parseText, placeholders, segments, translate } from './messages'
@@ -33,6 +35,45 @@ describe('词典完整性', () => {
         expect(closes, key).toEqual(opens)
       }
     }
+  })
+
+  it('词典中没有未引用的死键', () => {
+    const webSrc = path.resolve(import.meta.dirname, '..')
+    const goWeb = path.resolve(import.meta.dirname, '../../../internal/server/web')
+    const walk = (dir: string, keep: (file: string) => boolean): string[] => {
+      const out: string[] = []
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name)
+        if (ent.isDirectory()) {
+          out.push(...walk(full, keep))
+        } else if (keep(full)) {
+          out.push(full)
+        }
+      }
+      return out
+    }
+    const tsFiles = walk(webSrc, (f) => {
+      if (!/\.(ts|tsx)$/.test(f)) return false
+      if (/\.test\.(ts|tsx)$/.test(f)) return false
+      if (f.includes(`${path.sep}test${path.sep}`)) return false
+      return true
+    })
+    const goFiles = walk(goWeb, (f) => f.endsWith('.go') && !f.endsWith('_test.go'))
+    const corpus = [...tsFiles, ...goFiles].map((f) => fs.readFileSync(f, 'utf8')).join('\n')
+    const prefixes = new Set<string>()
+    for (const m of corpus.matchAll(/enumLabel\([^,]+,\s*'([a-zA-Z0-9_]+)'/g)) {
+      if (m[1]) prefixes.add(`${m[1]}.`)
+    }
+    for (const m of corpus.matchAll(/`([a-zA-Z0-9_]+)\.\$\{/g)) {
+      if (m[1]) prefixes.add(`${m[1]}.`)
+    }
+    const unused = Object.keys(baseDict).filter((key) => {
+      for (const p of prefixes) {
+        if (key.startsWith(p)) return false
+      }
+      return !corpus.includes(key)
+    })
+    expect(unused).toEqual([])
   })
 })
 

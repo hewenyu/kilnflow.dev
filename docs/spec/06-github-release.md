@@ -28,7 +28,7 @@
 
 * **命名与不可变** **`external_id`**：
   * CI 汇总：`<workflow> (<event>)` → `run:<run_id>:<rerun>`；CI job：`<workflow> / <job 显示名> (<event>)` → `job:<job_id>`；
-  * AI 审计汇总：`ai-review (<event>)` → `ai-request:<id>`；AI 任务：`ai-review / <agent · 平台> (<event>)` → `ai-task:<id>`。
+  * AI 审计：`ai-review` → `ai-review:<run_id>`。
 * **幂等创建**：创建前按名称列出该 commit 上本 App 的 Check Run，匹配 `external_id` 复用，防崩溃重创；失败/超时附最后 50 行日志；被 `paths` 排除仍建 `skipped` 汇总 Check Run。
 * **速率保护**：outbox 同对象合并；限流按 installation 暂停至 `Retry-After` / `X-RateLimit-Reset + 1s`，推迟不计重试次数。
 
@@ -55,7 +55,7 @@
 * **npm（§13.7）**：registry/scope/token 按账号配置（`kiln npm set`，信封加密只写不读），workflow 仅写短名，自动发布为 `@<scope>/<name>`；支持原样 `.tgz` 或由 Kiln 确定性打包；`private` 为真值拒绝发布；`dist-tag: auto` 按 semver 选 `next`/`latest`/`latest-<major>`。
 * **容器镜像（§13.8）**：当前通过 `buildkit: true`（仅限开启 `buildkit` 的 Runner，独立特权 daemon 仅暴露 job 专用 volume unix socket，公开基础镜像）产出 OCI layout，Server 合并多架构 index 推送；推荐账号级 `docker-release` environment 集中存凭据；`floating-tags` 仅当本版为最高正式版本时移动。
 * **HTTP 上传（§13.9）**：协议 v1（`GET` 查 / `PUT` 暂存 / `POST` 原子提交）见 Git `docs/UPLOAD-PROTOCOL.md`，token 须引用 secret。
-* **Kiln 自举发布（§21.1）**：`.kiln/workflows/ci.yml`、`release.yml`（二进制 + `@yuebanlaosiji/kilnflow-runner-*` + `@yuebanlaosiji/kilnflow-orca`）与 `docker.yml`（`hewenyulucky/kilnflow`）互相独立；测试镜像推 `v*-docker-test*` 走 `publish-test` 不碰 `latest` 与 Release。
+* **Kiln 自举发布（§21.1）**：`.kiln/workflows/ci.yml`、`release.yml`（二进制 + `@yuebanlaosiji/kilnflow-runner-*`）与 `docker.yml`（`hewenyulucky/kilnflow`）互相独立；测试镜像推 `v*-docker-test*` 走 `publish-test` 不碰 `latest` 与 Release。
 
 
 ---
@@ -64,15 +64,13 @@
 
 仅依赖平台接口 `forge.Repo`（不依赖 GitHub 分支保护），每个仓库单一执行者持 session advisory lock（`kiln:mergequeue:<repo_id>`），每步经纯函数 `decide(snapshot)` 判定（单轮最多 20 步），5 分钟兜底扫描非空仓库。
 
-### 3.1 入队、多目标分支队列与冲突交回（C23）
+### 3.1 入队、多目标分支队列与冲突处理（C23）
 
 * **允许合并的目标分支（`branches`）**：`.kiln/merge.yml` 可选配置精确短分支名列表 `branches`（省略默认 `[<仓库默认分支>]`，拒绝通配符/空白/重复/显式空数组）。队列按平台最新 `pull.BaseRef` 分组，每条目标分支拥有独立队首与 `maxSteps` 推进预算；`action_base` 与 `UpdatedFrom` 严格按目标分支隔离，防止 PR 改投目标分支后误接受旧更新提交或误沿用审计；`.kiln/merge.yml` 有配置错误时一律等待不误出队。
 * **入队**：PR 打 `kiln:merge`、Dashboard/CLI 操作，或开启 `auto: true` 自动入队；按目标分支分组、按入队先后处理各分支队首。
 * **核心检查序**：已合并 → 继续未完出队 → 已关闭/无 label → fork/非允许目标分支/draft → head 变化（非队列更新或目标分支改投则出队/重置）→ 更新分支等待（10m 重试、3 次超时出队）→ `.kiln/merge.yml` 有效 → `pr_plans` 规划完成 → 无失败/取消验证 → 非空验证且满足 `required` → 落后则 `UpdateBranch` → 不落后则带 `expected_head_sha` 合并。
-* **合并冲突按归属分流（I15、I17、I18）**：平台报冲突且复读确认 `mergeable=false && mergeable_state=dirty` 时，仅按 Server 记录的工作项与 PR 归属（且目标分支匹配 `DevOwner.BaseRef`）判断：
-  * 属于活跃 AI 开发工作项 → **同事务**出队（`removal=conflict_dev`）并交回工作项启动冲突返修；
-  * 已结束工作项、目标分支改变或第三方 PR → 出队（`removal=conflict_author`）并评论请作者处理。
-* **队列更新分支后审计沿用**：队列更新分支产生的 merge commit（父提交为 `(旧 head X, base)`）在规划新 AI 审计请求时，若本 App 触发、PR 在队中、旧 head X 的 AI 审计请求已成功、任务平台集合（含 `any_of` 组）一致且新旧 `policy_digest` 相同，则直接沿用旧 AI 审计结论（不占 AI 节点、不重发 PR review），CI 照常重跑。
+* **合并冲突处理（C23）**：队列保留 `mergequeue.DevOwner` 接口以便后续接入多云端 AI 开发；平台报冲突且复读确认 `mergeable=false && mergeable_state=dirty` 时，当前普通及第三方 PR 均以 `removal=conflict_author` 出队并评论请提交者处理。
+* **队列更新分支后重新验证**：队列更新分支产生的新 head commit 重新触发 CI 与云端 AI 审计规划。
 
 ### 3.2 关闭关联 Issue 与 C19 至多一次（§29.8）
 
@@ -90,7 +88,7 @@
   * `T1`：每个 `(repo_id, sha)` 至多一个版本 tag，每个版本号至多一个 commit；
   * `T2`：每个打出的 tag 恰好规划一次 push 发布；
   * `T3`：版本顺序严格单调且已有最大版本 tag 所在 commit 必为本次祖先（防晚到旧 commit 抢高版本号）；`tag.branch` 为唯一发版分支（省略默认仓库默认分支，允许独立于 `branches`，如 `branches: [dev]` + `tag.branch: master`），同 SHA 在多分支合并时通过 `auto_tag_candidates`（迁移 `0044`）在 `auto_tags` 行锁下支持 fast-forward 晋级；
-  * `T4`：仅由 PR 合并入发版分支触发；第三方 Bot 合并且作者为 Bot 时不打，但**具有 Server 可信 AI 开发工作项永久归属（`dev_pull_origins`** **/** **`dev_pull_origin_checks`，迁移** **`0043`）的非设计 Kiln AI 开发 PR** 允许正常触发自动打 tag 与发布（继续严格拦截第三方 Bot、伪造分支与设计 PR）。
+  * `T4`：经 PR 合入发版分支的非 fork PR commit（无 `release:skip`，无论合并者是人或机器人）由 Server 记录并触发自动打 tag 与发布规划（C18）。
 * **状态推进**：持仓库锁 `kiln:autotag:<repo_id>` 串行执行 `pending → tagging（先落 tag 名意图再建 ref）→ tagged →（释放锁后）planned`，崩溃重试按名称查 tag 幂等收敛。
-* **自动入队**：开启 `auto: true`（`required` 须含 `ai-review`）时，验证通过、未挂 `kiln:hold` 且未处于 `hold_pending`、该 head 未被移出队列（冲突交回 AI 开发后生成的新 merge head 除外）时，先加 `kiln:merge` 再入队。
-* **审计防自放行（§29.6）**：PR 审计说明路径与内容一律从 PR `base` commit 读取，并计算 `policy_digest`；默认分支改动审计规则后，队列更新分支不再沿用旧审计。
+* **自动入队**：开启 `auto: true`（`required` 须含 `ai-review`）时，验证通过、未挂 `kiln:hold` 且该 head 未被移出队列时，先加 `kiln:merge` 再入队。
+* **审计防自放行（§29.6）**：PR 审计说明路径与内容一律从 PR `base` commit 读取，并计算 `policy_digest`。

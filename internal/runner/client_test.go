@@ -179,16 +179,21 @@ func TestClientPutGet(t *testing.T) {
 	putURL := "/cas/" + d + "?sig=" + casSig(http.MethodPut, d)
 	getURL := "/cas/" + d + "?sig=" + casSig(http.MethodGet, d)
 
-	if err := casPut(t.Context(), c, "/cas/"+d+"?sig=bad", file, nil); err == nil || !strings.Contains(err.Error(), "HTTP 403 bad signature") {
+	putOnce := func(c *runnerkit.Client, u, f string) error {
+		return casUpload(t.Context(), c, casUploadOptions{
+			URL: u, File: f, MaxRetries: 1, RetryBaseDelay: time.Millisecond,
+		})
+	}
+	if err := putOnce(c, "/cas/"+d+"?sig=bad", file); err == nil || !strings.Contains(err.Error(), "HTTP 403 bad signature") {
 		t.Errorf("签名错误时 put = %v", err)
 	}
-	if err := casPut(t.Context(), c, putURL, filepath.Join(t.TempDir(), "missing"), nil); !errors.Is(err, os.ErrNotExist) {
+	if err := putOnce(c, putURL, filepath.Join(t.TempDir(), "missing")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("文件不存在时 put = %v", err)
 	}
 	if _, err := casGet(t.Context(), c, getURL); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
 		t.Errorf("对象不存在时 get = %v", err)
 	}
-	if err := casPut(t.Context(), c, putURL, file, nil); err != nil {
+	if err := putOnce(c, putURL, file); err != nil {
 		t.Fatal(err)
 	}
 	body, err := casGet(t.Context(), c, getURL)
@@ -205,7 +210,7 @@ func TestClientPutGet(t *testing.T) {
 	if _, err := casGet(t.Context(), dead, "/cas/x?sig=SECRETSIG"); err == nil || strings.Contains(err.Error(), "SECRETSIG") {
 		t.Errorf("连不上时 get 应报错且不带地址：%v", err)
 	}
-	if err := casPut(t.Context(), dead, "/cas/x?sig=SECRETSIG", file, nil); err == nil || strings.Contains(err.Error(), "SECRETSIG") {
+	if err := putOnce(dead, "/cas/x?sig=SECRETSIG", file); err == nil || strings.Contains(err.Error(), "SECRETSIG") {
 		t.Errorf("连不上时 put 应报错且不带地址：%v", err)
 	}
 }
@@ -213,14 +218,14 @@ func TestClientPutGet(t *testing.T) {
 func TestReadErrorBody(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("x", maxErrorBody+100)
-	if got := readErrorBody(strings.NewReader("  oops \n")); got != "oops" {
-		t.Errorf("readErrorBody = %q", got)
+	if got := readCASErrorBody(strings.NewReader("  oops \n"), nil); got != "oops" {
+		t.Errorf("readCASErrorBody = %q", got)
 	}
-	if got := readErrorBody(strings.NewReader(long)); len(got) != maxErrorBody {
-		t.Errorf("readErrorBody 读了 %d 字节，期望最多 %d", len(got), maxErrorBody)
+	if got := readCASErrorBody(strings.NewReader(long), nil); len(got) != maxErrorBody {
+		t.Errorf("readCASErrorBody 读了 %d 字节，期望最多 %d", len(got), maxErrorBody)
 	}
-	if got := readErrorBody(errReader{}); got != "" {
-		t.Errorf("读取失败时 readErrorBody = %q", got)
+	if got := readCASErrorBody(errReader{}, nil); got != "" {
+		t.Errorf("读取失败时 readCASErrorBody = %q", got)
 	}
 	reqURL, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, "https://kiln.example.com/cas/sha256:abc?op=put&exp=1766500000&sig=SECRET_SIG_99&upload=65536_UPLOAD_TOK_88", nil)
 	if err != nil {
@@ -261,7 +266,12 @@ func TestCASUploadGatewayLimit(t *testing.T) {
 	c := runnerkit.NewClient(fs.URL(), 1, nil)
 	putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
 
-	err := casPut(t.Context(), c, putURL, file, nil)
+	f, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	err = casPutSection(t.Context(), c, putURL, f, int64(len(data)), nil)
 	if err == nil || !strings.Contains(err.Error(), "HTTP 413") || !strings.Contains(err.Error(), "cloudflare") {
 		t.Fatalf("超限整包 PUT = %v，期望 HTTP 413 cloudflare", err)
 	}

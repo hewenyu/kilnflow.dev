@@ -251,7 +251,7 @@ Runner 等手上的 job 结束后切换，新版本连续 3 次启动都没连�
 
 ### 5.6 云端 AI 审计（Codex Cloud MCP 与可插拔驱动）
 
-Kiln 将 PR AI 审计托管到外部云端 AI 执行环境，不再依赖本地常驻的 Orca 连接器。默认驱动为 `codex-cloud`（MCP），`review.provider` 与 `review.model` 为开放字符串，后续可按驱动注册表接入其他云端平台。
+Kiln 将 PR AI 审计托管到外部云端 AI 执行环境。默认驱动为 `codex-cloud`（MCP），`review.provider` 与 `review.model` 为开放字符串，后续可按驱动注册表接入其他云端平台。
 
 **仓库开启审计**：添加 `.kiln/agent/config.yml` 与审计说明文件（默认 `.kiln/agent/review.md`）：
 

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/hewenyu/kilnflow.dev/internal/aireport"
 	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
@@ -44,14 +46,14 @@ type stubDriver struct {
 }
 
 func (d *stubDriver) Name() string { return d.name }
-func (d *stubDriver) NotifyReady(_ context.Context, sig RunSignal) error {
+func (d *stubDriver) NotifyReady(_ context.Context, _ pgx.Tx, sig RunSignal) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ready = append(d.ready, sig)
 	return nil
 }
 
-func (d *stubDriver) NotifyCancelled(_ context.Context, sig RunSignal) error {
+func (d *stubDriver) NotifyCancelled(_ context.Context, _ pgx.Tx, sig RunSignal) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.cancelled = append(d.cancelled, sig)

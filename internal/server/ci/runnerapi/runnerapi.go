@@ -25,8 +25,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/logstore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
 	"github.com/hewenyu/kilnflow.dev/internal/server/repodir"
-	"github.com/hewenyu/kilnflow.dev/internal/server/runnerauth"
-	"github.com/hewenyu/kilnflow.dev/internal/server/runnerprogress"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 
 	"github.com/hewenyu/kilnflow.dev/internal/rpcerr"
@@ -56,13 +54,11 @@ type Deps struct {
 	DB *store.DB
 	// GitHub 没有配置 GitHub App 时为 nil，此时不签发源码 token。
 	GitHub *gh.Client
-	// GitCred 是按操作签发源码 token 的登记（AI、CI 共用一个实例）；没有配置 GitHub App 时为 nil。
+	// GitCred 是按操作签发源码 token 的登记；没有配置 GitHub App 时为 nil。
 	GitCred *gitcred.Registry
 	CAS     cas.Store
-	// Keys 签名 CAS URL。
+	// Keys 签名 CAS URL 与 Runner access token。
 	Keys *auth.Keys
-	// Auth 是 Runner 的注册与认证（CI、AI 共用）。
-	Auth *runnerauth.Auth
 	Logs *logstore.Store
 	// Engine 在 Complete 时结束 attempt，并读取上游输出的 manifest。
 	Engine *engine.Engine
@@ -82,7 +78,6 @@ type Service struct {
 	gitcred *gitcred.Registry
 	cas     cas.Store
 	keys    *auth.Keys
-	auth    *runnerauth.Auth
 	logs    *logstore.Store
 	engine  *engine.Engine
 	sched   *scheduler.Reserver
@@ -95,15 +90,14 @@ var _ runnerv1connect.RunnerServiceHandler = (*Service)(nil)
 // New 返回 RunnerService 的实现。
 func New(cfg Config, d Deps) *Service {
 	return &Service{
-		cfg: cfg, db: d.DB, gh: d.GitHub, gitcred: d.GitCred, cas: d.CAS, keys: d.Keys, auth: d.Auth, logs: d.Logs,
+		cfg: cfg, db: d.DB, gh: d.GitHub, gitcred: d.GitCred, cas: d.CAS, keys: d.Keys, logs: d.Logs,
 		engine: d.Engine, sched: d.Scheduler, hub: d.Hub, log: d.Log,
 	}
 }
 
 // Acquire 长轮询领取 job：领取即 running（PLAN #14.1）；同一个 request_id 重试时返回已经分配的那批 job。
 func (s *Service) Acquire(ctx context.Context, req *connect.Request[runnerv1.AcquireRequest]) (*connect.Response[runnerv1.AcquireResponse], error) {
-	// 只接受 CI Runner：AI 执行节点用 airunner.v2（PLAN #33.6）
-	id, err := s.auth.AuthorizeKind(ctx, req.Header(), store.RunnerKindCI)
+	id, err := s.authorize(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -208,41 +202,12 @@ func (s *Service) dependency(ctx context.Context, repo *store.Repo, name string)
 	return r, nil
 }
 
-// FetchCredentials 为 attempt 签发源码 token（只读，限定在 job 用到的仓库），并下发 job 引用的 secret。只给旧版 Runner：
-// 新版 Runner 用 FetchSecrets 和按操作签发的 IssueGitToken（PLAN #8.4）。
-func (s *Service) FetchCredentials(ctx context.Context, req *connect.Request[runnerv1.FetchCredentialsRequest]) (*connect.Response[runnerv1.FetchCredentialsResponse], error) {
-	id, err := s.authorize(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	c, err := s.credentialJob(ctx, id, req.Msg.Ref)
-	if err != nil {
-		return nil, err
-	}
-	resp := &runnerv1.FetchCredentialsResponse{}
-	if s.gh != nil {
-		ids := []int64{c.repo.ID}
-		for _, name := range c.job.Spec.Repositories {
-			r, err := s.dependency(ctx, c.repo, name)
-			if err != nil {
-				return nil, err
-			}
-			ids = append(ids, r.ID)
-		}
-		tok, err := s.gh.CreateToken(ctx, c.repo.InstallationID, ids, map[string]string{"contents": gitReadPermission})
-		if err != nil {
-			return nil, connect.NewError(connect.CodeUnavailable, fmt.Errorf("签发源码 token：%w", err))
-		}
-		resp.GitToken, resp.GitTokenExpiresAt = tok.Token, tok.ExpiresAt.Unix()
-	}
-	resp.Secrets, err = s.secrets(ctx, c)
-	if err != nil {
-		return nil, err
-	}
-	return connect.NewResponse(resp), nil
+// FetchCredentials 已停用：新版 Runner 使用 FetchSecrets 与 IssueGitToken（保留 RPC 以兼容 proto）。
+func (s *Service) FetchCredentials(context.Context, *connect.Request[runnerv1.FetchCredentialsRequest]) (*connect.Response[runnerv1.FetchCredentialsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("FetchCredentials 已停用"))
 }
 
-// FetchSecrets 下发 job 引用的 secret（校验与 FetchCredentials 相同），不签发任何 token。
+// FetchSecrets 下发 job 引用的 secret（校验与 credentialJob 相同），不签发任何 token。
 func (s *Service) FetchSecrets(ctx context.Context, req *connect.Request[runnerv1.FetchSecretsRequest]) (*connect.Response[runnerv1.FetchSecretsResponse], error) {
 	id, err := s.authorize(ctx, req)
 	if err != nil {
@@ -283,7 +248,7 @@ func (s *Service) Heartbeat(ctx context.Context, req *connect.Request[runnerv1.H
 	// 旧版 Runner 不上报进度（nil）：保留原值（NULL），Dashboard 显示"进度暂不可用"
 	var prog []byte
 	if p := req.Msg.Progress; p != nil {
-		if prog, err = json.Marshal(runnerprogress.FromProto(p, req.Msg.CurrentStep, time.Now())); err != nil {
+		if prog, err = json.Marshal(progressFromProto(p, req.Msg.CurrentStep, time.Now())); err != nil {
 			return nil, err
 		}
 	}
@@ -430,11 +395,6 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[runnerv1.Co
 		j, err := s.attemptJob(ctx, tx, id, m.Ref, true)
 		if err != nil {
 			return err
-		}
-		if finitePositive(m.CpuSeconds) {
-			if _, err := tx.Exec(ctx, `UPDATE attempts SET cpu_seconds=$2 WHERE id=$1`, m.Ref.AttemptId, m.CpuSeconds); err != nil {
-				return err
-			}
 		}
 		return s.engine.FinishAttempt(ctx, tx, j, res, runs)
 	})

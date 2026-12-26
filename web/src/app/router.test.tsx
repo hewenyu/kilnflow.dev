@@ -130,21 +130,20 @@ describe('前端内跳转', () => {
     expect(calls).toHaveLength(0)
   })
 
-  it('AI 任务的日志下载地址整页跳转，普通页面链接仍在前端内跳转', async () => {
+  it('job 的日志下载地址整页跳转，普通页面链接仍在前端内跳转', async () => {
     respond = () => json(errorPage('任务 123'))
     renderPage(
       errorPage('出错了', [
-        { Label: '下载完整日志', URL: '/ai/tasks/123/log/download', Primary: false },
-        { Label: '回到任务', URL: '/ai/tasks/123', Primary: false },
+        { Label: '下载完整日志', URL: '/jobs/123/log/download', Primary: false },
+        { Label: '回到任务', URL: '/jobs/123', Primary: false },
       ]),
-      '/ai/tasks/123',
+      '/jobs/123',
     )
     expect(await clickAndWatch(screen.getByRole('link', { name: '下载完整日志' }))).toBe(false)
     expect(calls).toHaveLength(0)
-    // 豁免只针对 log/download：同一任务的普通页面照常被前端路由截获
     expect(await clickAndWatch(screen.getByRole('link', { name: '回到任务' }))).toBe(true)
     expect(await screen.findByRole('heading', { level: 1, name: '任务 123' })).toBeInTheDocument()
-    expect(calls.map((c) => c.url)).toEqual(['/ai/tasks/123'])
+    expect(calls.map((c) => c.url)).toEqual(['/jobs/123'])
   })
 
   it('首次打开取数据失败时显示原因，不整页重新加载（否则会无限刷新）', async () => {

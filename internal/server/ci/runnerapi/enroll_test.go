@@ -12,7 +12,6 @@ import (
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/rpcerr"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
-	"github.com/hewenyu/kilnflow.dev/internal/server/runnerauth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -189,7 +188,7 @@ func TestService_Authenticate(t *testing.T) {
 		{"时间戳太旧", r.authRequest(now.Add(-2*time.Minute), randNonce()), connect.CodeUnauthenticated, "时间戳"},
 		{"时间戳在未来", r.authRequest(now.Add(2*time.Minute), randNonce()), connect.CodeUnauthenticated, "时间戳"},
 		{"随机数太短", r.authRequest(now, "short"), connect.CodeUnauthenticated, "随机数无效"},
-		{"随机数太长", r.authRequest(now, strings.Repeat("n", runnerauth.MaxNonceLen+1)), connect.CodeUnauthenticated, "随机数无效"},
+		{"随机数太长", r.authRequest(now, strings.Repeat("n", MaxNonceLen+1)), connect.CodeUnauthenticated, "随机数无效"},
 		{"随机数重放", r.authRequest(now, replayed), connect.CodeUnauthenticated, "随机数已使用过"},
 		{"签名错误", func() *runnerv1.AuthenticateRequest {
 			x := *r
@@ -210,10 +209,10 @@ func TestService_Authenticate(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Authenticate：%v", err)
 				}
-				if exp := time.Unix(resp.Msg.ExpiresAt, 0); time.Until(exp) < runnerauth.AccessTokenTTL-time.Minute || time.Until(exp) > runnerauth.AccessTokenTTL {
-					t.Fatalf("access token 应在约 %v 后过期，实际 %v", runnerauth.AccessTokenTTL, time.Until(exp))
+				if exp := time.Unix(resp.Msg.ExpiresAt, 0); time.Until(exp) < AccessTokenTTL-time.Minute || time.Until(exp) > AccessTokenTTL {
+					t.Fatalf("access token 应在约 %v 后过期，实际 %v", AccessTokenTTL, time.Until(exp))
 				}
-				c, err := h.keys.VerifyToken(resp.Msg.AccessToken, runnerauth.AccessTokenAudience)
+				c, err := h.keys.VerifyToken(resp.Msg.AccessToken, AccessTokenAudience)
 				if err != nil || c.Sub != r.id {
 					t.Fatalf("签发的 token 应属于 Runner %d：%+v %v", r.id, c, err)
 				}
@@ -247,11 +246,11 @@ func TestService_authorize(t *testing.T) {
 		{"有效", "Bearer " + r.token, 0, ""},
 		{"缺少 token", "", connect.CodeUnauthenticated, "缺少 access token"},
 		{"不是 Bearer", "Basic " + r.token, connect.CodeUnauthenticated, "缺少 access token"},
-		{"其他密钥签发", "Bearer " + other.SignToken(auth.Claims{Sub: r.id, Exp: time.Now().Add(time.Minute).Unix(), Aud: runnerauth.AccessTokenAudience}), connect.CodeUnauthenticated, "签名无效"},
+		{"其他密钥签发", "Bearer " + other.SignToken(auth.Claims{Sub: r.id, Exp: time.Now().Add(time.Minute).Unix(), Aud: AccessTokenAudience}), connect.CodeUnauthenticated, "签名无效"},
 		{"用途不符", "Bearer " + sign(r.id, "dashboard", time.Minute), connect.CodeUnauthenticated, "用途不符"},
-		{"已过期", "Bearer " + sign(r.id, runnerauth.AccessTokenAudience, -time.Second), connect.CodeUnauthenticated, "已过期"},
+		{"已过期", "Bearer " + sign(r.id, AccessTokenAudience, -time.Second), connect.CodeUnauthenticated, "已过期"},
 		{"Runner 已吊销", "Bearer " + revoked.token, connect.CodePermissionDenied, rpcerr.ReasonRunnerRevoked},
-		{"Runner 不存在", "Bearer " + sign(revoked.id+1000, runnerauth.AccessTokenAudience, time.Minute), connect.CodePermissionDenied, rpcerr.ReasonRunnerRevoked},
+		{"Runner 不存在", "Bearer " + sign(revoked.id+1000, AccessTokenAudience, time.Minute), connect.CodePermissionDenied, rpcerr.ReasonRunnerRevoked},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

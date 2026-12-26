@@ -130,7 +130,9 @@ func QueryRuns(ctx context.Context, q store.Querier, f *RunFilter) ([]*Run, []st
 	if f.RepoLike != "" {
 		conds = append(conds, "strpos(lower(p.owner||'/'||p.name), lower("+arg(f.RepoLike)+")) > 0")
 	}
-	if f.State != "" {
+	if f.State == store.RunFailed {
+		conds = append(conds, "r.state='failed'")
+	} else if f.State != "" {
 		conds = append(conds, "r.state="+arg(string(f.State)))
 	}
 	if f.Workflow != "" {

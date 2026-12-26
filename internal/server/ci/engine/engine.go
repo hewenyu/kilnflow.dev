@@ -202,11 +202,11 @@ func (e *Engine) readiness(ctx context.Context, tx pgx.Tx, run *cistore.Run, j *
 // 返回 true 表示 job 已经处理完（命中缓存或开始跟随），不需要继续就绪判定。
 func (e *Engine) reuseByActionKey(ctx context.Context, tx pgx.Tx, run *cistore.Run, j *cistore.Job, jobs []*cistore.Job) (bool, error) {
 	if j.ActionKey == nil {
-		key, parts, err := e.computeActionKey(ctx, tx, run, j, jobs)
+		key, err := e.computeActionKey(ctx, tx, run, j, jobs)
 		if err != nil {
 			return true, e.SetTerminal(ctx, tx, j, store.JobFailed, "计算 action key 失败："+err.Error())
 		}
-		if _, err := tx.Exec(ctx, `UPDATE jobs SET action_key=$2, key_parts=$3 WHERE id=$1`, j.ID, key, store.MustJSON(parts)); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET action_key=$2 WHERE id=$1`, j.ID, key); err != nil {
 			return false, err
 		}
 		j.ActionKey = &key
@@ -216,7 +216,7 @@ func (e *Engine) reuseByActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 	}
 	var manifest string
 	var producer int64
-	err := tx.QueryRow(ctx, `UPDATE action_cache SET last_hit_at=now() WHERE action_key=$1 AND NOT suspect
+	err := tx.QueryRow(ctx, `UPDATE action_cache SET last_hit_at=now() WHERE action_key=$1
 		RETURNING manifest_digest, producer_job_id`, *j.ActionKey).Scan(&manifest, &producer)
 	switch {
 	case err == nil:
@@ -367,10 +367,10 @@ func (e *Engine) activateQueued(ctx context.Context, tx pgx.Tx, id int64) error 
 }
 
 // computeActionKey 按 PLAN #11.1 计算 action key。
-func (e *Engine) computeActionKey(ctx context.Context, tx pgx.Tx, run *cistore.Run, j *cistore.Job, jobs []*cistore.Job) (string, map[string]string, error) {
+func (e *Engine) computeActionKey(ctx context.Context, tx pgx.Tx, run *cistore.Run, j *cistore.Job, jobs []*cistore.Job) (string, error) {
 	repo, err := store.GetRepo(ctx, tx, run.RepoID)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	sp := j.Spec
 	in := actionkey.Input{
@@ -407,16 +407,17 @@ func (e *Engine) computeActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 	for _, f := range sp.Fetch {
 		up := byKey[f.JobKey]
 		if up == nil || up.ResultManifest == nil {
-			return "", nil, fmt.Errorf("上游 %s 没有结果", f.JobKey)
+			return "", fmt.Errorf("上游 %s 没有结果", f.JobKey)
 		}
 		d, err := e.OutputManifest(ctx, *up.ResultManifest, f.Output)
 		if err != nil {
-			return "", nil, fmt.Errorf("上游 %s 的输出 %s：%w", f.JobKey, f.Output, err)
+			return "", fmt.Errorf("上游 %s 的输出 %s：%w", f.JobKey, f.Output, err)
 		}
 		in.Upstream = append(in.Upstream, [2]string{f.JobKey + "." + f.Output, d})
 		in.FetchTo = append(in.FetchTo, f.To)
 	}
-	return actionkey.Compute(in)
+	key, _, err := actionkey.Compute(in)
+	return key, err
 }
 
 // executorKeyPart 是 action key 中描述 executor 的部分。
@@ -640,8 +641,7 @@ func (e *Engine) FinishAttempt(ctx context.Context, tx pgx.Tx, j *cistore.Job, r
 	return e.advanceAfterFinish(ctx, tx, lockedRuns)
 }
 
-// writeActionCache 按 PLAN #6.1 的写缓存规则保存成功 job 的结果：
-// 强制执行的 job 总是覆盖；否则只覆盖被标记为可疑的条目。
+// writeActionCache 按 PLAN #6.1 的写缓存规则保存成功 job 的结果：强制执行的 job 覆盖已有条目。
 func writeActionCache(ctx context.Context, tx pgx.Tx, j *cistore.Job) error {
 	succeeded := j.State == store.JobSucceeded && j.ResultManifest != nil
 	cacheable := j.Kind == workflow.JobKindNormal && j.Spec.Cache && !j.Effects
@@ -651,7 +651,7 @@ func writeActionCache(ctx context.Context, tx pgx.Tx, j *cistore.Job) error {
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO action_cache (action_key, manifest_digest, producer_job_id) VALUES ($1,$2,$3)
 		ON CONFLICT (action_key) DO UPDATE SET manifest_digest=EXCLUDED.manifest_digest, producer_job_id=EXCLUDED.producer_job_id,
-		created_at=now(), suspect=false WHERE $4 OR action_cache.suspect`, *j.ActionKey, *j.ResultManifest, j.ID, j.ForceExecute)
+		created_at=now() WHERE $4`, *j.ActionKey, *j.ResultManifest, j.ID, j.ForceExecute)
 	return err
 }
 

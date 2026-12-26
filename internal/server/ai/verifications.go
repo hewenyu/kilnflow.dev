@@ -9,12 +9,15 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
-func (s *Service) PRVerifications(ctx context.Context, q store.Querier, repoID int64, pr int, head, _ string, _ bool) ([]store.Verification, error) {
+func (s *Service) PRVerifications(ctx context.Context, q store.Querier, repoID int64, pr int, head, baseRef string, _ bool) ([]store.Verification, error) {
+	if pr <= 0 {
+		return nil, nil
+	}
 	var id int64
 	var state string
 	err := q.QueryRow(ctx,
-		`SELECT id, state FROM ai_review_runs WHERE repo_id=$1 AND pr_number=$2 AND head_sha=$3 ORDER BY id DESC LIMIT 1`,
-		repoID, pr, head).Scan(&id, &state)
+		`SELECT id, state FROM ai_review_runs WHERE repo_id=$1 AND pr_number=$2 AND head_sha=$3 AND base_ref=$4 AND pr_number > 0 ORDER BY id DESC LIMIT 1`,
+		repoID, pr, head, baseRef).Scan(&id, &state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

@@ -99,7 +99,6 @@ type Record struct {
 	Labels      []string `json:"labels"`
 	MergedBy    string   `json:"merged_by"`
 	SenderIsBot bool     `json:"sender_is_bot"`
-	HeadRef     string   `json:"head_ref"`
 	BaseRef     string   `json:"base_ref"`
 	// DefaultBranchAtMerge 是合并那一刻仓库的默认分支（未知时为空）；省略 tag.branch 时它是发版分支。
 	DefaultBranchAtMerge string `json:"default_branch_at_merge"`
@@ -116,13 +115,13 @@ type Record struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
-const recordCols = `id, repo_id, sha, pr_number, labels, merged_by, sender_is_bot, head_ref, base_ref, default_branch_at_merge,
+const recordCols = `id, repo_id, sha, pr_number, labels, merged_by, sender_is_bot, base_ref, default_branch_at_merge,
 	skip_code, source, state, tag, reason, reason_code, reason_params, tries, created_at, updated_at`
 
 func scanRecords(rows pgx.Rows) ([]*Record, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*Record, error) {
 		var x Record
-		err := r.Scan(&x.ID, &x.RepoID, &x.SHA, &x.PR, &x.Labels, &x.MergedBy, &x.SenderIsBot, &x.HeadRef, &x.BaseRef,
+		err := r.Scan(&x.ID, &x.RepoID, &x.SHA, &x.PR, &x.Labels, &x.MergedBy, &x.SenderIsBot, &x.BaseRef,
 			&x.DefaultBranchAtMerge, &x.SkipCode, &x.Source, &x.State, &x.Tag, &x.Reason, &x.ReasonNote.Code,
 			&x.ReasonNote.Params, &x.Tries, &x.CreatedAt, &x.UpdatedAt)
 		return &x, err
@@ -175,7 +174,7 @@ func (s *Service) Record(ctx context.Context, r mqevents.AutoTagRecord) (bool, e
 		return mqevents.EnqueueAutoTag(ctx, s.outbox, tx, r.RepoID)
 	})
 	if added && err == nil && s.hub != nil {
-		s.hub.All()
+		s.hub.KickOutbox()
 	}
 	return added, err
 }
@@ -201,7 +200,7 @@ func (s *Service) Retry(ctx context.Context, repoID int64, sha, actor string) er
 		return mqevents.EnqueueAutoTag(ctx, s.outbox, tx, repoID)
 	})
 	if err == nil && s.hub != nil {
-		s.hub.All()
+		s.hub.KickOutbox()
 	}
 	return err
 }
@@ -441,7 +440,6 @@ type autoTagCandidate struct {
 	Labels               []string
 	MergedBy             string
 	SenderIsBot          bool
-	HeadRef              string
 	BaseRef              string
 	DefaultBranchAtMerge string
 	Source               string
@@ -481,14 +479,14 @@ func (p *pass) resolveCandidates(ctx context.Context, r *Record, mergeDefault st
 		if state != StatePending {
 			return nil
 		}
-		rows, err := tx.Query(ctx, `SELECT pr_number, labels, merged_by, sender_is_bot, head_ref, base_ref,
+		rows, err := tx.Query(ctx, `SELECT pr_number, labels, merged_by, sender_is_bot, base_ref,
 			default_branch_at_merge, source FROM auto_tag_candidates WHERE repo_id=$1 AND sha=$2 ORDER BY id`, r.RepoID, r.SHA)
 		if err != nil {
 			return err
 		}
 		cands, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (autoTagCandidate, error) {
 			var c autoTagCandidate
-			err := row.Scan(&c.PR, &c.Labels, &c.MergedBy, &c.SenderIsBot, &c.HeadRef, &c.BaseRef, &c.DefaultBranchAtMerge, &c.Source)
+			err := row.Scan(&c.PR, &c.Labels, &c.MergedBy, &c.SenderIsBot, &c.BaseRef, &c.DefaultBranchAtMerge, &c.Source)
 			return c, err
 		})
 		if err != nil {
@@ -500,10 +498,10 @@ func (p *pass) resolveCandidates(ctx context.Context, r *Record, mergeDefault st
 			if _, _, skip := branchVerdict(c.BaseRef, p.cfg.Tag, candDefault); skip {
 				continue
 			}
-			tag, err := tx.Exec(ctx, `UPDATE auto_tags SET pr_number=$2, labels=$3, merged_by=$4, sender_is_bot=$5, head_ref=$6,
-				base_ref=$7, default_branch_at_merge=$8, source=$9, tag='', reason='', reason_code='', reason_params='{}',
+			tag, err := tx.Exec(ctx, `UPDATE auto_tags SET pr_number=$2, labels=$3, merged_by=$4, sender_is_bot=$5,
+				base_ref=$6, default_branch_at_merge=$7, source=$8, tag='', reason='', reason_code='', reason_params='{}',
 				skip_code='', updated_at=now() WHERE id=$1 AND state='pending'`,
-				r.ID, c.PR, c.Labels, c.MergedBy, c.SenderIsBot, c.HeadRef, c.BaseRef, c.DefaultBranchAtMerge, c.Source)
+				r.ID, c.PR, c.Labels, c.MergedBy, c.SenderIsBot, c.BaseRef, c.DefaultBranchAtMerge, c.Source)
 			if err != nil {
 				return err
 			}
@@ -540,7 +538,7 @@ func (p *pass) resolveCandidates(ctx context.Context, r *Record, mergeDefault st
 	}
 	switch outcome {
 	case candidatePromoted:
-		r.PR, r.Labels, r.MergedBy, r.SenderIsBot, r.HeadRef = promoted.PR, promoted.Labels, promoted.MergedBy, promoted.SenderIsBot, promoted.HeadRef
+		r.PR, r.Labels, r.MergedBy, r.SenderIsBot = promoted.PR, promoted.Labels, promoted.MergedBy, promoted.SenderIsBot
 		r.BaseRef, r.DefaultBranchAtMerge, r.Source = promoted.BaseRef, promoted.DefaultBranchAtMerge, promoted.Source
 		r.Tag, r.Reason, r.ReasonNote, r.SkipCode = "", "", Note{}, ""
 	case candidateSkipped:

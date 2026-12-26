@@ -285,7 +285,7 @@ func (s *Service) refreshUpgrade(ctx context.Context, ri *runnerInfo, d *runnerv
 // upgradeDirectives 记录 Runner 上报的升级状态，把升级指令、registry 和检查序号填到 d（PLAN #27.13）。
 func (s *Service) upgradeDirectives(ctx context.Context, ri *runnerInfo, req *runnerv1.AcquireRequest, d *runnerv1.RunnerDirectives) error {
 	up, err := upgradectl.Acquire(ctx, s.db, upgradectl.AcquireRunner{
-		ID: ri.ID, Name: ri.Name, Kind: store.RunnerKindCI, Version: req.GetState().GetVersion(), Status: req.GetState().GetUpgrade(),
+		ID: ri.ID, Name: ri.Name, Version: req.GetState().GetVersion(), Status: req.GetState().GetUpgrade(),
 	})
 	if err != nil {
 		return err

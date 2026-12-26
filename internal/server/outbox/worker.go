@@ -2,7 +2,6 @@ package outbox
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -49,21 +48,8 @@ type Worker struct {
 	log *slog.Logger
 	// handlers 是各领域注册的记录类型的处理函数（Handle），在 Run 之前注册。
 	handlers map[string]Handler
-	// onDead 是记录放弃时在同一事务中调用的处理函数（HandleDead），在 Run 之前注册。
-	onDead map[string]DeadHandler
 	// stateTimeout 是记录投递结果的时限；测试中可调小，验证慢投递返回后仍能落盘。
 	stateTimeout time.Duration
-}
-
-// DeadHandler 在一条记录被放弃（state=dead）时与标记放弃在同一事务中调用，msg 是最后一次的错误。
-type DeadHandler func(ctx context.Context, tx pgx.Tx, payload []byte, msg string) error
-
-// HandleDead 注册记录类型 kind 被放弃时的处理函数（例如把 PR review 标记为发布失败）。必须在 Run 之前调用。
-func (w *Worker) HandleDead(kind string, h DeadHandler) {
-	if w.onDead == nil {
-		w.onDead = map[string]DeadHandler{}
-	}
-	w.onDead[kind] = h
 }
 
 // Handler 投递一条记录：payload 是写入时的 payload。返回错误时按退避重试。
@@ -103,9 +89,6 @@ func (w *Worker) DeliverDue(ctx context.Context) {
 	for w.deliverBatch(ctx) > 0 {
 	}
 }
-
-// ErrGiveUp 表示不再自动重试（例如没有幂等键的写操作结果不明，C19）：记录直接标记为 dead，等人手动重试。
-var ErrGiveUp = errors.New("不再自动重试，等待手动处理")
 
 // pendingItem 是一条待投递的 outbox 记录（与 Item 不同，包含 payload，用于投递）。
 type pendingItem struct {
@@ -168,7 +151,7 @@ func (w *Worker) deliverOne(ctx context.Context, it pendingItem) {
 	}
 	tries := it.Tries + 1
 	state := store.OutboxPending
-	if tries >= maxTries || errors.Is(err, ErrGiveUp) {
+	if tries >= maxTries {
 		state = store.OutboxDead
 		w.log.Error("outbox 投递失败，已放弃", "key", it.Key, "err", err)
 	} else {
@@ -193,20 +176,11 @@ func (w *Worker) recordInterrupted(ctx context.Context, it pendingItem, err erro
 	}
 }
 
-// recordFailure 记录一次投递失败。放弃（dead）时在同一事务中调用这类记录注册的 DeadHandler（例如把 AI 审计的 PR review
-// 标记为发布失败）。投递期间记录被重新写入（手动重试、新的报告）时 updated_at 不符，什么也不改。
+// recordFailure 记录一次投递失败。投递期间记录被重新写入（手动重试、新的报告）时 updated_at 不符，什么也不改。
 func (w *Worker) recordFailure(ctx context.Context, it pendingItem, state string, tries int, msg string, backoff time.Duration) error {
-	return w.db.Tx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE outbox SET state=$2, attempts=$3, last_error=$4, next_attempt_at=now()+make_interval(secs => $5)
-			WHERE id=$1 AND updated_at=$6`, it.ID, state, tries, msg, backoff.Seconds(), it.Updated)
-		if err != nil || tag.RowsAffected() == 0 || state != store.OutboxDead {
-			return err
-		}
-		if h := w.onDead[it.Kind]; h != nil {
-			return h(ctx, tx, it.Payload, msg)
-		}
-		return nil
-	})
+	_, err := w.db.Exec(ctx, `UPDATE outbox SET state=$2, attempts=$3, last_error=$4, next_attempt_at=now()+make_interval(secs => $5)
+		WHERE id=$1 AND updated_at=$6`, it.ID, state, tries, msg, backoff.Seconds(), it.Updated)
+	return err
 }
 
 // deferRateLimited 把被限流的记录推迟到恢复时间：不计入重试次数，所以限流再久也不会被标记为 dead。

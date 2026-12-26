@@ -24,8 +24,6 @@ type rerunOptions struct {
 	purged bool
 	// prevRerun 是规划时 run 的 current_rerun（reuse 中的 job 来自这一次运行）；创建 rerun 时在 run 的行锁下复查。
 	prevRerun int
-	// reuseReason 是沿用的 job 的原因（%d 是被沿用的 job ID）；为空时是"沿用上一次运行的结果"。
-	reuseReason string
 }
 
 // RerunRequest 是一次重跑请求。
@@ -117,7 +115,7 @@ func (p *Planner) replan(ctx context.Context, run *cistore.Run) (*plannedRun, er
 	if err != nil {
 		return nil, err
 	}
-	pr := &plannedRun{File: run.Workflow, Name: run.WorkflowName, BlobSHA: blobSHA, State: store.RunActive}
+	pr := &plannedRun{File: run.Workflow, Name: run.WorkflowName, State: store.RunActive}
 	wf, diags := workflow.Parse(run.Workflow, data)
 	if diags.HasErrors() {
 		pr.ConfigError = diags.Errors().Error()
@@ -161,6 +159,9 @@ func rerunPlan(req RerunRequest, prev []*cistore.Job, pr *plannedRun, purged boo
 		if target == nil {
 			return nil, fmt.Errorf("job #%d 不属于 run #%d 的最新一次运行", req.JobID, req.RunID)
 		}
+		if target.State == store.JobSkipped && hasUnsucceededUpstream(pr.Jobs, prevByKey, target.JobKey) {
+			return nil, fmt.Errorf("job #%d 因前置任务未成功而跳过，请先重跑未成功的前置任务", req.JobID)
+		}
 		// 该 job 及其所有下游重新规划，其他 job 沿用
 		down := downstream(pr.Jobs, target.JobKey)
 		for k, j := range prevByKey {
@@ -203,6 +204,33 @@ func downstream(jobs []*workflow.PlannedJob, key string) map[string]bool {
 		}
 	}
 	return down
+}
+
+func hasUnsucceededUpstream(jobs []*workflow.PlannedJob, prev map[string]*cistore.Job, key string) bool {
+	byKey := make(map[string]*workflow.PlannedJob, len(jobs))
+	for _, j := range jobs {
+		byKey[j.Key] = j
+	}
+	seen := map[string]bool{}
+	var stack []string
+	if j := byKey[key]; j != nil {
+		stack = append(stack, j.NeedsKeys...)
+	}
+	for len(stack) > 0 {
+		k := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		if pj := prev[k]; pj != nil && pj.State != store.JobSucceeded {
+			return true
+		}
+		if j := byKey[k]; j != nil {
+			stack = append(stack, j.NeedsKeys...)
+		}
+	}
+	return false
 }
 
 // startRerun 在事务中创建新的 rerun 并插入 job，返回 rerun 序号以及是否新建。重跑同样受并发组约束（PLAN #6.5）。

@@ -14,6 +14,7 @@ import (
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit/runnerkittest"
+	"github.com/hewenyu/kilnflow.dev/internal/upgrade"
 )
 
 // 自升级在 CI Runner 领取循环中的行为（PLAN #27.7）。升级机制本身的测试在 runnerkit 中。
@@ -143,7 +144,7 @@ func TestRunUpgradeWaitsForJobs(t *testing.T) {
 	gate := filepath.Join(t.TempDir(), "go")
 	fs.addJob(hostJob(1, bash("wait", fmt.Sprintf("while [ ! -f %q ]; do sleep 0.05; done; echo done", gate))))
 	cancel, errc := startRun(t, r)
-	waitUpgradeState(t, r, runnerkit.UpgradeDraining)
+	waitUpgradeState(t, r, upgrade.StateDraining)
 	if n := len(fs.completeCalls()); n != 0 {
 		t.Fatalf("job 应还在执行：%d 个结果", n)
 	}

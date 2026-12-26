@@ -56,11 +56,9 @@ type Deps struct {
 	// AutoTag 是自动打 tag（PLAN #29.4）；为 nil 时重试返回错误。
 	AutoTag *autotag.Service
 	// AI 是云端 AI 审计服务。
-	AI *ai.Service
-	// OutboxRetryHooks 是手动重试 outbox 记录时按记录类型调用的钩子（由组装层注入）。
-	OutboxRetryHooks map[string]outbox.RetryHook
-	Hub              *notify.Hub
-	Log              *slog.Logger
+	AI  *ai.Service
+	Hub *notify.Hub
+	Log *slog.Logger
 }
 
 // Service 执行管理操作。按职责分布在 admin.go、binding.go、runs.go、outputs.go、runners.go、runner_cache.go、settings.go、
@@ -76,7 +74,6 @@ type Service struct {
 	mergeQueue *mergequeue.Service
 	autoTag    *autotag.Service
 	ai         *ai.Service
-	retryHooks map[string]outbox.RetryHook
 	hub        *notify.Hub
 	log        *slog.Logger
 }
@@ -86,7 +83,7 @@ func New(cfg Config, deps Deps) *Service {
 	return &Service{
 		cfg: cfg, db: deps.DB, engine: deps.Engine, planner: deps.Planner, ingest: deps.Ingest,
 		logs: deps.Logs, cas: deps.CAS, mergeQueue: deps.MergeQueue, autoTag: deps.AutoTag, ai: deps.AI,
-		retryHooks: deps.OutboxRetryHooks, hub: deps.Hub, log: deps.Log,
+		hub: deps.Hub, log: deps.Log,
 	}
 }
 
@@ -240,7 +237,7 @@ func (a *rpcAPI) RetryOutbox(ctx context.Context, req *connect.Request[apiv1.Ret
 // RetryOutbox 把一条 outbox 记录重新排队并唤醒投递 worker。
 func (s *Service) RetryOutbox(ctx context.Context, id int64, actor string) error {
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
-		if err := outbox.Retry(ctx, tx, id, s.retryHooks); errors.Is(err, outbox.ErrNotFound) {
+		if err := outbox.Retry(ctx, tx, id); errors.Is(err, outbox.ErrNotFound) {
 			return notFound("没有 outbox 记录 #%d", id)
 		} else if err != nil {
 			return err
@@ -250,7 +247,7 @@ func (s *Service) RetryOutbox(ctx context.Context, id int64, actor string) error
 	if err != nil {
 		return err
 	}
-	s.hub.All()
+	s.hub.KickOutbox()
 	return nil
 }
 

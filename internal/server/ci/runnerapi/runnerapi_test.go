@@ -5,10 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
-	"maps"
 	"math"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,8 +20,6 @@ import (
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
-	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
-	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/rpcerr"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
@@ -179,12 +174,11 @@ func TestService_Complete(t *testing.T) {
 		t.Fatalf("提交成功后 job 应为 succeeded、记录结果、清掉租约：%+v", s)
 	}
 	var outcome string
-	var cpu float64
-	if err := h.db.QueryRow(t.Context(), `SELECT outcome, cpu_seconds FROM attempts WHERE id=$1`, ref.AttemptId).Scan(&outcome, &cpu); err != nil {
+	if err := h.db.QueryRow(t.Context(), `SELECT outcome FROM attempts WHERE id=$1`, ref.AttemptId).Scan(&outcome); err != nil {
 		t.Fatal(err)
 	}
-	if outcome != string(store.OutcomeSucceeded) || cpu != 1.5 {
-		t.Fatalf("attempt 的结果 %s、CPU %v", outcome, cpu)
+	if outcome != string(store.OutcomeSucceeded) {
+		t.Fatalf("attempt 的结果 %s", outcome)
 	}
 	var runState string
 	if err := h.db.QueryRow(t.Context(), `SELECT r.state FROM runs r JOIN jobs j ON j.run_id=r.id WHERE j.id=$1`, id).Scan(&runState); err != nil {
@@ -486,147 +480,13 @@ func TestService_AppendLog_lostAttempt(t *testing.T) {
 	}
 }
 
-// FetchCredentials 下发 job 引用的 secret：environment 级覆盖仓库级，仓库级覆盖账号级；没有 GitHub App 时不签发源码 token。
-func TestService_FetchCredentials(t *testing.T) {
+func TestService_FetchCredentialsUnimplemented(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	r := h.enrollRunner()
-	repo := h.addRepo()
-	var envID int64
-	if err := h.db.QueryRow(t.Context(), `INSERT INTO environments (owner_id, repo_id, name) VALUES (9001, $1, 'prod') RETURNING id`, repo).Scan(&envID); err != nil {
-		t.Fatal(err)
-	}
-	h.setSecret(store.ScopeOwner, 9001, "A", "owner-a")
-	h.setSecret(store.ScopeOwner, 9001, "B", "owner-b")
-	h.setSecret(store.ScopeRepo, repo, "B", "repo-b")
-	h.setSecret(store.ScopeRepo, repo, "C", "repo-c")
-	h.setSecret(store.ScopeEnvironment, envID, "C", "env-c")
-	h.setSecret(store.ScopeRepo, repo, "UNUSED", "x")
-	id := h.addJob(h.addRun(repo), func(j *jobRow) {
-		j.spec.Environment, j.spec.Secrets = "prod", []string{"A", "B", "C"}
-	})
-	ref := r.mustAcquire(1, 1)[0].Ref
-	resp, err := h.client.FetchCredentials(t.Context(), withAuth(r.token, &runnerv1.FetchCredentialsRequest{Ref: ref}))
-	if err != nil {
-		t.Fatalf("FetchCredentials：%v", err)
-	}
-	want := map[string]string{"A": "owner-a", "B": "repo-b", "C": "env-c"}
-	if !maps.Equal(resp.Msg.Secrets, want) || resp.Msg.GitToken != "" {
-		t.Fatalf("secret = %v，期望 %v；没有 GitHub App 时不应有源码 token：%q", resp.Msg.Secrets, want, resp.Msg.GitToken)
-	}
-	h.exec(`UPDATE jobs SET state='cancelled' WHERE id=$1`, id)
-	if _, err := h.client.FetchCredentials(t.Context(), withAuth(r.token, &runnerv1.FetchCredentialsRequest{Ref: ref})); !rpcerr.IsStaleEpoch(err) {
-		t.Fatalf("job 结束后不应再下发 secret：%v", err)
-	}
-}
-
-// environment 的授权在发放凭据时重新检查：领取后收紧 ref 策略或删除环境，不能继续下发 secret 或签发源码 token。
-func TestService_FetchCredentials_rechecksEnvironment(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name    string
-		change  string
-		wantErr string
-	}{
-		{"允许的 ref", "", ""},
-		{"ref 策略已收紧", `UPDATE environments SET ref_policy='["refs/tags/v*"]' WHERE id=$1`, "ref 策略不允许"},
-		{"environment 已删除", `DELETE FROM environments WHERE id=$1`, "不存在"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			fake := fakegithub.New("tester")
-			t.Cleanup(fake.Close)
-			h := newHarness(t, func(o *harnessOpts) {
-				o.github = &gh.Client{AppID: fake.AppID, Key: testRSAKey(t), APIURL: fake.URL, UploadURL: fake.URL}
-			})
-			r := h.enrollRunner()
-			repo := h.addGitHubRepo(fake)
-			var envID int64
-			if err := h.db.QueryRow(t.Context(), `INSERT INTO environments (owner_id, repo_id, name, ref_policy)
-				VALUES (9001, $1, 'prod', '["refs/heads/main"]') RETURNING id`, repo).Scan(&envID); err != nil {
-				t.Fatal(err)
-			}
-			h.setSecret(store.ScopeRepo, repo, "TOKEN", "repo-token")
-			h.setSecret(store.ScopeEnvironment, envID, "TOKEN", "env-token")
-			h.addJob(h.addRun(repo), func(j *jobRow) {
-				j.spec.Environment, j.spec.Secrets = "prod", []string{"TOKEN"}
-			})
-			ref := r.mustAcquire(1, 1)[0].Ref
-			if tc.change != "" {
-				h.exec(tc.change, envID)
-			}
-			resp, err := h.client.FetchCredentials(t.Context(), withAuth(r.token, &runnerv1.FetchCredentialsRequest{Ref: ref}))
-			if tc.wantErr == "" {
-				if err != nil || resp.Msg.Secrets["TOKEN"] != "env-token" || resp.Msg.GitToken == "" {
-					t.Fatalf("授权仍有效时应下发环境 secret 和源码 token：%+v %v", resp, err)
-				}
-				return
-			}
-			if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), tc.wantErr) || resp != nil {
-				t.Fatalf("授权变化后应拒绝下发凭据：%+v %v", resp, err)
-			}
-			if requests := fake.Requests(); len(requests) != 0 {
-				t.Fatalf("授权无效时不应请求 GitHub 签发 token：%v", requests)
-			}
-		})
-	}
-}
-
-// 配置了 GitHub App 时签发源码 token：job 的 repositories 必须在同一个 installation 下，否则拒绝（不签发）。
-func TestService_FetchCredentials_gitToken(t *testing.T) {
-	t.Parallel()
-	fake := fakegithub.New("tester")
-	t.Cleanup(fake.Close)
-	h := newHarness(t, func(o *harnessOpts) {
-		o.github = &gh.Client{AppID: fake.AppID, Key: testRSAKey(t), APIURL: fake.URL, UploadURL: fake.URL}
-	})
-	r := h.enrollRunner()
-	app := h.addGitHubRepo(fake, func(o *repoOpts) { o.name = "app" })
-	h.addGitHubRepo(fake, func(o *repoOpts) { o.name = "lib" })
-	h.addGitHubRepo(fake, func(o *repoOpts) { o.name, o.installation = "foreign", 778 })
-	tests := []struct {
-		name    string
-		repos   []string
-		wantErr string // 空表示应签发 token
-	}{
-		{"只有本仓库", nil, ""},
-		{"同一个 installation 的仓库", []string{"tester/lib"}, ""},
-		{"其他 installation 的仓库", []string{"tester/foreign"}, "不在同一个 installation 下"},
-		{"App 访问不到的仓库", []string{"tester/missing"}, "不在同一个 installation 下"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			h.addJob(h.addRun(app), func(j *jobRow) { j.spec.Repositories = tc.repos })
-			ref := r.mustAcquire(1, 1)[0].Ref
-			resp, err := h.client.FetchCredentials(t.Context(), withAuth(r.token, &runnerv1.FetchCredentialsRequest{Ref: ref}))
-			if tc.wantErr == "" {
-				if err != nil || !strings.HasPrefix(resp.Msg.GitToken, "ghs_") || resp.Msg.GitTokenExpiresAt == 0 {
-					t.Fatalf("应签发源码 token：%+v %v", resp, err)
-				}
-				return
-			}
-			if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("错误 = %v，期望 FailedPrecondition 且包含 %q", err, tc.wantErr)
-			}
-		})
-	}
-}
-
-// 查找 job 的 repositories 时 GitHub 暂时不可用：返回可重试的 Unavailable，而不是 FailedPrecondition（Runner 不重试）。
-func TestService_FetchCredentials_lookupUnavailable(t *testing.T) {
-	t.Parallel()
-	down := httptest.NewServer(http.NotFoundHandler())
-	down.Close() // 连接被拒绝
-	h := newHarness(t, func(o *harnessOpts) {
-		o.github = &gh.Client{AppID: 1, Key: testRSAKey(t), APIURL: down.URL, UploadURL: down.URL}
-	})
-	r := h.enrollRunner()
-	h.addJob(h.addRun(h.addRepo()), func(j *jobRow) { j.spec.Repositories = []string{"tester/not-in-kiln"} })
-	ref := r.mustAcquire(1, 1)[0].Ref
-	_, err := h.client.FetchCredentials(t.Context(), withAuth(r.token, &runnerv1.FetchCredentialsRequest{Ref: ref}))
-	if connect.CodeOf(err) != connect.CodeUnavailable || !strings.Contains(err.Error(), "tester/not-in-kiln") {
-		t.Fatalf("错误 = %v，期望 Unavailable 且包含仓库名", err)
+	_, err := h.client.FetchCredentials(t.Context(), withAuth(r.token, &runnerv1.FetchCredentialsRequest{}))
+	if connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("FetchCredentials 错误 = %v，期望 CodeUnimplemented", err)
 	}
 }
 

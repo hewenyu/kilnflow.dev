@@ -106,19 +106,6 @@ func (l *Store) Delete(attempt int64) error {
 	return nil
 }
 
-// MoveTo 把日志移到 dst（同一个编号）；日志不存在时不报错，dst 中已有时不覆盖。两个 Store 必须在同一个文件系统上。
-func (l *Store) MoveTo(dst *Store, attempt int64) error {
-	defer l.lock(attempt)()
-	defer dst.lock(attempt)()
-	if _, err := os.Stat(dst.path(attempt)); err == nil {
-		return nil
-	}
-	if err := os.Rename(l.path(attempt), dst.path(attempt)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
 // Size 返回日志当前的长度（不存在时为 0）。
 func (l *Store) Size(attempt int64) (int64, error) {
 	st, err := os.Stat(l.path(attempt))
@@ -191,34 +178,6 @@ func (l *Store) Tail(attempt int64, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return stripANSI(strings.Join(lines, "\n"))
-}
-
-// TailBytes 返回最后 n 字节（去掉终端控制字符）：窗口中有换行时从一个完整的行开始，没有时返回这一段的全部内容
-// （最后一个换行之后的半行）。只用于摘要展示，读取失败时返回 nil。
-func (l *Store) TailBytes(attempt, n int64) []byte {
-	if n <= 0 {
-		return nil
-	}
-	f, err := os.Open(l.path(attempt))
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil
-	}
-	start := max(st.Size()-n, 0)
-	b, err := io.ReadAll(io.NewSectionReader(f, start, st.Size()-start))
-	if err != nil {
-		return nil
-	}
-	b = []byte(stripANSI(string(b)))
-	// 截断的位置可能在半个行或半个转义序列上：从第一个换行之后开始
-	if i := bytes.IndexByte(b, '\n'); i >= 0 && start > 0 {
-		b = b[i+1:]
-	}
-	return bytes.TrimRight(b, "\n")
 }
 
 func stripANSI(s string) string {

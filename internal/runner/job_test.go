@@ -4,7 +4,6 @@ import (
 	"math"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
@@ -59,15 +58,5 @@ func TestOutcomeLabel(t *testing.T) {
 		if got := outcomeLabel(o); got != want {
 			t.Errorf("outcomeLabel(%s) = %q，期望 %q", o, got, want)
 		}
-	}
-}
-
-func TestDurIf(t *testing.T) {
-	t.Parallel()
-	if s := durIf(500 * time.Millisecond); s != "" {
-		t.Errorf("不足 1 秒时 durIf = %q", s)
-	}
-	if s := durIf(2400 * time.Millisecond); s != "，下载用时 2s" {
-		t.Errorf("durIf = %q", s)
 	}
 }

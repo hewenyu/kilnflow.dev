@@ -173,4 +173,11 @@ func TestOAuth21PKCEAndCompatibilityAndStaticToken(t *testing.T) {
 			t.Fatalf("MCP tools/list failed for token: %d %s", rec.Code, rec.Body.String())
 		}
 	}
+
+	badScope := authPath + "&scope=admin"
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, badScope, nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unsupported scope must be rejected: %d %s", rec.Code, rec.Body.String())
+	}
 }

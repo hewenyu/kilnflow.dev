@@ -46,7 +46,7 @@ func Enroll(ctx context.Context, h *Home, server, token, name string, state *run
 	}
 	// 旧版 Server 不返回类型，按 ci 处理
 	if kind := cmp.Or(resp.Msg.Kind, "ci"); kind != h.Prog.Kind {
-		return nil, errors.New(h.Prog.WrongKind(kind))
+		return nil, fmt.Errorf("注册令牌的类型是 %s，%s 需要 %s 类型的令牌", kind, h.Prog.Name, h.Prog.Kind)
 	}
 	st := &State{Server: server, RunnerID: resp.Msg.RunnerId, Name: name, Pool: resp.Msg.Pool}
 	if err := h.SaveState(st); err != nil {
@@ -55,7 +55,7 @@ func Enroll(ctx context.Context, h *Home, server, token, name string, state *run
 	return st, nil
 }
 
-// DoctorIdentity 检查注册信息、私钥和与 Server 的连接（两种 Runner 的 doctor 的开头）。common 是配置中的 Server 地址等。
+// DoctorIdentity 检查注册信息、私钥和与 Server 的连接（doctor 的开头）。common 是配置中的 Server 地址等。
 // 返回注册信息（没有注册时为 nil）。
 func DoctorIdentity(ctx context.Context, h *Home, common *Common, check func(ok bool, item, detail string)) *State {
 	st, err := h.LoadState()

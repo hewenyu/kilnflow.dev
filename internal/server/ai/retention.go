@@ -12,6 +12,8 @@ func (s *Service) Purge(ctx context.Context, cutoff time.Time) (map[string]int64
 		runs     int64
 		attempts int64
 		grants   int64
+		subs     int64
+		clients  int64
 	)
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE ai_review_attempts a
@@ -38,14 +40,31 @@ func (s *Service) Purge(ctx context.Context, cutoff time.Time) (map[string]int64
 			return err
 		}
 		grants = tag.RowsAffected()
+
+		tag, err = tx.Exec(ctx, `DELETE FROM ai_cloud_subscriptions
+			WHERE state <> 'active' AND updated_at < $1`, cutoff)
+		if err != nil {
+			return err
+		}
+		subs = tag.RowsAffected()
+
+		tag, err = tx.Exec(ctx, `DELETE FROM ai_cloud_oauth_clients c
+			WHERE c.created_at < $1
+			  AND NOT EXISTS (SELECT 1 FROM ai_cloud_oauth_grants g WHERE g.client_id = c.client_id)`, cutoff)
+		if err != nil {
+			return err
+		}
+		clients = tag.RowsAffected()
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return map[string]int64{
-		"ai_review_runs":        runs,
-		"ai_review_attempts":    attempts,
-		"ai_cloud_oauth_grants": grants,
+		"ai_review_runs":         runs,
+		"ai_review_attempts":     attempts,
+		"ai_cloud_oauth_grants":  grants,
+		"ai_cloud_subscriptions": subs,
+		"ai_cloud_oauth_clients": clients,
 	}, nil
 }
