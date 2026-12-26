@@ -45,8 +45,9 @@ type imagePublish struct {
 // 上游有矩阵时把各变体合并成一个多平台 index。
 func (w *Worker) prepareImages(ctx context.Context, pj *publishJob) ([]*imagePublish, error) {
 	var out []*imagePublish
+	seen := map[string]bool{}
 	for _, t := range pj.job.Spec.Release.Images {
-		ip, err := w.prepareImage(ctx, pj, t)
+		ip, err := w.prepareImage(ctx, pj, t, seen)
 		if err != nil {
 			return nil, fmt.Errorf("镜像 %s：%w", t.Name, err)
 		}
@@ -55,7 +56,7 @@ func (w *Worker) prepareImages(ctx context.Context, pj *publishJob) ([]*imagePub
 	return out, nil
 }
 
-func (w *Worker) prepareImage(ctx context.Context, pj *publishJob, t workflow.ImageTarget) (*imagePublish, error) {
+func (w *Worker) prepareImage(ctx context.Context, pj *publishJob, t workflow.ImageTarget, seen map[string]bool) (*imagePublish, error) {
 	name, err := oci.ParseName(t.Name)
 	if err != nil {
 		return nil, err
@@ -63,15 +64,20 @@ func (w *Worker) prepareImage(ctx context.Context, pj *publishJob, t workflow.Im
 	if t.Sign != "" && t.Sign != workflow.SignNone {
 		return nil, fmt.Errorf("sign: %s 尚未实现", t.Sign)
 	}
-	for _, tag := range append(slices.Clone(t.Tags), t.FloatingTags...) {
-		if err := oci.CheckTag(tag); err != nil {
-			return nil, err
-		}
-	}
 	for _, tag := range t.FloatingTags {
 		if slices.Contains(t.Tags, tag) {
 			return nil, fmt.Errorf("tag %s 不能同时是不可变 tag 和浮动 tag", tag)
 		}
+	}
+	for _, tag := range slices.Concat(t.Tags, t.FloatingTags) {
+		if err := oci.CheckTag(tag); err != nil {
+			return nil, err
+		}
+		ref := name.String() + ":" + tag
+		if seen[ref] {
+			return nil, fmt.Errorf("发布目标 %s 重复", ref)
+		}
+		seen[ref] = true
 	}
 	ups, output, err := w.upstreamJobs(ctx, pj.job, t.From)
 	if err != nil {

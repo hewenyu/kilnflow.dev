@@ -312,7 +312,7 @@ func TestMergeQueueAutoTags(t *testing.T) {
 		t.Errorf("提示 = %q", flash)
 	}
 	flash = flashZH(t, wantRedirect(t, "重试失败的记录", e.post(e.alice, mergeQueuePath+"/autotag/retry", form(failedSHA)), "/merge-queue?repo=tester%2Fdemo"))
-	if !strings.Contains(flash, "已重新处理 aaaaaaa") {
+	if !strings.Contains(flash, "已安排重试 aaaaaaa") || !strings.Contains(flash, "只重试发布规划") {
 		t.Errorf("提示 = %q", flash)
 	}
 	if n := e.count(`SELECT count(*) FROM auto_tags WHERE sha=$1 AND state='pending' AND reason=''`, failedSHA); n != 1 {

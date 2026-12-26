@@ -125,6 +125,20 @@ func TestAdvanceRun_UpstreamNotSucceeded(t *testing.T) {
 	}
 }
 
+func TestAdvanceRun_EmptyUpstreamDisplayName(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	run := e.newRun(runOpts{})
+	up := e.addJob(run, jobOpts{name: "test", state: store.JobSkipped})
+	e.exec(`UPDATE jobs SET display_name='' WHERE id=$1`, up)
+	down := e.addJob(run, jobOpts{name: "pack", needs: []int64{up}})
+	e.advance(run)
+	j := e.wantJobState(down, store.JobSkipped)
+	if got := deref(j.Reason); got != "上游 test 没有成功" {
+		t.Errorf("跳过原因 = %q，期望包含上游 job key", got)
+	}
+}
+
 // TestAdvanceRun_SkipBeforeAllUpstreamsFinish：多个上游中只要有一个没有成功，下游立即 skipped，不等其他上游结束；
 // run 要等全部 job 结束才结束。
 func TestAdvanceRun_SkipBeforeAllUpstreamsFinish(t *testing.T) {
@@ -714,8 +728,6 @@ func TestFinishAttempt_ResultRecordedOnce(t *testing.T) {
 	}
 }
 
-// TestWriteActionCache：PLAN #6.1 的写缓存规则。key 不存在时插入；已存在且可疑、或本次强制执行时覆盖并清除可疑标记；
-// 其他情况（并发重复执行）保留旧条目。失败、不可缓存、有副作用的 job 不写入。
 func TestWriteActionCache(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -748,7 +760,7 @@ func TestWriteActionCache(t *testing.T) {
 			e.claim(id)
 			key := deref(e.job(id).ActionKey)
 			if tt.existing != "" {
-				e.exec(`INSERT INTO action_cache (action_key, manifest_digest, producer_job_id) VALUES ($1,$2,$3)`,
+				e.exec(`INSERT INTO action_cache (action_key, manifest_digest, producer_job_id, last_hit_at) VALUES ($1,$2,$3,now()-interval '1 day')`,
 					key, old, oldProducer)
 			}
 			e.finish(id, AttemptResult{Outcome: tt.outcome, Manifest: fresh})
@@ -759,11 +771,11 @@ func TestWriteActionCache(t *testing.T) {
 					t.Fatalf("不应写入缓存：%+v", ent)
 				}
 			case tt.wantFresh:
-				if ent == nil || ent.Manifest != fresh || ent.Producer != id {
+				if ent == nil || ent.Manifest != fresh || ent.Producer != id || ent.Hit {
 					t.Fatalf("缓存条目 = %+v，期望本次结果（producer %d）", ent, id)
 				}
 			default:
-				if ent == nil || ent.Manifest != old || ent.Producer != oldProducer {
+				if ent == nil || ent.Manifest != old || ent.Producer != oldProducer || !ent.Hit {
 					t.Fatalf("缓存条目 = %+v，期望保留旧条目", ent)
 				}
 			}

@@ -162,7 +162,7 @@ func (e *Engine) advanceWaitingJob(ctx context.Context, tx pgx.Tx, run *cistore.
 			j.Follows = nil
 		}
 	}
-	ready, bad := true, ""
+	ready := true
 	for _, n := range j.Needs {
 		up := byID[n]
 		if up == nil {
@@ -171,11 +171,9 @@ func (e *Engine) advanceWaitingJob(ctx context.Context, tx pgx.Tx, run *cistore.
 		if !up.State.Terminal() {
 			ready = false
 		} else if up.State != store.JobSucceeded {
-			bad = up.DisplayName
+			name := cmp.Or(up.DisplayName, up.JobKey)
+			return true, e.SetTerminal(ctx, tx, j, store.JobSkipped, "上游 "+name+" 没有成功")
 		}
-	}
-	if bad != "" {
-		return true, e.SetTerminal(ctx, tx, j, store.JobSkipped, "上游 "+bad+" 没有成功")
 	}
 	if !ready {
 		return false, nil
@@ -652,7 +650,7 @@ func writeActionCache(ctx context.Context, tx pgx.Tx, j *cistore.Job) error {
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO action_cache (action_key, manifest_digest, producer_job_id) VALUES ($1,$2,$3)
 		ON CONFLICT (action_key) DO UPDATE SET manifest_digest=EXCLUDED.manifest_digest, producer_job_id=EXCLUDED.producer_job_id,
-		created_at=now() WHERE $4`, *j.ActionKey, *j.ResultManifest, j.ID, j.ForceExecute)
+		created_at=EXCLUDED.created_at, last_hit_at=NULL WHERE $4`, *j.ActionKey, *j.ResultManifest, j.ID, j.ForceExecute)
 	return err
 }
 

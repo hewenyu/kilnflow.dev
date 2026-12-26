@@ -34,6 +34,44 @@ func (h *harness) runStates(sha string) map[string]string {
 	return m
 }
 
+func TestPullRequestDraftRetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		old, latest string
+		wantCI      bool
+	}{
+		{actionConvertedToDraft, actionReadyForReview, false},
+		{actionReadyForReview, actionConvertedToDraft, false},
+		{actionOpened, actionConvertedToDraft, true},
+		{actionSynchronize, actionReadyForReview, true},
+	} {
+		t.Run(tc.old+"-"+tc.latest, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			base := h.git.commit(map[string]string{"base.txt": "base"}, "base")
+			h.git.git("checkout", "-q", "-b", "feature")
+			head := h.git.commit(map[string]string{"a.txt": "a"}, "feature")
+			payload := func(action string, draft bool) map[string]any {
+				p := h.fake.PullRequestPayload(h.demo, action, 7, "feature", head, "main", base)
+				pr, ok := p["pull_request"].(map[string]any)
+				if !ok {
+					t.Fatalf("测试事件缺少 pull_request 对象：%T", p["pull_request"])
+				}
+				pr["draft"] = draft
+				return p
+			}
+			old := h.sendDeferred("pull_request", payload(tc.old, tc.latest == actionReadyForReview))
+			h.deliverOK("pull_request", payload(tc.latest, tc.latest == actionConvertedToDraft))
+			if e := h.retryNow(old); !e.Processed || e.Error != "" {
+				t.Fatalf("旧事件处理失败：%+v", e)
+			}
+			if got := h.runStates(head); (len(got) != 0) != tc.wantCI {
+				t.Errorf("CI 应按原始事件规划，实际 %v", got)
+			}
+		})
+	}
+}
+
 // TestPullRequestSupersededRetry：H1 的事件第一次处理失败，H2 的事件先规划；H1 重试时已经过时，
 // 不新建 run、不按 cancel-in-progress 取消 H2，ref_heads 仍是 H2。
 func TestPullRequestSupersededRetry(t *testing.T) {

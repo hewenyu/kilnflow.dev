@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5"
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
@@ -18,59 +19,87 @@ import (
 // recentMergeQueue 是列出合并队列时附带的最近结束的项数。
 const recentMergeQueue = 20
 
-// MergeQueue 是仓库的合并队列：排队中的项（第一个是队首）和最近结束的项。
+// MergeQueue 是一个仓库的队列概览。CLI 只展示队列，Dashboard 还展示自动打 tag 的记录。
 type MergeQueue struct {
-	Repo   *store.Repo
-	Queued []*mergequeue.Entry
-	Recent []*mergequeue.Entry
+	RepoID   int64
+	Repo     string
+	Queued   []*mergequeue.Entry
+	Recent   []*mergequeue.Entry
+	AutoTags []*autotag.Record
 }
 
-// ListMergeQueue 列出仓库 repo（owner/name）的合并队列。
-func (s *Service) ListMergeQueue(ctx context.Context, repo string) (*MergeQueue, error) {
+// ListMergeQueue 返回指定仓库的队列，即使尚无排队记录。tagLimit 为零时不读取自动打 tag 的记录。
+func (s *Service) ListMergeQueue(ctx context.Context, repo string, tagLimit int) (*MergeQueue, error) {
 	r, err := store.FindRepo(ctx, s.db, repo)
 	if err != nil {
 		return nil, err
 	}
-	return s.mergeQueueOf(ctx, r)
+	q := &MergeQueue{RepoID: r.ID, Repo: r.FullName()}
+	if err := s.fillMergeQueues(ctx, []*MergeQueue{q}, tagLimit); err != nil {
+		return nil, err
+	}
+	return q, nil
 }
 
-// ListMergeQueues 列出有合并队列记录（排队中或最近结束）或自动打 tag 记录的全部仓库的队列，按仓库全名排序。只有因目标
-// 分支不是发版分支而跳过的自动打 tag 记录的仓库不算：这些是高频的开发分支合并，不应让仓库出现在合并队列页（PLAN #29.4）。
-func (s *Service) ListMergeQueues(ctx context.Context) ([]*MergeQueue, error) {
-	// 有合并队列记录或自动打 tag 记录（在队列之外合入的 PR 也会自动打 tag）的仓库
-	ids, err := store.QueryIDs(ctx, s.db, `SELECT r.id FROM repos r WHERE r.active
+// ListMergeQueues 按仓库全名列出有合并队列记录或可见自动打 tag 记录的仓库。
+// 只有非发版分支跳过记录的仓库不显示（PLAN #29.4）。
+func (s *Service) ListMergeQueues(ctx context.Context, tagLimit int) ([]*MergeQueue, error) {
+	rows, err := s.db.Query(ctx, `SELECT r.id, r.owner || '/' || r.name FROM repos r WHERE r.active
 		AND (EXISTS (SELECT 1 FROM merge_queue q WHERE q.repo_id=r.id)
 			OR EXISTS (SELECT 1 FROM auto_tags t WHERE t.repo_id=r.id AND NOT (t.state='skipped' AND t.skip_code=$1)))
 		ORDER BY lower(r.owner), lower(r.name)`, autotag.SkipCodeBranchNotRelease)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*MergeQueue, 0, len(ids))
-	for _, id := range ids {
-		r, err := store.GetRepo(ctx, s.db, id)
-		if err != nil {
-			return nil, err
-		}
-		q, err := s.mergeQueueOf(ctx, r)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, q)
+	queues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*MergeQueue, error) {
+		var q MergeQueue
+		err := row.Scan(&q.RepoID, &q.Repo)
+		return &q, err
+	})
+	if err != nil || len(queues) == 0 {
+		return queues, err
 	}
-	return out, nil
+	if err := s.fillMergeQueues(ctx, queues, tagLimit); err != nil {
+		return nil, err
+	}
+	return queues, nil
 }
 
-// mergeQueueOf 读取仓库 r 的合并队列：排队中的项和最近结束的 recentMergeQueue 项。
-func (s *Service) mergeQueueOf(ctx context.Context, r *store.Repo) (*MergeQueue, error) {
-	q := &MergeQueue{Repo: r}
-	var err error
-	if q.Queued, err = mergequeue.Queued(ctx, s.db, r.ID); err != nil {
-		return nil, err
+// fillMergeQueues 分别批量读取排队项、最近结束项和可见标签，刷新时查询次数与仓库数无关。
+func (s *Service) fillMergeQueues(ctx context.Context, queues []*MergeQueue, tagLimit int) error {
+	ids := make([]int64, len(queues))
+	byID := make(map[int64]*MergeQueue, len(queues))
+	for i, q := range queues {
+		ids[i], byID[q.RepoID] = q.RepoID, q
 	}
-	if q.Recent, err = mergequeue.Recent(ctx, s.db, r.ID, recentMergeQueue); err != nil {
-		return nil, err
+	queued, err := mergequeue.Queued(ctx, s.db, ids...)
+	if err != nil {
+		return err
 	}
-	return q, nil
+	for _, e := range queued {
+		q := byID[e.RepoID]
+		q.Queued = append(q.Queued, e)
+	}
+	recent, err := mergequeue.Recent(ctx, s.db, ids, recentMergeQueue)
+	if err != nil {
+		return err
+	}
+	for _, e := range recent {
+		q := byID[e.RepoID]
+		q.Recent = append(q.Recent, e)
+	}
+	if tagLimit <= 0 {
+		return nil
+	}
+	tags, err := autotag.ListVisible(ctx, s.db, ids, tagLimit)
+	if err != nil {
+		return err
+	}
+	for _, tag := range tags {
+		q := byID[tag.RepoID]
+		q.AutoTags = append(q.AutoTags, tag)
+	}
+	return nil
 }
 
 // PullMergeQueue 返回 PR 在合并队列中最近的一项（正在排队的优先），以及它在队列中的位置（从 1 开始，不在排队时为 0）。
@@ -149,7 +178,7 @@ func mergeQueueErr(err error) error {
 }
 
 func (a *rpcAPI) ListMergeQueue(ctx context.Context, req *connect.Request[apiv1.ListMergeQueueRequest]) (*connect.Response[apiv1.ListMergeQueueResponse], error) {
-	q, err := a.s.ListMergeQueue(ctx, req.Msg.Repo)
+	q, err := a.s.ListMergeQueue(ctx, req.Msg.Repo, 0)
 	if err != nil {
 		return nil, mergeQueueErr(err)
 	}

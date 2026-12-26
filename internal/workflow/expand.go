@@ -83,7 +83,7 @@ func dispatchInputs(w *Workflow, pc PlanContext) expr.Lenient {
 	}
 	isDispatch := pc.GitHub["event_name"] == EventWorkflowDispatch
 	for _, in := range w.On.WorkflowDispatch.Inputs {
-		if _, ok := inputs[in.Name]; !ok {
+		if pc.Inputs[in.Name] == "" {
 			if isDispatch {
 				inputs[in.Name] = in.Default
 			} else {

@@ -461,7 +461,7 @@ tag:  # 可选：合并后自动打 tag（#8.2）
 
 ### 8.2 合并后自动打 tag
 
-`.kiln/merge.yml` 有 `tag:` 时，非 fork PR 合入发版分支（`tag.branch`，不写时是合并那一刻的默认分支）后，无论合并者是人还是机器人，只要没有 `release:skip`，Kiln 就打下一个版本 tag 并规划发布（PLAN #29）。合入其他分支（`branches` 中的 dev 等）的合并跳过、不打 tag，同一个 commit 随后合入发版分支时会重新判断；默认升 patch，PR label `release:minor` / `release:major` 升 minor / major，`release:skip` 不打。直接推送的 commit 不打；最大版本 tag 不在该 commit 历史中时跳过。记录在合并队列页（可重试），或 `kiln autotag list owner/repo [-n 50]`、`kiln autotag retry owner/repo <sha>`。
+`.kiln/merge.yml` 有 `tag:` 时，非 fork PR 合入发版分支（`tag.branch`，不写时是合并那一刻的默认分支）后，无论合并者是人还是机器人，只要没有 `release:skip`，Kiln 就打下一个版本 tag 并规划发布（PLAN #29）。合入其他分支（`branches` 中的 dev 等）的合并跳过、不打 tag，同一个 commit 随后合入发版分支时会重新判断；默认升 patch，PR label `release:minor` / `release:major` 升 minor / major，`release:skip` 不打。直接推送的 commit 不打；最大版本 tag 不在该 commit 历史中时跳过。记录在合并队列页（可重试），或 `kiln autotag list owner/repo [-n 50]`、`kiln autotag retry owner/repo <sha>`。创建 tag 和发布规划分别计数。规划连续失败 6 次后停止自动重试，手动重试沿用已创建的 tag，即使之后改了版本前缀。
 
 ## 9. 排查
 

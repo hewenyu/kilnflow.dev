@@ -45,7 +45,11 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-GOOS="${primary%/*}" GOARCH="${primary#*/}" go list -f '{{.ImportPath}} {{.GoFiles}} {{.CgoFiles}} {{.TestGoFiles}} {{.XTestGoFiles}}' ./... | LC_ALL=C sort >"$tmp/base.files"
+platform_files() {
+  GOOS="${1%/*}" GOARCH="${1#*/}" go list -f '{{.ImportPath}} {{.GoFiles}} {{.CgoFiles}} {{.TestGoFiles}} {{.XTestGoFiles}}' ./... | LC_ALL=C sort
+}
+
+platform_files "$primary" >"$tmp/base.files"
 
 lint_target() {
   local p="$1"
@@ -65,17 +69,17 @@ lint_target() {
 
   local rc=0
   GOOS="$os" GOARCH="$arch" "$bin" "${run_args[@]}" --enable-only "$CROSS_LINTERS" ./... || rc=1
-  GOOS="$os" GOARCH="$arch" go list -f '{{.ImportPath}} {{.GoFiles}} {{.CgoFiles}} {{.TestGoFiles}} {{.XTestGoFiles}}' ./... | LC_ALL=C sort >"$tmp/plat.$idx"
+  # 调用方用 || 汇总失败，函数内的命令不会因 set -e 自动退出。
+  platform_files "$p" >"$tmp/plat.$idx" || return 1
+  LC_ALL=C comm -13 "$tmp/base.files" "$tmp/plat.$idx" | awk -v mod="$MOD" '{
+    pkg = $1
+    if (pkg == mod) print "."
+    else if (index(pkg, mod "/") == 1) print "." substr(pkg, length(mod) + 1)
+  }' | LC_ALL=C sort -u >"$tmp/extra.$idx" || return 1
   local extra_pkgs=()
   while IFS= read -r pkg; do
     [ -n "$pkg" ] && extra_pkgs+=("$pkg")
-  done < <(
-    LC_ALL=C comm -13 "$tmp/base.files" "$tmp/plat.$idx" | awk -v mod="$MOD" '{
-      pkg = $1
-      if (pkg == mod) print "."
-      else if (index(pkg, mod "/") == 1) print "." substr(pkg, length(mod) + 1)
-    }' | LC_ALL=C sort -u
-  )
+  done <"$tmp/extra.$idx"
   if [ "${#extra_pkgs[@]}" -gt 0 ]; then
     GOOS="$os" GOARCH="$arch" "$bin" "${run_args[@]}" "${extra_pkgs[@]}" || rc=1
   fi

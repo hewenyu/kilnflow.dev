@@ -20,6 +20,7 @@ func TestDispatchInputProblems(t *testing.T) {
 	}{
 		{"valid", decl, map[string]string{"version": "1", "mode": "full", "dry_run": "TRUE"}, nil},
 		{"defaults satisfy required", decl, map[string]string{"version": "1", "note": ""}, nil},
+		{"invalid default", []DispatchInput{{Name: "dry_run", Type: InputBoolean, Default: "treu"}}, nil, []string{"dry_run 只能是 true 或 false"}},
 		{
 			"all problems", decl,
 			map[string]string{"mode": "slow", "dry_run": "yes", "extra": "1", "another": "2"},

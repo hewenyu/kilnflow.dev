@@ -31,7 +31,7 @@ type DispatchRequest struct {
 	Source    string // SourceDashboard 或 SourceCLI
 }
 
-// DispatchError 表示手动触发的请求本身有问题：Field 为 "ref" 时是 ref 找不到，为 "workflow" 时是 workflow 不存在或没有声明 on.workflow_dispatch。
+// DispatchError 表示手动触发的请求本身有问题，Field 对应 ref、workflow 或 inputs。
 // Dashboard 据此把错误显示在对应的字段旁，按 Code 和 Subject 按语言显示说明（Err 是给 CLI 和日志的中文说明）。
 type DispatchError struct {
 	Field string
@@ -39,8 +39,9 @@ type DispatchError struct {
 	Code    DispatchErrorCode
 	Subject string
 	// SHA 是读取 workflow 的 commit（DispatchWorkflowMissing 时有）。
-	SHA string
-	Err error
+	SHA     string
+	Problem workflow.InputProblem
+	Err     error
 }
 
 // DispatchErrorCode 是手动触发失败的原因码。
@@ -53,6 +54,7 @@ const (
 	DispatchWorkflowMissing DispatchErrorCode = "workflow_missing"
 	// DispatchNotDispatchable：workflow 没有声明 on.workflow_dispatch（Subject 是文件名）。
 	DispatchNotDispatchable DispatchErrorCode = "not_dispatchable"
+	DispatchInvalidInput    DispatchErrorCode = "invalid_input"
 )
 
 func (e *DispatchError) Error() string { return e.Err.Error() }

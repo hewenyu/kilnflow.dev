@@ -140,7 +140,7 @@ func (d *Dashboard) pageMergeQueue(w http.ResponseWriter, r *http.Request, se *s
 	p := &mergeQueuePage{Repo: strings.TrimSpace(r.URL.Query().Get("repo")), Label: mergequeue.Label, GitHub: d.githubWeb()}
 	var queues []*admin.MergeQueue
 	if p.Repo != "" {
-		q, err := d.admin.ListMergeQueue(ctx, p.Repo)
+		q, err := d.admin.ListMergeQueue(ctx, p.Repo, mergeQueueAutoTags)
 		// 写的不是 owner/name 时 store.FindRepo 返回的不是 ErrRepoNotFound，同样不可能是任何仓库
 		if errors.Is(err, store.ErrRepoNotFound) || (err != nil && !admin.ValidRepoFullName(p.Repo)) {
 			d.notFoundText(w, r, message(msgMQRepoNotFound, strArg(argRepo, p.Repo)))
@@ -150,24 +150,19 @@ func (d *Dashboard) pageMergeQueue(w http.ResponseWriter, r *http.Request, se *s
 			d.serverError(w, r, err)
 			return
 		}
-		p.Repo = q.Repo.FullName()
+		p.Repo = q.Repo
 		queues = []*admin.MergeQueue{q}
 	} else {
 		var err error
-		if queues, err = d.admin.ListMergeQueues(ctx); err != nil {
+		if queues, err = d.admin.ListMergeQueues(ctx, mergeQueueAutoTags); err != nil {
 			d.serverError(w, r, err)
 			return
 		}
 	}
 	for _, q := range queues {
-		name := q.Repo.FullName()
+		name := q.Repo
 		v := mergeQueueView{Repo: name, URL: mergeQueueURL(name), Queued: mergeQueueEntries(q.Queued), Recent: mergeQueueEntries(q.Recent)}
-		tags, err := d.admin.AutoTagsOf(ctx, q.Repo.ID, mergeQueueAutoTags)
-		if err != nil {
-			d.serverError(w, r, err)
-			return
-		}
-		for _, t := range tags {
+		for _, t := range q.AutoTags {
 			v.AutoTags = append(v.AutoTags, newAutoTagView(t))
 		}
 		p.Queues = append(p.Queues, v)
@@ -277,7 +272,7 @@ func (d *Dashboard) postMergeQueueIssuesResolve(w http.ResponseWriter, r *http.R
 	d.flashMsg(w, r, back, message(msgMQIssuesRetried, strArg(argRepo, repo), intArg(argPR, int64(pr))))
 }
 
-// postAutoTagRetry 重新处理失败或跳过的自动打 tag 记录（从头计算版本号，已经建好的 tag 会被认出来），回到这个仓库的合并队列页。
+// postAutoTagRetry 重试自动打 tag 或发布规划，回到这个仓库的合并队列页。
 func (d *Dashboard) postAutoTagRetry(w http.ResponseWriter, r *http.Request, se *session) {
 	repo, sha := strings.TrimSpace(r.PostFormValue("repo")), strings.TrimSpace(r.PostFormValue("sha"))
 	back := mergeQueueURL(repo)

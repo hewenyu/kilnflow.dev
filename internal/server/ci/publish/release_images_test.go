@@ -63,16 +63,20 @@ func (e *pubEnv) setSecret(kind store.ScopeKind, scopeID int64, name, value stri
 func (e *imageEnv) imageBuild(r *testRun, layouts map[string]*ocitest.Layout) {
 	e.t.Helper()
 	for arch, l := range layouts {
-		files := map[string]upstreamFile{}
-		for p, b := range l.Files {
-			files[p] = upstreamFile{content: string(b)}
-		}
 		var matrix map[string]any
 		if len(layouts) > 1 {
 			matrix = map[string]any{"arch": arch}
 		}
-		e.upstream(r, "image", "image", matrix, files)
+		e.upstream(r, "image", "image", matrix, imageFiles(l))
 	}
+}
+
+func imageFiles(layout *ocitest.Layout) map[string]upstreamFile {
+	files := make(map[string]upstreamFile, len(layout.Files))
+	for path, b := range layout.Files {
+		files[path] = upstreamFile{content: string(b)}
+	}
+	return files
 }
 
 // imageJob 插入发布 image.image 到 <registry>/team/kiln 的发布 job：不可变 tag 是 run 的 tag，浮动 tag 是 latest，
@@ -360,6 +364,49 @@ func TestWorker_publishImages_layout(t *testing.T) {
 					t.Fatalf("index 应包含各平台的 manifest %s：%s", l.Root, body)
 				}
 			}
+		})
+	}
+}
+
+func TestWorkerImageTagCollisions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		tag      string
+		floating string
+		conflict bool
+	}{
+		{"不可变 tag 重复", "v1", "edge", true},
+		{"浮动 tag 覆盖不可变 tag", "slim", "v1", true},
+		{"浮动 tag 重复", "slim", "latest", true},
+		{"同一仓库的不同 tag", "slim", "edge", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newImageEnv(t)
+			r := e.tagRun("v1.0.0")
+			base := ocitest.NewLayout("linux", "amd64", "base")
+			slim := ocitest.NewLayout("linux", "amd64", "slim")
+			e.upstream(r, "image", "image", nil, imageFiles(base))
+			e.upstream(r, "slim", "image", nil, imageFiles(slim))
+			first := workflow.ImageTarget{
+				Name: e.reg.Host + "/" + imageRepo, From: "image.image", Tags: []string{"v1"}, FloatingTags: []string{"latest"},
+				Username: registryUser, Password: "${{ secrets.DOCKERHUB_TOKEN }}",
+			}
+			second := first
+			second.From, second.Tags, second.FloatingTags = "slim.image", []string{tc.tag}, []string{tc.floating}
+			id := e.publishJob(r, workflow.Release{Images: []workflow.ImageTarget{first, second}}, func(s *workflow.Spec) {
+				s.Environment, s.Secrets = dockerEnv, []string{"DOCKERHUB_TOKEN"}
+			})
+			e.publish()
+			if tc.conflict {
+				e.wantJob(id, store.JobFailed, "重复")
+				if n := len(e.reg.Requests()); n != 0 {
+					t.Errorf("检测到冲突前已访问 registry %d 次", n)
+				}
+				return
+			}
+			e.wantJob(id, store.JobSucceeded, "")
+			e.wantTags(map[string]string{"v1": base.Root, "latest": base.Root, "slim": slim.Root, "edge": slim.Root})
 		})
 	}
 }

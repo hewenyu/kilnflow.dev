@@ -278,7 +278,6 @@ func (p *pass) recordIssuesFailure(ctx context.Context, e *mergedEntry, cause er
 var ErrIssuesNotResolvable = errors.New("该队列项没有待处理的关联 issue 异常")
 
 func (s *Service) ResolveIssues(ctx context.Context, repo *store.Repo, pr int, dismiss bool, actor string) error {
-	var woke bool
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		var (
 			id     int64
@@ -325,13 +324,12 @@ func (s *Service) ResolveIssues(ctx context.Context, repo *store.Repo, pr int, d
 		if err := store.Audit(ctx, tx, actor, "mergequeue.issues_retried", map[string]any{"repo_id": repo.ID, "pr": pr, "queue_id": id}); err != nil {
 			return err
 		}
-		woke = true
-		return mqevents.KickMergeQueue(ctx, s.outbox, tx, repo.ID, pr)
+		return mqevents.EnqueueMergeQueue(ctx, s.outbox, tx, repo.ID)
 	})
 	if err != nil {
 		return err
 	}
-	if woke {
+	if !dismiss {
 		s.wake()
 	}
 	return nil

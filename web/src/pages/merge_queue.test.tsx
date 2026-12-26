@@ -1,8 +1,9 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixture from '../../dev/fixtures/merge_queue.json'
 import emptyFixture from '../../dev/fixtures/merge_queue.empty.json'
+import { liveSeconds } from '../app/live'
 import { chineseLeft, envelope, rawStrings, renderPage, switchLocale, withData } from '../test/render'
 import { enqueuedBy } from './merge_queue'
 
@@ -191,6 +192,14 @@ describe('合并队列', () => {
     expect(screen.getByText('合并队列是空的')).toBeInTheDocument()
     expect(screen.getByText(/也可以在上面填写仓库和 PR 号加入/)).toHaveTextContent('给 PR 加上 label kiln:merge 即加入合并队列')
     expect(screen.getByRole('form', { name: '加入合并队列' })).toBeInTheDocument()
+  })
+
+  it('空队列自动显示新入队的 PR', async () => {
+    vi.useFakeTimers()
+    renderPage(envelope(emptyFixture), '/merge-queue')
+    await act(() => vi.advanceTimersByTimeAsync(liveSeconds * 1000))
+    expect(screen.queryByText('合并队列是空的')).not.toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'acme/kiln 排队中的 PR' })).toBeInTheDocument()
   })
 
   it('只看一个仓库时标题是仓库名，可以回到全部仓库', () => {

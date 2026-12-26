@@ -18,25 +18,31 @@ import (
 // 新旧按 Kiln 收到事件的先后（events.received_at）判断，不按 commit 时间（force push 后不可靠），也不向 GitHub 查询
 // （synchronize 刚到时 API 可能还是旧的 head，会把新事件误判为过时）。GitHub 投递顺序本身颠倒（旧事件确实最后收到）时判断不出来。
 
-// prSnapshot 是 pull_request 事件 payload 中 PR 当时的状态。每个 pull_request 事件（包括 labeled 等）都带着它，
-// 所以任何更晚收到、状态不同的事件都说明这个事件已经过时。
+// prSnapshot 是 pull_request 事件 payload 中 PR 当时的状态。每个 pull_request 事件（包括 labeled 等）都带着它；
+// 草稿状态不影响 opened 等事件触发的 CI。
 type prSnapshot struct {
 	Number int
 	State  string // open、closed
 	Head   string
 	Base   string
+	Draft  bool
 }
 
-// prSuperseded 判断 delivery 之后是否收到过同一个 PR、状态不同的 pull_request 事件。
-func (i *Ingester) prSuperseded(ctx context.Context, delivery string, repoID int64, s prSnapshot) (bool, error) {
-	var stale bool
-	err := i.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM events e
+func (i *Ingester) prStatusAfter(ctx context.Context, delivery string, repoID int64, s prSnapshot) (stale, draft bool, err error) {
+	err = i.db.QueryRow(ctx, `WITH newer AS (
+		SELECT e.received_at, e.payload->'pull_request' AS pr, e.action
+		FROM events e
 		WHERE e.event_type='pull_request' AND e.payload->'repository'->>'id'=$2 AND e.payload->'pull_request'->>'number'=$3
 		  AND e.received_at > (SELECT received_at FROM events WHERE delivery_id=$1)
-		  AND (e.payload->'pull_request'->>'state', e.payload->'pull_request'->'head'->>'sha', e.payload->'pull_request'->'base'->>'ref')
-		      IS DISTINCT FROM ($4::text, $5::text, $6::text))`,
-		delivery, strconv.FormatInt(repoID, 10), strconv.Itoa(s.Number), s.State, s.Head, s.Base).Scan(&stale)
-	return stale, err
+	)
+	SELECT EXISTS (SELECT 1 FROM newer WHERE (pr->>'state', pr->'head'->>'sha', pr->'base'->>'ref')
+		IS DISTINCT FROM ($4::text, $5::text, $6::text)),
+		coalesce((SELECT coalesce(pr->'draft' = 'true'::jsonb, action=$8)
+			FROM newer WHERE pr ? 'draft' OR action IN ($8, $9)
+			ORDER BY received_at DESC LIMIT 1), $7)`,
+		delivery, strconv.FormatInt(repoID, 10), strconv.Itoa(s.Number), s.State, s.Head, s.Base,
+		s.Draft, actionConvertedToDraft, actionReadyForReview).Scan(&stale, &draft)
+	return stale, draft, err
 }
 
 // pushSuperseded 判断 delivery 之后是否收到过同一个 ref、after 不同的 push 事件。

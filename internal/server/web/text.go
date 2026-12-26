@@ -326,6 +326,7 @@ const (
 
 	msgATReasonRepoInactive    msgID = "autoTagReason.repoInactive"
 	msgATReasonRetrying        msgID = "autoTagReason.retrying"
+	msgATReasonPlanFailed      msgID = "autoTagReason.planFailed"
 	msgATReasonConfigError     msgID = "autoTagReason.configError"
 	msgATReasonNoTagConfig     msgID = "autoTagReason.noTagConfig"
 	msgATReasonBranchUnknown   msgID = "autoTagReason.branchUnknown"
@@ -805,6 +806,7 @@ var messages = map[msgID]msgSpec{
 	msgATReasonRepoInactive:    {},
 	msgATReasonAlreadyTagged:   {},
 	msgATReasonRetrying:        {params: map[string]paramKind{argDetail: paramString}},
+	msgATReasonPlanFailed:      {params: map[string]paramKind{argDetail: paramString}},
 	msgATReasonConfigError:     {params: map[string]paramKind{argDetail: paramString}},
 	msgATReasonNoTagConfig:     {params: map[string]paramKind{argPath: paramString}},
 	msgATReasonBranchUnknown:   {params: map[string]paramKind{argRelease: paramString}},

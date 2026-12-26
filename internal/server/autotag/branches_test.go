@@ -43,7 +43,7 @@ func TestBranchNotRelease(t *testing.T) {
 	if h.countRequests(refsRoute) != 0 || len(h.planner.requests()) != 0 {
 		t.Error("不是发版分支的合并不应建 tag 或规划发布")
 	}
-	visible, err := ListVisible(h.ctx, h.db, repoID, 50)
+	visible, err := ListVisible(h.ctx, h.db, []int64{repoID}, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestBranchNotRelease(t *testing.T) {
 	if h.countRequests(refsRoute) != 1 || len(h.planner.requests()) != 1 {
 		t.Errorf("发版分支的合并应建 tag 并规划一次：refs=%d 规划=%d", h.countRequests(refsRoute), len(h.planner.requests()))
 	}
-	visible, err = ListVisible(h.ctx, h.db, repoID, 50)
+	visible, err = ListVisible(h.ctx, h.db, []int64{repoID}, 50)
 	if err != nil || len(visible) != 1 || visible[0].SHA != master {
 		t.Fatalf("ListVisible = %+v：%v", visible, err)
 	}
@@ -243,7 +243,7 @@ func TestNoTagConfigBranch(t *testing.T) {
 	if r.SkipCode != SkipCodeBranchNotRelease || !strings.Contains(r.Reason, "没有 tag:") {
 		t.Fatalf("记录：%+v", r)
 	}
-	visible, err := ListVisible(h.ctx, h.db, repoID, 50)
+	visible, err := ListVisible(h.ctx, h.db, []int64{repoID}, 50)
 	if err != nil || len(visible) != 0 {
 		t.Fatalf("ListVisible = %d 条：%v", len(visible), err)
 	}

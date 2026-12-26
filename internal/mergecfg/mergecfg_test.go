@@ -92,8 +92,13 @@ func TestRepoConfig(t *testing.T) {
 	if c.Method != MethodSquash {
 		t.Errorf("method %q，应为 %s", c.Method, MethodSquash)
 	}
-	if !slices.Contains(c.Required, "ci/test") || slices.Contains(c.Required, "ai-review") {
-		t.Errorf("required %v，应包含 ci/test 且不包含 ai-review", c.Required)
+	for _, check := range []string{"ci/web", "ci/test", "ci/build", "ci/governance"} {
+		if !slices.Contains(c.Required, check) {
+			t.Errorf("required %v，缺少 %s", c.Required, check)
+		}
+	}
+	if slices.Contains(c.Required, "ai-review") {
+		t.Errorf("required %v，不应包含 ai-review", c.Required)
 	}
 	if !c.Auto {
 		t.Error("auto 应为 true：必需验证通过后自动入队")

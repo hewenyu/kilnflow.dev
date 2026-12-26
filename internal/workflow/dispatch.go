@@ -42,6 +42,24 @@ func (p InputProblem) String() string {
 	return string(p.Code) + "：" + p.Name
 }
 
+// problem 按实际用于执行的值校验。配置检查和手动触发共用同一套规则。
+func (in DispatchInput) problem(v string) InputProblem {
+	if v == "" {
+		v = in.Default
+	}
+	switch {
+	case v == "":
+		if in.Required {
+			return InputProblem{Code: InputMissing, Name: in.Name}
+		}
+	case in.Type == InputBoolean && !strings.EqualFold(v, "true") && !strings.EqualFold(v, "false"):
+		return InputProblem{Code: InputNotBoolean, Name: in.Name}
+	case in.Type == InputChoice && len(in.Options) > 0 && !slices.Contains(in.Options, v):
+		return InputProblem{Code: InputNotChoice, Name: in.Name, Options: in.Options}
+	}
+	return InputProblem{}
+}
+
 // DispatchInputProblems 按 workflow 声明的 inputs（decl）检查手动触发时填写的值，返回全部问题：
 // 缺少必填项、boolean 不是 true / false、choice 不在选项中（按声明的顺序），以及未声明的名称（按名称排序）。规则与 GitHub Actions 一致。
 func DispatchInputProblems(decl []DispatchInput, inputs map[string]string) []InputProblem {
@@ -49,16 +67,8 @@ func DispatchInputProblems(decl []DispatchInput, inputs map[string]string) []Inp
 	known := map[string]bool{}
 	for _, in := range decl {
 		known[in.Name] = true
-		v, ok := inputs[in.Name]
-		switch {
-		case !ok || v == "":
-			if in.Required && in.Default == "" {
-				problems = append(problems, InputProblem{Code: InputMissing, Name: in.Name})
-			}
-		case in.Type == InputBoolean && !strings.EqualFold(v, "true") && !strings.EqualFold(v, "false"):
-			problems = append(problems, InputProblem{Code: InputNotBoolean, Name: in.Name})
-		case in.Type == InputChoice && len(in.Options) > 0 && !slices.Contains(in.Options, v):
-			problems = append(problems, InputProblem{Code: InputNotChoice, Name: in.Name, Options: in.Options})
+		if p := in.problem(inputs[in.Name]); p.Code != "" {
+			problems = append(problems, p)
 		}
 	}
 	var unknown []string

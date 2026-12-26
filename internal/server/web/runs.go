@@ -537,9 +537,14 @@ func dispatchErrorText(de *planner.DispatchError, defaultBranch string) uiText {
 		}
 		return message(msgRunNewRefNotFound, strArg(argGitRef, ref))
 	case planner.DispatchWorkflowMissing:
+		if de.Subject == "" {
+			return message(msgRunNewPickWorkflow)
+		}
 		return message(msgRunNewWfMissing, strArg(argGitRef, shorten.Hash(de.SHA)), strArg(argFile, de.Subject))
 	case planner.DispatchNotDispatchable:
 		return message(msgRunNewWfNoDispatch, strArg(argFile, de.Subject))
+	case planner.DispatchInvalidInput:
+		return inputProblemText(de.Problem)
 	}
 	return rawText(de.Error())
 }
