@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -22,7 +23,16 @@ import (
 // 地址中的提示（?flash=）只接受登记的消息和合格的参数。
 
 // localesDir 是前端词典所在的目录（相对本包）。
-const localesDir = "../../../web/src/i18n/locales"
+const (
+	localesDir = "../../../web/src/i18n/locales"
+	webSrcDir  = "../../../web/src"
+)
+
+var (
+	tsMsgKeyLitRe    = regexp.MustCompile("['\"`]([a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+)['\"`]")
+	tsEnumLabelPreRe = regexp.MustCompile(`enumLabel\([^,]+,\s*'([a-zA-Z0-9_]+)'`)
+	tsTemplatePreRe  = regexp.MustCompile("`([a-zA-Z0-9_]+)\\.\\$\\{")
+)
 
 // testLocales 是前端支持的语言（web/src/i18n/locale-id.ts）。
 var testLocales = []string{"zh-CN", "en"}
@@ -233,15 +243,15 @@ func TestMessagesInDictionaries(t *testing.T) {
 	}
 }
 
-// TestMsgIDsRegistered：包中声明的每个 msgID 常量都登记在 messages 中（没有登记的消息不经过契约检查）。
-func TestMsgIDsRegistered(t *testing.T) {
+func parsePackageGoFiles(t *testing.T) (*token.FileSet, []*ast.File) {
+	t.Helper()
 	fset := token.NewFileSet()
-	files, err := filepath.Glob("*.go")
+	names, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := 0
-	for _, name := range files {
+	files := make([]*ast.File, 0, len(names))
+	for _, name := range names {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
@@ -249,36 +259,167 @@ func TestMsgIDsRegistered(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		files = append(files, f)
+	}
+	return fset, files
+}
+
+func isMsgIDConstSpec(vs *ast.ValueSpec) bool {
+	id, ok := vs.Type.(*ast.Ident)
+	return ok && id.Name == "msgID"
+}
+
+func isMessagesRegistrySpec(vs *ast.ValueSpec) bool {
+	return len(vs.Names) == 1 && vs.Names[0].Name == "messages"
+}
+
+func collectIdents(node ast.Node, used map[string]bool) {
+	ast.Inspect(node, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			used[id.Name] = true
+		}
+		return true
+	})
+}
+
+func usedIdentsOutsideMsgRegistry(files []*ast.File) map[string]bool {
+	used := map[string]bool{}
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			g, ok := decl.(*ast.GenDecl)
+			if !ok {
+				collectIdents(decl, used)
+				continue
+			}
+			for _, spec := range g.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if ok && (isMsgIDConstSpec(vs) || isMessagesRegistrySpec(vs)) {
+					continue
+				}
+				collectIdents(spec, used)
+			}
+		}
+	}
+	return used
+}
+
+func checkMsgIDSpec(t *testing.T, fset *token.FileSet, vs *ast.ValueSpec, used map[string]bool) int {
+	t.Helper()
+	if !isMsgIDConstSpec(vs) {
+		return 0
+	}
+	n := 0
+	for i, v := range vs.Values {
+		lit, ok := v.(*ast.BasicLit)
+		if !ok {
+			t.Errorf("%s：msgID 常量应为字符串字面量", fset.Position(v.Pos()))
+			continue
+		}
+		s, _ := strconv.Unquote(lit.Value)
+		n++
+		if _, ok := messages[msgID(s)]; !ok {
+			t.Errorf("%s：消息 %q 没有登记在 messages 中", fset.Position(v.Pos()), s)
+		}
+		if i < len(vs.Names) && !used[vs.Names[i].Name] {
+			t.Errorf("%s：msgID 常量 %s（%q）未在业务代码中使用", fset.Position(vs.Names[i].Pos()), vs.Names[i].Name, s)
+		}
+	}
+	return n
+}
+
+// TestMsgIDsRegistered：包中声明的每个 msgID 常量都登记在 messages 中并在业务代码中使用（没有登记的消息不经过契约检查）。
+func TestMsgIDsRegistered(t *testing.T) {
+	fset, files := parsePackageGoFiles(t)
+	used := usedIdentsOutsideMsgRegistry(files)
+	n := 0
+	for _, f := range files {
 		for _, decl := range f.Decls {
 			g, ok := decl.(*ast.GenDecl)
 			if !ok || g.Tok != token.CONST {
 				continue
 			}
 			for _, spec := range g.Specs {
-				vs, ok := spec.(*ast.ValueSpec)
-				if !ok || vs.Type == nil {
-					continue
-				}
-				if id, ok := vs.Type.(*ast.Ident); !ok || id.Name != "msgID" {
-					continue
-				}
-				for _, v := range vs.Values {
-					lit, ok := v.(*ast.BasicLit)
-					if !ok {
-						t.Errorf("%s：msgID 常量应为字符串字面量", fset.Position(v.Pos()))
-						continue
-					}
-					s, _ := strconv.Unquote(lit.Value)
-					n++
-					if _, ok := messages[msgID(s)]; !ok {
-						t.Errorf("%s：消息 %q 没有登记在 messages 中", fset.Position(v.Pos()), s)
-					}
+				if vs, ok := spec.(*ast.ValueSpec); ok {
+					n += checkMsgIDSpec(t, fset, vs, used)
 				}
 			}
 		}
 	}
 	if n != len(messages) {
 		t.Errorf("声明了 %d 个 msgID 常量，messages 中登记了 %d 条", n, len(messages))
+	}
+}
+
+func isFrontendSourceFile(name string) bool {
+	if name == "testing.ts" {
+		return false
+	}
+	if strings.HasSuffix(name, ".test.ts") || strings.HasSuffix(name, ".test.tsx") {
+		return false
+	}
+	return strings.HasSuffix(name, ".ts") || strings.HasSuffix(name, ".tsx")
+}
+
+func collectFrontendMsgRefs(t *testing.T) (map[string]bool, []string) {
+	t.Helper()
+	exact := map[string]bool{}
+	prefixSet := map[string]bool{}
+	err := filepath.WalkDir(webSrcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "test" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !isFrontendSourceFile(d.Name()) {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, m := range tsMsgKeyLitRe.FindAllSubmatch(b, -1) {
+			if m[0][0] == m[0][len(m[0])-1] {
+				exact[string(m[1])] = true
+			}
+		}
+		for _, m := range tsEnumLabelPreRe.FindAllSubmatch(b, -1) {
+			prefixSet[string(m[1])+"."] = true
+		}
+		for _, m := range tsTemplatePreRe.FindAllSubmatch(b, -1) {
+			prefixSet[string(m[1])+"."] = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("扫描前端源码 %s：%v", webSrcDir, err)
+	}
+	return exact, slices.Sorted(maps.Keys(prefixSet))
+}
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestDictionaryNoDeadKeys(t *testing.T) {
+	exact, prefixes := collectFrontendMsgRefs(t)
+	dict := loadDict(t, "zh-CN")
+	for _, key := range slices.Sorted(maps.Keys(dict)) {
+		if _, ok := messages[msgID(key)]; ok {
+			continue
+		}
+		if exact[key] || hasAnyPrefix(key, prefixes) {
+			continue
+		}
+		t.Errorf("词典键 %q 在前端和服务端均未引用", key)
 	}
 }
 
