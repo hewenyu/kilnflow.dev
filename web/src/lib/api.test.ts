@@ -35,16 +35,16 @@ describe('fetchPage', () => {
 
 describe('inApp', () => {
   it.each([
-    ['/ai/tasks/123/log', null],
-    ['/ai/tasks/123/log/download', null],
-    ['/ai/tasks/123/log/download?attempt=31', null],
+    ['/jobs/123/log', null],
+    ['/jobs/123/log/download', null],
+    ['/jobs/123/log/download?attempt=31', null],
     ['/jobs/7/log', null],
     ['/jobs/7/download', null],
   ])('%s 整页请求（不经过前端路由）', (href, want) => {
     expect(inApp(href)).toBe(want)
   })
 
-  it.each(['/ai/tasks/123', '/ai/tasks/123?attempt=31', '/ai/tasks/123/other', '/runs'])('%s 在前端内跳转', (href) => {
+  it.each(['/jobs/123', '/jobs/123?attempt=31', '/jobs/123/other', '/runs'])('%s 在前端内跳转', (href) => {
     expect(inApp(href)?.pathname).toBe(new URL(href, window.location.href).pathname)
   })
 })

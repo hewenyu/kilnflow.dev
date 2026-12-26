@@ -174,12 +174,11 @@ func TestService_Complete(t *testing.T) {
 		t.Fatalf("提交成功后 job 应为 succeeded、记录结果、清掉租约：%+v", s)
 	}
 	var outcome string
-	var cpu float64
-	if err := h.db.QueryRow(t.Context(), `SELECT outcome, cpu_seconds FROM attempts WHERE id=$1`, ref.AttemptId).Scan(&outcome, &cpu); err != nil {
+	if err := h.db.QueryRow(t.Context(), `SELECT outcome FROM attempts WHERE id=$1`, ref.AttemptId).Scan(&outcome); err != nil {
 		t.Fatal(err)
 	}
-	if outcome != string(store.OutcomeSucceeded) || cpu != 1.5 {
-		t.Fatalf("attempt 的结果 %s、CPU %v", outcome, cpu)
+	if outcome != string(store.OutcomeSucceeded) {
+		t.Fatalf("attempt 的结果 %s", outcome)
 	}
 	var runState string
 	if err := h.db.QueryRow(t.Context(), `SELECT r.state FROM runs r JOIN jobs j ON j.run_id=r.id WHERE j.id=$1`, id).Scan(&runState); err != nil {

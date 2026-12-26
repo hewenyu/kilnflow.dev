@@ -174,19 +174,19 @@ func TestInstaller_ColdInstallFromMirrorsWhenOfficialUnreachable(t *testing.T) {
 		{Name: "pnpm", Version: "12.14.0", Platform: "darwin/arm64", Digest: cas.Digest(pnpmNativeTar)},
 		{Name: "bun", Version: "1.1.30", Platform: "darwin/arm64", Digest: cas.Digest(bunZip)},
 	}
-	ensured, _, err := ins.Ensure(context.Background(), root, refs, nil)
-	if err != nil {
-		t.Fatalf("冷安装失败：%v", err)
-	}
 	wantSources := []string{
 		"https://gomirror.example.test/dl",
 		"https://npmmirror.example.test/mirrors/node",
 		"https://npm-cache.example.test",
 		"https://bunmirror.example.test/bun",
 	}
-	for i, e := range ensured {
-		if e.Reused || e.Source != wantSources[i] {
-			t.Errorf("第 %d 项 = %+v，期望 Source=%q", i, e, wantSources[i])
+	for i, ref := range refs {
+		in, err := ins.Install(context.Background(), root, ref)
+		if err != nil {
+			t.Fatalf("冷安装 %s 失败：%v", ref.Name, err)
+		}
+		if in.Reused || in.Source != wantSources[i] {
+			t.Errorf("第 %d 项 = %+v，期望 Source=%q", i, in, wantSources[i])
 		}
 	}
 	if q := f.lastQuery(t, "https://gomirror.example.test/dl/"); q != "mode=json&include=all" {

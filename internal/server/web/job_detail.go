@@ -366,16 +366,21 @@ func (d *Dashboard) jobPageData(ctx context.Context, j *cistore.Job) (*jobPage, 
 	if p.Jobs, err = d.jobViews(ctx, siblings); err != nil {
 		return nil, err
 	}
-	views, err := d.jobViews(ctx, []*cistore.Job{j})
-	if err != nil {
-		return nil, err
-	}
-	p.Job = views[0]
-	// 上游 job 的状态只在同一次运行的 job 列表中才有
+	found := false
 	for _, s := range p.Jobs {
 		if s.ID == j.ID {
-			p.Job.WaitingOn = s.WaitingOn
+			s.Job = j
+			p.Job = s
+			found = true
+			break
 		}
+	}
+	if !found {
+		views, err := d.jobViews(ctx, []*cistore.Job{j})
+		if err != nil {
+			return nil, err
+		}
+		p.Job = views[0]
 	}
 	if run.JobPurged(j) {
 		p.Purged = run.PurgedAt

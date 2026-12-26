@@ -396,11 +396,6 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[runnerv1.Co
 		if err != nil {
 			return err
 		}
-		if finitePositive(m.CpuSeconds) {
-			if _, err := tx.Exec(ctx, `UPDATE attempts SET cpu_seconds=$2 WHERE id=$1`, m.Ref.AttemptId, m.CpuSeconds); err != nil {
-				return err
-			}
-		}
 		return s.engine.FinishAttempt(ctx, tx, j, res, runs)
 	})
 	if err != nil {

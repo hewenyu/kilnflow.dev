@@ -9,7 +9,6 @@ import { ConfirmForm, Form, SubmitButton } from '../components/Form'
 import { PageHeader } from '../components/PageHeader'
 import {
   requestStateText,
-  runnerKindLabel,
   runnerViewSchema,
   upgradeRequestSchema,
   upgradeStateText,
@@ -276,7 +275,7 @@ function Runner({ data, env }: PageProps<Data>) {
     <div className={css.page}>
       <PageHeader
         title={r.Name}
-        description={t('runner.description', { kind: runnerKindLabel(r.Kind, t), pool: r.Pool })}
+        description={t('runner.description', { kind: t('runnerKind.ci'), pool: r.Pool })}
         actions={
           <>
             <LinkButton href="/runners" leadingVisual={ArrowLeftIcon}>

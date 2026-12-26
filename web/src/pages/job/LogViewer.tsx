@@ -85,7 +85,7 @@ const tone = (s: LogStatus): 'run' | 'ok' | 'warn' | 'bad' | 'muted' => {
 }
 
 export interface LogViewerProps {
-  /** job 或 AI 任务的页面地址（/jobs/{id}、/ai/tasks/{id}）：日志接口、下载和尝试的链接都在它下面。 */
+  /** job 的页面地址（/jobs/{id}）：日志接口、下载和尝试的链接都在它下面。 */
   base: string
   /** 读取的 attempt（0 表示 job 当前的尝试，读到后确定）。 */
   attempt: number

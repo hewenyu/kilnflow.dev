@@ -2,7 +2,6 @@ package gitread
 
 import (
 	"errors"
-	"strings"
 	"testing"
 )
 
@@ -57,22 +56,3 @@ func TestBoundedCacheGetOrLoad(t *testing.T) {
 }
 
 // TestIsFullSHA：只有 40 位小写十六进制算完整 sha（分支名、短 sha、大写都不算）。
-func TestIsFullSHA(t *testing.T) {
-	t.Parallel()
-	full := strings.Repeat("0123456789", 4)
-	cases := map[string]bool{
-		full:                            true,
-		strings.Repeat("abcdef0123", 4): true,
-		full[:39]:                       false,
-		full + "0":                      false,
-		strings.ToUpper(strings.Repeat("abcdef0123", 4)): false,
-		strings.Repeat("g", 40):                          false,
-		"main":                                           false,
-		"":                                               false,
-	}
-	for in, want := range cases {
-		if got := IsFullSHA(in); got != want {
-			t.Errorf("IsFullSHA(%q) = %v，想要 %v", in, got, want)
-		}
-	}
-}

@@ -558,10 +558,11 @@ func validateString(path string, schema map[string]any, x string) error {
 	if !utf8.ValidString(x) {
 		return fmt.Errorf("%s must be valid UTF-8", path)
 	}
-	if minLen, ok := numProp(schema, "minLength"); ok && len(x) < int(minLen) {
+	runeLen := utf8.RuneCountInString(x)
+	if minLen, ok := numProp(schema, "minLength"); ok && runeLen < int(minLen) {
 		return fmt.Errorf("%s length must be >= %d", path, int(minLen))
 	}
-	if maxLen, ok := numProp(schema, "maxLength"); ok && len(x) > int(maxLen) {
+	if maxLen, ok := numProp(schema, "maxLength"); ok && runeLen > int(maxLen) {
 		return fmt.Errorf("%s length must be <= %d", path, int(maxLen))
 	}
 	return nil

@@ -262,9 +262,6 @@ const (
 // RunnerOnlineWindow 是 Runner 算作在线的最近一次领取的时间范围（长轮询约 25 秒一次）。
 const RunnerOnlineWindow = time.Minute
 
-// ValidRunnerKind 判断 k 是否是合法的 Runner 类型。
-func ValidRunnerKind(k string) bool { return k == RunnerKindCI }
-
 // outbox.state 的取值。
 const (
 	OutboxPending = "pending"

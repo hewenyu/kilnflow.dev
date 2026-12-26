@@ -90,9 +90,6 @@ func (p *pass) autoEnqueueOne(ctx context.Context, pr int) (bool, error) {
 	if !autoPullEligible(pull, p.cfg, p.repo.DefaultBranch) {
 		return false, nil
 	}
-	if held, err := p.holdPending(ctx, pull); err != nil || held {
-		return false, err
-	}
 	var queued bool
 	var removed, notHandedBack []string
 	if err := p.conn.QueryRow(ctx, `SELECT
@@ -158,14 +155,6 @@ func (p *pass) removedBefore(ctx context.Context, head string, removed, parentRu
 		return false, fmt.Errorf("读取 %s 的父提交：%w", head, err)
 	}
 	return len(parents) == 2 && slices.ContainsFunc(parents, func(s string) bool { return slices.Contains(parentRule, s) }), nil
-}
-
-// holdPending 判断 PR 是否有待加的 kiln:hold（Deps.HoldPending）。
-func (p *pass) holdPending(ctx context.Context, pull *forge.Pull) (bool, error) {
-	if p.s.holdPending == nil {
-		return false, nil
-	}
-	return p.s.holdPending(ctx, p.conn, p.repo.ID, pull.Number, pull.HeadRef)
 }
 
 // autoPullEligible 判断 PR 本身是否可以自动入队：打开、不是 draft、不是 fork、目标是允许合并的分支、没有 kiln:hold。

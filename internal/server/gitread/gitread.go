@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 
@@ -132,28 +131,6 @@ func resolveShortRef(ctx context.Context, inst *gh.Inst, repo *store.Repo, ref s
 		return tagSHA, gitref.TagPrefix + ref, nil
 	}
 	return "", "", err
-}
-
-// ResolveRefOrCommit 与 ResolveRef 相同，只是 40 位十六进制的 ref 当作 commit sha（返回的 ref 为空）。
-func ResolveRefOrCommit(ctx context.Context, inst *gh.Inst, repo *store.Repo, ref string) (fullRef, sha string, err error) {
-	if IsFullSHA(ref) {
-		if _, err := inst.GetCommit(ctx, repo.FullName(), ref); err != nil {
-			return "", "", &RefError{Err: fmt.Errorf("找不到 commit %s：%w", ref, err)}
-		}
-		return "", ref, nil
-	}
-	return ResolveRef(ctx, inst, repo, ref)
-}
-
-// fullSHALen 是 SHA-1 commit sha 的十六进制长度。
-const fullSHALen = 40
-
-// IsFullSHA 判断 s 是否是 40 位小写十六进制的 commit sha。
-func IsFullSHA(s string) bool {
-	if len(s) != fullSHALen {
-		return false
-	}
-	return !slices.ContainsFunc([]byte(s), func(c byte) bool { return (c < '0' || c > '9') && (c < 'a' || c > 'f') })
 }
 
 // boundedCache 是一个简单的有界缓存（满了就整体清空）。

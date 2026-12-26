@@ -76,8 +76,8 @@ export function embeddedPage(): Envelope | null {
   }
 }
 
-// 不在前端内跳转的站内地址：GitHub 登录、日志和产物下载（CI job 与 AI 任务）、静态文件。
-const fullPage = /^\/(?:auth\/|cas\/|assets\/|favicon\.svg$|jobs\/\d+\/(?:log|download)|ai\/tasks\/\d+\/(?:log|download))/
+// 不在前端内跳转的站内地址：GitHub 登录、job 日志和产物下载、静态文件。
+const fullPage = /^\/(?:auth\/|cas\/|assets\/|favicon\.svg$|jobs\/\d+\/(?:log|download))/
 
 /** inApp 表示 url 是前端内的页面（同源且不是下载等地址）；返回解析后的 URL，否则返回 null。 */
 export function inApp(href: string): URL | null {

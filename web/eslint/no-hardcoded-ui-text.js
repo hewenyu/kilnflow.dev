@@ -59,9 +59,7 @@ export const ALLOWED = [
   'Docker',
   'Docker Hub',
   'npm',
-  'Orca',
   'OAuth',
-  'kiln-orca',
   'kiln-runner',
   'kiln-server',
   // 概念和术语（与 GitHub Actions、Git 一致）

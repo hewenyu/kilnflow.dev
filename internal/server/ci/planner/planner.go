@@ -190,7 +190,6 @@ func priorityFor(ev *Request) int {
 type plannedRun struct {
 	File         string
 	Name         string
-	BlobSHA      string
 	State        store.RunState // active | skipped
 	ConfigError  string
 	Warnings     string
@@ -308,7 +307,7 @@ func (p *Planner) planWorkflow(ctx context.Context, inst *gh.Inst, ev *Request, 
 		return 0, fmt.Errorf("读取 %s：%w", file, err)
 	}
 	wf, diags := workflow.Parse(file, data)
-	pr := &plannedRun{File: file, Name: wf.Name, BlobSHA: blobSHA, State: store.RunActive}
+	pr := &plannedRun{File: file, Name: wf.Name, State: store.RunActive}
 	onParsed := wf.On.Push != nil || wf.On.PullRequest != nil || wf.On.WorkflowDispatch != nil || len(wf.On.Schedule) > 0
 	if onParsed || !diags.HasErrors() {
 		m, err := wf.Match(workflow.Event{Name: ev.Event, Ref: ev.Ref, Action: ev.Action, BaseRef: ev.BaseRef, ChangedFiles: changedFiles})
@@ -369,12 +368,12 @@ func (p *Planner) createRunWith(ctx context.Context, ev *Request, key string, pr
 		}
 		err := tx.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, workflow_name, event, ref, sha, source, dedupe_key, pr_number,
 			sender_login, sender_is_bot, concurrency_key, cancel_in_progress, state, config_error, warnings, github_ctx, inputs,
-			commit_time, workflow_blob_sha, priority, finished_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,nullif($15,''),nullif($16,''),$17,$18,$19,$20,$21, CASE WHEN $22 THEN now() END)
+			commit_time, priority, finished_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,nullif($15,''),nullif($16,''),$17,$18,$19,$20, CASE WHEN $21 THEN now() END)
 			ON CONFLICT (dedupe_key) DO NOTHING RETURNING id`,
 			ev.Repo.ID, pr.File, pr.Name, ev.Event, ev.Ref, ev.SHA, ev.Source, key, prNum,
 			ev.SenderLogin, ev.SenderIsBot, concKey, cancelInProgress, state, pr.ConfigError, pr.Warnings, store.MustJSON(githubContext(ev)), store.MustJSON(inputs),
-			pr.CommitTime, pr.BlobSHA, priorityFor(ev), state.Terminal()).Scan(&runID)
+			pr.CommitTime, priorityFor(ev), state.Terminal()).Scan(&runID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -482,11 +481,7 @@ func (p *Planner) insertJobs(ctx context.Context, tx pgx.Tx, runID int64, rerun 
 		force := false
 		if opt != nil {
 			if prev, ok := opt.reuse[j.Key]; ok {
-				format := "沿用上一次运行的结果（job #%d）"
-				if opt.reuseReason != "" {
-					format = opt.reuseReason
-				}
-				state, reason = prev.State, fmt.Sprintf(format, prev.ID)
+				state, reason = prev.State, fmt.Sprintf("沿用上一次运行的结果（job #%d）", prev.ID)
 				reusedFrom, resultManifest, cachedFrom, actionKey = &prev.ID, prev.ResultManifest, prev.CachedFrom, prev.ActionKey
 				cancelReason = prev.CancelReason
 			} else if opt.force[j.Key] {

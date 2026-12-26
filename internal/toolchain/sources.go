@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/redact"
 )
@@ -57,6 +58,21 @@ type FallbackNotice struct {
 	Reason     string
 }
 
+// InstallSummary 返回包含本地复用、实际下载源（脱敏后）及回退说明的任务日志文本。
+func InstallSummary(reused bool, source string, fb *FallbackNotice, d time.Duration) string {
+	if reused {
+		return "已安装，直接使用"
+	}
+	dur := d.Round(time.Millisecond).String()
+	if fb != nil {
+		return fmt.Sprintf("源 %s %s失败（%s），已回退官方源 %s 下载并安装，用时 %s", fb.FromSource, fb.Stage, fb.Reason, source, dur)
+	}
+	if source != "" {
+		return fmt.Sprintf("从 %s 下载并安装，用时 %s", source, dur)
+	}
+	return "下载并安装，用时 " + dur
+}
+
 // Normalize 返回去除首尾空白和 URL 末尾斜杠后的配置。
 func (s Sources) Normalize() Sources {
 	return Sources{
@@ -75,12 +91,6 @@ func normalizeSourceValue(v string) string {
 		return v
 	}
 	return strings.TrimRight(v, "/")
-}
-
-// IsZero 报告是否未配置任何下载源和回退选项。
-func (s Sources) IsZero() bool {
-	n := s.Normalize()
-	return n.Default == "" && n.Go == "" && n.Node == "" && n.Pnpm == "" && n.Bun == "" && !n.FallbackToOfficial
 }
 
 // Validate 检查默认源和各工具源的 URL 格式；错误信息不含原始凭据。

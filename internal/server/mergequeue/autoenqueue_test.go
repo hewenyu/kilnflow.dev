@@ -269,17 +269,6 @@ func TestAutoEnqueueConditions(t *testing.T) {
 			h.exec(`INSERT INTO merge_queue (repo_id, pr_number, head_sha, enqueued_by, state, reason, finished_at)
 				VALUES ($1,$2,$3,'github:alice','removed','去掉了 kiln:merge label',now())`, repoID, n, head)
 		}},
-		{
-			name: "待加 kiln:hold（按 head 分支）", yml: autoConfig, ci: store.RunSucceeded, ai: store.RunSucceeded,
-			setup: func(h *harness, n int, _ string) {
-				h.fake.UpdatePull(h.repo, n, func(p *fakegithub.Pull) { p.HeadRef = "kiln/dev-3" })
-				h.hold("kiln/dev-3")
-			},
-		},
-		{
-			name: "待加 kiln:hold（按 PR 编号）", yml: autoConfig, ci: store.RunSucceeded, ai: store.RunSucceeded,
-			setup: func(h *harness, n int, _ string) { h.hold(n) },
-		},
 		{name: "目标不是默认分支", yml: autoConfig, ci: store.RunSucceeded, ai: store.RunSucceeded, setup: func(h *harness, n int, _ string) {
 			h.git("branch", "release")
 			h.fake.UpdatePull(h.repo, n, func(p *fakegithub.Pull) { p.BaseRef = "release" })
@@ -309,34 +298,6 @@ func TestAutoEnqueueConditions(t *testing.T) {
 				t.Errorf("候选应已丢掉：%v", h.candidates())
 			}
 		})
-	}
-}
-
-// hold 记下 PR（编号或 head 分支）有待加的 kiln:hold。
-func (h *harness) hold(key any) {
-	h.holdsMu.Lock()
-	defer h.holdsMu.Unlock()
-	if h.holds == nil {
-		h.holds = map[any]bool{}
-	}
-	h.holds[key] = true
-}
-
-// TestAutoEnqueueHoldSettled（PLAN #26.12）：只在 kiln:hold 待加时不自动入队；其他 PR 照常入队。
-func TestAutoEnqueueHoldSettled(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.commit(map[string]string{".kiln/merge.yml": autoConfig}, "开启 auto")
-	head := h.branch("feature")
-	n := 7
-	h.hold(8)
-	h.hold("other")
-	h.openAutoPR(n, "feature", head)
-	h.autoRuns(n, head, store.RunSucceeded, store.RunSucceeded)
-	h.nominate(n)
-	h.process()
-	if e := h.wantState(n, StateMerged, ""); e.EnqueuedBy != AutoActor {
-		t.Fatalf("应自动入队：%+v", e)
 	}
 }
 

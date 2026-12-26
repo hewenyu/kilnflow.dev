@@ -84,27 +84,26 @@ func (e *testEnv) repoAndEnv(name string) (*store.Repo, *store.Environment) {
 	return repo, env
 }
 
-// configChanges 返回 config_versions 中的全部变更（按版本顺序）。
+// configChanges 返回 audit_log 中的全部配置变更（action LIKE 'config.%'，按 ID 顺序）。
 func (e *testEnv) configChanges() []map[string]any {
 	e.t.Helper()
-	rows, err := e.db.Query(e.ctx, `SELECT owner_id, change, changed_by FROM config_versions ORDER BY version`)
+	rows, err := e.db.Query(e.ctx, `SELECT actor, detail FROM audit_log WHERE action LIKE 'config.%' ORDER BY id`)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	defer rows.Close()
 	var out []map[string]any
 	for rows.Next() {
-		var owner int64
-		var change []byte
 		var by string
-		if err := rows.Scan(&owner, &change, &by); err != nil {
+		var change []byte
+		if err := rows.Scan(&by, &change); err != nil {
 			e.t.Fatal(err)
 		}
 		var m map[string]any
 		if err := json.Unmarshal(change, &m); err != nil {
 			e.t.Fatal(err)
 		}
-		m["_owner"], m["_by"] = owner, by
+		m["_by"] = by
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -290,7 +289,7 @@ func TestService_Variables(t *testing.T) {
 	}
 	changes := e.configChanges()
 	last := changes[len(changes)-1]
-	if last["op"] != "variable.delete" || last["name"] != "NOPE" || last["_by"] != testActor || last["_owner"] != int64(testAccountID) {
+	if last["op"] != "variable.delete" || last["name"] != "NOPE" || last["_by"] != testActor {
 		t.Errorf("最后一个配置版本 = %v", last)
 	}
 }
@@ -362,9 +361,6 @@ func TestService_Secrets(t *testing.T) {
 		if b := mustJSON(t, a.Detail); strings.Contains(string(b), value) {
 			t.Errorf("审计日志 %s 中出现了 secret 的值", a.Action)
 		}
-	}
-	if n := e.count(`SELECT count(*) FROM config_versions WHERE change::text LIKE '%'||$1||'%'`, value); n != 0 {
-		t.Errorf("配置版本中出现了 secret 的值")
 	}
 
 	// 删除只影响指定作用域

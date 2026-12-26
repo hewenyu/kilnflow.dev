@@ -73,7 +73,7 @@ func (s *Service) SetNpmAccount(ctx context.Context, account, scope, registry, t
 		if err := store.PutNpmAccount(ctx, tx, s.cfg.MasterKey, ref.OwnerID, ref.Label, scope, registry, token, actor); err != nil {
 			return err
 		}
-		if err := store.RecordConfigChange(ctx, tx, ref.OwnerID, actor, "npm.set", map[string]any{
+		if err := store.RecordConfigChange(ctx, tx, actor, "npm.set", map[string]any{
 			"account": ref.Label, "scope": scope, "registry": registry,
 		}); err != nil {
 			return err
@@ -109,7 +109,7 @@ func (s *Service) DeleteNpmAccount(ctx context.Context, account, actor string) e
 		if !ok {
 			return &NpmNotConfiguredError{Account: ref.Label}
 		}
-		return store.RecordConfigChange(ctx, tx, ref.OwnerID, actor, "npm.delete", map[string]any{"account": ref.Label})
+		return store.RecordConfigChange(ctx, tx, actor, "npm.delete", map[string]any{"account": ref.Label})
 	})
 }
 

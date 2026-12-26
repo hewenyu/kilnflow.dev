@@ -1,7 +1,6 @@
 package main
 
 import (
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -145,9 +144,8 @@ func TestRunnerUpgradeCommands(t *testing.T) {
 	if got.code != exitOK {
 		t.Fatalf("退出码 %d：%s", got.code, got.stderr)
 	}
-	// 只列出 CI Runner：AI 执行节点的连接器用 npm 升级（PLAN #33.3）
-	if slices.Contains(lines(got.stdout), "reviewer AI v0.1.40 0.1.42 - 可以升级：kiln runner upgrade start reviewer 0.1.42") {
-		t.Errorf("输出 %q 中不应有 AI 执行节点", got.stdout)
+	if strings.Contains(got.stdout, "类型") {
+		t.Errorf("输出 %q 中不应包含冗余的类型列", got.stdout)
 	}
 	for _, want := range []string{
 		"官方（https://registry.npmjs.org/）", "0.1.42（5m 前）", "失败 0.1.42：启动 3 次没有确认",

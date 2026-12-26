@@ -37,7 +37,7 @@ func enqueue(ctx context.Context, q store.Execer, key, kind string, payload any,
 	if cond == "" {
 		cond = "true"
 	}
-	_, err := q.Exec(ctx, `INSERT INTO outbox (dedupe_key, kind, installation_id, payload) SELECT $1, $2, 0, $3 WHERE `+cond+`
+	_, err := q.Exec(ctx, `INSERT INTO outbox (dedupe_key, kind, payload) SELECT $1, $2, $3 WHERE `+cond+`
 		ON CONFLICT (dedupe_key) DO UPDATE SET payload=EXCLUDED.payload, state='pending', next_attempt_at=now(), attempts=0, updated_at=now()`,
 		append([]any{key, kind, store.MustJSON(payload)}, condArgs...)...)
 	return err
