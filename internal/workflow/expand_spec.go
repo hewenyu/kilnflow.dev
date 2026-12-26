@@ -154,13 +154,8 @@ func (x *expander) expandExecutor(spec *Spec, j *Job, cx jobContexts, in *interp
 
 // expandIO 展开 inputs、outputs 和 fetch 的目标路径（fetch 的上游在 resolveDeps 中填写）。
 func expandIO(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
-	if j.Inputs == nil {
-		spec.InputsDefault = true
-	} else {
-		for _, p := range j.Inputs {
-			spec.Inputs = append(spec.Inputs, in.str("inputs", p, cx.run))
-		}
-	}
+	spec.InputsDefault = j.Inputs == nil
+	spec.Inputs = in.strs("inputs", j.Inputs, cx.run)
 	j.Outputs.Each(func(k, v string) {
 		spec.Outputs = append(spec.Outputs, NamedPath{Name: k, Path: in.str("outputs."+k, v, cx.run)})
 	})

@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/internal/aireport"
 	"github.com/hewenyu/kilnflow.dev/internal/release"
+	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
 type AcquireRequest struct {
@@ -62,33 +62,32 @@ type SubmitResult struct {
 	Replayed bool
 }
 
+const readyForAcquire = ` FROM ai_review_runs r
+	WHERE r.state = 'ready'
+	  AND ($1 = '' OR lower(r.repo_name) = lower($1))
+	  AND ($2 = '' OR r.provider = $2)
+	  AND ($3 = '' OR NOT EXISTS (SELECT 1 FROM ai_review_attempts a WHERE a.run_id=r.id AND a.idempotency_key=$3))
+	  AND (SELECT count(*) FROM ai_review_runs r2 WHERE r2.repo_id = r.repo_id AND r2.state = 'running') < r.max_concurrency`
+
 func (s *Service) AcquireNext(ctx context.Context, req AcquireRequest) (*AcquireResult, error) {
-	now := s.now()
 	repoFilter := strings.TrimSpace(req.RepoFilter)
 	provider := strings.TrimSpace(req.Provider)
-	var (
-		out     *AcquireResult
-		kickBox bool
-	)
+	var out *AcquireResult
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		out = nil
 		if req.IdempotencyKey != "" {
-			res, found, err := s.replayAcquireTx(ctx, tx, req.IdempotencyKey, provider, repoFilter)
-			if err != nil {
+			if err := store.LockXact(ctx, tx, "kiln:ai-acquire:"+req.IdempotencyKey); err != nil {
 				return err
 			}
-			if found {
+			res, err := replayAcquireTx(ctx, tx, req.IdempotencyKey, provider, repoFilter)
+			if err != nil || res != nil {
 				out = res
-				return nil
+				return err
 			}
 		}
 		var candRepoID int64
-		err := tx.QueryRow(ctx, `SELECT r.repo_id FROM ai_review_runs r
-			WHERE r.state = 'ready'
-			  AND ($1 = '' OR lower(r.repo_name) = lower($1))
-			  AND ($2 = '' OR r.provider = $2)
-			  AND (SELECT count(*) FROM ai_review_runs r2 WHERE r2.repo_id = r.repo_id AND r2.state = 'running') < r.max_concurrency
-			ORDER BY r.ready_at ASC NULLS FIRST, r.id ASC
-			LIMIT 1`, repoFilter, provider).Scan(&candRepoID)
+		err := tx.QueryRow(ctx, `SELECT r.repo_id`+readyForAcquire+`
+			ORDER BY r.ready_at ASC NULLS FIRST, r.id ASC LIMIT 1`, repoFilter, provider, req.IdempotencyKey).Scan(&candRepoID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -102,16 +101,9 @@ func (s *Service) AcquireNext(ctx context.Context, req AcquireRequest) (*Acquire
 			}
 			return err
 		}
-		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs r
-			WHERE r.state = 'ready'
-			  AND r.repo_id = $1
-			  AND ($2 = '' OR lower(r.repo_name) = lower($2))
-			  AND ($3 = '' OR r.provider = $3)
-			  AND (SELECT count(*) FROM ai_review_runs r2 WHERE r2.repo_id = r.repo_id AND r2.state = 'running') < r.max_concurrency
+		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+readyForAcquire+` AND r.repo_id = $4
 			ORDER BY r.ready_at ASC NULLS FIRST, r.id ASC
-			FOR UPDATE SKIP LOCKED
-			LIMIT 1`,
-			lockedRepoID, repoFilter, provider))
+			FOR UPDATE SKIP LOCKED LIMIT 1`, repoFilter, provider, req.IdempotencyKey, lockedRepoID))
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
@@ -121,27 +113,23 @@ func (s *Service) AcquireNext(ctx context.Context, req AcquireRequest) (*Acquire
 		run.Epoch++
 		run.AttemptCount++
 		run.State = StateRunning
+		now := s.now()
 		brief := renderTaskBrief(run)
 		bindDL := now.Add(time.Duration(run.BindTimeoutSeconds) * time.Second)
 		execDL := now.Add(time.Duration(run.TimeoutSeconds) * time.Second)
-		var att Attempt
-		err = tx.QueryRow(ctx, `INSERT INTO ai_review_attempts (
+		att, err := scanAttempt(tx.QueryRow(ctx, `INSERT INTO ai_review_attempts (
 			run_id, number, epoch, idempotency_key, environment_id,
 			task_brief, phase, bind_deadline, execution_deadline, started_at
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-		RETURNING id, run_id, number, epoch, idempotency_key, environment_id,
-			session_id, session_url, task_brief, phase, bind_deadline, bound_at, execution_deadline,
-			outcome_reason, verdict, report, raw_output, started_at, finished_at`,
+		RETURNING `+attemptSelectCols,
 			run.ID, run.AttemptCount, run.Epoch, req.IdempotencyKey, req.EnvironmentID,
 			brief, PhaseStarting, bindDL, execDL, now,
-		).Scan(&att.ID, &att.RunID, &att.Number, &att.Epoch, &att.IdempotencyKey, &att.EnvironmentID,
-			&att.SessionID, &att.SessionURL, &att.TaskBrief, &att.Phase, &att.BindDeadline, &att.BoundAt, &att.ExecutionDeadline,
-			&att.OutcomeReason, &att.Verdict, &att.ReportJSON, &att.RawOutput, &att.StartedAt, &att.FinishedAt)
+		))
 		if err != nil {
 			return err
 		}
 		run, err = scanRun(tx.QueryRow(ctx, `UPDATE ai_review_runs
-			SET state='running', epoch=$2, attempt_count=$3, current_attempt_id=$4, updated_at=$5
+			SET state='running', state_reason='', epoch=$2, attempt_count=$3, current_attempt_id=$4, updated_at=$5
 			WHERE id=$1
 			RETURNING `+runSelectCols,
 			run.ID, run.Epoch, run.AttemptCount, att.ID, now))
@@ -151,15 +139,7 @@ func (s *Service) AcquireNext(ctx context.Context, req AcquireRequest) (*Acquire
 		if err := s.enqueueCheckRun(ctx, tx, run.ID); err != nil {
 			return err
 		}
-		kickBox = true
-		out = &AcquireResult{
-			Action:            "start_new",
-			Run:               run,
-			Attempt:           &att,
-			TaskBrief:         brief,
-			BindDeadline:      bindDL,
-			ExecutionDeadline: execDL,
-		}
+		out = acquireResult("start_new", run, att)
 		return nil
 	})
 	if err != nil {
@@ -168,48 +148,39 @@ func (s *Service) AcquireNext(ctx context.Context, req AcquireRequest) (*Acquire
 	if out == nil {
 		return &AcquireResult{Action: "idle"}, nil
 	}
-	if kickBox {
+	if out.Action == "start_new" {
 		s.hub.KickOutbox()
 	}
 	return out, nil
 }
 
-func (s *Service) replayAcquireTx(ctx context.Context, tx pgx.Tx, idemKey, provider, repoFilter string) (*AcquireResult, bool, error) {
-	var att Attempt
-	err := tx.QueryRow(ctx, `SELECT id, run_id, number, epoch, idempotency_key, environment_id,
-		session_id, session_url, task_brief, phase, bind_deadline, bound_at, execution_deadline,
-		outcome_reason, verdict, report, raw_output, started_at, finished_at
-		FROM ai_review_attempts WHERE idempotency_key=$1 ORDER BY id DESC LIMIT 1 FOR UPDATE`, idemKey).
-		Scan(&att.ID, &att.RunID, &att.Number, &att.Epoch, &att.IdempotencyKey, &att.EnvironmentID,
-			&att.SessionID, &att.SessionURL, &att.TaskBrief, &att.Phase, &att.BindDeadline, &att.BoundAt, &att.ExecutionDeadline,
-			&att.OutcomeReason, &att.Verdict, &att.ReportJSON, &att.RawOutput, &att.StartedAt, &att.FinishedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+func replayAcquireTx(ctx context.Context, tx pgx.Tx, idemKey, provider, repoFilter string) (*AcquireResult, error) {
+	run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs r
+		WHERE r.state='running' AND ($2='' OR r.provider=$2) AND ($3='' OR lower(r.repo_name)=lower($3))
+		  AND EXISTS (SELECT 1 FROM ai_review_attempts a WHERE a.id=r.current_attempt_id AND a.idempotency_key=$1 AND a.epoch=r.epoch)
+		ORDER BY r.current_attempt_id DESC LIMIT 1 FOR UPDATE`, idemKey, provider, repoFilter))
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, att.RunID))
+	att, err := scanAttempt(tx.QueryRow(ctx, `SELECT `+attemptSelectCols+` FROM ai_review_attempts WHERE id=$1`, run.CurrentAttemptID))
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	if run.State != StateRunning || run.Epoch != att.Epoch {
-		return nil, false, nil
-	}
-	if provider != "" && run.Provider != provider {
-		return nil, false, nil
-	}
-	if repoFilter != "" && !strings.EqualFold(run.RepoName, repoFilter) {
-		return nil, false, nil
-	}
+	return acquireResult("resume", run, att), nil
+}
+
+func acquireResult(action string, run *Run, att *Attempt) *AcquireResult {
 	return &AcquireResult{
-		Action:            "resume",
+		Action:            action,
 		Run:               run,
-		Attempt:           &att,
+		Attempt:           att,
 		TaskBrief:         att.TaskBrief,
 		BindDeadline:      att.BindDeadline,
 		ExecutionDeadline: att.ExecutionDeadline,
-	}, true, nil
+	}
 }
 
 func (s *Service) BindSession(ctx context.Context, req BindRequest) (*Attempt, error) {
@@ -222,7 +193,7 @@ func (s *Service) BindSession(ctx context.Context, req BindRequest) (*Attempt, e
 		return nil, fmt.Errorf("%w：session_url 必须是有效的 http/https 地址", ErrInvalidArg)
 	}
 	now := s.now()
-	var att Attempt
+	var att *Attempt
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, req.RunID))
 		if err != nil {
@@ -231,21 +202,18 @@ func (s *Service) BindSession(ctx context.Context, req BindRequest) (*Attempt, e
 		if run.Epoch != req.Epoch || run.State != StateRunning {
 			return ErrStaleEpoch
 		}
-		if err := tx.QueryRow(ctx, `UPDATE ai_review_attempts
+		att, err = scanAttempt(tx.QueryRow(ctx, `UPDATE ai_review_attempts
 			SET session_id=$3,
 			    session_url=CASE WHEN $4<>'' THEN $4 ELSE session_url END,
 			    environment_id=CASE WHEN $5<>'' THEN $5 ELSE environment_id END,
 			    bound_at=coalesce(bound_at, $6),
 			    phase=$7
 			WHERE run_id=$1 AND epoch=$2
-			RETURNING id, run_id, number, epoch, idempotency_key, environment_id,
-				session_id, session_url, task_brief, phase, bind_deadline, bound_at, execution_deadline,
-				outcome_reason, verdict, report, raw_output, started_at, finished_at`,
+			RETURNING `+attemptSelectCols,
 			req.RunID, req.Epoch, sessionID, sessionURL,
 			strings.TrimSpace(req.EnvironmentID), now, PhaseRunning,
-		).Scan(&att.ID, &att.RunID, &att.Number, &att.Epoch, &att.IdempotencyKey, &att.EnvironmentID,
-			&att.SessionID, &att.SessionURL, &att.TaskBrief, &att.Phase, &att.BindDeadline, &att.BoundAt, &att.ExecutionDeadline,
-			&att.OutcomeReason, &att.Verdict, &att.ReportJSON, &att.RawOutput, &att.StartedAt, &att.FinishedAt); err != nil {
+		))
+		if err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET started_at=coalesce(started_at, $2), updated_at=$2 WHERE id=$1`, req.RunID, now); err != nil {
@@ -257,26 +225,22 @@ func (s *Service) BindSession(ctx context.Context, req BindRequest) (*Attempt, e
 		return nil, err
 	}
 	s.hub.KickOutbox()
-	return &att, nil
+	return att, nil
 }
 
 func (s *Service) GetStatus(ctx context.Context, runID, epoch int64) (*StatusResult, error) {
-	run, err := s.GetRun(ctx, runID)
+	var st StatusResult
+	err := s.db.QueryRow(ctx, `SELECT r.id, r.epoch, r.state, r.state_reason, coalesce(a.phase,'')
+		FROM ai_review_runs r LEFT JOIN ai_review_attempts a ON a.id=r.current_attempt_id
+		WHERE r.id=$1`, runID).Scan(&st.RunID, &st.Epoch, &st.State, &st.StateReason, &st.Phase)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
-	phase := ""
-	if run.CurrentAttemptID != nil {
-		_ = s.db.QueryRow(ctx, `SELECT phase FROM ai_review_attempts WHERE id=$1`, *run.CurrentAttemptID).Scan(&phase)
-	}
-	return &StatusResult{
-		RunID:       run.ID,
-		Epoch:       run.Epoch,
-		State:       run.State,
-		Phase:       phase,
-		Cancelled:   run.State == StateCancelled || (epoch > 0 && (run.Epoch != epoch || run.State != StateRunning)),
-		StateReason: run.StateReason,
-	}, nil
+	st.Cancelled = st.State == StateCancelled || (epoch > 0 && (st.Epoch != epoch || st.State != StateRunning))
+	return &st, nil
 }
 
 func (s *Service) SubmitResult(ctx context.Context, req SubmitRequest) (*SubmitResult, error) {
@@ -335,14 +299,22 @@ func (s *Service) SubmitResult(ctx context.Context, req SubmitRequest) (*SubmitR
 		if run.Epoch != req.Epoch {
 			return ErrStaleEpoch
 		}
+		replayed = false
 		if run.State != StateRunning {
-			if isTerminalState(run.State) && run.State == finalState &&
-				((len(cleanJSON) == 0 && len(run.ReportJSON) == 0) || bytes.Equal(cleanJSON, run.ReportJSON)) {
-				updated = run
-				replayed = true
-				return nil
+			if run.State != finalState {
+				return ErrStaleEpoch
 			}
-			return ErrStaleEpoch
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ai_review_attempts
+				WHERE run_id=$1 AND epoch=$2 AND phase=$3 AND outcome_reason=$4
+				  AND report IS NOT DISTINCT FROM $5::jsonb)`,
+				run.ID, req.Epoch, attPhase, reason, nullableJSON(cleanJSON)).Scan(&replayed); err != nil {
+				return err
+			}
+			if !replayed {
+				return ErrStaleEpoch
+			}
+			updated = run
+			return nil
 		}
 		summary := ""
 		if parsedReport != nil {

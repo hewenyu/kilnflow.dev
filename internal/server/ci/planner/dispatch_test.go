@@ -83,6 +83,48 @@ func TestDispatch(t *testing.T) {
 	}
 }
 
+func TestDispatchChecksInputsBeforeCreatingRun(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.commit(map[string]string{wf("manual.yml"): `on:
+  workflow_dispatch:
+    inputs:
+      enabled: {type: boolean, required: true}
+      suite: {type: choice, options: [short, full], default: short}
+jobs:
+  test:
+    if: inputs.enabled
+    runs-on: linux/arm64
+    steps:
+      - run: echo ${{ inputs.suite }}
+`})
+	req := &DispatchRequest{Repo: e.repo.FullName(), Workflow: "manual", Source: SourceCLI, RequestID: "retry"}
+	for _, tc := range []struct {
+		inputs map[string]string
+		want   string
+	}{
+		{nil, "缺少必填的 enabled"},
+		{map[string]string{"enabled": "treu"}, "enabled 只能是 true 或 false"},
+		{map[string]string{"enabled": "true", "suite": "quick"}, "suite 只能是 short、full 之一"},
+		{map[string]string{"enabled": "true", "extra": "1"}, "workflow 没有声明 extra"},
+	} {
+		req.Inputs = tc.inputs
+		id, err := e.p.Dispatch(e.ctx, req)
+		de, ok := errors.AsType[*DispatchError](err)
+		if id != 0 || !ok || de.Field != "inputs" || !strings.Contains(de.Error(), tc.want) || e.countRuns() != 0 {
+			t.Fatalf("无效输入 %v 创建了 run 或未指出错误：id=%d err=%v，期望 %q", tc.inputs, id, err, tc.want)
+		}
+	}
+	req.Inputs = map[string]string{"enabled": "true"}
+	id, err := e.p.Dispatch(e.ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := e.jobs(id, 0)["test"]; j == nil || j.State != store.JobPending || j.Spec.Steps[0].Run != "echo short" {
+		t.Fatalf("修正输入后应按默认选项执行：%+v", j)
+	}
+}
+
 // TestDispatchIdempotent：同一个 RequestID 只建一个 run（重复提交返回同一个 run）；没有 RequestID 时每次都新建。
 func TestDispatchIdempotent(t *testing.T) {
 	t.Parallel()
@@ -130,6 +172,7 @@ func TestDispatchErrors(t *testing.T) {
 		{"短 ref 不存在", "tester/demo", "manual", "nope", "ref", "找不到 ref nope", DispatchRefNotFound, "nope"},
 		{"workflow 文件不存在", "tester/demo", "missing", "", "workflow", ".kiln/workflows/missing.yml", DispatchWorkflowMissing, "missing.yml"},
 		{"没有声明 workflow_dispatch", "tester/demo", "ev", "", "workflow", "没有声明 on.workflow_dispatch", DispatchNotDispatchable, "ev.yml"},
+		{"未选择 workflow", "tester/demo", "", "", "workflow", "请选择 workflow", DispatchWorkflowMissing, ""},
 		{"仓库不在 Kiln 中", "tester/none", "manual", "", "", "仓库不在 Kiln 中", "", ""},
 	}
 	for _, tt := range tests {

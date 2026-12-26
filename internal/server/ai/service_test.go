@@ -208,6 +208,45 @@ func TestPlanReadsRulesFromBaseSHANotHeadSHA(t *testing.T) {
 	}
 }
 
+func TestTriggerManualRefDoesNotPublishPRReview(t *testing.T) {
+	h, ev := newParallelReview(t)
+	ctx := t.Context()
+	r, err := h.svc.TriggerManual(ctx, ManualRequest{Repo: h.repo, Ref: " main ", Actor: "bob"})
+	if err != nil || r == nil || r.State != StateReady || r.PRNumber != 0 || r.TriggerSource != "manual" ||
+		r.Sender != "bob" || r.FamilyID != r.ID || r.HeadRef != "refs/heads/main" || r.HeadSHA != ev.HeadSHA ||
+		r.RulesCommit != ev.HeadSHA || r.Instructions != "规则" {
+		t.Fatalf("手动分支审计应从指定提交读取规则：%+v err=%v", r, err)
+	}
+	acq, err := h.svc.AcquireNext(ctx, AcquireRequest{Provider: r.Provider})
+	if err != nil || acq == nil || acq.Run == nil || acq.Run.ID != r.ID {
+		t.Fatalf("领取失败：%+v err=%v", acq, err)
+	}
+	res, err := h.svc.SubmitResult(ctx, SubmitRequest{
+		RunID: r.ID, Epoch: acq.Run.Epoch, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues),
+	})
+	if err != nil || res == nil || res.Run == nil || res.Run.State != StateSucceeded || res.Run.PRReviewState() != "" {
+		t.Fatalf("分支审计不应显示 PR 投递状态：%+v err=%v", res, err)
+	}
+	var published bool
+	if err := h.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM outbox WHERE kind=$1)`, KindPRReview).Scan(&published); err != nil || published {
+		t.Fatalf("分支审计不能安排 PR 评论：published=%v err=%v", published, err)
+	}
+}
+
+func TestTriggerManualPRUsesBaseRules(t *testing.T) {
+	h, ev := newParallelReview(t)
+	h.git.run("checkout", "-q", "-b", ev.HeadRef)
+	head := h.git.commit(map[string]string{".kiln/agent/review.md": "分支规则"}, "head")
+	h.fake.SetPull(&fakegithub.Repo{Owner: h.repo.Owner, Name: h.repo.Name}, fakegithub.Pull{
+		Number: ev.PRNumber, HeadRef: ev.HeadRef, HeadSHA: head, BaseRef: ev.BaseRef, BaseSHA: ev.BaseSHA,
+	})
+	r, err := h.svc.TriggerManual(t.Context(), ManualRequest{Repo: h.repo, PRNumber: ev.PRNumber, Actor: "bob"})
+	if err != nil || r == nil || r.State != StateReady || r.PRNumber != ev.PRNumber || r.TriggerSource != "manual" ||
+		r.Sender != "bob" || r.HeadSHA != head || r.RulesCommit != ev.BaseSHA || r.Instructions != "规则" {
+		t.Fatalf("手动 PR 审计应从目标分支读取规则：%+v err=%v", r, err)
+	}
+}
+
 func TestSubmitResultRejectsStaleEpochAndSavesReport(t *testing.T) {
 	t.Parallel()
 	h, baseSHA := newHarness(t, map[string]string{
@@ -227,16 +266,32 @@ func TestSubmitResultRejectsStaleEpochAndSavesReport(t *testing.T) {
 	if _, err := h.svc.BindSession(t.Context(), BindRequest{RunID: run.ID, Epoch: 1, SessionID: "sess-1"}); err != nil {
 		t.Fatal(err)
 	}
+	if st, err := h.svc.GetStatus(t.Context(), run.ID, 1); err != nil || st.Cancelled || st.Phase != PhaseRunning || st.Epoch != 1 {
+		t.Fatalf("已绑定的当前 attempt 状态错误：%+v err=%v", st, err)
+	}
+	if _, err := h.svc.GetStatus(t.Context(), -1, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("不存在的审计应返回 ErrNotFound：%v", err)
+	}
 	if _, err := h.svc.SubmitResult(t.Context(), SubmitRequest{
 		RunID: run.ID, Epoch: 99, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues),
 	}); !errors.Is(err, ErrStaleEpoch) {
 		t.Fatalf("过期 epoch 必须返回 ErrStaleEpoch，实际 %v", err)
 	}
-	res, err := h.svc.SubmitResult(t.Context(), SubmitRequest{
+	req := SubmitRequest{
 		RunID: run.ID, Epoch: 1, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues),
-	})
-	if err != nil || res.Run.State != StateSucceeded || res.Run.Verdict != aireport.VerdictNoIssues {
+	}
+	res, err := h.svc.SubmitResult(t.Context(), req)
+	if err != nil || res.Replayed || res.Run.State != StateSucceeded || res.Run.Verdict != aireport.VerdictNoIssues {
 		t.Fatalf("SubmitResult failed: %+v err=%v", res, err)
+	}
+	h.now = h.now.Add(time.Minute)
+	replayed, err := h.svc.SubmitResult(t.Context(), req)
+	if err != nil || !replayed.Replayed || !replayed.Run.UpdatedAt.Equal(res.Run.UpdatedAt) {
+		t.Fatalf("同一报告重试应返回已保存的结果：%+v err=%v", replayed, err)
+	}
+	req.ReportJSON = []byte(strings.Replace(string(req.ReportJSON), "完成审计", "另一份报告", 1))
+	if _, err := h.svc.SubmitResult(t.Context(), req); !errors.Is(err, ErrStaleEpoch) {
+		t.Fatalf("结论相同但内容不同的报告不能当作重放：%v", err)
 	}
 	verifs, err := h.svc.PRVerifications(t.Context(), h.db, h.repo.ID, 9, baseSHA, "main", false)
 	if err != nil || len(verifs) != 1 || verifs[0].Source != SourceAIReview || !verifs[0].Builtin || verifs[0].State != string(store.RunSucceeded) {
@@ -250,6 +305,31 @@ func TestSubmitResultRejectsStaleEpochAndSavesReport(t *testing.T) {
 	after, err := h.svc.GetRun(t.Context(), run.ID)
 	if err != nil || after.Verdict != aireport.VerdictNoIssues || len(after.ReportJSON) == 0 {
 		t.Fatalf("Purge 后必须保留 verdict 和 report：%+v err=%v", after, err)
+	}
+}
+
+func TestListRunsOmitDetails(t *testing.T) {
+	t.Parallel()
+	h, ev := newParallelReview(t)
+	run := h.planReady(ev)
+	acq, err := h.svc.AcquireNext(t.Context(), AcquireRequest{Provider: "codex-cloud"})
+	if err != nil || acq.Action != "start_new" {
+		t.Fatalf("领取审计失败：%+v err=%v", acq, err)
+	}
+	if _, err := h.svc.SubmitResult(t.Context(), SubmitRequest{
+		RunID: run.ID, Epoch: acq.Run.Epoch, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, omit := range []bool{true, false} {
+		runs, err := h.svc.ListRuns(t.Context(), ListFilter{RepoID: h.repo.ID, OmitDetails: omit})
+		if err != nil || len(runs) != 1 || runs[0].ID != run.ID || runs[0].PRReviewState() != ReviewPending {
+			t.Fatalf("列表应保留投递状态：%+v err=%v", runs, err)
+		}
+		got := runs[0]
+		if (got.Instructions == "") != omit || (len(got.ReportJSON) == 0) != omit || (got.SummaryMarkdown == "") != omit {
+			t.Errorf("OmitDetails=%v，规则、报告、摘要长度为 %d、%d、%d", omit, len(got.Instructions), len(got.ReportJSON), len(got.SummaryMarkdown))
+		}
 	}
 }
 
@@ -281,7 +361,8 @@ func TestAfterFastCIAndSweeperRetry(t *testing.T) {
 	if got.State != StateReady {
 		t.Fatalf("fast CI 通过后应转为 ready，实际 %s", got.State)
 	}
-	acq, err := h.svc.AcquireNext(t.Context(), AcquireRequest{Provider: "codex-cloud"})
+	req := AcquireRequest{Provider: "codex-cloud", IdempotencyKey: "first"}
+	acq, err := h.svc.AcquireNext(t.Context(), req)
 	if err != nil || acq.Action != "start_new" {
 		t.Fatalf("acquire failed: %+v err=%v", acq, err)
 	}
@@ -292,5 +373,20 @@ func TestAfterFastCIAndSweeperRetry(t *testing.T) {
 	got, _ = h.svc.GetRun(t.Context(), run.ID)
 	if got.State != StateReady || got.LostCount != 1 {
 		t.Fatalf("bind 超时且有重试余量应回到 ready，实际 state=%s lost=%d", got.State, got.LostCount)
+	}
+	if retry, err := h.svc.AcquireNext(t.Context(), req); err != nil || retry.Action != "idle" {
+		t.Fatalf("过期请求不能重新领取原任务：%+v err=%v", retry, err)
+	}
+	req.IdempotencyKey = "second"
+	retry, err := h.svc.AcquireNext(t.Context(), req)
+	if err != nil || retry.Action != "start_new" || retry.Run.Epoch != acq.Run.Epoch+1 {
+		t.Fatalf("新请求应能重新领取：%+v err=%v", retry, err)
+	}
+	h.now = h.now.Add(31 * time.Second)
+	if err := h.svc.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.SubmitResult(t.Context(), SubmitRequest{RunID: run.ID, Epoch: retry.Run.Epoch, Outcome: "failed", Reason: "云端审计会话绑定超时"}); !errors.Is(err, ErrStaleEpoch) {
+		t.Fatalf("超时结束的 attempt 不接受迟到的失败结果：%v", err)
 	}
 }

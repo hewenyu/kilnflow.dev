@@ -2,7 +2,7 @@ import { ShieldCheckIcon } from '@primer/octicons-react'
 import { ActionList, ActionMenu, FormControl, Label, LinkButton, Select, TextInput } from '@primer/react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
-import { useLive } from '../app/live'
+import { liveSeconds, useLive } from '../app/live'
 import { Box, BoxHeader, BoxRow } from '../components/Box'
 import { EmptyState } from '../components/EmptyState'
 import { Form, SubmitButton } from '../components/Form'
@@ -117,10 +117,10 @@ function listURL(state: string, repo: string, before?: number): string {
 function AIReviews({ data, env }: PageProps<Data>) {
   const t = useT()
   const admin = env.Session?.Admin === true
-  useLive(data.Runs.some((r) => isOpenAIReview(r.State)))
+  useLive(true)
   return (
     <>
-      <PageHeader title={t('nav.aiReviews')} description={t('aiReviews.description')} />
+      <PageHeader title={t('nav.aiReviews')} description={t('aiReviews.description', { seconds: liveSeconds })} />
       {admin && data.Repos.length > 0 && (
         <Box className={css.triggerBox}>
           <BoxHeader title={t('aiReviews.triggerTitle')} />

@@ -183,12 +183,14 @@ func displayName(j *Job, combo map[string]any, order []string, ctx expr.Context)
 		if err != nil {
 			return "", fmt.Errorf("name：%w", err)
 		}
-		name = n
-		refs, err := expr.StringRefs(j.Name)
-		if err != nil {
-			return "", fmt.Errorf("name：%w", err)
+		if strings.TrimSpace(n) != "" {
+			name = n
+			refs, err := expr.StringRefs(j.Name)
+			if err != nil {
+				return "", fmt.Errorf("name：%w", err)
+			}
+			nameRefsMatrix = refersTo(refs, ctxMatrix)
 		}
-		nameRefsMatrix = refersTo(refs, ctxMatrix)
 	}
 	if len(combo) == 0 || nameRefsMatrix {
 		return name, nil

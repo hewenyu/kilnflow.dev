@@ -16,7 +16,7 @@ Dashboard（`internal/server/web/ai_reviews.go`）此前直接调用 `ai.Service
 
 - **维持 Dashboard 直连 `ai.Service`**：会导致审计字段、错误语义与未来新增恢复操作在 Web 和 RPC 两处持续漂移。
 - **在后台任务中自动重试 `unknown` 外部写操作**：违反 C19，可能向 PR 重复发 review 或重复留言关闭 issue。
-- **将 `web.Deps.AI` 立即删除**：需同步修改所有调用方且破坏最小改动范围；保留字段签名兼容，实际业务路径统一走 `d.admin`。
+- **移除 `web.Deps.AI`**　切换管理入口时曾暂留该字段以缩小改动范围。后续核对组装点发现只有 `internal/server/server.go` 传入，业务均走 `d.admin`，已连同未读取的 `Dashboard.ai` 一并删除。
 
 ## Consequences
 

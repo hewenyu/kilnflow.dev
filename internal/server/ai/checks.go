@@ -166,10 +166,11 @@ func scanRun(row pgx.Row) (*Run, error) {
 		&r.PRNumber, &r.HeadRef, &r.HeadSHA, &r.BaseRef, &r.BaseSHA, &r.FamilyID, &r.GroupKey, &r.RerunOf,
 		&r.TriggerMode, &r.FastChecks, &r.DebounceSeconds, &r.DebounceUntil, &r.MaxConcurrency,
 		&r.BindTimeoutSeconds, &r.TimeoutSeconds, &r.LostRetries, &r.RulesCommit, &r.RulesDigest,
-		&r.Instructions, &r.AllowedRepos, &r.ConfigError, &r.State, &r.StateReason,
+		&r.ConfigError, &r.State, &r.StateReason,
 		&r.Epoch, &r.AttemptCount, &r.LostCount, &r.CurrentAttemptID, &r.CheckRunID, &r.Verdict,
-		&r.ReportJSON, &r.SummaryMarkdown, &r.ReviewURL, &r.ReviewState, &r.CreatedAt, &r.ReadyAt, &r.StartedAt,
+		&r.ReviewURL, &r.ReviewState, &r.CreatedAt, &r.ReadyAt, &r.StartedAt,
 		&r.FinishedAt, &r.PurgedAt, &r.UpdatedAt,
+		&r.Instructions, &r.AllowedRepos, &r.ReportJSON, &r.SummaryMarkdown,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -180,11 +181,13 @@ func scanRun(row pgx.Row) (*Run, error) {
 	return &r, nil
 }
 
-const runSelectCols = `id, repo_id, repo_name, provider, model, trigger_source, sender,
+const runMetadataCols = `id, repo_id, repo_name, provider, model, trigger_source, sender,
 	pr_number, head_ref, head_sha, base_ref, base_sha, coalesce(family_id, id), group_key, rerun_of,
 	trigger_mode, fast_checks, debounce_seconds, debounce_until, max_concurrency,
 	bind_timeout_seconds, timeout_seconds, lost_retries, rules_commit, rules_digest,
-	instructions, allowed_repos, config_error, state, state_reason,
+	config_error, state, state_reason,
 	epoch, attempt_count, lost_count, current_attempt_id, check_run_id, verdict,
-	report, summary_markdown, review_url, review_state, created_at, ready_at, started_at,
+	review_url, review_state, created_at, ready_at, started_at,
 	finished_at, purged_at, updated_at`
+
+const runSelectCols = runMetadataCols + `, instructions, allowed_repos, report, summary_markdown`

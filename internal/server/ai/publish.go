@@ -31,13 +31,13 @@ func (s *Service) HandlePRReviewOutbox(ctx context.Context, payload []byte) erro
 		return fmt.Errorf("解析 ai.pr_review payload：%w", err)
 	}
 	run, err := s.GetRun(ctx, p.RunID)
-	if errors.Is(err, ErrNotFound) || run.PRNumber <= 0 || len(run.ReportJSON) == 0 {
+	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if run.ReviewURL != "" || run.ReviewState == ReviewPublished || run.ReviewState == ReviewUnknown {
+	if run.PRNumber <= 0 || len(run.ReportJSON) == 0 || run.ReviewURL != "" || run.ReviewState == ReviewPublished || run.ReviewState == ReviewUnknown {
 		return nil
 	}
 	repo, err := store.GetRepo(ctx, s.db, run.RepoID)

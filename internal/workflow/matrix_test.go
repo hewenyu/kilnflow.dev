@@ -188,6 +188,8 @@ func TestDisplayName(t *testing.T) {
 		{"name 引用了 matrix", "name: Build ${{ matrix.os }}\n    strategy: { matrix: { os: [l, d] } }", []string{"Build l", "Build d"}},
 		{"name 通过下标引用 MATRIX", "name: Build ${{ MATRIX['os'] }}\n    strategy: { matrix: { os: [l] } }", []string{"Build l"}},
 		{"没有矩阵", "name: Plain", []string{"Plain"}},
+		{"名称变量未设置", "name: ${{ vars.LABEL }}", []string{"a"}},
+		{"名称为空仍区分矩阵变体", "name: ${{ vars.LABEL }}\n    strategy: { matrix: { os: [l, d] } }", []string{"a (l)", "a (d)"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

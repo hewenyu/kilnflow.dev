@@ -25,6 +25,7 @@ type Pull struct {
 	HeadRef string
 	HeadSHA string
 	BaseRef string
+	BaseSHA string
 	// ForkRepoID 非 0 时 PR 来自这个仓库（fork）。
 	ForkRepoID     int64
 	Labels         []string
@@ -128,7 +129,7 @@ func (s *Server) pullJSON(rp *Repo, p *Pull) map[string]any {
 		"number": p.Number, "title": p.Title, "body": p.Body, "state": p.State, "draft": p.Draft, "merged": p.Merged,
 		"labels": labelsJSON(p.Labels), "user": s.authorJSON(p.Author),
 		"head": map[string]any{"ref": p.HeadRef, "sha": p.HeadSHA, "repo": headRepo},
-		"base": map[string]any{"ref": p.BaseRef, "repo": repo},
+		"base": map[string]any{"ref": p.BaseRef, "sha": p.BaseSHA, "repo": repo},
 	}
 	if p.Merged {
 		m["merged_at"] = "2026-01-01T00:00:00Z"

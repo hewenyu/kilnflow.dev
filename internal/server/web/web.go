@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
@@ -79,8 +78,6 @@ type Deps struct {
 	Log  *slog.Logger
 	// AppSlug 返回 GitHub App 的 slug（未知时为空），显示在设置页。
 	AppSlug func() string
-	// AI 是云端 AI 审计服务。
-	AI *ai.Service
 }
 
 // Dashboard 是 Dashboard 的 HTTP 处理器集合，用 Register 注册路由。
@@ -88,7 +85,6 @@ type Dashboard struct {
 	cfg     Config
 	db      *store.DB
 	admin   *admin.Service
-	ai      *ai.Service
 	keys    *auth.Keys
 	log     *slog.Logger
 	appSlug func() string
@@ -111,7 +107,7 @@ type Dashboard struct {
 // New 返回 Dashboard。
 func New(cfg Config, deps Deps) (*Dashboard, error) {
 	return &Dashboard{
-		cfg: cfg, db: deps.DB, admin: deps.Admin, ai: deps.AI, keys: deps.Keys, log: deps.Log, appSlug: deps.AppSlug,
+		cfg: cfg, db: deps.DB, admin: deps.Admin, keys: deps.Keys, log: deps.Log, appSlug: deps.AppSlug,
 		httpClient:   &http.Client{Timeout: 30 * time.Second},
 		githubURL:    githubWebURL,
 		reveals:      newEnrollReveals(),

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -108,8 +109,9 @@ type Service struct {
 	prPlanned   func(ctx context.Context, q store.Querier, repoID int64, pr int, head, baseRef string) (bool, error)
 	nowFn       func() time.Time
 
-	mu      sync.RWMutex
-	drivers map[string]Driver
+	waitingAfter atomic.Int64
+	mu           sync.RWMutex
+	drivers      map[string]Driver
 }
 
 func New(cfg Config, d Deps) *Service {
@@ -223,6 +225,15 @@ type Run struct {
 	FinishedAt         *time.Time
 	PurgedAt           *time.Time
 	UpdatedAt          time.Time
+}
+
+// PRReviewState 返回对用户可见的投递状态。表中 pending 是默认值，
+// 只有提交报告（写入 verdict）的 PR 审计尝试才会安排投递。沿用旧结果时没有新尝试。
+func (r *Run) PRReviewState() string {
+	if r.ReviewState == ReviewPending && (r.PRNumber <= 0 || r.AttemptCount == 0 || r.Verdict == "") {
+		return ""
+	}
+	return r.ReviewState
 }
 
 type Attempt struct {

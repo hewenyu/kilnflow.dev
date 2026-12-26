@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -118,13 +120,13 @@ func (s *Service) planPullRequestTx(
 	headCfg *agentcfg.Config,
 	rulesDigest, instructions string,
 	allowedRepos []string,
-	now timeVal,
+	now time.Time,
 	debounceSec int,
 ) (*Run, bool, error) {
 	if err := store.LockXact(ctx, tx, groupLockKey(ev.Repo.ID, groupKey)); err != nil {
 		return nil, false, err
 	}
-	existing, err := s.lookupOrClearCancelledDedupeTx(ctx, tx, dedupeKey)
+	existing, err := replayPlanTx(ctx, tx, dedupeKey, allowedRepos)
 	if err != nil {
 		return nil, false, err
 	}
@@ -192,18 +194,26 @@ func (s *Service) planPullRequestTx(
 	return created, true, nil
 }
 
-func (s *Service) lookupOrClearCancelledDedupeTx(ctx context.Context, tx pgx.Tx, dedupeKey string) (*Run, error) {
-	existing, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE dedupe_key=$1 FOR UPDATE`, dedupeKey))
-	if errors.Is(err, ErrNotFound) {
+// 去重键在首条记录上，实际生效的是这个 PR 最近一次规划或重跑的结果。
+func replayPlanTx(ctx context.Context, tx pgx.Tx, dedupeKey string, allowedRepos []string) (*Run, error) {
+	var firstID, repoID int64
+	var pr int
+	err := tx.QueryRow(ctx, `SELECT id, repo_id, pr_number FROM ai_review_runs WHERE dedupe_key=$1`, dedupeKey).
+		Scan(&firstID, &repoID, &pr)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if existing.State != StateCancelled {
-		return existing, nil
+	latest, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+latestPRRun+` FOR UPDATE`, repoID, pr))
+	if err != nil {
+		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET dedupe_key=NULL WHERE id=$1`, existing.ID); err != nil {
+	if latest.FamilyID == firstID && latest.State != StateCancelled && slices.Equal(latest.AllowedRepos, allowedRepos) {
+		return latest, nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET dedupe_key=NULL WHERE id=$1`, firstID); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -217,7 +227,7 @@ func (s *Service) tryCarryOverTx(
 	headCfg *agentcfg.Config,
 	rulesDigest, instructions string,
 	allowedRepos []string,
-	now timeVal,
+	now time.Time,
 ) (*Run, error) {
 	prevHead, err := s.updatedFrom(ctx, tx, ev.Repo.ID, ev.PRNumber, ev.HeadSHA, ev.BaseRef)
 	if err != nil || prevHead == "" {
@@ -232,7 +242,7 @@ func (s *Service) tryCarryOverTx(
 	if err != nil {
 		return nil, err
 	}
-	if prev.State != StateSucceeded || prev.RulesDigest != rulesDigest {
+	if prev.State != StateSucceeded || prev.RulesDigest != rulesDigest || !slices.Equal(prev.AllowedRepos, allowedRepos) {
 		return nil, nil
 	}
 	if err := s.supersedeGroupTx(ctx, tx, ev.Repo.ID, groupKey, 0, "已被新的提交取代"); err != nil {
@@ -295,7 +305,7 @@ func (s *Service) createFailedConfigRun(ctx context.Context, ev PullRequestEvent
 		if err := store.LockXact(ctx, tx, groupLockKey(ev.Repo.ID, groupKey)); err != nil {
 			return err
 		}
-		existing, err := s.lookupOrClearCancelledDedupeTx(ctx, tx, dedupeKey)
+		existing, err := replayPlanTx(ctx, tx, dedupeKey, nil)
 		if err != nil {
 			return err
 		}
@@ -342,10 +352,14 @@ func (s *Service) TriggerManual(ctx context.Context, req ManualRequest) (*Run, e
 	if req.Repo == nil {
 		return nil, ErrInvalidArg
 	}
+	req.Ref = strings.TrimSpace(req.Ref)
+	if req.PRNumber < 0 || (req.PRNumber == 0 && req.Ref == "") || (req.PRNumber > 0 && req.Ref != "") {
+		return nil, fmt.Errorf("%w：请指定 PR 编号或 ref，二者只能选一个", ErrInvalidArg)
+	}
+	if s.gh == nil {
+		return nil, errors.New("未配置 GitHub App")
+	}
 	if req.PRNumber > 0 {
-		if s.gh == nil {
-			return nil, errors.New("未配置 GitHub App")
-		}
 		pr, err := s.gh.Inst(req.Repo.InstallationID).GetPull(ctx, req.Repo.FullName(), req.PRNumber)
 		if err != nil {
 			return nil, err
@@ -364,9 +378,6 @@ func (s *Service) TriggerManual(ctx context.Context, req ManualRequest) (*Run, e
 			Source:   "manual",
 			Draft:    pr.Draft,
 		})
-	}
-	if s.gh == nil {
-		return nil, errors.New("未配置 GitHub App")
 	}
 	fullRef, sha, err := gitread.ResolveRef(ctx, s.gh.Inst(req.Repo.InstallationID), req.Repo, req.Ref)
 	if err != nil {
@@ -477,9 +488,9 @@ func (s *Service) resolveBaseRules(ctx context.Context, ev PullRequestEvent, ded
 	return instRaw, allowedRepos, nil, nil
 }
 
-func (s *Service) initialReviewState(ctx context.Context, q store.Querier, ev PullRequestEvent, headCfg *agentcfg.Config, now timeVal, debounceSec int) (string, *timeVal, *timeVal, *timeVal, string, error) {
+func (s *Service) initialReviewState(ctx context.Context, q store.Querier, ev PullRequestEvent, headCfg *agentcfg.Config, now time.Time, debounceSec int) (string, *time.Time, *time.Time, *time.Time, string, error) {
 	if debounceSec > 0 {
-		t := now.Add(seconds(debounceSec))
+		t := now.Add(time.Duration(debounceSec) * time.Second)
 		return StateDebouncing, &t, nil, nil, "", nil
 	}
 	gate, err := s.evaluateCIGate(ctx, q, ev.Repo.ID, ev.PRNumber, ev.HeadSHA, ev.BaseRef, headCfg.Review.Trigger.Mode, headCfg.Review.Trigger.FastChecks, ev.CIPlanned)

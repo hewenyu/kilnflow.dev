@@ -233,6 +233,11 @@ func (d *decoder) parseDispatchInput(k, v *yaml.Node) DispatchInput {
 	default:
 		d.errAt(k, "input %s 的类型只能是 string、boolean、choice", in.Name)
 	}
+	if in.Default != "" {
+		if p := in.problem(in.Default); p.Code != "" {
+			d.errAt(k, "默认值无效，%s", p)
+		}
+	}
 	return in
 }
 

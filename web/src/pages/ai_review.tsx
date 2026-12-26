@@ -43,6 +43,7 @@ const reportSchema = z.object({
 const schema = z.object({
   Run: aiReviewViewSchema,
   Attempts: list(attemptSchema),
+  CanRerun: z.boolean(),
 })
 
 type Data = z.infer<typeof schema>
@@ -85,7 +86,8 @@ function AIReviewDetail({ data, env }: PageProps<Data>) {
   const t = useT()
   const r = data.Run
   const admin = env.Session?.Admin === true
-  useLive(isOpenAIReview(r.State))
+  const open = isOpenAIReview(r.State)
+  useLive(open || r.ReviewState === 'pending' || r.ReviewState === 'publishing')
   const parsedReport = reportSchema.safeParse(r.Report)
   const findings = parsedReport.success ? (parsedReport.data.findings ?? []) : []
   const reviewStateKey = r.ReviewState ? reviewStateLabelKeys[r.ReviewState] : undefined
@@ -117,7 +119,7 @@ function AIReviewDetail({ data, env }: PageProps<Data>) {
                 </ConfirmForm>
               </>
             )}
-            {admin && isOpenAIReview(r.State) && (
+            {admin && open && (
               <ConfirmForm
                 action={`/ai/reviews/${r.ID}/cancel`}
                 button={t('aiReview.cancel')}
@@ -129,7 +131,7 @@ function AIReviewDetail({ data, env }: PageProps<Data>) {
                 {t('aiReview.cancelConfirmBody')}
               </ConfirmForm>
             )}
-            {admin && !isOpenAIReview(r.State) && (
+            {admin && data.CanRerun && (
               <ConfirmForm
                 action={`/ai/reviews/${r.ID}/rerun`}
                 button={t('aiReview.rerun')}

@@ -28,66 +28,11 @@ func (s *Service) OnCIVerificationChanged(ctx context.Context, repoID int64, pr 
 		return err
 	}
 	for _, id := range ids {
-		if _, err := s.advanceWaitingCI(ctx, id); err != nil {
+		if err := s.advanceCIGate(ctx, id); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func (s *Service) advanceWaitingCI(ctx context.Context, runID int64) (bool, error) {
-	now := s.now()
-	changed := false
-	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
-		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, runID))
-		if errors.Is(err, ErrNotFound) || run.State != StateWaitingCI {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		gate, err := s.evaluateCIGate(ctx, tx, run.RepoID, run.PRNumber, run.HeadSHA, run.BaseRef, run.TriggerMode, run.FastChecks, false)
-		if err != nil {
-			return err
-		}
-		switch gate {
-		case ciGateReady:
-			if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET state='ready', ready_at=$2, updated_at=$2 WHERE id=$1`, run.ID, now); err != nil {
-				return err
-			}
-			if err := s.enqueueCheckRun(ctx, tx, run.ID); err != nil {
-				return err
-			}
-			if err := s.notifyReadyTx(ctx, tx, run.signal("")); err != nil {
-				return err
-			}
-			changed = true
-		case ciGateFailed:
-			reason := "前置 CI 未通过"
-			if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET state='cancelled', state_reason=$2, finished_at=$3, updated_at=$3 WHERE id=$1`,
-				run.ID, reason, now); err != nil {
-				return err
-			}
-			if err := s.enqueueCheckRun(ctx, tx, run.ID); err != nil {
-				return err
-			}
-			if err := s.outbox.PRVerified(ctx, tx, run.RepoID, run.PRNumber, false); err != nil {
-				return err
-			}
-			if err := s.notifyCancelledTx(ctx, tx, run.signal(reason)); err != nil {
-				return err
-			}
-			changed = true
-		}
-		return nil
-	})
-	if err != nil {
-		return false, err
-	}
-	if changed {
-		s.hub.KickOutbox()
-	}
-	return changed, nil
 }
 
 func (s *Service) CancelPullRequest(ctx context.Context, repoID int64, pr int, reason string) error {
@@ -97,6 +42,26 @@ func (s *Service) CancelPullRequest(ctx context.Context, repoID int64, pr int, r
 	return s.supersedeGroup(ctx, repoID, s.GroupKeyForPR(pr), 0, reason)
 }
 
+func lockRunTx(ctx context.Context, tx pgx.Tx, runID int64) (*Run, error) {
+	var repoID, familyID int64
+	var key string
+	err := tx.QueryRow(ctx, `SELECT repo_id, group_key, coalesce(family_id, id) FROM ai_review_runs WHERE id=$1`, runID).
+		Scan(&repoID, &key, &familyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if key == "" {
+		key = fmt.Sprintf("family:%d", familyID)
+	}
+	if err := store.LockXact(ctx, tx, groupLockKey(repoID, key)); err != nil {
+		return nil, err
+	}
+	return scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, runID))
+}
+
 func (s *Service) CancelRun(ctx context.Context, runID int64, actor, reason string) (*Run, error) {
 	if reason == "" {
 		reason = "已取消"
@@ -104,25 +69,16 @@ func (s *Service) CancelRun(ctx context.Context, runID int64, actor, reason stri
 	if actor != "" {
 		reason = fmt.Sprintf("%s（%s）", reason, actor)
 	}
-	orig, err := s.GetRun(ctx, runID)
-	if err != nil {
-		return nil, err
-	}
-	now := s.now()
 	var updated *Run
-	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		if orig.GroupKey != "" {
-			if err := store.LockXact(ctx, tx, groupLockKey(orig.RepoID, orig.GroupKey)); err != nil {
-				return err
-			}
-		}
-		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, runID))
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		run, err := lockRunTx(ctx, tx, runID)
 		if err != nil {
 			return err
 		}
 		if !isOpenState(run.State) {
 			return ErrInvalidStat
 		}
+		now := s.now()
 		if run.CurrentAttemptID != nil {
 			if _, err := tx.Exec(ctx, `UPDATE ai_review_attempts SET phase=$2, outcome_reason=$3, finished_at=$4 WHERE id=$1 AND phase IN ($5,$6)`,
 				*run.CurrentAttemptID, PhaseCancelled, reason, now, PhaseStarting, PhaseRunning); err != nil {
@@ -151,65 +107,64 @@ func (s *Service) CancelRun(ctx context.Context, runID int64, actor, reason stri
 	return updated, nil
 }
 
+func (s *Service) CheckRerun(ctx context.Context, q store.Querier, orig *Run) error {
+	if orig == nil {
+		return ErrInvalidArg
+	}
+	if !isTerminalState(orig.State) {
+		return ErrInvalidStat
+	}
+	if orig.ConfigError != "" {
+		return fmt.Errorf("%w：配置错误的审计记录不能直接重跑", ErrInvalidArg)
+	}
+	if strings.TrimSpace(orig.Instructions) == "" {
+		return fmt.Errorf("%w：审计说明已清理或为空，不能重跑", ErrInvalidArg)
+	}
+	if s.driver(orig.Provider) == nil {
+		return fmt.Errorf("%w：未注册的云端审计驱动 %q", ErrInvalidArg, orig.Provider)
+	}
+	if orig.GroupKey != "" {
+		var latestFamily int64
+		if err := q.QueryRow(ctx, `SELECT coalesce(family_id, id)`+latestPRRun, orig.RepoID, orig.PRNumber).Scan(&latestFamily); err != nil {
+			return err
+		}
+		if latestFamily != orig.FamilyID {
+			return fmt.Errorf("%w：PR 已有新的审计，不能重跑旧检查", ErrInvalidStat)
+		}
+	}
+	return nil
+}
+
 func (s *Service) Rerun(ctx context.Context, req RerunRequest) (*Run, error) {
 	if req.RunID <= 0 {
 		return nil, ErrInvalidArg
 	}
-	orig, err := s.GetRun(ctx, req.RunID)
-	if err != nil {
-		return nil, err
-	}
-	if !isTerminalState(orig.State) {
-		return nil, ErrInvalidStat
-	}
-	if orig.ConfigError != "" {
-		return nil, fmt.Errorf("%w：配置错误的审计记录不能直接重跑", ErrInvalidArg)
-	}
-	if strings.TrimSpace(orig.Instructions) == "" {
-		return nil, fmt.Errorf("%w：审计说明已清理或为空，不能重跑", ErrInvalidArg)
-	}
-	if s.driver(orig.Provider) == nil {
-		return nil, fmt.Errorf("%w：未注册的云端审计驱动 %q", ErrInvalidArg, orig.Provider)
-	}
-	if req.DeliveryID != "" {
-		if dup, err := scanRun(s.db.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE family_id=$1 AND delivery_id=$2`,
-			orig.FamilyID, req.DeliveryID)); err == nil {
-			return dup, nil
-		}
-	}
-	now := s.now()
 	var created *Run
-	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		if orig.GroupKey != "" {
-			if err := store.LockXact(ctx, tx, groupLockKey(orig.RepoID, orig.GroupKey)); err != nil {
-				return err
-			}
-			if orig.PRNumber > 0 {
-				var latestSHA string
-				err := tx.QueryRow(ctx, `SELECT head_sha FROM ai_review_runs WHERE repo_id=$1 AND group_key=$2 ORDER BY id DESC LIMIT 1`,
-					orig.RepoID, orig.GroupKey).Scan(&latestSHA)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-				if latestSHA != "" && latestSHA != orig.HeadSHA {
-					return fmt.Errorf("%w：PR 已有更新的提交，不能重跑旧提交的审计", ErrInvalidStat)
-				}
-			}
-			if err := s.supersedeGroupTx(ctx, tx, orig.RepoID, orig.GroupKey, 0, "已被重跑取代"); err != nil {
-				return err
-			}
-		}
-		if req.DeliveryID != "" {
-			if dup, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE family_id=$1 AND delivery_id=$2`,
-				orig.FamilyID, req.DeliveryID)); err == nil {
-				created = dup
-				return nil
-			}
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		orig, err := lockRunTx(ctx, tx, req.RunID)
+		if err != nil {
+			return err
 		}
 		var delivery *string
 		if req.DeliveryID != "" {
 			delivery = &req.DeliveryID
+			dup, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE family_id=$1 AND delivery_id=$2`,
+				orig.FamilyID, req.DeliveryID))
+			if err == nil {
+				created = dup
+				return nil
+			}
+			if !errors.Is(err, ErrNotFound) {
+				return err
+			}
 		}
+		if err := s.CheckRerun(ctx, tx, orig); err != nil {
+			return err
+		}
+		if err := s.supersedeGroupTx(ctx, tx, orig.RepoID, orig.GroupKey, 0, "已被重跑取代"); err != nil {
+			return err
+		}
+		now := s.now()
 		created, err = scanRun(tx.QueryRow(ctx, `INSERT INTO ai_review_runs (
 			repo_id, repo_name, provider, model, trigger_source, sender,
 			pr_number, head_ref, head_sha, base_ref, base_sha, family_id, delivery_id, group_key, rerun_of,

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
+	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -38,6 +39,7 @@ func TestResolveIssuesRetryAndDismiss(t *testing.T) {
 		h.process()
 		h.wantIssues(7, issuesFailed, "已放弃")
 
+		h.exec(`DELETE FROM outbox WHERE kind=$1`, mqevents.KindMergeQueue)
 		repo, err := store.GetRepo(h.ctx, h.db, repoID)
 		if err != nil {
 			t.Fatal(err)
@@ -51,6 +53,10 @@ func TestResolveIssuesRetryAndDismiss(t *testing.T) {
 		}
 		if tries != 0 {
 			t.Fatalf("retry 后 tries = %d，预期 0", tries)
+		}
+		var pending int
+		if err := h.db.QueryRow(h.ctx, `SELECT count(*) FROM outbox WHERE kind=$1 AND state='pending'`, mqevents.KindMergeQueue).Scan(&pending); err != nil || pending != 1 {
+			t.Fatalf("已合并的 PR 重试关闭 issue 时应立即通知执行者：pending=%d err=%v", pending, err)
 		}
 		h.fake.UpdatePull(h.repo, 7, func(p *fakegithub.Pull) { p.ClosingIssuesForbidden = false })
 		h.process()

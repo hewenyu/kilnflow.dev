@@ -76,16 +76,16 @@ func (s *Service) evaluateCIGate(ctx context.Context, q store.Querier, repoID in
 }
 
 func evaluateFullCI(verifs []store.Verification) ciGateResult {
+	result := ciGateReady
 	for _, v := range verifs {
-		switch store.RunState(v.State) {
-		case store.RunSucceeded, store.RunSkipped:
-		case store.RunFailed, store.RunCancelled:
+		switch runStateGate(store.RunState(v.State)) {
+		case ciGateFailed:
 			return ciGateFailed
-		default:
-			return ciGateWaiting
+		case ciGateWaiting:
+			result = ciGateWaiting
 		}
 	}
-	return ciGateReady
+	return result
 }
 
 func evaluateFastCheck(req string, bySource map[string]store.Verification, checkPlanned func() (bool, error)) (ciGateResult, error) {

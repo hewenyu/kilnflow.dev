@@ -10,11 +10,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
-type timeVal = time.Time
-
-func seconds(n int) time.Duration {
-	return time.Duration(n) * time.Second
-}
+const sweepBatch = 100
 
 func (s *Service) RunSweeper(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
@@ -36,30 +32,31 @@ func (s *Service) RunSweeper(ctx context.Context, interval time.Duration) {
 
 func (s *Service) Sweep(ctx context.Context) error {
 	now := s.now()
-	debouncing, err := store.QueryIDs(ctx, s.db, `SELECT id FROM ai_review_runs WHERE state='debouncing' AND debounce_until <= $1 ORDER BY id LIMIT 100`, now)
+	debouncing, err := store.QueryIDs(ctx, s.db, `SELECT id FROM ai_review_runs WHERE state='debouncing' AND debounce_until <= $1 ORDER BY id LIMIT $2`, now, sweepBatch)
 	if err != nil {
 		return err
 	}
-	for _, id := range debouncing {
-		if err := s.advanceDebouncing(ctx, id); err != nil {
-			return err
-		}
-	}
-	waiting, err := store.QueryIDs(ctx, s.db, `SELECT id FROM ai_review_runs WHERE state='waiting_ci' ORDER BY id LIMIT 100`)
+	waiting, err := store.QueryIDs(ctx, s.db, `SELECT id FROM ai_review_runs
+		WHERE state='waiting_ci' AND id > $1 ORDER BY id LIMIT $2`, s.waitingAfter.Load(), sweepBatch)
 	if err != nil {
 		return err
 	}
-	for _, id := range waiting {
-		if _, err := s.advanceWaitingCI(ctx, id); err != nil {
+	for _, id := range append(debouncing, waiting...) {
+		if err := s.advanceCIGate(ctx, id); err != nil {
 			return err
 		}
 	}
+	var after int64
+	if len(waiting) == sweepBatch {
+		after = waiting[len(waiting)-1]
+	}
+	s.waitingAfter.Store(after)
 	expired, err := store.QueryIDs(ctx, s.db, `SELECT r.id FROM ai_review_runs r
 		JOIN ai_review_attempts a ON a.id = r.current_attempt_id
 		WHERE r.state = 'running'
 		  AND ((a.phase = $1 AND a.bind_deadline <= $3)
 		    OR (a.phase = $2 AND a.execution_deadline <= $3))
-		ORDER BY r.id LIMIT 100`, PhaseStarting, PhaseRunning, now)
+		ORDER BY r.id LIMIT $4`, PhaseStarting, PhaseRunning, now, sweepBatch)
 	if err != nil {
 		return err
 	}
@@ -71,19 +68,18 @@ func (s *Service) Sweep(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) advanceDebouncing(ctx context.Context, runID int64) error {
+func (s *Service) advanceCIGate(ctx context.Context, runID int64) error {
 	now := s.now()
 	changed := false
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
-		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, runID))
-		if errors.Is(err, ErrNotFound) || run.State != StateDebouncing {
+		changed = false
+		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs
+			WHERE id=$1 AND (state='waiting_ci' OR (state='debouncing' AND debounce_until <= $2)) FOR UPDATE`, runID, now))
+		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
 		if err != nil {
 			return err
-		}
-		if run.DebounceUntil != nil && run.DebounceUntil.After(now) {
-			return nil
 		}
 		gate, err := s.evaluateCIGate(ctx, tx, run.RepoID, run.PRNumber, run.HeadSHA, run.BaseRef, run.TriggerMode, run.FastChecks, false)
 		if err != nil {
@@ -91,6 +87,9 @@ func (s *Service) advanceDebouncing(ctx context.Context, runID int64) error {
 		}
 		switch gate {
 		case ciGateWaiting:
+			if run.State == StateWaitingCI {
+				return nil
+			}
 			if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET state='waiting_ci', updated_at=$2 WHERE id=$1`, run.ID, now); err != nil {
 				return err
 			}
@@ -136,8 +135,10 @@ func (s *Service) reclaimExpired(ctx context.Context, runID int64) error {
 	now := s.now()
 	changed := false
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
-		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, runID))
-		if errors.Is(err, ErrNotFound) || run.State != StateRunning || run.CurrentAttemptID == nil {
+		changed = false
+		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs
+			WHERE id=$1 AND state='running' AND current_attempt_id IS NOT NULL FOR UPDATE`, runID))
+		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
 		if err != nil {

@@ -274,7 +274,7 @@ review:
 - **规则防篡改边界**：启用开关与配置语法检查读取 PR `head`（`ev.SHA`），权威的 `instructions` 与 `allowed_repositories` 始终读取目标分支 `base`（`ev.BaseSHA`）。
 - **接入 `/mcp`**：支持两种认证方式——复用 Dashboard 管理员会话的单管理员一键 OAuth 2.1（强制 `S256` PKCE，兼容 `[::1]`、`BasicAuth`、可选 `resource` 及 `/oauth/*` 与 `/mcp/oauth/*` 双路径），以及可选静态 Bearer（`KILN_AI_MCP_TOKEN` / `KILN_AI_MCP_TOKEN_FILE`）。
 - **协议与工具**：暴露只读手册资源 `kiln://mcp/review-handbook/v1` 及 4 个工具（`acquire_review`、`bind_review_session`、`get_review_status`、`submit_review`），单事务领取（`epoch+1`），`submit_review` 严格校验 `epoch`。
-- **结果与保留**：结论写回 `ai-review` Check Run 与幂等 PR Review，可供 `.kiln/merge.yml` 的 `required: [ai-review]` 与 `auto: true` 使用；过程数据保留 12 小时，最终审计结果长期保留。
+- **结果与保留**：结论写回 `ai-review` Check Run 与幂等 PR Review，可供 `.kiln/merge.yml` 的 `required: [ai-review]` 与 `auto: true` 使用；过程数据保留 12 小时，最终审计结果长期保留。审计说明清理后仍可查看报告，不能再直接重跑该记录。
 
 ## 6. 第一个 workflow
 
@@ -493,7 +493,7 @@ tag:  # 可选：合并后自动打 tag（#8.2）
 
 ### 8.2 合并后自动打 tag
 
-`.kiln/merge.yml` 有 `tag:` 时，非 fork PR 合入发版分支（`tag.branch`，不写时是合并那一刻的默认分支）后，无论合并者是人还是机器人，只要没有 `release:skip`，Kiln 就打下一个版本 tag 并规划发布（PLAN #29）。合入其他分支（`branches` 中的 dev 等）的合并跳过、不打 tag，同一个 commit 随后合入发版分支时会重新判断；默认升 patch，PR label `release:minor` / `release:major` 升 minor / major，`release:skip` 不打。直接推送的 commit 不打；最大版本 tag 不在该 commit 历史中时跳过。记录在合并队列页（可重试），或 `kiln autotag list owner/repo [-n 50]`、`kiln autotag retry owner/repo <sha>`。
+`.kiln/merge.yml` 有 `tag:` 时，非 fork PR 合入发版分支（`tag.branch`，不写时是合并那一刻的默认分支）后，无论合并者是人还是机器人，只要没有 `release:skip`，Kiln 就打下一个版本 tag 并规划发布（PLAN #29）。合入其他分支（`branches` 中的 dev 等）的合并跳过、不打 tag，同一个 commit 随后合入发版分支时会重新判断；默认升 patch，PR label `release:minor` / `release:major` 升 minor / major，`release:skip` 不打。直接推送的 commit 不打；最大版本 tag 不在该 commit 历史中时跳过。记录在合并队列页（可重试），或 `kiln autotag list owner/repo [-n 50]`、`kiln autotag retry owner/repo <sha>`。创建 tag 和发布规划分别计数。规划连续失败 6 次后停止自动重试，手动重试沿用已创建的 tag，即使之后改了版本前缀。
 
 ## 9. 排查
 

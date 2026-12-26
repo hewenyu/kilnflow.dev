@@ -99,7 +99,7 @@ jobs:
 |---|---|
 | `on: push` | `branches`、`branches-ignore`、`tags`、`tags-ignore`、`paths`、`paths-ignore`；`paths` 只对分支 push 生效 |
 | `on: pull_request` | `branches`（匹配 base）、`branches-ignore`、`paths`、`paths-ignore`、`types`（只支持 `opened`、`synchronize`、`reopened`、`ready_for_review`，默认前三个）；忽略 fork PR |
-| `on: workflow_dispatch` | `inputs` 支持 `string`、`boolean`、`choice`（须有 `options`）；Dashboard 或 `kiln dispatch REPO WORKFLOW [--ref] [-i k=v]` 触发 |
+| `on: workflow_dispatch` | `inputs` 支持 `string`、`boolean`、`choice`（须有 `options`）；Dashboard 或 `kiln dispatch REPO WORKFLOW [--ref] [-i k=v]` 触发。`kiln lint` 校验默认值。触发时按目标提交校验，留空取默认值，缺少必填项、值不合法或名称未声明时不创建 run |
 | `on: schedule` | 只解析并给出警告，**尚未实现** |
 | `runs-on: [self-hosted, macOS, ARM64]` | `runs-on: darwin/arm64`：`darwin` / `linux` 加 `arm64` / `amd64`（可再加 `/gnu`、`/musl`），可用表达式；另可加 `pool:` |
 | `container:` | `<镜像>` 或 `{image: …}`，须 digest 固定，用 oci executor（没写用 host）；只支持 `image`（`env` 写在 job 级） |
@@ -122,7 +122,7 @@ jobs:
 | 字段 | 默认 | 规则 |
 |---|---|---|
 | `runtimes` | 无 | runtime 名列表，按 `runtimes.lock` 解析为该平台的 digest（#8） |
-| `inputs` | 整个仓库，不含 `.kiln/workflows/` | 计入输入摘要并检出；`!` 开头为排除，最后匹配者生效；**未列出的文件执行时不可见**；符号链接按目标路径文本计入、不跟随；子模块按 gitlink 的 sha 计入、不检出 |
+| `inputs` | 整个仓库，不含 `.kiln/workflows/` | 计入输入摘要并检出。`inputs: []` 不检出仓库文件。`!` 开头为排除，最后匹配者生效；**未列出的文件执行时不可见**；符号链接按目标路径文本计入、不跟随；子模块按 gitlink 的 sha 计入、不检出 |
 | `outputs` | 无 | 命名输出（路径或 glob），执行后上传 CAS 并生成 manifest；只保留内容和可执行位；匹配为空或有指向输出目录外的符号链接时失败（`user` 类） |
 | `fetch` | 无 | `from: <job>.<output>`、`to: <路径>`；上游须在 `needs` 中，有矩阵时**必须**用 `matrix: {变量: 值}`（可用表达式）选出恰好一个变体 |
 | `network` | `false` | oci 用 `--network none`（有 services 时为不能访问外网的内部网络）。host **不强制**：合并 `env` 后把 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`（含小写）指向不可达地址、`NO_PROXY` 只留本机，挡不住直连 socket；要强制断网用 oci。`true` 只表示允许联网 |
@@ -187,7 +187,7 @@ job 只能是 `steps`（在 Runner 上执行）、`release`、`image` 之一，�
 
 输出恰好是一个 `.tgz` 时原样发布，包内 `package.json` 的 `name`、`version` 须与配置和 tag 一致，此时不能写 `files`、`package`；`private: true` 的包拒绝发布。tag 须是合法的 semver（可选 `v` 前缀、允许预发布段如 `1.2.3-rc.1`，禁止构建元数据 `+…`），npm 版本是去掉可选 `v` 前缀后的 tag。
 
-**`release.images[]`**：推送容器镜像；上游输出须是 OCI image layout（如 `buildctl --output type=oci,tar=false`），上游带矩阵时合并成一个多平台 index。
+**`release.images[]`**：推送容器镜像；上游输出须是 OCI image layout（如 `buildctl --output type=oci,tar=false`），上游带矩阵时合并成一个多平台 index。同一发布 job 中，规范化后的镜像名和 tag 组合须唯一，包括浮动 tag。
 
 | 字段 | 默认 | 规则 |
 |---|---|---|

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hewenyu/kilnflow.dev/internal/actionkey"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -400,6 +401,11 @@ jobs:
     inputs: ["missing/"]
     steps:
       - run: echo ghost
+  empty:
+    runs-on: linux/arm64
+    inputs: []
+    steps:
+      - run: echo empty
 `
 
 // TestExpandInputDigest：输入摘要只取决于 inputs 匹配到的文件（PLAN #7.4 第 7 步）；匹配为空的模式给出警告。
@@ -412,6 +418,9 @@ func TestExpandInputDigest(t *testing.T) {
 		out := map[string]string{}
 		for k, j := range e.jobs(r.ID, 0) {
 			out[k] = deref(j.InputDigest)
+		}
+		if out["empty"] != actionkey.InputDigest(nil) {
+			t.Errorf("inputs: [] 应只计算空文件集的摘要，实际 %q", out["empty"])
 		}
 		if !strings.Contains(deref(r.Warnings), `"missing/**" 没有匹配任何文件`) {
 			t.Errorf("应警告 ghost 的 inputs 匹配为空：%q", deref(r.Warnings))

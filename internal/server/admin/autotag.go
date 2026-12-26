@@ -32,12 +32,6 @@ func (s *Service) ListAutoTags(ctx context.Context, repo string, limit int) (*st
 	return r, list, err
 }
 
-// AutoTagsOf 返回仓库 repoID 最近的 limit 条记录（Dashboard 的合并队列页）。因目标分支不是发版分支而跳过的记录不显示：
-// 高频的开发分支合并不把正式版本的记录挤出列表（PLAN #29.4）。
-func (s *Service) AutoTagsOf(ctx context.Context, repoID int64, limit int) ([]*autotag.Record, error) {
-	return autotag.ListVisible(ctx, s.db, repoID, limit)
-}
-
 // RetryAutoTag 重新处理仓库 repo 中 commit sha 的失败或跳过的记录。
 func (s *Service) RetryAutoTag(ctx context.Context, repo, sha, actor string) error {
 	if s.autoTag == nil {

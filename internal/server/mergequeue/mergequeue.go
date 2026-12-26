@@ -200,19 +200,23 @@ func scanEntries(rows pgx.Rows) ([]*Entry, error) {
 	})
 }
 
-// Queued 返回仓库正在排队的项，按入队顺序（第一个是队首）。
-func Queued(ctx context.Context, q store.Querier, repoID int64) ([]*Entry, error) {
-	rows, err := q.Query(ctx, `SELECT `+entryCols+` FROM merge_queue WHERE repo_id=$1 AND state='queued' ORDER BY id`, repoID)
+// Queued 返回指定仓库正在排队的项，每个仓库内按入队顺序排列。
+func Queued(ctx context.Context, q store.Querier, repoIDs ...int64) ([]*Entry, error) {
+	rows, err := q.Query(ctx, `SELECT `+entryCols+` FROM merge_queue
+		WHERE repo_id=ANY($1) AND state='queued' ORDER BY repo_id, id`, repoIDs)
 	if err != nil {
 		return nil, err
 	}
 	return scanEntries(rows)
 }
 
-// Recent 返回仓库最近结束（合并或出队）的 limit 项，按结束时间新的在前。
-func Recent(ctx context.Context, q store.Querier, repoID int64, limit int) ([]*Entry, error) {
-	rows, err := q.Query(ctx, `SELECT `+entryCols+` FROM merge_queue WHERE repo_id=$1 AND state<>'queued'
-		ORDER BY finished_at DESC, id DESC LIMIT $2`, repoID, limit)
+// Recent 返回每个仓库最近结束（合并或出队）的 limit 项，按结束时间新的在前。
+func Recent(ctx context.Context, q store.Querier, repoIDs []int64, limit int) ([]*Entry, error) {
+	rows, err := q.Query(ctx, `SELECT e.* FROM unnest($1::bigint[]) AS r(rid)
+		CROSS JOIN LATERAL (
+			SELECT `+entryCols+` FROM merge_queue WHERE repo_id=r.rid AND state<>'queued'
+			ORDER BY finished_at DESC, id DESC LIMIT $2
+		) e ORDER BY e.repo_id, e.finished_at DESC, e.id DESC`, repoIDs, limit)
 	if err != nil {
 		return nil, err
 	}
