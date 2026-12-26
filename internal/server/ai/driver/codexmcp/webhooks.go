@@ -3,14 +3,19 @@ package codexmcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/mcp"
 	"github.com/hewenyu/kilnflow.dev/internal/randtoken"
 	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 )
+
+const maxActiveSubscriptions = 64
 
 type webhookOutboxPayload struct {
 	SubscriptionID string `json:"subscription_id"`
@@ -62,42 +67,81 @@ func (d *Driver) Subscribe(ctx context.Context, req mcp.SubscribeRequest) (*mcp.
 			return nil, mcp.NewRPCError(mcp.CodeInvalidParams, "invalid event arguments", nil)
 		}
 	}
-	subID := "sub_" + randtoken.New(12)
-	sealed, err := secretbox.Seal(d.cfg.MasterKey, []byte("ai_sub:"+subID), secret)
-	if err != nil {
-		return nil, fmt.Errorf("加密回调密钥失败：%w", err)
-	}
+	repoFilter := strings.ToLower(strings.TrimSpace(args.Repo))
 	now := d.now()
-	if _, err := d.db.Exec(ctx, `INSERT INTO ai_cloud_subscriptions (
-		id, event_name, repo_filter, arguments, callback_url, secret_ciphertext, secret_wrapped_dek, state, created_at, updated_at
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,'active',$8,$8)`,
-		subID, req.Name, strings.ToLower(strings.TrimSpace(args.Repo)), req.Arguments, req.Delivery.URL,
-		sealed.Ciphertext, sealed.WrappedDEK, now); err != nil {
+	var subID string
+	err = d.db.Tx(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT id FROM ai_cloud_subscriptions
+			WHERE event_name=$1 AND repo_filter=$2 AND callback_url=$3 AND state='active'
+			ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`,
+			req.Name, repoFilter, req.Delivery.URL).Scan(&subID)
+		if err == nil {
+			sealed, serr := secretbox.Seal(d.cfg.MasterKey, []byte("ai_sub:"+subID), secret)
+			if serr != nil {
+				return fmt.Errorf("加密回调密钥失败：%w", serr)
+			}
+			_, serr = tx.Exec(ctx, `UPDATE ai_cloud_subscriptions
+				SET arguments=$2, secret_ciphertext=$3, secret_wrapped_dek=$4, updated_at=$5
+				WHERE id=$1`, subID, req.Arguments, sealed.Ciphertext, sealed.WrappedDEK, now)
+			return serr
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		var count int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM ai_cloud_subscriptions WHERE state='active'`).Scan(&count); err != nil {
+			return err
+		}
+		if count >= maxActiveSubscriptions {
+			return mcp.NewRPCError(mcp.CodeInvalidParams, "too many active subscriptions", nil)
+		}
+		subID = "sub_" + randtoken.New(12)
+		sealed, serr := secretbox.Seal(d.cfg.MasterKey, []byte("ai_sub:"+subID), secret)
+		if serr != nil {
+			return fmt.Errorf("加密回调密钥失败：%w", serr)
+		}
+		_, serr = tx.Exec(ctx, `INSERT INTO ai_cloud_subscriptions (
+			id, event_name, repo_filter, arguments, callback_url, secret_ciphertext, secret_wrapped_dek, state, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,'active',$8,$8)`,
+			subID, req.Name, repoFilter, req.Arguments, req.Delivery.URL,
+			sealed.Ciphertext, sealed.WrappedDEK, now)
+		return serr
+	})
+	if err != nil {
 		return nil, err
 	}
 	return &mcp.SubscribeResponse{ID: subID}, nil
 }
 
 func (d *Driver) Unsubscribe(ctx context.Context, req mcp.UnsubscribeRequest) error {
+	var args struct {
+		Repo string `json:"repo"`
+	}
+	if len(req.Arguments) > 0 {
+		if err := json.Unmarshal(req.Arguments, &args); err != nil {
+			return mcp.NewRPCError(mcp.CodeInvalidParams, "invalid event arguments", nil)
+		}
+	}
+	repoFilter := strings.ToLower(strings.TrimSpace(args.Repo))
 	_, err := d.db.Exec(ctx, `UPDATE ai_cloud_subscriptions SET state='unsubscribed', updated_at=$3
-		WHERE event_name=$1 AND callback_url=$2 AND state='active'`,
-		req.Name, req.Delivery.URL, d.now())
+		WHERE event_name=$1 AND callback_url=$2 AND state='active' AND ($4='' OR repo_filter=$4)`,
+		req.Name, req.Delivery.URL, d.now(), repoFilter)
 	return err
 }
 
-func (d *Driver) NotifyReady(ctx context.Context, sig ai.RunSignal) error {
-	return d.enqueueEvent(ctx, EventReviewReady, sig)
+func (d *Driver) NotifyReady(ctx context.Context, tx pgx.Tx, sig ai.RunSignal) error {
+	return d.enqueueEventTx(ctx, tx, EventReviewReady, sig)
 }
 
-func (d *Driver) NotifyCancelled(ctx context.Context, sig ai.RunSignal) error {
-	return d.enqueueEvent(ctx, EventReviewCancelled, sig)
+func (d *Driver) NotifyCancelled(ctx context.Context, tx pgx.Tx, sig ai.RunSignal) error {
+	return d.enqueueEventTx(ctx, tx, EventReviewCancelled, sig)
 }
 
-func (d *Driver) enqueueEvent(ctx context.Context, eventName string, sig ai.RunSignal) error {
+func (d *Driver) enqueueEventTx(ctx context.Context, tx pgx.Tx, eventName string, sig ai.RunSignal) error {
 	if d.outbox == nil {
 		return nil
 	}
-	rows, err := d.db.Query(ctx, `SELECT id, repo_filter FROM ai_cloud_subscriptions WHERE event_name=$1 AND state='active'`, eventName)
+	rows, err := tx.Query(ctx, `SELECT id, repo_filter FROM ai_cloud_subscriptions WHERE event_name=$1 AND state='active'`, eventName)
 	if err != nil {
 		return err
 	}
@@ -140,7 +184,7 @@ func (d *Driver) enqueueEvent(ctx context.Context, eventName string, sig ai.RunS
 		}
 		evID := fmt.Sprintf("evt_%s_%d_%d", eventName, sig.RunID, sig.Epoch)
 		dedupe := fmt.Sprintf("ai-wh:%s:%s", sr.id, evID)
-		if err := d.outbox.Enqueue(ctx, d.db, dedupe, KindWebhook, webhookOutboxPayload{
+		if err := d.outbox.Enqueue(ctx, tx, dedupe, KindWebhook, webhookOutboxPayload{
 			SubscriptionID: sr.id,
 			EventID:        evID,
 			EventName:      eventName,

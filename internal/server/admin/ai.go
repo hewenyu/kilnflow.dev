@@ -90,9 +90,18 @@ func (a *rpcAPI) TriggerAIReview(ctx context.Context, req *connect.Request[apiv1
 		Actor:    actor,
 	})
 	if err != nil {
-		return nil, invalid(err)
+		if errors.Is(err, ai.ErrInvalidArg) {
+			return nil, invalid(err)
+		}
+		if errors.Is(err, ai.ErrNotFound) {
+			return nil, notFound("%s", err.Error())
+		}
+		return nil, err
 	}
-	if err := store.Audit(ctx, a.s.db, actor, "ai.review.trigger", map[string]any{"run_id": r.ID, "repo": repo.FullName(), "pr": req.Msg.PrNumber, "ref": req.Msg.Ref}); err != nil {
+	if r == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("当前 PR 未触发 AI 审计（可能是草稿或未启用配置）"))
+	}
+	if err := store.Audit(ctx, a.s.db, actor, "ai.review.trigger", map[string]any{"ai_run_id": r.ID, "repo": repo.FullName(), "pr": req.Msg.PrNumber, "ref": req.Msg.Ref}); err != nil {
 		a.s.log.Warn("记录审计日志失败", "err", err)
 	}
 	return connect.NewResponse(&apiv1.TriggerAIReviewResponse{Run: toProtoAIReview(r)}), nil
@@ -111,10 +120,13 @@ func (a *rpcAPI) RerunAIReview(ctx context.Context, req *connect.Request[apiv1.R
 	if errors.Is(err, ai.ErrInvalidStat) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, err)
 	}
+	if errors.Is(err, ai.ErrInvalidArg) {
+		return nil, invalid(err)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if err := store.Audit(ctx, a.s.db, actor, "ai.review.rerun", map[string]any{"orig_id": req.Msg.Id, "run_id": r.ID}); err != nil {
+	if err := store.Audit(ctx, a.s.db, actor, "ai.review.rerun", map[string]any{"orig_id": req.Msg.Id, "ai_run_id": r.ID}); err != nil {
 		a.s.log.Warn("记录审计日志失败", "err", err)
 	}
 	return connect.NewResponse(&apiv1.RerunAIReviewResponse{Run: toProtoAIReview(r)}), nil
@@ -136,7 +148,7 @@ func (a *rpcAPI) CancelAIReview(ctx context.Context, req *connect.Request[apiv1.
 	if err != nil {
 		return nil, err
 	}
-	if err := store.Audit(ctx, a.s.db, actor, "ai.review.cancel", map[string]any{"run_id": r.ID, "reason": req.Msg.Reason}); err != nil {
+	if err := store.Audit(ctx, a.s.db, actor, "ai.review.cancel", map[string]any{"ai_run_id": r.ID, "reason": req.Msg.Reason}); err != nil {
 		a.s.log.Warn("记录审计日志失败", "err", err)
 	}
 	return connect.NewResponse(&apiv1.CancelAIReviewResponse{Run: toProtoAIReview(r)}), nil

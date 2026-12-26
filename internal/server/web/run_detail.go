@@ -295,7 +295,7 @@ const runActivityLimit = 50
 // runActivity 返回审计日志中关于这个 run 的活动（手动启动、取消、重跑），按时间排序。
 func (d *Dashboard) runActivity(ctx context.Context, runID int64) ([]activityEntry, error) {
 	rows, err := d.db.Query(ctx, `SELECT `+activityCols+` FROM audit_log
-		WHERE detail ? 'run_id' AND (detail->>'run_id')::bigint = $1 ORDER BY id LIMIT $2`, runID, runActivityLimit)
+		WHERE action LIKE 'run.%' AND detail ? 'run_id' AND (detail->>'run_id')::bigint = $1 ORDER BY id LIMIT $2`, runID, runActivityLimit)
 	if err != nil {
 		return nil, fmt.Errorf("读取 run 的活动：%w", err)
 	}

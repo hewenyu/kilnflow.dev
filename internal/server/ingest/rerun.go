@@ -63,6 +63,9 @@ func (i *Ingester) handleCheckSuiteRerequest(ctx context.Context, delivery strin
 		}
 		for _, id := range aiIDs {
 			if _, err := i.reviews.Rerun(ctx, ai.RerunRequest{RunID: id, Actor: githubActor(sender), DeliveryID: delivery}); err != nil {
+				if _, ok := gh.RateLimited(err); ok {
+					return "", err
+				}
 				i.log.Warn("重跑 AI 审计", "run", id, "err", err)
 			}
 		}
