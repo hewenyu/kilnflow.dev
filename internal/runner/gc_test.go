@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -95,17 +96,18 @@ func TestGCPrunesLocalCaches(t *testing.T) {
 		cfg.path(logsDirName, "old.log"):                                           true,  // 13 小时前的日志：按日志的保留期
 	}
 	for p, keep := range paths {
+		sp := filepath.ToSlash(p)
 		age := old
-		if (keep && !strings.Contains(p, "runner.out.log")) || strings.Contains(p, "/3/") {
+		if (keep && !strings.Contains(sp, "runner.out.log")) || strings.Contains(sp, "/3/") {
 			age = recent
 		}
-		if strings.HasSuffix(p, "/41/") || strings.HasSuffix(p, "/dddd/") || strings.HasSuffix(p, "/.extract-1/") || strings.HasSuffix(p, "old.log") {
+		if strings.HasSuffix(sp, "/41/") || strings.HasSuffix(sp, "/dddd/") || strings.HasSuffix(sp, "/.extract-1/") || strings.HasSuffix(sp, "old.log") {
 			age = 13 * time.Hour
 		}
-		if strings.HasSuffix(p, "/eeee/") {
+		if strings.HasSuffix(sp, "/eeee/") {
 			age = old
 		}
-		if strings.HasSuffix(p, "/aaaa/") || strings.HasSuffix(p, "/"+toolchain.LocksDirName+"/") {
+		if strings.HasSuffix(sp, "/aaaa/") || strings.HasSuffix(sp, "/"+toolchain.LocksDirName+"/") {
 			age = toolchain.Retention + 24*time.Hour
 		}
 		aged(t, p, age)
@@ -135,6 +137,9 @@ func TestGCPrunesLocalCaches(t *testing.T) {
 // busy 镜像还有容器在用（删除失败），gone 镜像已经不存在。
 func fakeGCDocker(t *testing.T) (bin, log string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fakeGCDocker 需要 /bin/sh")
+	}
 	dir := t.TempDir()
 	bin, log = filepath.Join(dir, "docker"), filepath.Join(dir, "calls.log")
 	script := `#!/bin/sh

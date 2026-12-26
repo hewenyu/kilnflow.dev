@@ -12,6 +12,9 @@ import (
 // lookPathIn 在 step 的 PATH 中查找命令：跳过目录和不可执行的文件。
 func TestLookPathIn(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix chmod 权限位查找测试")
+	}
 	a, b := t.TempDir(), t.TempDir()
 	mustWrite(t, filepath.Join(a, "tool"), "not executable")
 	if err := os.Mkdir(filepath.Join(a, "dir"), 0o755); err != nil {
@@ -40,6 +43,18 @@ func TestLookPathIn(t *testing.T) {
 // host 的 PATH：extra_path 在系统目录之前（PLAN #25.3）。
 func TestHostExecBasePath(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		h := &hostExec{extraPath: []string{`C:\Extra\Bin`, `D:\Tools`}}
+		p := h.basePath()
+		parts := strings.Split(p, ";")
+		if len(parts) < 3 || parts[0] != `C:\Extra\Bin` || parts[1] != `D:\Tools` {
+			t.Errorf("basePath = %q", p)
+		}
+		if len(h.extraPath) != 2 {
+			t.Errorf("extraPath 被修改：%v", h.extraPath)
+		}
+		return
+	}
 	if p := (&hostExec{}).basePath(); p != "/usr/bin:/bin:/usr/sbin:/sbin" {
 		t.Errorf("basePath = %q", p)
 	}
@@ -60,7 +75,11 @@ func TestHostExecJobEnv(t *testing.T) {
 		env := map[string]string{"LANG": "C.UTF-8"}
 		h := &hostExec{network: network, proxy: proxy}
 		h.jobEnv(env)
-		if env["SHELL"] != "/bin/bash" || env["USER"] == "" {
+		if runtime.GOOS == "windows" {
+			if env["PATHEXT"] == "" {
+				t.Errorf("network=%v：PATHEXT 为空：%v", network, env)
+			}
+		} else if env["SHELL"] != "/bin/bash" || env["USER"] == "" {
 			t.Errorf("network=%v：env = %v", network, env)
 		}
 		if runtime.GOOS == "darwin" && env["LANG"] != "en_US.UTF-8" {
@@ -92,6 +111,9 @@ func TestHostExecJobEnv(t *testing.T) {
 // step 脚本放在 TMPDIR 中，执行后删除；输出写到 out。
 func TestHostExecRunScriptFile(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix bash step 脚本路径测试")
+	}
 	d := newTestDirs(t)
 	h := &hostExec{d: d}
 	var out bytes.Buffer

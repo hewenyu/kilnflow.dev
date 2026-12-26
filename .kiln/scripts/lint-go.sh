@@ -2,7 +2,7 @@
 set -euo pipefail
 
 MOD="${MOD:-github.com/hewenyu/kilnflow.dev}"
-TARGETS="${TARGETS:-darwin/arm64 darwin/amd64 linux/arm64 linux/amd64}"
+TARGETS="${TARGETS:-darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 windows/amd64 windows/arm64}"
 GOLANGCI_TOOL="${GOLANGCI_TOOL:--modfile=tools/golangci/go.mod golangci-lint}"
 CROSS_LINTERS="${CROSS_LINTERS:-govet,unconvert,ineffassign,errcheck,gosec}"
 

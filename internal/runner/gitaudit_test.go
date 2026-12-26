@@ -12,12 +12,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -569,7 +569,7 @@ func TestNetrcSources(t *testing.T) {
 			}
 		})
 	}
-	if os.Geteuid() != 0 {
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 		env, home := gitTestEnv(t)
 		f := filepath.Join(home, ".netrc")
 		mustWrite(t, f, "machine example.com\n")
@@ -641,6 +641,9 @@ func TestGitScopeNonCanonical(t *testing.T) {
 // host 的 git exec 镜像按每个 step 的 PATH 中的 git 选（换了 git 时用它的 exec 目录），同一个 exec 目录只建一次。
 func TestHostGitPerStepPath(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("使用 /bin/sh 假 git")
+	}
 	fs := newFakeServer(t)
 	log := newTestShipper(t, fs)
 	defer log.Close()
@@ -728,7 +731,7 @@ func TestGitChannelUnavailableDegrades(t *testing.T) {
 		t.Skipf("文件系统不支持这么长的目录名：%v", err)
 	}
 	step := &runnerv1.Step{
-		Name: "fetch", Run: `if git ls-remote "$SELF" 2>err.txt; then exit 1; fi; cat err.txt; grep -q '凭据通道不可用' err.txt`,
+		Name: "fetch", Shell: "bash", Run: `if git ls-remote "$SELF" 2>err.txt; then exit 1; fi; cat err.txt; grep -q '凭据通道不可用' err.txt`,
 		Env: map[string]string{"SELF": g.url("o/r")},
 	}
 	spec := hostJob(1, step)
@@ -972,6 +975,9 @@ func TestGitChannelCloseReturnsAtDeadline(t *testing.T) {
 // 检查缓存的 git cat-file 被信号终止（不是 git 正常退出说没有这个对象）：不当作缓存缺失，不签发、不 fetch，返回错误。
 // 改 PATH（本进程中找 git 的路径）：不能与别的测试并行。
 func TestSourceCatFileKilledIsNotMiss(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("使用 /bin/sh 假 git")
+	}
 	sysGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("需要 git")
@@ -1005,6 +1011,9 @@ func TestSourceCatFileKilledIsNotMiss(t *testing.T) {
 // （例如之前的版本留下的）被跳过。
 func TestHostGitMirrorPartialFailure(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("使用 os.Symlink 测试 Unix 镜像路径")
+	}
 	fs := newFakeServer(t)
 	log := newTestShipper(t, fs)
 	defer log.Close()
@@ -1084,7 +1093,7 @@ func TestHostGitNextMirrorDir(t *testing.T) {
 		t.Error("父目录不是目录时应返回错误")
 	}
 	// 父目录不可遍历（root 用户不受权限限制，跳过这一项）
-	if os.Geteuid() != 0 {
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 		locked := filepath.Join(t.TempDir(), "locked")
 		if err := os.Mkdir(locked, 0o700); err != nil {
 			t.Fatal(err)
@@ -1154,6 +1163,9 @@ func TestSourceMirrorCheckFailureIsNotMiss(t *testing.T) {
 // git（step 目录下的 tools/git）被选中，不是 Runner 当前目录下解析出来的系统 git。
 func TestHostGitRelativePath(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("使用 /bin/sh 假 git")
+	}
 	fs := newFakeServer(t)
 	log := newTestShipper(t, fs)
 	defer log.Close()
@@ -1211,273 +1223,4 @@ func mustEvalSymlinks(t *testing.T, p string) string {
 		t.Fatal(err)
 	}
 	return r
-}
-
-// git --exec-path 的探针（可能是项目替换 git 的包装）留下仍持有输出管道的后台进程时，等待有界：直接子进程正常退出后
-// 在 WaitDelay 到期时返回 exec.ErrWaitDelay（不一直等到后代退出）；取消时向整个进程组发 SIGTERM，连同后代一并终止。
-func TestGitExecPathBoundedWait(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	git := filepath.Join(dir, "git")
-	// 后台子进程继承标准输出，先写下自己的 PID，再打开测试的 FIFO 写端发送 "ok" 就绪信号并 exec sleep 600 保持打开。
-	// 用 FIFO 的 EOF（而不是 Kill(pid, 0)）判断后代是否退出：内核在进程终止时立即关闭其 fd，即使在无 init 回收孤儿的
-	// Linux 容器（僵尸进程）中也能可靠观测到退出。
-	mustWrite(t, git, `#!/bin/sh
-sh -c 'printf "%s\n" "$$" > "$KILN_TEST_PID_FILE"; exec 3>"$KILN_TEST_HOLD_FIFO"; printf "ok\n" >&3; exec sleep 600' &
-if [ "$KILN_TEST_HANG" = 1 ]; then exec sleep 600; fi
-echo /x/git-core
-`)
-	if err := os.Chmod(git, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	killPIDFile := func(pidFile string) {
-		b, err := os.ReadFile(pidFile)
-		if err != nil {
-			return
-		}
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	}
-	openHoldFIFO := func(t *testing.T, fifoPath, pidFile string) (ready <-chan struct{}, exited <-chan struct{}) {
-		t.Helper()
-		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-			t.Fatalf("mkfifo：%v", err)
-		}
-		readyCh := make(chan struct{})
-		exitedCh := make(chan struct{})
-		go func() {
-			defer close(exitedCh)
-			f, err := os.Open(fifoPath)
-			if err != nil {
-				return
-			}
-			defer f.Close()
-			br := bufio.NewReader(f)
-			if line, err := br.ReadString('\n'); err == nil && strings.TrimSpace(line) == "ok" {
-				close(readyCh)
-			}
-			var buf [64]byte
-			for {
-				if _, err := br.Read(buf[:]); err != nil {
-					return
-				}
-			}
-		}()
-		t.Cleanup(func() {
-			killPIDFile(pidFile)
-			// 写端可能从未打开（例如测试提前失败）：短轮询非阻塞打开写端以解除读端阻塞。
-			for range 20 {
-				select {
-				case <-exitedCh:
-					return
-				default:
-				}
-				if w, err := os.OpenFile(fifoPath, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
-					_ = w.Close()
-					break
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-			select {
-			case <-exitedCh:
-			case <-time.After(5 * time.Second):
-			}
-		})
-		return readyCh, exitedCh
-	}
-
-	t.Run("直接子进程正常退出", func(t *testing.T) {
-		sub := t.TempDir()
-		pidFile := filepath.Join(sub, "pid")
-		fifoPath := filepath.Join(sub, "hold.fifo")
-		ready, exited := openHoldFIFO(t, fifoPath, pidFile)
-		env := append(os.Environ(), "KILN_TEST_PID_FILE="+pidFile, "KILN_TEST_HOLD_FIFO="+fifoPath)
-		done := make(chan error, 1)
-		go func() {
-			_, err := gitExecPath(t.Context(), git, "", env)
-			done <- err
-		}()
-		// 宽松总期限仅防止 WaitDelay 失效时无限卡死，不拿包含进程启动和调度的紧墙钟卡 WaitDelay。
-		var err error
-		select {
-		case err = <-done:
-		case <-time.After(gitStopGrace + 20*time.Second):
-			t.Fatal("后代持有管道时 gitExecPath 没有在宽松期限内因 WaitDelay 返回")
-		}
-		if !errors.Is(err, exec.ErrWaitDelay) {
-			t.Fatalf("后代持有管道时应返回 exec.ErrWaitDelay，实际：%v", err)
-		}
-		// 确认后代已启动且返回时仍持有 FIFO 写端（证明是 WaitDelay 关闭管道返回，而非后代提前退出）。
-		select {
-		case <-ready:
-		default:
-			t.Error("后代进程未按预期启动并持有管道")
-		}
-		select {
-		case <-exited:
-			t.Error("返回时后代进程应仍存活（持有管道），却已退出")
-		default:
-		}
-	})
-
-	t.Run("取消", func(t *testing.T) {
-		sub := t.TempDir()
-		pidFile := filepath.Join(sub, "pid")
-		fifoPath := filepath.Join(sub, "hold.fifo")
-		ready, exited := openHoldFIFO(t, fifoPath, pidFile)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		env := append(os.Environ(), "KILN_TEST_PID_FILE="+pidFile, "KILN_TEST_HOLD_FIFO="+fifoPath, "KILN_TEST_HANG=1")
-		done := make(chan error, 1)
-		go func() {
-			_, err := gitExecPath(ctx, git, "", env)
-			done <- err
-		}()
-		// 握手确认探针的后台后代已启动并持有输出管道，再取消上下文。
-		select {
-		case <-ready:
-		case err := <-done:
-			t.Fatalf("探针尚未就绪就提前返回：%v", err)
-		case <-time.After(30 * time.Second):
-			cancel()
-			t.Fatal("等待探针启动超时")
-		}
-		cancel()
-		var err error
-		select {
-		case err = <-done:
-		case <-time.After(30 * time.Second):
-			t.Fatal("取消后 gitExecPath 没有在期限内返回")
-		}
-		if err == nil {
-			t.Error("取消后应报错")
-		}
-		if errors.Is(err, exec.ErrWaitDelay) {
-			t.Errorf("取消应终止整个进程组而不是拖到 WaitDelay：%v", err)
-		}
-		// 确认后台后代已随进程组被 SIGTERM 终止（FIFO 写端关闭产生 EOF）。
-		select {
-		case <-exited:
-		case <-time.After(2 * time.Second):
-			t.Error("取消后后代进程仍未退出（应随进程组一并终止）")
-		}
-	})
-}
-
-// lookPathIn 与真实的 /bin/sh 查找命令的结果一致（同一组构造的 PATH，在 step 的工作目录中执行 git）：空项在开头、中间、
-// 末尾，整个 PATH 为空，重复的分隔符，相对项（含 ./），项是文件而不是目录，同名的是目录、不可执行、只有别人可执行，
-// 目录不可进入，前面的项胜出，不存在的项，项中的 ..（前面的组件不存在时走不通；符号链接后的 .. 回到链接目标的父目录）。
-// 每个 git 打印自己相对 root 的位置，两边都按实际执行 / 选中的文件的内容比较（不按路径的字面）。
-func TestLookPathInMatchesShell(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	base := filepath.Join(root, "base") // step 的工作目录，里面也有一个 git
-	gitIn := func(dir string, mode os.FileMode) string {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		p := filepath.Join(dir, "git")
-		id, err := filepath.Rel(root, dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustWrite(t, p, "#!/bin/sh\necho "+id+"\n")
-		if err := os.Chmod(p, mode); err != nil {
-			t.Fatal(err)
-		}
-		return dir
-	}
-	gitIn(base, 0o755)
-	gitIn(filepath.Join(base, "rel"), 0o755)
-	a := gitIn(filepath.Join(root, "a"), 0o755)
-	b := gitIn(filepath.Join(root, "b"), 0o755)
-	noexec := gitIn(filepath.Join(root, "noexec"), 0o644)
-	others := gitIn(filepath.Join(root, "others"), 0o611) // 本用户（属主）不可执行，同组和别人可执行
-	dirgit := filepath.Join(root, "dirgit")
-	if err := os.MkdirAll(filepath.Join(dirgit, "git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(root, "file")
-	mustWrite(t, file, "")
-	// link 指向 far/inner：link/../x 是 far/x；按字面 Clean 会变成 root 下的 x（诱饵）
-	gitIn(filepath.Join(root, "far", "x"), 0o755)
-	gitIn(filepath.Join(root, "x"), 0o755)
-	if err := os.MkdirAll(filepath.Join(root, "far", "inner"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(root, "far", "inner"), filepath.Join(root, "link")); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(root, "link")
-	cases := []string{
-		"", ":", "::", ":" + b, b + ":", noexec + ":", noexec + "::", noexec + "::" + b, a + ":" + b, b + ":" + a,
-		"rel:" + b, "./rel:" + b, "rel", "missing:" + b, "missing", file + ":" + b, dirgit + ":" + b, dirgit,
-		noexec + ":" + b, noexec, others + ":" + b, others, noexec + ":rel", ":" + noexec,
-		"missing/../rel:" + b, root + "/missing/../a:" + b, "rel/../rel:" + b,
-		link + "/../x:" + b, link + "/../x", link + "/../../x:" + b,
-	}
-	if os.Getuid() != 0 { // root 不受目录权限限制（只有别人可执行的那一项对 root 同样等价：access 与 execve 都只要求有 x 位）
-		locked := gitIn(filepath.Join(root, "locked"), 0o755)
-		if err := os.Chmod(locked, 0o000); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
-		cases = append(cases, locked+":"+b, locked)
-	}
-	for _, p := range cases {
-		cmd := exec.Command("/bin/sh", "-c", "git")
-		cmd.Dir, cmd.Env = base, []string{"PATH=" + p}
-		out, _ := cmd.Output()
-		shell := strings.TrimSpace(string(out))
-		got := lookPathIn("git", p, base)
-		runner := ""
-		if filepath.IsAbs(got) {
-			b, err := os.ReadFile(got) // 按文件系统解析 got（不 Clean），读到的是 lookPathIn 选中的那个文件
-			if err != nil {
-				t.Fatalf("PATH=%q：读 lookPathIn 选中的 %s：%v", p, got, err)
-			}
-			runner = strings.TrimSpace(strings.TrimPrefix(strings.Split(string(b), "\n")[1], "echo "))
-		}
-		if shell != runner {
-			t.Errorf("PATH=%q：/bin/sh 执行的是 %q，lookPathIn 选的是 %q（%s）", p, shell, runner, got)
-		}
-	}
-}
-
-// step 把 PATH 显式设为空字符串（单个空项，即当前目录）：选 step 工作目录中的 git，与 shell 相同；没有设置 PATH 时按找不到
-// 处理（不模拟各 shell 的默认搜索路径）。
-func TestHostGitEmptyPath(t *testing.T) {
-	t.Parallel()
-	fs := newFakeServer(t)
-	log := newTestShipper(t, fs)
-	defer log.Close()
-	realDir, err := gitExecPath(t.Context(), "git", "", os.Environ())
-	if err != nil {
-		t.Skip(err)
-	}
-	sys, err := lookPathOrSkip(t, "git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := newTestDirs(t)
-	h := &hostExec{d: d}
-	if err := h.useGit(t.Context(), gitPlan{scope: "https://github.com", sock: "/s", exe: testExe(t)}, log); err != nil {
-		t.Fatal(err)
-	}
-	core := filepath.Join(d.root, "core-step")
-	if err := buildGitExecMirrorWith(core, realDir, "/bin/false", os.Symlink); err != nil {
-		t.Fatal(err)
-	}
-	step := filepath.Join(d.ws, "sub")
-	mustWrite(t, filepath.Join(step, "git"), "#!/bin/sh\nif [ \"$1\" = --exec-path ]; then echo '"+core+"'; exit 0; fi\nexec '"+sys+"' \"$@\"\n")
-	if err := os.Chmod(filepath.Join(step, "git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if a := h.gitAccess(t.Context(), map[string]string{"PATH": ""}, "sub", log); a.realExecPath != core {
-		t.Errorf("PATH 为空字符串：选中的 exec 目录是 %q，期望 step 目录下 git 的", a.realExecPath)
-	}
-	if a := h.gitAccess(t.Context(), map[string]string{}, "sub", log); a.execPath != "" {
-		t.Errorf("没有设置 PATH 时不应建镜像：%+v", a)
-	}
 }

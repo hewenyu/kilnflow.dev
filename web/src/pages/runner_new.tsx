@@ -124,7 +124,7 @@ function Prepare({ data }: { data: Data }) {
         <li>
           <Trans
             id="runnerNew.prepInstall"
-            params={{ archive: `kiln-<${t('runnerNew.archiveVersion')}>-<os>-<arch>.tar.gz` }}
+            params={{ binary: 'kiln-runner-<os>-<arch>', winBinary: 'kiln-runner-windows-amd64.exe' }}
             tags={{
               ...rich,
               ver: () => (

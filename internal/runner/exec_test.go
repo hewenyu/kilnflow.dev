@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,9 @@ import (
 // 后台进程拿着输出管道时，step 不能一直卡住（setsid 的进程不在进程组里，杀不掉）。
 func TestHostExecBackgroundHoldsPipe(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix setsid 后台进程测试")
+	}
 	if _, err := exec.LookPath("perl"); err != nil {
 		t.Skip("需要 perl")
 	}
@@ -44,10 +48,14 @@ func TestHostExecExitCodeAndCancel(t *testing.T) {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 
+	sleepScript := "sleep 30\n"
+	if runtime.GOOS == "windows" {
+		sleepScript = "Start-Sleep -Seconds 30\n"
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err = h.run(ctx, stepSpec{index: 1, script: "sleep 30\n", env: env}, &out)
+	_, err = h.run(ctx, stepSpec{index: 1, script: sleepScript, env: env}, &out)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("期望 DeadlineExceeded，实际 %v", err)
 	}
@@ -63,8 +71,10 @@ func TestAttemptDirsPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := st.Mode().Perm(); perm != 0o700 {
-		t.Fatalf("attempt 根目录权限为 %o，期望 700", perm)
+	if runtime.GOOS != "windows" {
+		if perm := st.Mode().Perm(); perm != 0o700 {
+			t.Fatalf("attempt 根目录权限为 %o，期望 700", perm)
+		}
 	}
 	// 再次创建会清掉旧内容
 	if err := os.WriteFile(filepath.Join(d.ws, "stale"), nil, 0o644); err != nil {
@@ -120,7 +130,7 @@ func TestShellCommand(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			argv, err := shellCommand(c.shell, "/s", c.container)
+			argv, err := shellCommandFor(c.shell, "/s", c.container, "linux")
 			if c.userErr {
 				if _, ok := errors.AsType[*userError](err); !ok {
 					t.Fatalf("期望 userError，实际 %v", err)
@@ -145,7 +155,13 @@ func TestEnvList(t *testing.T) {
 
 func TestExitStatus(t *testing.T) {
 	t.Parallel()
-	err := exec.Command("sh", "-c", "exit 4").Run()
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("cmd.exe", "/C", "exit 4")
+	} else {
+		cmd = exec.Command("sh", "-c", "exit 4")
+	}
+	err := cmd.Run()
 	if code, e := exitStatus(err); code != 4 || e != nil {
 		t.Errorf("非零退出：%d, %v", code, e)
 	}

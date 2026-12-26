@@ -13,6 +13,9 @@ var EnvNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // 预加载等），以及 Kiln 和 git 保留的前缀。缓存目录的内容由 job 写入，不该通过这类变量影响 Runner 或后续任务。
 var toolCacheEnvBlocked = []string{
 	"PATH", "HOME", "TMPDIR", "SHELL", "IFS", "ENV", "BASH_ENV", "LD_PRELOAD", "LD_LIBRARY_PATH",
+	"PATHEXT", "COMSPEC", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP",
+	"USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
+	"PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA",
 }
 
 // toolCacheEnvBlockedPrefixes 是禁止覆写的前缀。
@@ -33,11 +36,12 @@ func ValidToolCacheEnv(env string) bool {
 		// 双下划线开头的变量由 shell 和运行库保留。
 		return !strings.HasPrefix(env, "__")
 	}
-	if slices.Contains(toolCacheEnvBlocked, env) {
+	up := strings.ToUpper(env)
+	if slices.Contains(toolCacheEnvBlocked, up) {
 		return false
 	}
 	for _, prefix := range toolCacheEnvBlockedPrefixes {
-		if strings.HasPrefix(env, prefix) {
+		if strings.HasPrefix(up, prefix) {
 			return false
 		}
 	}

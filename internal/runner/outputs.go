@@ -80,6 +80,9 @@ func matchOutput(ws, spec string) (root string, files []string, err error) {
 
 // collectOutput 按输出路径收集文件。ws 是工作区根目录（宿主机上的路径）。
 func collectOutput(ws, spec string) (*collected, error) {
+	if strings.ContainsRune(spec, '\\') {
+		return nil, userErrorf("输出路径 %q 不能包含反斜杠，请使用 / 分隔", spec)
+	}
 	spec = strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(spec)), "/")
 	if spec == "" || spec == "." {
 		return nil, userErrorf("输出路径为空")
@@ -155,7 +158,7 @@ func (sc *outputScope) collectFile(rel string) (*cas.FileEntry, string, error) {
 		if _, ok := resolveSymlinkTarget(sc.rootReal, dirReal, target); !ok {
 			return nil, "", userErrorf("输出 %q 中的符号链接 %s 指向输出目录之外（%s）", sc.spec, rel, target)
 		}
-		return &cas.FileEntry{Path: inRoot, Symlink: target}, "", nil
+		return &cas.FileEntry{Path: inRoot, Symlink: filepath.ToSlash(target)}, "", nil
 	case st.Mode().IsRegular():
 		d, n, err := fileDigest(p)
 		if err != nil {

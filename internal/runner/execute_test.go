@@ -2,6 +2,7 @@ package runner
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -34,10 +35,11 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-// stepEnv 从日志中取出 step 用 `env | sed 's/^/ENV:/'` 打印的环境变量。
+// stepEnv 从日志中取出 step 打印的 `ENV:KEY=VALUE` 环境变量。
 func stepEnv(log string) map[string]string {
 	env := map[string]string{}
 	for l := range strings.SplitSeq(log, "\n") {
+		l = strings.TrimRight(l, "\r")
 		if kv, ok := strings.CutPrefix(l, "ENV:"); ok {
 			k, v, _ := strings.Cut(kv, "=")
 			env[k] = v
@@ -46,14 +48,98 @@ func stepEnv(log string) map[string]string {
 	return env
 }
 
-const printEnv = "env | sed 's/^/ENV:/'"
+func lookupStepEnv(env map[string]string, key string) (string, bool) {
+	return lookupEnvMap(env, key)
+}
+
+const (
+	printEnv     = "env | sed 's/^/ENV:/'"
+	printEnvPwsh = `Get-ChildItem Env: | ForEach-Object { "ENV:$($_.Name)=$($_.Value)" }`
+)
 
 // host executor 的 step 只看到 Kiln 设置的环境变量（PLAN #8.5、#17.1）：Runner 自己的环境不会泄漏进去。
 func TestExecuteHostEnv(t *testing.T) {
 	t.Parallel()
 	fs := newFakeServer(t)
+	if runtime.GOOS == "windows" {
+		extra := []string{`C:\opt\extra\bin`}
+		r := newTestRunner(t, fs, func(c *Config) { c.ExtraPath = extra })
+		spec := hostJob(1, &runnerv1.Step{Name: "env", Run: printEnvPwsh, Env: map[string]string{"OVERRIDE": "step"}})
+		spec.Env = map[string]string{"WS_FILE": workflow.WorkspacePlaceholder + "/x", "JOB_VAR": "job", "OVERRIDE": "job"}
+		got, log := runJob(t, r, fs, spec)
+		wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+
+		root := r.workDir(1)
+		ws := filepath.Join(root, attemptWorkspaceDir)
+		home := filepath.Join(root, attemptHomeDir)
+		tmp := filepath.Join(root, attemptTmpDir)
+		want := map[string]string{
+			"HOME":              home,
+			"TMPDIR":            tmp,
+			"TEMP":              tmp,
+			"TMP":               tmp,
+			"USERPROFILE":       home,
+			"APPDATA":           filepath.Join(home, "AppData", "Roaming"),
+			"LOCALAPPDATA":      filepath.Join(home, "AppData", "Local"),
+			"KILN_WORKSPACE":    ws,
+			"CI":                "true",
+			"KILN":              "true",
+			"TZ":                "UTC",
+			"SOURCE_DATE_EPOCH": "315532800",
+			"LANG":              "C.UTF-8",
+			"PATH":              (&hostExec{extraPath: extra}).basePath(),
+			"HTTP_PROXY":        noNetworkProxy,
+			"HTTPS_PROXY":       noNetworkProxy,
+			"ALL_PROXY":         noNetworkProxy,
+			"NO_PROXY":          noNetworkNoProxy,
+			"WS_FILE":           ws + "/x",
+			"JOB_VAR":           "job",
+			"OVERRIDE":          "step",
+		}
+		env := stepEnv(log)
+		gotPath, _ := lookupStepEnv(env, "PATH")
+		wantPath := (&hostExec{extraPath: extra}).basePath()
+		if pwsh, err := exec.LookPath("pwsh"); err == nil {
+			gotPath = strings.TrimPrefix(gotPath, filepath.Dir(pwsh)+";")
+		}
+		if gotPath != wantPath {
+			t.Errorf("PATH = %q，期望 %q", gotPath, wantPath)
+		}
+		delete(want, "PATH")
+		for k, v := range want {
+			gotVal, _ := lookupStepEnv(env, k)
+			if gotVal != v {
+				t.Errorf("%s = %q，期望 %q", k, gotVal, v)
+			}
+		}
+		want["PATH"] = wantPath
+		if pe, _ := lookupStepEnv(env, "PATHEXT"); pe == "" {
+			t.Error("PATHEXT 不应为空")
+		}
+		allowed := map[string]bool{}
+		for _, k := range []string{
+			"PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC",
+			"PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA",
+			"NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "USERNAME",
+			"PSMODULEPATH", "PSEXECUTIONPOLICYPREFERENCE", "POWERSHELL_DISTRIBUTION_CHANNEL",
+			"GIT_EXEC_PATH", "GIT_TERMINAL_PROMPT",
+			strings.ToUpper(gitSocketEnv), strings.ToUpper(gitRealExecEnv),
+		} {
+			allowed[k] = true
+		}
+		for k := range want {
+			allowed[strings.ToUpper(k)] = true
+		}
+		for k, v := range env {
+			uk := strings.ToUpper(k)
+			if !allowed[uk] && !strings.HasPrefix(uk, "GIT_CONFIG_") {
+				t.Errorf("step 中出现了不该有的环境变量 %s=%s", k, v)
+			}
+		}
+		return
+	}
 	r := newTestRunner(t, fs, func(c *Config) { c.ExtraPath = []string{"/opt/extra/bin"} })
-	spec := hostJob(1, &runnerv1.Step{Name: "env", Run: printEnv, Env: map[string]string{"OVERRIDE": "step"}})
+	spec := hostJob(1, &runnerv1.Step{Name: "env", Shell: "bash", Run: printEnv, Env: map[string]string{"OVERRIDE": "step"}})
 	spec.Env = map[string]string{"WS_FILE": workflow.WorkspacePlaceholder + "/x", "JOB_VAR": "job", "OVERRIDE": "job"}
 	got, log := runJob(t, r, fs, spec)
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
@@ -163,9 +249,13 @@ func TestExecuteHostProxy(t *testing.T) {
 	r := newTestRunner(t, fs, func(c *Config) {
 		c.Proxy.Host = ProxySettings{HTTPProxy: proxy, HTTPSProxy: proxy, NoProxy: "localhost,.internal"}
 	})
+	step2 := &runnerv1.Step{Name: "step env", Shell: "bash", Run: "echo STEP:$HTTP_PROXY:$http_proxy", Env: map[string]string{"http_proxy": "http://step:1"}}
+	if runtime.GOOS == "windows" {
+		step2 = &runnerv1.Step{Name: "step env", Run: `Write-Output "STEP:$($env:HTTP_PROXY):$($env:http_proxy)"`, Env: map[string]string{"http_proxy": "http://step:1"}}
+	}
 	spec := hostJob(1,
 		bash("env", printEnv),
-		&runnerv1.Step{Name: "step env", Run: "echo STEP:$HTTP_PROXY:$http_proxy", Env: map[string]string{"http_proxy": "http://step:1"}})
+		step2)
 	spec.Network = true
 	spec.Env = map[string]string{"https_proxy": "http://workflow:8080"}
 	got, log := runJob(t, r, fs, spec)
@@ -182,12 +272,12 @@ func TestExecuteHostProxy(t *testing.T) {
 		"HTTPS_PROXY": "http://workflow:8080", "https_proxy": "http://workflow:8080",
 		"NO_PROXY": "localhost,.internal", "no_proxy": "localhost,.internal",
 	} {
-		if env[k] != v {
-			t.Errorf("%s = %q，期望 %q", k, env[k], v)
+		if gotVal, _ := lookupStepEnv(env, k); gotVal != v {
+			t.Errorf("%s = %q，期望 %q", k, gotVal, v)
 		}
 	}
-	if _, ok := env["ALL_PROXY"]; ok {
-		t.Errorf("没有配置时不设置 ALL_PROXY：%q", env["ALL_PROXY"])
+	if v, ok := lookupStepEnv(env, "ALL_PROXY"); ok {
+		t.Errorf("没有配置时不设置 ALL_PROXY：%q", v)
 	}
 	if !strings.Contains(log, "STEP:http://step:1:http://step:1") {
 		t.Errorf("step 的 env 应覆盖两种大小写：\n%s", log)
@@ -215,7 +305,7 @@ func TestExecuteHostProxyBasicAuthMasked(t *testing.T) {
 	proxyURL := "http://" + user + ":" + pw + "@" + strings.TrimPrefix(proxy.URL, "http://")
 	fs := newFakeServer(t)
 	r := newTestRunner(t, fs, func(c *Config) { c.Proxy.Host = ProxySettings{HTTPProxy: proxyURL} })
-	spec := hostJob(1, bash("curl", curl+" -sS -v --max-time 10 http://kiln-proxy-test.invalid/"))
+	spec := hostJob(1, bash("curl", "'"+filepath.ToSlash(curl)+"' -sS -v --max-time 10 http://kiln-proxy-test.invalid/"))
 	spec.Network = true
 	got, log := runJob(t, r, fs, spec)
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
@@ -242,7 +332,7 @@ func TestExecuteHostNoNetworkLocked(t *testing.T) {
 	r := newTestRunner(t, fs, func(c *Config) {
 		c.Proxy.Host = ProxySettings{HTTPProxy: "http://127.0.0.1:3128", HTTPSProxy: "http://127.0.0.1:3128"}
 	})
-	spec := hostJob(1, &runnerv1.Step{Name: "env", Run: printEnv, Env: map[string]string{"HTTP_PROXY": "http://step:1", "all_proxy": "socks5://step:1"}})
+	spec := hostJob(1, &runnerv1.Step{Name: "env", Shell: "bash", Run: printEnv, Env: map[string]string{"HTTP_PROXY": "http://step:1", "all_proxy": "socks5://step:1"}})
 	spec.Env = map[string]string{"https_proxy": "http://workflow:8080", "NO_PROXY": "*", "no_proxy": "*"}
 	got, log := runJob(t, r, fs, spec)
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
@@ -253,8 +343,8 @@ func TestExecuteHostNoNetworkLocked(t *testing.T) {
 			want = noNetworkNoProxy
 		}
 		for _, k := range pair {
-			if env[k] != want {
-				t.Errorf("%s = %q，期望 %q", k, env[k], want)
+			if gotVal, _ := lookupStepEnv(env, k); gotVal != want {
+				t.Errorf("%s = %q，期望 %q", k, gotVal, want)
 			}
 		}
 	}
@@ -312,7 +402,7 @@ func TestExecuteSteps(t *testing.T) {
 			logHas:  []string{"from-sh"},
 		},
 		{
-			name:    "自定义 shell 中的 {0} 替换为脚本路径",
+			name:    "自定义 shell 模板替换为脚本路径",
 			steps:   []*runnerv1.Step{{Name: "custom", Run: "echo custom-shell", Shell: "bash --noprofile {0}"}},
 			outcome: runnerv1.Outcome_OUTCOME_SUCCEEDED,
 			logHas:  []string{"custom-shell"},
@@ -701,13 +791,26 @@ func TestExecuteRuntimes(t *testing.T) {
 	if err := os.Chmod(filepath.Join(dir, "bin", "kiln-test-tool"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	spec := hostJob(1, bash("env", printEnv+"\nkiln-test-tool"))
+	step := bash("env", printEnv+"\nkiln-test-tool")
+	wantPath := dir + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+	if runtime.GOOS == "windows" {
+		mustWrite(t, filepath.Join(dir, "bin", "kiln-test-tool.cmd"), "@echo off\r\necho tool-ran\r\n")
+		step = &runnerv1.Step{Name: "env", Run: printEnvPwsh + "\nkiln-test-tool"}
+		wantPath = filepath.Join(dir, "bin") + ";" + (&hostExec{}).basePath()
+	}
+	spec := hostJob(1, step)
 	spec.Runtimes = []*runnerv1.RuntimeRef{{Name: "go", Version: "1", Platform: runnerkit.NativePlatform(), Digest: d}}
 	got, log := runJob(t, r, fs, spec)
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
 	env := stepEnv(log)
-	if want := dir + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"; env["PATH"] != want {
-		t.Errorf("PATH = %q，期望 %q", env["PATH"], want)
+	gotPath, _ := lookupStepEnv(env, "PATH")
+	if runtime.GOOS == "windows" {
+		if pwsh, err := exec.LookPath("pwsh"); err == nil {
+			gotPath = strings.TrimPrefix(gotPath, filepath.Dir(pwsh)+";")
+		}
+	}
+	if gotPath != wantPath {
+		t.Errorf("PATH = %q，期望 %q", gotPath, wantPath)
 	}
 	if env["GOROOT"] != dir || env["GOTOOLCHAIN"] != "local" {
 		t.Errorf("GOROOT = %q，GOTOOLCHAIN = %q", env["GOROOT"], env["GOTOOLCHAIN"])
@@ -748,9 +851,10 @@ func TestExecuteSecrets(t *testing.T) {
 	const secret = "s3cr3t-value-123"
 	fs.secrets = map[string]string{"TOKEN": secret}
 	step := &runnerv1.Step{
-		Name: "use",
-		Run:  `echo "env=$FROM_ENV"; echo "inline=${{ secrets.TOKEN }}"; printf %s "$FROM_ENV" | base64; test "$FROM_ENV" = "` + secret + `"`,
-		Env:  map[string]string{"FROM_ENV": "${{ secrets.TOKEN }}"},
+		Name:  "use",
+		Shell: "bash",
+		Run:   `echo "env=$FROM_ENV"; echo "inline=${{ secrets.TOKEN }}"; printf %s "$FROM_ENV" | base64; test "$FROM_ENV" = "` + secret + `"`,
+		Env:   map[string]string{"FROM_ENV": "${{ secrets.TOKEN }}"},
 	}
 	got, log := runJob(t, r, fs, hostJob(1, step))
 	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
@@ -789,11 +893,13 @@ func TestExecuteOutputs(t *testing.T) {
 	fs := newFakeServer(t)
 	r := newTestRunner(t, fs)
 	fs.putBlob([]byte("a")) // Server 已有 a.txt 的内容
-	spec := hostJob(1, bash("build", `mkdir -p dist/sub
+	buildStep := bash("build", `mkdir -p dist/sub
 printf a > dist/a.txt
 printf b > dist/sub/b.bin && chmod +x dist/sub/b.bin
 ln -s a.txt dist/link
-printf r > report.txt`))
+printf r > report.txt`)
+	buildStep.Env = map[string]string{"MSYS": "winsymlinks:nativestrict"}
+	spec := hostJob(1, buildStep)
 	spec.Outputs = []*runnerv1.OutputSpec{
 		{Name: "dist", Path: "dist/"},
 		{Name: "bins", Path: "dist/**/*.bin"},
@@ -805,13 +911,14 @@ printf r > report.txt`))
 		t.Fatalf("result_manifest_digest = %q", got.ResultManifestDigest)
 	}
 	outs := readResult(t, fs, got.ResultManifestDigest)
+	wantExec := runtime.GOOS != "windows"
 	want := map[string][]cas.FileEntry{
 		"dist": {
 			{Path: "a.txt", Digest: cas.Digest([]byte("a")), Size: 1},
 			{Path: "link", Symlink: "a.txt"},
-			{Path: "sub/b.bin", Digest: cas.Digest([]byte("b")), Size: 1, Exec: true},
+			{Path: "sub/b.bin", Digest: cas.Digest([]byte("b")), Size: 1, Exec: wantExec},
 		},
-		"bins":   {{Path: "sub/b.bin", Digest: cas.Digest([]byte("b")), Size: 1, Exec: true}},
+		"bins":   {{Path: "sub/b.bin", Digest: cas.Digest([]byte("b")), Size: 1, Exec: wantExec}},
 		"report": {{Path: "report.txt", Digest: cas.Digest([]byte("r")), Size: 1}},
 	}
 	if len(outs) != len(want) {
@@ -853,14 +960,16 @@ func TestExecuteOutputErrors(t *testing.T) {
 		{name: "不存在", script: "true", path: "dist/"},
 		{name: "glob 没有匹配", script: "mkdir dist", path: "dist/*.zip"},
 		{name: "符号链接指向输出目录之外", script: "mkdir dist && echo x > top && ln -s ../top dist/escape", path: "dist"},
-		{name: "目录经由符号链接指向工作区之外", script: "ln -s " + outside + " leak", path: "leak/secret"},
+		{name: "目录经由符号链接指向工作区之外", script: "ln -s '" + filepath.ToSlash(outside) + "' leak", path: "leak/secret"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			fs := newFakeServer(t)
 			r := newTestRunner(t, fs)
-			spec := hostJob(1, bash("build", c.script))
+			buildStep := bash("build", c.script)
+			buildStep.Env = map[string]string{"MSYS": "winsymlinks:nativestrict"}
+			spec := hostJob(1, buildStep)
 			spec.Outputs = []*runnerv1.OutputSpec{{Name: "out", Path: c.path}}
 			got, log := runJob(t, r, fs, spec)
 			wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_FAILED, classUser)
@@ -1182,6 +1291,29 @@ func testNodeTarGz(t *testing.T, archiveDir, script string) []byte {
 	return buf.Bytes()
 }
 
+func testNodeZip(t *testing.T, archiveDir string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	files := map[string]string{
+		archiveDir + "/node.cmd": "@echo off\r\necho mirror-node-ok\r\n",
+		archiveDir + "/node":     "#!/bin/sh\necho mirror-node-ok\n",
+	}
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func TestExecuteRuntimeSources(t *testing.T) {
 	t.Parallel()
 	plat := runnerkit.NativePlatform()
@@ -1189,9 +1321,17 @@ func TestExecuteRuntimeSources(t *testing.T) {
 	if arch == "amd64" {
 		arch = "x64"
 	}
-	np := runtime.GOOS + "-" + arch
-	fileName := "node-v24.24.0-" + np + ".tar.gz"
-	tarball := testNodeTarGz(t, "node-v24.24.0-"+np, "#!/bin/sh\necho mirror-node-ok\n")
+	var fileName string
+	var tarball []byte
+	if runtime.GOOS == "windows" {
+		np := "win-" + arch
+		fileName = "node-v24.24.0-" + np + ".zip"
+		tarball = testNodeZip(t, "node-v24.24.0-"+np)
+	} else {
+		np := runtime.GOOS + "-" + arch
+		fileName = "node-v24.24.0-" + np + ".tar.gz"
+		tarball = testNodeTarGz(t, "node-v24.24.0-"+np, "#!/bin/sh\necho mirror-node-ok\n")
+	}
 	sumBytes := sha256.Sum256(tarball)
 	sumHex := hex.EncodeToString(sumBytes[:])
 	digest := cas.Digest(tarball)

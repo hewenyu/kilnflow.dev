@@ -173,6 +173,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	defer unlock()
 	r.up.Cleanup() // 持有数据目录锁之后才清理升级的残留
 	if err := runnerkit.AuthenticateTrial(ctx, r.c, r.up, r.log.Warn); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		return err
 	}
 	// 收到退出信号后：不再领取新任务，等当前任务结束（最长 timeout），再退出。
@@ -187,6 +190,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	for ctx.Err() == nil {
 		if upDrain && r.idle() {
 			if err := r.up.SwitchTo(); err != nil {
+				if errors.Is(err, runnerkit.ErrSwitchVersion) {
+					return err
+				}
 				r.log.Error("自升级：切换失败，继续运行当前版本", "err", err)
 			}
 			upDrain = false

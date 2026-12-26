@@ -5,10 +5,12 @@ import (
 	"debug/elf"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,7 +41,14 @@ type gitAccess struct {
 }
 
 // gitHelperCmd 返回执行 kiln-runner git-credential 的 credential helper（git 用 shell 执行以 ! 开头的值，路径按 shell 引用）。
-func gitHelperCmd(exe string) string { return "!" + shQuote(exe) + " " + gitCredentialCmd }
+func gitHelperCmd(exe string) string { return gitHelperCmdFor(exe, runtime.GOOS) }
+
+func gitHelperCmdFor(exe, goos string) string {
+	if goos == "windows" {
+		exe = strings.ReplaceAll(exe, "\\", "/")
+	}
+	return "!" + shQuote(exe) + " " + gitCredentialCmd
+}
 
 // gitRefusingHelper 返回只说明原因、不给凭据的 credential helper（POSIX sh）：凭据通道不可用时，git 要凭据会得到这个说明。
 func gitRefusingHelper(reason string) string {
@@ -56,7 +65,11 @@ var gitWrapperEnvPrefixes = []string{ociGitConfigKey, ociGitConfigValue}
 // 安全边界，但不能让它把外层的包装递归套进来）。
 func clearGitWrapperEnv(env map[string]string) {
 	for k := range env {
-		if slices.Contains(gitWrapperEnvKeys, k) || slices.ContainsFunc(gitWrapperEnvPrefixes, func(p string) bool { return strings.HasPrefix(k, p) }) {
+		name := k
+		if runtime.GOOS == "windows" {
+			name = strings.ToUpper(k)
+		}
+		if slices.Contains(gitWrapperEnvKeys, name) || slices.ContainsFunc(gitWrapperEnvPrefixes, func(p string) bool { return strings.HasPrefix(name, p) }) {
 			delete(env, k)
 		}
 	}
@@ -76,8 +89,10 @@ func gitAccessConfig(scope, helper string) [][2]string {
 // apply 在 step 的环境变量中加入 git 的设置（在合并 workflow 的 env 之后调用，workflow 不能覆盖）。
 func (a *gitAccess) apply(env map[string]string) {
 	clearGitWrapperEnv(env)
-	for _, k := range []string{"GIT_ASKPASS", "SSH_ASKPASS"} {
-		delete(env, k)
+	for k := range env {
+		if k == "GIT_ASKPASS" || k == "SSH_ASKPASS" || (runtime.GOOS == "windows" && (strings.EqualFold(k, "GIT_ASKPASS") || strings.EqualFold(k, "SSH_ASKPASS"))) {
+			delete(env, k)
+		}
 	}
 	env["GIT_TERMINAL_PROMPT"] = "0"
 	scope := "credential." + a.scope
@@ -150,6 +165,81 @@ const maxGitConfigCountDigits = len("2147483647")
 
 const gitExecMirrorDir = "git-exec"
 
+func trimExeSuffix(name string) string {
+	if len(name) >= 4 && strings.EqualFold(name[len(name)-4:], ".exe") {
+		return name[:len(name)-4]
+	}
+	return name
+}
+
+func isGitRemoteHelperFile(name string) bool {
+	return isGitRemoteHelperFileFor(name, runtime.GOOS)
+}
+
+func isGitRemoteHelperFileFor(name, goos string) bool {
+	if goos == "windows" {
+		trimmed := trimExeSuffix(name)
+		for _, h := range gitRemoteHelpers {
+			if strings.EqualFold(trimmed, h) {
+				return true
+			}
+		}
+		return false
+	}
+	return slices.Contains(gitRemoteHelpers, name)
+}
+
+func linkOrCopyGitEntry(oldname, newname string) error {
+	st, err := os.Stat(oldname)
+	if err == nil && st.IsDir() {
+		if err := os.Symlink(oldname, newname); err == nil {
+			return nil
+		}
+		return copyGitDir(oldname, newname)
+	}
+	if err := os.Link(oldname, newname); err == nil {
+		return nil
+	}
+	mode := os.FileMode(0o755)
+	if err == nil {
+		mode = st.Mode().Perm()
+	}
+	return copyGitFile(oldname, newname, mode)
+}
+
+func copyGitDir(src, dst string) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := linkOrCopyGitEntry(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyGitFile(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
 // buildGitExecMirrorWith 在 dir 建 src（git 的 exec 目录）的镜像，用 link 建符号链接（生产传 os.Symlink，测试中可注入失败）。
 // 先在 dir 旁边的临时目录（以 . 开头）中建完整，再改名为 dir 发布：中途失败时删除临时目录，dir 不会以不完整的样子出现，也不占用这个名字。
 func buildGitExecMirrorWith(dir, src, exe string, link func(oldname, newname string) error) error {
@@ -169,7 +259,7 @@ func buildGitExecMirrorWith(dir, src, exe string, link func(oldname, newname str
 	}()
 	for _, e := range entries {
 		target := joinRaw(src, e.Name()) // src 是 git --exec-path 的输出：原样拼接，与 git 自己找远程助手的路径相同
-		if slices.Contains(gitRemoteHelpers, e.Name()) {
+		if isGitRemoteHelperFile(e.Name()) {
 			target = exe
 		}
 		if err := link(target, filepath.Join(tmp, e.Name())); err != nil {
@@ -197,7 +287,11 @@ type hostGit struct {
 }
 
 func newHostGit(base gitAccess, root, exe string) *hostGit {
-	return &hostGit{base: base, root: root, exe: exe, mirrors: map[string]string{}, noted: map[string]bool{}, link: os.Symlink}
+	link := os.Symlink
+	if runtime.GOOS == "windows" {
+		link = linkOrCopyGitEntry
+	}
+	return &hostGit{base: base, root: root, exe: exe, mirrors: map[string]string{}, noted: map[string]bool{}, link: link}
 }
 
 // access 返回一个 step 的 git 设置：env 是 step 的环境变量，stepDir 是 step 的工作目录（绝对路径，已校验；PATH 中的相对项
@@ -217,7 +311,7 @@ func (g *hostGit) access(ctx context.Context, env map[string]string, stepDir str
 	}
 	// 没有设置 PATH 时 shell 用自己的默认搜索路径（各 shell 不同），不去模拟：按找不到处理
 	git := "git"
-	if pathEnv, ok := env["PATH"]; ok {
+	if pathEnv, ok := lookupEnvMap(env, "PATH"); ok {
 		git = lookPathIn("git", pathEnv, stepDir)
 	}
 	if !filepath.IsAbs(git) {
@@ -249,6 +343,13 @@ const maxMirrorDirTries = 64
 // 编号，不存在即返回；查不了（父目录不可遍历、不是目录、I/O 错误）时立即返回错误，不当作"存在"或"不存在"。最多尝试
 // maxMirrorDirTries 个名字。
 func (g *hostGit) nextMirrorDir() (string, error) {
+	fi, err := os.Stat(g.root)
+	if err != nil {
+		return "", err
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("%s 不是目录", g.root)
+	}
 	for range maxMirrorDirTries {
 		dir := filepath.Join(g.root, gitExecMirrorDir+"-"+strconv.Itoa(g.next))
 		g.next++

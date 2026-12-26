@@ -20,7 +20,7 @@ import (
 func repoRoot(ctx context.Context) (string, error) {
 	out, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel").Output()
 	if err == nil {
-		return strings.TrimSpace(string(out)), nil
+		return filepath.FromSlash(strings.TrimSpace(string(out))), nil
 	}
 	return os.Getwd()
 }

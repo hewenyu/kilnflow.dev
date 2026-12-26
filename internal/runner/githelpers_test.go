@@ -15,6 +15,7 @@ import (
 	"time"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
+	"github.com/hewenyu/kilnflow.dev/internal/runnerkit/runnerkittest"
 )
 
 // TestMain 让测试程序同时充当 kiln-runner：git exec 镜像中的远程助手（按 argv[0]）和 credential helper（git-credential
@@ -23,6 +24,7 @@ func TestMain(m *testing.M) {
 	if code, ok := GitCommand(os.Args, os.Stdin, os.Stdout, os.Stderr); ok {
 		os.Exit(code)
 	}
+	runnerkittest.MaybeRunFake()
 	code := m.Run()
 	removeStaticRunner()
 	os.Exit(code)

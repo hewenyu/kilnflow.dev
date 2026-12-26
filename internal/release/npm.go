@@ -148,10 +148,18 @@ func npmFileEntry(typ byte) bool {
 	return typ == tar.TypeReg || typ == tar.TypeCont
 }
 
+func hasDrivePrefix(name string) bool {
+	if len(name) < 2 || name[1] != ':' {
+		return false
+	}
+	c := name[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
 // validNpmEntryName 判断 tar 条目名是包内的相对路径：不是绝对路径，也不能通过 .. 跳出顶层目录。
 // "."（顶层目录本身）是允许的。
 func validNpmEntryName(name string) bool {
-	if name == "" || filepath.IsAbs(filepath.FromSlash(name)) {
+	if name == "" || strings.HasPrefix(name, "/") || strings.ContainsRune(name, '\\') || hasDrivePrefix(name) || filepath.VolumeName(name) != "" || filepath.IsAbs(filepath.FromSlash(name)) {
 		return false
 	}
 	clean := path.Clean(name)

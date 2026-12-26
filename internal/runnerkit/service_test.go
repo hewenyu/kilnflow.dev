@@ -141,6 +141,9 @@ func TestLaunchdPlistPlutil(t *testing.T) {
 // systemd 用户服务：ExecStart、环境变量、只在失败时重启和停止超时；值按 systemd 的规则转义（与 kiln-orca 的 escape.ts 相同）。
 func TestSystemdUnitFile(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("systemd 单元路径按 POSIX 分隔符")
+	}
 	cases := []struct {
 		name  string
 		dir   string

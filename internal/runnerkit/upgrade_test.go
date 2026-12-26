@@ -8,20 +8,22 @@ import (
 	"crypto/ed25519"
 	"crypto/sha512"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -35,15 +37,165 @@ import (
 // 自升级的 Runner 端测试（PLAN #27.7、#27.10）：启动器用真实子进程（本测试程序以 launch 模式运行，exec 测试中写的
 // 脚本程序），下载核对用 httptest 和构造的 tarball（含恶意条目），切换和确认用替换的 exec。
 // launchTestEnv 设置时测试程序作为启动器运行（TestMain）。
-const launchTestEnv = "KILN_TEST_LAUNCH_DIR"
+const (
+	launchTestEnv      = "KILN_TEST_LAUNCH_DIR"
+	testFakeMagicLen   = 18
+	testFakeFooterLen  = 4 + testFakeMagicLen
+	testFakeMaxPayload = 4096
+)
+
+type fakeProgramSpec struct {
+	Prog          string `json:"prog"`
+	Version       string `json:"version"`
+	Code          int    `json:"code"`
+	WaitEOF       bool   `json:"wait_eof,omitempty"`
+	SwitchDir     string `json:"switch_dir,omitempty"`
+	SwitchVersion string `json:"switch_version,omitempty"`
+}
+
+func testFakeMagic() []byte {
+	return append([]byte("KILN_RKIT_"), []byte("FAKE_V1!")...)
+}
+
+var testSelfBytes = sync.OnceValues(func() ([]byte, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(exe)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) >= testFakeFooterLen && bytes.Equal(b[len(b)-testFakeFooterLen+4:], testFakeMagic()) {
+		n := int(binary.BigEndian.Uint32(b[len(b)-testFakeFooterLen : len(b)-testFakeFooterLen+4]))
+		if n > 0 && n <= testFakeMaxPayload && len(b) >= testFakeFooterLen+n {
+			b = b[:len(b)-testFakeFooterLen-n]
+		}
+	}
+	return b, nil
+})
+
+func readTestFakeSpecFromBytes(b []byte) (fakeProgramSpec, bool) {
+	if len(b) < testFakeFooterLen {
+		return fakeProgramSpec{}, false
+	}
+	footer := b[len(b)-testFakeFooterLen:]
+	if !bytes.Equal(footer[4:], testFakeMagic()) {
+		return fakeProgramSpec{}, false
+	}
+	n := int(binary.BigEndian.Uint32(footer[:4]))
+	if n <= 0 || n > testFakeMaxPayload || len(b) < testFakeFooterLen+n {
+		return fakeProgramSpec{}, false
+	}
+	var spec fakeProgramSpec
+	if err := json.Unmarshal(b[len(b)-testFakeFooterLen-n:len(b)-testFakeFooterLen], &spec); err != nil {
+		return fakeProgramSpec{}, false
+	}
+	return spec, true
+}
+
+func appendTestFakeTrailer(base []byte, spec fakeProgramSpec) []byte {
+	payload, err := json.Marshal(spec)
+	if err != nil {
+		panic(err)
+	}
+	out := make([]byte, 0, len(base)+len(payload)+testFakeFooterLen)
+	out = append(out, base...)
+	out = append(out, payload...)
+	out = binary.BigEndian.AppendUint32(out, uint32(len(payload)))
+	out = append(out, testFakeMagic()...)
+	return out
+}
+
+func readTestFakeSpec() (fakeProgramSpec, bool) {
+	exe, err := os.Executable()
+	if err != nil {
+		return fakeProgramSpec{}, false
+	}
+	f, err := os.Open(exe)
+	if err != nil {
+		return fakeProgramSpec{}, false
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil || st.Size() < testFakeFooterLen {
+		return fakeProgramSpec{}, false
+	}
+	var footer [testFakeFooterLen]byte
+	if _, err := f.ReadAt(footer[:], st.Size()-testFakeFooterLen); err != nil {
+		return fakeProgramSpec{}, false
+	}
+	if !bytes.Equal(footer[4:], testFakeMagic()) {
+		return fakeProgramSpec{}, false
+	}
+	n := int64(binary.BigEndian.Uint32(footer[:4]))
+	if n <= 0 || n > testFakeMaxPayload || st.Size() < testFakeFooterLen+n {
+		return fakeProgramSpec{}, false
+	}
+	payload := make([]byte, n)
+	if _, err := f.ReadAt(payload, st.Size()-testFakeFooterLen-n); err != nil {
+		return fakeProgramSpec{}, false
+	}
+	var spec fakeProgramSpec
+	if err := json.Unmarshal(payload, &spec); err != nil {
+		return fakeProgramSpec{}, false
+	}
+	return spec, true
+}
+
+func maybeRunFakeProgram() {
+	spec, ok := readTestFakeSpec()
+	if !ok {
+		if runtime.GOOS == "windows" {
+			if exe, err := os.Executable(); err == nil && !strings.HasSuffix(strings.ToLower(filepath.Base(exe)), ".test.exe") {
+				fmt.Fprintln(os.Stderr, "invalid fake binary without trailer")
+				os.Exit(99)
+			}
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		fmt.Printf("%s v%s\n", spec.Prog, spec.Version)
+		os.Exit(0)
+	}
+	if mark := os.Getenv("KILN_TEST_MARK"); mark != "" {
+		if mf, err := os.OpenFile(mark, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			if spec.WaitEOF {
+				fmt.Fprintf(mf, "%s %s launcher=%s stop_eof=%s\n", spec.Version, strings.Join(os.Args[1:], " "), os.Getenv(launcherEnv), os.Getenv(StopEOFEnv))
+			} else {
+				fmt.Fprintf(mf, "%s %s launcher=%s\n", spec.Version, strings.Join(os.Args[1:], " "), os.Getenv(launcherEnv))
+			}
+			_ = mf.Close()
+		}
+	}
+	if spec.SwitchDir != "" && spec.SwitchVersion != "" {
+		l := newLayout(spec.SwitchDir, spec.Prog)
+		if boot, err := l.load(); err == nil {
+			boot.Trial = &BootTrial{Version: spec.SwitchVersion, Generation: 1}
+			_ = l.save(boot)
+		}
+	}
+	if spec.WaitEOF {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+	}
+	os.Exit(spec.Code)
+}
 
 func TestMain(m *testing.M) {
+	maybeRunFakeProgram()
 	if dir := os.Getenv(launchTestEnv); dir != "" {
-		err := Launch(dir, "kiln-runner", []string{"run"}, syscall.Exec)
-		fmt.Fprintln(os.Stderr, "launch:", err)
-		os.Exit(3)
+		os.Exit(runLaunchTest(dir))
 	}
 	os.Exit(m.Run())
+}
+
+func requireFakeProgram(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		if _, err := exec.LookPath("sh"); err != nil {
+			t.Skip("没有 sh")
+		}
+	}
 }
 
 // fakeProgram 返回一个假的 kiln-runner：version 输出 "kiln-runner v<version>"，其他命令把版本和 KILN_LAUNCHER
@@ -54,11 +206,32 @@ func fakeProgram(version string, code int) []byte {
 
 // fakeProgramFor 与 fakeProgram 相同，程序名为 prog。
 func fakeProgramFor(prog, version string, code int) []byte {
-	return fmt.Appendf(nil, `#!/bin/sh
+	return fakeProgramWithSpec(fakeProgramSpec{Prog: prog, Version: version, Code: code})
+}
+
+func fakeProgramWithSpec(spec fakeProgramSpec) []byte {
+	if runtime.GOOS != "windows" {
+		return fmt.Appendf(nil, `#!/bin/sh
 if [ "$1" = version ]; then echo "%s v%s"; exit 0; fi
 echo "%s $* launcher=$KILN_LAUNCHER" >> "$KILN_TEST_MARK"
 exit %d
-`, prog, version, version, code)
+`, spec.Prog, spec.Version, spec.Version, spec.Code)
+	}
+	base, err := testSelfBytes()
+	if err != nil {
+		panic("读取测试二进制失败：" + err.Error())
+	}
+	return appendTestFakeTrailer(base, spec)
+}
+
+func TestFakeProgramTrailerRoundTrip(t *testing.T) {
+	t.Parallel()
+	want := fakeProgramSpec{Prog: "kiln-runner", Version: "1.2.3", Code: ExitSwitchCode, WaitEOF: true}
+	raw := appendTestFakeTrailer([]byte("MZ-stub-payload"), want)
+	got, ok := readTestFakeSpecFromBytes(raw)
+	if !ok || got != want {
+		t.Fatalf("readTestFakeSpecFromBytes = %+v, %v；期望 %+v, true", got, ok, want)
+	}
 }
 
 // installVersion 把假程序装到 versions/<v>/kiln-runner。
@@ -141,9 +314,7 @@ func launchOnce(t *testing.T, dir, mark string) (string, int) {
 // 时也启动 previous。
 func TestLaunchExecRejected(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("没有 sh")
-	}
+	requireFakeProgram(t)
 	t.Run("current 损坏", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -167,6 +338,9 @@ func TestLaunchExecRejected(t *testing.T) {
 	})
 	t.Run("只读且 current 不在", func(t *testing.T) {
 		t.Parallel()
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows 目录只读属性不阻止写入")
+		}
 		if os.Geteuid() == 0 {
 			t.Skip("root 不受目录权限限制")
 		}
@@ -192,9 +366,7 @@ func TestLaunchExecRejected(t *testing.T) {
 // 之后一直启动 current，不再试新版本。exec 的是同一个进程（服务管理器只看到一个进程），带 KILN_LAUNCHER=1。
 func TestLaunchRollback(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("没有 sh")
-	}
+	requireFakeProgram(t)
 	dir := t.TempDir()
 	mark := filepath.Join(dir, "mark")
 	l := newLayout(dir, "kiln-runner")
@@ -228,8 +400,9 @@ func TestLaunchRollback(t *testing.T) {
 // TestLaunchStateReadOnly（U3）：写不了计次时不启动试用版本（否则坏版本会无限重启），退回 current。
 func TestLaunchStateReadOnly(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("没有 sh")
+	requireFakeProgram(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 目录只读属性不阻止写入")
 	}
 	if os.Geteuid() == 0 {
 		t.Skip("root 不受目录权限限制")
@@ -280,9 +453,7 @@ func TestLaunchStateReadOnly(t *testing.T) {
 // TestLaunchMissing：current 被删掉时启动 previous；都没有时启动器退出并说明原因。
 func TestLaunchMissing(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("没有 sh")
-	}
+	requireFakeProgram(t)
 	dir := t.TempDir()
 	mark := filepath.Join(dir, "mark")
 	l := newLayout(dir, "kiln-runner")
@@ -315,7 +486,14 @@ type tarEntry struct {
 func makePackage(t *testing.T, entries ...tarEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
+	level := gzip.DefaultCompression
+	if runtime.GOOS == "windows" {
+		level = gzip.NoCompression
+	}
+	zw, err := gzip.NewWriterLevel(&buf, level)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tw := tar.NewWriter(zw)
 	for _, e := range entries {
 		h := &tar.Header{Name: e.name, Typeflag: e.typ, Mode: 0o755, Size: int64(len(e.data)), Linkname: e.linkname}
@@ -363,9 +541,7 @@ type upEnv struct {
 
 func newUpEnv(t *testing.T) *upEnv {
 	t.Helper()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("没有 sh")
-	}
+	requireFakeProgram(t)
 	e := &upEnv{t: t, dir: t.TempDir(), pkgs: map[string][]byte{}, extra: map[string][]byte{}, dists: map[string]*npm.Dist{}}
 	e.l = newLayout(e.dir, "kiln-runner")
 	installVersion(t, e.l, "1.0.0", 0)
@@ -479,7 +655,7 @@ func (e *upEnv) serveURL(version, url string, data []byte, gen int64) *runnerv1.
 func goodPackage(t *testing.T, version string) []byte {
 	t.Helper()
 	return makePackage(t, tarEntry{name: "package/package.json", typ: tar.TypeReg, data: []byte(`{}`)},
-		tarEntry{name: "package/kiln-runner", typ: tar.TypeReg, data: fakeProgram(version, 0)})
+		tarEntry{name: upgrade.PackageFile("kiln-runner"), typ: tar.TypeReg, data: fakeProgram(version, 0)})
 }
 
 // waitState 处理指令直到下载结束（不再是 downloading），返回最后一次 handle 的结果。
@@ -967,20 +1143,20 @@ func TestUpgradeRejectsBadPackages(t *testing.T) {
 		}, final: true},
 		{name: "符号链接", data: func(t *testing.T) []byte {
 			t.Helper()
-			return makePackage(t, tarEntry{name: "package/kiln-runner", typ: tar.TypeSymlink, linkname: "/bin/sh"})
+			return makePackage(t, tarEntry{name: upgrade.PackageFile("kiln-runner"), typ: tar.TypeSymlink, linkname: "/bin/sh"})
 		}, final: true},
 		{name: "硬链接", data: func(t *testing.T) []byte {
 			t.Helper()
 			return makePackage(t, tarEntry{name: "package/x", typ: tar.TypeReg, data: good},
-				tarEntry{name: "package/kiln-runner", typ: tar.TypeLink, linkname: "package/x"})
+				tarEntry{name: upgrade.PackageFile("kiln-runner"), typ: tar.TypeLink, linkname: "package/x"})
 		}, final: true},
 		{name: "同名目录", data: func(t *testing.T) []byte {
 			t.Helper()
-			return makePackage(t, tarEntry{name: "package/kiln-runner", typ: tar.TypeDir})
+			return makePackage(t, tarEntry{name: upgrade.PackageFile("kiln-runner"), typ: tar.TypeDir})
 		}, final: true},
 		{name: "有内容的非普通文件（连续文件类型）", data: func(t *testing.T) []byte {
 			t.Helper()
-			return makePackage(t, tarEntry{name: "package/kiln-runner", typ: tar.TypeCont, data: good})
+			return makePackage(t, tarEntry{name: upgrade.PackageFile("kiln-runner"), typ: tar.TypeCont, data: good})
 		}, final: true},
 		{name: "版本不符", data: func(t *testing.T) []byte { t.Helper(); return goodPackage(t, "6.6.6") }, final: true},
 		{
@@ -1048,7 +1224,7 @@ func TestUpgradeRejectsBadPackages(t *testing.T) {
 }
 
 func errTextBusy(program string) error {
-	return &os.PathError{Op: "fork/exec", Path: program, Err: syscall.ETXTBSY}
+	return &os.PathError{Op: "fork/exec", Path: program, Err: busyExecErrno}
 }
 
 func runProgramVersion(ctx context.Context, program string) ([]byte, error) {
@@ -1097,7 +1273,7 @@ func TestUpgradeBusyProgramNotRecordedAsBadPackage(t *testing.T) {
 		t.Fatal("核对没有完成不应进入排空")
 	}
 	s := u.StatusMsg()
-	if s.State != upgrade.StateFailed || !strings.Contains(s.Error, syscall.ETXTBSY.Error()) {
+	if s.State != upgrade.StateFailed || !strings.Contains(s.Error, busyExecErrno.Error()) {
 		t.Fatalf("应上报这一轮失败和暂时的原因：%+v", s)
 	}
 	if strings.Contains(s.Error, errIntegrity.Error()) {
@@ -1230,9 +1406,7 @@ func TestUpgradeVersionLenMatchesLauncher(t *testing.T) {
 // 回滚到 current，而不是拒绝读取整个状态、什么也不启动。
 func TestLaunchInvalidTrial(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("没有 sh")
-	}
+	requireFakeProgram(t)
 	dir := t.TempDir()
 	mark := filepath.Join(dir, "mark")
 	l := newLayout(dir, "kiln-runner")

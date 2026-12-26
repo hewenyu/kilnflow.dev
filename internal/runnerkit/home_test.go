@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -78,17 +79,19 @@ func TestKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := h.Path(keysDirName, keyFileName)
-	for _, f := range []string{p, filepath.Dir(p)} {
-		st, err := os.Stat(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := os.FileMode(0o600)
-		if st.IsDir() {
-			want = 0o700
-		}
-		if st.Mode().Perm() != want {
-			t.Errorf("%s 的权限 %o，期望 %o", f, st.Mode().Perm(), want)
+	if runtime.GOOS != "windows" {
+		for _, f := range []string{p, filepath.Dir(p)} {
+			st, err := os.Stat(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := os.FileMode(0o600)
+			if st.IsDir() {
+				want = 0o700
+			}
+			if st.Mode().Perm() != want {
+				t.Errorf("%s 的权限 %o，期望 %o", f, st.Mode().Perm(), want)
+			}
 		}
 	}
 	k2, err := h.Key(true)

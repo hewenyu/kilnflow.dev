@@ -34,6 +34,8 @@
   * `schedule`：语法允许解析，**尚未实现触发**（`Expand` / `kiln lint` 会输出警告）。
 * **三种互斥 job 类型**：每个 job 只能是 `steps`（Runner 执行）、`release`（Server 发布，见 [06 [K-GH-REL]](06-github-release.md)）或 `image`（未实现）之一；后两者禁止写 `runs-on`/`container`/`runtimes`。
 * **关键 Kiln 字段语义**：
+  * `runs-on` 平台覆盖 `darwin/arm64`、`darwin/amd64`、`linux/arm64`、`linux/amd64`（可选 `/gnu`、`/musl`）、`windows/amd64`、`windows/arm64`；`container:` 仅限 `linux/*`（`darwin/*` 与 `windows/*` 走 `host` executor）。
+  * `shell` 在 Linux/macOS 默认 `bash`，Windows 默认 `pwsh`，另支持 `powershell`/`cmd`/`bash`/`sh`/`python` 或含 `{0}` 的自定义命令。
   * job 的 `name` 展开后为空或全是空白时，按省略处理。上游未成功时，下游按状态跳过。
   * `inputs`（省略时取整个仓库，不含 `.kiln/workflows/`，显式 `[]` 取空文件集）：doublestar glob，`/` 结尾表目录，`!` 排除（最后匹配生效）；**未声明的文件执行时不可见**；符号链接按目标文本计入不跟随；子模块按 gitlink commit sha 计入、当前不检出。
   * `outputs` & `fetch`：输出上传 CAS 生成 manifest，仅保留内容与可执行位（空匹配或越界软链判 `user` 错误）；`fetch` 上游须在 `needs` 中，矩阵上游必须用 `matrix: {...}` 选出唯一变体。
@@ -41,7 +43,7 @@
   * `cache`（默认 `true`）：`effects: true` 与发布 job 强制 `false`。
   * `resources`（默认 `{cpu: 1, memory: 1Gi}`）：调度装箱依据，`oci` 用 `--cpus`/`--memory` 强制，`host` 不硬限。
   * `services`：仅限 `container:` job，镜像须 digest 固定，按服务名访问无需 `ports`，支持 HEALTHCHECK（最长等 2 分钟），`env` 不允许引用 secret。
-  * `toolcache`：不进 action key，按 `(Runner, 执行身份, 仓库, 平台, name)` 隔离，仅用于会自校验且支持并发的工具缓存（如 `GOCACHE`、`PNPM_CONFIG_STORE_DIR`）。
+  * `toolcache`：不进 action key，按 `(Runner, 执行身份, 仓库, 平台, name)` 隔离，仅用于会自校验且支持并发的工具缓存（如 `GOCACHE`、`PNPM_CONFIG_STORE_DIR`）；`env` 保留变量检查大小写不敏感。
   * `repositories`：同 installation 额外只读仓库列表（拉私有依赖，计入 action key）。
   * `signing`：仅限 `darwin/*` host job；`buildkit: true` 仅限 `container:` job。
   * `concurrency`：仅支持 workflow 级（`cancel-in-progress` 默认 `false`）；job 级未实现。

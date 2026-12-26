@@ -8,14 +8,13 @@ import (
 	"io"
 	"io/fs"
 	"net/url"
-	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -41,12 +40,15 @@ func joinConflicts(cs []gitAuthConflict) string {
 	return strings.Join(parts, "；")
 }
 
-// envValue 返回 env（KEY=VALUE 列表）中 key 的值（最后一个生效）。
-func envValue(env []string, key string) string {
+func envValueFor(env []string, key, goos string) string {
 	v := ""
 	for _, kv := range env {
-		if s, ok := strings.CutPrefix(kv, key+"="); ok {
-			v = s
+		k, val, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if k == key || (goos == "windows" && strings.EqualFold(k, key)) {
+			v = val
 		}
 	}
 	return v
@@ -86,6 +88,9 @@ func gitAuthConflictsWithin(raw, dir string, env []string, timeout time.Duration
 	}
 	env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
+		if runtime.GOOS == "windows" {
+			return slices.ContainsFunc(gitConfigOnlyEnv, func(c string) bool { return strings.EqualFold(k, c) })
+		}
 		return slices.Contains(gitConfigOnlyEnv, k)
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -113,24 +118,37 @@ func gitAuthConflictsWithin(raw, dir string, env []string, timeout time.Duration
 	return out
 }
 
-// netrcFiles 返回 libcurl 可能读的 netrc，全部检查（保守：不按 libcurl 的版本区分）：NETRC 环境变量指定的文件（较新的
-// libcurl；相对路径按传输的工作目录 dir，为空时是本进程的），HOME 下的 .netrc，账户主目录下的 .netrc（HOME 没有设置时
-// libcurl 用它）。Windows 的 _netrc 不处理。
+// netrcFiles 返回 libcurl 可能读的 netrc，全部检查（保守：不按 libcurl 的版本区分）。
 func netrcFiles(dir string, env []string) []string {
+	return netrcFilesFor(dir, env, runtime.GOOS)
+}
+
+func netrcFilesFor(dir string, env []string, goos string) []string {
 	var files []string
-	// 都按原始分量拼接（joinRaw，与 libcurl 的 "%s/.netrc" 相同），由文件系统解析符号链接和 ..：词法规整会让检查的与
-	// libcurl 读的不是同一个文件
-	if f := envValue(env, "NETRC"); f != "" {
+	if f := envValueFor(env, "NETRC", goos); f != "" {
 		if !filepath.IsAbs(f) {
-			f = joinRaw(dir, f) // dir 为空时相对本进程的当前目录（传输包装与 libcurl 在同一个目录）
+			f = joinRaw(dir, f)
 		}
 		files = append(files, f)
 	}
-	if h := envValue(env, "HOME"); h != "" {
-		files = append(files, joinRaw(h, ".netrc"))
+	names := []string{".netrc"}
+	var homes []string
+	if h := envValueFor(env, "HOME", goos); h != "" {
+		homes = append(homes, h)
+	}
+	if goos == "windows" {
+		names = []string{".netrc", "_netrc"}
+		if h := envValueFor(env, "USERPROFILE", goos); h != "" {
+			homes = append(homes, h)
+		}
 	}
 	if u, err := user.Current(); err == nil && u.HomeDir != "" {
-		files = append(files, joinRaw(u.HomeDir, ".netrc"))
+		homes = append(homes, u.HomeDir)
+	}
+	for _, h := range homes {
+		for _, n := range names {
+			files = append(files, joinRaw(h, n))
+		}
 	}
 	slices.Sort(files)
 	return slices.Compact(files)
@@ -186,17 +204,9 @@ func readNetrc(file string, timeout time.Duration) ([]byte, error) {
 }
 
 func readNetrcBounded(file string) ([]byte, error) {
-	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	// ENOENT：不存在；ENOTDIR：路径中有一段不是目录（例如 HOME=/dev/null 时的 /dev/null/.netrc）——都按没有这个文件处理，
-	// 不是"无法检查"。与 kiln-orca 的 readNetrc 相同。
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return nil, fs.ErrNotExist
-	}
+	f, err := openNetrcFile(file)
 	if err != nil {
-		if errors.Is(err, fs.ErrPermission) {
-			return nil, errors.New("读不了（没有权限）")
-		}
-		return nil, errors.New("读不了（读取失败）")
+		return nil, err
 	}
 	defer f.Close()
 	st, err := f.Stat()

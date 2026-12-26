@@ -131,8 +131,10 @@ func TestCheckSecrets(t *testing.T) {
 		{"runs-on", `{ runs-on: "${{ secrets.P }}", steps: [{run: x}] }`, "job a 的 runs-on 不能引用 secrets"},
 		{"name", `{ name: "${{ secrets.N }}", runs-on: linux/arm64, steps: [{run: x}] }`, "job a 的 name 不能引用 secrets"},
 		{"container", `{ container: "${{ secrets.C }}", runs-on: linux/arm64, steps: [{run: x}] }`, "job a 的 container 不能引用 secrets"},
+		{"defaults.run.shell", `{ runs-on: linux/arm64, defaults: { run: { shell: "${{ secrets.S }}" } }, steps: [{run: x}] }`, "job a 的 defaults.run.shell 不能引用 secrets"},
 		{"steps.if", `{ runs-on: linux/arm64, steps: [{ run: x, if: "${{ secrets.X }}" }] }`, "job a 的 steps.if 不能引用 secrets"},
 		{"steps.name", `{ runs-on: linux/arm64, steps: [{ run: x, name: "${{ secrets.X }}" }] }`, "job a 的 steps.name 不能引用 secrets"},
+		{"steps.shell", `{ runs-on: linux/arm64, steps: [{ run: x, shell: "${{ secrets.S }}" }] }`, "job a 的 steps.shell 不能引用 secrets"},
 		{"steps.working-directory", `{ runs-on: linux/arm64, steps: [{ run: x, working-directory: "${{ secrets.X }}" }] }`, "job a 的 steps.working-directory 不能引用 secrets"},
 		{"outputs", `{ runs-on: linux/arm64, outputs: { o: "${{ secrets.X }}" }, steps: [{run: x}] }`, "job a 的 outputs.o 不能引用 secrets"},
 		{"services.env", `{ runs-on: linux/arm64, container: a@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, services: { pg: { image: p@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, env: { P: "${{ secrets.X }}" } } }, steps: [{run: x}] }`, "job a 的 services.pg.env 不能引用 secrets"},
@@ -146,6 +148,11 @@ func TestCheckSecrets(t *testing.T) {
 			wantDiag(t, diags, c.want)
 		})
 	}
+
+	t.Run("workflow defaults.run.shell 不能引用 secrets", func(t *testing.T) {
+		_, diags := Parse("x.yml", []byte("on: push\ndefaults: { run: { shell: '${{ secrets.S }}' } }\n"+okJob))
+		wantDiag(t, diags, "defaults.run.shell 不能引用 secrets")
+	})
 
 	t.Run("env 中可以引用 secrets", func(t *testing.T) {
 		mustParse(t, `on: push

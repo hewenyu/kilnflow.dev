@@ -150,6 +150,8 @@ func TestReadNpmTarball(t *testing.T) {
 		// 包内路径必须相对、不能跳出顶层目录：这些包整体拒绝，不只跳过条目
 		{"路径跳出顶层目录", []string{"package/package.json", "{}", "../../evil", "x"}, "必须是包内的相对路径"},
 		{"绝对路径", []string{"package/package.json", "{}", "/outside/file.txt", "x"}, "必须是包内的相对路径"},
+		{"含反斜杠路径", []string{"package/package.json", "{}", `package\evil.js`, "x"}, "必须是包内的相对路径"},
+		{"盘符路径", []string{"package/package.json", "{}", "C:/outside/file.txt", "x"}, "必须是包内的相对路径"},
 		{"package.json 不在顶层目录下", []string{"package/sub/package.json", "{}"}, "没有 package.json"},
 		{"package.json 不是对象", []string{"package/package.json", "[1]"}, "不是合法的 JSON"},
 		{"package.json 是 null", []string{"package/package.json", "null"}, "不是 JSON 对象"},
@@ -242,6 +244,11 @@ func TestValidNpmEntryName(t *testing.T) {
 		{"package/../../evil", false},
 		{"..", false},
 		{"./../evil", false},
+		{`package\index.js`, false},
+		{`..\evil`, false},
+		{`C:\package.json`, false},
+		{"C:/package.json", false},
+		{"c:package.json", false},
 	} {
 		if got := validNpmEntryName(tc.name); got != tc.ok {
 			t.Errorf("validNpmEntryName(%q) = %v，期望 %v", tc.name, got, tc.ok)

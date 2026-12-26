@@ -87,7 +87,10 @@ func TestPlatformNames(t *testing.T) {
 		{platform: "darwin/arm64", node: "darwin-arm64", bun: "bun-darwin-aarch64", pnpm: "@pnpm/exe.darwin-arm64"},
 		{platform: "darwin/amd64", node: "darwin-x64", bun: "bun-darwin-x64", pnpm: "@pnpm/exe.darwin-x64"},
 		{platform: "linux/amd64/musl", node: "linux-x64", bun: "bun-linux-x64-musl", pnpm: "@pnpm/exe.linux-x64"},
-		{platform: "windows/amd64"},
+		{platform: "windows/amd64", node: "win-x64", bun: "bun-windows-x64", pnpm: "@pnpm/exe.win32-x64"},
+		{platform: "windows/arm64", node: "win-arm64", bun: "bun-windows-aarch64", pnpm: "@pnpm/exe.win32-arm64"},
+		{platform: "windows/amd64/musl", node: "win-x64", bun: "", pnpm: "@pnpm/exe.win32-x64"},
+		{platform: "freebsd/amd64"},
 		{platform: "linux/riscv64"},
 		{platform: "linux"},
 	}
@@ -141,11 +144,15 @@ func TestImporterResolve(t *testing.T) {
 		want                    artifact
 	}{
 		{name: "go", version: "1.24.4", platform: "linux/amd64", want: artifact{URL: rel.goLinux.url, SHA256: sha256Hex(rel.goLinux.body), Format: formatTarGz, Strip: 1}},
+		{name: "go", version: "1.24.4", platform: "windows/amd64", want: artifact{URL: rel.goWin.url, SHA256: sha256Hex(rel.goWin.body), Format: formatZip, Strip: 1}},
 		{name: "node", version: "22.11.0", platform: "linux/amd64", want: artifact{URL: rel.nodeLinux.url, SHA256: sha256Hex(rel.nodeLinux.body), Format: formatTarGz, Strip: 1}},
+		{name: "node", version: "22.11.0", platform: "windows/amd64", want: artifact{URL: rel.nodeWin.url, SHA256: sha256Hex(rel.nodeWin.body), Format: formatZip, Strip: 1}},
 		{name: "pnpm", version: "9.12.0", platform: anyPlatform, want: artifact{URL: rel.pnpm.url, Integrity: sha512Integrity(rel.pnpm.body), Format: formatTarGz, Strip: 1}},
 		// 按平台发行的 pnpm：取这个平台的原生包，不是包装
 		{name: "pnpm", version: "12.14.0", platform: "linux/arm64", want: artifact{URL: rel.pnpmLinuxArm.url, Integrity: sha512Integrity(rel.pnpmLinuxArm.body), Format: formatTarGz, Strip: 1}},
+		{name: "pnpm", version: "12.14.0", platform: "windows/amd64", want: artifact{URL: rel.pnpmWinX64.url, Integrity: sha512Integrity(rel.pnpmWinX64.body), Format: formatTarGz, Strip: 1}},
 		{name: "bun", version: "1.1.30", platform: "linux/amd64", want: artifact{URL: rel.bunLinux.url, SHA256: sha256Hex(rel.bunLinux.body), Format: formatZip, Strip: 1}},
+		{name: "bun", version: "1.1.30", platform: "windows/amd64", want: artifact{URL: rel.bunWin.url, SHA256: sha256Hex(rel.bunWin.body), Format: formatZip, Strip: 1}},
 	}
 	for _, a := range arts {
 		got, err := importers[a.name].Artifact(ctx, a.version, a.platform)
@@ -184,8 +191,9 @@ func TestImporterArtifactErrors(t *testing.T) {
 		{name: "Node 的 SHASUMS 不存在", imp: "node", version: "21.0.0", platform: "linux/amd64", want: "404"},
 		{name: "Bun 的 SHASUMS 不存在", imp: "bun", version: "0.1.0", platform: "linux/amd64", want: "404"},
 		{name: "Bun 的 SHASUMS 中没有该平台", imp: "bun", version: "1.1.30", platform: "linux/arm64", want: "SHASUMS256.txt 中没有 bun-linux-aarch64.zip"},
-		{name: "Bun 不支持的平台", imp: "bun", version: "1.1.30", platform: "windows/amd64", want: "没有 windows/amd64 平台的 Bun 发行包"},
-		{name: "pnpm 不支持的系统", imp: "pnpm", version: "12.14.0", platform: "windows/amd64", want: "没有 windows/amd64 平台的 pnpm 发行包"},
+		{name: "Bun 不支持的平台", imp: "bun", version: "1.1.30", platform: "freebsd/amd64", want: "没有 freebsd/amd64 平台的 Bun 发行包"},
+		{name: "Bun 非 linux 不支持 musl", imp: "bun", version: "1.1.30", platform: "windows/amd64/musl", want: "没有 windows/amd64/musl 平台的 Bun 发行包"},
+		{name: "pnpm 不支持的系统", imp: "pnpm", version: "12.14.0", platform: "freebsd/amd64", want: "没有 freebsd/amd64 平台的 pnpm 发行包"},
 		{name: "pnpm 不支持的架构", imp: "pnpm", version: "12.14.0", platform: "linux/386", want: "没有 linux/386 平台的 pnpm 发行包"},
 		{name: "pnpm 原生发行中没有该平台", imp: "pnpm", version: "12.14.0", platform: "linux/amd64", want: "没有 linux/amd64 平台的 pnpm 12.14.0 发行包"},
 		{name: "与平台无关的 pnpm 版本给了具体平台", imp: "pnpm", version: "9.12.0", platform: "linux/amd64", want: "pnpm 9.12.0 的发行包与平台无关，lockfile 中应为 any 条目"},

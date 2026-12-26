@@ -12,6 +12,7 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/internal/buildinfo"
 	"github.com/hewenyu/kilnflow.dev/internal/runner"
+	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
 	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
 )
 
@@ -320,6 +321,17 @@ func TestVersionAndHelp(t *testing.T) {
 		if code != exitOK || stdout != usage {
 			t.Errorf("%s：%d %q", arg, code, stdout)
 		}
+	}
+}
+
+func TestExitCodeSwitchVersion(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	a := &app{stdout: &stdout, stderr: &stderr}
+	if code := a.exitCode(runnerkit.ErrSwitchVersion); code != runnerkit.ExitSwitchCode {
+		t.Errorf("退出码 = %d，期望 %d", code, runnerkit.ExitSwitchCode)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("切换版本退出不应输出 stderr：%q", stderr.String())
 	}
 }
 

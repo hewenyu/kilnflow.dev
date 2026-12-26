@@ -3,18 +3,15 @@ package runner
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -45,12 +42,34 @@ const (
 // gitRemoteHelpers 是换成传输包装的远程助手（git 按地址的协议找 git-remote-<协议>）。
 var gitRemoteHelpers = []string{"git-remote-http", "git-remote-https", "git-remote-ftp", "git-remote-ftps"}
 
+func matchGitRemoteHelper(argv0, goos string) (string, bool) {
+	base := filepath.Base(argv0)
+	if goos == "windows" {
+		if i := strings.LastIndexAny(argv0, `/\`); i >= 0 {
+			base = argv0[i+1:]
+		} else {
+			base = argv0
+		}
+		trimmed := trimExeSuffix(base)
+		for _, h := range gitRemoteHelpers {
+			if strings.EqualFold(trimmed, h) {
+				return h, true
+			}
+		}
+		return "", false
+	}
+	if slices.Contains(gitRemoteHelpers, base) {
+		return base, true
+	}
+	return "", false
+}
+
 // GitCommand 处理 git 调用的 kiln-runner：args 是完整的命令行（含 argv[0]）。不是这些调用时 ok 为 false。
 func GitCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int, ok bool) {
 	if len(args) == 0 {
 		return 0, false
 	}
-	if name := filepath.Base(args[0]); slices.Contains(gitRemoteHelpers, name) {
+	if name, matched := matchGitRemoteHelper(args[0], runtime.GOOS); matched {
 		return gitRemote(name, args[1:], stderr), true
 	}
 	if len(args) < 2 {
@@ -131,7 +150,11 @@ func gitRemote(name string, args []string, stderr io.Writer) int {
 		return 1
 	}
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		return strings.HasPrefix(kv, gitOpEnv+"=") || strings.HasPrefix(kv, gitOpErrorEnv+"=")
+		k, _, _ := strings.Cut(kv, "=")
+		if runtime.GOOS == "windows" {
+			return strings.EqualFold(k, gitOpEnv) || strings.EqualFold(k, gitOpErrorEnv)
+		}
+		return k == gitOpEnv || k == gitOpErrorEnv
 	})
 	if reply.Op != "" {
 		env = append(env, gitOpEnv+"="+reply.Op)
@@ -151,47 +174,20 @@ func realRemoteHelper(name string) (string, error) {
 			return "", err
 		}
 	}
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
+		exePath := joinRaw(dir, name+".exe")
+		//nolint:gosec // G703：只探测 git --exec-path 目录中的真实远程助手是否存在
+		if _, err := os.Stat(exePath); err == nil {
+			return exePath, nil
+		}
+		rawPath := joinRaw(dir, name)
+		//nolint:gosec // G703：只探测 git --exec-path 目录中的真实远程助手是否存在
+		if _, err := os.Stat(rawPath); err == nil {
+			return rawPath, nil
+		}
+		return exePath, nil
+	}
 	return joinRaw(dir, name), nil // dir 是 git --exec-path 的输出（或建镜像时记下的它）：原样拼接
-}
-
-// runForwarding 运行 argv0（stdin、stdout、stderr 原样继承），把 SIGINT、SIGTERM、SIGHUP 转给它，返回它的退出码
-// （被信号结束时 128+n）。
-func runForwarding(argv0 string, args, env []string, stderr io.Writer) int {
-	//nolint:noctx,gosec // 远程助手由 git 控制生命周期，本进程只转发信号、等它退出；G702：真实的远程助手，参数原样来自 git，不经过 shell
-	cmd := exec.Command(argv0, args...)
-	cmd.Env = env
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(sigs)
-	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(stderr, "kiln-runner：无法运行 %s：%v\n", argv0, err)
-		return 1
-	}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		for {
-			select {
-			case s := <-sigs:
-				_ = cmd.Process.Signal(s) // 进程可能已经退出
-			case <-done:
-				return
-			}
-		}
-	}()
-	err := cmd.Wait()
-	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			return 128 + int(ws.Signal())
-		}
-		return ee.ExitCode()
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "kiln-runner：%s：%v\n", argv0, err)
-		return 1
-	}
-	return 0
 }
 
 // gitCredential 是 credential helper：git 在命令后加上 get、store、erase，从 stdin 给出请求。只处理 get：带着传输包装
@@ -262,6 +258,15 @@ func gitSocketCheck(args []string, stderr io.Writer) int {
 	return 0
 }
 
+func parseGitExecPath(out []byte, goos string) string {
+	dir := strings.TrimSuffix(string(out), "\n")
+	if goos == "windows" {
+		dir = strings.TrimSuffix(dir, "\r")
+		dir = strings.ReplaceAll(dir, "/", `\`)
+	}
+	return dir
+}
+
 // gitExecPath 返回 git（按 env 中的 PATH 查找，或者绝对路径）自己的 exec 目录：不受 env 中已经设置的 GIT_EXEC_PATH
 // 影响（可能是 git exec 镜像）。cwd 是执行它的工作目录（step 的工作目录；为空时是本进程的）。
 func gitExecPath(ctx context.Context, git, cwd string, env []string) (string, error) {
@@ -271,13 +276,19 @@ func gitExecPath(ctx context.Context, git, cwd string, env []string) (string, er
 	defer cancel()
 	cmd := groupCommand(ctx, git, "--exec-path")
 	cmd.Dir = cwd
-	cmd.Env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, "GIT_EXEC_PATH=") })
+	cmd.Env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		if runtime.GOOS == "windows" {
+			return strings.EqualFold(k, "GIT_EXEC_PATH")
+		}
+		return k == "GIT_EXEC_PATH"
+	})
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("%s --exec-path：%w", git, err)
 	}
 	// 只去掉末尾的那一个换行（记录终止符）：路径本身的字节原样保留（目录名可以以空格、\r 结尾）
-	dir := strings.TrimSuffix(string(out), "\n")
+	dir := parseGitExecPath(out, runtime.GOOS)
 	if !filepath.IsAbs(dir) {
 		return "", fmt.Errorf("%s --exec-path 给出的不是绝对路径：%s", git, strconv.Quote(dir))
 	}

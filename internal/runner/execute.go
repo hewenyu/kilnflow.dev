@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"os/user"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -272,6 +273,31 @@ func (e *execution) subst(s string) string {
 	return strings.NewReplacer(pairs...).Replace(s)
 }
 
+func (e *execution) caseInsensitiveEnv() bool {
+	_, isHost := e.ex.(*hostExec)
+	return runtime.GOOS == "windows" && isHost
+}
+
+func setEnv(env map[string]string, k, v string) {
+	for existing := range env {
+		if strings.EqualFold(existing, k) && existing != k {
+			delete(env, existing)
+		}
+	}
+	env[k] = v
+}
+
+func mergeEnv(env, src map[string]string, subst func(string) string, foldCase bool) {
+	for _, k := range slices.Sorted(maps.Keys(src)) {
+		val := subst(src[k])
+		if foldCase {
+			setEnv(env, k, val)
+		} else {
+			env[k] = val
+		}
+	}
+}
+
 // buildEnv 计算全部 step 共用的环境变量（阶段 6）。
 func (e *execution) buildEnv(mounted []toolchain.Mounted) error {
 	sp := e.j.spec
@@ -282,7 +308,7 @@ func (e *execution) buildEnv(mounted []toolchain.Mounted) error {
 		"LANG": "C.UTF-8",
 	}
 	ex.jobEnv(env)
-	if err := toolchain.ApplyEnv(env, mounted); err != nil {
+	if err := toolchain.ApplyEnvWithSep(env, mounted, ex.pathListSep()); err != nil {
 		return infra(classRuntime, err)
 	}
 	for _, tc := range sp.Toolcache {
@@ -301,9 +327,7 @@ func (e *execution) buildEnv(mounted []toolchain.Mounted) error {
 		runnerkit.Touch(dir) // 记录最后使用的时间（gc.go）
 		env[tc.Env] = ex.toolcacheMount(tc.Name, dir)
 	}
-	for k, v := range sp.Env {
-		env[k] = e.subst(v)
-	}
+	mergeEnv(env, sp.Env, e.subst, e.caseInsensitiveEnv())
 	syncProxyCase(env, sp.Env)
 	ex.lockEnv(env)
 	e.env = env
@@ -383,9 +407,7 @@ func (e *execution) runSteps(ctx context.Context) error {
 		e.j.prog.set(runnerv1.Phase_PHASE_STEP, fmt.Sprintf("[%d/%d] %s", i+1, len(sp.Steps), name))
 		fmt.Fprintf(log, "\x1b[1;34m▶ [%d/%d] %s\x1b[0m\n", i+1, len(sp.Steps), name)
 		env := maps.Clone(e.env)
-		for k, v := range st.Env {
-			env[k] = e.subst(v)
-		}
+		mergeEnv(env, st.Env, e.subst, e.caseInsensitiveEnv())
 		// step 的 env 同样不能恢复 network: false 的 job 的外网访问
 		syncProxyCase(env, st.Env)
 		e.ex.lockEnv(env)

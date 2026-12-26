@@ -230,10 +230,10 @@ func (ins *Installer) installWithScope(
 	if err := extract(archive, art.Format, art.Strip, tmpDir); err != nil {
 		return nil, sc.fail(StageExtract, false, fmt.Errorf("解包 %s：%w", redact.URL(art.URL), err))
 	}
-	if err := imp.PostExtract(tmpDir); err != nil {
+	if err := imp.PostExtract(tmpDir, ref.Platform); err != nil {
 		return nil, sc.fail(StageExtract, false, err)
 	}
-	m := &Meta{Name: ref.Name, Version: ref.Version, Platform: ref.Platform, Digest: ref.Digest, Env: imp.Env()}
+	m := &Meta{Name: ref.Name, Version: ref.Version, Platform: ref.Platform, Digest: ref.Digest, Env: imp.Env(ref.Platform)}
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return nil, err
@@ -322,21 +322,53 @@ func hashURL(ctx context.Context, rawURL, integrity string) (string, error) {
 }
 
 func writeShims(dir string, shims map[string]string) error {
+	bin := filepath.Join(dir, shimDir)
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		return err
+	}
 	for name, target := range shims {
-		if target == "" {
-			if err := os.Symlink("bun", filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrExist) {
-				return err
-			}
-			continue
-		}
-		bin := filepath.Join(dir, shimDir)
-		if err := os.MkdirAll(bin, 0o755); err != nil {
-			return err
-		}
 		script := fmt.Sprintf("#!/bin/sh\nexec node \"$(dirname \"$0\")/../%s\" \"$@\"\n", target)
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
 			return err
 		}
+		winTarget := strings.ReplaceAll(target, "/", `\`)
+		cmdScript := fmt.Sprintf("@echo off\r\nnode \"%%~dp0\\..\\%s\" %%*\r\n", winTarget)
+		if err := os.WriteFile(filepath.Join(bin, name+".cmd"), []byte(cmdScript), 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func linkOrCopyFile(src, dst string) error {
+	if err := os.Link(src, dst); err == nil || errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return nil
+		}
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(dst)
+		return closeErr
 	}
 	return nil
 }

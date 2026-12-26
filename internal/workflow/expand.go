@@ -26,7 +26,7 @@ const WorkspacePlaceholder = "${{ kiln.workspace }}"
 // MaxJobs 是单个 run 的 job 上限（与 Actions 相同）。
 const MaxJobs = 256
 
-var platformRe = regexp.MustCompile(`^(darwin|linux)/(arm64|amd64)(/(gnu|musl))?$`)
+var platformRe = regexp.MustCompile(`^((darwin|windows)/(arm64|amd64)|linux/(arm64|amd64)(/(gnu|musl))?)$`)
 
 // ValidPlatform 判断是否是已知平台。
 func ValidPlatform(p string) bool { return platformRe.MatchString(p) }

@@ -9,9 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -213,50 +211,6 @@ func TestRunDrainDirective(t *testing.T) {
 	}
 }
 
-// start：同一个 attempt 已在执行时忽略；执行期间占用的资源计入上报的状态，结束后释放。
-func TestRunnerStartDedupAndState(t *testing.T) {
-	t.Parallel()
-	fs := newFakeServer(t)
-	r := newTestRunner(t, fs)
-	dir := t.TempDir()
-	fifo := filepath.Join(dir, "release")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	count := filepath.Join(dir, "count")
-	spec := hostJob(1, bash("wait", `echo run >> "$COUNT"; read -r _ < "$FIFO"`))
-	spec.Env = map[string]string{"FIFO": fifo, "COUNT": count}
-	spec.Resources = &runnerv1.Resources{Cpu: 2, MemoryBytes: 2 << 30}
-	fs.register(spec)
-
-	var wg sync.WaitGroup
-	r.start(t.Context(), &wg, spec)
-	r.start(t.Context(), &wg, spec) // 重复的 attempt
-	st := r.stateMsg()
-	if st.RunningJobs != 1 || len(st.Running) != 1 || st.Running[0].AttemptId != 1 {
-		t.Errorf("执行中的 job = %d %v", st.RunningJobs, st.Running)
-	}
-	if st.Free.Cpu != 5 || st.Free.MemoryBytes != 13<<30 {
-		t.Errorf("执行中的空闲资源 = %v", st.Free)
-	}
-	if n := r.freeSlots(); n != 1 {
-		t.Errorf("freeSlots = %d，期望 1", n)
-	}
-	// 放行 step（阻塞到 step 打开 FIFO 为止）
-	if err := os.WriteFile(fifo, []byte("go\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	wg.Wait()
-	recv(t, r.done, "job 结束的信号")
-	if b, err := os.ReadFile(count); err != nil || string(b) != "run\n" {
-		t.Errorf("step 执行次数：%q，%v", b, err)
-	}
-	st = r.stateMsg()
-	if st.RunningJobs != 0 || st.Free.Cpu != 7 || st.Free.MemoryBytes != 15<<30 {
-		t.Errorf("结束后的状态 = %v", st)
-	}
-}
-
 func TestHostInfoState(t *testing.T) {
 	t.Parallel()
 	cfg := &Config{ReserveCPU: 2, ReserveMemory: "4Gi"}
@@ -375,6 +329,9 @@ func TestHostFingerprint(t *testing.T) {
 // cmdOut 只取 stdout：stderr 上的警告不能混进探测到的值。
 func TestCmdOutIgnoresStderr(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("使用 /bin/sh 探针脚本")
+	}
 	bin := filepath.Join(t.TempDir(), "probe")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'Warning: noise' >&2\necho ' 1.2.3 '\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -406,8 +363,10 @@ func TestEnrollAndNew(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if perm := info.Mode().Perm(); perm != 0o600 {
-			t.Errorf("%s 的权限为 %o，期望 600", f, perm)
+		if runtime.GOOS != "windows" {
+			if perm := info.Mode().Perm(); perm != 0o600 {
+				t.Errorf("%s 的权限为 %o，期望 600", f, perm)
+			}
 		}
 	}
 	// 注册请求带上公钥和本机状态

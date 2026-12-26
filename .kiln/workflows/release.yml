@@ -95,7 +95,7 @@ jobs:
           package:
             description: Kiln CI Runner（${{ matrix.os }}/${{ matrix.arch }}）
             license: Apache-2.0
-            os: ["${{ matrix.os }}"]
+            os: ["${{ matrix.os == 'windows' && 'win32' || matrix.os }}"]
             cpu: ["${{ matrix.arch == 'amd64' && 'x64' || matrix.arch }}"]   # npm 用 x64 表示 amd64
           access: public
           allow-source-name: true

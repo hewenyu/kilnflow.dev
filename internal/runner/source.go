@@ -11,10 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
@@ -38,7 +38,7 @@ const gitStopGrace = 5 * time.Second
 // 配置注入，外层包装与凭据通道的私有变量，认证、协议、TLS 与调试覆盖，以及仓库上下文。
 var gitEnvDroppedKeys = []string{
 	// 宿主机用户配置、模板与 netrc
-	"HOME", "XDG_CONFIG_HOME", "NETRC", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_TEMPLATE_DIR",
+	"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "XDG_CONFIG_HOME", "NETRC", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_TEMPLATE_DIR",
 	// 命令行 / 环境变量形式的配置注入
 	"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
 	// 凭据通道与传输包装的私有变量
@@ -56,6 +56,13 @@ var gitEnvDroppedPrefixes = []string{"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "KI
 
 // gitEnvDropped 判断环境变量名是否要从 gitEnvFrom 的 base 中去掉。
 func gitEnvDropped(name string) bool {
+	return gitEnvDroppedFor(name, runtime.GOOS)
+}
+
+func gitEnvDroppedFor(name, goos string) bool {
+	if goos == "windows" {
+		name = strings.ToUpper(name)
+	}
 	if slices.Contains(gitEnvDroppedKeys, name) {
 		return true
 	}
@@ -96,10 +103,14 @@ func gitEnvFrom(base []string, remoteURL, token string) []string {
 			config = append(slices.Clone(config), [2]string{key, "Authorization: Basic " + auth})
 		}
 	}
+	nullDev := "/dev/null"
+	if runtime.GOOS == "windows" {
+		nullDev = "NUL"
+	}
 	env = append(env,
-		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_GLOBAL="+nullDev,
 		"GIT_CONFIG_NOSYSTEM=1",
-		"HOME=/dev/null",
+		"HOME="+nullDev,
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_COUNT="+strconv.Itoa(len(config)),
 	)
@@ -147,19 +158,6 @@ func gitCommand(ctx context.Context, dir, token string, args ...string) *exec.Cm
 	return cmd
 }
 
-// groupCommand 构造在自己的进程组中运行、输出等待有界的命令（Runner 自己执行、捕获输出的 git）：ctx 结束时向整个进程组
-// 发 SIGTERM；WaitDelay 限定 ctx 结束后、以及直接子进程正常退出而后代仍持有输出管道时的等待（到期关闭管道返回）。
-// 进程已经被 Wait 回收之后 os/exec 不再调用 Cancel，所以正常退出后不会按旧的 PID 发信号。
-func groupCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
-	//nolint:gosec // G702：调用方给出的程序和参数（git 与它的参数、step 的 PATH 中的 git），不经过 shell
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	// 进程组可能已经全部退出，ESRCH 可以忽略
-	cmd.Cancel = func() error { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); return nil }
-	cmd.WaitDelay = gitStopGrace
-	return cmd
-}
-
 // commitInMirror 判断 bare 镜像中有没有 sha 这个 commit。用 git cat-file --batch-check，只认这个对象那一行：
 // "<名字> missing" 是确定没有，"<sha> commit <大小>" 是有；命令失败（例如镜像的配置损坏，git 以 128 退出，对象其实在）、
 // 没有读到完整的一行、其他状态都返回错误（本地镜像检查失败），不能当作"没有"去签发凭据。
@@ -174,6 +172,7 @@ func commitInMirror(ctx context.Context, mirror, sha string) (bool, error) {
 		return false, fmt.Errorf("git cat-file --batch-check：%w：%s", err, strings.TrimSpace(stderr.String()))
 	}
 	line, ok := strings.CutSuffix(string(out), "\n")
+	line = strings.TrimSuffix(line, "\r")
 	switch f := strings.Fields(line); {
 	case !ok || strings.Contains(line, "\n"):
 		return false, fmt.Errorf("git cat-file --batch-check 的输出不是一行：%q", string(out))
@@ -296,7 +295,7 @@ func checkout(ctx context.Context, mirror string, entries []actionkey.TreeEntry,
 	// 出错返回时取消 ctx，结束 git 进程；否则 git 可能阻塞在写满的 stdout 管道上
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch")
+	cmd := groupCommand(ctx, "git", "cat-file", "--batch")
 	cmd.Dir = mirror
 	// 与其它 git 命令相同的环境边界：不继承宿主机的配置、模板、netrc 与外层包装（gitEnvFrom）
 	cmd.Env = gitEnv("", "")
@@ -315,6 +314,8 @@ func checkout(ctx context.Context, mirror string, entries []actionkey.TreeEntry,
 	}
 	fail := func(err error) error {
 		cancel()
+		_ = stdin.Close()
+		_ = stdout.Close()
 		_ = cmd.Wait() // 进程是被我们结束的，退出状态没有意义
 		if s := strings.TrimSpace(stderr.String()); s != "" {
 			return fmt.Errorf("%w（git：%s）", err, s)

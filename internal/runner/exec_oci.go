@@ -135,6 +135,7 @@ func (o *ociExec) rtMount(name, hostDir string) string {
 }
 
 func (o *ociExec) cacheDomain() string { return ociCacheDomain(o.imageUser) }
+func (o *ociExec) pathListSep() string { return ":" }
 
 func (o *ociExec) toolcacheMount(name, hostDir string) string {
 	p := ociToolcacheDir + "/" + name
@@ -452,10 +453,11 @@ func (o *ociExec) run(ctx context.Context, s stepSpec, out io.Writer) (int, erro
 	if err != nil {
 		return -1, err
 	}
-	file := filepath.Join(o.d.tmp, stepScriptName(s.index))
+	scriptName, scriptContent := prepareStepScript(s.shell, s.script, s.index, true, "linux")
+	file := filepath.Join(o.d.tmp, scriptName)
 	envFile := filepath.Join(o.d.tmp, stepEnvName(s.index))
 	// 脚本中可能替换进了 secret：只给属主权限（容器以 root 运行，见 ociExec 的说明）
-	if err := os.WriteFile(file, []byte(s.script), 0o700); err != nil {
+	if err := os.WriteFile(file, scriptContent, 0o700); err != nil {
 		return -1, err
 	}
 	defer func() { _ = os.Remove(file) }() // 整个 attempt 目录最后会删除

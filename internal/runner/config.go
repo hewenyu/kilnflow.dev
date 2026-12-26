@@ -119,6 +119,9 @@ func DefaultDir() string { return Program.DataDir() }
 func LoadConfig(dir string) (*Config, error) {
 	c := &Config{Dir: dir}
 	p := filepath.Join(dir, runnerkit.ConfigFileName)
+	if st, err := os.Stat(dir); err == nil && !st.IsDir() {
+		return nil, fmt.Errorf("读取 %s：%s 不是目录", p, dir)
+	}
 	var md toml.MetaData
 	switch _, err := os.Stat(p); {
 	case err == nil:

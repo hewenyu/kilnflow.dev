@@ -345,18 +345,36 @@ func checkReleaseNpm(t *testing.T, publish *PlannedJob, variants map[string][]*P
 			continue // kiln-server 和 CLI 不发到 npm
 		}
 		for _, pl := range b.platforms {
-			os, arch, _ := strings.Cut(pl, "/")
+			osName, arch, _ := strings.Cut(pl, "/")
+			npmOS := osName
+			if osName == "windows" {
+				npmOS = "win32"
+			}
 			cpu := arch
 			if arch == "amd64" {
 				cpu = "x64"
 			}
-			want = append(want, b.job+"."+b.output+" "+"kilnflow-runner-"+os+"-"+arch+" os="+os+" cpu="+cpu)
+			want = append(want, b.job+"."+b.output+" "+"kilnflow-runner-"+osName+"-"+arch+" os="+npmOS+" cpu="+cpu)
 		}
 	}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("npm 包 %v，应为 %v", got, want)
+	}
+	for _, n := range publish.Spec.Release.Npm {
+		list, ok := n.Package["os"].([]any)
+		if !ok || len(list) != 1 {
+			continue
+		}
+		exprStr, ok := list[0].(string)
+		if !ok {
+			continue
+		}
+		winJob := &PlannedJob{Matrix: map[string]any{"os": "windows", "arch": "amd64"}}
+		if gotOS := interpolateFor(t, exprStr, winJob, gctx); gotOS != "win32" {
+			t.Errorf("windows 平台的 npm os = %q，期望 win32", gotOS)
+		}
 	}
 }
 

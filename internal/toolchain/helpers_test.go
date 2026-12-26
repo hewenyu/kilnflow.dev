@@ -237,12 +237,12 @@ func newRelease(u string, body []byte) fakeRelease {
 
 // fakeReleases 是 Go、Node、pnpm、Bun 各一个版本的假发行包。
 type fakeReleases struct {
-	goLinux, goDarwin fakeRelease // go 1.24.4
-	nodeLinux         fakeRelease // node 22.11.0
-	pnpm              fakeRelease // pnpm 9.12.0（与平台无关的 JavaScript 包）
-	pnpmWrapper       fakeRelease // pnpm 12.14.0 的包装（pnpm 包，里面没有程序）
-	pnpmLinuxArm      fakeRelease // pnpm 12.14.0 的 linux/arm64 原生包（@pnpm/exe.linux-arm64）
-	bunLinux          fakeRelease // bun 1.1.30
+	goLinux, goDarwin, goWin fakeRelease // go 1.24.4
+	nodeLinux, nodeWin       fakeRelease // node 22.11.0
+	pnpm                     fakeRelease // pnpm 9.12.0（与平台无关的 JavaScript 包）
+	pnpmWrapper              fakeRelease // pnpm 12.14.0 的包装（pnpm 包，里面没有程序）
+	pnpmLinuxArm, pnpmWinX64 fakeRelease // pnpm 12.14.0 的平台原生包
+	bunLinux, bunWin         fakeRelease // bun 1.1.30
 }
 
 // goTarball 是 Go 发行包的内容：顶层目录 go/，bin/go 可执行。
@@ -263,6 +263,11 @@ func registerAll(t *testing.T, f *fakeUpstream) fakeReleases {
 	// Go：索引自带 sha256；1.24 的最新补丁版是 1.24.4，另有一个预发布版本
 	r.goLinux = newRelease("https://go.dev/dl/go1.24.4.linux-amd64.tar.gz", goTarball(t, "1.24.4"))
 	r.goDarwin = newRelease("https://go.dev/dl/go1.24.4.darwin-arm64.tar.gz", goTarball(t, "1.24.4-darwin"))
+	r.goWin = newRelease("https://go.dev/dl/go1.24.4.windows-amd64.zip", zipBytes(t, []zipEntry{
+		{name: "go/", mode: fs.ModeDir | 0o755},
+		{name: "go/bin/go.exe", mode: 0o755, body: "go1.24.4-win"},
+		{name: "go/VERSION", mode: 0o644, body: "go1.24.4"},
+	}))
 	type goFile struct {
 		Filename string `json:"filename"`
 		OS       string `json:"os"`
@@ -282,11 +287,13 @@ func registerAll(t *testing.T, f *fakeUpstream) fakeReleases {
 			{Filename: "go1.24.4.darwin-arm64.pkg", OS: "darwin", Arch: "arm64", Kind: "installer", SHA256: "22"},
 			{Filename: "go1.24.4.darwin-arm64.tar.gz", OS: "darwin", Arch: "arm64", Kind: "archive", SHA256: sha256Hex(r.goDarwin.body)},
 			{Filename: "go1.24.4.linux-amd64.tar.gz", OS: "linux", Arch: "amd64", Kind: "archive", SHA256: sha256Hex(r.goLinux.body)},
+			{Filename: "go1.24.4.windows-amd64.msi", OS: "windows", Arch: "amd64", Kind: "installer", SHA256: "33"},
+			{Filename: "go1.24.4.windows-amd64.zip", OS: "windows", Arch: "amd64", Kind: "archive", SHA256: sha256Hex(r.goWin.body)},
 		}},
 		{Version: "go1.24.3", Stable: true},
 		{Version: "go1.23.10", Stable: true},
 	})
-	for _, rel := range []fakeRelease{r.goLinux, r.goDarwin} {
+	for _, rel := range []fakeRelease{r.goLinux, r.goDarwin, r.goWin} {
 		f.set(t, rel.url, rel.body)
 	}
 
@@ -296,6 +303,11 @@ func registerAll(t *testing.T, f *fakeUpstream) fakeReleases {
 		{name: "node-v22.11.0-linux-x64/bin/npm", typ: tar.TypeSymlink, link: "../lib/node_modules/npm/bin/npm-cli.js"},
 		{name: "node-v22.11.0-linux-x64/lib/node_modules/npm/bin/npm-cli.js", typ: tar.TypeReg, body: "npm"},
 	}))
+	r.nodeWin = newRelease("https://nodejs.org/dist/v22.11.0/node-v22.11.0-win-x64.zip", zipBytes(t, []zipEntry{
+		{name: "node-v22.11.0-win-x64/", mode: fs.ModeDir | 0o755},
+		{name: "node-v22.11.0-win-x64/node.exe", mode: 0o755, body: "node-win"},
+		{name: "node-v22.11.0-win-x64/npm.cmd", mode: 0o755, body: "npm-win"},
+	}))
 	f.setJSON(t, "https://nodejs.org/dist/index.json", []map[string]any{
 		{"version": "v23.1.0", "lts": false},
 		{"version": "v22.11.0", "lts": "Jod"},
@@ -303,8 +315,10 @@ func registerAll(t *testing.T, f *fakeUpstream) fakeReleases {
 		{"version": "v20.18.0", "lts": "Iron"},
 	})
 	f.set(t, "https://nodejs.org/dist/v22.11.0/SHASUMS256.txt", fmt.Appendf(nil,
-		"%s  node-v22.11.0-darwin-arm64.tar.gz\n%s  node-v22.11.0-linux-x64.tar.gz\n", sha256Hex([]byte("other")), sha256Hex(r.nodeLinux.body)))
+		"%s  node-v22.11.0-darwin-arm64.tar.gz\n%s  node-v22.11.0-linux-x64.tar.gz\n%s  node-v22.11.0-win-x64.zip\n",
+		sha256Hex([]byte("other")), sha256Hex(r.nodeLinux.body), sha256Hex(r.nodeWin.body)))
 	f.set(t, r.nodeLinux.url, r.nodeLinux.body)
+	f.set(t, r.nodeWin.url, r.nodeWin.body)
 
 	// pnpm：npm registry 的包元数据和版本元数据（只有 sha512 integrity）
 	r.pnpm = newRelease("https://registry.npmjs.org/pnpm/-/pnpm-9.12.0.tgz", tarGzBytes(t, []tarEntry{
@@ -320,7 +334,7 @@ func registerAll(t *testing.T, f *fakeUpstream) fakeReleases {
 	})
 	f.set(t, r.pnpm.url, r.pnpm.body)
 	// pnpm 12.14.0：按平台发行原生可执行文件，pnpm 包只是包装
-	const wrapperManifest = `{"name":"pnpm","optionalDependencies":{"@pnpm/exe.linux-arm64":"12.14.0","@pnpm/exe.darwin-arm64":"12.14.0"}}`
+	const wrapperManifest = `{"name":"pnpm","optionalDependencies":{"@pnpm/exe.linux-arm64":"12.14.0","@pnpm/exe.darwin-arm64":"12.14.0","@pnpm/exe.win32-x64":"12.14.0"}}`
 	r.pnpmWrapper = newRelease("https://registry.npmjs.org/pnpm/-/pnpm-12.14.0.tgz", tarGzBytes(t, []tarEntry{
 		{name: "package/package.json", typ: tar.TypeReg, body: wrapperManifest},
 		{name: "package/bin/pnpm.mjs", typ: tar.TypeReg, body: "download the native binary"},
@@ -328,7 +342,7 @@ func registerAll(t *testing.T, f *fakeUpstream) fakeReleases {
 	}))
 	f.setJSON(t, "https://registry.npmjs.org/pnpm/12.14.0", map[string]any{
 		"dist":                 map[string]any{"tarball": r.pnpmWrapper.url, "integrity": sha512Integrity(r.pnpmWrapper.body)},
-		"optionalDependencies": map[string]any{"@pnpm/exe.linux-arm64": "12.14.0", "@pnpm/exe.darwin-arm64": "12.14.0"},
+		"optionalDependencies": map[string]any{"@pnpm/exe.linux-arm64": "12.14.0", "@pnpm/exe.darwin-arm64": "12.14.0", "@pnpm/exe.win32-x64": "12.14.0"},
 	})
 	f.set(t, r.pnpmWrapper.url, r.pnpmWrapper.body)
 	r.pnpmLinuxArm = newRelease("https://registry.npmjs.org/@pnpm/exe.linux-arm64/-/exe.linux-arm64-12.14.0.tgz", tarGzBytes(t, []tarEntry{
@@ -339,6 +353,14 @@ func registerAll(t *testing.T, f *fakeUpstream) fakeReleases {
 		"dist": map[string]any{"tarball": r.pnpmLinuxArm.url, "integrity": sha512Integrity(r.pnpmLinuxArm.body)},
 	})
 	f.set(t, r.pnpmLinuxArm.url, r.pnpmLinuxArm.body)
+	r.pnpmWinX64 = newRelease("https://registry.npmjs.org/@pnpm/exe.win32-x64/-/exe.win32-x64-12.14.0.tgz", tarGzBytes(t, []tarEntry{
+		{name: "package/package.json", typ: tar.TypeReg, body: `{"name":"@pnpm/exe.win32-x64"}`},
+		{name: "package/pnpm.exe", typ: tar.TypeReg, mode: 0o755, body: "native pnpm win"},
+	}))
+	f.setJSON(t, "https://registry.npmjs.org/@pnpm/exe.win32-x64/12.14.0", map[string]any{
+		"dist": map[string]any{"tarball": r.pnpmWinX64.url, "integrity": sha512Integrity(r.pnpmWinX64.body)},
+	})
+	f.set(t, r.pnpmWinX64.url, r.pnpmWinX64.body)
 
 	// Bun：GitHub Releases 的 SHASUMS256.txt 和 zip
 	base := "https://github.com/oven-sh/bun/releases/download/bun-v1.1.30/"
@@ -346,8 +368,14 @@ func registerAll(t *testing.T, f *fakeUpstream) fakeReleases {
 		{name: "bun-linux-x64/", mode: fs.ModeDir | 0o755},
 		{name: "bun-linux-x64/bun", mode: 0o755, body: "bun"},
 	}))
-	f.set(t, base+"SHASUMS256.txt", fmt.Appendf(nil, "%s  bun-linux-x64.zip\n%s  bun-darwin-aarch64.zip\n", sha256Hex(r.bunLinux.body), sha256Hex([]byte("x"))))
+	r.bunWin = newRelease(base+"bun-windows-x64.zip", zipBytes(t, []zipEntry{
+		{name: "bun-windows-x64/", mode: fs.ModeDir | 0o755},
+		{name: "bun-windows-x64/bun.exe", mode: 0o755, body: "bun-win"},
+	}))
+	f.set(t, base+"SHASUMS256.txt", fmt.Appendf(nil, "%s  bun-linux-x64.zip\n%s  bun-darwin-aarch64.zip\n%s  bun-windows-x64.zip\n",
+		sha256Hex(r.bunLinux.body), sha256Hex([]byte("x")), sha256Hex(r.bunWin.body)))
 	f.set(t, r.bunLinux.url, r.bunLinux.body)
+	f.set(t, r.bunWin.url, r.bunWin.body)
 	f.setJSON(t, "https://registry.npmjs.org/bun", map[string]any{
 		"versions": map[string]any{"1.0.0": map[string]any{}, "1.1.29": map[string]any{}, "1.1.30": map[string]any{}},
 	})

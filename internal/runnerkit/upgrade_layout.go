@@ -1,6 +1,7 @@
 package runnerkit
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,8 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
-	"syscall"
 
 	"github.com/hewenyu/kilnflow.dev/internal/upgrade"
 )
@@ -34,9 +35,16 @@ const (
 	maxTrialBoots = 3
 	// launcherEnv 是启动器传给程序的环境变量：设置了才会自动切换版本（否则只下载、核对并上报需要手动升级）。
 	launcherEnv = "KILN_LAUNCHER"
+	// StopEOFEnv 为 1 时表示常驻启动器通过关闭 stdin 通知子进程优雅排空。
+	StopEOFEnv = "KILN_STOP_EOF"
+	// ExitSwitchCode 是 Windows 子进程在写好 trial 后退出以通知常驻启动器切换版本的退出码。
+	ExitSwitchCode = 75
 	// maxFailedVersions 是 state.json 中保留的失败版本数。
 	maxFailedVersions = 20
 )
+
+// ErrSwitchVersion 表示 Windows 端已写好 trial，由调用方以 ExitSwitchCode 退出并交由常驻启动器拉起新版本。
+var ErrSwitchVersion = errors.New("切换到新版本")
 
 // localVersionRe 是 current 允许的目录名：合法版本，或者 service install 时开发构建的版本名（如 dev-abc123）。
 // 升级用的合法版本（upgrade.Valid，不超过 upgrade.MaxVersionLen）都满足它。
@@ -90,9 +98,16 @@ func newLayout(dataDir, prog string) layout {
 	return layout{dir: filepath.Join(dataDir, binDirName), prog: prog}
 }
 
-func (l layout) launcher() string           { return filepath.Join(l.dir, launcherDirName, l.prog) }
+func exeName(prog string) string {
+	if runtime.GOOS == "windows" {
+		return prog + ".exe"
+	}
+	return prog
+}
+
+func (l layout) launcher() string           { return filepath.Join(l.dir, launcherDirName, exeName(l.prog)) }
 func (l layout) versionDir(v string) string { return filepath.Join(l.dir, versionsDirName, v) }
-func (l layout) program(v string) string    { return filepath.Join(l.versionDir(v), l.prog) }
+func (l layout) program(v string) string    { return filepath.Join(l.versionDir(v), exeName(l.prog)) }
 func (l layout) statePath() string          { return filepath.Join(l.dir, bootStateName) }
 func (l layout) tmpDir() string             { return filepath.Join(l.dir, binTmpDirName) }
 func (l layout) stagingDir(v string) string { return filepath.Join(l.tmpDir(), "staging", v) }
@@ -114,7 +129,7 @@ func (l layout) lock() (func(), error) {
 	return flockWait(filepath.Join(l.dir, bootLockName))
 }
 func (l layout) versionsRoot() string        { return filepath.Join(l.dir, versionsDirName) }
-func (l layout) programIn(dir string) string { return filepath.Join(dir, l.prog) }
+func (l layout) programIn(dir string) string { return filepath.Join(dir, exeName(l.prog)) }
 func (l layout) isLocalName(v string) bool   { return localVersionRe.MatchString(v) }
 
 // load 读取 state.json；不存在时返回 fs.ErrNotExist。current、previous 不是合法的目录名时报错；trial 不合法时照常返回
@@ -139,7 +154,13 @@ func (l layout) load() (*BootState, error) {
 // executable 判断 p 是可执行的普通文件。
 func executable(p string) bool {
 	fi, err := os.Stat(p)
-	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return fi.Mode().Perm()&0o111 != 0
 }
 
 // writeJSONAtomic 原子写 JSON：临时文件 + fsync + rename + fsync 目录。
@@ -184,6 +205,9 @@ func writeFileAtomic(path string, data []byte, perm fs.FileMode) error {
 }
 
 func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
@@ -213,10 +237,10 @@ func installLayout(dataDir, prog, exe, version string) (string, error) {
 		return "", err
 	}
 	defer unlock()
-	if err := copyExecutable(exe, l.program(name)); err != nil {
+	if err := l.copyExecutable(exe, l.program(name)); err != nil {
 		return "", err
 	}
-	if err := copyExecutable(exe, l.launcher()); err != nil {
+	if err := l.copyExecutable(exe, l.launcher()); err != nil {
 		return "", err
 	}
 	st, err := l.load()
@@ -239,8 +263,7 @@ func installLayout(dataDir, prog, exe, version string) (string, error) {
 	return l.launcher(), nil
 }
 
-// copyExecutable 原子地把 src 复制为可执行的 dst（src 和 dst 是同一个文件时什么也不做）。
-func copyExecutable(src, dst string) error {
+func (l layout) copyExecutable(src, dst string) error {
 	if a, err := os.Stat(src); err == nil {
 		if b, err := os.Stat(dst); err == nil && os.SameFile(a, b) {
 			return nil
@@ -250,7 +273,27 @@ func copyExecutable(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(dst, data, 0o755)
+	err = writeFileAtomic(dst, data, 0o755)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	if _, statErr := os.Stat(dst); statErr != nil {
+		return err
+	}
+	backupDir := filepath.Dir(dst)
+	if os.MkdirAll(l.tmpDir(), 0o755) == nil {
+		backupDir = l.tmpDir()
+	}
+	backup := filepath.Join(backupDir, "old-"+rand.Text()+".exe")
+	if rerr := os.Rename(dst, backup); rerr != nil {
+		return err
+	}
+	if err = writeFileAtomic(dst, data, 0o755); err != nil {
+		_ = os.Rename(backup, dst)
+		return err
+	}
+	_ = os.Remove(backup)
+	return nil
 }
 
 // BootDecision 是启动器的决定：启动 Version；State 是启动前要写回的 state.json（Changed 为真时）。
@@ -310,7 +353,7 @@ func chooseBoot(in BootState, usable func(string) bool) (BootDecision, error) {
 // 由服务管理器重启，不因此改动启动状态。
 func Launch(dataDir, prog string, args []string, exec func(argv0 string, argv []string, env []string) error) error {
 	if exec == nil {
-		exec = syscall.Exec
+		exec = defaultExec
 	}
 	l := newLayout(dataDir, prog)
 	rejected := map[string]bool{}
@@ -332,16 +375,6 @@ func Launch(dataDir, prog string, args []string, exec func(argv0 string, argv []
 		fmt.Fprintf(os.Stderr, "kiln launcher：%s 不能执行（%v），改为启动其他版本\n", d.Version, err)
 		rejected[d.Version] = true
 	}
-}
-
-// execRejected 判断 exec 的错误是否说明程序本身不能执行（格式、权限、文件不存在等），而不是暂时的失败。
-func execRejected(err error) bool {
-	for _, transient := range []error{syscall.ETXTBSY, syscall.ENOMEM, syscall.EAGAIN, syscall.EINTR, syscall.EMFILE, syscall.ENFILE} {
-		if errors.Is(err, transient) {
-			return false
-		}
-	}
-	return true
 }
 
 // choose 在布局锁下读 state.json、按 usable 选版本，把计次或回滚写回（Launch 的一次选择）。

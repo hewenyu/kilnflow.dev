@@ -3,6 +3,7 @@ package runner
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
@@ -44,6 +45,9 @@ func TestCgroupLimits(t *testing.T) {
 // 上报的容量：机器规格、预留、各 executor 的固定上限（没有限制的不上报）和 max_jobs。
 func TestHostCapacity(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake docker 脚本需要 /bin/sh")
+	}
 	dir := t.TempDir()
 	docker := filepath.Join(dir, "docker")
 	if err := os.WriteFile(docker, []byte("#!/bin/sh\necho 4 8326250496\n"), 0o755); err != nil {

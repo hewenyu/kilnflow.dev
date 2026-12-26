@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
@@ -140,7 +139,11 @@ func TestGitChannelKilledWrapper(t *testing.T) {
 	if len(ops) != 1 || ops[0].pid == 0 {
 		t.Fatalf("打开的操作：%+v", ops)
 	}
-	if err := syscall.Kill(ops[0].pid, syscall.SIGKILL); err != nil {
+	proc, err := os.FindProcess(ops[0].pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proc.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	f.waitRevoke(t, ops[0].id)

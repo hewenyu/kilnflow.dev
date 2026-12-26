@@ -22,6 +22,9 @@ import (
 // 符号链接，允许写入落出输出目录就等于允许覆盖同一工作区的其他源码（cas.FileEntry.Symlink 也要求链接目标
 // 落在输出目录内）。to 为空时输出目录就是工作区本身。
 func (j *job) placeFetch(ctx context.Context, f *runnerv1.FetchSpec, ws string) (int, error) {
+	if strings.ContainsRune(f.To, '\\') {
+		return 0, fmt.Errorf("fetch 的目标路径 %q 不能包含反斜杠，请使用 / 分隔", f.To)
+	}
 	if err := j.ensureLocal(ctx, []string{f.ManifestDigest}); err != nil {
 		return 0, err
 	}

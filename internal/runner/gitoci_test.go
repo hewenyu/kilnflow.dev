@@ -51,6 +51,9 @@ var staticRunner struct {
 // staticKilnRunner 返回静态链接的 kiln-runner（按需构建）。
 func staticKilnRunner(t *testing.T) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("OCI 静态 Linux kiln-runner 测试仅在 Unix 构建环境运行")
+	}
 	staticRunner.once.Do(func() {
 		dir, err := os.MkdirTemp("", "kiln-runner-static-") //nolint:usetesting // 整个测试进程共用一份，TestMain 结束时删除
 		if err != nil {
@@ -903,6 +906,9 @@ func TestOCIGitSetupExecPathBytes(t *testing.T) {
 // 暂存键；普通用户或镜像自己的 GIT_CONFIG_*、用户变量、多行普通变量与 IFS 都不受影响。
 func TestOCIGitResetScript(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("OCI 容器 POSIX sh 脚本测试")
+	}
 	script := "export GIT_EXEC_PATH=/outer KILN_GIT_EXEC_REAL=/real KILN_GIT_OP=op KILN_GIT_OP_ERROR=err KILN_GIT_SOCKET=/sock " +
 		"GIT_ASKPASS=/ap SSH_ASKPASS=/sap KILN_GIT_CONFIG_N=4 " +
 		"KILN_GIT_CONFIG_KEY_0=k KILN_GIT_CONFIG_VALUE_0=v KILN_GIT_CONFIG_KEY_3=k3 KILN_GIT_CONFIG_VALUE_3=v3 " +
@@ -936,6 +942,9 @@ printf 'IFS=[%s]\n' "$IFS"`
 // KILN_GIT_SOCKET 是本次 step 合法的输入，保留。
 func TestOCIGitSetupScriptClearsStale(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("OCI 容器 POSIX sh 脚本测试")
+	}
 	script := "export GIT_EXEC_PATH=/old KILN_GIT_EXEC_REAL=/oldreal KILN_GIT_OP=old KILN_GIT_OP_ERROR=olderr KILN_GIT_SOCKET=/oldsock\n" +
 		"PATH=/nonexistent\n" + ociGitSetupScript() +
 		`printf '%s,%s,%s,%s,%s\n' "${GIT_EXEC_PATH-}" "${KILN_GIT_EXEC_REAL-}" "${KILN_GIT_OP-}" "${KILN_GIT_OP_ERROR-}" "${KILN_GIT_SOCKET-}"`

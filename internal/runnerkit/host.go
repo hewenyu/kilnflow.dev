@@ -1,16 +1,13 @@
 package runnerkit
 
 import (
-	"bufio"
 	"context"
-	"fmt"
 	"io/fs"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -33,33 +30,10 @@ func NativePlatform() string { return runtime.GOOS + "/" + runtime.GOARCH }
 
 // TotalMemory 返回本机的内存大小；探测不到时返回 8 GiB。
 func TotalMemory(ctx context.Context) int64 {
-	switch runtime.GOOS {
-	case "darwin":
-		if n, err := strconv.ParseInt(CmdOut(ctx, "sysctl", "-n", "hw.memsize"), 10, 64); err == nil {
-			return n
-		}
-	case "linux":
-		if n, ok := linuxMemTotal(); ok {
-			return n
-		}
+	if n, ok := totalMemory(ctx); ok {
+		return n
 	}
 	return defaultMemory
-}
-
-func linuxMemTotal() (int64, bool) {
-	f, err := os.Open("/proc/meminfo")
-	if err != nil {
-		return 0, false
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		var kb int64
-		if n, _ := fmt.Sscanf(sc.Text(), "MemTotal: %d kB", &kb); n == 1 {
-			return kb << 10, true
-		}
-	}
-	return 0, false
 }
 
 // CmdOut 执行一个探测命令，返回去掉首尾空白的 stdout，失败时返回空字符串；超时为 ProbeTimeout。
@@ -87,24 +61,7 @@ func FirstLine(s string) string {
 
 // HostFingerprint 返回宿主机指纹：系统版本和编译器等（PLAN #8.2）。
 func HostFingerprint(ctx context.Context) map[string]string {
-	fp := map[string]string{}
-	switch runtime.GOOS {
-	case "darwin":
-		fp["macos"] = CmdOut(ctx, "sw_vers", "-productVersion")
-		fp["macos_build"] = CmdOut(ctx, "sw_vers", "-buildVersion")
-		fp["xcode"] = CmdOut(ctx, "xcode-select", "-p")
-		fp["clang"] = FirstLine(CmdOut(ctx, "/usr/bin/clang", "--version"))
-	case "linux":
-		if b, err := os.ReadFile("/etc/os-release"); err == nil {
-			for l := range strings.SplitSeq(string(b), "\n") {
-				if k, v, ok := strings.Cut(l, "="); ok && (k == "ID" || k == "VERSION_ID") {
-					fp[strings.ToLower(k)] = strings.Trim(v, `"`)
-				}
-			}
-		}
-		fp["glibc"] = FirstLine(CmdOut(ctx, "ldd", "--version"))
-		fp["cc"] = FirstLine(CmdOut(ctx, "cc", "--version"))
-	}
+	fp := hostFingerprint(ctx)
 	for k, v := range fp {
 		if v == "" {
 			delete(fp, k)
@@ -113,7 +70,7 @@ func HostFingerprint(ctx context.Context) map[string]string {
 	return fp
 }
 
-// RemoveTree 删除目录树：先尽力让其中的目录可写（Go 模块缓存等会把目录设为只读）。
+// RemoveTree 删除目录树：先尽力让其中的目录和只读文件可写（Go 模块缓存等会设为只读）。
 func RemoveTree(root string) error {
 	makeWritable(root)
 	return os.RemoveAll(root)
@@ -122,10 +79,13 @@ func RemoveTree(root string) error {
 // makeWritable 尽力让目录树可删除；遇到的错误留给之后的删除报告。
 func makeWritable(root string) {
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		// 尽力而为：跳过无法访问的条目
-		if err == nil && d.IsDir() {
+		if err == nil {
 			if info, ierr := d.Info(); ierr == nil && info.Mode().Perm()&0o200 == 0 {
-				_ = os.Chmod(p, info.Mode().Perm()|0o700) //nolint:gosec // 只是恢复属主的权限，以便删除
+				if d.IsDir() {
+					_ = os.Chmod(p, info.Mode().Perm()|0o700) //nolint:gosec // 只是恢复属主的权限，以便删除
+				} else if info.Mode().IsRegular() {
+					_ = os.Chmod(p, 0o666) //nolint:gosec // 恢复只读文件的可写权限以便删除
+				}
 			}
 		}
 		return nil

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -387,8 +388,10 @@ func TestSaveConfigPermissions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := st.Mode().Perm(); got != want {
-			t.Errorf("%s 的权限 = %o，期望 %o", path, got, want)
+		if runtime.GOOS != "windows" {
+			if got := st.Mode().Perm(); got != want {
+				t.Errorf("%s 的权限 = %o，期望 %o", path, got, want)
+			}
 		}
 	}
 }
@@ -410,8 +413,10 @@ func TestSaveConfigTightensExisting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := st.Mode().Perm(); got != 0o600 {
-		t.Errorf("%s 的权限 = %o，期望 600", cfg, got)
+	if runtime.GOOS != "windows" {
+		if got := st.Mode().Perm(); got != 0o600 {
+			t.Errorf("%s 的权限 = %o，期望 600", cfg, got)
+		}
 	}
 }
 

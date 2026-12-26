@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -329,15 +330,17 @@ func TestUserSearchListEdit(t *testing.T) {
 	if got := withKeychain(list, kc, exists); !slices.Equal(got, append(slices.Clone(want), kc)) {
 		t.Errorf("withKeychain = %q", got)
 	}
-	for a, b := range map[string]string{
-		"/private/tmp/a": "/tmp/a", "/private/var/x/../y": "/var/y", "/tmp": "/private/tmp",
-	} {
-		if !sameKeychain(a, b) {
-			t.Errorf("sameKeychain(%q, %q) = false", a, b)
+	if runtime.GOOS != "windows" {
+		for a, b := range map[string]string{
+			"/private/tmp/a": "/tmp/a", "/private/var/x/../y": "/var/y", "/tmp": "/private/tmp",
+		} {
+			if !sameKeychain(a, b) {
+				t.Errorf("sameKeychain(%q, %q) = false", a, b)
+			}
 		}
-	}
-	if sameKeychain("/private/tmpx/a", "/tmpx/a") {
-		t.Error("/private/tmpx 不是 /tmpx")
+		if sameKeychain("/private/tmpx/a", "/tmpx/a") {
+			t.Error("/private/tmpx 不是 /tmpx")
+		}
 	}
 }
 

@@ -65,6 +65,9 @@ func InstallService(ctx context.Context, h *Home, stop time.Duration) (string, e
 	if resolved, err := filepath.EvalSymlinks(self); err == nil {
 		self = resolved
 	}
+	if runtime.GOOS == "windows" {
+		return installWindowsService(ctx, h, self, stop)
+	}
 	// 服务入口是启动器（PLAN #27.7）：复制当前程序为启动器和当前版本，服务以 bin/launcher/<程序名> launch 运行
 	launcher := LauncherPath(h.Dir, h.Prog.Name)
 	var install func(context.Context) (string, error)
@@ -308,6 +311,8 @@ func UninstallService(ctx context.Context, h *Home) error {
 		}
 		_, _ = serviceCmd(ctx, "systemctl", "--user", "disable", "--now", name)
 		return os.Remove(unit)
+	case "windows":
+		return uninstallWindowsService(ctx, h)
 	}
 	return nil
 }

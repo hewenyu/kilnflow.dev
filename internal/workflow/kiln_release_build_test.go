@@ -99,6 +99,9 @@ func hasKey(m map[string]string, k string) bool {
 
 func requireReleaseBuildTools(t *testing.T) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("release-build.sh 测试依赖 Unix bash 环境")
+	}
 	for _, tool := range []string{"bash", "go"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("没有 %s：%v", tool, err)
@@ -130,21 +133,25 @@ func TestReleaseBuildScriptBuildsEachProgram(t *testing.T) {
 	if len(entries) != len(programs) {
 		t.Errorf("dist 中有 %d 个文件，应只有传入的 %d 个程序：%v", len(entries), len(programs), entries)
 	}
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
 	for b := range programs {
-		bin := filepath.Join(dir, "dist", b)
+		bin := filepath.Join(dir, "dist", b+ext)
 		st, err := os.Stat(bin)
 		if err != nil {
 			t.Fatalf("没有编译 %s：%v\n%s", b, err, out)
 		}
-		if st.Mode()&0o111 == 0 {
-			t.Errorf("dist/%s 不可执行：%v", b, st.Mode())
+		if runtime.GOOS != "windows" && st.Mode()&0o111 == 0 {
+			t.Errorf("dist/%s 不可执行：%v", b+ext, st.Mode())
 		}
 		got, err := exec.Command(bin, "version").Output()
 		if err != nil {
 			t.Fatal(err)
 		}
 		if want := b + " v1.2.3\n"; string(got) != want {
-			t.Errorf("dist/%s version 输出 %q，应为 %q（VERSION 注入到 buildinfo）", b, got, want)
+			t.Errorf("dist/%s version 输出 %q，应为 %q（VERSION 注入到 buildinfo）", b+ext, got, want)
 		}
 	}
 }
@@ -158,11 +165,74 @@ func TestReleaseBuildScriptWithoutWeb(t *testing.T) {
 	if err != nil {
 		t.Fatalf("脚本失败：%v\n%s", err, out)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "dist", "kiln")); err != nil {
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dist", "kiln"+ext)); err != nil {
 		t.Fatalf("没有编译 kiln：%v\n%s", err, out)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "dist", "kiln-runner")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "dist", "kiln-runner"+ext)); !os.IsNotExist(err) {
 		t.Errorf("没有传入的 kiln-runner 不应编译：%v", err)
+	}
+}
+
+func TestReleaseBuildScriptWindowsExe(t *testing.T) {
+	t.Parallel()
+	requireReleaseBuildTools(t)
+	dir := newReleaseBuildRepo(t, map[string]string{"kiln-runner": "kiln-runner"})
+	stubDir := t.TempDir()
+	const goStub = `#!/bin/sh
+set -eu
+case "$1" in
+  env)
+    case "$2" in
+      GOHOSTOS|GOOS) echo windows ;;
+      GOHOSTARCH|GOARCH) echo amd64 ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  build)
+    out=""
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi
+      shift
+    done
+    case "$out" in
+      *.exe) ;;
+      *) echo "windows 产物缺少 .exe 后缀：$out" >&2; exit 1 ;;
+    esac
+    prog="${out#dist/}"
+    prog="${prog%.exe}"
+    printf '#!/bin/sh\nprintf "%s %s\\r\\n"\n' "$prog" "$VERSION" >"$out"
+    chmod +x "$out"
+    ;;
+  version)
+    case "$3" in
+      *.exe) ;;
+      *) echo "go version -m 参数缺少 .exe：$3" >&2; exit 1 ;;
+    esac
+    printf '\tbuild\tGOOS=windows\r\n\tbuild\tGOARCH=amd64\r\n\tbuild\tCGO_ENABLED=0\r\n'
+    ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(stubDir, "go"), []byte(goStub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runReleaseBuild(t, dir, map[string]string{
+		"TARGETOS":   "windows",
+		"TARGETARCH": "amd64",
+		"PATH":       stubDir + ":" + os.Getenv("PATH"),
+	}, "kiln-runner")
+	if err != nil {
+		t.Fatalf("TARGETOS=windows 执行失败：%v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dist", "kiln-runner.exe")); err != nil {
+		t.Fatalf("应生成 dist/kiln-runner.exe：%v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dist", "kiln-runner")); !os.IsNotExist(err) {
+		t.Errorf("不应生成无后缀的 dist/kiln-runner：%v", err)
 	}
 }
 

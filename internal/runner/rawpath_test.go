@@ -3,6 +3,7 @@ package runner
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,9 @@ type rawPathLayout struct {
 
 func newRawPathLayout(t *testing.T) rawPathLayout {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX 符号链接与路径布局测试")
+	}
 	root := t.TempDir()
 	l := rawPathLayout{root: root, w: filepath.Join(root, "w"), far: filepath.Join(root, "far")}
 	for _, d := range []string{l.w, filepath.Join(l.far, "inner")} {

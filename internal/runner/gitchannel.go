@@ -327,7 +327,7 @@ func safeGitURL(raw string) string {
 
 // gitSocketPathMax 返回本平台 unix socket 路径的上限（含结尾的 NUL）。
 func gitSocketPathMax() int {
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
 		return gitSocketPathMaxLinux
 	}
 	return gitSocketPathMaxBSD
@@ -390,7 +390,7 @@ func openGitChannel(ctx context.Context, parent string, scope gitScope, tokens g
 		return nil, fmt.Errorf("git 凭据通道的 socket 路径 %s 有 %d 字节，超过 %s 的上限 %d 字节（含结尾的 NUL）：把 Runner 的 TMPDIR 设为较短的目录", sock, n, runtime.GOOS, limit-1)
 	}
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
-	if err == nil {
+	if err == nil && runtime.GOOS != "windows" {
 		err = os.Chmod(sock, 0o600)
 	}
 	if err != nil {

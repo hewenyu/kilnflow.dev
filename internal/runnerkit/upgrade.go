@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
@@ -589,11 +588,27 @@ func (u *Upgrader) prepare(ctx context.Context, version, registry string) error 
 		return nil
 	}
 	_ = os.RemoveAll(final)
-	if err := os.Rename(staging, final); err != nil {
+	if err := renameWithRetry(ctx, staging, final); err != nil {
 		return err
 	}
 	installed = true
 	return syncDir(u.l.versionsRoot())
+}
+
+func renameWithRetry(ctx context.Context, src, dst string) error {
+	wait := versionBusyWait
+	for retries := 0; ; retries++ {
+		err := os.Rename(src, dst)
+		if err == nil || !isBusyExecErr(err) || retries == versionBusyRetries {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
 }
 
 // resolve 从 registry 读 version 的 dist（下载地址和 integrity）：包或版本不存在、integrity 不是 sha512、地址不是
@@ -733,7 +748,7 @@ func (u *Upgrader) versionOutput(ctx context.Context, program string) ([]byte, e
 	wait := versionBusyWait
 	for retries := 0; ; retries++ {
 		out, err := run(ctx, program)
-		if !errors.Is(err, syscall.ETXTBSY) || retries == versionBusyRetries {
+		if !isBusyExecErr(err) || retries == versionBusyRetries {
 			return out, err
 		}
 		select {
@@ -775,9 +790,12 @@ func (u *Upgrader) SwitchTo() error {
 	u.setGen(upgrade.StateSwitching, v, u.targetGen, "")
 	u.mu.Unlock()
 	u.log.Info("自升级：切换到新版本", "version", v)
+	if u.exec == nil && runtime.GOOS == "windows" {
+		return ErrSwitchVersion
+	}
 	execFn := u.exec
 	if execFn == nil {
-		execFn = syscall.Exec
+		execFn = defaultExec
 	}
 	launcher := u.l.launcher()
 	err := execFn(launcher, []string{launcher, "launch"}, os.Environ())

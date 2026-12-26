@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -34,6 +35,11 @@ func UninstallService(ctx context.Context, cfg *Config) error {
 	return runnerkit.UninstallService(ctx, cfg.home())
 }
 
+// Launch 作为服务入口启动当前版本或试用版本。
+func Launch(ctx context.Context, dir string) error {
+	return runnerkit.LaunchService(ctx, &runnerkit.Home{Dir: dir, Prog: Program}, []string{"run"}, serviceStopTimeout)
+}
+
 // Doctor 检查运行环境，返回是否全部通过。
 func Doctor(ctx context.Context, cfg *Config, opts DoctorOptions, out func(ok bool, item, detail string)) bool {
 	all := true
@@ -46,8 +52,20 @@ func Doctor(ctx context.Context, cfg *Config, opts DoctorOptions, out func(ok bo
 	runnerkit.DoctorIdentity(ctx, cfg.home(), &cfg.Common, check)
 	gitVer := runnerkit.CmdOut(ctx, "git", "--version")
 	check(gitVer != "", "git", gitVer)
-	bash := runnerkit.CmdOut(ctx, "bash", "--version")
-	check(bash != "", "bash", runnerkit.FirstLine(bash))
+	if runtime.GOOS == "windows" {
+		if pwsh := runnerkit.CmdOut(ctx, "pwsh", "--version"); pwsh != "" {
+			check(true, "pwsh", runnerkit.FirstLine(pwsh))
+		} else {
+			ps := runnerkit.CmdOut(ctx, "powershell", "-NoLogo", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()")
+			check(ps != "", "powershell", runnerkit.FirstLine(ps))
+		}
+		if bash := runnerkit.CmdOut(ctx, "bash", "--version"); bash != "" {
+			out(true, "bash（可选）", runnerkit.FirstLine(bash))
+		}
+	} else {
+		bash := runnerkit.CmdOut(ctx, "bash", "--version")
+		check(bash != "", "bash", runnerkit.FirstLine(bash))
+	}
 	if cfg.Docker != dockerDisabled {
 		v := runnerkit.CmdOutTimeout(ctx, cfg.probeTimeoutOrDefault(), cfg.Docker, "info", "--format", "{{.ServerVersion}} {{.OperatingSystem}} {{.Architecture}}")
 		detail := v

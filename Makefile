@@ -2,7 +2,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 MOD := github.com/hewenyu/kilnflow.dev
 LDFLAGS := -s -w -X $(MOD)/internal/buildinfo.version=$(VERSION)
-TARGETS := darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
+TARGETS := darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 windows/amd64 windows/arm64
 BINS := kiln-server kiln-runner kiln
 # build 构建 cmd/ 下的全部命令（kiln-server、kiln-runner、kiln）。
 
@@ -84,10 +84,11 @@ generate:
 dist: web
 	@rm -rf dist/release && mkdir -p dist/release
 	@for t in $(TARGETS); do \
-		os=$${t%/*}; arch=$${t#*/}; \
+		os=$${t%/*}; arch=$${t#*/}; ext=""; \
+		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
 		echo "构建 $$t"; \
 		for b in $(BINS); do \
-			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags '$(LDFLAGS)' -o dist/release/$$b-$$os-$$arch ./cmd/$$b || exit 1; \
+			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags '$(LDFLAGS)' -o dist/release/$$b-$$os-$$arch$$ext ./cmd/$$b || exit 1; \
 		done; \
 	done
 	@cd dist/release && shasum -a 256 * > SHA256SUMS && cat SHA256SUMS
