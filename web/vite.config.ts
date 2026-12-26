@@ -36,6 +36,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    isolate: false,
     setupFiles: ['./src/test/setup.ts'],
     // 固定时区：时间格式化的用例不随运行测试的机器变化（Asia/Shanghai 不是 UTC，能发现误用 UTC 的代码）
     env: { TZ: 'Asia/Shanghai' },

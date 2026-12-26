@@ -19,7 +19,7 @@ jobs:
     toolcache:
       - { name: pnpm-store, env: PNPM_CONFIG_STORE_DIR }
     resources: { cpu: 2, memory: 4Gi }
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - name: 安装依赖
         run: |
@@ -51,7 +51,7 @@ jobs:
     inputs: ["**"]
     network: true            # go mod download
     resources: { cpu: 2, memory: 4Gi }
-    timeout-minutes: 30
+    timeout-minutes: 15
     # 需要 Postgres 的单元测试（internal/pgtest）用这个服务；固定 digest。
     services:
       postgres:
@@ -70,6 +70,7 @@ jobs:
     toolcache:
       - { name: gomod, env: GOMODCACHE }
       - { name: gocache, env: GOCACHE }
+      - { name: golangci-lint, env: GOLANGCI_LINT_CACHE }
     steps:
       - name: golangci-lint 与 go.mod 整洁检查
         run: make lint-go
@@ -85,7 +86,7 @@ jobs:
     container: docker.io/library/golang@sha256:2920bb124f1a2e12a1d39f0cab756ae0068441ee1da7655dec7f5e374944095b
     network: true            # go mod download
     resources: { cpu: 2, memory: 2Gi }
-    timeout-minutes: 15
+    timeout-minutes: 10
     fetch:
       - from: web.dist
         to: internal/server/web/ui/dist/
