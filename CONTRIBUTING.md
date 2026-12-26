@@ -23,7 +23,7 @@ go run ./cmd/kiln lint   # 改了 .kiln/workflows 或 .kiln/merge.yml 时
 
 ## 3. 提交前先让 AI 审一遍
 
-PR 会由 Kiln 的 AI 审计（云端 AI 审计驱动）按 [`.kiln/agent/review.md`](.kiln/agent/review.md) 深度审计；提 PR 前先用自己的 AI 工具（Codex、Claude Code 等）按同一份说明审一遍，例如：
+提 PR 前先用自己的 AI 工具（Codex、Claude Code 等）按 [`.kiln/agent/review.md`](.kiln/agent/review.md) 自查，例如：
 
 ```text
 按 .kiln/agent/review.md 审计 `git diff master...HEAD` 的改动：先跑通第 1 节的命令，再按第 2 节的维度（正确性、安全、内聚与耦合、常量与变量、最佳实践、测试、设计文档）逐项检查，按第 3 节对关键逻辑做变异验证，确认测试不是无效的；列出问题和证据，能修的直接修掉，修不了或拿不准的写明原因。
@@ -42,8 +42,7 @@ PR 会由 Kiln 的 AI 审计（云端 AI 审计驱动）按 [`.kiln/agent/review
 
 ## 5. PR 之后
 
-- 本仓库分支的 PR 会跑 Kiln CI（`ci`、`release`、`docker` 的构建）和 AI 审计（`ai-review`），审计结论发布为 PR review，行内评论指向具体行。
-- 通过后由合并队列合并（[`.kiln/merge.yml`](.kiln/merge.yml)：验证和 AI 审计通过后自动入队，不想自动合并就加 label `kiln:hold`）；合并后 Kiln 自动打版本 tag 并发布，PR 加 `release:minor` / `release:major` 升次版本 / 主版本，`release:skip` 不发版。
-- **fork 的 PR 不构建、不审计**（Kiln 只构建自有代码，PLAN #16.1），所以第 2、3 节的本地结果尤其重要：维护者先看你贴的结果，值得才迁到本仓库分支跑 CI 和 AI 审计。
+- 本仓库分支的 PR 会跑 Kiln CI（`ci`、`release`、`docker` 的构建），[自动 AI 审计](.kiln/agent/config.yml)已暂停。
+- CI 通过后，给 PR 加 `kiln:merge` 标签手动加入[合并队列](.kiln/merge.yml)。合并后 Kiln 自动打版本 tag 并发布，PR 加 `release:minor` / `release:major` 升次版本 / 主版本，`release:skip` 不发版。
+- **fork 的 PR 不构建、不审计**（Kiln 只构建自有代码，PLAN #16.1）。维护者根据第 2、3 节的本地结果决定是否迁到本仓库分支跑 CI。
 - 对 finding 有异议就在对应评论下回复理由；不要只回"已修复"，要说明改了什么。
-- 推送新 commit 会取消旧审计并重新审计。
