@@ -22,6 +22,8 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
+const maxFormBodyBytes = 1 << 20
+
 // 文件布局：
 //   - web.go：Dashboard、渲染页面数据、中间件和路由；ui.go：前端（index.html、静态文件）和 JSON 模式；json.go：页面数据的 JSON 编码；
 //     text.go：页面数据中的文字（消息与原样文字，各领域的消息在 *_text.go）；form.go：表单状态；errors.go：错误页。
@@ -95,7 +97,8 @@ type Dashboard struct {
 	// githubURL 是 GitHub 网站的地址（OAuth 授权和换取令牌），测试中替换为模拟服务器。
 	githubURL string
 	// reveals 保存刚生成、等待一次性展示的 Runner 注册令牌（见 runners.go）。
-	reveals *enrollReveals
+	reveals      *enrollReveals
+	loginLimiter *loginLimiter
 	// gzipWriters 复用页面数据压缩用的 gzip.Writer（见 ui.go 的 writeJSON）。
 	gzipWriters sync.Pool
 	// assetsMu 保护 assetsGz：内嵌静态资产不可变，按文件名懒压缩一次后复用（见 ui.go 的 serveAsset）。
@@ -109,9 +112,10 @@ type Dashboard struct {
 func New(cfg Config, deps Deps) (*Dashboard, error) {
 	return &Dashboard{
 		cfg: cfg, db: deps.DB, admin: deps.Admin, ai: deps.AI, keys: deps.Keys, log: deps.Log, appSlug: deps.AppSlug,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
-		githubURL:  githubWebURL,
-		reveals:    newEnrollReveals(),
+		httpClient:   &http.Client{Timeout: 30 * time.Second},
+		githubURL:    githubWebURL,
+		reveals:      newEnrollReveals(),
+		loginLimiter: newLoginLimiter(time.Now),
 	}, nil
 }
 
@@ -162,12 +166,26 @@ func (d *Dashboard) web(adminOnly bool, h func(w http.ResponseWriter, r *http.Re
 			d.forbidden(w, r, se)
 			return
 		}
-		if r.Method == http.MethodPost && !d.validCSRF(r, se) {
-			d.csrfFailed(w, r)
-			return
+		if r.Method == http.MethodPost {
+			if !d.parseFormBody(w, r) {
+				return
+			}
+			if !d.validCSRF(r, se) {
+				d.csrfFailed(w, r)
+				return
+			}
 		}
 		h(w, r, se)
 	}
+}
+
+func (d *Dashboard) parseFormBody(w http.ResponseWriter, r *http.Request) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBodyBytes)
+	if err := r.ParseForm(); err != nil {
+		d.badRequestText(w, r, message(msgErrFormInvalid))
+		return false
+	}
+	return true
 }
 
 // webAPI 包装页面脚本调用的只读接口：未登录时返回 401（而不是跳转到登录页，正文是消息的 JSON），脚本据此提示重新登录。
@@ -209,12 +227,15 @@ func (d *Dashboard) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /jobs/{id}/download", d.web(false, d.getOutput))
 	mux.HandleFunc("POST /jobs/{id}/rerun", d.web(false, d.postRerunJob))
 	mux.HandleFunc("GET "+aiReviewsPath, d.page(d.web(false, d.pageAIReviews)))
+	mux.HandleFunc("POST "+aiReviewsPath+"/trigger", d.web(true, d.postAIReviewTrigger))
 	mux.HandleFunc("GET "+aiReviewsPath+"/{id}", d.page(d.web(false, d.pageAIReview)))
 	mux.HandleFunc("POST "+aiReviewsPath+"/{id}/rerun", d.web(true, d.postAIReviewRerun))
 	mux.HandleFunc("POST "+aiReviewsPath+"/{id}/cancel", d.web(true, d.postAIReviewCancel))
+	mux.HandleFunc("POST "+aiReviewsPath+"/{id}/reconcile", d.web(true, d.postAIReviewReconcile))
 	mux.HandleFunc("GET "+mergeQueuePath, d.page(d.web(false, d.pageMergeQueue)))
 	mux.HandleFunc("POST "+mergeQueuePath+"/add", d.web(true, d.postMergeQueueAdd))
 	mux.HandleFunc("POST "+mergeQueuePath+"/remove", d.web(true, d.postMergeQueueRemove))
+	mux.HandleFunc("POST "+mergeQueuePath+"/issues/resolve", d.web(true, d.postMergeQueueIssuesResolve))
 	mux.HandleFunc("POST "+mergeQueuePath+"/autotag/retry", d.web(true, d.postAutoTagRetry))
 	mux.HandleFunc("GET /runners", d.page(d.web(false, d.pageRunners)))
 	mux.HandleFunc("GET /runners/new", d.page(d.web(true, d.pageRunnerNew)))

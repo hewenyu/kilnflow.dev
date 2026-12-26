@@ -44,6 +44,7 @@ func TestAICommands(t *testing.T) {
 			Provider:    "codex-cloud",
 			Model:       "o4-mini",
 			State:       "succeeded",
+			ReviewState: "unknown",
 			Verdict:     "pass",
 			RulesCommit: "111111222222333344",
 			ReviewUrl:   "https://github.com/alice/demo/pull/42#pullrequestreview-1",
@@ -57,7 +58,7 @@ func TestAICommands(t *testing.T) {
 		t.Fatalf("退出码 = %d，stderr = %q", got.code, got.stderr)
 	}
 	wantRequest(t, f, "GetAIReview", &apiv1.GetAIReviewRequest{Id: 11})
-	for _, want := range []string{"ID: 11", "codex-cloud（o4-mini）", "规则提交: 111111222222", "sess-1"} {
+	for _, want := range []string{"ID: 11", "codex-cloud（o4-mini）", "规则提交: 111111222222", "Review 状态: unknown", "sess-1"} {
 		if !strings.Contains(got.stdout, want) {
 			t.Errorf("输出 %q 中没有 %q", got.stdout, want)
 		}
@@ -89,6 +90,15 @@ func TestAICommands(t *testing.T) {
 		t.Fatalf("退出码 = %d，stderr = %q", got.code, got.stderr)
 	}
 	wantRequest(t, f, "CancelAIReview", &apiv1.CancelAIReviewRequest{Id: 13, Reason: "手动中止"})
+
+	f.reply("ReconcileAIReview", &apiv1.ReconcileAIReviewResponse{
+		Run: &apiv1.AIReviewRun{Id: 11, State: "succeeded", ReviewState: "pending"},
+	})
+	got = runApp(t, cfg, "", "ai", "reconcile", "#11", "--republish")
+	if got.code != exitOK {
+		t.Fatalf("退出码 = %d，stderr = %q", got.code, got.stderr)
+	}
+	wantRequest(t, f, "ReconcileAIReview", &apiv1.ReconcileAIReviewRequest{Id: 11, Action: "republish"})
 }
 
 func TestAIUsage(t *testing.T) {
@@ -103,8 +113,12 @@ func TestAIUsage(t *testing.T) {
 		{"show 无效 ID", []string{"ai", "show", "0"}, "需要数字 ID"},
 		{"review 缺少仓库", []string{"ai", "review"}, "kiln ai"},
 		{"review 缺少目标", []string{"ai", "review", "alice/demo"}, "需要指定 --pr N 或 --ref REF"},
+		{"review 同时指定 pr 和 ref", []string{"ai", "review", "alice/demo", "--pr", "1", "--ref", "main"}, "--pr 与 --ref 不能同时指定"},
+		{"review pr 为负数", []string{"ai", "review", "alice/demo", "--pr", "-1"}, "PR 编号必须为正整数：-1"},
 		{"rerun 无效 ID", []string{"ai", "rerun", "abc"}, "需要数字 ID"},
 		{"cancel 缺少 ID", []string{"ai", "cancel"}, "kiln ai"},
+		{"reconcile 缺少 ID", []string{"ai", "reconcile"}, "kiln ai"},
+		{"reconcile 无效 ID", []string{"ai", "reconcile", "bad"}, "需要数字 ID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, f, _ := loggedIn(t)

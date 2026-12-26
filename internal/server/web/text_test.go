@@ -350,6 +350,48 @@ func TestMsgIDsRegistered(t *testing.T) {
 	}
 }
 
+func TestArgConstsUsed(t *testing.T) {
+	fset, files := parsePackageGoFiles(t)
+	used := map[string]bool{}
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			g, ok := decl.(*ast.GenDecl)
+			if !ok {
+				collectIdents(decl, used)
+				continue
+			}
+			for _, spec := range g.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if ok && len(vs.Names) == 1 && strings.HasPrefix(vs.Names[0].Name, "arg") && len(vs.Values) == 1 {
+					if _, isLit := vs.Values[0].(*ast.BasicLit); isLit {
+						continue
+					}
+				}
+				collectIdents(spec, used)
+			}
+		}
+	}
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			g, ok := decl.(*ast.GenDecl)
+			if !ok || g.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range g.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for _, name := range vs.Names {
+					if strings.HasPrefix(name.Name, "arg") && !used[name.Name] {
+						t.Errorf("%s：未使用的 arg 常量 %s", fset.Position(name.Pos()), name.Name)
+					}
+				}
+			}
+		}
+	}
+}
+
 func isFrontendSourceFile(name string) bool {
 	if name == "testing.ts" {
 		return false

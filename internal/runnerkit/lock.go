@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-// ErrLocked 表示另一个进程持有锁（数据目录锁、本机 AI 执行节点锁）。
+// ErrLocked 表示另一个进程持有数据目录锁。
 var ErrLocked = errors.New("已经被另一个进程锁住")
 
 // Lock 以非阻塞方式锁住数据目录（run 运行期间持有），返回释放函数；已经被锁住时返回包含 ErrLocked 的错误。

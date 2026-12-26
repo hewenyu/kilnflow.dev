@@ -29,6 +29,10 @@ export default tseslint.config(
     rules: { 'kiln/no-hardcoded-ui-text': 'error' },
   },
   {
+    files: ['src/pages/job/log.ts'],
+    rules: { 'no-control-regex': 'off' },
+  },
+  {
     files: ['eslint.config.js', 'eslint/**/*.js'],
     ...tseslint.configs.disableTypeChecked,
     languageOptions: { ...tseslint.configs.disableTypeChecked.languageOptions, globals: globals.node },

@@ -254,8 +254,6 @@ func TestRunFilterURL(t *testing.T) {
 	}
 }
 
-// ---- 连接数据库的功能测试 ----
-
 // listedRuns 返回运行列表页面数据中的 run ID（按列表顺序）。
 func listedRuns(t *testing.T, body string) []int64 {
 	t.Helper()

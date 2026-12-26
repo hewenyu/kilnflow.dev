@@ -59,28 +59,33 @@ func (i *Inst) UpdateCheckRun(ctx context.Context, repo string, id int64, cr *Ch
 	return i.Do(ctx, http.MethodPatch, fmt.Sprintf("/repos/%s/check-runs/%d", repo, id), &body, nil)
 }
 
-// FindCheckRun 按名称和 external_id 查找 sha 上已有的 Check Run（崩溃后避免重复创建，PLAN #7.8）。
-// 没有找到时返回 nil, nil。
+const maxCheckRunPages = 10
+
 func (i *Inst) FindCheckRun(ctx context.Context, repo, sha, name, externalID string, appID int64) (*CheckRun, error) {
-	var res struct {
-		CheckRuns []struct {
-			CheckRun
-			App struct {
-				ID int64 `json:"id"`
-			} `json:"app"`
-		} `json:"check_runs"`
-	}
-	p := fmt.Sprintf("/repos/%s/commits/%s/check-runs?check_name=%s&filter=all&per_page=%d", repo, esc(sha), url.QueryEscape(name), perPage)
-	if appID != 0 {
-		p += fmt.Sprintf("&app_id=%d", appID)
-	}
-	if err := i.get(ctx, p, &res); err != nil {
-		return nil, err
-	}
-	for _, cr := range res.CheckRuns {
-		if cr.ExternalID == externalID {
-			c := cr.CheckRun
-			return &c, nil
+	for page := 1; page <= maxCheckRunPages; page++ {
+		var res struct {
+			CheckRuns []struct {
+				CheckRun
+				App struct {
+					ID int64 `json:"id"`
+				} `json:"app"`
+			} `json:"check_runs"`
+		}
+		p := fmt.Sprintf("/repos/%s/commits/%s/check-runs?check_name=%s&filter=all&per_page=%d&page=%d", repo, esc(sha), url.QueryEscape(name), perPage, page)
+		if appID != 0 {
+			p += fmt.Sprintf("&app_id=%d", appID)
+		}
+		if err := i.get(ctx, p, &res); err != nil {
+			return nil, err
+		}
+		for _, cr := range res.CheckRuns {
+			if cr.ExternalID == externalID {
+				c := cr.CheckRun
+				return &c, nil
+			}
+		}
+		if len(res.CheckRuns) < perPage {
+			break
 		}
 	}
 	return nil, nil

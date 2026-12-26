@@ -16,7 +16,7 @@ go run ./cmd/kiln lint   # 校验 .kiln/workflows
 - golangci-lint 是 `go tool`（版本由 `tools/golangci/go.mod` 锁定），运行 `make lint` 即可，不要另外安装。工具链本身的问题写进 unverified，不作为 finding。
 - 任何一条失败，并且失败由本次改动引起：作为 finding 报告（severity high，evidence reproduced），在 proof 中写清命令、退出码和关键输出。
 - 失败与本次改动无关（master 上同样失败、网络或环境问题）：不作为 finding。最终解决了的写进 env_notes，没能解决、导致相关验证没有完成的写进 unverified，并说明原因。
-- 每条命令的结果写进 checks（kind=suite，每项一行，例如"make test：Go race 测试和 195 个前端测试通过"）。
+- 每条命令的结果写进 checks（kind=suite，每项一行，例如"make test：Go race 测试和前端测试通过"）。
 - 所有运行过的命令都记入 commands_run，并用 outcome 区分最终失败（failed）、已解决的环境失败（env_resolved）、预期失败的变异验证（expected_failure）、没有匹配的搜索（no_match）和探索操作（explore）。
 
 ## 2. 审计维度
@@ -99,7 +99,7 @@ cd "$TMP/mut" && <还原修复 / 反转条件 / 删掉一行校验> && go test -
 
 ## 7. 手动全面审计
 
-没有 PR、由 `kiln ai review` 手动触发时，审计整个仓库而不是某个 diff：按第 2 节的维度逐个过一遍，并按第 3 节抽查核心包（runnerapi、engine、store、publish、runner）的测试是否有效，优先看 `internal/server/`（runnerapi、engine、store、outbox、publish）、`internal/runner/` 和认证相关代码。此时第 6 节不适用，所有问题都作为 finding；同一类问题合并成一条，列出所有位置。
+没有 PR、由 `kiln ai review <REPO> --ref <REF>` 手动触发时，审计整个仓库：按第 2 节过一遍，并按第 3 节抽查核心包（runnerapi、engine、store、publish、runner）和认证代码的测试有效性；可用 `scripts/governance/verify-review-proof.mjs` 校验 `file:line` 引用与工作区未被改动。此时第 6 节不适用，问题合并同类并列出位置。
 
 ## 8. 设计 PR
 

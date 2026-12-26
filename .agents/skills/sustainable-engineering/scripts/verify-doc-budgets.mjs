@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// sustainable-engineering v1.3.0
+// sustainable-engineering v1.4.0
 /**
  * verify-doc-budgets: enforce word-count ceilings on standing documents.
  *
@@ -9,7 +9,7 @@
  * ceiling wins. Counting matches `wc -w` for text without CJK characters; each Han, Hiragana, or
  * Katakana character counts as one word. With `--base <ref>`, relative to the merge-base of the
  * ref and HEAD, any raised ceiling, removed entry, or higher effective ceiling on any path fails
- * unless `--allow-ceiling-change` is passed. Zero dependencies; Node.js >= 18.
+ * unless `--allow-ceiling-change` is passed. Zero dependencies; Node.js >= 24.
  *
  * Exit codes: 0 within budget (or --list), 1 budget violation, 2 usage, manifest, or environment error.
  */
@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-const VERSION = '1.3.0'
+const VERSION = '1.4.0'
 const HELP = `Usage: node verify-doc-budgets.mjs [--root <dir>] [--manifest <file>] [--list]
          [--base <git-ref> [--allow-ceiling-change]]
 

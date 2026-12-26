@@ -13,6 +13,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/gitread"
 	"github.com/hewenyu/kilnflow.dev/internal/server/repodir"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+	"github.com/hewenyu/kilnflow.dev/internal/shorten"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
@@ -161,6 +162,9 @@ func (p *Planner) DispatchWorkflows(ctx context.Context, repoName, ref string) (
 	tree, err := p.tree(ctx, inst, repo, sha)
 	if err != nil {
 		return nil, fmt.Errorf("读取 git tree：%w", err)
+	}
+	if tree.Truncated {
+		return nil, fmt.Errorf("仓库文件树超过 GitHub 单次返回上限（sha=%s），无法可靠枚举 %s", shorten.Hash(sha), workflow.Dir)
 	}
 	files := workflowFiles(tree)
 	t := &DispatchTarget{Repo: repo, Ref: fullRef, SHA: sha, Workflows: make([]DispatchWorkflow, 0, len(files))}

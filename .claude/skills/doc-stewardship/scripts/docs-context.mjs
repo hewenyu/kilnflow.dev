@@ -11,7 +11,7 @@
  *   --check               Validate manifest schema, declared file targets, and non-empty scopes.
  *
  * Output is declared context and advisory review candidates, never a semantic proof that docs
- * match code. Zero dependencies; Node.js >= 18.
+ * match code. Zero dependencies; Node.js >= 24.
  *
  * Exit codes: 0 valid report/check (including advisory reminders), 1 missing declared doc/note
  * target in the current manifest, 2 usage, schema, empty-scope, or Git/environment error.

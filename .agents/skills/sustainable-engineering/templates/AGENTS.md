@@ -24,6 +24,7 @@ scripts/      gates and generators
 node scripts/governance/verify-doc-budgets.mjs
 node scripts/governance/verify-agent-notes.mjs
 node scripts/governance/verify-md-links.mjs
+node scripts/governance/verify-governance-tree.mjs
 node scripts/governance/ratchet-baseline.mjs   # once the ratchet is adopted (Growing team)
 ```
 

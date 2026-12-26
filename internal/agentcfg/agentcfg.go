@@ -186,6 +186,9 @@ func normalizeAndValidate(cfg *Config) error {
 	if r.LostRetries != nil && (*r.LostRetries < 0 || *r.LostRetries > MaxLostRetries) {
 		return fmt.Errorf("review.lost_retries 必须在 0..%d 之间", MaxLostRetries)
 	}
+	if r.BindTimeoutSeconds != nil && r.TimeoutMinutes != nil && *r.BindTimeoutSeconds > *r.TimeoutMinutes*60 {
+		return errors.New("review.bind_timeout_seconds 不能大于 review.timeout_minutes * 60")
+	}
 	return nil
 }
 
@@ -208,6 +211,9 @@ func validateTrigger(t *Trigger) error {
 		name := strings.TrimSpace(raw)
 		if name == "" {
 			return errors.New("review.trigger.fast_checks 不能包含空项")
+		}
+		if wf, job, hasSlash := strings.Cut(name, "/"); hasSlash && (wf == "" || job == "" || strings.Contains(job, "/")) {
+			return fmt.Errorf("review.trigger.fast_checks 格式无效：%q（应为 workflow 或 workflow/job）", raw)
 		}
 		if !slices.Contains(out, name) {
 			out = append(out, name)

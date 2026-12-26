@@ -80,8 +80,6 @@ func (s *Server) routes() http.Handler {
 	return mux
 }
 
-// ---------- 通用辅助 ----------
-
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)

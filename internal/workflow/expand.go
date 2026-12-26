@@ -44,6 +44,9 @@ type expander struct {
 // Expand 对 workflow 求值并展开矩阵。返回的 Diags 有错误时整个 workflow 规划失败。
 func Expand(w *Workflow, pc PlanContext) *Plan {
 	x := newExpander(w, pc)
+	if len(w.On.Schedule) > 0 {
+		x.warnf(Pos{}, "on.schedule 尚未实现定时触发")
+	}
 	x.expandConcurrency()
 	variants := x.expandJobs()
 	x.checkUnique()

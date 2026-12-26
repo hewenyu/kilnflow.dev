@@ -76,3 +76,9 @@
   font-size: 12px;
   font-weight: 600;
 }
+
+.issueActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

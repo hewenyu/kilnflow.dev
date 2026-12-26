@@ -50,8 +50,6 @@ func TestDownloadDisposition(t *testing.T) {
 	}
 }
 
-// ---------- 测试环境 ----------
-
 const (
 	// testAdminToken 是测试 Server 的 admin token。
 	testAdminToken = "admin-token-0123456789"
@@ -155,8 +153,6 @@ func tryGet(ctx context.Context, u string) (int, error) {
 	resp.Body.Close()
 	return resp.StatusCode, nil
 }
-
-// ---------- 路由 ----------
 
 // TestHandlerRoutes：healthz、webhook、Runner API、Admin API 和 Dashboard 都挂在各自的路径上。
 func TestHandlerRoutes(t *testing.T) {
@@ -290,8 +286,6 @@ func TestNewInvalidPrivateKey(t *testing.T) {
 	}
 }
 
-// ---------- CAS 预签名 ----------
-
 // TestHandleCAS：预签名 URL 的上传和下载；签名错误、过期、digest 无效时返回 403，操作和方法不匹配时返回 405。
 func TestHandleCAS(t *testing.T) {
 	t.Parallel()
@@ -374,8 +368,6 @@ func TestHandleCAS(t *testing.T) {
 	})
 }
 
-// ---------- 请求日志 ----------
-
 // TestLogRequests：以 debug 级别记录请求的方法、路径和状态码；静态文件、healthz 和 Runner 成功的调用不记录，Runner 失败的调用记录。
 func TestLogRequests(t *testing.T) {
 	t.Parallel()
@@ -438,8 +430,6 @@ func TestStatusWriterFlush(t *testing.T) {
 		t.Fatal("Flush 没有传给底层的 ResponseWriter")
 	}
 }
-
-// ---------- Run ----------
 
 // freeAddr 返回一个本机空闲的监听地址。
 func freeAddr(t *testing.T) string {

@@ -72,7 +72,7 @@ func (it *cacheItem) expiresAt() time.Time {
 	case kindWork:
 		return it.lastUsed.Add(workRetention)
 	case kindRuntime:
-		// 装好的 runtime 和安装残留的规则只在 toolchain 中定义（AI 执行节点的回收用同一条）
+		// 装好的 runtime 和安装残留的规则只在 toolchain 中定义
 		return toolchain.ExpiresAt(it.name, it.lastUsed, CacheRetention)
 	}
 	return it.lastUsed.Add(CacheRetention)
@@ -342,7 +342,7 @@ func evict(ctx context.Context, cfg *Config, rm *remover, items []*cacheItem, us
 			runtimes = append(runtimes, it)
 		}
 	}
-	// runtime 总量的上限：从最久没用的删起（规则在 toolchain 中，AI 执行节点的回收用同一条）
+	// runtime 总量的上限：从最久没用的删起（规则在 toolchain 中）
 	toolchain.EvictLRU(runtimes, func(it *cacheItem) (int64, time.Time) { return it.size, it.lastUsed }, cfg.runtimeMaxBytes(),
 		func(it *cacheItem) bool {
 			if !rep.removeItem(ctx, rm, it) {

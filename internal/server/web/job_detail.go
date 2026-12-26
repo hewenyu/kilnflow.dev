@@ -499,8 +499,9 @@ func (d *Dashboard) getLog(w http.ResponseWriter, r *http.Request, _ *session) {
 		apiError(w, http.StatusBadRequest, message(msgLogBadOffset))
 		return
 	}
+	tail := q.Get("tail") == "1"
 	id := pathID(r)
-	l, err := d.admin.JobLog(r.Context(), id, attempt, offset)
+	l, err := d.admin.JobLogTail(r.Context(), id, attempt, offset, tail)
 	if err != nil {
 		d.logError(w, r, logOfJob, id, attempt, err)
 		return
@@ -512,6 +513,9 @@ func writeLogChunk(w http.ResponseWriter, r *http.Request, d *Dashboard, l *admi
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
 	h.Set("X-Next-Offset", strconv.FormatInt(l.Next, 10))
+	if l.Start > 0 {
+		h.Set("X-Log-Start", strconv.FormatInt(l.Start, 10))
+	}
 	h.Set("X-Finished", strconv.FormatBool(l.Finished))
 	h.Set("X-Job-State", l.State)
 	h.Set("X-Job-Terminal", strconv.FormatBool(l.Terminal))

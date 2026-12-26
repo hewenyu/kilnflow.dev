@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// sustainable-engineering v1.3.0
+// sustainable-engineering v1.4.0
 /**
  * verify-agent-notes: enforce the path-encoded layout and in-file format of Agent Notes.
  *
@@ -8,8 +8,8 @@
  * the tree. Translations (`topic.zh.md`) must have their primary sibling and skip format checks.
  * Required sections must carry visible content other than HTML comments or a bare TODO/TBD.
  * With `--base <ref>`, relative to the merge-base of the ref and HEAD, files under `archived/`
- * must be unchanged and files under `rejected/` may only be added or deleted.
- * Zero dependencies; Node.js >= 18.
+ * must be unchanged and files under `rejected/` may only be added or deleted unless
+ * `--allow-frozen-change` is passed. Zero dependencies; Node.js >= 24.
  *
  * Exit codes: 0 valid, 1 violations found, 2 usage or environment error.
  */
@@ -18,26 +18,28 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 
-const VERSION = '1.3.0'
+const VERSION = '1.4.0'
 const HELP = `Usage: node verify-agent-notes.mjs [--root <dir>] [--dir <notes-dir>] [--classes <a,b,...>]
-         [--warn-words <n>] [--base <git-ref>]
+         [--warn-words <n>] [--base <git-ref> [--allow-frozen-change]]
 
 Verify Agent Notes (decision records) under .agents/notes/.
 
 Options:
-  --root <dir>         Repository root (default: cwd).
-  --dir <path>         Notes directory relative to --root (default: .agents/notes).
-  --classes <list>     Comma-separated closed set of class folders
-                       (default: feature,bug-fix,simplification,architecture,process,testing).
-  --warn-words <n>     Warn on stderr (still exit 0) when a live note under proposed/ or
-                       implemented/ (including translations) exceeds <n> CJK-aware words.
-                       Use verify-doc-budgets.mjs glob ceilings for hard caps.
-  --base <git-ref>     Also fail when, relative to the merge-base of <git-ref> and HEAD, a
-                       file under archived/ was modified, renamed, or deleted (archived notes
-                       are frozen), or a file under rejected/ was modified (rejected notes
-                       may only be added or deleted).
-  --version            Print the version.
-  -h, --help           Show this help.
+  --root <dir>           Repository root (default: cwd).
+  --dir <path>           Notes directory relative to --root (default: .agents/notes).
+  --classes <list>       Comma-separated closed set of class folders
+                         (default: feature,bug-fix,simplification,architecture,process,testing).
+  --warn-words <n>       Warn on stderr (still exit 0) when a live note under proposed/ or
+                         implemented/ (including translations) exceeds <n> CJK-aware words.
+                         Use verify-doc-budgets.mjs glob ceilings for hard caps.
+  --base <git-ref>       Also fail when, relative to the merge-base of <git-ref> and HEAD, a
+                         file under archived/ was modified, renamed, or deleted (archived notes
+                         are frozen), or a file under rejected/ was modified (rejected notes
+                         may only be added or deleted).
+  --allow-frozen-change  With --base, report frozen-note changes without failing. Never waives
+                         format, date, section, or index violations.
+  --version              Print the version.
+  -h, --help             Show this help.
 
 Checks:
   - path is {lifecycle}/{class}/yyyy-mm-dd-kebab-topic.md with a real, non-future date
@@ -107,11 +109,12 @@ function parsePositiveInt(value, flag) {
 }
 
 function parseArgs(argv) {
-  const options = { root: process.cwd(), dir: '.agents/notes', classes: DEFAULT_CLASSES, warnWords: undefined, base: undefined, help: false, version: false }
+  const options = { root: process.cwd(), dir: '.agents/notes', classes: DEFAULT_CLASSES, warnWords: undefined, base: undefined, allowFrozenChange: false, help: false, version: false }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '-h' || arg === '--help') options.help = true
     else if (arg === '--version') options.version = true
+    else if (arg === '--allow-frozen-change') options.allowFrozenChange = true
     else if (arg === '--warn-words') {
       options.warnWords = parsePositiveInt(argv[++i], '--warn-words')
     } else if (['--root', '--dir', '--classes', '--base'].includes(arg)) {
@@ -123,6 +126,9 @@ function parseArgs(argv) {
         if (options.classes.length === 0) throw new UsageError('--classes must name at least one class')
       } else options[arg.slice(2)] = value
     } else throw new UsageError(`unknown argument: ${arg}`)
+  }
+  if (options.allowFrozenChange && options.base === undefined) {
+    throw new UsageError('--allow-frozen-change only applies with --base')
   }
   return options
 }
@@ -370,10 +376,16 @@ function main() {
 
   if (options.base !== undefined) {
     const mergeBase = resolveBase(root, options.base)
-    for (const { status, path, lifecycle } of listFrozenChanges(root, notesDir, mergeBase)) {
-      errors.push(lifecycle === 'rejected'
-        ? `${path}: rejected notes are frozen proposals, but this change modifies it (relative to ${options.base}); delete it or write a new note`
-        : `${path}: archived notes are frozen, but this change ${status === 'D' ? 'deletes' : 'modifies'} it (relative to ${options.base})`)
+    const frozenChanges = listFrozenChanges(root, notesDir, mergeBase)
+    if (frozenChanges.length > 0 && options.allowFrozenChange) {
+      console.log('verify-agent-notes: frozen-note changes allowed by --allow-frozen-change (justify them in the pull request):')
+      for (const { status, path } of frozenChanges) console.log(`  ${status} ${path}`)
+    } else {
+      for (const { status, path, lifecycle } of frozenChanges) {
+        errors.push(lifecycle === 'rejected'
+          ? `${path}: rejected notes are frozen proposals, but this change modifies it (relative to ${options.base}); delete it or write a new note`
+          : `${path}: archived notes are frozen, but this change ${status === 'D' ? 'deletes' : 'modifies'} it (relative to ${options.base})`)
+      }
     }
   }
 

@@ -22,7 +22,7 @@ type Env struct {
 }
 
 // Environment 根据 runtime 的挂载点计算环境变量设置。runtimes 按声明的顺序给出；prepend_paths 按顺序叠加（先声明的
-// 在前），path / value 冲突时报错。CI 的 job（ApplyEnv）和 AI 执行节点的任务（kiln-runner toolchain ensure，PLAN #33.12）
+// 在前），path / value 冲突时报错。
 // 都用这一条规则。
 func Environment(mounts []Mounted) (*Env, error) {
 	e := &Env{Set: map[string]string{}, Prepend: map[string][]string{}}

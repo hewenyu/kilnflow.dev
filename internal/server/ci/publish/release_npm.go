@@ -3,6 +3,10 @@ package publish
 import (
 	"cmp"
 	"context"
+	"crypto/sha1" //nolint:gosec // npm 的 dist.shasum 规定用 sha1，只用于兼容，完整性由 sha512 保证
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,9 +59,10 @@ type npmPackage struct {
 	// distTag 是求值后的 dist-tag（可能是 auto，在阶段 A 确定）。
 	distTag string
 	// 阶段 0 之后
-	asset    *release.Asset
-	manifest map[string]any
-	tarball  []byte
+	asset     *release.Asset
+	manifest  map[string]any
+	integrity string
+	shasum    string
 	// 阶段 A 之后
 	tag       string // 实际使用的 dist-tag
 	published bool   // registry 中已经有内容相同的这个版本
@@ -150,14 +155,28 @@ func (w *Worker) packNpm(ctx context.Context, pj *publishJob, np *npmPublish, wo
 		if err := w.packNpmPackage(ctx, pj, p, version, work, mtime); err != nil {
 			return fmt.Errorf("npm 包 %s：%w", p.name, err)
 		}
-		b, err := os.ReadFile(p.asset.Path)
+		integrity, shasum, err := hashNpmTarball(p.asset.Path)
 		if err != nil {
 			return err
 		}
-		p.tarball = b
+		p.integrity, p.shasum = integrity, shasum
 		pj.plog.printf("打包 npm 包 %s@%s ← %s.%s（%s）", p.name, version, p.up.DisplayName, p.output, bytesize.Format(p.asset.Size))
 	}
 	return nil
+}
+
+func hashNpmTarball(path string) (integrity, shasum string, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", "", err
+	}
+	defer f.Close()
+	h512 := sha512.New()
+	h1 := sha1.New() //nolint:gosec // npm 的 dist.shasum 规定用 sha1，只用于兼容，完整性由 sha512 保证
+	if _, err := io.Copy(io.MultiWriter(h512, h1), f); err != nil {
+		return "", "", err
+	}
+	return "sha512-" + base64.StdEncoding.EncodeToString(h512.Sum(nil)), hex.EncodeToString(h1.Sum(nil)), nil
 }
 
 func (w *Worker) packNpmPackage(ctx context.Context, pj *publishJob, p *npmPackage, version, work string, mtime time.Time) error {
@@ -390,11 +409,10 @@ func (w *Worker) stageNpmPackage(ctx context.Context, pj *publishJob, np *npmPub
 	if err != nil {
 		return fmt.Errorf("查询 registry：%w", err)
 	}
-	integrity := npm.Integrity(p.tarball)
 	if doc != nil {
 		if v, ok := doc.Versions[version]; ok {
-			if v.Dist.Integrity != integrity {
-				return publishedConflict("", version, fmt.Sprintf("registry 中 integrity %s，本次 %s", v.Dist.Integrity, integrity))
+			if v.Dist.Integrity != p.integrity {
+				return publishedConflict("", version, fmt.Sprintf("registry 中 integrity %s，本次 %s", v.Dist.Integrity, p.integrity))
 			}
 			p.published, p.tarballURL = true, v.Dist.Tarball
 			pj.plog.printf("npm 包 %s@%s 已经发布过，内容一致，跳过", p.name, version)
@@ -402,7 +420,11 @@ func (w *Worker) stageNpmPackage(ctx context.Context, pj *publishJob, np *npmPub
 	}
 	p.tag = p.distTag
 	if p.tag == workflow.NpmDistTagAuto {
-		p.tag = autoDistTag(version, doc)
+		if p.published && doc != nil {
+			p.tag = cmp.Or(existingDistTag(version, doc), autoDistTag(version, doc))
+		} else {
+			p.tag = autoDistTag(version, doc)
+		}
 	}
 	if !pj.src.Private || p.t.AllowSourceName {
 		return nil
@@ -416,6 +438,22 @@ func (w *Worker) stageNpmPackage(ctx context.Context, pj *publishJob, np *npmPub
 	}
 	pj.plog.printf("源仓库名检查通过（%s 是公开包）", p.name)
 	return nil
+}
+
+func existingDistTag(version string, doc *npm.Packument) string {
+	var found string
+	for tag, ver := range doc.DistTags {
+		if ver != version {
+			continue
+		}
+		if tag == "latest" {
+			return "latest"
+		}
+		if found == "" || tag < found {
+			found = tag
+		}
+	}
+	return found
 }
 
 // npmPublic 判断这次发布的内容是否公开（决定是否做源仓库名检查）。access 只决定新包的可见性（与 npm publish --access 相同）：
@@ -469,7 +507,7 @@ func (w *Worker) npmTarballURL(ctx context.Context, pj *publishJob, np *npmPubli
 	switch {
 	case err != nil:
 		pj.plog.printf("查询 npm 包 %s 的下载地址失败（%v），记录为 %s", p.name, err, fallback)
-	case !ok || !httpURL(v.Dist.Tarball) || v.Dist.Integrity != npm.Integrity(p.tarball):
+	case !ok || !httpURL(v.Dist.Tarball) || v.Dist.Integrity != p.integrity:
 		pj.plog.printf("registry 中暂时查不到 %s@%s 的下载地址，记录为 %s", p.name, p.version, fallback)
 	default:
 		return v.Dist.Tarball
@@ -497,7 +535,7 @@ func (w *Worker) commitNpm(ctx context.Context, pj *publishJob, np *npmPublish) 
 		}
 		version := p.version
 		w.setTarget(ctx, pj.job.ID, p.seq, targetCommitted, map[string]any{
-			"package": p.name, "version": version, "dist_tag": p.tag, "integrity": npm.Integrity(p.tarball),
+			"package": p.name, "version": version, "dist_tag": p.tag, "integrity": p.integrity,
 			"tarball": w.npmTarballURL(ctx, pj, np, p), "access": p.t.Access, "previous": p.published,
 		})
 	}
@@ -511,7 +549,10 @@ func (w *Worker) commitNpmPackage(ctx context.Context, pj *publishJob, np *npmPu
 	}
 	// 阶段 B 不再中断（PLAN #13.4）：取消在阶段 A 检查；进入提交阶段后必须按顺序完成不可回滚的发布步骤。
 	err := np.c.Publish(ctx, &npm.PublishRequest{
-		Name: p.name, Version: version, Manifest: p.manifest, Tarball: p.tarball, DistTag: p.tag, Access: p.t.Access,
+		Name: p.name, Version: version, Manifest: p.manifest,
+		OpenTarball: func() (io.ReadCloser, error) { return os.Open(p.asset.Path) },
+		TarballSize: p.asset.Size, Integrity: p.integrity, Shasum: p.shasum,
+		DistTag: p.tag, Access: p.t.Access,
 	})
 	if err != nil {
 		uncertain := npm.Uncertain(err)
@@ -535,7 +576,7 @@ func (w *Worker) commitNpmPackage(ctx context.Context, pj *publishJob, np *npmPu
 		switch {
 		case !ok:
 			return fmt.Errorf("发布：%w", err)
-		case v.Dist.Integrity != npm.Integrity(p.tarball):
+		case v.Dist.Integrity != p.integrity:
 			return fmt.Errorf("发布结果不确定（%w），registry 中的 %s 内容不同", err, version)
 		}
 		p.tarballURL = v.Dist.Tarball
@@ -544,6 +585,6 @@ func (w *Worker) commitNpmPackage(ctx context.Context, pj *publishJob, np *npmPu
 	pj.plog.printf("已发布 npm 包 %s@%s（dist-tag %s，%s）", p.name, version, p.tag, p.t.Access)
 	return store.Audit(ctx, w.db, auditActor, "publish.npm", map[string]any{
 		"job_id": pj.job.ID, "package": p.name, "version": version, "dist_tag": p.tag, "access": p.t.Access,
-		"integrity": npm.Integrity(p.tarball), "registry": np.acct.Registry,
+		"integrity": p.integrity, "registry": np.acct.Registry,
 	})
 }

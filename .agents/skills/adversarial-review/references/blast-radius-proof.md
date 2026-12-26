@@ -38,7 +38,7 @@ Push the core safety fact — and each high-impact risk — as far up this ladde
 | 4 | **Small script or test calling the real shipped module/CLI** | **Standard bar:** fails loudly if your assumption is wrong |
 | 5 | **Reproduced end-to-end in the running application** | Highest bar for UI, server, and multi-process interactions |
 
-Step 4 usually takes ten lines in a temp directory: import the actual module or spawn the actual CLI binary with adversarial inputs (spaces, `./` aliases, missing files, concurrent calls, partial state) and print the outcome.
+Step 4 usually takes ten lines in a temp directory: import the actual module or spawn the actual CLI binary with adversarial inputs (spaces, `./` aliases, missing files, concurrent calls, partial state) and print the outcome. Encode the claim in `claims.json` under `safetyFact` and run [`../scripts/verify-review-proof.mjs`](../scripts/verify-review-proof.mjs) — `proofStep >= 4` fails schema validation without a runnable `command`, and any failed execution exits `1`.
 
 ## Step 4: structured handoff
 

@@ -247,8 +247,20 @@ func (s *Service) RetryOutbox(ctx context.Context, id int64, actor string) error
 	if err != nil {
 		return err
 	}
-	s.hub.KickOutbox()
+	s.kickOutbox()
 	return nil
+}
+
+func (s *Service) kickAll() {
+	if s.hub != nil {
+		s.hub.All()
+	}
+}
+
+func (s *Service) kickOutbox() {
+	if s.hub != nil {
+		s.hub.KickOutbox()
+	}
 }
 
 func scopeOf(sc *apiv1.Scope) (account, repo, env string) {

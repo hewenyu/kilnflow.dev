@@ -165,8 +165,6 @@ func (rt rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return rt.base.RoundTrip(r)
 }
 
-// ---------- 归档 ----------
-
 // tarGzBytes 返回由 entries 组成的 tar.gz 内容。
 func tarGzBytes(t *testing.T, entries []tarEntry) []byte {
 	t.Helper()
@@ -225,8 +223,6 @@ func sha512Integrity(b []byte) string {
 	s := sha512.Sum512(b)
 	return "sha512-" + base64.StdEncoding.EncodeToString(s[:])
 }
-
-// ---------- 假的发行数据 ----------
 
 // fakeRelease 是登记到假上游的一个发行包：URL、内容和 lockfile 中应有的 digest。
 type fakeRelease struct {

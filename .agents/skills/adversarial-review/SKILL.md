@@ -14,44 +14,53 @@ Try to break a change or design from a fresh perspective, trace failures where s
 ## Hard read-only contract
 
 - **Never edit repository files.** Do not modify, create, or delete tracked files, and do not commit or push.
-- **Isolate probes:** write temporary reproduction scripts or harnesses in an external temp directory (or an isolated throwaway worktree) and remove them before finishing. Confirm `git status --porcelain` matches its starting state.
+- **Snapshot and verify via code:** run [`scripts/verify-review-proof.mjs`](scripts/verify-review-proof.mjs) (`--snapshot <tmp>/pre.json` before probes, `--verify <tmp>/claims.json --check-snapshot <tmp>/pre.json` after). It executes commands in an isolated external `TMPDIR`, checks every `file:line`, and exits `1` if the worktree drifts.
 
 ## Frame before attacking
 
-1. **Establish exact scope:** caller-named files/commits, otherwise `git merge-base <base> HEAD` through the working tree (staged, unstaged, and unignored untracked files).
-2. **Read standing contracts first:** load root and ancestor `AGENTS.md`, touched `docs/`, and matching `.agents/notes/` (`rg -l -i "<term>" .agents/notes/{implemented,rejected,proposed}`) so you judge against real repository invariants rather than personal taste.
-3. **Restate the intent** in two to four plain sentences from the prompt, commits, and PR description. Ask the caller only if the intended behavior itself is ambiguous.
+1. **Establish scope:** caller-named files/commits, otherwise `git merge-base <base> HEAD` through the working tree.
+2. **Load contracts first:** read root and ancestor `AGENTS.md`, touched `docs/`, and matching `.agents/notes/` (`rg -l -i "<term>" .agents/notes/{implemented,rejected,proposed}`).
+3. **Restate intent** in 2–4 plain sentences. Ask only when intended behavior is ambiguous.
 
 ## Mode 1: interrogate (adversarial breaker)
 
-Use on PRs, branches, or designs to uncover real regressions and bypasses ([protocol](references/interrogate-protocol.md)):
+Use on PRs, branches, or designs ([protocol](references/interrogate-protocol.md)):
 
-1. **Use fresh context:** never rely on the authoring session's memory. Spawn one to three independent read-only adversaries (across distinct models or clean subagents when available), passing only the scope, restated intent, and repository contracts.
-2. **Demand executed proof:** instruct every adversary to break the change with a runnable test, small script importing the real module, or CLI invocation. Style preferences, naming opinions, and unexecuted "what ifs" are discarded.
-3. **Verify and deduplicate:** re-run every candidate command yourself. Keep a finding only when the output demonstrates a real contract or intent violation; merge findings sharing one root cause. "No verified findings" is a valid, high-signal outcome.
+1. **Fresh context:** spawn 1–3 independent read-only adversaries (distinct models or clean subagents), passing only scope, intent, and repository contracts.
+2. **Structured claims, executed proof:** adversaries submit JSON claims (`title`, `grade`, `file`, `line`, `command`, `expectExit`, `expectOutput`, or `blockedBy` for `static lead`). Discard style opinions and unrun guesses.
+3. **Mechanically verify and deduplicate:** pass candidate claims through `verify-review-proof.mjs --verify <claims.json> --check-snapshot <pre.json> --drop-refuted --json`. Keep only proven failures; merge duplicates by root cause. Zero verified findings is valid.
 
 ## Mode 2: blast radius (prove the safety fact)
 
-Use when a small-looking diff touches shared contracts, state, teardown, or persistence ([checklist and ladder](references/blast-radius-proof.md)):
+Use when a small diff touches shared contracts, state, teardown, or persistence ([checklist](references/blast-radius-proof.md)):
 
-1. **Find the one fact safety depends on.** Most risky-looking changes are safe only if one invariant holds (for example, *"every caller passes a normalized relative path before reaching this map"*). Spend effort proving or falsifying that invariant rather than listing dozens of speculative callers.
-2. **Look where `grep` stops:** inspect JSON/wire payloads, database columns and migrations, cross-language consumers, microtask/unmount/teardown ordering, pinned dependency source code, feature flags, and callers two or three hops downstream.
-3. **Climb the 5-step proof ladder:** (1) assertion → (2) `file:line` citation → (3) step-by-step path walkthrough → (4) **executed script or test against the real code** → (5) **reproduced in the running app**. Push every critical claim to step 4 or 5; mark anything you could not execute as `unproven` (`static lead`).
+1. **Isolate the one invariant safety depends on** and prove or falsify it first.
+2. **Trace beyond `grep`:** wire/JSON schemas, DB columns, cross-language consumers, teardown/microtask ordering, pinned dependencies, flags, and multi-hop callers.
+3. **Climb the 5-step ladder:** (1) assertion → (2) `file:line` → (3) walkthrough → (4) **executed module/CLI probe** → (5) **running-app repro**. `verify-review-proof.mjs` enforces a runnable `command` whenever `proofStep >= 4`; otherwise label `unproven` (`static lead`).
 
 ## Output contract
 
-Return a concise, two-layer report (never promote prose style or phrasing preferences into blocking code findings):
+Lead with **plain verdict** (1–3 sentences: `APPROVE` vs `REQUEST_CHANGES`, affected caller/condition, next action), then emit verified output from `verify-review-proof.mjs`:
 
-- **Plain verdict (1–3 plain sentences first):** whether the change is safe to merge (`APPROVE` vs `REQUEST_CHANGES`), who is affected under what condition if a bug exists, and the recommended next action.
-- **Intent:** restated behavior contract.
-- **Safety fact:** the core invariant, the proof step reached (1–5), and exact command output (or `unproven` with what blocked execution).
-- **Verified findings:** each with evidence grade (`reproduced` or `verified`), `file:line`, exact command, observed vs expected output, and minimal fix direction. List any unexecuted environment-blocked items separately as `static lead` — never as confirmed bugs.
-- **Cleared & dropped:** risky paths checked and proven safe, plus count of dropped unverified adversary claims.
-- **Cheapest regression guard:** the smallest permanent test or gate to commit before merge.
+- **Intent:** restated contract.
+- **Safety fact:** invariant, step reached (1–5), command output (or `blockedBy`).
+- **Verified findings:** `reproduced` or `verified`, `file:line`, command, actual vs expected output, minimal fix. List environment-blocked items separately as `static lead`.
+- **Cleared & dropped:** safe paths checked and refuted claim count.
+- **Cheapest regression guard:** smallest permanent test or check to commit.
+
+## Tool
+
+[`scripts/verify-review-proof.mjs`](scripts/verify-review-proof.mjs) is a standalone zero-dependency Node.js (>= 24) script (`--help` and `--version`). Run it from this skill's directory with `--root <repo>`:
+
+- `--snapshot <out>`: save a pre-review worktree snapshot outside `--root`.
+- `--verify <claims.json>`: check every `file:line`, execute `safetyFact` (`proofStep >= 4`) and `reproduced`/`verified` commands in an isolated external `TMPDIR`, and compare against `--check-snapshot <file>`. Add `--require-clean`, `--drop-refuted`, `--out <file>`, `--timeout-ms <n>`, or `--json`.
+- `--verify-clean <file>`: verify the worktree still matches the snapshot.
+
+Exit codes: `0` verified clean, `1` citation/proof/safety-fact/worktree failure (or refuted claim without `--drop-refuted`), `2` usage or schema error.
 
 ## References
 
 | Load | When |
 |---|---|
-| [interrogate-protocol.md](references/interrogate-protocol.md) | Spawning fresh/multi-model adversaries, reviewing designs, or filtering findings |
-| [blast-radius-proof.md](references/blast-radius-proof.md) | Tracing non-grep boundaries and proving the core safety invariant |
+| [interrogate-protocol.md](references/interrogate-protocol.md) | Fresh/multi-model adversary briefs, `claims.json` schema, and coordinator triage |
+| [blast-radius-proof.md](references/blast-radius-proof.md) | Beyond-`grep` boundaries and the 5-step safety-proof ladder |

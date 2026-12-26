@@ -159,25 +159,45 @@ func safeAPIError(ae *APIError) *APIError {
 	return &APIError{Status: ae.Status, Method: ae.Method, URL: ae.URL, Message: http.StatusText(ae.Status)}
 }
 
-// installationToken 返回缓存的完整权限 installation token（过期前 5 分钟刷新）。
 func (c *Client) installationToken(ctx context.Context, installationID int64) (string, error) {
 	c.mu.Lock()
 	if c.tokens == nil {
 		c.tokens = map[int64]cachedToken{}
 	}
-	t, ok := c.tokens[installationID]
-	c.mu.Unlock()
-	if ok && t.exp.Sub(c.now()) > tokenRefreshBefore {
+	if t, ok := c.tokens[installationID]; ok && t.exp.Sub(c.now()) > tokenRefreshBefore {
+		c.mu.Unlock()
 		return t.token, nil
 	}
+	if c.tokenInflight == nil {
+		c.tokenInflight = map[int64]*tokenCall{}
+	}
+	if call, ok := c.tokenInflight[installationID]; ok {
+		c.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.token, call.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	call := &tokenCall{done: make(chan struct{})}
+	c.tokenInflight[installationID] = call
+	c.mu.Unlock()
+
 	tok, err := c.CreateToken(ctx, installationID, nil, nil)
-	if err != nil {
-		return "", err
+	if err == nil {
+		call.token = tok.Token
+	} else {
+		call.err = err
 	}
 	c.mu.Lock()
-	c.tokens[installationID] = cachedToken{token: tok.Token, exp: tok.ExpiresAt}
+	if err == nil {
+		c.tokens[installationID] = cachedToken{token: tok.Token, exp: tok.ExpiresAt}
+	}
+	delete(c.tokenInflight, installationID)
+	close(call.done)
 	c.mu.Unlock()
-	return tok.Token, nil
+	return call.token, call.err
 }
 
 // dropToken 清掉缓存的 installation token（例如 token 已被吊销）。

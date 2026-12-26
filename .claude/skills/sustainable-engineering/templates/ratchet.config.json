@@ -1,5 +1,5 @@
 {
-  "//": "Rules for scripts/governance/ratchet-baseline.mjs. Delete the example rules your stack does not use. Rules match one line at a time unless \"multiline\": true. A rule that scans zero files is an error (exit 2); the cross-language examples carry \"allowEmpty\": true, so remove it from every rule that covers your main source tree. mustMatch and mustNotMatch are self-tests checked on every run. Adopt a rule with --init (first baseline) or --init-rule <id> (rule added later); afterwards new findings fail and the baseline only shrinks via --prune. Never delete a recorded rule: mark it { \"id\": ..., \"retired\": \"<reason>\" }. For linter output (ruff, eslint, clippy, golangci-lint), declare { \"id\": ..., \"external\": true } and pass --findings <json>.",
+  "//": "Rules for scripts/governance/ratchet-baseline.mjs. Delete the example rules your stack does not use. Rules match one line at a time unless \"multiline\": true (set \"fingerprint\": \"match\" to survive surrounding edits). A rule that scans zero files is an error (exit 2); the cross-language examples carry \"allowEmpty\": true, so remove it from every rule that covers your main source tree. mustMatch and mustNotMatch are self-tests checked on every run. Adopt a rule with --init (first baseline) or --init-rule <id> (rule added later); afterwards new findings fail and the baseline only shrinks via --prune. Never delete a recorded rule: mark it { \"id\": ..., \"retired\": \"<reason>\" }. For linter output (ruff, eslint, clippy, golangci-lint), declare { \"id\": ..., \"external\": true, \"sourceRule\": \"<linter-id>\" } and pass --findings <json> or --sarif <file>.",
   "baseline": "scripts/governance/ratchet.baseline.json",
   "exclude": ["vendor/**", "third_party/**", "**/node_modules/**", "**/*.min.js", "**/*.generated.*"],
   "rules": [
@@ -68,10 +68,10 @@
         " * @ts-ignore"
       ],
       "mustNotMatch": [
-        "// @ts-expect-error: V8 bug in Node 18",
+        "// @ts-expect-error: V8 bug in Node 24",
         "// @ts-expect-error -- upstream type omits signal option",
-        "/* @ts-expect-error: V8 bug in Node 18 */",
-        "/** @ts-expect-error: V8 bug in Node 18 */",
+        "/* @ts-expect-error: V8 bug in Node 24 */",
+        "/** @ts-expect-error: V8 bug in Node 24 */",
         "const tag = '@ts-ignore'",
         "const url = 'https://example.test/@ts-ignore'"
       ],

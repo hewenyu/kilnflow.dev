@@ -105,14 +105,18 @@ func (c *Collector) sweepBlobs(ctx context.Context, cutoff time.Time, res *Resul
 		return err
 	}
 	after := ""
+	var errs []error
 	for {
 		rows, err := c.db.Query(ctx, `SELECT digest FROM blobs WHERE last_ref_at < $1 AND digest > $2 ORDER BY digest LIMIT $3`, cutoff, after, blobBatch)
 		if err != nil {
-			return err
+			return errors.Join(append(errs, err)...)
 		}
 		batch, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil || len(batch) == 0 {
-			return err
+			if err != nil {
+				errs = append(errs, err)
+			}
+			return errors.Join(errs...)
 		}
 		after = batch[len(batch)-1]
 		for _, d := range batch {
@@ -120,7 +124,13 @@ func (c *Collector) sweepBlobs(ctx context.Context, cutoff time.Time, res *Resul
 				continue
 			}
 			if err := c.deleteBlob(ctx, d, cutoff, res); err != nil {
-				return fmt.Errorf("删除 %s：%w", d, err)
+				if c.log != nil {
+					c.log.Warn("删除产物对象失败，继续清理其余对象", "digest", d, "err", err)
+				}
+				errs = append(errs, fmt.Errorf("删除 %s：%w", d, err))
+				if len(errs) >= maxRunErrors {
+					return errors.Join(errs...)
+				}
 			}
 		}
 	}

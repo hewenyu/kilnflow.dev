@@ -16,45 +16,46 @@ Make technical communication immediately understandable to humans while keeping 
 
 Classify the request **before** reading diffs or touching files:
 
-1. **Reply-only explanation, briefing, or pasted-text rewrite** (caller asks for a plain-language explanation, status/decision summary, or pasted-text polish without asking to edit files): **stay strictly read-only**. Load [plain-and-idiomatic.md](references/plain-and-idiomatic.md), reply directly, run no `git diff` or Pass 1 audit, touch no files, and claim no unrun checks.
-2. **Named document edit** (caller names specific Markdown/doc files): edit **only** those files using Pass 2 and [plain-and-idiomatic.md](references/plain-and-idiomatic.md), following root/ancestor `AGENTS.md` and `docs/AGENTS.md`, then run configured link and budget checks. Never create extra files without permission.
-3. **Code or PR cleanup** (caller asks to clean a branch, diff, or source files before review): inspect named files or `git merge-base <base> HEAD` through the working tree, read root/ancestor `AGENTS.md`, run Pass 1 and Pass 2 in scope, and never delete intentional runtime safety checks.
+1. **Reply-only explanation, briefing, or pasted-text rewrite:** stay strictly read-only. Load [plain-and-idiomatic.md](references/plain-and-idiomatic.md), reply directly, run no diff/audit, edit no files, and claim no unrun checks. When executing tools, confirm cleanliness with `verify-diff-hygiene.mjs --snapshot` / `--verify-clean` in a temp path outside `--root`.
+2. **Named document edit:** edit **only** those files using Pass 2 and [plain-and-idiomatic.md](references/plain-and-idiomatic.md), honoring ancestor `AGENTS.md`, then run link/budget checks.
+3. **Code or PR cleanup:** inspect named files or `merge-base <base> HEAD` through the working tree, read ancestor `AGENTS.md`, run Pass 1 and Pass 2 in scope, and preserve intentional safety checks.
 
-## Pass 1: code comment hygiene and four-way routing
+## Pass 1: mechanical pre-scan and four-way comment routing
 
-Compilers and tests check code; nothing checks comments, so stale comments mislead future sessions. On non-trivial code diffs, audit comments with fresh eyes (spawn a read-only subagent when available; see [comment-hygiene.md](references/comment-hygiene.md)) and route every unjustified comment four ways:
+Run [`scripts/verify-diff-hygiene.mjs`](scripts/verify-diff-hygiene.mjs) first instead of hunting suppressions by prompt:
 
-1. **Explains confusing own code** (narration, workaround sermons, commented-out code) → **Reshape the code** (rename symbols, extract a helper, narrow types, delete dead branches) so it explains itself, then delete the comment. Never dump line-by-line code narration into `docs/`.
-2. **States an operational warning** (`// IMPORTANT: do not remove`, `// call init() first`) → trace callers and history first. Encode the invariant at the cheapest reliable level in scope — **type system → state/constructor shape → real-entry test → lint or ratchet** — then delete the comment. If encoding exceeds scope, report the unenforced constraint.
-3. **Describes a module or public behavior contract** (CLI flags, wire formats, config semantics, error guarantees) → **Consolidate into the owning `docs/` file** (or module `README.md`).
-4. **Records historical why or rejected options** → **Relocate to `.agents/notes/`** when the repository uses decision notes.
+```sh
+node scripts/verify-diff-hygiene.mjs --base <base> --json   # or --files <path>...
+```
 
-### What survives in code (strict allowlist)
+- **Blocking (exit `1`):** `@ts-ignore`, unexplained suppressions (`@ts-expect-error`, `eslint-disable`, `# type: ignore`, `# noqa`, `//nolint`, `#[allow]`), section banners, and unlinked task markers. Fix root types/bugs or reshape code; never silence them.
+- **Advisory triage (`triage[]`):** operational warnings and commented-out code. Pass `--strict-warnings` to gate CI.
 
-Keep a comment only when proven true on a live path today:
+For remaining suspicious comments on non-trivial diffs, run a fresh read-only review ([comment-hygiene.md](references/comment-hygiene.md)) and route four ways:
 
-- Legal or license headers.
-- Non-obvious external vendor, OS, hardware, or protocol quirks you cannot change (cite the issue, spec, or repro).
-- Formatter directives, or lint/type suppressions on faulty/style-only rules — **never** suppressions hiding real type, safety, or error bugs (`@ts-ignore`, `eslint-disable`, `# noqa`, `#[allow]` on correctness rules are `MUST KILL` refactor targets).
-- Concise docstrings on exported public SDK/library signatures where docstrings are the contract surface.
-- A one-line link to an issue, RFC, postmortem, or decision note for a constraint code cannot express.
+1. **Confusing own code** → reshape names, helpers, or types and delete the comment.
+2. **Operational warning** → encode as type, runtime invariant, real-entry test, or ratchet, then delete the comment.
+3. **Module/public contract** → consolidate into owning `docs/` or module `README.md`.
+4. **Historical rationale / rejected options** → relocate to `.agents/notes/` when used.
+
+**Allowlist (keep only when proven live):** license headers, non-obvious external quirks (with link/repro), formatter or explained style-only directives, public SDK signature docstrings, and one-line issue/RFC/postmortem/note links.
 
 ## Pass 2: prose unslop, plain briefings, and idiomatic localization
 
-Apply [prose-unslop.md](references/prose-unslop.md) for technical prose and [plain-and-idiomatic.md](references/plain-and-idiomatic.md) for human briefings or non-English localization:
+Apply [prose-unslop.md](references/prose-unslop.md) and [plain-and-idiomatic.md](references/plain-and-idiomatic.md):
 
-- **Lead with plain cause-and-effect** for human readers (what changed, who is affected under what condition, what decision or next step follows), pairing verifiable `file:line` and command evidence underneath when needed.
-- **Use idiomatic domain phrasing over dictionary calques** (`fixture` → test sample/setup, not `"夹具"` in software; keep exact code symbols like `pytest.fixture` literal), and cut AI buzzwords, empty metaphors, throat-clearing, and emphasis inflation.
-- Keep **one Diátaxis mode per document** (Reference, How-to, Explanation, or Tutorial); split and link mixed documents when scope allows, or propose the split in your handoff.
+- **Lead with plain cause-and-effect** (what changed, who is affected, next step) before `file:line` and command output.
+- **Use idiomatic domain terms over dictionary calques** (software `fixture` → test data/setup, not `"夹具"`; keep symbols like `pytest.fixture` literal). Cut AI filler and vague metaphors.
+- Keep **one Diátaxis mode per document** (Reference, How-to, Explanation, or Tutorial).
 
 ## Verify and report
 
-For file edits, re-run affected tests, typechecks, linters, link checks, and doc budgets. Report only commands actually run, listing comments deleted, symbols reshaped, contracts/notes relocated, constraints encoded (or open), and suppressions removed.
+Re-run affected tests, typechecks, linters, link/budget checks, and `verify-diff-hygiene.mjs`. Report only commands actually run plus comments deleted, symbols reshaped, contracts/notes relocated, constraints encoded (or open), and suppressions removed.
 
 ## References
 
 | Load | When |
 |---|---|
-| [plain-and-idiomatic.md](references/plain-and-idiomatic.md) | Explaining changes or decisions in plain human words, or writing/editing Chinese and localized technical text without machine-translation calques |
-| [comment-hygiene.md](references/comment-hygiene.md) | Auditing code comments, suppressions, warning comments, or spawning a fresh comment-hunter pass |
-| [prose-unslop.md](references/prose-unslop.md) | Cutting AI tells, applying Diátaxis modes, and tightening technical prose or PR descriptions |
+| [plain-and-idiomatic.md](references/plain-and-idiomatic.md) | Plain human briefings or anti-calque localized technical prose |
+| [comment-hygiene.md](references/comment-hygiene.md) | Triage workflows, constraint encoding, or fresh comment-audit passes |
+| [prose-unslop.md](references/prose-unslop.md) | Cutting AI tells, Diátaxis modes, and tightening PR/doc prose |

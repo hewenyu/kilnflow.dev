@@ -11,8 +11,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-// ---------- 发布容器镜像（用 internal/oci/ocitest 的内存 registry） ----------
-
 const (
 	registryUser  = "kiln-bot"
 	registryToken = "dckr_pat_s3cr3t-token-value"

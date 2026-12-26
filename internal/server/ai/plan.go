@@ -238,6 +238,12 @@ func (s *Service) tryCarryOverTx(
 	if err := s.supersedeGroupTx(ctx, tx, ev.Repo.ID, groupKey, 0, "已被新的提交取代"); err != nil {
 		return nil, err
 	}
+	reviewState := ReviewPending
+	reviewURL := ""
+	if prev.ReviewState == ReviewPublished && prev.ReviewURL != "" {
+		reviewState = ReviewPublished
+		reviewURL = prev.ReviewURL
+	}
 	created, err := scanRun(tx.QueryRow(ctx, `INSERT INTO ai_review_runs (
 		repo_id, repo_name, provider, model, trigger_source, sender,
 		pr_number, head_ref, head_sha, base_ref, base_sha, dedupe_key, group_key,
@@ -252,15 +258,15 @@ func (s *Service) tryCarryOverTx(
 		$14,$15,0,$16,
 		$17,$18,$19,
 		$20,$21,$22,$23,
-		'succeeded','沿用合并队列更新分支前的 AI 审计结果',$24,$25,$26,$27,'published',
-		$28,$28
+		'succeeded','沿用合并队列更新分支前的 AI 审计结果',$24,$25,$26,$27,$28,
+		$29,$29
 	) RETURNING `+runSelectCols,
 		ev.Repo.ID, ev.Repo.FullName(), headCfg.Review.Provider, headCfg.Review.Model, ev.Source, ev.Sender,
 		ev.PRNumber, ev.HeadRef, ev.HeadSHA, ev.BaseRef, ev.BaseSHA, dedupeKey, groupKey,
 		headCfg.Review.Trigger.Mode, headCfg.Review.Trigger.FastChecks, headCfg.Review.Concurrency(),
 		headCfg.Review.BindTimeout(), headCfg.Review.Timeout()*60, headCfg.Review.Retries(),
 		ev.BaseSHA, rulesDigest, instructions, allowedRepos,
-		prev.Verdict, nullableJSON(prev.ReportJSON), prev.SummaryMarkdown, prev.ReviewURL,
+		prev.Verdict, nullableJSON(prev.ReportJSON), prev.SummaryMarkdown, reviewURL, reviewState,
 		now,
 	))
 	if err != nil {

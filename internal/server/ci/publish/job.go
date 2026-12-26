@@ -70,7 +70,6 @@ func (w *Worker) publishJob(ctx context.Context, j *cistore.Job, plog *publishLo
 		return err
 	}
 
-	// ---------- 阶段 0：准备 ----------
 	w.releaseStage(ctx, j.ID, stagePrepare, map[string]any{})
 	work := filepath.Join(w.cfg.WorkDir, itoa(j.ID))
 	if err := os.RemoveAll(work); err != nil {
@@ -105,7 +104,6 @@ func (w *Worker) publishJob(ctx context.Context, j *cistore.Job, plog *publishLo
 	}
 	m := &manifest{tag: pj.tag, commit: pj.run.SHA, runID: pj.run.ID, assets: assets}
 
-	// ---------- 阶段 A：暂存 ----------
 	w.releaseStage(ctx, j.ID, stageStaging, map[string]any{})
 	if !commitStarted {
 		if err := w.checkTag(ctx, pj); err != nil {
@@ -135,7 +133,6 @@ func (w *Worker) publishJob(ctx context.Context, j *cistore.Job, plog *publishLo
 		w.setTarget(ctx, j.ID, t.seq(), targetStaged, nil)
 	}
 
-	// ---------- 阶段 B：提交 ----------
 	// 单事务原子屏障：尚未进入阶段 B 且已请求取消时在这里中止；进入之后不再响应取消（PLAN #13.4）。
 	if err := w.enterCommitStage(ctx, j.ID); err != nil {
 		return err

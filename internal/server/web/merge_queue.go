@@ -48,17 +48,20 @@ type mergeQueueEntry struct {
 	// StatusTone 是状态的语义级别（toneBad：失败；toneWarn：需要人确认；其余为空）：页面按它决定样式，不看译文。
 	StatusTone string
 	// Removal 是自动出队的类别（mergequeue.RemovalConflictDev、RemovalConflictAuthor；其他为空）。
-	Removal    string
-	MergeSHA   string
-	EnqueuedAt time.Time
-	FinishedAt *time.Time
+	Removal      string
+	MergeSHA     string
+	IssuesFailed bool
+	EnqueuedAt   time.Time
+	FinishedAt   *time.Time
 }
 
 func newMergeQueueEntry(e *mergequeue.Entry) mergeQueueEntry {
 	return mergeQueueEntry{
 		PR: e.PR, State: e.State, HeadSHA: e.HeadSHA, BaseRef: e.BaseRef, EnqueuedBy: e.EnqueuedBy,
 		Status: mqNoteText(e.StatusNote, e.Status), Reason: mqNoteText(e.ReasonNote, e.Reason), StatusTone: mqStatusTone(e),
-		Removal: e.Removal, MergeSHA: e.MergeSHA, EnqueuedAt: e.EnqueuedAt, FinishedAt: e.FinishedAt,
+		Removal: e.Removal, MergeSHA: e.MergeSHA,
+		IssuesFailed: e.State == mergequeue.StateMerged && (e.IssuesState == "failed" || len(e.StatusNote.Params.Unknown) > 0),
+		EnqueuedAt:   e.EnqueuedAt, FinishedAt: e.FinishedAt,
 	}
 }
 
@@ -253,6 +256,25 @@ func (d *Dashboard) postMergeQueueRemove(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	d.flashMsg(w, r, back, message(msgMQRemoveRequested, strArg(argRepo, repo), intArg(argPR, int64(pr)), strArg(argLabel, mergequeue.Label)))
+}
+
+func (d *Dashboard) postMergeQueueIssuesResolve(w http.ResponseWriter, r *http.Request, se *session) {
+	repo, pr, problem := mergeQueueForm(r, mergeQueueRemoveOp)
+	back := mergeQueueURL(repo)
+	if !problem.IsZero() {
+		d.flashMsg(w, r, back, problem)
+		return
+	}
+	dismiss := r.PostFormValue("action") == "dismiss"
+	if err := d.admin.ResolveMergeQueueIssues(r.Context(), repo, pr, dismiss, se.Login); err != nil {
+		d.flashMsg(w, r, back, d.failureFlash(r, err, msgMQIssuesFailed, msgMQIssuesFailedRef, strArg(argRepo, repo), intArg(argPR, int64(pr))))
+		return
+	}
+	if dismiss {
+		d.flashMsg(w, r, back, message(msgMQIssuesDismissed, strArg(argRepo, repo), intArg(argPR, int64(pr))))
+		return
+	}
+	d.flashMsg(w, r, back, message(msgMQIssuesRetried, strArg(argRepo, repo), intArg(argPR, int64(pr))))
 }
 
 // postAutoTagRetry 重新处理失败或跳过的自动打 tag 记录（从头计算版本号，已经建好的 tag 会被认出来），回到这个仓库的合并队列页。

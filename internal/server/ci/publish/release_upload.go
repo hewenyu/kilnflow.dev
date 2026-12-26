@@ -102,7 +102,7 @@ func (u *uploadTarget) commit(ctx context.Context, m *manifest) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	latest, err := choice(u.t.Latest, func() (bool, error) { return u.w.uploadLatest(ctx, u.t.URL, m.tag, pre) })
+	latest, err := choice(u.t.Latest, func() (bool, error) { return u.w.uploadLatest(ctx, u.pj.src.ID, u.t.URL, m.tag, pre) })
 	if err != nil {
 		return nil, err
 	}
@@ -153,13 +153,13 @@ func autoPrerelease(tag string) bool {
 
 // uploadLatest 是 latest: auto 的规则（与 GitHub Release 相同）：本版本是正式版本（semver 且没有预发布段），
 // 并且不低于 Kiln 向同一个上传地址发布过的所有正式版本。
-func (w *Worker) uploadLatest(ctx context.Context, url, tag string, prerelease bool) (bool, error) {
+func (w *Worker) uploadLatest(ctx context.Context, sourceRepoID int64, url, tag string, prerelease bool) (bool, error) {
 	v, ok, rel := semver.IsRelease(tag)
 	if !ok || !rel || prerelease {
 		return false, nil
 	}
 	rows, err := w.db.Query(ctx, `SELECT r.tag FROM release_targets t JOIN releases r ON r.job_id = t.job_id
-		WHERE t.kind = $1 AND t.target = $2 AND t.state = 'committed'`, kindUpload, url)
+		WHERE t.kind = $1 AND t.target = $2 AND r.source_repo_id = $3 AND t.state = 'committed'`, kindUpload, url, sourceRepoID)
 	if err != nil {
 		return false, err
 	}

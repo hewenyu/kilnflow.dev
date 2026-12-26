@@ -320,8 +320,6 @@ func wantCode(t *testing.T, what string, err error, code connect.Code) {
 	}
 }
 
-// ---- 测试数据：run、job、attempt、Runner、outbox ----
-
 // runOpts 是 addRun 的选项。
 type runOpts struct {
 	repoID   int64
@@ -456,8 +454,6 @@ func (e *testEnv) failOn(table, op, when string) {
 	e.exec(`CREATE FUNCTION kiln_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'kiln_test_fail'; END $$`)
 	e.exec(`CREATE TRIGGER kiln_test_fail BEFORE ` + op + ` ON ` + table + ` FOR EACH ROW WHEN (` + when + `) EXECUTE FUNCTION kiln_test_fail()`)
 }
-
-// ---- admin.go ----
 
 func TestService_SyncInstallations(t *testing.T) {
 	t.Parallel()

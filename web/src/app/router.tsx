@@ -82,6 +82,7 @@ export function RouterProvider({ initial, children }: { initial: Envelope | null
   const [loading, setLoading] = useState(false)
   const [expired, setExpired] = useState(false)
   const inflight = useRef<AbortController | null>(null)
+  const refreshCtl = useRef<AbortController | null>(null)
   const seq = useRef(0)
   // 每次发起跳转或表单提交加 1：响应到达时已经有更新的操作，就不再改动界面。
   // 只是不再显示旧操作的结果，服务端照常处理了那次提交
@@ -91,6 +92,13 @@ export function RouterProvider({ initial, children }: { initial: Envelope | null
   const viewRef = useRef(view)
   // 跳转后要滚动到的位置：地址中的 #hash（空串表示页面顶部）；null 表示不滚动（定时刷新、表单校验失败、前进后退）
   const pendingScroll = useRef<string | null>(null)
+  useEffect(
+    () => () => {
+      inflight.current?.abort()
+      refreshCtl.current?.abort()
+    },
+    [],
+  )
   useLayoutEffect(() => {
     viewRef.current = view
     // 新页面渲染完成后才能找到 #hash 指向的元素
@@ -121,6 +129,7 @@ export function RouterProvider({ initial, children }: { initial: Envelope | null
 
   const load = useCallback(
     async (start: string, push: boolean | null): Promise<void> => {
+      refreshCtl.current?.abort()
       const mine = ++gen.current
       const stale = () => gen.current !== mine
       let to = start
@@ -182,6 +191,7 @@ export function RouterProvider({ initial, children }: { initial: Envelope | null
 
   const submit = useCallback(
     async ({ action, body }: { action: string; body: URLSearchParams }) => {
+      refreshCtl.current?.abort()
       const csrf = viewRef.current?.env.CSRF ?? ''
       if (csrf && !body.has('csrf')) body.set('csrf', csrf)
       const u = inApp(action)
@@ -233,13 +243,18 @@ export function RouterProvider({ initial, children }: { initial: Envelope | null
     const cur = viewRef.current
     const busy = () => inflight.current !== null || submitting.current === gen.current
     if (!cur || busy()) return true
+    refreshCtl.current?.abort()
+    const ctl = new AbortController()
+    refreshCtl.current = ctl
     const operation = gen.current
     const mine = ++refreshGen.current
     let r: Fetched
     try {
-      r = await fetchPage({ url: cur.url })
+      r = await fetchPage({ url: cur.url, signal: ctl.signal })
     } catch {
-      return false
+      return ctl.signal.aborted
+    } finally {
+      if (refreshCtl.current === ctl) refreshCtl.current = null
     }
     const now = viewRef.current
     // 提交、跳转（包括失败的操作）或更新的刷新都使当前响应失效。

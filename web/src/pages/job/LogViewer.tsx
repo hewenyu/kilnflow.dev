@@ -185,6 +185,9 @@ export function LogViewer({ base, attempt: initialAttempt, explicit, attemptKey,
       jobState() {
         void refreshRef.current()
       },
+      truncated() {
+        setTruncated(true)
+      },
       caughtUp() {
         const saved = readPosition(key)
         if (saved && !saved.follow) {

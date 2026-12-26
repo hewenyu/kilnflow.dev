@@ -113,8 +113,6 @@ func (d *decoder) parseConcurrency(v *yaml.Node) *Concurrency {
 	return c
 }
 
-// ---------- on ----------
-
 var supportedPRTypes = map[string]bool{"opened": true, "synchronize": true, "reopened": true, "ready_for_review": true}
 
 // parseOn 解析 on：可以是单个事件名、事件名列表，或事件名到配置的映射。
@@ -249,8 +247,6 @@ func (d *decoder) parseSchedule(body *yaml.Node) []string {
 	})
 	return slices.Concat(crons...)
 }
-
-// ---------- jobs ----------
 
 func (d *decoder) parseJobs(v *yaml.Node, wf *Workflow) {
 	v = resolve(v)

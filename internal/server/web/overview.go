@@ -62,9 +62,10 @@ type overviewPage struct {
 	// MoreRunners 是没有列出的 Runner 数。
 	MoreRunners int
 	// Setup 是还没完成的初始设置（只给管理员看，全部完成后为空）；SetupDone 是已完成的项数。
-	Setup     []setupItem
-	SetupDone int
-	MineURL   string
+	Setup      []setupItem
+	SetupDone  int
+	OutboxDead int
+	MineURL    string
 }
 
 func (d *Dashboard) pageOverview(w http.ResponseWriter, r *http.Request, se *session) {
@@ -162,6 +163,10 @@ func (d *Dashboard) pageOverview(w http.ResponseWriter, r *http.Request, se *ses
 	}
 	if se.Admin() {
 		if err := d.overviewSetup(ctx, p); err != nil {
+			d.serverError(w, r, err)
+			return
+		}
+		if err := d.db.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE state='dead'`).Scan(&p.OutboxDead); err != nil {
 			d.serverError(w, r, err)
 			return
 		}

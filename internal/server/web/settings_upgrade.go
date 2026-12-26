@@ -27,7 +27,7 @@ type runnerUpgradePage struct {
 	settingsBase
 	// Registry 是设置的 registry（空表示官方 registry），DefaultRegistry 是官方 registry 的地址。
 	Registry, DefaultRegistry string
-	// Runners 是没有吊销的 Runner（CI Runner 在前，AI 执行节点在后；版本、最新版本和升级请求）。
+	// Runners 是没有吊销的 CI Runner（版本、最新版本和升级请求）。
 	Runners []*runnerView
 	// Form 是 registry 表单的值和错误。
 	Form *formState
@@ -53,7 +53,7 @@ func (d *Dashboard) loadRunnerUpgrade(ctx context.Context, f *formState) (*runne
 			p.Runners = append(p.Runners, v)
 		}
 	}
-	// AI 执行节点不在这里：它们没有按台升级（连接器用 npm 升级，PLAN #33.3）
+
 	return p, nil
 }
 

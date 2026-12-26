@@ -69,11 +69,12 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     let delay = interval
     let timer = 0
     let stopped = false
+    const isHidden = () => document.hidden
     // 正在刷新：期间回到页面不再另起一次，免得同时有两条定时链（刷新频率翻倍，旧的计时器也清不掉）
     let running = false
     const tick = async () => {
-      if (running) return
-      if (document.hidden || locks.current > 0 || busyNow()) {
+      if (running || isHidden()) return
+      if (locks.current > 0 || busyNow()) {
         schedule(interval)
         return
       }
@@ -81,17 +82,21 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       const ok = await refresh().finally(() => {
         running = false
       })
-      if (stopped) return
+      if (stopped || isHidden()) return
       delay = ok ? interval : Math.min(delay * 2, maxInterval)
       schedule(delay)
     }
     const schedule = (ms: number) => {
       window.clearTimeout(timer)
+      if (isHidden()) return
       timer = window.setTimeout(() => void tick(), ms)
     }
-    // 回到页面时立即刷新一次
     const onVisible = () => {
-      if (document.hidden || running) return
+      if (isHidden()) {
+        window.clearTimeout(timer)
+        return
+      }
+      if (running) return
       window.clearTimeout(timer)
       void tick()
     }

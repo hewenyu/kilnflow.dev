@@ -360,6 +360,6 @@ func (s *Service) purgeRunnerCache(ctx context.Context, req *apiv1.PurgeRunnerCa
 	if err != nil {
 		return nil, nil, err
 	}
-	s.hub.All() // 唤醒正在长轮询的 Runner，让它尽快收到请求
+	s.kickAll()
 	return resp, notes, nil
 }

@@ -71,10 +71,12 @@ func renderReviewBody(run *Run, rep *aireport.Report) (string, []inlineComment) 
 		}
 		b.WriteByte('\n')
 	}
+	marker := ""
 	if run != nil && run.ID > 0 {
-		fmt.Fprintf(&b, "\n%s\n", reviewMarker(run.ID))
+		marker = "\n\n" + reviewMarker(run.ID) + "\n"
 	}
-	return shorten.Text(b.String(), maxReviewBodyBytes), comments
+	limit := max(0, maxReviewBodyBytes-len(marker)-len(shorten.Ellipsis))
+	return shorten.Text(b.String(), limit) + marker, comments
 }
 
 func reviewMarker(runID int64) string {

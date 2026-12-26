@@ -7,6 +7,7 @@ import { Msg, Trans, useT } from '../i18n/locale'
 import type { MsgKey, Params } from '../i18n/messages'
 import { useLive } from '../app/live'
 import { Box, BoxHeader } from '../components/Box'
+import { Callout } from '../components/Callout'
 import { EmptyState } from '../components/EmptyState'
 import { PageHeader } from '../components/PageHeader'
 import { RunRow } from '../components/RunRow'
@@ -56,6 +57,7 @@ const schema = z.object({
   /** 还没完成的初始设置（只给管理员看，全部完成后为空）。 */
   Setup: list(setupSchema),
   SetupDone: z.number(),
+  OutboxDead: z.number().optional().default(0),
   MineURL: z.string(),
 })
 type Data = z.infer<typeof schema>
@@ -305,6 +307,20 @@ function Overview({ data, env }: PageProps<Data>) {
           </>
         }
       />
+
+      {admin && data.OutboxDead > 0 && (
+        <Callout
+          tone="critical"
+          title={t('overview.outboxDeadTitle', { count: data.OutboxDead })}
+          action={
+            <LinkButton size="small" href="/settings/ops">
+              {t('overview.outboxDeadAction')}
+            </LinkButton>
+          }
+        >
+          {t('overview.outboxDeadText')}
+        </Callout>
+      )}
 
       {data.Setup.length > 0 && <Setup items={data.Setup} done={data.SetupDone} />}
 

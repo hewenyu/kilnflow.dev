@@ -4,8 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -209,5 +213,85 @@ func TestRateLimitResetCapped(t *testing.T) {
 	}
 	if want := now.Add(time.Duration(maxRetryAfterSeconds) * time.Second); !until.Equal(want) {
 		t.Errorf("until = %v，期望 %v", until, want)
+	}
+}
+
+func TestInstallationTokenSingleflight(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens" {
+			if calls.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			writeTestJSON(w, http.StatusCreated, map[string]any{
+				"token":      "tok-shared",
+				"expires_at": time.Now().Add(time.Hour),
+			})
+			return
+		}
+		writeTestJSON(w, http.StatusNotFound, map[string]any{"message": "not found"})
+	}))
+	defer srv.Close()
+
+	c := &Client{AppID: 42, Key: testKey(), APIURL: srv.URL, UploadURL: srv.URL}
+	const workers = 5
+	results := make([]string, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	go func() {
+		defer wg.Done()
+		results[0], errs[0] = c.installationToken(t.Context(), 7)
+	}()
+	<-entered
+	for i := 1; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = c.installationToken(t.Context(), 7)
+		}(i)
+	}
+	time.Sleep(25 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	for i := range workers {
+		if errs[i] != nil || results[i] != "tok-shared" {
+			t.Fatalf("worker %d: tok=%q err=%v", i, results[i], errs[i])
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("并发签发请求数 = %d，预期 1", got)
+	}
+}
+
+func TestFindCheckRunPagination(t *testing.T) {
+	t.Parallel()
+	f, c, _ := newFakeAPI(t)
+	page1 := make([]any, perPage)
+	for i := range page1 {
+		page1[i] = map[string]any{"id": i + 1, "name": "ci", "external_id": fmt.Sprintf("other-%d", i)}
+	}
+	f.handle("GET /repos/o/r/commits/abc/check-runs", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("page") {
+		case "1":
+			writeTestJSON(w, http.StatusOK, map[string]any{"total_count": perPage + 1, "check_runs": page1})
+		case "2":
+			writeTestJSON(w, http.StatusOK, map[string]any{"total_count": perPage + 1, "check_runs": []any{
+				map[string]any{"id": 999, "name": "ci", "external_id": "target-ext", "status": "completed"},
+			}})
+		default:
+			writeTestJSON(w, http.StatusOK, map[string]any{"total_count": perPage + 1, "check_runs": []any{}})
+		}
+	})
+	cr, err := c.Inst(1).FindCheckRun(t.Context(), "o/r", "abc", "ci", "target-ext", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cr == nil || cr.ID != 999 {
+		t.Fatalf("预期找到第 2 页的 CheckRun(999)，实际: %+v", cr)
 	}
 }

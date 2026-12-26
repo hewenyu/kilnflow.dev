@@ -29,18 +29,19 @@ A new rule with 300 existing violations cannot wait for every fix. The ratchet r
 - **Cleanup stop-loss.** Fix active failures, add real-entry regression tests, and freeze the class. Once active harm is contained and new debt is blocked, return to product work and pay down legacy entries opportunistically when touching a file; never stall product delivery to chase a zero baseline. A flat baseline still blocks new debt; retire a rule only when its invariant is obsolete.
 
 ```sh
-node scripts/governance/ratchet-baseline.mjs --init                    # once, when adopting
-node scripts/governance/ratchet-baseline.mjs --base origin/main        # every CI run and pre-push
-node scripts/governance/ratchet-baseline.mjs --prune --base origin/main  # when fixing or moving legacy findings
-node scripts/governance/ratchet-baseline.mjs --list                    # remaining debt and scanned-file counts
+node scripts/governance/ratchet-baseline.mjs --init                                     # once, when adopting
+node scripts/governance/ratchet-baseline.mjs --base origin/main                         # every CI run and pre-push
+node scripts/governance/ratchet-baseline.mjs --prune --base origin/main --carry-existing # move into new or modified files
+node scripts/governance/ratchet-baseline.mjs --sarif eslint.sarif --base origin/main    # native SARIF v2.1.0 input
+node scripts/governance/sync-governance.mjs --check                                     # detect vendored script drift
 ```
 
-Scanners behind the same contract: `"multiline": true` (whole-file match for multi-line blocks), `mustMatch`/`mustNotMatch` self-tests (exit 2 if a regex stops matching), and `--findings <json>` for `"external": true` parser-based linter rules (prefer over regex when a linter already owns the rule). Per-line regex is the default and also matches inside strings/comments.
+Scanners behind one contract: `"multiline": true`, `"fingerprint": "match"` (survives surrounding line edits/refactors), `mustMatch`/`mustNotMatch` self-tests, `--findings <json>`, and native `--sarif <file>` mapped by `"sourceRule"` for `"external": true` rules (prefer parser-based linters over regex). `--allow-loosening` lets reviewed `governance-override` PRs report policy loosening without waiving new findings or stale entries.
 
 ## Gates that matter by year two
 
-- **Dependency direction.** Enforce module boundaries with dependency-cruiser or eslint-plugin-boundaries (TypeScript), import-linter (Python), Go `internal/` packages, or Rust crate visibility, each proven with one forbidden import.
-- **Split hot baselines.** With many parallel branches, keep one ratchet config and baseline per package (`--config`) so unrelated changes do not conflict on one file.
+- **Dependency direction.** Enforce module boundaries with dependency-cruiser or eslint-plugin-boundaries (TypeScript), import-linter (Python), Go `internal/`, or Rust crate visibility, feeding SARIF to the ratchet.
+- **Split hot baselines & sync vendored scripts.** Keep one ratchet config/baseline per package (`--config`), and detect/upgrade copied `scripts/governance/` files via [`sync-governance.mjs`](../scripts/sync-governance.mjs) (`--check` / `--apply`).
 
 ## Generated artifacts: generate plus `--check`
 
@@ -60,22 +61,22 @@ Anything derivable from source or authoritative specs (API tables, config catalo
 | Local, by judgment | The narrowest test that fails on this change's regression | Evidence | Minutes |
 | CI | Every gate, full test matrix, coverage, platforms, build | Exhaustive authority | Whatever it takes |
 
-- **Hooks stay fast.** A slow hook gets bypassed with `--no-verify`. Start from [templates/lefthook.yml](../templates/lefthook.yml).
-- **Focused local evidence.** Select checks from the changed paths (`git diff --name-only <base>...`). Do not run the full suite by reflex.
-- **CI owns exhaustiveness.** [templates/github-actions-governance.yml](../templates/github-actions-governance.yml) wires these scripts with `--base`; add your stack's gates beside them.
+- **Hooks stay fast.** Slow hooks get bypassed with `--no-verify`. Start from [templates/lefthook.yml](../templates/lefthook.yml).
+- **Focused local evidence.** Pick checks from `git diff --name-only <base>...` instead of running the full suite.
+- **CI owns exhaustiveness.** [templates/github-actions-governance.yml](../templates/github-actions-governance.yml) wires these scripts with `--base`.
 
 ## Negative controls: prove the guard fails
 
-A check never seen failing may not check anything: a wrong glob or an always-true assertion looks green. For every new or changed check or test:
+A check never seen failing may check nothing. For every new or changed check or test:
 
-1. Introduce the exact regression it exists to catch.
-2. Run the real runner and watch it fail for the expected reason.
+1. Introduce the regression it targets.
+2. Watch the real runner fail for that reason.
 3. Revert and watch it pass.
 
-Keep a permanent negative-control test where the check is code.
+Keep a permanent negative-control test when the check is code.
 
-- **Fail on an impossible empty scan.** Assert that a gate found files, so a narrowed glob cannot silently pass. Mandatory regex rules and the Markdown link scan exit 2 when they match no files; an empty notes tree and an empty `--findings []` are allowed, so the linter feeding `--findings` owns its own coverage.
-- **Fail loudly on misconfiguration.** A missing config or manifest is exit 2, not a pass.
+- **Fail on empty scans.** Mandatory regex rules and Markdown link scans exit 2 on zero files; empty notes trees and `--findings []` are allowed (the upstream linter owns coverage).
+- **Fail loudly on misconfiguration.** Missing config or manifest exits 2.
 
 ## Provenance
 

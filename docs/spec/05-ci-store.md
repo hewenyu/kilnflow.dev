@@ -32,7 +32,7 @@
 | 类别  | 保留规则 |
 |-----|------|
 | 业务结果（run/job/attempt 状态、发布记录、AI 审计结果与报告、合并队列、自动打 tag、审计日志） | **永久** |
-| Server 过程数据（日志、job 产物、未命中 `action_cache`、已处理 `events`/`outbox`/注册令牌） | **12 小时**（`KILN_RETENTION`，最低 `1h`） |
+| Server 过程数据（日志、job 产物、未命中 `action_cache`、已处理 `events`/已完成 `outbox`/注册令牌；死信 `outbox` 保留至少 7 天） | **12 小时**（`KILN_RETENTION`，最低 `1h`） |
 | Runner 本地过程缓存（`cas/`、`git/`、`toolcache/`、`buildkit/`、失败现场、拉取镜像、runtime 安装残留） | **12 小时**（镜像不论是否在用，拉取满 12h 即删） |
 | Runner 装好的 runtime（`rt/<digest>/`） | **30 天未用**，或超过容量上限（默认 `5Gi`）按最久未用淘汰，排在缓存之后 |
 | 服务自身日志（`kiln-server` / `kiln-runner`） | **7 天**（按天切分） |

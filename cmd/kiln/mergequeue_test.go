@@ -71,6 +71,19 @@ func TestMergeQueueCommands(t *testing.T) {
 	if r := recent("#6"); len(r) < 2 || r[1] != "dev" {
 		t.Errorf("最近结束的 #6 应显示目标分支 dev：%v", r)
 	}
+
+	got = runApp(t, cfg, "", "merge-queue", "resolve-issues", "alice/demo", "7")
+	if got.code != exitOK {
+		t.Fatalf("退出码 = %d，stderr = %q", got.code, got.stderr)
+	}
+	wantRequest(t, f, "ResolveMergeQueueIssues", &apiv1.ResolveMergeQueueIssuesRequest{Repo: "alice/demo", Pr: 7, Action: "retry"})
+
+	cfg2, f2, _ := loggedIn(t)
+	got = runApp(t, cfg2, "", "merge-queue", "resolve-issues", "alice/demo", "7", "--dismiss")
+	if got.code != exitOK {
+		t.Fatalf("退出码 = %d，stderr = %q", got.code, got.stderr)
+	}
+	wantRequest(t, f2, "ResolveMergeQueueIssues", &apiv1.ResolveMergeQueueIssuesRequest{Repo: "alice/demo", Pr: 7, Action: "dismiss"})
 }
 
 func TestMergeQueueUsage(t *testing.T) {
@@ -85,6 +98,8 @@ func TestMergeQueueUsage(t *testing.T) {
 		{"PR 号为 0", []string{"merge-queue", "add", "alice/demo", "0"}},
 		{"add 的 PR 号超出 int32", []string{"merge-queue", "add", "alice/demo", "4294967297"}},
 		{"remove 的 PR 号超出 int32", []string{"merge-queue", "remove", "alice/demo", "2147483648"}},
+		{"resolve-issues 缺少 PR", []string{"merge-queue", "resolve-issues", "alice/demo"}},
+		{"resolve-issues PR 为 0", []string{"merge-queue", "resolve-issues", "alice/demo", "0"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, f, _ := loggedIn(t)
@@ -92,7 +107,7 @@ func TestMergeQueueUsage(t *testing.T) {
 			if got.code != exitUsage || !strings.Contains(got.stderr, "kiln merge-queue") {
 				t.Errorf("退出码 %d，stderr %q，期望用法错误", got.code, got.stderr)
 			}
-			if len(f.requests("AddToMergeQueue"))+len(f.requests("RemoveFromMergeQueue"))+len(f.requests("ListMergeQueue")) != 0 {
+			if len(f.requests("AddToMergeQueue"))+len(f.requests("RemoveFromMergeQueue"))+len(f.requests("ListMergeQueue"))+len(f.requests("ResolveMergeQueueIssues")) != 0 {
 				t.Error("不应发出请求")
 			}
 		})

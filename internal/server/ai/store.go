@@ -11,9 +11,10 @@ import (
 )
 
 type ListFilter struct {
-	RepoID int64
-	State  string
-	Limit  int
+	RepoID   int64
+	State    string
+	BeforeID int64
+	Limit    int
 }
 
 func (s *Service) readRepoFile(ctx context.Context, repo *store.Repo, sha, filePath string) ([]byte, bool, error) {
@@ -74,6 +75,10 @@ func (s *Service) ListRuns(ctx context.Context, f ListFilter) ([]*Run, error) {
 	if f.RepoID > 0 {
 		args = append(args, f.RepoID)
 		clauses = append(clauses, fmt.Sprintf("repo_id=$%d", len(args)))
+	}
+	if f.BeforeID > 0 {
+		args = append(args, f.BeforeID)
+		clauses = append(clauses, fmt.Sprintf("id<$%d", len(args)))
 	}
 	switch f.State {
 	case "", "all":

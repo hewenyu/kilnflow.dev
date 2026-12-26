@@ -69,6 +69,8 @@ func TestParseRejectsInvalid(t *testing.T) {
 		{"绝对说明路径", "version: 2\nreview:\n  instructions: /etc/passwd\n", "必须是仓库相对路径"},
 		{"无效 provider", "version: 2\nreview:\n  provider: 'bad provider!'\n", "review.provider 无效"},
 		{"after_fast_ci 缺 fast_checks", "version: 2\nreview:\n  trigger:\n    mode: after_fast_ci\n", "必须指定 fast_checks"},
+		{"fast_checks 格式无效", "version: 2\nreview:\n  trigger:\n    mode: after_fast_ci\n    fast_checks: [a/b/c]\n", "fast_checks 格式无效"},
+		{"bind_timeout 大于总超时", "version: 2\nreview:\n  timeout_minutes: 1\n  bind_timeout_seconds: 120\n", "不能大于"},
 		{"无效仓库名", "version: 2\nreview:\n  allowed_repositories: [not-a-repo]\n", "allowed_repositories 无效"},
 	}
 	for _, tc := range cases {

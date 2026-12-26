@@ -1,15 +1,17 @@
 import { ShieldCheckIcon } from '@primer/octicons-react'
-import { ActionList, ActionMenu, Label } from '@primer/react'
+import { ActionList, ActionMenu, FormControl, Label, LinkButton, Select, TextInput } from '@primer/react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
 import { useLive } from '../app/live'
-import { Box, BoxRow } from '../components/Box'
+import { Box, BoxHeader, BoxRow } from '../components/Box'
 import { EmptyState } from '../components/EmptyState'
+import { Form, SubmitButton } from '../components/Form'
 import { PageHeader } from '../components/PageHeader'
 import { Ago } from '../components/Time'
 import { useT } from '../i18n/locale'
 import type { MsgKey } from '../i18n/messages'
 import { list } from '../lib/envelope'
+import css from './ai_reviews.module.css'
 
 export const aiReviewViewSchema = z.object({
   ID: z.number(),
@@ -43,6 +45,9 @@ export type AIReviewView = z.infer<typeof aiReviewViewSchema>
 
 const schema = z.object({
   State: z.string(),
+  Repo: z.string().optional().default(''),
+  Repos: list(z.string()).optional().default([]),
+  NextBefore: z.number().optional().default(0),
   Runs: list(aiReviewViewSchema),
 })
 
@@ -100,24 +105,73 @@ export function isOpenAIReview(state: string): boolean {
   return state === 'debouncing' || state === 'waiting_ci' || state === 'ready' || state === 'running'
 }
 
-function AIReviews({ data }: PageProps<Data>) {
+function listURL(state: string, repo: string, before?: number): string {
+  const q = new URLSearchParams()
+  if (state && state !== 'all') q.set('state', state)
+  if (repo) q.set('repo', repo)
+  if (before && before > 0) q.set('before', String(before))
+  const s = q.toString()
+  return s ? `/ai/reviews?${s}` : '/ai/reviews'
+}
+
+function AIReviews({ data, env }: PageProps<Data>) {
   const t = useT()
+  const admin = env.Session?.Admin === true
   useLive(data.Runs.some((r) => isOpenAIReview(r.State)))
   return (
     <>
       <PageHeader title={t('nav.aiReviews')} description={t('aiReviews.description')} />
-      <div style={{ marginBottom: 12 }}>
+      {admin && data.Repos.length > 0 && (
+        <Box className={css.triggerBox}>
+          <BoxHeader title={t('aiReviews.triggerTitle')} />
+          <BoxRow>
+            <Form action="/ai/reviews/trigger" className={css.triggerForm} aria-label={t('aiReviews.triggerTitle')}>
+              <FormControl required>
+                <FormControl.Label>{t('aiReviews.repo')}</FormControl.Label>
+                <Select name="repo" defaultValue={data.Repo || data.Repos[0]}>
+                  {data.Repos.map((r) => (
+                    <Select.Option key={r} value={r}>
+                      {r}
+                    </Select.Option>
+                  ))}
+                </Select>
+              </FormControl>
+              <FormControl>
+                <FormControl.Label>{t('aiReviews.pr')}</FormControl.Label>
+                <TextInput name="pr" inputMode="numeric" pattern="#?[0-9]*" placeholder={t('aiReviews.prPlaceholder')} />
+              </FormControl>
+              <FormControl>
+                <FormControl.Label>{t('aiReviews.ref')}</FormControl.Label>
+                <TextInput name="ref" placeholder={t('aiReviews.refPlaceholder')} />
+              </FormControl>
+              <SubmitButton variant="primary">{t('aiReviews.triggerButton')}</SubmitButton>
+            </Form>
+          </BoxRow>
+        </Box>
+      )}
+      <div className={css.filters}>
         <ActionMenu>
           <ActionMenu.Button>{t('aiReviews.filterState', { state: aiStateLabel(t, data.State || 'all') })}</ActionMenu.Button>
           <ActionMenu.Overlay>
             <ActionList selectionVariant="single">
               {states.map((st) => (
-                <ActionList.LinkItem
-                  key={st}
-                  href={st === 'all' ? '/ai/reviews' : `/ai/reviews?state=${encodeURIComponent(st)}`}
-                  active={data.State === st}
-                >
+                <ActionList.LinkItem key={st} href={listURL(st, data.Repo)} active={data.State === st}>
                   {aiStateLabel(t, st)}
+                </ActionList.LinkItem>
+              ))}
+            </ActionList>
+          </ActionMenu.Overlay>
+        </ActionMenu>
+        <ActionMenu>
+          <ActionMenu.Button>{t('aiReviews.filterRepo', { repo: data.Repo || t('aiReview.state.all') })}</ActionMenu.Button>
+          <ActionMenu.Overlay>
+            <ActionList selectionVariant="single">
+              <ActionList.LinkItem href={listURL(data.State, '')} active={!data.Repo}>
+                {t('aiReview.state.all')}
+              </ActionList.LinkItem>
+              {data.Repos.map((repo) => (
+                <ActionList.LinkItem key={repo} href={listURL(data.State, repo)} active={data.Repo === repo}>
+                  {repo}
                 </ActionList.LinkItem>
               ))}
             </ActionList>
@@ -126,10 +180,10 @@ function AIReviews({ data }: PageProps<Data>) {
       </div>
       <Box>
         {data.Runs.length > 0 ? (
-          <ul style={{ listStyle: 'none', margin: 0, padding: 0 }} aria-label={t('aiReviews.listLabel')}>
+          <ul className={css.list} aria-label={t('aiReviews.listLabel')}>
             {data.Runs.map((run) => (
               <BoxRow key={run.ID} as="li">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                <div className={css.row}>
                   <div>
                     <a href={`/ai/reviews/${run.ID}`}>
                       <strong>
@@ -138,12 +192,12 @@ function AIReviews({ data }: PageProps<Data>) {
                     </a>{' '}
                     <Label variant={aiStateTone(run.State)}>{aiStateLabel(t, run.State)}</Label>{' '}
                     {run.Verdict && <Label>{aiVerdictLabel(t, run.Verdict)}</Label>}
-                    <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
+                    <div className={css.meta}>
                       {run.PRNumber > 0 ? `PR #${run.PRNumber}` : run.HeadRef} · {run.HeadSHA.slice(0, 8)} · {run.Provider}
                       {run.Model ? ` (${run.Model})` : ''}
                     </div>
                   </div>
-                  <div style={{ fontSize: 12, opacity: 0.75 }}>
+                  <div className={css.time}>
                     <Ago t={run.CreatedAt} fallback={run.CreatedAt} />
                   </div>
                 </div>
@@ -156,6 +210,11 @@ function AIReviews({ data }: PageProps<Data>) {
           </EmptyState>
         )}
       </Box>
+      {data.NextBefore > 0 && (
+        <div className={css.pagination}>
+          <LinkButton href={listURL(data.State, data.Repo, data.NextBefore)}>{t('aiReviews.nextPage')}</LinkButton>
+        </div>
+      )}
     </>
   )
 }

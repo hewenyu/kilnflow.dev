@@ -150,7 +150,7 @@ const removals: Record<string, { text: MsgKey; variant: 'accent' | 'attention' }
   conflict_author: { text: 'mergeQueue.removalAuthor', variant: 'attention' },
 }
 
-function RecentRow({ data, q, e }: { data: Data; q: Queue; e: MergeQueueEntry }) {
+function RecentRow({ data, q, e, admin }: { data: Data; q: Queue; e: MergeQueueEntry; admin: boolean }) {
   const t = useT()
   const merged = e.State === 'merged'
   const removed = lookup(removals, e.Removal)
@@ -181,6 +181,22 @@ function RecentRow({ data, q, e }: { data: Data; q: Queue; e: MergeQueueEntry })
           )}
         </p>
       </div>
+      {admin && e.IssuesFailed && (
+        <div className={css.issueActions}>
+          <Form action="/merge-queue/issues/resolve">
+            <input type="hidden" name="repo" value={q.Repo} />
+            <input type="hidden" name="pr" value={String(e.PR)} />
+            <input type="hidden" name="action" value="retry" />
+            <SubmitButton size="small">{t('mergeQueue.issuesRetry')}</SubmitButton>
+          </Form>
+          <Form action="/merge-queue/issues/resolve">
+            <input type="hidden" name="repo" value={q.Repo} />
+            <input type="hidden" name="pr" value={String(e.PR)} />
+            <input type="hidden" name="action" value="dismiss" />
+            <SubmitButton size="small">{t('mergeQueue.issuesDismiss')}</SubmitButton>
+          </Form>
+        </div>
+      )}
     </BoxRow>
   )
 }
@@ -289,7 +305,7 @@ function QueueBox({ data, q, admin }: { data: Data; q: Queue; admin: boolean }) 
       {q.Recent.length > 0 ? (
         <ul className={css.rows} aria-label={t('mergeQueue.recentList', { repo: q.Repo })}>
           {q.Recent.map((e) => (
-            <RecentRow key={`${e.PR}-${e.EnqueuedAt}`} data={data} q={q} e={e} />
+            <RecentRow key={`${e.PR}-${e.EnqueuedAt}`} data={data} q={q} e={e} admin={admin} />
           ))}
         </ul>
       ) : (

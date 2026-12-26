@@ -15,7 +15,19 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/ai"
 )
 
-const maxActiveSubscriptions = 64
+const (
+	maxActiveSubscriptions = 64
+	maxWebhookFailures     = 10
+	webhookSubscribeLock   = int64(0x6b696c6e_77687375)
+)
+
+var webhookRepoSchema = map[string]any{
+	"type":                 "object",
+	"additionalProperties": false,
+	"properties": map[string]any{
+		"repo": map[string]any{"type": "string", "maxLength": 200},
+	},
+}
 
 type webhookOutboxPayload struct {
 	SubscriptionID string `json:"subscription_id"`
@@ -25,25 +37,18 @@ type webhookOutboxPayload struct {
 }
 
 func (d *Driver) ListEvents(context.Context) ([]mcp.EventDef, error) {
-	repoSchema := map[string]any{
-		"type":                 "object",
-		"additionalProperties": false,
-		"properties": map[string]any{
-			"repo": map[string]any{"type": "string", "maxLength": 200},
-		},
-	}
 	return []mcp.EventDef{
 		{
 			Name:        EventReviewReady,
 			Description: "当有云端 AI 审计任务就绪时触发。",
 			Delivery:    []string{"webhook"},
-			InputSchema: repoSchema,
+			InputSchema: webhookRepoSchema,
 		},
 		{
 			Name:        EventReviewCancelled,
 			Description: "当云端 AI 审计任务被取消时触发。",
 			Delivery:    []string{"webhook"},
-			InputSchema: repoSchema,
+			InputSchema: webhookRepoSchema,
 		},
 	}, nil
 }
@@ -63,6 +68,9 @@ func (d *Driver) Subscribe(ctx context.Context, req mcp.SubscribeRequest) (*mcp.
 		Repo string `json:"repo"`
 	}
 	if len(req.Arguments) > 0 {
+		if err := mcp.ValidateSchema(webhookRepoSchema, req.Arguments); err != nil {
+			return nil, mcp.NewRPCError(mcp.CodeInvalidParams, "invalid event arguments: "+err.Error(), nil)
+		}
 		if err := json.Unmarshal(req.Arguments, &args); err != nil {
 			return nil, mcp.NewRPCError(mcp.CodeInvalidParams, "invalid event arguments", nil)
 		}
@@ -71,6 +79,9 @@ func (d *Driver) Subscribe(ctx context.Context, req mcp.SubscribeRequest) (*mcp.
 	now := d.now()
 	var subID string
 	err = d.db.Tx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, webhookSubscribeLock); err != nil {
+			return err
+		}
 		err := tx.QueryRow(ctx, `SELECT id FROM ai_cloud_subscriptions
 			WHERE event_name=$1 AND repo_filter=$2 AND callback_url=$3 AND state='active'
 			ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`,
@@ -81,7 +92,7 @@ func (d *Driver) Subscribe(ctx context.Context, req mcp.SubscribeRequest) (*mcp.
 				return fmt.Errorf("加密回调密钥失败：%w", serr)
 			}
 			_, serr = tx.Exec(ctx, `UPDATE ai_cloud_subscriptions
-				SET arguments=$2, secret_ciphertext=$3, secret_wrapped_dek=$4, updated_at=$5
+				SET arguments=$2, secret_ciphertext=$3, secret_wrapped_dek=$4, failure_count=0, updated_at=$5
 				WHERE id=$1`, subID, req.Arguments, sealed.Ciphertext, sealed.WrappedDEK, now)
 			return serr
 		}
@@ -101,8 +112,8 @@ func (d *Driver) Subscribe(ctx context.Context, req mcp.SubscribeRequest) (*mcp.
 			return fmt.Errorf("加密回调密钥失败：%w", serr)
 		}
 		_, serr = tx.Exec(ctx, `INSERT INTO ai_cloud_subscriptions (
-			id, event_name, repo_filter, arguments, callback_url, secret_ciphertext, secret_wrapped_dek, state, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,'active',$8,$8)`,
+			id, event_name, repo_filter, arguments, callback_url, secret_ciphertext, secret_wrapped_dek, state, failure_count, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,'active',0,$8,$8)`,
 			subID, req.Name, repoFilter, req.Arguments, req.Delivery.URL,
 			sealed.Ciphertext, sealed.WrappedDEK, now)
 		return serr
@@ -232,10 +243,42 @@ func (d *Driver) HandleWebhookOutbox(ctx context.Context, payload []byte) error 
 		AllowLoopback:  d.cfg.AllowLoopback,
 	})
 	if err != nil {
+		revoked := d.recordWebhookFailure(ctx, p.SubscriptionID, err.Error())
+		if revoked {
+			return nil
+		}
 		return err
 	}
 	if !res.Accepted {
-		return fmt.Errorf("回调返回 HTTP %d", res.Status)
+		deliveryErr := fmt.Errorf("回调返回 HTTP %d", res.Status)
+		revoked := d.recordWebhookFailure(ctx, p.SubscriptionID, deliveryErr.Error())
+		if revoked {
+			return nil
+		}
+		return deliveryErr
 	}
+	_, _ = d.db.Exec(ctx, `UPDATE ai_cloud_subscriptions SET failure_count=0, updated_at=$2 WHERE id=$1 AND failure_count>0`, p.SubscriptionID, d.now())
 	return nil
+}
+
+func (d *Driver) recordWebhookFailure(ctx context.Context, subID, reason string) bool {
+	var (
+		count int
+		state string
+	)
+	err := d.db.QueryRow(ctx, `UPDATE ai_cloud_subscriptions
+		SET failure_count = failure_count + 1,
+		    state = CASE WHEN failure_count + 1 >= $2 THEN 'revoked' ELSE state END,
+		    updated_at = $3
+		WHERE id = $1 AND state = 'active'
+		RETURNING failure_count, state`, subID, maxWebhookFailures, d.now()).Scan(&count, &state)
+	if err != nil {
+		d.log.Warn("记录 MCP Webhook 失败次数出错", "sub", subID, "err", err)
+		return false
+	}
+	if state == "revoked" {
+		d.log.Warn("MCP Webhook 订阅连续失败达到上限，已自动禁用", "sub", subID, "failures", count, "reason", reason)
+		return true
+	}
+	return false
 }

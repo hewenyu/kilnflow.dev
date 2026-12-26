@@ -400,8 +400,6 @@ func TestAutoEnqueueAllowedBranches(t *testing.T) {
 	}
 }
 
-// ---- 改投目标分支与单 PR 错误的隔离（PLAN #28.5） ----
-
 // prepareForTest 用真实 prepare 处理仓库的排队项（不推进队列），返回这次处理和要推进的目标分支。
 func (h *harness) prepareForTest() (*pass, []string) {
 	h.t.Helper()

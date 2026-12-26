@@ -2,14 +2,20 @@
 
 Detailed rules for Pass 1 of `unslop`: auditing source comments from a fresh perspective, handling lint/type suppressions, and converting fragile text warnings into structural guarantees.
 
+## Mechanical pre-scan before LLM audit
+
+Run [`../scripts/verify-diff-hygiene.mjs`](../scripts/verify-diff-hygiene.mjs) first on `--base <ref>` or `--files <path>...` (`--json`). It lexes strings, templates, regexes, and Rust raw strings/lifetimes so only real comments are inspected:
+
+- Fix every blocking `banned-ts-ignore`, `unexplained-suppression`, `section-banner`, and `unlinked-todo` violation before review.
+- Treat `triage[]` (`operational-warning`, `commented-out-code`) as starting leads for encoding or deletion (use `--strict-warnings` in CI to fail on them).
+
 ## Fresh-context comment audit
 
-An agent that just wrote a function is blind to why its own comments are redundant or excusing messy structure. On multi-file diffs, spawn a **read-only subagent** given only the diff (or target files) and this brief:
+After mechanical violations are cleared, an agent that just wrote a function is still blind to narration excusing messy structure. On multi-file diffs, spawn a **read-only subagent** given only the diff (or target files) and this brief:
 
-> Audit every comment and lint/type suppression in scope. Touch no files. Allow a comment to survive only if it is (1) a license header, (2) proven non-obvious behavior forced by an external dependency, OS, or protocol we cannot reshape, (3) a formatter directive, or a lint/type suppression on a genuinely faulty or style-only rule, (4) a public API signature contract docstring, or (5) a one-line link to an issue, RFC, postmortem, or decision note for a constraint code cannot express. Everything else fails:
-> - Narration, section banners, commented-out code, and reasoning transcripts → mark `DELETE`.
+> Audit every remaining comment in scope. Touch no files. Allow a comment to survive only if it is (1) a license header, (2) proven non-obvious behavior forced by an external dependency, OS, or protocol we cannot reshape, (3) a formatter directive, or an explained suppression on a genuinely faulty or style-only rule, (4) a public API signature contract docstring, or (5) a one-line link to an issue, RFC, postmortem, or decision note for a constraint code cannot express. Everything else fails:
+> - Narration, redundant explanations, and reasoning transcripts → mark `DELETE`.
 > - Comments explaining surprising behavior in *our own* code → mark the exact symbol `MUST KILL (reshape)` and state the rename, extraction, or type change that makes it self-evident. Never shorten an alibi into a smaller comment.
-> - Correctness or type suppressions (`@ts-ignore`, `@ts-expect-error` without an external cause, `eslint-disable`, `# type: ignore`, `# noqa`, `#[allow(...)]`) → look up what the rule guards; if it guards types, errors, concurrency, or safety, mark the symbol `MUST KILL (fix root type/bug)`.
 > - Module/public contract blocks or historical rationale blocks → mark `RELOCATE` (`docs/` for live contracts; `.agents/notes/` for decision rationale).
 > - Operational warnings (`IMPORTANT`, `do not remove`, `must call X before Y`) → trace callers and history (`git log -S`); mark `ENCODE` with the cheapest structural check.
 

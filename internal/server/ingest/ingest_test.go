@@ -61,7 +61,6 @@ func TestAccountAllowed(t *testing.T) {
 	}
 }
 
-// ---------- 测试环境 ----------
 //
 // harness 由真实的 Postgres（pgtest）、模拟的 GitHub（fakegithub，数据来自本地 git 仓库）和真实的
 // planner、engine 组成。webhook 经 HTTP 投递给 HandleWebhook，再由测试直接调用一次处理批次（ingestBatch），
@@ -460,8 +459,6 @@ func (h *harness) cancelRun(id int64) {
 
 // requestsSince 返回模拟 GitHub 在第 n 个请求之后收到的请求。
 func (h *harness) requestsSince(n int) []string { return h.fake.Requests()[n:] }
-
-// ---------- payload ----------
 
 // pushPayload 构造仓库 r 的 push 事件。
 func (h *harness) pushPayload(r *fakegithub.Repo, ref, before, after string) map[string]any {

@@ -458,9 +458,9 @@ kiln var set APPLE_ID you@example.com --repo owner/myapp
 | 重跑未成功的 / 全部 / 不用缓存 | run 页面"重跑"；或 Check Run 的 "Re-run" | `kiln rerun <run> --mode failed\|all\|all_no_cache` |
 | 重跑一个 job 及其下游 | job 页面"重跑这个 job…" | `kiln rerun-job <job>` |
 | 手动触发（需要 `on: workflow_dispatch`） | 运行 →"启动构建"（`/runs/new`） | `kiln dispatch owner/repo ci.yml --ref main [-i key=value]` |
-| 手动触发 AI 审计 | — | `kiln ai review owner/repo (--pr N \| --ref REF)` |
+| 手动触发 AI 审计 | AI 审计（`/ai/reviews`）"触发审计" | `kiln ai review owner/repo (--pr N \| --ref REF)` |
 | 看 AI 审计记录与尝试 | AI 审计（`/ai/reviews`，详情 `/ai/reviews/<id>`） | `kiln ai reviews [--repo R] [--state S] [-n N]`、`kiln ai show <id>` |
-| 取消、重跑 AI 审计 | AI 审计详情页"取消""重跑"；或 Check Run 的 "Re-run" | `kiln ai cancel <id> [--reason 原因]`、`kiln ai rerun <id>` |
+| 取消、重跑、核对 AI 审计 | AI 审计详情页"取消""重新审计""核对 GitHub 状态""重新发送 Review"；或 Check Run 的 "Re-run" | `kiln ai cancel <id> [--reason 原因]`、`kiln ai rerun <id>`、`kiln ai reconcile <id> [--republish]` |
 | 让仓库缓存全部失效 | — | `kiln cache bump owner/repo` |
 | GitHub 请求失败（Check Run 没更新） | 设置 → 运维（outbox） | `kiln outbox --state dead`、`kiln outbox retry <id>` |
 
@@ -470,7 +470,7 @@ kiln var set APPLE_ID you@example.com --repo owner/myapp
 
 PR 加 label `kiln:merge`（或 run 页"加入合并队列"、`kiln merge-queue add owner/repo <PR>`）入队，验证通过后由 App 合并（落后时先更新分支、重跑 CI）并关闭 `Closes #N` 的 issue（PLAN #28），不需要分支保护。
 
-验证失败、冲突、新 commit、转为 draft 时移出并在 PR 上评论原因，处理后重新加 label。手动移出：去掉 label 或 `kiln merge-queue remove owner/repo <PR>`。状态：`/merge-queue?repo=owner/name` 或 `kiln merge-queue list owner/repo`。
+验证失败、冲突、新 commit、转为 draft 时移出并在 PR 上评论原因，处理后重新加 label。手动移出：去掉 label 或 `kiln merge-queue remove owner/repo <PR>`。状态：`/merge-queue?repo=owner/name` 或 `kiln merge-queue list owner/repo`。合并后关闭关联 issue 失败或结果不明时，可在合并队列页或执行 `kiln merge-queue resolve-issues owner/repo <PR> [--dismiss]` 重试或标记已处理。
 
 配置在**默认分支**的 `.kiln/merge.yml`（PR 中改它不影响该 PR；`kiln lint` 会检查）：
 

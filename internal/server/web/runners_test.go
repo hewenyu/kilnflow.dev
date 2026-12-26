@@ -399,8 +399,6 @@ func TestEnrollRevealsEnsure(t *testing.T) {
 	}
 }
 
-// ---- 使用数据库的 Runners 页面和操作 ----
-
 // runnerFixture 写入一组状态各不相同的 Runner：
 // mac-1 在线接单并在执行一个 job，mac-2 在线已暂停，linux-1（pool linux）离线，old-1 已吊销。
 func (e *webEnv) runnerFixture() map[string]int64 {

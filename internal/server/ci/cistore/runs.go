@@ -130,9 +130,15 @@ func QueryRuns(ctx context.Context, q store.Querier, f *RunFilter) ([]*Run, []st
 	if f.RepoLike != "" {
 		conds = append(conds, "strpos(lower(p.owner||'/'||p.name), lower("+arg(f.RepoLike)+")) > 0")
 	}
-	if f.State == store.RunFailed {
+	switch f.State {
+	case store.RunFailed:
 		conds = append(conds, "r.state='failed'")
-	} else if f.State != "" {
+	case store.RunQueued:
+		conds = append(conds, "r.state='queued'")
+	case store.RunActive:
+		conds = append(conds, "r.state='active'")
+	case "":
+	default:
 		conds = append(conds, "r.state="+arg(string(f.State)))
 	}
 	if f.Workflow != "" {

@@ -109,6 +109,14 @@ func (s *Service) RemoveFromMergeQueue(ctx context.Context, repo string, pr int,
 	return s.mergeQueue.Remove(ctx, r, pr, actor)
 }
 
+func (s *Service) ResolveMergeQueueIssues(ctx context.Context, repo string, pr int, dismiss bool, actor string) error {
+	r, err := s.mergeQueueRepo(ctx, repo, pr)
+	if err != nil {
+		return err
+	}
+	return s.mergeQueue.ResolveIssues(ctx, r, pr, dismiss, actor)
+}
+
 func (s *Service) mergeQueueRepo(ctx context.Context, repo string, pr int) (*store.Repo, error) {
 	if s.mergeQueue == nil {
 		return nil, mergequeue.ErrNoForge
@@ -123,6 +131,7 @@ func mergeQueueEntryMsg(e *mergequeue.Entry) *apiv1.MergeQueueEntry {
 	m := &apiv1.MergeQueueEntry{
 		Id: e.ID, Pr: int32(e.PR), State: e.State, HeadSha: e.HeadSHA, EnqueuedBy: e.EnqueuedBy, //nolint:gosec // PR 号不会超过 int32
 		Status: e.Status, Reason: e.Reason, MergeSha: e.MergeSHA, EnqueuedAt: e.EnqueuedAt.Unix(), Removal: e.Removal, BaseRef: e.BaseRef,
+		IssuesState: e.IssuesState,
 	}
 	if e.FinishedAt != nil {
 		m.FinishedAt = e.FinishedAt.Unix()
@@ -167,4 +176,19 @@ func (a *rpcAPI) RemoveFromMergeQueue(ctx context.Context, req *connect.Request[
 		return nil, mergeQueueErr(err)
 	}
 	return connect.NewResponse(&apiv1.RemoveFromMergeQueueResponse{}), nil
+}
+
+func (a *rpcAPI) ResolveMergeQueueIssues(ctx context.Context, req *connect.Request[apiv1.ResolveMergeQueueIssuesRequest]) (*connect.Response[apiv1.ResolveMergeQueueIssuesResponse], error) {
+	var dismiss bool
+	switch req.Msg.Action {
+	case "", "retry":
+	case "dismiss":
+		dismiss = true
+	default:
+		return nil, invalid(errors.New("未知的 action（支持 retry 或 dismiss）"))
+	}
+	if err := a.s.ResolveMergeQueueIssues(ctx, req.Msg.Repo, int(req.Msg.Pr), dismiss, rpcActor(ctx)); err != nil {
+		return nil, mergeQueueErr(err)
+	}
+	return connect.NewResponse(&apiv1.ResolveMergeQueueIssuesResponse{}), nil
 }

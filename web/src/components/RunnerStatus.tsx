@@ -5,7 +5,7 @@ import { connLabel, type RunnerConn, type TFn } from './RunnerSchema'
 import { StatusIcon } from './StatusIcon'
 import css from './RunnerStatus.module.css'
 
-// Runner 的状态图标和标签：CI Runner 和 AI 执行节点共用（running 是正在执行的 job 或 AI 任务数）。
+// Runner 的状态图标和标签（running 是正在执行的 job 数）。
 
 /** runnerStatusText 返回 Runner 状态的完整说明（图标的读屏文字）。 */
 export function runnerStatusText(r: RunnerConn, running: number, t: TFn): string {

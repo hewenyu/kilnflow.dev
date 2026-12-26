@@ -34,8 +34,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
 )
 
-// ---- 文件系统 ----
-
 func mustWrite(t *testing.T, p, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -61,8 +59,6 @@ func newTestDirs(t *testing.T) *attemptDirs {
 	}
 	return d
 }
-
-// ---- git ----
 
 func runGit(t *testing.T, dir, stdin string, args ...string) string {
 	t.Helper()
@@ -110,8 +106,6 @@ func commitFiles(t *testing.T, repo string, files map[string]string) string {
 	runGit(t, repo, "", "commit", "-q", "-m", "update")
 	return runGit(t, repo, "", "rev-parse", "HEAD")
 }
-
-// ---- 假的 RunnerService ----
 
 // fakeServer 是内存版的 RunnerService（实现 runnerv1connect.RunnerServiceHandler），
 // 同时在 /cas/<digest>?sig=… 上提供预签名的 PUT / GET。不依赖 Server 的包，只按协议约定实现：
@@ -1039,8 +1033,6 @@ func (f *fakeServer) Complete(_ context.Context, req *connect.Request[runnerv1.C
 	f.completed <- req.Msg
 	return connect.NewResponse(&runnerv1.CompleteResponse{}), nil
 }
-
-// ---- Runner 与 job ----
 
 // testSeed 是测试 Runner 的 ed25519 私钥种子（固定值，签名可复现）。
 var testSeed = bytes.Repeat([]byte{7}, ed25519.SeedSize)

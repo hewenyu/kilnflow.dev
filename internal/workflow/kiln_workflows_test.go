@@ -220,7 +220,7 @@ var releaseBinaries = []struct {
 	{"build", "cli", "kiln", []string{"darwin/arm64", "linux/amd64", "linux/arm64"}},
 }
 
-// release.yml：build 在各平台的 host Runner 上使用锁定的 Go runtime 编译，版本取 tag；kiln-orca 在 Node 镜像中
+// release.yml：build 在各平台的 host Runner 上使用锁定的 Go runtime 编译，版本取 tag；
 // pnpm pack 连接器（版本取 tag）；publish 引用 environment release，每个二进制不打包、单独作为一个 asset
 // （<程序名>-<os>-<arch>）发布到本仓库，CI Runner 每个平台发一个只含该二进制的 npm 包，连接器原样发布打好的包。
 func TestKilnReleasePlan(t *testing.T) {
@@ -469,7 +469,7 @@ func TestKilnDockerImageNeedsNamespace(t *testing.T) {
 	t.Fatal("没有 publish job")
 }
 
-// TestKilnNodeJobsUsePnpmRuntime 检查 ci.yml、release.yml 中 Node 容器的 job（web、kiln-orca）用 Runner 管理的 pnpm
+// TestKilnNodeJobsUsePnpmRuntime 检查 ci.yml、release.yml 中 Node 容器的 job（web）用 Runner 管理的 pnpm
 // （PLAN #12.8）：声明 runtimes: [pnpm]，lockfile 中有这个平台的原生包条目（不是 any），版本与 package.json 的
 // packageManager 相同；包存储放在 toolcache（PNPM_CONFIG_STORE_DIR）；step 中不再安装 pnpm。
 func TestKilnNodeJobsUsePnpmRuntime(t *testing.T) {

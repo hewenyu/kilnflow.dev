@@ -11,7 +11,7 @@ func TestParseLockErrors(t *testing.T) {
 		name, data, want string
 	}{
 		{name: "不是 TOML", data: "[go\n", want: "解析 .kiln/runtimes.lock"},
-		{name: "缺少 version", data: "[go]\n\"linux/amd64\" = \"sha256:aa\"\n", want: "[go] 缺少 version"},
+		{name: "缺少 version", data: "[go]\n\"linux/amd64\" = \"sha256:" + strings.Repeat("a", 64) + "\"\n", want: "[go] 缺少 version"},
 		{name: "值不是字符串", data: "[go]\nversion = 1\n", want: "[go].version 应为字符串"},
 		{name: "digest 没有前缀", data: "[go]\nversion = \"1.24.4\"\n\"linux/amd64\" = \"aa\"\n", want: "应为 sha256:…"},
 	}

@@ -254,7 +254,8 @@ func (s *Server) pullFiles(w http.ResponseWriter, r *http.Request) {
 	files := []any{}
 	if firstPage(r) {
 		s.mu.Lock()
-		head := s.prHeads[r.PathValue("n")]
+		n, _ := strconv.Atoi(r.PathValue("n"))
+		head := s.prHeads[pullKey(rp.FullName(), n)]
 		s.mu.Unlock()
 		out, _ := git(r.Context(), rp.Dir, []string{"diff", "--name-only"}, head+"~1", head)
 		patches := s.pullPatches(r, rp, r.PathValue("n"))

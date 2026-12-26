@@ -14,8 +14,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/mergequeue"
 )
 
-// ---- 合并队列（PLAN #28） ----
-
 // testMergeQueuePage 是有一个排队中的 PR 和一个已合并的 PR 的合并队列页（TestPagesRender）。
 func testMergeQueuePage(now time.Time) *mergeQueuePage {
 	return &mergeQueuePage{

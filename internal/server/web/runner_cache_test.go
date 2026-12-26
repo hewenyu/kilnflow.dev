@@ -14,8 +14,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
-// ---- Runner 的规格与容量和本地缓存 ----
-
 // cacheFixture 写入 Runner arm（上报了容量和缓存清单，正在执行一个声明 1.5 核 / 1 GiB 的 job）和 old（旧版，没有上报）。
 // 清单中 tester/demo 有 host、oci-root 两份 toolcache 和 git 镜像，tester/other 有一份 toolcache，另有一个共享的 runtime。
 func (e *webEnv) cacheFixture() (arm int64) {

@@ -92,7 +92,7 @@ func RunnerState(r *store.Runner, now time.Time) string {
 	return store.RunnerActive
 }
 
-// ListRunners 返回全部 CI Runner 及其显示状态（见 RunnerState）和正在执行的 job 数（AI 执行节点见 ListAIRunners）。
+// ListRunners 返回全部 CI Runner 及其显示状态（见 RunnerState）和正在执行的 job 数。
 func (s *Service) ListRunners(ctx context.Context) ([]*apiv1.Runner, error) {
 	runners, err := cistore.ListCIRunners(ctx, s.db, store.RunnerFilter{})
 	if err != nil || len(runners) == 0 {
@@ -154,7 +154,7 @@ func (a *rpcAPI) DrainRunner(ctx context.Context, req *connect.Request[apiv1.Dra
 
 // RevokeRunner 吊销 Runner（立即生效，PLAN #9.3），同时取消它进行中的升级请求（PLAN #27.13）。
 func (s *Service) RevokeRunner(ctx context.Context, name, actor string) error {
-	defer s.hub.All()
+	defer s.kickAll()
 	return s.db.Tx(ctx, func(tx pgx.Tx) error {
 		var id int64
 		err := tx.QueryRow(ctx, `UPDATE runners SET state=$2 WHERE name=$1 RETURNING id`, name, store.RunnerRevoked).Scan(&id)
@@ -235,7 +235,7 @@ func (s *Service) SetRunnerDrain(ctx context.Context, name string, drain bool, a
 // updateRunner 按名称更新一个 Runner 并记录审计日志。sql 的 $1 是 Runner 名称，$2 是 arg。
 // 提交后唤醒长轮询中的 Acquire：暂停接单、吊销立即生效，Runner 也能及时收到最新的指令。
 func (s *Service) updateRunner(ctx context.Context, name, actor, action, sql string, arg any) error {
-	defer s.hub.All()
+	defer s.kickAll()
 	return s.db.Tx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, sql, name, arg)
 		if err != nil {

@@ -12,29 +12,27 @@ The session that wrote a change shares the exact assumptions that caused its bug
 - **Uncommitted working-tree changes:** if spawning parallel workers in separate worktrees, copy staged, unstaged, and untracked diff artifacts into each throwaway worktree so adversaries test the exact code under review; otherwise run read-only adversaries that keep temporary probe scripts in `mktemp -d` outside the repository.
 - **Designs and plans (before code exists):** adversaries probe the *current* codebase with small scripts or throwaway prototypes to falsify assumptions in the proposal (for example, proving an API does not preserve ordering under concurrency).
 
-## Exact brief for each adversary
+## Structured claims brief (`claims.json`)
 
-Give each adversary the scope, the restated intent, relevant `AGENTS.md` / `docs/` / `.agents/notes/` paths, and this brief:
+Capture a pre-review snapshot outside the repository (`node scripts/verify-review-proof.mjs --snapshot <tmp>/pre.json`), then give each adversary scope, restated intent, relevant `AGENTS.md` / `docs/` / `.agents/notes/` paths, and this brief:
 
-> Break this change against its stated intent and repository contracts. Do not edit tracked repository files; put any probe scripts in a temporary directory and clean them up. Prove every finding by running real code — a failing test, a reproduction script importing the shipped module, or a CLI command whose output violates the contract. Report each finding with:
-> 1. Title and `file:line`
-> 2. Exact command run
-> 3. Actual output observed vs. output required by the intent
+> Break this change against its stated intent and repository contracts. Do not edit tracked repository files; put any probe scripts in a temporary directory and clean them up. Emit candidate findings as JSON matching `claims.json` (`intent`, optional `safetyFact`, `findings[]`):
+> - `reproduced` / `verified`: require `title`, `grade`, `file` (repo-relative), `line` (1-based), runnable `command`, optional `expectExit` (integer or `"nonzero"`; defaults to `"nonzero"` for `reproduced`, `0` for `verified`), and optional `expectOutput` (substring or `/regex/flags`).
+> - `static lead`: omit `command` and state `blockedBy` (only when a required external service, OS, or credential is absent).
 >
-> Omit anything you did not execute: style preferences, naming critiques, structural opinions, and hypothetical risks that require future code changes to fail. Zero findings is a valid result.
+> Omit style preferences, naming critiques, and unexecuted guesses. Zero findings is a valid result.
 
-## Verification and triage by the coordinator
+## Verification and triage by code
 
-Never forward raw subagent claims unverified:
+Never forward raw subagent claims unverified. Execute the merged `claims.json` via [`../scripts/verify-review-proof.mjs`](../scripts/verify-review-proof.mjs):
 
-1. **Re-run every command** in a clean environment against the current tree.
-2. **Filter ruthlessly:**
-   - Output reproduces the failure and violates intent or a standing repository rule → keep as **`reproduced`** (blocking).
-   - Executed check proves a structural or contract mismatch (such as a broken flag, exit code, or schema) → keep as **`verified`**.
-   - Adversary could not run the target only because a required external service/OS/credential is absent, and traced a concrete `file:line` path → downgrade to a separate, non-blocking **`static lead`** section with exact reproduction instructions for the human.
-   - Everything else (unrun guesses, style nits, refuted claims, or flags blaming intentional documented behavior) → **drop** and increment the dropped counter.
-3. **Deduplicate by root cause:** when two adversaries hit different symptoms of the same defect, merge them into one finding crediting the strongest reproduction command.
-4. **Verify worktree cleanliness:** run `git status --porcelain` to guarantee zero leftover probe files before returning the verdict.
+```sh
+node scripts/verify-review-proof.mjs --verify <tmp>/claims.json --check-snapshot <tmp>/pre.json --drop-refuted --json
+```
+
+1. Any invalid `file:line`, failed `safetyFact`, or dirtied worktree exits `1`.
+2. Refuted commands (wrong exit status, timeout, or missing `expectOutput`) land in `dropped[]` automatically; keep only `verified[]` (`reproduced` blocking, `verified` proven) and list environment-blocked items under `staticLeads[]`.
+3. Deduplicate `verified[]` entries sharing one root cause, crediting the strongest reproduction command.
 
 ## Provenance
 

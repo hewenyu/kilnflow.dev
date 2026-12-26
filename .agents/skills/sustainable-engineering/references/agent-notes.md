@@ -66,7 +66,7 @@ The filename holds the proposal date; Git holds the rest. Only `rejected` carrie
 | proposed → rejected | Move the file. Add the reason to the Status line. Change nothing else; the proposal is frozen, and `--base` fails later edits. |
 | implemented, facts drift | Update paths, names, defaults, and mechanisms in place in the same change that moves them. No change-history paragraphs. |
 | implemented, decision reversed | Write a new note; cross-link both. Never edit a note into a different decision. |
-| implemented → archived | When the decision is complete and unlikely to guide future work but has historical value: move it unchanged, add `Archived: yyyy-mm-dd` below the Status line, and freeze it. `verify-agent-notes --base <ref>` fails any later edit or deletion. |
+| implemented → archived | When complete and unlikely to guide future work but historically valuable: move unchanged, add `Archived: yyyy-mm-dd` below Status, and freeze. `verify-agent-notes --base <ref>` fails later edits or deletions (`--allow-frozen-change` waives only under reviewed `governance-override` PRs). |
 | rejected, no longer tempting | Delete it. A rejected note earns its place only while it prevents a plausible mistake. |
 
 Plan language ("should", "will", `## Plan`, `## Migration plan`, `## Acceptance criteria`) in an implemented note means the proposed → implemented rewrite was skipped; the verifier rejects those headings.

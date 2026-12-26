@@ -167,8 +167,6 @@ func (e *pubEnv) addRepo(id int64, name string, private bool) {
 		id, e.fake.InstallationID, ownerID, name, private, "https://github.com/tester/"+name+".git")
 }
 
-// ---------- run 和 job ----------
-
 // testRun 是一个由 tag push 触发的 run。
 type testRun struct {
 	id    int64
@@ -291,8 +289,6 @@ func (e *pubEnv) publish() {
 	}
 }
 
-// ---------- 检查 ----------
-
 // jobResult 是发布 job 的状态和原因。
 func (e *pubEnv) jobResult(id int64) (store.JobState, string) {
 	e.t.Helper()
@@ -353,8 +349,6 @@ func (e *pubEnv) log(jobID int64) string {
 	}
 	return string(b)
 }
-
-// ---------- 注入故障 ----------
 
 // faultTransport 在请求发往模拟 GitHub 之前调用 hook；hook 返回非 nil 的响应或错误时直接返回它，不再发送。
 type faultTransport struct {

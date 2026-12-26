@@ -1,4 +1,4 @@
-// Package aireport 定义 AI 审计报告的格式：Agent 按 Schema 写出 JSON，AI 执行节点清洗、校验后随
+// Package aireport 定义 AI 审计报告的格式：Agent 按 Schema 写出 JSON，Server 清洗、校验后随
 // Complete 提交，Server 再次校验后保存到 ai_reviews，并据此发布 PR review。
 //
 // 报告是 Agent 生成的内容，Server 不信任它：解析时拒绝未知字段、超长内容和越界路径，发布前再清洗本机路径。
@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 )
 
-// Version 是报告格式的版本（AiReviewSpec.report_version）。AI 执行节点把它写进报告的 version 字段。
+// Version 是报告格式的版本，写入报告的 version 字段。
 //
 // v1（version 为 0 或 1）：finding 只有 title、body 等，commands_run 没有 outcome。
 // v2：finding 用 scenario、actual、expected、impact、proof 写清触发条件、实际与预期行为、影响和证据；
@@ -124,7 +124,7 @@ type Preexisting struct {
 
 // Report 是一次审计的结构化报告。
 type Report struct {
-	// Version 是报告格式的版本，由 AI 执行节点写入（Agent 不需要写）；0 表示 v1。
+	// Version 是报告格式的版本，由 Server 写入（Agent 不需要写）；0 表示 v1。
 	Version int    `json:"version"`
 	Verdict string `json:"verdict"`
 	Summary string `json:"summary"`
@@ -145,7 +145,7 @@ func (r *Report) V2() bool {
 
 // Parse 严格解析报告：拒绝未知字段、尾随内容、超出上限的内容和不合法的取值；v2 报告还要求 Schema 中的必填字段都在
 // （值可以是 null：kiln-ai-runner v0.1.36 及以前把空数组写成 null，已保存的报告也是这样）。
-// Agent 写出的报告由 AI 执行节点用 CheckRequired 更严格地检查（null 也算缺少）。
+// Agent 写出的报告由 Server 用 CheckRequired 更严格地检查（null 也算缺少）。
 func Parse(data []byte) (*Report, error) {
 	r, err := Decode(data)
 	if err != nil {
@@ -260,7 +260,7 @@ func isNull(v json.RawMessage) bool {
 }
 
 // Decode 严格解码报告的 JSON（拒绝未知字段、尾随内容和超出上限的大小），不校验内容。
-// AI 执行节点先把 Agent 写出的本机路径换成仓库相对路径（Rewrite），再 Validate。
+// Server 先把 Agent 写出的本机路径换成仓库相对路径（Rewrite），再 Validate。
 func Decode(data []byte) (*Report, error) {
 	if len(data) > MaxSize {
 		return nil, fmt.Errorf("报告超过 %d KiB", MaxSize>>10)
@@ -484,7 +484,7 @@ func mapSlice[T any](in []T, f func(T) T) []T {
 var localPathRE = regexp.MustCompile(`(^|[\s"'` + "`" + `(\[=:,])(?:/private)?(?:(/(?:Users|home)/[^/\s"'` + "`" + `)\]]+)|/var/folders/[^\s"'` + "`" + `)\]]+|/tmp/[^\s"'` + "`" + `)\]]+)`)
 
 // ScrubLocalPaths 把文本中残留的本机绝对路径替换为占位符：用户主目录换成 ~，/tmp、/var/folders 下的路径换成 <tmp>。
-// AI 执行节点已经把工作区路径换成仓库相对路径，这是发布到 GitHub 前的兜底。
+// 这是发布到 GitHub 前将绝对路径收敛为相对路径的兜底。
 func ScrubLocalPaths(s string) string {
 	ms := localPathRE.FindAllStringSubmatchIndex(s, -1)
 	if ms == nil {
@@ -505,12 +505,12 @@ func ScrubLocalPaths(s string) string {
 	return b.String()
 }
 
-// Schema 返回报告的 JSON Schema（AI 执行节点写进给 Agent 的说明）。
+// Schema 返回报告的 JSON Schema。
 func Schema() string {
 	return schemaJSON
 }
 
-// schemaJSON 是交给 Agent 的 JSON Schema（当前版本）。version 由 AI 执行节点写入，不在其中。
+// schemaJSON 是交给 Agent 的 JSON Schema（当前版本）。version 由 Server 写入，不在其中。
 const schemaJSON = `{
   "type": "object",
   "additionalProperties": false,

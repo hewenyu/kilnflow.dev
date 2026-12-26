@@ -238,6 +238,11 @@ func IsAuthError(err error) bool {
 	return ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden
 }
 
+func IsNotFoundOrGone(err error) bool {
+	ae := platformError(err)
+	return ae != nil && (ae.Status == http.StatusNotFound || ae.Status == http.StatusGone)
+}
+
 // rejectForbidden 把没有权限（非限流的 403、GraphQL 的 FORBIDDEN）、issue 不存在（404）和 issue 被禁用（410）
 // 转成 *RejectedError，其他错误原样返回。
 func rejectForbidden(err error) error {

@@ -591,8 +591,6 @@ func (e *webEnv) audits(action string) []auditEntry {
 	return list
 }
 
-// ---- 测试数据：run、job、attempt、Runner ----
-
 // runOpts 是 addRun 的选项。
 type runOpts struct {
 	repoID         int64

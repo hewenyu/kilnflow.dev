@@ -143,6 +143,10 @@ export const mergeQueueEntrySchema = z.object({
   /** conflict_dev | conflict_author | "" */
   Removal: z.string(),
   MergeSHA: z.string(),
+  IssuesFailed: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
   EnqueuedAt: z.string(),
   FinishedAt: z.string().nullable(),
 })

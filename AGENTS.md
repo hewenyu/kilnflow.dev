@@ -72,7 +72,7 @@
 
 ```bash
 make lint        # golangci-lint（按 Makefile 的 TARGETS 每个平台各查一次）+ go mod tidy -diff + 前端 eslint / tsc + lint-docs
-make lint-docs   # 文档字数预算、决策记录格式、Markdown 链接、文档归属、棘轮基线
+make lint-docs   # 字数预算、决策记录、链接、治理树、归属、棘轮、脚本同步、注释与抑制卫生
 make test        # go vet + go test -race + 前端 vitest
 make build
 make generate    # 改了 proto 时

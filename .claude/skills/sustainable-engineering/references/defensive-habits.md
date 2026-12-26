@@ -40,7 +40,7 @@ A change carries only the lines its stated behavior change needs, so reviewers s
 
 - **Reviewer checks:** could a behavior change hide inside moves, renames, or reformatting, or does this PR bundle unrelated slices?
 - **Wrong:** a "move module" PR that also changes error handling; drive-by reformatting; horizontal multi-thousand-line PRs ("all storage first, APIs later, tests last") with no independently testable contract.
-- **Right:** land moves/renames verbatim in one PR (`git mv` + imports) and behavior in the next; slice features vertically — each PR ships one independently verifiable behavior or invariant through the real entry path, with its tests and owning docs; assign one named owner for shared integration files when agents work in parallel.
+- **Right:** land moves/renames verbatim in one PR (`git mv` + imports; `verify-governance-tree.mjs --base <ref> --check-change-face` blocks mixed edits) and behavior in the next; slice vertically — one verifiable behavior per PR with tests and docs; assign one owner for shared integration files.
 - Performance-sensitive changes carry before/after numbers for the touched path (runtime, memory), same environment and input, naming what limits the number and ruling out that the benchmark measured something else.
 - **Attack the premise after two failed fixes.** When two attempts fail the same check, write down the premise both assumed and test it directly before writing a third fix.
 
@@ -57,7 +57,7 @@ A claim is checked by something that fails if false: a measurement, gate, or rea
   - **Tests own their resources.** Allocate ports, temp paths, and child processes per test and release them in teardown.
   - **Coverage is necessary, never sufficient.** An uncovered line is often dead code to delete, not a test to bolt on.
   - **A flaky test is a defect.** Fix it, or quarantine it with an owner and CI-enforced expiry; never mask races with automatic retries.
-- **One library per capability.** A new direct dependency names its capability and why existing dependencies cannot cover it; a second client or validator needs an Agent Note.
+- **One library per capability.** A new direct dependency names its capability and why existing dependencies cannot cover it; `verify-governance-tree.mjs --base` requires an Agent Note on new direct dependencies.
 
 ## Boundary validation
 

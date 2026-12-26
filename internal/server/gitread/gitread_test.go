@@ -6,15 +6,15 @@ import (
 )
 
 func TestBoundedCache(t *testing.T) {
-	c := newBoundedCache[int](2)
+	c := newBoundedCache[int](2, 0, nil)
 	c.Put("a", 1)
 	c.Put("b", 2)
 	if v, ok := c.Get("a"); !ok || v != 1 {
 		t.Fatalf("Get(a) = %d, %v", v, ok)
 	}
-	c.Put("c", 3) // 满了，整体清空后再写入
+	c.Put("c", 3)
 	if _, ok := c.Get("a"); ok {
-		t.Fatal("缓存满后应清空旧条目")
+		t.Fatal("缓存满后应淘汰最早的旧条目")
 	}
 	if v, ok := c.Get("c"); !ok || v != 3 {
 		t.Fatalf("Get(c) = %d, %v", v, ok)
@@ -23,7 +23,7 @@ func TestBoundedCache(t *testing.T) {
 
 func TestBoundedCacheGetOrLoad(t *testing.T) {
 	t.Parallel()
-	c := newBoundedCache[string](4)
+	c := newBoundedCache[string](4, 0, nil)
 	calls := 0
 	boom := errors.New("boom")
 	fail := true

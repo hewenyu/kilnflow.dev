@@ -160,8 +160,6 @@ func (h *harness) exec(sql string, args ...any) {
 	}
 }
 
-// ---------- Runner ----------
-
 // testRunner 是一个已注册、已认证的 Runner。
 type testRunner struct {
 	h     *harness
@@ -287,8 +285,6 @@ func (r *testRunner) complete(req *runnerv1.CompleteRequest) error {
 	_, err := r.h.client.Complete(r.h.t.Context(), withAuth(r.token, req))
 	return err
 }
-
-// ---------- 仓库、run、job ----------
 
 // repoOpts 描述测试仓库。
 type repoOpts struct {
@@ -420,8 +416,6 @@ func (h *harness) wantSkip(id int64, reason string) {
 		h.t.Fatalf("job %d 的跳过原因 %q，期望包含 %q", id, s.SkipReason, reason)
 	}
 }
-
-// ---------- CAS ----------
 
 // putBlob 把内容写入 CAS，返回 digest。
 func (h *harness) putBlob(data []byte) string {

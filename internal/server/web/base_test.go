@@ -35,11 +35,12 @@ func testDashboard(t *testing.T, clientID string) (*Dashboard, *http.ServeMux, *
 			PublicURL: "https://kiln.example.com", GitHubClientID: clientID, GitHubClientSecret: "client-secret",
 			Admins: map[string]bool{"alice": true}, Users: map[string]bool{"bob": true},
 		},
-		keys:       auth.NewKeys([]byte("token-key"), []byte("cas-key"), testAdminToken),
-		log:        slog.New(slog.NewTextHandler(&logs, nil)),
-		httpClient: &http.Client{Timeout: 5 * time.Second},
-		githubURL:  "https://github.invalid",
-		reveals:    newEnrollReveals(),
+		keys:         auth.NewKeys([]byte("token-key"), []byte("cas-key"), testAdminToken),
+		log:          slog.New(slog.NewTextHandler(&logs, nil)),
+		httpClient:   &http.Client{Timeout: 5 * time.Second},
+		githubURL:    "https://github.invalid",
+		reveals:      newEnrollReveals(),
+		loginLimiter: newLoginLimiter(time.Now),
 	}
 	mux := http.NewServeMux()
 	d.Register(mux)

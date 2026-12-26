@@ -72,10 +72,22 @@ lint-web: web/node_modules
 GOVERNANCE := node scripts/governance
 lint-docs:
 	$(GOVERNANCE)/verify-doc-budgets.mjs
-	$(GOVERNANCE)/verify-agent-notes.mjs
+	$(GOVERNANCE)/verify-agent-notes.mjs --warn-words 1200
 	$(GOVERNANCE)/verify-md-links.mjs --exclude '.claude/skills/**' --exclude '.agents/skills/**'
+	$(GOVERNANCE)/verify-governance-tree.mjs --append-only migrations --exclude '.claude/skills/**' --exclude '.agents/skills/**'
 	$(GOVERNANCE)/docs-context.mjs --check
 	$(GOVERNANCE)/ratchet-baseline.mjs
+	$(GOVERNANCE)/sync-governance.mjs --check \
+		--source .claude/skills/sustainable-engineering/scripts \
+		--source .claude/skills/doc-stewardship/scripts \
+		--source .claude/skills/unslop/scripts \
+		--source .claude/skills/adversarial-review/scripts
+	$(GOVERNANCE)/sync-governance.mjs --check \
+		--source .agents/skills/sustainable-engineering/scripts \
+		--source .agents/skills/doc-stewardship/scripts \
+		--source .agents/skills/unslop/scripts \
+		--source .agents/skills/adversarial-review/scripts
+	$(GOVERNANCE)/verify-diff-hygiene.mjs --files $$(find cmd internal web/src web/eslint scripts/governance -type f \( -name '*.go' -o -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.mjs' \) | sort)
 
 fmt:
 	$(GOLANGCI_LINT) fmt ./...

@@ -418,11 +418,19 @@ func (s *Service) verifyResult(ctx context.Context, digest string) error {
 	if rm.Schema != cas.ResultSchema {
 		return fmt.Errorf("结果 manifest 的 schema 不正确：%s", rm.Schema)
 	}
+	digests := []string{digest}
 	for name, od := range rm.Outputs {
+		if !cas.ValidDigest(od) {
+			return fmt.Errorf("输出 %s 的 manifest digest 无效：%q", name, od)
+		}
 		var om cas.OutputManifest
 		if err := cas.ReadJSON(ctx, s.cas, od, &om); err != nil {
 			return fmt.Errorf("输出 %s 的 manifest：%w", name, err)
 		}
+		if om.Schema != cas.OutputSchema {
+			return fmt.Errorf("输出 %s 的 manifest schema 不正确：%s", name, om.Schema)
+		}
+		digests = append(digests, od)
 		for _, f := range om.Files {
 			if f.Symlink != "" {
 				continue
@@ -434,7 +442,11 @@ func (s *Service) verifyResult(ctx context.Context, digest string) error {
 			if !ok {
 				return fmt.Errorf("输出 %s 的文件 %s（%s）没有上传", name, f.Path, f.Digest)
 			}
+			digests = append(digests, f.Digest)
 		}
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE blobs SET last_ref_at=now() WHERE digest = ANY($1)`, digests); err != nil {
+		return fmt.Errorf("刷新产物引用时间：%w", err)
 	}
 	return nil
 }
