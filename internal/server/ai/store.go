@@ -45,6 +45,8 @@ func (s *Service) GetRun(ctx context.Context, id int64) (*Run, error) {
 	return scanRun(s.db.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1`, id))
 }
 
+const latestPRRun = ` FROM ai_review_runs WHERE repo_id=$1 AND pr_number=$2 AND pr_number>0 ORDER BY id DESC LIMIT 1`
+
 const attemptSelectCols = `id, run_id, number, epoch, idempotency_key, environment_id,
 	session_id, session_url, task_brief, phase, bind_deadline, bound_at, execution_deadline,
 	outcome_reason, verdict, report, raw_output, started_at, finished_at`

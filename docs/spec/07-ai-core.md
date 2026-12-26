@@ -21,5 +21,5 @@
 ## 3. 安全与一致性约束
 
 * **基线规则防篡改**：PR 的启用开关与配置语法检查读取 `ev.SHA`，权威 `instructions` 与 `allowed_repositories` 始终读取目标分支 `ev.BaseSHA`。
-* **单次写入防脑裂**：`AcquireNext` 在同一事务选中、`epoch+1` 并创建 attempt（C22）。同一幂等键的领取串行执行，匹配当前运行时恢复原 attempt，超时后重新领取同一任务须用新键。`BindSession` 与 `SubmitResult` 校验 `epoch`，同一 attempt 重交相同报告或失败原因只返回原结果。PR 只能重跑当前审计及其重跑记录，同一投递在组内先去重再替换。`ingest` 在 `markPRPlanned` 之前同步调用 `PlanPullRequest`；发布 PR review 前先原子落盘 `review_state`（C19）。
+* **单次写入防脑裂**：`AcquireNext` 在同一事务选中、`epoch+1` 并创建 attempt（C22）。同一幂等键的领取串行执行，匹配当前运行时恢复原 attempt，超时后重新领取同一任务须用新键。`BindSession` 与 `SubmitResult` 校验 `epoch`，同一 attempt 重交相同报告或失败原因只返回原结果。PR 只能重跑当前审计及其重跑记录，同一投递在组内先去重再替换。重复规划只复用当前审计链的最新非取消记录。切换规则或目标分支后再切回时重新规划。`ingest` 在 `markPRPlanned` 之前同步调用 `PlanPullRequest`；发布 PR review 前先原子落盘 `review_state`（C19）。
 * **AI 开发接口**：`mergequeue.DevOwner` 接口保留以便后续接入多云端 AI 开发。

@@ -140,8 +140,7 @@ func (s *Service) Rerun(ctx context.Context, req RerunRequest) (*Run, error) {
 		}
 		if orig.GroupKey != "" {
 			var latestFamily int64
-			if err := tx.QueryRow(ctx, `SELECT coalesce(family_id, id) FROM ai_review_runs
-				WHERE repo_id=$1 AND group_key=$2 ORDER BY id DESC LIMIT 1`, orig.RepoID, orig.GroupKey).Scan(&latestFamily); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT coalesce(family_id, id)`+latestPRRun, orig.RepoID, orig.PRNumber).Scan(&latestFamily); err != nil {
 				return err
 			}
 			if latestFamily != orig.FamilyID {

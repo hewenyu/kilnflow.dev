@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/hewenyu/kilnflow.dev/internal/aireport"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -112,6 +113,66 @@ func TestConcurrentRerunReplay(t *testing.T) {
 	r, err := h.svc.GetRun(t.Context(), id)
 	if err != nil || r.State != StateReady || r.ID == orig.ID {
 		t.Fatalf("重复投递不能取消第一次重跑：%+v err=%v", r, err)
+	}
+}
+
+func TestReplanKeepsActiveRerun(t *testing.T) {
+	t.Parallel()
+	h, ev := newParallelReview(t)
+	ctx := t.Context()
+	orig := h.planReady(ev)
+	if _, err := h.svc.CancelRun(ctx, orig.ID, "alice", "停止"); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := h.svc.Rerun(ctx, RerunRequest{RunID: orig.ID, Actor: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acq, err := h.svc.AcquireNext(ctx, AcquireRequest{Provider: orig.Provider})
+	if err != nil || acq.Run == nil || acq.Run.ID != retry.ID {
+		t.Fatalf("应领取重跑记录：%+v err=%v", acq, err)
+	}
+	replay, err := h.svc.PlanPullRequest(ctx, ev)
+	if err != nil || replay == nil || replay.ID != retry.ID || replay.State != StateRunning {
+		t.Fatalf("相同 PR 事件应沿用正在重跑的审计 %d：%+v err=%v", retry.ID, replay, err)
+	}
+	if _, err := h.svc.SubmitResult(ctx, SubmitRequest{
+		RunID: retry.ID, Epoch: acq.Run.Epoch, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues),
+	}); err != nil {
+		t.Fatalf("原领取者仍应能提交报告：%v", err)
+	}
+}
+
+func TestReplanRestoredRules(t *testing.T) {
+	t.Parallel()
+	h, ev := newParallelReview(t)
+	ctx := t.Context()
+	first := h.planReady(ev)
+	acq, err := h.svc.AcquireNext(ctx, AcquireRequest{Provider: first.Provider})
+	if err != nil || acq.Run == nil {
+		t.Fatalf("领取失败：%+v err=%v", acq, err)
+	}
+	if _, err := h.svc.SubmitResult(ctx, SubmitRequest{
+		RunID: first.ID, Epoch: acq.Run.Epoch, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ev.BaseSHA = h.git.commit(map[string]string{".kiln/agent/review.md": "新规则"}, "修改规则")
+	obsolete := h.planReady(ev)
+	ev.BaseSHA = h.git.commit(map[string]string{".kiln/agent/review.md": "规则"}, "还原规则")
+	current := h.planReady(ev)
+	if current.RulesCommit != ev.BaseSHA || current.RulesDigest != first.RulesDigest || current.ID == first.ID {
+		t.Fatalf("还原规则后应重新规划：%+v", current)
+	}
+	if run, err := h.svc.GetRun(ctx, obsolete.ID); err != nil || run.State != StateCancelled {
+		t.Fatalf("中间规则的审计应取消：%+v err=%v", run, err)
+	}
+	got, err := h.svc.PRVerifications(ctx, h.db, ev.Repo.ID, ev.PRNumber, ev.HeadSHA, ev.BaseRef, false)
+	if err != nil || len(got) != 1 || got[0].ID != current.ID || got[0].State != string(store.RunQueued) {
+		t.Fatalf("合并门禁应与最新规划一致：%+v err=%v", got, err)
+	}
+	if repeat := h.planReady(ev); repeat.ID != current.ID {
+		t.Fatalf("重复规划应复用本次审计 %d，实际为 %d", current.ID, repeat.ID)
 	}
 }
 
