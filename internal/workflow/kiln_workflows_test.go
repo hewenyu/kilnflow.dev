@@ -297,9 +297,14 @@ func checkReleaseAssets(t *testing.T, publish *PlannedJob, variants map[string][
 		if a.Archive != "none" {
 			t.Errorf("asset %s 应不打包（archive: none），实际 %s", a.Name, a.Archive)
 		}
-		job, _, _ := strings.Cut(a.From, ".")
+		job, output, _ := strings.Cut(a.From, ".")
 		for _, j := range variants[job] {
-			got = append(got, a.From+" "+interpolateFor(t, a.Name, j, gctx))
+			for _, file := range j.Spec.Outputs {
+				if file.Name == output {
+					name := interpolateFor(t, a.Name, j, gctx) + filepath.Ext(file.Path)
+					got = append(got, a.From+" "+name)
+				}
+			}
 		}
 	}
 	for _, b := range releaseBinaries {
