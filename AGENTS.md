@@ -63,6 +63,7 @@
 | `proto/` → `gen/` | CI Runner（`runner.v1`）、Admin API |
 | `migrations/` | Postgres 迁移，启动时自动执行 |
 | `web/` | Dashboard 前端（Vite + TS + pnpm） |
+| `page/` | 在线说明静态站点（Cloudflare Pages 部署，见 [page/README.md](page/README.md)） |
 | `.kiln/` | Kiln 自己的 workflows、`merge.yml`、`runtimes.lock` 与 `scripts/` |
 | `docs/`、`.agents/notes/` | 现状文档（[docs/AGENTS.md](docs/AGENTS.md)）；决策记录（[README](.agents/notes/README.md)） |
 | `scripts/governance/` | 文档与决策记录的检查脚本及其配置 |
