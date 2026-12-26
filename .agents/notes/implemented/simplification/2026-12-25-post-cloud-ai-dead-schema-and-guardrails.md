@@ -12,14 +12,14 @@ Status: implemented
 2. **追加式迁移清理废弃表列（`migrations/0052_drop_dead_schema.sql`）**：删除 `config_versions` 表与 `jobs.{config_version,parent_job_id,key_parts}`、`environments.sync_github_deployments`、`runs.workflow_blob_sha`、`attempts.cpu_seconds`（保留 `proto/kiln/runner/v1/runner.proto` 中已发布的 `cpu_seconds = 7`）、`action_cache.suspect`、`auto_tags.head_ref`、`auto_tag_candidates.head_ref`、`events.{installation_id,source}`、`outbox.installation_id`、`ai_review_runs.warnings`、`ai_cloud_oauth_grants.last_used_at`；同步移除对应读写逻辑与死代码（保留仍有调用方的 `toolchain.InstallSummary` 并迁入 `sources.go`）。
 3. **补强两道机械门禁**：
    - `internal/archtest/archtest_test.go` 的 `TestTablesClassified` 改为按迁移文件顺序重放 `CREATE TABLE` / `DROP TABLE`（由 `TestApplyTableDDL` 自测），不再手工维护 `droppedTables`。
-   - `web/src/i18n/messages.test.ts` 新增反向死键检查，扫描 `web/src` 与 `internal/server/web` 非测试源码（识别 `enumLabel` 与模板前缀动态引用）；负向验证确认精确命中 36 个旧 AI 开发死键后，从 `zh-CN.json` 与 `en.json` 同步删除。
+   - `internal/server/web/text_test.go` 新增词典反向死键与未使用 `msgID` 检查，扫描 `web/src` 非测试源码（识别 `enumLabel` 与模板前缀动态引用）及服务端 `messages` 注册表；负向验证确认精确命中 36 个旧 AI 开发死键后，从 `zh-CN.json` 与 `en.json` 同步删除。
 4. **轮询 SQL 瘦身与文档同步**：`job_detail.go` 复用 `p.Jobs` 中已查出的 `jobView`，`overview.go` 合并去重多个列表后单次调用 `d.runViews`，`settings_repos.tsx` 移除无条件 5 秒轮询；全部规格、手册与治理配置按现状口径对齐。
 
 ## Alternatives considered
 
 - **直接改写历史迁移文件**：会破坏已运行实例的迁移校验语义，违背追加式迁移约定；改用新增 `0052_drop_dead_schema.sql` 并保留历史迁移只增不改。
 - **继续保留 `droppedTables` 手工白名单**：每次删表都要在 SQL 与 Go 测试两处同步，改用 DDL 顺序重放后只剩唯一真相源 `migrations/*.sql`。
-- **仅靠人工检索清理 i18n 死键**：后续删除功能仍会反复堆积孤立词典项；在 `messages.test.ts` 中加入反向扫描即可在 `pnpm test` 时自动拦截。
+- **仅靠人工检索或在前端 vitest 中跨目录扫描清理 i18n 死键**：人工检索容易反复堆积孤立词典项；而 `ci.yml` 与 `release.yml` 的 `web` job 声明了 `inputs: [web/]`（未列出的服务端目录在容器工作区不可见，扩宽 `inputs` 又会让后端改动击穿前端测试缓存），因此将跨前后端的反向死键检查放在已有全仓输入的 `internal/server/web/text_test.go` 中。
 
 ## Consequences
 
