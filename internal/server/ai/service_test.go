@@ -208,6 +208,45 @@ func TestPlanReadsRulesFromBaseSHANotHeadSHA(t *testing.T) {
 	}
 }
 
+func TestTriggerManualRefDoesNotPublishPRReview(t *testing.T) {
+	h, ev := newParallelReview(t)
+	ctx := t.Context()
+	r, err := h.svc.TriggerManual(ctx, ManualRequest{Repo: h.repo, Ref: " main ", Actor: "bob"})
+	if err != nil || r == nil || r.State != StateReady || r.PRNumber != 0 || r.TriggerSource != "manual" ||
+		r.Sender != "bob" || r.FamilyID != r.ID || r.HeadRef != "refs/heads/main" || r.HeadSHA != ev.HeadSHA ||
+		r.RulesCommit != ev.HeadSHA || r.Instructions != "规则" {
+		t.Fatalf("手动分支审计应从指定提交读取规则：%+v err=%v", r, err)
+	}
+	acq, err := h.svc.AcquireNext(ctx, AcquireRequest{Provider: r.Provider})
+	if err != nil || acq == nil || acq.Run == nil || acq.Run.ID != r.ID {
+		t.Fatalf("领取失败：%+v err=%v", acq, err)
+	}
+	res, err := h.svc.SubmitResult(ctx, SubmitRequest{
+		RunID: r.ID, Epoch: acq.Run.Epoch, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues),
+	})
+	if err != nil || res == nil || res.Run == nil || res.Run.State != StateSucceeded || res.Run.PRReviewState() != "" {
+		t.Fatalf("分支审计不应显示 PR 投递状态：%+v err=%v", res, err)
+	}
+	var published bool
+	if err := h.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM outbox WHERE kind=$1)`, KindPRReview).Scan(&published); err != nil || published {
+		t.Fatalf("分支审计不能安排 PR 评论：published=%v err=%v", published, err)
+	}
+}
+
+func TestTriggerManualPRUsesBaseRules(t *testing.T) {
+	h, ev := newParallelReview(t)
+	h.git.run("checkout", "-q", "-b", ev.HeadRef)
+	head := h.git.commit(map[string]string{".kiln/agent/review.md": "分支规则"}, "head")
+	h.fake.SetPull(&fakegithub.Repo{Owner: h.repo.Owner, Name: h.repo.Name}, fakegithub.Pull{
+		Number: ev.PRNumber, HeadRef: ev.HeadRef, HeadSHA: head, BaseRef: ev.BaseRef, BaseSHA: ev.BaseSHA,
+	})
+	r, err := h.svc.TriggerManual(t.Context(), ManualRequest{Repo: h.repo, PRNumber: ev.PRNumber, Actor: "bob"})
+	if err != nil || r == nil || r.State != StateReady || r.PRNumber != ev.PRNumber || r.TriggerSource != "manual" ||
+		r.Sender != "bob" || r.HeadSHA != head || r.RulesCommit != ev.BaseSHA || r.Instructions != "规则" {
+		t.Fatalf("手动 PR 审计应从目标分支读取规则：%+v err=%v", r, err)
+	}
+}
+
 func TestSubmitResultRejectsStaleEpochAndSavesReport(t *testing.T) {
 	t.Parallel()
 	h, baseSHA := newHarness(t, map[string]string{
