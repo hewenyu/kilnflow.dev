@@ -138,11 +138,14 @@ func List(ctx context.Context, q store.Querier, repoID int64, limit int) ([]*Rec
 	return scanRecords(rows)
 }
 
-// ListVisible 返回仓库最近的 limit 条记录（新的在前），在 SQL 的 LIMIT 之前排除因目标分支不是发版分支而跳过的记录：
+// ListVisible 返回每个仓库最近的 limit 条记录（新的在前），在 SQL 的 LIMIT 之前排除因目标分支不是发版分支而跳过的记录：
 // 高频的开发分支合并不把正式版本的记录挤出 Dashboard 的最近列表。CLI 用 List。
-func ListVisible(ctx context.Context, q store.Querier, repoID int64, limit int) ([]*Record, error) {
-	rows, err := q.Query(ctx, `SELECT `+recordCols+` FROM auto_tags WHERE repo_id=$1 AND NOT (state='skipped' AND skip_code=$3)
-		ORDER BY id DESC LIMIT $2`, repoID, limit, SkipCodeBranchNotRelease)
+func ListVisible(ctx context.Context, q store.Querier, repoIDs []int64, limit int) ([]*Record, error) {
+	rows, err := q.Query(ctx, `SELECT t.* FROM unnest($1::bigint[]) AS r(rid)
+		CROSS JOIN LATERAL (
+			SELECT `+recordCols+` FROM auto_tags WHERE repo_id=r.rid AND NOT (state='skipped' AND skip_code=$3)
+			ORDER BY id DESC LIMIT $2
+		) t ORDER BY t.repo_id, t.id DESC`, repoIDs, limit, SkipCodeBranchNotRelease)
 	if err != nil {
 		return nil, err
 	}

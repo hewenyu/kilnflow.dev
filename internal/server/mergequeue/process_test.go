@@ -1220,7 +1220,7 @@ func TestRecentByFinishedAt(t *testing.T) {
 		h.exec(`INSERT INTO merge_queue (repo_id, pr_number, state, finished_at) VALUES ($1, $2, 'removed', now() - interval '1 day')`, repoID, pr)
 	}
 	h.exec(`INSERT INTO merge_queue (repo_id, pr_number) VALUES ($1, 5)`, repoID)
-	es, err := Recent(h.ctx, h.db, repoID, 3)
+	es, err := Recent(h.ctx, h.db, []int64{repoID}, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
