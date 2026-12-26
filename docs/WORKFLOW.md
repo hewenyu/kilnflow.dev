@@ -187,7 +187,7 @@ job 只能是 `steps`（在 Runner 上执行）、`release`、`image` 之一，�
 
 输出恰好是一个 `.tgz` 时原样发布，包内 `package.json` 的 `name`、`version` 须与配置和 tag 一致，此时不能写 `files`、`package`；`private: true` 的包拒绝发布。tag 须是合法的 semver（可选 `v` 前缀、允许预发布段如 `1.2.3-rc.1`，禁止构建元数据 `+…`），npm 版本是去掉可选 `v` 前缀后的 tag。
 
-**`release.images[]`**：推送容器镜像；上游输出须是 OCI image layout（如 `buildctl --output type=oci,tar=false`），上游带矩阵时合并成一个多平台 index。
+**`release.images[]`**：推送容器镜像；上游输出须是 OCI image layout（如 `buildctl --output type=oci,tar=false`），上游带矩阵时合并成一个多平台 index。同一发布 job 中，规范化后的镜像名和 tag 组合须唯一，包括浮动 tag。
 
 | 字段 | 默认 | 规则 |
 |---|---|---|
