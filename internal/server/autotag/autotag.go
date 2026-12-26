@@ -38,6 +38,7 @@ const SkipCodeBranchNotRelease = mqevents.SkipCodeBranchNotRelease
 const (
 	auditActor    = "autotag"
 	maxSteps      = 10
+	maxPlanTries  = 6
 	maxReasonLen  = 1000
 	sweepInterval = 10 * time.Minute
 )
@@ -186,7 +187,7 @@ var ErrNotRetryable = errors.New("只能重试失败或跳过的记录")
 // 列表中会被认出来，列表滞后时创建同名 tag 得到"已存在"，按名字读到指向这个 commit 也会认出来）并通知执行者。
 func (s *Service) Retry(ctx context.Context, repoID int64, sha, actor string) error {
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE auto_tags SET state='pending', tag='', reason='', reason_code='', reason_params='{}', skip_code='',
+		tag, err := tx.Exec(ctx, `UPDATE auto_tags SET state='pending', tries=0, tag='', reason='', reason_code='', reason_params='{}', skip_code='',
 			updated_at=now() WHERE repo_id=$1 AND sha=$2 AND state IN ('failed','skipped')`, repoID, sha)
 		if err != nil {
 			return err
@@ -326,10 +327,27 @@ func (s *Service) planTagged(ctx context.Context, repo *store.Repo) error {
 	var errs []error
 	for _, r := range recs {
 		if err := s.plan(ctx, repo, r); err != nil {
-			n := note(ReasonRetrying, NoteParams{Detail: err.Error()})
-			if _, uerr := s.db.Exec(ctx, `UPDATE auto_tags SET tries=tries+1, reason=$2, reason_code=$3, reason_params=$4, updated_at=now()
-				WHERE id=$1 AND state='tagged'`, r.ID, shorten.Text(n.Text(), maxReasonLen), n.Code, n.Params); uerr != nil {
-				err = errors.Join(err, uerr)
+			tries := r.Tries + 1
+			if tries >= maxPlanTries {
+				reason := shorten.Text("规划发布连续失败，已停止自动重试："+err.Error(), maxReasonLen)
+				if uerr := s.db.Tx(ctx, func(tx pgx.Tx) error {
+					tag, terr := tx.Exec(ctx, `UPDATE auto_tags SET state='failed', tries=$2, reason=$3, reason_code='', reason_params='{}', updated_at=now()
+						WHERE id=$1 AND state='tagged'`, r.ID, tries, reason)
+					if terr != nil || tag.RowsAffected() == 0 {
+						return terr
+					}
+					detail := auditFields(r)
+					detail["reason"] = reason
+					return store.Audit(ctx, tx, auditActor, "autotag.failed", detail)
+				}); uerr != nil {
+					err = errors.Join(err, uerr)
+				}
+			} else {
+				n := note(ReasonRetrying, NoteParams{Detail: err.Error()})
+				if _, uerr := s.db.Exec(ctx, `UPDATE auto_tags SET tries=$2, reason=$3, reason_code=$4, reason_params=$5, updated_at=now()
+					WHERE id=$1 AND state='tagged'`, r.ID, tries, shorten.Text(n.Text(), maxReasonLen), n.Code, n.Params); uerr != nil {
+					err = errors.Join(err, uerr)
+				}
 			}
 			errs = append(errs, fmt.Errorf("自动打 tag（%s，PR #%d）：%w", shorten.Hash(r.SHA), r.PR, err))
 		}
@@ -349,7 +367,8 @@ type pass struct {
 	loaded bool
 	// occupied 是这次处理中按名字读到、已经指向其他 commit 的 tag（名字 → commit）：tag 列表可能滞后、还看不到它们，
 	// 重新计算时要算进去，否则会反复算出同一个名字。
-	occupied map[string]string
+	occupied     map[string]string
+	platformTags map[string][]forge.Tag
 }
 
 // permanentError 是重试没有意义的失败（配置错误、平台拒绝）：记为 failed 后继续处理后面的记录。
@@ -700,9 +719,17 @@ func branchVerdict(baseRef string, t *mergecfg.TagConfig, mergeDefault string) (
 
 // knownTags 返回带前缀的版本 tag（名字 → commit）：平台上的，加上 Kiln 自己记下的（平台的列表可能滞后，PLAN #29.4）。
 func (p *pass) knownTags(ctx context.Context, prefix string) (map[string]string, error) {
-	list, err := p.f.Tags(ctx, prefix, func(name string) bool { return IsVersionTag(prefix, name) })
-	if err != nil {
-		return nil, fmt.Errorf("列出 tag：%w", err)
+	if p.platformTags == nil {
+		p.platformTags = map[string][]forge.Tag{}
+	}
+	list, cached := p.platformTags[prefix]
+	if !cached {
+		var err error
+		list, err = p.f.Tags(ctx, prefix, func(name string) bool { return IsVersionTag(prefix, name) })
+		if err != nil {
+			return nil, fmt.Errorf("列出 tag：%w", err)
+		}
+		p.platformTags[prefix] = list
 	}
 	out := make(map[string]string, len(list))
 	for _, t := range list {

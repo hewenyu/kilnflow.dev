@@ -89,7 +89,6 @@ func (i *Ingester) Run(ctx context.Context) {
 	}
 }
 
-// webhookEvent 是 events 表中待处理的一条记录。
 type webhookEvent struct {
 	ID, Type, Action string
 	Payload          []byte
@@ -97,7 +96,11 @@ type webhookEvent struct {
 }
 
 func (i *Ingester) ingestBatch(ctx context.Context) int {
-	rows, err := i.db.Query(ctx, `SELECT delivery_id, event_type, coalesce(action,''), payload, attempts FROM events
+	type meta struct {
+		ID, Type, Action string
+		Attempts         int
+	}
+	rows, err := i.db.Query(ctx, `SELECT delivery_id, event_type, coalesce(action,''), attempts FROM events
 		WHERE processed_at IS NULL AND next_attempt_at <= now() ORDER BY received_at LIMIT $1`, eventBatch)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -105,18 +108,29 @@ func (i *Ingester) ingestBatch(ctx context.Context) int {
 		}
 		return 0
 	}
-	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[webhookEvent])
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[meta])
 	if err != nil {
 		if ctx.Err() == nil {
 			i.log.Error("读取 events", "err", err)
 		}
 		return 0
 	}
-	for _, e := range list {
+	for _, m := range list {
 		if ctx.Err() != nil {
 			return 0
 		}
-		i.ingestOne(ctx, e)
+		var payload []byte
+		err := i.db.QueryRow(ctx, `SELECT payload FROM events WHERE delivery_id=$1 AND processed_at IS NULL`, m.ID).Scan(&payload)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				i.log.Error("读取 event payload", "delivery", m.ID, "err", err)
+			}
+			return 0
+		}
+		i.ingestOne(ctx, webhookEvent{ID: m.ID, Type: m.Type, Action: m.Action, Payload: payload, Attempts: m.Attempts})
 	}
 	return len(list)
 }

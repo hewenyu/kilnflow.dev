@@ -111,7 +111,8 @@ func (s *Server) listReviews(w http.ResponseWriter, r *http.Request) {
 // pullPatches 返回 PR（head 与它的父 commit 之间）每个变更文件的 patch。
 func (s *Server) pullPatches(r *http.Request, rp *Repo, n string) map[string]string {
 	s.mu.Lock()
-	head := s.prHeads[n]
+	num, _ := strconv.Atoi(n)
+	head := s.prHeads[pullKey(rp.FullName(), num)]
 	s.mu.Unlock()
 	out := map[string]string{}
 	if head == "" {

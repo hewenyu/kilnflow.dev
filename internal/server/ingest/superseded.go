@@ -62,6 +62,9 @@ const maxPushChain = 100
 // 它的 after 等于当前的起点时把起点移到它的 before。按收到的先后严格向前，force push 来回也不会循环。
 // 追溯到上限仍没有走完时返回空：改动的范围不完整，paths 按匹配处理（与新分支相同），宁可多构建也不漏掉。
 func (i *Ingester) pushChangesBase(ctx context.Context, delivery string, repoID int64, ref, before string) (string, error) {
+	if before == "" || before == gitref.ZeroSHA {
+		return before, nil
+	}
 	var at time.Time
 	err := i.db.QueryRow(ctx, `SELECT received_at FROM events WHERE delivery_id=$1`, delivery).Scan(&at)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -70,24 +73,31 @@ func (i *Ingester) pushChangesBase(ctx context.Context, delivery string, repoID 
 	if err != nil {
 		return "", err
 	}
-	for range i.pushChainLimit {
-		if before == "" || before == gitref.ZeroSHA {
-			return before, nil
-		}
-		var prev string
-		err := i.db.QueryRow(ctx, `SELECT coalesce(payload->>'before',''), received_at FROM events
-			WHERE event_type='push' AND payload->'repository'->>'id'=$1 AND payload->>'ref'=$2 AND payload->>'after'=$3
-			  AND received_at < $4 AND (processed_at IS NULL OR result IN ($5, 'failed'))
-			ORDER BY received_at DESC LIMIT 1`,
-			strconv.FormatInt(repoID, 10), ref, before, at, supersededResult).Scan(&prev, &at)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return before, nil
-		}
-		if err != nil {
-			return "", err
-		}
-		before = prev
+	var depth int
+	var cur string
+	err = i.db.QueryRow(ctx, `WITH RECURSIVE chain(depth, cur, at) AS (
+			SELECT 0, $3::text, $4::timestamptz
+			UNION ALL
+			SELECT c.depth + 1, p.prev, p.received_at
+			FROM chain c
+			JOIN LATERAL (
+				SELECT coalesce(payload->>'before','') AS prev, received_at
+				FROM events
+				WHERE event_type='push' AND payload->'repository'->>'id'=$1 AND payload->>'ref'=$2
+				  AND payload->>'after'=c.cur AND received_at < c.at
+				  AND (processed_at IS NULL OR result IN ($5, 'failed'))
+				ORDER BY received_at DESC LIMIT 1
+			) p ON c.depth < $6 AND c.cur <> '' AND c.cur <> $7
+		)
+		SELECT depth, cur FROM chain ORDER BY depth DESC LIMIT 1`,
+		strconv.FormatInt(repoID, 10), ref, before, at, supersededResult, i.pushChainLimit, gitref.ZeroSHA,
+	).Scan(&depth, &cur)
+	if err != nil {
+		return "", err
 	}
-	i.log.Warn("追溯过时的 push 超过上限，paths 按匹配处理", "repo", repoID, "ref", ref, "limit", i.pushChainLimit)
-	return "", nil
+	if depth >= i.pushChainLimit && cur != "" && cur != gitref.ZeroSHA {
+		i.log.Warn("追溯过时的 push 超过上限，paths 按匹配处理", "repo", repoID, "ref", ref, "limit", i.pushChainLimit)
+		return "", nil
+	}
+	return cur, nil
 }

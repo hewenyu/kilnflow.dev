@@ -144,6 +144,7 @@ func (w *Worker) publishOnce(ctx context.Context) bool {
 	}
 	if err := w.finishPublishJob(ctx, j.ID, res); err != nil {
 		w.log.Error("结束发布 job", "job", j.ID, "err", err)
+		_, _ = w.db.Exec(context.WithoutCancel(ctx), `UPDATE jobs SET lease_expires_at = now() + interval '5 seconds' WHERE id=$1 AND state='running'`, j.ID)
 	}
 	w.hub.All()
 	return true

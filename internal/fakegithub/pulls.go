@@ -89,7 +89,7 @@ func (s *Server) SetPull(r *Repo, p Pull) {
 		s.pulls = map[string]*Pull{}
 	}
 	s.pulls[pullKey(r.FullName(), p.Number)] = &p
-	s.prHeads[strconv.Itoa(p.Number)] = p.HeadSHA
+	s.prHeads[pullKey(r.FullName(), p.Number)] = p.HeadSHA
 }
 
 // UpdatePull 在锁内修改已登记的 PR（例如推送新 commit、加 label、关闭）。
@@ -98,7 +98,7 @@ func (s *Server) UpdatePull(r *Repo, number int, f func(p *Pull)) {
 	defer s.mu.Unlock()
 	if p := s.pulls[pullKey(r.FullName(), number)]; p != nil {
 		f(p)
-		s.prHeads[strconv.Itoa(number)] = p.HeadSHA
+		s.prHeads[pullKey(r.FullName(), number)] = p.HeadSHA
 	}
 }
 
@@ -281,7 +281,7 @@ func (s *Server) updateBranch(w http.ResponseWriter, r *http.Request) {
 	}
 	p.HeadSHA = sha
 	p.Updates++
-	s.prHeads[strconv.Itoa(p.Number)] = sha
+	s.prHeads[pullKey(rp.FullName(), p.Number)] = sha
 	writeJSON(w, http.StatusAccepted, map[string]any{"message": "Updating pull request branch."})
 }
 

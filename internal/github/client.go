@@ -22,8 +22,7 @@ const (
 	userAgent  = "kiln-server"
 	mediaType  = "application/vnd.github+json"
 
-	// maxResponseSize 是读取单个响应体的上限。
-	maxResponseSize = 256 << 20
+	maxResponseSize = 32 << 20
 	// maxErrorMessage 是非 JSON 错误响应保留的最大长度（字节）。
 	maxErrorMessage = 300
 	// defaultHTTPTimeout 是未配置 HTTP 客户端时的总超时（上传大 asset 需要较长时间）。
@@ -87,10 +86,11 @@ type Client struct {
 	UploadURL string // 默认 https://uploads.github.com
 	HTTP      *http.Client
 
-	mu     sync.Mutex
-	jwt    string
-	jwtExp time.Time
-	tokens map[int64]cachedToken
+	mu            sync.Mutex
+	jwt           string
+	jwtExp        time.Time
+	tokens        map[int64]cachedToken
+	tokenInflight map[int64]*tokenCall
 	// limits 是各 installation（App JWT 为 appLimitKey）的限流状态，见 ratelimit.go。
 	limits map[int64]*limitState
 	// clock 为 nil 时使用 time.Now（测试中替换），通过 now() 读取。
@@ -100,6 +100,12 @@ type Client struct {
 type cachedToken struct {
 	token string
 	exp   time.Time
+}
+
+type tokenCall struct {
+	done  chan struct{}
+	token string
+	err   error
 }
 
 func (c *Client) api() string {

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -75,7 +74,7 @@ func (s *Server) authorJSON(login string) map[string]any {
 // PullRequestPayload 构造 pull_request 事件（同仓库的分支）。
 func (s *Server) PullRequestPayload(r *Repo, action string, number int, headRef, headSHA, baseRef, baseSHA string) map[string]any {
 	s.mu.Lock()
-	s.prHeads[strconv.Itoa(number)] = headSHA
+	s.prHeads[pullKey(r.FullName(), number)] = headSHA
 	s.mu.Unlock()
 	repo := s.repoJSON(r)
 	user := s.userJSON()

@@ -262,7 +262,7 @@ func (p *pass) recordIssuesFailure(ctx context.Context, e *mergedEntry, cause er
 	tries := e.Tries + 1
 	params := NoteParams{Tries: tries, Detail: cause.Error(), Rejected: forge.IsRejected(cause)}
 	state, code := issuesPending, StatusIssuesRetry
-	if p.s.now().Sub(e.Finished) >= closeIssuesGiveUp {
+	if forge.IsNotFoundOrGone(cause) || p.s.now().Sub(e.Finished) >= closeIssuesGiveUp {
 		state, code = issuesFailed, StatusIssuesGaveUp
 	}
 	st := note(code, params)

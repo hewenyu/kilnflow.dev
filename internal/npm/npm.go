@@ -71,10 +71,14 @@ type PublishRequest struct {
 	Name    string // 完整包名，如 @acme/kilnflow-runner-darwin-arm64
 	Version string
 	// Manifest 是 package.json 的内容，原样放进 versions[Version]；其中的 name、version 必须与上面一致（可以不写）。
-	Manifest map[string]any
-	Tarball  []byte // npm tarball（.tgz）
-	DistTag  string // 如 latest、next
-	Access   string // AccessPublic 或 AccessRestricted
+	Manifest    map[string]any
+	Tarball     []byte // npm tarball（.tgz）；设置 OpenTarball 时可为空
+	OpenTarball func() (io.ReadCloser, error)
+	TarballSize int64
+	Integrity   string
+	Shasum      string
+	DistTag     string // 如 latest、next
+	Access      string // AccessPublic 或 AccessRestricted
 }
 
 // Error 是 registry 返回的错误（状态码不是 2xx）。错误信息只包含方法、路径、状态码和 registry 的说明，不含请求头。
@@ -454,14 +458,14 @@ func IsPrivate(manifest map[string]any) bool {
 // Publish 发布一个版本（PUT <registry>/<name>，请求体与 npm publish 相同）。不重试：错误满足 Uncertain 时
 // 版本可能已经发布，调用方应先 Get 查询；版本已存在时 registry 返回 403。
 func (c *Client) Publish(ctx context.Context, req *PublishRequest) error {
-	body, err := c.publishBody(req)
+	size, openBody, err := c.publishBody(req)
 	if err != nil {
 		return err
 	}
 	r := request{
-		method: http.MethodPut, path: escapeName(req.Name), size: int64(len(body)),
+		method: http.MethodPut, path: escapeName(req.Name), size: size,
 		header: http.Header{"Accept": {"application/json"}, "Content-Type": {"application/json"}},
-		body:   func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil },
+		body:   openBody,
 	}
 	resp, err := c.send(ctx, r)
 	if err != nil {
@@ -475,28 +479,45 @@ func (c *Client) Publish(ctx context.Context, req *PublishRequest) error {
 }
 
 // publishBody 生成 npm publish 的文档（与 libnpmpublish 相同）。
-func (c *Client) publishBody(req *PublishRequest) ([]byte, error) {
+func (c *Client) publishBody(req *PublishRequest) (int64, func() (io.ReadCloser, error), error) {
 	switch {
 	case c.token == "":
-		return nil, errors.New("发布 npm 包需要 token")
+		return 0, nil, errors.New("发布 npm 包需要 token")
 	case req.Version == "":
-		return nil, fmt.Errorf("发布 %s：版本为空", req.Name)
+		return 0, nil, fmt.Errorf("发布 %s：版本为空", req.Name)
 	case req.DistTag == "":
-		return nil, fmt.Errorf("发布 %s@%s：dist-tag 为空", req.Name, req.Version)
+		return 0, nil, fmt.Errorf("发布 %s@%s：dist-tag 为空", req.Name, req.Version)
 	case req.Access != AccessPublic && req.Access != AccessRestricted:
-		return nil, fmt.Errorf("发布 %s@%s：access 必须是 public 或 restricted，不能是 %q", req.Name, req.Version, req.Access)
-	case len(req.Tarball) == 0:
-		return nil, fmt.Errorf("发布 %s@%s：tarball 为空", req.Name, req.Version)
+		return 0, nil, fmt.Errorf("发布 %s@%s：access 必须是 public 或 restricted，不能是 %q", req.Name, req.Version, req.Access)
+	}
+	var (
+		tarballSize int64
+		integrity   string
+		shasum      string
+	)
+	if req.OpenTarball != nil {
+		if req.TarballSize <= 0 {
+			return 0, nil, fmt.Errorf("发布 %s@%s：tarball 为空", req.Name, req.Version)
+		}
+		if req.Integrity == "" || req.Shasum == "" {
+			return 0, nil, fmt.Errorf("发布 %s@%s：流式上传缺少 integrity 或 shasum", req.Name, req.Version)
+		}
+		tarballSize, integrity, shasum = req.TarballSize, req.Integrity, req.Shasum
+	} else {
+		if len(req.Tarball) == 0 {
+			return 0, nil, fmt.Errorf("发布 %s@%s：tarball 为空", req.Name, req.Version)
+		}
+		tarballSize, integrity, shasum = int64(len(req.Tarball)), Integrity(req.Tarball), Shasum(req.Tarball)
 	}
 	if err := ValidName(req.Name); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if IsPrivate(req.Manifest) {
-		return nil, fmt.Errorf("发布 %s@%s：%w", req.Name, req.Version, ErrPrivate)
+		return 0, nil, fmt.Errorf("发布 %s@%s：%w", req.Name, req.Version, ErrPrivate)
 	}
 	for _, f := range []struct{ key, want string }{{"name", req.Name}, {"version", req.Version}} {
 		if v, ok := req.Manifest[f.key]; ok && v != f.want {
-			return nil, fmt.Errorf("发布 %s@%s：package.json 中的 %s 是 %v，与要发布的 %q 不一致", req.Name, req.Version, f.key, v, f.want)
+			return 0, nil, fmt.Errorf("发布 %s@%s：package.json 中的 %s 是 %v，与要发布的 %q 不一致", req.Name, req.Version, f.key, v, f.want)
 		}
 	}
 	m := maps.Clone(req.Manifest)
@@ -509,26 +530,90 @@ func (c *Client) publishBody(req *PublishRequest) ([]byte, error) {
 	}
 	// npm 的附件名和 tarball 路径都用完整包名（registry 会把下载地址改写成 <name>/-/<不含 scope 的名字>-<version>.tgz）
 	file := req.Name + "-" + req.Version + ".tgz"
-	dist["integrity"], dist["shasum"] = Integrity(req.Tarball), Shasum(req.Tarball)
+	dist["integrity"], dist["shasum"] = integrity, shasum
 	dist["tarball"] = c.base + req.Name + "/-/" + file
 	m["_id"], m["name"], m["version"], m["dist"] = req.Name+"@"+req.Version, req.Name, req.Version, dist
 
+	attachment := map[string]any{
+		"content_type": "application/octet-stream",
+		"length":       tarballSize,
+	}
 	doc := map[string]any{
-		"_id":       req.Name,
-		"name":      req.Name,
-		"dist-tags": map[string]string{req.DistTag: req.Version},
-		"versions":  map[string]any{req.Version: m},
-		"access":    req.Access,
-		"_attachments": map[string]any{file: map[string]any{
-			"content_type": "application/octet-stream",
-			"data":         base64.StdEncoding.EncodeToString(req.Tarball),
-			"length":       len(req.Tarball),
-		}},
+		"_id":          req.Name,
+		"name":         req.Name,
+		"dist-tags":    map[string]string{req.DistTag: req.Version},
+		"versions":     map[string]any{req.Version: m},
+		"access":       req.Access,
+		"_attachments": map[string]any{file: attachment},
 	}
 	if d, ok := req.Manifest["description"]; ok {
 		doc["description"] = d
 	}
-	return json.Marshal(doc)
+	if req.OpenTarball == nil {
+		attachment["data"] = base64.StdEncoding.EncodeToString(req.Tarball)
+		body, err := json.Marshal(doc)
+		if err != nil {
+			return 0, nil, err
+		}
+		return int64(len(body)), func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }, nil
+	}
+	return streamPublishBody(doc, attachment, tarballSize, req.OpenTarball)
+}
+
+func streamPublishBody(doc, attachment map[string]any, tarballSize int64, openTarball func() (io.ReadCloser, error)) (int64, func() (io.ReadCloser, error), error) {
+	placeholder := "__kiln_tarball_data__"
+	var raw []byte
+	for {
+		attachment["data"] = placeholder
+		var err error
+		raw, err = json.Marshal(doc)
+		if err != nil {
+			return 0, nil, err
+		}
+		if bytes.Count(raw, []byte(`"`+placeholder+`"`)) == 1 {
+			break
+		}
+		placeholder += "_"
+	}
+	prefix, suffix, _ := bytes.Cut(raw, []byte(placeholder))
+	encodedLen := ((tarballSize + 2) / 3) * 4
+	totalSize := int64(len(prefix)) + encodedLen + int64(len(suffix))
+	openBody := func() (io.ReadCloser, error) {
+		rc, err := openTarball()
+		if err != nil {
+			return nil, err
+		}
+		pr, pw := io.Pipe()
+		go func() {
+			defer rc.Close()
+			if err := writeStreamBody(pw, prefix, suffix, tarballSize, rc); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			_ = pw.Close()
+		}()
+		return pr, nil
+	}
+	return totalSize, openBody, nil
+}
+
+func writeStreamBody(w io.Writer, prefix, suffix []byte, tarballSize int64, rc io.Reader) error {
+	if _, err := w.Write(prefix); err != nil {
+		return err
+	}
+	enc := base64.NewEncoder(base64.StdEncoding, w)
+	n, err := io.Copy(enc, rc)
+	if err == nil && n != tarballSize {
+		err = fmt.Errorf("tarball 实际读取 %d 字节，与预期 %d 字节不符", n, tarballSize)
+	}
+	if cerr := enc.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(suffix)
+	return err
 }
 
 // request 描述一次请求。body 每次尝试都会重新调用，为 nil 表示没有请求体。
