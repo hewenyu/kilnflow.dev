@@ -21,7 +21,7 @@
 * **权限**：Contents RW、Checks RW、Issues RW、Metadata R、Pull requests RW；安装范围 `Only on this account`。使用 Rulesets 保护 tag 的仓库须将 App 加入 bypass 列表。
 * **Token 分级**：App JWT（9 分钟缓存）→ Installation token（按 installation 缓存，过期前 5 分钟刷新）；CI Runner 所需的 git token 由 Server **按操作单独签发、单仓库窄权限、用后吊销**（见 [04 [K-CI-EXEC]](04-ci-exec.md)）。
 * **Ingest 流水线**：HMAC 验签 → `events` 按 `delivery_id` 去重 → 202 立即响应 → 后台异步三道过滤（账号白名单 + 授权仓库定向校验 + 本 App 推送的 tag 仅更新 `ref_heads`；本 App 分支 push 与 PR 事件照常处理）。
-* **过时事件判定**：按 `events.received_at` 顺序判定；已有同一 PR 状态变化或同一 ref 更新 `after` 的较新事件时，旧事件按过时忽略；连续未规划成功的分支 push 向前合并 `before` 范围用于 `paths` 匹配（最多回溯 100 条）。
+* **过时事件判定**：按 `events.received_at` 顺序判定；同一 PR 的开关状态、head 或目标分支变更及同一 ref 更新 `after` 后，忽略过时事件。草稿转换以最新快照为准，仍按原始 `opened` 等事件规划 CI。连续未规划成功的分支 push 向前合并 `before` 范围用于 `paths` 匹配（最多回溯 100 条）。
 * **对账（C12）**：默认不做周期对账；支持显式补对账（Dashboard / `kiln repo reconcile`），首次对账只记基线不触发构建（防误发布历史 tag）；可选开启周期对账（须同时设 `KILN_RECONCILE_INTERVAL` 与 `KILN_RECONCILE_REPOS`，限流剩余低于 20% 自动跳过）。
 
 ### 1.2 Check Run 与速率预算
@@ -75,7 +75,7 @@
 ### 3.2 关闭关联 Issue 与 C19 至多一次（§29.8）
 
 * App 合并 PR 不会自动触发 GitHub `Closes #N`，由队列执行者在请求合并时经 GraphQL `closingIssuesReferences` 一次性冻结当时仍打开的同仓关联 Issue（最多 50 个），合并后逐个留言并关闭（24 小时放弃）。
-* **无幂等键写操作铁律（C19）**：出队评论（`comment_state=attempted`）、关闭 Issue 的留言与关闭（`pending → commenting → closing → closed`）在调用前落盘意图；明确未生效（4xx/限流）清标重试；**结果不明（网络/超时/5xx，`forge.Uncertain`）绝不重试**，只读核对状态或标 `unknown` 交人；人工经 `ResolveIssues` 恢复时，`retry` 将 `unknown` 回退为 `closing`（先查平台状态、不重复留言）并重置重试计数，`dismiss` 记为已处理并写入审计日志。
+* **无幂等键写操作铁律（C19）**：出队评论（`comment_state=attempted`）、关闭 Issue 的留言与关闭（`pending → commenting → closing → closed`）在调用前落盘意图；明确未生效（4xx/限流）清标重试；**结果不明（网络/超时/5xx，`forge.Uncertain`）绝不重试**，只读核对状态或标 `unknown` 交人；人工经 `ResolveIssues` 恢复时，`retry` 将 `unknown` 回退为 `closing`（先查平台状态、不重复留言），重置重试计数并在同一事务通知队列执行者。`dismiss` 记为已处理并写入审计日志。
 
 
 ---

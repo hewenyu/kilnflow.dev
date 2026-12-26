@@ -201,14 +201,16 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 			return "", err
 		}
 	}
-	if action == actionClosed || prTriggersBuild(action, p.Changes.Base != nil) {
-		// 关闭（取消 run）和规划都以 PR 最新的状态为准
-		s := prSnapshot{Number: pr.Number, State: pr.State, Head: pr.Head.SHA, Base: pr.Base.Ref}
-		if stale, err := i.prSuperseded(ctx, delivery, repo.ID, s); err != nil {
+	if action == actionClosed || action == actionConvertedToDraft || prTriggersBuild(action, p.Changes.Base != nil) {
+		s := prSnapshot{Number: pr.Number, State: pr.State, Head: pr.Head.SHA, Base: pr.Base.Ref, Draft: pr.Draft || action == actionConvertedToDraft}
+		stale, draft, err := i.prStatusAfter(ctx, delivery, repo.ID, s)
+		if err != nil {
 			return "", err
-		} else if stale {
+		}
+		if stale || (action == actionConvertedToDraft && !draft) || (action == actionReadyForReview && draft) {
 			return supersededResult, nil
 		}
+		pr.Draft = draft
 	}
 	if action == actionClosed {
 		return i.pullClosed(ctx, repo, pr.Number, autoTag)
