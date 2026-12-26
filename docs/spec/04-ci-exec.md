@@ -8,7 +8,7 @@
 >
 > 1. **每个 job 至多提交一次结果（D11）**：所有状态变更带 `epoch = $2 AND state = 'running'`；过期上报一律 `STALE_EPOCH`。
 > 2. **领取或预留即** **`running`（C22）**：同事务选中、`epoch+1`、创建 attempt；未真正开始前 `jobs.started_at IS NULL`。
-> 3. **AI 永不混入 CI**：`jobs` 只承载 CI `normal` 与 `publish` job；CI 调度快照只读 `ci_runners`，`runner.v1` 拒绝 AI 节点。
+> 3. **AI 永不混入 CI**：`jobs` 只承载 CI `normal` 与 `publish` job；CI 调度快照只读 `ci_runners`，`runner.v1` 仅服务 CI Runner。
 
 
 ---
@@ -22,7 +22,7 @@
 
 
   1. 计算 `action_key`（含已确定的上游 manifest digest；发布 job 跳过缓存直达第 4 步）；
-  2. 可缓存（`cache: true`、非 `effects`、非 `force_execute`）且 `action_cache` 命中非 suspect 条目 → 直接 `succeeded`（记 `cached_from_job_id`，不占 Runner、不下发 secret）；
+  2. 可缓存（`cache: true`、非 `effects`、非 `force_execute`）且 `action_cache` 命中有效条目 → 直接 `succeeded`（记 `cached_from_job_id`，不占 Runner、不下发 secret）；
   3. 可缓存且存在同 `action_key`、非 `force_execute` 的 `pending`/`running` job → 保持 `waiting`、`follows_job_id` 指向之（**同 key 合并**；被跟随者成功则同事务成功，失败则清空 `follows_job_id` 重新判定，**不继承失败**）；
   4. 否则 → `pending`，进程内唤醒 Acquire 长轮询。
 * **Run 结论**：有 `failed`/`timed_out` → `failure`；否则有 `cancel_reason != fail_fast` 的 `cancelled` → `cancelled`；否则 `success`（`skipped` 不影响）。PR run 结束同事务写 outbox `pr.verified`。

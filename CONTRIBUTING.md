@@ -23,7 +23,7 @@ go run ./cmd/kiln lint   # 改了 .kiln/workflows 或 .kiln/merge.yml 时
 
 ## 3. 提交前先让 AI 审一遍
 
-PR 会由 Kiln 的 AI 审计（AI 执行节点上的 Agent）按 [`.kiln/agent/review.md`](.kiln/agent/review.md) 深度审计；提 PR 前先用自己的 AI 工具（Codex、Claude Code 等）按同一份说明审一遍，例如：
+PR 会由 Kiln 的 AI 审计（云端 AI 审计驱动）按 [`.kiln/agent/review.md`](.kiln/agent/review.md) 深度审计；提 PR 前先用自己的 AI 工具（Codex、Claude Code 等）按同一份说明审一遍，例如：
 
 ```text
 按 .kiln/agent/review.md 审计 `git diff master...HEAD` 的改动：先跑通第 1 节的命令，再按第 2 节的维度（正确性、安全、内聚与耦合、常量与变量、最佳实践、测试、设计文档）逐项检查，按第 3 节对关键逻辑做变异验证，确认测试不是无效的；列出问题和证据，能修的直接修掉，修不了或拿不准的写明原因。

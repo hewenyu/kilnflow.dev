@@ -4,7 +4,7 @@
 
 ## 一、规格目录
 
-按阅读顺序。编号和逻辑 ID（`K-*`）是稳定的引用名，代码注释和 PR 可以直接写 `K-ORCA`。
+按阅读顺序。编号和逻辑 ID（`K-*`）是稳定的引用名，代码注释和 PR 可以直接写 `K-AI-CORE`。
 
 | 规格 | 范围 |
 |---|---|
@@ -13,7 +13,7 @@
 | [04 [K-CI-EXEC]](spec/04-ci-exec.md) | CI Job 生命周期、租约与 epoch、统一调度（C22）、Runner 执行器、源码凭据与 `runner.v1` |
 | [05 [K-CI-STORE]](spec/05-ci-store.md) | CAS 存储、12 小时保留与 GC、action key 缓存、Runtime 体系与 CI Runner 自升级（C10、C16） |
 | [06 [K-GH-REL]](spec/06-github-release.md) | GitHub 事件与对账、Check Run、多目标发布、合并队列（C17）、自动打 tag 与自动入队（C18）、外部写操作至多一次（C19） |
-| [07 [K-AI-CORE]](spec/07-ai-core.md) | AI 领域现状（审计报告纯库 `internal/aireport` 与审计标准 `.kiln/agent/review.md`） |
+| [07 [K-AI-CORE]](spec/07-ai-core.md) | 云端 AI 审计状态机、可插拔驱动（`codex-cloud` MCP）、报告库 `internal/aireport` 与审计标准 `.kiln/agent/review.md` |
 | [10 [K-PRODUCT]](spec/10-product.md) | 产品定位、用户场景与 Dashboard 信息架构 |
 
 面向使用者的手册不在 `spec/`：workflow 语法见 [WORKFLOW.md](WORKFLOW.md)，部署与使用见 [DEPLOY.md](DEPLOY.md)，上传协议见 [UPLOAD-PROTOCOL.md](UPLOAD-PROTOCOL.md)，Dashboard 的视觉与组件契约见 [DESIGN.md](../DESIGN.md)，界面多语言见 [I18N.md](I18N.md)。

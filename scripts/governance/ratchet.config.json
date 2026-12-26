@@ -4,8 +4,6 @@
   "exclude": [
     "**/node_modules/**",
     "gen/**",
-    "kiln-orca/src/gen/**",
-    "kiln-orca/dist/**",
     "internal/server/web/ui/dist/**",
     "dist/**"
   ],
@@ -13,7 +11,7 @@
     {
       "id": "no-unexplained-ts-suppression",
       "pattern": "(?:\\/\\/+[ \\t/]*|\\/\\*+[ \\t*]*|^[ \\t*]*)@ts-(?:ignore|expect-error|nocheck)\\b(?![ \\t]*(?::|--|—)[ \\t]*(?!\\*\\/)\\S(?:(?!\\*\\/)[^\\r\\n]){6,}(?!\\*\\/)(?<!\\*)\\S)",
-      "include": ["web/src/**/*.{ts,tsx}", "kiln-orca/src/**/*.ts"],
+      "include": ["web/src/**/*.{ts,tsx}"],
       "exclude": ["**/*.d.ts"],
       "mustMatch": [
         "// @ts-ignore",
@@ -34,7 +32,7 @@
       "id": "no-new-eslint-disable",
       "pattern": "(?:\\/\\/[ \\t]*eslint-disable(?:-(?:next-)?line)?[^\\r\\n]*|\\/\\*\\s*eslint-disable(?:-(?:next-)?line)?[\\s\\S]*?\\*\\/)",
       "multiline": true,
-      "include": ["web/src/**/*.{ts,tsx}", "kiln-orca/src/**/*.ts"],
+      "include": ["web/src/**/*.{ts,tsx}"],
       "exclude": ["**/*.test.{ts,tsx}"],
       "mustMatch": [
         "// eslint-disable-next-line no-control-regex",

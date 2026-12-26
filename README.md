@@ -60,7 +60,7 @@
 | 缓存与回收 | 基于 action key 的分布式缓存、git bare 镜像、OCI 镜像缓存；Runner 本地容量上限与自动 GC |
 | 多目标发布 | GitHub Release、npm（含各平台 Runner 升级包）、Docker Hub、HTTP 上传；asset 统一打包、支持跨仓库发布 |
 | 合并与发版 | 内置合并队列（不依赖 GitHub 分支保护）、支持多目标分支独立排队、合入发版分支后自动打 tag |
-| AI 执行节点 | 独立 PR 审计（PR review）；Issue 自动选题 → 设计 → 实现 → 冲突/审计返修 → 自动合并 |
+| 云端 AI 审计 | 可插拔云端驱动（默认 `codex-cloud` MCP），基线规则防篡改，回写 Check Run 与 PR review 并接入合并门禁 |
 | 运维与管理 | 一次性注册令牌、Runner 按台升级与回滚、排空、缓存清单、补对账；Server 内嵌 Dashboard；完整 `kiln` CLI |
 
 ---
@@ -72,7 +72,7 @@
 - **只服务自有私有仓库**：GitHub App 仅接受白名单账号（`KILN_ALLOWED_ACCOUNTS`）的安装，**所有 fork PR 一律拒绝构建与审计**，不提供放开开关，以此保证受控信任边界。
 - **凭据最小化与隔离**：
   - 所有发布 token、secret 均使用主密钥信封加密存储在 Server 侧，不下发给构建机或浏览器；
-  - CI 与 AI 的 git 凭据均为 Server 按单次网络操作签发的短期单仓库 installation token，**操作结束立即吊销**，构建机与 AI 执行机无需配置个人 git 凭据或 SSH Key；
+  - CI Runner 的 git 凭据为 Server 按单次网络操作签发的短期单仓库 installation token，**操作结束立即吊销**，构建机无需配置个人 git 凭据或 SSH Key；
   - 仅在用户显式配置的范围内运行，不采集遥测数据，不上传本地私有信息。
 - **专注 CI，不做 CD**：不设审批流或人工门禁，发布仅由 `v*` tag 触发。
 - **不兼容 Marketplace Action**：不支持 `uses:`；表达式仅支持规划期可求值的上下文（`github`、`matrix`、`inputs`、`vars`、`secrets` 等）。
@@ -227,7 +227,7 @@ Server 依赖 Postgres 17。CI Runner 支持从 npm 检测新版本并在 Dashbo
 ```text
 .
 ├── cmd/                    # 三个 Go 入口：kiln-server、kiln-runner、kiln
-├── internal/server/        # Server 核心：ci/、mergequeue、autotag 及共用设施
+├── internal/server/        # Server 核心：ci/、ai/、mergequeue、autotag 及共用设施
 ├── internal/runner/        # CI Runner 执行引擎
 ├── internal/runnerkit/     # Runner 配置、注册、日志上传与自升级
 ├── internal/workflow/      # workflow 解析、表达式求值与 action key
@@ -268,7 +268,7 @@ go run ./cmd/kiln lint      # 修改 .kiln/ 后校验 workflow
 
 ## 项目状态
 
-Kiln 已处于**长期活跃自用与持续演进**阶段：CI、多目标发布、合并队列、自动打 tag、AI 独立审计与开发、Runner 按台自升级等核心链路已在自身仓库稳定运行，正式构建产物发布在 [GitHub Releases](https://github.com/hewenyu/kilnflow.dev/releases)。
+Kiln 已处于**长期活跃自用与持续演进**阶段：CI、多目标发布、合并队列、自动打 tag、云端 AI 审计、Runner 按台自升级等核心链路已在自身仓库稳定运行，正式构建产物发布在 [GitHub Releases](https://github.com/hewenyu/kilnflow.dev/releases)。
 
 后续规划方向：cosign 镜像签名、provenance 与 SBOM、`on: schedule` 定时触发、通知与监控指标、本地复现命令 `kiln run`、macOS 虚拟机执行器（tart）、弹性伸缩以及周期性 AI 审计。
 
