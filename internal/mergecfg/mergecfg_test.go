@@ -79,7 +79,6 @@ func TestParseRequired(t *testing.T) {
 	}
 }
 
-// Kiln 仓库自己的 .kiln/merge.yml：合并队列用 squash 合并，要求 CI 的测试和 AI 审计，审计通过后自动入队，合并后自动打 tag。
 func TestRepoConfig(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", Path))
 	if err != nil {
@@ -92,11 +91,13 @@ func TestRepoConfig(t *testing.T) {
 	if c.Method != MethodSquash {
 		t.Errorf("method %q，应为 %s", c.Method, MethodSquash)
 	}
-	if !slices.Contains(c.Required, "ci/test") || !slices.Contains(c.Required, AIReview) {
-		t.Errorf("required %v，应包含 ci/test 和 %s", c.Required, AIReview)
+	for _, check := range []string{"ci/web", "ci/test", "ci/build", "ci/governance"} {
+		if !slices.Contains(c.Required, check) {
+			t.Errorf("required %v，缺少 %s", c.Required, check)
+		}
 	}
-	if !c.Auto {
-		t.Error("auto 应为 true：验证和 AI 审计通过后自动入队")
+	if slices.Contains(c.Required, AIReview) || c.Auto {
+		t.Error("暂停自动审计期间，应手动入队且不等待 ai-review")
 	}
 	// Kiln 靠合并后自动打 tag 发版（PLAN #29.4）：删掉 tag 配置后合并不再打 tag、不再发布
 	if c.Tag == nil || c.Tag.PrefixOr() != "v" || c.Tag.Initial != "0.1.0" {

@@ -105,7 +105,7 @@ go run ./cmd/kiln lint   # 改了 .kiln/ 时
 - 用中文沟通；文档、注释、提交信息用中文。
 - 交互会话中，提交或推送前先征求用户同意；不在 `master` 上直接提交，先建分支。
 - 只跑能让这次改动的回归变红的最窄检查，如实报告跑了哪些命令；完整矩阵由 CI 负责。
-- PR 描述关联 issue（`Fixes #N` 只用于完整解决的 issue）。本仓库 PR 跑 `ci` 和 `ai-review`，结论发为 PR review；`.kiln/merge.yml` 开了 `auto: true`，验证通过后自动入队、squash 合并并打下一个补丁版本 tag（`release:minor` / `release:major` / `release:skip` 改变版本递增，`kiln:hold` 不自动入队）。
+- PR 描述关联 issue（`Fixes #N` 只用于完整解决的 issue）。本仓库 PR 跑 CI，暂停自动 AI 审计和自动入队；手动入队和发版流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 - 回复审计 finding 时说明改了什么或不采纳的理由，不要只写"已修复"。
 - 被要求做审计或审查时：只产出报告、PR review 或 issue，不改代码、不留下临时测试文件，除非用户明确要求修复。
 

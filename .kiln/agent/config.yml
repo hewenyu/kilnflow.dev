@@ -1,5 +1,6 @@
 version: 2
 review:
+  enabled: false
   provider: codex-cloud
   instructions: .kiln/agent/review.md
   trigger:
