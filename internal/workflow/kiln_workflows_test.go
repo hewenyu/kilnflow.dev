@@ -111,7 +111,7 @@ func TestKilnWorkflowsPRBuildOnly(t *testing.T) {
 					builds++
 				}
 			}
-			wantBuilds, wantSkipped := 4, 1 // web + 三平台 build
+			wantBuilds, wantSkipped := 5, 1
 			if name == "docker.yml" {
 				wantBuilds, wantSkipped = 2, 2
 			}
@@ -219,6 +219,8 @@ var releaseBinaries = []struct {
 	{"build", "server", "kiln-server", []string{"darwin/arm64", "linux/amd64", "linux/arm64"}},
 	{"build", "runner", "kiln-runner", []string{"darwin/arm64", "linux/amd64", "linux/arm64"}},
 	{"build", "cli", "kiln", []string{"darwin/arm64", "linux/amd64", "linux/arm64"}},
+	{"windows", "runner", "kiln-runner", []string{"windows/amd64"}},
+	{"windows", "cli", "kiln", []string{"windows/amd64"}},
 }
 
 // release.yml：build 在各平台的 host Runner 上使用锁定的 Go runtime 编译，版本取 tag；
@@ -246,7 +248,7 @@ func TestKilnReleasePlan(t *testing.T) {
 				switch j.JobID {
 				case "web":
 					checkReleaseWeb(t, sp, ciWebContainer)
-				case "build":
+				case "build", "windows":
 					checkReleaseBuild(t, j, tag)
 					variants[j.JobID] = append(variants[j.JobID], j)
 				case "publish":
@@ -303,7 +305,11 @@ func checkReleaseAssets(t *testing.T, publish *PlannedJob, variants map[string][
 	for _, b := range releaseBinaries {
 		for _, pl := range b.platforms {
 			os, arch, _ := strings.Cut(pl, "/")
-			want = append(want, b.job+"."+b.output+" "+b.program+"-"+os+"-"+arch)
+			name := b.program + "-" + os + "-" + arch
+			if os == "windows" {
+				name += ".exe"
+			}
+			want = append(want, b.job+"."+b.output+" "+name)
 		}
 	}
 	slices.Sort(got)
@@ -430,10 +436,15 @@ func checkReleaseBuild(t *testing.T, j *PlannedJob, tag string) {
 			t.Errorf("%s 不应设置 %s 交叉编译", j.JobID, key)
 		}
 	}
-	if sp.CPU != 1 || sp.MemoryBytes != 1536<<20 || !sp.Network || sp.TimeoutMinutes != 30 {
+	windows := sp.Platform == "windows/amd64"
+	wantCPU, wantMemory := 1.0, int64(1536<<20)
+	if windows {
+		wantCPU, wantMemory = 4, 8<<30
+	}
+	if sp.CPU != wantCPU || sp.MemoryBytes != wantMemory || !sp.Network || sp.TimeoutMinutes != 30 {
 		t.Errorf("%s 资源限制不对：cpu=%v memory=%d network=%v timeout=%d", j.JobID, sp.CPU, sp.MemoryBytes, sp.Network, sp.TimeoutMinutes)
 	}
-	if sp.MaxParallel != 1 {
+	if !windows && sp.MaxParallel != 1 {
 		t.Errorf("%s 的变体应逐个构建（max-parallel: 1），实际 %d", j.JobID, sp.MaxParallel)
 	}
 	for k, v := range map[string]string{"VERSION": tag, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local"} {
@@ -446,7 +457,11 @@ func checkReleaseBuild(t *testing.T, j *PlannedJob, tag string) {
 	var programs []string
 	for _, b := range releaseBinaries {
 		if b.job == j.JobID {
-			wantOut = append(wantOut, NamedPath{Name: b.output, Path: "dist/" + b.program})
+			path := "dist/" + b.program
+			if windows {
+				path += ".exe"
+			}
+			wantOut = append(wantOut, NamedPath{Name: b.output, Path: path})
 			programs = append(programs, b.program)
 		}
 	}
@@ -454,6 +469,9 @@ func checkReleaseBuild(t *testing.T, j *PlannedJob, tag string) {
 		t.Errorf("%s 的 outputs %+v，应为 %+v", j.JobID, sp.Outputs, wantOut)
 	}
 	wantRun := "bash .kiln/scripts/release-build.sh " + strings.Join(programs, " ")
+	if windows {
+		wantRun = `& "$env:ProgramFiles\Git\bin\bash.exe" .kiln/scripts/release-build.sh ` + strings.Join(programs, " ")
+	}
 	if len(sp.Steps) != 1 || strings.TrimSpace(sp.Steps[0].Run) != wantRun {
 		t.Errorf("%s 的 steps %+v，应只有 %q", j.JobID, sp.Steps, wantRun)
 	}

@@ -4,7 +4,7 @@
 
 ## 1. 获取程序
 
-每个程序一个文件，文件名不带版本号，都在 Release 中：`kiln`（CLI）、`kiln-runner` 有 `darwin-arm64`、`linux-arm64`、`linux-amd64`、`windows-amd64.exe`、`windows-arm64.exe`，`kiln-runner` 也有 npm 包 `@yuebanlaosiji/kilnflow-runner-<os>-<arch>`（含 `windows-amd64`、`windows-arm64`）；`kiln-server`（Linux、macOS）另有镜像 `hewenyulucky/kilnflow`（`linux/arm64`、`linux/amd64`）。
+GitHub Release 为 `kiln`（CLI）和 `kiln-runner` 提供 `darwin-arm64`、`linux-arm64`、`linux-amd64`、`windows-amd64.exe`，文件名不带版本号。Runner 也有 npm 包 `@yuebanlaosiji/kilnflow-runner-<os>-<arch>`。`kiln-server` 提供 Linux 和 macOS 二进制，以及 `hewenyulucky/kilnflow` 镜像（`linux/arm64`、`linux/amd64`）。
 
 ```bash
 # Release：<程序名>-<os>-<arch>（Windows 带 .exe），校验和在 SHA256SUMS
@@ -402,6 +402,8 @@ Kiln 的镜像发布到 Docker Hub：`docker.io/hewenyulucky/kilnflow`（本仓�
 ### 7.3 Kiln 自己的二进制：release.yml 与 environment `release`
 
 只用于 Kiln 自己发版，见仓库的 `.kiln/workflows/` 与 `deploy/`；设计见 [06 [K-GH-REL]](spec/06-github-release.md)。
+
+Windows AMD64 构建机需按默认路径安装 Git for Windows。发布任务用 Git Bash 执行与其他平台相同的构建脚本，运行两个 `.exe` 核对版本。PR 只构建和验证，推送版本 tag 时才发布到 GitHub Release 和 npm。
 
 ### 7.4 macOS App 签名与公证
 
