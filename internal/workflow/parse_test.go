@@ -174,6 +174,8 @@ func TestParseOn(t *testing.T) {
 		{"workflow_dispatch.inputs 不是映射", "on: { workflow_dispatch: { inputs: [a] } }", "on.workflow_dispatch.inputs 应为映射"},
 		{"input 类型不支持", "on: { workflow_dispatch: { inputs: { n: { type: number } } } }", "input n 的类型只能是 string、boolean、choice"},
 		{"choice 没有 options", "on: { workflow_dispatch: { inputs: { n: { type: choice } } } }", "input n 的类型是 choice，需要 options"},
+		{"choice 默认值不在选项内", "on: { workflow_dispatch: { inputs: { mode: { default: slow, type: choice, options: [fast, full] } } } }", "默认值无效，mode 只能是 fast、full 之一"},
+		{"boolean 默认值拼错", "on: { workflow_dispatch: { inputs: { dry_run: { type: boolean, default: treu } } } }", "默认值无效，dry_run 只能是 true 或 false"},
 		{"inputs 重复", "on: { workflow_dispatch: { inputs: { n: {}, n: {} } } }", "on.workflow_dispatch.inputs 中字段 n 重复"},
 		{"input 未知字段", "on: { workflow_dispatch: { inputs: { n: { min: 1 } } } }", "input n 中有未知字段 min"},
 		{"input required 不是布尔值", "on: { workflow_dispatch: { inputs: { n: { required: yes } } } }", "应为 true 或 false"},

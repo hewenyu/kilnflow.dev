@@ -75,6 +75,34 @@ func TestService_Acquire_claim(t *testing.T) {
 	}
 }
 
+func TestAcquireSourceInputs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		useDefault bool
+		inputs     []string
+		wantSource bool
+	}{
+		{"省略", true, nil, true},
+		{"空列表", false, []string{}, false},
+		{"指定目录", false, []string{"src/"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			r := h.enrollRunner()
+			h.pendingJob(func(j *jobRow) {
+				j.spec.InputsDefault, j.spec.Inputs = tc.useDefault, tc.inputs
+			})
+			src := r.mustAcquire(1, 1)[0].Source
+			m := workflow.NewInputMatcher(src.Inputs)
+			if m.Match("src/main.go") != tc.wantSource || m.Match("README.md") != tc.useDefault || m.Match(".kiln/workflows/ci.yml") {
+				t.Errorf("领取后检出范围错误，收到 inputs=%#v", src.Inputs)
+			}
+		})
+	}
+}
+
 // 幂等领取（PLAN #6.1）：同一个 request_id 重试（例如响应丢失）时返回已经分配的那批 job，不再领取新的。
 func TestService_Acquire_idempotentRequestID(t *testing.T) {
 	t.Parallel()

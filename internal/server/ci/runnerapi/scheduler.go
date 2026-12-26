@@ -381,6 +381,9 @@ func (s *Service) buildJobSpec(ctx context.Context, q store.Querier, j *cistore.
 	inputs := sp.Inputs
 	if sp.InputsDefault {
 		inputs = defaultInputs()
+	} else if inputs != nil && len(inputs) == 0 {
+		// protobuf 的 repeated 字段无法区分空列表与省略，Runner 把 nil 当作默认检出范围。
+		inputs = []string{"!**"}
 	}
 	out := &runnerv1.JobSpec{
 		Ref:             &runnerv1.AttemptRef{AttemptId: attemptID, Epoch: epoch},

@@ -134,6 +134,7 @@ jobs:
 		want   map[string]string
 	}{
 		{"手动触发时取默认值", EventWorkflowDispatch, nil, map[string]string{"LEVEL": "low", "DRY": "true", "NAME": "", "EXTRA": ""}},
+		{"留空按未填处理", EventWorkflowDispatch, map[string]string{"level": "", "dry": ""}, map[string]string{"LEVEL": "low", "DRY": "true", "NAME": "", "EXTRA": ""}},
 		{"手动触发时使用传入的值", EventWorkflowDispatch, map[string]string{"level": "high", "dry": "FALSE", "name": "n"}, map[string]string{"LEVEL": "high", "DRY": "false", "NAME": "n", "EXTRA": ""}},
 		{"boolean 不区分大小写", EventWorkflowDispatch, map[string]string{"dry": "True"}, map[string]string{"LEVEL": "low", "DRY": "true", "NAME": "", "EXTRA": ""}},
 		{"其他事件中为空字符串", EventPush, nil, map[string]string{"LEVEL": "", "DRY": "false", "NAME": "", "EXTRA": ""}},

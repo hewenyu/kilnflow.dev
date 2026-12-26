@@ -250,6 +250,9 @@ func (p *Planner) planWorkflows(ctx context.Context, inst *gh.Inst, ev *Request,
 	}
 	files := workflowFiles(tree)
 	targetWF := ev.Workflow
+	if ev.Event == workflow.EventWorkflowDispatch && targetWF == "" {
+		return nil, &DispatchError{Field: "workflow", Code: DispatchWorkflowMissing, SHA: ev.SHA, Err: errors.New("请选择 workflow")}
+	}
 	if targetWF != "" && !strings.HasSuffix(targetWF, ".yml") && !strings.HasSuffix(targetWF, ".yaml") {
 		if _, ok := files[targetWF+".yml"]; ok {
 			targetWF += ".yml"
@@ -332,6 +335,11 @@ func (p *Planner) planWorkflow(ctx context.Context, inst *gh.Inst, ev *Request, 
 	if diags.HasErrors() {
 		pr.ConfigError = diags.Errors().Error()
 	} else if pr.State == store.RunActive {
+		if ev.Event == workflow.EventWorkflowDispatch && wf.On.WorkflowDispatch != nil {
+			if problems := workflow.DispatchInputProblems(wf.On.WorkflowDispatch.Inputs, ev.Inputs); len(problems) > 0 {
+				return 0, &DispatchError{Field: "inputs", Code: DispatchInvalidInput, Problem: problems[0], Err: errors.New(problems[0].String())}
+			}
+		}
 		in := &expandInput{
 			Inst: inst, Repo: ev.Repo, Tree: tree, Workflow: wf, GitHub: githubContext(ev), Inputs: ev.Inputs,
 			SenderIsBot: ev.SenderIsBot, TrustedAutoTag: isTrustedAutoTag(ev.Source, ev.Event, ev.Ref),
@@ -348,11 +356,6 @@ func (p *Planner) planWorkflow(ctx context.Context, inst *gh.Inst, ev *Request, 
 
 // createRun 在一个事务中插入 run 和 job，处理并发组，并推进没有上游的 job。返回 0 表示 run 已存在。
 func (p *Planner) createRun(ctx context.Context, ev *Request, key string, pr *plannedRun) (int64, error) {
-	return p.createRunWith(ctx, ev, key, pr, nil)
-}
-
-// createRunWith 同 createRun；opt 非空时，key 在 opt.reuse 中的 job 直接沿用其他 job 的结果（合并队列沿用审计，PLAN #28.4）。
-func (p *Planner) createRunWith(ctx context.Context, ev *Request, key string, pr *plannedRun, opt *rerunOptions) (int64, error) {
 	var runID int64
 	err := p.db.Tx(ctx, func(tx pgx.Tx) error {
 		runID = 0
@@ -390,7 +393,7 @@ func (p *Planner) createRunWith(ctx context.Context, ev *Request, key string, pr
 		if state != store.RunActive {
 			return cicheck.EnqueueRun(ctx, p.outbox, tx, runID, 0)
 		}
-		if err := p.insertJobs(ctx, tx, runID, 0, pr, opt); err != nil {
+		if err := p.insertJobs(ctx, tx, runID, 0, pr, nil); err != nil {
 			return err
 		}
 		if concKey != nil {

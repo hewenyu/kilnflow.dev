@@ -31,11 +31,12 @@
 * **触发事件**：
   * `push`：`branches`/`tags`/`paths`（含 `-ignore`）；`paths` 仅对分支 push 生效；
   * `pull_request`：`branches`（匹配 base）、`paths`、`types`（仅 `opened`/`synchronize`/`reopened`/`ready_for_review`，默认前三）；fork PR 一律丢弃；
-  * `workflow_dispatch`：支持 `string`/`boolean`/`choice` inputs；
+  * `workflow_dispatch`：解析时校验默认值，触发时按目标 commit 校验 `string`/`boolean`/`choice` 输入，校验失败不建 run；
   * `schedule`：语法允许解析，**尚未实现触发**（`Expand` / `kiln lint` 会输出警告）。
 * **三种互斥 job 类型**：每个 job 只能是 `steps`（Runner 执行）、`release`（Server 发布，见 [06 [K-GH-REL]](06-github-release.md)）或 `image`（未实现）之一；后两者禁止写 `runs-on`/`container`/`runtimes`。
 * **关键 Kiln 字段语义**：
-  * `inputs`（默认整个仓库不含 `.kiln/workflows/`）：doublestar glob，`/` 结尾表目录，`!` 排除（最后匹配生效）；**未声明的文件执行时不可见**；符号链接按目标文本计入不跟随；子模块按 gitlink commit sha 计入、当前不检出。
+  * job 的 `name` 展开后为空或全是空白时，按省略处理。上游未成功时，下游按状态跳过。
+  * `inputs`（省略时取整个仓库，不含 `.kiln/workflows/`，显式 `[]` 取空文件集）：doublestar glob，`/` 结尾表目录，`!` 排除（最后匹配生效）；**未声明的文件执行时不可见**；符号链接按目标文本计入不跟随；子模块按 gitlink commit sha 计入、当前不检出。
   * `outputs` & `fetch`：输出上传 CAS 生成 manifest，仅保留内容与可执行位（空匹配或越界软链判 `user` 错误）；`fetch` 上游须在 `needs` 中，矩阵上游必须用 `matrix: {...}` 选出唯一变体。
   * `network`（默认 `false`）：`oci` 强断网（`--network none` 或仅连 `services` 的内部网）；`host` 仅设不可达代理提示、不强拦截直连 socket。
   * `cache`（默认 `true`）：`effects: true` 与发布 job 强制 `false`。
