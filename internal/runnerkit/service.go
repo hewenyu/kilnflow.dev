@@ -226,7 +226,7 @@ WantedBy=default.target
 		int(stop/time.Second)), nil
 }
 
-// systemd 单元文件（systemd.unit(5)、systemd.service(5)、systemd.exec(5)）的转义规则，与 kiln-orca 的 src/host/escape.ts
+// systemd 单元文件（systemd.unit(5)、systemd.service(5)、systemd.exec(5)）的转义规则
 // 相同（那边已在真实的 systemd 252 上实测）。
 
 // sdSpecifiers 让 s 中的 % 不被当成 specifier（%% 是字面的 %）。

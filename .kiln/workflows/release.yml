@@ -23,7 +23,7 @@ jobs:
     runs-on: linux/arm64
     # 与 ci.yml 相同的官方 Node 26 镜像，固定 digest。
     container: docker.io/library/node@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68
-    inputs: [web/]
+    inputs: [web/, .kiln/runtimes.lock]
     # pnpm 是 Runner 管理的 runtime（版本和摘要在 runtimes.lock，取自 package.json 的 packageManager），不在 job 里安装。
     runtimes: [pnpm]
     network: true            # 安装依赖

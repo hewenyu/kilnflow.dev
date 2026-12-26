@@ -29,7 +29,6 @@ import (
 
 func TestMain(m *testing.M) { pgtest.Main(m) }
 
-// ---------- 测试环境 ----------
 //
 // harness 由真实的 Postgres（pgtest）和模拟的 GitHub（fakegithub）组成，注册一个测试用的记录类型（testKind），
 // 测试直接调用一次投递批次（deliverBatch），不依赖后台循环和等待。
@@ -211,8 +210,6 @@ func (h *harness) checks(externalID string) int {
 	}
 	return n
 }
-
-// ---------- Writer ----------
 
 // TestWriterEnqueue：没有配置 GitHub App 时不写入；写入的记录是 pending、立即投递。
 func TestWriterEnqueue(t *testing.T) {

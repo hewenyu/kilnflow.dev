@@ -146,31 +146,75 @@ type pkg struct {
 	Deps       []string
 }
 
-// listPackages 返回模块中全部包（不含测试文件）和它们的传递依赖。
+var archTargets = []struct{ os, arch string }{
+	{"darwin", "arm64"},
+	{"darwin", "amd64"},
+	{"linux", "arm64"},
+	{"linux", "amd64"},
+}
+
 func listPackages(t *testing.T) []pkg {
 	t.Helper()
-	out, err := exec.CommandContext(t.Context(), "go", "list", "-json=ImportPath,Dir,GoFiles,Deps", modulePrefix+"...").Output()
-	if err != nil {
-		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-			t.Fatalf("go list：%v\n%s", err, ee.Stderr)
+	merged := map[string]*pkg{}
+	for _, tgt := range archTargets {
+		cmd := exec.CommandContext(t.Context(), "go", "list", "-json=ImportPath,Dir,GoFiles,Deps", modulePrefix+"...")
+		cmd.Env = append(os.Environ(), "GOOS="+tgt.os, "GOARCH="+tgt.arch)
+		out, err := cmd.Output()
+		if err != nil {
+			if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+				t.Fatalf("go list（%s/%s）：%v\n%s", tgt.os, tgt.arch, err, ee.Stderr)
+			}
+			t.Fatalf("go list（%s/%s）：%v", tgt.os, tgt.arch, err)
 		}
-		t.Fatalf("go list：%v", err)
-	}
-	var pkgs []pkg
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for {
-		var p pkg
-		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			t.Fatal(err)
+		dec := json.NewDecoder(bytes.NewReader(out))
+		for {
+			var p pkg
+			if err := dec.Decode(&p); errors.Is(err, io.EOF) {
+				break
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			cur, ok := merged[p.ImportPath]
+			if !ok {
+				cp := p
+				cp.GoFiles = slices.Clone(p.GoFiles)
+				cp.Deps = slices.Clone(p.Deps)
+				merged[p.ImportPath] = &cp
+				continue
+			}
+			cur.GoFiles = mergeSortedUnique(cur.GoFiles, p.GoFiles)
+			cur.Deps = mergeSortedUnique(cur.Deps, p.Deps)
 		}
-		pkgs = append(pkgs, p)
 	}
-	if len(pkgs) == 0 {
+	if len(merged) == 0 {
 		t.Fatal("go list 没有列出任何包")
 	}
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	pkgs := make([]pkg, 0, len(keys))
+	for _, k := range keys {
+		pkgs = append(pkgs, *merged[k])
+	}
 	return pkgs
+}
+
+func mergeSortedUnique(base, extra []string) []string {
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	for _, s := range base {
+		seen[s] = struct{}{}
+	}
+	for _, s := range extra {
+		seen[s] = struct{}{}
+	}
+	out := make([]string, 0, len(seen))
+	for s := range seen {
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // depViolations 返回违反依赖规则的依赖（"包 → 依赖（领域）"），以及没有归类的包。graph 的键和值都是相对模块根的路径。
@@ -261,8 +305,6 @@ func TestDepViolationsDetects(t *testing.T) {
 	}
 }
 
-// ---------- 不依赖协议 ----------
-
 // protocolFree 是不能依赖任何 Runner 协议、生成代码和云 SDK 的包（含传递依赖），以及禁止的导入路径前缀（PLAN #32.4、I8）：
 // CI 调度核心与触发方无关，Native 的 runner.v1 和以后托管的 Provider SDK 都只出现在触发方。
 var protocolFree = map[string][]string{
@@ -303,18 +345,18 @@ func TestProtocolFree(t *testing.T) {
 	}
 }
 
-// TestProtocolViolationsDetects：检查本身能发现调度核心 import runner.v1、airunner.v2（直接或经过其他包），不误报。
+// TestProtocolViolationsDetects：检查本身能发现调度核心 import 协议包（直接或经过其他包），不误报。
 func TestProtocolViolationsDetects(t *testing.T) {
 	t.Parallel()
 	deps := map[string][]string{
 		"internal/server/ci/scheduler": {
-			modulePrefix + "internal/server/store", modulePrefix + "gen/go/kiln/runner/v1", modulePrefix + "gen/go/kiln/airunner/v2", "context",
+			modulePrefix + "internal/server/store", modulePrefix + "gen/go/kiln/runner/v1", modulePrefix + "gen/go/kiln/api/v1", "context",
 		},
 		"internal/server/ci/runnerapi": {modulePrefix + "gen/go/kiln/runner/v1"},
 	}
 	got := protocolViolations(deps)
 	want := []string{
-		"internal/server/ci/scheduler → " + modulePrefix + "gen/go/kiln/airunner/v2",
+		"internal/server/ci/scheduler → " + modulePrefix + "gen/go/kiln/api/v1",
 		"internal/server/ci/scheduler → " + modulePrefix + "gen/go/kiln/runner/v1",
 	}
 	if !slices.Equal(got, want) {
@@ -322,11 +364,7 @@ func TestProtocolViolationsDetects(t *testing.T) {
 	}
 }
 
-// ---------- AI 不驱动 Agent 的终端 ----------
-
-// aiNoTerminal 是 AI 领域不能依赖的包（PLAN #33）：AI 任务在 Orca 中执行，Server 只经连接器（kiln-orca）的 RPC 交接任务和
-// 结果，不驱动 Agent 的终端、不解析它的终端输出。已经删除的 kiln-ai-runner（AI Agent 适配、终端会话）不能再出现，也不能
-// 引入 pty、终端控制等库。
+// aiNoTerminal 是 AI 领域不能依赖的终端适配与终端控制库：云端 AI 审计经可插拔驱动接口调度，不驱动终端或解析终端输出。
 var aiNoTerminal = []string{
 	modulePrefix + "internal/aiagent",
 	modulePrefix + "internal/herdr",
@@ -389,8 +427,6 @@ func TestAITerminalViolationsDetects(t *testing.T) {
 		t.Errorf("违规 = %q\n期望 %q", got, want)
 	}
 }
-
-// ---------- 表归属 ----------
 
 // tables 是每张表所属的领域。迁移中新建的表要先在这里归类（TestTablesClassified）。
 var tables = map[string]domain{
@@ -536,8 +572,6 @@ func TestTablesClassified(t *testing.T) {
 		}
 	}
 }
-
-// ---------- 包级 init() 与 unsafe 导入 ----------
 
 func collectBusinessGoFiles(root string) ([]string, error) {
 	var files []string

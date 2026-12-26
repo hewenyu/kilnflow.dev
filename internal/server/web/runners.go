@@ -152,7 +152,7 @@ func (v *runnerView) Accepting() bool { return !v.Revoked && v.Online && !v.Drai
 // ConnClass 返回连接状态的徽章样式（bad：已吊销，ok：在线，warn：离线）；连接状态的文字由前端按 Revoked、Online 显示。
 func (v *runnerView) ConnClass() string { return connClass(v.Revoked, v.Online) }
 
-// connClass 是 CI Runner 和 AI 执行节点共用的连接状态样式。
+// connClass 是 Runner 的连接状态样式。
 func connClass(revoked, online bool) string {
 	switch {
 	case revoked:
@@ -393,8 +393,6 @@ func (d *Dashboard) pageRunners(w http.ResponseWriter, r *http.Request, _ *sessi
 	p.Self = runnersURL(p.State, p.Pool)
 	d.renderPage(w, r, "runners", message(msgRunnersTitle), p, http.StatusOK)
 }
-
-// ---- 注册新的 Runner ----
 
 // enrollNamePattern 是 Dashboard 中可以填写的 pool 和 Runner 名称（会写进页面上给出的 shell 命令）。
 var enrollNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)

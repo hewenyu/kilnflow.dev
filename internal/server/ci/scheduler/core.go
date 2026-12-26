@@ -107,8 +107,6 @@ func (a *accepts) mismatch(req Requirements) string {
 	return ""
 }
 
-// ---------- Native Runner ----------
-
 // NativeRunner 是调度时的一台 Native Runner（来自 runners JOIN ci_runners）：能力、容量和账本（PLAN #14.1、#14.2）。
 //
 // 账本来自 Server 自己的记录：正在这台 Runner 上执行的 job 声明的 resources 之和（按 executor 分开），加上本次已经选中的。
@@ -221,8 +219,6 @@ func (f *NativeRunner) Add(req Requirements) {
 	}
 }
 
-// ---------- 托管池 ----------
-
 // PoolState 是托管池的状态（PLAN #32.5），由托管资源的来源（ManagedSource）计算。
 type PoolState string
 
@@ -299,8 +295,6 @@ func (p *ManagedPool) Fits(req Requirements) bool { return p.PerJob.Covers(req.R
 
 // freeSlots 返回空闲的执行槽数。
 func (p *ManagedPool) freeSlots() int { return p.MaxConcurrent - p.Running }
-
-// ---------- 资源 ----------
 
 // Resource 是调度的一个资源：一台 Native Runner 或一个托管池（恰好一个不为 nil）。
 type Resource struct {
@@ -405,9 +399,7 @@ func (r Resource) spare(req Requirements) string {
 	return fmt.Sprintf("空闲 %d 个执行槽", r.Managed.freeSlots())
 }
 
-// ---------- 快照 ----------
-
-// Snapshot 是一次预留时全部资源的快照：active 的 Native Runner（只来自 ci_runners，AI 执行节点不会出现）和托管池。
+// Snapshot 是一次预留时全部资源的快照：active 的 Native Runner（只来自 ci_runners）和托管池。
 type Snapshot struct {
 	Natives map[int64]*NativeRunner
 	Pools   map[string]*ManagedPool
@@ -486,8 +478,6 @@ func (s *Snapshot) WaitReason(req Requirements) string {
 func nonNegative(r store.Resources) store.Resources {
 	return store.Resources{CPU: max(r.CPU, 0), Memory: max(r.Memory, 0)}
 }
-
-// ---------- 选择器 ----------
 
 // QuotaCounts 是一个候选 job 的共用配额现状（在持有仓库配额锁的事务中读取，不含本次已选中的）。
 type QuotaCounts struct {

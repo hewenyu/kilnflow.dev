@@ -389,7 +389,7 @@ func (e *execution) runSteps(ctx context.Context) error {
 		// step 的 env 同样不能恢复 network: false 的 job 的外网访问
 		syncProxyCase(env, st.Env)
 		e.ex.lockEnv(env)
-		// 外层 kiln-orca task exec / 凭据通道的私有变量不能继承到 step 中：不管这个执行环境有没有可用的
+		// 外层凭据通道的私有变量不能继承到 step 中：不管这个执行环境有没有可用的
 		// git 凭据通道，都先清掉；有通道时由 a.apply 重新注入本次合法的值
 		clearGitWrapperEnv(env)
 		// git 的设置在 workflow 的 env 之后：环境变量配置追加在 workflow 自己的之后，askpass 等环境变量以这里的为准（step 的

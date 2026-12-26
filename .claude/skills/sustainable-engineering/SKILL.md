@@ -29,63 +29,63 @@ Tests guard the present. Notes guard the future. Postmortems turn each escape in
 
 ## Rules
 
-1. **One home per fact.** Before writing a rule or fact, search for it; if it exists, link it. Two copies drift. [Details](references/information-architecture.md).
-2. **Docs state current facts outside `docs/postmortem/` and changelogs; notes state why.** Keep "previously", "we decided", and plans out of current-state docs.
-3. **Write an Agent Note only for non-trivial decisions** (new capability, dependency, interface, data format, process rule, or choosing between real alternatives). Typos, renames, and local fixes are exempt. [Threshold and format](references/agent-notes.md).
-4. **Every note has `## Alternatives considered`.** A decision without what it beat gets re-proposed.
-5. **No central `INDEX.md` for notes.** The path is the index; a shared index file conflicts across parallel branches.
-6. **Budget always-loaded text.** Standing documents have word ceilings; when over, relocate first, condense second, raise last with a justification.
-7. **Promote the second identical review comment to a check**, and freeze legacy violations with a ratchet: new findings fail, the baseline only shrinks, and `--base` fails any loosening. [Details](references/mechanical-enforcement.md).
-8. **Prove every guard fails.** Introduce the regression, watch the check go red, revert.
-9. **Apply the five defensive habits:** explicit correctness over timing; one source of truth and named owners; extension through registered seams; change face equals review face; falsifiable evidence through the real entry path. [Details](references/defensive-habits.md).
-10. **Released external formats are append-only; dead internal shims are deleted.** Ship adjacent migrations for external data/wire contracts; delete obsolete internal helpers when migrating callers. [Details](references/evolution-and-incidents.md).
-11. **Default to no comments; route prose to its home.** Reshape confusing code; encode warning comments into types, tests, or ratchets; put contracts in `docs/` and rationale in `.agents/notes/`; keep only external quirks, public SDK docstrings, formatter or explained directives, license headers, and one-line note/issue links. Write exact names without reasoning transcripts or AI filler.
+1. **One home per fact.** Search before writing; link instead of copying. [Details](references/information-architecture.md).
+2. **Current facts in `docs/` (outside `postmortem/` and changelogs); why in notes.** Strip history phrases and plans from live docs.
+3. **Write an Agent Note only for non-trivial decisions** (new capability, dependency, interface, data format, process rule, or real trade-off). Typos, renames, and local fixes are exempt; `verify-governance-tree.mjs --base` enforces notes on new direct dependencies. [Threshold](references/agent-notes.md).
+4. **Every note has `## Alternatives considered`.** No central `INDEX.md`; the path is the index.
+5. **Budget always-loaded text.** Standing documents have word ceilings; relocate first, condense second, raise last with justification.
+6. **Promote the second identical review comment to a check**, and freeze legacy debt with a ratchet (`--base` blocks loosening). [Details](references/mechanical-enforcement.md).
+7. **Prove every guard fails.** Break it, watch it go red, revert.
+8. **Apply the five defensive habits:** explicit correctness over timing; one source of truth; registered seams; change face equals review face; falsifiable real-entry evidence. [Details](references/defensive-habits.md).
+9. **Released external formats are append-only; delete dead internal shims.** `verify-governance-tree.mjs --append-only` blocks edits and duplicate prefixes. [Details](references/evolution-and-incidents.md).
+10. **Default to no comments; route prose to its home.** Reshape confusing code; encode warnings in types, tests, or ratchets; put contracts in `docs/` and rationale in `.agents/notes/`. Keep only external quirks, public SDK docstrings, formatter or explained directives, license headers, and one-line note/issue links. Use exact names without AI filler or reasoning transcripts.
 
 ## Workflow A: bootstrap governance
 
-Use when a repository lacks `AGENTS.md`, or has one that grew into a wall. Most future sessions never load this skill: put every standing behavior into `AGENTS.md`.
+Use when a repository lacks `AGENTS.md`, or has one that grew into a wall. Most sessions never load this skill: put standing behavior in `AGENTS.md`.
 
-1. Audit first: run the health table in [review-and-audit.md](references/review-and-audit.md) to pick the starting rung. **Risk overrides rung:** active incidents run Workflow D now; active defect classes get a Day 1 ratchet.
-2. Follow [adoption-ladder.md](references/adoption-ladder.md). Day 1 (15 min): `AGENTS.md` from [templates/AGENTS.md](templates/AGENTS.md), `CLAUDE.md` containing `@AGENTS.md`, `.agents/notes/` with [the notes README](templates/agent-notes-README.md), and one note for the decision most likely to be undone.
-3. Brownfield: never rewrite everything. Move rationale into notes, rewrite history as current state, link instead of duplicating rules, and `--init` a ratchet baseline instead of fixing all legacy violations first.
-4. Fill templates only with verified repository facts; delete unused placeholders.
-5. Wire scripts into CI and make each fail once on purpose.
+1. Audit first via [review-and-audit.md](references/review-and-audit.md). **Risk overrides rung:** active incidents run Workflow D now; active defect classes get a Day 1 ratchet.
+2. Follow [adoption-ladder.md](references/adoption-ladder.md). Day 1 (15 min): root `AGENTS.md` from [templates/AGENTS.md](templates/AGENTS.md), `CLAUDE.md` containing `@AGENTS.md`, `.agents/notes/` with [the notes README](templates/agent-notes-README.md), and one note for the decision most likely to be undone.
+3. Brownfield: never rewrite everything. Move rationale into notes, rewrite history as current state, link instead of duplicating rules, and `--init` a ratchet baseline instead of fixing all legacy debt first.
+4. Fill templates only with verified facts; wire scripts into CI and make each fail once on purpose.
 
 ## Workflow B: ship a non-trivial change without adding entropy
 
-1. **Load context.** Read root and subtree `AGENTS.md` for the paths you will touch. Search notes: `rg -l -i "<term>" .agents/notes/{implemented,rejected,proposed} | xargs head -n 3`, then open the matches. Do not re-propose a rejected option without new evidence that beats its recorded reason.
-2. **Decide where it lives.** New behavior registers at an existing extension point near its owner; state has one named owner. If the change needs a new seam, format version, or dependency, that is a decision: open or update a note.
-3. **Separate faces.** Moves, renames, and formatting go in their own commit or PR; behavior changes go in the next.
-4. **Write evidence first where possible.** Sharpen ambiguous goals into observable entry-path outcomes first; mock only network, clock, or model boundaries.
-5. **Implement.** Prefer self-explanatory names and types over comments; when two fixes fail the same gate, test their shared premise before trying a third.
-6. **Update in the same change:** module README or `docs/` for changed behavior; the owning note (move a `proposed/` note to `implemented/` in present tense once its stated scope ships); the `AGENTS.md` line if a standing rule changed.
-7. **Verify narrowly, report honestly.** Run the narrowest checks covering the changed paths plus governance scripts; prove each new guard fails on an invalid case; report only commands actually run. CI owns the exhaustive matrix.
+1. **Load context.** Read root and subtree `AGENTS.md`. Search notes: `rg -l -i "<term>" .agents/notes/{implemented,rejected,proposed} | xargs head -n 3`, then open matches. Never re-propose a rejected option without stronger evidence.
+2. **Decide where it lives.** Register new behavior at an existing extension point; give state one named owner. Open or update a note for new seams, format versions, or dependencies.
+3. **Separate faces.** Land moves, renames, and formatting separately from behavior (`--check-change-face` checks renames).
+4. **Write evidence first where possible.** Sharpen ambiguous goals into observable entry-path outcomes; mock only network, clock, or model boundaries.
+5. **Implement.** Prefer clear names and types over comments; after two failed fixes on the same gate, test their shared premise before a third.
+6. **Update in the same change:** module README or `docs/`, the owning note (move `proposed/` to `implemented/` in present tense once shipped), and `AGENTS.md` if a standing rule changed.
+7. **Verify narrowly, report honestly.** Run focused tests plus governance scripts; prove each new guard fails on an invalid case; report only commands actually run. CI owns the exhaustive matrix.
 
 ## Workflow C: review a change or audit a repository
 
-1. Review from a fresh, read-only context when possible, reading requirements before the diff: map changed paths to `AGENTS.md`, guidelines, and notes.
-2. Apply the blocking checks in [review-and-audit.md](references/review-and-audit.md), trace beyond `grep`, and prove key safety claims by running code.
-3. For a repository audit, score the twelve health signals and report each finding with its evidence command, grade, owning rule, and smallest adoption rung.
+1. Review from a fresh, read-only context, mapping changed paths to `AGENTS.md`, guidelines, and notes before reading the diff.
+2. Apply [review-and-audit.md](references/review-and-audit.md), trace beyond `grep`, and prove key safety claims by running code.
+3. For audits, score the twelve health signals and report each finding with command, grade, owning rule, and smallest rung.
 
 ## Workflow D: turn an escaped bug into a permanent guardrail
 
 1. Reproduce and fix the root cause with a real-entry regression test; confirm it fails with the bug restored.
-2. If subtle, systemic, and costly to rediscover, write `docs/postmortem/yyyy-mm-dd-slug.md` from [the template](templates/postmortem.md): summary, timeline with wrong hypotheses, root cause, why each safety net missed it.
-3. Add class-level guardrails at the highest level that works (architecture, types, lint/ratchet, test, prose rule last linking the postmortem), and prove each fails on the bug.
-4. If the fix changes a design decision, update or supersede the owning note.
+2. If subtle, systemic, and costly to rediscover, write `docs/postmortem/yyyy-mm-dd-slug.md` from [the template](templates/postmortem.md) (`verify-governance-tree.mjs` checks sections, guardrail links, and inbound refs).
+3. Add class-level guardrails at the highest level that works (architecture, types, lint/ratchet, test, prose rule linking the postmortem), and prove each fails on the bug.
+4. Update or supersede the owning note if a design decision changed.
 
 ## Tools
 
-Zero-dependency Node.js (>= 18) scripts. Run from this skill's directory with `--root <repo>`, or copy into `scripts/governance/`. Each supports `--help` and `--version`; exit 0 ok, 1 violation, 2 usage/config error.
+Zero-dependency Node.js (>= 24) scripts. Run from `scripts/` with `--root <repo>`, or copy into `scripts/governance/`. Each supports `--help` and `--version`; exit `0` ok, `1` violation, `2` usage/config error.
 
 | Script | Enforces |
 |---|---|
-| [verify-doc-budgets.mjs](scripts/verify-doc-budgets.mjs) | Word ceilings (exact & glob defaults, CJK-aware); `--base` fails raised or loosened effective ceilings |
-| [verify-agent-notes.mjs](scripts/verify-agent-notes.mjs) | Note paths, status, non-empty sections, no index, optional `--warn-words`; `--base` freezes `archived/` and `rejected/` |
-| [ratchet-baseline.mjs](scripts/ratchet-baseline.mjs) | Fingerprinted legacy baseline for regex or linter findings; `--base` fails loosening; no add command |
-| [verify-md-links.mjs](scripts/verify-md-links.mjs) | Relative Markdown links and heading anchors resolve (default-skips packaged starter templates) |
+| [verify-doc-budgets.mjs](scripts/verify-doc-budgets.mjs) | Word ceilings (exact & glob defaults, CJK-aware); `--base` guards ceilings |
+| [verify-agent-notes.mjs](scripts/verify-agent-notes.mjs) | Note paths, status, non-empty sections, no index, `--warn-words`; `--base` freezes `archived/` and `rejected/` (`--allow-frozen-change` override) |
+| [ratchet-baseline.mjs](scripts/ratchet-baseline.mjs) | Fingerprinted baseline (`line`/`match`), `--findings`, `--sarif` (`sourceRule`); `--base` blocks loosening (`--allow-loosening` override); `--prune --base --carry-existing` |
+| [verify-md-links.mjs](scripts/verify-md-links.mjs) | Relative Markdown links and heading anchors (default-skips packaged starter templates) |
+| [verify-governance-tree.mjs](scripts/verify-governance-tree.mjs) | `AGENTS.md`/`CLAUDE.md` delegation, postmortems, `--append-only`, `--bilingual`, dep-note coupling, `--check-change-face` |
+| [sync-governance.mjs](scripts/sync-governance.mjs) | Detects version/SHA-256 drift (`--check`) and upgrades (`--apply`) vendored `scripts/governance/` copies |
 
-Templates in [templates/](templates/): root and docs `AGENTS.md`, notes README, note lifecycles, postmortem, budget manifest, ratchet config, hooks, CI workflow, CODEOWNERS, PR template. Optional companion skills in this suite: `doc-stewardship` (small-model doc sync and `docs-context.mjs`), `unslop` (plain briefings, anti-calque prose, comment routing), and `adversarial-review` (read-only breaker and blast-radius proof).
+Templates in [templates/](templates/): root and docs `AGENTS.md`, notes README, note lifecycles, postmortem, budget manifest, ratchet config, hooks, CI workflow, CODEOWNERS, PR template. Optional companion skills: `doc-stewardship`, `unslop`, and `adversarial-review`.
 
 ## References
 

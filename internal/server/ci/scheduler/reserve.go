@@ -621,7 +621,7 @@ func loadQuotas(ctx context.Context, tx pgx.Tx, cands []*cistore.Job) (*quotaSna
 	return q, nil
 }
 
-// loadNatives 读取全部 active 的 Native Runner 的能力、容量和账本。只读 ci_runners：AI 执行节点不会成为 CI 的候选（I8）。
+// loadNatives 读取全部 active 的 Native Runner 的能力、容量和账本。只读 ci_runners。
 // self 不为 nil 时，触发领取的 Runner 用它这次上报的状态，并且在统计账本之前应用（见 NativeTrigger.applyTo）。
 func loadNatives(ctx context.Context, tx pgx.Tx, self *NativeTrigger) (map[int64]*NativeRunner, error) {
 	rows, err := tx.Query(ctx, `SELECT r.id, r.name, c.pool, r.drain, c.platforms, c.executors, c.capacity, c.capabilities,

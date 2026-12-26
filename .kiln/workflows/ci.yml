@@ -11,7 +11,7 @@ jobs:
     runs-on: linux/arm64
     # 官方 Node 26 slim 镜像（node:26-bookworm-slim）；固定 digest。
     container: docker.io/library/node@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68
-    inputs: [web/]
+    inputs: [web/, .kiln/runtimes.lock]
     # pnpm 是 Runner 管理的 runtime（版本和摘要在 runtimes.lock，取自 package.json 的 packageManager），不在 job 里安装。
     runtimes: [pnpm]
     network: true            # 安装依赖
@@ -71,8 +71,8 @@ jobs:
       - { name: gomod, env: GOMODCACHE }
       - { name: gocache, env: GOCACHE }
     steps:
-      - name: go.mod 是否整洁
-        run: go mod tidy -diff
+      - name: golangci-lint 与 go.mod 整洁检查
+        run: make lint-go
       - name: vet 和 race tests
         run: make test-go
       - name: lint workflows
@@ -80,11 +80,15 @@ jobs:
   # 带版本号（commit sha）的构建单独成一个 job：sha 不进 test 的 action key，合并后 tree 与 PR head 相同时
   # test 直接命中缓存（不让 sha 进入 test 的 action key）。
   build:
+    needs: [web]
     runs-on: linux/arm64
     container: docker.io/library/golang@sha256:2920bb124f1a2e12a1d39f0cab756ae0068441ee1da7655dec7f5e374944095b
     network: true            # go mod download
     resources: { cpu: 2, memory: 2Gi }
     timeout-minutes: 15
+    fetch:
+      - from: web.dist
+        to: internal/server/web/ui/dist/
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: "2"

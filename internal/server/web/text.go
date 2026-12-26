@@ -185,7 +185,7 @@ const (
 	msgLogServer             msgID = "log.errServer"
 )
 
-// CI Runner 与 AI 执行节点（列表、详情、注册、本地缓存、按台升级）的消息。
+// CI Runner（列表、详情、注册、本地缓存、按台升级）的消息。
 const (
 	msgRunnersTitle     msgID = "runners.pageTitle"
 	msgRunnerTitle      msgID = "runner.pageTitle"

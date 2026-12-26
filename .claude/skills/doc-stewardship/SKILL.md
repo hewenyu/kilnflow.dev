@@ -40,7 +40,7 @@ Use on a fixed cadence (for example weekly or every 20 merged PRs) over a finite
 
 ## Tool and template
 
-- [`scripts/docs-context.mjs`](scripts/docs-context.mjs): zero-dependency Node.js (>= 18) script. Modes: `--context <paths...>`, `--base <git-ref>`, `--check`. Supports repeatable `--manifest <file-or-glob>` fragments so teams do not collide on one central ownership file.
+- [`scripts/docs-context.mjs`](scripts/docs-context.mjs): zero-dependency Node.js (>= 24) script. Modes: `--context <paths...>`, `--base <git-ref>`, `--check`. Supports repeatable `--manifest <file-or-glob>` fragments so teams do not collide on one central ownership file.
 - [`templates/docs-ownership.manifest.json`](templates/docs-ownership.manifest.json): starter ownership manifest (version 1).
 
 ## References

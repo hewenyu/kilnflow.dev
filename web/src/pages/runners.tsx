@@ -32,7 +32,7 @@ import { list, textSchema } from '../lib/envelope'
 import { shortVersion, size, timeOfDay } from '../lib/format'
 import css from './runners.module.css'
 
-// CI Runner 列表（AI 执行节点在 ai_runners.tsx）：连接状态（在线 / 离线 / 已吊销）和接单状态（接单中 / 已暂停接单）分开显示，
+// CI Runner 列表：连接状态（在线 / 离线 / 已吊销）和接单状态（接单中 / 已暂停接单）分开显示，
 // 列出每台 Runner 正在执行的 job；管理员可以暂停或恢复接单、吊销，删除已吊销的。列表每 5 秒自动更新。
 
 const schema = z.object({

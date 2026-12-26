@@ -248,7 +248,7 @@ func TestSchema(t *testing.T) {
 	if err := json.Unmarshal([]byte(Schema()), &m); err != nil {
 		t.Fatalf("Schema 不是合法的 JSON：%v", err)
 	}
-	// Schema 中的字段与报告的 JSON 一致（version 由 AI 执行节点写入，不在 schema 中）
+	// Schema 中的字段与报告的 JSON 一致（version 由 Server 写入，不在 schema 中）
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(v2Report().Marshal(), &fields); err != nil {
 		t.Fatal(err)

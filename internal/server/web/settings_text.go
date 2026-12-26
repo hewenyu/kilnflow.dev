@@ -150,8 +150,6 @@ func (d *Dashboard) settingsFailureFlash(r *http.Request, err error, withReason,
 	return d.failureFlash(r, err, withReason, withRef, args...)
 }
 
-// ---- 活动（审计日志） ----
-
 // Text 返回这条活动的说明（不含操作者）：已知的操作是消息，参数是审计记录中的原始值；不认识的操作原样显示操作名。
 func (e activityEntry) Text() uiText {
 	if t := e.text(); !t.IsZero() {

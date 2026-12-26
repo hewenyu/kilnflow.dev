@@ -22,8 +22,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-// ---------- 发布到 npm（用 internal/fakenpm，PLAN #27.3） ----------
-
 const (
 	npmToken = "npm_s3cr3t-registry-token"
 	npmScope = "@acme"

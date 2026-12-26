@@ -339,8 +339,6 @@ func (e *testEnv) finishRun(runID int64, states map[string]store.JobState) {
 	}
 }
 
-// ---------- 常用的 workflow ----------
-
 // matrixWorkflow：矩阵 build（两个 os）→ 汇总的 pack。
 const matrixWorkflow = `name: matrix
 on:

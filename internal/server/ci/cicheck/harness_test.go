@@ -29,7 +29,6 @@ import (
 
 func TestMain(m *testing.M) { pgtest.Main(m) }
 
-// ---------- 测试环境 ----------
 //
 // harness 由真实的 Postgres（pgtest）和模拟的 GitHub（fakegithub）组成。run 和 job 直接写入数据库，
 // 测试同步投递到期的记录（outbox.Worker.DeliverDue），不依赖后台循环和等待。
@@ -298,8 +297,6 @@ func (h *harness) check(externalID string) (fakegithub.CheckRun, checkOutput) {
 // jobKey、runKey 返回 job / run 的 Check Run 同步记录的 dedupe_key。
 func jobKey(id int64) string    { return fmt.Sprintf("checkrun:job:%d", id) }
 func runKey(runID int64) string { return fmt.Sprintf("checkrun:run:%d:0", runID) }
-
-// ---------- Writer ----------
 
 // TestWriterEnqueue：job 的同步记录同时写入 run 的汇总记录；没有配置 GitHub App、发布等没有 run 的 job、
 // 直接沿用的 job 不写入（沿用的 job 不新建 Check Run，PLAN #6.6）。

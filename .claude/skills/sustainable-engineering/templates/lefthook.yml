@@ -22,6 +22,10 @@ pre-commit:
       glob: '*.md'
       run: node scripts/governance/verify-md-links.mjs
 
+    - name: governance tree
+      glob: '{AGENTS.md,**/AGENTS.md,CLAUDE.md,**/CLAUDE.md,docs/postmortem/**}'
+      run: '[ ! -f scripts/governance/verify-governance-tree.mjs ] || node scripts/governance/verify-governance-tree.mjs'
+
     # Add your stack's staged-file linter/formatter here, scoped with {staged_files}, e.g.
     # - name: lint (staged)
     #   glob: '*.{ts,tsx}'

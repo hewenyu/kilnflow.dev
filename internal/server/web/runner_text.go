@@ -8,7 +8,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/upgrade"
 )
 
-// CI Runner 与 AI 执行节点页面的文字（多语言，见 docs/I18N.md）：领域层（upgradectl、admin）给出原因码和原始参数，
+// CI Runner 页面的文字（多语言，见 docs/I18N.md）：领域层（upgradectl、admin）给出原因码和原始参数，
 // 这里映射为消息；时长按秒传给前端（{name, duration}），由前端按语言显示。
 
 // seconds 返回时长的秒数（页面数据和提示中的时长参数）。

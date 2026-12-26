@@ -50,7 +50,7 @@ Score each row 0 (absent), 1 (partial), 2 (enforced by a check). Totals: under 8
 | # | Signal | How to measure |
 |---|---|---|
 | 1 | Root `AGENTS.md` exists, dense, links its homes | Read it; word count; lines without links that need them |
-| 2 | `CLAUDE.md` and other agent filenames delegate to `AGENTS.md` | `cat CLAUDE.md` (`@AGENTS.md`) |
+| 2 | `CLAUDE.md` imports `@AGENTS.md` with no symlinks or duplicated subtree rules | `verify-governance-tree.mjs` |
 | 3 | Facts and rationale separated | Candidate search (review manually, not a word blacklist; skip `docs/postmortem/` and changelogs): `rg -n -i -e 'we decided' -e 'we chose' -e previously -e 'no longer' -e '以前' -e '计划' -e '已实现' docs/` |
 | 4 | Agent Notes exist with alternatives | `verify-agent-notes.mjs`; count notes per class |
 | 5 | No central index file | `find . -iname 'INDEX.md' -not -path '*/node_modules/*'` |
@@ -59,8 +59,8 @@ Score each row 0 (absent), 1 (partial), 2 (enforced by a check). Totals: under 8
 | 8 | Recurring review rules are gates | Compare the last 20 review comments with the gate list |
 | 9 | Legacy debt ratcheted, baseline shrinking | `ratchet-baseline.mjs --list`; `git log -p` on the baseline |
 | 10 | Tests through real entry paths | Is there at least one test that starts the shipped binary, server, or loader? |
-| 11 | Released formats append-only | Any edits to old migrations or fixtures in `git log`? |
-| 12 | Postmortems produce guardrails | Each postmortem lists a test, rule, and gate |
+| 11 | Released formats append-only | `verify-governance-tree.mjs --append-only migrations --base origin/main` |
+| 12 | Postmortems produce real linked guardrails | `verify-governance-tree.mjs --postmortems docs/postmortem` |
 
 ### Decay signals to report
 

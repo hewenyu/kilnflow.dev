@@ -19,17 +19,13 @@ Rules:
 
 The decision to evolve (why `v3`, what it replaced, which alternatives lost) is an Agent Note, see [agent-notes.md](agent-notes.md). The format's current schema is a `docs/` fact. The old schema stays in a historical-formats reference.
 
-A CI check enforces append-only: it fails when a file under `migrations/` or `fixtures/released/` that exists at the merge-base is modified or deleted, and when two migrations share a sequence prefix (two parallel branches both added `0042`):
+Enforce append-only directories and postmortem structure mechanically with [`verify-governance-tree.mjs`](../scripts/verify-governance-tree.mjs):
 
 ```sh
-base=$(git merge-base origin/main HEAD) || exit 2
-changes=$(git diff --name-status --no-renames "$base" -- migrations/ fixtures/released/) || exit 2
-edited=$(printf '%s\n' "$changes" | grep -v -e '^A' -e '^$' || true)
-dupes=$(ls migrations | sed -E 's/^([0-9]+).*/\1/' | sort | uniq -d)
-if [ -n "$edited$dupes" ]; then printf 'released files edited:\n%s\nduplicate prefixes:\n%s\n' "$edited" "$dupes"; exit 1; fi
+node scripts/governance/verify-governance-tree.mjs --append-only migrations --append-only fixtures/released --postmortems docs/postmortem --base origin/main
 ```
 
-[`verify-agent-notes.mjs --base`](../scripts/verify-agent-notes.mjs) applies the same freeze to archived and rejected notes.
+It rejects duplicate numeric prefixes (`0042_*` vs `42_*`), edits/deletions of base files under `--append-only` (unless `--allow-frozen-change`), missing postmortem sections, broken guardrail links, and postmortems lacking inbound references outside `docs/postmortem/`. [`verify-agent-notes.mjs --base`](../scripts/verify-agent-notes.mjs) applies the same freeze to archived and rejected notes.
 
 ## The incident-to-guardrail loop
 

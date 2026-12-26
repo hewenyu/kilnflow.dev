@@ -92,7 +92,7 @@ func RunnerState(r *store.Runner, now time.Time) string {
 	return store.RunnerActive
 }
 
-// ListRunners 返回全部 CI Runner 及其显示状态（见 RunnerState）和正在执行的 job 数（AI 执行节点见 ListAIRunners）。
+// ListRunners 返回全部 CI Runner 及其显示状态（见 RunnerState）和正在执行的 job 数。
 func (s *Service) ListRunners(ctx context.Context) ([]*apiv1.Runner, error) {
 	runners, err := cistore.ListCIRunners(ctx, s.db, store.RunnerFilter{})
 	if err != nil || len(runners) == 0 {

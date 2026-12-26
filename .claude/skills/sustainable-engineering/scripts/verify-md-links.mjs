@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// sustainable-engineering v1.3.0
+// sustainable-engineering v1.4.0
 /**
  * verify-md-links: fail when a relative Markdown link points at a missing file or heading.
  *
@@ -9,7 +9,7 @@
  * against ATX and Setext headings with GitHub's slug rules (duplicates get -1, -2, ... against
  * every id already used, as github-slugger does) plus explicit `<a id|name>` targets. This is a
  * deliberately bounded Markdown subset, not a full CommonMark parser. Zero dependencies;
- * Node.js >= 18.
+ * Node.js >= 24.
  *
  * Exit codes: 0 all links resolve, 1 broken links, 2 usage or environment error, or no files.
  */
@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 
-const VERSION = '1.3.0'
+const VERSION = '1.4.0'
 const DEFAULT_EXCLUDES = ['**/skills/sustainable-engineering/templates/**']
 const HELP = `Usage: node verify-md-links.mjs [--root <dir>] [--exclude <glob>]... [--no-default-excludes]
          [--no-anchors] [--allow-empty]
@@ -64,7 +64,7 @@ function parseArgs(argv) {
   return options
 }
 
-function globSource(glob) {
+function globSource(glob, inBrace = false) {
   let source = ''
   for (let i = 0; i < glob.length; i++) {
     const char = glob[i]
@@ -80,10 +80,17 @@ function globSource(glob) {
       } else source += '[^/]*'
     } else if (char === '?') source += '[^/]'
     else if (char === '{') {
+      if (inBrace) throw new UsageError(`nested "{" is not supported in glob: ${glob}`)
       const close = glob.indexOf('}', i)
       if (close === -1) throw new UsageError(`unclosed "{" in glob: ${glob}`)
-      source += `(?:${glob.slice(i + 1, close).split(',').map(globSource).join('|')})`
+      const inner = glob.slice(i + 1, close)
+      if (inner.includes('{')) throw new UsageError(`nested "{" is not supported in glob: ${glob}`)
+      const parts = inner.split(',')
+      if (parts.some(part => part.length === 0)) throw new UsageError(`empty brace alternative in glob: ${glob}`)
+      source += `(?:${parts.map(part => globSource(part, true)).join('|')})`
       i = close
+    } else if (char === '}') {
+      throw new UsageError(`unmatched "}" in glob: ${glob}`)
     } else source += char.replace(/[.+^${}()|[\]\\]/gu, '\\$&')
   }
   return source

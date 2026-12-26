@@ -368,8 +368,6 @@ func TestJobDetailRender_NoLog(t *testing.T) {
 	expect(t, "已清理", p, strings.Contains(textZH(t, p.LogEmpty), "日志已按保留策略清理"), p.Rerun != nil && p.Rerun.Replan == 2)
 }
 
-// ---- 连接数据库的功能测试 ----
-
 // runJobs 返回 run 详情页的页面数据中列出的 job ID（排序后）。
 func runJobs(t *testing.T, body string) []int64 {
 	t.Helper()

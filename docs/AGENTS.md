@@ -30,7 +30,7 @@
 
 ## 字数预算与门禁
 
-上限见 `scripts/governance/doc-budgets.manifest.json`，棘轮规则见 `scripts/governance/ratchet.config.json`，`make lint-docs` 一并检查。超预算时依次：搬到归属并留链接、按契约拆分、精简，最后才在 PR 中说明理由提上限。
+预算见 `doc-budgets.manifest.json`，棘轮见 `ratchet.config.json`；`make lint-docs` 同查树结构、脚本漂移与注释卫生。超预算先搬走留链接、再拆分或精简，最后才在 PR 中说明理由提上限。
 
 ## 归属配置
 

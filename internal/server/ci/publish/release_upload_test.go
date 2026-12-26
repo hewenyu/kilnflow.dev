@@ -17,8 +17,6 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-// ---------- 发布到 HTTP 上传目标（用 internal/fakeupload） ----------
-
 const (
 	siteToken  = "lc_rel_s3cr3t-site-token"
 	releaseEnv = "release"

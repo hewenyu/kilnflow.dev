@@ -319,7 +319,6 @@ func TestGitEnvDropsOuterWrapper(t *testing.T) {
 	}
 }
 
-// ---- 宿主机隔离的模块测试 ----
 //
 // 这些测试在子进程中注入模拟的宿主环境（HOME、全局 / 系统配置、模板、netrc、外层包装），绝不影响运行测试的机器上的真实文件与
 // 配置；子进程在受控环境中调用 source.go 的 fetchSource / git，验证宿主机的这些东西一律不生效。

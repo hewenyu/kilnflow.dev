@@ -59,8 +59,6 @@ func TestAssetName(t *testing.T) {
 	}
 }
 
-// ---------- 发布到 GitHub Release（用 internal/fakegithub） ----------
-
 // builds 在 run 中插入矩阵构建 build（os = linux、darwin），输出 dist 中有可执行文件 kiln 和 README.md。
 func (e *pubEnv) builds(r *testRun) {
 	e.t.Helper()
