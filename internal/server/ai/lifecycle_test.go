@@ -56,17 +56,7 @@ func (h *harness) concurrentReplay(lock func(context.Context, pgx.Tx) error, cal
 			results <- result{run, err}
 		}()
 	}
-	for {
-		var blocked int
-		if err := h.db.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-			WHERE datname=current_database() AND wait_event_type='Lock' AND state='active'`).Scan(&blocked); err != nil {
-			h.t.Fatal(err)
-		}
-		if blocked == 2 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	h.waitForLocks(ctx, 2)
 	if err := tx.Commit(ctx); err != nil {
 		h.t.Fatal(err)
 	}
@@ -75,6 +65,21 @@ func (h *harness) concurrentReplay(lock func(context.Context, pgx.Tx) error, cal
 		h.t.Fatalf("并发重放应返回同一个 run：%+v (%v)，%+v (%v)", a.run, a.err, b.run, b.err)
 	}
 	return a.run.ID
+}
+
+func (h *harness) waitForLocks(ctx context.Context, want int) {
+	h.t.Helper()
+	for {
+		var blocked int
+		if err := h.db.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname=current_database() AND wait_event_type='Lock' AND state='active'`).Scan(&blocked); err != nil {
+			h.t.Fatal(err)
+		}
+		if blocked == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestConcurrentAcquireReplay(t *testing.T) {
@@ -114,6 +119,41 @@ func TestConcurrentRerunReplay(t *testing.T) {
 	r, err := h.svc.GetRun(t.Context(), id)
 	if err != nil || r.State != StateReady || r.ID == orig.ID {
 		t.Fatalf("重复投递不能取消第一次重跑：%+v err=%v", r, err)
+	}
+}
+
+func TestRerunAfterConcurrentPurge(t *testing.T) {
+	t.Parallel()
+	h, ev := newParallelReview(t)
+	orig := h.completeReview(ev)
+	h.now = h.now.Add(13 * time.Hour)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	tx, err := h.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := store.LockXact(ctx, tx, groupLockKey(orig.RepoID, orig.GroupKey)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.svc.Rerun(ctx, RerunRequest{RunID: orig.ID, Actor: "alice"})
+		done <- err
+	}()
+	h.waitForLocks(ctx, 1)
+	if purged, err := h.svc.Purge(ctx, h.now.Add(-12*time.Hour)); err != nil || purged["ai_review_runs"] != 1 {
+		t.Fatalf("清理审计记录：%v err=%v", purged, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrInvalidArg) {
+		t.Fatalf("重跑等待分组锁期间说明已被清理，不应再创建任务：%v", err)
+	}
+	if runs, err := h.svc.ListRuns(ctx, ListFilter{RepoID: orig.RepoID}); err != nil || len(runs) != 1 || runs[0].Instructions != "" {
+		t.Fatalf("不能恢复已清理的审计说明：%+v err=%v", runs, err)
 	}
 }
 

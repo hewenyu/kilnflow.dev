@@ -42,6 +42,26 @@ func (s *Service) CancelPullRequest(ctx context.Context, repoID int64, pr int, r
 	return s.supersedeGroup(ctx, repoID, s.GroupKeyForPR(pr), 0, reason)
 }
 
+func lockRunTx(ctx context.Context, tx pgx.Tx, runID int64) (*Run, error) {
+	var repoID, familyID int64
+	var key string
+	err := tx.QueryRow(ctx, `SELECT repo_id, group_key, coalesce(family_id, id) FROM ai_review_runs WHERE id=$1`, runID).
+		Scan(&repoID, &key, &familyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if key == "" {
+		key = fmt.Sprintf("family:%d", familyID)
+	}
+	if err := store.LockXact(ctx, tx, groupLockKey(repoID, key)); err != nil {
+		return nil, err
+	}
+	return scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, runID))
+}
+
 func (s *Service) CancelRun(ctx context.Context, runID int64, actor, reason string) (*Run, error) {
 	if reason == "" {
 		reason = "已取消"
@@ -49,25 +69,16 @@ func (s *Service) CancelRun(ctx context.Context, runID int64, actor, reason stri
 	if actor != "" {
 		reason = fmt.Sprintf("%s（%s）", reason, actor)
 	}
-	orig, err := s.GetRun(ctx, runID)
-	if err != nil {
-		return nil, err
-	}
-	now := s.now()
 	var updated *Run
-	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		if orig.GroupKey != "" {
-			if err := store.LockXact(ctx, tx, groupLockKey(orig.RepoID, orig.GroupKey)); err != nil {
-				return err
-			}
-		}
-		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, runID))
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		run, err := lockRunTx(ctx, tx, runID)
 		if err != nil {
 			return err
 		}
 		if !isOpenState(run.State) {
 			return ErrInvalidStat
 		}
+		now := s.now()
 		if run.CurrentAttemptID != nil {
 			if _, err := tx.Exec(ctx, `UPDATE ai_review_attempts SET phase=$2, outcome_reason=$3, finished_at=$4 WHERE id=$1 AND phase IN ($5,$6)`,
 				*run.CurrentAttemptID, PhaseCancelled, reason, now, PhaseStarting, PhaseRunning); err != nil {
@@ -128,17 +139,10 @@ func (s *Service) Rerun(ctx context.Context, req RerunRequest) (*Run, error) {
 	if req.RunID <= 0 {
 		return nil, ErrInvalidArg
 	}
-	orig, err := s.GetRun(ctx, req.RunID)
-	if err != nil {
-		return nil, err
-	}
-	lockKey := orig.GroupKey
-	if lockKey == "" {
-		lockKey = fmt.Sprintf("family:%d", orig.FamilyID)
-	}
 	var created *Run
-	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		if err := store.LockXact(ctx, tx, groupLockKey(orig.RepoID, lockKey)); err != nil {
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		orig, err := lockRunTx(ctx, tx, req.RunID)
+		if err != nil {
 			return err
 		}
 		var delivery *string
