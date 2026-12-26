@@ -92,7 +92,7 @@ func TestRepoConfig(t *testing.T) {
 	if c.Method != MethodSquash {
 		t.Errorf("method %q，应为 %s", c.Method, MethodSquash)
 	}
-	for _, check := range []string{"ci/web", "ci/test", "ci/build", "ci/governance"} {
+	for _, check := range []string{"ci/web", "ci/test", "ci/build", "ci/governance", "ci/windows"} {
 		if !slices.Contains(c.Required, check) {
 			t.Errorf("required %v，缺少 %s", c.Required, check)
 		}

@@ -2,7 +2,7 @@
 # PR 执行相同构建但不发布；tag 由 Server 发布到本仓库的 GitHub Release（PLAN #13.4）。先打 tag 再构建：
 # tag 由人推送，或由 Server 在 PR 合入 master 后按 .kiln/merge.yml 的 tag: 创建（PLAN #29）。
 # 一个二进制一个文件，不打包：
-# - asset：<程序名>-<os>-<arch>（kiln-server、kiln-runner、kiln 三个平台各一个）和 SHA256SUMS。名字不带版本号，
+# - asset：<程序名>-<os>-<arch>（Windows 追加 .exe）和 SHA256SUMS。名字不带版本号，
 #   releases/latest/download/<文件名> 固定不变。
 # - npm（PLAN #27.4）：CI Runner 每个平台一个包，包中只有这一个二进制：@<账号级 scope>/kiln-runner-<os>-<arch>，
 #   供 Runner 自升级（PLAN #27）。kiln-server 和 CLI 不发到 npm。registry、scope、token 在 Kiln 中按账号配置（kiln npm set），这里不写凭据，
@@ -78,9 +78,31 @@ jobs:
       server: dist/kiln-server
       runner: dist/kiln-runner
       cli: dist/kiln
+  windows:
+    runs-on: windows/amd64
+    runtimes: [go]
+    network: true
+    resources: { cpu: 4, memory: 8Gi }
+    timeout-minutes: 30
+    toolcache:
+      - { name: gomod, env: GOMODCACHE }
+      - { name: gocache, env: GOCACHE }
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+      TARGETOS: windows
+      TARGETARCH: amd64
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - name: 在 Windows 编译并运行 Runner 和 CLI
+        run: |
+          & "$env:ProgramFiles\Git\bin\bash.exe" .kiln/scripts/release-build.sh kiln-runner kiln
+    outputs:
+      runner: dist/kiln-runner.exe
+      cli: dist/kiln.exe
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build]
+    needs: [build, windows]
     environment: release
     release:
       # 每个二进制一个 asset（archive: none，不打包）；校验和文件默认是 SHA256SUMS（覆盖全部 asset）
@@ -88,8 +110,19 @@ jobs:
         - { from: build.server, archive: none, name: "kiln-server-${{ matrix.os }}-${{ matrix.arch }}" }
         - { from: build.runner, archive: none, name: "kiln-runner-${{ matrix.os }}-${{ matrix.arch }}" }
         - { from: build.cli, archive: none, name: "kiln-${{ matrix.os }}-${{ matrix.arch }}" }
+        - { from: windows.runner, archive: none, name: kiln-runner-windows-amd64.exe }
+        - { from: windows.cli, archive: none, name: kiln-windows-amd64.exe }
       github: {}   # 发布到本仓库的 GitHub Release
       npm:
+        - from: windows.runner
+          name: kilnflow-runner-windows-amd64
+          package:
+            description: Kiln CI Runner（windows/amd64）
+            license: Apache-2.0
+            os: [win32]
+            cpu: [x64]
+          access: public
+          allow-source-name: true
         - from: build.runner
           name: kilnflow-runner-${{ matrix.os }}-${{ matrix.arch }}   # 发布为 @yuebanlaosiji/kilnflow-runner-darwin-arm64 等
           package:

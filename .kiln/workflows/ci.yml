@@ -1,5 +1,4 @@
-# Kiln 自己的 CI：在 Linux ARM64 Docker 环境中检查、测试和构建（Dashboard 前端 web/、
-# Go 的检查和测试、带版本号的构建、文档检查分成四个 job）。
+# Linux ARM64 跑完整测试，Windows AMD64 在宿主机验证 Runner 和工具链。
 name: ci
 on:
   push:
@@ -7,6 +6,23 @@ on:
   pull_request:
   workflow_dispatch: {}
 jobs:
+  windows:
+    runs-on: windows/amd64
+    runtimes: [go]
+    network: true
+    resources: { cpu: 4, memory: 8Gi }
+    timeout-minutes: 20
+    toolcache:
+      - { name: gomod, env: GOMODCACHE }
+      - { name: gocache, env: GOCACHE }
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+    steps:
+      - name: Windows 进程、Shell、服务升级和工具链测试
+        run: go test -count=1 -v -run 'Windows|LaunchSupervisor' ./internal/runner ./internal/runnerkit ./internal/toolchain
+      - name: 编译 Windows CLI 和 Runner
+        run: go build ./cmd/kiln ./cmd/kiln-runner
   web:
     runs-on: linux/arm64
     # 官方 Node 26 slim 镜像（node:26-bookworm-slim）；固定 digest。
