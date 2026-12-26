@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/hewenyu/kilnflow.dev/internal/server/gitread"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
@@ -41,24 +43,33 @@ func (s *Service) GetRun(ctx context.Context, id int64) (*Run, error) {
 	return scanRun(s.db.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1`, id))
 }
 
+const attemptSelectCols = `id, run_id, number, epoch, idempotency_key, environment_id,
+	session_id, session_url, task_brief, phase, bind_deadline, bound_at, execution_deadline,
+	outcome_reason, verdict, report, raw_output, started_at, finished_at`
+
+func scanAttempt(row pgx.Row) (*Attempt, error) {
+	var a Attempt
+	if err := row.Scan(&a.ID, &a.RunID, &a.Number, &a.Epoch, &a.IdempotencyKey, &a.EnvironmentID,
+		&a.SessionID, &a.SessionURL, &a.TaskBrief, &a.Phase, &a.BindDeadline, &a.BoundAt, &a.ExecutionDeadline,
+		&a.OutcomeReason, &a.Verdict, &a.ReportJSON, &a.RawOutput, &a.StartedAt, &a.FinishedAt); err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
 func (s *Service) ListAttempts(ctx context.Context, runID int64) ([]*Attempt, error) {
-	rows, err := s.db.Query(ctx, `SELECT id, run_id, number, epoch, idempotency_key, environment_id,
-		session_id, session_url, task_brief, phase, bind_deadline, bound_at, execution_deadline,
-		outcome_reason, verdict, report, raw_output, started_at, finished_at
-		FROM ai_review_attempts WHERE run_id=$1 ORDER BY id DESC`, runID)
+	rows, err := s.db.Query(ctx, `SELECT `+attemptSelectCols+` FROM ai_review_attempts WHERE run_id=$1 ORDER BY id DESC`, runID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []*Attempt
 	for rows.Next() {
-		var a Attempt
-		if err := rows.Scan(&a.ID, &a.RunID, &a.Number, &a.Epoch, &a.IdempotencyKey, &a.EnvironmentID,
-			&a.SessionID, &a.SessionURL, &a.TaskBrief, &a.Phase, &a.BindDeadline, &a.BoundAt, &a.ExecutionDeadline,
-			&a.OutcomeReason, &a.Verdict, &a.ReportJSON, &a.RawOutput, &a.StartedAt, &a.FinishedAt); err != nil {
+		a, err := scanAttempt(rows)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, &a)
+		out = append(out, a)
 	}
 	return out, rows.Err()
 }

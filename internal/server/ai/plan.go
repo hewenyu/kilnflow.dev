@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -118,7 +119,7 @@ func (s *Service) planPullRequestTx(
 	headCfg *agentcfg.Config,
 	rulesDigest, instructions string,
 	allowedRepos []string,
-	now timeVal,
+	now time.Time,
 	debounceSec int,
 ) (*Run, bool, error) {
 	if err := store.LockXact(ctx, tx, groupLockKey(ev.Repo.ID, groupKey)); err != nil {
@@ -217,7 +218,7 @@ func (s *Service) tryCarryOverTx(
 	headCfg *agentcfg.Config,
 	rulesDigest, instructions string,
 	allowedRepos []string,
-	now timeVal,
+	now time.Time,
 ) (*Run, error) {
 	prevHead, err := s.updatedFrom(ctx, tx, ev.Repo.ID, ev.PRNumber, ev.HeadSHA, ev.BaseRef)
 	if err != nil || prevHead == "" {
@@ -477,9 +478,9 @@ func (s *Service) resolveBaseRules(ctx context.Context, ev PullRequestEvent, ded
 	return instRaw, allowedRepos, nil, nil
 }
 
-func (s *Service) initialReviewState(ctx context.Context, q store.Querier, ev PullRequestEvent, headCfg *agentcfg.Config, now timeVal, debounceSec int) (string, *timeVal, *timeVal, *timeVal, string, error) {
+func (s *Service) initialReviewState(ctx context.Context, q store.Querier, ev PullRequestEvent, headCfg *agentcfg.Config, now time.Time, debounceSec int) (string, *time.Time, *time.Time, *time.Time, string, error) {
 	if debounceSec > 0 {
-		t := now.Add(seconds(debounceSec))
+		t := now.Add(time.Duration(debounceSec) * time.Second)
 		return StateDebouncing, &t, nil, nil, "", nil
 	}
 	gate, err := s.evaluateCIGate(ctx, q, ev.Repo.ID, ev.PRNumber, ev.HeadSHA, ev.BaseRef, headCfg.Review.Trigger.Mode, headCfg.Review.Trigger.FastChecks, ev.CIPlanned)

@@ -227,16 +227,32 @@ func TestSubmitResultRejectsStaleEpochAndSavesReport(t *testing.T) {
 	if _, err := h.svc.BindSession(t.Context(), BindRequest{RunID: run.ID, Epoch: 1, SessionID: "sess-1"}); err != nil {
 		t.Fatal(err)
 	}
+	if st, err := h.svc.GetStatus(t.Context(), run.ID, 1); err != nil || st.Cancelled || st.Phase != PhaseRunning || st.Epoch != 1 {
+		t.Fatalf("已绑定的当前 attempt 状态错误：%+v err=%v", st, err)
+	}
+	if _, err := h.svc.GetStatus(t.Context(), -1, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("不存在的审计应返回 ErrNotFound：%v", err)
+	}
 	if _, err := h.svc.SubmitResult(t.Context(), SubmitRequest{
 		RunID: run.ID, Epoch: 99, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues),
 	}); !errors.Is(err, ErrStaleEpoch) {
 		t.Fatalf("过期 epoch 必须返回 ErrStaleEpoch，实际 %v", err)
 	}
-	res, err := h.svc.SubmitResult(t.Context(), SubmitRequest{
+	req := SubmitRequest{
 		RunID: run.ID, Epoch: 1, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues),
-	})
-	if err != nil || res.Run.State != StateSucceeded || res.Run.Verdict != aireport.VerdictNoIssues {
+	}
+	res, err := h.svc.SubmitResult(t.Context(), req)
+	if err != nil || res.Replayed || res.Run.State != StateSucceeded || res.Run.Verdict != aireport.VerdictNoIssues {
 		t.Fatalf("SubmitResult failed: %+v err=%v", res, err)
+	}
+	h.now = h.now.Add(time.Minute)
+	replayed, err := h.svc.SubmitResult(t.Context(), req)
+	if err != nil || !replayed.Replayed || !replayed.Run.UpdatedAt.Equal(res.Run.UpdatedAt) {
+		t.Fatalf("同一报告重试应返回已保存的结果：%+v err=%v", replayed, err)
+	}
+	req.ReportJSON = []byte(strings.Replace(string(req.ReportJSON), "完成审计", "另一份报告", 1))
+	if _, err := h.svc.SubmitResult(t.Context(), req); !errors.Is(err, ErrStaleEpoch) {
+		t.Fatalf("结论相同但内容不同的报告不能当作重放：%v", err)
 	}
 	verifs, err := h.svc.PRVerifications(t.Context(), h.db, h.repo.ID, 9, baseSHA, "main", false)
 	if err != nil || len(verifs) != 1 || verifs[0].Source != SourceAIReview || !verifs[0].Builtin || verifs[0].State != string(store.RunSucceeded) {
@@ -281,7 +297,8 @@ func TestAfterFastCIAndSweeperRetry(t *testing.T) {
 	if got.State != StateReady {
 		t.Fatalf("fast CI 通过后应转为 ready，实际 %s", got.State)
 	}
-	acq, err := h.svc.AcquireNext(t.Context(), AcquireRequest{Provider: "codex-cloud"})
+	req := AcquireRequest{Provider: "codex-cloud", IdempotencyKey: "first"}
+	acq, err := h.svc.AcquireNext(t.Context(), req)
 	if err != nil || acq.Action != "start_new" {
 		t.Fatalf("acquire failed: %+v err=%v", acq, err)
 	}
@@ -292,5 +309,20 @@ func TestAfterFastCIAndSweeperRetry(t *testing.T) {
 	got, _ = h.svc.GetRun(t.Context(), run.ID)
 	if got.State != StateReady || got.LostCount != 1 {
 		t.Fatalf("bind 超时且有重试余量应回到 ready，实际 state=%s lost=%d", got.State, got.LostCount)
+	}
+	if retry, err := h.svc.AcquireNext(t.Context(), req); err != nil || retry.Action != "idle" {
+		t.Fatalf("过期请求不能重新领取原任务：%+v err=%v", retry, err)
+	}
+	req.IdempotencyKey = "second"
+	retry, err := h.svc.AcquireNext(t.Context(), req)
+	if err != nil || retry.Action != "start_new" || retry.Run.Epoch != acq.Run.Epoch+1 {
+		t.Fatalf("新请求应能重新领取：%+v err=%v", retry, err)
+	}
+	h.now = h.now.Add(31 * time.Second)
+	if err := h.svc.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.SubmitResult(t.Context(), SubmitRequest{RunID: run.ID, Epoch: retry.Run.Epoch, Outcome: "failed", Reason: "云端审计会话绑定超时"}); !errors.Is(err, ErrStaleEpoch) {
+		t.Fatalf("超时结束的 attempt 不接受迟到的失败结果：%v", err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -108,8 +109,9 @@ type Service struct {
 	prPlanned   func(ctx context.Context, q store.Querier, repoID int64, pr int, head, baseRef string) (bool, error)
 	nowFn       func() time.Time
 
-	mu      sync.RWMutex
-	drivers map[string]Driver
+	waitingAfter atomic.Int64
+	mu           sync.RWMutex
+	drivers      map[string]Driver
 }
 
 func New(cfg Config, d Deps) *Service {

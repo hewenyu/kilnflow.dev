@@ -28,66 +28,11 @@ func (s *Service) OnCIVerificationChanged(ctx context.Context, repoID int64, pr 
 		return err
 	}
 	for _, id := range ids {
-		if _, err := s.advanceWaitingCI(ctx, id); err != nil {
+		if err := s.advanceCIGate(ctx, id); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func (s *Service) advanceWaitingCI(ctx context.Context, runID int64) (bool, error) {
-	now := s.now()
-	changed := false
-	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
-		run, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE id=$1 FOR UPDATE`, runID))
-		if errors.Is(err, ErrNotFound) || run.State != StateWaitingCI {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		gate, err := s.evaluateCIGate(ctx, tx, run.RepoID, run.PRNumber, run.HeadSHA, run.BaseRef, run.TriggerMode, run.FastChecks, false)
-		if err != nil {
-			return err
-		}
-		switch gate {
-		case ciGateReady:
-			if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET state='ready', ready_at=$2, updated_at=$2 WHERE id=$1`, run.ID, now); err != nil {
-				return err
-			}
-			if err := s.enqueueCheckRun(ctx, tx, run.ID); err != nil {
-				return err
-			}
-			if err := s.notifyReadyTx(ctx, tx, run.signal("")); err != nil {
-				return err
-			}
-			changed = true
-		case ciGateFailed:
-			reason := "前置 CI 未通过"
-			if _, err := tx.Exec(ctx, `UPDATE ai_review_runs SET state='cancelled', state_reason=$2, finished_at=$3, updated_at=$3 WHERE id=$1`,
-				run.ID, reason, now); err != nil {
-				return err
-			}
-			if err := s.enqueueCheckRun(ctx, tx, run.ID); err != nil {
-				return err
-			}
-			if err := s.outbox.PRVerified(ctx, tx, run.RepoID, run.PRNumber, false); err != nil {
-				return err
-			}
-			if err := s.notifyCancelledTx(ctx, tx, run.signal(reason)); err != nil {
-				return err
-			}
-			changed = true
-		}
-		return nil
-	})
-	if err != nil {
-		return false, err
-	}
-	if changed {
-		s.hub.KickOutbox()
-	}
-	return changed, nil
 }
 
 func (s *Service) CancelPullRequest(ctx context.Context, repoID int64, pr int, reason string) error {
@@ -171,45 +116,42 @@ func (s *Service) Rerun(ctx context.Context, req RerunRequest) (*Run, error) {
 	if s.driver(orig.Provider) == nil {
 		return nil, fmt.Errorf("%w：未注册的云端审计驱动 %q", ErrInvalidArg, orig.Provider)
 	}
-	if req.DeliveryID != "" {
-		if dup, err := scanRun(s.db.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE family_id=$1 AND delivery_id=$2`,
-			orig.FamilyID, req.DeliveryID)); err == nil {
-			return dup, nil
-		}
+	lockKey := orig.GroupKey
+	if lockKey == "" {
+		lockKey = fmt.Sprintf("family:%d", orig.FamilyID)
 	}
-	now := s.now()
 	var created *Run
 	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		if orig.GroupKey != "" {
-			if err := store.LockXact(ctx, tx, groupLockKey(orig.RepoID, orig.GroupKey)); err != nil {
+		if err := store.LockXact(ctx, tx, groupLockKey(orig.RepoID, lockKey)); err != nil {
+			return err
+		}
+		var delivery *string
+		if req.DeliveryID != "" {
+			delivery = &req.DeliveryID
+			dup, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE family_id=$1 AND delivery_id=$2`,
+				orig.FamilyID, req.DeliveryID))
+			if err == nil {
+				created = dup
+				return nil
+			}
+			if !errors.Is(err, ErrNotFound) {
 				return err
 			}
-			if orig.PRNumber > 0 {
-				var latestSHA string
-				err := tx.QueryRow(ctx, `SELECT head_sha FROM ai_review_runs WHERE repo_id=$1 AND group_key=$2 ORDER BY id DESC LIMIT 1`,
-					orig.RepoID, orig.GroupKey).Scan(&latestSHA)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-				if latestSHA != "" && latestSHA != orig.HeadSHA {
-					return fmt.Errorf("%w：PR 已有更新的提交，不能重跑旧提交的审计", ErrInvalidStat)
-				}
+		}
+		if orig.GroupKey != "" {
+			var latestFamily int64
+			if err := tx.QueryRow(ctx, `SELECT coalesce(family_id, id) FROM ai_review_runs
+				WHERE repo_id=$1 AND group_key=$2 ORDER BY id DESC LIMIT 1`, orig.RepoID, orig.GroupKey).Scan(&latestFamily); err != nil {
+				return err
+			}
+			if latestFamily != orig.FamilyID {
+				return fmt.Errorf("%w：PR 已有新的审计，不能重跑旧检查", ErrInvalidStat)
 			}
 			if err := s.supersedeGroupTx(ctx, tx, orig.RepoID, orig.GroupKey, 0, "已被重跑取代"); err != nil {
 				return err
 			}
 		}
-		if req.DeliveryID != "" {
-			if dup, err := scanRun(tx.QueryRow(ctx, `SELECT `+runSelectCols+` FROM ai_review_runs WHERE family_id=$1 AND delivery_id=$2`,
-				orig.FamilyID, req.DeliveryID)); err == nil {
-				created = dup
-				return nil
-			}
-		}
-		var delivery *string
-		if req.DeliveryID != "" {
-			delivery = &req.DeliveryID
-		}
+		now := s.now()
 		created, err = scanRun(tx.QueryRow(ctx, `INSERT INTO ai_review_runs (
 			repo_id, repo_name, provider, model, trigger_source, sender,
 			pr_number, head_ref, head_sha, base_ref, base_sha, family_id, delivery_id, group_key, rerun_of,
