@@ -227,6 +227,15 @@ type Run struct {
 	UpdatedAt          time.Time
 }
 
+// PRReviewState 返回对用户可见的投递状态。表中 pending 是默认值，
+// 只有提交报告（写入 verdict）的 PR 审计尝试才会安排投递。沿用旧结果时没有新尝试。
+func (r *Run) PRReviewState() string {
+	if r.ReviewState == ReviewPending && (r.PRNumber <= 0 || r.AttemptCount == 0 || r.Verdict == "") {
+		return ""
+	}
+	return r.ReviewState
+}
+
 type Attempt struct {
 	ID                int64
 	RunID             int64

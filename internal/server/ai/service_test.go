@@ -269,6 +269,31 @@ func TestSubmitResultRejectsStaleEpochAndSavesReport(t *testing.T) {
 	}
 }
 
+func TestListRunsOmitDetails(t *testing.T) {
+	t.Parallel()
+	h, ev := newParallelReview(t)
+	run := h.planReady(ev)
+	acq, err := h.svc.AcquireNext(t.Context(), AcquireRequest{Provider: "codex-cloud"})
+	if err != nil || acq.Action != "start_new" {
+		t.Fatalf("领取审计失败：%+v err=%v", acq, err)
+	}
+	if _, err := h.svc.SubmitResult(t.Context(), SubmitRequest{
+		RunID: run.ID, Epoch: acq.Run.Epoch, Outcome: "report", ReportJSON: sampleReportJSON(aireport.VerdictNoIssues),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, omit := range []bool{true, false} {
+		runs, err := h.svc.ListRuns(t.Context(), ListFilter{RepoID: h.repo.ID, OmitDetails: omit})
+		if err != nil || len(runs) != 1 || runs[0].ID != run.ID || runs[0].PRReviewState() != ReviewPending {
+			t.Fatalf("列表应保留投递状态：%+v err=%v", runs, err)
+		}
+		got := runs[0]
+		if (got.Instructions == "") != omit || (len(got.ReportJSON) == 0) != omit || (got.SummaryMarkdown == "") != omit {
+			t.Errorf("OmitDetails=%v，规则、报告、摘要长度为 %d、%d、%d", omit, len(got.Instructions), len(got.ReportJSON), len(got.SummaryMarkdown))
+		}
+	}
+}
+
 func TestAfterFastCIAndSweeperRetry(t *testing.T) {
 	t.Parallel()
 	h, baseSHA := newHarness(t, map[string]string{

@@ -2,7 +2,7 @@ import { ArrowLeftIcon, GitMergeQueueIcon } from '@primer/octicons-react'
 import { CounterLabel, FormControl, Label, LinkButton, Select, TextInput } from '@primer/react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
-import { useLive } from '../app/live'
+import { liveSeconds, useLive } from '../app/live'
 import { Box, BoxHeader, BoxRow } from '../components/Box'
 import { EmptyState } from '../components/EmptyState'
 import { ConfirmForm, Form, SubmitButton } from '../components/Form'
@@ -212,8 +212,6 @@ const autoTagStates: Record<string, { text: MsgKey; variant: 'secondary' | 'acce
 
 const mergeConfigPath = '.kiln/merge.yml'
 
-const autoTagActive = (t: AutoTag) => t.State === 'pending' || t.State === 'tagging' || t.State === 'tagged'
-
 function AutoTagTitle({ data, q, t }: { data: Data; q: Queue; t: AutoTag }) {
   const tr = useT()
   if (!t.Tag) return <span className={css.muted}>{tr('mergeQueue.noVersion')}</span>
@@ -354,12 +352,12 @@ const code = { code: (c: string) => <code>{c}</code> }
 function MergeQueuePage({ data, env }: PageProps<Data>) {
   const t = useT()
   const admin = env.Session?.Admin ?? false
-  useLive(data.Queues.some((q) => q.Queued.length > 0 || q.AutoTags.some(autoTagActive)))
+  useLive(true)
   return (
     <div className={css.page}>
       <PageHeader
         title={data.Repo ? t('mergeQueue.headingRepo', { repo: data.Repo }) : t('mergeQueue.heading')}
-        description={<Trans id="mergeQueue.description" params={{ label: data.Label }} tags={code} />}
+        description={<Trans id="mergeQueue.description" params={{ label: data.Label, seconds: liveSeconds }} tags={code} />}
         actions={
           data.Repo && (
             <LinkButton href="/merge-queue" leadingVisual={ArrowLeftIcon}>

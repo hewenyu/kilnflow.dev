@@ -23,25 +23,27 @@ func (s *Service) requireAI() (*ai.Service, error) {
 	return s.ai, nil
 }
 
-func (s *Service) ListAIReviews(ctx context.Context, repoName, state string, beforeID int64, limit int) ([]*ai.Run, error) {
+func (s *Service) findAIRepo(ctx context.Context, name string) (*store.Repo, error) {
+	repo, err := store.FindRepo(ctx, s.db, name)
+	if _, badName := errors.AsType[*store.RepoNameError](err); badName || errors.Is(err, store.ErrRepoNotFound) {
+		return nil, notFound("找不到仓库 %s", name)
+	}
+	return repo, err
+}
+
+func (s *Service) ListAIReviews(ctx context.Context, repoName string, filter ai.ListFilter) ([]*ai.Run, error) {
 	svc, err := s.requireAI()
 	if err != nil {
 		return nil, err
 	}
-	var repoID int64
 	if repoName != "" {
-		repo, err := store.FindRepo(ctx, s.db, repoName)
+		repo, err := s.findAIRepo(ctx, repoName)
 		if err != nil {
-			return nil, notFound("找不到仓库 %s", repoName)
+			return nil, err
 		}
-		repoID = repo.ID
+		filter.RepoID = repo.ID
 	}
-	return svc.ListRuns(ctx, ai.ListFilter{
-		RepoID:   repoID,
-		State:    state,
-		BeforeID: beforeID,
-		Limit:    limit,
-	})
+	return svc.ListRuns(ctx, filter)
 }
 
 func (s *Service) GetAIReview(ctx context.Context, id int64) (*ai.Run, []*ai.Attempt, error) {
@@ -68,9 +70,9 @@ func (s *Service) TriggerAIReview(ctx context.Context, repoName string, pr int, 
 	if err != nil {
 		return nil, err
 	}
-	repo, err := store.FindRepo(ctx, s.db, repoName)
+	repo, err := s.findAIRepo(ctx, repoName)
 	if err != nil {
-		return nil, notFound("找不到仓库 %s", repoName)
+		return nil, err
 	}
 	r, err := svc.TriggerManual(ctx, ai.ManualRequest{
 		Repo:     repo,
@@ -159,7 +161,9 @@ func (s *Service) ReconcileAIReview(ctx context.Context, id int64, republish boo
 }
 
 func (a *rpcAPI) ListAIReviews(ctx context.Context, req *connect.Request[apiv1.ListAIReviewsRequest]) (*connect.Response[apiv1.ListAIReviewsResponse], error) {
-	runs, err := a.s.ListAIReviews(ctx, req.Msg.Repo, req.Msg.State, req.Msg.BeforeId, int(req.Msg.Limit))
+	runs, err := a.s.ListAIReviews(ctx, req.Msg.Repo, ai.ListFilter{
+		State: req.Msg.State, BeforeID: req.Msg.BeforeId, Limit: int(req.Msg.Limit),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +252,7 @@ func toProtoAIReview(r *ai.Run) *apiv1.AIReviewRun {
 		Verdict:         r.Verdict,
 		SummaryMarkdown: r.SummaryMarkdown,
 		ReviewUrl:       r.ReviewURL,
-		ReviewState:     r.ReviewState,
+		ReviewState:     r.PRReviewState(),
 		Epoch:           r.Epoch,
 		AttemptCount:    int32(r.AttemptCount), //nolint:gosec // attempt 数量远小于 int32 上限
 		CreatedAt:       r.CreatedAt.Unix(),

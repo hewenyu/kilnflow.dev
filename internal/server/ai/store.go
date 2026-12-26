@@ -17,6 +17,8 @@ type ListFilter struct {
 	State    string
 	BeforeID int64
 	Limit    int
+	// OmitDetails 让定时刷新的列表跳过规则正文、仓库白名单、报告和摘要。
+	OmitDetails bool
 }
 
 func (s *Service) readRepoFile(ctx context.Context, repo *store.Repo, sha, filePath string) ([]byte, bool, error) {
@@ -104,7 +106,11 @@ func (s *Service) ListRuns(ctx context.Context, f ListFilter) ([]*Run, error) {
 	if len(clauses) > 0 {
 		where = "WHERE " + strings.Join(clauses, " AND ")
 	}
-	rows, err := s.db.Query(ctx, fmt.Sprintf(`SELECT %s FROM ai_review_runs %s ORDER BY id DESC LIMIT $%d`, runSelectCols, where, len(args)), args...)
+	cols := runSelectCols
+	if f.OmitDetails {
+		cols = runMetadataCols + `, ''::text, '{}'::text[], NULL::jsonb, ''::text`
+	}
+	rows, err := s.db.Query(ctx, fmt.Sprintf(`SELECT %s FROM ai_review_runs %s ORDER BY id DESC LIMIT $%d`, cols, where, len(args)), args...)
 	if err != nil {
 		return nil, err
 	}

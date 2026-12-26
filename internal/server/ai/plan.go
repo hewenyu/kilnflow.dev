@@ -343,10 +343,14 @@ func (s *Service) TriggerManual(ctx context.Context, req ManualRequest) (*Run, e
 	if req.Repo == nil {
 		return nil, ErrInvalidArg
 	}
+	req.Ref = strings.TrimSpace(req.Ref)
+	if req.PRNumber < 0 || (req.PRNumber == 0 && req.Ref == "") || (req.PRNumber > 0 && req.Ref != "") {
+		return nil, fmt.Errorf("%w：请指定 PR 编号或 ref，二者只能选一个", ErrInvalidArg)
+	}
+	if s.gh == nil {
+		return nil, errors.New("未配置 GitHub App")
+	}
 	if req.PRNumber > 0 {
-		if s.gh == nil {
-			return nil, errors.New("未配置 GitHub App")
-		}
 		pr, err := s.gh.Inst(req.Repo.InstallationID).GetPull(ctx, req.Repo.FullName(), req.PRNumber)
 		if err != nil {
 			return nil, err
@@ -365,9 +369,6 @@ func (s *Service) TriggerManual(ctx context.Context, req ManualRequest) (*Run, e
 			Source:   "manual",
 			Draft:    pr.Draft,
 		})
-	}
-	if s.gh == nil {
-		return nil, errors.New("未配置 GitHub App")
 	}
 	fullRef, sha, err := gitread.ResolveRef(ctx, s.gh.Inst(req.Repo.InstallationID), req.Repo, req.Ref)
 	if err != nil {

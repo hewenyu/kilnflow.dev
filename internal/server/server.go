@@ -287,7 +287,7 @@ func (s *Server) init(ctx context.Context) error {
 		Users:              s.cfg.Users,
 		LeaseTTL:           s.cfg.LeaseTTL,
 		AcquireLongPoll:    s.cfg.AcquireLongPoll,
-	}, web.Deps{DB: s.db, Admin: s.admin, Keys: s.keys, Log: s.log, AppSlug: s.appSlug, AI: s.ai})
+	}, web.Deps{DB: s.db, Admin: s.admin, Keys: s.keys, Log: s.log, AppSlug: s.appSlug})
 	return err
 }
 

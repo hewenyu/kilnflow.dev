@@ -71,7 +71,7 @@ type aiReviewDetailPage struct {
 	Attempts []aiAttemptView
 }
 
-func toAIReviewView(r *ai.Run, withDetail bool) aiReviewView {
+func toAIReviewView(r *ai.Run) aiReviewView {
 	started := ""
 	if r.StartedAt != nil {
 		started = r.StartedAt.UTC().Format(time.RFC3339)
@@ -79,14 +79,6 @@ func toAIReviewView(r *ai.Run, withDetail bool) aiReviewView {
 	finished := ""
 	if r.FinishedAt != nil {
 		finished = r.FinishedAt.UTC().Format(time.RFC3339)
-	}
-	summary := ""
-	var report json.RawMessage
-	if withDetail {
-		summary = r.SummaryMarkdown
-		if len(r.ReportJSON) > 0 {
-			report = json.RawMessage(r.ReportJSON)
-		}
 	}
 	return aiReviewView{
 		ID:              r.ID,
@@ -105,19 +97,19 @@ func toAIReviewView(r *ai.Run, withDetail bool) aiReviewView {
 		StateReason:     r.StateReason,
 		ConfigError:     r.ConfigError,
 		Verdict:         r.Verdict,
-		SummaryMarkdown: summary,
+		SummaryMarkdown: r.SummaryMarkdown,
 		ReviewURL:       r.ReviewURL,
-		ReviewState:     r.ReviewState,
+		ReviewState:     r.PRReviewState(),
 		Epoch:           r.Epoch,
 		AttemptCount:    r.AttemptCount,
 		CreatedAt:       r.CreatedAt.UTC().Format(time.RFC3339),
 		StartedAt:       started,
 		FinishedAt:      finished,
-		Report:          report,
+		Report:          json.RawMessage(r.ReportJSON),
 	}
 }
 
-func (d *Dashboard) pageAIReviews(w http.ResponseWriter, r *http.Request, se *session) {
+func (d *Dashboard) pageAIReviews(w http.ResponseWriter, r *http.Request, _ *session) {
 	if d.admin == nil || !d.admin.AIEnabled() {
 		d.renderPage(w, r, "ai_reviews", message(msgNavAIReviews), &aiReviewsPage{State: "all", Runs: []aiReviewView{}}, http.StatusOK)
 		return
@@ -137,7 +129,9 @@ func (d *Dashboard) pageAIReviews(w http.ResponseWriter, r *http.Request, se *se
 	if beforeID < 0 {
 		beforeID = 0
 	}
-	runs, err := d.admin.ListAIReviews(r.Context(), repo, state, beforeID, aiReviewsPageSize+1)
+	runs, err := d.admin.ListAIReviews(r.Context(), repo, ai.ListFilter{
+		State: state, BeforeID: beforeID, Limit: aiReviewsPageSize + 1, OmitDetails: true,
+	})
 	if connect.CodeOf(err) == connect.CodeNotFound {
 		runs = nil
 	} else if err != nil {
@@ -151,10 +145,10 @@ func (d *Dashboard) pageAIReviews(w http.ResponseWriter, r *http.Request, se *se
 	}
 	views := make([]aiReviewView, 0, len(runs))
 	for _, run := range runs {
-		views = append(views, toAIReviewView(run, false))
+		views = append(views, toAIReviewView(run))
 	}
 	page := &aiReviewsPage{State: state, Repo: repo, NextBefore: nextBefore, Runs: views}
-	if se.Admin() && d.db != nil {
+	if d.db != nil {
 		repos, err := d.activeRepos(r.Context())
 		if err != nil {
 			d.serverError(w, r, err)
@@ -200,7 +194,7 @@ func (d *Dashboard) pageAIReview(w http.ResponseWriter, r *http.Request, _ *sess
 		})
 	}
 	d.renderPage(w, r, "ai_review", message(msgAIReviewTitle, intArg(argID, run.ID)), &aiReviewDetailPage{
-		Run:      toAIReviewView(run, true),
+		Run:      toAIReviewView(run),
 		Attempts: attViews,
 	}, http.StatusOK)
 }

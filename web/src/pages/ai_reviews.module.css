@@ -6,13 +6,6 @@
   margin-bottom: 12px;
 }
 
-.filterForm {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
 .triggerBox {
   margin-bottom: 16px;
 }
