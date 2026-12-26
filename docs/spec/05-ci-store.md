@@ -19,7 +19,7 @@
 
 * **Server 存储**：抽象 `cas.Store` 接口，当前实现为本地磁盘 `KILN_DATA_DIR`（预留未来替换 R2）：
   * `cas/sha256/<前2位>/<hex>`：文件对象、输出 manifest（`kiln.output.v1`）、结果 manifest（`kiln.result.v1`）；
-  * `logs/<attempt_id>.log`（CI）与 `logs/ai/<attempt_id>.log`（AI）；
+  * `logs/<attempt_id>.log`；
   * `publish/`：发布 job 临时工作目录，结束删除。
 * **上传与下载**：`PrepareUpload` 仅对缺失对象签发 1 小时 HMAC 预签名上传 URL 并返回分片大小 `chunk_size`（默认 `32 MiB`，客户端上限 `64 MiB`；已有对象校准 `blobs.size` 并刷新 `last_ref_at`）：
   * 小于等于 `chunk_size`（或旧版 `chunk_size = 0`）的对象单次 `PUT` 直传；
@@ -31,10 +31,10 @@
 
 | 类别  | 保留规则 |
 |-----|------|
-| 业务结果（run/job/attempt 状态、发布记录、AI 审计/开发报告、合并队列、自动打 tag、审计日志） | **永久** |
+| 业务结果（run/job/attempt 状态、发布记录、AI 审计结果与报告、合并队列、自动打 tag、审计日志） | **永久** |
 | Server 过程数据（日志、job 产物、未命中 `action_cache`、已处理 `events`/`outbox`/注册令牌） | **12 小时**（`KILN_RETENTION`，最低 `1h`） |
 | Runner 本地过程缓存（`cas/`、`git/`、`toolcache/`、`buildkit/`、失败现场、拉取镜像、runtime 安装残留） | **12 小时**（镜像不论是否在用，拉取满 12h 即删） |
-| Runner 装好的 runtime（`rt/<digest>/`）与 AI 工具链（`toolchains/<digest>/`） | **30 天未用**，或超过容量上限（默认 `5Gi`）按最久未用淘汰，排在缓存之后 |
+| Runner 装好的 runtime（`rt/<digest>/`） | **30 天未用**，或超过容量上限（默认 `5Gi`）按最久未用淘汰，排在缓存之后 |
 | 服务自身日志（`kiln-server` / `kiln-runner`） | **7 天**（按天切分） |
 
 ### 1.3 GC 机制
@@ -61,7 +61,7 @@
 `action_key = sha256(JCS(payload))`，包含字段： `v`（当前 1）、`salt`（`repo.cache_salt`，`kiln cache bump` 重置）、`platform`、`executor`（oci 镜像 / buildkit 镜像 / host profile 名 / signing 占位）、`inputs`（`input_digest`）、`runtimes`（排序）、`env`（合并插值后，secret 以占位符）、`steps`（已去 `if: false`）、`outputs`、`upstream`（`job_key.output` + 上游 manifest digest）、`fetch_to`、`services`（排序）、`network`、`repositories`。
 
 * **明确不计入**：secret 实际值、environment 名称、Runner 身份、时间、未声明文件、`toolcache`、`resources`、`timeout-minutes`、`pool`、`reproducible`、`cache`、名称、`extra_path`、代理、本机 runtime 下载源。
-* **共享与写入**：分支/PR/tag 及当前内容相同的仓库共用缓存；仅 Server 在 `Complete` 校验 epoch 后写入；命中顺延 `last_hit_at`；各段哈希保存在 `jobs.key_parts`。
+* **共享与写入**：分支/PR/tag 及当前内容相同的仓库共用缓存；仅 Server 在 `Complete` 校验 epoch 后写入；命中顺延 `last_hit_at`。
 * **当前边界**：引用 secret 未设 `cache: false` 时仅警告仍缓存；不做 `reproducible` 抽样校验；强制重跑失败不主动失效旧条目。
 
 
@@ -78,7 +78,7 @@
   * Node：`package.json` `devEngines.runtime` > `.node-version`/`.nvmrc` > `engines.node`；
   * pnpm/Bun：`packageManager` > `devEngines.runtime`（pnpm 12+ 按平台锁定 `@pnpm/exe.<os>-<arch>` 原生 glibc 包，旧 JS 版为 `any`）。
 * **Monorepo 查找**：`.kiln/runtimes.toml` `[declarations]` > 根目录 > Git 已跟踪及未忽略的未跟踪项目文件（跳过隐藏目录、`node_modules`、`vendor`、`testdata`；非 Git 目录按同规则遍历；多版本歧义则报错）。
-* **平台集**：自动合并所有 workflow 与 `.kiln/agent/config.yml`（含 `any_of` 组内各平台）所需平台写入 `.kiln/runtimes.lock`。
+* **平台集**：自动合并所有 workflow 所需平台写入 `.kiln/runtimes.lock`。
 * **Go 工具约定**：golangci-lint、buf 等 Go 工具经独立 `go.mod` 的 `go tool -modfile=...` 锁定运行，无需做 runtime。
 
 ### 3.2 挂载、并发安装与复用（§12.8）
