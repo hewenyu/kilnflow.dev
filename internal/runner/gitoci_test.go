@@ -78,7 +78,7 @@ func removeStaticRunner() {
 	}
 }
 
-// linuxDocker 返回能用的 docker 命令：只在 Linux 上（容器与 Runner 同一内核：socket 能挂进容器、宿主机能监听网桥的地址；
+// linuxDocker 返回能用的 docker 命令：只在 Linux 上（容器与 Runner 同一内核：socket 能挂进容器、容器能访问宿主机；
 // macOS 上的 Docker Desktop / colima 中容器在另一个 VM 里，这些前提都不成立，生产代码在那里按不可用处理，见
 // TestOCIGitUnavailable 的 darwin 分支）。别的平台、没有 docker 时跳过。
 func linuxDocker(t *testing.T) string {
@@ -104,37 +104,68 @@ func dockerCmd(t *testing.T, docker string, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, docker, args...)
 }
 
-// dockerGateway 返回 docker 默认网桥的网关（宿主机在容器中的地址）。
-func dockerGateway(t *testing.T, docker string) string {
+func dockerStdout(t *testing.T, docker string, args ...string) string {
 	t.Helper()
-	out, err := dockerCmd(t, docker, "network", "inspect", "bridge", "-f", "{{range .IPAM.Config}}{{.Gateway}}{{end}}").Output()
-	gw := strings.TrimSpace(string(out))
-	if err != nil || gw == "" {
+	// docker 首次拉取镜像的进度写到 stderr。
+	var stderr bytes.Buffer
+	cmd := dockerCmd(t, docker, args...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("docker run：%v\n%s%s", err, out, stderr.String())
+	}
+	return string(out)
+}
+
+func dockerHostIP(t *testing.T, docker string) string {
+	t.Helper()
+	out, err := dockerCmd(t, docker, "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}").Output()
+	gw := net.ParseIP(strings.TrimSpace(string(out)))
+	if err != nil || gw == nil {
 		t.Skipf("读不到 docker 网桥的网关：%v", err)
 	}
-	return gw
+	// rootless Docker 的网桥位于独立网络命名空间。用到网关的路由选出本机可绑定的地址，不发送数据。
+	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: gw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	host, _, err := net.SplitHostPort(conn.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return host
 }
 
 // V2、V6、V7（OCI）：容器中的 git fetch 依赖仓库与本仓库各签一枚只读 token、传输后吊销；step 进行中容器的文件系统、
 // 全部进程的环境变量、docker inspect 中都没有 token，结束后 Runner 的数据目录和日志中也没有。
 func TestExecuteOCIGitChannel(t *testing.T) {
-	t.Parallel()
 	docker := linuxDocker(t)
 	image := os.Getenv("KILN_TEST_GIT_IMAGE")
 	if image == "" {
 		image = defaultTestGitImage
 	}
 	fs := newFakeServer(t)
-	g := newGitHTTP(t, fs, dockerGateway(t, docker)+":0")
+	host := dockerHostIP(t, docker)
+	t.Setenv("NO_PROXY", noNetworkNoProxy+","+host)
+	t.Setenv("no_proxy", noNetworkNoProxy+","+host)
+	g := newGitHTTP(t, fs, host+":0")
 	sha := g.addRepo(t, "o/r", map[string]string{"a.txt": "hello\n"})
 	g.addRepo(t, "o/dep", map[string]string{"dep.txt": "dep\n"})
-	r := newTestRunner(t, fs, func(c *Config) { c.Docker = docker })
+	r := newTestRunner(t, fs, func(c *Config) {
+		c.Docker = docker
+		c.Proxy.OCI.NoProxy = host
+	})
 	r.exe = staticKilnRunner(t)
 	// docker export 一个大镜像要几十秒：其间偶尔慢一次的心跳不能让 job 停下（newTestRunner 的上限是 0）
 	r.maxDisconnected = runnerMaxDisconnected
-	step := &runnerv1.Step{Name: "fetch", Shell: "sh", Run: `git init -q /work/d && cd /work/d
-git fetch -q "$DEP" main && test "$(git show FETCH_HEAD:dep.txt)" = dep
-git fetch -q "$SELF" main && test "$(git show FETCH_HEAD:a.txt)" = hello
+	step := &runnerv1.Step{Name: "fetch", Shell: "sh", Run: `set -e
+git init -q /work/d
+cd /work/d
+git fetch -q "$DEP" main
+test "$(git show FETCH_HEAD:dep.txt)" = dep
+git fetch -q "$SELF" main
+test "$(git show FETCH_HEAD:a.txt)" = hello
 env > /work/env.txt
 touch /work/ready
 while [ ! -e /work/go ]; do sleep 0.1; done`, Env: map[string]string{"DEP": g.url("o/dep"), "SELF": g.url("o/r")}}
@@ -538,11 +569,7 @@ func TestOCIGitSetupScriptMinimalPath(t *testing.T) {
 				`printf 'EXEC=%s\nERR=%s\n' "$GIT_EXEC_PATH" "$` + gitOpErrorEnv + `")` + "\n" +
 				`echo "DIRS=$(ls -d ` + ociGitExecPrefix + `* 2>/dev/null | wc -l)"` + "\n" +
 				`for d in ` + ociGitExecPrefix + `*; do [ -d "$d" ] && echo "HELPER=$(readlink "$d/git-remote-https")"; done; true`
-			out, err := dockerCmd(t, docker, "run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c", script).CombinedOutput()
-			if err != nil {
-				t.Fatalf("%v\n%s", err, out)
-			}
-			got := string(out)
+			got := dockerStdout(t, docker, "run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c", script)
 			exported := !strings.Contains(got, "EXEC=\n")
 			switch {
 			case exported != c.exported:
@@ -783,11 +810,7 @@ func TestOCIGitConfigImageEnv(t *testing.T) {
 		}
 		script := ociGitConfigScript() +
 			`printf 'count=%s\n' "$GIT_CONFIG_COUNT"; git config --get-all credential.https://github.com.helper 2>&1; echo ---; git config --get init.defaultBranch 2>&1; true`
-		out, err := dockerCmd(t, docker, append(args, image, "-c", script)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("docker run：%v\n%s", err, out)
-		}
-		return string(out)
+		return dockerStdout(t, docker, append(args, image, "-c", script)...)
 	}
 	if got, want := run("2"), "count=6\nimage-helper\n\n!kiln-helper\n---\ntrunk\n"; got != want {
 		t.Errorf("镜像已有两项：\n%q\n期望：\n%q", got, want)
@@ -843,11 +866,7 @@ func TestOCIInitInvariant(t *testing.T) {
 			dump + " > /tmp/after\n" +
 			`if cmp -s /tmp/before /tmp/after; then echo SAME; else echo DIFF; diff /tmp/before /tmp/after || true; fi` + "\n" +
 			`printf 'count=%s key1=%s exec=%s\n' "$GIT_CONFIG_COUNT" "$GIT_CONFIG_KEY_1" "${GIT_EXEC_PATH-}"; [ -z "${` + ociGitConfigN + `+x}" ] && echo CLEANED`
-		out, err := dockerCmd(t, docker, "run", "--rm", "--network", "none", "-v", dir+":/u:ro", "--entrypoint", "sh", image, "-c", script).CombinedOutput()
-		if err != nil {
-			t.Fatalf("%q：%v\n%s", opts, err, out)
-		}
-		got := string(out)
+		got := dockerStdout(t, docker, "run", "--rm", "--network", "none", "-v", dir+":/u:ro", "--entrypoint", "sh", image, "-c", script)
 		if !strings.HasPrefix(got, "SAME\n") {
 			t.Errorf("%q：初始化改动了约定之外的变量：\n%s", opts, got)
 		}
@@ -873,11 +892,8 @@ func TestOCIGitSetupExecPathBytes(t *testing.T) {
 			`{ printf '#!/bin/sh\nif [ "$1" = --exec-path ]; then printf "%%s\\n" "$KILN_TEST_CORE"; exit 0; fi\nexec %s "$@"\n' "$real"; } > /stub/git; chmod +x /stub/git` + "\n" +
 			`export KILN_TEST_CORE="$want" PATH="/stub:$PATH"` + "\nset +e\n" + ociGitSetupScript() +
 			`[ "$` + gitRealExecEnv + `" = "$want" ] && echo SAME; cat "$GIT_EXEC_PATH/git-upload-pack"; echo; printf 'err=%s\n' "${` + gitOpErrorEnv + `-}"`
-		out, err := dockerCmd(t, docker, "run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c", script).CombinedOutput()
-		if err != nil {
-			t.Fatalf("%s：%v\n%s", name, err, out)
-		}
-		if got := string(out); !strings.Contains(got, "SAME\nreal\nerr=\n") {
+		got := dockerStdout(t, docker, "run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c", script)
+		if !strings.Contains(got, "SAME\nreal\nerr=\n") {
 			t.Errorf("%s：\n%s", name, got)
 		}
 	}
