@@ -36,7 +36,8 @@ const (
 	// ReasonRepoInactive：仓库已停用，放弃还没开始的记录。
 	ReasonRepoInactive = "repo_inactive"
 	// ReasonRetrying：暂时失败（Detail），稍后重试。
-	ReasonRetrying = "retrying"
+	ReasonRetrying   = "retrying"
+	ReasonPlanFailed = "plan_failed"
 	// ReasonConfigError：默认分支的 .kiln/merge.yml 有错误（Detail）。
 	ReasonConfigError = "config_error"
 	// ReasonNoTagConfig：默认分支的 .kiln/merge.yml 没有 tag:。
@@ -66,7 +67,7 @@ const (
 // ReasonCodes 返回全部原因码（契约测试用：Dashboard 为每一个给出消息）。
 func ReasonCodes() []string {
 	return []string{
-		ReasonRepoInactive, ReasonRetrying, ReasonConfigError, ReasonNoTagConfig, ReasonBranchUnknown, ReasonNotTagBranch,
+		ReasonRepoInactive, ReasonRetrying, ReasonPlanFailed, ReasonConfigError, ReasonNoTagConfig, ReasonBranchUnknown, ReasonNotTagBranch,
 		ReasonNotDefaultBranch, ReasonSkipLabel, ReasonAlreadyTagged, ReasonVersionOrder, ReasonVersionOverflow,
 		ReasonTagOccupied, ReasonTagRejected, ReasonPermission,
 	}
@@ -86,6 +87,8 @@ func (n Note) Text() string {
 		return "仓库已停用（GitHub App 不再能访问这个仓库）"
 	case ReasonRetrying:
 		return "暂时失败，稍后重试：" + p.Detail
+	case ReasonPlanFailed:
+		return "发布规划连续失败，已停止自动重试。" + p.Detail
 	case ReasonConfigError:
 		return "默认分支的配置错误：" + p.Detail
 	case ReasonNoTagConfig:

@@ -277,7 +277,7 @@ func (d *Dashboard) postMergeQueueIssuesResolve(w http.ResponseWriter, r *http.R
 	d.flashMsg(w, r, back, message(msgMQIssuesRetried, strArg(argRepo, repo), intArg(argPR, int64(pr))))
 }
 
-// postAutoTagRetry 重新处理失败或跳过的自动打 tag 记录（从头计算版本号，已经建好的 tag 会被认出来），回到这个仓库的合并队列页。
+// postAutoTagRetry 重试自动打 tag 或发布规划，回到这个仓库的合并队列页。
 func (d *Dashboard) postAutoTagRetry(w http.ResponseWriter, r *http.Request, se *session) {
 	repo, sha := strings.TrimSpace(r.PostFormValue("repo")), strings.TrimSpace(r.PostFormValue("sha"))
 	back := mergeQueueURL(repo)

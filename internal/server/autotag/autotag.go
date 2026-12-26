@@ -183,12 +183,17 @@ func (s *Service) Record(ctx context.Context, r mqevents.AutoTagRecord) (bool, e
 // ErrNotRetryable 表示记录不能重试（不存在，或者不是 failed / skipped）。
 var ErrNotRetryable = errors.New("只能重试失败或跳过的记录")
 
-// Retry 把失败或跳过的记录重新置为 pending（从头计算版本号，清掉上次尝试的名字和认定过的工作项；已经建好的 tag 在平台的
-// 列表中会被认出来，列表滞后时创建同名 tag 得到"已存在"，按名字读到指向这个 commit 也会认出来）并通知执行者。
+// Retry 对已建好 tag 的规划失败只重试规划，其他失败或跳过的记录重新裁决。
 func (s *Service) Retry(ctx context.Context, repoID int64, sha, actor string) error {
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE auto_tags SET state='pending', tries=0, tag='', reason='', reason_code='', reason_params='{}', skip_code='',
-			updated_at=now() WHERE repo_id=$1 AND sha=$2 AND state IN ('failed','skipped')`, repoID, sha)
+		tag, err := tx.Exec(ctx, `WITH target AS (
+				SELECT id, state='failed' AND tag<>'' AND (reason_code=$3 OR (reason_code='' AND tries >= $4)) AS resume_plan
+				FROM auto_tags WHERE repo_id=$1 AND sha=$2 AND state IN ('failed','skipped') FOR UPDATE
+			)
+			UPDATE auto_tags a SET state=CASE WHEN t.resume_plan THEN 'tagged' ELSE 'pending' END,
+				tag=CASE WHEN t.resume_plan THEN a.tag ELSE '' END,
+				tries=0, reason='', reason_code='', reason_params='{}', skip_code='', updated_at=now()
+			FROM target t WHERE a.id=t.id`, repoID, sha, ReasonPlanFailed, maxPlanTries)
 		if err != nil {
 			return err
 		}
@@ -327,32 +332,32 @@ func (s *Service) planTagged(ctx context.Context, repo *store.Repo) error {
 	var errs []error
 	for _, r := range recs {
 		if err := s.plan(ctx, repo, r); err != nil {
-			tries := r.Tries + 1
-			if tries >= maxPlanTries {
-				reason := shorten.Text("规划发布连续失败，已停止自动重试："+err.Error(), maxReasonLen)
-				if uerr := s.db.Tx(ctx, func(tx pgx.Tx) error {
-					tag, terr := tx.Exec(ctx, `UPDATE auto_tags SET state='failed', tries=$2, reason=$3, reason_code='', reason_params='{}', updated_at=now()
-						WHERE id=$1 AND state='tagged'`, r.ID, tries, reason)
-					if terr != nil || tag.RowsAffected() == 0 {
-						return terr
-					}
-					detail := auditFields(r)
-					detail["reason"] = reason
-					return store.Audit(ctx, tx, auditActor, "autotag.failed", detail)
-				}); uerr != nil {
-					err = errors.Join(err, uerr)
-				}
-			} else {
-				n := note(ReasonRetrying, NoteParams{Detail: err.Error()})
-				if _, uerr := s.db.Exec(ctx, `UPDATE auto_tags SET tries=$2, reason=$3, reason_code=$4, reason_params=$5, updated_at=now()
-					WHERE id=$1 AND state='tagged'`, r.ID, tries, shorten.Text(n.Text(), maxReasonLen), n.Code, n.Params); uerr != nil {
-					err = errors.Join(err, uerr)
-				}
+			if uerr := s.recordPlanFailure(ctx, r, err); uerr != nil {
+				err = errors.Join(err, uerr)
 			}
 			errs = append(errs, fmt.Errorf("自动打 tag（%s，PR #%d）：%w", shorten.Hash(r.SHA), r.PR, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (s *Service) recordPlanFailure(ctx context.Context, r *Record, cause error) error {
+	state, code := StateTagged, ReasonRetrying
+	if r.Tries+1 >= maxPlanTries {
+		state, code = StateFailed, ReasonPlanFailed
+	}
+	n := note(code, NoteParams{Detail: cause.Error()})
+	reason := shorten.Text(n.Text(), maxReasonLen)
+	return s.db.Tx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE auto_tags SET state=$2, tries=tries+1, reason=$3, reason_code=$4, reason_params=$5, updated_at=now()
+			WHERE id=$1 AND state='tagged' AND tries=$6`, r.ID, state, reason, n.Code, n.Params, r.Tries)
+		if err != nil || tag.RowsAffected() == 0 || state != StateFailed {
+			return err
+		}
+		detail := auditFields(r)
+		detail["reason"] = reason
+		return store.Audit(ctx, tx, auditActor, "autotag.failed", detail)
+	})
 }
 
 // pass 是一次处理。
@@ -433,16 +438,22 @@ func (p *pass) loadConfig(ctx context.Context) error {
 func (p *pass) setState(ctx context.Context, r *Record, state, tag string, why Note) error {
 	reason := shorten.Text(why.Text(), maxReasonLen)
 	err := store.TxOn(ctx, p.conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE auto_tags SET state=$2, tag=$3, reason=$4, reason_code=$5, reason_params=$6, skip_code='',
+		if _, err := tx.Exec(ctx, `UPDATE auto_tags SET state=$2, tag=$3, tries=0, reason=$4, reason_code=$5, reason_params=$6, skip_code='',
 			updated_at=now() WHERE id=$1`, r.ID, state, tag, reason, why.Code, why.Params); err != nil {
 			return err
 		}
-		return clearCandidates(ctx, tx, r.RepoID, r.SHA)
+		if err := clearCandidates(ctx, tx, r.RepoID, r.SHA); err != nil {
+			return err
+		}
+		if r.State == StateTagging && state == StateTagged {
+			return store.Audit(ctx, tx, auditActor, "autotag.tagged", auditFields(r))
+		}
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	r.State, r.Tag, r.Reason, r.ReasonNote, r.SkipCode = state, tag, reason, why, ""
+	r.State, r.Tag, r.Reason, r.ReasonNote, r.SkipCode, r.Tries = state, tag, reason, why, "", 0
 	return nil
 }
 
@@ -766,13 +777,13 @@ func (p *pass) ensureTag(ctx context.Context, r *Record) error {
 	}
 	switch commit {
 	case r.SHA:
-		return p.tagged(ctx, r)
+		return p.setState(ctx, r, StateTagged, r.Tag, Note{})
 	case "":
 		err := p.f.CreateTag(ctx, r.Tag, r.SHA)
 		switch {
 		case err == nil:
 			p.s.log.Info("自动打 tag：已创建", "repo", p.repo.FullName(), "tag", r.Tag, "sha", r.SHA, "pr", r.PR)
-			return p.tagged(ctx, r)
+			return p.setState(ctx, r, StateTagged, r.Tag, Note{})
 		case errors.Is(err, forge.ErrTagExists):
 			// 刚好被建了（可能是我们自己上一次的请求）：下一步按名字再读一次
 			return nil
@@ -793,20 +804,6 @@ func (p *pass) ensureTag(ctx context.Context, r *Record) error {
 	return p.setState(ctx, r, StatePending, "", Note{Code: ReasonTagOccupied, Params: NoteParams{Tag: r.Tag, SHA: commit}})
 }
 
-// tagged 记下 tag 已经存在且指向这个 commit。
-func (p *pass) tagged(ctx context.Context, r *Record) error {
-	return store.TxOn(ctx, p.conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE auto_tags SET state=$2, updated_at=now() WHERE id=$1`, r.ID, StateTagged); err != nil {
-			return err
-		}
-		if err := clearCandidates(ctx, tx, r.RepoID, r.SHA); err != nil {
-			return err
-		}
-		r.State = StateTagged
-		return store.Audit(ctx, tx, auditActor, "autotag.tagged", auditFields(r))
-	})
-}
-
 // plan 是 tagged 的处理（第 6 步）：规划这个 tag 的 push 事件（SourceAutoTag 放行可信自动 tag 的发布）。
 // 重复规划按去重键不会建出第二个 run（T2）；只有把 tagged 改成 planned 的那一次写审计日志。
 func (s *Service) plan(ctx context.Context, repo *store.Repo, r *Record) error {
@@ -816,8 +813,10 @@ func (s *Service) plan(ctx context.Context, repo *store.Repo, r *Record) error {
 	}
 	s.log.Info("自动打 tag：已规划发布", "repo", repo.FullName(), "tag", r.Tag, "runs", ids)
 	return s.db.Tx(ctx, func(tx pgx.Tx) error {
+		// 规划不持仓库锁。同一 tag 的并发规划即使已耗尽重试次数，也以确认成功的结果为准。
 		tag, err := tx.Exec(ctx, `UPDATE auto_tags SET state=$2, reason='', reason_code='', reason_params='{}', updated_at=now()
-			WHERE id=$1 AND state=$3`, r.ID, StatePlanned, StateTagged)
+			WHERE id=$1 AND tag=$3 AND (state='tagged' OR (state='failed' AND reason_code=$4))`,
+			r.ID, StatePlanned, r.Tag, ReasonPlanFailed)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}

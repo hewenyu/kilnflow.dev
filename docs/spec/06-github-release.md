@@ -89,6 +89,6 @@
   * `T2`：每个打出的 tag 恰好规划一次 push 发布；
   * `T3`：版本顺序严格单调且已有最大版本 tag 所在 commit 必为本次祖先（防晚到旧 commit 抢高版本号）；`tag.branch` 为唯一发版分支（省略默认仓库默认分支，允许独立于 `branches`，如 `branches: [dev]` + `tag.branch: master`），同 SHA 在多分支合并时通过 `auto_tag_candidates`（迁移 `0044`）在 `auto_tags` 行锁下支持 fast-forward 晋级；
   * `T4`：经 PR 合入发版分支的非 fork PR commit（无 `release:skip`，无论合并者是人或机器人）由 Server 记录并触发自动打 tag 与发布规划（C18）。
-* **状态推进**：持仓库锁 `kiln:autotag:<repo_id>` 串行执行 `pending → tagging（先落 tag 名意图再建 ref）→ tagged →（释放锁后）planned`，崩溃重试按名称查 tag 幂等收敛。
+* **状态推进**：持仓库锁 `kiln:autotag:<repo_id>` 串行执行 `pending → tagging（先落 tag 名意图再建 ref）→ tagged →（释放锁后）planned`，崩溃重试按名称查 tag 幂等收敛。确认 tag 后独立计算规划失败次数，耗尽重试次数后保留 tag，手动重试从 `tagged` 继续。
 * **自动入队**：开启 `auto: true`（`required` 须含 `ai-review`）时，验证通过、未挂 `kiln:hold` 且该 head 未被移出队列时，先加 `kiln:merge` 再入队。
 * **审计防自放行（§29.6）**：PR 审计说明路径与内容一律从 PR `base` commit 读取，并计算 `policy_digest`。
