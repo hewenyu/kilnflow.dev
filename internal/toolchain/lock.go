@@ -52,8 +52,8 @@ func ParseLock(data []byte) (*Lock, error) {
 				e.Version = s
 				continue
 			}
-			if !strings.HasPrefix(s, cas.DigestPrefix) {
-				return nil, fmt.Errorf("%s：[%s].%q 应为 sha256:…", LockPath, name, k)
+			if !cas.ValidDigest(s) {
+				return nil, fmt.Errorf("%s：[%s].%q 应为 sha256:…（64 位小写十六进制）", LockPath, name, k)
 			}
 			e.Platforms[k] = s
 		}

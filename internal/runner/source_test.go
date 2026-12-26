@@ -139,7 +139,7 @@ func TestGitEnvFrom(t *testing.T) {
 		return env
 	}
 	want := append(slices.Clone(kept), fixed()...)
-	got := gitEnvFrom(base, "")
+	got := gitEnvFrom(base, "", "")
 	if !slices.Equal(got, want) {
 		t.Errorf("gitEnvFrom = %q\n期望 %q", got, want)
 	}
@@ -157,9 +157,15 @@ func TestGitEnvFrom(t *testing.T) {
 		seen[name] = true
 	}
 	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:tok"))
-	withToken := append(slices.Clone(kept), fixed([2]string{"http.extraHeader", "Authorization: Basic " + auth})...)
-	if got := gitEnvFrom(base, "tok"); !slices.Equal(got, withToken) {
+	withToken := append(slices.Clone(kept), fixed([2]string{"http.https://github.com/.extraHeader", "Authorization: Basic " + auth})...)
+	if got := gitEnvFrom(base, "https://github.com/acme/demo.git", "tok"); !slices.Equal(got, withToken) {
 		t.Errorf("带 token：gitEnvFrom = %q\n期望 %q", got, withToken)
+	}
+	if got := gitEnvFrom(base, "", "tok"); !slices.Equal(got, want) {
+		t.Errorf("空 URL 不应注入全局 http.extraHeader：%q", got)
+	}
+	if got := gitEnvFrom(base, "file:///tmp/repo.git", "tok"); !slices.Equal(got, want) {
+		t.Errorf("非 HTTP URL 不应注入 extraHeader：%q", got)
 	}
 }
 

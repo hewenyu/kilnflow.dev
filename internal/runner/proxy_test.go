@@ -133,12 +133,12 @@ func TestSyncProxyCase(t *testing.T) {
 func TestProxySecretsAndString(t *testing.T) {
 	t.Parallel()
 	p := ProxySettings{HTTPProxy: "http://user:pass-word@proxy:3128", HTTPSProxy: "https://tok-en-123@proxy:3129", NoProxy: "localhost"}
-	if got := p.secrets(); !slices.Equal(got, []string{"pass-word", "user:pass-word", "tok-en-123", "tok-en-123:"}) {
+	if got := p.secrets(); !slices.Equal(got, []string{"pass-word", "user:pass-word", "dXNlcjpwYXNzLXdvcmQ=", "dXNlcjpwYXNzLXdvcmQ", "tok-en-123", "tok-en-123:"}) {
 		t.Errorf("secrets = %v", got)
 	}
-	// 编码过的密码：解码值、URL 中写的形式、Go 的规范编码都要脱敏
+	// 编码过的密码：解码值、URL 中写的形式、Go 的规范编码和 Basic base64 形式都要脱敏
 	enc := ProxySettings{HTTPProxy: "http://kiln:pass%3Aword%26x@proxy:3128", HTTPSProxy: "http://kiln:pass%3Aword&x@proxy:3128"}
-	if got := enc.secrets(); !slices.Equal(got, []string{"pass:word&x", "pass%3Aword%26x", "pass%3Aword&x", "kiln:pass:word&x"}) {
+	if got := enc.secrets(); !slices.Equal(got, []string{"pass:word&x", "pass%3Aword%26x", "pass%3Aword&x", "kiln:pass:word&x", "a2lsbjpwYXNzOndvcmQmeA==", "a2lsbjpwYXNzOndvcmQmeA"}) {
 		t.Errorf("编码的密码：secrets = %v", got)
 	}
 	s := p.String()

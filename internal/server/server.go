@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -516,16 +517,18 @@ func (s *Server) Run(ctx context.Context) error {
 		s.waitGitCred()
 	}()
 	defer s.stopAppLoad()
-	wg.Go(func() { s.ingest.Run(bgCtx) })
-	wg.Go(func() { s.outboxWorker.Run(bgCtx) })
-	wg.Go(func() { s.engine.RunSweeper(bgCtx) })
-	wg.Go(func() { s.publish.Run(bgCtx) })
-	wg.Go(func() { s.ingest.RunReconcile(bgCtx) })
-	wg.Go(func() { s.retention.Run(bgCtx) })
-	wg.Go(func() { s.mergeQueue.Run(bgCtx) })
-	wg.Go(func() { s.autoTag.Run(bgCtx) })
+	wg.Go(func() { s.runLoop(bgCtx, "ingest", s.ingest.Run) })
+	wg.Go(func() { s.runLoop(bgCtx, "outbox", s.outboxWorker.Run) })
+	wg.Go(func() { s.runLoop(bgCtx, "engine-sweeper", s.engine.RunSweeper) })
+	wg.Go(func() { s.runLoop(bgCtx, "publish", s.publish.Run) })
+	wg.Go(func() { s.runLoop(bgCtx, "reconcile", s.ingest.RunReconcile) })
+	wg.Go(func() { s.runLoop(bgCtx, "retention", s.retention.Run) })
+	wg.Go(func() { s.runLoop(bgCtx, "mergequeue", s.mergeQueue.Run) })
+	wg.Go(func() { s.runLoop(bgCtx, "autotag", s.autoTag.Run) })
 	if s.ai != nil {
-		wg.Go(func() { s.ai.RunSweeper(bgCtx, s.cfg.SweepInterval) })
+		wg.Go(func() {
+			s.runLoop(bgCtx, "ai-sweeper", func(c context.Context) { s.ai.RunSweeper(c, s.cfg.SweepInterval) })
+		})
 	}
 
 	srv := &http.Server{Addr: s.cfg.Listen, Handler: logRequests(s.log, s.Handler()), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
@@ -534,16 +537,43 @@ func (s *Server) Run(ctx context.Context) error {
 	}, s.stopAppLoad)
 }
 
-// serveHTTP 运行 srv 直到 ctx 结束，然后优雅退出：先等进行中的请求自然结束 grace，再取消仍未结束的请求的 ctx
-// （主要是 Runner 的长轮询），最多共等 timeout。请求的 ctx 不随 ctx 立即取消（WithoutCancel），已经开始的上传、提交结果
-// 有机会完成。started 在开始监听后调用；stopping 在开始优雅退出（等待 Shutdown）之前调用，用来先停止接纳并取消在途的
-// 同步规划，免得关闭时要等它们跑满预算。监听失败时返回错误。
+func (s *Server) runLoop(ctx context.Context, name string, fn func(context.Context)) {
+	const panicRestartBackoff = time.Second
+	for {
+		panicked := false
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					panicked = true
+					s.log.Error("后台循环异常恢复", "loop", name, "panic", r, "stack", string(debug.Stack()))
+				}
+			}()
+			fn(ctx)
+		}()
+		if !panicked || ctx.Err() != nil {
+			return
+		}
+		t := time.NewTimer(panicRestartBackoff)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+}
+
 func serveHTTP(ctx context.Context, srv *http.Server, grace, timeout time.Duration, started, stopping func()) error {
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", srv.Addr)
+	if err != nil {
+		stopping()
+		return err
+	}
 	reqCtx, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelRequests()
 	srv.BaseContext = func(net.Listener) context.Context { return reqCtx }
 	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
+	go func() { errCh <- srv.Serve(ln) }()
 	started()
 	select {
 	case <-ctx.Done():
@@ -552,7 +582,11 @@ func serveHTTP(ctx context.Context, srv *http.Server, grace, timeout time.Durati
 		defer t.Stop()
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		defer cancel()
-		return srv.Shutdown(sctx)
+		if err := srv.Shutdown(sctx); err != nil {
+			_ = srv.Close()
+			return err
+		}
+		return nil
 	case err := <-errCh:
 		stopping()
 		if errors.Is(err, http.ErrServerClosed) {

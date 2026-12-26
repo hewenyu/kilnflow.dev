@@ -446,9 +446,12 @@ func (sc *sourceScope) getText(ctx context.Context, rawURL string) (string, erro
 		return "", err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxTextSize))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxTextSize+1))
 	if err != nil {
 		return "", sc.sanitizeErr(err)
+	}
+	if int64(len(b)) > maxTextSize {
+		return "", fmt.Errorf("读取 %s：文本响应超过 %d MiB 上限", redact.URL(rawURL), maxTextSize>>20)
 	}
 	return string(b), nil
 }

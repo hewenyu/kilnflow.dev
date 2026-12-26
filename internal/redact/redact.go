@@ -8,6 +8,7 @@ package redact
 import (
 	"cmp"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"io"
 	"net/url"
@@ -112,6 +113,9 @@ func URLSecrets(rawURLs ...string) []string {
 			}
 		}
 	}
+	addBasic := func(pair string) {
+		add(pair, base64.StdEncoding.EncodeToString([]byte(pair)), base64.RawStdEncoding.EncodeToString([]byte(pair)))
+	}
 	for _, s := range rawURLs {
 		rawInfo := rawUserinfo(s)
 		rawName, rawPw, rawHasPw := strings.Cut(rawInfo, ":")
@@ -122,7 +126,8 @@ func URLSecrets(rawURLs ...string) []string {
 		if err != nil || u.User == nil {
 			if rawInfo != "" {
 				if rawHasPw && rawPw != "" && rawPw != oauthBasicPlaceholder {
-					add(rawPw, rawInfo)
+					add(rawPw)
+					addBasic(rawInfo)
 				} else {
 					add(rawName, rawName+":", rawInfo)
 				}
@@ -133,11 +138,12 @@ func URLSecrets(rawURLs ...string) []string {
 		name := u.User.Username()
 		pw, ok := u.User.Password()
 		if ok && pw != "" && pw != oauthBasicPlaceholder {
-			add(pw, rawPw, canonPw, name+":"+pw)
+			add(pw, rawPw, canonPw)
+			addBasic(name + ":" + pw)
 		} else {
 			add(name, rawName, canonName, name+":")
 			if pw != "" {
-				add(name + ":" + pw)
+				addBasic(name + ":" + pw)
 			}
 		}
 	}

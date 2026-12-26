@@ -183,13 +183,30 @@ func (l *Store) Tail(attempt int64, n int) string {
 func stripANSI(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
-		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
-			j := i + 2
-			for j < len(s) && (s[j] < '@' || s[j] > '~') {
-				j++
+		if s[i] == 0x1b && i+1 < len(s) {
+			switch s[i+1] {
+			case '[':
+				j := i + 2
+				for j < len(s) && (s[j] < '@' || s[j] > '~') {
+					j++
+				}
+				i = j
+				continue
+			case ']':
+				j := i + 2
+				for j < len(s) {
+					if s[j] == 0x07 {
+						break
+					}
+					if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
+						j++
+						break
+					}
+					j++
+				}
+				i = j
+				continue
 			}
-			i = j
-			continue
 		}
 		b.WriteByte(s[i])
 	}

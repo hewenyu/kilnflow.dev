@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	neturl "net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,9 +29,23 @@ const (
 	// maxConnsParam 是连接串中设置连接池上限的参数名（URL 和 key=value 两种写法通用）。
 	maxConnsParam = "pool_max_conns"
 
+	pingTimeout = 15 * time.Second
+
 	// unlockTimeout 是释放迁移锁的超时；超时说明连接已不可用，直接关闭。
 	unlockTimeout = 10 * time.Second
 )
+
+func hasMaxConnsParam(raw string) bool {
+	if u, err := neturl.Parse(raw); err == nil && (u.Scheme == "postgres" || u.Scheme == "postgresql") {
+		return u.Query().Has(maxConnsParam)
+	}
+	for field := range strings.FieldsSeq(raw) {
+		if k, _, ok := strings.Cut(field, "="); ok && k == maxConnsParam {
+			return true
+		}
+	}
+	return false
+}
 
 // Open 连接数据库并执行迁移。
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
@@ -39,14 +54,16 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("解析数据库地址：%w", err)
 	}
 	// 用户在连接串中显式设置了上限时尊重用户配置。
-	if !strings.Contains(url, maxConnsParam) {
+	if !hasMaxConnsParam(url) {
 		cfg.MaxConns = defaultMaxConns
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("创建连接池：%w", err)
 	}
-	if err := pool.Ping(ctx); err != nil {
+	pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("连接数据库：%w", err)
 	}

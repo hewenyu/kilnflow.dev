@@ -2,7 +2,6 @@ package runnerkit
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha512"
@@ -132,9 +131,21 @@ func NewUpgrader(h *Home, enabled bool, log *slog.Logger, opts UpgraderOptions) 
 
 // newUpgraderVersion 与 NewUpgrader 相同，本进程的版本、是否由启动器启动和 exec 由参数给出。
 func newUpgraderVersion(h *Home, enabled bool, log *slog.Logger, version string, viaLauncher bool, execFn func(argv0 string, argv, env []string) error) *Upgrader {
+	client := &http.Client{
+		Timeout: downloadTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("重定向次数过多")
+			}
+			if len(via) > 0 && via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+				return errors.New("拒绝从 HTTPS 降级重定向")
+			}
+			return nil
+		},
+	}
 	u := &Upgrader{
 		l: newLayout(h.Dir, h.Prog.Name), log: log, version: upgrade.Normalize(version),
-		disabled: !enabled, client: &http.Client{Timeout: downloadTimeout}, exec: execFn,
+		disabled: !enabled, client: client, exec: execFn,
 		started: time.Now(), registry: upgrade.DefaultRegistry,
 	}
 	u.pkg = upgrade.PackageName(u.l.prog, runtime.GOOS, runtime.GOARCH)
@@ -496,10 +507,10 @@ func (u *Upgrader) download(ctx context.Context, version string, gen int64, regi
 			u.log.Warn("自升级：记录失败的版本", "version", d.Version, "err", uerr)
 		}
 	}
-	if d.Version != u.target {
-		// 下载期间指令换了（撤回、改成别的版本）：结果作废，不替换已经选定的排空目标；上报的下载中改回 idle
-		u.log.Info("自升级：下载完成时指令已经换了，丢弃", "version", d.Version, "target", u.target, "err", err)
-		if u.status.State == upgrade.StateDownloading && u.status.Target == d.Version {
+	if d.Version != u.target || d.Generation != u.targetGen {
+		// 下载期间指令换了（撤回、改成别的版本或新一轮 generation）：结果作废
+		u.log.Info("自升级：下载完成时指令已经换了，丢弃", "version", d.Version, "gen", d.Generation, "target", u.target, "target_gen", u.targetGen, "err", err)
+		if u.status.State == upgrade.StateDownloading && u.status.Target == d.Version && u.status.Generation == d.Generation {
 			u.set(upgrade.StateIdle, "", "")
 		}
 		u.prune()
@@ -537,10 +548,11 @@ func (u *Upgrader) prepare(ctx context.Context, version, registry string) error 
 	if err := os.MkdirAll(u.l.tmpDir(), 0o755); err != nil {
 		return err
 	}
-	data, err := u.fetch(ctx, dist)
+	tgzPath, err := u.fetch(ctx, dist)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = os.Remove(tgzPath) }()
 	file := upgrade.PackageFile(u.l.prog)
 	staging := u.l.stagingDir(version)
 	_ = os.RemoveAll(staging)
@@ -557,7 +569,7 @@ func (u *Upgrader) prepare(ctx context.Context, version, registry string) error 
 	if err := os.MkdirAll(u.l.versionsRoot(), 0o755); err != nil {
 		return err
 	}
-	if err := extractProgram(data, file, u.l.programIn(staging)); err != nil {
+	if err := extractProgram(tgzPath, file, u.l.programIn(staging)); err != nil {
 		return err
 	}
 	if err := u.checkVersion(ctx, u.l.programIn(staging), version); err != nil {
@@ -606,43 +618,59 @@ func (u *Upgrader) resolve(ctx context.Context, version, registry string) (*npm.
 	return &v.Dist, nil
 }
 
-// fetch 下载 tarball：最多读 maxPackageSize 字节（多了就失败），sha512 integrity 必须与 registry 的记录一致。
-func (u *Upgrader) fetch(ctx context.Context, d *npm.Dist) ([]byte, error) {
+func (u *Upgrader) fetch(ctx context.Context, d *npm.Dist) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.Tarball, nil)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	resp, err := u.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("下载 %s：%w", d.Tarball, err)
+		return "", fmt.Errorf("下载 %s：%w", d.Tarball, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("下载 %s：%s", d.Tarball, resp.Status)
+		return "", fmt.Errorf("下载 %s：%s", d.Tarball, resp.Status)
 	}
-	h := sha512.New()
-	var buf bytes.Buffer
-	n, err := io.Copy(io.MultiWriter(&buf, h), io.LimitReader(resp.Body, maxPackageSize+1))
+	tmp, err := os.CreateTemp(u.l.tmpDir(), "pkg-*.tgz")
 	if err != nil {
-		return nil, fmt.Errorf("下载 %s：%w", d.Tarball, err)
+		return "", err
+	}
+	path := tmp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.Remove(path)
+		}
+	}()
+	h := sha512.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, maxPackageSize+1))
+	cerr := tmp.Close()
+	if err != nil {
+		return "", fmt.Errorf("下载 %s：%w", d.Tarball, err)
+	}
+	if cerr != nil {
+		return "", cerr
 	}
 	if n > maxPackageSize {
-		return nil, fmt.Errorf("%w：超过大小上限 %d 字节", errIntegrity, int64(maxPackageSize))
+		return "", fmt.Errorf("%w：超过大小上限 %d 字节", errIntegrity, int64(maxPackageSize))
 	}
 	if got := "sha512-" + base64.StdEncoding.EncodeToString(h.Sum(nil)); got != d.Integrity {
-		return nil, fmt.Errorf("%w：integrity %s，registry 中是 %s", errIntegrity, got, d.Integrity)
+		return "", fmt.Errorf("%w：integrity %s，registry 中是 %s", errIntegrity, got, d.Integrity)
 	}
-	return buf.Bytes(), nil
+	keep = true
+	return path, nil
 }
 
-// extractProgram 从 npm 包中只取出 name 这一个普通文件写到 dst（可执行）。其他条目（路径穿越、符号链接、硬链接等）
-// 一律不解，name 不是普通文件或超过大小上限时失败（PLAN #27.5 威胁模型）。
-func extractProgram(data []byte, name, dst string) error {
-	zr, err := gzip.NewReader(bytes.NewReader(data))
+func extractProgram(tgzPath, name, dst string) error {
+	src, err := os.Open(tgzPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	zr, err := gzip.NewReader(src)
 	if err != nil {
 		return fmt.Errorf("%w：不是 gzip：%w", errIntegrity, err)
 	}
-	// 只读，关闭失败不影响已经解出的内容
 	defer func() { _ = zr.Close() }()
 	tr := tar.NewReader(zr)
 	for {

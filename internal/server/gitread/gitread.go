@@ -16,11 +16,9 @@ import (
 
 // 从 GitHub 读取的对象的缓存容量（条目数）。按 commit 或 blob 寻址，内容不会变化，满了整体清空。
 const (
-	// treeCacheSize 是 git tree 的缓存容量；tree 较大，容量最小。
-	treeCacheSize = 256
-	// blobCacheSize 是文件内容的缓存容量。
-	blobCacheSize = 2048
-	// commitTimeCacheSize 是 commit 时间的缓存容量。
+	treeCacheSize       = 256
+	blobCacheSize       = 2048
+	maxBlobCacheBytes   = 64 << 20
 	commitTimeCacheSize = 4096
 )
 
@@ -34,9 +32,9 @@ type Reader struct {
 // New 返回 Reader。
 func New() *Reader {
 	return &Reader{
-		trees:   newBoundedCache[*gh.Tree](treeCacheSize),
-		blobs:   newBoundedCache[[]byte](blobCacheSize),
-		commits: newBoundedCache[int64](commitTimeCacheSize),
+		trees:   newBoundedCache[*gh.Tree](treeCacheSize, 0, nil),
+		blobs:   newBoundedCache(blobCacheSize, maxBlobCacheBytes, func(b []byte) int { return len(b) }),
+		commits: newBoundedCache[int64](commitTimeCacheSize, 0, nil),
 	}
 }
 
@@ -133,43 +131,113 @@ func resolveShortRef(ctx context.Context, inst *gh.Inst, repo *store.Repo, ref s
 	return "", "", err
 }
 
-// boundedCache 是一个简单的有界缓存（满了就整体清空）。
-type boundedCache[V any] struct {
-	mu    sync.Mutex
-	limit int
-	m     map[string]V
+type cacheEntry[V any] struct {
+	val  V
+	size int
 }
 
-func newBoundedCache[V any](limit int) *boundedCache[V] {
-	return &boundedCache[V]{limit: limit, m: map[string]V{}}
+type inflightCall[V any] struct {
+	done chan struct{}
+	val  V
+	err  error
+}
+
+type boundedCache[V any] struct {
+	mu       sync.Mutex
+	limit    int
+	maxBytes int
+	sizeFn   func(V) int
+	bytes    int
+	order    []string
+	m        map[string]cacheEntry[V]
+	inflight map[string]*inflightCall[V]
+}
+
+func newBoundedCache[V any](limit, maxBytes int, sizeFn func(V) int) *boundedCache[V] {
+	return &boundedCache[V]{
+		limit:    limit,
+		maxBytes: maxBytes,
+		sizeFn:   sizeFn,
+		m:        map[string]cacheEntry[V]{},
+		inflight: map[string]*inflightCall[V]{},
+	}
 }
 
 func (c *boundedCache[V]) Get(k string) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	v, ok := c.m[k]
-	return v, ok
+	e, ok := c.m[k]
+	return e.val, ok
 }
 
 func (c *boundedCache[V]) Put(k string, v V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.m) >= c.limit {
-		c.m = map[string]V{}
-	}
-	c.m[k] = v
+	c.putLocked(k, v)
 }
 
-// getOrLoad 返回 k 的缓存值；没有时调用 load 读取，成功后放入缓存。load 不在锁内执行，
-// 并发读取同一个 k 时可能各自调用一次 load。
+func (c *boundedCache[V]) putLocked(k string, v V) {
+	sz := 0
+	if c.sizeFn != nil {
+		sz = max(0, c.sizeFn(v))
+	}
+	if c.maxBytes > 0 && sz > c.maxBytes {
+		return
+	}
+	if old, exists := c.m[k]; exists {
+		c.bytes -= old.size
+		c.m[k] = cacheEntry[V]{val: v, size: sz}
+		c.bytes += sz
+		c.evictLocked()
+		return
+	}
+	c.m[k] = cacheEntry[V]{val: v, size: sz}
+	c.order = append(c.order, k)
+	c.bytes += sz
+	c.evictLocked()
+}
+
+func (c *boundedCache[V]) evictLocked() {
+	for len(c.order) > 0 && (len(c.m) > c.limit || (c.maxBytes > 0 && c.bytes > c.maxBytes)) {
+		oldest := c.order[0]
+		c.order[0] = ""
+		c.order = c.order[1:]
+		if e, ok := c.m[oldest]; ok {
+			c.bytes -= e.size
+			delete(c.m, oldest)
+		}
+	}
+	if len(c.order) == 0 {
+		c.order = nil
+	} else if cap(c.order) > 2*c.limit && len(c.order) < cap(c.order)/4 {
+		c.order = append([]string(nil), c.order...)
+	}
+}
+
 func (c *boundedCache[V]) getOrLoad(k string, load func() (V, error)) (V, error) {
-	if v, ok := c.Get(k); ok {
-		return v, nil
+	c.mu.Lock()
+	if e, ok := c.m[k]; ok {
+		c.mu.Unlock()
+		return e.val, nil
 	}
+	if call, ok := c.inflight[k]; ok {
+		c.mu.Unlock()
+		<-call.done
+		return call.val, call.err
+	}
+	call := &inflightCall[V]{done: make(chan struct{})}
+	c.inflight[k] = call
+	c.mu.Unlock()
+
 	v, err := load()
-	if err != nil {
-		return v, err
+	call.val, call.err = v, err
+
+	c.mu.Lock()
+	if err == nil {
+		c.putLocked(k, v)
 	}
-	c.Put(k, v)
-	return v, nil
+	delete(c.inflight, k)
+	close(call.done)
+	c.mu.Unlock()
+	return v, err
 }

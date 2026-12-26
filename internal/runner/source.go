@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,13 +73,15 @@ var gitEnvForcedConfig = [][2]string{
 	{"http.sslVerify", "true"},
 }
 
-// gitEnvFrom 返回在 base 上彻底隔离后的 git 环境：只保留进程环境中的普通系统变量（PATH、代理、CA 证书等），按
-// gitEnvDropped 去掉宿主机用户配置、模板、netrc、配置注入、外层包装与仓库上下文，再固定注入 GIT_CONFIG_GLOBAL=/dev/null、
-// GIT_CONFIG_NOSYSTEM=1、HOME=/dev/null、GIT_TERMINAL_PROMPT=0 与 gitEnvForcedConfig；有 token 时再追加限定在任务仓库
-// 地址上的请求头（GIT_CONFIG_COUNT）。不修改入参 base。
-//
-// 缓存目录中已有 bare 镜像的本地 config 仍会被读取，那是受控缓存的一部分（PLAN #8.4）。
-func gitEnvFrom(base []string, token string) []string {
+func gitOriginExtraHeaderKey(rawURL string) (string, bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", false
+	}
+	return "http." + u.Scheme + "://" + u.Host + "/.extraHeader", true
+}
+
+func gitEnvFrom(base []string, remoteURL, token string) []string {
 	env := make([]string, 0, len(base)+8+2*len(gitEnvForcedConfig))
 	for _, kv := range base {
 		if name, _, _ := strings.Cut(kv, "="); gitEnvDropped(name) {
@@ -88,8 +91,10 @@ func gitEnvFrom(base []string, token string) []string {
 	}
 	config := gitEnvForcedConfig
 	if token != "" {
-		auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-		config = append(slices.Clone(config), [2]string{"http.extraHeader", "Authorization: Basic " + auth})
+		if key, ok := gitOriginExtraHeaderKey(remoteURL); ok {
+			auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+			config = append(slices.Clone(config), [2]string{key, "Authorization: Basic " + auth})
+		}
 	}
 	env = append(env,
 		"GIT_CONFIG_GLOBAL=/dev/null",
@@ -104,8 +109,17 @@ func gitEnvFrom(base []string, token string) []string {
 	return env
 }
 
-func gitEnv(token string) []string {
-	return gitEnvFrom(os.Environ(), token)
+func gitEnv(remoteURL, token string) []string {
+	return gitEnvFrom(os.Environ(), remoteURL, token)
+}
+
+func gitRemoteURL(args []string) string {
+	for _, a := range args {
+		if strings.HasPrefix(a, "https://") || strings.HasPrefix(a, "http://") {
+			return a
+		}
+	}
+	return ""
 }
 
 // git 在 dir 中执行 git 命令。git 和它启动的远程助手在自己的进程组中：取消（含超时）时向整个进程组发 SIGTERM，远程助手随之
@@ -129,7 +143,7 @@ func git(ctx context.Context, dir, token string, args ...string) ([]byte, error)
 func gitCommand(ctx context.Context, dir, token string, args ...string) *exec.Cmd {
 	cmd := groupCommand(ctx, "git", args...)
 	cmd.Dir = dir
-	cmd.Env = gitEnv(token)
+	cmd.Env = gitEnv(gitRemoteURL(args), token)
 	return cmd
 }
 
@@ -285,7 +299,7 @@ func checkout(ctx context.Context, mirror string, entries []actionkey.TreeEntry,
 	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch")
 	cmd.Dir = mirror
 	// 与其它 git 命令相同的环境边界：不继承宿主机的配置、模板、netrc 与外层包装（gitEnvFrom）
-	cmd.Env = gitEnv("")
+	cmd.Env = gitEnv("", "")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()

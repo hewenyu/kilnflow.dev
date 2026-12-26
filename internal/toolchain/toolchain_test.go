@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -47,18 +48,20 @@ func TestResolveGoVersion(t *testing.T) {
 
 func TestLockRoundTrip(t *testing.T) {
 	t.Parallel()
+	aa := "sha256:" + strings.Repeat("a", 64)
+	bb := "sha256:" + strings.Repeat("b", 64)
 	l := &Lock{Entries: map[string]*LockEntry{
-		"go":   {Name: "go", Version: "1.24.4", Platforms: map[string]string{"linux/arm64": "sha256:aa"}},
-		"pnpm": {Name: "pnpm", Version: "9.12.0", Platforms: map[string]string{anyPlatform: "sha256:bb"}},
+		"go":   {Name: "go", Version: "1.24.4", Platforms: map[string]string{"linux/arm64": aa}},
+		"pnpm": {Name: "pnpm", Version: "9.12.0", Platforms: map[string]string{anyPlatform: bb}},
 	}}
 	l2, err := ParseLock(l.Format())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, p, d, err := l2.Resolve("pnpm", "darwin/arm64"); err != nil || p != anyPlatform || d != "sha256:bb" {
+	if _, p, d, err := l2.Resolve("pnpm", "darwin/arm64"); err != nil || p != anyPlatform || d != bb {
 		t.Fatal(p, d, err)
 	}
-	if _, p, d, err := l2.Resolve("go", "linux/arm64/gnu"); err != nil || p != "linux/arm64" || d != "sha256:aa" {
+	if _, p, d, err := l2.Resolve("go", "linux/arm64/gnu"); err != nil || p != "linux/arm64" || d != aa {
 		t.Fatal(p, d, err)
 	}
 	if _, _, _, err := l2.Resolve("go", "darwin/arm64"); err == nil {
