@@ -20,13 +20,13 @@
 .kiln/
   workflows/*.yml    # 每个文件一个 CI workflow
   runtimes.lock      # 由 `kiln runtime lock` 生成，按平台锁定 runtime 版本与 sha256
-  runtimes.toml      # 可选，monorepo 的 [declarations] 版本声明路径
+  runtimes.toml      # 可选，[versions] 显式指定版本，[declarations] 指定 monorepo 版本声明路径
   merge.yml          # 可选，合并队列、自动入队与自动打 tag 规则（见 K-GH-REL）
 ```
 
 与 GitHub Actions 的关键语义边界：
 
-* **无** **`uses:`**：`checkout` → `inputs`，`setup-*` → `runtimes`，`cache` → `deps job` + `outputs`/`fetch` 或 `toolcache`，`upload/download-artifact` → `outputs`/`fetch`，签名证书 → `signing`。
+* **无** **`uses:`**：`checkout` → `inputs`（子模块加 `submodules`），`setup-*` → `runtimes`，MSVC 开发环境 → `msvc`，`cache` → `deps job` + `outputs`/`fetch` 或 `toolcache`，`upload/download-artifact` → `outputs`/`fetch`，签名证书 → `signing`。
 * **触发事件**：
   * `push`：`branches`/`tags`/`paths`（含 `-ignore`）；`paths` 仅对分支 push 生效；
   * `pull_request`：`branches`（匹配 base）、`paths`、`types`（仅 `opened`/`synchronize`/`reopened`/`ready_for_review`，默认前三）；fork PR 一律丢弃；
@@ -37,13 +37,14 @@
   * `runs-on` 平台覆盖 `darwin/arm64`、`darwin/amd64`、`linux/arm64`、`linux/amd64`（可选 `/gnu`、`/musl`）、`windows/amd64`、`windows/arm64`；`container:` 仅限 `linux/*`（`darwin/*` 与 `windows/*` 走 `host` executor）。
   * `shell` 在 Linux/macOS 默认 `bash`，Windows 默认 `pwsh`，另支持 `powershell`/`cmd`/`bash`/`sh`/`python` 或含 `{0}` 的自定义命令。
   * job 的 `name` 展开后为空或全是空白时，按省略处理。上游未成功时，下游按状态跳过。
-  * `inputs`（省略时取整个仓库，不含 `.kiln/workflows/`，显式 `[]` 取空文件集）：doublestar glob，`/` 结尾表目录，`!` 排除（最后匹配生效）；**未声明的文件执行时不可见**；符号链接按目标文本计入不跟随；子模块按 gitlink commit sha 计入、当前不检出。
+  * `inputs`（省略时取整个仓库，不含 `.kiln/workflows/`，显式 `[]` 取空文件集）：doublestar glob，`/` 结尾表目录，`!` 排除（最后匹配生效）；**未声明的文件执行时不可见**；符号链接按目标文本计入不跟随；子模块按 gitlink commit sha 计入，默认不检出，设置 `submodules: true | recursive` 时按 `inputs` 范围声明式检出（支持表达式，不能引用 secret）。
+  * `msvc`：仅限 `windows/*` `host` job（支持布尔、`x64`/`arm64`/`x86` 简写、表达式如 `${{ matrix.os == 'windows' }}` 或 `{enabled, arch, sdk, toolset, spectre}` 映射，不能引用 secret）；求值为 `false`/空时不启用，允许跨平台矩阵共用同一 job。
   * `outputs` & `fetch`：输出上传 CAS 生成 manifest，仅保留内容与可执行位（空匹配或越界软链判 `user` 错误）；`fetch` 上游须在 `needs` 中，矩阵上游必须用 `matrix: {...}` 选出唯一变体。
   * `network`（默认 `false`）：`oci` 强断网（`--network none` 或仅连 `services` 的内部网）；`host` 仅设不可达代理提示、不强拦截直连 socket。
   * `cache`（默认 `true`）：`effects: true` 与发布 job 强制 `false`。
   * `resources`（默认 `{cpu: 1, memory: 1Gi}`）：调度装箱依据，`oci` 用 `--cpus`/`--memory` 强制，`host` 不硬限。
   * `services`：仅限 `container:` job，镜像须 digest 固定，按服务名访问无需 `ports`，支持 HEALTHCHECK（最长等 2 分钟），`env` 不允许引用 secret。
-  * `toolcache`：不进 action key，按 `(Runner, 执行身份, 仓库, 平台, name)` 隔离，仅用于会自校验且支持并发的工具缓存（如 `GOCACHE`、`PNPM_CONFIG_STORE_DIR`）；`env` 保留变量检查大小写不敏感。
+  * `toolcache`：不进 action key，按 `(Runner, 执行身份, 仓库, 平台, name)` 隔离，仅用于会自校验且支持并发的工具缓存（如 `GOCACHE`、`PNPM_CONFIG_STORE_DIR`、`CCACHE_DIR`、`SCCACHE_DIR`、`VCPKG_DEFAULT_BINARY_CACHE`）；`env` 保留变量检查大小写不敏感，并拦截 Windows 程序目录与 MSVC 编译器注入变量（`INCLUDE`/`LIB`/`LIBPATH`/`CL`/`_CL_`/`LINK`/`_LINK_`）。
   * `repositories`：同 installation 额外只读仓库列表（拉私有依赖，计入 action key）。
   * `signing`：仅限 `darwin/*` host job；`buildkit: true` 仅限 `container:` job。
   * `concurrency`：仅支持 workflow 级（`cancel-in-progress` 默认 `false`）；job 级未实现。

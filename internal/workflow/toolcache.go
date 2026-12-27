@@ -15,7 +15,9 @@ var toolCacheEnvBlocked = []string{
 	"PATH", "HOME", "TMPDIR", "SHELL", "IFS", "ENV", "BASH_ENV", "LD_PRELOAD", "LD_LIBRARY_PATH",
 	"PATHEXT", "COMSPEC", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP",
 	"USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
-	"PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA",
+	"PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+	"COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "PROGRAMDATA",
+	"INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_",
 }
 
 // toolCacheEnvBlockedPrefixes 是禁止覆写的前缀。
@@ -32,9 +34,8 @@ func ValidToolCacheEnv(env string) bool {
 	if !EnvNameRe.MatchString(env) {
 		return false
 	}
-	if strings.HasPrefix(env, "_") {
-		// 双下划线开头的变量由 shell 和运行库保留。
-		return !strings.HasPrefix(env, "__")
+	if strings.HasPrefix(env, "__") {
+		return false
 	}
 	up := strings.ToUpper(env)
 	if slices.Contains(toolCacheEnvBlocked, up) {

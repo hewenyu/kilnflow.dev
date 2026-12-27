@@ -58,6 +58,7 @@ type Input struct {
 	Platform     string
 	Executor     map[string]any
 	Inputs       string
+	Submodules   string
 	Runtimes     [][2]string // [名称, digest]，计算时按名称排序（不修改调用方的切片）
 	Env          map[string]string
 	Steps        []map[string]any
@@ -105,6 +106,9 @@ func Compute(in Input) (string, error) {
 		"services":     orEmpty(in.Services),
 		"network":      in.Network,
 		"repositories": orEmpty(in.Repositories),
+	}
+	if in.Submodules != "" {
+		doc["submodules"] = in.Submodules
 	}
 	b, err := Canonical(doc)
 	if err != nil {

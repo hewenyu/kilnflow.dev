@@ -395,6 +395,7 @@ func (s *Service) buildJobSpec(ctx context.Context, q store.Querier, j *cistore.
 			Sha:         run.SHA,
 			Inputs:      inputs,
 			InputDigest: deref(j.InputDigest),
+			Submodules:  sp.Submodules,
 		},
 		Executor:         &runnerv1.ExecutorSpec{Kind: string(sp.Executor), Image: sp.Container, Platform: sp.Platform, BuildkitImage: sp.BuildkitImage},
 		Env:              sp.Env,
@@ -412,6 +413,7 @@ func (s *Service) buildJobSpec(ctx context.Context, q store.Querier, j *cistore.
 		SecretNames:      sp.Secrets,
 		Repositories:     sp.Repositories,
 		Signing:          signingSpec(sp.Signing),
+		Msvc:             msvcSpec(sp.MSVC),
 	}
 
 	for _, r := range sp.RuntimeRefs {
@@ -491,4 +493,16 @@ func signingSpec(s *workflow.Signing) *runnerv1.Signing {
 		}
 	}
 	return out
+}
+
+func msvcSpec(m *workflow.MSVC) *runnerv1.MSVC {
+	if m == nil {
+		return nil
+	}
+	return &runnerv1.MSVC{
+		Arch:    m.Arch,
+		Sdk:     m.SDK,
+		Toolset: m.Toolset,
+		Spectre: m.Spectre,
+	}
 }

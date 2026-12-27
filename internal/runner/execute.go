@@ -77,7 +77,7 @@ func (e *execution) run(ctx context.Context) (string, error) {
 	if err := e.placeFetches(ctx); err != nil {
 		return "", err
 	}
-	if err := e.buildEnv(mounted); err != nil {
+	if err := e.buildEnv(ctx, mounted); err != nil {
 		return "", err
 	}
 	if err := e.setupGit(ctx); err != nil {
@@ -171,7 +171,7 @@ func (e *execution) fetchSource(ctx context.Context) error {
 	}
 	e.j.prog.set(runnerv1.Phase_PHASE_PREPARE, "拉取源码 "+src.Repository+"@"+shorten.Hash(src.Sha))
 	t := time.Now()
-	if err := e.j.r.fetchSource(ctx, src, e.j, e.dirs.ws, e.j.log); err != nil {
+	if err := e.j.r.fetchSourceWithRepos(ctx, src, e.j.spec.Repositories, e.j, e.dirs.ws, e.j.log); err != nil {
 		return infra(classFetch, err)
 	}
 	e.j.log.Printf("源码 %s@%s 已检出（%s）", src.Repository, shorten.Hash(src.Sha), time.Since(t).Round(time.Millisecond))
@@ -299,7 +299,7 @@ func mergeEnv(env, src map[string]string, subst func(string) string, foldCase bo
 }
 
 // buildEnv 计算全部 step 共用的环境变量（阶段 6）。
-func (e *execution) buildEnv(mounted []toolchain.Mounted) error {
+func (e *execution) buildEnv(ctx context.Context, mounted []toolchain.Mounted) error {
 	sp := e.j.spec
 	ex := e.ex
 	env := map[string]string{
@@ -308,6 +308,9 @@ func (e *execution) buildEnv(mounted []toolchain.Mounted) error {
 		"LANG": "C.UTF-8",
 	}
 	ex.jobEnv(env)
+	if err := e.applyMSVC(ctx, env); err != nil {
+		return err
+	}
 	if err := toolchain.ApplyEnvWithSep(env, mounted, ex.pathListSep()); err != nil {
 		return infra(classRuntime, err)
 	}

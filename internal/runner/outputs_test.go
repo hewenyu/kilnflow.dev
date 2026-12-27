@@ -126,3 +126,58 @@ func TestCheckWorkDir(t *testing.T) {
 		})
 	}
 }
+
+func TestCollectOutputCppSDKAndFrameworkSymlinks(t *testing.T) {
+	t.Parallel()
+	ws := t.TempDir()
+	mustWrite(t, filepath.Join(ws, "sdk", "include", "foo.hpp"), "#pragma once\n")
+	mustWrite(t, filepath.Join(ws, "sdk", "lib", "libfoo.a"), "!<arch>\n")
+	mustWrite(t, filepath.Join(ws, "sdk", "lib", "libfoo.so.1.2.3"), "ELF")
+	mustSymlink(t, "libfoo.so.1.2.3", filepath.Join(ws, "sdk", "lib", "libfoo.so.1"))
+	mustSymlink(t, "libfoo.so.1", filepath.Join(ws, "sdk", "lib", "libfoo.so"))
+
+	mustWrite(t, filepath.Join(ws, "dist", "Foo.framework", "Versions", "A", "Foo"), "mach-o")
+	mustWrite(t, filepath.Join(ws, "dist", "Foo.framework", "Versions", "A", "Headers", "foo.h"), "int foo(void);\n")
+	mustSymlink(t, "A", filepath.Join(ws, "dist", "Foo.framework", "Versions", "Current"))
+	mustSymlink(t, "Versions/Current/Foo", filepath.Join(ws, "dist", "Foo.framework", "Foo"))
+
+	sdkOut, err := collectOutput(ws, "sdk/")
+	if err != nil {
+		t.Fatalf("collectOutput(sdk/) = %v", err)
+	}
+	gotSDK := map[string]string{}
+	for _, f := range sdkOut.Manifest.Files {
+		gotSDK[f.Path] = f.Symlink
+	}
+	for path, wantLink := range map[string]string{
+		"include/foo.hpp":     "",
+		"lib/libfoo.a":        "",
+		"lib/libfoo.so.1.2.3": "",
+		"lib/libfoo.so.1":     "libfoo.so.1.2.3",
+		"lib/libfoo.so":       "libfoo.so.1",
+	} {
+		if link, ok := gotSDK[path]; !ok || link != wantLink {
+			t.Errorf("sdk %s: ok=%v link=%q，期望 %q", path, ok, link, wantLink)
+		}
+	}
+
+	globOut, err := collectOutput(ws, "sdk/lib/libfoo.so*")
+	if err != nil {
+		t.Fatalf("collectOutput(glob) = %v", err)
+	}
+	if len(globOut.Manifest.Files) != 3 {
+		t.Fatalf("glob 收集 %d 个条目，期望 3 个：%+v", len(globOut.Manifest.Files), globOut.Manifest.Files)
+	}
+
+	fwOut, err := collectOutput(ws, "dist/")
+	if err != nil {
+		t.Fatalf("collectOutput(dist/) = %v", err)
+	}
+	gotFW := map[string]string{}
+	for _, f := range fwOut.Manifest.Files {
+		gotFW[f.Path] = f.Symlink
+	}
+	if gotFW["Foo.framework/Versions/Current"] != "A" || gotFW["Foo.framework/Foo"] != "Versions/Current/Foo" {
+		t.Errorf("framework 软链清单异常：%+v", gotFW)
+	}
+}

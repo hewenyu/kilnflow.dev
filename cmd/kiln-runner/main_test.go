@@ -346,6 +346,9 @@ func TestEnrollRuntimeSources(t *testing.T) {
 			"--go-source", "official",
 			"--node-source", "https://npmmirror.com/mirrors/node/",
 			"--pnpm-source", "https://registry.npmmirror.com",
+			"--cmake-source", "https://mirror.example.com/cmake",
+			"--ninja-source", "https://mirror.example.com/ninja",
+			"--sccache-source", "https://mirror.example.com/sccache",
 			"--runtime-fallback",
 		)
 		if code != exitOK {
@@ -363,6 +366,9 @@ func TestEnrollRuntimeSources(t *testing.T) {
 			Go:                 "official",
 			Node:               "https://npmmirror.com/mirrors/node",
 			Pnpm:               "https://registry.npmmirror.com",
+			CMake:              "https://mirror.example.com/cmake",
+			Ninja:              "https://mirror.example.com/ninja",
+			Sccache:            "https://mirror.example.com/sccache",
 			FallbackToOfficial: true,
 		}
 		if cfg.RuntimeSources != want {
@@ -391,6 +397,9 @@ func TestEnrollRuntimeSources(t *testing.T) {
 			"https://npmmirror.com/mirrors/node",
 			"",
 			"",
+			"https://mirror.example.com/cmake",
+			"",
+			"official",
 			"y",
 		}, "\n") + "\n"
 		var out, errOut bytes.Buffer
@@ -409,6 +418,8 @@ func TestEnrollRuntimeSources(t *testing.T) {
 			Default:            "https://proxy.example.com/dl",
 			Go:                 "official",
 			Node:               "https://npmmirror.com/mirrors/node",
+			CMake:              "https://mirror.example.com/cmake",
+			Sccache:            "official",
 			FallbackToOfficial: true,
 		}
 		if cfg.RuntimeSources != want {

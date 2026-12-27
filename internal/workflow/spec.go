@@ -43,6 +43,16 @@ const CapBuildkit = "buildkit"
 // （macOS 上的 kiln-runner）。只用于调度过滤；属于线上协议，不能修改。
 const CapSigning = "signing"
 
+// Submodules 模式（Spec.Submodules）。
+const (
+	SubmodulesTrue      = "true"
+	SubmodulesRecursive = "recursive"
+)
+
+// CapMSVC 是 Runner 在 RunnerState.executors 中额外上报的能力：可以为 msvc 的 job 激活 Visual Studio MSVC
+// 开发环境（Windows 上的 kiln-runner）。只用于调度过滤；属于线上协议，不能修改。
+const CapMSVC = "msvc"
+
 // BuildkitImage 是 buildkit: true 时 Runner 为 job 启动的 BuildKit daemon 镜像（PLAN #13.8），
 // 由 Kiln 按 digest 固定（多架构 index，包含 linux/arm64 和 linux/amd64），计入 action key。
 // 升级时同时更新 docs/PLAN.md #25。
@@ -141,6 +151,7 @@ type Spec struct {
 	Runtimes       []string          `json:"runtimes,omitempty"`
 	Inputs         []string          `json:"inputs"`
 	InputsDefault  bool              `json:"inputs_default"`
+	Submodules     string            `json:"submodules,omitempty"`
 	Outputs        []NamedPath       `json:"outputs,omitempty"`
 	Fetch          []FetchRef        `json:"fetch,omitempty"`
 	Network        bool              `json:"network"`
@@ -153,6 +164,7 @@ type Spec struct {
 	Services       []ServiceSpec     `json:"services,omitempty"`
 	Repositories   []string          `json:"repositories,omitempty"`
 	Signing        *Signing          `json:"signing,omitempty"`
+	MSVC           *MSVC             `json:"msvc,omitempty"`
 	Env            map[string]string `json:"env"`
 	Steps          []StepSpec        `json:"steps,omitempty"`
 	TimeoutMinutes int               `json:"timeout_minutes"`

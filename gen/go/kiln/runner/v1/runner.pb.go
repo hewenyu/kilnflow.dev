@@ -1605,7 +1605,9 @@ type Source struct {
 	// 检出范围：inputs 规则（与 Planner 使用同一份匹配代码）。
 	Inputs []string `protobuf:"bytes,5,rep,name=inputs,proto3" json:"inputs,omitempty"`
 	// 期望的输入摘要（hex），检出后必须一致。为空时不校验。
-	InputDigest   string `protobuf:"bytes,6,opt,name=input_digest,json=inputDigest,proto3" json:"input_digest,omitempty"`
+	InputDigest string `protobuf:"bytes,6,opt,name=input_digest,json=inputDigest,proto3" json:"input_digest,omitempty"`
+	// 子模块检出模式：空或 "false" 不检出，"true" 检出直接子模块，"recursive" 递归检出嵌套子模块。
+	Submodules    string `protobuf:"bytes,7,opt,name=submodules,proto3" json:"submodules,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1678,6 +1680,13 @@ func (x *Source) GetInputs() []string {
 func (x *Source) GetInputDigest() string {
 	if x != nil {
 		return x.InputDigest
+	}
+	return ""
+}
+
+func (x *Source) GetSubmodules() string {
+	if x != nil {
+		return x.Submodules
 	}
 	return ""
 }
@@ -2182,7 +2191,9 @@ type JobSpec struct {
 	Repositories []string `protobuf:"bytes,25,rep,name=repositories,proto3" json:"repositories,omitempty"`
 	// macOS 代码签名（signing:）。非空时只会派给上报了 signing 能力的 Runner，
 	// Runner 在执行 step 前建立 job 专用的临时 keychain，结束后删除（PLAN #8.10）。
-	Signing       *Signing `protobuf:"bytes,26,opt,name=signing,proto3" json:"signing,omitempty"`
+	Signing *Signing `protobuf:"bytes,26,opt,name=signing,proto3" json:"signing,omitempty"`
+	// Windows 宿主机声明式 MSVC 开发环境激活（vswhere / vcvarsall.bat）。
+	Msvc          *MSVC `protobuf:"bytes,29,opt,name=msvc,proto3" json:"msvc,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2392,6 +2403,81 @@ func (x *JobSpec) GetSigning() *Signing {
 	return nil
 }
 
+func (x *JobSpec) GetMsvc() *MSVC {
+	if x != nil {
+		return x.Msvc
+	}
+	return nil
+}
+
+type MSVC struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Arch          string                 `protobuf:"bytes,1,opt,name=arch,proto3" json:"arch,omitempty"`
+	Sdk           string                 `protobuf:"bytes,2,opt,name=sdk,proto3" json:"sdk,omitempty"`
+	Toolset       string                 `protobuf:"bytes,3,opt,name=toolset,proto3" json:"toolset,omitempty"`
+	Spectre       bool                   `protobuf:"varint,4,opt,name=spectre,proto3" json:"spectre,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MSVC) Reset() {
+	*x = MSVC{}
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MSVC) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MSVC) ProtoMessage() {}
+
+func (x *MSVC) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MSVC.ProtoReflect.Descriptor instead.
+func (*MSVC) Descriptor() ([]byte, []int) {
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *MSVC) GetArch() string {
+	if x != nil {
+		return x.Arch
+	}
+	return ""
+}
+
+func (x *MSVC) GetSdk() string {
+	if x != nil {
+		return x.Sdk
+	}
+	return ""
+}
+
+func (x *MSVC) GetToolset() string {
+	if x != nil {
+		return x.Toolset
+	}
+	return ""
+}
+
+func (x *MSVC) GetSpectre() bool {
+	if x != nil {
+		return x.Spectre
+	}
+	return false
+}
+
 // Signing 中的值可能含有 ${{ secrets.NAME }} 占位符，Runner 拿到 secret 后替换。
 type Signing struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
@@ -2405,7 +2491,7 @@ type Signing struct {
 
 func (x *Signing) Reset() {
 	*x = Signing{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[28]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2417,7 +2503,7 @@ func (x *Signing) String() string {
 func (*Signing) ProtoMessage() {}
 
 func (x *Signing) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[28]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2430,7 +2516,7 @@ func (x *Signing) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Signing.ProtoReflect.Descriptor instead.
 func (*Signing) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{28}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *Signing) GetCertificates() []*SigningCertificate {
@@ -2465,7 +2551,7 @@ type SigningCertificate struct {
 
 func (x *SigningCertificate) Reset() {
 	*x = SigningCertificate{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[29]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2477,7 +2563,7 @@ func (x *SigningCertificate) String() string {
 func (*SigningCertificate) ProtoMessage() {}
 
 func (x *SigningCertificate) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[29]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2490,7 +2576,7 @@ func (x *SigningCertificate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SigningCertificate.ProtoReflect.Descriptor instead.
 func (*SigningCertificate) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{29}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *SigningCertificate) GetP12() string {
@@ -2525,7 +2611,7 @@ type Notary struct {
 
 func (x *Notary) Reset() {
 	*x = Notary{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[30]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2537,7 +2623,7 @@ func (x *Notary) String() string {
 func (*Notary) ProtoMessage() {}
 
 func (x *Notary) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[30]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2550,7 +2636,7 @@ func (x *Notary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Notary.ProtoReflect.Descriptor instead.
 func (*Notary) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{30}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *Notary) GetProfile() string {
@@ -2611,7 +2697,7 @@ type FetchCredentialsRequest struct {
 
 func (x *FetchCredentialsRequest) Reset() {
 	*x = FetchCredentialsRequest{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[31]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2623,7 +2709,7 @@ func (x *FetchCredentialsRequest) String() string {
 func (*FetchCredentialsRequest) ProtoMessage() {}
 
 func (x *FetchCredentialsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[31]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2636,7 +2722,7 @@ func (x *FetchCredentialsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchCredentialsRequest.ProtoReflect.Descriptor instead.
 func (*FetchCredentialsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{31}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *FetchCredentialsRequest) GetRef() *AttemptRef {
@@ -2658,7 +2744,7 @@ type FetchCredentialsResponse struct {
 
 func (x *FetchCredentialsResponse) Reset() {
 	*x = FetchCredentialsResponse{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[32]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2670,7 +2756,7 @@ func (x *FetchCredentialsResponse) String() string {
 func (*FetchCredentialsResponse) ProtoMessage() {}
 
 func (x *FetchCredentialsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[32]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2683,7 +2769,7 @@ func (x *FetchCredentialsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchCredentialsResponse.ProtoReflect.Descriptor instead.
 func (*FetchCredentialsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{32}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *FetchCredentialsResponse) GetGitToken() string {
@@ -2716,7 +2802,7 @@ type FetchSecretsRequest struct {
 
 func (x *FetchSecretsRequest) Reset() {
 	*x = FetchSecretsRequest{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[33]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2728,7 +2814,7 @@ func (x *FetchSecretsRequest) String() string {
 func (*FetchSecretsRequest) ProtoMessage() {}
 
 func (x *FetchSecretsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[33]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2741,7 +2827,7 @@ func (x *FetchSecretsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchSecretsRequest.ProtoReflect.Descriptor instead.
 func (*FetchSecretsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{33}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *FetchSecretsRequest) GetRef() *AttemptRef {
@@ -2761,7 +2847,7 @@ type FetchSecretsResponse struct {
 
 func (x *FetchSecretsResponse) Reset() {
 	*x = FetchSecretsResponse{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[34]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2773,7 +2859,7 @@ func (x *FetchSecretsResponse) String() string {
 func (*FetchSecretsResponse) ProtoMessage() {}
 
 func (x *FetchSecretsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[34]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2786,7 +2872,7 @@ func (x *FetchSecretsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchSecretsResponse.ProtoReflect.Descriptor instead.
 func (*FetchSecretsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{34}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *FetchSecretsResponse) GetSecrets() map[string]string {
@@ -2809,7 +2895,7 @@ type IssueGitTokenRequest struct {
 
 func (x *IssueGitTokenRequest) Reset() {
 	*x = IssueGitTokenRequest{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[35]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2821,7 +2907,7 @@ func (x *IssueGitTokenRequest) String() string {
 func (*IssueGitTokenRequest) ProtoMessage() {}
 
 func (x *IssueGitTokenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[35]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2834,7 +2920,7 @@ func (x *IssueGitTokenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IssueGitTokenRequest.ProtoReflect.Descriptor instead.
 func (*IssueGitTokenRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{35}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *IssueGitTokenRequest) GetRef() *AttemptRef {
@@ -2870,7 +2956,7 @@ type IssueGitTokenResponse struct {
 
 func (x *IssueGitTokenResponse) Reset() {
 	*x = IssueGitTokenResponse{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[36]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2882,7 +2968,7 @@ func (x *IssueGitTokenResponse) String() string {
 func (*IssueGitTokenResponse) ProtoMessage() {}
 
 func (x *IssueGitTokenResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[36]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2895,7 +2981,7 @@ func (x *IssueGitTokenResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IssueGitTokenResponse.ProtoReflect.Descriptor instead.
 func (*IssueGitTokenResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{36}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *IssueGitTokenResponse) GetToken() string {
@@ -2924,7 +3010,7 @@ type RevokeGitTokenRequest struct {
 
 func (x *RevokeGitTokenRequest) Reset() {
 	*x = RevokeGitTokenRequest{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[37]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2936,7 +3022,7 @@ func (x *RevokeGitTokenRequest) String() string {
 func (*RevokeGitTokenRequest) ProtoMessage() {}
 
 func (x *RevokeGitTokenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[37]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2949,7 +3035,7 @@ func (x *RevokeGitTokenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeGitTokenRequest.ProtoReflect.Descriptor instead.
 func (*RevokeGitTokenRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{37}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *RevokeGitTokenRequest) GetRef() *AttemptRef {
@@ -2981,7 +3067,7 @@ type RevokeGitTokenResponse struct {
 
 func (x *RevokeGitTokenResponse) Reset() {
 	*x = RevokeGitTokenResponse{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[38]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2993,7 +3079,7 @@ func (x *RevokeGitTokenResponse) String() string {
 func (*RevokeGitTokenResponse) ProtoMessage() {}
 
 func (x *RevokeGitTokenResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[38]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3006,7 +3092,7 @@ func (x *RevokeGitTokenResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeGitTokenResponse.ProtoReflect.Descriptor instead.
 func (*RevokeGitTokenResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{38}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{39}
 }
 
 type HeartbeatRequest struct {
@@ -3022,7 +3108,7 @@ type HeartbeatRequest struct {
 
 func (x *HeartbeatRequest) Reset() {
 	*x = HeartbeatRequest{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[39]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3034,7 +3120,7 @@ func (x *HeartbeatRequest) String() string {
 func (*HeartbeatRequest) ProtoMessage() {}
 
 func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[39]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3047,7 +3133,7 @@ func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatRequest.ProtoReflect.Descriptor instead.
 func (*HeartbeatRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{39}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *HeartbeatRequest) GetRef() *AttemptRef {
@@ -3099,7 +3185,7 @@ type Progress struct {
 
 func (x *Progress) Reset() {
 	*x = Progress{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[40]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3111,7 +3197,7 @@ func (x *Progress) String() string {
 func (*Progress) ProtoMessage() {}
 
 func (x *Progress) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[40]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3124,7 +3210,7 @@ func (x *Progress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Progress.ProtoReflect.Descriptor instead.
 func (*Progress) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{40}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *Progress) GetPhase() Phase {
@@ -3221,7 +3307,7 @@ type HeartbeatResponse struct {
 
 func (x *HeartbeatResponse) Reset() {
 	*x = HeartbeatResponse{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[41]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3233,7 +3319,7 @@ func (x *HeartbeatResponse) String() string {
 func (*HeartbeatResponse) ProtoMessage() {}
 
 func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[41]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3246,7 +3332,7 @@ func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatResponse.ProtoReflect.Descriptor instead.
 func (*HeartbeatResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{41}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *HeartbeatResponse) GetCancelRequested() bool {
@@ -3274,7 +3360,7 @@ type AppendLogRequest struct {
 
 func (x *AppendLogRequest) Reset() {
 	*x = AppendLogRequest{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[42]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3286,7 +3372,7 @@ func (x *AppendLogRequest) String() string {
 func (*AppendLogRequest) ProtoMessage() {}
 
 func (x *AppendLogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[42]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3299,7 +3385,7 @@ func (x *AppendLogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppendLogRequest.ProtoReflect.Descriptor instead.
 func (*AppendLogRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{42}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *AppendLogRequest) GetRef() *AttemptRef {
@@ -3333,7 +3419,7 @@ type AppendLogResponse struct {
 
 func (x *AppendLogResponse) Reset() {
 	*x = AppendLogResponse{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[43]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3345,7 +3431,7 @@ func (x *AppendLogResponse) String() string {
 func (*AppendLogResponse) ProtoMessage() {}
 
 func (x *AppendLogResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[43]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3358,7 +3444,7 @@ func (x *AppendLogResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppendLogResponse.ProtoReflect.Descriptor instead.
 func (*AppendLogResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{43}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *AppendLogResponse) GetCommitted() int64 {
@@ -3378,7 +3464,7 @@ type BlobRef struct {
 
 func (x *BlobRef) Reset() {
 	*x = BlobRef{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[44]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3390,7 +3476,7 @@ func (x *BlobRef) String() string {
 func (*BlobRef) ProtoMessage() {}
 
 func (x *BlobRef) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[44]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3403,7 +3489,7 @@ func (x *BlobRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobRef.ProtoReflect.Descriptor instead.
 func (*BlobRef) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{44}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *BlobRef) GetDigest() string {
@@ -3430,7 +3516,7 @@ type PrepareUploadRequest struct {
 
 func (x *PrepareUploadRequest) Reset() {
 	*x = PrepareUploadRequest{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[45]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3442,7 +3528,7 @@ func (x *PrepareUploadRequest) String() string {
 func (*PrepareUploadRequest) ProtoMessage() {}
 
 func (x *PrepareUploadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[45]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3455,7 +3541,7 @@ func (x *PrepareUploadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareUploadRequest.ProtoReflect.Descriptor instead.
 func (*PrepareUploadRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{45}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *PrepareUploadRequest) GetRef() *AttemptRef {
@@ -3483,7 +3569,7 @@ type UploadTarget struct {
 
 func (x *UploadTarget) Reset() {
 	*x = UploadTarget{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[46]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3495,7 +3581,7 @@ func (x *UploadTarget) String() string {
 func (*UploadTarget) ProtoMessage() {}
 
 func (x *UploadTarget) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[46]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3508,7 +3594,7 @@ func (x *UploadTarget) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadTarget.ProtoReflect.Descriptor instead.
 func (*UploadTarget) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{46}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *UploadTarget) GetDigest() string {
@@ -3537,7 +3623,7 @@ type PrepareUploadResponse struct {
 
 func (x *PrepareUploadResponse) Reset() {
 	*x = PrepareUploadResponse{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[47]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3549,7 +3635,7 @@ func (x *PrepareUploadResponse) String() string {
 func (*PrepareUploadResponse) ProtoMessage() {}
 
 func (x *PrepareUploadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[47]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3562,7 +3648,7 @@ func (x *PrepareUploadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareUploadResponse.ProtoReflect.Descriptor instead.
 func (*PrepareUploadResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{47}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *PrepareUploadResponse) GetUploads() []*UploadTarget {
@@ -3589,7 +3675,7 @@ type PrepareDownloadRequest struct {
 
 func (x *PrepareDownloadRequest) Reset() {
 	*x = PrepareDownloadRequest{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[48]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3601,7 +3687,7 @@ func (x *PrepareDownloadRequest) String() string {
 func (*PrepareDownloadRequest) ProtoMessage() {}
 
 func (x *PrepareDownloadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[48]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3614,7 +3700,7 @@ func (x *PrepareDownloadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareDownloadRequest.ProtoReflect.Descriptor instead.
 func (*PrepareDownloadRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{48}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *PrepareDownloadRequest) GetRef() *AttemptRef {
@@ -3640,7 +3726,7 @@ type PrepareDownloadResponse struct {
 
 func (x *PrepareDownloadResponse) Reset() {
 	*x = PrepareDownloadResponse{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[49]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3652,7 +3738,7 @@ func (x *PrepareDownloadResponse) String() string {
 func (*PrepareDownloadResponse) ProtoMessage() {}
 
 func (x *PrepareDownloadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[49]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3665,7 +3751,7 @@ func (x *PrepareDownloadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareDownloadResponse.ProtoReflect.Descriptor instead.
 func (*PrepareDownloadResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{49}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *PrepareDownloadResponse) GetDownloads() []*UploadTarget {
@@ -3692,7 +3778,7 @@ type CompleteRequest struct {
 
 func (x *CompleteRequest) Reset() {
 	*x = CompleteRequest{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[50]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3704,7 +3790,7 @@ func (x *CompleteRequest) String() string {
 func (*CompleteRequest) ProtoMessage() {}
 
 func (x *CompleteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[50]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3717,7 +3803,7 @@ func (x *CompleteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteRequest.ProtoReflect.Descriptor instead.
 func (*CompleteRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{50}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *CompleteRequest) GetRef() *AttemptRef {
@@ -3777,7 +3863,7 @@ type CompleteResponse struct {
 
 func (x *CompleteResponse) Reset() {
 	*x = CompleteResponse{}
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[51]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3789,7 +3875,7 @@ func (x *CompleteResponse) String() string {
 func (*CompleteResponse) ProtoMessage() {}
 
 func (x *CompleteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_runner_v1_runner_proto_msgTypes[51]
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3802,7 +3888,7 @@ func (x *CompleteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteResponse.ProtoReflect.Descriptor instead.
 func (*CompleteResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{51}
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{52}
 }
 
 var File_kiln_runner_v1_runner_proto protoreflect.FileDescriptor
@@ -3947,7 +4033,7 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\x04jobs\x18\x01 \x03(\v2\x17.kiln.runner.v1.JobSpecR\x04jobs\x12@\n" +
 	"\n" +
 	"directives\x18\x02 \x01(\v2 .kiln.runner.v1.RunnerDirectivesR\n" +
-	"directives\"\xab\x01\n" +
+	"directives\"\xcb\x01\n" +
 	"\x06Source\x12\x17\n" +
 	"\arepo_id\x18\x01 \x01(\x03R\x06repoId\x12\x1e\n" +
 	"\n" +
@@ -3956,7 +4042,10 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\tclone_url\x18\x03 \x01(\tR\bcloneUrl\x12\x10\n" +
 	"\x03sha\x18\x04 \x01(\tR\x03sha\x12\x16\n" +
 	"\x06inputs\x18\x05 \x03(\tR\x06inputs\x12!\n" +
-	"\finput_digest\x18\x06 \x01(\tR\vinputDigest\"\x9a\x01\n" +
+	"\finput_digest\x18\x06 \x01(\tR\vinputDigest\x12\x1e\n" +
+	"\n" +
+	"submodules\x18\a \x01(\tR\n" +
+	"submodules\"\x9a\x01\n" +
 	"\fExecutorSpec\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x14\n" +
 	"\x05image\x18\x02 \x01(\tR\x05image\x12\x1a\n" +
@@ -3998,7 +4087,7 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"1\n" +
 	"\tToolCache\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
-	"\x03env\x18\x02 \x01(\tR\x03env\"\x80\t\n" +
+	"\x03env\x18\x02 \x01(\tR\x03env\"\xaa\t\n" +
 	"\aJobSpec\x12,\n" +
 	"\x03ref\x18\x01 \x01(\v2\x1a.kiln.runner.v1.AttemptRefR\x03ref\x12*\n" +
 	"\x11lease_ttl_seconds\x18\x02 \x01(\x05R\x0fleaseTtlSeconds\x12.\n" +
@@ -4025,11 +4114,17 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\bworkflow\x18\x17 \x01(\tR\bworkflow\x12!\n" +
 	"\fsecret_names\x18\x18 \x03(\tR\vsecretNames\x12\"\n" +
 	"\frepositories\x18\x19 \x03(\tR\frepositories\x121\n" +
-	"\asigning\x18\x1a \x01(\v2\x17.kiln.runner.v1.SigningR\asigning\x1a6\n" +
+	"\asigning\x18\x1a \x01(\v2\x17.kiln.runner.v1.SigningR\asigning\x12(\n" +
+	"\x04msvc\x18\x1d \x01(\v2\x14.kiln.runner.v1.MSVCR\x04msvc\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x1b\x10\x1cJ\x04\b\x1c\x10\x1dR\tai_reviewR\n" +
-	"ai_develop\"\xb6\x01\n" +
+	"ai_develop\"`\n" +
+	"\x04MSVC\x12\x12\n" +
+	"\x04arch\x18\x01 \x01(\tR\x04arch\x12\x10\n" +
+	"\x03sdk\x18\x02 \x01(\tR\x03sdk\x12\x18\n" +
+	"\atoolset\x18\x03 \x01(\tR\atoolset\x12\x18\n" +
+	"\aspectre\x18\x04 \x01(\bR\aspectre\"\xb6\x01\n" +
 	"\aSigning\x12F\n" +
 	"\fcertificates\x18\x01 \x03(\v2\".kiln.runner.v1.SigningCertificateR\fcertificates\x123\n" +
 	"\x15provisioning_profiles\x18\x02 \x03(\tR\x14provisioningProfiles\x12.\n" +
@@ -4183,7 +4278,7 @@ func file_kiln_runner_v1_runner_proto_rawDescGZIP() []byte {
 }
 
 var file_kiln_runner_v1_runner_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_kiln_runner_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 59)
+var file_kiln_runner_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 60)
 var file_kiln_runner_v1_runner_proto_goTypes = []any{
 	(Phase)(0),                       // 0: kiln.runner.v1.Phase
 	(Outcome)(0),                     // 1: kiln.runner.v1.Outcome
@@ -4215,41 +4310,42 @@ var file_kiln_runner_v1_runner_proto_goTypes = []any{
 	(*Service)(nil),                  // 27: kiln.runner.v1.Service
 	(*ToolCache)(nil),                // 28: kiln.runner.v1.ToolCache
 	(*JobSpec)(nil),                  // 29: kiln.runner.v1.JobSpec
-	(*Signing)(nil),                  // 30: kiln.runner.v1.Signing
-	(*SigningCertificate)(nil),       // 31: kiln.runner.v1.SigningCertificate
-	(*Notary)(nil),                   // 32: kiln.runner.v1.Notary
-	(*FetchCredentialsRequest)(nil),  // 33: kiln.runner.v1.FetchCredentialsRequest
-	(*FetchCredentialsResponse)(nil), // 34: kiln.runner.v1.FetchCredentialsResponse
-	(*FetchSecretsRequest)(nil),      // 35: kiln.runner.v1.FetchSecretsRequest
-	(*FetchSecretsResponse)(nil),     // 36: kiln.runner.v1.FetchSecretsResponse
-	(*IssueGitTokenRequest)(nil),     // 37: kiln.runner.v1.IssueGitTokenRequest
-	(*IssueGitTokenResponse)(nil),    // 38: kiln.runner.v1.IssueGitTokenResponse
-	(*RevokeGitTokenRequest)(nil),    // 39: kiln.runner.v1.RevokeGitTokenRequest
-	(*RevokeGitTokenResponse)(nil),   // 40: kiln.runner.v1.RevokeGitTokenResponse
-	(*HeartbeatRequest)(nil),         // 41: kiln.runner.v1.HeartbeatRequest
-	(*Progress)(nil),                 // 42: kiln.runner.v1.Progress
-	(*HeartbeatResponse)(nil),        // 43: kiln.runner.v1.HeartbeatResponse
-	(*AppendLogRequest)(nil),         // 44: kiln.runner.v1.AppendLogRequest
-	(*AppendLogResponse)(nil),        // 45: kiln.runner.v1.AppendLogResponse
-	(*BlobRef)(nil),                  // 46: kiln.runner.v1.BlobRef
-	(*PrepareUploadRequest)(nil),     // 47: kiln.runner.v1.PrepareUploadRequest
-	(*UploadTarget)(nil),             // 48: kiln.runner.v1.UploadTarget
-	(*PrepareUploadResponse)(nil),    // 49: kiln.runner.v1.PrepareUploadResponse
-	(*PrepareDownloadRequest)(nil),   // 50: kiln.runner.v1.PrepareDownloadRequest
-	(*PrepareDownloadResponse)(nil),  // 51: kiln.runner.v1.PrepareDownloadResponse
-	(*CompleteRequest)(nil),          // 52: kiln.runner.v1.CompleteRequest
-	(*CompleteResponse)(nil),         // 53: kiln.runner.v1.CompleteResponse
-	nil,                              // 54: kiln.runner.v1.RunnerState.HostFingerprintEntry
-	nil,                              // 55: kiln.runner.v1.Capacity.ExecutorLimitsEntry
-	nil,                              // 56: kiln.runner.v1.Step.EnvEntry
-	nil,                              // 57: kiln.runner.v1.Service.EnvEntry
-	nil,                              // 58: kiln.runner.v1.JobSpec.EnvEntry
-	nil,                              // 59: kiln.runner.v1.FetchCredentialsResponse.SecretsEntry
-	nil,                              // 60: kiln.runner.v1.FetchSecretsResponse.SecretsEntry
+	(*MSVC)(nil),                     // 30: kiln.runner.v1.MSVC
+	(*Signing)(nil),                  // 31: kiln.runner.v1.Signing
+	(*SigningCertificate)(nil),       // 32: kiln.runner.v1.SigningCertificate
+	(*Notary)(nil),                   // 33: kiln.runner.v1.Notary
+	(*FetchCredentialsRequest)(nil),  // 34: kiln.runner.v1.FetchCredentialsRequest
+	(*FetchCredentialsResponse)(nil), // 35: kiln.runner.v1.FetchCredentialsResponse
+	(*FetchSecretsRequest)(nil),      // 36: kiln.runner.v1.FetchSecretsRequest
+	(*FetchSecretsResponse)(nil),     // 37: kiln.runner.v1.FetchSecretsResponse
+	(*IssueGitTokenRequest)(nil),     // 38: kiln.runner.v1.IssueGitTokenRequest
+	(*IssueGitTokenResponse)(nil),    // 39: kiln.runner.v1.IssueGitTokenResponse
+	(*RevokeGitTokenRequest)(nil),    // 40: kiln.runner.v1.RevokeGitTokenRequest
+	(*RevokeGitTokenResponse)(nil),   // 41: kiln.runner.v1.RevokeGitTokenResponse
+	(*HeartbeatRequest)(nil),         // 42: kiln.runner.v1.HeartbeatRequest
+	(*Progress)(nil),                 // 43: kiln.runner.v1.Progress
+	(*HeartbeatResponse)(nil),        // 44: kiln.runner.v1.HeartbeatResponse
+	(*AppendLogRequest)(nil),         // 45: kiln.runner.v1.AppendLogRequest
+	(*AppendLogResponse)(nil),        // 46: kiln.runner.v1.AppendLogResponse
+	(*BlobRef)(nil),                  // 47: kiln.runner.v1.BlobRef
+	(*PrepareUploadRequest)(nil),     // 48: kiln.runner.v1.PrepareUploadRequest
+	(*UploadTarget)(nil),             // 49: kiln.runner.v1.UploadTarget
+	(*PrepareUploadResponse)(nil),    // 50: kiln.runner.v1.PrepareUploadResponse
+	(*PrepareDownloadRequest)(nil),   // 51: kiln.runner.v1.PrepareDownloadRequest
+	(*PrepareDownloadResponse)(nil),  // 52: kiln.runner.v1.PrepareDownloadResponse
+	(*CompleteRequest)(nil),          // 53: kiln.runner.v1.CompleteRequest
+	(*CompleteResponse)(nil),         // 54: kiln.runner.v1.CompleteResponse
+	nil,                              // 55: kiln.runner.v1.RunnerState.HostFingerprintEntry
+	nil,                              // 56: kiln.runner.v1.Capacity.ExecutorLimitsEntry
+	nil,                              // 57: kiln.runner.v1.Step.EnvEntry
+	nil,                              // 58: kiln.runner.v1.Service.EnvEntry
+	nil,                              // 59: kiln.runner.v1.JobSpec.EnvEntry
+	nil,                              // 60: kiln.runner.v1.FetchCredentialsResponse.SecretsEntry
+	nil,                              // 61: kiln.runner.v1.FetchSecretsResponse.SecretsEntry
 }
 var file_kiln_runner_v1_runner_proto_depIdxs = []int32{
 	3,  // 0: kiln.runner.v1.RunnerState.free:type_name -> kiln.runner.v1.Resources
-	54, // 1: kiln.runner.v1.RunnerState.host_fingerprint:type_name -> kiln.runner.v1.RunnerState.HostFingerprintEntry
+	55, // 1: kiln.runner.v1.RunnerState.host_fingerprint:type_name -> kiln.runner.v1.RunnerState.HostFingerprintEntry
 	2,  // 2: kiln.runner.v1.RunnerState.running:type_name -> kiln.runner.v1.AttemptRef
 	7,  // 3: kiln.runner.v1.RunnerState.capacity:type_name -> kiln.runner.v1.Capacity
 	10, // 4: kiln.runner.v1.RunnerState.cache_report:type_name -> kiln.runner.v1.CacheReport
@@ -4258,7 +4354,7 @@ var file_kiln_runner_v1_runner_proto_depIdxs = []int32{
 	6,  // 7: kiln.runner.v1.UpgradeStatus.failed:type_name -> kiln.runner.v1.FailedVersion
 	3,  // 8: kiln.runner.v1.Capacity.machine:type_name -> kiln.runner.v1.Resources
 	3,  // 9: kiln.runner.v1.Capacity.reserved:type_name -> kiln.runner.v1.Resources
-	55, // 10: kiln.runner.v1.Capacity.executor_limits:type_name -> kiln.runner.v1.Capacity.ExecutorLimitsEntry
+	56, // 10: kiln.runner.v1.Capacity.executor_limits:type_name -> kiln.runner.v1.Capacity.ExecutorLimitsEntry
 	8,  // 11: kiln.runner.v1.CacheReport.entries:type_name -> kiln.runner.v1.CacheEntry
 	9,  // 12: kiln.runner.v1.CacheReport.gc_failures:type_name -> kiln.runner.v1.CacheFailure
 	9,  // 13: kiln.runner.v1.CachePurgeResult.failures:type_name -> kiln.runner.v1.CacheFailure
@@ -4268,69 +4364,70 @@ var file_kiln_runner_v1_runner_proto_depIdxs = []int32{
 	19, // 17: kiln.runner.v1.RunnerDirectives.upgrade:type_name -> kiln.runner.v1.UpgradeDirective
 	29, // 18: kiln.runner.v1.AcquireResponse.jobs:type_name -> kiln.runner.v1.JobSpec
 	18, // 19: kiln.runner.v1.AcquireResponse.directives:type_name -> kiln.runner.v1.RunnerDirectives
-	56, // 20: kiln.runner.v1.Step.env:type_name -> kiln.runner.v1.Step.EnvEntry
-	57, // 21: kiln.runner.v1.Service.env:type_name -> kiln.runner.v1.Service.EnvEntry
+	57, // 20: kiln.runner.v1.Step.env:type_name -> kiln.runner.v1.Step.EnvEntry
+	58, // 21: kiln.runner.v1.Service.env:type_name -> kiln.runner.v1.Service.EnvEntry
 	2,  // 22: kiln.runner.v1.JobSpec.ref:type_name -> kiln.runner.v1.AttemptRef
 	21, // 23: kiln.runner.v1.JobSpec.source:type_name -> kiln.runner.v1.Source
 	22, // 24: kiln.runner.v1.JobSpec.executor:type_name -> kiln.runner.v1.ExecutorSpec
 	23, // 25: kiln.runner.v1.JobSpec.runtimes:type_name -> kiln.runner.v1.RuntimeRef
-	58, // 26: kiln.runner.v1.JobSpec.env:type_name -> kiln.runner.v1.JobSpec.EnvEntry
+	59, // 26: kiln.runner.v1.JobSpec.env:type_name -> kiln.runner.v1.JobSpec.EnvEntry
 	24, // 27: kiln.runner.v1.JobSpec.steps:type_name -> kiln.runner.v1.Step
 	25, // 28: kiln.runner.v1.JobSpec.outputs:type_name -> kiln.runner.v1.OutputSpec
 	26, // 29: kiln.runner.v1.JobSpec.fetch:type_name -> kiln.runner.v1.FetchSpec
 	3,  // 30: kiln.runner.v1.JobSpec.resources:type_name -> kiln.runner.v1.Resources
 	27, // 31: kiln.runner.v1.JobSpec.services:type_name -> kiln.runner.v1.Service
 	28, // 32: kiln.runner.v1.JobSpec.toolcache:type_name -> kiln.runner.v1.ToolCache
-	30, // 33: kiln.runner.v1.JobSpec.signing:type_name -> kiln.runner.v1.Signing
-	31, // 34: kiln.runner.v1.Signing.certificates:type_name -> kiln.runner.v1.SigningCertificate
-	32, // 35: kiln.runner.v1.Signing.notary:type_name -> kiln.runner.v1.Notary
-	2,  // 36: kiln.runner.v1.FetchCredentialsRequest.ref:type_name -> kiln.runner.v1.AttemptRef
-	59, // 37: kiln.runner.v1.FetchCredentialsResponse.secrets:type_name -> kiln.runner.v1.FetchCredentialsResponse.SecretsEntry
-	2,  // 38: kiln.runner.v1.FetchSecretsRequest.ref:type_name -> kiln.runner.v1.AttemptRef
-	60, // 39: kiln.runner.v1.FetchSecretsResponse.secrets:type_name -> kiln.runner.v1.FetchSecretsResponse.SecretsEntry
-	2,  // 40: kiln.runner.v1.IssueGitTokenRequest.ref:type_name -> kiln.runner.v1.AttemptRef
-	2,  // 41: kiln.runner.v1.RevokeGitTokenRequest.ref:type_name -> kiln.runner.v1.AttemptRef
-	2,  // 42: kiln.runner.v1.HeartbeatRequest.ref:type_name -> kiln.runner.v1.AttemptRef
-	42, // 43: kiln.runner.v1.HeartbeatRequest.progress:type_name -> kiln.runner.v1.Progress
-	0,  // 44: kiln.runner.v1.Progress.phase:type_name -> kiln.runner.v1.Phase
-	2,  // 45: kiln.runner.v1.AppendLogRequest.ref:type_name -> kiln.runner.v1.AttemptRef
-	2,  // 46: kiln.runner.v1.PrepareUploadRequest.ref:type_name -> kiln.runner.v1.AttemptRef
-	46, // 47: kiln.runner.v1.PrepareUploadRequest.blobs:type_name -> kiln.runner.v1.BlobRef
-	48, // 48: kiln.runner.v1.PrepareUploadResponse.uploads:type_name -> kiln.runner.v1.UploadTarget
-	2,  // 49: kiln.runner.v1.PrepareDownloadRequest.ref:type_name -> kiln.runner.v1.AttemptRef
-	48, // 50: kiln.runner.v1.PrepareDownloadResponse.downloads:type_name -> kiln.runner.v1.UploadTarget
-	2,  // 51: kiln.runner.v1.CompleteRequest.ref:type_name -> kiln.runner.v1.AttemptRef
-	1,  // 52: kiln.runner.v1.CompleteRequest.outcome:type_name -> kiln.runner.v1.Outcome
-	3,  // 53: kiln.runner.v1.Capacity.ExecutorLimitsEntry.value:type_name -> kiln.runner.v1.Resources
-	13, // 54: kiln.runner.v1.RunnerService.Enroll:input_type -> kiln.runner.v1.EnrollRequest
-	15, // 55: kiln.runner.v1.RunnerService.Authenticate:input_type -> kiln.runner.v1.AuthenticateRequest
-	17, // 56: kiln.runner.v1.RunnerService.Acquire:input_type -> kiln.runner.v1.AcquireRequest
-	33, // 57: kiln.runner.v1.RunnerService.FetchCredentials:input_type -> kiln.runner.v1.FetchCredentialsRequest
-	35, // 58: kiln.runner.v1.RunnerService.FetchSecrets:input_type -> kiln.runner.v1.FetchSecretsRequest
-	37, // 59: kiln.runner.v1.RunnerService.IssueGitToken:input_type -> kiln.runner.v1.IssueGitTokenRequest
-	39, // 60: kiln.runner.v1.RunnerService.RevokeGitToken:input_type -> kiln.runner.v1.RevokeGitTokenRequest
-	41, // 61: kiln.runner.v1.RunnerService.Heartbeat:input_type -> kiln.runner.v1.HeartbeatRequest
-	44, // 62: kiln.runner.v1.RunnerService.AppendLog:input_type -> kiln.runner.v1.AppendLogRequest
-	47, // 63: kiln.runner.v1.RunnerService.PrepareUpload:input_type -> kiln.runner.v1.PrepareUploadRequest
-	50, // 64: kiln.runner.v1.RunnerService.PrepareDownload:input_type -> kiln.runner.v1.PrepareDownloadRequest
-	52, // 65: kiln.runner.v1.RunnerService.Complete:input_type -> kiln.runner.v1.CompleteRequest
-	14, // 66: kiln.runner.v1.RunnerService.Enroll:output_type -> kiln.runner.v1.EnrollResponse
-	16, // 67: kiln.runner.v1.RunnerService.Authenticate:output_type -> kiln.runner.v1.AuthenticateResponse
-	20, // 68: kiln.runner.v1.RunnerService.Acquire:output_type -> kiln.runner.v1.AcquireResponse
-	34, // 69: kiln.runner.v1.RunnerService.FetchCredentials:output_type -> kiln.runner.v1.FetchCredentialsResponse
-	36, // 70: kiln.runner.v1.RunnerService.FetchSecrets:output_type -> kiln.runner.v1.FetchSecretsResponse
-	38, // 71: kiln.runner.v1.RunnerService.IssueGitToken:output_type -> kiln.runner.v1.IssueGitTokenResponse
-	40, // 72: kiln.runner.v1.RunnerService.RevokeGitToken:output_type -> kiln.runner.v1.RevokeGitTokenResponse
-	43, // 73: kiln.runner.v1.RunnerService.Heartbeat:output_type -> kiln.runner.v1.HeartbeatResponse
-	45, // 74: kiln.runner.v1.RunnerService.AppendLog:output_type -> kiln.runner.v1.AppendLogResponse
-	49, // 75: kiln.runner.v1.RunnerService.PrepareUpload:output_type -> kiln.runner.v1.PrepareUploadResponse
-	51, // 76: kiln.runner.v1.RunnerService.PrepareDownload:output_type -> kiln.runner.v1.PrepareDownloadResponse
-	53, // 77: kiln.runner.v1.RunnerService.Complete:output_type -> kiln.runner.v1.CompleteResponse
-	66, // [66:78] is the sub-list for method output_type
-	54, // [54:66] is the sub-list for method input_type
-	54, // [54:54] is the sub-list for extension type_name
-	54, // [54:54] is the sub-list for extension extendee
-	0,  // [0:54] is the sub-list for field type_name
+	31, // 33: kiln.runner.v1.JobSpec.signing:type_name -> kiln.runner.v1.Signing
+	30, // 34: kiln.runner.v1.JobSpec.msvc:type_name -> kiln.runner.v1.MSVC
+	32, // 35: kiln.runner.v1.Signing.certificates:type_name -> kiln.runner.v1.SigningCertificate
+	33, // 36: kiln.runner.v1.Signing.notary:type_name -> kiln.runner.v1.Notary
+	2,  // 37: kiln.runner.v1.FetchCredentialsRequest.ref:type_name -> kiln.runner.v1.AttemptRef
+	60, // 38: kiln.runner.v1.FetchCredentialsResponse.secrets:type_name -> kiln.runner.v1.FetchCredentialsResponse.SecretsEntry
+	2,  // 39: kiln.runner.v1.FetchSecretsRequest.ref:type_name -> kiln.runner.v1.AttemptRef
+	61, // 40: kiln.runner.v1.FetchSecretsResponse.secrets:type_name -> kiln.runner.v1.FetchSecretsResponse.SecretsEntry
+	2,  // 41: kiln.runner.v1.IssueGitTokenRequest.ref:type_name -> kiln.runner.v1.AttemptRef
+	2,  // 42: kiln.runner.v1.RevokeGitTokenRequest.ref:type_name -> kiln.runner.v1.AttemptRef
+	2,  // 43: kiln.runner.v1.HeartbeatRequest.ref:type_name -> kiln.runner.v1.AttemptRef
+	43, // 44: kiln.runner.v1.HeartbeatRequest.progress:type_name -> kiln.runner.v1.Progress
+	0,  // 45: kiln.runner.v1.Progress.phase:type_name -> kiln.runner.v1.Phase
+	2,  // 46: kiln.runner.v1.AppendLogRequest.ref:type_name -> kiln.runner.v1.AttemptRef
+	2,  // 47: kiln.runner.v1.PrepareUploadRequest.ref:type_name -> kiln.runner.v1.AttemptRef
+	47, // 48: kiln.runner.v1.PrepareUploadRequest.blobs:type_name -> kiln.runner.v1.BlobRef
+	49, // 49: kiln.runner.v1.PrepareUploadResponse.uploads:type_name -> kiln.runner.v1.UploadTarget
+	2,  // 50: kiln.runner.v1.PrepareDownloadRequest.ref:type_name -> kiln.runner.v1.AttemptRef
+	49, // 51: kiln.runner.v1.PrepareDownloadResponse.downloads:type_name -> kiln.runner.v1.UploadTarget
+	2,  // 52: kiln.runner.v1.CompleteRequest.ref:type_name -> kiln.runner.v1.AttemptRef
+	1,  // 53: kiln.runner.v1.CompleteRequest.outcome:type_name -> kiln.runner.v1.Outcome
+	3,  // 54: kiln.runner.v1.Capacity.ExecutorLimitsEntry.value:type_name -> kiln.runner.v1.Resources
+	13, // 55: kiln.runner.v1.RunnerService.Enroll:input_type -> kiln.runner.v1.EnrollRequest
+	15, // 56: kiln.runner.v1.RunnerService.Authenticate:input_type -> kiln.runner.v1.AuthenticateRequest
+	17, // 57: kiln.runner.v1.RunnerService.Acquire:input_type -> kiln.runner.v1.AcquireRequest
+	34, // 58: kiln.runner.v1.RunnerService.FetchCredentials:input_type -> kiln.runner.v1.FetchCredentialsRequest
+	36, // 59: kiln.runner.v1.RunnerService.FetchSecrets:input_type -> kiln.runner.v1.FetchSecretsRequest
+	38, // 60: kiln.runner.v1.RunnerService.IssueGitToken:input_type -> kiln.runner.v1.IssueGitTokenRequest
+	40, // 61: kiln.runner.v1.RunnerService.RevokeGitToken:input_type -> kiln.runner.v1.RevokeGitTokenRequest
+	42, // 62: kiln.runner.v1.RunnerService.Heartbeat:input_type -> kiln.runner.v1.HeartbeatRequest
+	45, // 63: kiln.runner.v1.RunnerService.AppendLog:input_type -> kiln.runner.v1.AppendLogRequest
+	48, // 64: kiln.runner.v1.RunnerService.PrepareUpload:input_type -> kiln.runner.v1.PrepareUploadRequest
+	51, // 65: kiln.runner.v1.RunnerService.PrepareDownload:input_type -> kiln.runner.v1.PrepareDownloadRequest
+	53, // 66: kiln.runner.v1.RunnerService.Complete:input_type -> kiln.runner.v1.CompleteRequest
+	14, // 67: kiln.runner.v1.RunnerService.Enroll:output_type -> kiln.runner.v1.EnrollResponse
+	16, // 68: kiln.runner.v1.RunnerService.Authenticate:output_type -> kiln.runner.v1.AuthenticateResponse
+	20, // 69: kiln.runner.v1.RunnerService.Acquire:output_type -> kiln.runner.v1.AcquireResponse
+	35, // 70: kiln.runner.v1.RunnerService.FetchCredentials:output_type -> kiln.runner.v1.FetchCredentialsResponse
+	37, // 71: kiln.runner.v1.RunnerService.FetchSecrets:output_type -> kiln.runner.v1.FetchSecretsResponse
+	39, // 72: kiln.runner.v1.RunnerService.IssueGitToken:output_type -> kiln.runner.v1.IssueGitTokenResponse
+	41, // 73: kiln.runner.v1.RunnerService.RevokeGitToken:output_type -> kiln.runner.v1.RevokeGitTokenResponse
+	44, // 74: kiln.runner.v1.RunnerService.Heartbeat:output_type -> kiln.runner.v1.HeartbeatResponse
+	46, // 75: kiln.runner.v1.RunnerService.AppendLog:output_type -> kiln.runner.v1.AppendLogResponse
+	50, // 76: kiln.runner.v1.RunnerService.PrepareUpload:output_type -> kiln.runner.v1.PrepareUploadResponse
+	52, // 77: kiln.runner.v1.RunnerService.PrepareDownload:output_type -> kiln.runner.v1.PrepareDownloadResponse
+	54, // 78: kiln.runner.v1.RunnerService.Complete:output_type -> kiln.runner.v1.CompleteResponse
+	67, // [67:79] is the sub-list for method output_type
+	55, // [55:67] is the sub-list for method input_type
+	55, // [55:55] is the sub-list for extension type_name
+	55, // [55:55] is the sub-list for extension extendee
+	0,  // [0:55] is the sub-list for field type_name
 }
 
 func init() { file_kiln_runner_v1_runner_proto_init() }
@@ -4344,7 +4441,7 @@ func file_kiln_runner_v1_runner_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kiln_runner_v1_runner_proto_rawDesc), len(file_kiln_runner_v1_runner_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   59,
+			NumMessages:   60,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

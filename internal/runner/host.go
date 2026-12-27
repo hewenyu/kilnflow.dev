@@ -54,6 +54,9 @@ func detectHost(ctx context.Context, cfg *Config) hostInfo {
 	if signingSupported() {
 		h.executors = append(h.executors, workflow.CapSigning)
 	}
+	if msvcSupported(ctx) {
+		h.executors = append(h.executors, workflow.CapMSVC)
+	}
 	h.totalCPU = float64(runtime.NumCPU())
 	h.totalMem = runnerkit.TotalMemory(ctx)
 	h.limits = detectLimits(ctx, docker, cfg.probeTimeoutOrDefault())

@@ -66,7 +66,7 @@ func TestSources_Validate(t *testing.T) {
 
 func TestSources_ResolveAndSummary(t *testing.T) {
 	t.Parallel()
-	if got := (Sources{}).Summary(); got != "官方源（go、node、pnpm、bun）" {
+	if got := (Sources{}).Summary(); got != "官方源（go、node、pnpm、bun、cmake、ninja、sccache）" {
 		t.Errorf("空配置 Summary = %q", got)
 	}
 

@@ -189,17 +189,16 @@ func commitInMirror(ctx context.Context, mirror, sha string) (bool, error) {
 // 缓存缺失时（在仓库锁内确认 bare 镜像中没有这个 commit 之后）才为这一次 fetch 签发任务仓库的只读 token，fetch 进程退出后
 // 吊销；命中缓存时不签发（PLAN #8.4）。
 func (r *Runner) fetchSource(ctx context.Context, src *runnerv1.Source, tokens gitTokens, dest string, log *runnerkit.LogShipper) error {
+	return r.fetchSourceWithRepos(ctx, src, nil, tokens, dest, log)
+}
+
+func (r *Runner) fetchSourceWithRepos(ctx context.Context, src *runnerv1.Source, repos []string, tokens gitTokens, dest string, log *runnerkit.LogShipper) error {
 	mu := r.repoLock(src.RepoId)
 	mu.Lock()
 	defer mu.Unlock()
 	mirror := r.cfg.path(gitDirName, strconv.FormatInt(src.RepoId, 10)+".git")
-	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
-		if err := os.MkdirAll(mirror, 0o755); err != nil {
-			return err
-		}
-		if _, err := git(ctx, mirror, "", "init", "--bare", "--template=", "-q"); err != nil {
-			return err
-		}
+	if err := ensureBareMirror(ctx, mirror); err != nil {
+		return err
 	}
 	runnerkit.Touch(mirror) // 记录最后使用的时间（gc.go）
 	has, err := commitInMirror(ctx, mirror, src.Sha)
@@ -221,9 +220,10 @@ func (r *Runner) fetchSource(ctx context.Context, src *runnerv1.Source, tokens g
 	if err != nil {
 		return err
 	}
+	allEntries := parseLsTree(out)
 	m := workflow.NewInputMatcher(src.Inputs)
 	var sel []actionkey.TreeEntry
-	for _, e := range parseLsTree(out) {
+	for _, e := range allEntries {
 		if m.Match(e.Path) {
 			sel = append(sel, e)
 		}
@@ -233,7 +233,25 @@ func (r *Runner) fetchSource(ctx context.Context, src *runnerv1.Source, tokens g
 			return fmt.Errorf("输入摘要不一致：本地 %s，Server %s", d, src.InputDigest)
 		}
 	}
-	return checkout(ctx, mirror, sel, dest)
+	if err := checkout(ctx, mirror, sel, dest); err != nil {
+		return err
+	}
+	mode := src.GetSubmodules()
+	if mode == workflow.SubmodulesTrue || mode == workflow.SubmodulesRecursive {
+		return r.checkoutSubmodules(ctx, mirror, src, repos, allEntries, sel, tokens, dest, log)
+	}
+	return nil
+}
+
+func ensureBareMirror(ctx context.Context, mirror string) error {
+	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(mirror, 0o755); err != nil {
+		return err
+	}
+	_, err := git(ctx, mirror, "", "init", "--bare", "--template=", "-q")
+	return err
 }
 
 // fetchCommit 为这一次 fetch 开一个操作、签发任务仓库的只读 token，fetch 进程退出后（成功、失败、取消）关闭操作并吊销。
@@ -273,10 +291,19 @@ func parseLsTree(out []byte) []actionkey.TreeEntry {
 	return all
 }
 
-// checkout 用 git cat-file --batch 把选中的条目写到 dest（子模块在 v0 中不检出）。
+// checkout 用 git cat-file --batch 把选中的条目写到 dest。
 //
 // 写入都通过 os.Root 进行：即使 tree 中的路径与符号链接组合起来指向 dest 之外，也不会写出去。
 func checkout(ctx context.Context, mirror string, entries []actionkey.TreeEntry, dest string) error {
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return checkoutIntoRoot(ctx, mirror, entries, root)
+}
+
+func checkoutIntoRoot(ctx context.Context, mirror string, entries []actionkey.TreeEntry, root *os.Root) error {
 	var blobs []actionkey.TreeEntry
 	for _, e := range entries {
 		if e.Mode != actionkey.ModeSubmodule {
@@ -286,11 +313,6 @@ func checkout(ctx context.Context, mirror string, entries []actionkey.TreeEntry,
 	if len(blobs) == 0 {
 		return nil
 	}
-	root, err := os.OpenRoot(dest)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
 
 	// 出错返回时取消 ctx，结束 git 进程；否则 git 可能阻塞在写满的 stdout 管道上
 	ctx, cancel := context.WithCancel(ctx)

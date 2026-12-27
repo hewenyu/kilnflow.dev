@@ -58,7 +58,7 @@
 
 ### 2.1 计算公式
 
-`action_key = sha256(JCS(payload))`，包含字段： `v`（当前 1）、`salt`（`repo.cache_salt`，`kiln cache bump` 重置）、`platform`、`executor`（oci 镜像 / buildkit 镜像 / host profile 名 / signing 占位）、`inputs`（`input_digest`）、`runtimes`（排序）、`env`（合并插值后，secret 以占位符）、`steps`（已去 `if: false`）、`outputs`、`upstream`（`job_key.output` + 上游 manifest digest）、`fetch_to`、`services`（排序）、`network`、`repositories`。
+`action_key = sha256(JCS(payload))`，包含字段： `v`（当前 1）、`salt`（`repo.cache_salt`，`kiln cache bump` 重置）、`platform`、`executor`（oci 镜像 / buildkit 镜像 / host profile 名 / signing 占位 / msvc 参数）、`inputs`（`input_digest`）、`submodules`（启用时计入）、`runtimes`（排序）、`env`（合并插值后，secret 以占位符）、`steps`（已去 `if: false`）、`outputs`、`upstream`（`job_key.output` + 上游 manifest digest）、`fetch_to`、`services`（排序）、`network`、`repositories`。
 
 * **明确不计入**：secret 实际值、environment 名称、Runner 身份、时间、未声明文件、`toolcache`、`resources`、`timeout-minutes`、`pool`、`reproducible`、`cache`、名称、`extra_path`、代理、本机 runtime 下载源。
 * **共享与写入**：分支/PR/tag 及当前内容相同的仓库共用缓存；仅 Server 在 `Complete` 校验 epoch 后写入；命中顺延 `last_hit_at`。强制重跑成功覆盖时重置创建时间并清空上次命中时间。
@@ -71,24 +71,27 @@
 
 ### 3.1 内置 Importer 与 `kiln runtime lock`
 
-当前支持 **Go、Node、pnpm、Bun**（`darwin`/`linux`/`windows` × `arm64`/`amd64`；Windows 使用 `.zip` 归档与 `.cmd`/硬链接包装，无需符号链接特权），Runner 直接按本机生效的下载源（默认各工具官方源，见 `3.2`）获取并用 `.kiln/runtimes.lock` 锁定的 SHA-256 校验（不经 CAS）：
+当前支持 **Go、Node、pnpm、Bun、CMake、Ninja、sccache**（`darwin`/`linux`/`windows` × `arm64`/`amd64`；Windows 使用 `.zip` 或纯 Go 解包的 `.tar.gz` 与 `.cmd`/硬链接包装，无需符号链接特权；CMake 与 Ninja 官方 Linux 包依赖 glibc 不支持 `/musl`，sccache Linux 为静态 musl 兼容 glibc/musl），Runner 直接按本机生效的下载源（默认各工具官方源，见 `3.2`）获取并用 `.kiln/runtimes.lock` 锁定的 SHA-256 校验（不经 CAS）：
 
 * **版本推导优先级**：
+  * 显式固定：`.kiln/runtimes.toml` `[versions]` 最高优先（不能与 `[declarations]` 重复声明同一工具）；
   * Go：`go.work` > `go.mod`（`toolchain` > `go` 行）；
   * Node：`package.json` `devEngines.runtime` > `.node-version`/`.nvmrc` > `engines.node`；
-  * pnpm/Bun：`packageManager` > `devEngines.runtime`（pnpm 12+ 按平台锁定 `@pnpm/exe.<os>-<arch>` 原生包，覆盖 Linux glibc、macOS 与 Windows，旧 JS 版为 `any`）。
-* **Monorepo 查找**：`.kiln/runtimes.toml` `[declarations]` > 根目录 > Git 已跟踪及未忽略的未跟踪项目文件（跳过隐藏目录、`node_modules`、`vendor`、`testdata`；非 Git 目录按同规则遍历；多版本歧义则报错）。
+  * pnpm/Bun：`packageManager` > `devEngines.runtime`（pnpm 12+ 按平台锁定 `@pnpm/exe.<os>-<arch>` 原生包，覆盖 Linux glibc、macOS 与 Windows，旧 JS 版为 `any`）；
+  * CMake：`.cmake-version` > `CMakePresets.json`（`cmakeMinimumRequired`）> `CMakeLists.txt`（`cmake_minimum_required` 转为 `>=min`）；
+  * Ninja/sccache：`.ninja-version` / `.sccache-version`；均未声明时若已有 lockfile 则沿用其版本，否则锁定最新正式版。
+* **Monorepo 查找**：`.kiln/runtimes.toml` `[versions]` > `[declarations]` > 根目录 > Git 已跟踪及未忽略的未跟踪项目文件（跳过隐藏目录、`node_modules`、`vendor`、`testdata`、`build`、`_deps`、`third_party`、`cmake-build-*`；非 Git 目录按同规则遍历；多版本歧义则报错）。
 * **平台集**：自动合并所有 workflow 所需平台写入 `.kiln/runtimes.lock`。
 * **Go 工具约定**：golangci-lint、buf 等 Go 工具经独立 `go.mod` 的 `go tool -modfile=...` 锁定运行，无需做 runtime。
 
 ### 3.2 挂载、并发安装与复用（§12.8）
 
-* **环境变量注入**：Go 设置 `GOROOT`、`GOTOOLCHAIN=local` 并前置 `bin`；Node/Bun/pnpm（`.kiln-bin`）前置 `PATH`；多 runtime 冲突时失败。
+* **环境变量注入**：Go 设置 `GOROOT`、`GOTOOLCHAIN=local` 并前置 `bin`；CMake 在 macOS 前置 `CMake.app/Contents/bin`、其余平台前置 `bin`；Node/Bun/pnpm（`.kiln-bin`）/Ninja/sccache 前置 `PATH`；多 runtime 冲突时失败。
 * **挂载**：`host` 直接指向 `rt/<digest>/`；`oci` 只读挂到 `/opt/kiln/rt/<name>`（平台须与容器一致）。
 * **原子安装与文件锁**：下载校验 → `.extract-*` 临时目录解包 → 写 `.kiln-runtime.json` 标记 → 原子 `rename` 到位（半成品永不命中）。同一 digest 用 `rt/.locks/<digest>` 的 `flock` 跨进程互斥（锁文件永不删除）；命中直接复用并刷新 mtime，切换下载源无需修改锁文件或重新下载。
 * **本机下载源与回退边界（`[runtime_sources]`，C6）**：
-  * `default` 设置机器级默认策略（`official` 或通用下载代理前缀 `<default>/<官方源基地址>`）；`go`、`node`、`pnpm`、`bun` 单项覆盖优先于 `default`，单项写 `official` 忽略 `default` 切回官方源。
-  * 冷安装全程走生效源，覆盖 Go 发行索引与归档、Node `SHASUMS256.txt` 与归档、pnpm 包及平台原生包 `@pnpm/exe.<os>-<arch>` 元数据与 tarball（未改写 `dist.tarball` 的 `https://registry.npmjs.org/` 前缀自动改写到生效源）、Bun `SHASUMS256.txt` 与归档。
+  * `default` 设置机器级默认策略（`official` 或通用下载代理前缀 `<default>/<官方源基地址>`）；`go`、`node`、`pnpm`、`bun`、`cmake`、`ninja`、`sccache` 单项覆盖优先于 `default`，单项写 `official` 忽略 `default` 切回官方源。
+  * 冷安装全程走生效源，覆盖 Go 发行索引与归档、Node `SHASUMS256.txt` 与归档、pnpm 包及平台原生包 `@pnpm/exe.<os>-<arch>` 元数据与 tarball（未改写 `dist.tarball` 的 `https://registry.npmjs.org/` 前缀自动改写到生效源）、Bun `SHASUMS256.txt` 与归档、CMake `cmake-<ver>-SHA-256.txt` 与归档、Ninja 归档（锁文件 SHA-256 校验）、sccache `.sha256` 与归档。
   * 源 URL 含 userinfo 时仅对同源请求附带 Basic 认证，跨主机重定向自动剥离 `Authorization`；`doctor`、任务日志与失败上报全程隐藏凭据，日志标明本地复用、实际下载源或具体失败环节（版本索引、版本元数据、校验清单、下载发行包、校验摘要、解包）。
   * 始终用仓库锁定的 SHA-256 校验清单与实际下载包体。默认镜像不可用不自动回退（`fallback_to_official = false`）；设为 `true` 时仅在索引/元数据/清单/下载请求失败且未取消时回退官方源重试一次，**SHA-256 摘要校验不匹配与解包失败绝不回退**。
 

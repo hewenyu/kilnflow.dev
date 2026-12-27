@@ -58,6 +58,7 @@ type Installer struct {
 	mu        sync.Mutex
 	goIndex   map[string]*indexCache[goRelease]
 	nodeIndex map[string]*indexCache[nodeRelease]
+	ghIndex   map[string]*indexCache[githubRelease]
 }
 
 // NewInstaller 构造使用指定下载源和 HTTP 客户端的 Installer；client 为 nil 时使用默认客户端。
@@ -67,6 +68,7 @@ func NewInstaller(sources Sources, client *http.Client) *Installer {
 		client:    client,
 		goIndex:   map[string]*indexCache[goRelease]{},
 		nodeIndex: map[string]*indexCache[nodeRelease]{},
+		ghIndex:   map[string]*indexCache[githubRelease]{},
 	}
 }
 
@@ -101,6 +103,20 @@ func (ins *Installer) nodeIndexFor(rawURL string) *indexCache[nodeRelease] {
 	return c
 }
 
+func (ins *Installer) ghIndexFor(rawURL string) *indexCache[githubRelease] {
+	ins.mu.Lock()
+	defer ins.mu.Unlock()
+	if ins.ghIndex == nil {
+		ins.ghIndex = map[string]*indexCache[githubRelease]{}
+	}
+	c, ok := ins.ghIndex[rawURL]
+	if !ok {
+		c = &indexCache[githubRelease]{url: rawURL}
+		ins.ghIndex[rawURL] = c
+	}
+	return c
+}
+
 func (ins *Installer) invalidateGoIndex(rawURL string) {
 	ins.mu.Lock()
 	defer ins.mu.Unlock()
@@ -112,6 +128,7 @@ func (ins *Installer) resetIndexes() {
 	defer ins.mu.Unlock()
 	ins.goIndex = map[string]*indexCache[goRelease]{}
 	ins.nodeIndex = map[string]*indexCache[nodeRelease]{}
+	ins.ghIndex = map[string]*indexCache[githubRelease]{}
 }
 
 // Install 使用默认官方源确保 runtime 已经下载并解包到 <root>/<digest hex>。
@@ -132,7 +149,7 @@ func (ins *Installer) Install(ctx context.Context, root string, ref Ref) (*Insta
 func (ins *Installer) install(ctx context.Context, root string, ref Ref) (*Installed, error) {
 	imp, ok := importers[ref.Name]
 	if !ok {
-		return nil, errors.New("v0 只支持内置 runtime（go、node、pnpm、bun）")
+		return nil, errors.New("只支持内置 runtime（go、node、pnpm、bun、cmake、ninja、sccache）")
 	}
 	if !cas.ValidDigest(ref.Digest) {
 		return nil, fmt.Errorf("digest 无效：%s", ref.Digest)
@@ -299,6 +316,17 @@ func download(ctx context.Context, sc *sourceScope, rawURL string, w io.Writer) 
 		return "", fmt.Errorf("下载 %s：超过 %d GiB 上限", redact.URL(rawURL), maxArchiveSize>>30)
 	}
 	return cas.FormatDigest(h.Sum(nil)), nil
+}
+
+func hashArtifact(ctx context.Context, name string, art artifact) (string, error) {
+	if art.NoUpstreamChecksum {
+		sc, err := defaultScope(name)
+		if err != nil {
+			return "", err
+		}
+		return download(ctx, sc, art.URL, io.Discard)
+	}
+	return hashURL(ctx, art.URL, art.Integrity)
 }
 
 func hashURL(ctx context.Context, rawURL, integrity string) (string, error) {

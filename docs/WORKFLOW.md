@@ -19,7 +19,7 @@
     ci.yml         # push / PR：lint、测试、构建
     release.yml    # tag：构建并发布
   runtimes.lock    # `kiln runtime lock` 生成（#8）
-  runtimes.toml    # 可选：monorepo 中指定版本声明的位置
+  runtimes.toml    # 可选：[versions] 固定版本、[declarations] 指定声明路径
   merge.yml        # 可选：合并队列、合并后自动打 tag
 ```
 
@@ -108,7 +108,7 @@ jobs:
 | `concurrency` | workflow 级相同，`cancel-in-progress` 默认 `false`；job 级**未实现** |
 | `services:` | 只支持 `image`、`env`，另加 `command`（覆盖默认命令）；按服务名访问，无需 `ports` |
 | `if:` | 只能引用 `github`、`matrix`、`inputs`、`vars`，规划时求值，false 则 job 为 skipped |
-| `uses:` | `checkout` → `inputs`；`setup-*` → `runtimes`；`cache` → 不需要（依赖用 deps job）；`upload-artifact` / `download-artifact` → `outputs` / `fetch`；导入签名证书 → `signing`；其他不支持 |
+| `uses:` | `checkout` → `inputs`（子模块加 `submodules`）；`setup-*` → `runtimes`；MSVC 环境 → `msvc`；`cache` → deps job 或 `toolcache`；`upload/download-artifact` → `outputs`/`fetch`；签名证书 → `signing`；其他不支持 |
 | `environment:` | 在 Kiln 中配置，不存在则规划报错。名称可用表达式（`github`、`inputs`、`matrix`、账号级和仓库级 `vars`），求出后再按它合并 job 的 `vars`；矩阵先于此展开，名称含表达式时矩阵里的 `vars` 只有账号级、仓库级 |
 | `vars.X` | Kiln 中配置，计入 action key；未定义为空串 |
 | `secrets.X` | Kiln 中配置，不计入 action key（以名称占位）。**只能用在** `env`（workflow / job / step）、`signing`、`release.images[].username/password`、`release.uploads[].token`；其中 password、token 和 `signing` 的 `p12`、密码、`key` **必须**引用 secret。`release.npm` 不写 token |
@@ -121,14 +121,16 @@ jobs:
 | 字段 | 默认 | 规则 |
 |---|---|---|
 | `runtimes` | 无 | runtime 名列表，按 `runtimes.lock` 解析为该平台的 digest（#8） |
-| `inputs` | 整个仓库，不含 `.kiln/workflows/` | 计入输入摘要并检出。`inputs: []` 不检出仓库文件。`!` 开头为排除，最后匹配者生效；**未列出的文件执行时不可见**；符号链接按目标路径文本计入、不跟随；子模块按 gitlink 的 sha 计入、不检出 |
+| `inputs` | 整个仓库，不含 `.kiln/workflows/` | 计入摘要并检出。`inputs: []` 不检出；`!` 排除（最后匹配生效）；**未列出的文件不可见**；软链按目标文本计入；子模块按 gitlink sha 计入，默认不检出 |
+| `submodules` | `false` | `false` \| `true`（直接子模块）\| `recursive`（递归，最多 8 层），支持表达式（禁 secret）；按 `inputs` 范围检出。私有子模块在 `repositories` 声明走按操作短期 token，公开子模块无凭据拉取；计入 action key |
+| `msvc` | 无 | Windows `host` 声明式 MSVC 激活：布尔、`x64`/`arm64`/`x86`、表达式（如 `${{ matrix.os == 'windows' }}`）或 `{enabled, arch, sdk, toolset, spectre}`（禁 secret）；求值为 `false` 时不启用，锁定 `runtimes` 在 `PATH` 中优先于 VS 自带工具；计入 action key |
 | `outputs` | 无 | 命名输出（路径或 glob），执行后上传 CAS 并生成 manifest；只保留内容和可执行位；匹配为空或有指向输出目录外的符号链接时失败（`user` 类） |
 | `fetch` | 无 | `from: <job>.<output>`、`to: <路径>`；上游须在 `needs` 中，有矩阵时**必须**用 `matrix: {变量: 值}`（可用表达式）选出恰好一个变体 |
 | `network` | `false` | oci 用 `--network none`（有 services 时为不能访问外网的内部网络）。host **不强制**：合并 `env` 后把 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`（含小写）指向不可达地址、`NO_PROXY` 只留本机，挡不住直连 socket；要强制断网用 oci。`true` 只表示允许联网 |
 | `reproducible` | `false` | 只是标记，供**尚未实现**的抽样校验和 `release.verify-reproducible` 用 |
 | `cache` | `true` | `false` 时每次执行、不写缓存；`effects` job、发布 job 强制 `false` |
 | `resources` | `{cpu: 1, memory: 1Gi}` | 按 Runner 有效容量装箱，超过所有兼容 Runner 则一直等；oci 用 `--cpus`、`--memory` 强制，host 不限制 |
-| `toolcache` | 无 | `[{name, env}]`：按 `(Runner, 执行身份, 仓库, 平台, name)` 隔离的持久目录，`env` 指向它。`name` 为安全单段标识（字母/数字开头，含字母、数字、`.`、`_`、`-`，最长 64 字符，不含 `..`/分隔符/冒号）；`env` 为合法变量名（`[A-Za-z_][A-Za-z0-9_]*`，不以 `__` 开头），不能覆写（大小写不敏感）`PATH`、`HOME`、`TMPDIR`、`SHELL`、`IFS`、`ENV`、`BASH_ENV`、`LD_PRELOAD`、`LD_LIBRARY_PATH` 及 `LD_*`、`DYLD_*`、`GIT_*`、`KILN_*`、`__*` 前缀。**不计入 action key**，仅用于自校验且支持并发的工具缓存（如 `GOCACHE`） |
+| `toolcache` | 无 | `[{name, env}]`：按 `(Runner, 执行身份, 仓库, 平台, name)` 隔离。`name` 为安全单段标识（最长 64 字符，不含 `..`/分隔符/冒号）；`env` 为合法变量名（不以 `__` 开头），禁覆写（大小写不敏感）Runner/系统保留变量、`LD_*`/`DYLD_*`/`GIT_*`/`KILN_*` 前缀及 MSVC 注入变量（`INCLUDE`/`LIB`/`LIBPATH`/`CL`/`_CL_`/`LINK`/`_LINK_`）。**不计入 action key**，仅用于自校验并发安全缓存（如 `GOCACHE`、`SCCACHE_DIR`、`CCACHE_DIR`、`VCPKG_DEFAULT_BINARY_CACHE`） |
 | `services` | 无 | `{<服务名>: {image, env, command}}`，只用于带 `container:` 的 job；服务名与 `toolcache.name` 同一规则（字母或数字开头，只含字母、数字、点、下划线和连字符，最长 64 字符，不含 `..`）；`image`（含表达式展开后的结果）必须固定为 `@sha256:<64 位小写十六进制>`；按服务名访问；有 HEALTHCHECK 时等 healthy 再跑第一个 step（最多 2 分钟，超时或容器退出按 `infra.prepare` 失败，附服务最后几行日志）；`env` 不能引用 secret；镜像 digest、env、command 计入 action key |
 | `repositories` | 无 | 额外只读访问的仓库（`owner/name`，须同一 installation），拉私有依赖用；计入 action key |
 | `pool` | 无（任意） | 只在该 pool 的 Runner 上执行 |
@@ -154,7 +156,7 @@ job 只能是 `steps`（在 Runner 上执行）、`release`、`image` 之一，�
 
 | 字段 | 默认 | 规则 |
 |---|---|---|
-| `release.assets[]` | 无 | `github`、`uploads` 共用的 asset，Server 只打包一次、各目标发布相同字节（按 tag commit 时间确定性打包）。`from`（必填，`<job>.<output>`；上游带矩阵时每个变体一个 asset）、`archive`（`tar.gz`、`zip`、`none`；`none` 时输出须恰好一个文件）、`name`（不含扩展名，可引用 `matrix`（指上游变体）和 `github`；不写时为 `<输出名>[-<矩阵取值，按变量名排序>]`；须是合法文件名，不能重复） |
+| `release.assets[]` | 无 | `github`、`uploads` 共用的 asset，按 tag commit 时间确定性打包一次。`from`（必填，`<job>.<output>`，矩阵上游每变体一个）、`archive`（`tar.gz`、`zip`、`none`；`none` 须恰好一个非软链文件，保留 `.tar.xz`/`.dSYM.tar.gz`/`.so.1.2.3` 等复合与版本化动态库后缀，且 `name` 已带同后缀时去重）、`name`（可引用上游 `matrix` 和 `github`，不重复） |
 | `release.checksums` | `SHA256SUMS` | 校验和文件名；写 `none` 关闭；不能与 asset 重名 |
 
 `release.assets` 必须至少有 `github` 或 `uploads` 使用者；只写 `uploads` 而没有 `assets` 报错。`release.github.assets` / `release.github.checksums` 是这两项的等价旧写法，与 `release.assets` / `release.checksums` 只能写一处（推荐后者）。
@@ -261,8 +263,8 @@ version = "9.12.0"
 "any" = "sha256:…"  # 平台无关，运行在 node 之上
 ```
 
-- 平台集合和 digest 的来源见实现（平台不区分 `/gnu`、`/musl`，平台无关的只有 `any`）；digest 变化时只重建依赖它的 job。
-- job 用到的 runtime 在 lockfile 中没有、没有该平台条目，或仓库没有 lockfile 时，规划报错。
+- 内置 `go`、`node`、`pnpm`、`bun`、`cmake`、`ninja`、`sccache`；可在 `.kiln/runtimes.toml` 的 `[versions]` 直接指定版本或 `[declarations]` 指定路径（见 [05 [K-CI-STORE]](spec/05-ci-store.md)）。
+- 平台不区分 `/gnu`、`/musl`（`cmake`/`ninja` 不支持 `/musl`，`sccache` 兼容）；digest 变化时只重建依赖它的 job；缺失条目时规划报错。
 
 ## 9. 校验与报错
 
@@ -273,7 +275,7 @@ version = "9.12.0"
   - `fetch`、`release`、`image` 引用的 job 或输出不存在或不在 `needs` 中；`fetch` 没选出唯一变体。
   - `runs-on` 不是已知平台；`container`、`vm`、`services[].image`、`image.base` 未用 digest 固定；lockfile 缺条目（#8）。
   - 不支持的表达式、函数、上下文字段，或 `uses:` 等字段（提示替代写法）；`secrets` 位置不对，或必须引用 secret 的字段没有引用。
-  - `services`、`buildkit`、`signing` 用在不允许的 job 上（#6；`signing` 不能带 `container` / `vm`）。
+  - `services`、`buildkit`、`signing`、`msvc`、`submodules` 用在不允许的 job 上（#6；`signing`/`msvc` 不能带 `container`/`vm`，`msvc` 仅限 `windows/*` host）。
   - environment 不存在；跨仓库发布时没有 environment、目标不在其允许列表、App 未安装，或没写 `notes.from`。
   - 矩阵展开后单个 run 超过 256 个 job（同 Actions），或 job 显示名重复。
   - `timeout-minutes` 不在 `1..1440`、`strategy.max-parallel` 不在 `1..256`；`toolcache` 的 `name` / `env`、`services` 的服务名不是安全的标识符或会覆写保留变量；`release.npm[].name` 不符合短名规则；表达式超过 21000 字节、嵌套超过 100 层或结果超过 1 MiB。

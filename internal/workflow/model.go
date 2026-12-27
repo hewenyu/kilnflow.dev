@@ -171,6 +171,7 @@ type Job struct {
 	VM             string
 	Runtimes       []string
 	Inputs         []string // nil 表示默认值
+	Submodules     string
 	Outputs        *OrderedMap
 	Fetch          []Fetch
 	Network        bool
@@ -185,6 +186,7 @@ type Job struct {
 	Image          *ImageJob
 	Buildkit       bool
 	Signing        *Signing
+	MSVC           *MSVCConfig
 	TimeoutMinutes int
 	Environment    string
 	EnvironmentURL string
