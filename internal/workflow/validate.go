@@ -20,6 +20,7 @@ func (d *decoder) validate(wf *Workflow) {
 		d.checkServerJob(j)
 		d.checkSecrets(j)
 		d.checkSigning(j)
+		d.checkMSVC(j)
 	}
 }
 
@@ -114,8 +115,8 @@ func (d *decoder) checkExecutor(j *Job) {
 
 // checkServerJob 检查发布 job 和镜像组装 job 没有写只适用于 Runner 的字段。
 func (d *decoder) checkServerJob(j *Job) {
-	if (j.Release != nil || j.Image != nil) && (j.RunsOn != "" || j.Container != "" || len(j.Runtimes) > 0) {
-		d.errJob(j, Pos{}, "job %s：发布 job 和镜像组装 job 不能写 runs-on、container、runtimes", j.ID)
+	if (j.Release != nil || j.Image != nil) && (j.RunsOn != "" || j.Container != "" || len(j.Runtimes) > 0 || j.Submodules != "") {
+		d.errJob(j, Pos{}, "job %s：发布 job 和镜像组装 job 不能写 runs-on、container、runtimes、submodules", j.ID)
 	}
 }
 
@@ -162,6 +163,7 @@ func (d *decoder) checkSecrets(j *Job) {
 	check("runs-on", j.RunsOn)
 	check("name", j.Name)
 	check("container", j.Container)
+	check("submodules", j.Submodules)
 	check("defaults.run.shell", j.Defaults.Shell)
 	for _, s := range j.Steps {
 		check("steps.run", s.Run)

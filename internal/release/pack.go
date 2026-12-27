@@ -98,6 +98,78 @@ func CheckFileName(name string) error {
 	return nil
 }
 
+var compoundAssetExts = []string{
+	".dSYM.tar.gz",
+	".dSYM.tar.xz",
+	".dSYM.tar.zst",
+	".dSYM.tar.bz2",
+	".dSYM.zip",
+	".AppImage.zsync",
+	".tar.bz2",
+	".tar.zst",
+	".tar.lz4",
+	".tar.gz",
+	".tar.xz",
+	".tar.lz",
+	".tar.Z",
+}
+
+func allASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func versionedSOExt(base string) string {
+	idx := strings.LastIndex(base, ".so.")
+	if idx <= 0 {
+		return ""
+	}
+	rest := base[idx+len(".so."):]
+	if rest == "" {
+		return ""
+	}
+	for part := range strings.SplitSeq(rest, ".") {
+		if !allASCIIDigits(part) {
+			return ""
+		}
+	}
+	return base[idx:]
+}
+
+func logicalFileExt(base string) string {
+	if ext := versionedSOExt(base); ext != "" {
+		return ext
+	}
+	for _, suf := range compoundAssetExts {
+		if len(base) > len(suf) && strings.EqualFold(base[len(base)-len(suf):], suf) {
+			return base[len(base)-len(suf):]
+		}
+	}
+	rawExt := path.Ext(base)
+	if rawExt == "" || rawExt == base || allASCIIDigits(rawExt[1:]) {
+		return ""
+	}
+	return rawExt
+}
+
+func assetNoneFileName(name, srcPath string) string {
+	ext := logicalFileExt(path.Base(srcPath))
+	if ext == "" {
+		return name
+	}
+	if len(name) > len(ext) && strings.EqualFold(name[len(name)-len(ext):], ext) {
+		return name
+	}
+	return name + ext
+}
+
 // assetFileName 返回带扩展名的 asset 文件名。
 func assetFileName(archive, name string, files []cas.FileEntry) (string, error) {
 	if err := CheckFileName(name); err != nil {
@@ -110,7 +182,7 @@ func assetFileName(archive, name string, files []cas.FileEntry) (string, error) 
 		if len(files) != 1 || files[0].Symlink != "" {
 			return "", fmt.Errorf("archive: none 要求输出恰好是一个文件，实际有 %d 个", len(files))
 		}
-		return name + path.Ext(files[0].Path), nil
+		return assetNoneFileName(name, files[0].Path), nil
 	}
 	return name + ".tar.gz", nil
 }

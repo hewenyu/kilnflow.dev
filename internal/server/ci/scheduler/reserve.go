@@ -146,7 +146,7 @@ func nextCursor(cands []*cistore.Job, limit int) *Cursor {
 	return &k
 }
 
-// candidateFilter 是候选 job 的预过滤（$1–$8 来自 filterArgs）：pool 和 executor/平台的配对、能力在 SQL 中过滤，避免领不了的
+// candidateFilter 是候选 job 的预过滤（$1–$9 来自 filterArgs）：pool 和 executor/平台的配对、能力在 SQL 中过滤，避免领不了的
 // job 占满候选窗口。它是核心判断 accepts.mismatch 的超集（I7）。state='pending' 写成字面量而不是参数：部分索引 jobs_pending
 // 依赖字面量才能命中。
 const candidateFilter = `state='pending' AND kind='normal' AND platform = ANY($1) AND executor_kind = ANY($2)
@@ -155,7 +155,8 @@ const candidateFilter = `state='pending' AND kind='normal' AND platform = ANY($1
 	AND (coalesce(spec->>'buildkit_image', '') = '' OR $5::boolean)
 	AND (spec->'signing' IS NULL OR $6::boolean)
 	AND (jsonb_array_length(coalesce(spec->'services', '[]')) = 0 OR $7::boolean)
-	AND (NOT effects OR $8::boolean)`
+	AND (NOT effects OR $8::boolean)
+	AND (spec->'msvc' IS NULL OR $9::boolean)`
 
 // candidates 取从 after 开始的一页候选 job（按排队顺序，锁住取到的行）。
 func candidates(ctx context.Context, tx pgx.Tx, acc *accepts, after *Cursor) ([]*cistore.Job, error) {
@@ -168,6 +169,7 @@ func (a *accepts) filterArgs() []any {
 	return []any{
 		a.platforms, a.executors, a.pool, a.native,
 		a.caps[workflow.CapBuildkit], a.caps[workflow.CapSigning], a.caps[CapServices], a.caps[CapEffects],
+		a.caps[workflow.CapMSVC],
 	}
 }
 

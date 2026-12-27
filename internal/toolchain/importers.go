@@ -22,11 +22,12 @@ import (
 )
 
 type artifact struct {
-	URL       string
-	SHA256    string
-	Integrity string
-	Format    string
-	Strip     int
+	URL                string
+	SHA256             string
+	Integrity          string
+	NoUpstreamChecksum bool
+	Format             string
+	Strip              int
 }
 
 // EnvSpec 是 runtime 对环境变量的设置（PLAN #12.2）。
@@ -47,10 +48,13 @@ type importer interface {
 }
 
 var importers = map[string]importer{
-	"go":   goImporter{},
-	"node": nodeImporter{},
-	"pnpm": pnpmImporter{},
-	"bun":  bunImporter{},
+	"go":      goImporter{},
+	"node":    nodeImporter{},
+	"pnpm":    pnpmImporter{},
+	"bun":     bunImporter{},
+	"cmake":   cmakeImporter{},
+	"ninja":   ninjaImporter{},
+	"sccache": sccacheImporter{},
 }
 
 const (

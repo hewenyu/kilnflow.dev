@@ -375,6 +375,7 @@ func (e *Engine) computeActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 		Salt:         repo.CacheSalt,
 		Platform:     sp.Platform,
 		Inputs:       deref(j.InputDigest),
+		Submodules:   sp.Submodules,
 		Env:          sp.Env,
 		Network:      sp.Network,
 		Repositories: sp.Repositories,
@@ -437,6 +438,14 @@ func executorKeyPart(sp *workflow.Spec) map[string]any {
 		// 只在写了 signing 时加入，不改变其他 job 已有的 action key。secret 只以占位符（名称）计入（PLAN #11.3）
 		if sp.Signing != nil {
 			m["signing"] = signingKeyPart(sp.Signing)
+		}
+		if sp.MSVC != nil {
+			m["msvc"] = map[string]any{
+				"arch":    sp.MSVC.Arch,
+				"sdk":     sp.MSVC.SDK,
+				"toolset": sp.MSVC.Toolset,
+				"spectre": sp.MSVC.Spectre,
+			}
 		}
 		return m
 	}

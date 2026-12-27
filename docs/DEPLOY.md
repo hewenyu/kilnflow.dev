@@ -140,7 +140,8 @@ kiln runner token  # 可选 --pool P、--ttl 分钟
 kiln-runner enroll --server https://kiln.example.com --token kiln-enroll-… --name mini-01  # 不写 --name 时用主机名
 # 可选：注册时指定本机 runtime 下载源（持久化到 config.toml 的 [runtime_sources]），或加 --interactive 交互配置
 # kiln-runner enroll --server https://kiln.example.com --token kiln-enroll-… --name mini-01 \
-#   --node-source https://npmmirror.com/mirrors/node --pnpm-source https://registry.npmmirror.com
+#   --node-source https://npmmirror.com/mirrors/node --pnpm-source https://registry.npmmirror.com \
+#   --cmake-source https://mirror.example.com/cmake --ninja-source https://mirror.example.com/ninja --sccache-source https://mirror.example.com/sccache
 kiln-runner doctor
 kiln-runner service install  # 复制为启动器和当前版本，安装并启动开机自启的服务
 ```
@@ -182,6 +183,9 @@ reserve_memory = "4Gi"
 # pnpm = "https://registry.npmmirror.com"      # 覆盖 pnpm 及平台原生包 @pnpm/exe.*
 # go = "official"                              # 官方 https://go.dev/dl（镜像须提供 /?mode=json&include=all 与归档）
 # bun = "https://npmmirror.com/mirrors/bun"    # 官方 https://github.com/oven-sh/bun/releases/download
+# cmake = "official"                           # 官方 https://github.com/Kitware/CMake/releases/download
+# ninja = "official"                           # 官方 https://github.com/ninja-build/ninja/releases/download
+# sccache = "official"                         # 官方 https://github.com/mozilla/sccache/releases/download
 # fallback_to_official = false                 # 默认 false（不自动回退）；true 在镜像请求失败时回退官方源，SHA-256 校验不匹配绝不回退
 ```
 
@@ -403,7 +407,7 @@ Kiln 的镜像发布到 Docker Hub：`docker.io/hewenyulucky/kilnflow`（本仓�
 
 只用于 Kiln 自己发版，见仓库的 `.kiln/workflows/` 与 `deploy/`；设计见 [06 [K-GH-REL]](spec/06-github-release.md)。
 
-Windows AMD64 构建机需按默认路径安装 Git for Windows。发布任务用 Git Bash 执行与其他平台相同的构建脚本，运行两个 `.exe` 核对版本。PR 只构建和验证，推送版本 tag 时才发布到 GitHub Release 和 npm。
+Windows AMD64 构建机需按默认路径安装 Git for Windows。若需执行带 `msvc:` 的 C++ 构建任务，在 Windows 构建机安装 Visual Studio C++ Build Tools（含 `vcvarsall.bat` 与 Windows SDK）后重启 Runner，`kiln-runner doctor` 会自动上报 `msvc` 能力。发布任务用 Git Bash 执行与其他平台相同的构建脚本，运行两个 `.exe` 核对版本。PR 只构建和验证，推送版本 tag 时才发布到 GitHub Release 和 npm。
 
 ### 7.4 macOS App 签名与公证
 
@@ -423,6 +427,55 @@ kiln var set APPLE_ID you@example.com --repo owner/myapp
 ```
 
 **3. workflow**（例子见 PLAN #8.10）：job 写 `environment: macos-release`、`network: true`、`cache: false`，`signing.certificates` 填 `p12`、`password`，`signing.notary` 填 `profile`（如 `example-notary`）、`apple-id`、`team-id`、`password`。step 中有 `KILN_KEYCHAIN`（临时 keychain 路径）和 `KILN_PROVISIONING_PROFILES`（已装 profile 的路径，`:` 分隔）。`xcrun notarytool --keychain-profile <名字>` 会先用登录 keychain 中的同名 profile，要加 `--keychain "$KILN_KEYCHAIN"` 或用本机没有的名字。引用 secret 的 Mac job 独占 Runner。
+
+### 7.5 跨平台 C++ 构建与打包示例
+
+C++ 仓库可直接用内置的 `cmake`、`ninja`、`sccache` runtime（版本由 `CMakeLists.txt`、`CMakePresets.json` 或 `.kiln/runtimes.toml` 的 `[versions]` 推导并锁定进 `.kiln/runtimes.lock`），配合 `submodules` 与 Windows 声明式 `msvc` 一份矩阵覆盖全平台：
+
+```yaml
+# .kiln/workflows/cpp-release.yml
+name: cpp-release
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: linux, arch: amd64 }
+          - { os: darwin, arch: arm64 }
+          - { os: windows, arch: amd64 }
+    runs-on: ${{ matrix.os }}/${{ matrix.arch }}
+    msvc: ${{ matrix.os == 'windows' }}
+    submodules: recursive
+    runtimes: [cmake, ninja, sccache]
+    toolcache:
+      - { name: sccache, env: SCCACHE_DIR }
+    steps:
+      - run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+          cmake --install build --prefix dist/sdk
+          cpack --config build/CPackConfig.cmake -B dist/pkg
+    outputs:
+      sdk: dist/sdk/
+      pkg: dist/pkg/*.tar.xz
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    environment: release
+    release:
+      assets:
+        - { from: build.sdk, archive: tar.gz, name: "mylib-sdk-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}" }
+        - { from: build.pkg, archive: none, name: "mylib-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}" }
+      github: {}
+```
+
+若需要固定 `cmake` / `ninja` / `sccache` 版本，在 `.kiln/runtimes.toml` 写入 `[versions]` 后执行 `kiln runtime lock`。使用 CPack 产物或版本化共享库（如 `.tar.xz`、`.dSYM.tar.gz`、`.deb`、`.msi`、`libfoo.so.1.2.3`）配合 `archive: none` 时，Kiln 会保留完整后缀且不重复追加。
 
 ## 8. 日常操作
 

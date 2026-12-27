@@ -21,6 +21,9 @@ type enrollSourceFlags struct {
 	nodeSource      string
 	pnpmSource      string
 	bunSource       string
+	cmakeSource     string
+	ninjaSource     string
+	sccacheSource   string
 	runtimeFallback bool
 }
 
@@ -32,6 +35,9 @@ func bindEnrollSourceFlags(fs *flag.FlagSet) *enrollSourceFlags {
 	fs.StringVar(&f.nodeSource, "node-source", "", "Node.js 下载源地址，official 切回官方源，- 清除单项设置")
 	fs.StringVar(&f.pnpmSource, "pnpm-source", "", "pnpm 的 npm registry 地址，official 切回官方源，- 清除单项设置")
 	fs.StringVar(&f.bunSource, "bun-source", "", "Bun 下载源地址，official 切回官方源，- 清除单项设置")
+	fs.StringVar(&f.cmakeSource, "cmake-source", "", "CMake 下载源地址，official 切回官方源，- 清除单项设置")
+	fs.StringVar(&f.ninjaSource, "ninja-source", "", "Ninja 下载源地址，official 切回官方源，- 清除单项设置")
+	fs.StringVar(&f.sccacheSource, "sccache-source", "", "sccache 下载源地址，official 切回官方源，- 清除单项设置")
 	fs.BoolVar(&f.runtimeFallback, "runtime-fallback", false, "镜像或代理请求失败时回退官方源（SHA-256 校验失败不回退）")
 	return f
 }
@@ -65,6 +71,12 @@ func (f *enrollSourceFlags) applyVisited(fs *flag.FlagSet, dst *toolchain.Source
 			setFlag(fl.Name, f.pnpmSource, &dst.Pnpm)
 		case "bun-source":
 			setFlag(fl.Name, f.bunSource, &dst.Bun)
+		case "cmake-source":
+			setFlag(fl.Name, f.cmakeSource, &dst.CMake)
+		case "ninja-source":
+			setFlag(fl.Name, f.ninjaSource, &dst.Ninja)
+		case "sccache-source":
+			setFlag(fl.Name, f.sccacheSource, &dst.Sccache)
 		case "runtime-fallback":
 			dst.FallbackToOfficial = f.runtimeFallback
 		}
@@ -108,6 +120,9 @@ func promptRuntimeSources(in io.Reader, out io.Writer, dst *toolchain.Sources) e
 		{"node", "Node.js 源", &dst.Node},
 		{"pnpm", "pnpm 源（npm registry）", &dst.Pnpm},
 		{"bun", "Bun 源", &dst.Bun},
+		{"cmake", "CMake 源", &dst.CMake},
+		{"ninja", "Ninja 源", &dst.Ninja},
+		{"sccache", "sccache 源", &dst.Sccache},
 	}
 	for _, item := range items {
 		hint := formatInteractiveHint(dst, item.tool, *item.field)

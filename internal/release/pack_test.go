@@ -144,23 +144,45 @@ func TestPackNoneRejects(t *testing.T) {
 	}
 }
 
-// 文件名：tar.gz / zip 加固定扩展名，none 取原始文件的扩展名（没有扩展名时不加）。
+// 文件名：tar.gz / zip 加固定扩展名，none 保留复合/版本化共享库后缀且对已有后缀去重。
 func TestAssetFileName(t *testing.T) {
 	cases := []struct {
-		archive, file, want string
+		archive, name, file, want string
 	}{
-		{archive: "", file: "a/b.bin", want: "app.tar.gz"},
-		{archive: ArchiveTarGz, file: "a/b.bin", want: "app.tar.gz"},
-		{archive: ArchiveZip, file: "a/b.bin", want: "app.zip"},
-		{archive: ArchiveNone, file: "a/b.bin", want: "app.bin"},
-		{archive: ArchiveNone, file: "bin/app", want: "app"},
-		{archive: ArchiveNone, file: "x.tar.gz", want: "app.gz"},
+		{archive: "", name: "app", file: "a/b.bin", want: "app.tar.gz"},
+		{archive: ArchiveTarGz, name: "app", file: "a/b.bin", want: "app.tar.gz"},
+		{archive: ArchiveZip, name: "app", file: "a/b.bin", want: "app.zip"},
+		{archive: ArchiveNone, name: "app", file: "a/b.bin", want: "app.bin"},
+		{archive: ArchiveNone, name: "app", file: "bin/app", want: "app"},
+		{archive: ArchiveNone, name: "app-linux-amd64", file: "bin/myapp-1.2.3", want: "app-linux-amd64"},
+		{archive: ArchiveNone, name: "app", file: "x.tar.gz", want: "app.tar.gz"},
+		{archive: ArchiveNone, name: "app-linux-amd64", file: "cpack/app-1.0.0-Linux.tar.xz", want: "app-linux-amd64.tar.xz"},
+		{archive: ArchiveNone, name: "app-linux-amd64", file: "cpack/app-1.0.0-Linux.tar.zst", want: "app-linux-amd64.tar.zst"},
+		{archive: ArchiveNone, name: "app-darwin-arm64", file: "build/MyApp.app.dSYM.tar.gz", want: "app-darwin-arm64.dSYM.tar.gz"},
+		{archive: ArchiveNone, name: "app-darwin-arm64", file: "build/MyApp.dSYM.zip", want: "app-darwin-arm64.dSYM.zip"},
+		{archive: ArchiveNone, name: "libfoo-linux-amd64", file: "lib/libfoo.so.1.2.3", want: "libfoo-linux-amd64.so.1.2.3"},
+		{archive: ArchiveNone, name: "libfoo-linux-amd64", file: "lib/libfoo.so.1", want: "libfoo-linux-amd64.so.1"},
+		{archive: ArchiveNone, name: "libfoo-darwin-arm64", file: "lib/libfoo.dylib", want: "libfoo-darwin-arm64.dylib"},
+		{archive: ArchiveNone, name: "foo-windows-amd64", file: "bin/foo.dll", want: "foo-windows-amd64.dll"},
+		{archive: ArchiveNone, name: "foo-windows-amd64", file: "lib/foo.lib", want: "foo-windows-amd64.lib"},
+		{archive: ArchiveNone, name: "foo-linux-amd64", file: "lib/libfoo.a", want: "foo-linux-amd64.a"},
+		{archive: ArchiveNone, name: "foo-windows-amd64", file: "bin/foo.pdb", want: "foo-windows-amd64.pdb"},
+		{archive: ArchiveNone, name: "app-1.0.0-amd64", file: "cpack/app.deb", want: "app-1.0.0-amd64.deb"},
+		{archive: ArchiveNone, name: "app-1.0.0-x86_64", file: "cpack/app.rpm", want: "app-1.0.0-x86_64.rpm"},
+		{archive: ArchiveNone, name: "app-1.0.0-x64", file: "cpack/app.msi", want: "app-1.0.0-x64.msi"},
+		{archive: ArchiveNone, name: "app-1.0.0-arm64", file: "cpack/app.dmg", want: "app-1.0.0-arm64.dmg"},
+		{archive: ArchiveNone, name: "app-1.0.0-arm64", file: "cpack/app.pkg", want: "app-1.0.0-arm64.pkg"},
+		{archive: ArchiveNone, name: "app-windows-amd64.exe", file: "dist/app.exe", want: "app-windows-amd64.exe"},
+		{archive: ArchiveNone, name: "app-1.0.0-amd64.deb", file: "cpack/app.deb", want: "app-1.0.0-amd64.deb"},
+		{archive: ArchiveNone, name: "app-linux-amd64.tar.xz", file: "cpack/app.tar.xz", want: "app-linux-amd64.tar.xz"},
+		{archive: ArchiveNone, name: "libfoo.so.1.2.3", file: "lib/libfoo.so.1.2.3", want: "libfoo.so.1.2.3"},
+		{archive: ArchiveNone, name: "config", file: ".clang-format", want: "config"},
 	}
 	for _, tc := range cases {
-		t.Run(tc.archive+"/"+tc.file, func(t *testing.T) {
-			got, err := assetFileName(tc.archive, "app", []cas.FileEntry{{Path: tc.file}})
+		t.Run(tc.archive+"/"+tc.name+"/"+tc.file, func(t *testing.T) {
+			got, err := assetFileName(tc.archive, tc.name, []cas.FileEntry{{Path: tc.file}})
 			if err != nil || got != tc.want {
-				t.Errorf("assetFileName(%q, app, %q) = %q, %v，期望 %q", tc.archive, tc.file, got, err, tc.want)
+				t.Errorf("assetFileName(%q, %q, %q) = %q, %v，期望 %q", tc.archive, tc.name, tc.file, got, err, tc.want)
 			}
 		})
 	}

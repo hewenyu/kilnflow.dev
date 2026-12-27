@@ -134,7 +134,9 @@ func scanCache(ctx context.Context, cfg *Config) ([]*cacheItem, error) {
 	})
 	walkLevels(cfg.path(gitDirName), 1, func(parts []string, p string) {
 		add(kindGit, p, func(it *cacheItem) {
-			it.repoID, _ = strconv.ParseInt(strings.TrimSuffix(parts[0], ".git"), 10, 64)
+			raw := strings.TrimSuffix(parts[0], ".git")
+			idStr, _, _ := strings.Cut(raw, "-sub-")
+			it.repoID, _ = strconv.ParseInt(idStr, 10, 64)
 		})
 	})
 	walkLevels(cfg.path(buildkitDirName), 1, func(_ []string, p string) { add(kindBuildkit, p, nil) })

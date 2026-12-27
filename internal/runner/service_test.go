@@ -47,7 +47,7 @@ func TestDoctor(t *testing.T) {
 				t.Errorf("没有报告 %s", item)
 			}
 		}
-		if detail["runtime 下载源"] != "官方源（go、node、pnpm、bun）" {
+		if detail["runtime 下载源"] != "官方源（go、node、pnpm、bun、cmake、ninja、sccache）" {
 			t.Errorf("默认 runtime 下载源 = %q", detail["runtime 下载源"])
 		}
 	})

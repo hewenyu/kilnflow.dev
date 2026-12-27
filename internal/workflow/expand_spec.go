@@ -169,10 +169,21 @@ func checkSlashPath(in *interpolator, what, p string) {
 	}
 }
 
-// expandIO 展开 inputs、outputs 和 fetch 的目标路径（fetch 的上游在 resolveDeps 中填写）。
+// expandIO 展开 inputs、submodules、outputs 和 fetch 的目标路径（fetch 的上游在 resolveDeps 中填写）。
 func expandIO(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
 	spec.InputsDefault = j.Inputs == nil
 	spec.Inputs = in.strs("inputs", j.Inputs, cx.run)
+	if j.Submodules != "" {
+		sub := strings.ToLower(strings.TrimSpace(in.str("submodules", j.Submodules, cx.run)))
+		switch sub {
+		case "", "false":
+			spec.Submodules = ""
+		case SubmodulesTrue, SubmodulesRecursive:
+			spec.Submodules = sub
+		default:
+			in.fail(fmt.Errorf("submodules %q 无效（只能是 false、true 或 recursive）", sub))
+		}
+	}
 	j.Outputs.Each(func(k, v string) {
 		p := in.str("outputs."+k, v, cx.run)
 		checkSlashPath(in, "outputs."+k, p)

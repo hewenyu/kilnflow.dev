@@ -2,6 +2,7 @@ package toolchain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -21,17 +22,13 @@ func Generate(ctx context.Context, repoDir string, needs map[string][]string, ol
 	for _, name := range slices.Sorted(maps.Keys(needs)) {
 		imp, ok := importers[name]
 		if !ok {
-			return nil, fmt.Errorf("runtime %s 不是内置 runtime（v0 只支持 go、node、pnpm、bun）", name)
+			return nil, fmt.Errorf("runtime %s 不是内置 runtime（只支持 go、node、pnpm、bun、cmake、ninja、sccache）", name)
 		}
-		cands, err := finder.find(name)
+		version, sourceDesc, err := resolveRuntimeVersion(ctx, finder, imp, name, old)
 		if err != nil {
 			return nil, err
 		}
-		version, err := sameVersion(ctx, imp, name, cands)
-		if err != nil {
-			return nil, err
-		}
-		logf("%s %s（来自 %s）", name, version, describe(cands))
+		logf("%s %s（%s）", name, version, sourceDesc)
 		var prev *LockEntry
 		if old != nil {
 			if p := old.Entries[name]; p != nil && p.Version == version {
@@ -55,6 +52,30 @@ func Generate(ctx context.Context, repoDir string, needs map[string][]string, ol
 	return lock, nil
 }
 
+func resolveRuntimeVersion(ctx context.Context, finder *declFinder, imp importer, name string, old *Lock) (version, sourceDesc string, err error) {
+	cands, err := finder.find(name)
+	if err == nil {
+		version, err = sameVersion(ctx, imp, name, cands)
+		if err != nil {
+			return "", "", err
+		}
+		return version, "来自 " + describe(cands), nil
+	}
+	if !errors.Is(err, errDeclNotFound) || !supportsDefaultLatest(name) {
+		return "", "", err
+	}
+	if old != nil {
+		if p := old.Entries[name]; p != nil && p.Version != "" {
+			return p.Version, "沿用 " + LockPath, nil
+		}
+	}
+	version, err = imp.ResolveVersion(ctx, "*")
+	if err != nil {
+		return "", "", fmt.Errorf("%s（默认最新正式版）：%w", name, err)
+	}
+	return version, "默认最新正式版；可在 " + ConfigPath + " 的 [versions] 固定版本", nil
+}
+
 // lockEntry 计算一个 runtime 在各平台上的 digest；prev 中已有的平台直接沿用。
 func lockEntry(ctx context.Context, imp importer, name, version string, plats []string, prev *LockEntry, logf func(string, ...any)) (*LockEntry, error) {
 	e := &LockEntry{Name: name, Version: version, Platforms: map[string]string{}}
@@ -71,7 +92,7 @@ func lockEntry(ctx context.Context, imp importer, name, version string, plats []
 		digest := cas.DigestPrefix + strings.ToLower(art.SHA256)
 		if art.SHA256 == "" {
 			logf("  下载 %s 计算 sha256 …", art.URL)
-			if digest, err = hashURL(ctx, art.URL, art.Integrity); err != nil {
+			if digest, err = hashArtifact(ctx, name, art); err != nil {
 				return nil, err
 			}
 		}

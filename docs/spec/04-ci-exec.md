@@ -56,7 +56,7 @@
 
 ### 2.2 硬约束、择优与延迟调度
 
-* **硬约束**：资源可用（active、未 drain）→ `pool` → 平台与 executor（`host` 仅原生平台，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`services`/`effects`）→ 独占（引用 secret 的 `host` job 独占 Runner）→ 槽位（`max_jobs` / `MaxConcurrent`）→ 资源装箱（Native 按静态容量减账本，默认 1 CPU / 1GiB）→ 仓库 `max_concurrency`（默认 8，含托管预留）→ 矩阵 `max-parallel`。
+* **硬约束**：资源可用（active、未 drain）→ `pool` → 平台与 executor（`host` 仅原生平台，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`msvc`/`services`/`effects`）→ 独占（引用 secret 的 `host` job 独占 Runner）→ 槽位（`max_jobs` / `MaxConcurrent`）→ 资源装箱（Native 按静态容量减账本，默认 1 CPU / 1GiB）→ 仓库 `max_concurrency`（默认 8，含托管预留）→ 矩阵 `max-parallel`。
 * **预过滤超集不变量（I7）**：SQL 预过滤条件与核心判定共用 `accepts`，SQL 绝不排除核心可接受的 job。
 * **确定性择优**：Native 优先于托管池 → `ready` 优先于 `degraded` → 放下后剩余空闲多者优先（Native 先 CPU 后内存，托管按剩余槽位）→ ID/Key 打破并列。
 * **延迟调度（`SchedDelay = 10s`）**：存在严格更优的在线空闲资源时先跳过并写 `last_skip_reason`（并列时不让）；排队超过 10 秒不再跳过。
@@ -77,7 +77,7 @@
 ### 3.1 环境规范化与执行器
 
 * 每个 job 统一注入 `TZ=UTC`、`LANG=C.UTF-8`、`umask 022`、`SOURCE_DATE_EPOCH=315532800`、`KILN_WORKSPACE`；不继承 Runner 进程环境。
-* **`host`**：Runner 用户执行，`PATH = runtime + extra_path + 系统路径`，`HOME`/`TMPDIR` 隔离在 `work/<attempt>/`；Windows 支持 `pwsh`/`powershell`/`cmd`/`bash`/`python`，结束时 Unix 以 SIGTERM → 10s SIGKILL、Windows 经 Job Object 清理进程树。
+* **`host`**：Runner 用户执行，`PATH = runtime + extra_path + 系统路径`，`HOME`/`TMPDIR` 隔离在 `work/<attempt>/`；Windows 透传系统与 VS/SDK 必需目录变量（含 `CommonProgramFiles*`/`ProgramW6432`），支持 `pwsh`/`powershell`/`cmd`/`bash`/`sh`/`python`，声明 `msvc` 时经 `vswhere`/`vcvarsall.bat` 在 `runtime` 前置 `PATH` 之前注入编译环境（确保锁定 `cmake`/`ninja`/`sccache` 优先于 VS 自带工具），结束时 Unix 以 SIGTERM → 10s SIGKILL、Windows 经 Job Object 清理进程树。
 * **`oci`**：每 job 独立容器（digest 固定镜像），runtime 只读挂 `/opt/kiln/rt/<name>`，有 `services` 时建独立网络，结束删容器/网络/卷（15s 强制停止）。
 * **代理与本机 runtime 下载源**：`[proxy.host]` 与 `[proxy.oci]`（禁止 `localhost`/`127.0.0.0/8`/`::1`）仅注入 `network: true` 的 job，大小写同步设置，不计入 action key；`[runtime_sources]` 为本机选择 runtime 发行包来源（契约见 [05 [K-CI-STORE]](05-ci-store.md#32-挂载并发安装与复用128)），两者的 URL 凭据均按 secret 脱敏。
 * **失败现场**：支持“重跑并保留现场”保留工作区 12 小时；心跳上报执行阶段与上传进度（`prepare`/`step`/`upload`/`cleanup`/`complete`）。
@@ -87,7 +87,7 @@
 每个短期 installation token 仅归属一次可观测结束的网络 git 操作（`contents: read`，单仓库，不续签，用后立即 `RevokeGitToken`，失败以 \~1h 到期兜底），**不写任何凭据文件**：
 
 1. 执行首个 RPC 为 `FetchSecrets`（同时做版本探测，旧 Server 返回 `Unimplemented` 时明确报错要求先升级 Server，绝不退化到 job 级 token）。
-2. **源码拉取**：仓库锁内用 `cat-file --batch-check` 检查 bare 镜像（**只认** **`missing`** **行为缓存缺失**，命令失败、被信号终止或输出不完整一律按本地镜像检查失败，绝不签发 token）；仅缓存缺失时签发任务仓库只读 token（环境与宿主 git 配置/netrc 彻底隔离），fetch 退出后立即吊销；检出后校验 `input_digest` 与 Planner 一致。
+2. **源码拉取**：仓库锁内用 `cat-file --batch-check` 检查 bare 镜像（**只认** **`missing`** **行为缓存缺失**，命令失败、被信号终止或输出不完整一律按本地镜像检查失败，绝不签发 token）；仅缓存缺失时签发任务仓库只读 token（环境与宿主 git 配置/netrc 彻底隔离），fetch 退出后立即吊销；检出后校验 `input_digest` 与 Planner 一致。开启 `submodules`（`true`/`recursive`）时直接从 bare 镜像读 `.gitmodules` 并做防注入解析与协议白名单检查（同主机 SSH 自动改写为 HTTPS），授权仓库走 `<repo_id>-sub-auth-*` 镜像并按操作签发/吊销 token，公开或未授权仓库走独立 `<repo_id>-sub-pub-*` 镜像无凭据拉取，经 `os.Root` 写入并限制递归深度与环路。
 3. **Step 内 git（本仓历史 / 私有依赖** **`repositories`）**：每 job 建临时 unix socket 凭据通道（Unix 0700 目录；Windows 经 `AF_UNIX`），按 git 规则在已有 `GIT_CONFIG_COUNT` 后追加条目（非法原值不篡改、保留 git 原生拒绝；仅清空 `credential.helper` 并指向 `kiln-runner git-credential`、`useHttpPath=true`、禁用 askpass，不覆盖其余环境 git 配置），并建 `GIT_EXEC_PATH` 镜像目录（Unix 软链、`git-remote-http(s)/ftp(s)` 替换包装；Windows 以 NTFS 硬链接镜像 `git-remote-*.exe` 免符号链接特权）。
    * **防旁路路径/配置等价护栏**：传输包装先执行三项认证冲突检查（URL 用户信息、`-z` 原始值非零长度的 `http.extraheader`——仅零长度才算清空、libcurl 读取的各 netrc 含主机名或 `default`（Windows 同时校验 `_netrc`）；`netrc` 非普通文件、超上限或读超时按无法检查拒绝）；`NETRC`、`HOME`/账户主目录 `.netrc`/`_netrc`、`git --exec-path` 助手与 `PATH` 相对项须按实际消费者（`/bin/sh`/`git`/`libcurl`）的原始路径分量解析（`joinRaw`），**禁止提前词法** **`Join`/`Clean`** **消掉符号链接或** **`..`**；检查通过后再经通道开操作并保持长连接，首次 `get` 触发 `IssueGitToken`，连接关闭即吊销；不给凭据时回答 `quit=1` 阻止回落个人凭据；
    * `oci` 将 socket 目录与静态链接 `kiln-runner` 挂载进容器，启动脚本在子 shell 中按容器内 `git --exec-path` 建镜像（仅限 Linux 同核容器 + 静态 `kiln-runner`）；

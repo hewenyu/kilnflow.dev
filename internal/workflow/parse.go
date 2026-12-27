@@ -18,7 +18,7 @@ var jobIDRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
 // 不支持的字段的说明。
 const (
-	usesHint          = "Kiln 不运行 marketplace action：actions/checkout 用 inputs 代替，setup-go/setup-node 用 runtimes 代替，actions/cache 不需要（自动缓存），upload/download-artifact 用 outputs/fetch 代替，导入签名证书（import-codesign-certs 等）用 job 的 signing 代替（PLAN #4.5）"
+	usesHint          = "Kiln 不运行 marketplace action：actions/checkout 用 inputs（子模块加 submodules: true | recursive）代替，setup-* 用 runtimes 代替，actions/cache 不需要（自动缓存），upload/download-artifact 用 outputs/fetch 代替，导入签名证书用 signing 代替，Windows MSVC 环境用 msvc 代替（PLAN #4.5）"
 	permissionsHint   = "job 不直接访问 GitHub，发布由 Server 完成（PLAN #4.5）"
 	withHint          = "不支持（没有 uses）"
 	registryLoginHint = "v1 只支持不需要登录的镜像"
@@ -288,6 +288,7 @@ func (d *decoder) parseJob(id string, k, v *yaml.Node) *Job {
 		"vm":           func(_, v *yaml.Node) { j.VM = d.str(v) },
 		"runtimes":     func(_, v *yaml.Node) { j.Runtimes = d.strList(v) },
 		"inputs":       func(_, v *yaml.Node) { j.Inputs = d.parseInputs(v) },
+		"submodules":   func(_, v *yaml.Node) { j.Submodules = d.str(v) },
 		"outputs":      func(_, v *yaml.Node) { j.Outputs = d.strMap(v, "outputs") },
 		"fetch":        func(_, v *yaml.Node) { j.Fetch = parseSeq(d, v, "fetch", d.parseFetch) },
 		"network":      func(_, v *yaml.Node) { j.Network = d.boolv(v) },
@@ -304,6 +305,7 @@ func (d *decoder) parseJob(id string, k, v *yaml.Node) *Job {
 		"image":           func(_, v *yaml.Node) { j.Image = d.parseImage(v) },
 		"buildkit":        func(_, v *yaml.Node) { j.Buildkit = d.boolv(v) },
 		"signing":         func(_, v *yaml.Node) { j.Signing = d.parseSigning(v) },
+		"msvc":            func(_, v *yaml.Node) { j.MSVC = d.parseMSVC(v) },
 		"timeout-minutes": func(_, v *yaml.Node) { j.TimeoutMinutes = d.parseBoundedInt(v, "timeout-minutes", maxTimeoutMinutes) },
 		"environment":     func(_, v *yaml.Node) { j.Environment, j.EnvironmentURL = d.parseEnvironment(v) },
 		"concurrency":     func(_, v *yaml.Node) { j.Concurrency = d.parseConcurrency(v) },

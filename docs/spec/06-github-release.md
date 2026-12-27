@@ -40,7 +40,7 @@
 
 ### 2.1 三阶段流水线（0 准备 → A 暂存 → B 提交）
 
-1. **阶段 0（准备）**：读 CAS 上游输出，确定性打包 `release.assets`（路径排序、mtime 为 tag commit 时间、uid/gid 0、权限 0755/0644）与 `SHA256SUMS`；打包 npm tarball；校验 OCI layout。
+1. **阶段 0（准备）**：读 CAS 上游输出，确定性打包 `release.assets`（路径排序、mtime 为 tag commit 时间、uid/gid 0、权限 0755/0644；`archive: none` 保留 `.tar.gz`/`.tar.xz`/`.tar.zst`/`.dSYM.tar.gz`/`.dSYM.zip` 等复合后缀与 `.so.<ver>` 版本化动态库后缀，并对 `name` 已有同后缀去重）与 `SHA256SUMS`；打包 npm tarball；校验 OCI layout。
 2. **阶段 A（暂存，任一失败全停、对外不可见）**：
    * 复核源 tag 仍指向当前 commit；复核 environment ref 策略后解密凭据；
    * **已发布版本不可变检验**：各目标比对既有版本内容（GitHub 比 asset 大小与 digest，npm 比 `dist.integrity`，镜像比不可变 tag digest，HTTP 上传比清单）——一致则幂等跳过，不同则阶段 A 直接失败，绝不覆盖；

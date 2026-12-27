@@ -249,6 +249,8 @@ message Source {
   repeated string inputs = 5;
   // 期望的输入摘要（hex），检出后必须一致。为空时不校验。
   string input_digest = 6;
+  // 子模块检出模式：空或 "false" 不检出，"true" 检出直接子模块，"recursive" 递归检出嵌套子模块。
+  string submodules = 7;
 }
 
 message ExecutorSpec {
@@ -341,6 +343,15 @@ message JobSpec {
   // AI 任务移到了 kiln.airunner.v1（PLAN #30.8）。
   reserved 27, 28;
   reserved "ai_review", "ai_develop";
+  // Windows 宿主机声明式 MSVC 开发环境激活（vswhere / vcvarsall.bat）。
+  MSVC msvc = 29;
+}
+
+message MSVC {
+  string arch = 1;
+  string sdk = 2;
+  string toolset = 3;
+  bool spectre = 4;
 }
 
 // Signing 中的值可能含有 ${{ secrets.NAME }} 占位符，Runner 拿到 secret 后替换。

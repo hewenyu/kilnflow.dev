@@ -63,6 +63,7 @@ func RequirementsOf(j *cistore.Job) Requirements {
 	}{
 		{j.Spec.BuildkitImage != "", workflow.CapBuildkit},
 		{j.Spec.Signing != nil, workflow.CapSigning},
+		{j.Spec.MSVC != nil, workflow.CapMSVC},
 		{len(j.Spec.Services) > 0, CapServices},
 		{j.Effects, CapEffects},
 	} {
@@ -145,6 +146,7 @@ func (f *NativeRunner) accepts() *accepts {
 		caps: map[string]bool{
 			workflow.CapBuildkit: slices.Contains(f.Executors, workflow.CapBuildkit),
 			workflow.CapSigning:  slices.Contains(f.Executors, workflow.CapSigning),
+			workflow.CapMSVC:     slices.Contains(f.Executors, workflow.CapMSVC),
 			// services、effects：Native Runner 一律具备（PLAN #32.5）
 			CapServices: true,
 			CapEffects:  true,
@@ -155,6 +157,8 @@ func (f *NativeRunner) accepts() *accepts {
 				return fmt.Sprintf("Runner %s 没有开启 buildkit（在 config.toml 中设置 buildkit = true）", f.Name)
 			case workflow.CapSigning:
 				return fmt.Sprintf("Runner %s 不支持 signing（需要 macOS 上 v0.1.17 及以上的 kiln-runner）", f.Name)
+			case workflow.CapMSVC:
+				return fmt.Sprintf("Runner %s 不支持 msvc（需要安装了 Visual Studio C++ Build Tools 的 Windows kiln-runner）", f.Name)
 			}
 			return fmt.Sprintf("Runner %s 不支持 %s", f.Name, c)
 		},

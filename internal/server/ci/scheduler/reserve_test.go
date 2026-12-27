@@ -404,10 +404,10 @@ func TestPrefilterSupersetOfCore(t *testing.T) {
 		req Requirements
 	}
 	var jobs []combo
-	for _, plat := range []string{"linux/arm64", "linux/amd64", "darwin/arm64"} {
+	for _, plat := range []string{"linux/arm64", "linux/amd64", "darwin/arm64", "windows/amd64"} {
 		for _, exec := range []workflow.ExecutorKind{workflow.ExecutorHost, workflow.ExecutorOCI} {
 			for _, p := range []string{"", "default", testPoolName} {
-				for mask := range 16 {
+				for mask := range 32 {
 					id := h.addJob(run, func(j *jobRow) {
 						j.spec.Platform, j.spec.Executor, j.spec.Pool = plat, exec, p
 						if mask&1 != 0 {
@@ -420,6 +420,9 @@ func TestPrefilterSupersetOfCore(t *testing.T) {
 							j.spec.Services = []workflow.ServiceSpec{{Name: "pg", Image: "postgres"}}
 						}
 						j.effects = mask&8 != 0
+						if mask&16 != 0 {
+							j.spec.MSVC = &workflow.MSVC{Arch: "x64"}
+						}
 					})
 					j, err := cistore.GetJob(h.ctx, h.db, id, false)
 					if err != nil {
@@ -431,15 +434,18 @@ func TestPrefilterSupersetOfCore(t *testing.T) {
 		}
 	}
 	resources := map[string]*accepts{
-		"mac":    (&NativeRunner{Name: "mac", Pool: "default", Platforms: []string{"darwin/arm64", "linux/arm64"}, Executors: []string{"host", "oci", workflow.CapSigning}}).accepts(),
-		"linux":  (&NativeRunner{Name: "linux", Pool: "default", Platforms: []string{"linux/amd64"}, Executors: []string{"oci", workflow.CapBuildkit}}).accepts(),
-		"托管-全能力": (&ManagedPool{Name: "a", Pool: testPoolName, Platforms: []string{"linux/arm64", "linux/amd64"}, Executors: []string{"oci"}, Caps: []string{workflow.CapBuildkit, CapServices, CapEffects}}).accepts(),
-		"托管-无能力": (&ManagedPool{Name: "b", Pool: "default", Platforms: []string{"linux/arm64"}, Executors: []string{"oci"}}).accepts(),
+		"mac":     (&NativeRunner{Name: "mac", Pool: "default", Platforms: []string{"darwin/arm64", "linux/arm64"}, Executors: []string{"host", "oci", workflow.CapSigning}}).accepts(),
+		"win-vs":  (&NativeRunner{Name: "win-vs", Pool: "default", Platforms: []string{"windows/amd64"}, Executors: []string{"host", workflow.CapMSVC}}).accepts(),
+		"win-raw": (&NativeRunner{Name: "win-raw", Pool: "default", Platforms: []string{"windows/amd64"}, Executors: []string{"host"}}).accepts(),
+		"linux":   (&NativeRunner{Name: "linux", Pool: "default", Platforms: []string{"linux/amd64"}, Executors: []string{"oci", workflow.CapBuildkit}}).accepts(),
+		"托管-全能力":  (&ManagedPool{Name: "a", Pool: testPoolName, Platforms: []string{"linux/arm64", "linux/amd64"}, Executors: []string{"oci"}, Caps: []string{workflow.CapBuildkit, CapServices, CapEffects}}).accepts(),
+		"托管-无能力":  (&ManagedPool{Name: "b", Pool: "default", Platforms: []string{"linux/arm64"}, Executors: []string{"oci"}}).accepts(),
 	}
 	for name, acc := range resources {
 		var sqlIDs []int64
 		if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
-			list, err := cistore.QueryJobs(h.ctx, tx, candidateFilter+` AND run_id=$9`, append(acc.filterArgs(), run)...)
+			args := acc.filterArgs()
+			list, err := cistore.QueryJobs(h.ctx, tx, fmt.Sprintf("%s AND run_id=$%d", candidateFilter, len(args)+1), append(args, run)...)
 			for _, j := range list {
 				sqlIDs = append(sqlIDs, j.ID)
 			}

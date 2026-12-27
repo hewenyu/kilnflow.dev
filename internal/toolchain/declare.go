@@ -23,10 +23,14 @@ import (
 const ConfigPath = ".kiln/runtimes.toml"
 
 // declFiles 是读取的版本声明文件名。
-var declFiles = []string{"go.work", "go.mod", "package.json", ".node-version", ".nvmrc"}
+var declFiles = []string{
+	"go.work", "go.mod", "package.json", ".node-version", ".nvmrc",
+	".cmake-version", "CMakePresets.json", "CMakeLists.txt",
+	".ninja-version", ".sccache-version",
+}
 
 // declFilesHint 用在错误信息中。
-const declFilesHint = "go.work、go.mod、package.json 的 packageManager / devEngines / engines、.node-version、.nvmrc"
+const declFilesHint = "go.work、go.mod、package.json、.node-version、.nvmrc、.cmake-version、CMakePresets.json、CMakeLists.txt、.ninja-version、.sccache-version"
 
 // declared 是项目文件中声明的 runtime 版本。
 type declared struct {
@@ -44,6 +48,8 @@ type packageJSON struct {
 
 // runtimeConfig 是 .kiln/runtimes.toml 的内容。
 type runtimeConfig struct {
+	// Versions：runtime 名称 → 版本或范围（显式固定或指定版本）。
+	Versions map[string]string `toml:"versions"`
 	// Declarations：runtime 名称 → 版本声明所在的文件或目录（相对于仓库根目录）。
 	Declarations map[string]string `toml:"declarations"`
 }
@@ -63,11 +69,22 @@ func readConfig(repoDir string) (runtimeConfig, error) {
 		return cfg, fmt.Errorf("解析 %s：%w", ConfigPath, err)
 	}
 	if u := md.Undecoded(); len(u) > 0 {
-		return cfg, fmt.Errorf("%s：不支持 %q（v0 只支持 [declarations]，见 PLAN #12.3）", ConfigPath, u[0].String())
+		return cfg, fmt.Errorf("%s：不支持 %q（只支持 [versions] 与 [declarations]）", ConfigPath, u[0].String())
+	}
+	for name, v := range cfg.Versions {
+		if _, ok := importers[name]; !ok {
+			return cfg, fmt.Errorf("%s：[versions] 中的 %s 不是内置 runtime（只支持 go、node、pnpm、bun、cmake、ninja、sccache）", ConfigPath, name)
+		}
+		if strings.TrimSpace(v) == "" {
+			return cfg, fmt.Errorf("%s：[versions] %s 不能为空", ConfigPath, name)
+		}
 	}
 	for name, p := range cfg.Declarations {
 		if _, ok := importers[name]; !ok {
-			return cfg, fmt.Errorf("%s：[declarations] 中的 %s 不是内置 runtime（v0 只支持 go、node、pnpm、bun）", ConfigPath, name)
+			return cfg, fmt.Errorf("%s：[declarations] 中的 %s 不是内置 runtime（只支持 go、node、pnpm、bun、cmake、ninja、sccache）", ConfigPath, name)
+		}
+		if _, dup := cfg.Versions[name]; dup {
+			return cfg, fmt.Errorf("%s：%s 不能同时出现在 [versions] 和 [declarations] 中", ConfigPath, name)
 		}
 		if p == "" || !filepath.IsLocal(filepath.FromSlash(p)) || strings.Contains(p, `\`) {
 			return cfg, fmt.Errorf("%s：[declarations] %s = %q 应为仓库中的相对路径（用 / 分隔，不能以 / 开头或包含 ..）", ConfigPath, name, p)
@@ -119,6 +136,38 @@ func detectDir(repoDir, dir, only string) map[string]declared {
 	if _, ok := out["node"]; !ok {
 		if s, ok := pkg.Engines["node"].(string); ok && s != "" {
 			out["node"] = declared{Spec: s, File: pkgRel, Source: pkgRel + " engines.node"}
+		}
+	}
+	if b, rel, ok := read(".cmake-version"); ok {
+		if s := strings.TrimSpace(string(b)); s != "" {
+			out["cmake"] = declared{Spec: strings.TrimPrefix(s, "v"), File: rel, Source: rel}
+		}
+	}
+	if _, ok := out["cmake"]; !ok {
+		if b, rel, ok := read("CMakePresets.json"); ok {
+			if d, ok := parseCMakePresetsVersion(b, rel); ok {
+				out["cmake"] = d
+			}
+		}
+	}
+	if _, ok := out["cmake"]; !ok {
+		if b, rel, ok := read("CMakeLists.txt"); ok {
+			if d, ok := parseCMakeListsVersion(b, rel); ok {
+				out["cmake"] = d
+			}
+		}
+	}
+	for _, item := range []struct {
+		name string
+		file string
+	}{
+		{"ninja", ".ninja-version"},
+		{"sccache", ".sccache-version"},
+	} {
+		if b, rel, ok := read(item.file); ok {
+			if s := strings.TrimSpace(string(b)); s != "" {
+				out[item.name] = declared{Spec: strings.TrimPrefix(s, "v"), File: rel, Source: rel}
+			}
 		}
 	}
 	return out
@@ -220,6 +269,9 @@ func newDeclFinder(ctx context.Context, repoDir string) (*declFinder, error) {
 
 // find 返回 runtime name 的版本声明候选；没有任何声明时报错。
 func (f *declFinder) find(name string) ([]declared, error) {
+	if v, ok := f.cfg.Versions[name]; ok {
+		return []declared{{Spec: strings.TrimSpace(v), File: ConfigPath, Source: ConfigPath + " [versions]." + name}}, nil
+	}
 	if p, ok := f.cfg.Declarations[name]; ok {
 		d, err := f.explicit(name, p)
 		if err != nil {
@@ -242,8 +294,8 @@ func (f *declFinder) find(name string) ([]declared, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("找不到 runtime %s 的版本声明（根目录和子目录中的 %s）；声明在其他文件中时，在 %s 的 [declarations] 中指定，例如 %s = \"app/%s\"",
-			name, declFilesHint, ConfigPath, name, exampleFile(name))
+		return nil, fmt.Errorf("%w：找不到 runtime %s 的版本声明（根目录和子目录中的 %s）；可在 %s 的 [versions] 中直接指定版本，或在 [declarations] 中指定路径，例如 %s = \"app/%s\"",
+			errDeclNotFound, name, declFilesHint, ConfigPath, name, exampleFile(name))
 	}
 	return out, nil
 }
@@ -297,10 +349,13 @@ func (f *declFinder) scan() error {
 	return nil
 }
 
-// skippedDir 判断扫描时是否跳过目录 dir（任何一级是隐藏目录、node_modules、vendor 或 testdata）。
+// skippedDir 判断扫描时是否跳过目录 dir。
 func skippedDir(dir string) bool {
 	for part := range strings.SplitSeq(dir, "/") {
-		if strings.HasPrefix(part, ".") || part == "node_modules" || part == "vendor" || part == "testdata" {
+		if strings.HasPrefix(part, ".") ||
+			part == "node_modules" || part == "vendor" || part == "testdata" ||
+			part == "build" || part == "_deps" || part == "third_party" ||
+			strings.HasPrefix(part, "cmake-build-") {
 			return true
 		}
 	}
@@ -342,12 +397,19 @@ func projectFiles(ctx context.Context, repoDir string) ([]string, error) {
 	return files, err
 }
 
-// exampleFile 是错误信息中示例用的声明文件名。
 func exampleFile(name string) string {
-	if name == "go" {
+	switch name {
+	case "go":
 		return "go.mod"
+	case "cmake":
+		return "CMakeLists.txt"
+	case "ninja":
+		return ".ninja-version"
+	case "sccache":
+		return ".sccache-version"
+	default:
+		return "package.json"
 	}
-	return "package.json"
 }
 
 // sameVersion 确认所有候选解析出同一个精确版本，返回该版本；不一致时报歧义，并提示如何显式选择。
