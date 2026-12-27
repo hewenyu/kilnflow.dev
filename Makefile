@@ -70,7 +70,7 @@ lint-docs:
 		--source .agents/skills/doc-stewardship/scripts \
 		--source .agents/skills/unslop/scripts \
 		--source .agents/skills/adversarial-review/scripts
-	$(GOVERNANCE)/verify-diff-hygiene.mjs --files $$(find cmd internal web/src web/eslint scripts/governance -type f \( -name '*.go' -o -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.mjs' \) | sort)
+	$(GOVERNANCE)/verify-diff-hygiene.mjs --files $$(find cmd internal web/src web/eslint page scripts/governance -type f \( -name '*.go' -o -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.mjs' \) | sort)
 
 fmt:
 	$(GOLANGCI_LINT) fmt ./...

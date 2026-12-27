@@ -12,18 +12,18 @@
 - [ ] `make lint`
 - [ ] `make test`（数据库测试没有被跳过）
 - [ ] `make build`
-- [ ] `go run ./cmd/kiln lint`（改了 `.kiln/workflows` 时）
+- [ ] `go run ./cmd/kiln lint`（改了 `.kiln/workflows` 或 `.kiln/merge.yml` 时）
 - [ ] Dashboard 改动附上前后截图（改了 `web/` 时）
 
 ```text
 （输出）
 ```
 
-## AI 自审
+## 提交前自查
 
-<!-- 按 .kiln/agent/review.md 让 AI 审过一遍改动。写明用的工具、修掉了哪些问题；没修的问题写明理由。 -->
+<!-- 对照 CONTRIBUTING.md 第 3 节自查 `git diff master...HEAD`（正确性、安全、内聚与耦合、常量与变量、最佳实践、测试有效性、文档同步）。写明修掉了哪些问题；没修的问题写明理由。 -->
 
-- [ ] 已按 `.kiln/agent/review.md` 自审并处理了发现的问题
+- [ ] 已对照 `CONTRIBUTING.md` 第 3 节完成自查并处理发现的问题
 
 ## 文档
 

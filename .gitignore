@@ -12,10 +12,11 @@
 # Dashboard 前端的依赖和构建产物（make web 生成，不提交）
 /web/node_modules/
 /internal/server/web/ui/dist/
-# Orca 建工作区时的 setup 钩子（在仓库根目录执行 pnpm install）留下的文件；仓库根目录不是 Node 项目（前端在 web/，连接器在 kiln-orca/）
+# 仓库根目录不是 Node 项目（Dashboard 前端在 web/，宣传静态站在 page/），忽略误在根目录生成的依赖文件
 /node_modules/
 /package.json
 /pnpm-lock.yaml
+/page/.wrangler/
 # 部署凭据：docs/DEPLOY.md 要求把 server.env 和 GitHub App 私钥放在 deploy/ 下，这两类文件绝不能提交
 /deploy/server.env
 /deploy/*.env

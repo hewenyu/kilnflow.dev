@@ -13,7 +13,7 @@
 环境：Go 1.27、Node 24+、pnpm；数据库测试需要本机 `initdb` / `pg_ctl`，或 `KILN_TEST_DATABASE_URL` 指向可随意建库的 Postgres。**都没有时数据库测试会被跳过，这样的"通过"不算数。**
 
 ```bash
-make lint                # golangci-lint（go tool，版本由 tools/golangci/go.mod 锁定，按 Makefile 的 TARGETS 每个平台各查一次）、go mod tidy -diff、前端 eslint/tsc
+make lint                # golangci-lint（按 Makefile 的 TARGETS 每个平台各查一次）、go mod tidy -diff、前端 eslint/tsc、文档治理检查（lint-docs）
 make test                # go vet、go test -race、前端 vitest
 make build
 go run ./cmd/kiln lint   # 改了 .kiln/workflows 或 .kiln/merge.yml 时

@@ -126,6 +126,12 @@
       "read": ["docs/spec/06-github-release.md"]
     },
     {
+      "id": "landing-page",
+      "paths": ["page/**"],
+      "docs": ["page/README.md", "README.md"],
+      "read": ["PRODUCT.md", "DESIGN.md", "docs/decisions.md"]
+    },
+    {
       "id": "governance",
       "paths": ["scripts/governance/**", ".agents/notes/README.md"],
       "docs": ["docs/AGENTS.md", ".agents/notes/README.md"],
