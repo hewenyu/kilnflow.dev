@@ -1,10 +1,18 @@
 # Kiln 部署与使用
 
+首次部署可按[在线部署步骤](https://kilnflow.dev/#quickstart)创建 GitHub App、启动 Server、注册 Runner 并接入第一个仓库。
+
 一台机器跑 kiln-server 和 Postgres，Runner 可以多台（也可同机）。GitHub 要能访问 Server 的 `/webhook`，Runner 要能访问 Server，网络自己打通（Cloudflare Tunnel、Tailscale Funnel 等）。
 
 ## 1. 获取程序
 
-GitHub Release 为 `kiln`（CLI）和 `kiln-runner` 提供 `darwin-arm64`、`linux-arm64`、`linux-amd64`、`windows-amd64.exe`，文件名不带版本号。Runner 也有 npm 包 `@yuebanlaosiji/kilnflow-runner-<os>-<arch>`。`kiln-server` 提供 Linux 和 macOS 二进制，以及 `hewenyulucky/kilnflow` 镜像（`linux/arm64`、`linux/amd64`）。
+从 [GitHub Releases](https://github.com/hewenyu/kilnflow.dev/releases/latest) 下载二进制文件，文件名不带版本号，Windows 文件带 `.exe` 后缀。
+
+| 程序 | Release 下载平台 | 其他安装方式 |
+|---|---|---|
+| `kiln-server` | `darwin-arm64`、`linux-arm64`、`linux-amd64` | [Docker Hub](https://hub.docker.com/r/hewenyulucky/kilnflow) 镜像 `hewenyulucky/kilnflow`（`linux/arm64`、`linux/amd64`） |
+| `kiln-runner` | `darwin-arm64`、`linux-arm64`、`linux-amd64`、`windows-amd64` | npm 包 `@yuebanlaosiji/kilnflow-runner-<os>-<arch>` |
+| `kiln`（CLI） | `darwin-arm64`、`linux-arm64`、`linux-amd64`、`windows-amd64` | 从源码构建 |
 
 ```bash
 # Release：<程序名>-<os>-<arch>（Windows 带 .exe），校验和在 SHA256SUMS
@@ -255,6 +263,8 @@ Runner 等手上的 job 结束后切换，新版本连续 3 次启动都没连�
 **暂停、吊销、删除**（Dashboard 也可）：`kiln runner drain NAME` / `undrain NAME` 暂停 / 恢复接单；`kiln runner revoke NAME` 吊销；`kiln runner delete NAME` 删除已吊销的（没有未结束的任务时；名称可重新注册）。构建机上 `kiln-runner drain` / `undrain` 本机停止 / 恢复领取（Dashboard 不显示）。
 
 ## 6. 第一个 workflow
+
+下面以 Go 仓库为例。将 `main` 换成仓库的默认分支，`darwin/arm64` 换成已注册 Runner 的平台（如 `linux/amd64`）。
 
 ```yaml
 # .kiln/workflows/ci.yml

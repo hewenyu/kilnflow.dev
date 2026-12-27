@@ -8,9 +8,18 @@
 - 新功能或设计改动：先开 issue 讨论，确认方向再写代码。与 [AGENTS.md](AGENTS.md)（Claude Code 经 `CLAUDE.md` 的 `@AGENTS.md` 导入）"已确认的决定"（正文在 [docs/decisions.md](docs/decisions.md)）冲突的 PR 不会合并（如支持 `uses:`、审批门禁、fork PR 构建开关、把 workflow 放进 `.github/`）。
 - 一个 PR 只做一件事，描述中关联 issue（`Fixes #123`）。
 
-## 2. 本地必须跑通
+## 2. 本地开发与验证
 
 环境：Go 1.27、Node 24+、pnpm；数据库测试需要本机 `initdb` / `pg_ctl`，或 `KILN_TEST_DATABASE_URL` 指向可随意建库的 Postgres。**都没有时数据库测试会被跳过，这样的"通过"不算数。**
+
+在仓库根目录安装前端依赖并构建本机二进制文件。修改 `proto/` 后运行 `make generate` 更新 Go 和 TypeScript 代码，修改 Go 代码后用 `make fmt` 格式化。
+
+```bash
+pnpm --dir web install --frozen-lockfile
+make web build           # 构建 Dashboard，输出二进制文件到 dist/local/
+```
+
+提交前检查：
 
 ```bash
 make lint                # golangci-lint（按 Makefile 的 TARGETS 每个平台各查一次）、go mod tidy -diff、前端 eslint/tsc、文档治理检查（lint-docs）

@@ -1,5 +1,7 @@
 # Kiln workflow 手册
 
+查看[配置示例与字段说明](https://kilnflow.dev/#dogfood)，了解 Kiln 自身的 CI、发布和合并队列配置，以及 C++ 项目的构建示例。
+
 `.kiln/workflows/*.yml` 的写法沿用 GitHub Actions，但有若干有意的差异（不运行 `uses:`、表达式只支持规划时可求值的部分、PR 构建 head commit、工作区不含 `.git`）。本文是写给 workflow 作者的手册：语法、上下文与表达式、`.kiln/runtimes.lock` 和校验。设计背景见 [03 [K-CI-WF]](spec/03-ci-workflow.md)；部署与日常使用见 [DEPLOY.md](DEPLOY.md)；`release.uploads` 的服务端协议见 [UPLOAD-PROTOCOL.md](UPLOAD-PROTOCOL.md)。
 
 ## 1. 设计原则
