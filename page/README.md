@@ -1,6 +1,6 @@
 # Kiln 在线说明站点（Cloudflare Pages）
 
-本目录存放部署在 Cloudflare Pages 上的 Kiln（`kilnflow.dev`）在线说明静态站点，用于向外部用户介绍系统组成、配置写法与部署步骤。站点由纯静态 HTML、CSS 和原生 JavaScript 组成，不需要安装前端依赖或执行打包构建。
+本目录存放 [kilnflow.dev](https://kilnflow.dev/) 的静态文件。使用 Kiln 请查看[配置详解](https://kilnflow.dev/#dogfood)和[部署步骤](https://kilnflow.dev/#quickstart)。站点使用 HTML、CSS 和原生 JavaScript，无需安装依赖或打包。
 
 ## 目录结构
 
