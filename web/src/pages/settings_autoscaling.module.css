@@ -1,0 +1,188 @@
+.page > * + * {
+  margin-top: 16px;
+}
+
+.globalRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+
+.globalText {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.globalText p {
+  margin: 0;
+  color: var(--fgColor-muted);
+  font-size: 13px;
+}
+
+.kpiGrid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px;
+}
+
+.kpiCard {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kpiLabel {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+.kpiValue {
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.itemHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  width: 100%;
+}
+
+.itemTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.itemTitle h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.itemOps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.itemBody {
+  display: block;
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.facts > div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.facts dt {
+  color: var(--fgColor-muted);
+  flex: none;
+}
+
+.facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.modeGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.formBox {
+  margin-top: 12px;
+}
+
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  max-width: 720px;
+}
+
+.formFull {
+  grid-column: 1 / -1;
+}
+
+.formInline {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--borderColor-muted);
+}
+
+.note {
+  margin: 6px 0 0;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+.warn {
+  margin: 6px 0 0;
+  color: var(--fgColor-attention);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.err {
+  margin: 6px 0 0;
+  color: var(--fgColor-danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.cellStack {
+  display: grid;
+  gap: 4px;
+}
+
+.labels {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.empty {
+  color: var(--fgColor-muted);
+  font-size: 13px;
+}
+
+@media (max-width: 1011px) {
+  .kpiGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
+  .kpiGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .formGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

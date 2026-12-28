@@ -1,4 +1,4 @@
-import { ContainerIcon, OrganizationIcon, PackageIcon } from '@primer/octicons-react'
+import { CloudIcon, ContainerIcon, OrganizationIcon, PackageIcon } from '@primer/octicons-react'
 import { LinkButton } from '@primer/react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
@@ -137,6 +137,28 @@ function Settings({ data }: PageProps<Data>) {
           </EmptyState>
         </Box>
       )}
+      <section aria-labelledby="autoscaling-title">
+        <Subhead level={2} id="autoscaling-title" spaced description={t('settingsConn.autoscalingDesc')}>
+          {t('settingsNav.autoscaling')}
+        </Subhead>
+        <Box as="section" aria-labelledby="autoscaling-card-title">
+          <BoxHeader
+            id="autoscaling-card-title"
+            title={
+              <span className={css.cardTitle}>
+                <CloudIcon aria-hidden />
+                {t('settingsConn.autoscalingCardTitle')}
+              </span>
+            }
+          />
+          <BoxBody className={css.body}>
+            <p className={css.other}>{t('settingsConn.autoscalingCardText')}</p>
+            <div>
+              <LinkButton href="/settings/autoscaling">{t('settingsConn.manageAutoscaling')}</LinkButton>
+            </div>
+          </BoxBody>
+        </Box>
+      </section>
       <Subhead level={2} spaced>
         {t('settingsConn.otherTitle')}
       </Subhead>
