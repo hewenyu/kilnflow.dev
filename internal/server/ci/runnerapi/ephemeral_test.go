@@ -198,7 +198,50 @@ func TestService_Acquire_spotRejectsEffectsAndDirectivesTerminate(t *testing.T) 
 	if !resp.Directives.GetTerminate() || !resp.Directives.GetDrain() {
 		t.Fatalf("deleting 云实例应下发 terminate=true 与 drain=true：%+v", resp.Directives)
 	}
+
+	for _, termState := range []string{"terminated", "failed"} {
+		h.exec(`UPDATE cloud_instances SET state=$2 WHERE id=$1`, seeded.instanceID, termState)
+		resp, err = r.acquire(1)
+		if err != nil {
+			t.Fatalf("Acquire(%s)：%v", termState, err)
+		}
+		if len(resp.Jobs) != 0 || !resp.Directives.GetTerminate() || !resp.Directives.GetDrain() {
+			t.Fatalf("%s 云实例应拒绝领单并下发 terminate=true 与 drain=true：jobs=%d dir=%+v", termState, len(resp.Jobs), resp.Directives)
+		}
+	}
 	_ = ctx
+}
+
+func TestService_Enroll_rejectsFailedOrTerminatedCloudInstance(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := t.Context()
+
+	for _, badState := range []string{"failed", "terminated"} {
+		t.Run(badState, func(t *testing.T) {
+			name := "kiln-zombie-" + badState
+			seeded := seedCloudInstanceToken(t, h, name, true, 600, 300, 21600)
+			h.exec(`UPDATE cloud_instances SET state=$2 WHERE id=$1`, seeded.instanceID, badState)
+
+			pub, _, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = h.client.Enroll(ctx, connect.NewRequest(&runnerv1.EnrollRequest{
+				Token:     seeded.token,
+				Name:      name,
+				PublicKey: pub,
+			}))
+			if connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "已失效或已终止") {
+				t.Fatalf("%s 实例注册应被拒绝，实际 err=%v", badState, err)
+			}
+
+			var count int
+			if err := h.db.QueryRow(ctx, `SELECT count(*) FROM runners WHERE name=$1`, name).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("拒绝注册后不应残留 runners 记录：count=%d err=%v", count, err)
+			}
+		})
+	}
 }
 
 func TestService_Acquire_longPollWakesOnTerminate(t *testing.T) {
@@ -276,7 +319,18 @@ func TestService_Retire(t *testing.T) {
 		t.Fatalf("Retire 后云实例应为 draining/first_idle，实际 %s/%s", state, reason)
 	}
 
-	// preempted 原因写入后，后续普通 idle Retire 不能覆盖它。
+	// 已有明确非空原因（如 first_idle / max_lifetime）时，后续普通 idle Retire 不能覆盖它。
+	if _, err := h.client.Retire(ctx, withAuth(r.token, &runnerv1.RetireRequest{Reason: "idle"})); err != nil {
+		t.Fatalf("Retire(idle)：%v", err)
+	}
+	if err := h.db.QueryRow(ctx, `SELECT termination_reason FROM cloud_instances WHERE id=$1`, seeded.instanceID).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "first_idle" {
+		t.Fatalf("已有原因 first_idle 不应被普通 idle 覆盖，实际 %q", reason)
+	}
+
+	// preempted 原因写入后可覆盖普通原因，且后续普通 idle Retire 不能覆盖它。
 	if _, err := h.client.Retire(ctx, withAuth(r.token, &runnerv1.RetireRequest{Reason: "preempted"})); err != nil {
 		t.Fatalf("Retire(preempted)：%v", err)
 	}
@@ -324,6 +378,7 @@ func TestService_Complete_ephemeralJobsExecutedAndPreempted(t *testing.T) {
 	}
 
 	job2, ref2 := h.claimOne(r)
+	woke := h.hub.JobsChanged()
 	if err := r.complete(&runnerv1.CompleteRequest{
 		Ref:        ref2,
 		Outcome:    runnerv1.Outcome_OUTCOME_INFRA_ERROR,
@@ -332,8 +387,17 @@ func TestService_Complete_ephemeralJobsExecutedAndPreempted(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Complete #2：%v", err)
 	}
+	select {
+	case <-woke:
+	default:
+		t.Fatal("Complete(infra.preempted) 应唤醒 hub")
+	}
 	if s := h.job(job2); s.State != store.JobPending {
 		t.Fatalf("抢占错误后 job 应重新排队，实际 %s", s.State)
+	}
+	var drain bool
+	if err := h.db.QueryRow(ctx, `SELECT drain FROM runners WHERE id=$1`, r.id).Scan(&drain); err != nil || !drain {
+		t.Fatalf("Complete(infra.preempted) 应将临时 Runner 置为 drain=true：drain=%v err=%v", drain, err)
 	}
 	if err := h.db.QueryRow(ctx, `SELECT jobs_executed, termination_reason FROM cloud_instances WHERE id=$1`, seeded.instanceID).
 		Scan(&jobsExec, &reason); err != nil {

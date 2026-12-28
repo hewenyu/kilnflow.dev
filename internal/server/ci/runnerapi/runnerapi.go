@@ -402,7 +402,8 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[runnerv1.Co
 		if err := s.engine.FinishAttempt(ctx, tx, j, res, runs); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE cloud_instances ci
+		isPreempted := res.ErrClass == errClassPreempted
+		if _, err := tx.Exec(ctx, `UPDATE cloud_instances ci
 			SET jobs_executed=ci.jobs_executed+1,
 				termination_reason=CASE
 					WHEN $2::boolean AND ci.state NOT IN ('terminated', 'failed') THEN 'preempted'
@@ -410,8 +411,16 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[runnerv1.Co
 				END
 			FROM ci_runners c
 			WHERE c.runner_id=$1 AND c.ephemeral=true AND c.cloud_instance_id=ci.id`,
-			id, res.ErrClass == errClassPreempted)
-		return err
+			id, isPreempted); err != nil {
+			return err
+		}
+		if isPreempted {
+			if _, err := tx.Exec(ctx, `UPDATE runners r SET drain=true
+				FROM ci_runners c WHERE r.id=$1 AND c.runner_id=r.id AND c.ephemeral=true`, id); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -444,7 +453,8 @@ func (s *Service) Retire(ctx context.Context, req *connect.Request[runnerv1.Reti
 			SET state='draining',
 				termination_reason=CASE
 					WHEN termination_reason='preempted' THEN termination_reason
-					ELSE $2
+					WHEN $2='preempted' OR termination_reason='' THEN $2
+					ELSE termination_reason
 				END
 			WHERE id=$1 AND state IN ('creating', 'booting', 'online', 'draining')`,
 			*cloudInstanceID, reason)

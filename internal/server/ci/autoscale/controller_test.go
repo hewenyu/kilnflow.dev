@@ -1011,3 +1011,311 @@ func TestController_AdvisoryLockAndRunLoop(t *testing.T) {
 		t.Fatal("ctx 取消后 Run 未退出")
 	}
 }
+
+func TestController_MaxLifetimeDrainsRunningJobBeforeDelete(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-maxlife", true, 5)
+	h.addTemplate(TemplateInput{
+		ProviderID:         prov.ID,
+		Name:               "linux-maxlife",
+		ScaleMode:          ScaleModeAuto,
+		Platforms:          []string{"linux/amd64"},
+		Executors:          []string{"oci"},
+		CPU:                4,
+		MemoryBytes:        8 * testGiB,
+		MaxJobs:            1,
+		MaxInstances:       2,
+		MaxLifetimeSeconds: 1800,
+		ProviderConfig:     json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	spec := h.fake.Created()[0].Spec
+	sr := h.enrollSimulatedRunner(spec, 4, 8, 1)
+	jobs := sr.acquire()
+	if len(jobs) != 1 {
+		t.Fatalf("应领到 1 个 job，实际 %d", len(jobs))
+	}
+
+	// 运行中达到 max_lifetime：应先转 draining 并通知 Runner 排空，绝不能直接销毁运行中 VM。
+	h.exec(`UPDATE cloud_instances SET created_at = now() - interval '40 minutes', booted_at = now() - interval '40 minutes' WHERE name=$1`, spec.Name)
+	woke := h.hub.JobsChanged()
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-woke:
+	default:
+		t.Fatal("max_lifetime 触发排空时应调用 hub.All 唤醒 Acquire")
+	}
+	if len(h.fake.Instances()) != 1 {
+		t.Fatalf("存在运行中任务时不应强杀 VM，当前远端实例数=%d", len(h.fake.Instances()))
+	}
+	inst, err := h.store.GetInstanceByName(ctx, spec.Name)
+	if err != nil || inst.State != InstanceDraining || inst.TerminationReason != "max_lifetime" {
+		t.Fatalf("应先转为 draining/max_lifetime，实际 %+v err=%v", inst, err)
+	}
+	var drain bool
+	if err := h.db.QueryRow(ctx, `SELECT drain FROM runners WHERE id=$1`, sr.id).Scan(&drain); err != nil || !drain {
+		t.Fatalf("排空时应同步置 runners.drain=true：drain=%v err=%v", drain, err)
+	}
+
+	// 下发 Terminate 指令后 Runner 完成任务并上报 Retire("idle")：不应覆盖原有 max_lifetime 原因。
+	sr.completeSuccess(jobs[0].Ref)
+	sr.retire("idle")
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.fake.Instances()) != 0 {
+		t.Fatalf("任务结束后应销毁排空完成的 VM，残留 %+v", h.fake.Instances())
+	}
+	inst, err = h.store.GetInstance(ctx, inst.ID)
+	if err != nil || inst.State != InstanceTerminated || inst.TerminationReason != "max_lifetime" || !inst.BilledReported {
+		t.Fatalf("排空销毁后应保留 max_lifetime 原因并完成结算：%+v err=%v", inst, err)
+	}
+}
+
+func TestController_FailedAndTerminatedInvalidateEnrollToken(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-token", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID:     prov.ID,
+		Name:           "linux-token",
+		ScaleMode:      ScaleModeAuto,
+		Platforms:      []string{"linux/amd64"},
+		Executors:      []string{"oci"},
+		CPU:            4,
+		MemoryBytes:    8 * testGiB,
+		MaxJobs:        1,
+		MaxInstances:   3,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	// 场景 1：CreateInstance 返回瞬时错误 -> 实例置 failed 且绑定注册令牌立即作废，防止僵尸 VM 事后注册。
+	h.fake.SetFailCreate(&cloud.CloudError{Kind: cloud.ErrTransient, Message: "请求超时"})
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recent, err := h.store.ListRecentInstances(ctx, 10)
+	if err != nil || len(recent) != 1 || recent[0].State != InstanceFailed {
+		t.Fatalf("应记录 1 条 failed 实例：%+v err=%v", recent, err)
+	}
+	var unusedCount int
+	if err := h.db.QueryRow(ctx, `SELECT count(*) FROM enrollment_tokens WHERE cloud_instance_id=$1 AND used_at IS NULL`, recent[0].ID).Scan(&unusedCount); err != nil || unusedCount != 0 {
+		t.Fatalf("failed 实例的绑定令牌应已作废，未用数=%d err=%v", unusedCount, err)
+	}
+
+	// 场景 2：boot_timeout 经 FinalizeTerminatedInstance 终止时同步作废绑定令牌，事后 Enroll 被拒绝。
+	h.fake.SetFailCreate(nil)
+	stuck, rawTok, _, err := h.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "vm-timeout-tok", Spot: true, HourlyCostUSD: 0.2, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`UPDATE cloud_instances SET created_at = now() - interval '15 minutes' WHERE id=$1`, stuck.ID)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.client.Enroll(ctx, connect.NewRequest(&runnerv1.EnrollRequest{
+		Token: rawTok, Name: "vm-timeout-tok", PublicKey: pub,
+	})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("已终止实例的令牌应无法再 Enroll，实际 err=%v", err)
+	}
+}
+
+func TestController_DelayedBackfillUsesTerminatedAtAndZeroForCreateFailed(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	prov := h.addProvider("gcp-bill", true, 5)
+	tplTerm := h.addTemplate(TemplateInput{
+		ProviderID:     prov.ID,
+		Name:           "linux-term-bill",
+		ScaleMode:      ScaleModeAuto,
+		Platforms:      []string{"linux/amd64"},
+		Executors:      []string{"oci"},
+		CPU:            4,
+		MemoryBytes:    8 * testGiB,
+		MaxJobs:        1,
+		Spot:           true,
+		HourlyCostUSD:  0.36,
+		MaxInstances:   3,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+	tplFail := h.addTemplate(TemplateInput{
+		ProviderID:     prov.ID,
+		Name:           "linux-fail-bill",
+		ScaleMode:      ScaleModeAuto,
+		Platforms:      []string{"linux/amd64"},
+		Executors:      []string{"oci"},
+		CPU:            4,
+		MemoryBytes:    8 * testGiB,
+		MaxJobs:        1,
+		Spot:           true,
+		HourlyCostUSD:  0.36,
+		MaxInstances:   3,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	t0 := h.Now()
+	termAt := t0.Add(10 * time.Minute)
+	failAt := t0.Add(2 * time.Minute)
+	h.exec(`INSERT INTO cloud_instances (provider_id, template_id, name, state, spot, hourly_cost_usd, created_at, booted_at, terminated_at, billed_reported)
+		VALUES ($1,$2,'inst-delayed-term','terminated',true,0.36,$3,$3,$4,false)`, prov.ID, tplTerm.ID, t0, termAt)
+	h.exec(`INSERT INTO cloud_instances (provider_id, template_id, name, state, spot, hourly_cost_usd, termination_reason, created_at, terminated_at, billed_reported)
+		VALUES ($1,$2,'inst-delayed-fail','failed',true,0.36,'create_failed',$3,$4,false)`, prov.ID, tplFail.ID, t0, failAt)
+
+	// 时钟远晚于 terminated_at（5 小时后补账）：必须按 terminated_at - created_at 计费，且未上线 failed 实例时长费用为 0。
+	h.Advance(5 * time.Hour)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	usage, err := h.store.ListMonthlyUsage(ctx, "")
+	if err != nil || len(usage) != 2 {
+		t.Fatalf("应产出 2 条月度用量记录：%+v err=%v", usage, err)
+	}
+	byTpl := map[string]MonthlyUsage{}
+	for _, u := range usage {
+		byTpl[u.TemplateName] = u
+	}
+	if u := byTpl[tplTerm.Name]; u.RuntimeSeconds != 600 || u.EstimatedCostUSD < 0.059 || u.EstimatedCostUSD > 0.061 {
+		t.Fatalf("延迟补账应按 terminated_at 计算 600s / $0.06，实际 %+v", u)
+	}
+	if u := byTpl[tplFail.Name]; u.Failures != 1 || u.RuntimeSeconds != 0 || u.EstimatedCostUSD != 0 {
+		t.Fatalf("未上线 create_failed 实例时长与费用必须为 0，实际 %+v", u)
+	}
+}
+
+func TestController_OnlinePreemptedWithoutRetireReclaimsImmediately(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-preempt", true, 5)
+	h.addTemplate(TemplateInput{
+		ProviderID:     prov.ID,
+		Name:           "linux-preempt-2j",
+		ScaleMode:      ScaleModeAuto,
+		Platforms:      []string{"linux/amd64"},
+		Executors:      []string{"oci"},
+		CPU:            4,
+		MemoryBytes:    8 * testGiB,
+		MaxJobs:        2,
+		Spot:           true,
+		HourlyCostUSD:  0.20,
+		MaxInstances:   2,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 2, 4, false)
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 2, 4, false)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	spec := h.fake.Created()[0].Spec
+	sr := h.enrollSimulatedRunner(spec, 4, 8, 2)
+
+	req := connect.NewRequest(&runnerv1.AcquireRequest{State: sr.state, MaxJobs: 2, RequestId: "acq-two"})
+	req.Header().Set("Authorization", "Bearer "+sr.token)
+	resp, err := h.client.Acquire(ctx, req)
+	if err != nil || len(resp.Msg.Jobs) != 2 {
+		t.Fatalf("应领到 2 个并发 job：len=%d err=%v", len(resp.Msg.Jobs), err)
+	}
+
+	hasRemote := func(name string) bool {
+		for _, inst := range h.fake.Instances() {
+			if inst.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 第 1 个 job 上报 infra.preempted，第 2 个仍在刷盘：Runner 置 drain 且不提前销毁。
+	sr.completePreempted(resp.Msg.Jobs[0].Ref)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !hasRemote(spec.Name) {
+		t.Fatalf("仍有第 2 个运行中 job 时不应销毁 online 实例 %s", spec.Name)
+	}
+
+	// 第 2 个 job 也完成上报 infra.preempted，但 VM 断电未能调用 Retire：控制器应立即回收（无需等 15 分钟）。
+	sr.completePreempted(resp.Msg.Jobs[1].Ref)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if hasRemote(spec.Name) {
+		t.Fatalf("所有任务结束后 online+preempted 实例 %s 应立即销毁", spec.Name)
+	}
+	inst, err := h.store.GetInstanceByName(ctx, spec.Name)
+	if err != nil || inst.State != InstanceTerminated || inst.TerminationReason != "preempted" || inst.JobsExecuted != 2 {
+		t.Fatalf("抢占回收终态异常：%+v err=%v", inst, err)
+	}
+	usage, err := h.store.ListMonthlyUsage(ctx, "")
+	if err != nil || len(usage) != 1 || usage[0].Preemptions != 1 || usage[0].JobsExecuted != 2 {
+		t.Fatalf("抢占统计异常：%+v err=%v", usage, err)
+	}
+}
+
+func TestStore_MarkInstanceDeletingProtectsExistingReason(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateProviderAndTemplate(t, s)
+
+	inst, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-reason-guard", Spot: true, HourlyCostUSD: 0.2, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkInstanceBooting(ctx, inst.ID, "us-central1-a", "ref"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkInstanceDraining(ctx, inst.ID, "max_lifetime"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkInstanceDeleting(ctx, inst.ID, "idle"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetInstance(ctx, inst.ID)
+	if err != nil || got.TerminationReason != "max_lifetime" {
+		t.Fatalf("MarkInstanceDeleting 不应以 idle 覆盖已有 max_lifetime：%+v err=%v", got, err)
+	}
+	if err := s.MarkInstanceDeleting(ctx, inst.ID, "preempted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkInstanceDeleting(ctx, inst.ID, "idle"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.GetInstance(ctx, inst.ID)
+	if err != nil || got.TerminationReason != "preempted" {
+		t.Fatalf("MarkInstanceDeleting 应保护 preempted 不被后续原因覆盖：%+v err=%v", got, err)
+	}
+}

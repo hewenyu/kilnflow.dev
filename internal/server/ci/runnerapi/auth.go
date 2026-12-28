@@ -115,10 +115,14 @@ func (s *Service) enrollCI(ctx context.Context, m *runnerv1.EnrollRequest) (enro
 			return qerr
 		}
 		if cloudInstanceID != nil {
-			if _, qerr = tx.Exec(ctx, `UPDATE cloud_instances
+			tag, qerr := tx.Exec(ctx, `UPDATE cloud_instances
 				SET runner_id=$1, state='online', booted_at=coalesce(booted_at, now())
-				WHERE id=$2 AND state IN ('creating', 'booting')`, res.runnerID, *cloudInstanceID); qerr != nil {
+				WHERE id=$2 AND state IN ('creating', 'booting')`, res.runnerID, *cloudInstanceID)
+			if qerr != nil {
 				return qerr
+			}
+			if tag.RowsAffected() != 1 {
+				return Reject("注册令牌关联的云实例已失效或已终止，不能继续注册")
 			}
 			var idleSec, firstIdleSec, maxLifeSec int
 			qerr = tx.QueryRow(ctx, `SELECT t.idle_timeout_seconds, t.first_idle_timeout_seconds, t.max_lifetime_seconds

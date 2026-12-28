@@ -314,7 +314,15 @@ func (c *Controller) loadRunnerRuntime(ctx context.Context, active []CloudInstan
 	return info, rrows.Err()
 }
 
-func (c *Controller) reclaimReason(inst CloudInstance, tpl CloudTemplate, hasTpl bool, rt map[int64]runnerRuntimeInfo, now time.Time) (reason string, needDelete bool) {
+type reclaimAction uint8
+
+const (
+	reclaimNone reclaimAction = iota
+	reclaimDrain
+	reclaimDelete
+)
+
+func (c *Controller) reclaimDecision(inst CloudInstance, tpl CloudTemplate, hasTpl bool, rt map[int64]runnerRuntimeInfo, now time.Time) (reclaimAction, string) {
 	running := 0
 	var lastSeen *time.Time
 	hasRunner := false
@@ -328,15 +336,18 @@ func (c *Controller) reclaimReason(inst CloudInstance, tpl CloudTemplate, hasTpl
 	switch inst.State {
 	case InstanceDraining:
 		if running == 0 || inst.TerminationReason == reasonPreempted {
-			return cmp.Or(inst.TerminationReason, reasonIdle), true
+			return reclaimDelete, cmp.Or(inst.TerminationReason, reasonIdle)
 		}
 	case InstanceDeleting:
-		return cmp.Or(inst.TerminationReason, reasonIdle), true
+		return reclaimDelete, cmp.Or(inst.TerminationReason, reasonIdle)
 	case InstanceCreating, InstanceBooting:
 		if now.Sub(inst.CreatedAt) > c.cfg.BootTimeout {
-			return reasonBootTimeout, true
+			return reclaimDelete, reasonBootTimeout
 		}
 	case InstanceOnline:
+		if running == 0 && inst.TerminationReason == reasonPreempted {
+			return reclaimDelete, reasonPreempted
+		}
 		ref := inst.CreatedAt
 		if inst.BootedAt != nil {
 			ref = *inst.BootedAt
@@ -352,7 +363,10 @@ func (c *Controller) reclaimReason(inst CloudInstance, tpl CloudTemplate, hasTpl
 			}
 		}
 		if now.Sub(ref) > time.Duration(maxLifeSec)*time.Second {
-			return reasonMaxLifetime, true
+			if running > 0 {
+				return reclaimDrain, reasonMaxLifetime
+			}
+			return reclaimDelete, reasonMaxLifetime
 		}
 		if running == 0 {
 			offlineLimit := max(time.Duration(idleSec)*time.Second, defaultMinOfflineGrace)
@@ -361,11 +375,11 @@ func (c *Controller) reclaimReason(inst CloudInstance, tpl CloudTemplate, hasTpl
 				seenRef = *lastSeen
 			}
 			if now.Sub(seenRef) > offlineLimit {
-				return reasonIdle, true
+				return reclaimDelete, reasonIdle
 			}
 		}
 	}
-	return "", false
+	return reclaimNone, ""
 }
 
 func (c *Controller) reclaimInstances(ctx context.Context, cache map[int64]cloud.Provider) error {
@@ -395,12 +409,21 @@ func (c *Controller) reclaimInstances(ctx context.Context, cache map[int64]cloud
 	)
 	for _, inst := range active {
 		tpl, hasTpl := cfgMaps.tplByID[inst.TemplateID]
-		reason, ok := c.reclaimReason(inst, tpl, hasTpl, rt, now)
-		if !ok {
+		action, reason := c.reclaimDecision(inst, tpl, hasTpl, rt, now)
+		if action == reclaimNone {
 			continue
 		}
 		if inst.TerminationReason == reasonPreempted {
 			reason = reasonPreempted
+		}
+		if action == reclaimDrain {
+			if derr := c.store.DrainInstanceAndRunner(ctx, inst.ID, reason); derr != nil && !errors.Is(derr, ErrInvalidTransition) && !errors.Is(derr, ErrNotFound) {
+				errs = append(errs, derr)
+				continue
+			}
+			c.log.Info("云端实例达到最大存活时限，先排空运行中任务", "instance", inst.Name, "reason", reason)
+			notifyHub = true
+			continue
 		}
 		changed, derr := c.deleteAndFinalizeInstance(ctx, cache, cfgMaps, inst, reason)
 		if changed {
@@ -457,7 +480,7 @@ func (c *Controller) deleteAndFinalizeInstance(ctx context.Context, cache map[in
 		}
 	}
 
-	finalInst, err := c.store.FinalizeTerminatedInstance(ctx, inst.ID, reason)
+	finalInst, err := c.store.FinalizeTerminatedInstance(ctx, inst.ID, reason, c.now())
 	if err != nil {
 		return stateChanged, err
 	}
@@ -475,11 +498,14 @@ func (c *Controller) reportInstanceUsage(ctx context.Context, cfgMaps *providerM
 	if t, ok := cfgMaps.tplByID[inst.TemplateID]; ok {
 		tplName = t.Name
 	}
-	end := c.now()
-	if inst.TerminatedAt != nil && inst.TerminatedAt.After(end) {
-		end = *inst.TerminatedAt
+	var runtimeSec int64
+	if inst.State != InstanceFailed || inst.BootedAt != nil {
+		end := c.now()
+		if inst.TerminatedAt != nil {
+			end = *inst.TerminatedAt
+		}
+		runtimeSec = max(int64(end.Sub(inst.CreatedAt).Seconds()), int64(0))
 	}
-	runtimeSec := max(int64(end.Sub(inst.CreatedAt).Seconds()), int64(0))
 	_, err := c.store.RecordMonthlyUsage(ctx, UsageReportInput{
 		InstanceID:     inst.ID,
 		ProviderKind:   provKind,
@@ -605,7 +631,7 @@ func (c *Controller) buildPlanInput(ctx context.Context, cfgMaps *providerMaps, 
 
 func (c *Controller) loadRunnerSnapshots(ctx context.Context, tplByID map[int64]CloudTemplate, now time.Time) ([]RunnerSnapshot, error) {
 	rows, err := c.db.Query(ctx, `SELECT r.id, r.name, c.pool, r.drain, c.ephemeral, c.spot, c.platforms, c.executors,
-		c.capacity, c.capabilities, r.last_seen_at, ci.template_id, coalesce(ci.state IN ('draining','deleting'), false)
+		c.capacity, c.capabilities, r.last_seen_at, ci.template_id, coalesce(ci.state IN ('draining','deleting','terminated','failed'), false)
 		FROM runners r
 		JOIN ci_runners c ON c.runner_id=r.id
 		LEFT JOIN cloud_instances ci ON ci.id=c.cloud_instance_id
@@ -907,7 +933,7 @@ func (c *Controller) executeScaleAction(ctx context.Context, cache map[int64]clo
 			continue
 		}
 
-		if ferr := c.store.MarkInstanceFailed(ctx, inst.ID, reasonCreateFailed, createErr.Error()); ferr != nil {
+		if ferr := c.store.MarkInstanceFailedAt(ctx, inst.ID, reasonCreateFailed, createErr.Error(), c.now()); ferr != nil {
 			return ferr
 		}
 		if _, uerr := c.store.RecordMonthlyUsage(ctx, UsageReportInput{

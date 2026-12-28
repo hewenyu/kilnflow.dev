@@ -80,7 +80,7 @@ func (s *Service) touchRunner(ctx context.Context, runnerID int64, st *runnerv1.
 
 // runnerInfoCols 是 runnerInfo 读取的列（runners r、ci_runners c、cloud_instances ci），顺序与 scanDest 一致。
 const runnerInfoCols = `r.name, c.pool, r.drain, c.ephemeral, c.spot, c.cloud_instance_id,
-	coalesce(ci.state IN ('draining', 'deleting'), false), c.platforms, c.executors`
+	coalesce(ci.state IN ('draining', 'deleting', 'terminated', 'failed'), false), c.platforms, c.executors`
 
 func (ri *runnerInfo) scanDest() []any {
 	return []any{&ri.Name, &ri.Pool, &ri.Drain, &ri.Ephemeral, &ri.Spot, &ri.CloudInstanceID, &ri.Terminate, &ri.Platforms, &ri.Executors}
@@ -298,7 +298,7 @@ func (s *Service) runnerTerminating(ctx context.Context, runnerID int64) (bool, 
 	default:
 	}
 	var term bool
-	err := s.db.QueryRow(ctx, `SELECT coalesce(ci.state IN ('draining', 'deleting'), false)
+	err := s.db.QueryRow(ctx, `SELECT coalesce(ci.state IN ('draining', 'deleting', 'terminated', 'failed'), false)
 		FROM ci_runners c LEFT JOIN cloud_instances ci ON ci.id=c.cloud_instance_id
 		WHERE c.runner_id=$1`, runnerID).Scan(&term)
 	if errors.Is(err, pgx.ErrNoRows) {

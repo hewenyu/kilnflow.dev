@@ -583,20 +583,23 @@ func (s *Store) SetInstanceLastError(ctx context.Context, id int64, lastErr stri
 	return err
 }
 
-// FinalizeTerminatedInstance 在单个事务中将云实例标记为 terminated，并吊销归档其关联的临时 Runner。
-func (s *Store) FinalizeTerminatedInstance(ctx context.Context, id int64, reason string) (*CloudInstance, error) {
+// FinalizeTerminatedInstance 在单个事务中将云实例标记为 terminated，作废绑定令牌并吊销归档其关联的临时 Runner。
+func (s *Store) FinalizeTerminatedInstance(ctx context.Context, id int64, reason string, terminatedAt time.Time) (*CloudInstance, error) {
+	if terminatedAt.IsZero() {
+		terminatedAt = time.Now()
+	}
 	var inst *CloudInstance
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		got, qerr := scanInstance(tx.QueryRow(ctx, `UPDATE cloud_instances
 			SET state='terminated',
 				termination_reason=CASE
 					WHEN termination_reason='preempted' THEN termination_reason
-					WHEN $2<>'' THEN $2
+					WHEN $2='preempted' OR ($2<>'' AND termination_reason='') THEN $2
 					ELSE termination_reason
 				END,
-				terminated_at=coalesce(terminated_at, now())
+				terminated_at=coalesce(terminated_at, $3)
 			WHERE id=$1 AND state NOT IN ('terminated','failed')
-			RETURNING `+instanceCols, id, reason))
+			RETURNING `+instanceCols, id, reason, terminatedAt))
 		if errors.Is(qerr, ErrNotFound) {
 			got, qerr = scanInstance(tx.QueryRow(ctx, `SELECT `+instanceCols+` FROM cloud_instances WHERE id=$1`, id))
 			if qerr != nil {
@@ -606,6 +609,11 @@ func (s *Store) FinalizeTerminatedInstance(ctx context.Context, id int64, reason
 			return nil
 		}
 		if qerr != nil {
+			return qerr
+		}
+		if _, qerr = tx.Exec(ctx, `UPDATE enrollment_tokens
+			SET used_at=coalesce(used_at, now())
+			WHERE cloud_instance_id=$1 AND used_at IS NULL`, id); qerr != nil {
 			return qerr
 		}
 		var runnerID int64
@@ -627,6 +635,36 @@ func (s *Store) FinalizeTerminatedInstance(ctx context.Context, id int64, reason
 		return nil
 	})
 	return inst, err
+}
+
+// DrainInstanceAndRunner 在单个事务中将云实例置为 draining（保护已有明确原因与 preempted）并将关联 Runner 置为 drain。
+func (s *Store) DrainInstanceAndRunner(ctx context.Context, id int64, reason string) error {
+	return s.db.Tx(ctx, func(tx pgx.Tx) error {
+		var runnerID *int64
+		err := tx.QueryRow(ctx, `UPDATE cloud_instances
+			SET state='draining',
+				termination_reason=CASE
+					WHEN termination_reason='preempted' THEN termination_reason
+					WHEN $2='preempted' OR ($2<>'' AND termination_reason='') THEN $2
+					ELSE termination_reason
+				END
+			WHERE id=$1 AND state IN ('booting','online','draining')
+			RETURNING runner_id`, id, reason).Scan(&runnerID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return s.checkTransitionErr(ctx, id)
+		}
+		if err != nil {
+			return err
+		}
+		var rid int64
+		if runnerID != nil {
+			rid = *runnerID
+		}
+		_, err = tx.Exec(ctx, `UPDATE runners
+			SET drain=true
+			WHERE id=$1 OR id IN (SELECT runner_id FROM ci_runners WHERE cloud_instance_id=$2)`, rid, id)
+		return err
+	})
 }
 
 // ListUnbilledTerminalInstances 返回已进入终态但尚未入账月度用量的云实例。
@@ -657,7 +695,12 @@ func (s *Store) MarkInstanceOnline(ctx context.Context, id, runnerID int64) erro
 // MarkInstanceDraining 将实例推进为 draining（不再接新任务，等待已有任务结束）。
 func (s *Store) MarkInstanceDraining(ctx context.Context, id int64, reason string) error {
 	tag, err := s.db.Exec(ctx, `UPDATE cloud_instances
-		SET state='draining', termination_reason=CASE WHEN $2<>'' THEN $2 ELSE termination_reason END
+		SET state='draining',
+			termination_reason=CASE
+				WHEN termination_reason='preempted' THEN termination_reason
+				WHEN $2='preempted' OR ($2<>'' AND termination_reason='') THEN $2
+				ELSE termination_reason
+			END
 		WHERE id=$1 AND state IN ('booting','online','draining')`, id, reason)
 	if err != nil {
 		return err
@@ -671,7 +714,12 @@ func (s *Store) MarkInstanceDraining(ctx context.Context, id int64, reason strin
 // MarkInstanceDeleting 将实例推进为 deleting（正在调用云端销毁）。
 func (s *Store) MarkInstanceDeleting(ctx context.Context, id int64, reason string) error {
 	tag, err := s.db.Exec(ctx, `UPDATE cloud_instances
-		SET state='deleting', termination_reason=CASE WHEN $2<>'' THEN $2 ELSE termination_reason END
+		SET state='deleting',
+			termination_reason=CASE
+				WHEN termination_reason='preempted' THEN termination_reason
+				WHEN $2='preempted' OR ($2<>'' AND termination_reason='') THEN $2
+				ELSE termination_reason
+			END
 		WHERE id=$1 AND state IN ('creating','booting','online','draining','deleting')`, id, reason)
 	if err != nil {
 		return err
@@ -699,21 +747,38 @@ func (s *Store) MarkInstanceTerminated(ctx context.Context, id int64, reason str
 	return nil
 }
 
-// MarkInstanceFailed 将实例推进为 failed 终态并记录失败原因。
+// MarkInstanceFailed 将实例推进为 failed 终态、记录失败原因并作废绑定注册令牌。
 func (s *Store) MarkInstanceFailed(ctx context.Context, id int64, reason, lastErr string) error {
-	tag, err := s.db.Exec(ctx, `UPDATE cloud_instances
-		SET state='failed',
-			termination_reason=CASE WHEN $2<>'' THEN $2 ELSE termination_reason END,
-			last_error=$3,
-			terminated_at=coalesce(terminated_at, now())
-		WHERE id=$1 AND state NOT IN ('terminated','failed')`, id, reason, lastErr)
-	if err != nil {
+	return s.MarkInstanceFailedAt(ctx, id, reason, lastErr, time.Now())
+}
+
+// MarkInstanceFailedAt 以指定终止时间将实例推进为 failed 终态、记录失败原因并作废绑定注册令牌。
+func (s *Store) MarkInstanceFailedAt(ctx context.Context, id int64, reason, lastErr string, terminatedAt time.Time) error {
+	if terminatedAt.IsZero() {
+		terminatedAt = time.Now()
+	}
+	return s.db.Tx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE cloud_instances
+			SET state='failed',
+				termination_reason=CASE
+					WHEN termination_reason='preempted' THEN termination_reason
+					WHEN $2='preempted' OR ($2<>'' AND termination_reason='') THEN $2
+					ELSE termination_reason
+				END,
+				last_error=$3,
+				terminated_at=coalesce(terminated_at, $4)
+			WHERE id=$1 AND state NOT IN ('terminated','failed')`, id, reason, lastErr, terminatedAt)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return s.checkTransitionErr(ctx, id)
+		}
+		_, err = tx.Exec(ctx, `UPDATE enrollment_tokens
+			SET used_at=coalesce(used_at, now())
+			WHERE cloud_instance_id=$1 AND used_at IS NULL`, id)
 		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return s.checkTransitionErr(ctx, id)
-	}
-	return nil
+	})
 }
 
 // IncrementInstanceJobs 累加实例已执行的 job 数。
@@ -746,14 +811,15 @@ func (s *Store) RecordMonthlyUsage(ctx context.Context, in UsageReportInput) (re
 			hourlyCost   float64
 			instJobs     int
 			createdAt    time.Time
+			bootedAt     *time.Time
 			terminatedAt *time.Time
 			instState    InstanceState
 		)
 		qerr := tx.QueryRow(ctx, `UPDATE cloud_instances
 			SET billed_reported=true
 			WHERE id=$1 AND billed_reported=false AND state IN ('terminated','failed')
-			RETURNING spot, hourly_cost_usd, jobs_executed, created_at, terminated_at, state`, in.InstanceID).
-			Scan(&spot, &hourlyCost, &instJobs, &createdAt, &terminatedAt, &instState)
+			RETURNING spot, hourly_cost_usd, jobs_executed, created_at, booted_at, terminated_at, state`, in.InstanceID).
+			Scan(&spot, &hourlyCost, &instJobs, &createdAt, &bootedAt, &terminatedAt, &instState)
 		if errors.Is(qerr, pgx.ErrNoRows) {
 			var curState InstanceState
 			var already bool
@@ -782,7 +848,7 @@ func (s *Store) RecordMonthlyUsage(ctx context.Context, in UsageReportInput) (re
 			month = ts.UTC().Format("2006-01")
 		}
 		runtimeSec := max(in.RuntimeSeconds, int64(0))
-		if runtimeSec == 0 && terminatedAt != nil {
+		if runtimeSec == 0 && terminatedAt != nil && (instState != InstanceFailed || bootedAt != nil) {
 			runtimeSec = max(int64(terminatedAt.Sub(createdAt).Seconds()), int64(0))
 		}
 		jobs := max(in.JobsExecuted, instJobs)
