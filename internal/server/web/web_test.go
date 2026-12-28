@@ -21,6 +21,8 @@ import (
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
+	"github.com/hewenyu/kilnflow.dev/internal/cloud/fakecloud"
 	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
@@ -30,6 +32,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
@@ -119,16 +122,17 @@ func TestPagesRender(t *testing.T) {
 			Section: sectionActivity, Actor: "alice", Actors: []string{"alice", "bob"}, OlderURL: "/settings/activity?before=1",
 			Entries: []activityEntry{{ID: 2, Actor: "alice", Action: "run.cancel", Detail: map[string]any{"run_id": float64(7)}, At: now}},
 		},
-		"merge_queue":      testMergeQueuePage(now),
-		"settings_upgrade": testRunnerUpgradePage(now),
-		"runner":           testRunnerPage(now),
+		"merge_queue":          testMergeQueuePage(now),
+		"settings_upgrade":     testRunnerUpgradePage(now),
+		"settings_autoscaling": testAutoscalingPage(now),
+		"runner":               testRunnerPage(now),
 		"settings_ops": &opsPage{
 			Section: sectionOps, App: "kiln", PublicURL: "https://kiln.example.com", Version: "dev",
 			Outbox: []*outbox.Item{{ID: 1, DedupeKey: "checkrun:job:1", Kind: "checkrun.job", State: "dead", Attempts: 3, LastError: "boom", UpdatedAt: now}},
 		},
 	}
-	if len(cases) != 25 {
-		t.Fatalf("应有 25 个页面的测试数据，实际 %d 个", len(cases))
+	if len(cases) != 26 {
+		t.Fatalf("应有 26 个页面的测试数据，实际 %d 个", len(cases))
 	}
 	for page, data := range cases {
 		t.Run(page, func(t *testing.T) {
@@ -319,15 +323,18 @@ func (s *syncBuffer) String() string {
 
 // webEnv 是连接真实数据库的 Dashboard：已经记录了账号 tester 的 installation 和仓库 tester/demo。
 type webEnv struct {
-	t    *testing.T
-	ctx  context.Context
-	db   *store.DB
-	svc  *admin.Service
-	d    *Dashboard
-	mux  *http.ServeMux
-	logs *logstore.Store
-	cas  *cas.FSStore
-	log  *syncBuffer
+	t         *testing.T
+	ctx       context.Context
+	db        *store.DB
+	svc       *admin.Service
+	d         *Dashboard
+	mux       *http.ServeMux
+	logs      *logstore.Store
+	cas       *cas.FSStore
+	log       *syncBuffer
+	autoscale *autoscale.Store
+	fakeCloud *fakecloud.Driver
+	hub       *notify.Hub
 	// gh 是模拟的 GitHub（newGitHubWebEnv 才有），repoDir 是它的仓库 tester/demo 的本地 git 仓库。
 	gh      *fakegithub.Server
 	ghRepo  *fakegithub.Repo
@@ -365,7 +372,7 @@ func newWebEnvWith(t *testing.T, github bool) *webEnv {
 	e.cas = &cas.FSStore{Root: t.TempDir()}
 	cfg := Config{
 		PublicURL: "https://kiln.example.com", Admins: map[string]bool{"alice": true, "carol": true}, Users: map[string]bool{"bob": true},
-		LeaseTTL: 90 * time.Second, AcquireLongPoll: 20 * time.Second,
+		LeaseTTL: 90 * time.Second, AcquireLongPoll: 20 * time.Second, MasterKeyConfigured: true,
 	}
 	var client *gh.Client
 	if github {
@@ -394,12 +401,19 @@ func newWebEnvWith(t *testing.T, github bool) *webEnv {
 	ing := ingest.New(ingest.Config{AllowedAccounts: map[string]bool{testAccount: true}}, ingest.Deps{
 		DB: e.db, GitHub: client, Planner: pl, Engine: eng, Hub: hub, Log: log, IsSelf: func(string) bool { return false },
 	})
-	e.svc = admin.New(admin.Config{MasterKey: []byte("0123456789abcdef0123456789abcdef")}, admin.Deps{
+	masterKey := []byte("0123456789abcdef0123456789abcdef")
+	e.svc = admin.New(admin.Config{MasterKey: masterKey}, admin.Deps{
 		DB: e.db, Engine: eng, Planner: pl, Ingest: ing, Logs: e.logs, CAS: e.cas, MergeQueue: mq, Hub: hub, Log: log,
 		AutoTag: autotag.New(autotag.Deps{DB: e.db, Planner: tagPlanner{pl}, Outbox: ob, Hub: hub, Log: log}),
 	})
+	e.hub = hub
+	e.fakeCloud = fakecloud.NewDriver(cloud.KindGCP)
+	e.autoscale = autoscale.NewStore(e.db, masterKey)
 	keys := auth.NewKeys([]byte("token-key"), []byte("cas-key"), testAdminToken)
-	e.d, err = New(cfg, Deps{DB: e.db, Admin: e.svc, Keys: keys, Log: log, AppSlug: func() string { return "kiln-test" }})
+	e.d, err = New(cfg, Deps{
+		DB: e.db, Admin: e.svc, Keys: keys, Log: log, AppSlug: func() string { return "kiln-test" },
+		Autoscale: e.autoscale, Cloud: cloud.NewRegistry(e.fakeCloud), Hub: hub,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

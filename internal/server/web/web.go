@@ -16,8 +16,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
+	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -40,6 +43,7 @@ var pageNavs = map[string]string{
 	"settings_docker": "settings", "settings_npm": "settings", "settings_vars": "settings", "settings_scope": "settings", "settings_item": "settings",
 	"settings_envs": "settings", "settings_env_new": "settings", "settings_repos": "settings", "settings_ops": "settings",
 	"settings_account": "settings", "settings_members": "settings", "settings_activity": "settings", "settings_upgrade": "settings",
+	"settings_autoscaling": "settings",
 }
 
 // GitHub 的地址。
@@ -66,6 +70,8 @@ type Config struct {
 	LeaseTTL time.Duration
 	// AcquireLongPoll 是 Runner 一轮领取（长轮询）的最长时间：暂停接单在 Runner 正在进行的一轮领取结束后才生效；0 表示默认的 25 秒。
 	AcquireLongPoll time.Duration
+	// MasterKeyConfigured 表示 Server 已配置主密钥（用于加密云账号凭据）。
+	MasterKeyConfigured bool
 }
 
 // Deps 是 Dashboard 的依赖。
@@ -76,17 +82,23 @@ type Deps struct {
 	Keys *auth.Keys
 	Log  *slog.Logger
 	// AppSlug 返回 GitHub App 的 slug（未知时为空），显示在设置页。
-	AppSlug func() string
+	AppSlug   func() string
+	Autoscale *autoscale.Store
+	Cloud     *cloud.Registry
+	Hub       *notify.Hub
 }
 
 // Dashboard 是 Dashboard 的 HTTP 处理器集合，用 Register 注册路由。
 type Dashboard struct {
-	cfg     Config
-	db      *store.DB
-	admin   *admin.Service
-	keys    *auth.Keys
-	log     *slog.Logger
-	appSlug func() string
+	cfg       Config
+	db        *store.DB
+	admin     *admin.Service
+	keys      *auth.Keys
+	log       *slog.Logger
+	appSlug   func() string
+	autoscale *autoscale.Store
+	cloud     *cloud.Registry
+	hub       *notify.Hub
 	// httpClient 是访问外部服务（GitHub OAuth）使用的 HTTP 客户端。
 	httpClient *http.Client
 	// githubURL 是 GitHub 网站的地址（OAuth 授权和换取令牌），测试中替换为模拟服务器。
@@ -107,6 +119,7 @@ type Dashboard struct {
 func New(cfg Config, deps Deps) (*Dashboard, error) {
 	return &Dashboard{
 		cfg: cfg, db: deps.DB, admin: deps.Admin, keys: deps.Keys, log: deps.Log, appSlug: deps.AppSlug,
+		autoscale: deps.Autoscale, cloud: deps.Cloud, hub: deps.Hub,
 		httpClient:   &http.Client{Timeout: 30 * time.Second},
 		githubURL:    githubWebURL,
 		reveals:      newEnrollReveals(),
@@ -248,6 +261,16 @@ func (d *Dashboard) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+runnerUpgradeURL, d.page(d.web(true, d.pageRunnerUpgrade)))
 	mux.HandleFunc("POST "+runnerUpgradeURL+"/registry", d.web(true, d.postRunnerUpgradeRegistry))
 	mux.HandleFunc("POST "+runnerUpgradeURL+"/check", d.web(true, d.postRunnerUpgradeCheck))
+	mux.HandleFunc("GET "+autoscalingURL, d.page(d.web(true, d.pageAutoscaling)))
+	mux.HandleFunc("POST "+autoscalingURL+"/global", d.web(true, d.postAutoscalingGlobal))
+	mux.HandleFunc("POST "+autoscalingURL+"/providers", d.web(true, d.postAutoscalingProvider))
+	mux.HandleFunc("POST "+autoscalingURL+"/providers/{id}/toggle", d.web(true, d.postAutoscalingProviderToggle))
+	mux.HandleFunc("POST "+autoscalingURL+"/providers/{id}/test", d.web(true, d.postAutoscalingProviderTest))
+	mux.HandleFunc("POST "+autoscalingURL+"/providers/{id}/delete", d.web(true, d.postAutoscalingProviderDelete))
+	mux.HandleFunc("POST "+autoscalingURL+"/templates", d.web(true, d.postAutoscalingTemplate))
+	mux.HandleFunc("POST "+autoscalingURL+"/templates/{id}/mode", d.web(true, d.postAutoscalingTemplateMode))
+	mux.HandleFunc("POST "+autoscalingURL+"/templates/{id}/delete", d.web(true, d.postAutoscalingTemplateDelete))
+	mux.HandleFunc("POST "+autoscalingURL+"/instances/{id}/terminate", d.web(true, d.postAutoscalingInstanceTerminate))
 	mux.HandleFunc("GET /settings/variables", d.page(d.web(true, d.pageVarsIndex)))
 	mux.HandleFunc("GET /settings/scope", d.page(d.web(true, d.pageScope)))
 	mux.HandleFunc("GET /settings/variables/new", d.page(d.web(true, d.pageItem(kindVariables, false))))

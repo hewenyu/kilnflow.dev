@@ -1,0 +1,527 @@
+package web
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
+)
+
+func testAutoscalingPage(now time.Time) *autoscalingPage {
+	checked := now.Add(-5 * time.Minute)
+	booted := now.Add(-2 * time.Minute)
+	return &autoscalingPage{
+		Section:        sectionAutoscaling,
+		Configured:     true,
+		GlobalEnabled:  true,
+		SupportedKinds: []string{"gcp"},
+		Providers: []cloudProviderView{
+			{
+				ID: 1, Name: "gcp-main", Kind: "gcp", Enabled: true, MaxInstances: 6,
+				ProjectID: "my-proj", Network: "global/networks/default", ClusterTag: "kiln",
+				CredentialsHint: "kiln@my-proj.iam.gserviceaccount.com (key:abc12345)", HasCredentials: true,
+				LastCheckedAt: &checked,
+			},
+		},
+		Templates: []cloudTemplateView{
+			{
+				ID: 10, ProviderID: 1, ProviderName: "gcp-main", ProviderKind: "gcp",
+				Name: "linux-spot-4c", Pool: "default", ScaleMode: "auto",
+				Platforms: []string{"linux/amd64"}, Executors: []string{"host", "oci"},
+				CPU: 4, MemoryGiB: 8, MaxJobs: 2, Spot: true, HourlyCostUSD: 0.04, Priority: 100, MaxInstances: 3,
+				QueueGraceSeconds: 60, IdleTimeoutSeconds: 600, FirstIdleTimeoutSeconds: 300, MaxLifetimeSeconds: 21600,
+				MachineType: "e2-standard-4", Image: "projects/demo/global/images/family/linux",
+				DiskSizeGB: 50, DiskType: "pd-balanced", Zones: []string{"us-central1-a", "us-central1-b"},
+				ExternalIP: true,
+			},
+		},
+		Instances: []cloudInstanceView{
+			{
+				ID: 100, Name: "kiln-spot-1", ProviderName: "gcp-main", ProviderKind: "gcp",
+				TemplateName: "linux-spot-4c", Zone: "us-central1-a", State: "online", Spot: true,
+				TriggerReason: "missing", JobsExecuted: 2, CreatedAt: now.Add(-10 * time.Minute), BootedAt: &booted,
+			},
+		},
+		MonthlyUsage: []cloudUsageView{
+			{
+				Month: now.UTC().Format("2006-01"), ProviderKind: "gcp", ProviderName: "gcp-main",
+				TemplateName: "linux-spot-4c", Spot: true, Launches: 5, Failures: 1, Preemptions: 1,
+				JobsExecuted: 12, RuntimeSeconds: 3600, EstimatedCostUSD: 0.04,
+			},
+		},
+		CurrentMonth: cloudMonthSummary{
+			Month: now.UTC().Format("2006-01"), ActiveInstances: 1, BootingInstances: 0,
+			Launches: 5, Preemptions: 1, RuntimeSeconds: 3600, EstimatedCostUSD: 0.04,
+		},
+		Form: newForm(),
+	}
+}
+
+func assertHubWoken(t *testing.T, what string, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	default:
+		t.Errorf("%s：未唤醒 hub.All()", what)
+	}
+}
+
+func TestAutoscalingAuthAndCSRF(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+
+	wantStatus(t, "成员打开弹性伸缩设置页", e.get(e.bob, autoscalingURL), http.StatusForbidden)
+
+	endpoints := []struct {
+		path string
+		form url.Values
+	}{
+		{autoscalingURL + "/global", url.Values{"enabled": {"true"}}},
+		{autoscalingURL + "/providers", url.Values{"name": {"p1"}}},
+		{autoscalingURL + "/providers/1/toggle", url.Values{"enabled": {"false"}}},
+		{autoscalingURL + "/providers/1/test", nil},
+		{autoscalingURL + "/providers/1/delete", nil},
+		{autoscalingURL + "/templates", url.Values{"name": {"t1"}}},
+		{autoscalingURL + "/templates/1/mode", url.Values{"scale_mode": {"off"}}},
+		{autoscalingURL + "/templates/1/delete", nil},
+		{autoscalingURL + "/instances/1/terminate", nil},
+	}
+	for _, ep := range endpoints {
+		wantStatus(t, "成员 POST "+ep.path, e.post(e.bob, ep.path, ep.form), http.StatusForbidden)
+		bad := url.Values{"csrf": {"wrong-csrf"}}
+		for k, vs := range ep.form {
+			bad[k] = slices.Clone(vs)
+		}
+		wantStatus(t, "错误 CSRF POST "+ep.path, e.post(e.alice, ep.path, bad), http.StatusForbidden)
+	}
+}
+
+func TestAutoscalingGlobalSwitch(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+
+	w := e.get(e.alice, autoscalingURL)
+	wantStatus(t, "初始打开页面", w, http.StatusOK)
+	pg := parsePage(t, w.Body.String())
+	if pg.Page != "settings_autoscaling" || pg.Nav != "settings" || pg.Title.id != msgSetTitleAutoscaling {
+		t.Fatalf("页面外壳不对：%+v", pg)
+	}
+	p := pageData[autoscalingPage](t, w.Body.String())
+	expect(t, "初始状态", p, p.Section == sectionAutoscaling, p.Configured, !p.GlobalEnabled,
+		slices.Equal(p.SupportedKinds, []string{"gcp"}), len(p.Providers) == 0, len(p.Templates) == 0, len(p.Instances) == 0)
+
+	ch := e.hub.JobsChanged()
+	flash := wantRedirect(t, "开启全局开关", e.post(e.alice, autoscalingURL+"/global", url.Values{"enabled": {"true"}}), autoscalingURL)
+	assertHubWoken(t, "开启全局开关", ch)
+	if got := parseFlash(flash); got.id != msgAutoscalingGlobalEnabled {
+		t.Errorf("开启提示 = %+v", got)
+	}
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if !p.GlobalEnabled {
+		t.Fatal("全局开关应已开启")
+	}
+
+	flash = wantRedirect(t, "关闭全局开关", e.post(e.alice, autoscalingURL+"/global", url.Values{"enabled": {"false"}}), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingGlobalDisabled {
+		t.Errorf("关闭提示 = %+v", got)
+	}
+	if enabled, err := e.autoscale.GlobalEnabled(e.ctx); err != nil || enabled {
+		t.Errorf("关闭后全局开关 = %v %v", enabled, err)
+	}
+
+	flash = wantRedirect(t, "非法开关值", e.post(e.alice, autoscalingURL+"/global", url.Values{"enabled": {"maybe"}}), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingActionFailed {
+		t.Errorf("非法值提示 = %+v", got)
+	}
+	if audits := e.audits("autoscaling.global"); len(audits) != 2 || audits[0].Actor != "alice" {
+		t.Errorf("全局开关审计 = %+v", audits)
+	}
+}
+
+func TestAutoscalingProviderCRUD(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+
+	const secretCreds = `{"type":"service_account","client_email":"sa@proj.iam.gserviceaccount.com","private_key":"TOP-SECRET-KEY-1"}`
+	const rotatedCreds = `{"type":"service_account","client_email":"sa2@proj.iam.gserviceaccount.com","private_key":"TOP-SECRET-KEY-2"}`
+
+	e.d.cfg.MasterKeyConfigured = false
+	w := e.post(e.alice, autoscalingURL+"/providers", url.Values{
+		"name": {"gcp-prod"}, "kind": {"gcp"}, "project_id": {"my-proj"}, "credentials_json": {secretCreds},
+	})
+	wantStatus(t, "未配置主密钥", w, http.StatusUnprocessableEntity)
+	if strings.Contains(w.Body.String(), "TOP-SECRET-KEY-1") {
+		t.Fatal("422 响应不应回显云账号凭据")
+	}
+	p := pageData[autoscalingPage](t, w.Body.String())
+	if p.Configured || p.Form == nil || p.Form.Errors[formGeneral].IsZero() {
+		t.Errorf("未配置主密钥应给出表单错误：%+v", p.Form)
+	}
+	e.d.cfg.MasterKeyConfigured = true
+
+	w = e.post(e.alice, autoscalingURL+"/providers", url.Values{"kind": {"gcp"}})
+	wantStatus(t, "缺少必填项", w, http.StatusUnprocessableEntity)
+	p = pageData[autoscalingPage](t, w.Body.String())
+	if p.Form.Errors["name"].IsZero() || p.Form.Errors["credentials_json"].IsZero() {
+		t.Errorf("应标出 name 和 credentials_json 错误：%+v", p.Form.Errors)
+	}
+
+	e.fakeCloud.SetCredentialsHint("sa@proj.iam.gserviceaccount.com (key:first001)")
+	ch := e.hub.JobsChanged()
+	flash := wantRedirect(t, "创建云账号", e.post(e.alice, autoscalingURL+"/providers", url.Values{
+		"name": {"gcp-prod"}, "kind": {"gcp"}, "enabled": {"true"}, "max_instances": {"8"},
+		"project_id": {"my-proj"}, "network": {"global/networks/ci"}, "subnetwork": {"regions/us-central1/subnetworks/ci"},
+		"cluster_tag": {"prod-ci"}, "credentials_json": {secretCreds},
+	}), autoscalingURL)
+	assertHubWoken(t, "创建云账号", ch)
+	if got := parseFlash(flash); got.id != msgAutoscalingProviderCreated || got.params[argName] != "gcp-prod" {
+		t.Errorf("创建提示 = %+v", got)
+	}
+
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if len(p.Providers) != 1 {
+		t.Fatalf("云账号数 = %d", len(p.Providers))
+	}
+	prov := p.Providers[0]
+	expect(t, "创建后的云账号", prov, prov.Name == "gcp-prod", prov.Kind == "gcp", prov.Enabled, prov.MaxInstances == 8,
+		prov.ProjectID == "my-proj", prov.Network == "global/networks/ci", prov.Subnetwork == "regions/us-central1/subnetworks/ci",
+		prov.ClusterTag == "prod-ci", prov.HasCredentials, prov.CredentialsHint == "sa@proj.iam.gserviceaccount.com (key:first001)")
+
+	w = e.post(e.alice, autoscalingURL+"/providers", url.Values{
+		"name": {"gcp-prod"}, "kind": {"gcp"}, "project_id": {"my-proj"}, "credentials_json": {secretCreds},
+	})
+	wantStatus(t, "重复云账号名", w, http.StatusUnprocessableEntity)
+	if pf := pageData[autoscalingPage](t, w.Body.String()).Form; pf == nil || pf.Errors["name"].IsZero() {
+		t.Errorf("重复名称应在 name 字段报错：%+v", pf)
+	}
+
+	provID := strconv.FormatInt(prov.ID, 10)
+	flash = wantRedirect(t, "更新云账号（保留凭据）", e.post(e.alice, autoscalingURL+"/providers", url.Values{
+		"id": {provID}, "name": {"gcp-prod"}, "kind": {"gcp"}, "enabled": {"false", "true"}, "max_instances": {"10"},
+		"project_id": {"my-proj-2"}, "cluster_tag": {"prod-ci-2"},
+	}), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingProviderUpdated {
+		t.Errorf("更新提示 = %+v", got)
+	}
+	rawCreds, err := e.autoscale.DecryptProviderCredentials(e.ctx, prov.ID)
+	if err != nil || string(rawCreds) != secretCreds {
+		t.Fatalf("未传凭据时应保留原凭据：%q %v", string(rawCreds), err)
+	}
+
+	e.fakeCloud.SetCredentialsHint("sa2@proj.iam.gserviceaccount.com (key:rot00002)")
+	flash = wantRedirect(t, "轮换云账号凭据", e.post(e.alice, autoscalingURL+"/providers", url.Values{
+		"id": {provID}, "name": {"gcp-prod"}, "kind": {"gcp"}, "enabled": {"true"}, "max_instances": {"10"},
+		"project_id": {"my-proj-2"}, "cluster_tag": {"prod-ci-2"}, "credentials_json": {rotatedCreds},
+	}), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingProviderUpdated {
+		t.Errorf("轮换提示 = %+v", got)
+	}
+	rawCreds, err = e.autoscale.DecryptProviderCredentials(e.ctx, prov.ID)
+	if err != nil || string(rawCreds) != rotatedCreds {
+		t.Fatalf("轮换后应为新凭据：%q %v", string(rawCreds), err)
+	}
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if p.Providers[0].CredentialsHint != "sa2@proj.iam.gserviceaccount.com (key:rot00002)" {
+		t.Errorf("凭据提示未更新：%q", p.Providers[0].CredentialsHint)
+	}
+	for _, action := range []string{"autoscaling.provider.create", "autoscaling.provider.update"} {
+		if a := e.audits(action); len(a) == 0 {
+			t.Errorf("缺少审计记录 %s", action)
+		}
+	}
+}
+
+func TestAutoscalingProviderToggleTestDelete(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+
+	prov, err := e.autoscale.CreateProvider(e.ctx, autoscale.ProviderInput{
+		Name: "gcp-prod", Kind: "gcp", Enabled: true, MaxInstances: 5,
+		Config: []byte(`{"project_id":"my-proj","cluster_tag":"kiln"}`), Credentials: []byte(`{}`), CredentialsHint: "hint",
+	})
+	e.must(err)
+	provID := strconv.FormatInt(prov.ID, 10)
+
+	ch := e.hub.JobsChanged()
+	flash := wantRedirect(t, "停用云账号", e.post(e.alice, autoscalingURL+"/providers/"+provID+"/toggle", url.Values{"enabled": {"false"}}), autoscalingURL)
+	assertHubWoken(t, "停用云账号", ch)
+	if got := parseFlash(flash); got.id != msgAutoscalingProviderDisabled {
+		t.Errorf("停用提示 = %+v", got)
+	}
+	flash = wantRedirect(t, "启用云账号", e.post(e.alice, autoscalingURL+"/providers/"+provID+"/toggle", url.Values{"enabled": {"true"}}), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingProviderEnabled {
+		t.Errorf("启用提示 = %+v", got)
+	}
+
+	flash = wantRedirect(t, "连通性检查通过", e.post(e.alice, autoscalingURL+"/providers/"+provID+"/test", nil), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingProviderTested {
+		t.Errorf("测试通过提示 = %+v", got)
+	}
+	p := pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if p.Providers[0].LastCheckedAt == nil || p.Providers[0].LastError != "" {
+		t.Errorf("测试通过后健康状态不对：%+v", p.Providers[0])
+	}
+
+	e.fakeCloud.Provider().SetFailTestConnection(&cloud.CloudError{Kind: cloud.ErrAuth, Message: "凭据已被吊销"})
+	flash = wantRedirect(t, "连通性检查失败", e.post(e.alice, autoscalingURL+"/providers/"+provID+"/test", nil), autoscalingURL)
+	got := parseFlash(flash)
+	reason, _ := got.params[argReason].(string)
+	if got.id != msgAutoscalingProviderTestFailed || !strings.Contains(reason, "凭据已被吊销") {
+		t.Errorf("测试失败提示 = %+v", got)
+	}
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if !strings.Contains(p.Providers[0].LastError, "凭据已被吊销") {
+		t.Errorf("失败后应保存 LastError：%q", p.Providers[0].LastError)
+	}
+
+	ch = e.hub.JobsChanged()
+	flash = wantRedirect(t, "删除云账号", e.post(e.alice, autoscalingURL+"/providers/"+provID+"/delete", nil), autoscalingURL)
+	assertHubWoken(t, "删除云账号", ch)
+	if got := parseFlash(flash); got.id != msgAutoscalingProviderDeleted {
+		t.Errorf("删除提示 = %+v", got)
+	}
+	if e.count(`SELECT count(*) FROM cloud_providers`) != 0 {
+		t.Fatal("云账号应已删除")
+	}
+
+	for _, action := range []string{"autoscaling.provider.toggle", "autoscaling.provider.test", "autoscaling.provider.delete"} {
+		if a := e.audits(action); len(a) == 0 {
+			t.Errorf("缺少审计记录 %s", action)
+		}
+	}
+}
+
+func TestAutoscalingTemplatesInstancesAndUsage(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+
+	prov, err := e.autoscale.CreateProvider(e.ctx, autoscale.ProviderInput{
+		Name: "gcp-a", Kind: "gcp", Enabled: true, MaxInstances: 5,
+		Config: []byte(`{"project_id":"demo-proj","cluster_tag":"kiln"}`), Credentials: []byte(`{}`), CredentialsHint: "hint",
+	})
+	e.must(err)
+	provID := strconv.FormatInt(prov.ID, 10)
+
+	// 校验失败 -> 422
+	w := e.post(e.alice, autoscalingURL+"/templates", url.Values{
+		"provider_id": {provID}, "name": {"bad-tpl"}, "cpu": {"0"}, "memory_gib": {"-1"}, "scale_mode": {"bogus"},
+	})
+	wantStatus(t, "无效模板参数", w, http.StatusUnprocessableEntity)
+	pf := pageData[autoscalingPage](t, w.Body.String()).Form
+	if pf.Errors["cpu"].IsZero() || pf.Errors["memory_gib"].IsZero() || pf.Errors["scale_mode"].IsZero() ||
+		pf.Errors["platforms"].IsZero() || pf.Errors["executors"].IsZero() {
+		t.Errorf("模板字段错误不全：%+v", pf.Errors)
+	}
+
+	// 创建模板
+	ch := e.hub.JobsChanged()
+	flash := wantRedirect(t, "创建模板", e.post(e.alice, autoscalingURL+"/templates", url.Values{
+		"provider_id": {provID}, "name": {"win-spot-8c"}, "pool": {"default"}, "scale_mode": {"missing_only"},
+		"platforms": {"windows/amd64"}, "executors": {"host"}, "cpu": {"8"}, "memory_gib": {"16"}, "max_jobs": {"2"},
+		"spot": {"true"}, "hourly_cost_usd": {"0.12"}, "priority": {"50"}, "max_instances": {"3"},
+		"queue_grace_seconds": {"45"}, "idle_timeout_seconds": {"600"}, "first_idle_timeout_seconds": {"300"},
+		"max_lifetime_seconds": {"14400"}, "machine_type": {"n2-standard-8"},
+		"image": {"projects/demo-proj/global/images/win-golden"}, "disk_size_gb": {"100"}, "disk_type": {"pd-ssd"},
+		"zones": {"asia-east1-a, asia-east1-b"}, "external_ip": {"false"},
+		"runner_download_url": {"https://dl.example.com/kiln-runner.exe"},
+	}), autoscalingURL)
+	assertHubWoken(t, "创建模板", ch)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateCreated || got.params[argName] != "win-spot-8c" {
+		t.Errorf("创建模板提示 = %+v", got)
+	}
+
+	p := pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if len(p.Templates) != 1 {
+		t.Fatalf("模板数 = %d", len(p.Templates))
+	}
+	tpl := p.Templates[0]
+	expect(t, "创建后的模板", tpl, tpl.Name == "win-spot-8c", tpl.ProviderName == "gcp-a", tpl.ScaleMode == "missing_only",
+		slices.Equal(tpl.Platforms, []string{"windows/amd64"}), slices.Equal(tpl.Executors, []string{"host"}),
+		tpl.CPU == 8, tpl.MemoryGiB == 16, tpl.MaxJobs == 2, tpl.Spot, tpl.HourlyCostUSD == 0.12, tpl.Priority == 50,
+		tpl.MaxInstances == 3, tpl.QueueGraceSeconds == 45, tpl.IdleTimeoutSeconds == 600, tpl.FirstIdleTimeoutSeconds == 300,
+		tpl.MaxLifetimeSeconds == 14400, tpl.MachineType == "n2-standard-8", tpl.DiskSizeGB == 100, tpl.DiskType == "pd-ssd",
+		slices.Equal(tpl.Zones, []string{"asia-east1-a", "asia-east1-b"}), !tpl.ExternalIP,
+		tpl.RunnerDownloadURL == "https://dl.example.com/kiln-runner.exe")
+
+	// 快速切换扩容模式
+	tplID := strconv.FormatInt(tpl.ID, 10)
+	ch = e.hub.JobsChanged()
+	flash = wantRedirect(t, "切换扩容模式", e.post(e.alice, autoscalingURL+"/templates/"+tplID+"/mode", url.Values{"scale_mode": {"auto"}}), autoscalingURL)
+	assertHubWoken(t, "切换扩容模式", ch)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateMode || got.params[argMode] != "auto" {
+		t.Errorf("切换模式提示 = %+v", got)
+	}
+
+	// 更新模板
+	flash = wantRedirect(t, "更新模板", e.post(e.alice, autoscalingURL+"/templates", url.Values{
+		"id": {tplID}, "provider_id": {provID}, "name": {"win-spot-8c"}, "pool": {"win"}, "scale_mode": {"auto"},
+		"platforms": {"windows/amd64"}, "executors": {"host"}, "cpu": {"8"}, "memory_gib": {"32"}, "max_jobs": {"1"},
+		"spot": {"false"}, "hourly_cost_usd": {"0.35"}, "priority": {"80"}, "max_instances": {"2"},
+		"machine_type": {"n2-standard-8"}, "image": {"projects/demo-proj/global/images/win-golden-v2"},
+		"zones": {"asia-east1-a"}, "external_ip": {"true"},
+	}), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateUpdated {
+		t.Errorf("更新模板提示 = %+v", got)
+	}
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	expect(t, "更新后的模板", p.Templates[0], p.Templates[0].Pool == "win", p.Templates[0].MemoryGiB == 32, !p.Templates[0].Spot, p.Templates[0].ExternalIP)
+
+	// 构造活跃实例（1 台 booting + 1 台 online 绑定临时 Runner）与月度用量
+	bootInst, _, _, err := e.autoscale.CreateInstanceIntent(e.ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "kiln-boot-1", Pool: "win", RequestID: "req-boot", Spot: true, HourlyCostUSD: 0.12, TriggerReason: "missing",
+	})
+	e.must(err)
+	e.must(e.autoscale.MarkInstanceBooting(e.ctx, bootInst.ID, "asia-east1-a", "ref-boot"))
+
+	onlineInst, _, _, err := e.autoscale.CreateInstanceIntent(e.ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "kiln-run-1", Pool: "win", RequestID: "req-run", Spot: true, HourlyCostUSD: 0.12, TriggerReason: "overflow",
+	})
+	e.must(err)
+	runnerID := e.addRunner("kiln-run-1", runnerOpts{pool: "win"})
+	e.exec(`UPDATE ci_runners SET ephemeral=true, spot=true, cloud_instance_id=$2 WHERE runner_id=$1`, runnerID, onlineInst.ID)
+	e.must(e.autoscale.MarkInstanceOnline(e.ctx, onlineInst.ID, runnerID))
+
+	doneInst, _, _, err := e.autoscale.CreateInstanceIntent(e.ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "kiln-done-1", Pool: "win", RequestID: "req-done", Spot: true, HourlyCostUSD: 0.12, TriggerReason: "missing",
+	})
+	e.must(err)
+	e.must(e.autoscale.MarkInstanceTerminated(e.ctx, doneInst.ID, "idle", 3))
+	curMonth := time.Now().UTC().Format("2006-01")
+	_, err = e.autoscale.RecordMonthlyUsage(e.ctx, autoscale.UsageReportInput{
+		InstanceID: doneInst.ID, Month: curMonth, ProviderKind: "gcp", ProviderName: "gcp-a", TemplateName: "win-spot-8c",
+		Preempted: true, JobsExecuted: 3, RuntimeSeconds: 1800, EstimatedCostUSD: 0.06,
+	})
+	e.must(err)
+	e.exec(`INSERT INTO cloud_usage_monthly (month, provider_kind, provider_name, template_name, spot, launches, runtime_seconds, estimated_cost_usd)
+		VALUES ('2025-01', 'gcp', 'gcp-a', 'win-spot-8c', true, 4, 7200, 0.24)`)
+
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	expect(t, "实例与当月汇总", p, len(p.Instances) == 2, len(p.MonthlyUsage) == 2,
+		p.CurrentMonth.Month == curMonth, p.CurrentMonth.ActiveInstances == 2, p.CurrentMonth.BootingInstances == 1,
+		p.CurrentMonth.Launches == 1, p.CurrentMonth.Preemptions == 1, p.CurrentMonth.RuntimeSeconds == 1800)
+
+	// 手动终止在线实例 -> instance 置 draining(manual)，关联 Runner 置 drain=true，唤醒 hub
+	onlineID := strconv.FormatInt(onlineInst.ID, 10)
+	ch = e.hub.JobsChanged()
+	flash = wantRedirect(t, "手动终止实例", e.post(e.alice, autoscalingURL+"/instances/"+onlineID+"/terminate", nil), autoscalingURL)
+	assertHubWoken(t, "手动终止实例", ch)
+	if got := parseFlash(flash); got.id != msgAutoscalingInstanceDraining || got.params[argName] != "kiln-run-1" {
+		t.Errorf("终止提示 = %+v", got)
+	}
+	gotInst, err := e.autoscale.GetInstance(e.ctx, onlineInst.ID)
+	e.must(err)
+	var runnerDrain bool
+	e.must(e.db.QueryRow(e.ctx, `SELECT drain FROM runners WHERE id=$1`, runnerID).Scan(&runnerDrain))
+	if gotInst.State != autoscale.InstanceDraining || gotInst.TerminationReason != "manual" || !runnerDrain {
+		t.Errorf("手动终止后状态不对：inst=%+v runnerDrain=%v", gotInst, runnerDrain)
+	}
+
+	// 终止已结束实例 -> 返回可读错误 flash
+	doneID := strconv.FormatInt(doneInst.ID, 10)
+	flash = wantRedirect(t, "终止终态实例", e.post(e.alice, autoscalingURL+"/instances/"+doneID+"/terminate", nil), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingActionFailed {
+		t.Errorf("终态实例终止应提示失败：%+v", got)
+	}
+
+	// 删除模板
+	flash = wantRedirect(t, "删除模板", e.post(e.alice, autoscalingURL+"/templates/"+tplID+"/delete", nil), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateDeleted {
+		t.Errorf("删除模板提示 = %+v", got)
+	}
+	if e.count(`SELECT count(*) FROM cloud_templates`) != 0 {
+		t.Fatal("模板应已删除")
+	}
+
+	for _, action := range []string{
+		"autoscaling.template.create", "autoscaling.template.update",
+		"autoscaling.template.mode", "autoscaling.template.delete", "autoscaling.instance.terminate",
+	} {
+		if a := e.audits(action); len(a) == 0 {
+			t.Errorf("缺少审计记录 %s", action)
+		}
+	}
+}
+
+func TestRunnersPageElasticAndArchived(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+
+	now := time.Now()
+	e.addRunner("perm-1", runnerOpts{lastSeen: &now})
+	spotID := e.addRunner("spot-live", runnerOpts{lastSeen: &now})
+	e.exec(`UPDATE ci_runners SET ephemeral=true, spot=true WHERE runner_id=$1`, spotID)
+	archID := e.addRunner("spot-archived", runnerOpts{state: "revoked", lastSeen: &now})
+	e.exec(`UPDATE ci_runners SET ephemeral=true, spot=true, archived_at=now() WHERE runner_id=$1`, archID)
+
+	prov, err := e.autoscale.CreateProvider(e.ctx, autoscale.ProviderInput{
+		Name: "gcp-r", Kind: "gcp", Enabled: true, MaxInstances: 5,
+		Config: []byte(`{"project_id":"demo"}`), Credentials: []byte(`{}`), CredentialsHint: "hint",
+	})
+	e.must(err)
+	tpl, err := e.autoscale.CreateTemplate(e.ctx, autoscale.TemplateInput{
+		ProviderID: prov.ID, Name: "linux-spot", Pool: "default", ScaleMode: autoscale.ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"host"}, CPU: 4, MemoryBytes: 8 * bytesPerGiB,
+		Spot: true, ProviderConfig: []byte(`{"machine_type":"e2-standard-4","image":"img","zones":["us-central1-a"]}`),
+	})
+	e.must(err)
+	creating, _, _, err := e.autoscale.CreateInstanceIntent(e.ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "kiln-creating-1", Pool: "default", RequestID: "r1", Spot: true,
+	})
+	e.must(err)
+	booting, _, _, err := e.autoscale.CreateInstanceIntent(e.ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "kiln-booting-1", Pool: "default", RequestID: "r2", Spot: false,
+	})
+	e.must(err)
+	e.must(e.autoscale.MarkInstanceBooting(e.ctx, booting.ID, "us-central1-a", "ref-2"))
+	online, _, _, err := e.autoscale.CreateInstanceIntent(e.ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "kiln-online-1", Pool: "default", RequestID: "r3", Spot: true,
+	})
+	e.must(err)
+	e.must(e.autoscale.MarkInstanceOnline(e.ctx, online.ID, spotID))
+
+	w := e.get(e.bob, "/runners")
+	wantStatus(t, "打开 Runners 页", w, http.StatusOK)
+	p := pageData[runnersData](t, w.Body.String())
+	if len(p.Runners) != 2 {
+		t.Fatalf("应只显示 2 台未归档 Runner，实际 %d：%+v", len(p.Runners), p.Runners)
+	}
+	byName := map[string]runnerData{}
+	for _, r := range p.Runners {
+		byName[r.Name] = r
+	}
+	if byName["perm-1"].Ephemeral || byName["perm-1"].Spot {
+		t.Errorf("常驻 Runner 不应标记为临时或 Spot：%+v", byName["perm-1"])
+	}
+	if !byName["spot-live"].Ephemeral || !byName["spot-live"].Spot {
+		t.Errorf("临时 Spot Runner 应标记 Ephemeral=true, Spot=true：%+v", byName["spot-live"])
+	}
+	if len(p.BootingElastic) != 2 {
+		t.Fatalf("启动中的弹性实例应有 2 台（creating + booting），实际 %+v", p.BootingElastic)
+	}
+	if p.BootingElastic[0].ID != creating.ID || p.BootingElastic[0].State != "creating" || !p.BootingElastic[0].Spot ||
+		p.BootingElastic[0].TemplateName != "linux-spot" || p.BootingElastic[0].ProviderKind != "gcp" {
+		t.Errorf("BootingElastic[0] = %+v", p.BootingElastic[0])
+	}
+	if p.BootingElastic[1].ID != booting.ID || p.BootingElastic[1].State != "booting" || p.BootingElastic[1].Spot ||
+		p.BootingElastic[1].Zone != "us-central1-a" {
+		t.Errorf("BootingElastic[1] = %+v", p.BootingElastic[1])
+	}
+
+	// 验证驱动校验错误也能正确呈现 422 表单错误
+	e.fakeCloud.SetFailValidateTemplate(errors.New("镜像不存在"))
+	w = e.post(e.alice, autoscalingURL+"/templates", url.Values{
+		"provider_id": {strconv.FormatInt(prov.ID, 10)}, "name": {"t-err"}, "platforms": {"linux/amd64"}, "executors": {"host"},
+		"cpu": {"2"}, "memory_gib": {"4"}, "machine_type": {"e2-medium"}, "image": {"bad"}, "zones": {"us-central1-a"},
+	})
+	wantStatus(t, "驱动模板校验失败", w, http.StatusUnprocessableEntity)
+	if pf := pageData[autoscalingPage](t, w.Body.String()).Form; pf == nil || !strings.Contains(pf.Errors[formGeneral].raw, "镜像不存在") {
+		t.Errorf("驱动错误未显示在表单中：%+v", pf)
+	}
+}

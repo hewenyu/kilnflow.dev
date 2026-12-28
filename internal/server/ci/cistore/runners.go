@@ -21,21 +21,26 @@ type CIRunner struct {
 	// CacheReport 是最近一次上报的缓存清单（kiln.runner.v1.CacheReport 的 protojson），没有时为 nil。
 	CacheReport     []byte
 	CacheReportedAt *time.Time
+	Ephemeral       bool
+	Spot            bool
+	ArchivedAt      *time.Time
 }
 
-// ListCIRunners 返回满足条件的 CI Runner，按名称排序（f.Kind 被忽略）。
+// ListCIRunners 返回满足条件的 CI Runner，按名称排序（f.Kind 被忽略）。默认列表隐藏已归档的临时 Runner。
 func ListCIRunners(ctx context.Context, q store.Querier, f store.RunnerFilter) ([]*CIRunner, error) {
 	f.Kind = store.RunnerKindCI
 	rows, err := q.Query(ctx, `SELECT `+store.RunnerCols+`, c.pool, c.platforms, c.executors, c.capabilities->'host_fingerprint',
-		c.capacity, c.cache_report, c.cache_reported_at
-		FROM runners r JOIN ci_runners c ON c.runner_id=r.id WHERE `+store.RunnerWhere+` ORDER BY r.name`, f.Args()...)
+		c.capacity, c.cache_report, c.cache_reported_at, c.ephemeral, c.spot, c.archived_at
+		FROM runners r JOIN ci_runners c ON c.runner_id=r.id
+		WHERE `+store.RunnerWhere+` AND ($1::bigint<>0 OR $2::text<>'' OR c.archived_at IS NULL)
+		ORDER BY r.name`, f.Args()...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*CIRunner, error) {
 		var r CIRunner
 		var capRaw []byte
-		err := row.Scan(append(r.ScanDest(), &r.Pool, &r.Platforms, &r.Executors, &r.HostFingerprint, &capRaw, &r.CacheReport, &r.CacheReportedAt)...)
+		err := row.Scan(append(r.ScanDest(), &r.Pool, &r.Platforms, &r.Executors, &r.HostFingerprint, &capRaw, &r.CacheReport, &r.CacheReportedAt, &r.Ephemeral, &r.Spot, &r.ArchivedAt)...)
 		if err == nil && len(capRaw) > 0 {
 			var c store.RunnerCapacity
 			if json.Unmarshal(capRaw, &c) == nil {

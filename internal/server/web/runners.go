@@ -60,7 +60,9 @@ type runnerView struct {
 	Version   string
 	Revoked   bool
 	// Drain 表示已暂停接单（Server 上的 drain 标记）。
-	Drain bool
+	Drain     bool
+	Ephemeral bool
+	Spot      bool
 	// Online 表示最近 admin.RunnerOfflineAfter 内联系过 Server（见 admin.RunnerOnline）。
 	Online   bool
 	LastSeen *time.Time
@@ -134,7 +136,7 @@ func newCapacityView(c *store.RunnerCapacity, allocated store.Resources) *capaci
 func newRunnerView(r *cistore.CIRunner, now time.Time) *runnerView {
 	v := &runnerView{
 		ID: r.ID, Name: r.Name, Pool: r.Pool, Kind: store.RunnerKindCI, URL: runnerURL(r.Name), Platforms: r.Platforms, Executors: r.Executors, Version: r.Version,
-		Revoked: r.Revoked(), Drain: r.Drain, Online: admin.RunnerOnline(&r.Runner, now), LastSeen: r.LastSeen,
+		Revoked: r.Revoked(), Drain: r.Drain, Ephemeral: r.Ephemeral, Spot: r.Spot, Online: admin.RunnerOnline(&r.Runner, now), LastSeen: r.LastSeen,
 		capacity: r.Capacity, CacheReportedAt: r.CacheReportedAt,
 	}
 	if r.CacheReportedAt != nil {
@@ -207,10 +209,22 @@ type runnerCounts struct {
 	Total, Online, Accepting, Paused, Offline, Revoked, Jobs int
 }
 
+type bootingElasticView struct {
+	ID           int64
+	Name         string
+	TemplateName string
+	ProviderKind string
+	Zone         string
+	State        string
+	Spot         bool
+	CreatedAt    time.Time
+}
+
 // runnersPage 是 Runners 页面的数据。
 type runnersPage struct {
-	Runners []*runnerView
-	Counts  runnerCounts
+	Runners        []*runnerView
+	BootingElastic []bootingElasticView
+	Counts         runnerCounts
 	// State、Pool 是筛选条件（已校验，无效的取值视为不筛选）。
 	State, Pool string
 	States      []textOption
@@ -376,6 +390,12 @@ func (d *Dashboard) pageRunners(w http.ResponseWriter, r *http.Request, _ *sessi
 		d.serverError(w, r, err)
 		return
 	}
+	booting, err := d.loadBootingElastic(r.Context())
+	if err != nil {
+		d.serverError(w, r, err)
+		return
+	}
+	p.BootingElastic = booting
 	p.Counts = countRunners(all)
 	pools := map[string]bool{}
 	for _, v := range all {
@@ -539,9 +559,32 @@ func (s *enrollReveals) take(id, login string) (enrollReveal, bool) {
 	return c, true
 }
 
+func (d *Dashboard) loadBootingElastic(ctx context.Context) ([]bootingElasticView, error) {
+	if d.db == nil {
+		return []bootingElasticView{}, nil
+	}
+	rows, err := d.db.Query(ctx, `SELECT i.id, i.name, t.name, p.kind, i.zone, i.state, i.spot, i.created_at
+		FROM cloud_instances i
+		JOIN cloud_templates t ON t.id=i.template_id
+		JOIN cloud_providers p ON p.id=i.provider_id
+		WHERE i.state IN ('creating', 'booting')
+		ORDER BY i.created_at, i.id`)
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[bootingElasticView])
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		return []bootingElasticView{}, nil
+	}
+	return list, nil
+}
+
 // enrollPools 返回已有的 pool（含 default），供表单提示。
 func (d *Dashboard) enrollPools(ctx context.Context) ([]string, error) {
-	rows, err := d.db.Query(ctx, `SELECT pool FROM ci_runners UNION SELECT $1::text ORDER BY 1`, store.DefaultPool)
+	rows, err := d.db.Query(ctx, `SELECT pool FROM ci_runners WHERE archived_at IS NULL UNION SELECT $1::text ORDER BY 1`, store.DefaultPool)
 	if err != nil {
 		return nil, err
 	}
