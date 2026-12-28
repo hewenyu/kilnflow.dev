@@ -1,0 +1,183 @@
+// Package cloud 定义多云弹性 Runner 的通用 Provider 与 Driver 抽象。
+package cloud
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// Kind 标识云厂商驱动类型。
+type Kind string
+
+// KindGCP 表示 Google Cloud Platform（Compute Engine）驱动。
+const KindGCP Kind = "gcp"
+
+// ErrorKind 对云 API 错误做稳定分类，供上层决定重试、冷却或降级策略。
+type ErrorKind string
+
+const (
+	ErrAuth          ErrorKind = "auth"
+	ErrStockout      ErrorKind = "stockout"
+	ErrQuota         ErrorKind = "quota"
+	ErrNotFound      ErrorKind = "not_found"
+	ErrInvalidConfig ErrorKind = "invalid_config"
+	ErrTransient     ErrorKind = "transient"
+)
+
+// Error 让 ErrorKind 可直接配合 errors.Is 使用。
+func (k ErrorKind) Error() string {
+	return string(k)
+}
+
+// CloudError 携带错误分类、说明和底层错误。
+type CloudError struct {
+	Kind    ErrorKind
+	Message string
+	Err     error
+}
+
+// Error 返回可读的错误描述。
+func (e *CloudError) Error() string {
+	switch {
+	case e.Message != "" && e.Err != nil:
+		return fmt.Sprintf("%s：%s：%v", e.Kind, e.Message, e.Err)
+	case e.Message != "":
+		return fmt.Sprintf("%s：%s", e.Kind, e.Message)
+	case e.Err != nil:
+		return fmt.Sprintf("%s：%v", e.Kind, e.Err)
+	default:
+		return string(e.Kind)
+	}
+}
+
+// Unwrap 暴露底层错误，保留 errors.Is / errors.AsType 语义。
+func (e *CloudError) Unwrap() error {
+	return e.Err
+}
+
+// Is 支持按 ErrorKind 或同类别的 *CloudError 匹配。
+func (e *CloudError) Is(target error) bool {
+	if k, ok := target.(ErrorKind); ok {
+		return e.Kind == k
+	}
+	if other, ok := target.(*CloudError); ok {
+		return other.Kind != "" && e.Kind == other.Kind
+	}
+	return false
+}
+
+// IsKind 判断错误是否属于指定分类（优先以最外层 *CloudError 为准）。
+func IsKind(err error, kind ErrorKind) bool {
+	if ce, ok := errors.AsType[*CloudError](err); ok {
+		return ce.Kind == kind
+	}
+	return errors.Is(err, kind)
+}
+
+// CreateSpec 描述创建一台云上临时 Runner 实例所需的全部参数。
+type CreateSpec struct {
+	Name                    string
+	ClusterTag              string
+	ProviderID              int64
+	TemplateID              int64
+	Platform                string
+	Spot                    bool
+	RequestID               string
+	TemplateConfig          json.RawMessage
+	ServerURL               string
+	EnrollToken             string
+	RunnerName              string
+	IdleTimeoutSeconds      int
+	FirstIdleTimeoutSeconds int
+	MaxLifetimeSeconds      int
+}
+
+// CreateResult 是创建实例成功后的远端标识与标签。
+type CreateResult struct {
+	Zone        string
+	ProviderRef string
+	Labels      map[string]string
+}
+
+// DeleteSpec 指定要删除的远端实例及其集群归属校验标签。
+type DeleteSpec struct {
+	Name        string
+	Zone        string
+	ProviderRef string
+	ClusterTag  string
+}
+
+// ListFilter 过滤列举的远端托管实例。
+type ListFilter struct {
+	ClusterTag string
+}
+
+// RemoteInstance 表示云端当前存在的一台 Kiln 托管实例。
+type RemoteInstance struct {
+	Name        string
+	Zone        string
+	ProviderRef string
+	Status      string
+	Labels      map[string]string
+	CreatedAt   time.Time
+}
+
+// Driver 负责某类云厂商的配置校验与 Provider 构造。
+type Driver interface {
+	Kind() Kind
+	ValidateProviderConfig(cfgJSON []byte, credsJSON []byte) (hint string, err error)
+	ValidateTemplateConfig(cfgJSON []byte) error
+	Open(cfgJSON []byte, credsJSON []byte) (Provider, error)
+}
+
+// Provider 面向单个已配置云账号的实例生命周期操作。
+type Provider interface {
+	Kind() Kind
+	TestConnection(ctx context.Context) error
+	CreateInstance(ctx context.Context, spec CreateSpec) (CreateResult, error)
+	DeleteInstance(ctx context.Context, spec DeleteSpec) error
+	ListInstances(ctx context.Context, filter ListFilter) ([]RemoteInstance, error)
+}
+
+// Registry 持有显式注册的云驱动集合，构造后只读，可并发访问。
+type Registry struct {
+	drivers map[Kind]Driver
+}
+
+// NewRegistry 用显式传入的驱动构造注册表。
+func NewRegistry(drivers ...Driver) *Registry {
+	m := make(map[Kind]Driver, len(drivers))
+	for _, d := range drivers {
+		if d == nil {
+			continue
+		}
+		m[d.Kind()] = d
+	}
+	return &Registry{drivers: m}
+}
+
+// Get 按驱动类型查找已注册的 Driver。
+func (r *Registry) Get(kind Kind) (Driver, bool) {
+	if r == nil {
+		return nil, false
+	}
+	d, ok := r.drivers[kind]
+	return d, ok
+}
+
+// Kinds 按字典序返回所有已注册的驱动类型。
+func (r *Registry) Kinds() []Kind {
+	if r == nil || len(r.drivers) == 0 {
+		return nil
+	}
+	out := make([]Kind, 0, len(r.drivers))
+	for k := range r.drivers {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
