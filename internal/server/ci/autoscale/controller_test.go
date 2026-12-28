@@ -1,0 +1,1013 @@
+package autoscale
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+
+	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
+	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1/runnerv1connect"
+	"github.com/hewenyu/kilnflow.dev/internal/cas"
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
+	"github.com/hewenyu/kilnflow.dev/internal/cloud/fakecloud"
+	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
+	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/retention"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/runnerapi"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
+	"github.com/hewenyu/kilnflow.dev/internal/server/logstore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
+	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
+	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+	"github.com/hewenyu/kilnflow.dev/internal/workflow"
+)
+
+type controllerHarness struct {
+	t      *testing.T
+	db     *store.DB
+	store  *Store
+	driver *fakecloud.Driver
+	fake   *fakecloud.Provider
+	ctrl   *Controller
+	hub    *notify.Hub
+	cas    *cas.FSStore
+	logs   *logstore.Store
+	client runnerv1connect.RunnerServiceClient
+
+	mu  sync.Mutex
+	now time.Time
+	seq atomic.Int64
+}
+
+func newControllerHarness(t *testing.T, mutate ...func(*ControllerConfig)) *controllerHarness {
+	t.Helper()
+	db := store.New(pgtest.Pool(t))
+	master := testMasterKey(11)
+	asStore := NewStore(db, master)
+	drv := fakecloud.NewDriver(cloud.KindGCP)
+	hub := notify.NewHub()
+	log := slog.New(slog.DiscardHandler)
+
+	casStore := &cas.FSStore{Root: t.TempDir()}
+	ls, err := logstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ob := outbox.NewWriter(false)
+	eng := engine.New(engine.Config{InfraRetryMax: 2, LeaseTTL: 2 * time.Minute}, engine.Deps{
+		DB: db, CAS: casStore, Outbox: ob, Hub: hub, Log: log,
+	})
+	sched := scheduler.New(scheduler.Config{LeaseTTL: 2 * time.Minute}, scheduler.Deps{
+		DB: db, Engine: eng, Outbox: ob, Log: log,
+	})
+	keys := auth.NewKeys([]byte("test-token-key"), []byte("test-cas-key"), "admin")
+	svc := runnerapi.New(runnerapi.Config{
+		LeaseTTL:        2 * time.Minute,
+		AcquireLongPoll: 50 * time.Millisecond,
+		MasterKey:       master,
+	}, runnerapi.Deps{
+		DB: db, CAS: casStore, Keys: keys, Logs: ls, Engine: eng, Scheduler: sched, Hub: hub, Log: log,
+	})
+	mux := http.NewServeMux()
+	mux.Handle(runnerv1connect.NewRunnerServiceHandler(svc))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	h := &controllerHarness{
+		t:      t,
+		db:     db,
+		store:  asStore,
+		driver: drv,
+		fake:   drv.Provider(),
+		hub:    hub,
+		cas:    casStore,
+		logs:   ls,
+		client: runnerv1connect.NewRunnerServiceClient(srv.Client(), srv.URL),
+		now:    time.Now().UTC(),
+	}
+	h.fake.SetNow(h.Now)
+
+	cfg := ControllerConfig{
+		Interval:           30 * time.Second,
+		OrphanInterval:     5 * time.Minute,
+		BootTimeout:        12 * time.Minute,
+		StockoutCooldown:   2 * time.Minute,
+		GlobalMaxInstances: 20,
+		PublicURL:          srv.URL,
+		ClusterTag:         "kiln",
+		OrphanGrace:        2 * time.Minute,
+		Now:                h.Now,
+	}
+	for _, fn := range mutate {
+		fn(&cfg)
+	}
+	h.ctrl = NewController(cfg, ControllerDeps{
+		DB:       db,
+		Store:    asStore,
+		Registry: cloud.NewRegistry(drv),
+		Hub:      hub,
+		Log:      log,
+	})
+	return h
+}
+
+func (h *controllerHarness) Now() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.now
+}
+
+func (h *controllerHarness) Advance(d time.Duration) {
+	h.mu.Lock()
+	h.now = h.now.Add(d)
+	h.mu.Unlock()
+}
+
+func (h *controllerHarness) exec(sql string, args ...any) {
+	h.t.Helper()
+	if _, err := h.db.Exec(h.t.Context(), sql, args...); err != nil {
+		h.t.Fatalf("%s：%v", sql, err)
+	}
+}
+
+func (h *controllerHarness) addProvider(name string, enabled bool, maxInst int) *CloudProvider {
+	h.t.Helper()
+	p, err := h.store.CreateProvider(h.t.Context(), ProviderInput{
+		Name:            name,
+		Kind:            string(cloud.KindGCP),
+		Enabled:         enabled,
+		MaxInstances:    maxInst,
+		Config:          json.RawMessage(`{"project_id":"demo","cluster_tag":"kiln"}`),
+		Credentials:     []byte(`{"client_email":"sa@demo.iam.gserviceaccount.com"}`),
+		CredentialsHint: "sa@demo",
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return p
+}
+
+func (h *controllerHarness) addTemplate(in TemplateInput) *CloudTemplate {
+	h.t.Helper()
+	tpl, err := h.store.CreateTemplate(h.t.Context(), in)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return tpl
+}
+
+func (h *controllerHarness) addPendingJob(platform string, exec workflow.ExecutorKind, cpu float64, memGiB int64, effects bool) int64 {
+	h.t.Helper()
+	n := h.seq.Add(1)
+	repoID := 2000 + n
+	h.exec(`INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url, max_concurrency)
+		VALUES ($1, 1, 1, 'org', $2, 'https://example.com/r.git', 8)`, repoID, fmt.Sprintf("repo-%d", n))
+	var runID int64
+	if err := h.db.QueryRow(h.t.Context(), `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'deadbeef', 'webhook', $2, 'active') RETURNING id`,
+		repoID, fmt.Sprintf("run-%d", n)).Scan(&runID); err != nil {
+		h.t.Fatal(err)
+	}
+	h.exec(`INSERT INTO run_reruns (run_id, rerun, state) VALUES ($1, 0, 'active')`, runID)
+	spec := workflow.Spec{
+		Platform:       platform,
+		Executor:       exec,
+		Container:      "alpine",
+		CPU:            cpu,
+		MemoryBytes:    memGiB * testGiB,
+		Effects:        effects,
+		Steps:          []workflow.StepSpec{{Name: "test", Run: "echo ok", Shell: "sh"}},
+		TimeoutMinutes: 10,
+	}
+	var jobID int64
+	if err := h.db.QueryRow(h.t.Context(), `INSERT INTO jobs (
+		kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, effects, state, priority, queued_at
+	) VALUES ('normal', $1, $2, $2, $2, $3, $4, $5, $6, 'pending', 1, now()) RETURNING id`,
+		runID, fmt.Sprintf("job-%d", n), store.MustJSON(spec), platform, exec, effects).Scan(&jobID); err != nil {
+		h.t.Fatal(err)
+	}
+	return jobID
+}
+
+func (h *controllerHarness) addPermanentRunner(name, platform string, cpu float64, memGiB int64, maxJobs int) int64 {
+	h.t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var id int64
+	if err := h.db.QueryRow(h.t.Context(), `INSERT INTO runners (name, kind, public_key, state, last_seen_at)
+		VALUES ($1, 'ci', $2, 'active', now()) RETURNING id`, name, pub).Scan(&id); err != nil {
+		h.t.Fatal(err)
+	}
+	capVal := store.RunnerCapacity{
+		Machine: store.Resources{CPU: cpu, Memory: memGiB * testGiB},
+		MaxJobs: maxJobs,
+	}
+	h.exec(`INSERT INTO ci_runners (runner_id, pool, platforms, executors, capacity)
+		VALUES ($1, 'default', $2, '{oci,host}', $3)`, id, []string{platform}, store.MustJSON(capVal))
+	return id
+}
+
+type simRunner struct {
+	h      *controllerHarness
+	id     int64
+	name   string
+	token  string
+	state  *runnerv1.RunnerState
+	enroll *runnerv1.EnrollResponse
+}
+
+func (h *controllerHarness) enrollSimulatedRunner(spec cloud.CreateSpec, cpu float64, memGiB int64, maxJobs int) *simRunner {
+	h.t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	st := &runnerv1.RunnerState{
+		Version:   "v1",
+		Platforms: []string{spec.Platform},
+		Executors: []string{"oci", "host"},
+		Capacity: &runnerv1.Capacity{
+			Machine: &runnerv1.Resources{Cpu: cpu, MemoryBytes: memGiB * testGiB},
+			MaxJobs: int32(maxJobs),
+		},
+	}
+	enr, err := h.client.Enroll(h.t.Context(), connect.NewRequest(&runnerv1.EnrollRequest{
+		Token:     spec.EnrollToken,
+		Name:      spec.RunnerName,
+		PublicKey: pub,
+		State:     st,
+	}))
+	if err != nil {
+		h.t.Fatalf("Enroll 模拟 Runner 失败：%v", err)
+	}
+	nonceBytes := make([]byte, 16)
+	_, _ = rand.Read(nonceBytes)
+	nonce := hex.EncodeToString(nonceBytes)
+	ts := time.Now().Unix()
+	msg := fmt.Sprintf("kiln-runner-auth:%d:%d:%s", enr.Msg.RunnerId, ts, nonce)
+	authResp, err := h.client.Authenticate(h.t.Context(), connect.NewRequest(&runnerv1.AuthenticateRequest{
+		RunnerId:  enr.Msg.RunnerId,
+		Timestamp: ts,
+		Nonce:     nonce,
+		Signature: ed25519.Sign(priv, []byte(msg)),
+	}))
+	if err != nil {
+		h.t.Fatalf("Authenticate 失败：%v", err)
+	}
+	return &simRunner{
+		h:      h,
+		id:     enr.Msg.RunnerId,
+		name:   spec.RunnerName,
+		token:  authResp.Msg.AccessToken,
+		state:  st,
+		enroll: enr.Msg,
+	}
+}
+
+func (r *simRunner) acquire() []*runnerv1.JobSpec {
+	r.h.t.Helper()
+	req := connect.NewRequest(&runnerv1.AcquireRequest{
+		State:     r.state,
+		MaxJobs:   1,
+		RequestId: fmt.Sprintf("acq-%d", r.h.seq.Add(1)),
+	})
+	req.Header().Set("Authorization", "Bearer "+r.token)
+	resp, err := r.h.client.Acquire(r.h.t.Context(), req)
+	if err != nil {
+		r.h.t.Fatalf("Acquire：%v", err)
+	}
+	return resp.Msg.Jobs
+}
+
+func (r *simRunner) completeSuccess(ref *runnerv1.AttemptRef) {
+	r.h.t.Helper()
+	omBytes := store.MustJSON(cas.OutputManifest{Schema: cas.OutputSchema})
+	omDigest := cas.Digest(omBytes)
+	if _, err := r.h.cas.Put(r.h.t.Context(), omDigest, bytes.NewReader(omBytes)); err != nil {
+		r.h.t.Fatal(err)
+	}
+	rmBytes := store.MustJSON(cas.ResultManifest{Schema: cas.ResultSchema, Outputs: map[string]string{"out": omDigest}})
+	rmDigest := cas.Digest(rmBytes)
+	if _, err := r.h.cas.Put(r.h.t.Context(), rmDigest, bytes.NewReader(rmBytes)); err != nil {
+		r.h.t.Fatal(err)
+	}
+	req := connect.NewRequest(&runnerv1.CompleteRequest{
+		Ref:                  ref,
+		Outcome:              runnerv1.Outcome_OUTCOME_SUCCEEDED,
+		ResultManifestDigest: rmDigest,
+	})
+	req.Header().Set("Authorization", "Bearer "+r.token)
+	if _, err := r.h.client.Complete(r.h.t.Context(), req); err != nil {
+		r.h.t.Fatalf("Complete(succeeded)：%v", err)
+	}
+}
+
+func (r *simRunner) completePreempted(ref *runnerv1.AttemptRef) {
+	r.h.t.Helper()
+	req := connect.NewRequest(&runnerv1.CompleteRequest{
+		Ref:        ref,
+		Outcome:    runnerv1.Outcome_OUTCOME_INFRA_ERROR,
+		ErrorClass: "infra.preempted",
+		Message:    "实例收到云厂商 Spot 抢占通知",
+	})
+	req.Header().Set("Authorization", "Bearer "+r.token)
+	if _, err := r.h.client.Complete(r.h.t.Context(), req); err != nil {
+		r.h.t.Fatalf("Complete(preempted)：%v", err)
+	}
+}
+
+func (r *simRunner) retire(reason string) {
+	r.h.t.Helper()
+	req := connect.NewRequest(&runnerv1.RetireRequest{Reason: reason})
+	req.Header().Set("Authorization", "Bearer "+r.token)
+	resp, err := r.h.client.Retire(r.h.t.Context(), req)
+	if err != nil {
+		r.h.t.Fatalf("Retire(%s)：%v", reason, err)
+	}
+	if !resp.Msg.Accepted {
+		r.h.t.Fatalf("Retire(%s) 应返回 accepted=true", reason)
+	}
+}
+
+func assertRunnerRevokedAndArchived(t *testing.T, db *store.DB, runnerID int64) {
+	t.Helper()
+	var rState string
+	var rDrain bool
+	var archivedAt *time.Time
+	if err := db.QueryRow(t.Context(), `SELECT r.state, r.drain, c.archived_at
+		FROM runners r JOIN ci_runners c ON c.runner_id=r.id WHERE r.id=$1`, runnerID).
+		Scan(&rState, &rDrain, &archivedAt); err != nil {
+		t.Fatal(err)
+	}
+	if rState != store.RunnerRevoked || !rDrain || archivedAt == nil {
+		t.Fatalf("临时 Runner 应被吊销并归档：state=%s drain=%v archived=%v", rState, rDrain, archivedAt)
+	}
+}
+
+func assertRetentionPurgesEphemeral(t *testing.T, h *controllerHarness, instID, runnerID, attID int64, runnerName string) {
+	t.Helper()
+	ctx := t.Context()
+	h.exec(`UPDATE cloud_instances SET terminated_at = now() - interval '13 hours' WHERE id=$1`, instID)
+	h.exec(`UPDATE ci_runners SET archived_at = now() - interval '13 hours' WHERE runner_id=$1`, runnerID)
+	collector := retention.New(retention.Config{Retention: 12 * time.Hour}, retention.Deps{
+		DB:      h.db,
+		CAS:     h.cas,
+		Logs:    h.logs,
+		Log:     slog.New(slog.DiscardHandler),
+		Purgers: []retention.Purger{h.store},
+	})
+	res, err := collector.Collect(ctx)
+	if err != nil {
+		t.Fatalf("retention.Collect 失败：%v", err)
+	}
+	if res.Domains["cloud_instances"] != 1 || res.Domains["ephemeral_runners"] != 1 {
+		t.Fatalf("retention 应清理 1 条云实例与 1 条临时 Runner，实际 %+v", res.Domains)
+	}
+	if _, err := h.store.GetInstance(ctx, instID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("过期云实例应已清理，实际 err=%v", err)
+	}
+	var attRunnerID *int64
+	var attRunnerName *string
+	if err := h.db.QueryRow(ctx, `SELECT runner_id, runner_name FROM attempts WHERE id=$1`, attID).
+		Scan(&attRunnerID, &attRunnerName); err != nil {
+		t.Fatal(err)
+	}
+	if attRunnerID != nil || attRunnerName == nil || *attRunnerName != runnerName {
+		t.Fatalf("历史 attempt 应保留回填后的 runner_name=%q，实际 id=%v name=%v", runnerName, attRunnerID, attRunnerName)
+	}
+	if afterUsage, err := h.store.ListMonthlyUsage(ctx, ""); err != nil || len(afterUsage) != 1 || afterUsage[0].Launches != 1 {
+		t.Fatalf("retention 清理后月度用量表必须长期保留：%+v err=%v", afterUsage, err)
+	}
+}
+
+func assertHardGapSpec(t *testing.T, spec cloud.CreateSpec) {
+	t.Helper()
+	if spec.EnrollToken == "" || spec.ServerURL == "" || !spec.Spot {
+		t.Fatalf("CreateSpec 基本字段异常：%+v", spec)
+	}
+	if spec.IdleTimeoutSeconds != 600 || spec.FirstIdleTimeoutSeconds != 300 || spec.MaxLifetimeSeconds != 21600 {
+		t.Fatalf("CreateSpec 超时参数异常：%+v", spec)
+	}
+}
+
+func assertHardGapEnrollResp(t *testing.T, resp *runnerv1.EnrollResponse) {
+	t.Helper()
+	if !resp.Ephemeral || !resp.Spot {
+		t.Fatalf("EnrollResponse 标记异常：%+v", resp)
+	}
+	if resp.IdleTimeoutSeconds != 600 || resp.FirstIdleTimeoutSeconds != 300 || resp.MaxLifetimeSeconds != 21600 {
+		t.Fatalf("EnrollResponse 超时参数异常：%+v", resp)
+	}
+}
+
+func assertMonthlyUsageIdempotent(t *testing.T, h *controllerHarness, instID int64, prov *CloudProvider, tpl *CloudTemplate) {
+	t.Helper()
+	ctx := t.Context()
+	repAgain, err := h.store.RecordMonthlyUsage(ctx, UsageReportInput{
+		InstanceID:   instID,
+		ProviderKind: prov.Kind,
+		ProviderName: prov.Name,
+		TemplateName: tpl.Name,
+	})
+	if err != nil || repAgain {
+		t.Fatalf("重复结算应返回 reported=false：rep=%v err=%v", repAgain, err)
+	}
+	usage, err := h.store.ListMonthlyUsage(ctx, "")
+	if err != nil || len(usage) != 1 {
+		t.Fatalf("月度用量记录异常：usage=%+v err=%v", usage, err)
+	}
+	u := usage[0]
+	if u.Launches != 1 || u.JobsExecuted != 1 || u.Failures != 0 || u.Preemptions != 0 {
+		t.Fatalf("月度用量计数不符：%+v", u)
+	}
+	if u.RuntimeSeconds < 500 || u.EstimatedCostUSD <= 0 {
+		t.Fatalf("月度用量时长或费用异常：%+v", u)
+	}
+}
+
+func TestController_HardGapLifecycleAndRetentionPurge(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-main", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID:              prov.ID,
+		Name:                    "linux-8c16g-spot",
+		ScaleMode:               ScaleModeMissingOnly,
+		Platforms:               []string{"linux/amd64"},
+		Executors:               []string{"oci", "host"},
+		CPU:                     8,
+		MemoryBytes:             16 * testGiB,
+		MaxJobs:                 1,
+		Spot:                    true,
+		HourlyCostUSD:           0.36,
+		MaxInstances:            3,
+		IdleTimeoutSeconds:      600,
+		FirstIdleTimeoutSeconds: 300,
+		MaxLifetimeSeconds:      21600,
+		ProviderConfig:          json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	// 常驻机只有 4C8G，无法满足 8C16G 任务（构成硬缺口，零宽限立即扩容）。
+	h.addPermanentRunner("perm-4c", "linux/amd64", 4, 8, 2)
+	jobID := h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 8, 16, false)
+
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce 扩容失败：%v", err)
+	}
+	created := h.fake.Created()
+	if len(created) != 1 {
+		t.Fatalf("应创建 1 台 8C16G 实例，实际 %d 台", len(created))
+	}
+	spec := created[0].Spec
+	assertHardGapSpec(t, spec)
+
+	inst, err := h.store.GetInstanceByName(ctx, spec.Name)
+	if err != nil || inst.State != InstanceBooting || inst.TriggerReason != TriggerMissing || inst.Zone != "us-central1-a" {
+		t.Fatalf("实例创建后状态异常：inst=%+v err=%v", inst, err)
+	}
+
+	sr := h.enrollSimulatedRunner(spec, 8, 16, 1)
+	assertHardGapEnrollResp(t, sr.enroll)
+	inst, err = h.store.GetInstance(ctx, inst.ID)
+	if err != nil || inst.State != InstanceOnline || inst.RunnerID == nil || *inst.RunnerID != sr.id {
+		t.Fatalf("Enroll 后实例应转为 online：inst=%+v err=%v", inst, err)
+	}
+
+	jobs := sr.acquire()
+	if len(jobs) != 1 || jobs[0].JobId != jobID {
+		t.Fatalf("临时 Runner 应领取 8C16G job %d，实际 %+v", jobID, jobs)
+	}
+	attID := jobs[0].Ref.AttemptId
+	sr.completeSuccess(jobs[0].Ref)
+	sr.retire("idle")
+
+	h.Advance(10 * time.Minute)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce 回收失败：%v", err)
+	}
+	if got := h.fake.Instances(); len(got) != 0 {
+		t.Fatalf("远端云实例应已销毁，残留 %+v", got)
+	}
+	inst, err = h.store.GetInstance(ctx, inst.ID)
+	if err != nil || inst.State != InstanceTerminated || !inst.BilledReported || inst.JobsExecuted != 1 || inst.TerminationReason != "idle" {
+		t.Fatalf("回收后实例状态异常：inst=%+v err=%v", inst, err)
+	}
+	assertRunnerRevokedAndArchived(t, h.db, sr.id)
+	assertMonthlyUsageIdempotent(t, h, inst.ID, prov, tpl)
+	assertRetentionPurgesEphemeral(t, h, inst.ID, sr.id, attID, sr.name)
+}
+
+func TestController_DrainingWaitsForRunningJobAndRetriesDelete(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-retry", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID:     prov.ID,
+		Name:           "linux-retry",
+		ScaleMode:      ScaleModeAuto,
+		Platforms:      []string{"linux/amd64"},
+		Executors:      []string{"oci"},
+		CPU:            4,
+		MemoryBytes:    8 * testGiB,
+		MaxJobs:        1,
+		MaxInstances:   3,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	spec := h.fake.Created()[0].Spec
+	sr := h.enrollSimulatedRunner(spec, 4, 8, 1)
+	jobs := sr.acquire()
+	if len(jobs) != 1 {
+		t.Fatalf("应领到 1 个 job，实际 %d", len(jobs))
+	}
+
+	// 仍在执行非抢占 job 时进入 draining，控制器不应提前删除 VM。
+	sr.retire("max_lifetime")
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.fake.Instances()) != 1 {
+		t.Fatalf("仍有运行中 job 时不应销毁 draining 实例，当前远端实例数=%d", len(h.fake.Instances()))
+	}
+
+	// job 完成后遇到一次云端删除失败：实例保持 deleting 并记录错误，下一轮重试成功并结算。
+	sr.completeSuccess(jobs[0].Ref)
+	h.fake.SetFailDelete(&cloud.CloudError{Kind: cloud.ErrTransient, Message: "临时网络故障"})
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := h.store.GetInstanceByName(ctx, spec.Name)
+	if err != nil || inst.State != InstanceDeleting || inst.LastError == "" {
+		t.Fatalf("删除失败后应保留 deleting 并记录 last_error：%+v err=%v", inst, err)
+	}
+
+	h.fake.SetFailDelete(nil)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	inst, err = h.store.GetInstance(ctx, inst.ID)
+	if err != nil || inst.State != InstanceTerminated || !inst.BilledReported {
+		t.Fatalf("重试删除后应完成终态结算：%+v err=%v", inst, err)
+	}
+	if len(h.fake.Instances()) != 0 {
+		t.Fatalf("远端实例应已删除，残留 %+v", h.fake.Instances())
+	}
+
+	// 从未在云端创建的 creating 实例超时后应直接终态结算，不调用 DeleteInstance。
+	delBefore := h.fake.Counts().Delete
+	stuck, _, _, err := h.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "vm-never-created", Spot: true, HourlyCostUSD: 0.2, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`UPDATE cloud_instances SET created_at = now() - interval '15 minutes' WHERE id=$1`, stuck.ID)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h.fake.Counts().Delete != delBefore {
+		t.Fatalf("无 zone/provider_ref 的 creating 实例不应调用 DeleteInstance：before=%d after=%d", delBefore, h.fake.Counts().Delete)
+	}
+	gotStuck, err := h.store.GetInstance(ctx, stuck.ID)
+	if err != nil || gotStuck.State != InstanceTerminated || gotStuck.TerminationReason != "boot_timeout" || !gotStuck.BilledReported {
+		t.Fatalf("超时 creating 实例状态异常：%+v err=%v", gotStuck, err)
+	}
+}
+
+func TestController_FirstIdleAndPreemptionAccounting(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-spot", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID:              prov.ID,
+		Name:                    "linux-4c-spot",
+		ScaleMode:               ScaleModeAuto,
+		Platforms:               []string{"linux/amd64"},
+		Executors:               []string{"oci"},
+		CPU:                     4,
+		MemoryBytes:             8 * testGiB,
+		MaxJobs:                 1,
+		Spot:                    true,
+		HourlyCostUSD:           0.18,
+		MaxInstances:            4,
+		IdleTimeoutSeconds:      600,
+		FirstIdleTimeoutSeconds: 300,
+		MaxLifetimeSeconds:      21600,
+		ProviderConfig:          json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	// 场景 1：白跑退役（first_idle，未执行任何 job）。
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	spec1 := h.fake.Created()[0].Spec
+	sr1 := h.enrollSimulatedRunner(spec1, 4, 8, 1)
+	sr1.retire("first_idle")
+	h.Advance(5 * time.Minute)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	inst1, err := h.store.GetInstanceByName(ctx, spec1.Name)
+	if err != nil || inst1.State != InstanceTerminated || inst1.TerminationReason != "first_idle" || inst1.JobsExecuted != 0 {
+		t.Fatalf("白跑实例终态异常：%+v err=%v", inst1, err)
+	}
+
+	// 场景 2：Spot 抢占（Complete 上报 infra.preempted 后即使 Retire 传 idle 也保留 preempted 并计入抢占次数）。
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	spec2 := h.fake.Created()[1].Spec
+	sr2 := h.enrollSimulatedRunner(spec2, 4, 8, 1)
+	jobs := sr2.acquire()
+	if len(jobs) != 1 {
+		t.Fatalf("应领到 1 个 job，实际 %d", len(jobs))
+	}
+	sr2.completePreempted(jobs[0].Ref)
+	sr2.retire("idle")
+	h.Advance(2 * time.Minute)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	inst2, err := h.store.GetInstanceByName(ctx, spec2.Name)
+	if err != nil || inst2.State != InstanceTerminated || inst2.TerminationReason != "preempted" || inst2.JobsExecuted != 1 {
+		t.Fatalf("抢占实例终态异常：%+v err=%v", inst2, err)
+	}
+
+	usage, err := h.store.ListMonthlyUsage(ctx, "")
+	if err != nil || len(usage) != 1 {
+		t.Fatalf("月度用量记录异常：%+v err=%v", usage, err)
+	}
+	if usage[0].TemplateName != tpl.Name || usage[0].Launches != 2 || usage[0].Preemptions != 1 || usage[0].JobsExecuted != 1 {
+		t.Fatalf("白跑+抢占月度统计不符：%+v", usage[0])
+	}
+}
+
+func TestController_MultiZoneStockoutFallbackAndCooldown(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-multi", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID:     prov.ID,
+		Name:           "linux-fallback",
+		ScaleMode:      ScaleModeAuto,
+		Platforms:      []string{"linux/amd64"},
+		Executors:      []string{"oci"},
+		CPU:            4,
+		MemoryBytes:    8 * testGiB,
+		MaxJobs:        1,
+		Spot:           true,
+		HourlyCostUSD:  0.20,
+		MaxInstances:   4,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a","us-central1-b"]}`),
+	})
+
+	// 可用区 a 缺货时自动回退至可用区 b 成功创建。
+	h.fake.SetStockoutZones("us-central1-a")
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.fake.Created(); len(got) != 1 || got[0].Result.Zone != "us-central1-b" {
+		t.Fatalf("应回退到 us-central1-b 创建实例，实际 %+v", got)
+	}
+
+	// 所有可用区均缺货时：实例记为 failed，记录失败统计并触发冷却期，冷却期内不再重复请求云端。
+	h.fake.SetStockoutZones("us-central1-a", "us-central1-b")
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotTpl, err := h.store.GetTemplate(ctx, tpl.ID)
+	if err != nil || gotTpl.CooldownUntil == nil || gotTpl.LastError == "" {
+		t.Fatalf("全区缺货后模板应进入冷却期并记录 last_error：tpl=%+v err=%v", gotTpl, err)
+	}
+	countsAfterFail := h.fake.Counts().Create
+
+	// 冷却期内再次协调，不应继续调用 CreateInstance。
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h.fake.Counts().Create != countsAfterFail {
+		t.Fatalf("冷却期内不应重试 CreateInstance：before=%d after=%d", countsAfterFail, h.fake.Counts().Create)
+	}
+
+	usage, err := h.store.ListMonthlyUsage(ctx, "")
+	if err != nil || len(usage) != 1 || usage[0].Launches != 1 || usage[0].Failures != 1 {
+		t.Fatalf("全区缺货失败应计入月度失败统计：%+v err=%v", usage, err)
+	}
+
+	// 冷却期结束后恢复库存，再次协调应成功创建并清空冷却和错误。
+	h.fake.SetStockoutZones()
+	h.Advance(3 * time.Minute)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.fake.Created()) != 2 {
+		t.Fatalf("冷却期满并恢复库存后应成功创建第 2 台实例，实际 %d", len(h.fake.Created()))
+	}
+	gotTpl, err = h.store.GetTemplate(ctx, tpl.ID)
+	if err != nil || gotTpl.CooldownUntil != nil || gotTpl.LastError != "" {
+		t.Fatalf("恢复创建成功后应清空冷却期与 last_error：%+v err=%v", gotTpl, err)
+	}
+}
+
+func TestController_SwitchesOffStillReclaimExistingVMs(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	prov := h.addProvider("gcp-toggle", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID:         prov.ID,
+		Name:               "linux-toggle",
+		ScaleMode:          ScaleModeAuto,
+		Platforms:          []string{"linux/amd64"},
+		Executors:          []string{"oci"},
+		CPU:                4,
+		MemoryBytes:        8 * testGiB,
+		MaxJobs:            1,
+		Spot:               true,
+		HourlyCostUSD:      0.20,
+		MaxInstances:       5,
+		IdleTimeoutSeconds: 600,
+		MaxLifetimeSeconds: 1800,
+		ProviderConfig:     json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	// 准备 4 台需要回收的实例：draining、boot_timeout、max_lifetime、offline>15m。
+	seedVM := func(name string, state InstanceState) *CloudInstance {
+		inst, _, _, err := h.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+			ProviderID: prov.ID, TemplateID: tpl.ID, Name: name, Spot: true, HourlyCostUSD: 0.2, TriggerReason: TriggerMissing,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.fake.SeedInstance(cloud.RemoteInstance{Name: name, Zone: "us-central1-a"})
+		if err := h.store.MarkInstanceBooting(ctx, inst.ID, "us-central1-a", "fake://gcp/zones/us-central1-a/instances/"+name); err != nil {
+			t.Fatal(err)
+		}
+		switch state {
+		case InstanceDraining:
+			if err := h.store.MarkInstanceDraining(ctx, inst.ID, "idle"); err != nil {
+				t.Fatal(err)
+			}
+		case InstanceOnline:
+			var runnerID int64
+			if err := h.db.QueryRow(ctx, `INSERT INTO runners (name, kind, public_key, state, last_seen_at)
+				VALUES ($1, 'ci', '\x01', 'active', now()) RETURNING id`, name).Scan(&runnerID); err != nil {
+				t.Fatal(err)
+			}
+			h.exec(`INSERT INTO ci_runners (runner_id, ephemeral, spot, cloud_instance_id) VALUES ($1, true, true, $2)`, runnerID, inst.ID)
+			if err := h.store.MarkInstanceOnline(ctx, inst.ID, runnerID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return inst
+	}
+
+	drainingInst := seedVM("vm-draining", InstanceDraining)
+	bootTimeoutInst := seedVM("vm-boot-timeout", InstanceBooting)
+	maxLifeInst := seedVM("vm-max-life", InstanceOnline)
+	offlineInst := seedVM("vm-offline", InstanceOnline)
+
+	// 让 bootTimeoutInst 超时 15m、maxLifeInst 超出 max_lifetime(30m)、offlineInst 失联 20m。
+	h.exec(`UPDATE cloud_instances SET created_at = now() - interval '15 minutes' WHERE id=$1`, bootTimeoutInst.ID)
+	h.exec(`UPDATE cloud_instances SET created_at = now() - interval '40 minutes', booted_at = now() - interval '40 minutes' WHERE id=$1`, maxLifeInst.ID)
+	h.exec(`UPDATE runners SET last_seen_at = now() - interval '20 minutes' WHERE name='vm-offline'`)
+
+	// 全局开关关闭 + 存在排队任务：绝不扩容，但 4 台实例全部回收销毁。
+	if err := h.store.SetGlobalEnabled(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.fake.Created()) != 0 {
+		t.Fatalf("全局开关关闭时不应创建新实例，实际 %d", len(h.fake.Created()))
+	}
+	if len(h.fake.Instances()) != 0 {
+		t.Fatalf("全局开关关闭时仍应销毁全部过期/draining 实例，残留 %+v", h.fake.Instances())
+	}
+	for id, wantReason := range map[int64]string{
+		drainingInst.ID:    "idle",
+		bootTimeoutInst.ID: "boot_timeout",
+		maxLifeInst.ID:     "max_lifetime",
+		offlineInst.ID:     "idle",
+	} {
+		got, err := h.store.GetInstance(ctx, id)
+		if err != nil || got.State != InstanceTerminated || got.TerminationReason != wantReason {
+			t.Fatalf("实例 %d 终态异常：got=%+v wantReason=%q err=%v", id, got, wantReason, err)
+		}
+	}
+
+	// 全局开关开启但 Provider 停用：仍不扩容，且能继续销毁该 Provider 下的 draining 实例。
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.SetProviderEnabled(ctx, prov.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	disabledProvInst := seedVM("vm-disabled-prov", InstanceDraining)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.fake.Created()) != 0 {
+		t.Fatalf("Provider 停用时不应创建新实例，实际 %d", len(h.fake.Created()))
+	}
+	if len(h.fake.Instances()) != 0 {
+		t.Fatalf("Provider 停用时仍应销毁既有 draining 实例，残留 %+v", h.fake.Instances())
+	}
+	got, err := h.store.GetInstance(ctx, disabledProvInst.ID)
+	if err != nil || got.State != InstanceTerminated {
+		t.Fatalf("停用 Provider 的实例应已销毁：%+v err=%v", got, err)
+	}
+}
+
+func TestController_OrphanReconciliationAndGrace(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	prov := h.addProvider("gcp-orphan", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID:     prov.ID,
+		Name:           "linux-orphan",
+		ScaleMode:      ScaleModeAuto,
+		Platforms:      []string{"linux/amd64"},
+		Executors:      []string{"oci"},
+		CPU:            4,
+		MemoryBytes:    8 * testGiB,
+		MaxJobs:        1,
+		MaxInstances:   4,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	// 活跃在册实例：不应被孤儿对账删除。
+	tracked, _, _, err := h.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "vm-tracked", Spot: true, HourlyCostUSD: 0.2, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.MarkInstanceBooting(ctx, tracked.ID, "us-central1-a", "fake://gcp/zones/us-central1-a/instances/vm-tracked"); err != nil {
+		t.Fatal(err)
+	}
+
+	now := h.Now()
+	h.fake.SeedInstances(
+		cloud.RemoteInstance{Name: "vm-tracked", Zone: "us-central1-a", CreatedAt: now.Add(-10 * time.Minute)},
+		cloud.RemoteInstance{Name: "vm-orphan-fresh", Zone: "us-central1-a", CreatedAt: now.Add(-30 * time.Second)},
+		cloud.RemoteInstance{Name: "vm-orphan-stale", Zone: "us-central1-a", CreatedAt: now.Add(-5 * time.Minute)},
+		cloud.RemoteInstance{
+			Name:      "vm-other-cluster",
+			Zone:      "us-central1-a",
+			CreatedAt: now.Add(-10 * time.Minute),
+			Labels:    map[string]string{"managed-by": "kiln", "kiln-cluster": "other"},
+		},
+	)
+
+	if err := h.ctrl.ReconcileOrphansOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	remaining := map[string]bool{}
+	for _, inst := range h.fake.Instances() {
+		remaining[inst.Name] = true
+	}
+	if remaining["vm-orphan-stale"] {
+		t.Fatal("超过宽限期的孤儿 VM 应被清理")
+	}
+	for _, keep := range []string{"vm-tracked", "vm-orphan-fresh", "vm-other-cluster"} {
+		if !remaining[keep] {
+			t.Errorf("实例 %s 不应被清理，当前存活 %+v", keep, remaining)
+		}
+	}
+
+	// 推进时钟超过 OrphanInterval（5m）和 OrphanGrace（2m），通过 ReconcileOnce 周期对账清理先前的新生孤儿。
+	h.Advance(6 * time.Minute)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	remaining = map[string]bool{}
+	for _, inst := range h.fake.Instances() {
+		remaining[inst.Name] = true
+	}
+	if remaining["vm-orphan-fresh"] {
+		t.Fatal("宽限期过后周期对账应清理孤儿 VM vm-orphan-fresh")
+	}
+	if !remaining["vm-tracked"] || !remaining["vm-other-cluster"] {
+		t.Fatalf("在册实例与其他集群实例应继续保留，当前 %+v", remaining)
+	}
+}
+
+func TestController_AdvisoryLockAndRunLoop(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t, func(cfg *ControllerConfig) {
+		cfg.Interval = time.Hour
+	})
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-lock", true, 5)
+	h.addTemplate(TemplateInput{
+		ProviderID:     prov.ID,
+		Name:           "linux-lock",
+		ScaleMode:      ScaleModeAuto,
+		Platforms:      []string{"linux/amd64"},
+		Executors:      []string{"oci"},
+		CPU:            4,
+		MemoryBytes:    8 * testGiB,
+		MaxJobs:        1,
+		MaxInstances:   2,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+
+	// 另一连接持有同名 advisory lock 时，ReconcileOnce 应直接跳过且不报错。
+	conn, err := h.db.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	unlock, locked, err := store.TryAdvisoryLock(ctx, conn, autoscaleLockKey)
+	if err != nil || !locked {
+		t.Fatalf("测试获取 advisory lock 失败：locked=%v err=%v", locked, err)
+	}
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("锁被占用时 ReconcileOnce 不应报错：%v", err)
+	}
+	if len(h.fake.Created()) != 0 {
+		t.Fatal("锁被占用时不应执行扩容")
+	}
+	if err := unlock(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 启动事件驱动 Run 循环，由 hub.All() 唤醒并完成扩容，ctx 取消后干净退出。
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ctrl.Run(runCtx)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for len(h.fake.Created()) == 0 {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("Run 循环未在 5 秒内完成扩容")
+		}
+		h.hub.All()
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ctx 取消后 Run 未退出")
+	}
+}

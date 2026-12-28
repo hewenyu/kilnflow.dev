@@ -567,6 +567,79 @@ func (s *Store) MarkInstanceBooting(ctx context.Context, id int64, zone, provide
 	return nil
 }
 
+// AttachInstanceCloudRef 在实例已进入 booting/online/draining/deleting 时补写可用区与云端引用。
+func (s *Store) AttachInstanceCloudRef(ctx context.Context, id int64, zone, providerRef string) error {
+	_, err := s.db.Exec(ctx, `UPDATE cloud_instances
+		SET zone=coalesce(nullif(zone, ''), $2),
+			provider_ref=coalesce(nullif(provider_ref, ''), $3),
+			last_error=''
+		WHERE id=$1 AND state IN ('booting','online','draining','deleting')`, id, zone, providerRef)
+	return err
+}
+
+// SetInstanceLastError 记录云实例最近一次操作错误。
+func (s *Store) SetInstanceLastError(ctx context.Context, id int64, lastErr string) error {
+	_, err := s.db.Exec(ctx, `UPDATE cloud_instances SET last_error=$2 WHERE id=$1`, id, lastErr)
+	return err
+}
+
+// FinalizeTerminatedInstance 在单个事务中将云实例标记为 terminated，并吊销归档其关联的临时 Runner。
+func (s *Store) FinalizeTerminatedInstance(ctx context.Context, id int64, reason string) (*CloudInstance, error) {
+	var inst *CloudInstance
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		got, qerr := scanInstance(tx.QueryRow(ctx, `UPDATE cloud_instances
+			SET state='terminated',
+				termination_reason=CASE
+					WHEN termination_reason='preempted' THEN termination_reason
+					WHEN $2<>'' THEN $2
+					ELSE termination_reason
+				END,
+				terminated_at=coalesce(terminated_at, now())
+			WHERE id=$1 AND state NOT IN ('terminated','failed')
+			RETURNING `+instanceCols, id, reason))
+		if errors.Is(qerr, ErrNotFound) {
+			got, qerr = scanInstance(tx.QueryRow(ctx, `SELECT `+instanceCols+` FROM cloud_instances WHERE id=$1`, id))
+			if qerr != nil {
+				return qerr
+			}
+			inst = got
+			return nil
+		}
+		if qerr != nil {
+			return qerr
+		}
+		var runnerID int64
+		if got.RunnerID != nil {
+			runnerID = *got.RunnerID
+		}
+		if _, qerr = tx.Exec(ctx, `UPDATE runners
+			SET state=$1, drain=true
+			WHERE id=$2 OR id IN (SELECT runner_id FROM ci_runners WHERE cloud_instance_id=$3)`,
+			store.RunnerRevoked, runnerID, id); qerr != nil {
+			return qerr
+		}
+		if _, qerr = tx.Exec(ctx, `UPDATE ci_runners
+			SET archived_at=coalesce(archived_at, now())
+			WHERE runner_id=$1 OR cloud_instance_id=$2`, runnerID, id); qerr != nil {
+			return qerr
+		}
+		inst = got
+		return nil
+	})
+	return inst, err
+}
+
+// ListUnbilledTerminalInstances 返回已进入终态但尚未入账月度用量的云实例。
+func (s *Store) ListUnbilledTerminalInstances(ctx context.Context) ([]CloudInstance, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+instanceCols+` FROM cloud_instances
+		WHERE state IN ('terminated','failed') AND billed_reported=false ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectInstances(rows)
+}
+
 // MarkInstanceOnline 将实例绑定已注册的 Runner 并推进为 online。
 func (s *Store) MarkInstanceOnline(ctx context.Context, id, runnerID int64) error {
 	tag, err := s.db.Exec(ctx, `UPDATE cloud_instances

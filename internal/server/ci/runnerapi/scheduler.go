@@ -27,12 +27,16 @@ import (
 
 // runnerInfo 是领取时用到的 CI Runner 信息（来自 runners 和 ci_runners）。
 type runnerInfo struct {
-	ID        int64
-	Name      string
-	Pool      string
-	Drain     bool
-	Platforms []string
-	Executors []string
+	ID              int64
+	Name            string
+	Pool            string
+	Drain           bool
+	Ephemeral       bool
+	Spot            bool
+	CloudInstanceID *int64
+	Terminate       bool
+	Platforms       []string
+	Executors       []string
 }
 
 // touchRunner 记录 Runner 在线；st 不为 nil 时同时更新它上报的平台、executor、资源、容量、缓存清单和清理结果。
@@ -61,7 +65,10 @@ func (s *Service) touchRunner(ctx context.Context, runnerID int64, st *runnerv1.
 			return ri, err
 		}
 	}
-	if err := s.db.QueryRow(ctx, `SELECT `+runnerInfoCols+` FROM runners r JOIN ci_runners c ON c.runner_id=r.id WHERE r.id=$1`, runnerID).
+	if err := s.db.QueryRow(ctx, `SELECT `+runnerInfoCols+` FROM runners r
+		JOIN ci_runners c ON c.runner_id=r.id
+		LEFT JOIN cloud_instances ci ON ci.id=c.cloud_instance_id
+		WHERE r.id=$1`, runnerID).
 		Scan(ri.scanDest()...); err != nil {
 		return ri, err
 	}
@@ -71,11 +78,12 @@ func (s *Service) touchRunner(ctx context.Context, runnerID int64, st *runnerv1.
 	return ri, s.recordPurgeResults(ctx, runnerID, st.GetPurgeResults())
 }
 
-// runnerInfoCols 是 runnerInfo 读取的列（runners r、ci_runners c），顺序与 scanDest 一致。
-const runnerInfoCols = `r.name, c.pool, r.drain, c.platforms, c.executors`
+// runnerInfoCols 是 runnerInfo 读取的列（runners r、ci_runners c、cloud_instances ci），顺序与 scanDest 一致。
+const runnerInfoCols = `r.name, c.pool, r.drain, c.ephemeral, c.spot, c.cloud_instance_id,
+	coalesce(ci.state IN ('draining', 'deleting'), false), c.platforms, c.executors`
 
 func (ri *runnerInfo) scanDest() []any {
-	return []any{&ri.Name, &ri.Pool, &ri.Drain, &ri.Platforms, &ri.Executors}
+	return []any{&ri.Name, &ri.Pool, &ri.Drain, &ri.Ephemeral, &ri.Spot, &ri.CloudInstanceID, &ri.Terminate, &ri.Platforms, &ri.Executors}
 }
 
 // recordPurgeResults 记录 Runner 执行完的缓存清理请求的结果（只更新属于这台 Runner、还没有完成的）。
@@ -146,7 +154,8 @@ func (s *Service) acquire(ctx context.Context, runnerID int64, req *runnerv1.Acq
 	if err != nil {
 		return nil, err
 	}
-	resp := &runnerv1.AcquireResponse{Directives: &runnerv1.RunnerDirectives{Drain: ri.Drain, CachePurges: purges}}
+	drain := ri.Drain || ri.Terminate
+	resp := &runnerv1.AcquireResponse{Directives: &runnerv1.RunnerDirectives{Drain: drain, Terminate: ri.Terminate, CachePurges: purges}}
 	// 自升级（PLAN #27.13）：记录上报的状态（必要时结束升级请求），下发进行中的请求、registry 和检查序号
 	if err := s.upgradeDirectives(ctx, ri, req, resp.Directives); err != nil {
 		return nil, err
@@ -164,7 +173,7 @@ func (s *Service) acquire(ctx context.Context, runnerID int64, req *runnerv1.Acq
 		}
 	}
 	// 有待执行的清理请求时 Runner 不会执行新任务（等空闲后先清理），这一轮不领取
-	if ri.Drain || req.MaxJobs <= 0 || len(purges) > 0 {
+	if drain || req.MaxJobs <= 0 || len(purges) > 0 {
 		return resp, nil
 	}
 	wait := s.cfg.AcquireLongPoll
@@ -192,6 +201,9 @@ func (s *Service) acquire(ctx context.Context, runnerID int64, req *runnerv1.Acq
 		case errors.Is(err, scheduler.ErrDrained):
 			// 长轮询期间被暂停接单：立即返回最新的指令
 			resp.Directives.Drain = true
+			if term, qerr := s.runnerTerminating(ctx, ri.ID); qerr == nil && term {
+				resp.Directives.Terminate = true
+			}
 			return resp, nil
 		case err != nil:
 			return nil, err
@@ -252,8 +264,20 @@ func (s *Service) afterWait(ctx context.Context, ri *runnerInfo, resp *runnerv1.
 	// 等待期间管理员创建、取消了升级请求或请求检查（会通知长轮询）：重新决定指令，变了就立即返回；到期返回前
 	// 也重新决定，不下发长轮询开始时算出的旧指令
 	changed, err := s.refreshUpgrade(ctx, ri, resp.Directives)
-	if err != nil || !woke || changed {
+	if err != nil {
 		return true, err
+	}
+	term, err := s.runnerTerminating(ctx, ri.ID)
+	if err != nil {
+		return true, err
+	}
+	if term {
+		resp.Directives.Drain = true
+		resp.Directives.Terminate = true
+		return true, nil
+	}
+	if !woke || changed {
+		return true, nil
 	}
 	// 等待期间发起的缓存清理请求：立即返回，让 Runner 尽快收到
 	purges, err := s.pendingPurges(ctx, ri.ID)
@@ -265,6 +289,22 @@ func (s *Service) afterWait(ctx context.Context, ri *runnerInfo, resp *runnerv1.
 		return true, nil
 	}
 	return false, nil
+}
+
+func (s *Service) runnerTerminating(ctx context.Context, runnerID int64) (bool, error) {
+	select {
+	case <-ctx.Done():
+		return false, nil
+	default:
+	}
+	var term bool
+	err := s.db.QueryRow(ctx, `SELECT coalesce(ci.state IN ('draining', 'deleting'), false)
+		FROM ci_runners c LEFT JOIN cloud_instances ci ON ci.id=c.cloud_instance_id
+		WHERE c.runner_id=$1`, runnerID).Scan(&term)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return term, err
 }
 
 // refreshUpgrade 按当前的升级请求、registry 和检查序号重新决定要下发的内容写到 d，返回是否与之前不同。不再记录上报的
