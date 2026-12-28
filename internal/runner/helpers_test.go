@@ -132,11 +132,15 @@ type fakeServer struct {
 	jobs        []*runnerv1.JobSpec // 下一次 Acquire 返回的 job
 	acquires    []*runnerv1.AcquireRequest
 	acquireErrs []error // 依次作为 Acquire 的错误返回（之后恢复正常）
+	acquireFail error   // 非 nil 时所有 Acquire 持续返回该错误
 	drain       bool    // Acquire 的响应中带 drain 指令
+	terminate   bool    // Acquire 的响应中带 terminate 指令
 	// upgrade 不为 nil 时 Acquire 的响应中带这个升级指令，并且立即返回（不长轮询：让 Runner 在执行任务期间也不停地收到指令）
 	upgrade     *runnerv1.UpgradeDirective
 	acquireHook func(*runnerv1.AcquireRequest)
 	wake        chan struct{} // 有新的 job 时唤醒长轮询
+
+	retires []string // 收到的 Retire reason 列表
 
 	// 每个 attempt 当前的 epoch；请求中的 epoch 不一致时返回 STALE_EPOCH
 	epochs map[int64]int64
@@ -632,6 +636,22 @@ func (f *fakeServer) acquireRequests() []*runnerv1.AcquireRequest {
 	return append([]*runnerv1.AcquireRequest(nil), f.acquires...)
 }
 
+func (f *fakeServer) retireReasons() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.retires)
+}
+
+func (f *fakeServer) setTerminate() {
+	f.mu.Lock()
+	f.terminate = true
+	f.mu.Unlock()
+	select {
+	case f.wake <- struct{}{}:
+	default:
+	}
+}
+
 // popErr 取出 errs 中的第一个错误。
 func popErr(errs *[]error) error {
 	if len(*errs) == 0 {
@@ -678,6 +698,9 @@ func (f *fakeServer) Acquire(ctx context.Context, req *connect.Request[runnerv1.
 	f.acquires = append(f.acquires, req.Msg)
 	hook := f.acquireHook
 	err := popErr(&f.acquireErrs)
+	if err == nil {
+		err = f.acquireFail
+	}
 	f.mu.Unlock()
 	if hook != nil {
 		hook(req.Msg)
@@ -688,15 +711,18 @@ func (f *fakeServer) Acquire(ctx context.Context, req *connect.Request[runnerv1.
 	for {
 		f.mu.Lock()
 		// registry 指向不可达的本机地址：升级测试中 Runner 查询 latest 时不访问外网
-		resp := &runnerv1.AcquireResponse{Directives: &runnerv1.RunnerDirectives{Drain: f.drain, Upgrade: f.upgrade, UpgradeRegistry: "http://127.0.0.1:1/"}}
-		if !f.drain && req.Msg.MaxJobs > 0 && len(f.jobs) > 0 {
+		resp := &runnerv1.AcquireResponse{Directives: &runnerv1.RunnerDirectives{
+			Drain: f.drain, Terminate: f.terminate, Upgrade: f.upgrade, UpgradeRegistry: "http://127.0.0.1:1/",
+		}}
+		if !f.drain && !f.terminate && req.Msg.MaxJobs > 0 && len(f.jobs) > 0 {
 			n := min(int(req.Msg.MaxJobs), len(f.jobs))
 			resp.Jobs, f.jobs = f.jobs[:n], f.jobs[n:]
 		}
 		drain := f.drain
+		terminate := f.terminate
 		f.mu.Unlock()
 		// 与 Server 一致：不领取任务（max_jobs 为 0）时立即返回
-		if len(resp.Jobs) > 0 || drain || req.Msg.MaxJobs <= 0 || resp.Directives.Upgrade != nil {
+		if len(resp.Jobs) > 0 || drain || terminate || req.Msg.MaxJobs <= 0 || resp.Directives.Upgrade != nil {
 			return connect.NewResponse(resp), nil
 		}
 		// 长轮询：等新的 job 或请求结束
@@ -706,6 +732,16 @@ func (f *fakeServer) Acquire(ctx context.Context, req *connect.Request[runnerv1.
 		case <-f.wake:
 		}
 	}
+}
+
+func (f *fakeServer) Retire(_ context.Context, req *connect.Request[runnerv1.RetireRequest]) (*connect.Response[runnerv1.RetireResponse], error) {
+	if err := f.authorize(req.Header(), nil); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	f.retires = append(f.retires, req.Msg.Reason)
+	f.mu.Unlock()
+	return connect.NewResponse(&runnerv1.RetireResponse{Accepted: true}), nil
 }
 
 // FetchCredentials 是旧 RPC：新 Runner 不调用，只记次数。

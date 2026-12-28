@@ -143,6 +143,12 @@ func (c *Client) HTTP() *http.Client { return c.http }
 // RPC 返回 kiln.runner.v1 的客户端。
 func (c *Client) RPC() runnerv1connect.RunnerServiceClient { return c.rpc }
 
+// Retire 向 Server 报告弹性临时 Runner 优雅退役。
+func (c *Client) Retire(ctx context.Context, reason string) error {
+	_, err := Call(ctx, c, c.rpc.Retire, &runnerv1.RetireRequest{Reason: reason})
+	return err
+}
+
 // Authenticate 返回有效的 access token：快过期时用私钥签名重新认证。已被吊销时返回 ErrRevoked。
 // 同一时刻只有一个认证请求发往 Server（single-flight），其他调用者等它的结果；等待期间 ctx 结束就返回 ctx.Err()，
 // 不会因为别人在认证而忽略自己的取消。认证本身不持有 mutex，不会阻塞其他调用的读取。

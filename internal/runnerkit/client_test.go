@@ -269,3 +269,94 @@ func (a authOnly) Authenticate(context.Context, *connect.Request[runnerv1.Authen
 	a.n.Add(1)
 	return connect.NewResponse(&runnerv1.AuthenticateResponse{AccessToken: "t", ExpiresAt: time.Now().Add(time.Hour).Unix()}), nil
 }
+
+type retireEnrollHandler struct {
+	runnerv1connect.UnimplementedRunnerServiceHandler
+	auths       atomic.Int64
+	retireCalls atomic.Int64
+	failFirst   bool
+	gotReason   string
+}
+
+func (h *retireEnrollHandler) Enroll(context.Context, *connect.Request[runnerv1.EnrollRequest]) (*connect.Response[runnerv1.EnrollResponse], error) {
+	return connect.NewResponse(&runnerv1.EnrollResponse{
+		RunnerId:                42,
+		Pool:                    "cloud-gcp",
+		Kind:                    "ci",
+		Ephemeral:               true,
+		Spot:                    true,
+		IdleTimeoutSeconds:      600,
+		FirstIdleTimeoutSeconds: 180,
+		MaxLifetimeSeconds:      14400,
+	}), nil
+}
+
+func (h *retireEnrollHandler) Authenticate(context.Context, *connect.Request[runnerv1.AuthenticateRequest]) (*connect.Response[runnerv1.AuthenticateResponse], error) {
+	n := h.auths.Add(1)
+	return connect.NewResponse(&runnerv1.AuthenticateResponse{
+		AccessToken: "tok-" + string(rune('0'+n)),
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	}), nil
+}
+
+func (h *retireEnrollHandler) Retire(_ context.Context, req *connect.Request[runnerv1.RetireRequest]) (*connect.Response[runnerv1.RetireResponse], error) {
+	call := h.retireCalls.Add(1)
+	if h.failFirst && call == 1 {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("token 过期"))
+	}
+	h.gotReason = req.Msg.Reason
+	return connect.NewResponse(&runnerv1.RetireResponse{Accepted: true}), nil
+}
+
+func TestEnrollPopulatesEphemeralState(t *testing.T) {
+	t.Parallel()
+	handler := &retireEnrollHandler{}
+	mux := http.NewServeMux()
+	mux.Handle(runnerv1connect.NewRunnerServiceHandler(handler))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	h := &Home{Dir: t.TempDir(), Prog: testProgram}
+	st, err := Enroll(t.Context(), h, srv.URL, "tok", "ep-runner", &runnerv1.RunnerState{})
+	if err != nil {
+		t.Fatalf("Enroll = %v", err)
+	}
+	want := State{
+		Server:                  srv.URL,
+		RunnerID:                42,
+		Name:                    "ep-runner",
+		Pool:                    "cloud-gcp",
+		Ephemeral:               true,
+		Spot:                    true,
+		IdleTimeoutSeconds:      600,
+		FirstIdleTimeoutSeconds: 180,
+		MaxLifetimeSeconds:      14400,
+	}
+	if *st != want {
+		t.Fatalf("Enroll State = %+v，期望 %+v", *st, want)
+	}
+	loaded, err := h.LoadState()
+	if err != nil || *loaded != want {
+		t.Fatalf("LoadState = %+v, %v，期望 %+v", loaded, err, want)
+	}
+}
+
+func TestClientRetireRetriesOnUnauthenticated(t *testing.T) {
+	t.Parallel()
+	handler := &retireEnrollHandler{failFirst: true}
+	mux := http.NewServeMux()
+	mux.Handle(runnerv1connect.NewRunnerServiceHandler(handler))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	cl := NewClient(srv.URL, 42, ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)))
+	if err := cl.Retire(t.Context(), "idle"); err != nil {
+		t.Fatalf("Retire = %v", err)
+	}
+	if handler.gotReason != "idle" {
+		t.Errorf("reason = %q，期望 idle", handler.gotReason)
+	}
+	if handler.retireCalls.Load() != 2 || handler.auths.Load() != 2 {
+		t.Errorf("retireCalls = %d, auths = %d，期望都为 2", handler.retireCalls.Load(), handler.auths.Load())
+	}
+}

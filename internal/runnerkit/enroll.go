@@ -48,7 +48,17 @@ func Enroll(ctx context.Context, h *Home, server, token, name string, state *run
 	if kind := cmp.Or(resp.Msg.Kind, "ci"); kind != h.Prog.Kind {
 		return nil, fmt.Errorf("注册令牌的类型是 %s，%s 需要 %s 类型的令牌", kind, h.Prog.Name, h.Prog.Kind)
 	}
-	st := &State{Server: server, RunnerID: resp.Msg.RunnerId, Name: name, Pool: resp.Msg.Pool}
+	st := &State{
+		Server:                  server,
+		RunnerID:                resp.Msg.RunnerId,
+		Name:                    name,
+		Pool:                    resp.Msg.Pool,
+		Ephemeral:               resp.Msg.Ephemeral,
+		Spot:                    resp.Msg.Spot,
+		IdleTimeoutSeconds:      int(resp.Msg.IdleTimeoutSeconds),
+		FirstIdleTimeoutSeconds: int(resp.Msg.FirstIdleTimeoutSeconds),
+		MaxLifetimeSeconds:      int(resp.Msg.MaxLifetimeSeconds),
+	}
 	if err := h.SaveState(st); err != nil {
 		return nil, err
 	}

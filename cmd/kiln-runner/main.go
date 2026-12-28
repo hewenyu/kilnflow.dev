@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -33,6 +34,10 @@ const usage = `用法：kiln-runner <命令> [参数]
          [--interactive] [--runtime-source URL]     或用 --runtime-source / --go-source / --node-source / --pnpm-source /
          [--node-source URL] [--cmake-source URL] … --bun-source / --cmake-source / --ninja-source / --sccache-source 及 --runtime-fallback 写入 config.toml
   run                                               前台运行（不自动切换版本：收到升级指令时只下载核对，上报需要手动升级）
+  run-ephemeral [--server URL] [--token TOKEN]      注册并运行弹性临时 Runner（关闭自升级，空闲、超时、收到终止指令或抢占通知后退役）
+                [--name NAME] [--cloud-metadata gcp]
+                [--poweroff-on-exit] [--idle-timeout D]
+                [--first-idle-timeout D] [--max-lifetime D]
   launch                                            服务入口：按 bin/state.json 启动当前版本或正在试的新版本（自升级，service install 写入）
   service install | uninstall                       安装为开机自启的服务（macOS LaunchAgent / systemd 用户服务）；
                                                     入口是启动器 bin/launcher，收到升级指令后自动切换、失败自动回滚
@@ -76,6 +81,8 @@ type app struct {
 	stdout, stderr io.Writer
 	// runGC 执行清理，为 nil 时用 runner.GC（测试替换它，观察清理期间的状态）。
 	runGC func(context.Context, *runner.Config, runner.GCOptions, *slog.Logger) *runner.GCReport
+	// poweroffFn 替换关机钩子，为 nil 时使用平台默认关机命令（测试注入）。
+	poweroffFn func() error
 }
 
 func main() {
@@ -117,6 +124,8 @@ func (a *app) execute(ctx context.Context, args []string) error {
 		return a.enroll(ctx, rest)
 	case "run":
 		return a.runForeground(ctx)
+	case "run-ephemeral":
+		return a.runEphemeral(ctx, rest)
 	case "launch":
 		return runner.Launch(ctx, runner.DefaultDir())
 	case "service":
@@ -254,6 +263,99 @@ func (a *app) runForeground(ctx context.Context) error {
 			log.Error("Runner 已被吊销，退出；需要重新注册")
 			// 退出码 0：服务只在非 0 退出或被信号杀死时重启（launchd SuccessfulExit=false、systemd Restart=on-failure），
 			// 被吊销后不再被拉起
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// runEphemeral 注册并运行弹性临时 Runner：从注册响应读取默认生命周期参数（命令行参数优先），禁用自升级。
+func (a *app) runEphemeral(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("run-ephemeral", flag.ContinueOnError)
+	fs.SetOutput(a.stderr)
+	server := fs.String("server", os.Getenv("KILN_SERVER"), "Server 地址（也可用 KILN_SERVER）")
+	token := fs.String("token", os.Getenv("KILN_ENROLL_TOKEN"), "注册令牌（也可用 KILN_ENROLL_TOKEN）")
+	name := fs.String("name", os.Getenv("KILN_RUNNER_NAME"), "Runner 名称（也可用 KILN_RUNNER_NAME，默认主机名）")
+	cloudMetadata := fs.String("cloud-metadata", "", "云厂商元数据检测模式（支持 gcp）")
+	poweroffOnExit := fs.Bool("poweroff-on-exit", false, "退出时执行系统关机，防止云主机残留")
+	idleTimeout := fs.Duration("idle-timeout", 0, "覆盖空闲退役超时（例如 10m）")
+	firstIdleTimeout := fs.Duration("first-idle-timeout", 0, "覆盖首次无任务空闲退役超时（例如 5m）")
+	maxLifetime := fs.Duration("max-lifetime", 0, "覆盖最大存活时长（例如 6h）")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return &usageError{}
+	}
+	if fs.NArg() > 0 {
+		return usageErrorf("多余的参数 %q", fs.Args())
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+
+	meta := strings.ToLower(strings.TrimSpace(*cloudMetadata))
+	if meta != "" && meta != "gcp" {
+		return usageErrorf("不支持的 --cloud-metadata %q（目前仅支持 gcp）", *cloudMetadata)
+	}
+	for _, check := range []struct {
+		name string
+		val  time.Duration
+	}{
+		{"idle-timeout", *idleTimeout},
+		{"first-idle-timeout", *firstIdleTimeout},
+		{"max-lifetime", *maxLifetime},
+	} {
+		if visited[check.name] && check.val <= 0 {
+			return usageErrorf("--%s 必须大于 0", check.name)
+		}
+	}
+
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	serverURL := cmp.Or(*server, cfg.Server)
+	if serverURL == "" || *token == "" {
+		return usageErrorf("需要 --server（或 KILN_SERVER）和 --token（或 KILN_ENROLL_TOKEN）")
+	}
+	log, closeLog, err := a.serviceLogger()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = closeLog() }()
+
+	disabled := false
+	cfg.Upgrade = &disabled
+	st, err := runner.Enroll(ctx, cfg, serverURL, *token, *name)
+	if err != nil {
+		return err
+	}
+	opts := runner.EphemeralOptions{
+		Enabled:          true,
+		IdleTimeout:      time.Duration(st.IdleTimeoutSeconds) * time.Second,
+		FirstIdleTimeout: time.Duration(st.FirstIdleTimeoutSeconds) * time.Second,
+		MaxLifetime:      time.Duration(st.MaxLifetimeSeconds) * time.Second,
+		CloudMetadata:    meta,
+		PoweroffOnExit:   *poweroffOnExit,
+		PoweroffFn:       a.poweroffFn,
+	}
+	if visited["idle-timeout"] {
+		opts.IdleTimeout = *idleTimeout
+	}
+	if visited["first-idle-timeout"] {
+		opts.FirstIdleTimeout = *firstIdleTimeout
+	}
+	if visited["max-lifetime"] {
+		opts.MaxLifetime = *maxLifetime
+	}
+	r, err := runner.New(ctx, cfg, log)
+	if err != nil {
+		return err
+	}
+	if err := r.RunEphemeral(ctx, opts); err != nil {
+		if errors.Is(err, runner.ErrRevoked) {
+			log.Error("Runner 已被吊销，退出")
 			return nil
 		}
 		return err

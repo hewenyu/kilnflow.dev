@@ -18,6 +18,8 @@ var (
 	errCancelled = errors.New("已取消")
 	// errDisconnected 是连续连不上 Server 超过上限、Runner 自行停止 job 时 context 的 cause（PLAN #6.3）。
 	errDisconnected = errors.New("连不上 Server")
+	// errPreempted 是云厂商 Spot 抢占通知触发中止 job 时 context 的 cause。
+	errPreempted = errors.New("实例收到云厂商 Spot 抢占通知")
 )
 
 // 上报给 Server 的错误分类（CompleteRequest.error_class）。
@@ -26,6 +28,7 @@ const (
 	classTimeout        = "timeout"
 	classRunnerShutdown = "infra.runner_shutdown"
 	classDisconnected   = "infra.disconnected"
+	classPreempted      = "infra.preempted"
 	classPrepare        = "infra.prepare"
 	classCredentials    = "infra.credentials" //nolint:gosec // 错误分类名，不是凭证
 	classFetch          = "infra.fetch"

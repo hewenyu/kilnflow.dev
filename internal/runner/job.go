@@ -119,6 +119,8 @@ func (j *job) run(parent context.Context) {
 		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: classDisconnected, msg: msg}
 	case errors.Is(context.Cause(tctx), errTimeout) && res.outcome != runnerv1.Outcome_OUTCOME_SUCCEEDED:
 		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_TIMED_OUT, class: classTimeout, msg: fmt.Sprintf("超过 %s", timeout)}
+	case errors.Is(context.Cause(parent), errPreempted) && res.outcome != runnerv1.Outcome_OUTCOME_SUCCEEDED:
+		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: classPreempted, msg: errPreempted.Error()}
 	case parent.Err() != nil && res.outcome != runnerv1.Outcome_OUTCOME_SUCCEEDED:
 		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: classRunnerShutdown, msg: "Runner 正在退出"}
 	}

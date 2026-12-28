@@ -38,10 +38,13 @@ type Runner struct {
 	log   *slog.Logger
 	host  hostInfo
 
-	mu      sync.Mutex
-	running map[int64]*job // attempt_id → job
-	usedCPU float64
-	usedMem int64
+	mu          sync.Mutex
+	running     map[int64]*job // attempt_id → job
+	jobsHandled int
+	idleSince   time.Time
+	activeEp    *ephemeralState
+	usedCPU     float64
+	usedMem     int64
 	// done 在有 job 结束时收到信号。缓冲为 1、发送不阻塞：等待者还没取走时，
 	// 之后的信号合并为一个（等待者只需要知道"至少有一个 job 结束了"）。
 	done chan struct{}
@@ -70,6 +73,11 @@ type Runner struct {
 	maxDisconnected time.Duration
 	// idlePoll 是没有空闲槽位或处于 drain 状态时的检查间隔（为 0 时用 defaultIdlePoll，测试中缩短）。
 	idlePoll time.Duration
+	// ephemeral 是弹性临时 Runner 生命周期配置。
+	ephemeral EphemeralOptions
+	// preemptRetryInterval / preemptFlush 是测试中缩短抢占轮询和刷盘等待的钩子。
+	preemptRetryInterval time.Duration
+	preemptFlush         time.Duration
 
 	// exe 是 kiln-runner 自己的路径：step 中 git 的传输包装和 credential helper 都是它（gitchannel.go）。
 	exe string
@@ -162,7 +170,7 @@ func (r *Runner) stateMsg() *runnerv1.RunnerState {
 	return st
 }
 
-// Run 循环领取并执行任务，直到 ctx 结束或 drain 完成。
+// Run 循环领取并执行任务，直到 ctx 结束、drain 完成或弹性临时 Runner 触发退役条件。
 func (r *Runner) Run(ctx context.Context) error {
 	r.log.Info(Program.Name+" 已启动", "name", r.state.Name, "server", r.c.Server(), "platforms", r.host.platforms, "executors", r.host.executors,
 		"cpu", r.host.totalCPU, "memory_gib", r.host.totalMem>>30, "version", buildinfo.Version())
@@ -170,80 +178,88 @@ func (r *Runner) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	now := time.Now()
+	ep := r.newEphemeralState(now)
+	defer func() {
+		unlock()
+		ep.poweroff()
+	}()
+	r.mu.Lock()
+	r.jobsHandled = 0
+	r.idleSince = now
+	r.activeEp = ep
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.activeEp = nil
+		r.mu.Unlock()
+	}()
 	r.up.Cleanup() // 持有数据目录锁之后才清理升级的残留
-	if err := runnerkit.AuthenticateTrial(ctx, r.c, r.up, r.log.Warn); err != nil {
+
+	loopCtx, cancelLoop := context.WithCancel(ctx)
+	defer cancelLoop()
+	// 收到退出信号后：不再领取新任务，等当前任务结束（最长 timeout），再退出。
+	jobCtx, cancelJobs := context.WithCancelCause(context.WithoutCancel(ctx))
+	defer cancelJobs(nil)
+	ep.startWatch(ctx, cancelLoop, cancelJobs)
+	defer ep.stopWatch()
+
+	exited, err := r.authenticateOnStart(ctx, loopCtx, ep)
+	if err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return err
 	}
-	// 收到退出信号后：不再领取新任务，等当前任务结束（最长 timeout），再退出。
-	jobCtx, cancelJobs := context.WithCancel(context.WithoutCancel(ctx))
-	defer cancelJobs()
+	if exited {
+		return nil
+	}
+
 	var wg sync.WaitGroup
 	reqID := rand.Text()
 	backoff := runnerkit.AcquireBackoffMin
 	draining := false
 	// upDrain 为真时新版本已经准备好：不再领取新任务，没有正在执行的 job 时切换（PLAN #27.7 第 2、3 步）
 	upDrain := false
-	for ctx.Err() == nil {
-		if upDrain && r.idle() {
-			if err := r.up.SwitchTo(); err != nil {
-				if errors.Is(err, runnerkit.ErrSwitchVersion) {
-					return err
-				}
-				r.log.Error("自升级：切换失败，继续运行当前版本", "err", err)
-			}
-			upDrain = false
+	exitAction := ephemeralContinue
+	exitReason := ""
+	for loopCtx.Err() == nil {
+		if act, reason := ep.checkLoop(time.Now()); act != ephemeralContinue {
+			exitAction, exitReason = act, reason
+			break
 		}
-		r.maybeGC(ctx)
-		if len(r.purges) > 0 {
-			// 有待执行的清理请求：不再领取新任务，等正在执行的 job 结束后清理
-			if !r.idle() {
-				r.waitIdle(ctx, true)
-				continue
-			}
-			r.runPurges(ctx)
+		if err := r.maybeSwitchUpgrade(&upDrain); err != nil {
+			return err
+		}
+		r.maybeGC(loopCtx)
+		if r.handlePurges(loopCtx, ep) {
+			continue
 		}
 		fileDrain := r.cfg.home().Draining()
 		slots := 0
 		if !fileDrain && !upDrain {
 			var full bool
 			if slots, full = r.acquireSlots(); full {
-				r.waitIdle(ctx, true)
+				r.waitIdle(loopCtx, ep, true)
 				continue
 			}
 		}
-		state := r.stateMsg()
-		state.CacheReport, state.PurgeResults = r.report, r.purgeResults
-		tctx, cancelTrial := r.up.TrialContext(ctx) // 试用的新版本：到期时取消进行中的 Acquire
-		actx, cancelAcquire := context.WithTimeout(tctx, acquireTimeout)
-		resp, err := runnerkit.Call(actx, r.c, r.c.RPC().Acquire, &runnerv1.AcquireRequest{
-			State: state, MaxJobs: runnerkit.ClampInt32(slots), RequestId: reqID, WaitSeconds: runnerkit.AcquireWaitSeconds,
-		})
-		cancelAcquire()
-		cancelTrial()
+		resp, hitDeadline, err := r.acquireOnce(loopCtx, ep, slots, reqID)
 		if err != nil {
-			if errors.Is(err, runnerkit.ErrRevoked) {
-				cancelJobs()
-				wg.Wait()
-				return err
-			}
-			if ctx.Err() != nil {
+			if ctx.Err() != nil && !errors.Is(err, runnerkit.ErrRevoked) {
 				break
 			}
-			if !r.up.TrialRetry(err, time.Now()) {
-				// 试用的新版本被 Server 拒绝或超过试用期限：退出，由启动器计一次启动（连续 3 次后回滚，PLAN #27.7 第 5 步）
-				cancelJobs()
-				wg.Wait()
-				return fmt.Errorf("新版本没有通过确认：%w", err)
+			action, reason, stop, retErr := r.handleAcquireError(loopCtx, ep, err, hitDeadline, cancelJobs, &wg, &backoff)
+			if retErr != nil {
+				return retErr
 			}
-			r.log.Warn("Acquire 失败，稍后重试", "err", err)
-			runnerkit.SleepCtx(ctx, backoff)
-			backoff = min(backoff*2, runnerkit.AcquireBackoffMax)
+			if stop {
+				exitAction, exitReason = action, reason
+				break
+			}
 			continue // 保持同一个 request_id，Server 会返回同一批任务
 		}
+		ep.markConnected()
 		backoff = runnerkit.AcquireBackoffMin
 		reqID = rand.Text()
 		// Server 已经收到清单和清理结果
@@ -251,35 +267,117 @@ func (r *Runner) Run(ctx context.Context) error {
 		// 试用的新版本完成了第一次 Acquire（这一轮没有领取任务）：确认后下一轮才开始接任务。确认写不进 state.json 时退出，
 		// 由启动器计一次启动，不在没有确认的版本上执行任务（否则之后的网络错误会按试用期限中断正在执行的任务）
 		if err := r.up.Confirm(); err != nil {
-			cancelJobs()
+			cancelJobs(nil)
 			wg.Wait()
 			return err
 		}
-		upDrain = r.up.Directives(ctx, resp.GetDirectives())
+		if ep == nil {
+			upDrain = r.up.Directives(ctx, resp.GetDirectives())
+		}
 		r.queuePurges(resp.GetDirectives().GetCachePurges())
-		if d := fileDrain || resp.GetDirectives().GetDrain(); d != draining {
-			draining = d
-			if draining {
-				r.log.Info("drain：不再领取新任务（正在执行的任务继续）")
-			} else {
-				r.log.Info("恢复领取任务")
-			}
-		}
-		if (draining || upDrain) && len(resp.Jobs) == 0 {
-			r.waitIdle(ctx, false)
-		}
 		for _, spec := range resp.Jobs {
 			r.start(jobCtx, &wg, spec)
 		}
+		if ep != nil && resp.GetDirectives().GetTerminate() {
+			r.log.Info("收到 Server 终止指令，等待正在执行的任务结束后退役")
+			exitAction, exitReason = ephemeralDrain, retireReasonIdle
+			break
+		}
+		draining = r.updateDrainState(draining, fileDrain || resp.GetDirectives().GetDrain())
+		if (draining || upDrain) && len(resp.Jobs) == 0 {
+			r.waitIdle(loopCtx, ep, false)
+		}
 	}
-	r.mu.Lock()
-	n := len(r.running)
-	r.mu.Unlock()
-	if n > 0 {
-		r.log.Info("等待正在执行的任务结束", "jobs", n)
-	}
-	wg.Wait()
+	r.finishRun(ctx, ep, cancelJobs, &wg, exitAction, exitReason)
 	return nil
+}
+
+func (r *Runner) maybeSwitchUpgrade(upDrain *bool) error {
+	if !*upDrain || !r.idle() {
+		return nil
+	}
+	if err := r.up.SwitchTo(); err != nil {
+		if errors.Is(err, runnerkit.ErrSwitchVersion) {
+			return err
+		}
+		r.log.Error("自升级：切换失败，继续运行当前版本", "err", err)
+	}
+	*upDrain = false
+	return nil
+}
+
+func (r *Runner) handlePurges(loopCtx context.Context, ep *ephemeralState) bool {
+	if len(r.purges) == 0 {
+		return false
+	}
+	// 有待执行的清理请求：不再领取新任务，等正在执行的 job 结束后清理
+	if !r.idle() {
+		r.waitIdle(loopCtx, ep, true)
+		return true
+	}
+	r.runPurges(loopCtx)
+	return false
+}
+
+func (r *Runner) acquireOnce(loopCtx context.Context, ep *ephemeralState, slots int, reqID string) (*runnerv1.AcquireResponse, bool, error) {
+	state := r.stateMsg()
+	state.CacheReport, state.PurgeResults = r.report, r.purgeResults
+	tctx, cancelTrial := r.up.TrialContext(loopCtx) // 试用的新版本：到期时取消进行中的 Acquire
+	actx, cancelAcquire, hitDeadline := ep.acquireContext(tctx)
+	resp, err := runnerkit.Call(actx, r.c, r.c.RPC().Acquire, &runnerv1.AcquireRequest{
+		State: state, MaxJobs: runnerkit.ClampInt32(slots), RequestId: reqID, WaitSeconds: ep.acquireWaitSeconds(time.Now()),
+	})
+	cancelAcquire()
+	cancelTrial()
+	return resp, hitDeadline.Load(), err
+}
+
+func (r *Runner) handleAcquireError(
+	loopCtx context.Context,
+	ep *ephemeralState,
+	err error,
+	hitDeadline bool,
+	cancelJobs context.CancelCauseFunc,
+	wg *sync.WaitGroup,
+	backoff *time.Duration,
+) (action ephemeralAction, reason string, stop bool, retErr error) {
+	if errors.Is(err, runnerkit.ErrRevoked) {
+		cancelJobs(nil)
+		wg.Wait()
+		return ephemeralContinue, "", true, err
+	}
+	if ep.isPreempted() {
+		return ephemeralPreempt, retireReasonPreempted, true, nil
+	}
+	if hitDeadline {
+		return ephemeralContinue, "", false, nil
+	}
+	if !r.up.TrialRetry(err, time.Now()) {
+		// 试用的新版本被 Server 拒绝或超过试用期限：退出，由启动器计一次启动（连续 3 次后回滚，PLAN #27.7 第 5 步）
+		cancelJobs(nil)
+		wg.Wait()
+		return ephemeralContinue, "", true, fmt.Errorf("新版本没有通过确认：%w", err)
+	}
+	ep.markDisconnected(time.Now())
+	if act, rsn := ep.checkLoop(time.Now()); act != ephemeralContinue {
+		return act, rsn, true, nil
+	}
+	r.log.Warn("Acquire 失败，稍后重试", "err", err)
+	ep.sleepBackoff(loopCtx, *backoff)
+	*backoff = min(*backoff*2, runnerkit.AcquireBackoffMax)
+	return ephemeralContinue, "", false, nil
+}
+
+func (r *Runner) updateDrainState(prev, next bool) bool {
+	if next == prev {
+		return prev
+	}
+	if next {
+		r.log.Info("drain：不再领取新任务（正在执行的任务继续）")
+	} else {
+		r.log.Info("恢复领取任务")
+	}
+	return next
 }
 
 // acquireSlots 返回这一轮 Acquire 的 max_jobs。槽位用满时 full 为真（等有 job 结束再领取）；试用的新版本确认之前
@@ -379,7 +477,7 @@ func (r *Runner) freeSlots() int {
 }
 
 // waitIdle 等待 idlePoll；jobDone 为 true 时有 job 结束也会提前返回。
-func (r *Runner) waitIdle(ctx context.Context, jobDone bool) {
+func (r *Runner) waitIdle(ctx context.Context, ep *ephemeralState, jobDone bool) {
 	done := r.done
 	if !jobDone {
 		done = nil // nil channel 永远不会就绪
@@ -388,10 +486,17 @@ func (r *Runner) waitIdle(ctx context.Context, jobDone bool) {
 	if poll <= 0 {
 		poll = defaultIdlePoll
 	}
+	if ep != nil {
+		if dl, ok := ep.nextDeadline(); ok {
+			poll = min(poll, max(time.Until(dl), 0))
+		}
+	}
+	timer := time.NewTimer(poll)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 	case <-done:
-	case <-time.After(poll):
+	case <-timer.C:
 	}
 }
 
@@ -405,6 +510,7 @@ func (r *Runner) start(ctx context.Context, wg *sync.WaitGroup, spec *runnerv1.J
 		return
 	}
 	r.running[id] = j
+	r.jobsHandled++
 	r.usedCPU += spec.GetResources().GetCpu()
 	r.usedMem += spec.GetResources().GetMemoryBytes()
 	r.mu.Unlock()
@@ -414,6 +520,10 @@ func (r *Runner) start(ctx context.Context, wg *sync.WaitGroup, spec *runnerv1.J
 		delete(r.running, id)
 		r.usedCPU -= spec.GetResources().GetCpu()
 		r.usedMem -= spec.GetResources().GetMemoryBytes()
+		if len(r.running) == 0 {
+			r.idleSince = time.Now()
+			r.activeEp.notifyIdle()
+		}
 		r.mu.Unlock()
 		select {
 		case r.done <- struct{}{}:
