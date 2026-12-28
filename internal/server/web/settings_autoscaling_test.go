@@ -169,8 +169,8 @@ func TestAutoscalingProviderCRUD(t *testing.T) {
 	w = e.post(e.alice, autoscalingURL+"/providers", url.Values{"kind": {"gcp"}})
 	wantStatus(t, "缺少必填项", w, http.StatusUnprocessableEntity)
 	p = pageData[autoscalingPage](t, w.Body.String())
-	if p.Form.Errors["name"].IsZero() || p.Form.Errors["credentials_json"].IsZero() {
-		t.Errorf("应标出 name 和 credentials_json 错误：%+v", p.Form.Errors)
+	if p.Form.Values["form_kind"] != "provider" || p.Form.Errors["name"].IsZero() || p.Form.Errors["credentials_json"].IsZero() {
+		t.Errorf("应标出 form_kind=provider 及 name 和 credentials_json 错误：%+v", p.Form)
 	}
 
 	e.fakeCloud.SetCredentialsHint("sa@proj.iam.gserviceaccount.com (key:first001)")
@@ -315,9 +315,9 @@ func TestAutoscalingTemplatesInstancesAndUsage(t *testing.T) {
 	})
 	wantStatus(t, "无效模板参数", w, http.StatusUnprocessableEntity)
 	pf := pageData[autoscalingPage](t, w.Body.String()).Form
-	if pf.Errors["cpu"].IsZero() || pf.Errors["memory_gib"].IsZero() || pf.Errors["scale_mode"].IsZero() ||
+	if pf.Values["form_kind"] != "template" || pf.Errors["cpu"].IsZero() || pf.Errors["memory_gib"].IsZero() || pf.Errors["scale_mode"].IsZero() ||
 		pf.Errors["platforms"].IsZero() || pf.Errors["executors"].IsZero() {
-		t.Errorf("模板字段错误不全：%+v", pf.Errors)
+		t.Errorf("模板字段错误不全：%+v", pf)
 	}
 
 	// 创建模板
@@ -430,13 +430,42 @@ func TestAutoscalingTemplatesInstancesAndUsage(t *testing.T) {
 		t.Errorf("终态实例终止应提示失败：%+v", got)
 	}
 
-	// 删除模板
+	// 存在活跃实例时拒绝删除模板与云账号
+	flash = wantRedirect(t, "有活跃实例时删除模板应拒绝", e.post(e.alice, autoscalingURL+"/templates/"+tplID+"/delete", nil), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingActionFailed {
+		t.Errorf("有活跃实例删除模板应提示失败：%+v", got)
+	}
+	if e.count(`SELECT count(*) FROM cloud_templates WHERE id=$1`, tpl.ID) != 1 {
+		t.Fatal("有活跃实例时模板不应被删除")
+	}
+
+	flash = wantRedirect(t, "有活跃实例时删除云账号应拒绝", e.post(e.alice, autoscalingURL+"/providers/"+provID+"/delete", nil), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingActionFailed {
+		t.Errorf("有活跃实例删除云账号应提示失败：%+v", got)
+	}
+	if e.count(`SELECT count(*) FROM cloud_providers WHERE id=$1`, prov.ID) != 1 {
+		t.Fatal("有活跃实例时云账号不应被删除")
+	}
+
+	// 所有活跃实例进入终态后，允许正常删除模板与云账号
+	_, err = e.autoscale.FinalizeTerminatedInstance(e.ctx, bootInst.ID, "manual", time.Now())
+	e.must(err)
+	_, err = e.autoscale.FinalizeTerminatedInstance(e.ctx, onlineInst.ID, "manual", time.Now())
+	e.must(err)
+
 	flash = wantRedirect(t, "删除模板", e.post(e.alice, autoscalingURL+"/templates/"+tplID+"/delete", nil), autoscalingURL)
 	if got := parseFlash(flash); got.id != msgAutoscalingTemplateDeleted {
 		t.Errorf("删除模板提示 = %+v", got)
 	}
 	if e.count(`SELECT count(*) FROM cloud_templates`) != 0 {
 		t.Fatal("模板应已删除")
+	}
+	flash = wantRedirect(t, "无活跃实例时删除云账号", e.post(e.alice, autoscalingURL+"/providers/"+provID+"/delete", nil), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingProviderDeleted {
+		t.Errorf("删除云账号提示 = %+v", got)
+	}
+	if e.count(`SELECT count(*) FROM cloud_providers`) != 0 {
+		t.Fatal("云账号应已删除")
 	}
 
 	for _, action := range []string{

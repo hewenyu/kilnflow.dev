@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
@@ -386,6 +387,7 @@ type providerFormData struct {
 
 func readProviderForm(r *http.Request) (*formState, providerFormData) {
 	f := newForm()
+	f.Values["form_kind"] = "provider"
 	var data providerFormData
 	for _, k := range []string{"id", "name", "kind", "enabled", "max_instances", "project_id", "network", "subnetwork", "cluster_tag"} {
 		f.Values[k] = strings.TrimSpace(lastFormValue(r, k))
@@ -623,18 +625,31 @@ func (d *Dashboard) postAutoscalingProviderDelete(w http.ResponseWriter, r *http
 		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingActionFailed, strArg(argReason, "无效的云账号 ID")))
 		return
 	}
-	prov, err := d.autoscale.GetProvider(ctx, id)
+	var name string
+	err := d.db.Tx(ctx, func(tx pgx.Tx) error {
+		if qerr := tx.QueryRow(ctx, `SELECT name FROM cloud_providers WHERE id=$1 FOR UPDATE`, id).Scan(&name); errors.Is(qerr, pgx.ErrNoRows) {
+			return autoscale.ErrNotFound
+		} else if qerr != nil {
+			return qerr
+		}
+		var active int
+		if qerr := tx.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
+			WHERE provider_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, id).Scan(&active); qerr != nil {
+			return qerr
+		}
+		if active > 0 {
+			return fmt.Errorf("云账号 %s 仍有 %d 台活跃弹性实例，请先停用并等待或手动终止后再删除", name, active)
+		}
+		_, qerr := tx.Exec(ctx, `DELETE FROM cloud_providers WHERE id=$1`, id)
+		return qerr
+	})
 	if err != nil {
 		d.flashMsg(w, r, autoscalingURL, d.failureFlash(r, err, msgAutoscalingActionFailed, msgAutoscalingActionFailedRef))
 		return
 	}
-	if err := d.autoscale.DeleteProvider(ctx, id); err != nil {
-		d.flashMsg(w, r, autoscalingURL, d.failureFlash(r, err, msgAutoscalingActionFailed, msgAutoscalingActionFailedRef))
-		return
-	}
-	d.auditBestEffort(ctx, se.Login, "autoscaling.provider.delete", map[string]any{"id": id, "name": prov.Name})
+	d.auditBestEffort(ctx, se.Login, "autoscaling.provider.delete", map[string]any{"id": id, "name": name})
 	d.kickHub()
-	d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingProviderDeleted, strArg(argName, prov.Name)))
+	d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingProviderDeleted, strArg(argName, name)))
 }
 
 type templateFormData struct {
@@ -651,6 +666,7 @@ type templateFormData struct {
 
 func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	f := newForm()
+	f.Values["form_kind"] = "template"
 	var data templateFormData
 	fields := []string{
 		"id", "provider_id", "name", "pool", "scale_mode", "platforms", "executors",
@@ -871,18 +887,31 @@ func (d *Dashboard) postAutoscalingTemplateDelete(w http.ResponseWriter, r *http
 		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingActionFailed, strArg(argReason, "无效的模板 ID")))
 		return
 	}
-	tpl, err := d.autoscale.GetTemplate(ctx, id)
+	var name string
+	err := d.db.Tx(ctx, func(tx pgx.Tx) error {
+		if qerr := tx.QueryRow(ctx, `SELECT name FROM cloud_templates WHERE id=$1 FOR UPDATE`, id).Scan(&name); errors.Is(qerr, pgx.ErrNoRows) {
+			return autoscale.ErrNotFound
+		} else if qerr != nil {
+			return qerr
+		}
+		var active int
+		if qerr := tx.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
+			WHERE template_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, id).Scan(&active); qerr != nil {
+			return qerr
+		}
+		if active > 0 {
+			return fmt.Errorf("模板 %s 仍有 %d 台活跃弹性实例，请先将模板切换为 off 并等待或手动终止后再删除", name, active)
+		}
+		_, qerr := tx.Exec(ctx, `DELETE FROM cloud_templates WHERE id=$1`, id)
+		return qerr
+	})
 	if err != nil {
 		d.flashMsg(w, r, autoscalingURL, d.failureFlash(r, err, msgAutoscalingActionFailed, msgAutoscalingActionFailedRef))
 		return
 	}
-	if err := d.autoscale.DeleteTemplate(ctx, id); err != nil {
-		d.flashMsg(w, r, autoscalingURL, d.failureFlash(r, err, msgAutoscalingActionFailed, msgAutoscalingActionFailedRef))
-		return
-	}
-	d.auditBestEffort(ctx, se.Login, "autoscaling.template.delete", map[string]any{"id": id, "name": tpl.Name})
+	d.auditBestEffort(ctx, se.Login, "autoscaling.template.delete", map[string]any{"id": id, "name": name})
 	d.kickHub()
-	d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingTemplateDeleted, strArg(argName, tpl.Name)))
+	d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingTemplateDeleted, strArg(argName, name)))
 }
 
 func (d *Dashboard) postAutoscalingInstanceTerminate(w http.ResponseWriter, r *http.Request, se *session) {
