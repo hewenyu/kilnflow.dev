@@ -264,7 +264,7 @@ Runner 等手上的 job 结束后切换，新版本连续 3 次启动都没连�
 
 ### 5.6 弹性云算力（GCP Spot，多云架构）
 
-Kiln 支持按需拉起云端临时 Runner（多云抽象，当前云驱动为 `gcp`，基于 Compute Engine Spot / 按需 VM），用于补齐常驻构建机缺少的平台或规格（如 Windows + MSVC、大核构建），以及突发排队时的溢出扩容。临时 VM 只发起出站连接，执行结束后空闲自动销毁，不执行声明了 `effects: true` 的 job。
+Kiln 支持按需拉起云端临时 Runner（多云抽象，当前云驱动为 `gcp`，基于 Compute Engine Spot / 按需 VM），用于补齐常驻构建机缺少的平台或规格（如 Windows + MSVC、大核构建），以及突发排队时的溢出扩容。临时 VM 只发起出站连接，执行结束后空闲自动销毁；Spot 临时 VM 不执行声明了 `effects: true` 的 job（非 Spot 按需临时模板允许）。
 
 #### 三级开关与超时策略
 
