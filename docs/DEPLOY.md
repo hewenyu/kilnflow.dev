@@ -262,6 +262,62 @@ Runner 等手上的 job 结束后切换，新版本连续 3 次启动都没连�
 
 **暂停、吊销、删除**（Dashboard 也可）：`kiln runner drain NAME` / `undrain NAME` 暂停 / 恢复接单；`kiln runner revoke NAME` 吊销；`kiln runner delete NAME` 删除已吊销的（没有未结束的任务时；名称可重新注册）。构建机上 `kiln-runner drain` / `undrain` 本机停止 / 恢复领取（Dashboard 不显示）。
 
+### 5.6 弹性云算力（GCP Spot，多云架构）
+
+Kiln 支持按需拉起云端临时 Runner（多云抽象，当前云驱动为 `gcp`，基于 Compute Engine Spot / 按需 VM），用于补齐常驻构建机缺少的平台或规格（如 Windows + MSVC、大核构建），以及突发排队时的溢出扩容。临时 VM 只发起出站连接，执行结束后空闲自动销毁，不执行声明了 `effects: true` 的 job。
+
+#### 三级开关与超时策略
+
+在 Dashboard 的**设置 → 弹性算力**（`/settings/autoscaling`）配置三级开关，全部开启才触发扩容：
+
+1. **L0 全局开关**（`autoscaling.enabled`，默认关闭）：关闭后立即停止一切新建 VM（已运行实例按正常空闲或存活上限自然回收）。
+2. **L1 云账号开关**（`enabled`）：控制单个云账号启停及账号级实例上限（`max_instances`）。
+3. **L2 模板策略**（`scale_mode`）：
+   - `off`：停用该模板；
+   - `missing_only`：仅补常驻机硬缺口（无在线非暂停常驻机能在空载下满足平台、能力或单机 CPU/内存规格），零等待立即扩容；
+   - `auto`：既补硬缺口（零等待），也在常规任务排队超过 `queue_grace_seconds`（默认 `60s`）时按装箱规划溢出扩容。
+
+默认回收超时：首次启动未接到任务空闲 **5 分钟**（`first_idle_timeout_seconds = 300`）、完成任务后空闲 **10 分钟**（`idle_timeout_seconds = 600`）、最大存活 **6 小时**（`max_lifetime_seconds = 21600`）后停止接单并排空退役。
+
+#### 创建最小权限 GCP Service Account 与吊销轮换
+
+1. 在目标 GCP 项目启用 Compute Engine API（`compute.googleapis.com`），创建专用 Service Account（如 `kiln-autoscale@<PROJECT_ID>.iam.gserviceaccount.com`）。
+2. 授予最小权限：新建自定义角色，仅包含以下权限（或直接授予预定义角色 `roles/compute.instanceAdmin.v1`）：
+   - `compute.projects.get`（测试连接）
+   - `compute.instances.create`、`compute.instances.get`、`compute.instances.delete`、`compute.instances.list`、`compute.instances.setMetadata`、`compute.instances.setLabels`、`compute.instances.setTags`
+   - `compute.disks.create`、`compute.images.useReadOnly`、`compute.subnetworks.use`、`compute.subnetworks.useExternalIp`
+   - Kiln 默认**不给 VM 绑定服务账号**（CI 任务无法拿到宿主机 GCP 凭据）；仅当云账号配置了 `service_account_email` 时，才需对该目标 VM SA 额外授予 `roles/iam.serviceAccountUser`。
+3. 为该 SA 生成 JSON 密钥，在 `/settings/autoscaling` 新增 GCP 云账号时填入 `project_id` 并上传密钥（Server 以 `KILN_MASTER_KEY` 信封加密保存，仅展示脱敏提示），点击测试连接通过后删除本地临时 JSON 文件。
+4. **随时吊销与轮换**：在 GCP Console（IAM → Service Accounts → Keys）删除或禁用密钥可秒级切断云端调用；轮换密钥时先在 GCP 生成新 JSON 并在 `/settings/autoscaling` 更新云账号凭据，验证通过后再删除旧密钥；应急止损也可在 Dashboard 关闭 L0 全局开关或 L1 云账号开关。
+
+#### 分层制作 Golden Image（Windows 与 Linux）
+
+镜像只固化变动少、安装慢的操作系统与系统级工具链；**不要把 `kiln-runner` 或 Go/Node/CMake 等 runtime 写死在镜像里**。模板配置 `runner_download_url` 后，VM 启动脚本在缺少 `kiln-runner` 时自动下载对应平台二进制，runtime 由 Runner 按仓库 `.kiln/runtimes.lock` 动态安装并支持 `[runtime_sources]`（可通过模板 `startup_extra` 预写 `config.toml`）。这样升级 Runner 或工具链版本无需重做镜像。
+
+- **Windows（MSVC / Git / pwsh）**：
+  - *从现有 Windows 磁盘切镜像*：在 GCP 启动基础 Windows Server VM，按默认路径安装 Git for Windows、PowerShell 7（`pwsh`）与 Visual Studio C++ Build Tools（含 `vcvarsall.bat` 与 Windows SDK），清理个人凭据与临时文件后执行 `GCESysprep` 关机，再从系统盘切出镜像：
+    ```bash
+    gcloud compute images create kiln-win-msvc-v1 \
+      --source-disk=<vm-disk> --source-disk-zone=<zone> --family=kiln-win-msvc
+    ```
+  - *Packer 自动化*：用 Packer `googlecompute` builder 基于 `windows-server-2022` 无人值守安装上述工具并产出同一 image family，模板的 `image` 填 `projects/<PROJECT_ID>/global/images/family/kiln-win-msvc`。
+- **Linux（Docker / BuildKit / Git）**：
+  - 基于 Debian/Ubuntu 最小镜像安装 `git`、`curl`、`ca-certificates` 与 Docker Engine（启用 `docker` 服务；需要 `buildkit: true` 时在 `startup_extra` 写入 `config.toml` 的 `buildkit = true`），清理包缓存与 SSH 主机密钥后切盘或用 Packer 产出 image family。
+- 模板的 `zones` 建议填写同一 region 下 2–3 个可用区（如 `["us-central1-a", "us-central1-b", "us-central1-c"]`），某可用区 Spot 库存不足时自动回退到其余可用区。
+
+#### `kiln-runner run-ephemeral`
+
+GCP 启动脚本会自动注入 `KILN_SERVER`、`KILN_ENROLL_TOKEN`、`KILN_RUNNER_NAME` 并执行 `run-ephemeral`；在自定义镜像调试或自建外部拉起流程时也可手动运行：
+
+```bash
+kiln-runner run-ephemeral --server https://kiln.example.com --token kiln-enroll-… \
+  --name kiln-gcp-01 --cloud-metadata gcp --poweroff-on-exit
+# 可选覆盖超时（未传时沿用 Server 在 EnrollResponse 中下发的模板默认值）：
+#   --idle-timeout 10m --first-idle-timeout 5m --max-lifetime 6h
+```
+
+`run-ephemeral` 强制关闭按台自升级；开启 `--cloud-metadata gcp` 后持续监听 GCP 30 秒 Spot 抢占元数据并在抢占时上报 `infra.preempted` 与 `Retire`；退出前在 `--poweroff-on-exit` 开启时执行本机关机，配合 Server 定时孤儿实例对账（仅操作带 `managed-by=kiln` 标签的 VM）防止云主机残留计费。
+
 ## 6. 第一个 workflow
 
 下面以 Go 仓库为例。将 `main` 换成仓库的默认分支，`darwin/arm64` 换成已注册 Runner 的平台（如 `linux/amd64`）。
@@ -552,3 +608,4 @@ tag:  # 可选：合并后自动打 tag（#8.2）
 | CI job 失败（`infra.prepare`）："job 声明了 repositories，但 Kiln 的 git 凭据通道在这个执行环境中不可用" | `container:` 的 job 在不是 Linux 的 Runner 上（Docker Desktop、colima），`kiln-runner` 不是静态链接的，或者容器中连不上 socket（例如 `TMPDIR` 不在 docker 看得到的位置） | 把这类 job 放到 Linux Runner 上；用发布的 `kiln-runner`；`infra.prepare` 说"socket 路径…超过…上限"时把 Runner 的 `TMPDIR` 设为较短的目录 |
 | 系统临时目录（`TMPDIR`）中有 `kiln-git-*` 目录 | Runner 被强行终止（SIGKILL、断电）时没有删掉的 git 凭据通道目录，里面只有 socket 文件，不含凭据；Runner 不在启动时回收它们 | 没有 Runner 在运行时可以手工删除；也可以留给系统的临时目录清理 |
 | 要看失败现场 | 工作区默认删除 | 重跑时勾选"失败时保留工作区"，看 Runner 的 `~/kiln/work/<attempt>/`（保留 12 小时） |
+| 弹性云模板不扩容或 `effects: true` 任务不派给 Spot 机 | L0/L1/L2 开关未开、Spot 缺货冷却中，或 Spot Runner 禁止执行 `effects: true` 任务 | 在 `/settings/autoscaling` 检查三级开关、模板冷却状态与可用区配置；`effects: true` 任务需由常驻机或非 Spot 模板执行 |

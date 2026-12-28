@@ -24,7 +24,7 @@
  ┌─────────────────────────────────────────────────────────────────┐
  │ kiln-server (Go，公网 VPS，单实例)                               │
  │  组装层: ingest / admin / web (内嵌 React+Primer Dashboard)      │
- │  CI 域:  planner -> engine <-> scheduler <-> runnerapi / publish │
+ │  CI 域:  planner -> engine <-> scheduler <-> runnerapi / publish / autoscale │
  │  合并域: mergequeue / autotag / mqevents                         │
  │  共用:   store / outbox / auth / gitcred / logstore              │
  │  存储:   Postgres（唯一状态） + 本地 KILN_DATA_DIR（CAS、日志）   │
@@ -64,19 +64,19 @@
 
 ## 3. 三领域拆分与依赖规则（`internal/archtest` 强制校验）
 
-当前 Postgres 共 **32 张活跃表**（共用 17 + CI 10 + 合并 5）：
+当前 Postgres 共 **36 张活跃表**（共用 17 + CI 14 + 合并 5）：
 
 | 领域  | 包含包 | 关键表 |
 |-----|-----|-----|
 | **共用（无领域判断）** | `internal/server/{auth,upgradectl,logstore,notify,outbox,store,repodir,checkrun,gitread,gitcred}`、`internal/upgrade` | `installations`、`repos`、`ref_heads`、`events`、`outbox`、`runners`、`enrollment_tokens`、`auth_nonces`、`runner_upgrade_requests`、`environments`、`variables`、`secrets`、`npm_accounts`、`admin_binding`、`audit_log`、`kv`、`blobs` |
-| **CI 领域** | `internal/server/ci/{cistore,cicheck,planner,engine,scheduler,runnerapi,publish,retention}`、`internal/{workflow,expr,actionkey,runner,runnerkit}`、`cmd/kiln-runner` | `ci_runners`、`runner_cache_purges`、`runs`、`run_reruns`、`jobs`、`attempts`、`action_cache`、`releases`、`release_targets`、`image_publishes` |
+| **CI 领域** | `internal/server/ci/{cistore,cicheck,planner,engine,scheduler,runnerapi,publish,retention,autoscale}`、`internal/{workflow,expr,actionkey,runner,runnerkit}`、`cmd/kiln-runner` | `ci_runners`、`runner_cache_purges`、`runs`、`run_reruns`、`jobs`、`attempts`、`action_cache`、`releases`、`release_targets`、`image_publishes`、`cloud_providers`、`cloud_templates`、`cloud_instances`、`cloud_usage_monthly` |
 | **合并领域** | `internal/server/{mergequeue,autotag,mqevents}`、`internal/mergecfg` | `merge_queue`、`merge_auto_candidates`、`auto_tags`、`auto_tag_candidates`、`pr_plans` |
 | **组装与展示** | `internal/server`、`ingest`、`admin`、`web`、`cmd/kiln`、`cmd/kiln-server` | 允许跨领域接线与展示 |
 
 **强依赖约束（`internal/archtest` 自动验证）**：
 
-1. 共用包与通用库（`github`/`forge`/`cas`/`toolchain`/`npm`/`oci`/`upload` 等）不依赖任何业务领域；
-2. 合并领域只依赖共用包与接口；CI 调度核心 `ci/scheduler` 禁止依赖任何 proto/Connect 协议包（`TestProtocolFree`）；
+1. 共用包与通用库（`github`/`forge`/`cas`/`cloud`（含 `gcp`、`fakecloud`）/`toolchain`/`npm`/`oci`/`upload` 等）不依赖任何业务领域；
+2. 合并领域只依赖共用包与接口；CI 调度核心 `ci/scheduler` 禁止依赖任何 proto/Connect 协议包或云 SDK（`TestProtocolFree`）；
 3. 各包 SQL 只允许访问本领域与共用表；新增包、新迁移表必须先在 `internal/archtest` 归类。
 
 **跨领域接线接口（全部由 `internal/server` 组装注入）**：
@@ -94,7 +94,7 @@
 
 * **部分索引字面量约定**：`jobs_pending`、`jobs_leased`、`runs_concurrency` 等部分索引条件为字面量，查询 SQL 中的状态值必须写字面量而非 `$1` 参数，否则无法命中索引。
 * **按 commit 索引**：`runs` 永久保留，建立 `(repo_id, sha)` 索引（`runs_repo_sha`），防止历史增长拖慢 PR 查验。
-* **单实例现状**：进程内唤醒使用 `notify.Hub`（未用 Postgres `LISTEN/NOTIFY`）；`ingest`/`outbox`/`publish` 各单 worker；合并队列、自动打 tag 使用仓库级 advisory lock。
+* **单实例现状**：进程内唤醒使用 `notify.Hub`（未用 Postgres `LISTEN/NOTIFY`）；`ingest`/`outbox`/`publish` 各单 worker；合并队列、自动打 tag 使用仓库级 advisory lock，弹性伸缩控制器 `ci/autoscale` 使用全局 advisory lock（`kiln:ci-autoscale`）。
 
 
 ---
@@ -140,6 +140,6 @@
 
 * **核心逻辑**：纯函数状态机 `Transition(state, event)` 表驱动覆盖全部组合；
 * **存储与事务**：真实 Postgres（`internal/pgtest`，经 `KILN_TEST_DATABASE_URL` 或本机 `initdb`，**跳过不算通过**）；
-* **进程内替身**：`internal/fakegithub`、`internal/oci/ocitest`、`internal/fakeupload`、`internal/fakenpm`；
+* **进程内替身**：`internal/fakegithub`、`internal/cloud/fakecloud`、`internal/oci/ocitest`、`internal/fakeupload`、`internal/fakenpm`；
 * **前端组件**：`web/` 用 vitest + Testing Library 组件测试；
 * **边界检查**：`internal/archtest`（依赖方向、表归属、协议隔离）。

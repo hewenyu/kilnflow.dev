@@ -31,8 +31,8 @@
 
 | 类别  | 保留规则 |
 |-----|------|
-| 业务结果（run/job/attempt 状态、发布记录、合并队列、自动打 tag、审计日志） | **永久** |
-| Server 过程数据（日志、job 产物、未命中 `action_cache`、已处理 `events`/已完成 `outbox`/注册令牌；死信 `outbox` 保留至少 7 天） | **12 小时**（`KILN_RETENTION`，最低 `1h`） |
+| 业务结果（run/job/attempt 状态、发布记录、合并队列、自动打 tag、审计日志、月度弹性云用量汇总 `cloud_usage_monthly`） | **永久** |
+| Server 过程数据（日志、job 产物、未命中 `action_cache`、已处理 `events`/已完成 `outbox`/注册令牌、已结算终态 `cloud_instances`、已吊销归档的临时 `runners`；死信 `outbox` 保留至少 7 天） | **12 小时**（`KILN_RETENTION`，最低 `1h`） |
 | Runner 本地过程缓存（`cas/`、`git/`、`toolcache/`、`buildkit/`、失败现场、拉取镜像、runtime 安装残留） | **12 小时**（镜像不论是否在用，拉取满 12h 即删） |
 | Runner 装好的 runtime（`rt/<digest>/`） | **30 天未用**，或超过容量上限（默认 `5Gi`）按最久未用淘汰，排在缓存之后 |
 | 服务自身日志（`kiln-server` / `kiln-runner`） | **7 天**（按天切分） |
@@ -45,7 +45,7 @@
   1. 在 run 行锁下删除超期 run 日志并记 `runs.purged_at`（与重跑互斥）；
   2. 删除过期 `action_cache`、events、outbox、注册令牌及残留 `publish/`；
   3. 只读快照内从未清理 job manifest 与有效缓存条目出发做可达性标记（读 manifest 出错则本轮不清除）；
-  4. 行锁复查不可达且 `last_ref_at` 过期对象并删除，写审计 `retention.collect`。
+  4. 行锁复查不可达且 `last_ref_at` 过期对象并删除，调用各领域 `Purger`（`autoscale.Store.Purge` 清理超期且已月度结算 `billed_reported = true` 的终态 `cloud_instances`，以及已归档、已吊销且无在途任务的临时 `runners`，删前将名称回填至 `attempts.runner_name` 并清理关联 `auth_nonces`、`enrollment_tokens.runner_id`；`cloud_usage_monthly` 按月保留启动、失败、抢占、任务数、运行时长与估算费用汇总，永不清理），写审计 `retention.collect`。
 * **Runner 本地 GC（空闲时每小时）**：
   * 时间淘汰 + 容量阈值（单个 `toolcache_max_size` 默认 10Gi、`runtime_max_size` 默认 5Gi、总量 `cache_max_size`、磁盘水位 `80% → 65%`）；
   * 仅操作白名单子目录，拒绝路径软链穿越；容器 root 文件使用固定 digest 的无网络 `busybox:1.37` 一次性容器删除；
