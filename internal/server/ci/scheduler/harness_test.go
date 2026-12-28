@@ -113,6 +113,8 @@ type nativeOpts struct {
 	platforms []string
 	executors []string
 	cap       *store.RunnerCapacity
+	ephemeral bool
+	spot      bool
 }
 
 // addNative 登记一台在线的 CI Runner（默认 linux/arm64、oci、8 CPU / 32 GiB、max_jobs 4），返回它的领取触发方。
@@ -130,10 +132,10 @@ func (h *harness) addNative(opts ...func(*nativeOpts)) *NativeTrigger {
 	if err := h.db.QueryRow(h.ctx, `INSERT INTO runners (name, public_key, last_seen_at) VALUES ($1, '\x00', now()) RETURNING id`, name).Scan(&id); err != nil {
 		h.t.Fatal(err)
 	}
-	h.exec(`INSERT INTO ci_runners (runner_id, pool, platforms, executors, capacity) VALUES ($1,$2,$3,$4,$5)`,
-		id, o.pool, o.platforms, o.executors, store.MustJSON(o.cap))
+	h.exec(`INSERT INTO ci_runners (runner_id, pool, platforms, executors, capacity, ephemeral, spot) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		id, o.pool, o.platforms, o.executors, store.MustJSON(o.cap), o.ephemeral, o.spot)
 	return &NativeTrigger{
-		Runner:    NativeRunner{ID: id, Name: name, Pool: o.pool, Platforms: o.platforms, Executors: o.executors},
+		Runner:    NativeRunner{ID: id, Name: name, Pool: o.pool, Ephemeral: o.ephemeral, Spot: o.spot, Platforms: o.platforms, Executors: o.executors},
 		Report:    &NativeReport{Platforms: o.platforms, Executors: o.executors, Cap: o.cap},
 		RequestID: fmt.Sprintf("req-%d", h.next()),
 		MaxJobs:   o.cap.MaxJobs,

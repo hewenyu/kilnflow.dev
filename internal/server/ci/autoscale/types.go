@@ -1,0 +1,199 @@
+// Package autoscale 实现多云弹性按需临时 Runner 的纯函数扩容规划与状态持久化。
+package autoscale
+
+import (
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// ScaleMode 是模板的弹性扩容模式。
+type ScaleMode string
+
+const (
+	ScaleModeOff         ScaleMode = "off"
+	ScaleModeMissingOnly ScaleMode = "missing_only"
+	ScaleModeAuto        ScaleMode = "auto"
+)
+
+// InstanceState 是云实例生命周期状态。
+type InstanceState string
+
+const (
+	InstanceCreating   InstanceState = "creating"
+	InstanceBooting    InstanceState = "booting"
+	InstanceOnline     InstanceState = "online"
+	InstanceDraining   InstanceState = "draining"
+	InstanceDeleting   InstanceState = "deleting"
+	InstanceTerminated InstanceState = "terminated"
+	InstanceFailed     InstanceState = "failed"
+)
+
+// Active 返回实例是否仍占用云端实例配额。
+func (s InstanceState) Active() bool {
+	switch s {
+	case InstanceCreating, InstanceBooting, InstanceOnline, InstanceDraining, InstanceDeleting:
+		return true
+	}
+	return false
+}
+
+// Terminal 返回实例是否已结束生命周期。
+func (s InstanceState) Terminal() bool {
+	return s == InstanceTerminated || s == InstanceFailed
+}
+
+// 扩容触发原因常量。
+const (
+	TriggerMissing  = "missing"
+	TriggerOverflow = "overflow"
+)
+
+var (
+	// ErrNotFound 表示请求的云账号、模板或实例不存在。
+	ErrNotFound = errors.New("弹性伸缩记录不存在")
+	// ErrInvalidTransition 表示云实例当前状态不允许执行目标迁移。
+	ErrInvalidTransition = errors.New("云实例状态不允许该转换")
+)
+
+// CloudProvider 表示持久化的云账号配置（不含明文凭据）。
+type CloudProvider struct {
+	ID              int64
+	Name            string
+	Kind            string
+	Enabled         bool
+	MaxInstances    int
+	Config          json.RawMessage
+	HasCredentials  bool
+	CredentialsHint string
+	LastError       string
+	LastCheckedAt   *time.Time
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+// ProviderInput 是创建或更新云账号的输入。
+type ProviderInput struct {
+	Name            string
+	Kind            string
+	Enabled         bool
+	MaxInstances    int
+	Config          json.RawMessage
+	Credentials     []byte
+	CredentialsHint string
+}
+
+// CloudTemplate 表示持久化的弹性 Runner 规格模板。
+type CloudTemplate struct {
+	ID                      int64
+	ProviderID              int64
+	Name                    string
+	Pool                    string
+	ScaleMode               ScaleMode
+	Platforms               []string
+	Executors               []string
+	CPU                     float64
+	MemoryBytes             int64
+	MaxJobs                 int
+	Spot                    bool
+	HourlyCostUSD           float64
+	Priority                int
+	MaxInstances            int
+	QueueGraceSeconds       int
+	IdleTimeoutSeconds      int
+	FirstIdleTimeoutSeconds int
+	MaxLifetimeSeconds      int
+	ProviderConfig          json.RawMessage
+	CooldownUntil           *time.Time
+	LastError               string
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
+}
+
+// TemplateInput 是创建或更新弹性模板的输入。
+type TemplateInput struct {
+	ProviderID              int64
+	Name                    string
+	Pool                    string
+	ScaleMode               ScaleMode
+	Platforms               []string
+	Executors               []string
+	CPU                     float64
+	MemoryBytes             int64
+	MaxJobs                 int
+	Spot                    bool
+	HourlyCostUSD           float64
+	Priority                int
+	MaxInstances            int
+	QueueGraceSeconds       int
+	IdleTimeoutSeconds      int
+	FirstIdleTimeoutSeconds int
+	MaxLifetimeSeconds      int
+	ProviderConfig          json.RawMessage
+}
+
+// CloudInstance 表示持久化的云端弹性实例记录。
+type CloudInstance struct {
+	ID                int64
+	ProviderID        int64
+	TemplateID        int64
+	Name              string
+	Zone              string
+	ProviderRef       string
+	RequestID         string
+	RunnerID          *int64
+	State             InstanceState
+	Spot              bool
+	HourlyCostUSD     float64
+	TriggerReason     string
+	TerminationReason string
+	JobsExecuted      int
+	BilledReported    bool
+	CreatedAt         time.Time
+	BootedAt          *time.Time
+	TerminatedAt      *time.Time
+	LastError         string
+}
+
+// CreateInstanceIntentInput 是创建云实例意图与绑定注册令牌的输入。
+type CreateInstanceIntentInput struct {
+	ProviderID     int64
+	TemplateID     int64
+	Name           string
+	Pool           string
+	RequestID      string
+	Spot           bool
+	HourlyCostUSD  float64
+	TriggerReason  string
+	EnrollTokenTTL time.Duration
+}
+
+// MonthlyUsage 表示按月聚合的弹性算力用量与估算费用。
+type MonthlyUsage struct {
+	Month            string
+	ProviderKind     string
+	ProviderName     string
+	TemplateName     string
+	Spot             bool
+	Launches         int
+	Failures         int
+	Preemptions      int
+	JobsExecuted     int
+	RuntimeSeconds   int64
+	EstimatedCostUSD float64
+	UpdatedAt        time.Time
+}
+
+// UsageReportInput 是终态实例结算月度用量的输入。
+type UsageReportInput struct {
+	InstanceID       int64
+	Month            string
+	ProviderKind     string
+	ProviderName     string
+	TemplateName     string
+	Failed           bool
+	Preempted        bool
+	JobsExecuted     int
+	RuntimeSeconds   int64
+	EstimatedCostUSD float64
+}
