@@ -64,6 +64,8 @@ const (
 	RunnerServicePrepareDownloadProcedure = "/kiln.runner.v1.RunnerService/PrepareDownload"
 	// RunnerServiceCompleteProcedure is the fully-qualified name of the RunnerService's Complete RPC.
 	RunnerServiceCompleteProcedure = "/kiln.runner.v1.RunnerService/Complete"
+	// RunnerServiceRetireProcedure is the fully-qualified name of the RunnerService's Retire RPC.
+	RunnerServiceRetireProcedure = "/kiln.runner.v1.RunnerService/Retire"
 )
 
 // RunnerServiceClient is a client for the kiln.runner.v1.RunnerService service.
@@ -88,6 +90,8 @@ type RunnerServiceClient interface {
 	PrepareUpload(context.Context, *connect.Request[v1.PrepareUploadRequest]) (*connect.Response[v1.PrepareUploadResponse], error)
 	PrepareDownload(context.Context, *connect.Request[v1.PrepareDownloadRequest]) (*connect.Response[v1.PrepareDownloadResponse], error)
 	Complete(context.Context, *connect.Request[v1.CompleteRequest]) (*connect.Response[v1.CompleteResponse], error)
+	// 临时 Runner 优雅退役（idle | first_idle | preempted | max_lifetime）。
+	Retire(context.Context, *connect.Request[v1.RetireRequest]) (*connect.Response[v1.RetireResponse], error)
 }
 
 // NewRunnerServiceClient constructs a client for the kiln.runner.v1.RunnerService service. By
@@ -173,6 +177,12 @@ func NewRunnerServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(runnerServiceMethods.ByName("Complete")),
 			connect.WithClientOptions(opts...),
 		),
+		retire: connect.NewClient[v1.RetireRequest, v1.RetireResponse](
+			httpClient,
+			baseURL+RunnerServiceRetireProcedure,
+			connect.WithSchema(runnerServiceMethods.ByName("Retire")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -190,6 +200,7 @@ type runnerServiceClient struct {
 	prepareUpload    *connect.Client[v1.PrepareUploadRequest, v1.PrepareUploadResponse]
 	prepareDownload  *connect.Client[v1.PrepareDownloadRequest, v1.PrepareDownloadResponse]
 	complete         *connect.Client[v1.CompleteRequest, v1.CompleteResponse]
+	retire           *connect.Client[v1.RetireRequest, v1.RetireResponse]
 }
 
 // Enroll calls kiln.runner.v1.RunnerService.Enroll.
@@ -252,6 +263,11 @@ func (c *runnerServiceClient) Complete(ctx context.Context, req *connect.Request
 	return c.complete.CallUnary(ctx, req)
 }
 
+// Retire calls kiln.runner.v1.RunnerService.Retire.
+func (c *runnerServiceClient) Retire(ctx context.Context, req *connect.Request[v1.RetireRequest]) (*connect.Response[v1.RetireResponse], error) {
+	return c.retire.CallUnary(ctx, req)
+}
+
 // RunnerServiceHandler is an implementation of the kiln.runner.v1.RunnerService service.
 type RunnerServiceHandler interface {
 	// 一次性 enroll token + 公钥 → runner_id。
@@ -274,6 +290,8 @@ type RunnerServiceHandler interface {
 	PrepareUpload(context.Context, *connect.Request[v1.PrepareUploadRequest]) (*connect.Response[v1.PrepareUploadResponse], error)
 	PrepareDownload(context.Context, *connect.Request[v1.PrepareDownloadRequest]) (*connect.Response[v1.PrepareDownloadResponse], error)
 	Complete(context.Context, *connect.Request[v1.CompleteRequest]) (*connect.Response[v1.CompleteResponse], error)
+	// 临时 Runner 优雅退役（idle | first_idle | preempted | max_lifetime）。
+	Retire(context.Context, *connect.Request[v1.RetireRequest]) (*connect.Response[v1.RetireResponse], error)
 }
 
 // NewRunnerServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -355,6 +373,12 @@ func NewRunnerServiceHandler(svc RunnerServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(runnerServiceMethods.ByName("Complete")),
 		connect.WithHandlerOptions(opts...),
 	)
+	runnerServiceRetireHandler := connect.NewUnaryHandler(
+		RunnerServiceRetireProcedure,
+		svc.Retire,
+		connect.WithSchema(runnerServiceMethods.ByName("Retire")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/kiln.runner.v1.RunnerService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case RunnerServiceEnrollProcedure:
@@ -381,6 +405,8 @@ func NewRunnerServiceHandler(svc RunnerServiceHandler, opts ...connect.HandlerOp
 			runnerServicePrepareDownloadHandler.ServeHTTP(w, r)
 		case RunnerServiceCompleteProcedure:
 			runnerServiceCompleteHandler.ServeHTTP(w, r)
+		case RunnerServiceRetireProcedure:
+			runnerServiceRetireHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -436,4 +462,8 @@ func (UnimplementedRunnerServiceHandler) PrepareDownload(context.Context, *conne
 
 func (UnimplementedRunnerServiceHandler) Complete(context.Context, *connect.Request[v1.CompleteRequest]) (*connect.Response[v1.CompleteResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.runner.v1.RunnerService.Complete is not implemented"))
+}
+
+func (UnimplementedRunnerServiceHandler) Retire(context.Context, *connect.Request[v1.RetireRequest]) (*connect.Response[v1.RetireResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.runner.v1.RunnerService.Retire is not implemented"))
 }

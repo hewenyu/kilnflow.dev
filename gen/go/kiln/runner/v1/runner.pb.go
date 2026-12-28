@@ -1162,9 +1162,19 @@ type EnrollResponse struct {
 	Pool     string                 `protobuf:"bytes,2,opt,name=pool,proto3" json:"pool,omitempty"`
 	// Runner 的类型，由注册令牌决定（Server 授权，客户端不能修改）：ci（kiln-runner）。
 	// 旧版 Server 不返回（为空），客户端据此拒绝注册。
-	Kind          string `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Kind string `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
+	// 是否为弹性临时 Runner。
+	Ephemeral bool `protobuf:"varint,5,opt,name=ephemeral,proto3" json:"ephemeral,omitempty"`
+	// 是否运行在 Spot / 抢占式实例上。
+	Spot bool `protobuf:"varint,6,opt,name=spot,proto3" json:"spot,omitempty"`
+	// 空闲退役超时（秒）。
+	IdleTimeoutSeconds int32 `protobuf:"varint,7,opt,name=idle_timeout_seconds,json=idleTimeoutSeconds,proto3" json:"idle_timeout_seconds,omitempty"`
+	// 首次未接到任务时的空闲退役超时（秒）。
+	FirstIdleTimeoutSeconds int32 `protobuf:"varint,8,opt,name=first_idle_timeout_seconds,json=firstIdleTimeoutSeconds,proto3" json:"first_idle_timeout_seconds,omitempty"`
+	// 最大存活时长（秒）。
+	MaxLifetimeSeconds int32 `protobuf:"varint,9,opt,name=max_lifetime_seconds,json=maxLifetimeSeconds,proto3" json:"max_lifetime_seconds,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *EnrollResponse) Reset() {
@@ -1216,6 +1226,41 @@ func (x *EnrollResponse) GetKind() string {
 		return x.Kind
 	}
 	return ""
+}
+
+func (x *EnrollResponse) GetEphemeral() bool {
+	if x != nil {
+		return x.Ephemeral
+	}
+	return false
+}
+
+func (x *EnrollResponse) GetSpot() bool {
+	if x != nil {
+		return x.Spot
+	}
+	return false
+}
+
+func (x *EnrollResponse) GetIdleTimeoutSeconds() int32 {
+	if x != nil {
+		return x.IdleTimeoutSeconds
+	}
+	return 0
+}
+
+func (x *EnrollResponse) GetFirstIdleTimeoutSeconds() int32 {
+	if x != nil {
+		return x.FirstIdleTimeoutSeconds
+	}
+	return 0
+}
+
+func (x *EnrollResponse) GetMaxLifetimeSeconds() int32 {
+	if x != nil {
+		return x.MaxLifetimeSeconds
+	}
+	return 0
 }
 
 type AuthenticateRequest struct {
@@ -1419,7 +1464,9 @@ type RunnerDirectives struct {
 	// 查询升级版本、下载升级包用的 npm registry；为空表示官方 registry（https://registry.npmjs.org/）。
 	UpgradeRegistry string `protobuf:"bytes,7,opt,name=upgrade_registry,json=upgradeRegistry,proto3" json:"upgrade_registry,omitempty"`
 	// 检查序号：管理员点"检查更新"时增加，Runner 看到变化后立即查询 latest。
-	UpgradeCheck  int64 `protobuf:"varint,8,opt,name=upgrade_check,json=upgradeCheck,proto3" json:"upgrade_check,omitempty"`
+	UpgradeCheck int64 `protobuf:"varint,8,opt,name=upgrade_check,json=upgradeCheck,proto3" json:"upgrade_check,omitempty"`
+	// 指示临时 Runner 终止并退役。
+	Terminate     bool `protobuf:"varint,9,opt,name=terminate,proto3" json:"terminate,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1487,6 +1534,13 @@ func (x *RunnerDirectives) GetUpgradeCheck() int64 {
 		return x.UpgradeCheck
 	}
 	return 0
+}
+
+func (x *RunnerDirectives) GetTerminate() bool {
+	if x != nil {
+		return x.Terminate
+	}
+	return false
 }
 
 // UpgradeDirective 是自升级指令：Runner 从 registry 读这个版本的 dist.tarball 和 dist.integrity，下载、核对后切换。
@@ -3891,6 +3945,96 @@ func (*CompleteResponse) Descriptor() ([]byte, []int) {
 	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{52}
 }
 
+type RetireRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// idle | first_idle | preempted | max_lifetime
+	Reason        string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RetireRequest) Reset() {
+	*x = RetireRequest{}
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RetireRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RetireRequest) ProtoMessage() {}
+
+func (x *RetireRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RetireRequest.ProtoReflect.Descriptor instead.
+func (*RetireRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *RetireRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type RetireResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Server 是否接受本次退役请求。
+	Accepted      bool `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RetireResponse) Reset() {
+	*x = RetireResponse{}
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RetireResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RetireResponse) ProtoMessage() {}
+
+func (x *RetireResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_runner_v1_runner_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RetireResponse.ProtoReflect.Descriptor instead.
+func (*RetireResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_runner_v1_runner_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *RetireResponse) GetAccepted() bool {
+	if x != nil {
+		return x.Accepted
+	}
+	return false
+}
+
 var File_kiln_runner_v1_runner_proto protoreflect.FileDescriptor
 
 const file_kiln_runner_v1_runner_proto_rawDesc = "" +
@@ -3998,11 +4142,16 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
 	"public_key\x18\x03 \x01(\fR\tpublicKey\x121\n" +
-	"\x05state\x18\x04 \x01(\v2\x1b.kiln.runner.v1.RunnerStateR\x05state\"a\n" +
+	"\x05state\x18\x04 \x01(\v2\x1b.kiln.runner.v1.RunnerStateR\x05state\"\xb4\x02\n" +
 	"\x0eEnrollResponse\x12\x1b\n" +
 	"\trunner_id\x18\x01 \x01(\x03R\brunnerId\x12\x12\n" +
 	"\x04pool\x18\x02 \x01(\tR\x04pool\x12\x12\n" +
-	"\x04kind\x18\x03 \x01(\tR\x04kindJ\x04\b\x04\x10\x05R\x04role\"\x84\x01\n" +
+	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x1c\n" +
+	"\tephemeral\x18\x05 \x01(\bR\tephemeral\x12\x12\n" +
+	"\x04spot\x18\x06 \x01(\bR\x04spot\x120\n" +
+	"\x14idle_timeout_seconds\x18\a \x01(\x05R\x12idleTimeoutSeconds\x12;\n" +
+	"\x1afirst_idle_timeout_seconds\x18\b \x01(\x05R\x17firstIdleTimeoutSeconds\x120\n" +
+	"\x14max_lifetime_seconds\x18\t \x01(\x05R\x12maxLifetimeSecondsJ\x04\b\x04\x10\x05R\x04role\"\x84\x01\n" +
 	"\x13AuthenticateRequest\x12\x1b\n" +
 	"\trunner_id\x18\x01 \x01(\x03R\brunnerId\x12\x1c\n" +
 	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\x12\x14\n" +
@@ -4017,13 +4166,14 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\bmax_jobs\x18\x02 \x01(\x05R\amaxJobs\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x03 \x01(\tR\trequestId\x12!\n" +
-	"\fwait_seconds\x18\x04 \x01(\x05R\vwaitSeconds\"\xc3\x02\n" +
+	"\fwait_seconds\x18\x04 \x01(\x05R\vwaitSeconds\"\xe1\x02\n" +
 	"\x10RunnerDirectives\x12\x14\n" +
 	"\x05drain\x18\x01 \x01(\bR\x05drain\x12=\n" +
 	"\fcache_purges\x18\x04 \x03(\v2\x1a.kiln.runner.v1.CachePurgeR\vcachePurges\x12:\n" +
 	"\aupgrade\x18\x05 \x01(\v2 .kiln.runner.v1.UpgradeDirectiveR\aupgrade\x12)\n" +
 	"\x10upgrade_registry\x18\a \x01(\tR\x0fupgradeRegistry\x12#\n" +
-	"\rupgrade_check\x18\b \x01(\x03R\fupgradeCheckJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x06\x10\aR\x12min_runner_versionR\x15latest_runner_versionR\x11below_min_version\"\x84\x01\n" +
+	"\rupgrade_check\x18\b \x01(\x03R\fupgradeCheck\x12\x1c\n" +
+	"\tterminate\x18\t \x01(\bR\tterminateJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x06\x10\aR\x12min_runner_versionR\x15latest_runner_versionR\x11below_min_version\"\x84\x01\n" +
 	"\x10UpgradeDirective\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1e\n" +
 	"\n" +
@@ -4234,7 +4384,11 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"cpuSecondsJ\x04\b\b\x10\tJ\x04\b\t\x10\n" +
 	"J\x04\b\n" +
 	"\x10\vJ\x04\b\v\x10\fR\tai_reportR\vai_deliveryR\ragent_versionR\vagent_model\"\x12\n" +
-	"\x10CompleteResponse*z\n" +
+	"\x10CompleteResponse\"'\n" +
+	"\rRetireRequest\x12\x16\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\",\n" +
+	"\x0eRetireResponse\x12\x1a\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted*z\n" +
 	"\x05Phase\x12\x15\n" +
 	"\x11PHASE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rPHASE_PREPARE\x10\x01\x12\x0e\n" +
@@ -4249,7 +4403,7 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\x0eOUTCOME_FAILED\x10\x02\x12\x17\n" +
 	"\x13OUTCOME_INFRA_ERROR\x10\x03\x12\x15\n" +
 	"\x11OUTCOME_CANCELLED\x10\x04\x12\x15\n" +
-	"\x11OUTCOME_TIMED_OUT\x10\x052\xb5\b\n" +
+	"\x11OUTCOME_TIMED_OUT\x10\x052\xfe\b\n" +
 	"\rRunnerService\x12G\n" +
 	"\x06Enroll\x12\x1d.kiln.runner.v1.EnrollRequest\x1a\x1e.kiln.runner.v1.EnrollResponse\x12Y\n" +
 	"\fAuthenticate\x12#.kiln.runner.v1.AuthenticateRequest\x1a$.kiln.runner.v1.AuthenticateResponse\x12J\n" +
@@ -4262,7 +4416,8 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\tAppendLog\x12 .kiln.runner.v1.AppendLogRequest\x1a!.kiln.runner.v1.AppendLogResponse\x12\\\n" +
 	"\rPrepareUpload\x12$.kiln.runner.v1.PrepareUploadRequest\x1a%.kiln.runner.v1.PrepareUploadResponse\x12b\n" +
 	"\x0fPrepareDownload\x12&.kiln.runner.v1.PrepareDownloadRequest\x1a'.kiln.runner.v1.PrepareDownloadResponse\x12M\n" +
-	"\bComplete\x12\x1f.kiln.runner.v1.CompleteRequest\x1a .kiln.runner.v1.CompleteResponseB\xbb\x01\n" +
+	"\bComplete\x12\x1f.kiln.runner.v1.CompleteRequest\x1a .kiln.runner.v1.CompleteResponse\x12G\n" +
+	"\x06Retire\x12\x1d.kiln.runner.v1.RetireRequest\x1a\x1e.kiln.runner.v1.RetireResponseB\xbb\x01\n" +
 	"\x12com.kiln.runner.v1B\vRunnerProtoP\x01Z>github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1;runnerv1\xa2\x02\x03KRX\xaa\x02\x0eKiln.Runner.V1\xca\x02\x0eKiln\\Runner\\V1\xe2\x02\x1aKiln\\Runner\\V1\\GPBMetadata\xea\x02\x10Kiln::Runner::V1b\x06proto3"
 
 var (
@@ -4278,7 +4433,7 @@ func file_kiln_runner_v1_runner_proto_rawDescGZIP() []byte {
 }
 
 var file_kiln_runner_v1_runner_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_kiln_runner_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 60)
+var file_kiln_runner_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 62)
 var file_kiln_runner_v1_runner_proto_goTypes = []any{
 	(Phase)(0),                       // 0: kiln.runner.v1.Phase
 	(Outcome)(0),                     // 1: kiln.runner.v1.Outcome
@@ -4335,17 +4490,19 @@ var file_kiln_runner_v1_runner_proto_goTypes = []any{
 	(*PrepareDownloadResponse)(nil),  // 52: kiln.runner.v1.PrepareDownloadResponse
 	(*CompleteRequest)(nil),          // 53: kiln.runner.v1.CompleteRequest
 	(*CompleteResponse)(nil),         // 54: kiln.runner.v1.CompleteResponse
-	nil,                              // 55: kiln.runner.v1.RunnerState.HostFingerprintEntry
-	nil,                              // 56: kiln.runner.v1.Capacity.ExecutorLimitsEntry
-	nil,                              // 57: kiln.runner.v1.Step.EnvEntry
-	nil,                              // 58: kiln.runner.v1.Service.EnvEntry
-	nil,                              // 59: kiln.runner.v1.JobSpec.EnvEntry
-	nil,                              // 60: kiln.runner.v1.FetchCredentialsResponse.SecretsEntry
-	nil,                              // 61: kiln.runner.v1.FetchSecretsResponse.SecretsEntry
+	(*RetireRequest)(nil),            // 55: kiln.runner.v1.RetireRequest
+	(*RetireResponse)(nil),           // 56: kiln.runner.v1.RetireResponse
+	nil,                              // 57: kiln.runner.v1.RunnerState.HostFingerprintEntry
+	nil,                              // 58: kiln.runner.v1.Capacity.ExecutorLimitsEntry
+	nil,                              // 59: kiln.runner.v1.Step.EnvEntry
+	nil,                              // 60: kiln.runner.v1.Service.EnvEntry
+	nil,                              // 61: kiln.runner.v1.JobSpec.EnvEntry
+	nil,                              // 62: kiln.runner.v1.FetchCredentialsResponse.SecretsEntry
+	nil,                              // 63: kiln.runner.v1.FetchSecretsResponse.SecretsEntry
 }
 var file_kiln_runner_v1_runner_proto_depIdxs = []int32{
 	3,  // 0: kiln.runner.v1.RunnerState.free:type_name -> kiln.runner.v1.Resources
-	55, // 1: kiln.runner.v1.RunnerState.host_fingerprint:type_name -> kiln.runner.v1.RunnerState.HostFingerprintEntry
+	57, // 1: kiln.runner.v1.RunnerState.host_fingerprint:type_name -> kiln.runner.v1.RunnerState.HostFingerprintEntry
 	2,  // 2: kiln.runner.v1.RunnerState.running:type_name -> kiln.runner.v1.AttemptRef
 	7,  // 3: kiln.runner.v1.RunnerState.capacity:type_name -> kiln.runner.v1.Capacity
 	10, // 4: kiln.runner.v1.RunnerState.cache_report:type_name -> kiln.runner.v1.CacheReport
@@ -4354,7 +4511,7 @@ var file_kiln_runner_v1_runner_proto_depIdxs = []int32{
 	6,  // 7: kiln.runner.v1.UpgradeStatus.failed:type_name -> kiln.runner.v1.FailedVersion
 	3,  // 8: kiln.runner.v1.Capacity.machine:type_name -> kiln.runner.v1.Resources
 	3,  // 9: kiln.runner.v1.Capacity.reserved:type_name -> kiln.runner.v1.Resources
-	56, // 10: kiln.runner.v1.Capacity.executor_limits:type_name -> kiln.runner.v1.Capacity.ExecutorLimitsEntry
+	58, // 10: kiln.runner.v1.Capacity.executor_limits:type_name -> kiln.runner.v1.Capacity.ExecutorLimitsEntry
 	8,  // 11: kiln.runner.v1.CacheReport.entries:type_name -> kiln.runner.v1.CacheEntry
 	9,  // 12: kiln.runner.v1.CacheReport.gc_failures:type_name -> kiln.runner.v1.CacheFailure
 	9,  // 13: kiln.runner.v1.CachePurgeResult.failures:type_name -> kiln.runner.v1.CacheFailure
@@ -4364,13 +4521,13 @@ var file_kiln_runner_v1_runner_proto_depIdxs = []int32{
 	19, // 17: kiln.runner.v1.RunnerDirectives.upgrade:type_name -> kiln.runner.v1.UpgradeDirective
 	29, // 18: kiln.runner.v1.AcquireResponse.jobs:type_name -> kiln.runner.v1.JobSpec
 	18, // 19: kiln.runner.v1.AcquireResponse.directives:type_name -> kiln.runner.v1.RunnerDirectives
-	57, // 20: kiln.runner.v1.Step.env:type_name -> kiln.runner.v1.Step.EnvEntry
-	58, // 21: kiln.runner.v1.Service.env:type_name -> kiln.runner.v1.Service.EnvEntry
+	59, // 20: kiln.runner.v1.Step.env:type_name -> kiln.runner.v1.Step.EnvEntry
+	60, // 21: kiln.runner.v1.Service.env:type_name -> kiln.runner.v1.Service.EnvEntry
 	2,  // 22: kiln.runner.v1.JobSpec.ref:type_name -> kiln.runner.v1.AttemptRef
 	21, // 23: kiln.runner.v1.JobSpec.source:type_name -> kiln.runner.v1.Source
 	22, // 24: kiln.runner.v1.JobSpec.executor:type_name -> kiln.runner.v1.ExecutorSpec
 	23, // 25: kiln.runner.v1.JobSpec.runtimes:type_name -> kiln.runner.v1.RuntimeRef
-	59, // 26: kiln.runner.v1.JobSpec.env:type_name -> kiln.runner.v1.JobSpec.EnvEntry
+	61, // 26: kiln.runner.v1.JobSpec.env:type_name -> kiln.runner.v1.JobSpec.EnvEntry
 	24, // 27: kiln.runner.v1.JobSpec.steps:type_name -> kiln.runner.v1.Step
 	25, // 28: kiln.runner.v1.JobSpec.outputs:type_name -> kiln.runner.v1.OutputSpec
 	26, // 29: kiln.runner.v1.JobSpec.fetch:type_name -> kiln.runner.v1.FetchSpec
@@ -4382,9 +4539,9 @@ var file_kiln_runner_v1_runner_proto_depIdxs = []int32{
 	32, // 35: kiln.runner.v1.Signing.certificates:type_name -> kiln.runner.v1.SigningCertificate
 	33, // 36: kiln.runner.v1.Signing.notary:type_name -> kiln.runner.v1.Notary
 	2,  // 37: kiln.runner.v1.FetchCredentialsRequest.ref:type_name -> kiln.runner.v1.AttemptRef
-	60, // 38: kiln.runner.v1.FetchCredentialsResponse.secrets:type_name -> kiln.runner.v1.FetchCredentialsResponse.SecretsEntry
+	62, // 38: kiln.runner.v1.FetchCredentialsResponse.secrets:type_name -> kiln.runner.v1.FetchCredentialsResponse.SecretsEntry
 	2,  // 39: kiln.runner.v1.FetchSecretsRequest.ref:type_name -> kiln.runner.v1.AttemptRef
-	61, // 40: kiln.runner.v1.FetchSecretsResponse.secrets:type_name -> kiln.runner.v1.FetchSecretsResponse.SecretsEntry
+	63, // 40: kiln.runner.v1.FetchSecretsResponse.secrets:type_name -> kiln.runner.v1.FetchSecretsResponse.SecretsEntry
 	2,  // 41: kiln.runner.v1.IssueGitTokenRequest.ref:type_name -> kiln.runner.v1.AttemptRef
 	2,  // 42: kiln.runner.v1.RevokeGitTokenRequest.ref:type_name -> kiln.runner.v1.AttemptRef
 	2,  // 43: kiln.runner.v1.HeartbeatRequest.ref:type_name -> kiln.runner.v1.AttemptRef
@@ -4411,20 +4568,22 @@ var file_kiln_runner_v1_runner_proto_depIdxs = []int32{
 	48, // 64: kiln.runner.v1.RunnerService.PrepareUpload:input_type -> kiln.runner.v1.PrepareUploadRequest
 	51, // 65: kiln.runner.v1.RunnerService.PrepareDownload:input_type -> kiln.runner.v1.PrepareDownloadRequest
 	53, // 66: kiln.runner.v1.RunnerService.Complete:input_type -> kiln.runner.v1.CompleteRequest
-	14, // 67: kiln.runner.v1.RunnerService.Enroll:output_type -> kiln.runner.v1.EnrollResponse
-	16, // 68: kiln.runner.v1.RunnerService.Authenticate:output_type -> kiln.runner.v1.AuthenticateResponse
-	20, // 69: kiln.runner.v1.RunnerService.Acquire:output_type -> kiln.runner.v1.AcquireResponse
-	35, // 70: kiln.runner.v1.RunnerService.FetchCredentials:output_type -> kiln.runner.v1.FetchCredentialsResponse
-	37, // 71: kiln.runner.v1.RunnerService.FetchSecrets:output_type -> kiln.runner.v1.FetchSecretsResponse
-	39, // 72: kiln.runner.v1.RunnerService.IssueGitToken:output_type -> kiln.runner.v1.IssueGitTokenResponse
-	41, // 73: kiln.runner.v1.RunnerService.RevokeGitToken:output_type -> kiln.runner.v1.RevokeGitTokenResponse
-	44, // 74: kiln.runner.v1.RunnerService.Heartbeat:output_type -> kiln.runner.v1.HeartbeatResponse
-	46, // 75: kiln.runner.v1.RunnerService.AppendLog:output_type -> kiln.runner.v1.AppendLogResponse
-	50, // 76: kiln.runner.v1.RunnerService.PrepareUpload:output_type -> kiln.runner.v1.PrepareUploadResponse
-	52, // 77: kiln.runner.v1.RunnerService.PrepareDownload:output_type -> kiln.runner.v1.PrepareDownloadResponse
-	54, // 78: kiln.runner.v1.RunnerService.Complete:output_type -> kiln.runner.v1.CompleteResponse
-	67, // [67:79] is the sub-list for method output_type
-	55, // [55:67] is the sub-list for method input_type
+	55, // 67: kiln.runner.v1.RunnerService.Retire:input_type -> kiln.runner.v1.RetireRequest
+	14, // 68: kiln.runner.v1.RunnerService.Enroll:output_type -> kiln.runner.v1.EnrollResponse
+	16, // 69: kiln.runner.v1.RunnerService.Authenticate:output_type -> kiln.runner.v1.AuthenticateResponse
+	20, // 70: kiln.runner.v1.RunnerService.Acquire:output_type -> kiln.runner.v1.AcquireResponse
+	35, // 71: kiln.runner.v1.RunnerService.FetchCredentials:output_type -> kiln.runner.v1.FetchCredentialsResponse
+	37, // 72: kiln.runner.v1.RunnerService.FetchSecrets:output_type -> kiln.runner.v1.FetchSecretsResponse
+	39, // 73: kiln.runner.v1.RunnerService.IssueGitToken:output_type -> kiln.runner.v1.IssueGitTokenResponse
+	41, // 74: kiln.runner.v1.RunnerService.RevokeGitToken:output_type -> kiln.runner.v1.RevokeGitTokenResponse
+	44, // 75: kiln.runner.v1.RunnerService.Heartbeat:output_type -> kiln.runner.v1.HeartbeatResponse
+	46, // 76: kiln.runner.v1.RunnerService.AppendLog:output_type -> kiln.runner.v1.AppendLogResponse
+	50, // 77: kiln.runner.v1.RunnerService.PrepareUpload:output_type -> kiln.runner.v1.PrepareUploadResponse
+	52, // 78: kiln.runner.v1.RunnerService.PrepareDownload:output_type -> kiln.runner.v1.PrepareDownloadResponse
+	54, // 79: kiln.runner.v1.RunnerService.Complete:output_type -> kiln.runner.v1.CompleteResponse
+	56, // 80: kiln.runner.v1.RunnerService.Retire:output_type -> kiln.runner.v1.RetireResponse
+	68, // [68:81] is the sub-list for method output_type
+	55, // [55:68] is the sub-list for method input_type
 	55, // [55:55] is the sub-list for extension type_name
 	55, // [55:55] is the sub-list for extension extendee
 	0,  // [0:55] is the sub-list for field type_name
@@ -4441,7 +4600,7 @@ func file_kiln_runner_v1_runner_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kiln_runner_v1_runner_proto_rawDesc), len(file_kiln_runner_v1_runner_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   60,
+			NumMessages:   62,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

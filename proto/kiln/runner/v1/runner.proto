@@ -25,6 +25,8 @@ service RunnerService {
   rpc PrepareUpload(PrepareUploadRequest) returns (PrepareUploadResponse);
   rpc PrepareDownload(PrepareDownloadRequest) returns (PrepareDownloadResponse);
   rpc Complete(CompleteRequest) returns (CompleteResponse);
+  // 临时 Runner 优雅退役（idle | first_idle | preempted | max_lifetime）。
+  rpc Retire(RetireRequest) returns (RetireResponse);
 }
 
 message AttemptRef {
@@ -187,6 +189,16 @@ message EnrollResponse {
   string kind = 3;
   reserved 4;
   reserved "role";
+  // 是否为弹性临时 Runner。
+  bool ephemeral = 5;
+  // 是否运行在 Spot / 抢占式实例上。
+  bool spot = 6;
+  // 空闲退役超时（秒）。
+  int32 idle_timeout_seconds = 7;
+  // 首次未接到任务时的空闲退役超时（秒）。
+  int32 first_idle_timeout_seconds = 8;
+  // 最大存活时长（秒）。
+  int32 max_lifetime_seconds = 9;
 }
 
 message AuthenticateRequest {
@@ -223,6 +235,8 @@ message RunnerDirectives {
   string upgrade_registry = 7;
   // 检查序号：管理员点"检查更新"时增加，Runner 看到变化后立即查询 latest。
   int64 upgrade_check = 8;
+  // 指示临时 Runner 终止并退役。
+  bool terminate = 9;
 }
 
 // UpgradeDirective 是自升级指令：Runner 从 registry 读这个版本的 dist.tarball 和 dist.integrity，下载、核对后切换。
@@ -543,3 +557,13 @@ message CompleteRequest {
 }
 
 message CompleteResponse {}
+
+message RetireRequest {
+  // idle | first_idle | preempted | max_lifetime
+  string reason = 1;
+}
+
+message RetireResponse {
+  // Server 是否接受本次退役请求。
+  bool accepted = 1;
+}
