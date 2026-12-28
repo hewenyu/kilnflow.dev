@@ -21,6 +21,38 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+const baseTemplate = {
+  ID: 11,
+  ProviderID: 1,
+  ProviderName: 'gcp-main',
+  ProviderKind: 'gcp',
+  Name: 'linux-spot-4c',
+  Pool: 'default',
+  ScaleMode: 'auto',
+  Platforms: ['linux/amd64'],
+  Executors: ['host', 'oci'],
+  CPU: 4,
+  MemoryGiB: 16,
+  MaxJobs: 2,
+  Spot: true,
+  HourlyCostUSD: 0.045,
+  Priority: 100,
+  MaxInstances: 6,
+  QueueGraceSeconds: 60,
+  IdleTimeoutSeconds: 600,
+  FirstIdleTimeoutSeconds: 300,
+  MaxLifetimeSeconds: 21600,
+  MachineType: 'c3d-standard-4',
+  Image: 'projects/kiln-ci-prod/global/images/family/kiln-linux',
+  DiskSizeGB: 50,
+  DiskType: 'pd-balanced',
+  Zones: ['us-central1-a', 'us-central1-b'],
+  ExternalIP: true,
+  RunnerDownloadURL: 'https://downloads.example.com/kiln-runner',
+  CooldownUntil: null,
+  LastError: '',
+}
+
 function makePage(overrides: Record<string, unknown> = {}) {
   return envelope({
     Page: 'settings_autoscaling',
@@ -54,39 +86,7 @@ function makePage(overrides: Record<string, unknown> = {}) {
           LastCheckedAt: '2026-11-05T04:50:00Z',
         },
       ],
-      Templates: [
-        {
-          ID: 11,
-          ProviderID: 1,
-          ProviderName: 'gcp-main',
-          ProviderKind: 'gcp',
-          Name: 'linux-spot-4c',
-          Pool: 'default',
-          ScaleMode: 'auto',
-          Platforms: ['linux/amd64'],
-          Executors: ['host', 'oci'],
-          CPU: 4,
-          MemoryGiB: 16,
-          MaxJobs: 2,
-          Spot: true,
-          HourlyCostUSD: 0.045,
-          Priority: 100,
-          MaxInstances: 6,
-          QueueGraceSeconds: 60,
-          IdleTimeoutSeconds: 600,
-          FirstIdleTimeoutSeconds: 300,
-          MaxLifetimeSeconds: 21600,
-          MachineType: 'c3d-standard-4',
-          Image: 'projects/kiln-ci-prod/global/images/family/kiln-linux',
-          DiskSizeGB: 50,
-          DiskType: 'pd-balanced',
-          Zones: ['us-central1-a', 'us-central1-b'],
-          ExternalIP: true,
-          RunnerDownloadURL: 'https://downloads.example.com/kiln-runner',
-          CooldownUntil: null,
-          LastError: '',
-        },
-      ],
+      Templates: [baseTemplate],
       Instances: [
         {
           ID: 101,
@@ -148,12 +148,150 @@ describe('设置 · 弹性云算力', () => {
     expect(screen.getByText('2026-11')).toBeInTheDocument()
   })
 
-  it('未配置 KILN_MASTER_KEY 时提示并禁用全局开关与添加云账号', () => {
+  it('未配置 KILN_MASTER_KEY 时提示并禁用开启全局开关与添加云账号，但已开启时仍允许关闭', () => {
     renderPage(makePage({ Configured: false, GlobalEnabled: false, Providers: [], Templates: [], Instances: [] }), '/settings/autoscaling')
     expect(screen.getByText('需要先配置加密主密钥')).toBeInTheDocument()
     expect(screen.getByText(/KILN_MASTER_KEY/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '开启全局扩容' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '添加云账号' })).toBeDisabled()
+
+    renderPage(makePage({ Configured: false, GlobalEnabled: true, Providers: [], Templates: [], Instances: [] }), '/settings/autoscaling')
+    expect(screen.getByRole('button', { name: '关闭全局扩容' })).toBeEnabled()
+  })
+
+  it('422 字段校验失败时自动展开对应表单、回填非敏感值、绝不回填凭据并完整展示错误', () => {
+    renderPage(
+      makePage({
+        Form: {
+          Failed: true,
+          Values: {
+            form_kind: 'provider',
+            id: '',
+            name: 'gcp-main',
+            kind: 'gcp',
+            project_id: 'dup-proj',
+            max_instances: '12',
+            enabled: 'false',
+            credentials_json: 'SHOULD_NEVER_FILL',
+          },
+          Errors: {
+            name: '云账号名称已存在',
+          },
+        },
+      }),
+      '/settings/autoscaling',
+    )
+    const addForm = screen.getByRole('form', { name: '添加云账号表单' })
+    expect(within(addForm).getByDisplayValue('dup-proj')).toBeInTheDocument()
+    expect(within(addForm).getByDisplayValue('12')).toBeInTheDocument()
+    expect(within(addForm).getByLabelText(/服务账号凭据 JSON/)).toHaveValue('')
+    expect(within(addForm).getByText('云账号名称已存在')).toBeInTheDocument()
+    expect(screen.getAllByText('云账号名称已存在').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('422 编辑模板校验失败时自动展开对应模板编辑表单并展示字段错误', () => {
+    renderPage(
+      makePage({
+        Form: {
+          Failed: true,
+          Values: {
+            form_kind: 'template',
+            id: '11',
+            name: 'linux-spot-4c',
+            cpu: '0',
+          },
+          Errors: {
+            cpu: 'CPU 必须大于 0',
+          },
+        },
+      }),
+      '/settings/autoscaling',
+    )
+    const editForm = screen.getByRole('form', { name: '编辑弹性模板 linux-spot-4c' })
+    expect(within(editForm).getByDisplayValue('0')).toBeInTheDocument()
+    expect(within(editForm).getByText('CPU 必须大于 0')).toBeInTheDocument()
+  })
+
+  it('仅对 booting 和 online 实例显示终止按钮，creating 和 draining 不显示', () => {
+    renderPage(
+      makePage({
+        Instances: [
+          {
+            ID: 201,
+            Name: 'inst-creating',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-spot-4c',
+            Zone: '',
+            State: 'creating',
+            Spot: true,
+            TriggerReason: 'hard_gap',
+            TerminationReason: '',
+            JobsExecuted: 0,
+            CreatedAt: '2026-11-05T04:50:00Z',
+            BootedAt: null,
+            LastError: '',
+          },
+          {
+            ID: 202,
+            Name: 'inst-booting',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-spot-4c',
+            Zone: 'us-central1-a',
+            State: 'booting',
+            Spot: true,
+            TriggerReason: 'hard_gap',
+            TerminationReason: '',
+            JobsExecuted: 0,
+            CreatedAt: '2026-11-05T04:50:00Z',
+            BootedAt: null,
+            LastError: '',
+          },
+          {
+            ID: 203,
+            Name: 'inst-draining',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-spot-4c',
+            Zone: 'us-central1-a',
+            State: 'draining',
+            Spot: true,
+            TriggerReason: 'overflow',
+            TerminationReason: 'manual',
+            JobsExecuted: 1,
+            CreatedAt: '2026-11-05T04:40:00Z',
+            BootedAt: '2026-11-05T04:41:00Z',
+            LastError: '',
+          },
+        ],
+      }),
+      '/settings/autoscaling',
+    )
+    const creatingRow = screen.getByText('inst-creating').closest('tr')
+    const bootingRow = screen.getByText('inst-booting').closest('tr')
+    const drainingRow = screen.getByText('inst-draining').closest('tr')
+    if (!creatingRow || !bootingRow || !drainingRow) throw new Error('missing instance rows')
+    expect(within(creatingRow).queryByRole('button', { name: '终止' })).not.toBeInTheDocument()
+    expect(within(bootingRow).getByRole('button', { name: '终止' })).toBeInTheDocument()
+    expect(within(drainingRow).queryByRole('button', { name: '终止' })).not.toBeInTheDocument()
+  })
+
+  it('模板 CooldownUntil 仅在未来时显示截止时间，已过期时不显示冷却中', () => {
+    const future = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+    const past = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+    renderPage(
+      makePage({
+        Templates: [
+          { ...baseTemplate, ID: 21, Name: 'tpl-future', CooldownUntil: future },
+          { ...baseTemplate, ID: 22, Name: 'tpl-past', CooldownUntil: past },
+        ],
+      }),
+      '/settings/autoscaling',
+    )
+    expect(screen.getByText(/冷却中，持续至/)).toBeInTheDocument()
+    expect(screen.queryByText(/0 秒前/)).not.toBeInTheDocument()
+    expect(screen.getAllByText(/冷却中，持续至/)).toHaveLength(1)
   })
 
   it('切换全局扩容开关提交到 /settings/autoscaling/global', async () => {

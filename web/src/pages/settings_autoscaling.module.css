@@ -171,6 +171,11 @@
   font-size: 13px;
 }
 
+.alertErrors {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
 @media (max-width: 1011px) {
   .kpiGrid {
     grid-template-columns: repeat(3, minmax(0, 1fr));

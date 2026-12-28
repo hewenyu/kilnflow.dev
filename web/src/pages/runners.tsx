@@ -446,9 +446,7 @@ function BootingElasticBanner({ items, admin }: { items: BootingElastic[]; admin
         {items.map((b) => (
           <li key={b.ID}>
             <span className="mono">{b.Name}</span>
-            <span className={css.factNote}>
-              {b.TemplateName} · {b.Zone}
-            </span>
+            <span className={css.factNote}>{b.Zone ? `${b.TemplateName} · ${b.Zone}` : b.TemplateName}</span>
             <Label variant="attention">{elasticStateText(b.State, t)}</Label>
             {b.Spot && <Label variant="accent">{t('runnerType.spot')}</Label>}
             <span className={css.factNote}>
