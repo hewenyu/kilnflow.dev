@@ -841,6 +841,44 @@ func TestFailFast(t *testing.T) {
 	}
 }
 
+func TestFailFastOnActionKeyError(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	run := e.newRun(runOpts{})
+	up := e.addJob(run, jobOpts{name: "up"})
+	v1 := e.addJob(run, jobOpts{
+		name: "test", key: "test{os=a}", matrix: map[string]any{"os": "a"}, needs: []int64{up},
+		spec: workflow.Spec{FailFast: true, Fetch: []workflow.FetchRef{{JobKey: "up", Output: "missing", To: "x"}}},
+	})
+	v2 := e.addJob(run, jobOpts{
+		name: "test", key: "test{os=b}", matrix: map[string]any{"os": "b"}, needs: []int64{up},
+		spec: workflow.Spec{FailFast: true},
+	})
+	v3 := e.addJob(run, jobOpts{
+		name: "test", key: "test{os=c}", matrix: map[string]any{"os": "c"},
+		spec: workflow.Spec{FailFast: true},
+	})
+	after := e.addJob(run, jobOpts{name: "after", needs: []int64{v2}})
+	lint := e.addJob(run, jobOpts{name: "lint"})
+
+	e.advance(run)
+	e.claim(v3)
+	// up 成功但结果 manifest 不在 CAS 中，v1 计算 action key 时失败并触发矩阵 fail-fast
+	e.succeed(up, "sha256:"+strings.Repeat("f", 64))
+
+	if j := e.wantJobState(v1, store.JobFailed); !strings.Contains(deref(j.Reason), "计算 action key 失败") {
+		t.Fatalf("v1 失败原因 = %q", deref(j.Reason))
+	}
+	if j := e.wantJobState(v2, store.JobCancelled); deref(j.CancelReason) != string(store.CancelFailFast) {
+		t.Fatalf("waiting 兄弟变体 v2 应立即按 fail_fast 取消：state=%s cancel_reason=%q", j.State, deref(j.CancelReason))
+	}
+	if j := e.wantJobState(v3, store.JobRunning); !j.CancelRequested || deref(j.CancelReason) != string(store.CancelFailFast) {
+		t.Fatalf("running 兄弟变体 v3 应请求 fail_fast 取消：cancel_requested=%v cancel_reason=%q", j.CancelRequested, deref(j.CancelReason))
+	}
+	e.wantJobState(after, store.JobSkipped)
+	e.wantJobState(lint, store.JobPending)
+}
+
 // TestCancelRun：取消 run 的当前运行。等待中和排队中的 job 直接 cancelled；执行中的 job 请求 Runner 取消；
 // 执行中的发布 job 不取消（PLAN #13.4）；已结束的 job 不变。所有 job 结束后 run 的结论为 cancelled。
 func TestCancelRun(t *testing.T) {

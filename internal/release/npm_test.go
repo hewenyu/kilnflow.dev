@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hewenyu/kilnflow.dev/internal/cas"
 )
 
 func TestPackNpm(t *testing.T) {
@@ -45,6 +47,34 @@ func TestPackNpm(t *testing.T) {
 	_, withPkg := putFiles(t, []srcFile{{path: "package.json", content: "{}"}})
 	if _, err := PackNpm(t.Context(), store, NpmPackRequest{Name: "x", Files: withPkg, Package: pkg, WorkDir: t.TempDir(), ModTime: testMTime}); err == nil {
 		t.Error("package.json 不能作为普通文件")
+	}
+}
+
+func TestPackNpmRejectsMaliciousManifest(t *testing.T) {
+	t.Parallel()
+	store, okFiles := putFiles(t, []srcFile{{path: "bin/cli", content: "hello"}})
+	d := okFiles[0].Digest
+	sz := okFiles[0].Size
+	pkg := []byte(`{"name":"@s/a","version":"1.0.0"}` + "\n")
+
+	cases := []struct {
+		name  string
+		files []cas.FileEntry
+	}{
+		{"路径穿越", []cas.FileEntry{{Path: "../evil", Digest: d, Size: sz}}},
+		{"绝对路径", []cas.FileEntry{{Path: "/etc/passwd", Digest: d, Size: sz}}},
+		{"反斜杠路径", []cas.FileEntry{{Path: `bin\cli`, Digest: d, Size: sz}}},
+		{"重复路径", []cas.FileEntry{{Path: "bin/cli", Digest: d, Size: sz}, {Path: "bin/cli", Digest: d, Size: sz}}},
+		{"符号链接越界", []cas.FileEntry{{Path: "link", Symlink: "../escape"}}},
+		{"Size 与 blob 不一致", []cas.FileEntry{{Path: "bin/cli", Digest: d, Size: sz + 5}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := PackNpm(t.Context(), store, NpmPackRequest{Name: "a-1.0.0", Files: tc.files, Package: pkg, WorkDir: t.TempDir(), ModTime: testMTime}); err == nil {
+				t.Fatalf("PackNpm 应拒绝恶意 manifest（%s）", tc.name)
+			}
+		})
 	}
 }
 

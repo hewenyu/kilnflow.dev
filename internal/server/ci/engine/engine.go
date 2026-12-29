@@ -121,10 +121,15 @@ func (e *Engine) AdvanceRun(ctx context.Context, tx pgx.Tx, runID int64) error {
 	for changed := true; changed; {
 		changed = false
 		for _, j := range jobs {
+			c, err := e.failFastInJobs(ctx, tx, j, jobs)
+			if err != nil {
+				return err
+			}
+			changed = changed || c
 			if j.State != store.JobWaiting {
 				continue
 			}
-			c, err := e.advanceWaitingJob(ctx, tx, run, j, jobs, byID)
+			c, err = e.advanceWaitingJob(ctx, tx, run, j, jobs, byID)
 			if err != nil {
 				return err
 			}
@@ -202,7 +207,11 @@ func (e *Engine) reuseByActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 	if j.ActionKey == nil {
 		key, err := e.computeActionKey(ctx, tx, run, j, jobs)
 		if err != nil {
-			return true, e.SetTerminal(ctx, tx, j, store.JobFailed, "计算 action key 失败："+err.Error())
+			if err := e.SetTerminal(ctx, tx, j, store.JobFailed, "计算 action key 失败："+err.Error()); err != nil {
+				return true, err
+			}
+			_, err := e.failFastInJobs(ctx, tx, j, jobs)
+			return true, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE jobs SET action_key=$2 WHERE id=$1`, j.ID, key); err != nil {
 			return false, err
@@ -679,6 +688,26 @@ func (e *Engine) failFast(ctx context.Context, tx pgx.Tx, j *cistore.Job) error 
 		}
 	}
 	return nil
+}
+
+func (e *Engine) failFastInJobs(ctx context.Context, tx pgx.Tx, j *cistore.Job, jobs []*cistore.Job) (bool, error) {
+	if !j.State.Failed() || !j.Spec.FailFast || len(j.Matrix) == 0 || j.RunID == 0 {
+		return false, nil
+	}
+	changed := false
+	for _, sib := range jobs {
+		if sib.JobName != j.JobName || sib.ID == j.ID || sib.State.Terminal() {
+			continue
+		}
+		if sib.State == store.JobRunning && sib.CancelRequested {
+			continue
+		}
+		if err := e.cancelJob(ctx, tx, sib, store.CancelFailFast); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	return changed, nil
 }
 
 // advanceAfterFinish 按升序推进调用方在锁 job 之前已经锁定的 run（cistore.LockRunsOfJob 的返回值）。这里不再重新查询

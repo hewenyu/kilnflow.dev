@@ -562,7 +562,18 @@ func TestExecuteDisconnected(t *testing.T) {
 			r.maxDisconnected = tc.limit
 			spec := hostJob(1, bash("wait", "sleep 30"), bash("next", "echo not-run"))
 			spec.LeaseTtlSeconds, spec.Effects = 1, tc.effects
+			var stepBeats int
+			var beatMu sync.Mutex
 			fs.heartbeatHook = heartbeatAtStep(func() (*runnerv1.HeartbeatResponse, error) {
+				if tc.effects {
+					beatMu.Lock()
+					stepBeats++
+					first := stepBeats == 1
+					beatMu.Unlock()
+					if first {
+						return nil, nil
+					}
+				}
 				return nil, connect.NewError(connect.CodeUnavailable, errors.New("网络不通"))
 			})
 			start := time.Now()
@@ -587,7 +598,16 @@ func TestExecuteDisconnectedHang(t *testing.T) {
 	spec.LeaseTtlSeconds, spec.Effects = 1, true
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) }) // 先于 fake server 关闭执行，让挂起的请求返回
+	var hangBeats int
+	var hangMu sync.Mutex
 	fs.heartbeatHook = heartbeatAtStep(func() (*runnerv1.HeartbeatResponse, error) {
+		hangMu.Lock()
+		hangBeats++
+		first := hangBeats == 1
+		hangMu.Unlock()
+		if first {
+			return nil, nil
+		}
 		<-release
 		return nil, nil
 	})
@@ -655,6 +675,122 @@ func TestExecuteCompleteRetry(t *testing.T) {
 	if got.Ref.AttemptId != 1 || got.Ref.Epoch != testEpoch {
 		t.Errorf("ref = %v", got.Ref)
 	}
+}
+
+func TestExecuteEffectsConfirmsStepStart(t *testing.T) {
+	t.Parallel()
+	newEffectSpec := func(marker string) *runnerv1.JobSpec {
+		spec := hostJob(1, bash("effect", `echo done > "$MARKER"`))
+		spec.Effects = true
+		spec.LeaseTtlSeconds = 60 // 周期心跳为 5s，远长于短 step 的执行时间
+		spec.Env = map[string]string{"MARKER": marker}
+		return spec
+	}
+
+	t.Run("step 0 启动前同步心跳确认落库", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		r := newTestRunner(t, fs)
+		marker := filepath.Join(t.TempDir(), "side-effect.txt")
+		spec := newEffectSpec(marker)
+
+		var (
+			mu            sync.Mutex
+			confirmed     bool
+			existedAtBeat bool
+		)
+		fs.heartbeatHook = func(req *runnerv1.HeartbeatRequest) (*runnerv1.HeartbeatResponse, error) {
+			if req.CurrentStep == 0 {
+				mu.Lock()
+				if !confirmed {
+					confirmed = true
+					_, err := os.Stat(marker)
+					existedAtBeat = err == nil
+				}
+				mu.Unlock()
+			}
+			return nil, nil
+		}
+		got, log := runJob(t, r, fs, spec)
+		wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+		mu.Lock()
+		defer mu.Unlock()
+		if !confirmed {
+			t.Fatal("effects job 在 step 0 启动前应同步上报 CurrentStep=0")
+		}
+		if existedAtBeat {
+			t.Fatal("同步确认心跳应在 step 0 执行副作用之前完成")
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("step 0 应已执行并写入标记文件：%v", err)
+		}
+	})
+
+	t.Run("确认失败不执行副作用且不泄漏 started_step", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		r := newTestRunner(t, fs)
+		marker := filepath.Join(t.TempDir(), "side-effect.txt")
+		spec := newEffectSpec(marker)
+
+		var (
+			mu    sync.Mutex
+			steps []int32
+		)
+		fs.heartbeatHook = func(req *runnerv1.HeartbeatRequest) (*runnerv1.HeartbeatResponse, error) {
+			mu.Lock()
+			steps = append(steps, req.CurrentStep)
+			mu.Unlock()
+			if req.CurrentStep >= 0 {
+				return nil, connect.NewError(connect.CodeUnavailable, errors.New("网络中断"))
+			}
+			return nil, nil
+		}
+		got, log := runJob(t, r, fs, spec)
+		wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_INFRA_ERROR, classExec)
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("确认失败时绝不应执行 step 0 副作用（stat err=%v）", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(steps) < 2 || steps[len(steps)-1] != -1 {
+			t.Fatalf("确认失败后收尾心跳不应上报 step>=0：steps=%v", steps)
+		}
+	})
+
+	t.Run("确认时收到取消指令不执行副作用", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		r := newTestRunner(t, fs)
+		marker := filepath.Join(t.TempDir(), "side-effect.txt")
+		spec := newEffectSpec(marker)
+		fs.heartbeatHook = heartbeatAtStep(func() (*runnerv1.HeartbeatResponse, error) {
+			return &runnerv1.HeartbeatResponse{CancelRequested: true}, nil
+		})
+		got, log := runJob(t, r, fs, spec)
+		wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_CANCELLED, "")
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("取消时不应执行 step 0 副作用（stat err=%v）", err)
+		}
+	})
+
+	t.Run("确认时收到 STALE_EPOCH 不执行副作用且不提交结果", func(t *testing.T) {
+		t.Parallel()
+		fs := newFakeServer(t)
+		r := newTestRunner(t, fs)
+		marker := filepath.Join(t.TempDir(), "side-effect.txt")
+		spec := newEffectSpec(marker)
+		fs.heartbeatHook = heartbeatAtStep(func() (*runnerv1.HeartbeatResponse, error) {
+			return nil, rpcerr.StaleEpoch()
+		})
+		got, log := runJob(t, r, fs, spec)
+		if got != nil {
+			t.Fatalf("STALE_EPOCH 后不应提交结果：%s\n%s", got.Outcome, log)
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("STALE_EPOCH 时不应执行 step 0 副作用（stat err=%v）", err)
+		}
+	})
 }
 
 // 提交结果时 epoch 已过期（例如 sweeper 已经回收了 attempt）：不再重试。

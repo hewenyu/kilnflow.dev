@@ -43,6 +43,9 @@ func PackNpm(ctx context.Context, store cas.Store, req NpmPackRequest) (*Asset, 
 	if err := CheckFileName(req.Name); err != nil {
 		return nil, err
 	}
+	if err := ValidateManifestFiles(req.Files); err != nil {
+		return nil, err
+	}
 	files := make([]cas.FileEntry, 0, len(req.Files))
 	names := []string{npmPrefix + "package.json"}
 	for _, fe := range req.Files {

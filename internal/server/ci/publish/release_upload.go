@@ -152,7 +152,7 @@ func autoPrerelease(tag string) bool {
 }
 
 // uploadLatest 是 latest: auto 的规则（与 GitHub Release 相同）：本版本是正式版本（semver 且没有预发布段），
-// 并且不低于 Kiln 向同一个上传地址发布过的所有正式版本。
+// 并且不低于同一源仓库向同一个上传地址发布过的所有正式版本。
 func (w *Worker) uploadLatest(ctx context.Context, sourceRepoID int64, url, tag string, prerelease bool) (bool, error) {
 	v, ok, rel := semver.IsRelease(tag)
 	if !ok || !rel || prerelease {

@@ -34,6 +34,8 @@ const (
 	publishClaimTTL = time.Hour
 	// publishPollInterval 是没有被唤醒时检查待发布 job 的间隔。
 	publishPollInterval = 5 * time.Second
+	// publishLeaseResetTimeout 是结束发布 job 失败后缩短租约以便重试的超时上限。
+	publishLeaseResetTimeout = 5 * time.Second
 )
 
 var (
@@ -144,7 +146,9 @@ func (w *Worker) publishOnce(ctx context.Context) bool {
 	}
 	if err := w.finishPublishJob(ctx, j.ID, res); err != nil {
 		w.log.Error("结束发布 job", "job", j.ID, "err", err)
-		_, _ = w.db.Exec(context.WithoutCancel(ctx), `UPDATE jobs SET lease_expires_at = now() + interval '5 seconds' WHERE id=$1 AND state='running'`, j.ID)
+		resetCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishLeaseResetTimeout)
+		_, _ = w.db.Exec(resetCtx, `UPDATE jobs SET lease_expires_at = now() + interval '5 seconds' WHERE id=$1 AND state='running'`, j.ID)
+		cancel()
 	}
 	w.hub.All()
 	return true

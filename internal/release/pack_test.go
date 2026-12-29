@@ -302,8 +302,8 @@ func TestWriteChecksums(t *testing.T) {
 	if a.Name != "checksums.txt" || a.Size != int64(len(want)) || a.SHA256 != sha256Hex([]byte(want)) {
 		t.Errorf("Asset = %+v", a)
 	}
-	// 写在带下划线前缀的文件中，不与同名的 asset 冲突
-	if a.Path != filepath.Join(dir, "_checksums.txt") {
+	// 写在 checksums 子目录中，不与同名的 asset 冲突
+	if a.Path != filepath.Join(dir, "checksums", "checksums.txt") {
 		t.Errorf("Path = %s", a.Path)
 	}
 	if _, err := WriteChecksums(filepath.Join(dir, "missing"), "x", assets); err == nil {
@@ -334,7 +334,7 @@ func TestPackThenSourceNameCheck(t *testing.T) {
 		{name: "干净", files: []srcFile{{path: "bin/app", content: "clean"}}},
 		{name: "文件内容", files: []srcFile{{path: "bin/app", content: "built from Owner/Private"}}, hit: "第 1 个文件"},
 		{name: "包内路径", files: []srcFile{{path: "owner/private/app", content: "x"}}, hit: "中的路径 owner/private/app"},
-		{name: "符号链接目标", files: []srcFile{{path: "a", link: "../owner/private"}}, hit: "中的路径 ../owner/private"},
+		{name: "符号链接目标", files: []srcFile{{path: "sub/a", link: "../owner/private"}}, hit: "中的路径 ../owner/private"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -349,6 +349,129 @@ func TestPackThenSourceNameCheck(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.hit) {
 				t.Fatalf("SourceNameCheck = %v，期望提到 %q", err, tc.hit)
+			}
+		})
+	}
+}
+
+func TestPackAndChecksumsNoWorkDirCollision(t *testing.T) {
+	t.Parallel()
+	t.Run("checksums 为 src 且 asset 名为 _src", func(t *testing.T) {
+		t.Parallel()
+		store, files := putFiles(t, []srcFile{{path: "bin/app", content: "binary-payload"}})
+		work := t.TempDir()
+		a, err := Pack(t.Context(), store, PackRequest{Archive: ArchiveNone, Name: "_src", Files: files, WorkDir: work, ModTime: testMTime})
+		if err != nil {
+			t.Fatalf("Pack(_src) = %v", err)
+		}
+		sum, err := WriteChecksums(work, "src", []Asset{*a})
+		if err != nil {
+			t.Fatalf("WriteChecksums(src) = %v", err)
+		}
+		if a.Path == sum.Path {
+			t.Fatalf("asset 与 checksums 路径碰撞：%s", a.Path)
+		}
+		if got := string(readFile(t, a.Path)); got != "binary-payload" {
+			t.Fatalf("asset 内容被破坏：%q", got)
+		}
+		if !strings.Contains(string(readFile(t, sum.Path)), a.SHA256+"  _src\n") {
+			t.Fatalf("checksums 内容不符：%q", string(readFile(t, sum.Path)))
+		}
+	})
+
+	t.Run("archive none 的 _SHA256SUMS 不被校验和文件覆盖", func(t *testing.T) {
+		t.Parallel()
+		store, files := putFiles(t, []srcFile{{path: "bin/tool", content: "original-binary-bytes"}})
+		work := t.TempDir()
+		a, err := Pack(t.Context(), store, PackRequest{Archive: ArchiveNone, Name: "_SHA256SUMS", Files: files, WorkDir: work, ModTime: testMTime})
+		if err != nil {
+			t.Fatalf("Pack(_SHA256SUMS) = %v", err)
+		}
+		sum, err := WriteChecksums(work, "SHA256SUMS", []Asset{*a})
+		if err != nil {
+			t.Fatalf("WriteChecksums(SHA256SUMS) = %v", err)
+		}
+		got := readFile(t, a.Path)
+		if string(got) != "original-binary-bytes" || int64(len(got)) != a.Size || sha256Hex(got) != a.SHA256 {
+			t.Fatalf("asset 被覆盖：len=%d sha=%s，预期 len=%d sha=%s", len(got), sha256Hex(got), a.Size, a.SHA256)
+		}
+		if sum.Path == a.Path {
+			t.Fatalf("checksums 与 asset 共用磁盘路径：%s", sum.Path)
+		}
+	})
+}
+
+func TestCheckFileNameBoundaries(t *testing.T) {
+	t.Parallel()
+	bad := []string{
+		"", ".", "..",
+		"a/b", `a\b`,
+		"a\x00b", "a\nb", "a\rb", "a\tb", "a\x7fb",
+		"a<b", "a>b", "a:b", `a"b`, "a|b", "a?b", "a*b",
+		"app.", "app ", "app.tar.gz.", "app.zip ",
+		"CON", "con", "PRN.txt", "aux.tar.gz", "NUL", "COM1", "com9.exe", "LPT1.zip", "lpt9",
+	}
+	for _, name := range bad {
+		if err := CheckFileName(name); err == nil {
+			t.Errorf("CheckFileName(%q) 应拒绝", name)
+		}
+	}
+	good := []string{"app", "app-1.0.0.tar.gz", "SHA256SUMS", "_SHA256SUMS", "console", "COM10", "LPT0", "app.con", "libfoo.so.1.2.3"}
+	for _, name := range good {
+		if err := CheckFileName(name); err != nil {
+			t.Errorf("CheckFileName(%q) = %v，应接受", name, err)
+		}
+	}
+	// assetFileName 拼接扩展名后应复查最终文件名
+	for _, src := range []string{"dir/app.ext ", "dir/app.a:b", "dir/app.e\nx", "dir/app."} {
+		if _, err := assetFileName(ArchiveNone, "app", []cas.FileEntry{{Path: src}}); err == nil {
+			t.Errorf("assetFileName(none, app, %q) 应拒绝拼接后的非法文件名", src)
+		}
+	}
+}
+
+func TestPackRejectsMaliciousManifest(t *testing.T) {
+	t.Parallel()
+	store, okFiles := putFiles(t, []srcFile{{path: "bin/app", content: "hello"}})
+	d := okFiles[0].Digest
+	sz := okFiles[0].Size
+
+	cases := []struct {
+		name  string
+		files []cas.FileEntry
+	}{
+		{"空路径", []cas.FileEntry{{Path: "", Digest: d, Size: sz}}},
+		{"当前目录点", []cas.FileEntry{{Path: ".", Digest: d, Size: sz}}},
+		{"上级目录穿越", []cas.FileEntry{{Path: "../evil", Digest: d, Size: sz}}},
+		{"中间穿越", []cas.FileEntry{{Path: "a/../evil", Digest: d, Size: sz}}},
+		{"绝对路径", []cas.FileEntry{{Path: "/etc/passwd", Digest: d, Size: sz}}},
+		{"反斜杠路径", []cas.FileEntry{{Path: `a\b`, Digest: d, Size: sz}}},
+		{"盘符路径", []cas.FileEntry{{Path: "C:/evil", Digest: d, Size: sz}}},
+		{"重复路径", []cas.FileEntry{{Path: "a", Digest: d, Size: sz}, {Path: "a", Digest: d, Size: sz}}},
+		{"父子路径冲突", []cas.FileEntry{{Path: "a", Digest: d, Size: sz}, {Path: "a/b", Digest: d, Size: sz}}},
+		{"符号链接越界", []cas.FileEntry{{Path: "a", Symlink: "../outside"}}},
+		{"符号链接绝对目标", []cas.FileEntry{{Path: "a", Symlink: "/etc/passwd"}}},
+		{"符号链接反斜杠目标", []cas.FileEntry{{Path: "a", Symlink: `sub\b`}}},
+		{"多跳符号链接越界", []cas.FileEntry{
+			{Path: "a/b/sub", Symlink: "../.."},
+			{Path: "escape", Symlink: "a/b/sub/../outside"},
+		}},
+		{"符号链接环", []cas.FileEntry{
+			{Path: "a", Symlink: "b"},
+			{Path: "b", Symlink: "a"},
+		}},
+		{"Size 小于实际 blob", []cas.FileEntry{{Path: "bin/app", Digest: d, Size: sz - 1}}},
+		{"Size 大于实际 blob", []cas.FileEntry{{Path: "bin/app", Digest: d, Size: sz + 1}}},
+		{"Size 为负", []cas.FileEntry{{Path: "bin/app", Digest: d, Size: -1}}},
+		{"非法 Digest", []cas.FileEntry{{Path: "bin/app", Digest: "bad", Size: sz}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, archive := range []string{ArchiveTarGz, ArchiveZip} {
+				if _, err := Pack(t.Context(), store, PackRequest{Archive: archive, Name: "app", Files: tc.files, WorkDir: t.TempDir(), ModTime: testMTime}); err == nil {
+					t.Errorf("Pack(%s) 应拒绝恶意 manifest（%s）", archive, tc.name)
+				}
 			}
 		})
 	}

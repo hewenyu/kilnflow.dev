@@ -66,16 +66,16 @@ func (p *Planner) Dispatch(ctx context.Context, req *DispatchRequest) (int64, er
 	if p.gh == nil {
 		return 0, errNoGitHubApp
 	}
-	if req.RequestID == "" {
-		req.RequestID = randtoken.New(16)
-	}
-	dedupe := dispatchDedupeKey(req.RequestID)
-	if id, err := p.runByDedupeKey(ctx, dedupe); err != nil || id != 0 {
-		return id, err
-	}
 	repo, err := repodir.Find(ctx, p.db, p.gh, req.Repo)
 	if err != nil {
 		return 0, err
+	}
+	if req.RequestID == "" {
+		req.RequestID = randtoken.New(16)
+	}
+	dedupes := dispatchDedupeKeys(repo.ID, req.Workflow, req.RequestID)
+	if id, err := p.runByDedupeKeys(ctx, dedupes); err != nil || id != 0 {
+		return id, err
 	}
 	wf := req.Workflow
 	ref, sha, err := p.resolveDispatchRef(ctx, repo, req.Ref)
@@ -91,7 +91,7 @@ func (p *Planner) Dispatch(ctx context.Context, req *DispatchRequest) (int64, er
 	}
 	if len(ids) == 0 {
 		// 并发的同一请求已经创建了 run
-		id, err := p.runByDedupeKey(ctx, dedupe)
+		id, err := p.runByDedupeKeys(ctx, dedupes)
 		if err != nil {
 			return 0, err
 		}
@@ -109,10 +109,13 @@ func (p *Planner) Dispatch(ctx context.Context, req *DispatchRequest) (int64, er
 	return ids[0], nil
 }
 
-// runByDedupeKey 返回 dedupe_key 对应的 run，不存在时返回 0。
-func (p *Planner) runByDedupeKey(ctx context.Context, key string) (int64, error) {
+// runByDedupeKeys 返回 dedupe_key 命中任一候选键的 run，不存在时返回 0。
+func (p *Planner) runByDedupeKeys(ctx context.Context, keys []string) (int64, error) {
+	if len(keys) == 0 {
+		return 0, nil
+	}
 	var id int64
-	err := p.db.QueryRow(ctx, `SELECT id FROM runs WHERE dedupe_key=$1`, key).Scan(&id)
+	err := p.db.QueryRow(ctx, `SELECT id FROM runs WHERE dedupe_key = ANY($1) ORDER BY id LIMIT 1`, keys).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}

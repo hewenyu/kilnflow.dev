@@ -2,6 +2,7 @@ package planner
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -64,8 +65,9 @@ func TestDispatch(t *testing.T) {
 				t.Errorf("run：source=%s sender=%s inputs=%v priority=%d", r.Source, r.SenderLogin, r.Inputs, r.Priority)
 			}
 			var key string
-			if err := e.db.QueryRow(e.ctx, `SELECT dedupe_key FROM runs WHERE id=$1`, id).Scan(&key); err != nil || key != "dispatch:"+reqID {
-				t.Errorf("dedupe_key = %q（%v），期望 dispatch:%s", key, err, reqID)
+			wantKey := fmt.Sprintf("%d:manual.yml:dispatch:%s", e.repo.ID, reqID)
+			if err := e.db.QueryRow(e.ctx, `SELECT dedupe_key FROM runs WHERE id=$1`, id).Scan(&key); err != nil || key != wantKey {
+				t.Errorf("dedupe_key = %q（%v），期望 %s", key, err, wantKey)
 			}
 			// 各子测试的 job 内容相同时 action key 相同：第一个进入 pending，之后的跟随它（同 key 合并）
 			j := e.jobs(id, 0)["go"]
@@ -148,6 +150,53 @@ func TestDispatchIdempotent(t *testing.T) {
 	}
 	if n := e.countRuns(); n != 3 {
 		t.Fatalf("应共有 3 个 run，实际 %d 个", n)
+	}
+}
+
+func TestDispatchIdempotentScopedByRepoAndWorkflow(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.commit(map[string]string{
+		wf("manual.yml"): dispatchWorkflow,
+		wf("other.yml"):  dispatchWorkflow,
+		wf("alt.yaml"):   dispatchWorkflow,
+	})
+	otherFake, otherRepo := e.addRepo(testRepoID+1, "other", e.gh.InstallationID, true)
+	e.commitIn(otherFake.Dir, map[string]string{wf("manual.yml"): dispatchWorkflow})
+
+	rDemo, err := e.p.Dispatch(e.ctx, &DispatchRequest{Repo: "tester/demo", Workflow: "manual", RequestID: "shared", Source: SourceCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rOtherRepo, err := e.p.Dispatch(e.ctx, &DispatchRequest{Repo: "tester/other", Workflow: "manual", RequestID: "shared", Source: SourceCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rOtherRepo == rDemo || e.run(rOtherRepo).RepoID != otherRepo.ID {
+		t.Fatalf("跨仓库复用 request-id 不应串单：demo=%d other=%d(repo=%d)", rDemo, rOtherRepo, e.run(rOtherRepo).RepoID)
+	}
+	rOtherWF, err := e.p.Dispatch(e.ctx, &DispatchRequest{Repo: "tester/demo", Workflow: "other.yml", RequestID: "shared", Source: SourceCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rOtherWF == rDemo || e.run(rOtherWF).Workflow != "other.yml" {
+		t.Fatalf("同仓库不同 workflow 复用 request-id 不应串单：manual=%d other=%d(%s)", rDemo, rOtherWF, e.run(rOtherWF).Workflow)
+	}
+	// 带扩展名与省略扩展名应命中同一个 run
+	rDemoAgain, err := e.p.Dispatch(e.ctx, &DispatchRequest{Repo: "tester/demo", Workflow: "manual.yml", RequestID: "shared", Source: SourceCLI})
+	if err != nil || rDemoAgain != rDemo {
+		t.Fatalf("同仓库同 workflow 应幂等返回 %d，实际 %d（%v）", rDemo, rDemoAgain, err)
+	}
+	// .yaml 省略扩展名与带扩展名同样命中同一个 run
+	rAlt, err := e.p.Dispatch(e.ctx, &DispatchRequest{Repo: "tester/demo", Workflow: "alt", RequestID: "yaml-shared", Source: SourceCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wfName := range []string{"alt", "alt.yaml"} {
+		got, err := e.p.Dispatch(e.ctx, &DispatchRequest{Repo: "tester/demo", Workflow: wfName, RequestID: "yaml-shared", Source: SourceCLI})
+		if err != nil || got != rAlt {
+			t.Fatalf("workflow=%s 重试应幂等返回 %d，实际 %d（%v）", wfName, rAlt, got, err)
+		}
 	}
 }
 
