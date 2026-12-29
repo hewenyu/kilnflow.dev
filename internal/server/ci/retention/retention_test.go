@@ -293,9 +293,9 @@ func TestPurgeRunSkipsIneligible(t *testing.T) {
 	id := h.run("1 day")
 	a := h.attempt(h.job(id, "normal", ""))
 	err := h.db.Tx(t.Context(), func(tx pgx.Tx) error {
-		purged, n, err := h.c.purgeRun(t.Context(), tx, id, time.Now().Add(-testRetention))
-		if purged || n != 0 {
-			t.Errorf("保留期内的 run 不应清理：purged=%v，删除 %d 份日志", purged, n)
+		plan, err := h.c.purgeRun(t.Context(), tx, id, time.Now().Add(-testRetention))
+		if plan.purged || len(plan.logIDs) != 0 {
+			t.Errorf("保留期内的 run 不应清理：purged=%v，logIDs=%v", plan.purged, plan.logIDs)
 		}
 		return err
 	})

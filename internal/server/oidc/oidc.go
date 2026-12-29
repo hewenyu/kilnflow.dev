@@ -266,6 +266,18 @@ func (i *Issuer) RetireExpiredKeys(ctx context.Context) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
+// Purge 归档已超过重叠窗口的 retiring OIDC 签名密钥（供 retention 周期清理调用）。
+func (i *Issuer) Purge(ctx context.Context, _ time.Time) (map[string]int64, error) {
+	n, err := i.RetireExpiredKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	return map[string]int64{"oidc_retired_keys": n}, nil
+}
+
 type jwtHeader struct {
 	Alg string `json:"alg"`
 	Typ string `json:"typ"`
@@ -366,9 +378,14 @@ func (i *Issuer) ExportJWKSJSON(ctx context.Context) ([]byte, error) {
 
 // Status 返回当前 OIDC Issuer 的状态与公钥元信息列表（不包含任何私钥）。
 func (i *Issuer) Status(ctx context.Context) (IssuerStatus, error) {
+	now := i.now().UTC()
 	rows, err := i.db.Query(ctx, `SELECT kid, alg, state, created_at, rotated_at, expires_at
 		FROM oidc_signing_keys
-		ORDER BY CASE state WHEN 'active' THEN 0 WHEN 'retiring' THEN 1 ELSE 2 END, created_at DESC`)
+		ORDER BY CASE
+			WHEN state='active' THEN 0
+			WHEN state='retiring' AND (expires_at IS NULL OR expires_at > $1) THEN 1
+			ELSE 2
+		END, created_at DESC`, now)
 	if err != nil {
 		return IssuerStatus{}, err
 	}
@@ -382,6 +399,9 @@ func (i *Issuer) Status(ctx context.Context) (IssuerStatus, error) {
 		var m KeyMeta
 		if err := rows.Scan(&m.Kid, &m.Alg, &m.State, &m.CreatedAt, &m.RotatedAt, &m.ExpiresAt); err != nil {
 			return IssuerStatus{}, err
+		}
+		if m.State == KeyStateRetiring && m.ExpiresAt != nil && !m.ExpiresAt.After(now) {
+			m.State = KeyStateRetired
 		}
 		if m.State == KeyStateActive {
 			st.Initialized = true

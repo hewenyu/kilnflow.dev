@@ -566,3 +566,45 @@ func TestIsSelfLazyLoadsApp(t *testing.T) {
 		t.Fatal("缓存之后应继续认出 bot")
 	}
 }
+
+func TestRetentionWiredToOIDCKeyExpiry(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	ctx := t.Context()
+
+	if _, err := s.oidc.EnsureActiveKey(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.oidc.RotateKey(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE oidc_signing_keys SET expires_at = now() - interval '1 minute' WHERE state = 'retiring'`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.retention.Collect(ctx)
+	if err != nil {
+		t.Fatalf("retention.Collect：%v", err)
+	}
+	if res.Domains["oidc_retired_keys"] != 1 {
+		t.Fatalf("Server 组装的 retention 应归档过期 OIDC 密钥：%+v", res.Domains)
+	}
+}
+
+func TestWaitGroupWithTimeout(t *testing.T) {
+	t.Parallel()
+	var fast sync.WaitGroup
+	fast.Go(func() {})
+	if !waitGroupWithTimeout(&fast, time.Second) {
+		t.Fatal("快速结束的 WaitGroup 不应超时")
+	}
+
+	var slow sync.WaitGroup
+	unblock := make(chan struct{})
+	slow.Go(func() {
+		<-unblock
+	})
+	defer close(unblock)
+	if waitGroupWithTimeout(&slow, 20*time.Millisecond) {
+		t.Fatal("阻塞中的 WaitGroup 应按超时返回 false")
+	}
+}

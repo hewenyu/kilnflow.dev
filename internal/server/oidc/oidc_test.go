@@ -380,3 +380,56 @@ func TestIssuerRotationOverlapRestartAndExpiry(t *testing.T) {
 		t.Fatalf("过期旧密钥状态 = %q，期望 retired", oldState)
 	}
 }
+
+func TestIssuerStatusReflectsExpiredKeyAndPurge(t *testing.T) {
+	t.Parallel()
+	db := store.New(pgtest.Pool(t))
+	ctx := t.Context()
+
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	iss := New(db, Config{
+		PublicURL:    "https://ci.kilnflow.dev",
+		MasterKey:    testMasterKey(11),
+		RetireWindow: time.Hour,
+		Now:          nowFn,
+	})
+	first, err := iss.EnsureActiveKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := iss.RotateKey(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	now = now.Add(time.Hour + time.Second)
+	mu.Unlock()
+
+	st, err := iss.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen KeyState
+	for _, k := range st.Keys {
+		if k.Kid == first.Kid {
+			seen = k.State
+		}
+	}
+	if seen != KeyStateRetired {
+		t.Fatalf("超过 expires_at 后 Status 应反映 retired，实际 %q", seen)
+	}
+
+	purged, err := iss.Purge(ctx, nowFn())
+	if err != nil || purged["oidc_retired_keys"] != 1 {
+		t.Fatalf("Purge = (%+v, %v)，期望 oidc_retired_keys=1", purged, err)
+	}
+	if again, err := iss.Purge(ctx, nowFn()); err != nil || len(again) != 0 {
+		t.Fatalf("重复 Purge = (%+v, %v)，期望空结果", again, err)
+	}
+}

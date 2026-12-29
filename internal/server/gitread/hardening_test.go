@@ -1,6 +1,7 @@
 package gitread
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -31,7 +32,7 @@ func TestBoundedCacheFIFOBytesAndInflightDedup(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			_, err := c.getOrLoad("same", func() ([]byte, error) {
+			_, err := c.getOrLoad(t.Context(), "same", func(context.Context) ([]byte, error) {
 				calls.Add(1)
 				time.Sleep(20 * time.Millisecond)
 				return []byte("ok"), nil

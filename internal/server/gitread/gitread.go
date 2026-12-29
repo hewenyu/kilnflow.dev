@@ -1,5 +1,4 @@
-// Package gitread 读取仓库在 GitHub 上的 git 对象（tree、blob、commit 时间）并缓存，解析分支、tag 和 commit。CI 的规划和
-// AI 审计的规划共用（只是读取机制，不含领域判断）。
+// Package gitread 读取仓库在 GitHub 上的 git 对象（tree、blob、commit 时间）并缓存，解析分支、tag 和 commit。
 package gitread
 
 import (
@@ -8,18 +7,20 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
-// 从 GitHub 读取的对象的缓存容量（条目数）。按 commit 或 blob 寻址，内容不会变化，满了整体清空。
+// 从 GitHub 读取的对象的缓存容量（条目数）。按 commit 或 blob 寻址，内容不会变化，超出上限时按 FIFO 淘汰旧条目。
 const (
 	treeCacheSize       = 256
 	blobCacheSize       = 2048
 	maxBlobCacheBytes   = 64 << 20
 	commitTimeCacheSize = 4096
+	defaultLoadTimeout  = 2 * time.Minute
 )
 
 // Reader 读取并缓存 git 对象。可以并发使用。
@@ -45,22 +46,22 @@ func cacheKey(repo *store.Repo, sha string) string {
 
 // Tree 返回 commit 的完整 git tree。
 func (r *Reader) Tree(ctx context.Context, inst *gh.Inst, repo *store.Repo, sha string) (*gh.Tree, error) {
-	return r.trees.getOrLoad(cacheKey(repo, sha), func() (*gh.Tree, error) {
-		return inst.GetTree(ctx, repo.FullName(), sha, true)
+	return r.trees.getOrLoad(ctx, cacheKey(repo, sha), func(loadCtx context.Context) (*gh.Tree, error) {
+		return inst.GetTree(loadCtx, repo.FullName(), sha, true)
 	})
 }
 
 // Blob 返回 blob 的内容。
 func (r *Reader) Blob(ctx context.Context, inst *gh.Inst, repo *store.Repo, sha string) ([]byte, error) {
-	return r.blobs.getOrLoad(cacheKey(repo, sha), func() ([]byte, error) {
-		return inst.GetBlob(ctx, repo.FullName(), sha)
+	return r.blobs.getOrLoad(ctx, cacheKey(repo, sha), func(loadCtx context.Context) ([]byte, error) {
+		return inst.GetBlob(loadCtx, repo.FullName(), sha)
 	})
 }
 
 // CommitTime 返回 commit 的提交时间（Unix 秒）。
 func (r *Reader) CommitTime(ctx context.Context, inst *gh.Inst, repo *store.Repo, sha string) (int64, error) {
-	return r.commits.getOrLoad(cacheKey(repo, sha), func() (int64, error) {
-		c, err := inst.GetCommit(ctx, repo.FullName(), sha)
+	return r.commits.getOrLoad(ctx, cacheKey(repo, sha), func(loadCtx context.Context) (int64, error) {
+		c, err := inst.GetCommit(loadCtx, repo.FullName(), sha)
 		if err != nil {
 			return 0, err
 		}
@@ -143,23 +144,25 @@ type inflightCall[V any] struct {
 }
 
 type boundedCache[V any] struct {
-	mu       sync.Mutex
-	limit    int
-	maxBytes int
-	sizeFn   func(V) int
-	bytes    int
-	order    []string
-	m        map[string]cacheEntry[V]
-	inflight map[string]*inflightCall[V]
+	mu          sync.Mutex
+	limit       int
+	maxBytes    int
+	sizeFn      func(V) int
+	loadTimeout time.Duration
+	bytes       int
+	order       []string
+	m           map[string]cacheEntry[V]
+	inflight    map[string]*inflightCall[V]
 }
 
 func newBoundedCache[V any](limit, maxBytes int, sizeFn func(V) int) *boundedCache[V] {
 	return &boundedCache[V]{
-		limit:    limit,
-		maxBytes: maxBytes,
-		sizeFn:   sizeFn,
-		m:        map[string]cacheEntry[V]{},
-		inflight: map[string]*inflightCall[V]{},
+		limit:       limit,
+		maxBytes:    maxBytes,
+		sizeFn:      sizeFn,
+		loadTimeout: defaultLoadTimeout,
+		m:           map[string]cacheEntry[V]{},
+		inflight:    map[string]*inflightCall[V]{},
 	}
 }
 
@@ -214,30 +217,44 @@ func (c *boundedCache[V]) evictLocked() {
 	}
 }
 
-func (c *boundedCache[V]) getOrLoad(k string, load func() (V, error)) (V, error) {
+func (c *boundedCache[V]) getOrLoad(ctx context.Context, k string, load func(context.Context) (V, error)) (V, error) {
+	var zero V
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
 	c.mu.Lock()
 	if e, ok := c.m[k]; ok {
 		c.mu.Unlock()
 		return e.val, nil
 	}
-	if call, ok := c.inflight[k]; ok {
-		c.mu.Unlock()
-		<-call.done
+	call, exists := c.inflight[k]
+	if !exists {
+		call = &inflightCall[V]{done: make(chan struct{})}
+		c.inflight[k] = call
+		loadCtx := context.WithoutCancel(ctx)
+		cancel := func() {}
+		if c.loadTimeout > 0 {
+			loadCtx, cancel = context.WithTimeout(loadCtx, c.loadTimeout)
+		}
+		go func() {
+			defer cancel()
+			v, err := load(loadCtx)
+			call.val, call.err = v, err
+			c.mu.Lock()
+			if err == nil {
+				c.putLocked(k, v)
+			}
+			delete(c.inflight, k)
+			close(call.done)
+			c.mu.Unlock()
+		}()
+	}
+	c.mu.Unlock()
+
+	select {
+	case <-call.done:
 		return call.val, call.err
+	case <-ctx.Done():
+		return zero, ctx.Err()
 	}
-	call := &inflightCall[V]{done: make(chan struct{})}
-	c.inflight[k] = call
-	c.mu.Unlock()
-
-	v, err := load()
-	call.val, call.err = v, err
-
-	c.mu.Lock()
-	if err == nil {
-		c.putLocked(k, v)
-	}
-	delete(c.inflight, k)
-	close(call.done)
-	c.mu.Unlock()
-	return v, err
 }

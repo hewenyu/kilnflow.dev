@@ -135,7 +135,7 @@ func (w *Worker) deliverOne(ctx context.Context, it pendingItem) {
 	defer cancel()
 	if err == nil {
 		// 投递期间被重新写入（updated_at 变了）时保留 pending，下一轮再投递
-		if _, err := w.db.Exec(sctx, `UPDATE outbox SET state=$3, last_error=NULL WHERE id=$1 AND updated_at=$2`, it.ID, it.Updated, store.OutboxDone); err != nil {
+		if _, err := w.db.Exec(sctx, `UPDATE outbox SET state=$3, last_error=NULL, updated_at=now() WHERE id=$1 AND updated_at=$2`, it.ID, it.Updated, store.OutboxDone); err != nil {
 			w.log.Warn("更新 outbox 状态", "key", it.Key, "err", err)
 		}
 		return
@@ -178,6 +178,11 @@ func (w *Worker) recordInterrupted(ctx context.Context, it pendingItem, err erro
 
 // recordFailure 记录一次投递失败。投递期间记录被重新写入（手动重试、新的报告）时 updated_at 不符，什么也不改。
 func (w *Worker) recordFailure(ctx context.Context, it pendingItem, state string, tries int, msg string, backoff time.Duration) error {
+	if state == store.OutboxDead {
+		_, err := w.db.Exec(ctx, `UPDATE outbox SET state=$2, attempts=$3, last_error=$4, next_attempt_at=now()+make_interval(secs => $5), updated_at=now()
+			WHERE id=$1 AND updated_at=$6`, it.ID, state, tries, msg, backoff.Seconds(), it.Updated)
+		return err
+	}
 	_, err := w.db.Exec(ctx, `UPDATE outbox SET state=$2, attempts=$3, last_error=$4, next_attempt_at=now()+make_interval(secs => $5)
 		WHERE id=$1 AND updated_at=$6`, it.ID, state, tries, msg, backoff.Seconds(), it.Updated)
 	return err
