@@ -23,6 +23,7 @@ import SettingsEnvNew from './settings_env_new'
 import SettingsRepos from './settings_repos'
 import SettingsOps from './settings_ops'
 import SettingsUpgrade from './settings_upgrade'
+import SettingsAutoscaling from './settings_autoscaling'
 import SettingsAccount from './settings_account'
 import SettingsMembers from './settings_members'
 import SettingsActivity from './settings_activity'
@@ -52,6 +53,7 @@ export const pages = {
   settings_repos: SettingsRepos,
   settings_ops: SettingsOps,
   settings_upgrade: SettingsUpgrade,
+  settings_autoscaling: SettingsAutoscaling,
   settings_account: SettingsAccount,
   settings_members: SettingsMembers,
   settings_activity: SettingsActivity,

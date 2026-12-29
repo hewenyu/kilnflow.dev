@@ -1,5 +1,6 @@
 import {
   type Icon,
+  CloudIcon,
   HistoryIcon,
   KeyAsteriskIcon,
   PeopleIcon,
@@ -17,7 +18,7 @@ import type { MsgKey } from '../i18n/messages'
 import css from './SettingsLayout.module.css'
 
 /** 设置的分区（与服务端各设置页数据中的 Section 一致）。 */
-export type Section = 'conn' | 'vars' | 'envs' | 'repos' | 'upgrade' | 'ops' | 'account' | 'members' | 'activity'
+export type Section = 'conn' | 'vars' | 'envs' | 'repos' | 'upgrade' | 'autoscaling' | 'ops' | 'account' | 'members' | 'activity'
 
 interface Item {
   section: Section
@@ -35,6 +36,7 @@ const groups: readonly { title: MsgKey; items: readonly Item[] }[] = [
       { section: 'envs', href: '/settings/environments', label: 'settingsNav.envs', icon: StackIcon },
       { section: 'repos', href: '/settings/repos', label: 'settingsNav.repos', icon: RepoIcon },
       { section: 'upgrade', href: '/settings/runner-upgrade', label: 'settingsNav.upgrade', icon: VersionsIcon },
+      { section: 'autoscaling', href: '/settings/autoscaling', label: 'settingsNav.autoscaling', icon: CloudIcon },
       { section: 'ops', href: '/settings/ops', label: 'settingsNav.ops', icon: ToolsIcon },
     ],
   },

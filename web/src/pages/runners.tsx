@@ -12,7 +12,9 @@ import { EmptyState } from '../components/EmptyState'
 import { PageHeader } from '../components/PageHeader'
 import { ConfirmForm, Form, SubmitButton } from '../components/Form'
 import {
+  bootingElasticSchema,
   connLabel,
+  elasticStateText,
   limitsText,
   resourcesText,
   runnerCountsSchema,
@@ -20,6 +22,7 @@ import {
   runnerViewSchema,
   upgradeStateText,
   upgradeTone,
+  type BootingElastic,
   type RunnerView,
   type TFn,
 } from '../components/RunnerSchema'
@@ -52,6 +55,7 @@ const schema = z.object({
   LongPoll: z.number(),
   Filtered: z.boolean(),
   StateLabel: textSchema,
+  BootingElastic: list(bootingElasticSchema).optional().default([]),
 })
 type Data = z.infer<typeof schema>
 
@@ -433,6 +437,33 @@ function RunnerRow({ runner: r, data, admin }: { runner: RunnerView; data: Data;
   )
 }
 
+function BootingElasticBanner({ items, admin }: { items: BootingElastic[]; admin: boolean }) {
+  const t = useT()
+  if (items.length === 0) return null
+  return (
+    <Callout tone="info" title={t('runners.bootingTitle', { count: items.length })}>
+      <ul className={css.bootingList}>
+        {items.map((b) => (
+          <li key={b.ID}>
+            <span className="mono">{b.Name}</span>
+            <span className={css.factNote}>{b.Zone ? `${b.TemplateName} · ${b.Zone}` : b.TemplateName}</span>
+            <Label variant="attention">{elasticStateText(b.State, t)}</Label>
+            {b.Spot && <Label variant="accent">{t('runnerType.spot')}</Label>}
+            <span className={css.factNote}>
+              <Ago t={b.CreatedAt} />
+            </span>
+          </li>
+        ))}
+      </ul>
+      {admin && (
+        <p className={css.bootingLink}>
+          <a href="/settings/autoscaling">{t('runners.bootingManage')}</a>
+        </p>
+      )}
+    </Callout>
+  )
+}
+
 function Runners({ data, env }: PageProps<Data>) {
   useLive(true)
   const t = useT()
@@ -457,6 +488,8 @@ function Runners({ data, env }: PageProps<Data>) {
       />
 
       <Help data={data} />
+
+      <BootingElasticBanner items={data.BootingElastic} admin={admin} />
 
       {c.Total > 0 && c.Accepting === 0 && (
         <Callout tone="warning" title={t('runners.noAcceptingTitle')}>

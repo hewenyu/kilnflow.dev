@@ -26,7 +26,7 @@ export function RunnerIcon({ runner, running, size = 16 }: { runner: RunnerConn;
   return <CheckCircleFillIcon size={size} className={css.ok} aria-label={label} />
 }
 
-/** RunnerLabels 是连接和接单状态的标签。 */
+/** RunnerLabels 是连接、接单及生命周期状态的标签。 */
 export function RunnerLabels({ runner }: { runner: RunnerConn }) {
   const t = useT()
   const conn = runner.Revoked ? 'danger' : runner.Online ? 'success' : 'attention'
@@ -35,6 +35,8 @@ export function RunnerLabels({ runner }: { runner: RunnerConn }) {
       <Label variant={conn}>{connLabel(runner, t)}</Label>
       {!runner.Revoked &&
         (runner.Drain ? <Label variant="attention">{t('runnerAccept.paused')}</Label> : <Label variant="success">{t('runnerAccept.accepting')}</Label>)}
+      {runner.Ephemeral && <Label variant="secondary">{t('runnerType.ephemeral')}</Label>}
+      {runner.Spot && <Label variant="accent">{t('runnerType.spot')}</Label>}
     </>
   )
 }

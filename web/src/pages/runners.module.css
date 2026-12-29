@@ -219,6 +219,27 @@
   font-size: 12px;
 }
 
+.bootingList {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.bootingList li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 12px;
+}
+
+.bootingLink {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
 @media (max-width: 767px) {
   .kv {
     grid-template-columns: minmax(0, 1fr);

@@ -54,6 +54,8 @@ func TestService_ListRunners(t *testing.T) {
 	e.addRunner("stale", runnerOpts{lastSeen: &stale})
 	e.addRunner("paused", runnerOpts{lastSeen: &recent, drain: true})
 	e.addRunner("revoked", runnerOpts{lastSeen: &recent, state: store.RunnerRevoked})
+	archived := e.addRunner("ephemeral-gone", runnerOpts{lastSeen: &recent, state: store.RunnerRevoked})
+	e.exec(`UPDATE ci_runners SET ephemeral=true, spot=true, archived_at=now() WHERE runner_id=$1`, archived)
 
 	// busy 正在执行两个 job；另一个 job 的当前尝试已经结束（不计入）
 	run := e.addRun(runOpts{state: store.RunActive})
@@ -75,6 +77,9 @@ func TestService_ListRunners(t *testing.T) {
 	want := map[string]string{
 		"busy": store.RunnerActive, "never": store.RunnerOffline, "stale": store.RunnerOffline,
 		"paused": store.RunnerDraining, "revoked": store.RunnerRevoked,
+	}
+	if len(list) != len(want) {
+		t.Fatalf("Runner 数量 = %d（%v），应为 %d（不应包含已归档临时 Runner）", len(list), got, len(want))
 	}
 	for name, state := range want {
 		if got[name] != state {

@@ -29,6 +29,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
+	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
@@ -265,15 +266,25 @@ func (s *Server) init(ctx context.Context) error {
 		MergeQueue: s.mergeQueue, AutoTag: s.autoTag, Hub: s.hub, Log: s.log,
 	})
 	s.dashboard, err = web.New(web.Config{
-		PublicURL:          s.cfg.PublicURL,
-		GitHubClientID:     s.cfg.GitHubClientID,
-		GitHubClientSecret: s.cfg.GitHubClientSecret,
-		GitHubAPIURL:       s.cfg.GitHubAPIURL,
-		Admins:             s.cfg.Admins,
-		Users:              s.cfg.Users,
-		LeaseTTL:           s.cfg.LeaseTTL,
-		AcquireLongPoll:    s.cfg.AcquireLongPoll,
-	}, web.Deps{DB: s.db, Admin: s.admin, Keys: s.keys, Log: s.log, AppSlug: s.appSlug})
+		PublicURL:           s.cfg.PublicURL,
+		GitHubClientID:      s.cfg.GitHubClientID,
+		GitHubClientSecret:  s.cfg.GitHubClientSecret,
+		GitHubAPIURL:        s.cfg.GitHubAPIURL,
+		Admins:              s.cfg.Admins,
+		Users:               s.cfg.Users,
+		LeaseTTL:            s.cfg.LeaseTTL,
+		AcquireLongPoll:     s.cfg.AcquireLongPoll,
+		MasterKeyConfigured: len(s.cfg.MasterKey) == secretbox.KeySize,
+	}, web.Deps{
+		DB:        s.db,
+		Admin:     s.admin,
+		Keys:      s.keys,
+		Log:       s.log,
+		AppSlug:   s.appSlug,
+		Autoscale: autoscaleStore,
+		Cloud:     cloudReg,
+		Hub:       s.hub,
+	})
 	return err
 }
 

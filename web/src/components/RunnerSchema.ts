@@ -132,8 +132,27 @@ export const runnerViewSchema = z.object({
   Upgrade: runnerUpgradeSchema.nullish(),
   Accepting: z.boolean(),
   ConnClass: z.string(),
+  Ephemeral: z.boolean().optional().default(false),
+  Spot: z.boolean().optional().default(false),
 })
 export type RunnerView = z.infer<typeof runnerViewSchema>
+
+export const bootingElasticSchema = z.object({
+  ID: z.number(),
+  Name: z.string(),
+  TemplateName: z.string(),
+  ProviderKind: z.string(),
+  Zone: z.string(),
+  State: z.string(),
+  Spot: z.boolean(),
+  CreatedAt: z.string(),
+})
+export type BootingElastic = z.infer<typeof bootingElasticSchema>
+
+export function elasticStateText(state: string, t: TFn): string {
+  const key = `elasticState.${state}`
+  return isMsgKey(key) ? t(key) : state
+}
 
 export const runnerCountsSchema = z.object({
   Total: z.number(),
@@ -146,7 +165,7 @@ export const runnerCountsSchema = z.object({
 })
 export type RunnerCounts = z.infer<typeof runnerCountsSchema>
 
-export type RunnerConn = Pick<RunnerView, 'Revoked' | 'Online' | 'Drain'>
+export type RunnerConn = Pick<RunnerView, 'Revoked' | 'Online' | 'Drain'> & Partial<Pick<RunnerView, 'Ephemeral' | 'Spot'>>
 
 export function connLabel(r: Pick<RunnerConn, 'Revoked' | 'Online'>, t: TFn): string {
   if (r.Revoked) return t('runnerConn.revoked')

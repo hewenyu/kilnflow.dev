@@ -43,6 +43,13 @@ describe('设置 · 连接与发布凭据', () => {
     expect(within(unconf).getByRole('link', { name: '配置 npm' })).toHaveAttribute('href', '/settings/npm?account=acme-lab')
   })
 
+  it('显示弹性云算力入口卡片和侧栏导航', () => {
+    renderPage(envelope(fixture), '/settings')
+    const section = screen.getByRole('region', { name: '弹性云算力' })
+    expect(within(section).getByRole('link', { name: '管理弹性云算力' })).toHaveAttribute('href', '/settings/autoscaling')
+    expect(screen.getByRole('link', { name: '弹性云算力' })).toHaveAttribute('href', '/settings/autoscaling')
+  })
+
   it('没有账号时说明怎么让账号出现', () => {
     renderPage(envelope(empty), '/settings')
     expect(screen.getByText('还没有已安装 App 的账号')).toBeInTheDocument()

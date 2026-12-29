@@ -66,6 +66,34 @@ func TestListCIRunners(t *testing.T) {
 			t.Fatalf("ListCIRunners = %v，应为 %v", names, want)
 		}
 	})
+
+	t.Run("隐藏已归档临时 Runner 并读出 Ephemeral 与 Spot", func(t *testing.T) {
+		t.Parallel()
+		db2 := newDB(t)
+		mustExec(t, db2, `INSERT INTO runners (id, name, kind, public_key, version, state) VALUES
+			(1, 'perm-1', 'ci', '\x00', 'v1', 'active'),
+			(2, 'spot-1', 'ci', '\x00', 'v1', 'active'),
+			(3, 'spot-archived', 'ci', '\x00', 'v1', 'revoked')`)
+		mustExec(t, db2, `INSERT INTO ci_runners (runner_id, pool, platforms, executors, ephemeral, spot, archived_at) VALUES
+			(1, 'default', '{linux/amd64}', '{host}', false, false, NULL),
+			(2, 'default', '{linux/amd64}', '{host}', true, true, NULL),
+			(3, 'default', '{linux/amd64}', '{host}', true, true, now())`)
+
+		got, err := ListCIRunners(t.Context(), db2, store.RunnerFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 || got[0].Name != "perm-1" || got[1].Name != "spot-1" {
+			t.Fatalf("默认列表应排除已归档临时 Runner：%+v", got)
+		}
+		if got[0].Ephemeral || got[0].Spot || !got[1].Ephemeral || !got[1].Spot {
+			t.Errorf("Ephemeral/Spot 字段不对：perm=%+v spot=%+v", got[0], got[1])
+		}
+		byName, err := ListCIRunners(t.Context(), db2, store.RunnerFilter{Name: "spot-archived"})
+		if err != nil || len(byName) != 1 || byName[0].ArchivedAt == nil {
+			t.Errorf("按名称显式查询仍应能找到已归档 Runner：%+v %v", byName, err)
+		}
+	})
 }
 
 func TestRunningJobs(t *testing.T) {

@@ -212,6 +212,46 @@ describe('Runner 列表', () => {
     expect(runnersURL('', '')).toBe('/runners')
     expect(runnersURL('offline', 'linux')).toBe('/runners?state=offline&pool=linux')
   })
+
+  it('临时与 Spot Runner 显示徽标，正在启动弹性 Runner 时显示顶部提示条与设置入口', () => {
+    const runners = fixture.Data.Runners.map((r) =>
+      r.Name === 'mini-01' ? { ...r, Ephemeral: true, Spot: true } : r,
+    )
+    const booting = [
+      {
+        ID: 7,
+        Name: 'kiln-gcp-linux-07',
+        TemplateName: 'linux-spot-4c',
+        ProviderKind: 'gcp',
+        Zone: 'us-central1-a',
+        State: 'booting',
+        Spot: true,
+        CreatedAt: '2026-11-05T04:54:00-08:00',
+      },
+      {
+        ID: 8,
+        Name: 'kiln-gcp-linux-08',
+        TemplateName: 'linux-spot-8c',
+        ProviderKind: 'gcp',
+        Zone: '',
+        State: 'creating',
+        Spot: false,
+        CreatedAt: '2026-11-05T04:55:00-08:00',
+      },
+    ]
+    renderPage(withData(envelope(fixture), { Runners: runners, BootingElastic: booting }), '/runners')
+    const mini = row('mini-01')
+    expect(mini.getByText('临时')).toBeInTheDocument()
+    expect(mini.getByText('Spot')).toBeInTheDocument()
+    expect(row('mini-02').queryByText('临时')).not.toBeInTheDocument()
+
+    expect(screen.getByText('正在启动 2 台弹性 Runner')).toBeInTheDocument()
+    expect(screen.getByText('kiln-gcp-linux-07')).toBeInTheDocument()
+    expect(screen.getByText('linux-spot-4c · us-central1-a')).toBeInTheDocument()
+    expect(screen.getByText('linux-spot-8c')).toBeInTheDocument()
+    expect(screen.queryByText(/linux-spot-8c ·/)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '前往弹性云算力设置查看详情' })).toHaveAttribute('href', '/settings/autoscaling')
+  })
 })
 
 describe('Runner 列表（英文与切换语言）', () => {

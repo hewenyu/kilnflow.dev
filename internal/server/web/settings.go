@@ -24,6 +24,7 @@ import (
 //   - 变量与密钥 /settings/variables：选择作用域；作用域配置页 /settings/scope 及变量、secret 的新建和编辑页（见 settings_scope.go）。
 //   - 环境 /settings/environments：environment 列表；新建页 /settings/environments/new。
 //   - 仓库 /settings/repos：可搜索、分页的仓库列表，也是新建仓库级 environment 时的仓库选择器。
+//   - 弹性云算力 /settings/autoscaling：多云弹性临时 Runner 开关、云账号、模板、实例与月度用量（见 settings_autoscaling.go）。
 //   - 运维 /settings/ops：版本信息和 outbox。
 //
 // 写操作经 admin.Service（与 CLI 共用同一套存储和审计），操作者记为登录用户。
@@ -33,11 +34,12 @@ import (
 
 // 设置分区（分区导航中高亮的一项）。
 const (
-	sectionConn  = "conn"
-	sectionVars  = "vars"
-	sectionEnvs  = "envs"
-	sectionRepos = "repos"
-	sectionOps   = "ops"
+	sectionConn        = "conn"
+	sectionVars        = "vars"
+	sectionEnvs        = "envs"
+	sectionRepos       = "repos"
+	sectionAutoscaling = "autoscaling"
+	sectionOps         = "ops"
 )
 
 // settingsOutboxLimit 是运维分区列出的 outbox 记录数上限。
