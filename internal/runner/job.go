@@ -277,11 +277,45 @@ func (j *job) handleBeat(ctx context.Context, resp *runnerv1.HeartbeatResponse, 
 
 // beat 发送一次心跳：续约，并上报当前 step 和进度。
 func (j *job) beat(ctx context.Context) (*runnerv1.HeartbeatResponse, error) {
+	return j.beatStep(ctx, j.step.Load())
+}
+
+func (j *job) beatStep(ctx context.Context, step int32) (*runnerv1.HeartbeatResponse, error) {
 	hctx, cancel := context.WithTimeout(ctx, heartbeatTimeout)
 	defer cancel()
 	return runnerkit.Call(hctx, j.r.c, j.r.c.RPC().Heartbeat, &runnerv1.HeartbeatRequest{
-		Ref: j.spec.Ref, CurrentStep: j.step.Load(), Progress: j.prog.snapshot(),
+		Ref: j.spec.Ref, CurrentStep: step, Progress: j.prog.snapshot(),
 	})
+}
+
+func (j *job) confirmStepStart(ctx context.Context) error {
+	cctx, cancel := context.WithTimeout(ctx, max(min(heartbeatTimeout, j.maxDisconnected()), minBeatTimeout))
+	defer cancel()
+	resp, err := j.beatStep(cctx, 0)
+	if err != nil {
+		if errors.Is(err, runnerkit.ErrStale) || errors.Is(err, runnerkit.ErrRevoked) {
+			j.hbMu.Lock()
+			if !j.finishing {
+				j.stale.Store(true)
+			}
+			j.hbMu.Unlock()
+			return errCancelled
+		}
+		if ctx.Err() != nil {
+			return errCancelled
+		}
+		return infra(classExec, fmt.Errorf("确认副作用 step 启动：%w", err))
+	}
+	if resp.GetCancelRequested() {
+		j.hbMu.Lock()
+		if !j.finishing && !j.cancelled.Load() {
+			j.cancelled.Store(true)
+			j.log.Printf("收到取消指令")
+		}
+		j.hbMu.Unlock()
+		return errCancelled
+	}
+	return nil
 }
 
 // beatOnce 在提交结果前补发一次心跳，让 Dashboard 立即显示"正在提交结果"（不等下一次周期心跳）。

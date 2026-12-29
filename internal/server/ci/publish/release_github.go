@@ -122,6 +122,11 @@ func (w *Worker) stageRelease(ctx context.Context, p *githubPublish, assets []re
 		p.plog.printf("Release %s 已经由本 run 正式发布，asset 与本次一致：%s", p.tag, rel.HTMLURL)
 		return &stagedRelease{ID: rel.ID, HTMLURL: rel.HTMLURL, Published: true}, nil
 	}
+	if notes.generate {
+		if err := w.checkSourceName(ctx, p, nil, rel.Body); err != nil {
+			return nil, err
+		}
+	}
 	if err := w.uploadAssets(ctx, p, rel.ID, assets); err != nil {
 		return nil, err
 	}

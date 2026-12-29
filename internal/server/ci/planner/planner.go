@@ -102,9 +102,22 @@ const (
 	SourceAutoTag   = store.SourceAutoTag
 )
 
-// dispatchDedupeKey 返回手动触发的 run 的 dedupe_key：同一个 RequestID 只创建一个 run。
-func dispatchDedupeKey(requestID string) string {
-	return "dispatch:" + requestID
+// dispatchDedupeKey 返回手动触发的 run 的 dedupe_key：按仓库、规范化 workflow 文件名和 RequestID 作用域化。
+func dispatchDedupeKey(repoID int64, workflowFile, requestID string) string {
+	return fmt.Sprintf("%d:%s:dispatch:%s", repoID, workflowFile, requestID)
+}
+
+func dispatchDedupeKeys(repoID int64, wf, requestID string) []string {
+	if wf == "" {
+		return nil
+	}
+	if strings.HasSuffix(wf, ".yml") || strings.HasSuffix(wf, ".yaml") {
+		return []string{dispatchDedupeKey(repoID, wf, requestID)}
+	}
+	return []string{
+		dispatchDedupeKey(repoID, wf+".yml", requestID),
+		dispatchDedupeKey(repoID, wf+".yaml", requestID),
+	}
 }
 
 // 运行优先级：tag push 最高，其次是默认分支的 push，其余最低（PLAN #14.1）。
@@ -162,7 +175,7 @@ func githubContext(ev *Request) cistore.GitHubCtx {
 func dedupeKey(ev *Request, workflowFile string) string {
 	switch ev.Event {
 	case workflow.EventWorkflowDispatch:
-		return dispatchDedupeKey(ev.RequestID)
+		return dispatchDedupeKey(ev.Repo.ID, workflowFile, ev.RequestID)
 	case workflow.EventPullRequest:
 		return fmt.Sprintf("%d:%s:%s:%s:%s:%s", ev.Repo.ID, workflowFile, ev.Event, ev.Ref, ev.SHA, ev.BaseRef)
 	}
@@ -441,18 +454,18 @@ func (p *Planner) joinConcurrencyGroup(ctx context.Context, tx pgx.Tx, repoID, r
 	if err != nil {
 		return err
 	}
-	hasActive := false
 	for _, r := range open {
-		switch {
-		case cancelInProgress || r.State == store.RunQueued:
+		if cancelInProgress || r.State == store.RunQueued {
 			if err := p.engine.CancelRun(ctx, tx, r.ID, store.CancelByConcurrency); err != nil {
 				return err
 			}
-		case r.State == store.RunActive:
-			hasActive = true
 		}
 	}
-	if !hasActive {
+	active, err := cistore.CountActiveInGroup(ctx, tx, repoID, key, runID)
+	if err != nil {
+		return err
+	}
+	if active == 0 {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `UPDATE runs SET state=$2 WHERE id=$1`, runID, store.RunQueued); err != nil {

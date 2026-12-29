@@ -254,7 +254,12 @@ func (e *Engine) sweepStuckRuns(ctx context.Context, stage string) (bool, error)
 		OR EXISTS (SELECT 1 FROM jobs j JOIN jobs f ON f.id=j.follows_job_id WHERE j.run_id=r.id AND j.rerun=r.current_rerun AND j.state='waiting'
 			AND f.state = ANY($1))
 		OR EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=r.id AND j.rerun=r.current_rerun AND j.state='waiting' AND j.follows_job_id IS NULL
-			AND NOT EXISTS (SELECT 1 FROM jobs u WHERE u.id = ANY(j.needs) AND u.state <> ALL($1))))
+			AND NOT EXISTS (SELECT 1 FROM jobs u WHERE u.id = ANY(j.needs) AND u.state <> ALL($1)))
+		OR EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=r.id AND j.rerun=r.current_rerun AND j.state IN ('failed', 'timed_out')
+			AND coalesce((j.spec->>'fail_fast')::boolean, false)
+			AND jsonb_typeof(j.matrix) = 'object' AND j.matrix <> '{}'::jsonb
+			AND EXISTS (SELECT 1 FROM jobs s WHERE s.run_id=j.run_id AND s.rerun=j.rerun AND s.job_name=j.job_name AND s.id<>j.id
+				AND (s.state IN ('waiting', 'pending') OR (s.state='running' AND NOT s.cancel_requested)))))
 		LIMIT $2`, store.TerminalJobStateArgs(), sweepRunBatch)
 	if err != nil {
 		return false, err

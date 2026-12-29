@@ -562,7 +562,10 @@ func (c *Client) publishBody(req *PublishRequest) (int64, func() (io.ReadCloser,
 
 func streamPublishBody(doc, attachment map[string]any, tarballSize int64, openTarball func() (io.ReadCloser, error)) (int64, func() (io.ReadCloser, error), error) {
 	placeholder := "__kiln_tarball_data__"
-	var raw []byte
+	var (
+		raw    []byte
+		quoted []byte
+	)
 	for {
 		attachment["data"] = placeholder
 		var err error
@@ -570,12 +573,22 @@ func streamPublishBody(doc, attachment map[string]any, tarballSize int64, openTa
 		if err != nil {
 			return 0, nil, err
 		}
-		if bytes.Count(raw, []byte(`"`+placeholder+`"`)) == 1 {
+		quoted = []byte(`"` + placeholder + `"`)
+		if bytes.Count(raw, quoted) == 1 {
 			break
 		}
 		placeholder += "_"
 	}
-	prefix, suffix, _ := bytes.Cut(raw, []byte(placeholder))
+	before, after, ok := bytes.Cut(raw, quoted)
+	if !ok {
+		return 0, nil, errors.New("未找到 tarball 占位符")
+	}
+	prefix := make([]byte, 0, len(before)+1)
+	prefix = append(prefix, before...)
+	prefix = append(prefix, '"')
+	suffix := make([]byte, 0, len(after)+1)
+	suffix = append(suffix, '"')
+	suffix = append(suffix, after...)
 	encodedLen := ((tarballSize + 2) / 3) * 4
 	totalSize := int64(len(prefix)) + encodedLen + int64(len(suffix))
 	openBody := func() (io.ReadCloser, error) {

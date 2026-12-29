@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -397,5 +398,65 @@ func TestEndEachInTxOnlyReportsRealChange(t *testing.T) {
 	}
 	if got := e.queryInt(`SELECT count(*) FROM attempts WHERE id=$1 AND outcome IS NOT NULL`, aid); got != 1 {
 		t.Fatal("attempt 应被结束")
+	}
+}
+
+func TestSweepStuckRunsFailFastAfterSetTerminal(t *testing.T) {
+	t.Parallel()
+	for _, failFast := range []bool{true, false} {
+		t.Run(fmt.Sprintf("failFast=%v", failFast), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			run := e.newRun(runOpts{})
+			variant := func(osName string) int64 {
+				return e.addJob(run, jobOpts{
+					name: "test", key: "test{os=" + osName + "}", matrix: map[string]any{"os": osName},
+					spec: workflow.Spec{FailFast: failFast},
+				})
+			}
+			v1, v2, v3 := variant("a"), variant("b"), variant("c")
+			lint := e.addJob(run, jobOpts{name: "lint"})
+			e.advance(run)
+			e.claim(v2)
+
+			// 模拟 scheduler.Reserve 遇 PrepareError 仅调用 SetTerminal(JobFailed)
+			e.tx(func(tx pgx.Tx) error {
+				j, err := cistore.GetJob(e.ctx, tx, v1, true)
+				if err != nil {
+					return err
+				}
+				return e.eng.SetTerminal(e.ctx, tx, j, store.JobFailed, "无法生成下发给 Runner 的 job")
+			})
+
+			changed, err := e.eng.sweepStuckRuns(e.ctx, "兜底推进 run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.wantJobState(lint, store.JobPending)
+			if !failFast {
+				if changed {
+					t.Fatal("关闭 fail-fast 时 sweepStuckRuns 不应改动该 run")
+				}
+				if j := e.wantJobState(v2, store.JobRunning); j.CancelRequested {
+					t.Fatal("关闭 fail-fast 时不应取消运行中的兄弟变体")
+				}
+				e.wantJobState(v3, store.JobPending)
+				return
+			}
+			if !changed {
+				t.Fatal("开启 fail-fast 时 sweepStuckRuns 应补做 failFast")
+			}
+			if j := e.wantJobState(v3, store.JobCancelled); deref(j.CancelReason) != string(store.CancelFailFast) {
+				t.Fatalf("pending 兄弟变体 v3 应按 fail_fast 取消：state=%s cancel_reason=%q", j.State, deref(j.CancelReason))
+			}
+			if j := e.wantJobState(v2, store.JobRunning); !j.CancelRequested || deref(j.CancelReason) != string(store.CancelFailFast) {
+				t.Fatalf("running 兄弟变体 v2 应置 cancel_requested：cancel_requested=%v cancel_reason=%q", j.CancelRequested, deref(j.CancelReason))
+			}
+			// 再次扫描不应重复命中仍在等待确认取消的 v2
+			changedAgain, err := e.eng.sweepStuckRuns(e.ctx, "兜底推进 run")
+			if err != nil || changedAgain {
+				t.Fatalf("已请求取消后再次扫描不应空转：changed=%v err=%v", changedAgain, err)
+			}
+		})
 	}
 }

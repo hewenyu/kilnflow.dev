@@ -11,8 +11,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -20,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 )
@@ -47,7 +50,7 @@ type PackRequest struct {
 	Archive string // ArchiveTarGz（空值同此）、ArchiveZip 或 ArchiveNone
 	Name    string // 不含扩展名的 asset 名
 	Files   []cas.FileEntry
-	// WorkDir 是工作目录：asset 写到这里，原始文件解压到它的 _src 子目录。
+	// WorkDir 是工作目录：asset 写到它的 assets 子目录，原始文件解压到 _src 子目录。
 	WorkDir string
 	// ModTime 是包内所有条目的修改时间（保证打包结果确定）。
 	ModTime time.Time
@@ -57,6 +60,9 @@ type PackRequest struct {
 func Pack(ctx context.Context, store cas.Store, req PackRequest) (*Asset, error) {
 	files := slices.Clone(req.Files)
 	slices.SortFunc(files, func(a, b cas.FileEntry) int { return cmp.Compare(a.Path, b.Path) })
+	if err := ValidateManifestFiles(files); err != nil {
+		return nil, err
+	}
 	fileName, err := assetFileName(req.Archive, req.Name, files)
 	if err != nil {
 		return nil, err
@@ -68,16 +74,20 @@ func Pack(ctx context.Context, store cas.Store, req PackRequest) (*Asset, error)
 			names = append(names, fe.Symlink)
 		}
 	}
-	// 每个 asset 用独立目录存放原始文件，避免多个 asset 之间互相覆盖
-	if err := os.MkdirAll(filepath.Join(req.WorkDir, "_src"), 0o755); err != nil {
+	srcRoot, err := ensureSubDir(req.WorkDir, "_src")
+	if err != nil {
 		return nil, err
 	}
-	srcDir, err := os.MkdirTemp(filepath.Join(req.WorkDir, "_src"), "asset-")
+	srcDir, err := os.MkdirTemp(srcRoot, "asset-")
+	if err != nil {
+		return nil, err
+	}
+	assetsDir, err := ensureSubDir(req.WorkDir, "assets")
 	if err != nil {
 		return nil, err
 	}
 	p := &packer{store: store, srcDir: srcDir, mtime: req.ModTime}
-	dst := filepath.Join(req.WorkDir, fileName)
+	dst := filepath.Join(assetsDir, fileName)
 	sum, err := p.writeFile(ctx, dst, req.Archive, files)
 	if err != nil {
 		return nil, err
@@ -89,13 +99,144 @@ func Pack(ctx context.Context, store cas.Store, req PackRequest) (*Asset, error)
 	return &Asset{Name: fileName, Path: dst, Size: st.Size(), SHA256: sum, Files: p.origs, Names: names}, nil
 }
 
-// CheckFileName 检查 asset 名可以直接用作工作目录中的文件名：不为空，不是 . 或 ..，不含路径分隔符和 0 字节。
-// 名字来自 workflow（含发布时才求值的表达式），含路径分隔符时 filepath.Join 会把文件写到工作目录之外。
-func CheckFileName(name string) error {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
-		return fmt.Errorf("asset 名 %q 无效：不能为空，不能含路径分隔符", name)
+func ensureSubDir(parent, name string) (string, error) {
+	sub := filepath.Join(parent, name)
+	if err := os.Mkdir(sub, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", err
+	}
+	st, err := os.Stat(sub)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("%s 不是目录", sub)
+	}
+	return sub, nil
+}
+
+const maxSymlinkHops = 40
+
+// ValidateManifestFiles 校验输出 manifest 的文件列表：路径规范相对且无重名/父子冲突，符号链接不越出输出根且无环，普通文件摘要与大小有效。
+func ValidateManifestFiles(files []cas.FileEntry) error {
+	seen := make(map[string]bool, len(files))
+	symlinks := make(map[string]string)
+	for _, fe := range files {
+		if err := validateManifestPath(fe.Path); err != nil {
+			return err
+		}
+		if seen[fe.Path] {
+			return fmt.Errorf("输出 manifest 中存在重复路径：%q", fe.Path)
+		}
+		seen[fe.Path] = true
+		if fe.Symlink != "" {
+			symlinks[fe.Path] = fe.Symlink
+			continue
+		}
+		if fe.Size < 0 {
+			return fmt.Errorf("输出文件 %s 大小无效：%d", fe.Path, fe.Size)
+		}
+		if !cas.ValidDigest(fe.Digest) {
+			return fmt.Errorf("输出文件 %s 的 digest 无效：%q", fe.Path, fe.Digest)
+		}
+	}
+	for _, fe := range files {
+		for d := path.Dir(fe.Path); d != "." && d != "/"; d = path.Dir(d) {
+			if seen[d] {
+				return fmt.Errorf("输出 manifest 路径冲突：%q 与父路径 %q 重叠", fe.Path, d)
+			}
+		}
+	}
+	for _, fe := range files {
+		if fe.Symlink == "" {
+			continue
+		}
+		if err := checkSymlinkWithinRoot(fe.Path, fe.Symlink, symlinks); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func validateManifestPath(p string) error {
+	if p == "" || p == "." || p == ".." ||
+		strings.ContainsAny(p, "\\\x00") ||
+		strings.HasPrefix(p, "/") ||
+		hasDrivePrefix(p) ||
+		path.Clean(p) != p ||
+		strings.HasPrefix(p, "../") {
+		return fmt.Errorf("输出路径 %q 无效：必须是规范的相对路径", p)
+	}
+	return nil
+}
+
+func checkSymlinkWithinRoot(linkPath, target string, symlinks map[string]string) error {
+	if target == "" || strings.ContainsAny(target, "\\\x00") || strings.HasPrefix(target, "/") || hasDrivePrefix(target) {
+		return fmt.Errorf("符号链接 %s 的目标 %q 无效：必须是相对路径", linkPath, target)
+	}
+	dir := path.Dir(linkPath)
+	var stack []string
+	if dir != "." {
+		stack = strings.Split(dir, "/")
+	}
+	queue := strings.Split(target, "/")
+	hops := 0
+	for len(queue) > 0 {
+		comp := queue[0]
+		queue = queue[1:]
+		switch comp {
+		case "", ".":
+			continue
+		case "..":
+			if len(stack) == 0 {
+				return fmt.Errorf("符号链接 %s 的目标 %q 指向输出目录之外", linkPath, target)
+			}
+			stack = stack[:len(stack)-1]
+		default:
+			stack = append(stack, comp)
+			cur := strings.Join(stack, "/")
+			if next, isLink := symlinks[cur]; isLink {
+				hops++
+				if hops > maxSymlinkHops {
+					return fmt.Errorf("符号链接 %s 的目标 %q 存在循环或层级过深", linkPath, target)
+				}
+				if next == "" || strings.ContainsAny(next, "\\\x00") || strings.HasPrefix(next, "/") || hasDrivePrefix(next) {
+					return fmt.Errorf("符号链接 %s 经 %s 指向非法目标 %q", linkPath, cur, next)
+				}
+				stack = stack[:len(stack)-1]
+				queue = append(strings.Split(next, "/"), queue...)
+			}
+		}
+	}
+	return nil
+}
+
+// CheckFileName 检查 asset 名可以直接用作跨平台文件名：不为空，不是 . 或 ..，不含路径分隔符、控制字符、Windows 非法字符与保留名，不以空格或句点结尾。
+func CheckFileName(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("asset 名 %q 无效：不能为空或相对目录名", name)
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) || strings.ContainsRune(`/\<>:"|?*`, r) {
+			return fmt.Errorf("asset 名 %q 无效：不能含路径分隔符、控制字符或非法文件名字符", name)
+		}
+	}
+	if last := name[len(name)-1]; last == '.' || last == ' ' {
+		return fmt.Errorf("asset 名 %q 无效：不能以空格或句点结尾", name)
+	}
+	stem, _, _ := strings.Cut(name, ".")
+	if isWindowsReservedName(stem) {
+		return fmt.Errorf("asset 名 %q 无效：不能使用 Windows 保留文件名", name)
+	}
+	return nil
+}
+
+func isWindowsReservedName(s string) bool {
+	u := strings.ToUpper(s)
+	switch u {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	return len(u) == 4 && (strings.HasPrefix(u, "COM") || strings.HasPrefix(u, "LPT")) && u[3] >= '1' && u[3] <= '9'
 }
 
 var compoundAssetExts = []string{
@@ -175,16 +316,22 @@ func assetFileName(archive, name string, files []cas.FileEntry) (string, error) 
 	if err := CheckFileName(name); err != nil {
 		return "", err
 	}
+	var out string
 	switch archive {
 	case ArchiveZip:
-		return name + ".zip", nil
+		out = name + ".zip"
 	case ArchiveNone:
 		if len(files) != 1 || files[0].Symlink != "" {
 			return "", fmt.Errorf("archive: none 要求输出恰好是一个文件，实际有 %d 个", len(files))
 		}
-		return assetNoneFileName(name, files[0].Path), nil
+		out = assetNoneFileName(name, files[0].Path)
+	default:
+		out = name + ".tar.gz"
 	}
-	return name + ".tar.gz", nil
+	if err := CheckFileName(out); err != nil {
+		return "", err
+	}
+	return out, nil
 }
 
 // packer 从 CAS 取出文件写入包中，并保留一份原始文件供源仓库名检查。
@@ -316,36 +463,46 @@ func (p *packer) copyTo(ctx context.Context, w io.Writer, fe cas.FileEntry) erro
 // extract 把 CAS 中的文件保存为原始文件目录中的一个编号文件。
 func (p *packer) extract(ctx context.Context, fe cas.FileEntry) (string, error) {
 	dst := filepath.Join(p.srcDir, strconv.Itoa(len(p.origs)))
-	rc, _, err := p.store.Get(ctx, fe.Digest)
+	rc, size, err := p.store.Get(ctx, fe.Digest)
 	if err != nil {
 		return "", fmt.Errorf("读取 %s：%w", fe.Path, err)
 	}
 	defer rc.Close()
+	if size != fe.Size {
+		return "", fmt.Errorf("文件 %s 声明大小 %d 与 CAS 对象实际大小 %d 不一致", fe.Path, fe.Size, size)
+	}
 	w, err := os.Create(dst)
 	if err != nil {
 		return "", err
 	}
-	_, err = io.Copy(w, rc)
+	n, err := io.Copy(w, rc)
 	if cerr := w.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return "", fmt.Errorf("解压 %s：%w", fe.Path, err)
 	}
+	if n != fe.Size {
+		return "", fmt.Errorf("文件 %s 声明大小 %d 与实际读取大小 %d 不一致", fe.Path, fe.Size, n)
+	}
 	p.origs = append(p.origs, dst)
 	return dst, nil
 }
 
-// WriteChecksums 在 dir 中生成校验和文件（sha256sum 格式），返回对应的 asset。name 不能含路径分隔符。
+// WriteChecksums 在 dir 的 checksums 子目录中生成校验和文件（sha256sum 格式），返回对应的 asset。
 func WriteChecksums(dir, name string, assets []Asset) (*Asset, error) {
 	if err := CheckFileName(name); err != nil {
 		return nil, fmt.Errorf("校验和文件名：%w", err)
+	}
+	sumDir, err := ensureSubDir(dir, "checksums")
+	if err != nil {
+		return nil, err
 	}
 	var b []byte
 	for _, a := range assets {
 		b = fmt.Appendf(b, "%s  %s\n", a.SHA256, a.Name)
 	}
-	p := filepath.Join(dir, "_"+name)
+	p := filepath.Join(sumDir, name)
 	if err := os.WriteFile(p, b, 0o644); err != nil {
 		return nil, err
 	}

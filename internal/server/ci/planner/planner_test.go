@@ -9,8 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -70,7 +73,7 @@ func TestDedupeKeyAndPriority(t *testing.T) {
 		{"默认分支", Request{Repo: repo, Event: "push", Ref: "refs/heads/main", SHA: "s"}, "5:ci.yml:push:refs/heads/main:s", priorityDefaultBranch},
 		{"其他分支", Request{Repo: repo, Event: "push", Ref: "refs/heads/dev", SHA: "s"}, "5:ci.yml:push:refs/heads/dev:s", priorityNormal},
 		{"PR", Request{Repo: repo, Event: "pull_request", Ref: "refs/pull/1/head", SHA: "s", BaseRef: "main"}, "5:ci.yml:pull_request:refs/pull/1/head:s:main", priorityNormal},
-		{"dispatch", Request{Repo: repo, Event: "workflow_dispatch", Ref: "refs/heads/main", RequestID: "abc"}, "dispatch:abc", priorityNormal},
+		{"dispatch", Request{Repo: repo, Event: "workflow_dispatch", Ref: "refs/heads/main", RequestID: "abc"}, "5:ci.yml:dispatch:abc", priorityNormal},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -623,5 +626,141 @@ func TestPlanEventConcurrencyCancelInProgress(t *testing.T) {
 	}
 	if j := e.jobs(r2.ID, 0)["build"]; j.State != store.JobPending {
 		t.Fatalf("新 run 的 job 应进入 pending：%s", j.State)
+	}
+}
+
+func TestPlanEventConcurrencyCancelInProgressRunningJob(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	var runnerID int64
+	if err := e.db.QueryRow(e.ctx, `INSERT INTO runners (name, public_key) VALUES ('r1', '\x00') RETURNING id`).Scan(&runnerID); err != nil {
+		t.Fatal(err)
+	}
+	sha1 := e.commit(map[string]string{wf("conc.yml"): concurrencyWorkflow(true), "v.txt": "1"})
+	r1 := e.planOne(e.pushReq("refs/heads/main", sha1))
+	j1 := e.jobs(r1.ID, 0)["build"]
+	var aid int64
+	if err := e.db.QueryRow(e.ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id) VALUES ($1, 1, $2, 'req') RETURNING id`,
+		j1.ID, runnerID).Scan(&aid); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE jobs SET state='running', epoch=1, attempt_count=1, current_attempt_id=$2, started_at=now(), lease_expires_at=now()+interval '1 minute' WHERE id=$1`,
+		j1.ID, aid)
+
+	sha2 := e.commit(map[string]string{"v.txt": "2"})
+	r2 := e.planOne(e.pushReq("refs/heads/main", sha2))
+	if got := e.run(r1.ID); got.State != store.RunActive {
+		t.Fatalf("旧 run 仍有 running job，应保持 active，实际 %s", got.State)
+	}
+	if j := e.jobs(r1.ID, 0)["build"]; j.State != store.JobRunning || !j.CancelRequested || deref(j.CancelReason) != string(store.CancelByConcurrency) {
+		t.Fatalf("旧 run 的 running job 应置 cancel_requested：state=%s cancel_requested=%v cancel_reason=%q", j.State, j.CancelRequested, deref(j.CancelReason))
+	}
+	if got := e.run(r2.ID); got.State != store.RunQueued || e.rerunState(r2.ID, 0) != store.RunQueued {
+		t.Fatalf("旧 run 尚未退出，新 run 应先 queued 避免同组双 active：state=%s rerun=%s", got.State, e.rerunState(r2.ID, 0))
+	}
+	if j := e.jobs(r2.ID, 0)["build"]; j.State != store.JobWaiting {
+		t.Fatalf("排队中的新 run 的 job 应保持 waiting：%s", j.State)
+	}
+
+	if err := e.db.Tx(e.ctx, func(tx pgx.Tx) error {
+		runs, err := cistore.LockRunsOfJob(e.ctx, tx, j1.ID)
+		if err != nil {
+			return err
+		}
+		locked, err := cistore.GetJob(e.ctx, tx, j1.ID, true)
+		if err != nil {
+			return err
+		}
+		return e.eng.FinishAttempt(e.ctx, tx, locked, engine.AttemptResult{Outcome: store.OutcomeCancelled}, runs)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.run(r1.ID); got.State != store.RunCancelled {
+		t.Fatalf("旧 run 应已取消：%s", got.State)
+	}
+	if got := e.run(r2.ID); got.State != store.RunActive || e.rerunState(r2.ID, 0) != store.RunActive {
+		t.Fatalf("旧 run 结束后新 run 应被激活：state=%s rerun=%s", got.State, e.rerunState(r2.ID, 0))
+	}
+	if j := e.jobs(r2.ID, 0)["build"]; j.State != store.JobPending {
+		t.Fatalf("新 run 激活后 job 应进入 pending：%s", j.State)
+	}
+}
+
+func TestPlanEventConcurrencyCancelInProgressStageBPublish(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	const relWF = `name: rel
+on:
+  push:
+    tags: ["v*"]
+concurrency:
+  group: release
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: linux/arm64
+    steps:
+      - run: echo build
+    outputs:
+      bin: dist/
+  publish:
+    needs: [build]
+    release:
+      github:
+        assets:
+          - from: build.bin
+            name: app
+`
+	sha1 := e.commit(map[string]string{wf("rel.yml"): relWF, "v.txt": "1"})
+	r1 := e.planOne(e.pushReq("refs/tags/v1.0.0", sha1))
+	build1 := e.jobs(r1.ID, 0)["build"]
+	e.exec(`UPDATE jobs SET state='succeeded', result_manifest=$2, finished_at=now() WHERE id=$1`, build1.ID, testManifest)
+	if err := e.db.Tx(e.ctx, func(tx pgx.Tx) error { return e.eng.AdvanceRun(e.ctx, tx, r1.ID) }); err != nil {
+		t.Fatal(err)
+	}
+	pub1 := e.jobs(r1.ID, 0)["publish"]
+	if pub1.State != store.JobPending {
+		t.Fatalf("publish 应进入 pending，实际 %s", pub1.State)
+	}
+	e.exec(`UPDATE jobs SET state='running', started_at=now(), attempt_count=1 WHERE id=$1`, pub1.ID)
+	e.exec(`INSERT INTO releases (job_id, run_id, source_repo_id, target_repo, tag, commit_started_at) VALUES ($1,$2,$3,'tester/demo','v1.0.0',now())`,
+		pub1.ID, r1.ID, e.repo.ID)
+
+	sha2 := e.commit(map[string]string{"v.txt": "2"})
+	r2 := e.planOne(e.pushReq("refs/tags/v1.0.1", sha2))
+	if got := e.run(r1.ID); got.State != store.RunActive {
+		t.Fatalf("阶段 B 发布中的旧 run 应保持 active：%s", got.State)
+	}
+	if p := e.jobs(r1.ID, 0)["publish"]; p.State != store.JobRunning || p.CancelRequested {
+		t.Fatalf("阶段 B 发布 job 不应被取消：state=%s cancel_requested=%v", p.State, p.CancelRequested)
+	}
+	if got := e.run(r2.ID); got.State != store.RunQueued || e.rerunState(r2.ID, 0) != store.RunQueued {
+		t.Fatalf("旧 run 处于发布阶段 B，新 run 应先 queued：state=%s rerun=%s", got.State, e.rerunState(r2.ID, 0))
+	}
+	if b := e.jobs(r2.ID, 0)["build"]; b.State != store.JobWaiting {
+		t.Fatalf("排队中的新 run 的 build 应保持 waiting：%s", b.State)
+	}
+
+	if err := e.db.Tx(e.ctx, func(tx pgx.Tx) error {
+		runs, err := cistore.LockRunsOfJob(e.ctx, tx, pub1.ID)
+		if err != nil {
+			return err
+		}
+		locked, err := cistore.GetJob(e.ctx, tx, pub1.ID, true)
+		if err != nil {
+			return err
+		}
+		return e.eng.FinishAttempt(e.ctx, tx, locked, engine.AttemptResult{Outcome: store.OutcomeSucceeded}, runs)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.run(r1.ID); got.State != store.RunSucceeded {
+		t.Fatalf("旧发布 run 应成功结束：%s", got.State)
+	}
+	if got := e.run(r2.ID); got.State != store.RunActive {
+		t.Fatalf("旧发布结束后新 run 应激活：%s", got.State)
+	}
+	if b := e.jobs(r2.ID, 0)["build"]; b.State != store.JobPending {
+		t.Fatalf("新 run 激活后 build 应进入 pending：%s", b.State)
 	}
 }

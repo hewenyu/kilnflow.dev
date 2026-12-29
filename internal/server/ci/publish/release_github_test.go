@@ -762,3 +762,95 @@ func TestWorker_publishGitHubRelease_rechecksAuthorization(t *testing.T) {
 		})
 	}
 }
+
+func TestWorker_publishGitHubRelease_workDirNoCollision(t *testing.T) {
+	t.Parallel()
+	t.Run("checksums 为 src 不与 _src 目录碰撞", func(t *testing.T) {
+		t.Parallel()
+		e := newPubEnv(t)
+		r := e.tagRun("v1.2.0")
+		e.builds(r)
+		id := e.publishJob(r, ghRelease(func(g *workflow.ReleaseGitHub) { g.Checksums = "src" }))
+		e.publish()
+		e.wantJob(id, store.JobSucceeded, "")
+		rel := e.oneRelease(srcRepo)
+		e.checkChecksums(rel, "src")
+	})
+
+	t.Run("archive none 的 _SHA256SUMS 不被校验和覆盖", func(t *testing.T) {
+		t.Parallel()
+		e := newPubEnv(t)
+		r := e.tagRun("v1.2.0")
+		e.upstream(r, "build", "dist", nil, map[string]upstreamFile{
+			"kiln": {content: "unique-binary-payload", exec: true},
+		})
+		id := e.publishJob(r, workflow.Release{
+			Assets: []workflow.Asset{{From: "build.dist", Archive: "none", Name: "_SHA256SUMS"}},
+			GitHub: &workflow.ReleaseGitHub{},
+		})
+		e.publish()
+		e.wantJob(id, store.JobSucceeded, "")
+		rel := e.oneRelease(srcRepo)
+		if got := string(e.fake.AssetData(rel.ID, "_SHA256SUMS")); got != "unique-binary-payload" {
+			t.Fatalf("_SHA256SUMS 内容被破坏：%q", got)
+		}
+		e.checkChecksums(rel, "SHA256SUMS")
+	})
+}
+
+func TestWorker_publishGitHubRelease_generatedNotesSourceNameCheck(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		allowName bool
+		wantErr   string
+	}{
+		{"禁止泄露私有源仓名", false, "Release 说明"},
+		{"显式 allow-source-name 放行", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newPubEnv(t)
+			e.exec(`INSERT INTO environments (owner_id, repo_id, name, ref_policy, allowed_publish_repos)
+				VALUES ($1, $2, 'release', '["refs/tags/v*"]', $3)`, ownerID, srcRepoID, []string{targetRepo})
+			r := e.tagRun("v1.2.0")
+			e.upstream(r, "build", "dist", nil, map[string]upstreamFile{"kiln": {content: "clean-binary", exec: true}})
+			// 模拟 GitHub 在创建 draft 时生成的 notes 包含私有源仓库名
+			e.faults.set(func(req *http.Request) (*http.Response, error) {
+				if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/releases") {
+					return nil, nil
+				}
+				resp, err := http.DefaultTransport.RoundTrip(req)
+				if err != nil {
+					return nil, err
+				}
+				b, err := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if err != nil {
+					return nil, err
+				}
+				b = bytes.ReplaceAll(b, []byte("generated"), []byte("generated from "+srcRepo))
+				resp.Body = io.NopCloser(bytes.NewReader(b))
+				resp.ContentLength = int64(len(b))
+				return resp, nil
+			})
+			id := e.publishJob(r, ghRelease(func(g *workflow.ReleaseGitHub) {
+				g.Repository, g.NotesFrom, g.AllowSourceName = targetRepo, "github", tc.allowName
+			}), func(s *workflow.Spec) { s.Environment = "release" })
+			e.publish()
+			if tc.wantErr != "" {
+				e.wantJob(id, store.JobFailed, tc.wantErr)
+				rel := e.oneRelease(targetRepo)
+				if !rel.Draft || len(rel.Assets) != 0 {
+					t.Fatalf("命中源仓库名后应停留在 draft 且不上传 asset：draft=%v assets=%v", rel.Draft, assetNames(rel))
+				}
+				e.wantReleaseRequests(map[string]int{"POST /releases": 1, "POST /assets": 0, "PATCH": 0})
+				return
+			}
+			e.wantJob(id, store.JobSucceeded, "")
+			if rel := e.oneRelease(targetRepo); rel.Draft {
+				t.Fatal("allow-source-name: true 应正式发布")
+			}
+		})
+	}
+}

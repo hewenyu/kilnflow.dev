@@ -402,12 +402,17 @@ func (e *execution) runSteps(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return errCancelled
 		}
-		e.j.step.Store(runnerkit.ClampInt32(i))
 		name := st.Name
 		if name == "" {
 			name = runnerkit.FirstLine(st.Run)
 		}
 		e.j.prog.set(runnerv1.Phase_PHASE_STEP, fmt.Sprintf("[%d/%d] %s", i+1, len(sp.Steps), name))
+		if i == 0 && sp.Effects {
+			if err := e.j.confirmStepStart(ctx); err != nil {
+				return err
+			}
+		}
+		e.j.step.Store(runnerkit.ClampInt32(i))
 		fmt.Fprintf(log, "\x1b[1;34m▶ [%d/%d] %s\x1b[0m\n", i+1, len(sp.Steps), name)
 		env := maps.Clone(e.env)
 		mergeEnv(env, st.Env, e.subst, e.caseInsensitiveEnv())
