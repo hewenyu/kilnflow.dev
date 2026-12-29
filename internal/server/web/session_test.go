@@ -167,6 +167,29 @@ func TestSessionValidation(t *testing.T) {
 		t.Error("CSRF 不对时不应清除会话 cookie")
 	}
 
+	// 退出：无 cookie 的跨站 POST（SameSite=Lax 下浏览器不带 cookie）不得下发 Set-Cookie
+	w = serve(e.mux, testReq{method: http.MethodPost, target: "/logout"})
+	if setsSessionCookie(w) {
+		t.Error("无 cookie 的 POST /logout 不应下发 Set-Cookie")
+	}
+	reqCross := httptest.NewRequest(http.MethodPost, "https://kiln.example.com/logout", nil)
+	reqCross.Header.Set("Sec-Fetch-Site", "cross-site")
+	reqCross.AddCookie(e.alice.cookie)
+	wCross := httptest.NewRecorder()
+	e.mux.ServeHTTP(wCross, reqCross)
+	wantStatus(t, "跨站 Sec-Fetch-Site 退出应拒绝", wCross, http.StatusForbidden)
+	if setsSessionCookie(wCross) {
+		t.Error("跨站 POST /logout 不应下发 Set-Cookie")
+	}
+	reqOrigin := httptest.NewRequest(http.MethodPost, "https://kiln.example.com/logout", nil)
+	reqOrigin.Header.Set("Origin", "https://evil.example")
+	wOrigin := httptest.NewRecorder()
+	e.mux.ServeHTTP(wOrigin, reqOrigin)
+	wantStatus(t, "跨站 Origin 退出应拒绝", wOrigin, http.StatusForbidden)
+	if setsSessionCookie(wOrigin) {
+		t.Error("跨站 Origin POST /logout 不应下发 Set-Cookie")
+	}
+
 	// 退出：清除 cookie
 	w = e.post(e.alice, "/logout", nil)
 	wantRedirect(t, "退出", w, "/login?reason=logout")
@@ -192,5 +215,65 @@ func TestSessionGitHubLogin(t *testing.T) {
 		if got := tt.se.githubLogin(); got != tt.want {
 			t.Errorf("%s：githubLogin() = %q，期望 %q", tt.name, got, tt.want)
 		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestOAuthHTTPClientRejectsInsecureRedirect(t *testing.T) {
+	t.Parallel()
+	d, err := New(Config{
+		PublicURL:          "https://kiln.example.com",
+		GitHubClientID:     "cid",
+		GitHubClientSecret: "csecret",
+	}, Deps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme == "http" {
+			t.Errorf("不应跟随 https→http 重定向到明文目标：%s", r.URL)
+		}
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     http.Header{"Location": {"http://evil.example/leak"}},
+			Body:       http.NoBody,
+			Request:    r,
+		}, nil
+	})
+	d.githubURL = "https://github.example"
+
+	if _, _, err := d.oauthExchange(t.Context(), "code-1"); err == nil || !strings.Contains(err.Error(), "拒绝从 https 重定向到 http") {
+		t.Fatalf("oauthExchange 应拒绝 https→http 降级重定向：%v", err)
+	}
+}
+
+func TestHandleLogoutCrossSiteNoCookie(t *testing.T) {
+	t.Parallel()
+	d, mux, _ := testDashboard(t, "")
+	cookie := cookieFor(d, "alice", time.Now().Add(time.Hour))
+
+	w := serve(mux, testReq{method: http.MethodPost, target: "/logout"})
+	if setsSessionCookie(w) {
+		t.Fatal("无 cookie 的 POST /logout 不应下发 Set-Cookie")
+	}
+	reqCross := httptest.NewRequest(http.MethodPost, "https://kiln.example.com/logout", nil)
+	reqCross.Header.Set("Sec-Fetch-Site", "cross-site")
+	reqCross.AddCookie(cookie)
+	wCross := httptest.NewRecorder()
+	mux.ServeHTTP(wCross, reqCross)
+	wantStatus(t, "跨站 Sec-Fetch-Site 退出应拒绝", wCross, http.StatusForbidden)
+	if setsSessionCookie(wCross) {
+		t.Fatal("跨站 Sec-Fetch-Site POST /logout 不应下发 Set-Cookie")
+	}
+	reqOrigin := httptest.NewRequest(http.MethodPost, "https://kiln.example.com/logout", nil)
+	reqOrigin.Header.Set("Origin", "https://evil.example")
+	wOrigin := httptest.NewRecorder()
+	mux.ServeHTTP(wOrigin, reqOrigin)
+	wantStatus(t, "跨站 Origin 退出应拒绝", wOrigin, http.StatusForbidden)
+	if setsSessionCookie(wOrigin) {
+		t.Fatal("跨站 Origin POST /logout 不应下发 Set-Cookie")
 	}
 }

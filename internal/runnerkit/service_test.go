@@ -254,3 +254,15 @@ func TestSystemdInstallCmds(t *testing.T) {
 
 // testStopTimeout 是测试中服务停止时等待的时间（与 kiln-runner 相同：默认 job 超时加 100 秒）。
 const testStopTimeout = time.Hour + 100*time.Second
+
+func TestWindowsStopTimeout(t *testing.T) {
+	t.Parallel()
+	if got := windowsStopTimeout(testStopTimeout); got != testStopTimeout {
+		t.Errorf("windowsStopTimeout(%v) = %v，期望 %v", testStopTimeout, got, testStopTimeout)
+	}
+	for _, v := range []time.Duration{0, -time.Second} {
+		if got := windowsStopTimeout(v); got != serviceCmdTimeout {
+			t.Errorf("windowsStopTimeout(%v) = %v，期望回退 %v", v, got, serviceCmdTimeout)
+		}
+	}
+}

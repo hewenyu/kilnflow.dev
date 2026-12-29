@@ -162,6 +162,12 @@ func TestService_FetchSecrets(t *testing.T) {
 	if reqs := g.fake.Requests(); len(reqs) != 0 {
 		t.Fatalf("FetchSecrets 不应请求 GitHub：%v", reqs)
 	}
+	// 租约过期（sweeper 尚未处理）时拒绝下发 secret
+	h.exec(`UPDATE jobs SET lease_expires_at=now() - interval '1 second' WHERE id=$1`, jobID)
+	if _, err := fetch(); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "租约已过期") {
+		t.Fatalf("租约过期后应拒绝下发 secret：%v", err)
+	}
+	h.exec(`UPDATE jobs SET lease_expires_at=now() + interval '1 minute' WHERE id=$1`, jobID)
 	h.exec(`UPDATE environments SET ref_policy='["refs/tags/v*"]' WHERE id=$1`, envID)
 	if _, err := fetch(); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "ref 策略不允许") {
 		t.Fatalf("ref 策略收紧后应拒绝：%v", err)

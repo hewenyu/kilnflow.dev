@@ -217,3 +217,21 @@ func TestKeys_CheckAdmin(t *testing.T) {
 		t.Fatal("空 token 应无效")
 	}
 }
+
+func TestPublicKeyFingerprintAndClaims(t *testing.T) {
+	t.Parallel()
+	if got := PublicKeyFingerprint(nil); got != "" {
+		t.Fatalf("空公钥指纹应为空：%q", got)
+	}
+	fpA := PublicKeyFingerprint([]byte("pub-a"))
+	fpB := PublicKeyFingerprint([]byte("pub-b"))
+	if len(fpA) != publicKeyFingerprintBytes*2 || fpA == fpB {
+		t.Fatalf("指纹无效：a=%q b=%q", fpA, fpB)
+	}
+	k := testKeys()
+	tok := k.SignToken(Claims{Sub: 9, Exp: time.Now().Add(time.Minute).Unix(), Aud: "runner-api", KeyFP: fpA})
+	c, err := k.VerifyToken(tok, "runner-api")
+	if err != nil || c.KeyFP != fpA {
+		t.Fatalf("VerifyToken = %+v, %v，期望 KeyFP=%q", c, err, fpA)
+	}
+}

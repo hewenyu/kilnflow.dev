@@ -24,7 +24,7 @@ const (
 	winRecoveryResetSeconds = 86400
 )
 
-func installWindowsService(ctx context.Context, h *Home, self string, _ time.Duration) (string, error) {
+func installWindowsService(ctx context.Context, h *Home, self string, stop time.Duration) (string, error) {
 	m, err := mgr.Connect()
 	if err != nil {
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
@@ -40,7 +40,7 @@ func installWindowsService(ctx context.Context, h *Home, self string, _ time.Dur
 	switch {
 	case err == nil:
 		exists = true
-		if err := stopWindowsService(ctx, s); err != nil {
+		if err := stopWindowsService(ctx, s, name, stop); err != nil {
 			_ = s.Close()
 			return "", err
 		}
@@ -115,7 +115,7 @@ func installWindowsService(ctx context.Context, h *Home, self string, _ time.Dur
 	return "Windows 服务 " + name + "（开机自启）", nil
 }
 
-func uninstallWindowsService(ctx context.Context, h *Home) error {
+func uninstallWindowsService(ctx context.Context, h *Home, stop time.Duration) error {
 	m, err := mgr.Connect()
 	if err != nil {
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
@@ -135,7 +135,7 @@ func uninstallWindowsService(ctx context.Context, h *Home) error {
 	}
 	defer func() { _ = s.Close() }()
 
-	if err := stopWindowsService(ctx, s); err != nil {
+	if err := stopWindowsService(ctx, s, name, stop); err != nil {
 		return err
 	}
 	if err := s.Delete(); err != nil {
@@ -144,7 +144,16 @@ func uninstallWindowsService(ctx context.Context, h *Home) error {
 	return nil
 }
 
-func stopWindowsService(ctx context.Context, s *mgr.Service) error {
+type winServiceController interface {
+	Query() (svc.Status, error)
+	Control(c svc.Cmd) (svc.Status, error)
+}
+
+func stopWindowsService(ctx context.Context, s winServiceController, name string, stop time.Duration) error {
+	return waitWindowsServiceStop(ctx, s, name, windowsStopTimeout(stop), winServicePollInterval)
+}
+
+func waitWindowsServiceStop(ctx context.Context, s winServiceController, name string, timeout, poll time.Duration) error {
 	st, err := s.Query()
 	if err != nil {
 		return fmt.Errorf("查询服务状态：%w", err)
@@ -160,14 +169,14 @@ func stopWindowsService(ctx context.Context, s *mgr.Service) error {
 			return fmt.Errorf("停止服务：%w", err)
 		}
 	}
-	deadline := time.Now().Add(serviceCmdTimeout)
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(winServicePollInterval):
+		case <-time.After(poll):
 		}
-		st, err := s.Query()
+		st, err = s.Query()
 		if err != nil {
 			return fmt.Errorf("查询服务状态：%w", err)
 		}
@@ -175,7 +184,29 @@ func stopWindowsService(ctx context.Context, s *mgr.Service) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("等待服务停止超时（%s）", serviceCmdTimeout)
+	return fmt.Errorf("等待服务 %s 停止超时（%s，当前状态 %s）；如有长任务正在执行请稍后重试，或以管理员 PowerShell 运行 Get-Service %s / Stop-Service %s 排查",
+		name, timeout, winServiceStateName(st.State), name, name)
+}
+
+func winServiceStateName(st svc.State) string {
+	switch st {
+	case svc.Stopped:
+		return "Stopped"
+	case svc.StartPending:
+		return "StartPending"
+	case svc.StopPending:
+		return "StopPending"
+	case svc.Running:
+		return "Running"
+	case svc.ContinuePending:
+		return "ContinuePending"
+	case svc.PausePending:
+		return "PausePending"
+	case svc.Paused:
+		return "Paused"
+	default:
+		return fmt.Sprintf("unknown(%d)", st)
+	}
 }
 
 func writeServiceEnv(name string, env []string) error {

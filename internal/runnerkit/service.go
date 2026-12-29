@@ -20,8 +20,15 @@ import (
 // 服务安装（v0：以当前用户运行。macOS 为 LaunchAgent，Linux 为 systemd 用户服务；
 // 不创建 kiln-job 用户，见 PLAN #25）。
 
-// serviceCmdTimeout 是 launchctl / systemctl 命令的超时。
+// serviceCmdTimeout 是 launchctl / systemctl 命令的超时，也是 Windows 停止服务未指定超时时的兜底上限。
 const serviceCmdTimeout = time.Minute
+
+func windowsStopTimeout(stop time.Duration) time.Duration {
+	if stop > 0 {
+		return stop
+	}
+	return serviceCmdTimeout
+}
 
 // serviceCmd 执行一个服务管理命令，返回合并的输出。
 func serviceCmd(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -292,8 +299,8 @@ func writeServiceFile(p, content string) error {
 	return os.WriteFile(p, []byte(content), 0o644)
 }
 
-// UninstallService 停止并删除服务（h 提供程序名、数据目录和服务名称）。
-func UninstallService(ctx context.Context, h *Home) error {
+// UninstallService 停止并删除服务（h 提供程序名、数据目录和服务名称，stop 为 Windows 等待服务停止的上限）。
+func UninstallService(ctx context.Context, h *Home, stop time.Duration) error {
 	label, name := h.Prog.LaunchdLabel, h.Prog.SystemdUnit
 	// 服务可能没有在运行，停止失败时仍然删除文件
 	switch runtime.GOOS {
@@ -312,7 +319,7 @@ func UninstallService(ctx context.Context, h *Home) error {
 		_, _ = serviceCmd(ctx, "systemctl", "--user", "disable", "--now", name)
 		return os.Remove(unit)
 	case "windows":
-		return uninstallWindowsService(ctx, h)
+		return uninstallWindowsService(ctx, h, stop)
 	}
 	return nil
 }

@@ -28,6 +28,8 @@ const (
 	// DefaultRetention 是已失效 attempt 的记录保留时间（Config.Retention 为 0 时）：与 token 的有效期相同，之后登记中
 	// 不会再有它的 token，拒绝签发靠调用方在数据库中的检查。
 	DefaultRetention = gh.TokenLifetime
+	// DefaultMaxOpsPerAttempt 是单个 attempt 允许登记的 git 凭据操作数上限（Config.MaxOpsPerAttempt 为 0 时）。
+	DefaultMaxOpsPerAttempt = 2048
 	// reconcileBatch 是对账时一次交给领域查询的 attempt 数上限。
 	reconcileBatch = 500
 )
@@ -43,6 +45,8 @@ var (
 	// ErrCheckFailed 表示交出前的最终检查没有完成（超时、取消）：操作已经关闭、token 已吊销，重新执行即是新的操作。错误链
 	// 中不含检查的 context 错误，调用方不会把它当成发起请求的客户端取消。
 	ErrCheckFailed = errors.New("交出 git 凭据前的最终检查没有完成，这个操作已经关闭")
+	// ErrTooManyOps 表示单个 attempt 登记的 git 凭据操作数已达上限。
+	ErrTooManyOps = errors.New("单个 attempt 的 git 凭据操作数超过上限")
 )
 
 // Key 标识一个操作：attemptID、领取的 epoch 和客户端生成的 op_id。
@@ -93,6 +97,8 @@ type Config struct {
 	InvalidateTimeout time.Duration
 	// Retention 是已失效 attempt 的记录保留时间。
 	Retention time.Duration
+	// MaxOpsPerAttempt 是单个 attempt 允许登记的 op 数上限（含关闭记录）。
+	MaxOpsPerAttempt int
 }
 
 // Deps 是登记的依赖。
@@ -168,6 +174,9 @@ func New(cfg Config, d Deps) *Registry {
 	}
 	if cfg.Retention == 0 {
 		cfg.Retention = DefaultRetention
+	}
+	if cfg.MaxOpsPerAttempt <= 0 {
+		cfg.MaxOpsPerAttempt = DefaultMaxOpsPerAttempt
 	}
 	now := d.Now
 	if now == nil {
@@ -266,6 +275,9 @@ func (r *Registry) join(key Key, scope Scope) (o *op, leader bool, err error) {
 		}
 		return o, false, nil
 	}
+	if len(a.ops) >= r.cfg.MaxOpsPerAttempt {
+		return nil, false, ErrTooManyOps
+	}
 	o = &op{scope: scope, done: make(chan struct{})}
 	a.ops[k] = o
 	return o, true, nil
@@ -323,6 +335,7 @@ func (r *Registry) Close(ctx context.Context, key Key, installation int64, token
 		return fmt.Errorf("关闭 git 凭据的操作的参数不完整：%+v", key)
 	}
 	var revoke []revocation
+	var limitErr error
 	r.mu.Lock()
 	r.pruneLocked()
 	a := r.attemptLocked(key.AttemptID)
@@ -331,9 +344,13 @@ func (r *Registry) Close(ctx context.Context, key Key, installation int64, token
 	switch {
 	case a.invalid:
 	case o == nil:
-		o = &op{done: make(chan struct{}), err: ErrClosed, closed: true}
-		close(o.done)
-		a.ops[k] = o
+		if len(a.ops) >= r.cfg.MaxOpsPerAttempt {
+			limitErr = ErrTooManyOps
+		} else {
+			o = &op{done: make(chan struct{}), err: ErrClosed, closed: true}
+			close(o.done)
+			a.ops[k] = o
+		}
 	default:
 		if rv, ok := r.closeLocked(key, o); ok {
 			revoke = append(revoke, rv)
@@ -346,7 +363,7 @@ func (r *Registry) Close(ctx context.Context, key Key, installation int64, token
 	for _, rv := range revoke {
 		r.revoke(ctx, rv, "操作关闭")
 	}
-	return nil
+	return limitErr
 }
 
 // RevokeEnded 是调用方已在数据库中确认 attempt 已经结束（不在执行中）时的补吊销：吊销登记中操作 key 的 token 和客户端

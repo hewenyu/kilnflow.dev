@@ -120,6 +120,11 @@ func TestService_RunnerOps(t *testing.T) {
 		{"恢复接单", func() error { return e.svc.SetRunnerDrain(e.ctx, "mini", false, testActor) }, store.RunnerActive, false, "runner.undrain"},
 		{"吊销", func() error { return e.svc.RevokeRunner(e.ctx, "mini", testActor) }, store.RunnerRevoked, false, "runner.revoke"},
 	}
+	e.exec(`INSERT INTO enrollment_tokens (token_hash, pool, kind, bound_name, expires_at) VALUES
+		('h-mini-unused', 'default', 'ci', 'mini', now() + interval '1 hour'),
+		('h-other-unused', 'default', 'ci', 'other', now() + interval '1 hour'),
+		('h-unbound-unused', 'default', 'ci', '', now() + interval '1 hour')`)
+
 	for _, s := range steps {
 		if err := s.op(); err != nil {
 			t.Fatalf("%s：%v", s.name, err)
@@ -129,6 +134,27 @@ func TestService_RunnerOps(t *testing.T) {
 			t.Errorf("%s 后 state=%s drain=%v，应为 %s %v", s.name, state, drain, s.state, s.drain)
 		}
 		e.wantAudit(s.auditName, testActor, map[string]any{"name": "mini"})
+	}
+
+	if n := e.count(`SELECT count(*) FROM enrollment_tokens WHERE token_hash='h-mini-unused' AND expires_at <= now()`); n != 1 {
+		t.Fatalf("吊销 Runner 应作废绑定该名称的未用注册令牌")
+	}
+	if n := e.count(`SELECT count(*) FROM enrollment_tokens WHERE token_hash IN ('h-other-unused', 'h-unbound-unused') AND expires_at > now()`); n != 2 {
+		t.Fatalf("吊销 Runner 不应影响其他名称或未绑定名称的注册令牌")
+	}
+
+	// 已吊销的 Runner 不能重复吊销或修改 drain 状态，且不写审计日志、不作废新令牌
+	e.exec(`INSERT INTO enrollment_tokens (token_hash, pool, kind, bound_name, expires_at)
+		VALUES ('h-mini-recreate', 'default', 'ci', 'mini', now() + interval '1 hour')`)
+	beforeRevokedOps := len(e.audits(""))
+	wantCode(t, "重复吊销已吊销 Runner", e.svc.RevokeRunner(e.ctx, "mini", testActor), connect.CodeFailedPrecondition)
+	wantCode(t, "暂停已吊销 Runner", e.svc.SetRunnerDrain(e.ctx, "mini", true, testActor), connect.CodeFailedPrecondition)
+	wantCode(t, "恢复已吊销 Runner", e.svc.SetRunnerDrain(e.ctx, "mini", false, testActor), connect.CodeFailedPrecondition)
+	if len(e.audits("")) != beforeRevokedOps {
+		t.Errorf("对已吊销 Runner 的无效操作不应写审计日志")
+	}
+	if n := e.count(`SELECT count(*) FROM enrollment_tokens WHERE token_hash='h-mini-recreate' AND expires_at > now()`); n != 1 {
+		t.Errorf("重复吊销回滚后不应作废用于重新注册的未用令牌")
 	}
 
 	// 不存在的 Runner：NotFound，不写审计日志

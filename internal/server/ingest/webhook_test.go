@@ -3,9 +3,11 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -337,4 +339,81 @@ func TestHandleWebhookTooLarge(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("超限的请求体不应保存，实际保存了 %d 条", n)
 	}
+}
+
+type trackingBody struct {
+	reads atomic.Int64
+	r     io.Reader
+}
+
+func (b *trackingBody) Read(p []byte) (int, error) {
+	b.reads.Add(1)
+	return b.r.Read(p)
+}
+
+func (b *trackingBody) Close() error { return nil }
+
+func TestHandleWebhookPreReadGuardsAndConcurrency(t *testing.T) {
+	t.Parallel()
+	newIng := func() *Ingester {
+		return New(Config{WebhookSecret: testSecret}, Deps{GitHub: &gh.Client{}})
+	}
+
+	t.Run("声明超长 Content-Length 读体前直接 413", func(t *testing.T) {
+		ing := newIng()
+		tb := &trackingBody{r: bytes.NewReader([]byte("{}"))}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhook", tb)
+		req.ContentLength = maxWebhookBody + 1
+		rec := httptest.NewRecorder()
+		ing.HandleWebhook(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("状态码 %d，期望 413", rec.Code)
+		}
+		if tb.reads.Load() != 0 {
+			t.Fatalf("超限 Content-Length 不应读取请求体，实际读取 %d 次", tb.reads.Load())
+		}
+	})
+
+	t.Run("缺少或格式错误的签名读体前直接 401", func(t *testing.T) {
+		ing := newIng()
+		for _, sig := range []string{"", "sha256=nothex", "sha1=" + strings.Repeat("a", 64)} {
+			tb := &trackingBody{r: bytes.NewReader([]byte(`{"huge":true}`))}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhook", tb)
+			req.ContentLength = 13
+			if sig != "" {
+				req.Header.Set(gh.HeaderSignature, sig)
+			}
+			rec := httptest.NewRecorder()
+			ing.HandleWebhook(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("sig=%q 状态码 %d，期望 401", sig, rec.Code)
+			}
+			if tb.reads.Load() != 0 {
+				t.Fatalf("sig=%q 非法签名不应读取请求体，实际读取 %d 次", sig, tb.reads.Load())
+			}
+		}
+	})
+
+	t.Run("并发读体达到上限时返回 429", func(t *testing.T) {
+		ing := newIng()
+		ing.webhookSem = make(chan struct{}, 1)
+		ing.webhookSem <- struct{}{}
+		defer func() { <-ing.webhookSem }()
+
+		body := []byte(`{"action":"opened"}`)
+		tb := &trackingBody{r: bytes.NewReader(body)}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhook", tb)
+		req.ContentLength = int64(len(body))
+		req.Header.Set(gh.HeaderSignature, gh.Sign([]byte(testSecret), body))
+		req.Header.Set(gh.HeaderDelivery, "busy-1")
+		req.Header.Set(gh.HeaderEvent, "push")
+		rec := httptest.NewRecorder()
+		ing.HandleWebhook(rec, req)
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("并发占满应返回 429，实际 %d", rec.Code)
+		}
+		if tb.reads.Load() != 0 {
+			t.Fatalf("被限流时不应读取请求体，实际读取 %d 次", tb.reads.Load())
+		}
+	})
 }

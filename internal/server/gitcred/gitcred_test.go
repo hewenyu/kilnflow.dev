@@ -1118,3 +1118,66 @@ func TestReconcile_Batches(t *testing.T) {
 		t.Errorf("只有 attempt 1 应失效，剩下 %d 个", len(got))
 	}
 }
+
+type stubGitHub struct {
+	mu      sync.Mutex
+	seq     int
+	revoked map[string]bool
+}
+
+func (s *stubGitHub) CreateToken(context.Context, int64, []int64, map[string]string) (*gh.AccessToken, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seq++
+	return &gh.AccessToken{Token: "ghs_stub_" + string(rune('a'+s.seq)), ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
+func (s *stubGitHub) RevokeToken(_ context.Context, _ int64, token string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revoked == nil {
+		s.revoked = map[string]bool{}
+	}
+	s.revoked[token] = true
+	return nil
+}
+
+func TestMaxOpsPerAttempt(t *testing.T) {
+	t.Parallel()
+	stub := &stubGitHub{}
+	reg := New(Config{MaxOpsPerAttempt: 2}, Deps{GitHub: stub, Log: slog.New(slog.DiscardHandler)})
+	sc := Scope{Installation: 1, RepoID: 1, Repository: "alice/demo", Permissions: map[string]string{"contents": "read"}}
+
+	tok1, err := reg.Issue(t.Context(), key("op-1"), sc, pass)
+	if err != nil {
+		t.Fatalf("op-1：%v", err)
+	}
+	if err := reg.Close(t.Context(), key("op-2"), sc.Installation, ""); err != nil {
+		t.Fatalf("op-2 Close：%v", err)
+	}
+	if _, err := reg.Issue(t.Context(), key("op-3"), sc, pass); !errors.Is(err, ErrTooManyOps) {
+		t.Fatalf("超出 op 上限时 Issue 应返回 ErrTooManyOps：%v", err)
+	} else if connect.CodeOf(RPCError(err)) != connect.CodeResourceExhausted {
+		t.Fatalf("ErrTooManyOps 应映射为 ResourceExhausted：%v", RPCError(err))
+	}
+	// 已登记的 op 重试仍成功
+	if again, err := reg.Issue(t.Context(), key("op-1"), sc, pass); err != nil || again.Token != tok1.Token {
+		t.Fatalf("已有 op 重试应返回原 token：%v %v", again, err)
+	}
+	// Close 对超限的新 op 不再新增墓碑，但客户端携带的 token 仍会被吊销
+	if err := reg.Close(t.Context(), key("op-4"), sc.Installation, tok1.Token); !errors.Is(err, ErrTooManyOps) {
+		t.Fatalf("超出 op 上限时 Close 应返回 ErrTooManyOps：%v", err)
+	}
+	stub.mu.Lock()
+	revoked := stub.revoked[tok1.Token]
+	stub.mu.Unlock()
+	if !revoked {
+		t.Fatal("Close 超限时仍应吊销客户端传入的 token")
+	}
+	reg.mu.Lock()
+	gotOps := len(reg.attempts[attempt].ops)
+	reg.mu.Unlock()
+	if gotOps != 2 {
+		t.Fatalf("ops 数量应保持在上限 2，实际 %d", gotOps)
+	}
+}

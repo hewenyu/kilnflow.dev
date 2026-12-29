@@ -104,6 +104,7 @@ type Ingester struct {
 	pushChainLimit int
 	// stateTimeout 是记录事件结果的时限；测试中可调小，验证慢处理返回后仍能落盘。
 	stateTimeout time.Duration
+	webhookSem   chan struct{}
 }
 
 // New 返回 Ingester。
@@ -112,6 +113,7 @@ func New(cfg Config, d Deps) *Ingester {
 		cfg: cfg, db: d.DB, gh: d.GitHub, planner: d.Planner, outbox: d.Outbox, engine: d.Engine, hub: d.Hub, log: d.Log, isSelf: d.IsSelf, queue: d.MergeQueue, autoTag: d.AutoTag,
 		pushChainLimit: maxPushChain,
 		stateTimeout:   eventStateTimeout,
+		webhookSem:     make(chan struct{}, maxWebhookInflight),
 	}
 }
 

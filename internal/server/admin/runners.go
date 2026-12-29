@@ -289,16 +289,33 @@ func (a *rpcAPI) DrainRunner(ctx context.Context, req *connect.Request[apiv1.Dra
 	return connect.NewResponse(&apiv1.DrainRunnerResponse{}), nil
 }
 
-// RevokeRunner 吊销 Runner（立即生效，PLAN #9.3），同时取消它进行中的升级请求（PLAN #27.13）。
+// RevokeRunner 吊销 Runner（立即生效，PLAN #9.3），同时取消它进行中的升级请求（PLAN #27.13）并作废绑定该名称的未用注册令牌。
 func (s *Service) RevokeRunner(ctx context.Context, name, actor string) error {
 	defer s.kickAll()
 	return s.db.Tx(ctx, func(tx pgx.Tx) error {
+		// 先锁并作废绑定该名称的注册令牌，再锁 runners 行，与 enrollCI / autoscale 保持 enrollment_tokens → runners 锁序一致；
+		// 若 Runner 不存在或已吊销，事务回滚会自动撤销此处更新。
+		if _, err := tx.Exec(ctx, `UPDATE enrollment_tokens SET expires_at=least(expires_at, now())
+			WHERE id IN (
+				SELECT id FROM enrollment_tokens
+				WHERE bound_name=$1 AND used_at IS NULL AND expires_at > now()
+				ORDER BY id FOR UPDATE
+			)`, name); err != nil {
+			return err
+		}
 		var id int64
-		err := tx.QueryRow(ctx, `UPDATE runners SET state=$2 WHERE name=$1 RETURNING id`, name, store.RunnerRevoked).Scan(&id)
+		var state string
+		err := tx.QueryRow(ctx, `SELECT id, state FROM runners WHERE name=$1 FOR UPDATE`, name).Scan(&id, &state)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return notFound("没有 Runner %s", name)
 		}
 		if err != nil {
+			return err
+		}
+		if state == store.RunnerRevoked {
+			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("已吊销 Runner %s，不能重复吊销", name))
+		}
+		if _, err := tx.Exec(ctx, `UPDATE runners SET state=$2 WHERE id=$1`, id, store.RunnerRevoked); err != nil {
 			return err
 		}
 		if err := upgradectl.CancelForRevoke(ctx, tx, id, name, actor); err != nil {
@@ -366,20 +383,22 @@ func (s *Service) SetRunnerDrain(ctx context.Context, name string, drain bool, a
 	if drain {
 		action = "runner.drain"
 	}
-	return s.updateRunner(ctx, name, actor, action, `UPDATE runners SET drain=$2 WHERE name=$1`, drain)
-}
-
-// updateRunner 按名称更新一个 Runner 并记录审计日志。sql 的 $1 是 Runner 名称，$2 是 arg。
-// 提交后唤醒长轮询中的 Acquire：暂停接单、吊销立即生效，Runner 也能及时收到最新的指令。
-func (s *Service) updateRunner(ctx context.Context, name, actor, action, sql string, arg any) error {
 	defer s.kickAll()
 	return s.db.Tx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, sql, name, arg)
+		var id int64
+		var state string
+		err := tx.QueryRow(ctx, `SELECT id, state FROM runners WHERE name=$1 FOR UPDATE`, name).Scan(&id, &state)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFound("没有 Runner %s", name)
+		}
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return notFound("没有 Runner %s", name)
+		if state == store.RunnerRevoked {
+			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("已吊销 Runner %s，不能修改接单状态", name))
+		}
+		if _, err := tx.Exec(ctx, `UPDATE runners SET drain=$2 WHERE id=$1`, id, drain); err != nil {
+			return err
 		}
 		return store.Audit(ctx, tx, actor, action, map[string]any{"name": name})
 	})

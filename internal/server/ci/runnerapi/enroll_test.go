@@ -120,11 +120,27 @@ func TestService_Enroll_withoutState(t *testing.T) {
 }
 
 // 同名 Runner 用新 token 重新注册（例如重装了机器）：沿用同一条记录，换成新公钥，恢复为 active 并解除 drain，
-// 旧私钥不能再认证。
+// 旧私钥不能再认证，且旧 15 分钟 access token 不能复活；活跃中的同名 Runner 禁止直接覆盖。
 func TestService_Enroll_reenrollSameName(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	r := h.enrollRunner(withPool("gpu"))
+	oldToken := r.token
+
+	activeTok, _, err := auth.CreateEnrollToken(t.Context(), h.db, "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.client.Enroll(t.Context(), connect.NewRequest(&runnerv1.EnrollRequest{
+		Token: activeTok, Name: r.name, PublicKey: otherPub,
+	})); connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "正在使用中") {
+		t.Fatalf("覆盖活跃同名 Runner 应被拒绝：%v", err)
+	}
+
 	h.exec(`UPDATE runners SET state='revoked', drain=true WHERE id=$1`, r.id)
 
 	tok, _, err := auth.CreateEnrollToken(t.Context(), h.db, "", time.Hour)
@@ -153,9 +169,16 @@ func TestService_Enroll_reenrollSameName(t *testing.T) {
 	if _, err := h.client.Authenticate(t.Context(), connect.NewRequest(r.authRequest(time.Now(), randNonce()))); connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("旧私钥不应再能认证：%v", err)
 	}
+	if _, err := h.client.Acquire(t.Context(), withAuth(oldToken, &runnerv1.AcquireRequest{State: r.state})); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("重注册后旧 access token 不应复活：%v", err)
+	}
 	r.priv = priv
-	if _, err := h.client.Authenticate(t.Context(), connect.NewRequest(r.authRequest(time.Now(), randNonce()))); err != nil {
+	ar, err := h.client.Authenticate(t.Context(), connect.NewRequest(r.authRequest(time.Now(), randNonce())))
+	if err != nil {
 		t.Fatalf("新私钥应能认证：%v", err)
+	}
+	if _, err := h.client.Acquire(t.Context(), withAuth(ar.Msg.AccessToken, &runnerv1.AcquireRequest{State: r.state})); err != nil {
+		t.Fatalf("新 access token 应通过鉴权：%v", err)
 	}
 }
 
@@ -249,6 +272,8 @@ func TestService_authorize(t *testing.T) {
 		{"其他密钥签发", "Bearer " + other.SignToken(auth.Claims{Sub: r.id, Exp: time.Now().Add(time.Minute).Unix(), Aud: AccessTokenAudience}), connect.CodeUnauthenticated, "签名无效"},
 		{"用途不符", "Bearer " + sign(r.id, "dashboard", time.Minute), connect.CodeUnauthenticated, "用途不符"},
 		{"已过期", "Bearer " + sign(r.id, AccessTokenAudience, -time.Second), connect.CodeUnauthenticated, "已过期"},
+		{"缺少公钥指纹", "Bearer " + sign(r.id, AccessTokenAudience, time.Minute), connect.CodeUnauthenticated, "凭据已轮换"},
+		{"公钥指纹不匹配", "Bearer " + h.keys.SignToken(auth.Claims{Sub: r.id, Exp: time.Now().Add(time.Minute).Unix(), Aud: AccessTokenAudience, KeyFP: "0000"}), connect.CodeUnauthenticated, "凭据已轮换"},
 		{"Runner 已吊销", "Bearer " + revoked.token, connect.CodePermissionDenied, rpcerr.ReasonRunnerRevoked},
 		{"Runner 不存在", "Bearer " + sign(revoked.id+1000, AccessTokenAudience, time.Minute), connect.CodePermissionDenied, rpcerr.ReasonRunnerRevoked},
 	}
