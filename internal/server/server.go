@@ -269,7 +269,7 @@ func (s *Server) init(ctx context.Context) error {
 		Retention: s.cfg.Retention, Interval: s.cfg.RetentionInterval, PublishWorkDir: publishDir,
 	}, retention.Deps{
 		DB: s.db, CAS: s.cas, Logs: s.logs, Log: s.log,
-		Purgers: []retention.Purger{autoscaleStore, s.oidc},
+		Purgers: []retention.Purger{autoscalePurger{purger: autoscaleStore, hub: s.hub}, s.oidc},
 	})
 	s.admin = admin.New(admin.Config{
 		MasterKey:    s.cfg.MasterKey,
@@ -354,6 +354,19 @@ func (s *Server) handlePRVerified(ctx context.Context, payload []byte) error {
 		s.hub.KickOutbox()
 	}
 	return err
+}
+
+type autoscalePurger struct {
+	purger retention.Purger
+	hub    *notify.Hub
+}
+
+func (p autoscalePurger) Purge(ctx context.Context, cutoff time.Time) (map[string]int64, error) {
+	res, err := p.purger.Purge(ctx, cutoff)
+	if res["cloud_cache_disks_expired"] > 0 && p.hub != nil {
+		p.hub.All()
+	}
+	return res, err
 }
 
 // tagPlanner 用 CI 的规划器实现 autotag.Planner：自动打出的 tag 按 push 事件规划，保留真实的发布发起者和它是否是机器人。

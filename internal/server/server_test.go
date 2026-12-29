@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -28,6 +29,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/gittest"
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 )
 
 func TestMain(m *testing.M) { pgtest.MainWith(m, gittest.Cleanup) }
@@ -587,6 +589,86 @@ func TestRetentionWiredToOIDCKeyExpiry(t *testing.T) {
 	}
 	if res.Domains["oidc_retired_keys"] != 1 {
 		t.Fatalf("Server 组装的 retention 应归档过期 OIDC 密钥：%+v", res.Domains)
+	}
+}
+
+func TestRetentionWiredToAutoscaleCacheDiskExpiry(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	ctx := t.Context()
+	asStore := autoscale.NewStore(s.db, s.cfg.MasterKey)
+
+	prov, err := asStore.CreateProvider(ctx, autoscale.ProviderInput{
+		Name:            "gcp-ret-wire",
+		Kind:            "gcp",
+		Enabled:         true,
+		MaxInstances:    5,
+		Config:          json.RawMessage(`{"project_id":"demo","cluster_tag":"kiln"}`),
+		Credentials:     []byte(`{"client_email":"sa@demo.iam.gserviceaccount.com"}`),
+		CredentialsHint: "sa@demo",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := asStore.CreateTemplate(ctx, autoscale.TemplateInput{
+		ProviderID:       prov.ID,
+		Name:             "linux-ret-wire",
+		ScaleMode:        autoscale.ScaleModeAuto,
+		Platforms:        []string{"linux/amd64"},
+		Executors:        []string{"oci"},
+		CPU:              4,
+		MemoryBytes:      8 << 30,
+		MaxInstances:     2,
+		CacheDiskEnabled: true,
+		CacheDiskSizeGB:  60,
+		ProviderConfig:   json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diskID int64
+	if err := s.db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state, last_used_at
+	) VALUES ($1,$2,'kiln-cache-wire-00000001','us-central1-a','projects/demo/zones/us-central1-a/disks/kiln-cache-wire-00000001',60,'pd-balanced','idle',now())
+	RETURNING id`, prov.ID, tpl.ID).Scan(&diskID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 未过期时不唤醒 hub。
+	notWoken := s.hub.JobsChanged()
+	res, err := s.retention.Collect(ctx)
+	if err != nil {
+		t.Fatalf("retention.Collect（未过期）：%v", err)
+	}
+	if res.Domains["cloud_cache_disks_expired"] != 0 {
+		t.Fatalf("未过期盘不应被标记：%+v", res.Domains)
+	}
+	select {
+	case <-notWoken:
+		t.Fatal("未产生过期缓存盘时不应唤醒 hub")
+	default:
+	}
+
+	// 超过 12 小时后：标记 deleting 并立即调用 hub.All() 唤醒控制器。
+	if _, err := s.db.Exec(ctx, `UPDATE cloud_cache_disks SET last_used_at = now() - interval '13 hours' WHERE id=$1`, diskID); err != nil {
+		t.Fatal(err)
+	}
+	woken := s.hub.JobsChanged()
+	res, err = s.retention.Collect(ctx)
+	if err != nil {
+		t.Fatalf("retention.Collect（已过期）：%v", err)
+	}
+	if res.Domains["cloud_cache_disks_expired"] != 1 {
+		t.Fatalf("应标记 1 块过期缓存盘：%+v", res.Domains)
+	}
+	select {
+	case <-woken:
+	default:
+		t.Fatal("过期缓存盘被标记为 deleting 后必须立即唤醒 hub.All()")
+	}
+	got, err := asStore.GetCacheDisk(ctx, diskID)
+	if err != nil || got.State != autoscale.CacheDiskDeleting {
+		t.Fatalf("过期缓存盘状态应为 deleting：%+v err=%v", got, err)
 	}
 }
 
