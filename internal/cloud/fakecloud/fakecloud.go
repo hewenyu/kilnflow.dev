@@ -132,7 +132,7 @@ func (d *Driver) ValidateTemplateConfig(cfgJSON []byte) error {
 	return nil
 }
 
-// Open 返回关联的内存 Provider，并在 cfgJSON 包含 cluster_tag 时更新默认集群标签。
+// Open 返回关联的内存 Provider；cfgJSON 包含 cluster_tag 时返回带独立标签的轻量视图，不修改共享状态。
 func (d *Driver) Open(cfgJSON, credsJSON []byte) (cloud.Provider, error) {
 	d.mu.Lock()
 	failErr := d.failOpen
@@ -149,10 +149,46 @@ func (d *Driver) Open(cfgJSON, credsJSON []byte) (cloud.Provider, error) {
 			ClusterTag string `json:"cluster_tag"`
 		}
 		if err := json.Unmarshal(cfgJSON, &cfg); err == nil && strings.TrimSpace(cfg.ClusterTag) != "" {
-			d.provider.SetClusterTag(strings.TrimSpace(cfg.ClusterTag))
+			return &scopedProvider{base: d.provider, clusterTag: strings.TrimSpace(cfg.ClusterTag)}, nil
 		}
 	}
 	return d.provider, nil
+}
+
+type scopedProvider struct {
+	base       *Provider
+	clusterTag string
+}
+
+func (s *scopedProvider) Kind() cloud.Kind { return s.base.Kind() }
+
+func (s *scopedProvider) TestConnection(ctx context.Context) error {
+	return s.base.TestConnection(ctx)
+}
+
+func (s *scopedProvider) DiagnoseConnection(ctx context.Context) (*cloud.ConnectionReport, error) {
+	return s.base.DiagnoseConnection(ctx)
+}
+
+func (s *scopedProvider) CreateInstance(ctx context.Context, spec cloud.CreateSpec) (cloud.CreateResult, error) {
+	if strings.TrimSpace(spec.ClusterTag) == "" {
+		spec.ClusterTag = s.clusterTag
+	}
+	return s.base.CreateInstance(ctx, spec)
+}
+
+func (s *scopedProvider) DeleteInstance(ctx context.Context, spec cloud.DeleteSpec) error {
+	if strings.TrimSpace(spec.ClusterTag) == "" {
+		spec.ClusterTag = s.clusterTag
+	}
+	return s.base.DeleteInstance(ctx, spec)
+}
+
+func (s *scopedProvider) ListInstances(ctx context.Context, filter cloud.ListFilter) ([]cloud.RemoteInstance, error) {
+	if strings.TrimSpace(filter.ClusterTag) == "" {
+		filter.ClusterTag = s.clusterTag
+	}
+	return s.base.ListInstances(ctx, filter)
 }
 
 // Provider 是线程安全的内存 cloud.Provider 替身。
@@ -395,11 +431,7 @@ func (p *Provider) CreateInstance(ctx context.Context, spec cloud.CreateSpec) (c
 	}
 	if spec.RequestID != "" {
 		if prev, ok := p.byRequest[spec.RequestID]; ok {
-			return cloud.CreateResult{
-				Zone:        prev.Zone,
-				ProviderRef: prev.ProviderRef,
-				Labels:      maps.Clone(prev.Labels),
-			}, nil
+			return prev, nil
 		}
 	}
 
@@ -429,7 +461,6 @@ func (p *Provider) CreateInstance(ctx context.Context, spec cloud.CreateSpec) (c
 	res := cloud.CreateResult{
 		Zone:        chosenZone,
 		ProviderRef: ref,
-		Labels:      maps.Clone(labels),
 	}
 	p.instances[spec.Name] = cloud.RemoteInstance{
 		Name:        spec.Name,
@@ -519,12 +550,7 @@ func (p *Provider) ListInstances(ctx context.Context, filter cloud.ListFilter) (
 func (p *Provider) Created() []CreatedRecord {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	out := make([]CreatedRecord, len(p.created))
-	for i, r := range p.created {
-		r.Result.Labels = maps.Clone(r.Result.Labels)
-		out[i] = r
-	}
-	return out
+	return slices.Clone(p.created)
 }
 
 // Deleted 返回收到的所有删除请求副本。

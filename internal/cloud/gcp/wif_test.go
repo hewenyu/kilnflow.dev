@@ -129,8 +129,9 @@ func (h *fakeWIFHarness) handleIAM(t *testing.T, w http.ResponseWriter, r *http.
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if len(req.Scope) != 1 || req.Scope[0] != computeScope {
-		t.Errorf("IAM scope = %v，期望 [%s]", req.Scope, computeScope)
+	wantScopes := []string{computeScope, cloudPlatformReadOnlyScope}
+	if !slices.Equal(req.Scope, wantScopes) {
+		t.Errorf("IAM scope = %v，期望 %v", req.Scope, wantScopes)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -474,7 +475,8 @@ func TestWIFDiagnoseConnectionAndIdentityIsolation(t *testing.T) {
 		case "/compute/v1/projects/my-proj/regions/us-central1/subnetworks/ci-sub":
 			fmt.Fprint(w, `{"name":"ci-sub","region":"regions/us-central1","network":"projects/my-proj/global/networks/ci-net"}`)
 		case "/v1/projects/my-proj:testIamPermissions":
-			_ = json.NewEncoder(w).Encode(testIAMPermissionsResponse{Permissions: iamProbePermissions})
+			perms := append(slices.Clone(iamProbePermissions), iamPermServiceAccountActAs)
+			_ = json.NewEncoder(w).Encode(testIAMPermissionsResponse{Permissions: perms})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

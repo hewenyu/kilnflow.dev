@@ -12,6 +12,15 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
 )
 
+func assertVerifiedAll(t *testing.T, verified []string, want ...string) {
+	t.Helper()
+	for _, capName := range want {
+		if !slices.Contains(verified, capName) {
+			t.Errorf("Verified 缺少 %q：%v", capName, verified)
+		}
+	}
+}
+
 func TestDiagnoseConnectionFullAndUnverifiedIAM(t *testing.T) {
 	t.Parallel()
 
@@ -60,11 +69,7 @@ func TestDiagnoseConnectionFullAndUnverifiedIAM(t *testing.T) {
 	if rep.AuthMode != AuthModeServiceAccountKey || rep.Identity != "kiln-scaler@kiln-ci-proj.iam.gserviceaccount.com" {
 		t.Fatalf("认证身份信息异常：%+v", rep)
 	}
-	for _, capName := range []string{"auth", "compute.projects.get", "compute.instances.list", "compute.networks.get", "compute.subnetworks.get"} {
-		if !slices.Contains(rep.Verified, capName) {
-			t.Errorf("Verified 缺少 %q：%v", capName, rep.Verified)
-		}
-	}
+	assertVerifiedAll(t, rep.Verified, "auth", "compute.projects.get", "compute.instances.list", "compute.networks.get", "compute.subnetworks.get")
 	if !slices.Contains(rep.Unverified, "compute.instances.create") || !slices.Contains(rep.Unverified, capabilityLiveCreate) {
 		t.Errorf("Unverified 应包含未校验写权限与实时创建能力：%v", rep.Unverified)
 	}
@@ -83,8 +88,14 @@ func TestDiagnoseConnectionFullAndUnverifiedIAM(t *testing.T) {
 	if err != nil || !rep.OK {
 		t.Fatalf("testIamPermissions 全通过时应返回 OK：rep=%+v err=%v", rep, err)
 	}
-	if !slices.Contains(rep.Verified, "compute.instances.create") {
-		t.Errorf("testIamPermissions 通过后应将权限记入 Verified：%v", rep.Verified)
+	assertVerifiedAll(t, rep.Verified,
+		"compute.instances.create",
+		"compute.instances.setMetadata",
+		"compute.instances.setLabels",
+		"compute.subnetworks.useExternalIp",
+	)
+	if slices.Contains(rep.Verified, iamPermServiceAccountActAs) {
+		t.Errorf("未配置 VM SA 时不应探测 actAs：%v", rep.Verified)
 	}
 	if slices.Contains(rep.Unverified, "compute.instances.create") {
 		t.Errorf("已验证的权限不应仍在 Unverified：%v", rep.Unverified)
@@ -92,8 +103,54 @@ func TestDiagnoseConnectionFullAndUnverifiedIAM(t *testing.T) {
 
 	iamGranted = []string{"compute.instances.get"}
 	rep, err = cloud.DiagnoseConnection(t.Context(), p)
-	if err == nil || rep.OK || !strings.Contains(rep.ErrorMessage, "compute.instances.create") {
+	if err == nil || rep.OK {
 		t.Fatalf("缺少必需权限时应判定失败：rep=%+v err=%v", rep, err)
+	}
+	for _, wantMissing := range []string{"compute.instances.create", "compute.subnetworks.useExternalIp"} {
+		if !strings.Contains(rep.ErrorMessage, wantMissing) {
+			t.Fatalf("缺失权限提示应包含 %q：rep=%+v", wantMissing, rep)
+		}
+	}
+}
+
+func TestDiagnoseConnectionServiceAccountActAs(t *testing.T) {
+	t.Parallel()
+
+	_, pemStr := testRSAKey(t)
+	iamGranted := iamProbePermissions
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			fmt.Fprint(w, `{"access_token":"tok","expires_in":3600}`)
+		case "/compute/v1/projects/my-proj":
+			fmt.Fprint(w, `{"name":"my-proj"}`)
+		case "/compute/v1/projects/my-proj/aggregated/instances":
+			fmt.Fprint(w, `{"items":{}}`)
+		case "/v1/projects/my-proj:testIamPermissions":
+			_ = json.NewEncoder(w).Encode(testIAMPermissionsResponse{Permissions: iamGranted})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	drv := NewDriver(WithHTTPClient(srv.Client()), WithAPIURL(srv.URL), WithResourceManagerURL(srv.URL), WithTokenURL(srv.URL+"/token"))
+	creds := testServiceAccountJSON(t, pemStr, "k12345678", srv.URL+"/token")
+	pWithVMSA, err := drv.Open(
+		[]byte(`{"project_id":"my-proj","service_account_email":"vm-sa@my-proj.iam.gserviceaccount.com"}`),
+		creds,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := cloud.DiagnoseConnection(t.Context(), pWithVMSA)
+	if err == nil || rep.OK || !strings.Contains(rep.ErrorMessage, iamPermServiceAccountActAs) {
+		t.Fatalf("配置 VM SA 但缺少 actAs 权限时应失败：rep=%+v err=%v", rep, err)
+	}
+	iamGranted = append(slices.Clone(iamProbePermissions), iamPermServiceAccountActAs)
+	rep, err = cloud.DiagnoseConnection(t.Context(), pWithVMSA)
+	if err != nil || !rep.OK || !slices.Contains(rep.Verified, iamPermServiceAccountActAs) {
+		t.Fatalf("补齐 actAs 权限后应通过诊断：rep=%+v err=%v", rep, err)
 	}
 }
 

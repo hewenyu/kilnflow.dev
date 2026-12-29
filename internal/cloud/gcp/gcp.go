@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -27,9 +28,14 @@ const (
 	labelProvider       = "kiln-provider"
 	labelTemplate       = "kiln-template"
 
-	defaultHTTPTimeout = 30 * time.Second
-	maxResponseBytes   = 16 << 20
+	defaultHTTPTimeout    = 30 * time.Second
+	defaultOpPollInterval = time.Second
+	opPollMaxMultiplier   = 5
+	defaultOpWaitTimeout  = 60 * time.Second
+	maxResponseBytes      = 16 << 20
 )
+
+var errOperationNotFound = errors.New("gcp zone operation not found")
 
 type driverOptions struct {
 	httpClient         *http.Client
@@ -40,6 +46,8 @@ type driverOptions struct {
 	iamCredentialsURL  string
 	oidcSigner         OIDCSigner
 	now                func() time.Time
+	opPollInterval     time.Duration
+	opWaitTimeout      time.Duration
 }
 
 // Option 自定义 GCP Driver 的底层依赖。
@@ -83,6 +91,16 @@ func WithOIDCSigner(signer OIDCSigner) Option {
 // WithNow 覆盖时钟函数。
 func WithNow(fn func() time.Time) Option {
 	return func(o *driverOptions) { o.now = fn }
+}
+
+// WithOpPollInterval 覆盖异步 Zone Operation 的轮询间隔。
+func WithOpPollInterval(d time.Duration) Option {
+	return func(o *driverOptions) { o.opPollInterval = d }
+}
+
+// WithOpWaitTimeout 覆盖异步 Zone Operation 的等待上限。
+func WithOpWaitTimeout(d time.Duration) Option {
+	return func(o *driverOptions) { o.opWaitTimeout = d }
 }
 
 type driver struct {
@@ -134,6 +152,9 @@ func (d *driver) Open(cfgJSON, credsJSON []byte) (cloud.Provider, error) {
 		nowFn = time.Now
 	}
 	apiURL := cmp.Or(d.opts.apiURL, cfg.APIURL, defaultAPIURL)
+	if err := validateEndpointURL("api_url", apiURL); err != nil {
+		return nil, err
+	}
 	crmURL := d.opts.resourceManagerURL
 	if crmURL == "" {
 		if apiURL != defaultAPIURL {
@@ -141,6 +162,9 @@ func (d *driver) Open(cfgJSON, credsJSON []byte) (cloud.Provider, error) {
 		} else {
 			crmURL = defaultResourceManagerURL
 		}
+	}
+	if err := validateEndpointURL("resource_manager_url", crmURL); err != nil {
+		return nil, err
 	}
 
 	var tokens accessTokenSource
@@ -152,13 +176,21 @@ func (d *driver) Open(cfgJSON, credsJSON []byte) (cloud.Provider, error) {
 		if d.opts.oidcSigner == nil {
 			return nil, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "未配置 OIDC 签发器，无法启用 GCP WIF 认证"}
 		}
+		stsURL := cmp.Or(d.opts.stsURL, cfg.STSURL, defaultSTSURL)
+		iamCredURL := cmp.Or(d.opts.iamCredentialsURL, cfg.IAMCredentialsURL, defaultIAMCredentialsURL)
+		if err := validateEndpointURL("sts_url", stsURL); err != nil {
+			return nil, err
+		}
+		if err := validateEndpointURL("iam_credentials_url", iamCredURL); err != nil {
+			return nil, err
+		}
 		tokens = &wifTokenSource{
 			signer:            d.opts.oidcSigner,
 			audience:          cfg.WIFAudience,
 			subject:           cfg.WIFSubject,
 			impersonateSA:     cfg.ImpersonateServiceAccount,
-			stsURL:            cmp.Or(d.opts.stsURL, cfg.STSURL, defaultSTSURL),
-			iamCredentialsURL: cmp.Or(d.opts.iamCredentialsURL, cfg.IAMCredentialsURL, defaultIAMCredentialsURL),
+			stsURL:            stsURL,
+			iamCredentialsURL: iamCredURL,
 			httpClient:        httpClient,
 			now:               nowFn,
 		}
@@ -168,6 +200,9 @@ func (d *driver) Open(cfgJSON, credsJSON []byte) (cloud.Provider, error) {
 			return nil, err
 		}
 		oauthURL := cmp.Or(d.opts.oauthURL, cfg.TokenURL, sa.TokenURI, defaultOAuthURL)
+		if err := validateEndpointURL("token_url", oauthURL); err != nil {
+			return nil, err
+		}
 		tokens = &tokenSource{
 			sa:         sa,
 			oauthURL:   oauthURL,
@@ -176,21 +211,34 @@ func (d *driver) Open(cfgJSON, credsJSON []byte) (cloud.Provider, error) {
 		}
 	}
 
+	pollInterval := d.opts.opPollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultOpPollInterval
+	}
+	waitTimeout := d.opts.opWaitTimeout
+	if waitTimeout <= 0 {
+		waitTimeout = defaultOpWaitTimeout
+	}
+
 	return &provider{
-		cfg:        cfg,
-		apiURL:     apiURL,
-		crmURL:     crmURL,
-		httpClient: httpClient,
-		tokens:     tokens,
+		cfg:            cfg,
+		apiURL:         apiURL,
+		crmURL:         crmURL,
+		httpClient:     httpClient,
+		tokens:         tokens,
+		opPollInterval: pollInterval,
+		opWaitTimeout:  waitTimeout,
 	}, nil
 }
 
 type provider struct {
-	cfg        ProviderConfig
-	apiURL     string
-	crmURL     string
-	httpClient *http.Client
-	tokens     accessTokenSource
+	cfg            ProviderConfig
+	apiURL         string
+	crmURL         string
+	httpClient     *http.Client
+	tokens         accessTokenSource
+	opPollInterval time.Duration
+	opWaitTimeout  time.Duration
 }
 
 func (p *provider) Kind() cloud.Kind { return cloud.KindGCP }
@@ -268,6 +316,8 @@ type instanceSchedulingConfig struct {
 }
 
 type zoneOperationResponse struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
 	TargetLink string `json:"targetLink"`
 	SelfLink   string `json:"selfLink"`
 	Error      *struct {
@@ -312,20 +362,20 @@ func (p *provider) CreateInstance(ctx context.Context, spec cloud.CreateSpec) (c
 			return cloud.CreateResult{}, err
 		}
 		if status >= http.StatusOK && status < http.StatusMultipleChoices {
-			var op zoneOperationResponse
-			_ = json.Unmarshal(body, &op)
-			if op.Error != nil && len(op.Error.Errors) > 0 {
-				if isZoneFallbackReason(op.Error.Errors[0].Code, op.Error.Errors[0].Message) {
-					lastZoneErr = &cloud.CloudError{
-						Kind:    cloud.ErrStockout,
-						Message: fmt.Sprintf("可用区 %s 无法创建实例：%s", zone, op.Error.Errors[0].Message),
-					}
+			op, err := parseZoneOperation(body, fmt.Sprintf("可用区 %s 创建实例", zone))
+			if err != nil {
+				return cloud.CreateResult{}, err
+			}
+			op, err = p.waitZoneOperation(ctx, zone, op, fmt.Sprintf("可用区 %s 创建实例", zone))
+			if err != nil {
+				return cloud.CreateResult{}, err
+			}
+			if fallback, opErr := classifyZoneOpError(zone, op, "创建实例"); opErr != nil {
+				if fallback {
+					lastZoneErr = opErr
 					continue
 				}
-				return cloud.CreateResult{}, &cloud.CloudError{
-					Kind:    cloud.ErrTransient,
-					Message: fmt.Sprintf("可用区 %s 操作返回错误：%s", zone, op.Error.Errors[0].Message),
-				}
+				return cloud.CreateResult{}, opErr
 			}
 			ref := op.TargetLink
 			if ref == "" {
@@ -334,7 +384,6 @@ func (p *provider) CreateInstance(ctx context.Context, spec cloud.CreateSpec) (c
 			return cloud.CreateResult{
 				Zone:        zone,
 				ProviderRef: ref,
-				Labels:      maps.Clone(labels),
 			}, nil
 		}
 
@@ -349,6 +398,156 @@ func (p *provider) CreateInstance(ctx context.Context, spec cloud.CreateSpec) (c
 		Kind:    cloud.ErrStockout,
 		Message: fmt.Sprintf("所有候选可用区（%s）均因容量或配额不足无法创建实例", strings.Join(tpl.Zones, ",")),
 		Err:     lastZoneErr,
+	}
+}
+
+func parseZoneOperation(body []byte, action string) (zoneOperationResponse, error) {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return zoneOperationResponse{}, &cloud.CloudError{
+			Kind:    cloud.ErrTransient,
+			Message: action + "返回空操作响应",
+		}
+	}
+	var op zoneOperationResponse
+	if err := json.Unmarshal(body, &op); err != nil {
+		return zoneOperationResponse{}, &cloud.CloudError{
+			Kind:    cloud.ErrTransient,
+			Message: action + "解析操作响应失败",
+			Err:     err,
+		}
+	}
+	return op, nil
+}
+
+func nextPollDelay(cur, maxDelay time.Duration) time.Duration {
+	if cur <= 0 || cur >= maxDelay {
+		return maxDelay
+	}
+	if cur > maxDelay/2 {
+		return maxDelay
+	}
+	return cur * 2
+}
+
+func (p *provider) waitZoneOperation(ctx context.Context, zone string, op zoneOperationResponse, action string) (zoneOperationResponse, error) {
+	if op.Status == "" || strings.EqualFold(op.Status, "DONE") {
+		return op, nil
+	}
+	opName := strings.TrimSpace(op.Name)
+	if opName == "" && op.SelfLink != "" {
+		opName = lastPathSegment(op.SelfLink)
+	}
+	if opName == "" {
+		return op, &cloud.CloudError{
+			Kind:    cloud.ErrTransient,
+			Message: fmt.Sprintf("%s返回未完成操作（status=%s）但缺少操作名", action, op.Status),
+		}
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, p.opWaitTimeout)
+	defer cancel()
+
+	opEndpoint := fmt.Sprintf("%s/compute/v1/projects/%s/zones/%s/operations/%s",
+		p.apiURL, url.PathEscape(p.cfg.ProjectID), url.PathEscape(zone), url.PathEscape(opName))
+
+	delay := p.opPollInterval
+	maxDelay := p.opPollInterval * opPollMaxMultiplier
+
+	for {
+		if err := httpretry.Sleep(waitCtx, delay); err != nil {
+			return op, &cloud.CloudError{
+				Kind:    cloud.ErrTransient,
+				Message: fmt.Sprintf("等待%s操作 %s 完成超时或被取消", action, opName),
+				Err:     err,
+			}
+		}
+		delay = nextPollDelay(delay, maxDelay)
+
+		next, done, err := p.pollZoneOperationOnce(waitCtx, opEndpoint, opName, action)
+		if err != nil {
+			if waitCtx.Err() != nil {
+				return op, &cloud.CloudError{
+					Kind:    cloud.ErrTransient,
+					Message: fmt.Sprintf("等待%s操作 %s 完成超时或被取消", action, opName),
+					Err:     waitCtx.Err(),
+				}
+			}
+			return op, err
+		}
+		if done {
+			return next, nil
+		}
+		if next.Status != "" {
+			op = next
+		}
+	}
+}
+
+func (p *provider) pollZoneOperationOnce(ctx context.Context, opEndpoint, opName, action string) (zoneOperationResponse, bool, error) {
+	status, body, err := p.doJSON(ctx, http.MethodGet, opEndpoint, nil)
+	if err != nil {
+		if ctx.Err() == nil && cloud.IsKind(err, cloud.ErrTransient) {
+			return zoneOperationResponse{}, false, nil
+		}
+		return zoneOperationResponse{}, false, err
+	}
+	if status == http.StatusNotFound {
+		return zoneOperationResponse{}, false, &cloud.CloudError{
+			Kind:    cloud.ErrTransient,
+			Message: fmt.Sprintf("查询%s操作 %s 不存在（HTTP 404）", action, opName),
+			Err:     errOperationNotFound,
+		}
+	}
+	if httpretry.Retryable(status) {
+		return zoneOperationResponse{}, false, nil
+	}
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return zoneOperationResponse{}, false, classifyComputeError(status, body, fmt.Sprintf("查询%s操作 %s 失败", action, opName))
+	}
+	next, err := parseZoneOperation(body, fmt.Sprintf("查询%s操作 %s", action, opName))
+	if err != nil {
+		return zoneOperationResponse{}, false, err
+	}
+	if next.Error != nil && len(next.Error.Errors) > 0 {
+		return next, true, nil
+	}
+	if next.Status == "" {
+		return zoneOperationResponse{}, false, &cloud.CloudError{
+			Kind:    cloud.ErrTransient,
+			Message: fmt.Sprintf("查询%s操作 %s 响应缺少 status 字段", action, opName),
+		}
+	}
+	return next, strings.EqualFold(next.Status, "DONE"), nil
+}
+
+func classifyZoneOpError(zone string, op zoneOperationResponse, action string) (fallback bool, err error) {
+	if op.Error == nil || len(op.Error.Errors) == 0 {
+		return false, nil
+	}
+	first := op.Error.Errors[0]
+	code := strings.ToUpper(strings.TrimSpace(first.Code))
+	msg := strings.TrimSpace(first.Message)
+	detail := cmp.Or(msg, code)
+
+	if isZoneFallbackReason(code, msg) {
+		kind := cloud.ErrStockout
+		if strings.Contains(code, "QUOTA") || strings.Contains(strings.ToUpper(msg), "QUOTA_EXCEEDED") {
+			kind = cloud.ErrQuota
+		}
+		return true, &cloud.CloudError{
+			Kind:    kind,
+			Message: fmt.Sprintf("可用区 %s %s失败：%s", zone, action, detail),
+		}
+	}
+	switch {
+	case strings.Contains(code, "FORBIDDEN") || strings.Contains(code, "PERMISSION") || strings.Contains(code, "UNAUTHORIZED"):
+		return false, &cloud.CloudError{Kind: cloud.ErrAuth, Message: fmt.Sprintf("可用区 %s %s权限不足：%s", zone, action, detail)}
+	case code == "RESOURCE_NOT_FOUND":
+		return false, &cloud.CloudError{Kind: cloud.ErrNotFound, Message: fmt.Sprintf("可用区 %s %s资源不存在：%s", zone, action, detail)}
+	case strings.Contains(code, "INVALID") || strings.Contains(code, "BAD_REQUEST") || strings.Contains(code, "CONDITION_NOT_MET"):
+		return false, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: fmt.Sprintf("可用区 %s %s配置无效：%s", zone, action, detail)}
+	default:
+		return false, &cloud.CloudError{Kind: cloud.ErrTransient, Message: fmt.Sprintf("可用区 %s %s操作返回错误：%s", zone, action, detail)}
 	}
 }
 
@@ -475,7 +674,67 @@ func (p *provider) DeleteInstance(ctx context.Context, spec cloud.DeleteSpec) er
 	if delStatus < http.StatusOK || delStatus >= http.StatusMultipleChoices {
 		return classifyComputeError(delStatus, delBody, fmt.Sprintf("删除实例 %s 失败", name))
 	}
+	delAction := "删除实例 " + name
+	op, err := parseZoneOperation(delBody, delAction)
+	if err != nil {
+		return err
+	}
+	if op.Status != "" && !strings.EqualFold(op.Status, "DONE") {
+		if strings.TrimSpace(op.Name) == "" && op.SelfLink == "" {
+			return p.waitInstanceAbsent(ctx, endpoint, name)
+		}
+		op, err = p.waitZoneOperation(ctx, zone, op, delAction)
+		if err != nil {
+			if errors.Is(err, errOperationNotFound) {
+				return p.waitInstanceAbsent(ctx, endpoint, name)
+			}
+			return err
+		}
+	}
+	if _, opErr := classifyZoneOpError(zone, op, delAction); opErr != nil {
+		if cloud.IsKind(opErr, cloud.ErrNotFound) {
+			return nil
+		}
+		return opErr
+	}
 	return nil
+}
+
+func (p *provider) waitInstanceAbsent(ctx context.Context, endpoint, name string) error {
+	waitCtx, cancel := context.WithTimeout(ctx, p.opWaitTimeout)
+	defer cancel()
+	delay := p.opPollInterval
+	maxDelay := p.opPollInterval * opPollMaxMultiplier
+	for {
+		status, body, err := p.doJSON(waitCtx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			if waitCtx.Err() != nil {
+				return &cloud.CloudError{
+					Kind:    cloud.ErrTransient,
+					Message: fmt.Sprintf("等待实例 %s 删除完成超时或被取消", name),
+					Err:     waitCtx.Err(),
+				}
+			}
+			if !cloud.IsKind(err, cloud.ErrTransient) {
+				return err
+			}
+		} else {
+			if status == http.StatusNotFound {
+				return nil
+			}
+			if !httpretry.Retryable(status) && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
+				return classifyComputeError(status, body, fmt.Sprintf("确认删除实例 %s 失败", name))
+			}
+		}
+		if err := httpretry.Sleep(waitCtx, delay); err != nil {
+			return &cloud.CloudError{
+				Kind:    cloud.ErrTransient,
+				Message: fmt.Sprintf("等待实例 %s 删除完成超时或被取消", name),
+				Err:     err,
+			}
+		}
+		delay = nextPollDelay(delay, maxDelay)
+	}
 }
 
 type aggregatedInstancesResponse struct {

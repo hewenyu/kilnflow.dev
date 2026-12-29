@@ -4,6 +4,7 @@ package autoscale
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -54,7 +55,20 @@ var (
 	ErrNotFound = errors.New("弹性伸缩记录不存在")
 	// ErrInvalidTransition 表示云实例当前状态不允许执行目标迁移。
 	ErrInvalidTransition = errors.New("云实例状态不允许该转换")
+	// ErrActiveInstances 表示云账号或模板仍有活跃实例，禁止执行破坏归属的变更。
+	ErrActiveInstances = errors.New("存在活跃弹性实例")
 )
+
+// ActiveInstancesError 携带阻塞操作的活跃实例数量。
+type ActiveInstancesError struct {
+	Count int
+}
+
+func (e *ActiveInstancesError) Error() string {
+	return fmt.Sprintf("仍有 %d 台活跃弹性实例", e.Count)
+}
+
+func (e *ActiveInstancesError) Unwrap() error { return ErrActiveInstances }
 
 // CloudProvider 表示持久化的云账号配置（不含明文凭据）。
 type CloudProvider struct {

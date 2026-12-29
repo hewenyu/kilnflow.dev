@@ -282,3 +282,166 @@ func TestRPC_AutoscaleTemplateInstanceAndUsage(t *testing.T) {
 		t.Fatal("删除后应无残留云账号与模板")
 	}
 }
+
+func TestRPC_AutoscaleActiveProviderGuardDeleteProtectionAndCreatingTerminate(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	created, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name:            "gcp-guard",
+		Kind:            "gcp",
+		ProjectId:       "proj-a",
+		ClusterTag:      "tag-a",
+		CredentialsJson: []byte(`{"type":"service_account"}`),
+	}))
+	e.must(err)
+	prov := created.Msg.Provider
+
+	tplResp, err := cl.CreateCloudTemplate(ctx, req(&apiv1.CreateCloudTemplateRequest{
+		ProviderId:  prov.Id,
+		Name:        "tpl-guard",
+		Platforms:   []string{"linux/amd64"},
+		Executors:   []string{"host", "oci"},
+		Cpu:         4,
+		MemoryBytes: 8 << 30,
+		MachineType: "e2-standard-4",
+		Image:       "img",
+		Zones:       []string{"us-central1-a"},
+	}))
+	e.must(err)
+	tpl := tplResp.Msg.Template
+
+	// 创建处于 creating 状态的实例。
+	inst, _, _, err := e.autoscale.CreateInstanceIntent(ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.Id, TemplateID: tpl.Id, Name: "kiln-creating-1", Pool: "default", RequestID: "r-guard", Spot: true, TriggerReason: "missing",
+	})
+	e.must(err)
+
+	// F-06：活跃实例期间禁止修改 project_id、cluster_tag、auth_mode，但允许调整 max_instances / enabled。
+	_, err = cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:        prov.Id,
+		ProjectId: new("proj-b"),
+	}))
+	wantCode(t, "活跃实例阻止改 project_id", err, connect.CodeFailedPrecondition)
+
+	_, err = cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:         prov.Id,
+		ClusterTag: new("tag-b"),
+	}))
+	wantCode(t, "活跃实例阻止改 cluster_tag", err, connect.CodeFailedPrecondition)
+
+	_, err = cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:                        prov.Id,
+		AuthMode:                  new("wif_oidc"),
+		WifAudience:               new("//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k"),
+		ImpersonateServiceAccount: new("sa@proj-a.iam.gserviceaccount.com"),
+	}))
+	wantCode(t, "活跃实例阻止改 auth_mode", err, connect.CodeFailedPrecondition)
+
+	updSafe, err := cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:           prov.Id,
+		MaxInstances: new(int32(3)),
+		Enabled:      new(false),
+	}))
+	e.must(err)
+	if updSafe.Msg.Provider.MaxInstances != 3 || updSafe.Msg.Provider.Enabled {
+		t.Fatalf("活跃实例期间应允许调整限流/开关，实际 %v", updSafe.Msg.Provider)
+	}
+
+	// F-28：允许手动终止 creating 实例，并作废未使用注册令牌。
+	termResp, err := cl.TerminateCloudInstance(ctx, req(&apiv1.TerminateCloudInstanceRequest{Id: inst.ID}))
+	e.must(err)
+	if termResp.Msg.Instance.State != "draining" || termResp.Msg.Instance.TerminationReason != "manual" {
+		t.Fatalf("creating 实例手动终止异常：%v", termResp.Msg.Instance)
+	}
+	if unused := e.count(`SELECT count(*) FROM enrollment_tokens WHERE cloud_instance_id=$1 AND used_at IS NULL`, inst.ID); unused != 0 {
+		t.Fatalf("手动终止 creating 实例应作废绑定令牌，剩余 %d", unused)
+	}
+
+	// F-26：进入终态但未结算（billed_reported=false）时阻止删除模板与云账号。
+	_, err = e.autoscale.FinalizeTerminatedInstance(ctx, inst.ID, "manual", time.Now())
+	e.must(err)
+
+	_, err = cl.DeleteCloudTemplate(ctx, req(&apiv1.DeleteCloudTemplateRequest{Id: tpl.Id}))
+	wantCode(t, "未结算记录阻止删模板", err, connect.CodeFailedPrecondition)
+	_, err = cl.DeleteCloudProvider(ctx, req(&apiv1.DeleteCloudProviderRequest{Id: prov.Id}))
+	wantCode(t, "未结算记录阻止删云账号", err, connect.CodeFailedPrecondition)
+
+	// 活跃实例已终止后允许修改 project_id / cluster_tag。
+	updID, err := cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:         prov.Id,
+		ProjectId:  new("proj-b"),
+		ClusterTag: new("tag-b"),
+	}))
+	e.must(err)
+	if updID.Msg.Provider.ProjectId != "proj-b" || updID.Msg.Provider.ClusterTag != "tag-b" {
+		t.Fatalf("无活跃实例后更新身份字段失败：%v", updID.Msg.Provider)
+	}
+
+	// 结算后可删模板；但远端仍有本集群托管孤儿 VM 时阻止删云账号。
+	_, err = e.autoscale.RecordMonthlyUsage(ctx, autoscale.UsageReportInput{
+		InstanceID: inst.ID, Month: time.Now().UTC().Format("2006-01"),
+		ProviderKind: "gcp", ProviderName: "gcp-guard", TemplateName: "tpl-guard", RuntimeSeconds: 60,
+	})
+	e.must(err)
+	_, err = cl.DeleteCloudTemplate(ctx, req(&apiv1.DeleteCloudTemplateRequest{Id: tpl.Id}))
+	e.must(err)
+
+	e.fakeCloud.Provider().SeedInstance(cloud.RemoteInstance{
+		Name:   "kiln-orphan-remote",
+		Zone:   "us-central1-a",
+		Labels: map[string]string{"managed-by": "kiln", "kiln-cluster": "tag-b"},
+	})
+	_, err = cl.DeleteCloudProvider(ctx, req(&apiv1.DeleteCloudProviderRequest{Id: prov.Id}))
+	wantCode(t, "远端孤儿 VM 阻止删云账号", err, connect.CodeFailedPrecondition)
+
+	// 若云端凭据已吊销导致 ListInstances 报错，不应锁死删除云账号。
+	e.fakeCloud.Provider().SetFailList(&cloud.CloudError{Kind: cloud.ErrAuth, Message: "revoked"})
+	_, err = cl.DeleteCloudProvider(ctx, req(&apiv1.DeleteCloudProviderRequest{Id: prov.Id}))
+	e.must(err)
+	e.fakeCloud.Provider().SetFailList(nil)
+}
+
+func TestRPC_AutoscaleTemplatePlatformValidation(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	created, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-plat", Kind: "gcp", ProjectId: "my-proj", CredentialsJson: []byte(`{"type":"service_account"}`),
+	}))
+	e.must(err)
+	provID := created.Msg.Provider.Id
+
+	baseReq := func(name string, platforms, executors []string) *apiv1.CreateCloudTemplateRequest {
+		return &apiv1.CreateCloudTemplateRequest{
+			ProviderId:  provID,
+			Name:        name,
+			Platforms:   platforms,
+			Executors:   executors,
+			Cpu:         4,
+			MemoryBytes: 8 << 30,
+			MachineType: "e2-standard-4",
+			Image:       "img",
+			Zones:       []string{"us-central1-a"},
+		}
+	}
+
+	_, err = cl.CreateCloudTemplate(ctx, req(baseReq("bad-unknown", []string{"freebsd/amd64"}, []string{"host"})))
+	wantCode(t, "未知平台拒绝", err, connect.CodeInvalidArgument)
+
+	_, err = cl.CreateCloudTemplate(ctx, req(baseReq("bad-host-multi", []string{"linux/amd64", "linux/arm64"}, []string{"host"})))
+	wantCode(t, "纯 host 多平台拒绝", err, connect.CodeInvalidArgument)
+
+	_, err = cl.CreateCloudTemplate(ctx, req(baseReq("bad-oci-nonlinux", []string{"linux/amd64", "windows/amd64"}, []string{"host", "oci"})))
+	wantCode(t, "多平台附加非 linux 平台拒绝", err, connect.CodeInvalidArgument)
+
+	okResp, err := cl.CreateCloudTemplate(ctx, req(baseReq("ok-oci-multi", []string{"linux/amd64", "linux/arm64"}, []string{"host", "oci"})))
+	e.must(err)
+	if !slices.Equal(okResp.Msg.Template.Platforms, []string{"linux/amd64", "linux/arm64"}) {
+		t.Fatalf("合法多平台模板创建异常：%v", okResp.Msg.Template)
+	}
+}

@@ -1205,13 +1205,10 @@ func checkSAComputeIAM(
 			Message: fmt.Sprintf("服务账号 %s 使用自定义角色（%s），细粒度权限将由远端 testIamPermissions 验证", saEmail, strings.Join(roles, ", ")),
 		}, nil
 	}
-	msg := fmt.Sprintf("服务账号 %s 在项目 %s 中缺少 Compute Engine 实例管理权限（当前角色：%s）",
-		saEmail, projectID, cmp.Or(strings.Join(roles, ", "), "无"))
-	return gcpImportPrereqCheck{Name: "gcp.sa.compute_iam", Status: prereqMissing, Message: msg}, &gcpBlockError{
-		Code:    "missing_sa_permissions",
-		Message: msg,
-		NextSteps: []string{
-			fmt.Sprintf("为专用服务账号授予最小 Compute 权限（例如 roles/compute.instanceAdmin.v1 或自定义最小角色）：gcloud projects add-iam-policy-binding %s --member=\"serviceAccount:%s\" --role=\"roles/compute.instanceAdmin.v1\"", projectID, saEmail),
-		},
-	}
+	return gcpImportPrereqCheck{
+		Name:   "gcp.sa.compute_iam",
+		Status: prereqUnverified,
+		Message: fmt.Sprintf("项目 %s 的直接 IAM 绑定中未发现服务账号 %s 的 Compute 角色（当前项目级角色：%s），可能来自组织/文件夹继承或缺失，将由远端探测验证",
+			projectID, saEmail, cmp.Or(strings.Join(roles, ", "), "无")),
+	}, nil
 }

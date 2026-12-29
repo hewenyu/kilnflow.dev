@@ -96,11 +96,10 @@ type CreateSpec struct {
 	MaxLifetimeSeconds      int
 }
 
-// CreateResult 是创建实例成功后的远端标识与标签。
+// CreateResult 是创建实例成功后的远端标识。
 type CreateResult struct {
 	Zone        string
 	ProviderRef string
-	Labels      map[string]string
 }
 
 // DeleteSpec 指定要删除的远端实例及其集群归属校验标签。

@@ -21,25 +21,27 @@ import (
 	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
+	"github.com/hewenyu/kilnflow.dev/internal/endpoint"
 	"github.com/hewenyu/kilnflow.dev/internal/httpretry"
 )
 
 //nolint:gosec // G101 误报：标准 OAuth2/STS/IAM 协议常量，不是凭据
 const (
-	computeScope             = "https://www.googleapis.com/auth/compute"
-	cloudPlatformScope       = "https://www.googleapis.com/auth/cloud-platform"
-	defaultOAuthURL          = "https://oauth2.googleapis.com/token"
-	defaultSTSURL            = "https://sts.googleapis.com/v1/token"
-	defaultIAMCredentialsURL = "https://iamcredentials.googleapis.com"
-	jwtGrantType             = "urn:ietf:params:oauth:grant-type:jwt-bearer"
-	stsGrantType             = "urn:ietf:params:oauth:grant-type:token-exchange"
-	stsRequestedTokenType    = "urn:ietf:params:oauth:token-type:access_token"
-	stsSubjectTokenType      = "urn:ietf:params:oauth:token-type:jwt"
-	wifOIDCTokenTTL          = 5 * time.Minute
-	wifAccessTokenLifetime   = "3600s"
-	tokenRefreshMargin       = 5 * time.Minute
-	maxErrorBodyBytes        = 64 << 10
-	keyHintPrefixLen         = 8
+	computeScope               = "https://www.googleapis.com/auth/compute"
+	cloudPlatformScope         = "https://www.googleapis.com/auth/cloud-platform"
+	cloudPlatformReadOnlyScope = "https://www.googleapis.com/auth/cloud-platform.read-only"
+	defaultOAuthURL            = "https://oauth2.googleapis.com/token"
+	defaultSTSURL              = "https://sts.googleapis.com/v1/token"
+	defaultIAMCredentialsURL   = "https://iamcredentials.googleapis.com"
+	jwtGrantType               = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+	stsGrantType               = "urn:ietf:params:oauth:grant-type:token-exchange"
+	stsRequestedTokenType      = "urn:ietf:params:oauth:token-type:access_token"
+	stsSubjectTokenType        = "urn:ietf:params:oauth:token-type:jwt"
+	wifOIDCTokenTTL            = 5 * time.Minute
+	wifAccessTokenLifetime     = "3600s"
+	tokenRefreshMargin         = 5 * time.Minute
+	maxErrorBodyBytes          = 64 << 10
+	keyHintPrefixLen           = 8
 )
 
 // OIDCSigner 签发用于 GCP Workload Identity Federation 令牌交换的短命 OIDC JWT。
@@ -84,12 +86,15 @@ func parseServiceAccount(credsJSON []byte) (*serviceAccount, error) {
 	}
 	var raw serviceAccountKeyJSON
 	if err := json.Unmarshal(credsJSON, &raw); err != nil {
-		return nil, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "解析 GCP 服务账号凭据 JSON 失败", Err: err}
+		return nil, &cloud.CloudError{
+			Kind:    cloud.ErrInvalidConfig,
+			Message: "解析 GCP 服务账号凭据 JSON 失败：" + redactSecrets(err.Error(), string(credsJSON)),
+		}
 	}
 	if raw.Type != "" && raw.Type != "service_account" {
 		return nil, &cloud.CloudError{
 			Kind:    cloud.ErrInvalidConfig,
-			Message: fmt.Sprintf("不支持的 GCP 凭据类型 %q，需要 service_account", raw.Type),
+			Message: fmt.Sprintf("不支持的 GCP 凭据类型 %q，需要 service_account", redactSecrets(raw.Type, raw.PrivateKey, raw.PrivateKeyID)),
 		}
 	}
 	email := strings.TrimSpace(raw.ClientEmail)
@@ -101,14 +106,26 @@ func parseServiceAccount(credsJSON []byte) (*serviceAccount, error) {
 	}
 	key, err := parseRSAPrivateKey([]byte(raw.PrivateKey))
 	if err != nil {
-		return nil, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "解析 GCP 私钥失败", Err: err}
+		return nil, &cloud.CloudError{
+			Kind:    cloud.ErrInvalidConfig,
+			Message: "解析 GCP 私钥失败：" + redactSecrets(err.Error(), raw.PrivateKey, raw.PrivateKeyID),
+		}
+	}
+	tokenURI := strings.TrimSpace(raw.TokenURI)
+	if tokenURI != "" {
+		if err := endpoint.Check(tokenURI, "GCP 服务账号 token_uri"); err != nil {
+			return nil, &cloud.CloudError{
+				Kind:    cloud.ErrInvalidConfig,
+				Message: redactSecrets(err.Error(), raw.PrivateKey, raw.PrivateKeyID),
+			}
+		}
 	}
 	return &serviceAccount{
 		ProjectID:    strings.TrimSpace(raw.ProjectID),
 		PrivateKeyID: strings.TrimSpace(raw.PrivateKeyID),
 		PrivateKey:   key,
 		ClientEmail:  email,
-		TokenURI:     strings.TrimSpace(raw.TokenURI),
+		TokenURI:     tokenURI,
 	}, nil
 }
 
@@ -183,7 +200,7 @@ func signServiceAccountJWT(sa *serviceAccount, audience string, now time.Time) (
 	}
 	claimsBytes, err := json.Marshal(jwtClaims{
 		Iss:   sa.ClientEmail,
-		Scope: computeScope,
+		Scope: computeScope + " " + cloudPlatformReadOnlyScope,
 		Aud:   audience,
 		Iat:   now.Unix(),
 		Exp:   now.Add(time.Hour).Unix(),
@@ -273,6 +290,7 @@ func (s *tokenSource) Token(ctx context.Context) (string, error) {
 		if detail == "" {
 			detail = strings.TrimSpace(string(body))
 		}
+		detail = redactSecrets(detail, assertion, parsed.AccessToken, s.sa.PrivateKeyID)
 		kind := cloud.ErrAuth
 		if httpretry.Retryable(resp.StatusCode) {
 			kind = cloud.ErrTransient
@@ -450,7 +468,7 @@ func (s *wifTokenSource) generateImpersonatedToken(ctx context.Context, federate
 	endpoint := fmt.Sprintf("%s/v1/projects/-/serviceAccounts/%s:generateAccessToken",
 		s.iamCredentialsURL, url.PathEscape(s.impersonateSA))
 	payload, err := json.Marshal(generateAccessTokenRequest{
-		Scope:    []string{computeScope},
+		Scope:    []string{computeScope, cloudPlatformReadOnlyScope},
 		Lifetime: wifAccessTokenLifetime,
 	})
 	if err != nil {
