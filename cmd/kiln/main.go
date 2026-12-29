@@ -97,6 +97,7 @@ Runner
   cloud template list|get|create|update|set-mode|delete
                                             管理弹性规格模板与扩容策略（off / missing_only / auto）
   cloud instance list|terminate             查看活跃 / 近期弹性实例并手动排空终止
+  cloud disk list|delete                    查看缓存数据盘并手动删除闲置盘
   cloud usage [--month YYYY-MM]             查看月度用量明细与当月汇总
 
 GitHub 请求

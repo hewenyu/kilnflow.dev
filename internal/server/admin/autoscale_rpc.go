@@ -104,6 +104,9 @@ func protoCloudTemplate(t CloudTemplateDetail) *apiv1.CloudTemplate {
 		Image:                   t.Image,
 		DiskSizeGb:              t.DiskSizeGB,
 		DiskType:                t.DiskType,
+		CacheDiskEnabled:        t.CacheDiskEnabled,
+		CacheDiskSizeGb:         clampInt32(t.CacheDiskSizeGB),
+		CacheDiskType:           t.CacheDiskType,
 		Zones:                   t.Zones,
 		ExternalIp:              t.ExternalIP,
 		RunnerDownloadUrl:       t.RunnerDownloadURL,
@@ -121,6 +124,10 @@ func protoCloudInstance(i CloudInstanceDetail) *apiv1.CloudInstance {
 	if i.RunnerID != nil {
 		runnerID = *i.RunnerID
 	}
+	var cacheDiskID int64
+	if i.CacheDiskID != nil {
+		cacheDiskID = *i.CacheDiskID
+	}
 	return &apiv1.CloudInstance{
 		Id:                i.ID,
 		ProviderId:        i.ProviderID,
@@ -132,6 +139,8 @@ func protoCloudInstance(i CloudInstanceDetail) *apiv1.CloudInstance {
 		Zone:              i.Zone,
 		ProviderRef:       i.ProviderRef,
 		RunnerId:          runnerID,
+		CacheDiskId:       cacheDiskID,
+		CacheDiskName:     i.CacheDiskName,
 		State:             string(i.State),
 		Spot:              i.Spot,
 		HourlyCostUsd:     i.HourlyCostUSD,
@@ -142,6 +151,35 @@ func protoCloudInstance(i CloudInstanceDetail) *apiv1.CloudInstance {
 		BootedAt:          unixOrZero(i.BootedAt),
 		TerminatedAt:      unixOrZero(i.TerminatedAt),
 		LastError:         i.LastError,
+	}
+}
+
+func protoCloudCacheDisk(d CloudCacheDiskDetail) *apiv1.CloudCacheDisk {
+	var attachedID int64
+	if d.AttachedInstanceID != nil {
+		attachedID = *d.AttachedInstanceID
+	}
+	return &apiv1.CloudCacheDisk{
+		Id:                   d.ID,
+		ProviderId:           d.ProviderID,
+		ProviderName:         d.ProviderName,
+		ProviderKind:         d.ProviderKind,
+		TemplateId:           d.TemplateID,
+		TemplateName:         d.TemplateName,
+		Name:                 d.Name,
+		Zone:                 d.Zone,
+		ProviderRef:          d.ProviderRef,
+		SizeGb:               clampInt32(d.SizeGB),
+		DiskType:             d.DiskType,
+		State:                string(d.State),
+		AttachedInstanceId:   attachedID,
+		AttachedInstanceName: d.AttachedInstanceName,
+		BootFailures:         clampInt32(d.BootFailures),
+		CooldownUntil:        unixOrZero(d.CooldownUntil),
+		LastUsedAt:           d.LastUsedAt.Unix(),
+		CreatedAt:            d.CreatedAt.Unix(),
+		DeletedAt:            unixOrZero(d.DeletedAt),
+		LastError:            d.LastError,
 	}
 }
 
@@ -332,6 +370,9 @@ func (a *rpcAPI) CreateCloudTemplate(ctx context.Context, req *connect.Request[a
 		Image:                   m.Image,
 		DiskSizeGB:              m.DiskSizeGb,
 		DiskType:                m.DiskType,
+		CacheDiskEnabled:        m.CacheDiskEnabled,
+		CacheDiskSizeGB:         protoIntPtr(m.CacheDiskSizeGb),
+		CacheDiskType:           m.CacheDiskType,
 		Zones:                   m.Zones,
 		ExternalIP:              m.ExternalIp,
 		RunnerDownloadURL:       m.RunnerDownloadUrl,
@@ -376,6 +417,9 @@ func (a *rpcAPI) UpdateCloudTemplate(ctx context.Context, req *connect.Request[a
 		Image:                   m.Image,
 		DiskSizeGB:              m.DiskSizeGb,
 		DiskType:                m.DiskType,
+		CacheDiskEnabled:        m.CacheDiskEnabled,
+		CacheDiskSizeGB:         protoIntPtr(m.CacheDiskSizeGb),
+		CacheDiskType:           m.CacheDiskType,
 		Zones:                   m.Zones,
 		SetZones:                m.SetZones,
 		ExternalIP:              m.ExternalIp,
@@ -425,6 +469,26 @@ func (a *rpcAPI) TerminateCloudInstance(ctx context.Context, req *connect.Reques
 		return nil, err
 	}
 	return connect.NewResponse(&apiv1.TerminateCloudInstanceResponse{Instance: protoCloudInstance(*inst)}), nil
+}
+
+func (a *rpcAPI) ListCloudCacheDisks(ctx context.Context, req *connect.Request[apiv1.ListCloudCacheDisksRequest]) (*connect.Response[apiv1.ListCloudCacheDisksResponse], error) {
+	list, err := a.s.ListCloudCacheDisks(ctx, req.Msg.IncludeTerminal, req.Msg.Template, int(req.Msg.Limit))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*apiv1.CloudCacheDisk, 0, len(list))
+	for _, d := range list {
+		out = append(out, protoCloudCacheDisk(d))
+	}
+	return connect.NewResponse(&apiv1.ListCloudCacheDisksResponse{Disks: out}), nil
+}
+
+func (a *rpcAPI) DeleteCloudCacheDisk(ctx context.Context, req *connect.Request[apiv1.DeleteCloudCacheDiskRequest]) (*connect.Response[apiv1.DeleteCloudCacheDiskResponse], error) {
+	disk, err := a.s.DeleteCloudCacheDisk(ctx, req.Msg.Name, rpcActor(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&apiv1.DeleteCloudCacheDiskResponse{Disk: protoCloudCacheDisk(*disk)}), nil
 }
 
 func (a *rpcAPI) GetCloudUsage(ctx context.Context, req *connect.Request[apiv1.GetCloudUsageRequest]) (*connect.Response[apiv1.GetCloudUsageResponse], error) {

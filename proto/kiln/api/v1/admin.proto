@@ -112,6 +112,8 @@ service AdminService {
   rpc DeleteCloudTemplate(DeleteCloudTemplateRequest) returns (DeleteCloudTemplateResponse);
   rpc ListCloudInstances(ListCloudInstancesRequest) returns (ListCloudInstancesResponse);
   rpc TerminateCloudInstance(TerminateCloudInstanceRequest) returns (TerminateCloudInstanceResponse);
+  rpc ListCloudCacheDisks(ListCloudCacheDisksRequest) returns (ListCloudCacheDisksResponse);
+  rpc DeleteCloudCacheDisk(DeleteCloudCacheDiskRequest) returns (DeleteCloudCacheDiskResponse);
   rpc GetCloudUsage(GetCloudUsageRequest) returns (GetCloudUsageResponse);
   rpc GetCloudOIDCInfo(GetCloudOIDCInfoRequest) returns (GetCloudOIDCInfoResponse);
   rpc RotateCloudOIDCKey(RotateCloudOIDCKeyRequest) returns (RotateCloudOIDCKeyResponse);
@@ -1269,6 +1271,9 @@ message CloudTemplate {
   string last_error = 31;
   int64 created_at = 32;
   int64 updated_at = 33;
+  bool cache_disk_enabled = 34;
+  int32 cache_disk_size_gb = 35;
+  string cache_disk_type = 36;
 }
 
 message ListCloudTemplatesRequest {
@@ -1317,6 +1322,9 @@ message CreateCloudTemplateRequest {
   string runner_download_url = 25;
   string startup_extra = 26;
   repeated string network_tags = 27;
+  bool cache_disk_enabled = 28;
+  optional int32 cache_disk_size_gb = 29;
+  string cache_disk_type = 30;
 }
 
 message CreateCloudTemplateResponse {
@@ -1357,6 +1365,9 @@ message UpdateCloudTemplateRequest {
   optional string startup_extra = 31;
   repeated string network_tags = 32;
   bool set_network_tags = 33;
+  optional bool cache_disk_enabled = 34;
+  optional int32 cache_disk_size_gb = 35;
+  optional string cache_disk_type = 36;
 }
 
 message UpdateCloudTemplateResponse {
@@ -1404,6 +1415,49 @@ message CloudInstance {
   int64 booted_at = 18;
   int64 terminated_at = 19;
   string last_error = 20;
+  int64 cache_disk_id = 21;
+  string cache_disk_name = 22;
+}
+
+message CloudCacheDisk {
+  int64 id = 1;
+  int64 provider_id = 2;
+  string provider_name = 3;
+  string provider_kind = 4;
+  int64 template_id = 5;
+  string template_name = 6;
+  string name = 7;
+  string zone = 8;
+  string provider_ref = 9;
+  int32 size_gb = 10;
+  string disk_type = 11;
+  string state = 12;
+  int64 attached_instance_id = 13;
+  string attached_instance_name = 14;
+  int32 boot_failures = 15;
+  int64 cooldown_until = 16;
+  int64 last_used_at = 17;
+  int64 created_at = 18;
+  int64 deleted_at = 19;
+  string last_error = 20;
+}
+
+message ListCloudCacheDisksRequest {
+  bool include_terminal = 1;
+  string template = 2;
+  int32 limit = 3;
+}
+
+message ListCloudCacheDisksResponse {
+  repeated CloudCacheDisk disks = 1;
+}
+
+message DeleteCloudCacheDiskRequest {
+  string name = 1;
+}
+
+message DeleteCloudCacheDiskResponse {
+  CloudCacheDisk disk = 1;
 }
 
 message ListCloudInstancesRequest {

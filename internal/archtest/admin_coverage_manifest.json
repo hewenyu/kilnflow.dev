@@ -650,6 +650,24 @@
       "cli_help_tokens": ["cloud instance terminate ID|NAME"]
     },
     {
+      "id": "autoscale.disks.list",
+      "domain": "autoscale",
+      "description": "列出活跃或含终态的持久化缓存数据盘（支持按模板筛选）",
+      "web_routes": [],
+      "rpcs": ["ListCloudCacheDisks"],
+      "cli": ["cloud disk list"],
+      "cli_help_tokens": ["cloud disk list [--all] [--template NAME]"]
+    },
+    {
+      "id": "autoscale.disks.delete",
+      "domain": "autoscale",
+      "description": "请求删除闲置缓存数据盘（由控制器异步销毁云盘）",
+      "web_routes": [],
+      "rpcs": ["DeleteCloudCacheDisk"],
+      "cli": ["cloud disk delete"],
+      "cli_help_tokens": ["cloud disk delete NAME"]
+    },
+    {
       "id": "autoscale.usage.get",
       "domain": "autoscale",
       "description": "查看月度弹性用量明细与当月费用汇总",

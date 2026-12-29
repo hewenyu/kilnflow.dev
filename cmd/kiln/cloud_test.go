@@ -228,11 +228,12 @@ func TestCloudHelpAndGlobalJSONErrors(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{"根帮助包含 cloud 与 --json", []string{"--help"}, []string{"cloud status", "cloud provider", "cloud template", "cloud instance", "cloud usage", "--json"}},
-		{"cloud 帮助", []string{"cloud", "--help"}, []string{"status", "enable", "disable", "provider", "template", "instance", "usage"}},
+		{"根帮助包含 cloud 与 --json", []string{"--help"}, []string{"cloud status", "cloud provider", "cloud template", "cloud instance", "cloud disk", "cloud usage", "--json"}},
+		{"cloud 帮助", []string{"cloud", "--help"}, []string{"status", "enable", "disable", "provider", "template", "instance", "disk", "usage"}},
 		{"provider 帮助", []string{"cloud", "provider", "--help"}, []string{"list", "get", "create", "update", "rotate-credentials", "enable", "disable", "test", "delete"}},
-		{"template 帮助", []string{"cloud", "template", "--help"}, []string{"list", "get", "create", "update", "set-mode", "delete"}},
+		{"template 帮助", []string{"cloud", "template", "--help"}, []string{"list", "get", "create", "update", "set-mode", "delete", "--cache-disk", "--no-cache-disk"}},
 		{"instance 帮助", []string{"cloud", "instance", "--help"}, []string{"list", "terminate"}},
+		{"disk 帮助", []string{"cloud", "disk", "--help"}, []string{"list", "delete", "--template"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := runApp(t, cfg, "", tc.args...)
@@ -281,6 +282,16 @@ func TestCloudHelpAndGlobalJSONErrors(t *testing.T) {
 		{"cloud", "template", "create", "--provider", "p1", "--name", "t1", "--memory-gib", "+Inf", "--json"},
 		{"cloud", "template", "create", "--provider", "p1", "--name", "t1", "--memory-gib", "NaN", "--json"},
 		{"cloud", "template", "update", "t1", "--memory-gib", "+Inf", "--json"},
+		{"cloud", "template", "create", "--provider", "p1", "--name", "t1", "--memory-gib", "8", "--cache-disk", "--cache-disk-size-gb", "5", "--json"},
+		{"cloud", "template", "create", "--provider", "p1", "--name", "t1", "--memory-gib", "8", "--cache-disk", "--cache-disk-size-gb", "70000", "--json"},
+		{"cloud", "template", "create", "--provider", "p1", "--name", "t1", "--memory-gib", "8", "--cache-disk", "--cache-disk-size-gb", "0", "--json"},
+		{"cloud", "template", "create", "--provider", "p1", "--name", "t1", "--memory-gib", "8", "--cache-disk-type", "   ", "--json"},
+		{"cloud", "template", "update", "t1", "--cache-disk", "--no-cache-disk", "--json"},
+		{"cloud", "template", "update", "t1", "--cache-disk", "--cache-disk-size-gb", "9", "--json"},
+		{"cloud", "template", "update", "t1", "--cache-disk-type", "pd balanced", "--json"},
+		{"cloud", "disk", "delete", "--json"},
+		{"cloud", "disk", "delete", "d1", "d2", "--json"},
+		{"cloud", "disk", "list", "extra", "--json"},
 	} {
 		res := runApp(t, cfg, "", badArgs...)
 		if res.code != exitUsage || decodeJSON[jsonErrorEnvelope](t, res.stdout).ErrorCode != "usage_error" {
@@ -553,6 +564,239 @@ func TestCloudCLIInstancesUsageAndDeleteGuard(t *testing.T) {
 		t.Fatalf("provider delete 失败：code=%d stdout=%s", got.code, got.stdout)
 	}
 	assertNoSecretInAudit(t, e.db, "TOP-SECRET-INST")
+}
+
+func (e *cloudTestEnv) seedCacheDisk(provID, tplID int64, instName, diskName, diskType string, sizeGB int, state autoscale.CacheDiskState) (*autoscale.CloudInstance, *autoscale.CloudCacheDisk) {
+	e.t.Helper()
+	ctx := e.t.Context()
+	inst, _, _, err := e.autoscale.CreateInstanceIntent(ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: provID, TemplateID: tplID, Name: instName, Pool: "default", RequestID: "req-" + instName, Spot: true,
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	disk, err := e.autoscale.CreateCacheDiskForInstance(ctx, autoscale.CreateCacheDiskInput{
+		ProviderID: provID, TemplateID: tplID, InstanceID: inst.ID, Name: diskName, SizeGB: sizeGB, DiskType: diskType,
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if state == autoscale.CacheDiskCreating {
+		return inst, disk
+	}
+	if err := e.autoscale.ConfirmCacheDiskAttached(ctx, disk.ID, "us-central1-a", "ref-"+diskName); err != nil {
+		e.t.Fatal(err)
+	}
+	if state == autoscale.CacheDiskAttached {
+		if err := e.autoscale.MarkInstanceBooting(ctx, inst.ID, "us-central1-a", "vm-"+instName); err != nil {
+			e.t.Fatal(err)
+		}
+		return inst, disk
+	}
+	if _, err := e.autoscale.FinalizeTerminatedInstance(ctx, inst.ID, "idle", time.Now()); err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.autoscale.RecordMonthlyUsage(ctx, autoscale.UsageReportInput{
+		InstanceID: inst.ID, Month: time.Now().UTC().Format("2006-01"),
+		ProviderKind: "gcp", ProviderName: "gcp-disk", TemplateName: "seed-tpl", RuntimeSeconds: 30,
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	if state == autoscale.CacheDiskDeleted {
+		if err := e.autoscale.MarkCacheDiskDeleted(ctx, disk.ID, "手动清理", time.Now()); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	return inst, disk
+}
+
+func TestCloudCLITemplateCacheDiskFlags(t *testing.T) {
+	e := newCloudTestEnv(t)
+
+	type templateResp struct {
+		OK       bool              `json:"ok"`
+		Template cloudTemplateJSON `json:"template"`
+	}
+
+	pRes := runApp(t, e.configPath, `{"type":"service_account","private_key":"TOP-SECRET-TPL"}`,
+		"cloud", "provider", "create", "--name", "gcp-disk", "--project-id", "proj-disk", "--json")
+	if pRes.code != exitOK {
+		t.Fatalf("create provider 失败：%s %s", pRes.stdout, pRes.stderr)
+	}
+
+	tplCreate := runApp(t, e.configPath, "",
+		"cloud", "template", "create",
+		"--provider", "gcp-disk",
+		"--name", "arm-cache",
+		"--platforms", "linux/arm64",
+		"--executors", "host,oci",
+		"--cpu", "4",
+		"--memory-gib", "8",
+		"--machine-type", "c4a-standard-4",
+		"--image", "projects/proj-disk/global/images/family/linux",
+		"--disk-type", "hyperdisk-balanced",
+		"--zones", "us-central1-a",
+		"--cache-disk",
+		"--cache-disk-type", "hyperdisk-balanced",
+		"--json",
+	)
+	if tplCreate.code != exitOK {
+		t.Fatalf("create template 失败：code=%d stdout=%s stderr=%s", tplCreate.code, tplCreate.stdout, tplCreate.stderr)
+	}
+	tpl := decodeJSON[templateResp](t, tplCreate.stdout).Template
+	if !tpl.CacheDiskEnabled || tpl.CacheDiskSizeGB != 60 || tpl.CacheDiskType != "hyperdisk-balanced" {
+		t.Fatalf("create template 缓存盘字段异常：%+v", tpl)
+	}
+	if got := runApp(t, e.configPath, "", "cloud", "template", "get", "arm-cache"); got.code != exitOK || !strings.Contains(got.stdout, "60 GB，hyperdisk-balanced") {
+		t.Fatalf("template get 人类输出异常：code=%d stdout=%s", got.code, got.stdout)
+	}
+	if got := runApp(t, e.configPath, "", "cloud", "template", "list"); got.code != exitOK || !strings.Contains(got.stdout, "60GB/hyperdisk-balanced") {
+		t.Fatalf("template list 人类输出异常：code=%d stdout=%s", got.code, got.stdout)
+	}
+
+	tplUpd := runApp(t, e.configPath, "",
+		"cloud", "template", "update", "arm-cache",
+		"--cache-disk-size-gb", "120",
+		"--cache-disk-type", "",
+		"--json",
+	)
+	if tplUpd.code != exitOK {
+		t.Fatalf("update template 失败：code=%d stdout=%s stderr=%s", tplUpd.code, tplUpd.stdout, tplUpd.stderr)
+	}
+	tpl = decodeJSON[templateResp](t, tplUpd.stdout).Template
+	if !tpl.CacheDiskEnabled || tpl.CacheDiskSizeGB != 120 || tpl.CacheDiskType != "" {
+		t.Fatalf("update template 缓存盘字段异常：%+v", tpl)
+	}
+	if got := runApp(t, e.configPath, "", "cloud", "template", "get", "arm-cache"); got.code != exitOK || !strings.Contains(got.stdout, "继承系统盘") {
+		t.Fatalf("清空 cache_disk_type 后 template get 输出异常：code=%d stdout=%s", got.code, got.stdout)
+	}
+
+	tplOff := runApp(t, e.configPath, "", "cloud", "template", "update", "arm-cache", "--no-cache-disk", "--json")
+	if tplOff.code != exitOK || decodeJSON[templateResp](t, tplOff.stdout).Template.CacheDiskEnabled {
+		t.Fatalf("--no-cache-disk 失败：code=%d stdout=%s", tplOff.code, tplOff.stdout)
+	}
+	tplOn := runApp(t, e.configPath, "", "cloud", "template", "update", "arm-cache", "--cache-disk", "--json")
+	if tplOn.code != exitOK || !decodeJSON[templateResp](t, tplOn.stdout).Template.CacheDiskEnabled {
+		t.Fatalf("--cache-disk 重新开启失败：code=%d stdout=%s", tplOn.code, tplOn.stdout)
+	}
+	assertNoSecretInAudit(t, e.db, "TOP-SECRET-TPL")
+}
+
+func TestCloudCLIDiskListDeleteAndGuards(t *testing.T) {
+	e := newCloudTestEnv(t)
+
+	type providerResp struct {
+		Provider cloudProviderJSON `json:"provider"`
+	}
+	type templateResp struct {
+		Template cloudTemplateJSON `json:"template"`
+	}
+	type instancesResp struct {
+		Instances []cloudInstanceJSON `json:"instances"`
+	}
+
+	pRes := runApp(t, e.configPath, `{"type":"service_account","private_key":"TOP-SECRET-DISK"}`,
+		"cloud", "provider", "create", "--name", "gcp-disk", "--project-id", "proj-disk", "--json")
+	if pRes.code != exitOK {
+		t.Fatalf("create provider 失败：%s", pRes.stdout)
+	}
+	provID := decodeJSON[providerResp](t, pRes.stdout).Provider.ID
+
+	mkTpl := func(name string) int64 {
+		t.Helper()
+		res := runApp(t, e.configPath, "",
+			"cloud", "template", "create", "--provider", "gcp-disk", "--name", name,
+			"--platforms", "linux/amd64", "--executors", "host", "--cpu", "4", "--memory-gib", "8",
+			"--machine-type", "e2-standard-4", "--image", "img", "--zones", "us-central1-a", "--cache-disk", "--json",
+		)
+		if res.code != exitOK {
+			t.Fatalf("创建模板 %s 失败：%s", name, res.stdout)
+		}
+		return decodeJSON[templateResp](t, res.stdout).Template.ID
+	}
+	tpl1ID := mkTpl("arm-cache")
+	tpl2ID := mkTpl("x86-cache")
+
+	_, diskAtt := e.seedCacheDisk(provID, tpl1ID, "kiln-vm-att", "kiln-cache-arm-att", "hyperdisk-balanced", 120, autoscale.CacheDiskAttached)
+	e.seedCacheDisk(provID, tpl2ID, "kiln-vm-idle", "kiln-cache-x86-idle", "pd-balanced", 60, autoscale.CacheDiskIdle)
+	e.seedCacheDisk(provID, tpl2ID, "kiln-vm-del", "kiln-cache-x86-del", "pd-balanced", 60, autoscale.CacheDiskDeleted)
+
+	instListJSON := runApp(t, e.configPath, "", "cloud", "instance", "list", "--json")
+	if instListJSON.code != exitOK {
+		t.Fatalf("instance list --json 失败：%s", instListJSON.stdout)
+	}
+	insts := decodeJSON[instancesResp](t, instListJSON.stdout).Instances
+	if len(insts) != 1 || insts[0].CacheDiskID != diskAtt.ID || insts[0].CacheDiskName != "kiln-cache-arm-att" {
+		t.Fatalf("instance list 缺少缓存盘信息：%+v", insts)
+	}
+	if got := runApp(t, e.configPath, "", "cloud", "instance", "list"); got.code != exitOK || !strings.Contains(got.stdout, "kiln-cache-arm-att") {
+		t.Fatalf("instance list 人类输出未含缓存盘：%s", got.stdout)
+	}
+
+	t.Run("disk list 过滤与输出", func(t *testing.T) {
+		assertCloudCLIDiskList(t, e.configPath)
+	})
+	t.Run("disk delete 与守卫拦截", func(t *testing.T) {
+		assertCloudCLIDiskDeleteAndGuards(t, e.configPath)
+	})
+	assertNoSecretInAudit(t, e.db, "TOP-SECRET-DISK")
+}
+
+func assertCloudCLIDiskList(t *testing.T, configPath string) {
+	t.Helper()
+	type disksResp struct {
+		OK    bool                 `json:"ok"`
+		Disks []cloudCacheDiskJSON `json:"disks"`
+	}
+	listDefault := runApp(t, configPath, "", "cloud", "disk", "list", "--json")
+	dList := decodeJSON[disksResp](t, listDefault.stdout)
+	if listDefault.code != exitOK || !dList.OK || len(dList.Disks) != 2 {
+		t.Fatalf("disk list 期望 2 块非终态盘：code=%d data=%+v", listDefault.code, dList)
+	}
+	listAll := runApp(t, configPath, "", "cloud", "disk", "list", "--all", "--json")
+	if listAll.code != exitOK || len(decodeJSON[disksResp](t, listAll.stdout).Disks) != 3 {
+		t.Fatalf("disk list --all 期望 3 块盘：code=%d stdout=%s", listAll.code, listAll.stdout)
+	}
+	listFiltered := runApp(t, configPath, "", "cloud", "disk", "list", "--template", "arm-cache", "--json")
+	filtered := decodeJSON[disksResp](t, listFiltered.stdout)
+	if listFiltered.code != exitOK || len(filtered.Disks) != 1 || filtered.Disks[0].AttachedInstanceName != "kiln-vm-att" {
+		t.Fatalf("disk list --template 异常：code=%d data=%+v", listFiltered.code, filtered)
+	}
+	listText := runApp(t, configPath, "", "cloud", "disk", "list")
+	for _, want := range []string{"kiln-cache-arm-att", "kiln-vm-att", "kiln-cache-x86-idle"} {
+		if listText.code != exitOK || !strings.Contains(listText.stdout, want) {
+			t.Fatalf("disk list 人类输出缺少 %q：code=%d stdout=%s", want, listText.code, listText.stdout)
+		}
+	}
+}
+
+func assertCloudCLIDiskDeleteAndGuards(t *testing.T, configPath string) {
+	t.Helper()
+	type diskResp struct {
+		OK   bool               `json:"ok"`
+		Disk cloudCacheDiskJSON `json:"disk"`
+	}
+	delAtt := runApp(t, configPath, "", "cloud", "disk", "delete", "kiln-cache-arm-att", "--json")
+	attErr := decodeJSON[jsonErrorEnvelope](t, delAtt.stdout)
+	if delAtt.code != exitError || attErr.ErrorCode != "failed_precondition" || !strings.Contains(attErr.Message, "kiln cloud instance terminate kiln-vm-att") {
+		t.Fatalf("attached 盘删除应被拒绝并提示终止实例：code=%d err=%+v", delAtt.code, attErr)
+	}
+
+	delTplGuard := runApp(t, configPath, "", "cloud", "template", "delete", "x86-cache", "--json")
+	tplGuardErr := decodeJSON[jsonErrorEnvelope](t, delTplGuard.stdout)
+	if delTplGuard.code != exitError || tplGuardErr.ErrorCode != "failed_precondition" || !strings.Contains(tplGuardErr.Message, "kiln cloud disk list") {
+		t.Fatalf("存在缓存盘时删模板应被拒绝：code=%d err=%+v", delTplGuard.code, tplGuardErr)
+	}
+
+	delIdle := runApp(t, configPath, "", "cloud", "disk", "delete", "kiln-cache-x86-idle", "--json")
+	dd := decodeJSON[diskResp](t, delIdle.stdout)
+	if delIdle.code != exitOK || !dd.OK || dd.Disk.Name != "kiln-cache-x86-idle" || dd.Disk.State != "deleting" {
+		t.Fatalf("disk delete --json 异常：code=%d data=%+v", delIdle.code, dd)
+	}
+	delIdleText := runApp(t, configPath, "", "cloud", "disk", "delete", "kiln-cache-x86-idle")
+	if delIdleText.code != exitOK || !strings.Contains(delIdleText.stdout, "已标记缓存数据盘 kiln-cache-x86-idle 待销毁") {
+		t.Fatalf("disk delete 幂等文本输出异常：code=%d stdout=%s stderr=%s", delIdleText.code, delIdleText.stdout, delIdleText.stderr)
+	}
 }
 
 func assertNoSecretInAudit(t *testing.T, db *store.DB, secret string) {
