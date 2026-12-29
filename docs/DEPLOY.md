@@ -332,6 +332,75 @@ kiln cloud usage --month 2026-12 --json
 kiln cloud template delete linux-spot-4c && kiln cloud provider delete gcp-prod
 ```
 
+#### 从本机 `gcloud` 无交互导入 GCP（面向 AI 与自动化）
+
+管理员在本机用 `gcloud` 配好项目、VPC/子网、专用最小权限服务账号与 WIF 后，可直接由 AI 或脚本无交互执行两步导入（只读发现，绝不修改本机 `gcloud` 配置、绝不上传个人 `gcloud`/ADC 凭据、绝不创建 SA 密钥、绝不开启全局扩容或建 VM）：
+
+```bash
+# 1. 严格只读预览：发现项目/区域/网络/专用 SA、算 diff 并校验 API/WIF/IAM 前置条件
+kiln cloud gcp import --from-gcloud --dry-run --json
+
+# 2. 正式导入并远端验证：按名幂等创建或更新，先探后写失败保旧；重复执行无差异返回 unchanged
+kiln cloud gcp import --from-gcloud --json
+
+# 多项目/多子网/多配置时显式覆写（支持 --configuration / --project / --region / --zone / --network / --subnet / --service-account / --name / --wif-pool / --wif-provider / --wif-audience / --wif-subject）
+kiln cloud gcp import --from-gcloud --configuration ci-profile \
+  --region asia-east1 --subnet regions/asia-east1/subnetworks/ci-sub --json
+
+# 兼容已有私钥模式（仅当组织允许且显式指定 --auth-mode service_account_key；拒绝 ADC authorized_user）
+kiln cloud gcp import --from-gcloud --auth-mode service_account_key \
+  --credentials-file /private/path/kiln-sa.json --json
+```
+
+成功导入的 JSON 输出结构（退出码 `0`）：
+
+```json
+{
+  "ok": true,
+  "action": "create",
+  "dry_run": false,
+  "server": "https://kiln.example.com",
+  "discovered": {
+    "project_id": { "value": "my-ci-proj", "source": "gcloud_config" },
+    "project_number": { "value": "123456789012", "source": "gcloud_discovery" },
+    "region": { "value": "asia-east1", "source": "flag" },
+    "network": { "value": "global/networks/ci-vpc", "source": "gcloud_discovery" },
+    "subnetwork": { "value": "regions/asia-east1/subnetworks/ci-sub", "source": "flag" },
+    "service_account": { "value": "kiln-autoscale@my-ci-proj.iam.gserviceaccount.com", "source": "gcloud_discovery" },
+    "vm_service_account_email": { "value": "", "source": "default" },
+    "auth_mode": { "value": "wif_oidc", "source": "default" },
+    "wif_audience": { "value": "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/kiln/providers/kiln-oidc", "source": "gcloud_discovery" },
+    "wif_subject": { "value": "kiln:cloud:gcp:gcp-my-ci-proj", "source": "default" }
+  },
+  "diff": { "action": "create", "changes": [] },
+  "prerequisites": [
+    { "name": "server.oidc.https_ready", "status": "ok" },
+    { "name": "gcp.apis", "status": "ok" },
+    { "name": "gcp.wif.provider", "status": "ok" },
+    { "name": "gcp.wif.iam_binding", "status": "ok" },
+    { "name": "gcp.sa.compute_iam", "status": "ok" }
+  ],
+  "verification": {
+    "ok": true,
+    "auth_mode": "wif_oidc",
+    "verified": ["auth", "compute.projects.get", "compute.instances.list", "compute.networks.get", "compute.subnetworks.get"],
+    "unverified": ["compute.instances.live_create"],
+    "checks": []
+  },
+  "retryable": false
+}
+```
+
+常见阻塞与故障恢复（退出码 `1` 为阻塞/远端失败，`2` 为用法错误；输出始终包含 `error_code`、`candidates`、`next_steps`、`retryable`）：
+
+| `error_code` | 原因与恢复方式 |
+|---|---|
+| `region_subnet_conflict` / `ambiguous_subnet` | `gcloud` 默认区域与项目专用子网冲突或存在多子网（拒绝回退 `default` 网络）；直接复制 `candidates` 中的 `--region ... --network ... --subnet ...` 重试 |
+| `ambiguous_service_account` / `service_account_not_found` | 自动排除默认 Compute/App Engine 与 Google 托管账号后剩余多于 1 个或 0 个专用 SA；按 `candidates` 传 `--service-account` 或先创建最小权限 SA |
+| `oidc_not_https_ready` | `KILN_PUBLIC_URL` 非公网 `https://`；修正 Server 配置并重启后执行 `kiln cloud oidc info --json` 复核 |
+| `missing_wif_provider` / `missing_wif_iam_binding` | 缺少匹配 `issuer_uri` 的 WIF Provider 或 `roles/iam.workloadIdentityUser` 绑定；直接执行 `next_steps` 中的 `gcloud` 命令（若 WAF 拦截回源 JWKS，按提示执行 `kiln cloud oidc jwks > kiln-jwks.json` 并加 `--jwk-json-path=kiln-jwks.json`） |
+| `connection_test_failed` | 远端 Server 用自身身份探测失败；更新场景保留原可用配置不变，按 `verification.checks` 与 `next_steps` 排查后直接重试 |
+
 #### 分层制作 Golden Image（Windows 与 Linux）
 
 镜像只固化变动少、安装慢的操作系统与系统级工具链；**不要把 `kiln-runner` 或 Go/Node/CMake 等 runtime 写死在镜像里**。模板配置 `runner_download_url` 后，VM 启动脚本在缺少 `kiln-runner` 时自动下载对应平台二进制，runtime 由 Runner 按仓库 `.kiln/runtimes.lock` 动态安装并支持 `[runtime_sources]`（可通过模板 `startup_extra` 预写 `config.toml`）。这样升级 Runner 或工具链版本无需重做镜像。
