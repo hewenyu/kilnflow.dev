@@ -434,8 +434,17 @@ func (sc *sourceScope) httpClient() *http.Client {
 	hc := *base
 	prevRedirect := base.CheckRedirect
 	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) > 0 && !sameOrigin(req.URL, via[0].URL) {
-			req.Header.Del("Authorization")
+		if len(via) > 0 {
+			if req.URL.Scheme != "https" {
+				for _, v := range via {
+					if v.URL.Scheme == "https" {
+						return errors.New("拒绝从 https 重定向到 http")
+					}
+				}
+			}
+			if !sameOrigin(req.URL, via[0].URL) {
+				req.Header.Del("Authorization")
+			}
 		}
 		if prevRedirect != nil {
 			return prevRedirect(req, via)

@@ -156,6 +156,40 @@ func (d *decoder) noSecrets(j *Job, what, s string) {
 	}
 }
 
+func (d *decoder) checkReleaseUpstreamExpr(j *Job, p Pos, what, s string) {
+	refs, err := expr.StringRefs(s)
+	if err != nil {
+		d.errJob(j, p, "job %s 的 %s：%v", j.ID, what, err)
+		return
+	}
+	if refersTo(refs, ctxSecrets) {
+		d.errJob(j, p, "job %s 的 %s 不能引用 secrets；secrets 只能用在 env 中（PLAN #4.5）", j.ID, what)
+		return
+	}
+	for _, ref := range refs {
+		head, _, _ := strings.Cut(ref, ".")
+		if !strings.EqualFold(head, ctxMatrix) && !strings.EqualFold(head, ctxGitHub) {
+			d.errJob(j, p, "job %s 的 %s 只能引用 matrix 和 github 上下文，不支持 %s", j.ID, what, ref)
+			return
+		}
+	}
+}
+
+func (d *decoder) checkReleasePackageExprs(j *Job, p Pos, what string, v any) {
+	switch x := v.(type) {
+	case string:
+		d.checkReleaseUpstreamExpr(j, p, what, x)
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			d.checkReleasePackageExprs(j, p, what+"."+k, x[k])
+		}
+	case []any:
+		for i, elem := range x {
+			d.checkReleasePackageExprs(j, p, fmt.Sprintf("%s[%d]", what, i), elem)
+		}
+	}
+}
+
 // checkSecrets 检查 secrets 只出现在 env 中（发布 job 的凭证字段除外，PLAN #4.5）。
 func (d *decoder) checkSecrets(j *Job) {
 	check := func(what, s string) { d.noSecrets(j, what, s) }
@@ -174,6 +208,14 @@ func (d *decoder) checkSecrets(j *Job) {
 	}
 	j.Outputs.Each(func(k, v string) { check("outputs."+k, v) })
 	if j.Release != nil {
+		for _, a := range j.Release.Assets {
+			d.checkReleaseUpstreamExpr(j, a.Pos, "release.assets.name", a.Name)
+		}
+		for _, t := range j.Release.Npm {
+			d.checkReleaseUpstreamExpr(j, t.Pos, "release.npm.name", t.Name)
+			d.checkReleaseUpstreamExpr(j, t.Pos, "release.npm.dist-tag", t.DistTag)
+			d.checkReleasePackageExprs(j, t.Pos, "release.npm.package", t.Package)
+		}
 		for _, t := range j.Release.Images {
 			check("release.images.name", t.Name)
 			for _, tag := range append(slices.Clone(t.Tags), t.FloatingTags...) {

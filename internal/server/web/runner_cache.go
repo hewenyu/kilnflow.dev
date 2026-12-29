@@ -142,19 +142,26 @@ func (d *Dashboard) activeRepos(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// purgeScope 读取清理范围（GET 参数或表单）：仓库、类别（kind 可以重复，也可以用逗号分隔）、执行身份；
-// 未知的类别忽略。
-func purgeScope(v url.Values) (repo string, kinds []string, domain string) {
+func purgeScope(v url.Values) (repo string, kinds []string, domain string, unknown []string) {
 	repo, domain = strings.TrimSpace(v.Get("repo")), strings.TrimSpace(v.Get("domain"))
 	for _, raw := range v["kind"] {
 		for k := range strings.SplitSeq(raw, ",") {
 			k = strings.TrimSpace(k)
-			if slices.Contains(admin.CacheKinds(), k) && !slices.Contains(kinds, k) {
-				kinds = append(kinds, k)
+			if k == "" {
+				continue
+			}
+			if slices.Contains(admin.CacheKinds(), k) {
+				if !slices.Contains(kinds, k) {
+					kinds = append(kinds, k)
+				}
+				continue
+			}
+			if !slices.Contains(unknown, k) {
+				unknown = append(unknown, k)
 			}
 		}
 	}
-	return repo, kinds, domain
+	return repo, kinds, domain, unknown
 }
 
 func (d *Dashboard) pageRunnerCache(w http.ResponseWriter, r *http.Request, se *session) {
@@ -205,20 +212,25 @@ func (d *Dashboard) pageRunnerCache(w http.ResponseWriter, r *http.Request, se *
 			return
 		}
 		q := r.URL.Query()
-		p.Repo, p.KindsPicked, p.Domain = purgeScope(q)
+		var unknown []string
+		p.Repo, p.KindsPicked, p.Domain, unknown = purgeScope(q)
 		if q.Get("preview") == "1" && !v.Revoked {
 			p.Preview = &cachePreviewView{}
-			resp, notes, err := d.admin.PreviewRunnerCachePurge(ctx, &apiv1.PurgeRunnerCacheRequest{
-				Name: name, Repo: p.Repo, Kinds: p.KindsPicked, Domain: p.Domain,
-			}, se.Login)
-			switch {
-			case errors.Is(err, store.ErrRepoNotFound):
-				p.Preview.Error = message(msgCacheRepoNotFound, strArg(argRepo, p.Repo))
-			case err != nil:
-				p.Preview.Error = d.failureText(r, err)
-			default:
-				p.Preview.Matched, p.Preview.MatchedBytes = cacheEntryViews(resp.Matched), resp.MatchedBytes
-				p.Preview.Shared, p.Preview.Notes = cacheEntryViews(resp.RetainedShared), cacheNoteTexts(notes)
+			if len(unknown) > 0 {
+				p.Preview.Error = message(msgCacheUnknownKind, strArg(argValue, strings.Join(unknown, listSep)))
+			} else {
+				resp, notes, err := d.admin.PreviewRunnerCachePurge(ctx, &apiv1.PurgeRunnerCacheRequest{
+					Name: name, Repo: p.Repo, Kinds: p.KindsPicked, Domain: p.Domain,
+				}, se.Login)
+				switch {
+				case errors.Is(err, store.ErrRepoNotFound):
+					p.Preview.Error = message(msgCacheRepoNotFound, strArg(argRepo, p.Repo))
+				case err != nil:
+					p.Preview.Error = d.failureText(r, err)
+				default:
+					p.Preview.Matched, p.Preview.MatchedBytes = cacheEntryViews(resp.Matched), resp.MatchedBytes
+					p.Preview.Shared, p.Preview.Notes = cacheEntryViews(resp.RetainedShared), cacheNoteTexts(notes)
+				}
 			}
 		}
 	}
@@ -243,7 +255,11 @@ func (d *Dashboard) postRunnerCachePurge(w http.ResponseWriter, r *http.Request,
 		d.flashMsg(w, r, back, message(msgCacheFormInvalid))
 		return
 	}
-	repo, kinds, domain := purgeScope(r.PostForm)
+	repo, kinds, domain, unknown := purgeScope(r.PostForm)
+	if len(unknown) > 0 {
+		d.flashMsg(w, r, back, message(msgCacheUnknownKind, strArg(argValue, strings.Join(unknown, listSep))))
+		return
+	}
 	resp, err := d.admin.PurgeRunnerCache(ctx, &apiv1.PurgeRunnerCacheRequest{Name: name, Repo: repo, Kinds: kinds, Domain: domain}, se.Login)
 	if err != nil {
 		d.flashMsg(w, r, back, d.failureFlash(r, err, msgCachePurgeFailed, msgCachePurgeFailedRef))

@@ -541,3 +541,112 @@ func TestInstaller_FallbackToOfficial(t *testing.T) {
 		}
 	})
 }
+
+func TestSourceScopeRejectsHTTPSDowngradeRedirect(t *testing.T) {
+	t.Parallel()
+	var httpTargetHit bool
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Scheme == "https" {
+				return &http.Response{
+					StatusCode: http.StatusFound,
+					Header:     http.Header{"Location": []string{"http://mirror.example.test/pkg.tar.gz"}},
+					Body:       http.NoBody,
+					Request:    req,
+				}, nil
+			}
+			httpTargetHit = true
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: req}, nil
+		}),
+	}
+	ins := NewInstaller(Sources{Node: "https://mirror.example.test/node"}, client)
+	sc, err := ins.scopeFor(ins.sources.Resolve("node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := sc.httpGet(context.Background(), "https://mirror.example.test/node/pkg.tar.gz")
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "拒绝从 https 重定向到 http") {
+		t.Fatalf("应拒绝 https→http 降级重定向，实际 err=%v", err)
+	}
+	if httpTargetHit {
+		t.Fatal("降级重定向被拒绝前不应请求明文 http 目标")
+	}
+}
+
+func TestResolveNPMPackageTarballBoundary(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		raw       string
+		cleanBase string
+		want      string
+		wantErr   string
+	}{
+		{
+			name:      "https 源改写官方前缀",
+			raw:       "https://registry.npmjs.org/pnpm/-/pnpm-9.12.0.tgz",
+			cleanBase: "https://mirror.example.test/npm",
+			want:      "https://mirror.example.test/npm/pnpm/-/pnpm-9.12.0.tgz",
+		},
+		{
+			name:      "https 源允许同源 https tarball",
+			raw:       "https://mirror.example.test/files/pnpm-9.12.0.tgz",
+			cleanBase: "https://mirror.example.test/npm",
+			want:      "https://mirror.example.test/files/pnpm-9.12.0.tgz",
+		},
+		{
+			name:      "https 源拒绝明文 http tarball",
+			raw:       "http://mirror.example.test/files/pnpm-9.12.0.tgz",
+			cleanBase: "https://mirror.example.test/npm",
+			wantErr:   "明文 http",
+		},
+		{
+			name:      "https 源拒绝非同源 tarball",
+			raw:       "https://evil.example.test/pnpm-9.12.0.tgz",
+			cleanBase: "https://mirror.example.test/npm",
+			wantErr:   "不同源",
+		},
+		{
+			name:      "显式 http 内网源允许同源 http tarball（C6）",
+			raw:       "http://10.0.0.5:4873/pnpm/-/pnpm-9.12.0.tgz",
+			cleanBase: "http://10.0.0.5:4873",
+			want:      "http://10.0.0.5:4873/pnpm/-/pnpm-9.12.0.tgz",
+		},
+		{
+			name:      "显式 http 内网源拒绝跨主机 tarball",
+			raw:       "http://169.254.169.254/latest/meta-data",
+			cleanBase: "http://10.0.0.5:4873",
+			wantErr:   "不同源",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveNPMPackageTarball(tc.raw, tc.cleanBase)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("期望错误包含 %q，实际 got=%q err=%v", tc.wantErr, got, err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("got=%q err=%v，期望 %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestZeroValueInstallerNoPanic(t *testing.T) {
+	t.Parallel()
+	var ins Installer
+	if c := ins.goIndexFor("https://go.dev/dl/?mode=json&include=all"); c == nil {
+		t.Fatal("零值 Installer.goIndexFor 返回 nil")
+	}
+	if c := ins.nodeIndexFor("https://nodejs.org/dist/index.json"); c == nil {
+		t.Fatal("零值 Installer.nodeIndexFor 返回 nil")
+	}
+	if c := ins.ghIndexFor("https://api.github.com/repos/x/y/releases"); c == nil {
+		t.Fatal("零值 Installer.ghIndexFor 返回 nil")
+	}
+}

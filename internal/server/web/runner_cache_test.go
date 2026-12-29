@@ -127,7 +127,7 @@ func TestPageRunnerCache_Preview(t *testing.T) {
 	e := newWebEnv(t)
 	e.cacheFixture()
 
-	w := e.get(e.alice, "/runners/cache/arm?repo=tester/demo&kind=toolcache&kind=bogus&domain=&preview=1")
+	w := e.get(e.alice, "/runners/cache/arm?repo=tester/demo&kind=toolcache&domain=&preview=1")
 	wantStatus(t, "管理员预览", w, http.StatusOK)
 	p := pageData[runnerCachePage](t, w.Body.String())
 	if !slices.Equal(p.Repos, []string{"tester/demo", "tester/other"}) || p.Repo != "tester/demo" || !slices.Equal(p.KindsPicked, []string{"toolcache"}) {
@@ -158,6 +158,14 @@ func TestPageRunnerCache_Preview(t *testing.T) {
 	p = pageData[runnerCachePage](t, e.get(e.alice, "/runners/cache/arm?repo=tester/ghost&preview=1").Body.String())
 	if p.Preview == nil || textZH(t, p.Preview.Error) != "仓库 tester/ghost 不在 Kiln 中，不能预览。" || len(p.Entries) != 5 {
 		t.Errorf("未知仓库的预览 = %+v", p.Preview)
+	}
+	p = pageData[runnerCachePage](t, e.get(e.alice, "/runners/cache/arm?kind=bogus&preview=1").Body.String())
+	if p.Preview == nil || p.Preview.Error.id != msgCacheUnknownKind || p.Preview.Error.params[argValue] != "bogus" {
+		t.Errorf("未知类别的预览应拒绝：%+v", p.Preview)
+	}
+	p = pageData[runnerCachePage](t, e.get(e.alice, "/runners/cache/arm?kind=toolcache,bogus&preview=1").Body.String())
+	if p.Preview == nil || p.Preview.Error.id != msgCacheUnknownKind || p.Preview.Error.params[argValue] != "bogus" {
+		t.Errorf("混合未知类别的预览应拒绝：%+v", p.Preview)
 	}
 	if n := e.count(`SELECT count(*) FROM runner_cache_purges`); n != 0 {
 		t.Errorf("预览不应写入清理请求：%d", n)
@@ -201,9 +209,16 @@ func TestPostRunnerCachePurge(t *testing.T) {
 		t.Errorf("缓存页的清理请求 = %+v", p.Purges)
 	}
 
-	// 未知仓库：失败，不写入；不存在的 Runner：回到列表
+	// 未知仓库：失败，不写入；未知类别：拒绝，不写入；不存在的 Runner：回到列表
 	flash = flashZH(t, wantRedirect(t, "未知仓库", e.post(e.alice, "/runners/cache/arm/purge", url.Values{"repo": {"tester/ghost"}}), "/runners/cache/arm"))
 	mustHave(t, "操作结果", flash, "发起清理失败")
+	for _, vals := range []url.Values{{"kind": {"bogus"}}, {"kind": {"toolcache,bogus"}}} {
+		rawFlash := wantRedirect(t, "未知类别", e.post(e.alice, "/runners/cache/arm/purge", vals), "/runners/cache/arm")
+		got := parseFlash(rawFlash)
+		if got.id != msgCacheUnknownKind || got.params[argValue] != "bogus" {
+			t.Errorf("未知类别 POST 应返回 msgCacheUnknownKind，实际 %+v", got)
+		}
+	}
 	flash = flashZH(t, wantRedirect(t, "不存在的 Runner", e.post(e.alice, "/runners/cache/ghost/purge", nil), "/runners"))
 	mustHave(t, "操作结果", flash, "没有名为 ghost 的 Runner")
 	if n := purges(); n != 1 {

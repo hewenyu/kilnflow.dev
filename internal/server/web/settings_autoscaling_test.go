@@ -137,7 +137,7 @@ func TestAutoscalingGlobalSwitch(t *testing.T) {
 	}
 
 	flash = wantRedirect(t, "非法开关值", e.post(e.alice, autoscalingURL+"/global", url.Values{"enabled": {"maybe"}}), autoscalingURL)
-	if got := parseFlash(flash); got.id != msgAutoscalingActionFailed {
+	if got := parseFlash(flash); got.id != msgAutoscalingErrInvalidBool {
 		t.Errorf("非法值提示 = %+v", got)
 	}
 	if audits := e.audits("autoscaling.global"); len(audits) != 2 || audits[0].Actor != "alice" {
@@ -198,8 +198,8 @@ func TestAutoscalingProviderCRUD(t *testing.T) {
 		"name": {"gcp-prod"}, "kind": {"gcp"}, "project_id": {"my-proj"}, "credentials_json": {secretCreds},
 	})
 	wantStatus(t, "重复云账号名", w, http.StatusUnprocessableEntity)
-	if pf := pageData[autoscalingPage](t, w.Body.String()).Form; pf == nil || pf.Errors["name"].IsZero() {
-		t.Errorf("重复名称应在 name 字段报错：%+v", pf)
+	if pf := pageData[autoscalingPage](t, w.Body.String()).Form; pf == nil || pf.Errors["name"].id != msgAutoscalingErrProviderDup {
+		t.Errorf("重复名称应在 name 字段报错 msgAutoscalingErrProviderDup：%+v", pf)
 	}
 
 	provID := strconv.FormatInt(prov.ID, 10)
@@ -309,15 +309,28 @@ func TestAutoscalingTemplatesInstancesAndUsage(t *testing.T) {
 	e.must(err)
 	provID := strconv.FormatInt(prov.ID, 10)
 
-	// 校验失败 -> 422
+	// 校验失败 -> 422（含数值与非负校验均应返回消息 ID 而非硬编码中文）
 	w := e.post(e.alice, autoscalingURL+"/templates", url.Values{
 		"provider_id": {provID}, "name": {"bad-tpl"}, "cpu": {"0"}, "memory_gib": {"-1"}, "scale_mode": {"bogus"},
+		"max_jobs": {"0"}, "hourly_cost_usd": {"-0.5"},
 	})
 	wantStatus(t, "无效模板参数", w, http.StatusUnprocessableEntity)
 	pf := pageData[autoscalingPage](t, w.Body.String()).Form
-	if pf.Values["form_kind"] != "template" || pf.Errors["cpu"].IsZero() || pf.Errors["memory_gib"].IsZero() || pf.Errors["scale_mode"].IsZero() ||
-		pf.Errors["platforms"].IsZero() || pf.Errors["executors"].IsZero() {
-		t.Errorf("模板字段错误不全：%+v", pf)
+	if pf.Values["form_kind"] != "template" {
+		t.Errorf("form_kind = %q，期望 template", pf.Values["form_kind"])
+	}
+	for field, want := range map[string]msgID{
+		"cpu":             msgAutoscalingErrCPUPositive,
+		"memory_gib":      msgAutoscalingErrMemoryPositive,
+		"scale_mode":      msgAutoscalingErrScaleMode,
+		"platforms":       msgAutoscalingErrPlatformsReq,
+		"executors":       msgAutoscalingErrExecutorsReq,
+		"max_jobs":        msgAutoscalingErrIntMin,
+		"hourly_cost_usd": msgAutoscalingErrNonNeg,
+	} {
+		if pf.Errors[field].id != want {
+			t.Errorf("字段 %s 错误 = %+v，期望 %s", field, pf.Errors[field], want)
+		}
 	}
 
 	// 创建模板

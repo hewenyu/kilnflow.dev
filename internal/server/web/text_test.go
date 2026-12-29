@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 )
 
 // 多语言的消息契约（text.go、docs/I18N.md）：服务端给出的消息必须在前端的两种语言的词典中都有、参数一致；
@@ -601,5 +602,43 @@ func TestFlashInPage(t *testing.T) {
 				t.Errorf("flash=%s（浏览器 %v）：页面数据中的 Flash = %s，应为 %s", c.flash, browser, got, c.want)
 			}
 		}
+	}
+}
+
+func containsHan(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestNoHardcodedChineseInRawTextAndMsgArgs(t *testing.T) {
+	fset, files := parsePackageGoFiles(t)
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			id, ok := call.Fun.(*ast.Ident)
+			if !ok || (id.Name != "rawText" && id.Name != "strArg") {
+				return true
+			}
+			for _, arg := range call.Args {
+				ast.Inspect(arg, func(inner ast.Node) bool {
+					lit, ok := inner.(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						return true
+					}
+					if s, err := strconv.Unquote(lit.Value); err == nil && containsHan(s) {
+						t.Errorf("%s：%s(...) 中禁止硬编码中文文案 %q，请改用登记的 msgID", fset.Position(lit.Pos()), id.Name, s)
+					}
+					return true
+				})
+			}
+			return true
+		})
 	}
 }

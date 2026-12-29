@@ -227,11 +227,11 @@ jobs:
     services:
       zz: { image: "${{ vars.IMG }}", env: { A: "${{ github.sha }}" }, command: [x] }
       aa: { image: "docker.io/library/redis@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
-    defaults: { run: { shell: zsh } }
+    defaults: { run: { shell: sh } }
     steps:
       - run: one
       - run: two
-        shell: fish
+        shell: python
         working-directory: "${{ github.ref_name }}"
       - run: "\n  three\nfour"
         if: github.ref_name == 'dev'
@@ -268,9 +268,9 @@ jobs:
 	}
 	// 第三个 step 的 if 为 false，被去掉
 	wantSteps := []StepSpec{
-		{Name: "one", Run: "one", Shell: "zsh", WorkingDirectory: "wf-dir"},
-		{Name: "two", Run: "two", Shell: "fish", WorkingDirectory: "main"},
-		{Name: "named", Run: "x", Shell: "zsh", WorkingDirectory: "wf-dir", ContinueOnError: true},
+		{Name: "one", Run: "one", Shell: "sh", WorkingDirectory: "wf-dir"},
+		{Name: "two", Run: "two", Shell: "python", WorkingDirectory: "main"},
+		{Name: "named", Run: "x", Shell: "sh", WorkingDirectory: "wf-dir", ContinueOnError: true},
 	}
 	if !reflect.DeepEqual(a.Steps, wantSteps) {
 		t.Errorf("steps = %+v\n期望 %+v", a.Steps, wantSteps)
@@ -284,6 +284,111 @@ func TestExpandStepNameFromRun(t *testing.T) {
 	j := planJob(t, mustExpand(t, "on: push\njobs:\n  a: { runs-on: linux/arm64, steps: [{ run: \"\\n  make build\\nmake test\" }] }\n", ctx()), "a")
 	if got := j.Spec.Steps[0].Name; got != "make build" {
 		t.Errorf("step 名字应取 run 的第一个非空行：%q", got)
+	}
+}
+
+func TestExpandSkippedJobSkipsCheckRuntime(t *testing.T) {
+	pc := ctx()
+	checked := 0
+	pc.CheckRuntime = func(rt, platform string) error {
+		checked++
+		return errors.New("lockfile 缺少 " + rt + "（" + platform + "）")
+	}
+	p := mustExpand(t, `
+on: push
+jobs:
+  skipped:
+    if: github.event_name == 'pull_request'
+    runs-on: windows/amd64
+    runtimes: [go]
+    steps: [{ run: go test ./... }]
+`, pc)
+	j := planJob(t, p, "skipped")
+	if j.SkipReason == "" {
+		t.Fatal("if: false 的 job 应标记 SkipReason")
+	}
+	if checked != 0 {
+		t.Errorf("跳过 job 不应调用 CheckRuntime，实际调用 %d 次", checked)
+	}
+
+	// 非跳过 job 仍严格检查 runtime
+	w := mustParse(t, `
+on: push
+jobs:
+  active:
+    runs-on: windows/amd64
+    runtimes: [go]
+    steps: [{ run: go test ./... }]
+`)
+	if got := Expand(w, pc); len(got.Diags) == 0 || !strings.Contains(got.Diags[0].Msg, "lockfile 缺少 go") {
+		t.Fatalf("非跳过 job 缺失 runtime 应报错，实际 %v", got.Diags)
+	}
+}
+
+func TestExpandStepShellInterpolationAndValidation(t *testing.T) {
+	p := mustExpand(t, `
+on: push
+defaults:
+  run:
+    shell: "${{ matrix.def_shell }}"
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: linux/amd64, def_shell: sh, step_shell: "zsh -e {0}" }
+          - { os: windows/amd64, def_shell: pwsh, step_shell: cmd }
+    runs-on: "${{ matrix.os }}"
+    steps:
+      - run: echo a
+      - run: echo b
+        shell: "${{ matrix.step_shell }}"
+`, ctx())
+	for _, j := range p.Jobs {
+		if j.Spec.Platform == "linux/amd64" {
+			if j.Spec.Steps[0].Shell != "sh" || j.Spec.Steps[1].Shell != "zsh -e {0}" {
+				t.Errorf("linux shell 展开错误：%+v", j.Spec.Steps)
+			}
+		} else {
+			if j.Spec.Steps[0].Shell != "pwsh" || j.Spec.Steps[1].Shell != "cmd" {
+				t.Errorf("windows shell 展开错误：%+v", j.Spec.Steps)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		yml  string
+		want string
+	}{
+		{
+			name: "不支持的静态 shell zsh",
+			yml:  "on: push\njobs:\n  a: { runs-on: linux/amd64, steps: [{ run: x, shell: zsh }] }\n",
+			want: "不支持的 shell",
+		},
+		{
+			name: "defaults.run.shell 不支持的 fish",
+			yml:  "on: push\ndefaults: { run: { shell: fish } }\njobs:\n  a: { runs-on: linux/amd64, steps: [{ run: x }] }\n",
+			want: "不支持的 shell",
+		},
+		{
+			name: "linux 拒绝 cmd",
+			yml:  "on: push\njobs:\n  a: { runs-on: linux/amd64, steps: [{ run: x, shell: cmd }] }\n",
+			want: "仅支持 Windows 宿主机",
+		},
+		{
+			name: "表达式展开为不支持的 shell",
+			yml:  "on: push\njobs:\n  a:\n    strategy: { matrix: { sh: [fish] } }\n    runs-on: linux/amd64\n    steps: [{ run: x, shell: '${{ matrix.sh }}' }]\n",
+			want: "不支持的 shell",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := mustParse(t, tc.yml)
+			got := Expand(w, ctx())
+			if len(got.Diags) == 0 || !strings.Contains(got.Diags[0].Msg, tc.want) {
+				t.Fatalf("期望包含 %q 的报错，实际 %v", tc.want, got.Diags)
+			}
+		})
 	}
 }
 

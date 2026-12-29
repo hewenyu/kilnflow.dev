@@ -51,6 +51,10 @@ func TestNpmUsage(t *testing.T) {
 		{"set 缺少 scope", []string{"npm", "set", "--account", "a"}, "t", "kiln npm set --account A --scope @SCOPE"},
 		{"set token 为空", []string{"npm", "set", "--account", "a", "--scope", "@s"}, "\n", "token 为空"},
 		{"delete 缺少账号", []string{"npm", "delete"}, "", "kiln npm delete --account A"},
+		{"delete 不接受 --scope", []string{"npm", "delete", "--account", "a", "--scope", "@s"}, "", "kiln npm delete："},
+		{"list 不接受 --account", []string{"npm", "list", "--account", "a"}, "", "kiln npm list："},
+		{"list 不接受 --scope", []string{"npm", "list", "--scope", "@s"}, "", "kiln npm list："},
+		{"list 不接受 --registry", []string{"npm", "list", "--registry", "https://r.example/"}, "", "kiln npm list："},
 		{"未知子命令", []string{"npm", "show"}, "", "kiln npm set|list|delete"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

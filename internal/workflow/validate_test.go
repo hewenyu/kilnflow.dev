@@ -164,4 +164,174 @@ jobs:
     steps: [{ run: x, env: { S: "${{ secrets.S }}" } }]
 `)
 	})
+
+	t.Run("release.assets 和 release.npm 延迟字段校验 secrets/上下文/语法", func(t *testing.T) {
+		base := "on: push\njobs:\n  b:\n    runs-on: linux/arm64\n    outputs: { bin: dist }\n    steps: [{ run: x }]\n  rel:\n    needs: [b]\n    release:\n"
+		for _, tc := range []struct {
+			name string
+			rel  string
+			want string
+		}{
+			{
+				name: "release.assets.name 禁 secrets",
+				rel:  "      assets: [{ from: b.bin, archive: tar.gz, name: 'app-${{ secrets.TOK }}' }]\n      github: {}\n",
+				want: "release.assets.name 不能引用 secrets",
+			},
+			{
+				name: "release.assets.name 禁未知上下文 vars",
+				rel:  "      assets: [{ from: b.bin, archive: tar.gz, name: 'app-${{ vars.X }}' }]\n      github: {}\n",
+				want: "只能引用 matrix 和 github 上下文",
+			},
+			{
+				name: "release.assets.name 表达式语法错误",
+				rel:  "      assets: [{ from: b.bin, archive: tar.gz, name: 'app-${{ (1 }}' }]\n      github: {}\n",
+				want: "release.assets.name：表达式",
+			},
+			{
+				name: "release.npm.name 禁 secrets",
+				rel:  "      npm: [{ from: b.bin, name: 'pkg-${{ secrets.X }}', access: public }]\n",
+				want: "release.npm.name 不能引用 secrets",
+			},
+			{
+				name: "release.npm.dist-tag 禁 vars",
+				rel:  "      npm: [{ from: b.bin, name: pkg, access: public, dist-tag: '${{ vars.TAG }}' }]\n",
+				want: "release.npm.dist-tag 只能引用 matrix 和 github 上下文",
+			},
+			{
+				name: "release.npm.package 嵌套字段禁 secrets",
+				rel:  "      npm: [{ from: b.bin, name: pkg, access: public, package: { meta: { tok: '${{ secrets.K }}' } } }]\n",
+				want: "release.npm.package.meta.tok 不能引用 secrets",
+			},
+			{
+				name: "release.npm.package 数组元素禁未知上下文",
+				rel:  "      npm: [{ from: b.bin, name: pkg, access: public, package: { keywords: ['${{ inputs.k }}'] } }]\n",
+				want: "release.npm.package.keywords[0] 只能引用 matrix 和 github 上下文",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, diags := Parse("x.yml", []byte(base+tc.rel))
+				wantDiag(t, diags, tc.want)
+			})
+		}
+
+		// 合法引用 matrix 与 github 应通过
+		mustParse(t, base+`      assets: [{ from: b.bin, archive: tar.gz, name: "app-${{ matrix.os }}-${{ github.ref_name }}" }]
+      github: {}
+      npm:
+        - from: b.bin
+          name: "pkg-${{ matrix.os }}"
+          access: public
+          dist-tag: "${{ github.ref_name }}"
+          package:
+            description: "for ${{ matrix.os }}"
+            keywords: ["${{ github.repository_owner }}"]
+`)
+	})
+}
+
+func TestNestedMappingDuplicateAndMergeKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		yml  string
+		want string
+	}{
+		{
+			name: "matrix.include 重复键",
+			yml: `on: push
+jobs:
+  a:
+    strategy:
+      matrix:
+        include:
+          - os: linux/amd64
+            os: darwin/arm64
+    runs-on: "${{ matrix.os }}"
+    steps: [{ run: x }]
+`,
+			want: "字段 os 重复",
+		},
+		{
+			name: "matrix.include 合并键 <<",
+			yml: `on: push
+jobs:
+  a:
+    strategy:
+      matrix:
+        include:
+          - <<: { os: linux/amd64 }
+    runs-on: linux/amd64
+    steps: [{ run: x }]
+`,
+			want: "不支持 YAML 合并键 <<",
+		},
+		{
+			name: "release.npm.package 重复键",
+			yml: `on: push
+jobs:
+  b:
+    runs-on: linux/arm64
+    outputs: { bin: dist }
+    steps: [{ run: x }]
+  rel:
+    needs: [b]
+    release:
+      npm:
+        - from: b.bin
+          name: pkg
+          access: public
+          package:
+            license: MIT
+            license: Apache-2.0
+`,
+			want: "字段 license 重复",
+		},
+		{
+			name: "release.npm.package 嵌套合并键 <<",
+			yml: `on: push
+jobs:
+  b:
+    runs-on: linux/arm64
+    outputs: { bin: dist }
+    steps: [{ run: x }]
+  rel:
+    needs: [b]
+    release:
+      npm:
+        - from: b.bin
+          name: pkg
+          access: public
+          package:
+            meta:
+              <<: { a: 1 }
+`,
+			want: "不支持 YAML 合并键 <<",
+		},
+		{
+			name: "release.runtimes.env 重复键",
+			yml: `on: push
+jobs:
+  b:
+    runs-on: linux/arm64
+    outputs: { bin: dist }
+    steps: [{ run: x }]
+  rel:
+    needs: [b]
+    release:
+      runtimes:
+        - from: b.bin
+          name: rt
+          version: "1.0.0"
+          platform: linux/amd64
+          env:
+            A: "1"
+            A: "2"
+`,
+			want: "字段 A 重复",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, diags := Parse("x.yml", []byte(tc.yml))
+			wantDiag(t, diags, tc.want)
+		})
+	}
 }

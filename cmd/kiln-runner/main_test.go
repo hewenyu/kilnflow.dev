@@ -43,6 +43,19 @@ func TestRun(t *testing.T) {
 		{name: "enroll 配置损坏", args: []string{"enroll", "--token", "x"}, wantCode: exitError, wantStderr: "config.toml"},
 		{name: "enroll -h 不读配置", args: []string{"enroll", "-h"}, wantCode: exitOK, wantStderr: "-server"},
 		{name: "run-ephemeral -h 不读配置", args: []string{"run-ephemeral", "-h"}, wantCode: exitOK, wantStderr: "-cloud-metadata"},
+		{name: "run --help 不启动", args: []string{"run", "--help"}, wantCode: exitOK, wantStderr: "kiln-runner run"},
+		{name: "run 多余参数拒绝", args: []string{"run", "extra"}, wantCode: exitUsage, wantStderr: "多余的参数"},
+		{name: "launch --help 不启动", args: []string{"launch", "--help"}, wantCode: exitOK, wantStderr: "kiln-runner launch"},
+		{name: "launch 多余参数拒绝", args: []string{"launch", "--bogus"}, wantCode: exitUsage},
+		{name: "drain --help 不改状态", args: []string{"drain", "--help"}, wantCode: exitOK, wantStderr: "kiln-runner drain"},
+		{name: "drain 多余参数拒绝", args: []string{"drain", "--bogus"}, wantCode: exitUsage},
+		{name: "undrain --help 不改状态", args: []string{"undrain", "--help"}, wantCode: exitOK, wantStderr: "kiln-runner undrain"},
+		{name: "undrain 多余参数拒绝", args: []string{"undrain", "extra"}, wantCode: exitUsage, wantStderr: "多余的参数"},
+		{name: "service --help", args: []string{"service", "--help"}, wantCode: exitOK, wantStdout: "service install"},
+		{name: "service install --help 不安装", args: []string{"service", "install", "--help"}, wantCode: exitOK, wantStderr: "service install"},
+		{name: "service install 多余参数拒绝", args: []string{"service", "install", "extra"}, wantCode: exitUsage, wantStderr: "多余的参数"},
+		{name: "service uninstall --help 不卸载", args: []string{"service", "uninstall", "--help"}, wantCode: exitOK, wantStderr: "service uninstall"},
+		{name: "service uninstall 多余参数拒绝", args: []string{"service", "uninstall", "extra"}, wantCode: exitUsage, wantStderr: "多余的参数"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -3,7 +3,6 @@ package web
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -255,7 +254,7 @@ func (d *Dashboard) pageAutoscaling(w http.ResponseWriter, r *http.Request, _ *s
 func (d *Dashboard) postAutoscalingGlobal(w http.ResponseWriter, r *http.Request, se *session) {
 	enabled, ok := parseStrictBool(lastFormValue(r, "enabled"))
 	if !ok {
-		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingActionFailed, strArg(argReason, "无效的开关参数")))
+		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingErrInvalidBool))
 		return
 	}
 	if _, err := d.admin.SetAutoscaleGlobalEnabled(r.Context(), enabled, se.Login); err != nil {
@@ -292,14 +291,14 @@ func readProviderForm(r *http.Request) (*formState, providerFormData) {
 	if rawID := f.Values["id"]; rawID != "" {
 		id, err := strconv.ParseInt(rawID, 10, 64)
 		if err != nil || id <= 0 {
-			f.failText("id", rawText("无效的云账号 ID"))
+			f.failText("id", message(msgAutoscalingErrProviderID))
 		} else {
 			data.id = id
 		}
 	}
 	data.name = f.Values["name"]
 	if data.name == "" {
-		f.failText("name", rawText("请填写云账号名称"))
+		f.failText("name", message(msgAutoscalingErrProviderName))
 	}
 	data.kind = f.Values["kind"]
 	if data.kind == "" {
@@ -322,10 +321,10 @@ func (d *Dashboard) postAutoscalingProvider(w http.ResponseWriter, r *http.Reque
 	ctx := r.Context()
 	f, data := readProviderForm(r)
 	if data.id == 0 && len(data.creds) == 0 {
-		f.failText("credentials_json", rawText("新建云账号时必须填写凭据 JSON"))
+		f.failText("credentials_json", message(msgAutoscalingErrCredsRequired))
 	}
 	if (data.id == 0 || len(data.creds) > 0) && !d.cfg.MasterKeyConfigured {
-		f.failText(formGeneral, rawText("未配置 KILN_MASTER_KEY，无法加密保存云账号凭据"))
+		f.failText(formGeneral, message(msgAutoscalingErrMasterKey))
 	}
 	if f.Failed() {
 		d.renderAutoscaling(w, r, f, http.StatusUnprocessableEntity)
@@ -363,7 +362,7 @@ func (d *Dashboard) postAutoscalingProvider(w http.ResponseWriter, r *http.Reque
 	}
 	if err != nil {
 		if dup, ok := errors.AsType[*admin.CloudDuplicateNameError](err); ok {
-			f.failText("name", rawText(dup.Error()))
+			f.failText("name", message(msgAutoscalingErrProviderDup, strArg(argName, dup.Name)))
 		} else {
 			d.failAutoscalingForm(r, f, formGeneral, err)
 		}
@@ -382,12 +381,12 @@ func (d *Dashboard) postAutoscalingProvider(w http.ResponseWriter, r *http.Reque
 func (d *Dashboard) postAutoscalingProviderToggle(w http.ResponseWriter, r *http.Request, se *session) {
 	id := pathID(r)
 	if id <= 0 {
-		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingActionFailed, strArg(argReason, "无效的云账号 ID")))
+		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingErrProviderID))
 		return
 	}
 	enabled, ok := parseStrictBool(lastFormValue(r, "enabled"))
 	if !ok {
-		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingActionFailed, strArg(argReason, "无效的开关参数")))
+		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingErrInvalidBool))
 		return
 	}
 	prov, err := d.admin.SetCloudProviderEnabled(r.Context(), id, "", enabled, se.Login)
@@ -405,7 +404,7 @@ func (d *Dashboard) postAutoscalingProviderToggle(w http.ResponseWriter, r *http
 func (d *Dashboard) postAutoscalingProviderTest(w http.ResponseWriter, r *http.Request, se *session) {
 	id := pathID(r)
 	if id <= 0 {
-		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingActionFailed, strArg(argReason, "无效的云账号 ID")))
+		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingErrProviderID))
 		return
 	}
 	res, err := d.admin.TestCloudProvider(r.Context(), id, "", se.Login)
@@ -424,7 +423,7 @@ func (d *Dashboard) postAutoscalingProviderTest(w http.ResponseWriter, r *http.R
 func (d *Dashboard) postAutoscalingProviderDelete(w http.ResponseWriter, r *http.Request, se *session) {
 	id := pathID(r)
 	if id <= 0 {
-		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingActionFailed, strArg(argReason, "无效的云账号 ID")))
+		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingErrProviderID))
 		return
 	}
 	deleted, err := d.admin.DeleteCloudProvider(r.Context(), id, "", se.Login)
@@ -479,18 +478,18 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	if rawID := f.Values["id"]; rawID != "" {
 		id, err := strconv.ParseInt(rawID, 10, 64)
 		if err != nil || id <= 0 {
-			f.failText("id", rawText("无效的模板 ID"))
+			f.failText("id", message(msgAutoscalingErrTemplateID))
 		} else {
 			data.id = id
 		}
 	}
 	provID, err := strconv.ParseInt(f.Values["provider_id"], 10, 64)
 	if err != nil || provID <= 0 {
-		f.failText("provider_id", rawText("请选择云账号"))
+		f.failText("provider_id", message(msgAutoscalingErrProviderRequired))
 	}
 	name := f.Values["name"]
 	if name == "" {
-		f.failText("name", rawText("请填写模板名称"))
+		f.failText("name", message(msgAutoscalingErrTemplateName))
 	}
 	pool := f.Values["pool"]
 	if pool == "" {
@@ -503,18 +502,18 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 		f.Values["scale_mode"] = string(mode)
 	}
 	if !admin.ValidScaleMode(mode) {
-		f.failText("scale_mode", rawText("扩容模式必须是 off、missing_only 或 auto"))
+		f.failText("scale_mode", message(msgAutoscalingErrScaleMode))
 	}
 	platforms := splitList(f.Values["platforms"])
 	if len(platforms) == 0 {
-		f.failText("platforms", rawText("请至少填写一个目标平台"))
+		f.failText("platforms", message(msgAutoscalingErrPlatformsReq))
 	}
 	executors := splitList(f.Values["executors"])
 	if len(executors) == 0 {
-		f.failText("executors", rawText("请至少填写一个执行器"))
+		f.failText("executors", message(msgAutoscalingErrExecutorsReq))
 	}
-	cpu := parsePositiveFloatField(f, "cpu", "CPU 核数必须大于 0")
-	memGiB := parsePositiveFloatField(f, "memory_gib", "内存（GiB）必须大于 0")
+	cpu := parsePositiveFloatField(f, "cpu", msgAutoscalingErrCPUPositive)
+	memGiB := parsePositiveFloatField(f, "memory_gib", msgAutoscalingErrMemoryPositive)
 	hourlyCost := parseNonNegFloatField(f, "hourly_cost_usd", 0)
 	maxJobs := parseIntField(f, "max_jobs", admin.DefaultTemplateMaxJobs, 1)
 	priority := parseIntField(f, "priority", admin.DefaultTemplatePriority, math.MinInt32)
@@ -628,7 +627,7 @@ func (d *Dashboard) postAutoscalingTemplate(w http.ResponseWriter, r *http.Reque
 	}
 	if err != nil {
 		if dup, ok := errors.AsType[*admin.CloudDuplicateNameError](err); ok {
-			f.failText("name", rawText(dup.Error()))
+			f.failText("name", message(msgAutoscalingErrTemplateDup, strArg(argName, dup.Name)))
 		} else {
 			d.failAutoscalingForm(r, f, formGeneral, err)
 		}
@@ -646,7 +645,7 @@ func (d *Dashboard) postAutoscalingTemplate(w http.ResponseWriter, r *http.Reque
 func (d *Dashboard) postAutoscalingTemplateMode(w http.ResponseWriter, r *http.Request, se *session) {
 	id := pathID(r)
 	if id <= 0 {
-		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingActionFailed, strArg(argReason, "无效的模板 ID")))
+		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingErrTemplateID))
 		return
 	}
 	mode := autoscale.ScaleMode(strings.TrimSpace(lastFormValue(r, "scale_mode")))
@@ -661,7 +660,7 @@ func (d *Dashboard) postAutoscalingTemplateMode(w http.ResponseWriter, r *http.R
 func (d *Dashboard) postAutoscalingTemplateDelete(w http.ResponseWriter, r *http.Request, se *session) {
 	id := pathID(r)
 	if id <= 0 {
-		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingActionFailed, strArg(argReason, "无效的模板 ID")))
+		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingErrTemplateID))
 		return
 	}
 	deleted, err := d.admin.DeleteCloudTemplate(r.Context(), id, "", se.Login)
@@ -675,7 +674,7 @@ func (d *Dashboard) postAutoscalingTemplateDelete(w http.ResponseWriter, r *http
 func (d *Dashboard) postAutoscalingInstanceTerminate(w http.ResponseWriter, r *http.Request, se *session) {
 	id := pathID(r)
 	if id <= 0 {
-		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingActionFailed, strArg(argReason, "无效的实例 ID")))
+		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingErrInstanceID))
 		return
 	}
 	inst, err := d.admin.TerminateCloudInstance(r.Context(), id, "", se.Login)
@@ -727,16 +726,16 @@ func parseIntField(f *formState, key string, def, minVal int) int {
 	}
 	v, err := strconv.Atoi(raw)
 	if err != nil || v < minVal {
-		f.failText(key, rawText(fmt.Sprintf("%s 必须是不少于 %d 的整数", key, minVal)))
+		f.failText(key, message(msgAutoscalingErrIntMin, strArg(argName, key), intArg(argMin, int64(minVal))))
 		return def
 	}
 	return v
 }
 
-func parsePositiveFloatField(f *formState, key, msg string) float64 {
+func parsePositiveFloatField(f *formState, key string, msg msgID) float64 {
 	v, err := strconv.ParseFloat(f.Values[key], 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
-		f.failText(key, rawText(msg))
+		f.failText(key, message(msg))
 		return 0
 	}
 	return v
@@ -749,7 +748,7 @@ func parseNonNegFloatField(f *formState, key string, def float64) float64 {
 	}
 	v, err := strconv.ParseFloat(raw, 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-		f.failText(key, rawText(key+" 不能为负数"))
+		f.failText(key, message(msgAutoscalingErrNonNeg, strArg(argName, key)))
 		return def
 	}
 	return v

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -70,7 +71,10 @@ func (a *app) runs(ctx context.Context, args []string) error {
 		rows = append(rows, []string{"#" + strconv.FormatInt(r.Id, 10), r.State, r.Repo, r.Workflow, r.Event, r.Ref, shorten.Hash(r.Sha), ago(r.CreatedAt)})
 	}
 	a.table("RUN\t状态\t仓库\tworkflow\t事件\tref\tcommit\t创建", rows)
-	if m.HasMore && m.NextBefore > 0 {
+	if m.NextAfter > 0 {
+		fmt.Fprintf(a.stdout, "较新一页：kiln runs --after %d\n", m.NextAfter)
+	}
+	if m.NextBefore > 0 {
 		fmt.Fprintf(a.stdout, "更早一页：kiln runs --before %d\n", m.NextBefore)
 	}
 	return nil
@@ -232,21 +236,17 @@ func (a *app) logs(ctx context.Context, args []string) error {
 
 	dst := a.stdout
 	var file *os.File
+	var tmpPath string
 	var buf bytes.Buffer
-	switch {
-	case *outFile != "":
-		f, err := os.Create(*outFile)
-		if err != nil {
-			return fmt.Errorf("创建日志文件 %s：%w", *outFile, err)
+	defer func() {
+		if file != nil {
+			_ = file.Close()
 		}
-		file = f
-		defer func() {
-			if file != nil {
-				_ = file.Close()
-			}
-		}()
-		dst = f
-	case a.jsonOutput:
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if *outFile == "" && a.jsonOutput {
 		dst = &buf
 	}
 
@@ -271,6 +271,15 @@ func (a *app) logs(ctx context.Context, args []string) error {
 		if first {
 			startOff = m.StartOffset
 			first = false
+			if *outFile != "" {
+				f, err := os.CreateTemp(filepath.Dir(*outFile), ".kiln-log-*")
+				if err != nil {
+					return fmt.Errorf("创建临时日志文件 %s：%w", *outFile, err)
+				}
+				file = f
+				tmpPath = f.Name()
+				dst = f
+			}
 		}
 		lastResp = m
 		if len(m.Data) > 0 {
@@ -298,6 +307,10 @@ func (a *app) logs(ctx context.Context, args []string) error {
 			return fmt.Errorf("关闭日志文件 %s：%w", *outFile, err)
 		}
 		file = nil
+		if err := os.Rename(tmpPath, *outFile); err != nil {
+			return fmt.Errorf("保存日志文件 %s：%w", *outFile, err)
+		}
+		tmpPath = ""
 		if a.jsonOutput {
 			return a.writeJSON(map[string]any{
 				"ok":                 true,

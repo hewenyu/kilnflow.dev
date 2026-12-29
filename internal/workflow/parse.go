@@ -553,7 +553,7 @@ func (d *decoder) parseMatrix(v *yaml.Node, s *Strategy) {
 			if key == matrixInclude {
 				s.IncludeOrder = appendIncludeKeys(s.IncludeOrder, val)
 			}
-			m[key] = toValue(val)
+			m[key] = d.toValue(val, "matrix."+key)
 		}
 	}
 	s.Matrix = m

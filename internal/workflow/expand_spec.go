@@ -122,7 +122,7 @@ func expandRelease(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
 }
 
 // expandExecutor 确定平台和执行方式，并检查 runtime。
-func (x *expander) expandExecutor(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
+func (x *expander) expandExecutor(spec *Spec, j *Job, cx jobContexts, in *interpolator, skipped bool) {
 	before := len(in.errs)
 	spec.Platform = in.str("runs-on", j.RunsOn, cx.run)
 	platformOK := len(in.errs) == before
@@ -147,7 +147,7 @@ func (x *expander) expandExecutor(spec *Spec, j *Job, cx jobContexts, in *interp
 	}
 	spec.Executor = executor
 	spec.Runtimes = j.Runtimes
-	if platformOK && x.pc.CheckRuntime != nil {
+	if !skipped && platformOK && x.pc.CheckRuntime != nil {
 		for _, rt := range j.Runtimes {
 			if err := x.pc.CheckRuntime(rt, spec.Platform); err != nil {
 				in.fail(err)
@@ -210,9 +210,33 @@ func expandServices(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
 	}
 }
 
+func checkStepShell(in *interpolator, shell, platform string, executor ExecutorKind) {
+	switch shell {
+	case "", "bash", "sh", "pwsh", "powershell", "python":
+		return
+	case "cmd":
+		if ValidPlatform(platform) && (!strings.HasPrefix(platform, "windows/") || executor != ExecutorHost) {
+			in.fail(fmt.Errorf("shell %q 仅支持 Windows 宿主机", shell))
+		}
+		return
+	}
+	if strings.Contains(shell, "{0}") && len(strings.Fields(shell)) > 0 {
+		return
+	}
+	in.fail(fmt.Errorf("不支持的 shell %q（可用 pwsh、powershell、cmd、bash、sh、python，或包含 {0} 的自定义命令）", shell))
+}
+
 // expandSteps 展开 steps：if 为 false 的 step 直接去掉。
 func (x *expander) expandSteps(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
-	shell := cmp.Or(j.Defaults.Shell, x.w.Defaults.Shell, defaultShellForPlatform(spec.Platform))
+	rawDefaultShell := cmp.Or(j.Defaults.Shell, x.w.Defaults.Shell)
+	defaultShell := defaultShellForPlatform(spec.Platform)
+	if rawDefaultShell != "" {
+		before := len(in.errs)
+		expanded := in.str("defaults.run.shell", rawDefaultShell, cx.run)
+		if len(in.errs) == before && expanded != "" {
+			defaultShell = expanded
+		}
+	}
 	wd := cmp.Or(j.Defaults.WorkingDirectory, x.w.Defaults.WorkingDirectory)
 	for i, s := range j.Steps {
 		if s.If != "" {
@@ -227,10 +251,23 @@ func (x *expander) expandSteps(spec *Spec, j *Job, cx jobContexts, in *interpola
 		}
 		stepWD := in.str("steps.working-directory", cmp.Or(s.WorkingDirectory, wd), cx.run)
 		checkSlashPath(in, "steps.working-directory", stepWD)
+		stepShell := defaultShell
+		shellOK := true
+		if s.Shell != "" {
+			before := len(in.errs)
+			expanded := in.str("steps.shell", s.Shell, cx.run)
+			shellOK = len(in.errs) == before
+			if shellOK && expanded != "" {
+				stepShell = expanded
+			}
+		}
+		if shellOK {
+			checkStepShell(in, stepShell, spec.Platform, spec.Executor)
+		}
 		st := StepSpec{
 			Name:             in.str("steps.name", s.Name, cx.run),
 			Run:              in.str("steps.run", s.Run, cx.run),
-			Shell:            cmp.Or(s.Shell, shell),
+			Shell:            stepShell,
 			WorkingDirectory: stepWD,
 			ContinueOnError:  s.ContinueOnError,
 		}

@@ -123,14 +123,23 @@ func (a *app) execute(ctx context.Context, args []string) error {
 	case "enroll":
 		return a.enroll(ctx, rest)
 	case "run":
+		if err := a.noArgs("run", "前台运行 Runner", rest); err != nil {
+			return err
+		}
 		return a.runForeground(ctx)
 	case "run-ephemeral":
 		return a.runEphemeral(ctx, rest)
 	case "launch":
+		if err := a.noArgs("launch", "服务入口：按 bin/state.json 启动当前版本或正在试的新版本", rest); err != nil {
+			return err
+		}
 		return runner.Launch(ctx, runner.DefaultDir())
 	case "service":
 		return a.service(ctx, rest)
 	case "drain", "undrain":
+		if err := a.noArgs(cmd, "停止或恢复领取新任务", rest); err != nil {
+			return err
+		}
 		return a.drain(cmd == "drain")
 	case "doctor":
 		return a.doctor(ctx, rest)
@@ -363,12 +372,36 @@ func (a *app) runEphemeral(ctx context.Context, args []string) error {
 	return nil
 }
 
+func (a *app) noArgs(name, desc string, args []string) error {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(a.stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(a.stderr, "用法：kiln-runner %s\n  %s\n", name, desc)
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return &usageError{}
+	}
+	if fs.NArg() > 0 {
+		return usageErrorf("多余的参数 %q", fs.Args())
+	}
+	return nil
+}
+
 func (a *app) service(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return usageErrorf("用法：kiln-runner service install | uninstall")
 	}
 	switch args[0] {
+	case "-h", "--help", "help":
+		fmt.Fprintln(a.stdout, "用法：kiln-runner service install | uninstall")
+		return nil
 	case "install":
+		if err := a.noArgs("service install", "安装为开机自启的服务", args[1:]); err != nil {
+			return err
+		}
 		cfg, err := loadConfig()
 		if err != nil {
 			return err
@@ -382,6 +415,9 @@ func (a *app) service(ctx context.Context, args []string) error {
 		}
 		fmt.Fprintf(a.stdout, "服务已安装并启动：%s\n日志：%s（按天切分，保留 7 天）\n", p, filepath.Join(cfg.LogDir(), runner.LogName+"-<日期>.log"))
 	case "uninstall":
+		if err := a.noArgs("service uninstall", "卸载开机自启服务", args[1:]); err != nil {
+			return err
+		}
 		cfg, err := loadConfig()
 		if err != nil {
 			return err

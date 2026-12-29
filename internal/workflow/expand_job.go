@@ -136,7 +136,7 @@ func (x *expander) expandJob(j *Job, combo map[string]any, order []string) (*Pla
 		im := *j.Image
 		spec.Image = &im
 	default:
-		x.expandExecutor(spec, j, cx, &in)
+		x.expandExecutor(spec, j, cx, &in, pj.SkipReason != "")
 		expandSigning(spec, j, cx, &in)
 		expandMSVC(spec, j, cx, &in)
 		if j.Buildkit {

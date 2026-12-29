@@ -208,9 +208,16 @@ func filterRegexp(p string) (*regexp.Regexp, error) {
 	return regexp.Compile(b.String())
 }
 
-// classEnd 返回字符类中结束 ']' 的位置：跳过反斜杠转义的字符；紧跟在 '[' 后的 ']' 按字面处理。
+// classEnd 返回字符类中结束 ']' 的位置：跳过反斜杠转义的字符；紧跟在 '[' 或 '[^' 后的 ']' 按字面处理。
 func classEnd(p string, start int) int {
-	for k := start; k < len(p); k++ {
+	k := start
+	if k < len(p) && p[k] == '^' {
+		k++
+	}
+	if k < len(p) && p[k] == ']' {
+		k++
+	}
+	for ; k < len(p); k++ {
 		switch p[k] {
 		case '\\':
 			k++

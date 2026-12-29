@@ -213,6 +213,12 @@ func TestScopeUsageErrors(t *testing.T) {
 		{name: "env delete 缺少名称", args: []string{"env", "delete", "--repo", "o/r"}, want: "用法：kiln env delete NAME"},
 		{name: "env delete 缺少作用域", args: []string{"env", "delete", "prod"}, want: "需要 --account 或 --repo"},
 		{name: "env 不支持 --env", args: []string{"env", "set", "prod", "--repo", "o/r", "--env", "x"}, want: "kiln env set："},
+		{name: "env list 不接受 --repo", args: []string{"env", "list", "--repo", "o/r"}, want: "kiln env list："},
+		{name: "env delete 不接受 --ref", args: []string{"env", "delete", "prod", "--repo", "o/r", "--ref", "refs/tags/*"}, want: "kiln env delete："},
+		{name: "env set 不能同时给 account 和 repo", args: []string{"env", "set", "prod", "--account", "a", "--repo", "o/r"}, want: "--account 和 --repo 不能同时指定"},
+		{name: "env delete 不能同时给 account 和 repo", args: []string{"env", "delete", "prod", "--account", "a", "--repo", "o/r"}, want: "--account 和 --repo 不能同时指定"},
+		{name: "secret list 不能同时给 account 和 repo", args: []string{"secret", "list", "--account", "a", "--repo", "o/r"}, want: "--account 和 --repo 不能同时指定"},
+		{name: "var list 不能同时给 account 和 repo", args: []string{"var", "list", "--account", "a", "--repo", "o/r"}, want: "--account 和 --repo 不能同时指定"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
