@@ -32,10 +32,11 @@ const (
 )
 
 type driverOptions struct {
-	httpClient *http.Client
-	apiURL     string
-	oauthURL   string
-	now        func() time.Time
+	httpClient         *http.Client
+	apiURL             string
+	resourceManagerURL string
+	oauthURL           string
+	now                func() time.Time
 }
 
 // Option 自定义 GCP Driver 的底层依赖（主要用于测试注入）。
@@ -49,6 +50,11 @@ func WithHTTPClient(c *http.Client) Option {
 // WithAPIURL 覆盖 Compute Engine API 基础地址。
 func WithAPIURL(rawURL string) Option {
 	return func(o *driverOptions) { o.apiURL = strings.TrimRight(strings.TrimSpace(rawURL), "/") }
+}
+
+// WithResourceManagerURL 覆盖 Cloud Resource Manager API 基础地址（用于 testIamPermissions）。
+func WithResourceManagerURL(rawURL string) Option {
+	return func(o *driverOptions) { o.resourceManagerURL = strings.TrimRight(strings.TrimSpace(rawURL), "/") }
 }
 
 // WithTokenURL 覆盖 OAuth2 令牌交换地址。
@@ -113,11 +119,20 @@ func (d *driver) Open(cfgJSON, credsJSON []byte) (cloud.Provider, error) {
 		nowFn = time.Now
 	}
 	apiURL := cmp.Or(d.opts.apiURL, cfg.APIURL, defaultAPIURL)
+	crmURL := d.opts.resourceManagerURL
+	if crmURL == "" {
+		if apiURL != defaultAPIURL {
+			crmURL = apiURL
+		} else {
+			crmURL = defaultResourceManagerURL
+		}
+	}
 	oauthURL := cmp.Or(d.opts.oauthURL, cfg.TokenURL, sa.TokenURI, defaultOAuthURL)
 
 	return &provider{
 		cfg:        cfg,
 		apiURL:     apiURL,
+		crmURL:     crmURL,
 		httpClient: httpClient,
 		tokens: &tokenSource{
 			sa:         sa,
@@ -131,6 +146,7 @@ func (d *driver) Open(cfgJSON, credsJSON []byte) (cloud.Provider, error) {
 type provider struct {
 	cfg        ProviderConfig
 	apiURL     string
+	crmURL     string
 	httpClient *http.Client
 	tokens     *tokenSource
 }

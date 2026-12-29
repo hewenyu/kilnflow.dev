@@ -11,12 +11,13 @@ import (
 )
 
 const (
-	defaultNetwork    = "global/networks/default"
-	defaultClusterTag = "kiln"
-	defaultDiskSizeGB = 50
-	defaultDiskType   = "pd-balanced"
-	defaultAPIURL     = "https://compute.googleapis.com"
-	maxGCPLabelLen    = 63
+	defaultNetwork            = "global/networks/default"
+	defaultClusterTag         = "kiln"
+	defaultDiskSizeGB         = 50
+	defaultDiskType           = "pd-balanced"
+	defaultAPIURL             = "https://compute.googleapis.com"
+	defaultResourceManagerURL = "https://cloudresourcemanager.googleapis.com"
+	maxGCPLabelLen            = 63
 )
 
 // ProviderConfig 描述 GCP Compute Engine 项目级连接配置。

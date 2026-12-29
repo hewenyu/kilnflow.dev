@@ -134,6 +134,66 @@ type Driver interface {
 	Open(cfgJSON []byte, credsJSON []byte) (Provider, error)
 }
 
+// ConnectionCheckStatus 表示单项只读连通性检查的状态。
+type ConnectionCheckStatus string
+
+const (
+	CheckStatusVerified   ConnectionCheckStatus = "verified"
+	CheckStatusUnverified ConnectionCheckStatus = "unverified"
+	CheckStatusFailed     ConnectionCheckStatus = "failed"
+)
+
+// ConnectionCheck 描述测试连接中的一项只读检查结果。
+type ConnectionCheck struct {
+	Name    string                `json:"name"`
+	Status  ConnectionCheckStatus `json:"status"`
+	Message string                `json:"message,omitempty"`
+}
+
+// ConnectionReport 描述结构化的云账号只读连通性诊断结果。
+type ConnectionReport struct {
+	OK           bool              `json:"ok"`
+	AuthMode     string            `json:"auth_mode,omitempty"`
+	Identity     string            `json:"identity,omitempty"`
+	Checks       []ConnectionCheck `json:"checks,omitempty"`
+	Verified     []string          `json:"verified,omitempty"`
+	Unverified   []string          `json:"unverified,omitempty"`
+	ErrorMessage string            `json:"error_message,omitempty"`
+}
+
+// ConnectionDiagnostic 是支持结构化只读分项诊断的可选 Provider 扩展接口。
+type ConnectionDiagnostic interface {
+	DiagnoseConnection(ctx context.Context) (*ConnectionReport, error)
+}
+
+// DiagnoseConnection 优先执行 Provider 的结构化诊断；未实现扩展接口时回退到 TestConnection。
+func DiagnoseConnection(ctx context.Context, p Provider) (*ConnectionReport, error) {
+	if diag, ok := p.(ConnectionDiagnostic); ok {
+		return diag.DiagnoseConnection(ctx)
+	}
+	err := p.TestConnection(ctx)
+	if err != nil {
+		return &ConnectionReport{
+			OK: false,
+			Checks: []ConnectionCheck{{
+				Name:    "connection",
+				Status:  CheckStatusFailed,
+				Message: err.Error(),
+			}},
+			ErrorMessage: err.Error(),
+		}, err
+	}
+	return &ConnectionReport{
+		OK: true,
+		Checks: []ConnectionCheck{{
+			Name:    "connection",
+			Status:  CheckStatusVerified,
+			Message: "连通性检查通过",
+		}},
+		Verified: []string{"connection"},
+	}, nil
+}
+
 // Provider 面向单个已配置云账号的实例生命周期操作。
 type Provider interface {
 	Kind() Kind

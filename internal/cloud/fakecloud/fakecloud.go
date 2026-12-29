@@ -166,6 +166,7 @@ type Provider struct {
 	failDelete         error
 	failList           error
 	failTestConnection error
+	connectionReport   *cloud.ConnectionReport
 	createDelay        time.Duration
 
 	instances  map[string]cloud.RemoteInstance
@@ -252,6 +253,13 @@ func (p *Provider) SetFailTestConnection(err error) {
 	p.failTestConnection = err
 }
 
+// SetConnectionReport 注入自定义结构化诊断报告（传 nil 恢复默认行为）。
+func (p *Provider) SetConnectionReport(report *cloud.ConnectionReport) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.connectionReport = cloneConnectionReport(report)
+}
+
 // SetCreateDelay 设置 CreateInstance 模拟延迟（遵循 context 取消）。
 func (p *Provider) SetCreateDelay(d time.Duration) {
 	p.mu.Lock()
@@ -304,6 +312,65 @@ func (p *Provider) TestConnection(ctx context.Context) error {
 	defer p.mu.Unlock()
 	p.callCounts.TestConnection++
 	return p.failTestConnection
+}
+
+// DiagnoseConnection 返回结构化的只读诊断结果，供管理面与测试使用。
+func (p *Provider) DiagnoseConnection(ctx context.Context) (*cloud.ConnectionReport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.callCounts.TestConnection++
+	if p.connectionReport != nil {
+		rep := cloneConnectionReport(p.connectionReport)
+		if !rep.OK {
+			if p.failTestConnection != nil {
+				return rep, p.failTestConnection
+			}
+			msg := cmp.Or(rep.ErrorMessage, "连接诊断失败")
+			return rep, &cloud.CloudError{Kind: cloud.ErrAuth, Message: msg}
+		}
+		return rep, nil
+	}
+	if p.failTestConnection != nil {
+		return &cloud.ConnectionReport{
+			OK:       false,
+			AuthMode: "service_account_key",
+			Identity: defaultCredentials,
+			Checks: []cloud.ConnectionCheck{{
+				Name:    "auth",
+				Status:  cloud.CheckStatusFailed,
+				Message: p.failTestConnection.Error(),
+			}},
+			Unverified:   []string{"compute.projects.get", "compute.instances.list", "compute.instances.live_create"},
+			ErrorMessage: p.failTestConnection.Error(),
+		}, p.failTestConnection
+	}
+	return &cloud.ConnectionReport{
+		OK:       true,
+		AuthMode: "service_account_key",
+		Identity: defaultCredentials,
+		Checks: []cloud.ConnectionCheck{
+			{Name: "auth", Status: cloud.CheckStatusVerified, Message: "模拟认证通过"},
+			{Name: "compute.projects.get", Status: cloud.CheckStatusVerified, Message: "模拟项目可访问"},
+			{Name: "compute.instances.list", Status: cloud.CheckStatusVerified, Message: fmt.Sprintf("已列举 %d 台托管实例", len(p.instances))},
+			{Name: "iam.permissions", Status: cloud.CheckStatusUnverified, Message: "模拟环境未静态校验写权限"},
+		},
+		Verified:   []string{"auth", "compute.projects.get", "compute.instances.list"},
+		Unverified: []string{"compute.instances.create", "compute.instances.delete", "compute.instances.live_create"},
+	}, nil
+}
+
+func cloneConnectionReport(in *cloud.ConnectionReport) *cloud.ConnectionReport {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	cp.Checks = slices.Clone(in.Checks)
+	cp.Verified = slices.Clone(in.Verified)
+	cp.Unverified = slices.Clone(in.Unverified)
+	return &cp
 }
 
 // CreateInstance 在内存中创建实例，支持多可用区缺货回退、请求幂等与人工延迟。

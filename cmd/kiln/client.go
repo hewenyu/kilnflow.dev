@@ -141,7 +141,12 @@ func (a *app) client() (apiv1connect.AdminServiceClient, error) {
 		return nil, err
 	}
 	if c.Server == "" || c.Token == "" {
-		return nil, errors.New("还没有登录：kiln login --server https://kiln.example.com")
+		return nil, &cliError{
+			Code:      "not_logged_in",
+			Message:   "还没有登录：kiln login --server https://kiln.example.com",
+			NextSteps: []string{"kiln login --server https://kiln.example.com"},
+			ExitCode:  exitError,
+		}
 	}
 	a.server = c.Server
 	return newClient(c, apiTimeout), nil

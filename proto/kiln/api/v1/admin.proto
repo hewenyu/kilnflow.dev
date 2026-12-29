@@ -76,6 +76,27 @@ service AdminService {
 
   rpc ListOutbox(ListOutboxRequest) returns (ListOutboxResponse);
   rpc RetryOutbox(RetryOutboxRequest) returns (RetryOutboxResponse);
+
+  // 弹性算力管理：全局开关、云账号、模板、实例与月度用量。
+  rpc GetAutoscaleStatus(GetAutoscaleStatusRequest) returns (GetAutoscaleStatusResponse);
+  rpc SetAutoscaleGlobal(SetAutoscaleGlobalRequest) returns (SetAutoscaleGlobalResponse);
+  rpc ListCloudProviders(ListCloudProvidersRequest) returns (ListCloudProvidersResponse);
+  rpc GetCloudProvider(GetCloudProviderRequest) returns (GetCloudProviderResponse);
+  rpc CreateCloudProvider(CreateCloudProviderRequest) returns (CreateCloudProviderResponse);
+  rpc UpdateCloudProvider(UpdateCloudProviderRequest) returns (UpdateCloudProviderResponse);
+  rpc RotateCloudProviderCredentials(RotateCloudProviderCredentialsRequest) returns (RotateCloudProviderCredentialsResponse);
+  rpc SetCloudProviderEnabled(SetCloudProviderEnabledRequest) returns (SetCloudProviderEnabledResponse);
+  rpc TestCloudProvider(TestCloudProviderRequest) returns (TestCloudProviderResponse);
+  rpc DeleteCloudProvider(DeleteCloudProviderRequest) returns (DeleteCloudProviderResponse);
+  rpc ListCloudTemplates(ListCloudTemplatesRequest) returns (ListCloudTemplatesResponse);
+  rpc GetCloudTemplate(GetCloudTemplateRequest) returns (GetCloudTemplateResponse);
+  rpc CreateCloudTemplate(CreateCloudTemplateRequest) returns (CreateCloudTemplateResponse);
+  rpc UpdateCloudTemplate(UpdateCloudTemplateRequest) returns (UpdateCloudTemplateResponse);
+  rpc SetCloudTemplateScaleMode(SetCloudTemplateScaleModeRequest) returns (SetCloudTemplateScaleModeResponse);
+  rpc DeleteCloudTemplate(DeleteCloudTemplateRequest) returns (DeleteCloudTemplateResponse);
+  rpc ListCloudInstances(ListCloudInstancesRequest) returns (ListCloudInstancesResponse);
+  rpc TerminateCloudInstance(TerminateCloudInstanceRequest) returns (TerminateCloudInstanceResponse);
+  rpc GetCloudUsage(GetCloudUsageRequest) returns (GetCloudUsageResponse);
 }
 
 message CreateEnrollTokenRequest {
@@ -758,5 +779,376 @@ message ResolveMergeQueueIssuesRequest {
 }
 
 message ResolveMergeQueueIssuesResponse {}
+
+message CloudMonthSummary {
+  string month = 1;
+  int32 active_instances = 2;
+  int32 booting_instances = 3;
+  int32 launches = 4;
+  int32 preemptions = 5;
+  int64 runtime_seconds = 6;
+  double estimated_cost_usd = 7;
+}
+
+message GetAutoscaleStatusRequest {}
+
+message GetAutoscaleStatusResponse {
+  bool configured = 1;
+  bool global_enabled = 2;
+  repeated string supported_kinds = 3;
+  CloudMonthSummary current_month = 4;
+}
+
+message SetAutoscaleGlobalRequest {
+  bool enabled = 1;
+}
+
+message SetAutoscaleGlobalResponse {
+  bool global_enabled = 1;
+}
+
+// CloudProvider 是云账号的脱敏视图（绝不返回明文凭据）。
+message CloudProvider {
+  int64 id = 1;
+  string name = 2;
+  string kind = 3;
+  bool enabled = 4;
+  int32 max_instances = 5;
+  string project_id = 6;
+  string network = 7;
+  string subnetwork = 8;
+  string cluster_tag = 9;
+  // 临时 VM 运行服务账号（可选，默认空）；严禁与控制面 SA 混用。
+  string vm_service_account_email = 10;
+  bool has_credentials = 11;
+  string credentials_hint = 12;
+  string last_error = 13;
+  int64 last_checked_at = 14;
+  int64 created_at = 15;
+  int64 updated_at = 16;
+}
+
+message ListCloudProvidersRequest {}
+
+message ListCloudProvidersResponse {
+  repeated CloudProvider providers = 1;
+}
+
+message GetCloudProviderRequest {
+  int64 id = 1;
+  string name = 2;
+}
+
+message GetCloudProviderResponse {
+  CloudProvider provider = 1;
+}
+
+message CreateCloudProviderRequest {
+  string name = 1;
+  string kind = 2;
+  optional bool enabled = 3;
+  optional int32 max_instances = 4;
+  string project_id = 5;
+  string network = 6;
+  string subnetwork = 7;
+  string cluster_tag = 8;
+  // 临时 VM 运行服务账号（可选，默认空）；严禁与控制面 SA 混用。
+  string vm_service_account_email = 9;
+  bytes credentials_json = 10;
+}
+
+message CreateCloudProviderResponse {
+  CloudProvider provider = 1;
+}
+
+message UpdateCloudProviderRequest {
+  int64 id = 1;
+  string target_name = 2;
+  optional string name = 3;
+  optional string kind = 4;
+  optional bool enabled = 5;
+  optional int32 max_instances = 6;
+  optional string project_id = 7;
+  optional string network = 8;
+  optional string subnetwork = 9;
+  optional string cluster_tag = 10;
+  optional string vm_service_account_email = 11;
+  // 为空时保留原有加密凭据。
+  bytes credentials_json = 12;
+}
+
+message UpdateCloudProviderResponse {
+  CloudProvider provider = 1;
+}
+
+message RotateCloudProviderCredentialsRequest {
+  int64 id = 1;
+  string name = 2;
+  bytes credentials_json = 3;
+}
+
+message RotateCloudProviderCredentialsResponse {
+  CloudProvider provider = 1;
+}
+
+message SetCloudProviderEnabledRequest {
+  int64 id = 1;
+  string name = 2;
+  bool enabled = 3;
+}
+
+message SetCloudProviderEnabledResponse {
+  CloudProvider provider = 1;
+}
+
+message CloudConnectionCheck {
+  string name = 1;
+  // verified | unverified | failed
+  string status = 2;
+  string message = 3;
+}
+
+message CloudConnectionReport {
+  bool ok = 1;
+  string auth_mode = 2;
+  string identity = 3;
+  repeated CloudConnectionCheck checks = 4;
+  repeated string verified = 5;
+  repeated string unverified = 6;
+  string error_message = 7;
+}
+
+message TestCloudProviderRequest {
+  int64 id = 1;
+  string name = 2;
+}
+
+message TestCloudProviderResponse {
+  CloudProvider provider = 1;
+  CloudConnectionReport report = 2;
+}
+
+message DeleteCloudProviderRequest {
+  int64 id = 1;
+  string name = 2;
+}
+
+message DeleteCloudProviderResponse {
+  int64 id = 1;
+  string name = 2;
+}
+
+message CloudTemplate {
+  int64 id = 1;
+  int64 provider_id = 2;
+  string provider_name = 3;
+  string provider_kind = 4;
+  string name = 5;
+  string pool = 6;
+  string scale_mode = 7;
+  repeated string platforms = 8;
+  repeated string executors = 9;
+  double cpu = 10;
+  int64 memory_bytes = 11;
+  int32 max_jobs = 12;
+  bool spot = 13;
+  double hourly_cost_usd = 14;
+  int32 priority = 15;
+  int32 max_instances = 16;
+  int32 queue_grace_seconds = 17;
+  int32 idle_timeout_seconds = 18;
+  int32 first_idle_timeout_seconds = 19;
+  int32 max_lifetime_seconds = 20;
+  string machine_type = 21;
+  string image = 22;
+  int64 disk_size_gb = 23;
+  string disk_type = 24;
+  repeated string zones = 25;
+  bool external_ip = 26;
+  string runner_download_url = 27;
+  string startup_extra = 28;
+  repeated string network_tags = 29;
+  int64 cooldown_until = 30;
+  string last_error = 31;
+  int64 created_at = 32;
+  int64 updated_at = 33;
+}
+
+message ListCloudTemplatesRequest {
+  int64 provider_id = 1;
+  string provider_name = 2;
+}
+
+message ListCloudTemplatesResponse {
+  repeated CloudTemplate templates = 1;
+}
+
+message GetCloudTemplateRequest {
+  int64 id = 1;
+  string name = 2;
+}
+
+message GetCloudTemplateResponse {
+  CloudTemplate template = 1;
+}
+
+message CreateCloudTemplateRequest {
+  int64 provider_id = 1;
+  string provider_name = 2;
+  string name = 3;
+  string pool = 4;
+  string scale_mode = 5;
+  repeated string platforms = 6;
+  repeated string executors = 7;
+  double cpu = 8;
+  int64 memory_bytes = 9;
+  optional int32 max_jobs = 10;
+  optional bool spot = 11;
+  double hourly_cost_usd = 12;
+  optional int32 priority = 13;
+  optional int32 max_instances = 14;
+  optional int32 queue_grace_seconds = 15;
+  optional int32 idle_timeout_seconds = 16;
+  optional int32 first_idle_timeout_seconds = 17;
+  optional int32 max_lifetime_seconds = 18;
+  string machine_type = 19;
+  string image = 20;
+  optional int64 disk_size_gb = 21;
+  string disk_type = 22;
+  repeated string zones = 23;
+  optional bool external_ip = 24;
+  string runner_download_url = 25;
+  string startup_extra = 26;
+  repeated string network_tags = 27;
+}
+
+message CreateCloudTemplateResponse {
+  CloudTemplate template = 1;
+}
+
+message UpdateCloudTemplateRequest {
+  int64 id = 1;
+  string target_name = 2;
+  optional int64 provider_id = 3;
+  optional string provider_name = 4;
+  optional string name = 5;
+  optional string pool = 6;
+  optional string scale_mode = 7;
+  repeated string platforms = 8;
+  bool set_platforms = 9;
+  repeated string executors = 10;
+  bool set_executors = 11;
+  optional double cpu = 12;
+  optional int64 memory_bytes = 13;
+  optional int32 max_jobs = 14;
+  optional bool spot = 15;
+  optional double hourly_cost_usd = 16;
+  optional int32 priority = 17;
+  optional int32 max_instances = 18;
+  optional int32 queue_grace_seconds = 19;
+  optional int32 idle_timeout_seconds = 20;
+  optional int32 first_idle_timeout_seconds = 21;
+  optional int32 max_lifetime_seconds = 22;
+  optional string machine_type = 23;
+  optional string image = 24;
+  optional int64 disk_size_gb = 25;
+  optional string disk_type = 26;
+  repeated string zones = 27;
+  bool set_zones = 28;
+  optional bool external_ip = 29;
+  optional string runner_download_url = 30;
+  optional string startup_extra = 31;
+  repeated string network_tags = 32;
+  bool set_network_tags = 33;
+}
+
+message UpdateCloudTemplateResponse {
+  CloudTemplate template = 1;
+}
+
+message SetCloudTemplateScaleModeRequest {
+  int64 id = 1;
+  string name = 2;
+  string scale_mode = 3;
+}
+
+message SetCloudTemplateScaleModeResponse {
+  CloudTemplate template = 1;
+}
+
+message DeleteCloudTemplateRequest {
+  int64 id = 1;
+  string name = 2;
+}
+
+message DeleteCloudTemplateResponse {
+  int64 id = 1;
+  string name = 2;
+}
+
+message CloudInstance {
+  int64 id = 1;
+  int64 provider_id = 2;
+  string provider_name = 3;
+  string provider_kind = 4;
+  int64 template_id = 5;
+  string template_name = 6;
+  string name = 7;
+  string zone = 8;
+  string provider_ref = 9;
+  int64 runner_id = 10;
+  string state = 11;
+  bool spot = 12;
+  double hourly_cost_usd = 13;
+  string trigger_reason = 14;
+  string termination_reason = 15;
+  int32 jobs_executed = 16;
+  int64 created_at = 17;
+  int64 booted_at = 18;
+  int64 terminated_at = 19;
+  string last_error = 20;
+}
+
+message ListCloudInstancesRequest {
+  bool active_only = 1;
+  int32 limit = 2;
+}
+
+message ListCloudInstancesResponse {
+  repeated CloudInstance instances = 1;
+}
+
+message TerminateCloudInstanceRequest {
+  int64 id = 1;
+  string name = 2;
+}
+
+message TerminateCloudInstanceResponse {
+  CloudInstance instance = 1;
+}
+
+message CloudMonthlyUsage {
+  string month = 1;
+  string provider_kind = 2;
+  string provider_name = 3;
+  string template_name = 4;
+  bool spot = 5;
+  int32 launches = 6;
+  int32 failures = 7;
+  int32 preemptions = 8;
+  int32 jobs_executed = 9;
+  int64 runtime_seconds = 10;
+  double estimated_cost_usd = 11;
+  int64 updated_at = 12;
+}
+
+message GetCloudUsageRequest {
+  string month = 1;
+}
+
+message GetCloudUsageResponse {
+  repeated CloudMonthlyUsage monthly_usage = 1;
+  CloudMonthSummary current_month = 2;
+}
 
 
