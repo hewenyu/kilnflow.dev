@@ -222,3 +222,222 @@ func TestConcurrentAccess(t *testing.T) {
 		t.Fatalf("全部删除后不应残留实例：%v", p.Instances())
 	}
 }
+
+func TestCacheDiskLifecycleAndCandidateZones(t *testing.T) {
+	t.Parallel()
+
+	p := NewProvider(cloud.KindGCP)
+	fixedNow := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	p.SetNow(func() time.Time { return fixedNow })
+
+	p.SetStockoutZones("z-b")
+	_, err := p.CreateInstance(t.Context(), cloud.CreateSpec{
+		Name:           "vm-stockout",
+		TemplateConfig: json.RawMessage(`{"zones":["z-a","z-b"]}`),
+		CandidateZones: []string{"z-b"},
+		CacheDisk: &cloud.CacheDiskAttachment{
+			Name:   "kiln-cache-tpl-00000001",
+			SizeGB: 100,
+		},
+	})
+	if !cloud.IsKind(err, cloud.ErrStockout) {
+		t.Fatalf("期望 ErrStockout，实际 %v", err)
+	}
+	if len(p.Disks()) != 0 {
+		t.Fatalf("CreateNew 缺货失败绝不能残留孤儿盘：%v", p.Disks())
+	}
+
+	res1, err := p.CreateInstance(t.Context(), cloud.CreateSpec{
+		Name:           "vm-1",
+		ProviderID:     3,
+		TemplateID:     9,
+		TemplateConfig: json.RawMessage(`{"zones":["z-a","z-b","z-c"]}`),
+		CandidateZones: []string{"z-b", "z-c"},
+		CacheDisk: &cloud.CacheDiskAttachment{
+			Name:   "kiln-cache-tpl-00000001",
+			SizeGB: 100,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateNew 失败：%v", err)
+	}
+	if res1.Zone != "z-c" || res1.DiskProviderRef != "fake://gcp/zones/z-c/disks/kiln-cache-tpl-00000001" {
+		t.Fatalf("CreateNew 结果异常：%+v", res1)
+	}
+
+	disks, err := p.ListDisks(t.Context(), cloud.ListFilter{})
+	if err != nil || len(disks) != 1 {
+		t.Fatalf("ListDisks = (%+v, %v)，期望 1 块盘", disks, err)
+	}
+	if disks[0].Zone != "z-c" || len(disks[0].Users) != 1 || disks[0].Users[0] != res1.ProviderRef || !disks[0].CreatedAt.Equal(fixedNow) {
+		t.Fatalf("新建盘属性异常：%+v", disks[0])
+	}
+	if disks[0].Labels["kiln-disk-role"] != "cache" || disks[0].Labels["kiln-template"] != "9" {
+		t.Fatalf("新建盘标签缺失：%+v", disks[0].Labels)
+	}
+
+	_, err = p.CreateInstance(t.Context(), cloud.CreateSpec{
+		Name: "vm-conflict",
+		CacheDisk: &cloud.CacheDiskAttachment{
+			Name:        disks[0].Name,
+			Zone:        disks[0].Zone,
+			ProviderRef: disks[0].ProviderRef,
+		},
+	})
+	if !cloud.IsKind(err, cloud.ErrDiskInUse) {
+		t.Fatalf("挂载占用中的盘应返回 ErrDiskInUse，实际 %v", err)
+	}
+	if err := p.DeleteDisk(t.Context(), cloud.DeleteDiskSpec{Name: disks[0].Name, Zone: disks[0].Zone}); !cloud.IsKind(err, cloud.ErrDiskInUse) {
+		t.Fatalf("删除占用中的盘应返回 ErrDiskInUse，实际 %v", err)
+	}
+
+	if err := p.DeleteInstance(t.Context(), cloud.DeleteSpec{Name: "vm-1"}); err != nil {
+		t.Fatalf("DeleteInstance 失败：%v", err)
+	}
+	disks, err = p.ListDisks(t.Context(), cloud.ListFilter{})
+	if err != nil || len(disks) != 1 || len(disks[0].Users) != 0 {
+		t.Fatalf("删除实例后盘应解绑保留：%+v err=%v", disks, err)
+	}
+
+	p.SetBusyDisks(disks[0].Name)
+	_, err = p.CreateInstance(t.Context(), cloud.CreateSpec{
+		Name: "vm-lag",
+		CacheDisk: &cloud.CacheDiskAttachment{
+			Name:        disks[0].Name,
+			Zone:        disks[0].Zone,
+			ProviderRef: disks[0].ProviderRef,
+		},
+	})
+	if !cloud.IsKind(err, cloud.ErrDiskInUse) {
+		t.Fatalf("busyDisks 注入应触发 ErrDiskInUse，实际 %v", err)
+	}
+	p.SetBusyDisks()
+
+	p.SetStockoutZones("z-c")
+	_, err = p.CreateInstance(t.Context(), cloud.CreateSpec{
+		Name:           "vm-reuse-stockout",
+		TemplateConfig: json.RawMessage(`{"zones":["z-a","z-c"]}`),
+		CacheDisk: &cloud.CacheDiskAttachment{
+			Name:        disks[0].Name,
+			Zone:        disks[0].Zone,
+			ProviderRef: disks[0].ProviderRef,
+		},
+	})
+	if !cloud.IsKind(err, cloud.ErrStockout) {
+		t.Fatalf("盘所在区缺货应返回 ErrStockout，实际 %v", err)
+	}
+	p.SetStockoutZones()
+
+	res2, err := p.CreateInstance(t.Context(), cloud.CreateSpec{
+		Name:           "vm-2",
+		TemplateConfig: json.RawMessage(`{"zones":["z-a","z-c"]}`),
+		CacheDisk: &cloud.CacheDiskAttachment{
+			Name:        disks[0].Name,
+			Zone:        disks[0].Zone,
+			ProviderRef: disks[0].ProviderRef,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Reuse 应成功，实际 %v", err)
+	}
+	if res2.Zone != "z-c" || res2.DiskProviderRef != disks[0].ProviderRef {
+		t.Fatalf("Reuse 结果异常：%+v", res2)
+	}
+	if err := p.DeleteInstance(t.Context(), cloud.DeleteSpec{Name: "vm-2"}); err != nil {
+		t.Fatalf("清理 vm-2 失败：%v", err)
+	}
+
+	p.RemoveDisk(disks[0].Name)
+	_, err = p.CreateInstance(t.Context(), cloud.CreateSpec{
+		Name: "vm-missing-disk",
+		CacheDisk: &cloud.CacheDiskAttachment{
+			Name:        disks[0].Name,
+			Zone:        disks[0].Zone,
+			ProviderRef: disks[0].ProviderRef,
+		},
+	})
+	if !cloud.IsKind(err, cloud.ErrNotFound) {
+		t.Fatalf("复用失踪盘应返回 ErrNotFound，实际 %v", err)
+	}
+}
+
+func TestCacheDiskSafetyGuardsAndScopedProvider(t *testing.T) {
+	t.Parallel()
+
+	drv := NewDriver(cloud.KindGCP)
+	prodProv, err := drv.Open([]byte(`{"cluster_tag":"prod"}`), []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagingProv, err := drv.Open([]byte(`{"cluster_tag":"staging"}`), []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prodDisks, ok := prodProv.(cloud.CacheDiskProvider)
+	if !ok {
+		t.Fatalf("scopedProvider 必须实现 cloud.CacheDiskProvider")
+	}
+	stagingDisks, ok := stagingProv.(cloud.CacheDiskProvider)
+	if !ok {
+		t.Fatalf("scopedProvider(staging) 必须实现 cloud.CacheDiskProvider")
+	}
+
+	drv.Provider().SeedDisks(
+		cloud.RemoteDisk{
+			Name: "prod-cache",
+			Zone: "z-a",
+			Labels: map[string]string{
+				"managed-by":     "kiln",
+				"kiln-cluster":   "prod",
+				"kiln-disk-role": "cache",
+			},
+		},
+		cloud.RemoteDisk{
+			Name: "staging-cache",
+			Zone: "z-a",
+			Labels: map[string]string{
+				"managed-by":     "kiln",
+				"kiln-cluster":   "staging",
+				"kiln-disk-role": "cache",
+			},
+		},
+		cloud.RemoteDisk{
+			Name: "boot-disk-no-role",
+			Zone: "z-a",
+			Labels: map[string]string{
+				"managed-by":   "kiln",
+				"kiln-cluster": "prod",
+			},
+		},
+	)
+
+	listProd, err := prodDisks.ListDisks(t.Context(), cloud.ListFilter{})
+	if err != nil || len(listProd) != 1 || listProd[0].Name != "prod-cache" {
+		t.Fatalf("prod ListDisks 异常：%+v err=%v", listProd, err)
+	}
+	listStaging, err := stagingDisks.ListDisks(t.Context(), cloud.ListFilter{})
+	if err != nil || len(listStaging) != 1 || listStaging[0].Name != "staging-cache" {
+		t.Fatalf("staging ListDisks 异常：%+v err=%v", listStaging, err)
+	}
+
+	if err := prodDisks.DeleteDisk(t.Context(), cloud.DeleteDiskSpec{Name: "boot-disk-no-role", Zone: "z-a"}); !cloud.IsKind(err, cloud.ErrInvalidConfig) {
+		t.Fatalf("无 cache 角色标签的盘应拒绝删除，实际 %v", err)
+	}
+	if err := prodDisks.DeleteDisk(t.Context(), cloud.DeleteDiskSpec{Name: "staging-cache", Zone: "z-a"}); !cloud.IsKind(err, cloud.ErrInvalidConfig) {
+		t.Fatalf("跨集群盘应拒绝删除，实际 %v", err)
+	}
+	if err := prodDisks.DeleteDisk(t.Context(), cloud.DeleteDiskSpec{Name: "not-exist", Zone: "z-a"}); !cloud.IsKind(err, cloud.ErrNotFound) {
+		t.Fatalf("删除不存在的盘应返回 ErrNotFound，实际 %v", err)
+	}
+	if err := prodDisks.DeleteDisk(t.Context(), cloud.DeleteDiskSpec{Name: "prod-cache", Zone: "z-a"}); err != nil {
+		t.Fatalf("合法删除 prod-cache 失败：%v", err)
+	}
+
+	drv.Provider().SetFailListDisks(&cloud.CloudError{Kind: cloud.ErrAuth, Message: "无盘列举权限"})
+	rep, err := cloud.DiagnoseConnection(t.Context(), prodProv)
+	if err != nil || !rep.OK {
+		t.Fatalf("ListDisks 失败注入不应导致 DiagnoseConnection 变红：rep=%+v err=%v", rep, err)
+	}
+	drv.Provider().SetFailListDisks(nil)
+}

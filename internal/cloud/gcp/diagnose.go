@@ -97,7 +97,7 @@ func (p *provider) DiagnoseConnection(ctx context.Context) (*cloud.ConnectionRep
 
 	if _, err := p.tokens.Token(ctx); err != nil {
 		recordFailure("auth", err)
-		addUnverified("compute.projects.get", "compute.instances.list", capabilityLiveCreate)
+		addUnverified("compute.projects.get", "compute.instances.list", "compute.disks.list", capabilityLiveCreate)
 		return report, firstErr
 	}
 	report.Checks = append(report.Checks, cloud.ConnectionCheck{
@@ -129,11 +129,40 @@ func (p *provider) DiagnoseConnection(ctx context.Context) (*cloud.ConnectionRep
 		addVerified("compute.instances.list")
 	}
 
+	p.checkCacheDisksList(ctx, report, addVerified, addUnverified)
 	p.checkNetworkAndSubnetwork(ctx, report, recordFailure, addVerified, addUnverified)
 	p.checkIAMPermissions(ctx, report, recordFailure, addVerified, addUnverified)
 	addUnverified(capabilityLiveCreate)
 
 	return report, firstErr
+}
+
+func (p *provider) checkCacheDisksList(
+	ctx context.Context,
+	report *cloud.ConnectionReport,
+	addVerified func(...string),
+	addUnverified func(...string),
+) {
+	disks, err := p.ListDisks(ctx, cloud.ListFilter{ClusterTag: p.cfg.ClusterTag})
+	if err == nil {
+		report.Checks = append(report.Checks, cloud.ConnectionCheck{
+			Name:    "compute.disks.list",
+			Status:  cloud.CheckStatusVerified,
+			Message: fmt.Sprintf("已列举当前集群缓存盘（%d 块）", len(disks)),
+		})
+		addVerified("compute.disks.list")
+		return
+	}
+	msg := fmt.Sprintf("未能探测 compute.disks.list（若启用缓存数据盘模板需授予该权限）：%v", err)
+	if cloud.IsKind(err, cloud.ErrAuth) {
+		msg = fmt.Sprintf("无权列举缓存盘（compute.disks.list），若需启用缓存数据盘请授予该只读权限：%v", err)
+	}
+	report.Checks = append(report.Checks, cloud.ConnectionCheck{
+		Name:    "compute.disks.list",
+		Status:  cloud.CheckStatusUnverified,
+		Message: msg,
+	})
+	addUnverified("compute.disks.list")
 }
 
 func (p *provider) checkNetworkAndSubnetwork(

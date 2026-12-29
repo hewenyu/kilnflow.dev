@@ -58,6 +58,14 @@ func TestCloudErrorMatching(t *testing.T) {
 	if !IsKind(outer, ErrStockout) || IsKind(outer, ErrQuota) {
 		t.Fatalf("期望 IsKind 以外层 CloudError 为准")
 	}
+
+	diskErr := fmt.Errorf("挂盘失败：%w", &CloudError{Kind: ErrDiskInUse, Message: "磁盘占用中"})
+	if !errors.Is(diskErr, ErrDiskInUse) || !IsKind(diskErr, ErrDiskInUse) || IsKind(diskErr, ErrNotFound) {
+		t.Fatalf("ErrDiskInUse 分类匹配异常：%v", diskErr)
+	}
+	if ErrDiskInUse.Error() != "disk_in_use" {
+		t.Fatalf("ErrDiskInUse.Error() = %q，期望 disk_in_use", ErrDiskInUse.Error())
+	}
 }
 
 func TestCloudErrorString(t *testing.T) {
