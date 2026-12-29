@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,6 +74,8 @@ const (
 	// Runner 的长轮询（Acquire）最长要等 AcquireLongPoll（默认 25 秒），不取消就等不到它们结束。
 	// 小于 shutdownTimeout，给被取消的请求留出返回的时间。
 	shutdownGrace = 7 * time.Second
+	// bgShutdownTimeout 是退出时等待后台循环结束的超时上限。
+	bgShutdownTimeout = 15 * time.Second
 	// maxRPCMessage 是 Connect 请求体的上限。
 	maxRPCMessage = 16 << 20
 	// maxCASObject 是通过预签名 URL 上传的单个对象的上限。
@@ -266,7 +269,7 @@ func (s *Server) init(ctx context.Context) error {
 		Retention: s.cfg.Retention, Interval: s.cfg.RetentionInterval, PublishWorkDir: publishDir,
 	}, retention.Deps{
 		DB: s.db, CAS: s.cas, Logs: s.logs, Log: s.log,
-		Purgers: []retention.Purger{autoscaleStore},
+		Purgers: []retention.Purger{autoscaleStore, s.oidc},
 	})
 	s.admin = admin.New(admin.Config{
 		MasterKey:    s.cfg.MasterKey,
@@ -498,27 +501,69 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	// 后台循环都在 bgCtx 结束时退出；HTTP 服务异常退出时也要停止它们，所以用单独的 ctx
 	bgCtx, stop := context.WithCancel(ctx)
-	var wg sync.WaitGroup
+	var (
+		wg        sync.WaitGroup
+		runningMu sync.Mutex
+		running   = map[string]struct{}{}
+	)
+	startLoop := func(name string, fn func(context.Context)) {
+		runningMu.Lock()
+		running[name] = struct{}{}
+		runningMu.Unlock()
+		wg.Go(func() {
+			defer func() {
+				runningMu.Lock()
+				delete(running, name)
+				runningMu.Unlock()
+			}()
+			s.runLoop(bgCtx, name, fn)
+		})
+	}
 	defer func() {
 		stop()
-		wg.Wait()
+		if !waitGroupWithTimeout(&wg, bgShutdownTimeout) {
+			runningMu.Lock()
+			pending := make([]string, 0, len(running))
+			for name := range running {
+				pending = append(pending, name)
+			}
+			runningMu.Unlock()
+			slices.Sort(pending)
+			s.log.Warn("等待后台循环退出超时", "timeout", bgShutdownTimeout, "loops", pending)
+		}
 		s.waitGitCred()
 	}()
 	defer s.stopAppLoad()
-	wg.Go(func() { s.runLoop(bgCtx, "ingest", s.ingest.Run) })
-	wg.Go(func() { s.runLoop(bgCtx, "outbox", s.outboxWorker.Run) })
-	wg.Go(func() { s.runLoop(bgCtx, "engine-sweeper", s.engine.RunSweeper) })
-	wg.Go(func() { s.runLoop(bgCtx, "publish", s.publish.Run) })
-	wg.Go(func() { s.runLoop(bgCtx, "reconcile", s.ingest.RunReconcile) })
-	wg.Go(func() { s.runLoop(bgCtx, "retention", s.retention.Run) })
-	wg.Go(func() { s.runLoop(bgCtx, "autoscale", s.autoscale.Run) })
-	wg.Go(func() { s.runLoop(bgCtx, "mergequeue", s.mergeQueue.Run) })
-	wg.Go(func() { s.runLoop(bgCtx, "autotag", s.autoTag.Run) })
+	startLoop("ingest", s.ingest.Run)
+	startLoop("outbox", s.outboxWorker.Run)
+	startLoop("engine-sweeper", s.engine.RunSweeper)
+	startLoop("publish", s.publish.Run)
+	startLoop("reconcile", s.ingest.RunReconcile)
+	startLoop("retention", s.retention.Run)
+	startLoop("autoscale", s.autoscale.Run)
+	startLoop("mergequeue", s.mergeQueue.Run)
+	startLoop("autotag", s.autoTag.Run)
 
 	srv := &http.Server{Addr: s.cfg.Listen, Handler: logRequests(s.log, s.Handler()), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
 	return serveHTTP(ctx, srv, shutdownGrace, shutdownTimeout, func() {
 		s.log.Info("kiln-server 已启动", "listen", s.cfg.Listen, "public_url", s.cfg.PublicURL, "version", buildinfo.Version())
 	}, s.stopAppLoad)
+}
+
+func waitGroupWithTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case <-done:
+		return true
+	case <-t.C:
+		return false
+	}
 }
 
 func (s *Server) runLoop(ctx context.Context, name string, fn func(context.Context)) {

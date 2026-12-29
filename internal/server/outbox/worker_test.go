@@ -200,3 +200,54 @@ func TestWorkerRun(t *testing.T) {
 		t.Fatal("ctx 结束后 Run 没有返回")
 	}
 }
+
+func TestDeliverTerminalTransitionsRefreshUpdatedAt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+
+	// 入队超过 7 天后才失败转入 dead：updated_at 应刷新到当前时间，保证死信至少保留 7 天。
+	h.setIntercept(failCreate)
+	nDead := h.newItem()
+	deadKey := testKey(nDead)
+	h.enqueue(nDead)
+	h.exec(`UPDATE outbox SET attempts=$2, next_attempt_at=now(), updated_at=now() - interval '8 days' WHERE dedupe_key=$1`, deadKey, maxTries-1)
+	before := time.Now().Add(-2 * time.Second)
+	h.deliver()
+
+	var state string
+	var updatedAt time.Time
+	if err := h.db.QueryRow(h.ctx, `SELECT state, updated_at FROM outbox WHERE dedupe_key=$1`, deadKey).Scan(&state, &updatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if state != store.OutboxDead || updatedAt.Before(before) {
+		t.Fatalf("转入 dead 后 state=%s updated_at=%s，期望 dead 且 updated_at >= %s", state, updatedAt, before)
+	}
+
+	// 普通重试仍为 pending 时不改 updated_at，保持投递期间并发重入队的乐观锁语义。
+	nPending := h.newItem()
+	pendingKey := testKey(nPending)
+	h.enqueue(nPending)
+	h.exec(`UPDATE outbox SET next_attempt_at=now(), updated_at=now() - interval '2 days' WHERE dedupe_key=$1`, pendingKey)
+	h.deliver()
+	if err := h.db.QueryRow(h.ctx, `SELECT state, updated_at FROM outbox WHERE dedupe_key=$1`, pendingKey).Scan(&state, &updatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if state != store.OutboxPending || !updatedAt.Before(time.Now().Add(-24*time.Hour)) {
+		t.Fatalf("普通重试后 state=%s updated_at=%s，期望保持 pending 且 updated_at 不刷新", state, updatedAt)
+	}
+
+	// 延迟投递成功转入 done：updated_at 刷新到完成时刻。
+	h.setIntercept(nil)
+	nDone := h.newItem()
+	doneKey := testKey(nDone)
+	h.enqueue(nDone)
+	h.exec(`UPDATE outbox SET next_attempt_at=now(), updated_at=now() - interval '2 days' WHERE dedupe_key=$1`, doneKey)
+	before = time.Now().Add(-2 * time.Second)
+	h.deliver()
+	if err := h.db.QueryRow(h.ctx, `SELECT state, updated_at FROM outbox WHERE dedupe_key=$1`, doneKey).Scan(&state, &updatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if state != store.OutboxDone || updatedAt.Before(before) {
+		t.Fatalf("转入 done 后 state=%s updated_at=%s，期望 done 且 updated_at >= %s", state, updatedAt, before)
+	}
+}

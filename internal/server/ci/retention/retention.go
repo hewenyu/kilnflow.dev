@@ -33,6 +33,8 @@ const (
 	maxRunErrors = 10
 	// blobBatch 是每次读取的待清理对象数，也是登记孤立文件时每条语句的对象数。
 	blobBatch = 1000
+	// auditTimeout 是清理收尾审计与回退写入的超时上限。
+	auditTimeout = 5 * time.Second
 	// auditActor 是清理写入审计日志时的操作者。
 	auditActor = "kiln"
 )
@@ -154,7 +156,9 @@ func (c *Collector) runOnce(ctx context.Context) {
 	c.log.Info("清理过程数据", "retention", c.cfg.Retention, "runs", res.Runs, "logs", res.Logs, "cache_entries", res.CacheEntries,
 		"blobs", res.Blobs, "blob_mib", res.BlobBytes>>20, "events", res.Events, "outbox", res.Outbox,
 		"enroll_tokens", res.EnrollTokens, "work_dirs", res.WorkDirs, "domains", res.Domains)
-	if err := store.Audit(context.WithoutCancel(ctx), c.db, auditActor, "retention.collect", res); err != nil {
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
+	defer cancel()
+	if err := store.Audit(actx, c.db, auditActor, "retention.collect", res); err != nil {
 		c.log.Warn("记录清理结果", "err", err)
 	}
 }
@@ -234,15 +238,12 @@ func (c *Collector) purgeRuns(ctx context.Context, cutoff time.Time, res *Result
 		last := batch[len(batch)-1]
 		afterTime, afterID = last.FinishedAt, last.ID
 		for _, r := range batch {
-			var purged bool
-			var n int
+			var plan runPurgePlan
 			err := c.db.Tx(ctx, func(tx pgx.Tx) error {
 				var err error
-				purged, n, err = c.purgeRun(ctx, tx, r.ID, cutoff)
+				plan, err = c.purgeRun(ctx, tx, r.ID, cutoff)
 				return err
 			})
-			// 日志在事务中删除，事务失败时删除的那部分也不会恢复，照样计入
-			res.Logs += n
 			if err != nil {
 				if ctx.Err() != nil {
 					return errors.Join(append(errs, ctx.Err())...)
@@ -252,30 +253,55 @@ func (c *Collector) purgeRuns(ctx context.Context, cutoff time.Time, res *Result
 				}
 				continue
 			}
-			if purged {
-				res.Runs++
+			if !plan.purged {
+				continue
 			}
+			deleted, delErr := c.deleteRunLogs(plan.logIDs)
+			res.Logs += deleted
+			if delErr != nil {
+				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
+				if _, rerr := c.db.Exec(rctx, `UPDATE runs SET purged_at=$2 WHERE id=$1 AND purged_at=$3`, r.ID, plan.prevPurgedAt, plan.purgedAt); rerr != nil && c.log != nil {
+					c.log.Warn("回退 run 清理标记失败", "run_id", r.ID, "err", rerr)
+				}
+				cancel()
+				if errs = append(errs, fmt.Errorf("run %d：%w", r.ID, delErr)); len(errs) >= maxRunErrors {
+					return errors.Join(errs...)
+				}
+				continue
+			}
+			res.Runs++
 		}
 	}
 }
 
-// purgeRun 锁住 run、确认仍然需要清理后删除日志并记录 purged_at，返回是否清理了这个 run 和删除的日志数。
+type runPurgePlan struct {
+	purged       bool
+	logIDs       []int64
+	prevPurgedAt *time.Time
+	purgedAt     time.Time
+}
+
+// purgeRun 锁住 run、确认仍然需要清理后查出待删日志编号并更新 purged_at，实际文件删除留待事务提交后执行。
 // 锁住 run 与重跑互斥：重跑在同一行锁下创建新的 job，不会出现日志被删、新的 job 却被标为已清理的情况。
-func (c *Collector) purgeRun(ctx context.Context, tx pgx.Tx, id int64, cutoff time.Time) (bool, int, error) {
-	var eligible bool
-	if err := tx.QueryRow(ctx, `SELECT coalesce(`+unpurgedRuns+` AND finished_at < $2, false) FROM runs WHERE id=$1 FOR UPDATE`, id, cutoff).Scan(&eligible); err != nil {
-		return false, 0, err
+func (c *Collector) purgeRun(ctx context.Context, tx pgx.Tx, id int64, cutoff time.Time) (runPurgePlan, error) {
+	var (
+		prevPurgedAt *time.Time
+		eligible     bool
+	)
+	if err := tx.QueryRow(ctx, `SELECT purged_at, coalesce(`+unpurgedRuns+` AND finished_at < $2, false) FROM runs WHERE id=$1 FOR UPDATE`, id, cutoff).
+		Scan(&prevPurgedAt, &eligible); err != nil {
+		return runPurgePlan{}, err
 	}
 	if !eligible {
 		// 最后一次运行可能已经清理过（purged_at 不为空），但锁住 run 前有重跑开始；
 		// 仍然记录一次 purged_at 会把新的 job 标为已清理，所以什么也不做
-		return false, 0, nil
+		return runPurgePlan{}, nil
 	}
 	// 日志的编号：attempt 的 ID，发布 job 没有 attempt，用 logstore.PublishLogID
 	rows, err := tx.Query(ctx, `SELECT a.id, false FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE j.run_id=$1
 		UNION ALL SELECT j.id, true FROM jobs j WHERE j.run_id=$1 AND j.kind=$2`, id, workflow.JobKindPublish)
 	if err != nil {
-		return false, 0, err
+		return runPurgePlan{}, err
 	}
 	logIDs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (int64, error) {
 		var id int64
@@ -289,17 +315,29 @@ func (c *Collector) purgeRun(ctx context.Context, tx pgx.Tx, id int64, cutoff ti
 		return id, nil
 	})
 	if err != nil {
-		return false, 0, err
+		return runPurgePlan{}, err
 	}
+	var purgedAt time.Time
+	if err := tx.QueryRow(ctx, `UPDATE runs SET purged_at=now() WHERE id=$1 RETURNING purged_at`, id).Scan(&purgedAt); err != nil {
+		return runPurgePlan{}, err
+	}
+	return runPurgePlan{
+		purged:       true,
+		logIDs:       logIDs,
+		prevPurgedAt: prevPurgedAt,
+		purgedAt:     purgedAt,
+	}, nil
+}
+
+func (c *Collector) deleteRunLogs(logIDs []int64) (int, error) {
 	n := 0
 	for _, lid := range logIDs {
 		if err := c.logs.Delete(lid); err != nil {
-			return false, n, err
+			return n, err
 		}
 		n++
 	}
-	_, err = tx.Exec(ctx, `UPDATE runs SET purged_at=now() WHERE id=$1`, id)
-	return err == nil, n, err
+	return n, nil
 }
 
 // expireCache 删除最后一次创建或命中早于 cutoff 的缓存条目（之后不再命中，引用的产物随之可以清理）。
@@ -324,8 +362,8 @@ func (c *Collector) deleteRows(ctx context.Context, cutoff time.Time, res *Resul
 		n    *int64
 	}{
 		{"webhook 事件", `DELETE FROM events WHERE processed_at < $1`, []any{cutoff}, &res.Events},
-		{"已完成 outbox 记录", `DELETE FROM outbox WHERE updated_at < $1 AND state = $2`, []any{cutoff, store.OutboxDone}, &res.Outbox},
-		{"死信 outbox 记录", `DELETE FROM outbox WHERE updated_at < $1 AND state = $2`, []any{deadCutoff, store.OutboxDead}, &res.Outbox},
+		{"已完成 outbox 记录", `DELETE FROM outbox WHERE state = 'done' AND updated_at < $1`, []any{cutoff}, &res.Outbox},
+		{"死信 outbox 记录", `DELETE FROM outbox WHERE state = 'dead' AND updated_at < $1`, []any{deadCutoff}, &res.Outbox},
 		{"注册令牌", `DELETE FROM enrollment_tokens WHERE expires_at < $1`, []any{cutoff}, &res.EnrollTokens},
 	}
 	var errs []error
