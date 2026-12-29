@@ -1,0 +1,594 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
+	"github.com/hewenyu/kilnflow.dev/internal/cloud/fakecloud"
+	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
+	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
+	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
+	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
+	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+	"github.com/hewenyu/kilnflow.dev/internal/server/web"
+)
+
+func TestMain(m *testing.M) { pgtest.Main(m) }
+
+type cloudTestEnv struct {
+	t          *testing.T
+	db         *store.DB
+	autoscale  *autoscale.Store
+	fakeCloud  *fakecloud.Driver
+	srv        *httptest.Server
+	configPath string
+	adminToken string
+	dashCookie *http.Cookie
+	dashCSRF   string
+}
+
+func newCloudTestEnv(t *testing.T) *cloudTestEnv {
+	t.Helper()
+	db := store.New(pgtest.Pool(t))
+	masterKey := []byte("0123456789abcdef0123456789abcdef")
+	asStore := autoscale.NewStore(db, masterKey)
+	fakeDrv := fakecloud.NewDriver(cloud.KindGCP)
+	hub := notify.NewHub()
+	log := slog.New(slog.DiscardHandler)
+
+	svc := admin.New(admin.Config{MasterKey: masterKey}, admin.Deps{
+		DB:        db,
+		Autoscale: asStore,
+		Cloud:     cloud.NewRegistry(fakeDrv),
+		Hub:       hub,
+		Log:       log,
+	})
+	const token = "cli-cloud-admin-token-0123456789"
+	keys := auth.NewKeys([]byte("token-key"), []byte("cas-key"), token)
+	dash, err := web.New(web.Config{
+		PublicURL:           "https://kiln.example.com",
+		Admins:              map[string]bool{"alice": true},
+		MasterKeyConfigured: true,
+	}, web.Deps{
+		DB:      db,
+		Admin:   svc,
+		Keys:    keys,
+		Log:     log,
+		AppSlug: func() string { return "kiln-test" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	route, h := admin.NewHandler(svc, keys)
+	mux.Handle(route, h)
+	dash.Register(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	cfgPath := isolate(t)
+	if err := saveConfig(cfgPath, cliConfig{Server: srv.URL, Token: token}); err != nil {
+		t.Fatal(err)
+	}
+
+	env := &cloudTestEnv{
+		t:          t,
+		db:         db,
+		autoscale:  asStore,
+		fakeCloud:  fakeDrv,
+		srv:        srv,
+		configPath: cfgPath,
+		adminToken: token,
+	}
+	env.loginDashboard()
+	return env
+}
+
+func (e *cloudTestEnv) loginDashboard() {
+	e.t.Helper()
+	cl := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	form := url.Values{"token": {e.adminToken}}
+	req, err := http.NewRequestWithContext(e.t.Context(), http.MethodPost, e.srv.URL+"/login", strings.NewReader(form.Encode()))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("X-Kiln-UI", "1")
+	resp, err := cl.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	for _, c := range resp.Cookies() {
+		if c.Value != "" {
+			e.dashCookie = c
+			break
+		}
+	}
+	if e.dashCookie == nil {
+		e.t.Fatalf("Dashboard 登录未返回会话 cookie（HTTP %d）", resp.StatusCode)
+	}
+	page := e.dashboardAutoscaling()
+	e.dashCSRF = page.CSRF
+	if e.dashCSRF == "" {
+		e.t.Fatal("Dashboard 页面未返回 CSRF token")
+	}
+}
+
+type dashAutoscalingResp struct {
+	CSRF string `json:"CSRF"`
+	Data struct {
+		Configured    bool `json:"Configured"`
+		GlobalEnabled bool `json:"GlobalEnabled"`
+		Providers     []struct {
+			ID              int64  `json:"ID"`
+			Name            string `json:"Name"`
+			Kind            string `json:"Kind"`
+			Enabled         bool   `json:"Enabled"`
+			MaxInstances    int    `json:"MaxInstances"`
+			ProjectID       string `json:"ProjectID"`
+			Network         string `json:"Network"`
+			ClusterTag      string `json:"ClusterTag"`
+			CredentialsHint string `json:"CredentialsHint"`
+			HasCredentials  bool   `json:"HasCredentials"`
+			LastError       string `json:"LastError"`
+		} `json:"Providers"`
+		Templates []struct {
+			ID           int64  `json:"ID"`
+			Name         string `json:"Name"`
+			ScaleMode    string `json:"ScaleMode"`
+			MaxInstances int    `json:"MaxInstances"`
+			Spot         bool   `json:"Spot"`
+		} `json:"Templates"`
+	} `json:"Data"`
+}
+
+func (e *cloudTestEnv) dashboardAutoscaling() dashAutoscalingResp {
+	e.t.Helper()
+	req, err := http.NewRequestWithContext(e.t.Context(), http.MethodGet, e.srv.URL+"/settings/autoscaling", nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	req.Header.Set("X-Kiln-UI", "1")
+	req.AddCookie(e.dashCookie)
+	resp, err := e.srv.Client().Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		e.t.Fatalf("GET /settings/autoscaling HTTP %d: %s", resp.StatusCode, string(body))
+	}
+	var out dashAutoscalingResp
+	if err := json.Unmarshal(body, &out); err != nil {
+		e.t.Fatalf("解析 Dashboard 响应失败：%v\n%s", err, string(body))
+	}
+	return out
+}
+
+func (e *cloudTestEnv) dashboardPost(path string, form url.Values) {
+	e.t.Helper()
+	if form == nil {
+		form = url.Values{}
+	}
+	form.Set("csrf", e.dashCSRF)
+	req, err := http.NewRequestWithContext(e.t.Context(), http.MethodPost, e.srv.URL+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("X-Kiln-UI", "1")
+	req.Header.Set("Referer", e.srv.URL+"/settings/autoscaling")
+	req.AddCookie(e.dashCookie)
+	resp, err := e.srv.Client().Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		e.t.Fatalf("POST %s HTTP %d: %s", path, resp.StatusCode, string(body))
+	}
+}
+
+func decodeJSON[T any](t *testing.T, raw string) T {
+	t.Helper()
+	var out T
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("输出不是合法 JSON：%v\n原始输出：%s", err, raw)
+	}
+	return out
+}
+
+func TestCloudHelpAndGlobalJSONErrors(t *testing.T) {
+	cfg := isolate(t)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"根帮助包含 cloud 与 --json", []string{"--help"}, []string{"cloud status", "cloud provider", "cloud template", "cloud instance", "cloud usage", "--json"}},
+		{"cloud 帮助", []string{"cloud", "--help"}, []string{"status", "enable", "disable", "provider", "template", "instance", "usage"}},
+		{"provider 帮助", []string{"cloud", "provider", "--help"}, []string{"list", "get", "create", "update", "rotate-credentials", "enable", "disable", "test", "delete"}},
+		{"template 帮助", []string{"cloud", "template", "--help"}, []string{"list", "get", "create", "update", "set-mode", "delete"}},
+		{"instance 帮助", []string{"cloud", "instance", "--help"}, []string{"list", "terminate"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runApp(t, cfg, "", tc.args...)
+			if got.code != exitOK {
+				t.Fatalf("退出码 = %d，stderr=%s", got.code, got.stderr)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(got.stdout, w) {
+					t.Errorf("帮助输出缺少 %q：\n%s", w, got.stdout)
+				}
+			}
+		})
+	}
+
+	got := runApp(t, cfg, "", "--json", "cloud", "status")
+	if got.code != exitError || got.stderr != "" {
+		t.Fatalf("未登录 --json 期望退出码 1 且 stderr 为空：code=%d stderr=%q stdout=%q", got.code, got.stderr, got.stdout)
+	}
+	errObj := decodeJSON[jsonErrorEnvelope](t, got.stdout)
+	if errObj.OK || errObj.ErrorCode != "not_logged_in" || errObj.Retryable || len(errObj.NextSteps) == 0 {
+		t.Fatalf("结构化未登录错误异常：%+v", errObj)
+	}
+
+	got = runApp(t, cfg, "", "cloud", "template", "set-mode", "tpl-1", "bogus", "--json")
+	if got.code != exitUsage || got.stderr != "" {
+		t.Fatalf("非法模式期望退出码 2：code=%d stderr=%q stdout=%q", got.code, got.stderr, got.stdout)
+	}
+	errObj = decodeJSON[jsonErrorEnvelope](t, got.stdout)
+	if errObj.ErrorCode != "usage_error" || len(errObj.Candidates) != 3 {
+		t.Fatalf("非法模式错误异常：%+v", errObj)
+	}
+
+	got = runApp(t, cfg, "", "cloud", "provider", "create", "--name", "p1", "--project-id", "proj", "TOP-SECRET-CLI-ARG", "--json")
+	if got.code != exitUsage || strings.Contains(got.stdout, "TOP-SECRET-CLI-ARG") || strings.Contains(got.stderr, "TOP-SECRET-CLI-ARG") {
+		t.Fatalf("多余位置参数应报错且绝不回显参数：code=%d stdout=%q stderr=%q", got.code, got.stdout, got.stderr)
+	}
+
+	got = runApp(t, cfg, "", "--json=invalid", "cloud", "status")
+	if got.code != exitUsage {
+		t.Fatalf("非法 --json 值应返回退出码 2：code=%d", got.code)
+	}
+
+	for _, badArgs := range [][]string{
+		{"cloud", "enable", "false", "--json"},
+		{"cloud", "provider", "delete", "p1", "p2", "--json"},
+		{"cloud", "template", "create", "--provider", "p1", "--name", "t1", "--memory-gib", "+Inf", "--json"},
+		{"cloud", "template", "create", "--provider", "p1", "--name", "t1", "--memory-gib", "NaN", "--json"},
+		{"cloud", "template", "update", "t1", "--memory-gib", "+Inf", "--json"},
+	} {
+		res := runApp(t, cfg, "", badArgs...)
+		if res.code != exitUsage || decodeJSON[jsonErrorEnvelope](t, res.stdout).ErrorCode != "usage_error" {
+			t.Fatalf("%v 应返回 usage_error 与退出码 2：code=%d stdout=%s", badArgs, res.code, res.stdout)
+		}
+	}
+}
+
+func TestCloudCLIProviderCRUDTestRotateAndErrors(t *testing.T) {
+	e := newCloudTestEnv(t)
+
+	const secretOne = `{"type":"service_account","client_email":"sa1@proj.iam.gserviceaccount.com","private_key":"ULTRA-SECRET-ONE"}`
+	const secretTwo = `{"type":"service_account","client_email":"sa2@proj.iam.gserviceaccount.com","private_key":"ULTRA-SECRET-TWO"}`
+
+	type providerResp struct {
+		OK       bool              `json:"ok"`
+		Provider cloudProviderJSON `json:"provider"`
+	}
+	type testResp struct {
+		OK       bool                      `json:"ok"`
+		Provider cloudProviderJSON         `json:"provider"`
+		Report   cloudConnectionReportJSON `json:"report"`
+	}
+
+	e.fakeCloud.SetCredentialsHint("sa1@proj.iam.gserviceaccount.com (key:1111aaaa)")
+	got := runApp(t, e.configPath, secretOne,
+		"cloud", "provider", "create",
+		"--name", "gcp-prod",
+		"--project-id", "my-gcp-proj",
+		"--network", "global/networks/ci-vpc",
+		"--subnetwork", "regions/us-central1/subnetworks/ci-sub",
+		"--cluster-tag", "prod-ci",
+		"--vm-service-account", "vm-only@my-gcp-proj.iam.gserviceaccount.com",
+		"--max-instances", "8",
+		"--json",
+	)
+	if got.code != exitOK {
+		t.Fatalf("create provider 失败：code=%d stdout=%s stderr=%s", got.code, got.stdout, got.stderr)
+	}
+	if strings.Contains(got.stdout, "ULTRA-SECRET-ONE") || strings.Contains(got.stderr, "ULTRA-SECRET-ONE") {
+		t.Fatal("create provider 输出泄露凭据")
+	}
+	created := decodeJSON[providerResp](t, got.stdout)
+	provID := created.Provider.ID
+	if !created.OK || created.Provider.Name != "gcp-prod" || created.Provider.VMServiceAccountEmail != "vm-only@my-gcp-proj.iam.gserviceaccount.com" {
+		t.Fatalf("create provider JSON 异常：%+v", created)
+	}
+
+	dup := runApp(t, e.configPath, secretOne, "cloud", "provider", "create", "--name", "gcp-prod", "--project-id", "my-gcp-proj", "--json")
+	if dup.code != exitError || decodeJSON[jsonErrorEnvelope](t, dup.stdout).ErrorCode != "already_exists" {
+		t.Fatalf("重复提交异常：code=%d stdout=%s", dup.code, dup.stdout)
+	}
+
+	badCfg := filepath.Join(t.TempDir(), "bad.json")
+	if err := saveConfig(badCfg, cliConfig{Server: e.srv.URL, Token: "wrong-token"}); err != nil {
+		t.Fatal(err)
+	}
+	unauth := runApp(t, badCfg, "", "cloud", "provider", "list", "--json")
+	if unauth.code != exitError || decodeJSON[jsonErrorEnvelope](t, unauth.stdout).ErrorCode != "unauthenticated" {
+		t.Fatalf("无权限调用异常：code=%d stdout=%s", unauth.code, unauth.stdout)
+	}
+
+	tested := runApp(t, e.configPath, "", "cloud", "provider", "test", "gcp-prod", "--json")
+	if tested.code != exitOK {
+		t.Fatalf("test provider 应通过：code=%d stdout=%s stderr=%s", tested.code, tested.stdout, tested.stderr)
+	}
+	tr := decodeJSON[testResp](t, tested.stdout)
+	if !tr.Report.OK || len(tr.Report.Verified) == 0 || len(tr.Report.Unverified) == 0 {
+		t.Fatalf("test report 异常：%+v", tr.Report)
+	}
+
+	e.fakeCloud.Provider().SetFailTestConnection(&cloud.CloudError{Kind: cloud.ErrAuth, Message: "模拟权限被吊销"})
+	failedTest := runApp(t, e.configPath, "", "cloud", "provider", "test", "gcp-prod", "--json")
+	failObj := decodeJSON[jsonErrorEnvelope](t, failedTest.stdout)
+	if failedTest.code != exitError || failObj.OK || failObj.ErrorCode != "connection_test_failed" || !strings.Contains(failObj.Message, "模拟权限被吊销") {
+		t.Fatalf("连接失败 JSON 异常：code=%d obj=%+v", failedTest.code, failObj)
+	}
+	e.fakeCloud.Provider().SetFailTestConnection(nil)
+	if got := runApp(t, e.configPath, "", "cloud", "provider", "test", "gcp-prod"); got.code != exitOK || !strings.Contains(got.stdout, "连通性检查通过") {
+		t.Fatalf("人类可读 test 输出异常：code=%d stdout=%s stderr=%s", got.code, got.stdout, got.stderr)
+	}
+
+	upd := runApp(t, e.configPath, "", "cloud", "provider", "update", "gcp-prod", "--max-instances", "12", "--cluster-tag", "prod-ci-v2", "--json")
+	if upd.code != exitOK {
+		t.Fatalf("update provider 失败：code=%d stdout=%s stderr=%s", upd.code, upd.stdout, upd.stderr)
+	}
+	plainCreds, err := e.autoscale.DecryptProviderCredentials(t.Context(), provID)
+	if err != nil || string(plainCreds) != secretOne {
+		t.Fatalf("修改非敏感字段后应保留原凭据：%q err=%v", string(plainCreds), err)
+	}
+
+	keyFile := filepath.Join(t.TempDir(), "sa2.json")
+	if err := os.WriteFile(keyFile, []byte(secretTwo), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.fakeCloud.SetCredentialsHint("sa2@proj.iam.gserviceaccount.com (key:2222bbbb)")
+	rot := runApp(t, e.configPath, "", "cloud", "provider", "rotate-credentials", "gcp-prod", "--credentials-file", keyFile, "--json")
+	if rot.code != exitOK || strings.Contains(rot.stdout, "ULTRA-SECRET-TWO") {
+		t.Fatalf("rotate-credentials 异常：code=%d stdout=%s stderr=%s", rot.code, rot.stdout, rot.stderr)
+	}
+	plainCreds, err = e.autoscale.DecryptProviderCredentials(t.Context(), provID)
+	if err != nil || string(plainCreds) != secretTwo {
+		t.Fatalf("轮换后加密凭据未更新：%q err=%v", string(plainCreds), err)
+	}
+
+	assertNoSecretInAudit(t, e.db, "ULTRA-SECRET")
+}
+
+func TestCloudCLIDashboardBidirectional(t *testing.T) {
+	e := newCloudTestEnv(t)
+
+	type templateResp struct {
+		Template cloudTemplateJSON `json:"template"`
+	}
+	type statusResp struct {
+		GlobalEnabled bool `json:"global_enabled"`
+	}
+
+	e.fakeCloud.SetCredentialsHint("sa2@proj.iam.gserviceaccount.com (key:2222bbbb)")
+	pRes := runApp(t, e.configPath, `{"type":"service_account","private_key":"TOP-SECRET-BI"}`,
+		"cloud", "provider", "create", "--name", "gcp-prod", "--project-id", "my-gcp-proj", "--max-instances", "12", "--cluster-tag", "prod-ci-v2", "--json")
+	if pRes.code != exitOK {
+		t.Fatalf("create provider 失败：%s %s", pRes.stdout, pRes.stderr)
+	}
+
+	if got := runApp(t, e.configPath, "", "cloud", "provider", "disable", "gcp-prod", "--json"); got.code != exitOK {
+		t.Fatalf("disable provider 失败：%s", got.stdout)
+	}
+	if got := runApp(t, e.configPath, "", "cloud", "provider", "enable", "gcp-prod", "--json"); got.code != exitOK {
+		t.Fatalf("enable provider 失败：%s", got.stdout)
+	}
+
+	tplCreate := runApp(t, e.configPath, "",
+		"cloud", "template", "create",
+		"--provider", "gcp-prod",
+		"--name", "linux-spot-4c",
+		"--platforms", "linux/amd64",
+		"--executors", "host,oci",
+		"--cpu", "4",
+		"--memory-gib", "8",
+		"--machine-type", "e2-standard-4",
+		"--image", "projects/my-gcp-proj/global/images/family/linux",
+		"--zones", "us-central1-a,us-central1-b",
+		"--scale-mode", "missing_only",
+		"--max-instances", "3",
+		"--json",
+	)
+	if tplCreate.code != exitOK {
+		t.Fatalf("create template 失败：code=%d stdout=%s stderr=%s", tplCreate.code, tplCreate.stdout, tplCreate.stderr)
+	}
+	tplID := decodeJSON[templateResp](t, tplCreate.stdout).Template.ID
+
+	if got := runApp(t, e.configPath, "", "cloud", "enable", "--json"); got.code != exitOK {
+		t.Fatalf("cloud enable 失败：%s", got.stdout)
+	}
+
+	dash := e.dashboardAutoscaling()
+	if !dash.Data.GlobalEnabled || len(dash.Data.Providers) != 1 || len(dash.Data.Templates) != 1 ||
+		dash.Data.Providers[0].MaxInstances != 12 || dash.Data.Providers[0].ClusterTag != "prod-ci-v2" ||
+		dash.Data.Templates[0].ScaleMode != "missing_only" {
+		t.Fatalf("Dashboard 未读回 CLI 变更：%+v", dash.Data)
+	}
+
+	e.dashboardPost("/settings/autoscaling/global", url.Values{"enabled": {"false"}})
+	e.dashboardPost("/settings/autoscaling/templates/"+strconv.FormatInt(tplID, 10)+"/mode", url.Values{"scale_mode": {"auto"}})
+
+	st := runApp(t, e.configPath, "", "cloud", "status", "--json")
+	if st.code != exitOK || decodeJSON[statusResp](t, st.stdout).GlobalEnabled {
+		t.Fatalf("CLI 未读回 Dashboard 关闭全局开关：code=%d stdout=%s", st.code, st.stdout)
+	}
+	gotTpl := runApp(t, e.configPath, "", "cloud", "template", "get", "linux-spot-4c", "--json")
+	if gotTpl.code != exitOK || decodeJSON[templateResp](t, gotTpl.stdout).Template.ScaleMode != "auto" {
+		t.Fatalf("CLI 未读回 Dashboard 切换模板模式：code=%d stdout=%s", gotTpl.code, gotTpl.stdout)
+	}
+	assertNoSecretInAudit(t, e.db, "TOP-SECRET-BI")
+}
+
+func TestCloudCLIInstancesUsageAndDeleteGuard(t *testing.T) {
+	e := newCloudTestEnv(t)
+
+	type providerResp struct {
+		Provider cloudProviderJSON `json:"provider"`
+	}
+	type templateResp struct {
+		Template cloudTemplateJSON `json:"template"`
+	}
+	type instancesResp struct {
+		Instances []cloudInstanceJSON `json:"instances"`
+	}
+	type instanceResp struct {
+		Instance cloudInstanceJSON `json:"instance"`
+	}
+	type usageResp struct {
+		CurrentMonth cloudMonthSummaryJSON `json:"current_month"`
+		MonthlyUsage []cloudUsageRowJSON   `json:"monthly_usage"`
+	}
+
+	pRes := runApp(t, e.configPath, `{"type":"service_account","private_key":"TOP-SECRET-INST"}`,
+		"cloud", "provider", "create", "--name", "gcp-prod", "--project-id", "my-gcp-proj", "--json")
+	if pRes.code != exitOK {
+		t.Fatalf("create provider 失败：%s", pRes.stdout)
+	}
+	provID := decodeJSON[providerResp](t, pRes.stdout).Provider.ID
+
+	tplRes := runApp(t, e.configPath, "",
+		"cloud", "template", "create", "--provider", "gcp-prod", "--name", "linux-spot-4c",
+		"--platforms", "linux/amd64", "--executors", "host", "--cpu", "4", "--memory-gib", "8",
+		"--machine-type", "e2-standard-4", "--image", "img", "--zones", "us-central1-a", "--json",
+	)
+	if tplRes.code != exitOK {
+		t.Fatalf("create template 失败：%s", tplRes.stdout)
+	}
+	tplID := decodeJSON[templateResp](t, tplRes.stdout).Template.ID
+
+	inst, _, _, err := e.autoscale.CreateInstanceIntent(t.Context(), autoscale.CreateInstanceIntentInput{
+		ProviderID: provID, TemplateID: tplID, Name: "kiln-cli-vm-1", Pool: "default", RequestID: "cli-req-1", Spot: true, HourlyCostUSD: 0.05, TriggerReason: "missing",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.autoscale.MarkInstanceBooting(t.Context(), inst.ID, "us-central1-a", "ref-cli-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	delGuard := runApp(t, e.configPath, "", "cloud", "provider", "delete", "gcp-prod", "--json")
+	if delGuard.code != exitError || decodeJSON[jsonErrorEnvelope](t, delGuard.stdout).ErrorCode != "failed_precondition" {
+		t.Fatalf("存在活跃实例时应拒绝删除云账号：code=%d stdout=%s", delGuard.code, delGuard.stdout)
+	}
+
+	instList := runApp(t, e.configPath, "", "cloud", "instance", "list", "--json")
+	if instList.code != exitOK || len(decodeJSON[instancesResp](t, instList.stdout).Instances) != 1 {
+		t.Fatalf("instance list 异常：code=%d stdout=%s", instList.code, instList.stdout)
+	}
+
+	termRes := runApp(t, e.configPath, "", "cloud", "instance", "terminate", "kiln-cli-vm-1", "--json")
+	if termRes.code != exitOK || decodeJSON[instanceResp](t, termRes.stdout).Instance.State != "draining" {
+		t.Fatalf("instance terminate 异常：code=%d stdout=%s", termRes.code, termRes.stdout)
+	}
+
+	if _, err := e.autoscale.FinalizeTerminatedInstance(t.Context(), inst.ID, "manual", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	curMonth := time.Now().UTC().Format("2006-01")
+	if _, err := e.autoscale.RecordMonthlyUsage(t.Context(), autoscale.UsageReportInput{
+		InstanceID: inst.ID, Month: curMonth, ProviderKind: "gcp", ProviderName: "gcp-prod", TemplateName: "linux-spot-4c",
+		JobsExecuted: 3, RuntimeSeconds: 1200, EstimatedCostUSD: 0.02,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	usageRes := runApp(t, e.configPath, "", "cloud", "usage", "--month", curMonth, "--json")
+	ur := decodeJSON[usageResp](t, usageRes.stdout)
+	if usageRes.code != exitOK || len(ur.MonthlyUsage) != 1 || ur.CurrentMonth.RuntimeSeconds != 1200 {
+		t.Fatalf("cloud usage JSON 异常：code=%d ur=%+v", usageRes.code, ur)
+	}
+
+	if got := runApp(t, e.configPath, "", "cloud", "provider", "list"); got.code != exitOK || !strings.Contains(got.stdout, "gcp-prod") || strings.Contains(got.stdout, "TOP-SECRET-INST") {
+		t.Fatalf("provider list 人类输出异常：code=%d stdout=%s", got.code, got.stdout)
+	}
+	if got := runApp(t, e.configPath, "", "cloud", "template", "list", "--provider", "gcp-prod"); got.code != exitOK || !strings.Contains(got.stdout, "linux-spot-4c") {
+		t.Fatalf("template list 人类输出异常：code=%d stdout=%s", got.code, got.stdout)
+	}
+	if got := runApp(t, e.configPath, "", "cloud", "instance", "list", "--all"); got.code != exitOK || !strings.Contains(got.stdout, "kiln-cli-vm-1") {
+		t.Fatalf("instance list --all 人类输出异常：code=%d stdout=%s", got.code, got.stdout)
+	}
+	if got := runApp(t, e.configPath, "", "cloud", "template", "delete", "linux-spot-4c", "--json"); got.code != exitOK {
+		t.Fatalf("template delete 失败：code=%d stdout=%s", got.code, got.stdout)
+	}
+	if got := runApp(t, e.configPath, "", "cloud", "provider", "delete", "gcp-prod", "--json"); got.code != exitOK {
+		t.Fatalf("provider delete 失败：code=%d stdout=%s", got.code, got.stdout)
+	}
+	assertNoSecretInAudit(t, e.db, "TOP-SECRET-INST")
+}
+
+func assertNoSecretInAudit(t *testing.T, db *store.DB, secret string) {
+	t.Helper()
+	rows, err := db.Query(t.Context(), `SELECT detail::text FROM audit_log`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(d, secret) {
+			t.Fatalf("审计日志泄露凭据：%s", d)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExtractGlobalFlags(t *testing.T) {
+	t.Parallel()
+
+	jsonMode, rest, err := extractGlobalFlags([]string{"cloud", "status", "--json"})
+	if err != nil || !jsonMode || !slices.Equal(rest, []string{"cloud", "status"}) {
+		t.Fatalf("后置 --json 解析异常：json=%v rest=%v err=%v", jsonMode, rest, err)
+	}
+	jsonMode, rest, err = extractGlobalFlags([]string{"--json", "cloud", "status"})
+	if err != nil || !jsonMode || !slices.Equal(rest, []string{"cloud", "status"}) {
+		t.Fatalf("前置 --json 解析异常：json=%v rest=%v err=%v", jsonMode, rest, err)
+	}
+	jsonMode, rest, err = extractGlobalFlags([]string{"runs", "--", "--json"})
+	if err != nil || jsonMode || !slices.Equal(rest, []string{"runs", "--", "--json"}) {
+		t.Fatalf("-- 之后不应当作全局 flag：json=%v rest=%v err=%v", jsonMode, rest, err)
+	}
+}

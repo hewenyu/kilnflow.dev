@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,9 +45,20 @@ func TestDriverAndRegistry(t *testing.T) {
 	if err := p.TestConnection(t.Context()); err != nil {
 		t.Fatalf("TestConnection 失败：%v", err)
 	}
-	if c := drv.Provider().Counts(); c.TestConnection != 1 {
-		t.Fatalf("TestConnection 调用次数 = %d，期望 1", c.TestConnection)
+	rep, err := cloud.DiagnoseConnection(t.Context(), p)
+	if err != nil || !rep.OK || len(rep.Verified) == 0 || len(rep.Unverified) == 0 {
+		t.Fatalf("DiagnoseConnection 异常：rep=%+v err=%v", rep, err)
 	}
+	if c := drv.Provider().Counts(); c.TestConnection != 2 {
+		t.Fatalf("TestConnection 调用次数 = %d，期望 2", c.TestConnection)
+	}
+
+	drv.Provider().SetFailTestConnection(&cloud.CloudError{Kind: cloud.ErrAuth, Message: "凭据吊销"})
+	rep, err = cloud.DiagnoseConnection(t.Context(), p)
+	if !cloud.IsKind(err, cloud.ErrAuth) || rep.OK || !strings.Contains(rep.ErrorMessage, "凭据吊销") {
+		t.Fatalf("失败注入 DiagnoseConnection 异常：rep=%+v err=%v", rep, err)
+	}
+	drv.Provider().SetFailTestConnection(nil)
 }
 
 func TestStockoutFallbackAndFailureInjection(t *testing.T) {

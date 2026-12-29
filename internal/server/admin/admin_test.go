@@ -20,9 +20,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
+	"github.com/hewenyu/kilnflow.dev/internal/cloud/fakecloud"
 	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ingest"
@@ -106,12 +109,15 @@ func githubKey(t *testing.T) *rsa.PrivateKey {
 
 // testEnv 是一个测试用的 Service 及其依赖：独立的数据库，已经记录了账号 tester 的 installation 和仓库 tester/demo。
 type testEnv struct {
-	t    *testing.T
-	ctx  context.Context
-	db   *store.DB
-	svc  *Service
-	logs *logstore.Store
-	cas  *cas.FSStore
+	t         *testing.T
+	ctx       context.Context
+	db        *store.DB
+	svc       *Service
+	logs      *logstore.Store
+	cas       *cas.FSStore
+	autoscale *autoscale.Store
+	fakeCloud *fakecloud.Driver
+	hub       *notify.Hub
 	// gh 是模拟的 GitHub（newGitHubEnv 才有），repoDir 是它的仓库 tester/demo 的本地 git 仓库。
 	gh      *fakegithub.Server
 	repoDir string
@@ -173,8 +179,12 @@ func newEnvWith(t *testing.T, o envOpts) *testEnv {
 	ing := ingest.New(ingest.Config{AllowedAccounts: map[string]bool{testAccount: true}}, ingest.Deps{
 		DB: e.db, GitHub: client, Planner: pl, Engine: eng, Hub: hub, Log: log, IsSelf: func(string) bool { return false },
 	})
+	e.hub = hub
+	e.fakeCloud = fakecloud.NewDriver(cloud.KindGCP)
+	e.autoscale = autoscale.NewStore(e.db, mk)
 	e.svc = New(Config{MasterKey: mk}, Deps{
-		DB: e.db, Engine: eng, Planner: pl, Ingest: ing, Logs: e.logs, CAS: e.cas, Hub: hub, Log: log,
+		DB: e.db, Engine: eng, Planner: pl, Ingest: ing, Logs: e.logs, CAS: e.cas,
+		Autoscale: e.autoscale, Cloud: cloud.NewRegistry(e.fakeCloud), Hub: hub, Log: log,
 	})
 	e.seedRepo()
 	return e

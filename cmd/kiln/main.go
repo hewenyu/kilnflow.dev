@@ -66,6 +66,15 @@ Runner
                                             账号级 npm 配置，token 从标准输入读取；release.npm 发布到 @SCOPE/<name>
   npm list | npm delete --account A
 
+弹性算力
+  cloud status | enable | disable           查看弹性扩容状态与当月汇总，或启停全局开关
+  cloud provider list|get|create|update|rotate-credentials|enable|disable|test|delete
+                                            管理云账号、凭据轮换与只读连通性诊断（运行 kiln cloud --help 查看详情）
+  cloud template list|get|create|update|set-mode|delete
+                                            管理弹性规格模板与扩容策略（off / missing_only / auto）
+  cloud instance list|terminate             查看活跃 / 近期弹性实例并手动排空终止
+  cloud usage [--month YYYY-MM]             查看月度用量明细与当月汇总
+
 GitHub 请求
   outbox [--state dead|pending|done]        查看待发送 / 失败的 GitHub 请求
   outbox retry ID
@@ -75,6 +84,7 @@ GitHub 请求
   runtime lock                              根据 workflow 和 go.mod、package.json 等生成 .kiln/runtimes.lock
                                             （monorepo 中可在 .kiln/runtimes.toml 的 [declarations] 指定声明文件）
 
+全局参数：--json 以稳定 JSON 输出结果与结构化错误（适用于脚本与无终端环境）。
 环境变量 KILN_SERVER、KILN_ADMIN_TOKEN 可以覆盖保存的配置。
 `
 
@@ -104,7 +114,8 @@ type app struct {
 	stdout, stderr io.Writer
 	configPath     string
 	// server 是 client() 加载配置后得到的 Server 地址，用于输出链接和命令提示。
-	server string
+	server     string
+	jsonOutput bool
 }
 
 func newApp(stdin io.Reader, stdout, stderr io.Writer) *app {
@@ -125,6 +136,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 func (a *app) commands() map[string]command {
 	version := func(context.Context, []string) error {
+		if a.jsonOutput {
+			return a.writeJSON(map[string]any{"ok": true, "version": buildinfo.Version()})
+		}
 		fmt.Fprintln(a.stdout, "kiln", buildinfo.Version())
 		return nil
 	}
@@ -151,6 +165,7 @@ func (a *app) commands() map[string]command {
 		"var":         a.variable,
 		"env":         a.environment,
 		"npm":         a.npmCmd,
+		"cloud":       a.cloudCmd,
 		"outbox":      a.outbox,
 		"lint":        a.lint,
 		"runtime":     a.runtime,
@@ -164,15 +179,28 @@ func (a *app) commands() map[string]command {
 }
 
 func (a *app) execute(ctx context.Context, args []string) error {
-	if len(args) == 0 {
+	jsonMode, filtered, err := extractGlobalFlags(args)
+	if err != nil {
+		return err
+	}
+	a.jsonOutput = jsonMode
+	if len(filtered) == 0 {
+		if a.jsonOutput {
+			return &cliError{
+				Code:      "usage_error",
+				Message:   "缺少命令",
+				NextSteps: []string{"运行 kiln --help 查看用法"},
+				ExitCode:  exitUsage,
+			}
+		}
 		fmt.Fprint(a.stderr, usage)
 		return &usageError{}
 	}
-	cmd, ok := a.commands()[args[0]]
+	cmd, ok := a.commands()[filtered[0]]
 	if !ok {
-		return usageErrorf("未知的命令 %s\n运行 kiln help 查看用法", args[0])
+		return usageErrorf("未知的命令 %s\n运行 kiln help 查看用法", filtered[0])
 	}
-	return cmd(ctx, args[1:])
+	return cmd(ctx, filtered[1:])
 }
 
 // exitCode 输出错误并把它映射为退出码。
@@ -180,7 +208,21 @@ func (a *app) exitCode(ctx context.Context, err error) int {
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 		return exitOK
-	case ctx.Err() != nil:
+	}
+	if a.jsonOutput {
+		ce := toCLIError(ctx, err)
+		_ = a.writeJSON(jsonErrorEnvelope{
+			OK:         false,
+			ErrorCode:  ce.Code,
+			Message:    ce.Message,
+			Candidates: ce.Candidates,
+			NextSteps:  ce.NextSteps,
+			Retryable:  ce.Retryable,
+			Details:    ce.Details,
+		})
+		return ce.ExitCode
+	}
+	if ctx.Err() != nil {
 		fmt.Fprintln(a.stderr, "已中断")
 		return exitInterrupted
 	}
@@ -189,6 +231,15 @@ func (a *app) exitCode(ctx context.Context, err error) int {
 			fmt.Fprintf(a.stderr, "错误：%s\n", ue.msg)
 		}
 		return exitUsage
+	}
+	if ce, ok := errors.AsType[*cliError](err); ok {
+		if ce.Message != "" {
+			fmt.Fprintf(a.stderr, "错误：%s\n", ce.Message)
+		}
+		if ce.ExitCode != 0 {
+			return ce.ExitCode
+		}
+		return exitError
 	}
 	fmt.Fprintf(a.stderr, "错误：%s\n", formatError(err))
 	return exitError

@@ -16,11 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hewenyu/kilnflow.dev/internal/cloud"
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
-	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -82,23 +79,17 @@ type Deps struct {
 	Keys *auth.Keys
 	Log  *slog.Logger
 	// AppSlug 返回 GitHub App 的 slug（未知时为空），显示在设置页。
-	AppSlug   func() string
-	Autoscale *autoscale.Store
-	Cloud     *cloud.Registry
-	Hub       *notify.Hub
+	AppSlug func() string
 }
 
 // Dashboard 是 Dashboard 的 HTTP 处理器集合，用 Register 注册路由。
 type Dashboard struct {
-	cfg       Config
-	db        *store.DB
-	admin     *admin.Service
-	keys      *auth.Keys
-	log       *slog.Logger
-	appSlug   func() string
-	autoscale *autoscale.Store
-	cloud     *cloud.Registry
-	hub       *notify.Hub
+	cfg     Config
+	db      *store.DB
+	admin   *admin.Service
+	keys    *auth.Keys
+	log     *slog.Logger
+	appSlug func() string
 	// httpClient 是访问外部服务（GitHub OAuth）使用的 HTTP 客户端。
 	httpClient *http.Client
 	// githubURL 是 GitHub 网站的地址（OAuth 授权和换取令牌），测试中替换为模拟服务器。
@@ -119,7 +110,6 @@ type Dashboard struct {
 func New(cfg Config, deps Deps) (*Dashboard, error) {
 	return &Dashboard{
 		cfg: cfg, db: deps.DB, admin: deps.Admin, keys: deps.Keys, log: deps.Log, appSlug: deps.AppSlug,
-		autoscale: deps.Autoscale, cloud: deps.Cloud, hub: deps.Hub,
 		httpClient:   &http.Client{Timeout: 30 * time.Second},
 		githubURL:    githubWebURL,
 		reveals:      newEnrollReveals(),

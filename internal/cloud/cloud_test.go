@@ -123,3 +123,35 @@ func TestRegistry(t *testing.T) {
 		t.Fatalf("未注册的驱动不应命中")
 	}
 }
+
+type legacyProvider struct {
+	testErr error
+}
+
+func (l legacyProvider) Kind() Kind { return KindGCP }
+func (l legacyProvider) TestConnection(context.Context) error {
+	return l.testErr
+}
+
+func (l legacyProvider) CreateInstance(context.Context, CreateSpec) (CreateResult, error) {
+	return CreateResult{}, nil
+}
+func (l legacyProvider) DeleteInstance(context.Context, DeleteSpec) error { return nil }
+func (l legacyProvider) ListInstances(context.Context, ListFilter) ([]RemoteInstance, error) {
+	return nil, nil
+}
+
+func TestDiagnoseConnectionFallback(t *testing.T) {
+	t.Parallel()
+
+	rep, err := DiagnoseConnection(t.Context(), legacyProvider{})
+	if err != nil || !rep.OK || !slices.Equal(rep.Verified, []string{"connection"}) {
+		t.Fatalf("回退成功诊断异常：rep=%+v err=%v", rep, err)
+	}
+
+	wantErr := &CloudError{Kind: ErrAuth, Message: "凭据无效"}
+	rep, err = DiagnoseConnection(t.Context(), legacyProvider{testErr: wantErr})
+	if !errors.Is(err, wantErr) || rep.OK || rep.ErrorMessage == "" || len(rep.Checks) != 1 || rep.Checks[0].Status != CheckStatusFailed {
+		t.Fatalf("回退失败诊断异常：rep=%+v err=%v", rep, err)
+	}
+}

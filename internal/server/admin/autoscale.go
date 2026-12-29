@@ -1,0 +1,1566 @@
+package admin
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
+	"github.com/hewenyu/kilnflow.dev/internal/cloud/gcp"
+	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
+	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+)
+
+const (
+	ProviderTestTimeout = 15 * time.Second
+
+	DefaultProviderMaxInstances   = 5
+	DefaultTemplateMaxJobs        = 1
+	DefaultTemplatePriority       = 100
+	DefaultTemplateMaxInstances   = 2
+	DefaultTemplateQueueGraceSec  = 60
+	DefaultTemplateIdleTimeoutSec = 600
+	DefaultTemplateFirstIdleSec   = 300
+	DefaultTemplateMaxLifetimeSec = 21600
+	DefaultTemplateDiskSizeGB     = 50
+	DefaultTemplateDiskType       = "pd-balanced"
+
+	MinIdleTimeoutSec = 60
+	MinMaxLifetimeSec = 300
+
+	defaultCloudInstanceLimit = 100
+	maxCloudInstanceLimit     = 500
+	pgErrUniqueViolation      = "23505"
+)
+
+// CloudDuplicateNameError 表示云账号或模板名称与已有记录冲突。
+type CloudDuplicateNameError struct {
+	Resource string
+	Name     string
+}
+
+func (e *CloudDuplicateNameError) Error() string {
+	return fmt.Sprintf("%s名称 %s 已存在", e.Resource, e.Name)
+}
+
+// AutoscaleStatus 描述弹性算力的全局开关状态与当月摘要。
+type AutoscaleStatus struct {
+	Configured     bool
+	GlobalEnabled  bool
+	SupportedKinds []string
+	CurrentMonth   CloudMonthSummary
+}
+
+// AutoscaleOverview 汇总弹性算力管理页所需的完整只读快照。
+type AutoscaleOverview struct {
+	AutoscaleStatus
+	Providers    []CloudProviderDetail
+	Templates    []CloudTemplateDetail
+	Instances    []CloudInstanceDetail
+	MonthlyUsage []autoscale.MonthlyUsage
+}
+
+// CloudMonthSummary 是当月弹性算力的聚合摘要。
+type CloudMonthSummary struct {
+	Month            string
+	ActiveInstances  int
+	BootingInstances int
+	Launches         int
+	Preemptions      int
+	RuntimeSeconds   int64
+	EstimatedCostUSD float64
+}
+
+// CloudProviderDetail 是云账号的脱敏管理视图（不含明文凭据）。
+type CloudProviderDetail struct {
+	ID                    int64
+	Name                  string
+	Kind                  string
+	Enabled               bool
+	MaxInstances          int
+	ProjectID             string
+	Network               string
+	Subnetwork            string
+	ClusterTag            string
+	VMServiceAccountEmail string
+	HasCredentials        bool
+	CredentialsHint       string
+	LastError             string
+	LastCheckedAt         *time.Time
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+}
+
+// CreateCloudProviderParams 是创建云账号的输入参数。
+type CreateCloudProviderParams struct {
+	Name                  string
+	Kind                  string
+	Enabled               *bool
+	MaxInstances          *int
+	ProjectID             string
+	Network               string
+	Subnetwork            string
+	ClusterTag            string
+	VMServiceAccountEmail string
+	Credentials           []byte
+}
+
+// UpdateCloudProviderParams 是更新云账号的输入参数（nil 字段保持原值，空 Credentials 保留原凭据）。
+type UpdateCloudProviderParams struct {
+	Name                  *string
+	Kind                  *string
+	Enabled               *bool
+	MaxInstances          *int
+	ProjectID             *string
+	Network               *string
+	Subnetwork            *string
+	ClusterTag            *string
+	VMServiceAccountEmail *string
+	Credentials           []byte
+}
+
+// CloudProviderTestResult 返回刷新后的云账号视图与结构化连通性诊断报告。
+type CloudProviderTestResult struct {
+	Provider *CloudProviderDetail
+	Report   *cloud.ConnectionReport
+}
+
+// CloudTemplateDetail 是弹性模板的管理视图。
+type CloudTemplateDetail struct {
+	ID                      int64
+	ProviderID              int64
+	ProviderName            string
+	ProviderKind            string
+	Name                    string
+	Pool                    string
+	ScaleMode               autoscale.ScaleMode
+	Platforms               []string
+	Executors               []string
+	CPU                     float64
+	MemoryBytes             int64
+	MaxJobs                 int
+	Spot                    bool
+	HourlyCostUSD           float64
+	Priority                int
+	MaxInstances            int
+	QueueGraceSeconds       int
+	IdleTimeoutSeconds      int
+	FirstIdleTimeoutSeconds int
+	MaxLifetimeSeconds      int
+	MachineType             string
+	Image                   string
+	DiskSizeGB              int64
+	DiskType                string
+	Zones                   []string
+	ExternalIP              bool
+	RunnerDownloadURL       string
+	StartupExtra            string
+	NetworkTags             []string
+	CooldownUntil           *time.Time
+	LastError               string
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
+}
+
+// CreateCloudTemplateParams 是创建弹性模板的输入参数。
+type CreateCloudTemplateParams struct {
+	ProviderID              int64
+	ProviderName            string
+	Name                    string
+	Pool                    string
+	ScaleMode               autoscale.ScaleMode
+	Platforms               []string
+	Executors               []string
+	CPU                     float64
+	MemoryBytes             int64
+	MaxJobs                 *int
+	Spot                    *bool
+	HourlyCostUSD           float64
+	Priority                *int
+	MaxInstances            *int
+	QueueGraceSeconds       *int
+	IdleTimeoutSeconds      *int
+	FirstIdleTimeoutSeconds *int
+	MaxLifetimeSeconds      *int
+	MachineType             string
+	Image                   string
+	DiskSizeGB              *int64
+	DiskType                string
+	Zones                   []string
+	ExternalIP              *bool
+	RunnerDownloadURL       string
+	StartupExtra            string
+	NetworkTags             []string
+}
+
+// UpdateCloudTemplateParams 是更新弹性模板的输入参数（nil 字段保持原值）。
+type UpdateCloudTemplateParams struct {
+	ProviderID              *int64
+	ProviderName            *string
+	Name                    *string
+	Pool                    *string
+	ScaleMode               *autoscale.ScaleMode
+	Platforms               []string
+	SetPlatforms            bool
+	Executors               []string
+	SetExecutors            bool
+	CPU                     *float64
+	MemoryBytes             *int64
+	MaxJobs                 *int
+	Spot                    *bool
+	HourlyCostUSD           *float64
+	Priority                *int
+	MaxInstances            *int
+	QueueGraceSeconds       *int
+	IdleTimeoutSeconds      *int
+	FirstIdleTimeoutSeconds *int
+	MaxLifetimeSeconds      *int
+	MachineType             *string
+	Image                   *string
+	DiskSizeGB              *int64
+	DiskType                *string
+	Zones                   []string
+	SetZones                bool
+	ExternalIP              *bool
+	RunnerDownloadURL       *string
+	StartupExtra            *string
+	NetworkTags             []string
+	SetNetworkTags          bool
+}
+
+// CloudInstanceDetail 是弹性实例的管理视图。
+type CloudInstanceDetail struct {
+	ID                int64
+	ProviderID        int64
+	ProviderName      string
+	ProviderKind      string
+	TemplateID        int64
+	TemplateName      string
+	Name              string
+	Zone              string
+	ProviderRef       string
+	RunnerID          *int64
+	State             autoscale.InstanceState
+	Spot              bool
+	HourlyCostUSD     float64
+	TriggerReason     string
+	TerminationReason string
+	JobsExecuted      int
+	CreatedAt         time.Time
+	BootedAt          *time.Time
+	TerminatedAt      *time.Time
+	LastError         string
+}
+
+// CloudUsageSummary 是月度用量明细与当月聚合摘要。
+type CloudUsageSummary struct {
+	MonthlyUsage []autoscale.MonthlyUsage
+	CurrentMonth CloudMonthSummary
+}
+
+// ValidScaleMode 判断扩容模式是否合法。
+func ValidScaleMode(mode autoscale.ScaleMode) bool {
+	switch mode {
+	case autoscale.ScaleModeOff, autoscale.ScaleModeMissingOnly, autoscale.ScaleModeAuto:
+		return true
+	}
+	return false
+}
+
+func (s *Service) masterKeyConfigured() bool {
+	return len(s.cfg.MasterKey) == secretbox.KeySize
+}
+
+func (s *Service) requireAutoscale() error {
+	if s.autoscale == nil {
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New("弹性伸缩存储未初始化"))
+	}
+	return nil
+}
+
+func (s *Service) requireMasterKey() error {
+	if !s.masterKeyConfigured() {
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New("未配置 KILN_MASTER_KEY，无法加密保存云账号凭据"))
+	}
+	return nil
+}
+
+func (s *Service) supportedCloudKinds() []string {
+	if s.cloud == nil {
+		return []string{}
+	}
+	kinds := s.cloud.Kinds()
+	out := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		out = append(out, string(k))
+	}
+	return out
+}
+
+func (s *Service) cloudDriver(kind string) (cloud.Driver, error) {
+	drv, ok := s.cloud.Get(cloud.Kind(kind))
+	if !ok {
+		return nil, invalid(fmt.Errorf("不支持的云厂商类型：%s", kind))
+	}
+	return drv, nil
+}
+
+func isPGUniqueViolation(err error) bool {
+	pe, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pe.Code == pgErrUniqueViolation
+}
+
+func toCloudProviderDetail(prov autoscale.CloudProvider) CloudProviderDetail {
+	var cfg gcp.ProviderConfig
+	if len(prov.Config) > 0 {
+		_ = json.Unmarshal(prov.Config, &cfg)
+	}
+	return CloudProviderDetail{
+		ID:                    prov.ID,
+		Name:                  prov.Name,
+		Kind:                  prov.Kind,
+		Enabled:               prov.Enabled,
+		MaxInstances:          prov.MaxInstances,
+		ProjectID:             cfg.ProjectID,
+		Network:               cfg.Network,
+		Subnetwork:            cfg.Subnetwork,
+		ClusterTag:            cfg.ClusterTag,
+		VMServiceAccountEmail: cfg.ServiceAccountEmail,
+		HasCredentials:        prov.HasCredentials,
+		CredentialsHint:       prov.CredentialsHint,
+		LastError:             prov.LastError,
+		LastCheckedAt:         prov.LastCheckedAt,
+		CreatedAt:             prov.CreatedAt,
+		UpdatedAt:             prov.UpdatedAt,
+	}
+}
+
+func toCloudTemplateDetail(tpl autoscale.CloudTemplate, prov autoscale.CloudProvider) CloudTemplateDetail {
+	var cfg gcp.TemplateConfig
+	if len(tpl.ProviderConfig) > 0 {
+		_ = json.Unmarshal(tpl.ProviderConfig, &cfg)
+	}
+	platforms := slices.Clone(tpl.Platforms)
+	if platforms == nil {
+		platforms = []string{}
+	}
+	executors := slices.Clone(tpl.Executors)
+	if executors == nil {
+		executors = []string{}
+	}
+	zones := slices.Clone(cfg.Zones)
+	if zones == nil {
+		zones = []string{}
+	}
+	tags := slices.Clone(cfg.NetworkTags)
+	if tags == nil {
+		tags = []string{}
+	}
+	return CloudTemplateDetail{
+		ID:                      tpl.ID,
+		ProviderID:              tpl.ProviderID,
+		ProviderName:            prov.Name,
+		ProviderKind:            prov.Kind,
+		Name:                    tpl.Name,
+		Pool:                    tpl.Pool,
+		ScaleMode:               tpl.ScaleMode,
+		Platforms:               platforms,
+		Executors:               executors,
+		CPU:                     tpl.CPU,
+		MemoryBytes:             tpl.MemoryBytes,
+		MaxJobs:                 tpl.MaxJobs,
+		Spot:                    tpl.Spot,
+		HourlyCostUSD:           tpl.HourlyCostUSD,
+		Priority:                tpl.Priority,
+		MaxInstances:            tpl.MaxInstances,
+		QueueGraceSeconds:       tpl.QueueGraceSeconds,
+		IdleTimeoutSeconds:      tpl.IdleTimeoutSeconds,
+		FirstIdleTimeoutSeconds: tpl.FirstIdleTimeoutSeconds,
+		MaxLifetimeSeconds:      tpl.MaxLifetimeSeconds,
+		MachineType:             cfg.MachineType,
+		Image:                   cfg.Image,
+		DiskSizeGB:              cfg.DiskSizeGB,
+		DiskType:                cfg.DiskType,
+		Zones:                   zones,
+		ExternalIP:              cfg.HasExternalIP(),
+		RunnerDownloadURL:       cfg.RunnerDownloadURL,
+		StartupExtra:            cfg.StartupExtra,
+		NetworkTags:             tags,
+		CooldownUntil:           tpl.CooldownUntil,
+		LastError:               tpl.LastError,
+		CreatedAt:               tpl.CreatedAt,
+		UpdatedAt:               tpl.UpdatedAt,
+	}
+}
+
+func toCloudInstanceDetail(inst autoscale.CloudInstance, prov autoscale.CloudProvider, tpl autoscale.CloudTemplate) CloudInstanceDetail {
+	return CloudInstanceDetail{
+		ID:                inst.ID,
+		ProviderID:        inst.ProviderID,
+		ProviderName:      prov.Name,
+		ProviderKind:      prov.Kind,
+		TemplateID:        inst.TemplateID,
+		TemplateName:      tpl.Name,
+		Name:              inst.Name,
+		Zone:              inst.Zone,
+		ProviderRef:       inst.ProviderRef,
+		RunnerID:          inst.RunnerID,
+		State:             inst.State,
+		Spot:              inst.Spot,
+		HourlyCostUSD:     inst.HourlyCostUSD,
+		TriggerReason:     inst.TriggerReason,
+		TerminationReason: inst.TerminationReason,
+		JobsExecuted:      inst.JobsExecuted,
+		CreatedAt:         inst.CreatedAt,
+		BootedAt:          inst.BootedAt,
+		TerminatedAt:      inst.TerminatedAt,
+		LastError:         inst.LastError,
+	}
+}
+
+func buildMonthSummary(month string, active []autoscale.CloudInstance, usage []autoscale.MonthlyUsage) CloudMonthSummary {
+	sum := CloudMonthSummary{Month: month}
+	for _, inst := range active {
+		sum.ActiveInstances++
+		if inst.State == autoscale.InstanceCreating || inst.State == autoscale.InstanceBooting {
+			sum.BootingInstances++
+		}
+	}
+	for _, u := range usage {
+		if u.Month != month {
+			continue
+		}
+		sum.Launches += u.Launches
+		sum.Preemptions += u.Preemptions
+		sum.RuntimeSeconds += u.RuntimeSeconds
+		sum.EstimatedCostUSD += u.EstimatedCostUSD
+	}
+	return sum
+}
+
+// AutoscaleOverview 返回弹性算力管理页与总览所需的全部快照数据。
+func (s *Service) AutoscaleOverview(ctx context.Context) (*AutoscaleOverview, error) {
+	month := time.Now().UTC().Format("2006-01")
+	out := &AutoscaleOverview{
+		Providers:    []CloudProviderDetail{},
+		Templates:    []CloudTemplateDetail{},
+		Instances:    []CloudInstanceDetail{},
+		MonthlyUsage: []autoscale.MonthlyUsage{},
+	}
+	out.Configured = s.masterKeyConfigured() && s.autoscale != nil
+	out.SupportedKinds = s.supportedCloudKinds()
+	out.CurrentMonth = CloudMonthSummary{Month: month}
+	if s.autoscale == nil {
+		return out, nil
+	}
+	var err error
+	if out.GlobalEnabled, err = s.autoscale.GlobalEnabled(ctx); err != nil {
+		return nil, err
+	}
+	providers, err := s.autoscale.ListProviders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	provByID := make(map[int64]autoscale.CloudProvider, len(providers))
+	for _, p := range providers {
+		provByID[p.ID] = p
+		out.Providers = append(out.Providers, toCloudProviderDetail(p))
+	}
+	templates, err := s.autoscale.ListTemplates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tplByID := make(map[int64]autoscale.CloudTemplate, len(templates))
+	for _, t := range templates {
+		tplByID[t.ID] = t
+		out.Templates = append(out.Templates, toCloudTemplateDetail(t, provByID[t.ProviderID]))
+	}
+	active, err := s.autoscale.ListActiveInstances(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, inst := range active {
+		out.Instances = append(out.Instances, toCloudInstanceDetail(inst, provByID[inst.ProviderID], tplByID[inst.TemplateID]))
+	}
+	usage, err := s.autoscale.ListMonthlyUsage(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	out.MonthlyUsage = usage
+	out.CurrentMonth = buildMonthSummary(month, active, usage)
+	return out, nil
+}
+
+// AutoscaleStatus 返回全局弹性开关、配置就绪状态、支持的云驱动类型和当月汇总。
+func (s *Service) AutoscaleStatus(ctx context.Context) (*AutoscaleStatus, error) {
+	month := time.Now().UTC().Format("2006-01")
+	st := &AutoscaleStatus{
+		Configured:     s.masterKeyConfigured() && s.autoscale != nil,
+		SupportedKinds: s.supportedCloudKinds(),
+		CurrentMonth:   CloudMonthSummary{Month: month},
+	}
+	if s.autoscale == nil {
+		return st, nil
+	}
+	var err error
+	if st.GlobalEnabled, err = s.autoscale.GlobalEnabled(ctx); err != nil {
+		return nil, err
+	}
+	active, err := s.autoscale.ListActiveInstances(ctx)
+	if err != nil {
+		return nil, err
+	}
+	usage, err := s.autoscale.ListMonthlyUsage(ctx, month)
+	if err != nil {
+		return nil, err
+	}
+	st.CurrentMonth = buildMonthSummary(month, active, usage)
+	return st, nil
+}
+
+// SetAutoscaleGlobalEnabled 设置全局弹性扩容开关并唤醒控制器。
+func (s *Service) SetAutoscaleGlobalEnabled(ctx context.Context, enabled bool, actor string) (bool, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return false, err
+	}
+	if err := s.autoscale.SetGlobalEnabled(ctx, enabled); err != nil {
+		return false, err
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.global", map[string]any{"enabled": enabled})
+	s.kickAll()
+	return enabled, nil
+}
+
+func (s *Service) resolveProvider(ctx context.Context, id int64, name string) (*autoscale.CloudProvider, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	if id <= 0 && name == "" {
+		return nil, invalid(errors.New("需要提供云账号 ID 或名称"))
+	}
+	var (
+		prov *autoscale.CloudProvider
+		err  error
+	)
+	if id > 0 {
+		prov, err = s.autoscale.GetProvider(ctx, id)
+	} else {
+		prov, err = s.autoscale.GetProviderByName(ctx, name)
+	}
+	if errors.Is(err, autoscale.ErrNotFound) {
+		if id > 0 {
+			return nil, notFound("云账号 #%d 不存在", id)
+		}
+		return nil, notFound("云账号 %s 不存在", name)
+	}
+	return prov, err
+}
+
+// ListCloudProviders 列出全部云账号的脱敏视图。
+func (s *Service) ListCloudProviders(ctx context.Context) ([]CloudProviderDetail, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	providers, err := s.autoscale.ListProviders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CloudProviderDetail, 0, len(providers))
+	for _, p := range providers {
+		out = append(out, toCloudProviderDetail(p))
+	}
+	return out, nil
+}
+
+// GetCloudProvider 按 ID 或名称返回单个云账号的脱敏视图。
+func (s *Service) GetCloudProvider(ctx context.Context, id int64, name string) (*CloudProviderDetail, error) {
+	prov, err := s.resolveProvider(ctx, id, name)
+	if err != nil {
+		return nil, err
+	}
+	detail := toCloudProviderDetail(*prov)
+	return &detail, nil
+}
+
+// CreateCloudProvider 校验配置与凭据，加密保存云账号并唤醒控制器。
+func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudProviderParams, actor string) (*CloudProviderDetail, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(params.Name)
+	if name == "" {
+		return nil, invalid(errors.New("请填写云账号名称"))
+	}
+	kind := strings.TrimSpace(params.Kind)
+	if kind == "" {
+		kind = string(cloud.KindGCP)
+	}
+	drv, err := s.cloudDriver(kind)
+	if err != nil {
+		return nil, err
+	}
+	creds := []byte(strings.TrimSpace(string(params.Credentials)))
+	if len(creds) == 0 {
+		return nil, invalid(errors.New("新建云账号时必须提供凭据 JSON"))
+	}
+	if err := s.requireMasterKey(); err != nil {
+		return nil, err
+	}
+	enabled := true
+	if params.Enabled != nil {
+		enabled = *params.Enabled
+	}
+	maxInst := DefaultProviderMaxInstances
+	if params.MaxInstances != nil {
+		maxInst = *params.MaxInstances
+	}
+	if maxInst < 0 {
+		return nil, invalid(errors.New("max_instances 必须是不少于 0 的整数"))
+	}
+
+	cfg := gcp.ProviderConfig{
+		ProjectID:           strings.TrimSpace(params.ProjectID),
+		Network:             strings.TrimSpace(params.Network),
+		Subnetwork:          strings.TrimSpace(params.Subnetwork),
+		ClusterTag:          strings.TrimSpace(params.ClusterTag),
+		ServiceAccountEmail: strings.TrimSpace(params.VMServiceAccountEmail),
+	}
+	cfgJSON, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	hint, err := drv.ValidateProviderConfig(cfgJSON, creds)
+	if err != nil {
+		return nil, invalid(err)
+	}
+
+	prov, err := s.autoscale.CreateProvider(ctx, autoscale.ProviderInput{
+		Name:            name,
+		Kind:            kind,
+		Enabled:         enabled,
+		MaxInstances:    maxInst,
+		Config:          cfgJSON,
+		Credentials:     creds,
+		CredentialsHint: hint,
+	})
+	if err != nil {
+		if isPGUniqueViolation(err) {
+			return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "云账号", Name: name})
+		}
+		return nil, err
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.provider.create", map[string]any{
+		"id": prov.ID, "name": prov.Name, "kind": prov.Kind, "enabled": prov.Enabled,
+		"max_instances": prov.MaxInstances, "rotated_credentials": false,
+	})
+	s.kickAll()
+	detail := toCloudProviderDetail(*prov)
+	return &detail, nil
+}
+
+// UpdateCloudProvider 更新云账号；未提供凭据时保留原有加密凭据与提示。
+func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName string, params UpdateCloudProviderParams, actor string) (*CloudProviderDetail, error) {
+	existing, err := s.resolveProvider(ctx, id, targetName)
+	if err != nil {
+		return nil, err
+	}
+
+	name := existing.Name
+	if params.Name != nil {
+		name = strings.TrimSpace(*params.Name)
+	}
+	if name == "" {
+		return nil, invalid(errors.New("请填写云账号名称"))
+	}
+	kind := existing.Kind
+	if params.Kind != nil {
+		kind = strings.TrimSpace(*params.Kind)
+	}
+	if kind == "" {
+		kind = string(cloud.KindGCP)
+	}
+	drv, err := s.cloudDriver(kind)
+	if err != nil {
+		return nil, err
+	}
+	enabled := existing.Enabled
+	if params.Enabled != nil {
+		enabled = *params.Enabled
+	}
+	maxInst := existing.MaxInstances
+	if params.MaxInstances != nil {
+		maxInst = *params.MaxInstances
+	}
+	if maxInst < 0 {
+		return nil, invalid(errors.New("max_instances 必须是不少于 0 的整数"))
+	}
+
+	newCreds := []byte(strings.TrimSpace(string(params.Credentials)))
+	var credsForValidation []byte
+	if len(newCreds) > 0 {
+		if err := s.requireMasterKey(); err != nil {
+			return nil, err
+		}
+		credsForValidation = newCreds
+	} else {
+		credsForValidation, err = s.autoscale.DecryptProviderCredentials(ctx, existing.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var cfg gcp.ProviderConfig
+	if len(existing.Config) > 0 {
+		_ = json.Unmarshal(existing.Config, &cfg)
+	}
+	if params.ProjectID != nil {
+		cfg.ProjectID = strings.TrimSpace(*params.ProjectID)
+	}
+	if params.Network != nil {
+		cfg.Network = strings.TrimSpace(*params.Network)
+	}
+	if params.Subnetwork != nil {
+		cfg.Subnetwork = strings.TrimSpace(*params.Subnetwork)
+	}
+	if params.ClusterTag != nil {
+		cfg.ClusterTag = strings.TrimSpace(*params.ClusterTag)
+	}
+	if params.VMServiceAccountEmail != nil {
+		cfg.ServiceAccountEmail = strings.TrimSpace(*params.VMServiceAccountEmail)
+	}
+	cfgJSON, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	hint, err := drv.ValidateProviderConfig(cfgJSON, credsForValidation)
+	if err != nil {
+		return nil, invalid(err)
+	}
+
+	in := autoscale.ProviderInput{
+		Name:         name,
+		Kind:         kind,
+		Enabled:      enabled,
+		MaxInstances: maxInst,
+		Config:       cfgJSON,
+	}
+	if len(newCreds) > 0 {
+		in.Credentials = newCreds
+		in.CredentialsHint = hint
+	}
+
+	prov, err := s.autoscale.UpdateProvider(ctx, existing.ID, in)
+	if err != nil {
+		if isPGUniqueViolation(err) {
+			return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "云账号", Name: name})
+		}
+		return nil, err
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.provider.update", map[string]any{
+		"id": prov.ID, "name": prov.Name, "kind": prov.Kind, "enabled": prov.Enabled,
+		"max_instances": prov.MaxInstances, "rotated_credentials": len(newCreds) > 0,
+	})
+	s.kickAll()
+	detail := toCloudProviderDetail(*prov)
+	return &detail, nil
+}
+
+// RotateCloudProviderCredentials 单独轮换云账号凭据并更新脱敏提示。
+func (s *Service) RotateCloudProviderCredentials(ctx context.Context, id int64, name string, creds []byte, actor string) (*CloudProviderDetail, error) {
+	existing, err := s.resolveProvider(ctx, id, name)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := []byte(strings.TrimSpace(string(creds)))
+	if len(trimmed) == 0 {
+		return nil, invalid(errors.New("轮换凭据时必须提供新的凭据 JSON"))
+	}
+	if err := s.requireMasterKey(); err != nil {
+		return nil, err
+	}
+	drv, err := s.cloudDriver(existing.Kind)
+	if err != nil {
+		return nil, err
+	}
+	hint, err := drv.ValidateProviderConfig(existing.Config, trimmed)
+	if err != nil {
+		return nil, invalid(err)
+	}
+	if err := s.autoscale.UpdateProviderCredentials(ctx, existing.ID, trimmed, hint); err != nil {
+		return nil, err
+	}
+	refreshed, err := s.autoscale.GetProvider(ctx, existing.ID)
+	if err != nil {
+		return nil, err
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.provider.rotate_credentials", map[string]any{
+		"id": refreshed.ID, "name": refreshed.Name, "credentials_hint": refreshed.CredentialsHint,
+	})
+	s.kickAll()
+	detail := toCloudProviderDetail(*refreshed)
+	return &detail, nil
+}
+
+// SetCloudProviderEnabled 启停单个云账号并唤醒控制器。
+func (s *Service) SetCloudProviderEnabled(ctx context.Context, id int64, name string, enabled bool, actor string) (*CloudProviderDetail, error) {
+	existing, err := s.resolveProvider(ctx, id, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.autoscale.SetProviderEnabled(ctx, existing.ID, enabled); err != nil {
+		return nil, err
+	}
+	refreshed, err := s.autoscale.GetProvider(ctx, existing.ID)
+	if err != nil {
+		return nil, err
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.provider.toggle", map[string]any{
+		"id": refreshed.ID, "name": refreshed.Name, "enabled": enabled,
+	})
+	s.kickAll()
+	detail := toCloudProviderDetail(*refreshed)
+	return &detail, nil
+}
+
+// TestCloudProvider 执行只读分项连通性诊断，记录健康状态并返回结构化报告。
+func (s *Service) TestCloudProvider(ctx context.Context, id int64, name string, actor string) (*CloudProviderTestResult, error) {
+	prov, err := s.resolveProvider(ctx, id, name)
+	if err != nil {
+		return nil, err
+	}
+	drv, err := s.cloudDriver(prov.Kind)
+	if err != nil {
+		return nil, err
+	}
+	creds, err := s.autoscale.DecryptProviderCredentials(ctx, prov.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	client, openErr := drv.Open(prov.Config, creds)
+	if openErr != nil {
+		now := time.Now().UTC()
+		_ = s.autoscale.UpdateProviderHealth(ctx, prov.ID, now, openErr.Error())
+		s.auditBestEffort(ctx, actor, "autoscaling.provider.test", map[string]any{
+			"id": prov.ID, "name": prov.Name, "ok": false,
+		})
+		detail := s.providerDetailOrFallback(ctx, prov)
+		return &CloudProviderTestResult{
+			Provider: &detail,
+			Report: &cloud.ConnectionReport{
+				OK: false,
+				Checks: []cloud.ConnectionCheck{{
+					Name:    "open",
+					Status:  cloud.CheckStatusFailed,
+					Message: openErr.Error(),
+				}},
+				ErrorMessage: openErr.Error(),
+			},
+		}, nil
+	}
+
+	testCtx, cancel := context.WithTimeout(ctx, ProviderTestTimeout)
+	defer cancel()
+	report, diagErr := cloud.DiagnoseConnection(testCtx, client)
+	if report == nil {
+		msg := "连通性检查失败"
+		if diagErr != nil {
+			msg = diagErr.Error()
+		}
+		report = &cloud.ConnectionReport{
+			OK:           false,
+			ErrorMessage: msg,
+			Checks: []cloud.ConnectionCheck{{
+				Name:    "connection",
+				Status:  cloud.CheckStatusFailed,
+				Message: msg,
+			}},
+		}
+	}
+	lastErr := ""
+	if !report.OK {
+		switch {
+		case report.ErrorMessage != "":
+			lastErr = report.ErrorMessage
+		case diagErr != nil:
+			lastErr = diagErr.Error()
+		default:
+			lastErr = "连通性检查失败"
+		}
+		report.ErrorMessage = lastErr
+	}
+	if err := s.autoscale.UpdateProviderHealth(ctx, prov.ID, time.Now().UTC(), lastErr); err != nil {
+		s.log.Warn("记录云账号连通性检查结果失败", "provider_id", prov.ID, "err", err)
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.provider.test", map[string]any{
+		"id": prov.ID, "name": prov.Name, "ok": report.OK,
+		"auth_mode": report.AuthMode, "identity": report.Identity,
+		"verified": report.Verified, "unverified": report.Unverified,
+	})
+	detail := s.providerDetailOrFallback(ctx, prov)
+	return &CloudProviderTestResult{Provider: &detail, Report: report}, nil
+}
+
+func (s *Service) providerDetailOrFallback(ctx context.Context, fallback *autoscale.CloudProvider) CloudProviderDetail {
+	if refreshed, err := s.autoscale.GetProvider(ctx, fallback.ID); err == nil {
+		return toCloudProviderDetail(*refreshed)
+	}
+	return toCloudProviderDetail(*fallback)
+}
+
+// DeleteCloudProvider 在事务中校验无活跃实例后删除云账号并唤醒控制器。
+func (s *Service) DeleteCloudProvider(ctx context.Context, id int64, name string, actor string) (*CloudProviderDetail, error) {
+	target, err := s.resolveProvider(ctx, id, name)
+	if err != nil {
+		return nil, err
+	}
+	var deletedName string
+	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+		if qerr := tx.QueryRow(ctx, `SELECT name FROM cloud_providers WHERE id=$1 FOR UPDATE`, target.ID).Scan(&deletedName); errors.Is(qerr, pgx.ErrNoRows) {
+			return notFound("云账号 #%d 不存在", target.ID)
+		} else if qerr != nil {
+			return qerr
+		}
+		var active int
+		if qerr := tx.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
+			WHERE provider_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, target.ID).Scan(&active); qerr != nil {
+			return qerr
+		}
+		if active > 0 {
+			return connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("云账号 %s 仍有 %d 台活跃弹性实例，请先停用并等待或手动终止后再删除", deletedName, active))
+		}
+		_, qerr := tx.Exec(ctx, `DELETE FROM cloud_providers WHERE id=$1`, target.ID)
+		return qerr
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.provider.delete", map[string]any{"id": target.ID, "name": deletedName})
+	s.kickAll()
+	detail := toCloudProviderDetail(*target)
+	detail.Name = deletedName
+	return &detail, nil
+}
+
+func (s *Service) resolveTemplate(ctx context.Context, id int64, name string) (*autoscale.CloudTemplate, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	if id <= 0 && name == "" {
+		return nil, invalid(errors.New("需要提供模板 ID 或名称"))
+	}
+	var (
+		tpl *autoscale.CloudTemplate
+		err error
+	)
+	if id > 0 {
+		tpl, err = s.autoscale.GetTemplate(ctx, id)
+	} else {
+		tpl, err = s.autoscale.GetTemplateByName(ctx, name)
+	}
+	if errors.Is(err, autoscale.ErrNotFound) {
+		if id > 0 {
+			return nil, notFound("模板 #%d 不存在", id)
+		}
+		return nil, notFound("模板 %s 不存在", name)
+	}
+	return tpl, err
+}
+
+// ListCloudTemplates 列出全部或指定云账号下的弹性模板。
+func (s *Service) ListCloudTemplates(ctx context.Context, providerID int64, providerName string) ([]CloudTemplateDetail, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	providers, err := s.autoscale.ListProviders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	provByID := make(map[int64]autoscale.CloudProvider, len(providers))
+	for _, p := range providers {
+		provByID[p.ID] = p
+	}
+	filterID := providerID
+	if filterID <= 0 && strings.TrimSpace(providerName) != "" {
+		prov, err := s.resolveProvider(ctx, 0, providerName)
+		if err != nil {
+			return nil, err
+		}
+		filterID = prov.ID
+	}
+	var templates []autoscale.CloudTemplate
+	if filterID > 0 {
+		templates, err = s.autoscale.ListTemplatesByProvider(ctx, filterID)
+	} else {
+		templates, err = s.autoscale.ListTemplates(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CloudTemplateDetail, 0, len(templates))
+	for _, tpl := range templates {
+		out = append(out, toCloudTemplateDetail(tpl, provByID[tpl.ProviderID]))
+	}
+	return out, nil
+}
+
+// GetCloudTemplate 按 ID 或名称返回单个弹性模板。
+func (s *Service) GetCloudTemplate(ctx context.Context, id int64, name string) (*CloudTemplateDetail, error) {
+	tpl, err := s.resolveTemplate(ctx, id, name)
+	if err != nil {
+		return nil, err
+	}
+	prov, _ := s.autoscale.GetProvider(ctx, tpl.ProviderID)
+	var provVal autoscale.CloudProvider
+	if prov != nil {
+		provVal = *prov
+	}
+	detail := toCloudTemplateDetail(*tpl, provVal)
+	return &detail, nil
+}
+
+func validateTemplateFields(in autoscale.TemplateInput) error {
+	if strings.TrimSpace(in.Name) == "" {
+		return invalid(errors.New("请填写模板名称"))
+	}
+	if !ValidScaleMode(in.ScaleMode) {
+		return invalid(errors.New("扩容模式必须是 off、missing_only 或 auto"))
+	}
+	if len(in.Platforms) == 0 {
+		return invalid(errors.New("请至少填写一个目标平台"))
+	}
+	if len(in.Executors) == 0 {
+		return invalid(errors.New("请至少填写一个执行器"))
+	}
+	if math.IsNaN(in.CPU) || math.IsInf(in.CPU, 0) || in.CPU <= 0 {
+		return invalid(errors.New("CPU 核数必须大于 0"))
+	}
+	if in.MemoryBytes <= 0 {
+		return invalid(errors.New("内存规格必须大于 0"))
+	}
+	if math.IsNaN(in.HourlyCostUSD) || math.IsInf(in.HourlyCostUSD, 0) || in.HourlyCostUSD < 0 {
+		return invalid(errors.New("hourly_cost_usd 不能为负数"))
+	}
+	if in.MaxJobs < 1 {
+		return invalid(errors.New("max_jobs 必须是不少于 1 的整数"))
+	}
+	if in.MaxInstances < 0 {
+		return invalid(errors.New("max_instances 必须是不少于 0 的整数"))
+	}
+	if in.QueueGraceSeconds < 0 {
+		return invalid(errors.New("queue_grace_seconds 必须是不少于 0 的整数"))
+	}
+	if in.IdleTimeoutSeconds < MinIdleTimeoutSec {
+		return invalid(fmt.Errorf("idle_timeout_seconds 必须是不少于 %d 的整数", MinIdleTimeoutSec))
+	}
+	if in.FirstIdleTimeoutSeconds < MinIdleTimeoutSec {
+		return invalid(fmt.Errorf("first_idle_timeout_seconds 必须是不少于 %d 的整数", MinIdleTimeoutSec))
+	}
+	if in.MaxLifetimeSeconds < MinMaxLifetimeSec {
+		return invalid(fmt.Errorf("max_lifetime_seconds 必须是不少于 %d 的整数", MinMaxLifetimeSec))
+	}
+	return nil
+}
+
+func cleanStringList(items []string) []string {
+	out := make([]string, 0, len(items))
+	for _, raw := range items {
+		v := strings.TrimSpace(raw)
+		if v == "" || slices.Contains(out, v) {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// CreateCloudTemplate 校验并创建弹性规格模板。
+func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTemplateParams, actor string) (*CloudTemplateDetail, error) {
+	prov, err := s.resolveProvider(ctx, params.ProviderID, params.ProviderName)
+	if err != nil {
+		return nil, err
+	}
+	drv, err := s.cloudDriver(prov.Kind)
+	if err != nil {
+		return nil, err
+	}
+	pool := cmp.Or(strings.TrimSpace(params.Pool), store.DefaultPool)
+	mode := params.ScaleMode
+	if mode == "" {
+		mode = autoscale.ScaleModeAuto
+	}
+	maxJobs := DefaultTemplateMaxJobs
+	if params.MaxJobs != nil {
+		maxJobs = *params.MaxJobs
+	}
+	spot := true
+	if params.Spot != nil {
+		spot = *params.Spot
+	}
+	priority := DefaultTemplatePriority
+	if params.Priority != nil {
+		priority = *params.Priority
+	}
+	maxInst := DefaultTemplateMaxInstances
+	if params.MaxInstances != nil {
+		maxInst = *params.MaxInstances
+	}
+	queueGrace := DefaultTemplateQueueGraceSec
+	if params.QueueGraceSeconds != nil {
+		queueGrace = *params.QueueGraceSeconds
+	}
+	idleSec := DefaultTemplateIdleTimeoutSec
+	if params.IdleTimeoutSeconds != nil {
+		idleSec = *params.IdleTimeoutSeconds
+	}
+	firstIdleSec := DefaultTemplateFirstIdleSec
+	if params.FirstIdleTimeoutSeconds != nil {
+		firstIdleSec = *params.FirstIdleTimeoutSeconds
+	}
+	maxLifeSec := DefaultTemplateMaxLifetimeSec
+	if params.MaxLifetimeSeconds != nil {
+		maxLifeSec = *params.MaxLifetimeSeconds
+	}
+	diskSizeGB := int64(DefaultTemplateDiskSizeGB)
+	if params.DiskSizeGB != nil && *params.DiskSizeGB != 0 {
+		diskSizeGB = *params.DiskSizeGB
+	}
+	diskType := cmp.Or(strings.TrimSpace(params.DiskType), DefaultTemplateDiskType)
+	externalIP := true
+	if params.ExternalIP != nil {
+		externalIP = *params.ExternalIP
+	}
+
+	in := autoscale.TemplateInput{
+		ProviderID:              prov.ID,
+		Name:                    strings.TrimSpace(params.Name),
+		Pool:                    pool,
+		ScaleMode:               mode,
+		Platforms:               cleanStringList(params.Platforms),
+		Executors:               cleanStringList(params.Executors),
+		CPU:                     params.CPU,
+		MemoryBytes:             params.MemoryBytes,
+		MaxJobs:                 maxJobs,
+		Spot:                    spot,
+		HourlyCostUSD:           params.HourlyCostUSD,
+		Priority:                priority,
+		MaxInstances:            maxInst,
+		QueueGraceSeconds:       queueGrace,
+		IdleTimeoutSeconds:      idleSec,
+		FirstIdleTimeoutSeconds: firstIdleSec,
+		MaxLifetimeSeconds:      maxLifeSec,
+	}
+	if err := validateTemplateFields(in); err != nil {
+		return nil, err
+	}
+
+	tplCfg := gcp.TemplateConfig{
+		MachineType:       strings.TrimSpace(params.MachineType),
+		Image:             strings.TrimSpace(params.Image),
+		DiskSizeGB:        diskSizeGB,
+		DiskType:          diskType,
+		Zones:             cleanStringList(params.Zones),
+		ExternalIP:        new(externalIP),
+		RunnerDownloadURL: strings.TrimSpace(params.RunnerDownloadURL),
+		StartupExtra:      params.StartupExtra,
+		NetworkTags:       cleanStringList(params.NetworkTags),
+	}
+	cfgJSON, err := json.Marshal(tplCfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := drv.ValidateTemplateConfig(cfgJSON); err != nil {
+		return nil, invalid(err)
+	}
+	in.ProviderConfig = cfgJSON
+
+	tpl, err := s.autoscale.CreateTemplate(ctx, in)
+	if err != nil {
+		if isPGUniqueViolation(err) {
+			return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "模板", Name: in.Name})
+		}
+		return nil, err
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.template.create", map[string]any{
+		"id": tpl.ID, "name": tpl.Name, "provider_id": tpl.ProviderID, "scale_mode": string(tpl.ScaleMode),
+	})
+	s.kickAll()
+	detail := toCloudTemplateDetail(*tpl, *prov)
+	return &detail, nil
+}
+
+// UpdateCloudTemplate 更新弹性模板，未指定的字段保留原值。
+func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName string, params UpdateCloudTemplateParams, actor string) (*CloudTemplateDetail, error) {
+	existing, err := s.resolveTemplate(ctx, id, targetName)
+	if err != nil {
+		return nil, err
+	}
+
+	provID := existing.ProviderID
+	var provName string
+	if params.ProviderID != nil {
+		provID = *params.ProviderID
+	}
+	if params.ProviderName != nil && strings.TrimSpace(*params.ProviderName) != "" {
+		provName = strings.TrimSpace(*params.ProviderName)
+		if params.ProviderID == nil {
+			provID = 0
+		}
+	}
+	prov, err := s.resolveProvider(ctx, provID, provName)
+	if err != nil {
+		return nil, err
+	}
+	drv, err := s.cloudDriver(prov.Kind)
+	if err != nil {
+		return nil, err
+	}
+
+	in := autoscale.TemplateInput{
+		ProviderID:              prov.ID,
+		Name:                    existing.Name,
+		Pool:                    existing.Pool,
+		ScaleMode:               existing.ScaleMode,
+		Platforms:               slices.Clone(existing.Platforms),
+		Executors:               slices.Clone(existing.Executors),
+		CPU:                     existing.CPU,
+		MemoryBytes:             existing.MemoryBytes,
+		MaxJobs:                 existing.MaxJobs,
+		Spot:                    existing.Spot,
+		HourlyCostUSD:           existing.HourlyCostUSD,
+		Priority:                existing.Priority,
+		MaxInstances:            existing.MaxInstances,
+		QueueGraceSeconds:       existing.QueueGraceSeconds,
+		IdleTimeoutSeconds:      existing.IdleTimeoutSeconds,
+		FirstIdleTimeoutSeconds: existing.FirstIdleTimeoutSeconds,
+		MaxLifetimeSeconds:      existing.MaxLifetimeSeconds,
+	}
+	applyTemplateInputPatch(&in, params)
+	if err := validateTemplateFields(in); err != nil {
+		return nil, err
+	}
+
+	var tplCfg gcp.TemplateConfig
+	if len(existing.ProviderConfig) > 0 {
+		_ = json.Unmarshal(existing.ProviderConfig, &tplCfg)
+	}
+	applyTemplateConfigPatch(&tplCfg, params)
+	cfgJSON, err := json.Marshal(tplCfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := drv.ValidateTemplateConfig(cfgJSON); err != nil {
+		return nil, invalid(err)
+	}
+	in.ProviderConfig = cfgJSON
+
+	tpl, err := s.autoscale.UpdateTemplate(ctx, existing.ID, in)
+	if err != nil {
+		if isPGUniqueViolation(err) {
+			return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "模板", Name: in.Name})
+		}
+		return nil, err
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.template.update", map[string]any{
+		"id": tpl.ID, "name": tpl.Name, "provider_id": tpl.ProviderID, "scale_mode": string(tpl.ScaleMode),
+	})
+	s.kickAll()
+	detail := toCloudTemplateDetail(*tpl, *prov)
+	return &detail, nil
+}
+
+func applyTemplateInputPatch(in *autoscale.TemplateInput, p UpdateCloudTemplateParams) {
+	if p.Name != nil {
+		in.Name = strings.TrimSpace(*p.Name)
+	}
+	if p.Pool != nil {
+		in.Pool = cmp.Or(strings.TrimSpace(*p.Pool), store.DefaultPool)
+	}
+	if p.ScaleMode != nil {
+		in.ScaleMode = *p.ScaleMode
+	}
+	if p.SetPlatforms {
+		in.Platforms = cleanStringList(p.Platforms)
+	}
+	if p.SetExecutors {
+		in.Executors = cleanStringList(p.Executors)
+	}
+	if p.CPU != nil {
+		in.CPU = *p.CPU
+	}
+	if p.MemoryBytes != nil {
+		in.MemoryBytes = *p.MemoryBytes
+	}
+	if p.MaxJobs != nil {
+		in.MaxJobs = *p.MaxJobs
+	}
+	if p.Spot != nil {
+		in.Spot = *p.Spot
+	}
+	if p.HourlyCostUSD != nil {
+		in.HourlyCostUSD = *p.HourlyCostUSD
+	}
+	if p.Priority != nil {
+		in.Priority = *p.Priority
+	}
+	if p.MaxInstances != nil {
+		in.MaxInstances = *p.MaxInstances
+	}
+	if p.QueueGraceSeconds != nil {
+		in.QueueGraceSeconds = *p.QueueGraceSeconds
+	}
+	if p.IdleTimeoutSeconds != nil {
+		in.IdleTimeoutSeconds = *p.IdleTimeoutSeconds
+	}
+	if p.FirstIdleTimeoutSeconds != nil {
+		in.FirstIdleTimeoutSeconds = *p.FirstIdleTimeoutSeconds
+	}
+	if p.MaxLifetimeSeconds != nil {
+		in.MaxLifetimeSeconds = *p.MaxLifetimeSeconds
+	}
+}
+
+func applyTemplateConfigPatch(cfg *gcp.TemplateConfig, p UpdateCloudTemplateParams) {
+	if p.MachineType != nil {
+		cfg.MachineType = strings.TrimSpace(*p.MachineType)
+	}
+	if p.Image != nil {
+		cfg.Image = strings.TrimSpace(*p.Image)
+	}
+	if p.DiskSizeGB != nil {
+		if *p.DiskSizeGB == 0 {
+			cfg.DiskSizeGB = DefaultTemplateDiskSizeGB
+		} else {
+			cfg.DiskSizeGB = *p.DiskSizeGB
+		}
+	}
+	if p.DiskType != nil {
+		cfg.DiskType = cmp.Or(strings.TrimSpace(*p.DiskType), DefaultTemplateDiskType)
+	}
+	if p.SetZones {
+		cfg.Zones = cleanStringList(p.Zones)
+	}
+	if p.ExternalIP != nil {
+		cfg.ExternalIP = new(*p.ExternalIP)
+	}
+	if p.RunnerDownloadURL != nil {
+		cfg.RunnerDownloadURL = strings.TrimSpace(*p.RunnerDownloadURL)
+	}
+	if p.StartupExtra != nil {
+		cfg.StartupExtra = *p.StartupExtra
+	}
+	if p.SetNetworkTags {
+		cfg.NetworkTags = cleanStringList(p.NetworkTags)
+	}
+}
+
+// SetCloudTemplateScaleMode 切换弹性模板的扩容策略。
+func (s *Service) SetCloudTemplateScaleMode(ctx context.Context, id int64, name string, mode autoscale.ScaleMode, actor string) (*CloudTemplateDetail, error) {
+	if !ValidScaleMode(mode) {
+		return nil, invalid(errors.New("扩容模式必须是 off、missing_only 或 auto"))
+	}
+	existing, err := s.resolveTemplate(ctx, id, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.autoscale.SetTemplateScaleMode(ctx, existing.ID, mode); err != nil {
+		return nil, err
+	}
+	refreshed, err := s.autoscale.GetTemplate(ctx, existing.ID)
+	if err != nil {
+		return nil, err
+	}
+	prov, _ := s.autoscale.GetProvider(ctx, refreshed.ProviderID)
+	var provVal autoscale.CloudProvider
+	if prov != nil {
+		provVal = *prov
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.template.mode", map[string]any{
+		"id": refreshed.ID, "name": refreshed.Name, "scale_mode": string(mode),
+	})
+	s.kickAll()
+	detail := toCloudTemplateDetail(*refreshed, provVal)
+	return &detail, nil
+}
+
+// DeleteCloudTemplate 在事务中校验无活跃实例后删除弹性模板。
+func (s *Service) DeleteCloudTemplate(ctx context.Context, id int64, name string, actor string) (*CloudTemplateDetail, error) {
+	target, err := s.resolveTemplate(ctx, id, name)
+	if err != nil {
+		return nil, err
+	}
+	var deletedName string
+	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+		if qerr := tx.QueryRow(ctx, `SELECT name FROM cloud_templates WHERE id=$1 FOR UPDATE`, target.ID).Scan(&deletedName); errors.Is(qerr, pgx.ErrNoRows) {
+			return notFound("模板 #%d 不存在", target.ID)
+		} else if qerr != nil {
+			return qerr
+		}
+		var active int
+		if qerr := tx.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
+			WHERE template_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, target.ID).Scan(&active); qerr != nil {
+			return qerr
+		}
+		if active > 0 {
+			return connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("模板 %s 仍有 %d 台活跃弹性实例，请先将模板切换为 off 并等待或手动终止后再删除", deletedName, active))
+		}
+		_, qerr := tx.Exec(ctx, `DELETE FROM cloud_templates WHERE id=$1`, target.ID)
+		return qerr
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.template.delete", map[string]any{"id": target.ID, "name": deletedName})
+	s.kickAll()
+	detail := toCloudTemplateDetail(*target, autoscale.CloudProvider{})
+	detail.Name = deletedName
+	return &detail, nil
+}
+
+// ListCloudInstances 查询活跃或近期弹性云实例。
+func (s *Service) ListCloudInstances(ctx context.Context, activeOnly bool, limit int) ([]CloudInstanceDetail, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	providers, err := s.autoscale.ListProviders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	provByID := make(map[int64]autoscale.CloudProvider, len(providers))
+	for _, p := range providers {
+		provByID[p.ID] = p
+	}
+	templates, err := s.autoscale.ListTemplates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tplByID := make(map[int64]autoscale.CloudTemplate, len(templates))
+	for _, t := range templates {
+		tplByID[t.ID] = t
+	}
+
+	var instances []autoscale.CloudInstance
+	if activeOnly {
+		instances, err = s.autoscale.ListActiveInstances(ctx)
+	} else {
+		if limit <= 0 {
+			limit = defaultCloudInstanceLimit
+		} else if limit > maxCloudInstanceLimit {
+			limit = maxCloudInstanceLimit
+		}
+		instances, err = s.autoscale.ListRecentInstances(ctx, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CloudInstanceDetail, 0, len(instances))
+	for _, inst := range instances {
+		out = append(out, toCloudInstanceDetail(inst, provByID[inst.ProviderID], tplByID[inst.TemplateID]))
+	}
+	return out, nil
+}
+
+// TerminateCloudInstance 手动排空并终止一台弹性云实例及其关联 Runner。
+func (s *Service) TerminateCloudInstance(ctx context.Context, id int64, name string, actor string) (*CloudInstanceDetail, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	if id <= 0 && name == "" {
+		return nil, invalid(errors.New("需要提供实例 ID 或名称"))
+	}
+	var (
+		inst *autoscale.CloudInstance
+		err  error
+	)
+	if id > 0 {
+		inst, err = s.autoscale.GetInstance(ctx, id)
+	} else {
+		inst, err = s.autoscale.GetInstanceByName(ctx, name)
+	}
+	if errors.Is(err, autoscale.ErrNotFound) {
+		if id > 0 {
+			return nil, notFound("弹性实例 #%d 不存在", id)
+		}
+		return nil, notFound("弹性实例 %s 不存在", name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := s.autoscale.DrainInstanceAndRunner(ctx, inst.ID, "manual"); err != nil {
+		if errors.Is(err, autoscale.ErrInvalidTransition) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("弹性实例 %s 当前状态为 %s，无法终止", inst.Name, inst.State))
+		}
+		if errors.Is(err, autoscale.ErrNotFound) {
+			return nil, notFound("弹性实例 #%d 不存在", inst.ID)
+		}
+		return nil, err
+	}
+	refreshed, err := s.autoscale.GetInstance(ctx, inst.ID)
+	if err != nil {
+		refreshed = inst
+	}
+	prov, _ := s.autoscale.GetProvider(ctx, refreshed.ProviderID)
+	tpl, _ := s.autoscale.GetTemplate(ctx, refreshed.TemplateID)
+	var provVal autoscale.CloudProvider
+	var tplVal autoscale.CloudTemplate
+	if prov != nil {
+		provVal = *prov
+	}
+	if tpl != nil {
+		tplVal = *tpl
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.instance.terminate", map[string]any{"id": refreshed.ID, "name": refreshed.Name})
+	s.kickAll()
+	detail := toCloudInstanceDetail(*refreshed, provVal, tplVal)
+	return &detail, nil
+}
+
+// GetCloudUsage 查询月度用量明细（month 为空表示全部月份）以及当月汇总。
+func (s *Service) GetCloudUsage(ctx context.Context, month string) (*CloudUsageSummary, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	month = strings.TrimSpace(month)
+	if month != "" {
+		if _, err := time.Parse("2006-01", month); err != nil {
+			return nil, invalid(fmt.Errorf("无效的月份格式 %q，需要 YYYY-MM", month))
+		}
+	}
+	usage, err := s.autoscale.ListMonthlyUsage(ctx, month)
+	if err != nil {
+		return nil, err
+	}
+	curMonth := time.Now().UTC().Format("2006-01")
+	curUsage := usage
+	if month != "" && month != curMonth {
+		curUsage, err = s.autoscale.ListMonthlyUsage(ctx, curMonth)
+		if err != nil {
+			return nil, err
+		}
+	}
+	active, err := s.autoscale.ListActiveInstances(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &CloudUsageSummary{
+		MonthlyUsage: usage,
+		CurrentMonth: buildMonthSummary(curMonth, active, curUsage),
+	}, nil
+}

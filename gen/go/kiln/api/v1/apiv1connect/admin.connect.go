@@ -161,6 +161,63 @@ const (
 	// AdminServiceRetryOutboxProcedure is the fully-qualified name of the AdminService's RetryOutbox
 	// RPC.
 	AdminServiceRetryOutboxProcedure = "/kiln.api.v1.AdminService/RetryOutbox"
+	// AdminServiceGetAutoscaleStatusProcedure is the fully-qualified name of the AdminService's
+	// GetAutoscaleStatus RPC.
+	AdminServiceGetAutoscaleStatusProcedure = "/kiln.api.v1.AdminService/GetAutoscaleStatus"
+	// AdminServiceSetAutoscaleGlobalProcedure is the fully-qualified name of the AdminService's
+	// SetAutoscaleGlobal RPC.
+	AdminServiceSetAutoscaleGlobalProcedure = "/kiln.api.v1.AdminService/SetAutoscaleGlobal"
+	// AdminServiceListCloudProvidersProcedure is the fully-qualified name of the AdminService's
+	// ListCloudProviders RPC.
+	AdminServiceListCloudProvidersProcedure = "/kiln.api.v1.AdminService/ListCloudProviders"
+	// AdminServiceGetCloudProviderProcedure is the fully-qualified name of the AdminService's
+	// GetCloudProvider RPC.
+	AdminServiceGetCloudProviderProcedure = "/kiln.api.v1.AdminService/GetCloudProvider"
+	// AdminServiceCreateCloudProviderProcedure is the fully-qualified name of the AdminService's
+	// CreateCloudProvider RPC.
+	AdminServiceCreateCloudProviderProcedure = "/kiln.api.v1.AdminService/CreateCloudProvider"
+	// AdminServiceUpdateCloudProviderProcedure is the fully-qualified name of the AdminService's
+	// UpdateCloudProvider RPC.
+	AdminServiceUpdateCloudProviderProcedure = "/kiln.api.v1.AdminService/UpdateCloudProvider"
+	// AdminServiceRotateCloudProviderCredentialsProcedure is the fully-qualified name of the
+	// AdminService's RotateCloudProviderCredentials RPC.
+	AdminServiceRotateCloudProviderCredentialsProcedure = "/kiln.api.v1.AdminService/RotateCloudProviderCredentials"
+	// AdminServiceSetCloudProviderEnabledProcedure is the fully-qualified name of the AdminService's
+	// SetCloudProviderEnabled RPC.
+	AdminServiceSetCloudProviderEnabledProcedure = "/kiln.api.v1.AdminService/SetCloudProviderEnabled"
+	// AdminServiceTestCloudProviderProcedure is the fully-qualified name of the AdminService's
+	// TestCloudProvider RPC.
+	AdminServiceTestCloudProviderProcedure = "/kiln.api.v1.AdminService/TestCloudProvider"
+	// AdminServiceDeleteCloudProviderProcedure is the fully-qualified name of the AdminService's
+	// DeleteCloudProvider RPC.
+	AdminServiceDeleteCloudProviderProcedure = "/kiln.api.v1.AdminService/DeleteCloudProvider"
+	// AdminServiceListCloudTemplatesProcedure is the fully-qualified name of the AdminService's
+	// ListCloudTemplates RPC.
+	AdminServiceListCloudTemplatesProcedure = "/kiln.api.v1.AdminService/ListCloudTemplates"
+	// AdminServiceGetCloudTemplateProcedure is the fully-qualified name of the AdminService's
+	// GetCloudTemplate RPC.
+	AdminServiceGetCloudTemplateProcedure = "/kiln.api.v1.AdminService/GetCloudTemplate"
+	// AdminServiceCreateCloudTemplateProcedure is the fully-qualified name of the AdminService's
+	// CreateCloudTemplate RPC.
+	AdminServiceCreateCloudTemplateProcedure = "/kiln.api.v1.AdminService/CreateCloudTemplate"
+	// AdminServiceUpdateCloudTemplateProcedure is the fully-qualified name of the AdminService's
+	// UpdateCloudTemplate RPC.
+	AdminServiceUpdateCloudTemplateProcedure = "/kiln.api.v1.AdminService/UpdateCloudTemplate"
+	// AdminServiceSetCloudTemplateScaleModeProcedure is the fully-qualified name of the AdminService's
+	// SetCloudTemplateScaleMode RPC.
+	AdminServiceSetCloudTemplateScaleModeProcedure = "/kiln.api.v1.AdminService/SetCloudTemplateScaleMode"
+	// AdminServiceDeleteCloudTemplateProcedure is the fully-qualified name of the AdminService's
+	// DeleteCloudTemplate RPC.
+	AdminServiceDeleteCloudTemplateProcedure = "/kiln.api.v1.AdminService/DeleteCloudTemplate"
+	// AdminServiceListCloudInstancesProcedure is the fully-qualified name of the AdminService's
+	// ListCloudInstances RPC.
+	AdminServiceListCloudInstancesProcedure = "/kiln.api.v1.AdminService/ListCloudInstances"
+	// AdminServiceTerminateCloudInstanceProcedure is the fully-qualified name of the AdminService's
+	// TerminateCloudInstance RPC.
+	AdminServiceTerminateCloudInstanceProcedure = "/kiln.api.v1.AdminService/TerminateCloudInstance"
+	// AdminServiceGetCloudUsageProcedure is the fully-qualified name of the AdminService's
+	// GetCloudUsage RPC.
+	AdminServiceGetCloudUsageProcedure = "/kiln.api.v1.AdminService/GetCloudUsage"
 )
 
 // AdminServiceClient is a client for the kiln.api.v1.AdminService service.
@@ -228,6 +285,26 @@ type AdminServiceClient interface {
 	CheckRunnerUpgrade(context.Context, *connect.Request[v1.CheckRunnerUpgradeRequest]) (*connect.Response[v1.CheckRunnerUpgradeResponse], error)
 	ListOutbox(context.Context, *connect.Request[v1.ListOutboxRequest]) (*connect.Response[v1.ListOutboxResponse], error)
 	RetryOutbox(context.Context, *connect.Request[v1.RetryOutboxRequest]) (*connect.Response[v1.RetryOutboxResponse], error)
+	// 弹性算力管理：全局开关、云账号、模板、实例与月度用量。
+	GetAutoscaleStatus(context.Context, *connect.Request[v1.GetAutoscaleStatusRequest]) (*connect.Response[v1.GetAutoscaleStatusResponse], error)
+	SetAutoscaleGlobal(context.Context, *connect.Request[v1.SetAutoscaleGlobalRequest]) (*connect.Response[v1.SetAutoscaleGlobalResponse], error)
+	ListCloudProviders(context.Context, *connect.Request[v1.ListCloudProvidersRequest]) (*connect.Response[v1.ListCloudProvidersResponse], error)
+	GetCloudProvider(context.Context, *connect.Request[v1.GetCloudProviderRequest]) (*connect.Response[v1.GetCloudProviderResponse], error)
+	CreateCloudProvider(context.Context, *connect.Request[v1.CreateCloudProviderRequest]) (*connect.Response[v1.CreateCloudProviderResponse], error)
+	UpdateCloudProvider(context.Context, *connect.Request[v1.UpdateCloudProviderRequest]) (*connect.Response[v1.UpdateCloudProviderResponse], error)
+	RotateCloudProviderCredentials(context.Context, *connect.Request[v1.RotateCloudProviderCredentialsRequest]) (*connect.Response[v1.RotateCloudProviderCredentialsResponse], error)
+	SetCloudProviderEnabled(context.Context, *connect.Request[v1.SetCloudProviderEnabledRequest]) (*connect.Response[v1.SetCloudProviderEnabledResponse], error)
+	TestCloudProvider(context.Context, *connect.Request[v1.TestCloudProviderRequest]) (*connect.Response[v1.TestCloudProviderResponse], error)
+	DeleteCloudProvider(context.Context, *connect.Request[v1.DeleteCloudProviderRequest]) (*connect.Response[v1.DeleteCloudProviderResponse], error)
+	ListCloudTemplates(context.Context, *connect.Request[v1.ListCloudTemplatesRequest]) (*connect.Response[v1.ListCloudTemplatesResponse], error)
+	GetCloudTemplate(context.Context, *connect.Request[v1.GetCloudTemplateRequest]) (*connect.Response[v1.GetCloudTemplateResponse], error)
+	CreateCloudTemplate(context.Context, *connect.Request[v1.CreateCloudTemplateRequest]) (*connect.Response[v1.CreateCloudTemplateResponse], error)
+	UpdateCloudTemplate(context.Context, *connect.Request[v1.UpdateCloudTemplateRequest]) (*connect.Response[v1.UpdateCloudTemplateResponse], error)
+	SetCloudTemplateScaleMode(context.Context, *connect.Request[v1.SetCloudTemplateScaleModeRequest]) (*connect.Response[v1.SetCloudTemplateScaleModeResponse], error)
+	DeleteCloudTemplate(context.Context, *connect.Request[v1.DeleteCloudTemplateRequest]) (*connect.Response[v1.DeleteCloudTemplateResponse], error)
+	ListCloudInstances(context.Context, *connect.Request[v1.ListCloudInstancesRequest]) (*connect.Response[v1.ListCloudInstancesResponse], error)
+	TerminateCloudInstance(context.Context, *connect.Request[v1.TerminateCloudInstanceRequest]) (*connect.Response[v1.TerminateCloudInstanceResponse], error)
+	GetCloudUsage(context.Context, *connect.Request[v1.GetCloudUsageRequest]) (*connect.Response[v1.GetCloudUsageResponse], error)
 }
 
 // NewAdminServiceClient constructs a client for the kiln.api.v1.AdminService service. By default,
@@ -517,57 +594,190 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("RetryOutbox")),
 			connect.WithClientOptions(opts...),
 		),
+		getAutoscaleStatus: connect.NewClient[v1.GetAutoscaleStatusRequest, v1.GetAutoscaleStatusResponse](
+			httpClient,
+			baseURL+AdminServiceGetAutoscaleStatusProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetAutoscaleStatus")),
+			connect.WithClientOptions(opts...),
+		),
+		setAutoscaleGlobal: connect.NewClient[v1.SetAutoscaleGlobalRequest, v1.SetAutoscaleGlobalResponse](
+			httpClient,
+			baseURL+AdminServiceSetAutoscaleGlobalProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("SetAutoscaleGlobal")),
+			connect.WithClientOptions(opts...),
+		),
+		listCloudProviders: connect.NewClient[v1.ListCloudProvidersRequest, v1.ListCloudProvidersResponse](
+			httpClient,
+			baseURL+AdminServiceListCloudProvidersProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListCloudProviders")),
+			connect.WithClientOptions(opts...),
+		),
+		getCloudProvider: connect.NewClient[v1.GetCloudProviderRequest, v1.GetCloudProviderResponse](
+			httpClient,
+			baseURL+AdminServiceGetCloudProviderProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetCloudProvider")),
+			connect.WithClientOptions(opts...),
+		),
+		createCloudProvider: connect.NewClient[v1.CreateCloudProviderRequest, v1.CreateCloudProviderResponse](
+			httpClient,
+			baseURL+AdminServiceCreateCloudProviderProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("CreateCloudProvider")),
+			connect.WithClientOptions(opts...),
+		),
+		updateCloudProvider: connect.NewClient[v1.UpdateCloudProviderRequest, v1.UpdateCloudProviderResponse](
+			httpClient,
+			baseURL+AdminServiceUpdateCloudProviderProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("UpdateCloudProvider")),
+			connect.WithClientOptions(opts...),
+		),
+		rotateCloudProviderCredentials: connect.NewClient[v1.RotateCloudProviderCredentialsRequest, v1.RotateCloudProviderCredentialsResponse](
+			httpClient,
+			baseURL+AdminServiceRotateCloudProviderCredentialsProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("RotateCloudProviderCredentials")),
+			connect.WithClientOptions(opts...),
+		),
+		setCloudProviderEnabled: connect.NewClient[v1.SetCloudProviderEnabledRequest, v1.SetCloudProviderEnabledResponse](
+			httpClient,
+			baseURL+AdminServiceSetCloudProviderEnabledProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("SetCloudProviderEnabled")),
+			connect.WithClientOptions(opts...),
+		),
+		testCloudProvider: connect.NewClient[v1.TestCloudProviderRequest, v1.TestCloudProviderResponse](
+			httpClient,
+			baseURL+AdminServiceTestCloudProviderProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("TestCloudProvider")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteCloudProvider: connect.NewClient[v1.DeleteCloudProviderRequest, v1.DeleteCloudProviderResponse](
+			httpClient,
+			baseURL+AdminServiceDeleteCloudProviderProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("DeleteCloudProvider")),
+			connect.WithClientOptions(opts...),
+		),
+		listCloudTemplates: connect.NewClient[v1.ListCloudTemplatesRequest, v1.ListCloudTemplatesResponse](
+			httpClient,
+			baseURL+AdminServiceListCloudTemplatesProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListCloudTemplates")),
+			connect.WithClientOptions(opts...),
+		),
+		getCloudTemplate: connect.NewClient[v1.GetCloudTemplateRequest, v1.GetCloudTemplateResponse](
+			httpClient,
+			baseURL+AdminServiceGetCloudTemplateProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetCloudTemplate")),
+			connect.WithClientOptions(opts...),
+		),
+		createCloudTemplate: connect.NewClient[v1.CreateCloudTemplateRequest, v1.CreateCloudTemplateResponse](
+			httpClient,
+			baseURL+AdminServiceCreateCloudTemplateProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("CreateCloudTemplate")),
+			connect.WithClientOptions(opts...),
+		),
+		updateCloudTemplate: connect.NewClient[v1.UpdateCloudTemplateRequest, v1.UpdateCloudTemplateResponse](
+			httpClient,
+			baseURL+AdminServiceUpdateCloudTemplateProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("UpdateCloudTemplate")),
+			connect.WithClientOptions(opts...),
+		),
+		setCloudTemplateScaleMode: connect.NewClient[v1.SetCloudTemplateScaleModeRequest, v1.SetCloudTemplateScaleModeResponse](
+			httpClient,
+			baseURL+AdminServiceSetCloudTemplateScaleModeProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("SetCloudTemplateScaleMode")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteCloudTemplate: connect.NewClient[v1.DeleteCloudTemplateRequest, v1.DeleteCloudTemplateResponse](
+			httpClient,
+			baseURL+AdminServiceDeleteCloudTemplateProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("DeleteCloudTemplate")),
+			connect.WithClientOptions(opts...),
+		),
+		listCloudInstances: connect.NewClient[v1.ListCloudInstancesRequest, v1.ListCloudInstancesResponse](
+			httpClient,
+			baseURL+AdminServiceListCloudInstancesProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListCloudInstances")),
+			connect.WithClientOptions(opts...),
+		),
+		terminateCloudInstance: connect.NewClient[v1.TerminateCloudInstanceRequest, v1.TerminateCloudInstanceResponse](
+			httpClient,
+			baseURL+AdminServiceTerminateCloudInstanceProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("TerminateCloudInstance")),
+			connect.WithClientOptions(opts...),
+		),
+		getCloudUsage: connect.NewClient[v1.GetCloudUsageRequest, v1.GetCloudUsageResponse](
+			httpClient,
+			baseURL+AdminServiceGetCloudUsageProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetCloudUsage")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // adminServiceClient implements AdminServiceClient.
 type adminServiceClient struct {
-	getAdminBinding          *connect.Client[v1.GetAdminBindingRequest, v1.GetAdminBindingResponse]
-	setTokenLogin            *connect.Client[v1.SetTokenLoginRequest, v1.SetTokenLoginResponse]
-	unbindAdmin              *connect.Client[v1.UnbindAdminRequest, v1.UnbindAdminResponse]
-	createEnrollToken        *connect.Client[v1.CreateEnrollTokenRequest, v1.CreateEnrollTokenResponse]
-	listRunners              *connect.Client[v1.ListRunnersRequest, v1.ListRunnersResponse]
-	revokeRunner             *connect.Client[v1.RevokeRunnerRequest, v1.RevokeRunnerResponse]
-	deleteRunner             *connect.Client[v1.DeleteRunnerRequest, v1.DeleteRunnerResponse]
-	drainRunner              *connect.Client[v1.DrainRunnerRequest, v1.DrainRunnerResponse]
-	getRunnerCache           *connect.Client[v1.GetRunnerCacheRequest, v1.GetRunnerCacheResponse]
-	purgeRunnerCache         *connect.Client[v1.PurgeRunnerCacheRequest, v1.PurgeRunnerCacheResponse]
-	listRepos                *connect.Client[v1.ListReposRequest, v1.ListReposResponse]
-	syncInstallations        *connect.Client[v1.SyncInstallationsRequest, v1.SyncInstallationsResponse]
-	reconcileRepo            *connect.Client[v1.ReconcileRepoRequest, v1.ReconcileRepoResponse]
-	bumpCacheSalt            *connect.Client[v1.BumpCacheSaltRequest, v1.BumpCacheSaltResponse]
-	listRuns                 *connect.Client[v1.ListRunsRequest, v1.ListRunsResponse]
-	getRun                   *connect.Client[v1.GetRunRequest, v1.GetRunResponse]
-	cancelRun                *connect.Client[v1.CancelRunRequest, v1.CancelRunResponse]
-	rerunRun                 *connect.Client[v1.RerunRunRequest, v1.RerunRunResponse]
-	rerunJob                 *connect.Client[v1.RerunJobRequest, v1.RerunJobResponse]
-	dispatch                 *connect.Client[v1.DispatchRequest, v1.DispatchResponse]
-	getJobLog                *connect.Client[v1.GetJobLogRequest, v1.GetJobLogResponse]
-	setSecret                *connect.Client[v1.SetSecretRequest, v1.SetSecretResponse]
-	deleteSecret             *connect.Client[v1.DeleteSecretRequest, v1.DeleteSecretResponse]
-	listSecrets              *connect.Client[v1.ListSecretsRequest, v1.ListSecretsResponse]
-	setVariable              *connect.Client[v1.SetVariableRequest, v1.SetVariableResponse]
-	deleteVariable           *connect.Client[v1.DeleteVariableRequest, v1.DeleteVariableResponse]
-	listVariables            *connect.Client[v1.ListVariablesRequest, v1.ListVariablesResponse]
-	upsertEnvironment        *connect.Client[v1.UpsertEnvironmentRequest, v1.UpsertEnvironmentResponse]
-	deleteEnvironment        *connect.Client[v1.DeleteEnvironmentRequest, v1.DeleteEnvironmentResponse]
-	listEnvironments         *connect.Client[v1.ListEnvironmentsRequest, v1.ListEnvironmentsResponse]
-	setNpmAccount            *connect.Client[v1.SetNpmAccountRequest, v1.SetNpmAccountResponse]
-	deleteNpmAccount         *connect.Client[v1.DeleteNpmAccountRequest, v1.DeleteNpmAccountResponse]
-	listNpmAccounts          *connect.Client[v1.ListNpmAccountsRequest, v1.ListNpmAccountsResponse]
-	listMergeQueue           *connect.Client[v1.ListMergeQueueRequest, v1.ListMergeQueueResponse]
-	addToMergeQueue          *connect.Client[v1.AddToMergeQueueRequest, v1.AddToMergeQueueResponse]
-	removeFromMergeQueue     *connect.Client[v1.RemoveFromMergeQueueRequest, v1.RemoveFromMergeQueueResponse]
-	resolveMergeQueueIssues  *connect.Client[v1.ResolveMergeQueueIssuesRequest, v1.ResolveMergeQueueIssuesResponse]
-	listAutoTags             *connect.Client[v1.ListAutoTagsRequest, v1.ListAutoTagsResponse]
-	retryAutoTag             *connect.Client[v1.RetryAutoTagRequest, v1.RetryAutoTagResponse]
-	getRunnerUpgrade         *connect.Client[v1.GetRunnerUpgradeRequest, v1.GetRunnerUpgradeResponse]
-	setRunnerUpgradeRegistry *connect.Client[v1.SetRunnerUpgradeRegistryRequest, v1.SetRunnerUpgradeRegistryResponse]
-	requestRunnerUpgrade     *connect.Client[v1.RequestRunnerUpgradeRequest, v1.RequestRunnerUpgradeResponse]
-	cancelRunnerUpgrade      *connect.Client[v1.CancelRunnerUpgradeRequest, v1.CancelRunnerUpgradeResponse]
-	checkRunnerUpgrade       *connect.Client[v1.CheckRunnerUpgradeRequest, v1.CheckRunnerUpgradeResponse]
-	listOutbox               *connect.Client[v1.ListOutboxRequest, v1.ListOutboxResponse]
-	retryOutbox              *connect.Client[v1.RetryOutboxRequest, v1.RetryOutboxResponse]
+	getAdminBinding                *connect.Client[v1.GetAdminBindingRequest, v1.GetAdminBindingResponse]
+	setTokenLogin                  *connect.Client[v1.SetTokenLoginRequest, v1.SetTokenLoginResponse]
+	unbindAdmin                    *connect.Client[v1.UnbindAdminRequest, v1.UnbindAdminResponse]
+	createEnrollToken              *connect.Client[v1.CreateEnrollTokenRequest, v1.CreateEnrollTokenResponse]
+	listRunners                    *connect.Client[v1.ListRunnersRequest, v1.ListRunnersResponse]
+	revokeRunner                   *connect.Client[v1.RevokeRunnerRequest, v1.RevokeRunnerResponse]
+	deleteRunner                   *connect.Client[v1.DeleteRunnerRequest, v1.DeleteRunnerResponse]
+	drainRunner                    *connect.Client[v1.DrainRunnerRequest, v1.DrainRunnerResponse]
+	getRunnerCache                 *connect.Client[v1.GetRunnerCacheRequest, v1.GetRunnerCacheResponse]
+	purgeRunnerCache               *connect.Client[v1.PurgeRunnerCacheRequest, v1.PurgeRunnerCacheResponse]
+	listRepos                      *connect.Client[v1.ListReposRequest, v1.ListReposResponse]
+	syncInstallations              *connect.Client[v1.SyncInstallationsRequest, v1.SyncInstallationsResponse]
+	reconcileRepo                  *connect.Client[v1.ReconcileRepoRequest, v1.ReconcileRepoResponse]
+	bumpCacheSalt                  *connect.Client[v1.BumpCacheSaltRequest, v1.BumpCacheSaltResponse]
+	listRuns                       *connect.Client[v1.ListRunsRequest, v1.ListRunsResponse]
+	getRun                         *connect.Client[v1.GetRunRequest, v1.GetRunResponse]
+	cancelRun                      *connect.Client[v1.CancelRunRequest, v1.CancelRunResponse]
+	rerunRun                       *connect.Client[v1.RerunRunRequest, v1.RerunRunResponse]
+	rerunJob                       *connect.Client[v1.RerunJobRequest, v1.RerunJobResponse]
+	dispatch                       *connect.Client[v1.DispatchRequest, v1.DispatchResponse]
+	getJobLog                      *connect.Client[v1.GetJobLogRequest, v1.GetJobLogResponse]
+	setSecret                      *connect.Client[v1.SetSecretRequest, v1.SetSecretResponse]
+	deleteSecret                   *connect.Client[v1.DeleteSecretRequest, v1.DeleteSecretResponse]
+	listSecrets                    *connect.Client[v1.ListSecretsRequest, v1.ListSecretsResponse]
+	setVariable                    *connect.Client[v1.SetVariableRequest, v1.SetVariableResponse]
+	deleteVariable                 *connect.Client[v1.DeleteVariableRequest, v1.DeleteVariableResponse]
+	listVariables                  *connect.Client[v1.ListVariablesRequest, v1.ListVariablesResponse]
+	upsertEnvironment              *connect.Client[v1.UpsertEnvironmentRequest, v1.UpsertEnvironmentResponse]
+	deleteEnvironment              *connect.Client[v1.DeleteEnvironmentRequest, v1.DeleteEnvironmentResponse]
+	listEnvironments               *connect.Client[v1.ListEnvironmentsRequest, v1.ListEnvironmentsResponse]
+	setNpmAccount                  *connect.Client[v1.SetNpmAccountRequest, v1.SetNpmAccountResponse]
+	deleteNpmAccount               *connect.Client[v1.DeleteNpmAccountRequest, v1.DeleteNpmAccountResponse]
+	listNpmAccounts                *connect.Client[v1.ListNpmAccountsRequest, v1.ListNpmAccountsResponse]
+	listMergeQueue                 *connect.Client[v1.ListMergeQueueRequest, v1.ListMergeQueueResponse]
+	addToMergeQueue                *connect.Client[v1.AddToMergeQueueRequest, v1.AddToMergeQueueResponse]
+	removeFromMergeQueue           *connect.Client[v1.RemoveFromMergeQueueRequest, v1.RemoveFromMergeQueueResponse]
+	resolveMergeQueueIssues        *connect.Client[v1.ResolveMergeQueueIssuesRequest, v1.ResolveMergeQueueIssuesResponse]
+	listAutoTags                   *connect.Client[v1.ListAutoTagsRequest, v1.ListAutoTagsResponse]
+	retryAutoTag                   *connect.Client[v1.RetryAutoTagRequest, v1.RetryAutoTagResponse]
+	getRunnerUpgrade               *connect.Client[v1.GetRunnerUpgradeRequest, v1.GetRunnerUpgradeResponse]
+	setRunnerUpgradeRegistry       *connect.Client[v1.SetRunnerUpgradeRegistryRequest, v1.SetRunnerUpgradeRegistryResponse]
+	requestRunnerUpgrade           *connect.Client[v1.RequestRunnerUpgradeRequest, v1.RequestRunnerUpgradeResponse]
+	cancelRunnerUpgrade            *connect.Client[v1.CancelRunnerUpgradeRequest, v1.CancelRunnerUpgradeResponse]
+	checkRunnerUpgrade             *connect.Client[v1.CheckRunnerUpgradeRequest, v1.CheckRunnerUpgradeResponse]
+	listOutbox                     *connect.Client[v1.ListOutboxRequest, v1.ListOutboxResponse]
+	retryOutbox                    *connect.Client[v1.RetryOutboxRequest, v1.RetryOutboxResponse]
+	getAutoscaleStatus             *connect.Client[v1.GetAutoscaleStatusRequest, v1.GetAutoscaleStatusResponse]
+	setAutoscaleGlobal             *connect.Client[v1.SetAutoscaleGlobalRequest, v1.SetAutoscaleGlobalResponse]
+	listCloudProviders             *connect.Client[v1.ListCloudProvidersRequest, v1.ListCloudProvidersResponse]
+	getCloudProvider               *connect.Client[v1.GetCloudProviderRequest, v1.GetCloudProviderResponse]
+	createCloudProvider            *connect.Client[v1.CreateCloudProviderRequest, v1.CreateCloudProviderResponse]
+	updateCloudProvider            *connect.Client[v1.UpdateCloudProviderRequest, v1.UpdateCloudProviderResponse]
+	rotateCloudProviderCredentials *connect.Client[v1.RotateCloudProviderCredentialsRequest, v1.RotateCloudProviderCredentialsResponse]
+	setCloudProviderEnabled        *connect.Client[v1.SetCloudProviderEnabledRequest, v1.SetCloudProviderEnabledResponse]
+	testCloudProvider              *connect.Client[v1.TestCloudProviderRequest, v1.TestCloudProviderResponse]
+	deleteCloudProvider            *connect.Client[v1.DeleteCloudProviderRequest, v1.DeleteCloudProviderResponse]
+	listCloudTemplates             *connect.Client[v1.ListCloudTemplatesRequest, v1.ListCloudTemplatesResponse]
+	getCloudTemplate               *connect.Client[v1.GetCloudTemplateRequest, v1.GetCloudTemplateResponse]
+	createCloudTemplate            *connect.Client[v1.CreateCloudTemplateRequest, v1.CreateCloudTemplateResponse]
+	updateCloudTemplate            *connect.Client[v1.UpdateCloudTemplateRequest, v1.UpdateCloudTemplateResponse]
+	setCloudTemplateScaleMode      *connect.Client[v1.SetCloudTemplateScaleModeRequest, v1.SetCloudTemplateScaleModeResponse]
+	deleteCloudTemplate            *connect.Client[v1.DeleteCloudTemplateRequest, v1.DeleteCloudTemplateResponse]
+	listCloudInstances             *connect.Client[v1.ListCloudInstancesRequest, v1.ListCloudInstancesResponse]
+	terminateCloudInstance         *connect.Client[v1.TerminateCloudInstanceRequest, v1.TerminateCloudInstanceResponse]
+	getCloudUsage                  *connect.Client[v1.GetCloudUsageRequest, v1.GetCloudUsageResponse]
 }
 
 // GetAdminBinding calls kiln.api.v1.AdminService.GetAdminBinding.
@@ -800,6 +1010,101 @@ func (c *adminServiceClient) RetryOutbox(ctx context.Context, req *connect.Reque
 	return c.retryOutbox.CallUnary(ctx, req)
 }
 
+// GetAutoscaleStatus calls kiln.api.v1.AdminService.GetAutoscaleStatus.
+func (c *adminServiceClient) GetAutoscaleStatus(ctx context.Context, req *connect.Request[v1.GetAutoscaleStatusRequest]) (*connect.Response[v1.GetAutoscaleStatusResponse], error) {
+	return c.getAutoscaleStatus.CallUnary(ctx, req)
+}
+
+// SetAutoscaleGlobal calls kiln.api.v1.AdminService.SetAutoscaleGlobal.
+func (c *adminServiceClient) SetAutoscaleGlobal(ctx context.Context, req *connect.Request[v1.SetAutoscaleGlobalRequest]) (*connect.Response[v1.SetAutoscaleGlobalResponse], error) {
+	return c.setAutoscaleGlobal.CallUnary(ctx, req)
+}
+
+// ListCloudProviders calls kiln.api.v1.AdminService.ListCloudProviders.
+func (c *adminServiceClient) ListCloudProviders(ctx context.Context, req *connect.Request[v1.ListCloudProvidersRequest]) (*connect.Response[v1.ListCloudProvidersResponse], error) {
+	return c.listCloudProviders.CallUnary(ctx, req)
+}
+
+// GetCloudProvider calls kiln.api.v1.AdminService.GetCloudProvider.
+func (c *adminServiceClient) GetCloudProvider(ctx context.Context, req *connect.Request[v1.GetCloudProviderRequest]) (*connect.Response[v1.GetCloudProviderResponse], error) {
+	return c.getCloudProvider.CallUnary(ctx, req)
+}
+
+// CreateCloudProvider calls kiln.api.v1.AdminService.CreateCloudProvider.
+func (c *adminServiceClient) CreateCloudProvider(ctx context.Context, req *connect.Request[v1.CreateCloudProviderRequest]) (*connect.Response[v1.CreateCloudProviderResponse], error) {
+	return c.createCloudProvider.CallUnary(ctx, req)
+}
+
+// UpdateCloudProvider calls kiln.api.v1.AdminService.UpdateCloudProvider.
+func (c *adminServiceClient) UpdateCloudProvider(ctx context.Context, req *connect.Request[v1.UpdateCloudProviderRequest]) (*connect.Response[v1.UpdateCloudProviderResponse], error) {
+	return c.updateCloudProvider.CallUnary(ctx, req)
+}
+
+// RotateCloudProviderCredentials calls kiln.api.v1.AdminService.RotateCloudProviderCredentials.
+func (c *adminServiceClient) RotateCloudProviderCredentials(ctx context.Context, req *connect.Request[v1.RotateCloudProviderCredentialsRequest]) (*connect.Response[v1.RotateCloudProviderCredentialsResponse], error) {
+	return c.rotateCloudProviderCredentials.CallUnary(ctx, req)
+}
+
+// SetCloudProviderEnabled calls kiln.api.v1.AdminService.SetCloudProviderEnabled.
+func (c *adminServiceClient) SetCloudProviderEnabled(ctx context.Context, req *connect.Request[v1.SetCloudProviderEnabledRequest]) (*connect.Response[v1.SetCloudProviderEnabledResponse], error) {
+	return c.setCloudProviderEnabled.CallUnary(ctx, req)
+}
+
+// TestCloudProvider calls kiln.api.v1.AdminService.TestCloudProvider.
+func (c *adminServiceClient) TestCloudProvider(ctx context.Context, req *connect.Request[v1.TestCloudProviderRequest]) (*connect.Response[v1.TestCloudProviderResponse], error) {
+	return c.testCloudProvider.CallUnary(ctx, req)
+}
+
+// DeleteCloudProvider calls kiln.api.v1.AdminService.DeleteCloudProvider.
+func (c *adminServiceClient) DeleteCloudProvider(ctx context.Context, req *connect.Request[v1.DeleteCloudProviderRequest]) (*connect.Response[v1.DeleteCloudProviderResponse], error) {
+	return c.deleteCloudProvider.CallUnary(ctx, req)
+}
+
+// ListCloudTemplates calls kiln.api.v1.AdminService.ListCloudTemplates.
+func (c *adminServiceClient) ListCloudTemplates(ctx context.Context, req *connect.Request[v1.ListCloudTemplatesRequest]) (*connect.Response[v1.ListCloudTemplatesResponse], error) {
+	return c.listCloudTemplates.CallUnary(ctx, req)
+}
+
+// GetCloudTemplate calls kiln.api.v1.AdminService.GetCloudTemplate.
+func (c *adminServiceClient) GetCloudTemplate(ctx context.Context, req *connect.Request[v1.GetCloudTemplateRequest]) (*connect.Response[v1.GetCloudTemplateResponse], error) {
+	return c.getCloudTemplate.CallUnary(ctx, req)
+}
+
+// CreateCloudTemplate calls kiln.api.v1.AdminService.CreateCloudTemplate.
+func (c *adminServiceClient) CreateCloudTemplate(ctx context.Context, req *connect.Request[v1.CreateCloudTemplateRequest]) (*connect.Response[v1.CreateCloudTemplateResponse], error) {
+	return c.createCloudTemplate.CallUnary(ctx, req)
+}
+
+// UpdateCloudTemplate calls kiln.api.v1.AdminService.UpdateCloudTemplate.
+func (c *adminServiceClient) UpdateCloudTemplate(ctx context.Context, req *connect.Request[v1.UpdateCloudTemplateRequest]) (*connect.Response[v1.UpdateCloudTemplateResponse], error) {
+	return c.updateCloudTemplate.CallUnary(ctx, req)
+}
+
+// SetCloudTemplateScaleMode calls kiln.api.v1.AdminService.SetCloudTemplateScaleMode.
+func (c *adminServiceClient) SetCloudTemplateScaleMode(ctx context.Context, req *connect.Request[v1.SetCloudTemplateScaleModeRequest]) (*connect.Response[v1.SetCloudTemplateScaleModeResponse], error) {
+	return c.setCloudTemplateScaleMode.CallUnary(ctx, req)
+}
+
+// DeleteCloudTemplate calls kiln.api.v1.AdminService.DeleteCloudTemplate.
+func (c *adminServiceClient) DeleteCloudTemplate(ctx context.Context, req *connect.Request[v1.DeleteCloudTemplateRequest]) (*connect.Response[v1.DeleteCloudTemplateResponse], error) {
+	return c.deleteCloudTemplate.CallUnary(ctx, req)
+}
+
+// ListCloudInstances calls kiln.api.v1.AdminService.ListCloudInstances.
+func (c *adminServiceClient) ListCloudInstances(ctx context.Context, req *connect.Request[v1.ListCloudInstancesRequest]) (*connect.Response[v1.ListCloudInstancesResponse], error) {
+	return c.listCloudInstances.CallUnary(ctx, req)
+}
+
+// TerminateCloudInstance calls kiln.api.v1.AdminService.TerminateCloudInstance.
+func (c *adminServiceClient) TerminateCloudInstance(ctx context.Context, req *connect.Request[v1.TerminateCloudInstanceRequest]) (*connect.Response[v1.TerminateCloudInstanceResponse], error) {
+	return c.terminateCloudInstance.CallUnary(ctx, req)
+}
+
+// GetCloudUsage calls kiln.api.v1.AdminService.GetCloudUsage.
+func (c *adminServiceClient) GetCloudUsage(ctx context.Context, req *connect.Request[v1.GetCloudUsageRequest]) (*connect.Response[v1.GetCloudUsageResponse], error) {
+	return c.getCloudUsage.CallUnary(ctx, req)
+}
+
 // AdminServiceHandler is an implementation of the kiln.api.v1.AdminService service.
 type AdminServiceHandler interface {
 	// GetAdminBinding 返回管理员绑定的 GitHub 账号，以及 Dashboard 是否允许用 admin token 登录。
@@ -865,6 +1170,26 @@ type AdminServiceHandler interface {
 	CheckRunnerUpgrade(context.Context, *connect.Request[v1.CheckRunnerUpgradeRequest]) (*connect.Response[v1.CheckRunnerUpgradeResponse], error)
 	ListOutbox(context.Context, *connect.Request[v1.ListOutboxRequest]) (*connect.Response[v1.ListOutboxResponse], error)
 	RetryOutbox(context.Context, *connect.Request[v1.RetryOutboxRequest]) (*connect.Response[v1.RetryOutboxResponse], error)
+	// 弹性算力管理：全局开关、云账号、模板、实例与月度用量。
+	GetAutoscaleStatus(context.Context, *connect.Request[v1.GetAutoscaleStatusRequest]) (*connect.Response[v1.GetAutoscaleStatusResponse], error)
+	SetAutoscaleGlobal(context.Context, *connect.Request[v1.SetAutoscaleGlobalRequest]) (*connect.Response[v1.SetAutoscaleGlobalResponse], error)
+	ListCloudProviders(context.Context, *connect.Request[v1.ListCloudProvidersRequest]) (*connect.Response[v1.ListCloudProvidersResponse], error)
+	GetCloudProvider(context.Context, *connect.Request[v1.GetCloudProviderRequest]) (*connect.Response[v1.GetCloudProviderResponse], error)
+	CreateCloudProvider(context.Context, *connect.Request[v1.CreateCloudProviderRequest]) (*connect.Response[v1.CreateCloudProviderResponse], error)
+	UpdateCloudProvider(context.Context, *connect.Request[v1.UpdateCloudProviderRequest]) (*connect.Response[v1.UpdateCloudProviderResponse], error)
+	RotateCloudProviderCredentials(context.Context, *connect.Request[v1.RotateCloudProviderCredentialsRequest]) (*connect.Response[v1.RotateCloudProviderCredentialsResponse], error)
+	SetCloudProviderEnabled(context.Context, *connect.Request[v1.SetCloudProviderEnabledRequest]) (*connect.Response[v1.SetCloudProviderEnabledResponse], error)
+	TestCloudProvider(context.Context, *connect.Request[v1.TestCloudProviderRequest]) (*connect.Response[v1.TestCloudProviderResponse], error)
+	DeleteCloudProvider(context.Context, *connect.Request[v1.DeleteCloudProviderRequest]) (*connect.Response[v1.DeleteCloudProviderResponse], error)
+	ListCloudTemplates(context.Context, *connect.Request[v1.ListCloudTemplatesRequest]) (*connect.Response[v1.ListCloudTemplatesResponse], error)
+	GetCloudTemplate(context.Context, *connect.Request[v1.GetCloudTemplateRequest]) (*connect.Response[v1.GetCloudTemplateResponse], error)
+	CreateCloudTemplate(context.Context, *connect.Request[v1.CreateCloudTemplateRequest]) (*connect.Response[v1.CreateCloudTemplateResponse], error)
+	UpdateCloudTemplate(context.Context, *connect.Request[v1.UpdateCloudTemplateRequest]) (*connect.Response[v1.UpdateCloudTemplateResponse], error)
+	SetCloudTemplateScaleMode(context.Context, *connect.Request[v1.SetCloudTemplateScaleModeRequest]) (*connect.Response[v1.SetCloudTemplateScaleModeResponse], error)
+	DeleteCloudTemplate(context.Context, *connect.Request[v1.DeleteCloudTemplateRequest]) (*connect.Response[v1.DeleteCloudTemplateResponse], error)
+	ListCloudInstances(context.Context, *connect.Request[v1.ListCloudInstancesRequest]) (*connect.Response[v1.ListCloudInstancesResponse], error)
+	TerminateCloudInstance(context.Context, *connect.Request[v1.TerminateCloudInstanceRequest]) (*connect.Response[v1.TerminateCloudInstanceResponse], error)
+	GetCloudUsage(context.Context, *connect.Request[v1.GetCloudUsageRequest]) (*connect.Response[v1.GetCloudUsageResponse], error)
 }
 
 // NewAdminServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1150,6 +1475,120 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("RetryOutbox")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceGetAutoscaleStatusHandler := connect.NewUnaryHandler(
+		AdminServiceGetAutoscaleStatusProcedure,
+		svc.GetAutoscaleStatus,
+		connect.WithSchema(adminServiceMethods.ByName("GetAutoscaleStatus")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceSetAutoscaleGlobalHandler := connect.NewUnaryHandler(
+		AdminServiceSetAutoscaleGlobalProcedure,
+		svc.SetAutoscaleGlobal,
+		connect.WithSchema(adminServiceMethods.ByName("SetAutoscaleGlobal")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceListCloudProvidersHandler := connect.NewUnaryHandler(
+		AdminServiceListCloudProvidersProcedure,
+		svc.ListCloudProviders,
+		connect.WithSchema(adminServiceMethods.ByName("ListCloudProviders")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceGetCloudProviderHandler := connect.NewUnaryHandler(
+		AdminServiceGetCloudProviderProcedure,
+		svc.GetCloudProvider,
+		connect.WithSchema(adminServiceMethods.ByName("GetCloudProvider")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceCreateCloudProviderHandler := connect.NewUnaryHandler(
+		AdminServiceCreateCloudProviderProcedure,
+		svc.CreateCloudProvider,
+		connect.WithSchema(adminServiceMethods.ByName("CreateCloudProvider")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceUpdateCloudProviderHandler := connect.NewUnaryHandler(
+		AdminServiceUpdateCloudProviderProcedure,
+		svc.UpdateCloudProvider,
+		connect.WithSchema(adminServiceMethods.ByName("UpdateCloudProvider")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceRotateCloudProviderCredentialsHandler := connect.NewUnaryHandler(
+		AdminServiceRotateCloudProviderCredentialsProcedure,
+		svc.RotateCloudProviderCredentials,
+		connect.WithSchema(adminServiceMethods.ByName("RotateCloudProviderCredentials")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceSetCloudProviderEnabledHandler := connect.NewUnaryHandler(
+		AdminServiceSetCloudProviderEnabledProcedure,
+		svc.SetCloudProviderEnabled,
+		connect.WithSchema(adminServiceMethods.ByName("SetCloudProviderEnabled")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceTestCloudProviderHandler := connect.NewUnaryHandler(
+		AdminServiceTestCloudProviderProcedure,
+		svc.TestCloudProvider,
+		connect.WithSchema(adminServiceMethods.ByName("TestCloudProvider")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceDeleteCloudProviderHandler := connect.NewUnaryHandler(
+		AdminServiceDeleteCloudProviderProcedure,
+		svc.DeleteCloudProvider,
+		connect.WithSchema(adminServiceMethods.ByName("DeleteCloudProvider")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceListCloudTemplatesHandler := connect.NewUnaryHandler(
+		AdminServiceListCloudTemplatesProcedure,
+		svc.ListCloudTemplates,
+		connect.WithSchema(adminServiceMethods.ByName("ListCloudTemplates")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceGetCloudTemplateHandler := connect.NewUnaryHandler(
+		AdminServiceGetCloudTemplateProcedure,
+		svc.GetCloudTemplate,
+		connect.WithSchema(adminServiceMethods.ByName("GetCloudTemplate")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceCreateCloudTemplateHandler := connect.NewUnaryHandler(
+		AdminServiceCreateCloudTemplateProcedure,
+		svc.CreateCloudTemplate,
+		connect.WithSchema(adminServiceMethods.ByName("CreateCloudTemplate")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceUpdateCloudTemplateHandler := connect.NewUnaryHandler(
+		AdminServiceUpdateCloudTemplateProcedure,
+		svc.UpdateCloudTemplate,
+		connect.WithSchema(adminServiceMethods.ByName("UpdateCloudTemplate")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceSetCloudTemplateScaleModeHandler := connect.NewUnaryHandler(
+		AdminServiceSetCloudTemplateScaleModeProcedure,
+		svc.SetCloudTemplateScaleMode,
+		connect.WithSchema(adminServiceMethods.ByName("SetCloudTemplateScaleMode")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceDeleteCloudTemplateHandler := connect.NewUnaryHandler(
+		AdminServiceDeleteCloudTemplateProcedure,
+		svc.DeleteCloudTemplate,
+		connect.WithSchema(adminServiceMethods.ByName("DeleteCloudTemplate")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceListCloudInstancesHandler := connect.NewUnaryHandler(
+		AdminServiceListCloudInstancesProcedure,
+		svc.ListCloudInstances,
+		connect.WithSchema(adminServiceMethods.ByName("ListCloudInstances")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceTerminateCloudInstanceHandler := connect.NewUnaryHandler(
+		AdminServiceTerminateCloudInstanceProcedure,
+		svc.TerminateCloudInstance,
+		connect.WithSchema(adminServiceMethods.ByName("TerminateCloudInstance")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceGetCloudUsageHandler := connect.NewUnaryHandler(
+		AdminServiceGetCloudUsageProcedure,
+		svc.GetCloudUsage,
+		connect.WithSchema(adminServiceMethods.ByName("GetCloudUsage")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/kiln.api.v1.AdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AdminServiceGetAdminBindingProcedure:
@@ -1244,6 +1683,44 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceListOutboxHandler.ServeHTTP(w, r)
 		case AdminServiceRetryOutboxProcedure:
 			adminServiceRetryOutboxHandler.ServeHTTP(w, r)
+		case AdminServiceGetAutoscaleStatusProcedure:
+			adminServiceGetAutoscaleStatusHandler.ServeHTTP(w, r)
+		case AdminServiceSetAutoscaleGlobalProcedure:
+			adminServiceSetAutoscaleGlobalHandler.ServeHTTP(w, r)
+		case AdminServiceListCloudProvidersProcedure:
+			adminServiceListCloudProvidersHandler.ServeHTTP(w, r)
+		case AdminServiceGetCloudProviderProcedure:
+			adminServiceGetCloudProviderHandler.ServeHTTP(w, r)
+		case AdminServiceCreateCloudProviderProcedure:
+			adminServiceCreateCloudProviderHandler.ServeHTTP(w, r)
+		case AdminServiceUpdateCloudProviderProcedure:
+			adminServiceUpdateCloudProviderHandler.ServeHTTP(w, r)
+		case AdminServiceRotateCloudProviderCredentialsProcedure:
+			adminServiceRotateCloudProviderCredentialsHandler.ServeHTTP(w, r)
+		case AdminServiceSetCloudProviderEnabledProcedure:
+			adminServiceSetCloudProviderEnabledHandler.ServeHTTP(w, r)
+		case AdminServiceTestCloudProviderProcedure:
+			adminServiceTestCloudProviderHandler.ServeHTTP(w, r)
+		case AdminServiceDeleteCloudProviderProcedure:
+			adminServiceDeleteCloudProviderHandler.ServeHTTP(w, r)
+		case AdminServiceListCloudTemplatesProcedure:
+			adminServiceListCloudTemplatesHandler.ServeHTTP(w, r)
+		case AdminServiceGetCloudTemplateProcedure:
+			adminServiceGetCloudTemplateHandler.ServeHTTP(w, r)
+		case AdminServiceCreateCloudTemplateProcedure:
+			adminServiceCreateCloudTemplateHandler.ServeHTTP(w, r)
+		case AdminServiceUpdateCloudTemplateProcedure:
+			adminServiceUpdateCloudTemplateHandler.ServeHTTP(w, r)
+		case AdminServiceSetCloudTemplateScaleModeProcedure:
+			adminServiceSetCloudTemplateScaleModeHandler.ServeHTTP(w, r)
+		case AdminServiceDeleteCloudTemplateProcedure:
+			adminServiceDeleteCloudTemplateHandler.ServeHTTP(w, r)
+		case AdminServiceListCloudInstancesProcedure:
+			adminServiceListCloudInstancesHandler.ServeHTTP(w, r)
+		case AdminServiceTerminateCloudInstanceProcedure:
+			adminServiceTerminateCloudInstanceHandler.ServeHTTP(w, r)
+		case AdminServiceGetCloudUsageProcedure:
+			adminServiceGetCloudUsageHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1435,4 +1912,80 @@ func (UnimplementedAdminServiceHandler) ListOutbox(context.Context, *connect.Req
 
 func (UnimplementedAdminServiceHandler) RetryOutbox(context.Context, *connect.Request[v1.RetryOutboxRequest]) (*connect.Response[v1.RetryOutboxResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.RetryOutbox is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) GetAutoscaleStatus(context.Context, *connect.Request[v1.GetAutoscaleStatusRequest]) (*connect.Response[v1.GetAutoscaleStatusResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetAutoscaleStatus is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) SetAutoscaleGlobal(context.Context, *connect.Request[v1.SetAutoscaleGlobalRequest]) (*connect.Response[v1.SetAutoscaleGlobalResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.SetAutoscaleGlobal is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListCloudProviders(context.Context, *connect.Request[v1.ListCloudProvidersRequest]) (*connect.Response[v1.ListCloudProvidersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListCloudProviders is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) GetCloudProvider(context.Context, *connect.Request[v1.GetCloudProviderRequest]) (*connect.Response[v1.GetCloudProviderResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetCloudProvider is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) CreateCloudProvider(context.Context, *connect.Request[v1.CreateCloudProviderRequest]) (*connect.Response[v1.CreateCloudProviderResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.CreateCloudProvider is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) UpdateCloudProvider(context.Context, *connect.Request[v1.UpdateCloudProviderRequest]) (*connect.Response[v1.UpdateCloudProviderResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.UpdateCloudProvider is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) RotateCloudProviderCredentials(context.Context, *connect.Request[v1.RotateCloudProviderCredentialsRequest]) (*connect.Response[v1.RotateCloudProviderCredentialsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.RotateCloudProviderCredentials is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) SetCloudProviderEnabled(context.Context, *connect.Request[v1.SetCloudProviderEnabledRequest]) (*connect.Response[v1.SetCloudProviderEnabledResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.SetCloudProviderEnabled is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) TestCloudProvider(context.Context, *connect.Request[v1.TestCloudProviderRequest]) (*connect.Response[v1.TestCloudProviderResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.TestCloudProvider is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) DeleteCloudProvider(context.Context, *connect.Request[v1.DeleteCloudProviderRequest]) (*connect.Response[v1.DeleteCloudProviderResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.DeleteCloudProvider is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListCloudTemplates(context.Context, *connect.Request[v1.ListCloudTemplatesRequest]) (*connect.Response[v1.ListCloudTemplatesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListCloudTemplates is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) GetCloudTemplate(context.Context, *connect.Request[v1.GetCloudTemplateRequest]) (*connect.Response[v1.GetCloudTemplateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetCloudTemplate is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) CreateCloudTemplate(context.Context, *connect.Request[v1.CreateCloudTemplateRequest]) (*connect.Response[v1.CreateCloudTemplateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.CreateCloudTemplate is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) UpdateCloudTemplate(context.Context, *connect.Request[v1.UpdateCloudTemplateRequest]) (*connect.Response[v1.UpdateCloudTemplateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.UpdateCloudTemplate is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) SetCloudTemplateScaleMode(context.Context, *connect.Request[v1.SetCloudTemplateScaleModeRequest]) (*connect.Response[v1.SetCloudTemplateScaleModeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.SetCloudTemplateScaleMode is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) DeleteCloudTemplate(context.Context, *connect.Request[v1.DeleteCloudTemplateRequest]) (*connect.Response[v1.DeleteCloudTemplateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.DeleteCloudTemplate is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListCloudInstances(context.Context, *connect.Request[v1.ListCloudInstancesRequest]) (*connect.Response[v1.ListCloudInstancesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListCloudInstances is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) TerminateCloudInstance(context.Context, *connect.Request[v1.TerminateCloudInstanceRequest]) (*connect.Response[v1.TerminateCloudInstanceResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.TerminateCloudInstance is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) GetCloudUsage(context.Context, *connect.Request[v1.GetCloudUsageRequest]) (*connect.Response[v1.GetCloudUsageResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetCloudUsage is not implemented"))
 }

@@ -19,9 +19,11 @@ import (
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/randtoken"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ingest"
@@ -53,13 +55,15 @@ type Deps struct {
 	// MergeQueue 是合并队列（PLAN #28）；为 nil 时合并队列的操作返回错误。
 	MergeQueue *mergequeue.Service
 	// AutoTag 是自动打 tag（PLAN #29.4）；为 nil 时重试返回错误。
-	AutoTag *autotag.Service
-	Hub     *notify.Hub
-	Log     *slog.Logger
+	AutoTag   *autotag.Service
+	Autoscale *autoscale.Store
+	Cloud     *cloud.Registry
+	Hub       *notify.Hub
+	Log       *slog.Logger
 }
 
 // Service 执行管理操作。按职责分布在 admin.go、binding.go、runs.go、outputs.go、runners.go、runner_cache.go、settings.go、
-// docker.go、npm.go、mergequeue.go 和 autotag.go 中；AdminService 的认证和错误处理见 rpc.go。
+// docker.go、npm.go、mergequeue.go、autotag.go 和 autoscale.go 中；AdminService 的认证和错误处理见 rpc.go。
 type Service struct {
 	cfg        Config
 	db         *store.DB
@@ -70,6 +74,8 @@ type Service struct {
 	cas        cas.Store
 	mergeQueue *mergequeue.Service
 	autoTag    *autotag.Service
+	autoscale  *autoscale.Store
+	cloud      *cloud.Registry
 	hub        *notify.Hub
 	log        *slog.Logger
 }
@@ -79,7 +85,7 @@ func New(cfg Config, deps Deps) *Service {
 	return &Service{
 		cfg: cfg, db: deps.DB, engine: deps.Engine, planner: deps.Planner, ingest: deps.Ingest,
 		logs: deps.Logs, cas: deps.CAS, mergeQueue: deps.MergeQueue, autoTag: deps.AutoTag,
-		hub: deps.Hub, log: deps.Log,
+		autoscale: deps.Autoscale, cloud: deps.Cloud, hub: deps.Hub, log: deps.Log,
 	}
 }
 

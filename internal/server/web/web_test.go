@@ -402,17 +402,18 @@ func newWebEnvWith(t *testing.T, github bool) *webEnv {
 		DB: e.db, GitHub: client, Planner: pl, Engine: eng, Hub: hub, Log: log, IsSelf: func(string) bool { return false },
 	})
 	masterKey := []byte("0123456789abcdef0123456789abcdef")
-	e.svc = admin.New(admin.Config{MasterKey: masterKey}, admin.Deps{
-		DB: e.db, Engine: eng, Planner: pl, Ingest: ing, Logs: e.logs, CAS: e.cas, MergeQueue: mq, Hub: hub, Log: log,
-		AutoTag: autotag.New(autotag.Deps{DB: e.db, Planner: tagPlanner{pl}, Outbox: ob, Hub: hub, Log: log}),
-	})
 	e.hub = hub
 	e.fakeCloud = fakecloud.NewDriver(cloud.KindGCP)
 	e.autoscale = autoscale.NewStore(e.db, masterKey)
+	e.svc = admin.New(admin.Config{MasterKey: masterKey}, admin.Deps{
+		DB: e.db, Engine: eng, Planner: pl, Ingest: ing, Logs: e.logs, CAS: e.cas, MergeQueue: mq, Hub: hub, Log: log,
+		AutoTag:   autotag.New(autotag.Deps{DB: e.db, Planner: tagPlanner{pl}, Outbox: ob, Hub: hub, Log: log}),
+		Autoscale: e.autoscale,
+		Cloud:     cloud.NewRegistry(e.fakeCloud),
+	})
 	keys := auth.NewKeys([]byte("token-key"), []byte("cas-key"), testAdminToken)
 	e.d, err = New(cfg, Deps{
 		DB: e.db, Admin: e.svc, Keys: keys, Log: log, AppSlug: func() string { return "kiln-test" },
-		Autoscale: e.autoscale, Cloud: cloud.NewRegistry(e.fakeCloud), Hub: hub,
 	})
 	if err != nil {
 		t.Fatal(err)

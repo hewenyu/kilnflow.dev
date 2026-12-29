@@ -1,0 +1,230 @@
+package gcp
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
+)
+
+func TestDiagnoseConnectionFullAndUnverifiedIAM(t *testing.T) {
+	t.Parallel()
+
+	_, pemStr := testRSAKey(t)
+	iamStatus := http.StatusForbidden
+	iamGranted := iamProbePermissions
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			fmt.Fprint(w, `{"access_token":"tok","expires_in":3600}`)
+		case "/compute/v1/projects/my-proj":
+			fmt.Fprint(w, `{"name":"my-proj"}`)
+		case "/compute/v1/projects/my-proj/aggregated/instances":
+			fmt.Fprint(w, `{"items":{"zones/us-central1-a":{"instances":[{"name":"kiln-1","zone":"zones/us-central1-a","status":"RUNNING"}]}}}`)
+		case "/compute/v1/projects/my-proj/global/networks/ci-vpc":
+			fmt.Fprint(w, `{"name":"ci-vpc","selfLink":"https://compute.googleapis.com/compute/v1/projects/my-proj/global/networks/ci-vpc"}`)
+		case "/compute/v1/projects/my-proj/regions/us-central1/subnetworks/ci-sub":
+			fmt.Fprint(w, `{"name":"ci-sub","region":"https://compute.googleapis.com/compute/v1/projects/my-proj/regions/us-central1","network":"https://compute.googleapis.com/compute/v1/projects/my-proj/global/networks/ci-vpc"}`)
+		case "/v1/projects/my-proj:testIamPermissions":
+			w.WriteHeader(iamStatus)
+			if iamStatus == http.StatusOK {
+				_ = json.NewEncoder(w).Encode(testIAMPermissionsResponse{Permissions: iamGranted})
+			} else {
+				fmt.Fprint(w, `{"error":{"code":403,"message":"denied"}}`)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprintf(w, `{"error":{"message":"not found %s"}}`, r.URL.Path)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	drv := NewDriver(WithHTTPClient(srv.Client()), WithAPIURL(srv.URL), WithResourceManagerURL(srv.URL), WithTokenURL(srv.URL+"/token"))
+	cfg := []byte(`{"project_id":"my-proj","network":"global/networks/ci-vpc","subnetwork":"regions/us-central1/subnetworks/ci-sub","cluster_tag":"kiln"}`)
+	creds := testServiceAccountJSON(t, pemStr, "k12345678", srv.URL+"/token")
+	p, err := drv.Open(cfg, creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := cloud.DiagnoseConnection(t.Context(), p)
+	if err != nil || !rep.OK {
+		t.Fatalf("testIamPermissions 403 应标为 unverified 而非失败：rep=%+v err=%v", rep, err)
+	}
+	if rep.AuthMode != authModeServiceAccountKey || rep.Identity != "kiln-scaler@kiln-ci-proj.iam.gserviceaccount.com" {
+		t.Fatalf("认证身份信息异常：%+v", rep)
+	}
+	for _, capName := range []string{"auth", "compute.projects.get", "compute.instances.list", "compute.networks.get", "compute.subnetworks.get"} {
+		if !slices.Contains(rep.Verified, capName) {
+			t.Errorf("Verified 缺少 %q：%v", capName, rep.Verified)
+		}
+	}
+	if !slices.Contains(rep.Unverified, "compute.instances.create") || !slices.Contains(rep.Unverified, capabilityLiveCreate) {
+		t.Errorf("Unverified 应包含未校验写权限与实时创建能力：%v", rep.Unverified)
+	}
+	foundIAMUnverified := false
+	for _, c := range rep.Checks {
+		if c.Name == "iam.permissions" && c.Status == cloud.CheckStatusUnverified {
+			foundIAMUnverified = true
+		}
+	}
+	if !foundIAMUnverified {
+		t.Fatalf("缺少 unverified 的 iam.permissions 检查：%+v", rep.Checks)
+	}
+
+	iamStatus = http.StatusOK
+	rep, err = cloud.DiagnoseConnection(t.Context(), p)
+	if err != nil || !rep.OK {
+		t.Fatalf("testIamPermissions 全通过时应返回 OK：rep=%+v err=%v", rep, err)
+	}
+	if !slices.Contains(rep.Verified, "compute.instances.create") {
+		t.Errorf("testIamPermissions 通过后应将权限记入 Verified：%v", rep.Verified)
+	}
+	if slices.Contains(rep.Unverified, "compute.instances.create") {
+		t.Errorf("已验证的权限不应仍在 Unverified：%v", rep.Unverified)
+	}
+
+	iamGranted = []string{"compute.instances.get"}
+	rep, err = cloud.DiagnoseConnection(t.Context(), p)
+	if err == nil || rep.OK || !strings.Contains(rep.ErrorMessage, "compute.instances.create") {
+		t.Fatalf("缺少必需权限时应判定失败：rep=%+v err=%v", rep, err)
+	}
+}
+
+func TestDiagnoseConnectionFailedProbeNotInVerified(t *testing.T) {
+	t.Parallel()
+
+	_, pemStr := testRSAKey(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			fmt.Fprint(w, `{"access_token":"tok","expires_in":3600}`)
+		case "/compute/v1/projects/my-proj":
+			fmt.Fprint(w, `{"name":"my-proj"}`)
+		case "/compute/v1/projects/my-proj/aggregated/instances":
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"error":{"code":403,"message":"list denied"}}`)
+		case "/v1/projects/my-proj:testIamPermissions":
+			_ = json.NewEncoder(w).Encode(testIAMPermissionsResponse{Permissions: iamProbePermissions})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	drv := NewDriver(WithHTTPClient(srv.Client()), WithAPIURL(srv.URL), WithResourceManagerURL(srv.URL), WithTokenURL(srv.URL+"/token"))
+	p, err := drv.Open([]byte(`{"project_id":"my-proj"}`), testServiceAccountJSON(t, pemStr, "k1", srv.URL+"/token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := cloud.DiagnoseConnection(t.Context(), p)
+	if err == nil || rep.OK {
+		t.Fatalf("ListInstances 失败应返回整体失败：rep=%+v err=%v", rep, err)
+	}
+	if slices.Contains(rep.Verified, "compute.instances.list") {
+		t.Fatalf("实测失败的 compute.instances.list 不应出现在 Verified 中：%v", rep.Verified)
+	}
+}
+
+func TestDiagnoseConnectionNetworkAndSubnetworkFailures(t *testing.T) {
+	t.Parallel()
+
+	_, pemStr := testRSAKey(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			fmt.Fprint(w, `{"access_token":"tok","expires_in":3600}`)
+		case "/compute/v1/projects/my-proj":
+			fmt.Fprint(w, `{"name":"my-proj"}`)
+		case "/compute/v1/projects/my-proj/aggregated/instances":
+			fmt.Fprint(w, `{"items":{}}`)
+		case "/compute/v1/projects/my-proj/global/networks/ci-vpc":
+			fmt.Fprint(w, `{"name":"ci-vpc"}`)
+		case "/compute/v1/projects/my-proj/regions/us-central1/subnetworks/wrong-net":
+			fmt.Fprint(w, `{"name":"wrong-net","region":"regions/us-central1","network":"projects/my-proj/global/networks/other-vpc"}`)
+		case "/compute/v1/projects/my-proj/regions/us-central1/subnetworks/wrong-region":
+			fmt.Fprint(w, `{"name":"wrong-region","region":"regions/asia-east1","network":"projects/my-proj/global/networks/ci-vpc"}`)
+		case "/v1/projects/my-proj:testIamPermissions":
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":{"message":"not found"}}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	drv := NewDriver(WithHTTPClient(srv.Client()), WithAPIURL(srv.URL), WithTokenURL(srv.URL+"/token"))
+	creds := testServiceAccountJSON(t, pemStr, "k1", srv.URL+"/token")
+
+	cases := []struct {
+		name      string
+		cfg       string
+		wantOK    bool
+		wantCheck string
+		wantSt    cloud.ConnectionCheckStatus
+		wantSub   string
+	}{
+		{
+			name:      "自定义网络不存在",
+			cfg:       `{"project_id":"my-proj","network":"global/networks/missing-vpc"}`,
+			wantOK:    false,
+			wantCheck: "compute.networks.get",
+			wantSt:    cloud.CheckStatusFailed,
+			wantSub:   "missing-vpc",
+		},
+		{
+			name:      "子网归属网络不匹配",
+			cfg:       `{"project_id":"my-proj","network":"global/networks/ci-vpc","subnetwork":"regions/us-central1/subnetworks/wrong-net"}`,
+			wantOK:    false,
+			wantCheck: "compute.subnetworks.get",
+			wantSt:    cloud.CheckStatusFailed,
+			wantSub:   "other-vpc",
+		},
+		{
+			name:      "子网归属区域不匹配",
+			cfg:       `{"project_id":"my-proj","network":"global/networks/ci-vpc","subnetwork":"regions/us-central1/subnetworks/wrong-region"}`,
+			wantOK:    false,
+			wantCheck: "compute.subnetworks.get",
+			wantSt:    cloud.CheckStatusFailed,
+			wantSub:   "asia-east1",
+		},
+		{
+			name:      "裸子网名标为 unverified",
+			cfg:       `{"project_id":"my-proj","network":"global/networks/ci-vpc","subnetwork":"bare-sub"}`,
+			wantOK:    true,
+			wantCheck: "compute.subnetworks.get",
+			wantSt:    cloud.CheckStatusUnverified,
+			wantSub:   "未包含区域前缀",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, err := drv.Open([]byte(tc.cfg), creds)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep, err := cloud.DiagnoseConnection(t.Context(), p)
+			if rep.OK != tc.wantOK || (tc.wantOK && err != nil) || (!tc.wantOK && err == nil) {
+				t.Fatalf("DiagnoseConnection = (ok=%v, err=%v)，期望 ok=%v；rep=%+v", rep.OK, err, tc.wantOK, rep)
+			}
+			matched := false
+			for _, c := range rep.Checks {
+				if c.Name == tc.wantCheck && c.Status == tc.wantSt && strings.Contains(c.Message, tc.wantSub) {
+					matched = true
+				}
+			}
+			if !matched {
+				t.Fatalf("未找到期望检查项 %s/%s（含 %q）：%+v", tc.wantCheck, tc.wantSt, tc.wantSub, rep.Checks)
+			}
+		})
+	}
+}

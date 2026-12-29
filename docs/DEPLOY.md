@@ -268,7 +268,7 @@ Kiln 支持按需拉起云端临时 Runner（多云抽象，当前云驱动为 `
 
 #### 三级开关与超时策略
 
-在 Dashboard 的**设置 → 弹性算力**（`/settings/autoscaling`）配置三级开关，全部开启才触发扩容：
+在 Dashboard 的**设置 → 弹性算力**（`/settings/autoscaling`）或通过 `kiln cloud` CLI 配置三级开关，全部开启才触发扩容：
 
 1. **L0 全局开关**（`autoscaling.enabled`，默认关闭）：关闭后立即停止一切新建 VM（已运行实例按正常空闲或存活上限自然回收）。
 2. **L1 云账号开关**（`enabled`）：控制单个云账号启停及账号级实例上限（`max_instances`）。
@@ -287,8 +287,38 @@ Kiln 支持按需拉起云端临时 Runner（多云抽象，当前云驱动为 `
    - `compute.instances.create`、`compute.instances.get`、`compute.instances.delete`、`compute.instances.list`、`compute.instances.setMetadata`、`compute.instances.setLabels`、`compute.instances.setTags`
    - `compute.disks.create`、`compute.images.useReadOnly`、`compute.subnetworks.use`、`compute.subnetworks.useExternalIp`
    - Kiln 默认**不给 VM 绑定服务账号**（CI 任务无法拿到宿主机 GCP 凭据）；仅当云账号配置了 `service_account_email` 时，才需对该目标 VM SA 额外授予 `roles/iam.serviceAccountUser`。
-3. 为该 SA 生成 JSON 密钥，在 `/settings/autoscaling` 新增 GCP 云账号时填入 `project_id` 并上传密钥（Server 以 `KILN_MASTER_KEY` 信封加密保存，仅展示脱敏提示），点击测试连接通过后删除本地临时 JSON 文件。
-4. **随时吊销与轮换**：在 GCP Console（IAM → Service Accounts → Keys）删除或禁用密钥可秒级切断云端调用；轮换密钥时先在 GCP 生成新 JSON 并在 `/settings/autoscaling` 更新云账号凭据，验证通过后再删除旧密钥；应急止损也可在 Dashboard 关闭 L0 全局开关或 L1 云账号开关。
+3. 为该 SA 生成 JSON 密钥，在 `/settings/autoscaling` 或通过 `kiln cloud provider create` 新增 GCP 云账号时填入 `project_id` 并通过标准输入（或 `--credentials-file`）传入密钥（Server 以 `KILN_MASTER_KEY` 信封加密保存，仅展示脱敏提示），执行测试连接通过后删除本地临时 JSON 文件。
+4. **随时吊销与轮换**：在 GCP Console（IAM → Service Accounts → Keys）删除或禁用密钥可秒级切断云端调用；轮换密钥时先在 GCP 生成新 JSON 并执行 `kiln cloud provider rotate-credentials`（或在 `/settings/autoscaling` 更新），测试通过后再删除旧密钥；应急止损可执行 `kiln cloud disable` 或 `kiln cloud provider disable <NAME>`。
+
+#### 使用 `kiln cloud` CLI 管理弹性算力
+
+所有弹性算力操作与 Dashboard 共用 `AdminService` 鉴权、校验、加密存储与审计日志；加上全局 `--json` 参数可在无终端环境中输出稳定 JSON 与结构化错误（含 `error_code`、`message`、`candidates`、`next_steps`、`retryable` 及非零退出码）：
+
+```bash
+# 1. 创建云账号（凭据从标准输入读，严禁写入命令行参数）并执行只读分项连通性诊断
+kiln cloud provider create --name gcp-prod --project-id my-gcp-proj \
+  --network global/networks/ci-vpc --subnetwork regions/us-central1/subnetworks/ci-sub \
+  --cluster-tag prod-ci --max-instances 8 < /private/path/kiln-sa.json
+kiln cloud provider test gcp-prod --json  # 分项校验身份、projects.get、ListInstances、网络/子网与可选 testIamPermissions
+
+# 2. 更新非敏感字段（不传 --credentials-file 时保留原加密凭据）或单独轮换凭据
+kiln cloud provider update gcp-prod --max-instances 12 --cluster-tag prod-ci-v2
+kiln cloud provider rotate-credentials gcp-prod < /private/path/kiln-sa-new.json
+
+# 3. 创建弹性模板、切换扩容策略并开启全局开关
+kiln cloud template create --provider gcp-prod --name linux-spot-4c \
+  --platforms linux/amd64 --executors host,oci --cpu 4 --memory-gib 8 \
+  --machine-type e2-standard-4 --image projects/my-gcp-proj/global/images/family/kiln-linux \
+  --zones us-central1-a,us-central1-b --scale-mode missing_only --max-instances 3
+kiln cloud template set-mode linux-spot-4c auto
+kiln cloud enable && kiln cloud status --json
+
+# 4. 查看活跃/近期实例、手动终止实例、查看月度用量与清理
+kiln cloud instance list --all
+kiln cloud instance terminate kiln-gcp-01
+kiln cloud usage --month 2026-12 --json
+kiln cloud template delete linux-spot-4c && kiln cloud provider delete gcp-prod
+```
 
 #### 分层制作 Golden Image（Windows 与 Linux）
 

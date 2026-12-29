@@ -263,7 +263,7 @@ func (s *Server) init(ctx context.Context) error {
 	})
 	s.admin = admin.New(admin.Config{MasterKey: s.cfg.MasterKey}, admin.Deps{
 		DB: s.db, Engine: s.engine, Planner: s.planner, Ingest: s.ingest, Logs: s.logs, CAS: s.cas,
-		MergeQueue: s.mergeQueue, AutoTag: s.autoTag, Hub: s.hub, Log: s.log,
+		MergeQueue: s.mergeQueue, AutoTag: s.autoTag, Autoscale: autoscaleStore, Cloud: cloudReg, Hub: s.hub, Log: s.log,
 	})
 	s.dashboard, err = web.New(web.Config{
 		PublicURL:           s.cfg.PublicURL,
@@ -276,14 +276,11 @@ func (s *Server) init(ctx context.Context) error {
 		AcquireLongPoll:     s.cfg.AcquireLongPoll,
 		MasterKeyConfigured: len(s.cfg.MasterKey) == secretbox.KeySize,
 	}, web.Deps{
-		DB:        s.db,
-		Admin:     s.admin,
-		Keys:      s.keys,
-		Log:       s.log,
-		AppSlug:   s.appSlug,
-		Autoscale: autoscaleStore,
-		Cloud:     cloudReg,
-		Hub:       s.hub,
+		DB:      s.db,
+		Admin:   s.admin,
+		Keys:    s.keys,
+		Log:     s.log,
+		AppSlug: s.appSlug,
 	})
 	return err
 }
