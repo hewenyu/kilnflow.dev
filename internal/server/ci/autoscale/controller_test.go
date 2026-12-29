@@ -99,7 +99,7 @@ func newControllerHarness(t *testing.T, mutate ...func(*ControllerConfig)) *cont
 		cas:    casStore,
 		logs:   ls,
 		client: runnerv1connect.NewRunnerServiceClient(srv.Client(), srv.URL),
-		now:    time.Now().UTC(),
+		now:    time.Now().UTC().Truncate(time.Microsecond),
 	}
 	h.fake.SetNow(h.Now)
 
@@ -1501,7 +1501,7 @@ func TestController_ConsecutiveFailureBackoffAndTransientAdoption(t *testing.T) 
 	}
 	gotTpl, _ = h.store.GetTemplate(ctx, tpl.ID)
 	if gotTpl.CooldownUntil == nil || gotTpl.CooldownUntil.Sub(h.Now()) != maxTemplateCooldown {
-		t.Fatalf("连续失败冷却应封顶 %s，实际 %v", maxTemplateCooldown, gotTpl.CooldownUntil.Sub(h.Now()))
+		t.Fatalf("连续失败冷却应封顶 %s，实际 %v（now=%s）", maxTemplateCooldown, gotTpl.CooldownUntil, h.Now())
 	}
 
 	// 3. 恢复后成功创建：清空退避与冷却。
