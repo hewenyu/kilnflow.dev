@@ -25,6 +25,8 @@ const (
 	defaultFirstIdleSec    = 300
 	defaultMaxLifetimeSec  = 21600
 	defaultRecentInstLimit = 100
+	defaultRecentDiskLimit = 100
+	expiredCacheDiskReason = "闲置超过保留期自动清理"
 )
 
 type dbRunner interface {
@@ -200,7 +202,47 @@ func (s *Store) UpdateProvider(ctx context.Context, id int64, in ProviderInput) 
 	return s.updateProviderOn(ctx, s.runner(), id, in)
 }
 
-// UpdateProviderGuarded 在单事务内对云账号加行锁更新；forbidActive 为 true 时，若存在非终态实例则返回 *ActiveInstancesError。
+func guardNoActiveProviderResources(ctx context.Context, q store.Querier, providerID int64) error {
+	var activeInst int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
+		WHERE provider_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, providerID).Scan(&activeInst); err != nil {
+		return err
+	}
+	if activeInst > 0 {
+		return &ActiveInstancesError{Count: activeInst}
+	}
+	var activeDisks int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM cloud_cache_disks
+		WHERE provider_id=$1 AND state IN ('creating','attached','idle','deleting')`, providerID).Scan(&activeDisks); err != nil {
+		return err
+	}
+	if activeDisks > 0 {
+		return &ActiveCacheDisksError{Count: activeDisks}
+	}
+	return nil
+}
+
+func guardNoActiveTemplateResources(ctx context.Context, q store.Querier, templateID int64) error {
+	var activeInst int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
+		WHERE template_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, templateID).Scan(&activeInst); err != nil {
+		return err
+	}
+	if activeInst > 0 {
+		return &ActiveInstancesError{Count: activeInst}
+	}
+	var activeDisks int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM cloud_cache_disks
+		WHERE template_id=$1 AND state IN ('creating','attached','idle','deleting')`, templateID).Scan(&activeDisks); err != nil {
+		return err
+	}
+	if activeDisks > 0 {
+		return &ActiveCacheDisksError{Count: activeDisks}
+	}
+	return nil
+}
+
+// UpdateProviderGuarded 在单事务内对云账号加行锁更新；forbidActive 为 true 时，若存在非终态实例或非终态缓存盘则分别返回 *ActiveInstancesError 或 *ActiveCacheDisksError。
 func (s *Store) UpdateProviderGuarded(ctx context.Context, id int64, in ProviderInput, forbidActive bool) (*CloudProvider, error) {
 	if !forbidActive {
 		return s.UpdateProvider(ctx, id, in)
@@ -213,13 +255,8 @@ func (s *Store) UpdateProviderGuarded(ctx context.Context, id int64, in Provider
 		} else if qerr != nil {
 			return qerr
 		}
-		var active int
-		if qerr := tx.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
-			WHERE provider_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, id).Scan(&active); qerr != nil {
+		if qerr := guardNoActiveProviderResources(ctx, tx, id); qerr != nil {
 			return qerr
-		}
-		if active > 0 {
-			return &ActiveInstancesError{Count: active}
 		}
 		p, qerr := s.updateProviderOn(ctx, tx, id, in)
 		if qerr != nil {
@@ -285,6 +322,23 @@ func (s *Store) DeleteProvider(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// DeleteProviderGuarded 在单事务行锁下校验无活跃实例与非终态缓存盘后删除云账号。
+func (s *Store) DeleteProviderGuarded(ctx context.Context, id int64) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		var lockedID int64
+		if err := tx.QueryRow(ctx, `SELECT id FROM cloud_providers WHERE id=$1 FOR UPDATE`, id).Scan(&lockedID); errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if err := guardNoActiveProviderResources(ctx, tx, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM cloud_providers WHERE id=$1`, id)
+		return err
+	})
 }
 
 // SetProviderEnabled 启用或停用云账号。
@@ -359,6 +413,7 @@ func (s *Store) UpdateProviderHealth(ctx context.Context, id int64, checkedAt ti
 const templateCols = `id, provider_id, name, pool, scale_mode, platforms, executors,
 	cpu, memory_bytes, max_jobs, spot, hourly_cost_usd, priority, max_instances,
 	queue_grace_seconds, idle_timeout_seconds, first_idle_timeout_seconds, max_lifetime_seconds,
+	cache_disk_enabled, cache_disk_size_gb,
 	provider_config, cooldown_until, last_error, created_at, updated_at`
 
 func scanTemplate(row pgx.Row) (*CloudTemplate, error) {
@@ -366,6 +421,7 @@ func scanTemplate(row pgx.Row) (*CloudTemplate, error) {
 	err := row.Scan(&t.ID, &t.ProviderID, &t.Name, &t.Pool, &t.ScaleMode, &t.Platforms, &t.Executors,
 		&t.CPU, &t.MemoryBytes, &t.MaxJobs, &t.Spot, &t.HourlyCostUSD, &t.Priority, &t.MaxInstances,
 		&t.QueueGraceSeconds, &t.IdleTimeoutSeconds, &t.FirstIdleTimeoutSeconds, &t.MaxLifetimeSeconds,
+		&t.CacheDiskEnabled, &t.CacheDiskSizeGB,
 		&t.ProviderConfig, &t.CooldownUntil, &t.LastError, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -385,6 +441,12 @@ func normalizeTemplateInput(in TemplateInput) (TemplateInput, error) {
 	}
 	if in.CPU <= 0 || in.MemoryBytes <= 0 {
 		return in, errors.New("模板 CPU 与内存规格必须大于 0")
+	}
+	if in.CacheDiskSizeGB < 0 {
+		return in, errors.New("缓存数据盘容量不能为负数")
+	}
+	if in.CacheDiskEnabled && in.CacheDiskSizeGB <= 0 {
+		return in, errors.New("启用缓存数据盘时容量必须大于 0")
 	}
 	if in.Pool == "" {
 		in.Pool = store.DefaultPool
@@ -423,11 +485,13 @@ func (s *Store) CreateTemplate(ctx context.Context, in TemplateInput) (*CloudTem
 	return scanTemplate(s.runner().QueryRow(ctx, `INSERT INTO cloud_templates (
 		provider_id, name, pool, scale_mode, platforms, executors,
 		cpu, memory_bytes, max_jobs, spot, hourly_cost_usd, priority, max_instances,
-		queue_grace_seconds, idle_timeout_seconds, first_idle_timeout_seconds, max_lifetime_seconds, provider_config
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING `+templateCols,
+		queue_grace_seconds, idle_timeout_seconds, first_idle_timeout_seconds, max_lifetime_seconds,
+		cache_disk_enabled, cache_disk_size_gb, provider_config
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING `+templateCols,
 		in.ProviderID, in.Name, in.Pool, in.ScaleMode, in.Platforms, in.Executors,
 		in.CPU, in.MemoryBytes, in.MaxJobs, in.Spot, in.HourlyCostUSD, in.Priority, in.MaxInstances,
-		in.QueueGraceSeconds, in.IdleTimeoutSeconds, in.FirstIdleTimeoutSeconds, in.MaxLifetimeSeconds, in.ProviderConfig))
+		in.QueueGraceSeconds, in.IdleTimeoutSeconds, in.FirstIdleTimeoutSeconds, in.MaxLifetimeSeconds,
+		in.CacheDiskEnabled, in.CacheDiskSizeGB, in.ProviderConfig))
 }
 
 // GetTemplate 按 ID 读取模板。
@@ -482,11 +546,13 @@ func (s *Store) UpdateTemplate(ctx context.Context, id int64, in TemplateInput) 
 		provider_id=$2, name=$3, pool=$4, scale_mode=$5, platforms=$6, executors=$7,
 		cpu=$8, memory_bytes=$9, max_jobs=$10, spot=$11, hourly_cost_usd=$12, priority=$13, max_instances=$14,
 		queue_grace_seconds=$15, idle_timeout_seconds=$16, first_idle_timeout_seconds=$17, max_lifetime_seconds=$18,
-		provider_config=$19, updated_at=now()
+		cache_disk_enabled=$19, cache_disk_size_gb=$20,
+		provider_config=$21, updated_at=now()
 		WHERE id=$1 RETURNING `+templateCols,
 		id, in.ProviderID, in.Name, in.Pool, in.ScaleMode, in.Platforms, in.Executors,
 		in.CPU, in.MemoryBytes, in.MaxJobs, in.Spot, in.HourlyCostUSD, in.Priority, in.MaxInstances,
-		in.QueueGraceSeconds, in.IdleTimeoutSeconds, in.FirstIdleTimeoutSeconds, in.MaxLifetimeSeconds, in.ProviderConfig))
+		in.QueueGraceSeconds, in.IdleTimeoutSeconds, in.FirstIdleTimeoutSeconds, in.MaxLifetimeSeconds,
+		in.CacheDiskEnabled, in.CacheDiskSizeGB, in.ProviderConfig))
 }
 
 // DeleteTemplate 删除模板。
@@ -499,6 +565,23 @@ func (s *Store) DeleteTemplate(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// DeleteTemplateGuarded 在单事务行锁下校验无活跃实例与非终态缓存盘后删除模板。
+func (s *Store) DeleteTemplateGuarded(ctx context.Context, id int64) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		var lockedID int64
+		if err := tx.QueryRow(ctx, `SELECT id FROM cloud_templates WHERE id=$1 FOR UPDATE`, id).Scan(&lockedID); errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if err := guardNoActiveTemplateResources(ctx, tx, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM cloud_templates WHERE id=$1`, id)
+		return err
+	})
 }
 
 // SetTemplateScaleMode 更新模板的扩容模式。
@@ -530,12 +613,35 @@ const instanceCols = `id, provider_id, template_id, name, zone, provider_ref, re
 	runner_id, state, spot, hourly_cost_usd, trigger_reason, termination_reason,
 	jobs_executed, billed_reported, created_at, booted_at, terminated_at, last_error`
 
+const instanceSelectCols = `ci.id, ci.provider_id, ci.template_id, ci.name, ci.zone, ci.provider_ref, ci.request_id,
+	ci.runner_id, ci.state, ci.spot, ci.hourly_cost_usd, ci.trigger_reason, ci.termination_reason,
+	ci.jobs_executed, ci.billed_reported, ci.created_at, ci.booted_at, ci.terminated_at, ci.last_error,
+	d.id, coalesce(d.name, '')`
+
+const instanceFromSQL = `FROM cloud_instances ci LEFT JOIN cloud_cache_disks d ON d.attached_instance_id = ci.id`
+
 func scanInstance(row pgx.Row) (*CloudInstance, error) {
 	var inst CloudInstance
 	err := row.Scan(&inst.ID, &inst.ProviderID, &inst.TemplateID, &inst.Name, &inst.Zone, &inst.ProviderRef,
 		&inst.RequestID, &inst.RunnerID, &inst.State, &inst.Spot, &inst.HourlyCostUSD,
 		&inst.TriggerReason, &inst.TerminationReason, &inst.JobsExecuted, &inst.BilledReported,
 		&inst.CreatedAt, &inst.BootedAt, &inst.TerminatedAt, &inst.LastError)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &inst, nil
+}
+
+func scanInstanceWithDisk(row pgx.Row) (*CloudInstance, error) {
+	var inst CloudInstance
+	err := row.Scan(&inst.ID, &inst.ProviderID, &inst.TemplateID, &inst.Name, &inst.Zone, &inst.ProviderRef,
+		&inst.RequestID, &inst.RunnerID, &inst.State, &inst.Spot, &inst.HourlyCostUSD,
+		&inst.TriggerReason, &inst.TerminationReason, &inst.JobsExecuted, &inst.BilledReported,
+		&inst.CreatedAt, &inst.BootedAt, &inst.TerminatedAt, &inst.LastError,
+		&inst.CacheDiskID, &inst.CacheDiskName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -589,18 +695,18 @@ func (s *Store) CreateInstanceIntent(ctx context.Context, in CreateInstanceInten
 
 // GetInstance 按 ID 读取云实例。
 func (s *Store) GetInstance(ctx context.Context, id int64) (*CloudInstance, error) {
-	return scanInstance(s.runner().QueryRow(ctx, `SELECT `+instanceCols+` FROM cloud_instances WHERE id=$1`, id))
+	return scanInstanceWithDisk(s.runner().QueryRow(ctx, `SELECT `+instanceSelectCols+` `+instanceFromSQL+` WHERE ci.id=$1`, id))
 }
 
 // GetInstanceByName 按名称读取云实例。
 func (s *Store) GetInstanceByName(ctx context.Context, name string) (*CloudInstance, error) {
-	return scanInstance(s.runner().QueryRow(ctx, `SELECT `+instanceCols+` FROM cloud_instances WHERE name=$1`, name))
+	return scanInstanceWithDisk(s.runner().QueryRow(ctx, `SELECT `+instanceSelectCols+` `+instanceFromSQL+` WHERE ci.name=$1`, name))
 }
 
 // ListActiveInstances 返回所有尚未进入终态的活跃云实例。
 func (s *Store) ListActiveInstances(ctx context.Context) ([]CloudInstance, error) {
-	rows, err := s.runner().Query(ctx, `SELECT `+instanceCols+` FROM cloud_instances
-		WHERE state IN ('creating','booting','online','draining','deleting') ORDER BY id`)
+	rows, err := s.runner().Query(ctx, `SELECT `+instanceSelectCols+` `+instanceFromSQL+`
+		WHERE ci.state IN ('creating','booting','online','draining','deleting') ORDER BY ci.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -613,7 +719,7 @@ func (s *Store) ListRecentInstances(ctx context.Context, limit int) ([]CloudInst
 	if limit <= 0 {
 		limit = defaultRecentInstLimit
 	}
-	rows, err := s.runner().Query(ctx, `SELECT `+instanceCols+` FROM cloud_instances ORDER BY created_at DESC, id DESC LIMIT $1`, limit)
+	rows, err := s.runner().Query(ctx, `SELECT `+instanceSelectCols+` `+instanceFromSQL+` ORDER BY ci.created_at DESC, ci.id DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -624,13 +730,27 @@ func (s *Store) ListRecentInstances(ctx context.Context, limit int) ([]CloudInst
 func collectInstances(rows pgx.Rows) ([]CloudInstance, error) {
 	var list []CloudInstance
 	for rows.Next() {
-		inst, err := scanInstance(rows)
+		inst, err := scanInstanceWithDisk(rows)
 		if err != nil {
 			return nil, err
 		}
 		list = append(list, *inst)
 	}
 	return list, rows.Err()
+}
+
+// UpdateInstanceRequestID 更新创建中实例的请求幂等标识（供多区回退复用同一实例意图行）。
+func (s *Store) UpdateInstanceRequestID(ctx context.Context, instanceID int64, requestID string) error {
+	tag, err := s.runner().Exec(ctx, `UPDATE cloud_instances
+		SET request_id=$2
+		WHERE id=$1 AND state='creating'`, instanceID, requestID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.checkTransitionErr(ctx, s.runner(), instanceID)
+	}
+	return nil
 }
 
 func (s *Store) checkTransitionErr(ctx context.Context, q store.Querier, id int64) error {
@@ -674,8 +794,13 @@ func (s *Store) SetInstanceLastError(ctx context.Context, id int64, lastErr stri
 	return err
 }
 
-// FinalizeTerminatedInstance 在单个事务中将云实例标记为 terminated，作废绑定令牌并吊销归档其关联的临时 Runner。
+// FinalizeTerminatedInstance 在单个事务中将云实例标记为 terminated，作废绑定令牌、吊销归档临时 Runner，并按默认兼容策略解绑关联缓存数据盘。
 func (s *Store) FinalizeTerminatedInstance(ctx context.Context, id int64, reason string, terminatedAt time.Time) (*CloudInstance, error) {
+	return s.FinalizeTerminatedInstanceWithDiskPolicy(ctx, id, reason, terminatedAt, true)
+}
+
+// FinalizeTerminatedInstanceWithDiskPolicy 在单个事务中终止云实例并按模板与调用方提供的驱动兼容策略解绑关联缓存数据盘。
+func (s *Store) FinalizeTerminatedInstanceWithDiskPolicy(ctx context.Context, id int64, reason string, terminatedAt time.Time, diskCompatible bool) (*CloudInstance, error) {
 	if terminatedAt.IsZero() {
 		terminatedAt = time.Now()
 	}
@@ -692,7 +817,7 @@ func (s *Store) FinalizeTerminatedInstance(ctx context.Context, id int64, reason
 			WHERE id=$1 AND state NOT IN ('terminated','failed')
 			RETURNING `+instanceCols, id, reason, terminatedAt))
 		if errors.Is(qerr, ErrNotFound) {
-			got, qerr = scanInstance(tx.QueryRow(ctx, `SELECT `+instanceCols+` FROM cloud_instances WHERE id=$1`, id))
+			got, qerr = scanInstanceWithDisk(tx.QueryRow(ctx, `SELECT `+instanceSelectCols+` `+instanceFromSQL+` WHERE ci.id=$1`, id))
 			if qerr != nil {
 				return qerr
 			}
@@ -722,10 +847,104 @@ func (s *Store) FinalizeTerminatedInstance(ctx context.Context, id int64, reason
 			WHERE runner_id=$1 OR cloud_instance_id=$2`, runnerID, id); qerr != nil {
 			return qerr
 		}
+		if qerr = s.finalizeAttachedCacheDisk(ctx, tx, got, terminatedAt, diskCompatible); qerr != nil {
+			return qerr
+		}
 		inst = got
 		return nil
 	})
 	return inst, err
+}
+
+func (s *Store) finalizeAttachedCacheDisk(ctx context.Context, tx pgx.Tx, inst *CloudInstance, terminatedAt time.Time, diskCompatible bool) error {
+	var (
+		diskID       int64
+		tplID        int64
+		sizeGB       int
+		state        CacheDiskState
+		bootFailures int
+	)
+	err := tx.QueryRow(ctx, `SELECT id, template_id, size_gb, state, boot_failures
+		FROM cloud_cache_disks
+		WHERE attached_instance_id=$1
+		FOR UPDATE`, inst.ID).Scan(&diskID, &tplID, &sizeGB, &state, &bootFailures)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	if state == CacheDiskCreating {
+		if inst.Zone == "" {
+			_, err = tx.Exec(ctx, `UPDATE cloud_cache_disks
+				SET state='failed',
+					attached_instance_id=NULL,
+					cooldown_until=NULL,
+					deleted_at=coalesce(deleted_at, $2),
+					last_error=CASE WHEN last_error='' THEN '实例未建出即终止' ELSE last_error END
+				WHERE id=$1`, diskID, terminatedAt)
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE cloud_cache_disks
+			SET state='deleting',
+				attached_instance_id=NULL,
+				cooldown_until=NULL,
+				zone=coalesce(nullif(zone, ''), $2),
+				last_error=CASE WHEN last_error='' THEN '实例终止时缓存盘未完成挂载确认，转待清理' ELSE last_error END
+			WHERE id=$1`, diskID, inst.Zone)
+		return err
+	}
+
+	compatible := false
+	if diskCompatible {
+		var tplEnabled bool
+		var tplSizeGB int
+		err = tx.QueryRow(ctx, `SELECT cache_disk_enabled, cache_disk_size_gb FROM cloud_templates WHERE id=$1`, tplID).
+			Scan(&tplEnabled, &tplSizeGB)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		compatible = err == nil && tplEnabled && tplSizeGB == sizeGB
+	}
+
+	if inst.RunnerID != nil {
+		nextState := CacheDiskIdle
+		lastErr := ""
+		if !compatible {
+			nextState = CacheDiskDeleting
+			lastErr = "模板缓存盘配置已变更，释放后销毁"
+		}
+		_, err = tx.Exec(ctx, `UPDATE cloud_cache_disks
+			SET state=$2,
+				attached_instance_id=NULL,
+				boot_failures=0,
+				cooldown_until=NULL,
+				last_used_at=$3,
+				last_error=$4
+			WHERE id=$1`, diskID, nextState, terminatedAt, lastErr)
+		return err
+	}
+
+	newFailures := bootFailures + 1
+	nextState := CacheDiskIdle
+	lastErr := ""
+	switch {
+	case newFailures >= ToxicCacheDiskBootFailureThreshold:
+		nextState = CacheDiskDeleting
+		lastErr = fmt.Sprintf("连续 %d 次启动未上线，触发毒盘熔断淘汰", newFailures)
+	case !compatible:
+		nextState = CacheDiskDeleting
+		lastErr = "模板缓存盘配置已变更，释放后销毁"
+	}
+	_, err = tx.Exec(ctx, `UPDATE cloud_cache_disks
+		SET state=$2,
+			attached_instance_id=NULL,
+			boot_failures=$3,
+			cooldown_until=NULL,
+			last_error=$4
+		WHERE id=$1`, diskID, nextState, newFailures, lastErr)
+	return err
 }
 
 // DrainInstanceAndRunner 在单个事务中将云实例置为 draining（保护已有明确原因与 preempted）、作废未使用注册令牌并将关联 Runner 置为 drain。
@@ -765,8 +984,8 @@ func (s *Store) DrainInstanceAndRunner(ctx context.Context, id int64, reason str
 
 // ListUnbilledTerminalInstances 返回已进入终态但尚未入账月度用量的云实例。
 func (s *Store) ListUnbilledTerminalInstances(ctx context.Context) ([]CloudInstance, error) {
-	rows, err := s.runner().Query(ctx, `SELECT `+instanceCols+` FROM cloud_instances
-		WHERE state IN ('terminated','failed') AND billed_reported=false ORDER BY id`)
+	rows, err := s.runner().Query(ctx, `SELECT `+instanceSelectCols+` `+instanceFromSQL+`
+		WHERE ci.state IN ('terminated','failed') AND ci.billed_reported=false ORDER BY ci.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -791,6 +1010,291 @@ func (s *Store) MarkInstanceDeleting(ctx context.Context, id int64, reason strin
 		return s.checkTransitionErr(ctx, s.runner(), id)
 	}
 	return nil
+}
+
+const cacheDiskCols = `id, provider_id, template_id, name, zone, provider_ref, size_gb, disk_type,
+	state, attached_instance_id, boot_failures, cooldown_until, last_used_at, created_at, deleted_at, last_error`
+
+const cacheDiskAliasCols = `d.id, d.provider_id, d.template_id, d.name, d.zone, d.provider_ref, d.size_gb, d.disk_type,
+	d.state, d.attached_instance_id, d.boot_failures, d.cooldown_until, d.last_used_at, d.created_at, d.deleted_at, d.last_error`
+
+func scanCacheDisk(row pgx.Row) (*CloudCacheDisk, error) {
+	var d CloudCacheDisk
+	err := row.Scan(&d.ID, &d.ProviderID, &d.TemplateID, &d.Name, &d.Zone, &d.ProviderRef, &d.SizeGB, &d.DiskType,
+		&d.State, &d.AttachedInstanceID, &d.BootFailures, &d.CooldownUntil, &d.LastUsedAt, &d.CreatedAt, &d.DeletedAt, &d.LastError)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+func collectCacheDisks(rows pgx.Rows) ([]CloudCacheDisk, error) {
+	var list []CloudCacheDisk
+	for rows.Next() {
+		d, err := scanCacheDisk(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, *d)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) checkCacheDiskTransitionErr(ctx context.Context, q store.Querier, id int64) error {
+	var exists bool
+	if err := q.QueryRow(ctx, `SELECT exists(SELECT 1 FROM cloud_cache_disks WHERE id=$1)`, id).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	return ErrInvalidTransition
+}
+
+// ClaimIdleCacheDiskForInstance 在行锁下原子认领最新一块兼容空闲缓存盘并绑定至目标实例；无可用盘时返回 nil, nil。
+func (s *Store) ClaimIdleCacheDiskForInstance(ctx context.Context, instanceID, templateID int64, sizeGB int, diskType string, zones []string, now time.Time) (*CloudCacheDisk, error) {
+	if instanceID <= 0 || templateID <= 0 {
+		return nil, errors.New("认领缓存数据盘需要有效的实例与模板 ID")
+	}
+	if sizeGB <= 0 {
+		return nil, errors.New("认领缓存数据盘需要大于 0 的容量")
+	}
+	if len(zones) == 0 {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	d, err := scanCacheDisk(s.runner().QueryRow(ctx, `WITH picked AS (
+		SELECT id FROM cloud_cache_disks
+		WHERE template_id=$1
+			AND state='idle'
+			AND size_gb=$2
+			AND disk_type=$3
+			AND zone=ANY($4)
+			AND (cooldown_until IS NULL OR cooldown_until <= $5)
+		ORDER BY last_used_at DESC, id DESC
+		FOR UPDATE SKIP LOCKED
+		LIMIT 1
+	)
+	UPDATE cloud_cache_disks d
+	SET state='attached',
+		attached_instance_id=$6,
+		cooldown_until=NULL,
+		last_error=''
+	FROM picked
+	WHERE d.id=picked.id
+	RETURNING `+cacheDiskAliasCols, templateID, sizeGB, diskType, zones, now, instanceID))
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	return d, err
+}
+
+// CreateCacheDiskForInstance 为目标实例写入 creating 状态的新缓存数据盘意图。
+func (s *Store) CreateCacheDiskForInstance(ctx context.Context, in CreateCacheDiskInput) (*CloudCacheDisk, error) {
+	if in.ProviderID <= 0 || in.TemplateID <= 0 || in.InstanceID <= 0 {
+		return nil, errors.New("创建缓存数据盘意图需要有效的云账号、模板与实例 ID")
+	}
+	if strings.TrimSpace(in.Name) == "" {
+		return nil, errors.New("缓存数据盘名称不能为空")
+	}
+	if in.SizeGB <= 0 {
+		return nil, errors.New("缓存数据盘容量必须大于 0")
+	}
+	return scanCacheDisk(s.runner().QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, size_gb, disk_type, state, attached_instance_id
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+cacheDiskCols,
+		in.ProviderID, in.TemplateID, in.Name, in.Zone, in.SizeGB, in.DiskType, CacheDiskCreating, in.InstanceID))
+}
+
+// ConfirmCacheDiskAttached 将 creating 缓存盘确认推进为 attached 并补全可用区与云端引用；若已为同引用 attached 则幂等返回 nil。
+func (s *Store) ConfirmCacheDiskAttached(ctx context.Context, diskID int64, zone, providerRef string) error {
+	if strings.TrimSpace(zone) == "" || strings.TrimSpace(providerRef) == "" {
+		return errors.New("确认缓存数据盘挂载需要非空的可用区与云端引用")
+	}
+	tag, err := s.runner().Exec(ctx, `UPDATE cloud_cache_disks
+		SET state='attached', zone=$2, provider_ref=$3, last_error=''
+		WHERE id=$1 AND (state='creating' OR (state='attached' AND zone=$2 AND provider_ref=$3))`,
+		diskID, zone, providerRef)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.checkCacheDiskTransitionErr(ctx, s.runner(), diskID)
+	}
+	return nil
+}
+
+// ReleaseCacheDiskToIdle 在建机回退时将 attached 盘释放回 idle（不刷新 last_used_at），可选记录冷却时间与最近错误。
+func (s *Store) ReleaseCacheDiskToIdle(ctx context.Context, diskID int64, cooldownUntil *time.Time, lastErr string) error {
+	tag, err := s.runner().Exec(ctx, `UPDATE cloud_cache_disks
+		SET state='idle', attached_instance_id=NULL, cooldown_until=$2, last_error=$3
+		WHERE id=$1 AND state='attached'`, diskID, cooldownUntil, lastErr)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.checkCacheDiskTransitionErr(ctx, s.runner(), diskID)
+	}
+	return nil
+}
+
+// MarkCacheDiskFailed 将未确认建出的 creating 盘解绑并标记为 failed 终态。
+func (s *Store) MarkCacheDiskFailed(ctx context.Context, diskID int64, lastErr string, at time.Time) error {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	tag, err := s.runner().Exec(ctx, `UPDATE cloud_cache_disks
+		SET state='failed', attached_instance_id=NULL, cooldown_until=NULL,
+			deleted_at=coalesce(deleted_at, $2), last_error=$3
+		WHERE id=$1 AND state='creating'`, diskID, at, lastErr)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.checkCacheDiskTransitionErr(ctx, s.runner(), diskID)
+	}
+	return nil
+}
+
+// DetachCacheDiskForDeleting 将 creating 或 attached 盘解绑并转为 deleting 待销毁状态，同时补全已知的可用区与云端引用。
+func (s *Store) DetachCacheDiskForDeleting(ctx context.Context, diskID int64, zone, providerRef, reason string) error {
+	tag, err := s.runner().Exec(ctx, `UPDATE cloud_cache_disks
+		SET state='deleting',
+			attached_instance_id=NULL,
+			cooldown_until=NULL,
+			zone=coalesce(nullif($2, ''), zone),
+			provider_ref=coalesce(nullif($3, ''), provider_ref),
+			last_error=CASE WHEN $4<>'' THEN $4 ELSE last_error END
+		WHERE id=$1 AND state IN ('creating','attached')`, diskID, zone, providerRef, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.checkCacheDiskTransitionErr(ctx, s.runner(), diskID)
+	}
+	return nil
+}
+
+// MarkCacheDiskDeleting 将 idle 缓存盘标记为 deleting；若已处于 deleting 状态则幂等返回 nil。
+func (s *Store) MarkCacheDiskDeleting(ctx context.Context, diskID int64, reason string) error {
+	tag, err := s.runner().Exec(ctx, `UPDATE cloud_cache_disks
+		SET state='deleting',
+			cooldown_until=NULL,
+			last_error=CASE
+				WHEN state='idle' THEN $2
+				WHEN $2<>'' AND last_error='' THEN $2
+				ELSE last_error
+			END
+		WHERE id=$1 AND state IN ('idle','deleting')`, diskID, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.checkCacheDiskTransitionErr(ctx, s.runner(), diskID)
+	}
+	return nil
+}
+
+// MarkCacheDiskDeleted 将未挂载的 idle 或 deleting 缓存盘标记为 deleted 终态。
+func (s *Store) MarkCacheDiskDeleted(ctx context.Context, diskID int64, reason string, at time.Time) error {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	tag, err := s.runner().Exec(ctx, `UPDATE cloud_cache_disks
+		SET state='deleted',
+			cooldown_until=NULL,
+			deleted_at=coalesce(deleted_at, $2),
+			last_error=CASE WHEN $3<>'' THEN $3 ELSE last_error END
+		WHERE id=$1 AND state IN ('idle','deleting')`, diskID, at, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.checkCacheDiskTransitionErr(ctx, s.runner(), diskID)
+	}
+	return nil
+}
+
+// MarkAttachedCacheDiskMissingDeleted 专用于挂已有盘遇云端 404 时在单语句内原子解绑并标记为 deleted 终态。
+func (s *Store) MarkAttachedCacheDiskMissingDeleted(ctx context.Context, diskID int64, reason string, at time.Time) error {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	tag, err := s.runner().Exec(ctx, `UPDATE cloud_cache_disks
+		SET state='deleted',
+			attached_instance_id=NULL,
+			cooldown_until=NULL,
+			deleted_at=coalesce(deleted_at, $2),
+			last_error=CASE WHEN $3<>'' THEN $3 ELSE last_error END
+		WHERE id=$1 AND state='attached'`, diskID, at, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.checkCacheDiskTransitionErr(ctx, s.runner(), diskID)
+	}
+	return nil
+}
+
+// GetCacheDisk 按 ID 读取缓存数据盘。
+func (s *Store) GetCacheDisk(ctx context.Context, id int64) (*CloudCacheDisk, error) {
+	return scanCacheDisk(s.runner().QueryRow(ctx, `SELECT `+cacheDiskCols+` FROM cloud_cache_disks WHERE id=$1`, id))
+}
+
+// GetCacheDiskByName 按名称读取缓存数据盘。
+func (s *Store) GetCacheDiskByName(ctx context.Context, name string) (*CloudCacheDisk, error) {
+	return scanCacheDisk(s.runner().QueryRow(ctx, `SELECT `+cacheDiskCols+` FROM cloud_cache_disks WHERE name=$1`, name))
+}
+
+// GetCacheDiskByInstance 读取当前挂载到指定实例的缓存数据盘。
+func (s *Store) GetCacheDiskByInstance(ctx context.Context, instanceID int64) (*CloudCacheDisk, error) {
+	return scanCacheDisk(s.runner().QueryRow(ctx, `SELECT `+cacheDiskCols+` FROM cloud_cache_disks WHERE attached_instance_id=$1`, instanceID))
+}
+
+// ListCacheDisks 按最近使用时间倒序返回缓存数据盘列表；includeTerminal 为 false 时仅返回非终态盘。
+func (s *Store) ListCacheDisks(ctx context.Context, includeTerminal bool, limit int) ([]CloudCacheDisk, error) {
+	if limit <= 0 {
+		limit = defaultRecentDiskLimit
+	}
+	q := `SELECT ` + cacheDiskCols + ` FROM cloud_cache_disks ORDER BY last_used_at DESC, id DESC LIMIT $1`
+	if !includeTerminal {
+		q = `SELECT ` + cacheDiskCols + ` FROM cloud_cache_disks
+			WHERE state IN ('creating','attached','idle','deleting')
+			ORDER BY last_used_at DESC, id DESC LIMIT $1`
+	}
+	rows, err := s.runner().Query(ctx, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectCacheDisks(rows)
+}
+
+// ListNonTerminalCacheDisks 返回所有尚未进入终态的缓存数据盘。
+func (s *Store) ListNonTerminalCacheDisks(ctx context.Context) ([]CloudCacheDisk, error) {
+	rows, err := s.runner().Query(ctx, `SELECT `+cacheDiskCols+` FROM cloud_cache_disks
+		WHERE state IN ('creating','attached','idle','deleting') ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectCacheDisks(rows)
+}
+
+// ListDeletingCacheDisks 返回所有处于 deleting 待销毁状态的缓存数据盘。
+func (s *Store) ListDeletingCacheDisks(ctx context.Context) ([]CloudCacheDisk, error) {
+	rows, err := s.runner().Query(ctx, `SELECT `+cacheDiskCols+` FROM cloud_cache_disks
+		WHERE state='deleting' ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectCacheDisks(rows)
 }
 
 // MarkInstanceFailedAt 以指定终止时间将实例推进为 failed 终态、记录失败原因并作废绑定注册令牌。
@@ -945,7 +1449,7 @@ func (s *Store) ListMonthlyUsage(ctx context.Context, month string) ([]MonthlyUs
 	return list, rows.Err()
 }
 
-// Purge 实现 retention.Purger：删除超过保留期且已完成月度结算的终态云实例，以及已归档、已吊销且无在途任务的临时 Runner。
+// Purge 实现 retention.Purger：删除超过保留期且已完成月度结算的终态云实例、标记超期闲置缓存盘待删并清理过期终态盘记录，以及已归档、已吊销且无在途任务的临时 Runner。
 func (s *Store) Purge(ctx context.Context, cutoff time.Time) (map[string]int64, error) {
 	deleted := map[string]int64{}
 	var errs []error
@@ -956,6 +1460,23 @@ func (s *Store) Purge(ctx context.Context, cutoff time.Time) (map[string]int64, 
 		errs = append(errs, fmt.Errorf("清理过期云实例：%w", err))
 	} else if n := tag.RowsAffected(); n > 0 {
 		deleted["cloud_instances"] = n
+	}
+
+	expiredTag, err := s.runner().Exec(ctx, `UPDATE cloud_cache_disks
+		SET state='deleting', cooldown_until=NULL, last_error=$2
+		WHERE state='idle' AND last_used_at < $1`, cutoff, expiredCacheDiskReason)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("标记过期缓存数据盘：%w", err))
+	} else if n := expiredTag.RowsAffected(); n > 0 {
+		deleted["cloud_cache_disks_expired"] = n
+	}
+
+	disksTag, err := s.runner().Exec(ctx, `DELETE FROM cloud_cache_disks
+		WHERE state IN ('deleted','failed') AND deleted_at < $1`, cutoff)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("清理过期缓存数据盘记录：%w", err))
+	} else if n := disksTag.RowsAffected(); n > 0 {
+		deleted["cloud_cache_disks"] = n
 	}
 
 	var runnersDeleted int64

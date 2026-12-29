@@ -407,3 +407,75 @@ func TestService_Complete_ephemeralJobsExecutedAndPreempted(t *testing.T) {
 		t.Fatalf("抢占完成后应为 jobs_executed=2 reason='preempted'，实际 %d %q", jobsExec, reason)
 	}
 }
+
+func TestService_Enroll_resetsCacheDiskBootFailuresAndRefreshesLastUsed(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := t.Context()
+
+	oldUsed := time.Now().UTC().Add(-6 * time.Hour).Truncate(time.Microsecond)
+
+	// 场景 1：已确认 attached 的缓存盘携带 boot_failures=1，实例 Enroll 后清零失败计数并刷新 last_used_at。
+	seededAttached := seedCloudInstanceToken(t, h, "kiln-disk-attached", true, 600, 300, 21600)
+	var attachedDiskID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state,
+		attached_instance_id, boot_failures, last_used_at
+	) VALUES ($1,$2,'kiln-cache-att-1','us-central1-a','projects/p/zones/us-central1-a/disks/kiln-cache-att-1',100,'pd-balanced','attached',$3,1,$4) RETURNING id`,
+		seededAttached.providerID, seededAttached.templateID, seededAttached.instanceID, oldUsed).Scan(&attachedDiskID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 错误 bound_name 被拒绝时，不能修改缓存盘状态。
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.client.Enroll(ctx, connect.NewRequest(&runnerv1.EnrollRequest{
+		Token:     seededAttached.token,
+		Name:      "wrong-name",
+		PublicKey: pub,
+	})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("错误名称应被拒绝，实际 err=%v", err)
+	}
+	var bf int
+	var lastUsed time.Time
+	var state string
+	if err := h.db.QueryRow(ctx, `SELECT state, boot_failures, last_used_at FROM cloud_cache_disks WHERE id=$1`, attachedDiskID).Scan(&state, &bf, &lastUsed); err != nil {
+		t.Fatal(err)
+	}
+	if state != "attached" || bf != 1 || !lastUsed.Equal(oldUsed) {
+		t.Fatalf("拒绝 Enroll 时不应修改缓存盘：state=%s bf=%d lastUsed=%v", state, bf, lastUsed)
+	}
+
+	// 正常 Enroll 后，boot_failures 清零且 last_used_at 刷新，state 保持 attached。
+	beforeEnroll := time.Now().UTC().Add(-time.Second)
+	_, _ = enrollEphemeralRunner(t, h, seededAttached, nil)
+	if err := h.db.QueryRow(ctx, `SELECT state, boot_failures, last_used_at FROM cloud_cache_disks WHERE id=$1`, attachedDiskID).Scan(&state, &bf, &lastUsed); err != nil {
+		t.Fatal(err)
+	}
+	if state != "attached" || bf != 0 || !lastUsed.After(beforeEnroll) {
+		t.Fatalf("attached 盘在 Enroll 后应清零 boot_failures 并刷新 last_used_at：state=%s bf=%d lastUsed=%v", state, bf, lastUsed)
+	}
+
+	// 场景 2：VM 秒级启动、Enroll 早于 CreateInstance 返回时，盘仍处于 creating 状态；
+	// Enroll 仅清零 boot_failures 并刷新 last_used_at，不提前把 creating 改为 attached。
+	seededCreating := seedCloudInstanceToken(t, h, "kiln-disk-creating", true, 600, 300, 21600)
+	h.exec(`UPDATE cloud_instances SET state='creating' WHERE id=$1`, seededCreating.instanceID)
+	var creatingDiskID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, size_gb, disk_type, state,
+		attached_instance_id, boot_failures, last_used_at
+	) VALUES ($1,$2,'kiln-cache-crt-1',100,'pd-balanced','creating',$3,1,$4) RETURNING id`,
+		seededCreating.providerID, seededCreating.templateID, seededCreating.instanceID, oldUsed).Scan(&creatingDiskID); err != nil {
+		t.Fatal(err)
+	}
+	beforeCreatingEnroll := time.Now().UTC().Add(-time.Second)
+	_, _ = enrollEphemeralRunner(t, h, seededCreating, nil)
+	if err := h.db.QueryRow(ctx, `SELECT state, boot_failures, last_used_at FROM cloud_cache_disks WHERE id=$1`, creatingDiskID).Scan(&state, &bf, &lastUsed); err != nil {
+		t.Fatal(err)
+	}
+	if state != "creating" || bf != 0 || !lastUsed.After(beforeCreatingEnroll) {
+		t.Fatalf("creating 盘在 Enroll 后应保持 creating 且清零 boot_failures、刷新 last_used_at：state=%s bf=%d lastUsed=%v", state, bf, lastUsed)
+	}
+}

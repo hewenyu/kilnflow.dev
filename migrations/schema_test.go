@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -213,6 +214,137 @@ func TestStateCheckConstraintsMatchGoEnums(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome)
 		VALUES ($1, 99, 1, 'req-bad', 'unknown')`, jobID); !isPGCode(err, "23514") {
 		t.Fatalf("attempts.outcome 非法值应触发 23514，实际：%v", err)
+	}
+}
+
+func TestCloudCacheDisksSchemaConstraintsAndIndexes(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.Pool(t)
+	ctx := t.Context()
+
+	for _, name := range []string{
+		"cloud_cache_disks_attached_instance_uniq",
+		"cloud_cache_disks_idle_lookup",
+		"cloud_cache_disks_active",
+	} {
+		var exists bool
+		if err := pool.QueryRow(ctx, `SELECT exists(SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1)`, name).Scan(&exists); err != nil {
+			t.Fatalf("查询索引 %s：%v", name, err)
+		}
+		if !exists {
+			t.Errorf("缺少迁移索引 %s", name)
+		}
+	}
+
+	var def string
+	if err := pool.QueryRow(ctx, `SELECT pg_get_constraintdef(c.oid)
+		FROM pg_constraint c
+		JOIN pg_namespace n ON n.oid = c.connamespace
+		WHERE n.nspname = current_schema() AND c.conname = 'cloud_cache_disks_state_check'`).Scan(&def); err != nil {
+		t.Fatalf("读取约束 cloud_cache_disks_state_check：%v", err)
+	}
+	var gotStates []string
+	for _, m := range quotedLiteralRe.FindAllStringSubmatch(def, -1) {
+		gotStates = append(gotStates, m[1])
+	}
+	wantStates := []string{
+		string(autoscale.CacheDiskCreating),
+		string(autoscale.CacheDiskAttached),
+		string(autoscale.CacheDiskIdle),
+		string(autoscale.CacheDiskDeleting),
+		string(autoscale.CacheDiskDeleted),
+		string(autoscale.CacheDiskFailed),
+	}
+	slices.Sort(gotStates)
+	slices.Sort(wantStates)
+	if !slices.Equal(gotStates, wantStates) {
+		t.Fatalf("cloud_cache_disks_state_check = %v，期望 %v（def=%s）", gotStates, wantStates, def)
+	}
+
+	var provID, tplID, inst1ID, inst2ID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind, credentials_hint) VALUES ('gcp-disk-schema', 'gcp', 'wif:test') RETURNING id`).Scan(&provID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, cache_disk_enabled, cache_disk_size_gb)
+		VALUES ($1, 'tpl-bad-neg', 2, 4294967296, false, -1)`, provID); !isPGCode(err, "23514") {
+		t.Fatalf("负数 cache_disk_size_gb 应触发 23514，实际：%v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, cache_disk_enabled, cache_disk_size_gb)
+		VALUES ($1, 'tpl-bad-zero', 2, 4294967296, true, 0)`, provID); !isPGCode(err, "23514") {
+		t.Fatalf("启用缓存盘且容量为 0 应触发 23514，实际：%v", err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, cache_disk_enabled, cache_disk_size_gb)
+		VALUES ($1, 'tpl-disk-ok', 2, 4294967296, true, 100) RETURNING id`, provID).Scan(&tplID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_instances (provider_id, template_id, name, state)
+		VALUES ($1, $2, 'inst-disk-1', 'booting') RETURNING id`, provID, tplID).Scan(&inst1ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_instances (provider_id, template_id, name, state)
+		VALUES ($1, $2, 'inst-disk-2', 'booting') RETURNING id`, provID, tplID).Scan(&inst2ID); err != nil {
+		t.Fatal(err)
+	}
+
+	invalidInserts := []struct {
+		name string
+		sql  string
+		args []any
+	}{
+		{"size_gb 为 0", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, size_gb, state, attached_instance_id) VALUES ($1,$2,'d-bad-size',0,'creating',$3)`, []any{provID, tplID, inst1ID}},
+		{"boot_failures 为负", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, size_gb, state, attached_instance_id, boot_failures) VALUES ($1,$2,'d-bad-bf',50,'creating',$3,-1)`, []any{provID, tplID, inst1ID}},
+		{"非法 state", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, size_gb, state) VALUES ($1,$2,'d-bad-st',50,'bogus')`, []any{provID, tplID}},
+		{"creating 缺少 attached_instance_id", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, size_gb, state) VALUES ($1,$2,'d-creating-null',50,'creating')`, []any{provID, tplID}},
+		{"attached 缺少 attached_instance_id", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, state) VALUES ($1,$2,'d-att-null','z','ref',50,'attached')`, []any{provID, tplID}},
+		{"idle 残留 attached_instance_id", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, state, attached_instance_id) VALUES ($1,$2,'d-idle-inst','z','ref',50,'idle',$3)`, []any{provID, tplID, inst1ID}},
+		{"deleting 残留 attached_instance_id", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, size_gb, state, attached_instance_id) VALUES ($1,$2,'d-del-inst',50,'deleting',$3)`, []any{provID, tplID, inst1ID}},
+		{"deleted 残留 attached_instance_id", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, size_gb, state, attached_instance_id, deleted_at) VALUES ($1,$2,'d-deled-inst',50,'deleted',$3,now())`, []any{provID, tplID, inst1ID}},
+		{"failed 残留 attached_instance_id", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, size_gb, state, attached_instance_id, deleted_at) VALUES ($1,$2,'d-fail-inst',50,'failed',$3,now())`, []any{provID, tplID, inst1ID}},
+		{"attached 缺少 zone", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, state, attached_instance_id) VALUES ($1,$2,'d-att-nozone','','ref',50,'attached',$3)`, []any{provID, tplID, inst1ID}},
+		{"attached 缺少 provider_ref", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, state, attached_instance_id) VALUES ($1,$2,'d-att-noref','z','',50,'attached',$3)`, []any{provID, tplID, inst1ID}},
+		{"idle 缺少 zone", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, state) VALUES ($1,$2,'d-idle-nozone','','ref',50,'idle')`, []any{provID, tplID}},
+		{"idle 缺少 provider_ref", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, state) VALUES ($1,$2,'d-idle-noref','z','',50,'idle')`, []any{provID, tplID}},
+		{"deleted 缺少 deleted_at", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, size_gb, state) VALUES ($1,$2,'d-deled-nodel',50,'deleted')`, []any{provID, tplID}},
+		{"failed 缺少 deleted_at", `INSERT INTO cloud_cache_disks (provider_id, template_id, name, size_gb, state) VALUES ($1,$2,'d-fail-nodel',50,'failed')`, []any{provID, tplID}},
+	}
+	for _, tc := range invalidInserts {
+		if _, err := pool.Exec(ctx, tc.sql, tc.args...); !isPGCode(err, "23514") {
+			t.Errorf("非法场景 %q 应触发 CHECK 违例 23514，实际：%v", tc.name, err)
+		}
+	}
+
+	var disk1ID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, state, attached_instance_id)
+		VALUES ($1,$2,'kiln-cache-ok-1','us-central1-a','projects/p/zones/us-central1-a/disks/kiln-cache-ok-1',100,'attached',$3) RETURNING id`,
+		provID, tplID, inst1ID).Scan(&disk1ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, state, attached_instance_id)
+		VALUES ($1,$2,'kiln-cache-ok-1','us-central1-a','projects/p/zones/us-central1-a/disks/other',100,'attached',$3)`,
+		provID, tplID, inst2ID); !isPGCode(err, "23505") {
+		t.Fatalf("重名缓存盘应触发唯一约束 23505，实际：%v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, state, attached_instance_id)
+		VALUES ($1,$2,'kiln-cache-dup-inst','us-central1-a','projects/p/zones/us-central1-a/disks/dup',100,'attached',$3)`,
+		provID, tplID, inst1ID); !isPGCode(err, "23505") {
+		t.Fatalf("同一实例挂载两块缓存盘应触发唯一索引 23505，实际：%v", err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM cloud_instances WHERE id=$1`, inst1ID); !isPGCode(err, "23503") {
+		t.Fatalf("存在挂载盘时删除 cloud_instances 应触发 ON DELETE RESTRICT (23503)，实际：%v", err)
+	}
+
+	// 多块 idle 盘的 attached_instance_id 均为 NULL，不受部分唯一索引阻塞。
+	if _, err := pool.Exec(ctx, `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, state)
+		VALUES ($1,$2,'kiln-cache-idle-1','us-central1-a','ref-idle-1',100,'idle'),
+		       ($1,$2,'kiln-cache-idle-2','us-central1-b','ref-idle-2',100,'idle')`, provID, tplID); err != nil {
+		t.Fatalf("多块 idle 盘应允许插入：%v", err)
+	}
+
+	if _, err := pool.Exec(ctx, `UPDATE cloud_cache_disks SET state='idle', attached_instance_id=NULL WHERE id=$1`, disk1ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM cloud_instances WHERE id=$1`, inst1ID); err != nil {
+		t.Fatalf("解绑缓存盘后应允许删除 cloud_instances：%v", err)
 	}
 }
 
