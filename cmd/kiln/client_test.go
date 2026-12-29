@@ -277,6 +277,54 @@ func (f *fakeAdmin) ResolveMergeQueueIssues(_ context.Context, r *connect.Reques
 	return handle[apiv1.ResolveMergeQueueIssuesResponse](f, "ResolveMergeQueueIssues", r)
 }
 
+func (f *fakeAdmin) ListDockerConnections(_ context.Context, r *connect.Request[apiv1.ListDockerConnectionsRequest]) (*connect.Response[apiv1.ListDockerConnectionsResponse], error) {
+	return handle[apiv1.ListDockerConnectionsResponse](f, "ListDockerConnections", r)
+}
+
+func (f *fakeAdmin) SaveDockerConnection(_ context.Context, r *connect.Request[apiv1.SaveDockerConnectionRequest]) (*connect.Response[apiv1.SaveDockerConnectionResponse], error) {
+	return handle[apiv1.SaveDockerConnectionResponse](f, "SaveDockerConnection", r)
+}
+
+func (f *fakeAdmin) DeleteDockerConnection(_ context.Context, r *connect.Request[apiv1.DeleteDockerConnectionRequest]) (*connect.Response[apiv1.DeleteDockerConnectionResponse], error) {
+	return handle[apiv1.DeleteDockerConnectionResponse](f, "DeleteDockerConnection", r)
+}
+
+func (f *fakeAdmin) ListDispatchWorkflows(_ context.Context, r *connect.Request[apiv1.ListDispatchWorkflowsRequest]) (*connect.Response[apiv1.ListDispatchWorkflowsResponse], error) {
+	return handle[apiv1.ListDispatchWorkflowsResponse](f, "ListDispatchWorkflows", r)
+}
+
+func (f *fakeAdmin) GetJob(_ context.Context, r *connect.Request[apiv1.GetJobRequest]) (*connect.Response[apiv1.GetJobResponse], error) {
+	return handle[apiv1.GetJobResponse](f, "GetJob", r)
+}
+
+func (f *fakeAdmin) GetJobOutputDownloadURL(_ context.Context, r *connect.Request[apiv1.GetJobOutputDownloadURLRequest]) (*connect.Response[apiv1.GetJobOutputDownloadURLResponse], error) {
+	return handle[apiv1.GetJobOutputDownloadURLResponse](f, "GetJobOutputDownloadURL", r)
+}
+
+func (f *fakeAdmin) GetRunner(_ context.Context, r *connect.Request[apiv1.GetRunnerRequest]) (*connect.Response[apiv1.GetRunnerResponse], error) {
+	return handle[apiv1.GetRunnerResponse](f, "GetRunner", r)
+}
+
+func (f *fakeAdmin) ListConfigScopes(_ context.Context, r *connect.Request[apiv1.ListConfigScopesRequest]) (*connect.Response[apiv1.ListConfigScopesResponse], error) {
+	return handle[apiv1.ListConfigScopesResponse](f, "ListConfigScopes", r)
+}
+
+func (f *fakeAdmin) GetOverview(_ context.Context, r *connect.Request[apiv1.GetOverviewRequest]) (*connect.Response[apiv1.GetOverviewResponse], error) {
+	return handle[apiv1.GetOverviewResponse](f, "GetOverview", r)
+}
+
+func (f *fakeAdmin) GetOpsInfo(_ context.Context, r *connect.Request[apiv1.GetOpsInfoRequest]) (*connect.Response[apiv1.GetOpsInfoResponse], error) {
+	return handle[apiv1.GetOpsInfoResponse](f, "GetOpsInfo", r)
+}
+
+func (f *fakeAdmin) ListMembers(_ context.Context, r *connect.Request[apiv1.ListMembersRequest]) (*connect.Response[apiv1.ListMembersResponse], error) {
+	return handle[apiv1.ListMembersResponse](f, "ListMembers", r)
+}
+
+func (f *fakeAdmin) ListAuditLog(_ context.Context, r *connect.Request[apiv1.ListAuditLogRequest]) (*connect.Response[apiv1.ListAuditLogResponse], error) {
+	return handle[apiv1.ListAuditLogResponse](f, "ListAuditLog", r)
+}
+
 // serveAdmin 启动假 Server，返回它的地址。
 func serveAdmin(t *testing.T, f *fakeAdmin) string {
 	t.Helper()

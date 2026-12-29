@@ -23,6 +23,7 @@ type CIRunner struct {
 	CacheReportedAt *time.Time
 	Ephemeral       bool
 	Spot            bool
+	CloudInstanceID *int64
 	ArchivedAt      *time.Time
 }
 
@@ -30,7 +31,7 @@ type CIRunner struct {
 func ListCIRunners(ctx context.Context, q store.Querier, f store.RunnerFilter) ([]*CIRunner, error) {
 	f.Kind = store.RunnerKindCI
 	rows, err := q.Query(ctx, `SELECT `+store.RunnerCols+`, c.pool, c.platforms, c.executors, c.capabilities->'host_fingerprint',
-		c.capacity, c.cache_report, c.cache_reported_at, c.ephemeral, c.spot, c.archived_at
+		c.capacity, c.cache_report, c.cache_reported_at, c.ephemeral, c.spot, c.cloud_instance_id, c.archived_at
 		FROM runners r JOIN ci_runners c ON c.runner_id=r.id
 		WHERE `+store.RunnerWhere+` AND ($1::bigint<>0 OR $2::text<>'' OR c.archived_at IS NULL)
 		ORDER BY r.name`, f.Args()...)
@@ -40,7 +41,7 @@ func ListCIRunners(ctx context.Context, q store.Querier, f store.RunnerFilter) (
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*CIRunner, error) {
 		var r CIRunner
 		var capRaw []byte
-		err := row.Scan(append(r.ScanDest(), &r.Pool, &r.Platforms, &r.Executors, &r.HostFingerprint, &capRaw, &r.CacheReport, &r.CacheReportedAt, &r.Ephemeral, &r.Spot, &r.ArchivedAt)...)
+		err := row.Scan(append(r.ScanDest(), &r.Pool, &r.Platforms, &r.Executors, &r.HostFingerprint, &capRaw, &r.CacheReport, &r.CacheReportedAt, &r.Ephemeral, &r.Spot, &r.CloudInstanceID, &r.ArchivedAt)...)
 		if err == nil && len(capRaw) > 0 {
 			var c store.RunnerCapacity
 			if json.Unmarshal(capRaw, &c) == nil {

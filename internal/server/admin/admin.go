@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -22,6 +23,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/randtoken"
+	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
@@ -41,6 +43,13 @@ const TokenActor = "admin"
 type Config struct {
 	// MasterKey 用于加密写入的 secret。
 	MasterKey []byte
+	// PublicURL 是 Server 的公网地址（运维信息返回）。
+	PublicURL string
+	// OAuthEnabled 表示是否配置了 GitHub App OAuth 登录。
+	OAuthEnabled bool
+	// Admins / Users 是允许登录 Dashboard 的 GitHub 登录名或 ID（小写）。
+	Admins map[string]bool
+	Users  map[string]bool
 }
 
 // Deps 是 Service 的依赖。
@@ -52,6 +61,10 @@ type Deps struct {
 	Logs    *logstore.Store
 	// CAS 用于读取 job 的产物清单（Dashboard 的产物列表和下载）。
 	CAS cas.Store
+	// Keys 用于签发短期 CAS 预签名下载地址。
+	Keys *auth.Keys
+	// AppSlug 返回 GitHub App 的 slug（未知时为空）。
+	AppSlug func() string
 	// MergeQueue 是合并队列（PLAN #28）；为 nil 时合并队列的操作返回错误。
 	MergeQueue *mergequeue.Service
 	// AutoTag 是自动打 tag（PLAN #29.4）；为 nil 时重试返回错误。
@@ -63,7 +76,7 @@ type Deps struct {
 }
 
 // Service 执行管理操作。按职责分布在 admin.go、binding.go、runs.go、outputs.go、runners.go、runner_cache.go、settings.go、
-// docker.go、npm.go、mergequeue.go、autotag.go 和 autoscale.go 中；AdminService 的认证和错误处理见 rpc.go。
+// docker.go、npm.go、mergequeue.go、autotag.go、ops.go 和 autoscale.go 中；AdminService 的认证和错误处理见 rpc.go。
 type Service struct {
 	cfg        Config
 	db         *store.DB
@@ -72,6 +85,8 @@ type Service struct {
 	ingest     *ingest.Ingester
 	logs       *logstore.Store
 	cas        cas.Store
+	keys       *auth.Keys
+	appSlug    func() string
 	mergeQueue *mergequeue.Service
 	autoTag    *autotag.Service
 	autoscale  *autoscale.Store
@@ -84,7 +99,8 @@ type Service struct {
 func New(cfg Config, deps Deps) *Service {
 	return &Service{
 		cfg: cfg, db: deps.DB, engine: deps.Engine, planner: deps.Planner, ingest: deps.Ingest,
-		logs: deps.Logs, cas: deps.CAS, mergeQueue: deps.MergeQueue, autoTag: deps.AutoTag,
+		logs: deps.Logs, cas: deps.CAS, keys: deps.Keys, appSlug: deps.AppSlug,
+		mergeQueue: deps.MergeQueue, autoTag: deps.AutoTag,
 		autoscale: deps.Autoscale, cloud: deps.Cloud, hub: deps.Hub, log: deps.Log,
 	}
 }
@@ -95,8 +111,31 @@ func notFound(format string, args ...any) error {
 	return connect.NewError(connect.CodeNotFound, fmt.Errorf(format, args...))
 }
 
-func (a *rpcAPI) ListRepos(ctx context.Context, _ *connect.Request[apiv1.ListReposRequest]) (*connect.Response[apiv1.ListReposResponse], error) {
-	rows, err := a.s.db.Query(ctx, `SELECT id, owner||'/'||name, installation_id, private, default_branch, active FROM repos ORDER BY owner, name`)
+func toAPISyncStatus(st *store.SyncStatus) *apiv1.RepoSyncStatus {
+	if st == nil {
+		return nil
+	}
+	return &apiv1.RepoSyncStatus{
+		At:            st.At.Unix(),
+		Actor:         st.Actor,
+		Installations: clampInt32(st.Installations),
+		Repos:         clampInt32(st.Repos),
+		Error:         st.Error,
+	}
+}
+
+func (a *rpcAPI) ListRepos(ctx context.Context, req *connect.Request[apiv1.ListReposRequest]) (*connect.Response[apiv1.ListReposResponse], error) {
+	q := strings.TrimSpace(req.Msg.Query)
+	where := "true"
+	var args []any
+	if q != "" {
+		where += " AND strpos(lower(owner||'/'||name), lower($1)) > 0"
+		args = append(args, q)
+	}
+	if req.Msg.ActiveOnly {
+		where += " AND active"
+	}
+	rows, err := a.s.db.Query(ctx, `SELECT id, owner||'/'||name, installation_id, private, default_branch, active FROM repos WHERE `+where+` ORDER BY owner, name`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +147,11 @@ func (a *rpcAPI) ListRepos(ctx context.Context, _ *connect.Request[apiv1.ListRep
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&apiv1.ListReposResponse{Repos: repos}), nil
+	st, err := store.LoadSyncStatus(ctx, a.s.db)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&apiv1.ListReposResponse{Repos: repos, LastSync: toAPISyncStatus(st)}), nil
 }
 
 // SyncInstallations 刷新仓库目录（用户显式操作）：从 GitHub 列出 installation 和仓库，不读取分支、tag、PR。

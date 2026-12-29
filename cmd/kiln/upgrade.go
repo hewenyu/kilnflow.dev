@@ -44,6 +44,9 @@ func (a *app) runnerUpgrade(ctx context.Context, args []string) error {
 			if err != nil {
 				return err
 			}
+			if a.jsonOutput {
+				return a.writeJSON(map[string]any{"ok": true, "runner": rest[0], "request": resp.Msg.GetRequest()})
+			}
 			fmt.Fprintf(a.stdout, "已取消 %s 升级到 %s\n", rest[0], resp.Msg.GetRequest().GetVersion())
 			return nil
 		}
@@ -57,6 +60,9 @@ func (a *app) runnerUpgrade(ctx context.Context, args []string) error {
 			if err != nil {
 				return err
 			}
+			if a.jsonOutput {
+				return a.writeJSON(map[string]any{"ok": true, "runner": runner, "count": resp.Msg.Count})
+			}
 			fmt.Fprintf(a.stdout, "已请求 %d 台 Runner 查询最新版本（下一次连接 Server 时查询）\n", resp.Msg.Count)
 			return nil
 		}
@@ -68,6 +74,9 @@ func (a *app) runnerUpgrade(ctx context.Context, args []string) error {
 		call = func(cl apiv1connect.AdminServiceClient) error {
 			if _, err := cl.SetRunnerUpgradeRegistry(ctx, req(&apiv1.SetRunnerUpgradeRegistryRequest{Registry: registry})); err != nil {
 				return err
+			}
+			if a.jsonOutput {
+				return a.writeJSON(map[string]any{"ok": true, "registry": registry})
 			}
 			if registry == "" {
 				fmt.Fprintln(a.stdout, "Runner 使用官方 registry")
@@ -99,6 +108,9 @@ func (a *app) requestRunnerUpgrade(ctx context.Context, runner, version string) 
 			return err
 		}
 		r := resp.Msg.GetRequest()
+		if a.jsonOutput {
+			return a.writeJSON(map[string]any{"ok": true, "runner": runner, "created": resp.Msg.Created, "request": r})
+		}
 		if resp.Msg.Created {
 			fmt.Fprintf(a.stdout, "%s 将升级到 %s：下载核对后等正在执行的任务结束再切换，新版本确认后完成（离线时上线后执行）\n", runner, r.GetVersion())
 		} else {
@@ -149,14 +161,26 @@ func (a *app) showRunnerUpgrade(ctx context.Context) func(apiv1connect.AdminServ
 		if err != nil {
 			return err
 		}
+		runners, err := cl.ListRunners(ctx, req(&apiv1.ListRunnersRequest{}))
+		if err != nil {
+			return err
+		}
+		if a.jsonOutput {
+			list := make([]map[string]any, 0, len(runners.Msg.Runners))
+			for _, r := range runners.Msg.Runners {
+				list = append(list, toRunnerJSON(r))
+			}
+			return a.writeJSON(map[string]any{
+				"ok":               true,
+				"registry":         resp.Msg.Registry,
+				"default_registry": resp.Msg.DefaultRegistry,
+				"runners":          list,
+			})
+		}
 		if m := resp.Msg; m.Registry == "" {
 			fmt.Fprintf(a.stdout, "registry：官方（%s）\n", m.DefaultRegistry)
 		} else {
 			fmt.Fprintf(a.stdout, "registry：%s\n", m.Registry)
-		}
-		runners, err := cl.ListRunners(ctx, req(&apiv1.ListRunnersRequest{}))
-		if err != nil {
-			return err
 		}
 		if len(runners.Msg.Runners) == 0 {
 			return nil

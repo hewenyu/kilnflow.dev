@@ -261,8 +261,15 @@ func (s *Server) init(ctx context.Context) error {
 		DB: s.db, CAS: s.cas, Logs: s.logs, Log: s.log,
 		Purgers: []retention.Purger{autoscaleStore},
 	})
-	s.admin = admin.New(admin.Config{MasterKey: s.cfg.MasterKey}, admin.Deps{
+	s.admin = admin.New(admin.Config{
+		MasterKey:    s.cfg.MasterKey,
+		PublicURL:    s.cfg.PublicURL,
+		OAuthEnabled: s.cfg.GitHubClientID != "",
+		Admins:       s.cfg.Admins,
+		Users:        s.cfg.Users,
+	}, admin.Deps{
 		DB: s.db, Engine: s.engine, Planner: s.planner, Ingest: s.ingest, Logs: s.logs, CAS: s.cas,
+		Keys: s.keys, AppSlug: s.appSlug,
 		MergeQueue: s.mergeQueue, AutoTag: s.autoTag, Autoscale: autoscaleStore, Cloud: cloudReg, Hub: s.hub, Log: s.log,
 	})
 	s.dashboard, err = web.New(web.Config{

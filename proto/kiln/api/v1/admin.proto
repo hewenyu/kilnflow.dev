@@ -15,6 +15,8 @@ service AdminService {
   rpc CreateEnrollToken(CreateEnrollTokenRequest) returns (CreateEnrollTokenResponse);
   // ListRunners 返回 CI Runner（kiln-runner）。
   rpc ListRunners(ListRunnersRequest) returns (ListRunnersResponse);
+  // GetRunner 返回单台 CI Runner 详情、正在执行的任务与升级历史。
+  rpc GetRunner(GetRunnerRequest) returns (GetRunnerResponse);
   rpc RevokeRunner(RevokeRunnerRequest) returns (RevokeRunnerResponse);
   // DeleteRunner 删除已吊销、没有未结束任务的 Runner：从列表中移除，名称可以重新注册；它的尝试记录保留并记下名称。
   rpc DeleteRunner(DeleteRunnerRequest) returns (DeleteRunnerResponse);
@@ -33,12 +35,16 @@ service AdminService {
 
   rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
   rpc GetRun(GetRunRequest) returns (GetRunResponse);
+  rpc GetJob(GetJobRequest) returns (GetJobResponse);
+  rpc GetJobOutputDownloadURL(GetJobOutputDownloadURLRequest) returns (GetJobOutputDownloadURLResponse);
   rpc CancelRun(CancelRunRequest) returns (CancelRunResponse);
   rpc RerunRun(RerunRunRequest) returns (RerunRunResponse);
   rpc RerunJob(RerunJobRequest) returns (RerunJobResponse);
+  rpc ListDispatchWorkflows(ListDispatchWorkflowsRequest) returns (ListDispatchWorkflowsResponse);
   rpc Dispatch(DispatchRequest) returns (DispatchResponse);
   rpc GetJobLog(GetJobLogRequest) returns (GetJobLogResponse);
 
+  rpc ListConfigScopes(ListConfigScopesRequest) returns (ListConfigScopesResponse);
   rpc SetSecret(SetSecretRequest) returns (SetSecretResponse);
   rpc DeleteSecret(DeleteSecretRequest) returns (DeleteSecretResponse);
   rpc ListSecrets(ListSecretsRequest) returns (ListSecretsResponse);
@@ -48,6 +54,10 @@ service AdminService {
   rpc UpsertEnvironment(UpsertEnvironmentRequest) returns (UpsertEnvironmentResponse);
   rpc DeleteEnvironment(DeleteEnvironmentRequest) returns (DeleteEnvironmentResponse);
   rpc ListEnvironments(ListEnvironmentsRequest) returns (ListEnvironmentsResponse);
+  // 账号级 Docker Hub 连接（存放在账号级 environment docker-release 中，token 只写不读）。
+  rpc ListDockerConnections(ListDockerConnectionsRequest) returns (ListDockerConnectionsResponse);
+  rpc SaveDockerConnection(SaveDockerConnectionRequest) returns (SaveDockerConnectionResponse);
+  rpc DeleteDockerConnection(DeleteDockerConnectionRequest) returns (DeleteDockerConnectionResponse);
   // 账号级 npm 配置（PLAN #27.2）：release.npm 发布到 @<scope>/<name>，token 只写不读。
   rpc SetNpmAccount(SetNpmAccountRequest) returns (SetNpmAccountResponse);
   rpc DeleteNpmAccount(DeleteNpmAccountRequest) returns (DeleteNpmAccountResponse);
@@ -76,6 +86,12 @@ service AdminService {
 
   rpc ListOutbox(ListOutboxRequest) returns (ListOutboxResponse);
   rpc RetryOutbox(RetryOutboxRequest) returns (RetryOutboxResponse);
+
+  // 总览、运维信息、成员与审计日志。
+  rpc GetOverview(GetOverviewRequest) returns (GetOverviewResponse);
+  rpc GetOpsInfo(GetOpsInfoRequest) returns (GetOpsInfoResponse);
+  rpc ListMembers(ListMembersRequest) returns (ListMembersResponse);
+  rpc ListAuditLog(ListAuditLogRequest) returns (ListAuditLogResponse);
 
   // 弹性算力管理：全局开关、云账号、模板、实例与月度用量。
   rpc GetAutoscaleStatus(GetAutoscaleStatusRequest) returns (GetAutoscaleStatusResponse);
@@ -134,6 +150,10 @@ message Runner {
   // AI 的字段移到 AIRunner（PLAN #30.9）。
   reserved 16, 17, 18;
   reserved "role", "ai_protocol", "agents";
+  bool ephemeral = 19;
+  bool spot = 20;
+  int64 cloud_instance_id = 21;
+  int64 archived_at = 22;
 }
 
 // RunnerUpgradeInfo 是一台 Runner 的自升级状态（PLAN #27.12–#27.14）。
@@ -279,10 +299,46 @@ message PurgeRunnerCacheResponse {
   repeated string notes = 5;
 }
 
-message ListRunnersRequest {}
+message BootingElasticInstance {
+  int64 id = 1;
+  string name = 2;
+  string template_name = 3;
+  string provider_kind = 4;
+  string zone = 5;
+  string state = 6;
+  bool spot = 7;
+  int64 created_at = 8;
+}
+
+message ListRunnersRequest {
+  string state = 1;
+  string pool = 2;
+}
 
 message ListRunnersResponse {
   repeated Runner runners = 1;
+  repeated BootingElasticInstance booting_elastic = 2;
+}
+
+message RunnerRunningJob {
+  int64 job_id = 1;
+  string name = 2;
+  int64 run_id = 3;
+  string workflow = 4;
+  string repo = 5;
+  int64 started_at = 6;
+}
+
+message GetRunnerRequest {
+  string name = 1;
+}
+
+message GetRunnerResponse {
+  Runner runner = 1;
+  repeated RunnerRunningJob running_jobs = 2;
+  repeated RunnerUpgradeRequest upgrade_history = 3;
+  string upgrade_registry = 4;
+  string default_upgrade_registry = 5;
 }
 
 message RevokeRunnerRequest {
@@ -314,10 +370,22 @@ message Repo {
   bool active = 6;
 }
 
-message ListReposRequest {}
+message RepoSyncStatus {
+  int64 at = 1;
+  string actor = 2;
+  int32 installations = 3;
+  int32 repos = 4;
+  string error = 5;
+}
+
+message ListReposRequest {
+  string query = 1;
+  bool active_only = 2;
+}
 
 message ListReposResponse {
   repeated Repo repos = 1;
+  RepoSyncStatus last_sync = 2;
 }
 
 message SyncInstallationsRequest {}
@@ -361,6 +429,29 @@ message Run {
   int64 created_at = 9;
   string source = 10;
   string error = 11;
+  int64 finished_at = 12;
+  string sender_login = 13;
+  bool sender_is_bot = 14;
+  int32 pr_number = 15;
+  string workflow_name = 16;
+  int64 purged_at = 17;
+}
+
+message AttemptProgress {
+  string phase = 1;
+  string detail = 2;
+  int32 step = 3;
+  int64 phase_started_at = 4;
+  int64 moved_at = 5;
+  int64 reported_at = 6;
+  int32 files_total = 7;
+  int32 files_done = 8;
+  int32 files_skipped = 9;
+  int64 bytes_total = 10;
+  int64 bytes_done = 11;
+  int64 bytes_sent = 12;
+  int32 retries = 13;
+  string last_error = 14;
 }
 
 message Job {
@@ -381,24 +472,161 @@ message Job {
   int32 rerun = 15;
   // 排队中的 job 没有被领取的原因（调度器最近一次跳过它的原因，例如资源不够时需要多少、各 Runner 能提供多少）。
   string wait_reason = 16;
+  repeated string needs = 17;
+  repeated string waiting_on = 18;
+  AttemptProgress progress = 19;
+  int64 reused_from_job_id = 20;
+  int64 current_attempt_id = 21;
+  bool effects = 22;
+  bool keep_on_failure = 23;
+  string environment = 24;
+}
+
+message RunRerun {
+  int32 n = 1;
+  string state = 2;
+  int64 created_at = 3;
+  int64 finished_at = 4;
+}
+
+message AuditEntry {
+  int64 id = 1;
+  string actor = 2;
+  string action = 3;
+  string detail_json = 4;
+  int64 created_at = 5;
+}
+
+message RunMergeQueue {
+  string repo = 1;
+  int32 pr = 2;
+  MergeQueueEntry entry = 3;
+  int32 position = 4;
 }
 
 message ListRunsRequest {
   string repo = 1;
   int32 limit = 2;
+  string state = 3;
+  string workflow = 4;
+  string ref = 5;
+  string actor = 6;
+  int64 before = 7;
+  int64 after = 8;
 }
 
 message ListRunsResponse {
   repeated Run runs = 1;
+  bool has_more = 2;
+  int64 next_before = 3;
+  int64 next_after = 4;
 }
 
 message GetRunRequest {
   int64 id = 1;
+  optional int32 rerun = 2;
 }
 
 message GetRunResponse {
   Run run = 1;
   repeated Job jobs = 2;
+  repeated RunRerun reruns = 3;
+  repeated AuditEntry activity = 4;
+  RunMergeQueue merge_queue = 5;
+  int32 viewed_rerun = 6;
+}
+
+message JobAttempt {
+  int64 id = 1;
+  int32 n = 2;
+  int64 epoch = 3;
+  string runner = 4;
+  string outcome = 5;
+  string error_class = 6;
+  string message = 7;
+  optional int32 exit_code = 8;
+  int64 started_at = 9;
+  int64 finished_at = 10;
+  bool current = 11;
+}
+
+message QueuePosition {
+  int32 ahead = 1;
+  int64 first_run_id = 2;
+}
+
+message JobOutputFile {
+  string path = 1;
+  string digest = 2;
+  int64 size_bytes = 3;
+  uint32 mode = 4;
+  string symlink = 5;
+  bool missing = 6;
+}
+
+message JobOutput {
+  string name = 1;
+  string digest = 2;
+  bool missing = 3;
+  int32 file_count = 4;
+  int64 size_bytes = 5;
+  repeated JobOutputFile files = 6;
+}
+
+message JobOutputs {
+  string manifest = 1;
+  bool missing = 2;
+  repeated JobOutput outputs = 3;
+}
+
+message ReleaseTargetInfo {
+  string kind = 1;
+  string name = 2;
+  string target = 3;
+  string state = 4;
+  string detail_json = 5;
+  string error = 6;
+  string url = 7;
+}
+
+message ReleaseInfo {
+  string target_repo = 1;
+  string tag = 2;
+  string state = 3;
+  string stage = 4;
+  string progress_json = 5;
+  string error = 6;
+  repeated ReleaseTargetInfo targets = 7;
+}
+
+message GetJobRequest {
+  int64 id = 1;
+}
+
+message GetJobResponse {
+  Job job = 1;
+  Run run = 2;
+  repeated JobAttempt attempts = 3;
+  QueuePosition queue = 4;
+  string spec_json = 5;
+  repeated string declared_outputs = 6;
+  JobOutputs outputs = 7;
+  ReleaseInfo release = 8;
+  int64 purged_at = 9;
+}
+
+message GetJobOutputDownloadURLRequest {
+  int64 job_id = 1;
+  string output = 2;
+  string path = 3;
+}
+
+message GetJobOutputDownloadURLResponse {
+  string url = 1;
+  string digest = 2;
+  string filename = 3;
+  int64 size_bytes = 4;
+  int64 expires_at = 5;
 }
 
 message CancelRunRequest {
@@ -411,6 +639,7 @@ message RerunRunRequest {
   int64 id = 1;
   // failed（默认）| all | all_no_cache
   string mode = 2;
+  bool keep_on_failure = 3;
 }
 
 message RerunRunResponse {
@@ -419,10 +648,41 @@ message RerunRunResponse {
 
 message RerunJobRequest {
   int64 job_id = 1;
+  bool keep_on_failure = 2;
 }
 
 message RerunJobResponse {
   int32 rerun = 1;
+}
+
+message DispatchInput {
+  string name = 1;
+  string description = 2;
+  string type = 3;
+  string default_value = 4;
+  bool required = 5;
+  repeated string options = 6;
+}
+
+message DispatchWorkflow {
+  string file = 1;
+  string name = 2;
+  bool dispatchable = 3;
+  string config_error = 4;
+  repeated DispatchInput inputs = 5;
+}
+
+message ListDispatchWorkflowsRequest {
+  string repo = 1;
+  string ref = 2;
+}
+
+message ListDispatchWorkflowsResponse {
+  string repo = 1;
+  string ref = 2;
+  string sha = 3;
+  string default_branch = 4;
+  repeated DispatchWorkflow workflows = 5;
 }
 
 message DispatchRequest {
@@ -444,12 +704,18 @@ message GetJobLogRequest {
   // 0 表示最新的 attempt。
   int64 attempt_id = 2;
   int64 offset = 3;
+  bool tail = 4;
 }
 
 message GetJobLogResponse {
   bytes data = 1;
   int64 next_offset = 2;
   bool finished = 3;
+  int64 start_offset = 4;
+  string job_state = 5;
+  bool job_terminal = 6;
+  int64 attempt_id = 7;
+  int64 current_attempt_id = 8;
 }
 
 // Scope：只填 account 为账号级；填 repo 为仓库级；再填 environment 为 environment 级。
@@ -653,8 +919,14 @@ message MergeQueueEntry {
   string issues_state = 13;
 }
 
+message RepoMergeQueue {
+  string repo = 1;
+  repeated MergeQueueEntry queued = 2;
+  repeated MergeQueueEntry recent = 3;
+}
+
 message ListMergeQueueRequest {
-  // owner/name
+  // owner/name；为空时跨仓库汇总返回 queues。
   string repo = 1;
 }
 
@@ -663,6 +935,8 @@ message ListMergeQueueResponse {
   repeated MergeQueueEntry queued = 1;
   // 最近结束（合并或出队）的项，新的在前。
   repeated MergeQueueEntry recent = 2;
+  // 跨仓库汇总（当请求 repo 为空时填充，按仓库全名排序）。
+  repeated RepoMergeQueue queues = 3;
 }
 
 message AddToMergeQueueRequest {
@@ -1149,6 +1423,163 @@ message GetCloudUsageRequest {
 message GetCloudUsageResponse {
   repeated CloudMonthlyUsage monthly_usage = 1;
   CloudMonthSummary current_month = 2;
+}
+
+message DockerPublishInfo {
+  string image = 1;
+  string version = 2;
+  int64 at = 3;
+}
+
+message DockerConnection {
+  string account = 1;
+  string environment = 2;
+  string username = 3;
+  string namespace = 4;
+  bool token_set = 5;
+  int64 token_updated_at = 6;
+  string token_updated_by = 7;
+  int32 extra_count = 8;
+  // unconfigured | incomplete | saved | verified
+  string status = 9;
+  repeated string missing = 10;
+  repeated string ref_policy = 11;
+  DockerPublishInfo verified = 12;
+}
+
+message ListDockerConnectionsRequest {
+  string account = 1;
+}
+
+message ListDockerConnectionsResponse {
+  repeated DockerConnection connections = 1;
+}
+
+message SaveDockerConnectionRequest {
+  string account = 1;
+  string username = 2;
+  string namespace = 3;
+  repeated string ref_policy = 4;
+  string token = 5;
+  bool keep_token = 6;
+}
+
+message SaveDockerConnectionResponse {
+  DockerConnection connection = 1;
+  bool env_created = 2;
+  repeated string changed_fields = 3;
+  bool token_kept = 4;
+}
+
+message DeleteDockerConnectionRequest {
+  string account = 1;
+}
+
+message DeleteDockerConnectionResponse {
+  string account = 1;
+  string environment = 2;
+}
+
+message ConfigScopeSummary {
+  // account | repo | environment
+  string kind = 1;
+  string account = 2;
+  string repo = 3;
+  string environment = 4;
+  string label = 5;
+  int32 vars_count = 6;
+  int32 secrets_count = 7;
+  bool docker = 8;
+}
+
+message ListConfigScopesRequest {}
+
+message ListConfigScopesResponse {
+  repeated ConfigScopeSummary accounts = 1;
+  repeated ConfigScopeSummary repos = 2;
+  repeated ConfigScopeSummary environments = 3;
+}
+
+message OverviewStats {
+  int32 total = 1;
+  int32 succeeded = 2;
+  int32 failed = 3;
+  int32 cancelled = 4;
+  int32 active = 5;
+}
+
+message OverviewRunnerCounts {
+  int32 total = 1;
+  int32 online = 2;
+  int32 accepting = 3;
+  int32 paused = 4;
+  int32 offline = 5;
+  int32 revoked = 6;
+  int32 running_jobs = 7;
+}
+
+message OverviewSetupItem {
+  // repos | runner | bind | token
+  string key = 1;
+  bool done = 2;
+}
+
+message GetOverviewRequest {}
+
+message GetOverviewResponse {
+  OverviewStats stats_24h = 1;
+  repeated Run running = 2;
+  repeated Run queued = 3;
+  repeated Run failures = 4;
+  OverviewRunnerCounts runner_counts = 5;
+  int32 outbox_dead = 6;
+  repeated OverviewSetupItem setup = 7;
+  int32 setup_done = 8;
+}
+
+message GetOpsInfoRequest {}
+
+message GetOpsInfoResponse {
+  string version = 1;
+  string public_url = 2;
+  string app_slug = 3;
+  bool oauth_enabled = 4;
+  bool master_key_configured = 5;
+  int32 outbox_pending = 6;
+  int32 outbox_dead = 7;
+  RepoSyncStatus last_sync = 8;
+}
+
+message Member {
+  string login = 1;
+  // admin | user
+  string role = 2;
+  bool bound = 3;
+  // bound | KILN_ADMINS | KILN_USERS
+  string source = 4;
+  int64 last_login_at = 5;
+}
+
+message ListMembersRequest {}
+
+message ListMembersResponse {
+  repeated Member members = 1;
+  int32 admins = 2;
+  int32 users = 3;
+  bool bound = 4;
+}
+
+message ListAuditLogRequest {
+  string actor = 1;
+  int64 before_id = 2;
+  int32 limit = 3;
+}
+
+message ListAuditLogResponse {
+  repeated AuditEntry entries = 1;
+  repeated string actors = 2;
+  int64 next_before_id = 3;
+  bool has_more = 4;
 }
 
 

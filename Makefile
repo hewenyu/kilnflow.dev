@@ -6,7 +6,7 @@ TARGETS := darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 windows/amd64 windo
 BINS := kiln-server kiln-runner kiln
 # build 构建 cmd/ 下的全部命令（kiln-server、kiln-runner、kiln）。
 
-.PHONY: build web test test-go test-web lint lint-go lint-web lint-docs fmt generate dist clean
+.PHONY: build web test test-go test-web lint lint-go lint-coverage lint-web lint-docs fmt generate dist clean
 
 # Dashboard 前端（web/，React + Primer）构建到 internal/server/web/ui/dist/，由 go:embed 内嵌进 kiln-server。
 # build 不依赖它：没有构建前端时 kiln-server 的 Dashboard 显示提示页；发布（dist、release.yml、镜像）都先构建前端。
@@ -42,9 +42,13 @@ GOLANGCI_LINT := go tool $(GOLANGCI_TOOL)
 # 再带目标平台的 GOOS、GOARCH 运行。
 # 主平台跑完整 .golangci.yml；其余平台跑跨平台类型/syscall 规则集，并仅对含专属构建文件的包补跑完整规则集。
 # 并发度按 GOMAXPROCS（每 2 核 1 个实例，可用 LINT_JOBS 覆盖）自适应，详见 .kiln/scripts/lint-go.sh。
-lint-go:
+lint-go: lint-coverage
 	@MOD='$(MOD)' TARGETS='$(TARGETS)' GOLANGCI_TOOL='$(GOLANGCI_TOOL)' LINT_JOBS='$(LINT_JOBS)' bash .kiln/scripts/lint-go.sh
 	go mod tidy -diff
+
+# 双向 CLI 覆盖门禁：核对 Dashboard.Register 全部路由、Server.Handler() 顶层路由、AdminService RPC 与 cmd/kiln 实现及帮助。
+lint-coverage:
+	go test -count=1 -run 'TestAdminCLICoverage|TestAdminCoverageDetects|TestCLICoverage' ./internal/archtest ./cmd/kiln
 
 # 规则见 web/eslint.config.js，另外做类型检查
 lint-web: web/node_modules

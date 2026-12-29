@@ -178,6 +178,24 @@ func mergeQueueErr(err error) error {
 }
 
 func (a *rpcAPI) ListMergeQueue(ctx context.Context, req *connect.Request[apiv1.ListMergeQueueRequest]) (*connect.Response[apiv1.ListMergeQueueResponse], error) {
+	if req.Msg.Repo == "" {
+		qs, err := a.s.ListMergeQueues(ctx, 0)
+		if err != nil {
+			return nil, mergeQueueErr(err)
+		}
+		resp := &apiv1.ListMergeQueueResponse{}
+		for _, q := range qs {
+			item := &apiv1.RepoMergeQueue{Repo: q.Repo}
+			for _, e := range q.Queued {
+				item.Queued = append(item.Queued, mergeQueueEntryMsg(e))
+			}
+			for _, e := range q.Recent {
+				item.Recent = append(item.Recent, mergeQueueEntryMsg(e))
+			}
+			resp.Queues = append(resp.Queues, item)
+		}
+		return connect.NewResponse(resp), nil
+	}
 	q, err := a.s.ListMergeQueue(ctx, req.Msg.Repo, 0)
 	if err != nil {
 		return nil, mergeQueueErr(err)

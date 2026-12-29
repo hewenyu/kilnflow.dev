@@ -142,4 +142,4 @@
 * **存储与事务**：真实 Postgres（`internal/pgtest`，经 `KILN_TEST_DATABASE_URL` 或本机 `initdb`，**跳过不算通过**）；
 * **进程内替身**：`internal/fakegithub`、`internal/cloud/fakecloud`、`internal/oci/ocitest`、`internal/fakeupload`、`internal/fakenpm`；
 * **前端组件**：`web/` 用 vitest + Testing Library 组件测试；
-* **边界检查**：`internal/archtest`（依赖方向、表归属、协议隔离）。
+* **边界与覆盖检查**：`internal/archtest`（依赖方向、表归属、协议隔离，以及 `admin_coverage_manifest.json` 驱动的 Dashboard / AdminService / CLI 双向覆盖门禁 `make lint-coverage`）。

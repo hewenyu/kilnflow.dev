@@ -44,6 +44,9 @@ func (a *app) login(ctx context.Context, args []string) error {
 	if err := saveConfig(a.configPath, c); err != nil {
 		return err
 	}
+	if a.jsonOutput {
+		return a.writeJSON(map[string]any{"ok": true, "server": c.Server, "config_path": a.configPath})
+	}
 	fmt.Fprintf(a.stdout, "已登录 %s（配置保存在 %s）\n", c.Server, a.configPath)
 	return nil
 }

@@ -18,21 +18,31 @@ func (a *app) npmCmd(ctx context.Context, args []string) error {
 	account := fs.String("account", "", "账号（GitHub 用户或组织）")
 	scope := fs.String("scope", "", "npm scope，如 @your-scope")
 	registry := fs.String("registry", "", "registry 地址（默认 https://registry.npmjs.org/）")
-	if _, err := a.parse(fs, rest); err != nil {
+	pos, err := a.parse(fs, rest)
+	if err != nil {
 		return err
 	}
 	switch sub {
 	case "set":
+		if len(pos) > 0 {
+			return usageErrorf("多余的参数：npm token 仅从标准输入读取，不要写在命令行参数中")
+		}
 		if *account == "" || *scope == "" {
 			return usageErrorf("用法：kiln npm set --account A --scope @SCOPE [--registry URL]（token 从标准输入读取）")
 		}
 	case "delete":
+		if err := noExtraArgs(pos, "npm delete --account A"); err != nil {
+			return err
+		}
 		if *account == "" {
 			return usageErrorf("用法：kiln npm delete --account A")
 		}
 	case "list", "":
+		if err := noExtraArgs(pos, "npm list"); err != nil {
+			return err
+		}
 	default:
-		return usageErrorf("用法：kiln npm set|list|delete")
+		return usageErrorf("未知的子命令 npm %s\n用法：kiln npm set|list|delete", sub)
 	}
 	cl, err := a.client()
 	if err != nil {
@@ -40,8 +50,10 @@ func (a *app) npmCmd(ctx context.Context, args []string) error {
 	}
 	switch sub {
 	case "set":
-		if _, ok := terminalFd(a.stdin); ok {
-			fmt.Fprintln(a.stderr, "输入 npm token（需要能免 OTP 发布），以 Ctrl-D 结束：")
+		if !a.jsonOutput {
+			if _, ok := terminalFd(a.stdin); ok {
+				fmt.Fprintln(a.stderr, "输入 npm token（需要能免 OTP 发布），以 Ctrl-D 结束：")
+			}
 		}
 		b, err := io.ReadAll(io.LimitReader(a.stdin, maxSecretSize+1))
 		if err != nil {
@@ -59,16 +71,44 @@ func (a *app) npmCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		acct := resp.Msg.GetAccount()
+		if a.jsonOutput {
+			return a.writeJSON(map[string]any{
+				"ok": true,
+				"account": map[string]any{
+					"account":    acct.GetAccount(),
+					"scope":      acct.GetScope(),
+					"registry":   acct.GetRegistry(),
+					"updated_by": acct.GetUpdatedBy(),
+					"updated_at": acct.GetUpdatedAt(),
+				},
+			})
+		}
 		fmt.Fprintf(a.stdout, "已保存 %s 的 npm 配置：%s（%s）\n", acct.GetAccount(), acct.GetScope(), acct.GetRegistry())
 	case "delete":
 		if _, err := cl.DeleteNpmAccount(ctx, req(&apiv1.DeleteNpmAccountRequest{Account: *account})); err != nil {
 			return err
+		}
+		if a.jsonOutput {
+			return a.writeJSON(map[string]any{"ok": true, "account": *account, "deleted": true})
 		}
 		fmt.Fprintln(a.stdout, "已删除", *account, "的 npm 配置")
 	default:
 		resp, err := cl.ListNpmAccounts(ctx, req(&apiv1.ListNpmAccountsRequest{}))
 		if err != nil {
 			return err
+		}
+		if a.jsonOutput {
+			items := make([]map[string]any, 0, len(resp.Msg.Accounts))
+			for _, acct := range resp.Msg.Accounts {
+				items = append(items, map[string]any{
+					"account":    acct.Account,
+					"scope":      acct.Scope,
+					"registry":   acct.Registry,
+					"updated_by": acct.UpdatedBy,
+					"updated_at": acct.UpdatedAt,
+				})
+			}
+			return a.writeJSON(map[string]any{"ok": true, "accounts": items})
 		}
 		rows := make([][]string, 0, len(resp.Msg.Accounts))
 		for _, acct := range resp.Msg.Accounts {
