@@ -13,14 +13,15 @@ import (
 
 // cliError 携带面向自动化与 AI 的结构化错误元数据。
 type cliError struct {
-	Code       string
-	Message    string
-	Candidates []string
-	NextSteps  []string
-	Retryable  bool
-	ExitCode   int
-	Details    any
-	Cause      error
+	Code        string
+	Message     string
+	Candidates  []string
+	NextSteps   []string
+	Retryable   bool
+	ExitCode    int
+	Details     any
+	JSONPayload any
+	Cause       error
 }
 
 func (e *cliError) Error() string {

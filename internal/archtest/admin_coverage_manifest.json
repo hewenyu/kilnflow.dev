@@ -675,6 +675,15 @@
       "rpcs": ["RotateCloudOIDCKey"],
       "cli": ["cloud oidc rotate"],
       "cli_help_tokens": ["cloud oidc rotate"]
+    },
+    {
+      "id": "autoscale.gcp.import",
+      "domain": "autoscale",
+      "description": "从本机 gcloud 只读发现配置、校验前置条件并以无密钥 WIF 或显式密钥模式幂等导入 GCP 云账号",
+      "web_routes": [],
+      "rpcs": ["GetCloudOIDCInfo", "ListCloudProviders", "CreateCloudProvider", "UpdateCloudProvider", "TestCloudProvider"],
+      "cli": ["cloud gcp import"],
+      "cli_help_tokens": ["cloud gcp import --from-gcloud"]
     }
   ],
   "cli_exempt_routes": [

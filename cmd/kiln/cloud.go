@@ -53,6 +53,14 @@ const cloudUsage = `用法：kiln cloud <子命令> [参数] [--json]
   cloud oidc jwks                           导出标准 JWKS JSON（按需初始化，供 GCP --jwk-json-path 离线验签）
   cloud oidc rotate                         轮换 OIDC 签名密钥（旧公钥保留在 retiring 重叠窗口）
 
+GCP 无交互导入
+  cloud gcp import --from-gcloud [--dry-run] [--configuration CFG] [--project P] [--region R] [--zone Z]
+                   [--network NET] [--subnet SUB] [--service-account SA] [--name NAME]
+                   [--cluster-tag TAG] [--max-instances N] [--wif-pool POOL] [--wif-provider PROV]
+                   [--wif-audience AUD] [--wif-subject SUB] [--auth-mode wif_oidc|service_account_key]
+                   [--credentials-file PATH|-]
+                                            从本机 gcloud 只读发现配置、检查前置条件并幂等导入 GCP 云账号
+
 弹性模板管理
   cloud template list [--provider ID|NAME]  列出全部或指定云账号下的弹性模板
   cloud template get ID|NAME                查看单个弹性模板详情
@@ -500,7 +508,7 @@ func (a *app) readCredentialsInput(path string) ([]byte, error) {
 			return nil, fmt.Errorf("读取凭据失败：%w", err)
 		}
 	} else {
-		f, oerr := os.Open(path)
+		f, oerr := os.Open(path) //nolint:gosec // G703：凭据文件路径来自本机管理员命令行 --credentials-file 参数
 		if oerr != nil {
 			return nil, fmt.Errorf("打开凭据文件失败：%w", oerr)
 		}
@@ -538,7 +546,7 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 			return &cliError{
 				Code:       "usage_error",
 				Message:    "缺少 cloud 子命令",
-				Candidates: []string{"status", "enable", "disable", "provider", "oidc", "template", "instance", "usage"},
+				Candidates: []string{"status", "enable", "disable", "provider", "oidc", "gcp", "template", "instance", "usage"},
 				NextSteps:  []string{"运行 kiln cloud --help 查看用法"},
 				ExitCode:   exitUsage,
 			}
@@ -561,6 +569,8 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 		return a.cloudProviderCmd(ctx, rest)
 	case "oidc":
 		return a.cloudOIDCCmd(ctx, rest)
+	case "gcp":
+		return a.cloudGCPCmd(ctx, rest)
 	case "template":
 		return a.cloudTemplateCmd(ctx, rest)
 	case "instance":
@@ -571,7 +581,7 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 		return &cliError{
 			Code:       "usage_error",
 			Message:    fmt.Sprintf("未知的 cloud 子命令 %q", sub),
-			Candidates: []string{"status", "enable", "disable", "provider", "oidc", "template", "instance", "usage"},
+			Candidates: []string{"status", "enable", "disable", "provider", "oidc", "gcp", "template", "instance", "usage"},
 			NextSteps:  []string{"运行 kiln cloud --help 查看用法"},
 			ExitCode:   exitUsage,
 		}
