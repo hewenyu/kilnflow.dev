@@ -457,7 +457,7 @@ func cleanProfileManifest(dir string, allowedDirs []string, log *slog.Logger) {
 		if !inAllowedProfileDir(p, allowedDirs) {
 			continue
 		}
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := releaseProfileFile(p, dir, true); err != nil {
 			log.Warn("删除残留 provisioning profile", "path", p, "err", err)
 		}
 	}
@@ -640,11 +640,12 @@ func (k *keychain) installProfile(ctx context.Context, n int, b64 string, profil
 		if first == "" {
 			first = dst
 		}
-		if _, err := os.Stat(dst); err == nil {
-			continue
-		}
-		if err := os.WriteFile(dst, data, 0o644); err != nil {
+		acquired, err := acquireProfileFile(dir, dst, k.dir, data)
+		if err != nil {
 			return "", infra(classPrepare, err)
+		}
+		if !acquired {
+			continue
 		}
 		k.profiles = append(k.profiles, dst)
 		if err := recordProfileManifest(k.dir, k.profiles); err != nil {
@@ -654,6 +655,171 @@ func (k *keychain) installProfile(ctx context.Context, n int, b64 string, profil
 	k.log.Printf("已安装 provisioning profile %d：%s（UUID %s，团队 %s，到期 %s）", n, field("Name", "raw"), uuid,
 		field("TeamIdentifier.0", "raw"), field("ExpirationDate", "raw"))
 	return first, nil
+}
+
+const (
+	profileLockName = ".kiln-profiles.lock"
+	profileRefsName = ".kiln-profiles-refs.json"
+)
+
+func profileStatePaths(profileDir string) (lockPath, refsPath string) {
+	parent := filepath.Dir(filepath.Clean(profileDir))
+	return filepath.Join(parent, profileLockName), filepath.Join(parent, profileRefsName)
+}
+
+func loadProfileRefs(refsPath string) (map[string][]string, error) {
+	b, err := os.ReadFile(refsPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string][]string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var refs map[string][]string
+	if err := json.Unmarshal(b, &refs); err != nil {
+		return nil, fmt.Errorf("解析 provisioning profile 引用记录：%w", err)
+	}
+	if refs == nil {
+		return map[string][]string{}, nil
+	}
+	return refs, nil
+}
+
+func saveProfileRefs(refsPath string, refs map[string][]string) error {
+	if len(refs) == 0 {
+		if err := os.Remove(refsPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	b, err := json.Marshal(refs)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Dir(refsPath), refsPath, b, 0o600)
+}
+
+func pruneProfileOwners(owners []string, exclude string) []string {
+	var alive []string
+	for _, owner := range owners {
+		if owner == "" || owner == exclude {
+			continue
+		}
+		if _, err := os.Stat(owner); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if !slices.Contains(alive, owner) {
+			alive = append(alive, owner)
+		}
+	}
+	return alive
+}
+
+func writeFileAtomic(dir, dst string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(dir, ".kiln-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanupTmp = false
+	return nil
+}
+
+func acquireProfileFile(profileDir, dst, ownerDir string, data []byte) (bool, error) {
+	lockPath, refsPath := profileStatePaths(profileDir)
+	unlock, err := runnerkit.FlockWait(lockPath)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	refs, err := loadProfileRefs(refsPath)
+	if err != nil {
+		return false, err
+	}
+	key := filepath.Base(dst)
+	prev, tracked := refs[key]
+	owners := pruneProfileOwners(prev, "")
+	_, statErr := os.Stat(dst)
+	switch {
+	case statErr == nil && !tracked:
+		return false, nil
+	case statErr != nil && !errors.Is(statErr, os.ErrNotExist):
+		return false, statErr
+	case errors.Is(statErr, os.ErrNotExist) || len(owners) == 0:
+		if err := writeFileAtomic(profileDir, dst, data, 0o644); err != nil {
+			return false, err
+		}
+	}
+	if !slices.Contains(owners, ownerDir) {
+		owners = append(owners, ownerDir)
+	}
+	refs[key] = owners
+	if err := saveProfileRefs(refsPath, refs); err != nil {
+		if len(owners) == 1 {
+			_ = os.Remove(dst)
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func releaseProfileFile(dst, ownerDir string, removeIfUntracked bool) error {
+	profileDir := filepath.Dir(dst)
+	lockPath, refsPath := profileStatePaths(profileDir)
+	if _, err := os.Stat(filepath.Dir(lockPath)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	unlock, err := runnerkit.FlockWait(lockPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	refs, err := loadProfileRefs(refsPath)
+	if err != nil {
+		return err
+	}
+	key := filepath.Base(dst)
+	prev, tracked := refs[key]
+	if !tracked {
+		if removeIfUntracked {
+			if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		return nil
+	}
+	alive := pruneProfileOwners(prev, ownerDir)
+	if len(alive) > 0 {
+		refs[key] = alive
+		return saveProfileRefs(refsPath, refs)
+	}
+	delete(refs, key)
+	if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return saveProfileRefs(refsPath, refs)
 }
 
 // uuidLike 检查 profile 的 UUID 可以安全地用作文件名。
@@ -757,7 +923,7 @@ func (k *keychain) cleanup(ctx context.Context) {
 		}
 	}
 	for _, p := range k.profiles {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := releaseProfileFile(p, k.dir, false); err != nil {
 			k.log.Printf("删除 provisioning profile %s：%v", p, err)
 		}
 	}

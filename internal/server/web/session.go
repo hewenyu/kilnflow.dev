@@ -474,10 +474,19 @@ func clientIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-// handleLogout 退出登录：清除会话 cookie 后跳转到登录页。只接受 POST 并校验 CSRF，其他网站不能让用户被动退出；
-// 没有有效会话（已过期或已经退出）时不需要 CSRF，直接清除并跳转。
+// handleLogout 退出登录：清除会话 cookie 后跳转到登录页。只接受同站 POST 并校验 CSRF；
+// 跨站请求或未携带会话 cookie 时不下发 Set-Cookie，避免 SameSite=Lax 下被第三方表单被动退出。
 func (d *Dashboard) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if !d.parseFormBody(w, r) {
+		return
+	}
+	if isCrossSiteRequest(r) {
+		d.csrfFailed(w, r)
+		return
+	}
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || c.Value == "" {
+		http.Redirect(w, r, loginURL("", reasonLogout), http.StatusSeeOther)
 		return
 	}
 	if se := d.getSession(r); se != nil && !d.validCSRF(r, se) {
@@ -490,6 +499,21 @@ func (d *Dashboard) handleLogout(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true, Secure: d.secureCookies(), SameSite: http.SameSiteLaxMode,
 	})
 	http.Redirect(w, r, loginURL("", reasonLogout), http.StatusSeeOther)
+}
+
+func isCrossSiteRequest(r *http.Request) bool {
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		return true
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return true
+	}
+	return !strings.EqualFold(u.Host, r.Host)
 }
 
 // OAuth state 的用途：登录（loginPurposePrefix + 发起登录的浏览器的标识，见 oauthBrowser），

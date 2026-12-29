@@ -13,6 +13,6 @@ func installWindowsService(_ context.Context, _ *Home, _ string, _ time.Duration
 	return "", fmt.Errorf("不支持的系统 %s", runtime.GOOS)
 }
 
-func uninstallWindowsService(_ context.Context, _ *Home) error {
+func uninstallWindowsService(_ context.Context, _ *Home, _ time.Duration) error {
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,9 +68,20 @@ func loadSecretKey(ctx context.Context, db *store.DB, name string) ([]byte, erro
 
 // Claims 是 access token 携带的声明。
 type Claims struct {
-	Sub int64  `json:"sub"`
-	Exp int64  `json:"exp"`
-	Aud string `json:"aud"`
+	Sub   int64  `json:"sub"`
+	Exp   int64  `json:"exp"`
+	Aud   string `json:"aud"`
+	KeyFP string `json:"kfp,omitempty"`
+}
+
+const publicKeyFingerprintBytes = 16
+
+func PublicKeyFingerprint(pub []byte) string {
+	if len(pub) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(pub)
+	return hex.EncodeToString(sum[:publicKeyFingerprintBytes])
 }
 
 // SignToken 签发 token。

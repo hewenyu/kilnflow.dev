@@ -201,6 +201,9 @@ func (s *Service) RevokeGitToken(ctx context.Context, req *connect.Request[runne
 		revoke = s.gitcred.RevokeEnded
 	}
 	if err := revoke(ctx, key, inst, m.Token); err != nil {
+		if errors.Is(err, gitcred.ErrTooManyOps) {
+			return nil, gitcred.RPCError(err)
+		}
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 	return connect.NewResponse(&runnerv1.RevokeGitTokenResponse{}), nil

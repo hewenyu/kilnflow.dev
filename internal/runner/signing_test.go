@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/base64"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
@@ -395,5 +397,150 @@ func TestSecurityCommandLine(t *testing.T) {
 	want := `"create-keychain" "-p" "abc123" "/tmp/a b/\"c\"\\d.keychain-db"` + "\n"
 	if got != want {
 		t.Errorf("securityCommandLine = %q，期望 %q", got, want)
+	}
+}
+
+func TestProfileRefCountConcurrentLifecycle(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	profileDir := filepath.Join(root, "Library", "Developer", "Xcode", "UserData", "Provisioning Profiles")
+	if err := os.MkdirAll(profileDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(profileDir, testProfileUUID+".provisionprofile")
+	ownerA := filepath.Join(root, "work", "1", signingDirName)
+	ownerB := filepath.Join(root, "work", "2", signingDirName)
+	for _, d := range []string{ownerA, ownerB} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload := []byte("profile-bytes")
+
+	// A 与 B 并发安装同一 UUID：A 先释放时文件必须保留给 B，B 释放归零后才删除
+	acqA, err := acquireProfileFile(profileDir, dst, ownerA, payload)
+	if err != nil || !acqA {
+		t.Fatalf("acquire A = (%v, %v)", acqA, err)
+	}
+	acqB, err := acquireProfileFile(profileDir, dst, ownerB, payload)
+	if err != nil || !acqB {
+		t.Fatalf("acquire B = (%v, %v)", acqB, err)
+	}
+	if err := releaseProfileFile(dst, ownerA, false); err != nil {
+		t.Fatalf("release A：%v", err)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != string(payload) {
+		t.Fatalf("A 清理后 profile 应仍存在供 B 使用：%q %v", got, err)
+	}
+	if err := releaseProfileFile(dst, ownerB, false); err != nil {
+		t.Fatalf("release B：%v", err)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("B 清理归零后应删除 profile：%v", err)
+	}
+	if entries, err := os.ReadDir(profileDir); err != nil || len(entries) != 0 {
+		t.Fatalf("Provisioning Profiles 目录应保持干净：%v %v", entries, err)
+	}
+
+	// 用户预先手动安装的 profile 不纳入 Kiln 租约，也不会被删除
+	preexisting := filepath.Join(profileDir, "preexisting.provisionprofile")
+	if err := os.WriteFile(preexisting, []byte("manual"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if acq, err := acquireProfileFile(profileDir, preexisting, ownerA, []byte("overwrite")); err != nil || acq {
+		t.Fatalf("已存在的手工 profile 不应接管：(%v, %v)", acq, err)
+	}
+	if got, err := os.ReadFile(preexisting); err != nil || string(got) != "manual" {
+		t.Fatalf("已存在的手工 profile 不应被覆盖：%q %v", got, err)
+	}
+}
+
+func TestProfileRefCountDeadOwnerTakeover(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	profileDir := filepath.Join(root, "Library", "Developer", "Xcode", "UserData", "Provisioning Profiles")
+	if err := os.MkdirAll(profileDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(profileDir, testProfileUUID+".provisionprofile")
+	crashedOwner := filepath.Join(root, "work", "crashed", signingDirName)
+	nextOwner := filepath.Join(root, "work", "next", signingDirName)
+	for _, d := range []string{crashedOwner, nextOwner} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if acq, err := acquireProfileFile(profileDir, dst, crashedOwner, []byte("stale-profile")); err != nil || !acq {
+		t.Fatalf("acquire crashedOwner = (%v, %v)", acq, err)
+	}
+	if err := os.RemoveAll(crashedOwner); err != nil {
+		t.Fatal(err)
+	}
+	freshPayload := []byte("fresh-profile-bytes")
+	if acq, err := acquireProfileFile(profileDir, dst, nextOwner, freshPayload); err != nil || !acq {
+		t.Fatalf("旧 owner 消失后的已追踪 profile 应被接管：(%v, %v)", acq, err)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != string(freshPayload) {
+		t.Fatalf("接管后 profile 应刷新为最新内容：%q %v", got, err)
+	}
+	if err := releaseProfileFile(dst, nextOwner, false); err != nil {
+		t.Fatalf("release nextOwner：%v", err)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("接管并释放后应删除 profile：%v", err)
+	}
+}
+
+func TestProfileRefCountConcurrentWorkers(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	profileDir := filepath.Join(root, "Library", "Developer", "Xcode", "UserData", "Provisioning Profiles")
+	if err := os.MkdirAll(profileDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(profileDir, testProfileUUID+".provisionprofile")
+	payload := []byte("profile-bytes")
+
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := range workers {
+		wg.Go(func() {
+			owner := filepath.Join(root, "work", fmt.Sprintf("conc-%d", i), signingDirName)
+			if err := os.MkdirAll(owner, 0o700); err != nil {
+				errs <- err
+				return
+			}
+			acq, err := acquireProfileFile(profileDir, dst, owner, payload)
+			if err != nil {
+				errs <- fmt.Errorf("worker %d acquire: %w", i, err)
+				return
+			}
+			if !acq {
+				errs <- fmt.Errorf("worker %d 应成功获取租约", i)
+				return
+			}
+			got, err := os.ReadFile(dst)
+			if err != nil {
+				errs <- fmt.Errorf("worker %d 读取 profile 失败: %w", i, err)
+				return
+			}
+			if string(got) != string(payload) {
+				errs <- fmt.Errorf("worker %d 读取 profile 内容异常：%q", i, got)
+				return
+			}
+			if err := releaseProfileFile(dst, owner, false); err != nil {
+				errs <- fmt.Errorf("worker %d release: %w", i, err)
+				return
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(profileDir); err != nil || len(entries) != 0 {
+		t.Fatalf("并发释放归零后 Provisioning Profiles 目录应为空：%v %v", entries, err)
 	}
 }

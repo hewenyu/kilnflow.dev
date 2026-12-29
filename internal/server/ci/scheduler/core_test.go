@@ -79,6 +79,12 @@ func TestManagedPoolMismatch(t *testing.T) {
 	})); why != "" {
 		t.Fatalf("Spot Runner 应允许非 effects 的 services 任务，实际 = %q", why)
 	}
+	if req := RequirementsOf(&cistore.Job{
+		Executor: workflow.ExecutorHost, Platform: "darwin/arm64",
+		Spec: workflow.Spec{Signing: &workflow.Signing{ProvisioningProfiles: []string{"vars-profile"}}},
+	}); !req.Exclusive {
+		t.Fatal("声明了 signing 的 host job（即使未引用 secrets）也应独占 Runner")
+	}
 }
 
 // TestEphemeralBetterRanking 验证分层择优与临时机装箱规则：常驻 > 临时（非 Spot > Spot，同级按 Running 多、剩余小）> 托管池。

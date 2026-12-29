@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -110,7 +111,7 @@ type Dashboard struct {
 func New(cfg Config, deps Deps) (*Dashboard, error) {
 	return &Dashboard{
 		cfg: cfg, db: deps.DB, admin: deps.Admin, keys: deps.Keys, log: deps.Log, appSlug: deps.AppSlug,
-		httpClient:   &http.Client{Timeout: 30 * time.Second},
+		httpClient:   &http.Client{Timeout: 30 * time.Second, CheckRedirect: gh.SafeRedirect},
 		githubURL:    githubWebURL,
 		reveals:      newEnrollReveals(),
 		loginLimiter: newLoginLimiter(time.Now),

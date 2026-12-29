@@ -32,7 +32,7 @@ func InstallService(ctx context.Context, cfg *Config) (string, error) {
 
 // UninstallService 停止并删除服务。
 func UninstallService(ctx context.Context, cfg *Config) error {
-	return runnerkit.UninstallService(ctx, cfg.home())
+	return runnerkit.UninstallService(ctx, cfg.home(), serviceStopTimeout)
 }
 
 // Launch 作为服务入口启动当前版本或试用版本。

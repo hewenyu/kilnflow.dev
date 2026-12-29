@@ -35,6 +35,8 @@ func RPCError(err error) error {
 		return connect.NewError(connect.CodeInternal, err)
 	case errors.Is(err, ErrScopeMismatch):
 		return connect.NewError(connect.CodeInvalidArgument, err)
+	case errors.Is(err, ErrTooManyOps):
+		return connect.NewError(connect.CodeResourceExhausted, err)
 	case errors.Is(err, ErrUnknown):
 		// 操作已经以错误关闭：这次 git 访问失败，重新执行即是新的操作
 		return connect.NewError(connect.CodeAborted, err)

@@ -6,7 +6,7 @@
 //     等待原因和选择器（Selector）；
 //   - 预留（reserve.go）：Reserver 在一个事务中锁触发方的资源、翻页取候选、锁仓库配额、读快照、调用核心、写 attempt。
 //
-// 本包不依赖任何 Runner 协议（runner.v1、airunner.v2）和云 SDK（internal/archtest 检查）；协议相关的部分（生成 JobSpec）
+// 本包不依赖任何 Runner 协议（runner.v1）和云 SDK（internal/archtest 检查）；协议相关的部分（生成 JobSpec）
 // 由触发方以 Prepare 回调传入。
 package scheduler
 
@@ -46,7 +46,7 @@ type Requirements struct {
 	Resources store.Resources
 	// Caps 是需要的能力（workflow.CapBuildkit、workflow.CapSigning、CapServices、CapEffects），按这个顺序。
 	Caps []string
-	// Exclusive 表示需要独占 Native Runner（引用了 secret 的 host job，PLAN #8.5）。
+	// Exclusive 表示需要独占 Native Runner（引用了 secret 或声明了 signing 的 host job，PLAN #8.5）。
 	Exclusive bool
 }
 
@@ -55,7 +55,7 @@ func RequirementsOf(j *cistore.Job) Requirements {
 	r := Requirements{
 		Platform: j.Platform, Executor: j.Executor, Pool: j.Spec.Pool,
 		Resources: store.Resources{CPU: j.Spec.CPU, Memory: j.Spec.MemoryBytes},
-		Exclusive: j.Executor == workflow.ExecutorHost && len(j.Spec.Secrets) > 0,
+		Exclusive: j.Executor == workflow.ExecutorHost && (len(j.Spec.Secrets) > 0 || j.Spec.Signing != nil),
 	}
 	for _, c := range []struct {
 		need bool

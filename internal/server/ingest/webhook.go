@@ -2,10 +2,13 @@ package ingest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,7 +19,10 @@ import (
 // 接收 webhook（保存到 events 表）和事件处理循环。
 
 // maxWebhookBody 是 webhook 请求体的上限（GitHub 的 payload 最大 25 MiB）。
-const maxWebhookBody = 25 << 20
+const (
+	maxWebhookBody     = 25 << 20
+	maxWebhookInflight = 8
+)
 
 // 事件处理的重试策略：第 n 次失败后等待 eventBackoffBase·2^n（5·2^n 秒），失败 eventMaxTries 次后放弃。
 // GitHub 限流不算失败：推迟到恢复时间，不计入次数（deferRateLimited）。
@@ -37,6 +43,24 @@ func (i *Ingester) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, errNoGitHubApp.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	if r.ContentLength > maxWebhookBody {
+		http.Error(w, "请求体超过上限", http.StatusRequestEntityTooLarge)
+		return
+	}
+	sigHeader := r.Header.Get(gh.HeaderSignature)
+	if len(i.cfg.WebhookSecret) == 0 || !validWebhookSignatureHeader(sigHeader) {
+		http.Error(w, "签名无效", http.StatusUnauthorized)
+		return
+	}
+	if i.webhookSem != nil {
+		select {
+		case i.webhookSem <- struct{}{}:
+			defer func() { <-i.webhookSem }()
+		default:
+			http.Error(w, "webhook 请求过多，请稍后重试", http.StatusTooManyRequests)
+			return
+		}
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
 	if err != nil {
 		// 超过上限时明确返回 413：截断的请求体签名也校验不过，报 401 会让发送方以为是凭据问题
@@ -47,7 +71,7 @@ func (i *Ingester) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "读取请求失败", http.StatusBadRequest)
 		return
 	}
-	if !gh.VerifySignature([]byte(i.cfg.WebhookSecret), body, r.Header.Get(gh.HeaderSignature)) {
+	if !gh.VerifySignature([]byte(i.cfg.WebhookSecret), body, sigHeader) {
 		http.Error(w, "签名无效", http.StatusUnauthorized)
 		return
 	}
@@ -71,6 +95,15 @@ func (i *Ingester) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	i.hub.KickIngest()
 	w.WriteHeader(http.StatusAccepted)
+}
+
+func validWebhookSignatureHeader(header string) bool {
+	hexSig, ok := strings.CutPrefix(header, "sha256=")
+	if !ok || len(hexSig) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(hexSig)
+	return err == nil
 }
 
 // Run 循环处理 events 表中待处理的事件（保存 webhook 后立即唤醒，另有 eventPollInterval 的兜底轮询），直到 ctx 结束。

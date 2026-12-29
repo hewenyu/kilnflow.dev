@@ -3,6 +3,7 @@ package runnerapi
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/http"
@@ -83,20 +84,22 @@ func (s *Service) enrollCI(ctx context.Context, m *runnerv1.EnrollRequest) (enro
 		if boundName != "" && m.Name != boundName {
 			return Reject("该注册令牌仅限用于指定 Runner 名称")
 		}
-		var existingKind string
-		qerr = tx.QueryRow(ctx, `SELECT kind FROM runners WHERE name=$1 FOR UPDATE`, m.Name).Scan(&existingKind)
+		var existingKind, existingState string
+		qerr = tx.QueryRow(ctx, `SELECT kind, state FROM runners WHERE name=$1 FOR UPDATE`, m.Name).Scan(&existingKind, &existingState)
 		switch {
 		case qerr == nil && existingKind != res.kind:
 			return Reject("名称 %s 已被其他类型的 Runner 使用，不能用 CI Runner 令牌重新注册；请换一个名称", m.Name)
+		case qerr == nil && existingState == store.RunnerActive:
+			return Reject("名称 %s 正在使用中，不能直接覆盖；请先吊销或换一个名称", m.Name)
 		case qerr != nil && !errors.Is(qerr, pgx.ErrNoRows):
 			return qerr
 		}
 		qerr = tx.QueryRow(ctx, `INSERT INTO runners (name, kind, public_key, version, state, last_seen_at) VALUES ($1,$2,$3,$4,'active',now())
 			ON CONFLICT (name) DO UPDATE SET public_key=EXCLUDED.public_key, version=EXCLUDED.version, state='active', drain=false, last_seen_at=now()
-			  WHERE runners.kind=EXCLUDED.kind
+			  WHERE runners.kind=EXCLUDED.kind AND runners.state <> 'active'
 			RETURNING id`, m.Name, res.kind, m.PublicKey, m.State.GetVersion()).Scan(&res.runnerID)
 		if errors.Is(qerr, pgx.ErrNoRows) {
-			return Reject("名称 %s 已被另一种 Runner 使用，不能用 CI Runner 令牌重新注册；请换一个名称", m.Name)
+			return Reject("名称 %s 已被其他 Runner 使用，不能直接覆盖；请先吊销或换一个名称", m.Name)
 		}
 		if qerr != nil {
 			return qerr
@@ -175,7 +178,12 @@ func (s *Service) authenticateRunner(ctx context.Context, runnerID, ts int64, no
 		return "", time.Time{}, Reject("随机数已使用过")
 	}
 	exp := time.Now().Add(AccessTokenTTL)
-	return s.keys.SignToken(auth.Claims{Sub: runnerID, Exp: exp.Unix(), Aud: AccessTokenAudience}), exp, nil
+	return s.keys.SignToken(auth.Claims{
+		Sub:   runnerID,
+		Exp:   exp.Unix(),
+		Aud:   AccessTokenAudience,
+		KeyFP: auth.PublicKeyFingerprint(pub),
+	}), exp, nil
 }
 
 func (s *Service) authorizeHeader(ctx context.Context, h http.Header) (int64, error) {
@@ -188,7 +196,8 @@ func (s *Service) authorizeHeader(ctx context.Context, h http.Header) (int64, er
 		return 0, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("%w：%w", errUnauthenticated, err))
 	}
 	var state, kind string
-	err = s.db.QueryRow(ctx, `SELECT state, kind FROM runners WHERE id=$1`, c.Sub).Scan(&state, &kind)
+	var pub []byte
+	err = s.db.QueryRow(ctx, `SELECT state, kind, public_key FROM runners WHERE id=$1`, c.Sub).Scan(&state, &kind, &pub)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && state != store.RunnerActive) {
 		return 0, rpcerr.RunnerRevoked()
 	}
@@ -197,6 +206,10 @@ func (s *Service) authorizeHeader(ctx context.Context, h http.Header) (int64, er
 	}
 	if kind != store.RunnerKindCI {
 		return 0, connect.NewError(connect.CodePermissionDenied, errors.New("这个接口只接受 CI Runner"))
+	}
+	wantFP := auth.PublicKeyFingerprint(pub)
+	if wantFP == "" || subtle.ConstantTimeCompare([]byte(c.KeyFP), []byte(wantFP)) != 1 {
+		return 0, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("%w：Runner 凭据已轮换，请重新认证", errUnauthenticated))
 	}
 	return c.Sub, nil
 }

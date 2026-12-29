@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -210,7 +212,7 @@ func (s *Service) FetchCredentials(context.Context, *connect.Request[runnerv1.Fe
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("FetchCredentials 已停用"))
 }
 
-// FetchSecrets 下发 job 引用的 secret（校验与 credentialJob 相同），不签发任何 token。
+// FetchSecrets 下发 job 引用的 secret（校验与 credentialJob 相同且要求租约未过期），不签发任何 token。
 func (s *Service) FetchSecrets(ctx context.Context, req *connect.Request[runnerv1.FetchSecretsRequest]) (*connect.Response[runnerv1.FetchSecretsResponse], error) {
 	id, err := s.authorize(ctx, req)
 	if err != nil {
@@ -218,6 +220,9 @@ func (s *Service) FetchSecrets(ctx context.Context, req *connect.Request[runnerv
 	}
 	c, err := s.credentialJob(ctx, id, req.Msg.Ref)
 	if err != nil {
+		return nil, err
+	}
+	if err := leasedAttempt(ctx, s.db, id, req.Msg.Ref); err != nil {
 		return nil, err
 	}
 	secrets, err := s.secrets(ctx, c)
@@ -249,15 +254,14 @@ func (s *Service) Heartbeat(ctx context.Context, req *connect.Request[runnerv1.H
 		return nil, err
 	}
 	// 旧版 Runner 不上报进度（nil）：保留原值（NULL），Dashboard 显示"进度暂不可用"
-	var prog []byte
 	if p := req.Msg.Progress; p != nil {
-		if prog, err = json.Marshal(progressFromProto(p, req.Msg.CurrentStep, time.Now())); err != nil {
+		prog, err := json.Marshal(progressFromProto(p, req.Msg.CurrentStep, time.Now()))
+		if err != nil {
 			return nil, err
 		}
-	}
-	if _, err := s.db.Exec(ctx, `UPDATE attempts SET current_step=$2, progress=coalesce($3::jsonb, progress) WHERE id=$1`,
-		ref.AttemptId, req.Msg.CurrentStep, prog); err != nil {
-		return nil, err
+		if _, err := s.db.Exec(ctx, `UPDATE attempts SET progress=$2::jsonb WHERE id=$1`, ref.AttemptId, prog); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := s.db.Exec(ctx, `UPDATE runners SET last_seen_at=now() WHERE id=$1`, id); err != nil {
 		return nil, err
@@ -339,19 +343,29 @@ func (s *Service) PrepareUpload(ctx context.Context, req *connect.Request[runner
 	return connect.NewResponse(resp), nil
 }
 
-// PrepareDownload 返回 CAS 对象的下载地址（预签名 URL）。
+// PrepareDownload 返回 CAS 对象的下载地址（预签名 URL），仅允许当前 job 的上游输出 manifest 及其引用的文件对象。
 func (s *Service) PrepareDownload(ctx context.Context, req *connect.Request[runnerv1.PrepareDownloadRequest]) (*connect.Response[runnerv1.PrepareDownloadResponse], error) {
 	id, err := s.authorize(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.attemptJob(ctx, s.db, id, req.Msg.Ref, false); err != nil {
+	j, err := s.attemptJob(ctx, s.db, id, req.Msg.Ref, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range req.Msg.Digests {
+		if !cas.ValidDigest(d) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("无效的 digest %q", d))
+		}
+	}
+	allowed, err := s.allowedDownloadDigests(ctx, j)
+	if err != nil {
 		return nil, err
 	}
 	resp := &runnerv1.PrepareDownloadResponse{}
 	for _, d := range req.Msg.Digests {
-		if !cas.ValidDigest(d) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("无效的 digest %q", d))
+		if !allowed[d] {
+			return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("对象 %s 不属于当前任务的输入", d))
 		}
 		has, err := s.cas.Has(ctx, d)
 		if err != nil {
@@ -363,6 +377,42 @@ func (s *Service) PrepareDownload(ctx context.Context, req *connect.Request[runn
 		resp.Downloads = append(resp.Downloads, &runnerv1.UploadTarget{Digest: d, Url: s.keys.CASURL(auth.CASOpGet, d, casURLTTL)})
 	}
 	return connect.NewResponse(resp), nil
+}
+
+func (s *Service) allowedDownloadDigests(ctx context.Context, j *cistore.Job) (map[string]bool, error) {
+	allowed := make(map[string]bool)
+	for _, f := range j.Spec.Fetch {
+		var rm *string
+		err := s.db.QueryRow(ctx, `SELECT result_manifest FROM jobs WHERE run_id=$1 AND rerun=$2 AND job_key=$3`,
+			j.RunID, j.Rerun, f.JobKey).Scan(&rm)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && rm == nil) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		od, err := s.engine.OutputManifest(ctx, *rm, f.Output)
+		if _, ok := errors.AsType[*engine.NoSuchOutputError](err); ok || errors.Is(err, cas.ErrNotFound) || errors.Is(err, cas.ErrInvalidObject) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		allowed[od] = true
+		var om cas.OutputManifest
+		if err := cas.ReadJSON(ctx, s.cas, od, &om); err != nil {
+			if errors.Is(err, cas.ErrNotFound) || errors.Is(err, cas.ErrInvalidObject) {
+				continue
+			}
+			return nil, err
+		}
+		for _, fe := range om.Files {
+			if fe.Symlink == "" && cas.ValidDigest(fe.Digest) {
+				allowed[fe.Digest] = true
+			}
+		}
+	}
+	return allowed, nil
 }
 
 // Complete 提交 attempt 的结果；(attempt_id, epoch) 不是当前值时返回 STALE_EPOCH，保证结果只提交一次。
@@ -476,7 +526,9 @@ func normalizeRetireReason(raw string) string {
 	}
 }
 
-// verifyResult 检查结果 manifest 引用的对象都已存在（PLAN #10.2）。
+const maxManifestSymlinkHops = 40
+
+// verifyResult 检查结果 manifest 的路径/符号链接边界与引用对象完整性和大小（PLAN #10.2）。
 func (s *Service) verifyResult(ctx context.Context, digest string) error {
 	if !cas.ValidDigest(digest) {
 		return fmt.Errorf("结果 manifest 的 digest 无效：%q", digest)
@@ -500,17 +552,23 @@ func (s *Service) verifyResult(ctx context.Context, digest string) error {
 		if om.Schema != cas.OutputSchema {
 			return fmt.Errorf("输出 %s 的 manifest schema 不正确：%s", name, om.Schema)
 		}
+		if err := verifyOutputEntries(name, om.Files); err != nil {
+			return err
+		}
 		digests = append(digests, od)
 		for _, f := range om.Files {
 			if f.Symlink != "" {
 				continue
 			}
-			ok, err := s.cas.Has(ctx, f.Digest)
+			actualSize, err := s.cas.Size(ctx, f.Digest)
+			if errors.Is(err, cas.ErrNotFound) {
+				return fmt.Errorf("输出 %s 的文件 %s（%s）没有上传", name, f.Path, f.Digest)
+			}
 			if err != nil {
 				return err
 			}
-			if !ok {
-				return fmt.Errorf("输出 %s 的文件 %s（%s）没有上传", name, f.Path, f.Digest)
+			if actualSize != f.Size {
+				return fmt.Errorf("输出 %s 的文件 %s 大小不符（声明 %d，实际 %d）", name, f.Path, f.Size, actualSize)
 			}
 			digests = append(digests, f.Digest)
 		}
@@ -519,6 +577,113 @@ func (s *Service) verifyResult(ctx context.Context, digest string) error {
 		return fmt.Errorf("刷新产物引用时间：%w", err)
 	}
 	return nil
+}
+
+func verifyOutputEntries(output string, files []cas.FileEntry) error {
+	seen := make(map[string]bool, len(files))
+	symlinks := make(map[string]string)
+	for _, f := range files {
+		if !validManifestPath(f.Path) {
+			return fmt.Errorf("输出 %s 的文件路径无效：%q", output, f.Path)
+		}
+		if seen[f.Path] {
+			return fmt.Errorf("输出 %s 存在重复文件路径：%q", output, f.Path)
+		}
+		seen[f.Path] = true
+		if f.Symlink != "" {
+			if f.Digest != "" || f.Size != 0 {
+				return fmt.Errorf("输出 %s 的符号链接 %q 不能携带 digest 或 size", output, f.Path)
+			}
+			symlinks[f.Path] = f.Symlink
+			continue
+		}
+		if !cas.ValidDigest(f.Digest) {
+			return fmt.Errorf("输出 %s 的文件 %q digest 无效：%q", output, f.Path, f.Digest)
+		}
+		if f.Size < 0 {
+			return fmt.Errorf("输出 %s 的文件 %q 大小无效：%d", output, f.Path, f.Size)
+		}
+	}
+	for _, f := range files {
+		for dir := path.Dir(f.Path); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			if seen[dir] {
+				return fmt.Errorf("输出 %s 的路径 %q 与上层条目 %q 冲突", output, f.Path, dir)
+			}
+		}
+	}
+	for linkPath, target := range symlinks {
+		if !manifestSymlinkWithinRoot(linkPath, target, symlinks) {
+			return fmt.Errorf("输出 %s 的符号链接 %q 目标越界或循环：%q", output, linkPath, target)
+		}
+	}
+	return nil
+}
+
+func validManifestPath(p string) bool {
+	if p == "" || strings.ContainsAny(p, "\\\x00") || strings.HasPrefix(p, "/") {
+		return false
+	}
+	if path.Clean(p) != p || p == "." || p == ".." || strings.HasPrefix(p, "../") {
+		return false
+	}
+	if hasDrivePrefix(p) {
+		return false
+	}
+	return filepath.IsLocal(filepath.FromSlash(p))
+}
+
+func hasDrivePrefix(p string) bool {
+	return len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z'))
+}
+
+func manifestSymlinkWithinRoot(linkPath, target string, symlinks map[string]string) bool {
+	if target == "" || strings.ContainsAny(target, "\\\x00") || strings.HasPrefix(target, "/") || hasDrivePrefix(target) {
+		return false
+	}
+	var cur []string
+	if dir := path.Dir(linkPath); dir != "." {
+		cur = strings.Split(dir, "/")
+	}
+	pending := splitPOSIXPath(target)
+	hops := 0
+	for len(pending) > 0 {
+		comp := pending[0]
+		pending = pending[1:]
+		switch comp {
+		case "", ".":
+			continue
+		case "..":
+			if len(cur) == 0 {
+				return false
+			}
+			cur = cur[:len(cur)-1]
+			continue
+		}
+		cur = append(cur, comp)
+		joined := strings.Join(cur, "/")
+		if nextTarget, ok := symlinks[joined]; ok {
+			hops++
+			if hops > maxManifestSymlinkHops {
+				return false
+			}
+			if nextTarget == "" || strings.ContainsAny(nextTarget, "\\\x00") || strings.HasPrefix(nextTarget, "/") || hasDrivePrefix(nextTarget) {
+				return false
+			}
+			cur = cur[:len(cur)-1]
+			pending = append(splitPOSIXPath(nextTarget), pending...)
+		}
+	}
+	return true
+}
+
+func splitPOSIXPath(p string) []string {
+	var out []string
+	for part := range strings.SplitSeq(p, "/") {
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 // outcomeFromProto 把 Runner 上报的结果转换为 attempts.outcome 的取值；未知值返回空字符串。

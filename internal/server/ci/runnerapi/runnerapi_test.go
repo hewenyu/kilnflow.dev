@@ -108,15 +108,14 @@ func TestService_Heartbeat(t *testing.T) {
 	if resp.LeaseExpiresAt != s.Lease.Unix() {
 		t.Fatalf("返回的租约到期时间 %d 应与数据库一致 %d", resp.LeaseExpiresAt, s.Lease.Unix())
 	}
-	var step int
 	var startedStep bool
 	var seen time.Time
-	if err := h.db.QueryRow(t.Context(), `SELECT a.current_step, j.started_step, r.last_seen_at FROM attempts a JOIN jobs j ON j.id=a.job_id
-		JOIN runners r ON r.id=a.runner_id WHERE a.id=$1`, ref.AttemptId).Scan(&step, &startedStep, &seen); err != nil {
+	if err := h.db.QueryRow(t.Context(), `SELECT j.started_step, r.last_seen_at FROM attempts a JOIN jobs j ON j.id=a.job_id
+		JOIN runners r ON r.id=a.runner_id WHERE a.id=$1`, ref.AttemptId).Scan(&startedStep, &seen); err != nil {
 		t.Fatal(err)
 	}
-	if step != 2 || !startedStep || time.Since(seen) > time.Minute {
-		t.Fatalf("应记录当前 step 2、已开始执行 step、Runner 在线：step=%d started=%v seen=%v", step, startedStep, seen)
+	if !startedStep || time.Since(seen) > time.Minute {
+		t.Fatalf("应记录已开始执行 step、Runner 在线：started=%v seen=%v", startedStep, seen)
 	}
 
 	// 请求取消后，心跳返回取消指令（仍然续租，等 Runner 确认）
@@ -229,6 +228,10 @@ func TestService_Complete_afterRequeue(t *testing.T) {
 // 缺少 outcome 时返回 InvalidArgument。
 func TestService_Complete_verifyResult(t *testing.T) {
 	t.Parallel()
+	putOutput := func(h *harness, files []cas.FileEntry) string {
+		od := h.putBlob(store.MustJSON(cas.OutputManifest{Schema: cas.OutputSchema, Files: files}))
+		return h.putBlob(store.MustJSON(cas.ResultManifest{Schema: cas.ResultSchema, Outputs: map[string]string{"dist": od}}))
+	}
 	tests := []struct {
 		name     string
 		manifest func(h *harness) string
@@ -238,6 +241,45 @@ func TestService_Complete_verifyResult(t *testing.T) {
 		{"manifest 不存在", func(*harness) string { return cas.Digest([]byte("missing")) }, "读取结果 manifest"},
 		{"schema 不对", func(h *harness) string { return h.putBlob([]byte(`{"schema":"other"}`)) }, "schema 不正确"},
 		{"输出的文件没有上传", func(h *harness) string { return h.putResult("dist", map[string]string{"app": "data"}, false) }, "没有上传"},
+		{"文件路径越界", func(h *harness) string {
+			d := h.putBlob([]byte("data"))
+			return putOutput(h, []cas.FileEntry{{Path: "../evil", Digest: d, Size: 4}})
+		}, "文件路径无效"},
+		{"文件路径含反斜杠", func(h *harness) string {
+			d := h.putBlob([]byte("data"))
+			return putOutput(h, []cas.FileEntry{{Path: `a\b`, Digest: d, Size: 4}})
+		}, "文件路径无效"},
+		{"文件路径绝对路径", func(h *harness) string {
+			d := h.putBlob([]byte("data"))
+			return putOutput(h, []cas.FileEntry{{Path: "/etc/passwd", Digest: d, Size: 4}})
+		}, "文件路径无效"},
+		{"文件路径重复", func(h *harness) string {
+			d := h.putBlob([]byte("data"))
+			return putOutput(h, []cas.FileEntry{{Path: "app", Digest: d, Size: 4}, {Path: "app", Digest: d, Size: 4}})
+		}, "重复文件路径"},
+		{"路径与上层条目冲突", func(h *harness) string {
+			d := h.putBlob([]byte("data"))
+			return putOutput(h, []cas.FileEntry{{Path: "a", Digest: d, Size: 4}, {Path: "a/b", Digest: d, Size: 4}})
+		}, "上层条目"},
+		{"符号链接目标越界", func(h *harness) string {
+			return putOutput(h, []cas.FileEntry{{Path: "dir/link", Symlink: "../../outside"}})
+		}, "目标越界或循环"},
+		{"符号链接链式越界", func(h *harness) string {
+			return putOutput(h, []cas.FileEntry{
+				{Path: "a/sub", Symlink: ".."},
+				{Path: "a/escape", Symlink: "sub/../outside"},
+			})
+		}, "目标越界或循环"},
+		{"符号链接循环", func(h *harness) string {
+			return putOutput(h, []cas.FileEntry{
+				{Path: "a", Symlink: "b"},
+				{Path: "b", Symlink: "a"},
+			})
+		}, "目标越界或循环"},
+		{"文件声明大小与实际不符", func(h *harness) string {
+			d := h.putBlob([]byte("data"))
+			return putOutput(h, []cas.FileEntry{{Path: "app", Digest: d, Size: 999}})
+		}, "大小不符"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -265,18 +307,37 @@ func TestService_Complete_verifyResult(t *testing.T) {
 	})
 }
 
-// PrepareUpload 只为 CAS 中还没有的对象签发上传地址；PrepareDownload 签发下载地址，对象不存在时 NotFound。
-// 签发的地址只能用于对应的操作。
+// PrepareUpload 只为 CAS 中还没有的对象签发上传地址；PrepareDownload 仅允许当前 job 上游输出中的对象，
+// 跨 job 对象返回 PermissionDenied，缺失对象返回 NotFound。签发的地址只能用于对应的操作。
 func TestService_PrepareUploadDownload(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	r := h.enrollRunner()
-	_, ref := h.claimOne(r)
+	run := h.addRun(h.addRepo())
 	have := h.putBlob([]byte("already there"))
 	h.exec(`INSERT INTO blobs (digest, size, last_ref_at) VALUES ($1, 13, now()-interval '1 day')`, have)
 	missing := cas.Digest([]byte("new object"))
+	unrelated := h.putBlob([]byte("other job secret artifact"))
 	// 文件在、blobs 中没有记录（记录已被保留策略的清理删除，PLAN #10.4）：同样要求重新上传
 	orphan := h.putBlob([]byte("no record"))
+
+	omDigest := h.putBlob(store.MustJSON(cas.OutputManifest{
+		Schema: cas.OutputSchema,
+		Files: []cas.FileEntry{
+			{Path: "have.txt", Digest: have, Size: 13},
+			{Path: "missing.txt", Digest: missing, Size: 10},
+		},
+	}))
+	rmDigest := h.putBlob(store.MustJSON(cas.ResultManifest{
+		Schema:  cas.ResultSchema,
+		Outputs: map[string]string{"dist": omDigest},
+	}))
+	h.exec(`INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state, result_manifest)
+		VALUES ('normal', $1, 'build', 'build', 'build', '{}', 'linux/arm64', 'oci', 'succeeded', $2)`, run, rmDigest)
+	h.addJob(run, func(j *jobRow) {
+		j.spec.Fetch = []workflow.FetchRef{{JobKey: "build", Output: "dist", To: "in/"}}
+	})
+	ref := r.mustAcquire(1, 1)[0].Ref
 
 	up, err := h.client.PrepareUpload(t.Context(), withAuth(r.token, &runnerv1.PrepareUploadRequest{
 		Ref:   ref,
@@ -300,16 +361,20 @@ func TestService_PrepareUploadDownload(t *testing.T) {
 		t.Fatalf("无效的 digest 应返回 InvalidArgument：%v", err)
 	}
 
-	down, err := h.client.PrepareDownload(t.Context(), withAuth(r.token, &runnerv1.PrepareDownloadRequest{Ref: ref, Digests: []string{have}}))
+	down, err := h.client.PrepareDownload(t.Context(), withAuth(r.token, &runnerv1.PrepareDownloadRequest{Ref: ref, Digests: []string{omDigest, have}}))
 	if err != nil {
 		t.Fatalf("PrepareDownload：%v", err)
 	}
-	if len(down.Msg.Downloads) != 1 {
+	if len(down.Msg.Downloads) != 2 {
 		t.Fatalf("下载地址：%+v", down.Msg.Downloads)
 	}
-	checkURL(t, h, down.Msg.Downloads[0].Url, have, auth.CASOpGet)
+	checkURL(t, h, down.Msg.Downloads[0].Url, omDigest, auth.CASOpGet)
+	checkURL(t, h, down.Msg.Downloads[1].Url, have, auth.CASOpGet)
+	if _, err := h.client.PrepareDownload(t.Context(), withAuth(r.token, &runnerv1.PrepareDownloadRequest{Ref: ref, Digests: []string{unrelated}})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("跨 job 的无关对象应返回 PermissionDenied：%v", err)
+	}
 	if _, err := h.client.PrepareDownload(t.Context(), withAuth(r.token, &runnerv1.PrepareDownloadRequest{Ref: ref, Digests: []string{missing}})); connect.CodeOf(err) != connect.CodeNotFound {
-		t.Fatalf("不存在的对象应返回 NotFound：%v", err)
+		t.Fatalf("上游声明但 CAS 不存在的对象应返回 NotFound：%v", err)
 	}
 	if _, err := h.client.PrepareDownload(t.Context(), withAuth(r.token, &runnerv1.PrepareDownloadRequest{Ref: ref, Digests: []string{"sha256:../x"}})); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("无效的 digest 应返回 InvalidArgument：%v", err)
@@ -736,5 +801,44 @@ func TestFinitePositive(t *testing.T) {
 		if got := finitePositive(c.v); got != c.want {
 			t.Errorf("finitePositive(%v) = %v，期望 %v", c.v, got, c.want)
 		}
+	}
+}
+
+func TestVerifyOutputEntries(t *testing.T) {
+	t.Parallel()
+	okDigest := cas.Digest([]byte("data"))
+	valid := []cas.FileEntry{
+		{Path: "bin/app", Digest: okDigest, Size: 4, Exec: true},
+		{Path: "bin/latest", Symlink: "app"},
+		{Path: "dir/sub/link", Symlink: "../.."},
+	}
+	if err := verifyOutputEntries("dist", valid); err != nil {
+		t.Fatalf("合法输出应通过校验：%v", err)
+	}
+	cases := []struct {
+		name    string
+		files   []cas.FileEntry
+		wantErr string
+	}{
+		{"空路径", []cas.FileEntry{{Path: "", Digest: okDigest, Size: 4}}, "文件路径无效"},
+		{"上级目录越界", []cas.FileEntry{{Path: "../evil", Digest: okDigest, Size: 4}}, "文件路径无效"},
+		{"绝对路径", []cas.FileEntry{{Path: "/etc/passwd", Digest: okDigest, Size: 4}}, "文件路径无效"},
+		{"反斜杠", []cas.FileEntry{{Path: `a\b`, Digest: okDigest, Size: 4}}, "文件路径无效"},
+		{"盘符", []cas.FileEntry{{Path: "C:/a", Digest: okDigest, Size: 4}}, "文件路径无效"},
+		{"重复路径", []cas.FileEntry{{Path: "a", Digest: okDigest, Size: 4}, {Path: "a", Digest: okDigest, Size: 4}}, "重复文件路径"},
+		{"父路径冲突", []cas.FileEntry{{Path: "a", Digest: okDigest, Size: 4}, {Path: "a/b", Digest: okDigest, Size: 4}}, "上层条目"},
+		{"符号链接带 digest", []cas.FileEntry{{Path: "l", Symlink: "a", Digest: okDigest}}, "不能携带"},
+		{"符号链接绝对目标", []cas.FileEntry{{Path: "l", Symlink: "/etc/passwd"}}, "目标越界或循环"},
+		{"符号链接越界", []cas.FileEntry{{Path: "d/l", Symlink: "../../out"}}, "目标越界或循环"},
+		{"符号链接链式越界", []cas.FileEntry{{Path: "a/s", Symlink: ".."}, {Path: "a/e", Symlink: "s/../out"}}, "目标越界或循环"},
+		{"符号链接循环", []cas.FileEntry{{Path: "a", Symlink: "b"}, {Path: "b", Symlink: "a"}}, "目标越界或循环"},
+		{"负数大小", []cas.FileEntry{{Path: "a", Digest: okDigest, Size: -1}}, "大小无效"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := verifyOutputEntries("dist", tc.files); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("verifyOutputEntries = %v，期望包含 %q", err, tc.wantErr)
+			}
+		})
 	}
 }
