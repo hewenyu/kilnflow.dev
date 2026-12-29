@@ -293,17 +293,20 @@ func TestWIFErrorClassificationAndTokenRedaction(t *testing.T) {
 	t.Parallel()
 
 	const (
-		secretOIDCJWT = "eyJhbGciOiJSUzI1NiJ9.super-secret-oidc-payload.sig12345"
-		secretFedTok  = "ya29.super-secret-federated-token-value"
+		secretOIDCJWT   = "eyJhbGciOiJSUzI1NiJ9.super-secret-oidc-payload.sig12345"
+		secretFedTok    = "ya29.super-secret-federated-token-value"
+		secretAccessTok = "ya29.super-secret-compute-access-token-value"
 	)
 
 	cases := []struct {
-		name      string
-		stsStatus int
-		stsBody   string
-		iamStatus int
-		iamBody   string
-		wantKind  cloud.ErrorKind
+		name          string
+		stsStatus     int
+		stsBody       string
+		iamStatus     int
+		iamBody       string
+		computeStatus int
+		computeBody   string
+		wantKind      cloud.ErrorKind
 	}{
 		{
 			name:      "STS 缺少 OIDC 信任返回 ErrAuth 且脱敏 JWT",
@@ -347,19 +350,32 @@ func TestWIFErrorClassificationAndTokenRedaction(t *testing.T) {
 			iamBody:   `{"error":{"code":429,"message":"rate limit exceeded"}}`,
 			wantKind:  cloud.ErrTransient,
 		},
+		{
+			name:          "Compute 403 回显访问令牌返回 ErrAuth 且脱敏 accessToken",
+			stsStatus:     http.StatusOK,
+			stsBody:       fmt.Sprintf(`{"access_token":%q,"expires_in":3600}`, secretFedTok),
+			iamStatus:     http.StatusOK,
+			iamBody:       fmt.Sprintf(`{"accessToken":%q,"expireTime":"2026-12-29T13:00:00Z"}`, secretAccessTok),
+			computeStatus: http.StatusForbidden,
+			computeBody:   fmt.Sprintf(`{"error":{"code":403,"message":"Compute denied for bearer %s"}}`, secretAccessTok),
+			wantKind:      cloud.ErrAuth,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/sts":
+				switch {
+				case r.URL.Path == "/sts":
 					w.WriteHeader(tc.stsStatus)
 					fmt.Fprint(w, tc.stsBody)
-				default:
+				case strings.HasPrefix(r.URL.Path, "/v1/projects/-/serviceAccounts/"):
 					w.WriteHeader(tc.iamStatus)
 					fmt.Fprint(w, tc.iamBody)
+				default:
+					w.WriteHeader(tc.computeStatus)
+					fmt.Fprint(w, tc.computeBody)
 				}
 			}))
 			defer srv.Close()
@@ -388,7 +404,7 @@ func TestWIFErrorClassificationAndTokenRedaction(t *testing.T) {
 				t.Fatalf("期望错误类型 %s，实际 %v", tc.wantKind, err)
 			}
 			errMsg := err.Error()
-			if strings.Contains(errMsg, secretOIDCJWT) || strings.Contains(errMsg, secretFedTok) {
+			if strings.Contains(errMsg, secretOIDCJWT) || strings.Contains(errMsg, secretFedTok) || strings.Contains(errMsg, secretAccessTok) {
 				t.Fatalf("错误消息绝不能泄露令牌原文：%s", errMsg)
 			}
 		})

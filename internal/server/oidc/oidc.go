@@ -384,12 +384,16 @@ func (i *Issuer) Register(mux *http.ServeMux) {
 }
 
 func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
+	if i.validateIssuerURL() != nil {
+		http.NotFound(w, r)
+		return
+	}
 	hasActive, err := i.hasActiveKey(r.Context())
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if !hasActive || i.issuerURL == "" {
+	if !hasActive {
 		http.NotFound(w, r)
 		return
 	}

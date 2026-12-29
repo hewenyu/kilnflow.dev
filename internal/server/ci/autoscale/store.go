@@ -118,7 +118,7 @@ func (s *Store) CreateProvider(ctx context.Context, in ProviderInput) (*CloudPro
 		var id int64
 		if err := tx.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind, enabled, max_instances, config, credentials_hint)
 			VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-			in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, in.CredentialsHint).Scan(&id); err != nil {
+			in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, hint).Scan(&id); err != nil {
 			return err
 		}
 		sealed, err := secretbox.Seal(s.masterKey, providerCredAAD(id), in.Credentials)
@@ -176,9 +176,12 @@ func (s *Store) UpdateProvider(ctx context.Context, id int64, in ProviderInput) 
 	if in.MaxInstances < 0 {
 		return nil, errors.New("云账号实例上限不能为负数")
 	}
+	if in.ClearCredentials && len(in.Credentials) > 0 {
+		return nil, errors.New("不能同时提供新凭据并清空云账号凭据")
+	}
 	cfg := defaultJSONObject(in.Config)
+	hint := strings.TrimSpace(in.CredentialsHint)
 	if len(in.Credentials) == 0 {
-		hint := strings.TrimSpace(in.CredentialsHint)
 		if in.ClearCredentials {
 			if hint == "" {
 				return nil, errors.New("清空云账号凭据时必须提供无密钥凭据提示")
@@ -204,7 +207,7 @@ func (s *Store) UpdateProvider(ctx context.Context, id int64, in ProviderInput) 
 		SET name=$2, kind=$3, enabled=$4, max_instances=$5, config=$6,
 			credentials_ct=$7, credentials_dek=$8, credentials_hint=$9, updated_at=now()
 		WHERE id=$1 RETURNING `+providerCols,
-		id, in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, sealed.Ciphertext, sealed.WrappedDEK, in.CredentialsHint))
+		id, in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, sealed.Ciphertext, sealed.WrappedDEK, hint))
 }
 
 // DeleteProvider 删除云账号（级联删除其模板与实例记录）。

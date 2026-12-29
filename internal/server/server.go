@@ -120,6 +120,7 @@ type Server struct {
 	autoTag *autotag.Service
 	// gitCred 是按操作签发 git 凭据的登记；没有配置 GitHub App 时为 nil。
 	gitCred   *gitcred.Registry
+	cloud     *cloud.Registry
 	autoscale *autoscale.Controller
 	admin     *admin.Service
 	dashboard *web.Dashboard
@@ -230,12 +231,12 @@ func (s *Server) init(ctx context.Context) error {
 	s.publish = publish.New(publish.Config{WorkDir: publishDir, MasterKey: s.cfg.MasterKey}, publish.Deps{
 		DB: s.db, GitHub: s.gh, CAS: s.cas, Engine: s.engine, Outbox: s.outbox, Logs: s.logs, Hub: s.hub, Log: s.log,
 	})
-	cloudReg := cloud.NewRegistry(gcp.NewDriver(gcp.WithOIDCSigner(s.oidc)))
+	s.cloud = cloud.NewRegistry(gcp.NewDriver(gcp.WithOIDCSigner(s.oidc)))
 	autoscaleStore := autoscale.NewStore(s.db, s.cfg.MasterKey)
 	s.autoscale = autoscale.NewController(autoscale.ControllerConfig{
 		PublicURL: s.cfg.PublicURL,
 	}, autoscale.ControllerDeps{
-		DB: s.db, Store: autoscaleStore, Registry: cloudReg, Hub: s.hub, Log: s.log,
+		DB: s.db, Store: autoscaleStore, Registry: s.cloud, Hub: s.hub, Log: s.log,
 	})
 
 	// 合并
@@ -276,7 +277,7 @@ func (s *Server) init(ctx context.Context) error {
 	}, admin.Deps{
 		DB: s.db, Engine: s.engine, Planner: s.planner, Ingest: s.ingest, Logs: s.logs, CAS: s.cas,
 		Keys: s.keys, AppSlug: s.appSlug,
-		MergeQueue: s.mergeQueue, AutoTag: s.autoTag, Autoscale: autoscaleStore, Cloud: cloudReg, Hub: s.hub, Log: s.log,
+		MergeQueue: s.mergeQueue, AutoTag: s.autoTag, Autoscale: autoscaleStore, Cloud: s.cloud, Hub: s.hub, Log: s.log,
 	})
 	s.dashboard, err = web.New(web.Config{
 		PublicURL:           s.cfg.PublicURL,

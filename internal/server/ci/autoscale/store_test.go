@@ -239,10 +239,21 @@ func TestStoreKeylessProviderLifecycle(t *testing.T) {
 		Enabled:         true,
 		MaxInstances:    2,
 		Credentials:     []byte(`{"private_key":"old-secret"}`),
-		CredentialsHint: "old@demo (key:12345678)",
+		CredentialsHint: "  old@demo (key:12345678)  ",
 	})
-	if err != nil || !pKey.HasCredentials {
+	if err != nil || !pKey.HasCredentials || pKey.CredentialsHint != "old@demo (key:12345678)" {
 		t.Fatalf("创建密钥账号失败：p=%+v err=%v", pKey, err)
+	}
+	if _, err := s.UpdateProvider(ctx, pKey.ID, ProviderInput{
+		Name:             "gcp-migrate",
+		Kind:             "gcp",
+		Enabled:          true,
+		MaxInstances:     2,
+		Credentials:      []byte(`{"private_key":"conflict"}`),
+		CredentialsHint:  "conflict",
+		ClearCredentials: true,
+	}); err == nil {
+		t.Fatal("ClearCredentials=true 与非空 Credentials 冲突时应失败")
 	}
 	if _, err := s.UpdateProvider(ctx, pKey.ID, ProviderInput{
 		Name:             "gcp-migrate",

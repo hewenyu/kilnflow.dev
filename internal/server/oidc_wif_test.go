@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
-	"github.com/hewenyu/kilnflow.dev/internal/cloud/gcp"
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/oidc"
@@ -232,7 +231,10 @@ func TestServerOIDCRoutesAndWIFRestartRenewal(t *testing.T) {
 		"iam_credentials_url": %q
 	}`, projectID, wantAud, controlSA, wantSub, fakeGCP.srv.URL, fakeGCP.srv.URL+"/sts/v1/token", fakeGCP.srv.URL))
 
-	drv1 := gcp.NewDriver(gcp.WithHTTPClient(fakeGCP.srv.Client()), gcp.WithOIDCSigner(srv1.OIDC()))
+	drv1, ok := srv1.cloud.Get(cloud.KindGCP)
+	if !ok {
+		t.Fatal("Server 未注册 GCP 云驱动")
+	}
 	hint, err := drv1.ValidateProviderConfig(cfgJSON, nil)
 	if err != nil {
 		t.Fatalf("ValidateProviderConfig 失败：%v", err)
@@ -289,7 +291,10 @@ func TestServerOIDCRoutesAndWIFRestartRenewal(t *testing.T) {
 	if err != nil || creds2 != nil {
 		t.Fatalf("重启后无密钥账号 DecryptProviderCredentials = (%q, %v)", creds2, err)
 	}
-	drv2 := gcp.NewDriver(gcp.WithHTTPClient(fakeGCP.srv.Client()), gcp.WithOIDCSigner(srv2.OIDC()))
+	drv2, ok := srv2.cloud.Get(cloud.KindGCP)
+	if !ok {
+		t.Fatal("重启后 Server 未注册 GCP 云驱动")
+	}
 	p2, err := drv2.Open(loadedProv.Config, creds2)
 	if err != nil {
 		t.Fatalf("重启后 Open 失败：%v", err)

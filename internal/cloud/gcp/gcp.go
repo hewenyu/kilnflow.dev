@@ -588,6 +588,9 @@ func (p *provider) doJSON(ctx context.Context, method, endpoint string, payload 
 	if err != nil {
 		return 0, nil, &cloud.CloudError{Kind: cloud.ErrTransient, Message: "读取 GCP API 响应失败", Err: err}
 	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		data = []byte(redactSecrets(string(data), token))
+	}
 	return resp.StatusCode, data, nil
 }
 

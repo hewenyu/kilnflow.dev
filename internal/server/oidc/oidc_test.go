@@ -219,12 +219,29 @@ func TestIssuerHTTPSRequirementAndExplicitHTTP(t *testing.T) {
 	if _, err := prodHTTP.SignToken(ctx, "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/k", "kiln:cloud:gcp:prod", 5*time.Minute); !errors.Is(err, ErrInsecureIssuer) {
 		t.Fatalf("生产模式非 HTTPS 应返回 ErrInsecureIssuer，实际 %v", err)
 	}
+	if _, err := prodHTTP.EnsureActiveKey(ctx); err != nil {
+		t.Fatalf("EnsureActiveKey 失败：%v", err)
+	}
+	prodMux := http.NewServeMux()
+	prodHTTP.Register(prodMux)
+	prodDisc := httptest.NewRecorder()
+	prodMux.ServeHTTP(prodDisc, httptest.NewRequest(http.MethodGet, "/oidc/.well-known/openid-configuration", nil))
+	if prodDisc.Code != http.StatusNotFound {
+		t.Fatalf("生产模式非 HTTPS 即使已初始化密钥 Discovery 也应返回 404，实际 %d", prodDisc.Code)
+	}
 
 	testHTTP := New(db, Config{
 		PublicURL:         "http://127.0.0.1:8080",
 		MasterKey:         testMasterKey(2),
 		AllowInsecureHTTP: true,
 	})
+	testMux := http.NewServeMux()
+	testHTTP.Register(testMux)
+	testDisc := httptest.NewRecorder()
+	testMux.ServeHTTP(testDisc, httptest.NewRequest(http.MethodGet, "/oidc/.well-known/openid-configuration", nil))
+	if testDisc.Code != http.StatusOK {
+		t.Fatalf("显式允许 HTTP 时 Discovery 应返回 200，实际 %d", testDisc.Code)
+	}
 	tok, err := testHTTP.SignToken(ctx, "aud-1", "sub-1", 5*time.Minute)
 	if err != nil {
 		t.Fatalf("显式允许 HTTP 时 SignToken 失败：%v", err)
