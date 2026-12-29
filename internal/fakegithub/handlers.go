@@ -56,8 +56,6 @@ func (s *Server) routes() http.Handler {
 	h("GET /repos/{owner}/{repo}/issues/{n}", s.getIssue)
 	h("POST /graphql", s.graphql)
 	h("GET /repos/{owner}/{repo}/pulls/{n}/files", s.pullFiles)
-	h("GET /repos/{owner}/{repo}/pulls/{n}/reviews", s.listReviews)
-	handle("POST /repos/{owner}/{repo}/pulls/{n}/reviews", s.createReview, pullRequests)
 	h("GET /repos/{owner}/{repo}/compare/{basehead}", s.compare)
 	h("GET /repos/{owner}/{repo}/contents/{path...}", s.getContents)
 

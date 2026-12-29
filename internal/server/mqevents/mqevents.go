@@ -1,5 +1,5 @@
 // Package mqevents 是合并领域（合并队列、自动打 tag）的 outbox 记录（PLAN #28.3、#29.4、#30.3）：在调用方的事务中通知合并队列和
-// 自动打 tag 的执行者。CI、AI 不直接调用本包，PR 验证结束时写 outbox.KindPRVerified，由组装层转交。
+// 自动打 tag 的执行者。CI 不直接调用本包，PR 验证结束时写 outbox.KindPRVerified，由组装层转交。
 package mqevents
 
 import (

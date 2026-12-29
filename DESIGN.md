@@ -141,7 +141,7 @@ components:
 
 ## Colors
 
-灰阶承担几乎全部界面，蓝表示链接和"当前"。frontmatter 为浅色值；代码写 Primer 变量，深色值由主题提供（`.impeccable/design.json` 的 `colorMeta`）。
+灰阶承担几乎全部界面，蓝表示链接和"当前"。frontmatter 为浅色值；代码写 Primer 变量，深色值由 Primer 主题提供。
 
 ### Primary
 - `--fgColor-accent`：链接、焦点轮廓；`--bgColor-accent-muted`：选中文字、正在查看的 attempt、info 通知条；`--bgColor-accent-emphasis`：跳转进度条。

@@ -207,7 +207,7 @@ job 只能是 `steps`（在 Runner 上执行）、`release`、`image` 之一，�
 | `url` | 必填 | 上传服务地址；不能重复 |
 | `token` | 必填 | **必须**引用 secret |
 | `name` | URL 的主机名 | 日志和发布结果中的目标名 |
-| `latest` / `prerelease` | `auto` | `auto`、`true`、`false`；规则同 GitHub Release，latest 比较的是 Kiln 向同一地址发布过的正式版本 |
+| `latest` / `prerelease` | `auto` | `auto`、`true`、`false`；规则同 GitHub Release，latest 比较的是同一仓库向同一 `url` 发布过的所有正式版本 |
 
 `release.verify-reproducible` 与 `release.runtimes` 能解析但**尚未实现**：用到时该发布 job 失败（与 `vm`、`image` 相同）。
 

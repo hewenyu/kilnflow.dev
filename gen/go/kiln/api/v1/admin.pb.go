@@ -142,7 +142,7 @@ type Runner struct {
 	// 本地缓存的总大小和最近一次上报的时间（Unix 秒，0 表示没有上报过）。
 	CacheBytes      int64 `protobuf:"varint,12,opt,name=cache_bytes,json=cacheBytes,proto3" json:"cache_bytes,omitempty"`
 	CacheReportedAt int64 `protobuf:"varint,13,opt,name=cache_reported_at,json=cacheReportedAt,proto3" json:"cache_reported_at,omitempty"`
-	// 总是 ci（AI Runner 见 AIRunner）。
+	// 总是 ci。
 	Kind string `protobuf:"bytes,14,opt,name=kind,proto3" json:"kind,omitempty"`
 	// 自升级（PLAN #27.6）。
 	Upgrade         *RunnerUpgradeInfo `protobuf:"bytes,15,opt,name=upgrade,proto3" json:"upgrade,omitempty"`

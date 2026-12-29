@@ -1,5 +1,5 @@
 // Package outbox 实现 kiln-server 的 outbox 投递机制（PLAN #7.8、#30.3）：领域在业务事务中写入"要同步哪个对象"，
-// 投递 worker 异步调用该类记录注册的处理函数（各领域在组装时注册，例如 CI 的 Check Run、AI 的 PR review、合并队列）。
+// 投递 worker 异步调用该类记录注册的处理函数（各领域在组装时注册，例如 CI 的 Check Run、合并队列）。
 //
 // 本包只有机制，不含领域的表和判断。
 package outbox
@@ -15,8 +15,8 @@ import (
 
 // outbox 记录的类型。
 const (
-	// KindPRVerified 是 PR 的一个验证（CI 的 PR run、AI 审计请求）结束的事件（PLAN #30.3）：由组装层注册的处理函数通知合并队列、
-	// 提名自动入队、通知 AI 开发的执行者。领域在结束的事务中写入，不直接访问其他领域的表。
+	// KindPRVerified 是 PR 的一个验证（CI 的 PR run）结束的事件（PLAN #30.3）：由组装层注册的处理函数通知合并队列、
+	// 提名自动入队。领域在结束的事务中写入，不直接访问其他领域的表。
 	KindPRVerified = "pr.verified"
 )
 

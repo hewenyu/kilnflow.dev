@@ -299,21 +299,40 @@ func TestDepViolationsDetects(t *testing.T) {
 	}
 }
 
-// protocolFree 是不能依赖任何 Runner 协议、生成代码和云 SDK 的包（含传递依赖），以及禁止的导入路径前缀（PLAN #32.4、I8）：
-// CI 调度核心与触发方无关，Native 的 runner.v1 和以后托管的 Provider SDK 都只出现在触发方。
+// protocolFree 是不能依赖任何 Runner 协议、生成代码、自研云驱动和云 SDK 的包前缀（含子包与传递依赖，PLAN #32.4、I8）：
+// CI 调度核心与触发方无关，Native 的 runner.v1、自研 internal/cloud 及第三方云 SDK 都只出现在触发方。
 var protocolFree = map[string][]string{
-	"internal/server/ci/scheduler": {modulePrefix + "gen/", "connectrpc.com/", "cloud.google.com/", "google.golang.org/api/", "google.golang.org/protobuf/"},
+	"internal/server/ci/scheduler": {
+		modulePrefix + "gen/",
+		modulePrefix + "internal/cloud",
+		"connectrpc.com/",
+		"cloud.google.com/",
+		"google.golang.org/api/",
+		"google.golang.org/protobuf/",
+	},
 }
 
-// protocolViolations 返回 protocolFree 中的包违反规则的依赖（"包 → 依赖"）。deps 的键是相对模块根的包路径，值是完整的导入路径。
+func matchesPkgPrefix(path, prefix string) bool {
+	if strings.HasSuffix(prefix, "/") {
+		return strings.HasPrefix(path, prefix)
+	}
+	return path == prefix || strings.HasPrefix(path, prefix+"/")
+}
+
+// protocolViolations 返回 protocolFree 中的包（含子包）违反规则的依赖（"包 → 依赖"）。deps 的键是相对模块根的包路径，值是完整的导入路径。
 func protocolViolations(deps map[string][]string) []string {
 	var out []string
-	for p, banned := range protocolFree {
-		for _, d := range deps[p] {
-			for _, b := range banned {
-				if strings.HasPrefix(d, b) {
-					out = append(out, fmt.Sprintf("%s → %s", p, d))
-					break
+	for pkgPath, pkgDeps := range deps {
+		for prefix, banned := range protocolFree {
+			if !matchesPkgPrefix(pkgPath, prefix) {
+				continue
+			}
+			for _, d := range pkgDeps {
+				for _, b := range banned {
+					if matchesPkgPrefix(d, b) {
+						out = append(out, fmt.Sprintf("%s → %s", pkgPath, d))
+						break
+					}
 				}
 			}
 		}
@@ -322,29 +341,47 @@ func protocolViolations(deps map[string][]string) []string {
 	return out
 }
 
-// TestProtocolFree：CI 调度核心不依赖任何 Runner 协议（直接或传递）。
+// TestProtocolFree：CI 调度核心（含子包）不依赖任何 Runner 协议或云驱动（直接或传递）。
 func TestProtocolFree(t *testing.T) {
 	t.Parallel()
 	deps := map[string][]string{}
 	for _, p := range listPackages(t) {
 		deps[strings.TrimPrefix(p.ImportPath, modulePrefix)] = p.Deps
 	}
-	for p := range protocolFree {
-		if _, ok := deps[p]; !ok {
-			t.Errorf("protocolFree 中的包 %s 不存在", p)
+	for prefix := range protocolFree {
+		found := false
+		for pkgPath := range deps {
+			if matchesPkgPrefix(pkgPath, prefix) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("protocolFree 中的包前缀 %s 未匹配任何包", prefix)
 		}
 	}
 	for _, v := range protocolViolations(deps) {
-		t.Errorf("调度核心依赖了协议：%s", v)
+		t.Errorf("调度核心依赖了协议或云驱动：%s", v)
 	}
 }
 
-// TestProtocolViolationsDetects：检查本身能发现调度核心 import 协议包（直接或经过其他包），不误报。
+// TestProtocolViolationsDetects：检查本身能发现调度核心及其子包 import 协议包或云驱动（直接或传递），不误报同前缀其他包。
 func TestProtocolViolationsDetects(t *testing.T) {
 	t.Parallel()
 	deps := map[string][]string{
 		"internal/server/ci/scheduler": {
-			modulePrefix + "internal/server/store", modulePrefix + "gen/go/kiln/runner/v1", modulePrefix + "gen/go/kiln/api/v1", "context",
+			modulePrefix + "internal/server/store",
+			modulePrefix + "gen/go/kiln/runner/v1",
+			modulePrefix + "gen/go/kiln/api/v1",
+			modulePrefix + "internal/cloud/gcp",
+			"context",
+		},
+		"internal/server/ci/scheduler/sub": {
+			"connectrpc.com/connect",
+			modulePrefix + "internal/cloud",
+		},
+		"internal/server/ci/schedulerx": {
+			modulePrefix + "internal/cloud/gcp",
 		},
 		"internal/server/ci/runnerapi": {modulePrefix + "gen/go/kiln/runner/v1"},
 	}
@@ -352,6 +389,9 @@ func TestProtocolViolationsDetects(t *testing.T) {
 	want := []string{
 		"internal/server/ci/scheduler → " + modulePrefix + "gen/go/kiln/api/v1",
 		"internal/server/ci/scheduler → " + modulePrefix + "gen/go/kiln/runner/v1",
+		"internal/server/ci/scheduler → " + modulePrefix + "internal/cloud/gcp",
+		"internal/server/ci/scheduler/sub → connectrpc.com/connect",
+		"internal/server/ci/scheduler/sub → " + modulePrefix + "internal/cloud",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("违规 = %q\n期望 %q", got, want)
@@ -373,8 +413,56 @@ var tables = map[string]domain{
 	"auto_tag_candidates": merge, "auto_tags": merge, "merge_auto_candidates": merge, "merge_queue": merge, "pr_plans": merge,
 }
 
-// tableRef 匹配 SQL 中引用表的位置（FROM、JOIN、INTO、UPDATE、DELETE FROM、TABLE 之后的标识符）。
-var tableRef = regexp.MustCompile(`(?i)\b(?:from|join|into|update|table)\s+([a-z_][a-z0-9_]*)`)
+var (
+	sqlBlockComment = regexp.MustCompile(`/\*[\s\S]*?\*/`)
+	sqlLineComment  = regexp.MustCompile(`--[^\n]*`)
+	// tableRef 匹配 SQL 中引用表的位置（FROM、JOIN、INTO、UPDATE、DELETE FROM、TABLE 之后，支持可选 ONLY、schema 前缀与双引号表名）。
+	tableRef          = regexp.MustCompile(`(?i)\b(?:from|join|into|update|table)\s+(?:only\s+)?(?:(?:"[a-z_][a-z0-9_]*"|[a-z_][a-z0-9_]*)\s*\.\s*)?"?([a-z_][a-z0-9_]*)"?`)
+	fromKeyword       = regexp.MustCompile(`(?i)\bfrom\s+`)
+	sqlClauseStop     = regexp.MustCompile(`(?i)\b(?:where|join|left|right|inner|outer|full|cross|natural|on|using|group|order|having|limit|offset|union|intersect|except|for|returning|set|values|window)\b`)
+	leadingTableIdent = regexp.MustCompile(`(?i)^\s*(?:only\s+)?(?:(?:"[a-z_][a-z0-9_]*"|[a-z_][a-z0-9_]*)\s*\.\s*)?"?([a-z_][a-z0-9_]*)"?`)
+)
+
+func isSQLIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func scanFromCommaTables(s string, add func(string)) {
+	for _, loc := range fromKeyword.FindAllStringIndex(s, -1) {
+		depth := 0
+		for i := loc[1]; i < len(s); i++ {
+			switch s[i] {
+			case '(':
+				depth++
+				continue
+			case ')':
+				if depth == 0 {
+					i = len(s)
+					continue
+				}
+				depth--
+				continue
+			}
+			if depth > 0 {
+				continue
+			}
+			if s[i] == ';' {
+				break
+			}
+			if s[i] == ',' {
+				if m := leadingTableIdent.FindStringSubmatch(s[i+1:]); m != nil {
+					add(m[1])
+				}
+				continue
+			}
+			if (i == loc[1] || !isSQLIdentChar(s[i-1])) && isSQLIdentChar(s[i]) {
+				if stop := sqlClauseStop.FindStringIndex(s[i:]); stop != nil && stop[0] == 0 {
+					break
+				}
+			}
+		}
+	}
+}
 
 // sqlTables 返回 Go 源文件 src 的字符串常量中引用的已知表。
 func sqlTables(fset *token.FileSet, name string, src any) (map[string]bool, error) {
@@ -383,6 +471,12 @@ func sqlTables(fset *token.FileSet, name string, src any) (map[string]bool, erro
 		return nil, err
 	}
 	out := map[string]bool{}
+	add := func(raw string) {
+		tbl := strings.ToLower(raw)
+		if _, known := tables[tbl]; known {
+			out[tbl] = true
+		}
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		lit, ok := n.(*ast.BasicLit)
 		if !ok || lit.Kind != token.STRING {
@@ -392,11 +486,11 @@ func sqlTables(fset *token.FileSet, name string, src any) (map[string]bool, erro
 		if err != nil {
 			return true
 		}
-		for _, m := range tableRef.FindAllStringSubmatch(s, -1) {
-			if _, known := tables[strings.ToLower(m[1])]; known {
-				out[strings.ToLower(m[1])] = true
-			}
+		cleaned := sqlLineComment.ReplaceAllString(sqlBlockComment.ReplaceAllString(s, " "), "\n")
+		for _, m := range tableRef.FindAllStringSubmatch(cleaned, -1) {
+			add(m[1])
 		}
+		scanFromCommaTables(cleaned, add)
 		return true
 	})
 	return out, nil
@@ -427,14 +521,16 @@ func TestTableOwnership(t *testing.T) {
 	}
 }
 
-// TestSQLTablesDetects：表的识别覆盖常见写法，忽略不是表的词和未知的名字。
+// TestSQLTablesDetects：表的识别覆盖常见及绕过写法（schema 前缀、双引号、ONLY、逗号多表、注释与 CTE），忽略非表词。
 func TestSQLTablesDetects(t *testing.T) {
 	t.Parallel()
 	src := "package x\n" +
 		"const a = `SELECT r.id FROM runs r JOIN jobs j ON j.run_id=r.id LEFT JOIN pr_plans t ON true`\n" +
 		"const b = \"INSERT INTO outbox (k) VALUES (1)\"\n" +
 		"const c = `update merge_queue set x=1; DELETE FROM auto_tags; ALTER TABLE ci_runners ADD x int`\n" +
-		"const d = \"来自 from main 的说明，from unknown_table\"\n"
+		"const d = \"来自 from main 的说明，from unknown_table\"\n" +
+		"const e = `WITH q AS (SELECT * FROM ONLY \"public\".\"auto_tag_candidates\") SELECT * FROM (SELECT id FROM public.releases) s, \"cloud_instances\" ci, /* note */ public.cloud_providers cp WHERE s.id = ci.id`\n" +
+		"const f = `UPDATE ONLY \"merge_auto_candidates\" SET pr_number=1`\n"
 	got, err := sqlTables(token.NewFileSet(), "x.go", src)
 	if err != nil {
 		t.Fatal(err)
@@ -444,7 +540,10 @@ func TestSQLTablesDetects(t *testing.T) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	want := []string{"auto_tags", "ci_runners", "jobs", "merge_queue", "outbox", "pr_plans", "runs"}
+	want := []string{
+		"auto_tag_candidates", "auto_tags", "ci_runners", "cloud_instances", "cloud_providers",
+		"jobs", "merge_auto_candidates", "merge_queue", "outbox", "pr_plans", "releases", "runs",
+	}
 	if !slices.Equal(names, want) {
 		t.Fatalf("识别的表 = %v，期望 %v", names, want)
 	}

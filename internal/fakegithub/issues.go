@@ -16,7 +16,7 @@ import (
 // Issue 是模拟的 issue（SetIssue 登记）。PR 上的评论记在 Pull.Comments 中。
 type Issue struct {
 	Number int
-	// Title、Body、Labels 是 issue 的内容（AI 开发按 label 列出、读取，PLAN #26.11）。
+	// Title、Body、Labels 是 issue 的内容。
 	Title  string
 	Body   string
 	Labels []string
