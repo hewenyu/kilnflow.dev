@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,17 +30,26 @@ import (
 //     buildctl 以 build-arg 传入（HTTP_PROXY 等是 BuildKit 预定义的 build-arg，不写入镜像的 history 和配置）。
 //   - daemon 与 job 容器一样受 job 的 resources（--cpus、--memory）限制。
 //   - buildctl 从同一个 daemon 镜像中取出（静态链接），只读挂载到 job 容器的 /opt/kiln/buildkit。
-//   - job 结束（成功、失败、取消）后，daemon 容器、它的状态卷和 socket 卷随 job 容器一起删除。
+//   - daemon 的构建缓存挂载按 (repo_id, platform) 槽位锁分配的持久化 Docker 命名卷（/var/lib/buildkit），
+//     job 结束时删除 daemon 容器和 socket 卷，保留缓存卷并释放槽位锁；超时未用由 GC 清理。
 
 const (
 	// buildkitSocketDir 是 socket 卷在 daemon 和 job 容器中的挂载点。
 	buildkitSocketDir = "/run/buildkit"
+	// buildkitStateDir 是持久化构建缓存卷在 daemon 容器中的挂载点。
+	buildkitStateDir = "/var/lib/buildkit"
 	// buildkitHost 是 job 中 BUILDKIT_HOST 的值。
 	buildkitHost = "unix://" + buildkitSocketDir + "/buildkitd.sock"
 	// buildkitReadyTimeout 是等待 daemon 就绪的时间上限。
 	buildkitReadyTimeout = time.Minute
 	// buildkitReadyPoll 是检查 daemon 是否就绪的间隔。
 	buildkitReadyPoll = 500 * time.Millisecond
+	// buildkitCacheLabel 标记 BuildKit 持久化缓存卷，不带 dev.kiln.runner 标签以免被单机清理误删。
+	buildkitCacheLabel   = "dev.kiln.buildkit-cache=1"
+	buildkitSlotPrefix   = "state-"
+	buildkitSlotSuffix   = ".lock"
+	buildkitVolumePrefix = "kiln-bk-"
+	buildkitMaxSlots     = 1024
 )
 
 // buildkitNames 返回 daemon 容器名和 socket 卷名。
@@ -51,6 +61,7 @@ func (o *ociExec) buildkitNames() (container, volume string) {
 // （按镜像 digest 缓存在 cacheDir 下），并登记为只读挂载。需要在计算环境变量之前调用。
 func (o *ociExec) prepareBuildkitClient(ctx context.Context, image, cacheDir string, log *runnerkit.LogShipper) error {
 	o.buildkitImage = image
+	o.buildkitCacheDir = cacheDir
 	_, digest, ok := strings.Cut(o.buildkitImage, "@")
 	if !ok || !cas.ValidDigest(digest) {
 		return fmt.Errorf("BuildKit 镜像必须用 digest 固定（例如 image@sha256:…）：%s", o.buildkitImage)
@@ -80,6 +91,108 @@ func (o *ociExec) platformOrNative() string {
 		return o.platform
 	}
 	return "native"
+}
+
+func (o *ociExec) buildkitPlatform() string {
+	if o.targetPlatform != "" {
+		return o.targetPlatform
+	}
+	return o.platformOrNative()
+}
+
+func sanitizeBuildkitPlatform(plat string) string {
+	plat = strings.ToLower(strings.TrimSpace(plat))
+	var b strings.Builder
+	for i := range len(plat) {
+		c := plat[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	s := strings.Trim(b.String(), "-")
+	if s == "" {
+		return "native"
+	}
+	return s
+}
+
+func parseBuildkitSlotFile(name string) (repoID int64, platform, volume string, ok bool) {
+	core, hasPrefix := strings.CutPrefix(name, buildkitSlotPrefix)
+	if !hasPrefix {
+		return 0, "", "", false
+	}
+	core, hasSuffix := strings.CutSuffix(core, buildkitSlotSuffix)
+	if !hasSuffix || core == "" {
+		return 0, "", "", false
+	}
+	repoStr, rest, hasRepo := strings.Cut(core, "-")
+	if !hasRepo || repoStr == "" {
+		return 0, "", "", false
+	}
+	repoID, err := strconv.ParseInt(repoStr, 10, 64)
+	if err != nil || repoID < 0 {
+		return 0, "", "", false
+	}
+	lastDash := strings.LastIndexByte(rest, '-')
+	if lastDash <= 0 || lastDash == len(rest)-1 {
+		return 0, "", "", false
+	}
+	platDir, slotStr := rest[:lastDash], rest[lastDash+1:]
+	if sanitizeBuildkitPlatform(platDir) != platDir {
+		return 0, "", "", false
+	}
+	slot, err := strconv.Atoi(slotStr)
+	if err != nil || slot < 0 {
+		return 0, "", "", false
+	}
+	return repoID, platformName(platDir), buildkitVolumePrefix + core, true
+}
+
+func (o *ociExec) acquireBuildkitSlot() (lockPath, volName string, unlock func(), err error) {
+	if err := os.MkdirAll(o.buildkitCacheDir, 0o755); err != nil {
+		return "", "", nil, err
+	}
+	plat := sanitizeBuildkitPlatform(o.buildkitPlatform())
+	for slot := range buildkitMaxSlots {
+		core := fmt.Sprintf("%d-%s-%d", o.repoID, plat, slot)
+		p := filepath.Join(o.buildkitCacheDir, buildkitSlotPrefix+core+buildkitSlotSuffix)
+		u, locked, err := tryFlockFile(p)
+		if err != nil {
+			return "", "", nil, err
+		}
+		if locked {
+			runnerkit.Touch(p)
+			return p, buildkitVolumePrefix + core, u, nil
+		}
+	}
+	return "", "", nil, fmt.Errorf("BuildKit 缓存槽位耗尽（最多 %d 个并发）", buildkitMaxSlots)
+}
+
+func (o *ociExec) releaseBuildkitSlot() {
+	if o.buildkitSlotLock != "" {
+		runnerkit.Touch(o.buildkitSlotLock)
+		o.buildkitSlotLock = ""
+	}
+	if o.buildkitSlotUnlock != nil {
+		unlock := o.buildkitSlotUnlock
+		o.buildkitSlotUnlock = nil
+		unlock()
+	}
+}
+
+func (o *ociExec) ensureBuildkitCacheVolume(ctx context.Context, cacheVol string) (reused bool, err error) {
+	if _, err := o.output(ctx, "volume", "inspect", cacheVol); err == nil {
+		return true, nil
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if _, err := o.output(ctx, "volume", "create", "--label", buildkitCacheLabel, cacheVol); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 // extractBuildctl 用 docker create + docker cp 取出 /usr/bin/buildctl，原子地放到 dir 下。
@@ -122,16 +235,30 @@ func (o *ociExec) extractBuildctl(ctx context.Context, dir string) error {
 	return nil
 }
 
-// startBuildkit 创建 socket 卷、启动 daemon 并等待它就绪。
+// startBuildkit 创建 socket 卷、挂载持久化缓存卷、启动 daemon 并等待它就绪；复用缓存卷启动失败时重建重试一次。
 func (o *ociExec) startBuildkit(ctx context.Context, log *runnerkit.LogShipper) error {
-	cname, vol := o.buildkitNames()
+	cname, sockVol := o.buildkitNames()
+	var cacheVol string
+	var reusedCacheVol bool
+	if o.buildkitCacheDir != "" {
+		lockPath, vol, unlock, err := o.acquireBuildkitSlot()
+		if err != nil {
+			return fmt.Errorf("申请 BuildKit 缓存槽位：%w", err)
+		}
+		o.buildkitSlotLock = lockPath
+		o.buildkitSlotUnlock = unlock
+		cacheVol = vol
+		reusedCacheVol, err = o.ensureBuildkitCacheVolume(ctx, cacheVol)
+		if err != nil {
+			return fmt.Errorf("准备 BuildKit 缓存卷 %s：%w", cacheVol, err)
+		}
+	}
 	// 先登记再创建：即使中途被取消，destroy 也会清理
-	o.volumes = append(o.volumes, vol)
-	if _, err := o.output(ctx, "volume", "create", "--label", o.label, vol); err != nil {
+	o.volumes = append(o.volumes, sockVol)
+	if _, err := o.output(ctx, "volume", "create", "--label", o.label, sockVol); err != nil {
 		return err
 	}
 	net := o.networkMode()
-	args := []string{"run", "-d", "--name", cname, "--label", o.label, "--privileged", "--network", net, "-v", vol + ":" + buildkitSocketDir}
 	envFile, err := o.writeBuildkitEnv()
 	if err != nil {
 		return err
@@ -139,18 +266,53 @@ func (o *ociExec) startBuildkit(ctx context.Context, log *runnerkit.LogShipper) 
 	if envFile != "" {
 		// docker 客户端在 run 时读取，之后即可删除；代理凭证不出现在命令行中
 		defer func() { _ = os.Remove(envFile) }()
+	}
+	o.started = append(o.started, cname)
+	err = o.launchBuildkitDaemon(ctx, cname, sockVol, cacheVol, net, envFile)
+	if err != nil && reusedCacheVol && ctx.Err() == nil {
+		log.Printf("BuildKit 复用缓存卷 %s 启动失败（%v），删除损坏缓存卷并重建重试", cacheVol, err)
+		cctx, cancel := cleanupContext(ctx)
+		_, _ = o.output(cctx, "rm", "-f", "-v", cname)
+		cancel()
+		if _, rerr := o.output(ctx, "volume", "rm", "-f", cacheVol); rerr != nil {
+			return fmt.Errorf("清理损坏的 BuildKit 缓存卷 %s：%w（原错误：%w）", cacheVol, rerr, err)
+		}
+		if _, cerr := o.output(ctx, "volume", "create", "--label", buildkitCacheLabel, cacheVol); cerr != nil {
+			return fmt.Errorf("重建 BuildKit 缓存卷 %s：%w（原错误：%w）", cacheVol, cerr, err)
+		}
+		if retryErr := o.launchBuildkitDaemon(ctx, cname, sockVol, cacheVol, net, envFile); retryErr != nil {
+			return retryErr
+		}
+		log.Printf("BuildKit 已启动（%s，network %s，缓存卷 %s 已重建）", o.buildkitImage, net, cacheVol)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if cacheVol != "" {
+		log.Printf("BuildKit 已启动（%s，network %s，缓存卷 %s）", o.buildkitImage, net, cacheVol)
+	} else {
+		log.Printf("BuildKit 已启动（%s，network %s）", o.buildkitImage, net)
+	}
+	return nil
+}
+
+func (o *ociExec) launchBuildkitDaemon(ctx context.Context, cname, sockVol, cacheVol, net, envFile string) error {
+	args := []string{"run", "-d", "--name", cname, "--label", o.label, "--privileged", "--network", net, "-v", sockVol + ":" + buildkitSocketDir}
+	if cacheVol != "" {
+		args = append(args, "-v", cacheVol+":"+buildkitStateDir)
+	}
+	if envFile != "" {
 		args = append(args, "--env-file", envFile)
 	}
 	args = append(args, o.limitArgs()...)
 	args = append(args, o.buildkitImage, "--addr", buildkitHost)
-	o.started = append(o.started, cname)
 	if _, err := o.output(ctx, args...); err != nil {
 		return fmt.Errorf("启动 BuildKit：%w", err)
 	}
 	if err := o.waitBuildkit(ctx, cname); err != nil {
 		return fmt.Errorf("BuildKit：%w", err)
 	}
-	log.Printf("BuildKit 已启动（%s，network %s）", o.buildkitImage, net)
 	return nil
 }
 

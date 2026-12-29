@@ -42,13 +42,25 @@ func TestDoctor(t *testing.T) {
 		if _, checked := ok["docker（oci executor，可选）"]; checked {
 			t.Error("关闭 docker 时不检查 docker")
 		}
-		for _, item := range []string{"平台", "executor", "资源", "宿主机指纹", "runtime 下载源"} {
+		for _, item := range []string{"平台", "executor", "资源", "宿主机指纹", "runtime 下载源", "缓存目录"} {
 			if _, reported := ok[item]; !reported {
 				t.Errorf("没有报告 %s", item)
 			}
 		}
 		if detail["runtime 下载源"] != "官方源（go、node、pnpm、bun、cmake、ninja、sccache）" {
 			t.Errorf("默认 runtime 下载源 = %q", detail["runtime 下载源"])
+		}
+	})
+	t.Run("独立缓存目录", func(t *testing.T) {
+		t.Parallel()
+		dataDir := t.TempDir()
+		cacheDir := t.TempDir()
+		_, detail, _ := doctorItems(t, &Config{Dir: dataDir, CacheDir: cacheDir, Docker: dockerDisabled})
+		if detail["缓存目录"] != cacheDir {
+			t.Errorf("缓存目录 = %q，期望 %q", detail["缓存目录"], cacheDir)
+		}
+		if !strings.Contains(detail["缓存磁盘空间"], cacheDir) {
+			t.Errorf("独立缓存目录时应报告缓存磁盘空间，实际 %q", detail["缓存磁盘空间"])
 		}
 	})
 	t.Run("runtime 下载源脱敏", func(t *testing.T) {

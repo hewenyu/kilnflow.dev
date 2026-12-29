@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
 )
@@ -241,5 +242,121 @@ func TestMaybeGC(t *testing.T) {
 	r.maybeGC(t.Context())
 	if !exists(filepath.Clean(old)) {
 		t.Error("距上一次清理不到 runnerkit.GCInterval 时不应再清理")
+	}
+}
+
+func fakeBuildkitGCDocker(t *testing.T) (bin, callsLog string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("mock docker 脚本需要 /bin/sh")
+	}
+	dir := t.TempDir()
+	bin, callsLog = filepath.Join(dir, "docker"), filepath.Join(dir, "calls.log")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> '` + callsLog + `'
+case "$*" in
+"volume rm -f kiln-bk-42-linux-amd64-9") echo "volume is in use" >&2; exit 1 ;;
+"volume rm -f kiln-bk-42-linux-amd64-8") echo "Error: no such volume" >&2; exit 1 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin, callsLog
+}
+
+// BuildKit 槽位锁文件的 GC 与 Purge：超期且空闲（非阻塞 flock 成功）时删除对应 Docker 缓存卷与锁文件；
+// 正在使用的槽位（flock 失败）跳过；未超期槽位在 GC 中保留、在 Purge(kindBuildkit) 中清理；
+// docker volume rm 失败时保留锁文件待下次重试；无 docker 时仅清理超期锁文件。
+func TestGCAndPurgeBuildkitCacheVolumes(t *testing.T) {
+	t.Parallel()
+	bin, callsLog := fakeBuildkitGCDocker(t)
+	cfg := &Config{Dir: t.TempDir(), CacheDir: t.TempDir(), Docker: bin}
+	expiredUnlocked := cfg.cachePath(buildkitDirName, "state-42-linux-amd64-0.lock")
+	expiredLocked := cfg.cachePath(buildkitDirName, "state-42-linux-amd64-1.lock")
+	freshUnlocked := cfg.cachePath(buildkitDirName, "state-42-linux-amd64-2.lock")
+	missingVol := cfg.cachePath(buildkitDirName, "state-42-linux-amd64-8.lock")
+	failVol := cfg.cachePath(buildkitDirName, "state-42-linux-amd64-9.lock")
+	buildctlDir := cfg.cachePath(buildkitDirName, "cccccccccccc-linux-amd64")
+
+	aged(t, expiredUnlocked, CacheRetention+time.Hour)
+	aged(t, expiredLocked, CacheRetention+time.Hour)
+	aged(t, missingVol, CacheRetention+time.Hour)
+	aged(t, failVol, CacheRetention+time.Hour)
+	aged(t, freshUnlocked, time.Hour)
+	aged(t, buildctlDir+"/", time.Hour)
+
+	inv, err := Inventory(t.Context(), cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBuildkitInventory(t, inv)
+
+	unlockBusy, locked, err := tryFlockFile(expiredLocked)
+	if err != nil || !locked {
+		t.Fatalf("tryFlockFile = %v, %v", locked, err)
+	}
+	defer unlockBusy()
+
+	rep := GC(t.Context(), cfg, GCOptions{Docker: bin}, slog.New(slog.DiscardHandler))
+	if len(rep.Failures) != 1 || rep.Failures[0].Path != failVol {
+		t.Fatalf("Failures = %+v，期望仅 %s 失败", rep.Failures, failVol)
+	}
+	if exists(expiredUnlocked) || exists(missingVol) {
+		t.Error("超期且空闲的槽位锁文件（含 volume 已不存在）应删除")
+	}
+	if !exists(expiredLocked) || !exists(freshUnlocked) || !exists(failVol) || !exists(buildctlDir) {
+		t.Error("活跃锁住的、未超期的、删除卷失败的槽位和未超期 buildctl 目录都应保留")
+	}
+	got := dockerCalls(t, callsLog)
+	wantCalls(t, got, []string{
+		"volume rm -f kiln-bk-42-linux-amd64-0",
+		"volume rm -f kiln-bk-42-linux-amd64-8",
+		"volume rm -f kiln-bk-42-linux-amd64-9",
+	})
+	if slices.Contains(got, "volume rm -f kiln-bk-42-linux-amd64-1") || slices.Contains(got, "volume rm -f kiln-bk-42-linux-amd64-2") {
+		t.Errorf("活跃锁住或未超期的卷不应在 GC 中删除：%v", got)
+	}
+
+	if err := os.Remove(callsLog); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(failVol); err != nil {
+		t.Fatal(err)
+	}
+	prep := Purge(t.Context(), cfg, newRemover(cfg, bin, 0), &runnerv1.CachePurge{Id: 1, Kinds: []string{kindBuildkit}})
+	if err := prep.Err(); err != nil {
+		t.Fatalf("Purge：%v", err)
+	}
+	if exists(freshUnlocked) || exists(buildctlDir) || !exists(expiredLocked) {
+		t.Error("Purge(kindBuildkit) 应删除空闲槽位锁和 buildctl 目录，跳过持锁槽位")
+	}
+	wantCalls(t, dockerCalls(t, callsLog), []string{"volume rm -f kiln-bk-42-linux-amd64-2"})
+}
+
+func assertBuildkitInventory(t *testing.T, inv *runnerv1.CacheReport) {
+	t.Helper()
+	var foundSlot, foundBuildctl bool
+	for _, e := range inv.Entries {
+		if e.Kind == kindBuildkit && e.Name == "state-42-linux-amd64-0.lock" {
+			foundSlot = e.RepoId == 42 && e.Platform == "linux/amd64"
+		}
+		if e.Kind == kindBuildkit && e.Name == "cccccccccccc-linux-amd64" {
+			foundBuildctl = e.RepoId == 0
+		}
+	}
+	if !foundSlot || !foundBuildctl {
+		t.Fatalf("Inventory 归类异常：slot=%v buildctl=%v entries=%v", foundSlot, foundBuildctl, inv.Entries)
+	}
+}
+
+func TestGCBuildkitSlotWithoutDocker(t *testing.T) {
+	t.Parallel()
+	cfg := &Config{Dir: t.TempDir(), CacheDir: t.TempDir(), Docker: dockerDisabled}
+	slot := cfg.cachePath(buildkitDirName, "state-1-linux-arm64-0.lock")
+	aged(t, slot, CacheRetention+time.Hour)
+	if rep := GC(t.Context(), cfg, GCOptions{}, slog.New(slog.DiscardHandler)); rep.Err() != nil || exists(slot) {
+		t.Errorf("无 docker 时应清理超期槽位锁：err=%v exists=%v", rep.Err(), exists(slot))
 	}
 }

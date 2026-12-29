@@ -136,9 +136,10 @@ type fakeServer struct {
 	drain       bool    // Acquire 的响应中带 drain 指令
 	terminate   bool    // Acquire 的响应中带 terminate 指令
 	// upgrade 不为 nil 时 Acquire 的响应中带这个升级指令，并且立即返回（不长轮询：让 Runner 在执行任务期间也不停地收到指令）
-	upgrade     *runnerv1.UpgradeDirective
-	acquireHook func(*runnerv1.AcquireRequest)
-	wake        chan struct{} // 有新的 job 时唤醒长轮询
+	upgrade           *runnerv1.UpgradeDirective
+	acquireHook       func(*runnerv1.AcquireRequest)
+	acquireEmptyAfter time.Duration // >0 时无任务长轮询在此时长后返回空响应
+	wake              chan struct{} // 有新的 job 时唤醒长轮询
 
 	retires []string // 收到的 Retire reason 列表
 
@@ -725,10 +726,21 @@ func (f *fakeServer) Acquire(ctx context.Context, req *connect.Request[runnerv1.
 		if len(resp.Jobs) > 0 || drain || terminate || req.Msg.MaxJobs <= 0 || resp.Directives.Upgrade != nil {
 			return connect.NewResponse(resp), nil
 		}
+		f.mu.Lock()
+		emptyAfter := f.acquireEmptyAfter
+		f.mu.Unlock()
+		var timerC <-chan time.Time
+		if emptyAfter > 0 {
+			timer := time.NewTimer(emptyAfter)
+			timerC = timer.C
+			defer timer.Stop()
+		}
 		// 长轮询：等新的 job 或请求结束
 		select {
 		case <-ctx.Done():
 			return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
+		case <-timerC:
+			return connect.NewResponse(resp), nil
 		case <-f.wake:
 		}
 	}
@@ -1101,8 +1113,11 @@ func newTestRunner(t *testing.T, fs *fakeServer, opts ...func(*Config)) *Runner 
 		// 测试程序本身就是 kiln-runner：TestMain 按 argv[0] 和子命令分派 git 调用的命令（GitCommand）
 		exe: testExe(t),
 	}
-	for _, d := range []string{casDirName, rtDirName, gitDirName, workDirName, toolcacheDirName} {
-		if err := os.MkdirAll(cfg.path(d), 0o755); err != nil {
+	if err := os.MkdirAll(cfg.path(workDirName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{casDirName, rtDirName, gitDirName, toolcacheDirName} {
+		if err := os.MkdirAll(cfg.cachePath(d), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1218,6 +1233,10 @@ func fakeDocker(t *testing.T) (bin, log string) {
 	dir := t.TempDir()
 	bin = filepath.Join(dir, "docker")
 	log = filepath.Join(dir, "calls.log")
+	volsDir := filepath.Join(dir, "vols")
+	if err := os.MkdirAll(volsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> '` + log + `'
 case "$1 $2" in
@@ -1235,6 +1254,19 @@ case "$1 $2" in
   *dead*) echo "exited none" ;;
   *) echo "running healthy" ;;
   esac ;;
+"volume inspect")
+  [ -f '` + volsDir + `/'$3 ] || { echo "Error: no such volume: $3" >&2; exit 1; } ;;
+"volume create")
+  for arg in "$@"; do last="$arg"; done
+  : > '` + volsDir + `/'$last ;;
+"volume rm")
+  shift 2
+  for arg in "$@"; do
+    case "$arg" in
+    -*) ;;
+    *) rm -f '` + volsDir + `/'$arg ;;
+    esac
+  done ;;
 "create "*) echo cid123 ;;
 "cp "*) : > "$3" ;;
 esac

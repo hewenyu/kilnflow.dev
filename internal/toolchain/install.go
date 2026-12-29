@@ -137,6 +137,27 @@ func (ins *Installer) resetIndexes() {
 	ins.ghIndex = map[string]*indexCache[githubRelease]{}
 }
 
+// Lookup 只读查找 root 下对应 ref 的已完整安装的 runtime（校验 .kiln-runtime.json 与 ref 一致，
+// 不触发安装、不加锁、不修改 mtime）。
+func Lookup(root string, ref Ref) (*Installed, bool) {
+	if _, ok := importers[ref.Name]; !ok {
+		return nil, false
+	}
+	if !cas.ValidDigest(ref.Digest) {
+		return nil, false
+	}
+	hex := strings.TrimPrefix(ref.Digest, cas.DigestPrefix)
+	dir := filepath.Join(root, hex)
+	m, err := readMeta(dir)
+	if err != nil {
+		return nil, false
+	}
+	if m.Digest != ref.Digest || m.Name != ref.Name || m.Platform != ref.Platform || (ref.Version != "" && m.Version != ref.Version) {
+		return nil, false
+	}
+	return &Installed{Dir: dir, Meta: m, Reused: true}, true
+}
+
 // Install 使用默认官方源确保 runtime 已经下载并解包到 <root>/<digest hex>。
 func Install(ctx context.Context, root string, ref Ref) (*Installed, error) {
 	return defaultInstaller.Install(ctx, root, ref)

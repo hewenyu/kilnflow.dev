@@ -3,13 +3,17 @@ package runner
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
+	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
 )
 
 const (
@@ -23,9 +27,10 @@ const (
 	retireReasonMaxLifetime  = "max_lifetime"
 	retireReasonDisconnected = "disconnected"
 
-	ephemeralRetireTimeout = 5 * time.Second
-	preemptFlushTimeout    = 15 * time.Second
-	poweroffCommandTimeout = 10 * time.Second
+	ephemeralRetireTimeout        = 5 * time.Second
+	preemptFlushTimeout           = 15 * time.Second
+	poweroffCommandTimeout        = 10 * time.Second
+	ephemeralRecoverDockerTimeout = 30 * time.Second
 )
 
 // EphemeralOptions 配置弹性临时 Runner 的生命周期参数。
@@ -468,5 +473,236 @@ func (r *Runner) waitRunningWithTimeout(wg *sync.WaitGroup, timeout time.Duratio
 	case <-done:
 	case <-timer.C:
 		r.log.Warn("等待被抢占任务提交结果超时，继续退役", "timeout", timeout)
+	}
+}
+
+func (r *Runner) prepareEphemeralStart(ctx context.Context, ep *ephemeralState, now time.Time) {
+	if ep == nil {
+		return
+	}
+	r.initLastGCFromReport(now)
+	r.ephemeralCacheRecover(ctx)
+}
+
+func (r *Runner) maybeEphemeralAfterAcquire(ctx context.Context, ep *ephemeralState, gotJobs int) {
+	if ep == nil || gotJobs > 0 || !r.idle() {
+		return
+	}
+	if act, _ := ep.checkLoop(time.Now()); act == ephemeralContinue {
+		r.maybeEphemeralIdleGC(ctx)
+	}
+}
+
+func (r *Runner) initLastGCFromReport(now time.Time) {
+	if !r.lastGC.IsZero() {
+		return
+	}
+	if last := LoadGCReport(r.cfg); last != nil && !last.At.IsZero() && !last.At.After(now) {
+		r.lastGC = last.At
+	}
+}
+
+func (r *Runner) effectiveDiskUsage() func(string) (int64, int64, bool) {
+	if r.diskUsage != nil {
+		return r.diskUsage
+	}
+	return diskUsage
+}
+
+func (r *Runner) ephemeralCacheRecover(ctx context.Context) {
+	r.cleanRuntimeTemps()
+	r.cleanBuildkitTemps()
+	r.cleanGitLocks()
+	if docker := r.docker(); docker != "" {
+		r.cleanStaleEphemeralDocker(ctx, docker)
+	}
+	usage := r.effectiveDiskUsage()
+	if total, free, ok := usage(r.cfg.cacheDir()); ok && r.cfg.diskAboveHighWatermark(total, free) {
+		usedPct := (total - free) * 100 / total
+		high, _ := r.cfg.diskWatermarks()
+		r.log.Info("缓存磁盘超过高水位，启动前先执行 GC 腾出空间",
+			"cache_dir", r.cfg.cacheDir(), "used_pct", usedPct, "high_watermark", high)
+		r.lastGC = time.Now()
+		GC(ctx, r.cfg, GCOptions{Docker: r.docker(), RunnerID: r.state.RunnerID, Evict: true, DiskUsage: usage}, r.log)
+		r.refreshReport(ctx)
+	}
+}
+
+func (r *Runner) maybeEphemeralIdleGC(ctx context.Context) {
+	if !r.idle() || time.Since(r.lastGC) < runnerkit.GCInterval {
+		return
+	}
+	r.lastGC = time.Now()
+	GC(ctx, r.cfg, GCOptions{Docker: r.docker(), RunnerID: r.state.RunnerID, Evict: true, DiskUsage: r.effectiveDiskUsage()}, r.log)
+	r.refreshReport(ctx)
+}
+
+func (r *Runner) cleanRuntimeTemps() {
+	rtRoot := r.cfg.cachePath(rtDirName)
+	entries, err := os.ReadDir(rtRoot)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			r.log.Warn("读取 runtime 缓存目录失败", "dir", rtRoot, "err", err)
+		}
+		return
+	}
+	for _, e := range entries {
+		if !toolchain.IsTemp(e.Name()) {
+			continue
+		}
+		p := filepath.Join(rtRoot, e.Name())
+		if err := runnerkit.RemoveTree(p); err != nil {
+			r.log.Warn("清理 runtime 半成品失败", "path", p, "err", err)
+		}
+	}
+}
+
+func (r *Runner) cleanBuildkitTemps() {
+	bkRoot := r.cfg.cachePath(buildkitDirName)
+	entries, err := os.ReadDir(bkRoot)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			r.log.Warn("读取 buildkit 缓存目录失败", "dir", bkRoot, "err", err)
+		}
+		return
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".buildctl-") {
+			continue
+		}
+		p := filepath.Join(bkRoot, e.Name())
+		if err := runnerkit.RemoveTree(p); err != nil {
+			r.log.Warn("清理 buildctl 临时目录失败", "path", p, "err", err)
+		}
+	}
+}
+
+func (r *Runner) cleanGitLocks() {
+	gitRoot := r.cfg.cachePath(gitDirName)
+	repos, err := os.ReadDir(gitRoot)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			r.log.Warn("读取 git 缓存目录失败", "dir", gitRoot, "err", err)
+		}
+		return
+	}
+	for _, repo := range repos {
+		if !repo.IsDir() || repo.Type()&fs.ModeSymlink != 0 {
+			continue
+		}
+		r.cleanBareRepoLocks(filepath.Join(gitRoot, repo.Name()))
+	}
+}
+
+func (r *Runner) cleanBareRepoLocks(repoDir string) {
+	entries, err := os.ReadDir(repoDir)
+	if err != nil {
+		r.log.Warn("读取 git 镜像目录失败", "dir", repoDir, "err", err)
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || e.Type()&fs.ModeSymlink != 0 || !strings.HasSuffix(e.Name(), ".lock") {
+			continue
+		}
+		p := filepath.Join(repoDir, e.Name())
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			r.log.Warn("清理 git 残留锁文件失败", "path", p, "err", err)
+		}
+	}
+	refsDir := filepath.Join(repoDir, "refs")
+	if info, err := os.Lstat(refsDir); err != nil || !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
+		return
+	}
+	r.cleanRefsLocks(refsDir)
+}
+
+func (r *Runner) cleanRefsLocks(refsDir string) {
+	root, err := os.OpenRoot(refsDir)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	var walk func(rel string)
+	walk = func(rel string) {
+		f, err := root.Open(rel)
+		if err != nil {
+			return
+		}
+		entries, rerr := f.ReadDir(-1)
+		_ = f.Close()
+		if rerr != nil {
+			return
+		}
+		for _, e := range entries {
+			if e.Type()&fs.ModeSymlink != 0 {
+				continue
+			}
+			sub := e.Name()
+			if rel != "." {
+				sub = filepath.Join(rel, sub)
+			}
+			if e.IsDir() {
+				walk(sub)
+				continue
+			}
+			if !strings.HasSuffix(e.Name(), ".lock") {
+				continue
+			}
+			if err := root.Remove(sub); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				r.log.Warn("清理 git refs 残留锁文件失败", "path", filepath.Join(refsDir, sub), "err", err)
+			}
+		}
+	}
+	walk(".")
+}
+
+func dockerRecover(ctx context.Context, docker string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, ephemeralRecoverDockerTimeout)
+	defer cancel()
+	return dockerOutput(ctx, docker, args...)
+}
+
+func (r *Runner) cleanStaleEphemeralDocker(ctx context.Context, docker string) {
+	labelFilter := "label=" + runnerLabel
+	out, err := dockerRecover(ctx, docker, "ps", "-aq",
+		"--filter", labelFilter,
+		"--filter", "status=exited",
+		"--filter", "status=created",
+		"--filter", "status=dead",
+	)
+	if err != nil {
+		r.log.Warn("列出残留 docker 容器失败", "err", err)
+	} else if ids := strings.Fields(out); len(ids) > 0 {
+		if _, err := dockerRecover(ctx, docker, append([]string{"rm", "-f", "-v"}, ids...)...); err != nil {
+			r.log.Warn("删除残留 docker 容器失败", "count", len(ids), "err", err)
+		} else {
+			r.log.Info("启动清理残留 docker 容器", "count", len(ids))
+		}
+	}
+	out, err = dockerRecover(ctx, docker, "network", "ls", "-q", "--filter", labelFilter)
+	if err != nil {
+		r.log.Warn("列出残留 docker 网络失败", "err", err)
+	} else if ids := strings.Fields(out); len(ids) > 0 {
+		removed := 0
+		for _, id := range ids {
+			if _, err := dockerRecover(ctx, docker, "network", "rm", id); err != nil {
+				r.log.Warn("删除残留 docker 网络失败", "network", id, "err", err)
+				continue
+			}
+			removed++
+		}
+		if removed > 0 {
+			r.log.Info("启动清理残留 docker 网络", "count", removed)
+		}
+	}
+	out, err = dockerRecover(ctx, docker, "volume", "ls", "-q", "--filter", labelFilter, "--filter", "dangling=true")
+	if err != nil {
+		r.log.Warn("列出残留 docker 卷失败", "err", err)
+	} else if ids := strings.Fields(out); len(ids) > 0 {
+		if _, err := dockerRecover(ctx, docker, append([]string{"volume", "rm", "-f"}, ids...)...); err != nil {
+			r.log.Warn("删除残留 docker 卷失败", "count", len(ids), "err", err)
+		} else {
+			r.log.Info("启动清理残留 docker 卷", "count", len(ids))
+		}
 	}
 }

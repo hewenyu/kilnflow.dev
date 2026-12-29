@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1564,4 +1565,109 @@ func TestExecuteRuntimeSources(t *testing.T) {
 			t.Errorf("复用日志未标明直接使用：\n%s", log)
 		}
 	})
+}
+
+// 缓存目录独立时：installRuntimes 先查 cacheDir/rt，未命中再只读回查 Dir/rt（Golden Image 预装），
+// 命中预装版本时不调用 Touch、不被缓存盘 GC 淘汰、日志明确标明只读复用。
+func TestExecutePreinstalledRuntimeFallback(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	cacheDir := t.TempDir()
+	r := newTestRunner(t, fs, func(c *Config) { c.CacheDir = cacheDir })
+	plat := runnerkit.NativePlatform()
+	digest := cas.Digest([]byte("golden-image-go"))
+	hex := strings.TrimPrefix(digest, cas.DigestPrefix)
+
+	preDir := r.cfg.path(rtDirName, hex)
+	envSpec := map[string]toolchain.EnvSpec{
+		"PATH":        {PrependPaths: []string{"bin"}},
+		"GOROOT":      {Path: "."},
+		"GOTOOLCHAIN": {Value: "local", IsValue: true},
+	}
+	metaBytes, err := json.Marshal(toolchain.Meta{Name: "go", Version: "1.24.0", Platform: plat, Digest: digest, Env: envSpec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(preDir, ".kiln-runtime.json"), string(metaBytes))
+	if runtime.GOOS == "windows" {
+		mustWrite(t, filepath.Join(preDir, "bin", "golden-tool.cmd"), "@echo off\r\necho from-golden\r\n")
+	} else {
+		mustWrite(t, filepath.Join(preDir, "bin", "golden-tool"), "#!/bin/sh\necho from-golden\n")
+		if err := os.Chmod(filepath.Join(preDir, "bin", "golden-tool"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTime := time.Now().Add(-40 * 24 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(preDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	step := bash("run", "golden-tool && echo GOROOT=$GOROOT")
+	if runtime.GOOS == "windows" {
+		step = &runnerv1.Step{Name: "run", Run: "golden-tool; Write-Output \"GOROOT=$env:GOROOT\""}
+	}
+	spec := hostJob(1, step)
+	spec.Runtimes = []*runnerv1.RuntimeRef{{Name: "go", Version: "1.24.0", Platform: plat, Digest: digest}}
+	got, log := runJob(t, r, fs, spec)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+	if !strings.Contains(log, "from-golden") || !strings.Contains(log, "复用镜像预装版本（只读）") {
+		t.Fatalf("日志应包含预装执行输出与只读复用标记：\n%s", log)
+	}
+	st, err := os.Stat(preDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.ModTime().Equal(oldTime) {
+		t.Errorf("复用预装版本不应 Touch 修改 mtime：实际 %v，期望 %v", st.ModTime(), oldTime)
+	}
+	if exists(r.cfg.cachePath(rtDirName, hex)) {
+		t.Error("命中系统盘预装版本时不应在缓存盘创建副本")
+	}
+
+	// 即使系统盘预装目录 mtime 超过 30 天，GC 与 Purge 也绝不扫描或删除它
+	rep := GC(t.Context(), r.cfg, GCOptions{Evict: true}, slog.New(slog.DiscardHandler))
+	if err := rep.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(preDir) {
+		t.Fatal("GC 不应淘汰系统盘预装 runtime")
+	}
+	if inv, err := Inventory(t.Context(), r.cfg, ""); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, e := range inv.Entries {
+			if e.Kind == kindRuntime && e.Name == hex {
+				t.Errorf("系统盘预装 runtime 不应计入缓存清单：%v", e)
+			}
+		}
+	}
+
+	// 缓存盘同时存在相同摘要时，优先复用缓存盘并刷新 mtime
+	cacheRtDir := r.cfg.cachePath(rtDirName, hex)
+	mustWrite(t, filepath.Join(cacheRtDir, ".kiln-runtime.json"), string(metaBytes))
+	if runtime.GOOS == "windows" {
+		mustWrite(t, filepath.Join(cacheRtDir, "bin", "golden-tool.cmd"), "@echo off\r\necho from-cache-disk\r\n")
+	} else {
+		mustWrite(t, filepath.Join(cacheRtDir, "bin", "golden-tool"), "#!/bin/sh\necho from-cache-disk\n")
+		if err := os.Chmod(filepath.Join(cacheRtDir, "bin", "golden-tool"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(cacheRtDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	spec2 := hostJob(2, step)
+	spec2.Runtimes = []*runnerv1.RuntimeRef{{Name: "go", Version: "1.24.0", Platform: plat, Digest: digest}}
+	got2, log2 := runJob(t, r, fs, spec2)
+	wantOutcome(t, got2, log2, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+	if !strings.Contains(log2, "from-cache-disk") || !strings.Contains(log2, "已安装，直接使用") {
+		t.Fatalf("缓存盘存在时应优先命中缓存盘：\n%s", log2)
+	}
+	st2, err := os.Stat(cacheRtDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st2.ModTime().After(oldTime.Add(time.Hour)) {
+		t.Errorf("命中缓存盘时应刷新 mtime：实际 %v", st2.ModTime())
+	}
 }

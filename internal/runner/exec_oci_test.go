@@ -260,12 +260,20 @@ func TestOCIExecBuildkit(t *testing.T) {
 		"image inspect --format {{.Id}} " + image,
 		"create --label dev.kiln.runner=7 --platform " + otherPlatform + " " + image,
 		"rm cid123",
+		"volume inspect kiln-bk-0-linux-s390x-0",
+		"volume create --label dev.kiln.buildkit-cache=1 kiln-bk-0-linux-s390x-0",
 		"volume create --label dev.kiln.runner=7 kiln-5-buildkit",
-		"run -d --name kiln-5-buildkitd --label dev.kiln.runner=7 --privileged --network none -v kiln-5-buildkit:/run/buildkit --platform " + otherPlatform + " --cpus 2.00 --memory 1073741824 " + image + " --addr unix:///run/buildkit/buildkitd.sock",
+		"run -d --name kiln-5-buildkitd --label dev.kiln.runner=7 --privileged --network none -v kiln-5-buildkit:/run/buildkit -v kiln-bk-0-linux-s390x-0:/var/lib/buildkit --platform " + otherPlatform + " --cpus 2.00 --memory 1073741824 " + image + " --addr unix:///run/buildkit/buildkitd.sock",
 		"exec kiln-5-buildkitd buildctl --addr unix:///run/buildkit/buildkitd.sock debug workers",
 		"rm -f -v kiln-5-buildkitd kiln-5",
 		"volume rm -f kiln-5-buildkit",
 	})
+	if slices.Contains(got, "volume rm -f kiln-bk-0-linux-s390x-0") {
+		t.Errorf("destroy 不应删除 BuildKit 持久化缓存卷：%v", got)
+	}
+	if _, err := os.Stat(filepath.Join(cache, "state-0-linux-s390x-0.lock")); err != nil {
+		t.Errorf("应保留槽位锁文件：%v", err)
+	}
 	jobRun := ""
 	for _, c := range got {
 		if strings.HasPrefix(c, "run -d --name kiln-5 --label dev.kiln.runner=7 ") {

@@ -19,16 +19,20 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-// 数据目录中 kiln-runner 独有的布局（PLAN #8.3），路径都相对于 Config.Dir；共用的部分（config.toml、runner.json、
-// keys/、drain、logs/）见 runnerkit。
+// 数据目录中 kiln-runner 独有的布局（PLAN #8.3）：身份与运行态（config.toml、runner.json、keys/、drain、
+// logs/、bin/、work/）在 Config.Dir，缓存（rt/、toolcache/、git/、cas/、buildkit/、images.json、gc.json）
+// 在 Config.cacheDir()（默认与 Config.Dir 相同）。
 const (
 	workDirName      = "work"      // work/<attempt>/：每个 attempt 的工作区（见 attemptDirs）
 	casDirName       = "cas"       // 本地 CAS 缓存
 	rtDirName        = "rt"        // rt/<digest hex>/：解包后的 runtime
 	gitDirName       = "git"       // git/<repo id>.git：每个仓库一个 bare 镜像
 	toolcacheDirName = "toolcache" // toolcache/<执行身份>/<repo id>/<平台>/<名称>/
-	buildkitDirName  = "buildkit"  // 从 BuildKit 镜像中取出的 buildctl
+	buildkitDirName  = "buildkit"  // 从 BuildKit 镜像中取出的 buildctl 与缓存卷槽位锁
 	logsDirName      = runnerkit.LogsDirName
+
+	// CacheDirEnv 是指定 Runner 缓存目录的环境变量（优先级低于 config.toml 中的 cache_dir）。
+	CacheDirEnv = "KILN_CACHE_DIR"
 )
 
 // Program 是 kiln-runner：注册令牌的类型为 ci，数据目录默认 ~/kiln（$KILN_RUNNER_DIR）。
@@ -84,6 +88,9 @@ type Config struct {
 	// RuntimeMaxSize 是装好的 runtime 的总量上限，默认 toolchain.DefaultMaxSize（5Gi）；超过后在空闲时从最久没用的删起
 	// （PLAN #12.8）。
 	RuntimeMaxSize string `toml:"runtime_max_size,omitempty"`
+	// CacheDir 是本地缓存目录（rt/、toolcache/、git/、cas/、buildkit/、images.json、gc.json）；
+	// 为空时按环境变量 KILN_CACHE_DIR、否则默认与 Dir 相同。
+	CacheDir string `toml:"cache_dir,omitempty"`
 	// CacheMaxSize 是本地缓存（toolcache、runtime、git 镜像、CAS、buildctl、保留的工作区）的总量上限，
 	// 超过后在空闲时按最后使用时间从旧到新删除（先删缓存，最后才删 runtime）。为空表示不限制总量（仍受磁盘水位约束）。
 	CacheMaxSize string `toml:"cache_max_size,omitempty"`
@@ -99,6 +106,8 @@ type Config struct {
 
 	// Dir 是 Runner 的数据目录（config.toml 所在目录），不来自文件。
 	Dir string `toml:"-"`
+	// envCacheDir 是 LoadConfig 时从 KILN_CACHE_DIR 读取的缓存目录，不写回 config.toml。
+	envCacheDir string
 	// probeTimeout 是探测本机 docker 等命令的超时，0 表示 runnerkit.ProbeTimeout；不来自文件，由构造方注入（测试中放宽：
 	// 新写入的可执行文件在 macOS 上第一次执行要经过系统检查，负载高时会超过默认值）。
 	probeTimeout time.Duration
@@ -133,6 +142,19 @@ func LoadConfig(dir string) (*Config, error) {
 		return nil, fmt.Errorf("读取 %s：%w", p, err)
 	}
 	c.Dir = dir
+	if d := strings.TrimSpace(c.CacheDir); d != "" {
+		c.CacheDir = filepath.Clean(d)
+	} else {
+		c.CacheDir = ""
+	}
+	if d := strings.TrimSpace(os.Getenv(CacheDirEnv)); d != "" {
+		c.envCacheDir = filepath.Clean(d)
+	}
+	if cacheDir := c.cacheDir(); cacheDir != "" {
+		if st, err := os.Stat(cacheDir); err == nil && !st.IsDir() {
+			return nil, fmt.Errorf("读取 %s：cache_dir %s 不是目录", p, cacheDir)
+		}
+	}
 	if c.MaxJobs <= 0 {
 		c.MaxJobs = defaultMaxJobs
 	}
@@ -245,8 +267,37 @@ func (c *Config) cacheMaxBytes() int64 {
 	return 0
 }
 
+func (c *Config) diskAboveHighWatermark(total, free int64) bool {
+	high, _ := c.diskWatermarks()
+	if total <= 0 || high >= 100 {
+		return false
+	}
+	return (total-free)*100 > total*int64(high)
+}
+
 func (c *Config) path(parts ...string) string {
 	return filepath.Join(append([]string{c.Dir}, parts...)...)
+}
+
+func (c *Config) cacheDir() string {
+	if d := strings.TrimSpace(c.CacheDir); d != "" {
+		return filepath.Clean(d)
+	}
+	if d := strings.TrimSpace(c.envCacheDir); d != "" {
+		return filepath.Clean(d)
+	}
+	return c.Dir
+}
+
+// EffectiveCacheDir 返回解析后的缓存目录（config.toml 的 cache_dir > KILN_CACHE_DIR > Dir）。
+func (c *Config) EffectiveCacheDir() string { return c.cacheDir() }
+
+func (c *Config) sameCacheDir() bool {
+	return filepath.Clean(c.cacheDir()) == filepath.Clean(c.Dir)
+}
+
+func (c *Config) cachePath(parts ...string) string {
+	return filepath.Join(append([]string{c.cacheDir()}, parts...)...)
 }
 
 // LogDir 返回服务的日志目录：service install 让 Runner 把日志写到其中按天切分的 runner-<日期>.log。

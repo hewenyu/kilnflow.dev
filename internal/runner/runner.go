@@ -78,6 +78,8 @@ type Runner struct {
 	// preemptRetryInterval / preemptFlush 是测试中缩短抢占轮询和刷盘等待的钩子。
 	preemptRetryInterval time.Duration
 	preemptFlush         time.Duration
+	// diskUsage 为非 nil 时替换默认的文件系统用量探测（测试用）。
+	diskUsage func(dir string) (total, free int64, ok bool)
 
 	// exe 是 kiln-runner 自己的路径：step 中 git 的传输包装和 credential helper 都是它（gitchannel.go）。
 	exe string
@@ -109,8 +111,11 @@ func New(ctx context.Context, cfg *Config, log *slog.Logger) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range []string{casDirName, rtDirName, gitDirName, workDirName, toolcacheDirName} {
-		if err := os.MkdirAll(cfg.path(d), 0o755); err != nil {
+	if err := os.MkdirAll(cfg.path(workDirName), 0o755); err != nil {
+		return nil, err
+	}
+	for _, d := range []string{casDirName, rtDirName, gitDirName, toolcacheDirName} {
+		if err := os.MkdirAll(cfg.cachePath(d), 0o755); err != nil {
 			return nil, err
 		}
 	}
@@ -214,6 +219,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	if exited {
 		return nil
 	}
+	r.prepareEphemeralStart(loopCtx, ep, now)
 
 	var wg sync.WaitGroup
 	reqID := rand.Text()
@@ -231,7 +237,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		if err := r.maybeSwitchUpgrade(&upDrain); err != nil {
 			return err
 		}
-		r.maybeGC(loopCtx)
+		if ep == nil {
+			r.maybeGC(loopCtx)
+		}
 		if r.handlePurges(loopCtx, ep) {
 			continue
 		}
@@ -284,6 +292,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			break
 		}
 		draining = r.updateDrainState(draining, fileDrain || resp.GetDirectives().GetDrain())
+		r.maybeEphemeralAfterAcquire(loopCtx, ep, len(resp.Jobs))
 		if (draining || upDrain) && len(resp.Jobs) == 0 {
 			r.waitIdle(loopCtx, ep, false)
 		}
@@ -461,7 +470,7 @@ func (r *Runner) runPurges(ctx context.Context) {
 		}
 		saveGCReport(r.cfg, rep)
 		r.purgeResults = append(r.purgeResults, &runnerv1.CachePurgeResult{
-			Id: p.Id, Removed: int64(rep.Removed), RemovedBytes: rep.RemovedBytes, Failures: rep.failures(r.cfg.Dir),
+			Id: p.Id, Removed: int64(rep.Removed), RemovedBytes: rep.RemovedBytes, Failures: rep.failures(r.cfg),
 		})
 		r.purgeDone[p.Id] = true
 	}
