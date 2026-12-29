@@ -117,6 +117,12 @@ func validateWIFConfig(cfg ProviderConfig) error {
 	if !ok || user == "" || domain == "" || strings.ContainsAny(cfg.ImpersonateServiceAccount, "/ \t\r\n") {
 		return &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP WIF 配置缺少有效的 impersonate_service_account"}
 	}
+	if cfg.ServiceAccountEmail != "" && strings.EqualFold(cfg.ServiceAccountEmail, cfg.ImpersonateServiceAccount) {
+		return &cloud.CloudError{
+			Kind:    cloud.ErrInvalidConfig,
+			Message: "GCP 临时 VM service_account_email 严禁与控制面 impersonate_service_account 相同",
+		}
+	}
 	if cfg.WIFSubject == "" || strings.ContainsAny(cfg.WIFSubject, " \t\r\n") {
 		return &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP WIF 配置缺少有效的 wif_subject"}
 	}

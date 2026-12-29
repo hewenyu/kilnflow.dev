@@ -839,6 +839,21 @@ func (a *app) handleProviderWriteError(err error) error {
 	return &cliError{Code: "connection_test_failed", Message: msg, ExitCode: exitError}
 }
 
+func validateCLIAuthMode(mode string) error {
+	switch mode {
+	case "", "service_account_key", "wif_oidc":
+		return nil
+	default:
+		return &cliError{
+			Code:       "usage_error",
+			Message:    fmt.Sprintf("不支持的 --auth-mode %q", mode),
+			Candidates: []string{"service_account_key", "wif_oidc"},
+			NextSteps:  []string{"请使用 --auth-mode service_account_key 或 --auth-mode wif_oidc"},
+			ExitCode:   exitUsage,
+		}
+	}
+}
+
 func (a *app) cloudProviderCreate(ctx context.Context, args []string) error {
 	fs := newFlags("cloud provider create")
 	name := fs.String("name", "", "云账号名称（必填）")
@@ -868,6 +883,9 @@ func (a *app) cloudProviderCreate(ctx context.Context, args []string) error {
 	}
 	set := visitedFlags(fs)
 	mode := strings.TrimSpace(*authMode)
+	if err := validateCLIAuthMode(mode); err != nil {
+		return err
+	}
 	var creds []byte
 	if mode == "wif_oidc" {
 		if set["credentials-file"] {
@@ -958,8 +976,14 @@ func (a *app) cloudProviderUpdate(ctx context.Context, args []string) error {
 	if len(set) == 0 {
 		return usageErrorf("请至少指定一个要更新的参数")
 	}
-	if set["auth-mode"] && strings.TrimSpace(*authMode) == "wif_oidc" && set["credentials-file"] {
-		return usageErrorf("wif_oidc 无密钥模式不能同时传 --credentials-file")
+	if set["auth-mode"] {
+		mode := strings.TrimSpace(*authMode)
+		if err := validateCLIAuthMode(mode); err != nil {
+			return err
+		}
+		if mode == "wif_oidc" && set["credentials-file"] {
+			return usageErrorf("wif_oidc 无密钥模式不能同时传 --credentials-file")
+		}
 	}
 	msg := &apiv1.UpdateCloudProviderRequest{
 		Id:                 id,
@@ -1149,15 +1173,23 @@ func (a *app) cloudProviderTest(ctx context.Context, args []string) error {
 		if rep != nil && rep.ErrorMessage != "" {
 			msg = rep.ErrorMessage
 		}
+		nextSteps := []string{
+			"排查配置与权限后重新测试：kiln cloud provider test " + prov.GetName(),
+			"如需轮换凭据：kiln cloud provider rotate-credentials " + prov.GetName() + " < key.json",
+		}
+		if prov.GetAuthMode() == "wif_oidc" {
+			nextSteps = []string{
+				"检查 Server OIDC 信息与公钥：kiln cloud oidc info --json",
+				"排查 WIF 信任或 IAM 权限后重新测试：kiln cloud provider test " + prov.GetName(),
+				"如需调整 WIF 配置并先探后写：kiln cloud provider update " + prov.GetName() + " --validate",
+			}
+		}
 		return &cliError{
-			Code:    "connection_test_failed",
-			Message: msg,
-			NextSteps: []string{
-				"排查配置与权限后重新测试：kiln cloud provider test " + prov.GetName(),
-				"如需轮换凭据：kiln cloud provider rotate-credentials " + prov.GetName() + " < key.json",
-			},
-			Details:  payload,
-			ExitCode: exitError,
+			Code:      "connection_test_failed",
+			Message:   msg,
+			NextSteps: nextSteps,
+			Details:   payload,
+			ExitCode:  exitError,
 		}
 	}
 

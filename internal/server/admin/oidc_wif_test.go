@@ -3,10 +3,13 @@ package admin
 import (
 	"context"
 	"crypto"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -381,5 +384,122 @@ func TestRPC_CloudOIDCAndWIFPreWriteValidationAndRestart(t *testing.T) {
 	tested, err := cl2.TestCloudProvider(ctx, req(&apiv1.TestCloudProviderRequest{Name: "gcp-wif"}))
 	if err != nil || !tested.Msg.Report.Ok {
 		t.Fatalf("重启后 WIF TestCloudProvider 失败：resp=%v err=%v", tested, err)
+	}
+}
+
+func testSAKeyJSON(t *testing.T, email, keyID string) []byte {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemStr := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	b, err := json.Marshal(map[string]string{
+		"type":           "service_account",
+		"project_id":     "good-proj",
+		"private_key_id": keyID,
+		"private_key":    pemStr,
+		"client_email":   email,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestRPC_CloudProviderAuthModeSwitchingAndStrictFieldValidation(t *testing.T) {
+	t.Parallel()
+	db := store.New(pgtest.Pool(t))
+	ctx := t.Context()
+
+	const (
+		publicURL = "https://kiln.example.com"
+		aud       = "//iam.googleapis.com/projects/12345/locations/global/workloadIdentityPools/kiln/providers/kiln"
+		controlSA = "kiln-control@good-proj.iam.gserviceaccount.com"
+	)
+
+	iss := oidc.New(db, oidc.Config{PublicURL: publicURL, MasterKey: testMasterKey})
+	fakeGCP := newFakeAdminWIFGCP(t, iss, aud, "kiln:cloud:gcp:gcp-switch", controlSA)
+	cl := newTestAdminWIFClient(t, db, publicURL, iss, fakeGCP.srv)
+	asStore := autoscale.NewStore(db, testMasterKey)
+
+	saCreds := testSAKeyJSON(t, "legacy-sa@good-proj.iam.gserviceaccount.com", "key12345678")
+
+	// 1. service_account_key 模式新建时携带 WIF 字段必须报错，绝不静默忽略。
+	_, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name:                      "gcp-switch",
+		Kind:                      "gcp",
+		ProjectId:                 "good-proj",
+		WifAudience:               aud,
+		ImpersonateServiceAccount: controlSA,
+		CredentialsJson:           saCreds,
+	}))
+	wantCode(t, "SA 模式新建传入 WIF 字段", err, connect.CodeInvalidArgument)
+
+	// 2. 正常创建 SA 密钥账号，随后漏传 auth_mode=wif_oidc 仅传 WIF 字段更新时必须拒绝而非静默吞掉参数。
+	created, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name:            "gcp-switch",
+		Kind:            "gcp",
+		ProjectId:       "good-proj",
+		CredentialsJson: saCreds,
+	}))
+	if err != nil {
+		t.Fatalf("创建 SA 云账号失败：%v", err)
+	}
+	provID := created.Msg.Provider.Id
+
+	_, err = cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:                        provID,
+		WifAudience:               new(aud),
+		ImpersonateServiceAccount: new(controlSA),
+	}))
+	wantCode(t, "SA 模式更新漏传 auth_mode 却传 WIF 字段", err, connect.CodeInvalidArgument)
+
+	// 3. 显式从 service_account_key 切换到 wif_oidc：清空旧密文并更新 credentials_hint。
+	toWIF, err := cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:                        provID,
+		AuthMode:                  new(gcp.AuthModeWIFOIDC),
+		WifAudience:               new(aud),
+		ImpersonateServiceAccount: new(controlSA),
+	}))
+	if err != nil {
+		t.Fatalf("SA 切换至 WIF 失败：%v", err)
+	}
+	if toWIF.Msg.Provider.AuthMode != gcp.AuthModeWIFOIDC || toWIF.Msg.Provider.HasCredentials ||
+		!strings.HasPrefix(toWIF.Msg.Provider.CredentialsHint, "wif:"+controlSA) {
+		t.Fatalf("切至 WIF 后状态异常：%v", toWIF.Msg.Provider)
+	}
+	if raw, err := asStore.DecryptProviderCredentials(ctx, provID); err != nil || raw != nil {
+		t.Fatalf("切至 WIF 后应清空密文，实际 (%q, %v)", raw, err)
+	}
+
+	// 4. 从 wif_oidc 切回 service_account_key：不提供新凭据必拒；提供新凭据则加密写入并清理旧 WIF 字段。
+	_, err = cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:       provID,
+		AuthMode: new(gcp.AuthModeServiceAccountKey),
+	}))
+	wantCode(t, "WIF 切回 SA 缺少新凭据", err, connect.CodeInvalidArgument)
+
+	saCreds2 := testSAKeyJSON(t, "new-sa@good-proj.iam.gserviceaccount.com", "key87654321")
+	toSA, err := cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:              provID,
+		AuthMode:        new(gcp.AuthModeServiceAccountKey),
+		CredentialsJson: saCreds2,
+	}))
+	if err != nil {
+		t.Fatalf("WIF 切回 SA 失败：%v", err)
+	}
+	pSA := toSA.Msg.Provider
+	if pSA.AuthMode != gcp.AuthModeServiceAccountKey || !pSA.HasCredentials ||
+		pSA.WifAudience != "" || pSA.ImpersonateServiceAccount != "" || pSA.WifSubject != "" ||
+		!strings.HasPrefix(pSA.CredentialsHint, "new-sa@good-proj.iam.gserviceaccount.com") {
+		t.Fatalf("切回 SA 后状态异常：%v", pSA)
+	}
+	if raw, err := asStore.DecryptProviderCredentials(ctx, provID); err != nil || string(raw) != string(saCreds2) {
+		t.Fatalf("切回 SA 后新凭据解密不符：err=%v", err)
 	}
 }

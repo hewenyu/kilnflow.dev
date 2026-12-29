@@ -234,4 +234,47 @@ func TestCloudOIDCAndWIFProviderCLIAndDashboardRoundTrip(t *testing.T) {
 		getOut.Provider.ImpersonateServiceAccount != controlSA {
 		t.Fatalf("Dashboard 编辑后 WIF 控制面字段被破坏：%s", rGet.stdout)
 	}
+
+	assertCloudAuthModeCLIValidationAndWIFNextSteps(t, rig)
+}
+
+func assertCloudAuthModeCLIValidationAndWIFNextSteps(t *testing.T, rig *cloudOIDCTestRig) {
+	t.Helper()
+	// 非法 --auth-mode 在读 stdin 前前置拦截，返回 usage_error 与候选项。
+	for _, args := range [][]string{
+		{"--json", "cloud", "provider", "create", "--name", "bad-mode", "--project-id", "cli-proj", "--auth-mode", "wif"},
+		{"--json", "cloud", "provider", "update", "gcp-wif", "--auth-mode", "invalid"},
+	} {
+		res := runApp(t, rig.cfgPath, "", args...)
+		if res.code != exitUsage {
+			t.Fatalf("命令 %v 期望退出码 %d，实际 %d stdout=%s stderr=%s", args, exitUsage, res.code, res.stdout, res.stderr)
+		}
+		var errOut struct {
+			ErrorCode  string   `json:"error_code"`
+			Candidates []string `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(res.stdout), &errOut); err != nil ||
+			errOut.ErrorCode != "usage_error" || len(errOut.Candidates) != 2 {
+			t.Fatalf("非法 --auth-mode 结构化错误异常：%s", res.stdout)
+		}
+	}
+
+	// WIF 账号 test 失败时 next_steps 应提示 OIDC/WIF 排查而非 rotate-credentials。
+	rig.failProject.Store(true)
+	t.Cleanup(func() { rig.failProject.Store(false) })
+	rTest := runApp(t, rig.cfgPath, "", "--json", "cloud", "provider", "test", "gcp-wif")
+	if rTest.code != exitError {
+		t.Fatalf("WIF test 失败应返回非零退出码，实际 %d", rTest.code)
+	}
+	var testErr struct {
+		ErrorCode string   `json:"error_code"`
+		NextSteps []string `json:"next_steps"`
+	}
+	if err := json.Unmarshal([]byte(rTest.stdout), &testErr); err != nil || testErr.ErrorCode != "connection_test_failed" {
+		t.Fatalf("WIF test 失败 JSON 异常：%s", rTest.stdout)
+	}
+	joined := strings.Join(testErr.NextSteps, "\n")
+	if !strings.Contains(joined, "kiln cloud oidc info") || strings.Contains(joined, "rotate-credentials") {
+		t.Fatalf("WIF test 失败 next_steps 不应建议私钥轮换：%v", testErr.NextSteps)
+	}
 }

@@ -746,6 +746,11 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 			cfg.WIFSubject = DefaultGCPOIDCSubjectPrefix + name
 		}
 	case gcp.AuthModeServiceAccountKey:
+		if strings.TrimSpace(params.WIFAudience) != "" ||
+			strings.TrimSpace(params.ImpersonateServiceAccount) != "" ||
+			strings.TrimSpace(params.WIFSubject) != "" {
+			return nil, invalid(errors.New("service_account_key 模式不支持 WIF 字段，如需使用无密钥认证请设置 auth_mode=wif_oidc"))
+		}
 		if len(creds) == 0 {
 			return nil, invalid(errors.New("新建云账号时必须提供凭据 JSON"))
 		}
@@ -847,11 +852,18 @@ func applyProviderConfigPatch(cfg *gcp.ProviderConfig, params UpdateCloudProvide
 	return targetAuthMode
 }
 
+func hasNonEmptyWIFPatch(params UpdateCloudProviderParams) bool {
+	return (params.WIFAudience != nil && strings.TrimSpace(*params.WIFAudience) != "") ||
+		(params.ImpersonateServiceAccount != nil && strings.TrimSpace(*params.ImpersonateServiceAccount) != "") ||
+		(params.WIFSubject != nil && strings.TrimSpace(*params.WIFSubject) != "")
+}
+
 func (s *Service) resolveProviderUpdateAuth(
 	ctx context.Context,
 	existing *autoscale.CloudProvider,
 	name, prevAuthMode, targetAuthMode string,
 	cfg *gcp.ProviderConfig,
+	params UpdateCloudProviderParams,
 	newCreds []byte,
 ) (credsForValidation []byte, clearCredentials bool, err error) {
 	switch targetAuthMode {
@@ -868,6 +880,9 @@ func (s *Service) resolveProviderUpdateAuth(
 		clearCredentials = prevAuthMode != gcp.AuthModeWIFOIDC || existing.HasCredentials
 		return nil, clearCredentials, nil
 	case gcp.AuthModeServiceAccountKey:
+		if hasNonEmptyWIFPatch(params) {
+			return nil, false, invalid(errors.New("service_account_key 模式不支持 WIF 字段，如需切换无密钥认证请同时设置 auth_mode=wif_oidc"))
+		}
 		cfg.WIFAudience = ""
 		cfg.ImpersonateServiceAccount = ""
 		cfg.WIFSubject = ""
@@ -932,7 +947,7 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 	targetAuthMode := applyProviderConfigPatch(&cfg, params)
 
 	newCreds := []byte(strings.TrimSpace(string(params.Credentials)))
-	credsForValidation, clearCredentials, err := s.resolveProviderUpdateAuth(ctx, existing, name, prevAuthMode, targetAuthMode, &cfg, newCreds)
+	credsForValidation, clearCredentials, err := s.resolveProviderUpdateAuth(ctx, existing, name, prevAuthMode, targetAuthMode, &cfg, params, newCreds)
 	if err != nil {
 		return nil, err
 	}

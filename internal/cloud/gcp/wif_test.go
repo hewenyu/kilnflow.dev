@@ -51,6 +51,7 @@ func TestWIFConfigValidationAndCredentialsHint(t *testing.T) {
 		`{"project_id":"p","auth_mode":"wif_oidc","wif_audience":"aud","impersonate_service_account":"sa@p.iam.gserviceaccount.com"}`,
 		`{"project_id":"p","auth_mode":"wif_oidc","wif_audience":"aud","impersonate_service_account":"sa@p.iam.gserviceaccount.com","wif_subject":"sub","sts_url":"ftp://bad"}`,
 		`{"project_id":"p","auth_mode":"wif_oidc","wif_audience":"aud","impersonate_service_account":"sa@p.iam.gserviceaccount.com","wif_subject":"sub","iam_credentials_url":"not-a-url"}`,
+		`{"project_id":"p","auth_mode":"wif_oidc","wif_audience":"aud","impersonate_service_account":"ctl@p.iam.gserviceaccount.com","wif_subject":"sub","service_account_email":"CTL@p.iam.gserviceaccount.com"}`,
 	}
 	for _, raw := range badConfigs {
 		if _, err := ParseProviderConfig([]byte(raw)); !cloud.IsKind(err, cloud.ErrInvalidConfig) {
