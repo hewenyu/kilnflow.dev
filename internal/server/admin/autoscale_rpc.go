@@ -32,22 +32,26 @@ func protoMonthSummary(s CloudMonthSummary) *apiv1.CloudMonthSummary {
 
 func protoCloudProvider(p CloudProviderDetail) *apiv1.CloudProvider {
 	return &apiv1.CloudProvider{
-		Id:                    p.ID,
-		Name:                  p.Name,
-		Kind:                  p.Kind,
-		Enabled:               p.Enabled,
-		MaxInstances:          clampInt32(p.MaxInstances),
-		ProjectId:             p.ProjectID,
-		Network:               p.Network,
-		Subnetwork:            p.Subnetwork,
-		ClusterTag:            p.ClusterTag,
-		VmServiceAccountEmail: p.VMServiceAccountEmail,
-		HasCredentials:        p.HasCredentials,
-		CredentialsHint:       p.CredentialsHint,
-		LastError:             p.LastError,
-		LastCheckedAt:         unixOrZero(p.LastCheckedAt),
-		CreatedAt:             p.CreatedAt.Unix(),
-		UpdatedAt:             p.UpdatedAt.Unix(),
+		Id:                        p.ID,
+		Name:                      p.Name,
+		Kind:                      p.Kind,
+		Enabled:                   p.Enabled,
+		MaxInstances:              clampInt32(p.MaxInstances),
+		ProjectId:                 p.ProjectID,
+		Network:                   p.Network,
+		Subnetwork:                p.Subnetwork,
+		ClusterTag:                p.ClusterTag,
+		VmServiceAccountEmail:     p.VMServiceAccountEmail,
+		AuthMode:                  p.AuthMode,
+		WifAudience:               p.WIFAudience,
+		ImpersonateServiceAccount: p.ImpersonateServiceAccount,
+		WifSubject:                p.WIFSubject,
+		HasCredentials:            p.HasCredentials,
+		CredentialsHint:           p.CredentialsHint,
+		LastError:                 p.LastError,
+		LastCheckedAt:             unixOrZero(p.LastCheckedAt),
+		CreatedAt:                 p.CreatedAt.Unix(),
+		UpdatedAt:                 p.UpdatedAt.Unix(),
 	}
 }
 
@@ -192,42 +196,58 @@ func (a *rpcAPI) GetCloudProvider(ctx context.Context, req *connect.Request[apiv
 
 func (a *rpcAPI) CreateCloudProvider(ctx context.Context, req *connect.Request[apiv1.CreateCloudProviderRequest]) (*connect.Response[apiv1.CreateCloudProviderResponse], error) {
 	m := req.Msg
-	prov, err := a.s.CreateCloudProvider(ctx, CreateCloudProviderParams{
-		Name:                  m.Name,
-		Kind:                  m.Kind,
-		Enabled:               m.Enabled,
-		MaxInstances:          protoIntPtr(m.MaxInstances),
-		ProjectID:             m.ProjectId,
-		Network:               m.Network,
-		Subnetwork:            m.Subnetwork,
-		ClusterTag:            m.ClusterTag,
-		VMServiceAccountEmail: m.VmServiceAccountEmail,
-		Credentials:           m.CredentialsJson,
+	res, err := a.s.CreateCloudProvider(ctx, CreateCloudProviderParams{
+		Name:                      m.Name,
+		Kind:                      m.Kind,
+		Enabled:                   m.Enabled,
+		MaxInstances:              protoIntPtr(m.MaxInstances),
+		ProjectID:                 m.ProjectId,
+		Network:                   m.Network,
+		Subnetwork:                m.Subnetwork,
+		ClusterTag:                m.ClusterTag,
+		VMServiceAccountEmail:     m.VmServiceAccountEmail,
+		Credentials:               m.CredentialsJson,
+		AuthMode:                  m.AuthMode,
+		WIFAudience:               m.WifAudience,
+		ImpersonateServiceAccount: m.ImpersonateServiceAccount,
+		WIFSubject:                m.WifSubject,
+		ValidateConnection:        m.ValidateConnection,
 	}, rpcActor(ctx))
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&apiv1.CreateCloudProviderResponse{Provider: protoCloudProvider(*prov)}), nil
+	return connect.NewResponse(&apiv1.CreateCloudProviderResponse{
+		Provider: protoCloudProvider(*res.Provider),
+		Report:   protoConnectionReport(res.Report),
+	}), nil
 }
 
 func (a *rpcAPI) UpdateCloudProvider(ctx context.Context, req *connect.Request[apiv1.UpdateCloudProviderRequest]) (*connect.Response[apiv1.UpdateCloudProviderResponse], error) {
 	m := req.Msg
-	prov, err := a.s.UpdateCloudProvider(ctx, m.Id, m.TargetName, UpdateCloudProviderParams{
-		Name:                  m.Name,
-		Kind:                  m.Kind,
-		Enabled:               m.Enabled,
-		MaxInstances:          protoIntPtr(m.MaxInstances),
-		ProjectID:             m.ProjectId,
-		Network:               m.Network,
-		Subnetwork:            m.Subnetwork,
-		ClusterTag:            m.ClusterTag,
-		VMServiceAccountEmail: m.VmServiceAccountEmail,
-		Credentials:           m.CredentialsJson,
+	res, err := a.s.UpdateCloudProvider(ctx, m.Id, m.TargetName, UpdateCloudProviderParams{
+		Name:                      m.Name,
+		Kind:                      m.Kind,
+		Enabled:                   m.Enabled,
+		MaxInstances:              protoIntPtr(m.MaxInstances),
+		ProjectID:                 m.ProjectId,
+		Network:                   m.Network,
+		Subnetwork:                m.Subnetwork,
+		ClusterTag:                m.ClusterTag,
+		VMServiceAccountEmail:     m.VmServiceAccountEmail,
+		Credentials:               m.CredentialsJson,
+		AuthMode:                  m.AuthMode,
+		WIFAudience:               m.WifAudience,
+		ImpersonateServiceAccount: m.ImpersonateServiceAccount,
+		WIFSubject:                m.WifSubject,
+		ValidateConnection:        m.ValidateConnection,
 	}, rpcActor(ctx))
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&apiv1.UpdateCloudProviderResponse{Provider: protoCloudProvider(*prov)}), nil
+	return connect.NewResponse(&apiv1.UpdateCloudProviderResponse{
+		Provider: protoCloudProvider(*res.Provider),
+		Report:   protoConnectionReport(res.Report),
+	}), nil
 }
 
 func (a *rpcAPI) RotateCloudProviderCredentials(ctx context.Context, req *connect.Request[apiv1.RotateCloudProviderCredentialsRequest]) (*connect.Response[apiv1.RotateCloudProviderCredentialsResponse], error) {
@@ -433,4 +453,44 @@ func (a *rpcAPI) GetCloudUsage(ctx context.Context, req *connect.Request[apiv1.G
 		MonthlyUsage: rows,
 		CurrentMonth: protoMonthSummary(summary.CurrentMonth),
 	}), nil
+}
+
+func protoCloudOIDCInfo(info CloudOIDCInfo) *apiv1.CloudOIDCInfo {
+	keys := make([]*apiv1.CloudOIDCKey, 0, len(info.Keys))
+	for _, k := range info.Keys {
+		keys = append(keys, &apiv1.CloudOIDCKey{
+			Kid:       k.Kid,
+			Alg:       k.Alg,
+			State:     string(k.State),
+			CreatedAt: k.CreatedAt.Unix(),
+			RotatedAt: unixOrZero(k.RotatedAt),
+			ExpiresAt: unixOrZero(k.ExpiresAt),
+		})
+	}
+	return &apiv1.CloudOIDCInfo{
+		IssuerUri:     info.IssuerURI,
+		JwksUri:       info.JWKSURI,
+		HttpsReady:    info.HTTPSReady,
+		Initialized:   info.Initialized,
+		ActiveKid:     info.ActiveKid,
+		SubjectPrefix: info.SubjectPrefix,
+		JwksJson:      info.JWKSJSON,
+		Keys:          keys,
+	}
+}
+
+func (a *rpcAPI) GetCloudOIDCInfo(ctx context.Context, req *connect.Request[apiv1.GetCloudOIDCInfoRequest]) (*connect.Response[apiv1.GetCloudOIDCInfoResponse], error) {
+	info, err := a.s.GetCloudOIDCInfo(ctx, req.Msg.EnsureKey)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&apiv1.GetCloudOIDCInfoResponse{Info: protoCloudOIDCInfo(*info)}), nil
+}
+
+func (a *rpcAPI) RotateCloudOIDCKey(ctx context.Context, _ *connect.Request[apiv1.RotateCloudOIDCKeyRequest]) (*connect.Response[apiv1.RotateCloudOIDCKeyResponse], error) {
+	info, err := a.s.RotateCloudOIDCKey(ctx, rpcActor(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&apiv1.RotateCloudOIDCKeyResponse{Info: protoCloudOIDCInfo(*info)}), nil
 }

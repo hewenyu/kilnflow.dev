@@ -70,6 +70,7 @@ var allowedTopLevelRoutes = map[string]bool{
 // 后续自托管 OIDC（#63）新增只读注册器（如 s.oidc.Register）时，应在此显式登记。
 var allowedTopLevelRegistrars = map[string]bool{
 	"s.dashboard.Register": true,
+	"s.oidc.Register":      true,
 }
 
 func loadAdminCoverageManifest(path string) (*adminCoverageManifest, error) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -444,5 +445,81 @@ func TestExplicitServiceAccountKeyAuthModeCompatibility(t *testing.T) {
 	}
 	if err := p.TestConnection(t.Context()); err != nil {
 		t.Fatalf("显式 service_account_key TestConnection 失败：%v", err)
+	}
+}
+
+func TestWIFDiagnoseConnectionAndIdentityIsolation(t *testing.T) {
+	t.Parallel()
+
+	const (
+		wantAudience = "//iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/kiln/providers/kiln-oidc"
+		wantSubject  = "kiln:cloud:gcp:gcp-wif"
+		controlSA    = "kiln-control@my-proj.iam.gserviceaccount.com"
+		vmRuntimeSA  = "kiln-vm-only@my-proj.iam.gserviceaccount.com"
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sts":
+			fmt.Fprint(w, `{"access_token":"fed-1","expires_in":3600}`)
+		case "/v1/projects/-/serviceAccounts/" + controlSA + ":generateAccessToken":
+			fmt.Fprintf(w, `{"accessToken":"gcp-1","expireTime":%q}`, time.Now().UTC().Add(time.Hour).Format(time.RFC3339))
+		case "/compute/v1/projects/my-proj":
+			fmt.Fprint(w, `{"name":"my-proj"}`)
+		case "/compute/v1/projects/my-proj/aggregated/instances":
+			fmt.Fprint(w, `{"items":{}}`)
+		case "/compute/v1/projects/my-proj/global/networks/ci-net":
+			fmt.Fprint(w, `{"name":"ci-net"}`)
+		case "/compute/v1/projects/my-proj/regions/us-central1/subnetworks/ci-sub":
+			fmt.Fprint(w, `{"name":"ci-sub","region":"regions/us-central1","network":"projects/my-proj/global/networks/ci-net"}`)
+		case "/v1/projects/my-proj:testIamPermissions":
+			_ = json.NewEncoder(w).Encode(testIAMPermissionsResponse{Permissions: iamProbePermissions})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	drv := NewDriver(
+		WithHTTPClient(srv.Client()),
+		WithAPIURL(srv.URL),
+		WithResourceManagerURL(srv.URL),
+		WithSTSURL(srv.URL+"/sts"),
+		WithIAMCredentialsURL(srv.URL),
+		WithOIDCSigner(OIDCSignerFunc(func(_ context.Context, _, _ string, _ time.Duration) (string, error) {
+			return "oidc-jwt-diag", nil
+		})),
+	)
+
+	cfg := []byte(fmt.Sprintf(`{
+		"project_id": "my-proj",
+		"network": "global/networks/ci-net",
+		"subnetwork": "regions/us-central1/subnetworks/ci-sub",
+		"cluster_tag": "prod-ci",
+		"service_account_email": %q,
+		"auth_mode": "wif_oidc",
+		"wif_audience": %q,
+		"impersonate_service_account": %q,
+		"wif_subject": %q
+	}`, vmRuntimeSA, wantAudience, controlSA, wantSubject))
+	p, err := drv.Open(cfg, nil)
+	if err != nil {
+		t.Fatalf("Open(WIF) 失败：%v", err)
+	}
+	rep, err := cloud.DiagnoseConnection(t.Context(), p)
+	if err != nil || !rep.OK {
+		t.Fatalf("DiagnoseConnection(WIF) 失败：rep=%+v err=%v", rep, err)
+	}
+	if rep.AuthMode != AuthModeWIFOIDC {
+		t.Fatalf("AuthMode = %q，期望 %q", rep.AuthMode, AuthModeWIFOIDC)
+	}
+	wantID := fmt.Sprintf("%s (sub:%s)", controlSA, wantSubject)
+	if rep.Identity != wantID || strings.Contains(rep.Identity, vmRuntimeSA) {
+		t.Fatalf("Identity = %q，期望 %q（严禁混用 VM SA）", rep.Identity, wantID)
+	}
+	for _, wantCap := range []string{"auth", "compute.projects.get", "compute.instances.list", "compute.networks.get", "compute.subnetworks.get"} {
+		if !slices.Contains(rep.Verified, wantCap) {
+			t.Errorf("Verified 缺少 %q：%+v", wantCap, rep.Verified)
+		}
 	}
 }

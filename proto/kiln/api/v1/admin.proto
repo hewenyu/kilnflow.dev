@@ -113,6 +113,8 @@ service AdminService {
   rpc ListCloudInstances(ListCloudInstancesRequest) returns (ListCloudInstancesResponse);
   rpc TerminateCloudInstance(TerminateCloudInstanceRequest) returns (TerminateCloudInstanceResponse);
   rpc GetCloudUsage(GetCloudUsageRequest) returns (GetCloudUsageResponse);
+  rpc GetCloudOIDCInfo(GetCloudOIDCInfoRequest) returns (GetCloudOIDCInfoResponse);
+  rpc RotateCloudOIDCKey(RotateCloudOIDCKeyRequest) returns (RotateCloudOIDCKeyResponse);
 }
 
 message CreateEnrollTokenRequest {
@@ -1100,6 +1102,12 @@ message CloudProvider {
   int64 last_checked_at = 14;
   int64 created_at = 15;
   int64 updated_at = 16;
+  // 认证模式：service_account_key | wif_oidc
+  string auth_mode = 17;
+  // WIF 控制面配置（仅 auth_mode=wif_oidc 时非空；与 vm_service_account_email 物理隔离）。
+  string wif_audience = 18;
+  string impersonate_service_account = 19;
+  string wif_subject = 20;
 }
 
 message ListCloudProvidersRequest {}
@@ -1129,10 +1137,18 @@ message CreateCloudProviderRequest {
   // 临时 VM 运行服务账号（可选，默认空）；严禁与控制面 SA 混用。
   string vm_service_account_email = 9;
   bytes credentials_json = 10;
+  // 认证模式：留空默认 service_account_key；设为 wif_oidc 时使用自托管 OIDC 无密钥认证。
+  string auth_mode = 11;
+  string wif_audience = 12;
+  string impersonate_service_account = 13;
+  string wif_subject = 14;
+  // 为 true 时先在内存中探测连通性，失败拒绝写库，通过后再落库并记录检查时间。
+  bool validate_connection = 15;
 }
 
 message CreateCloudProviderResponse {
   CloudProvider provider = 1;
+  CloudConnectionReport report = 2;
 }
 
 message UpdateCloudProviderRequest {
@@ -1149,10 +1165,17 @@ message UpdateCloudProviderRequest {
   optional string vm_service_account_email = 11;
   // 为空时保留原有加密凭据。
   bytes credentials_json = 12;
+  optional string auth_mode = 13;
+  optional string wif_audience = 14;
+  optional string impersonate_service_account = 15;
+  optional string wif_subject = 16;
+  // 为 true 时先在内存中探测候选配置连通性，失败拒绝写库并保留原可用配置。
+  bool validate_connection = 17;
 }
 
 message UpdateCloudProviderResponse {
   CloudProvider provider = 1;
+  CloudConnectionReport report = 2;
 }
 
 message RotateCloudProviderCredentialsRequest {
@@ -1580,6 +1603,42 @@ message ListAuditLogResponse {
   repeated string actors = 2;
   int64 next_before_id = 3;
   bool has_more = 4;
+}
+
+message CloudOIDCKey {
+  string kid = 1;
+  string alg = 2;
+  // active | retiring | retired
+  string state = 3;
+  int64 created_at = 4;
+  int64 rotated_at = 5;
+  int64 expires_at = 6;
+}
+
+message CloudOIDCInfo {
+  string issuer_uri = 1;
+  string jwks_uri = 2;
+  bool https_ready = 3;
+  bool initialized = 4;
+  string active_kid = 5;
+  string subject_prefix = 6;
+  string jwks_json = 7;
+  repeated CloudOIDCKey keys = 8;
+}
+
+message GetCloudOIDCInfoRequest {
+  // 为 true 时若尚未生成签名密钥则按需初始化并返回 jwks_json。
+  bool ensure_key = 1;
+}
+
+message GetCloudOIDCInfoResponse {
+  CloudOIDCInfo info = 1;
+}
+
+message RotateCloudOIDCKeyRequest {}
+
+message RotateCloudOIDCKeyResponse {
+  CloudOIDCInfo info = 1;
 }
 
 

@@ -165,6 +165,9 @@ func (i *Issuer) IssuerURL() string { return i.issuerURL }
 // JWKSURL 返回公开的 JWKS 地址（<PublicURL>/oidc/jwks.json）。
 func (i *Issuer) JWKSURL() string { return i.jwksURL }
 
+// HTTPSReady 返回当前 PublicURL 是否满足生产模式 OIDC HTTPS 要求。
+func (i *Issuer) HTTPSReady() bool { return i.validateIssuerURL() == nil }
+
 func keyAAD(kid string) []byte {
 	return fmt.Appendf(nil, "kiln-oidc-signing-key/v1\x00%s", kid)
 }
@@ -332,6 +335,18 @@ func (i *Issuer) SignToken(ctx context.Context, audience, subject string, ttl ti
 		return "", fmt.Errorf("RS256 签名失败：%w", err)
 	}
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
+}
+
+// PublishedJWKSJSON 只读返回当前已发布的 JWKS JSON；未初始化任何 active 密钥时返回 nil, nil。
+func (i *Issuer) PublishedJWKSJSON(ctx context.Context) ([]byte, error) {
+	doc, hasActive, err := i.loadPublishedJWKS(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !hasActive {
+		return nil, nil
+	}
+	return json.MarshalIndent(doc, "", "  ")
 }
 
 // ExportJWKSJSON 确保已初始化签名密钥并返回标准 JWKS JSON，供离线验签（如 GCP --jwk-json-path）使用。

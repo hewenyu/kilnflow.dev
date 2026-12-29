@@ -304,9 +304,18 @@ kiln cloud provider create --name gcp-prod --project-id my-gcp-proj \
   --cluster-tag prod-ci --max-instances 8 < /private/path/kiln-sa.json
 kiln cloud provider test gcp-prod --json  # 分项校验身份、projects.get、ListInstances、网络/子网与可选 testIamPermissions
 
-# 2. 更新非敏感字段（不传 --credentials-file 时保留原加密凭据）或单独轮换凭据
-kiln cloud provider update gcp-prod --max-instances 12 --cluster-tag prod-ci-v2
+# 2. 更新非敏感字段（不传 --credentials-file 时保留原加密凭据）或单独轮换凭据；--validate 先探后写失败保旧
+kiln cloud provider update gcp-prod --max-instances 12 --cluster-tag prod-ci-v2 --validate
 kiln cloud provider rotate-credentials gcp-prod < /private/path/kiln-sa-new.json
+
+# 2b. 组织禁密时改用自托管 OIDC + GCP WIF 无密钥认证（无需新增 VPS 环境变量，要求 KILN_PUBLIC_URL 为 https://）
+kiln cloud oidc info --init --json         # 查看 issuer_uri、jwks_uri 与默认 subject 前缀 kiln:cloud:gcp:
+kiln cloud oidc jwks > kiln-jwks.json      # 可选：导出静态 JWKS 供 GCP --jwk-json-path 绕过 WAF 回源限制
+kiln cloud oidc rotate                     # 轮换 OIDC 签名密钥（旧公钥保留在 retiring 重叠窗口）
+kiln cloud provider create --name gcp-wif --project-id my-gcp-proj --auth-mode wif_oidc \
+  --wif-audience '//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/kiln/providers/kiln-oidc' \
+  --impersonate-sa kiln-autoscale@my-gcp-proj.iam.gserviceaccount.com \
+  --wif-subject kiln:cloud:gcp:gcp-wif --validate --json   # 控制面 SA 与 --vm-service-account 严格隔离
 
 # 3. 创建弹性模板、切换扩容策略并开启全局开关
 kiln cloud template create --provider gcp-prod --name linux-spot-4c \

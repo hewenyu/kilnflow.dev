@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -10,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"connectrpc.com/connect"
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 )
@@ -27,18 +31,27 @@ const cloudUsage = `用法：kiln cloud <子命令> [参数] [--json]
   cloud provider create --name NAME --project-id PROJECT [--kind gcp] [--max-instances N]
                         [--network NET] [--subnetwork SUBNET] [--cluster-tag TAG]
                         [--vm-service-account EMAIL] [--enabled=true|false]
-                        [--credentials-file PATH|-]
-                                            创建云账号（凭据默认从标准输入读取，严禁作为命令行参数传入）
+                        [--auth-mode service_account_key|wif_oidc]
+                        [--wif-audience AUD --impersonate-sa SA [--wif-subject SUB]]
+                        [--credentials-file PATH|-] [--validate]
+                                            创建云账号（SA 凭据从 stdin 或文件读取；wif_oidc 为无密钥模式）
   cloud provider update ID|NAME [--name NEW] [--project-id P] [--network NET] [--subnetwork SUB]
                         [--cluster-tag TAG] [--vm-service-account EMAIL] [--max-instances N]
-                        [--enabled=true|false] [--credentials-file PATH|-]
-                                            更新云账号（未传 --credentials-file 时保留原有凭据）
+                        [--enabled=true|false] [--auth-mode service_account_key|wif_oidc]
+                        [--wif-audience AUD] [--impersonate-sa SA] [--wif-subject SUB]
+                        [--credentials-file PATH|-] [--validate]
+                                            更新云账号（未传 --credentials-file 保留原凭据；--validate 先探后写失败保旧）
   cloud provider rotate-credentials ID|NAME [--credentials-file PATH|-]
                                             单独轮换云账号凭据（默认从标准输入读取）
   cloud provider enable ID|NAME             启用云账号
   cloud provider disable ID|NAME            停用云账号
   cloud provider test ID|NAME               执行只读分项连通性诊断并记录健康状态
   cloud provider delete ID|NAME             删除无活跃实例的云账号
+
+自托管 OIDC（GCP WIF 无密钥认证）
+  cloud oidc info [--init]                  查看 Server OIDC Issuer 元信息与签名密钥状态
+  cloud oidc jwks                           导出标准 JWKS JSON（按需初始化，供 GCP --jwk-json-path 离线验签）
+  cloud oidc rotate                         轮换 OIDC 签名密钥（旧公钥保留在 retiring 重叠窗口）
 
 弹性模板管理
   cloud template list [--provider ID|NAME]  列出全部或指定云账号下的弹性模板
@@ -89,6 +102,13 @@ const cloudInstanceUsage = `用法：kiln cloud instance <子命令> [参数] [-
   terminate ID|NAME                         手动排空并终止弹性实例
 `
 
+const cloudOIDCUsage = `用法：kiln cloud oidc <子命令> [参数] [--json]
+
+  info [--init]                             查看 Server 自托管 OIDC Issuer 信息与密钥状态
+  jwks                                      按需初始化并导出标准 JWKS JSON（用于 --jwk-json-path 离线验签）
+  rotate                                    轮换 OIDC 签名密钥并保留双公钥重叠窗口
+`
+
 const (
 	bytesPerGiB  = 1 << 30
 	maxMemoryGiB = float64(math.MaxInt64 / bytesPerGiB)
@@ -130,22 +150,46 @@ type cloudMonthSummaryJSON struct {
 }
 
 type cloudProviderJSON struct {
-	ID                    int64  `json:"id"`
-	Name                  string `json:"name"`
-	Kind                  string `json:"kind"`
-	Enabled               bool   `json:"enabled"`
-	MaxInstances          int32  `json:"max_instances"`
-	ProjectID             string `json:"project_id"`
-	Network               string `json:"network"`
-	Subnetwork            string `json:"subnetwork"`
-	ClusterTag            string `json:"cluster_tag"`
-	VMServiceAccountEmail string `json:"vm_service_account_email"`
-	HasCredentials        bool   `json:"has_credentials"`
-	CredentialsHint       string `json:"credentials_hint"`
-	LastError             string `json:"last_error"`
-	LastCheckedAt         int64  `json:"last_checked_at"`
-	CreatedAt             int64  `json:"created_at"`
-	UpdatedAt             int64  `json:"updated_at"`
+	ID                        int64  `json:"id"`
+	Name                      string `json:"name"`
+	Kind                      string `json:"kind"`
+	AuthMode                  string `json:"auth_mode"`
+	Enabled                   bool   `json:"enabled"`
+	MaxInstances              int32  `json:"max_instances"`
+	ProjectID                 string `json:"project_id"`
+	Network                   string `json:"network"`
+	Subnetwork                string `json:"subnetwork"`
+	ClusterTag                string `json:"cluster_tag"`
+	VMServiceAccountEmail     string `json:"vm_service_account_email"`
+	WIFAudience               string `json:"wif_audience,omitempty"`
+	ImpersonateServiceAccount string `json:"impersonate_service_account,omitempty"`
+	WIFSubject                string `json:"wif_subject,omitempty"`
+	HasCredentials            bool   `json:"has_credentials"`
+	CredentialsHint           string `json:"credentials_hint"`
+	LastError                 string `json:"last_error"`
+	LastCheckedAt             int64  `json:"last_checked_at"`
+	CreatedAt                 int64  `json:"created_at"`
+	UpdatedAt                 int64  `json:"updated_at"`
+}
+
+type cloudOIDCKeyJSON struct {
+	Kid       string `json:"kid"`
+	Alg       string `json:"alg"`
+	State     string `json:"state"`
+	CreatedAt int64  `json:"created_at"`
+	RotatedAt int64  `json:"rotated_at"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
+type cloudOIDCInfoJSON struct {
+	IssuerURI     string             `json:"issuer_uri"`
+	JWKSURI       string             `json:"jwks_uri"`
+	HTTPSReady    bool               `json:"https_ready"`
+	Initialized   bool               `json:"initialized"`
+	ActiveKid     string             `json:"active_kid"`
+	SubjectPrefix string             `json:"subject_prefix"`
+	JWKSJSON      string             `json:"jwks_json,omitempty"`
+	Keys          []cloudOIDCKeyJSON `json:"keys"`
 }
 
 type cloudConnectionCheckJSON struct {
@@ -266,22 +310,53 @@ func toProviderJSON(p *apiv1.CloudProvider) cloudProviderJSON {
 		return cloudProviderJSON{}
 	}
 	return cloudProviderJSON{
-		ID:                    p.Id,
-		Name:                  p.Name,
-		Kind:                  p.Kind,
-		Enabled:               p.Enabled,
-		MaxInstances:          p.MaxInstances,
-		ProjectID:             p.ProjectId,
-		Network:               p.Network,
-		Subnetwork:            p.Subnetwork,
-		ClusterTag:            p.ClusterTag,
-		VMServiceAccountEmail: p.VmServiceAccountEmail,
-		HasCredentials:        p.HasCredentials,
-		CredentialsHint:       p.CredentialsHint,
-		LastError:             p.LastError,
-		LastCheckedAt:         p.LastCheckedAt,
-		CreatedAt:             p.CreatedAt,
-		UpdatedAt:             p.UpdatedAt,
+		ID:                        p.Id,
+		Name:                      p.Name,
+		Kind:                      p.Kind,
+		AuthMode:                  p.AuthMode,
+		Enabled:                   p.Enabled,
+		MaxInstances:              p.MaxInstances,
+		ProjectID:                 p.ProjectId,
+		Network:                   p.Network,
+		Subnetwork:                p.Subnetwork,
+		ClusterTag:                p.ClusterTag,
+		VMServiceAccountEmail:     p.VmServiceAccountEmail,
+		WIFAudience:               p.WifAudience,
+		ImpersonateServiceAccount: p.ImpersonateServiceAccount,
+		WIFSubject:                p.WifSubject,
+		HasCredentials:            p.HasCredentials,
+		CredentialsHint:           p.CredentialsHint,
+		LastError:                 p.LastError,
+		LastCheckedAt:             p.LastCheckedAt,
+		CreatedAt:                 p.CreatedAt,
+		UpdatedAt:                 p.UpdatedAt,
+	}
+}
+
+func toOIDCInfoJSON(info *apiv1.CloudOIDCInfo) cloudOIDCInfoJSON {
+	if info == nil {
+		return cloudOIDCInfoJSON{Keys: []cloudOIDCKeyJSON{}}
+	}
+	keys := make([]cloudOIDCKeyJSON, 0, len(info.Keys))
+	for _, k := range info.Keys {
+		keys = append(keys, cloudOIDCKeyJSON{
+			Kid:       k.Kid,
+			Alg:       k.Alg,
+			State:     k.State,
+			CreatedAt: k.CreatedAt,
+			RotatedAt: k.RotatedAt,
+			ExpiresAt: k.ExpiresAt,
+		})
+	}
+	return cloudOIDCInfoJSON{
+		IssuerURI:     info.IssuerUri,
+		JWKSURI:       info.JwksUri,
+		HTTPSReady:    info.HttpsReady,
+		Initialized:   info.Initialized,
+		ActiveKid:     info.ActiveKid,
+		SubjectPrefix: info.SubjectPrefix,
+		JWKSJSON:      info.JwksJson,
+		Keys:          keys,
 	}
 }
 
@@ -463,7 +538,7 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 			return &cliError{
 				Code:       "usage_error",
 				Message:    "缺少 cloud 子命令",
-				Candidates: []string{"status", "enable", "disable", "provider", "template", "instance", "usage"},
+				Candidates: []string{"status", "enable", "disable", "provider", "oidc", "template", "instance", "usage"},
 				NextSteps:  []string{"运行 kiln cloud --help 查看用法"},
 				ExitCode:   exitUsage,
 			}
@@ -484,6 +559,8 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 		return a.cloudSetGlobal(ctx, rest, false)
 	case "provider":
 		return a.cloudProviderCmd(ctx, rest)
+	case "oidc":
+		return a.cloudOIDCCmd(ctx, rest)
 	case "template":
 		return a.cloudTemplateCmd(ctx, rest)
 	case "instance":
@@ -494,7 +571,7 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 		return &cliError{
 			Code:       "usage_error",
 			Message:    fmt.Sprintf("未知的 cloud 子命令 %q", sub),
-			Candidates: []string{"status", "enable", "disable", "provider", "template", "instance", "usage"},
+			Candidates: []string{"status", "enable", "disable", "provider", "oidc", "template", "instance", "usage"},
 			NextSteps:  []string{"运行 kiln cloud --help 查看用法"},
 			ExitCode:   exitUsage,
 		}
@@ -689,11 +766,77 @@ func (a *app) cloudProviderGet(ctx context.Context, args []string) error {
 	if a.jsonOutput {
 		return a.writeJSON(map[string]any{"ok": true, "provider": toProviderJSON(p)})
 	}
-	fmt.Fprintf(a.stdout, "ID：%d\n名称：%s\n厂商：%s\n状态：%s\n实例上限：%d\n项目 ID：%s\n网络：%s\n子网：%s\n集群标签：%s\nVM 服务账号：%s\n凭据：%s（%s）\n最近检查：%s\n最近错误：%s\n",
-		p.Id, p.Name, p.Kind, boolText(p.Enabled, "启用", "停用"), p.MaxInstances,
-		p.ProjectId, p.Network, p.Subnetwork, p.ClusterTag, p.VmServiceAccountEmail,
-		boolText(p.HasCredentials, "已配置", "未配置"), p.CredentialsHint, ago(p.LastCheckedAt), p.LastError)
+	fmt.Fprintf(a.stdout, "ID：%d\n名称：%s\n厂商：%s\n认证模式：%s\n状态：%s\n实例上限：%d\n项目 ID：%s\n网络：%s\n子网：%s\n集群标签：%s\nVM 服务账号：%s\n",
+		p.Id, p.Name, p.Kind, p.AuthMode, boolText(p.Enabled, "启用", "停用"), p.MaxInstances,
+		p.ProjectId, p.Network, p.Subnetwork, p.ClusterTag, p.VmServiceAccountEmail)
+	if p.AuthMode == "wif_oidc" {
+		fmt.Fprintf(a.stdout, "WIF Audience：%s\n控制面服务账号：%s\nWIF Subject：%s\n",
+			p.WifAudience, p.ImpersonateServiceAccount, p.WifSubject)
+	}
+	fmt.Fprintf(a.stdout, "凭据：%s（%s）\n最近检查：%s\n最近错误：%s\n",
+		boolText(p.HasCredentials, "已配置", "无密钥"), p.CredentialsHint, ago(p.LastCheckedAt), p.LastError)
 	return nil
+}
+
+func extractConnectionReportDetail(err error) *apiv1.CloudConnectionReport {
+	ce, ok := errors.AsType[*connect.Error](err)
+	if !ok {
+		return nil
+	}
+	for _, d := range ce.Details() {
+		v, verr := d.Value()
+		if verr != nil {
+			continue
+		}
+		if rep, ok := v.(*apiv1.CloudConnectionReport); ok {
+			return rep
+		}
+	}
+	return nil
+}
+
+func (a *app) printConnectionReport(rep *apiv1.CloudConnectionReport) {
+	if rep == nil {
+		return
+	}
+	if rep.AuthMode != "" || rep.Identity != "" {
+		fmt.Fprintf(a.stdout, "认证模式：%s  身份：%s\n", rep.AuthMode, rep.Identity)
+	}
+	rows := make([][]string, 0, len(rep.Checks))
+	for _, c := range rep.Checks {
+		rows = append(rows, []string{c.Name, c.Status, c.Message})
+	}
+	if len(rows) > 0 {
+		a.table("检查项\t状态\t说明", rows)
+	}
+	if len(rep.Verified) > 0 {
+		fmt.Fprintf(a.stdout, "已验证能力：%s\n", strings.Join(rep.Verified, ", "))
+	}
+	if len(rep.Unverified) > 0 {
+		fmt.Fprintf(a.stdout, "未验证能力：%s\n", strings.Join(rep.Unverified, ", "))
+	}
+}
+
+func (a *app) handleProviderWriteError(err error) error {
+	rep := extractConnectionReportDetail(err)
+	if rep == nil {
+		return err
+	}
+	msg := err.Error()
+	if rep.ErrorMessage != "" {
+		msg = rep.ErrorMessage
+	}
+	if a.jsonOutput {
+		return &cliError{
+			Code:      "connection_test_failed",
+			Message:   msg,
+			NextSteps: []string{"根据诊断报告修复配置、OIDC 信任或 IAM 权限后重试"},
+			Details:   map[string]any{"report": toReportJSON(rep)},
+			ExitCode:  exitError,
+		}
+	}
+	a.printConnectionReport(rep)
+	return &cliError{Code: "connection_test_failed", Message: msg, ExitCode: exitError}
 }
 
 func (a *app) cloudProviderCreate(ctx context.Context, args []string) error {
@@ -705,9 +848,14 @@ func (a *app) cloudProviderCreate(ctx context.Context, args []string) error {
 	subnetwork := fs.String("subnetwork", "", "子网（可选，推荐 regions/<region>/subnetworks/<name>）")
 	clusterTag := fs.String("cluster-tag", "", "集群隔离标签（可选）")
 	vmSA := fs.String("vm-service-account", "", "临时 VM 运行服务账号（可选，默认空，严禁混用控制面 SA）")
+	authMode := fs.String("auth-mode", "", "认证模式：service_account_key（默认）或 wif_oidc")
+	wifAudience := fs.String("wif-audience", "", "GCP WIF Provider 完整 audience 路径（wif_oidc 模式必填）")
+	impersonateSA := fs.String("impersonate-sa", "", "控制面模拟服务账号邮箱（wif_oidc 模式必填，严禁与 VM SA 混用）")
+	wifSubject := fs.String("wif-subject", "", "OIDC JWT subject（wif_oidc 模式可选，默认 kiln:cloud:gcp:<name>）")
+	validate := fs.Bool("validate", false, "写入前先在内存中执行连通性探测，失败拒绝写库")
 	maxInst := int32Flag(fs, "max-instances", 5, "云账号最大并发实例数")
 	enabled := fs.Bool("enabled", true, "是否启用")
-	credsFile := fs.String("credentials-file", "-", "凭据 JSON 文件路径（- 或省略表示从标准输入读取）")
+	credsFile := fs.String("credentials-file", "-", "凭据 JSON 文件路径（service_account_key 模式生效，- 或省略表示从标准输入读取）")
 	pos, err := a.parse(fs, args)
 	if err != nil {
 		return err
@@ -719,23 +867,36 @@ func (a *app) cloudProviderCreate(ctx context.Context, args []string) error {
 		return usageErrorf("缺少必填参数 --name")
 	}
 	set := visitedFlags(fs)
-	creds, err := a.readCredentialsInput(*credsFile)
-	if err != nil {
-		return err
+	mode := strings.TrimSpace(*authMode)
+	var creds []byte
+	if mode == "wif_oidc" {
+		if set["credentials-file"] {
+			return usageErrorf("wif_oidc 无密钥模式不能同时传 --credentials-file")
+		}
+	} else {
+		creds, err = a.readCredentialsInput(*credsFile)
+		if err != nil {
+			return err
+		}
 	}
 	cl, err := a.client()
 	if err != nil {
 		return err
 	}
 	msg := &apiv1.CreateCloudProviderRequest{
-		Name:                  *name,
-		Kind:                  *kind,
-		ProjectId:             *projectID,
-		Network:               *network,
-		Subnetwork:            *subnetwork,
-		ClusterTag:            *clusterTag,
-		VmServiceAccountEmail: *vmSA,
-		CredentialsJson:       creds,
+		Name:                      *name,
+		Kind:                      *kind,
+		ProjectId:                 *projectID,
+		Network:                   *network,
+		Subnetwork:                *subnetwork,
+		ClusterTag:                *clusterTag,
+		VmServiceAccountEmail:     *vmSA,
+		CredentialsJson:           creds,
+		AuthMode:                  mode,
+		WifAudience:               *wifAudience,
+		ImpersonateServiceAccount: *impersonateSA,
+		WifSubject:                *wifSubject,
+		ValidateConnection:        *validate,
 	}
 	if set["enabled"] {
 		msg.Enabled = new(*enabled)
@@ -745,11 +906,18 @@ func (a *app) cloudProviderCreate(ctx context.Context, args []string) error {
 	}
 	resp, err := cl.CreateCloudProvider(ctx, req(msg))
 	if err != nil {
-		return err
+		return a.handleProviderWriteError(err)
 	}
 	p := resp.Msg.Provider
 	if a.jsonOutput {
-		return a.writeJSON(map[string]any{"ok": true, "provider": toProviderJSON(p)})
+		payload := map[string]any{"ok": true, "provider": toProviderJSON(p)}
+		if resp.Msg.Report != nil {
+			payload["report"] = toReportJSON(resp.Msg.Report)
+		}
+		return a.writeJSON(payload)
+	}
+	if resp.Msg.Report != nil {
+		a.printConnectionReport(resp.Msg.Report)
 	}
 	fmt.Fprintf(a.stdout, "已创建云账号 %s（#%d，%s）\n", p.Name, p.Id, p.CredentialsHint)
 	return nil
@@ -764,6 +932,11 @@ func (a *app) cloudProviderUpdate(ctx context.Context, args []string) error {
 	subnetwork := fs.String("subnetwork", "", "子网")
 	clusterTag := fs.String("cluster-tag", "", "集群隔离标签")
 	vmSA := fs.String("vm-service-account", "", "临时 VM 运行服务账号")
+	authMode := fs.String("auth-mode", "", "认证模式：service_account_key 或 wif_oidc")
+	wifAudience := fs.String("wif-audience", "", "GCP WIF Provider audience 路径")
+	impersonateSA := fs.String("impersonate-sa", "", "控制面模拟服务账号邮箱")
+	wifSubject := fs.String("wif-subject", "", "OIDC JWT subject")
+	validate := fs.Bool("validate", false, "写入前先探测候选配置连通性，失败保旧")
 	maxInst := int32Flag(fs, "max-instances", 0, "云账号最大并发实例数")
 	enabled := fs.Bool("enabled", true, "是否启用")
 	credsFile := fs.String("credentials-file", "", "新凭据 JSON 文件路径（传 - 从 stdin 轮换，不传则保留原凭据）")
@@ -785,7 +958,14 @@ func (a *app) cloudProviderUpdate(ctx context.Context, args []string) error {
 	if len(set) == 0 {
 		return usageErrorf("请至少指定一个要更新的参数")
 	}
-	msg := &apiv1.UpdateCloudProviderRequest{Id: id, TargetName: targetName}
+	if set["auth-mode"] && strings.TrimSpace(*authMode) == "wif_oidc" && set["credentials-file"] {
+		return usageErrorf("wif_oidc 无密钥模式不能同时传 --credentials-file")
+	}
+	msg := &apiv1.UpdateCloudProviderRequest{
+		Id:                 id,
+		TargetName:         targetName,
+		ValidateConnection: *validate,
+	}
 	if set["name"] {
 		msg.Name = new(*newName)
 	}
@@ -807,6 +987,18 @@ func (a *app) cloudProviderUpdate(ctx context.Context, args []string) error {
 	if set["vm-service-account"] {
 		msg.VmServiceAccountEmail = new(*vmSA)
 	}
+	if set["auth-mode"] {
+		msg.AuthMode = new(strings.TrimSpace(*authMode))
+	}
+	if set["wif-audience"] {
+		msg.WifAudience = new(*wifAudience)
+	}
+	if set["impersonate-sa"] {
+		msg.ImpersonateServiceAccount = new(*impersonateSA)
+	}
+	if set["wif-subject"] {
+		msg.WifSubject = new(*wifSubject)
+	}
 	if set["max-instances"] {
 		msg.MaxInstances = new(*maxInst)
 	}
@@ -826,11 +1018,18 @@ func (a *app) cloudProviderUpdate(ctx context.Context, args []string) error {
 	}
 	resp, err := cl.UpdateCloudProvider(ctx, req(msg))
 	if err != nil {
-		return err
+		return a.handleProviderWriteError(err)
 	}
 	p := resp.Msg.Provider
 	if a.jsonOutput {
-		return a.writeJSON(map[string]any{"ok": true, "provider": toProviderJSON(p)})
+		payload := map[string]any{"ok": true, "provider": toProviderJSON(p)}
+		if resp.Msg.Report != nil {
+			payload["report"] = toReportJSON(resp.Msg.Report)
+		}
+		return a.writeJSON(payload)
+	}
+	if resp.Msg.Report != nil {
+		a.printConnectionReport(resp.Msg.Report)
 	}
 	fmt.Fprintf(a.stdout, "已更新云账号 %s（#%d）\n", p.Name, p.Id)
 	return nil
@@ -962,24 +1161,7 @@ func (a *app) cloudProviderTest(ctx context.Context, args []string) error {
 		}
 	}
 
-	if rep != nil {
-		if rep.AuthMode != "" || rep.Identity != "" {
-			fmt.Fprintf(a.stdout, "认证模式：%s  身份：%s\n", rep.AuthMode, rep.Identity)
-		}
-		rows := make([][]string, 0, len(rep.Checks))
-		for _, c := range rep.Checks {
-			rows = append(rows, []string{c.Name, c.Status, c.Message})
-		}
-		if len(rows) > 0 {
-			a.table("检查项\t状态\t说明", rows)
-		}
-		if len(rep.Verified) > 0 {
-			fmt.Fprintf(a.stdout, "已验证能力：%s\n", strings.Join(rep.Verified, ", "))
-		}
-		if len(rep.Unverified) > 0 {
-			fmt.Fprintf(a.stdout, "未验证能力：%s\n", strings.Join(rep.Unverified, ", "))
-		}
-	}
+	a.printConnectionReport(rep)
 	if rep == nil || !rep.Ok {
 		msg := "云账号连通性检查失败"
 		if rep != nil && rep.ErrorMessage != "" {
@@ -1698,5 +1880,153 @@ func (a *app) cloudUsageCmd(ctx context.Context, args []string) error {
 		})
 	}
 	a.table("月份\t云账号\t模板\t计费\t启动\t失败\t抢占\t任务\t时长(s)\t估算费用", rows)
+	return nil
+}
+
+func (a *app) cloudOIDCCmd(ctx context.Context, args []string) error {
+	sub, rest := splitSub(args)
+	if sub == "" {
+		if a.jsonOutput {
+			return &cliError{
+				Code:       "usage_error",
+				Message:    "缺少 cloud oidc 子命令",
+				Candidates: []string{"info", "jwks", "rotate"},
+				NextSteps:  []string{"运行 kiln cloud oidc --help 查看用法"},
+				ExitCode:   exitUsage,
+			}
+		}
+		fmt.Fprint(a.stderr, cloudOIDCUsage)
+		return &usageError{}
+	}
+	if isHelpArg(sub) {
+		fmt.Fprint(a.stdout, cloudOIDCUsage)
+		return nil
+	}
+	switch sub {
+	case "info":
+		return a.cloudOIDCInfo(ctx, rest)
+	case "jwks":
+		return a.cloudOIDCJWKS(ctx, rest)
+	case "rotate":
+		return a.cloudOIDCRotate(ctx, rest)
+	default:
+		return &cliError{
+			Code:       "usage_error",
+			Message:    fmt.Sprintf("未知的 cloud oidc 子命令 %q", sub),
+			Candidates: []string{"info", "jwks", "rotate"},
+			NextSteps:  []string{"运行 kiln cloud oidc --help 查看用法"},
+			ExitCode:   exitUsage,
+		}
+	}
+}
+
+func (a *app) printOIDCInfo(info *apiv1.CloudOIDCInfo) {
+	fmt.Fprintf(a.stdout, "Issuer URI：%s\nJWKS URI：%s\nHTTPS 就绪：%s\n已初始化：%s\n当前 Active KID：%s\n默认 Subject 前缀：%s\n",
+		info.IssuerUri, info.JwksUri,
+		boolText(info.HttpsReady, "是", "否（生产模式要求 KILN_PUBLIC_URL 使用 https://）"),
+		boolText(info.Initialized, "是", "否"),
+		info.ActiveKid, info.SubjectPrefix)
+	if len(info.Keys) == 0 {
+		return
+	}
+	rows := make([][]string, 0, len(info.Keys))
+	for _, k := range info.Keys {
+		rows = append(rows, []string{
+			k.Kid,
+			k.Alg,
+			k.State,
+			ago(k.CreatedAt),
+			ago(k.RotatedAt),
+			ago(k.ExpiresAt),
+		})
+	}
+	a.table("KID\t算法\t状态\t创建时间\t轮换时间\t过期时间", rows)
+}
+
+func (a *app) cloudOIDCInfo(ctx context.Context, args []string) error {
+	fs := newFlags("cloud oidc info")
+	initKey := fs.Bool("init", false, "若尚未初始化签名密钥则按需生成")
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := noExtraArgs(pos, "cloud oidc info [--init]"); err != nil {
+		return err
+	}
+	cl, err := a.client()
+	if err != nil {
+		return err
+	}
+	resp, err := cl.GetCloudOIDCInfo(ctx, req(&apiv1.GetCloudOIDCInfoRequest{EnsureKey: *initKey}))
+	if err != nil {
+		return err
+	}
+	info := resp.Msg.Info
+	if a.jsonOutput {
+		return a.writeJSON(map[string]any{"ok": true, "oidc": toOIDCInfoJSON(info)})
+	}
+	a.printOIDCInfo(info)
+	return nil
+}
+
+func (a *app) cloudOIDCJWKS(ctx context.Context, args []string) error {
+	fs := newFlags("cloud oidc jwks")
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := noExtraArgs(pos, "cloud oidc jwks"); err != nil {
+		return err
+	}
+	cl, err := a.client()
+	if err != nil {
+		return err
+	}
+	resp, err := cl.GetCloudOIDCInfo(ctx, req(&apiv1.GetCloudOIDCInfoRequest{EnsureKey: true}))
+	if err != nil {
+		return err
+	}
+	info := resp.Msg.Info
+	if a.jsonOutput {
+		var parsed any
+		if info.JwksJson != "" {
+			_ = json.Unmarshal([]byte(info.JwksJson), &parsed)
+		}
+		return a.writeJSON(map[string]any{
+			"ok":         true,
+			"issuer_uri": info.IssuerUri,
+			"jwks_uri":   info.JwksUri,
+			"active_kid": info.ActiveKid,
+			"jwks":       parsed,
+			"jwks_json":  info.JwksJson,
+		})
+	}
+	fmt.Fprintln(a.stdout, info.JwksJson)
+	return nil
+}
+
+func (a *app) cloudOIDCRotate(ctx context.Context, args []string) error {
+	fs := newFlags("cloud oidc rotate")
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := noExtraArgs(pos, "cloud oidc rotate"); err != nil {
+		return err
+	}
+	cl, err := a.client()
+	if err != nil {
+		return err
+	}
+	resp, err := cl.RotateCloudOIDCKey(ctx, req(&apiv1.RotateCloudOIDCKeyRequest{}))
+	if err != nil {
+		return err
+	}
+	info := resp.Msg.Info
+	if a.jsonOutput {
+		return a.writeJSON(map[string]any{"ok": true, "oidc": toOIDCInfoJSON(info)})
+	}
+	fmt.Fprintf(a.stdout, "已轮换 OIDC 签名密钥，新 Active KID：%s\n", info.ActiveKid)
+	a.printOIDCInfo(info)
 	return nil
 }

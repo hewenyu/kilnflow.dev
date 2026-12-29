@@ -277,7 +277,7 @@ func (s *Server) init(ctx context.Context) error {
 	}, admin.Deps{
 		DB: s.db, Engine: s.engine, Planner: s.planner, Ingest: s.ingest, Logs: s.logs, CAS: s.cas,
 		Keys: s.keys, AppSlug: s.appSlug,
-		MergeQueue: s.mergeQueue, AutoTag: s.autoTag, Autoscale: autoscaleStore, Cloud: s.cloud, Hub: s.hub, Log: s.log,
+		MergeQueue: s.mergeQueue, AutoTag: s.autoTag, Autoscale: autoscaleStore, Cloud: s.cloud, OIDC: s.oidc, Hub: s.hub, Log: s.log,
 	})
 	s.dashboard, err = web.New(web.Config{
 		PublicURL:           s.cfg.PublicURL,
