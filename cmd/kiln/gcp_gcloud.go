@@ -434,6 +434,13 @@ func resolveNetworkAndSubnet(
 ) (networkResolution, *gcpBlockError) {
 	res := networkResolution{}
 
+	if opts.zone != "" && zoneToRegion(opts.zone) == "" {
+		return res, &gcpBlockError{
+			Code:      "invalid_zone",
+			Message:   fmt.Sprintf("无效的 --zone 格式 %q，期望类似 asia-east1-b", opts.zone),
+			NextSteps: []string{"请传入有效的 GCP 可用区名称（如 --zone asia-east1-b）"},
+		}
+	}
 	if opts.region != "" && opts.zone != "" && zoneToRegion(opts.zone) != opts.region {
 		return res, &gcpBlockError{
 			Code:       "region_zone_conflict",
@@ -483,10 +490,14 @@ func matchExplicitSubnet(
 	if err != nil {
 		return nil, "", "", &gcpBlockError{Code: "invalid_subnetwork", Message: err.Error()}
 	}
+	explicitRegion := opts.region
+	if explicitRegion == "" && res.Region.Source == sourceFlag {
+		explicitRegion = res.Region.Value
+	}
 	var matched []parsedSubnet
 	for _, s := range subnets {
 		if bare {
-			if s.Name == subName && (opts.region == "" || s.Region == opts.region) {
+			if s.Name == subName && (explicitRegion == "" || s.Region == explicitRegion) {
 				matched = append(matched, s)
 			}
 			continue
@@ -508,6 +519,14 @@ func matchExplicitSubnet(
 		return &matched[0], matched[0].Region, matched[0].Canonical, nil
 	}
 	if !bare {
+		if listedSubnets && subProj == projectID && len(subnets) > 0 {
+			return nil, "", "", &gcpBlockError{
+				Code:       "subnet_not_found",
+				Message:    fmt.Sprintf("项目 %s 中未找到子网 %q", projectID, canon),
+				Candidates: subnetCandidates(subnets),
+				NextSteps:  []string{"从候选项中选择已存在的子网，或检查 Shared VPC 宿主项目路径 projects/<host-project>/regions/<region>/subnetworks/<name>"},
+			}
+		}
 		return nil, region, canon, nil
 	}
 	if listedSubnets && len(subnets) > 0 {
@@ -919,10 +938,19 @@ func verifyExplicitWIFAudience(
 			gcpImportPrereqCheck{Name: "gcp.wif.provider", Status: prereqBlocked, Message: err.Error()},
 			&gcpBlockError{Code: "invalid_wif_audience", Message: err.Error()}
 	}
+	if parsed.ProjectNumber == projectID && projectNumber != "" {
+		parsed.ProjectNumber = projectNumber
+		parsed.Canonical = fmt.Sprintf("//iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/providers/%s",
+			projectNumber, parsed.PoolID, parsed.ProviderID)
+	}
+	wifProjectArg := projectID
+	if parsed.ProjectNumber != "" && parsed.ProjectNumber != projectNumber && parsed.ProjectNumber != projectID {
+		wifProjectArg = parsed.ProjectNumber
+	}
 	field := gcpFieldValue{Value: parsed.Canonical, Source: sourceFlag}
 	prov, derr := runGcloudJSON[gcloudWIFProvider](ctx, runner, opts.configuration,
 		"iam", "workload-identity-pools", "providers", "describe", parsed.ProviderID,
-		"--workload-identity-pool", parsed.PoolID, "--location", "global", "--project", projectID)
+		"--workload-identity-pool", parsed.PoolID, "--location", "global", "--project", wifProjectArg)
 	if derr != nil {
 		if isGcloudNotFoundErr(derr) {
 			msg := "指定的 WIF OIDC Provider 不存在：" + parsed.Canonical
@@ -1157,7 +1185,8 @@ func checkSAComputeIAM(
 		case "roles/compute.instanceAdmin.v1", "roles/compute.instanceAdmin", "roles/compute.admin", "roles/editor", "roles/owner":
 			hasComputeRole = true
 		default:
-			if strings.HasPrefix(b.Role, "projects/") && strings.Contains(b.Role, "/roles/") {
+			if (strings.HasPrefix(b.Role, "projects/") || strings.HasPrefix(b.Role, "organizations/")) &&
+				strings.Contains(b.Role, "/roles/") {
 				hasCustomRole = true
 			}
 		}

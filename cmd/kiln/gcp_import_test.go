@@ -49,11 +49,14 @@ type fakeGcloudState struct {
 	projects        []gcloudProject
 	projectNumber   string
 	networks        []gcloudNetwork
+	networksErr     error
 	subnets         []gcloudSubnetwork
+	subnetsErr      error
 	serviceAccounts []gcloudServiceAccount
 	enabledAPIs     []string
 	wifPools        []gcloudWIFPool
 	wifProviders    map[string][]gcloudWIFProvider
+	wifByProject    map[string]map[string][]gcloudWIFProvider
 	saIAMPolicy     *gcloudIAMPolicy
 	saIAMErr        error
 	projIAMPolicy   *gcloudIAMPolicy
@@ -154,14 +157,18 @@ func newDefaultFakeGcloud(issuerURI string) *fakeGcloudState {
 	}
 }
 
-func parseFakeGcloudCmd(args []string) (key, poolFlag string) {
+func parseFakeGcloudCmd(args []string) (key, poolFlag, projFlag string) {
 	var cmd []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
 		case arg == "--quiet" || arg == "--enabled" || strings.HasPrefix(arg, "--format="):
 			continue
-		case arg == "--configuration" || arg == "--project" || arg == "--location":
+		case arg == "--configuration" || arg == "--location":
+			i++
+			continue
+		case arg == "--project" && i+1 < len(args):
+			projFlag = args[i+1]
 			i++
 			continue
 		case arg == "--workload-identity-pool" && i+1 < len(args):
@@ -174,7 +181,7 @@ func parseFakeGcloudCmd(args []string) (key, poolFlag string) {
 			cmd = append(cmd, arg)
 		}
 	}
-	return strings.Join(cmd, " "), poolFlag
+	return strings.Join(cmd, " "), poolFlag, projFlag
 }
 
 func (f *fakeGcloudState) Run(_ context.Context, args ...string) ([]byte, error) {
@@ -185,7 +192,7 @@ func (f *fakeGcloudState) Run(_ context.Context, args ...string) ([]byte, error)
 		return nil, errors.New("gcloud 已断开连接")
 	}
 
-	key, poolFlag := parseFakeGcloudCmd(args)
+	key, poolFlag, projFlag := parseFakeGcloudCmd(args)
 	switch {
 	case key == "config list":
 		var out gcloudConfigOutput
@@ -199,8 +206,14 @@ func (f *fakeGcloudState) Run(_ context.Context, args ...string) ([]byte, error)
 	case strings.HasPrefix(key, "projects describe "):
 		return f.describeProjectJSON(strings.TrimPrefix(key, "projects describe "))
 	case key == "compute networks list":
+		if f.networksErr != nil {
+			return nil, f.networksErr
+		}
 		return json.Marshal(f.networks)
 	case key == "compute networks subnets list":
+		if f.subnetsErr != nil {
+			return nil, f.subnetsErr
+		}
 		return json.Marshal(f.subnets)
 	case key == "iam service-accounts list":
 		return json.Marshal(f.serviceAccounts)
@@ -211,7 +224,7 @@ func (f *fakeGcloudState) Run(_ context.Context, args ...string) ([]byte, error)
 	case key == "iam workload-identity-pools providers list":
 		return json.Marshal(f.wifProviders[poolFlag])
 	case strings.HasPrefix(key, "iam workload-identity-pools providers describe "):
-		return f.describeWIFProviderJSON(poolFlag, strings.TrimPrefix(key, "iam workload-identity-pools providers describe "))
+		return f.describeWIFProviderJSON(projFlag, poolFlag, strings.TrimPrefix(key, "iam workload-identity-pools providers describe "))
 	case strings.HasPrefix(key, "iam service-accounts get-iam-policy "):
 		return marshalOptionalPolicy(f.saIAMPolicy, f.saIAMErr)
 	case strings.HasPrefix(key, "projects get-iam-policy "):
@@ -244,7 +257,15 @@ func (f *fakeGcloudState) listServicesJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-func (f *fakeGcloudState) describeWIFProviderJSON(poolFlag, provID string) ([]byte, error) {
+func (f *fakeGcloudState) describeWIFProviderJSON(projFlag, poolFlag, provID string) ([]byte, error) {
+	if byPool, ok := f.wifByProject[projFlag]; ok {
+		for _, p := range byPool[poolFlag] {
+			if lastSegment(p.Name) == provID {
+				return json.Marshal(p)
+			}
+		}
+		return nil, errors.New("ERROR: (gcloud.iam.workload-identity-pools.providers.describe) NOT_FOUND")
+	}
 	for _, p := range f.wifProviders[poolFlag] {
 		if lastSegment(p.Name) == provID {
 			return json.Marshal(p)
@@ -494,8 +515,8 @@ func verifyRS256JWTWithIssuer(ctx context.Context, iss *oidc.Issuer, jwtStr, wan
 	if claims.Aud != wantAud {
 		return fmt.Errorf("aud mismatch: %q != %q", claims.Aud, wantAud)
 	}
-	if !strings.HasPrefix(claims.Sub, "kiln:cloud:gcp:") {
-		return fmt.Errorf("unexpected sub: %q", claims.Sub)
+	if claims.Sub == "" {
+		return errors.New("empty sub")
 	}
 	jwksBytes, err := iss.PublishedJWKSJSON(ctx)
 	if err != nil {
@@ -1055,6 +1076,192 @@ func TestGCPImportAmbiguitiesAPIsAndHumanOutput(t *testing.T) {
 			if strings.Contains(redacted, leaked) {
 				t.Fatalf("redactGcloudText 未脱敏 %q：%s", leaked, redacted)
 			}
+		}
+	})
+}
+
+func TestGCPImportNetworkDiscoveryAndExplicitSubnetEdgeCases(t *testing.T) {
+	const publicURL = "https://kiln.example.com"
+	rig := newGCPImportRig(t, publicURL)
+
+	t.Run("无权列举网络且未显式指定时阻塞并记录 unverified，显式指定后放行", func(t *testing.T) {
+		fg := newDefaultFakeGcloud(publicURL + "/oidc")
+		fg.networksErr = errors.New("ERROR: PERMISSION_DENIED: 403 compute.networks.list")
+		fg.subnetsErr = errors.New("ERROR: PERMISSION_DENIED: 403 compute.subnetworks.list")
+
+		blocked := runAppWithGcloud(t, rig.cfgPath, "", fg, "cloud", "gcp", "import", "--from-gcloud", "--dry-run", "--json")
+		out := decodeJSON[gcpImportResultJSON](t, blocked.stdout)
+		if blocked.code != exitError || out.ErrorCode != "network_discovery_failed" ||
+			!hasPrereqStatus(out.Prerequisites, "gcp.network_discovery", prereqUnverified) {
+			t.Fatalf("无权列举网络未显式指定时应阻塞并标 unverified：code=%d out=%+v", blocked.code, out)
+		}
+
+		explicit := runAppWithGcloud(t, rig.cfgPath, "", fg,
+			"cloud", "gcp", "import", "--from-gcloud", "--dry-run",
+			"--network", "global/networks/ci-vpc", "--subnet", "regions/asia-east1/subnetworks/ci-sub", "--json")
+		expOut := decodeJSON[gcpImportResultJSON](t, explicit.stdout)
+		if explicit.code != exitOK || !expOut.OK || !hasPrereqStatus(expOut.Prerequisites, "gcp.network_discovery", prereqUnverified) {
+			t.Fatalf("显式指定网络子网时应保留 unverified 并允许预览：code=%d out=%+v", explicit.code, expOut)
+		}
+	})
+
+	t.Run("同项目不存在的完整子网路径报错，跨项目 Shared VPC 放行", func(t *testing.T) {
+		fg := newDefaultFakeGcloud(publicURL + "/oidc")
+		typo := runAppWithGcloud(t, rig.cfgPath, "", fg,
+			"cloud", "gcp", "import", "--from-gcloud", "--dry-run",
+			"--subnet", "regions/asia-east1/subnetworks/nonexistent-sub", "--json")
+		typoOut := decodeJSON[gcpImportResultJSON](t, typo.stdout)
+		if typo.code != exitError || typoOut.ErrorCode != "subnet_not_found" {
+			t.Fatalf("不存在的同项目完整子网路径应报 subnet_not_found：code=%d out=%+v", typo.code, typoOut)
+		}
+
+		shared := runAppWithGcloud(t, rig.cfgPath, "", fg,
+			"cloud", "gcp", "import", "--from-gcloud", "--dry-run",
+			"--network", "projects/host-net-proj/global/networks/shared-vpc",
+			"--subnet", "projects/host-net-proj/regions/asia-east1/subnetworks/shared-sub", "--json")
+		sharedOut := decodeJSON[gcpImportResultJSON](t, shared.stdout)
+		if shared.code != exitOK || !sharedOut.OK ||
+			sharedOut.Discovered.Subnetwork.Value != "projects/host-net-proj/regions/asia-east1/subnetworks/shared-sub" {
+			t.Fatalf("跨项目 Shared VPC 子网应放行：code=%d out=%+v", shared.code, sharedOut)
+		}
+	})
+
+	t.Run("裸子网名复用 --zone 推导的区域，非法 --zone 直接报错", func(t *testing.T) {
+		fg := newDefaultFakeGcloud(publicURL + "/oidc")
+		fg.subnets = append(fg.subnets, gcloudSubnetwork{
+			Name:     "ci-sub",
+			Network:  "https://www.googleapis.com/compute/v1/projects/my-ci-proj/global/networks/ci-vpc",
+			Region:   "https://www.googleapis.com/compute/v1/projects/my-ci-proj/regions/us-west1",
+			SelfLink: "https://www.googleapis.com/compute/v1/projects/my-ci-proj/regions/us-west1/subnetworks/ci-sub",
+		})
+		byZone := runAppWithGcloud(t, rig.cfgPath, "", fg,
+			"cloud", "gcp", "import", "--from-gcloud", "--dry-run",
+			"--zone", "asia-east1-b", "--subnet", "ci-sub", "--json")
+		byZoneOut := decodeJSON[gcpImportResultJSON](t, byZone.stdout)
+		if byZone.code != exitOK || !byZoneOut.OK ||
+			byZoneOut.Discovered.Subnetwork.Value != "regions/asia-east1/subnetworks/ci-sub" {
+			t.Fatalf("--zone 应消歧同名裸子网：code=%d out=%+v", byZone.code, byZoneOut)
+		}
+
+		badZone := runAppWithGcloud(t, rig.cfgPath, "", fg,
+			"cloud", "gcp", "import", "--from-gcloud", "--dry-run", "--zone", "invalidzone", "--json")
+		badOut := decodeJSON[gcpImportResultJSON](t, badZone.stdout)
+		if badZone.code != exitError || badOut.ErrorCode != "invalid_zone" {
+			t.Fatalf("非法 --zone 应报 invalid_zone：code=%d out=%+v", badZone.code, badOut)
+		}
+	})
+}
+
+func TestGCPImportOrgCustomRoleCrossProjectWIFCustomSubjectAndNextSteps(t *testing.T) {
+	const publicURL = "https://kiln.example.com"
+	rig := newGCPImportRig(t, publicURL)
+
+	t.Run("组织级自定义角色标为 unverified 而不硬阻塞", func(t *testing.T) {
+		fg := newDefaultFakeGcloud(publicURL + "/oidc")
+		fg.projIAMPolicy = &gcloudIAMPolicy{
+			Bindings: []struct {
+				Role    string   `json:"role"`
+				Members []string `json:"members"`
+			}{
+				{
+					Role:    "organizations/99887766/roles/kilnComputeMinimal",
+					Members: []string{"serviceAccount:kiln-autoscale@my-ci-proj.iam.gserviceaccount.com"},
+				},
+			},
+		}
+		res := runAppWithGcloud(t, rig.cfgPath, "", fg, "cloud", "gcp", "import", "--from-gcloud", "--dry-run", "--json")
+		out := decodeJSON[gcpImportResultJSON](t, res.stdout)
+		if res.code != exitOK || !out.OK || !hasPrereqStatus(out.Prerequisites, "gcp.sa.compute_iam", prereqUnverified) {
+			t.Fatalf("组织级自定义角色应标 unverified 而非阻塞：code=%d out=%+v", res.code, out)
+		}
+	})
+
+	t.Run("显式 WIF Audience 同项目 ID 规范化与跨项目集中 WIF Pool 校验", func(t *testing.T) {
+		fg := newDefaultFakeGcloud(publicURL + "/oidc")
+		sameProjID := runAppWithGcloud(t, rig.cfgPath, "", fg,
+			"cloud", "gcp", "import", "--from-gcloud", "--dry-run",
+			"--wif-audience", "//iam.googleapis.com/projects/my-ci-proj/locations/global/workloadIdentityPools/kiln/providers/kiln-oidc",
+			"--json")
+		sameOut := decodeJSON[gcpImportResultJSON](t, sameProjID.stdout)
+		wantCanon := "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/kiln/providers/kiln-oidc"
+		if sameProjID.code != exitOK || !sameOut.OK || sameOut.Discovered.WIFAudience.Value != wantCanon {
+			t.Fatalf("同项目 ID 的 --wif-audience 应规范化为数字项目编号：code=%d out=%+v", sameProjID.code, sameOut)
+		}
+
+		const hubNum = "999888777666"
+		hubAud := "//iam.googleapis.com/projects/" + hubNum + "/locations/global/workloadIdentityPools/shared-pool/providers/kiln-oidc"
+		fg.wifByProject = map[string]map[string][]gcloudWIFProvider{
+			hubNum: {
+				"shared-pool": {{
+					Name:  "projects/" + hubNum + "/locations/global/workloadIdentityPools/shared-pool/providers/kiln-oidc",
+					State: "ACTIVE",
+					OIDC: &struct {
+						IssuerURI        string   `json:"issuerUri"`
+						AllowedAudiences []string `json:"allowedAudiences"`
+					}{IssuerURI: publicURL + "/oidc"},
+				}},
+			},
+		}
+		fg.saIAMPolicy = &gcloudIAMPolicy{
+			Bindings: []struct {
+				Role    string   `json:"role"`
+				Members []string `json:"members"`
+			}{
+				{
+					Role:    wifRoleName,
+					Members: []string{"principal://iam.googleapis.com/projects/" + hubNum + "/locations/global/workloadIdentityPools/shared-pool/subject/kiln:cloud:gcp:gcp-my-ci-proj"},
+				},
+			},
+		}
+		hubRes := runAppWithGcloud(t, rig.cfgPath, "", fg,
+			"cloud", "gcp", "import", "--from-gcloud", "--dry-run", "--wif-audience", hubAud, "--json")
+		hubOut := decodeJSON[gcpImportResultJSON](t, hubRes.stdout)
+		if hubRes.code != exitOK || !hubOut.OK || !hasPrereqStatus(hubOut.Prerequisites, "gcp.wif.provider", prereqOK) {
+			t.Fatalf("跨项目集中 WIF Pool 应按 pool 项目号查询并通过：code=%d out=%+v", hubRes.code, hubOut)
+		}
+	})
+
+	t.Run("自定义 wif_subject 幂等重跑保留原值且 dry-run next_steps 保留全部显式参数", func(t *testing.T) {
+		fg := newDefaultFakeGcloud(publicURL + "/oidc")
+		const customSub = "custom:team:gcp-prod"
+		fg.saIAMPolicy = &gcloudIAMPolicy{
+			Bindings: []struct {
+				Role    string   `json:"role"`
+				Members []string `json:"members"`
+			}{
+				{
+					Role:    wifRoleName,
+					Members: []string{"principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/kiln/subject/" + customSub},
+				},
+			},
+		}
+		dry := runAppWithGcloud(t, rig.cfgPath, "", fg,
+			"cloud", "gcp", "import", "--from-gcloud", "--dry-run",
+			"--zone", "asia-east1-b", "--cluster-tag", "team-ci", "--max-instances", "9",
+			"--wif-pool", "kiln", "--wif-provider", "kiln-oidc", "--wif-subject", customSub, "--json")
+		dryOut := decodeJSON[gcpImportResultJSON](t, dry.stdout)
+		if dry.code != exitOK || !dryOut.OK || len(dryOut.NextSteps) == 0 {
+			t.Fatalf("dry-run 失败：code=%d out=%+v", dry.code, dryOut)
+		}
+		hint := dryOut.NextSteps[0]
+		for _, flagPart := range []string{"--zone asia-east1-b", "--cluster-tag team-ci", "--max-instances 9", "--wif-pool kiln", "--wif-provider kiln-oidc", "--wif-subject " + customSub} {
+			if !strings.Contains(hint, flagPart) {
+				t.Fatalf("dry-run next_steps 缺少 %q：%s", flagPart, hint)
+			}
+		}
+
+		created := runAppWithGcloud(t, rig.cfgPath, "", fg,
+			"cloud", "gcp", "import", "--from-gcloud", "--wif-subject", customSub, "--json")
+		if created.code != exitOK {
+			t.Fatalf("创建自定义 subject 失败：code=%d stdout=%s", created.code, created.stdout)
+		}
+
+		// 不传 --wif-subject 重跑应自动保留已有 WIF 账号的自定义 subject 并返回 unchanged。
+		rerun := runAppWithGcloud(t, rig.cfgPath, "", fg,
+			"cloud", "gcp", "import", "--from-gcloud", "--json")
+		rerunOut := decodeJSON[gcpImportResultJSON](t, rerun.stdout)
+		if rerun.code != exitOK || !rerunOut.OK || rerunOut.Action != "unchanged" || rerunOut.Discovered.WIFSubject.Value != customSub {
+			t.Fatalf("不传 --wif-subject 重跑应保留原值并返回 unchanged：code=%d out=%+v", rerun.code, rerunOut)
 		}
 	})
 }

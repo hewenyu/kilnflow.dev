@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
@@ -440,11 +441,11 @@ func (a *app) discoverAndCheckGCP(
 	}
 	applyProviderDefaults(disc, opts, existing)
 
-	networks, _ := runGcloudJSON[[]gcloudNetwork](ctx, runner, opts.configuration,
-		"compute", "networks", "list", "--project", projectID)
-	subnets, subErr := runGcloudJSON[[]gcloudSubnetwork](ctx, runner, opts.configuration,
-		"compute", "networks", "subnets", "list", "--project", projectID)
-	netRes, nblock := resolveNetworkAndSubnet(opts, projectID, gcfg.Compute.Region, gcfg.Compute.Zone, networks, subnets, subErr == nil)
+	networks, subnets, listedSubnets, netBlock := discoverGCPNetworksAndSubnets(ctx, runner, opts, projectID, res)
+	if netBlock != nil {
+		return disc, existing, nil, netBlock
+	}
+	netRes, nblock := resolveNetworkAndSubnet(opts, projectID, gcfg.Compute.Region, gcfg.Compute.Zone, networks, subnets, listedSubnets)
 	disc.Region = netRes.Region
 	disc.Zone = netRes.Zone
 	disc.Network = netRes.Network
@@ -478,9 +479,13 @@ func (a *app) discoverAndCheckGCP(
 
 		subVal := cmp.Or(oidcInfo.SubjectPrefix, "kiln:cloud:gcp:") + provName
 		subSource := sourceDefault
-		if opts.wifSubject != "" {
+		switch {
+		case opts.wifSubject != "":
 			subVal = opts.wifSubject
 			subSource = sourceFlag
+		case existing != nil && existing.AuthMode == gcp.AuthModeWIFOIDC && existing.WifSubject != "":
+			subVal = existing.WifSubject
+			subSource = sourceDefault
 		}
 		disc.WIFSubject = gcpFieldValue{Value: subVal, Source: subSource}
 	}
@@ -925,6 +930,51 @@ func buildRemoteProbeError(disc *gcpDiscoveredJSON, rep *apiv1.CloudConnectionRe
 	}
 }
 
+func discoverGCPNetworksAndSubnets(
+	ctx context.Context,
+	runner gcloudRunner,
+	opts *gcpImportOptions,
+	projectID string,
+	res *gcpImportResultJSON,
+) ([]gcloudNetwork, []gcloudSubnetwork, bool, *gcpBlockError) {
+	networks, netErr := runGcloudJSON[[]gcloudNetwork](ctx, runner, opts.configuration,
+		"compute", "networks", "list", "--project", projectID)
+	if be, ok := errors.AsType[*gcpBlockError](netErr); ok {
+		return nil, nil, false, be
+	}
+	subnets, subErr := runGcloudJSON[[]gcloudSubnetwork](ctx, runner, opts.configuration,
+		"compute", "networks", "subnets", "list", "--project", projectID)
+	if be, ok := errors.AsType[*gcpBlockError](subErr); ok {
+		return nil, nil, false, be
+	}
+	if netErr != nil || subErr != nil {
+		cause := cmp.Or(errMsgOrEmpty(netErr), errMsgOrEmpty(subErr))
+		res.Prerequisites = append(res.Prerequisites, gcpImportPrereqCheck{
+			Name:    "gcp.network_discovery",
+			Status:  prereqUnverified,
+			Message: fmt.Sprintf("本机无权列举项目 VPC/子网（%s），无法自动排查自定义网络与区域冲突", redactGcloudText(cause)),
+		})
+		if opts.network == "" && opts.subnet == "" {
+			return nil, nil, false, &gcpBlockError{
+				Code:    "network_discovery_failed",
+				Message: fmt.Sprintf("无法自动发现项目 %s 的 VPC/子网（%s），已阻止在未知网络拓扑下默认回退至 global/networks/default", projectID, redactGcloudText(cause)),
+				NextSteps: []string{
+					"显式指定目标网络与子网后重试：kiln cloud gcp import --from-gcloud --dry-run --json --network global/networks/<VPC> --subnet regions/<REGION>/subnetworks/<SUBNET>",
+					"若确认项目使用默认网络，请显式传入 --network default",
+				},
+			}
+		}
+	}
+	return networks, subnets, subErr == nil, nil
+}
+
+func errMsgOrEmpty(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 func buildExecuteCommandHint(opts *gcpImportOptions, disc *gcpDiscoveredJSON) string {
 	parts := []string{"kiln", "cloud", "gcp", "import", "--from-gcloud", "--json"}
 	if opts.configuration != "" {
@@ -935,6 +985,9 @@ func buildExecuteCommandHint(opts *gcpImportOptions, disc *gcpDiscoveredJSON) st
 	}
 	if opts.region != "" {
 		parts = append(parts, "--region", opts.region)
+	}
+	if opts.zone != "" {
+		parts = append(parts, "--zone", opts.zone)
 	}
 	if opts.network != "" {
 		parts = append(parts, "--network", opts.network)
@@ -948,7 +1001,25 @@ func buildExecuteCommandHint(opts *gcpImportOptions, disc *gcpDiscoveredJSON) st
 	if opts.name != "" {
 		parts = append(parts, "--name", opts.name)
 	}
-	if disc.AuthMode.Value != gcp.AuthModeWIFOIDC {
+	if opts.clusterTagSet {
+		parts = append(parts, "--cluster-tag", opts.clusterTag)
+	}
+	if opts.maxInstancesSet {
+		parts = append(parts, "--max-instances", strconv.FormatInt(int64(opts.maxInstances), 10))
+	}
+	if opts.wifPool != "" {
+		parts = append(parts, "--wif-pool", opts.wifPool)
+	}
+	if opts.wifProvider != "" {
+		parts = append(parts, "--wif-provider", opts.wifProvider)
+	}
+	if opts.wifAudience != "" {
+		parts = append(parts, "--wif-audience", opts.wifAudience)
+	}
+	if opts.wifSubject != "" {
+		parts = append(parts, "--wif-subject", opts.wifSubject)
+	}
+	if opts.authModeSet || disc.AuthMode.Value != gcp.AuthModeWIFOIDC {
 		parts = append(parts, "--auth-mode", disc.AuthMode.Value)
 		if opts.credentialsFile != "" {
 			parts = append(parts, "--credentials-file", opts.credentialsFile)
