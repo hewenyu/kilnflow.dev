@@ -18,13 +18,19 @@ import (
 	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1/runnerv1connect"
 )
 
-// fakeServer 是只实现注册和认证的 RunnerService，用于测试子命令与 Server 的交互。
+// fakeServer 是实现注册、认证、领取和退役的 RunnerService，用于测试子命令与 Server 的交互。
 type fakeServer struct {
 	runnerv1connect.UnimplementedRunnerServiceHandler
 
-	mu      sync.Mutex
-	revoked bool // Authenticate 返回 PermissionDenied（Runner 已被吊销）
-	enrolls []*runnerv1.EnrollRequest
+	mu              sync.Mutex
+	revoked         bool // Authenticate 返回 PermissionDenied（Runner 已被吊销）
+	enrolls         []*runnerv1.EnrollRequest
+	enrollEphemeral bool
+	enrollSpot      bool
+	enrollIdleSec   int32
+	enrollFirstSec  int32
+	enrollMaxSec    int32
+	retires         []string
 }
 
 // newFakeServer 启动假的 Server，返回它和地址。
@@ -45,7 +51,27 @@ func (f *fakeServer) Enroll(_ context.Context, req *connect.Request[runnerv1.Enr
 	if req.Msg.Token != "good-token" {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("注册令牌无效"))
 	}
-	return connect.NewResponse(&runnerv1.EnrollResponse{RunnerId: 7, Pool: "default"}), nil
+	return connect.NewResponse(&runnerv1.EnrollResponse{
+		RunnerId:                7,
+		Pool:                    "default",
+		Ephemeral:               f.enrollEphemeral,
+		Spot:                    f.enrollSpot,
+		IdleTimeoutSeconds:      f.enrollIdleSec,
+		FirstIdleTimeoutSeconds: f.enrollFirstSec,
+		MaxLifetimeSeconds:      f.enrollMaxSec,
+	}), nil
+}
+
+func (f *fakeServer) Acquire(ctx context.Context, _ *connect.Request[runnerv1.AcquireRequest]) (*connect.Response[runnerv1.AcquireResponse], error) {
+	<-ctx.Done()
+	return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
+}
+
+func (f *fakeServer) Retire(_ context.Context, req *connect.Request[runnerv1.RetireRequest]) (*connect.Response[runnerv1.RetireResponse], error) {
+	f.mu.Lock()
+	f.retires = append(f.retires, req.Msg.Reason)
+	f.mu.Unlock()
+	return connect.NewResponse(&runnerv1.RetireResponse{Accepted: true}), nil
 }
 
 func (f *fakeServer) Authenticate(context.Context, *connect.Request[runnerv1.AuthenticateRequest]) (*connect.Response[runnerv1.AuthenticateResponse], error) {

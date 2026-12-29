@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -35,6 +36,8 @@ const (
 	casURLTTL = time.Hour
 	// errClassUpload 是结果不完整（上传的对象缺失或 manifest 无效）时 attempt 的错误分类，与 Runner 上报的相同。
 	errClassUpload = "infra.upload"
+	// errClassPreempted 是 Spot 实例收到云厂商抢占通知时 attempt 的错误分类。
+	errClassPreempted = "infra.preempted"
 )
 
 // Config 是 RunnerService 需要的配置（由 server.Config 映射）。
@@ -396,7 +399,28 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[runnerv1.Co
 		if err != nil {
 			return err
 		}
-		return s.engine.FinishAttempt(ctx, tx, j, res, runs)
+		if err := s.engine.FinishAttempt(ctx, tx, j, res, runs); err != nil {
+			return err
+		}
+		isPreempted := res.ErrClass == errClassPreempted
+		if _, err := tx.Exec(ctx, `UPDATE cloud_instances ci
+			SET jobs_executed=ci.jobs_executed+1,
+				termination_reason=CASE
+					WHEN $2::boolean AND ci.state NOT IN ('terminated', 'failed') THEN 'preempted'
+					ELSE ci.termination_reason
+				END
+			FROM ci_runners c
+			WHERE c.runner_id=$1 AND c.ephemeral=true AND c.cloud_instance_id=ci.id`,
+			id, isPreempted); err != nil {
+			return err
+		}
+		if isPreempted {
+			if _, err := tx.Exec(ctx, `UPDATE runners r SET drain=true
+				FROM ci_runners c WHERE r.id=$1 AND c.runner_id=r.id AND c.ephemeral=true`, id); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -404,6 +428,52 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[runnerv1.Co
 	s.engine.AttemptEnded(ctx, m.Ref.AttemptId)
 	s.hub.All()
 	return connect.NewResponse(&runnerv1.CompleteResponse{}), nil
+}
+
+// Retire 接受弹性临时 Runner 的优雅退役请求：将 Runner 设为 drain，将关联云实例推进至 draining 并唤醒弹性伸缩控制器。
+func (s *Service) Retire(ctx context.Context, req *connect.Request[runnerv1.RetireRequest]) (*connect.Response[runnerv1.RetireResponse], error) {
+	id, err := s.authorize(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	reason := normalizeRetireReason(req.Msg.GetReason())
+	if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE runners SET drain=true, last_seen_at=now() WHERE id=$1`, id); err != nil {
+			return err
+		}
+		var cloudInstanceID *int64
+		err := tx.QueryRow(ctx, `SELECT cloud_instance_id FROM ci_runners WHERE runner_id=$1`, id).Scan(&cloudInstanceID)
+		if errors.Is(err, pgx.ErrNoRows) || cloudInstanceID == nil {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE cloud_instances
+			SET state='draining',
+				termination_reason=CASE
+					WHEN termination_reason='preempted' THEN termination_reason
+					WHEN $2='preempted' OR termination_reason='' THEN $2
+					ELSE termination_reason
+				END
+			WHERE id=$1 AND state IN ('creating', 'booting', 'online', 'draining')`,
+			*cloudInstanceID, reason)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	s.log.Info("临时 Runner 请求退役", "runner_id", id, "reason", reason)
+	s.hub.All()
+	return connect.NewResponse(&runnerv1.RetireResponse{Accepted: true}), nil
+}
+
+func normalizeRetireReason(raw string) string {
+	switch r := strings.TrimSpace(strings.ToLower(raw)); r {
+	case "idle", "first_idle", "preempted", "max_lifetime":
+		return r
+	default:
+		return "idle"
+	}
 }
 
 // verifyResult 检查结果 manifest 引用的对象都已存在（PLAN #10.2）。

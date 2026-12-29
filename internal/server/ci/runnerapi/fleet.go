@@ -38,7 +38,9 @@ func capacityFromProto(c *runnerv1.Capacity) *store.RunnerCapacity {
 func nativeTrigger(ri *runnerInfo, req *runnerv1.AcquireRequest) *scheduler.NativeTrigger {
 	t := &scheduler.NativeTrigger{
 		Runner: scheduler.NativeRunner{
-			ID: ri.ID, Name: ri.Name, Pool: ri.Pool, Drain: ri.Drain, Platforms: ri.Platforms, Executors: ri.Executors,
+			ID: ri.ID, Name: ri.Name, Pool: ri.Pool, Drain: ri.Drain,
+			Ephemeral: ri.Ephemeral, Spot: ri.Spot,
+			Platforms: ri.Platforms, Executors: ri.Executors,
 		},
 		RequestID: req.RequestId,
 		MaxJobs:   int(req.MaxJobs),

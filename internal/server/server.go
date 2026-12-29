@@ -23,6 +23,8 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1/runnerv1connect"
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
+	"github.com/hewenyu/kilnflow.dev/internal/cloud/gcp"
 	"github.com/hewenyu/kilnflow.dev/internal/db"
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
@@ -30,6 +32,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/autotag"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cicheck"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
@@ -114,6 +117,7 @@ type Server struct {
 	autoTag *autotag.Service
 	// gitCred 是按操作签发 git 凭据的登记；没有配置 GitHub App 时为 nil。
 	gitCred   *gitcred.Registry
+	autoscale *autoscale.Controller
 	admin     *admin.Service
 	dashboard *web.Dashboard
 	retention *retention.Collector
@@ -219,6 +223,13 @@ func (s *Server) init(ctx context.Context) error {
 	s.publish = publish.New(publish.Config{WorkDir: publishDir, MasterKey: s.cfg.MasterKey}, publish.Deps{
 		DB: s.db, GitHub: s.gh, CAS: s.cas, Engine: s.engine, Outbox: s.outbox, Logs: s.logs, Hub: s.hub, Log: s.log,
 	})
+	cloudReg := cloud.NewRegistry(gcp.NewDriver())
+	autoscaleStore := autoscale.NewStore(s.db, s.cfg.MasterKey)
+	s.autoscale = autoscale.NewController(autoscale.ControllerConfig{
+		PublicURL: s.cfg.PublicURL,
+	}, autoscale.ControllerDeps{
+		DB: s.db, Store: autoscaleStore, Registry: cloudReg, Hub: s.hub, Log: s.log,
+	})
 
 	// 合并
 	s.mergeQueue = mergequeue.New(mergequeue.Deps{
@@ -245,7 +256,10 @@ func (s *Server) init(ctx context.Context) error {
 	})
 	s.retention = retention.New(retention.Config{
 		Retention: s.cfg.Retention, Interval: s.cfg.RetentionInterval, PublishWorkDir: publishDir,
-	}, retention.Deps{DB: s.db, CAS: s.cas, Logs: s.logs, Log: s.log})
+	}, retention.Deps{
+		DB: s.db, CAS: s.cas, Logs: s.logs, Log: s.log,
+		Purgers: []retention.Purger{autoscaleStore},
+	})
 	s.admin = admin.New(admin.Config{MasterKey: s.cfg.MasterKey}, admin.Deps{
 		DB: s.db, Engine: s.engine, Planner: s.planner, Ingest: s.ingest, Logs: s.logs, CAS: s.cas,
 		MergeQueue: s.mergeQueue, AutoTag: s.autoTag, Hub: s.hub, Log: s.log,
@@ -471,6 +485,7 @@ func (s *Server) Run(ctx context.Context) error {
 	wg.Go(func() { s.runLoop(bgCtx, "publish", s.publish.Run) })
 	wg.Go(func() { s.runLoop(bgCtx, "reconcile", s.ingest.RunReconcile) })
 	wg.Go(func() { s.runLoop(bgCtx, "retention", s.retention.Run) })
+	wg.Go(func() { s.runLoop(bgCtx, "autoscale", s.autoscale.Run) })
 	wg.Go(func() { s.runLoop(bgCtx, "mergequeue", s.mergeQueue.Run) })
 	wg.Go(func() { s.runLoop(bgCtx, "autotag", s.autoTag.Run) })
 

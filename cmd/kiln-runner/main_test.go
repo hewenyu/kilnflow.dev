@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +42,7 @@ func TestRun(t *testing.T) {
 		{name: "drain 配置损坏", args: []string{"drain"}, wantCode: exitError, wantStderr: "config.toml"},
 		{name: "enroll 配置损坏", args: []string{"enroll", "--token", "x"}, wantCode: exitError, wantStderr: "config.toml"},
 		{name: "enroll -h 不读配置", args: []string{"enroll", "-h"}, wantCode: exitOK, wantStderr: "-server"},
+		{name: "run-ephemeral -h 不读配置", args: []string{"run-ephemeral", "-h"}, wantCode: exitOK, wantStderr: "-cloud-metadata"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -482,4 +485,91 @@ func TestEnrollRuntimeSources(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestRunEphemeralUsage(t *testing.T) {
+	dataDir(t, "")
+	t.Setenv("KILN_SERVER", "")
+	t.Setenv("KILN_ENROLL_TOKEN", "")
+	t.Setenv("KILN_RUNNER_NAME", "")
+
+	tests := []struct {
+		name     string
+		args     []string
+		wantCode int
+	}{
+		{name: "缺少 server 和 token", args: []string{"run-ephemeral"}, wantCode: exitUsage},
+		{name: "缺少 token", args: []string{"run-ephemeral", "--server", "https://kiln.example.com"}, wantCode: exitUsage},
+		{name: "未知参数", args: []string{"run-ephemeral", "--bogus"}, wantCode: exitUsage},
+		{name: "多余位置参数", args: []string{"run-ephemeral", "--server", "s", "--token", "t", "extra"}, wantCode: exitUsage},
+		{name: "不支持的 cloud-metadata", args: []string{"run-ephemeral", "--server", "s", "--token", "t", "--cloud-metadata", "aws"}, wantCode: exitUsage},
+		{name: "非法 idle-timeout", args: []string{"run-ephemeral", "--server", "s", "--token", "t", "--idle-timeout", "0s"}, wantCode: exitUsage},
+		{name: "非法 first-idle-timeout", args: []string{"run-ephemeral", "--server", "s", "--token", "t", "--first-idle-timeout", "-1s"}, wantCode: exitUsage},
+		{name: "非法 max-lifetime", args: []string{"run-ephemeral", "--server", "s", "--token", "t", "--max-lifetime", "0s"}, wantCode: exitUsage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(tt.args, &stdout, &stderr); code != tt.wantCode {
+				t.Errorf("退出码 = %d，期望 %d；stderr：%s", code, tt.wantCode, stderr.String())
+			}
+		})
+	}
+}
+
+func TestRunEphemeralEnrollsAndRetires(t *testing.T) {
+	fs, url := newFakeServer(t)
+	fs.enrollEphemeral = true
+	fs.enrollSpot = true
+	fs.enrollIdleSec = 600
+	fs.enrollFirstSec = 1
+	fs.enrollMaxSec = 3600
+
+	dir := dataDir(t, "")
+	t.Setenv("KILN_SERVER", url)
+	t.Setenv("KILN_ENROLL_TOKEN", "good-token")
+	t.Setenv("KILN_RUNNER_NAME", "ep-from-env")
+
+	var poweredOff atomic.Int32
+	var out, errOut bytes.Buffer
+	a := &app{
+		stdout: &out,
+		stderr: &errOut,
+		poweroffFn: func() error {
+			poweredOff.Add(1)
+			return nil
+		},
+	}
+	code := a.exitCode(a.execute(t.Context(), []string{
+		"run-ephemeral",
+		"--first-idle-timeout", "120ms",
+		"--poweroff-on-exit",
+	}))
+	if code != exitOK {
+		t.Fatalf("退出码 = %d；stderr：%s", code, errOut.String())
+	}
+	if poweredOff.Load() != 1 {
+		t.Errorf("poweroffFn 调用 %d 次，期望 1 次", poweredOff.Load())
+	}
+
+	cfg, err := runner.LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.UpgradeEnabled() {
+		t.Error("run-ephemeral 应关闭 config.toml 中的自升级")
+	}
+	st, err := cfg.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Ephemeral || !st.Spot || st.Name != "ep-from-env" || st.IdleTimeoutSeconds != 600 || st.FirstIdleTimeoutSeconds != 1 || st.MaxLifetimeSeconds != 3600 {
+		t.Errorf("保存的状态 = %+v", st)
+	}
+	fs.mu.Lock()
+	retires := slices.Clone(fs.retires)
+	fs.mu.Unlock()
+	if !slices.Equal(retires, []string{"first_idle"}) {
+		t.Errorf("retires = %v，期望 [first_idle]", retires)
+	}
 }

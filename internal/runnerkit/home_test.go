@@ -65,6 +65,18 @@ func TestLoadState(t *testing.T) {
 	if err != nil || *got != want {
 		t.Errorf("LoadState = %+v, %v", got, err)
 	}
+	wantEph := State{
+		Server: "https://s", RunnerID: 10, Name: "ep-1", Pool: "gcp",
+		Ephemeral: true, Spot: true,
+		IdleTimeoutSeconds: 600, FirstIdleTimeoutSeconds: 300, MaxLifetimeSeconds: 21600,
+	}
+	if err := h.SaveState(&wantEph); err != nil {
+		t.Fatal(err)
+	}
+	gotEph, err := h.LoadState()
+	if err != nil || *gotEph != wantEph {
+		t.Errorf("LoadState(ephemeral) = %+v, %v", gotEph, err)
+	}
 }
 
 // 私钥：第一次生成并以 600 权限保存，之后读回同一个；格式不对时报错。

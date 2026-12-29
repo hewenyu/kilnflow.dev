@@ -43,30 +43,50 @@ var (
 	errUnauthenticated = errors.New("未认证")
 )
 
-func (s *Service) enrollCI(ctx context.Context, m *runnerv1.EnrollRequest) (runnerID int64, pool, kind string, err error) {
+type enrollResult struct {
+	runnerID                int64
+	pool                    string
+	kind                    string
+	ephemeral               bool
+	spot                    bool
+	idleTimeoutSeconds      int32
+	firstIdleTimeoutSeconds int32
+	maxLifetimeSeconds      int32
+}
+
+func (s *Service) enrollCI(ctx context.Context, m *runnerv1.EnrollRequest) (enrollResult, error) {
+	var res enrollResult
 	if len(m.PublicKey) != ed25519.PublicKeySize {
-		return 0, "", "", Reject("公钥无效")
+		return res, Reject("公钥无效")
 	}
 	if m.Name == "" {
-		return 0, "", "", Reject("需要 Runner 名称")
+		return res, Reject("需要 Runner 名称")
 	}
-	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		var tid int64
-		qerr := tx.QueryRow(ctx, `SELECT id, pool, kind FROM enrollment_tokens WHERE token_hash=$1 AND used_at IS NULL AND expires_at > now() FOR UPDATE`,
-			auth.HashEnrollToken(m.Token)).Scan(&tid, &pool, &kind)
+	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		var (
+			tid             int64
+			boundName       string
+			cloudInstanceID *int64
+		)
+		qerr := tx.QueryRow(ctx, `SELECT id, pool, kind, ephemeral, spot, bound_name, cloud_instance_id
+			FROM enrollment_tokens WHERE token_hash=$1 AND used_at IS NULL AND expires_at > now() FOR UPDATE`,
+			auth.HashEnrollToken(m.Token)).Scan(&tid, &res.pool, &res.kind, &res.ephemeral, &res.spot, &boundName, &cloudInstanceID)
 		if errors.Is(qerr, pgx.ErrNoRows) {
 			return Reject("enroll token 无效、已使用或已过期")
 		}
 		if qerr != nil {
 			return qerr
 		}
-		if kind != store.RunnerKindCI {
+		if res.kind != store.RunnerKindCI {
 			return Reject("只支持 CI Runner 注册令牌")
+		}
+		if boundName != "" && m.Name != boundName {
+			return Reject("该注册令牌仅限用于指定 Runner 名称")
 		}
 		var existingKind string
 		qerr = tx.QueryRow(ctx, `SELECT kind FROM runners WHERE name=$1 FOR UPDATE`, m.Name).Scan(&existingKind)
 		switch {
-		case qerr == nil && existingKind != kind:
+		case qerr == nil && existingKind != res.kind:
 			return Reject("名称 %s 已被其他类型的 Runner 使用，不能用 CI Runner 令牌重新注册；请换一个名称", m.Name)
 		case qerr != nil && !errors.Is(qerr, pgx.ErrNoRows):
 			return qerr
@@ -74,7 +94,7 @@ func (s *Service) enrollCI(ctx context.Context, m *runnerv1.EnrollRequest) (runn
 		qerr = tx.QueryRow(ctx, `INSERT INTO runners (name, kind, public_key, version, state, last_seen_at) VALUES ($1,$2,$3,$4,'active',now())
 			ON CONFLICT (name) DO UPDATE SET public_key=EXCLUDED.public_key, version=EXCLUDED.version, state='active', drain=false, last_seen_at=now()
 			  WHERE runners.kind=EXCLUDED.kind
-			RETURNING id`, m.Name, kind, m.PublicKey, m.State.GetVersion()).Scan(&runnerID)
+			RETURNING id`, m.Name, res.kind, m.PublicKey, m.State.GetVersion()).Scan(&res.runnerID)
 		if errors.Is(qerr, pgx.ErrNoRows) {
 			return Reject("名称 %s 已被另一种 Runner 使用，不能用 CI Runner 令牌重新注册；请换一个名称", m.Name)
 		}
@@ -82,18 +102,46 @@ func (s *Service) enrollCI(ctx context.Context, m *runnerv1.EnrollRequest) (runn
 			return qerr
 		}
 		caps := map[string]any{"host_fingerprint": m.State.GetHostFingerprint()}
-		if _, qerr = tx.Exec(ctx, `INSERT INTO ci_runners (runner_id, pool, platforms, executors, capabilities) VALUES ($1,$2,$3,$4,$5)
+		if _, qerr = tx.Exec(ctx, `INSERT INTO ci_runners (runner_id, pool, platforms, executors, capabilities, ephemeral, spot, cloud_instance_id, archived_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULL)
 			ON CONFLICT (runner_id) DO UPDATE SET pool=EXCLUDED.pool, platforms=EXCLUDED.platforms, executors=EXCLUDED.executors,
-			  capabilities=EXCLUDED.capabilities, capacity=NULL, running_jobs=0`,
-			runnerID, pool, orEmpty(m.State.GetPlatforms()), orEmpty(m.State.GetExecutors()), store.MustJSON(caps)); qerr != nil {
+			  capabilities=EXCLUDED.capabilities, ephemeral=EXCLUDED.ephemeral, spot=EXCLUDED.spot,
+			  cloud_instance_id=EXCLUDED.cloud_instance_id, archived_at=NULL, capacity=NULL, running_jobs=0`,
+			res.runnerID, res.pool, orEmpty(m.State.GetPlatforms()), orEmpty(m.State.GetExecutors()),
+			store.MustJSON(caps), res.ephemeral, res.spot, cloudInstanceID); qerr != nil {
 			return qerr
 		}
-		if _, qerr = tx.Exec(ctx, `UPDATE enrollment_tokens SET used_at=now(), runner_id=$2 WHERE id=$1`, tid, runnerID); qerr != nil {
+		if _, qerr = tx.Exec(ctx, `UPDATE enrollment_tokens SET used_at=now(), runner_id=$2 WHERE id=$1`, tid, res.runnerID); qerr != nil {
 			return qerr
 		}
-		return store.Audit(ctx, tx, "runner:"+m.Name, "runner.enroll", map[string]any{"runner_id": runnerID, "pool": pool, "kind": kind})
+		if cloudInstanceID != nil {
+			tag, qerr := tx.Exec(ctx, `UPDATE cloud_instances
+				SET runner_id=$1, state='online', booted_at=coalesce(booted_at, now())
+				WHERE id=$2 AND state IN ('creating', 'booting')`, res.runnerID, *cloudInstanceID)
+			if qerr != nil {
+				return qerr
+			}
+			if tag.RowsAffected() != 1 {
+				return Reject("注册令牌关联的云实例已失效或已终止，不能继续注册")
+			}
+			var idleSec, firstIdleSec, maxLifeSec int
+			qerr = tx.QueryRow(ctx, `SELECT t.idle_timeout_seconds, t.first_idle_timeout_seconds, t.max_lifetime_seconds
+				FROM cloud_instances ci JOIN cloud_templates t ON t.id=ci.template_id WHERE ci.id=$1`, *cloudInstanceID).
+				Scan(&idleSec, &firstIdleSec, &maxLifeSec)
+			if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+				return qerr
+			}
+			if qerr == nil {
+				res.idleTimeoutSeconds = clampInt32(idleSec)
+				res.firstIdleTimeoutSeconds = clampInt32(firstIdleSec)
+				res.maxLifetimeSeconds = clampInt32(maxLifeSec)
+			}
+		}
+		return store.Audit(ctx, tx, "runner:"+m.Name, "runner.enroll", map[string]any{
+			"runner_id": res.runnerID, "pool": res.pool, "kind": res.kind, "ephemeral": res.ephemeral, "spot": res.spot,
+		})
 	})
-	return runnerID, pool, kind, err
+	return res, err
 }
 
 func (s *Service) authenticateRunner(ctx context.Context, runnerID, ts int64, nonce string, sig []byte) (string, time.Time, error) {

@@ -20,15 +20,24 @@ func orEmpty(s []string) []string {
 
 func (s *Service) Enroll(ctx context.Context, req *connect.Request[runnerv1.EnrollRequest]) (*connect.Response[runnerv1.EnrollResponse], error) {
 	m := req.Msg
-	id, pool, kind, err := s.enrollCI(ctx, m)
+	res, err := s.enrollCI(ctx, m)
 	if IsRejection(err) {
 		return nil, connect.NewError(connect.CodePermissionDenied, err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	s.log.Info("Runner 已注册", "name", m.Name, "id", id, "pool", pool, "kind", kind)
-	return connect.NewResponse(&runnerv1.EnrollResponse{RunnerId: id, Pool: pool, Kind: kind}), nil
+	s.log.Info("Runner 已注册", "name", m.Name, "id", res.runnerID, "pool", res.pool, "kind", res.kind, "ephemeral", res.ephemeral, "spot", res.spot)
+	return connect.NewResponse(&runnerv1.EnrollResponse{
+		RunnerId:                res.runnerID,
+		Pool:                    res.pool,
+		Kind:                    res.kind,
+		Ephemeral:               res.ephemeral,
+		Spot:                    res.spot,
+		IdleTimeoutSeconds:      res.idleTimeoutSeconds,
+		FirstIdleTimeoutSeconds: res.firstIdleTimeoutSeconds,
+		MaxLifetimeSeconds:      res.maxLifetimeSeconds,
+	}), nil
 }
 
 func (s *Service) Authenticate(ctx context.Context, req *connect.Request[runnerv1.AuthenticateRequest]) (*connect.Response[runnerv1.AuthenticateResponse], error) {

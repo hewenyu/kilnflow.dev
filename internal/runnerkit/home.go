@@ -97,10 +97,15 @@ func (c *Common) ServerURL(st *State) string {
 
 // State 是注册后保存的身份信息（<数据目录>/runner.json）。
 type State struct {
-	Server   string `json:"server"`
-	RunnerID int64  `json:"runner_id"`
-	Name     string `json:"name"`
-	Pool     string `json:"pool"`
+	Server                  string `json:"server"`
+	RunnerID                int64  `json:"runner_id"`
+	Name                    string `json:"name"`
+	Pool                    string `json:"pool"`
+	Ephemeral               bool   `json:"ephemeral,omitempty"`
+	Spot                    bool   `json:"spot,omitempty"`
+	IdleTimeoutSeconds      int    `json:"idle_timeout_seconds,omitempty"`
+	FirstIdleTimeoutSeconds int    `json:"first_idle_timeout_seconds,omitempty"`
+	MaxLifetimeSeconds      int    `json:"max_lifetime_seconds,omitempty"`
 }
 
 // LoadState 读取注册信息。
