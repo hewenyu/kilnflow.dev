@@ -36,13 +36,16 @@ type driverOptions struct {
 	apiURL             string
 	resourceManagerURL string
 	oauthURL           string
+	stsURL             string
+	iamCredentialsURL  string
+	oidcSigner         OIDCSigner
 	now                func() time.Time
 }
 
-// Option 自定义 GCP Driver 的底层依赖（主要用于测试注入）。
+// Option 自定义 GCP Driver 的底层依赖。
 type Option func(*driverOptions)
 
-// WithHTTPClient 指定用于 OAuth 与 Compute Engine API 的 HTTP 客户端。
+// WithHTTPClient 指定用于认证与 Compute Engine API 的 HTTP 客户端。
 func WithHTTPClient(c *http.Client) Option {
 	return func(o *driverOptions) { o.httpClient = c }
 }
@@ -60,6 +63,21 @@ func WithResourceManagerURL(rawURL string) Option {
 // WithTokenURL 覆盖 OAuth2 令牌交换地址。
 func WithTokenURL(rawURL string) Option {
 	return func(o *driverOptions) { o.oauthURL = strings.TrimSpace(rawURL) }
+}
+
+// WithSTSURL 覆盖 GCP STS 令牌交换地址。
+func WithSTSURL(rawURL string) Option {
+	return func(o *driverOptions) { o.stsURL = strings.TrimSpace(rawURL) }
+}
+
+// WithIAMCredentialsURL 覆盖 GCP IAM Credentials API 基础地址。
+func WithIAMCredentialsURL(rawURL string) Option {
+	return func(o *driverOptions) { o.iamCredentialsURL = strings.TrimRight(strings.TrimSpace(rawURL), "/") }
+}
+
+// WithOIDCSigner 注入用于 auth_mode="wif_oidc" 的短命 OIDC JWT 签发器。
+func WithOIDCSigner(signer OIDCSigner) Option {
+	return func(o *driverOptions) { o.oidcSigner = signer }
 }
 
 // WithNow 覆盖时钟函数。
@@ -90,10 +108,11 @@ func NewDriver(opts ...Option) cloud.Driver {
 func (d *driver) Kind() cloud.Kind { return cloud.KindGCP }
 
 func (d *driver) ValidateProviderConfig(cfgJSON, credsJSON []byte) (string, error) {
-	if _, err := ParseProviderConfig(cfgJSON); err != nil {
+	cfg, err := ParseProviderConfig(cfgJSON)
+	if err != nil {
 		return "", err
 	}
-	return CredentialsHint(credsJSON)
+	return ProviderCredentialsHint(cfg, credsJSON)
 }
 
 func (d *driver) ValidateTemplateConfig(cfgJSON []byte) error {
@@ -103,10 +122,6 @@ func (d *driver) ValidateTemplateConfig(cfgJSON []byte) error {
 
 func (d *driver) Open(cfgJSON, credsJSON []byte) (cloud.Provider, error) {
 	cfg, err := ParseProviderConfig(cfgJSON)
-	if err != nil {
-		return nil, err
-	}
-	sa, err := parseServiceAccount(credsJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -127,19 +142,46 @@ func (d *driver) Open(cfgJSON, credsJSON []byte) (cloud.Provider, error) {
 			crmURL = defaultResourceManagerURL
 		}
 	}
-	oauthURL := cmp.Or(d.opts.oauthURL, cfg.TokenURL, sa.TokenURI, defaultOAuthURL)
+
+	var tokens accessTokenSource
+	switch cfg.EffectiveAuthMode() {
+	case AuthModeWIFOIDC:
+		if len(bytes.TrimSpace(credsJSON)) > 0 {
+			return nil, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP WIF 无密钥模式不接受服务账号私钥 JSON"}
+		}
+		if d.opts.oidcSigner == nil {
+			return nil, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "未配置 OIDC 签发器，无法启用 GCP WIF 认证"}
+		}
+		tokens = &wifTokenSource{
+			signer:            d.opts.oidcSigner,
+			audience:          cfg.WIFAudience,
+			subject:           cfg.WIFSubject,
+			impersonateSA:     cfg.ImpersonateServiceAccount,
+			stsURL:            cmp.Or(d.opts.stsURL, cfg.STSURL, defaultSTSURL),
+			iamCredentialsURL: cmp.Or(d.opts.iamCredentialsURL, cfg.IAMCredentialsURL, defaultIAMCredentialsURL),
+			httpClient:        httpClient,
+			now:               nowFn,
+		}
+	default:
+		sa, err := parseServiceAccount(credsJSON)
+		if err != nil {
+			return nil, err
+		}
+		oauthURL := cmp.Or(d.opts.oauthURL, cfg.TokenURL, sa.TokenURI, defaultOAuthURL)
+		tokens = &tokenSource{
+			sa:         sa,
+			oauthURL:   oauthURL,
+			httpClient: httpClient,
+			now:        nowFn,
+		}
+	}
 
 	return &provider{
 		cfg:        cfg,
 		apiURL:     apiURL,
 		crmURL:     crmURL,
 		httpClient: httpClient,
-		tokens: &tokenSource{
-			sa:         sa,
-			oauthURL:   oauthURL,
-			httpClient: httpClient,
-			now:        nowFn,
-		},
+		tokens:     tokens,
 	}, nil
 }
 
@@ -148,7 +190,7 @@ type provider struct {
 	apiURL     string
 	crmURL     string
 	httpClient *http.Client
-	tokens     *tokenSource
+	tokens     accessTokenSource
 }
 
 func (p *provider) Kind() cloud.Kind { return cloud.KindGCP }

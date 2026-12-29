@@ -30,6 +30,7 @@
         "internal/semver/**",
         "internal/server/*.go",
         "internal/server/auth/**",
+        "internal/server/oidc/**",
         "internal/server/gitread/**",
         "internal/server/notify/**",
         "internal/server/outbox/**",

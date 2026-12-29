@@ -48,6 +48,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/mergequeue"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
 	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
+	"github.com/hewenyu/kilnflow.dev/internal/server/oidc"
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/server/web"
@@ -98,6 +99,7 @@ type Server struct {
 	log      *slog.Logger
 
 	keys *auth.Keys
+	oidc *oidc.Issuer
 	// hub 唤醒长轮询中的 Acquire 和各后台循环。
 	hub *notify.Hub
 
@@ -183,6 +185,10 @@ func (s *Server) init(ctx context.Context) error {
 		}
 	}
 	// 共用的机制
+	s.oidc = oidc.New(s.db, oidc.Config{
+		PublicURL: s.cfg.PublicURL,
+		MasterKey: s.cfg.MasterKey,
+	})
 	s.outbox = outbox.NewWriter(s.gh != nil)
 	s.outboxWorker = outbox.NewWorker(outbox.Deps{DB: s.db, Hub: s.hub, Log: s.log})
 	git := gitread.New()
@@ -224,7 +230,7 @@ func (s *Server) init(ctx context.Context) error {
 	s.publish = publish.New(publish.Config{WorkDir: publishDir, MasterKey: s.cfg.MasterKey}, publish.Deps{
 		DB: s.db, GitHub: s.gh, CAS: s.cas, Engine: s.engine, Outbox: s.outbox, Logs: s.logs, Hub: s.hub, Log: s.log,
 	})
-	cloudReg := cloud.NewRegistry(gcp.NewDriver())
+	cloudReg := cloud.NewRegistry(gcp.NewDriver(gcp.WithOIDCSigner(s.oidc)))
 	autoscaleStore := autoscale.NewStore(s.db, s.cfg.MasterKey)
 	s.autoscale = autoscale.NewController(autoscale.ControllerConfig{
 		PublicURL: s.cfg.PublicURL,
@@ -466,9 +472,13 @@ func (s *Server) Handler() http.Handler {
 	route, h = admin.NewHandler(s.admin, s.keys, connect.WithReadMaxBytes(maxRPCMessage))
 	mux.Handle(route, h)
 	mux.HandleFunc("/cas/{digest}", s.handleCAS)
+	s.oidc.Register(mux)
 	s.dashboard.Register(mux)
 	return mux
 }
+
+// OIDC 返回 Server 的自托管 OIDC Issuer 实例。
+func (s *Server) OIDC() *oidc.Issuer { return s.oidc }
 
 // Run 启动后台循环和 HTTP 服务，直到 ctx 结束；返回前先停止接纳并取消进行中的同步规划，再等待后台循环退出。
 func (s *Server) Run(ctx context.Context) error {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -91,7 +92,7 @@ func defaultJSONObject(raw json.RawMessage) json.RawMessage {
 	return raw
 }
 
-// CreateProvider 在单个事务中创建云账号并用信封加密保存凭据。
+// CreateProvider 创建云账号；提供凭据时在单事务内信封加密保存，无密钥模式（如 WIF）须提供 CredentialsHint。
 func (s *Store) CreateProvider(ctx context.Context, in ProviderInput) (*CloudProvider, error) {
 	if in.Name == "" {
 		return nil, errors.New("云账号名称不能为空")
@@ -99,13 +100,19 @@ func (s *Store) CreateProvider(ctx context.Context, in ProviderInput) (*CloudPro
 	if in.Kind == "" {
 		return nil, errors.New("云厂商类型不能为空")
 	}
-	if len(in.Credentials) == 0 {
+	hint := strings.TrimSpace(in.CredentialsHint)
+	if len(in.Credentials) == 0 && hint == "" {
 		return nil, errors.New("云账号凭据不能为空")
 	}
 	if in.MaxInstances < 0 {
 		return nil, errors.New("云账号实例上限不能为负数")
 	}
 	cfg := defaultJSONObject(in.Config)
+	if len(in.Credentials) == 0 {
+		return scanProvider(s.db.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind, enabled, max_instances, config, credentials_hint)
+			VALUES ($1,$2,$3,$4,$5,$6) RETURNING `+providerCols,
+			in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, hint))
+	}
 	var out *CloudProvider
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		var id int64
@@ -158,7 +165,7 @@ func (s *Store) ListProviders(ctx context.Context) ([]CloudProvider, error) {
 	return list, rows.Err()
 }
 
-// UpdateProvider 更新云账号；Credentials 为空时保留原有加密凭据与提示不变。
+// UpdateProvider 更新云账号；Credentials 为空时默认保留原有密文，ClearCredentials=true 时清空密文切换为无密钥模式。
 func (s *Store) UpdateProvider(ctx context.Context, id int64, in ProviderInput) (*CloudProvider, error) {
 	if in.Name == "" {
 		return nil, errors.New("云账号名称不能为空")
@@ -171,10 +178,23 @@ func (s *Store) UpdateProvider(ctx context.Context, id int64, in ProviderInput) 
 	}
 	cfg := defaultJSONObject(in.Config)
 	if len(in.Credentials) == 0 {
+		hint := strings.TrimSpace(in.CredentialsHint)
+		if in.ClearCredentials {
+			if hint == "" {
+				return nil, errors.New("清空云账号凭据时必须提供无密钥凭据提示")
+			}
+			return scanProvider(s.db.QueryRow(ctx, `UPDATE cloud_providers
+				SET name=$2, kind=$3, enabled=$4, max_instances=$5, config=$6,
+					credentials_ct=NULL, credentials_dek=NULL, credentials_hint=$7, updated_at=now()
+				WHERE id=$1 RETURNING `+providerCols,
+				id, in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, hint))
+		}
 		return scanProvider(s.db.QueryRow(ctx, `UPDATE cloud_providers
-			SET name=$2, kind=$3, enabled=$4, max_instances=$5, config=$6, updated_at=now()
+			SET name=$2, kind=$3, enabled=$4, max_instances=$5, config=$6,
+				credentials_hint=CASE WHEN $7<>'' THEN $7 ELSE credentials_hint END,
+				updated_at=now()
 			WHERE id=$1 RETURNING `+providerCols,
-			id, in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg))
+			id, in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, hint))
 	}
 	sealed, err := secretbox.Seal(s.masterKey, providerCredAAD(id), in.Credentials)
 	if err != nil {
@@ -232,7 +252,7 @@ func (s *Store) UpdateProviderCredentials(ctx context.Context, id int64, creds [
 	return nil
 }
 
-// DecryptProviderCredentials 解密返回云账号的明文凭据。
+// DecryptProviderCredentials 解密返回云账号的明文凭据；无密钥云账号（密文均为空）返回 nil, nil。
 func (s *Store) DecryptProviderCredentials(ctx context.Context, id int64) ([]byte, error) {
 	var ct, dek []byte
 	err := s.db.QueryRow(ctx, `SELECT credentials_ct, credentials_dek FROM cloud_providers WHERE id=$1`, id).Scan(&ct, &dek)
@@ -242,8 +262,11 @@ func (s *Store) DecryptProviderCredentials(ctx context.Context, id int64) ([]byt
 	if err != nil {
 		return nil, err
 	}
+	if len(ct) == 0 && len(dek) == 0 {
+		return nil, nil
+	}
 	if len(ct) == 0 || len(dek) == 0 {
-		return nil, errors.New("云账号未配置凭据")
+		return nil, fmt.Errorf("云账号 %d 凭据密文不完整", id)
 	}
 	plain, err := secretbox.Open(s.masterKey, providerCredAAD(id), secretbox.Sealed{Ciphertext: ct, WrappedDEK: dek})
 	if err != nil {

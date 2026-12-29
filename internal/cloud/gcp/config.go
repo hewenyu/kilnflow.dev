@@ -18,17 +18,36 @@ const (
 	defaultAPIURL             = "https://compute.googleapis.com"
 	defaultResourceManagerURL = "https://cloudresourcemanager.googleapis.com"
 	maxGCPLabelLen            = 63
+
+	// AuthModeServiceAccountKey 表示使用传统服务账号 JSON 私钥认证（默认兼容模式）。
+	AuthModeServiceAccountKey = "service_account_key"
+	// AuthModeWIFOIDC 表示使用自托管 OIDC + GCP Workload Identity Federation 无密钥认证。
+	AuthModeWIFOIDC = "wif_oidc"
 )
 
 // ProviderConfig 描述 GCP Compute Engine 项目级连接配置。
 type ProviderConfig struct {
-	ProjectID           string `json:"project_id"`
-	Network             string `json:"network,omitempty"`
-	Subnetwork          string `json:"subnetwork,omitempty"`
-	ClusterTag          string `json:"cluster_tag,omitempty"`
-	ServiceAccountEmail string `json:"service_account_email,omitempty"`
-	APIURL              string `json:"api_url,omitempty"`
-	TokenURL            string `json:"token_url,omitempty"`
+	ProjectID                 string `json:"project_id"`
+	Network                   string `json:"network,omitempty"`
+	Subnetwork                string `json:"subnetwork,omitempty"`
+	ClusterTag                string `json:"cluster_tag,omitempty"`
+	ServiceAccountEmail       string `json:"service_account_email,omitempty"`
+	APIURL                    string `json:"api_url,omitempty"`
+	TokenURL                  string `json:"token_url,omitempty"`
+	AuthMode                  string `json:"auth_mode,omitempty"`
+	WIFAudience               string `json:"wif_audience,omitempty"`
+	ImpersonateServiceAccount string `json:"impersonate_service_account,omitempty"`
+	WIFSubject                string `json:"wif_subject,omitempty"`
+	STSURL                    string `json:"sts_url,omitempty"`
+	IAMCredentialsURL         string `json:"iam_credentials_url,omitempty"`
+}
+
+// EffectiveAuthMode 返回规范化后的认证模式（未配置时回退为 service_account_key）。
+func (c ProviderConfig) EffectiveAuthMode() string {
+	if c.AuthMode == "" {
+		return AuthModeServiceAccountKey
+	}
+	return c.AuthMode
 }
 
 // ParseProviderConfig 解析并补全 GCP Provider 配置的默认值。
@@ -68,7 +87,61 @@ func ParseProviderConfig(cfgJSON []byte) (ProviderConfig, error) {
 	cfg.ServiceAccountEmail = strings.TrimSpace(cfg.ServiceAccountEmail)
 	cfg.APIURL = strings.TrimRight(strings.TrimSpace(cfg.APIURL), "/")
 	cfg.TokenURL = strings.TrimSpace(cfg.TokenURL)
+	cfg.AuthMode = strings.TrimSpace(cfg.AuthMode)
+	cfg.WIFAudience = strings.TrimSpace(cfg.WIFAudience)
+	cfg.ImpersonateServiceAccount = strings.TrimSpace(cfg.ImpersonateServiceAccount)
+	cfg.WIFSubject = strings.TrimSpace(cfg.WIFSubject)
+	cfg.STSURL = strings.TrimSpace(cfg.STSURL)
+	cfg.IAMCredentialsURL = strings.TrimRight(strings.TrimSpace(cfg.IAMCredentialsURL), "/")
+
+	switch cfg.EffectiveAuthMode() {
+	case AuthModeServiceAccountKey:
+	case AuthModeWIFOIDC:
+		if err := validateWIFConfig(cfg); err != nil {
+			return ProviderConfig{}, err
+		}
+	default:
+		return ProviderConfig{}, &cloud.CloudError{
+			Kind:    cloud.ErrInvalidConfig,
+			Message: fmt.Sprintf("不支持的 GCP auth_mode %q，仅支持 %q 或 %q", cfg.AuthMode, AuthModeServiceAccountKey, AuthModeWIFOIDC),
+		}
+	}
 	return cfg, nil
+}
+
+func validateWIFConfig(cfg ProviderConfig) error {
+	if cfg.WIFAudience == "" || strings.ContainsAny(cfg.WIFAudience, " \t\r\n") {
+		return &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP WIF 配置缺少有效的 wif_audience"}
+	}
+	user, domain, ok := strings.Cut(cfg.ImpersonateServiceAccount, "@")
+	if !ok || user == "" || domain == "" || strings.ContainsAny(cfg.ImpersonateServiceAccount, "/ \t\r\n") {
+		return &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP WIF 配置缺少有效的 impersonate_service_account"}
+	}
+	if cfg.WIFSubject == "" || strings.ContainsAny(cfg.WIFSubject, " \t\r\n") {
+		return &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP WIF 配置缺少有效的 wif_subject"}
+	}
+	if cfg.STSURL != "" {
+		if err := validateHTTPURL("sts_url", cfg.STSURL); err != nil {
+			return err
+		}
+	}
+	if cfg.IAMCredentialsURL != "" {
+		if err := validateHTTPURL("iam_credentials_url", cfg.IAMCredentialsURL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateHTTPURL(field, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return &cloud.CloudError{
+			Kind:    cloud.ErrInvalidConfig,
+			Message: fmt.Sprintf("GCP Provider 配置 %s 无效：%q", field, raw),
+		}
+	}
+	return nil
 }
 
 // TemplateConfig 描述单个 GCP 实例模板的机型、镜像、磁盘与多可用区配置。

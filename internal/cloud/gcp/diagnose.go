@@ -13,8 +13,7 @@ import (
 )
 
 const (
-	authModeServiceAccountKey = "service_account_key"
-	capabilityLiveCreate      = "compute.instances.live_create"
+	capabilityLiveCreate = "compute.instances.live_create"
 )
 
 var iamProbePermissions = []string{
@@ -50,8 +49,8 @@ type testIAMPermissionsResponse struct {
 func (p *provider) DiagnoseConnection(ctx context.Context) (*cloud.ConnectionReport, error) {
 	report := &cloud.ConnectionReport{
 		OK:       true,
-		AuthMode: authModeServiceAccountKey,
-		Identity: p.tokens.sa.ClientEmail,
+		AuthMode: p.tokens.AuthMode(),
+		Identity: p.tokens.Identity(),
 	}
 	var firstErr error
 	failed := map[string]bool{}
