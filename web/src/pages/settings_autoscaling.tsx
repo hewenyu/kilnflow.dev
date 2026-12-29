@@ -63,6 +63,9 @@ const templateViewSchema = z.object({
   Image: z.string(),
   DiskSizeGB: z.number(),
   DiskType: z.string(),
+  CacheDiskEnabled: z.boolean().optional().default(false),
+  CacheDiskSizeGB: z.number().optional().default(0),
+  CacheDiskType: z.string().optional().default(''),
   Zones: list(z.string()),
   ExternalIP: z.boolean(),
   RunnerDownloadURL: z.string(),
@@ -78,6 +81,7 @@ const instanceViewSchema = z.object({
   ProviderKind: z.string(),
   TemplateName: z.string(),
   Zone: z.string(),
+  CacheDiskName: z.string().optional().default(''),
   State: z.string(),
   Spot: z.boolean(),
   TriggerReason: z.string(),
@@ -88,6 +92,26 @@ const instanceViewSchema = z.object({
   LastError: z.string(),
 })
 type CloudInstance = z.infer<typeof instanceViewSchema>
+
+const cacheDiskViewSchema = z.object({
+  ID: z.number(),
+  Name: z.string(),
+  ProviderName: z.string(),
+  ProviderKind: z.string(),
+  TemplateName: z.string(),
+  Zone: z.string(),
+  SizeGB: z.number(),
+  DiskType: z.string(),
+  State: z.string(),
+  AttachedInstanceName: z.string(),
+  BootFailures: z.number(),
+  CooldownUntil: z.string().nullable().optional(),
+  LastUsedAt: z.string(),
+  CreatedAt: z.string(),
+  DeletedAt: z.string().nullable().optional(),
+  LastError: z.string(),
+})
+type CloudCacheDisk = z.infer<typeof cacheDiskViewSchema>
 
 const usageViewSchema = z.object({
   Month: z.string(),
@@ -121,6 +145,7 @@ const schema = z.object({
   Providers: list(providerViewSchema),
   Templates: list(templateViewSchema),
   Instances: list(instanceViewSchema),
+  CacheDisks: list(cacheDiskViewSchema).optional().default([]),
   MonthlyUsage: list(usageViewSchema),
   CurrentMonth: monthSummarySchema,
   Form: formStateSchema.optional().default(null),
@@ -153,6 +178,9 @@ function detectFailedForm(form: FormState): FailedTarget | null {
     keys.has('executors') ||
     keys.has('cpu') ||
     keys.has('memory_gib') ||
+    keys.has('cache_disk_enabled') ||
+    keys.has('cache_disk_size_gb') ||
+    keys.has('cache_disk_type') ||
     keys.has('zones') ||
     keys.has('image')
   ) {
@@ -228,6 +256,25 @@ function elasticStateVariant(state: string): 'success' | 'attention' | 'danger' 
     case 'creating':
     case 'booting':
     case 'draining':
+      return 'attention'
+    case 'failed':
+      return 'danger'
+    default:
+      return 'secondary'
+  }
+}
+
+function cacheDiskStateText(state: string, t: TFn): string {
+  const key = `cacheDiskState.${state}`
+  return isMsgKey(key) ? t(key) : state
+}
+
+function cacheDiskStateVariant(state: string): 'success' | 'attention' | 'danger' | 'secondary' {
+  switch (state) {
+    case 'attached':
+      return 'success'
+    case 'creating':
+    case 'deleting':
       return 'attention'
     case 'failed':
       return 'danger'
@@ -685,6 +732,11 @@ function TemplateForm({
   const t = useT()
   const [spot, setSpot] = useState(() => formBool(form, 'spot', template ? template.Spot : true))
   const [externalIP, setExternalIP] = useState(() => formBool(form, 'external_ip', template ? template.ExternalIP : true))
+  const [cacheDiskEnabled, setCacheDiskEnabled] = useState(() => formBool(form, 'cache_disk_enabled', template ? template.CacheDiskEnabled : false))
+  const [cacheDiskSizeGB, setCacheDiskSizeGB] = useState(() =>
+    formVal(form, 'cache_disk_size_gb', template && template.CacheDiskSizeGB > 0 ? String(template.CacheDiskSizeGB) : '60'),
+  )
+  const [cacheDiskType, setCacheDiskType] = useState(() => formVal(form, 'cache_disk_type', template?.CacheDiskType ?? ''))
   const editing = template !== null
   const defaultProviderID = formVal(form, 'provider_id', template ? String(template.ProviderID) : String(providers[0]?.ID ?? ''))
   const nameErr = fieldErrProps(form, 'name')
@@ -704,6 +756,8 @@ function TemplateForm({
   const imageErr = fieldErrProps(form, 'image')
   const diskSizeErr = fieldErrProps(form, 'disk_size_gb')
   const diskTypeErr = fieldErrProps(form, 'disk_type')
+  const cacheDiskSizeErr = fieldErrProps(form, 'cache_disk_size_gb')
+  const cacheDiskTypeErr = fieldErrProps(form, 'cache_disk_type')
   const graceErr = fieldErrProps(form, 'queue_grace_seconds')
   const idleErr = fieldErrProps(form, 'idle_timeout_seconds')
   const firstIdleErr = fieldErrProps(form, 'first_idle_timeout_seconds')
@@ -718,6 +772,7 @@ function TemplateForm({
       <input type="hidden" name="id" value={editing ? String(template.ID) : ''} />
       <input type="hidden" name="spot" value={spot ? 'true' : 'false'} />
       <input type="hidden" name="external_ip" value={externalIP ? 'true' : 'false'} />
+      <input type="hidden" name="cache_disk_enabled" value={cacheDiskEnabled ? 'true' : 'false'} />
 
       <FormControl required>
         <FormControl.Label>{t('autoscaling.templateName')}</FormControl.Label>
@@ -1039,6 +1094,57 @@ function TemplateForm({
         )}
       </FormControl>
 
+      <FormControl className={css.formFull}>
+        <Checkbox checked={cacheDiskEnabled} onChange={(e) => setCacheDiskEnabled(e.target.checked)} />
+        <FormControl.Label>{t('autoscaling.cacheDiskEnabledLabel')}</FormControl.Label>
+        <FormControl.Caption>{t('autoscaling.cacheDiskEnabledCaption')}</FormControl.Caption>
+      </FormControl>
+
+      {(cacheDiskEnabled || Boolean(cacheDiskSizeErr.err || cacheDiskTypeErr.err)) && (
+        <>
+          <FormControl required={cacheDiskEnabled}>
+            <FormControl.Label>{t('autoscaling.cacheDiskSizeGB')}</FormControl.Label>
+            <TextInput
+              name="cache_disk_size_gb"
+              type="number"
+              min={10}
+              max={65536}
+              block
+              value={cacheDiskSizeGB}
+              onChange={(e) => setCacheDiskSizeGB(e.target.value)}
+              validationStatus={cacheDiskSizeErr.validationStatus}
+              aria-invalid={cacheDiskSizeErr['aria-invalid']}
+            />
+            {cacheDiskSizeErr.err && (
+              <FormControl.Validation variant="error">
+                <Msg text={cacheDiskSizeErr.err} />
+              </FormControl.Validation>
+            )}
+          </FormControl>
+
+          <FormControl>
+            <FormControl.Label>{t('autoscaling.cacheDiskType')}</FormControl.Label>
+            <TextInput
+              name="cache_disk_type"
+              block
+              monospace
+              value={cacheDiskType}
+              onChange={(e) => setCacheDiskType(e.target.value)}
+              placeholder={t('autoscaling.cacheDiskTypePlaceholder')}
+              autoComplete="off"
+              validationStatus={cacheDiskTypeErr.validationStatus}
+              aria-invalid={cacheDiskTypeErr['aria-invalid']}
+            />
+            <FormControl.Caption>{t('autoscaling.cacheDiskTypeCaption')}</FormControl.Caption>
+            {cacheDiskTypeErr.err && (
+              <FormControl.Validation variant="error">
+                <Msg text={cacheDiskTypeErr.err} />
+              </FormControl.Validation>
+            )}
+          </FormControl>
+        </>
+      )}
+
       <FormControl required>
         <FormControl.Label>{t('autoscaling.queueGraceSeconds')}</FormControl.Label>
         <TextInput
@@ -1287,6 +1393,16 @@ function TemplatesSection({
                     <dd className="mono">{t('autoscaling.diskValue', { size: tpl.DiskSizeGB, type: tpl.DiskType })}</dd>
                   </div>
                   <div>
+                    <dt>{t('autoscaling.cacheDisk')}</dt>
+                    <dd className={tpl.CacheDiskEnabled ? 'mono' : settingsCss.muted}>
+                      {tpl.CacheDiskEnabled
+                        ? tpl.CacheDiskType
+                          ? t('autoscaling.cacheDiskValue', { size: tpl.CacheDiskSizeGB, type: tpl.CacheDiskType })
+                          : t('autoscaling.cacheDiskValueInherit', { size: tpl.CacheDiskSizeGB, type: tpl.DiskType })
+                        : t('autoscaling.cacheDiskDisabled')}
+                    </dd>
+                  </div>
+                  <div>
                     <dt>{t('autoscaling.zones')}</dt>
                     <dd className="mono">{tpl.Zones.join(', ') || '—'}</dd>
                   </div>
@@ -1356,6 +1472,7 @@ function InstancesSection({ instances }: { instances: readonly CloudInstance[] }
                   <th scope="col">{t('autoscaling.colInstance')}</th>
                   <th scope="col">{t('autoscaling.colTemplate')}</th>
                   <th scope="col">{t('autoscaling.colZone')}</th>
+                  <th scope="col">{t('autoscaling.colCacheDisk')}</th>
                   <th scope="col">{t('autoscaling.colState')}</th>
                   <th scope="col">{t('autoscaling.colTrigger')}</th>
                   <th scope="col">{t('autoscaling.colJobs')}</th>
@@ -1381,6 +1498,9 @@ function InstancesSection({ instances }: { instances: readonly CloudInstance[] }
                     </td>
                     <td data-label={t('autoscaling.colZone')} className={table.mono}>
                       {inst.Zone || '—'}
+                    </td>
+                    <td data-label={t('autoscaling.colCacheDisk')} className={table.mono}>
+                      {inst.CacheDiskName || '—'}
                     </td>
                     <td data-label={t('autoscaling.colState')}>
                       <div className={css.cellStack}>
@@ -1419,6 +1539,115 @@ function InstancesSection({ instances }: { instances: readonly CloudInstance[] }
           </div>
         ) : (
           <BoxRow className={css.empty}>{t('autoscaling.instancesEmpty')}</BoxRow>
+        )}
+      </Box>
+    </section>
+  )
+}
+
+function CacheDisksSection({ disks }: { disks: readonly CloudCacheDisk[] }) {
+  const t = useT()
+  const { locale } = useLocale()
+  const now = useNow(cooldownTickMs, disks.some((d) => toDate(d.CooldownUntil) !== null))
+  return (
+    <section aria-labelledby="cache-disks-title" className={settingsCss.section}>
+      <Subhead level={2} id="cache-disks-title" description={t('autoscaling.cacheDisksDesc')}>
+        {t('autoscaling.cacheDisksTitle')} {disks.length > 0 && <CounterLabel>{disks.length}</CounterLabel>}
+      </Subhead>
+      <Box>
+        {disks.length > 0 ? (
+          <div className={table.scroll} role="region" aria-labelledby="cache-disks-title" tabIndex={0}>
+            <table className={table.table} aria-labelledby="cache-disks-title">
+              <thead>
+                <tr>
+                  <th scope="col">{t('autoscaling.colCacheDisk')}</th>
+                  <th scope="col">{t('autoscaling.colTemplate')}</th>
+                  <th scope="col">{t('autoscaling.colZone')}</th>
+                  <th scope="col">{t('autoscaling.colDiskSpec')}</th>
+                  <th scope="col">{t('autoscaling.colState')}</th>
+                  <th scope="col">{t('autoscaling.colAttachedInstance')}</th>
+                  <th scope="col">{t('autoscaling.colBootFailures')}</th>
+                  <th scope="col">{t('autoscaling.colLastUsed')}</th>
+                  <th scope="col">{t('autoscaling.colLastError')}</th>
+                  <th scope="col">
+                    <span className="visually-hidden">{t('autoscaling.colActions')}</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {disks.map((disk) => {
+                  const cooldownDate = toDate(disk.CooldownUntil)
+                  const inCooldown = cooldownDate !== null && cooldownDate.getTime() > now
+                  const diskSpec = disk.DiskType
+                    ? t('autoscaling.cacheDiskValue', { size: disk.SizeGB, type: disk.DiskType })
+                    : t('autoscaling.cacheDiskSizeOnly', { size: disk.SizeGB })
+                  return (
+                    <tr key={disk.ID}>
+                      <td data-label={t('autoscaling.colCacheDisk')} className={table.mono}>
+                        {disk.Name}
+                      </td>
+                      <td data-label={t('autoscaling.colTemplate')}>
+                        <div className={css.cellStack}>
+                          <span>{disk.TemplateName || '—'}</span>
+                          {disk.ProviderName && (
+                            <span className={settingsCss.muted}>
+                              {disk.ProviderName} · {providerKindLabel(disk.ProviderKind, t)}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td data-label={t('autoscaling.colZone')} className={table.mono}>
+                        {disk.Zone || '—'}
+                      </td>
+                      <td data-label={t('autoscaling.colDiskSpec')} className={table.mono}>
+                        {diskSpec}
+                      </td>
+                      <td data-label={t('autoscaling.colState')}>
+                        <div className={css.cellStack}>
+                          <span className={css.labels}>
+                            <Label variant={cacheDiskStateVariant(disk.State)}>{cacheDiskStateText(disk.State, t)}</Label>
+                          </span>
+                          {inCooldown && (
+                            <span className={css.warn}>{t('autoscaling.cooldownUntil', { until: clock(disk.CooldownUntil, locale) })}</span>
+                          )}
+                        </div>
+                      </td>
+                      <td data-label={t('autoscaling.colAttachedInstance')} className={table.mono}>
+                        {disk.AttachedInstanceName || '—'}
+                      </td>
+                      <td data-label={t('autoscaling.colBootFailures')} className="num">
+                        {disk.BootFailures}
+                      </td>
+                      <td data-label={t('autoscaling.colLastUsed')} className={table.nowrap}>
+                        <Ago t={disk.LastUsedAt} fallback="—" />
+                      </td>
+                      <td data-label={t('autoscaling.colLastError')} className={disk.LastError ? table.err : undefined}>
+                        {disk.LastError || '—'}
+                      </td>
+                      <td>
+                        {disk.State === 'idle' ? (
+                          <ConfirmForm
+                            action="/settings/autoscaling/disks/delete"
+                            fields={{ name: disk.Name }}
+                            button={t('autoscaling.delete')}
+                            buttonProps={{ size: 'small' }}
+                            title={t('autoscaling.deleteCacheDiskTitle', { name: disk.Name })}
+                            confirmLabel={t('autoscaling.deleteCacheDiskConfirm', { name: disk.Name })}
+                          >
+                            {t('autoscaling.deleteCacheDiskBody', { name: disk.Name })}
+                          </ConfirmForm>
+                        ) : disk.State === 'attached' || disk.State === 'creating' ? (
+                          <span className={settingsCss.muted}>{t('autoscaling.deleteCacheDiskTerminateFirst')}</span>
+                        ) : null}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <BoxRow className={css.empty}>{t('autoscaling.cacheDisksEmpty')}</BoxRow>
         )}
       </Box>
     </section>
@@ -1506,7 +1735,14 @@ function SettingsAutoscaling({ data }: PageProps<Data>) {
   const [editingTemplateID, setEditingTemplateID] = useState<number | null>(() => (failed?.kind === 'template' ? failed.editID : null))
 
   const formOpen = addingProvider || editingProviderID !== null || addingTemplate || editingTemplateID !== null
-  useLive((data.Instances.length > 0 || data.CurrentMonth.ActiveInstances > 0 || data.CurrentMonth.BootingInstances > 0) && !formOpen)
+  const hasActiveCacheDisks = data.CacheDisks.some((d) => d.State === 'creating' || d.State === 'attached' || d.State === 'deleting')
+  useLive(
+    (data.Instances.length > 0 ||
+      data.CurrentMonth.ActiveInstances > 0 ||
+      data.CurrentMonth.BootingInstances > 0 ||
+      hasActiveCacheDisks) &&
+      !formOpen,
+  )
 
   return (
     <SettingsLayout section={data.Section}>
@@ -1551,6 +1787,8 @@ function SettingsAutoscaling({ data }: PageProps<Data>) {
         />
 
         <InstancesSection instances={data.Instances} />
+
+        <CacheDisksSection disks={data.CacheDisks} />
 
         <UsageSection usage={data.MonthlyUsage} />
       </div>

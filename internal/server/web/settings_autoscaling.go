@@ -28,6 +28,7 @@ type autoscalingPage struct {
 	Providers      []cloudProviderView
 	Templates      []cloudTemplateView
 	Instances      []cloudInstanceView
+	CacheDisks     []cloudCacheDiskView
 	MonthlyUsage   []cloudUsageView
 	CurrentMonth   cloudMonthSummary
 	Form           *formState
@@ -75,6 +76,9 @@ type cloudTemplateView struct {
 	Image                   string
 	DiskSizeGB              int
 	DiskType                string
+	CacheDiskEnabled        bool
+	CacheDiskSizeGB         int
+	CacheDiskType           string
 	Zones                   []string
 	ExternalIP              bool
 	RunnerDownloadURL       string
@@ -89,6 +93,7 @@ type cloudInstanceView struct {
 	ProviderKind      string
 	TemplateName      string
 	Zone              string
+	CacheDiskName     string
 	State             string
 	Spot              bool
 	TriggerReason     string
@@ -97,6 +102,25 @@ type cloudInstanceView struct {
 	CreatedAt         time.Time
 	BootedAt          *time.Time
 	LastError         string
+}
+
+type cloudCacheDiskView struct {
+	ID                   int64
+	Name                 string
+	ProviderName         string
+	ProviderKind         string
+	TemplateName         string
+	Zone                 string
+	SizeGB               int
+	DiskType             string
+	State                string
+	AttachedInstanceName string
+	BootFailures         int
+	CooldownUntil        *time.Time
+	LastUsedAt           time.Time
+	CreatedAt            time.Time
+	DeletedAt            *time.Time
+	LastError            string
 }
 
 type cloudUsageView struct {
@@ -139,6 +163,7 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 		Providers:      make([]cloudProviderView, 0, len(ov.Providers)),
 		Templates:      make([]cloudTemplateView, 0, len(ov.Templates)),
 		Instances:      make([]cloudInstanceView, 0, len(ov.Instances)),
+		CacheDisks:     make([]cloudCacheDiskView, 0, len(ov.CacheDisks)),
 		MonthlyUsage:   make([]cloudUsageView, 0, len(ov.MonthlyUsage)),
 		CurrentMonth: cloudMonthSummary{
 			Month:            ov.CurrentMonth.Month,
@@ -195,6 +220,9 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 			Image:                   tpl.Image,
 			DiskSizeGB:              int(tpl.DiskSizeGB),
 			DiskType:                tpl.DiskType,
+			CacheDiskEnabled:        tpl.CacheDiskEnabled,
+			CacheDiskSizeGB:         tpl.CacheDiskSizeGB,
+			CacheDiskType:           tpl.CacheDiskType,
 			Zones:                   tpl.Zones,
 			ExternalIP:              tpl.ExternalIP,
 			RunnerDownloadURL:       tpl.RunnerDownloadURL,
@@ -210,6 +238,7 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 			ProviderKind:      inst.ProviderKind,
 			TemplateName:      inst.TemplateName,
 			Zone:              inst.Zone,
+			CacheDiskName:     inst.CacheDiskName,
 			State:             string(inst.State),
 			Spot:              inst.Spot,
 			TriggerReason:     inst.TriggerReason,
@@ -218,6 +247,26 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 			CreatedAt:         inst.CreatedAt,
 			BootedAt:          inst.BootedAt,
 			LastError:         inst.LastError,
+		})
+	}
+	for _, disk := range ov.CacheDisks {
+		p.CacheDisks = append(p.CacheDisks, cloudCacheDiskView{
+			ID:                   disk.ID,
+			Name:                 disk.Name,
+			ProviderName:         disk.ProviderName,
+			ProviderKind:         disk.ProviderKind,
+			TemplateName:         disk.TemplateName,
+			Zone:                 disk.Zone,
+			SizeGB:               disk.SizeGB,
+			DiskType:             disk.DiskType,
+			State:                string(disk.State),
+			AttachedInstanceName: disk.AttachedInstanceName,
+			BootFailures:         disk.BootFailures,
+			CooldownUntil:        disk.CooldownUntil,
+			LastUsedAt:           disk.LastUsedAt,
+			CreatedAt:            disk.CreatedAt,
+			DeletedAt:            disk.DeletedAt,
+			LastError:            disk.LastError,
 		})
 	}
 	for _, u := range ov.MonthlyUsage {
@@ -457,6 +506,9 @@ type templateFormData struct {
 	image                   string
 	diskSizeGB              int64
 	diskType                string
+	cacheDiskEnabled        bool
+	cacheDiskSizeGB         int
+	cacheDiskType           string
 	zones                   []string
 	externalIP              bool
 	runnerDownload          string
@@ -470,7 +522,9 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 		"id", "provider_id", "name", "pool", "scale_mode", "platforms", "executors",
 		"cpu", "memory_gib", "max_jobs", "spot", "hourly_cost_usd", "priority", "max_instances",
 		"queue_grace_seconds", "idle_timeout_seconds", "first_idle_timeout_seconds", "max_lifetime_seconds",
-		"machine_type", "image", "disk_size_gb", "disk_type", "zones", "external_ip", "runner_download_url",
+		"machine_type", "image", "disk_size_gb", "disk_type",
+		"cache_disk_enabled", "cache_disk_size_gb", "cache_disk_type",
+		"zones", "external_ip", "runner_download_url",
 	}
 	for _, k := range fields {
 		f.Values[k] = strings.TrimSpace(lastFormValue(r, k))
@@ -527,6 +581,8 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	if diskType == "" {
 		diskType = admin.DefaultTemplateDiskType
 	}
+	cacheDiskEnabled := parseBoolDefault(f.Values["cache_disk_enabled"], false)
+	cacheDiskSizeGB := parseCacheDiskSizeField(f, cacheDiskEnabled)
 
 	data.providerID = provID
 	data.name = name
@@ -549,6 +605,9 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	data.image = f.Values["image"]
 	data.diskSizeGB = int64(diskSizeGB)
 	data.diskType = diskType
+	data.cacheDiskEnabled = cacheDiskEnabled
+	data.cacheDiskSizeGB = cacheDiskSizeGB
+	data.cacheDiskType = f.Values["cache_disk_type"]
 	data.zones = splitList(f.Values["zones"])
 	data.externalIP = parseBoolDefault(f.Values["external_ip"], true)
 	data.runnerDownload = f.Values["runner_download_url"]
@@ -590,6 +649,9 @@ func (d *Dashboard) postAutoscalingTemplate(w http.ResponseWriter, r *http.Reque
 			Image:                   data.image,
 			DiskSizeGB:              new(data.diskSizeGB),
 			DiskType:                data.diskType,
+			CacheDiskEnabled:        data.cacheDiskEnabled,
+			CacheDiskSizeGB:         new(data.cacheDiskSizeGB),
+			CacheDiskType:           data.cacheDiskType,
 			Zones:                   data.zones,
 			ExternalIP:              new(data.externalIP),
 			RunnerDownloadURL:       data.runnerDownload,
@@ -619,6 +681,9 @@ func (d *Dashboard) postAutoscalingTemplate(w http.ResponseWriter, r *http.Reque
 			Image:                   new(data.image),
 			DiskSizeGB:              new(data.diskSizeGB),
 			DiskType:                new(data.diskType),
+			CacheDiskEnabled:        new(data.cacheDiskEnabled),
+			CacheDiskSizeGB:         new(data.cacheDiskSizeGB),
+			CacheDiskType:           new(data.cacheDiskType),
 			Zones:                   data.zones,
 			SetZones:                true,
 			ExternalIP:              new(data.externalIP),
@@ -685,6 +750,20 @@ func (d *Dashboard) postAutoscalingInstanceTerminate(w http.ResponseWriter, r *h
 	d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingInstanceDraining, strArg(argName, inst.Name)))
 }
 
+func (d *Dashboard) postAutoscalingCacheDiskDelete(w http.ResponseWriter, r *http.Request, se *session) {
+	name := strings.TrimSpace(lastFormValue(r, "name"))
+	if name == "" {
+		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingErrCacheDiskName))
+		return
+	}
+	disk, err := d.admin.DeleteCloudCacheDisk(r.Context(), name, se.Login)
+	if err != nil {
+		d.flashMsg(w, r, autoscalingURL, d.failureFlash(r, err, msgAutoscalingActionFailed, msgAutoscalingActionFailedRef))
+		return
+	}
+	d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingCacheDiskDeleting, strArg(argName, disk.Name)))
+}
+
 func (d *Dashboard) failAutoscalingForm(r *http.Request, f *formState, field string, err error) {
 	f.failText(field, d.failureText(r, err))
 }
@@ -730,6 +809,24 @@ func parseIntField(f *formState, key string, def, minVal int) int {
 		return def
 	}
 	return v
+}
+
+func parseCacheDiskSizeField(f *formState, enabled bool) int {
+	raw := f.Values["cache_disk_size_gb"]
+	if raw == "" {
+		if enabled {
+			return admin.DefaultTemplateCacheDiskSizeGB
+		}
+		return 0
+	}
+	v, err := strconv.Atoi(raw)
+	inRange := err == nil && v >= admin.MinTemplateCacheDiskSizeGB && v <= admin.MaxTemplateCacheDiskSizeGB
+	if inRange || (!enabled && err == nil && v == 0) {
+		return v
+	}
+	f.failText("cache_disk_size_gb", message(msgAutoscalingErrCacheDiskSize,
+		intArg(argMin, admin.MinTemplateCacheDiskSizeGB), intArg(argMax, admin.MaxTemplateCacheDiskSizeGB)))
+	return 0
 }
 
 func parsePositiveFloatField(f *formState, key string, msg msgID) float64 {

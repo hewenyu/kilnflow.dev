@@ -262,6 +262,7 @@ func (d *Dashboard) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+autoscalingURL+"/templates/{id}/mode", d.web(true, d.postAutoscalingTemplateMode))
 	mux.HandleFunc("POST "+autoscalingURL+"/templates/{id}/delete", d.web(true, d.postAutoscalingTemplateDelete))
 	mux.HandleFunc("POST "+autoscalingURL+"/instances/{id}/terminate", d.web(true, d.postAutoscalingInstanceTerminate))
+	mux.HandleFunc("POST "+autoscalingURL+"/disks/delete", d.web(true, d.postAutoscalingCacheDiskDelete))
 	mux.HandleFunc("GET /settings/variables", d.page(d.web(true, d.pageVarsIndex)))
 	mux.HandleFunc("GET /settings/scope", d.page(d.web(true, d.pageScope)))
 	mux.HandleFunc("GET /settings/variables/new", d.page(d.web(true, d.pageItem(kindVariables, false))))

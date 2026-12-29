@@ -1,0 +1,153 @@
+{
+  "Page": "settings_autoscaling",
+  "Title": { "id": "settings.titleAutoscaling" },
+  "Nav": "settings",
+  "Status": 200,
+  "Session": { "Login": "octocat", "Admin": true, "ViaToken": false, "Bound": true },
+  "CSRF": "preview-csrf",
+  "OAuth": true,
+  "Active": 1,
+  "Flash": "",
+  "Data": {
+    "Section": "autoscaling",
+    "Configured": true,
+    "GlobalEnabled": true,
+    "SupportedKinds": ["gcp"],
+    "Providers": [
+      {
+        "ID": 1,
+        "Name": "gcp-main",
+        "Kind": "gcp",
+        "AuthMode": "service_account_key",
+        "Enabled": true,
+        "MaxInstances": 8,
+        "ProjectID": "kiln-ci-prod",
+        "Network": "global/networks/default",
+        "Subnetwork": "",
+        "ClusterTag": "kiln-prod",
+        "CredentialsHint": "kiln-sa@kiln-ci-prod.iam.gserviceaccount.com (key:abc12345)",
+        "HasCredentials": true,
+        "LastError": "",
+        "LastCheckedAt": "2026-11-05T04:50:00Z"
+      }
+    ],
+    "Templates": [
+      {
+        "ID": 11,
+        "ProviderID": 1,
+        "ProviderName": "gcp-main",
+        "ProviderKind": "gcp",
+        "Name": "linux-spot-4c",
+        "Pool": "default",
+        "ScaleMode": "auto",
+        "Platforms": ["linux/amd64"],
+        "Executors": ["host", "oci"],
+        "CPU": 4,
+        "MemoryGiB": 16,
+        "MaxJobs": 2,
+        "Spot": true,
+        "HourlyCostUSD": 0.045,
+        "Priority": 100,
+        "MaxInstances": 4,
+        "QueueGraceSeconds": 60,
+        "IdleTimeoutSeconds": 600,
+        "FirstIdleTimeoutSeconds": 300,
+        "MaxLifetimeSeconds": 21600,
+        "MachineType": "c3d-standard-4",
+        "Image": "projects/kiln-ci-prod/global/images/family/kiln-linux",
+        "DiskSizeGB": 50,
+        "DiskType": "pd-balanced",
+        "CacheDiskEnabled": true,
+        "CacheDiskSizeGB": 80,
+        "CacheDiskType": "hyperdisk-balanced",
+        "Zones": ["us-central1-a", "us-central1-b"],
+        "ExternalIP": true,
+        "RunnerDownloadURL": "https://downloads.example.com/kiln-runner",
+        "CooldownUntil": null,
+        "LastError": ""
+      }
+    ],
+    "Instances": [
+      {
+        "ID": 101,
+        "Name": "kiln-gcp-linux-101",
+        "ProviderName": "gcp-main",
+        "ProviderKind": "gcp",
+        "TemplateName": "linux-spot-4c",
+        "Zone": "us-central1-a",
+        "CacheDiskName": "kiln-cache-t11-a1",
+        "State": "online",
+        "Spot": true,
+        "TriggerReason": "overflow",
+        "TerminationReason": "",
+        "JobsExecuted": 3,
+        "CreatedAt": "2026-11-05T04:30:00Z",
+        "BootedAt": "2026-11-05T04:31:00Z",
+        "LastError": ""
+      }
+    ],
+    "CacheDisks": [
+      {
+        "ID": 501,
+        "Name": "kiln-cache-t11-a1",
+        "ProviderName": "gcp-main",
+        "ProviderKind": "gcp",
+        "TemplateName": "linux-spot-4c",
+        "Zone": "us-central1-a",
+        "SizeGB": 80,
+        "DiskType": "hyperdisk-balanced",
+        "State": "attached",
+        "AttachedInstanceName": "kiln-gcp-linux-101",
+        "BootFailures": 0,
+        "CooldownUntil": null,
+        "LastUsedAt": "2026-11-05T04:40:00Z",
+        "CreatedAt": "2026-11-04T02:00:00Z",
+        "DeletedAt": null,
+        "LastError": ""
+      },
+      {
+        "ID": 502,
+        "Name": "kiln-cache-t11-b2",
+        "ProviderName": "gcp-main",
+        "ProviderKind": "gcp",
+        "TemplateName": "linux-spot-4c",
+        "Zone": "us-central1-b",
+        "SizeGB": 80,
+        "DiskType": "hyperdisk-balanced",
+        "State": "idle",
+        "AttachedInstanceName": "",
+        "BootFailures": 1,
+        "CooldownUntil": null,
+        "LastUsedAt": "2026-11-05T01:15:00Z",
+        "CreatedAt": "2026-11-03T10:00:00Z",
+        "DeletedAt": null,
+        "LastError": ""
+      }
+    ],
+    "MonthlyUsage": [
+      {
+        "Month": "2026-11",
+        "ProviderKind": "gcp",
+        "ProviderName": "gcp-main",
+        "TemplateName": "linux-spot-4c",
+        "Spot": true,
+        "Launches": 18,
+        "Failures": 1,
+        "Preemptions": 2,
+        "JobsExecuted": 64,
+        "RuntimeSeconds": 7500,
+        "EstimatedCostUSD": 1.42
+      }
+    ],
+    "CurrentMonth": {
+      "Month": "2026-11",
+      "ActiveInstances": 1,
+      "BootingInstances": 0,
+      "Launches": 18,
+      "Preemptions": 2,
+      "RuntimeSeconds": 7500,
+      "EstimatedCostUSD": 1.42
+    },
+    "Form": null
+  }
+}
