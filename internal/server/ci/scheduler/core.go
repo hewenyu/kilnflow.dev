@@ -120,6 +120,8 @@ type NativeRunner struct {
 	Pool      string
 	Drain     bool
 	Online    bool // 最近 store.RunnerOnlineWindow 内领取过
+	Ephemeral bool
+	Spot      bool
 	Platforms []string
 	Executors []string
 	// Cap 为 nil 表示旧版 Runner 没有上报容量，这时用 LegacyFree（没有上报时为 nil，不按资源判断）。
@@ -147,9 +149,9 @@ func (f *NativeRunner) accepts() *accepts {
 			workflow.CapBuildkit: slices.Contains(f.Executors, workflow.CapBuildkit),
 			workflow.CapSigning:  slices.Contains(f.Executors, workflow.CapSigning),
 			workflow.CapMSVC:     slices.Contains(f.Executors, workflow.CapMSVC),
-			// services、effects：Native Runner 一律具备（PLAN #32.5）
+			// services：Native Runner 一律具备；effects：Spot Runner 可能被云平台抢占，拒绝执行声明了 effects 的 job
 			CapServices: true,
-			CapEffects:  true,
+			CapEffects:  !f.Spot,
 		},
 		lacks: func(c string) string {
 			switch c {
@@ -159,6 +161,8 @@ func (f *NativeRunner) accepts() *accepts {
 				return fmt.Sprintf("Runner %s 不支持 signing（需要 macOS 上 v0.1.17 及以上的 kiln-runner）", f.Name)
 			case workflow.CapMSVC:
 				return fmt.Sprintf("Runner %s 不支持 msvc（需要安装了 Visual Studio C++ Build Tools 的 Windows kiln-runner）", f.Name)
+			case CapEffects:
+				return fmt.Sprintf("Spot Runner %s 不执行声明了 effects 的 job（可能被云平台抢占）", f.Name)
 			}
 			return fmt.Sprintf("Runner %s 不支持 %s", f.Name, c)
 		},
@@ -306,8 +310,16 @@ type Resource struct {
 	Managed *ManagedPool
 }
 
-// owned 判断是自有机器（边际成本为 0，PLAN #15）。
-func (r Resource) owned() bool { return r.Native != nil }
+// tier 返回资源分层：0 = 常驻 Native，1 = 临时 Native，2 = 托管池。
+func (r Resource) tier() int {
+	if r.Native == nil {
+		return 2
+	}
+	if r.Native.Ephemeral {
+		return 1
+	}
+	return 0
+}
 
 // Label 返回写在原因中的资源名。
 func (r Resource) Label() string {
@@ -376,22 +388,41 @@ func (r Resource) takesNow(req Requirements) bool {
 	return r.Managed.Fits(req)
 }
 
-// outranks 判断 a 按择优规则严格优于 b（PLAN #32.5）：1. 自有机器优先于托管；2. ready 优先于 degraded；
-// 3. 空闲更多者优先（Native 按 executor 的空闲容量，CPU 优先、内存其次；托管按空闲的执行槽）。
-// 规则 4（并列时按 Runner ID、池的 Key）由 Snapshot.Better 的遍历顺序实现。
+// outranks 判断 a 按择优规则严格优于 b（满足严格弱序，PLAN #32.5）：
+//  1. 常驻 Native > 临时 Native > 托管池；
+//  2. 常驻 Native 之间按空闲容量更多者优先（CPU 优先、内存其次）；
+//  3. 临时 Native 之间非 Spot 优先于 Spot，同级按装箱优先（Running 更多者优先，同为非零时剩余 CPU/内存更小者优先，
+//     均空闲时并列由 Snapshot.Better 遍历顺序按较低 ID 稳定复用，令其余空闲临时机冷却回收）；
+//  4. 托管池之间 ready 优先于 degraded，再按空闲执行槽更多者优先。
 func outranks(a, b Resource, req Requirements) bool {
-	if a.owned() != b.owned() {
-		return a.owned()
+	ta, tb := a.tier(), b.tier()
+	if ta != tb {
+		return ta < tb
 	}
-	if a.degraded() != b.degraded() {
-		return !a.degraded()
-	}
-	if a.owned() {
+	switch ta {
+	case 0:
 		fa, _ := a.Native.Free(string(req.Executor))
 		fb, _ := b.Native.Free(string(req.Executor))
 		return fb.Less(fa)
+	case 1:
+		if a.Native.Spot != b.Native.Spot {
+			return !a.Native.Spot
+		}
+		if a.Native.Running != b.Native.Running {
+			return a.Native.Running > b.Native.Running
+		}
+		if a.Native.Running == 0 {
+			return false
+		}
+		fa, _ := a.Native.Free(string(req.Executor))
+		fb, _ := b.Native.Free(string(req.Executor))
+		return fa.Less(fb)
+	default:
+		if a.degraded() != b.degraded() {
+			return !a.degraded()
+		}
+		return a.Managed.freeSlots() > b.Managed.freeSlots()
 	}
-	return a.Managed.freeSlots() > b.Managed.freeSlots()
 }
 
 // spare 返回写在"等待更合适的资源"原因中的空闲情况。

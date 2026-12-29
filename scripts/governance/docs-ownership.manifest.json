@@ -12,6 +12,7 @@
         "internal/archtest/**",
         "internal/buildinfo/**",
         "internal/bytesize/**",
+        "internal/cloud/**",
         "internal/db/**",
         "internal/endpoint/**",
         "internal/fakegithub/**",
@@ -50,6 +51,7 @@
     {
       "id": "ci-exec",
       "paths": [
+        "internal/server/ci/autoscale/**",
         "internal/server/ci/engine/**",
         "internal/server/ci/scheduler/**",
         "internal/server/ci/runnerapi/**",

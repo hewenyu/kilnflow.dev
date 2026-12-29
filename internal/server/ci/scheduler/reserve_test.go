@@ -434,12 +434,14 @@ func TestPrefilterSupersetOfCore(t *testing.T) {
 		}
 	}
 	resources := map[string]*accepts{
-		"mac":     (&NativeRunner{Name: "mac", Pool: "default", Platforms: []string{"darwin/arm64", "linux/arm64"}, Executors: []string{"host", "oci", workflow.CapSigning}}).accepts(),
-		"win-vs":  (&NativeRunner{Name: "win-vs", Pool: "default", Platforms: []string{"windows/amd64"}, Executors: []string{"host", workflow.CapMSVC}}).accepts(),
-		"win-raw": (&NativeRunner{Name: "win-raw", Pool: "default", Platforms: []string{"windows/amd64"}, Executors: []string{"host"}}).accepts(),
-		"linux":   (&NativeRunner{Name: "linux", Pool: "default", Platforms: []string{"linux/amd64"}, Executors: []string{"oci", workflow.CapBuildkit}}).accepts(),
-		"托管-全能力":  (&ManagedPool{Name: "a", Pool: testPoolName, Platforms: []string{"linux/arm64", "linux/amd64"}, Executors: []string{"oci"}, Caps: []string{workflow.CapBuildkit, CapServices, CapEffects}}).accepts(),
-		"托管-无能力":  (&ManagedPool{Name: "b", Pool: "default", Platforms: []string{"linux/arm64"}, Executors: []string{"oci"}}).accepts(),
+		"mac":       (&NativeRunner{Name: "mac", Pool: "default", Platforms: []string{"darwin/arm64", "linux/arm64"}, Executors: []string{"host", "oci", workflow.CapSigning}}).accepts(),
+		"win-vs":    (&NativeRunner{Name: "win-vs", Pool: "default", Platforms: []string{"windows/amd64"}, Executors: []string{"host", workflow.CapMSVC}}).accepts(),
+		"win-raw":   (&NativeRunner{Name: "win-raw", Pool: "default", Platforms: []string{"windows/amd64"}, Executors: []string{"host"}}).accepts(),
+		"linux":     (&NativeRunner{Name: "linux", Pool: "default", Platforms: []string{"linux/amd64"}, Executors: []string{"oci", workflow.CapBuildkit}}).accepts(),
+		"eph-spot":  (&NativeRunner{Name: "eph-spot", Pool: "default", Ephemeral: true, Spot: true, Platforms: []string{"linux/amd64"}, Executors: []string{"oci", workflow.CapBuildkit}}).accepts(),
+		"eph-plain": (&NativeRunner{Name: "eph-plain", Pool: "default", Ephemeral: true, Spot: false, Platforms: []string{"linux/amd64"}, Executors: []string{"oci"}}).accepts(),
+		"托管-全能力":    (&ManagedPool{Name: "a", Pool: testPoolName, Platforms: []string{"linux/arm64", "linux/amd64"}, Executors: []string{"oci"}, Caps: []string{workflow.CapBuildkit, CapServices, CapEffects}}).accepts(),
+		"托管-无能力":    (&ManagedPool{Name: "b", Pool: "default", Platforms: []string{"linux/arm64"}, Executors: []string{"oci"}}).accepts(),
 	}
 	for name, acc := range resources {
 		var sqlIDs []int64
@@ -649,5 +651,108 @@ func TestReserveBatchSkipReasons(t *testing.T) {
 	}
 	if s := h.job(b); !strings.Contains(s.SkipReason, "矩阵 max-parallel = 1") {
 		t.Errorf("矩阵 job 的跳过原因 = %q", s.SkipReason)
+	}
+}
+
+// TestSpotRejectsEffectsAndNonSpotEphemeralAccepts：Spot 临时 Runner 在预过滤和核心判断中均拒绝 effects:true 任务
+// （以数据库中的 spot 标记为准），非 Spot 临时 Runner 可正常领取。
+func TestSpotRejectsEffectsAndNonSpotEphemeralAccepts(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	spot := h.addNative(func(o *nativeOpts) { o.ephemeral, o.spot = true, true })
+	plain := h.addNative(func(o *nativeOpts) { o.ephemeral, o.spot = true, false })
+	effJob := h.pendingJob(func(j *jobRow) { j.effects = true })
+	normalJob := h.pendingJob()
+
+	// 即使调用方未在 trigger 中设置 Spot=true，也以数据库 ci_runners.spot 为准
+	staleTrigger := *spot
+	staleTrigger.Runner.Spot = false
+	if got := claimedIDs(h.acquireNative(&staleTrigger, 4)); !slices.Equal(got, []int64{normalJob}) {
+		t.Fatalf("Spot Runner 应仅领取普通任务 %d，实际 %v", normalJob, got)
+	}
+	if s := h.job(effJob); s.State != store.JobPending {
+		t.Fatalf("effects 任务应保持 pending：%+v", s)
+	}
+	if got := claimedIDs(h.acquireNative(plain, 4)); !slices.Equal(got, []int64{effJob}) {
+		t.Fatalf("非 Spot 临时 Runner 应领取 effects 任务 %d，实际 %v", effJob, got)
+	}
+}
+
+// TestPermanentAndEphemeralBinPackingReserve：常驻 Runner 优先于临时 Runner；两台临时 Runner 之间忙碌者优先于空闲者（装箱）。
+func TestPermanentAndEphemeralBinPackingReserve(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	perm := h.addNative(func(o *nativeOpts) {
+		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 2, Memory: 4 * gib}, MaxJobs: 2}
+	})
+	ephBusy := h.addNative(func(o *nativeOpts) {
+		o.ephemeral, o.spot = true, true
+		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 8, Memory: 16 * gib}, MaxJobs: 4}
+	})
+	ephIdle := h.addNative(func(o *nativeOpts) {
+		o.ephemeral, o.spot = true, true
+		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 8, Memory: 16 * gib}, MaxJobs: 4}
+	})
+
+	// 1. 刚排队的 job：临时机让给常驻机
+	j1 := h.pendingJob(fresh)
+	if res := h.acquireNative(ephIdle, 1); len(res.Claims) != 0 || res.RetryAt.IsZero() {
+		t.Fatalf("临时机应让位给常驻机：%+v", res)
+	}
+	if got := claimedIDs(h.acquireNative(perm, 1)); !slices.Equal(got, []int64{j1}) {
+		t.Fatalf("常驻机应领取 job %d：%v", j1, got)
+	}
+	// 让常驻机满载（占完 2 CPU）
+	h.pendingJob(func(j *jobRow) { j.spec.CPU = 1 })
+	h.acquireNative(perm, 1)
+
+	// 2. 让 ephBusy 先领取一个老任务成为忙碌临时机
+	seed := h.pendingJob()
+	if got := claimedIDs(h.acquireNative(ephBusy, 1)); !slices.Equal(got, []int64{seed}) {
+		t.Fatalf("ephBusy 应领取 seed %d：%v", seed, got)
+	}
+	// 3. 新的刚排队任务到来：空闲临时机 ephIdle 应让位给忙碌临时机 ephBusy（装箱）
+	j2 := h.pendingJob(fresh)
+	if res := h.acquireNative(ephIdle, 1); len(res.Claims) != 0 || res.RetryAt.IsZero() {
+		t.Fatalf("空闲临时机应让位给忙碌临时机：%+v", res)
+	}
+	if s := h.job(j2); !strings.Contains(s.SkipReason, "等待更合适的 Runner "+ephBusy.Runner.Name) {
+		t.Fatalf("跳过原因 = %q", s.SkipReason)
+	}
+	if got := claimedIDs(h.acquireNative(ephBusy, 1)); !slices.Equal(got, []int64{j2}) {
+		t.Fatalf("忙碌临时机应领取 job %d：%v", j2, got)
+	}
+}
+
+// TestArchivedEphemeralRunnerIgnored：已归档的临时 Runner（archived_at IS NOT NULL）无法领取且不进入调度快照。
+func TestArchivedEphemeralRunnerIgnored(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	archived := h.addNative(func(o *nativeOpts) { o.ephemeral = true })
+	active := h.addNative(func(o *nativeOpts) { o.ephemeral = true })
+	h.exec(`UPDATE ci_runners SET archived_at=now() WHERE runner_id=$1`, archived.Runner.ID)
+
+	if _, err := Reserve(h.ctx, h.r, Trigger{Native: archived}, nil, noPrepare); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("已归档临时 Runner 领取应返回 ErrRevoked，实际 %v", err)
+	}
+	if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+		natives, err := loadNatives(h.ctx, tx, nil)
+		if err != nil {
+			return err
+		}
+		if _, ok := natives[archived.Runner.ID]; ok {
+			t.Errorf("已归档临时 Runner %d 不应出现在快照中", archived.Runner.ID)
+		}
+		if natives[active.Runner.ID] == nil {
+			t.Errorf("活跃临时 Runner %d 应在快照中", active.Runner.ID)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	big := h.pendingJob(func(j *jobRow) { j.spec.CPU = 64 })
+	h.acquireNative(active, 1)
+	if s := h.job(big); strings.Contains(s.SkipReason, archived.Runner.Name) {
+		t.Fatalf("等待原因不应提及已归档临时 Runner：%q", s.SkipReason)
 	}
 }

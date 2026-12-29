@@ -1,0 +1,125 @@
+package cloud
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+)
+
+type stubDriver struct {
+	kind Kind
+}
+
+func (s stubDriver) Kind() Kind { return s.kind }
+func (s stubDriver) ValidateProviderConfig(_, _ []byte) (string, error) {
+	return "", nil
+}
+func (s stubDriver) ValidateTemplateConfig(_ []byte) error { return nil }
+func (s stubDriver) Open(_, _ []byte) (Provider, error)    { return nil, nil }
+
+func TestCloudErrorMatching(t *testing.T) {
+	t.Parallel()
+
+	cause := errors.New("底层连接重置")
+	ce := &CloudError{Kind: ErrStockout, Message: "所有可用区资源不足", Err: cause}
+	wrapped := fmt.Errorf("创建实例失败：%w", ce)
+
+	if !errors.Is(ce, ErrStockout) {
+		t.Fatalf("期望 errors.Is(ce, ErrStockout) 为 true")
+	}
+	if !errors.Is(wrapped, ErrStockout) {
+		t.Fatalf("期望 errors.Is(wrapped, ErrStockout) 为 true")
+	}
+	if !errors.Is(wrapped, &CloudError{Kind: ErrStockout}) {
+		t.Fatalf("期望 errors.Is(wrapped, &CloudError{Kind: ErrStockout}) 为 true")
+	}
+	if !errors.Is(wrapped, cause) {
+		t.Fatalf("期望 errors.Is(wrapped, cause) 为 true")
+	}
+	if errors.Is(wrapped, ErrAuth) {
+		t.Fatalf("期望 errors.Is(wrapped, ErrAuth) 为 false")
+	}
+	if !IsKind(wrapped, ErrStockout) {
+		t.Fatalf("期望 IsKind(wrapped, ErrStockout) 为 true")
+	}
+	if IsKind(wrapped, ErrQuota) {
+		t.Fatalf("期望 IsKind(wrapped, ErrQuota) 为 false")
+	}
+	if !IsKind(ErrTransient, ErrTransient) {
+		t.Fatalf("期望直接传入 ErrorKind 时 IsKind 为 true")
+	}
+	if IsKind(nil, ErrTransient) {
+		t.Fatalf("期望 nil 错误时 IsKind 为 false")
+	}
+
+	outer := &CloudError{Kind: ErrStockout, Message: "外层耗尽", Err: &CloudError{Kind: ErrQuota, Message: "内层配额"}}
+	if !IsKind(outer, ErrStockout) || IsKind(outer, ErrQuota) {
+		t.Fatalf("期望 IsKind 以外层 CloudError 为准")
+	}
+}
+
+func TestCloudErrorString(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		err  *CloudError
+		want string
+	}{
+		{
+			name: "仅分类",
+			err:  &CloudError{Kind: ErrNotFound},
+			want: "not_found",
+		},
+		{
+			name: "分类与说明",
+			err:  &CloudError{Kind: ErrAuth, Message: "令牌无效"},
+			want: "auth：令牌无效",
+		},
+		{
+			name: "分类与底层错误",
+			err:  &CloudError{Kind: ErrTransient, Err: context.DeadlineExceeded},
+			want: "transient：context deadline exceeded",
+		},
+		{
+			name: "完整信息",
+			err:  &CloudError{Kind: ErrInvalidConfig, Message: "缺少项目", Err: errors.New("project_id 为空")},
+			want: "invalid_config：缺少项目：project_id 为空",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.err.Error(); got != tc.want {
+				t.Fatalf("Error() = %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRegistry(t *testing.T) {
+	t.Parallel()
+
+	var nilReg *Registry
+	if _, ok := nilReg.Get(KindGCP); ok {
+		t.Fatalf("nil Registry.Get 应返回 false")
+	}
+	if kinds := nilReg.Kinds(); kinds != nil {
+		t.Fatalf("nil Registry.Kinds 应返回 nil，实际 %v", kinds)
+	}
+
+	reg := NewRegistry(nil, stubDriver{kind: Kind("aws")}, stubDriver{kind: KindGCP})
+	if got, want := reg.Kinds(), []Kind{Kind("aws"), KindGCP}; !slices.Equal(got, want) {
+		t.Fatalf("Kinds() = %v，期望 %v", got, want)
+	}
+	d, ok := reg.Get(KindGCP)
+	if !ok || d == nil || d.Kind() != KindGCP {
+		t.Fatalf("Get(KindGCP) = (%v, %v)，期望命中 gcp", d, ok)
+	}
+	if _, ok := reg.Get(Kind("azure")); ok {
+		t.Fatalf("未注册的驱动不应命中")
+	}
+}

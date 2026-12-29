@@ -63,7 +63,193 @@ func TestManagedPoolMismatch(t *testing.T) {
 			Executor: workflow.ExecutorOCI, Platform: "linux/arm64", Effects: true,
 			Spec: workflow.Spec{Services: []workflow.ServiceSpec{{Name: "pg"}}},
 		})) != "" {
-		t.Fatal("Native Runner 一律具备 services、effects")
+		t.Fatal("常驻 Native Runner 应具备 services、effects")
+	}
+	if (&NativeRunner{Name: "eph", Pool: "default", Ephemeral: true, Spot: false, Platforms: []string{"linux/arm64"}, Executors: []string{"oci"}}).Mismatch(
+		RequirementsOf(&cistore.Job{Executor: workflow.ExecutorOCI, Platform: "linux/arm64", Effects: true})) != "" {
+		t.Fatal("非 Spot 临时 Runner 应允许执行 effects 任务")
+	}
+	spotRunner := &NativeRunner{Name: "spot-1", Pool: "default", Ephemeral: true, Spot: true, Platforms: []string{"linux/arm64"}, Executors: []string{"oci"}}
+	if why := spotRunner.Mismatch(RequirementsOf(&cistore.Job{Executor: workflow.ExecutorOCI, Platform: "linux/arm64", Effects: true})); !strings.Contains(why, "Spot") || !strings.Contains(why, "effects") {
+		t.Fatalf("Spot Runner 应拒绝 effects 任务，实际 = %q", why)
+	}
+	if why := spotRunner.Mismatch(RequirementsOf(&cistore.Job{
+		Executor: workflow.ExecutorOCI, Platform: "linux/arm64",
+		Spec: workflow.Spec{Services: []workflow.ServiceSpec{{Name: "pg"}}},
+	})); why != "" {
+		t.Fatalf("Spot Runner 应允许非 effects 的 services 任务，实际 = %q", why)
+	}
+}
+
+// TestEphemeralBetterRanking 验证分层择优与临时机装箱规则：常驻 > 临时（非 Spot > Spot，同级按 Running 多、剩余小）> 托管池。
+func TestEphemeralBetterRanking(t *testing.T) {
+	t.Parallel()
+	req := ociJob(workflow.Spec{CPU: 1, MemoryBytes: gib})
+	mkNative := func(id int64, cpu float64, memGiB int64, eph, spot bool, running int, usedCPU float64, usedMemGiB int64) *NativeRunner {
+		used := map[string]store.Resources{}
+		if usedCPU > 0 || usedMemGiB > 0 {
+			used["oci"] = store.Resources{CPU: usedCPU, Memory: usedMemGiB * gib}
+		}
+		return &NativeRunner{
+			ID: id, Name: fmt.Sprintf("n%d", id), Pool: "default", Online: true, Ephemeral: eph, Spot: spot,
+			Platforms: []string{"linux/arm64"}, Executors: []string{"oci"},
+			Cap:     &store.RunnerCapacity{Machine: store.Resources{CPU: cpu, Memory: memGiB * gib}, MaxJobs: 8},
+			Used:    used,
+			Running: running,
+		}
+	}
+	mkPool := func(key string, slots int) *ManagedPool {
+		p := pool(key, slots, func(p *ManagedPool) { p.Pool = "default" })
+		return &p
+	}
+	snap := func(ns []*NativeRunner, ps ...*ManagedPool) *Snapshot {
+		s := &Snapshot{Natives: map[int64]*NativeRunner{}, Pools: map[string]*ManagedPool{}}
+		for _, n := range ns {
+			s.Natives[n.ID] = n
+		}
+		for _, p := range ps {
+			s.Pools[p.Key] = p
+		}
+		return s
+	}
+	label := func(r Resource, ok bool) string {
+		if !ok {
+			return ""
+		}
+		return r.Label()
+	}
+
+	tests := []struct {
+		name string
+		snap *Snapshot
+		self func(s *Snapshot) Resource
+		want string
+	}{
+		{
+			"常驻优先于临时（即使临时机更空闲）",
+			snap([]*NativeRunner{mkNative(1, 2, 4, false, false, 0, 0, 0), mkNative(2, 16, 32, true, false, 0, 0, 0)}),
+			func(s *Snapshot) Resource { return Resource{Native: s.Natives[2]} },
+			"Runner n1",
+		},
+		{
+			"常驻不让给临时",
+			snap([]*NativeRunner{mkNative(1, 2, 4, false, false, 0, 0, 0), mkNative(2, 16, 32, true, false, 0, 0, 0)}),
+			func(s *Snapshot) Resource { return Resource{Native: s.Natives[1]} },
+			"",
+		},
+		{
+			"临时优先于托管池",
+			snap([]*NativeRunner{mkNative(2, 4, 8, true, true, 0, 0, 0)}, mkPool("a", 10)),
+			func(s *Snapshot) Resource { return Resource{Managed: s.Pools["a"]} },
+			"Runner n2",
+		},
+		{
+			"非 Spot 临时优先于 Spot 临时",
+			snap([]*NativeRunner{mkNative(1, 4, 8, true, true, 2, 2, 4), mkNative(2, 4, 8, true, false, 0, 0, 0)}),
+			func(s *Snapshot) Resource { return Resource{Native: s.Natives[1]} },
+			"Runner n2",
+		},
+		{
+			"临时机装箱：忙碌临时机优先于空闲临时机",
+			snap([]*NativeRunner{mkNative(1, 8, 16, true, true, 0, 0, 0), mkNative(2, 8, 16, true, true, 1, 2, 4)}),
+			func(s *Snapshot) Resource { return Resource{Native: s.Natives[1]} },
+			"Runner n2",
+		},
+		{
+			"临时机装箱：Running 相同且非零时剩余 CPU 更小者优先",
+			snap([]*NativeRunner{mkNative(1, 8, 16, true, true, 1, 2, 4), mkNative(2, 8, 16, true, true, 1, 4, 4)}),
+			func(s *Snapshot) Resource { return Resource{Native: s.Natives[1]} },
+			"Runner n2",
+		},
+		{
+			"临时机装箱：Running 和剩余 CPU 均相同时剩余内存更小者优先",
+			snap([]*NativeRunner{mkNative(1, 8, 16, true, true, 1, 4, 4), mkNative(2, 8, 16, true, true, 1, 4, 8)}),
+			func(s *Snapshot) Resource { return Resource{Native: s.Natives[1]} },
+			"Runner n2",
+		},
+		{
+			"两台空闲临时机互不让位（避免乒乓）",
+			snap([]*NativeRunner{mkNative(1, 4, 8, true, true, 0, 0, 0), mkNative(2, 8, 16, true, true, 0, 0, 0)}),
+			func(s *Snapshot) Resource { return Resource{Native: s.Natives[2]} },
+			"",
+		},
+		{
+			"空闲临时机并列时按较低 ID 稳定选中",
+			snap([]*NativeRunner{mkNative(5, 8, 16, true, false, 0, 0, 0), mkNative(3, 4, 8, true, false, 0, 0, 0)}, mkPool("a", 4)),
+			func(s *Snapshot) Resource { return Resource{Managed: s.Pools["a"]} },
+			"Runner n3",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := label(tc.snap.Better(tc.self(tc.snap), req)); got != tc.want {
+				t.Fatalf("Better = %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestOutranksStrictWeakOrder 穷举校验 outranks 满足严格弱序（非自反、反对称、传递性与等价传递性）。
+func TestOutranksStrictWeakOrder(t *testing.T) {
+	t.Parallel()
+	req := ociJob(workflow.Spec{CPU: 1, MemoryBytes: gib})
+	mkNative := func(id int64, cpu float64, memGiB int64, eph, spot bool, running int, usedCPU float64, usedMemGiB int64) Resource {
+		return Resource{Native: &NativeRunner{
+			ID: id, Name: fmt.Sprintf("n%d", id), Pool: "default", Online: true, Ephemeral: eph, Spot: spot,
+			Platforms: []string{"linux/arm64"}, Executors: []string{"oci"},
+			Cap:     &store.RunnerCapacity{Machine: store.Resources{CPU: cpu, Memory: memGiB * gib}, MaxJobs: 8},
+			Used:    map[string]store.Resources{"oci": {CPU: usedCPU, Memory: usedMemGiB * gib}},
+			Running: running,
+		}}
+	}
+	mkPool := func(key string, slots int, state PoolState) Resource {
+		p := pool(key, slots, func(p *ManagedPool) { p.State = state; p.Pool = "default" })
+		return Resource{Managed: &p}
+	}
+
+	items := []Resource{
+		mkNative(1, 8, 16, false, false, 0, 0, 0),
+		mkNative(2, 8, 32, false, false, 0, 0, 0),
+		mkNative(3, 4, 16, false, false, 0, 0, 0),
+		mkNative(4, 4, 16, false, false, 1, 0, 0),
+		mkNative(5, 8, 16, true, false, 2, 4, 8),
+		mkNative(6, 8, 16, true, false, 2, 2, 8),
+		mkNative(7, 8, 16, true, false, 1, 4, 10),
+		mkNative(8, 8, 16, true, false, 1, 4, 6),
+		mkNative(9, 8, 16, true, false, 0, 0, 0),
+		mkNative(10, 4, 8, true, false, 0, 0, 0),
+		mkNative(11, 8, 16, true, true, 2, 4, 8),
+		mkNative(12, 8, 16, true, true, 1, 2, 4),
+		mkNative(13, 8, 16, true, true, 0, 0, 0),
+		mkNative(14, 4, 8, true, true, 0, 0, 0),
+		mkPool("p-ready-4", 4, PoolReady),
+		mkPool("p-ready-2", 2, PoolReady),
+		mkPool("p-deg-8", 8, PoolDegraded),
+		mkPool("p-deg-2", 2, PoolDegraded),
+	}
+	equiv := func(a, b Resource) bool {
+		return !outranks(a, b, req) && !outranks(b, a, req)
+	}
+	for i, a := range items {
+		if outranks(a, a, req) {
+			t.Fatalf("违反非自反性：%s", a.Label())
+		}
+		for j, b := range items {
+			ab := outranks(a, b, req)
+			ba := outranks(b, a, req)
+			if ab && ba {
+				t.Fatalf("违反反对称性：%s vs %s", a.Label(), b.Label())
+			}
+			for k, c := range items {
+				if ab && outranks(b, c, req) && !outranks(a, c, req) {
+					t.Fatalf("违反传递性：[%d]%s > [%d]%s > [%d]%s", i, a.Label(), j, b.Label(), k, c.Label())
+				}
+				if equiv(a, b) && equiv(b, c) && !equiv(a, c) {
+					t.Fatalf("违反等价传递性：[%d]%s ~ [%d]%s ~ [%d]%s", i, a.Label(), j, b.Label(), k, c.Label())
+				}
+			}
+		}
 	}
 }
 

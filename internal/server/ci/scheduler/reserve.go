@@ -264,7 +264,7 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t Trigger, po
 	)
 	switch {
 	case t.Native != nil:
-		replay, err := r.lockNative(ctx, tx, t.Native)
+		replay, ephemeral, spot, err := r.lockNative(ctx, tx, t.Native)
 		if err != nil {
 			return err
 		}
@@ -279,8 +279,9 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t Trigger, po
 			res.Replayed = true
 			return nil
 		}
-		// 预过滤用这次上报的平台和 executor（快照中的 self 也用它们）
+		// 预过滤用这次上报的平台和 executor，以及数据库中的 ephemeral/spot 标记（快照中的 self 也用它们）
 		n := t.Native.Runner
+		n.Ephemeral, n.Spot = ephemeral, spot
 		n.Platforms, n.Executors = t.Native.platforms()
 		acc, maxJobs = n.accepts(), t.Native.MaxJobs
 	default:
@@ -382,7 +383,7 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t Trigger, po
 func (t *NativeTrigger) applyTo(natives map[int64]*NativeRunner) {
 	me, ok := natives[t.Runner.ID]
 	if !ok {
-		me = &NativeRunner{ID: t.Runner.ID, Used: map[string]store.Resources{}}
+		me = &NativeRunner{ID: t.Runner.ID, Ephemeral: t.Runner.Ephemeral, Spot: t.Runner.Spot, Used: map[string]store.Resources{}}
 		natives[t.Runner.ID] = me
 	}
 	me.Name, me.Pool, me.Drain, me.Online = t.Runner.Name, t.Runner.Pool, t.Runner.Drain, true
@@ -395,25 +396,28 @@ func (t *NativeTrigger) applyTo(natives map[int64]*NativeRunner) {
 // lockNative 锁住 Runner 行并重新检查状态：同一台 Runner 的领取串行进行，账本不会被并发的领取同时用掉；长轮询期间可能被
 // 暂停接单或吊销，与之并发的管理操作等到领取提交后才生效。同一个 request_id 已经领取过时返回那批 job：与它重叠的长轮询
 // （例如 Runner 在网络错误后用同一个 request_id 重试，旧的长轮询还没有结束）不会再分配一批。
-func (r *Reserver) lockNative(ctx context.Context, tx pgx.Tx, t *NativeTrigger) ([]Claim[struct{}], error) {
+func (r *Reserver) lockNative(ctx context.Context, tx pgx.Tx, t *NativeTrigger) ([]Claim[struct{}], bool, bool, error) {
 	var state string
-	var drain bool
-	if err := tx.QueryRow(ctx, `SELECT state, drain FROM runners WHERE id=$1 FOR UPDATE`, t.Runner.ID).Scan(&state, &drain); err != nil {
+	var drain, ephemeral, spot, archived bool
+	if err := tx.QueryRow(ctx, `SELECT r.state, r.drain, coalesce(c.ephemeral, false), coalesce(c.spot, false), c.archived_at IS NOT NULL
+		FROM runners r LEFT JOIN ci_runners c ON c.runner_id=r.id WHERE r.id=$1 FOR UPDATE OF r`, t.Runner.ID).
+		Scan(&state, &drain, &ephemeral, &spot, &archived); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrRevoked
+			return nil, false, false, ErrRevoked
 		}
-		return nil, err
+		return nil, false, false, err
 	}
 	switch {
-	case state != store.RunnerActive:
-		return nil, ErrRevoked
+	case state != store.RunnerActive || archived:
+		return nil, false, false, ErrRevoked
 	case drain:
-		return nil, ErrDrained
+		return nil, false, false, ErrDrained
 	}
 	if t.RequestID == "" {
-		return nil, nil
+		return nil, ephemeral, spot, nil
 	}
-	return Replayed(ctx, tx, t.Runner.ID, t.RequestID)
+	claims, err := Replayed(ctx, tx, t.Runner.ID, t.RequestID)
+	return claims, ephemeral, spot, err
 }
 
 // Replayed 返回 Runner 用 requestID 已经领取、还在执行的那批 job（没有时为空）。
@@ -626,9 +630,9 @@ func loadQuotas(ctx context.Context, tx pgx.Tx, cands []*cistore.Job) (*quotaSna
 // loadNatives 读取全部 active 的 Native Runner 的能力、容量和账本。只读 ci_runners。
 // self 不为 nil 时，触发领取的 Runner 用它这次上报的状态，并且在统计账本之前应用（见 NativeTrigger.applyTo）。
 func loadNatives(ctx context.Context, tx pgx.Tx, self *NativeTrigger) (map[int64]*NativeRunner, error) {
-	rows, err := tx.Query(ctx, `SELECT r.id, r.name, c.pool, r.drain, c.platforms, c.executors, c.capacity, c.capabilities,
+	rows, err := tx.Query(ctx, `SELECT r.id, r.name, c.pool, r.drain, c.ephemeral, c.spot, c.platforms, c.executors, c.capacity, c.capabilities,
 		coalesce(r.last_seen_at > now() - make_interval(secs => $1), false)
-		FROM runners r JOIN ci_runners c ON c.runner_id=r.id WHERE r.state='active'`, store.RunnerOnlineWindow.Seconds())
+		FROM runners r JOIN ci_runners c ON c.runner_id=r.id WHERE r.state='active' AND c.archived_at IS NULL`, store.RunnerOnlineWindow.Seconds())
 	if err != nil {
 		return nil, err
 	}
@@ -636,7 +640,7 @@ func loadNatives(ctx context.Context, tx pgx.Tx, self *NativeTrigger) (map[int64
 	for rows.Next() {
 		f := &NativeRunner{Used: map[string]store.Resources{}}
 		var capRaw, capsRaw []byte
-		if err := rows.Scan(&f.ID, &f.Name, &f.Pool, &f.Drain, &f.Platforms, &f.Executors, &capRaw, &capsRaw, &f.Online); err != nil {
+		if err := rows.Scan(&f.ID, &f.Name, &f.Pool, &f.Drain, &f.Ephemeral, &f.Spot, &f.Platforms, &f.Executors, &capRaw, &capsRaw, &f.Online); err != nil {
 			rows.Close()
 			return nil, err
 		}

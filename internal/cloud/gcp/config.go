@@ -1,0 +1,190 @@
+package gcp
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
+)
+
+const (
+	defaultNetwork    = "global/networks/default"
+	defaultClusterTag = "kiln"
+	defaultDiskSizeGB = 50
+	defaultDiskType   = "pd-balanced"
+	defaultAPIURL     = "https://compute.googleapis.com"
+	maxGCPLabelLen    = 63
+)
+
+// ProviderConfig 描述 GCP Compute Engine 项目级连接配置。
+type ProviderConfig struct {
+	ProjectID           string `json:"project_id"`
+	Network             string `json:"network,omitempty"`
+	Subnetwork          string `json:"subnetwork,omitempty"`
+	ClusterTag          string `json:"cluster_tag,omitempty"`
+	ServiceAccountEmail string `json:"service_account_email,omitempty"`
+	APIURL              string `json:"api_url,omitempty"`
+	TokenURL            string `json:"token_url,omitempty"`
+}
+
+// ParseProviderConfig 解析并补全 GCP Provider 配置的默认值。
+func ParseProviderConfig(cfgJSON []byte) (ProviderConfig, error) {
+	if len(cfgJSON) == 0 {
+		return ProviderConfig{}, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "缺少 GCP Provider 配置"}
+	}
+	var cfg ProviderConfig
+	if err := json.Unmarshal(cfgJSON, &cfg); err != nil {
+		return ProviderConfig{}, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "解析 GCP Provider 配置失败", Err: err}
+	}
+	cfg.ProjectID = strings.TrimSpace(cfg.ProjectID)
+	if cfg.ProjectID == "" {
+		return ProviderConfig{}, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP Provider 配置缺少 project_id"}
+	}
+	if strings.ContainsAny(cfg.ProjectID, "/ \t\r\n") {
+		return ProviderConfig{}, &cloud.CloudError{
+			Kind:    cloud.ErrInvalidConfig,
+			Message: fmt.Sprintf("GCP project_id 无效：%q", cfg.ProjectID),
+		}
+	}
+	cfg.Network = strings.TrimSpace(cfg.Network)
+	if cfg.Network == "" {
+		cfg.Network = defaultNetwork
+	}
+	cfg.Subnetwork = strings.TrimSpace(cfg.Subnetwork)
+	cfg.ClusterTag = strings.TrimSpace(cfg.ClusterTag)
+	if cfg.ClusterTag == "" {
+		cfg.ClusterTag = defaultClusterTag
+	}
+	if SanitizeLabel(cfg.ClusterTag) == "" {
+		return ProviderConfig{}, &cloud.CloudError{
+			Kind:    cloud.ErrInvalidConfig,
+			Message: fmt.Sprintf("GCP cluster_tag 清理后为空：%q", cfg.ClusterTag),
+		}
+	}
+	cfg.ServiceAccountEmail = strings.TrimSpace(cfg.ServiceAccountEmail)
+	cfg.APIURL = strings.TrimRight(strings.TrimSpace(cfg.APIURL), "/")
+	cfg.TokenURL = strings.TrimSpace(cfg.TokenURL)
+	return cfg, nil
+}
+
+// TemplateConfig 描述单个 GCP 实例模板的机型、镜像、磁盘与多可用区配置。
+type TemplateConfig struct {
+	MachineType       string   `json:"machine_type"`
+	Image             string   `json:"image"`
+	DiskSizeGB        int64    `json:"disk_size_gb,omitempty"`
+	DiskType          string   `json:"disk_type,omitempty"`
+	Zones             []string `json:"zones"`
+	ExternalIP        *bool    `json:"external_ip,omitempty"`
+	RunnerDownloadURL string   `json:"runner_download_url,omitempty"`
+	StartupExtra      string   `json:"startup_extra,omitempty"`
+	NetworkTags       []string `json:"network_tags,omitempty"`
+}
+
+// HasExternalIP 返回实例是否分配公网临时 IP（未设置时默认为 true）。
+func (c TemplateConfig) HasExternalIP() bool {
+	return c.ExternalIP == nil || *c.ExternalIP
+}
+
+// ParseTemplateConfig 解析并校验 GCP 模板配置。
+func ParseTemplateConfig(cfgJSON []byte) (TemplateConfig, error) {
+	if len(cfgJSON) == 0 {
+		return TemplateConfig{}, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "缺少 GCP 模板配置"}
+	}
+	var cfg TemplateConfig
+	if err := json.Unmarshal(cfgJSON, &cfg); err != nil {
+		return TemplateConfig{}, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "解析 GCP 模板配置失败", Err: err}
+	}
+	cfg.MachineType = strings.TrimSpace(cfg.MachineType)
+	if cfg.MachineType == "" || strings.ContainsAny(cfg.MachineType, " \t\r\n") {
+		return TemplateConfig{}, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP 模板配置缺少有效的 machine_type"}
+	}
+	cfg.Image = strings.TrimSpace(cfg.Image)
+	if cfg.Image == "" || strings.ContainsAny(cfg.Image, " \t\r\n") {
+		return TemplateConfig{}, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP 模板配置缺少有效的 image"}
+	}
+	if cfg.DiskSizeGB < 0 {
+		return TemplateConfig{}, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP 模板配置 disk_size_gb 不能为负数"}
+	}
+	if cfg.DiskSizeGB == 0 {
+		cfg.DiskSizeGB = defaultDiskSizeGB
+	}
+	cfg.DiskType = strings.TrimSpace(cfg.DiskType)
+	if cfg.DiskType == "" {
+		cfg.DiskType = defaultDiskType
+	}
+	zones, err := normalizeZones(cfg.Zones)
+	if err != nil {
+		return TemplateConfig{}, err
+	}
+	cfg.Zones = zones
+	if cfg.ExternalIP == nil {
+		cfg.ExternalIP = new(true)
+	}
+	cfg.RunnerDownloadURL = strings.TrimSpace(cfg.RunnerDownloadURL)
+	if cfg.RunnerDownloadURL != "" {
+		u, err := url.Parse(cfg.RunnerDownloadURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return TemplateConfig{}, &cloud.CloudError{
+				Kind:    cloud.ErrInvalidConfig,
+				Message: fmt.Sprintf("GCP 模板配置 runner_download_url 无效：%q", cfg.RunnerDownloadURL),
+			}
+		}
+	}
+	var tags []string
+	for _, raw := range cfg.NetworkTags {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		if !slices.Contains(tags, t) {
+			tags = append(tags, t)
+		}
+	}
+	cfg.NetworkTags = tags
+	return cfg, nil
+}
+
+func normalizeZones(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP 模板配置至少需要一个可用区（zones）"}
+	}
+	out := make([]string, 0, len(raw))
+	for _, z := range raw {
+		z = strings.TrimSpace(z)
+		if z == "" || strings.ContainsAny(z, "/ \t\r\n") {
+			return nil, &cloud.CloudError{
+				Kind:    cloud.ErrInvalidConfig,
+				Message: fmt.Sprintf("GCP 模板配置包含无效可用区 %q", z),
+			}
+		}
+		if !slices.Contains(out, z) {
+			out = append(out, z)
+		}
+	}
+	return out, nil
+}
+
+// SanitizeLabel 按 GCP 标签值规则规范化字符串：仅保留小写字母、数字、连字符和下划线，最长 63 字节。
+func SanitizeLabel(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	b.Grow(min(len(s), maxGCPLabelLen))
+	for i := range len(s) {
+		ch := s[i]
+		isLower := ch >= 'a' && ch <= 'z'
+		isDigit := ch >= '0' && ch <= '9'
+		if isLower || isDigit || ch == '-' || ch == '_' {
+			b.WriteByte(ch)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	cleaned := strings.Trim(b.String(), "-")
+	if len(cleaned) > maxGCPLabelLen {
+		cleaned = strings.TrimRight(cleaned[:maxGCPLabelLen], "-")
+	}
+	return cleaned
+}
