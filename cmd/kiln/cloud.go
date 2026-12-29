@@ -89,7 +89,35 @@ const cloudInstanceUsage = `用法：kiln cloud instance <子命令> [参数] [-
   terminate ID|NAME                         手动排空并终止弹性实例
 `
 
-const bytesPerGiB = 1 << 30
+const (
+	bytesPerGiB  = 1 << 30
+	maxMemoryGiB = float64(math.MaxInt64 / bytesPerGiB)
+)
+
+func parseMemoryGiBBytes(gib float64) (int64, error) {
+	if math.IsNaN(gib) || math.IsInf(gib, 0) || gib <= 0 || gib > maxMemoryGiB {
+		return 0, usageErrorf("无效的内存规格 --memory-gib=%v：必须是大于 0 的有限数值", gib)
+	}
+	bytes := math.Round(gib * float64(bytesPerGiB))
+	if math.IsNaN(bytes) || math.IsInf(bytes, 0) || bytes <= 0 || bytes >= float64(math.MaxInt64) {
+		return 0, usageErrorf("无效的内存规格 --memory-gib=%v：超出有效范围", gib)
+	}
+	return int64(bytes), nil
+}
+
+func exactArgs(pos []string, n int, what string) error {
+	if len(pos) != n {
+		return usageErrorf("用法：kiln %s", what)
+	}
+	return nil
+}
+
+func noExtraArgs(pos []string, what string) error {
+	if len(pos) > 0 {
+		return usageErrorf("多余的参数 %q；用法：kiln %s", strings.Join(pos, " "), what)
+	}
+	return nil
+}
 
 type cloudMonthSummaryJSON struct {
 	Month            string  `json:"month"`
@@ -475,7 +503,11 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 
 func (a *app) cloudStatus(ctx context.Context, args []string) error {
 	fs := newFlags("cloud status")
-	if _, err := a.parse(fs, args); err != nil {
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := noExtraArgs(pos, "cloud status"); err != nil {
 		return err
 	}
 	cl, err := a.client()
@@ -512,7 +544,11 @@ func (a *app) cloudSetGlobal(ctx context.Context, args []string, enabled bool) e
 		name = "cloud enable"
 	}
 	fs := newFlags(name)
-	if _, err := a.parse(fs, args); err != nil {
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := noExtraArgs(pos, name); err != nil {
 		return err
 	}
 	cl, err := a.client()
@@ -588,7 +624,11 @@ func (a *app) cloudProviderCmd(ctx context.Context, args []string) error {
 
 func (a *app) cloudProviderList(ctx context.Context, args []string) error {
 	fs := newFlags("cloud provider list")
-	if _, err := a.parse(fs, args); err != nil {
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := noExtraArgs(pos, "cloud provider list"); err != nil {
 		return err
 	}
 	cl, err := a.client()
@@ -630,7 +670,7 @@ func (a *app) cloudProviderGet(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "cloud provider get ID|NAME"); err != nil {
+	if err := exactArgs(pos, 1, "cloud provider get ID|NAME"); err != nil {
 		return err
 	}
 	id, name, err := parseTargetIDOrName(pos[0])
@@ -845,7 +885,7 @@ func (a *app) cloudProviderSetEnabled(ctx context.Context, args []string, enable
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, cmdName+" ID|NAME"); err != nil {
+	if err := exactArgs(pos, 1, cmdName+" ID|NAME"); err != nil {
 		return err
 	}
 	id, name, err := parseTargetIDOrName(pos[0])
@@ -880,7 +920,7 @@ func (a *app) cloudProviderTest(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "cloud provider test ID|NAME"); err != nil {
+	if err := exactArgs(pos, 1, "cloud provider test ID|NAME"); err != nil {
 		return err
 	}
 	id, name, err := parseTargetIDOrName(pos[0])
@@ -957,7 +997,7 @@ func (a *app) cloudProviderDelete(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "cloud provider delete ID|NAME"); err != nil {
+	if err := exactArgs(pos, 1, "cloud provider delete ID|NAME"); err != nil {
 		return err
 	}
 	id, name, err := parseTargetIDOrName(pos[0])
@@ -1031,7 +1071,11 @@ func (a *app) cloudTemplateCmd(ctx context.Context, args []string) error {
 func (a *app) cloudTemplateList(ctx context.Context, args []string) error {
 	fs := newFlags("cloud template list")
 	provider := fs.String("provider", "", "按云账号 ID 或名称筛选")
-	if _, err := a.parse(fs, args); err != nil {
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := noExtraArgs(pos, "cloud template list [--provider ID|NAME]"); err != nil {
 		return err
 	}
 	var provID int64
@@ -1086,7 +1130,7 @@ func (a *app) cloudTemplateGet(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "cloud template get ID|NAME"); err != nil {
+	if err := exactArgs(pos, 1, "cloud template get ID|NAME"); err != nil {
 		return err
 	}
 	id, name, err := parseTargetIDOrName(pos[0])
@@ -1181,11 +1225,19 @@ func registerTemplateFlags(fs *flag.FlagSet) *templateFlags {
 func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 	fs := newFlags("cloud template create")
 	tf := registerTemplateFlags(fs)
-	if _, err := a.parse(fs, args); err != nil {
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := noExtraArgs(pos, "cloud template create --provider ID|NAME --name NAME [...]"); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*tf.provider) == "" || strings.TrimSpace(*tf.name) == "" {
 		return usageErrorf("缺少必填参数 --provider 或 --name")
+	}
+	memBytes, err := parseMemoryGiBBytes(*tf.memoryGiB)
+	if err != nil {
+		return err
 	}
 	provID, provName, err := parseTargetIDOrName(*tf.provider)
 	if err != nil {
@@ -1201,7 +1253,7 @@ func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 		Platforms:         splitCommaMulti(tf.platforms),
 		Executors:         splitCommaMulti(tf.executors),
 		Cpu:               *tf.cpu,
-		MemoryBytes:       int64(math.Round(*tf.memoryGiB * float64(bytesPerGiB))),
+		MemoryBytes:       memBytes,
 		HourlyCostUsd:     *tf.hourlyCostUSD,
 		MachineType:       *tf.machineType,
 		Image:             *tf.image,
@@ -1264,7 +1316,7 @@ func (a *app) cloudTemplateUpdate(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "cloud template update ID|NAME [--max-instances N] [...]"); err != nil {
+	if err := exactArgs(pos, 1, "cloud template update ID|NAME [--max-instances N] [...]"); err != nil {
 		return err
 	}
 	id, targetName, err := parseTargetIDOrName(pos[0])
@@ -1328,7 +1380,11 @@ func applyTemplateUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templat
 		msg.Cpu = new(*tf.cpu)
 	}
 	if set["memory-gib"] {
-		msg.MemoryBytes = new(int64(math.Round(*tf.memoryGiB * float64(bytesPerGiB))))
+		memBytes, err := parseMemoryGiBBytes(*tf.memoryGiB)
+		if err != nil {
+			return err
+		}
+		msg.MemoryBytes = new(memBytes)
 	}
 	if set["max-jobs"] {
 		msg.MaxJobs = new(*tf.maxJobs)
@@ -1395,7 +1451,7 @@ func (a *app) cloudTemplateSetMode(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 2, "cloud template set-mode ID|NAME off|missing_only|auto"); err != nil {
+	if err := exactArgs(pos, 2, "cloud template set-mode ID|NAME off|missing_only|auto"); err != nil {
 		return err
 	}
 	id, name, err := parseTargetIDOrName(pos[0])
@@ -1436,7 +1492,7 @@ func (a *app) cloudTemplateDelete(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "cloud template delete ID|NAME"); err != nil {
+	if err := exactArgs(pos, 1, "cloud template delete ID|NAME"); err != nil {
 		return err
 	}
 	id, name, err := parseTargetIDOrName(pos[0])
@@ -1503,7 +1559,11 @@ func (a *app) cloudInstanceList(ctx context.Context, args []string) error {
 	fs := newFlags("cloud instance list")
 	all := fs.Bool("all", false, "包含近期已结束的实例")
 	limit := int32Flag(fs, "n", 100, "最多返回的记录数（与 --all 配合使用）")
-	if _, err := a.parse(fs, args); err != nil {
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := noExtraArgs(pos, "cloud instance list [--all] [-n 100]"); err != nil {
 		return err
 	}
 	cl, err := a.client()
@@ -1553,7 +1613,7 @@ func (a *app) cloudInstanceTerminate(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "cloud instance terminate ID|NAME"); err != nil {
+	if err := exactArgs(pos, 1, "cloud instance terminate ID|NAME"); err != nil {
 		return err
 	}
 	id, name, err := parseTargetIDOrName(pos[0])
@@ -1579,7 +1639,11 @@ func (a *app) cloudInstanceTerminate(ctx context.Context, args []string) error {
 func (a *app) cloudUsageCmd(ctx context.Context, args []string) error {
 	fs := newFlags("cloud usage")
 	month := fs.String("month", "", "按月份筛选（YYYY-MM，空表示全部月份）")
-	if _, err := a.parse(fs, args); err != nil {
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := noExtraArgs(pos, "cloud usage [--month YYYY-MM]"); err != nil {
 		return err
 	}
 	cl, err := a.client()

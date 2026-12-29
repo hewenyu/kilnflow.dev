@@ -54,8 +54,10 @@ func (p *provider) DiagnoseConnection(ctx context.Context) (*cloud.ConnectionRep
 		Identity: p.tokens.sa.ClientEmail,
 	}
 	var firstErr error
+	failed := map[string]bool{}
 	recordFailure := func(name string, err error) {
 		report.OK = false
+		failed[name] = true
 		if firstErr == nil {
 			firstErr = err
 			report.ErrorMessage = err.Error()
@@ -68,14 +70,14 @@ func (p *provider) DiagnoseConnection(ctx context.Context) (*cloud.ConnectionRep
 	}
 	addVerified := func(caps ...string) {
 		for _, c := range caps {
-			if c != "" && !slices.Contains(report.Verified, c) {
+			if c != "" && !failed[c] && !slices.Contains(report.Verified, c) {
 				report.Verified = append(report.Verified, c)
 			}
 		}
 	}
 	addUnverified := func(caps ...string) {
 		for _, c := range caps {
-			if c != "" && !slices.Contains(report.Verified, c) && !slices.Contains(report.Unverified, c) {
+			if c != "" && !failed[c] && !slices.Contains(report.Verified, c) && !slices.Contains(report.Unverified, c) {
 				report.Unverified = append(report.Unverified, c)
 			}
 		}

@@ -274,6 +274,19 @@ func TestCloudHelpAndGlobalJSONErrors(t *testing.T) {
 	if got.code != exitUsage {
 		t.Fatalf("非法 --json 值应返回退出码 2：code=%d", got.code)
 	}
+
+	for _, badArgs := range [][]string{
+		{"cloud", "enable", "false", "--json"},
+		{"cloud", "provider", "delete", "p1", "p2", "--json"},
+		{"cloud", "template", "create", "--provider", "p1", "--name", "t1", "--memory-gib", "+Inf", "--json"},
+		{"cloud", "template", "create", "--provider", "p1", "--name", "t1", "--memory-gib", "NaN", "--json"},
+		{"cloud", "template", "update", "t1", "--memory-gib", "+Inf", "--json"},
+	} {
+		res := runApp(t, cfg, "", badArgs...)
+		if res.code != exitUsage || decodeJSON[jsonErrorEnvelope](t, res.stdout).ErrorCode != "usage_error" {
+			t.Fatalf("%v 应返回 usage_error 与退出码 2：code=%d stdout=%s", badArgs, res.code, res.stdout)
+		}
+	}
 }
 
 func TestCloudCLIProviderCRUDTestRotateAndErrors(t *testing.T) {

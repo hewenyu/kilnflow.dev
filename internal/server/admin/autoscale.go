@@ -1136,7 +1136,7 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 		maxLifeSec = *params.MaxLifetimeSeconds
 	}
 	diskSizeGB := int64(DefaultTemplateDiskSizeGB)
-	if params.DiskSizeGB != nil {
+	if params.DiskSizeGB != nil && *params.DiskSizeGB != 0 {
 		diskSizeGB = *params.DiskSizeGB
 	}
 	diskType := cmp.Or(strings.TrimSpace(params.DiskType), DefaultTemplateDiskType)
@@ -1342,7 +1342,11 @@ func applyTemplateConfigPatch(cfg *gcp.TemplateConfig, p UpdateCloudTemplatePara
 		cfg.Image = strings.TrimSpace(*p.Image)
 	}
 	if p.DiskSizeGB != nil {
-		cfg.DiskSizeGB = *p.DiskSizeGB
+		if *p.DiskSizeGB == 0 {
+			cfg.DiskSizeGB = DefaultTemplateDiskSizeGB
+		} else {
+			cfg.DiskSizeGB = *p.DiskSizeGB
+		}
 	}
 	if p.DiskType != nil {
 		cfg.DiskType = cmp.Or(strings.TrimSpace(*p.DiskType), DefaultTemplateDiskType)

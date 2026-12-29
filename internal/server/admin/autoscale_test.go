@@ -215,9 +215,11 @@ func TestRPC_AutoscaleTemplateInstanceAndUsage(t *testing.T) {
 		TargetName:   "linux-spot-4c",
 		MaxInstances: new(int32(5)),
 		Spot:         new(false),
+		DiskSizeGb:   new(int64(0)),
 	}))
 	e.must(err)
-	if updTpl.Msg.Template.MaxInstances != 5 || updTpl.Msg.Template.Spot || updTpl.Msg.Template.StartupExtra != "echo hi" {
+	if updTpl.Msg.Template.MaxInstances != 5 || updTpl.Msg.Template.Spot || updTpl.Msg.Template.StartupExtra != "echo hi" ||
+		updTpl.Msg.Template.DiskSizeGb != DefaultTemplateDiskSizeGB {
 		t.Fatalf("部分更新模板异常：%v", updTpl.Msg.Template)
 	}
 

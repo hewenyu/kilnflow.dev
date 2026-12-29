@@ -97,6 +97,41 @@ func TestDiagnoseConnectionFullAndUnverifiedIAM(t *testing.T) {
 	}
 }
 
+func TestDiagnoseConnectionFailedProbeNotInVerified(t *testing.T) {
+	t.Parallel()
+
+	_, pemStr := testRSAKey(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			fmt.Fprint(w, `{"access_token":"tok","expires_in":3600}`)
+		case "/compute/v1/projects/my-proj":
+			fmt.Fprint(w, `{"name":"my-proj"}`)
+		case "/compute/v1/projects/my-proj/aggregated/instances":
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"error":{"code":403,"message":"list denied"}}`)
+		case "/v1/projects/my-proj:testIamPermissions":
+			_ = json.NewEncoder(w).Encode(testIAMPermissionsResponse{Permissions: iamProbePermissions})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	drv := NewDriver(WithHTTPClient(srv.Client()), WithAPIURL(srv.URL), WithResourceManagerURL(srv.URL), WithTokenURL(srv.URL+"/token"))
+	p, err := drv.Open([]byte(`{"project_id":"my-proj"}`), testServiceAccountJSON(t, pemStr, "k1", srv.URL+"/token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := cloud.DiagnoseConnection(t.Context(), p)
+	if err == nil || rep.OK {
+		t.Fatalf("ListInstances 失败应返回整体失败：rep=%+v err=%v", rep, err)
+	}
+	if slices.Contains(rep.Verified, "compute.instances.list") {
+		t.Fatalf("实测失败的 compute.instances.list 不应出现在 Verified 中：%v", rep.Verified)
+	}
+}
+
 func TestDiagnoseConnectionNetworkAndSubnetworkFailures(t *testing.T) {
 	t.Parallel()
 
