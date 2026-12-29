@@ -145,6 +145,20 @@ func TestJobAndDownloadCLI(t *testing.T) {
 	if got.code != exitOK || got.stdout != artifactBody {
 		t.Fatalf("job download stdout = %q, code=%d, err=%q", got.stdout, got.code, got.stderr)
 	}
+
+	// job 无参数 --json 必须返回结构化 usage_error 与退出码 2
+	got = runApp(t, cfg, "", "job", "--json")
+	if got.code != exitUsage {
+		t.Fatalf("kiln job --json 退出码 = %d，期望 %d；stdout=%q stderr=%q", got.code, exitUsage, got.stdout, got.stderr)
+	}
+	var errEnv struct {
+		OK         bool     `json:"ok"`
+		ErrorCode  string   `json:"error_code"`
+		Candidates []string `json:"candidates"`
+	}
+	if err := json.Unmarshal([]byte(got.stdout), &errEnv); err != nil || errEnv.OK || errEnv.ErrorCode != "usage_error" || len(errEnv.Candidates) == 0 {
+		t.Fatalf("kiln job --json 输出不符合结构化错误契约：%q (%v)", got.stdout, err)
+	}
 }
 
 func TestRepoRunsLogsCLI(t *testing.T) {

@@ -154,6 +154,12 @@ func TestCLICoverageDetectsUnknownSubcommand(t *testing.T) {
 		{"merge-queue", "nonexistent"},
 		{"admin", "nonexistent"},
 		{"cloud", "provider", "nonexistent"},
+		{"npm", "nonexistent"},
+		{"autotag", "nonexistent"},
+		{"secret", "nonexistent"},
+		{"var", "nonexistent"},
+		{"env", "nonexistent"},
+		{"cache", "nonexistent"},
 	} {
 		res := runApp(t, cfg, "", args...)
 		if !isUnknownCommandErr(res.stderr) {

@@ -144,6 +144,9 @@ func (a *app) repoReconcile(ctx context.Context, args []string) error {
 func (a *app) cache(ctx context.Context, args []string) error {
 	sub, rest := splitSub(args)
 	if sub != "bump" {
+		if sub != "" {
+			return usageErrorf("未知的子命令 cache %s\n用法：kiln cache bump REPO", sub)
+		}
 		return usageErrorf("用法：kiln cache bump REPO")
 	}
 	fs := newFlags("cache bump")

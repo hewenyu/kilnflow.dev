@@ -65,6 +65,13 @@ var allowedTopLevelRoutes = map[string]bool{
 	"/cas/{digest}": true,
 }
 
+// allowedTopLevelRegistrars 是 Server.Handler() 中允许接收 mux 作为参数进行路由注册的调用白名单；
+// 禁止通过未登记的 *.Register(mux) 绕过 Dashboard.Register 私挂管理路由。
+// 后续自托管 OIDC（#63）新增只读注册器（如 s.oidc.Register）时，应在此显式登记。
+var allowedTopLevelRegistrars = map[string]bool{
+	"s.dashboard.Register": true,
+}
+
 func loadAdminCoverageManifest(path string) (*adminCoverageManifest, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -255,11 +262,33 @@ func recvTypeIs(recv *ast.FieldList, want string) bool {
 	return ok && id.Name == want
 }
 
-// extractServerTopLevelRoutes 提取 Server.Handler() 直接注册在顶层 mux 上的静态路径（非 ConnectRPC/dashboard.Register）。
-func extractServerTopLevelRoutes(files []*ast.File) ([]string, error) {
+func exprDotPath(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		left := exprDotPath(e.X)
+		if left == "" {
+			return ""
+		}
+		return left + "." + e.Sel.Name
+	}
+	return ""
+}
+
+func callUsesIdentArg(args []ast.Expr, name string) bool {
+	for _, a := range args {
+		if id, ok := a.(*ast.Ident); ok && id.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// extractServerTopLevelRoutes 提取 Server.Handler() 直接注册在顶层 mux 上的静态路径以及接收 mux 的子注册器调用。
+func extractServerTopLevelRoutes(files []*ast.File) (routes, registrars []string, err error) {
 	consts := collectPackageStringConsts(files)
 	var foundHandler bool
-	var routes []string
 	var errs []string
 	for _, f := range files {
 		for _, decl := range f.Decls {
@@ -273,50 +302,65 @@ func extractServerTopLevelRoutes(files []*ast.File) ([]string, error) {
 				if !ok {
 					return true
 				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok {
-					return true
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+					if recv, ok := sel.X.(*ast.Ident); ok && recv.Name == "mux" {
+						pat, handled, cerr := extractMuxCallRoute(sel.Sel.Name, call.Args, consts)
+						if cerr != "" {
+							errs = append(errs, cerr)
+						} else if handled && pat != "" {
+							routes = append(routes, pat)
+						}
+						return true
+					}
 				}
-				switch sel.Sel.Name {
-				case "HandleFunc":
-					if len(call.Args) == 0 {
-						errs = append(errs, "Server.Handler() 中 HandleFunc 缺少路由参数")
+				if callUsesIdentArg(call.Args, "mux") {
+					name := exprDotPath(call.Fun)
+					if name == "" {
+						errs = append(errs, "Server.Handler() 中存在未授权的动态 mux 注册调用")
 						return true
 					}
-					pat, ok := evalStringExpr(call.Args[0], consts)
-					if !ok {
-						errs = append(errs, "Server.Handler() 中 HandleFunc 使用了无法静态求值的动态路由表达式")
-						return true
-					}
-					routes = append(routes, pat)
-				case "Handle":
-					if len(call.Args) == 0 {
-						errs = append(errs, "Server.Handler() 中 Handle 缺少路由参数")
-						return true
-					}
-					// 允许变量 route（ConnectRPC NewRunnerServiceHandler / admin.NewHandler 返回的前缀）
-					if id, ok := call.Args[0].(*ast.Ident); ok && id.Name == "route" {
-						return true
-					}
-					pat, ok := evalStringExpr(call.Args[0], consts)
-					if !ok {
-						errs = append(errs, "Server.Handler() 中 Handle 使用了未授权的动态路由表达式")
-						return true
-					}
-					routes = append(routes, pat)
+					registrars = append(registrars, name)
 				}
 				return true
 			})
 		}
 	}
 	if !foundHandler {
-		return nil, errors.New("未找到 func (s *Server) Handler()")
+		return nil, nil, errors.New("未找到 func (s *Server) Handler()")
 	}
 	if len(errs) > 0 {
-		return nil, errors.New(strings.Join(errs, "; "))
+		return nil, nil, errors.New(strings.Join(errs, "; "))
 	}
 	sort.Strings(routes)
-	return routes, nil
+	sort.Strings(registrars)
+	return routes, registrars, nil
+}
+
+func extractMuxCallRoute(method string, args []ast.Expr, consts map[string]string) (pat string, handled bool, errMsg string) {
+	switch method {
+	case "HandleFunc":
+		if len(args) == 0 {
+			return "", true, "Server.Handler() 中 HandleFunc 缺少路由参数"
+		}
+		p, ok := evalStringExpr(args[0], consts)
+		if !ok {
+			return "", true, "Server.Handler() 中 HandleFunc 使用了无法静态求值的动态路由表达式"
+		}
+		return p, true, ""
+	case "Handle":
+		if len(args) == 0 {
+			return "", true, "Server.Handler() 中 Handle 缺少路由参数"
+		}
+		if id, ok := args[0].(*ast.Ident); ok && id.Name == "route" {
+			return "", true, ""
+		}
+		p, ok := evalStringExpr(args[0], consts)
+		if !ok {
+			return "", true, "Server.Handler() 中 Handle 使用了未授权的动态路由表达式"
+		}
+		return p, true, ""
+	}
+	return "", false, ""
 }
 
 func adminServiceRPCs() map[string]bool {
@@ -464,7 +508,7 @@ func validateRPCCoverage(protoRPCs, manifestRPCs, calledRPCs map[string]bool) []
 func validateAdminCoverage(
 	m *adminCoverageManifest,
 	webRoutes, runnerOps, upgradeOps []string,
-	topRoutes []string,
+	topRoutes, topRegistrars []string,
 	protoRPCs, calledRPCs map[string]bool,
 ) []string {
 	var errs []string
@@ -474,6 +518,11 @@ func validateAdminCoverage(
 	for _, r := range topRoutes {
 		if !allowedTopLevelRoutes[r] {
 			errs = append(errs, fmt.Sprintf("Server.Handler() 挂了未登记的顶层路由 %q（管理路由必须注册在 Dashboard.Register 并纳入清单）", r))
+		}
+	}
+	for _, reg := range topRegistrars {
+		if !allowedTopLevelRegistrars[reg] {
+			errs = append(errs, fmt.Sprintf("Server.Handler() 调用了未登记的顶层 mux 注册器 %q（禁止绕过 Dashboard.Register 私挂管理路由）", reg))
 		}
 	}
 	opBaseRoutes, opExactRoutes, manifestRPCs, opErrs := validateOperations(m.Operations)
@@ -517,7 +566,7 @@ func TestAdminCLICoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	topRoutes, err := extractServerTopLevelRoutes(serverFiles)
+	topRoutes, topRegistrars, err := extractServerTopLevelRoutes(serverFiles)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +578,7 @@ func TestAdminCLICoverage(t *testing.T) {
 	}
 	calledRPCs := extractCalledAdminRPCs(cliFiles, protoRPCs)
 
-	for _, e := range validateAdminCoverage(m, webRoutes, runnerOps, upgradeOps, topRoutes, protoRPCs, calledRPCs) {
+	for _, e := range validateAdminCoverage(m, webRoutes, runnerOps, upgradeOps, topRoutes, topRegistrars, protoRPCs, calledRPCs) {
 		t.Error(e)
 	}
 }
@@ -542,7 +591,7 @@ func TestAdminCoverageDetectsUnmappedWebRoute(t *testing.T) {
 			{ID: "a", Domain: "ops", Description: "desc", WebRoutes: []string{"GET /a"}, RPCs: []string{"GetA"}, CLI: []string{"a"}, CLIHelpTokens: []string{"a"}},
 		},
 	}
-	errs := validateAdminCoverage(m, []string{"GET /a", "POST /settings/unmapped-demo"}, nil, nil, nil,
+	errs := validateAdminCoverage(m, []string{"GET /a", "POST /settings/unmapped-demo"}, nil, nil, nil, nil,
 		map[string]bool{"GetA": true}, map[string]bool{"GetA": true})
 	if !slices.ContainsFunc(errs, func(s string) bool { return strings.Contains(s, "POST /settings/unmapped-demo") }) {
 		t.Fatalf("应检出未映射的 Web 路由，实际 errors = %v", errs)
@@ -580,7 +629,7 @@ func TestAdminCoverageDetectsExemptWriteAbuse(t *testing.T) {
 			{Route: "GET /a", Category: "form_shell", Reason: "试图把已映射路由重复写入豁免列表"},
 		},
 	}
-	errs := validateAdminCoverage(m, []string{"GET /a", "POST /settings/docker"}, nil, nil, nil,
+	errs := validateAdminCoverage(m, []string{"GET /a", "POST /settings/docker"}, nil, nil, nil, nil,
 		map[string]bool{"GetA": true}, map[string]bool{"GetA": true})
 	if !slices.ContainsFunc(errs, func(s string) bool { return strings.Contains(s, "禁止将非白名单写路由") }) {
 		t.Fatalf("应拒绝非白名单写路由进入 cli_exempt_routes，实际 errors = %v", errs)
@@ -600,7 +649,7 @@ func TestAdminCoverageDetectsUncalledRPC(t *testing.T) {
 			{ID: "a", Domain: "ops", Description: "desc", WebRoutes: []string{"GET /a"}, RPCs: []string{"GetA", "SaveB"}, CLI: []string{"a"}, CLIHelpTokens: []string{"a"}},
 		},
 	}
-	errs := validateAdminCoverage(m, []string{"GET /a"}, nil, nil, nil,
+	errs := validateAdminCoverage(m, []string{"GET /a"}, nil, nil, nil, nil,
 		map[string]bool{"GetA": true, "SaveB": true}, map[string]bool{"GetA": true})
 	if !slices.ContainsFunc(errs, func(s string) bool { return strings.Contains(s, `AdminService RPC "SaveB" 未在 cmd/kiln 中调用`) }) {
 		t.Fatalf("应检出未在 cmd/kiln 中调用的 RPC，实际 errors = %v", errs)
@@ -615,7 +664,7 @@ func TestAdminCoverageDetectsMissingPolymorphicOp(t *testing.T) {
 			{ID: "r", Domain: "runners", Description: "desc", WebRoutes: []string{"POST /runners/{name}/{op}#drain"}, RPCs: []string{"DrainRunner"}, CLI: []string{"runner drain"}, CLIHelpTokens: []string{"runner drain"}},
 		},
 	}
-	errs := validateAdminCoverage(m, []string{"POST /runners/{name}/{op}"}, []string{"drain", "revoke"}, nil, nil,
+	errs := validateAdminCoverage(m, []string{"POST /runners/{name}/{op}"}, []string{"drain", "revoke"}, nil, nil, nil,
 		map[string]bool{"DrainRunner": true}, map[string]bool{"DrainRunner": true})
 	if !slices.ContainsFunc(errs, func(s string) bool { return strings.Contains(s, "POST /runners/{name}/{op}#revoke") }) {
 		t.Fatalf("应检出缺失的多态变体，实际 errors = %v", errs)
@@ -630,9 +679,43 @@ func TestAdminCoverageDetectsUnauthorizedTopLevelRoute(t *testing.T) {
 			{ID: "a", Domain: "ops", Description: "desc", WebRoutes: []string{"GET /a"}, RPCs: []string{"GetA"}, CLI: []string{"a"}, CLIHelpTokens: []string{"a"}},
 		},
 	}
-	errs := validateAdminCoverage(m, []string{"GET /a"}, nil, nil, []string{"POST /webhook", "POST /secret-admin"},
+	errs := validateAdminCoverage(m, []string{"GET /a"}, nil, nil, []string{"POST /webhook", "POST /secret-admin"}, nil,
 		map[string]bool{"GetA": true}, map[string]bool{"GetA": true})
 	if !slices.ContainsFunc(errs, func(s string) bool { return strings.Contains(s, "POST /secret-admin") }) {
 		t.Fatalf("应检出 Server.Handler() 中未登记的顶层路由，实际 errors = %v", errs)
+	}
+}
+
+func TestAdminCoverageDetectsUnauthorizedTopLevelRegistrar(t *testing.T) {
+	t.Parallel()
+	src := `package server
+import "net/http"
+type Server struct{}
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", nil)
+	s.dashboard.Register(mux)
+	s.other.Register(mux)
+	return mux
+}
+`
+	f, err := parser.ParseFile(token.NewFileSet(), "server.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topRoutes, topRegistrars, err := extractServerTopLevelRoutes([]*ast.File{f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &adminCoverageManifest{
+		Version: 1,
+		Operations: []adminOperationSpec{
+			{ID: "a", Domain: "ops", Description: "desc", WebRoutes: []string{"GET /a"}, RPCs: []string{"GetA"}, CLI: []string{"a"}, CLIHelpTokens: []string{"a"}},
+		},
+	}
+	errs := validateAdminCoverage(m, []string{"GET /a"}, nil, nil, topRoutes, topRegistrars,
+		map[string]bool{"GetA": true}, map[string]bool{"GetA": true})
+	if !slices.ContainsFunc(errs, func(s string) bool { return strings.Contains(s, "s.other.Register") }) {
+		t.Fatalf("应检出 Server.Handler() 中未登记的顶层 mux 注册器，实际 errors = %v", errs)
 	}
 }

@@ -154,8 +154,10 @@ func (a *app) dockerSet(ctx context.Context, args []string) error {
 	}
 	var token string
 	if !*keepToken {
-		if _, ok := terminalFd(a.stdin); ok {
-			fmt.Fprintln(a.stderr, "输入 Docker Hub 访问令牌（编辑已有连接时直接 Ctrl-D 保留原令牌）：")
+		if !a.jsonOutput {
+			if _, ok := terminalFd(a.stdin); ok {
+				fmt.Fprintln(a.stderr, "输入 Docker Hub 访问令牌（编辑已有连接时直接 Ctrl-D 保留原令牌）：")
+			}
 		}
 		b, err := io.ReadAll(io.LimitReader(a.stdin, maxSecretSize+1))
 		if err != nil {

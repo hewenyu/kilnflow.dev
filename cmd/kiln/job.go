@@ -28,7 +28,19 @@ const jobUsage = `用法：kiln job <ID | 子命令> [参数] [--json]
 func (a *app) jobCmd(ctx context.Context, args []string) error {
 	sub, rest := splitSub(args)
 	switch sub {
-	case "", "-h", "--help", "help":
+	case "":
+		if a.jsonOutput {
+			return &cliError{
+				Code:       "usage_error",
+				Message:    "缺少 job ID 或子命令",
+				Candidates: []string{"outputs", "release", "download"},
+				NextSteps:  []string{"运行 kiln job --help 查看用法"},
+				ExitCode:   exitUsage,
+			}
+		}
+		fmt.Fprint(a.stderr, jobUsage)
+		return &usageError{}
+	case "-h", "--help", "help":
 		fmt.Fprint(a.stdout, jobUsage)
 		return nil
 	case "outputs":

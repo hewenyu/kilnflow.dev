@@ -42,7 +42,7 @@ func (a *app) npmCmd(ctx context.Context, args []string) error {
 			return err
 		}
 	default:
-		return usageErrorf("用法：kiln npm set|list|delete")
+		return usageErrorf("未知的子命令 npm %s\n用法：kiln npm set|list|delete", sub)
 	}
 	cl, err := a.client()
 	if err != nil {
@@ -50,8 +50,10 @@ func (a *app) npmCmd(ctx context.Context, args []string) error {
 	}
 	switch sub {
 	case "set":
-		if _, ok := terminalFd(a.stdin); ok {
-			fmt.Fprintln(a.stderr, "输入 npm token（需要能免 OTP 发布），以 Ctrl-D 结束：")
+		if !a.jsonOutput {
+			if _, ok := terminalFd(a.stdin); ok {
+				fmt.Fprintln(a.stderr, "输入 npm token（需要能免 OTP 发布），以 Ctrl-D 结束：")
+			}
 		}
 		b, err := io.ReadAll(io.LimitReader(a.stdin, maxSecretSize+1))
 		if err != nil {

@@ -94,6 +94,12 @@ func TestRPC_DockerConnectionsLifecycleAndVerification(t *testing.T) {
 	}))
 	wantCode(t, "keep_token 与 token 冲突", err, connect.CodeInvalidArgument)
 
+	// 已有 docker-release 时传入不同的 ref_policy 必须明确报错（不能静默忽略）
+	_, err = cl.SaveDockerConnection(ctx, req(&apiv1.SaveDockerConnectionRequest{
+		Account: testAccount, Username: "bob", Namespace: "team-ns2", RefPolicy: []string{"refs/tags/v2.*"}, KeepToken: true,
+	}))
+	wantCode(t, "已有 docker-release 修改 ref_policy 应拒绝", err, connect.CodeInvalidArgument)
+
 	e.exec(`INSERT INTO image_publishes (name, version, digest, job_id, username, password_secret_version)
 		VALUES ('docker.io/team-ns2/app', 'v1.2.3', 'sha256:aaa', 1, 'bob', $1)`, afterMeta.Version)
 	listResp, err = cl.ListDockerConnections(ctx, req(&apiv1.ListDockerConnectionsRequest{Account: strings.ToUpper(testAccount)}))

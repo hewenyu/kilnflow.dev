@@ -264,18 +264,22 @@ func (s *Service) UpsertDockerConnection(ctx context.Context, req *apiv1.SaveDoc
 	}
 	c := &DockerConnection{Account: account, Token: token}
 	envCreated := cur.Environment == nil
-	if envCreated {
-		refs := make([]string, 0, len(req.GetRefPolicy()))
-		for _, r := range req.GetRefPolicy() {
-			if r = strings.TrimSpace(r); r != "" {
-				refs = append(refs, r)
-			}
+	refs := make([]string, 0, len(req.GetRefPolicy()))
+	for _, r := range req.GetRefPolicy() {
+		if r = strings.TrimSpace(r); r != "" {
+			refs = append(refs, r)
 		}
+	}
+	if envCreated {
 		if len(refs) == 0 {
 			refs = []string{DockerDefaultRef}
 		}
 		c.RefPolicy = refs
 	} else {
+		if len(refs) > 0 && !slices.Equal(refs, cur.Environment.RefPolicy) {
+			return nil, invalid(fmt.Errorf("environment %s 已存在，不能通过保存 Docker Hub 连接修改 ref 策略；请运行 kiln env set %s --account %s --ref ... 修改",
+				cur.Environment.Name, cur.Environment.Name, account))
+		}
 		c.Environment = cur.Environment.Name
 	}
 	var changed []string

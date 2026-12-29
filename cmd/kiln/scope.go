@@ -148,6 +148,9 @@ func (a *app) secret(ctx context.Context, args []string) error {
 		}
 		fmt.Fprintln(a.stdout, "已删除", pos[0])
 	default:
+		if sub != "" {
+			return usageErrorf("未知的子命令 secret %s\n用法：kiln secret set|list|delete", sub)
+		}
 		return usageErrorf("用法：kiln secret set|list|delete")
 	}
 	return nil
@@ -169,8 +172,10 @@ func (a *app) secretSet(ctx context.Context, pos []string, scope func() (*apiv1.
 	if err != nil {
 		return err
 	}
-	if _, ok := terminalFd(a.stdin); ok {
-		fmt.Fprintf(a.stderr, "输入 %s 的值，以 Ctrl-D 结束：\n", pos[0])
+	if !a.jsonOutput {
+		if _, ok := terminalFd(a.stdin); ok {
+			fmt.Fprintf(a.stderr, "输入 %s 的值，以 Ctrl-D 结束：\n", pos[0])
+		}
 	}
 	b, err := io.ReadAll(io.LimitReader(a.stdin, maxSecretSize+1))
 	if err != nil {
@@ -213,6 +218,9 @@ func (a *app) variable(ctx context.Context, args []string) error {
 		}
 	case "list":
 	default:
+		if sub != "" {
+			return usageErrorf("未知的子命令 var %s\n用法：kiln var set|list|delete", sub)
+		}
 		return usageErrorf("用法：kiln var set|list|delete")
 	}
 	sc, err := scope()
@@ -308,7 +316,7 @@ func (a *app) environment(ctx context.Context, args []string) error {
 			return err
 		}
 	default:
-		return usageErrorf("用法：kiln env set|list|delete")
+		return usageErrorf("未知的子命令 env %s\n用法：kiln env set|list|delete", sub)
 	}
 	cl, err := a.client()
 	if err != nil {
