@@ -1502,3 +1502,104 @@ func TestStoreCacheDiskGuards(t *testing.T) {
 		t.Fatalf("删除云账号后应返回 ErrNotFound，实际 %v", err)
 	}
 }
+
+func TestStoreCacheDiskCrossProviderIsolationAndUpdateTemplateGuarded(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+
+	p1, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-xprov", 100)
+	p2, err := s.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-tpl-xprov-2", Kind: "gcp", Enabled: true, MaxInstances: 5, Credentials: []byte("creds2"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tplInput := func(provID int64) TemplateInput {
+		return TemplateInput{
+			ProviderID: provID, Name: tpl.Name, Platforms: tpl.Platforms, Executors: tpl.Executors,
+			CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes, MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
+			CacheDiskEnabled: true, CacheDiskSizeGB: 100,
+		}
+	}
+
+	if _, err := s.UpdateTemplateGuarded(ctx, 99999999, tplInput(p2.ID), true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateTemplateGuarded 不存在模板应返回 ErrNotFound，实际 %v", err)
+	}
+
+	// 1. 存在活跃实例时 UpdateTemplateGuarded(forbidActive=true) 返回 ActiveInstancesError；forbidActive=false 放行。
+	inst1, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p1.ID, TemplateID: tpl.ID, Name: "inst-xprov-1", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateTemplateGuarded(ctx, tpl.ID, tplInput(p2.ID), true); !errors.Is(err, ErrActiveInstances) {
+		t.Fatalf("存在活跃实例时 UpdateTemplateGuarded(forbidActive=true) 应返回 ErrActiveInstances，实际 %v", err)
+	}
+	if _, err := s.UpdateTemplateGuarded(ctx, tpl.ID, tplInput(p1.ID), false); err != nil {
+		t.Fatalf("forbidActive=false 应放行，实际 %v", err)
+	}
+
+	// 挂一块属于 P1 的盘，模拟模板随后切到 P2（例如历史残留），验证 FinalizeTerminatedInstance 识别 provider_id 不一致直接转 deleting。
+	diskAttached, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p1.ID, TemplateID: tpl.ID, InstanceID: inst1.ID,
+		Name: "kiln-cache-xprov-att", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmCacheDiskAttached(ctx, diskAttached.ID, "us-central1-a", "projects/p1/zones/us-central1-a/disks/kiln-cache-xprov-att"); err != nil {
+		t.Fatal(err)
+	}
+	attachTestRunnerToInstance(t, db, inst1.ID, "inst-xprov-1")
+	if _, err := db.Exec(ctx, `UPDATE cloud_templates SET provider_id=$2 WHERE id=$1`, tpl.ID, p2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinalizeTerminatedInstance(ctx, inst1.ID, "idle_timeout", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	gotAtt, err := s.GetCacheDisk(ctx, diskAttached.ID)
+	if err != nil || gotAtt.State != CacheDiskDeleting {
+		t.Fatalf("模板切换云账号后旧账号 attached 盘终止应直接转 deleting：%+v err=%v", gotAtt, err)
+	}
+	if err := s.MarkCacheDiskDeleted(ctx, diskAttached.ID, "cleaned", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. ClaimIdleCacheDiskForInstance 绝不认领不同 provider_id 的 idle 盘，只认领同账号盘。
+	var p1IdleID int64
+	if err := db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state
+	) VALUES ($1,$2,'kiln-cache-xprov-p1-idle','us-central1-a','projects/p1/zones/us-central1-a/disks/p1-idle',100,'pd-balanced','idle') RETURNING id`,
+		p1.ID, tpl.ID).Scan(&p1IdleID); err != nil {
+		t.Fatal(err)
+	}
+	instP2, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p2.ID, TemplateID: tpl.ID, Name: "inst-xprov-p2", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimedCross, err := s.ClaimIdleCacheDiskForInstance(ctx, instP2.ID, tpl.ID, 100, "pd-balanced", []string{"us-central1-a"}, time.Now().UTC())
+	if err != nil || claimedCross != nil {
+		t.Fatalf("P2 实例绝不能认领 P1 的空闲盘：claimed=%+v err=%v", claimedCross, err)
+	}
+	if _, err := s.FinalizeTerminatedInstance(ctx, instP2.ID, "manual", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. 存在非终态盘（p1IdleID）时 UpdateTemplateGuarded(forbidActive=true) 返回 ActiveCacheDisksError；清理为终态后放行并成功切换 provider_id。
+	_, err = s.UpdateTemplateGuarded(ctx, tpl.ID, tplInput(p1.ID), true)
+	if diskErr, ok := errors.AsType[*ActiveCacheDisksError](err); !ok || !errors.Is(err, ErrActiveCacheDisks) || diskErr.Count != 1 {
+		t.Fatalf("存在非终态盘时 UpdateTemplateGuarded(forbidActive=true) 应返回 ActiveCacheDisksError(1)，实际 %v", err)
+	}
+	if err := s.MarkCacheDiskDeleted(ctx, p1IdleID, "cleaned", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.UpdateTemplateGuarded(ctx, tpl.ID, tplInput(p1.ID), true)
+	if err != nil || updated.ProviderID != p1.ID {
+		t.Fatalf("仅剩终态资源时 UpdateTemplateGuarded 应放行并更新 provider_id：tpl=%+v err=%v", updated, err)
+	}
+}

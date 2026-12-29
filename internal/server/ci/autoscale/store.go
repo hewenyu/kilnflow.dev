@@ -538,11 +538,41 @@ func collectTemplates(rows pgx.Rows) ([]CloudTemplate, error) {
 
 // UpdateTemplate 更新模板配置。
 func (s *Store) UpdateTemplate(ctx context.Context, id int64, in TemplateInput) (*CloudTemplate, error) {
+	return s.updateTemplateOn(ctx, s.runner(), id, in)
+}
+
+// UpdateTemplateGuarded 在单事务内对模板加行锁更新；forbidActive 为 true 时，若存在非终态实例或非终态缓存盘则分别返回 *ActiveInstancesError 或 *ActiveCacheDisksError。
+func (s *Store) UpdateTemplateGuarded(ctx context.Context, id int64, in TemplateInput, forbidActive bool) (*CloudTemplate, error) {
+	if !forbidActive {
+		return s.UpdateTemplate(ctx, id, in)
+	}
+	var out *CloudTemplate
+	err := s.tx(ctx, func(tx pgx.Tx) error {
+		var lockedID int64
+		if qerr := tx.QueryRow(ctx, `SELECT id FROM cloud_templates WHERE id=$1 FOR UPDATE`, id).Scan(&lockedID); errors.Is(qerr, pgx.ErrNoRows) {
+			return ErrNotFound
+		} else if qerr != nil {
+			return qerr
+		}
+		if qerr := guardNoActiveTemplateResources(ctx, tx, id); qerr != nil {
+			return qerr
+		}
+		tpl, qerr := s.updateTemplateOn(ctx, tx, id, in)
+		if qerr != nil {
+			return qerr
+		}
+		out = tpl
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) updateTemplateOn(ctx context.Context, q store.Querier, id int64, in TemplateInput) (*CloudTemplate, error) {
 	in, err := normalizeTemplateInput(in)
 	if err != nil {
 		return nil, err
 	}
-	return scanTemplate(s.runner().QueryRow(ctx, `UPDATE cloud_templates SET
+	return scanTemplate(q.QueryRow(ctx, `UPDATE cloud_templates SET
 		provider_id=$2, name=$3, pool=$4, scale_mode=$5, platforms=$6, executors=$7,
 		cpu=$8, memory_bytes=$9, max_jobs=$10, spot=$11, hourly_cost_usd=$12, priority=$13, max_instances=$14,
 		queue_grace_seconds=$15, idle_timeout_seconds=$16, first_idle_timeout_seconds=$17, max_lifetime_seconds=$18,
@@ -859,15 +889,16 @@ func (s *Store) FinalizeTerminatedInstanceWithDiskPolicy(ctx context.Context, id
 func (s *Store) finalizeAttachedCacheDisk(ctx context.Context, tx pgx.Tx, inst *CloudInstance, terminatedAt time.Time, diskCompatible bool) error {
 	var (
 		diskID       int64
+		diskProvID   int64
 		tplID        int64
 		sizeGB       int
 		state        CacheDiskState
 		bootFailures int
 	)
-	err := tx.QueryRow(ctx, `SELECT id, template_id, size_gb, state, boot_failures
+	err := tx.QueryRow(ctx, `SELECT id, provider_id, template_id, size_gb, state, boot_failures
 		FROM cloud_cache_disks
 		WHERE attached_instance_id=$1
-		FOR UPDATE`, inst.ID).Scan(&diskID, &tplID, &sizeGB, &state, &bootFailures)
+		FOR UPDATE`, inst.ID).Scan(&diskID, &diskProvID, &tplID, &sizeGB, &state, &bootFailures)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -898,14 +929,17 @@ func (s *Store) finalizeAttachedCacheDisk(ctx context.Context, tx pgx.Tx, inst *
 
 	compatible := false
 	if diskCompatible {
-		var tplEnabled bool
-		var tplSizeGB int
-		err = tx.QueryRow(ctx, `SELECT cache_disk_enabled, cache_disk_size_gb FROM cloud_templates WHERE id=$1`, tplID).
-			Scan(&tplEnabled, &tplSizeGB)
+		var (
+			tplProvID  int64
+			tplEnabled bool
+			tplSizeGB  int
+		)
+		err = tx.QueryRow(ctx, `SELECT provider_id, cache_disk_enabled, cache_disk_size_gb FROM cloud_templates WHERE id=$1`, tplID).
+			Scan(&tplProvID, &tplEnabled, &tplSizeGB)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		compatible = err == nil && tplEnabled && tplSizeGB == sizeGB
+		compatible = err == nil && tplProvID == diskProvID && tplEnabled && tplSizeGB == sizeGB
 	}
 
 	if inst.RunnerID != nil {
@@ -1071,6 +1105,7 @@ func (s *Store) ClaimIdleCacheDiskForInstance(ctx context.Context, instanceID, t
 	d, err := scanCacheDisk(s.runner().QueryRow(ctx, `WITH picked AS (
 		SELECT id FROM cloud_cache_disks
 		WHERE template_id=$1
+			AND provider_id=(SELECT provider_id FROM cloud_instances WHERE id=$6)
 			AND state='idle'
 			AND size_gb=$2
 			AND disk_type=$3
