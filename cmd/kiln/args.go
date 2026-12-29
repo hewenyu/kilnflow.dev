@@ -113,6 +113,9 @@ func scopeFlags(fs *flag.FlagSet) func() (*apiv1.Scope, error) {
 		if *acc == "" && *repo == "" {
 			return nil, usageErrorf("需要 --account 或 --repo")
 		}
+		if *acc != "" && *repo != "" {
+			return nil, usageErrorf("--account 和 --repo 不能同时指定")
+		}
 		return &apiv1.Scope{Account: *acc, Repo: *repo, Environment: *env}, nil
 	}
 }

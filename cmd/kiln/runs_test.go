@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -493,6 +495,78 @@ func TestLogsFollowInterrupted(t *testing.T) {
 	code := a.exitCode(ctx, a.execute(ctx, []string{"logs", "-f", "7"}))
 	if code != exitInterrupted || !strings.Contains(stderr.String(), "已中断") {
 		t.Errorf("退出码 = %d，stderr = %q；期望 130 并提示已中断", code, stderr.String())
+	}
+}
+
+func TestLogsOutputAtomicAndPreservesOnError(t *testing.T) {
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "existing.log")
+	const orig = "old-content-must-stay\n"
+	if err := os.WriteFile(outPath, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 首次 RPC 失败不得截断已有文件
+	cfg, f, _ := loggedIn(t)
+	f.fail("GetJobLog", connect.NewError(connect.CodeNotFound, errors.New("job 不存在")))
+	got := runApp(t, cfg, "", "logs", "999", "-o", outPath)
+	if got.code != exitError {
+		t.Fatalf("失败退出码 = %d，期望 %d", got.code, exitError)
+	}
+	if data, err := os.ReadFile(outPath); err != nil || string(data) != orig {
+		t.Fatalf("首次 RPC 失败后原文件被破坏：content=%q err=%v", data, err)
+	}
+
+	// -f 流式中断不得破坏已有文件，且清理临时文件
+	cfg, f, _ = loggedIn(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.setOnCall(func(string) { cancel() })
+	f.reply("GetJobLog", &apiv1.GetJobLogResponse{Data: []byte("partial\n"), NextOffset: 8})
+	f.reply("GetJobLog", &apiv1.GetJobLogResponse{NextOffset: 8})
+	var stdout, stderr bytes.Buffer
+	a := newApp(strings.NewReader(""), &stdout, &stderr)
+	a.configPath = cfg
+	if code := a.exitCode(ctx, a.execute(ctx, []string{"logs", "-f", "7", "-o", outPath})); code != exitInterrupted {
+		t.Fatalf("中断退出码 = %d，期望 %d；stderr=%q", code, exitInterrupted, stderr.String())
+	}
+	if data, err := os.ReadFile(outPath); err != nil || string(data) != orig {
+		t.Fatalf("流式中断后原文件被破坏：content=%q err=%v", data, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("应清理临时文件只留目标文件，实际 %v (%v)", entries, err)
+	}
+
+	// 成功完成后原子替换目标文件
+	cfg, f, _ = loggedIn(t)
+	f.reply("GetJobLog", &apiv1.GetJobLogResponse{Data: []byte("new-log\n"), NextOffset: 8})
+	f.reply("GetJobLog", &apiv1.GetJobLogResponse{NextOffset: 8, Finished: true})
+	got = runApp(t, cfg, "", "logs", "7", "-o", outPath)
+	if got.code != exitOK {
+		t.Fatalf("写入日志失败：code=%d stderr=%q", got.code, got.stderr)
+	}
+	if data, err := os.ReadFile(outPath); err != nil || string(data) != "new-log\n" {
+		t.Fatalf("成功写入内容 = %q (%v)", data, err)
+	}
+}
+
+func TestRunsTextPaginationCursors(t *testing.T) {
+	cfg, f, _ := loggedIn(t)
+	f.reply("ListRuns", &apiv1.ListRunsResponse{
+		Runs:       []*apiv1.Run{{Id: 20, State: "succeeded", Repo: "o/r", Workflow: "ci", Event: "push", Ref: "refs/heads/main", Sha: testSHA}},
+		HasMore:    false,
+		NextAfter:  20,
+		NextBefore: 15,
+	})
+	got := runApp(t, cfg, "", "runs", "--after", "10")
+	if got.code != exitOK {
+		t.Fatalf("退出码 = %d，stderr = %q", got.code, got.stderr)
+	}
+	for _, want := range []string{"较新一页：kiln runs --after 20", "更早一页：kiln runs --before 15"} {
+		if !strings.Contains(got.stdout, want) {
+			t.Errorf("输出缺少游标提示 %q：\n%s", want, got.stdout)
+		}
 	}
 }
 

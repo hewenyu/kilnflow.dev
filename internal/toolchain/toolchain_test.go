@@ -112,12 +112,16 @@ func TestHashURL(t *testing.T) {
 	good := "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
 	ctx := context.Background()
 
-	d, err := hashURL(ctx, srv.URL, good)
+	sc, err := defaultScope("pnpm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := hashURL(ctx, sc, srv.URL, good)
 	if err != nil || d != cas.Digest(body) {
 		t.Fatalf("hashURL = %s, %v", d, err)
 	}
 	for _, integrity := range []string{"", "sha1-abc", "sha512-" + base64.StdEncoding.EncodeToString(make([]byte, 64))} {
-		if _, err := hashURL(ctx, srv.URL, integrity); err == nil {
+		if _, err := hashURL(ctx, sc, srv.URL, integrity); err == nil {
 			t.Errorf("integrity %q：期望校验失败", integrity)
 		}
 	}

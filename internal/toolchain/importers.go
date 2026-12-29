@@ -524,6 +524,16 @@ func resolveNPMPackageTarball(rawTarball, cleanBase string) (string, error) {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
 		return "", errors.New("版本元数据中的 dist.tarball 地址无效")
 	}
+	baseURL, err := url.Parse(cleanBase)
+	if err != nil || baseURL.Hostname() == "" {
+		return "", errors.New("无效的下载源地址")
+	}
+	if strings.EqualFold(baseURL.Scheme, "https") && !strings.EqualFold(u.Scheme, "https") {
+		return "", errors.New("版本元数据中的 dist.tarball 不允许从 https 降级为明文 http")
+	}
+	if !sameOrigin(u, baseURL) {
+		return "", errors.New("版本元数据中的 dist.tarball 与生效源不同源")
+	}
 	return rawTarball, nil
 }
 

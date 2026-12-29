@@ -142,7 +142,7 @@ func (d *decoder) parseNpmTarget(c *yaml.Node) NpmTarget {
 		"name":  func(_, v *yaml.Node) { t.Name = d.str(v) },
 		"files": func(_, v *yaml.Node) { t.Files = d.strList(v) },
 		"package": func(_, v *yaml.Node) {
-			m, ok := toValue(v).(map[string]any)
+			m, ok := d.toValue(v, "npm[].package").(map[string]any)
 			if !ok {
 				d.errAt(v, "npm[].package 应为映射（合并进 package.json 的字段）")
 				return
@@ -237,7 +237,7 @@ func (d *decoder) parseRuntimeTarget(c *yaml.Node) RuntimeTarget {
 		"version":  func(_, v *yaml.Node) { t.Version = d.str(v) },
 		"platform": func(_, v *yaml.Node) { t.Platform = d.str(v) },
 		"env": func(_, v *yaml.Node) {
-			if m, ok := toValue(v).(map[string]any); ok {
+			if m, ok := d.toValue(v, "runtimes[].env").(map[string]any); ok {
 				t.Env = m
 			}
 		},

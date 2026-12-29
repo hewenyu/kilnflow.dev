@@ -84,6 +84,9 @@ func (ins *Installer) baseHTTPClient() *http.Client {
 func (ins *Installer) goIndexFor(rawURL string) *indexCache[goRelease] {
 	ins.mu.Lock()
 	defer ins.mu.Unlock()
+	if ins.goIndex == nil {
+		ins.goIndex = map[string]*indexCache[goRelease]{}
+	}
 	c, ok := ins.goIndex[rawURL]
 	if !ok {
 		c = &indexCache[goRelease]{url: rawURL}
@@ -95,6 +98,9 @@ func (ins *Installer) goIndexFor(rawURL string) *indexCache[goRelease] {
 func (ins *Installer) nodeIndexFor(rawURL string) *indexCache[nodeRelease] {
 	ins.mu.Lock()
 	defer ins.mu.Unlock()
+	if ins.nodeIndex == nil {
+		ins.nodeIndex = map[string]*indexCache[nodeRelease]{}
+	}
 	c, ok := ins.nodeIndex[rawURL]
 	if !ok {
 		c = &indexCache[nodeRelease]{url: rawURL}
@@ -319,24 +325,20 @@ func download(ctx context.Context, sc *sourceScope, rawURL string, w io.Writer) 
 }
 
 func hashArtifact(ctx context.Context, name string, art artifact) (string, error) {
+	sc, err := defaultScope(name)
+	if err != nil {
+		return "", err
+	}
 	if art.NoUpstreamChecksum {
-		sc, err := defaultScope(name)
-		if err != nil {
-			return "", err
-		}
 		return download(ctx, sc, art.URL, io.Discard)
 	}
-	return hashURL(ctx, art.URL, art.Integrity)
+	return hashURL(ctx, sc, art.URL, art.Integrity)
 }
 
-func hashURL(ctx context.Context, rawURL, integrity string) (string, error) {
+func hashURL(ctx context.Context, sc *sourceScope, rawURL, integrity string) (string, error) {
 	want, ok := strings.CutPrefix(integrity, "sha512-")
 	if !ok {
 		return "", fmt.Errorf("%s 没有 sha512 integrity（%q），无法校验", redact.URL(rawURL), integrity)
-	}
-	sc, err := defaultScope("pnpm")
-	if err != nil {
-		return "", err
 	}
 	h512 := sha512.New()
 	digest, err := download(ctx, sc, rawURL, h512)

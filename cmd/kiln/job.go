@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -453,7 +456,7 @@ func (a *app) jobDownload(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("构造下载请求：%w", err)
 	}
-	hc := &http.Client{Timeout: apiTimeout, CheckRedirect: gh.SafeRedirect}
+	hc := downloadHTTPClient()
 	httpResp, err := hc.Do(httpReq)
 	if err != nil {
 		return fmt.Errorf("下载产物：%w", err)
@@ -463,19 +466,23 @@ func (a *app) jobDownload(ctx context.Context, args []string) error {
 		body, _ := io.ReadAll(io.LimitReader(httpResp.Body, 4096))
 		return fmt.Errorf("下载产物失败（HTTP %d）：%s", httpResp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	var written int64
+	h := sha256.New()
+	verifyDownload := func(written int64) error {
+		if want := resp.Msg.SizeBytes; want > 0 && written != want {
+			return fmt.Errorf("下载产物大小不符：实际 %d 字节，期望 %d 字节", written, want)
+		}
+		if want := resp.Msg.Digest; want != "" {
+			got := "sha256:" + hex.EncodeToString(h.Sum(nil))
+			if got != want {
+				return fmt.Errorf("下载产物摘要不符：实际 %s，期望 %s", got, want)
+			}
+		}
+		return nil
+	}
 	if *outFile != "" {
-		f, err := os.Create(*outFile)
+		written, err := writeVerifiedDownloadFile(*outFile, httpResp.Body, h, verifyDownload)
 		if err != nil {
-			return fmt.Errorf("创建文件 %s：%w", *outFile, err)
-		}
-		written, err = io.Copy(f, httpResp.Body)
-		cerr := f.Close()
-		if err != nil {
-			return fmt.Errorf("写入文件 %s：%w", *outFile, err)
-		}
-		if cerr != nil {
-			return fmt.Errorf("关闭文件 %s：%w", *outFile, cerr)
+			return err
 		}
 		if a.jsonOutput {
 			return a.writeJSON(map[string]any{
@@ -493,10 +500,55 @@ func (a *app) jobDownload(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.stdout, "已下载 %s（%s）到 %s\n", resp.Msg.Filename, bytesize.Format(written), *outFile)
 		return nil
 	}
-	if _, err := io.Copy(a.stdout, httpResp.Body); err != nil {
+	written, err := io.Copy(io.MultiWriter(a.stdout, h), httpResp.Body)
+	if err != nil {
 		return fmt.Errorf("写出产物：%w", err)
 	}
-	return nil
+	return verifyDownload(written)
+}
+
+func writeVerifiedDownloadFile(dstPath string, body io.Reader, h io.Writer, verify func(int64) error) (int64, error) {
+	f, err := os.CreateTemp(filepath.Dir(dstPath), ".kiln-dl-*")
+	if err != nil {
+		return 0, fmt.Errorf("创建临时文件 %s：%w", dstPath, err)
+	}
+	tmpPath := f.Name()
+	defer func() {
+		if f != nil {
+			_ = f.Close()
+		}
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	written, err := io.Copy(io.MultiWriter(f, h), body)
+	cerr := f.Close()
+	f = nil
+	if err != nil {
+		return 0, fmt.Errorf("写入文件 %s：%w", dstPath, err)
+	}
+	if cerr != nil {
+		return 0, fmt.Errorf("关闭文件 %s：%w", dstPath, cerr)
+	}
+	if err := verify(written); err != nil {
+		return 0, err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return 0, fmt.Errorf("保存文件 %s：%w", dstPath, err)
+	}
+	tmpPath = ""
+	return written, nil
+}
+
+func downloadHTTPClient() *http.Client {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{Proxy: http.ProxyFromEnvironment}
+	}
+	tr.ResponseHeaderTimeout = apiTimeout
+	return &http.Client{Transport: tr, CheckRedirect: gh.SafeRedirect}
 }
 
 // formatUnixShort 用于 CLI 简短时间戳显示。

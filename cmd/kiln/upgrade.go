@@ -28,73 +28,137 @@ var requestStateText = map[string]string{
 // runnerUpgrade 是 Runner 按台升级（PLAN #27.14）。
 func (a *app) runnerUpgrade(ctx context.Context, args []string) error {
 	sub, rest := splitSub(args)
-	var call func(apiv1connect.AdminServiceClient) error
-	switch {
-	case sub == "":
+	if sub == "-h" || sub == "--help" || sub == "help" {
+		fmt.Fprintln(a.stdout, runnerUpgradeUsage)
+		return nil
+	}
+	var (
+		call func(apiv1connect.AdminServiceClient) error
+		err  error
+	)
+	switch sub {
+	case "":
 		call = a.showRunnerUpgrade(ctx)
-	case sub == "start" && (len(rest) == 1 || len(rest) == 2):
-		version := ""
-		if len(rest) == 2 {
-			version = rest[1]
-		}
-		call = a.requestRunnerUpgrade(ctx, rest[0], version)
-	case sub == "cancel" && len(rest) == 1:
-		call = func(cl apiv1connect.AdminServiceClient) error {
-			resp, err := cl.CancelRunnerUpgrade(ctx, req(&apiv1.CancelRunnerUpgradeRequest{Runner: rest[0]}))
-			if err != nil {
-				return err
-			}
-			if a.jsonOutput {
-				return a.writeJSON(map[string]any{"ok": true, "runner": rest[0], "request": resp.Msg.GetRequest()})
-			}
-			fmt.Fprintf(a.stdout, "已取消 %s 升级到 %s\n", rest[0], resp.Msg.GetRequest().GetVersion())
-			return nil
-		}
-	case sub == "check" && len(rest) <= 1:
-		runner := ""
-		if len(rest) == 1 {
-			runner = rest[0]
-		}
-		call = func(cl apiv1connect.AdminServiceClient) error {
-			resp, err := cl.CheckRunnerUpgrade(ctx, req(&apiv1.CheckRunnerUpgradeRequest{Runner: runner}))
-			if err != nil {
-				return err
-			}
-			if a.jsonOutput {
-				return a.writeJSON(map[string]any{"ok": true, "runner": runner, "count": resp.Msg.Count})
-			}
-			fmt.Fprintf(a.stdout, "已请求 %d 台 Runner 查询最新版本（下一次连接 Server 时查询）\n", resp.Msg.Count)
-			return nil
-		}
-	case sub == "registry" && len(rest) == 1:
-		registry := rest[0]
-		if registry == "default" {
-			registry = ""
-		}
-		call = func(cl apiv1connect.AdminServiceClient) error {
-			if _, err := cl.SetRunnerUpgradeRegistry(ctx, req(&apiv1.SetRunnerUpgradeRegistryRequest{Registry: registry})); err != nil {
-				return err
-			}
-			if a.jsonOutput {
-				return a.writeJSON(map[string]any{"ok": true, "registry": registry})
-			}
-			if registry == "" {
-				fmt.Fprintln(a.stdout, "Runner 使用官方 registry")
-			} else {
-				fmt.Fprintf(a.stdout, "Runner 使用 registry %s\n", registry)
-			}
-			return nil
-		}
-	case len(args) == 1 && !upgradeSubcommands[sub]:
-		call = a.requestRunnerUpgrade(ctx, sub, "")
+	case "start":
+		call, err = a.parseRunnerUpgradeStart(ctx, rest)
+	case "cancel":
+		call, err = a.parseRunnerUpgradeCancel(ctx, rest)
+	case "check":
+		call, err = a.parseRunnerUpgradeCheck(ctx, rest)
+	case "registry":
+		call, err = a.parseRunnerUpgradeRegistry(ctx, rest)
 	default:
-		return usageErrorf(runnerUpgradeUsage)
+		call, err = a.parseRunnerUpgradeShorthand(ctx, args)
+	}
+	if err != nil {
+		return err
 	}
 	cl, err := a.client()
 	if err != nil {
 		return err
 	}
 	return call(cl)
+}
+
+func (a *app) parseRunnerUpgradeStart(ctx context.Context, rest []string) (func(apiv1connect.AdminServiceClient) error, error) {
+	pos, err := a.parse(newFlags("runner upgrade start"), rest)
+	if err != nil {
+		return nil, err
+	}
+	if len(pos) < 1 || len(pos) > 2 {
+		return nil, usageErrorf("用法：kiln runner upgrade start RUNNER [VERSION]")
+	}
+	version := ""
+	if len(pos) == 2 {
+		version = pos[1]
+	}
+	return a.requestRunnerUpgrade(ctx, pos[0], version), nil
+}
+
+func (a *app) parseRunnerUpgradeCancel(ctx context.Context, rest []string) (func(apiv1connect.AdminServiceClient) error, error) {
+	pos, err := a.parse(newFlags("runner upgrade cancel"), rest)
+	if err != nil {
+		return nil, err
+	}
+	if err := exactArgs(pos, 1, "runner upgrade cancel RUNNER"); err != nil {
+		return nil, err
+	}
+	runner := pos[0]
+	return func(cl apiv1connect.AdminServiceClient) error {
+		resp, err := cl.CancelRunnerUpgrade(ctx, req(&apiv1.CancelRunnerUpgradeRequest{Runner: runner}))
+		if err != nil {
+			return err
+		}
+		if a.jsonOutput {
+			return a.writeJSON(map[string]any{"ok": true, "runner": runner, "request": resp.Msg.GetRequest()})
+		}
+		fmt.Fprintf(a.stdout, "已取消 %s 升级到 %s\n", runner, resp.Msg.GetRequest().GetVersion())
+		return nil
+	}, nil
+}
+
+func (a *app) parseRunnerUpgradeCheck(ctx context.Context, rest []string) (func(apiv1connect.AdminServiceClient) error, error) {
+	pos, err := a.parse(newFlags("runner upgrade check"), rest)
+	if err != nil {
+		return nil, err
+	}
+	if len(pos) > 1 {
+		return nil, usageErrorf("用法：kiln runner upgrade check [RUNNER]")
+	}
+	runner := ""
+	if len(pos) == 1 {
+		runner = pos[0]
+	}
+	return func(cl apiv1connect.AdminServiceClient) error {
+		resp, err := cl.CheckRunnerUpgrade(ctx, req(&apiv1.CheckRunnerUpgradeRequest{Runner: runner}))
+		if err != nil {
+			return err
+		}
+		if a.jsonOutput {
+			return a.writeJSON(map[string]any{"ok": true, "runner": runner, "count": resp.Msg.Count})
+		}
+		fmt.Fprintf(a.stdout, "已请求 %d 台 Runner 查询最新版本（下一次连接 Server 时查询）\n", resp.Msg.Count)
+		return nil
+	}, nil
+}
+
+func (a *app) parseRunnerUpgradeRegistry(ctx context.Context, rest []string) (func(apiv1connect.AdminServiceClient) error, error) {
+	pos, err := a.parse(newFlags("runner upgrade registry"), rest)
+	if err != nil {
+		return nil, err
+	}
+	if err := exactArgs(pos, 1, "runner upgrade registry URL|default"); err != nil {
+		return nil, err
+	}
+	registry := pos[0]
+	if registry == "default" {
+		registry = ""
+	}
+	return func(cl apiv1connect.AdminServiceClient) error {
+		if _, err := cl.SetRunnerUpgradeRegistry(ctx, req(&apiv1.SetRunnerUpgradeRegistryRequest{Registry: registry})); err != nil {
+			return err
+		}
+		if a.jsonOutput {
+			return a.writeJSON(map[string]any{"ok": true, "registry": registry})
+		}
+		if registry == "" {
+			fmt.Fprintln(a.stdout, "Runner 使用官方 registry")
+		} else {
+			fmt.Fprintf(a.stdout, "Runner 使用 registry %s\n", registry)
+		}
+		return nil
+	}, nil
+}
+
+func (a *app) parseRunnerUpgradeShorthand(ctx context.Context, args []string) (func(apiv1connect.AdminServiceClient) error, error) {
+	pos, err := a.parse(newFlags("runner upgrade"), args)
+	if err != nil {
+		return nil, err
+	}
+	if len(pos) != 1 || upgradeSubcommands[pos[0]] {
+		return nil, usageErrorf(runnerUpgradeUsage)
+	}
+	return a.requestRunnerUpgrade(ctx, pos[0], ""), nil
 }
 
 // upgradeSubcommands 是 runner upgrade 的子命令：与它们同名的 Runner 只能用 start RUNNER 升级。

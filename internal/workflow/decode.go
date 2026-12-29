@@ -113,10 +113,6 @@ func (d *decoder) fields(n *yaml.Node, what string, hs handlers, hints map[strin
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], resolve(n.Content[i+1])
 		key := k.Value
-		if k.Tag == tagMerge {
-			d.errAt(k, "不支持 YAML 合并键 <<")
-			continue
-		}
 		if !d.uniqueKey(seen, k, what) {
 			continue
 		}
@@ -133,9 +129,13 @@ func (d *decoder) fields(n *yaml.Node, what string, hs handlers, hints map[strin
 	}
 }
 
-// uniqueKey 记录映射的键 k，重复时报错并返回 false。yaml.v3 解码到 yaml.Node 时不检查重复的键，
+// uniqueKey 记录映射的键 k，遇合并键 << 或重复键时报错并返回 false。yaml.v3 解码到 yaml.Node 时不检查重复的键，
 // 不检查时后写的值会静默覆盖先写的（Actions 对重复的键报错）。
 func (d *decoder) uniqueKey(seen map[string]bool, k *yaml.Node, what string) bool {
+	if k.Tag == tagMerge {
+		d.errAt(k, "不支持 YAML 合并键 <<")
+		return false
+	}
 	if seen[k.Value] {
 		d.errAt(k, "%s 中字段 %s 重复", what, k.Value)
 		return false
@@ -256,8 +256,8 @@ func (d *decoder) strMap(n *yaml.Node, what string) *OrderedMap {
 	return m
 }
 
-// toValue 把 YAML 节点转换成表达式可用的值。
-func toValue(n *yaml.Node) any {
+// toValue 把 YAML 节点转换成表达式可用的值，并校验嵌套映射中不含重复键与合并键 <<。
+func (d *decoder) toValue(n *yaml.Node, what string) any {
 	n = resolve(n)
 	if n == nil {
 		return nil
@@ -268,13 +268,18 @@ func toValue(n *yaml.Node) any {
 	case yaml.SequenceNode:
 		out := make([]any, 0, len(n.Content))
 		for _, c := range n.Content {
-			out = append(out, toValue(c))
+			out = append(out, d.toValue(c, what))
 		}
 		return out
 	case yaml.MappingNode:
 		m := map[string]any{}
+		seen := map[string]bool{}
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			m[n.Content[i].Value] = toValue(n.Content[i+1])
+			k := n.Content[i]
+			if !d.uniqueKey(seen, k, what) {
+				continue
+			}
+			m[k.Value] = d.toValue(n.Content[i+1], what+"."+k.Value)
 		}
 		return m
 	}

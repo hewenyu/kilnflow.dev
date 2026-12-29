@@ -14,30 +14,44 @@ import (
 // release.npm 发布到 @<scope>/<name>，registry、scope、token 都来自这里，workflow 中不写凭据。
 func (a *app) npmCmd(ctx context.Context, args []string) error {
 	sub, rest := splitSub(args)
-	fs := newFlags("npm " + sub)
-	account := fs.String("account", "", "账号（GitHub 用户或组织）")
-	scope := fs.String("scope", "", "npm scope，如 @your-scope")
-	registry := fs.String("registry", "", "registry 地址（默认 https://registry.npmjs.org/）")
-	pos, err := a.parse(fs, rest)
-	if err != nil {
-		return err
-	}
+	var account, scope, registry string
 	switch sub {
 	case "set":
+		fs := newFlags("npm set")
+		accF := fs.String("account", "", "账号（GitHub 用户或组织）")
+		scopeF := fs.String("scope", "", "npm scope，如 @your-scope")
+		regF := fs.String("registry", "", "registry 地址（默认 https://registry.npmjs.org/）")
+		pos, err := a.parse(fs, rest)
+		if err != nil {
+			return err
+		}
 		if len(pos) > 0 {
 			return usageErrorf("多余的参数：npm token 仅从标准输入读取，不要写在命令行参数中")
 		}
-		if *account == "" || *scope == "" {
+		account, scope, registry = *accF, *scopeF, *regF
+		if account == "" || scope == "" {
 			return usageErrorf("用法：kiln npm set --account A --scope @SCOPE [--registry URL]（token 从标准输入读取）")
 		}
 	case "delete":
+		fs := newFlags("npm delete")
+		accF := fs.String("account", "", "账号（GitHub 用户或组织）")
+		pos, err := a.parse(fs, rest)
+		if err != nil {
+			return err
+		}
 		if err := noExtraArgs(pos, "npm delete --account A"); err != nil {
 			return err
 		}
-		if *account == "" {
+		account = *accF
+		if account == "" {
 			return usageErrorf("用法：kiln npm delete --account A")
 		}
 	case "list", "":
+		fs := newFlags("npm list")
+		pos, err := a.parse(fs, rest)
+		if err != nil {
+			return err
+		}
 		if err := noExtraArgs(pos, "npm list"); err != nil {
 			return err
 		}
@@ -66,7 +80,7 @@ func (a *app) npmCmd(ctx context.Context, args []string) error {
 		if token == "" {
 			return usageErrorf("token 为空")
 		}
-		resp, err := cl.SetNpmAccount(ctx, req(&apiv1.SetNpmAccountRequest{Account: *account, Scope: *scope, Registry: *registry, Token: token}))
+		resp, err := cl.SetNpmAccount(ctx, req(&apiv1.SetNpmAccountRequest{Account: account, Scope: scope, Registry: registry, Token: token}))
 		if err != nil {
 			return err
 		}
@@ -85,13 +99,13 @@ func (a *app) npmCmd(ctx context.Context, args []string) error {
 		}
 		fmt.Fprintf(a.stdout, "已保存 %s 的 npm 配置：%s（%s）\n", acct.GetAccount(), acct.GetScope(), acct.GetRegistry())
 	case "delete":
-		if _, err := cl.DeleteNpmAccount(ctx, req(&apiv1.DeleteNpmAccountRequest{Account: *account})); err != nil {
+		if _, err := cl.DeleteNpmAccount(ctx, req(&apiv1.DeleteNpmAccountRequest{Account: account})); err != nil {
 			return err
 		}
 		if a.jsonOutput {
-			return a.writeJSON(map[string]any{"ok": true, "account": *account, "deleted": true})
+			return a.writeJSON(map[string]any{"ok": true, "account": account, "deleted": true})
 		}
-		fmt.Fprintln(a.stdout, "已删除", *account, "的 npm 配置")
+		fmt.Fprintln(a.stdout, "已删除", account, "的 npm 配置")
 	default:
 		resp, err := cl.ListNpmAccounts(ctx, req(&apiv1.ListNpmAccountsRequest{}))
 		if err != nil {

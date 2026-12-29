@@ -163,9 +163,32 @@ func TestRunnerUpgradeCommands(t *testing.T) {
 		{"runner", "upgrade", "cancel"},
 		{"runner", "upgrade", "registry"},
 		{"runner", "upgrade", "check", "a", "b"},
+		{"runner", "upgrade", "--bogus"},
+		{"runner", "upgrade", "start", "--bogus", "mini"},
+		{"runner", "upgrade", "cancel", "--bogus", "mini"},
+		{"runner", "upgrade", "check", "--bogus"},
+		{"runner", "upgrade", "registry", "--bogus"},
 	} {
-		if got := runApp(t, cfg, "", args...); got.code != exitUsage {
-			t.Errorf("%v：退出码 %d，想要用法错误", args, got.code)
+		cfg2, f2, _ := loggedIn(t)
+		if got := runApp(t, cfg2, "", args...); got.code != exitUsage {
+			t.Errorf("%v：退出码 %d，想要用法错误；stderr=%q", args, got.code, got.stderr)
 		}
+		wantNoCalls(t, f2)
+	}
+	for _, args := range [][]string{
+		{"runner", "upgrade", "--help"},
+		{"runner", "upgrade", "-h"},
+		{"runner", "upgrade", "help"},
+		{"runner", "upgrade", "start", "--help"},
+		{"runner", "upgrade", "cancel", "--help"},
+		{"runner", "upgrade", "check", "--help"},
+		{"runner", "upgrade", "registry", "--help"},
+	} {
+		cfg2, f2, _ := loggedIn(t)
+		got := runApp(t, cfg2, "", args...)
+		if got.code != exitOK || got.stdout == "" {
+			t.Errorf("%v：退出码 %d，stdout=%q stderr=%q；期望退出 0 并打印帮助", args, got.code, got.stdout, got.stderr)
+		}
+		wantNoCalls(t, f2)
 	}
 }

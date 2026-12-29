@@ -264,6 +264,12 @@ func TestFilterPattern(t *testing.T) {
 		{"**/migrate-*.sql", "db/migrate-v1/x.sql", false},
 		{`\*.md`, "*.md", true},
 		{`\*.md`, "a.md", false},
+		{"[]a]", "]", true},
+		{"[]a]", "a", true},
+		{"[]a]", "b", false},
+		{"[^]a]", "b", true},
+		{"[^]a]", "]", false},
+		{"[^]a]", "a", false},
 		{"{a,b}", "{a,b}", true}, // 不支持花括号展开，按字面匹配
 		{"(x)", "(x)", true},     // 正则的特殊字符按字面匹配
 	}
@@ -278,7 +284,7 @@ func TestFilterPattern(t *testing.T) {
 		})
 	}
 
-	for _, p := range []string{"[a", "a/[x", `a\`, "!*["} {
+	for _, p := range []string{"[a", "a/[x", `a\`, "!*[", "[]", "[^]"} {
 		t.Run("无效/"+p, func(t *testing.T) {
 			if validFilterPattern(p) {
 				t.Errorf("模式 %q 应无效", p)

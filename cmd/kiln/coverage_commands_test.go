@@ -124,9 +124,10 @@ func TestJobAndDownloadCLI(t *testing.T) {
 	}
 
 	// job download 落盘 + --json
+	artifactDigest := sha256Digest([]byte(artifactBody))
 	outPath := filepath.Join(t.TempDir(), "kiln.bin")
 	f.reply("GetJobOutputDownloadURL", &apiv1.GetJobOutputDownloadURLResponse{
-		Url: casSrv.URL + "/cas/sha256:abc", Digest: "sha256:abc", Filename: "kiln", SizeBytes: int64(len(artifactBody)), ExpiresAt: time.Now().Add(5 * time.Minute).Unix(),
+		Url: casSrv.URL + "/cas/sha256:abc", Digest: artifactDigest, Filename: "kiln", SizeBytes: int64(len(artifactBody)), ExpiresAt: time.Now().Add(5 * time.Minute).Unix(),
 	})
 	got = runApp(t, cfg, "", "job", "download", "11", "--output", "dist", "--path", "bin/kiln", "-o", outPath, "--json")
 	if got.code != exitOK || !strings.Contains(got.stdout, `"saved_to"`) {
@@ -139,7 +140,7 @@ func TestJobAndDownloadCLI(t *testing.T) {
 
 	// job download 写 stdout（非 json）
 	f.reply("GetJobOutputDownloadURL", &apiv1.GetJobOutputDownloadURLResponse{
-		Url: casSrv.URL + "/cas/sha256:abc", Digest: "sha256:abc", Filename: "kiln", SizeBytes: int64(len(artifactBody)),
+		Url: casSrv.URL + "/cas/sha256:abc", Digest: artifactDigest, Filename: "kiln", SizeBytes: int64(len(artifactBody)),
 	})
 	got = runApp(t, cfg, "", "job", "download", "11", "--output", "dist", "--path", "bin/kiln")
 	if got.code != exitOK || got.stdout != artifactBody {
