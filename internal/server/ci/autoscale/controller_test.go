@@ -2689,3 +2689,160 @@ func TestParseTemplateCacheConfigAndDiskNaming(t *testing.T) {
 		}
 	}
 }
+
+type multiProjectFakeDriver struct {
+	providers map[string]*fakecloud.Provider
+}
+
+func (d *multiProjectFakeDriver) Kind() cloud.Kind { return cloud.KindGCP }
+func (d *multiProjectFakeDriver) ValidateProviderConfig(_, _ []byte) (string, error) {
+	return "hint", nil
+}
+func (d *multiProjectFakeDriver) ValidateTemplateConfig(_ []byte) error { return nil }
+
+func (d *multiProjectFakeDriver) Open(cfgJSON, _ []byte) (cloud.Provider, error) {
+	var cfg struct {
+		ProjectID string `json:"project_id"`
+	}
+	if err := json.Unmarshal(cfgJSON, &cfg); err != nil {
+		return nil, err
+	}
+	p, ok := d.providers[cfg.ProjectID]
+	if !ok {
+		return nil, fmt.Errorf("unknown project %q", cfg.ProjectID)
+	}
+	return p, nil
+}
+
+func TestController_CacheDiskCrossProviderMigrationReclaimsOnOldProvider(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	fakeP1 := fakecloud.NewProvider(cloud.KindGCP)
+	fakeP1.SetClusterTag("cluster-p1")
+	fakeP1.SetNow(h.Now)
+	fakeP2 := fakecloud.NewProvider(cloud.KindGCP)
+	fakeP2.SetClusterTag("cluster-p2")
+	fakeP2.SetNow(h.Now)
+
+	h.ctrl = NewController(ControllerConfig{
+		Interval:           30 * time.Second,
+		OrphanInterval:     5 * time.Minute,
+		BootTimeout:        12 * time.Minute,
+		StockoutCooldown:   2 * time.Minute,
+		GlobalMaxInstances: 10,
+		PublicURL:          "https://ci.example.com",
+		ClusterTag:         "kiln",
+		OrphanGrace:        2 * time.Minute,
+		Now:                h.Now,
+	}, ControllerDeps{
+		DB:       h.db,
+		Store:    h.store,
+		Registry: cloud.NewRegistry(&multiProjectFakeDriver{providers: map[string]*fakecloud.Provider{"proj-a": fakeP1, "proj-b": fakeP2}}),
+		Hub:      h.hub,
+		Log:      slog.New(slog.DiscardHandler),
+	})
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov1, err := h.store.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-proj-a", Kind: string(cloud.KindGCP), Enabled: true, MaxInstances: 5,
+		Config:          json.RawMessage(`{"project_id":"proj-a","cluster_tag":"cluster-p1"}`),
+		Credentials:     []byte(`{"client_email":"a@proj-a.iam.gserviceaccount.com"}`),
+		CredentialsHint: "a@proj-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov2, err := h.store.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-proj-b", Kind: string(cloud.KindGCP), Enabled: true, MaxInstances: 5,
+		Config:          json.RawMessage(`{"project_id":"proj-b","cluster_tag":"cluster-p2"}`),
+		Credentials:     []byte(`{"client_email":"b@proj-b.iam.gserviceaccount.com"}`),
+		CredentialsHint: "b@proj-b",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tpl := h.addCacheDiskTemplate(prov1.ID, "linux-migrate", 4, 60, `{"disk_type":"pd-balanced","zones":["us-central1-a"]}`)
+
+	// 在旧账号 prov1 下预置：1 块 idle 盘 + 1 台 draining 实例及其 attached 盘。
+	idleRef := "fake://gcp/zones/us-central1-a/disks/kiln-cache-p1-idle"
+	fakeP1.SeedDisk(cloud.RemoteDisk{Name: "kiln-cache-p1-idle", Zone: "us-central1-a", ProviderRef: idleRef, CreatedAt: h.Now()})
+	var idleDiskID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state, last_used_at
+	) VALUES ($1,$2,'kiln-cache-p1-idle','us-central1-a',$3,60,'pd-balanced','idle',$4) RETURNING id`,
+		prov1.ID, tpl.ID, idleRef, h.Now()).Scan(&idleDiskID); err != nil {
+		t.Fatal(err)
+	}
+
+	oldInst, _, _, err := h.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: prov1.ID, TemplateID: tpl.ID, Name: "vm-p1-old", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldVMRef := "fake://gcp/zones/us-central1-a/instances/vm-p1-old"
+	fakeP1.SeedInstance(cloud.RemoteInstance{Name: "vm-p1-old", Zone: "us-central1-a", ProviderRef: oldVMRef})
+	if err := h.store.MarkInstanceBooting(ctx, oldInst.ID, "us-central1-a", oldVMRef); err != nil {
+		t.Fatal(err)
+	}
+	attDisk, err := h.store.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: prov1.ID, TemplateID: tpl.ID, InstanceID: oldInst.ID,
+		Name: "kiln-cache-p1-att", SizeGB: 60, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attRef := "fake://gcp/zones/us-central1-a/disks/kiln-cache-p1-att"
+	fakeP1.SeedDisk(cloud.RemoteDisk{Name: attDisk.Name, Zone: "us-central1-a", ProviderRef: attRef, Users: []string{oldVMRef}})
+	if err := h.store.ConfirmCacheDiskAttached(ctx, attDisk.ID, "us-central1-a", attRef); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.DrainInstanceAndRunner(ctx, oldInst.ID, "idle"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 将模板归属切换到新账号 prov2（模拟历史或异常跨账号迁移），并入队 1 个待扩容任务。
+	if _, err := h.store.UpdateTemplate(ctx, tpl.ID, TemplateInput{
+		ProviderID: prov2.ID, Name: tpl.Name, ScaleMode: ScaleModeAuto,
+		Platforms: tpl.Platforms, Executors: tpl.Executors, CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes,
+		MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
+		CacheDiskEnabled: true, CacheDiskSizeGB: 60,
+		ProviderConfig: json.RawMessage(`{"disk_type":"pd-balanced","zones":["us-central1-a"]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+
+	mustReconcile(t, h)
+
+	// 旧账号的 idle 盘与刚解绑盘均应经旧账号 prov1 删除进入 deleted，新账号 prov2 不得收到删盘或跨账号复用请求。
+	for _, id := range []int64{idleDiskID, attDisk.ID} {
+		got, err := h.store.GetCacheDisk(ctx, id)
+		if err != nil || got.State != CacheDiskDeleted {
+			t.Fatalf("旧账号盘 %d 应在同轮转为 deleted：%+v err=%v", id, got, err)
+		}
+	}
+	if len(fakeP1.Disks()) != 0 || len(fakeP1.Instances()) != 0 {
+		t.Fatalf("旧账号 prov1 的 VM 与两块旧盘均应被清理：insts=%+v disks=%+v", fakeP1.Instances(), fakeP1.Disks())
+	}
+	if len(fakeP1.DeletedDisks()) != 2 || len(fakeP2.DeletedDisks()) != 0 {
+		t.Fatalf("删盘必须走旧账号 prov1 且不触碰 prov2：p1=%+v p2=%+v", fakeP1.DeletedDisks(), fakeP2.DeletedDisks())
+	}
+	createdP2 := fakeP2.Created()
+	if len(createdP2) != 1 || createdP2[0].Spec.CacheDisk == nil || createdP2[0].Spec.CacheDisk.ProviderRef != "" {
+		t.Fatalf("新账号 prov2 应原子新建专属缓存盘，绝不跨账号挂载旧盘：%+v", createdP2)
+	}
+	newInst, err := h.store.GetInstanceByName(ctx, createdP2[0].Spec.Name)
+	if err != nil || newInst.ProviderID != prov2.ID || newInst.CacheDiskID == nil {
+		t.Fatalf("新实例应归属 prov2 并绑定新盘：%+v err=%v", newInst, err)
+	}
+	newDisk, err := h.store.GetCacheDisk(ctx, *newInst.CacheDiskID)
+	if err != nil || newDisk.ProviderID != prov2.ID || newDisk.State != CacheDiskAttached {
+		t.Fatalf("新缓存盘应归属 prov2 且为 attached：%+v err=%v", newDisk, err)
+	}
+}

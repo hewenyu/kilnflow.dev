@@ -470,7 +470,7 @@ func parseTemplateCacheConfig(provKind string, raw json.RawMessage) templateCach
 }
 
 func cacheDiskMatchesTemplate(disk CloudCacheDisk, tpl CloudTemplate, hasTpl bool, provKind string) bool {
-	if !hasTpl || !tpl.CacheDiskEnabled || disk.SizeGB != tpl.CacheDiskSizeGB {
+	if !hasTpl || !tpl.CacheDiskEnabled || disk.ProviderID != tpl.ProviderID || disk.SizeGB != tpl.CacheDiskSizeGB {
 		return false
 	}
 	cfg := parseTemplateCacheConfig(provKind, tpl.ProviderConfig)
@@ -664,8 +664,10 @@ func (p *reconcilePass) prepareAttachedDiskForFinalize(ctx context.Context, cfgM
 	}
 	tpl, hasTpl := cfgMaps.tplByID[attachedDisk.TemplateID]
 	provKind := ""
-	if prov, ok := cfgMaps.provByID[attachedDisk.ProviderID]; ok {
-		provKind = prov.Kind
+	if hasTpl {
+		if prov, ok := cfgMaps.provByID[tpl.ProviderID]; ok {
+			provKind = prov.Kind
+		}
 	}
 	return true, cacheDiskMatchesTemplate(*attachedDisk, tpl, hasTpl, provKind), nil
 }
@@ -727,8 +729,10 @@ func (p *reconcilePass) reconcileCacheDiskPolicy(ctx context.Context) error {
 		case CacheDiskIdle:
 			tpl, hasTpl := cfgMaps.tplByID[d.TemplateID]
 			provKind := ""
-			if prov, ok := cfgMaps.provByID[d.ProviderID]; ok {
-				provKind = prov.Kind
+			if hasTpl {
+				if prov, ok := cfgMaps.provByID[tpl.ProviderID]; ok {
+					provKind = prov.Kind
+				}
 			}
 			if !cacheDiskMatchesTemplate(d, tpl, hasTpl, provKind) {
 				if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, "模板缓存盘配置不匹配，标记销毁"); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
