@@ -114,12 +114,15 @@ Server 只监听 HTTP，HTTPS 交给反向代理或隧道。升级即换程序�
 
 ```bash
 kiln login --server https://kiln.example.com  # 粘贴 admin token
-kiln repo list
-kiln admin  # 绑定的 GitHub 账号、admin token 登录是否开启
+kiln status                                   # 总览：24h 运行统计、Runner 概况与初始设置待办
+kiln ops                                      # Server 版本、公网地址、OAuth、主密钥与 Outbox 状态
+kiln repo list [--q Q] [--active]
+kiln scope list                               # 一览账号、仓库与 environment 作用域
+kiln admin [status|members|activity]          # 管理员绑定、成员与审计日志
 kiln help
 ```
 
-环境变量 `KILN_SERVER`、`KILN_ADMIN_TOKEN` 覆盖保存的配置。退出码：0 成功，1 运行错误，2 用法错误，130 被中断。
+所有管理命令均支持全局 `--json` 输出稳定 JSON 与结构化错误。环境变量 `KILN_SERVER`、`KILN_ADMIN_TOKEN` 覆盖保存的配置。退出码：0 成功，1 运行错误，2 用法错误，130 被中断。
 
 ### 4.4 仓库、补对账与保留
 
@@ -454,13 +457,12 @@ token 用 npmjs.com 的 granular access token：对该 scope 读写，勾选 byp
 
 **1. Runner 开启 buildkit**（Linux Runner，一次）：`config.toml` 加 `buildkit = true`，重启，`kiln-runner doctor` 的 executor 一行应有 `buildkit`。
 
-**2. 凭据**：Docker Hub 建 PAT（Read & Write），存入账号级 environment `docker-release`（所有仓库共用）：**设置** → Docker Hub 卡片 →"配置 Docker Hub"（environment 不存在时按 `refs/tags/v*` 创建），或：
+**2. 凭据**：Docker Hub 建 PAT（Read & Write），存入账号级 environment `docker-release`（所有仓库共用）：**设置** → Docker Hub 卡片 →"配置 Docker Hub"（environment 不存在时按 `refs/tags/v*` 创建），或用 CLI（token 仅从标准输入读取，编辑非敏感字段时可加 `--keep-token` 保旧）：
 
 ```bash
-kiln env set docker-release --account your-github-login --ref 'refs/tags/v*'
-kiln var set DOCKERHUB_USERNAME <Docker Hub 用户名> --account your-github-login --env docker-release  # PAT 所属账号
-kiln var set DOCKERHUB_NAMESPACE <Docker Hub 命名空间> --account your-github-login --env docker-release  # 用户名或组织名
-kiln secret set DOCKERHUB_TOKEN --account your-github-login --env docker-release < /private/path/dockerhub-pat.txt  # 只能在 release.images.password 中引用
+kiln docker set --account your-github-login --username <Docker Hub 用户名> --namespace <命名空间> --ref 'refs/tags/v*' < /private/path/dockerhub-pat.txt
+kiln docker list --account your-github-login --json
+kiln docker delete --account your-github-login
 ```
 
 **3. workflow**（完整例子见 [docker.yml](../.kiln/workflows/docker.yml)；上游矩阵合并为多平台 index）：
@@ -577,12 +579,14 @@ jobs:
 
 | 要做的事 | Dashboard | CLI |
 |---|---|---|
-| 看最近的 run | 运行 | `kiln runs [--repo R]`、`kiln run <run>` |
-| 看日志、下载产物 | job 页面 | `kiln logs <job> -f` |
+| 看最近的 run 与详情 | 运行 | `kiln runs [--repo R] [--state S] [--actor A]`、`kiln run <run> [--rerun N]` |
+| 看 job、产物、发布与下载 | job 页面 | `kiln job <job>`、`kiln job outputs\|release <job>`、`kiln job download <job> --output O --path P -o FILE` |
+| 看日志或下载完整日志 | job 页面 | `kiln logs <job> [-f] [--tail] [-o FILE]` |
+| 看 Runner 与弹性实例 | Runner 页面 | `kiln runner list [--state S] [--pool P]`、`kiln runner get <name>` |
 | 取消 | run 页面 | `kiln cancel <run>` |
-| 重跑未成功的 / 全部 / 不用缓存 | run 页面"重跑"；或 Check Run 的 "Re-run" | `kiln rerun <run> --mode failed\|all\|all_no_cache` |
-| 重跑一个 job 及其下游 | job 页面"重跑这个 job…" | `kiln rerun-job <job>` |
-| 手动触发（需要 `on: workflow_dispatch`） | 运行 →"启动构建"（`/runs/new`） | `kiln dispatch owner/repo ci.yml --ref main [-i key=value]` |
+| 重跑未成功的 / 全部 / 不用缓存 | run 页面"重跑"；或 Check Run 的 "Re-run" | `kiln rerun <run> --mode failed\|all\|all_no_cache [--keep]` |
+| 重跑一个 job 及其下游 | job 页面"重跑这个 job…" | `kiln rerun-job <job> [--keep]` |
+| 手动触发（需要 `on: workflow_dispatch`） | 运行 →"启动构建"（`/runs/new`） | `kiln dispatch list owner/repo [--ref main]`、`kiln dispatch owner/repo ci.yml [--ref main] [-i key=value] [--request-id ID]` |
 | 让仓库缓存全部失效 | — | `kiln cache bump owner/repo` |
 | GitHub 请求失败（Check Run 没更新） | 设置 → 运维（outbox） | `kiln outbox --state dead`、`kiln outbox retry <id>` |
 
@@ -592,7 +596,7 @@ jobs:
 
 PR 加 label `kiln:merge`（或 run 页"加入合并队列"、`kiln merge-queue add owner/repo <PR>`）入队，验证通过后由 App 合并（落后时先更新分支、重跑 CI）并关闭 `Closes #N` 的 issue（PLAN #28），不需要分支保护。
 
-验证失败、冲突、新 commit、转为 draft 时移出并在 PR 上评论原因，处理后重新加 label。手动移出：去掉 label 或 `kiln merge-queue remove owner/repo <PR>`。状态：`/merge-queue?repo=owner/name` 或 `kiln merge-queue list owner/repo`。合并后关闭关联 issue 失败或结果不明时，可在合并队列页或执行 `kiln merge-queue resolve-issues owner/repo <PR> [--dismiss]` 重试或标记已处理。
+验证失败、冲突、新 commit、转为 draft 时移出并在 PR 上评论原因，处理后重新加 label。手动移出：去掉 label 或 `kiln merge-queue remove owner/repo <PR>`。状态：`/merge-queue?repo=owner/name` 或 `kiln merge-queue list [owner/repo]`。合并后关闭关联 issue 失败或结果不明时，可在合并队列页或执行 `kiln merge-queue resolve-issues owner/repo <PR> [--dismiss]` 重试或标记已处理。
 
 配置在**默认分支**的 `.kiln/merge.yml`（PR 中改它不影响该 PR；`kiln lint` 会检查）：
 

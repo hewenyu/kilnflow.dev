@@ -48,6 +48,8 @@ const (
 	// AdminServiceListRunnersProcedure is the fully-qualified name of the AdminService's ListRunners
 	// RPC.
 	AdminServiceListRunnersProcedure = "/kiln.api.v1.AdminService/ListRunners"
+	// AdminServiceGetRunnerProcedure is the fully-qualified name of the AdminService's GetRunner RPC.
+	AdminServiceGetRunnerProcedure = "/kiln.api.v1.AdminService/GetRunner"
 	// AdminServiceRevokeRunnerProcedure is the fully-qualified name of the AdminService's RevokeRunner
 	// RPC.
 	AdminServiceRevokeRunnerProcedure = "/kiln.api.v1.AdminService/RevokeRunner"
@@ -78,16 +80,27 @@ const (
 	AdminServiceListRunsProcedure = "/kiln.api.v1.AdminService/ListRuns"
 	// AdminServiceGetRunProcedure is the fully-qualified name of the AdminService's GetRun RPC.
 	AdminServiceGetRunProcedure = "/kiln.api.v1.AdminService/GetRun"
+	// AdminServiceGetJobProcedure is the fully-qualified name of the AdminService's GetJob RPC.
+	AdminServiceGetJobProcedure = "/kiln.api.v1.AdminService/GetJob"
+	// AdminServiceGetJobOutputDownloadURLProcedure is the fully-qualified name of the AdminService's
+	// GetJobOutputDownloadURL RPC.
+	AdminServiceGetJobOutputDownloadURLProcedure = "/kiln.api.v1.AdminService/GetJobOutputDownloadURL"
 	// AdminServiceCancelRunProcedure is the fully-qualified name of the AdminService's CancelRun RPC.
 	AdminServiceCancelRunProcedure = "/kiln.api.v1.AdminService/CancelRun"
 	// AdminServiceRerunRunProcedure is the fully-qualified name of the AdminService's RerunRun RPC.
 	AdminServiceRerunRunProcedure = "/kiln.api.v1.AdminService/RerunRun"
 	// AdminServiceRerunJobProcedure is the fully-qualified name of the AdminService's RerunJob RPC.
 	AdminServiceRerunJobProcedure = "/kiln.api.v1.AdminService/RerunJob"
+	// AdminServiceListDispatchWorkflowsProcedure is the fully-qualified name of the AdminService's
+	// ListDispatchWorkflows RPC.
+	AdminServiceListDispatchWorkflowsProcedure = "/kiln.api.v1.AdminService/ListDispatchWorkflows"
 	// AdminServiceDispatchProcedure is the fully-qualified name of the AdminService's Dispatch RPC.
 	AdminServiceDispatchProcedure = "/kiln.api.v1.AdminService/Dispatch"
 	// AdminServiceGetJobLogProcedure is the fully-qualified name of the AdminService's GetJobLog RPC.
 	AdminServiceGetJobLogProcedure = "/kiln.api.v1.AdminService/GetJobLog"
+	// AdminServiceListConfigScopesProcedure is the fully-qualified name of the AdminService's
+	// ListConfigScopes RPC.
+	AdminServiceListConfigScopesProcedure = "/kiln.api.v1.AdminService/ListConfigScopes"
 	// AdminServiceSetSecretProcedure is the fully-qualified name of the AdminService's SetSecret RPC.
 	AdminServiceSetSecretProcedure = "/kiln.api.v1.AdminService/SetSecret"
 	// AdminServiceDeleteSecretProcedure is the fully-qualified name of the AdminService's DeleteSecret
@@ -114,6 +127,15 @@ const (
 	// AdminServiceListEnvironmentsProcedure is the fully-qualified name of the AdminService's
 	// ListEnvironments RPC.
 	AdminServiceListEnvironmentsProcedure = "/kiln.api.v1.AdminService/ListEnvironments"
+	// AdminServiceListDockerConnectionsProcedure is the fully-qualified name of the AdminService's
+	// ListDockerConnections RPC.
+	AdminServiceListDockerConnectionsProcedure = "/kiln.api.v1.AdminService/ListDockerConnections"
+	// AdminServiceSaveDockerConnectionProcedure is the fully-qualified name of the AdminService's
+	// SaveDockerConnection RPC.
+	AdminServiceSaveDockerConnectionProcedure = "/kiln.api.v1.AdminService/SaveDockerConnection"
+	// AdminServiceDeleteDockerConnectionProcedure is the fully-qualified name of the AdminService's
+	// DeleteDockerConnection RPC.
+	AdminServiceDeleteDockerConnectionProcedure = "/kiln.api.v1.AdminService/DeleteDockerConnection"
 	// AdminServiceSetNpmAccountProcedure is the fully-qualified name of the AdminService's
 	// SetNpmAccount RPC.
 	AdminServiceSetNpmAccountProcedure = "/kiln.api.v1.AdminService/SetNpmAccount"
@@ -161,6 +183,17 @@ const (
 	// AdminServiceRetryOutboxProcedure is the fully-qualified name of the AdminService's RetryOutbox
 	// RPC.
 	AdminServiceRetryOutboxProcedure = "/kiln.api.v1.AdminService/RetryOutbox"
+	// AdminServiceGetOverviewProcedure is the fully-qualified name of the AdminService's GetOverview
+	// RPC.
+	AdminServiceGetOverviewProcedure = "/kiln.api.v1.AdminService/GetOverview"
+	// AdminServiceGetOpsInfoProcedure is the fully-qualified name of the AdminService's GetOpsInfo RPC.
+	AdminServiceGetOpsInfoProcedure = "/kiln.api.v1.AdminService/GetOpsInfo"
+	// AdminServiceListMembersProcedure is the fully-qualified name of the AdminService's ListMembers
+	// RPC.
+	AdminServiceListMembersProcedure = "/kiln.api.v1.AdminService/ListMembers"
+	// AdminServiceListAuditLogProcedure is the fully-qualified name of the AdminService's ListAuditLog
+	// RPC.
+	AdminServiceListAuditLogProcedure = "/kiln.api.v1.AdminService/ListAuditLog"
 	// AdminServiceGetAutoscaleStatusProcedure is the fully-qualified name of the AdminService's
 	// GetAutoscaleStatus RPC.
 	AdminServiceGetAutoscaleStatusProcedure = "/kiln.api.v1.AdminService/GetAutoscaleStatus"
@@ -231,6 +264,8 @@ type AdminServiceClient interface {
 	CreateEnrollToken(context.Context, *connect.Request[v1.CreateEnrollTokenRequest]) (*connect.Response[v1.CreateEnrollTokenResponse], error)
 	// ListRunners 返回 CI Runner（kiln-runner）。
 	ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error)
+	// GetRunner 返回单台 CI Runner 详情、正在执行的任务与升级历史。
+	GetRunner(context.Context, *connect.Request[v1.GetRunnerRequest]) (*connect.Response[v1.GetRunnerResponse], error)
 	RevokeRunner(context.Context, *connect.Request[v1.RevokeRunnerRequest]) (*connect.Response[v1.RevokeRunnerResponse], error)
 	// DeleteRunner 删除已吊销、没有未结束任务的 Runner：从列表中移除，名称可以重新注册；它的尝试记录保留并记下名称。
 	DeleteRunner(context.Context, *connect.Request[v1.DeleteRunnerRequest]) (*connect.Response[v1.DeleteRunnerResponse], error)
@@ -247,11 +282,15 @@ type AdminServiceClient interface {
 	BumpCacheSalt(context.Context, *connect.Request[v1.BumpCacheSaltRequest]) (*connect.Response[v1.BumpCacheSaltResponse], error)
 	ListRuns(context.Context, *connect.Request[v1.ListRunsRequest]) (*connect.Response[v1.ListRunsResponse], error)
 	GetRun(context.Context, *connect.Request[v1.GetRunRequest]) (*connect.Response[v1.GetRunResponse], error)
+	GetJob(context.Context, *connect.Request[v1.GetJobRequest]) (*connect.Response[v1.GetJobResponse], error)
+	GetJobOutputDownloadURL(context.Context, *connect.Request[v1.GetJobOutputDownloadURLRequest]) (*connect.Response[v1.GetJobOutputDownloadURLResponse], error)
 	CancelRun(context.Context, *connect.Request[v1.CancelRunRequest]) (*connect.Response[v1.CancelRunResponse], error)
 	RerunRun(context.Context, *connect.Request[v1.RerunRunRequest]) (*connect.Response[v1.RerunRunResponse], error)
 	RerunJob(context.Context, *connect.Request[v1.RerunJobRequest]) (*connect.Response[v1.RerunJobResponse], error)
+	ListDispatchWorkflows(context.Context, *connect.Request[v1.ListDispatchWorkflowsRequest]) (*connect.Response[v1.ListDispatchWorkflowsResponse], error)
 	Dispatch(context.Context, *connect.Request[v1.DispatchRequest]) (*connect.Response[v1.DispatchResponse], error)
 	GetJobLog(context.Context, *connect.Request[v1.GetJobLogRequest]) (*connect.Response[v1.GetJobLogResponse], error)
+	ListConfigScopes(context.Context, *connect.Request[v1.ListConfigScopesRequest]) (*connect.Response[v1.ListConfigScopesResponse], error)
 	SetSecret(context.Context, *connect.Request[v1.SetSecretRequest]) (*connect.Response[v1.SetSecretResponse], error)
 	DeleteSecret(context.Context, *connect.Request[v1.DeleteSecretRequest]) (*connect.Response[v1.DeleteSecretResponse], error)
 	ListSecrets(context.Context, *connect.Request[v1.ListSecretsRequest]) (*connect.Response[v1.ListSecretsResponse], error)
@@ -261,6 +300,10 @@ type AdminServiceClient interface {
 	UpsertEnvironment(context.Context, *connect.Request[v1.UpsertEnvironmentRequest]) (*connect.Response[v1.UpsertEnvironmentResponse], error)
 	DeleteEnvironment(context.Context, *connect.Request[v1.DeleteEnvironmentRequest]) (*connect.Response[v1.DeleteEnvironmentResponse], error)
 	ListEnvironments(context.Context, *connect.Request[v1.ListEnvironmentsRequest]) (*connect.Response[v1.ListEnvironmentsResponse], error)
+	// 账号级 Docker Hub 连接（存放在账号级 environment docker-release 中，token 只写不读）。
+	ListDockerConnections(context.Context, *connect.Request[v1.ListDockerConnectionsRequest]) (*connect.Response[v1.ListDockerConnectionsResponse], error)
+	SaveDockerConnection(context.Context, *connect.Request[v1.SaveDockerConnectionRequest]) (*connect.Response[v1.SaveDockerConnectionResponse], error)
+	DeleteDockerConnection(context.Context, *connect.Request[v1.DeleteDockerConnectionRequest]) (*connect.Response[v1.DeleteDockerConnectionResponse], error)
 	// 账号级 npm 配置（PLAN #27.2）：release.npm 发布到 @<scope>/<name>，token 只写不读。
 	SetNpmAccount(context.Context, *connect.Request[v1.SetNpmAccountRequest]) (*connect.Response[v1.SetNpmAccountResponse], error)
 	DeleteNpmAccount(context.Context, *connect.Request[v1.DeleteNpmAccountRequest]) (*connect.Response[v1.DeleteNpmAccountResponse], error)
@@ -285,6 +328,11 @@ type AdminServiceClient interface {
 	CheckRunnerUpgrade(context.Context, *connect.Request[v1.CheckRunnerUpgradeRequest]) (*connect.Response[v1.CheckRunnerUpgradeResponse], error)
 	ListOutbox(context.Context, *connect.Request[v1.ListOutboxRequest]) (*connect.Response[v1.ListOutboxResponse], error)
 	RetryOutbox(context.Context, *connect.Request[v1.RetryOutboxRequest]) (*connect.Response[v1.RetryOutboxResponse], error)
+	// 总览、运维信息、成员与审计日志。
+	GetOverview(context.Context, *connect.Request[v1.GetOverviewRequest]) (*connect.Response[v1.GetOverviewResponse], error)
+	GetOpsInfo(context.Context, *connect.Request[v1.GetOpsInfoRequest]) (*connect.Response[v1.GetOpsInfoResponse], error)
+	ListMembers(context.Context, *connect.Request[v1.ListMembersRequest]) (*connect.Response[v1.ListMembersResponse], error)
+	ListAuditLog(context.Context, *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error)
 	// 弹性算力管理：全局开关、云账号、模板、实例与月度用量。
 	GetAutoscaleStatus(context.Context, *connect.Request[v1.GetAutoscaleStatusRequest]) (*connect.Response[v1.GetAutoscaleStatusResponse], error)
 	SetAutoscaleGlobal(context.Context, *connect.Request[v1.SetAutoscaleGlobalRequest]) (*connect.Response[v1.SetAutoscaleGlobalResponse], error)
@@ -346,6 +394,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			httpClient,
 			baseURL+AdminServiceListRunnersProcedure,
 			connect.WithSchema(adminServiceMethods.ByName("ListRunners")),
+			connect.WithClientOptions(opts...),
+		),
+		getRunner: connect.NewClient[v1.GetRunnerRequest, v1.GetRunnerResponse](
+			httpClient,
+			baseURL+AdminServiceGetRunnerProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetRunner")),
 			connect.WithClientOptions(opts...),
 		),
 		revokeRunner: connect.NewClient[v1.RevokeRunnerRequest, v1.RevokeRunnerResponse](
@@ -414,6 +468,18 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("GetRun")),
 			connect.WithClientOptions(opts...),
 		),
+		getJob: connect.NewClient[v1.GetJobRequest, v1.GetJobResponse](
+			httpClient,
+			baseURL+AdminServiceGetJobProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetJob")),
+			connect.WithClientOptions(opts...),
+		),
+		getJobOutputDownloadURL: connect.NewClient[v1.GetJobOutputDownloadURLRequest, v1.GetJobOutputDownloadURLResponse](
+			httpClient,
+			baseURL+AdminServiceGetJobOutputDownloadURLProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetJobOutputDownloadURL")),
+			connect.WithClientOptions(opts...),
+		),
 		cancelRun: connect.NewClient[v1.CancelRunRequest, v1.CancelRunResponse](
 			httpClient,
 			baseURL+AdminServiceCancelRunProcedure,
@@ -432,6 +498,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("RerunJob")),
 			connect.WithClientOptions(opts...),
 		),
+		listDispatchWorkflows: connect.NewClient[v1.ListDispatchWorkflowsRequest, v1.ListDispatchWorkflowsResponse](
+			httpClient,
+			baseURL+AdminServiceListDispatchWorkflowsProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListDispatchWorkflows")),
+			connect.WithClientOptions(opts...),
+		),
 		dispatch: connect.NewClient[v1.DispatchRequest, v1.DispatchResponse](
 			httpClient,
 			baseURL+AdminServiceDispatchProcedure,
@@ -442,6 +514,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			httpClient,
 			baseURL+AdminServiceGetJobLogProcedure,
 			connect.WithSchema(adminServiceMethods.ByName("GetJobLog")),
+			connect.WithClientOptions(opts...),
+		),
+		listConfigScopes: connect.NewClient[v1.ListConfigScopesRequest, v1.ListConfigScopesResponse](
+			httpClient,
+			baseURL+AdminServiceListConfigScopesProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListConfigScopes")),
 			connect.WithClientOptions(opts...),
 		),
 		setSecret: connect.NewClient[v1.SetSecretRequest, v1.SetSecretResponse](
@@ -496,6 +574,24 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			httpClient,
 			baseURL+AdminServiceListEnvironmentsProcedure,
 			connect.WithSchema(adminServiceMethods.ByName("ListEnvironments")),
+			connect.WithClientOptions(opts...),
+		),
+		listDockerConnections: connect.NewClient[v1.ListDockerConnectionsRequest, v1.ListDockerConnectionsResponse](
+			httpClient,
+			baseURL+AdminServiceListDockerConnectionsProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListDockerConnections")),
+			connect.WithClientOptions(opts...),
+		),
+		saveDockerConnection: connect.NewClient[v1.SaveDockerConnectionRequest, v1.SaveDockerConnectionResponse](
+			httpClient,
+			baseURL+AdminServiceSaveDockerConnectionProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("SaveDockerConnection")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteDockerConnection: connect.NewClient[v1.DeleteDockerConnectionRequest, v1.DeleteDockerConnectionResponse](
+			httpClient,
+			baseURL+AdminServiceDeleteDockerConnectionProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("DeleteDockerConnection")),
 			connect.WithClientOptions(opts...),
 		),
 		setNpmAccount: connect.NewClient[v1.SetNpmAccountRequest, v1.SetNpmAccountResponse](
@@ -592,6 +688,30 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			httpClient,
 			baseURL+AdminServiceRetryOutboxProcedure,
 			connect.WithSchema(adminServiceMethods.ByName("RetryOutbox")),
+			connect.WithClientOptions(opts...),
+		),
+		getOverview: connect.NewClient[v1.GetOverviewRequest, v1.GetOverviewResponse](
+			httpClient,
+			baseURL+AdminServiceGetOverviewProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetOverview")),
+			connect.WithClientOptions(opts...),
+		),
+		getOpsInfo: connect.NewClient[v1.GetOpsInfoRequest, v1.GetOpsInfoResponse](
+			httpClient,
+			baseURL+AdminServiceGetOpsInfoProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetOpsInfo")),
+			connect.WithClientOptions(opts...),
+		),
+		listMembers: connect.NewClient[v1.ListMembersRequest, v1.ListMembersResponse](
+			httpClient,
+			baseURL+AdminServiceListMembersProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListMembers")),
+			connect.WithClientOptions(opts...),
+		),
+		listAuditLog: connect.NewClient[v1.ListAuditLogRequest, v1.ListAuditLogResponse](
+			httpClient,
+			baseURL+AdminServiceListAuditLogProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListAuditLog")),
 			connect.WithClientOptions(opts...),
 		),
 		getAutoscaleStatus: connect.NewClient[v1.GetAutoscaleStatusRequest, v1.GetAutoscaleStatusResponse](
@@ -718,6 +838,7 @@ type adminServiceClient struct {
 	unbindAdmin                    *connect.Client[v1.UnbindAdminRequest, v1.UnbindAdminResponse]
 	createEnrollToken              *connect.Client[v1.CreateEnrollTokenRequest, v1.CreateEnrollTokenResponse]
 	listRunners                    *connect.Client[v1.ListRunnersRequest, v1.ListRunnersResponse]
+	getRunner                      *connect.Client[v1.GetRunnerRequest, v1.GetRunnerResponse]
 	revokeRunner                   *connect.Client[v1.RevokeRunnerRequest, v1.RevokeRunnerResponse]
 	deleteRunner                   *connect.Client[v1.DeleteRunnerRequest, v1.DeleteRunnerResponse]
 	drainRunner                    *connect.Client[v1.DrainRunnerRequest, v1.DrainRunnerResponse]
@@ -729,11 +850,15 @@ type adminServiceClient struct {
 	bumpCacheSalt                  *connect.Client[v1.BumpCacheSaltRequest, v1.BumpCacheSaltResponse]
 	listRuns                       *connect.Client[v1.ListRunsRequest, v1.ListRunsResponse]
 	getRun                         *connect.Client[v1.GetRunRequest, v1.GetRunResponse]
+	getJob                         *connect.Client[v1.GetJobRequest, v1.GetJobResponse]
+	getJobOutputDownloadURL        *connect.Client[v1.GetJobOutputDownloadURLRequest, v1.GetJobOutputDownloadURLResponse]
 	cancelRun                      *connect.Client[v1.CancelRunRequest, v1.CancelRunResponse]
 	rerunRun                       *connect.Client[v1.RerunRunRequest, v1.RerunRunResponse]
 	rerunJob                       *connect.Client[v1.RerunJobRequest, v1.RerunJobResponse]
+	listDispatchWorkflows          *connect.Client[v1.ListDispatchWorkflowsRequest, v1.ListDispatchWorkflowsResponse]
 	dispatch                       *connect.Client[v1.DispatchRequest, v1.DispatchResponse]
 	getJobLog                      *connect.Client[v1.GetJobLogRequest, v1.GetJobLogResponse]
+	listConfigScopes               *connect.Client[v1.ListConfigScopesRequest, v1.ListConfigScopesResponse]
 	setSecret                      *connect.Client[v1.SetSecretRequest, v1.SetSecretResponse]
 	deleteSecret                   *connect.Client[v1.DeleteSecretRequest, v1.DeleteSecretResponse]
 	listSecrets                    *connect.Client[v1.ListSecretsRequest, v1.ListSecretsResponse]
@@ -743,6 +868,9 @@ type adminServiceClient struct {
 	upsertEnvironment              *connect.Client[v1.UpsertEnvironmentRequest, v1.UpsertEnvironmentResponse]
 	deleteEnvironment              *connect.Client[v1.DeleteEnvironmentRequest, v1.DeleteEnvironmentResponse]
 	listEnvironments               *connect.Client[v1.ListEnvironmentsRequest, v1.ListEnvironmentsResponse]
+	listDockerConnections          *connect.Client[v1.ListDockerConnectionsRequest, v1.ListDockerConnectionsResponse]
+	saveDockerConnection           *connect.Client[v1.SaveDockerConnectionRequest, v1.SaveDockerConnectionResponse]
+	deleteDockerConnection         *connect.Client[v1.DeleteDockerConnectionRequest, v1.DeleteDockerConnectionResponse]
 	setNpmAccount                  *connect.Client[v1.SetNpmAccountRequest, v1.SetNpmAccountResponse]
 	deleteNpmAccount               *connect.Client[v1.DeleteNpmAccountRequest, v1.DeleteNpmAccountResponse]
 	listNpmAccounts                *connect.Client[v1.ListNpmAccountsRequest, v1.ListNpmAccountsResponse]
@@ -759,6 +887,10 @@ type adminServiceClient struct {
 	checkRunnerUpgrade             *connect.Client[v1.CheckRunnerUpgradeRequest, v1.CheckRunnerUpgradeResponse]
 	listOutbox                     *connect.Client[v1.ListOutboxRequest, v1.ListOutboxResponse]
 	retryOutbox                    *connect.Client[v1.RetryOutboxRequest, v1.RetryOutboxResponse]
+	getOverview                    *connect.Client[v1.GetOverviewRequest, v1.GetOverviewResponse]
+	getOpsInfo                     *connect.Client[v1.GetOpsInfoRequest, v1.GetOpsInfoResponse]
+	listMembers                    *connect.Client[v1.ListMembersRequest, v1.ListMembersResponse]
+	listAuditLog                   *connect.Client[v1.ListAuditLogRequest, v1.ListAuditLogResponse]
 	getAutoscaleStatus             *connect.Client[v1.GetAutoscaleStatusRequest, v1.GetAutoscaleStatusResponse]
 	setAutoscaleGlobal             *connect.Client[v1.SetAutoscaleGlobalRequest, v1.SetAutoscaleGlobalResponse]
 	listCloudProviders             *connect.Client[v1.ListCloudProvidersRequest, v1.ListCloudProvidersResponse]
@@ -803,6 +935,11 @@ func (c *adminServiceClient) CreateEnrollToken(ctx context.Context, req *connect
 // ListRunners calls kiln.api.v1.AdminService.ListRunners.
 func (c *adminServiceClient) ListRunners(ctx context.Context, req *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error) {
 	return c.listRunners.CallUnary(ctx, req)
+}
+
+// GetRunner calls kiln.api.v1.AdminService.GetRunner.
+func (c *adminServiceClient) GetRunner(ctx context.Context, req *connect.Request[v1.GetRunnerRequest]) (*connect.Response[v1.GetRunnerResponse], error) {
+	return c.getRunner.CallUnary(ctx, req)
 }
 
 // RevokeRunner calls kiln.api.v1.AdminService.RevokeRunner.
@@ -860,6 +997,16 @@ func (c *adminServiceClient) GetRun(ctx context.Context, req *connect.Request[v1
 	return c.getRun.CallUnary(ctx, req)
 }
 
+// GetJob calls kiln.api.v1.AdminService.GetJob.
+func (c *adminServiceClient) GetJob(ctx context.Context, req *connect.Request[v1.GetJobRequest]) (*connect.Response[v1.GetJobResponse], error) {
+	return c.getJob.CallUnary(ctx, req)
+}
+
+// GetJobOutputDownloadURL calls kiln.api.v1.AdminService.GetJobOutputDownloadURL.
+func (c *adminServiceClient) GetJobOutputDownloadURL(ctx context.Context, req *connect.Request[v1.GetJobOutputDownloadURLRequest]) (*connect.Response[v1.GetJobOutputDownloadURLResponse], error) {
+	return c.getJobOutputDownloadURL.CallUnary(ctx, req)
+}
+
 // CancelRun calls kiln.api.v1.AdminService.CancelRun.
 func (c *adminServiceClient) CancelRun(ctx context.Context, req *connect.Request[v1.CancelRunRequest]) (*connect.Response[v1.CancelRunResponse], error) {
 	return c.cancelRun.CallUnary(ctx, req)
@@ -875,6 +1022,11 @@ func (c *adminServiceClient) RerunJob(ctx context.Context, req *connect.Request[
 	return c.rerunJob.CallUnary(ctx, req)
 }
 
+// ListDispatchWorkflows calls kiln.api.v1.AdminService.ListDispatchWorkflows.
+func (c *adminServiceClient) ListDispatchWorkflows(ctx context.Context, req *connect.Request[v1.ListDispatchWorkflowsRequest]) (*connect.Response[v1.ListDispatchWorkflowsResponse], error) {
+	return c.listDispatchWorkflows.CallUnary(ctx, req)
+}
+
 // Dispatch calls kiln.api.v1.AdminService.Dispatch.
 func (c *adminServiceClient) Dispatch(ctx context.Context, req *connect.Request[v1.DispatchRequest]) (*connect.Response[v1.DispatchResponse], error) {
 	return c.dispatch.CallUnary(ctx, req)
@@ -883,6 +1035,11 @@ func (c *adminServiceClient) Dispatch(ctx context.Context, req *connect.Request[
 // GetJobLog calls kiln.api.v1.AdminService.GetJobLog.
 func (c *adminServiceClient) GetJobLog(ctx context.Context, req *connect.Request[v1.GetJobLogRequest]) (*connect.Response[v1.GetJobLogResponse], error) {
 	return c.getJobLog.CallUnary(ctx, req)
+}
+
+// ListConfigScopes calls kiln.api.v1.AdminService.ListConfigScopes.
+func (c *adminServiceClient) ListConfigScopes(ctx context.Context, req *connect.Request[v1.ListConfigScopesRequest]) (*connect.Response[v1.ListConfigScopesResponse], error) {
+	return c.listConfigScopes.CallUnary(ctx, req)
 }
 
 // SetSecret calls kiln.api.v1.AdminService.SetSecret.
@@ -928,6 +1085,21 @@ func (c *adminServiceClient) DeleteEnvironment(ctx context.Context, req *connect
 // ListEnvironments calls kiln.api.v1.AdminService.ListEnvironments.
 func (c *adminServiceClient) ListEnvironments(ctx context.Context, req *connect.Request[v1.ListEnvironmentsRequest]) (*connect.Response[v1.ListEnvironmentsResponse], error) {
 	return c.listEnvironments.CallUnary(ctx, req)
+}
+
+// ListDockerConnections calls kiln.api.v1.AdminService.ListDockerConnections.
+func (c *adminServiceClient) ListDockerConnections(ctx context.Context, req *connect.Request[v1.ListDockerConnectionsRequest]) (*connect.Response[v1.ListDockerConnectionsResponse], error) {
+	return c.listDockerConnections.CallUnary(ctx, req)
+}
+
+// SaveDockerConnection calls kiln.api.v1.AdminService.SaveDockerConnection.
+func (c *adminServiceClient) SaveDockerConnection(ctx context.Context, req *connect.Request[v1.SaveDockerConnectionRequest]) (*connect.Response[v1.SaveDockerConnectionResponse], error) {
+	return c.saveDockerConnection.CallUnary(ctx, req)
+}
+
+// DeleteDockerConnection calls kiln.api.v1.AdminService.DeleteDockerConnection.
+func (c *adminServiceClient) DeleteDockerConnection(ctx context.Context, req *connect.Request[v1.DeleteDockerConnectionRequest]) (*connect.Response[v1.DeleteDockerConnectionResponse], error) {
+	return c.deleteDockerConnection.CallUnary(ctx, req)
 }
 
 // SetNpmAccount calls kiln.api.v1.AdminService.SetNpmAccount.
@@ -1008,6 +1180,26 @@ func (c *adminServiceClient) ListOutbox(ctx context.Context, req *connect.Reques
 // RetryOutbox calls kiln.api.v1.AdminService.RetryOutbox.
 func (c *adminServiceClient) RetryOutbox(ctx context.Context, req *connect.Request[v1.RetryOutboxRequest]) (*connect.Response[v1.RetryOutboxResponse], error) {
 	return c.retryOutbox.CallUnary(ctx, req)
+}
+
+// GetOverview calls kiln.api.v1.AdminService.GetOverview.
+func (c *adminServiceClient) GetOverview(ctx context.Context, req *connect.Request[v1.GetOverviewRequest]) (*connect.Response[v1.GetOverviewResponse], error) {
+	return c.getOverview.CallUnary(ctx, req)
+}
+
+// GetOpsInfo calls kiln.api.v1.AdminService.GetOpsInfo.
+func (c *adminServiceClient) GetOpsInfo(ctx context.Context, req *connect.Request[v1.GetOpsInfoRequest]) (*connect.Response[v1.GetOpsInfoResponse], error) {
+	return c.getOpsInfo.CallUnary(ctx, req)
+}
+
+// ListMembers calls kiln.api.v1.AdminService.ListMembers.
+func (c *adminServiceClient) ListMembers(ctx context.Context, req *connect.Request[v1.ListMembersRequest]) (*connect.Response[v1.ListMembersResponse], error) {
+	return c.listMembers.CallUnary(ctx, req)
+}
+
+// ListAuditLog calls kiln.api.v1.AdminService.ListAuditLog.
+func (c *adminServiceClient) ListAuditLog(ctx context.Context, req *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error) {
+	return c.listAuditLog.CallUnary(ctx, req)
 }
 
 // GetAutoscaleStatus calls kiln.api.v1.AdminService.GetAutoscaleStatus.
@@ -1116,6 +1308,8 @@ type AdminServiceHandler interface {
 	CreateEnrollToken(context.Context, *connect.Request[v1.CreateEnrollTokenRequest]) (*connect.Response[v1.CreateEnrollTokenResponse], error)
 	// ListRunners 返回 CI Runner（kiln-runner）。
 	ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error)
+	// GetRunner 返回单台 CI Runner 详情、正在执行的任务与升级历史。
+	GetRunner(context.Context, *connect.Request[v1.GetRunnerRequest]) (*connect.Response[v1.GetRunnerResponse], error)
 	RevokeRunner(context.Context, *connect.Request[v1.RevokeRunnerRequest]) (*connect.Response[v1.RevokeRunnerResponse], error)
 	// DeleteRunner 删除已吊销、没有未结束任务的 Runner：从列表中移除，名称可以重新注册；它的尝试记录保留并记下名称。
 	DeleteRunner(context.Context, *connect.Request[v1.DeleteRunnerRequest]) (*connect.Response[v1.DeleteRunnerResponse], error)
@@ -1132,11 +1326,15 @@ type AdminServiceHandler interface {
 	BumpCacheSalt(context.Context, *connect.Request[v1.BumpCacheSaltRequest]) (*connect.Response[v1.BumpCacheSaltResponse], error)
 	ListRuns(context.Context, *connect.Request[v1.ListRunsRequest]) (*connect.Response[v1.ListRunsResponse], error)
 	GetRun(context.Context, *connect.Request[v1.GetRunRequest]) (*connect.Response[v1.GetRunResponse], error)
+	GetJob(context.Context, *connect.Request[v1.GetJobRequest]) (*connect.Response[v1.GetJobResponse], error)
+	GetJobOutputDownloadURL(context.Context, *connect.Request[v1.GetJobOutputDownloadURLRequest]) (*connect.Response[v1.GetJobOutputDownloadURLResponse], error)
 	CancelRun(context.Context, *connect.Request[v1.CancelRunRequest]) (*connect.Response[v1.CancelRunResponse], error)
 	RerunRun(context.Context, *connect.Request[v1.RerunRunRequest]) (*connect.Response[v1.RerunRunResponse], error)
 	RerunJob(context.Context, *connect.Request[v1.RerunJobRequest]) (*connect.Response[v1.RerunJobResponse], error)
+	ListDispatchWorkflows(context.Context, *connect.Request[v1.ListDispatchWorkflowsRequest]) (*connect.Response[v1.ListDispatchWorkflowsResponse], error)
 	Dispatch(context.Context, *connect.Request[v1.DispatchRequest]) (*connect.Response[v1.DispatchResponse], error)
 	GetJobLog(context.Context, *connect.Request[v1.GetJobLogRequest]) (*connect.Response[v1.GetJobLogResponse], error)
+	ListConfigScopes(context.Context, *connect.Request[v1.ListConfigScopesRequest]) (*connect.Response[v1.ListConfigScopesResponse], error)
 	SetSecret(context.Context, *connect.Request[v1.SetSecretRequest]) (*connect.Response[v1.SetSecretResponse], error)
 	DeleteSecret(context.Context, *connect.Request[v1.DeleteSecretRequest]) (*connect.Response[v1.DeleteSecretResponse], error)
 	ListSecrets(context.Context, *connect.Request[v1.ListSecretsRequest]) (*connect.Response[v1.ListSecretsResponse], error)
@@ -1146,6 +1344,10 @@ type AdminServiceHandler interface {
 	UpsertEnvironment(context.Context, *connect.Request[v1.UpsertEnvironmentRequest]) (*connect.Response[v1.UpsertEnvironmentResponse], error)
 	DeleteEnvironment(context.Context, *connect.Request[v1.DeleteEnvironmentRequest]) (*connect.Response[v1.DeleteEnvironmentResponse], error)
 	ListEnvironments(context.Context, *connect.Request[v1.ListEnvironmentsRequest]) (*connect.Response[v1.ListEnvironmentsResponse], error)
+	// 账号级 Docker Hub 连接（存放在账号级 environment docker-release 中，token 只写不读）。
+	ListDockerConnections(context.Context, *connect.Request[v1.ListDockerConnectionsRequest]) (*connect.Response[v1.ListDockerConnectionsResponse], error)
+	SaveDockerConnection(context.Context, *connect.Request[v1.SaveDockerConnectionRequest]) (*connect.Response[v1.SaveDockerConnectionResponse], error)
+	DeleteDockerConnection(context.Context, *connect.Request[v1.DeleteDockerConnectionRequest]) (*connect.Response[v1.DeleteDockerConnectionResponse], error)
 	// 账号级 npm 配置（PLAN #27.2）：release.npm 发布到 @<scope>/<name>，token 只写不读。
 	SetNpmAccount(context.Context, *connect.Request[v1.SetNpmAccountRequest]) (*connect.Response[v1.SetNpmAccountResponse], error)
 	DeleteNpmAccount(context.Context, *connect.Request[v1.DeleteNpmAccountRequest]) (*connect.Response[v1.DeleteNpmAccountResponse], error)
@@ -1170,6 +1372,11 @@ type AdminServiceHandler interface {
 	CheckRunnerUpgrade(context.Context, *connect.Request[v1.CheckRunnerUpgradeRequest]) (*connect.Response[v1.CheckRunnerUpgradeResponse], error)
 	ListOutbox(context.Context, *connect.Request[v1.ListOutboxRequest]) (*connect.Response[v1.ListOutboxResponse], error)
 	RetryOutbox(context.Context, *connect.Request[v1.RetryOutboxRequest]) (*connect.Response[v1.RetryOutboxResponse], error)
+	// 总览、运维信息、成员与审计日志。
+	GetOverview(context.Context, *connect.Request[v1.GetOverviewRequest]) (*connect.Response[v1.GetOverviewResponse], error)
+	GetOpsInfo(context.Context, *connect.Request[v1.GetOpsInfoRequest]) (*connect.Response[v1.GetOpsInfoResponse], error)
+	ListMembers(context.Context, *connect.Request[v1.ListMembersRequest]) (*connect.Response[v1.ListMembersResponse], error)
+	ListAuditLog(context.Context, *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error)
 	// 弹性算力管理：全局开关、云账号、模板、实例与月度用量。
 	GetAutoscaleStatus(context.Context, *connect.Request[v1.GetAutoscaleStatusRequest]) (*connect.Response[v1.GetAutoscaleStatusResponse], error)
 	SetAutoscaleGlobal(context.Context, *connect.Request[v1.SetAutoscaleGlobalRequest]) (*connect.Response[v1.SetAutoscaleGlobalResponse], error)
@@ -1227,6 +1434,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		AdminServiceListRunnersProcedure,
 		svc.ListRunners,
 		connect.WithSchema(adminServiceMethods.ByName("ListRunners")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceGetRunnerHandler := connect.NewUnaryHandler(
+		AdminServiceGetRunnerProcedure,
+		svc.GetRunner,
+		connect.WithSchema(adminServiceMethods.ByName("GetRunner")),
 		connect.WithHandlerOptions(opts...),
 	)
 	adminServiceRevokeRunnerHandler := connect.NewUnaryHandler(
@@ -1295,6 +1508,18 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("GetRun")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceGetJobHandler := connect.NewUnaryHandler(
+		AdminServiceGetJobProcedure,
+		svc.GetJob,
+		connect.WithSchema(adminServiceMethods.ByName("GetJob")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceGetJobOutputDownloadURLHandler := connect.NewUnaryHandler(
+		AdminServiceGetJobOutputDownloadURLProcedure,
+		svc.GetJobOutputDownloadURL,
+		connect.WithSchema(adminServiceMethods.ByName("GetJobOutputDownloadURL")),
+		connect.WithHandlerOptions(opts...),
+	)
 	adminServiceCancelRunHandler := connect.NewUnaryHandler(
 		AdminServiceCancelRunProcedure,
 		svc.CancelRun,
@@ -1313,6 +1538,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("RerunJob")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceListDispatchWorkflowsHandler := connect.NewUnaryHandler(
+		AdminServiceListDispatchWorkflowsProcedure,
+		svc.ListDispatchWorkflows,
+		connect.WithSchema(adminServiceMethods.ByName("ListDispatchWorkflows")),
+		connect.WithHandlerOptions(opts...),
+	)
 	adminServiceDispatchHandler := connect.NewUnaryHandler(
 		AdminServiceDispatchProcedure,
 		svc.Dispatch,
@@ -1323,6 +1554,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		AdminServiceGetJobLogProcedure,
 		svc.GetJobLog,
 		connect.WithSchema(adminServiceMethods.ByName("GetJobLog")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceListConfigScopesHandler := connect.NewUnaryHandler(
+		AdminServiceListConfigScopesProcedure,
+		svc.ListConfigScopes,
+		connect.WithSchema(adminServiceMethods.ByName("ListConfigScopes")),
 		connect.WithHandlerOptions(opts...),
 	)
 	adminServiceSetSecretHandler := connect.NewUnaryHandler(
@@ -1377,6 +1614,24 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		AdminServiceListEnvironmentsProcedure,
 		svc.ListEnvironments,
 		connect.WithSchema(adminServiceMethods.ByName("ListEnvironments")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceListDockerConnectionsHandler := connect.NewUnaryHandler(
+		AdminServiceListDockerConnectionsProcedure,
+		svc.ListDockerConnections,
+		connect.WithSchema(adminServiceMethods.ByName("ListDockerConnections")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceSaveDockerConnectionHandler := connect.NewUnaryHandler(
+		AdminServiceSaveDockerConnectionProcedure,
+		svc.SaveDockerConnection,
+		connect.WithSchema(adminServiceMethods.ByName("SaveDockerConnection")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceDeleteDockerConnectionHandler := connect.NewUnaryHandler(
+		AdminServiceDeleteDockerConnectionProcedure,
+		svc.DeleteDockerConnection,
+		connect.WithSchema(adminServiceMethods.ByName("DeleteDockerConnection")),
 		connect.WithHandlerOptions(opts...),
 	)
 	adminServiceSetNpmAccountHandler := connect.NewUnaryHandler(
@@ -1473,6 +1728,30 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		AdminServiceRetryOutboxProcedure,
 		svc.RetryOutbox,
 		connect.WithSchema(adminServiceMethods.ByName("RetryOutbox")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceGetOverviewHandler := connect.NewUnaryHandler(
+		AdminServiceGetOverviewProcedure,
+		svc.GetOverview,
+		connect.WithSchema(adminServiceMethods.ByName("GetOverview")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceGetOpsInfoHandler := connect.NewUnaryHandler(
+		AdminServiceGetOpsInfoProcedure,
+		svc.GetOpsInfo,
+		connect.WithSchema(adminServiceMethods.ByName("GetOpsInfo")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceListMembersHandler := connect.NewUnaryHandler(
+		AdminServiceListMembersProcedure,
+		svc.ListMembers,
+		connect.WithSchema(adminServiceMethods.ByName("ListMembers")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceListAuditLogHandler := connect.NewUnaryHandler(
+		AdminServiceListAuditLogProcedure,
+		svc.ListAuditLog,
+		connect.WithSchema(adminServiceMethods.ByName("ListAuditLog")),
 		connect.WithHandlerOptions(opts...),
 	)
 	adminServiceGetAutoscaleStatusHandler := connect.NewUnaryHandler(
@@ -1601,6 +1880,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceCreateEnrollTokenHandler.ServeHTTP(w, r)
 		case AdminServiceListRunnersProcedure:
 			adminServiceListRunnersHandler.ServeHTTP(w, r)
+		case AdminServiceGetRunnerProcedure:
+			adminServiceGetRunnerHandler.ServeHTTP(w, r)
 		case AdminServiceRevokeRunnerProcedure:
 			adminServiceRevokeRunnerHandler.ServeHTTP(w, r)
 		case AdminServiceDeleteRunnerProcedure:
@@ -1623,16 +1904,24 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceListRunsHandler.ServeHTTP(w, r)
 		case AdminServiceGetRunProcedure:
 			adminServiceGetRunHandler.ServeHTTP(w, r)
+		case AdminServiceGetJobProcedure:
+			adminServiceGetJobHandler.ServeHTTP(w, r)
+		case AdminServiceGetJobOutputDownloadURLProcedure:
+			adminServiceGetJobOutputDownloadURLHandler.ServeHTTP(w, r)
 		case AdminServiceCancelRunProcedure:
 			adminServiceCancelRunHandler.ServeHTTP(w, r)
 		case AdminServiceRerunRunProcedure:
 			adminServiceRerunRunHandler.ServeHTTP(w, r)
 		case AdminServiceRerunJobProcedure:
 			adminServiceRerunJobHandler.ServeHTTP(w, r)
+		case AdminServiceListDispatchWorkflowsProcedure:
+			adminServiceListDispatchWorkflowsHandler.ServeHTTP(w, r)
 		case AdminServiceDispatchProcedure:
 			adminServiceDispatchHandler.ServeHTTP(w, r)
 		case AdminServiceGetJobLogProcedure:
 			adminServiceGetJobLogHandler.ServeHTTP(w, r)
+		case AdminServiceListConfigScopesProcedure:
+			adminServiceListConfigScopesHandler.ServeHTTP(w, r)
 		case AdminServiceSetSecretProcedure:
 			adminServiceSetSecretHandler.ServeHTTP(w, r)
 		case AdminServiceDeleteSecretProcedure:
@@ -1651,6 +1940,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceDeleteEnvironmentHandler.ServeHTTP(w, r)
 		case AdminServiceListEnvironmentsProcedure:
 			adminServiceListEnvironmentsHandler.ServeHTTP(w, r)
+		case AdminServiceListDockerConnectionsProcedure:
+			adminServiceListDockerConnectionsHandler.ServeHTTP(w, r)
+		case AdminServiceSaveDockerConnectionProcedure:
+			adminServiceSaveDockerConnectionHandler.ServeHTTP(w, r)
+		case AdminServiceDeleteDockerConnectionProcedure:
+			adminServiceDeleteDockerConnectionHandler.ServeHTTP(w, r)
 		case AdminServiceSetNpmAccountProcedure:
 			adminServiceSetNpmAccountHandler.ServeHTTP(w, r)
 		case AdminServiceDeleteNpmAccountProcedure:
@@ -1683,6 +1978,14 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceListOutboxHandler.ServeHTTP(w, r)
 		case AdminServiceRetryOutboxProcedure:
 			adminServiceRetryOutboxHandler.ServeHTTP(w, r)
+		case AdminServiceGetOverviewProcedure:
+			adminServiceGetOverviewHandler.ServeHTTP(w, r)
+		case AdminServiceGetOpsInfoProcedure:
+			adminServiceGetOpsInfoHandler.ServeHTTP(w, r)
+		case AdminServiceListMembersProcedure:
+			adminServiceListMembersHandler.ServeHTTP(w, r)
+		case AdminServiceListAuditLogProcedure:
+			adminServiceListAuditLogHandler.ServeHTTP(w, r)
 		case AdminServiceGetAutoscaleStatusProcedure:
 			adminServiceGetAutoscaleStatusHandler.ServeHTTP(w, r)
 		case AdminServiceSetAutoscaleGlobalProcedure:
@@ -1750,6 +2053,10 @@ func (UnimplementedAdminServiceHandler) ListRunners(context.Context, *connect.Re
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListRunners is not implemented"))
 }
 
+func (UnimplementedAdminServiceHandler) GetRunner(context.Context, *connect.Request[v1.GetRunnerRequest]) (*connect.Response[v1.GetRunnerResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetRunner is not implemented"))
+}
+
 func (UnimplementedAdminServiceHandler) RevokeRunner(context.Context, *connect.Request[v1.RevokeRunnerRequest]) (*connect.Response[v1.RevokeRunnerResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.RevokeRunner is not implemented"))
 }
@@ -1794,6 +2101,14 @@ func (UnimplementedAdminServiceHandler) GetRun(context.Context, *connect.Request
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetRun is not implemented"))
 }
 
+func (UnimplementedAdminServiceHandler) GetJob(context.Context, *connect.Request[v1.GetJobRequest]) (*connect.Response[v1.GetJobResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetJob is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) GetJobOutputDownloadURL(context.Context, *connect.Request[v1.GetJobOutputDownloadURLRequest]) (*connect.Response[v1.GetJobOutputDownloadURLResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetJobOutputDownloadURL is not implemented"))
+}
+
 func (UnimplementedAdminServiceHandler) CancelRun(context.Context, *connect.Request[v1.CancelRunRequest]) (*connect.Response[v1.CancelRunResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.CancelRun is not implemented"))
 }
@@ -1806,12 +2121,20 @@ func (UnimplementedAdminServiceHandler) RerunJob(context.Context, *connect.Reque
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.RerunJob is not implemented"))
 }
 
+func (UnimplementedAdminServiceHandler) ListDispatchWorkflows(context.Context, *connect.Request[v1.ListDispatchWorkflowsRequest]) (*connect.Response[v1.ListDispatchWorkflowsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListDispatchWorkflows is not implemented"))
+}
+
 func (UnimplementedAdminServiceHandler) Dispatch(context.Context, *connect.Request[v1.DispatchRequest]) (*connect.Response[v1.DispatchResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.Dispatch is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) GetJobLog(context.Context, *connect.Request[v1.GetJobLogRequest]) (*connect.Response[v1.GetJobLogResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetJobLog is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListConfigScopes(context.Context, *connect.Request[v1.ListConfigScopesRequest]) (*connect.Response[v1.ListConfigScopesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListConfigScopes is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) SetSecret(context.Context, *connect.Request[v1.SetSecretRequest]) (*connect.Response[v1.SetSecretResponse], error) {
@@ -1848,6 +2171,18 @@ func (UnimplementedAdminServiceHandler) DeleteEnvironment(context.Context, *conn
 
 func (UnimplementedAdminServiceHandler) ListEnvironments(context.Context, *connect.Request[v1.ListEnvironmentsRequest]) (*connect.Response[v1.ListEnvironmentsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListEnvironments is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListDockerConnections(context.Context, *connect.Request[v1.ListDockerConnectionsRequest]) (*connect.Response[v1.ListDockerConnectionsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListDockerConnections is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) SaveDockerConnection(context.Context, *connect.Request[v1.SaveDockerConnectionRequest]) (*connect.Response[v1.SaveDockerConnectionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.SaveDockerConnection is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) DeleteDockerConnection(context.Context, *connect.Request[v1.DeleteDockerConnectionRequest]) (*connect.Response[v1.DeleteDockerConnectionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.DeleteDockerConnection is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) SetNpmAccount(context.Context, *connect.Request[v1.SetNpmAccountRequest]) (*connect.Response[v1.SetNpmAccountResponse], error) {
@@ -1912,6 +2247,22 @@ func (UnimplementedAdminServiceHandler) ListOutbox(context.Context, *connect.Req
 
 func (UnimplementedAdminServiceHandler) RetryOutbox(context.Context, *connect.Request[v1.RetryOutboxRequest]) (*connect.Response[v1.RetryOutboxResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.RetryOutbox is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) GetOverview(context.Context, *connect.Request[v1.GetOverviewRequest]) (*connect.Response[v1.GetOverviewResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetOverview is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) GetOpsInfo(context.Context, *connect.Request[v1.GetOpsInfoRequest]) (*connect.Response[v1.GetOpsInfoResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetOpsInfo is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListMembers(context.Context, *connect.Request[v1.ListMembersRequest]) (*connect.Response[v1.ListMembersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListMembers is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListAuditLog(context.Context, *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListAuditLog is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) GetAutoscaleStatus(context.Context, *connect.Request[v1.GetAutoscaleStatusRequest]) (*connect.Response[v1.GetAutoscaleStatusResponse], error) {

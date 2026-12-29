@@ -92,7 +92,7 @@ func TestMergeQueueUsage(t *testing.T) {
 		args []string
 	}{
 		{"没有子命令", []string{"merge-queue"}},
-		{"list 缺少仓库", []string{"merge-queue", "list"}},
+		{"list 多余参数", []string{"merge-queue", "list", "alice/demo", "extra"}},
 		{"add 缺少 PR", []string{"merge-queue", "add", "alice/demo"}},
 		{"PR 号无效", []string{"merge-queue", "remove", "alice/demo", "x"}},
 		{"PR 号为 0", []string{"merge-queue", "add", "alice/demo", "0"}},

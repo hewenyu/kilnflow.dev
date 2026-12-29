@@ -2,50 +2,30 @@ package web
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/url"
-	"regexp"
-	"slices"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
-// Docker Hub 连接（DEPLOY #7.1）：每个账号一份，存放在账号级 environment docker-release 中的两个变量和一个 secret
-// （名称见 admin.DockerEnvName 等）。
-// 页面把它当成一个"连接"展示和编辑：显示已保存的用户名、命名空间和令牌状态，编辑时预填非敏感字段，替换令牌是显式动作。
-// 保存和删除由 admin.Service 在一个事务中完成；保存只把配置存进 Kiln，不访问 Docker Hub；
-// 只有用当前这套配置（用户名、命名空间和这一版令牌）成功推送过镜像后才显示"已验证"，
-// 依据是发布时记录在 image_publishes 中的实际凭据（见 dockerVerified）。
+// Docker Hub 连接（DEPLOY #7.1）：每个账号一份，存放在账号级 environment docker-release 中的两个变量和一个 secret。
+// 状态查询、凭据推送验证、保存与删除统一由 admin.Service 完成，本文件只做 Dashboard 表单与展示适配。
 
-// dockerDefaultRef 是新建 docker-release 时默认的 ref 策略。
-const dockerDefaultRef = "refs/tags/v*"
-
-// 连接的字段（表单字段名，也是 dockerView.Missing 中的键，前端按键显示当前语言的字段名）。
 const (
-	dockerFieldUser  = "username"
-	dockerFieldNS    = "namespace"
-	dockerFieldToken = "token"
+	dockerDefaultRef = admin.DockerDefaultRef
+
+	dockerFieldUser  = admin.DockerFieldUser
+	dockerFieldNS    = admin.DockerFieldNamespace
+	dockerFieldToken = admin.DockerFieldToken
+
+	dockerUnconfigured = admin.DockerStatusUnconfigured
+	dockerIncomplete   = admin.DockerStatusIncomplete
+	dockerSaved        = admin.DockerStatusSaved
+	dockerVerified     = admin.DockerStatusVerified
 )
-
-// dockerFields 是连接的全部字段，顺序即"还缺少"中的顺序。
-var dockerFields = []string{dockerFieldUser, dockerFieldNS, dockerFieldToken}
-
-// Docker Hub 连接的状态。
-const (
-	dockerUnconfigured = "unconfigured" // 用户名、命名空间和令牌都没有
-	dockerIncomplete   = "incomplete"   // 缺少其中一部分
-	dockerSaved        = "saved"        // 都已保存，但还没有用当前这套配置成功推送过镜像
-	dockerVerified     = "verified"     // 用当前这套配置成功推送过镜像
-)
-
-// dockerNamespaceRe 是 Docker Hub 命名空间（用户名或组织名）的格式：镜像名要求小写。
-var dockerNamespaceRe = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
 
 // dockerPublish 是最近一次用当前这套配置成功推送的镜像。
 type dockerPublish struct {
@@ -74,96 +54,37 @@ func (v *dockerView) URL() string { return dockerURL(v.Account) }
 
 func dockerURL(account string) string { return "/settings/docker?account=" + url.QueryEscape(account) }
 
-// dockerStatus 读取账号的 Docker Hub 连接。
+// dockerStatus 通过 admin.Service 读取账号的 Docker Hub 连接状态。
 func (d *Dashboard) dockerStatus(ctx context.Context, account string) (*dockerView, error) {
-	v := &dockerView{Account: account, Status: dockerUnconfigured}
-	envs, err := d.admin.ListEnvironments(ctx, account)
+	st, err := d.admin.DockerConnectionStatus(ctx, account)
 	if err != nil {
 		return nil, err
 	}
-	for _, e := range envViews(envs) {
-		if e.Docker {
-			v.Env = &e
-			break
+	v := &dockerView{
+		Account:   st.Account,
+		Username:  st.Username,
+		Namespace: st.Namespace,
+		Token:     st.Token,
+		Extra:     st.Extra,
+		Status:    st.Status,
+		Missing:   st.Missing,
+	}
+	if st.Environment != nil {
+		envs, err := d.admin.ListEnvironments(ctx, account)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range envViews(envs) {
+			if e.Docker {
+				v.Env = &e
+				break
+			}
 		}
 	}
-	if v.Env == nil {
-		v.Missing = slices.Clone(dockerFields)
-		return v, nil
-	}
-	ref, err := store.ResolveScope(ctx, d.db, account, "", v.Env.Name)
-	if err != nil {
-		return nil, err
-	}
-	vars, err := store.ListVariables(ctx, d.db, ref)
-	if err != nil {
-		return nil, err
-	}
-	for _, x := range vars {
-		switch x.Name {
-		case admin.DockerUserVar:
-			v.Username = x.Value
-		case admin.DockerNamespaceVar:
-			v.Namespace = x.Value
-		default:
-			v.Extra++
-		}
-	}
-	secrets, err := store.ListSecretMeta(ctx, d.db, ref)
-	if err != nil {
-		return nil, err
-	}
-	for i := range secrets {
-		if secrets[i].Name == admin.DockerTokenSecret {
-			v.Token = &secrets[i]
-		} else {
-			v.Extra++
-		}
-	}
-	for _, m := range []struct {
-		missing bool
-		label   string
-	}{{v.Username == "", dockerFieldUser}, {v.Namespace == "", dockerFieldNS}, {v.Token == nil, dockerFieldToken}} {
-		if m.missing {
-			v.Missing = append(v.Missing, m.label)
-		}
-	}
-	switch {
-	case len(v.Missing) == len(dockerFields):
-		return v, nil
-	case len(v.Missing) > 0:
-		v.Status = dockerIncomplete
-		return v, nil
-	}
-	v.Status = dockerSaved
-	if v.Verified, err = d.dockerVerified(ctx, v); err != nil {
-		return nil, err
-	}
-	if v.Verified != nil {
-		v.Status = dockerVerified
+	if st.Verified != nil {
+		v.Verified = &dockerPublish{Image: st.Verified.Image, Version: st.Verified.Version, At: st.Verified.At}
 	}
 	return v, nil
-}
-
-// dockerVerified 返回用当前这套配置成功推送的最近一个镜像，没有时返回 nil。只认发布时记录的实际凭据，三项都要对上：
-//   - password 用的正是账号级 docker-release 中 DOCKERHUB_TOKEN 的当前版本（secrets.version 每次写入都变，
-//     所以令牌被替换、删除后重建、或发布用的是别的 secret / 仓库级同名 environment 中的 secret，都对不上）；
-//   - 登录用户名与当前的 DOCKERHUB_USERNAME 相同（不论它是在连接页、变量页还是 CLI 中修改的）；
-//   - 镜像在 docker.io 的当前命名空间下。
-//
-// 没有记录凭据的发布（引用方式无法确定，或本功能上线之前的发布）一律不算。
-func (d *Dashboard) dockerVerified(ctx context.Context, v *dockerView) (*dockerPublish, error) {
-	var p dockerPublish
-	err := d.db.QueryRow(ctx, `SELECT name, version, updated_at FROM image_publishes
-		WHERE password_secret_version=$1 AND username=$2 AND starts_with(lower(name), 'docker.io/'||lower($3)||'/')
-		ORDER BY updated_at DESC LIMIT 1`, v.Token.Version, v.Username, v.Namespace).Scan(&p.Image, &p.Version, &p.At)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &p, nil
 }
 
 // dockerPage 是 Docker Hub 连接编辑页的数据。
@@ -217,7 +138,7 @@ func readDockerForm(r *http.Request, v *dockerView) (f *formState, token string)
 	switch ns := f.Values[dockerFieldNS]; {
 	case ns == "":
 		f.failText(dockerFieldNS, message(msgDockerErrNSEmpty))
-	case !dockerNamespaceRe.MatchString(ns):
+	case !admin.DockerNamespaceRe.MatchString(ns):
 		f.failText(dockerFieldNS, message(msgDockerErrNSInvalid))
 	}
 	switch {

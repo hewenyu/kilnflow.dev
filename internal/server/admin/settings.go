@@ -347,6 +347,104 @@ func (a *rpcAPI) ListEnvironments(ctx context.Context, req *connect.Request[apiv
 	return connect.NewResponse(&apiv1.ListEnvironmentsResponse{Environments: list}), nil
 }
 
+const (
+	scopeAccountCountsSQL = `SELECT i.account_login, coalesce(v.n, 0)::int, coalesce(s.n, 0)::int
+		FROM (SELECT DISTINCT ON (account_login) account_login, account_id FROM installations WHERE NOT deleted ORDER BY account_login, id) i
+		LEFT JOIN (SELECT scope_id, count(*) n FROM variables WHERE scope_kind='owner' GROUP BY 1) v ON v.scope_id=i.account_id
+		LEFT JOIN (SELECT scope_id, count(*) n FROM secrets WHERE scope_kind='owner' GROUP BY 1) s ON s.scope_id=i.account_id
+		ORDER BY 1`
+	scopeRepoCountsSQL = `SELECT r.owner||'/'||r.name, coalesce(v.n, 0)::int, coalesce(s.n, 0)::int FROM repos r
+		LEFT JOIN (SELECT scope_id, count(*) n FROM variables WHERE scope_kind='repo' GROUP BY 1) v ON v.scope_id=r.id
+		LEFT JOIN (SELECT scope_id, count(*) n FROM secrets WHERE scope_kind='repo' GROUP BY 1) s ON s.scope_id=r.id
+		WHERE r.active AND (v.n IS NOT NULL OR s.n IS NOT NULL) ORDER BY 1`
+	scopeEnvCountsSQL = `SELECT e.name, coalesce(i.account_login, ''), coalesce(r.owner||'/'||r.name, ''),
+		coalesce(v.n, 0)::int, coalesce(s.n, 0)::int
+		FROM environments e
+		LEFT JOIN repos r ON r.id=e.repo_id
+		LEFT JOIN LATERAL (SELECT account_login FROM installations WHERE account_id=e.owner_id ORDER BY deleted, id LIMIT 1) i ON true
+		LEFT JOIN (SELECT scope_id, count(*) n FROM variables WHERE scope_kind='environment' GROUP BY 1) v ON v.scope_id=e.id
+		LEFT JOIN (SELECT scope_id, count(*) n FROM secrets WHERE scope_kind='environment' GROUP BY 1) s ON s.scope_id=e.id
+		ORDER BY 2, 3, 1`
+)
+
+// ListConfigScopes 返回全部已安装账号、已有配置的活跃仓库以及全部 environment 的变量/secret 计数。
+func (s *Service) ListConfigScopes(ctx context.Context) (*apiv1.ListConfigScopesResponse, error) {
+	resp := &apiv1.ListConfigScopesResponse{}
+	rows, err := s.db.Query(ctx, scopeAccountCountsSQL)
+	if err != nil {
+		return nil, err
+	}
+	resp.Accounts, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (*apiv1.ConfigScopeSummary, error) {
+		var name string
+		var vars, secs int
+		if err := row.Scan(&name, &vars, &secs); err != nil {
+			return nil, err
+		}
+		return &apiv1.ConfigScopeSummary{
+			Kind: "account", Account: name, Label: name, VarsCount: clampInt32(vars), SecretsCount: clampInt32(secs),
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err = s.db.Query(ctx, scopeRepoCountsSQL)
+	if err != nil {
+		return nil, err
+	}
+	resp.Repos, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (*apiv1.ConfigScopeSummary, error) {
+		var repo string
+		var vars, secs int
+		if err := row.Scan(&repo, &vars, &secs); err != nil {
+			return nil, err
+		}
+		return &apiv1.ConfigScopeSummary{
+			Kind: "repo", Repo: repo, Label: repo, VarsCount: clampInt32(vars), SecretsCount: clampInt32(secs),
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err = s.db.Query(ctx, scopeEnvCountsSQL)
+	if err != nil {
+		return nil, err
+	}
+	resp.Environments, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (*apiv1.ConfigScopeSummary, error) {
+		var name, acc, repo string
+		var vars, secs int
+		if err := row.Scan(&name, &acc, &repo, &vars, &secs); err != nil {
+			return nil, err
+		}
+		owner := acc
+		if repo != "" {
+			owner = repo
+		}
+		return &apiv1.ConfigScopeSummary{
+			Kind:         "environment",
+			Account:      acc,
+			Repo:         repo,
+			Environment:  name,
+			Label:        owner + " / " + name,
+			VarsCount:    clampInt32(vars),
+			SecretsCount: clampInt32(secs),
+			Docker:       repo == "" && strings.EqualFold(name, DockerEnvName),
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (a *rpcAPI) ListConfigScopes(ctx context.Context, _ *connect.Request[apiv1.ListConfigScopesRequest]) (*connect.Response[apiv1.ListConfigScopesResponse], error) {
+	resp, err := a.s.ListConfigScopes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(resp), nil
+}
+
 // ListEnvironments 返回 environment 列表；account 非空时只返回该账号的。
 // 账号名取自该账号的 installation，与 ResolveScope 一致优先取没有删除的（账号改名后重新安装时旧的 installation 已删除）。
 func (s *Service) ListEnvironments(ctx context.Context, account string) ([]*apiv1.Environment, error) {

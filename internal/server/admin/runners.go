@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -15,6 +16,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/server/upgradectl"
+	"github.com/hewenyu/kilnflow.dev/internal/upgrade"
 )
 
 // Runner 管理（CLI 和 Dashboard 共用）。
@@ -24,6 +26,8 @@ const (
 	RunnerOfflineAfter = 2 * time.Minute
 	// defaultEnrollTokenTTL 是注册令牌的默认有效期。
 	defaultEnrollTokenTTL = time.Hour
+	// runnerUpgradeHistoryLimit 是 GetRunner 返回的最近升级请求数上限。
+	runnerUpgradeHistoryLimit = 10
 )
 
 // maxEnrollTokenTTLMinutes 是 CreateEnrollToken 请求中有效期（分钟）的上限：再大换算成 time.Duration 时会溢出，
@@ -66,12 +70,121 @@ func (s *Service) CreateEnrollToken(ctx context.Context, pool string, ttl time.D
 	return tok, exp, nil
 }
 
-func (a *rpcAPI) ListRunners(ctx context.Context, _ *connect.Request[apiv1.ListRunnersRequest]) (*connect.Response[apiv1.ListRunnersResponse], error) {
-	list, err := a.s.ListRunners(ctx)
+func runnerMatchesState(r *cistore.CIRunner, runningJobs int, state string, now time.Time) (bool, error) {
+	online := RunnerOnline(&r.Runner, now)
+	revoked := r.Revoked()
+	switch state {
+	case "":
+		return true, nil
+	case "online":
+		return !revoked && online, nil
+	case "accepting", store.RunnerActive:
+		return !revoked && online && !r.Drain, nil
+	case "paused", store.RunnerDraining:
+		return !revoked && r.Drain, nil
+	case "busy":
+		return runningJobs > 0, nil
+	case store.RunnerOffline:
+		return !revoked && !online, nil
+	case store.RunnerRevoked:
+		return revoked, nil
+	default:
+		return false, invalid(fmt.Errorf("未知的 Runner 状态 %q（支持 online、accepting、paused、busy、offline、revoked）", state))
+	}
+}
+
+// BootingElasticInstances 返回正在创建或启动中的弹性实例列表。
+func (s *Service) BootingElasticInstances(ctx context.Context) ([]*apiv1.BootingElasticInstance, error) {
+	rows, err := s.db.Query(ctx, `SELECT i.id, i.name, t.name, p.kind, i.zone, i.state, i.spot, i.created_at
+		FROM cloud_instances i
+		JOIN cloud_templates t ON t.id=i.template_id
+		JOIN cloud_providers p ON p.id=i.provider_id
+		WHERE i.state IN ('creating', 'booting')
+		ORDER BY i.created_at, i.id`)
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&apiv1.ListRunnersResponse{Runners: list}), nil
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*apiv1.BootingElasticInstance, error) {
+		var b apiv1.BootingElasticInstance
+		var createdAt time.Time
+		if err := row.Scan(&b.Id, &b.Name, &b.TemplateName, &b.ProviderKind, &b.Zone, &b.State, &b.Spot, &createdAt); err != nil {
+			return nil, err
+		}
+		b.CreatedAt = createdAt.Unix()
+		return &b, nil
+	})
+}
+
+func (a *rpcAPI) ListRunners(ctx context.Context, req *connect.Request[apiv1.ListRunnersRequest]) (*connect.Response[apiv1.ListRunnersResponse], error) {
+	stateFilter := strings.TrimSpace(req.Msg.State)
+	poolFilter := strings.TrimSpace(req.Msg.Pool)
+	if stateFilter != "" {
+		if _, err := runnerMatchesState(&cistore.CIRunner{}, 0, stateFilter, time.Now()); err != nil {
+			return nil, err
+		}
+	}
+	runners, err := cistore.ListCIRunners(ctx, a.s.db, store.RunnerFilter{})
+	if err != nil {
+		return nil, err
+	}
+	list, err := a.s.buildAPIRunners(ctx, runners, stateFilter, poolFilter)
+	if err != nil {
+		return nil, err
+	}
+	booting, err := a.s.BootingElasticInstances(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&apiv1.ListRunnersResponse{Runners: list, BootingElastic: booting}), nil
+}
+
+func (a *rpcAPI) GetRunner(ctx context.Context, req *connect.Request[apiv1.GetRunnerRequest]) (*connect.Response[apiv1.GetRunnerResponse], error) {
+	name := strings.TrimSpace(req.Msg.Name)
+	if name == "" {
+		return nil, invalid(errors.New("需要指定 Runner 名称"))
+	}
+	runners, err := cistore.ListCIRunners(ctx, a.s.db, store.RunnerFilter{Name: name})
+	if err != nil {
+		return nil, err
+	}
+	if len(runners) == 0 {
+		return nil, notFound("没有 Runner %s", name)
+	}
+	r := runners[0]
+	apiRunners, err := a.s.buildAPIRunners(ctx, runners, "", "")
+	if err != nil {
+		return nil, err
+	}
+	jobs, err := cistore.RunningJobs(ctx, a.s.db, []int64{r.ID})
+	if err != nil {
+		return nil, err
+	}
+	runningJobs := make([]*apiv1.RunnerRunningJob, 0, len(jobs))
+	for _, j := range jobs {
+		runningJobs = append(runningJobs, &apiv1.RunnerRunningJob{
+			JobId:     j.JobID,
+			Name:      j.Name,
+			RunId:     j.RunID,
+			Workflow:  j.Workflow,
+			Repo:      j.Repo,
+			StartedAt: j.Started.Unix(),
+		})
+	}
+	history, err := upgradectl.History(ctx, a.s.db, r.ID, runnerUpgradeHistoryLimit)
+	if err != nil {
+		return nil, err
+	}
+	ov, err := a.s.GetRunnerUpgrade(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&apiv1.GetRunnerResponse{
+		Runner:                 apiRunners[0],
+		RunningJobs:            runningJobs,
+		UpgradeHistory:         history,
+		UpgradeRegistry:        upgrade.Registry(ov.Registry),
+		DefaultUpgradeRegistry: upgrade.DefaultRegistry,
+	}), nil
 }
 
 // RunnerOnline 判断 Runner 在 now 时是否在线：最近 RunnerOfflineAfter 内联系过 Server（CLI 和 Dashboard 共用）。
@@ -98,6 +211,13 @@ func (s *Service) ListRunners(ctx context.Context) ([]*apiv1.Runner, error) {
 	if err != nil || len(runners) == 0 {
 		return nil, err
 	}
+	return s.buildAPIRunners(ctx, runners, "", "")
+}
+
+func (s *Service) buildAPIRunners(ctx context.Context, runners []*cistore.CIRunner, stateFilter, poolFilter string) ([]*apiv1.Runner, error) {
+	if len(runners) == 0 {
+		return nil, nil
+	}
 	ids := make([]int64, len(runners))
 	for i, r := range runners {
 		ids[i] = r.ID
@@ -121,10 +241,27 @@ func (s *Service) ListRunners(ctx context.Context) ([]*apiv1.Runner, error) {
 	now := time.Now()
 	out := make([]*apiv1.Runner, 0, len(runners))
 	for _, r := range runners {
+		if poolFilter != "" && r.Pool != poolFilter {
+			continue
+		}
+		ok, err := runnerMatchesState(r, running[r.ID], stateFilter, now)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
 		v := &apiv1.Runner{
 			Id: r.ID, Name: r.Name, Pool: r.Pool, Kind: r.Kind, Platforms: r.Platforms, Executors: r.Executors, Version: r.Version,
 			State: RunnerState(&r.Runner, now), HostFingerprint: r.HostFingerprint, RunningJobs: clampInt32(running[r.ID]),
 			Capacity: capacityView(r.Capacity, alloc[r.ID]), CacheBytes: cacheBytes(r.CacheReport), Upgrade: upgrades[r.ID].Info,
+			Ephemeral: r.Ephemeral, Spot: r.Spot,
+		}
+		if r.CloudInstanceID != nil {
+			v.CloudInstanceId = *r.CloudInstanceID
+		}
+		if r.ArchivedAt != nil {
+			v.ArchivedAt = r.ArchivedAt.Unix()
 		}
 		if r.CacheReportedAt != nil {
 			v.CacheReportedAt = r.CacheReportedAt.Unix()

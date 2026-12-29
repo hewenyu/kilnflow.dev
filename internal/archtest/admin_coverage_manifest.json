@@ -1,0 +1,744 @@
+{
+  "version": 1,
+  "operations": [
+    {
+      "id": "overview.get",
+      "domain": "ops",
+      "description": "查看系统总览（24h 统计、运行/排队/失败 run、Runner 计数、outbox 失败数与初始设置待办）",
+      "web_routes": ["GET /{$}"],
+      "rpcs": ["GetOverview"],
+      "cli": ["status", "overview"],
+      "cli_help_tokens": ["status", "overview"]
+    },
+    {
+      "id": "ops.info",
+      "domain": "ops",
+      "description": "查看 Server 运维信息（版本、公网地址、App、OAuth、主密钥、Outbox 与最近仓库刷新）",
+      "web_routes": ["GET /settings/ops"],
+      "rpcs": ["GetOpsInfo"],
+      "cli": ["ops"],
+      "cli_help_tokens": ["ops"]
+    },
+    {
+      "id": "ops.outbox.list",
+      "domain": "ops",
+      "description": "列出待发送、失败或已完成的 GitHub outbox 请求",
+      "web_routes": ["GET /settings/ops"],
+      "rpcs": ["ListOutbox"],
+      "cli": ["outbox"],
+      "cli_help_tokens": ["outbox [--state dead|pending|done]"]
+    },
+    {
+      "id": "ops.outbox.retry",
+      "domain": "ops",
+      "description": "重试单条 outbox 请求",
+      "web_routes": ["POST /outbox/{id}/retry"],
+      "rpcs": ["RetryOutbox"],
+      "cli": ["outbox retry"],
+      "cli_help_tokens": ["outbox retry ID"]
+    },
+    {
+      "id": "admin.binding.get",
+      "domain": "ops",
+      "description": "查看管理员绑定 GitHub 账号与 Dashboard admin token 登录状态",
+      "web_routes": ["GET /settings/account"],
+      "rpcs": ["GetAdminBinding"],
+      "cli": ["admin status"],
+      "cli_help_tokens": ["admin [status]"]
+    },
+    {
+      "id": "admin.binding.token_login",
+      "domain": "ops",
+      "description": "开启或关闭 Dashboard 的 admin token 登录",
+      "web_routes": ["POST /settings/account/token-login"],
+      "rpcs": ["SetTokenLogin"],
+      "cli": ["admin token-login"],
+      "cli_help_tokens": ["admin token-login on|off"]
+    },
+    {
+      "id": "admin.binding.unbind",
+      "domain": "ops",
+      "description": "解除管理员绑定的 GitHub 账号并恢复 admin token 登录",
+      "web_routes": ["POST /settings/account/unbind"],
+      "rpcs": ["UnbindAdmin"],
+      "cli": ["admin unbind"],
+      "cli_help_tokens": ["admin unbind"]
+    },
+    {
+      "id": "admin.members.list",
+      "domain": "ops",
+      "description": "列出有权登录 Dashboard 的成员、角色、来源与最近登录时间",
+      "web_routes": ["GET /settings/members"],
+      "rpcs": ["ListMembers"],
+      "cli": ["admin members"],
+      "cli_help_tokens": ["admin members"]
+    },
+    {
+      "id": "admin.activity.list",
+      "domain": "ops",
+      "description": "按操作者与游标分页查询审计日志",
+      "web_routes": ["GET /settings/activity"],
+      "rpcs": ["ListAuditLog"],
+      "cli": ["admin activity"],
+      "cli_help_tokens": ["admin activity [--actor A] [--before ID] [-n 50]"]
+    },
+    {
+      "id": "repos.list",
+      "domain": "repos",
+      "description": "按关键字与启用状态列出仓库及最近刷新状态",
+      "web_routes": ["GET /settings/repos"],
+      "rpcs": ["ListRepos"],
+      "cli": ["repo list"],
+      "cli_help_tokens": ["repo list [--q Q] [--active]"]
+    },
+    {
+      "id": "repos.sync",
+      "domain": "repos",
+      "description": "从 GitHub 刷新 App 安装与仓库目录",
+      "web_routes": ["POST /sync"],
+      "rpcs": ["SyncInstallations"],
+      "cli": ["repo sync"],
+      "cli_help_tokens": ["repo sync"]
+    },
+    {
+      "id": "repos.reconcile",
+      "domain": "repos",
+      "description": "对单个仓库补对账分支、tag 与打开的 PR",
+      "web_routes": ["POST /settings/repos/reconcile"],
+      "rpcs": ["ReconcileRepo"],
+      "cli": ["repo reconcile"],
+      "cli_help_tokens": ["repo reconcile REPO"]
+    },
+    {
+      "id": "repos.cache.bump",
+      "domain": "repos",
+      "description": "更换仓库缓存盐使历史缓存失效（CLI 专属）",
+      "web_routes": [],
+      "rpcs": ["BumpCacheSalt"],
+      "cli": ["cache bump"],
+      "cli_help_tokens": ["cache bump REPO"]
+    },
+    {
+      "id": "runs.list",
+      "domain": "runs",
+      "description": "多维度筛选并游标分页查询 run 列表",
+      "web_routes": ["GET /runs"],
+      "rpcs": ["ListRuns"],
+      "cli": ["runs"],
+      "cli_help_tokens": ["runs [--repo R] [--state S] [--workflow W] [--ref REF] [--actor A] [--before ID | --after ID] [-n 30]"]
+    },
+    {
+      "id": "runs.dispatch.list",
+      "domain": "runs",
+      "description": "列出仓库指定 ref 下的 workflow 及手动触发 inputs 定义",
+      "web_routes": ["GET /runs/new", "POST /runs/new"],
+      "rpcs": ["ListDispatchWorkflows"],
+      "cli": ["dispatch list"],
+      "cli_help_tokens": ["dispatch list REPO [--ref REF]"]
+    },
+    {
+      "id": "runs.dispatch",
+      "domain": "runs",
+      "description": "手动触发 workflow_dispatch 构建（支持幂等 request_id）",
+      "web_routes": ["POST /dispatch"],
+      "rpcs": ["Dispatch"],
+      "cli": ["dispatch"],
+      "cli_help_tokens": ["dispatch REPO WORKFLOW [--ref REF] [-i key=value ...] [--request-id ID]"]
+    },
+    {
+      "id": "runs.get",
+      "domain": "runs",
+      "description": "查看 run 详情、历史 rerun、活动记录、PR 合并队列状态与 job 列表",
+      "web_routes": ["GET /runs/{id}"],
+      "rpcs": ["GetRun"],
+      "cli": ["run"],
+      "cli_help_tokens": ["run ID [--rerun N]"]
+    },
+    {
+      "id": "runs.cancel",
+      "domain": "runs",
+      "description": "取消正在运行或排队中的 run",
+      "web_routes": ["POST /runs/{id}/cancel"],
+      "rpcs": ["CancelRun"],
+      "cli": ["cancel"],
+      "cli_help_tokens": ["cancel RUN_ID"]
+    },
+    {
+      "id": "runs.rerun",
+      "domain": "runs",
+      "description": "按模式重跑已结束的 run（支持 --keep 保留失败工作区）",
+      "web_routes": ["POST /runs/{id}/rerun"],
+      "rpcs": ["RerunRun"],
+      "cli": ["rerun"],
+      "cli_help_tokens": ["rerun RUN_ID [--mode failed|all|all_no_cache] [--keep]"]
+    },
+    {
+      "id": "jobs.get",
+      "domain": "runs",
+      "description": "查看 job 详情、尝试历史、排队位置、产物清单与发布目标结果",
+      "web_routes": ["GET /jobs/{id}"],
+      "rpcs": ["GetJob"],
+      "cli": ["job", "job outputs", "job release"],
+      "cli_help_tokens": ["job ID", "job outputs ID", "job release ID"]
+    },
+    {
+      "id": "jobs.download_output",
+      "domain": "runs",
+      "description": "签发短期 CAS 预签名地址并下载 job 产物文件",
+      "web_routes": ["GET /jobs/{id}/download"],
+      "rpcs": ["GetJobOutputDownloadURL"],
+      "cli": ["job download"],
+      "cli_help_tokens": ["job download JOB_ID --output O --path P [-o FILE]"]
+    },
+    {
+      "id": "jobs.log",
+      "domain": "runs",
+      "description": "分片读取、尾部读取、流式跟踪或完整下载 job 日志",
+      "web_routes": ["GET /jobs/{id}/log", "GET /jobs/{id}/log/download"],
+      "rpcs": ["GetJobLog"],
+      "cli": ["logs"],
+      "cli_help_tokens": ["logs JOB_ID [-f] [--attempt ID] [--tail] [-o FILE]"]
+    },
+    {
+      "id": "jobs.rerun",
+      "domain": "runs",
+      "description": "重跑单个 job 及其下游（支持 --keep 保留失败工作区）",
+      "web_routes": ["POST /jobs/{id}/rerun"],
+      "rpcs": ["RerunJob"],
+      "cli": ["rerun-job"],
+      "cli_help_tokens": ["rerun-job JOB_ID [--keep]"]
+    },
+    {
+      "id": "runners.list",
+      "domain": "runners",
+      "description": "按状态与 pool 列出 CI Runner（含弹性字段与启动中的弹性实例）",
+      "web_routes": ["GET /runners"],
+      "rpcs": ["ListRunners"],
+      "cli": ["runner list"],
+      "cli_help_tokens": ["runner list [--state S] [--pool P]"]
+    },
+    {
+      "id": "runners.get",
+      "domain": "runners",
+      "description": "查看单台 CI Runner 详情、正在执行的任务与升级历史",
+      "web_routes": ["GET /runners/detail/{name}"],
+      "rpcs": ["GetRunner"],
+      "cli": ["runner get", "runner inspect"],
+      "cli_help_tokens": ["runner get NAME"]
+    },
+    {
+      "id": "runners.token.create",
+      "domain": "runners",
+      "description": "生成 CI Runner 一次性注册令牌",
+      "web_routes": ["POST /runners/token"],
+      "rpcs": ["CreateEnrollToken"],
+      "cli": ["runner token"],
+      "cli_help_tokens": ["runner token [--pool P] [--ttl 分钟]"]
+    },
+    {
+      "id": "runners.drain",
+      "domain": "runners",
+      "description": "暂停指定 Runner 接单（drain）",
+      "web_routes": ["POST /runners/{name}/{op}#drain"],
+      "rpcs": ["DrainRunner"],
+      "cli": ["runner drain"],
+      "cli_help_tokens": ["runner drain NAME"]
+    },
+    {
+      "id": "runners.undrain",
+      "domain": "runners",
+      "description": "恢复指定 Runner 接单（undrain）",
+      "web_routes": ["POST /runners/{name}/{op}#undrain"],
+      "rpcs": ["DrainRunner"],
+      "cli": ["runner undrain"],
+      "cli_help_tokens": ["undrain NAME"]
+    },
+    {
+      "id": "runners.revoke",
+      "domain": "runners",
+      "description": "吊销指定 Runner",
+      "web_routes": ["POST /runners/{name}/{op}#revoke"],
+      "rpcs": ["RevokeRunner"],
+      "cli": ["runner revoke"],
+      "cli_help_tokens": ["revoke NAME"]
+    },
+    {
+      "id": "runners.delete",
+      "domain": "runners",
+      "description": "删除已吊销且无活跃任务的 Runner",
+      "web_routes": ["POST /runners/{name}/{op}#delete"],
+      "rpcs": ["DeleteRunner"],
+      "cli": ["runner delete"],
+      "cli_help_tokens": ["runner delete NAME"]
+    },
+    {
+      "id": "runners.cache.get",
+      "domain": "runners",
+      "description": "查看 Runner 上报的本地缓存清单与清理历史",
+      "web_routes": ["GET /runners/cache/{name}"],
+      "rpcs": ["GetRunnerCache"],
+      "cli": ["runner cache"],
+      "cli_help_tokens": ["runner cache NAME"]
+    },
+    {
+      "id": "runners.cache.purge",
+      "domain": "runners",
+      "description": "预览或发起 Runner 本地缓存清理",
+      "web_routes": ["POST /runners/cache/{name}/purge"],
+      "rpcs": ["PurgeRunnerCache"],
+      "cli": ["runner cache purge"],
+      "cli_help_tokens": ["runner cache purge NAME [--repo R] [--kind K ...] [--domain D] [--dry-run]"]
+    },
+    {
+      "id": "runners.upgrade.get",
+      "domain": "runners",
+      "description": "查看 Runner 自升级 registry 配置与版本状态",
+      "web_routes": ["GET /settings/runner-upgrade"],
+      "rpcs": ["GetRunnerUpgrade"],
+      "cli": ["runner upgrade"],
+      "cli_help_tokens": ["runner upgrade"]
+    },
+    {
+      "id": "runners.upgrade.registry",
+      "domain": "runners",
+      "description": "配置 Runner 自升级使用的 npm registry",
+      "web_routes": ["POST /settings/runner-upgrade/registry"],
+      "rpcs": ["SetRunnerUpgradeRegistry"],
+      "cli": ["runner upgrade registry"],
+      "cli_help_tokens": ["registry URL|default"]
+    },
+    {
+      "id": "runners.upgrade.start",
+      "domain": "runners",
+      "description": "请求把指定 Runner 升级到最新版本",
+      "web_routes": ["POST /runners/upgrade/{name}/{op}#start"],
+      "rpcs": ["RequestRunnerUpgrade"],
+      "cli": ["runner upgrade start"],
+      "cli_help_tokens": ["runner upgrade start RUNNER [VERSION]"]
+    },
+    {
+      "id": "runners.upgrade.cancel",
+      "domain": "runners",
+      "description": "取消指定 Runner 进行中的升级请求",
+      "web_routes": ["POST /runners/upgrade/{name}/{op}#cancel"],
+      "rpcs": ["CancelRunnerUpgrade"],
+      "cli": ["runner upgrade cancel"],
+      "cli_help_tokens": ["cancel RUNNER"]
+    },
+    {
+      "id": "runners.upgrade.check",
+      "domain": "runners",
+      "description": "通知全部或指定 Runner 立即检查最新版本",
+      "web_routes": ["POST /settings/runner-upgrade/check", "POST /runners/upgrade/{name}/{op}#check"],
+      "rpcs": ["CheckRunnerUpgrade"],
+      "cli": ["runner upgrade check"],
+      "cli_help_tokens": ["runner upgrade check [RUNNER]"]
+    },
+    {
+      "id": "merge_queue.list",
+      "domain": "merge_queue",
+      "description": "查看指定仓库或全部仓库的合并队列",
+      "web_routes": ["GET /merge-queue"],
+      "rpcs": ["ListMergeQueue"],
+      "cli": ["merge-queue list"],
+      "cli_help_tokens": ["merge-queue list [REPO]"]
+    },
+    {
+      "id": "merge_queue.add",
+      "domain": "merge_queue",
+      "description": "把 PR 加入合并队列",
+      "web_routes": ["POST /merge-queue/add"],
+      "rpcs": ["AddToMergeQueue"],
+      "cli": ["merge-queue add"],
+      "cli_help_tokens": ["merge-queue add REPO PR"]
+    },
+    {
+      "id": "merge_queue.remove",
+      "domain": "merge_queue",
+      "description": "把 PR 移出合并队列",
+      "web_routes": ["POST /merge-queue/remove"],
+      "rpcs": ["RemoveFromMergeQueue"],
+      "cli": ["merge-queue remove"],
+      "cli_help_tokens": ["remove REPO PR"]
+    },
+    {
+      "id": "merge_queue.resolve_issues",
+      "domain": "merge_queue",
+      "description": "重试或标记合并队列关联 issue 异常已人工处理",
+      "web_routes": ["POST /merge-queue/issues/resolve"],
+      "rpcs": ["ResolveMergeQueueIssues"],
+      "cli": ["merge-queue resolve-issues"],
+      "cli_help_tokens": ["merge-queue resolve-issues REPO PR [--dismiss]"]
+    },
+    {
+      "id": "autotag.list",
+      "domain": "merge_queue",
+      "description": "查看仓库的自动打 tag 记录",
+      "web_routes": ["GET /merge-queue"],
+      "rpcs": ["ListAutoTags"],
+      "cli": ["autotag list"],
+      "cli_help_tokens": ["autotag list REPO [-n 50]"]
+    },
+    {
+      "id": "autotag.retry",
+      "domain": "merge_queue",
+      "description": "重试失败或跳过的自动打 tag 记录",
+      "web_routes": ["POST /merge-queue/autotag/retry"],
+      "rpcs": ["RetryAutoTag"],
+      "cli": ["autotag retry"],
+      "cli_help_tokens": ["autotag retry REPO SHA"]
+    },
+    {
+      "id": "config.scopes.list",
+      "domain": "config",
+      "description": "一览全部账号、有配置的仓库与 environment 作用域及其变量/secret 计数",
+      "web_routes": ["GET /settings/variables"],
+      "rpcs": ["ListConfigScopes"],
+      "cli": ["scope list"],
+      "cli_help_tokens": ["scope list"]
+    },
+    {
+      "id": "config.variables.list",
+      "domain": "config",
+      "description": "列出指定作用域下的变量",
+      "web_routes": ["GET /settings/scope"],
+      "rpcs": ["ListVariables"],
+      "cli": ["var list"],
+      "cli_help_tokens": ["var list [作用域]"]
+    },
+    {
+      "id": "config.variables.set",
+      "domain": "config",
+      "description": "在指定作用域保存变量",
+      "web_routes": ["POST /settings/variables"],
+      "rpcs": ["SetVariable"],
+      "cli": ["var set"],
+      "cli_help_tokens": ["var set NAME VALUE [作用域]"]
+    },
+    {
+      "id": "config.variables.delete",
+      "domain": "config",
+      "description": "删除指定作用域下的变量",
+      "web_routes": ["POST /settings/variables/delete"],
+      "rpcs": ["DeleteVariable"],
+      "cli": ["var delete"],
+      "cli_help_tokens": ["var delete NAME [作用域]"]
+    },
+    {
+      "id": "config.secrets.list",
+      "domain": "config",
+      "description": "列出指定作用域下的 secret 元数据（不返回明文）",
+      "web_routes": ["GET /settings/scope"],
+      "rpcs": ["ListSecrets"],
+      "cli": ["secret list"],
+      "cli_help_tokens": ["secret list [作用域]"]
+    },
+    {
+      "id": "config.secrets.set",
+      "domain": "config",
+      "description": "从标准输入加密保存 secret",
+      "web_routes": ["POST /settings/secrets"],
+      "rpcs": ["SetSecret"],
+      "cli": ["secret set"],
+      "cli_help_tokens": ["secret set NAME [作用域]"]
+    },
+    {
+      "id": "config.secrets.delete",
+      "domain": "config",
+      "description": "删除指定作用域下的 secret",
+      "web_routes": ["POST /settings/secrets/delete"],
+      "rpcs": ["DeleteSecret"],
+      "cli": ["secret delete"],
+      "cli_help_tokens": ["secret delete NAME [作用域]"]
+    },
+    {
+      "id": "config.environments.list",
+      "domain": "config",
+      "description": "列出账号级与仓库级 environment 配置",
+      "web_routes": ["GET /settings/environments", "GET /settings/scope"],
+      "rpcs": ["ListEnvironments"],
+      "cli": ["env list"],
+      "cli_help_tokens": ["env list [--account A]"]
+    },
+    {
+      "id": "config.environments.set",
+      "domain": "config",
+      "description": "新建或更新 environment 的 ref 与跨仓库发布策略",
+      "web_routes": ["POST /settings/environments"],
+      "rpcs": ["UpsertEnvironment"],
+      "cli": ["env set"],
+      "cli_help_tokens": ["env set NAME (--account A | --repo R)"]
+    },
+    {
+      "id": "config.environments.delete",
+      "domain": "config",
+      "description": "删除指定 environment 及其变量与 secret",
+      "web_routes": ["POST /settings/environments/delete"],
+      "rpcs": ["DeleteEnvironment"],
+      "cli": ["env delete"],
+      "cli_help_tokens": ["env delete NAME (--account A | --repo R)"]
+    },
+    {
+      "id": "docker.list",
+      "domain": "docker",
+      "description": "查看账号级 Docker Hub 连接状态与推送验证结果",
+      "web_routes": ["GET /settings", "GET /settings/docker"],
+      "rpcs": ["ListDockerConnections"],
+      "cli": ["docker list", "docker status"],
+      "cli_help_tokens": ["docker list [--account A]"]
+    },
+    {
+      "id": "docker.set",
+      "domain": "docker",
+      "description": "保存账号级 Docker Hub 连接（支持保旧令牌与自动创建 docker-release）",
+      "web_routes": ["POST /settings/docker"],
+      "rpcs": ["SaveDockerConnection"],
+      "cli": ["docker set"],
+      "cli_help_tokens": ["docker set --account A --username U --namespace NS [--ref P ...] [--keep-token]"]
+    },
+    {
+      "id": "docker.delete",
+      "domain": "docker",
+      "description": "删除账号级 Docker Hub 连接字段（保留 docker-release environment）",
+      "web_routes": ["POST /settings/docker/delete"],
+      "rpcs": ["DeleteDockerConnection"],
+      "cli": ["docker delete"],
+      "cli_help_tokens": ["docker delete --account A"]
+    },
+    {
+      "id": "npm.list",
+      "domain": "config",
+      "description": "列出账号级 npm 发布配置",
+      "web_routes": ["GET /settings", "GET /settings/npm"],
+      "rpcs": ["ListNpmAccounts"],
+      "cli": ["npm list"],
+      "cli_help_tokens": ["npm list"]
+    },
+    {
+      "id": "npm.set",
+      "domain": "config",
+      "description": "保存账号级 npm scope、registry 与发布令牌",
+      "web_routes": ["POST /settings/npm"],
+      "rpcs": ["SetNpmAccount"],
+      "cli": ["npm set"],
+      "cli_help_tokens": ["npm set --account A --scope @SCOPE [--registry URL]"]
+    },
+    {
+      "id": "npm.delete",
+      "domain": "config",
+      "description": "删除账号级 npm 配置",
+      "web_routes": ["POST /settings/npm/delete"],
+      "rpcs": ["DeleteNpmAccount"],
+      "cli": ["npm delete"],
+      "cli_help_tokens": ["npm delete --account A"]
+    },
+    {
+      "id": "autoscale.status",
+      "domain": "autoscale",
+      "description": "查看弹性扩容配置就绪状态、全局开关与当月汇总",
+      "web_routes": ["GET /settings/autoscaling"],
+      "rpcs": ["GetAutoscaleStatus"],
+      "cli": ["cloud status"],
+      "cli_help_tokens": ["cloud status"]
+    },
+    {
+      "id": "autoscale.global",
+      "domain": "autoscale",
+      "description": "开启或关闭全局弹性扩容开关",
+      "web_routes": ["POST /settings/autoscaling/global"],
+      "rpcs": ["SetAutoscaleGlobal"],
+      "cli": ["cloud enable", "cloud disable"],
+      "cli_help_tokens": ["cloud enable", "cloud disable"]
+    },
+    {
+      "id": "autoscale.providers.read",
+      "domain": "autoscale",
+      "description": "列出全部云账号或查看单个云账号脱敏详情",
+      "web_routes": ["GET /settings/autoscaling"],
+      "rpcs": ["ListCloudProviders", "GetCloudProvider"],
+      "cli": ["cloud provider list", "cloud provider get"],
+      "cli_help_tokens": ["cloud provider list", "cloud provider get ID|NAME"]
+    },
+    {
+      "id": "autoscale.providers.write",
+      "domain": "autoscale",
+      "description": "新建、编辑（保旧凭据）或单独轮换云账号凭据",
+      "web_routes": ["POST /settings/autoscaling/providers"],
+      "rpcs": ["CreateCloudProvider", "UpdateCloudProvider", "RotateCloudProviderCredentials"],
+      "cli": ["cloud provider create", "cloud provider update", "cloud provider rotate-credentials"],
+      "cli_help_tokens": ["cloud provider create", "cloud provider update", "cloud provider rotate-credentials"]
+    },
+    {
+      "id": "autoscale.providers.toggle",
+      "domain": "autoscale",
+      "description": "启用或停用云账号",
+      "web_routes": ["POST /settings/autoscaling/providers/{id}/toggle"],
+      "rpcs": ["SetCloudProviderEnabled"],
+      "cli": ["cloud provider enable", "cloud provider disable"],
+      "cli_help_tokens": ["cloud provider enable ID|NAME", "cloud provider disable ID|NAME"]
+    },
+    {
+      "id": "autoscale.providers.test",
+      "domain": "autoscale",
+      "description": "执行云账号只读分项连通性诊断",
+      "web_routes": ["POST /settings/autoscaling/providers/{id}/test"],
+      "rpcs": ["TestCloudProvider"],
+      "cli": ["cloud provider test"],
+      "cli_help_tokens": ["cloud provider test ID|NAME"]
+    },
+    {
+      "id": "autoscale.providers.delete",
+      "domain": "autoscale",
+      "description": "删除无活跃实例的云账号",
+      "web_routes": ["POST /settings/autoscaling/providers/{id}/delete"],
+      "rpcs": ["DeleteCloudProvider"],
+      "cli": ["cloud provider delete"],
+      "cli_help_tokens": ["cloud provider delete ID|NAME"]
+    },
+    {
+      "id": "autoscale.templates.read",
+      "domain": "autoscale",
+      "description": "列出弹性规格模板或查看单个模板详情",
+      "web_routes": ["GET /settings/autoscaling"],
+      "rpcs": ["ListCloudTemplates", "GetCloudTemplate"],
+      "cli": ["cloud template list", "cloud template get"],
+      "cli_help_tokens": ["cloud template list", "cloud template get ID|NAME"]
+    },
+    {
+      "id": "autoscale.templates.write",
+      "domain": "autoscale",
+      "description": "新建或更新弹性规格模板",
+      "web_routes": ["POST /settings/autoscaling/templates"],
+      "rpcs": ["CreateCloudTemplate", "UpdateCloudTemplate"],
+      "cli": ["cloud template create", "cloud template update"],
+      "cli_help_tokens": ["cloud template create", "cloud template update"]
+    },
+    {
+      "id": "autoscale.templates.mode",
+      "domain": "autoscale",
+      "description": "切换弹性规格模板的扩容策略（off / missing_only / auto）",
+      "web_routes": ["POST /settings/autoscaling/templates/{id}/mode"],
+      "rpcs": ["SetCloudTemplateScaleMode"],
+      "cli": ["cloud template set-mode"],
+      "cli_help_tokens": ["cloud template set-mode ID|NAME off|missing_only|auto"]
+    },
+    {
+      "id": "autoscale.templates.delete",
+      "domain": "autoscale",
+      "description": "删除无活跃实例的弹性规格模板",
+      "web_routes": ["POST /settings/autoscaling/templates/{id}/delete"],
+      "rpcs": ["DeleteCloudTemplate"],
+      "cli": ["cloud template delete"],
+      "cli_help_tokens": ["cloud template delete ID|NAME"]
+    },
+    {
+      "id": "autoscale.instances.list",
+      "domain": "autoscale",
+      "description": "列出活跃或近期弹性实例",
+      "web_routes": ["GET /settings/autoscaling"],
+      "rpcs": ["ListCloudInstances"],
+      "cli": ["cloud instance list"],
+      "cli_help_tokens": ["cloud instance list"]
+    },
+    {
+      "id": "autoscale.instances.terminate",
+      "domain": "autoscale",
+      "description": "手动排空并终止弹性实例",
+      "web_routes": ["POST /settings/autoscaling/instances/{id}/terminate"],
+      "rpcs": ["TerminateCloudInstance"],
+      "cli": ["cloud instance terminate"],
+      "cli_help_tokens": ["cloud instance terminate ID|NAME"]
+    },
+    {
+      "id": "autoscale.usage.get",
+      "domain": "autoscale",
+      "description": "查看月度弹性用量明细与当月费用汇总",
+      "web_routes": ["GET /settings/autoscaling"],
+      "rpcs": ["GetCloudUsage"],
+      "cli": ["cloud usage"],
+      "cli_help_tokens": ["cloud usage [--month YYYY-MM]"]
+    }
+  ],
+  "cli_exempt_routes": [
+    {
+      "route": "/",
+      "category": "static_asset",
+      "reason": "前端 SPA 未命中路径的统一 404 壳页，不含业务数据"
+    },
+    {
+      "route": "GET /assets/{file...}",
+      "category": "static_asset",
+      "reason": "内嵌 React Dashboard 构建产物的静态脚本与样式文件"
+    },
+    {
+      "route": "GET /favicon.svg",
+      "category": "static_asset",
+      "reason": "Dashboard 浏览器站点图标静态文件"
+    },
+    {
+      "route": "GET /login",
+      "category": "auth_browser",
+      "reason": "浏览器 Cookie 会话登录页；CLI 使用 kiln login 与 Bearer token"
+    },
+    {
+      "route": "POST /login",
+      "category": "auth_browser",
+      "reason": "浏览器提交 admin token 建立会话 Cookie；CLI 使用 Authorization: Bearer"
+    },
+    {
+      "route": "POST /logout",
+      "category": "auth_browser",
+      "reason": "清除浏览器会话 Cookie；无状态 CLI 无浏览器会话"
+    },
+    {
+      "route": "GET /auth/github",
+      "category": "auth_browser",
+      "reason": "浏览器 GitHub OAuth 授权跳转（依赖同源 state Cookie 防登录 CSRF）"
+    },
+    {
+      "route": "GET /auth/github/callback",
+      "category": "auth_browser",
+      "reason": "浏览器 GitHub OAuth 授权回调（交换令牌并写入浏览器会话 Cookie）"
+    },
+    {
+      "route": "POST /settings/account/bind",
+      "category": "auth_browser",
+      "reason": "发起浏览器 GitHub OAuth 交互式授权以绑定管理员账号，无头 CLI 不可替代"
+    },
+    {
+      "route": "GET /runners/new",
+      "category": "form_shell",
+      "reason": "生成注册令牌的纯 HTML 表单页（提交由 POST /runners/token -> kiln runner token 覆盖）"
+    },
+    {
+      "route": "GET /runners/enroll/{id}",
+      "category": "browser_once_reveal",
+      "reason": "浏览器防刷新重放的一次性注册令牌内存展示页；CLI 由 kiln runner token 直接返回"
+    },
+    {
+      "route": "GET /settings/variables/new",
+      "category": "form_shell",
+      "reason": "变量新建纯表单壳页（读由 kiln var list、写由 kiln var set 覆盖）"
+    },
+    {
+      "route": "GET /settings/variables/edit",
+      "category": "form_shell",
+      "reason": "变量编辑纯表单壳页（读由 kiln var list、写由 kiln var set 覆盖）"
+    },
+    {
+      "route": "GET /settings/secrets/new",
+      "category": "form_shell",
+      "reason": "Secret 新建纯表单壳页（写由 kiln secret set 覆盖）"
+    },
+    {
+      "route": "GET /settings/secrets/edit",
+      "category": "form_shell",
+      "reason": "Secret 替换纯表单壳页（读元数据由 kiln secret list、写由 kiln secret set 覆盖）"
+    },
+    {
+      "route": "GET /settings/environments/new",
+      "category": "form_shell",
+      "reason": "Environment 新建纯表单壳页（写由 kiln env set 覆盖）"
+    }
+  ]
+}

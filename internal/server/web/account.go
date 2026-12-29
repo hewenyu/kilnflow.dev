@@ -1,12 +1,10 @@
 package web
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +12,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -167,72 +166,23 @@ type membersPage struct {
 }
 
 func (d *Dashboard) pageMembers(w http.ResponseWriter, r *http.Request, se *session) {
-	ctx := r.Context()
-	bind, err := d.adminBinding(ctx)
+	res, err := d.admin.ListMembers(r.Context())
 	if err != nil {
 		d.serverError(w, r, fmt.Errorf("读取成员：%w", err))
 		return
 	}
-	last, err := lastLogins(ctx, d.db)
-	if err != nil {
-		d.serverError(w, r, fmt.Errorf("读取成员：%w", err))
-		return
-	}
-	p := &membersPage{Section: sectionMembers, Bound: bind != nil}
-	seen := map[string]bool{}
-	add := func(login, role string, source uiText, bound bool) {
-		key := strings.ToLower(login)
-		if seen[key] {
-			return
+	p := &membersPage{Section: sectionMembers, Admins: res.Admins, Users: res.Users, Bound: res.Bound}
+	for _, m := range res.Members {
+		src := rawText(m.Source)
+		if m.Source == admin.MemberSourceBound {
+			src = message(msgMemberSourceBound)
 		}
-		seen[key] = true
 		p.Members = append(p.Members, member{
-			Login: login, Role: role, Bound: bound, Source: source, LastLogin: last[key],
-			Me: strings.EqualFold(login, se.Login),
+			Login: m.Login, Role: m.Role, Bound: m.Bound, Source: src, LastLogin: m.LastLogin,
+			Me: strings.EqualFold(m.Login, se.Login),
 		})
-		if role == roleAdmin {
-			p.Admins++
-		} else {
-			p.Users++
-		}
-	}
-	if bind != nil {
-		add(bind.GitHubLogin, roleAdmin, message(msgMemberSourceBound), true)
-	}
-	for _, l := range sortedKeys(d.cfg.Admins) {
-		add(l, roleAdmin, rawText("KILN_ADMINS"), false)
-	}
-	for _, l := range sortedKeys(d.cfg.Users) {
-		add(l, roleUser, rawText("KILN_USERS"), false)
 	}
 	d.renderPage(w, r, "settings_members", message(msgSetTitleMembers), p, http.StatusOK)
-}
-
-func sortedKeys(m map[string]bool) []string {
-	out := make([]string, 0, len(m))
-	for k, ok := range m {
-		if ok && k != "" {
-			out = append(out, k)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-// lastLogins 返回每个登录名（小写）最近一次登录 Dashboard 的时间。
-func lastLogins(ctx context.Context, q store.Querier) (map[string]time.Time, error) {
-	rows, err := q.Query(ctx, `SELECT lower(actor), max(created_at) FROM audit_log WHERE action='login' GROUP BY lower(actor)`)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]time.Time{}
-	var login string
-	var at time.Time
-	_, err = pgx.ForEachRow(rows, []any{&login, &at}, func() error {
-		out[login] = at
-		return nil
-	})
-	return out, err
 }
 
 // activityEntry 是活动分区中的一条审计日志。
@@ -264,42 +214,32 @@ type activityPage struct {
 }
 
 func (d *Dashboard) pageActivity(w http.ResponseWriter, r *http.Request, _ *session) {
-	ctx := r.Context()
 	q := r.URL.Query()
-	p := &activityPage{Section: sectionActivity, Actor: strings.TrimSpace(q.Get("actor"))}
+	actor := strings.TrimSpace(q.Get("actor"))
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
-	rows, err := d.db.Query(ctx, `SELECT `+activityCols+` FROM audit_log
-		WHERE ($1 = '' OR lower(actor) = lower($1)) AND ($2 = 0 OR id < $2) ORDER BY id DESC LIMIT $3`,
-		p.Actor, before, activityPageSize+1)
+	if before < 0 {
+		before = 0
+	}
+	page, err := d.admin.ListAuditLog(r.Context(), actor, before, activityPageSize)
 	if err != nil {
 		d.serverError(w, r, fmt.Errorf("读取活动：%w", err))
 		return
 	}
-	p.Entries, err = pgx.CollectRows(rows, scanActivity)
-	if err != nil {
-		d.serverError(w, r, fmt.Errorf("读取活动：%w", err))
-		return
+	p := &activityPage{Section: sectionActivity, Actor: actor, Actors: page.Actors}
+	p.Entries = make([]activityEntry, 0, len(page.Entries))
+	for _, e := range page.Entries {
+		p.Entries = append(p.Entries, activityEntry{ID: e.ID, Actor: e.Actor, Action: e.Action, Detail: e.Detail, At: e.CreatedAt})
 	}
 	actorQ := ""
 	if p.Actor != "" {
 		actorQ = "actor=" + url.QueryEscape(p.Actor) + "&"
 	}
-	if len(p.Entries) > activityPageSize {
-		p.Entries = p.Entries[:activityPageSize]
-		p.OlderURL = activityURL + "?" + actorQ + "before=" + strconv.FormatInt(p.Entries[len(p.Entries)-1].ID, 10)
+	if page.HasMore {
+		p.OlderURL = activityURL + "?" + actorQ + "before=" + strconv.FormatInt(page.NextBeforeID, 10)
 	}
 	if before != 0 {
 		p.LatestURL = activityURL + "?" + strings.TrimSuffix(actorQ, "&")
 		p.LatestURL = strings.TrimSuffix(p.LatestURL, "?")
-	}
-	rows, err = d.db.Query(ctx, `SELECT DISTINCT actor FROM audit_log ORDER BY actor`)
-	if err != nil {
-		d.serverError(w, r, fmt.Errorf("读取活动：%w", err))
-		return
-	}
-	if p.Actors, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-		d.serverError(w, r, fmt.Errorf("读取活动：%w", err))
-		return
 	}
 	d.renderPage(w, r, "settings_activity", message(msgSetTitleActivity), p, http.StatusOK)
 }
