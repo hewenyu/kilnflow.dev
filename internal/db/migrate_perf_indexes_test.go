@@ -18,11 +18,20 @@ const perfIndexesVersion = 45
 func TestMigrate_PerfIndexes(t *testing.T) {
 	t.Parallel()
 	u := databaseAt(t, perfIndexesVersion)
-	exec(t, u, `INSERT INTO repos (id, installation_id, owner_id, owner, name, default_branch, clone_url) VALUES (42, 1, 1, 'alice', 'demo', 'main', '')`)
+	exec(t, u, `INSERT INTO repos (id, installation_id, owner_id, owner, name, default_branch, clone_url) VALUES
+		(42, 1, 1, 'alice', 'demo', 'main', ''),
+		(99, 1, 1, 'other', 'busy', 'main', '')`)
 	exec(t, u, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, sender_login, state) VALUES
 		(42, 'ci.yml', 'push', 'refs/heads/main', 'a', 'push', 'k1', 'Alice', 'failed'),
 		(42, 'ci.yml', 'push', 'refs/heads/main', 'b', 'push', 'k2', 'bob', 'succeeded'),
 		(42, 'release.yml', 'push', 'refs/heads/main', 'c', 'push', 'k3', 'alice', 'failed')`)
+	// 补充足够样本使 failed、actor 与 repo_id=42 具备真实选择率且超出 LIMIT 5，规划器优先走部分索引与窄索引。
+	exec(t, u, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, sender_login, state)
+		SELECT 42, 'ci.yml', 'push', 'refs/heads/main', 'f' || g, 'push', 'f-' || g, 'alice', 'failed'
+		FROM generate_series(1, 8) AS g`)
+	exec(t, u, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, sender_login, state)
+		SELECT 99, 'other-' || g || '.yml', 'push', 'refs/heads/main', 's' || g, 'push', 'other-' || g, 'carol', 'succeeded'
+		FROM generate_series(1, 500) AS g`)
 	body, err := migrations.FS.ReadFile("0045_perf_indexes.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -60,13 +69,17 @@ func TestMigrate_PerfIndexes(t *testing.T) {
 	if _, err := conn.Exec(t.Context(), `SET enable_seqscan = off`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(t.Context(), `ANALYZE runs`); err != nil {
+	if _, err := conn.Exec(t.Context(), `VACUUM ANALYZE runs`); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []struct{ sql, index string }{
-		{`EXPLAIN SELECT id FROM runs WHERE state = 'failed' ORDER BY id DESC LIMIT 5`, "runs_failed"},
-		{`EXPLAIN SELECT id FROM runs WHERE lower(sender_login) = lower('alice') ORDER BY id DESC LIMIT 5`, "runs_actor"},
-		{`EXPLAIN SELECT DISTINCT workflow FROM runs WHERE repo_id = 42 ORDER BY 1 LIMIT 10`, "runs_repo_workflow"},
+	for _, q := range []struct {
+		sql     string
+		indexes []string
+	}{
+		// 0057 补充了覆盖全部状态的 runs_state_id (state, id DESC)，规划器对 state='failed' 命中 runs_failed 或 runs_state_id 均为最优索引扫描。
+		{`EXPLAIN SELECT id FROM runs WHERE state = 'failed' ORDER BY id DESC LIMIT 5`, []string{"runs_failed", "runs_state_id"}},
+		{`EXPLAIN SELECT id FROM runs WHERE lower(sender_login) = lower('alice') ORDER BY id DESC LIMIT 5`, []string{"runs_actor"}},
+		{`EXPLAIN SELECT DISTINCT workflow FROM runs WHERE repo_id = 42 ORDER BY 1 LIMIT 10`, []string{"runs_repo_workflow"}},
 	} {
 		rows, err := conn.Query(t.Context(), q.sql)
 		if err != nil {
@@ -79,8 +92,15 @@ func TestMigrate_PerfIndexes(t *testing.T) {
 		planText := strings.Join(plan, "\n")
 		// 把实际计划写进 -v 的输出，作为索引被用上的证据（审计时可直接复核）。
 		t.Logf("%s\n%s", q.sql, planText)
-		if !strings.Contains(planText, q.index) {
-			t.Errorf("%s 没有用上 %s：\n%s", q.sql, q.index, planText)
+		matched := false
+		for _, idx := range q.indexes {
+			if strings.Contains(planText, idx) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("%s 没有用上 %v：\n%s", q.sql, q.indexes, planText)
 		}
 	}
 
