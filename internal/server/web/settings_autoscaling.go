@@ -38,6 +38,7 @@ type cloudProviderView struct {
 	ID              int64
 	Name            string
 	Kind            string
+	AuthMode        string
 	Enabled         bool
 	MaxInstances    int
 	ProjectID       string
@@ -156,6 +157,7 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 			ID:              prov.ID,
 			Name:            prov.Name,
 			Kind:            prov.Kind,
+			AuthMode:        prov.AuthMode,
 			Enabled:         prov.Enabled,
 			MaxInstances:    prov.MaxInstances,
 			ProjectID:       prov.ProjectID,
@@ -331,11 +333,11 @@ func (d *Dashboard) postAutoscalingProvider(w http.ResponseWriter, r *http.Reque
 	}
 
 	var (
-		prov *admin.CloudProviderDetail
-		err  error
+		res *admin.CloudProviderWriteResult
+		err error
 	)
 	if data.id == 0 {
-		prov, err = d.admin.CreateCloudProvider(ctx, admin.CreateCloudProviderParams{
+		res, err = d.admin.CreateCloudProvider(ctx, admin.CreateCloudProviderParams{
 			Name:         data.name,
 			Kind:         data.kind,
 			Enabled:      new(data.enabled),
@@ -347,7 +349,7 @@ func (d *Dashboard) postAutoscalingProvider(w http.ResponseWriter, r *http.Reque
 			Credentials:  data.creds,
 		}, se.Login)
 	} else {
-		prov, err = d.admin.UpdateCloudProvider(ctx, data.id, "", admin.UpdateCloudProviderParams{
+		res, err = d.admin.UpdateCloudProvider(ctx, data.id, "", admin.UpdateCloudProviderParams{
 			Name:         new(data.name),
 			Kind:         new(data.kind),
 			Enabled:      new(data.enabled),
@@ -368,6 +370,7 @@ func (d *Dashboard) postAutoscalingProvider(w http.ResponseWriter, r *http.Reque
 		d.renderAutoscaling(w, r, f, http.StatusUnprocessableEntity)
 		return
 	}
+	prov := res.Provider
 
 	flashID := msgAutoscalingProviderCreated
 	if data.id > 0 {

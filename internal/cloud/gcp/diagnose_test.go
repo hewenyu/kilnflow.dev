@@ -57,7 +57,7 @@ func TestDiagnoseConnectionFullAndUnverifiedIAM(t *testing.T) {
 	if err != nil || !rep.OK {
 		t.Fatalf("testIamPermissions 403 应标为 unverified 而非失败：rep=%+v err=%v", rep, err)
 	}
-	if rep.AuthMode != authModeServiceAccountKey || rep.Identity != "kiln-scaler@kiln-ci-proj.iam.gserviceaccount.com" {
+	if rep.AuthMode != AuthModeServiceAccountKey || rep.Identity != "kiln-scaler@kiln-ci-proj.iam.gserviceaccount.com" {
 		t.Fatalf("认证身份信息异常：%+v", rep)
 	}
 	for _, capName := range []string{"auth", "compute.projects.get", "compute.instances.list", "compute.networks.get", "compute.subnetworks.get"} {

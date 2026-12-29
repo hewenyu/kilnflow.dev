@@ -24,6 +24,7 @@ const providerViewSchema = z.object({
   ID: z.number(),
   Name: z.string(),
   Kind: z.string(),
+  AuthMode: z.string().optional(),
   Enabled: z.boolean(),
   MaxInstances: z.number(),
   ProjectID: z.string(),
@@ -628,7 +629,7 @@ function ProvidersSection({
                   <div>
                     <dt>{t('autoscaling.credentials')}</dt>
                     <dd>
-                      {p.HasCredentials ? (
+                      {p.CredentialsHint || p.HasCredentials ? (
                         <span className="mono">{p.CredentialsHint || t('settingsCommon.set')}</span>
                       ) : (
                         <span className={settingsCss.muted}>{t('settingsCommon.notSet')}</span>

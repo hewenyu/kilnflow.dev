@@ -251,6 +251,12 @@ const (
 	// AdminServiceGetCloudUsageProcedure is the fully-qualified name of the AdminService's
 	// GetCloudUsage RPC.
 	AdminServiceGetCloudUsageProcedure = "/kiln.api.v1.AdminService/GetCloudUsage"
+	// AdminServiceGetCloudOIDCInfoProcedure is the fully-qualified name of the AdminService's
+	// GetCloudOIDCInfo RPC.
+	AdminServiceGetCloudOIDCInfoProcedure = "/kiln.api.v1.AdminService/GetCloudOIDCInfo"
+	// AdminServiceRotateCloudOIDCKeyProcedure is the fully-qualified name of the AdminService's
+	// RotateCloudOIDCKey RPC.
+	AdminServiceRotateCloudOIDCKeyProcedure = "/kiln.api.v1.AdminService/RotateCloudOIDCKey"
 )
 
 // AdminServiceClient is a client for the kiln.api.v1.AdminService service.
@@ -353,6 +359,8 @@ type AdminServiceClient interface {
 	ListCloudInstances(context.Context, *connect.Request[v1.ListCloudInstancesRequest]) (*connect.Response[v1.ListCloudInstancesResponse], error)
 	TerminateCloudInstance(context.Context, *connect.Request[v1.TerminateCloudInstanceRequest]) (*connect.Response[v1.TerminateCloudInstanceResponse], error)
 	GetCloudUsage(context.Context, *connect.Request[v1.GetCloudUsageRequest]) (*connect.Response[v1.GetCloudUsageResponse], error)
+	GetCloudOIDCInfo(context.Context, *connect.Request[v1.GetCloudOIDCInfoRequest]) (*connect.Response[v1.GetCloudOIDCInfoResponse], error)
+	RotateCloudOIDCKey(context.Context, *connect.Request[v1.RotateCloudOIDCKeyRequest]) (*connect.Response[v1.RotateCloudOIDCKeyResponse], error)
 }
 
 // NewAdminServiceClient constructs a client for the kiln.api.v1.AdminService service. By default,
@@ -828,6 +836,18 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("GetCloudUsage")),
 			connect.WithClientOptions(opts...),
 		),
+		getCloudOIDCInfo: connect.NewClient[v1.GetCloudOIDCInfoRequest, v1.GetCloudOIDCInfoResponse](
+			httpClient,
+			baseURL+AdminServiceGetCloudOIDCInfoProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetCloudOIDCInfo")),
+			connect.WithClientOptions(opts...),
+		),
+		rotateCloudOIDCKey: connect.NewClient[v1.RotateCloudOIDCKeyRequest, v1.RotateCloudOIDCKeyResponse](
+			httpClient,
+			baseURL+AdminServiceRotateCloudOIDCKeyProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("RotateCloudOIDCKey")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -910,6 +930,8 @@ type adminServiceClient struct {
 	listCloudInstances             *connect.Client[v1.ListCloudInstancesRequest, v1.ListCloudInstancesResponse]
 	terminateCloudInstance         *connect.Client[v1.TerminateCloudInstanceRequest, v1.TerminateCloudInstanceResponse]
 	getCloudUsage                  *connect.Client[v1.GetCloudUsageRequest, v1.GetCloudUsageResponse]
+	getCloudOIDCInfo               *connect.Client[v1.GetCloudOIDCInfoRequest, v1.GetCloudOIDCInfoResponse]
+	rotateCloudOIDCKey             *connect.Client[v1.RotateCloudOIDCKeyRequest, v1.RotateCloudOIDCKeyResponse]
 }
 
 // GetAdminBinding calls kiln.api.v1.AdminService.GetAdminBinding.
@@ -1297,6 +1319,16 @@ func (c *adminServiceClient) GetCloudUsage(ctx context.Context, req *connect.Req
 	return c.getCloudUsage.CallUnary(ctx, req)
 }
 
+// GetCloudOIDCInfo calls kiln.api.v1.AdminService.GetCloudOIDCInfo.
+func (c *adminServiceClient) GetCloudOIDCInfo(ctx context.Context, req *connect.Request[v1.GetCloudOIDCInfoRequest]) (*connect.Response[v1.GetCloudOIDCInfoResponse], error) {
+	return c.getCloudOIDCInfo.CallUnary(ctx, req)
+}
+
+// RotateCloudOIDCKey calls kiln.api.v1.AdminService.RotateCloudOIDCKey.
+func (c *adminServiceClient) RotateCloudOIDCKey(ctx context.Context, req *connect.Request[v1.RotateCloudOIDCKeyRequest]) (*connect.Response[v1.RotateCloudOIDCKeyResponse], error) {
+	return c.rotateCloudOIDCKey.CallUnary(ctx, req)
+}
+
 // AdminServiceHandler is an implementation of the kiln.api.v1.AdminService service.
 type AdminServiceHandler interface {
 	// GetAdminBinding 返回管理员绑定的 GitHub 账号，以及 Dashboard 是否允许用 admin token 登录。
@@ -1397,6 +1429,8 @@ type AdminServiceHandler interface {
 	ListCloudInstances(context.Context, *connect.Request[v1.ListCloudInstancesRequest]) (*connect.Response[v1.ListCloudInstancesResponse], error)
 	TerminateCloudInstance(context.Context, *connect.Request[v1.TerminateCloudInstanceRequest]) (*connect.Response[v1.TerminateCloudInstanceResponse], error)
 	GetCloudUsage(context.Context, *connect.Request[v1.GetCloudUsageRequest]) (*connect.Response[v1.GetCloudUsageResponse], error)
+	GetCloudOIDCInfo(context.Context, *connect.Request[v1.GetCloudOIDCInfoRequest]) (*connect.Response[v1.GetCloudOIDCInfoResponse], error)
+	RotateCloudOIDCKey(context.Context, *connect.Request[v1.RotateCloudOIDCKeyRequest]) (*connect.Response[v1.RotateCloudOIDCKeyResponse], error)
 }
 
 // NewAdminServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1868,6 +1902,18 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("GetCloudUsage")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceGetCloudOIDCInfoHandler := connect.NewUnaryHandler(
+		AdminServiceGetCloudOIDCInfoProcedure,
+		svc.GetCloudOIDCInfo,
+		connect.WithSchema(adminServiceMethods.ByName("GetCloudOIDCInfo")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceRotateCloudOIDCKeyHandler := connect.NewUnaryHandler(
+		AdminServiceRotateCloudOIDCKeyProcedure,
+		svc.RotateCloudOIDCKey,
+		connect.WithSchema(adminServiceMethods.ByName("RotateCloudOIDCKey")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/kiln.api.v1.AdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AdminServiceGetAdminBindingProcedure:
@@ -2024,6 +2070,10 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceTerminateCloudInstanceHandler.ServeHTTP(w, r)
 		case AdminServiceGetCloudUsageProcedure:
 			adminServiceGetCloudUsageHandler.ServeHTTP(w, r)
+		case AdminServiceGetCloudOIDCInfoProcedure:
+			adminServiceGetCloudOIDCInfoHandler.ServeHTTP(w, r)
+		case AdminServiceRotateCloudOIDCKeyProcedure:
+			adminServiceRotateCloudOIDCKeyHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -2339,4 +2389,12 @@ func (UnimplementedAdminServiceHandler) TerminateCloudInstance(context.Context, 
 
 func (UnimplementedAdminServiceHandler) GetCloudUsage(context.Context, *connect.Request[v1.GetCloudUsageRequest]) (*connect.Response[v1.GetCloudUsageResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetCloudUsage is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) GetCloudOIDCInfo(context.Context, *connect.Request[v1.GetCloudOIDCInfoRequest]) (*connect.Response[v1.GetCloudOIDCInfoResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.GetCloudOIDCInfo is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) RotateCloudOIDCKey(context.Context, *connect.Request[v1.RotateCloudOIDCKeyRequest]) (*connect.Response[v1.RotateCloudOIDCKeyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.RotateCloudOIDCKey is not implemented"))
 }

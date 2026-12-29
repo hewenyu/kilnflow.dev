@@ -32,6 +32,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/logstore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/mergequeue"
 	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
+	"github.com/hewenyu/kilnflow.dev/internal/server/oidc"
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
@@ -71,6 +72,7 @@ type Deps struct {
 	AutoTag   *autotag.Service
 	Autoscale *autoscale.Store
 	Cloud     *cloud.Registry
+	OIDC      *oidc.Issuer
 	Hub       *notify.Hub
 	Log       *slog.Logger
 }
@@ -91,6 +93,7 @@ type Service struct {
 	autoTag    *autotag.Service
 	autoscale  *autoscale.Store
 	cloud      *cloud.Registry
+	oidc       *oidc.Issuer
 	hub        *notify.Hub
 	log        *slog.Logger
 }
@@ -101,7 +104,7 @@ func New(cfg Config, deps Deps) *Service {
 		cfg: cfg, db: deps.DB, engine: deps.Engine, planner: deps.Planner, ingest: deps.Ingest,
 		logs: deps.Logs, cas: deps.CAS, keys: deps.Keys, appSlug: deps.AppSlug,
 		mergeQueue: deps.MergeQueue, autoTag: deps.AutoTag,
-		autoscale: deps.Autoscale, cloud: deps.Cloud, hub: deps.Hub, log: deps.Log,
+		autoscale: deps.Autoscale, cloud: deps.Cloud, oidc: deps.OIDC, hub: deps.Hub, log: deps.Log,
 	}
 }
 

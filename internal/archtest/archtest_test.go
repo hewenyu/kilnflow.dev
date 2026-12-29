@@ -45,6 +45,7 @@ const serverRoot = "internal/server"
 var domains = map[string]domain{
 	// 共用
 	"internal/server/auth":       shared,
+	"internal/server/oidc":       shared,
 	"internal/server/upgradectl": shared,
 	"internal/server/logstore":   shared,
 	"internal/server/notify":     shared,
@@ -362,7 +363,7 @@ var tables = map[string]domain{
 	// 共用
 	"admin_binding": shared, "audit_log": shared, "auth_nonces": shared, "blobs": shared,
 	"enrollment_tokens": shared, "environments": shared, "events": shared, "installations": shared, "kv": shared,
-	"npm_accounts": shared, "outbox": shared, "ref_heads": shared, "repos": shared, "runner_upgrade_requests": shared,
+	"npm_accounts": shared, "oidc_signing_keys": shared, "outbox": shared, "ref_heads": shared, "repos": shared, "runner_upgrade_requests": shared,
 	"runners": shared, "secrets": shared, "variables": shared,
 	// CI
 	"action_cache": ci, "attempts": ci, "ci_runners": ci, "cloud_instances": ci, "cloud_providers": ci,

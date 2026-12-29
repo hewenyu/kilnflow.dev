@@ -188,6 +188,102 @@ func TestStoreProviderCRUD(t *testing.T) {
 	}
 }
 
+func TestStoreKeylessProviderLifecycle(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+
+	// 无密钥云账号创建：Credentials 为空、CredentialsHint 非空。
+	p, err := s.CreateProvider(ctx, ProviderInput{
+		Name:            "gcp-wif",
+		Kind:            "gcp",
+		Enabled:         true,
+		MaxInstances:    4,
+		Config:          json.RawMessage(`{"project_id":"demo","auth_mode":"wif_oidc"}`),
+		CredentialsHint: "wif:sa@demo.iam.gserviceaccount.com (sub:kiln:cloud:gcp:gcp-wif)",
+	})
+	if err != nil {
+		t.Fatalf("创建无密钥云账号失败：%v", err)
+	}
+	if p.HasCredentials {
+		t.Fatal("无密钥云账号 HasCredentials 应为 false")
+	}
+	if p.CredentialsHint != "wif:sa@demo.iam.gserviceaccount.com (sub:kiln:cloud:gcp:gcp-wif)" {
+		t.Fatalf("CredentialsHint = %q", p.CredentialsHint)
+	}
+	creds, err := s.DecryptProviderCredentials(ctx, p.ID)
+	if err != nil || creds != nil {
+		t.Fatalf("无密钥云账号 DecryptProviderCredentials 应返回 nil, nil，实际 (%q, %v)", creds, err)
+	}
+
+	// 更新无密钥云账号配置与 hint。
+	updated, err := s.UpdateProvider(ctx, p.ID, ProviderInput{
+		Name:            "gcp-wif",
+		Kind:            "gcp",
+		Enabled:         true,
+		MaxInstances:    6,
+		Config:          json.RawMessage(`{"project_id":"demo-2","auth_mode":"wif_oidc"}`),
+		CredentialsHint: "wif:sa2@demo-2.iam.gserviceaccount.com (sub:kiln:cloud:gcp:gcp-wif)",
+	})
+	if err != nil {
+		t.Fatalf("更新无密钥云账号失败：%v", err)
+	}
+	if updated.HasCredentials || updated.CredentialsHint != "wif:sa2@demo-2.iam.gserviceaccount.com (sub:kiln:cloud:gcp:gcp-wif)" {
+		t.Fatalf("更新无密钥云账号结果异常：%+v", updated)
+	}
+
+	// 传统密钥账号通过 ClearCredentials=true 切换为无密钥模式并清空旧密文。
+	pKey, err := s.CreateProvider(ctx, ProviderInput{
+		Name:            "gcp-migrate",
+		Kind:            "gcp",
+		Enabled:         true,
+		MaxInstances:    2,
+		Credentials:     []byte(`{"private_key":"old-secret"}`),
+		CredentialsHint: "  old@demo (key:12345678)  ",
+	})
+	if err != nil || !pKey.HasCredentials || pKey.CredentialsHint != "old@demo (key:12345678)" {
+		t.Fatalf("创建密钥账号失败：p=%+v err=%v", pKey, err)
+	}
+	if _, err := s.UpdateProvider(ctx, pKey.ID, ProviderInput{
+		Name:             "gcp-migrate",
+		Kind:             "gcp",
+		Enabled:          true,
+		MaxInstances:     2,
+		Credentials:      []byte(`{"private_key":"conflict"}`),
+		CredentialsHint:  "conflict",
+		ClearCredentials: true,
+	}); err == nil {
+		t.Fatal("ClearCredentials=true 与非空 Credentials 冲突时应失败")
+	}
+	if _, err := s.UpdateProvider(ctx, pKey.ID, ProviderInput{
+		Name:             "gcp-migrate",
+		Kind:             "gcp",
+		Enabled:          true,
+		MaxInstances:     2,
+		ClearCredentials: true,
+	}); err == nil {
+		t.Fatal("ClearCredentials=true 且无 CredentialsHint 应失败")
+	}
+	migrated, err := s.UpdateProvider(ctx, pKey.ID, ProviderInput{
+		Name:             "gcp-migrate",
+		Kind:             "gcp",
+		Enabled:          true,
+		MaxInstances:     2,
+		Config:           json.RawMessage(`{"project_id":"demo","auth_mode":"wif_oidc"}`),
+		CredentialsHint:  "wif:sa@demo (sub:kiln:cloud:gcp:gcp-migrate)",
+		ClearCredentials: true,
+	})
+	if err != nil {
+		t.Fatalf("切换为无密钥模式失败：%v", err)
+	}
+	if migrated.HasCredentials || migrated.CredentialsHint != "wif:sa@demo (sub:kiln:cloud:gcp:gcp-migrate)" {
+		t.Fatalf("切换后状态异常：%+v", migrated)
+	}
+	if plain, err := s.DecryptProviderCredentials(ctx, pKey.ID); err != nil || plain != nil {
+		t.Fatalf("清空密文后 DecryptProviderCredentials 应返回 nil, nil，实际 (%q, %v)", plain, err)
+	}
+}
+
 func TestStoreTemplateCRUDAndControls(t *testing.T) {
 	t.Parallel()
 	s, _ := newTestStore(t)

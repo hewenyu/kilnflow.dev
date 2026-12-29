@@ -74,13 +74,14 @@ type CloudProvider struct {
 
 // ProviderInput 是创建或更新云账号的输入。
 type ProviderInput struct {
-	Name            string
-	Kind            string
-	Enabled         bool
-	MaxInstances    int
-	Config          json.RawMessage
-	Credentials     []byte
-	CredentialsHint string
+	Name             string
+	Kind             string
+	Enabled          bool
+	MaxInstances     int
+	Config           json.RawMessage
+	Credentials      []byte
+	CredentialsHint  string
+	ClearCredentials bool
 }
 
 // CloudTemplate 表示持久化的弹性 Runner 规格模板。

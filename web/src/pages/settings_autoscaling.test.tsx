@@ -397,4 +397,34 @@ describe('设置 · 弹性云算力', () => {
     await switchLocale('简体中文')
     expect(screen.getByRole('heading', { level: 1, name: '弹性云算力' })).toBeInTheDocument()
   })
+
+  it('无密钥 WIF 云账号展示脱敏身份提示而非未设置', () => {
+    renderPage(
+      makePage({
+        Providers: [
+          {
+            ID: 2,
+            Name: 'gcp-wif',
+            Kind: 'gcp',
+            AuthMode: 'wif_oidc',
+            Enabled: true,
+            MaxInstances: 6,
+            ProjectID: 'kiln-ci-prod',
+            Network: 'global/networks/default',
+            Subnetwork: '',
+            ClusterTag: 'kiln',
+            CredentialsHint: 'wif:kiln-ctl@kiln-ci-prod.iam.gserviceaccount.com (sub:kiln:cloud:gcp:gcp-wif)',
+            HasCredentials: false,
+            LastError: '',
+            LastCheckedAt: null,
+          },
+        ],
+      }),
+      '/settings/autoscaling',
+    )
+    expect(
+      screen.getByText('wif:kiln-ctl@kiln-ci-prod.iam.gserviceaccount.com (sub:kiln:cloud:gcp:gcp-wif)'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('未设置')).not.toBeInTheDocument()
+  })
 })

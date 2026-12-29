@@ -19,6 +19,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/cloud/gcp"
 	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
+	"github.com/hewenyu/kilnflow.dev/internal/server/oidc"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
@@ -38,6 +39,9 @@ const (
 
 	MinIdleTimeoutSec = 60
 	MinMaxLifetimeSec = 300
+
+	// DefaultGCPOIDCSubjectPrefix 是 GCP WIF 默认的确定性 OIDC subject 前缀（<prefix><provider_name>）。
+	DefaultGCPOIDCSubjectPrefix = "kiln:cloud:gcp:"
 
 	defaultCloudInstanceLimit = 100
 	maxCloudInstanceLimit     = 500
@@ -84,50 +88,82 @@ type CloudMonthSummary struct {
 
 // CloudProviderDetail 是云账号的脱敏管理视图（不含明文凭据）。
 type CloudProviderDetail struct {
-	ID                    int64
-	Name                  string
-	Kind                  string
-	Enabled               bool
-	MaxInstances          int
-	ProjectID             string
-	Network               string
-	Subnetwork            string
-	ClusterTag            string
-	VMServiceAccountEmail string
-	HasCredentials        bool
-	CredentialsHint       string
-	LastError             string
-	LastCheckedAt         *time.Time
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
+	ID                        int64
+	Name                      string
+	Kind                      string
+	Enabled                   bool
+	MaxInstances              int
+	ProjectID                 string
+	Network                   string
+	Subnetwork                string
+	ClusterTag                string
+	VMServiceAccountEmail     string
+	AuthMode                  string
+	WIFAudience               string
+	ImpersonateServiceAccount string
+	WIFSubject                string
+	HasCredentials            bool
+	CredentialsHint           string
+	LastError                 string
+	LastCheckedAt             *time.Time
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
 }
 
 // CreateCloudProviderParams 是创建云账号的输入参数。
 type CreateCloudProviderParams struct {
-	Name                  string
-	Kind                  string
-	Enabled               *bool
-	MaxInstances          *int
-	ProjectID             string
-	Network               string
-	Subnetwork            string
-	ClusterTag            string
-	VMServiceAccountEmail string
-	Credentials           []byte
+	Name                      string
+	Kind                      string
+	Enabled                   *bool
+	MaxInstances              *int
+	ProjectID                 string
+	Network                   string
+	Subnetwork                string
+	ClusterTag                string
+	VMServiceAccountEmail     string
+	Credentials               []byte
+	AuthMode                  string
+	WIFAudience               string
+	ImpersonateServiceAccount string
+	WIFSubject                string
+	ValidateConnection        bool
 }
 
 // UpdateCloudProviderParams 是更新云账号的输入参数（nil 字段保持原值，空 Credentials 保留原凭据）。
 type UpdateCloudProviderParams struct {
-	Name                  *string
-	Kind                  *string
-	Enabled               *bool
-	MaxInstances          *int
-	ProjectID             *string
-	Network               *string
-	Subnetwork            *string
-	ClusterTag            *string
-	VMServiceAccountEmail *string
-	Credentials           []byte
+	Name                      *string
+	Kind                      *string
+	Enabled                   *bool
+	MaxInstances              *int
+	ProjectID                 *string
+	Network                   *string
+	Subnetwork                *string
+	ClusterTag                *string
+	VMServiceAccountEmail     *string
+	Credentials               []byte
+	AuthMode                  *string
+	WIFAudience               *string
+	ImpersonateServiceAccount *string
+	WIFSubject                *string
+	ValidateConnection        bool
+}
+
+// CloudProviderWriteResult 返回新建或更新后的云账号视图及可选先探后写诊断报告。
+type CloudProviderWriteResult struct {
+	Provider *CloudProviderDetail
+	Report   *cloud.ConnectionReport
+}
+
+// CloudOIDCInfo 描述 Server 自托管 OIDC Issuer 状态与已发布公钥信息（不含私钥）。
+type CloudOIDCInfo struct {
+	IssuerURI     string
+	JWKSURI       string
+	HTTPSReady    bool
+	Initialized   bool
+	ActiveKid     string
+	SubjectPrefix string
+	JWKSJSON      string
+	Keys          []oidc.KeyMeta
 }
 
 // CloudProviderTestResult 返回刷新后的云账号视图与结构化连通性诊断报告。
@@ -327,22 +363,26 @@ func toCloudProviderDetail(prov autoscale.CloudProvider) CloudProviderDetail {
 		_ = json.Unmarshal(prov.Config, &cfg)
 	}
 	return CloudProviderDetail{
-		ID:                    prov.ID,
-		Name:                  prov.Name,
-		Kind:                  prov.Kind,
-		Enabled:               prov.Enabled,
-		MaxInstances:          prov.MaxInstances,
-		ProjectID:             cfg.ProjectID,
-		Network:               cfg.Network,
-		Subnetwork:            cfg.Subnetwork,
-		ClusterTag:            cfg.ClusterTag,
-		VMServiceAccountEmail: cfg.ServiceAccountEmail,
-		HasCredentials:        prov.HasCredentials,
-		CredentialsHint:       prov.CredentialsHint,
-		LastError:             prov.LastError,
-		LastCheckedAt:         prov.LastCheckedAt,
-		CreatedAt:             prov.CreatedAt,
-		UpdatedAt:             prov.UpdatedAt,
+		ID:                        prov.ID,
+		Name:                      prov.Name,
+		Kind:                      prov.Kind,
+		Enabled:                   prov.Enabled,
+		MaxInstances:              prov.MaxInstances,
+		ProjectID:                 cfg.ProjectID,
+		Network:                   cfg.Network,
+		Subnetwork:                cfg.Subnetwork,
+		ClusterTag:                cfg.ClusterTag,
+		VMServiceAccountEmail:     cfg.ServiceAccountEmail,
+		AuthMode:                  cfg.EffectiveAuthMode(),
+		WIFAudience:               cfg.WIFAudience,
+		ImpersonateServiceAccount: cfg.ImpersonateServiceAccount,
+		WIFSubject:                cfg.WIFSubject,
+		HasCredentials:            prov.HasCredentials,
+		CredentialsHint:           prov.CredentialsHint,
+		LastError:                 prov.LastError,
+		LastCheckedAt:             prov.LastCheckedAt,
+		CreatedAt:                 prov.CreatedAt,
+		UpdatedAt:                 prov.UpdatedAt,
 	}
 }
 
@@ -594,8 +634,62 @@ func (s *Service) GetCloudProvider(ctx context.Context, id int64, name string) (
 	return &detail, nil
 }
 
-// CreateCloudProvider 校验配置与凭据，加密保存云账号并唤醒控制器。
-func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudProviderParams, actor string) (*CloudProviderDetail, error) {
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func connectionValidationError(report *cloud.ConnectionReport, msg string) error {
+	cerr := connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("连通性探测未通过，已拒绝写入：%s", msg))
+	if report != nil {
+		if detail, err := connect.NewErrorDetail(protoConnectionReport(report)); err == nil {
+			cerr.AddDetail(detail)
+		}
+	}
+	return cerr
+}
+
+func (s *Service) probeCandidateProvider(ctx context.Context, drv cloud.Driver, cfgJSON, creds []byte) (*cloud.ConnectionReport, error) {
+	client, openErr := drv.Open(cfgJSON, creds)
+	if openErr != nil {
+		report := &cloud.ConnectionReport{
+			OK: false,
+			Checks: []cloud.ConnectionCheck{{
+				Name:    "open",
+				Status:  cloud.CheckStatusFailed,
+				Message: openErr.Error(),
+			}},
+			ErrorMessage: openErr.Error(),
+		}
+		return report, connectionValidationError(report, openErr.Error())
+	}
+	testCtx, cancel := context.WithTimeout(ctx, ProviderTestTimeout)
+	defer cancel()
+	report, diagErr := cloud.DiagnoseConnection(testCtx, client)
+	if report == nil {
+		msg := cmp.Or(errString(diagErr), "连通性检查失败")
+		report = &cloud.ConnectionReport{
+			OK:           false,
+			ErrorMessage: msg,
+			Checks: []cloud.ConnectionCheck{{
+				Name:    "connection",
+				Status:  cloud.CheckStatusFailed,
+				Message: msg,
+			}},
+		}
+	}
+	if !report.OK {
+		msg := cmp.Or(report.ErrorMessage, errString(diagErr), "连通性检查失败")
+		report.ErrorMessage = msg
+		return report, connectionValidationError(report, msg)
+	}
+	return report, nil
+}
+
+// CreateCloudProvider 校验配置与认证模式，可选先探后写，落库并唤醒控制器。
+func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudProviderParams, actor string) (*CloudProviderWriteResult, error) {
 	if err := s.requireAutoscale(); err != nil {
 		return nil, err
 	}
@@ -611,13 +705,6 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 	if err != nil {
 		return nil, err
 	}
-	creds := []byte(strings.TrimSpace(string(params.Credentials)))
-	if len(creds) == 0 {
-		return nil, invalid(errors.New("新建云账号时必须提供凭据 JSON"))
-	}
-	if err := s.requireMasterKey(); err != nil {
-		return nil, err
-	}
 	enabled := true
 	if params.Enabled != nil {
 		enabled = *params.Enabled
@@ -630,13 +717,50 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 		return nil, invalid(errors.New("max_instances 必须是不少于 0 的整数"))
 	}
 
+	authMode := strings.TrimSpace(params.AuthMode)
+	if authMode == "" {
+		authMode = gcp.AuthModeServiceAccountKey
+	}
+	creds := []byte(strings.TrimSpace(string(params.Credentials)))
 	cfg := gcp.ProviderConfig{
 		ProjectID:           strings.TrimSpace(params.ProjectID),
 		Network:             strings.TrimSpace(params.Network),
 		Subnetwork:          strings.TrimSpace(params.Subnetwork),
 		ClusterTag:          strings.TrimSpace(params.ClusterTag),
 		ServiceAccountEmail: strings.TrimSpace(params.VMServiceAccountEmail),
+		AuthMode:            authMode,
 	}
+
+	switch authMode {
+	case gcp.AuthModeWIFOIDC:
+		if len(creds) > 0 {
+			return nil, invalid(errors.New("WIF 无密钥模式不接受服务账号私钥 JSON"))
+		}
+		if err := s.requireMasterKey(); err != nil {
+			return nil, err
+		}
+		cfg.WIFAudience = strings.TrimSpace(params.WIFAudience)
+		cfg.ImpersonateServiceAccount = strings.TrimSpace(params.ImpersonateServiceAccount)
+		cfg.WIFSubject = strings.TrimSpace(params.WIFSubject)
+		if cfg.WIFSubject == "" {
+			cfg.WIFSubject = DefaultGCPOIDCSubjectPrefix + name
+		}
+	case gcp.AuthModeServiceAccountKey:
+		if strings.TrimSpace(params.WIFAudience) != "" ||
+			strings.TrimSpace(params.ImpersonateServiceAccount) != "" ||
+			strings.TrimSpace(params.WIFSubject) != "" {
+			return nil, invalid(errors.New("service_account_key 模式不支持 WIF 字段，如需使用无密钥认证请设置 auth_mode=wif_oidc"))
+		}
+		if len(creds) == 0 {
+			return nil, invalid(errors.New("新建云账号时必须提供凭据 JSON"))
+		}
+		if err := s.requireMasterKey(); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, invalid(fmt.Errorf("不支持的认证模式 %q，仅支持 %q 或 %q", authMode, gcp.AuthModeServiceAccountKey, gcp.AuthModeWIFOIDC))
+	}
+
 	cfgJSON, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err
@@ -644,6 +768,19 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 	hint, err := drv.ValidateProviderConfig(cfgJSON, creds)
 	if err != nil {
 		return nil, invalid(err)
+	}
+
+	var report *cloud.ConnectionReport
+	if params.ValidateConnection {
+		if _, err := s.autoscale.GetProviderByName(ctx, name); err == nil {
+			return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "云账号", Name: name})
+		} else if !errors.Is(err, autoscale.ErrNotFound) {
+			return nil, err
+		}
+		report, err = s.probeCandidateProvider(ctx, drv, cfgJSON, creds)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	prov, err := s.autoscale.CreateProvider(ctx, autoscale.ProviderInput{
@@ -661,17 +798,112 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 		}
 		return nil, err
 	}
+	if report != nil {
+		if herr := s.autoscale.UpdateProviderHealth(ctx, prov.ID, time.Now().UTC(), ""); herr != nil {
+			s.log.Warn("记录新建云账号连通性检查结果失败", "provider_id", prov.ID, "err", herr)
+		} else if refreshed, gerr := s.autoscale.GetProvider(ctx, prov.ID); gerr == nil {
+			prov = refreshed
+		}
+	}
 	s.auditBestEffort(ctx, actor, "autoscaling.provider.create", map[string]any{
-		"id": prov.ID, "name": prov.Name, "kind": prov.Kind, "enabled": prov.Enabled,
-		"max_instances": prov.MaxInstances, "rotated_credentials": false,
+		"id": prov.ID, "name": prov.Name, "kind": prov.Kind, "auth_mode": authMode,
+		"enabled": prov.Enabled, "max_instances": prov.MaxInstances,
+		"validated": params.ValidateConnection, "rotated_credentials": false,
 	})
 	s.kickAll()
 	detail := toCloudProviderDetail(*prov)
-	return &detail, nil
+	return &CloudProviderWriteResult{Provider: &detail, Report: report}, nil
 }
 
-// UpdateCloudProvider 更新云账号；未提供凭据时保留原有加密凭据与提示。
-func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName string, params UpdateCloudProviderParams, actor string) (*CloudProviderDetail, error) {
+func applyProviderConfigPatch(cfg *gcp.ProviderConfig, params UpdateCloudProviderParams) string {
+	targetAuthMode := cfg.EffectiveAuthMode()
+	if params.AuthMode != nil {
+		m := strings.TrimSpace(*params.AuthMode)
+		if m == "" {
+			m = gcp.AuthModeServiceAccountKey
+		}
+		targetAuthMode = m
+	}
+	if params.ProjectID != nil {
+		cfg.ProjectID = strings.TrimSpace(*params.ProjectID)
+	}
+	if params.Network != nil {
+		cfg.Network = strings.TrimSpace(*params.Network)
+	}
+	if params.Subnetwork != nil {
+		cfg.Subnetwork = strings.TrimSpace(*params.Subnetwork)
+	}
+	if params.ClusterTag != nil {
+		cfg.ClusterTag = strings.TrimSpace(*params.ClusterTag)
+	}
+	if params.VMServiceAccountEmail != nil {
+		cfg.ServiceAccountEmail = strings.TrimSpace(*params.VMServiceAccountEmail)
+	}
+	if params.WIFAudience != nil {
+		cfg.WIFAudience = strings.TrimSpace(*params.WIFAudience)
+	}
+	if params.ImpersonateServiceAccount != nil {
+		cfg.ImpersonateServiceAccount = strings.TrimSpace(*params.ImpersonateServiceAccount)
+	}
+	if params.WIFSubject != nil {
+		cfg.WIFSubject = strings.TrimSpace(*params.WIFSubject)
+	}
+	cfg.AuthMode = targetAuthMode
+	return targetAuthMode
+}
+
+func hasNonEmptyWIFPatch(params UpdateCloudProviderParams) bool {
+	return (params.WIFAudience != nil && strings.TrimSpace(*params.WIFAudience) != "") ||
+		(params.ImpersonateServiceAccount != nil && strings.TrimSpace(*params.ImpersonateServiceAccount) != "") ||
+		(params.WIFSubject != nil && strings.TrimSpace(*params.WIFSubject) != "")
+}
+
+func (s *Service) resolveProviderUpdateAuth(
+	ctx context.Context,
+	existing *autoscale.CloudProvider,
+	name, prevAuthMode, targetAuthMode string,
+	cfg *gcp.ProviderConfig,
+	params UpdateCloudProviderParams,
+	newCreds []byte,
+) (credsForValidation []byte, clearCredentials bool, err error) {
+	switch targetAuthMode {
+	case gcp.AuthModeWIFOIDC:
+		if len(newCreds) > 0 {
+			return nil, false, invalid(errors.New("WIF 无密钥模式不接受服务账号私钥 JSON"))
+		}
+		if err := s.requireMasterKey(); err != nil {
+			return nil, false, err
+		}
+		if cfg.WIFSubject == "" {
+			cfg.WIFSubject = DefaultGCPOIDCSubjectPrefix + name
+		}
+		clearCredentials = prevAuthMode != gcp.AuthModeWIFOIDC || existing.HasCredentials
+		return nil, clearCredentials, nil
+	case gcp.AuthModeServiceAccountKey:
+		if hasNonEmptyWIFPatch(params) {
+			return nil, false, invalid(errors.New("service_account_key 模式不支持 WIF 字段，如需切换无密钥认证请同时设置 auth_mode=wif_oidc"))
+		}
+		cfg.WIFAudience = ""
+		cfg.ImpersonateServiceAccount = ""
+		cfg.WIFSubject = ""
+		if len(newCreds) > 0 {
+			if err := s.requireMasterKey(); err != nil {
+				return nil, false, err
+			}
+			return newCreds, false, nil
+		}
+		if prevAuthMode == gcp.AuthModeWIFOIDC || !existing.HasCredentials {
+			return nil, false, invalid(errors.New("切换到服务账号密钥模式时必须提供新的凭据 JSON"))
+		}
+		creds, err := s.autoscale.DecryptProviderCredentials(ctx, existing.ID)
+		return creds, false, err
+	default:
+		return nil, false, invalid(fmt.Errorf("不支持的认证模式 %q，仅支持 %q 或 %q", targetAuthMode, gcp.AuthModeServiceAccountKey, gcp.AuthModeWIFOIDC))
+	}
+}
+
+// UpdateCloudProvider 更新云账号；未提供凭据时保留原有加密凭据或 WIF 字段，可选先探后写失败保旧。
+func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName string, params UpdateCloudProviderParams, actor string) (*CloudProviderWriteResult, error) {
 	existing, err := s.resolveProvider(ctx, id, targetName)
 	if err != nil {
 		return nil, err
@@ -707,39 +939,19 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 		return nil, invalid(errors.New("max_instances 必须是不少于 0 的整数"))
 	}
 
-	newCreds := []byte(strings.TrimSpace(string(params.Credentials)))
-	var credsForValidation []byte
-	if len(newCreds) > 0 {
-		if err := s.requireMasterKey(); err != nil {
-			return nil, err
-		}
-		credsForValidation = newCreds
-	} else {
-		credsForValidation, err = s.autoscale.DecryptProviderCredentials(ctx, existing.ID)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	var cfg gcp.ProviderConfig
 	if len(existing.Config) > 0 {
 		_ = json.Unmarshal(existing.Config, &cfg)
 	}
-	if params.ProjectID != nil {
-		cfg.ProjectID = strings.TrimSpace(*params.ProjectID)
+	prevAuthMode := cfg.EffectiveAuthMode()
+	targetAuthMode := applyProviderConfigPatch(&cfg, params)
+
+	newCreds := []byte(strings.TrimSpace(string(params.Credentials)))
+	credsForValidation, clearCredentials, err := s.resolveProviderUpdateAuth(ctx, existing, name, prevAuthMode, targetAuthMode, &cfg, params, newCreds)
+	if err != nil {
+		return nil, err
 	}
-	if params.Network != nil {
-		cfg.Network = strings.TrimSpace(*params.Network)
-	}
-	if params.Subnetwork != nil {
-		cfg.Subnetwork = strings.TrimSpace(*params.Subnetwork)
-	}
-	if params.ClusterTag != nil {
-		cfg.ClusterTag = strings.TrimSpace(*params.ClusterTag)
-	}
-	if params.VMServiceAccountEmail != nil {
-		cfg.ServiceAccountEmail = strings.TrimSpace(*params.VMServiceAccountEmail)
-	}
+
 	cfgJSON, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err
@@ -749,15 +961,33 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 		return nil, invalid(err)
 	}
 
+	var report *cloud.ConnectionReport
+	if params.ValidateConnection {
+		if name != existing.Name {
+			if dup, err := s.autoscale.GetProviderByName(ctx, name); err == nil && dup.ID != existing.ID {
+				return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "云账号", Name: name})
+			} else if err != nil && !errors.Is(err, autoscale.ErrNotFound) {
+				return nil, err
+			}
+		}
+		report, err = s.probeCandidateProvider(ctx, drv, cfgJSON, credsForValidation)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	in := autoscale.ProviderInput{
-		Name:         name,
-		Kind:         kind,
-		Enabled:      enabled,
-		MaxInstances: maxInst,
-		Config:       cfgJSON,
+		Name:             name,
+		Kind:             kind,
+		Enabled:          enabled,
+		MaxInstances:     maxInst,
+		Config:           cfgJSON,
+		ClearCredentials: clearCredentials,
 	}
 	if len(newCreds) > 0 {
 		in.Credentials = newCreds
+		in.CredentialsHint = hint
+	} else if targetAuthMode == gcp.AuthModeWIFOIDC {
 		in.CredentialsHint = hint
 	}
 
@@ -768,13 +998,21 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 		}
 		return nil, err
 	}
+	if report != nil {
+		if herr := s.autoscale.UpdateProviderHealth(ctx, prov.ID, time.Now().UTC(), ""); herr != nil {
+			s.log.Warn("记录更新云账号连通性检查结果失败", "provider_id", prov.ID, "err", herr)
+		} else if refreshed, gerr := s.autoscale.GetProvider(ctx, prov.ID); gerr == nil {
+			prov = refreshed
+		}
+	}
 	s.auditBestEffort(ctx, actor, "autoscaling.provider.update", map[string]any{
-		"id": prov.ID, "name": prov.Name, "kind": prov.Kind, "enabled": prov.Enabled,
-		"max_instances": prov.MaxInstances, "rotated_credentials": len(newCreds) > 0,
+		"id": prov.ID, "name": prov.Name, "kind": prov.Kind, "auth_mode": targetAuthMode,
+		"enabled": prov.Enabled, "max_instances": prov.MaxInstances,
+		"validated": params.ValidateConnection, "rotated_credentials": len(newCreds) > 0,
 	})
 	s.kickAll()
 	detail := toCloudProviderDetail(*prov)
-	return &detail, nil
+	return &CloudProviderWriteResult{Provider: &detail, Report: report}, nil
 }
 
 // RotateCloudProviderCredentials 单独轮换云账号凭据并更新脱敏提示。
@@ -782,6 +1020,14 @@ func (s *Service) RotateCloudProviderCredentials(ctx context.Context, id int64, 
 	existing, err := s.resolveProvider(ctx, id, name)
 	if err != nil {
 		return nil, err
+	}
+	var existingCfg gcp.ProviderConfig
+	if len(existing.Config) > 0 {
+		_ = json.Unmarshal(existing.Config, &existingCfg)
+	}
+	if existingCfg.EffectiveAuthMode() == gcp.AuthModeWIFOIDC {
+		return nil, connect.NewError(connect.CodeFailedPrecondition,
+			errors.New("该云账号使用 WIF 无密钥认证，无需轮换私钥；如需轮换 OIDC 签名密钥请运行 kiln cloud oidc rotate"))
 	}
 	trimmed := []byte(strings.TrimSpace(string(creds)))
 	if len(trimmed) == 0 {
@@ -1563,4 +1809,74 @@ func (s *Service) GetCloudUsage(ctx context.Context, month string) (*CloudUsageS
 		MonthlyUsage: usage,
 		CurrentMonth: buildMonthSummary(curMonth, active, curUsage),
 	}, nil
+}
+
+func (s *Service) requireOIDC() error {
+	if s.oidc == nil {
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New("自托管 OIDC Issuer 未初始化"))
+	}
+	return nil
+}
+
+func (s *Service) buildCloudOIDCInfo(ctx context.Context, ensureKey bool) (*CloudOIDCInfo, error) {
+	if err := s.requireOIDC(); err != nil {
+		return nil, err
+	}
+	var jwksBytes []byte
+	var err error
+	if ensureKey {
+		if err := s.requireMasterKey(); err != nil {
+			return nil, err
+		}
+		jwksBytes, err = s.oidc.ExportJWKSJSON(ctx)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		jwksBytes, err = s.oidc.PublishedJWKSJSON(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	st, err := s.oidc.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &CloudOIDCInfo{
+		IssuerURI:     st.IssuerURL,
+		JWKSURI:       st.JWKSURL,
+		HTTPSReady:    s.oidc.HTTPSReady(),
+		Initialized:   st.Initialized,
+		ActiveKid:     st.ActiveKid,
+		SubjectPrefix: DefaultGCPOIDCSubjectPrefix,
+		JWKSJSON:      string(jwksBytes),
+		Keys:          st.Keys,
+	}, nil
+}
+
+// GetCloudOIDCInfo 返回 Server 自托管 OIDC Issuer 的状态、端点地址与公钥；ensureKey 为 true 时按需生成密钥并导出 JWKS。
+func (s *Service) GetCloudOIDCInfo(ctx context.Context, ensureKey bool) (*CloudOIDCInfo, error) {
+	return s.buildCloudOIDCInfo(ctx, ensureKey)
+}
+
+// RotateCloudOIDCKey 轮换 Server OIDC 签名密钥（保留旧公钥于 retiring 重叠窗口）并写审计日志。
+func (s *Service) RotateCloudOIDCKey(ctx context.Context, actor string) (*CloudOIDCInfo, error) {
+	if err := s.requireOIDC(); err != nil {
+		return nil, err
+	}
+	if err := s.requireMasterKey(); err != nil {
+		return nil, err
+	}
+	meta, err := s.oidc.RotateKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	info, err := s.buildCloudOIDCInfo(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	s.auditBestEffort(ctx, actor, "autoscaling.oidc.rotate", map[string]any{
+		"active_kid": meta.Kid, "alg": meta.Alg,
+	})
+	return info, nil
 }
