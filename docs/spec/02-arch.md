@@ -26,7 +26,7 @@
  │  组装层: ingest / admin / web (内嵌 React+Primer Dashboard)      │
  │  CI 域:  planner -> engine <-> scheduler <-> runnerapi / publish / autoscale │
  │  合并域: mergequeue / autotag / mqevents                         │
- │  共用:   store / outbox / auth / gitcred / logstore              │
+ │  共用:   store / outbox / auth / oidc / gitcred / logstore       │
  │  存储:   Postgres（唯一状态） + 本地 KILN_DATA_DIR（CAS、日志）   │
  └───────▲─────────────────────▲───────────────────────────────────┘
          │ ConnectRPC (HTTPS，仅 Runner 发起出站连接)
@@ -40,7 +40,7 @@
 |-----|-------|-----|
 | `kiln-server` | Go 单二进制唯一控制面（内嵌 `migrations/` 与 `web/` 前端构建产物） | 全部持久化在 Postgres 与 `KILN_DATA_DIR`（过程数据 12h 清理） |
 | `kiln-runner` | Go CI Runner（执行 `host` / `oci` job） | 无业务状态，仅有可丢弃本地缓存与 30 天复用 runtime |
-| `kiln` | Go 管理 CLI（`AdminService` ConnectRPC + 本地 `lint` / `runtime lock`） | 无状态 |
+| `kiln` | Go 管理 CLI（`AdminService` ConnectRPC、含 `cloud` / `gcp import` 与本地 `lint` / `runtime lock`） | 无状态 |
 | Dashboard | React + `@primer/react` SPA，通过同 URL + `X-Kiln-UI: 1` 获取服务端 JSON | 无状态 |
 
 
@@ -77,7 +77,7 @@
 
 1. 共用包与通用库（`github`/`forge`/`cas`/`cloud`（含 `gcp`、`fakecloud`）/`toolchain`/`npm`/`oci`/`upload` 等）不依赖任何业务领域；
 2. 合并领域只依赖共用包与接口；CI 调度核心 `ci/scheduler` 禁止依赖任何 proto/Connect 协议包或云 SDK（`TestProtocolFree`）；
-3. 各包 SQL 只允许访问本领域与共用表；新增包、新迁移表必须先在 `internal/archtest` 归类。
+3. 各包 SQL 只允许访问本领域与共用表（组装与展示层除外）；新增包、新迁移表必须先在 `internal/archtest` 归类。
 
 **跨领域接线接口（全部由 `internal/server` 组装注入）**：
 
@@ -94,7 +94,7 @@
 
 * **部分索引字面量约定**：`jobs_pending`、`jobs_leased`、`runs_concurrency` 等部分索引条件为字面量，查询 SQL 中的状态值必须写字面量而非 `$1` 参数，否则无法命中索引。
 * **按 commit 索引**：`runs` 永久保留，建立 `(repo_id, sha)` 索引（`runs_repo_sha`），防止历史增长拖慢 PR 查验。
-* **单实例现状**：进程内唤醒使用 `notify.Hub`（未用 Postgres `LISTEN/NOTIFY`）；`ingest`/`outbox`/`publish` 各单 worker；合并队列、自动打 tag 使用仓库级 advisory lock，弹性伸缩控制器 `ci/autoscale` 使用全局 advisory lock（`kiln:ci-autoscale`）。
+* **单实例现状**：进程内唤醒使用 `notify.Hub`（未用 Postgres `LISTEN/NOTIFY`）；生产注册 9 个后台循环（`ingest`、`outbox`、`engine-sweeper`、`publish`、`reconcile`、`retention`、`autoscale`、`mergequeue`、`autotag`），其中合并队列、自动打 tag 使用仓库级 advisory lock，弹性伸缩控制器 `ci/autoscale` 使用全局 advisory lock（`kiln:ci-autoscale`）。
 
 
 ---
@@ -130,6 +130,11 @@
 * GitHub App OAuth 登录：`KILN_ADMINS`（全权限）、`KILN_USERS`（查看、启动、重跑、取消），名单外拒绝。
 * **管理员绑定（C11）**：首登 admin token 后在“设置 → 登录与身份”绑定 GitHub 账号（按 ID 识别），经 GitHub 成功登录后可关闭 Dashboard token 登录（CLI 仍用 admin token，`kiln admin token-login on` 恢复）。
 * 权限每请求实时重算（会话 7 天）；登录 OAuth state 绑定 `HttpOnly` cookie 防登录 CSRF；`POST /logout` 校验 CSRF；页面 JSON 须带 `X-Kiln-UI: 1`；禁止 iframe 嵌入（`X-Frame-Options: DENY`、`frame-ancestors 'none'`）；管理写操作全部记审计日志。
+
+### 5.5 自托管 OIDC 与弹性云凭据
+
+* **自托管 OIDC Issuer（`internal/server/oidc`）**：公开暴露只读发现文档（`/oidc/.well-known/openid-configuration`）与公钥集（`/oidc/jwks.json`），生产要求 `KILN_PUBLIC_URL` 为 `https://`；RS256 私钥按需生成并以 `KILN_MASTER_KEY` 经 `secretbox` 信封加密存入 `oidc_signing_keys`，支持 `active`/`retiring` 双公钥平滑轮换与静态 JWKS 离线导出（`kiln cloud oidc jwks`）。
+* **云账号凭据与身份隔离（`internal/cloud/gcp`）**：支持无密钥 WIF（`wif_oidc`：短命 RS256 JWT 经 STS 与 `iamcredentials` 模拟控制面专用 SA）与服务账号密钥（`service_account_key`：经 `secretbox` 按 `cloud_provider:<id>` AAD 信封加密存储，只写不读）。控制面 SA 与临时 VM 挂载的 `vm_service_account_email`（默认空）物理隔离，CI 任务无法获取控制面云凭据；配置与导入见 [DEPLOY.md](../DEPLOY.md)。
 
 
 ---

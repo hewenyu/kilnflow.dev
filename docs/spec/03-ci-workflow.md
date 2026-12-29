@@ -80,7 +80,7 @@ plan(event):
   3. 逐 workflow 匹配触发条件，构造 runs.dedupe_key（已存在则幂等跳过）：
      - push:            <repo_id>:<wf>:push:<ref>:<sha>
      - pull_request:    <repo_id>:<wf>:pull_request:<ref>:<sha>:<base_ref>
-     - dispatch:        dispatch:<request_id>
+     - dispatch:        <repo_id>:<wf>:dispatch:<request_id>
      - 注：事件与分支匹配但被 paths 排除时，仍建 skipped run 及 skipped 汇总 Check Run，防止 required check 永久挂起
   4. 解析、严格校验、展开矩阵（单 run 上限 256 job，display_name 不可重名）、检查 DAG 无环
   5. 逐 job 求值 if、Bot 规则（sender_is_bot 跳过带 secret 与发布 job）、environment ref 策略

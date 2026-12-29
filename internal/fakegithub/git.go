@@ -258,9 +258,8 @@ func (s *Server) pullFiles(w http.ResponseWriter, r *http.Request) {
 		head := s.prHeads[pullKey(rp.FullName(), n)]
 		s.mu.Unlock()
 		out, _ := git(r.Context(), rp.Dir, []string{"diff", "--name-only"}, head+"~1", head)
-		patches := s.pullPatches(r, rp, r.PathValue("n"))
 		for _, f := range lines(out) {
-			files = append(files, map[string]any{"filename": f, "patch": patches[f]})
+			files = append(files, map[string]any{"filename": f})
 		}
 	}
 	writeJSON(w, http.StatusOK, files)

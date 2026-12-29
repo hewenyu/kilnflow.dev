@@ -4,10 +4,10 @@
 # 一个二进制一个文件，不打包：
 # - asset：<程序名>-<os>-<arch>（Windows 追加 .exe）和 SHA256SUMS。名字不带版本号，
 #   releases/latest/download/<文件名> 固定不变。
-# - npm（PLAN #27.4）：CI Runner 每个平台一个包，包中只有这一个二进制：@<账号级 scope>/kiln-runner-<os>-<arch>，
+# - npm（PLAN #27.4）：CI Runner 每个平台一个包，包中只有这一个二进制：@<账号级 scope>/kilnflow-runner-<os>-<arch>，
 #   供 Runner 自升级（PLAN #27）。kiln-server 和 CLI 不发到 npm。registry、scope、token 在 Kiln 中按账号配置（kiln npm set），这里不写凭据，
 #   没有配置时 publish 失败。npm 先于 GitHub Release 提交（DEPLOY.md #7.3）。Go 二进制中带模块路径（含仓库名），
-#   所以 kiln-runner 的包 allow-source-name: true。
+#   所以 kilnflow-runner-* 的包 allow-source-name: true。
 # - publish 引用 Kiln 中的 environment release（只有 ref 策略 refs/tags/v*：推送 tag 即全自动发布，Kiln 不提供审批），不读取 GitHub Settings；
 #   这个 environment 必须先由运维创建，否则规划失败，见 docs/DEPLOY.md #7.3。GitHub Release 用 App 的 Contents 权限发布，
 #   不需要 secret。

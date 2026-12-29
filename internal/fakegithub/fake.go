@@ -3,7 +3,7 @@
 //
 // 文件划分：fake.go（状态和对外方法）、handlers.go（路由和通用辅助）、webhook.go（发送 webhook）、
 // ratelimit.go（模拟限流）；各接口的实现与 internal/github 的文件对应：auth.go、repos.go、git.go、
-// checks.go、releases.go、pulls.go、reviews.go、issues.go（issue 的评论、关闭，以及 GraphQL 的 closingIssuesReferences）。
+// checks.go、releases.go、pulls.go、issues.go（issue 的评论、关闭，以及 GraphQL 的 closingIssuesReferences）。
 package fakegithub
 
 import (
@@ -107,7 +107,6 @@ type Server struct {
 	prHeads   map[string]string
 	pulls     map[string]*Pull
 	issues    map[string]*Issue
-	reviews   []*Review
 	// requests 记录收到的请求（"METHOD path"）。
 	requests []string
 	// extraInstallations 是 InstallationID 之外的 installation（AddInstallation）。
@@ -124,8 +123,6 @@ type Server struct {
 	hiddenRefs []string
 	// objects 是完整 SHA 的对象内容缓存（见 objectcache.go），随这个模拟 GitHub 一起释放。
 	objects map[objectCacheKey]map[string]any
-	// staleReviews 为真时列出 PR review 的接口读到稍旧的数据（看不到已有的 review，HideReviews）。
-	staleReviews bool
 }
 
 // New 启动模拟 GitHub。

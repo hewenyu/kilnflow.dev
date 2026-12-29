@@ -88,10 +88,3 @@ func (s *Server) refHidden(ref string) bool {
 	defer s.mu.Unlock()
 	return slices.ContainsFunc(s.hiddenRefs, func(h string) bool { return strings.EqualFold(h, ref) })
 }
-
-// HideReviews 让列出 PR review 的接口暂时看不到已有的 review（stale 为真时），模拟读到稍旧的数据。
-func (s *Server) HideReviews(stale bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.staleReviews = stale
-}

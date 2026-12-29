@@ -52,7 +52,7 @@ var (
 type TagPush struct {
 	Repo     *store.Repo
 	Tag, SHA string
-	// Sender 是发布的真实发起者；SenderIsBot 表示它是机器人（AI 开发的可信实现 PR 由 Kiln 的 Bot 合并时仍是 true）。
+	// Sender 是发布的真实发起者；SenderIsBot 表示它是机器人。
 	Sender      string
 	SenderIsBot bool
 }

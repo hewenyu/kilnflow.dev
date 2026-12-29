@@ -36,7 +36,7 @@
 
 ## 2. 两阶段多目标发布（原 §13.4、§13.6–13.9、§21.1）
 
-发布 job（`release:`，无 steps）永不缓存，由 Server 唯一 publisher 串行执行（先续做中断项），仅允许 `tag push` 触发且须声明已存在的 `environment`。
+发布 job（`release:`，无 steps）永不缓存，由 Server 唯一 publisher 串行执行（先续做中断项），仅允许 `tag push` 触发；跨仓库发布须声明已存在的 `environment`，声明了 `environment` 时须存在且满足 ref 策略。
 
 ### 2.1 三阶段流水线（0 准备 → A 暂存 → B 提交）
 

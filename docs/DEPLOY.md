@@ -164,7 +164,7 @@ kiln-runner service install  # 复制为启动器和当前版本，安装并启�
 | 重启 | `launchctl kickstart -k gui/$(id -u)/dev.kiln.runner` | `systemctl --user restart kiln-runner` | `Restart-Service kiln-runner` |
 | 日志 | `~/kiln/logs/runner-<日期>.log`，保留 7 天；`runner.out.log` 只有启动失败和崩溃 | 同左；启动失败和崩溃在 `journalctl --user -u kiln-runner` | `%USERPROFILE%\kiln\logs\runner-<日期>.log`，保留 7 天；`runner.out.log` 只有启动失败和崩溃 |
 
-Linux 还要执行一次 `sudo loginctl enable-linger "$USER"`（无人登录时继续运行）；Windows 用普通账号完成 `enroll` 与 `doctor`，安装或卸载服务时改用管理员 PowerShell（检查连通性时用 `curl.exe -fsS`）。服务的 `PATH` 取自执行 `service install` 的环境。其他命令：`run`（前台）、`service uninstall`、`version`。
+Linux 还要执行一次 `sudo loginctl enable-linger "$USER"`（无人登录时继续运行）；Windows 用普通账号完成 `enroll` 与 `doctor`，安装或卸载服务时改用管理员 PowerShell（检查连通性时用 `curl.exe -fsS`）；Windows 服务当前未单独指定服务账号，由 SCM 默认以 `LocalSystem` 运行（依赖仅构建自有可信仓库的前提，见 C2）。服务的 `PATH` 取自执行 `service install` 的环境。其他命令：`run`（前台）、`service uninstall`、`version`。
 
 **什么时候会被自动拉起**：服务（launchd `KeepAlive` 的 `SuccessfulExit=false`、systemd `Restart=on-failure`、Windows SCM 失败 5 秒自动重启）只在 Runner 以非 0 退出或被信号杀死时重启。Runner 收到停止信号（`kill <pid>`、`systemctl --user stop`、`Stop-Service kiln-runner`、Ctrl-C）时等正在执行的任务结束后以 0 退出，**不会**被拉起；被吊销后以 0 退出，同样不会被反复拉起；出错退出（例如连不上 Server、试用的新版本没有通过确认）、崩溃、`kill -9` 后会被拉起（systemd 与 Windows SCM 等 5 秒；launchd 按它的节流，两次启动至少间隔 10 秒）。手工停止后用上表的“重启”命令再启动。服务定义只在 `service install` 时写入，旧版本装的服务文件不会自动更新：升级到新版本后重新执行一次 `kiln-runner service install` 即可（会重启服务，旧进程等正在执行的任务结束后退出）。数据目录的路径中有 `%`、`$`、空格等字符时服务定义照样正确；systemd 不接受可执行文件的路径中有引号、反斜杠、控制字符，Linux 上这时 `service install` 报错且不改动任何东西，换一个数据目录（`KILN_RUNNER_DIR`）再安装。
 
@@ -280,16 +280,16 @@ Kiln 支持按需拉起云端临时 Runner（多云抽象，当前云驱动为 `
    - `missing_only`：仅补常驻机硬缺口（无在线非暂停常驻机能在空载下满足平台、能力或单机 CPU/内存规格），零等待立即扩容；
    - `auto`：既补硬缺口（零等待），也在常规任务排队超过 `queue_grace_seconds`（默认 `60s`）时按装箱规划溢出扩容。
 
-默认回收超时：首次启动未接到任务空闲 **5 分钟**（`first_idle_timeout_seconds = 300`）、完成任务后空闲 **10 分钟**（`idle_timeout_seconds = 600`）、最大存活 **6 小时**（`max_lifetime_seconds = 21600`）后停止接单并排空退役。
+默认回收超时：正常运行时由临时 Runner 按首次启动未接到任务空闲 **5 分钟**（`first_idle_timeout_seconds = 300`）、完成任务后空闲 **10 分钟**（`idle_timeout_seconds = 600`）或最大存活 **6 小时**（`max_lifetime_seconds = 21600`）主动调用 `Retire` 排空退役；若 Runner 失联未上报，Server 兜底按首次空闲叠加离线宽限（至少 5 分钟）或常规空闲（至少 15 分钟）强制回收。一次性注册令牌有效期不短于启动超时（默认 15 分钟）。
 
 #### 创建最小权限 GCP Service Account 与吊销轮换
 
 1. 在目标 GCP 项目启用 Compute Engine API（`compute.googleapis.com`），创建专用 Service Account（如 `kiln-autoscale@<PROJECT_ID>.iam.gserviceaccount.com`）。
 2. 授予最小权限：新建自定义角色，仅包含以下权限（或直接授予预定义角色 `roles/compute.instanceAdmin.v1`）：
-   - `compute.projects.get`（测试连接）
-   - `compute.instances.create`、`compute.instances.get`、`compute.instances.delete`、`compute.instances.list`、`compute.instances.setMetadata`、`compute.instances.setLabels`、`compute.instances.setTags`
+   - `compute.projects.get`、`compute.networks.get`、`compute.subnetworks.get`（测试连接与网络/子网校验）
+   - `compute.instances.create`、`compute.instances.get`、`compute.instances.delete`、`compute.instances.list`、`compute.instances.setMetadata`、`compute.instances.setLabels`、`compute.instances.setTags`、`compute.zoneOperations.get`
    - `compute.disks.create`、`compute.images.useReadOnly`、`compute.subnetworks.use`、`compute.subnetworks.useExternalIp`
-   - Kiln 默认**不给 VM 绑定服务账号**（CI 任务无法拿到宿主机 GCP 凭据）；仅当云账号配置了 `service_account_email` 时，才需对该目标 VM SA 额外授予 `roles/iam.serviceAccountUser`。
+   - Kiln 默认**不给 VM 绑定服务账号**（CI 任务无法拿到宿主机 GCP 凭据）；仅当云账号配置了 `vm_service_account_email` 时，才需对该目标 VM SA 额外授予 `roles/iam.serviceAccountUser`（含 `iam.serviceAccounts.actAs`）。`kiln cloud provider test` 另带只读 scope `cloud-platform.read-only` 尝试可选 `testIamPermissions` 探测（无权或未启用 CRM API 时仅标记为 `unverified`，不阻塞连通性通过）。
 3. 为该 SA 生成 JSON 密钥，在 `/settings/autoscaling` 或通过 `kiln cloud provider create` 新增 GCP 云账号时填入 `project_id` 并通过标准输入（或 `--credentials-file`）传入密钥（Server 以 `KILN_MASTER_KEY` 信封加密保存，仅展示脱敏提示），执行测试连接通过后删除本地临时 JSON 文件。
 4. **随时吊销与轮换**：在 GCP Console（IAM → Service Accounts → Keys）删除或禁用密钥可秒级切断云端调用；轮换密钥时先在 GCP 生成新 JSON 并执行 `kiln cloud provider rotate-credentials`（或在 `/settings/autoscaling` 更新），测试通过后再删除旧密钥；应急止损可执行 `kiln cloud disable` 或 `kiln cloud provider disable <NAME>`。
 

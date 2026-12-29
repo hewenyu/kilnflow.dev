@@ -21,7 +21,7 @@
 * **就绪判定**（上游全 `succeeded` 或无上游且 run 为 `active` 时，单事务首条命中）：
   1. 算 `action_key`（含上游 manifest digest；发布 job 跳过缓存直达第 4 步）；
   2. 可缓存（`cache: true`、非 `effects`、非 `force_execute`）且 `action_cache` 有效命中 → 直接 `succeeded`（记 `cached_from_job_id`，不占 Runner、不下发 secret）；
-  3. 可缓存且存在同 `action_key`、非 `force_execute` 的 `pending`/`running` job → 保持 `waiting`、`follows_job_id` 指向之（**同 key 合并**；被跟随者成功同事务成功，失败则清空重新判定，**不继承失败**）；
+  3. 可缓存且存在同 `action_key`、非 `force_execute` 的 `pending`/`running` job → 保持 `waiting`、`follows_job_id` 指向之（**同 key 合并**，跨 run 并发就绪时为尽力优化、不加全局锁；被跟随者成功同事务成功，失败则清空重新判定，**不继承失败**）；
   4. 否则 → `pending`，进程内唤醒 Acquire 长轮询。
 * **Run 结论**：有 `failed`/`timed_out` → `failure`；否则有 `cancel_reason != fail_fast` 的 `cancelled` → `cancelled`；否则 `success`（`skipped` 不影响）。PR run 结束同事务写 outbox `pr.verified`。
 
@@ -29,7 +29,7 @@
 
 * **加锁顺序（防死锁铁律）**：① 并发组 advisory lock（按 `(repo_id, concurrency_key)` 排序）→ ② `runs` 行锁（ID 升序）→ ③ `jobs` 行锁（ID 升序）。预留入口只锁触发方资源 → 候选 `FOR UPDATE SKIP LOCKED` → 仓库配额 advisory lock 升序；死锁/序列化重试最多 5 次。
 * **核心时间参数**：心跳 `min(5s, lease_ttl/4)`、`lease_ttl = 60s`（可配）、长轮询 `25s`、`runner_max_disconnected = 10m`（`effects` job 为 `lease_ttl`）、启动顺延宽限 `2 × lease_ttl`、默认 `job_timeout = 60m`、`cancel_grace = 30s`、`infra_retry_max = 2`（最多 3 次 attempt，仅 `infra.*` 重试；`user`/`timeout` 不重试）。
-* **并发组与取消**：`cancel-in-progress: true` 取消组内未结束旧 run；默认 `false` 保留至多 1 执行 + 1 `queued`（取代旧排队）；PR 关闭或分支删除自动取消未结束 run（tag 删除不取消，由发布阶段 A 校验）。
+* **并发组与取消**：`cancel-in-progress: true` 取消组内未结束旧 run（旧 run 仍有未退出任务时新 run 先 `queued`，待旧 run 结束激活）；默认 `false` 保留至多 1 执行 + 1 `queued`（取代旧排队）；PR 关闭或分支删除自动取消未结束 run（tag 删除不取消，由发布阶段 A 校验）。
 * **重跑（4 种模式）**：仅终态 run 可重跑（`current_rerun + 1`）——重跑失败 job（成功且产物仍在 CAS 的沿用 `reused_from_job_id`）、重跑单个 job 及下游（上次成功设 `force_execute`）、全部重跑、全部重跑跳过缓存；GitHub 触发的重跑按 `(run_id, delivery_id)` 幂等；清理与重跑在 run 行锁下互斥。
 * **`effects: true` 与 D11 边界**：租约 + `epoch` 只保证有效 epoch 至多提交一次，不保证断网/过期时旧进程与新 attempt 物理互斥。`effects: true` 不缓存、不合并，`current_step >= 0` 后遇 infra 错误或失联**绝不自动重试**（直接 `failed` 交人确认）；外部副作用本身仍须幂等。
 
@@ -62,7 +62,7 @@
 
 * **三级开关**：L0 全局开关（`kv` 表 `autoscaling.enabled`，默认关闭）→ L1 云账号 `enabled` → L2 模板 `scale_mode`（`off` / `missing_only` / `auto`），任一级关闭即停建新实例。
 * **纯函数装箱规划**：先将 pending job 模拟装入常驻、在线临时与启动中（`creating`/`booting`）虚拟容量池，并扣减仓库 `max_concurrency` 与矩阵 `max-parallel` 配额；剩余 job 区分**硬缺口**（零宽限：无在线非暂停常驻机在空载下能满足平台、能力或单机资源规格）与**溢出**（仅 `auto` 模板且排队超 `queue_grace_seconds`）；多模板贪心装箱按单任务摊薄成本、剩余容量、优先级与 ID 确定性选型。
-* **意图先行与防误删（C19）**：同事务写入 `cloud_instances` 与绑定名称及 10 分钟有效期的一次性注册令牌，再调用云 API；多可用区库存不足自动回退，全区缺货置冷却期；删除 VM 前强制核验 `managed-by=kiln` 与 `kiln-cluster` 标签。
+* **意图先行与防误删（C19）**：同事务写入 `cloud_instances` 与绑定名称及不短于启动超时（默认 15 分钟）有效期的一次性注册令牌，再调用云 API；多可用区库存不足自动回退，全区缺货置冷却期；删除 VM 前强制核验 `managed-by=kiln` 与 `kiln-cluster` 标签。
 * **双保险回收**：`kiln-runner run-ephemeral`（强制关闭自升级）按空闲超时（默认 10m）、首次零任务空闲（默认 5m）、最大存活期排空（默认 6h）及 GCP 30s 抢占检测（上报 `infra.preempted` 立即触发重试并 drain）调用 `Retire`，退出可本地关机（`--poweroff-on-exit`）；Server 控制器负责启动超时回收、下发终止指令、销毁 VM、归档临时 Runner 及周期孤儿实例对账。
 
 

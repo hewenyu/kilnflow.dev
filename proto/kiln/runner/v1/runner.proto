@@ -59,7 +59,7 @@ message RunnerState {
   repeated CachePurgeResult purge_results = 10;
   // 自升级的状态（PLAN #27.6）。没有设置表示旧版 Runner（不支持自升级）。
   UpgradeStatus upgrade = 11;
-  // AI Runner 的字段移到了 kiln.airunner.v1（PLAN #30.8）。旧版 AI Runner 仍会发送它们，Server 忽略。
+  // 原 AI Runner 字段（已随 C15/C21 退役）。
   reserved 12, 13, 14;
   reserved "ai_protocol", "agents", "host_id";
 }
@@ -354,7 +354,7 @@ message JobSpec {
   // macOS 代码签名（signing:）。非空时只会派给上报了 signing 能力的 Runner，
   // Runner 在执行 step 前建立 job 专用的临时 keychain，结束后删除（PLAN #8.10）。
   Signing signing = 26;
-  // AI 任务移到了 kiln.airunner.v1（PLAN #30.8）。
+  // 原 AI 任务字段（已随 C15/C21 退役）。
   reserved 27, 28;
   reserved "ai_review", "ai_develop";
   // Windows 宿主机声明式 MSVC 开发环境激活（vswhere / vcvarsall.bat）。
@@ -551,7 +551,7 @@ message CompleteRequest {
   string result_manifest_digest = 5;
   string message = 6;
   double cpu_seconds = 7;
-  // AI 任务的结果移到了 kiln.airunner.v1（PLAN #30.8）。
+  // 原 AI 任务结果字段（已随 C15/C21 退役）。
   reserved 8, 9, 10, 11;
   reserved "ai_report", "ai_delivery", "agent_version", "agent_model";
 }

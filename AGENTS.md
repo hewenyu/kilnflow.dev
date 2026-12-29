@@ -51,8 +51,9 @@
 | 位置 | 内容 |
 |---|---|
 | `cmd/` | `kiln-server`、`kiln-runner`、`kiln` 三个入口 |
-| `internal/server/` | Server 组装层（跨领域接口在这里接线）；按领域分为 `ci/`、合并（`mergequeue`、`autotag`、`mqevents`）和共用（`store`、`outbox`、`gitcred`、`logstore` 等） |
-| `internal/server/ci/` | CI 领域：`engine`（状态机与执行）、`planner`（规划）、`publish`（发布）、`runnerapi`、`cistore`、`scheduler`、`cicheck`、`retention` |
+| `internal/server/` | Server 组装层（跨领域接口在这里接线）；按领域分为 `ci/`、合并（`mergequeue`、`autotag`、`mqevents`）和共用（`store`、`outbox`、`oidc`、`gitcred`、`logstore` 等） |
+| `internal/server/ci/` | CI 领域：`engine`（状态机与执行）、`planner`（规划）、`publish`（发布）、`runnerapi`、`cistore`、`scheduler`、`cicheck`、`retention`、`autoscale` |
+| `internal/cloud/` | 多云弹性算力抽象与云驱动（`gcp`、`fakecloud`） |
 | `internal/runner/`、`internal/runnerkit` | CI Runner；它的配置、注册、认证、日志上传、升级、服务安装 |
 | `internal/archtest` | 领域边界检查（依赖、表归属）；新包、新表要先在这里归类 |
 | `internal/workflow`、`expr`、`actionkey` | workflow 解析、表达式、action key |
@@ -84,7 +85,7 @@ go run ./cmd/kiln lint   # 改了 .kiln/ 时
 
 ## 5. 动手之前
 
-- **先查决策记录。** `rg -l -i "<模块或概念>" .agents/notes/{implemented,rejected,proposed} | xargs head -n 3`，再读命中的记录。被否决的方案没有新证据不再提（[格式](.agents/notes/README.md)）。
+- **先查决策记录。** `rg -l -i "<模块或概念>" .agents/notes/{implemented,archived} | xargs head -n 3`，再读命中的记录。被否决的方案没有新证据不再提（[格式](.agents/notes/README.md)）。
 - **按改动的路径找文档。** `node scripts/governance/docs-context.mjs --context <路径...>` 列出要读的规格和说明。
 - **最佳实践只读相关的。** Go 读 `.claude/skills/golang-*/SKILL.md`，TS 读 `.claude/skills/typescript-best-practices/SKILL.md`；仓库治理读 `sustainable-engineering`，提 PR 前读 `unslop`（同一份也在 `.agents/skills/`）。来源记在 `skills-lock.json`，用 `npx skills update -p` 更新。
 

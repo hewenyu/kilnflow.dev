@@ -1,4 +1,4 @@
-// Package checkrun 是 CI 与 AI 共用的 Check Run 同步机制（PLAN #13.3、#30.3）：创建或更新 Check Run、按 external_id 查找
+// Package checkrun 是共用的 Check Run 同步机制（PLAN #13.3、#30.3）：创建或更新 Check Run、按 external_id 查找
 // 崩溃前已经创建的 Check Run。内容（名称、摘要、external_id）由各领域生成，这个包不访问数据库。
 package checkrun
 

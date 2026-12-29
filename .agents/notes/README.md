@@ -20,7 +20,7 @@
 `{生命周期}/{类别}/yyyy-mm-dd-主题.md`，日期是这个主题第一次提出的日期。路径就是索引，没有 `INDEX.md`，并行的分支不会在同一个文件上冲突。设计之前先搜，再看标题和状态行：
 
 ```sh
-rg -l -i "<模块或概念>" .agents/notes/{implemented,rejected,proposed} | xargs head -n 3
+rg -l -i "<模块或概念>" .agents/notes/{implemented,archived} | xargs head -n 3
 ```
 
 标题同时写出选中的方案和它胜过的方案（"设计规格放在仓库内，不放外部文档系统"），两个关键词都能搜到。

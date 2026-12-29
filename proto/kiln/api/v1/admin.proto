@@ -145,11 +145,11 @@ message Runner {
   // 本地缓存的总大小和最近一次上报的时间（Unix 秒，0 表示没有上报过）。
   int64 cache_bytes = 12;
   int64 cache_reported_at = 13;
-  // 总是 ci（AI Runner 见 AIRunner）。
+  // 总是 ci。
   string kind = 14;
   // 自升级（PLAN #27.6）。
   RunnerUpgradeInfo upgrade = 15;
-  // AI 的字段移到 AIRunner（PLAN #30.9）。
+  // 原 AI Runner 字段（已随 C15/C21 退役）。
   reserved 16, 17, 18;
   reserved "role", "ai_protocol", "agents";
   bool ephemeral = 19;
