@@ -779,8 +779,8 @@ func TestGCPImportPrerequisitesBlocking(t *testing.T) {
 			t.Fatalf("期望 missing_wif_iam_binding：code=%d out=%+v", res.code, out)
 		}
 		if !hasPrereqStatus(out.Prerequisites, "gcp.wif.iam_binding", prereqMissing) ||
-			!hasPrereqStatus(out.Prerequisites, "gcp.sa.compute_iam", prereqMissing) {
-			t.Fatalf("prerequisites 应同时报告缺失的 WIF 绑定与 Compute 权限：%+v", out.Prerequisites)
+			!hasPrereqStatus(out.Prerequisites, "gcp.sa.compute_iam", prereqUnverified) {
+			t.Fatalf("prerequisites 应报告缺失 WIF 绑定并将未见项目直绑的 Compute 权限标为 unverified：%+v", out.Prerequisites)
 		}
 	})
 
@@ -1218,6 +1218,26 @@ func TestGCPImportOrgCustomRoleCrossProjectWIFCustomSubjectAndNextSteps(t *testi
 		hubOut := decodeJSON[gcpImportResultJSON](t, hubRes.stdout)
 		if hubRes.code != exitOK || !hubOut.OK || !hasPrereqStatus(hubOut.Prerequisites, "gcp.wif.provider", prereqOK) {
 			t.Fatalf("跨项目集中 WIF Pool 应按 pool 项目号查询并通过：code=%d out=%+v", hubRes.code, hubOut)
+		}
+	})
+
+	t.Run("组织或文件夹继承 Compute 角色时不硬拦截并交由远端探测验证", func(t *testing.T) {
+		fg := newDefaultFakeGcloud(publicURL + "/oidc")
+		fg.projIAMPolicy = &gcloudIAMPolicy{}
+
+		dry := runAppWithGcloud(t, rig.cfgPath, "", fg, "cloud", "gcp", "import", "--from-gcloud", "--dry-run", "--json")
+		dryOut := decodeJSON[gcpImportResultJSON](t, dry.stdout)
+		if dry.code != exitOK || !dryOut.OK || !hasPrereqStatus(dryOut.Prerequisites, "gcp.sa.compute_iam", prereqUnverified) {
+			t.Fatalf("继承角色在项目级无直绑时 dry-run 应标 unverified 而非阻塞：code=%d out=%+v", dry.code, dryOut)
+		}
+
+		applied := runAppWithGcloud(t, rig.cfgPath, "", fg,
+			"cloud", "gcp", "import", "--from-gcloud",
+			"--name", "gcp-inherited-iam",
+			"--wif-subject", "kiln:cloud:gcp:gcp-my-ci-proj", "--json")
+		appOut := decodeJSON[gcpImportResultJSON](t, applied.stdout)
+		if applied.code != exitOK || !appOut.OK || appOut.Verification == nil || !appOut.Verification.OK {
+			t.Fatalf("继承角色经远端探测通过后应完成导入：code=%d out=%+v", applied.code, appOut)
 		}
 	})
 

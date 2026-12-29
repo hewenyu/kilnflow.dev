@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
@@ -25,11 +27,17 @@ const (
 	defaultOrphanInterval    = 5 * time.Minute
 	defaultBootTimeout       = 12 * time.Minute
 	defaultStockoutCooldown  = 2 * time.Minute
+	defaultTransientCooldown = time.Minute
+	defaultAuthCooldown      = 5 * time.Minute
+	maxTemplateCooldown      = 15 * time.Minute
+	maxCooldownShift         = 4
 	defaultGlobalMaxInst     = 20
 	defaultClusterTag        = "kiln"
 	defaultOrphanGrace       = 2 * time.Minute
 	defaultMinOfflineGrace   = 15 * time.Minute
-	createEnrollTokenTTL     = 10 * time.Minute
+	firstIdleOfflineBuffer   = 2 * time.Minute
+	minFirstIdleOfflineGrace = 5 * time.Minute
+	enrollTokenBootMargin    = 3 * time.Minute
 	autoscaleLockKey         = "kiln:ci-autoscale"
 	maxInstanceNameLen       = 63
 	reasonPreempted          = "preempted"
@@ -72,6 +80,7 @@ type Controller struct {
 
 	mu         sync.Mutex
 	lastOrphan time.Time
+	failStreak map[int64]int
 }
 
 // NewController 构造弹性伸缩控制器并填充缺省配置。
@@ -112,10 +121,31 @@ func NewController(cfg ControllerConfig, deps ControllerDeps) *Controller {
 		hub:        deps.Hub,
 		log:        log,
 		lastOrphan: cfg.Now(),
+		failStreak: map[int64]int{},
 	}
 }
 
 func (c *Controller) now() time.Time { return c.cfg.Now() }
+
+func (c *Controller) enrollTokenTTL() time.Duration {
+	return max(c.cfg.BootTimeout+enrollTokenBootMargin, defaultEnrollTokenTTL)
+}
+
+func (c *Controller) recordTemplateFailure(tplID int64, base time.Duration) time.Time {
+	c.mu.Lock()
+	streak := c.failStreak[tplID] + 1
+	c.failStreak[tplID] = streak
+	c.mu.Unlock()
+	shift := min(streak-1, maxCooldownShift)
+	d := min(base<<shift, maxTemplateCooldown)
+	return c.now().Add(d)
+}
+
+func (c *Controller) clearTemplateFailure(tplID int64) {
+	c.mu.Lock()
+	delete(c.failStreak, tplID)
+	c.mu.Unlock()
+}
 
 // Run 运行事件驱动的弹性伸缩协调循环，直到 ctx 取消。
 func (c *Controller) Run(ctx context.Context) {
@@ -138,7 +168,14 @@ func (c *Controller) Run(ctx context.Context) {
 	}
 }
 
-func (c *Controller) withLock(ctx context.Context, fn func(context.Context) error) (err error) {
+type reconcilePass struct {
+	c     *Controller
+	conn  *pgxpool.Conn
+	store *Store
+	cache map[int64]cloud.Provider
+}
+
+func (c *Controller) withLock(ctx context.Context, fn func(context.Context, *reconcilePass) error) (err error) {
 	conn, err := c.db.Acquire(ctx)
 	if err != nil {
 		return err
@@ -156,19 +193,24 @@ func (c *Controller) withLock(ctx context.Context, fn func(context.Context) erro
 			err = errors.Join(err, fmt.Errorf("释放弹性伸缩控制器锁：%w", uerr))
 		}
 	}()
-	return fn(ctx)
+	p := &reconcilePass{
+		c:     c,
+		conn:  conn,
+		store: c.store.WithConn(conn),
+		cache: map[int64]cloud.Provider{},
+	}
+	return fn(ctx, p)
 }
 
 // ReconcileOnce 执行一轮完整的回收销毁、按需扩容与周期性孤儿实例对账。
 func (c *Controller) ReconcileOnce(ctx context.Context) error {
-	return c.withLock(ctx, func(ctx context.Context) error {
-		cache := map[int64]cloud.Provider{}
-		reclaimErr := c.reclaimInstances(ctx, cache)
-		scaleErr := c.scaleUp(ctx, cache)
+	return c.withLock(ctx, func(ctx context.Context, p *reconcilePass) error {
+		reclaimErr := p.reclaimInstances(ctx)
+		scaleErr := p.scaleUp(ctx)
 
 		var orphanErr error
 		if c.orphanDue() {
-			orphanErr = c.reconcileOrphans(ctx, cache)
+			orphanErr = p.reconcileOrphans(ctx)
 			c.markOrphanDone()
 		}
 		return errors.Join(reclaimErr, scaleErr, orphanErr)
@@ -177,9 +219,8 @@ func (c *Controller) ReconcileOnce(ctx context.Context) error {
 
 // ReconcileOrphansOnce 立即执行一次孤儿云实例对账与清理。
 func (c *Controller) ReconcileOrphansOnce(ctx context.Context) error {
-	return c.withLock(ctx, func(ctx context.Context) error {
-		cache := map[int64]cloud.Provider{}
-		err := c.reconcileOrphans(ctx, cache)
+	return c.withLock(ctx, func(ctx context.Context, p *reconcilePass) error {
+		err := p.reconcileOrphans(ctx)
 		c.markOrphanDone()
 		return err
 	})
@@ -204,12 +245,12 @@ type providerMaps struct {
 	tplByID   map[int64]CloudTemplate
 }
 
-func (c *Controller) loadConfigMaps(ctx context.Context) (*providerMaps, error) {
-	providers, err := c.store.ListProviders(ctx)
+func (p *reconcilePass) loadConfigMaps(ctx context.Context) (*providerMaps, error) {
+	providers, err := p.store.ListProviders(ctx)
 	if err != nil {
 		return nil, err
 	}
-	templates, err := c.store.ListTemplates(ctx)
+	templates, err := p.store.ListTemplates(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -219,8 +260,8 @@ func (c *Controller) loadConfigMaps(ctx context.Context) (*providerMaps, error) 
 		provByID:  make(map[int64]CloudProvider, len(providers)),
 		tplByID:   make(map[int64]CloudTemplate, len(templates)),
 	}
-	for _, p := range providers {
-		m.provByID[p.ID] = p
+	for _, prov := range providers {
+		m.provByID[prov.ID] = prov
 	}
 	for _, t := range templates {
 		m.tplByID[t.ID] = t
@@ -228,15 +269,15 @@ func (c *Controller) loadConfigMaps(ctx context.Context) (*providerMaps, error) 
 	return m, nil
 }
 
-func (c *Controller) openProvider(ctx context.Context, cache map[int64]cloud.Provider, prov CloudProvider) (cloud.Provider, error) {
-	if p, ok := cache[prov.ID]; ok {
-		return p, nil
+func (p *reconcilePass) openProvider(ctx context.Context, prov CloudProvider) (cloud.Provider, error) {
+	if cp, ok := p.cache[prov.ID]; ok {
+		return cp, nil
 	}
-	drv, ok := c.registry.Get(cloud.Kind(prov.Kind))
+	drv, ok := p.c.registry.Get(cloud.Kind(prov.Kind))
 	if !ok {
 		return nil, fmt.Errorf("未注册云厂商驱动 %q", prov.Kind)
 	}
-	creds, err := c.store.DecryptProviderCredentials(ctx, prov.ID)
+	creds, err := p.store.DecryptProviderCredentials(ctx, prov.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +285,7 @@ func (c *Controller) openProvider(ctx context.Context, cache map[int64]cloud.Pro
 	if err != nil {
 		return nil, err
 	}
-	cache[prov.ID] = opened
+	p.cache[prov.ID] = opened
 	return opened, nil
 }
 
@@ -265,7 +306,7 @@ type runnerRuntimeInfo struct {
 	running  int
 }
 
-func (c *Controller) loadRunnerRuntime(ctx context.Context, active []CloudInstance) (map[int64]runnerRuntimeInfo, error) {
+func (p *reconcilePass) loadRunnerRuntime(ctx context.Context, active []CloudInstance) (map[int64]runnerRuntimeInfo, error) {
 	ids := make([]int64, 0, len(active))
 	for _, inst := range active {
 		if inst.RunnerID != nil {
@@ -276,7 +317,7 @@ func (c *Controller) loadRunnerRuntime(ctx context.Context, active []CloudInstan
 	if len(ids) == 0 {
 		return info, nil
 	}
-	rows, err := c.db.Query(ctx, `SELECT id, last_seen_at FROM runners WHERE id=ANY($1)`, ids)
+	rows, err := p.conn.Query(ctx, `SELECT id, last_seen_at FROM runners WHERE id=ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +334,7 @@ func (c *Controller) loadRunnerRuntime(ctx context.Context, active []CloudInstan
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rrows, err := c.db.Query(ctx, `SELECT a.runner_id, count(*)
+	rrows, err := p.conn.Query(ctx, `SELECT a.runner_id, count(*)
 		FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id
 		WHERE j.state='running' AND a.runner_id=ANY($1)
 		GROUP BY a.runner_id`, ids)
@@ -369,7 +410,16 @@ func (c *Controller) reclaimDecision(inst CloudInstance, tpl CloudTemplate, hasT
 			return reclaimDelete, reasonMaxLifetime
 		}
 		if running == 0 {
-			offlineLimit := max(time.Duration(idleSec)*time.Second, defaultMinOfflineGrace)
+			var offlineLimit time.Duration
+			if inst.JobsExecuted == 0 {
+				firstIdleSec := defaultFirstIdleSec
+				if hasTpl && tpl.FirstIdleTimeoutSeconds > 0 {
+					firstIdleSec = tpl.FirstIdleTimeoutSeconds
+				}
+				offlineLimit = max(time.Duration(firstIdleSec)*time.Second+firstIdleOfflineBuffer, minFirstIdleOfflineGrace)
+			} else {
+				offlineLimit = max(time.Duration(idleSec)*time.Second, defaultMinOfflineGrace)
+			}
 			seenRef := ref
 			if hasRunner && lastSeen != nil {
 				seenRef = *lastSeen
@@ -382,34 +432,34 @@ func (c *Controller) reclaimDecision(inst CloudInstance, tpl CloudTemplate, hasT
 	return reclaimNone, ""
 }
 
-func (c *Controller) reclaimInstances(ctx context.Context, cache map[int64]cloud.Provider) error {
-	active, err := c.store.ListActiveInstances(ctx)
+func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
+	active, err := p.store.ListActiveInstances(ctx)
 	if err != nil {
 		return err
 	}
-	unbilled, err := c.store.ListUnbilledTerminalInstances(ctx)
+	unbilled, err := p.store.ListUnbilledTerminalInstances(ctx)
 	if err != nil {
 		return err
 	}
 	if len(active) == 0 && len(unbilled) == 0 {
 		return nil
 	}
-	cfgMaps, err := c.loadConfigMaps(ctx)
+	cfgMaps, err := p.loadConfigMaps(ctx)
 	if err != nil {
 		return err
 	}
-	rt, err := c.loadRunnerRuntime(ctx, active)
+	rt, err := p.loadRunnerRuntime(ctx, active)
 	if err != nil {
 		return err
 	}
-	now := c.now()
+	now := p.c.now()
 	var (
 		errs      []error
 		notifyHub bool
 	)
 	for _, inst := range active {
 		tpl, hasTpl := cfgMaps.tplByID[inst.TemplateID]
-		action, reason := c.reclaimDecision(inst, tpl, hasTpl, rt, now)
+		action, reason := p.c.reclaimDecision(inst, tpl, hasTpl, rt, now)
 		if action == reclaimNone {
 			continue
 		}
@@ -417,15 +467,15 @@ func (c *Controller) reclaimInstances(ctx context.Context, cache map[int64]cloud
 			reason = reasonPreempted
 		}
 		if action == reclaimDrain {
-			if derr := c.store.DrainInstanceAndRunner(ctx, inst.ID, reason); derr != nil && !errors.Is(derr, ErrInvalidTransition) && !errors.Is(derr, ErrNotFound) {
+			if derr := p.store.DrainInstanceAndRunner(ctx, inst.ID, reason); derr != nil && !errors.Is(derr, ErrInvalidTransition) && !errors.Is(derr, ErrNotFound) {
 				errs = append(errs, derr)
 				continue
 			}
-			c.log.Info("云端实例达到最大存活时限，先排空运行中任务", "instance", inst.Name, "reason", reason)
+			p.c.log.Info("云端实例达到最大存活时限，先排空运行中任务", "instance", inst.Name, "reason", reason)
 			notifyHub = true
 			continue
 		}
-		changed, derr := c.deleteAndFinalizeInstance(ctx, cache, cfgMaps, inst, reason)
+		changed, derr := p.deleteAndFinalizeInstance(ctx, cfgMaps, inst, reason)
 		if changed {
 			notifyHub = true
 		}
@@ -434,19 +484,19 @@ func (c *Controller) reclaimInstances(ctx context.Context, cache map[int64]cloud
 		}
 	}
 	for _, inst := range unbilled {
-		if berr := c.reportInstanceUsage(ctx, cfgMaps, inst); berr != nil {
+		if berr := p.reportInstanceUsage(ctx, cfgMaps, inst); berr != nil {
 			errs = append(errs, berr)
 		}
 	}
-	if notifyHub && c.hub != nil {
-		c.hub.All()
+	if notifyHub && p.c.hub != nil {
+		p.c.hub.All()
 	}
 	return errors.Join(errs...)
 }
 
-func (c *Controller) deleteAndFinalizeInstance(ctx context.Context, cache map[int64]cloud.Provider, cfgMaps *providerMaps, inst CloudInstance, reason string) (stateChanged bool, err error) {
+func (p *reconcilePass) deleteAndFinalizeInstance(ctx context.Context, cfgMaps *providerMaps, inst CloudInstance, reason string) (stateChanged bool, err error) {
 	if inst.State != InstanceDeleting {
-		if err := c.store.MarkInstanceDeleting(ctx, inst.ID, reason); err != nil {
+		if err := p.store.MarkInstanceDeleting(ctx, inst.ID, reason); err != nil {
 			if errors.Is(err, ErrInvalidTransition) || errors.Is(err, ErrNotFound) {
 				return false, nil
 			}
@@ -458,41 +508,41 @@ func (c *Controller) deleteAndFinalizeInstance(ctx context.Context, cache map[in
 	if inst.Zone != "" || inst.ProviderRef != "" {
 		prov, ok := cfgMaps.provByID[inst.ProviderID]
 		if !ok {
-			c.log.Error("待删除云实例所属云账号不存在", "instance", inst.Name, "provider_id", inst.ProviderID)
+			p.c.log.Error("待删除云实例所属云账号不存在", "instance", inst.Name, "provider_id", inst.ProviderID)
 			return stateChanged, nil
 		}
-		cloudProv, err := c.openProvider(ctx, cache, prov)
+		cloudProv, err := p.openProvider(ctx, prov)
 		if err != nil {
-			c.log.Warn("打开云账号驱动失败，稍后重试删除实例", "instance", inst.Name, "provider", prov.Name, "err", err)
-			_ = c.store.SetInstanceLastError(ctx, inst.ID, err.Error())
+			p.c.log.Warn("打开云账号驱动失败，稍后重试删除实例", "instance", inst.Name, "provider", prov.Name, "err", err)
+			_ = p.store.SetInstanceLastError(ctx, inst.ID, err.Error())
 			return stateChanged, nil
 		}
 		delErr := cloudProv.DeleteInstance(ctx, cloud.DeleteSpec{
 			Name:        inst.Name,
 			Zone:        inst.Zone,
 			ProviderRef: inst.ProviderRef,
-			ClusterTag:  c.providerClusterTag(prov),
+			ClusterTag:  p.c.providerClusterTag(prov),
 		})
 		if delErr != nil && !cloud.IsKind(delErr, cloud.ErrNotFound) {
-			c.log.Warn("删除云端实例失败，将在下轮重试", "instance", inst.Name, "zone", inst.Zone, "err", delErr)
-			_ = c.store.SetInstanceLastError(ctx, inst.ID, delErr.Error())
+			p.c.log.Warn("删除云端实例失败，将在下轮重试", "instance", inst.Name, "zone", inst.Zone, "err", delErr)
+			_ = p.store.SetInstanceLastError(ctx, inst.ID, delErr.Error())
 			return stateChanged, nil
 		}
 	}
 
-	finalInst, err := c.store.FinalizeTerminatedInstance(ctx, inst.ID, reason, c.now())
+	finalInst, err := p.store.FinalizeTerminatedInstance(ctx, inst.ID, reason, p.c.now())
 	if err != nil {
 		return stateChanged, err
 	}
 	stateChanged = true
-	c.log.Info("已回收并销毁云端实例", "instance", finalInst.Name, "reason", finalInst.TerminationReason, "jobs_executed", finalInst.JobsExecuted)
-	return stateChanged, c.reportInstanceUsage(ctx, cfgMaps, *finalInst)
+	p.c.log.Info("已回收并销毁云端实例", "instance", finalInst.Name, "reason", finalInst.TerminationReason, "jobs_executed", finalInst.JobsExecuted)
+	return stateChanged, p.reportInstanceUsage(ctx, cfgMaps, *finalInst)
 }
 
-func (c *Controller) reportInstanceUsage(ctx context.Context, cfgMaps *providerMaps, inst CloudInstance) error {
+func (p *reconcilePass) reportInstanceUsage(ctx context.Context, cfgMaps *providerMaps, inst CloudInstance) error {
 	provKind, provName := "unknown", "unknown"
-	if p, ok := cfgMaps.provByID[inst.ProviderID]; ok {
-		provKind, provName = p.Kind, p.Name
+	if prov, ok := cfgMaps.provByID[inst.ProviderID]; ok {
+		provKind, provName = prov.Kind, prov.Name
 	}
 	tplName := "unknown"
 	if t, ok := cfgMaps.tplByID[inst.TemplateID]; ok {
@@ -500,13 +550,13 @@ func (c *Controller) reportInstanceUsage(ctx context.Context, cfgMaps *providerM
 	}
 	var runtimeSec int64
 	if inst.State != InstanceFailed || inst.BootedAt != nil {
-		end := c.now()
+		end := p.c.now()
 		if inst.TerminatedAt != nil {
 			end = *inst.TerminatedAt
 		}
 		runtimeSec = max(int64(end.Sub(inst.CreatedAt).Seconds()), int64(0))
 	}
-	_, err := c.store.RecordMonthlyUsage(ctx, UsageReportInput{
+	_, err := p.store.RecordMonthlyUsage(ctx, UsageReportInput{
 		InstanceID:     inst.ID,
 		ProviderKind:   provKind,
 		ProviderName:   provName,
@@ -519,20 +569,20 @@ func (c *Controller) reportInstanceUsage(ctx context.Context, cfgMaps *providerM
 	return err
 }
 
-func (c *Controller) scaleUp(ctx context.Context, cache map[int64]cloud.Provider) error {
-	enabled, err := c.store.GlobalEnabled(ctx)
+func (p *reconcilePass) scaleUp(ctx context.Context) error {
+	enabled, err := p.store.GlobalEnabled(ctx)
 	if err != nil || !enabled {
 		return err
 	}
-	jobs, err := cistore.QueryJobs(ctx, c.db, `state='pending' AND kind='normal' ORDER BY `+cistore.QueueOrderSQL)
+	jobs, err := cistore.QueryJobs(ctx, p.conn, `state='pending' AND kind='normal' ORDER BY `+cistore.QueueOrderSQL)
 	if err != nil || len(jobs) == 0 {
 		return err
 	}
-	cfgMaps, err := c.loadConfigMaps(ctx)
+	cfgMaps, err := p.loadConfigMaps(ctx)
 	if err != nil || len(cfgMaps.templates) == 0 {
 		return err
 	}
-	planIn, err := c.buildPlanInput(ctx, cfgMaps, jobs)
+	planIn, err := p.buildPlanInput(ctx, cfgMaps, jobs)
 	if err != nil {
 		return err
 	}
@@ -542,16 +592,16 @@ func (c *Controller) scaleUp(ctx context.Context, cache map[int64]cloud.Provider
 	}
 	var errs []error
 	for _, act := range planOut.Actions {
-		if err := c.executeScaleAction(ctx, cache, cfgMaps, act); err != nil {
+		if err := p.executeScaleAction(ctx, cfgMaps, act); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (c *Controller) buildPlanInput(ctx context.Context, cfgMaps *providerMaps, jobs []*cistore.Job) (PlanInput, error) {
-	now := c.now()
-	active, err := c.store.ListActiveInstances(ctx)
+func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMaps, jobs []*cistore.Job) (PlanInput, error) {
+	now := p.c.now()
+	active, err := p.store.ListActiveInstances(ctx)
 	if err != nil {
 		return PlanInput{}, err
 	}
@@ -572,14 +622,14 @@ func (c *Controller) buildPlanInput(ctx context.Context, cfgMaps *providerMaps, 
 	}
 
 	providers := make([]ProviderSnapshot, 0, len(cfgMaps.providers))
-	for _, p := range cfgMaps.providers {
+	for _, prov := range cfgMaps.providers {
 		providers = append(providers, ProviderSnapshot{
-			ID:              p.ID,
-			Name:            p.Name,
-			Kind:            p.Kind,
-			Enabled:         p.Enabled,
-			MaxInstances:    p.MaxInstances,
-			ActiveInstances: provActive[p.ID],
+			ID:              prov.ID,
+			Name:            prov.Name,
+			Kind:            prov.Kind,
+			Enabled:         prov.Enabled,
+			MaxInstances:    prov.MaxInstances,
+			ActiveInstances: provActive[prov.ID],
 		})
 	}
 	templates := make([]TemplateSnapshot, 0, len(cfgMaps.templates))
@@ -605,17 +655,17 @@ func (c *Controller) buildPlanInput(ctx context.Context, cfgMaps *providerMaps, 
 		})
 	}
 
-	runners, err := c.loadRunnerSnapshots(ctx, cfgMaps.tplByID, now)
+	runners, err := p.loadRunnerSnapshots(ctx, cfgMaps.tplByID, now)
 	if err != nil {
 		return PlanInput{}, err
 	}
-	pending, repoRunning, repoMax, matrixRunning, matrixMax, err := c.loadJobQuotaSnapshots(ctx, jobs)
+	pending, repoRunning, repoMax, matrixRunning, matrixMax, err := p.loadJobQuotaSnapshots(ctx, jobs)
 	if err != nil {
 		return PlanInput{}, err
 	}
 	return PlanInput{
 		GlobalEnabled:      true,
-		GlobalMaxInstances: c.cfg.GlobalMaxInstances,
+		GlobalMaxInstances: p.c.cfg.GlobalMaxInstances,
 		Now:                now,
 		Providers:          providers,
 		Templates:          templates,
@@ -629,8 +679,8 @@ func (c *Controller) buildPlanInput(ctx context.Context, cfgMaps *providerMaps, 
 	}, nil
 }
 
-func (c *Controller) loadRunnerSnapshots(ctx context.Context, tplByID map[int64]CloudTemplate, now time.Time) ([]RunnerSnapshot, error) {
-	rows, err := c.db.Query(ctx, `SELECT r.id, r.name, c.pool, r.drain, c.ephemeral, c.spot, c.platforms, c.executors,
+func (p *reconcilePass) loadRunnerSnapshots(ctx context.Context, tplByID map[int64]CloudTemplate, now time.Time) ([]RunnerSnapshot, error) {
+	rows, err := p.conn.Query(ctx, `SELECT r.id, r.name, c.pool, r.drain, c.ephemeral, c.spot, c.platforms, c.executors,
 		c.capacity, c.capabilities, r.last_seen_at, ci.template_id, coalesce(ci.state IN ('draining','deleting','terminated','failed'), false)
 		FROM runners r
 		JOIN ci_runners c ON c.runner_id=r.id
@@ -688,7 +738,7 @@ func (c *Controller) loadRunnerSnapshots(ctx context.Context, tplByID map[int64]
 		return list, nil
 	}
 
-	lrows, err := c.db.Query(ctx, `SELECT a.runner_id, j.executor_kind, count(*),
+	lrows, err := p.conn.Query(ctx, `SELECT a.runner_id, j.executor_kind, count(*),
 		count(*) FILTER (WHERE j.executor_kind='host' AND jsonb_array_length(coalesce(j.spec->'secrets','[]'))>0),
 		coalesce(sum((j.spec->>'cpu')::float8), 0), coalesce(sum((j.spec->>'memory_bytes')::bigint), 0)
 		FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id
@@ -721,7 +771,7 @@ func (c *Controller) loadRunnerSnapshots(ctx context.Context, tplByID map[int64]
 	return list, lrows.Err()
 }
 
-func (c *Controller) loadJobQuotaSnapshots(ctx context.Context, jobs []*cistore.Job) (
+func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cistore.Job) (
 	pending []PendingJob,
 	repoRunning map[int64]int,
 	repoMax map[int64]int,
@@ -747,7 +797,7 @@ func (c *Controller) loadJobQuotaSnapshots(ctx context.Context, jobs []*cistore.
 	}
 
 	repoOf := make(map[int64]int64, len(runIDs))
-	rows, err := c.db.Query(ctx, `SELECT id, repo_id FROM runs WHERE id=ANY($1)`, runIDs)
+	rows, err := p.conn.Query(ctx, `SELECT id, repo_id FROM runs WHERE id=ANY($1)`, runIDs)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
@@ -774,7 +824,7 @@ func (c *Controller) loadJobQuotaSnapshots(ctx context.Context, jobs []*cistore.
 	}
 
 	repoMax = make(map[int64]int, len(repoIDs))
-	mrows, err := c.db.Query(ctx, `SELECT id, max_concurrency FROM repos WHERE id=ANY($1)`, repoIDs)
+	mrows, err := p.conn.Query(ctx, `SELECT id, max_concurrency FROM repos WHERE id=ANY($1)`, repoIDs)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
@@ -793,7 +843,7 @@ func (c *Controller) loadJobQuotaSnapshots(ctx context.Context, jobs []*cistore.
 	}
 
 	repoRunning = make(map[int64]int, len(repoIDs))
-	rrows, err := c.db.Query(ctx, `SELECT r.repo_id, count(*) FROM jobs j JOIN runs r ON r.id=j.run_id
+	rrows, err := p.conn.Query(ctx, `SELECT r.repo_id, count(*) FROM jobs j JOIN runs r ON r.id=j.run_id
 		WHERE j.state='running' AND r.repo_id=ANY($1) GROUP BY 1`, repoIDs)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
@@ -815,7 +865,7 @@ func (c *Controller) loadJobQuotaSnapshots(ctx context.Context, jobs []*cistore.
 	matrixRunning = map[MatrixKey]int{}
 	matrixMax = map[MatrixKey]int{}
 	if len(parallelRuns) > 0 {
-		prows, err := c.db.Query(ctx, `SELECT run_id, rerun, job_name, count(*) FROM jobs
+		prows, err := p.conn.Query(ctx, `SELECT run_id, rerun, job_name, count(*) FROM jobs
 			WHERE state='running' AND run_id=ANY($1) GROUP BY 1, 2, 3`, parallelRuns)
 		if err != nil {
 			return nil, nil, nil, nil, nil, err
@@ -864,7 +914,7 @@ func matrixGroupKey(rerun int, jobName string) string {
 	return fmt.Sprintf("%d:%s", rerun, jobName)
 }
 
-func (c *Controller) executeScaleAction(ctx context.Context, cache map[int64]cloud.Provider, cfgMaps *providerMaps, act ScaleAction) error {
+func (p *reconcilePass) executeScaleAction(ctx context.Context, cfgMaps *providerMaps, act ScaleAction) error {
 	prov, ok := cfgMaps.provByID[act.ProviderID]
 	if !ok {
 		return nil
@@ -873,22 +923,24 @@ func (c *Controller) executeScaleAction(ctx context.Context, cache map[int64]clo
 	if !ok {
 		return nil
 	}
-	cloudProv, err := c.openProvider(ctx, cache, prov)
+	cloudProv, err := p.openProvider(ctx, prov)
 	if err != nil {
-		c.log.Warn("打开云账号驱动失败，跳过本轮扩容", "provider", prov.Name, "template", tpl.Name, "err", err)
-		_ = c.store.SetTemplateCooldown(ctx, tpl.ID, tpl.CooldownUntil, err.Error())
+		until := p.c.recordTemplateFailure(tpl.ID, defaultAuthCooldown)
+		p.c.log.Warn("打开云账号驱动失败，模板进入冷却期", "provider", prov.Name, "template", tpl.Name, "cooldown_until", until, "err", err)
+		_ = p.store.SetTemplateCooldown(ctx, tpl.ID, &until, err.Error())
 		return nil
 	}
 	platform := ""
 	if len(tpl.Platforms) > 0 {
 		platform = tpl.Platforms[0]
 	}
-	clusterTag := c.providerClusterTag(prov)
+	clusterTag := p.c.providerClusterTag(prov)
+	tokenTTL := p.c.enrollTokenTTL()
 
 	for range act.Count {
 		name := generateInstanceName(tpl.Name)
 		reqID := newUUIDv4()
-		inst, rawToken, _, err := c.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		inst, rawToken, _, err := p.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
 			ProviderID:     prov.ID,
 			TemplateID:     tpl.ID,
 			Name:           name,
@@ -897,7 +949,7 @@ func (c *Controller) executeScaleAction(ctx context.Context, cache map[int64]clo
 			Spot:           tpl.Spot,
 			HourlyCostUSD:  tpl.HourlyCostUSD,
 			TriggerReason:  act.TriggerReason,
-			EnrollTokenTTL: createEnrollTokenTTL,
+			EnrollTokenTTL: tokenTTL,
 		})
 		if err != nil {
 			return err
@@ -911,32 +963,39 @@ func (c *Controller) executeScaleAction(ctx context.Context, cache map[int64]clo
 			Spot:                    tpl.Spot,
 			RequestID:               reqID,
 			TemplateConfig:          tpl.ProviderConfig,
-			ServerURL:               c.cfg.PublicURL,
+			ServerURL:               p.c.cfg.PublicURL,
 			EnrollToken:             rawToken,
 			RunnerName:              name,
 			IdleTimeoutSeconds:      tpl.IdleTimeoutSeconds,
 			FirstIdleTimeoutSeconds: tpl.FirstIdleTimeoutSeconds,
 			MaxLifetimeSeconds:      tpl.MaxLifetimeSeconds,
 		})
+		if createErr != nil && cloud.IsKind(createErr, cloud.ErrTransient) {
+			if adopted, ok := p.findCreatedRemote(ctx, cloudProv, clusterTag, name); ok {
+				res = adopted
+				createErr = nil
+			}
+		}
 		if createErr == nil {
-			if merr := c.store.MarkInstanceBooting(ctx, inst.ID, res.Zone, res.ProviderRef); errors.Is(merr, ErrInvalidTransition) {
-				if aerr := c.store.AttachInstanceCloudRef(ctx, inst.ID, res.Zone, res.ProviderRef); aerr != nil {
+			if merr := p.store.MarkInstanceBooting(ctx, inst.ID, res.Zone, res.ProviderRef); errors.Is(merr, ErrInvalidTransition) {
+				if aerr := p.store.AttachInstanceCloudRef(ctx, inst.ID, res.Zone, res.ProviderRef); aerr != nil {
 					return aerr
 				}
 			} else if merr != nil {
 				return merr
 			}
-			if cerr := c.store.SetTemplateCooldown(ctx, tpl.ID, nil, ""); cerr != nil {
+			p.c.clearTemplateFailure(tpl.ID)
+			if cerr := p.store.SetTemplateCooldown(ctx, tpl.ID, nil, ""); cerr != nil {
 				return cerr
 			}
-			c.log.Info("已创建云端弹性实例", "instance", name, "provider", prov.Name, "template", tpl.Name, "zone", res.Zone, "trigger", act.TriggerReason)
+			p.c.log.Info("已创建云端弹性实例", "instance", name, "provider", prov.Name, "template", tpl.Name, "zone", res.Zone, "trigger", act.TriggerReason)
 			continue
 		}
 
-		if ferr := c.store.MarkInstanceFailedAt(ctx, inst.ID, reasonCreateFailed, createErr.Error(), c.now()); ferr != nil {
+		if ferr := p.store.MarkInstanceFailedAt(ctx, inst.ID, reasonCreateFailed, createErr.Error(), p.c.now()); ferr != nil {
 			return ferr
 		}
-		if _, uerr := c.store.RecordMonthlyUsage(ctx, UsageReportInput{
+		if _, uerr := p.store.RecordMonthlyUsage(ctx, UsageReportInput{
 			InstanceID:   inst.ID,
 			ProviderKind: prov.Kind,
 			ProviderName: prov.Name,
@@ -945,32 +1004,48 @@ func (c *Controller) executeScaleAction(ctx context.Context, cache map[int64]clo
 		}); uerr != nil {
 			return uerr
 		}
-		if cloud.IsKind(createErr, cloud.ErrStockout) || cloud.IsKind(createErr, cloud.ErrQuota) {
-			until := c.now().Add(c.cfg.StockoutCooldown)
-			if cerr := c.store.SetTemplateCooldown(ctx, tpl.ID, &until, createErr.Error()); cerr != nil {
-				return cerr
-			}
-			c.log.Warn("创建云端实例遇到缺货或配额不足，模板进入冷却期",
-				"instance", name, "provider", prov.Name, "template", tpl.Name, "cooldown_until", until, "err", createErr)
-			return nil
-		}
-		if cerr := c.store.SetTemplateCooldown(ctx, tpl.ID, tpl.CooldownUntil, createErr.Error()); cerr != nil {
+		base := p.c.cooldownBaseFor(createErr)
+		until := p.c.recordTemplateFailure(tpl.ID, base)
+		if cerr := p.store.SetTemplateCooldown(ctx, tpl.ID, &until, createErr.Error()); cerr != nil {
 			return cerr
 		}
-		c.log.Warn("创建云端实例失败", "instance", name, "provider", prov.Name, "template", tpl.Name, "err", createErr)
-		if cloud.IsKind(createErr, cloud.ErrAuth) || cloud.IsKind(createErr, cloud.ErrInvalidConfig) {
-			return nil
-		}
+		p.c.log.Warn("创建云端实例失败，模板进入冷却期",
+			"instance", name, "provider", prov.Name, "template", tpl.Name, "cooldown_until", until, "err", createErr)
+		return nil
 	}
 	return nil
 }
 
-func (c *Controller) reconcileOrphans(ctx context.Context, cache map[int64]cloud.Provider) error {
-	providers, err := c.store.ListProviders(ctx)
+func (c *Controller) cooldownBaseFor(err error) time.Duration {
+	switch {
+	case cloud.IsKind(err, cloud.ErrStockout), cloud.IsKind(err, cloud.ErrQuota):
+		return c.cfg.StockoutCooldown
+	case cloud.IsKind(err, cloud.ErrAuth), cloud.IsKind(err, cloud.ErrInvalidConfig):
+		return defaultAuthCooldown
+	default:
+		return defaultTransientCooldown
+	}
+}
+
+func (p *reconcilePass) findCreatedRemote(ctx context.Context, cloudProv cloud.Provider, clusterTag, name string) (cloud.CreateResult, bool) {
+	remotes, err := cloudProv.ListInstances(ctx, cloud.ListFilter{ClusterTag: clusterTag})
+	if err != nil {
+		return cloud.CreateResult{}, false
+	}
+	for _, r := range remotes {
+		if r.Name == name {
+			return cloud.CreateResult{Zone: r.Zone, ProviderRef: r.ProviderRef}, true
+		}
+	}
+	return cloud.CreateResult{}, false
+}
+
+func (p *reconcilePass) reconcileOrphans(ctx context.Context) error {
+	providers, err := p.store.ListProviders(ctx)
 	if err != nil || len(providers) == 0 {
 		return err
 	}
-	active, err := c.store.ListActiveInstances(ctx)
+	active, err := p.store.ListActiveInstances(ctx)
 	if err != nil {
 		return err
 	}
@@ -978,27 +1053,24 @@ func (c *Controller) reconcileOrphans(ctx context.Context, cache map[int64]cloud
 	for _, inst := range active {
 		activeNames[inst.Name] = struct{}{}
 	}
-	now := c.now()
+	now := p.c.now()
 	for _, prov := range providers {
-		if !prov.HasCredentials {
-			continue
-		}
-		cloudProv, err := c.openProvider(ctx, cache, prov)
+		cloudProv, err := p.openProvider(ctx, prov)
 		if err != nil {
-			c.log.Warn("孤儿对账跳过无法打开的云账号", "provider", prov.Name, "err", err)
+			p.c.log.Warn("孤儿对账跳过无法打开的云账号", "provider", prov.Name, "err", err)
 			continue
 		}
-		clusterTag := c.providerClusterTag(prov)
+		clusterTag := p.c.providerClusterTag(prov)
 		remotes, err := cloudProv.ListInstances(ctx, cloud.ListFilter{ClusterTag: clusterTag})
 		if err != nil {
-			c.log.Warn("孤儿对账列举远端实例失败", "provider", prov.Name, "err", err)
+			p.c.log.Warn("孤儿对账列举远端实例失败", "provider", prov.Name, "err", err)
 			continue
 		}
 		for _, remote := range remotes {
 			if _, ok := activeNames[remote.Name]; ok {
 				continue
 			}
-			if remote.CreatedAt.IsZero() || now.Sub(remote.CreatedAt) <= c.cfg.OrphanGrace {
+			if remote.CreatedAt.IsZero() || now.Sub(remote.CreatedAt) <= p.c.cfg.OrphanGrace {
 				continue
 			}
 			delErr := cloudProv.DeleteInstance(ctx, cloud.DeleteSpec{
@@ -1008,10 +1080,10 @@ func (c *Controller) reconcileOrphans(ctx context.Context, cache map[int64]cloud
 				ClusterTag:  clusterTag,
 			})
 			if delErr != nil && !cloud.IsKind(delErr, cloud.ErrNotFound) {
-				c.log.Warn("删除孤儿云实例失败", "provider", prov.Name, "instance", remote.Name, "zone", remote.Zone, "err", delErr)
+				p.c.log.Warn("删除孤儿云实例失败", "provider", prov.Name, "instance", remote.Name, "zone", remote.Zone, "err", delErr)
 				continue
 			}
-			c.log.Warn("已清理孤儿云实例", "provider", prov.Name, "instance", remote.Name, "zone", remote.Zone, "created_at", remote.CreatedAt)
+			p.c.log.Warn("已清理孤儿云实例", "provider", prov.Name, "instance", remote.Name, "zone", remote.Zone, "created_at", remote.CreatedAt)
 		}
 	}
 	return nil

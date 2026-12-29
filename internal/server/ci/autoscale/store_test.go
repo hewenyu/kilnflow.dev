@@ -410,10 +410,11 @@ func TestStoreInstanceLifecycle(t *testing.T) {
 	if err := db.QueryRow(ctx, `INSERT INTO runners (name, public_key, last_seen_at) VALUES ('kiln-eph-02', '\x01', now()) RETURNING id`).Scan(&runnerID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(ctx, `UPDATE cloud_instances SET state='online', runner_id=$2, jobs_executed=2 WHERE id=$1`, inst.ID, runnerID); err != nil {
+		t.Fatal(err)
+	}
 	for _, fn := range []func() error{
-		func() error { return s.MarkInstanceOnline(ctx, inst.ID, runnerID) },
-		func() error { return s.IncrementInstanceJobs(ctx, inst.ID, 2) },
-		func() error { return s.MarkInstanceDraining(ctx, inst.ID, "idle_timeout") },
+		func() error { return s.DrainInstanceAndRunner(ctx, inst.ID, "idle_timeout") },
 		func() error { return s.MarkInstanceDeleting(ctx, inst.ID, "idle_timeout") },
 	} {
 		if err := fn(); err != nil {
@@ -425,18 +426,18 @@ func TestStoreInstanceLifecycle(t *testing.T) {
 	if err != nil || len(active) != 1 || active[0].State != InstanceDeleting {
 		t.Fatalf("ListActiveInstances 异常：%+v err=%v", active, err)
 	}
-	if err := s.MarkInstanceTerminated(ctx, inst.ID, "idle_timeout", 3); err != nil {
+	if _, err := s.FinalizeTerminatedInstance(ctx, inst.ID, "idle_timeout", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
 	got, err := s.GetInstanceByName(ctx, "kiln-eph-02")
-	if err != nil || got.State != InstanceTerminated || got.JobsExecuted != 3 || got.TerminatedAt == nil || got.BootedAt == nil || got.RunnerID == nil || *got.RunnerID != runnerID {
+	if err != nil || got.State != InstanceTerminated || got.JobsExecuted != 2 || got.TerminatedAt == nil || got.BootedAt == nil || got.RunnerID == nil || *got.RunnerID != runnerID {
 		t.Fatalf("终态实例异常：%+v err=%v", got, err)
 	}
 	if err := s.MarkInstanceBooting(ctx, inst.ID, "z", "ref"); !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("终态不可回退为 booting，实际 err=%v", err)
 	}
-	if err := s.MarkInstanceFailed(ctx, inst.ID, "err", "boom"); !errors.Is(err, ErrInvalidTransition) {
+	if err := s.MarkInstanceFailedAt(ctx, inst.ID, "err", "boom", time.Now()); !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("已 terminated 不可再转 failed，实际 err=%v", err)
 	}
 	if active, err = s.ListActiveInstances(ctx); err != nil || len(active) != 0 {
@@ -465,7 +466,7 @@ func TestStoreMonthlyUsageIdempotentAndConcurrent(t *testing.T) {
 	}); !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("非终态实例结算应返回 ErrInvalidTransition，实际 %v", err)
 	}
-	if err := s.MarkInstanceTerminated(ctx, inst1.ID, "preempted", 2); err != nil {
+	if _, err := s.FinalizeTerminatedInstance(ctx, inst1.ID, "preempted", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -506,7 +507,7 @@ func TestStoreMonthlyUsageIdempotentAndConcurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkInstanceFailed(ctx, inst2.ID, "boot_timeout", "未在时限内上线"); err != nil {
+	if err := s.MarkInstanceFailedAt(ctx, inst2.ID, "boot_timeout", "未在时限内上线", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	rep, err := s.RecordMonthlyUsage(ctx, UsageReportInput{
@@ -650,5 +651,56 @@ func TestStorePurgeRetention(t *testing.T) {
 		if err := db.QueryRow(ctx, `SELECT count(*) FROM runners WHERE id=$1`, kept).Scan(&count); err != nil || count != 1 {
 			t.Errorf("Runner %d 不应被删除，count=%d err=%v", kept, count, err)
 		}
+	}
+}
+
+func TestStoreDrainCreatingInvalidatesTokenAndGuardedProviderUpdate(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateProviderAndTemplate(t, s)
+
+	inst, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "kiln-creating-drain", Spot: true, HourlyCostUSD: 0.12, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 有活跃实例时 UpdateProviderGuarded(forbidActive=true) 必须拦截；forbidActive=false 放行。
+	_, err = s.UpdateProviderGuarded(ctx, p.ID, ProviderInput{
+		Name: p.Name, Kind: p.Kind, Enabled: true, MaxInstances: 5,
+		Config: json.RawMessage(`{"project_id":"changed"}`),
+	}, true)
+	if !errors.Is(err, ErrActiveInstances) {
+		t.Fatalf("有活跃实例时应返回 ErrActiveInstances，实际 %v", err)
+	}
+	if _, err := s.UpdateProviderGuarded(ctx, p.ID, ProviderInput{
+		Name: p.Name, Kind: p.Kind, Enabled: true, MaxInstances: 9,
+	}, false); err != nil {
+		t.Fatalf("forbidActive=false 更新失败：%v", err)
+	}
+
+	// creating 状态允许经 DrainInstanceAndRunner 终止，并同步作废未使用注册令牌。
+	if err := s.DrainInstanceAndRunner(ctx, inst.ID, "manual"); err != nil {
+		t.Fatalf("creating 状态应允许 DrainInstanceAndRunner，实际 %v", err)
+	}
+	got, err := s.GetInstance(ctx, inst.ID)
+	if err != nil || got.State != InstanceDraining || got.TerminationReason != "manual" {
+		t.Fatalf("DrainInstanceAndRunner 后状态异常：%+v err=%v", got, err)
+	}
+	var unused int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM enrollment_tokens WHERE cloud_instance_id=$1 AND used_at IS NULL`, inst.ID).Scan(&unused); err != nil || unused != 0 {
+		t.Fatalf("creating 转 draining 应作废未用令牌，剩余 %d err=%v", unused, err)
+	}
+
+	if _, err := s.FinalizeTerminatedInstance(ctx, inst.ID, "manual", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateProviderGuarded(ctx, p.ID, ProviderInput{
+		Name: p.Name, Kind: p.Kind, Enabled: true, MaxInstances: 5,
+		Config: json.RawMessage(`{"project_id":"changed"}`),
+	}, true); err != nil {
+		t.Fatalf("无活跃实例后 UpdateProviderGuarded 应放行，实际 %v", err)
 	}
 }

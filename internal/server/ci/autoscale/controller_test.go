@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1/runnerv1connect"
@@ -98,7 +99,7 @@ func newControllerHarness(t *testing.T, mutate ...func(*ControllerConfig)) *cont
 		cas:    casStore,
 		logs:   ls,
 		client: runnerv1connect.NewRunnerServiceClient(srv.Client(), srv.URL),
-		now:    time.Now().UTC(),
+		now:    time.Now().UTC().Truncate(time.Microsecond),
 	}
 	h.fake.SetNow(h.Now)
 
@@ -790,7 +791,7 @@ func TestController_SwitchesOffStillReclaimExistingVMs(t *testing.T) {
 		}
 		switch state {
 		case InstanceDraining:
-			if err := h.store.MarkInstanceDraining(ctx, inst.ID, "idle"); err != nil {
+			if err := h.store.DrainInstanceAndRunner(ctx, inst.ID, "idle"); err != nil {
 				t.Fatal(err)
 			}
 		case InstanceOnline:
@@ -800,9 +801,7 @@ func TestController_SwitchesOffStillReclaimExistingVMs(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.exec(`INSERT INTO ci_runners (runner_id, ephemeral, spot, cloud_instance_id) VALUES ($1, true, true, $2)`, runnerID, inst.ID)
-			if err := h.store.MarkInstanceOnline(ctx, inst.ID, runnerID); err != nil {
-				t.Fatal(err)
-			}
+			h.exec(`UPDATE cloud_instances SET state='online', runner_id=$2, booted_at=coalesce(booted_at, now()) WHERE id=$1`, inst.ID, runnerID)
 		}
 		return inst
 	}
@@ -1298,7 +1297,7 @@ func TestStore_MarkInstanceDeletingProtectsExistingReason(t *testing.T) {
 	if err := s.MarkInstanceBooting(ctx, inst.ID, "us-central1-a", "ref"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkInstanceDraining(ctx, inst.ID, "max_lifetime"); err != nil {
+	if err := s.DrainInstanceAndRunner(ctx, inst.ID, "max_lifetime"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.MarkInstanceDeleting(ctx, inst.ID, "idle"); err != nil {
@@ -1317,5 +1316,395 @@ func TestStore_MarkInstanceDeletingProtectsExistingReason(t *testing.T) {
 	got, err = s.GetInstance(ctx, inst.ID)
 	if err != nil || got.TerminationReason != "preempted" {
 		t.Fatalf("MarkInstanceDeleting 应保护 preempted 不被后续原因覆盖：%+v err=%v", got, err)
+	}
+}
+
+func TestController_WIFProviderOrphanReconciliation(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	prov, err := h.store.CreateProvider(ctx, ProviderInput{
+		Name:            "gcp-wif-orphan",
+		Kind:            "gcp",
+		Enabled:         true,
+		MaxInstances:    5,
+		Config:          json.RawMessage(`{"project_id":"wif-proj","auth_mode":"wif_oidc","cluster_tag":"wif-ci"}`),
+		CredentialsHint: "wif:ctl@wif-proj.iam.gserviceaccount.com (sub:kiln:cloud:gcp:gcp-wif-orphan)",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prov.HasCredentials {
+		t.Fatal("WIF 云账号 HasCredentials 应为 false")
+	}
+
+	h.fake.SeedInstance(cloud.RemoteInstance{
+		Name:      "vm-wif-orphan",
+		Zone:      "us-central1-a",
+		CreatedAt: h.Now().Add(-5 * time.Minute),
+		Labels:    map[string]string{"managed-by": "kiln", "kiln-cluster": "wif-ci"},
+	})
+
+	if err := h.ctrl.ReconcileOrphansOnce(ctx); err != nil {
+		t.Fatalf("WIF 孤儿对账失败：%v", err)
+	}
+	if got := h.fake.Instances(); len(got) != 0 {
+		t.Fatalf("HasCredentials=false 的 WIF 云账号孤儿 VM 必须被清理，残留 %+v", got)
+	}
+}
+
+func TestController_SingleConnectionPool(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+
+	cfg := h.db.Config()
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	singleDB := store.New(pool)
+	singleStore := NewStore(singleDB, testMasterKey(11))
+	ctrl := NewController(ControllerConfig{
+		Interval:           30 * time.Second,
+		OrphanInterval:     5 * time.Minute,
+		BootTimeout:        12 * time.Minute,
+		StockoutCooldown:   2 * time.Minute,
+		GlobalMaxInstances: 10,
+		PublicURL:          "https://ci.example.com",
+		ClusterTag:         "kiln",
+		OrphanGrace:        2 * time.Minute,
+		Now:                h.Now,
+	}, ControllerDeps{
+		DB:       singleDB,
+		Store:    singleStore,
+		Registry: cloud.NewRegistry(h.driver),
+		Hub:      h.hub,
+		Log:      slog.New(slog.DiscardHandler),
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	if err := singleStore.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov, err := singleStore.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-single-conn", Kind: "gcp", Enabled: true, MaxInstances: 5,
+		Config: json.RawMessage(`{"cluster_tag":"kiln"}`), Credentials: []byte(`{"type":"service_account"}`), CredentialsHint: "hint",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := singleStore.CreateTemplate(ctx, TemplateInput{
+		ProviderID: prov.ID, Name: "linux-single", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, Spot: true, MaxInstances: 3,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 准备：1 台超时待回收实例 + 1 台云端孤儿 + 1 个排队待扩容 job，验证单连接池下 ReconcileOnce 不死锁。
+	stale, _, _, err := singleStore.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "vm-stale-single", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := singleDB.Exec(ctx, `UPDATE cloud_instances SET created_at = now() - interval '20 minutes' WHERE id=$1`, stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.fake.SeedInstance(cloud.RemoteInstance{
+		Name: "vm-orphan-single", Zone: "us-central1-a", CreatedAt: h.Now().Add(-10 * time.Minute),
+	})
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	h.Advance(6 * time.Minute)
+
+	if err := ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("MaxConns=1 下 ReconcileOnce 失败或死锁：%v", err)
+	}
+	if len(h.fake.Created()) != 1 {
+		t.Fatalf("单连接池下应成功扩容 1 台实例，实际 %d", len(h.fake.Created()))
+	}
+	for _, rem := range h.fake.Instances() {
+		if rem.Name == "vm-orphan-single" {
+			t.Fatal("单连接池下孤儿实例应已被清理")
+		}
+	}
+	gotStale, err := singleStore.GetInstance(ctx, stale.ID)
+	if err != nil || gotStale.State != InstanceTerminated {
+		t.Fatalf("单连接池下超时实例应已回收：%+v err=%v", gotStale, err)
+	}
+}
+
+func TestController_ConsecutiveFailureBackoffAndTransientAdoption(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-backoff", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID:     prov.ID,
+		Name:           "linux-backoff",
+		ScaleMode:      ScaleModeAuto,
+		Platforms:      []string{"linux/amd64"},
+		Executors:      []string{"oci"},
+		CPU:            4,
+		MemoryBytes:    8 * testGiB,
+		MaxJobs:        1,
+		Spot:           true,
+		MaxInstances:   4,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+
+	// 1. openProvider 失败必须写入冷却，避免每轮重试风暴。
+	h.driver.SetFailOpen(errors.New("oidc unavailable"))
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotTpl, err := h.store.GetTemplate(ctx, tpl.ID)
+	if err != nil || gotTpl.CooldownUntil == nil || gotTpl.CooldownUntil.Sub(h.Now()) < 4*time.Minute {
+		t.Fatalf("openProvider 失败应设置约 5m 冷却，实际 %+v err=%v", gotTpl, err)
+	}
+	h.driver.SetFailOpen(nil)
+	h.Advance(6 * time.Minute)
+
+	// 2. ErrAuth 连续失败指数退避（第 2 次 10m，第 3 次封顶 15m），冷却期内不发 CreateInstance。
+	h.fake.SetFailCreate(&cloud.CloudError{Kind: cloud.ErrAuth, Message: "permission denied"})
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotTpl, _ = h.store.GetTemplate(ctx, tpl.ID)
+	if gotTpl.CooldownUntil == nil || gotTpl.CooldownUntil.Sub(h.Now()) < 9*time.Minute {
+		t.Fatalf("第 2 次连续失败应指数退避到 10m，实际 %v", gotTpl.CooldownUntil)
+	}
+	before := h.fake.Counts().Create
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h.fake.Counts().Create != before {
+		t.Fatalf("冷却期内不应重试 CreateInstance：before=%d after=%d", before, h.fake.Counts().Create)
+	}
+
+	h.Advance(11 * time.Minute)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotTpl, _ = h.store.GetTemplate(ctx, tpl.ID)
+	if gotTpl.CooldownUntil == nil || gotTpl.CooldownUntil.Sub(h.Now()) != maxTemplateCooldown {
+		t.Fatalf("连续失败冷却应封顶 %s，实际 %v（now=%s）", maxTemplateCooldown, gotTpl.CooldownUntil, h.Now())
+	}
+
+	// 3. 恢复后成功创建：清空退避与冷却。
+	h.fake.SetFailCreate(nil)
+	h.Advance(16 * time.Minute)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotTpl, _ = h.store.GetTemplate(ctx, tpl.ID)
+	if gotTpl.CooldownUntil != nil || gotTpl.LastError != "" || len(h.fake.Created()) != 1 {
+		t.Fatalf("成功后应清空冷却与错误：tpl=%+v created=%d", gotTpl, len(h.fake.Created()))
+	}
+
+	// 4. ErrTransient 响应丢失但远端 VM 已实际创建：通过 ListInstances 复查接管而非盲目重开。
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	h.fake.SetFailCreate(&cloud.CloudError{Kind: cloud.ErrTransient, Message: "connection reset"})
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotTpl, _ = h.store.GetTemplate(ctx, tpl.ID)
+	if gotTpl.CooldownUntil == nil || gotTpl.CooldownUntil.Sub(h.Now()) != defaultTransientCooldown {
+		t.Fatalf("成功重置后的首次 ErrTransient 应回落至 1m 退避，实际 %v", gotTpl.CooldownUntil)
+	}
+}
+
+func TestController_TransientLostResponseAdoptsExistingRemote(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	adoptDrv := &lostResponseDriver{base: h.driver.Provider()}
+	h.ctrl = NewController(ControllerConfig{
+		Interval:           30 * time.Second,
+		OrphanInterval:     5 * time.Minute,
+		BootTimeout:        12 * time.Minute,
+		StockoutCooldown:   2 * time.Minute,
+		GlobalMaxInstances: 10,
+		PublicURL:          "https://ci.example.com",
+		ClusterTag:         "kiln",
+		OrphanGrace:        2 * time.Minute,
+		Now:                h.Now,
+	}, ControllerDeps{
+		DB:       h.db,
+		Store:    h.store,
+		Registry: cloud.NewRegistry(adoptDrv),
+		Hub:      h.hub,
+		Log:      slog.New(slog.DiscardHandler),
+	})
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-lost-resp", true, 5)
+	h.addTemplate(TemplateInput{
+		ProviderID:     prov.ID,
+		Name:           "linux-adopt",
+		ScaleMode:      ScaleModeAuto,
+		Platforms:      []string{"linux/amd64"},
+		Executors:      []string{"oci"},
+		CPU:            4,
+		MemoryBytes:    8 * testGiB,
+		MaxJobs:        1,
+		Spot:           true,
+		MaxInstances:   3,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	active, err := h.store.ListActiveInstances(ctx)
+	if err != nil || len(active) != 1 || active[0].State != InstanceBooting || active[0].Zone != "us-central1-a" {
+		t.Fatalf("响应丢失但远端已创建时应复查并接管为 booting，实际 %+v err=%v", active, err)
+	}
+}
+
+type lostResponseDriver struct {
+	base *fakecloud.Provider
+}
+
+func (d *lostResponseDriver) Kind() cloud.Kind { return cloud.KindGCP }
+
+func (d *lostResponseDriver) ValidateProviderConfig(_, _ []byte) (string, error) { return "hint", nil }
+func (d *lostResponseDriver) ValidateTemplateConfig(_ []byte) error              { return nil }
+func (d *lostResponseDriver) Open(_, _ []byte) (cloud.Provider, error)           { return d, nil }
+func (d *lostResponseDriver) TestConnection(ctx context.Context) error {
+	return d.base.TestConnection(ctx)
+}
+
+func (d *lostResponseDriver) DeleteInstance(ctx context.Context, spec cloud.DeleteSpec) error {
+	return d.base.DeleteInstance(ctx, spec)
+}
+
+func (d *lostResponseDriver) ListInstances(ctx context.Context, filter cloud.ListFilter) ([]cloud.RemoteInstance, error) {
+	return d.base.ListInstances(ctx, filter)
+}
+
+func (d *lostResponseDriver) CreateInstance(ctx context.Context, spec cloud.CreateSpec) (cloud.CreateResult, error) {
+	_, err := d.base.CreateInstance(ctx, spec)
+	if err != nil {
+		return cloud.CreateResult{}, err
+	}
+	return cloud.CreateResult{}, &cloud.CloudError{Kind: cloud.ErrTransient, Message: "response EOF after create"}
+}
+
+func TestController_EnrollTokenTTLMatchesBootTimeout(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t, func(c *ControllerConfig) {
+		c.BootTimeout = 20 * time.Minute
+	})
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-ttl", true, 5)
+	h.addTemplate(TemplateInput{
+		ProviderID:     prov.ID,
+		Name:           "win-slow-boot",
+		ScaleMode:      ScaleModeAuto,
+		Platforms:      []string{"windows/amd64"},
+		Executors:      []string{"host"},
+		CPU:            4,
+		MemoryBytes:    8 * testGiB,
+		MaxJobs:        1,
+		Spot:           true,
+		MaxInstances:   2,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+	h.addPendingJob("windows/amd64", workflow.ExecutorHost, 4, 8, false)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var exp time.Time
+	if err := h.db.QueryRow(ctx, `SELECT expires_at FROM enrollment_tokens ORDER BY id DESC LIMIT 1`).Scan(&exp); err != nil {
+		t.Fatal(err)
+	}
+	remain := time.Until(exp)
+	if remain < 22*time.Minute {
+		t.Fatalf("注册令牌有效期应 >= BootTimeout(20m)+3m，实际剩余 %s", remain)
+	}
+}
+
+func TestController_FirstIdleOfflineFallbackReclaim(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	prov := h.addProvider("gcp-first-idle", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID:              prov.ID,
+		Name:                    "linux-short-first-idle",
+		ScaleMode:               ScaleModeAuto,
+		Platforms:               []string{"linux/amd64"},
+		Executors:               []string{"oci"},
+		CPU:                     4,
+		MemoryBytes:             8 * testGiB,
+		MaxJobs:                 1,
+		Spot:                    true,
+		MaxInstances:            4,
+		IdleTimeoutSeconds:      600,
+		FirstIdleTimeoutSeconds: 60,
+		ProviderConfig:          json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	seedOnline := func(name string, jobsExecuted int, silentAgo string) *CloudInstance {
+		inst, _, _, err := h.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+			ProviderID: prov.ID, TemplateID: tpl.ID, Name: name, Spot: true, TriggerReason: TriggerMissing,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.fake.SeedInstance(cloud.RemoteInstance{Name: name, Zone: "us-central1-a"})
+		if err := h.store.MarkInstanceBooting(ctx, inst.ID, "us-central1-a", "fake://gcp/zones/us-central1-a/instances/"+name); err != nil {
+			t.Fatal(err)
+		}
+		var runnerID int64
+		if err := h.db.QueryRow(ctx, `INSERT INTO runners (name, kind, public_key, state, last_seen_at)
+			VALUES ($1, 'ci', '\x01', 'active', now() - $2::interval) RETURNING id`, name, silentAgo).Scan(&runnerID); err != nil {
+			t.Fatal(err)
+		}
+		h.exec(`INSERT INTO ci_runners (runner_id, ephemeral, spot, cloud_instance_id) VALUES ($1, true, true, $2)`, runnerID, inst.ID)
+		h.exec(`UPDATE cloud_instances SET state='online', runner_id=$2, jobs_executed=$3, booted_at=now() - $4::interval WHERE id=$1`,
+			inst.ID, runnerID, jobsExecuted, silentAgo)
+		return inst
+	}
+
+	// first_idle=60s -> 兜底上限 max(60s+2m, 5m) = 5m：未接单且失联 6m 应回收（不必干等 15m）；
+	// 已执行过 job 且失联 6m 走 idle_timeout 兜底（15m），不应提前回收。
+	firstIdleStale := seedOnline("vm-first-idle-stale", 0, "6 minutes")
+	afterJobAlive := seedOnline("vm-after-job-alive", 1, "6 minutes")
+
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotFirst, err := h.store.GetInstance(ctx, firstIdleStale.ID)
+	if err != nil || gotFirst.State != InstanceTerminated {
+		t.Fatalf("未接单失联 6m 应按 first_idle_timeout_seconds 兜底回收，实际 %+v err=%v", gotFirst, err)
+	}
+	gotAfter, err := h.store.GetInstance(ctx, afterJobAlive.ID)
+	if err != nil || gotAfter.State != InstanceOnline {
+		t.Fatalf("已执行过 job 且仅失联 6m 不应被提前回收，实际 %+v err=%v", gotAfter, err)
 	}
 }

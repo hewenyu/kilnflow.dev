@@ -21,9 +21,22 @@ var iamProbePermissions = []string{
 	"compute.instances.delete",
 	"compute.instances.get",
 	"compute.instances.list",
+	"compute.instances.setMetadata",
+	"compute.instances.setLabels",
 	"compute.disks.create",
 	"compute.images.useReadOnly",
 	"compute.subnetworks.use",
+	"compute.subnetworks.useExternalIp",
+}
+
+const iamPermServiceAccountActAs = "iam.serviceAccounts.actAs"
+
+func (p *provider) requiredIAMPermissions() []string {
+	perms := slices.Clone(iamProbePermissions)
+	if p.cfg.ServiceAccountEmail != "" {
+		perms = append(perms, iamPermServiceAccountActAs)
+	}
+	return perms
 }
 
 type gcpNetworkResource struct {
@@ -221,15 +234,16 @@ func (p *provider) checkIAMPermissions(
 	addVerified func(...string),
 	addUnverified func(...string),
 ) {
+	probePerms := p.requiredIAMPermissions()
 	endpoint := fmt.Sprintf("%s/v1/projects/%s:testIamPermissions", p.crmURL, url.PathEscape(p.cfg.ProjectID))
-	status, body, err := p.doJSON(ctx, http.MethodPost, endpoint, testIAMPermissionsRequest{Permissions: iamProbePermissions})
+	status, body, err := p.doJSON(ctx, http.MethodPost, endpoint, testIAMPermissionsRequest{Permissions: probePerms})
 	if err != nil {
 		report.Checks = append(report.Checks, cloud.ConnectionCheck{
 			Name:    "iam.permissions",
 			Status:  cloud.CheckStatusUnverified,
 			Message: fmt.Sprintf("跳过可选 testIamPermissions 探测：%v", err),
 		})
-		addUnverified(iamProbePermissions...)
+		addUnverified(probePerms...)
 		return
 	}
 	if status == http.StatusForbidden || status == http.StatusNotFound || status == http.StatusUnauthorized {
@@ -238,7 +252,7 @@ func (p *provider) checkIAMPermissions(
 			Status:  cloud.CheckStatusUnverified,
 			Message: fmt.Sprintf("无权调用 testIamPermissions（HTTP %d），实例创建/删除等写权限未静态验证", status),
 		})
-		addUnverified(iamProbePermissions...)
+		addUnverified(probePerms...)
 		return
 	}
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
@@ -247,7 +261,7 @@ func (p *provider) checkIAMPermissions(
 			Status:  cloud.CheckStatusUnverified,
 			Message: fmt.Sprintf("可选 testIamPermissions 返回 HTTP %d，写权限未静态验证", status),
 		})
-		addUnverified(iamProbePermissions...)
+		addUnverified(probePerms...)
 		return
 	}
 	var res testIAMPermissionsResponse
@@ -257,7 +271,7 @@ func (p *provider) checkIAMPermissions(
 			Status:  cloud.CheckStatusUnverified,
 			Message: "解析 testIamPermissions 响应失败，写权限未静态验证",
 		})
-		addUnverified(iamProbePermissions...)
+		addUnverified(probePerms...)
 		return
 	}
 	granted := make(map[string]bool, len(res.Permissions))
@@ -266,7 +280,7 @@ func (p *provider) checkIAMPermissions(
 		addVerified(perm)
 	}
 	var missing []string
-	for _, perm := range iamProbePermissions {
+	for _, perm := range probePerms {
 		if !granted[perm] {
 			missing = append(missing, perm)
 		}
@@ -281,7 +295,7 @@ func (p *provider) checkIAMPermissions(
 	report.Checks = append(report.Checks, cloud.ConnectionCheck{
 		Name:    "iam.permissions",
 		Status:  cloud.CheckStatusVerified,
-		Message: fmt.Sprintf("已通过 testIamPermissions 验证 %d 项所需权限", len(iamProbePermissions)),
+		Message: fmt.Sprintf("已通过 testIamPermissions 验证 %d 项所需权限", len(probePerms)),
 	})
 }
 

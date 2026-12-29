@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
+	"github.com/hewenyu/kilnflow.dev/internal/endpoint"
 )
 
 const (
@@ -94,6 +95,19 @@ func ParseProviderConfig(cfgJSON []byte) (ProviderConfig, error) {
 	cfg.STSURL = strings.TrimSpace(cfg.STSURL)
 	cfg.IAMCredentialsURL = strings.TrimRight(strings.TrimSpace(cfg.IAMCredentialsURL), "/")
 
+	for _, pair := range []struct{ field, val string }{
+		{"api_url", cfg.APIURL},
+		{"token_url", cfg.TokenURL},
+		{"sts_url", cfg.STSURL},
+		{"iam_credentials_url", cfg.IAMCredentialsURL},
+	} {
+		if pair.val != "" {
+			if err := validateEndpointURL(pair.field, pair.val); err != nil {
+				return ProviderConfig{}, err
+			}
+		}
+	}
+
 	switch cfg.EffectiveAuthMode() {
 	case AuthModeServiceAccountKey:
 	case AuthModeWIFOIDC:
@@ -126,25 +140,14 @@ func validateWIFConfig(cfg ProviderConfig) error {
 	if cfg.WIFSubject == "" || strings.ContainsAny(cfg.WIFSubject, " \t\r\n") {
 		return &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP WIF 配置缺少有效的 wif_subject"}
 	}
-	if cfg.STSURL != "" {
-		if err := validateHTTPURL("sts_url", cfg.STSURL); err != nil {
-			return err
-		}
-	}
-	if cfg.IAMCredentialsURL != "" {
-		if err := validateHTTPURL("iam_credentials_url", cfg.IAMCredentialsURL); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
-func validateHTTPURL(field, raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+func validateEndpointURL(field, raw string) error {
+	if err := endpoint.Check(raw, "GCP Provider 配置 "+field); err != nil {
 		return &cloud.CloudError{
 			Kind:    cloud.ErrInvalidConfig,
-			Message: fmt.Sprintf("GCP Provider 配置 %s 无效：%q", field, raw),
+			Message: err.Error(),
 		}
 	}
 	return nil

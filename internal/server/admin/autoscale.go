@@ -21,6 +21,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/oidc"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
 const (
@@ -902,6 +903,58 @@ func (s *Service) resolveProviderUpdateAuth(
 	}
 }
 
+func providerIdentityChanged(prevKind, newKind string, prevCfg, newCfg gcp.ProviderConfig) bool {
+	return prevKind != newKind ||
+		prevCfg.ProjectID != newCfg.ProjectID ||
+		gcp.SanitizeLabel(cmp.Or(prevCfg.ClusterTag, "kiln")) != gcp.SanitizeLabel(cmp.Or(newCfg.ClusterTag, "kiln")) ||
+		prevCfg.EffectiveAuthMode() != newCfg.EffectiveAuthMode() ||
+		prevCfg.WIFAudience != newCfg.WIFAudience ||
+		prevCfg.ImpersonateServiceAccount != newCfg.ImpersonateServiceAccount ||
+		prevCfg.WIFSubject != newCfg.WIFSubject
+}
+
+func (s *Service) activeProviderInstanceCount(ctx context.Context, providerID int64) (int, error) {
+	var active int
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
+		WHERE provider_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, providerID).Scan(&active)
+	return active, err
+}
+
+func providerActiveUpdateError(name string, count int) error {
+	return connect.NewError(connect.CodeFailedPrecondition,
+		fmt.Errorf("云账号 %s 仍有 %d 台活跃弹性实例，存在活跃实例时禁止修改项目、集群标签或认证模式，请先停用并等待或手动终止后再修改", name, count))
+}
+
+func (s *Service) checkProviderUpdateGuardAndProbe(
+	ctx context.Context,
+	existing *autoscale.CloudProvider,
+	drv cloud.Driver,
+	newName string,
+	cfgJSON, credsForValidation []byte,
+	identityChanged, validateConn bool,
+) (*cloud.ConnectionReport, error) {
+	if identityChanged {
+		active, err := s.activeProviderInstanceCount(ctx, existing.ID)
+		if err != nil {
+			return nil, err
+		}
+		if active > 0 {
+			return nil, providerActiveUpdateError(existing.Name, active)
+		}
+	}
+	if !validateConn {
+		return nil, nil
+	}
+	if newName != existing.Name {
+		if dup, err := s.autoscale.GetProviderByName(ctx, newName); err == nil && dup.ID != existing.ID {
+			return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "云账号", Name: newName})
+		} else if err != nil && !errors.Is(err, autoscale.ErrNotFound) {
+			return nil, err
+		}
+	}
+	return s.probeCandidateProvider(ctx, drv, cfgJSON, credsForValidation)
+}
+
 // UpdateCloudProvider 更新云账号；未提供凭据时保留原有加密凭据或 WIF 字段，可选先探后写失败保旧。
 func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName string, params UpdateCloudProviderParams, actor string) (*CloudProviderWriteResult, error) {
 	existing, err := s.resolveProvider(ctx, id, targetName)
@@ -939,10 +992,11 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 		return nil, invalid(errors.New("max_instances 必须是不少于 0 的整数"))
 	}
 
-	var cfg gcp.ProviderConfig
+	var prevCfg gcp.ProviderConfig
 	if len(existing.Config) > 0 {
-		_ = json.Unmarshal(existing.Config, &cfg)
+		_ = json.Unmarshal(existing.Config, &prevCfg)
 	}
+	cfg := prevCfg
 	prevAuthMode := cfg.EffectiveAuthMode()
 	targetAuthMode := applyProviderConfigPatch(&cfg, params)
 
@@ -951,6 +1005,7 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 	if err != nil {
 		return nil, err
 	}
+	identityChanged := providerIdentityChanged(existing.Kind, kind, prevCfg, cfg)
 
 	cfgJSON, err := json.Marshal(cfg)
 	if err != nil {
@@ -961,19 +1016,9 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 		return nil, invalid(err)
 	}
 
-	var report *cloud.ConnectionReport
-	if params.ValidateConnection {
-		if name != existing.Name {
-			if dup, err := s.autoscale.GetProviderByName(ctx, name); err == nil && dup.ID != existing.ID {
-				return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "云账号", Name: name})
-			} else if err != nil && !errors.Is(err, autoscale.ErrNotFound) {
-				return nil, err
-			}
-		}
-		report, err = s.probeCandidateProvider(ctx, drv, cfgJSON, credsForValidation)
-		if err != nil {
-			return nil, err
-		}
+	report, err := s.checkProviderUpdateGuardAndProbe(ctx, existing, drv, name, cfgJSON, credsForValidation, identityChanged, params.ValidateConnection)
+	if err != nil {
+		return nil, err
 	}
 
 	in := autoscale.ProviderInput{
@@ -991,8 +1036,11 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 		in.CredentialsHint = hint
 	}
 
-	prov, err := s.autoscale.UpdateProvider(ctx, existing.ID, in)
+	prov, err := s.autoscale.UpdateProviderGuarded(ctx, existing.ID, in, identityChanged)
 	if err != nil {
+		if aerr, ok := errors.AsType[*autoscale.ActiveInstancesError](err); ok {
+			return nil, providerActiveUpdateError(existing.Name, aerr.Count)
+		}
 		if isPGUniqueViolation(err) {
 			return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "云账号", Name: name})
 		}
@@ -1166,10 +1214,51 @@ func (s *Service) providerDetailOrFallback(ctx context.Context, fallback *autosc
 	return toCloudProviderDetail(*fallback)
 }
 
-// DeleteCloudProvider 在事务中校验无活跃实例后删除云账号并唤醒控制器。
+func (s *Service) checkNoRemoteProviderInstances(ctx context.Context, target *autoscale.CloudProvider) error {
+	drv, err := s.cloudDriver(target.Kind)
+	if err != nil {
+		return nil
+	}
+	creds, err := s.autoscale.DecryptProviderCredentials(ctx, target.ID)
+	if err != nil {
+		s.log.Warn("删除云账号前解密凭据失败，跳过远端孤儿检查", "provider", target.Name, "err", err)
+		return nil
+	}
+	client, err := drv.Open(target.Config, creds)
+	if err != nil {
+		s.log.Warn("删除云账号前打开云驱动失败，跳过远端孤儿检查", "provider", target.Name, "err", err)
+		return nil
+	}
+	clusterTag := "kiln"
+	if len(target.Config) > 0 {
+		var cfg struct {
+			ClusterTag string `json:"cluster_tag"`
+		}
+		if json.Unmarshal(target.Config, &cfg) == nil && strings.TrimSpace(cfg.ClusterTag) != "" {
+			clusterTag = strings.TrimSpace(cfg.ClusterTag)
+		}
+	}
+	listCtx, cancel := context.WithTimeout(ctx, ProviderTestTimeout)
+	defer cancel()
+	remotes, err := client.ListInstances(listCtx, cloud.ListFilter{ClusterTag: clusterTag})
+	if err != nil {
+		s.log.Warn("删除云账号前查询远端实例失败，跳过远端孤儿拦截", "provider", target.Name, "err", err)
+		return nil
+	}
+	if len(remotes) > 0 {
+		return connect.NewError(connect.CodeFailedPrecondition,
+			fmt.Errorf("云账号 %s 在云端仍有 %d 台本集群托管实例（如 %s），请先清理后再删除", target.Name, len(remotes), remotes[0].Name))
+	}
+	return nil
+}
+
+// DeleteCloudProvider 在校验远端无本集群孤儿且事务内无活跃/未结算实例后删除云账号并唤醒控制器。
 func (s *Service) DeleteCloudProvider(ctx context.Context, id int64, name string, actor string) (*CloudProviderDetail, error) {
 	target, err := s.resolveProvider(ctx, id, name)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkNoRemoteProviderInstances(ctx, target); err != nil {
 		return nil, err
 	}
 	var deletedName string
@@ -1187,6 +1276,15 @@ func (s *Service) DeleteCloudProvider(ctx context.Context, id int64, name string
 		if active > 0 {
 			return connect.NewError(connect.CodeFailedPrecondition,
 				fmt.Errorf("云账号 %s 仍有 %d 台活跃弹性实例，请先停用并等待或手动终止后再删除", deletedName, active))
+		}
+		var unbilled int
+		if qerr := tx.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
+			WHERE provider_id=$1 AND state IN ('terminated','failed') AND billed_reported=false`, target.ID).Scan(&unbilled); qerr != nil {
+			return qerr
+		}
+		if unbilled > 0 {
+			return connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("云账号 %s 仍有 %d 条未结算的弹性实例记录，请等待月度账本结算后再删除", deletedName, unbilled))
 		}
 		_, qerr := tx.Exec(ctx, `DELETE FROM cloud_providers WHERE id=$1`, target.ID)
 		return qerr
@@ -1291,6 +1389,21 @@ func validateTemplateFields(in autoscale.TemplateInput) error {
 	}
 	if len(in.Executors) == 0 {
 		return invalid(errors.New("请至少填写一个执行器"))
+	}
+	for _, p := range in.Platforms {
+		if !workflow.ValidPlatform(p) {
+			return invalid(fmt.Errorf("目标平台 %q 不是已知平台（例如 linux/amd64、linux/arm64、windows/amd64）", p))
+		}
+	}
+	if len(in.Platforms) > 1 {
+		if !slices.Contains(in.Executors, string(workflow.ExecutorOCI)) {
+			return invalid(errors.New("未启用 oci 执行器时模板只能声明单个目标平台"))
+		}
+		for _, extra := range in.Platforms[1:] {
+			if !strings.HasPrefix(extra, "linux/") {
+				return invalid(fmt.Errorf("多平台模板的附加平台 %q 必须为 linux/*（供 oci 执行器使用）", extra))
+			}
+		}
 	}
 	if math.IsNaN(in.CPU) || math.IsInf(in.CPU, 0) || in.CPU <= 0 {
 		return invalid(errors.New("CPU 核数必须大于 0"))
@@ -1664,6 +1777,15 @@ func (s *Service) DeleteCloudTemplate(ctx context.Context, id int64, name string
 		if active > 0 {
 			return connect.NewError(connect.CodeFailedPrecondition,
 				fmt.Errorf("模板 %s 仍有 %d 台活跃弹性实例，请先将模板切换为 off 并等待或手动终止后再删除", deletedName, active))
+		}
+		var unbilled int
+		if qerr := tx.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
+			WHERE template_id=$1 AND state IN ('terminated','failed') AND billed_reported=false`, target.ID).Scan(&unbilled); qerr != nil {
+			return qerr
+		}
+		if unbilled > 0 {
+			return connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("模板 %s 仍有 %d 条未结算的弹性实例记录，请等待月度账本结算后再删除", deletedName, unbilled))
 		}
 		_, qerr := tx.Exec(ctx, `DELETE FROM cloud_templates WHERE id=$1`, target.ID)
 		return qerr

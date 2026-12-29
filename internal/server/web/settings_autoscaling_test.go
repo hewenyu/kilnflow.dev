@@ -386,13 +386,14 @@ func TestAutoscalingTemplatesInstancesAndUsage(t *testing.T) {
 	e.must(err)
 	runnerID := e.addRunner("kiln-run-1", runnerOpts{pool: "win"})
 	e.exec(`UPDATE ci_runners SET ephemeral=true, spot=true, cloud_instance_id=$2 WHERE runner_id=$1`, runnerID, onlineInst.ID)
-	e.must(e.autoscale.MarkInstanceOnline(e.ctx, onlineInst.ID, runnerID))
+	e.exec(`UPDATE cloud_instances SET state='online', runner_id=$2, booted_at=coalesce(booted_at, now()) WHERE id=$1`, onlineInst.ID, runnerID)
 
 	doneInst, _, _, err := e.autoscale.CreateInstanceIntent(e.ctx, autoscale.CreateInstanceIntentInput{
 		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "kiln-done-1", Pool: "win", RequestID: "req-done", Spot: true, HourlyCostUSD: 0.12, TriggerReason: "missing",
 	})
 	e.must(err)
-	e.must(e.autoscale.MarkInstanceTerminated(e.ctx, doneInst.ID, "idle", 3))
+	_, err = e.autoscale.FinalizeTerminatedInstance(e.ctx, doneInst.ID, "idle", time.Now())
+	e.must(err)
 	curMonth := time.Now().UTC().Format("2006-01")
 	_, err = e.autoscale.RecordMonthlyUsage(e.ctx, autoscale.UsageReportInput{
 		InstanceID: doneInst.ID, Month: curMonth, ProviderKind: "gcp", ProviderName: "gcp-a", TemplateName: "win-spot-8c",
@@ -447,11 +448,17 @@ func TestAutoscalingTemplatesInstancesAndUsage(t *testing.T) {
 		t.Fatal("有活跃实例时云账号不应被删除")
 	}
 
-	// 所有活跃实例进入终态后，允许正常删除模板与云账号
+	// 所有活跃实例进入终态并完成账本结算后，允许正常删除模板与云账号
 	_, err = e.autoscale.FinalizeTerminatedInstance(e.ctx, bootInst.ID, "manual", time.Now())
 	e.must(err)
 	_, err = e.autoscale.FinalizeTerminatedInstance(e.ctx, onlineInst.ID, "manual", time.Now())
 	e.must(err)
+	for _, id := range []int64{bootInst.ID, onlineInst.ID} {
+		_, err = e.autoscale.RecordMonthlyUsage(e.ctx, autoscale.UsageReportInput{
+			InstanceID: id, Month: curMonth, ProviderKind: "gcp", ProviderName: "gcp-a", TemplateName: "win-spot-8c", RuntimeSeconds: 60,
+		})
+		e.must(err)
+	}
 
 	flash = wantRedirect(t, "删除模板", e.post(e.alice, autoscalingURL+"/templates/"+tplID+"/delete", nil), autoscalingURL)
 	if got := parseFlash(flash); got.id != msgAutoscalingTemplateDeleted {
@@ -513,7 +520,7 @@ func TestRunnersPageElasticAndArchived(t *testing.T) {
 		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "kiln-online-1", Pool: "default", RequestID: "r3", Spot: true,
 	})
 	e.must(err)
-	e.must(e.autoscale.MarkInstanceOnline(e.ctx, online.ID, spotID))
+	e.exec(`UPDATE cloud_instances SET state='online', runner_id=$2, booted_at=coalesce(booted_at, now()) WHERE id=$1`, online.ID, spotID)
 
 	w := e.get(e.bob, "/runners")
 	wantStatus(t, "打开 Runners 页", w, http.StatusOK)
