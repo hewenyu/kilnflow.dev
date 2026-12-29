@@ -31,25 +31,22 @@
 
 | 类别  | 保留规则 |
 |-----|------|
-| 业务结果（run/job/attempt 状态、发布记录、合并队列、自动打 tag、审计日志、月度弹性云用量汇总 `cloud_usage_monthly`） | **永久** |
-| Server 过程数据（日志、job 产物、未命中 `action_cache`、已处理 `events`/已完成 `outbox`/注册令牌、已结算终态 `cloud_instances`、已吊销归档的临时 `runners`；死信 `outbox` 保留至少 7 天） | **12 小时**（`KILN_RETENTION`，最低 `1h`） |
-| Runner 本地过程缓存（`cas/`、`git/`、`toolcache/`、`buildkit/`、失败现场、拉取镜像、runtime 安装残留） | **12 小时**（镜像不论是否在用，拉取满 12h 即删） |
-| Runner 装好的 runtime（`rt/<digest>/`） | **30 天未用**，或超过容量上限（默认 `5Gi`）按最久未用淘汰，排在缓存之后 |
+| 业务结果（run/job/attempt 状态、发布记录、合并队列、自动打 tag、审计日志、月度弹性云用量 `cloud_usage_monthly`） | **永久** |
+| Server 过程数据（日志、job 产物、未命中 `action_cache`、已处理 `events`/已完成 `outbox`/注册令牌、已结算终态 `cloud_instances`、已吊销归档临时 `runners`、闲置弹性缓存数据盘 `cloud_cache_disks` 及其终态行；死信 `outbox` 至少 7 天） | **12 小时**（`KILN_RETENTION`，最低 `1h`） |
+| Runner 本地过程缓存（`cas/`、`git/`、`toolcache/`、`buildkit/` 及 `kiln-bk-*` 缓存卷、失败现场、拉取镜像、runtime 安装残留） | **12 小时**（镜像拉取满 12h 即删） |
+| Runner 装好的 runtime（`rt/<digest>/`） | **30 天未用**，或超 `runtime_max_size`（默认 `5Gi`）按最久未用淘汰，排在缓存之后 |
 | 服务自身日志（`kiln-server` / `kiln-runner`） | **7 天**（按天切分） |
 
-### 1.3 GC 机制
+### 1.3 GC 机制与 Runner 缓存布局
 
 * **Server GC（每小时）**：
-
-
-  1. 在 run 行锁下删除超期 run 日志并记 `runs.purged_at`（与重跑互斥）；
-  2. 删除过期 `action_cache`、events、outbox、注册令牌及残留 `publish/`；
-  3. 只读快照内从未清理 job manifest 与有效缓存条目出发做可达性标记（读 manifest 出错则本轮不清除）；
-  4. 行锁复查不可达且 `last_ref_at` 过期对象并删除，调用各领域 `Purger`（`autoscale.Store.Purge` 清理超期且已月度结算 `billed_reported = true` 的终态 `cloud_instances`，以及已归档、已吊销且无在途任务的临时 `runners`，删前将名称回填至 `attempts.runner_name` 并清理关联 `auth_nonces`、`enrollment_tokens.runner_id`；`cloud_usage_monthly` 按月保留启动、失败、抢占、任务数、运行时长与估算费用汇总，永不清理），写审计 `retention.collect`。
-* **Runner 本地 GC（空闲时每小时）**：
-  * 时间淘汰 + 容量阈值（单个 `toolcache_max_size` 默认 10Gi、`runtime_max_size` 默认 5Gi、总量 `cache_max_size`、磁盘水位 `80% → 65%`）；
-  * 仅操作白名单子目录，拒绝路径软链穿越；容器 root 文件使用固定 digest 的无网络 `busybox:1.37` 一次性容器删除；
-  * 支持管理员远程按范围下发清理（`kiln runner cache purge`，空闲执行）。
+  1. run 行锁下删超期日志并记 `runs.purged_at`（与重跑互斥）；删过期 `action_cache`、events、outbox、注册令牌及残留 `publish/`；
+  2. 只读快照内从未清理 job manifest 与有效缓存做可达性标记（读 manifest 出错则本轮不清除），行锁复查删不可达且 `last_ref_at` 过期对象；
+  3. 调领域 `Purger`：`autoscale.Store.Purge` 清理超期已结算（`billed_reported = true`）终态 `cloud_instances` 与已归档吊销无在途临时 `runners`（删前回填 `attempts.runner_name` 并清 `auth_nonces`/`enrollment_tokens.runner_id`；`cloud_usage_monthly` 永不清理），并将 `last_used_at` 超期 `idle` 缓存盘标 `deleting`（唤醒 `notify.Hub` 触发控制器删云盘）及物理清理超期 `deleted`/`failed` 缓存盘元数据行；写审计 `retention.collect`。
+* **Runner 统一缓存目录与本地 GC**：
+  * **目录隔离**：`cache_dir`（`config.toml`）> `KILN_CACHE_DIR` > 默认 `KILN_RUNNER_DIR`（`cfg.Dir`）；身份与运行态（`config.toml`、`runner.json`、`keys/`、`drain`、`logs/`、`bin/`、`work/`）留数据目录，全部缓存（`rt/`、`toolcache/`、`git/`、`cas/`、`buildkit/`、`images.json`、`gc.json`）落缓存目录，容量与磁盘水位（`80% → 65%`）按缓存目录所在卷计算。
+  * **常驻与临时机 GC**：按保留期、容量阈值（`toolcache_max_size` 10Gi、`runtime_max_size` 5Gi、`cache_max_size`、磁盘水位）及远程 `kiln runner cache purge` 清理，仅操作白名单子目录、拒绝软链穿越，root 文件经无网络 `busybox:1.37` 容器删除。`run-ephemeral` 启动先做轻量崩溃恢复（清 `rt/` 半成品、`.buildctl-*`、`git/` 顶层及 `refs/` 锁、跨 `RunnerID` 的已停/创建/死亡 `dev.kiln.runner` 容器及孤儿网络/dangling 卷），仅 O(1) 水位超限才启动前同步 GC，否则直进 `Acquire`；从 `cache_dir/gc.json` 延续 `lastGC`，待队列空闲且满 1h 执行完整 GC 与清单上报。
+* **BuildKit 持久化缓存卷**：按 `(repo_id, platform)` 在 `cache_dir/buildkit/` 以非阻塞 `flock` 申请槽位 `state-<repo_id>-<platform>-<slot>.lock`，挂载带 `dev.kiln.buildkit-cache=1`（无 `dev.kiln.runner` 标签）命名卷 `kiln-bk-<repo_id>-<platform>-<slot>` 至 `/var/lib/buildkit`；job 结束删 daemon 容器与 socket 卷，刷锁文件 mtime 并释放槽位锁；复用已有卷启动/就绪失败时自动 `docker volume rm -f` 重建脏卷重试一次；空闲 GC 对超 12h 且拿到非阻塞 `flock` 的槽位执行 `docker volume rm -f` 并删锁文件。
 
 
 ---
@@ -88,7 +85,7 @@
 
 * **环境变量注入**：Go 设置 `GOROOT`、`GOTOOLCHAIN=local` 并前置 `bin`；CMake 在 macOS 前置 `CMake.app/Contents/bin`、其余平台前置 `bin`；Node/Bun/pnpm（`.kiln-bin`）/Ninja/sccache 前置 `PATH`；多 runtime 冲突时失败。
 * **挂载**：`host` 直接指向 `rt/<digest>/`；`oci` 只读挂到 `/opt/kiln/rt/<name>`（平台须与容器一致）。
-* **原子安装与文件锁**：下载校验 → `.extract-*` 临时目录解包 → 写 `.kiln-runtime.json` 标记 → 原子 `rename` 到位（半成品永不命中）。同一 digest 用 `rt/.locks/<digest>` 的 `flock` 跨进程互斥（锁文件永不删除）；命中直接复用并刷新 mtime，切换下载源无需修改锁文件或重新下载。
+* **原子安装、文件锁与只读预装回查**：下载校验 → `.extract-*` 解包 → 写 `.kiln-runtime.json` → 原子 `rename`（半成品永不命中）；同 digest 用 `rt/.locks/<digest>` `flock` 跨进程互斥（锁文件不删）；命中直接复用并刷新 mtime，换源无需改锁文件或重下。当 `cache_dir != dir` 时，先查 `cache_dir/rt/<sha256>`，未命中则经 `toolchain.Lookup` 只读回查系统盘 `dir/rt/<sha256>`（校验 `.kiln-runtime.json` 与摘要后只读复用，不加锁、不改 mtime、不入缓存清单与 GC），仍未命中才安装至 `cache_dir/rt/<sha256>`。
 * **本机下载源与回退边界（`[runtime_sources]`，C6）**：
   * `default` 设置机器级默认策略（`official` 或通用下载代理前缀 `<default>/<官方源基地址>`）；`go`、`node`、`pnpm`、`bun`、`cmake`、`ninja`、`sccache` 单项覆盖优先于 `default`，单项写 `official` 忽略 `default` 切回官方源。
   * 冷安装全程走生效源，覆盖 Go 发行索引与归档、Node `SHASUMS256.txt` 与归档、pnpm 包及平台原生包 `@pnpm/exe.<os>-<arch>` 元数据与 tarball（未改写 `dist.tarball` 的 `https://registry.npmjs.org/` 前缀自动改写到生效源）、Bun `SHASUMS256.txt` 与归档、CMake `cmake-<ver>-SHA-256.txt` 与归档、Ninja 归档（锁文件 SHA-256 校验）、sccache `.sha256` 与归档。
@@ -106,7 +103,7 @@
 * **按台触发**：管理员在 Runner 详情页或 `kiln runner upgrade start RUNNER [VERSION]` 触发创建 `runner_upgrade_requests`（每台至多一个 `pending`，`generation` 从 1000 递增），随 `Acquire` 下发；其中可选的 `VERSION` **仅用于确认目标仍等于该 Runner 当前上报的** **`latest`**（不是任意版本安装接口，版本已漂移时直接拒绝）。
 * **本地双版本 + 固定启动器（`bin/`）**：
   * `bin/launcher/kiln-runner launch` 为 launchd/systemd/Windows Service SCM 服务入口（升级不替换），加 `state.lock` 读 `state.json` 后拉起目标版本（Unix 用 `execve` 替换进程；Windows 由常驻 `launch` 监管子进程，工作进程排空写 `trial` 后以切换退出码 `75` 退出触发启动器立即切换，实现无 `execve` 切换）；
-  * 流程：**后台下载并流式核对 sha512（上限 512 MiB）+ 运行** **`version`** **自检** → **本地排空（不改 Server drain，等在途 job 结束）** → **原子写** **`trial{version, boots: 0}`** **并交回启动器（Unix `exec` / Windows 退出码 `75`）** → **启动器** **`boots+1`** **拉起试用版** → **新版本完成 Authenticate + 首次空 Acquire 后确认晋升** **`current`、旧版降** **`previous`、删多余版本**；
-  * **核对失败的分类**：integrity 或包内容不符、`version` 自检的输出或退出码不对时，这一轮失败并把 `(version, generation)` 写入 `failed`；自检的 `exec` 暂时失败时（刚写完的程序返回 `ETXTBSY`）先重试，仍然失败只结束这一轮，不写入 `failed`。
-  * **自动回滚**：启动失败、被拒绝、崩溃或 10 分钟未确认则以非 0 退出交服务拉起，连续 **3 次**未确认自动回滚 `current` 并将该 `(version, generation)` 写入 `failed` 阻止循环。
+  * 流程：**后台下载并流式核对 sha512（上限 512 MiB）+ `version` 自检** → **本地排空（不改 Server drain，等在途 job 结束）** → **原子写 `trial{version, boots: 0}` 交回启动器（Unix `exec` / Windows 退出码 `75`）** → **启动器 `boots+1` 拉起试用版** → **新版本完成 Authenticate + 首次空 Acquire 晋升 `current`、旧版降 `previous`、删多余版本**；
+  * **核对失败分类**：integrity/包内容或 `version` 自检不符则写入 `failed`；自检 `exec` 遇 `ETXTBSY` 重试仍失败则仅结束本轮、不写 `failed`。
+  * **自动回滚**：启动失败、被拒、崩溃或 10 分钟未确认则非 0 退出，连续 **3 次**自动回滚 `current` 并记 `(version, generation)` 为 `failed`。
 * **逃生开关**：前台 `run` 或 `config.toml` 设 `upgrade = false` 仅上报 `manual`、不切换；不自动升级，坏版本隔离在单台机器。

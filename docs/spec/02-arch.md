@@ -64,12 +64,12 @@
 
 ## 3. 三领域拆分与依赖规则（`internal/archtest` 强制校验）
 
-当前 Postgres 共 **37 张活跃表**（共用 18 + CI 14 + 合并 5）：
+当前 Postgres 共 **38 张活跃表**（共用 18 + CI 15 + 合并 5）：
 
 | 领域  | 包含包 | 关键表 |
 |-----|-----|-----|
 | **共用（无领域判断）** | `internal/server/{auth,oidc,upgradectl,logstore,notify,outbox,store,repodir,checkrun,gitread,gitcred}`、`internal/upgrade` | `installations`、`repos`、`ref_heads`、`events`、`outbox`、`runners`、`enrollment_tokens`、`auth_nonces`、`runner_upgrade_requests`、`environments`、`variables`、`secrets`、`npm_accounts`、`oidc_signing_keys`、`admin_binding`、`audit_log`、`kv`、`blobs` |
-| **CI 领域** | `internal/server/ci/{cistore,cicheck,planner,engine,scheduler,runnerapi,publish,retention,autoscale}`、`internal/{workflow,expr,actionkey,runner,runnerkit}`、`cmd/kiln-runner` | `ci_runners`、`runner_cache_purges`、`runs`、`run_reruns`、`jobs`、`attempts`、`action_cache`、`releases`、`release_targets`、`image_publishes`、`cloud_providers`、`cloud_templates`、`cloud_instances`、`cloud_usage_monthly` |
+| **CI 领域** | `internal/server/ci/{cistore,cicheck,planner,engine,scheduler,runnerapi,publish,retention,autoscale}`、`internal/{workflow,expr,actionkey,runner,runnerkit}`、`cmd/kiln-runner` | `ci_runners`、`runner_cache_purges`、`runs`、`run_reruns`、`jobs`、`attempts`、`action_cache`、`releases`、`release_targets`、`image_publishes`、`cloud_providers`、`cloud_templates`、`cloud_instances`、`cloud_cache_disks`、`cloud_usage_monthly` |
 | **合并领域** | `internal/server/{mergequeue,autotag,mqevents}`、`internal/mergecfg` | `merge_queue`、`merge_auto_candidates`、`auto_tags`、`auto_tag_candidates`、`pr_plans` |
 | **组装与展示** | `internal/server`、`ingest`、`admin`、`web`、`cmd/kiln`、`cmd/kiln-server` | 允许跨领域接线与展示 |
 

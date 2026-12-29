@@ -133,7 +133,7 @@ KILN_RECONCILE_INTERVAL=15m  # 至少 1m
 KILN_RECONCILE_REPOS=owner/repo  # owner/name 逗号分隔；* 表示全部
 ```
 
-**保留**（PLAN #10.3）：日志、产物在 run 结束 12 小时后删除（之后要看日志只能重跑），缓存条目在创建或最后命中 12 小时后删除；每小时清理，记在"设置 → 活动"的 `retention.collect`。`KILN_RETENTION=12h`（也可写 `1d`、`7d`，至少 `1h`）。
+**保留**（PLAN #10.3）：日志、产物在 run 结束 12 小时后删除（之后要看日志只能重跑），缓存条目在创建或最后命中 12 小时后删除，闲置弹性缓存数据盘在最后使用 12 小时后自动销毁；每小时清理，记在"设置 → 活动"的 `retention.collect`。`KILN_RETENTION=12h`（也可写 `1d`、`7d`，至少 `1h`）。
 
 ## 5. Runner
 
@@ -172,7 +172,7 @@ Linux 还要执行一次 `sudo loginctl enable-linger "$USER"`（无人登录时
 
 ### 5.2 config.toml
 
-数据目录 `~/kiln`（`KILN_RUNNER_DIR` 可改），配置在 `~/kiln/config.toml`，改后重启服务：
+数据目录 `~/kiln`（`KILN_RUNNER_DIR` 可改），配置在 `~/kiln/config.toml`，改后重启服务；本地缓存可经 `cache_dir` 或环境变量 `KILN_CACHE_DIR` 指向独立数据盘（优先级：`config.toml` `cache_dir` > `KILN_CACHE_DIR` > 数据目录）：
 
 ```toml
 server = "https://kiln.example.com"
@@ -180,13 +180,14 @@ name = "mini-01"
 max_jobs = 4  # 同时执行的 job 数，默认 4
 reserve_cpu = 2  # 给宿主机预留，默认 2 核、"4Gi"；小机器写 0 和 "0"
 reserve_memory = "4Gi"
+# cache_dir = "/var/lib/kiln-cache/kiln"  # 本地缓存目录（默认回退 $KILN_CACHE_DIR 或数据目录）；仅由环境变量指定时不写回 config.toml
 # extra_path = ["/opt/homebrew/bin"]  # 加到 host job 的 PATH（默认只有 runtime 和 /usr/bin:/bin:/usr/sbin:/sbin）；不计入缓存 key
 # oci_platforms = ["linux/arm64", "linux/amd64"]
 # buildkit = true  # 接受 buildkit: true 的 job
 # toolcache_max_size = "10Gi"  # 单个 toolcache 目录上限，超过后整个删除
 # runtime_max_size = "5Gi"  # 装好的 runtime（rt/）总量上限，超过后从最久没用的删起
 # cache_max_size = "50Gi"  # 本地缓存总量上限，默认不限；超过时先删缓存，最后才删 runtime
-# disk_high_watermark = 80  # 超过时回收到 disk_low_watermark（默认 65）以下；100 关闭
+# disk_high_watermark = 80  # 超过时回收到 disk_low_watermark（默认 65）以下（按 cache_dir 所在卷计算）；100 关闭
 
 # [runtime_sources]  # 本机准备 runtime 的下载源（未配置时走官方源；不影响 .kiln/runtimes.lock，重启和升级后保持生效）
 # default = "official"  # official，或通用下载代理前缀 URL（如 "https://dl-proxy.corp.example.com"）
@@ -202,13 +203,13 @@ reserve_memory = "4Gi"
 
 已有机器修改 `~/kiln/config.toml` 的 `[runtime_sources]` 后重启服务（`kiln-runner doctor` 核对脱敏后的生效配置）；本地已有相同 SHA-256 的安装直接复用，不重新下载。源 URL 带认证（`https://用户:密码@…`）时 `config.toml` 权限设 `600`，日志自动脱敏且跨主机重定向不携带凭据。
 
-其他字段：`docker`（命令路径；`"-"` 关闭 oci executor）、`cleanup_image`（清理 root 写入文件的镜像，要能 pull）、`keep_workspaces = true`（调试用）、`upgrade = false`（本机关闭自升级）。
+其他字段：`docker`（命令路径；`"-"` 关闭 oci executor）、`cleanup_image`（清理 root 写入文件的镜像，要能 pull）、`keep_workspaces = true`（调试用）、`upgrade = false`（本机关闭自升级）。独立设置 `cache_dir` / `KILN_CACHE_DIR` 时，身份与运行态（`config.toml`、`runner.json`、`keys/`、`drain`、`logs/`、`bin/`、`work/`）留在数据目录，全部缓存（`rt/`、`toolcache/`、`git/`、`cas/`、`buildkit/`、`images.json`、`gc.json`）落入缓存目录，水位按缓存目录所在卷计算，`kiln-runner doctor` 会一并核对缓存目录与空间。
 
 job 的 `resources`（默认 1 CPU / 1GiB）超出可分配量（规格减预留）时一直等待（PLAN #14.1），`kiln runner list` 看已分配 / 可分配。2 核 / 约 2GiB 的机器把 `reserve_cpu`、`reserve_memory` 设为 0；同机有其他服务时建议 `max_jobs = 1`。
 
 ### 5.3 清理与本地缓存
 
-服务空闲时每小时按保留期、容量上限和磁盘水位清理（PLAN #8.3）：缓存、git 镜像、CAS、镜像和失败现场 12 小时；装好的 runtime（`rt/`）是工具，30 天没有用到才删，总量超过 `runtime_max_size` 时从最久没用的删起，为 `cache_max_size` 或磁盘水位回收时排在缓存之后（PLAN #12.8）。job 日志中 runtime 一行写明"已安装，直接使用"或"从 <源> 下载并安装，用时 …"。
+服务空闲时每小时按保留期、容量上限和磁盘水位清理（PLAN #8.3）：缓存、git 镜像、CAS、BuildKit 缓存卷（`kiln-bk-*`）、镜像和失败现场 12 小时；装好的 runtime（`rt/`）是工具，30 天没有用到才删，总量超过 `runtime_max_size` 时从最久没用的删起，为 `cache_max_size` 或磁盘水位回收时排在缓存之后（PLAN #12.8）。job 日志中 runtime 一行写明"已安装，直接使用"、"复用镜像预装版本（只读）"或"从 <源> 下载并安装，用时 …"。
 
 | 要做的事 | 命令 |
 |---|---|
@@ -289,7 +290,25 @@ Kiln 支持按需拉起云端临时 Runner（多云抽象，当前云驱动为 `
    - `compute.projects.get`、`compute.networks.get`、`compute.subnetworks.get`（测试连接与网络/子网校验）
    - `compute.instances.create`、`compute.instances.get`、`compute.instances.delete`、`compute.instances.list`、`compute.instances.setMetadata`、`compute.instances.setLabels`、`compute.instances.setTags`、`compute.zoneOperations.get`
    - `compute.disks.create`、`compute.images.useReadOnly`、`compute.subnetworks.use`、`compute.subnetworks.useExternalIp`
-   - Kiln 默认**不给 VM 绑定服务账号**（CI 任务无法拿到宿主机 GCP 凭据）；仅当云账号配置了 `vm_service_account_email` 时，才需对该目标 VM SA 额外授予 `roles/iam.serviceAccountUser`（含 `iam.serviceAccounts.actAs`）。`kiln cloud provider test` 另带只读 scope `cloud-platform.read-only` 尝试可选 `testIamPermissions` 探测（无权或未启用 CRM API 时仅标记为 `unverified`，不阻塞连通性通过）。
+   - **启用模板持久化缓存数据盘时额外所需权限**：
+     * 项目级只读列举权限：`compute.disks.list`（追加到上述基础自定义角色，用于孤儿盘对账与反查；`kiln cloud provider test` 仅在该账号下存在已启用缓存盘的模板时，缺失 `compute.disks.list` 才报错，未启用缓存盘的账号仅标记 `unverified` 不阻断）。
+     * 数据盘复挂、打标与销毁权限：`compute.disks.get`、`compute.disks.use`、`compute.disks.setLabels`、`compute.disks.delete`。**推荐通过 GCP 条件 IAM 绑定仅放行 `kiln-cache-` 前缀的磁盘**（与 Kiln 缓存盘命名 `kiln-cache-<slug>-<8hex>` 精准匹配，绝不影响项目内其他磁盘）：
+       ```bash
+       # 1. 基础角色补充只读 compute.disks.list
+       gcloud iam roles update kilnAutoscale --project=<PROJECT_ID> \
+         --add-permissions=compute.disks.list
+
+       # 2. 创建缓存盘专用小角色并通过条件 IAM 限定资源类型与名称前缀
+       gcloud iam roles create kilnCacheDiskManager --project=<PROJECT_ID> \
+         --title="Kiln Cache Disk Manager" \
+         --permissions=compute.disks.get,compute.disks.use,compute.disks.setLabels,compute.disks.delete
+
+       gcloud projects add-iam-policy-binding <PROJECT_ID> \
+         --member="serviceAccount:kiln-autoscale@<PROJECT_ID>.iam.gserviceaccount.com" \
+         --role="projects/<PROJECT_ID>/roles/kilnCacheDiskManager" \
+         --condition="title=kiln-cache-disks-only,expression=resource.type == 'compute.googleapis.com/Disk' && resource.name.extract('/disks/{name}').startsWith('kiln-cache-')"
+       ```
+   - Kiln 默认**不给 VM 绑定服务账号**（CI 任务无法拿到宿主机 GCP 凭据）；仅当云账号配置了 `vm_service_account_email` 时，才需对该目标 VM SA 额外授予 `roles/iam.serviceAccountUser`（含 `iam.serviceAccounts.actAs`）。`kiln cloud provider test` 另带只读 scope `cloud-platform.read-only` 尝试可选 `testIamPermissions` 探测（不含条件绑定的磁盘写权限，无权或未启用 CRM API 时仅标记为 `unverified`，不阻塞连通性通过）。
 3. 为该 SA 生成 JSON 密钥，在 `/settings/autoscaling` 或通过 `kiln cloud provider create` 新增 GCP 云账号时填入 `project_id` 并通过标准输入（或 `--credentials-file`）传入密钥（Server 以 `KILN_MASTER_KEY` 信封加密保存，仅展示脱敏提示），执行测试连接通过后删除本地临时 JSON 文件。
 4. **随时吊销与轮换**：在 GCP Console（IAM → Service Accounts → Keys）删除或禁用密钥可秒级切断云端调用；轮换密钥时先在 GCP 生成新 JSON 并执行 `kiln cloud provider rotate-credentials`（或在 `/settings/autoscaling` 更新），测试通过后再删除旧密钥；应急止损可执行 `kiln cloud disable` 或 `kiln cloud provider disable <NAME>`。
 
@@ -317,19 +336,23 @@ kiln cloud provider create --name gcp-wif --project-id my-gcp-proj --auth-mode w
   --impersonate-sa kiln-autoscale@my-gcp-proj.iam.gserviceaccount.com \
   --wif-subject kiln:cloud:gcp:gcp-wif --validate --json   # 控制面 SA 与 --vm-service-account 严格隔离
 
-# 3. 创建弹性模板、切换扩容策略并开启全局开关
+# 3. 创建弹性模板（可选开启持久化缓存数据盘：默认 60GiB，范围 10–65536；盘型留空继承模板 disk_type）、切换策略并开启全局开关
 kiln cloud template create --provider gcp-prod --name linux-spot-4c \
   --platforms linux/amd64 --executors host,oci --cpu 4 --memory-gib 8 \
   --machine-type e2-standard-4 --image projects/my-gcp-proj/global/images/family/kiln-linux \
-  --zones us-central1-a,us-central1-b --scale-mode missing_only --max-instances 3
+  --zones us-central1-a,us-central1-b --scale-mode missing_only --max-instances 3 \
+  --cache-disk --cache-disk-size-gb 80 --cache-disk-type pd-balanced
+kiln cloud template update linux-spot-4c --cache-disk-size-gb 100 --cache-disk-type ""  # 盘型传空字符串恢复继承 disk_type；--no-cache-disk 关闭缓存盘
 kiln cloud template set-mode linux-spot-4c auto
 kiln cloud enable && kiln cloud status --json
 
-# 4. 查看活跃/近期实例、手动终止实例、查看月度用量与清理
+# 4. 查看活跃/近期实例、管理缓存数据盘（闲置超 KILN_RETENTION 默认 12h 自动销毁）、查看用量与清理
 kiln cloud instance list --all
 kiln cloud instance terminate kiln-gcp-01
+kiln cloud disk list --template linux-spot-4c   # 加 --all 包含已删除/失败历史记录
+kiln cloud disk delete kiln-cache-linux-spot-4c-a1b2c3d4  # 仅允许删除 idle 盘；挂载中需先 terminate 实例
 kiln cloud usage --month 2026-12 --json
-kiln cloud template delete linux-spot-4c && kiln cloud provider delete gcp-prod
+kiln cloud template delete linux-spot-4c && kiln cloud provider delete gcp-prod  # 存在未释放缓存盘时会拒绝，需先清理
 ```
 
 #### 从本机 `gcloud` 无交互导入 GCP（面向 AI 与自动化）
@@ -403,8 +426,12 @@ kiln cloud gcp import --from-gcloud --auth-mode service_account_key \
 
 #### 分层制作 Golden Image（Windows 与 Linux）
 
-镜像只固化变动少、安装慢的操作系统与系统级工具链；**不要把 `kiln-runner` 或 Go/Node/CMake 等 runtime 写死在镜像里**。模板配置 `runner_download_url` 后，VM 启动脚本在缺少 `kiln-runner` 时自动下载对应平台二进制，runtime 由 Runner 按仓库 `.kiln/runtimes.lock` 动态安装并支持 `[runtime_sources]`（可通过模板 `startup_extra` 预写 `config.toml`）。这样升级 Runner 或工具链版本无需重做镜像。
+镜像只固化变动少、安装慢的操作系统与系统级工具链；**不要把 `kiln-runner` 写死在镜像里**。模板配置 `runner_download_url` 后，VM 启动脚本在缺少 `kiln-runner` 时自动下载对应平台二进制，runtime 默认由 Runner 按仓库 `.kiln/runtimes.lock` 动态安装并支持 `[runtime_sources]`（可通过模板 `startup_extra` 预写 `config.toml`）。这样升级 Runner 或工具链版本无需重做镜像。
 
+- **可选预装工具链（只读回查）**：若团队长期固定少量核心工具链版本，可在制作镜像时预先安装到系统盘 `$KILN_RUNNER_DIR/rt/<sha256>`（含 `.kiln-runtime.json` 标记）。模板开启 `--cache-disk`（`KILN_CACHE_DIR != KILN_RUNNER_DIR`）后，Runner 优先查数据盘 `KILN_CACHE_DIR/rt/<sha256>`，未命中时自动只读回查系统盘预装目录（按锁定 SHA-256 强校验、不修改 mtime、不参与缓存 GC），即使超过 12 小时缓存盘回收销毁，常用工具链仍可秒级复用；仓库升级新版本时则自动落盘到数据盘无缝兼容。
+- **开启缓存盘后的自动挂盘与自愈**（自动注入在 `startup_extra` **之前**，失败时记录警告并降级系统盘，不阻断启动）：
+  - **Linux**：等待 `/dev/disk/by-id/google-kiln-cache`（最多 30 秒），首次自动 `mkfs.ext4 -F -L kiln-cache`，复用时执行 `e2fsck -p`（严重损坏则重格式化），以 `noatime` 挂载至 `/var/lib/kiln-cache` 并导出 `KILN_CACHE_DIR=/var/lib/kiln-cache/kiln`；若镜像装有 `dockerd`，自动停止 Docker、幂等合并写 `/etc/docker/daemon.json` 将 `data-root` 迁至 `/var/lib/kiln-cache/docker` 并重启（遇脏元数据启动失败自动清空目录重试一次），基础镜像层与 BuildKit 持久化缓存卷均落在数据盘。
+  - **Windows**：等待非 0 号数据盘（最多 30 秒），自动取消脱机/只读、首次初始化 GPT 并格式化 NTFS（卷标 `KILN-CACHE`），优先绑定 `K:`（被占用则沿用现有盘符）并做探写自愈，自动执行 `Add-MpPreference -ExclusionPath "<盘符>:\"` 将缓存盘加入 Windows Defender 排除列表，并导出 `$env:KILN_CACHE_DIR=<盘符>:\kiln`。
 - **Windows（MSVC / Git / pwsh）**：
   - *从现有 Windows 磁盘切镜像*：在 GCP 启动基础 Windows Server VM，按默认路径安装 Git for Windows、PowerShell 7（`pwsh`）与 Visual Studio C++ Build Tools（含 `vcvarsall.bat` 与 Windows SDK），清理个人凭据与临时文件后执行 `GCESysprep` 关机，再从系统盘切出镜像：
     ```bash
