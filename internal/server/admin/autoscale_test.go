@@ -958,3 +958,104 @@ func TestRPC_AutoscaleTestProviderCacheDiskDiagnostic(t *testing.T) {
 		t.Fatalf("补齐权限后应通过：%v", okRes.Msg)
 	}
 }
+
+func TestRPC_AutoscaleTemplateProviderChangeGuard(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	provA, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-mig-a", Kind: "gcp", ProjectId: "proj-a", CredentialsJson: []byte(`{"type":"service_account"}`),
+	}))
+	e.must(err)
+	provB, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-mig-b", Kind: "gcp", ProjectId: "proj-b", CredentialsJson: []byte(`{"type":"service_account"}`),
+	}))
+	e.must(err)
+
+	tplResp, err := cl.CreateCloudTemplate(ctx, req(&apiv1.CreateCloudTemplateRequest{
+		ProviderId:       provA.Msg.Provider.Id,
+		Name:             "tpl-mig",
+		Platforms:        []string{"linux/amd64"},
+		Executors:        []string{"host"},
+		Cpu:              4,
+		MemoryBytes:      8 << 30,
+		MachineType:      "e2-standard-4",
+		Image:            "img",
+		Zones:            []string{"us-central1-a"},
+		CacheDiskEnabled: true,
+		CacheDiskSizeGb:  new(int32(80)),
+	}))
+	e.must(err)
+	tpl := tplResp.Msg.Template
+
+	// 1. 存在活跃实例时禁止切换 provider_id，但允许更新非归属字段
+	inst, _, _, err := e.autoscale.CreateInstanceIntent(ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: provA.Msg.Provider.Id, TemplateID: tpl.Id, Name: "kiln-mig-vm", Pool: "default", RequestID: "req-mig", Spot: true,
+	})
+	e.must(err)
+	disk, err := e.autoscale.CreateCacheDiskForInstance(ctx, autoscale.CreateCacheDiskInput{
+		ProviderID: provA.Msg.Provider.Id, TemplateID: tpl.Id, InstanceID: inst.ID, Name: "kiln-cache-mig-1", SizeGB: 80, DiskType: "pd-balanced",
+	})
+	e.must(err)
+	e.must(e.autoscale.ConfirmCacheDiskAttached(ctx, disk.ID, "us-central1-a", "projects/proj-a/zones/us-central1-a/disks/kiln-cache-mig-1"))
+
+	_, err = cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		Id:         tpl.Id,
+		ProviderId: new(provB.Msg.Provider.Id),
+	}))
+	wantCode(t, "活跃实例阻止模板切换云账号", err, connect.CodeFailedPrecondition)
+	if !strings.Contains(err.Error(), "活跃弹性实例") {
+		t.Fatalf("报错缺少活跃实例提示：%v", err)
+	}
+
+	updNoMove, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		Id:           tpl.Id,
+		MaxInstances: new(int32(4)),
+	}))
+	e.must(err)
+	if updNoMove.Msg.Template.MaxInstances != 4 || updNoMove.Msg.Template.ProviderId != provA.Msg.Provider.Id {
+		t.Fatalf("不改 provider_id 时应允许更新模板：%v", updNoMove.Msg.Template)
+	}
+
+	// 2. 实例终态后仅剩 idle 缓存盘，仍禁止切换 provider_id（含按 provider_name 切换），但允许更新其他字段
+	_, err = e.autoscale.FinalizeTerminatedInstance(ctx, inst.ID, "idle", time.Now())
+	e.must(err)
+
+	_, err = cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:   "tpl-mig",
+		ProviderName: new("gcp-mig-b"),
+	}))
+	wantCode(t, "idle 缓存盘阻止模板切换云账号", err, connect.CodeFailedPrecondition)
+	if !strings.Contains(err.Error(), "kiln cloud disk list --template tpl-mig") || !strings.Contains(err.Error(), "kiln cloud disk delete") {
+		t.Fatalf("报错缺少缓存盘清理引导提示：%v", err)
+	}
+
+	updSize, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:      "tpl-mig",
+		CacheDiskSizeGb: new(int32(100)),
+	}))
+	e.must(err)
+	if updSize.Msg.Template.CacheDiskSizeGb != 100 || updSize.Msg.Template.ProviderId != provA.Msg.Provider.Id {
+		t.Fatalf("存在 idle 盘但不改 provider_id 应允许更新模板：%v", updSize.Msg.Template)
+	}
+
+	// 3. deleting 状态仍为非终态，继续拦截；进入 deleted 终态后放行切换云账号
+	e.must(e.autoscale.MarkCacheDiskDeleting(ctx, disk.ID, "清理中"))
+	_, err = cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		Id:         tpl.Id,
+		ProviderId: new(provB.Msg.Provider.Id),
+	}))
+	wantCode(t, "deleting 缓存盘仍阻止模板切换云账号", err, connect.CodeFailedPrecondition)
+
+	e.must(e.autoscale.MarkCacheDiskDeleted(ctx, disk.ID, "已删除", time.Now()))
+	moved, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:   "tpl-mig",
+		ProviderName: new("gcp-mig-b"),
+	}))
+	e.must(err)
+	if moved.Msg.Template.ProviderId != provB.Msg.Provider.Id || moved.Msg.Template.ProviderName != "gcp-mig-b" {
+		t.Fatalf("清理缓存盘后应允许模板切换云账号：%v", moved.Msg.Template)
+	}
+}

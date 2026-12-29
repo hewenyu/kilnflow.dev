@@ -1073,6 +1073,16 @@ func templateActiveCacheDisksDeleteError(name string, count int) error {
 		fmt.Errorf("模板 %s 仍有 %d 块未释放缓存数据盘，请先执行 kiln cloud disk list --template %s 查看并通过 kiln cloud disk delete <盘名> 清理后再删除", name, count, name))
 }
 
+func templateActiveProviderChangeError(name string, count int) error {
+	return connect.NewError(connect.CodeFailedPrecondition,
+		fmt.Errorf("模板 %s 仍有 %d 台活跃弹性实例，存在活跃实例时禁止切换所属云账号，请先将模板切换为 off 并等待或手动终止后再修改", name, count))
+}
+
+func templateActiveCacheDisksProviderChangeError(name string, count int) error {
+	return connect.NewError(connect.CodeFailedPrecondition,
+		fmt.Errorf("模板 %s 仍有 %d 块未释放缓存数据盘，存在未释放缓存盘时禁止切换所属云账号，请先执行 kiln cloud disk list --template %s 查看并通过 kiln cloud disk delete <盘名> 清理后再修改", name, count, name))
+}
+
 func (s *Service) checkProviderUpdateGuardAndProbe(
 	ctx context.Context,
 	existing *autoscale.CloudProvider,
@@ -1873,8 +1883,18 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 	}
 	in.ProviderConfig = cfgJSON
 
-	tpl, err := s.autoscale.UpdateTemplate(ctx, existing.ID, in)
+	providerChanged := prov.ID != existing.ProviderID
+	tpl, err := s.autoscale.UpdateTemplateGuarded(ctx, existing.ID, in, providerChanged)
 	if err != nil {
+		if aerr, ok := errors.AsType[*autoscale.ActiveInstancesError](err); ok {
+			return nil, templateActiveProviderChangeError(existing.Name, aerr.Count)
+		}
+		if derr, ok := errors.AsType[*autoscale.ActiveCacheDisksError](err); ok {
+			return nil, templateActiveCacheDisksProviderChangeError(existing.Name, derr.Count)
+		}
+		if errors.Is(err, autoscale.ErrNotFound) {
+			return nil, notFound("模板 #%d 不存在", existing.ID)
+		}
 		if isPGUniqueViolation(err) {
 			return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "模板", Name: in.Name})
 		}
