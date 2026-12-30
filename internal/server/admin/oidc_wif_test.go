@@ -503,3 +503,73 @@ func TestRPC_CloudProviderAuthModeSwitchingAndStrictFieldValidation(t *testing.T
 		t.Fatalf("切回 SA 后新凭据解密不符：err=%v", err)
 	}
 }
+
+func TestRPC_RotateCloudOIDCKeyAuditSameTxAndRollback(t *testing.T) {
+	t.Parallel()
+	db := store.New(pgtest.Pool(t))
+	ctx := t.Context()
+
+	const (
+		publicURL = "https://kiln.example.com"
+		aud       = "//iam.googleapis.com/projects/12345/locations/global/workloadIdentityPools/kiln/providers/kiln"
+		controlSA = "kiln-control@good-proj.iam.gserviceaccount.com"
+	)
+	iss := oidc.New(db, oidc.Config{PublicURL: publicURL, MasterKey: testMasterKey})
+	fakeGCP := newFakeAdminWIFGCP(t, iss, aud, "kiln:cloud:gcp:gcp-oidc-audit", controlSA)
+	cl := newTestAdminWIFClient(t, db, publicURL, iss, fakeGCP.srv)
+
+	initResp, err := cl.GetCloudOIDCInfo(ctx, req(&apiv1.GetCloudOIDCInfoRequest{EnsureKey: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotResp, err := cl.RotateCloudOIDCKey(ctx, req(&apiv1.RotateCloudOIDCKeyRequest{}))
+	if err != nil {
+		t.Fatalf("RotateCloudOIDCKey 失败：%v", err)
+	}
+	kidBeforeFail := rotResp.Msg.Info.ActiveKid
+	if kidBeforeFail == initResp.Msg.Info.ActiveKid {
+		t.Fatalf("正常轮换应切换 active_kid：%q", kidBeforeFail)
+	}
+	var auditDetail []byte
+	if err := db.QueryRow(ctx, `SELECT detail FROM audit_log WHERE action='autoscaling.oidc.rotate' ORDER BY id DESC LIMIT 1`).Scan(&auditDetail); err != nil {
+		t.Fatalf("轮换后应写入 autoscaling.oidc.rotate 审计日志：%v", err)
+	}
+	if !strings.Contains(string(auditDetail), kidBeforeFail) {
+		t.Fatalf("审计日志缺少新 active_kid %q：%s", kidBeforeFail, auditDetail)
+	}
+
+	if _, err := db.Exec(ctx, `CREATE FUNCTION kiln_oidc_audit_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'kiln_oidc_audit_fail'; END $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `CREATE TRIGGER kiln_oidc_audit_fail BEFORE INSERT ON audit_log FOR EACH ROW WHEN (NEW.action = 'autoscaling.oidc.rotate') EXECUTE FUNCTION kiln_oidc_audit_fail()`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := cl.RotateCloudOIDCKey(ctx, req(&apiv1.RotateCloudOIDCKeyRequest{})); err == nil {
+		t.Fatal("审计写入失败时 RotateCloudOIDCKey 应返回错误")
+	}
+
+	afterInfo, err := cl.GetCloudOIDCInfo(ctx, req(&apiv1.GetCloudOIDCInfoRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterInfo.Msg.Info.ActiveKid != kidBeforeFail || len(afterInfo.Msg.Info.Keys) != 2 {
+		t.Fatalf("审计失败回滚后 DB 密钥状态不应改变：want kid=%q len=2, got %+v", kidBeforeFail, afterInfo.Msg.Info)
+	}
+
+	tok, err := iss.SignToken(ctx, aud, "kiln:cloud:gcp:gcp-oidc-audit", time.Minute)
+	if err != nil {
+		t.Fatalf("回滚后 SignToken 失败：%v", err)
+	}
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		t.Fatalf("无效 JWT：%q", tok)
+	}
+	hdrJSON, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(hdrJSON), kidBeforeFail) {
+		t.Fatalf("审计失败回滚后内存签名密钥应保持 %q，实际 header=%s", kidBeforeFail, hdrJSON)
+	}
+}

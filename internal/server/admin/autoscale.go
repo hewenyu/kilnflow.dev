@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
@@ -663,10 +664,14 @@ func (s *Service) SetAutoscaleGlobalEnabled(ctx context.Context, enabled bool, a
 	if err := s.requireAutoscale(); err != nil {
 		return false, err
 	}
-	if err := s.autoscale.SetGlobalEnabled(ctx, enabled); err != nil {
+	if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		if err := s.autoscale.WithTx(tx).SetGlobalEnabled(ctx, enabled); err != nil {
+			return err
+		}
+		return store.Audit(ctx, tx, actor, "autoscaling.global", map[string]any{"enabled": enabled})
+	}); err != nil {
 		return false, err
 	}
-	s.auditBestEffort(ctx, actor, "autoscaling.global", map[string]any{"enabled": enabled})
 	s.kickAll()
 	return enabled, nil
 }
@@ -777,6 +782,53 @@ func (s *Service) probeCandidateProvider(ctx context.Context, drv cloud.Driver, 
 	return report, nil
 }
 
+func (s *Service) buildCreateProviderConfig(name string, params CreateCloudProviderParams) (authMode string, cfg gcp.ProviderConfig, creds []byte, err error) {
+	authMode = strings.TrimSpace(params.AuthMode)
+	if authMode == "" {
+		authMode = gcp.AuthModeServiceAccountKey
+	}
+	creds = []byte(strings.TrimSpace(string(params.Credentials)))
+	cfg = gcp.ProviderConfig{
+		ProjectID:           strings.TrimSpace(params.ProjectID),
+		Network:             strings.TrimSpace(params.Network),
+		Subnetwork:          strings.TrimSpace(params.Subnetwork),
+		ClusterTag:          strings.TrimSpace(params.ClusterTag),
+		ServiceAccountEmail: strings.TrimSpace(params.VMServiceAccountEmail),
+		AuthMode:            authMode,
+	}
+
+	switch authMode {
+	case gcp.AuthModeWIFOIDC:
+		if len(creds) > 0 {
+			return "", cfg, nil, invalid(errors.New("WIF 无密钥模式不接受服务账号私钥 JSON"))
+		}
+		if err := s.requireMasterKey(); err != nil {
+			return "", cfg, nil, err
+		}
+		cfg.WIFAudience = strings.TrimSpace(params.WIFAudience)
+		cfg.ImpersonateServiceAccount = strings.TrimSpace(params.ImpersonateServiceAccount)
+		cfg.WIFSubject = strings.TrimSpace(params.WIFSubject)
+		if cfg.WIFSubject == "" {
+			cfg.WIFSubject = DefaultGCPOIDCSubjectPrefix + name
+		}
+	case gcp.AuthModeServiceAccountKey:
+		if strings.TrimSpace(params.WIFAudience) != "" ||
+			strings.TrimSpace(params.ImpersonateServiceAccount) != "" ||
+			strings.TrimSpace(params.WIFSubject) != "" {
+			return "", cfg, nil, invalid(errors.New("service_account_key 模式不支持 WIF 字段，如需使用无密钥认证请设置 auth_mode=wif_oidc"))
+		}
+		if len(creds) == 0 {
+			return "", cfg, nil, invalid(errors.New("新建云账号时必须提供凭据 JSON"))
+		}
+		if err := s.requireMasterKey(); err != nil {
+			return "", cfg, nil, err
+		}
+	default:
+		return "", cfg, nil, invalid(fmt.Errorf("不支持的认证模式 %q，仅支持 %q 或 %q", authMode, gcp.AuthModeServiceAccountKey, gcp.AuthModeWIFOIDC))
+	}
+	return authMode, cfg, creds, nil
+}
+
 // CreateCloudProvider 校验配置与认证模式，可选先探后写，落库并唤醒控制器。
 func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudProviderParams, actor string) (*CloudProviderWriteResult, error) {
 	if err := s.requireAutoscale(); err != nil {
@@ -806,48 +858,9 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 		return nil, invalid(errors.New("max_instances 必须是不少于 0 的整数"))
 	}
 
-	authMode := strings.TrimSpace(params.AuthMode)
-	if authMode == "" {
-		authMode = gcp.AuthModeServiceAccountKey
-	}
-	creds := []byte(strings.TrimSpace(string(params.Credentials)))
-	cfg := gcp.ProviderConfig{
-		ProjectID:           strings.TrimSpace(params.ProjectID),
-		Network:             strings.TrimSpace(params.Network),
-		Subnetwork:          strings.TrimSpace(params.Subnetwork),
-		ClusterTag:          strings.TrimSpace(params.ClusterTag),
-		ServiceAccountEmail: strings.TrimSpace(params.VMServiceAccountEmail),
-		AuthMode:            authMode,
-	}
-
-	switch authMode {
-	case gcp.AuthModeWIFOIDC:
-		if len(creds) > 0 {
-			return nil, invalid(errors.New("WIF 无密钥模式不接受服务账号私钥 JSON"))
-		}
-		if err := s.requireMasterKey(); err != nil {
-			return nil, err
-		}
-		cfg.WIFAudience = strings.TrimSpace(params.WIFAudience)
-		cfg.ImpersonateServiceAccount = strings.TrimSpace(params.ImpersonateServiceAccount)
-		cfg.WIFSubject = strings.TrimSpace(params.WIFSubject)
-		if cfg.WIFSubject == "" {
-			cfg.WIFSubject = DefaultGCPOIDCSubjectPrefix + name
-		}
-	case gcp.AuthModeServiceAccountKey:
-		if strings.TrimSpace(params.WIFAudience) != "" ||
-			strings.TrimSpace(params.ImpersonateServiceAccount) != "" ||
-			strings.TrimSpace(params.WIFSubject) != "" {
-			return nil, invalid(errors.New("service_account_key 模式不支持 WIF 字段，如需使用无密钥认证请设置 auth_mode=wif_oidc"))
-		}
-		if len(creds) == 0 {
-			return nil, invalid(errors.New("新建云账号时必须提供凭据 JSON"))
-		}
-		if err := s.requireMasterKey(); err != nil {
-			return nil, err
-		}
-	default:
-		return nil, invalid(fmt.Errorf("不支持的认证模式 %q，仅支持 %q 或 %q", authMode, gcp.AuthModeServiceAccountKey, gcp.AuthModeWIFOIDC))
+	authMode, cfg, creds, err := s.buildCreateProviderConfig(name, params)
+	if err != nil {
+		return nil, err
 	}
 
 	cfgJSON, err := json.Marshal(cfg)
@@ -872,14 +885,40 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 		}
 	}
 
-	prov, err := s.autoscale.CreateProvider(ctx, autoscale.ProviderInput{
-		Name:            name,
-		Kind:            kind,
-		Enabled:         enabled,
-		MaxInstances:    maxInst,
-		Config:          cfgJSON,
-		Credentials:     creds,
-		CredentialsHint: hint,
+	var prov *autoscale.CloudProvider
+	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+		as := s.autoscale.WithTx(tx)
+		created, qerr := as.CreateProvider(ctx, autoscale.ProviderInput{
+			Name:            name,
+			Kind:            kind,
+			Enabled:         enabled,
+			MaxInstances:    maxInst,
+			Config:          cfgJSON,
+			Credentials:     creds,
+			CredentialsHint: hint,
+		})
+		if qerr != nil {
+			return qerr
+		}
+		if report != nil {
+			if herr := as.UpdateProviderHealth(ctx, created.ID, time.Now().UTC(), ""); herr != nil {
+				return herr
+			}
+			refreshed, gerr := as.GetProvider(ctx, created.ID)
+			if gerr != nil {
+				return gerr
+			}
+			created = refreshed
+		}
+		if aerr := store.Audit(ctx, tx, actor, "autoscaling.provider.create", map[string]any{
+			"id": created.ID, "name": created.Name, "kind": created.Kind, "auth_mode": authMode,
+			"enabled": created.Enabled, "max_instances": created.MaxInstances,
+			"validated": params.ValidateConnection, "rotated_credentials": false,
+		}); aerr != nil {
+			return aerr
+		}
+		prov = created
+		return nil
 	})
 	if err != nil {
 		if isPGUniqueViolation(err) {
@@ -887,18 +926,6 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 		}
 		return nil, err
 	}
-	if report != nil {
-		if herr := s.autoscale.UpdateProviderHealth(ctx, prov.ID, time.Now().UTC(), ""); herr != nil {
-			s.log.Warn("记录新建云账号连通性检查结果失败", "provider_id", prov.ID, "err", herr)
-		} else if refreshed, gerr := s.autoscale.GetProvider(ctx, prov.ID); gerr == nil {
-			prov = refreshed
-		}
-	}
-	s.auditBestEffort(ctx, actor, "autoscaling.provider.create", map[string]any{
-		"id": prov.ID, "name": prov.Name, "kind": prov.Kind, "auth_mode": authMode,
-		"enabled": prov.Enabled, "max_instances": prov.MaxInstances,
-		"validated": params.ValidateConnection, "rotated_credentials": false,
-	})
 	s.kickAll()
 	detail := toCloudProviderDetail(*prov)
 	return &CloudProviderWriteResult{Provider: &detail, Report: report}, nil
@@ -1001,48 +1028,6 @@ func providerIdentityChanged(prevKind, newKind string, prevCfg, newCfg gcp.Provi
 		prevCfg.WIFSubject != newCfg.WIFSubject
 }
 
-func (s *Service) activeProviderInstanceCount(ctx context.Context, providerID int64) (int, error) {
-	var active int
-	err := s.db.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
-		WHERE provider_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, providerID).Scan(&active)
-	return active, err
-}
-
-func (s *Service) activeProviderCacheDiskCount(ctx context.Context, providerID int64) (int, error) {
-	var active int
-	err := s.db.QueryRow(ctx, `SELECT count(*) FROM cloud_cache_disks
-		WHERE provider_id=$1 AND state IN ('creating','attached','idle','deleting')`, providerID).Scan(&active)
-	return active, err
-}
-
-func (s *Service) unbilledProviderInstanceCount(ctx context.Context, providerID int64) (int, error) {
-	var unbilled int
-	err := s.db.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
-		WHERE provider_id=$1 AND state IN ('terminated','failed') AND billed_reported=false`, providerID).Scan(&unbilled)
-	return unbilled, err
-}
-
-func (s *Service) activeTemplateInstanceCount(ctx context.Context, templateID int64) (int, error) {
-	var active int
-	err := s.db.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
-		WHERE template_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, templateID).Scan(&active)
-	return active, err
-}
-
-func (s *Service) activeTemplateCacheDiskCount(ctx context.Context, templateID int64) (int, error) {
-	var active int
-	err := s.db.QueryRow(ctx, `SELECT count(*) FROM cloud_cache_disks
-		WHERE template_id=$1 AND state IN ('creating','attached','idle','deleting')`, templateID).Scan(&active)
-	return active, err
-}
-
-func (s *Service) unbilledTemplateInstanceCount(ctx context.Context, templateID int64) (int, error) {
-	var unbilled int
-	err := s.db.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
-		WHERE template_id=$1 AND state IN ('terminated','failed') AND billed_reported=false`, templateID).Scan(&unbilled)
-	return unbilled, err
-}
-
 func providerActiveUpdateError(name string, count int) error {
 	return connect.NewError(connect.CodeFailedPrecondition,
 		fmt.Errorf("云账号 %s 仍有 %d 台活跃弹性实例，存在活跃实例时禁止修改项目、集群标签或认证模式，请先停用并等待或手动终止后再修改", name, count))
@@ -1063,6 +1048,11 @@ func providerActiveCacheDisksDeleteError(name string, count int) error {
 		fmt.Errorf("云账号 %s 仍有 %d 块未释放缓存数据盘，请先执行 kiln cloud disk list 查看并通过 kiln cloud disk delete <盘名>（挂载中的盘需先终止实例）清理后再删除", name, count))
 }
 
+func providerUnbilledDeleteError(name string, count int) error {
+	return connect.NewError(connect.CodeFailedPrecondition,
+		fmt.Errorf("云账号 %s 仍有 %d 条未结算的弹性实例记录，请等待月度账本结算后再删除", name, count))
+}
+
 func templateActiveDeleteError(name string, count int) error {
 	return connect.NewError(connect.CodeFailedPrecondition,
 		fmt.Errorf("模板 %s 仍有 %d 台活跃弹性实例，请先将模板切换为 off 并等待或手动终止后再删除", name, count))
@@ -1071,6 +1061,11 @@ func templateActiveDeleteError(name string, count int) error {
 func templateActiveCacheDisksDeleteError(name string, count int) error {
 	return connect.NewError(connect.CodeFailedPrecondition,
 		fmt.Errorf("模板 %s 仍有 %d 块未释放缓存数据盘，请先执行 kiln cloud disk list --template %s 查看并通过 kiln cloud disk delete <盘名> 清理后再删除", name, count, name))
+}
+
+func templateUnbilledDeleteError(name string, count int) error {
+	return connect.NewError(connect.CodeFailedPrecondition,
+		fmt.Errorf("模板 %s 仍有 %d 条未结算的弹性实例记录，请等待月度账本结算后再删除", name, count))
 }
 
 func templateActiveProviderChangeError(name string, count int) error {
@@ -1095,19 +1090,14 @@ func (s *Service) checkProviderUpdateGuardAndProbe(
 		return nil, nil
 	}
 	if identityChanged {
-		active, err := s.activeProviderInstanceCount(ctx, existing.ID)
-		if err != nil {
+		if err := s.autoscale.CheckNoActiveProviderResources(ctx, existing.ID); err != nil {
+			if aerr, ok := errors.AsType[*autoscale.ActiveInstancesError](err); ok {
+				return nil, providerActiveUpdateError(existing.Name, aerr.Count)
+			}
+			if derr, ok := errors.AsType[*autoscale.ActiveCacheDisksError](err); ok {
+				return nil, providerActiveCacheDisksUpdateError(existing.Name, derr.Count)
+			}
 			return nil, err
-		}
-		if active > 0 {
-			return nil, providerActiveUpdateError(existing.Name, active)
-		}
-		disks, err := s.activeProviderCacheDiskCount(ctx, existing.ID)
-		if err != nil {
-			return nil, err
-		}
-		if disks > 0 {
-			return nil, providerActiveCacheDisksUpdateError(existing.Name, disks)
 		}
 	}
 	if newName != existing.Name {
@@ -1201,7 +1191,33 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 		in.CredentialsHint = hint
 	}
 
-	prov, err := s.autoscale.UpdateProviderGuarded(ctx, existing.ID, in, identityChanged)
+	var prov *autoscale.CloudProvider
+	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+		as := s.autoscale.WithTx(tx)
+		updated, qerr := as.UpdateProviderGuarded(ctx, existing.ID, in, identityChanged)
+		if qerr != nil {
+			return qerr
+		}
+		if report != nil {
+			if herr := as.UpdateProviderHealth(ctx, updated.ID, time.Now().UTC(), ""); herr != nil {
+				return herr
+			}
+			refreshed, gerr := as.GetProvider(ctx, updated.ID)
+			if gerr != nil {
+				return gerr
+			}
+			updated = refreshed
+		}
+		if aerr := store.Audit(ctx, tx, actor, "autoscaling.provider.update", map[string]any{
+			"id": updated.ID, "name": updated.Name, "kind": updated.Kind, "auth_mode": targetAuthMode,
+			"enabled": updated.Enabled, "max_instances": updated.MaxInstances,
+			"validated": params.ValidateConnection, "rotated_credentials": len(newCreds) > 0,
+		}); aerr != nil {
+			return aerr
+		}
+		prov = updated
+		return nil
+	})
 	if err != nil {
 		if aerr, ok := errors.AsType[*autoscale.ActiveInstancesError](err); ok {
 			return nil, providerActiveUpdateError(existing.Name, aerr.Count)
@@ -1214,18 +1230,6 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 		}
 		return nil, err
 	}
-	if report != nil {
-		if herr := s.autoscale.UpdateProviderHealth(ctx, prov.ID, time.Now().UTC(), ""); herr != nil {
-			s.log.Warn("记录更新云账号连通性检查结果失败", "provider_id", prov.ID, "err", herr)
-		} else if refreshed, gerr := s.autoscale.GetProvider(ctx, prov.ID); gerr == nil {
-			prov = refreshed
-		}
-	}
-	s.auditBestEffort(ctx, actor, "autoscaling.provider.update", map[string]any{
-		"id": prov.ID, "name": prov.Name, "kind": prov.Kind, "auth_mode": targetAuthMode,
-		"enabled": prov.Enabled, "max_instances": prov.MaxInstances,
-		"validated": params.ValidateConnection, "rotated_credentials": len(newCreds) > 0,
-	})
 	s.kickAll()
 	detail := toCloudProviderDetail(*prov)
 	return &CloudProviderWriteResult{Provider: &detail, Report: report}, nil
@@ -1260,16 +1264,26 @@ func (s *Service) RotateCloudProviderCredentials(ctx context.Context, id int64, 
 	if err != nil {
 		return nil, invalid(err)
 	}
-	if err := s.autoscale.UpdateProviderCredentials(ctx, existing.ID, trimmed, hint); err != nil {
+	var refreshed *autoscale.CloudProvider
+	if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		as := s.autoscale.WithTx(tx)
+		if qerr := as.UpdateProviderCredentials(ctx, existing.ID, trimmed, hint); qerr != nil {
+			return qerr
+		}
+		got, gerr := as.GetProvider(ctx, existing.ID)
+		if gerr != nil {
+			return gerr
+		}
+		if aerr := store.Audit(ctx, tx, actor, "autoscaling.provider.rotate_credentials", map[string]any{
+			"id": got.ID, "name": got.Name, "credentials_hint": got.CredentialsHint,
+		}); aerr != nil {
+			return aerr
+		}
+		refreshed = got
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	refreshed, err := s.autoscale.GetProvider(ctx, existing.ID)
-	if err != nil {
-		return nil, err
-	}
-	s.auditBestEffort(ctx, actor, "autoscaling.provider.rotate_credentials", map[string]any{
-		"id": refreshed.ID, "name": refreshed.Name, "credentials_hint": refreshed.CredentialsHint,
-	})
 	s.kickAll()
 	detail := toCloudProviderDetail(*refreshed)
 	return &detail, nil
@@ -1281,16 +1295,26 @@ func (s *Service) SetCloudProviderEnabled(ctx context.Context, id int64, name st
 	if err != nil {
 		return nil, err
 	}
-	if err := s.autoscale.SetProviderEnabled(ctx, existing.ID, enabled); err != nil {
+	var refreshed *autoscale.CloudProvider
+	if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		as := s.autoscale.WithTx(tx)
+		if qerr := as.SetProviderEnabled(ctx, existing.ID, enabled); qerr != nil {
+			return qerr
+		}
+		got, gerr := as.GetProvider(ctx, existing.ID)
+		if gerr != nil {
+			return gerr
+		}
+		if aerr := store.Audit(ctx, tx, actor, "autoscaling.provider.toggle", map[string]any{
+			"id": got.ID, "name": got.Name, "enabled": enabled,
+		}); aerr != nil {
+			return aerr
+		}
+		refreshed = got
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	refreshed, err := s.autoscale.GetProvider(ctx, existing.ID)
-	if err != nil {
-		return nil, err
-	}
-	s.auditBestEffort(ctx, actor, "autoscaling.provider.toggle", map[string]any{
-		"id": refreshed.ID, "name": refreshed.Name, "enabled": enabled,
-	})
 	s.kickAll()
 	detail := toCloudProviderDetail(*refreshed)
 	return &detail, nil
@@ -1431,20 +1455,21 @@ func (s *Service) providerDetailOrFallback(ctx context.Context, fallback *autosc
 	return toCloudProviderDetail(*fallback)
 }
 
-func (s *Service) checkNoRemoteProviderInstances(ctx context.Context, target *autoscale.CloudProvider) error {
+func (s *Service) checkNoRemoteProviderResources(ctx context.Context, target *autoscale.CloudProvider) (skippedReason string, err error) {
 	drv, err := s.cloudDriver(target.Kind)
 	if err != nil {
-		return nil
+		s.log.Warn("删除云账号前未找到云驱动，跳过远端孤儿检查", "provider", target.Name, "err", err)
+		return "driver_unavailable", nil
 	}
 	creds, err := s.autoscale.DecryptProviderCredentials(ctx, target.ID)
 	if err != nil {
 		s.log.Warn("删除云账号前解密凭据失败，跳过远端孤儿检查", "provider", target.Name, "err", err)
-		return nil
+		return "decrypt_credentials_failed", nil
 	}
 	client, err := drv.Open(target.Config, creds)
 	if err != nil {
 		s.log.Warn("删除云账号前打开云驱动失败，跳过远端孤儿检查", "provider", target.Name, "err", err)
-		return nil
+		return "open_provider_failed", nil
 	}
 	clusterTag := "kiln"
 	if len(target.Config) > 0 {
@@ -1459,14 +1484,33 @@ func (s *Service) checkNoRemoteProviderInstances(ctx context.Context, target *au
 	defer cancel()
 	remotes, err := client.ListInstances(listCtx, cloud.ListFilter{ClusterTag: clusterTag})
 	if err != nil {
-		s.log.Warn("删除云账号前查询远端实例失败，跳过远端孤儿拦截", "provider", target.Name, "err", err)
-		return nil
+		if cloud.IsKind(err, cloud.ErrAuth) {
+			s.log.Warn("删除云账号前查询远端实例鉴权失败，跳过远端孤儿检查并记录审计", "provider", target.Name, "err", err)
+			return "list_instances_auth_error", nil
+		}
+		return "", connect.NewError(connect.CodeUnavailable,
+			fmt.Errorf("删除云账号 %s 前查询远端实例失败，请稍后重试：%w", target.Name, err))
 	}
 	if len(remotes) > 0 {
-		return connect.NewError(connect.CodeFailedPrecondition,
+		return "", connect.NewError(connect.CodeFailedPrecondition,
 			fmt.Errorf("云账号 %s 在云端仍有 %d 台本集群托管实例（如 %s），请先清理后再删除", target.Name, len(remotes), remotes[0].Name))
 	}
-	return nil
+	if diskProv, ok := client.(cloud.CacheDiskProvider); ok {
+		remoteDisks, err := diskProv.ListDisks(listCtx, cloud.ListFilter{ClusterTag: clusterTag})
+		if err != nil {
+			if cloud.IsKind(err, cloud.ErrAuth) {
+				s.log.Warn("删除云账号前查询远端缓存数据盘鉴权失败，跳过远端盘检查并记录审计", "provider", target.Name, "err", err)
+				return "list_disks_auth_error", nil
+			}
+			return "", connect.NewError(connect.CodeUnavailable,
+				fmt.Errorf("删除云账号 %s 前查询远端缓存数据盘失败，请稍后重试：%w", target.Name, err))
+		}
+		if len(remoteDisks) > 0 {
+			return "", connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("云账号 %s 在云端仍有 %d 块本集群缓存数据盘（如 %s），请先清理后再删除", target.Name, len(remoteDisks), remoteDisks[0].Name))
+		}
+	}
+	return "", nil
 }
 
 // DeleteCloudProvider 在校验远端无本集群孤儿且事务内无活跃实例、未释放缓存盘与未结算记录后删除云账号并唤醒控制器。
@@ -1475,38 +1519,34 @@ func (s *Service) DeleteCloudProvider(ctx context.Context, id int64, name string
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkNoRemoteProviderInstances(ctx, target); err != nil {
+	skippedReason, err := s.checkNoRemoteProviderResources(ctx, target)
+	if err != nil {
 		return nil, err
 	}
-	if unbilled, err := s.unbilledProviderInstanceCount(ctx, target.ID); err != nil {
-		return nil, err
-	} else if unbilled > 0 {
-		if active, aerr := s.activeProviderInstanceCount(ctx, target.ID); aerr != nil {
-			return nil, aerr
-		} else if active > 0 {
-			return nil, providerActiveDeleteError(target.Name, active)
+	if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		if qerr := s.autoscale.WithTx(tx).DeleteProviderGuarded(ctx, target.ID); qerr != nil {
+			return qerr
 		}
-		if disks, derr := s.activeProviderCacheDiskCount(ctx, target.ID); derr != nil {
-			return nil, derr
-		} else if disks > 0 {
-			return nil, providerActiveCacheDisksDeleteError(target.Name, disks)
+		auditDetail := map[string]any{"id": target.ID, "name": target.Name}
+		if skippedReason != "" {
+			auditDetail["remote_check_skipped"] = skippedReason
 		}
-		return nil, connect.NewError(connect.CodeFailedPrecondition,
-			fmt.Errorf("云账号 %s 仍有 %d 条未结算的弹性实例记录，请等待月度账本结算后再删除", target.Name, unbilled))
-	}
-	if err := s.autoscale.DeleteProviderGuarded(ctx, target.ID); err != nil {
+		return store.Audit(ctx, tx, actor, "autoscaling.provider.delete", auditDetail)
+	}); err != nil {
 		if aerr, ok := errors.AsType[*autoscale.ActiveInstancesError](err); ok {
 			return nil, providerActiveDeleteError(target.Name, aerr.Count)
 		}
 		if derr, ok := errors.AsType[*autoscale.ActiveCacheDisksError](err); ok {
 			return nil, providerActiveCacheDisksDeleteError(target.Name, derr.Count)
 		}
+		if uerr, ok := errors.AsType[*autoscale.UnbilledInstancesError](err); ok {
+			return nil, providerUnbilledDeleteError(target.Name, uerr.Count)
+		}
 		if errors.Is(err, autoscale.ErrNotFound) {
 			return nil, notFound("云账号 #%d 不存在", target.ID)
 		}
 		return nil, err
 	}
-	s.auditBestEffort(ctx, actor, "autoscaling.provider.delete", map[string]any{"id": target.ID, "name": target.Name})
 	s.kickAll()
 	detail := toCloudProviderDetail(*target)
 	return &detail, nil
@@ -1803,17 +1843,27 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 	}
 	in.ProviderConfig = cfgJSON
 
-	tpl, err := s.autoscale.CreateTemplate(ctx, in)
+	var tpl *autoscale.CloudTemplate
+	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+		created, qerr := s.autoscale.WithTx(tx).CreateTemplate(ctx, in)
+		if qerr != nil {
+			return qerr
+		}
+		if aerr := store.Audit(ctx, tx, actor, "autoscaling.template.create", map[string]any{
+			"id": created.ID, "name": created.Name, "provider_id": created.ProviderID, "scale_mode": string(created.ScaleMode),
+			"cache_disk_enabled": created.CacheDiskEnabled, "cache_disk_size_gb": created.CacheDiskSizeGB,
+		}); aerr != nil {
+			return aerr
+		}
+		tpl = created
+		return nil
+	})
 	if err != nil {
 		if isPGUniqueViolation(err) {
 			return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "模板", Name: in.Name})
 		}
 		return nil, err
 	}
-	s.auditBestEffort(ctx, actor, "autoscaling.template.create", map[string]any{
-		"id": tpl.ID, "name": tpl.Name, "provider_id": tpl.ProviderID, "scale_mode": string(tpl.ScaleMode),
-		"cache_disk_enabled": tpl.CacheDiskEnabled, "cache_disk_size_gb": tpl.CacheDiskSizeGB,
-	})
 	s.kickAll()
 	detail := toCloudTemplateDetail(*tpl, *prov)
 	return &detail, nil
@@ -1884,7 +1934,21 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 	in.ProviderConfig = cfgJSON
 
 	providerChanged := prov.ID != existing.ProviderID
-	tpl, err := s.autoscale.UpdateTemplateGuarded(ctx, existing.ID, in, providerChanged)
+	var tpl *autoscale.CloudTemplate
+	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+		updated, qerr := s.autoscale.WithTx(tx).UpdateTemplateGuarded(ctx, existing.ID, in, providerChanged)
+		if qerr != nil {
+			return qerr
+		}
+		if aerr := store.Audit(ctx, tx, actor, "autoscaling.template.update", map[string]any{
+			"id": updated.ID, "name": updated.Name, "provider_id": updated.ProviderID, "scale_mode": string(updated.ScaleMode),
+			"cache_disk_enabled": updated.CacheDiskEnabled, "cache_disk_size_gb": updated.CacheDiskSizeGB,
+		}); aerr != nil {
+			return aerr
+		}
+		tpl = updated
+		return nil
+	})
 	if err != nil {
 		if aerr, ok := errors.AsType[*autoscale.ActiveInstancesError](err); ok {
 			return nil, templateActiveProviderChangeError(existing.Name, aerr.Count)
@@ -1900,10 +1964,6 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 		}
 		return nil, err
 	}
-	s.auditBestEffort(ctx, actor, "autoscaling.template.update", map[string]any{
-		"id": tpl.ID, "name": tpl.Name, "provider_id": tpl.ProviderID, "scale_mode": string(tpl.ScaleMode),
-		"cache_disk_enabled": tpl.CacheDiskEnabled, "cache_disk_size_gb": tpl.CacheDiskSizeGB,
-	})
 	s.kickAll()
 	detail := toCloudTemplateDetail(*tpl, *prov)
 	return &detail, nil
@@ -2014,11 +2074,24 @@ func (s *Service) SetCloudTemplateScaleMode(ctx context.Context, id int64, name 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.autoscale.SetTemplateScaleMode(ctx, existing.ID, mode); err != nil {
-		return nil, err
-	}
-	refreshed, err := s.autoscale.GetTemplate(ctx, existing.ID)
-	if err != nil {
+	var refreshed *autoscale.CloudTemplate
+	if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		as := s.autoscale.WithTx(tx)
+		if qerr := as.SetTemplateScaleMode(ctx, existing.ID, mode); qerr != nil {
+			return qerr
+		}
+		got, gerr := as.GetTemplate(ctx, existing.ID)
+		if gerr != nil {
+			return gerr
+		}
+		if aerr := store.Audit(ctx, tx, actor, "autoscaling.template.mode", map[string]any{
+			"id": got.ID, "name": got.Name, "scale_mode": string(mode),
+		}); aerr != nil {
+			return aerr
+		}
+		refreshed = got
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	prov, _ := s.autoscale.GetProvider(ctx, refreshed.ProviderID)
@@ -2026,9 +2099,6 @@ func (s *Service) SetCloudTemplateScaleMode(ctx context.Context, id int64, name 
 	if prov != nil {
 		provVal = *prov
 	}
-	s.auditBestEffort(ctx, actor, "autoscaling.template.mode", map[string]any{
-		"id": refreshed.ID, "name": refreshed.Name, "scale_mode": string(mode),
-	})
 	s.kickAll()
 	detail := toCloudTemplateDetail(*refreshed, provVal)
 	return &detail, nil
@@ -2040,35 +2110,26 @@ func (s *Service) DeleteCloudTemplate(ctx context.Context, id int64, name string
 	if err != nil {
 		return nil, err
 	}
-	if unbilled, err := s.unbilledTemplateInstanceCount(ctx, target.ID); err != nil {
-		return nil, err
-	} else if unbilled > 0 {
-		if active, aerr := s.activeTemplateInstanceCount(ctx, target.ID); aerr != nil {
-			return nil, aerr
-		} else if active > 0 {
-			return nil, templateActiveDeleteError(target.Name, active)
+	if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		if qerr := s.autoscale.WithTx(tx).DeleteTemplateGuarded(ctx, target.ID); qerr != nil {
+			return qerr
 		}
-		if disks, derr := s.activeTemplateCacheDiskCount(ctx, target.ID); derr != nil {
-			return nil, derr
-		} else if disks > 0 {
-			return nil, templateActiveCacheDisksDeleteError(target.Name, disks)
-		}
-		return nil, connect.NewError(connect.CodeFailedPrecondition,
-			fmt.Errorf("模板 %s 仍有 %d 条未结算的弹性实例记录，请等待月度账本结算后再删除", target.Name, unbilled))
-	}
-	if err := s.autoscale.DeleteTemplateGuarded(ctx, target.ID); err != nil {
+		return store.Audit(ctx, tx, actor, "autoscaling.template.delete", map[string]any{"id": target.ID, "name": target.Name})
+	}); err != nil {
 		if aerr, ok := errors.AsType[*autoscale.ActiveInstancesError](err); ok {
 			return nil, templateActiveDeleteError(target.Name, aerr.Count)
 		}
 		if derr, ok := errors.AsType[*autoscale.ActiveCacheDisksError](err); ok {
 			return nil, templateActiveCacheDisksDeleteError(target.Name, derr.Count)
 		}
+		if uerr, ok := errors.AsType[*autoscale.UnbilledInstancesError](err); ok {
+			return nil, templateUnbilledDeleteError(target.Name, uerr.Count)
+		}
 		if errors.Is(err, autoscale.ErrNotFound) {
 			return nil, notFound("模板 #%d 不存在", target.ID)
 		}
 		return nil, err
 	}
-	s.auditBestEffort(ctx, actor, "autoscaling.template.delete", map[string]any{"id": target.ID, "name": target.Name})
 	s.kickAll()
 	detail := toCloudTemplateDetail(*target, autoscale.CloudProvider{})
 	return &detail, nil
@@ -2144,7 +2205,24 @@ func (s *Service) TerminateCloudInstance(ctx context.Context, id int64, name str
 	if err != nil {
 		return nil, err
 	}
-	if err := s.autoscale.DrainInstanceAndRunner(ctx, inst.ID, "manual"); err != nil {
+	var refreshed *autoscale.CloudInstance
+	if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		as := s.autoscale.WithTx(tx)
+		if qerr := as.DrainInstanceAndRunner(ctx, inst.ID, "manual"); qerr != nil {
+			return qerr
+		}
+		got, gerr := as.GetInstance(ctx, inst.ID)
+		if gerr != nil {
+			got = inst
+		}
+		if aerr := store.Audit(ctx, tx, actor, "autoscaling.instance.terminate", map[string]any{
+			"id": got.ID, "name": got.Name,
+		}); aerr != nil {
+			return aerr
+		}
+		refreshed = got
+		return nil
+	}); err != nil {
 		if errors.Is(err, autoscale.ErrInvalidTransition) {
 			return nil, connect.NewError(connect.CodeFailedPrecondition,
 				fmt.Errorf("弹性实例 %s 当前状态为 %s，无法终止", inst.Name, inst.State))
@@ -2153,10 +2231,6 @@ func (s *Service) TerminateCloudInstance(ctx context.Context, id int64, name str
 			return nil, notFound("弹性实例 #%d 不存在", inst.ID)
 		}
 		return nil, err
-	}
-	refreshed, err := s.autoscale.GetInstance(ctx, inst.ID)
-	if err != nil {
-		refreshed = inst
 	}
 	prov, _ := s.autoscale.GetProvider(ctx, refreshed.ProviderID)
 	tpl, _ := s.autoscale.GetTemplate(ctx, refreshed.TemplateID)
@@ -2168,36 +2242,9 @@ func (s *Service) TerminateCloudInstance(ctx context.Context, id int64, name str
 	if tpl != nil {
 		tplVal = *tpl
 	}
-	s.auditBestEffort(ctx, actor, "autoscaling.instance.terminate", map[string]any{"id": refreshed.ID, "name": refreshed.Name})
 	s.kickAll()
 	detail := toCloudInstanceDetail(*refreshed, provVal, tplVal)
 	return &detail, nil
-}
-
-func (s *Service) listCacheDisksByTemplate(ctx context.Context, templateID int64, includeTerminal bool, limit int) ([]autoscale.CloudCacheDisk, error) {
-	const cols = `id, provider_id, template_id, name, zone, provider_ref, size_gb, disk_type,
-		state, attached_instance_id, boot_failures, cooldown_until, last_used_at, created_at, deleted_at, last_error`
-	q := `SELECT ` + cols + ` FROM cloud_cache_disks WHERE template_id=$1 ORDER BY last_used_at DESC, id DESC LIMIT $2`
-	if !includeTerminal {
-		q = `SELECT ` + cols + ` FROM cloud_cache_disks
-			WHERE template_id=$1 AND state IN ('creating','attached','idle','deleting')
-			ORDER BY last_used_at DESC, id DESC LIMIT $2`
-	}
-	rows, err := s.db.Query(ctx, q, templateID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []autoscale.CloudCacheDisk
-	for rows.Next() {
-		var d autoscale.CloudCacheDisk
-		if err := rows.Scan(&d.ID, &d.ProviderID, &d.TemplateID, &d.Name, &d.Zone, &d.ProviderRef, &d.SizeGB, &d.DiskType,
-			&d.State, &d.AttachedInstanceID, &d.BootFailures, &d.CooldownUntil, &d.LastUsedAt, &d.CreatedAt, &d.DeletedAt, &d.LastError); err != nil {
-			return nil, err
-		}
-		list = append(list, d)
-	}
-	return list, rows.Err()
 }
 
 func (s *Service) enrichCacheDiskDetails(
@@ -2287,7 +2334,7 @@ func (s *Service) ListCloudCacheDisks(ctx context.Context, includeTerminal bool,
 	}
 	var disks []autoscale.CloudCacheDisk
 	if filterTemplateID > 0 {
-		disks, err = s.listCacheDisksByTemplate(ctx, filterTemplateID, includeTerminal, limit)
+		disks, err = s.autoscale.ListCacheDisksByTemplate(ctx, filterTemplateID, includeTerminal, limit)
 	} else {
 		disks, err = s.autoscale.ListCacheDisks(ctx, includeTerminal, limit)
 	}
@@ -2337,7 +2384,26 @@ func (s *Service) DeleteCloudCacheDisk(ctx context.Context, name string, actor s
 	if err != nil {
 		return nil, err
 	}
-	if err := s.autoscale.MarkCacheDiskDeleting(ctx, disk.ID, manualCacheDiskDeleteReason); err != nil {
+	var refreshed *autoscale.CloudCacheDisk
+	if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		as := s.autoscale.WithTx(tx)
+		if qerr := as.MarkCacheDiskDeleting(ctx, disk.ID, manualCacheDiskDeleteReason); qerr != nil {
+			return qerr
+		}
+		got, gerr := as.GetCacheDisk(ctx, disk.ID)
+		if gerr != nil {
+			got = disk
+		}
+		if aerr := store.Audit(ctx, tx, actor, "cloud.cache_disk.delete", map[string]any{
+			"id": got.ID, "name": got.Name,
+			"provider_id": got.ProviderID, "template_id": got.TemplateID,
+			"zone": got.Zone, "previous_state": string(disk.State),
+		}); aerr != nil {
+			return aerr
+		}
+		refreshed = got
+		return nil
+	}); err != nil {
 		if errors.Is(err, autoscale.ErrNotFound) {
 			return nil, notFound("缓存数据盘 %s 不存在", name)
 		}
@@ -2350,10 +2416,6 @@ func (s *Service) DeleteCloudCacheDisk(ctx context.Context, name string, actor s
 		}
 		return nil, err
 	}
-	refreshed, err := s.autoscale.GetCacheDisk(ctx, disk.ID)
-	if err != nil {
-		refreshed = disk
-	}
 	prov, _ := s.autoscale.GetProvider(ctx, refreshed.ProviderID)
 	tpl, _ := s.autoscale.GetTemplate(ctx, refreshed.TemplateID)
 	var provVal autoscale.CloudProvider
@@ -2364,11 +2426,6 @@ func (s *Service) DeleteCloudCacheDisk(ctx context.Context, name string, actor s
 	if tpl != nil {
 		tplVal = *tpl
 	}
-	s.auditBestEffort(ctx, actor, "cloud.cache_disk.delete", map[string]any{
-		"id": refreshed.ID, "name": refreshed.Name,
-		"provider_id": refreshed.ProviderID, "template_id": refreshed.TemplateID,
-		"zone": refreshed.Zone, "previous_state": string(disk.State),
-	})
 	s.kickAll()
 	detail := toCloudCacheDiskDetail(*refreshed, provVal, tplVal, "")
 	return &detail, nil
@@ -2455,7 +2512,7 @@ func (s *Service) GetCloudOIDCInfo(ctx context.Context, ensureKey bool) (*CloudO
 	return s.buildCloudOIDCInfo(ctx, ensureKey)
 }
 
-// RotateCloudOIDCKey 轮换 Server OIDC 签名密钥（保留旧公钥于 retiring 重叠窗口）并写审计日志。
+// RotateCloudOIDCKey 轮换 Server OIDC 签名密钥（保留旧公钥于 retiring 重叠窗口）并同事务写审计日志。
 func (s *Service) RotateCloudOIDCKey(ctx context.Context, actor string) (*CloudOIDCInfo, error) {
 	if err := s.requireOIDC(); err != nil {
 		return nil, err
@@ -2463,16 +2520,12 @@ func (s *Service) RotateCloudOIDCKey(ctx context.Context, actor string) (*CloudO
 	if err := s.requireMasterKey(); err != nil {
 		return nil, err
 	}
-	meta, err := s.oidc.RotateKey(ctx)
-	if err != nil {
+	if _, err := s.oidc.RotateKeyWithTx(ctx, func(ctx context.Context, tx pgx.Tx, meta oidc.KeyMeta) error {
+		return store.Audit(ctx, tx, actor, "autoscaling.oidc.rotate", map[string]any{
+			"active_kid": meta.Kid, "alg": meta.Alg,
+		})
+	}); err != nil {
 		return nil, err
 	}
-	info, err := s.buildCloudOIDCInfo(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	s.auditBestEffort(ctx, actor, "autoscaling.oidc.rotate", map[string]any{
-		"active_kid": meta.Kid, "alg": meta.Alg,
-	})
-	return info, nil
+	return s.buildCloudOIDCInfo(ctx, false)
 }

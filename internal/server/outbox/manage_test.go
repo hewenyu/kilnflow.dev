@@ -51,26 +51,42 @@ func TestList(t *testing.T) {
 	}
 }
 
-// TestRetry：手动重试把记录重新排队（pending、清零次数、立即投递），之后由 worker 照常投递；记录不存在时返回 ErrNotFound。
+// TestRetry：手动重试把 dead/pending 记录重新排队（pending、清零次数与 last_error、立即投递），之后由 worker 照常投递；
+// 记录不存在返回 ErrNotFound，已完成返回 ErrNotRetryable。
 func TestRetry(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	n := h.newItem()
 	h.enqueue(n)
 	key := testKey(n)
-	h.exec(`UPDATE outbox SET state='dead', attempts=20, next_attempt_at=now()+interval '1 day' WHERE dedupe_key=$1`, key)
+	h.exec(`UPDATE outbox SET state='dead', attempts=20, last_error='boom', next_attempt_at=now()+interval '1 day' WHERE dedupe_key=$1`, key)
 	id := h.mustRow(key).ID
 
 	h.tx(func(tx pgx.Tx) error { return Retry(h.ctx, tx, id) })
-	if r := h.mustRow(key); r.State != store.OutboxPending || r.Attempts != 0 {
-		t.Fatalf("重试后 = %+v，期望 pending、attempts=0", r)
+	if r := h.mustRow(key); r.State != store.OutboxPending || r.Attempts != 0 || r.LastError != "" {
+		t.Fatalf("重试 dead 后 = %+v，期望 pending、attempts=0、last_error 为空", r)
 	}
+
+	// pending 退避中的记录也可手动立即重试并清掉旧错误
+	h.exec(`UPDATE outbox SET state='pending', attempts=3, last_error='temp', next_attempt_at=now()+interval '1 hour' WHERE dedupe_key=$1`, key)
+	h.tx(func(tx pgx.Tx) error { return Retry(h.ctx, tx, id) })
+	if r := h.mustRow(key); r.State != store.OutboxPending || r.Attempts != 0 || r.LastError != "" {
+		t.Fatalf("重试 pending 后 = %+v，期望 pending、attempts=0、last_error 为空", r)
+	}
+
 	h.deliver()
 	if r := h.mustRow(key); r.State != store.OutboxDone {
 		t.Fatalf("重试后投递 = %+v，期望 done", r)
 	}
 	if c := h.checks(testExternalID(n)); c != 1 {
 		t.Fatalf("Check Run 有 %d 个，期望 1 个", c)
+	}
+
+	if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error { return Retry(h.ctx, tx, id) }); !errors.Is(err, ErrNotRetryable) {
+		t.Fatalf("重试 done 记录：%v，期望 ErrNotRetryable", err)
+	}
+	if r := h.mustRow(key); r.State != store.OutboxDone {
+		t.Fatalf("拒绝重试后 done 状态不应改变：%+v", r)
 	}
 
 	err := h.db.Tx(h.ctx, func(tx pgx.Tx) error { return Retry(h.ctx, tx, 987654) })

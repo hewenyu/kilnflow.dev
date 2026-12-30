@@ -15,6 +15,7 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1/apiv1connect"
+	"github.com/hewenyu/kilnflow.dev/internal/endpoint"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 )
 
@@ -129,6 +130,10 @@ func authed(token string) connect.UnaryInterceptorFunc {
 	}
 }
 
+func validateServerURL(raw string) error {
+	return endpoint.Check(raw, "Server 地址")
+}
+
 func newClient(c cliConfig, timeout time.Duration) apiv1connect.AdminServiceClient {
 	hc := &http.Client{Timeout: timeout, CheckRedirect: gh.SafeRedirect}
 	return apiv1connect.NewAdminServiceClient(hc, c.Server, connect.WithInterceptors(authed(c.Token)))
@@ -147,6 +152,9 @@ func (a *app) client() (apiv1connect.AdminServiceClient, error) {
 			NextSteps: []string{"kiln login --server https://kiln.example.com"},
 			ExitCode:  exitError,
 		}
+	}
+	if err := validateServerURL(c.Server); err != nil {
+		return nil, err
 	}
 	a.server = c.Server
 	return newClient(c, apiTimeout), nil

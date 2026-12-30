@@ -63,9 +63,9 @@
 * **开关与装箱规划**：L0 全局（`kv` `autoscaling.enabled`，默认关）→ L1 云账号 `enabled` → L2 模板 `scale_mode`（`off`/`missing_only`/`auto`）。纯函数规划将 pending 装入常驻、在线临时与启动中（`creating`/`booting`）容量池并扣仓库/矩阵配额；余项分**硬缺口**（零宽限：无在线未暂停常驻机空载可容）与**溢出**（`auto` 且超 `queue_grace_seconds`），按摊薄成本、剩余容量、优先级与 ID 选型。
 * **意图与回收（C19）**：同事务写 `cloud_instances` 与绑名、≥ 启动超时（默认 15m）的一次性令牌再调云 API；多区缺货回退，全区缺货冷却；删 VM 前核验 `managed-by=kiln` 与 `kiln-cluster`。`run-ephemeral`（禁自升级）按空闲（10m）、首次零任务（5m）、最大存活（6h）及 GCP 30s 抢占（报 `infra.preempted` 重试并 drain）调 `Retire` 并可 `--poweroff-on-exit`；控制器管超时回收、终止、删 VM、归档与 5m 孤儿对账。
 * **持久化缓存数据盘**：模板启用后挂独立 `autoDelete: false` 盘（命名 `kiln-cache-<slug>-<8hex>` ≤63 字节，三标签 `managed-by=kiln`、`kiln-cluster`、`kiln-disk-role=cache`，留空盘型继承 `disk_type`）；`cloud_cache_disks` 库层约束单实例独占与 `attached_instance_id ON DELETE RESTRICT`：
-  * **同区复用与原子建盘**：扩容复用单 `cloud_instances` 意图行，优先 `FOR UPDATE SKIP LOCKED` 认领兼容 `idle` 盘并在其区建机；遇 `ErrDiskInUse` 回 `idle` 冷却 15s（不罚模板），遇 `ErrNotFound` 标 `deleted`，缺货/配额除区换 `request_id` 回退；无可用盘则写 `creating` 盘意图经 `initializeParams` 一步原子新建。
+  * **同区复用与原子建盘**：扩容复用单 `cloud_instances` 意图行，优先 `FOR UPDATE SKIP LOCKED` 认领兼容 `idle` 盘并在其区建机；遇 `ErrDiskInUse` 回 `idle` 冷却 15s（不罚模板），遇 `ErrNotFound` 标 `deleted`，缺货/配额除区换 `request_id` 回退；无可用盘写 `creating` 意图经 `initializeParams` 原子新建，并按 `ListDisks` 周期补确认。
   * **熔断与淘汰**：`Enroll` 同事务清零 `boot_failures` 并刷 `last_used_at`；未上线即毁递增，**`boot_failures >= 2` 解绑直转 `deleting`**。每轮依序执行实例回收 → 策略淘汰（关闭/改规格/改盘型/删区，或非终态盘超 `max_instances` 按 `last_used_at ASC` 淘汰多余 `idle` 盘，不动挂载盘）→ 删盘 → 扩容 → 孤儿对账；闲置过期归 `retention`（见 [05 [K-CI-STORE]](05-ci-store.md#12-保留期限总表c10)）。
-  * **删盘校验与守卫**：`DeleteDisk` 前 `GET` 核验三标签且 `users` 为空（非空重试）；5m 孤儿对账清非库内活跃、无 `users` 且超宽限盘；有非终态盘时禁删模板/账号或改项目/集群标签/认证模式。
+  * **删盘校验与守卫**：`DeleteDisk` 前 `GET` 核验三标签且 `users` 为空（非空重试）；5m 孤儿对账清非库内活跃、无 `users` 且超宽限盘；有非终态盘禁删模板/账号或改项目/集群标签/认证模式；删账号查远端实例与盘（瞬态阻断，鉴权跳过记审计）。
 * **GCP 条件 IAM 兼容**：`DiagnoseConnection` 以只读 `ListDisks` 探测 `compute.disks.list`（不将条件磁盘写权限纳入 `testIamPermissions`）；仅账号存在启用缓存盘模板时缺失升级 `failed` 报错，否则标 `unverified` 不阻断。
 
 

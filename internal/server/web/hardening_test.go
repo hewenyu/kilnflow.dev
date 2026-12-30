@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -43,6 +44,81 @@ func TestLoginRateLimiterAndReset(t *testing.T) {
 
 	now = now.Add(loginFailureWindow + time.Second)
 	wantRedirect(t, "窗口过期后恢复登录", post("203.0.113.10", testAdminToken), "/")
+}
+
+func TestLoginTrustedProxiesAndAuditIP(t *testing.T) {
+	t.Parallel()
+
+	postXFF := func(e *webEnv, remoteAddr, xff, tok string) *httptest.ResponseRecorder {
+		form := url.Values{"token": {tok}}
+		r := httptest.NewRequest(http.MethodPost, "https://kiln.example.com/login", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set(uiHeader, "1")
+		r.RemoteAddr = remoteAddr
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		w := httptest.NewRecorder()
+		e.mux.ServeHTTP(w, r)
+		return w
+	}
+
+	t.Run("未配置可信代理时忽略伪造 XFF", func(t *testing.T) {
+		t.Parallel()
+		e := newWebEnv(t)
+		now := time.Unix(1700000000, 0)
+		e.d.loginLimiter = newLoginLimiter(func() time.Time { return now })
+
+		for i := range loginMaxFailures {
+			xff := fmt.Sprintf("198.51.100.%d", i+1)
+			wantStatus(t, fmt.Sprintf("第 %d 次伪造 XFF 错误登录", i+1), postXFF(e, "127.0.0.1:1234", xff, "wrong"), http.StatusUnauthorized)
+		}
+		wantStatus(t, "按 RemoteAddr 限流返回 429", postXFF(e, "127.0.0.1:1234", "203.0.113.9", testAdminToken), http.StatusTooManyRequests)
+	})
+
+	t.Run("配置可信代理后按真实客户端 IP 限流并记审计日志", func(t *testing.T) {
+		t.Parallel()
+		e := newWebEnv(t)
+		now := time.Unix(1700000000, 0)
+		e.d.loginLimiter = newLoginLimiter(func() time.Time { return now })
+		e.d.cfg.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+
+		for i := range loginMaxFailures {
+			wantStatus(t, fmt.Sprintf("攻击者第 %d 次错密", i+1), postXFF(e, "127.0.0.1:1234", "198.51.100.7", "wrong"), http.StatusUnauthorized)
+		}
+		wantStatus(t, "攻击者 IP 被限流", postXFF(e, "127.0.0.1:1234", "198.51.100.7", testAdminToken), http.StatusTooManyRequests)
+		wantRedirect(t, "管理员从另一 IP 正常登录", postXFF(e, "127.0.0.1:1234", "203.0.113.9", testAdminToken), "/")
+
+		audits := e.audits("login")
+		if len(audits) != 1 || audits[0].Detail["ip"] != "203.0.113.9" {
+			t.Fatalf("登录审计日志应记录真实客户端 IP：%+v", audits)
+		}
+	})
+
+	t.Run("多跳反代链含伪造前缀与非法项回退", func(t *testing.T) {
+		t.Parallel()
+		e := newWebEnv(t)
+		e.d.cfg.TrustedProxies = []netip.Prefix{
+			netip.MustParsePrefix("127.0.0.1/32"),
+			netip.MustParsePrefix("10.0.0.0/8"),
+		}
+		r := httptest.NewRequest(http.MethodPost, "https://kiln.example.com/login", nil)
+		r.RemoteAddr = "127.0.0.1:5555"
+		r.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.42, 10.0.0.5")
+		if got := e.d.clientIP(r); got != "203.0.113.42" {
+			t.Fatalf("多跳 XFF 解析 = %q，期望 203.0.113.42", got)
+		}
+
+		r.Header.Set("X-Forwarded-For", "1.2.3.4, not-an-ip")
+		if got := e.d.clientIP(r); got != "127.0.0.1" {
+			t.Fatalf("非法 XFF 应回退 RemoteAddr，实际 = %q", got)
+		}
+
+		r.Header.Set("X-Forwarded-For", "10.0.0.2, 10.0.0.5")
+		if got := e.d.clientIP(r); got != "127.0.0.1" {
+			t.Fatalf("全为可信代理时应回退 RemoteAddr，实际 = %q", got)
+		}
+	})
 }
 
 func TestPostFormBodySizeLimit(t *testing.T) {

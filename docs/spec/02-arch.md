@@ -94,7 +94,7 @@
 
 * **部分索引字面量约定**：`jobs_pending`、`jobs_leased`、`runs_concurrency` 等部分索引条件为字面量，查询 SQL 中的状态值必须写字面量而非 `$1` 参数，否则无法命中索引。
 * **按 commit 索引**：`runs` 永久保留，建立 `(repo_id, sha)` 索引（`runs_repo_sha`），防止历史增长拖慢 PR 查验。
-* **单实例现状**：进程内唤醒使用 `notify.Hub`（未用 Postgres `LISTEN/NOTIFY`）；生产注册 9 个后台循环（`ingest`、`outbox`、`engine-sweeper`、`publish`、`reconcile`、`retention`、`autoscale`、`mergequeue`、`autotag`），其中合并队列、自动打 tag 使用仓库级 advisory lock，弹性伸缩控制器 `ci/autoscale` 使用全局 advisory lock（`kiln:ci-autoscale`）。
+* **单实例现状**：进程内唤醒使用 `notify.Hub`（未用 Postgres `LISTEN/NOTIFY`）；生产注册 9 个后台循环（`ingest`、`outbox`、`engine-sweeper`、`publish`、`reconcile`、`retention`、`autoscale`、`mergequeue`、`autotag`），其中 `outbox` 在单实例内按 `kind` 分车道有限并发投递并以内存集合去重在途记录（`mergequeue.repo`/`autotag.repo` 允许多仓库并行，其余类型单车道保同 installation 限流首次探测），合并队列、自动打 tag 使用仓库级 advisory lock，弹性伸缩控制器 `ci/autoscale` 使用全局 advisory lock（`kiln:ci-autoscale`）。
 
 
 ---
@@ -129,7 +129,7 @@
 
 * GitHub App OAuth 登录：`KILN_ADMINS`（全权限）、`KILN_USERS`（查看、启动、重跑、取消），名单外拒绝。
 * **管理员绑定（C11）**：首登 admin token 后在“设置 → 登录与身份”绑定 GitHub 账号（按 ID 识别），经 GitHub 成功登录后可关闭 Dashboard token 登录（CLI 仍用 admin token，`kiln admin token-login on` 恢复）。
-* 权限每请求实时重算（会话 7 天）；登录 OAuth state 绑定 `HttpOnly` cookie 防登录 CSRF；`POST /logout` 校验 CSRF；页面 JSON 须带 `X-Kiln-UI: 1`；禁止 iframe 嵌入（`X-Frame-Options: DENY`、`frame-ancestors 'none'`）；管理写操作全部记审计日志。
+* 权限每请求实时重算（会话 7 天）；登录 OAuth state 绑定 `HttpOnly` cookie 防登录 CSRF；`POST /logout` 校验 CSRF；页面 JSON 须带 `X-Kiln-UI: 1`；禁止 iframe 嵌入（`X-Frame-Options: DENY`、`frame-ancestors 'none'`）；管理写操作与审计日志同事务提交（跨外部 API 的同步、对账与连通性诊断按 best-effort 记录）。
 
 ### 5.5 自托管 OIDC 与弹性云凭据
 

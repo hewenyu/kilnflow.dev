@@ -82,14 +82,6 @@ func (t *TagConfig) PrefixOr() string {
 	return *t.Prefix
 }
 
-// BranchOr 返回发版分支：显式配置时是 tag.branch，否则是 defaultBranch（仓库在合并那一刻的默认分支，PLAN #29.4）。
-func (t *TagConfig) BranchOr(defaultBranch string) string {
-	if t != nil && t.Branch != nil {
-		return *t.Branch
-	}
-	return defaultBranch
-}
-
 // AllowedBranches 返回允许合并队列 / 自动入队的目标分支（PLAN #28.5）：配置了 branches 时是它，否则只有仓库默认分支。
 // 合并队列和自动入队都只通过它判断，保证两处的规则一致。
 func (c *Config) AllowedBranches(defaultBranch string) []string {

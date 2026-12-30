@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -41,52 +42,106 @@ type Deps struct {
 	Log *slog.Logger
 }
 
-// Worker 是 outbox 的投递 worker（v0 单实例，串行投递）。
+// Worker 是 outbox 的投递 worker（单实例内按 kind 分车道有限并发，内存去重在途记录）。
 type Worker struct {
 	db  *store.DB
 	hub *notify.Hub
 	log *slog.Logger
-	// handlers 是各领域注册的记录类型的处理函数（Handle），在 Run 之前注册。
-	handlers map[string]Handler
+	// handlers 是各领域注册的记录类型的处理函数（Handle / HandleConcurrent），在 Run 之前注册。
+	handlers   map[string]Handler
+	laneLimits map[string]int
 	// stateTimeout 是记录投递结果的时限；测试中可调小，验证慢投递返回后仍能落盘。
 	stateTimeout time.Duration
+
+	mu         sync.Mutex
+	inflight   map[int64]struct{}
+	laneActive map[string]int
+	completed  uint64
+	doneCh     chan struct{}
+	wg         sync.WaitGroup
 }
 
 // Handler 投递一条记录：payload 是写入时的 payload。返回错误时按退避重试。
 type Handler func(ctx context.Context, payload []byte) error
 
-// Handle 注册记录类型 kind 的处理函数（例如 CI 的 Check Run、合并队列）。必须在 Run 之前调用。
+// Handle 注册记录类型 kind 的处理函数（单车道串行投递）。必须在 Run 之前调用。
 func (w *Worker) Handle(kind string, h Handler) {
+	w.HandleConcurrent(kind, 1, h)
+}
+
+// HandleConcurrent 注册记录类型 kind 的处理函数并指定该类型的最大并发数（小于 1 时退化为串行）。必须在 Run 之前调用。
+func (w *Worker) HandleConcurrent(kind string, limit int, h Handler) {
+	if limit < 1 {
+		limit = 1
+	}
 	if w.handlers == nil {
 		w.handlers = map[string]Handler{}
 	}
+	if w.laneLimits == nil {
+		w.laneLimits = map[string]int{}
+	}
 	w.handlers[kind] = h
+	w.laneLimits[kind] = limit
 }
 
 // NewWorker 返回投递 worker。
 func NewWorker(d Deps) *Worker {
-	return &Worker{db: d.DB, hub: d.Hub, log: d.Log, stateTimeout: stateTimeout}
+	return &Worker{
+		db:           d.DB,
+		hub:          d.Hub,
+		log:          d.Log,
+		stateTimeout: stateTimeout,
+		inflight:     map[int64]struct{}{},
+		laneActive:   map[string]int{},
+		doneCh:       make(chan struct{}, 1),
+	}
 }
 
-// Run 循环投递 outbox 记录，直到 ctx 结束。
+// Run 循环投递 outbox 记录，直到 ctx 结束并等待在途投递完成结果落盘。
 func (w *Worker) Run(ctx context.Context) {
 	t := time.NewTicker(pollInterval)
 	defer t.Stop()
+	defer w.wg.Wait()
 	for {
-		for w.deliverBatch(ctx) > 0 {
+		for ctx.Err() == nil {
+			seq := w.completedSeq()
+			if w.dispatchBatch(ctx) > 0 || w.completedSeq() != seq {
+				continue
+			}
+			break
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		case <-w.hub.Outbox():
+		case <-w.doneCh:
 		}
 	}
 }
 
-// DeliverDue 投递全部到期的记录（模块测试用：不等投递循环）。
+// DeliverDue 投递全部到期的记录并等待在途投递完成（模块测试用：不等投递循环）。
 func (w *Worker) DeliverDue(ctx context.Context) {
-	for w.deliverBatch(ctx) > 0 {
+	defer w.wg.Wait()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		seq := w.completedSeq()
+		if w.dispatchBatch(ctx) > 0 {
+			continue
+		}
+		if w.completedSeq() != seq {
+			continue
+		}
+		if !w.hasInflight() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.doneCh:
+		}
 	}
 }
 
@@ -100,9 +155,78 @@ type pendingItem struct {
 	Updated time.Time
 }
 
-func (w *Worker) deliverBatch(ctx context.Context) int {
+func (w *Worker) limitFor(kind string) int {
+	if lim := w.laneLimits[kind]; lim > 1 {
+		return lim
+	}
+	return 1
+}
+
+func (w *Worker) snapshotDispatch() ([]int64, []string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	inflightIDs := make([]int64, 0, len(w.inflight))
+	for id := range w.inflight {
+		inflightIDs = append(inflightIDs, id)
+	}
+	fullKinds := make([]string, 0, len(w.laneActive))
+	for kind, n := range w.laneActive {
+		if n >= w.limitFor(kind) {
+			fullKinds = append(fullKinds, kind)
+		}
+	}
+	return inflightIDs, fullKinds
+}
+
+func (w *Worker) tryAcquire(it pendingItem) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, busy := w.inflight[it.ID]; busy {
+		return false
+	}
+	if w.laneActive[it.Kind] >= w.limitFor(it.Kind) {
+		return false
+	}
+	w.inflight[it.ID] = struct{}{}
+	w.laneActive[it.Kind]++
+	return true
+}
+
+func (w *Worker) release(it pendingItem) {
+	w.mu.Lock()
+	delete(w.inflight, it.ID)
+	if n := w.laneActive[it.Kind] - 1; n > 0 {
+		w.laneActive[it.Kind] = n
+	} else {
+		delete(w.laneActive, it.Kind)
+	}
+	w.completed++
+	w.mu.Unlock()
+	select {
+	case w.doneCh <- struct{}{}:
+	default:
+	}
+}
+
+func (w *Worker) hasInflight() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.inflight) > 0
+}
+
+func (w *Worker) completedSeq() uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.completed
+}
+
+func (w *Worker) dispatchBatch(ctx context.Context) int {
+	inflightIDs, fullKinds := w.snapshotDispatch()
 	rows, err := w.db.Query(ctx, `SELECT id, coalesce(dedupe_key,''), kind, payload, attempts, updated_at FROM outbox
-		WHERE state='pending' AND next_attempt_at <= now() ORDER BY id LIMIT $1`, batchSize)
+		WHERE state='pending' AND next_attempt_at <= now()
+		  AND NOT (id = ANY($2))
+		  AND NOT (kind = ANY($3))
+		ORDER BY id LIMIT $1`, batchSize, inflightIDs, fullKinds)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Error("读取 outbox", "err", err)
@@ -116,13 +240,21 @@ func (w *Worker) deliverBatch(ctx context.Context) int {
 		}
 		return 0
 	}
+	dispatched := 0
 	for _, it := range items {
 		if ctx.Err() != nil {
-			return 0
+			break
 		}
-		w.deliverOne(ctx, it)
+		if !w.tryAcquire(it) {
+			continue
+		}
+		dispatched++
+		w.wg.Go(func() {
+			defer w.release(it)
+			w.deliverOne(ctx, it)
+		})
 	}
-	return len(items)
+	return dispatched
 }
 
 // deliverOne 投递一条 outbox 记录并更新它的状态。记录结果的写入用不随 worker 退出取消的 context：请求已经有结果时
@@ -176,15 +308,21 @@ func (w *Worker) recordInterrupted(ctx context.Context, it pendingItem, err erro
 	}
 }
 
-// recordFailure 记录一次投递失败。投递期间记录被重新写入（手动重试、新的报告）时 updated_at 不符，什么也不改。
+// recordFailure 记录一次投递失败。投递期间记录被并发重入队（updated_at 变了）时，不置 dead，但保底保留退避与错误信息，避免 0ms 热循环。
 func (w *Worker) recordFailure(ctx context.Context, it pendingItem, state string, tries int, msg string, backoff time.Duration) error {
+	query := `UPDATE outbox SET state=$2, attempts=$3, last_error=$4, next_attempt_at=now()+make_interval(secs => $5)
+		WHERE id=$1 AND updated_at=$6`
 	if state == store.OutboxDead {
-		_, err := w.db.Exec(ctx, `UPDATE outbox SET state=$2, attempts=$3, last_error=$4, next_attempt_at=now()+make_interval(secs => $5), updated_at=now()
-			WHERE id=$1 AND updated_at=$6`, it.ID, state, tries, msg, backoff.Seconds(), it.Updated)
+		query = `UPDATE outbox SET state=$2, attempts=$3, last_error=$4, next_attempt_at=now()+make_interval(secs => $5), updated_at=now()
+			WHERE id=$1 AND updated_at=$6`
+	}
+	tag, err := w.db.Exec(ctx, query, it.ID, state, tries, msg, backoff.Seconds(), it.Updated)
+	if err != nil || tag.RowsAffected() > 0 {
 		return err
 	}
-	_, err := w.db.Exec(ctx, `UPDATE outbox SET state=$2, attempts=$3, last_error=$4, next_attempt_at=now()+make_interval(secs => $5)
-		WHERE id=$1 AND updated_at=$6`, it.ID, state, tries, msg, backoff.Seconds(), it.Updated)
+	_, err = w.db.Exec(ctx, `UPDATE outbox SET attempts=greatest(attempts, $2), last_error=coalesce(last_error, $3),
+		next_attempt_at=greatest(next_attempt_at, now()+make_interval(secs => $4))
+		WHERE id=$1 AND state='pending'`, it.ID, min(tries, maxTries-1), msg, backoff.Seconds())
 	return err
 }
 
@@ -198,8 +336,8 @@ func (w *Worker) deferRateLimited(ctx context.Context, it pendingItem, rl *gh.Ra
 	} else {
 		w.log.Debug("outbox 推迟到 GitHub 限流恢复", "key", it.Key, "installation", rl.Installation, "until", rl.Until)
 	}
-	if _, err := w.db.Exec(ctx, `UPDATE outbox SET last_error=$2, next_attempt_at=greatest($3::timestamptz, now()) WHERE id=$1 AND updated_at=$4`,
-		it.ID, shorten.Text(rl.Error(), maxErrorLen), rl.Until, it.Updated); err != nil {
+	if _, err := w.db.Exec(ctx, `UPDATE outbox SET last_error=$2, next_attempt_at=greatest(next_attempt_at, $3::timestamptz, now()) WHERE id=$1 AND state='pending'`,
+		it.ID, shorten.Text(rl.Error(), maxErrorLen), rl.Until); err != nil {
 		w.log.Warn("更新 outbox 状态", "key", it.Key, "err", err)
 	}
 }

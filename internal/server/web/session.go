@@ -10,7 +10,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -349,7 +351,7 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 		d.serverError(w, r, err)
 		return
 	}
-	ip := clientIP(r)
+	ip := d.clientIP(r)
 	status := http.StatusUnauthorized
 	switch {
 	case !p.TokenLogin:
@@ -378,7 +380,7 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 		se.Login, se.ID = bind.GitHubLogin, bind.GitHubID
 	}
 	d.setSession(w, se)
-	d.auditBestEffort(r.Context(), se.Login, "login", map[string]any{"via": viaToken, "ip": r.RemoteAddr})
+	d.auditBestEffort(r.Context(), se.Login, "login", map[string]any{"via": viaToken, "ip": ip})
 	d.redirect(w, r, p.Next)
 }
 
@@ -466,12 +468,46 @@ func (l *loginLimiter) reset(ip string) {
 	l.mu.Unlock()
 }
 
-func clientIP(r *http.Request) string {
+func (d *Dashboard) isTrustedProxy(addr netip.Addr) bool {
+	for _, p := range d.cfg.TrustedProxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Dashboard) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
+	if err != nil || host == "" {
+		host = r.RemoteAddr
+	}
+	remote, err := netip.ParseAddr(host)
+	if err != nil {
 		return host
 	}
-	return r.RemoteAddr
+	remote = remote.Unmap()
+	if !d.isTrustedProxy(remote) {
+		return remote.String()
+	}
+	var hops []string
+	for _, header := range r.Header.Values("X-Forwarded-For") {
+		for part := range strings.SplitSeq(header, ",") {
+			hops = append(hops, strings.TrimSpace(part))
+		}
+	}
+	for _, raw := range slices.Backward(hops) {
+		addr, err := netip.ParseAddr(raw)
+		if err != nil {
+			return remote.String()
+		}
+		addr = addr.Unmap()
+		if d.isTrustedProxy(addr) {
+			continue
+		}
+		return addr.String()
+	}
+	return remote.String()
 }
 
 // handleLogout 退出登录：清除会话 cookie 后跳转到登录页。只接受同站 POST 并校验 CSRF；
@@ -654,7 +690,7 @@ func (d *Dashboard) handleOAuthCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	d.setSession(w, session{Login: login, ID: id, Via: viaGitHub})
-	d.auditBestEffort(r.Context(), login, "login", map[string]any{"via": viaGitHub, "ip": r.RemoteAddr})
+	d.auditBestEffort(r.Context(), login, "login", map[string]any{"via": viaGitHub, "ip": d.clientIP(r)})
 	http.Redirect(w, r, next, http.StatusSeeOther) //nolint:gosec // next 已经过 safeNext，只允许站内路径
 }
 

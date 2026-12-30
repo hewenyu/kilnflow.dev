@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
 	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
@@ -153,10 +156,10 @@ func TestStoreProviderCRUD(t *testing.T) {
 		t.Fatalf("创建结果异常：%+v", p1)
 	}
 
-	updated, err := s.UpdateProvider(ctx, p1.ID, ProviderInput{
+	updated, err := s.UpdateProviderGuarded(ctx, p1.ID, ProviderInput{
 		Name: "gcp-prod-renamed", Kind: "gcp", Enabled: false, MaxInstances: 8,
 		Config: json.RawMessage(`{"project_id":"demo-2"}`),
-	})
+	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +185,7 @@ func TestStoreProviderCRUD(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Fatalf("ListProviders 异常：len=%d err=%v", len(list), err)
 	}
-	if err := s.DeleteProvider(ctx, p1.ID); err != nil {
+	if err := s.DeleteProviderGuarded(ctx, p1.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.GetProvider(ctx, p1.ID); !errors.Is(err, ErrNotFound) {
@@ -219,14 +222,14 @@ func TestStoreKeylessProviderLifecycle(t *testing.T) {
 	}
 
 	// 更新无密钥云账号配置与 hint。
-	updated, err := s.UpdateProvider(ctx, p.ID, ProviderInput{
+	updated, err := s.UpdateProviderGuarded(ctx, p.ID, ProviderInput{
 		Name:            "gcp-wif",
 		Kind:            "gcp",
 		Enabled:         true,
 		MaxInstances:    6,
 		Config:          json.RawMessage(`{"project_id":"demo-2","auth_mode":"wif_oidc"}`),
 		CredentialsHint: "wif:sa2@demo-2.iam.gserviceaccount.com (sub:kiln:cloud:gcp:gcp-wif)",
-	})
+	}, false)
 	if err != nil {
 		t.Fatalf("更新无密钥云账号失败：%v", err)
 	}
@@ -246,7 +249,7 @@ func TestStoreKeylessProviderLifecycle(t *testing.T) {
 	if err != nil || !pKey.HasCredentials || pKey.CredentialsHint != "old@demo (key:12345678)" {
 		t.Fatalf("创建密钥账号失败：p=%+v err=%v", pKey, err)
 	}
-	if _, err := s.UpdateProvider(ctx, pKey.ID, ProviderInput{
+	if _, err := s.UpdateProviderGuarded(ctx, pKey.ID, ProviderInput{
 		Name:             "gcp-migrate",
 		Kind:             "gcp",
 		Enabled:          true,
@@ -254,19 +257,19 @@ func TestStoreKeylessProviderLifecycle(t *testing.T) {
 		Credentials:      []byte(`{"private_key":"conflict"}`),
 		CredentialsHint:  "conflict",
 		ClearCredentials: true,
-	}); err == nil {
+	}, false); err == nil {
 		t.Fatal("ClearCredentials=true 与非空 Credentials 冲突时应失败")
 	}
-	if _, err := s.UpdateProvider(ctx, pKey.ID, ProviderInput{
+	if _, err := s.UpdateProviderGuarded(ctx, pKey.ID, ProviderInput{
 		Name:             "gcp-migrate",
 		Kind:             "gcp",
 		Enabled:          true,
 		MaxInstances:     2,
 		ClearCredentials: true,
-	}); err == nil {
+	}, false); err == nil {
 		t.Fatal("ClearCredentials=true 且无 CredentialsHint 应失败")
 	}
-	migrated, err := s.UpdateProvider(ctx, pKey.ID, ProviderInput{
+	migrated, err := s.UpdateProviderGuarded(ctx, pKey.ID, ProviderInput{
 		Name:             "gcp-migrate",
 		Kind:             "gcp",
 		Enabled:          true,
@@ -274,7 +277,7 @@ func TestStoreKeylessProviderLifecycle(t *testing.T) {
 		Config:           json.RawMessage(`{"project_id":"demo","auth_mode":"wif_oidc"}`),
 		CredentialsHint:  "wif:sa@demo (sub:kiln:cloud:gcp:gcp-migrate)",
 		ClearCredentials: true,
-	})
+	}, false)
 	if err != nil {
 		t.Fatalf("切换为无密钥模式失败：%v", err)
 	}
@@ -342,16 +345,16 @@ func TestStoreTemplateCRUDAndControls(t *testing.T) {
 		t.Fatalf("清除冷却后读取异常：%+v err=%v", got, err)
 	}
 
-	upd, err := s.UpdateTemplate(ctx, t1.ID, TemplateInput{
+	upd, err := s.UpdateTemplateGuarded(ctx, t1.ID, TemplateInput{
 		ProviderID: p.ID, Name: "win-ondemand-4c", Pool: "win", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"windows/amd64"}, Executors: []string{"host", "msvc"},
 		CPU: 4, MemoryBytes: 16 * testGiB, MaxJobs: 2, Spot: false, HourlyCostUSD: 0.32, Priority: 20, MaxInstances: 4, QueueGraceSeconds: 30,
-	})
+	}, false)
 	if err != nil || upd.Name != "win-ondemand-4c" || upd.Spot || upd.Pool != "win" || upd.MaxJobs != 2 {
-		t.Fatalf("UpdateTemplate 异常：%+v err=%v", upd, err)
+		t.Fatalf("UpdateTemplateGuarded 异常：%+v err=%v", upd, err)
 	}
 
-	if err := s.DeleteTemplate(ctx, t2.ID); err != nil {
+	if err := s.DeleteTemplateGuarded(ctx, t2.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.GetTemplate(ctx, t2.ID); !errors.Is(err, ErrNotFound) {
@@ -768,7 +771,7 @@ func TestStoreTemplateCacheDiskConfig(t *testing.T) {
 	disabledKeep := base
 	disabledKeep.CacheDiskEnabled = false
 	disabledKeep.CacheDiskSizeGB = 120
-	upd, err := s.UpdateTemplate(ctx, tpl.ID, disabledKeep)
+	upd, err := s.UpdateTemplateGuarded(ctx, tpl.ID, disabledKeep, false)
 	if err != nil || upd.CacheDiskEnabled || upd.CacheDiskSizeGB != 120 {
 		t.Fatalf("关闭缓存盘保留容量异常：upd=%+v err=%v", upd, err)
 	}
@@ -776,13 +779,13 @@ func TestStoreTemplateCacheDiskConfig(t *testing.T) {
 	disabledZero := base
 	disabledZero.CacheDiskEnabled = false
 	disabledZero.CacheDiskSizeGB = 0
-	upd, err = s.UpdateTemplate(ctx, tpl.ID, disabledZero)
+	upd, err = s.UpdateTemplateGuarded(ctx, tpl.ID, disabledZero, false)
 	if err != nil || upd.CacheDiskEnabled || upd.CacheDiskSizeGB != 0 {
 		t.Fatalf("关闭缓存盘容量置 0 异常：upd=%+v err=%v", upd, err)
 	}
 
-	if _, err := s.UpdateTemplate(ctx, tpl.ID, badZero); err == nil {
-		t.Fatal("UpdateTemplate 启用缓存盘且容量为 0 应拒绝")
+	if _, err := s.UpdateTemplateGuarded(ctx, tpl.ID, badZero, false); err == nil {
+		t.Fatal("UpdateTemplateGuarded 启用缓存盘且容量为 0 应拒绝")
 	}
 }
 
@@ -1331,11 +1334,11 @@ func TestStoreFinalizeTerminatedInstanceIncompatibleDisk(t *testing.T) {
 	if err := s.ConfirmCacheDiskAttached(ctx, d2.ID, "us-central1-a", "ref-incomp-2"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.UpdateTemplate(ctx, tpl.ID, TemplateInput{
+	if _, err := s.UpdateTemplateGuarded(ctx, tpl.ID, TemplateInput{
 		ProviderID: p.ID, Name: tpl.Name, Platforms: tpl.Platforms, Executors: tpl.Executors,
 		CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes, MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
 		CacheDiskEnabled: true, CacheDiskSizeGB: 200,
-	}); err != nil {
+	}, false); err != nil {
 		t.Fatal(err)
 	}
 	attachTestRunnerToInstance(t, db, inst2.ID, "fin-incomp-2")
@@ -1487,10 +1490,22 @@ func TestStoreCacheDiskGuards(t *testing.T) {
 		Name: p.Name, Kind: p.Kind, Enabled: true, MaxInstances: 5,
 		Config: json.RawMessage(`{"project_id":"changed"}`),
 	}, true); err != nil {
-		t.Fatalf("仅剩终态盘时 UpdateProviderGuarded 应放行，实际 %v", err)
+		t.Fatalf("仅剩终态盘时 UpdateProviderGuarded 应放行（即使存在未结算终态实例），实际 %v", err)
+	}
+	if uerr, ok := errors.AsType[*UnbilledInstancesError](s.DeleteTemplateGuarded(ctx, tpl.ID)); !ok || !errors.Is(uerr, ErrUnbilledInstances) || uerr.Count != 1 {
+		t.Fatalf("存在未结算终态实例时 DeleteTemplateGuarded 应返回 UnbilledInstancesError(1)，实际 %v", uerr)
+	}
+	if uerr, ok := errors.AsType[*UnbilledInstancesError](s.DeleteProviderGuarded(ctx, p.ID)); !ok || !errors.Is(uerr, ErrUnbilledInstances) || uerr.Count != 1 {
+		t.Fatalf("存在未结算终态实例时 DeleteProviderGuarded 应返回 UnbilledInstancesError(1)，实际 %v", uerr)
+	}
+	if _, err := s.RecordMonthlyUsage(ctx, UsageReportInput{
+		InstanceID: inst.ID, Month: time.Now().UTC().Format("2006-01"),
+		ProviderKind: p.Kind, ProviderName: p.Name, TemplateName: tpl.Name, RuntimeSeconds: 60,
+	}); err != nil {
+		t.Fatalf("结算终态实例失败：%v", err)
 	}
 	if err := s.DeleteTemplateGuarded(ctx, tpl.ID); err != nil {
-		t.Fatalf("仅剩终态实例与终态盘时 DeleteTemplateGuarded 应成功，实际 %v", err)
+		t.Fatalf("仅剩已结算终态实例与终态盘时 DeleteTemplateGuarded 应成功，实际 %v", err)
 	}
 	if _, err := s.GetTemplate(ctx, tpl.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("删除模板后应返回 ErrNotFound，实际 %v", err)
@@ -1601,5 +1616,403 @@ func TestStoreCacheDiskCrossProviderIsolationAndUpdateTemplateGuarded(t *testing
 	updated, err := s.UpdateTemplateGuarded(ctx, tpl.ID, tplInput(p1.ID), true)
 	if err != nil || updated.ProviderID != p1.ID {
 		t.Fatalf("仅剩终态资源时 UpdateTemplateGuarded 应放行并更新 provider_id：tpl=%+v err=%v", updated, err)
+	}
+}
+
+func TestStoreConfigRevisionAndCreateIntentGuards(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+
+	p, tpl := mustCreateProviderAndTemplate(t, s)
+	if p.ConfigRevision != 1 || tpl.ConfigRevision != 1 {
+		t.Fatalf("初始 config_revision 应为 1：prov=%d tpl=%d", p.ConfigRevision, tpl.ConfigRevision)
+	}
+
+	// UpdateProviderHealth 与 SetTemplateCooldown 绝不递增 config_revision。
+	if err := s.UpdateProviderHealth(ctx, p.ID, time.Now().UTC(), "warn"); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().UTC().Add(2 * time.Minute)
+	if err := s.SetTemplateCooldown(ctx, tpl.ID, &until, "stockout"); err != nil {
+		t.Fatal(err)
+	}
+	pAfterHealth, err := s.GetProvider(ctx, p.ID)
+	if err != nil || pAfterHealth.ConfigRevision != 1 {
+		t.Fatalf("UpdateProviderHealth 不应递增 config_revision：%+v err=%v", pAfterHealth, err)
+	}
+	tAfterCool, err := s.GetTemplate(ctx, tpl.ID)
+	if err != nil || tAfterCool.ConfigRevision != 1 {
+		t.Fatalf("SetTemplateCooldown 不应递增 config_revision：%+v err=%v", tAfterCool, err)
+	}
+
+	// 配置变更写操作递增 config_revision。
+	if err := s.SetProviderEnabled(ctx, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateProviderCredentials(ctx, p.ID, []byte("new-creds"), "new-hint"); err != nil {
+		t.Fatal(err)
+	}
+	pUpd, err := s.UpdateProviderGuarded(ctx, p.ID, ProviderInput{
+		Name: p.Name, Kind: p.Kind, Enabled: true, MaxInstances: 6,
+		Config: json.RawMessage(`{"project_id":"demo-2"}`),
+	}, false)
+	if err != nil || pUpd.ConfigRevision != 4 {
+		t.Fatalf("三次云账号配置写后 config_revision 应为 4：%+v err=%v", pUpd, err)
+	}
+
+	if err := s.SetTemplateScaleMode(ctx, tpl.ID, ScaleModeMissingOnly); err != nil {
+		t.Fatal(err)
+	}
+	tUpd, err := s.UpdateTemplateGuarded(ctx, tpl.ID, TemplateInput{
+		ProviderID: p.ID, Name: tpl.Name, ScaleMode: ScaleModeAuto,
+		Platforms: tpl.Platforms, Executors: tpl.Executors, CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes,
+		MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: 3,
+	}, false)
+	if err != nil || tUpd.ConfigRevision != 3 {
+		t.Fatalf("两次模板配置写后 config_revision 应为 3：%+v err=%v", tUpd, err)
+	}
+
+	// 旧 revision 必须返回 ErrConfigChanged 且不留实例行/令牌。
+	for _, tc := range []struct {
+		name string
+		in   CreateInstanceIntentInput
+	}{
+		{
+			name: "旧 provider revision",
+			in: CreateInstanceIntentInput{
+				ProviderID: p.ID, TemplateID: tpl.ID,
+				ExpectedProviderRevision: pUpd.ConfigRevision - 1, ExpectedTemplateRevision: tUpd.ConfigRevision,
+				Name: "kiln-stale-prov", Spot: true, TriggerReason: TriggerMissing,
+			},
+		},
+		{
+			name: "旧 template revision",
+			in: CreateInstanceIntentInput{
+				ProviderID: p.ID, TemplateID: tpl.ID,
+				ExpectedProviderRevision: pUpd.ConfigRevision, ExpectedTemplateRevision: tUpd.ConfigRevision - 1,
+				Name: "kiln-stale-tpl", Spot: true, TriggerReason: TriggerMissing,
+			},
+		},
+	} {
+		if _, _, _, err := s.CreateInstanceIntent(ctx, tc.in); !errors.Is(err, ErrConfigChanged) {
+			t.Fatalf("%s 应返回 ErrConfigChanged，实际 %v", tc.name, err)
+		}
+	}
+
+	// 停用云账号或模板切换为 off 时，即使 expected revision 为 0 也拒绝建机意图。
+	if err := s.SetProviderEnabled(ctx, p.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "kiln-disabled-prov", Spot: true, TriggerReason: TriggerMissing,
+	}); !errors.Is(err, ErrConfigChanged) {
+		t.Fatalf("云账号停用时应返回 ErrConfigChanged，实际 %v", err)
+	}
+	if err := s.SetProviderEnabled(ctx, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTemplateScaleMode(ctx, tpl.ID, ScaleModeOff); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "kiln-off-tpl", Spot: true, TriggerReason: TriggerMissing,
+	}); !errors.Is(err, ErrConfigChanged) {
+		t.Fatalf("模板 off 时应返回 ErrConfigChanged，实际 %v", err)
+	}
+
+	// 模板归属云账号不匹配时返回 ErrConfigChanged。
+	p2, err := s.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-other-rev", Kind: "gcp", Enabled: true, MaxInstances: 5, Credentials: []byte("creds2"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTemplateScaleMode(ctx, tpl.ID, ScaleModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p2.ID, TemplateID: tpl.ID, Name: "kiln-wrong-prov", Spot: true, TriggerReason: TriggerMissing,
+	}); !errors.Is(err, ErrConfigChanged) {
+		t.Fatalf("模板归属账号不匹配时应返回 ErrConfigChanged，实际 %v", err)
+	}
+
+	var instCount, tokCount int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM cloud_instances`).Scan(&instCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM enrollment_tokens`).Scan(&tokCount); err != nil {
+		t.Fatal(err)
+	}
+	if instCount != 0 || tokCount != 0 {
+		t.Fatalf("被拒意图不应残留任何记录：inst=%d tok=%d", instCount, tokCount)
+	}
+}
+
+func TestStoreCreateInstanceIntentConcurrentWithUpdateProviderGuarded(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+
+	for round := range 8 {
+		p, err := s.CreateProvider(ctx, ProviderInput{
+			Name: fmt.Sprintf("gcp-race-%d", round), Kind: "gcp", Enabled: true, MaxInstances: 5,
+			Config: json.RawMessage(`{"project_id":"proj-old"}`), Credentials: []byte("creds"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl, err := s.CreateTemplate(ctx, TemplateInput{
+			ProviderID: p.ID, Name: fmt.Sprintf("tpl-race-%d", round), ScaleMode: ScaleModeAuto,
+			Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
+			CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, Spot: true, MaxInstances: 5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		start := make(chan struct{})
+		var (
+			wg        sync.WaitGroup
+			intentErr error
+			updateErr error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _, _, intentErr = s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+				ProviderID:               p.ID,
+				TemplateID:               tpl.ID,
+				ExpectedProviderRevision: p.ConfigRevision,
+				ExpectedTemplateRevision: tpl.ConfigRevision,
+				Name:                     fmt.Sprintf("kiln-race-%d", round),
+				Spot:                     true,
+				TriggerReason:            TriggerMissing,
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, updateErr = s.UpdateProviderGuarded(ctx, p.ID, ProviderInput{
+				Name: p.Name, Kind: p.Kind, Enabled: true, MaxInstances: 5,
+				Config: json.RawMessage(`{"project_id":"proj-new"}`),
+			}, true)
+		}()
+		close(start)
+		wg.Wait()
+
+		switch {
+		case intentErr == nil && updateErr == nil:
+			t.Fatalf("round %d: CreateInstanceIntent 与 UpdateProviderGuarded(forbidActive=true) 绝不可同时成功", round)
+		case intentErr == nil:
+			if _, ok := errors.AsType[*ActiveInstancesError](updateErr); !ok {
+				t.Fatalf("round %d: 意图先提交时更新应返回 ActiveInstancesError，实际 %v", round, updateErr)
+			}
+		case updateErr == nil:
+			if !errors.Is(intentErr, ErrConfigChanged) {
+				t.Fatalf("round %d: 更新先提交时意图应返回 ErrConfigChanged，实际 %v", round, intentErr)
+			}
+		default:
+			t.Fatalf("round %d: 两者不应同时失败：intentErr=%v updateErr=%v", round, intentErr, updateErr)
+		}
+	}
+}
+
+func TestStoreDeleteGuardsUnbilledAndPriority(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-unbilled-prio", 60)
+
+	// 1. 同时存在活跃实例与未结算终态实例：优先返回 ActiveInstancesError。
+	instDone, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-unbilled-1", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkInstanceFailedAt(ctx, instDone.ID, "create_failed", "boom", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	instAct, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-active-1", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aerr, ok := errors.AsType[*ActiveInstancesError](s.DeleteTemplateGuarded(ctx, tpl.ID)); !ok || aerr.Count != 1 {
+		t.Fatalf("活跃实例应优先于未结算实例拦截删模板，实际 %v", aerr)
+	}
+	if aerr, ok := errors.AsType[*ActiveInstancesError](s.DeleteProviderGuarded(ctx, p.ID)); !ok || aerr.Count != 1 {
+		t.Fatalf("活跃实例应优先于未结算实例拦截删账号，实际 %v", aerr)
+	}
+
+	// 2. 终止活跃实例（变为第 2 条未结算终态实例）+ 种一块 idle 缓存盘：优先返回 ActiveCacheDisksError。
+	if _, err := s.FinalizeTerminatedInstance(ctx, instAct.ID, "manual", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	var diskID int64
+	if err := db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state
+	) VALUES ($1,$2,'kiln-cache-unbilled-prio','us-central1-a','ref-up',60,'pd-balanced','idle') RETURNING id`,
+		p.ID, tpl.ID).Scan(&diskID); err != nil {
+		t.Fatal(err)
+	}
+	if derr, ok := errors.AsType[*ActiveCacheDisksError](s.DeleteTemplateGuarded(ctx, tpl.ID)); !ok || derr.Count != 1 {
+		t.Fatalf("非终态盘应优先于未结算实例拦截删模板，实际 %v", derr)
+	}
+	if derr, ok := errors.AsType[*ActiveCacheDisksError](s.DeleteProviderGuarded(ctx, p.ID)); !ok || derr.Count != 1 {
+		t.Fatalf("非终态盘应优先于未结算实例拦截删账号，实际 %v", derr)
+	}
+
+	// 3. 删除缓存盘后仅剩 2 条未结算终态实例：Delete* 拦截 UnbilledInstancesError(2)，Update*Guarded 仍放行。
+	if err := s.MarkCacheDiskDeleted(ctx, diskID, "cleaned", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if uerr, ok := errors.AsType[*UnbilledInstancesError](s.DeleteTemplateGuarded(ctx, tpl.ID)); !ok || !errors.Is(uerr, ErrUnbilledInstances) || uerr.Count != 2 {
+		t.Fatalf("未结算实例应拦截删模板并返回 Count=2，实际 %v", uerr)
+	}
+	if uerr, ok := errors.AsType[*UnbilledInstancesError](s.DeleteProviderGuarded(ctx, p.ID)); !ok || !errors.Is(uerr, ErrUnbilledInstances) || uerr.Count != 2 {
+		t.Fatalf("未结算实例应拦截删账号并返回 Count=2，实际 %v", uerr)
+	}
+	if _, err := s.UpdateProviderGuarded(ctx, p.ID, ProviderInput{
+		Name: p.Name, Kind: p.Kind, Enabled: true, MaxInstances: 5,
+		Config: json.RawMessage(`{"project_id":"updated-while-unbilled"}`),
+	}, true); err != nil {
+		t.Fatalf("存在未结算终态实例时 UpdateProviderGuarded(forbidActive=true) 应放行，实际 %v", err)
+	}
+
+	// 4. 全部结算后放行删除。
+	for _, id := range []int64{instDone.ID, instAct.ID} {
+		if _, err := s.RecordMonthlyUsage(ctx, UsageReportInput{
+			InstanceID: id, Month: time.Now().UTC().Format("2006-01"),
+			ProviderKind: p.Kind, ProviderName: p.Name, TemplateName: tpl.Name,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteTemplateGuarded(ctx, tpl.ID); err != nil {
+		t.Fatalf("结算后删除模板应成功，实际 %v", err)
+	}
+	if err := s.DeleteProviderGuarded(ctx, p.ID); err != nil {
+		t.Fatalf("结算后删除云账号应成功，实际 %v", err)
+	}
+}
+
+func TestStoreStateSQLConstantsMatchEnums(t *testing.T) {
+	t.Parallel()
+	parseLiterals := func(sqlList string) []string {
+		var out []string
+		for part := range strings.SplitSeq(sqlList, ",") {
+			out = append(out, strings.Trim(strings.TrimSpace(part), "'"))
+		}
+		return out
+	}
+
+	allInstStates := []InstanceState{
+		InstanceCreating, InstanceBooting, InstanceOnline, InstanceDraining,
+		InstanceDeleting, InstanceTerminated, InstanceFailed,
+	}
+	var wantActiveInst, wantTermInst []string
+	for _, st := range allInstStates {
+		if st.Active() {
+			wantActiveInst = append(wantActiveInst, string(st))
+		}
+		if st.Terminal() {
+			wantTermInst = append(wantTermInst, string(st))
+		}
+	}
+	if got := parseLiterals(activeInstanceStatesSQL); !slices.Equal(got, wantActiveInst) {
+		t.Fatalf("activeInstanceStatesSQL=%v 与 InstanceState.Active()=%v 不一致", got, wantActiveInst)
+	}
+	if got := parseLiterals(terminalInstanceStatesSQL); !slices.Equal(got, wantTermInst) {
+		t.Fatalf("terminalInstanceStatesSQL=%v 与 InstanceState.Terminal()=%v 不一致", got, wantTermInst)
+	}
+
+	allDiskStates := []CacheDiskState{
+		CacheDiskCreating, CacheDiskAttached, CacheDiskIdle, CacheDiskDeleting,
+		CacheDiskDeleted, CacheDiskFailed,
+	}
+	var wantActiveDisk []string
+	for _, st := range allDiskStates {
+		if st.Active() {
+			wantActiveDisk = append(wantActiveDisk, string(st))
+		}
+	}
+	if got := parseLiterals(activeCacheDiskStatesSQL); !slices.Equal(got, wantActiveDisk) {
+		t.Fatalf("activeCacheDiskStatesSQL=%v 与 CacheDiskState.Active()=%v 不一致", got, wantActiveDisk)
+	}
+}
+
+func TestStoreListCacheDisksByTemplateAndCheckNoActiveProviderResources(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+
+	p, tpl1 := mustCreateCacheDiskTemplate(t, s, "tpl-list-1", 60)
+	tpl2, err := s.CreateTemplate(ctx, TemplateInput{
+		ProviderID: p.ID, Name: "tpl-list-2", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, Spot: true, MaxInstances: 2,
+		CacheDiskEnabled: true, CacheDiskSizeGB: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.CheckNoActiveProviderResources(ctx, p.ID); err != nil {
+		t.Fatalf("无活跃资源时 CheckNoActiveProviderResources 应返回 nil，实际 %v", err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state
+	) VALUES
+		($1,$2,'disk-t1-idle','us-central1-a','ref-1',60,'pd-balanced','idle'),
+		($1,$3,'disk-t2-idle','us-central1-a','ref-2',60,'pd-balanced','idle')`,
+		p.ID, tpl1.ID, tpl2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state, deleted_at
+	) VALUES ($1,$2,'disk-t1-del','us-central1-a','ref-3',60,'pd-balanced','deleted',now())`,
+		p.ID, tpl1.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if derr, ok := errors.AsType[*ActiveCacheDisksError](s.CheckNoActiveProviderResources(ctx, p.ID)); !ok || derr.Count != 2 {
+		t.Fatalf("存在 2 块非终态盘时 CheckNoActiveProviderResources 应返回 Count=2，实际 %v", derr)
+	}
+	activeT1, err := s.ListCacheDisksByTemplate(ctx, tpl1.ID, false, 10)
+	if err != nil || len(activeT1) != 1 || activeT1[0].Name != "disk-t1-idle" {
+		t.Fatalf("ListCacheDisksByTemplate(includeTerminal=false) 异常：%+v err=%v", activeT1, err)
+	}
+	allT1, err := s.ListCacheDisksByTemplate(ctx, tpl1.ID, true, 10)
+	if err != nil || len(allT1) != 2 {
+		t.Fatalf("ListCacheDisksByTemplate(includeTerminal=true) 异常：%+v err=%v", allT1, err)
+	}
+}
+
+func TestStoreWithTxRollback(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+
+	sentinel := errors.New("abort tx")
+	err := db.Tx(ctx, func(tx pgx.Tx) error {
+		as := s.WithTx(tx)
+		if _, err := as.CreateProvider(ctx, ProviderInput{
+			Name: "gcp-rollback", Kind: "gcp", Enabled: true, MaxInstances: 2,
+			Credentials: []byte("secret"), CredentialsHint: "hint",
+		}); err != nil {
+			return err
+		}
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("应返回回滚错误，实际 %v", err)
+	}
+	if _, err := s.GetProviderByName(ctx, "gcp-rollback"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("外层事务回滚后不应残留云账号记录，实际 %v", err)
 	}
 }

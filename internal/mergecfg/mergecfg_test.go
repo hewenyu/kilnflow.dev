@@ -237,14 +237,14 @@ func TestParseBranches(t *testing.T) {
 	}
 }
 
-// TestParseTagBranch（PLAN #29.4）：tag.branch 只支持单个分支，与 branches 相互独立；BranchOr 的默认行为。
+// TestParseTagBranch（PLAN #29.4）：tag.branch 只支持单个分支，与 branches 相互独立。
 func TestParseTagBranch(t *testing.T) {
 	c, err := Parse([]byte("branches: [dev]\ntag:\n  branch: master\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := c.Tag.BranchOr("main"); got != "master" {
-		t.Errorf("BranchOr = %q，想要 master", got)
+	if c.Tag.Branch == nil || *c.Tag.Branch != "master" {
+		t.Errorf("Tag.Branch = %v，想要 master", c.Tag.Branch)
 	}
 	// 发版分支可以不在允许合并的分支中：队列只自动合 dev，master 上的发版由手动 PR 触发
 	if !c.AllowsBranch("dev", "main") || c.AllowsBranch("master", "main") {
@@ -252,11 +252,8 @@ func TestParseTagBranch(t *testing.T) {
 	}
 
 	c, err = Parse([]byte("tag: {}\n"))
-	if err != nil || c.Tag.Branch != nil || c.Tag.BranchOr("main") != "main" {
-		t.Fatalf("省略 tag.branch 时按默认分支：%+v，%v", c, err)
-	}
-	if got := (*TagConfig)(nil).BranchOr("main"); got != "main" {
-		t.Errorf("nil TagConfig 的 BranchOr = %q", got)
+	if err != nil || c.Tag.Branch != nil {
+		t.Fatalf("省略 tag.branch 时应为 nil：%+v，%v", c, err)
 	}
 }
 
@@ -288,17 +285,17 @@ func TestParseMergeKeysAndAliases(t *testing.T) {
 		t.Errorf("显式的 branches 应覆盖合并键：%+v，%v", c, err)
 	}
 	c, err = Parse([]byte("tag: {<<: {branch: \"\"}, branch: master}\n"))
-	if err != nil || c.Tag.BranchOr("main") != "master" {
+	if err != nil || c.Tag.Branch == nil || *c.Tag.Branch != "master" {
 		t.Errorf("显式的 tag.branch 应覆盖合并键：%+v，%v", c, err)
 	}
 	// 合并键带来的有效值照常生效
 	c, err = Parse([]byte("<<: {branches: [dev], tag: {branch: master}}\n"))
-	if err != nil || !slices.Equal(c.Branches, []string{"dev"}) || c.Tag.BranchOr("main") != "master" {
+	if err != nil || !slices.Equal(c.Branches, []string{"dev"}) || c.Tag.Branch == nil || *c.Tag.Branch != "master" {
 		t.Errorf("合并键的有效值：%+v，%v", c, err)
 	}
 	// 合并键里的 tag.branch 照常解码
 	c, err = Parse([]byte("tag: {<<: {branch: master}}\n"))
-	if err != nil || c.Tag.BranchOr("main") != "master" {
+	if err != nil || c.Tag.Branch == nil || *c.Tag.Branch != "master" {
 		t.Errorf("合并键里的 tag.branch：%+v，%v", c, err)
 	}
 }

@@ -88,6 +88,7 @@ openssl rand -hex 32  # → KILN_MASTER_KEY（务必备份：丢失后已保存�
 | `KILN_LISTEN`、`KILN_DATA_DIR` | 默认 `:8080`、`./kiln-data`（CAS 和日志） |
 | `KILN_GITHUB_CLIENT_ID`、`KILN_GITHUB_CLIENT_SECRET` | Dashboard 的 GitHub 登录，两项同时设置 |
 | `KILN_ADMINS`、`KILN_USERS` | 能用 GitHub 登录的管理员、成员（成员只能查看、手动触发、取消和重跑） |
+| `KILN_TRUSTED_PROXIES` | 可信反向代理 IP/CIDR（逗号分隔，如 `127.0.0.1/32,::1/128`），默认空忽略 `X-Forwarded-For` |
 | `KILN_LEASE_TTL` | CI Runner 租约时长（默认 `60s`） |
 
 环境中已有的变量优先于 `--env-file`。
@@ -108,7 +109,7 @@ openssl rand -hex 32  # → KILN_MASTER_KEY（务必备份：丢失后已保存�
 | Linux | `deploy/linux/kiln-server.service`（读 `/etc/kiln/server.env`，用户 `kiln`） | journald；要只保留 7 天，设 `KILN_LOG_DIR=/var/log/kiln`（`kiln` 可写）或调 `MaxRetentionSec` |
 | docker compose | 在 `deploy/` 下放 `server.env`、`github-app.pem`，`docker compose up -d`（镜像 `hewenyulucky/kilnflow:latest`，没有镜像时加 `--build`） | `docker compose logs server`，每个容器最多 5 个 20MB 文件 |
 
-Server 只监听 HTTP，HTTPS 交给反向代理或隧道。升级即换程序或镜像后重启。
+Server 只监听 HTTP，HTTPS 交给反向代理或隧道；经反向代理暴露时设置 `KILN_TRUSTED_PROXIES=127.0.0.1/32,::1/128`（或反代网段 CIDR），使登录限流与审计日志按真实客户端 IP 生效。升级即换程序或镜像后重启。
 
 ### 4.3 CLI
 
@@ -431,7 +432,7 @@ kiln cloud gcp import --from-gcloud --auth-mode service_account_key \
 - **可选预装工具链（只读回查）**：若团队长期固定少量核心工具链版本，可在制作镜像时预先安装到系统盘 `$KILN_RUNNER_DIR/rt/<sha256>`（含 `.kiln-runtime.json` 标记）。模板开启 `--cache-disk`（`KILN_CACHE_DIR != KILN_RUNNER_DIR`）后，Runner 优先查数据盘 `KILN_CACHE_DIR/rt/<sha256>`，未命中时自动只读回查系统盘预装目录（按锁定 SHA-256 强校验、不修改 mtime、不参与缓存 GC），即使超过 12 小时缓存盘回收销毁，常用工具链仍可秒级复用；仓库升级新版本时则自动落盘到数据盘无缝兼容。
 - **开启缓存盘后的自动挂盘与自愈**（自动注入在 `startup_extra` **之前**，失败时记录警告并降级系统盘，不阻断启动）：
   - **Linux**：等待 `/dev/disk/by-id/google-kiln-cache`（最多 30 秒），首次自动 `mkfs.ext4 -F -L kiln-cache`，复用时执行 `e2fsck -p`（严重损坏则重格式化），以 `noatime` 挂载至 `/var/lib/kiln-cache` 并导出 `KILN_CACHE_DIR=/var/lib/kiln-cache/kiln`；若镜像装有 `dockerd`，自动停止 Docker、幂等合并写 `/etc/docker/daemon.json` 将 `data-root` 迁至 `/var/lib/kiln-cache/docker` 并重启（遇脏元数据启动失败自动清空目录重试一次），基础镜像层与 BuildKit 持久化缓存卷均落在数据盘。
-  - **Windows**：等待非 0 号数据盘（最多 30 秒），自动取消脱机/只读、首次初始化 GPT 并格式化 NTFS（卷标 `KILN-CACHE`），优先绑定 `K:`（被占用则沿用现有盘符）并做探写自愈，自动执行 `Add-MpPreference -ExclusionPath "<盘符>:\"` 将缓存盘加入 Windows Defender 排除列表，并导出 `$env:KILN_CACHE_DIR=<盘符>:\kiln`。
+  - **Windows**：按非引导/系统盘、精确容量、`KILN-CACHE` 卷标与 GCE 元数据 `deviceName` 唯一校验匹配缓存盘（最多等待 30 秒），多盘歧义或非 `KILN-CACHE` 外来盘均 fail-closed 告警降级系统盘、绝不误清；首次对 RAW 新盘初始化 GPT 并格式化 NTFS（卷标 `KILN-CACHE`），优先绑定 `K:`（被占用则沿用现有盘符）并做探写自愈，自动执行 `Add-MpPreference -ExclusionPath "<盘符>:\"` 将缓存盘加入 Windows Defender 排除列表，并导出 `$env:KILN_CACHE_DIR=<盘符>:\kiln`。
 - **Windows（MSVC / Git / pwsh）**：
   - *从现有 Windows 磁盘切镜像*：在 GCP 启动基础 Windows Server VM，按默认路径安装 Git for Windows、PowerShell 7（`pwsh`）与 Visual Studio C++ Build Tools（含 `vcvarsall.bat` 与 Windows SDK），清理个人凭据与临时文件后执行 `GCESysprep` 关机，再从系统盘切出镜像：
     ```bash

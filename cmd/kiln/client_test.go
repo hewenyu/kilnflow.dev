@@ -573,6 +573,52 @@ func TestClientFromEnv(t *testing.T) {
 	wantRequest(t, f, "ListRunners", &apiv1.ListRunnersRequest{})
 }
 
+func TestClientRejectsInvalidServerURL(t *testing.T) {
+	cases := []struct {
+		name         string
+		server       string
+		wantStderr   string
+		forbidOutput string
+	}{
+		{name: "非回环 HTTP", server: "http://example.com", wantStderr: "必须是 https"},
+		{name: "带用户信息不回显密码", server: "https://u:topsecret@example.com", wantStderr: "不能包含用户信息", forbidOutput: "topsecret"},
+		{name: "带查询参数", server: "https://example.com?token=x", wantStderr: "不能带查询参数"},
+	}
+	for _, tc := range cases {
+		t.Run("环境变量/"+tc.name, func(t *testing.T) {
+			cfg := isolate(t)
+			t.Setenv("KILN_SERVER", tc.server)
+			t.Setenv("KILN_ADMIN_TOKEN", testToken)
+			got := runApp(t, cfg, "", "runner", "list")
+			if got.code != exitError {
+				t.Fatalf("退出码 = %d，期望 %d；stderr = %q", got.code, exitError, got.stderr)
+			}
+			if !strings.Contains(got.stderr, tc.wantStderr) {
+				t.Errorf("stderr = %q，应包含 %q", got.stderr, tc.wantStderr)
+			}
+			if tc.forbidOutput != "" && strings.Contains(got.stdout+got.stderr, tc.forbidOutput) {
+				t.Errorf("输出泄露敏感信息 %q：%s %s", tc.forbidOutput, got.stdout, got.stderr)
+			}
+		})
+		t.Run("cli.json/"+tc.name, func(t *testing.T) {
+			cfg := isolate(t)
+			if err := saveConfig(cfg, cliConfig{Server: tc.server, Token: testToken}); err != nil {
+				t.Fatal(err)
+			}
+			got := runApp(t, cfg, "", "runner", "list")
+			if got.code != exitError {
+				t.Fatalf("退出码 = %d，期望 %d；stderr = %q", got.code, exitError, got.stderr)
+			}
+			if !strings.Contains(got.stderr, tc.wantStderr) {
+				t.Errorf("stderr = %q，应包含 %q", got.stderr, tc.wantStderr)
+			}
+			if tc.forbidOutput != "" && strings.Contains(got.stdout+got.stderr, tc.forbidOutput) {
+				t.Errorf("输出泄露敏感信息 %q：%s %s", tc.forbidOutput, got.stdout, got.stderr)
+			}
+		})
+	}
+}
+
 func TestNotLoggedIn(t *testing.T) {
 	tests := []struct {
 		name string

@@ -29,6 +29,9 @@ func (a *app) login(ctx context.Context, args []string) error {
 	if *server == "" {
 		return usageErrorf("需要 --server")
 	}
+	if err := validateServerURL(*server); err != nil {
+		return usageErrorf("%v", err)
+	}
 	if *token == "" {
 		if *token, err = a.readToken(); err != nil {
 			return err

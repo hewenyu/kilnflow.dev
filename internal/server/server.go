@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -27,6 +28,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
 	"github.com/hewenyu/kilnflow.dev/internal/cloud/gcp"
 	"github.com/hewenyu/kilnflow.dev/internal/db"
+	"github.com/hewenyu/kilnflow.dev/internal/endpoint"
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
@@ -66,6 +68,8 @@ const (
 	githubHTTPTimeout = 5 * time.Minute
 	// readHeaderTimeout 是读取 HTTP 请求头的超时。
 	readHeaderTimeout = 30 * time.Second
+	// maxHeaderBytes 是 HTTP 请求头的字节上限。
+	maxHeaderBytes = 64 << 10
 	// idleTimeout 是 keep-alive 连接空闲多久后关闭（不影响进行中的长轮询和上传）。
 	idleTimeout = 2 * time.Minute
 	// shutdownTimeout 是退出时等待进行中的 HTTP 请求结束的时间。
@@ -80,6 +84,8 @@ const (
 	maxRPCMessage = 16 << 20
 	// maxCASObject 是通过预签名 URL 上传的单个对象的上限。
 	maxCASObject = cas.MaxObjectSize
+	// repoOutboxConcurrency 是按仓库执行的合并队列与自动打 tag outbox 车道的最大并发数。
+	repoOutboxConcurrency = 4
 )
 
 // appInfo 是 GitHub App 自身的信息，启动时读取一次。
@@ -247,11 +253,11 @@ func (s *Server) init(ctx context.Context) error {
 		DB: s.db, Forge: forgeFor, Outbox: s.outbox, Hub: s.hub, Log: s.log, PublicURL: s.cfg.PublicURL,
 		Verifications: []store.VerificationSource{engine.PRVerifications},
 	})
-	s.outboxWorker.Handle(mqevents.KindMergeQueue, s.mergeQueue.HandleOutbox)
+	s.outboxWorker.HandleConcurrent(mqevents.KindMergeQueue, repoOutboxConcurrency, s.mergeQueue.HandleOutbox)
 	s.autoTag = autotag.New(autotag.Deps{
 		DB: s.db, Forge: autotag.ForgeFunc(forgeFor), Planner: tagPlanner{s.planner}, Outbox: s.outbox, Hub: s.hub, Log: s.log,
 	})
-	s.outboxWorker.Handle(mqevents.KindAutoTag, s.autoTag.HandleOutbox)
+	s.outboxWorker.HandleConcurrent(mqevents.KindAutoTag, repoOutboxConcurrency, s.autoTag.HandleOutbox)
 	s.outboxWorker.Handle(outbox.KindPRVerified, s.handlePRVerified)
 
 	// 事件接入、保留策略、管理操作、Dashboard
@@ -289,6 +295,7 @@ func (s *Server) init(ctx context.Context) error {
 		GitHubAPIURL:        s.cfg.GitHubAPIURL,
 		Admins:              s.cfg.Admins,
 		Users:               s.cfg.Users,
+		TrustedProxies:      s.cfg.TrustedProxies,
 		LeaseTTL:            s.cfg.LeaseTTL,
 		AcquireLongPoll:     s.cfg.AcquireLongPoll,
 		MasterKeyConfigured: len(s.cfg.MasterKey) == secretbox.KeySize,
@@ -557,10 +564,28 @@ func (s *Server) Run(ctx context.Context) error {
 	startLoop("mergequeue", s.mergeQueue.Run)
 	startLoop("autotag", s.autoTag.Run)
 
-	srv := &http.Server{Addr: s.cfg.Listen, Handler: logRequests(s.log, s.Handler()), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	srv := s.newHTTPServer(logRequests(s.log, s.Handler()))
 	return serveHTTP(ctx, srv, shutdownGrace, shutdownTimeout, func() {
 		s.log.Info("kiln-server 已启动", "listen", s.cfg.Listen, "public_url", s.cfg.PublicURL, "version", buildinfo.Version())
+		s.warnInsecurePublicURL()
 	}, s.stopAppLoad)
+}
+
+func (s *Server) newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              s.cfg.Listen,
+		Handler:           h,
+		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+	}
+}
+
+func (s *Server) warnInsecurePublicURL() {
+	u, err := url.Parse(s.cfg.PublicURL)
+	if err == nil && u.Scheme == "http" && !endpoint.IsLoopbackHost(u.Hostname()) {
+		s.log.Warn("KILN_PUBLIC_URL 使用明文 HTTP：Dashboard 会话 Cookie 未启用 Secure，OAuth/OIDC 生产环境要求 HTTPS", "public_url", s.cfg.PublicURL)
+	}
 }
 
 func waitGroupWithTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {

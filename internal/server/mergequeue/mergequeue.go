@@ -304,7 +304,7 @@ func (s *Service) sweep(ctx context.Context) error {
 		return err
 	}
 	for _, id := range ids {
-		if err := mqevents.EnqueueMergeQueue(ctx, s.outbox, s.db, id); err != nil {
+		if err := mqevents.WakeMergeQueue(ctx, s.outbox, s.db, id); err != nil {
 			return err
 		}
 	}

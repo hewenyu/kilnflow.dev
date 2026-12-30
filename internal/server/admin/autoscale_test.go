@@ -397,11 +397,164 @@ func TestRPC_AutoscaleActiveProviderGuardDeleteProtectionAndCreatingTerminate(t 
 	_, err = cl.DeleteCloudProvider(ctx, req(&apiv1.DeleteCloudProviderRequest{Id: prov.Id}))
 	wantCode(t, "远端孤儿 VM 阻止删云账号", err, connect.CodeFailedPrecondition)
 
-	// 若云端凭据已吊销导致 ListInstances 报错，不应锁死删除云账号。
+	// 若云端凭据已吊销导致 ListInstances 返回 ErrAuth，不应锁死删除云账号，且必须在审计日志记录 remote_check_skipped。
 	e.fakeCloud.Provider().SetFailList(&cloud.CloudError{Kind: cloud.ErrAuth, Message: "revoked"})
 	_, err = cl.DeleteCloudProvider(ctx, req(&apiv1.DeleteCloudProviderRequest{Id: prov.Id}))
 	e.must(err)
 	e.fakeCloud.Provider().SetFailList(nil)
+
+	delAudits := e.audits("autoscaling.provider.delete")
+	if len(delAudits) != 1 || delAudits[0].Detail["remote_check_skipped"] != "list_instances_auth_error" {
+		t.Fatalf("跳过远端检查删除云账号必须记录 remote_check_skipped，实际 %+v", delAudits)
+	}
+}
+
+func TestRPC_DeleteCloudProviderRemoteDiskAndErrorClassification(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	createProv := func(name, tag string) int64 {
+		t.Helper()
+		resp, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+			Name: name, Kind: "gcp", ProjectId: "proj-f14", ClusterTag: tag,
+			CredentialsJson: []byte(`{"type":"service_account"}`),
+		}))
+		e.must(err)
+		return resp.Msg.Provider.Id
+	}
+
+	// 1. 远端存在本集群缓存数据盘时拦截删除（CodeFailedPrecondition）。
+	prov1 := createProv("gcp-f14-disk", "tag-f14")
+	e.fakeCloud.Provider().SeedDisk(cloud.RemoteDisk{
+		Name:   "kiln-cache-orphan-1",
+		Zone:   "us-central1-a",
+		Labels: map[string]string{"managed-by": "kiln", "kiln-cluster": "tag-f14", "kiln-disk-role": "cache"},
+	})
+	_, err := cl.DeleteCloudProvider(ctx, req(&apiv1.DeleteCloudProviderRequest{Id: prov1}))
+	wantCode(t, "远端孤儿缓存盘阻止删云账号", err, connect.CodeFailedPrecondition)
+
+	// 2. ListInstances 遇 ErrTransient 时 fail-closed（CodeUnavailable），账号保留。
+	e.fakeCloud.Provider().SetFailList(&cloud.CloudError{Kind: cloud.ErrTransient, Message: "503 unavailable"})
+	_, err = cl.DeleteCloudProvider(ctx, req(&apiv1.DeleteCloudProviderRequest{Id: prov1}))
+	wantCode(t, "ListInstances 瞬态错误 fail-closed", err, connect.CodeUnavailable)
+	e.fakeCloud.Provider().SetFailList(nil)
+
+	// 3. ListDisks 遇 ErrTransient 时 fail-closed（CodeUnavailable），账号保留。
+	e.fakeCloud.Provider().SetFailListDisks(&cloud.CloudError{Kind: cloud.ErrTransient, Message: "timeout"})
+	_, err = cl.DeleteCloudProvider(ctx, req(&apiv1.DeleteCloudProviderRequest{Id: prov1}))
+	wantCode(t, "ListDisks 瞬态错误 fail-closed", err, connect.CodeUnavailable)
+
+	// 4. ListDisks 遇 ErrAuth（旧自定义 IAM 无 compute.disks.list）保留放行并强制写入审计 remote_check_skipped。
+	e.fakeCloud.Provider().SetFailListDisks(&cloud.CloudError{Kind: cloud.ErrAuth, Message: "missing compute.disks.list"})
+	_, err = cl.DeleteCloudProvider(ctx, req(&apiv1.DeleteCloudProviderRequest{Id: prov1}))
+	e.must(err)
+	e.fakeCloud.Provider().SetFailListDisks(nil)
+
+	audits := e.audits("autoscaling.provider.delete")
+	if len(audits) != 1 || audits[0].Detail["remote_check_skipped"] != "list_disks_auth_error" {
+		t.Fatalf("ListDisks ErrAuth 放行后必须记录 remote_check_skipped=list_disks_auth_error，实际 %+v", audits)
+	}
+}
+
+func TestService_AutoscaleWritesAuditSameTxAndRollback(t *testing.T) {
+	t.Parallel()
+	t.Run("正常写操作落库并同事务写入审计", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		ctx := e.ctx
+
+		if _, err := e.svc.SetAutoscaleGlobalEnabled(ctx, true, testActor); err != nil {
+			t.Fatal(err)
+		}
+		e.wantAudit("autoscaling.global", testActor, map[string]any{"enabled": true})
+
+		created, err := e.svc.CreateCloudProvider(ctx, CreateCloudProviderParams{
+			Name: "gcp-audit-ok", Kind: "gcp", ProjectID: "proj-a",
+			Credentials: []byte(`{"type":"service_account"}`),
+		}, testActor)
+		e.must(err)
+		e.wantAudit("autoscaling.provider.create", testActor, map[string]any{"name": "gcp-audit-ok"})
+
+		if _, err := e.svc.SetCloudProviderEnabled(ctx, created.Provider.ID, "", false, testActor); err != nil {
+			t.Fatal(err)
+		}
+		e.wantAudit("autoscaling.provider.toggle", testActor, map[string]any{"name": "gcp-audit-ok", "enabled": false})
+
+		if _, err := e.svc.DeleteCloudProvider(ctx, created.Provider.ID, "", testActor); err != nil {
+			t.Fatal(err)
+		}
+		e.wantAudit("autoscaling.provider.delete", testActor, map[string]any{"name": "gcp-audit-ok"})
+	})
+
+	t.Run("审计写入失败时同步回滚业务写操作", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		ctx := e.ctx
+
+		// 准备账号、模板、实例与空闲盘供后续回滚验证。
+		provRes, err := e.svc.CreateCloudProvider(ctx, CreateCloudProviderParams{
+			Name: "gcp-tx-rb", Kind: "gcp", ProjectID: "proj-rb",
+			Credentials: []byte(`{"type":"service_account"}`),
+		}, testActor)
+		e.must(err)
+		tplRes, err := e.svc.CreateCloudTemplate(ctx, CreateCloudTemplateParams{
+			ProviderID: provRes.Provider.ID, Name: "tpl-tx-rb",
+			Platforms: []string{"linux/amd64"}, Executors: []string{"host"},
+			CPU: 4, MemoryBytes: 8 << 30, MachineType: "e2-standard-4", Image: "img",
+			Zones: []string{"us-central1-a"}, CacheDiskEnabled: true,
+		}, testActor)
+		e.must(err)
+		inst, _, _, err := e.autoscale.CreateInstanceIntent(ctx, autoscale.CreateInstanceIntentInput{
+			ProviderID: provRes.Provider.ID, TemplateID: tplRes.ID, Name: "inst-tx-rb", Pool: "default", Spot: true,
+		})
+		e.must(err)
+		e.exec(`INSERT INTO cloud_cache_disks (
+			provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state
+		) VALUES ($1,$2,'disk-tx-rb','us-central1-a','ref-rb',60,'pd-balanced','idle')`, provRes.Provider.ID, tplRes.ID)
+
+		// 注入审计表写入失败触发器，验证多类写操作全部回滚。
+		e.failOn("audit_log", "INSERT", "NEW.action LIKE 'autoscaling.%' OR NEW.action = 'cloud.cache_disk.delete'")
+
+		if _, err := e.svc.SetAutoscaleGlobalEnabled(ctx, true, testActor); err == nil {
+			t.Fatal("审计失败时 SetAutoscaleGlobalEnabled 应失败")
+		}
+		if on, err := e.autoscale.GlobalEnabled(ctx); err != nil || on {
+			t.Fatalf("审计失败后全局开关应回滚为 false：on=%v err=%v", on, err)
+		}
+
+		if _, err := e.svc.CreateCloudProvider(ctx, CreateCloudProviderParams{
+			Name: "gcp-should-rollback", Kind: "gcp", ProjectID: "proj-x",
+			Credentials: []byte(`{"type":"service_account"}`),
+		}, testActor); err == nil {
+			t.Fatal("审计失败时 CreateCloudProvider 应失败")
+		}
+		if n := e.count(`SELECT count(*) FROM cloud_providers WHERE name='gcp-should-rollback'`); n != 0 {
+			t.Fatalf("审计失败后不应残留云账号记录，实际 %d", n)
+		}
+
+		if _, err := e.svc.SetCloudProviderEnabled(ctx, provRes.Provider.ID, "", false, testActor); err == nil {
+			t.Fatal("审计失败时 SetCloudProviderEnabled 应失败")
+		}
+		if got, err := e.autoscale.GetProvider(ctx, provRes.Provider.ID); err != nil || !got.Enabled {
+			t.Fatalf("审计失败后云账号 enabled 应回滚为 true：%+v err=%v", got, err)
+		}
+
+		if _, err := e.svc.TerminateCloudInstance(ctx, inst.ID, "", testActor); err == nil {
+			t.Fatal("审计失败时 TerminateCloudInstance 应失败")
+		}
+		if got, err := e.autoscale.GetInstance(ctx, inst.ID); err != nil || got.State != autoscale.InstanceCreating {
+			t.Fatalf("审计失败后实例状态应回滚为 creating：%+v err=%v", got, err)
+		}
+
+		if _, err := e.svc.DeleteCloudCacheDisk(ctx, "disk-tx-rb", testActor); err == nil {
+			t.Fatal("审计失败时 DeleteCloudCacheDisk 应失败")
+		}
+		if got, err := e.autoscale.GetCacheDiskByName(ctx, "disk-tx-rb"); err != nil || got.State != autoscale.CacheDiskIdle {
+			t.Fatalf("审计失败后缓存盘状态应回滚为 idle：%+v err=%v", got, err)
+		}
+	})
 }
 
 func TestRPC_AutoscaleTemplatePlatformValidation(t *testing.T) {

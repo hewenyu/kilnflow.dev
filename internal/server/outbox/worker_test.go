@@ -2,11 +2,15 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -249,5 +253,135 @@ func TestDeliverTerminalTransitionsRefreshUpdatedAt(t *testing.T) {
 	}
 	if state != store.OutboxDone || updatedAt.Before(before) {
 		t.Fatalf("转入 done 后 state=%s updated_at=%s，期望 done 且 updated_at >= %s", state, updatedAt, before)
+	}
+}
+
+// TestDeliverFailureAndRateLimitAfterConcurrentRequeue：投递期间记录被并发重入队（updated_at 变化）时，
+// 普通失败仍保底保留退避、attempts（封顶 maxTries-1 不直接置 dead）和 last_error，限流仍保留恢复时间。
+func TestDeliverFailureAndRateLimitAfterConcurrentRequeue(t *testing.T) {
+	t.Parallel()
+	t.Run("并发重入队后普通失败保底保留退避且不直接置dead", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.worker.Handle(testKind, func(context.Context, []byte) error {
+			return errors.New("upstream 502")
+		})
+		n := h.newItem()
+		key := testKey(n)
+		h.enqueue(n)
+		r := h.mustRow(key)
+		// 模拟投递前读取的是旧版本且已达最后一次重试，投递期间并发重入队刷新了 updated_at
+		stale := pendingItem{ID: r.ID, Key: key, Kind: testKind, Payload: []byte(r.Payload), Tries: maxTries - 1, Updated: time.Now().Add(-time.Hour)}
+		before := time.Now()
+		h.worker.deliverOne(h.ctx, stale)
+
+		got := h.mustRow(key)
+		if got.State != store.OutboxPending || got.Attempts != maxTries-1 || !strings.Contains(got.LastError, "upstream 502") {
+			t.Fatalf("并发重入队后失败 = %+v，期望 pending、attempts=%d、保留错误", got, maxTries-1)
+		}
+		if got.NextAttempt.Before(before.Add(time.Second)) {
+			t.Fatalf("并发重入队后失败应保留退避时间，实际 next_attempt_at=%s", got.NextAttempt)
+		}
+	})
+
+	t.Run("并发重入队后限流仍推迟到恢复时间", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		until := time.Now().Add(time.Hour)
+		h.fake.SetRateLimit(h.fake.InstallationID, &fakegithub.RateLimit{Status: http.StatusTooManyRequests, Until: until})
+		n := h.newItem()
+		key := testKey(n)
+		h.enqueue(n)
+		r := h.mustRow(key)
+		stale := pendingItem{ID: r.ID, Key: key, Kind: testKind, Payload: []byte(r.Payload), Updated: time.Now().Add(-time.Hour)}
+		h.worker.deliverOne(h.ctx, stale)
+
+		got := h.mustRow(key)
+		if got.State != store.OutboxPending || !strings.Contains(got.LastError, "限流") || got.NextAttempt.Before(until.Add(-2*time.Second)) {
+			t.Fatalf("并发重入队后限流 = %+v，期望推迟到 %s", got, until)
+		}
+	})
+}
+
+// TestWorkerPerKindConcurrencyAndGracefulCancel：慢 mergequeue.repo 阻塞时不阻塞其他 kind 及同 kind 另一仓库；
+// 同一在途记录绝不被重复领取；ctx 取消时 Run 等待在途投递完成结果落盘。
+func TestWorkerPerKindConcurrencyAndGracefulCancel(t *testing.T) {
+	t.Parallel()
+	const (
+		kindMQ    = "test.mergequeue.repo"
+		kindCheck = "test.checkrun"
+	)
+	h := newHarness(t)
+	repo1Started := make(chan struct{})
+	releaseRepo1 := make(chan struct{})
+	var repo1Calls atomic.Int32
+	h.worker.HandleConcurrent(kindMQ, 2, func(_ context.Context, payload []byte) error {
+		var p testPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if p.N == 1 {
+			if repo1Calls.Add(1) == 1 {
+				close(repo1Started)
+			}
+			<-releaseRepo1
+		}
+		return nil
+	})
+	h.worker.Handle(kindCheck, func(context.Context, []byte) error { return nil })
+
+	h.tx(func(tx pgx.Tx) error {
+		if err := h.writer.Enqueue(h.ctx, tx, "mq:1", kindMQ, testPayload{N: 1}); err != nil {
+			return err
+		}
+		if err := h.writer.Enqueue(h.ctx, tx, "mq:2", kindMQ, testPayload{N: 2}); err != nil {
+			return err
+		}
+		return h.writer.Enqueue(h.ctx, tx, "chk:1", kindCheck, testPayload{N: 3})
+	})
+
+	runCtx, cancel := context.WithCancel(h.ctx)
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		h.worker.Run(runCtx)
+	}()
+
+	select {
+	case <-repo1Started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("mq:1 未开始投递")
+	}
+
+	// mq:1 阻塞期间，同类的 mq:2 与异类的 chk:1 均正常完成
+	deadline := time.Now().Add(10 * time.Second)
+	for h.mustRow("mq:2").State != store.OutboxDone || h.mustRow("chk:1").State != store.OutboxDone {
+		if time.Now().After(deadline) {
+			t.Fatalf("阻塞期间其他记录未完成：mq:2=%+v chk:1=%+v", h.mustRow("mq:2"), h.mustRow("chk:1"))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// 唤醒 worker 再次拉取，确保在途的 mq:1 不会被重复领取
+	h.hub.All()
+	time.Sleep(50 * time.Millisecond)
+	if got := repo1Calls.Load(); got != 1 {
+		t.Fatalf("在途 mq:1 被重复领取 %d 次，期望 1 次", got)
+	}
+
+	// ctx 取消后放行 mq:1：Run 必须等 mq:1 经 stateTimeout 落盘 done 后再退出
+	cancel()
+	select {
+	case <-runDone:
+		t.Fatal("在途投递尚未结束，Run 不应提前返回")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(releaseRepo1)
+	select {
+	case <-runDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("放行在途投递后 Run 未退出")
+	}
+	if got := h.mustRow("mq:1"); got.State != store.OutboxDone {
+		t.Fatalf("退出前在途投递结果应落盘 done：%+v", got)
 	}
 }
