@@ -15,17 +15,17 @@
 
 ## 1. 三级开关与装箱规划
 
-* **开关层级与三档策略**：L0 全局开关（`kv` `autoscaling.enabled`，默认关）→ L1 云账号 `enabled` → L2 模板 `scale_mode`（`off` / `missing_only` / `auto`），三级同时启用才触发扩容。全局策略存 `kv` `autoscaling.policy`（默认 `balanced`），决定溢出宽限倍率与忙碌机器复用窗口：
-  * `frugal`（省钱）：`GraceMultiplier=2.0`、`ReuseSlack=180s`、`ShortJobMax=120s`；
-  * `balanced`（均衡，默认）：`GraceMultiplier=1.0`、`ReuseSlack=60s`、`ShortJobMax=60s`；
-  * `fast`（极速）：`GraceMultiplier=0`（零溢出宽限）、`ReuseSlack=0`、`ShortJobMax=0`（关闭复用抑制）。
-* **纯函数装箱与硬缺口/溢出分流**：将队列 `pending` 常规 job 装入常驻、在线临时与启动中（`creating` / `booting`）容量池，并扣减仓库并发与矩阵 `max-parallel` 配额。余项分为**硬缺口**（`gapMissing`，零宽限：无在线未暂停常驻机空载可容该 job）与**溢出**（`gapOverflow`，模板 `auto` 且等待超 `queue_grace_seconds * GraceMultiplier`）。
+* **开关层级与三档策略**：L0 全局开关（`kv` `autoscaling.enabled`，默认关）→ L1 云账号 `enabled` → L2 模板 `scale_mode`（`off` / `missing_only` / `auto`），三级同时启用才触发扩容。全局策略存 `kv` `autoscaling.policy`（默认 `balanced`），以显式命名物理参数决定溢出宽限倍率、复用窗口与并行加速门控（`MinParallelTimeSaved` / `MaxParallelCostPerSavedMinute`）：
+  * `frugal`（省钱）：`GraceMultiplier=2.0`、`ReuseSlack=180s`、`ShortJobMax=120s`、`MinParallelTimeSaved=120s`、`MaxParallelCostPerSavedMinute=$0.008`；
+  * `balanced`（均衡，默认）：`GraceMultiplier=1.0`、`ReuseSlack=60s`、`ShortJobMax=60s`、`MinParallelTimeSaved=60s`、`MaxParallelCostPerSavedMinute=$0.020`；
+  * `fast`（极速）：`GraceMultiplier=0`（零溢出宽限）、`ReuseSlack=0`、`ShortJobMax=0`、`MinParallelTimeSaved=15s`、`MaxParallelCostPerSavedMinute=$0.100`。
+* **纯函数装箱、覆盖紧迫度与防饥饿**：先按 `Priority DESC` 与时间顺序装入在线空闲容量，并扣减仓库并发与矩阵 `max-parallel` 配额。余项区分硬缺口（`gapMissing`，无在线未暂停常驻机空载可容，零宽限）与溢出（`gapOverflow`，模板 `auto` 且等待超 `queue_grace_seconds * GraceMultiplier`）。同优先级下，等待达饥饿阈值 `max(2*maxQueueGrace, 10m)` 的任务排在未饥饿任务前按创建时间保序；未饥饿任务按 `gapMissing` 优先 → 可用模板数最少（MRV）→ 资源需求更大（`CPU DESC`、`Memory DESC`）→ 时间与 ID 排序，确保账号名额受限时先覆盖高需求/稀缺架构任务；ARM64 与 AMD64 各自按模板 `max_instances` 计数并共享账号/全局上限。
 * **独占弹性机标称套餐匹配**：模板可选开启 `nominal_capacity`（库层与接口约束仅 `max_jobs = 1` 允许）。开启后，规划、在途、在线接单与离线回放统一经 `store.RunnerCapacity.MatchCapacity` 判定：
   * 非严格请求（`resources.strict: false`，默认）在独占弹性机且实测物理容量通过护栏（CPU 不少于标称、内存不少于标称 75%，防小机错配冒充大档；显式缩容的 cgroup/Docker 上限仍生效）时按模板标称规格（如 2C4G/4C8G/8C16G）匹配；超出标称自动升档。
   * 严格请求（`resources.strict: true`）、常驻机与 `max_jobs > 1` 模板跳过标称、按实测/保守可用容量逐字节匹配；`templateRunner` 与 `loadRunnerSnapshots` 兜底对 `nominal_capacity` 模板同步扣除典型 OS/固件预留 `min(512MiB, mem/16)` 作为规划基线，确保严格请求在四条路径一致升档不空转。
   * Runner 上报 `Acquire` 时，Server 在写 `ci_runners.capacity` 与构造 `NativeTrigger` 前保留实测 `Machine`/`Reserved`/`Limits`，仅对开启 `nominal_capacity` 的独占弹性机合并模板 `Nominal`；Dashboard 与 CLI 区分展示套餐规格、规划可调度内存与在线实例实测容量。
-* **P50 历史耗时复用抑制与 `gapMissing` 豁免**：控制器取近 20 条成功记录计算各 `(repo_id, workflow, job_name, platform)` 任务耗时 P50 与各模板启动耗时 P50（无样本回退 `60s`）。仅对 `gapOverflow` 执行复用抑制（**`gapMissing` 豁免，零等待立即扩容**）：寻找预计最早空闲的兼容在线忙碌 Runner（剩余时长 `minRem`），若 `minRem <= minBoot + ReuseSlack` 或短任务满足 `EstimatedDuration <= ShortJobMax` 且 `minRem <= 2*ShortJobMax`，则抑制扩容并把该任务预估耗时累加到该 Runner 剩余时长，防止同轮多任务重复复用同一台机。
-* **全成本选型与 Spot 抢占回退**：按含算力、OS 授权、系统盘与公网 IP 的全成本摊薄、剩余容量、优先级与 ID 确定性择优。当锚点任务已有 `infra.preempted` 历史重试（`PreemptedCount >= 1`）且存在可用非 Spot 按需模板时，跳过 Spot 模板自动回退按需（无可用按需模板时仍允许 Spot 兜底；Spot 混装亦不硬塞存在可用按需备选的已抢占任务）。
+* **分层历史耗时、统一时间轴与增量并行评估**：`attempts` 持久化 `runner_cpu` 与 `machine_type`（C10 清理后保留机型画像）；控制器与回放引擎按四级确定性兜底估算任务耗时：`(repo_id, workflow, job_name, platform, machine_spec)`（样本 ≥ 3 取 P50）→ `(repo_id, workflow, job_name, platform)` → `(repo_id, platform)` → `120s` 兜底，模板启动耗时取近 20 条 P50（兜底 `60s`）。在线忙碌机、在途实例（按 `CreatedAt` 折算剩余启动时间）与本轮已规划新机统一进入虚拟时间轴：无兼容机时按全成本（含冷盘准备耗时/12h 存盘增量与 `cloud_zone_health` 折算 Spot 重试成本）直接覆盖；存在兼容机时对比串行复用与加开最优模板并行的整批关键路径省时与 `EstimateInstanceCost` 精确增量成本，仅当省时达标且单位省时增量成本不超过策略上限时允许同架构多档并行。
+* **全成本选型与 Spot 抢占回退**：按含算力、OS 授权、系统盘、公网 IP、冷盘存盘与 Spot 抢占重试的预期单任务成本、剩余容量、优先级与 ID 确定性择优。当锚点任务已有 `infra.preempted` 历史重试（`PreemptedCount >= 1`）且存在可用非 Spot 按需模板时，跳过 Spot 模板自动回退按需（无可用按需模板时仍允许 Spot 兜底；Spot 混装亦不硬塞存在可用按需备选的已抢占任务）。
 
 
 ---
@@ -34,7 +34,7 @@
 
 * **模板计费参数**：模板配置 `hourly_cost_usd`、`os_license_per_vcpu_hourly_usd`、`disk_gb_monthly_usd`、`ephemeral_ip_hourly_usd` 与 `min_billing_seconds`（默认 `60s`）。
 * **单价冻结与月度结算**：实例与缓存盘在写入意图行时冻结单价；终态结算按算力、授权、磁盘与公网 IP 拆项累计写入 `cloud_usage_monthly`，并统计 `exec_seconds` 有效执行率。
-* **离线历史负载回放**：`LoadReplayWorkload` 只读加载指定窗口（`days` 默认 14，范围 `1..90`）内的已完成常规任务与当前算力快照，`SimulateReplay` 复用同一 `Plan` 与拆项成本公式按离散事件模拟各 `(policy, fast_idle_seconds)` 场景（默认 `[frugal, balanced, fast]` × `[30, 60, 180]`，组合上限 36），经 `ReplayAutoscale` RPC 与 `kiln cloud replay` 输出启动次数、总开机时长、有效率、估算成本及排队/完成 P50/P95 对比表。
+* **离线历史负载回放**：`LoadReplayWorkload` 只读加载指定窗口（`days` 默认 14，范围 `1..90`）内的已完成常规任务（含 `machine_type`）与当前算力/热盘/可用区健康度快照，`SimulateReplay` 复用同一 `Plan` 与拆项成本公式按离散事件模拟各 `(policy, fast_idle_seconds)` 场景（默认 `[frugal, balanced, fast]` × `[30, 60, 180]`，组合上限 36），经 `ReplayAutoscale` RPC 与 `kiln cloud replay` 输出启动（含并行）次数、串行复用次数、未覆盖任务数、总开机时长、有效率、估算与增量成本、预计省时、排队/单任务/整批完成 P50/P95 及决策摘要。
 
 
 ---

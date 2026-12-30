@@ -4324,3 +4324,135 @@ func TestController_NominalTierFullLifecycle(t *testing.T) {
 		t.Fatalf("仅剩严格 4C/8GiB 任务时 4C8G 应触发快回排空，实际 state=%q reason=%q", instState, termReason)
 	}
 }
+
+func TestController_FourLevelDurationSigningExclusiveWarmDiskAndSpotHealth(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-p90", true, 4)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID: prov.ID, Name: "linux-4c-spot", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, NominalCapacity: true, Spot: true,
+		HourlyCostUSD: 0.12, DiskGBMonthlyUSD: 0.10, MaxInstances: 2,
+		CacheDiskEnabled: true, CacheDiskSizeGB: 50, FastIdleTimeoutSeconds: 60,
+		ProviderConfig: json.RawMessage(`{"machine_type":"e2-standard-4","disk_type":"pd-balanced","zones":["us-central1-a"]}`),
+	})
+
+	now := h.now
+	if err := h.store.RecordZoneSuccess(ctx, prov.ID, tpl.ID, "us-central1-a", now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.RecordZoneSuccess(ctx, prov.ID, tpl.ID, "us-central1-a", now.Add(-50*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.RecordZoneSuccess(ctx, prov.ID, tpl.ID, "us-central1-a", now.Add(-40*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.RecordZonePreempt(ctx, prov.ID, tpl.ID, "us-central1-a", now.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	const repoID = int64(7201)
+	h.exec(`INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url, max_concurrency)
+		VALUES ($1, 1, 1, 'acme', 'p90', 'https://example.invalid/acme/p90.git', 8)`, repoID)
+	h.exec(`INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, arch_key, last_repo_id, state, last_used_at)
+		VALUES ($1, $2, 'kiln-cache-warm-1', 'us-central1-a', 'projects/p/zones/us-central1-a/disks/kiln-cache-warm-1', 50, 'pd-balanced', 'linux/amd64', $3, 'idle', $4)`,
+		prov.ID, tpl.ID, repoID, now.Add(-5*time.Minute))
+
+	// 模拟已清理临时 Runner 后残留的 attempts（runner_id=NULL，但保留 machine_type='e2-standard-4'）
+	var histRunID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'sha-h', 'webhook', 'p90-hist', 'succeeded') RETURNING id`, repoID).Scan(&histRunID); err != nil {
+		t.Fatal(err)
+	}
+	for i, durSec := range []int{150, 180, 210} {
+		var jid int64
+		if err := h.db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state)
+			VALUES ('normal', $1, $2, 'build', 'build', '{"cpu":4,"memory_bytes":8589934592}', 'linux/amd64', 'oci', 'succeeded') RETURNING id`,
+			histRunID, fmt.Sprintf("hist-%d", i)).Scan(&jid); err != nil {
+			t.Fatal(err)
+		}
+		h.exec(`INSERT INTO attempts (job_id, epoch, runner_name, acquire_request_id, outcome, started_at, finished_at, runner_cpu, machine_type)
+			VALUES ($1, 1, 'purged-eph', $2, 'succeeded', $3, $4, 4, 'e2-standard-4')`,
+			jid, fmt.Sprintf("req-h-%d", i), now.Add(-24*time.Hour), now.Add(-24*time.Hour+time.Duration(durSec)*time.Second))
+	}
+
+	// 验证 host + signing 运行中任务被 loadRunnerSnapshots 正确计入 Exclusive（与 scheduler.exclusiveFilter 一致）
+	var permRunnerID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO runners (name, public_key, state, last_seen_at)
+		VALUES ('perm-sign', '\x01', 'active', $1) RETURNING id`, now).Scan(&permRunnerID); err != nil {
+		t.Fatal(err)
+	}
+	capJSON, _ := json.Marshal(store.RunnerCapacity{Machine: store.Resources{CPU: 4, Memory: 8 * testGiB}, MaxJobs: 2})
+	h.exec(`INSERT INTO ci_runners (runner_id, pool, ephemeral, spot, platforms, executors, capacity)
+		VALUES ($1, 'default', false, false, ARRAY['linux/amd64'], ARRAY['host','oci','signing'], $2)`, permRunnerID, capJSON)
+
+	var activeRunID, signJobID, signAttID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'sha-a', 'webhook', 'p90-act', 'active') RETURNING id`, repoID).Scan(&activeRunID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state)
+		VALUES ('normal', $1, 'sign', 'sign', 'sign', '{"cpu":2,"memory_bytes":4294967296,"signing":{"key":"k"}}', 'linux/amd64', 'host', 'running') RETURNING id`,
+		activeRunID).Scan(&signJobID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, started_at)
+		VALUES ($1, 1, $2, 'req-sign', $3) RETURNING id`, signJobID, permRunnerID, now.Add(-20*time.Second)).Scan(&signAttID); err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`UPDATE jobs SET current_attempt_id=$1 WHERE id=$2`, signAttID, signJobID)
+
+	// 待排任务 1：命中 Level 1 (e2-standard-4 -> 180s)；待排任务 2：新任务名命中 Level 3 (repo, platform -> 180s)
+	h.exec(`INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state, queued_at)
+		VALUES
+			('normal', $1, 'p1', 'build', 'build', '{"cpu":4,"memory_bytes":8589934592}', 'linux/amd64', 'oci', 'pending', $2),
+			('normal', $1, 'p2', 'brand-new', 'brand-new', '{"cpu":2,"memory_bytes":4294967296}', 'linux/amd64', 'oci', 'pending', $2)`,
+		activeRunID, now)
+
+	conn, err := h.db.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	pass := &reconcilePass{c: h.ctrl, conn: conn, store: h.store.WithConn(conn)}
+	cfgMaps, err := pass.loadConfigMaps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingDBJobs, err := cistore.QueryJobs(ctx, conn, `state='pending' AND kind='normal' ORDER BY `+cistore.QueueOrderSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planIn, err := pass.buildPlanInput(ctx, cfgMaps, pendingDBJobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(planIn.WarmCacheDisks) != 1 || planIn.WarmCacheDisks[0].LastRepoID != repoID {
+		t.Fatalf("应加载 1 块可用热盘且带仓库亲和，实际 %+v", planIn.WarmCacheDisks)
+	}
+	if len(planIn.Templates) != 1 || planIn.Templates[0].SpotPreemptRate != 0.25 || planIn.Templates[0].MachineSpec != "e2-standard-4" {
+		t.Fatalf("模板应带 SpotPreemptRate=0.25 与 MachineSpec=e2-standard-4，实际 %+v", planIn.Templates)
+	}
+	if len(planIn.Runners) != 1 || planIn.Runners[0].Exclusive != 1 {
+		t.Fatalf("host+signing 运行中任务应计入 Exclusive=1，实际 %+v", planIn.Runners)
+	}
+	if len(planIn.RunningJobs) != 1 || planIn.RunningJobs[0].EstimatedTotal != 180*time.Second {
+		t.Fatalf("运行中 sign 任务应通过 Level 3 兜底得到 180s，实际 %+v", planIn.RunningJobs)
+	}
+	if len(planIn.PendingJobs) != 2 {
+		t.Fatalf("期望 2 条 pending 任务，实际 %d", len(planIn.PendingJobs))
+	}
+	if got := planIn.PendingJobs[0].EstimatedDurationBySpec["e2-standard-4"]; got != 180*time.Second {
+		t.Fatalf("build 任务 Level 1 (e2-standard-4) 应为 180s，实际 %s", got)
+	}
+	if got := planIn.PendingJobs[1].RepoPlatformDuration; got != 180*time.Second {
+		t.Fatalf("brand-new 任务 Level 3 (repo, platform) 应为 180s，实际 %s", got)
+	}
+}

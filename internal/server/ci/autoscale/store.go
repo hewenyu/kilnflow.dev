@@ -1571,6 +1571,21 @@ func (s *Store) ListNonTerminalCacheDisks(ctx context.Context) ([]CloudCacheDisk
 	return collectCacheDisks(rows)
 }
 
+// ListIdleCacheDisks 返回指定时刻可用（state='idle' 且未冷却）的缓存数据盘。
+func (s *Store) ListIdleCacheDisks(ctx context.Context, now time.Time) ([]CloudCacheDisk, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	rows, err := s.runner().Query(ctx, `SELECT `+cacheDiskCols+` FROM cloud_cache_disks
+		WHERE state='idle' AND (cooldown_until IS NULL OR cooldown_until <= $1)
+		ORDER BY last_used_at DESC, id DESC`, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectCacheDisks(rows)
+}
+
 // ListDeletingCacheDisks 返回所有处于 deleting 待销毁状态的缓存数据盘。
 func (s *Store) ListDeletingCacheDisks(ctx context.Context) ([]CloudCacheDisk, error) {
 	rows, err := s.runner().Query(ctx, `SELECT `+cacheDiskCols+` FROM cloud_cache_disks
@@ -1897,9 +1912,17 @@ func (s *Store) Purge(ctx context.Context, cutoff time.Time) (map[string]int64, 
 		if qerr != nil || len(ids) == 0 {
 			return qerr
 		}
-		// 删除 Runner 前回填 attempts.runner_name，满足 attempts_runner_known 约束并保留历史执行者名称。
-		if _, qerr = tx.Exec(ctx, `UPDATE attempts a SET runner_name=r.name
-			FROM runners r WHERE a.runner_id=r.id AND a.runner_id=ANY($1) AND a.runner_name IS NULL`, ids); qerr != nil {
+		// 删除 Runner 前回填 attempts.runner_name 及机型规格，满足 attempts_runner_known 约束并保留历史执行画像。
+		if _, qerr = tx.Exec(ctx, `UPDATE attempts a SET
+			runner_name = coalesce(a.runner_name, r.name),
+			runner_cpu = coalesce(a.runner_cpu, nullif(ci.cpu, 0), (c.capacity->'nominal'->>'cpu')::double precision, (c.capacity->'machine'->>'cpu')::double precision),
+			machine_type = coalesce(a.machine_type, nullif(btrim(t.provider_config->>'machine_type'), ''), nullif(btrim(t.name), ''))
+			FROM runners r
+			LEFT JOIN ci_runners c ON c.runner_id=r.id
+			LEFT JOIN cloud_instances ci ON ci.id=c.cloud_instance_id
+			LEFT JOIN cloud_templates t ON t.id=ci.template_id
+			WHERE a.runner_id=r.id AND a.runner_id=ANY($1)
+			  AND (a.runner_name IS NULL OR a.runner_cpu IS NULL OR a.machine_type IS NULL)`, ids); qerr != nil {
 			return qerr
 		}
 		if _, qerr = tx.Exec(ctx, `DELETE FROM auth_nonces WHERE runner_id=ANY($1)`, ids); qerr != nil {
@@ -2013,6 +2036,31 @@ func (s *Store) ListZoneHealth(ctx context.Context, providerID, templateID int64
 		return nil, err
 	}
 	defer rows.Close()
+	return collectZoneHealth(rows)
+}
+
+// ListZoneHealthByTemplates 批量读取指定模板集合的可用区健康度统计。
+func (s *Store) ListZoneHealthByTemplates(ctx context.Context, templateIDs []int64) ([]ZoneHealth, error) {
+	return queryZoneHealthByTemplates(ctx, s.runner(), templateIDs)
+}
+
+func queryZoneHealthByTemplates(ctx context.Context, q store.Querier, templateIDs []int64) ([]ZoneHealth, error) {
+	if len(templateIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `SELECT provider_id, template_id, zone,
+		stockout_count, preempt_count, success_count, last_stockout_at, last_preempt_at, updated_at
+		FROM cloud_zone_health
+		WHERE template_id=ANY($1)
+		ORDER BY template_id, zone`, templateIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectZoneHealth(rows)
+}
+
+func collectZoneHealth(rows pgx.Rows) ([]ZoneHealth, error) {
 	var list []ZoneHealth
 	for rows.Next() {
 		var h ZoneHealth

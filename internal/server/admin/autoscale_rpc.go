@@ -264,18 +264,26 @@ func (a *rpcAPI) ReplayAutoscale(ctx context.Context, req *connect.Request[apiv1
 	results := make([]*apiv1.ReplayAutoscaleScenarioResult, 0, len(report.Results))
 	for _, r := range report.Results {
 		results = append(results, &apiv1.ReplayAutoscaleScenarioResult{
-			Policy:           string(r.Policy),
-			FastIdleSeconds:  clampInt32(r.FastIdleSeconds),
-			JobsTotal:        clampInt32(r.JobsTotal),
-			Launches:         clampInt32(r.Launches),
-			TotalVmSeconds:   r.TotalVMSeconds,
-			ExecSeconds:      r.ExecSeconds,
-			UtilizationPct:   r.UtilizationPct,
-			EstimatedCostUsd: r.EstimatedCostUSD,
-			QueueWaitP50Sec:  r.QueueWaitP50Sec,
-			QueueWaitP95Sec:  r.QueueWaitP95Sec,
-			CompletionP50Sec: r.CompletionP50Sec,
-			CompletionP95Sec: r.CompletionP95Sec,
+			Policy:                string(r.Policy),
+			FastIdleSeconds:       clampInt32(r.FastIdleSeconds),
+			JobsTotal:             clampInt32(r.JobsTotal),
+			Launches:              clampInt32(r.Launches),
+			TotalVmSeconds:        r.TotalVMSeconds,
+			ExecSeconds:           r.ExecSeconds,
+			UtilizationPct:        r.UtilizationPct,
+			EstimatedCostUsd:      r.EstimatedCostUSD,
+			QueueWaitP50Sec:       r.QueueWaitP50Sec,
+			QueueWaitP95Sec:       r.QueueWaitP95Sec,
+			CompletionP50Sec:      r.CompletionP50Sec,
+			CompletionP95Sec:      r.CompletionP95Sec,
+			UncoveredJobs:         clampInt32(r.UncoveredJobs),
+			BatchCompletionP50Sec: r.BatchCompletionP50Sec,
+			BatchCompletionP95Sec: r.BatchCompletionP95Sec,
+			ParallelLaunches:      clampInt32(r.ParallelLaunches),
+			SerialReuses:          clampInt32(r.SerialReuses),
+			IncrementalCostUsd:    r.IncrementalCostUSD,
+			EstimatedSavedSeconds: r.EstimatedSavedSeconds,
+			DecisionSummary:       r.DecisionSummary,
 		})
 	}
 	return connect.NewResponse(&apiv1.ReplayAutoscaleResponse{

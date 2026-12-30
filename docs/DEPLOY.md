@@ -277,7 +277,7 @@ Kiln 支持按需拉起云端临时 Runner（多云抽象，当前云驱动为 `
 
 在 Dashboard 的**设置 → 弹性算力**（`/settings/autoscaling`）或通过 `kiln cloud` CLI 配置三级开关，全部开启才触发扩容：
 
-1. **L0 全局开关与策略**（`autoscaling.enabled` 默认关；`autoscaling.policy` 默认 `balanced`，支持 `frugal` 省钱 / `balanced` 均衡 / `fast` 极速三档，按档位缩放溢出宽限期并基于 P50 耗时复用即将空闲的兼容机；硬缺口始终零等待扩容）。
+1. **L0 全局开关与策略**（`autoscaling.enabled` 默认关；`autoscaling.policy` 默认 `balanced`，支持 `frugal` 省钱 / `balanced` 均衡 / `fast` 极速三档，按档位缩放溢出宽限期并结合分层历史耗时、在途机、热盘与 Spot 抢占率评估复用与并行加速的增量成本；同优先级名额受限时先覆盖高需求/稀缺模板并设防饥饿护栏）。
 2. **L1 云账号开关**（`enabled`）：控制单个云账号启停及账号级实例上限（`max_instances`）。
 3. **L2 模板策略**（`scale_mode`）：
    - `off`：停用该模板；
@@ -353,7 +353,7 @@ kiln cloud template set-mode linux-spot-4c auto
 kiln cloud enable && kiln cloud status --json
 kiln cloud policy                               # 查看当前策略（frugal / balanced / fast）
 kiln cloud policy set frugal                    # 切换全局扩容策略（Dashboard 亦可切换）
-kiln cloud replay --days 14 --policies frugal,balanced,fast --idle 30,60,180  # 离线回放历史负载对比成本与延迟（支持 --json）
+kiln cloud replay --days 14 --policies frugal,balanced,fast --idle 30,60,180  # 离线回放对比成本、增量省时、未覆盖数与整批延迟（支持 --json）
 
 # 4. 查看活跃/近期实例、管理缓存数据盘（闲置超 KILN_RETENTION 默认 12h 自动销毁）、查看拆项用量/有效率与清理
 kiln cloud instance list --all

@@ -2621,10 +2621,22 @@ func TestStoreScalePolicy(t *testing.T) {
 	}
 
 	wantProfiles := map[ScalePolicy]ScalePolicyProfile{
-		ScalePolicyFrugal:   {ReuseSlack: 180 * time.Second, ShortJobMax: 120 * time.Second, GraceMultiplier: 2.0},
-		ScalePolicyBalanced: {ReuseSlack: 60 * time.Second, ShortJobMax: 60 * time.Second, GraceMultiplier: 1.0},
-		ScalePolicyFast:     {ReuseSlack: 0, ShortJobMax: 0, GraceMultiplier: 0.0},
-		ScalePolicy(""):     {ReuseSlack: 60 * time.Second, ShortJobMax: 60 * time.Second, GraceMultiplier: 1.0},
+		ScalePolicyFrugal: {
+			ReuseSlack: 180 * time.Second, ShortJobMax: 120 * time.Second, GraceMultiplier: 2.0,
+			MinParallelTimeSaved: 120 * time.Second, MaxParallelCostPerSavedMinute: 0.008,
+		},
+		ScalePolicyBalanced: {
+			ReuseSlack: 60 * time.Second, ShortJobMax: 60 * time.Second, GraceMultiplier: 1.0,
+			MinParallelTimeSaved: 60 * time.Second, MaxParallelCostPerSavedMinute: 0.020,
+		},
+		ScalePolicyFast: {
+			ReuseSlack: 0, ShortJobMax: 0, GraceMultiplier: 0.0,
+			MinParallelTimeSaved: 15 * time.Second, MaxParallelCostPerSavedMinute: 0.100,
+		},
+		ScalePolicy(""): {
+			ReuseSlack: 60 * time.Second, ShortJobMax: 60 * time.Second, GraceMultiplier: 1.0,
+			MinParallelTimeSaved: 60 * time.Second, MaxParallelCostPerSavedMinute: 0.020,
+		},
 	}
 	for pol, want := range wantProfiles {
 		if prof := pol.Profile(); prof != want {

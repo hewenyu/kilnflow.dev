@@ -1136,6 +1136,14 @@ message ReplayAutoscaleScenarioResult {
   double queue_wait_p95_sec = 10;
   double completion_p50_sec = 11;
   double completion_p95_sec = 12;
+  int32 uncovered_jobs = 13;
+  double batch_completion_p50_sec = 14;
+  double batch_completion_p95_sec = 15;
+  int32 parallel_launches = 16;
+  int32 serial_reuses = 17;
+  double incremental_cost_usd = 18;
+  double estimated_saved_seconds = 19;
+  string decision_summary = 20;
 }
 
 message ReplayAutoscaleResponse {

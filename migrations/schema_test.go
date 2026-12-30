@@ -722,6 +722,52 @@ func TestCloudTemplatesNominalCapacitySchema(t *testing.T) {
 	}
 }
 
+func TestAttemptMachineProfileColumns(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.Pool(t)
+	ctx := t.Context()
+
+	var repoID, runID, jobID, runnerID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url)
+		VALUES (6601, 1, 1, 'acme', 'prof', 'https://example.invalid/acme/prof.git') RETURNING id`).Scan(&repoID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'sha', 'webhook', 'm66-r1', 'active') RETURNING id`, repoID).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, rerun, job_key, job_name, display_name, spec, platform, executor_kind, state)
+		VALUES ('normal', $1, 0, 'j1', 'j1', 'j1', '{}', 'linux/amd64', 'oci', 'running') RETURNING id`, runID).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO runners (name, public_key, state) VALUES ('r-m66', '\x01', 'active') RETURNING id`).Scan(&runnerID); err != nil {
+		t.Fatal(err)
+	}
+
+	var cpu *float64
+	var mt *string
+	if err := pool.QueryRow(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id)
+		VALUES ($1, 1, $2, 'req-null') RETURNING runner_cpu, machine_type`, jobID, runnerID).Scan(&cpu, &mt); err != nil {
+		t.Fatalf("兼容老行 NULL 写入失败：%v", err)
+	}
+	if cpu != nil || mt != nil {
+		t.Fatalf("未填机型列应默认为 NULL，实际 cpu=%v mt=%v", cpu, mt)
+	}
+
+	if err := pool.QueryRow(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, runner_cpu, machine_type)
+		VALUES ($1, 2, $2, 'req-set', 4.0, 'c4a-standard-4') RETURNING runner_cpu, machine_type`, jobID, runnerID).Scan(&cpu, &mt); err != nil {
+		t.Fatalf("写入机型规格列失败：%v", err)
+	}
+	if cpu == nil || *cpu != 4.0 || mt == nil || *mt != "c4a-standard-4" {
+		t.Fatalf("读回机型规格列不符：cpu=%v mt=%v", cpu, mt)
+	}
+
+	if _, err := pool.Exec(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, runner_cpu)
+		VALUES ($1, 3, $2, 'req-neg', -1)`, jobID, runnerID); !isPGCode(err, "23514") {
+		t.Fatalf("负数 runner_cpu 应触发 CHECK 违例 23514，实际：%v", err)
+	}
+}
+
 func isPGCode(err error, code string) bool {
 	pe, ok := errors.AsType[*pgconn.PgError](err)
 	return ok && pe.Code == code

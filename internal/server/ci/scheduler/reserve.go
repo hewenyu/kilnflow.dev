@@ -572,9 +572,33 @@ func (r *Reserver) claim(ctx context.Context, tx pgx.Tx, t *NativeTrigger, j *ci
 		reason=$3 WHERE id=$1 RETURNING epoch, started_at`, j.ID, r.cfg.LeaseTTL.Seconds(), reason).Scan(&epoch, &startedAt); err != nil {
 		return 0, 0, err
 	}
+	reportedCPU := 0.0
+	if t.Report != nil && t.Report.Cap != nil {
+		if t.Report.Cap.Nominal != nil && t.Report.Cap.Nominal.CPU > 0 {
+			reportedCPU = t.Report.Cap.Nominal.CPU
+		} else if t.Report.Cap.Machine.CPU > 0 {
+			reportedCPU = t.Report.Cap.Machine.CPU
+		}
+	}
 	var aid int64
-	if err := tx.QueryRow(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id)
-		VALUES ($1,$2,$3,$4) RETURNING id`, j.ID, epoch, t.Runner.ID, t.RequestID).Scan(&aid); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, runner_cpu, machine_type)
+		SELECT $1, $2, $3, $4,
+			coalesce(
+				nullif($5::double precision, 0),
+				nullif(ci.cpu, 0),
+				(c.capacity->'nominal'->>'cpu')::double precision,
+				(c.capacity->'machine'->>'cpu')::double precision
+			),
+			coalesce(
+				nullif(btrim(t.provider_config->>'machine_type'), ''),
+				nullif(btrim(t.name), '')
+			)
+		FROM runners r
+		LEFT JOIN ci_runners c ON c.runner_id=r.id
+		LEFT JOIN cloud_instances ci ON ci.id=c.cloud_instance_id
+		LEFT JOIN cloud_templates t ON t.id=ci.template_id
+		WHERE r.id=$3
+		RETURNING id`, j.ID, epoch, t.Runner.ID, t.RequestID, reportedCPU).Scan(&aid); err != nil {
 		return 0, 0, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE jobs SET current_attempt_id=$2 WHERE id=$1`, j.ID, aid); err != nil {

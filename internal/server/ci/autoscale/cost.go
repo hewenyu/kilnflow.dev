@@ -1,6 +1,9 @@
 package autoscale
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 const (
 	// DefaultMinBillingSeconds 是云端实例的默认最低计费时长（秒，如 GCP 1 分钟最低计费）。
@@ -72,4 +75,19 @@ func parseTemplateBootDiskSizeGB(raw json.RawMessage) int {
 		return 0
 	}
 	return cfg.DiskSizeGB
+}
+
+// parseTemplateMachineSpec 从模板 provider_config JSON 读取 machine_type，未配置时回退至模板名称。
+func parseTemplateMachineSpec(raw json.RawMessage, fallbackName string) string {
+	if len(raw) > 0 {
+		var cfg struct {
+			MachineType string `json:"machine_type"`
+		}
+		if err := json.Unmarshal(raw, &cfg); err == nil {
+			if mt := strings.TrimSpace(cfg.MachineType); mt != "" {
+				return mt
+			}
+		}
+	}
+	return strings.TrimSpace(fallbackName)
 }
