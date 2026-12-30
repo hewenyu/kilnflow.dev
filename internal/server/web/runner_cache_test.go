@@ -78,6 +78,27 @@ func TestPageRunners_CapacityAndCache(t *testing.T) {
 	}
 }
 
+func TestNewCapacityViewNominalGuardrail(t *testing.T) {
+	t.Parallel()
+	const gib = int64(1 << 30)
+	valid := newCapacityView(&store.RunnerCapacity{
+		Machine: store.Resources{CPU: 4, Memory: 78 * gib / 10},
+		MaxJobs: 1,
+		Nominal: &store.Resources{CPU: 4, Memory: 8 * gib},
+	}, store.Resources{})
+	if valid.Nominal == nil || valid.Nominal.CPU != "4" || valid.Nominal.Memory != "8.0 GiB" {
+		t.Fatalf("通过护栏时应展示 Nominal：%+v", valid.Nominal)
+	}
+	mismatch := newCapacityView(&store.RunnerCapacity{
+		Machine: store.Resources{CPU: 2, Memory: 4 * gib},
+		MaxJobs: 1,
+		Nominal: &store.Resources{CPU: 4, Memory: 8 * gib},
+	}, store.Resources{})
+	if mismatch.Nominal != nil {
+		t.Fatalf("未通过 NominalValid 护栏时不应展示 Nominal：%+v", mismatch.Nominal)
+	}
+}
+
 // 成员：可以查看清单、上一次清理和清理请求，没有清理表单的选项，也不能预览。
 func TestPageRunnerCache_Member(t *testing.T) {
 	t.Parallel()

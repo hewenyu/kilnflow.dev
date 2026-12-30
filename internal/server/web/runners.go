@@ -125,7 +125,7 @@ func newCapacityView(c *store.RunnerCapacity, allocated store.Resources) *capaci
 		Machine: fullResources(c.Machine), Reserved: fullResources(c.Reserved), Allocatable: fullResources(c.Allocatable()),
 		Allocated: fullResources(allocated), MaxJobs: c.MaxJobs,
 	}
-	if c.Nominal != nil && c.Nominal.CPU > 0 && c.Nominal.Memory > 0 {
+	if c.NominalValid() {
 		v.Nominal = new(fullResources(*c.Nominal))
 	}
 	for _, k := range slices.Sorted(maps.Keys(c.Limits)) {

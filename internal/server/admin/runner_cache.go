@@ -56,7 +56,7 @@ func capacityView(c *store.RunnerCapacity, allocated store.Resources) *apiv1.Run
 		Machine: res(c.Machine), Reserved: res(c.Reserved), MaxJobs: clampInt32(c.MaxJobs),
 		Allocatable: res(c.Allocatable()), Allocated: res(allocated),
 	}
-	if c.Nominal != nil && c.Nominal.CPU > 0 && c.Nominal.Memory > 0 {
+	if c.NominalValid() {
 		v.Nominal = res(*c.Nominal)
 	}
 	for k, l := range c.Limits {

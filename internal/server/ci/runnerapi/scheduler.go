@@ -49,6 +49,9 @@ func (ri *runnerInfo) applyTemplateNominal(c *store.RunnerCapacity) *store.Runne
 	}
 	if ri.TemplateMaxJobs == 1 && finitePositive(ri.TemplateCPU) && ri.TemplateMemoryBytes > 0 {
 		c.Nominal = &store.Resources{CPU: ri.TemplateCPU, Memory: ri.TemplateMemoryBytes}
+		if !c.NominalValid() {
+			c.Nominal = nil
+		}
 	}
 	return c
 }

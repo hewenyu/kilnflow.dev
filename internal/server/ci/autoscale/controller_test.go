@@ -4224,7 +4224,7 @@ func TestController_NominalTierFullLifecycle(t *testing.T) {
 		ProviderID: prov.ID, Name: "linux-4c8g", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
 		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, NominalCapacity: true, Spot: true,
-		HourlyCostUSD: 0.12, MaxInstances: 4, QueueGraceSeconds: 0,
+		HourlyCostUSD: 0.12, MaxInstances: 4, QueueGraceSeconds: 0, FastIdleTimeoutSeconds: 60,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
 	})
 	t8c16g := h.addTemplate(TemplateInput{
@@ -4285,9 +4285,19 @@ func TestController_NominalTierFullLifecycle(t *testing.T) {
 		runnerID, insts[0].ID, capJSON)
 	h.exec(`UPDATE cloud_instances SET runner_id=$1, state='online', booted_at=$2 WHERE id=$3`, runnerID, h.now, insts[0].ID)
 
+	// 推进时钟超过 fast_idle_timeout_seconds(60s)：存在非严格 4C/8GiB 任务时，4C8G 不得重复扩容且保持 online（不误触发快回）。
+	h.now = h.now.Add(90 * time.Second)
+	h.exec(`UPDATE runners SET last_seen_at=$1 WHERE id=$2`, h.now, runnerID)
 	mustReconcile(t, h)
 	if len(h.fake.Created()) != 1 {
 		t.Fatalf("上线实测 7.8 GiB 的 4C8G 标称机应覆盖 4C/8GiB 任务，不应重复扩容，实际 %d 台", len(h.fake.Created()))
+	}
+	var instState, termReason string
+	if err := h.db.QueryRow(ctx, `SELECT state, termination_reason FROM cloud_instances WHERE id=$1`, insts[0].ID).Scan(&instState, &termReason); err != nil {
+		t.Fatal(err)
+	}
+	if instState != string(InstanceOnline) || termReason != "" {
+		t.Fatalf("存在非严格 4C/8GiB 任务时 4C8G 应保持 online 不被快回，实际 state=%q reason=%q", instState, termReason)
 	}
 
 	// 新增严格 4C/8GiB（strict: true）任务：跳过 4C8G，一致升档 8C16G。
@@ -4301,5 +4311,16 @@ func TestController_NominalTierFullLifecycle(t *testing.T) {
 	if len(created) != 2 || created[1].Spec.TemplateID != t8c16g.ID {
 		t.Fatalf("严格 4C/8GiB 应升档开启 8C16G 模板 %d，实际 %+v", t8c16g.ID, created)
 	}
-	_ = tierJobID
+
+	// 非严格任务结束后仅剩严格 4C/8GiB 任务：4C8G 无法承接该严格任务且已超快回阈值，应触发 queue_empty_idle 排空。
+	h.exec(`UPDATE jobs SET state='succeeded' WHERE id=$1`, tierJobID)
+	h.now = h.now.Add(10 * time.Second)
+	h.exec(`UPDATE runners SET last_seen_at=$1 WHERE id=$2`, h.now, runnerID)
+	mustReconcile(t, h)
+	if err := h.db.QueryRow(ctx, `SELECT state, termination_reason FROM cloud_instances WHERE id=$1`, insts[0].ID).Scan(&instState, &termReason); err != nil {
+		t.Fatal(err)
+	}
+	if instState != string(InstanceDraining) || termReason != "queue_empty_idle" {
+		t.Fatalf("仅剩严格 4C/8GiB 任务时 4C8G 应触发快回排空，实际 state=%q reason=%q", instState, termReason)
+	}
 }

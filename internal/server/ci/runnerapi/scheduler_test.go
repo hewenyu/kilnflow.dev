@@ -1074,4 +1074,30 @@ func TestService_Acquire_nominalTierMatching(t *testing.T) {
 	if savedExact.Nominal != nil {
 		t.Fatalf("未开启 nominal_capacity 的模板不应写入 Nominal：%+v", savedExact.Nominal)
 	}
+
+	// 错配小机（2C/4GiB）绑定 4C/8GiB 标称模板：未通过 NominalValid 护栏，不落库 Nominal 且不得按 4C/8GiB 接单。
+	var instSmallID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_instances (provider_id, template_id, name, state)
+		VALUES ($1, $2, 'inst-nom-small', 'online') RETURNING id`, provID, tplNomID).Scan(&instSmallID); err != nil {
+		t.Fatal(err)
+	}
+	smallRunner := h.enrollRunner()
+	h.exec(`UPDATE ci_runners SET ephemeral=true, cloud_instance_id=$2 WHERE runner_id=$1`, smallRunner.id, instSmallID)
+	smallRunner.state.Capacity = &runnerv1.Capacity{
+		Machine:        &runnerv1.Resources{Cpu: 2, MemoryBytes: 4 * gib},
+		Reserved:       &runnerv1.Resources{},
+		ExecutorLimits: map[string]*runnerv1.Resources{"oci": {Cpu: 2, MemoryBytes: 4 * gib}},
+		MaxJobs:        1,
+	}
+	smallRunner.mustAcquire(1, 0)
+	if err := h.db.QueryRow(ctx, `SELECT capacity FROM ci_runners WHERE runner_id=$1`, smallRunner.id).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var savedSmall store.RunnerCapacity
+	if err := json.Unmarshal(raw, &savedSmall); err != nil {
+		t.Fatal(err)
+	}
+	if savedSmall.Nominal != nil {
+		t.Fatalf("错配小机未过 NominalValid 护栏不应落库 Nominal：%+v", savedSmall.Nominal)
+	}
 }
