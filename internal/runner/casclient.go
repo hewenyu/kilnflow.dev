@@ -86,7 +86,7 @@ func (j *job) upload(ctx context.Context, local, labels map[string]string) error
 			}
 		}
 		for _, u := range resp.Uploads {
-			if err := j.putObject(ctx, u, resp.ChunkSize, local[u.Digest], size[u.Digest], labels); err != nil {
+			if err := j.putObject(ctx, u, resp.ChunkSize, resp.GetSupportsZstd(), local[u.Digest], size[u.Digest], labels); err != nil {
 				if track && ctx.Err() != nil {
 					j.log.Printf("产物上传已中止（job 已取消或超时）")
 				}
@@ -145,17 +145,18 @@ func (j *job) refreshUploadURL(ctx context.Context, digest string, size int64) (
 	return "", false, fmt.Errorf("未收到对象 %s 的续签上传地址", digest)
 }
 
-func (j *job) putObject(ctx context.Context, u *runnerv1.UploadTarget, chunkSize int64, file string, size int64, labels map[string]string) error {
+func (j *job) putObject(ctx context.Context, u *runnerv1.UploadTarget, chunkSize int64, supportsZstd bool, file string, size int64, labels map[string]string) error {
 	refresh := func(ctx context.Context) (string, bool, error) {
 		return j.refreshUploadURL(ctx, u.Digest, size)
 	}
 	if labels == nil {
 		err := casUpload(ctx, j.r.c, casUploadOptions{
-			URL:        u.Url,
-			File:       file,
-			ChunkSize:  chunkSize,
-			MaxRetries: transferAttempts,
-			RefreshURL: refresh,
+			URL:          u.Url,
+			File:         file,
+			ChunkSize:    chunkSize,
+			SupportsZstd: supportsZstd,
+			MaxRetries:   transferAttempts,
+			RefreshURL:   refresh,
 		})
 		if err != nil {
 			return fmt.Errorf("上传 %s：%w", u.Digest, err)
@@ -168,13 +169,14 @@ func (j *job) putObject(ctx context.Context, u *runnerv1.UploadTarget, chunkSize
 	}
 	j.prog.startObject(label, size)
 	err := casUpload(ctx, j.r.c, casUploadOptions{
-		URL:        u.Url,
-		File:       file,
-		ChunkSize:  chunkSize,
-		MaxRetries: transferAttempts,
-		RefreshURL: refresh,
-		OnSent:     j.prog.sent,
-		OnOffset:   j.prog.setSent,
+		URL:          u.Url,
+		File:         file,
+		ChunkSize:    chunkSize,
+		SupportsZstd: supportsZstd,
+		MaxRetries:   transferAttempts,
+		RefreshURL:   refresh,
+		OnSent:       j.prog.sent,
+		OnOffset:     j.prog.setSent,
 		OnFailure: func(attempt, maxAttempts int, err error) {
 			if ctx.Err() != nil {
 				return

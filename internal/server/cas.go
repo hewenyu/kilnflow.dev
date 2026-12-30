@@ -73,14 +73,29 @@ func (s *Server) casTouchExisting(ctx context.Context, digest string) (int64, bo
 }
 
 func (s *Server) handleCASPut(w http.ResponseWriter, r *http.Request, digest string) {
+	useZstd, ok := cas.ParseContentEncoding(r.Header.Values("Content-Encoding"))
+	if !ok {
+		http.Error(w, "不支持的 Content-Encoding", http.StatusUnsupportedMediaType)
+		return
+	}
 	if err := s.touchBlobPending(r.Context(), digest); err != nil {
 		s.casServerError(w, "记录对象", digest, err)
 		return
 	}
-	body := &bodyReader{r: http.MaxBytesReader(w, r.Body, maxCASObject)}
-	n, err := s.cas.Put(r.Context(), digest, body)
+	rawBody := &bodyReader{r: http.MaxBytesReader(w, r.Body, maxCASObject)}
+	var uploadBody io.Reader = rawBody
+	if useZstd {
+		zr, err := cas.NewBoundedZstdReader(rawBody, maxCASObject)
+		if err != nil {
+			s.casServerError(w, "初始化解压器", digest, err)
+			return
+		}
+		defer zr.Close()
+		uploadBody = zr
+	}
+	n, err := s.cas.Put(r.Context(), digest, uploadBody)
 	if err != nil {
-		s.casPutError(w, digest, body.err, err)
+		s.casPutError(w, digest, rawBody.err, err)
 		return
 	}
 	bctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), casRecordTimeout)
@@ -173,8 +188,14 @@ func (s *Server) handleCASAppendUpload(w http.ResponseWriter, r *http.Request, d
 		http.Error(w, "缺少上传会话", http.StatusBadRequest)
 		return
 	}
-	if _, ok := cas.ParseUploadSize(uploadID); !ok {
+	totalSize, ok := cas.ParseUploadSize(uploadID)
+	if !ok {
 		http.Error(w, "无效的上传会话", http.StatusBadRequest)
+		return
+	}
+	useZstd, ok := cas.ParseContentEncoding(r.Header.Values("Content-Encoding"))
+	if !ok {
+		http.Error(w, "不支持的 Content-Encoding", http.StatusUnsupportedMediaType)
 		return
 	}
 	offset, err := strconv.ParseInt(r.Header.Get(cas.HeaderUploadOffset), 10, 64)
@@ -188,7 +209,7 @@ func (s *Server) handleCASAppendUpload(w http.ResponseWriter, r *http.Request, d
 		http.Error(w, cas.HeaderUploadOffset+" 越界", http.StatusBadRequest)
 		return
 	}
-	if offset > maxCASObject || (r.ContentLength > 0 && offset > maxCASObject-r.ContentLength) {
+	if offset > maxCASObject || (!useZstd && r.ContentLength > 0 && offset > maxCASObject-r.ContentLength) || (useZstd && r.ContentLength > maxCASObject) {
 		_ = s.cas.AbortUpload(r.Context(), digest, uploadID)
 		http.Error(w, "对象超过上限", http.StatusRequestEntityTooLarge)
 		return
@@ -197,10 +218,27 @@ func (s *Server) handleCASAppendUpload(w http.ResponseWriter, r *http.Request, d
 		s.casServerError(w, "记录对象", digest, err)
 		return
 	}
-	body := &bodyReader{r: http.MaxBytesReader(w, r.Body, maxCASObject-offset)}
-	newOffset, complete, err := s.cas.AppendUpload(r.Context(), digest, uploadID, offset, r.ContentLength, body)
+	wireLimit := maxCASObject - offset
+	if useZstd {
+		wireLimit = maxCASObject
+	}
+	rawBody := &bodyReader{r: http.MaxBytesReader(w, r.Body, wireLimit)}
+	var uploadBody io.Reader = rawBody
+	declaredLen := r.ContentLength
+	if useZstd {
+		decompLimit := min(max(totalSize-offset, 0), cas.MaxChunkSize)
+		zr, zerr := cas.NewBoundedZstdReader(rawBody, decompLimit)
+		if zerr != nil {
+			s.casServerError(w, "初始化解压器", digest, zerr)
+			return
+		}
+		defer zr.Close()
+		uploadBody = zr
+		declaredLen = -1
+	}
+	newOffset, complete, err := s.cas.AppendUpload(r.Context(), digest, uploadID, offset, declaredLen, uploadBody)
 	if err != nil {
-		s.casAppendError(r.Context(), w, digest, uploadID, newOffset, body.err, err)
+		s.casAppendError(r.Context(), w, digest, uploadID, newOffset, rawBody.err, err)
 		return
 	}
 	w.Header().Set(cas.HeaderUploadOffset, strconv.FormatInt(newOffset, 10))
@@ -224,6 +262,21 @@ func (s *Server) casAppendError(ctx context.Context, w http.ResponseWriter, dige
 		http.Error(w, "对象超过上限", http.StatusRequestEntityTooLarge)
 		return
 	}
+	if readErr != nil {
+		w.Header().Set(cas.HeaderUploadOffset, strconv.FormatInt(persistedOffset, 10))
+		http.Error(w, cas.ErrReadUploadBodyText, http.StatusBadRequest)
+		return
+	}
+	if errors.Is(err, cas.ErrDecompressedTooLarge) {
+		_ = s.cas.AbortUpload(ctx, digest, uploadID)
+		http.Error(w, "对象超过上限", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if errors.Is(err, cas.ErrInvalidZstdStream) {
+		_ = s.cas.AbortUpload(ctx, digest, uploadID)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if oe, ok := errors.AsType[*cas.UploadOffsetError](err); ok {
 		w.Header().Set(cas.HeaderUploadOffset, strconv.FormatInt(oe.Current, 10))
 		http.Error(w, oe.Error(), http.StatusConflict)
@@ -241,7 +294,7 @@ func (s *Server) casAppendError(ctx context.Context, w http.ResponseWriter, dige
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	if readErr != nil || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, io.ErrUnexpectedEOF) {
 		w.Header().Set(cas.HeaderUploadOffset, strconv.FormatInt(persistedOffset, 10))
 		http.Error(w, cas.ErrReadUploadBodyText, http.StatusBadRequest)
 		return
@@ -265,6 +318,10 @@ func (s *Server) serveCASObject(w http.ResponseWriter, r *http.Request, digest s
 	if cd := downloadDisposition(r.URL.Query().Get("filename")); cd != "" {
 		w.Header().Set("Content-Disposition", cd)
 	}
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && size >= cas.MinZstdBytes && cas.AcceptsZstd(r.Header.Values("Accept-Encoding")) {
+		s.serveCASObjectZstd(w, digest, rc)
+		return
+	}
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	if r.Method == http.MethodHead {
 		return
@@ -275,6 +332,26 @@ func (s *Server) serveCASObject(w http.ResponseWriter, r *http.Request, digest s
 	}
 	if _, err := io.Copy(w, rc); err != nil {
 		s.log.Warn("发送 CAS 对象", "digest", digest, "err", err)
+	}
+}
+
+func (s *Server) serveCASObjectZstd(w http.ResponseWriter, digest string, rc io.Reader) {
+	w.Header().Set("Vary", "Accept-Encoding")
+	w.Header().Set("Content-Encoding", cas.EncodingZstd)
+	zw, err := cas.NewZstdWriter(w)
+	if err != nil {
+		w.Header().Del("Content-Encoding")
+		s.casServerError(w, "初始化压缩器", digest, err)
+		return
+	}
+	_, copyErr := io.Copy(zw, rc)
+	closeErr := zw.Close()
+	if copyErr != nil {
+		s.log.Warn("发送 CAS 对象", "digest", digest, "err", copyErr)
+		return
+	}
+	if closeErr != nil {
+		s.log.Warn("发送 CAS 对象", "digest", digest, "err", closeErr)
 	}
 }
 
@@ -301,6 +378,10 @@ func (s *Server) casPutError(w http.ResponseWriter, digest string, readErr, err 
 			return
 		}
 		http.Error(w, cas.ErrReadUploadBodyText, http.StatusRequestTimeout)
+	case errors.Is(err, cas.ErrDecompressedTooLarge):
+		http.Error(w, "对象超过上限", http.StatusRequestEntityTooLarge)
+	case errors.Is(err, cas.ErrInvalidZstdStream):
+		http.Error(w, err.Error(), http.StatusBadRequest)
 	case pathErr || linkErr:
 		s.casServerError(w, "写入对象", digest, err)
 	default:

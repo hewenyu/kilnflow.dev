@@ -41,6 +41,8 @@ const (
 	casURLTTL = time.Hour
 	// maxPrepareUploadBlobs 是单次 PrepareUpload 允许查询的对象数上限。
 	maxPrepareUploadBlobs = 1000
+	// maxLogDecompressBytes 是单次 AppendLog zstd 解压允许的最大未压缩字节数，防止压缩炸弹。
+	maxLogDecompressBytes = 4 << 20
 	// errClassUpload 是结果不完整（上传的对象缺失或 manifest 无效）时 attempt 的错误分类，与 Runner 上报的相同。
 	errClassUpload = "infra.upload"
 	// errClassPreempted 是 Spot 实例收到云厂商抢占通知时 attempt 的错误分类。
@@ -299,6 +301,10 @@ func (s *Service) AppendLog(ctx context.Context, req *connect.Request[runnerv1.A
 	if req.Msg.Offset < 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("无效的 offset %d", req.Msg.Offset))
 	}
+	compression := req.Msg.GetCompression()
+	if compression != "" && compression != cas.EncodingZstd {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("不支持的日志压缩格式 %q", compression))
+	}
 	// 日志要求 attempt 属于这个 Runner、没有被 Server 判为失联，且所属 job 未被保留策略清理；
 	// 重跑已清理 run 时新 job 的 created_at >= r.purged_at，正常放行。
 	var owner int64
@@ -314,7 +320,14 @@ func (s *Service) AppendLog(ctx context.Context, req *connect.Request[runnerv1.A
 	if err != nil {
 		return nil, err
 	}
-	n, err := s.logs.Append(ref.AttemptId, req.Msg.Offset, req.Msg.Data)
+	data := req.Msg.Data
+	if compression == cas.EncodingZstd {
+		data, err = cas.DecompressZstd(req.Msg.Data, maxLogDecompressBytes)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("解压日志失败：%w", err))
+		}
+	}
+	n, err := s.logs.Append(ref.AttemptId, req.Msg.Offset, data)
 	if errors.Is(err, logstore.ErrBadOffset) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, err)
 	}
@@ -344,7 +357,7 @@ func (s *Service) PrepareUpload(ctx context.Context, req *connect.Request[runner
 	if len(req.Msg.Blobs) > maxPrepareUploadBlobs {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("单次 PrepareUpload 最多 %d 个对象，收到 %d 个", maxPrepareUploadBlobs, len(req.Msg.Blobs)))
 	}
-	resp := &runnerv1.PrepareUploadResponse{ChunkSize: s.chunkSize()}
+	resp := &runnerv1.PrepareUploadResponse{ChunkSize: s.chunkSize(), SupportsZstd: true}
 	for _, b := range req.Msg.Blobs {
 		if !cas.ValidDigest(b.Digest) {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("无效的 digest %q", b.Digest))
