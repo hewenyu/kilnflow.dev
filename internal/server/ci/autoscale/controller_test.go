@@ -29,6 +29,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/cloud/fakecloud"
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
+	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/engine"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/retention"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/runnerapi"
@@ -4048,5 +4049,162 @@ func TestController_SpotPreemptedJobFallbackToOnDemand(t *testing.T) {
 	created = h.fake.Created()
 	if len(created) != 2 || created[1].Spec.TemplateID != spotTpl.ID || !created[1].Spec.Spot {
 		t.Fatalf("按需模板满载时应允许回退 Spot 模板 %d 不饿死，实际 %+v", spotTpl.ID, created)
+	}
+}
+
+func seedHistoryForReuseTest(t *testing.T, h *controllerHarness, provID, tplID, repoID int64, now time.Time) (permRunnerID, pendingJobID int64) {
+	t.Helper()
+	ctx := t.Context()
+	h.exec(`INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url, max_concurrency)
+		VALUES ($1, 1, 1, 'acme', 'reuse-demo', 'https://example.invalid/acme/reuse-demo.git', 8)`, repoID)
+
+	for i := range 22 {
+		bootDur := 40 * time.Second
+		if i < 2 {
+			bootDur = 300 * time.Second
+		}
+		createdAt := now.Add(-time.Duration(30-i) * time.Minute)
+		bootedAt := createdAt.Add(bootDur)
+		h.exec(`INSERT INTO cloud_instances (provider_id, template_id, name, zone, state, created_at, booted_at, terminated_at)
+			VALUES ($1, $2, $3, 'us-central1-a', 'terminated', $4, $5, $6)`,
+			provID, tplID, fmt.Sprintf("hist-inst-%d", i), createdAt, bootedAt, bootedAt.Add(time.Minute))
+	}
+
+	capJSON, err := json.Marshal(store.RunnerCapacity{
+		Machine: store.Resources{CPU: 4, Memory: 8 * testGiB},
+		MaxJobs: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(ctx, `INSERT INTO runners (name, public_key, state, last_seen_at)
+		VALUES ('perm-reuse-1', '\x01', 'active', $1) RETURNING id`, now).Scan(&permRunnerID); err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`INSERT INTO ci_runners (runner_id, pool, ephemeral, spot, platforms, executors, capacity)
+		VALUES ($1, 'default', false, false, ARRAY['linux/amd64'], ARRAY['oci','host'], $2)`,
+		permRunnerID, capJSON)
+
+	specJSON := json.RawMessage(`{"cpu":4,"memory_bytes":8589934592}`)
+	for i := range 24 {
+		dur := 90 * time.Second
+		if i < 4 {
+			dur = 600 * time.Second
+		}
+		var histRunID, histJobID int64
+		if err := h.db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+			VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'sha-hist', 'webhook', $2, 'succeeded') RETURNING id`,
+			repoID, fmt.Sprintf("hist-run-%d", i)).Scan(&histRunID); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state)
+			VALUES ('normal', $1, 'build', 'build', 'build', $2, 'linux/amd64', 'oci', 'succeeded') RETURNING id`,
+			histRunID, specJSON).Scan(&histJobID); err != nil {
+			t.Fatal(err)
+		}
+		fin := now.Add(-time.Duration(30-i) * time.Minute)
+		h.exec(`INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, started_at, finished_at)
+			VALUES ($1, 1, $2, $3, 'succeeded', $4, $5)`,
+			histJobID, permRunnerID, fmt.Sprintf("hist-req-%d", i), fin.Add(-dur), fin)
+	}
+
+	var runRunningID, runningJobID, runningAttemptID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'sha-running', 'webhook', 'run-running', 'active') RETURNING id`,
+		repoID).Scan(&runRunningID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state, started_at)
+		VALUES ('normal', $1, 'build', 'build', 'build', $2, 'linux/amd64', 'oci', 'running', $3) RETURNING id`,
+		runRunningID, specJSON, now.Add(-30*time.Second)).Scan(&runningJobID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, started_at)
+		VALUES ($1, 1, $2, 'req-running', $3) RETURNING id`,
+		runningJobID, permRunnerID, now.Add(-30*time.Second)).Scan(&runningAttemptID); err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`UPDATE jobs SET current_attempt_id=$1 WHERE id=$2`, runningAttemptID, runningJobID)
+
+	var pendingRunID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'sha-pending', 'webhook', 'run-pending', 'active') RETURNING id`,
+		repoID).Scan(&pendingRunID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state, queued_at)
+		VALUES ('normal', $1, 'build', 'build', 'build', $2, 'linux/amd64', 'oci', 'pending', $3) RETURNING id`,
+		pendingRunID, specJSON, now.Add(-2*time.Minute)).Scan(&pendingJobID); err != nil {
+		t.Fatal(err)
+	}
+	return permRunnerID, pendingJobID
+}
+
+func TestController_PolicyHistoryP50AndBootMedianReuse(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-reuse", true, 4)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID: prov.ID, Name: "linux-4c", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1,
+		HourlyCostUSD: 0.24, MaxInstances: 4, QueueGraceSeconds: 60,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	now := h.now
+	permRunnerID, pendingJobID := seedHistoryForReuseTest(t, h, prov.ID, tpl.ID, 7001, now)
+
+	conn, err := h.db.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := &reconcilePass{c: h.ctrl, conn: conn, store: h.store.WithConn(conn)}
+	cfgMaps, err := pass.loadConfigMaps(ctx)
+	if err != nil {
+		conn.Release()
+		t.Fatal(err)
+	}
+	pendingDBJobs, err := cistore.QueryJobs(ctx, conn, `state='pending' AND kind='normal' ORDER BY `+cistore.QueueOrderSQL)
+	if err != nil {
+		conn.Release()
+		t.Fatal(err)
+	}
+	planIn, err := pass.buildPlanInput(ctx, cfgMaps, pendingDBJobs)
+	conn.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if planIn.Policy != ScalePolicyBalanced {
+		t.Fatalf("默认策略应为 balanced，实际 %q", planIn.Policy)
+	}
+	if len(planIn.Templates) != 1 || planIn.Templates[0].EstimatedBoot != 40*time.Second {
+		t.Fatalf("模板 EstimatedBoot 应为 40s，实际 %+v", planIn.Templates)
+	}
+	if len(planIn.PendingJobs) != 1 || planIn.PendingJobs[0].EstimatedDuration != 90*time.Second {
+		t.Fatalf("PendingJob EstimatedDuration 应为 90s，实际 %+v", planIn.PendingJobs)
+	}
+	if len(planIn.RunningJobs) != 1 || planIn.RunningJobs[0].RunnerID != permRunnerID ||
+		planIn.RunningJobs[0].EstimatedTotal != 90*time.Second || planIn.RunningJobs[0].Elapsed != 30*time.Second {
+		t.Fatalf("RunningJobs 估算不符：%+v", planIn.RunningJobs)
+	}
+
+	mustReconcile(t, h)
+	if got := len(h.fake.Created()); got != 0 {
+		t.Fatalf("balanced 复用抑制期间应不建机，实际建机 %d 台", got)
+	}
+
+	if err := h.store.SetScalePolicy(ctx, ScalePolicyFast); err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`UPDATE jobs SET queued_at=$1 WHERE id=$2`, now, pendingJobID)
+	mustReconcile(t, h)
+	if got := len(h.fake.Created()); got != 1 {
+		t.Fatalf("fast 策略应零宽限立即建机 1 台，实际 %d 台", got)
 	}
 }

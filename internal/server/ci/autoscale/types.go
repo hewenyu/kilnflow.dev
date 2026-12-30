@@ -5,8 +5,75 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
+
+// ScalePolicy 是弹性扩容的全局策略档位（决定宽限期缩放与机器复用窗口）。
+type ScalePolicy string
+
+const (
+	ScalePolicyFrugal   ScalePolicy = "frugal"
+	ScalePolicyBalanced ScalePolicy = "balanced"
+	ScalePolicyFast     ScalePolicy = "fast"
+
+	frugalReuseSlack      = 180 * time.Second
+	frugalShortJobMax     = 120 * time.Second
+	frugalGraceMultiplier = 2.0
+
+	balancedReuseSlack      = 60 * time.Second
+	balancedShortJobMax     = 60 * time.Second
+	balancedGraceMultiplier = 1.0
+
+	fastReuseSlack      = 0
+	fastShortJobMax     = 0
+	fastGraceMultiplier = 0.0
+)
+
+// ScalePolicyProfile 定义单档扩容策略的命名行为参数。
+type ScalePolicyProfile struct {
+	ReuseSlack      time.Duration
+	ShortJobMax     time.Duration
+	GraceMultiplier float64
+}
+
+// ParseScalePolicy 校验并规范化扩容策略档位名称。
+func ParseScalePolicy(raw string) (ScalePolicy, error) {
+	switch ScalePolicy(strings.ToLower(strings.TrimSpace(raw))) {
+	case ScalePolicyFrugal:
+		return ScalePolicyFrugal, nil
+	case ScalePolicyBalanced:
+		return ScalePolicyBalanced, nil
+	case ScalePolicyFast:
+		return ScalePolicyFast, nil
+	default:
+		return "", fmt.Errorf("无效的扩容策略 %q，仅支持 frugal、balanced、fast", raw)
+	}
+}
+
+// Profile 返回扩容策略对应的行为参数表；空值或未知值默认回退至 balanced。
+func (p ScalePolicy) Profile() ScalePolicyProfile {
+	switch p {
+	case ScalePolicyFrugal:
+		return ScalePolicyProfile{
+			ReuseSlack:      frugalReuseSlack,
+			ShortJobMax:     frugalShortJobMax,
+			GraceMultiplier: frugalGraceMultiplier,
+		}
+	case ScalePolicyFast:
+		return ScalePolicyProfile{
+			ReuseSlack:      fastReuseSlack,
+			ShortJobMax:     fastShortJobMax,
+			GraceMultiplier: fastGraceMultiplier,
+		}
+	default:
+		return ScalePolicyProfile{
+			ReuseSlack:      balancedReuseSlack,
+			ShortJobMax:     balancedShortJobMax,
+			GraceMultiplier: balancedGraceMultiplier,
+		}
+	}
+}
 
 // ScaleMode 是模板的弹性扩容模式。
 type ScaleMode string

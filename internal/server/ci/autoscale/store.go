@@ -20,6 +20,7 @@ import (
 
 const (
 	kvAutoscalingEnabled      = "autoscaling.enabled"
+	kvAutoscalingPolicy       = "autoscaling.policy"
 	defaultEnrollTokenTTL     = 15 * time.Minute
 	defaultIdleTimeoutSec     = 600
 	defaultFirstIdleSec       = 300
@@ -111,6 +112,40 @@ func (s *Store) SetGlobalEnabled(ctx context.Context, enabled bool) error {
 		ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, kvAutoscalingEnabled, v)
 	if err != nil {
 		return fmt.Errorf("写入全局弹性开关：%w", err)
+	}
+	return nil
+}
+
+// ScalePolicy 返回全局弹性扩容策略（kv 键 autoscaling.policy，未配置时默认 balanced）。
+func (s *Store) ScalePolicy(ctx context.Context) (ScalePolicy, error) {
+	var v string
+	err := s.runner().QueryRow(ctx, `SELECT value FROM kv WHERE key=$1`, kvAutoscalingPolicy).Scan(&v)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ScalePolicyBalanced, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("读取全局弹性扩容策略：%w", err)
+	}
+	if strings.TrimSpace(v) == "" {
+		return ScalePolicyBalanced, nil
+	}
+	policy, err := ParseScalePolicy(v)
+	if err != nil {
+		return "", fmt.Errorf("解析全局弹性扩容策略：%w", err)
+	}
+	return policy, nil
+}
+
+// SetScalePolicy 校验并持久化全局弹性扩容策略。
+func (s *Store) SetScalePolicy(ctx context.Context, policy ScalePolicy) error {
+	parsed, err := ParseScalePolicy(string(policy))
+	if err != nil {
+		return err
+	}
+	_, err = s.runner().Exec(ctx, `INSERT INTO kv (key, value) VALUES ($1,$2)
+		ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, kvAutoscalingPolicy, string(parsed))
+	if err != nil {
+		return fmt.Errorf("写入全局弹性扩容策略：%w", err)
 	}
 	return nil
 }

@@ -52,6 +52,7 @@ const (
 	cacheDiskReuseRetrySlack = 3
 	zoneStockoutPenalty      = 2
 	zonePreemptPenalty       = 3
+	historySampleLimit       = 20
 )
 
 // ControllerConfig 是弹性伸缩控制器的运行参数，零值字段均取默认配置。
@@ -1413,6 +1414,10 @@ func (p *reconcilePass) scaleUp(ctx context.Context) error {
 
 func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMaps, jobs []*cistore.Job) (PlanInput, error) {
 	now := p.c.now()
+	policy, err := p.store.ScalePolicy(ctx)
+	if err != nil {
+		return PlanInput{}, err
+	}
 	active, err := p.store.ListActiveInstances(ctx)
 	if err != nil {
 		return PlanInput{}, err
@@ -1444,8 +1449,20 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 			ActiveInstances: provActive[prov.ID],
 		})
 	}
+	tplIDs := make([]int64, 0, len(cfgMaps.templates))
+	for _, t := range cfgMaps.templates {
+		tplIDs = append(tplIDs, t.ID)
+	}
+	bootMedians, err := queryTemplateBootMedians(ctx, p.conn, tplIDs)
+	if err != nil {
+		return PlanInput{}, err
+	}
 	templates := make([]TemplateSnapshot, 0, len(cfgMaps.templates))
 	for _, t := range cfgMaps.templates {
+		estBoot := bootMedians[t.ID]
+		if estBoot <= 0 {
+			estBoot = defaultEstimatedBoot
+		}
 		templates = append(templates, TemplateSnapshot{
 			ID:                        t.ID,
 			ProviderID:                t.ProviderID,
@@ -1463,10 +1480,12 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 			DiskGBMonthlyUSD:          t.DiskGBMonthlyUSD,
 			EphemeralIPHourlyUSD:      t.EphemeralIPHourlyUSD,
 			BootDiskSizeGB:            parseTemplateBootDiskSizeGB(t.ProviderConfig),
+			MinBillingSeconds:         t.MinBillingSeconds,
 			Priority:                  t.Priority,
 			MaxInstances:              t.MaxInstances,
 			ActiveInstances:           tplActive[t.ID],
 			QueueGrace:                time.Duration(t.QueueGraceSeconds) * time.Second,
+			EstimatedBoot:             estBoot,
 			CooldownUntil:             t.CooldownUntil,
 		})
 	}
@@ -1475,18 +1494,43 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 	if err != nil {
 		return PlanInput{}, err
 	}
-	pending, repoRunning, repoMax, matrixRunning, matrixMax, err := p.loadJobQuotaSnapshots(ctx, jobs)
+	pending, pendingKeys, repoRunning, repoMax, matrixRunning, matrixMax, err := p.loadJobQuotaSnapshots(ctx, jobs)
 	if err != nil {
 		return PlanInput{}, err
 	}
+	runningRefs, err := loadRunningJobRefs(ctx, p.conn)
+	if err != nil {
+		return PlanInput{}, err
+	}
+	allKeys := collectDurationKeys(pendingKeys, runningRefs)
+	durMedians, err := queryJobDurationMedians(ctx, p.conn, allKeys)
+	if err != nil {
+		return PlanInput{}, err
+	}
+	for i := range pending {
+		if k, ok := pendingKeys[pending[i].ID]; ok {
+			pending[i].EstimatedDuration = durMedians[k]
+		}
+	}
+	runningJobs := make([]RunningJobEstimate, 0, len(runningRefs))
+	for _, r := range runningRefs {
+		runningJobs = append(runningJobs, RunningJobEstimate{
+			RunnerID:       r.runnerID,
+			Elapsed:        max(now.Sub(r.startedAt), 0),
+			EstimatedTotal: durMedians[r.key],
+		})
+	}
+
 	return PlanInput{
 		GlobalEnabled:      true,
 		GlobalMaxInstances: p.c.cfg.GlobalMaxInstances,
 		Now:                now,
+		Policy:             policy,
 		Providers:          providers,
 		Templates:          templates,
 		InFlightInstances:  inFlight,
 		Runners:            runners,
+		RunningJobs:        runningJobs,
 		PendingJobs:        pending,
 		RepoRunning:        repoRunning,
 		RepoMaxConcurrency: repoMax,
@@ -1587,8 +1631,156 @@ func (p *reconcilePass) loadRunnerSnapshots(ctx context.Context, tplByID map[int
 	return list, lrows.Err()
 }
 
+type jobDurationKey struct {
+	repoID   int64
+	workflow string
+	jobName  string
+	platform string
+}
+
+type runningJobRef struct {
+	runnerID  int64
+	key       jobDurationKey
+	startedAt time.Time
+}
+
+func collectDurationKeys(pendingKeys map[int64]jobDurationKey, runningRefs []runningJobRef) []jobDurationKey {
+	seen := make(map[jobDurationKey]struct{}, len(pendingKeys)+len(runningRefs))
+	out := make([]jobDurationKey, 0, len(pendingKeys)+len(runningRefs))
+	for _, k := range pendingKeys {
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, k)
+		}
+	}
+	for _, r := range runningRefs {
+		if _, ok := seen[r.key]; !ok {
+			seen[r.key] = struct{}{}
+			out = append(out, r.key)
+		}
+	}
+	return out
+}
+
+func loadRunningJobRefs(ctx context.Context, q store.Querier) ([]runningJobRef, error) {
+	rows, err := q.Query(ctx, `SELECT a.runner_id, r.repo_id, r.workflow, j.job_name, j.platform, a.started_at
+		FROM jobs j
+		JOIN runs r ON r.id=j.run_id
+		JOIN attempts a ON a.id=j.current_attempt_id
+		WHERE j.state='running' AND a.runner_id IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var refs []runningJobRef
+	for rows.Next() {
+		var r runningJobRef
+		if err := rows.Scan(&r.runnerID, &r.key.repoID, &r.key.workflow, &r.key.jobName, &r.key.platform, &r.startedAt); err != nil {
+			return nil, err
+		}
+		refs = append(refs, r)
+	}
+	return refs, rows.Err()
+}
+
+func queryJobDurationMedians(ctx context.Context, q store.Querier, keys []jobDurationKey) (map[jobDurationKey]time.Duration, error) {
+	medians := make(map[jobDurationKey]time.Duration, len(keys))
+	if len(keys) == 0 {
+		return medians, nil
+	}
+	repoIDs := make([]int64, len(keys))
+	workflows := make([]string, len(keys))
+	jobNames := make([]string, len(keys))
+	platforms := make([]string, len(keys))
+	for i, k := range keys {
+		repoIDs[i] = k.repoID
+		workflows[i] = k.workflow
+		jobNames[i] = k.jobName
+		platforms[i] = k.platform
+	}
+	rows, err := q.Query(ctx, `WITH keys(repo_id, workflow, job_name, platform) AS (
+			SELECT * FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[])
+		),
+		ranked AS (
+			SELECT k.repo_id, k.workflow, k.job_name, k.platform,
+				greatest(extract(epoch FROM (a.finished_at - a.started_at)), 0) AS dur_sec,
+				row_number() OVER (
+					PARTITION BY k.repo_id, k.workflow, k.job_name, k.platform
+					ORDER BY a.finished_at DESC, a.id DESC
+				) AS rn
+			FROM keys k
+			JOIN runs r ON r.repo_id=k.repo_id AND r.workflow=k.workflow
+			JOIN jobs j ON j.run_id=r.id AND j.job_name=k.job_name AND j.platform=k.platform
+			JOIN attempts a ON a.job_id=j.id
+			WHERE a.outcome='succeeded' AND a.finished_at IS NOT NULL
+		)
+		SELECT repo_id, workflow, job_name, platform,
+			percentile_cont(0.5) WITHIN GROUP (ORDER BY dur_sec)
+		FROM ranked
+		WHERE rn <= $5
+		GROUP BY repo_id, workflow, job_name, platform`,
+		repoIDs, workflows, jobNames, platforms, historySampleLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			k   jobDurationKey
+			sec float64
+		)
+		if err := rows.Scan(&k.repoID, &k.workflow, &k.jobName, &k.platform, &sec); err != nil {
+			return nil, err
+		}
+		if sec > 0 {
+			medians[k] = time.Duration(sec * float64(time.Second))
+		}
+	}
+	return medians, rows.Err()
+}
+
+func queryTemplateBootMedians(ctx context.Context, q store.Querier, tplIDs []int64) (map[int64]time.Duration, error) {
+	medians := make(map[int64]time.Duration, len(tplIDs))
+	if len(tplIDs) == 0 {
+		return medians, nil
+	}
+	rows, err := q.Query(ctx, `WITH ranked AS (
+			SELECT template_id,
+				greatest(extract(epoch FROM (booted_at - created_at)), 0) AS boot_sec,
+				row_number() OVER (
+					PARTITION BY template_id
+					ORDER BY booted_at DESC, id DESC
+				) AS rn
+			FROM cloud_instances
+			WHERE template_id=ANY($1) AND booted_at IS NOT NULL
+		)
+		SELECT template_id,
+			percentile_cont(0.5) WITHIN GROUP (ORDER BY boot_sec)
+		FROM ranked
+		WHERE rn <= $2
+		GROUP BY template_id`, tplIDs, historySampleLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			tplID int64
+			sec   float64
+		)
+		if err := rows.Scan(&tplID, &sec); err != nil {
+			return nil, err
+		}
+		if sec > 0 {
+			medians[tplID] = time.Duration(sec * float64(time.Second))
+		}
+	}
+	return medians, rows.Err()
+}
+
 func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cistore.Job) (
 	pending []PendingJob,
+	pendingKeys map[int64]jobDurationKey,
 	repoRunning map[int64]int,
 	repoMax map[int64]int,
 	matrixRunning map[MatrixKey]int,
@@ -1612,70 +1804,75 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 		}
 	}
 
-	repoOf := make(map[int64]int64, len(runIDs))
-	rows, err := p.conn.Query(ctx, `SELECT id, repo_id FROM runs WHERE id=ANY($1)`, runIDs)
+	type runInfo struct {
+		repoID   int64
+		workflow string
+	}
+	runMeta := make(map[int64]runInfo, len(runIDs))
+	rows, err := p.conn.Query(ctx, `SELECT id, repo_id, workflow FROM runs WHERE id=ANY($1)`, runIDs)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	for rows.Next() {
-		var runID, repoID int64
-		if err := rows.Scan(&runID, &repoID); err != nil {
+		var runID int64
+		var info runInfo
+		if err := rows.Scan(&runID, &info.repoID, &info.workflow); err != nil {
 			rows.Close()
-			return nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, err
 		}
-		repoOf[runID] = repoID
+		runMeta[runID] = info
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 
-	repoIDs := make([]int64, 0, len(repoOf))
-	seenRepo := make(map[int64]struct{}, len(repoOf))
-	for _, rid := range repoOf {
-		if _, ok := seenRepo[rid]; !ok {
-			seenRepo[rid] = struct{}{}
-			repoIDs = append(repoIDs, rid)
+	repoIDs := make([]int64, 0, len(runMeta))
+	seenRepo := make(map[int64]struct{}, len(runMeta))
+	for _, info := range runMeta {
+		if _, ok := seenRepo[info.repoID]; !ok {
+			seenRepo[info.repoID] = struct{}{}
+			repoIDs = append(repoIDs, info.repoID)
 		}
 	}
 
 	repoMax = make(map[int64]int, len(repoIDs))
 	mrows, err := p.conn.Query(ctx, `SELECT id, max_concurrency FROM repos WHERE id=ANY($1)`, repoIDs)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	for mrows.Next() {
 		var rid int64
 		var mc int
 		if err := mrows.Scan(&rid, &mc); err != nil {
 			mrows.Close()
-			return nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, err
 		}
 		repoMax[rid] = mc
 	}
 	mrows.Close()
 	if err := mrows.Err(); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 
 	repoRunning = make(map[int64]int, len(repoIDs))
 	rrows, err := p.conn.Query(ctx, `SELECT r.repo_id, count(*) FROM jobs j JOIN runs r ON r.id=j.run_id
 		WHERE j.state='running' AND r.repo_id=ANY($1) GROUP BY 1`, repoIDs)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	for rrows.Next() {
 		var rid int64
 		var n int
 		if err := rrows.Scan(&rid, &n); err != nil {
 			rrows.Close()
-			return nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, err
 		}
 		repoRunning[rid] = n
 	}
 	rrows.Close()
 	if err := rrows.Err(); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 
 	matrixRunning = map[MatrixKey]int{}
@@ -1684,7 +1881,7 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 		prows, err := p.conn.Query(ctx, `SELECT run_id, rerun, job_name, count(*) FROM jobs
 			WHERE state='running' AND run_id=ANY($1) GROUP BY 1, 2, 3`, parallelRuns)
 		if err != nil {
-			return nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, err
 		}
 		for prows.Next() {
 			var runID int64
@@ -1692,22 +1889,23 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 			var jobName string
 			if err := prows.Scan(&runID, &rerun, &jobName, &n); err != nil {
 				prows.Close()
-				return nil, nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			matrixRunning[MatrixKey{RunID: runID, Group: matrixGroupKey(rerun, jobName)}] = n
 		}
 		prows.Close()
 		if err := prows.Err(); err != nil {
-			return nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, err
 		}
 	}
 
 	preemptedCount, err := p.loadJobPreemptedCounts(ctx, jobs)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 
 	pending = make([]PendingJob, 0, len(jobs))
+	pendingKeys = make(map[int64]jobDurationKey, len(jobs))
 	for _, j := range jobs {
 		queuedAt := j.CreatedAt
 		if j.QueuedAt != nil {
@@ -1718,9 +1916,16 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 			group = matrixGroupKey(j.Rerun, j.JobName)
 			matrixMax[MatrixKey{RunID: j.RunID, Group: group}] = j.Spec.MaxParallel
 		}
+		meta := runMeta[j.RunID]
+		pendingKeys[j.ID] = jobDurationKey{
+			repoID:   meta.repoID,
+			workflow: meta.workflow,
+			jobName:  j.JobName,
+			platform: j.Platform,
+		}
 		pending = append(pending, PendingJob{
 			ID:             j.ID,
-			RepoID:         repoOf[j.RunID],
+			RepoID:         meta.repoID,
 			RunID:          j.RunID,
 			MatrixGroup:    group,
 			Priority:       j.Priority,
@@ -1730,7 +1935,7 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 			Req:            scheduler.RequirementsOf(j),
 		})
 	}
-	return pending, repoRunning, repoMax, matrixRunning, matrixMax, nil
+	return pending, pendingKeys, repoRunning, repoMax, matrixRunning, matrixMax, nil
 }
 
 func (p *reconcilePass) loadJobPreemptedCounts(ctx context.Context, jobs []*cistore.Job) (map[int64]int, error) {

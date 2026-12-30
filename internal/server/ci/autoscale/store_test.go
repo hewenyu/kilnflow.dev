@@ -2609,3 +2609,56 @@ func TestStoreZoneHealthRecordingAnd24hDecay(t *testing.T) {
 		t.Fatalf("窗口重置后最近故障时间应刷新为 %v：%+v", afterWindow, list2[0])
 	}
 }
+
+func TestStoreScalePolicy(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+
+	got, err := s.ScalePolicy(ctx)
+	if err != nil || got != ScalePolicyBalanced {
+		t.Fatalf("默认扩容策略应为 balanced，实际 got=%q err=%v", got, err)
+	}
+
+	wantProfiles := map[ScalePolicy]ScalePolicyProfile{
+		ScalePolicyFrugal:   {ReuseSlack: 180 * time.Second, ShortJobMax: 120 * time.Second, GraceMultiplier: 2.0},
+		ScalePolicyBalanced: {ReuseSlack: 60 * time.Second, ShortJobMax: 60 * time.Second, GraceMultiplier: 1.0},
+		ScalePolicyFast:     {ReuseSlack: 0, ShortJobMax: 0, GraceMultiplier: 0.0},
+		ScalePolicy(""):     {ReuseSlack: 60 * time.Second, ShortJobMax: 60 * time.Second, GraceMultiplier: 1.0},
+	}
+	for pol, want := range wantProfiles {
+		if prof := pol.Profile(); prof != want {
+			t.Fatalf("策略 %q 参数表 = %+v，期望 %+v", pol, prof, want)
+		}
+	}
+
+	if parsed, err := ParseScalePolicy("  FRUGAL \n"); err != nil || parsed != ScalePolicyFrugal {
+		t.Fatalf("ParseScalePolicy 规范化失败：parsed=%q err=%v", parsed, err)
+	}
+	for _, invalid := range []string{"", "   ", "turbo", "aggressive"} {
+		if _, err := ParseScalePolicy(invalid); err == nil {
+			t.Fatalf("ParseScalePolicy(%q) 应返回错误", invalid)
+		}
+	}
+
+	for _, pol := range []ScalePolicy{ScalePolicyFrugal, ScalePolicyFast, ScalePolicyBalanced} {
+		if err := s.SetScalePolicy(ctx, pol); err != nil {
+			t.Fatalf("SetScalePolicy(%q) 失败：%v", pol, err)
+		}
+		got, err = s.ScalePolicy(ctx)
+		if err != nil || got != pol {
+			t.Fatalf("读取策略 = %q err=%v，期望 %q", got, err, pol)
+		}
+	}
+
+	if err := s.SetScalePolicy(ctx, ScalePolicy("invalid")); err == nil {
+		t.Fatal("写入非法策略应返回错误")
+	}
+	if err := s.SetScalePolicy(ctx, ""); err == nil {
+		t.Fatal("写入空策略应返回错误")
+	}
+	got, err = s.ScalePolicy(ctx)
+	if err != nil || got != ScalePolicyBalanced {
+		t.Fatalf("非法写入后原策略不应被覆盖，实际 got=%q err=%v", got, err)
+	}
+}
