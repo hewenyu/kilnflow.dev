@@ -87,6 +87,7 @@ type PendingJob struct {
 	RunID       int64
 	MatrixGroup string
 	Priority    int
+	CreatedAt   time.Time
 	QueuedAt    time.Time
 	Req         scheduler.Requirements
 }
@@ -285,11 +286,25 @@ func newPlanState(in PlanInput) *planState {
 	return s
 }
 
+func effectiveCreatedAt(j PendingJob) time.Time {
+	if !j.CreatedAt.IsZero() {
+		return j.CreatedAt
+	}
+	return j.QueuedAt
+}
+
 func sortPendingJobs(in []PendingJob) []PendingJob {
 	jobs := slices.Clone(in)
 	slices.SortFunc(jobs, func(a, b PendingJob) int {
 		if c := cmp.Compare(b.Priority, a.Priority); c != 0 {
 			return c
+		}
+		ca, cb := effectiveCreatedAt(a), effectiveCreatedAt(b)
+		if !ca.Equal(cb) {
+			if ca.Before(cb) {
+				return -1
+			}
+			return 1
 		}
 		if !a.QueuedAt.Equal(b.QueuedAt) {
 			if a.QueuedAt.Before(b.QueuedAt) {
@@ -385,13 +400,7 @@ func templateRunner(t TemplateSnapshot) *scheduler.NativeRunner {
 }
 
 func canAcceptNow(nr *scheduler.NativeRunner, req scheduler.Requirements) bool {
-	if nr.Mismatch(req) != "" || !nr.SlotFree() {
-		return false
-	}
-	if nr.Exclusive > 0 || (req.Exclusive && nr.Running > 0) {
-		return false
-	}
-	return nr.Fits(req)
+	return nr.AcceptsNow(req)
 }
 
 func placeInVirtualFleet(fleet []*virtualNode, req scheduler.Requirements) bool {
@@ -411,47 +420,15 @@ func placeInVirtualFleet(fleet []*virtualNode, req scheduler.Requirements) bool 
 	return true
 }
 
-func virtualTier(n *virtualNode) int {
-	if n.inFlight {
-		return 2
-	}
-	if n.runner.Ephemeral {
-		return 1
-	}
-	return 0
-}
-
 func virtualBetter(a, b *virtualNode, req scheduler.Requirements) bool {
-	ta, tb := virtualTier(a), virtualTier(b)
-	if ta != tb {
-		return ta < tb
+	if a.inFlight != b.inFlight {
+		return !a.inFlight
 	}
-	if ta == 0 {
-		fa, _ := a.runner.Free(string(req.Executor))
-		fb, _ := b.runner.Free(string(req.Executor))
-		if fb.Less(fa) {
-			return true
-		}
-		if fa.Less(fb) {
-			return false
-		}
-		return a.runner.ID < b.runner.ID
+	if scheduler.OutranksNative(a.runner, b.runner, req) {
+		return true
 	}
-	if a.runner.Spot != b.runner.Spot {
-		return !a.runner.Spot
-	}
-	if a.runner.Running != b.runner.Running {
-		return a.runner.Running > b.runner.Running
-	}
-	if a.runner.Running > 0 {
-		fa, _ := a.runner.Free(string(req.Executor))
-		fb, _ := b.runner.Free(string(req.Executor))
-		if fa.Less(fb) {
-			return true
-		}
-		if fb.Less(fa) {
-			return false
-		}
+	if scheduler.OutranksNative(b.runner, a.runner, req) {
+		return false
 	}
 	return a.runner.ID < b.runner.ID
 }

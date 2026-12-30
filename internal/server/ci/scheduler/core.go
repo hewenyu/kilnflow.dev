@@ -215,6 +215,17 @@ func (f *NativeRunner) Fits(req Requirements) bool {
 	return !known || free.Covers(req.Resources)
 }
 
+// AcceptsNow 判断 Native Runner 当前即可接受 req（在线、未暂停、能力与独占满足、槽位与容量足够；未上报容量的旧版按 Fits 放行）。
+func (f *NativeRunner) AcceptsNow(req Requirements) bool {
+	if !f.Online || f.Drain || f.Mismatch(req) != "" || !f.SlotFree() {
+		return false
+	}
+	if f.Exclusive > 0 || (req.Exclusive && f.Running > 0) {
+		return false
+	}
+	return f.Fits(req)
+}
+
 // Add 把 req 计入账本。
 func (f *NativeRunner) Add(req Requirements) {
 	if f.Used == nil {
@@ -375,17 +386,39 @@ func (r Resource) degraded() bool { return r.Managed != nil && r.Managed.State =
 // takesNow 判断资源现在就能接 req（择优时只与这样的资源比较）：Native 在线、未暂停、没有独占 job、槽位和已知的空闲容量够；
 // 托管池可用、槽位和执行槽资源够。
 func (r Resource) takesNow(req Requirements) bool {
-	if r.Mismatch(req) != "" || !r.SlotFree() {
-		return false
-	}
 	if f := r.Native; f != nil {
-		if !f.Online || f.Drain || f.Exclusive > 0 || (req.Exclusive && f.Running > 0) {
+		if !f.AcceptsNow(req) {
 			return false
 		}
-		free, known := f.Free(string(req.Executor))
-		return known && free.Covers(req.Resources)
+		_, known := f.Free(string(req.Executor))
+		return known
 	}
-	return r.Managed.Fits(req)
+	return r.Mismatch(req) == "" && r.SlotFree() && r.Managed.Fits(req)
+}
+
+// OutranksNative 判断 Native Runner a 按调度择优规则严格优于 b（满足严格弱序，PLAN #32.5）：
+// 常驻优先于临时；常驻按空闲容量更多优先；临时按非 Spot 优先，同级按装箱优先（Running 更多、剩余容量更小优先）。
+func OutranksNative(a, b *NativeRunner, req Requirements) bool {
+	if a.Ephemeral != b.Ephemeral {
+		return !a.Ephemeral
+	}
+	if !a.Ephemeral {
+		fa, _ := a.Free(string(req.Executor))
+		fb, _ := b.Free(string(req.Executor))
+		return fb.Less(fa)
+	}
+	if a.Spot != b.Spot {
+		return !a.Spot
+	}
+	if a.Running != b.Running {
+		return a.Running > b.Running
+	}
+	if a.Running == 0 {
+		return false
+	}
+	fa, _ := a.Free(string(req.Executor))
+	fb, _ := b.Free(string(req.Executor))
+	return fa.Less(fb)
 }
 
 // outranks 判断 a 按择优规则严格优于 b（满足严格弱序，PLAN #32.5）：
@@ -399,30 +432,13 @@ func outranks(a, b Resource, req Requirements) bool {
 	if ta != tb {
 		return ta < tb
 	}
-	switch ta {
-	case 0:
-		fa, _ := a.Native.Free(string(req.Executor))
-		fb, _ := b.Native.Free(string(req.Executor))
-		return fb.Less(fa)
-	case 1:
-		if a.Native.Spot != b.Native.Spot {
-			return !a.Native.Spot
-		}
-		if a.Native.Running != b.Native.Running {
-			return a.Native.Running > b.Native.Running
-		}
-		if a.Native.Running == 0 {
-			return false
-		}
-		fa, _ := a.Native.Free(string(req.Executor))
-		fb, _ := b.Native.Free(string(req.Executor))
-		return fa.Less(fb)
-	default:
-		if a.degraded() != b.degraded() {
-			return !a.degraded()
-		}
-		return a.Managed.freeSlots() > b.Managed.freeSlots()
+	if ta < 2 {
+		return OutranksNative(a.Native, b.Native, req)
 	}
+	if a.degraded() != b.degraded() {
+		return !a.degraded()
+	}
+	return a.Managed.freeSlots() > b.Managed.freeSlots()
 }
 
 // spare 返回写在"等待更合适的资源"原因中的空闲情况。

@@ -173,11 +173,16 @@ func (c *Controller) Run(ctx context.Context) {
 	}
 }
 
+type cachedProvider struct {
+	client   cloud.Provider
+	revision int64
+}
+
 type reconcilePass struct {
 	c     *Controller
 	conn  *pgxpool.Conn
 	store *Store
-	cache map[int64]cloud.Provider
+	cache map[int64]cachedProvider
 }
 
 func (c *Controller) withLock(ctx context.Context, fn func(context.Context, *reconcilePass) error) (err error) {
@@ -202,7 +207,7 @@ func (c *Controller) withLock(ctx context.Context, fn func(context.Context, *rec
 		c:     c,
 		conn:  conn,
 		store: c.store.WithConn(conn),
-		cache: map[int64]cloud.Provider{},
+		cache: map[int64]cachedProvider{},
 	}
 	return fn(ctx, p)
 }
@@ -277,8 +282,8 @@ func (p *reconcilePass) loadConfigMaps(ctx context.Context) (*providerMaps, erro
 }
 
 func (p *reconcilePass) openProvider(ctx context.Context, prov CloudProvider) (cloud.Provider, error) {
-	if cp, ok := p.cache[prov.ID]; ok {
-		return cp, nil
+	if entry, ok := p.cache[prov.ID]; ok && entry.revision == prov.ConfigRevision {
+		return entry.client, nil
 	}
 	drv, ok := p.c.registry.Get(cloud.Kind(prov.Kind))
 	if !ok {
@@ -292,7 +297,7 @@ func (p *reconcilePass) openProvider(ctx context.Context, prov CloudProvider) (c
 	if err != nil {
 		return nil, err
 	}
-	p.cache[prov.ID] = opened
+	p.cache[prov.ID] = cachedProvider{client: opened, revision: prov.ConfigRevision}
 	return opened, nil
 }
 
@@ -480,11 +485,7 @@ func cacheDiskMatchesTemplate(disk CloudCacheDisk, tpl CloudTemplate, hasTpl boo
 	return slices.Contains(cfg.zones, disk.Zone)
 }
 
-func (p *reconcilePass) findOrphanCreatingDisks(ctx context.Context, active []CloudInstance) ([]CloudCacheDisk, error) {
-	disks, err := p.store.ListNonTerminalCacheDisks(ctx)
-	if err != nil {
-		return nil, err
-	}
+func orphanCreatingDisks(disks []CloudCacheDisk, active []CloudInstance) []CloudCacheDisk {
 	activeIDs := make(map[int64]struct{}, len(active))
 	for _, inst := range active {
 		activeIDs[inst.ID] = struct{}{}
@@ -498,7 +499,86 @@ func (p *reconcilePass) findOrphanCreatingDisks(ctx context.Context, active []Cl
 			orphans = append(orphans, d)
 		}
 	}
-	return orphans, nil
+	return orphans
+}
+
+func (p *reconcilePass) confirmPendingCacheDisks(ctx context.Context, cfgMaps *providerMaps, active []CloudInstance, nonTerminalDisks []CloudCacheDisk) error {
+	activeByID := make(map[int64]CloudInstance, len(active))
+	for _, inst := range active {
+		activeByID[inst.ID] = inst
+	}
+	remoteCache := map[int64][]cloud.RemoteDisk{}
+	failedProviders := map[int64]bool{}
+	var errs []error
+
+	for _, d := range nonTerminalDisks {
+		if d.State != CacheDiskCreating || d.AttachedInstanceID == nil {
+			continue
+		}
+		inst, ok := activeByID[*d.AttachedInstanceID]
+		if !ok {
+			continue
+		}
+		switch inst.State {
+		case InstanceBooting, InstanceOnline, InstanceDraining:
+		case InstanceDeleting:
+			if inst.RunnerID == nil {
+				continue
+			}
+		default:
+			continue
+		}
+		if failedProviders[d.ProviderID] {
+			continue
+		}
+		prov, ok := cfgMaps.provByID[d.ProviderID]
+		if !ok {
+			continue
+		}
+		remotes, cached := remoteCache[prov.ID]
+		if !cached {
+			cloudProv, err := p.openProvider(ctx, prov)
+			if err != nil {
+				failedProviders[prov.ID] = true
+				p.c.log.Warn("补确认创建中缓存盘时打开云账号驱动失败，留待下轮重试", "disk", d.Name, "provider", prov.Name, "err", err)
+				continue
+			}
+			diskProv, ok := cloudProv.(cloud.CacheDiskProvider)
+			if !ok {
+				failedProviders[prov.ID] = true
+				continue
+			}
+			listed, lerr := diskProv.ListDisks(ctx, cloud.ListFilter{ClusterTag: p.c.providerClusterTag(prov)})
+			if lerr != nil {
+				failedProviders[prov.ID] = true
+				p.c.log.Warn("补确认创建中缓存盘时列举远端磁盘失败，留待下轮重试", "disk", d.Name, "provider", prov.Name, "err", lerr)
+				continue
+			}
+			remoteCache[prov.ID] = listed
+			remotes = listed
+		}
+		found := false
+		for _, r := range remotes {
+			if r.Name != d.Name {
+				continue
+			}
+			found = true
+			if r.Zone == "" || r.ProviderRef == "" {
+				p.c.log.Warn("远端缓存盘缺少可用区或引用，暂保留 creating 状态", "disk", d.Name, "provider", prov.Name)
+				break
+			}
+			if cerr := p.store.ConfirmCacheDiskAttached(ctx, d.ID, r.Zone, r.ProviderRef); cerr != nil && !errors.Is(cerr, ErrInvalidTransition) && !errors.Is(cerr, ErrNotFound) {
+				errs = append(errs, cerr)
+				break
+			}
+			p.c.log.Info("已补确认创建中缓存数据盘云端挂载", "disk", d.Name, "instance", inst.Name, "zone", r.Zone)
+			break
+		}
+		if !found {
+			p.c.log.Warn("补确认时未在云端发现创建中缓存盘，暂保留 creating 状态", "disk", d.Name, "instance", inst.Name, "provider", prov.Name)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
@@ -510,16 +590,26 @@ func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	orphanCreating, err := p.findOrphanCreatingDisks(ctx, active)
+	nonTerminalDisks, err := p.store.ListNonTerminalCacheDisks(ctx)
 	if err != nil {
 		return err
 	}
+	orphanCreating := orphanCreatingDisks(nonTerminalDisks, active)
 	if len(active) == 0 && len(unbilled) == 0 && len(orphanCreating) == 0 {
 		return nil
 	}
 	cfgMaps, err := p.loadConfigMaps(ctx)
 	if err != nil {
 		return err
+	}
+	var (
+		errs      []error
+		notifyHub bool
+	)
+	if len(active) > 0 && len(nonTerminalDisks) > 0 {
+		if cerr := p.confirmPendingCacheDisks(ctx, cfgMaps, active, nonTerminalDisks); cerr != nil {
+			errs = append(errs, cerr)
+		}
 	}
 	var rt map[int64]runnerRuntimeInfo
 	if len(active) > 0 {
@@ -529,10 +619,6 @@ func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 		}
 	}
 	now := p.c.now()
-	var (
-		errs      []error
-		notifyHub bool
-	)
 	for _, inst := range active {
 		tpl, hasTpl := cfgMaps.tplByID[inst.TemplateID]
 		action, reason := p.c.reclaimDecision(inst, tpl, hasTpl, rt, now)
@@ -1259,6 +1345,7 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 			RunID:       j.RunID,
 			MatrixGroup: group,
 			Priority:    j.Priority,
+			CreatedAt:   j.CreatedAt,
 			QueuedAt:    queuedAt,
 			Req:         scheduler.RequirementsOf(j),
 		})
@@ -1327,16 +1414,22 @@ func (p *reconcilePass) createInstanceWithoutCacheDisk(
 	name := generateInstanceName(tpl.Name)
 	reqID := newUUIDv4()
 	inst, rawToken, _, err := p.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
-		ProviderID:     prov.ID,
-		TemplateID:     tpl.ID,
-		Name:           name,
-		Pool:           tpl.Pool,
-		RequestID:      reqID,
-		Spot:           tpl.Spot,
-		HourlyCostUSD:  tpl.HourlyCostUSD,
-		TriggerReason:  triggerReason,
-		EnrollTokenTTL: tokenTTL,
+		ProviderID:               prov.ID,
+		TemplateID:               tpl.ID,
+		ExpectedProviderRevision: prov.ConfigRevision,
+		ExpectedTemplateRevision: tpl.ConfigRevision,
+		Name:                     name,
+		Pool:                     tpl.Pool,
+		RequestID:                reqID,
+		Spot:                     tpl.Spot,
+		HourlyCostUSD:            tpl.HourlyCostUSD,
+		TriggerReason:            triggerReason,
+		EnrollTokenTTL:           tokenTTL,
 	})
+	if errors.Is(err, ErrConfigChanged) {
+		p.c.log.Info("云账号或模板配置已变更，中止本次建机意图待下轮重算", "provider", prov.Name, "template", tpl.Name)
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -1393,16 +1486,22 @@ func (p *reconcilePass) createInstanceWithCacheDisk(
 	name := generateInstanceName(tpl.Name)
 	reqID := newUUIDv4()
 	inst, rawToken, _, err := p.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
-		ProviderID:     prov.ID,
-		TemplateID:     tpl.ID,
-		Name:           name,
-		Pool:           tpl.Pool,
-		RequestID:      reqID,
-		Spot:           tpl.Spot,
-		HourlyCostUSD:  tpl.HourlyCostUSD,
-		TriggerReason:  triggerReason,
-		EnrollTokenTTL: tokenTTL,
+		ProviderID:               prov.ID,
+		TemplateID:               tpl.ID,
+		ExpectedProviderRevision: prov.ConfigRevision,
+		ExpectedTemplateRevision: tpl.ConfigRevision,
+		Name:                     name,
+		Pool:                     tpl.Pool,
+		RequestID:                reqID,
+		Spot:                     tpl.Spot,
+		HourlyCostUSD:            tpl.HourlyCostUSD,
+		TriggerReason:            triggerReason,
+		EnrollTokenTTL:           tokenTTL,
 	})
+	if errors.Is(err, ErrConfigChanged) {
+		p.c.log.Info("云账号或模板配置已变更，中止本次建机意图待下轮重算", "provider", prov.Name, "template", tpl.Name)
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}

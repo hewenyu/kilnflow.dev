@@ -212,6 +212,11 @@ func (i *Issuer) EnsureActiveKey(ctx context.Context) (*KeyMeta, error) {
 
 // RotateKey 生成新 RS256 密钥成为 active，将旧 active 转为 retiring 并在重叠窗口内保留在 JWKS 中。
 func (i *Issuer) RotateKey(ctx context.Context) (*KeyMeta, error) {
+	return i.RotateKeyWithTx(ctx, nil)
+}
+
+// RotateKeyWithTx 执行密钥轮换，并在同一数据库事务提交前调用 onTx（用于同事务写审计日志）；提交成功后再刷新内存 active 密钥。
+func (i *Issuer) RotateKeyWithTx(ctx context.Context, onTx func(context.Context, pgx.Tx, KeyMeta) error) (*KeyMeta, error) {
 	if err := i.checkMasterKey(); err != nil {
 		return nil, err
 	}
@@ -242,6 +247,9 @@ func (i *Issuer) RotateKey(ctx context.Context) (*KeyMeta, error) {
 		) VALUES ($1,$2,$3,$4,$5,'active',$6)`,
 			nextKey.meta.Kid, nextKey.meta.Alg, jwkBytes, sealed.Ciphertext, sealed.WrappedDEK, now); err != nil {
 			return fmt.Errorf("写入新 OIDC 签名密钥：%w", err)
+		}
+		if onTx != nil {
+			return onTx(ctx, tx, nextKey.meta)
 		}
 		return nil
 	})

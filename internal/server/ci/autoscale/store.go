@@ -19,14 +19,17 @@ import (
 )
 
 const (
-	kvAutoscalingEnabled   = "autoscaling.enabled"
-	defaultEnrollTokenTTL  = 15 * time.Minute
-	defaultIdleTimeoutSec  = 600
-	defaultFirstIdleSec    = 300
-	defaultMaxLifetimeSec  = 21600
-	defaultRecentInstLimit = 100
-	defaultRecentDiskLimit = 100
-	expiredCacheDiskReason = "闲置超过保留期自动清理"
+	kvAutoscalingEnabled      = "autoscaling.enabled"
+	defaultEnrollTokenTTL     = 15 * time.Minute
+	defaultIdleTimeoutSec     = 600
+	defaultFirstIdleSec       = 300
+	defaultMaxLifetimeSec     = 21600
+	defaultRecentInstLimit    = 100
+	defaultRecentDiskLimit    = 100
+	expiredCacheDiskReason    = "闲置超过保留期自动清理"
+	activeInstanceStatesSQL   = "'creating','booting','online','draining','deleting'"
+	terminalInstanceStatesSQL = "'terminated','failed'"
+	activeCacheDiskStatesSQL  = "'creating','attached','idle','deleting'"
 )
 
 type dbRunner interface {
@@ -55,6 +58,14 @@ func (s *Store) WithConn(conn *pgxpool.Conn) *Store {
 	return &Store{db: s.db, conn: conn, masterKey: s.masterKey}
 }
 
+// WithTx 返回绑定到既有事务的轻量视图，使调用方可将多个写操作与审计日志纳入同一事务提交。
+func (s *Store) WithTx(tx pgx.Tx) *Store {
+	if tx == nil {
+		return s
+	}
+	return &Store{db: s.db, conn: tx, masterKey: s.masterKey}
+}
+
 func (s *Store) runner() dbRunner {
 	if s.conn != nil {
 		return s.conn
@@ -63,6 +74,9 @@ func (s *Store) runner() dbRunner {
 }
 
 func (s *Store) tx(ctx context.Context, fn func(pgx.Tx) error) error {
+	if tx, ok := s.conn.(pgx.Tx); ok {
+		return fn(tx)
+	}
 	if s.conn != nil {
 		return store.TxOn(ctx, s.conn, fn)
 	}
@@ -101,13 +115,13 @@ func (s *Store) SetGlobalEnabled(ctx context.Context, enabled bool) error {
 }
 
 const providerCols = `id, name, kind, enabled, max_instances, config,
-	(credentials_ct IS NOT NULL AND credentials_dek IS NOT NULL), credentials_hint,
+	(credentials_ct IS NOT NULL AND credentials_dek IS NOT NULL), credentials_hint, config_revision,
 	last_error, last_checked_at, created_at, updated_at`
 
 func scanProvider(row pgx.Row) (*CloudProvider, error) {
 	var p CloudProvider
 	err := row.Scan(&p.ID, &p.Name, &p.Kind, &p.Enabled, &p.MaxInstances, &p.Config,
-		&p.HasCredentials, &p.CredentialsHint, &p.LastError, &p.LastCheckedAt, &p.CreatedAt, &p.UpdatedAt)
+		&p.HasCredentials, &p.CredentialsHint, &p.ConfigRevision, &p.LastError, &p.LastCheckedAt, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -197,15 +211,10 @@ func (s *Store) ListProviders(ctx context.Context) ([]CloudProvider, error) {
 	return list, rows.Err()
 }
 
-// UpdateProvider 更新云账号；Credentials 为空时默认保留原有密文，ClearCredentials=true 时清空密文切换为无密钥模式。
-func (s *Store) UpdateProvider(ctx context.Context, id int64, in ProviderInput) (*CloudProvider, error) {
-	return s.updateProviderOn(ctx, s.runner(), id, in)
-}
-
 func guardNoActiveProviderResources(ctx context.Context, q store.Querier, providerID int64) error {
 	var activeInst int
 	if err := q.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
-		WHERE provider_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, providerID).Scan(&activeInst); err != nil {
+		WHERE provider_id=$1 AND state IN (`+activeInstanceStatesSQL+`)`, providerID).Scan(&activeInst); err != nil {
 		return err
 	}
 	if activeInst > 0 {
@@ -213,11 +222,36 @@ func guardNoActiveProviderResources(ctx context.Context, q store.Querier, provid
 	}
 	var activeDisks int
 	if err := q.QueryRow(ctx, `SELECT count(*) FROM cloud_cache_disks
-		WHERE provider_id=$1 AND state IN ('creating','attached','idle','deleting')`, providerID).Scan(&activeDisks); err != nil {
+		WHERE provider_id=$1 AND state IN (`+activeCacheDiskStatesSQL+`)`, providerID).Scan(&activeDisks); err != nil {
 		return err
 	}
 	if activeDisks > 0 {
 		return &ActiveCacheDisksError{Count: activeDisks}
+	}
+	return nil
+}
+
+func guardProviderDeleteResources(ctx context.Context, q store.Querier, providerID int64) error {
+	var activeInst, unbilledInst int
+	if err := q.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE state IN (`+activeInstanceStatesSQL+`)),
+		count(*) FILTER (WHERE state IN (`+terminalInstanceStatesSQL+`) AND billed_reported=false)
+		FROM cloud_instances WHERE provider_id=$1`, providerID).Scan(&activeInst, &unbilledInst); err != nil {
+		return err
+	}
+	if activeInst > 0 {
+		return &ActiveInstancesError{Count: activeInst}
+	}
+	var activeDisks int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM cloud_cache_disks
+		WHERE provider_id=$1 AND state IN (`+activeCacheDiskStatesSQL+`)`, providerID).Scan(&activeDisks); err != nil {
+		return err
+	}
+	if activeDisks > 0 {
+		return &ActiveCacheDisksError{Count: activeDisks}
+	}
+	if unbilledInst > 0 {
+		return &UnbilledInstancesError{Count: unbilledInst}
 	}
 	return nil
 }
@@ -225,7 +259,7 @@ func guardNoActiveProviderResources(ctx context.Context, q store.Querier, provid
 func guardNoActiveTemplateResources(ctx context.Context, q store.Querier, templateID int64) error {
 	var activeInst int
 	if err := q.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
-		WHERE template_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, templateID).Scan(&activeInst); err != nil {
+		WHERE template_id=$1 AND state IN (`+activeInstanceStatesSQL+`)`, templateID).Scan(&activeInst); err != nil {
 		return err
 	}
 	if activeInst > 0 {
@@ -233,7 +267,7 @@ func guardNoActiveTemplateResources(ctx context.Context, q store.Querier, templa
 	}
 	var activeDisks int
 	if err := q.QueryRow(ctx, `SELECT count(*) FROM cloud_cache_disks
-		WHERE template_id=$1 AND state IN ('creating','attached','idle','deleting')`, templateID).Scan(&activeDisks); err != nil {
+		WHERE template_id=$1 AND state IN (`+activeCacheDiskStatesSQL+`)`, templateID).Scan(&activeDisks); err != nil {
 		return err
 	}
 	if activeDisks > 0 {
@@ -242,10 +276,40 @@ func guardNoActiveTemplateResources(ctx context.Context, q store.Querier, templa
 	return nil
 }
 
+func guardTemplateDeleteResources(ctx context.Context, q store.Querier, templateID int64) error {
+	var activeInst, unbilledInst int
+	if err := q.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE state IN (`+activeInstanceStatesSQL+`)),
+		count(*) FILTER (WHERE state IN (`+terminalInstanceStatesSQL+`) AND billed_reported=false)
+		FROM cloud_instances WHERE template_id=$1`, templateID).Scan(&activeInst, &unbilledInst); err != nil {
+		return err
+	}
+	if activeInst > 0 {
+		return &ActiveInstancesError{Count: activeInst}
+	}
+	var activeDisks int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM cloud_cache_disks
+		WHERE template_id=$1 AND state IN (`+activeCacheDiskStatesSQL+`)`, templateID).Scan(&activeDisks); err != nil {
+		return err
+	}
+	if activeDisks > 0 {
+		return &ActiveCacheDisksError{Count: activeDisks}
+	}
+	if unbilledInst > 0 {
+		return &UnbilledInstancesError{Count: unbilledInst}
+	}
+	return nil
+}
+
+// CheckNoActiveProviderResources 检查云账号是否存在活跃实例或非终态缓存盘，用于管理面探活前快速拒绝。
+func (s *Store) CheckNoActiveProviderResources(ctx context.Context, providerID int64) error {
+	return guardNoActiveProviderResources(ctx, s.runner(), providerID)
+}
+
 // UpdateProviderGuarded 在单事务内对云账号加行锁更新；forbidActive 为 true 时，若存在非终态实例或非终态缓存盘则分别返回 *ActiveInstancesError 或 *ActiveCacheDisksError。
 func (s *Store) UpdateProviderGuarded(ctx context.Context, id int64, in ProviderInput, forbidActive bool) (*CloudProvider, error) {
 	if !forbidActive {
-		return s.UpdateProvider(ctx, id, in)
+		return s.updateProviderOn(ctx, s.runner(), id, in)
 	}
 	var out *CloudProvider
 	err := s.tx(ctx, func(tx pgx.Tx) error {
@@ -290,14 +354,15 @@ func (s *Store) updateProviderOn(ctx context.Context, q store.Querier, id int64,
 			}
 			return scanProvider(q.QueryRow(ctx, `UPDATE cloud_providers
 				SET name=$2, kind=$3, enabled=$4, max_instances=$5, config=$6,
-					credentials_ct=NULL, credentials_dek=NULL, credentials_hint=$7, updated_at=now()
+					credentials_ct=NULL, credentials_dek=NULL, credentials_hint=$7,
+					config_revision=config_revision+1, updated_at=now()
 				WHERE id=$1 RETURNING `+providerCols,
 				id, in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, hint))
 		}
 		return scanProvider(q.QueryRow(ctx, `UPDATE cloud_providers
 			SET name=$2, kind=$3, enabled=$4, max_instances=$5, config=$6,
 				credentials_hint=CASE WHEN $7<>'' THEN $7 ELSE credentials_hint END,
-				updated_at=now()
+				config_revision=config_revision+1, updated_at=now()
 			WHERE id=$1 RETURNING `+providerCols,
 			id, in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, hint))
 	}
@@ -307,24 +372,13 @@ func (s *Store) updateProviderOn(ctx context.Context, q store.Querier, id int64,
 	}
 	return scanProvider(q.QueryRow(ctx, `UPDATE cloud_providers
 		SET name=$2, kind=$3, enabled=$4, max_instances=$5, config=$6,
-			credentials_ct=$7, credentials_dek=$8, credentials_hint=$9, updated_at=now()
+			credentials_ct=$7, credentials_dek=$8, credentials_hint=$9,
+			config_revision=config_revision+1, updated_at=now()
 		WHERE id=$1 RETURNING `+providerCols,
 		id, in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, sealed.Ciphertext, sealed.WrappedDEK, hint))
 }
 
-// DeleteProvider 删除云账号（级联删除其模板与实例记录）。
-func (s *Store) DeleteProvider(ctx context.Context, id int64) error {
-	tag, err := s.runner().Exec(ctx, `DELETE FROM cloud_providers WHERE id=$1`, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-// DeleteProviderGuarded 在单事务行锁下校验无活跃实例与非终态缓存盘后删除云账号。
+// DeleteProviderGuarded 在单事务行锁下校验无活跃实例、非终态缓存盘及未结算终态实例后删除云账号。
 func (s *Store) DeleteProviderGuarded(ctx context.Context, id int64) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		var lockedID int64
@@ -333,7 +387,7 @@ func (s *Store) DeleteProviderGuarded(ctx context.Context, id int64) error {
 		} else if err != nil {
 			return err
 		}
-		if err := guardNoActiveProviderResources(ctx, tx, id); err != nil {
+		if err := guardProviderDeleteResources(ctx, tx, id); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `DELETE FROM cloud_providers WHERE id=$1`, id)
@@ -343,7 +397,8 @@ func (s *Store) DeleteProviderGuarded(ctx context.Context, id int64) error {
 
 // SetProviderEnabled 启用或停用云账号。
 func (s *Store) SetProviderEnabled(ctx context.Context, id int64, enabled bool) error {
-	tag, err := s.runner().Exec(ctx, `UPDATE cloud_providers SET enabled=$2, updated_at=now() WHERE id=$1`, id, enabled)
+	tag, err := s.runner().Exec(ctx, `UPDATE cloud_providers
+		SET enabled=$2, config_revision=config_revision+1, updated_at=now() WHERE id=$1`, id, enabled)
 	if err != nil {
 		return err
 	}
@@ -363,7 +418,8 @@ func (s *Store) UpdateProviderCredentials(ctx context.Context, id int64, creds [
 		return fmt.Errorf("加密云账号凭据：%w", err)
 	}
 	tag, err := s.runner().Exec(ctx, `UPDATE cloud_providers
-		SET credentials_ct=$2, credentials_dek=$3, credentials_hint=$4, updated_at=now()
+		SET credentials_ct=$2, credentials_dek=$3, credentials_hint=$4,
+			config_revision=config_revision+1, updated_at=now()
 		WHERE id=$1`, id, sealed.Ciphertext, sealed.WrappedDEK, hint)
 	if err != nil {
 		return err
@@ -413,7 +469,7 @@ func (s *Store) UpdateProviderHealth(ctx context.Context, id int64, checkedAt ti
 const templateCols = `id, provider_id, name, pool, scale_mode, platforms, executors,
 	cpu, memory_bytes, max_jobs, spot, hourly_cost_usd, priority, max_instances,
 	queue_grace_seconds, idle_timeout_seconds, first_idle_timeout_seconds, max_lifetime_seconds,
-	cache_disk_enabled, cache_disk_size_gb,
+	cache_disk_enabled, cache_disk_size_gb, config_revision,
 	provider_config, cooldown_until, last_error, created_at, updated_at`
 
 func scanTemplate(row pgx.Row) (*CloudTemplate, error) {
@@ -421,7 +477,7 @@ func scanTemplate(row pgx.Row) (*CloudTemplate, error) {
 	err := row.Scan(&t.ID, &t.ProviderID, &t.Name, &t.Pool, &t.ScaleMode, &t.Platforms, &t.Executors,
 		&t.CPU, &t.MemoryBytes, &t.MaxJobs, &t.Spot, &t.HourlyCostUSD, &t.Priority, &t.MaxInstances,
 		&t.QueueGraceSeconds, &t.IdleTimeoutSeconds, &t.FirstIdleTimeoutSeconds, &t.MaxLifetimeSeconds,
-		&t.CacheDiskEnabled, &t.CacheDiskSizeGB,
+		&t.CacheDiskEnabled, &t.CacheDiskSizeGB, &t.ConfigRevision,
 		&t.ProviderConfig, &t.CooldownUntil, &t.LastError, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -536,15 +592,10 @@ func collectTemplates(rows pgx.Rows) ([]CloudTemplate, error) {
 	return list, rows.Err()
 }
 
-// UpdateTemplate 更新模板配置。
-func (s *Store) UpdateTemplate(ctx context.Context, id int64, in TemplateInput) (*CloudTemplate, error) {
-	return s.updateTemplateOn(ctx, s.runner(), id, in)
-}
-
 // UpdateTemplateGuarded 在单事务内对模板加行锁更新；forbidActive 为 true 时，若存在非终态实例或非终态缓存盘则分别返回 *ActiveInstancesError 或 *ActiveCacheDisksError。
 func (s *Store) UpdateTemplateGuarded(ctx context.Context, id int64, in TemplateInput, forbidActive bool) (*CloudTemplate, error) {
 	if !forbidActive {
-		return s.UpdateTemplate(ctx, id, in)
+		return s.updateTemplateOn(ctx, s.runner(), id, in)
 	}
 	var out *CloudTemplate
 	err := s.tx(ctx, func(tx pgx.Tx) error {
@@ -577,7 +628,7 @@ func (s *Store) updateTemplateOn(ctx context.Context, q store.Querier, id int64,
 		cpu=$8, memory_bytes=$9, max_jobs=$10, spot=$11, hourly_cost_usd=$12, priority=$13, max_instances=$14,
 		queue_grace_seconds=$15, idle_timeout_seconds=$16, first_idle_timeout_seconds=$17, max_lifetime_seconds=$18,
 		cache_disk_enabled=$19, cache_disk_size_gb=$20,
-		provider_config=$21, updated_at=now()
+		provider_config=$21, config_revision=config_revision+1, updated_at=now()
 		WHERE id=$1 RETURNING `+templateCols,
 		id, in.ProviderID, in.Name, in.Pool, in.ScaleMode, in.Platforms, in.Executors,
 		in.CPU, in.MemoryBytes, in.MaxJobs, in.Spot, in.HourlyCostUSD, in.Priority, in.MaxInstances,
@@ -585,19 +636,7 @@ func (s *Store) updateTemplateOn(ctx context.Context, q store.Querier, id int64,
 		in.CacheDiskEnabled, in.CacheDiskSizeGB, in.ProviderConfig))
 }
 
-// DeleteTemplate 删除模板。
-func (s *Store) DeleteTemplate(ctx context.Context, id int64) error {
-	tag, err := s.runner().Exec(ctx, `DELETE FROM cloud_templates WHERE id=$1`, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-// DeleteTemplateGuarded 在单事务行锁下校验无活跃实例与非终态缓存盘后删除模板。
+// DeleteTemplateGuarded 在单事务行锁下校验无活跃实例、非终态缓存盘及未结算终态实例后删除模板。
 func (s *Store) DeleteTemplateGuarded(ctx context.Context, id int64) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		var lockedID int64
@@ -606,7 +645,7 @@ func (s *Store) DeleteTemplateGuarded(ctx context.Context, id int64) error {
 		} else if err != nil {
 			return err
 		}
-		if err := guardNoActiveTemplateResources(ctx, tx, id); err != nil {
+		if err := guardTemplateDeleteResources(ctx, tx, id); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `DELETE FROM cloud_templates WHERE id=$1`, id)
@@ -616,7 +655,8 @@ func (s *Store) DeleteTemplateGuarded(ctx context.Context, id int64) error {
 
 // SetTemplateScaleMode 更新模板的扩容模式。
 func (s *Store) SetTemplateScaleMode(ctx context.Context, id int64, mode ScaleMode) error {
-	tag, err := s.runner().Exec(ctx, `UPDATE cloud_templates SET scale_mode=$2, updated_at=now() WHERE id=$1`, id, mode)
+	tag, err := s.runner().Exec(ctx, `UPDATE cloud_templates
+		SET scale_mode=$2, config_revision=config_revision+1, updated_at=now() WHERE id=$1`, id, mode)
 	if err != nil {
 		return err
 	}
@@ -701,6 +741,35 @@ func (s *Store) CreateInstanceIntent(ctx context.Context, in CreateInstanceInten
 	exp := time.Now().Add(ttl)
 
 	err = s.tx(ctx, func(tx pgx.Tx) error {
+		var (
+			provEnabled bool
+			provRev     int64
+		)
+		if qerr := tx.QueryRow(ctx, `SELECT enabled, config_revision FROM cloud_providers WHERE id=$1 FOR SHARE`, in.ProviderID).
+			Scan(&provEnabled, &provRev); errors.Is(qerr, pgx.ErrNoRows) {
+			return ErrNotFound
+		} else if qerr != nil {
+			return qerr
+		}
+		if !provEnabled || (in.ExpectedProviderRevision > 0 && provRev != in.ExpectedProviderRevision) {
+			return ErrConfigChanged
+		}
+
+		var (
+			tplProviderID int64
+			tplScaleMode  ScaleMode
+			tplRev        int64
+		)
+		if qerr := tx.QueryRow(ctx, `SELECT provider_id, scale_mode, config_revision FROM cloud_templates WHERE id=$1 FOR SHARE`, in.TemplateID).
+			Scan(&tplProviderID, &tplScaleMode, &tplRev); errors.Is(qerr, pgx.ErrNoRows) {
+			return ErrNotFound
+		} else if qerr != nil {
+			return qerr
+		}
+		if tplProviderID != in.ProviderID || tplScaleMode == ScaleModeOff || (in.ExpectedTemplateRevision > 0 && tplRev != in.ExpectedTemplateRevision) {
+			return ErrConfigChanged
+		}
+
 		created, qerr := scanInstance(tx.QueryRow(ctx, `INSERT INTO cloud_instances (
 			provider_id, template_id, name, request_id, state, spot, hourly_cost_usd, trigger_reason
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+instanceCols,
@@ -736,7 +805,7 @@ func (s *Store) GetInstanceByName(ctx context.Context, name string) (*CloudInsta
 // ListActiveInstances 返回所有尚未进入终态的活跃云实例。
 func (s *Store) ListActiveInstances(ctx context.Context) ([]CloudInstance, error) {
 	rows, err := s.runner().Query(ctx, `SELECT `+instanceSelectCols+` `+instanceFromSQL+`
-		WHERE ci.state IN ('creating','booting','online','draining','deleting') ORDER BY ci.id`)
+		WHERE ci.state IN (`+activeInstanceStatesSQL+`) ORDER BY ci.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -844,7 +913,7 @@ func (s *Store) FinalizeTerminatedInstanceWithDiskPolicy(ctx context.Context, id
 					ELSE termination_reason
 				END,
 				terminated_at=coalesce(terminated_at, $3)
-			WHERE id=$1 AND state NOT IN ('terminated','failed')
+			WHERE id=$1 AND state NOT IN (`+terminalInstanceStatesSQL+`)
 			RETURNING `+instanceCols, id, reason, terminatedAt))
 		if errors.Is(qerr, ErrNotFound) {
 			got, qerr = scanInstanceWithDisk(tx.QueryRow(ctx, `SELECT `+instanceSelectCols+` `+instanceFromSQL+` WHERE ci.id=$1`, id))
@@ -1019,7 +1088,7 @@ func (s *Store) DrainInstanceAndRunner(ctx context.Context, id int64, reason str
 // ListUnbilledTerminalInstances 返回已进入终态但尚未入账月度用量的云实例。
 func (s *Store) ListUnbilledTerminalInstances(ctx context.Context) ([]CloudInstance, error) {
 	rows, err := s.runner().Query(ctx, `SELECT `+instanceSelectCols+` `+instanceFromSQL+`
-		WHERE ci.state IN ('terminated','failed') AND ci.billed_reported=false ORDER BY ci.id`)
+		WHERE ci.state IN (`+terminalInstanceStatesSQL+`) AND ci.billed_reported=false ORDER BY ci.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1036,7 +1105,7 @@ func (s *Store) MarkInstanceDeleting(ctx context.Context, id int64, reason strin
 				WHEN $2='preempted' OR ($2<>'' AND termination_reason='') THEN $2
 				ELSE termination_reason
 			END
-		WHERE id=$1 AND state IN ('creating','booting','online','draining','deleting')`, id, reason)
+		WHERE id=$1 AND state IN (`+activeInstanceStatesSQL+`)`, id, reason)
 	if err != nil {
 		return err
 	}
@@ -1299,7 +1368,7 @@ func (s *Store) ListCacheDisks(ctx context.Context, includeTerminal bool, limit 
 	q := `SELECT ` + cacheDiskCols + ` FROM cloud_cache_disks ORDER BY last_used_at DESC, id DESC LIMIT $1`
 	if !includeTerminal {
 		q = `SELECT ` + cacheDiskCols + ` FROM cloud_cache_disks
-			WHERE state IN ('creating','attached','idle','deleting')
+			WHERE state IN (` + activeCacheDiskStatesSQL + `)
 			ORDER BY last_used_at DESC, id DESC LIMIT $1`
 	}
 	rows, err := s.runner().Query(ctx, q, limit)
@@ -1310,10 +1379,29 @@ func (s *Store) ListCacheDisks(ctx context.Context, includeTerminal bool, limit 
 	return collectCacheDisks(rows)
 }
 
+// ListCacheDisksByTemplate 按最近使用时间倒序返回指定模板下的缓存数据盘列表；includeTerminal 为 false 时仅返回非终态盘。
+func (s *Store) ListCacheDisksByTemplate(ctx context.Context, templateID int64, includeTerminal bool, limit int) ([]CloudCacheDisk, error) {
+	if limit <= 0 {
+		limit = defaultRecentDiskLimit
+	}
+	q := `SELECT ` + cacheDiskCols + ` FROM cloud_cache_disks WHERE template_id=$1 ORDER BY last_used_at DESC, id DESC LIMIT $2`
+	if !includeTerminal {
+		q = `SELECT ` + cacheDiskCols + ` FROM cloud_cache_disks
+			WHERE template_id=$1 AND state IN (` + activeCacheDiskStatesSQL + `)
+			ORDER BY last_used_at DESC, id DESC LIMIT $2`
+	}
+	rows, err := s.runner().Query(ctx, q, templateID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectCacheDisks(rows)
+}
+
 // ListNonTerminalCacheDisks 返回所有尚未进入终态的缓存数据盘。
 func (s *Store) ListNonTerminalCacheDisks(ctx context.Context) ([]CloudCacheDisk, error) {
 	rows, err := s.runner().Query(ctx, `SELECT `+cacheDiskCols+` FROM cloud_cache_disks
-		WHERE state IN ('creating','attached','idle','deleting') ORDER BY id`)
+		WHERE state IN (`+activeCacheDiskStatesSQL+`) ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1347,7 +1435,7 @@ func (s *Store) MarkInstanceFailedAt(ctx context.Context, id int64, reason, last
 				END,
 				last_error=$3,
 				terminated_at=coalesce(terminated_at, $4)
-			WHERE id=$1 AND state NOT IN ('terminated','failed')`, id, reason, lastErr, terminatedAt)
+			WHERE id=$1 AND state NOT IN (`+terminalInstanceStatesSQL+`)`, id, reason, lastErr, terminatedAt)
 		if err != nil {
 			return err
 		}
@@ -1382,7 +1470,7 @@ func (s *Store) RecordMonthlyUsage(ctx context.Context, in UsageReportInput) (re
 		)
 		qerr := tx.QueryRow(ctx, `UPDATE cloud_instances
 			SET billed_reported=true
-			WHERE id=$1 AND billed_reported=false AND state IN ('terminated','failed')
+			WHERE id=$1 AND billed_reported=false AND state IN (`+terminalInstanceStatesSQL+`)
 			RETURNING spot, hourly_cost_usd, jobs_executed, created_at, booted_at, terminated_at, state`, in.InstanceID).
 			Scan(&spot, &hourlyCost, &instJobs, &createdAt, &bootedAt, &terminatedAt, &instState)
 		if errors.Is(qerr, pgx.ErrNoRows) {
@@ -1490,7 +1578,7 @@ func (s *Store) Purge(ctx context.Context, cutoff time.Time) (map[string]int64, 
 	var errs []error
 
 	tag, err := s.runner().Exec(ctx, `DELETE FROM cloud_instances
-		WHERE state IN ('terminated','failed') AND billed_reported=true AND terminated_at < $1`, cutoff)
+		WHERE state IN (`+terminalInstanceStatesSQL+`) AND billed_reported=true AND terminated_at < $1`, cutoff)
 	if err != nil {
 		errs = append(errs, fmt.Errorf("清理过期云实例：%w", err))
 	} else if n := tag.RowsAffected(); n > 0 {

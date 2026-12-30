@@ -88,6 +88,10 @@ var (
 	ErrActiveInstances = errors.New("存在活跃弹性实例")
 	// ErrActiveCacheDisks 表示云账号或模板仍有非终态缓存数据盘，禁止执行破坏归属的变更或删除。
 	ErrActiveCacheDisks = errors.New("存在未释放缓存数据盘")
+	// ErrUnbilledInstances 表示云账号或模板仍有未入账月度用量的终态实例，禁止删除。
+	ErrUnbilledInstances = errors.New("存在未结算弹性实例")
+	// ErrConfigChanged 表示云账号或模板配置已变更或停用，当前建机意图已失效。
+	ErrConfigChanged = errors.New("弹性伸缩配置已变更")
 )
 
 // ActiveInstancesError 携带阻塞操作的活跃实例数量。
@@ -112,6 +116,17 @@ func (e *ActiveCacheDisksError) Error() string {
 
 func (e *ActiveCacheDisksError) Unwrap() error { return ErrActiveCacheDisks }
 
+// UnbilledInstancesError 携带阻塞删除操作的未结算终态实例数量。
+type UnbilledInstancesError struct {
+	Count int
+}
+
+func (e *UnbilledInstancesError) Error() string {
+	return fmt.Sprintf("仍有 %d 条未结算的弹性实例记录", e.Count)
+}
+
+func (e *UnbilledInstancesError) Unwrap() error { return ErrUnbilledInstances }
+
 // CloudProvider 表示持久化的云账号配置（不含明文凭据）。
 type CloudProvider struct {
 	ID              int64
@@ -122,6 +137,7 @@ type CloudProvider struct {
 	Config          json.RawMessage
 	HasCredentials  bool
 	CredentialsHint string
+	ConfigRevision  int64
 	LastError       string
 	LastCheckedAt   *time.Time
 	CreatedAt       time.Time
@@ -162,6 +178,7 @@ type CloudTemplate struct {
 	MaxLifetimeSeconds      int
 	CacheDiskEnabled        bool
 	CacheDiskSizeGB         int
+	ConfigRevision          int64
 	ProviderConfig          json.RawMessage
 	CooldownUntil           *time.Time
 	LastError               string
@@ -251,15 +268,17 @@ type CreateCacheDiskInput struct {
 
 // CreateInstanceIntentInput 是创建云实例意图与绑定注册令牌的输入。
 type CreateInstanceIntentInput struct {
-	ProviderID     int64
-	TemplateID     int64
-	Name           string
-	Pool           string
-	RequestID      string
-	Spot           bool
-	HourlyCostUSD  float64
-	TriggerReason  string
-	EnrollTokenTTL time.Duration
+	ProviderID               int64
+	TemplateID               int64
+	ExpectedProviderRevision int64
+	ExpectedTemplateRevision int64
+	Name                     string
+	Pool                     string
+	RequestID                string
+	Spot                     bool
+	HourlyCostUSD            float64
+	TriggerReason            string
+	EnrollTokenTTL           time.Duration
 }
 
 // MonthlyUsage 表示按月聚合的弹性算力用量与估算费用。
