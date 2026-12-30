@@ -342,3 +342,69 @@ func TestLoadReplayWorkload_Postgres(t *testing.T) {
 		t.Fatal("since >= until 应返回错误")
 	}
 }
+
+func TestSimulateReplayZeroDurationConvergenceAndBilling(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+	tpl := linuxTemplate(1, 1, "linux-4c", 4, 8, 1, true, 0.08)
+	tpl.EstimatedBoot = 30 * time.Second
+	tpl.MinBillingSeconds = 60
+
+	in := ReplayInput{
+		WindowStart:        base,
+		WindowEnd:          base.Add(30 * time.Minute),
+		GlobalMaxInstances: 4,
+		Providers:          []ProviderSnapshot{gcpProvider(1, true, 4)},
+		Templates:          []TemplateSnapshot{tpl},
+		RepoMaxConcurrency: map[int64]int{1: 1},
+		Jobs: []ReplayJob{
+			{
+				ID:       1,
+				RepoID:   1,
+				RunID:    10,
+				Workflow: "ci.yml",
+				JobName:  "instant-a",
+				QueuedAt: base,
+				Duration: 0,
+				Req:      testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+			},
+			{
+				ID:       2,
+				RepoID:   1,
+				RunID:    11,
+				Workflow: "ci.yml",
+				JobName:  "instant-b",
+				QueuedAt: base,
+				Duration: 0,
+				Req:      testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+			},
+		},
+		Scenarios: []ReplayScenario{
+			{Policy: ScalePolicyBalanced, FastIdleSeconds: 45},
+		},
+	}
+
+	report := SimulateReplay(in)
+	if len(report.Results) != 1 {
+		t.Fatalf("应返回 1 组场景结果，实际 %d", len(report.Results))
+	}
+	res := report.Results[0]
+	if res.JobsTotal != 2 {
+		t.Fatalf("JobsTotal = %d，应为 2", res.JobsTotal)
+	}
+	if res.Launches != 1 {
+		t.Fatalf("同刻串行零耗时任务应仅拉起 1 台临时机复用完成，实际 Launches=%d", res.Launches)
+	}
+	if res.TotalVMSeconds < 75 {
+		t.Fatalf("临时机未正常完成并计入开机时长：TotalVMSeconds=%d", res.TotalVMSeconds)
+	}
+	if res.EstimatedCostUSD <= 0 {
+		t.Fatalf("临时机未正常计入估算成本：EstimatedCostUSD=%f", res.EstimatedCostUSD)
+	}
+	if res.QueueWaitP50Sec != 30 || res.QueueWaitP95Sec != 30 {
+		t.Fatalf("两个同刻零耗时任务均应在冷启动 30s 后立刻被串行消化：P50=%v P95=%v", res.QueueWaitP50Sec, res.QueueWaitP95Sec)
+	}
+	if res.CompletionP50Sec != 30 || res.CompletionP95Sec != 30 {
+		t.Fatalf("Completion P50/P95 应均为 30s，实际 P50=%v P95=%v", res.CompletionP50Sec, res.CompletionP95Sec)
+	}
+}

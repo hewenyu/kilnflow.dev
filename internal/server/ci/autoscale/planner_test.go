@@ -1208,9 +1208,18 @@ func TestPlanScalePolicyAndSmartReuse(t *testing.T) {
 				Policy:             ScalePolicyFrugal,
 				Providers:          []ProviderSnapshot{gcpProvider(1, true, 4)},
 				Templates:          []TemplateSnapshot{winTemplate(20, 1, "win-4c", false, 0.35)},
-				Runners:            []RunnerSnapshot{busyLinuxPerm(1)},
+				Runners: []RunnerSnapshot{
+					busyLinuxPerm(1),
+					func() RunnerSnapshot {
+						r := busyWinPerm(2)
+						r.Name = "eph-win"
+						r.Ephemeral = true
+						return r
+					}(),
+				},
 				RunningJobs: []RunningJobEstimate{
 					{RunnerID: 1, Elapsed: 55 * time.Second, EstimatedTotal: 60 * time.Second},
+					{RunnerID: 2, Elapsed: 55 * time.Second, EstimatedTotal: 60 * time.Second},
 				},
 				PendingJobs: []PendingJob{{
 					ID: 109, RepoID: 1, RunID: 1,

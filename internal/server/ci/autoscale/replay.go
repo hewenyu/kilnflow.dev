@@ -314,7 +314,12 @@ func simulateScenario(in ReplayInput, jobs []ReplayJob, durMedians map[jobDurati
 		sim.activateBooted(now)
 		sim.completeFinished(now)
 		sim.enqueueArrivals(now)
-		sim.dispatchPending(now)
+		for {
+			sim.dispatchPending(now)
+			if !sim.completeFinished(now) {
+				break
+			}
+		}
 		sim.reclaimIdle(now)
 		sim.scalePending(now)
 
@@ -422,7 +427,8 @@ func (s *replaySim) activateBooted(now time.Time) {
 	s.booting = kept
 }
 
-func (s *replaySim) completeFinished(now time.Time) {
+func (s *replaySim) completeFinished(now time.Time) bool {
+	anyCompleted := false
 	for _, r := range s.runners {
 		if len(r.runningJobs) == 0 {
 			continue
@@ -435,6 +441,7 @@ func (s *replaySim) completeFinished(now time.Time) {
 				continue
 			}
 			changed = true
+			anyCompleted = true
 			s.repoRunning[rj.job.RepoID]--
 			if rj.job.MatrixGroup != "" {
 				s.matrixRunning[MatrixKey{RunID: rj.job.RunID, Group: rj.job.MatrixGroup}]--
@@ -453,6 +460,7 @@ func (s *replaySim) completeFinished(now time.Time) {
 			}
 		}
 	}
+	return anyCompleted
 }
 
 func (s *replaySim) enqueueArrivals(now time.Time) {
