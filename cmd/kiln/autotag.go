@@ -15,7 +15,10 @@ const autotagUsage = "用法：kiln autotag list REPO [-n 50] | retry REPO SHA"
 
 // autotag 查看和重试自动打 tag 的记录（PLAN #29.7）。
 func (a *app) autotag(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	switch sub {
 	case "list", "retry":
 	case "":

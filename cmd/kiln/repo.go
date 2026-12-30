@@ -10,7 +10,10 @@ import (
 
 // repo 列出仓库、刷新仓库目录或对一个仓库补对账。
 func (a *app) repo(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	switch sub {
 	case "list", "":
 		return a.repoList(ctx, rest)
@@ -142,7 +145,10 @@ func (a *app) repoReconcile(ctx context.Context, args []string) error {
 
 // cache 管理仓库缓存：目前只有 bump。
 func (a *app) cache(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	if sub != "bump" {
 		if sub != "" {
 			return usageErrorf("未知的子命令 cache %s\n用法：kiln cache bump REPO", sub)
@@ -173,7 +179,11 @@ func (a *app) cache(ctx context.Context, args []string) error {
 
 // outbox 查看或重试待发送的 GitHub 请求。
 func (a *app) outbox(ctx context.Context, args []string) error {
-	if sub, rest := splitSub(args); sub == "retry" {
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
+	if sub == "retry" {
 		return a.outboxRetry(ctx, rest)
 	}
 	fs := newFlags("outbox")

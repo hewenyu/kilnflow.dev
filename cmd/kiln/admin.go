@@ -22,23 +22,38 @@ const adminUsage = `用法：kiln admin <子命令> [参数] [--json]
 
 // admin：管理员绑定的 GitHub 账号、Dashboard 登录方式、成员与审计日志（PLAN #16.5）。
 func (a *app) admin(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	switch sub {
 	case "-h", "--help", "help":
 		fmt.Fprint(a.stdout, adminUsage)
 		return nil
 	case "", "status":
-		if err := noExtraArgs(rest, "admin [status]"); err != nil {
+		pos, err := a.parse(newFlags("admin status"), rest)
+		if err != nil {
+			return err
+		}
+		if err := noExtraArgs(pos, "admin [status]"); err != nil {
 			return err
 		}
 		return a.adminStatus(ctx)
 	case "token-login":
-		if len(rest) != 1 || (rest[0] != "on" && rest[0] != "off") {
+		pos, err := a.parse(newFlags("admin token-login"), rest)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 || (pos[0] != "on" && pos[0] != "off") {
 			return usageErrorf("用法：kiln admin token-login on|off")
 		}
-		return a.adminTokenLogin(ctx, rest[0] == "on")
+		return a.adminTokenLogin(ctx, pos[0] == "on")
 	case "unbind":
-		if err := noExtraArgs(rest, "admin unbind"); err != nil {
+		pos, err := a.parse(newFlags("admin unbind"), rest)
+		if err != nil {
+			return err
+		}
+		if err := noExtraArgs(pos, "admin unbind"); err != nil {
 			return err
 		}
 		return a.adminUnbind(ctx)

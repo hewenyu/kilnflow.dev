@@ -60,9 +60,29 @@ func ParseLock(data []byte) (*Lock, error) {
 		if e.Version == "" {
 			return nil, fmt.Errorf("%s：[%s] 缺少 version", LockPath, name)
 		}
+		if !validLockVersion(e.Version) {
+			return nil, fmt.Errorf("%s：[%s].version %q 无效", LockPath, name, e.Version)
+		}
 		l.Entries[name] = e
 	}
 	return l, nil
+}
+
+func validLockVersion(v string) bool {
+	if v == "" || strings.Contains(v, "..") {
+		return false
+	}
+	for i := range len(v) {
+		c := v[i]
+		isAlnum := (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		if i == 0 && !isAlnum {
+			return false
+		}
+		if !isAlnum && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // Resolve 返回 runtime 在某个平台上的条目：平台、digest。

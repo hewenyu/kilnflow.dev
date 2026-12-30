@@ -21,7 +21,10 @@ const scopeUsage = `用法：kiln scope [list] [--json]
 
 // scopeCmd 一览全部配置作用域。
 func (a *app) scopeCmd(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	switch sub {
 	case "-h", "--help", "help":
 		fmt.Fprint(a.stdout, scopeUsage)
@@ -90,7 +93,10 @@ func (a *app) scopeCmd(ctx context.Context, args []string) error {
 
 // secret 管理 secret：set（值从标准输入读取）、list、delete。
 func (a *app) secret(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	fs := newFlags("secret " + sub)
 	scope := scopeFlags(fs)
 	pos, err := a.parse(fs, rest)
@@ -200,7 +206,10 @@ func (a *app) secretSet(ctx context.Context, pos []string, scope func() (*apiv1.
 
 // variable 管理变量：set、list、delete。
 func (a *app) variable(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	fs := newFlags("var " + sub)
 	scope := scopeFlags(fs)
 	pos, err := a.parse(fs, rest)
@@ -283,58 +292,56 @@ func (a *app) variable(ctx context.Context, args []string) error {
 	return nil
 }
 
+func (a *app) parseEnvTarget(name, usage string, rest []string, withPolicy bool) (envName, acc, repo string, refs, publish multi, err error) {
+	fs := newFlags(name)
+	accF := fs.String("account", "", "账号级 environment")
+	repoF := fs.String("repo", "", "仓库级 environment（owner/name）")
+	if withPolicy {
+		fs.Var(&refs, "ref", "允许的 ref（glob，可重复），例如 'refs/tags/v*'")
+		fs.Var(&publish, "publish-to", "允许发布到的仓库 owner/name（可重复）")
+	}
+	pos, err := a.parse(fs, rest)
+	if err != nil {
+		return "", "", "", nil, nil, err
+	}
+	if err := exactArgs(pos, 1, usage); err != nil {
+		return "", "", "", nil, nil, err
+	}
+	acc, repo = *accF, *repoF
+	if acc == "" && repo == "" {
+		return "", "", "", nil, nil, usageErrorf("需要 --account 或 --repo")
+	}
+	if acc != "" && repo != "" {
+		return "", "", "", nil, nil, usageErrorf("--account 和 --repo 不能同时指定")
+	}
+	return pos[0], acc, repo, refs, publish, nil
+}
+
 // environment 管理 environment：set、list、delete。
 func (a *app) environment(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	var (
-		acc, repo     string
-		refs, publish multi
-		pos           []string
-		err           error
+		envName, acc, repo string
+		refs, publish      multi
 	)
 	switch sub {
 	case "set":
-		fs := newFlags("env set")
-		accF := fs.String("account", "", "账号级 environment")
-		repoF := fs.String("repo", "", "仓库级 environment（owner/name）")
-		fs.Var(&refs, "ref", "允许的 ref（glob，可重复），例如 'refs/tags/v*'")
-		fs.Var(&publish, "publish-to", "允许发布到的仓库 owner/name（可重复）")
-		pos, err = a.parse(fs, rest)
+		envName, acc, repo, refs, publish, err = a.parseEnvTarget("env set", "env set NAME (--account A | --repo R) [--ref P] [--publish-to R]", rest, true)
 		if err != nil {
 			return err
-		}
-		if err := exactArgs(pos, 1, "env set NAME (--account A | --repo R) [--ref P] [--publish-to R]"); err != nil {
-			return err
-		}
-		acc, repo = *accF, *repoF
-		if acc == "" && repo == "" {
-			return usageErrorf("需要 --account 或 --repo")
-		}
-		if acc != "" && repo != "" {
-			return usageErrorf("--account 和 --repo 不能同时指定")
 		}
 	case "delete":
-		fs := newFlags("env delete")
-		accF := fs.String("account", "", "账号级 environment")
-		repoF := fs.String("repo", "", "仓库级 environment（owner/name）")
-		pos, err = a.parse(fs, rest)
+		envName, acc, repo, _, _, err = a.parseEnvTarget("env delete", "env delete NAME (--account A | --repo R)", rest, false)
 		if err != nil {
 			return err
-		}
-		if err := exactArgs(pos, 1, "env delete NAME (--account A | --repo R)"); err != nil {
-			return err
-		}
-		acc, repo = *accF, *repoF
-		if acc == "" && repo == "" {
-			return usageErrorf("需要 --account 或 --repo")
-		}
-		if acc != "" && repo != "" {
-			return usageErrorf("--account 和 --repo 不能同时指定")
 		}
 	case "list", "":
 		fs := newFlags("env list")
 		accF := fs.String("account", "", "只列出指定账号的 environment")
-		pos, err = a.parse(fs, rest)
+		pos, err := a.parse(fs, rest)
 		if err != nil {
 			return err
 		}
@@ -352,7 +359,7 @@ func (a *app) environment(ctx context.Context, args []string) error {
 	switch sub {
 	case "set":
 		env := &apiv1.Environment{
-			Name: pos[0], Account: acc, Repo: repo, RefPolicy: refs, AllowedPublishRepos: publish,
+			Name: envName, Account: acc, Repo: repo, RefPolicy: refs, AllowedPublishRepos: publish,
 		}
 		if _, err := cl.UpsertEnvironment(ctx, req(&apiv1.UpsertEnvironmentRequest{Environment: env})); err != nil {
 			return err
@@ -369,16 +376,16 @@ func (a *app) environment(ctx context.Context, args []string) error {
 				},
 			})
 		}
-		fmt.Fprintln(a.stdout, "已保存 environment", pos[0])
+		fmt.Fprintln(a.stdout, "已保存 environment", envName)
 	case "delete":
-		sc := &apiv1.Scope{Account: acc, Repo: repo, Environment: pos[0]}
+		sc := &apiv1.Scope{Account: acc, Repo: repo, Environment: envName}
 		if _, err := cl.DeleteEnvironment(ctx, req(&apiv1.DeleteEnvironmentRequest{Scope: sc})); err != nil {
 			return err
 		}
 		if a.jsonOutput {
-			return a.writeJSON(map[string]any{"ok": true, "name": pos[0], "deleted": true})
+			return a.writeJSON(map[string]any{"ok": true, "name": envName, "deleted": true})
 		}
-		fmt.Fprintln(a.stdout, "已删除 environment", pos[0])
+		fmt.Fprintln(a.stdout, "已删除 environment", envName)
 	default:
 		resp, err := cl.ListEnvironments(ctx, req(&apiv1.ListEnvironmentsRequest{Account: acc}))
 		if err != nil {

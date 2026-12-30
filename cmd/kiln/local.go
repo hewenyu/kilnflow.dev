@@ -100,15 +100,19 @@ func readLock(root string) (*toolchain.Lock, error) {
 
 // lint 检查 workflow；问题输出到 stdout，有错误时返回非 nil。
 func (a *app) lint(ctx context.Context, args []string) error {
+	pos, err := a.parse(newFlags("lint"), args)
+	if err != nil {
+		return err
+	}
 	root, err := repoRoot(ctx)
 	if err != nil {
 		return err
 	}
-	mergeCfg, mergeErr, err := a.lintMergeConfig(root, len(args) == 0)
+	mergeCfg, mergeErr, err := a.lintMergeConfig(root, len(pos) == 0)
 	if err != nil {
 		return err
 	}
-	files := workflowFiles(root, args)
+	files := workflowFiles(root, pos)
 	if len(files) == 0 {
 		fmt.Fprintln(a.stdout, "没有找到 "+workflow.Dir+"/*.yml")
 		if mergeCfg != nil && mergeErr == nil {
@@ -214,8 +218,19 @@ func (a *app) lintRequired(_ string, cfg *mergecfg.Config, plans []*workflow.Pla
 
 // runtime 处理 runtime 子命令：目前只有 lock。
 func (a *app) runtime(ctx context.Context, args []string) error {
-	if sub, _ := splitSub(args); sub != "lock" {
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
+	if sub != "lock" {
 		return usageErrorf("用法：kiln runtime lock")
+	}
+	pos, err := a.parse(newFlags("runtime lock"), rest)
+	if err != nil {
+		return err
+	}
+	if err := noExtraArgs(pos, "runtime lock"); err != nil {
+		return err
 	}
 	return a.runtimeLock(ctx)
 }

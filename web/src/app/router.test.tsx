@@ -405,6 +405,65 @@ describe('过期的响应', () => {
     })
     expect(shown()).toBe('/runners|Runner 2')
   })
+
+  it('网络请求 reject TypeError 时显示网络错误并保留当前页', async () => {
+    respond = () => Promise.reject(new TypeError('Failed to fetch'))
+    renderPage(errorPage('当前页', [{ Label: '去运行列表', URL: '/runs', Primary: false }]), '/home')
+    await userEvent.click(screen.getByRole('link', { name: '去运行列表' }))
+    expect(await screen.findByText(translate('zh-CN', { id: 'api.network' }))).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: '当前页' })).toBeInTheDocument()
+  })
+
+  it('非本次导航取消触发的 AbortError 显示网络错误而不静默吞掉；新导航取消旧请求保持静默', async () => {
+    respond = () => Promise.reject(new DOMException('aborted', 'AbortError'))
+    renderPage(errorPage('当前页', [{ Label: '去运行列表', URL: '/runs', Primary: false }]), '/home')
+    await userEvent.click(screen.getByRole('link', { name: '去运行列表' }))
+    expect(await screen.findByText(translate('zh-CN', { id: 'api.network' }))).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: '当前页' })).toBeInTheDocument()
+
+    // 新导航取消旧请求：被 ctl.abort() 中止的旧请求保持静默，不弹出错误提示
+    let firstAborted = false
+    const second = deferred<Response>()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : input.href
+        if (url === '/slow') {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              firstAborted = true
+              reject(new DOMException('aborted', 'AbortError'))
+            })
+          })
+        }
+        return second.promise
+      }),
+    )
+    let nav!: (to: string) => Promise<void>
+    function Probe() {
+      const router = useRouter()
+      nav = router.navigate
+      return router.failure ? <div data-testid="failure">{translate('zh-CN', router.failure)}</div> : null
+    }
+    window.history.replaceState(null, '', '/start')
+    const { container } = render(
+      <RouterProvider initial={errorPage('初始页')}>
+        <Probe />
+      </RouterProvider>,
+    )
+    let p1!: Promise<void>
+    let p2!: Promise<void>
+    act(() => {
+      p1 = nav('/slow')
+      p2 = nav('/fast')
+    })
+    await act(async () => {
+      second.resolve(json(errorPage('快速页')))
+      await Promise.all([p1, p2])
+    })
+    expect(firstAborted).toBe(true)
+    expect(container.querySelector('[data-testid="failure"]')).toBeNull()
+  })
 })
 
 describe('定时更新', () => {

@@ -467,9 +467,19 @@ func normalizeCMakeMinVersion(raw string) (string, bool) {
 	return ">=" + norm, true
 }
 
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
 func parseCMakeListsVersion(b []byte, rel string) (declared, bool) {
 	clean := stripCMakeComments(string(b))
-	lower := strings.ToLower(clean)
+	lower := asciiLower(clean)
 	const kw = "cmake_minimum_required"
 	for off := 0; off < len(lower); {
 		idx := strings.Index(lower[off:], kw)

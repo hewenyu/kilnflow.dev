@@ -283,6 +283,9 @@ func RetryWhen[T any](ctx context.Context, maxAttempts int, retryable func(error
 		}
 		select {
 		case <-ctx.Done():
+			if !errors.Is(err, ctx.Err()) {
+				return zero, errors.Join(err, ctx.Err())
+			}
 			return zero, err
 		case <-time.After(delay):
 		}

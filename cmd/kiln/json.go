@@ -46,48 +46,69 @@ type jsonErrorEnvelope struct {
 	Details    any      `json:"details,omitempty"`
 }
 
-func extractGlobalFlags(args []string) (jsonMode bool, filtered []string, err error) {
-	filtered = make([]string, 0, len(args))
-	for i := range args {
+func (a *app) consumeLeadingJSON(args []string) ([]string, error) {
+	i := 0
+	for i < len(args) {
 		arg := args[i]
-		if arg == "--" {
-			filtered = append(filtered, args[i:]...)
-			break
-		}
 		if arg == "--json" || arg == "-json" {
-			jsonMode = true
+			a.jsonOutput = true
+			i++
 			continue
 		}
 		if raw, ok := strings.CutPrefix(arg, "--json="); ok {
 			v, perr := strconv.ParseBool(raw)
 			if perr != nil {
-				return false, nil, &cliError{
+				return nil, &cliError{
 					Code:       "usage_error",
 					Message:    fmt.Sprintf("无效的 --json 参数值 %q", raw),
 					Candidates: []string{"true", "false"},
 					ExitCode:   exitUsage,
 				}
 			}
-			jsonMode = v
+			a.jsonOutput = v
+			i++
 			continue
 		}
 		if raw, ok := strings.CutPrefix(arg, "-json="); ok {
 			v, perr := strconv.ParseBool(raw)
 			if perr != nil {
-				return false, nil, &cliError{
+				return nil, &cliError{
 					Code:       "usage_error",
 					Message:    fmt.Sprintf("无效的 -json 参数值 %q", raw),
 					Candidates: []string{"true", "false"},
 					ExitCode:   exitUsage,
 				}
 			}
-			jsonMode = v
+			a.jsonOutput = v
+			i++
 			continue
 		}
-		filtered = append(filtered, arg)
+		break
 	}
-	return jsonMode, filtered, nil
+	return args[i:], nil
 }
+
+type jsonFlag struct {
+	target *bool
+}
+
+func (f *jsonFlag) String() string {
+	if f == nil || f.target == nil {
+		return "false"
+	}
+	return strconv.FormatBool(*f.target)
+}
+
+func (f *jsonFlag) Set(s string) error {
+	v, err := strconv.ParseBool(s)
+	if err != nil {
+		return fmt.Errorf("无效的 --json 参数值 %q", s)
+	}
+	*f.target = v
+	return nil
+}
+
+func (f *jsonFlag) IsBoolFlag() bool { return true }
 
 func (a *app) writeJSON(v any) error {
 	enc := json.NewEncoder(a.stdout)

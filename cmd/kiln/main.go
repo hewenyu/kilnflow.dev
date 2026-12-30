@@ -161,7 +161,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func (a *app) commands() map[string]command {
-	version := func(context.Context, []string) error {
+	version := func(_ context.Context, args []string) error {
+		if _, err := a.parse(newFlags("version"), args); err != nil {
+			return err
+		}
 		if a.jsonOutput {
 			return a.writeJSON(map[string]any{"ok": true, "version": buildinfo.Version()})
 		}
@@ -211,11 +214,10 @@ func (a *app) commands() map[string]command {
 }
 
 func (a *app) execute(ctx context.Context, args []string) error {
-	jsonMode, filtered, err := extractGlobalFlags(args)
+	filtered, err := a.consumeLeadingJSON(args)
 	if err != nil {
 		return err
 	}
-	a.jsonOutput = jsonMode
 	if len(filtered) == 0 {
 		if a.jsonOutput {
 			return &cliError{

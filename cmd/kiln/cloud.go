@@ -619,7 +619,10 @@ func visitedFlags(fs *flag.FlagSet) map[string]bool {
 }
 
 func (a *app) cloudCmd(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	if sub == "" {
 		if a.jsonOutput {
 			return &cliError{
@@ -742,7 +745,10 @@ func (a *app) cloudSetGlobal(ctx context.Context, args []string, enabled bool) e
 }
 
 func (a *app) cloudProviderCmd(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	if sub == "" {
 		if a.jsonOutput {
 			return &cliError{
@@ -1331,7 +1337,10 @@ func (a *app) cloudProviderDelete(ctx context.Context, args []string) error {
 }
 
 func (a *app) cloudTemplateCmd(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	if sub == "" {
 		if a.jsonOutput {
 			return &cliError{
@@ -1924,7 +1933,10 @@ func (a *app) cloudTemplateDelete(ctx context.Context, args []string) error {
 }
 
 func (a *app) cloudInstanceCmd(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	if sub == "" {
 		if a.jsonOutput {
 			return &cliError{
@@ -2041,7 +2053,10 @@ func (a *app) cloudInstanceTerminate(ctx context.Context, args []string) error {
 }
 
 func (a *app) cloudDiskCmd(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	if sub == "" {
 		if a.jsonOutput {
 			return &cliError{
@@ -2219,7 +2234,10 @@ func (a *app) cloudUsageCmd(ctx context.Context, args []string) error {
 }
 
 func (a *app) cloudOIDCCmd(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	if sub == "" {
 		if a.jsonOutput {
 			return &cliError{

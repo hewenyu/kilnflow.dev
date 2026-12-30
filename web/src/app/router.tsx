@@ -149,7 +149,9 @@ export function RouterProvider({ initial, children }: { initial: Envelope | null
         try {
           r = await fetchPage({ url: u.pathname + u.search, signal: ctl.signal })
         } catch {
-          return // 被新的跳转取消
+          if (ctl.signal.aborted || stale()) return
+          setFailure(msg('api.network'))
+          return
         } finally {
           if (inflight.current === ctl) {
             inflight.current = null

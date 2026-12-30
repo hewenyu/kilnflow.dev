@@ -36,6 +36,9 @@ func TestHostExecBackgroundHoldsPipe(t *testing.T) {
 	if !bytes.Contains(out.Bytes(), []byte("hi")) {
 		t.Fatalf("输出：%s", out.String())
 	}
+	if !bytes.Contains(out.Bytes(), []byte("已关闭输出管道")) {
+		t.Fatalf("ErrWaitDelay 应提示已关闭输出管道，实际输出：%s", out.String())
+	}
 }
 
 func TestHostExecExitCodeAndCancel(t *testing.T) {

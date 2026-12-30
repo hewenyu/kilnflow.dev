@@ -67,7 +67,10 @@ func toDockerConnectionJSON(c *apiv1.DockerConnection) dockerConnectionJSON {
 }
 
 func (a *app) dockerCmd(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	switch sub {
 	case "-h", "--help", "help":
 		fmt.Fprint(a.stdout, dockerUsage)
