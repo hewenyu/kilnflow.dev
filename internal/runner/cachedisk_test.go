@@ -207,6 +207,9 @@ func (f *fakeWindowsDiskOps) FormatCacheDisk(_ context.Context, diskNumber int, 
 	if f.formatErr != nil {
 		return "", f.formatErr
 	}
+	if f.formatLetter == "-" {
+		return "", nil
+	}
 	if desiredLetter != "" {
 		return desiredLetter, nil
 	}
@@ -223,6 +226,9 @@ func (f *fakeWindowsDiskOps) SetPartitionDriveLetter(_ context.Context, diskNumb
 
 func (f *fakeWindowsDiskOps) AssignPartitionDriveLetter(_ context.Context, diskNumber, partNumber int) (string, error) {
 	f.calls = append(f.calls, fmt.Sprintf("assignletter:%d:%d", diskNumber, partNumber))
+	if f.assignLetter == "-" {
+		return "", nil
+	}
 	if f.assignLetter != "" {
 		return f.assignLetter, nil
 	}
@@ -665,6 +671,105 @@ func TestWindowsBinaryParsers(t *testing.T) {
 		t.Parallel()
 		if got := extractWindowsDriveLetterFromPaths([]string{`C:\mnt\vol`, `k:\`}); got != "K" {
 			t.Fatalf("got = %q，期望 K", got)
+		}
+	})
+
+	t.Run("PowerShell 盘符输出标记解析", func(t *testing.T) {
+		t.Parallel()
+		got, err := parseWindowsDriveLetterOutput("WARNING: noisy line\r\nKILN_DRIVE_LETTER=k\r\n")
+		if err != nil || got != "K" {
+			t.Fatalf("got=(%q, %v)，期望 (K, nil)", got, err)
+		}
+		for _, bad := range []string{"", "WARNING: no marker", "KILN_DRIVE_LETTER=", "KILN_DRIVE_LETTER=12"} {
+			if _, err := parseWindowsDriveLetterOutput(bad); err == nil {
+				t.Errorf("非法输出 %q 应返回错误", bad)
+			}
+		}
+	})
+}
+
+func TestPrepareWindowsCacheDiskFailClosedEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	twoDiskMetaJSON := `[
+		{"index": 0, "boot": true, "deviceName": "persistent-disk-0"},
+		{"index": 1, "boot": false, "deviceName": "kiln-cache"}
+	]`
+
+	t.Run("RAW 盘带已有分区或卷时拒绝盲格式化", func(t *testing.T) {
+		t.Parallel()
+		srv := newFakeGCEMetadataServer(t, http.StatusOK, twoDiskMetaJSON, true)
+		defer srv.Close()
+		ops := &fakeWindowsDiskOps{
+			disks: []windowsDiskInfo{{
+				Number: 1, SizeBytes: 150 * giBBytes, BusType: "SCSI", PartitionStyle: "RAW",
+				Partitions: []windowsPartitionInfo{{PartitionNumber: 1, Type: "Other", VolumeLabel: "FOREIGN"}},
+			}},
+		}
+		var stderr bytes.Buffer
+		got := prepareWindowsCacheDisk(t.Context(), CacheDiskOptions{
+			Cloud: "gcp", DeviceName: "kiln-cache", SizeGB: 150,
+			MetadataURL: srv.URL, HTTPClient: srv.Client(), WaitTimeout: 10 * time.Millisecond, PollInterval: time.Millisecond, Stderr: &stderr,
+		}, ops)
+		if got != "" || len(ops.formattedDisks) != 0 || !strings.Contains(stderr.String(), "refusing to format") {
+			t.Fatalf("got=%q formatted=%v stderr=%s", got, ops.formattedDisks, stderr.String())
+		}
+	})
+
+	t.Run("UNKNOWN 分区风格拒绝动盘", func(t *testing.T) {
+		t.Parallel()
+		srv := newFakeGCEMetadataServer(t, http.StatusOK, twoDiskMetaJSON, true)
+		defer srv.Close()
+		ops := &fakeWindowsDiskOps{
+			disks: []windowsDiskInfo{{Number: 1, SizeBytes: 150 * giBBytes, BusType: "SCSI", PartitionStyle: "UNKNOWN"}},
+		}
+		var stderr bytes.Buffer
+		got := prepareWindowsCacheDisk(t.Context(), CacheDiskOptions{
+			Cloud: "gcp", DeviceName: "kiln-cache", SizeGB: 150,
+			MetadataURL: srv.URL, HTTPClient: srv.Client(), WaitTimeout: 10 * time.Millisecond, PollInterval: time.Millisecond, Stderr: &stderr,
+		}, ops)
+		if got != "" || len(ops.formattedDisks) != 0 || !strings.Contains(stderr.String(), "unknown partition style") {
+			t.Fatalf("got=%q formatted=%v stderr=%s", got, ops.formattedDisks, stderr.String())
+		}
+	})
+
+	t.Run("AssignPartitionDriveLetter 返回空盘符时安全回退绝不触发 Clear-Disk", func(t *testing.T) {
+		t.Parallel()
+		srv := newFakeGCEMetadataServer(t, http.StatusOK, twoDiskMetaJSON, true)
+		defer srv.Close()
+		ops := &fakeWindowsDiskOps{
+			disks: []windowsDiskInfo{{
+				Number: 1, SizeBytes: 150 * giBBytes, BusType: "SCSI", PartitionStyle: "GPT",
+				Partitions: []windowsPartitionInfo{{PartitionNumber: 1, Type: "Basic", DriveLetter: "", VolumeLabel: "KILN-CACHE"}},
+			}},
+			usedLetters:  map[string]bool{"K": true},
+			assignLetter: "-",
+		}
+		var stderr bytes.Buffer
+		got := prepareWindowsCacheDisk(t.Context(), CacheDiskOptions{
+			Cloud: "gcp", DeviceName: "kiln-cache", SizeGB: 150,
+			MetadataURL: srv.URL, HTTPClient: srv.Client(), WaitTimeout: 10 * time.Millisecond, PollInterval: time.Millisecond, Stderr: &stderr,
+		}, ops)
+		if got != "" || len(ops.clearedDisks) != 0 || len(ops.formattedDisks) != 0 || !strings.Contains(stderr.String(), "invalid drive letter") {
+			t.Fatalf("got=%q cleared=%v formatted=%v stderr=%s", got, ops.clearedDisks, ops.formattedDisks, stderr.String())
+		}
+	})
+
+	t.Run("FormatCacheDisk 返回空盘符时记录告警并回退系统盘", func(t *testing.T) {
+		t.Parallel()
+		srv := newFakeGCEMetadataServer(t, http.StatusOK, twoDiskMetaJSON, true)
+		defer srv.Close()
+		ops := &fakeWindowsDiskOps{
+			disks:        []windowsDiskInfo{{Number: 1, SizeBytes: 150 * giBBytes, BusType: "SCSI", PartitionStyle: "RAW"}},
+			formatLetter: "-",
+		}
+		var stderr bytes.Buffer
+		got := prepareWindowsCacheDisk(t.Context(), CacheDiskOptions{
+			Cloud: "gcp", DeviceName: "kiln-cache", SizeGB: 150,
+			MetadataURL: srv.URL, HTTPClient: srv.Client(), WaitTimeout: 10 * time.Millisecond, PollInterval: time.Millisecond, Stderr: &stderr,
+		}, ops)
+		if got != "" || !strings.Contains(stderr.String(), "invalid drive letter") {
+			t.Fatalf("got=%q stderr=%s", got, stderr.String())
 		}
 	})
 }

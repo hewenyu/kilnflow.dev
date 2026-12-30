@@ -46,15 +46,18 @@ type winVolumeInfo struct {
 }
 
 func (realWindowsDiskOps) ListDisks(_ context.Context) ([]windowsDiskInfo, error) {
-	bootDisks := detectWindowsBootDisks()
+	bootDisks, err := detectWindowsBootDisks()
+	if err != nil {
+		return nil, err
+	}
 	volumes := enumerateWindowsVolumes()
 	var disks []windowsDiskInfo
 	for num := range maxWindowsPhysicalDrives {
 		d, exists, err := inspectWindowsPhysicalDrive(num, bootDisks, volumes)
-		if !exists {
-			continue
-		}
 		if err != nil {
+			return nil, err
+		}
+		if !exists {
 			continue
 		}
 		disks = append(disks, d)
@@ -63,7 +66,10 @@ func (realWindowsDiskOps) ListDisks(_ context.Context) ([]windowsDiskInfo, error
 }
 
 func (realWindowsDiskOps) GetDisk(_ context.Context, diskNumber int) (windowsDiskInfo, error) {
-	bootDisks := detectWindowsBootDisks()
+	bootDisks, err := detectWindowsBootDisks()
+	if err != nil {
+		return windowsDiskInfo{}, err
+	}
 	volumes := enumerateWindowsVolumes()
 	d, exists, err := inspectWindowsPhysicalDrive(diskNumber, bootDisks, volumes)
 	if err != nil {
@@ -102,22 +108,23 @@ func (o realWindowsDiskOps) waitOnlineVolumesSettled(ctx context.Context, diskNu
 	deadline := time.Now().Add(windowsOnlineVolumeSettleTimeout)
 	for {
 		d, err := o.GetDisk(ctx, diskNumber)
-		if err != nil || strings.EqualFold(d.PartitionStyle, "RAW") {
-			return
-		}
-		hasBasic := false
-		hasVolumeInfo := false
-		for _, p := range d.Partitions {
-			if strings.EqualFold(p.Type, "Basic") {
-				hasBasic = true
+		if err == nil {
+			if strings.EqualFold(d.PartitionStyle, "RAW") {
+				return
 			}
-			if p.VolumeLabel != "" || p.DriveLetter != "" {
-				hasVolumeInfo = true
-				break
+			allBasicReady := true
+			for _, p := range d.Partitions {
+				if !strings.EqualFold(p.Type, "Basic") {
+					continue
+				}
+				if p.VolumeLabel == "" && p.DriveLetter == "" {
+					allBasicReady = false
+					break
+				}
 			}
-		}
-		if !hasBasic || hasVolumeInfo {
-			return
+			if allBasicReady {
+				return
+			}
 		}
 		rem := time.Until(deadline)
 		if rem <= 0 {
@@ -139,6 +146,8 @@ func (realWindowsDiskOps) SetDiskReadWrite(ctx context.Context, diskNumber int) 
 func (realWindowsDiskOps) FormatCacheDisk(ctx context.Context, diskNumber int, clearFirst bool, label, desiredLetter string) (string, error) {
 	var b strings.Builder
 	b.WriteString("$ErrorActionPreference = 'Stop'\n")
+	b.WriteString("$ProgressPreference = 'SilentlyContinue'\n")
+	b.WriteString("$WarningPreference = 'SilentlyContinue'\n")
 	if clearFirst {
 		fmt.Fprintf(&b, "Clear-Disk -Number %d -RemoveData -RemoveOEM -Confirm:$false\n", diskNumber)
 	}
@@ -150,12 +159,12 @@ func (realWindowsDiskOps) FormatCacheDisk(ctx context.Context, diskNumber int, c
 		fmt.Fprintf(&b, "$part = New-Partition -DiskNumber %d -UseMaximumSize -AssignDriveLetter\n", diskNumber)
 	}
 	fmt.Fprintf(&b, "Format-Volume -Partition $part -FileSystem NTFS -NewFileSystemLabel '%s' -Confirm:$false | Out-Null\n", strings.ReplaceAll(label, "'", "''"))
-	b.WriteString("[Console]::Out.Write([string]$part.DriveLetter)")
+	fmt.Fprintf(&b, "[Console]::Out.WriteLine('%s' + [string]$part.DriveLetter)", windowsDriveLetterMarker)
 	out, err := runWindowsPowerShell(ctx, b.String())
 	if err != nil {
 		return "", err
 	}
-	return normalizeWindowsDriveLetter(out), nil
+	return parseWindowsDriveLetterOutput(out)
 }
 
 func (realWindowsDiskOps) SetPartitionDriveLetter(ctx context.Context, diskNumber, partitionNumber int, letter string) error {
@@ -170,14 +179,14 @@ func (realWindowsDiskOps) SetPartitionDriveLetter(ctx context.Context, diskNumbe
 
 func (realWindowsDiskOps) AssignPartitionDriveLetter(ctx context.Context, diskNumber, partitionNumber int) (string, error) {
 	script := fmt.Sprintf(
-		"$ErrorActionPreference = 'Stop'\nAdd-PartitionAccessPath -DiskNumber %d -PartitionNumber %d -AssignDriveLetter\n$p = Get-Partition -DiskNumber %d -PartitionNumber %d\n[Console]::Out.Write([string]$p.DriveLetter)",
-		diskNumber, partitionNumber, diskNumber, partitionNumber,
+		"$ErrorActionPreference = 'Stop'\n$ProgressPreference = 'SilentlyContinue'\n$WarningPreference = 'SilentlyContinue'\nAdd-PartitionAccessPath -DiskNumber %d -PartitionNumber %d -AssignDriveLetter\n$p = Get-Partition -DiskNumber %d -PartitionNumber %d\n[Console]::Out.WriteLine('%s' + [string]$p.DriveLetter)",
+		diskNumber, partitionNumber, diskNumber, partitionNumber, windowsDriveLetterMarker,
 	)
 	out, err := runWindowsPowerShell(ctx, script)
 	if err != nil {
 		return "", err
 	}
-	return normalizeWindowsDriveLetter(out), nil
+	return parseWindowsDriveLetterOutput(out)
 }
 
 func (realWindowsDiskOps) ProbeWritable(driveRoot string) error {
@@ -232,22 +241,25 @@ func openWindowsDevice(path string, access uint32) (windows.Handle, error) {
 	)
 }
 
-func detectWindowsBootDisks() map[int]bool {
-	out := make(map[int]bool)
+func detectWindowsBootDisks() (map[int]bool, error) {
 	sysDrive := strings.TrimRight(cmp.Or(os.Getenv("SystemDrive"), "C:"), `\`)
 	h, err := openWindowsDevice(`\\.\`+sysDrive, 0)
 	if err != nil {
-		return out
+		return nil, fmt.Errorf("open system drive %s: %w", sysDrive, err)
 	}
 	defer func() { _ = windows.CloseHandle(h) }()
 	extents, err := queryWindowsVolumeExtents(h)
 	if err != nil {
-		return out
+		return nil, fmt.Errorf("query boot disk extents for %s: %w", sysDrive, err)
 	}
+	if len(extents) == 0 {
+		return nil, fmt.Errorf("system drive %s returned zero disk extents", sysDrive)
+	}
+	out := make(map[int]bool, len(extents))
 	for _, ext := range extents {
 		out[ext.DiskNumber] = true
 	}
-	return out
+	return out, nil
 }
 
 func enumerateWindowsVolumes() []winVolumeInfo {
@@ -366,23 +378,32 @@ func inspectWindowsPhysicalDrive(num int, bootDisks map[int]bool, volumes []winV
 	path := fmt.Sprintf(`\\.\PhysicalDrive%d`, num)
 	h, err := openWindowsDevice(path, windows.GENERIC_READ)
 	if err != nil {
-		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
 			return windowsDiskInfo{}, false, nil
 		}
-		return windowsDiskInfo{}, false, err
+		return windowsDiskInfo{}, true, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer func() { _ = windows.CloseHandle(h) }()
 
 	sizeBytes, err := queryWindowsDiskLength(h)
 	if err != nil {
-		return windowsDiskInfo{}, true, err
+		return windowsDiskInfo{}, true, fmt.Errorf("query disk length %s: %w", path, err)
 	}
 	busType, err := queryWindowsBusType(h)
 	if err != nil {
-		return windowsDiskInfo{}, true, err
+		return windowsDiskInfo{}, true, fmt.Errorf("query bus type %s: %w", path, err)
 	}
-	offline, readOnly, _ := queryWindowsDiskAttributes(h)
-	style, isSystem, parts, _ := queryWindowsDriveLayout(h)
+	offline, readOnly, err := queryWindowsDiskAttributes(h)
+	if err != nil {
+		return windowsDiskInfo{}, true, fmt.Errorf("query disk attributes %s: %w", path, err)
+	}
+	style, isSystem, parts, err := queryWindowsDriveLayout(h)
+	if err != nil {
+		if !offline {
+			return windowsDiskInfo{}, true, fmt.Errorf("query drive layout %s: %w", path, err)
+		}
+		style = "UNKNOWN"
+	}
 
 	matchedVol := make([]bool, len(volumes))
 	for i := range parts {
@@ -415,7 +436,7 @@ func inspectWindowsPhysicalDrive(num int, bootDisks map[int]bool, volumes []winV
 		IsOffline:      offline,
 		IsReadOnly:     readOnly,
 		BusType:        busType,
-		PartitionStyle: cmp.Or(style, "RAW"),
+		PartitionStyle: cmp.Or(style, "UNKNOWN"),
 		Partitions:     parts,
 	}, true, nil
 }
@@ -437,6 +458,9 @@ func queryWindowsDiskAttributes(h windows.Handle) (offline, readOnly bool, err e
 	var buf [16]byte
 	var returned uint32
 	if err := windows.DeviceIoControl(h, ioctlDiskGetDiskAttributes, nil, 0, &buf[0], uint32(len(buf)), &returned, nil); err != nil {
+		if errors.Is(err, windows.ERROR_INVALID_FUNCTION) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) {
+			return false, false, nil
+		}
 		return false, false, err
 	}
 	return parseWindowsDiskAttributes(buf[:returned])

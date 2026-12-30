@@ -1868,7 +1868,7 @@ func TestCacheDiskStartupScriptsLinuxAndWindows(t *testing.T) {
 		}
 		for _, want := range []string{
 			"kiln-runner prepare-cache-disk -h >/dev/null 2>&1",
-			"curl -fsSL 'https://downloads.example.com/kiln-runner'",
+			"curl -fsSL 'https://downloads.example.com/kiln-runner' -o \"$tmp_bin\" && chmod +x \"$tmp_bin\" && mkdir -p /usr/local/bin && mv \"$tmp_bin\" /usr/local/bin/kiln-runner",
 			`export KILN_CACHE_DIR="$cache_dir"`,
 			"exec kiln-runner run-ephemeral",
 		} {
@@ -1908,6 +1908,7 @@ func TestCacheDiskStartupScriptsLinuxAndWindows(t *testing.T) {
 				wantContain: []string{
 					"$kilnHasPrepare = $false",
 					"& kiln-runner prepare-cache-disk -h *> $null",
+					"finally { $ErrorActionPreference = $prevEAP }",
 					"if (-not $kilnHasRunner -or -not $kilnHasPrepare)",
 					"Invoke-WebRequest -UseBasicParsing -Uri 'https://downloads.example.com/kiln-runner'",
 					"& kiln-runner prepare-cache-disk --cloud gcp --device-name 'kiln-cache' --size-gb 150",

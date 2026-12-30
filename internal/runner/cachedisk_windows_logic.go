@@ -24,11 +24,12 @@ const (
 	partitionStyleGPT uint32 = 1
 	partitionStyleRAW uint32 = 2
 
-	driveLayoutHeaderSize = 48
-	partitionEntrySize    = 144
-	diskExtentSize        = 24
-	volumeExtentsHeader   = 8
-	giBBytes              = int64(1) << 30
+	driveLayoutHeaderSize    = 48
+	partitionEntrySize       = 144
+	diskExtentSize           = 24
+	volumeExtentsHeader      = 8
+	giBBytes                 = int64(1) << 30
+	windowsDriveLetterMarker = "KILN_DRIVE_LETTER="
 )
 
 var (
@@ -240,10 +241,24 @@ func prepareWindowsDiskVolume(ctx context.Context, opts CacheDiskOptions, ops wi
 			fmt.Fprintf(opts.Stderr, "kiln: warning: failed to format cache disk #%d, falling back to boot disk: %v\n", disk.Number, err)
 			return ""
 		}
-		return letter
+		normalized := normalizeWindowsDriveLetter(letter)
+		if normalized == "" {
+			fmt.Fprintf(opts.Stderr, "kiln: warning: formatted cache disk #%d returned invalid drive letter %q, falling back to boot disk\n", disk.Number, letter)
+			return ""
+		}
+		return normalized
 	}
 
-	if strings.EqualFold(strings.TrimSpace(disk.PartitionStyle), "RAW") {
+	style := strings.ToUpper(strings.TrimSpace(disk.PartitionStyle))
+	if style == "" || style == "UNKNOWN" {
+		fmt.Fprintf(opts.Stderr, "kiln: warning: disk #%d has unknown partition style %q, refusing to modify, falling back to boot disk\n", disk.Number, disk.PartitionStyle)
+		return ""
+	}
+	if style == "RAW" {
+		if len(disk.Partitions) > 0 {
+			fmt.Fprintf(opts.Stderr, "kiln: warning: disk #%d reports RAW style with %d existing partitions/volumes, refusing to format, falling back to boot disk\n", disk.Number, len(disk.Partitions))
+			return ""
+		}
 		return format(false)
 	}
 
@@ -320,7 +335,28 @@ func bindWindowsPartitionDriveLetter(ctx context.Context, opts CacheDiskOptions,
 		fmt.Fprintf(opts.Stderr, "kiln: warning: failed to assign drive letter to disk #%d partition %d, falling back to boot disk: %v\n", diskNumber, part.PartitionNumber, err)
 		return "", false
 	}
-	return normalizeWindowsDriveLetter(assigned), true
+	letter := normalizeWindowsDriveLetter(assigned)
+	if letter == "" {
+		fmt.Fprintf(opts.Stderr, "kiln: warning: disk #%d partition %d returned invalid drive letter %q, falling back to boot disk\n", diskNumber, part.PartitionNumber, assigned)
+		return "", false
+	}
+	return letter, true
+}
+
+func parseWindowsDriveLetterOutput(stdout string) (string, error) {
+	var found string
+	for line := range strings.SplitSeq(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if raw, ok := strings.CutPrefix(line, windowsDriveLetterMarker); ok {
+			if letter := normalizeWindowsDriveLetter(raw); letter != "" {
+				found = letter
+			}
+		}
+	}
+	if found == "" {
+		return "", fmt.Errorf("missing valid drive letter in output %q", strings.TrimSpace(stdout))
+	}
+	return found, nil
 }
 
 func normalizeWindowsDriveLetter(raw string) string {
