@@ -786,12 +786,16 @@ func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	unbilledDisks, err := p.store.ListUnbilledTerminalCacheDisks(ctx)
+	if err != nil {
+		return err
+	}
 	nonTerminalDisks, err := p.store.ListNonTerminalCacheDisks(ctx)
 	if err != nil {
 		return err
 	}
 	orphanCreating := orphanCreatingDisks(nonTerminalDisks, active)
-	if len(active) == 0 && len(unbilled) == 0 && len(orphanCreating) == 0 {
+	if len(active) == 0 && len(unbilled) == 0 && len(unbilledDisks) == 0 && len(orphanCreating) == 0 {
 		return nil
 	}
 	cfgMaps, err := p.loadConfigMaps(ctx)
@@ -853,15 +857,26 @@ func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 			errs = append(errs, rerr)
 		}
 	}
+	errs = append(errs, p.reportUnbilledResources(ctx, cfgMaps, unbilled, unbilledDisks)...)
+	if notifyHub && p.c.hub != nil {
+		p.c.hub.All()
+	}
+	return errors.Join(errs...)
+}
+
+func (p *reconcilePass) reportUnbilledResources(ctx context.Context, cfgMaps *providerMaps, unbilled []CloudInstance, unbilledDisks []CloudCacheDisk) []error {
+	var errs []error
 	for _, inst := range unbilled {
 		if berr := p.reportInstanceUsage(ctx, cfgMaps, inst); berr != nil {
 			errs = append(errs, berr)
 		}
 	}
-	if notifyHub && p.c.hub != nil {
-		p.c.hub.All()
+	for _, disk := range unbilledDisks {
+		if berr := p.reportCacheDiskUsage(ctx, cfgMaps, disk); berr != nil {
+			errs = append(errs, berr)
+		}
 	}
-	return errors.Join(errs...)
+	return errs
 }
 
 func (p *reconcilePass) deleteRemoteInstance(ctx context.Context, cfgMaps *providerMaps, inst *CloudInstance) (okToFinalize bool) {
@@ -1119,7 +1134,7 @@ func (p *reconcilePass) reclaimSingleDisk(ctx context.Context, cfgMaps *provider
 		return nil
 	}
 	clusterTag := p.c.providerClusterTag(prov)
-	zone, ref, proceed, err := p.resolveDeletingDiskRef(ctx, prov, diskProv, clusterTag, d, remoteCache)
+	zone, ref, proceed, err := p.resolveDeletingDiskRef(ctx, cfgMaps, prov, diskProv, clusterTag, d, remoteCache)
 	if err != nil || !proceed {
 		return err
 	}
@@ -1139,11 +1154,12 @@ func (p *reconcilePass) reclaimSingleDisk(ctx context.Context, cfgMaps *provider
 		return merr
 	}
 	p.c.log.Info("已删除云端缓存数据盘", "disk", d.Name, "provider", prov.Name, "zone", zone)
-	return nil
+	return p.reportCacheDiskUsage(ctx, cfgMaps, d)
 }
 
 func (p *reconcilePass) resolveDeletingDiskRef(
 	ctx context.Context,
+	cfgMaps *providerMaps,
 	prov CloudProvider,
 	diskProv cloud.CacheDiskProvider,
 	clusterTag string,
@@ -1181,7 +1197,28 @@ func (p *reconcilePass) resolveDeletingDiskRef(
 		return "", "", false, merr
 	}
 	p.c.log.Info("云端未发现待删除缓存数据盘，已标记为已删除", "disk", d.Name, "provider", prov.Name)
-	return "", "", false, nil
+	return "", "", false, p.reportCacheDiskUsage(ctx, cfgMaps, d)
+}
+
+func (p *reconcilePass) reportCacheDiskUsage(ctx context.Context, cfgMaps *providerMaps, disk CloudCacheDisk) error {
+	provKind, provName := "unknown", "unknown"
+	if prov, ok := cfgMaps.provByID[disk.ProviderID]; ok {
+		provKind, provName = prov.Kind, prov.Name
+	}
+	tplName := "unknown"
+	spot := false
+	if t, ok := cfgMaps.tplByID[disk.TemplateID]; ok {
+		tplName = t.Name
+		spot = t.Spot
+	}
+	_, err := p.store.RecordCacheDiskMonthlyUsage(ctx, CacheDiskUsageReportInput{
+		DiskID:       disk.ID,
+		ProviderKind: provKind,
+		ProviderName: provName,
+		TemplateName: tplName,
+		Spot:         spot,
+	})
+	return err
 }
 
 func (p *reconcilePass) reportInstanceUsage(ctx context.Context, cfgMaps *providerMaps, inst CloudInstance) error {
@@ -1201,6 +1238,13 @@ func (p *reconcilePass) reportInstanceUsage(ctx context.Context, cfgMaps *provid
 		}
 		runtimeSec = max(int64(end.Sub(inst.CreatedAt).Seconds()), int64(0))
 	}
+	var execSec int64
+	if inst.RunnerID != nil {
+		if err := p.conn.QueryRow(ctx, `SELECT coalesce(sum(greatest(extract(epoch FROM (coalesce(finished_at, now()) - started_at)), 0)), 0)::bigint
+			FROM attempts WHERE runner_id=$1`, *inst.RunnerID).Scan(&execSec); err != nil {
+			return err
+		}
+	}
 	_, err := p.store.RecordMonthlyUsage(ctx, UsageReportInput{
 		InstanceID:     inst.ID,
 		ProviderKind:   provKind,
@@ -1210,6 +1254,7 @@ func (p *reconcilePass) reportInstanceUsage(ctx context.Context, cfgMaps *provid
 		Preempted:      inst.TerminationReason == reasonPreempted,
 		JobsExecuted:   inst.JobsExecuted,
 		RuntimeSeconds: runtimeSec,
+		ExecSeconds:    execSec,
 	})
 	return err
 }
@@ -1280,23 +1325,27 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 	templates := make([]TemplateSnapshot, 0, len(cfgMaps.templates))
 	for _, t := range cfgMaps.templates {
 		templates = append(templates, TemplateSnapshot{
-			ID:              t.ID,
-			ProviderID:      t.ProviderID,
-			Name:            t.Name,
-			Pool:            t.Pool,
-			ScaleMode:       t.ScaleMode,
-			Platforms:       t.Platforms,
-			Executors:       t.Executors,
-			CPU:             t.CPU,
-			MemoryBytes:     t.MemoryBytes,
-			MaxJobs:         t.MaxJobs,
-			Spot:            t.Spot,
-			HourlyCostUSD:   t.HourlyCostUSD,
-			Priority:        t.Priority,
-			MaxInstances:    t.MaxInstances,
-			ActiveInstances: tplActive[t.ID],
-			QueueGrace:      time.Duration(t.QueueGraceSeconds) * time.Second,
-			CooldownUntil:   t.CooldownUntil,
+			ID:                        t.ID,
+			ProviderID:                t.ProviderID,
+			Name:                      t.Name,
+			Pool:                      t.Pool,
+			ScaleMode:                 t.ScaleMode,
+			Platforms:                 t.Platforms,
+			Executors:                 t.Executors,
+			CPU:                       t.CPU,
+			MemoryBytes:               t.MemoryBytes,
+			MaxJobs:                   t.MaxJobs,
+			Spot:                      t.Spot,
+			HourlyCostUSD:             t.HourlyCostUSD,
+			OSLicensePerVCPUHourlyUSD: t.OSLicensePerVCPUHourlyUSD,
+			DiskGBMonthlyUSD:          t.DiskGBMonthlyUSD,
+			EphemeralIPHourlyUSD:      t.EphemeralIPHourlyUSD,
+			BootDiskSizeGB:            parseTemplateBootDiskSizeGB(t.ProviderConfig),
+			Priority:                  t.Priority,
+			MaxInstances:              t.MaxInstances,
+			ActiveInstances:           tplActive[t.ID],
+			QueueGrace:                time.Duration(t.QueueGraceSeconds) * time.Second,
+			CooldownUntil:             t.CooldownUntil,
 		})
 	}
 
@@ -1617,17 +1666,23 @@ func (p *reconcilePass) createInstanceWithoutCacheDisk(
 	name := generateInstanceName(tpl.Name)
 	reqID := newUUIDv4()
 	inst, rawToken, _, err := p.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
-		ProviderID:               prov.ID,
-		TemplateID:               tpl.ID,
-		ExpectedProviderRevision: prov.ConfigRevision,
-		ExpectedTemplateRevision: tpl.ConfigRevision,
-		Name:                     name,
-		Pool:                     tpl.Pool,
-		RequestID:                reqID,
-		Spot:                     tpl.Spot,
-		HourlyCostUSD:            tpl.HourlyCostUSD,
-		TriggerReason:            triggerReason,
-		EnrollTokenTTL:           tokenTTL,
+		ProviderID:                prov.ID,
+		TemplateID:                tpl.ID,
+		ExpectedProviderRevision:  prov.ConfigRevision,
+		ExpectedTemplateRevision:  tpl.ConfigRevision,
+		Name:                      name,
+		Pool:                      tpl.Pool,
+		RequestID:                 reqID,
+		Spot:                      tpl.Spot,
+		CPU:                       tpl.CPU,
+		BootDiskSizeGB:            parseTemplateBootDiskSizeGB(tpl.ProviderConfig),
+		HourlyCostUSD:             tpl.HourlyCostUSD,
+		OSLicensePerVCPUHourlyUSD: tpl.OSLicensePerVCPUHourlyUSD,
+		DiskGBMonthlyUSD:          tpl.DiskGBMonthlyUSD,
+		EphemeralIPHourlyUSD:      tpl.EphemeralIPHourlyUSD,
+		MinBillingSeconds:         tpl.MinBillingSeconds,
+		TriggerReason:             triggerReason,
+		EnrollTokenTTL:            tokenTTL,
 	})
 	if errors.Is(err, ErrConfigChanged) {
 		p.c.log.Info("云账号或模板配置已变更，中止本次建机意图待下轮重算", "provider", prov.Name, "template", tpl.Name)
@@ -1689,17 +1744,23 @@ func (p *reconcilePass) createInstanceWithCacheDisk(
 	name := generateInstanceName(tpl.Name)
 	reqID := newUUIDv4()
 	inst, rawToken, _, err := p.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
-		ProviderID:               prov.ID,
-		TemplateID:               tpl.ID,
-		ExpectedProviderRevision: prov.ConfigRevision,
-		ExpectedTemplateRevision: tpl.ConfigRevision,
-		Name:                     name,
-		Pool:                     tpl.Pool,
-		RequestID:                reqID,
-		Spot:                     tpl.Spot,
-		HourlyCostUSD:            tpl.HourlyCostUSD,
-		TriggerReason:            triggerReason,
-		EnrollTokenTTL:           tokenTTL,
+		ProviderID:                prov.ID,
+		TemplateID:                tpl.ID,
+		ExpectedProviderRevision:  prov.ConfigRevision,
+		ExpectedTemplateRevision:  tpl.ConfigRevision,
+		Name:                      name,
+		Pool:                      tpl.Pool,
+		RequestID:                 reqID,
+		Spot:                      tpl.Spot,
+		CPU:                       tpl.CPU,
+		BootDiskSizeGB:            parseTemplateBootDiskSizeGB(tpl.ProviderConfig),
+		HourlyCostUSD:             tpl.HourlyCostUSD,
+		OSLicensePerVCPUHourlyUSD: tpl.OSLicensePerVCPUHourlyUSD,
+		DiskGBMonthlyUSD:          tpl.DiskGBMonthlyUSD,
+		EphemeralIPHourlyUSD:      tpl.EphemeralIPHourlyUSD,
+		MinBillingSeconds:         tpl.MinBillingSeconds,
+		TriggerReason:             triggerReason,
+		EnrollTokenTTL:            tokenTTL,
 	})
 	if errors.Is(err, ErrConfigChanged) {
 		p.c.log.Info("云账号或模板配置已变更，中止本次建机意图待下轮重算", "provider", prov.Name, "template", tpl.Name)
@@ -1822,6 +1883,15 @@ func (p *reconcilePass) tryReuseCacheDisk(
 		if merr := p.store.MarkAttachedCacheDiskMissingDeleted(ctx, disk.ID, createErr.Error(), p.c.now()); merr != nil {
 			return reuseStop, nil, merr
 		}
+		if _, berr := p.store.RecordCacheDiskMonthlyUsage(ctx, CacheDiskUsageReportInput{
+			DiskID:       disk.ID,
+			ProviderKind: prov.Kind,
+			ProviderName: prov.Name,
+			TemplateName: tpl.Name,
+			Spot:         tpl.Spot,
+		}); berr != nil {
+			return reuseStop, nil, berr
+		}
 		p.c.log.Warn("缓存数据盘在云端已不存在，已标记为已删除并将继续尝试",
 			"disk", disk.Name, "zone", disk.Zone, "err", createErr)
 		return reuseContinue, createErr, nil
@@ -1858,12 +1928,13 @@ func (p *reconcilePass) tryCreateNewCacheDisk(
 ) (succeeded bool, createErr, dbErr error) {
 	diskName := generateCacheDiskName(tpl.Name)
 	newDisk, err := p.store.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
-		ProviderID: prov.ID,
-		TemplateID: tpl.ID,
-		InstanceID: instID,
-		Name:       diskName,
-		SizeGB:     tpl.CacheDiskSizeGB,
-		DiskType:   diskType,
+		ProviderID:       prov.ID,
+		TemplateID:       tpl.ID,
+		InstanceID:       instID,
+		Name:             diskName,
+		SizeGB:           tpl.CacheDiskSizeGB,
+		DiskType:         diskType,
+		DiskGBMonthlyUSD: tpl.DiskGBMonthlyUSD,
 	})
 	if err != nil {
 		return false, nil, err

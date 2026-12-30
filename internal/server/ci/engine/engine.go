@@ -5,6 +5,7 @@ package engine
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -524,7 +525,20 @@ type AttemptResult struct {
 	ExitCode int
 	Message  string
 	// Manifest 是结果 manifest 的 digest，只在成功时有意义。
-	Manifest string
+	Manifest        string
+	PrepareMS       int64
+	StepMS          int64
+	UploadMS        int64
+	PeakMemoryBytes int64
+	OOMKilled       bool
+	CacheHits       map[string]bool
+}
+
+func positiveInt64Ptr(v int64) *int64 {
+	if v <= 0 {
+		return nil
+	}
+	return &v
 }
 
 // nextState 按 PLAN #6.1 的 running 行计算 attempt 结束后 job 的状态和原因。
@@ -566,12 +580,26 @@ func (e *Engine) FinishAttempt(ctx context.Context, tx pgx.Tx, j *cistore.Job, r
 	state, reason := e.nextState(j, res)
 	isPublish := j.Kind == workflow.JobKindPublish
 	if j.CurrentAttemptID != nil {
+		var cacheHits []byte
+		if len(res.CacheHits) > 0 {
+			var err error
+			cacheHits, err = json.Marshal(res.CacheHits)
+			if err != nil {
+				return err
+			}
+		}
 		// 非 publish 路径额外带上 epoch 条件：晚到的、属于旧 epoch 的结果不能结束当前的 attempt（结果只提交一次，I5）。
-		sql := `UPDATE attempts SET outcome=$2, error_class=nullif($3,''), exit_code=$4, message=nullif($5,''), finished_at=now()
+		sql := `UPDATE attempts SET outcome=$2, error_class=nullif($3,''), exit_code=$4, message=nullif($5,''),
+			prepare_ms=$6, step_ms=$7, upload_ms=$8, peak_memory_bytes=$9, oom_killed=$10, cache_hits=$11,
+			finished_at=now()
 			WHERE id=$1 AND outcome IS NULL`
-		args := []any{*j.CurrentAttemptID, res.Outcome, res.ErrClass, res.ExitCode, res.Message}
+		args := []any{
+			*j.CurrentAttemptID, res.Outcome, res.ErrClass, res.ExitCode, res.Message,
+			positiveInt64Ptr(res.PrepareMS), positiveInt64Ptr(res.StepMS), positiveInt64Ptr(res.UploadMS),
+			positiveInt64Ptr(res.PeakMemoryBytes), res.OOMKilled, cacheHits,
+		}
 		if !isPublish {
-			sql += ` AND epoch=$6`
+			sql += ` AND epoch=$12`
 			args = append(args, j.Epoch)
 		}
 		tag, err := tx.Exec(ctx, sql, args...)
