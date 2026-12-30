@@ -27,6 +27,7 @@ const (
 	defaultRecentInstLimit    = 100
 	defaultRecentDiskLimit    = 100
 	expiredCacheDiskReason    = "闲置超过保留期自动清理"
+	zoneHealthWindow          = 24 * time.Hour
 	activeInstanceStatesSQL   = "'creating','booting','online','draining','deleting'"
 	terminalInstanceStatesSQL = "'terminated','failed'"
 	activeCacheDiskStatesSQL  = "'creating','attached','idle','deleting'"
@@ -1002,13 +1003,14 @@ func (s *Store) finalizeAttachedCacheDisk(ctx context.Context, tx pgx.Tx, inst *
 		diskProvID   int64
 		tplID        int64
 		sizeGB       int
+		archKey      string
 		state        CacheDiskState
 		bootFailures int
 	)
-	err := tx.QueryRow(ctx, `SELECT id, provider_id, template_id, size_gb, state, boot_failures
+	err := tx.QueryRow(ctx, `SELECT id, provider_id, template_id, size_gb, arch_key, state, boot_failures
 		FROM cloud_cache_disks
 		WHERE attached_instance_id=$1
-		FOR UPDATE`, inst.ID).Scan(&diskID, &diskProvID, &tplID, &sizeGB, &state, &bootFailures)
+		FOR UPDATE`, inst.ID).Scan(&diskID, &diskProvID, &tplID, &sizeGB, &archKey, &state, &bootFailures)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -1040,20 +1042,45 @@ func (s *Store) finalizeAttachedCacheDisk(ctx context.Context, tx pgx.Tx, inst *
 
 	compatible := false
 	if diskCompatible {
-		var (
-			tplProvID  int64
-			tplEnabled bool
-			tplSizeGB  int
-		)
-		err = tx.QueryRow(ctx, `SELECT provider_id, cache_disk_enabled, cache_disk_size_gb FROM cloud_templates WHERE id=$1`, tplID).
-			Scan(&tplProvID, &tplEnabled, &tplSizeGB)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if strings.TrimSpace(archKey) != "" {
+			err = tx.QueryRow(ctx, `SELECT exists(
+				SELECT 1 FROM cloud_templates
+				WHERE provider_id=$1
+					AND cache_disk_enabled=true
+					AND cache_disk_size_gb=$2
+					AND coalesce(platforms[1], '')=$3
+			)`, diskProvID, sizeGB, archKey).Scan(&compatible)
+		} else {
+			err = tx.QueryRow(ctx, `SELECT exists(
+				SELECT 1 FROM cloud_templates
+				WHERE id=$1
+					AND provider_id=$2
+					AND cache_disk_enabled=true
+					AND cache_disk_size_gb=$3
+			)`, tplID, diskProvID, sizeGB).Scan(&compatible)
+		}
+		if err != nil {
 			return err
 		}
-		compatible = err == nil && tplProvID == diskProvID && tplEnabled && tplSizeGB == sizeGB
 	}
 
 	if inst.RunnerID != nil {
+		var (
+			lastRepoID *int64
+			rid        int64
+		)
+		if qerr := tx.QueryRow(ctx, `SELECT r.repo_id
+			FROM attempts a
+			JOIN jobs j ON j.id=a.job_id
+			JOIN runs r ON r.id=j.run_id
+			WHERE a.runner_id=$1
+			ORDER BY coalesce(a.finished_at, a.started_at) DESC, a.id DESC
+			LIMIT 1`, *inst.RunnerID).Scan(&rid); qerr == nil {
+			lastRepoID = &rid
+		} else if !errors.Is(qerr, pgx.ErrNoRows) {
+			return qerr
+		}
+
 		nextState := CacheDiskIdle
 		lastErr := ""
 		if !compatible {
@@ -1066,8 +1093,9 @@ func (s *Store) finalizeAttachedCacheDisk(ctx context.Context, tx pgx.Tx, inst *
 				boot_failures=0,
 				cooldown_until=NULL,
 				last_used_at=$3,
-				last_error=$4
-			WHERE id=$1`, diskID, nextState, terminatedAt, lastErr)
+				last_repo_id=coalesce($4, last_repo_id),
+				last_error=$5
+			WHERE id=$1`, diskID, nextState, terminatedAt, lastRepoID, lastErr)
 		return err
 	}
 
@@ -1158,15 +1186,15 @@ func (s *Store) MarkInstanceDeleting(ctx context.Context, id int64, reason strin
 }
 
 const cacheDiskCols = `id, provider_id, template_id, name, zone, provider_ref, size_gb, disk_type,
-	disk_gb_monthly_usd, state, attached_instance_id, boot_failures, cooldown_until, last_used_at, created_at, deleted_at, billed_reported, last_error`
+	arch_key, last_repo_id, disk_gb_monthly_usd, state, attached_instance_id, boot_failures, cooldown_until, last_used_at, created_at, deleted_at, billed_reported, last_error`
 
 const cacheDiskAliasCols = `d.id, d.provider_id, d.template_id, d.name, d.zone, d.provider_ref, d.size_gb, d.disk_type,
-	d.disk_gb_monthly_usd, d.state, d.attached_instance_id, d.boot_failures, d.cooldown_until, d.last_used_at, d.created_at, d.deleted_at, d.billed_reported, d.last_error`
+	d.arch_key, d.last_repo_id, d.disk_gb_monthly_usd, d.state, d.attached_instance_id, d.boot_failures, d.cooldown_until, d.last_used_at, d.created_at, d.deleted_at, d.billed_reported, d.last_error`
 
 func scanCacheDisk(row pgx.Row) (*CloudCacheDisk, error) {
 	var d CloudCacheDisk
 	err := row.Scan(&d.ID, &d.ProviderID, &d.TemplateID, &d.Name, &d.Zone, &d.ProviderRef, &d.SizeGB, &d.DiskType,
-		&d.DiskGBMonthlyUSD, &d.State, &d.AttachedInstanceID, &d.BootFailures, &d.CooldownUntil, &d.LastUsedAt, &d.CreatedAt, &d.DeletedAt, &d.BilledReported, &d.LastError)
+		&d.ArchKey, &d.LastRepoID, &d.DiskGBMonthlyUSD, &d.State, &d.AttachedInstanceID, &d.BootFailures, &d.CooldownUntil, &d.LastUsedAt, &d.CreatedAt, &d.DeletedAt, &d.BilledReported, &d.LastError)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1199,8 +1227,19 @@ func (s *Store) checkCacheDiskTransitionErr(ctx context.Context, q store.Querier
 	return ErrInvalidTransition
 }
 
-// ClaimIdleCacheDiskForInstance 在行锁下原子认领最新一块兼容空闲缓存盘并绑定至目标实例；无可用盘时返回 nil, nil。
-func (s *Store) ClaimIdleCacheDiskForInstance(ctx context.Context, instanceID, templateID int64, sizeGB int, diskType string, zones []string, now time.Time) (*CloudCacheDisk, error) {
+// ClaimIdleCacheDiskForInstance 在行锁下原子认领一块兼容空闲缓存盘并绑定至目标实例；无可用盘时返回 nil, nil。
+// 当 archKey 非空时按 (provider_id, arch_key, disk_type, size_gb, zone) 跨模板共享认领，否则回退按 template_id 认领；
+// 若传入 preferRepoID > 0，优先认领最近服务过该仓库的热盘。
+func (s *Store) ClaimIdleCacheDiskForInstance(
+	ctx context.Context,
+	instanceID, templateID int64,
+	archKey string,
+	sizeGB int,
+	diskType string,
+	zones []string,
+	preferRepoID int64,
+	now time.Time,
+) (*CloudCacheDisk, error) {
 	if instanceID <= 0 || templateID <= 0 {
 		return nil, errors.New("认领缓存数据盘需要有效的实例与模板 ID")
 	}
@@ -1213,27 +1252,61 @@ func (s *Store) ClaimIdleCacheDiskForInstance(ctx context.Context, instanceID, t
 	if now.IsZero() {
 		now = time.Now()
 	}
-	d, err := scanCacheDisk(s.runner().QueryRow(ctx, `WITH picked AS (
-		SELECT id FROM cloud_cache_disks
-		WHERE template_id=$1
-			AND provider_id=(SELECT provider_id FROM cloud_instances WHERE id=$6)
-			AND state='idle'
-			AND size_gb=$2
-			AND disk_type=$3
-			AND zone=ANY($4)
-			AND (cooldown_until IS NULL OR cooldown_until <= $5)
-		ORDER BY last_used_at DESC, id DESC
-		FOR UPDATE SKIP LOCKED
-		LIMIT 1
+	archKey = strings.TrimSpace(archKey)
+
+	var (
+		query string
+		args  []any
 	)
-	UPDATE cloud_cache_disks d
-	SET state='attached',
-		attached_instance_id=$6,
-		cooldown_until=NULL,
-		last_error=''
-	FROM picked
-	WHERE d.id=picked.id
-	RETURNING `+cacheDiskAliasCols, templateID, sizeGB, diskType, zones, now, instanceID))
+	if archKey != "" {
+		query = `WITH picked AS (
+			SELECT id FROM cloud_cache_disks
+			WHERE provider_id=(SELECT provider_id FROM cloud_instances WHERE id=$1)
+				AND arch_key=$2
+				AND state='idle'
+				AND size_gb=$3
+				AND disk_type=$4
+				AND zone=ANY($5)
+				AND (cooldown_until IS NULL OR cooldown_until <= $6)
+			ORDER BY (CASE WHEN $7::bigint > 0 AND last_repo_id = $7::bigint THEN 0 ELSE 1 END), last_used_at DESC, id DESC
+			FOR UPDATE SKIP LOCKED
+			LIMIT 1
+		)
+		UPDATE cloud_cache_disks d
+		SET state='attached',
+			attached_instance_id=$1,
+			cooldown_until=NULL,
+			last_error=''
+		FROM picked
+		WHERE d.id=picked.id
+		RETURNING ` + cacheDiskAliasCols
+		args = []any{instanceID, archKey, sizeGB, diskType, zones, now, preferRepoID}
+	} else {
+		query = `WITH picked AS (
+			SELECT id FROM cloud_cache_disks
+			WHERE template_id=$2
+				AND provider_id=(SELECT provider_id FROM cloud_instances WHERE id=$1)
+				AND state='idle'
+				AND size_gb=$3
+				AND disk_type=$4
+				AND zone=ANY($5)
+				AND (cooldown_until IS NULL OR cooldown_until <= $6)
+			ORDER BY (CASE WHEN $7::bigint > 0 AND last_repo_id = $7::bigint THEN 0 ELSE 1 END), last_used_at DESC, id DESC
+			FOR UPDATE SKIP LOCKED
+			LIMIT 1
+		)
+		UPDATE cloud_cache_disks d
+		SET state='attached',
+			attached_instance_id=$1,
+			cooldown_until=NULL,
+			last_error=''
+		FROM picked
+		WHERE d.id=picked.id
+		RETURNING ` + cacheDiskAliasCols
+		args = []any{instanceID, templateID, sizeGB, diskType, zones, now, preferRepoID}
+	}
+
+	d, err := scanCacheDisk(s.runner().QueryRow(ctx, query, args...))
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}
@@ -1254,10 +1327,16 @@ func (s *Store) CreateCacheDiskForInstance(ctx context.Context, in CreateCacheDi
 	if in.DiskGBMonthlyUSD < 0 {
 		return nil, errors.New("缓存数据盘月单价不能为负数")
 	}
+	archKey := strings.TrimSpace(in.ArchKey)
 	return scanCacheDisk(s.runner().QueryRow(ctx, `INSERT INTO cloud_cache_disks (
-		provider_id, template_id, name, zone, size_gb, disk_type, disk_gb_monthly_usd, state, attached_instance_id
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+cacheDiskCols,
-		in.ProviderID, in.TemplateID, in.Name, in.Zone, in.SizeGB, in.DiskType, in.DiskGBMonthlyUSD, CacheDiskCreating, in.InstanceID))
+		provider_id, template_id, name, zone, size_gb, disk_type, arch_key, last_repo_id, disk_gb_monthly_usd, state, attached_instance_id
+	) VALUES (
+		$1,$2,$3,$4,$5,$6,
+		coalesce(nullif($7, ''), (SELECT coalesce(platforms[1], '') FROM cloud_templates WHERE id=$2), ''),
+		$8,$9,$10,$11
+	) RETURNING `+cacheDiskCols,
+		in.ProviderID, in.TemplateID, in.Name, in.Zone, in.SizeGB, in.DiskType,
+		archKey, in.LastRepoID, in.DiskGBMonthlyUSD, CacheDiskCreating, in.InstanceID))
 }
 
 // ConfirmCacheDiskAttached 将 creating 缓存盘确认推进为 attached 并补全可用区与云端引用；若已为同引用 attached 则幂等返回 nil。
@@ -1805,4 +1884,106 @@ func (s *Store) Purge(ctx context.Context, cutoff time.Time) (map[string]int64, 
 	}
 
 	return deleted, errors.Join(errs...)
+}
+
+func validateZoneHealthKey(providerID, templateID int64, zone string) (string, error) {
+	if providerID <= 0 || templateID <= 0 {
+		return "", errors.New("记录可用区健康度需要有效的云账号与模板 ID")
+	}
+	zone = strings.TrimSpace(zone)
+	if zone == "" {
+		return "", errors.New("记录可用区健康度需要非空可用区名称")
+	}
+	return zone, nil
+}
+
+// RecordZoneStockout 记录一次可用区缺货或配额不足；超过 24 小时窗口时自动重置旧计数再加 1。
+func (s *Store) RecordZoneStockout(ctx context.Context, providerID, templateID int64, zone string, at time.Time) error {
+	zone, err := validateZoneHealthKey(providerID, templateID, zone)
+	if err != nil {
+		return err
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	cutoff := at.Add(-zoneHealthWindow)
+	_, err = s.runner().Exec(ctx, `INSERT INTO cloud_zone_health (
+		provider_id, template_id, zone, stockout_count, last_stockout_at, updated_at
+	) VALUES ($1,$2,$3,1,$4,$4)
+	ON CONFLICT (provider_id, template_id, zone) DO UPDATE SET
+		stockout_count = CASE
+			WHEN cloud_zone_health.last_stockout_at IS NULL OR cloud_zone_health.last_stockout_at < $5 THEN 1
+			ELSE cloud_zone_health.stockout_count + 1
+		END,
+		last_stockout_at = GREATEST(coalesce(cloud_zone_health.last_stockout_at, $4), $4),
+		updated_at = GREATEST(cloud_zone_health.updated_at, $4)`,
+		providerID, templateID, zone, at, cutoff)
+	return err
+}
+
+// RecordZonePreempt 记录一次可用区 Spot 抢占；超过 24 小时窗口时自动重置旧计数再加 1。
+func (s *Store) RecordZonePreempt(ctx context.Context, providerID, templateID int64, zone string, at time.Time) error {
+	zone, err := validateZoneHealthKey(providerID, templateID, zone)
+	if err != nil {
+		return err
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	cutoff := at.Add(-zoneHealthWindow)
+	_, err = s.runner().Exec(ctx, `INSERT INTO cloud_zone_health (
+		provider_id, template_id, zone, preempt_count, last_preempt_at, updated_at
+	) VALUES ($1,$2,$3,1,$4,$4)
+	ON CONFLICT (provider_id, template_id, zone) DO UPDATE SET
+		preempt_count = CASE
+			WHEN cloud_zone_health.last_preempt_at IS NULL OR cloud_zone_health.last_preempt_at < $5 THEN 1
+			ELSE cloud_zone_health.preempt_count + 1
+		END,
+		last_preempt_at = GREATEST(coalesce(cloud_zone_health.last_preempt_at, $4), $4),
+		updated_at = GREATEST(cloud_zone_health.updated_at, $4)`,
+		providerID, templateID, zone, at, cutoff)
+	return err
+}
+
+// RecordZoneSuccess 记录一次可用区建机成功。
+func (s *Store) RecordZoneSuccess(ctx context.Context, providerID, templateID int64, zone string, at time.Time) error {
+	zone, err := validateZoneHealthKey(providerID, templateID, zone)
+	if err != nil {
+		return err
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	_, err = s.runner().Exec(ctx, `INSERT INTO cloud_zone_health (
+		provider_id, template_id, zone, success_count, updated_at
+	) VALUES ($1,$2,$3,1,$4)
+	ON CONFLICT (provider_id, template_id, zone) DO UPDATE SET
+		success_count = cloud_zone_health.success_count + 1,
+		updated_at = GREATEST(cloud_zone_health.updated_at, $4)`,
+		providerID, templateID, zone, at)
+	return err
+}
+
+// ListZoneHealth 列出指定云账号与模板下的可用区健康度统计。
+func (s *Store) ListZoneHealth(ctx context.Context, providerID, templateID int64) ([]ZoneHealth, error) {
+	rows, err := s.runner().Query(ctx, `SELECT provider_id, template_id, zone,
+		stockout_count, preempt_count, success_count, last_stockout_at, last_preempt_at, updated_at
+		FROM cloud_zone_health
+		WHERE provider_id=$1 AND template_id=$2
+		ORDER BY zone`, providerID, templateID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []ZoneHealth
+	for rows.Next() {
+		var h ZoneHealth
+		if err := rows.Scan(&h.ProviderID, &h.TemplateID, &h.Zone,
+			&h.StockoutCount, &h.PreemptCount, &h.SuccessCount,
+			&h.LastStockoutAt, &h.LastPreemptAt, &h.UpdatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, h)
+	}
+	return list, rows.Err()
 }

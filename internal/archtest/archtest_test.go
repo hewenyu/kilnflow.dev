@@ -407,7 +407,7 @@ var tables = map[string]domain{
 	"runners": shared, "secrets": shared, "variables": shared,
 	// CI
 	"action_cache": ci, "attempts": ci, "ci_runners": ci, "cloud_cache_disks": ci, "cloud_instances": ci, "cloud_providers": ci,
-	"cloud_templates": ci, "cloud_usage_monthly": ci, "image_publishes": ci, "jobs": ci, "release_targets": ci,
+	"cloud_templates": ci, "cloud_usage_monthly": ci, "cloud_zone_health": ci, "image_publishes": ci, "jobs": ci, "release_targets": ci,
 	"releases": ci, "run_reruns": ci, "runner_cache_purges": ci, "runs": ci,
 	// 合并
 	"auto_tag_candidates": merge, "auto_tags": merge, "merge_auto_candidates": merge, "merge_queue": merge, "pr_plans": merge,

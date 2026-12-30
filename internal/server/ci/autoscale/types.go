@@ -261,6 +261,8 @@ type CloudCacheDisk struct {
 	ProviderRef        string
 	SizeGB             int
 	DiskType           string
+	ArchKey            string
+	LastRepoID         *int64
 	DiskGBMonthlyUSD   float64
 	State              CacheDiskState
 	AttachedInstanceID *int64
@@ -282,7 +284,22 @@ type CreateCacheDiskInput struct {
 	Zone             string
 	SizeGB           int
 	DiskType         string
+	ArchKey          string
+	LastRepoID       *int64
 	DiskGBMonthlyUSD float64
+}
+
+// ZoneHealth 表示单个云账号与模板在指定可用区的健康度统计。
+type ZoneHealth struct {
+	ProviderID     int64
+	TemplateID     int64
+	Zone           string
+	StockoutCount  int
+	PreemptCount   int
+	SuccessCount   int
+	LastStockoutAt *time.Time
+	LastPreemptAt  *time.Time
+	UpdatedAt      time.Time
 }
 
 // CreateInstanceIntentInput 是创建云实例意图与绑定注册令牌的输入。
