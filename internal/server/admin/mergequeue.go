@@ -46,8 +46,8 @@ func (s *Service) ListMergeQueue(ctx context.Context, repo string, tagLimit int)
 func (s *Service) ListMergeQueues(ctx context.Context, tagLimit int) ([]*MergeQueue, error) {
 	rows, err := s.db.Query(ctx, `SELECT r.id, r.owner || '/' || r.name FROM repos r WHERE r.active
 		AND (EXISTS (SELECT 1 FROM merge_queue q WHERE q.repo_id=r.id)
-			OR EXISTS (SELECT 1 FROM auto_tags t WHERE t.repo_id=r.id AND NOT (t.state='skipped' AND t.skip_code=$1)))
-		ORDER BY lower(r.owner), lower(r.name)`, autotag.SkipCodeBranchNotRelease)
+			OR EXISTS (SELECT 1 FROM auto_tags t WHERE t.repo_id=r.id AND NOT (t.state='skipped' AND t.skip_code='branch_not_release')))
+		ORDER BY lower(r.owner), lower(r.name)`)
 	if err != nil {
 		return nil, err
 	}

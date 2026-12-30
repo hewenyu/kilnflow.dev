@@ -135,6 +135,19 @@ func TestLookupEnvironment(t *testing.T) {
 		}
 	})
 
+	t.Run("跨账号 repo_id 不匹配 owner_id 时不误命中", func(t *testing.T) {
+		t.Parallel()
+		// 即使存在异常数据（owner_id 与仓库所属账号不一致），LookupEnvironment 仍按仓库真实 owner_id 隔离。
+		mustExec(t, f.db, `INSERT INTO environments (id, owner_id, repo_id, name) VALUES (98, 999, 20, 'foreign')`)
+		e, err := LookupEnvironment(t.Context(), f.db, 20, "foreign")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e != nil {
+			t.Fatalf("跨账号异常 environment 不应被命中：%+v", e)
+		}
+	})
+
 	t.Run("ref 策略无法解析", func(t *testing.T) {
 		t.Parallel()
 		mustExec(t, f.db, `INSERT INTO environments (id, owner_id, repo_id, name, ref_policy) VALUES (99, 100, 20, 'broken', '{"x":1}')`)

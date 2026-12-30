@@ -144,9 +144,10 @@ func List(ctx context.Context, q store.Querier, repoID int64, limit int) ([]*Rec
 func ListVisible(ctx context.Context, q store.Querier, repoIDs []int64, limit int) ([]*Record, error) {
 	rows, err := q.Query(ctx, `SELECT t.* FROM unnest($1::bigint[]) AS r(rid)
 		CROSS JOIN LATERAL (
-			SELECT `+recordCols+` FROM auto_tags WHERE repo_id=r.rid AND NOT (state='skipped' AND skip_code=$3)
+			SELECT `+recordCols+` FROM auto_tags
+			WHERE repo_id=r.rid AND NOT (state='skipped' AND skip_code='branch_not_release')
 			ORDER BY id DESC LIMIT $2
-		) t ORDER BY t.repo_id, t.id DESC`, repoIDs, limit, SkipCodeBranchNotRelease)
+		) t ORDER BY t.repo_id, t.id DESC`, repoIDs, limit)
 	if err != nil {
 		return nil, err
 	}

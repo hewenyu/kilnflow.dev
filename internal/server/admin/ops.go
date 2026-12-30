@@ -26,6 +26,7 @@ const (
 
 	defaultAuditLogLimit = 50
 	maxAuditLogLimit     = 200
+	maxAuditLogActors    = 200
 
 	// MemberRoleAdmin、MemberRoleUser 是成员的角色标识。
 	MemberRoleAdmin = "admin"
@@ -148,7 +149,7 @@ func (s *Service) lastLogins(ctx context.Context) (map[string]time.Time, error) 
 	return out, err
 }
 
-// ListAuditLog 按操作者筛选、按 beforeID 游标倒序翻页返回审计日志与全部出现过的操作者。
+// ListAuditLog 按操作者筛选、按 beforeID 游标倒序翻页返回审计日志与去重操作者候选项。
 func (s *Service) ListAuditLog(ctx context.Context, actor string, beforeID int64, limit int) (*AuditLogPage, error) {
 	if beforeID < 0 {
 		return nil, invalid(errors.New("before_id 不能为负数"))
@@ -158,17 +159,7 @@ func (s *Service) ListAuditLog(ctx context.Context, actor string, beforeID int64
 	}
 	limit = min(limit, maxAuditLogLimit)
 	actor = strings.TrimSpace(actor)
-	rows, err := s.db.Query(ctx, `SELECT id, actor, action, detail, created_at FROM audit_log
-		WHERE ($1 = '' OR lower(actor) = lower($1)) AND ($2 = 0 OR id < $2) ORDER BY id DESC LIMIT $3`,
-		actor, beforeID, limit+1)
-	if err != nil {
-		return nil, fmt.Errorf("读取审计日志：%w", err)
-	}
-	entries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (AuditEntryRecord, error) {
-		var e AuditEntryRecord
-		err := row.Scan(&e.ID, &e.Actor, &e.Action, &e.Detail, &e.CreatedAt)
-		return e, err
-	})
+	entries, err := s.queryAuditEntries(ctx, actor, beforeID, limit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -179,14 +170,74 @@ func (s *Service) ListAuditLog(ctx context.Context, actor string, beforeID int64
 		page.NextBeforeID = entries[len(entries)-1].ID
 	}
 	page.Entries = entries
-	rows, err = s.db.Query(ctx, `SELECT DISTINCT actor FROM audit_log ORDER BY actor`)
+	page.Actors, err = s.listAuditActors(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if actor != "" && len(entries) > 0 {
+		page.Actors = includeAuditActor(page.Actors, entries[0].Actor)
+	}
+	return page, nil
+}
+
+func includeAuditActor(actors []string, actor string) []string {
+	if actor == "" || slices.Contains(actors, actor) {
+		return actors
+	}
+	if slices.IsSorted(actors) {
+		idx, _ := slices.BinarySearch(actors, actor)
+		return slices.Insert(actors, idx, actor)
+	}
+	return append(actors, actor)
+}
+
+func (s *Service) queryAuditEntries(ctx context.Context, actor string, beforeID int64, limit int) ([]AuditEntryRecord, error) {
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	switch {
+	case actor == "" && beforeID == 0:
+		rows, err = s.db.Query(ctx, `SELECT id, actor, action, detail, created_at FROM audit_log
+			ORDER BY id DESC LIMIT $1`, limit)
+	case actor == "":
+		rows, err = s.db.Query(ctx, `SELECT id, actor, action, detail, created_at FROM audit_log
+			WHERE id < $1 ORDER BY id DESC LIMIT $2`, beforeID, limit)
+	case beforeID == 0:
+		rows, err = s.db.Query(ctx, `SELECT id, actor, action, detail, created_at FROM audit_log
+			WHERE lower(actor) = lower($1) ORDER BY id DESC LIMIT $2`, actor, limit)
+	default:
+		rows, err = s.db.Query(ctx, `SELECT id, actor, action, detail, created_at FROM audit_log
+			WHERE lower(actor) = lower($1) AND id < $2 ORDER BY id DESC LIMIT $3`, actor, beforeID, limit)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("读取审计日志：%w", err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (AuditEntryRecord, error) {
+		var e AuditEntryRecord
+		err := row.Scan(&e.ID, &e.Actor, &e.Action, &e.Detail, &e.CreatedAt)
+		return e, err
+	})
+}
+
+func (s *Service) listAuditActors(ctx context.Context) ([]string, error) {
+	rows, err := s.db.Query(ctx, `WITH RECURSIVE a AS (
+			(SELECT actor FROM audit_log
+			 WHERE NOT starts_with(lower(actor), 'runner:')
+			 ORDER BY actor LIMIT 1)
+			UNION ALL
+			SELECT next_a.actor FROM a
+			CROSS JOIN LATERAL (
+				SELECT al.actor FROM audit_log al
+				WHERE NOT starts_with(lower(al.actor), 'runner:') AND al.actor > a.actor
+				ORDER BY al.actor LIMIT 1
+			) next_a
+		)
+		SELECT actor FROM a LIMIT $1`, maxAuditLogActors)
 	if err != nil {
 		return nil, fmt.Errorf("读取审计日志操作者：%w", err)
 	}
-	if page.Actors, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-		return nil, err
-	}
-	return page, nil
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func (a *rpcAPI) ListMembers(ctx context.Context, _ *connect.Request[apiv1.ListMembersRequest]) (*connect.Response[apiv1.ListMembersResponse], error) {
@@ -354,7 +405,8 @@ func (a *rpcAPI) GetOverview(ctx context.Context, _ *connect.Request[apiv1.GetOv
 func (a *rpcAPI) GetOpsInfo(ctx context.Context, _ *connect.Request[apiv1.GetOpsInfoRequest]) (*connect.Response[apiv1.GetOpsInfoResponse], error) {
 	s := a.s
 	var pending, dead int
-	if err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state='pending'), count(*) FILTER (WHERE state='dead') FROM outbox`).Scan(&pending, &dead); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state='pending'), count(*) FILTER (WHERE state='dead')
+		FROM outbox WHERE state IN ('pending', 'dead')`).Scan(&pending, &dead); err != nil {
 		return nil, err
 	}
 	st, err := store.LoadSyncStatus(ctx, s.db)
