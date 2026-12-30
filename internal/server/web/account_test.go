@@ -164,6 +164,23 @@ func TestAccountBindRequiresSameSession(t *testing.T) {
 	forged := base64.RawURLEncoding.EncodeToString([]byte(strings.Replace(string(raw), "|bind:", "|login:", 1)))
 	wantStatus(t, "篡改 state", serve(e.mux, testReq{target: "/auth/github/callback?code=ok-mallory&state=" + forged + ".x", cookie: tok.cookie, browser: true}), http.StatusBadRequest)
 
+	// 合法签名但 fingerprint 截断（长度不等）或单字节不同：拒绝绑定
+	parts := strings.SplitN(string(raw), "|", 3)
+	fp := strings.TrimPrefix(parts[1], bindPurposePrefix)
+	flipped := []byte(fp)
+	flipped[len(flipped)-1] ^= 1
+	for name, badFP := range map[string]string{
+		"截断 fingerprint":   fp[:len(fp)-1],
+		"单字节差 fingerprint": string(flipped),
+	} {
+		badState := url.QueryEscape(e.d.oauthState(bindPurposePrefix+badFP, accountURL))
+		w := serve(e.mux, testReq{target: "/auth/github/callback?code=ok-mallory&state=" + badState, cookie: tok.cookie, browser: true})
+		wantStatus(t, name, w, http.StatusBadRequest)
+	}
+	if b, _ := store.GetAdminBinding(e.ctx, e.db); b != nil {
+		t.Fatalf("非法 fingerprint 不应绑定：%+v", b)
+	}
+
 	// 成员不能发起绑定
 	wantStatus(t, "成员发起绑定", e.post(e.bob, accountURL+"/bind", nil), http.StatusForbidden)
 }
@@ -321,9 +338,18 @@ func TestUIShellAndAssets(t *testing.T) {
 	if csp := w.Header().Get("Content-Security-Policy"); w.Header().Get("X-Frame-Options") != "DENY" || !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "script-src 'self'") {
 		t.Errorf("index.html 应禁止被嵌入并收紧脚本来源：X-Frame-Options %q，CSP %q", w.Header().Get("X-Frame-Options"), csp)
 	}
-	// 前端取数据：未登录时跳转到登录页（JSON）
-	if got := redirectTarget(t, "前端取数据", serve(mux, testReq{target: "/runs/12"})); got != "/login?next=%2Fruns%2F12" {
+	// 前端取数据：未登录时跳转到登录页（JSON），且带 nosniff
+	wJSONRedirect := serve(mux, testReq{target: "/runs/12"})
+	if got := wJSONRedirect.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("JSON 重定向响应缺少 X-Content-Type-Options: nosniff，实际 %q", got)
+	}
+	if got := redirectTarget(t, "前端取数据", wJSONRedirect); got != "/login?next=%2Fruns%2F12" {
 		t.Errorf("未登录时跳转到 %q", got)
+	}
+	wJSONPage := serve(mux, testReq{target: "/login"})
+	wantStatus(t, "前端取登录页 JSON", wJSONPage, http.StatusOK)
+	if got := wJSONPage.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("页面 JSON 响应缺少 X-Content-Type-Options: nosniff，实际 %q", got)
 	}
 	// 浏览器打开不存在的地址：404 的 index.html，内嵌页面数据，前端不用再请求一次
 	w = serve(mux, testReq{target: "/nope", browser: true})

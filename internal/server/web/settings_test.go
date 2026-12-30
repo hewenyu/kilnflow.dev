@@ -617,6 +617,12 @@ func TestPageOps(t *testing.T) {
 	if flashZH(t, flash) == "" || flashZH(t, flash) == "已重新排队" {
 		t.Errorf("重试不存在的记录应说明原因：%q", flash)
 	}
+	var doneID int64
+	e.must(e.db.QueryRow(e.ctx, `INSERT INTO outbox (dedupe_key, kind, payload, state) VALUES ('checkrun:done-test','checkrun.job','{}','done') RETURNING id`).Scan(&doneID))
+	flash = wantRedirect(t, "重试已完成的", e.post(e.alice, fmt.Sprintf("/outbox/%d/retry", doneID), nil), "/settings/ops")
+	if got, want := flashZH(t, flash), fmt.Sprintf("outbox #%d 已完成，无需重试。", doneID); got != want {
+		t.Errorf("重试已完成的提示 = %q，应为 %q", got, want)
+	}
 }
 
 func TestDocker(t *testing.T) {

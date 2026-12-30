@@ -22,9 +22,8 @@ type Note struct {
 
 // NoteParams 是状态和原因的原始参数（JSONB）：只有原因码用到的字段有值。
 type NoteParams struct {
-	// Branch 是 PR 的目标分支；From 为历史兼容字段（原目标分支）。
+	// Branch 是 PR 的目标分支。
 	Branch string `json:"branch,omitempty"`
-	From   string `json:"from,omitempty"`
 	// Allowed 是配置允许合并的目标分支。
 	Allowed []string `json:"allowed,omitempty"`
 	// Pos 是排在第几个；Done、Total 是已结束的 run 数和全部 run 数。
@@ -42,9 +41,8 @@ type NoteParams struct {
 	Runs   []RunRef `json:"runs,omitempty"`
 	// SHA 是冲突时目标分支的 head。
 	SHA string `json:"sha,omitempty"`
-	// WorkItem 为历史兼容字段；State 是 PR 的可合并状态（mergeable_state）。
-	WorkItem int64  `json:"work_item,omitempty"`
-	State    string `json:"state,omitempty"`
+	// State 是 PR 的可合并状态（mergeable_state）。
+	State string `json:"state,omitempty"`
 	// Closed、Unknown 是已关闭的和关闭结果不明的关联 issue。
 	Closed  []int `json:"closed,omitempty"`
 	Unknown []int `json:"unknown,omitempty"`

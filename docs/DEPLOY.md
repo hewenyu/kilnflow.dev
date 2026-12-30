@@ -88,6 +88,7 @@ openssl rand -hex 32  # → KILN_MASTER_KEY（务必备份：丢失后已保存�
 | `KILN_LISTEN`、`KILN_DATA_DIR` | 默认 `:8080`、`./kiln-data`（CAS 和日志） |
 | `KILN_GITHUB_CLIENT_ID`、`KILN_GITHUB_CLIENT_SECRET` | Dashboard 的 GitHub 登录，两项同时设置 |
 | `KILN_ADMINS`、`KILN_USERS` | 能用 GitHub 登录的管理员、成员（成员只能查看、手动触发、取消和重跑） |
+| `KILN_TRUSTED_PROXIES` | 可信反向代理 IP/CIDR（逗号分隔，如 `127.0.0.1/32,::1/128`），默认空忽略 `X-Forwarded-For` |
 | `KILN_LEASE_TTL` | CI Runner 租约时长（默认 `60s`） |
 
 环境中已有的变量优先于 `--env-file`。
@@ -108,7 +109,7 @@ openssl rand -hex 32  # → KILN_MASTER_KEY（务必备份：丢失后已保存�
 | Linux | `deploy/linux/kiln-server.service`（读 `/etc/kiln/server.env`，用户 `kiln`） | journald；要只保留 7 天，设 `KILN_LOG_DIR=/var/log/kiln`（`kiln` 可写）或调 `MaxRetentionSec` |
 | docker compose | 在 `deploy/` 下放 `server.env`、`github-app.pem`，`docker compose up -d`（镜像 `hewenyulucky/kilnflow:latest`，没有镜像时加 `--build`） | `docker compose logs server`，每个容器最多 5 个 20MB 文件 |
 
-Server 只监听 HTTP，HTTPS 交给反向代理或隧道。升级即换程序或镜像后重启。
+Server 只监听 HTTP，HTTPS 交给反向代理或隧道；经反向代理暴露时设置 `KILN_TRUSTED_PROXIES=127.0.0.1/32,::1/128`（或反代网段 CIDR），使登录限流与审计日志按真实客户端 IP 生效。升级即换程序或镜像后重启。
 
 ### 4.3 CLI
 

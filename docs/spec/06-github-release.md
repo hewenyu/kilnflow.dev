@@ -29,7 +29,7 @@
 * **命名与不可变** **`external_id`**：
   * CI 汇总：`<workflow> (<event>)` → `run:<run_id>:<rerun>`；CI job：`<workflow> / <job 显示名> (<event>)` → `job:<job_id>`。
 * **幂等创建**：创建前按名称列出该 commit 上本 App 的 Check Run，匹配 `external_id` 复用，防崩溃重创；失败/超时附最后 50 行日志；被 `paths` 排除仍建 `skipped` 汇总 Check Run。
-* **速率保护**：outbox 同对象合并；限流按 installation 暂停至 `Retry-After` / `X-RateLimit-Reset + 1s`，推迟不计重试次数。
+* **速率保护**：outbox 同对象合并；限流按 installation 暂停至 `Retry-After` / `X-RateLimit-Reset + 1s`，推迟不计重试次数；周期兜底检查（`sweep`）仅在记录缺失或 `done` 时唤醒，不打断退避/限流中的 `pending` 或复活 `dead`。
 
 
 ---
@@ -67,7 +67,7 @@
 
 * **允许合并的目标分支（`branches`）**：`.kiln/merge.yml` 可选配置精确短分支名列表 `branches`（省略默认 `[<仓库默认分支>]`，拒绝通配符/空白/重复/显式空数组）。队列按平台最新 `pull.BaseRef` 分组，每条目标分支拥有独立队首与 `maxSteps` 推进预算；`action_base` 与 `UpdatedFrom` 严格按目标分支隔离，防止 PR 改投目标分支后误接受旧更新提交；`.kiln/merge.yml` 有配置错误时一律等待不误出队。
 * **入队**：PR 打 `kiln:merge`、Dashboard/CLI 操作，或开启 `auto: true` 自动入队；按目标分支分组、按入队先后处理各分支队首。
-* **核心检查序**：已合并 → 继续未完出队 → 已关闭/无 label → fork/非允许目标分支/draft → head 变化（非队列更新或目标分支改投则出队/重置）→ 更新分支等待（10m 重试、3 次超时出队）→ `.kiln/merge.yml` 有效 → `pr_plans` 规划完成 → 无失败/取消验证 → 非空验证且满足 `required` → 落后则 `UpdateBranch` → 不落后则带 `expected_head_sha` 合并。
+* **核心检查序**：已合并 → 继续未完出队 → 已关闭/无 label → fork/非允许目标分支/draft → head 变化（非队列更新或目标分支改投则出队/重置）→ 更新分支等待（10m 重试、3 次超时出队）→ `.kiln/merge.yml` 有效 → `pr_plans` 规划完成 → 无失败/取消验证 → 非空验证且满足 `required` → 落后则 `UpdateBranch` → 不落后则在冻结关联 Issue 后紧邻复核 PR 快照，落盘 `action=merging` 并绑定 `action_head`/`action_base` 后带 `expected_head_sha` 合并（GitHub Merge API 仅支持 `expected_head_sha`，无原子 `expected_base`）。
 * **合并冲突处理**：平台报冲突且复读确认 `mergeable=false && mergeable_state=dirty` 时，PR 统一以 `removal=conflict_author` 出队并评论请提交者处理。
 * **队列更新分支后重新验证**：队列更新分支产生的新 head commit 重新触发 CI 规划。
 
@@ -88,5 +88,5 @@
   * `T2`：每个打出的 tag 恰好规划一次 push 发布；
   * `T3`：版本顺序严格单调且已有最大版本 tag 所在 commit 必为本次祖先（防晚到旧 commit 抢高版本号）；`tag.branch` 为唯一发版分支（省略默认仓库默认分支，允许独立于 `branches`，如 `branches: [dev]` + `tag.branch: master`），同 SHA 在多分支合并时通过 `auto_tag_candidates`（迁移 `0044`）在 `auto_tags` 行锁下支持 fast-forward 晋级；
   * `T4`：经 PR 合入发版分支的非 fork PR commit（无 `release:skip`，无论合并者是人或机器人）由 Server 记录并触发自动打 tag 与发布规划（C18）。
-* **状态推进**：持仓库锁 `kiln:autotag:<repo_id>` 串行执行 `pending → tagging（先落 tag 名意图再建 ref）→ tagged →（释放锁后）planned`，崩溃重试按名称查 tag 幂等收敛。确认 tag 后独立计算规划失败次数，耗尽重试次数后保留 tag，手动重试从 `tagged` 继续。
+* **状态推进**：持仓库锁 `kiln:autotag:<repo_id>` 串行执行 `pending → tagging（先落 tag 名意图再建 ref）→ tagged →（释放锁后）planned`，崩溃重试按名称查 tag 幂等收敛。建 tag 阶段（`pending`/`tagging`）暂时失败上限 10 次（限流不计入），超限转 `failed`（`tag_failed`）解除同仓后续提交阻塞，人工重试按既有 tag 幂等续做；确认 tag 后独立计算规划失败次数，耗尽重试次数后保留 tag，手动重试从 `tagged` 继续。
 * **自动入队**：开启 `auto: true`（须配置非空 `required`）时，验证通过、未挂 `kiln:hold` 且该 head 未被移出队列时，先加 `kiln:merge` 再入队。

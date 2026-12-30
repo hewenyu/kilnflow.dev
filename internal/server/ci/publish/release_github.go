@@ -204,7 +204,7 @@ func (w *Worker) uploadAssets(ctx context.Context, p *githubPublish, releaseID i
 	}
 	for _, a := range assets {
 		if e, ok := byName[a.Name]; ok {
-			if e.Size == a.Size && (e.Digest == "" || e.Digest == "sha256:"+a.SHA256) && assetUploaded(e.State) {
+			if e.Size == a.Size && e.Digest == "sha256:"+a.SHA256 && assetUploaded(e.State) {
 				p.plog.printf("asset %s 已存在且一致，跳过", a.Name)
 				continue
 			}

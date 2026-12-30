@@ -191,6 +191,8 @@ func autoTagNoteText(n autotag.Note, raw string) uiText {
 		return message(msgATReasonRetrying, strArg(argDetail, p.Detail))
 	case autotag.ReasonPlanFailed:
 		return message(msgATReasonPlanFailed, strArg(argDetail, p.Detail))
+	case autotag.ReasonTagFailed:
+		return message(msgATReasonTagFailed, strArg(argDetail, p.Detail))
 	case autotag.ReasonConfigError:
 		return message(msgATReasonConfigError, strArg(argDetail, p.Detail))
 	case autotag.ReasonNoTagConfig:

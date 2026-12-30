@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,7 +19,7 @@ var configEnvs = []string{
 	envPublicURL, envListen, envDatabaseURL, envDataDir, envGitHubWebhookSecret, envGitHubAPIURL, envGitHubUploadURL,
 	envGitHubClientID, envGitHubClientSecret, envAllowedAccounts, envAdmins, envUsers, envAdminToken, envAdminTokenFile,
 	envGitHubAppID, envGitHubPrivateKey, envGitHubPrivateKeyFile, envMasterKey, envMasterKeyFile, envLeaseTTL,
-	envReconcileInterval, envReconcileRepos, envRetention,
+	envReconcileInterval, envReconcileRepos, envRetention, envTrustedProxies,
 }
 
 // testMasterKey 是 32 字节的主密钥。
@@ -80,6 +81,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 		{"Retention", c.Retention, 12 * time.Hour},
 		{"RetentionInterval", c.RetentionInterval, time.Hour},
 		{"AllowedAccounts", len(c.AllowedAccounts), 0},
+		{"TrustedProxies", len(c.TrustedProxies), 0},
 	}
 	for _, ch := range checks {
 		if ch.got != ch.want {
@@ -118,6 +120,7 @@ func TestLoadConfigValues(t *testing.T) {
 		envReconcileInterval:    "15m",
 		envReconcileRepos:       "alice/app",
 		envRetention:            "3d",
+		envTrustedProxies:       "127.0.0.1, ::1/128 10.0.0.0/8",
 	})
 	setConfigEnv(t, env)
 	c, err := LoadConfig()
@@ -149,6 +152,28 @@ func TestLoadConfigValues(t *testing.T) {
 	}
 	if c.Retention != 72*time.Hour {
 		t.Errorf("Retention = %s", c.Retention)
+	}
+	wantProxies := []netip.Prefix{
+		netip.MustParsePrefix("127.0.0.1/32"),
+		netip.MustParsePrefix("::1/128"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+	}
+	if !slices.Equal(c.TrustedProxies, wantProxies) {
+		t.Errorf("TrustedProxies = %v，期望 %v", c.TrustedProxies, wantProxies)
+	}
+}
+
+func TestLoadConfigGitHubEndpointLoopbackAllowed(t *testing.T) {
+	env := minimalEnv()
+	env[envGitHubAPIURL] = "http://127.0.0.1:8080/api/v3"
+	env[envGitHubUploadURL] = "http://localhost:8081/uploads"
+	setConfigEnv(t, env)
+	c, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("回环 GitHub API/Upload 地址应通过：%v", err)
+	}
+	if c.GitHubAPIURL != "http://127.0.0.1:8080/api/v3" || c.GitHubUploadURL != "http://localhost:8081/uploads" {
+		t.Fatalf("GitHub 地址 = %q %q", c.GitHubAPIURL, c.GitHubUploadURL)
 	}
 }
 
@@ -264,6 +289,14 @@ func TestLoadConfigErrors(t *testing.T) {
 		{name: "保留时间太短", set: map[string]string{envRetention: "7m"}, wantErr: envRetention},
 		{name: "周期对账只设一项", set: map[string]string{envReconcileInterval: "15m"}, wantErr: envReconcileRepos},
 		{name: "周期对账间隔无效", set: map[string]string{envReconcileInterval: "x", envReconcileRepos: "*"}, wantErr: envReconcileInterval},
+		{name: "GitHub API 非回环明文 HTTP", set: map[string]string{envGitHubAPIURL: "http://ghe.example/api"}, wantErr: envGitHubAPIURL},
+		{name: "GitHub API 带用户信息", set: map[string]string{envGitHubAPIURL: "https://u:p@ghe.example/api"}, wantErr: envGitHubAPIURL},
+		{name: "GitHub API 带查询参数", set: map[string]string{envGitHubAPIURL: "https://ghe.example/api?a=1"}, wantErr: envGitHubAPIURL},
+		{name: "GitHub Upload 非回环明文 HTTP", set: map[string]string{envGitHubUploadURL: "http://ghe.example/uploads"}, wantErr: envGitHubUploadURL},
+		{name: "GitHub Upload 带用户信息", set: map[string]string{envGitHubUploadURL: "https://u:p@ghe.example/uploads"}, wantErr: envGitHubUploadURL},
+		{name: "GitHub Upload 带查询参数", set: map[string]string{envGitHubUploadURL: "https://ghe.example/uploads?a=1"}, wantErr: envGitHubUploadURL},
+		{name: "可信代理格式错误", set: map[string]string{envTrustedProxies: "not-an-ip"}, wantErr: envTrustedProxies},
+		{name: "可信代理 CIDR 前缀越界", set: map[string]string{envTrustedProxies: "10.0.0.1/33"}, wantErr: envTrustedProxies},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
