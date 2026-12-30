@@ -123,11 +123,14 @@ func (a *rpcAPI) ListRunners(ctx context.Context, req *connect.Request[apiv1.Lis
 			return nil, err
 		}
 	}
-	runners, err := cistore.ListCIRunners(ctx, a.s.db, store.RunnerFilter{})
+	runners, err := cistore.QueryCIRunners(ctx, a.s.db, cistore.CIRunnerQuery{
+		Pool:  poolFilter,
+		Cache: cistore.CacheReportBytes,
+	})
 	if err != nil {
 		return nil, err
 	}
-	list, err := a.s.buildAPIRunners(ctx, runners, stateFilter, poolFilter)
+	list, _, err := a.s.buildAPIRunners(ctx, runners, stateFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +146,10 @@ func (a *rpcAPI) GetRunner(ctx context.Context, req *connect.Request[apiv1.GetRu
 	if name == "" {
 		return nil, invalid(errors.New("需要指定 Runner 名称"))
 	}
-	runners, err := cistore.ListCIRunners(ctx, a.s.db, store.RunnerFilter{Name: name})
+	runners, err := cistore.QueryCIRunners(ctx, a.s.db, cistore.CIRunnerQuery{
+		Name:  name,
+		Cache: cistore.CacheReportBytes,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -151,11 +157,7 @@ func (a *rpcAPI) GetRunner(ctx context.Context, req *connect.Request[apiv1.GetRu
 		return nil, notFound("没有 Runner %s", name)
 	}
 	r := runners[0]
-	apiRunners, err := a.s.buildAPIRunners(ctx, runners, "", "")
-	if err != nil {
-		return nil, err
-	}
-	jobs, err := cistore.RunningJobs(ctx, a.s.db, []int64{r.ID})
+	apiRunners, jobs, err := a.s.buildAPIRunners(ctx, runners, "")
 	if err != nil {
 		return nil, err
 	}
@@ -207,54 +209,52 @@ func RunnerState(r *store.Runner, now time.Time) string {
 
 // ListRunners 返回全部 CI Runner 及其显示状态（见 RunnerState）和正在执行的 job 数。
 func (s *Service) ListRunners(ctx context.Context) ([]*apiv1.Runner, error) {
-	runners, err := cistore.ListCIRunners(ctx, s.db, store.RunnerFilter{})
+	runners, err := cistore.QueryCIRunners(ctx, s.db, cistore.CIRunnerQuery{Cache: cistore.CacheReportBytes})
 	if err != nil || len(runners) == 0 {
 		return nil, err
 	}
-	return s.buildAPIRunners(ctx, runners, "", "")
+	list, _, err := s.buildAPIRunners(ctx, runners, "")
+	return list, err
 }
 
-func (s *Service) buildAPIRunners(ctx context.Context, runners []*cistore.CIRunner, stateFilter, poolFilter string) ([]*apiv1.Runner, error) {
+func (s *Service) buildAPIRunners(ctx context.Context, runners []*cistore.CIRunner, stateFilter string) ([]*apiv1.Runner, []cistore.RunningJob, error) {
 	if len(runners) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	ids := make([]int64, len(runners))
 	for i, r := range runners {
 		ids[i] = r.ID
 	}
-	jobs, err := cistore.RunningJobs(ctx, s.db, ids)
+	jobs, alloc, err := cistore.RunningJobsAndAllocations(ctx, s.db, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	running := map[int64]int{}
 	for _, j := range jobs {
 		running[j.RunnerID]++
 	}
-	alloc, err := cistore.RunnerAllocations(ctx, s.db, ids)
-	if err != nil {
-		return nil, err
-	}
 	upgrades, err := upgradectl.RunnerInfos(ctx, s.db, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	now := time.Now()
 	out := make([]*apiv1.Runner, 0, len(runners))
 	for _, r := range runners {
-		if poolFilter != "" && r.Pool != poolFilter {
-			continue
-		}
 		ok, err := runnerMatchesState(r, running[r.ID], stateFilter, now)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !ok {
 			continue
 		}
+		cb := r.CacheBytes
+		if cb == 0 && len(r.CacheReport) > 0 {
+			cb = cacheBytes(r.CacheReport)
+		}
 		v := &apiv1.Runner{
 			Id: r.ID, Name: r.Name, Pool: r.Pool, Kind: r.Kind, Platforms: r.Platforms, Executors: r.Executors, Version: r.Version,
 			State: RunnerState(&r.Runner, now), HostFingerprint: r.HostFingerprint, RunningJobs: clampInt32(running[r.ID]),
-			Capacity: capacityView(r.Capacity, alloc[r.ID]), CacheBytes: cacheBytes(r.CacheReport), Upgrade: upgrades[r.ID].Info,
+			Capacity: capacityView(r.Capacity, alloc[r.ID]), CacheBytes: cb, Upgrade: upgrades[r.ID].Info,
 			Ephemeral: r.Ephemeral, Spot: r.Spot,
 		}
 		if r.CloudInstanceID != nil {
@@ -272,7 +272,7 @@ func (s *Service) buildAPIRunners(ctx context.Context, runners []*cistore.CIRunn
 		}
 		out = append(out, v)
 	}
-	return out, nil
+	return out, jobs, nil
 }
 
 func (a *rpcAPI) RevokeRunner(ctx context.Context, req *connect.Request[apiv1.RevokeRunnerRequest]) (*connect.Response[apiv1.RevokeRunnerResponse], error) {

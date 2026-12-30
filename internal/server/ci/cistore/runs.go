@@ -59,6 +59,11 @@ const runCols = `id, repo_id, workflow, workflow_name, event, ref, sha, source, 
 	current_rerun, concurrency_key, cancel_in_progress, state, config_error, warnings, github_ctx, inputs, commit_time, priority, created_at, finished_at,
 	purged_at`
 
+// runSummaryCols 是列表查询使用的摘要列：跳过完整的 github_ctx 与 inputs JSONB（只提取 PR 显示所需的 head_ref）。
+const runSummaryCols = `id, repo_id, workflow, workflow_name, event, ref, sha, source, pr_number, sender_login, sender_is_bot,
+	current_rerun, concurrency_key, cancel_in_progress, state, config_error, warnings, commit_time, priority, created_at, finished_at,
+	purged_at`
+
 func scanRun(row pgx.Row) (*Run, error) {
 	var r Run
 	var gctx, inputs []byte
@@ -77,6 +82,22 @@ func scanRun(row pgx.Row) (*Run, error) {
 	return &r, nil
 }
 
+func scanRunSummary(row pgx.Row, repo *string) (*Run, error) {
+	var r Run
+	err := row.Scan(&r.ID, &r.RepoID, &r.Workflow, &r.WorkflowName, &r.Event, &r.Ref, &r.SHA, &r.Source, &r.PRNumber, &r.SenderLogin, &r.SenderIsBot,
+		&r.CurrentRerun, &r.ConcurrencyKey, &r.CancelInProgress, &r.State, &r.ConfigError, &r.Warnings, &r.CommitTime, &r.Priority, &r.CreatedAt, &r.FinishedAt,
+		&r.PurgedAt, &r.GitHubCtx.HeadRef, repo)
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// isWorkflowFile 判断筛选词是否为带扩展名的 workflow 文件名；这类条件直接按 runs.workflow 精确匹配，避免 OR 阻断索引扫描。
+func isWorkflowFile(s string) bool {
+	return strings.HasSuffix(s, ".yml") || strings.HasSuffix(s, ".yaml")
+}
+
 // GitHubCtx 是 run 的 github 上下文（PLAN #4.7），以 JSON 保存在 runs.github_ctx 中。
 type GitHubCtx = workflow.GitHubContext
 
@@ -93,7 +114,8 @@ func GetRun(ctx context.Context, q store.Querier, id int64, lock bool) (*Run, er
 	return r, nil
 }
 
-// ListRuns 返回最近的 limit 个 run 及其仓库全名（owner/name），按 ID 倒序。repoID 为 0 时列出全部仓库。
+// ListRuns 返回最近的 limit 个 run 摘要及其仓库全名（owner/name），按 ID 倒序。repoID 为 0 时列出全部仓库。
+// 摘要不加载完整的 github_ctx 与 inputs（仅保留 GitHubCtx.HeadRef）；需要完整字段时使用 GetRun。
 func ListRuns(ctx context.Context, q store.Querier, repoID int64, limit int) ([]*Run, []string, error) {
 	return QueryRuns(ctx, q, &RunFilter{RepoID: repoID, Limit: limit})
 }
@@ -104,7 +126,7 @@ type RunFilter struct {
 	RepoID   int64
 	RepoLike string
 	State    store.RunState
-	// Workflow 匹配 workflow 文件名（可以省略 .yml / .yaml）或 workflow 的 name。
+	// Workflow 匹配 workflow 文件名（带 .yml/.yaml 扩展名时只精确匹配文件名）或 workflow 的 name。
 	Workflow string
 	// Ref 匹配完整的 ref，或者分支名、tag 名（例如 main 匹配 refs/heads/main）。
 	Ref string
@@ -116,7 +138,8 @@ type RunFilter struct {
 	Limit         int
 }
 
-// QueryRuns 按筛选条件返回 run 及其仓库全名，结果总是按 ID 倒序。设置了 After 时返回紧挨着 After 的、较新的 Limit 个 run。
+// QueryRuns 按筛选条件返回 run 摘要及其仓库全名，结果总是按 ID 倒序。设置了 After 时返回紧挨着 After 的、较新的 Limit 个 run。
+// 列表查询不加载完整的 github_ctx 与 inputs（仅提取 GitHubCtx.HeadRef 供 PR 行显示）；读取完整字段请使用 GetRun。
 func QueryRuns(ctx context.Context, q store.Querier, f *RunFilter) ([]*Run, []string, error) {
 	var conds []string
 	args := []any{f.Limit}
@@ -143,7 +166,11 @@ func QueryRuns(ctx context.Context, q store.Querier, f *RunFilter) ([]*Run, []st
 	}
 	if f.Workflow != "" {
 		n := arg(f.Workflow)
-		conds = append(conds, "(r.workflow IN ("+n+", "+n+"||'.yml', "+n+"||'.yaml') OR r.workflow_name="+n+")")
+		if isWorkflowFile(f.Workflow) {
+			conds = append(conds, "r.workflow="+n)
+		} else {
+			conds = append(conds, "(r.workflow IN ("+n+", "+n+"||'.yml', "+n+"||'.yaml') OR r.workflow_name="+n+")")
+		}
 	}
 	if f.Ref != "" {
 		n := arg(f.Ref)
@@ -169,8 +196,8 @@ func QueryRuns(ctx context.Context, q store.Querier, f *RunFilter) ([]*Run, []st
 	if len(conds) > 0 {
 		where = strings.Join(conds, " AND ")
 	}
-	cols := prefixCols(runCols, "r.")
-	rows, err := q.Query(ctx, `SELECT `+cols+`, p.owner||'/'||p.name FROM runs r JOIN repos p ON p.id=r.repo_id WHERE `+where+` ORDER BY r.id `+order+` LIMIT $1`, args...)
+	cols := prefixCols(runSummaryCols, "r.")
+	rows, err := q.Query(ctx, `SELECT `+cols+`, coalesce(r.github_ctx->>'head_ref', ''), p.owner||'/'||p.name FROM runs r JOIN repos p ON p.id=r.repo_id WHERE `+where+` ORDER BY r.id `+order+` LIMIT $1`, args...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -179,7 +206,7 @@ func QueryRuns(ctx context.Context, q store.Querier, f *RunFilter) ([]*Run, []st
 	var names []string
 	for rows.Next() {
 		var name string
-		r, err := scanRun(rowWithExtra{rows, &name})
+		r, err := scanRunSummary(rows, &name)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -235,11 +262,28 @@ func RunCounts(ctx context.Context, q store.Querier, since time.Time) (map[store
 }
 
 // RunWorkflows 返回出现过的 workflow 文件名（最多 limit 个，按名称排序）；repoID 非 0 时只看这个仓库。
+// 使用递归 CTE 实现 PostgreSQL loose index scan，复杂度只与去重后的 workflow 数量成正比。
 func RunWorkflows(ctx context.Context, q store.Querier, repoID int64, limit int) ([]string, error) {
-	// 不带 $1=0 OR repo_id=$1：OR 会让规划器放弃 repo_id 的索引扫描；按分支给出精确的 SQL。
-	query, args := `SELECT DISTINCT workflow FROM runs ORDER BY 1 LIMIT $1`, []any{limit}
+	// 按分支给出精确 SQL，不带 $1=0 OR repo_id=$1，确保分别命中 runs_workflow 与 runs_repo_workflow。
+	const (
+		allReposSQL = `WITH RECURSIVE w AS (
+			(SELECT workflow FROM runs ORDER BY workflow LIMIT 1)
+			UNION ALL
+			SELECT nxt.workflow FROM w
+			JOIN LATERAL (SELECT r.workflow FROM runs r WHERE r.workflow > w.workflow ORDER BY r.workflow LIMIT 1) nxt ON true
+		)
+		SELECT workflow FROM w LIMIT $1`
+		singleRepoSQL = `WITH RECURSIVE w AS (
+			(SELECT workflow FROM runs WHERE repo_id=$1 ORDER BY workflow LIMIT 1)
+			UNION ALL
+			SELECT nxt.workflow FROM w
+			JOIN LATERAL (SELECT r.workflow FROM runs r WHERE r.repo_id=$1 AND r.workflow > w.workflow ORDER BY r.workflow LIMIT 1) nxt ON true
+		)
+		SELECT workflow FROM w LIMIT $2`
+	)
+	query, args := allReposSQL, []any{limit}
 	if repoID != 0 {
-		query, args = `SELECT DISTINCT workflow FROM runs WHERE repo_id=$1 ORDER BY 1 LIMIT $2`, []any{repoID, limit}
+		query, args = singleRepoSQL, []any{repoID, limit}
 	}
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
@@ -247,14 +291,6 @@ func RunWorkflows(ctx context.Context, q store.Querier, repoID int64, limit int)
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
-
-// rowWithExtra 在 scanRun 的字段之后再多扫描一列。
-type rowWithExtra struct {
-	pgx.Rows
-	extra any
-}
-
-func (r rowWithExtra) Scan(dest ...any) error { return r.Rows.Scan(append(dest, r.extra)...) }
 
 // prefixCols 给逗号分隔的列名加上表别名。
 func prefixCols(cols, p string) string {

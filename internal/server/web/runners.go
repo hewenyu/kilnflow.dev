@@ -137,16 +137,19 @@ func newCapacityView(c *store.RunnerCapacity, allocated store.Resources) *capaci
 }
 
 // newRunnerView 返回 Runner r 在 now 时的显示数据（不含正在执行的 job 和已分配的资源）。
-func newRunnerView(r *cistore.CIRunner, now time.Time) *runnerView {
+func newRunnerView(r *cistore.CIRunner, now time.Time, withCapacity bool) *runnerView {
 	v := &runnerView{
 		ID: r.ID, Name: r.Name, Pool: r.Pool, Kind: store.RunnerKindCI, URL: runnerURL(r.Name), Platforms: r.Platforms, Executors: r.Executors, Version: r.Version,
 		Revoked: r.Revoked(), Drain: r.Drain, Ephemeral: r.Ephemeral, Spot: r.Spot, Online: admin.RunnerOnline(&r.Runner, now), LastSeen: r.LastSeen,
 		capacity: r.Capacity, CacheReportedAt: r.CacheReportedAt,
 	}
 	if r.CacheReportedAt != nil {
-		v.CacheBytes = admin.CacheBytes(r.CacheReport)
+		v.CacheBytes = r.CacheBytes
+		if v.CacheBytes == 0 && len(r.CacheReport) > 0 {
+			v.CacheBytes = admin.CacheBytes(r.CacheReport)
+		}
 	}
-	if r.Capacity != nil {
+	if withCapacity && r.Capacity != nil {
 		v.Capacity = newCapacityView(r.Capacity, store.Resources{})
 	}
 	return v
@@ -261,9 +264,24 @@ func runnersURL(state, pool string) string {
 	return "/runners?" + q.Encode()
 }
 
-// loadRunners 查询满足条件的 Runner 及其正在执行的 job，按名称排序。
+// runnerLoadOpts 控制 loadRunnersWith 加载哪些附加信息，避免总览等热路径执行不必要的查询。
+type runnerLoadOpts struct {
+	allocations bool
+	upgrade     bool
+}
+
+// loadRunners 查询满足条件的 Runner 及其正在执行的 job、容量分配、缓存总字节数与自升级状态，按名称排序。
 func (d *Dashboard) loadRunners(ctx context.Context, f store.RunnerFilter) ([]*runnerView, error) {
-	runners, err := cistore.ListCIRunners(ctx, d.db, f)
+	return d.loadRunnersWith(ctx, cistore.CIRunnerQuery{
+		ID:    f.ID,
+		Name:  f.Name,
+		Cache: cistore.CacheReportBytes,
+	}, runnerLoadOpts{allocations: true, upgrade: true})
+}
+
+// loadRunnersWith 按投影选项查询 CI Runner 视图。
+func (d *Dashboard) loadRunnersWith(ctx context.Context, q cistore.CIRunnerQuery, opts runnerLoadOpts) ([]*runnerView, error) {
+	runners, err := cistore.QueryCIRunners(ctx, d.db, q)
 	if err != nil || len(runners) == 0 {
 		return nil, err
 	}
@@ -272,32 +290,38 @@ func (d *Dashboard) loadRunners(ctx context.Context, f store.RunnerFilter) ([]*r
 	ids := make([]int64, len(runners))
 	byID := make(map[int64]*runnerView, len(runners))
 	for i, r := range runners {
-		list[i] = newRunnerView(r, now)
+		list[i] = newRunnerView(r, now, opts.allocations)
 		ids[i] = r.ID
 		byID[r.ID] = list[i]
 	}
-	// 与 admin.ListRunners 的"运行中"计数使用同一个查询
-	jobs, err := cistore.RunningJobs(ctx, d.db, ids)
+	var jobs []cistore.RunningJob
+	var alloc map[int64]store.Resources
+	if opts.allocations {
+		jobs, alloc, err = cistore.RunningJobsAndAllocations(ctx, d.db, ids)
+	} else {
+		jobs, err = cistore.RunningJobs(ctx, d.db, ids)
+	}
 	if err != nil {
 		return nil, err
 	}
 	for _, j := range jobs {
 		byID[j.RunnerID].Jobs = append(byID[j.RunnerID].Jobs, j)
 	}
-	alloc, err := cistore.RunnerAllocations(ctx, d.db, ids)
-	if err != nil {
-		return nil, err
-	}
-	// 与 admin.ListRunners（CLI kiln runner list）使用同一个查询
-	upgrades, err := upgradectl.RunnerInfos(ctx, d.db, ids)
-	if err != nil {
-		return nil, err
+	var upgrades map[int64]upgradectl.RunnerInfo
+	if opts.upgrade {
+		// 与 admin.ListRunners（CLI kiln runner list）使用同一个查询
+		upgrades, err = upgradectl.RunnerInfos(ctx, d.db, ids)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, v := range list {
-		if v.capacity != nil {
+		if opts.allocations && v.capacity != nil {
 			v.Capacity = newCapacityView(v.capacity, alloc[v.ID])
 		}
-		v.Upgrade = newRunnerUpgradeView(upgrades[v.ID])
+		if opts.upgrade {
+			v.Upgrade = newRunnerUpgradeView(upgrades[v.ID])
+		}
 	}
 	return list, nil
 }
@@ -380,7 +404,33 @@ func (d *Dashboard) longPoll() time.Duration {
 	return defaultAcquireLongPoll
 }
 
+// countRunnerBriefs 从轻量摘要计算全量 Runner 统计与有序的 pool 列表。
+func countRunnerBriefs(briefs []cistore.CIRunnerBrief, now time.Time) (runnerCounts, []string) {
+	var c runnerCounts
+	pools := make(map[string]bool, len(briefs))
+	for _, b := range briefs {
+		pools[b.Pool] = true
+		c.Total++
+		c.Jobs += b.RunningJobs
+		switch {
+		case b.Revoked():
+			c.Revoked++
+		case !admin.RunnerOnline(&b.Runner, now):
+			c.Offline++
+		default:
+			c.Online++
+			if b.Drain {
+				c.Paused++
+			} else {
+				c.Accepting++
+			}
+		}
+	}
+	return c, slices.Sorted(maps.Keys(pools))
+}
+
 func (d *Dashboard) pageRunners(w http.ResponseWriter, r *http.Request, _ *session) {
+	ctx := r.Context()
 	q := r.URL.Query()
 	p := &runnersPage{
 		States: runnerStateOptions, Now: time.Now(),
@@ -389,28 +439,50 @@ func (d *Dashboard) pageRunners(w http.ResponseWriter, r *http.Request, _ *sessi
 	if s := q.Get("state"); !runnerStateLabel(s).IsZero() {
 		p.State = s
 	}
-	all, err := d.loadRunners(r.Context(), store.RunnerFilter{})
-	if err != nil {
-		d.serverError(w, r, err)
-		return
+	reqPool := strings.TrimSpace(q.Get("pool"))
+	var list []*runnerView
+	if reqPool != "" {
+		briefs, err := cistore.ListCIRunnerBriefs(ctx, d.db)
+		if err != nil {
+			d.serverError(w, r, err)
+			return
+		}
+		p.Counts, p.Pools = countRunnerBriefs(briefs, p.Now)
+		if slices.Contains(p.Pools, reqPool) {
+			p.Pool = reqPool
+		}
+		if len(briefs) > 0 {
+			list, err = d.loadRunnersWith(ctx, cistore.CIRunnerQuery{
+				Pool:  p.Pool,
+				Cache: cistore.CacheReportBytes,
+			}, runnerLoadOpts{allocations: true, upgrade: true})
+			if err != nil {
+				d.serverError(w, r, err)
+				return
+			}
+		}
+	} else {
+		all, err := d.loadRunners(ctx, store.RunnerFilter{})
+		if err != nil {
+			d.serverError(w, r, err)
+			return
+		}
+		p.Counts = countRunners(all)
+		pools := map[string]bool{}
+		for _, v := range all {
+			pools[v.Pool] = true
+		}
+		p.Pools = slices.Sorted(maps.Keys(pools))
+		list = all
 	}
-	booting, err := d.loadBootingElastic(r.Context())
+	booting, err := d.loadBootingElastic(ctx)
 	if err != nil {
 		d.serverError(w, r, err)
 		return
 	}
 	p.BootingElastic = booting
-	p.Counts = countRunners(all)
-	pools := map[string]bool{}
-	for _, v := range all {
-		pools[v.Pool] = true
-	}
-	p.Pools = slices.Sorted(maps.Keys(pools))
-	if pool := strings.TrimSpace(q.Get("pool")); pools[pool] {
-		p.Pool = pool
-	}
-	for _, v := range all {
-		if v.match(p.State) && (p.Pool == "" || v.Pool == p.Pool) {
+	for _, v := range list {
+		if v.match(p.State) {
 			p.Runners = append(p.Runners, v)
 		}
 	}
@@ -631,7 +703,11 @@ func (d *Dashboard) pageRunnerNew(w http.ResponseWriter, r *http.Request, _ *ses
 
 // enrolledRunner 返回满足条件（ID 或名称）的 CI Runner；不存在时返回 nil。
 func (d *Dashboard) enrolledRunner(ctx context.Context, f store.RunnerFilter) (*runnerView, error) {
-	list, err := d.loadRunners(ctx, f)
+	list, err := d.loadRunnersWith(ctx, cistore.CIRunnerQuery{
+		ID:    f.ID,
+		Name:  f.Name,
+		Cache: cistore.CacheReportNone,
+	}, runnerLoadOpts{})
 	if err != nil || len(list) == 0 {
 		return nil, err
 	}

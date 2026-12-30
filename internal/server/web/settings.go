@@ -141,6 +141,21 @@ func formScope(r *http.Request) *apiv1.Scope {
 
 func scopeBack(sc *apiv1.Scope) string { return scopeURL(sc.Account, sc.Repo, sc.Environment) }
 
+type installedAccount struct {
+	Login   string
+	OwnerID int64
+}
+
+// installedAccounts 返回已安装 App 的账号及其 GitHub owner ID（按登录名去重排序）。
+func (d *Dashboard) installedAccounts(ctx context.Context) ([]installedAccount, error) {
+	rows, err := d.db.Query(ctx, `SELECT DISTINCT ON (account_login) account_login, account_id
+		FROM installations WHERE NOT deleted ORDER BY account_login, id`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[installedAccount])
+}
+
 // accounts 返回已安装 App 的账号。
 func (d *Dashboard) accounts(ctx context.Context) ([]string, error) {
 	rows, err := d.db.Query(ctx, `SELECT DISTINCT account_login FROM installations WHERE NOT deleted ORDER BY 1`)
@@ -173,23 +188,55 @@ type connPage struct {
 
 func (d *Dashboard) pageSettings(w http.ResponseWriter, r *http.Request, _ *session) {
 	ctx := r.Context()
-	accounts, err := d.accounts(ctx)
+	accounts, err := d.installedAccounts(ctx)
 	if err != nil {
 		d.serverError(w, r, err)
 		return
 	}
 	p := &connPage{Section: sectionConn}
-	for _, a := range accounts {
-		v, err := d.dockerStatus(ctx, a)
-		if err != nil {
-			d.serverError(w, r, err)
-			return
+	if len(accounts) == 0 {
+		d.renderPage(w, r, "settings", message(msgSetTitleConn), p, http.StatusOK)
+		return
+	}
+	envs, err := d.admin.ListEnvironments(ctx, "")
+	if err != nil {
+		d.serverError(w, r, err)
+		return
+	}
+	dockerEnvs := map[string]*envView{}
+	for _, e := range envViews(envs) {
+		if e.Docker {
+			v := e
+			dockerEnvs[strings.ToLower(e.Account)] = &v
+		}
+	}
+	npmList, err := store.ListNpmAccounts(ctx, d.db)
+	if err != nil {
+		d.serverError(w, r, err)
+		return
+	}
+	npmByOwner := make(map[int64]store.NpmAccount, len(npmList))
+	for _, a := range npmList {
+		npmByOwner[a.OwnerID] = a
+	}
+	p.Docker = make([]*dockerView, 0, len(accounts))
+	p.Npm = make([]*npmView, 0, len(accounts))
+	for _, acc := range accounts {
+		var v *dockerView
+		if env := dockerEnvs[strings.ToLower(acc.Login)]; env != nil {
+			v, err = d.dockerStatusWithEnv(ctx, acc.Login, env)
+			if err != nil {
+				d.serverError(w, r, err)
+				return
+			}
+		} else {
+			v = unconfiguredDockerView(acc.Login)
 		}
 		p.Docker = append(p.Docker, v)
-		n, err := d.npmStatus(ctx, a)
-		if err != nil {
-			d.serverError(w, r, err)
-			return
+
+		n := &npmView{Account: acc.Login}
+		if a, ok := npmByOwner[acc.OwnerID]; ok {
+			n.Config = &npmConfig{Scope: a.Scope, Registry: a.Registry, UpdatedBy: a.UpdatedBy, UpdatedAt: a.UpdatedAt}
 		}
 		p.Npm = append(p.Npm, n)
 	}
