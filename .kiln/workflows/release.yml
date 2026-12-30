@@ -65,8 +65,6 @@ jobs:
       - { name: gocache, env: GOCACHE }
     env:
       GOTOOLCHAIN: local
-      GOMAXPROCS: "2"
-      GOFLAGS: "-p=2"
       CGO_ENABLED: "0"
       TARGETOS: ${{ matrix.os }}
       TARGETARCH: ${{ matrix.arch }}

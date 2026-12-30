@@ -432,11 +432,15 @@ kiln cloud gcp import --from-gcloud --auth-mode service_account_key \
 
 #### 分层制作 Golden Image（Windows 与 Linux）
 
-镜像只固化变动少、安装慢的操作系统与系统级工具链；**不要把 `kiln-runner` 写死在镜像里**。模板配置 `runner_download_url` 后，VM 启动脚本在缺少 `kiln-runner` 时自动下载对应平台二进制，runtime 默认由 Runner 按仓库 `.kiln/runtimes.lock` 动态安装并支持 `[runtime_sources]`（可通过模板 `startup_extra` 预写 `config.toml`）。这样升级 Runner 或工具链版本无需重做镜像。
+镜像固化操作系统与系统级工具链；模板配置 `runner_download_url` 后，VM 启动脚本在缺少 `kiln-runner` 时自动下载对应平台二进制，runtime 默认由 Runner 按仓库 `.kiln/runtimes.lock` 动态安装并支持 `[runtime_sources]`（可通过模板 `startup_extra` 预写 `config.toml`）。追求极限冷启动速度时，可按下方要点制作**预烤基础镜像**（镜像升级时随主版本一并刷新）。
 
-- **可选预装工具链（只读回查）**：若团队长期固定少量核心工具链版本，可在制作镜像时预先安装到系统盘 `$KILN_RUNNER_DIR/rt/<sha256>`（含 `.kiln-runtime.json` 标记）。模板开启 `--cache-disk`（`KILN_CACHE_DIR != KILN_RUNNER_DIR`）后，Runner 优先查数据盘 `KILN_CACHE_DIR/rt/<sha256>`，未命中时自动只读回查系统盘预装目录（按锁定 SHA-256 强校验、不修改 mtime、不参与缓存 GC），即使超过 12 小时缓存盘回收销毁，常用工具链仍可秒级复用；仓库升级新版本时则自动落盘到数据盘无缝兼容。
+- **预烤快启动基础镜像要点（Linux）**：
+  - 预装 `kiln-runner` 至 `/usr/local/bin/kiln-runner`（同时保留模板 `runner_download_url` 兜底，免除每次开机下载耗时）；
+  - 预写 `/etc/docker/daemon.json` 为 `{"data-root":"/var/lib/kiln-cache/docker"}` 并禁用 `docker.service` 与 `docker.socket` 开机自启（`systemctl disable docker.service docker.socket`），配合缓存盘挂盘脚本走免停启快路径；
+  - 在系统盘 `$KILN_RUNNER_DIR/rt/<sha256>` 预放常用只读 runtime（带 `.kiln-runtime.json` 标记），开启缓存盘后 Runner 优先查数据盘 `KILN_CACHE_DIR/rt/<sha256>`，未命中时自动只读回查系统盘（按锁定 SHA-256 强校验、不修改 mtime、不参与缓存 GC），即使缓存盘超过 12 小时销毁仍可秒级复用；
+  - 启用持久化缓存盘后，Linux 系统盘配置 `20–30GB`（`disk_size_gb`）即可，toolcache、源码镜像、CAS 与 Docker 镜像层全部落入缓存数据盘。
 - **开启缓存盘后的自动挂盘与自愈**（自动注入在 `startup_extra` **之前**，失败时记录警告并降级系统盘，不阻断启动）：
-  - **Linux**：等待 `/dev/disk/by-id/google-kiln-cache`（最多 30 秒），首次自动 `mkfs.ext4 -F -L kiln-cache`，复用时执行 `e2fsck -p`（严重损坏则重格式化），以 `noatime` 挂载至 `/var/lib/kiln-cache` 并导出 `KILN_CACHE_DIR=/var/lib/kiln-cache/kiln`；若镜像装有 `dockerd`，自动停止 Docker、幂等合并写 `/etc/docker/daemon.json` 将 `data-root` 迁至 `/var/lib/kiln-cache/docker` 并重启（遇脏元数据启动失败自动清空目录重试一次），基础镜像层与 BuildKit 持久化缓存卷均落在数据盘。
+  - **Linux**：等待 `/dev/disk/by-id/google-kiln-cache`（最多 30 秒），首次自动 `mkfs.ext4 -F -L kiln-cache`，复用时执行 `e2fsck -p`（严重损坏则重格式化），以 `noatime` 挂载至 `/var/lib/kiln-cache` 并导出 `KILN_CACHE_DIR=/var/lib/kiln-cache/kiln`。若镜像装有 `dockerd`：当 `/etc/docker/daemon.json` 已指向 `/var/lib/kiln-cache/docker` 且 `docker.service` 与 `docker.socket` 均未运行时，走预烤快路径直接一次性 `systemctl start docker.service`；否则停止运行中的 Docker、幂等合并写 `/etc/docker/daemon.json` 再启动（两条路径均保留遇脏元数据启动失败自动清空目录重试一次的自愈兜底）。基础镜像层与 BuildKit 持久化缓存卷均落在数据盘。
   - **Windows**：按非引导/系统盘、精确容量、`KILN-CACHE` 卷标与 GCE 元数据 `deviceName` 唯一校验匹配缓存盘（最多等待 30 秒），多盘歧义或非 `KILN-CACHE` 外来盘均 fail-closed 告警降级系统盘、绝不误清；首次对 RAW 新盘初始化 GPT 并格式化 NTFS（卷标 `KILN-CACHE`），优先绑定 `K:`（被占用则沿用现有盘符）并做探写自愈，自动执行 `Add-MpPreference -ExclusionPath "<盘符>:\"` 将缓存盘加入 Windows Defender 排除列表，并导出 `$env:KILN_CACHE_DIR=<盘符>:\kiln`。
 - **Windows（MSVC / Git / pwsh）**：
   - *从现有 Windows 磁盘切镜像*：在 GCP 启动基础 Windows Server VM，按默认路径安装 Git for Windows、PowerShell 7（`pwsh`）与 Visual Studio C++ Build Tools（含 `vcvarsall.bat` 与 Windows SDK），清理个人凭据与临时文件后执行 `GCESysprep` 关机，再从系统盘切出镜像：
@@ -446,7 +450,7 @@ kiln cloud gcp import --from-gcloud --auth-mode service_account_key \
     ```
   - *Packer 自动化*：用 Packer `googlecompute` builder 基于 `windows-server-2022` 无人值守安装上述工具并产出同一 image family，模板的 `image` 填 `projects/<PROJECT_ID>/global/images/family/kiln-win-msvc`。
 - **Linux（Docker / BuildKit / Git）**：
-  - 基于 Debian/Ubuntu 最小镜像安装 `git`、`curl`、`ca-certificates` 与 Docker Engine（启用 `docker` 服务；需要 `buildkit: true` 时在 `startup_extra` 写入 `config.toml` 的 `buildkit = true`），清理包缓存与 SSH 主机密钥后切盘或用 Packer 产出 image family。
+  - 基于 Debian/Ubuntu 最小镜像安装 `git`、`curl`、`ca-certificates` 与 Docker Engine（搭配缓存盘走预烤快路径时预写 `/etc/docker/daemon.json` 并禁用 `docker` 开机自启；需要 `buildkit: true` 时在 `startup_extra` 写入 `config.toml` 的 `buildkit = true`），清理包缓存与 SSH 主机密钥后切盘或用 Packer 产出 image family。
 - 模板的 `zones` 建议填写同一 region 下 2–3 个可用区（如 `["us-central1-a", "us-central1-b", "us-central1-c"]`），某可用区 Spot 库存不足时自动回退到其余可用区。
 
 #### `kiln-runner run-ephemeral`

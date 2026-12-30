@@ -1867,6 +1867,8 @@ func TestCacheDiskStartupScriptsLinuxAndWindows(t *testing.T) {
 			"command -v dockerd",
 			"/var/lib/kiln-cache/docker",
 			"/etc/docker/daemon.json",
+			"kiln_docker_daemon_json_ready",
+			"kiln_configure_docker_cache_root",
 			"systemctl stop docker.service docker.socket",
 			"systemctl start docker.service",
 			"data-root",
@@ -1885,6 +1887,7 @@ func TestCacheDiskStartupScriptsLinuxAndWindows(t *testing.T) {
 		}
 
 		assertLinuxDaemonJSONMerge(t, script)
+		assertLinuxDockerFastPathAndFallback(t, script)
 	})
 
 	t.Run("Windows 挂盘与自愈在 startup_extra 之前", func(t *testing.T) {
@@ -2016,6 +2019,166 @@ func assertLinuxDaemonJSONMerge(t *testing.T, script string) {
 	if merged["data-root"] != "/var/lib/kiln-cache/docker" || merged["log-driver"] != "json-file" || merged["mtu"] != float64(1460) {
 		t.Fatalf("daemon.json 合并未保留原有字段或未写入 data-root：%v", merged)
 	}
+}
+
+func runLinuxDockerCacheCase(t *testing.T, bashPath, helpersDef, daemonContent, activeUnits string, failFirstStart bool) (calls []string, finalDaemon, dockerRoot string, staleLeft bool) {
+	t.Helper()
+	tmpDir := t.TempDir()
+	binDir := filepath.Join(tmpDir, "bin")
+	etcDir := filepath.Join(tmpDir, "etc-docker")
+	dockerRoot = filepath.Join(tmpDir, "docker-root")
+	logFile := filepath.Join(tmpDir, "systemctl.log")
+	failFlag := filepath.Join(tmpDir, "fail-once")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dockerRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleMarker := filepath.Join(dockerRoot, "stale-layer")
+	if err := os.WriteFile(staleMarker, []byte("dirty"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	daemonPath := filepath.Join(etcDir, "daemon.json")
+	if daemonContent != "" {
+		if err := os.MkdirAll(etcDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rendered := strings.ReplaceAll(daemonContent, "__DOCKER_ROOT__", dockerRoot)
+		if err := os.WriteFile(daemonPath, []byte(rendered), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if failFirstStart {
+		if err := os.WriteFile(failFlag, []byte("1"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeStub := func(name, body string) {
+		p := filepath.Join(binDir, name)
+		if err := os.WriteFile(p, []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeStub("dockerd", "exit 0\n")
+	writeStub("systemctl", fmt.Sprintf(`
+if [ "${1:-}" = "is-active" ]; then
+  unit="${3:-}"
+  case " %s " in
+    *" $unit "*) exit 0 ;;
+    *) exit 3 ;;
+  esac
+fi
+echo "$*" >> %s
+if [ "${1:-}" = "start" ] && [ -f %s ]; then
+  rm -f %s
+  exit 1
+fi
+exit 0
+`, activeUnits, bashQuote(logFile), bashQuote(failFlag), bashQuote(failFlag)))
+
+	snippet := "set -euo pipefail\nexport PATH=" + bashQuote(binDir) + ":\"$PATH\"\n" +
+		helpersDef + "\nkiln_configure_docker_cache_root " + bashQuote(daemonPath) + " " + bashQuote(dockerRoot) + "\n"
+	cmd := exec.CommandContext(t.Context(), bashPath, "-c", snippet)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("执行 kiln_configure_docker_cache_root 失败：%v\n%s", err, out)
+	}
+
+	if b, err := os.ReadFile(logFile); err == nil {
+		for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
+			if line != "" {
+				calls = append(calls, line)
+			}
+		}
+	}
+	if b, err := os.ReadFile(daemonPath); err == nil {
+		finalDaemon = string(b)
+	}
+	_, statErr := os.Stat(staleMarker)
+	staleLeft = statErr == nil
+	return calls, finalDaemon, dockerRoot, staleLeft
+}
+
+func assertLinuxDockerFastPathAndFallback(t *testing.T, script string) {
+	t.Helper()
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		return
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		return
+	}
+
+	startFn := strings.Index(script, "kiln_docker_daemon_json_ready()")
+	endFn := strings.Index(script, "kiln_setup_cache_disk()")
+	if startFn < 0 || endFn <= startFn {
+		t.Fatalf("未找到 Docker 缓存盘配置函数定义")
+	}
+	helpersDef := script[startFn:endFn]
+
+	t.Run("预烤镜像快路径跳过 stop 与重写 daemon.json 直接启动", func(t *testing.T) {
+		const rawTemplate = `{"data-root":"__DOCKER_ROOT__","log-driver":"json-file"}`
+		calls, finalDaemon, dockerRoot, staleLeft := runLinuxDockerCacheCase(t, bashPath, helpersDef, rawTemplate, "", false)
+		wantCalls := []string{"start docker.service"}
+		if !slices.Equal(calls, wantCalls) {
+			t.Fatalf("预烤快路径调用序 = %v，期望 %v", calls, wantCalls)
+		}
+		wantDaemon := strings.ReplaceAll(rawTemplate, "__DOCKER_ROOT__", dockerRoot)
+		if finalDaemon != wantDaemon {
+			t.Fatalf("预烤快路径不应重写 daemon.json：got=%q want=%q", finalDaemon, wantDaemon)
+		}
+		if !staleLeft {
+			t.Fatalf("正常启动不应清空缓存目录")
+		}
+	})
+
+	t.Run("docker 已运行时即使 daemon.json 指向缓存盘仍走 stop 与回退重写", func(t *testing.T) {
+		calls, finalDaemon, _, staleLeft := runLinuxDockerCacheCase(t, bashPath, helpersDef, `{"data-root":"__DOCKER_ROOT__","log-driver":"json-file"}`, "docker.service", false)
+		wantCalls := []string{"stop docker.service docker.socket", "start docker.service"}
+		if !slices.Equal(calls, wantCalls) {
+			t.Fatalf("docker 已运行时调用序 = %v，期望 %v", calls, wantCalls)
+		}
+		if !strings.Contains(finalDaemon, `"data-root"`) || !strings.Contains(finalDaemon, `"log-driver"`) {
+			t.Fatalf("回退路径应合并写入 daemon.json：%s", finalDaemon)
+		}
+		if !staleLeft {
+			t.Fatalf("正常启动不应清空缓存目录")
+		}
+	})
+
+	t.Run("docker.socket 已激活时回退 stop 并重写 daemon.json", func(t *testing.T) {
+		calls, finalDaemon, _, _ := runLinuxDockerCacheCase(t, bashPath, helpersDef, `{"mtu":1460}`, "docker.socket", false)
+		wantCalls := []string{"stop docker.service docker.socket", "start docker.service"}
+		if !slices.Equal(calls, wantCalls) {
+			t.Fatalf("docker.socket 激活时调用序 = %v，期望 %v", calls, wantCalls)
+		}
+		if !strings.Contains(finalDaemon, `"data-root"`) || !strings.Contains(finalDaemon, `"mtu": 1460`) {
+			t.Fatalf("回退路径应合并写入 daemon.json：%s", finalDaemon)
+		}
+	})
+
+	t.Run("未预烤镜像缺失 daemon.json 且 docker 未运行时跳过 stop 并写入配置", func(t *testing.T) {
+		calls, finalDaemon, _, _ := runLinuxDockerCacheCase(t, bashPath, helpersDef, "", "", false)
+		wantCalls := []string{"start docker.service"}
+		if !slices.Equal(calls, wantCalls) {
+			t.Fatalf("未预烤且 docker 未运行时调用序 = %v，期望 %v", calls, wantCalls)
+		}
+		if !strings.Contains(finalDaemon, `"data-root"`) {
+			t.Fatalf("应自动生成含 data-root 的 daemon.json：%s", finalDaemon)
+		}
+	})
+
+	t.Run("启动失败时保留清盘并重试一次的自愈兜底", func(t *testing.T) {
+		calls, _, _, staleLeft := runLinuxDockerCacheCase(t, bashPath, helpersDef, `{"data-root":"__DOCKER_ROOT__"}`, "", true)
+		wantCalls := []string{"start docker.service", "stop docker.service docker.socket", "start docker.service"}
+		if !slices.Equal(calls, wantCalls) {
+			t.Fatalf("启动失败自愈调用序 = %v，期望 %v", calls, wantCalls)
+		}
+		if staleLeft {
+			t.Fatalf("启动失败重试前应清空 docker_root 内脏数据")
+		}
+	})
 }
 
 func TestDriverParseTemplateCacheConfig(t *testing.T) {

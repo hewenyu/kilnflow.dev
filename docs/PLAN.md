@@ -13,6 +13,7 @@
 | [04 [K-CI-EXEC]](spec/04-ci-exec.md) | CI Job 生命周期、租约与 epoch、统一调度、Runner 执行器、源码凭据与 `runner.v1` |
 | [05 [K-CI-STORE]](spec/05-ci-store.md) | CAS 存储、12 小时保留与 GC、action key 缓存、Runtime 体系与 CI Runner 自升级（C10、C16） |
 | [06 [K-GH-REL]](spec/06-github-release.md) | GitHub 事件与对账、Check Run、多目标发布、合并队列（C17）、自动打 tag 与自动入队（C18）、外部写操作至多一次（C19） |
+| [07 [K-CI-AUTOSCALE]](spec/07-ci-autoscale.md) | 多云弹性扩缩容、拆项成本核算、主动空闲回收、持久化缓存数据盘与预烤镜像快启动 |
 | [10 [K-PRODUCT]](spec/10-product.md) | 产品定位、用户场景与 Dashboard 信息架构 |
 
 面向使用者的手册不在 `spec/`：workflow 语法见 [WORKFLOW.md](WORKFLOW.md)，部署与使用见 [DEPLOY.md](DEPLOY.md)，上传协议见 [UPLOAD-PROTOCOL.md](UPLOAD-PROTOCOL.md)，Dashboard 的视觉与组件契约见 [DESIGN.md](../DESIGN.md)，界面多语言见 [I18N.md](I18N.md)。
@@ -37,7 +38,7 @@
 | #13.1–#13.3、#13.5 | GitHub 集成 | [06 [K-GH-REL]](spec/06-github-release.md) |
 | #13.4、#13.6–#13.9 | 发布 | [06 [K-GH-REL]](spec/06-github-release.md)、[UPLOAD-PROTOCOL.md](UPLOAD-PROTOCOL.md) |
 | #14、#32 | 调度算法、统一 CI 调度核心 | [04 [K-CI-EXEC]](spec/04-ci-exec.md) |
-| #15 | Provider 与多云弹性扩缩容 | [04 [K-CI-EXEC]](spec/04-ci-exec.md)（§2.3）、[DEPLOY.md](DEPLOY.md)（§5.6） |
+| #15 | Provider 与多云弹性扩缩容 | [07 [K-CI-AUTOSCALE]](spec/07-ci-autoscale.md)、[DEPLOY.md](DEPLOY.md)（§5.6） |
 | #16 | 安全模型 | [02 [K-ARCH-01]](spec/02-arch.md) |
 | #17.1 | 环境规范化与确定性打包 | [04 [K-CI-EXEC]](spec/04-ci-exec.md) |
 | #18.5 | Dashboard | [10 [K-PRODUCT]](spec/10-product.md)；日志见 [05 [K-CI-STORE]](spec/05-ci-store.md) |
@@ -47,4 +48,4 @@
 | #27 | Runner 自升级 | [05 [K-CI-STORE]](spec/05-ci-store.md) |
 | #28、#29 | 合并队列、自动打 tag 与自动入队、外部写操作至多一次 | [06 [K-GH-REL]](spec/06-github-release.md) |
 
-没有规格的章节对应的能力未实现或已移除：#17 的签名、provenance、SBOM 与复现校验、#18 的指标、告警、通知与云厂商真实账单对账（基于运行时长的月度估算用量见 [04 [K-CI-EXEC]](spec/04-ci-exec.md)、[10 [K-PRODUCT]](spec/10-product.md)）、#19 的形式化验证与确定性模拟、#12 的自研 runtime bootstrap，以及 #26、#30、#31（内置 AI 审计与报告库、CI/AI 领域拆分）。
+没有规格的章节对应的能力未实现或已移除：#17 的签名、provenance、SBOM 与复现校验、#18 的指标、告警、通知与云厂商真实账单对账（基于运行时长的月度估算用量见 [07 [K-CI-AUTOSCALE]](spec/07-ci-autoscale.md)、[10 [K-PRODUCT]](spec/10-product.md)）、#19 的形式化验证与确定性模拟、#12 的自研 runtime bootstrap，以及 #26、#30、#31（内置 AI 审计与报告库、CI/AI 领域拆分）。
