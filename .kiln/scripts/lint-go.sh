@@ -9,10 +9,36 @@ CROSS_LINTERS="${CROSS_LINTERS:-govet,unconvert,ineffassign,errcheck,gosec}"
 read -r -a tool_args <<< "$GOLANGCI_TOOL"
 bin="$(env -u GOOS -u GOARCH go tool -n "${tool_args[@]}")"
 
+detect_cgroup_cpus() {
+  local root="${1:-/sys/fs/cgroup}"
+  local quota="" period=""
+  if [ -r "$root/cpu.max" ]; then
+    read -r quota period _ <"$root/cpu.max" || true
+  elif [ -r "$root/cpu/cpu.cfs_quota_us" ] && [ -r "$root/cpu/cpu.cfs_period_us" ]; then
+    read -r quota _ <"$root/cpu/cpu.cfs_quota_us" || true
+    read -r period _ <"$root/cpu/cpu.cfs_period_us" || true
+  fi
+  case "$quota:$period" in
+    *[!0-9:]*|:*|*:) return 1 ;;
+  esac
+  if [ "$quota" -le 0 ] || [ "$period" -le 0 ]; then
+    return 1
+  fi
+  local c=$((quota / period))
+  if [ "$c" -lt 1 ]; then
+    c=1
+  fi
+  echo "$c"
+}
+
 cpus="${GOMAXPROCS:-${KILN_CPU_COUNT:-}}"
 case "$cpus" in
   ''|*[!0-9]*|0)
-    cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+    host_cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+    cpus="$host_cpus"
+    if cg_cpus="$(detect_cgroup_cpus /sys/fs/cgroup)" && [ "$cg_cpus" -lt "$cpus" ]; then
+      cpus="$cg_cpus"
+    fi
     ;;
 esac
 
