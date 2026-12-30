@@ -60,7 +60,21 @@ func (l *Store) lock(attempt int64) func() {
 // offset 无效时返回的错误包装 ErrBadOffset。
 func (l *Store) Append(attempt, offset int64, data []byte) (int64, error) {
 	defer l.lock(attempt)()
-	f, err := os.OpenFile(l.path(attempt), os.O_CREATE|os.O_RDWR, 0o600)
+	if offset < 0 {
+		var size int64
+		if st, err := os.Stat(l.path(attempt)); err == nil {
+			size = st.Size()
+		}
+		return size, fmt.Errorf("%w：不能为负数（%d）", ErrBadOffset, offset)
+	}
+	flags := os.O_RDWR
+	if offset == 0 {
+		flags |= os.O_CREATE
+	}
+	f, err := os.OpenFile(l.path(attempt), flags, 0o600)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, fmt.Errorf("%w：日志不连续，已有 0 字节，收到 offset %d", ErrBadOffset, offset)
+	}
 	if err != nil {
 		return 0, err
 	}

@@ -579,3 +579,98 @@ func (p *pausedTailReader) Read(b []byte) (int, error) {
 		return 0, io.EOF
 	}
 }
+
+func TestFSStoreRemoveStaleUploadConcurrencyAndBounds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := &FSStore{Root: t.TempDir()}
+
+	// 1. 并发 AppendUpload 持锁刷新 mtime 时，RemoveStaleUpload 必须等锁复查 mtime 且不误删活跃会话。
+	payload := []byte("0123456789")
+	digest := Digest(payload)
+	id, err := s.CreateUpload(ctx, digest, int64(len(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadPath, _, err := s.uploadPath(digest, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-3 * time.Hour)
+	if err := os.Chtimes(uploadPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	cutoff := time.Now().Add(-time.Hour)
+
+	paused := make(chan struct{})
+	release := make(chan struct{})
+	reader := &pausedTailReader{
+		head:    payload[:3],
+		tail:    payload[3:6],
+		onPause: func() { close(paused) },
+		release: release,
+	}
+	appendDone := make(chan error, 1)
+	go func() {
+		_, _, err := s.AppendUpload(ctx, digest, id, 0, 6, reader)
+		appendDone <- err
+	}()
+	<-paused
+
+	type removeRes struct {
+		size    int64
+		removed bool
+		err     error
+	}
+	removeCh := make(chan removeRes, 1)
+	go func() {
+		sz, ok, err := s.RemoveStaleUpload(ctx, uploadPath, cutoff)
+		removeCh <- removeRes{size: sz, removed: ok, err: err}
+	}()
+	select {
+	case r := <-removeCh:
+		close(release)
+		t.Fatalf("RemoveStaleUpload 在 AppendUpload 持锁期间提前返回：%+v", r)
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+
+	if err := <-appendDone; err != nil {
+		t.Fatalf("AppendUpload：%v", err)
+	}
+	if r := <-removeCh; r.err != nil || r.removed {
+		t.Fatalf("刚刷新 mtime 的活跃临时文件不应被删除：%+v", r)
+	}
+	if off, _, err := s.UploadOffset(ctx, digest, id); err != nil || off != 6 {
+		t.Fatalf("活跃临时文件应保留 6 字节：off=%d err=%v", off, err)
+	}
+
+	// 2. 真正超期的临时文件被删除并返回字节大小。
+	if err := os.Chtimes(uploadPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	sz, removed, err := s.RemoveStaleUpload(ctx, uploadPath, cutoff)
+	if err != nil || !removed || sz != 6 {
+		t.Fatalf("超期临时文件清理结果 = (%d, %v, %v)，期望 (6, true, nil)", sz, removed, err)
+	}
+	if _, _, err := s.UploadOffset(ctx, digest, id); !errors.Is(err, ErrUploadNotFound) {
+		t.Fatalf("删除后会话应不存在：%v", err)
+	}
+
+	// 3. 拒绝越界路径或非 .upload-* 路径。
+	committedPath, err := s.Path(digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		committedPath,
+		filepath.Join(s.Root, ".upload-escape"),
+		filepath.Join(s.Root, "sha256", ".upload-root"),
+		filepath.Join(s.Root, "sha256", "zz", ".upload-badshard"),
+		filepath.Join(s.Root, "sha256", "aa", "nested", ".upload-deep"),
+	} {
+		if _, _, err := s.RemoveStaleUpload(ctx, bad, time.Now()); !errors.Is(err, ErrInvalidUpload) {
+			t.Errorf("非法路径 %q 应返回 ErrInvalidUpload，实际 %v", bad, err)
+		}
+	}
+}

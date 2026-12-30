@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/randtoken"
 )
@@ -205,6 +206,50 @@ func (s *FSStore) AbortUpload(ctx context.Context, digest, uploadID string) erro
 		return err
 	}
 	return nil
+}
+
+func (s *FSStore) validUploadFilePath(p string) (string, bool) {
+	clean := filepath.Clean(p)
+	root := filepath.Join(s.Root, "sha256")
+	dir := filepath.Dir(clean)
+	if filepath.Dir(dir) != root || !isShardDir(filepath.Base(dir)) {
+		return "", false
+	}
+	name := filepath.Base(clean)
+	if !strings.HasPrefix(name, tempPrefix) || name == tempPrefix {
+		return "", false
+	}
+	return clean, true
+}
+
+// RemoveStaleUpload 在会话锁下复查未提交临时文件的修改时间，仅当仍早于 cutoff 时删除并返回文件大小。
+func (s *FSStore) RemoveStaleUpload(ctx context.Context, path string, cutoff time.Time) (int64, bool, error) {
+	clean, ok := s.validUploadFilePath(path)
+	if !ok {
+		return 0, false, fmt.Errorf("%w：非法的上传临时文件路径 %q", ErrInvalidUpload, path)
+	}
+	unlock, err := s.lockUpload(ctx, clean)
+	if err != nil {
+		return 0, false, err
+	}
+	defer unlock()
+	st, err := os.Stat(clean)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	if !st.Mode().IsRegular() || !st.ModTime().Before(cutoff) {
+		return 0, false, nil
+	}
+	if err := os.Remove(clean); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	return st.Size(), true, nil
 }
 
 // AppendUpload 向上传会话的 offset 处追加分片；全部字节写完后校验完整对象的 sha256 并原子改名到位。

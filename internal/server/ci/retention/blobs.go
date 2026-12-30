@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 )
+
+const tempUploadRetention = 2 * time.Hour
 
 // 产物的标记-清除（PLAN #10.4）。
 //
@@ -160,8 +161,9 @@ func (c *Collector) deleteBlob(ctx context.Context, digest string, cutoff time.T
 }
 
 // adoptOrphans 处理存储中没有 blobs 记录的文件：早于 cutoff 的对象按文件时间登记到 blobs（随后按同样的规则清除），
-// 早于 cutoff 的上传临时文件直接删除。没有记录的对象是写入文件后记录失败留下的。
+// 早于临时上传保留期的未提交临时文件在会话锁下复查修改时间后删除。没有记录的对象是写入文件后记录失败留下的。
 func (c *Collector) adoptOrphans(ctx context.Context, cutoff time.Time, res *Result) error {
+	tempCutoff := cutoff.Add(c.cfg.Retention - min(c.cfg.Retention, tempUploadRetention))
 	var (
 		digests []string
 		sizes   []int64
@@ -178,14 +180,27 @@ func (c *Collector) adoptOrphans(ctx context.Context, cutoff time.Time, res *Res
 		return err
 	}
 	err := c.cas.Walk(ctx, func(o cas.Object) error {
-		if !o.ModTime.Before(cutoff) {
+		if o.Digest == "" {
+			if !o.ModTime.Before(tempCutoff) {
+				return nil
+			}
+			size, removed, err := c.cas.RemoveStaleUpload(ctx, o.Path, tempCutoff)
+			if err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
+				if c.log != nil {
+					c.log.Warn("清理过期上传临时文件失败", "path", o.Path, "err", err)
+				}
+				return nil
+			}
+			if removed {
+				res.Blobs++
+				res.BlobBytes += size
+			}
 			return nil
 		}
-		if o.Digest == "" {
-			if err := os.Remove(o.Path); err == nil {
-				res.Blobs++
-				res.BlobBytes += o.Size
-			}
+		if !o.ModTime.Before(cutoff) {
 			return nil
 		}
 		digests, sizes, times = append(digests, o.Digest), append(sizes, o.Size), append(times, o.ModTime)

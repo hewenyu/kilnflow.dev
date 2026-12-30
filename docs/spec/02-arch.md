@@ -133,7 +133,7 @@
 
 ### 5.5 自托管 OIDC 与弹性云凭据
 
-* **自托管 OIDC Issuer（`internal/server/oidc`）**：公开暴露只读发现文档（`/oidc/.well-known/openid-configuration`）与公钥集（`/oidc/jwks.json`），生产要求 `KILN_PUBLIC_URL` 为 `https://`；RS256 私钥按需生成并以 `KILN_MASTER_KEY` 经 `secretbox` 信封加密存入 `oidc_signing_keys`，支持 `active`/`retiring` 双公钥平滑轮换与静态 JWKS 离线导出（`kiln cloud oidc jwks`）。
+* **自托管 OIDC Issuer（`internal/server/oidc`）**：公开暴露只读发现文档（`/oidc/.well-known/openid-configuration`）与公钥集（`/oidc/jwks.json`），生产要求 `KILN_PUBLIC_URL` 为 `https://`；RS256 私钥按需生成并以 `KILN_MASTER_KEY` 经 `secretbox` 信封加密存入 `oidc_signing_keys`，支持 `active`/`retiring` 双公钥平滑轮换（非 `active` 清空私钥密文、超期 `retired` 由 retention 删除）与静态 JWKS 离线导出（`kiln cloud oidc jwks`）。
 * **云账号凭据与身份隔离（`internal/cloud/gcp`）**：支持无密钥 WIF（`wif_oidc`：短命 RS256 JWT 经 STS 与 `iamcredentials` 模拟控制面专用 SA）与服务账号密钥（`service_account_key`：经 `secretbox` 按 `cloud_provider:<id>` AAD 信封加密存储，只写不读）。控制面 SA 与临时 VM 挂载的 `vm_service_account_email`（默认空）物理隔离，CI 任务无法获取控制面云凭据；配置与导入见 [DEPLOY.md](../DEPLOY.md)。
 
 

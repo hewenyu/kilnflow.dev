@@ -142,7 +142,11 @@ func (j *job) run(parent context.Context) {
 		return
 	}
 	if err := j.complete(parent, res); err != nil {
-		logger.Error("提交结果失败", "err", err)
+		if errors.Is(err, runnerkit.ErrStale) {
+			logger.Warn("提交结果被拒（attempt 已结束或 epoch 已过期）", "err", err)
+		} else {
+			logger.Error("提交结果失败", "err", err)
+		}
 		return
 	}
 	logger.Info("执行结束", "outcome", res.outcome.String(), "duration", time.Since(start).Round(time.Second))

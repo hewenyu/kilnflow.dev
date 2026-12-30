@@ -756,3 +756,46 @@ func TestArchivedEphemeralRunnerIgnored(t *testing.T) {
 		t.Fatalf("等待原因不应提及已归档临时 Runner：%q", s.SkipReason)
 	}
 }
+
+// TestExclusiveSigningWithoutSecrets：仅声明 signing（无 secrets）的 host job 在真实 PG 账本中也必须计入 Exclusive，
+// 阻止在同一 Native Runner 上并发调度第二个 job。
+func TestExclusiveSigningWithoutSecrets(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	native := h.addNative(func(o *nativeOpts) {
+		o.platforms = []string{"darwin/arm64"}
+		o.executors = []string{"host", workflow.CapSigning}
+		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 8, Memory: 16 * gib}, MaxJobs: 4}
+	})
+	signingJob := h.pendingJob(func(j *jobRow) {
+		j.spec.Platform = "darwin/arm64"
+		j.spec.Executor = workflow.ExecutorHost
+		j.spec.Container = ""
+		j.spec.Signing = &workflow.Signing{ProvisioningProfiles: []string{"profiles/app.mobileprovision"}}
+	})
+	secondJob := h.pendingJob(func(j *jobRow) {
+		j.spec.Platform = "darwin/arm64"
+		j.spec.Executor = workflow.ExecutorHost
+		j.spec.Container = ""
+	})
+
+	if got := claimedIDs(h.acquireNative(native, 2)); !slices.Equal(got, []int64{signingJob}) {
+		t.Fatalf("首次领取应仅领取独占 signing job %d，实际 %v", signingJob, got)
+	}
+	if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+		natives, err := loadNatives(h.ctx, tx, nil)
+		if err != nil {
+			return err
+		}
+		got := natives[native.Runner.ID]
+		if got == nil || got.Exclusive != 1 || got.Running != 1 {
+			t.Fatalf("loadNatives 账本 = %+v，期望 Running=1 Exclusive=1", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if res := h.acquireNative(native, 2); len(res.Claims) != 0 {
+		t.Fatalf("独占 signing job 运行期间不应再并发调度第二个 job %d：%+v", secondJob, claimedIDs(res))
+	}
+}

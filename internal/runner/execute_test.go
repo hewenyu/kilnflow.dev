@@ -794,11 +794,30 @@ func TestExecuteEffectsConfirmsStepStart(t *testing.T) {
 	})
 }
 
-// 提交结果时 epoch 已过期（例如 sweeper 已经回收了 attempt）：不再重试。
+type lockedLogBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedLogBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedLogBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// 提交结果时 epoch 已过期（例如 sweeper 已经回收了 attempt）：不再重试且按 Warn 记录日志。
 func TestExecuteCompleteStale(t *testing.T) {
 	t.Parallel()
 	fs := newFakeServer(t)
 	r := newTestRunner(t, fs)
+	var logs lockedLogBuf
+	r.log = slog.New(slog.NewTextHandler(&logs, nil))
 	fs.completeErrs = []error{rpcerr.StaleEpoch(), rpcerr.StaleEpoch()}
 	got, _ := runJob(t, r, fs, hostJob(1, bash("ok", "true")))
 	if got != nil {
@@ -809,6 +828,13 @@ func TestExecuteCompleteStale(t *testing.T) {
 	fs.mu.Unlock()
 	if rest != 1 {
 		t.Errorf("STALE_EPOCH 后又重试了（剩余注入的错误 %d 个，期望 1 个）", rest)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "提交结果被拒") {
+		t.Errorf("STALE_EPOCH 应按 WARN 记录提交结果被拒，实际日志：%s", out)
+	}
+	if strings.Contains(out, "level=ERROR") {
+		t.Errorf("STALE_EPOCH 不应记录 ERROR 级别日志，实际日志：%s", out)
 	}
 }
 

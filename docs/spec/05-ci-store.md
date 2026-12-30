@@ -40,9 +40,9 @@
 ### 1.3 GC 机制与 Runner 缓存布局
 
 * **Server GC（每小时）**：
-  1. run 行锁下删超期日志并记 `runs.purged_at`（与重跑互斥）；删过期 `action_cache`、events、outbox、注册令牌及残留 `publish/`；
+  1. run 行锁下删超期日志并记 `runs.purged_at`（与重跑互斥）；删过期 `action_cache`、events、outbox、注册令牌及非运行中残留 `publish/`；
   2. 只读快照内从未清理 job manifest 与有效缓存做可达性标记（读 manifest 出错则本轮不清除），行锁复查删不可达且 `last_ref_at` 过期对象；
-  3. 调领域 `Purger`：`autoscale.Store.Purge` 清理超期已结算（`billed_reported = true`）终态 `cloud_instances` 与已归档吊销无在途临时 `runners`（删前回填 `attempts.runner_name` 并清 `auth_nonces`/`enrollment_tokens.runner_id`；`cloud_usage_monthly` 永不清理），并将 `last_used_at` 超期 `idle` 缓存盘标 `deleting`（唤醒 `notify.Hub` 触发控制器删云盘）及物理清理超期 `deleted`/`failed` 缓存盘元数据行；写审计 `retention.collect`。
+  3. 调领域 `Purger`：`autoscale.Store.Purge` 清理超期已结算（`billed_reported = true`）终态 `cloud_instances` 与已归档吊销无在途临时 `runners`（删前回填 `attempts.runner_name` 并清 `auth_nonces`/`enrollment_tokens.runner_id`；`cloud_usage_monthly` 永不清理），并将 `last_used_at` 超期 `idle` 缓存盘标 `deleting`（唤醒 `notify.Hub` 触发控制器删云盘）及物理清理超期 `deleted`/`failed` 缓存盘元数据行；`oidc.Issuer.Purge` 归档并清理超期 `retired` 密钥；写审计 `retention.collect`。
 * **Runner 统一缓存目录与本地 GC**：
   * **目录隔离**：`cache_dir`（`config.toml`）> `KILN_CACHE_DIR` > 默认 `KILN_RUNNER_DIR`（`cfg.Dir`）；身份与运行态（`config.toml`、`runner.json`、`keys/`、`drain`、`logs/`、`bin/`、`work/`）留数据目录，全部缓存（`rt/`、`toolcache/`、`git/`、`cas/`、`buildkit/`、`images.json`、`gc.json`）落缓存目录，容量与磁盘水位（`80% → 65%`）按缓存目录所在卷计算。
   * **常驻与临时机 GC**：按保留期、容量阈值（`toolcache_max_size` 10Gi、`runtime_max_size` 5Gi、`cache_max_size`、磁盘水位）及远程 `kiln runner cache purge` 清理，仅操作白名单子目录、拒绝软链穿越，root 文件经无网络 `busybox:1.37` 容器删除。`run-ephemeral` 启动先做轻量崩溃恢复（清 `rt/` 半成品、`.buildctl-*`、`git/` 顶层及 `refs/` 锁、跨 `RunnerID` 的已停/创建/死亡 `dev.kiln.runner` 容器及孤儿网络/dangling 卷），仅 O(1) 水位超限才启动前同步 GC，否则直进 `Acquire`；从 `cache_dir/gc.json` 延续 `lastGC`，待队列空闲且满 1h 执行完整 GC 与清单上报。

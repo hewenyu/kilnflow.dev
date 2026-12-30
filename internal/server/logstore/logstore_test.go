@@ -143,8 +143,13 @@ func TestStore_Append(t *testing.T) {
 	t.Run("新日志从 offset 0 开始", func(t *testing.T) {
 		t.Parallel()
 		l := newStore(t)
-		if n, err := l.Append(7, 5, []byte("x")); err == nil || n != 0 {
-			t.Fatalf("新日志的 offset 不是 0 时应报错：%d, %v", n, err)
+		for _, off := range []int64{5, -1} {
+			if n, err := l.Append(7, off, []byte("x")); !errors.Is(err, ErrBadOffset) || n != 0 {
+				t.Fatalf("新日志的 offset=%d 应返回 ErrBadOffset：%d, %v", off, n, err)
+			}
+			if _, err := os.Stat(l.path(7)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("offset=%d 失败后不应留下 0 字节文件：%v", off, err)
+			}
 		}
 		if n, err := l.Append(7, 0, nil); err != nil || n != 0 {
 			t.Fatalf("空数据：%d, %v", n, err)
