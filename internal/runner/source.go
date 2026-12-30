@@ -193,32 +193,37 @@ func (r *Runner) fetchSource(ctx context.Context, src *runnerv1.Source, tokens g
 }
 
 func (r *Runner) fetchSourceWithRepos(ctx context.Context, src *runnerv1.Source, repos []string, tokens gitTokens, dest string, log *runnerkit.LogShipper) error {
+	_, _, err := r.fetchSourceWithReposHit(ctx, src, repos, tokens, dest, log)
+	return err
+}
+
+func (r *Runner) fetchSourceWithReposHit(ctx context.Context, src *runnerv1.Source, repos []string, tokens gitTokens, dest string, log *runnerkit.LogShipper) (hit, checked bool, err error) {
 	mu := r.repoLock(src.RepoId)
 	mu.Lock()
 	defer mu.Unlock()
 	mirror := r.cfg.cachePath(gitDirName, strconv.FormatInt(src.RepoId, 10)+".git")
 	if err := ensureBareMirror(ctx, mirror); err != nil {
-		return err
+		return false, false, err
 	}
 	runnerkit.Touch(mirror) // 记录最后使用的时间（gc.go）
 	has, err := commitInMirror(ctx, mirror, src.Sha)
 	if err != nil {
 		// 被取消而失败的不是镜像的问题
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return false, false, ctx.Err()
 		}
 		// 查不了不是缓存缺失：不签发，job 以本地镜像检查失败结束
-		return fmt.Errorf("检查 bare 镜像中有没有 %s 失败（本地镜像的问题，没有申请凭据）：%w", shorten.Hash(src.Sha), err)
+		return false, false, fmt.Errorf("检查 bare 镜像中有没有 %s 失败（本地镜像的问题，没有申请凭据）：%w", shorten.Hash(src.Sha), err)
 	}
 	if !has {
 		log.Printf("拉取 %s@%s", src.Repository, shorten.Hash(src.Sha))
 		if err := fetchCommit(ctx, mirror, src, tokens, log); err != nil {
-			return err
+			return false, true, err
 		}
 	}
 	out, err := git(ctx, mirror, "", "ls-tree", "-r", "-z", "--full-tree", src.Sha)
 	if err != nil {
-		return err
+		return has, true, err
 	}
 	allEntries := parseLsTree(out)
 	m := workflow.NewInputMatcher(src.Inputs)
@@ -230,17 +235,19 @@ func (r *Runner) fetchSourceWithRepos(ctx context.Context, src *runnerv1.Source,
 	}
 	if src.InputDigest != "" {
 		if d := actionkey.InputDigest(sel); d != src.InputDigest {
-			return fmt.Errorf("输入摘要不一致：本地 %s，Server %s", d, src.InputDigest)
+			return has, true, fmt.Errorf("输入摘要不一致：本地 %s，Server %s", d, src.InputDigest)
 		}
 	}
 	if err := checkout(ctx, mirror, sel, dest); err != nil {
-		return err
+		return has, true, err
 	}
 	mode := src.GetSubmodules()
 	if mode == workflow.SubmodulesTrue || mode == workflow.SubmodulesRecursive {
-		return r.checkoutSubmodules(ctx, mirror, src, repos, allEntries, sel, tokens, dest, log)
+		if err := r.checkoutSubmodules(ctx, mirror, src, repos, allEntries, sel, tokens, dest, log); err != nil {
+			return has, true, err
+		}
 	}
-	return nil
+	return has, true, nil
 }
 
 func ensureBareMirror(ctx context.Context, mirror string) error {

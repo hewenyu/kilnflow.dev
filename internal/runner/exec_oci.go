@@ -18,6 +18,7 @@ import (
 	"time"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
+	"github.com/hewenyu/kilnflow.dev/internal/bytesize"
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -33,6 +34,8 @@ const (
 	defaultContainerPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	// errorLogLines 是容器意外退出时，错误信息中附带的日志行数。
 	errorLogLines = 30
+	// exitCodeSIGKILL 是进程被 SIGKILL（常见于 OOM）终止时的 shell 退出码。
+	exitCodeSIGKILL = 137
 )
 
 // 容器中的固定路径。
@@ -97,6 +100,11 @@ type ociExec struct {
 	hostOS string
 	// gitCheckTimeout 是 checkGit 两步准备共用的总期限（ociGitPrepareTimeout；测试中缩短）。
 	gitCheckTimeout time.Duration
+	containerID     string
+	imageCacheHit   bool
+	peakMemoryBytes int64
+	oomKilled       bool
+	peakMemFn       func(containerID string) int64
 }
 
 type ociService struct {
@@ -258,8 +266,13 @@ func dockerOutput(ctx context.Context, docker string, args ...string) (string, e
 
 // ensureImage 在本地没有镜像时拉取。
 func (o *ociExec) ensureImage(ctx context.Context, image string, log *runnerkit.LogShipper) error {
+	_, err := o.ensureImageHit(ctx, image, log)
+	return err
+}
+
+func (o *ociExec) ensureImageHit(ctx context.Context, image string, log *runnerkit.LogShipper) (bool, error) {
 	if _, err := o.output(ctx, "image", "inspect", "--format", "{{.Id}}", image); err == nil {
-		return nil
+		return true, nil
 	}
 	log.Printf("拉取镜像 %s", image)
 	args := []string{"pull", "-q"}
@@ -267,12 +280,14 @@ func (o *ociExec) ensureImage(ctx context.Context, image string, log *runnerkit.
 		args = append(args, "--platform", o.platform)
 	}
 	_, err := o.output(ctx, append(args, image)...)
-	return err
+	return false, err
 }
 
 // prepareImage 读取镜像的 PATH（供 basePath 使用）和默认用户（供 cacheDomain 使用），需要在计算环境变量之前调用。
 func (o *ociExec) prepareImage(ctx context.Context, log *runnerkit.LogShipper) error {
-	if err := o.ensureImage(ctx, o.image, log); err != nil {
+	hit, err := o.ensureImageHit(ctx, o.image, log)
+	o.imageCacheHit = hit
+	if err != nil {
 		return err
 	}
 	u, err := o.output(ctx, "image", "inspect", "--format", "{{.Config.User}}", o.image)
@@ -327,9 +342,11 @@ func (o *ociExec) prepare(ctx context.Context, log *runnerkit.LogShipper) error 
 		return err
 	}
 	o.started = append(o.started, o.name)
-	if _, err := o.output(ctx, args...); err != nil {
+	cid, err := o.output(ctx, args...)
+	if err != nil {
 		return fmt.Errorf("启动容器：%w", err)
 	}
+	o.containerID = cid
 	// 检查宿主机目录确实挂载进了容器（colima / Docker Desktop 只共享部分目录）
 	if _, err := o.output(ctx, "exec", o.name, "test", "-f", ociTmp+"/"+marker); err != nil {
 		return fmt.Errorf("docker 看不到 Runner 的数据目录 %s（colima 默认只共享 $HOME；可以把 %s 放到 $HOME 下，或在 colima 的 mounts 中加入该目录）",
@@ -511,12 +528,85 @@ func (o *ociExec) run(ctx context.Context, s stepSpec, out io.Writer) (int, erro
 	if ctx.Err() != nil {
 		return -1, ctx.Err()
 	}
-	return exitStatus(werr)
+	code, err := exitStatus(werr)
+	if (err != nil || code == exitCodeSIGKILL) && o.inspectOOM(ctx) {
+		o.samplePeakMemory(ctx)
+		exitCode := code
+		if exitCode <= 0 {
+			exitCode = exitCodeSIGKILL
+		}
+		return exitCode, &userError{class: classUserOOM, exitCode: exitCode, msg: o.oomMessage()}
+	}
+	return code, err
+}
+
+func (o *ociExec) inspectOOM(ctx context.Context) bool {
+	if o.oomKilled {
+		return true
+	}
+	if !slices.Contains(o.started, o.name) {
+		return false
+	}
+	cctx, cancel := cleanupContext(ctx)
+	defer cancel()
+	out, err := o.output(cctx, "inspect", "--format", "{{.State.OOMKilled}}", o.name)
+	if err == nil && strings.EqualFold(out, "true") {
+		o.oomKilled = true
+	}
+	return o.oomKilled
+}
+
+func (o *ociExec) samplePeakMemory(ctx context.Context) {
+	if !slices.Contains(o.started, o.name) {
+		return
+	}
+	cid := o.containerID
+	if cid == "" && (o.peakMemFn != nil || runtime.GOOS == "linux") {
+		cctx, cancel := cleanupContext(ctx)
+		if out, err := o.output(cctx, "inspect", "--format", "{{.Id}}", o.name); err == nil {
+			cid = out
+			o.containerID = cid
+		}
+		cancel()
+	}
+	fn := o.peakMemFn
+	if fn == nil {
+		fn = containerPeakMemoryBytes
+	}
+	if peak := fn(cid); peak > o.peakMemoryBytes {
+		o.peakMemoryBytes = peak
+	}
+}
+
+func (o *ociExec) oomMessage() string {
+	var details []string
+	if o.peakMemoryBytes > 0 {
+		details = append(details, "峰值内存 "+bytesize.Format(o.peakMemoryBytes))
+	}
+	if o.memory > 0 {
+		details = append(details, "容器上限 "+bytesize.Format(o.memory))
+	}
+	if len(details) == 0 {
+		return "容器内存超限被系统终止（OOM）"
+	}
+	return fmt.Sprintf("容器内存超限被系统终止（OOM，%s）", strings.Join(details, "，"))
+}
+
+func (o *ociExec) stats() execStats {
+	s := execStats{peakMemoryBytes: o.peakMemoryBytes, oomKilled: o.oomKilled}
+	if o.oomKilled {
+		s.oomMessage = o.oomMessage()
+	}
+	return s
 }
 
 func (o *ociExec) destroy(ctx context.Context) {
 	ctx, cancel := cleanupContext(ctx)
 	defer cancel()
+	if slices.Contains(o.started, o.name) {
+		o.inspectOOM(ctx)
+		o.samplePeakMemory(ctx)
+	}
 	// 尽力清理：容器或网络可能没有创建成功
 	if len(o.started) > 0 {
 		_ = exec.CommandContext(ctx, o.docker, append([]string{"rm", "-f", "-v"}, o.started...)...).Run()

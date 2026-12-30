@@ -164,7 +164,7 @@ func lookPathIn(name, pathEnv, base string) string {
 	return name
 }
 
-func runStepCmd(ctx context.Context, argv []string, dir string, env []string, out io.Writer) (int, error) {
+func runStepCmd(ctx context.Context, argv []string, dir string, env []string, out io.Writer) (int, int64, error) {
 	//nolint:noctx // 取消由 waitCmd 处理：先 taskkill 进程树，宽限期后再结束 Job Object
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
@@ -181,9 +181,9 @@ func runStepCmd(ctx context.Context, argv []string, dir string, env []string, ou
 	}
 	if err := cmd.Start(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
-			return -1, userErrorf("启动 %s 失败：%v", argv[0], err)
+			return -1, 0, userErrorf("启动 %s 失败：%v", argv[0], err)
 		}
-		return -1, err
+		return -1, 0, err
 	}
 	pid := cmd.Process.Pid
 	if job != 0 && pid > 0 && pid <= math.MaxUint32 {
@@ -206,16 +206,17 @@ func runStepCmd(ctx context.Context, argv []string, dir string, env []string, ou
 		}
 	}
 	werr := waitCmd(ctx, cmd, hostStopGrace, stop, kill)
+	peak := processPeakMemoryBytes(cmd.ProcessState)
 	kill()
 	if ctx.Err() != nil {
-		return -1, ctx.Err()
+		return -1, peak, ctx.Err()
 	}
 	code, err := exitStatus(werr)
 	if errors.Is(err, exec.ErrWaitDelay) {
 		fmt.Fprintln(out, "（step 已退出，但仍有后台进程占用输出，已结束这些进程）")
-		return 0, nil
+		return 0, peak, nil
 	}
-	return code, err
+	return code, peak, err
 }
 
 func groupCommand(ctx context.Context, name string, args ...string) *exec.Cmd {

@@ -66,6 +66,16 @@ func (r *Runner) newJob(spec *runnerv1.JobSpec) *job {
 	return j
 }
 
+// jobProfile 是一次执行的分段耗时、内存峰值、OOM 状态与缓存命中画像。
+type jobProfile struct {
+	prepareMS       int64
+	stepMS          int64
+	uploadMS        int64
+	peakMemoryBytes int64
+	oomKilled       bool
+	cacheHits       map[string]bool
+}
+
 // jobResult 是一次执行的结果。
 type jobResult struct {
 	outcome  runnerv1.Outcome
@@ -73,6 +83,7 @@ type jobResult struct {
 	exitCode int
 	msg      string
 	manifest string
+	profile  jobProfile
 }
 
 func (j *job) run(parent context.Context) {
@@ -105,6 +116,10 @@ func (j *job) run(parent context.Context) {
 	}()
 
 	res := j.execute(tctx)
+	var profile jobProfile
+	if res != nil {
+		profile = res.profile
+	}
 	// 进入收尾：心跳之后只续约，stale / cancelled 不会再变化，也不会再写日志
 	j.hbMu.Lock()
 	j.finishing = true
@@ -113,16 +128,16 @@ func (j *job) run(parent context.Context) {
 	case j.stale.Load():
 		res = nil
 	case j.cancelled.Load():
-		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_CANCELLED, msg: "已取消"}
+		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_CANCELLED, msg: "已取消", profile: profile}
 	case j.disconnected.Load() && res.outcome != runnerv1.Outcome_OUTCOME_SUCCEEDED:
 		msg := fmt.Sprintf("超过 %s 连不上 Kiln Server，Runner 已停止执行", j.maxDisconnected())
-		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: classDisconnected, msg: msg}
+		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: classDisconnected, msg: msg, profile: profile}
 	case errors.Is(context.Cause(tctx), errTimeout) && res.outcome != runnerv1.Outcome_OUTCOME_SUCCEEDED:
-		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_TIMED_OUT, class: classTimeout, msg: fmt.Sprintf("超过 %s", timeout)}
+		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_TIMED_OUT, class: classTimeout, msg: fmt.Sprintf("超过 %s", timeout), profile: profile}
 	case errors.Is(context.Cause(parent), errPreempted) && res.outcome != runnerv1.Outcome_OUTCOME_SUCCEEDED:
-		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: classPreempted, msg: errPreempted.Error()}
+		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: classPreempted, msg: errPreempted.Error(), profile: profile}
 	case parent.Err() != nil && res.outcome != runnerv1.Outcome_OUTCOME_SUCCEEDED:
-		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: classRunnerShutdown, msg: "Runner 正在退出"}
+		res = &jobResult{outcome: runnerv1.Outcome_OUTCOME_INFRA_ERROR, class: classRunnerShutdown, msg: "Runner 正在退出", profile: profile}
 	}
 	if res != nil {
 		label := outcomeLabel(res.outcome)
@@ -164,6 +179,12 @@ func (j *job) complete(parent context.Context, res *jobResult) error {
 		ExitCode:             runnerkit.ClampInt32(res.exitCode),
 		ResultManifestDigest: res.manifest,
 		Message:              runnerkit.TruncateMsg(j.log.MaskString(res.msg)),
+		PrepareMs:            res.profile.prepareMS,
+		StepMs:               res.profile.stepMS,
+		UploadMs:             res.profile.uploadMS,
+		PeakMemoryBytes:      res.profile.peakMemoryBytes,
+		OomKilled:            res.profile.oomKilled,
+		CacheHits:            res.profile.cacheHits,
 	}
 	_, err := runnerkit.Retry(cctx, 0, func() (*runnerv1.CompleteResponse, error) {
 		c, cancel := context.WithTimeout(cctx, completeTimeout)
