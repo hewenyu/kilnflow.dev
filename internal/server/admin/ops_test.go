@@ -38,6 +38,27 @@ func TestListAuditLogEmptyAndValidation(t *testing.T) {
 	}
 }
 
+func TestIncludeAuditActorCollationSafe(t *testing.T) {
+	t.Parallel()
+	// 模拟 en_US.UTF-8 等非 C 排序规则下 PostgreSQL 返回的候选顺序（'a' < 'B'）：
+	// 已有大写操作者不能因字节序二分查找失配而重复插入。
+	localeOrdered := []string{"alice", "amber", "andrew", "Bob", "zoe"}
+	if got := includeAuditActor(slices.Clone(localeOrdered), "Bob"); !slices.Equal(got, localeOrdered) {
+		t.Fatalf("非 C 排序规则下已有操作者不应重复插入：got=%v want=%v", got, localeOrdered)
+	}
+	if got := includeAuditActor(slices.Clone(localeOrdered), "runner:ephemeral-1"); !slices.Equal(got, append(slices.Clone(localeOrdered), "runner:ephemeral-1")) {
+		t.Fatalf("非 C 排序规则下缺失操作者应追加：got=%v", got)
+	}
+
+	cOrdered := []string{"Bob", "alice", "kiln", "zoe"}
+	if got := includeAuditActor(slices.Clone(cOrdered), "runner:ephemeral-1"); !slices.Equal(got, []string{"Bob", "alice", "kiln", "runner:ephemeral-1", "zoe"}) {
+		t.Fatalf("C 排序规则下缺失操作者应有序插入：got=%v", got)
+	}
+	if got := includeAuditActor(slices.Clone(cOrdered), ""); !slices.Equal(got, cOrdered) {
+		t.Fatalf("空操作者不应修改候选列表：got=%v", got)
+	}
+}
+
 func TestListAuditLogFilteringAndBoundedActors(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

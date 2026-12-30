@@ -175,12 +175,20 @@ func (s *Service) ListAuditLog(ctx context.Context, actor string, beforeID int64
 		return nil, err
 	}
 	if actor != "" && len(entries) > 0 {
-		matched := entries[0].Actor
-		if idx, ok := slices.BinarySearch(page.Actors, matched); !ok {
-			page.Actors = slices.Insert(page.Actors, idx, matched)
-		}
+		page.Actors = includeAuditActor(page.Actors, entries[0].Actor)
 	}
 	return page, nil
+}
+
+func includeAuditActor(actors []string, actor string) []string {
+	if actor == "" || slices.Contains(actors, actor) {
+		return actors
+	}
+	if slices.IsSorted(actors) {
+		idx, _ := slices.BinarySearch(actors, actor)
+		return slices.Insert(actors, idx, actor)
+	}
+	return append(actors, actor)
 }
 
 func (s *Service) queryAuditEntries(ctx context.Context, actor string, beforeID int64, limit int) ([]AuditEntryRecord, error) {
