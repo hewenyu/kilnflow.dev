@@ -100,3 +100,150 @@ func TestLoadConfigReserveZero(t *testing.T) {
 		t.Error("无效的 toolcache_max_size 应报错")
 	}
 }
+
+func TestRunnerCapacityExclusiveOCIResources(t *testing.T) {
+	t.Parallel()
+	const (
+		mib = int64(1 << 20)
+		gib = int64(1 << 30)
+	)
+	cases := []struct {
+		name     string
+		cap      runnerCapacity
+		jobCPU   float64
+		jobMem   int64
+		services int
+		wantCPU  float64
+		wantMem  int64
+	}{
+		{
+			name:    "4C8G无预留释放全核并扣1GiB安全垫",
+			cap:     runnerCapacity{machine: runnerResources{cpu: 4, memory: 8 * gib}},
+			jobCPU:  2,
+			jobMem:  4 * gib,
+			wantCPU: 4,
+			wantMem: 7 * gib,
+		},
+		{
+			name:     "4C8G含1个service再扣512MiB",
+			cap:      runnerCapacity{machine: runnerResources{cpu: 4, memory: 8 * gib}},
+			jobCPU:   2,
+			jobMem:   4 * gib,
+			services: 1,
+			wantCPU:  4,
+			wantMem:  7*gib - 512*mib,
+		},
+		{
+			name:     "多service预留总量不超过可用内存三分之一",
+			cap:      runnerCapacity{machine: runnerResources{cpu: 4, memory: 8 * gib}},
+			jobCPU:   2,
+			jobMem:   4 * gib,
+			services: 6,
+			wantCPU:  4,
+			wantMem:  7*gib - (7*gib)/3,
+		},
+		{
+			name: "reserved大于1GiB时优先使用reserved安全垫",
+			cap: runnerCapacity{
+				machine:  runnerResources{cpu: 8, memory: 16 * gib},
+				reserved: runnerResources{cpu: 1, memory: 2 * gib},
+			},
+			jobCPU:  2,
+			jobMem:  4 * gib,
+			wantCPU: 7,
+			wantMem: 14 * gib,
+		},
+		{
+			name:    "小内存独占机强制保底八分之一安全垫",
+			cap:     runnerCapacity{machine: runnerResources{cpu: 2, memory: 4 * gib}},
+			jobCPU:  2,
+			jobMem:  4 * gib,
+			wantCPU: 2,
+			wantMem: 4*gib - 512*mib,
+		},
+		{
+			name:     "含service时仍不低于job声明内存且不超过安全上限",
+			cap:      runnerCapacity{machine: runnerResources{cpu: 4, memory: 8 * gib}},
+			jobCPU:   2,
+			jobMem:   6*gib + 800*mib,
+			services: 2,
+			wantCPU:  4,
+			wantMem:  6*gib + 800*mib,
+		},
+		{
+			name: "Docker虚拟机上限低于宿主机时受限于OCI上限",
+			cap: runnerCapacity{
+				machine:  runnerResources{cpu: 8, memory: 16 * gib},
+				reserved: runnerResources{cpu: 1, memory: 0},
+				limits:   map[string]runnerResources{"oci": {cpu: 4, memory: 8 * gib}},
+			},
+			jobCPU:  2,
+			jobMem:  4 * gib,
+			wantCPU: 4,
+			wantMem: 7 * gib,
+		},
+		{
+			name:    "机器内存未知时保留job内存配额",
+			cap:     runnerCapacity{machine: runnerResources{cpu: 4, memory: 0}},
+			jobCPU:  2,
+			jobMem:  4 * gib,
+			wantCPU: 4,
+			wantMem: 4 * gib,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			gotCPU, gotMem := c.cap.exclusiveOCIResources(c.jobCPU, c.jobMem, c.services)
+			if gotCPU != c.wantCPU || gotMem != c.wantMem {
+				t.Errorf("exclusiveOCIResources = (%.2f, %d)，期望 (%.2f, %d)", gotCPU, gotMem, c.wantCPU, c.wantMem)
+			}
+		})
+	}
+}
+
+func TestRunnerEffectiveOCIResourcesModes(t *testing.T) {
+	t.Parallel()
+	const gib = int64(1 << 30)
+	spec := &runnerv1.JobSpec{
+		Resources: &runnerv1.Resources{Cpu: 2, MemoryBytes: 4 * gib},
+		Services:  []*runnerv1.Service{{Name: "db", Image: "postgres:16"}},
+	}
+	cap4C8G := &runnerCapacity{machine: runnerResources{cpu: 4, memory: 8 * gib}}
+
+	t.Run("弹性独占机放开配额", func(t *testing.T) {
+		t.Parallel()
+		r := &Runner{cfg: &Config{MaxJobs: 1}, ephemeral: EphemeralOptions{Enabled: true}, capacityOverride: cap4C8G}
+		if !r.isEphemeralExclusive() {
+			t.Fatal("应判定为弹性独占模式")
+		}
+		cpu, mem := r.effectiveOCIResources(spec)
+		if cpu != 4 || mem != 7*gib-512<<20 {
+			t.Errorf("effectiveOCIResources = (%.2f, %d)，期望 (4.00, %d)", cpu, mem, 7*gib-512<<20)
+		}
+	})
+
+	t.Run("常驻机保持job原配额", func(t *testing.T) {
+		t.Parallel()
+		r := &Runner{cfg: &Config{MaxJobs: 1}, capacityOverride: cap4C8G}
+		if r.isEphemeralExclusive() {
+			t.Fatal("常驻机不应判定为弹性独占模式")
+		}
+		cpu, mem := r.effectiveOCIResources(spec)
+		if cpu != 2 || mem != 4*gib {
+			t.Errorf("effectiveOCIResources = (%.2f, %d)，期望 (2.00, %d)", cpu, mem, 4*gib)
+		}
+	})
+
+	t.Run("多任务弹性机保持job原配额", func(t *testing.T) {
+		t.Parallel()
+		r := &Runner{cfg: &Config{MaxJobs: 2}, ephemeral: EphemeralOptions{Enabled: true}, capacityOverride: cap4C8G}
+		if r.isEphemeralExclusive() {
+			t.Fatal("max_jobs > 1 不应判定为弹性独占模式")
+		}
+		cpu, mem := r.effectiveOCIResources(spec)
+		if cpu != 2 || mem != 4*gib {
+			t.Errorf("effectiveOCIResources = (%.2f, %d)，期望 (2.00, %d)", cpu, mem, 4*gib)
+		}
+	})
+}

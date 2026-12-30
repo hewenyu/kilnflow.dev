@@ -173,6 +173,7 @@ type fakeServer struct {
 	// issueHook 不为 nil 时在签发之前调用（不持有锁）：模拟 Server 慢。之后操作已被关闭的，与 Server 相同不签发、返回
 	// FailedPrecondition。issueSentHook 在 token 已经交出、响应返回之前调用：模拟响应在途（之后关闭也拿得到这枚 token）。
 	issueHook     func(*runnerv1.IssueGitTokenRequest)
+	issueCtxHook  func(context.Context, *runnerv1.IssueGitTokenRequest) error
 	issueSentHook func(*runnerv1.IssueGitTokenRequest)
 	// revokeHook 不为 nil 时在处理每次 RevokeGitToken 之后调用（不持有锁）。
 	revokeHook func(*runnerv1.RevokeGitTokenRequest)
@@ -202,7 +203,8 @@ type fakeServer struct {
 	// putHook 不为 nil 时在每次 PUT 前调用，返回非 0 的状态码时直接以它响应（模拟上传失败）。
 	putHook func(digest string) int
 	// patchHook 不为 nil 时在每次 PATCH 时调用，返回 true 表示已由钩子接管响应。
-	patchHook func(w http.ResponseWriter, r *http.Request, digest, uploadID string, offset int64) bool
+	patchHook           func(w http.ResponseWriter, r *http.Request, digest, uploadID string, offset int64) bool
+	prepareDownloadHook func(context.Context, *runnerv1.PrepareDownloadRequest) error
 
 	completes    []*runnerv1.CompleteRequest
 	completeErrs []error
@@ -845,10 +847,15 @@ func (f *fakeServer) IssueGitToken(ctx context.Context, req *connect.Request[run
 		o = &fakeGitOp{repo: m.Repository}
 		f.gitOps[key] = o
 	}
-	hook := f.issueHook
+	hook, ctxHook := f.issueHook, f.issueCtxHook
 	f.mu.Unlock()
 	if hook != nil {
 		hook(m)
+	}
+	if ctxHook != nil {
+		if err := ctxHook(ctx, m); err != nil {
+			return nil, err
+		}
 	}
 	f.mu.Lock()
 	if o.closed {
@@ -1043,9 +1050,17 @@ func (f *fakeServer) PrepareUpload(_ context.Context, req *connect.Request[runne
 	return connect.NewResponse(resp), nil
 }
 
-func (f *fakeServer) PrepareDownload(_ context.Context, req *connect.Request[runnerv1.PrepareDownloadRequest]) (*connect.Response[runnerv1.PrepareDownloadResponse], error) {
+func (f *fakeServer) PrepareDownload(ctx context.Context, req *connect.Request[runnerv1.PrepareDownloadRequest]) (*connect.Response[runnerv1.PrepareDownloadResponse], error) {
 	if err := f.authorize(req.Header(), req.Msg.Ref); err != nil {
 		return nil, err
+	}
+	f.mu.Lock()
+	hook := f.prepareDownloadHook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, req.Msg); err != nil {
+			return nil, err
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -6,13 +6,17 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"os/user"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/bytesize"
@@ -42,14 +46,29 @@ type execution struct {
 	prepareMS int64
 	stepMS    int64
 	uploadMS  int64
+	cacheMu   sync.Mutex
 	cacheHits map[string]bool
 }
 
+type installedRuntime struct {
+	name    string
+	hostDir string
+	meta    *toolchain.Meta
+}
+
 func (e *execution) setCacheHit(key string, hit bool) {
+	e.cacheMu.Lock()
+	defer e.cacheMu.Unlock()
 	if e.cacheHits == nil {
 		e.cacheHits = map[string]bool{}
 	}
 	e.cacheHits[key] = hit
+}
+
+func (e *execution) cloneCacheHits() map[string]bool {
+	e.cacheMu.Lock()
+	defer e.cacheMu.Unlock()
+	return maps.Clone(e.cacheHits)
 }
 
 func dirNonEmpty(dir string) bool {
@@ -100,20 +119,36 @@ func (e *execution) run(ctx context.Context) (string, error) {
 	defer finishPrepare()
 
 	e.addRuntimeSourceSecrets()
+	e.addJobProxySecrets()
 	if err := e.fetchSecrets(ctx); err != nil {
 		return "", err
 	}
-	if err := e.fetchSource(ctx); err != nil {
+	var (
+		installed []installedRuntime
+		fetched   []cas.OutputManifest
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return e.fetchSource(gctx)
+	})
+	g.Go(func() error {
+		return e.setupExecutor(gctx)
+	})
+	g.Go(func() error {
+		var err error
+		installed, err = e.prepareRuntimes(gctx)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		fetched, err = e.prefetchFetches(gctx)
+		return err
+	})
+	if err := g.Wait(); err != nil {
 		return "", err
 	}
-	if err := e.setupExecutor(ctx); err != nil {
-		return "", err
-	}
-	mounted, err := e.installRuntimes(ctx)
-	if err != nil {
-		return "", err
-	}
-	if err := e.placeFetches(ctx); err != nil {
+	mounted := e.mountRuntimes(installed)
+	if err := e.placeFetched(fetched); err != nil {
 		return "", err
 	}
 	if err := e.buildEnv(ctx, mounted); err != nil {
@@ -162,7 +197,7 @@ func (e *execution) applyProfile(res *jobResult) {
 		uploadMS:        e.uploadMS,
 		peakMemoryBytes: st.peakMemoryBytes,
 		oomKilled:       st.oomKilled,
-		cacheHits:       maps.Clone(e.cacheHits),
+		cacheHits:       e.cloneCacheHits(),
 	}
 	if st.oomKilled && res.outcome != runnerv1.Outcome_OUTCOME_CANCELLED && res.class != classUserOOM {
 		res.outcome = runnerv1.Outcome_OUTCOME_FAILED
@@ -273,11 +308,13 @@ func (e *execution) setupExecutor(ctx context.Context) error {
 	switch kind := workflow.ExecutorKind(sp.GetExecutor().GetKind()); kind {
 	case workflow.ExecutorHost:
 		e.ex = &hostExec{d: e.dirs, extraPath: cfg.ExtraPath, network: sp.Network, proxy: cfg.Proxy.Host}
-		e.addProxySecrets(cfg.Proxy.Host)
 	case workflow.ExecutorOCI:
 		o := newOCIExec(cfg.Docker, e.dirs, sp, e.j.r.state.RunnerID)
+		o.cpu, o.memory = e.j.r.effectiveOCIResources(sp)
+		if o.cpu != sp.GetResources().GetCpu() || o.memory != sp.GetResources().GetMemoryBytes() {
+			e.j.log.Printf("弹性独占模式：容器配额调整为 %.2f CPU / %s 内存", o.cpu, bytesize.Format(o.memory))
+		}
 		o.proxy = cfg.Proxy.OCI
-		e.addProxySecrets(cfg.Proxy.OCI)
 		// 先登记，镜像准备失败时 destroy 也能清理
 		e.ex = o
 		err := o.prepareImage(ctx, e.j.log)
@@ -301,6 +338,15 @@ func (e *execution) setupExecutor(ctx context.Context) error {
 	return nil
 }
 
+func (e *execution) addJobProxySecrets() {
+	switch workflow.ExecutorKind(e.j.spec.GetExecutor().GetKind()) {
+	case workflow.ExecutorHost:
+		e.addProxySecrets(e.j.r.cfg.Proxy.Host)
+	case workflow.ExecutorOCI:
+		e.addProxySecrets(e.j.r.cfg.Proxy.OCI)
+	}
+}
+
 // addProxySecrets 让日志隐藏 job 使用的代理凭证（只有 network: true 的 job 会注入代理）。
 func (e *execution) addProxySecrets(p ProxySettings) {
 	if !e.j.spec.Network {
@@ -317,12 +363,12 @@ func (e *execution) addRuntimeSourceSecrets() {
 	}
 }
 
-// installRuntimes 安装 job 使用的 runtime，返回挂载信息（阶段 4）。
-func (e *execution) installRuntimes(ctx context.Context) ([]toolchain.Mounted, error) {
+// prepareRuntimes 下载/解包或复用本地及预装 runtime，不触碰 executor（并发安全）。
+func (e *execution) prepareRuntimes(ctx context.Context) ([]installedRuntime, error) {
 	if len(e.j.spec.Runtimes) == 0 {
 		return nil, nil
 	}
-	mounted := make([]toolchain.Mounted, 0, len(e.j.spec.Runtimes))
+	installed := make([]installedRuntime, len(e.j.spec.Runtimes))
 	ins := e.j.r.runtimeInstaller()
 	cfg := e.j.r.cfg
 	cacheRT := cfg.cachePath(rtDirName)
@@ -331,19 +377,19 @@ func (e *execution) installRuntimes(ctx context.Context) ([]toolchain.Mounted, e
 		preinstalledRT = cfg.path(rtDirName)
 	}
 	allHit := true
-	for _, rt := range e.j.spec.Runtimes {
+	for i, rt := range e.j.spec.Runtimes {
 		e.j.prog.set(runnerv1.Phase_PHASE_PREPARE, "准备 runtime "+rt.Name+" "+rt.Version)
 		t := time.Now()
 		ref := toolchain.Ref{Name: rt.Name, Version: rt.Version, Platform: rt.Platform, Digest: rt.Digest}
 		if in, ok := toolchain.Lookup(cacheRT, ref); ok {
 			runnerkit.Touch(in.Dir)
-			mounted = append(mounted, toolchain.Mounted{Mount: e.ex.rtMount(rt.Name, in.Dir), Meta: in.Meta})
+			installed[i] = installedRuntime{name: rt.Name, hostDir: in.Dir, meta: in.Meta}
 			e.j.log.Printf("runtime %s %s（%s）：%s", rt.Name, rt.Version, rt.Platform, toolchain.InstallSummary(in.Reused, in.Source, in.Fallback, time.Since(t)))
 			continue
 		}
 		if preinstalledRT != "" {
 			if in, ok := toolchain.Lookup(preinstalledRT, ref); ok {
-				mounted = append(mounted, toolchain.Mounted{Mount: e.ex.rtMount(rt.Name, in.Dir), Meta: in.Meta})
+				installed[i] = installedRuntime{name: rt.Name, hostDir: in.Dir, meta: in.Meta}
 				e.j.log.Printf("runtime %s %s（%s）：复用镜像预装版本（只读）", rt.Name, rt.Version, rt.Platform)
 				continue
 			}
@@ -357,18 +403,46 @@ func (e *execution) installRuntimes(ctx context.Context) ([]toolchain.Mounted, e
 			allHit = false
 		}
 		runnerkit.Touch(in.Dir)
-		mounted = append(mounted, toolchain.Mounted{Mount: e.ex.rtMount(rt.Name, in.Dir), Meta: in.Meta})
+		installed[i] = installedRuntime{name: rt.Name, hostDir: in.Dir, meta: in.Meta}
 		e.j.log.Printf("runtime %s %s（%s）：%s", rt.Name, rt.Version, rt.Platform, toolchain.InstallSummary(in.Reused, in.Source, in.Fallback, time.Since(t)))
 	}
 	e.setCacheHit(cacheHitRuntime, allHit)
-	return mounted, nil
+	return installed, nil
 }
 
-// placeFetches 把上游 job 的输出放到工作区（阶段 5）。
-func (e *execution) placeFetches(ctx context.Context) error {
-	for _, f := range e.j.spec.Fetch {
+func (e *execution) mountRuntimes(installed []installedRuntime) []toolchain.Mounted {
+	if len(installed) == 0 {
+		return nil
+	}
+	mounted := make([]toolchain.Mounted, len(installed))
+	for i, in := range installed {
+		mounted[i] = toolchain.Mounted{Mount: e.ex.rtMount(in.name, in.hostDir), Meta: in.meta}
+	}
+	return mounted
+}
+
+// prefetchFetches 将上游输出所需的 manifest 与对象下载校验落入本机 CAS，不写入工作区。
+func (e *execution) prefetchFetches(ctx context.Context) ([]cas.OutputManifest, error) {
+	if len(e.j.spec.Fetch) == 0 {
+		return nil, nil
+	}
+	manifests := make([]cas.OutputManifest, len(e.j.spec.Fetch))
+	for i, f := range e.j.spec.Fetch {
 		e.j.prog.set(runnerv1.Phase_PHASE_PREPARE, "下载上游输出 "+f.From)
-		n, err := e.j.placeFetch(ctx, f, e.dirs.ws)
+		om, err := e.j.prefetchFetch(ctx, f)
+		if err != nil {
+			return nil, infra(classFetch, fmt.Errorf("fetch %s：%w", f.From, err))
+		}
+		manifests[i] = om
+	}
+	return manifests, nil
+}
+
+// placeFetched 在源码检出与预下载完成后，将已落盘的上游输出按顺序放置到工作区。
+func (e *execution) placeFetched(manifests []cas.OutputManifest) error {
+	for i, f := range e.j.spec.Fetch {
+		e.j.prog.set(runnerv1.Phase_PHASE_PREPARE, "放置上游输出 "+f.From)
+		n, err := e.j.placeManifest(f, manifests[i], e.dirs.ws)
 		if err != nil {
 			return infra(classFetch, fmt.Errorf("fetch %s：%w", f.From, err))
 		}
@@ -415,13 +489,36 @@ func mergeEnv(env, src map[string]string, subst func(string) string, foldCase bo
 	}
 }
 
+func (e *execution) effectiveCPUCount() int {
+	var cpu float64
+	rc := e.j.r.capacity()
+	switch ex := e.ex.(type) {
+	case *ociExec:
+		cpu = ex.cpu
+		if cpu <= 0 {
+			cpu = rc.executorCapacity(string(workflow.ExecutorOCI)).cpu
+		}
+	default:
+		if rc.machine.cpu > 0 {
+			cpu = rc.executorCapacity(string(workflow.ExecutorHost)).cpu
+		} else {
+			cpu = float64(runtime.NumCPU())
+		}
+	}
+	if cpu <= 0 && rc.machine.cpu <= 0 {
+		cpu = float64(runtime.NumCPU())
+	}
+	return max(1, int(math.Floor(cpu)))
+}
+
 // buildEnv 计算全部 step 共用的环境变量（阶段 6）。
 func (e *execution) buildEnv(ctx context.Context, mounted []toolchain.Mounted) error {
 	sp := e.j.spec
 	ex := e.ex
 	env := map[string]string{
 		"HOME": ex.home(), "TMPDIR": ex.tmp(), "TZ": "UTC", "CI": "true", "KILN": "true",
-		"KILN_WORKSPACE": ex.workspace(), "SOURCE_DATE_EPOCH": sourceDateEpoch, "PATH": ex.basePath(),
+		"KILN_WORKSPACE": ex.workspace(), "KILN_CPU_COUNT": strconv.Itoa(e.effectiveCPUCount()),
+		"SOURCE_DATE_EPOCH": sourceDateEpoch, "PATH": ex.basePath(),
 		"LANG": "C.UTF-8",
 	}
 	ex.jobEnv(env)

@@ -23,6 +23,100 @@ import (
 // cgroupRoot 是 cgroup v2 的挂载点。
 const cgroupRoot = "/sys/fs/cgroup"
 
+const (
+	exclusiveHostMemoryPadMax          = 1 << 30
+	exclusiveHostMemoryPadDivisor      = 8
+	exclusiveServiceMemoryPerUnit      = 512 << 20
+	exclusiveServiceMemoryUnitDivisor  = 4
+	exclusiveServiceMemoryTotalDivisor = 3
+)
+
+type runnerResources struct {
+	cpu    float64
+	memory int64
+}
+
+type runnerCapacity struct {
+	machine  runnerResources
+	reserved runnerResources
+	limits   map[string]runnerResources
+}
+
+func (h *hostInfo) runnerCapacity(cfg *Config) runnerCapacity {
+	c := runnerCapacity{
+		machine:  runnerResources{cpu: h.totalCPU, memory: h.totalMem},
+		reserved: runnerResources{cpu: cfg.ReserveCPU, memory: cfg.reserveMemoryBytes()},
+	}
+	if len(h.limits) > 0 {
+		c.limits = make(map[string]runnerResources, len(h.limits))
+		for kind, l := range h.limits {
+			if l.GetCpu() > 0 || l.GetMemoryBytes() > 0 {
+				c.limits[kind] = runnerResources{cpu: l.GetCpu(), memory: l.GetMemoryBytes()}
+			}
+		}
+	}
+	return c
+}
+
+func (c runnerCapacity) allocatable() runnerResources {
+	return runnerResources{
+		cpu:    max(c.machine.cpu-c.reserved.cpu, 0),
+		memory: max(c.machine.memory-c.reserved.memory, 0),
+	}
+}
+
+func (c runnerCapacity) executorCapacity(kind string) runnerResources {
+	a := c.allocatable()
+	if l, ok := c.limits[kind]; ok {
+		if l.cpu > 0 {
+			a.cpu = min(a.cpu, l.cpu)
+		}
+		if l.memory > 0 {
+			a.memory = min(a.memory, l.memory)
+		}
+	}
+	return a
+}
+
+func (c runnerCapacity) ociHostMemory() int64 {
+	mem := c.machine.memory
+	if l, ok := c.limits[string(workflow.ExecutorOCI)]; ok && l.memory > 0 {
+		if mem <= 0 || l.memory < mem {
+			mem = l.memory
+		}
+	}
+	return mem
+}
+
+func (c runnerCapacity) exclusiveOCIResources(jobCPU float64, jobMem int64, serviceCount int) (cpu float64, mem int64) {
+	cpu, mem = jobCPU, jobMem
+	ociCap := c.executorCapacity(string(workflow.ExecutorOCI))
+	if ociCap.cpu > cpu {
+		cpu = ociCap.cpu
+	}
+	hostMem := c.ociHostMemory()
+	if hostMem <= 0 {
+		return cpu, mem
+	}
+	safetyPad := max(c.reserved.memory, min(int64(exclusiveHostMemoryPadMax), hostMem/exclusiveHostMemoryPadDivisor))
+	maxContainerMem := hostMem - safetyPad
+	if maxContainerMem <= 0 {
+		return cpu, mem
+	}
+	var serviceReserve int64
+	if serviceCount > 0 {
+		perService := min(int64(exclusiveServiceMemoryPerUnit), maxContainerMem/exclusiveServiceMemoryUnitDivisor)
+		maxServiceReserve := maxContainerMem / exclusiveServiceMemoryTotalDivisor
+		if perService > 0 {
+			serviceReserve = min(int64(serviceCount), maxServiceReserve/perService+1) * perService
+			serviceReserve = min(serviceReserve, maxServiceReserve)
+		}
+	}
+	targetMem := maxContainerMem - serviceReserve
+	mem = min(max(jobMem, targetMem), maxContainerMem)
+	return cpu, mem
+}
+
 // capacity 返回上报给 Server 的规格和容量。
 func (h *hostInfo) capacity(cfg *Config) *runnerv1.Capacity {
 	c := &runnerv1.Capacity{
