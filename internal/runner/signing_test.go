@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -397,6 +398,31 @@ func TestSecurityCommandLine(t *testing.T) {
 	want := `"create-keychain" "-p" "abc123" "/tmp/a b/\"c\"\\d.keychain-db"` + "\n"
 	if got != want {
 		t.Errorf("securityCommandLine = %q，期望 %q", got, want)
+	}
+}
+
+func TestImportCertificateRejectsNewlinePassword(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	k := &keychain{dir: dir, path: filepath.Join(dir, keychainName)}
+	p12 := base64.StdEncoding.EncodeToString([]byte("dummy-p12"))
+	for _, pw := range []string{"p12-pass-xyz\n", "p12-pass-xyz\r", "p12-pass-xyz\r\nmore"} {
+		err := k.importCertificate(t.Context(), 1, p12, pw)
+		if err == nil {
+			t.Fatalf("password=%q 应返回错误", pw)
+		}
+		if _, ok := errors.AsType[*userError](err); !ok {
+			t.Fatalf("password=%q 错误类型 = %T，期望 *userError：%v", pw, err, err)
+		}
+		if !strings.Contains(err.Error(), "不能包含换行符") {
+			t.Errorf("password=%q 错误 = %q，应说明不能包含换行符", pw, err)
+		}
+		if strings.Contains(err.Error(), "p12-pass-xyz") {
+			t.Errorf("错误信息不应包含密码：%q", err)
+		}
+		if entries, readErr := os.ReadDir(dir); readErr != nil || len(entries) != 0 {
+			t.Errorf("拒绝非法密码前不应写入临时证书或执行命令：%v %v", entries, readErr)
+		}
 	}
 }
 

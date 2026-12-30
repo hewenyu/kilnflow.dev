@@ -103,3 +103,47 @@ func TestLoginThenUse(t *testing.T) {
 		t.Errorf("重新登录后 token = %q，期望 %q", c.Token, newToken)
 	}
 }
+
+func TestLoginServerURLValidation(t *testing.T) {
+	tests := []struct {
+		name         string
+		server       string
+		wantStderr   string
+		forbidOutput string
+	}{
+		{name: "非回环明文 HTTP", server: "http://example.com", wantStderr: "必须是 https"},
+		{name: "带用户信息不回显密码", server: "https://user:s3cr3t@example.com", wantStderr: "不能包含用户信息", forbidOutput: "s3cr3t"},
+		{name: "带查询参数", server: "https://example.com?a=1", wantStderr: "不能带查询参数"},
+		{name: "带 fragment", server: "https://example.com#frag", wantStderr: "不能带查询参数"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := isolate(t)
+			got := runApp(t, cfg, "", "login", "--server", tt.server, "--token", testToken)
+			if got.code != exitUsage {
+				t.Fatalf("退出码 = %d，期望 %d；stderr = %q", got.code, exitUsage, got.stderr)
+			}
+			if !strings.Contains(got.stderr, tt.wantStderr) {
+				t.Errorf("stderr = %q，应包含 %q", got.stderr, tt.wantStderr)
+			}
+			if tt.forbidOutput != "" && strings.Contains(got.stdout+got.stderr, tt.forbidOutput) {
+				t.Errorf("输出中泄露了敏感信息 %q：%s %s", tt.forbidOutput, got.stdout, got.stderr)
+			}
+			if _, err := os.Stat(cfg); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("非法地址不应落盘配置：%v", err)
+			}
+		})
+	}
+
+	t.Run("localhost 回环 HTTP 允许登录", func(t *testing.T) {
+		cfg := isolate(t)
+		f := newFakeAdmin()
+		rawURL := serveAdmin(t, f)
+		localhostURL := strings.Replace(rawURL, "127.0.0.1", "localhost", 1)
+		got := runApp(t, cfg, "", "login", "--server", localhostURL, "--token", testToken)
+		if got.code != exitOK {
+			t.Fatalf("localhost 回环地址应允许登录：code=%d stderr=%q", got.code, got.stderr)
+		}
+		wantRequest(t, f, "ListRunners", &apiv1.ListRunnersRequest{})
+	})
+}

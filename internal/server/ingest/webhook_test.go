@@ -1,9 +1,11 @@
 package ingest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -394,11 +396,36 @@ func TestHandleWebhookPreReadGuardsAndConcurrency(t *testing.T) {
 		}
 	})
 
+	t.Run("缺少 delivery 或 event 读体前直接 400", func(t *testing.T) {
+		ing := newIng()
+		body := []byte(`{"action":"opened"}`)
+		sig := gh.Sign([]byte(testSecret), body)
+		for _, hdrs := range []map[string]string{
+			{gh.HeaderSignature: sig, gh.HeaderEvent: "push"},
+			{gh.HeaderSignature: sig, gh.HeaderDelivery: "d-1"},
+		} {
+			tb := &trackingBody{r: bytes.NewReader(body)}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhook", tb)
+			req.ContentLength = int64(len(body))
+			for k, v := range hdrs {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			ing.HandleWebhook(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("状态码 %d，期望 400", rec.Code)
+			}
+			if tb.reads.Load() != 0 {
+				t.Fatalf("缺少必需头不应读取请求体，实际读取 %d 次", tb.reads.Load())
+			}
+		}
+	})
+
 	t.Run("并发读体达到上限时返回 429", func(t *testing.T) {
 		ing := newIng()
-		ing.webhookSem = make(chan struct{}, 1)
-		ing.webhookSem <- struct{}{}
-		defer func() { <-ing.webhookSem }()
+		ing.webhookReadSem = make(chan struct{}, 1)
+		ing.webhookReadSem <- struct{}{}
+		defer func() { <-ing.webhookReadSem }()
 
 		body := []byte(`{"action":"opened"}`)
 		tb := &trackingBody{r: bytes.NewReader(body)}
@@ -414,6 +441,199 @@ func TestHandleWebhookPreReadGuardsAndConcurrency(t *testing.T) {
 		}
 		if tb.reads.Load() != 0 {
 			t.Fatalf("被限流时不应读取请求体，实际读取 %d 次", tb.reads.Load())
+		}
+	})
+
+	t.Run("验签后落库信号量与读体隔离", func(t *testing.T) {
+		ing := newIng()
+		ing.webhookSem = make(chan struct{}, 1)
+		ing.webhookSem <- struct{}{}
+		defer func() { <-ing.webhookSem }()
+
+		body := []byte(`{"action":"opened"}`)
+		badReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhook", bytes.NewReader(body))
+		badReq.Header.Set(gh.HeaderSignature, gh.Sign([]byte("wrong-secret"), body))
+		badReq.Header.Set(gh.HeaderDelivery, "bad-1")
+		badReq.Header.Set(gh.HeaderEvent, "push")
+		badRec := httptest.NewRecorder()
+		ing.HandleWebhook(badRec, badReq)
+		if badRec.Code != http.StatusUnauthorized {
+			t.Fatalf("验签失败不应占用落库信号量，期望 401，实际 %d", badRec.Code)
+		}
+
+		goodReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhook", bytes.NewReader(body))
+		goodReq.Header.Set(gh.HeaderSignature, gh.Sign([]byte(testSecret), body))
+		goodReq.Header.Set(gh.HeaderDelivery, "good-busy-1")
+		goodReq.Header.Set(gh.HeaderEvent, "push")
+		goodRec := httptest.NewRecorder()
+		ing.HandleWebhook(goodRec, goodReq)
+		if goodRec.Code != http.StatusTooManyRequests {
+			t.Fatalf("验签通过但落库信号量满应返回 429，实际 %d", goodRec.Code)
+		}
+	})
+}
+
+func TestHandleWebhookReadTimeoutAndIsolation(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.ing.readTimeout = 150 * time.Millisecond
+	h.ing.webhookReadSem = make(chan struct{}, 2)
+	h.ing.webhookSem = make(chan struct{}, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(h.ing.HandleWebhook))
+	t.Cleanup(srv.Close)
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+
+	slowDone := make(chan int, 1)
+	slowErr := make(chan error, 1)
+	go func() {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/webhook", pr)
+		if err != nil {
+			slowErr <- err
+			return
+		}
+		req.Header.Set(gh.HeaderSignature, "sha256="+strings.Repeat("a", 64))
+		req.Header.Set(gh.HeaderDelivery, "slow-unauth")
+		req.Header.Set(gh.HeaderEvent, "push")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			slowErr <- err
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		slowDone <- resp.StatusCode
+	}()
+
+	if _, err := pw.Write([]byte(`{"partial":`)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(h.ing.webhookReadSem) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("慢请求未进入读体阶段")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(h.ing.webhookSem) != 0 {
+		t.Fatalf("未认证慢读不应占用落库信号量 webhookSem，当前占用 %d", len(h.ing.webhookSem))
+	}
+
+	goodBody := []byte(`{"zen":"fast"}`)
+	goodReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/webhook", bytes.NewReader(goodBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodReq.Header.Set(gh.HeaderSignature, gh.Sign([]byte(testSecret), goodBody))
+	goodReq.Header.Set(gh.HeaderDelivery, "fast-valid")
+	goodReq.Header.Set(gh.HeaderEvent, "ping")
+	goodResp, err := srv.Client().Do(goodReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodResp.Body.Close()
+	if goodResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("合法 webhook 状态码 = %d，期望 202", goodResp.StatusCode)
+	}
+
+	select {
+	case err := <-slowErr:
+		t.Fatalf("慢请求失败：%v", err)
+	case code := <-slowDone:
+		if code != http.StatusRequestTimeout {
+			t.Fatalf("慢请求状态码 = %d，期望 408", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("慢请求未在读超时后返回")
+	}
+
+	if got := len(h.ing.webhookReadSem); got != 0 {
+		t.Fatalf("慢请求超时后未释放 webhookReadSem，残留 %d", got)
+	}
+	var saved int
+	if err := h.db.QueryRow(h.ctx, `SELECT count(*) FROM events WHERE delivery_id='slow-unauth'`).Scan(&saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved != 0 {
+		t.Fatalf("超时的未认证请求不应落库，实际保存 %d 条", saved)
+	}
+}
+
+func TestHandleWebhookFixedContentLengthSlowloris(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.ing.readTimeout = 150 * time.Millisecond
+
+	srv := httptest.NewServer(http.HandlerFunc(h.ing.HandleWebhook))
+	t.Cleanup(srv.Close)
+
+	t.Run("固定 Content-Length 慢读在超时后返回 408 不挂起", func(t *testing.T) {
+		conn, err := net.DialTimeout("tcp", srv.Listener.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		rawReq := "POST /webhook HTTP/1.1\r\n" +
+			"Host: " + srv.Listener.Addr().String() + "\r\n" +
+			"Content-Length: 100\r\n" +
+			gh.HeaderSignature + ": sha256=" + strings.Repeat("b", 64) + "\r\n" +
+			gh.HeaderDelivery + ": fixed-slow-1\r\n" +
+			gh.HeaderEvent + ": push\r\n" +
+			"\r\n" +
+			`{"partial":`
+		if _, err := io.WriteString(conn, rawReq); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("读取 408 响应失败：%v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestTimeout {
+			t.Fatalf("状态码 = %d，期望 408", resp.StatusCode)
+		}
+		if !resp.Close {
+			t.Fatal("408 响应应设置 Connection: close")
+		}
+		if got := len(h.ing.webhookReadSem); got != 0 {
+			t.Fatalf("超时后未释放 webhookReadSem，残留 %d", got)
+		}
+	})
+
+	t.Run("固定 Content-Length 非法签名且不发 body 立即返回 401 不挂起", func(t *testing.T) {
+		conn, err := net.DialTimeout("tcp", srv.Listener.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		rawReq := "POST /webhook HTTP/1.1\r\n" +
+			"Host: " + srv.Listener.Addr().String() + "\r\n" +
+			"Content-Length: 100\r\n" +
+			gh.HeaderSignature + ": sha256=bad\r\n" +
+			gh.HeaderDelivery + ": fixed-unauth-1\r\n" +
+			gh.HeaderEvent + ": push\r\n" +
+			"\r\n"
+		if _, err := io.WriteString(conn, rawReq); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("读取 401 响应失败：%v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("状态码 = %d，期望 401", resp.StatusCode)
+		}
+		if !resp.Close {
+			t.Fatal("读体前早拒 401 响应应设置 Connection: close")
 		}
 	})
 }

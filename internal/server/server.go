@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -27,6 +28,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
 	"github.com/hewenyu/kilnflow.dev/internal/cloud/gcp"
 	"github.com/hewenyu/kilnflow.dev/internal/db"
+	"github.com/hewenyu/kilnflow.dev/internal/endpoint"
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
 	"github.com/hewenyu/kilnflow.dev/internal/gitref"
@@ -66,6 +68,8 @@ const (
 	githubHTTPTimeout = 5 * time.Minute
 	// readHeaderTimeout 是读取 HTTP 请求头的超时。
 	readHeaderTimeout = 30 * time.Second
+	// maxHeaderBytes 是 HTTP 请求头的字节上限。
+	maxHeaderBytes = 64 << 10
 	// idleTimeout 是 keep-alive 连接空闲多久后关闭（不影响进行中的长轮询和上传）。
 	idleTimeout = 2 * time.Minute
 	// shutdownTimeout 是退出时等待进行中的 HTTP 请求结束的时间。
@@ -291,6 +295,7 @@ func (s *Server) init(ctx context.Context) error {
 		GitHubAPIURL:        s.cfg.GitHubAPIURL,
 		Admins:              s.cfg.Admins,
 		Users:               s.cfg.Users,
+		TrustedProxies:      s.cfg.TrustedProxies,
 		LeaseTTL:            s.cfg.LeaseTTL,
 		AcquireLongPoll:     s.cfg.AcquireLongPoll,
 		MasterKeyConfigured: len(s.cfg.MasterKey) == secretbox.KeySize,
@@ -559,10 +564,28 @@ func (s *Server) Run(ctx context.Context) error {
 	startLoop("mergequeue", s.mergeQueue.Run)
 	startLoop("autotag", s.autoTag.Run)
 
-	srv := &http.Server{Addr: s.cfg.Listen, Handler: logRequests(s.log, s.Handler()), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	srv := s.newHTTPServer(logRequests(s.log, s.Handler()))
 	return serveHTTP(ctx, srv, shutdownGrace, shutdownTimeout, func() {
 		s.log.Info("kiln-server 已启动", "listen", s.cfg.Listen, "public_url", s.cfg.PublicURL, "version", buildinfo.Version())
+		s.warnInsecurePublicURL()
 	}, s.stopAppLoad)
+}
+
+func (s *Server) newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              s.cfg.Listen,
+		Handler:           h,
+		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+	}
+}
+
+func (s *Server) warnInsecurePublicURL() {
+	u, err := url.Parse(s.cfg.PublicURL)
+	if err == nil && u.Scheme == "http" && !endpoint.IsLoopbackHost(u.Hostname()) {
+		s.log.Warn("KILN_PUBLIC_URL 使用明文 HTTP：Dashboard 会话 Cookie 未启用 Secure，OAuth/OIDC 生产环境要求 HTTPS", "public_url", s.cfg.PublicURL)
+	}
 }
 
 func waitGroupWithTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
