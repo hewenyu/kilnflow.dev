@@ -7,6 +7,8 @@ import (
 
 	"connectrpc.com/connect"
 
+	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
+	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/server/auth"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -310,5 +312,63 @@ func TestService_CreateEnrollTokenAuditFailure(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM enrollment_tokens`); n != 0 {
 		t.Errorf("审计失败时写入了 %d 个令牌", n)
+	}
+}
+
+// TestRPC_ListRunnersPoolAndGetRunner 验证 ListRunners 将 pool 筛选下推到 SQL，
+// 以及 GetRunner 在单次合并查询中返回 Runner 摘要（容量分配、缓存总字节）与 RunningJobs 列表。
+func TestRPC_ListRunnersPoolAndGetRunner(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	now := time.Now()
+	mac := e.addRunner("mac-1", runnerOpts{pool: "mac", lastSeen: &now})
+	lin := e.addRunner("linux-1", runnerOpts{pool: "linux", lastSeen: &now})
+	e.exec(`UPDATE ci_runners SET capacity=$2 WHERE runner_id=$1`, mac, store.MustJSON(store.RunnerCapacity{
+		Machine: store.Resources{CPU: 8, Memory: 16 << 30}, MaxJobs: 4,
+	}))
+	e.setCacheReport(mac, &runnerv1.CacheReport{
+		GeneratedAt: now.Unix(),
+		Entries: []*runnerv1.CacheEntry{
+			{Kind: "toolcache", SizeBytes: 120},
+			{Kind: "cas", SizeBytes: 80},
+		},
+	})
+	run := e.addRun(runOpts{state: store.RunActive})
+	j1 := e.addJob(jobOpts{runID: run, key: "build", state: store.JobRunning})
+	e.exec(`UPDATE jobs SET spec='{"cpu":2.5,"memory_bytes":2147483648}', started_at=now() - interval '2 minutes' WHERE id=$1`, j1)
+	e.addAttempt(j1, mac, "")
+	j2 := e.addJob(jobOpts{runID: run, key: "test", state: store.JobRunning})
+	e.exec(`UPDATE jobs SET spec='{"cpu":1,"memory_bytes":1073741824}', started_at=now() - interval '1 minute' WHERE id=$1`, j2)
+	e.addAttempt(j2, mac, "")
+	j3 := e.addJob(jobOpts{runID: run, key: "lint", state: store.JobRunning})
+	e.addAttempt(j3, lin, "")
+
+	listResp, err := cl.ListRunners(e.ctx, req(&apiv1.ListRunnersRequest{Pool: "mac"}))
+	e.must(err)
+	if len(listResp.Msg.Runners) != 1 || listResp.Msg.Runners[0].Name != "mac-1" {
+		t.Fatalf("按 pool=mac 筛选应只返回 mac-1：%+v", listResp.Msg.Runners)
+	}
+	r := listResp.Msg.Runners[0]
+	if r.RunningJobs != 2 || r.CacheBytes != 200 || r.CacheReportedAt == 0 ||
+		r.Capacity == nil || r.Capacity.Allocated.Cpu != 3.5 || r.Capacity.Allocated.MemoryBytes != 3221225472 {
+		t.Errorf("ListRunners(mac) 详情异常：%+v", r)
+	}
+
+	emptyResp, err := cl.ListRunners(e.ctx, req(&apiv1.ListRunnersRequest{Pool: "missing"}))
+	e.must(err)
+	if len(emptyResp.Msg.Runners) != 0 {
+		t.Errorf("不存在的 pool 应返回空列表：%+v", emptyResp.Msg.Runners)
+	}
+
+	getResp, err := cl.GetRunner(e.ctx, req(&apiv1.GetRunnerRequest{Name: "mac-1"}))
+	e.must(err)
+	gr := getResp.Msg
+	if gr.Runner.Name != "mac-1" || gr.Runner.RunningJobs != 2 || gr.Runner.CacheBytes != 200 ||
+		gr.Runner.Capacity == nil || gr.Runner.Capacity.Allocated.Cpu != 3.5 {
+		t.Errorf("GetRunner.Runner 异常：%+v", gr.Runner)
+	}
+	if len(gr.RunningJobs) != 2 || gr.RunningJobs[0].JobId != j1 || gr.RunningJobs[1].JobId != j2 {
+		t.Errorf("GetRunner.RunningJobs 应按开始时间返回 [%d, %d]：%+v", j1, j2, gr.RunningJobs)
 	}
 }

@@ -170,3 +170,178 @@ func TestRunningJobs(t *testing.T) {
 		}
 	})
 }
+
+func TestQueryCIRunners(t *testing.T) {
+	t.Parallel()
+	db := newDB(t)
+	mustExec(t, db, `INSERT INTO runners (id, name, kind, public_key, version, state) VALUES
+		(1, 'arm-1', 'ci', '\x00', 'v1', 'active'),
+		(2, 'linux-1', 'ci', '\x00', 'v1', 'active'),
+		(3, 'linux-empty', 'ci', '\x00', 'v1', 'active'),
+		(4, 'linux-archived', 'ci', '\x00', 'v1', 'revoked')`)
+	mustExec(t, db, `INSERT INTO ci_runners (runner_id, pool, platforms, executors, cache_report, cache_reported_at, archived_at) VALUES
+		(1, 'mac', '{darwin/arm64}', '{host}',
+		 '{"generatedAt":"100","entries":[{"kind":"toolcache","sizeBytes":"10"},{"kind":"cas","sizeBytes":"20"},{"kind":"git","sizeBytes":100},{"kind":"runtime","size_bytes":"12"},{"kind":"work"},{"kind":"bad","sizeBytes":"oops"}]}'::jsonb,
+		 now(), NULL),
+		(2, 'linux', '{linux/amd64}', '{oci}', '{}'::jsonb, now(), NULL),
+		(3, 'linux', '{linux/amd64}', '{oci}', NULL, NULL, NULL),
+		(4, 'linux', '{linux/amd64}', '{oci}', '{"entries":[{"sizeBytes":"999"}]}'::jsonb, now(), now())`)
+
+	t.Run("Pool 下推 SQL 过滤并隐藏已归档", func(t *testing.T) {
+		t.Parallel()
+		got, err := QueryCIRunners(t.Context(), db, CIRunnerQuery{Pool: "linux", Cache: CacheReportNone})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, r := range got {
+			names = append(names, r.Name)
+		}
+		if want := []string{"linux-1", "linux-empty"}; !slices.Equal(names, want) {
+			t.Fatalf("Pool=linux = %v，应为 %v", names, want)
+		}
+		none, err := QueryCIRunners(t.Context(), db, CIRunnerQuery{Pool: "missing", Cache: CacheReportNone})
+		if err != nil || len(none) != 0 {
+			t.Fatalf("不存在的 pool = %v %v", none, err)
+		}
+	})
+
+	t.Run("三种 CacheReportMode 投影", func(t *testing.T) {
+		t.Parallel()
+		none, err := QueryCIRunners(t.Context(), db, CIRunnerQuery{Pool: "mac", Cache: CacheReportNone})
+		if err != nil || len(none) != 1 {
+			t.Fatalf("CacheReportNone = %v %v", none, err)
+		}
+		if none[0].CacheReport != nil || none[0].CacheBytes != 0 || none[0].CacheReportedAt == nil {
+			t.Errorf("CacheReportNone 应跳过 cache_report 但保留时间：%+v", none[0])
+		}
+
+		bytesOnly, err := QueryCIRunners(t.Context(), db, CIRunnerQuery{Cache: CacheReportBytes})
+		if err != nil || len(bytesOnly) != 3 {
+			t.Fatalf("CacheReportBytes = %v %v", bytesOnly, err)
+		}
+		byName := map[string]*CIRunner{}
+		for _, r := range bytesOnly {
+			byName[r.Name] = r
+		}
+		if r := byName["arm-1"]; r.CacheBytes != 142 || r.CacheReport != nil {
+			t.Errorf("arm-1 CacheReportBytes：bytes=%d raw=%v，应为 142 和 nil", r.CacheBytes, r.CacheReport)
+		}
+		if r := byName["linux-1"]; r.CacheBytes != 0 || r.CacheReport != nil {
+			t.Errorf("linux-1 空对象 cache_report：bytes=%d raw=%v", r.CacheBytes, r.CacheReport)
+		}
+		if r := byName["linux-empty"]; r.CacheBytes != 0 || r.CacheReport != nil || r.CacheReportedAt != nil {
+			t.Errorf("linux-empty NULL cache_report：%+v", r)
+		}
+
+		full, err := QueryCIRunners(t.Context(), db, CIRunnerQuery{
+			Name:  "arm-1",
+			Cache: CacheReportFull,
+		})
+		if err != nil || len(full) != 1 || len(full[0].CacheReport) == 0 || full[0].CacheBytes != 0 {
+			t.Errorf("CacheReportFull 应返回原始 JSONB：%+v %v", full, err)
+		}
+	})
+}
+
+func TestListCIRunnerBriefs(t *testing.T) {
+	t.Parallel()
+	db := newDB(t)
+	insertRepo(t, db, 10, 1, 100, "alice", "app")
+	run := insertRun(t, db, runFixture{repoID: 10})
+	r1 := insertRunner(t, db, "arm-1")
+	r2 := insertRunner(t, db, "linux-1")
+	archived := insertRunner(t, db, "gone")
+	mustExec(t, db, `UPDATE ci_runners SET pool='mac' WHERE runner_id=$1`, r1)
+	mustExec(t, db, `UPDATE ci_runners SET pool='linux' WHERE runner_id=$1`, r2)
+	mustExec(t, db, `UPDATE ci_runners SET pool='linux', archived_at=now() WHERE runner_id=$1`, archived)
+
+	j1 := insertJob(t, db, jobFixture{runID: &run, key: "a", state: store.JobRunning})
+	startAttempt(t, db, j1, r1, "2 minutes")
+	j2 := insertJob(t, db, jobFixture{runID: &run, key: "b", state: store.JobRunning})
+	startAttempt(t, db, j2, r1, "1 minute")
+	done := insertJob(t, db, jobFixture{runID: &run, key: "c", state: store.JobSucceeded})
+	startAttempt(t, db, done, r2, "5 minutes")
+
+	briefs, err := ListCIRunnerBriefs(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(briefs) != 2 || briefs[0].Name != "arm-1" || briefs[0].Pool != "mac" || briefs[0].RunningJobs != 2 ||
+		briefs[1].Name != "linux-1" || briefs[1].Pool != "linux" || briefs[1].RunningJobs != 0 {
+		t.Fatalf("ListCIRunnerBriefs = %+v", briefs)
+	}
+}
+
+func TestRunningJobsAndAllocations(t *testing.T) {
+	t.Parallel()
+	t.Run("空切片不访问数据库", func(t *testing.T) {
+		t.Parallel()
+		q := &sqlRecorder{}
+		for _, ids := range [][]int64{nil, {}} {
+			jobs, alloc, err := RunningJobsAndAllocations(t.Context(), q, ids)
+			if err != nil || len(jobs) != 0 || len(alloc) != 0 {
+				t.Fatalf("RunningJobsAndAllocations(%v) = %v %v %v", ids, jobs, alloc, err)
+			}
+			if q.sql != "" {
+				t.Fatalf("空列表不应查询数据库：%q", q.sql)
+			}
+		}
+	})
+
+	t.Run("合并结果与 RunningJobs 和 RunnerAllocations 完全一致", func(t *testing.T) {
+		t.Parallel()
+		db := newDB(t)
+		insertRepo(t, db, 10, 1, 100, "alice", "app")
+		named := insertRun(t, db, runFixture{repoID: 10, workflow: "ci.yml", name: "CI"})
+		unnamed := insertRun(t, db, runFixture{repoID: 10, workflow: "release.yml"})
+		r1, r2, r3 := insertRunner(t, db, "r1"), insertRunner(t, db, "r2"), insertRunner(t, db, "r3")
+
+		j1 := insertJob(t, db, jobFixture{runID: &named, key: "j1", name: "build", state: store.JobRunning, started: new("now() - interval '5 minutes'")})
+		mustExec(t, db, `UPDATE jobs SET spec='{"cpu":1.5,"memory_bytes":1073741824}' WHERE id=$1`, j1)
+		startAttempt(t, db, j1, r1, "5 minutes")
+
+		j2 := insertJob(t, db, jobFixture{runID: &unnamed, key: "j2", name: "test", state: store.JobRunning})
+		mustExec(t, db, `UPDATE jobs SET spec='{"cpu":2,"memory_bytes":536870912}' WHERE id=$1`, j2)
+		startAttempt(t, db, j2, r1, "2 minutes")
+
+		// 内部无 run_id 的运行中 job：计入资源分配，但不出现在 RunningJobs 列表
+		var internalID int64
+		if err := db.QueryRow(t.Context(), `INSERT INTO jobs (kind, job_key, job_name, display_name, spec, platform, executor_kind, state)
+			VALUES ('internal', 'int', 'int', 'int', '{"cpu":0.5,"memory_bytes":128}', 'linux/amd64', 'host', 'running') RETURNING id`).Scan(&internalID); err != nil {
+			t.Fatal(err)
+		}
+		startAttempt(t, db, internalID, r2, "1 minute")
+
+		// 已结束的 job 不计入
+		done := insertJob(t, db, jobFixture{runID: &named, key: "done", state: store.JobSucceeded})
+		mustExec(t, db, `UPDATE jobs SET spec='{"cpu":8,"memory_bytes":9999}' WHERE id=$1`, done)
+		startAttempt(t, db, done, r1, "10 minutes")
+
+		ids := []int64{r1, r2, r3}
+		gotJobs, gotAlloc, err := RunningJobsAndAllocations(t.Context(), db, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantJobs, err := RunningJobs(t.Context(), db, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAlloc, err := RunnerAllocations(t.Context(), db, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(gotJobs, wantJobs) {
+			t.Errorf("jobs 不一致：\ngot  = %+v\nwant = %+v", gotJobs, wantJobs)
+		}
+		if !reflect.DeepEqual(gotAlloc, wantAlloc) {
+			t.Errorf("alloc 不一致：\ngot  = %+v\nwant = %+v", gotAlloc, wantAlloc)
+		}
+		if gotAlloc[r1] != (store.Resources{CPU: 3.5, Memory: 1610612736}) || gotAlloc[r2] != (store.Resources{CPU: 0.5, Memory: 128}) {
+			t.Errorf("alloc 数值异常：%v", gotAlloc)
+		}
+		if _, ok := gotAlloc[r3]; ok {
+			t.Errorf("空闲 Runner 不应在 alloc 中：%v", gotAlloc)
+		}
+	})
+}

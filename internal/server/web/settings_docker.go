@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
@@ -54,8 +56,22 @@ func (v *dockerView) URL() string { return dockerURL(v.Account) }
 
 func dockerURL(account string) string { return "/settings/docker?account=" + url.QueryEscape(account) }
 
+func unconfiguredDockerView(account string) *dockerView {
+	return &dockerView{
+		Account: account,
+		Status:  dockerUnconfigured,
+		Missing: []string{dockerFieldUser, dockerFieldNS, dockerFieldToken},
+	}
+}
+
 // dockerStatus 通过 admin.Service 读取账号的 Docker Hub 连接状态。
 func (d *Dashboard) dockerStatus(ctx context.Context, account string) (*dockerView, error) {
+	return d.dockerStatusWithEnv(ctx, account, nil)
+}
+
+// dockerStatusWithEnv 读取账号的 Docker Hub 连接状态；preEnv 非空时复用已预取的 environment 视图（含覆盖关系），
+// 避免再次查询 ListEnvironments。
+func (d *Dashboard) dockerStatusWithEnv(ctx context.Context, account string, preEnv *envView) (*dockerView, error) {
 	st, err := d.admin.DockerConnectionStatus(ctx, account)
 	if err != nil {
 		return nil, err
@@ -70,14 +86,20 @@ func (d *Dashboard) dockerStatus(ctx context.Context, account string) (*dockerVi
 		Missing:   st.Missing,
 	}
 	if st.Environment != nil {
-		envs, err := d.admin.ListEnvironments(ctx, account)
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range envViews(envs) {
-			if e.Docker {
-				v.Env = &e
-				break
+		if preEnv != nil {
+			env := *preEnv
+			env.Environment = st.Environment
+			v.Env = &env
+		} else {
+			overrides, err := d.dockerEnvOverrides(ctx, account, st.Environment.Name)
+			if err != nil {
+				return nil, err
+			}
+			v.Env = &envView{
+				Environment:  st.Environment,
+				OverriddenIn: overrides,
+				URL:          scopeURL(st.Environment.Account, st.Environment.Repo, st.Environment.Name),
+				Docker:       true,
 			}
 		}
 	}
@@ -85,6 +107,22 @@ func (d *Dashboard) dockerStatus(ctx context.Context, account string) (*dockerVi
 		v.Verified = &dockerPublish{Image: st.Verified.Image, Version: st.Verified.Version, At: st.Verified.At}
 	}
 	return v, nil
+}
+
+// dockerEnvOverrides 返回 account 下定义了同名仓库级 environment 的仓库列表（按全名排序）。
+func (d *Dashboard) dockerEnvOverrides(ctx context.Context, account, envName string) ([]string, error) {
+	rows, err := d.db.Query(ctx, `SELECT r.owner||'/'||r.name
+		FROM environments e
+		JOIN repos r ON r.id=e.repo_id
+		WHERE e.owner_id=(SELECT account_id FROM installations WHERE lower(account_login)=lower($1) ORDER BY deleted, id LIMIT 1)
+		  AND e.repo_id IS NOT NULL
+		  AND lower(e.name)=lower($2)
+		  AND lower(r.owner)=lower($1)
+		ORDER BY 1`, account, envName)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // dockerPage 是 Docker Hub 连接编辑页的数据。
@@ -238,18 +276,18 @@ func (d *Dashboard) postDockerDelete(w http.ResponseWriter, r *http.Request, se 
 		d.flashMsg(w, r, dockerURL(account), message(msgDockerDeleteUnconfirmed))
 		return
 	}
-	v, err := d.dockerStatus(ctx, account)
+	st, err := d.admin.DockerConnectionStatus(ctx, account)
 	if err != nil {
 		d.serverError(w, r, err)
 		return
 	}
-	if v.Env == nil {
+	if st.Environment == nil {
 		d.flashMsg(w, r, "/settings", message(msgDockerDeleteNothing))
 		return
 	}
-	if err := d.admin.DeleteDockerConnection(ctx, account, v.Env.Name, se.Login); err != nil {
+	if err := d.admin.DeleteDockerConnection(ctx, account, st.Environment.Name, se.Login); err != nil {
 		d.flashMsg(w, r, dockerURL(account), d.settingsFailureFlash(r, err, msgDockerDeleteFailed, msgDockerDeleteFailedRef, strArg(argAccount, account)))
 		return
 	}
-	d.flashMsg(w, r, "/settings", message(msgDockerDeleted, strArg(argAccount, account), strArg(argEnv, v.Env.Name)))
+	d.flashMsg(w, r, "/settings", message(msgDockerDeleted, strArg(argAccount, account), strArg(argEnv, st.Environment.Name)))
 }

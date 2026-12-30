@@ -145,7 +145,7 @@ func (d *Dashboard) pageOverview(w http.ResponseWriter, r *http.Request, se *ses
 			s.Active += n
 		}
 	}
-	runners, err := d.loadRunners(ctx, store.RunnerFilter{})
+	runners, err := d.loadRunnersWith(ctx, cistore.CIRunnerQuery{Cache: cistore.CacheReportNone}, runnerLoadOpts{})
 	if err != nil {
 		d.serverError(w, r, err)
 		return
