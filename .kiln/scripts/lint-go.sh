@@ -9,7 +9,7 @@ CROSS_LINTERS="${CROSS_LINTERS:-govet,unconvert,ineffassign,errcheck,gosec}"
 read -r -a tool_args <<< "$GOLANGCI_TOOL"
 bin="$(env -u GOOS -u GOARCH go tool -n "${tool_args[@]}")"
 
-cpus="${GOMAXPROCS:-}"
+cpus="${GOMAXPROCS:-${KILN_CPU_COUNT:-}}"
 case "$cpus" in
   ''|*[!0-9]*|0)
     cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"

@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -582,31 +581,36 @@ func TestKilnNodeJobsUsePnpmRuntime(t *testing.T) {
 
 func TestKilnCITestJobLintCacheAndCPU(t *testing.T) {
 	t.Parallel()
-	p := Expand(loadKilnWorkflow(t, "ci.yml"), PlanContext{GitHub: tagPushContext("v1.2.3"), Inputs: map[string]string{}})
-	if p.Diags.HasErrors() {
-		t.Fatal(p.Diags)
-	}
-	var found bool
-	for _, j := range p.Jobs {
-		if j.JobID != "test" {
-			continue
+	var foundTest bool
+	for _, name := range []string{"ci.yml", "release.yml"} {
+		p := Expand(loadKilnWorkflow(t, name), PlanContext{GitHub: tagPushContext("v1.2.3"), Inputs: map[string]string{}})
+		if p.Diags.HasErrors() {
+			t.Fatalf("%s: %v", name, p.Diags)
 		}
-		found = true
-		sp := j.Spec
-		for _, want := range []ToolCache{
-			{Name: "gomod", Env: "GOMODCACHE"},
-			{Name: "gocache", Env: "GOCACHE"},
-			{Name: "golangci-lint", Env: "GOLANGCI_LINT_CACHE"},
-		} {
-			if !slices.Contains(sp.Toolcache, want) {
-				t.Errorf("ci.yml 的 test job 缺少 toolcache %+v：实际 %+v", want, sp.Toolcache)
+		for _, j := range p.Jobs {
+			sp := j.Spec
+			if v, ok := sp.Env["GOMAXPROCS"]; ok {
+				t.Errorf("%s 的 job %s 不应硬编码 GOMAXPROCS=%q", name, j.JobID, v)
+			}
+			if v, ok := sp.Env["GOFLAGS"]; ok {
+				t.Errorf("%s 的 job %s 不应硬编码 GOFLAGS=%q", name, j.JobID, v)
+			}
+			if name != "ci.yml" || j.JobID != "test" {
+				continue
+			}
+			foundTest = true
+			for _, want := range []ToolCache{
+				{Name: "gomod", Env: "GOMODCACHE"},
+				{Name: "gocache", Env: "GOCACHE"},
+				{Name: "golangci-lint", Env: "GOLANGCI_LINT_CACHE"},
+			} {
+				if !slices.Contains(sp.Toolcache, want) {
+					t.Errorf("ci.yml 的 test job 缺少 toolcache %+v：实际 %+v", want, sp.Toolcache)
+				}
 			}
 		}
-		if want := strconv.Itoa(int(sp.CPU)); sp.Env["GOMAXPROCS"] != want {
-			t.Errorf("ci.yml 的 test job GOMAXPROCS = %q，应等于 CPU 配额 %q", sp.Env["GOMAXPROCS"], want)
-		}
 	}
-	if !found {
+	if !foundTest {
 		t.Fatal("ci.yml 中没有 test job")
 	}
 }
