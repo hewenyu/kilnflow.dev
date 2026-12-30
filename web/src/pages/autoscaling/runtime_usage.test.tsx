@@ -297,4 +297,24 @@ describe('弹性云算力 · 实例与缓存盘、成本与用量', () => {
     expect(screen.getByRole('button', { name: 'By provider' })).toHaveAttribute('aria-pressed', 'true')
     expect(chineseLeft(container)).toEqual([])
   })
+
+  it('切换多云范围时自动复位失效的实例模板筛选，且月度用量为空时月份选择器回退到全部月份', async () => {
+    const first = renderPage(makeMultiCloudPage(), '/settings/autoscaling')
+    await openAutoscalingTab(/实例与缓存盘/)
+    const tplSelect = screen.getByRole('combobox', { name: '按模板筛选' })
+    await userEvent.selectOptions(tplSelect, 'gcp-arm-2c')
+    expect(screen.getByText('kiln-gcp-101')).toBeInTheDocument()
+    expect(screen.queryByText('kiln-aws-201')).not.toBeInTheDocument()
+
+    await userEvent.click(within(screen.getByRole('group', { name: '按云厂商筛选' })).getByRole('button', { name: /AWS/ }))
+    expect(tplSelect).toHaveValue('')
+    expect(screen.getByText('kiln-aws-201')).toBeInTheDocument()
+    first.unmount()
+
+    window.sessionStorage.clear()
+    renderPage(makeAutoscalingPage({ MonthlyUsage: [] }), '/settings/autoscaling')
+    await openAutoscalingTab(/成本与用量/)
+    expect(screen.getByRole('combobox', { name: '选择统计月份' })).toHaveValue('__all__')
+    expect(screen.getByText('还没有月度用量记录。')).toBeInTheDocument()
+  })
 })

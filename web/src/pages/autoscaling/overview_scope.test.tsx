@@ -110,6 +110,12 @@ describe('弹性云算力 · 概览、多云范围与状态持久化', () => {
     )
 
     expect(screen.getByText('3 项待关注')).toBeInTheDocument()
+    const fleetBox = screen.getByRole('heading', { name: /多云算力概览/ }).closest('section')
+    if (!fleetBox) throw new Error('missing fleet panel')
+    // gcp-prod 含 1 模板冷却 + 1 缓存盘启动失败 = 2 项异常；aws-build 含 1 模板错误 = 1 项异常
+    expect(within(fleetBox).getByText('2 项异常')).toBeInTheDocument()
+    expect(within(fleetBox).getByText('1 项异常')).toBeInTheDocument()
+
     const attentionBox = screen.getByRole('heading', { name: /需要关注/ }).closest('section')
     if (!attentionBox) throw new Error('missing attention panel')
     expect(within(attentionBox).getByText('tpl-cool')).toBeInTheDocument()
@@ -139,8 +145,11 @@ describe('弹性云算力 · 概览、多云范围与状态持久化', () => {
     expect(within(kindGroup).getByRole('button', { name: /GCP/ })).toBeInTheDocument()
     expect(within(kindGroup).getByRole('button', { name: /AWS/ })).toBeInTheDocument()
 
-    // 切到 AWS：KPI、实例、舰队概览与其余标签同步过滤
+    // 切到 AWS：KPI（含 booting 计入 ActiveInstances=1）、实例、舰队概览与其余标签同步过滤
     await userEvent.click(within(kindGroup).getByRole('button', { name: /AWS/ }))
+    const activeKpi = screen.getByRole('button', { name: /活跃实例/ })
+    expect(within(activeKpi).getByText('1')).toBeInTheDocument()
+    expect(within(activeKpi).getByText('1 启动中 · 本月启动 8 次')).toBeInTheDocument()
     expect(screen.getByText('kiln-aws-201')).toBeInTheDocument()
     expect(screen.queryByText('kiln-gcp-101')).not.toBeInTheDocument()
     expect(screen.getAllByText('$1.00').length).toBeGreaterThanOrEqual(2)

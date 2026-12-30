@@ -340,7 +340,7 @@ export function makeMultiCloudPage(overrides: Record<string, unknown> = {}) {
     ],
     CurrentMonth: {
       Month: '2026-11',
-      ActiveInstances: 1,
+      ActiveInstances: 2,
       BootingInstances: 1,
       Launches: 20,
       Preemptions: 1,

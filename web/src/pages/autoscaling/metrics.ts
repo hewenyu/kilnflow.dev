@@ -89,7 +89,7 @@ export function scopeAutoscalingData(data: AutoscalingData, scope: ScopeFilter):
   const curUsage = monthlyUsage.filter((u) => u.Month === curMonth)
   const summary: CloudMonthSummary = {
     Month: curMonth,
-    ActiveInstances: instances.filter((i) => i.State === 'online' || i.State === 'draining').length,
+    ActiveInstances: instances.filter((i) => isActiveInstanceState(i.State)).length,
     BootingInstances: instances.filter((i) => i.State === 'creating' || i.State === 'booting').length,
     Launches: curUsage.reduce((acc, u) => acc + u.Launches, 0),
     Preemptions: curUsage.reduce((acc, u) => acc + u.Preemptions, 0),
@@ -310,7 +310,7 @@ export function buildFleetSummary(
   instances: readonly CloudInstance[],
   usage: readonly CloudUsage[],
   currentMonth: string,
-  now: number,
+  healthItems: readonly HealthIssue[],
 ): FleetKindGroup[] {
   const byKind = new Map<string, FleetProviderRow[]>()
 
@@ -323,11 +323,11 @@ export function buildFleetSummary(
     const monthCostUSD = usage
       .filter((u) => u.Month === currentMonth && u.ProviderName === provider.Name && u.ProviderKind === provider.Kind)
       .reduce((acc, u) => acc + u.EstimatedCostUSD, 0)
-    let issueCount = provider.LastError ? 1 : 0
-    for (const tpl of provTemplates) {
-      if (tpl.LastError) issueCount++
-      if (isFutureTimestamp(tpl.CooldownUntil, now)) issueCount++
-    }
+    const issueCount = healthItems.filter((item) =>
+      item.providerID !== null
+        ? item.providerID === provider.ID
+        : item.providerName === provider.Name && item.providerKind === provider.Kind,
+    ).length
     const list = byKind.get(provider.Kind) ?? []
     list.push({
       provider,

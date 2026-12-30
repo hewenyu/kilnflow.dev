@@ -47,15 +47,20 @@ export function RuntimeTab({
   const diskStates = [...new Set(scoped.cacheDisks.map((d) => d.State).filter(Boolean))].sort()
   const diskTemplates = [...new Set(scoped.cacheDisks.map((d) => d.TemplateName).filter(Boolean))].sort()
 
+  const effectiveInstState = instanceStates.includes(instanceStateFilter) ? instanceStateFilter : ''
+  const effectiveInstTemplate = instanceTemplates.includes(instanceTemplateFilter) ? instanceTemplateFilter : ''
+  const effectiveDiskState = diskStates.includes(diskStateFilter) ? diskStateFilter : ''
+  const effectiveDiskTemplate = diskTemplates.includes(diskTemplateFilter) ? diskTemplateFilter : ''
+
   const filteredInstances = scoped.instances.filter((inst) => {
-    if (instanceStateFilter && inst.State !== instanceStateFilter) return false
-    if (instanceTemplateFilter && inst.TemplateName !== instanceTemplateFilter) return false
+    if (effectiveInstState && inst.State !== effectiveInstState) return false
+    if (effectiveInstTemplate && inst.TemplateName !== effectiveInstTemplate) return false
     return true
   })
 
   const filteredDisks = scoped.cacheDisks.filter((disk) => {
-    if (diskStateFilter && disk.State !== diskStateFilter) return false
-    if (diskTemplateFilter && disk.TemplateName !== diskTemplateFilter) return false
+    if (effectiveDiskState && disk.State !== effectiveDiskState) return false
+    if (effectiveDiskTemplate && disk.TemplateName !== effectiveDiskTemplate) return false
     return true
   })
 
@@ -89,7 +94,7 @@ export function RuntimeTab({
           <>
             <Select
               size="small"
-              value={instanceStateFilter}
+              value={effectiveInstState}
               onChange={(e) => setInstanceStateFilter(e.target.value)}
               aria-label={t('autoscaling.filterState')}
             >
@@ -102,7 +107,7 @@ export function RuntimeTab({
             </Select>
             <Select
               size="small"
-              value={instanceTemplateFilter}
+              value={effectiveInstTemplate}
               onChange={(e) => setInstanceTemplateFilter(e.target.value)}
               aria-label={t('autoscaling.filterTemplate')}
             >
@@ -118,7 +123,7 @@ export function RuntimeTab({
           <>
             <Select
               size="small"
-              value={diskStateFilter}
+              value={effectiveDiskState}
               onChange={(e) => setDiskStateFilter(e.target.value)}
               aria-label={t('autoscaling.filterState')}
             >
@@ -131,7 +136,7 @@ export function RuntimeTab({
             </Select>
             <Select
               size="small"
-              value={diskTemplateFilter}
+              value={effectiveDiskTemplate}
               onChange={(e) => setDiskTemplateFilter(e.target.value)}
               aria-label={t('autoscaling.filterTemplate')}
             >

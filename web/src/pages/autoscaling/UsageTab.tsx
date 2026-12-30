@@ -94,7 +94,7 @@ export function UsageTab({
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({})
 
   const months = [...new Set(scoped.monthlyUsage.map((u) => u.Month).filter(Boolean))].sort((a, b) => b.localeCompare(a))
-  const defaultMonth = months.includes(currentMonth) ? currentMonth : (months[0] ?? currentMonth)
+  const defaultMonth = months.includes(currentMonth) ? currentMonth : (months[0] ?? ALL_MONTHS_VALUE)
   const effectiveMonth =
     selectedMonth === ALL_MONTHS_VALUE
       ? ALL_MONTHS_VALUE

@@ -36,14 +36,12 @@ export function OverviewTab({
   data,
   scoped,
   health,
-  now,
   onJump,
   onAddProvider,
 }: {
   data: AutoscalingData
   scoped: ScopedAutoscaling
   health: HealthSummary
-  now: number
   onJump: (target: JumpTarget) => void
   onAddProvider: () => void
 }) {
@@ -65,7 +63,7 @@ export function OverviewTab({
     scoped.instances,
     scoped.monthlyUsage,
     data.CurrentMonth.Month,
-    now,
+    health.items,
   )
 
   const jumpForIssue = (issue: HealthIssue) => {

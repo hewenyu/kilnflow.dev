@@ -145,7 +145,6 @@ function SettingsAutoscaling({ data }: PageProps<AutoscalingData>) {
             data={data}
             scoped={scoped}
             health={health}
-            now={now}
             onJump={jumpTo}
             onAddProvider={() => setProviderDialog({ mode: 'create' })}
           />

@@ -64,6 +64,13 @@ describe('弹性云算力 · 弹性模板三层披露、检视器与表单契约
     await userEvent.click(crossArm)
     expect(screen.getByRole('button', { name: 'gcp-arm-2c' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'aws-arm-4c' })).toBeInTheDocument()
+
+    // 选中仅 GCP 存在的平台筛选后切换云范围至 AWS：失效平台筛选自动回退为全部平台，不误清空列表
+    await userEvent.selectOptions(platformSelect, 'windows/amd64')
+    expect(screen.getByRole('button', { name: 'gcp-win-4c' })).toBeInTheDocument()
+    await userEvent.click(within(screen.getByRole('group', { name: '按云厂商筛选' })).getByRole('button', { name: /AWS/ }))
+    expect(platformSelect).toHaveValue('')
+    expect(screen.getByRole('button', { name: /darwin\/arm64/ })).toBeInTheDocument()
   })
 
   it('超过 3 个云账号时默认折叠首个之后的无异常账号，有告警账号保持展开', async () => {

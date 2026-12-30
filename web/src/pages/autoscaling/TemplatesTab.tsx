@@ -57,12 +57,13 @@ export function TemplatesTab({
   const [onlyAlerts, setOnlyAlerts] = useState(false)
 
   const availablePlatforms = [...new Set(scoped.templates.map((tpl) => normalizePlatformKey(tpl.Platforms)))].sort()
+  const effectivePlatform = availablePlatforms.includes(platformFilter) ? platformFilter : ''
   const hasActiveFilter =
-    search.trim() !== '' || platformFilter !== '' || modeFilter !== '' || spotFilter !== 'all' || onlyAlerts
+    search.trim() !== '' || effectivePlatform !== '' || modeFilter !== '' || spotFilter !== 'all' || onlyAlerts
 
   const filtered = filterTemplates(
     scoped.templates,
-    { query: search, platform: platformFilter, mode: modeFilter, spot: spotFilter, onlyAlerts },
+    { query: search, platform: effectivePlatform, mode: modeFilter, spot: spotFilter, onlyAlerts },
     now,
   )
   const activeMap = buildActiveByTemplate(scoped.instances)
@@ -172,7 +173,7 @@ export function TemplatesTab({
 
         <Select
           size="small"
-          value={platformFilter}
+          value={effectivePlatform}
           onChange={(e) => setPlatformFilter(e.target.value)}
           aria-label={t('autoscaling.filterPlatform')}
         >

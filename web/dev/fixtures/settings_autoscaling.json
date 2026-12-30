@@ -544,7 +544,7 @@
     ],
     "CurrentMonth": {
       "Month": "2026-11",
-      "ActiveInstances": 2,
+      "ActiveInstances": 3,
       "BootingInstances": 1,
       "Launches": 40,
       "Preemptions": 4,
