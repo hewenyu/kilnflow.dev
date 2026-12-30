@@ -156,23 +156,8 @@ func LoadConfig() (*Config, error) {
 	if c.PublicURL == "" {
 		c.PublicURL = defaultPublicURL(c.Listen)
 	}
-	if err := checkPublicURL(c.PublicURL); err != nil {
+	if err := c.loadEndpointsAndProxies(); err != nil {
 		return nil, err
-	}
-	if c.GitHubAPIURL != "" {
-		if err := endpoint.Check(c.GitHubAPIURL, envGitHubAPIURL); err != nil {
-			return nil, err
-		}
-	}
-	if c.GitHubUploadURL != "" {
-		if err := endpoint.Check(c.GitHubUploadURL, envGitHubUploadURL); err != nil {
-			return nil, err
-		}
-	}
-	if proxies, err := parseTrustedProxies(os.Getenv(envTrustedProxies)); err != nil {
-		return nil, err
-	} else {
-		c.TrustedProxies = proxies
 	}
 	if c.DatabaseURL == "" {
 		return nil, errors.New("需要设置 " + envDatabaseURL)
@@ -365,6 +350,28 @@ func parsePositiveDurationEnv(env string) (time.Duration, bool, error) {
 		return 0, false, fmt.Errorf("%s 无效：%s，应大于 0", env, s)
 	}
 	return d, true, nil
+}
+
+func (c *Config) loadEndpointsAndProxies() error {
+	if err := checkPublicURL(c.PublicURL); err != nil {
+		return err
+	}
+	if c.GitHubAPIURL != "" {
+		if err := endpoint.Check(c.GitHubAPIURL, envGitHubAPIURL); err != nil {
+			return err
+		}
+	}
+	if c.GitHubUploadURL != "" {
+		if err := endpoint.Check(c.GitHubUploadURL, envGitHubUploadURL); err != nil {
+			return err
+		}
+	}
+	proxies, err := parseTrustedProxies(os.Getenv(envTrustedProxies))
+	if err != nil {
+		return err
+	}
+	c.TrustedProxies = proxies
+	return nil
 }
 
 func parseTrustedProxies(raw string) ([]netip.Prefix, error) {

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -495,8 +496,8 @@ func (d *Dashboard) clientIP(r *http.Request) string {
 			hops = append(hops, strings.TrimSpace(part))
 		}
 	}
-	for i := len(hops) - 1; i >= 0; i-- {
-		addr, err := netip.ParseAddr(hops[i])
+	for _, raw := range slices.Backward(hops) {
+		addr, err := netip.ParseAddr(raw)
 		if err != nil {
 			return remote.String()
 		}
