@@ -45,36 +45,36 @@ const (
 // HandleWebhook 校验并保存 webhook（POST /webhook），由 ingest 循环异步处理。
 func (i *Ingester) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	if i.gh == nil {
-		http.Error(w, errNoGitHubApp.Error(), http.StatusServiceUnavailable)
+		webhookCloseError(w, errNoGitHubApp.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	if r.ContentLength > maxWebhookBody {
-		http.Error(w, "请求体超过上限", http.StatusRequestEntityTooLarge)
+		webhookCloseError(w, "请求体超过上限", http.StatusRequestEntityTooLarge)
 		return
 	}
 	sigHeader := r.Header.Get(gh.HeaderSignature)
 	if len(i.cfg.WebhookSecret) == 0 || !validWebhookSignatureHeader(sigHeader) {
-		http.Error(w, "签名无效", http.StatusUnauthorized)
+		webhookCloseError(w, "签名无效", http.StatusUnauthorized)
 		return
 	}
 	delivery := r.Header.Get(gh.HeaderDelivery)
 	event := r.Header.Get(gh.HeaderEvent)
 	if delivery == "" || event == "" {
-		http.Error(w, "缺少 "+gh.HeaderDelivery+" 或 "+gh.HeaderEvent, http.StatusBadRequest)
+		webhookCloseError(w, "缺少 "+gh.HeaderDelivery+" 或 "+gh.HeaderEvent, http.StatusBadRequest)
 		return
 	}
 	body, err := i.readWebhookBody(w, r)
 	if err != nil {
 		switch {
 		case errors.Is(err, errWebhookBusy):
-			http.Error(w, errWebhookBusy.Error(), http.StatusTooManyRequests)
+			webhookCloseError(w, errWebhookBusy.Error(), http.StatusTooManyRequests)
 		case isMaxBytesError(err):
 			// 超过上限时明确返回 413：截断的请求体签名也校验不过，报 401 会让发送方以为是凭据问题
-			http.Error(w, "请求体超过上限", http.StatusRequestEntityTooLarge)
+			webhookCloseError(w, "请求体超过上限", http.StatusRequestEntityTooLarge)
 		case isNetTimeout(err):
-			http.Error(w, "读取请求超时", http.StatusRequestTimeout)
+			webhookCloseError(w, "读取请求超时", http.StatusRequestTimeout)
 		default:
-			http.Error(w, "读取请求失败", http.StatusBadRequest)
+			webhookCloseError(w, "读取请求失败", http.StatusBadRequest)
 		}
 		return
 	}
@@ -107,6 +107,12 @@ func (i *Ingester) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// webhookCloseError 用于未将请求体读到 EOF 的早拒路径：关闭连接避免 net/http 尝试排空慢速客户端的未读请求体。
+func webhookCloseError(w http.ResponseWriter, msg string, code int) {
+	w.Header().Set("Connection", "close")
+	http.Error(w, msg, code)
+}
+
 func (i *Ingester) readWebhookBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	if i.webhookReadSem != nil {
 		select {
@@ -121,10 +127,12 @@ func (i *Ingester) readWebhookBody(w http.ResponseWriter, r *http.Request) ([]by
 		timeout = webhookReadTimeout
 	}
 	rc := http.NewResponseController(w)
-	if err := rc.SetReadDeadline(time.Now().Add(timeout)); err == nil {
-		defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
+	deadlineSet := rc.SetReadDeadline(time.Now().Add(timeout)) == nil
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
+	if err == nil && deadlineSet {
+		_ = rc.SetReadDeadline(time.Time{})
 	}
-	return io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
+	return body, err
 }
 
 func isMaxBytesError(err error) bool {

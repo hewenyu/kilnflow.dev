@@ -1,9 +1,11 @@
 package ingest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -557,4 +559,81 @@ func TestHandleWebhookReadTimeoutAndIsolation(t *testing.T) {
 	if saved != 0 {
 		t.Fatalf("超时的未认证请求不应落库，实际保存 %d 条", saved)
 	}
+}
+
+func TestHandleWebhookFixedContentLengthSlowloris(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.ing.readTimeout = 150 * time.Millisecond
+
+	srv := httptest.NewServer(http.HandlerFunc(h.ing.HandleWebhook))
+	t.Cleanup(srv.Close)
+
+	t.Run("固定 Content-Length 慢读在超时后返回 408 不挂起", func(t *testing.T) {
+		conn, err := net.DialTimeout("tcp", srv.Listener.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		rawReq := "POST /webhook HTTP/1.1\r\n" +
+			"Host: " + srv.Listener.Addr().String() + "\r\n" +
+			"Content-Length: 100\r\n" +
+			gh.HeaderSignature + ": sha256=" + strings.Repeat("b", 64) + "\r\n" +
+			gh.HeaderDelivery + ": fixed-slow-1\r\n" +
+			gh.HeaderEvent + ": push\r\n" +
+			"\r\n" +
+			`{"partial":`
+		if _, err := io.WriteString(conn, rawReq); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("读取 408 响应失败：%v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestTimeout {
+			t.Fatalf("状态码 = %d，期望 408", resp.StatusCode)
+		}
+		if !resp.Close {
+			t.Fatal("408 响应应设置 Connection: close")
+		}
+		if got := len(h.ing.webhookReadSem); got != 0 {
+			t.Fatalf("超时后未释放 webhookReadSem，残留 %d", got)
+		}
+	})
+
+	t.Run("固定 Content-Length 非法签名且不发 body 立即返回 401 不挂起", func(t *testing.T) {
+		conn, err := net.DialTimeout("tcp", srv.Listener.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		rawReq := "POST /webhook HTTP/1.1\r\n" +
+			"Host: " + srv.Listener.Addr().String() + "\r\n" +
+			"Content-Length: 100\r\n" +
+			gh.HeaderSignature + ": sha256=bad\r\n" +
+			gh.HeaderDelivery + ": fixed-unauth-1\r\n" +
+			gh.HeaderEvent + ": push\r\n" +
+			"\r\n"
+		if _, err := io.WriteString(conn, rawReq); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("读取 401 响应失败：%v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("状态码 = %d，期望 401", resp.StatusCode)
+		}
+		if !resp.Close {
+			t.Fatal("读体前早拒 401 响应应设置 Connection: close")
+		}
+	})
 }
