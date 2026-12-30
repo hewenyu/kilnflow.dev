@@ -254,7 +254,7 @@ describe('设置 · 弹性云算力', () => {
       '/settings/autoscaling',
     )
     const editForm = screen.getByRole('form', { name: '编辑弹性模板 linux-spot-4c' })
-    expect(within(editForm).getByDisplayValue('0')).toBeInTheDocument()
+    expect(within(editForm).getByLabelText(/CPU（核）/)).toHaveValue(0)
     expect(within(editForm).getByText('CPU 必须大于 0')).toBeInTheDocument()
   })
 
@@ -811,5 +811,90 @@ describe('设置 · 弹性云算力', () => {
     expect(within(addForm).getByDisplayValue('5')).toBeInTheDocument()
     expect(within(addForm).getByText(/快速空闲回收必须为 0（关闭）或在 15 到 600 秒之间/)).toBeInTheDocument()
     expect(within(addForm).getByText('网络层级必须是 STANDARD 或 PREMIUM')).toBeInTheDocument()
+  })
+
+  it('模板表单支持拆项单价与最低计费时长，当月摘要与月度用量展示拆项成本和有效执行率', async () => {
+    renderPage(
+      makePage({
+        Templates: [
+          {
+            ...baseTemplate,
+            ID: 21,
+            Name: 'win-cost',
+            OSLicensePerVCPUHourlyUSD: 0.046,
+            DiskGBMonthlyUSD: 0.1,
+            EphemeralIPHourlyUSD: 0.005,
+            MinBillingSeconds: 120,
+          },
+        ],
+        CurrentMonth: {
+          Month: '2026-12',
+          ActiveInstances: 1,
+          BootingInstances: 0,
+          Launches: 4,
+          Preemptions: 1,
+          RuntimeSeconds: 1000,
+          ExecSeconds: 750,
+          ComputeCostUSD: 0.25,
+          LicenseCostUSD: 0.1,
+          DiskCostUSD: 0.05,
+          IPCostUSD: 0.02,
+          EstimatedCostUSD: 0.42,
+        },
+        MonthlyUsage: [
+          {
+            Month: '2026-12',
+            ProviderKind: 'gcp',
+            ProviderName: 'gcp-main',
+            TemplateName: 'win-cost',
+            Spot: true,
+            Launches: 4,
+            Failures: 0,
+            Preemptions: 1,
+            JobsExecuted: 6,
+            RuntimeSeconds: 1000,
+            ExecSeconds: 750,
+            ComputeCostUSD: 0.25,
+            LicenseCostUSD: 0.1,
+            DiskCostUSD: 0.05,
+            IPCostUSD: 0.02,
+            EstimatedCostUSD: 0.42,
+          },
+        ],
+      }),
+      '/settings/autoscaling',
+    )
+
+    expect(screen.getAllByText('75.0%').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('算力 $0.25 · 授权 $0.10 · 磁盘 $0.05 · IP $0.02')).toBeInTheDocument()
+    expect(screen.getByText('$0.0460/vCPU·小时')).toBeInTheDocument()
+    expect(screen.getByText('$0.1000/GB·月')).toBeInTheDocument()
+    expect(screen.getByText('120s')).toBeInTheDocument()
+
+    const editButton = screen.getAllByRole('button', { name: '编辑' })[0]
+    if (!editButton) throw new Error('missing edit button')
+    await userEvent.click(editButton)
+    const editForm = screen.getByRole('form', { name: '编辑弹性模板 win-cost' })
+    const licInput = within(editForm).getByLabelText(/OS 授权费率/)
+    const diskInput = within(editForm).getByLabelText(/磁盘月费/)
+    const ipInput = within(editForm).getByLabelText(/公网 IP 费率/)
+    const minBillInput = within(editForm).getByLabelText(/最低计费时长/)
+    expect(licInput).toHaveValue(0.046)
+    expect(diskInput).toHaveValue(0.1)
+    expect(ipInput).toHaveValue(0.005)
+    expect(minBillInput).toHaveValue(120)
+
+    await userEvent.clear(diskInput)
+    await userEvent.type(diskInput, '0.17')
+    await userEvent.clear(minBillInput)
+    await userEvent.type(minBillInput, '90')
+    await userEvent.click(within(editForm).getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    const body = new URLSearchParams(posts[0]?.body)
+    expect(body.get('os_license_per_vcpu_hourly_usd')).toBe('0.046')
+    expect(body.get('disk_gb_monthly_usd')).toBe('0.17')
+    expect(body.get('ephemeral_ip_hourly_usd')).toBe('0.005')
+    expect(body.get('min_billing_seconds')).toBe('90')
   })
 })

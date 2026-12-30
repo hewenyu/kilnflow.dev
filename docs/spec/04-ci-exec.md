@@ -56,7 +56,8 @@
 
 `internal/server/ci/autoscale` 与 `internal/cloud`（驱动 `gcp`，零云 SDK）按需拉起出站临时 Runner：
 
-* **开关与装箱规划**：L0 全局（`kv` `autoscaling.enabled`，默认关）→ L1 云账号 `enabled` → L2 模板 `scale_mode`（`off`/`missing_only`/`auto`）。纯函数规划将 pending 装入常驻、在线临时与启动中（`creating`/`booting`）容量池并扣仓库/矩阵配额；余项分**硬缺口**（零宽限：无在线未暂停常驻机空载可容）与**溢出**（`auto` 且超 `queue_grace_seconds`），按摊薄成本、剩余容量、优先级与 ID 选型。
+* **开关与装箱规划**：L0 全局（`kv` `autoscaling.enabled`，默认关）→ L1 云账号 `enabled` → L2 模板 `scale_mode`（`off`/`missing_only`/`auto`）。纯函数规划将 pending 装入常驻、在线临时与启动中（`creating`/`booting`）容量池并扣仓库/矩阵配额；余项分**硬缺口**（零宽限：无在线未暂停常驻机空载可容）与**溢出**（`auto` 且超 `queue_grace_seconds`），按含算力、OS 授权、系统盘与公网 IP 的全成本摊薄、剩余容量、优先级与 ID 选型。
+* **拆项成本与有效率**：模板配 `hourly_cost_usd`、`os_license_per_vcpu_hourly_usd`、`disk_gb_monthly_usd`、`ephemeral_ip_hourly_usd` 与 `min_billing_seconds`（默认 60s），实例与缓存盘建意图时冻结单价，终态结算拆项写入 `cloud_usage_monthly`（算力/授权/磁盘/IP 与 `exec_seconds` 有效率）。
 * **意图、网络与回收（C19）**：同事务写 `cloud_instances` 与绑名一次性令牌（启动超时 `12m`，令牌 TTL `max(启动超时+3m, 15m)`）再调云 API；GCP 公网默认 `network_tier=STANDARD`（可选 `PREMIUM`）；多区缺货回退、全区冷却；删 VM 前核验 `managed-by=kiln` 与 `kiln-cluster`。`run-ephemeral`（禁自升级）按空闲（10m）、首空（5m）、最大存活（6h）及 GCP 30s 抢占（报 `infra.preempted` 重试并 drain）调 `Retire` 并可 `--poweroff-on-exit`；在线零任务且活跃 run 无匹配 `pending`/`waiting` 常规 job 时，超 `fast_idle_timeout_seconds`（默认 Linux 60s / Windows 30s，0 关闭）由控制器以 `queue_empty_idle` 主动排空并由 `Acquire` 下发 `terminate`；控制器兼管兜底回收、删 VM、归档与 5m 孤儿对账（宽限 `2m`）。
 * **持久化缓存数据盘**：模板启用后挂独立 `autoDelete: false` 盘（命名 `kiln-cache-<slug>-<8hex>` ≤63 字节，三标签 `managed-by=kiln`、`kiln-cluster`、`kiln-disk-role=cache`，留空盘型继承 `disk_type`）；`cloud_cache_disks` 库层约束单实例独占与 `attached_instance_id ON DELETE RESTRICT`：
   * **同区复用与原子建盘**：扩容复用单 `cloud_instances` 意图行，优先 `FOR UPDATE SKIP LOCKED` 认领兼容 `idle` 盘并在其区建机；遇 `ErrDiskInUse` 回 `idle` 冷却 15s（不罚模板），遇 `ErrNotFound` 标 `deleted`，缺货/配额除区回退，重试切换盘/区时换 `request_id`；无可用盘写 `creating` 意图经 `initializeParams` 原子新建，并按 `ListDisks` 周期补确认。
@@ -100,6 +101,6 @@
 完整定义见 `proto/kiln/runner/v1/runner.proto`（`v1` 只增不改，删字段 `reserved`）：
 
 * **认证**：一次性令牌（绑定 pool、`kind=ci`；弹性实例同时绑名称与 `ephemeral`/`spot`）→ ed25519 `Enroll`（返回弹性标记与 `idle_timeout_seconds`/`first_idle_timeout_seconds`/`max_lifetime_seconds`）→ 签名（±60s + 10m 防重放）换 15m HMAC token；吊销返 `RUNNER_REVOKED`（退出码 0）；已吊销且无在途任务才可删（`attempts.runner_name` 保留历史名）。
-* **核心 RPC**：`Acquire`（`request_id` 幂等，带能力/容量/缓存/升级状态，返回任务与含 `terminate` 的 `RunnerDirectives`）、`FetchSecrets`、`IssueGitToken`/`RevokeGitToken`（仅 wire `Unavailable` 同 `op_id` 重试）、`Heartbeat`、`AppendLog`（offset 幂等、多形式脱敏、上限 100 MB）、`PrepareUpload`/`PrepareDownload`、`Complete`、`Retire`（临时 Runner 报 `idle`/`first_idle`/`preempted`/`max_lifetime`，置 drain、实例转 `draining` 并唤醒控制器）。
+* **核心 RPC**：`Acquire`（`request_id` 幂等，带能力/容量/缓存/升级状态，返回任务与含 `terminate` 的 `RunnerDirectives`）、`FetchSecrets`、`IssueGitToken`/`RevokeGitToken`（仅 wire `Unavailable` 同 `op_id` 重试）、`Heartbeat`、`AppendLog`（offset 幂等、多形式脱敏、上限 100 MB）、`PrepareUpload`/`PrepareDownload`、`Complete`（上报结果与三阶段耗时 `prepare_ms`/`step_ms`/`upload_ms`、内存峰值、`oom_killed`/`user.oom`、缓存命中 `cache_hits` 落库 `attempts`）、`Retire`（临时 Runner 报 `idle`/`first_idle`/`preempted`/`max_lifetime`，置 drain、实例转 `draining` 并唤醒控制器）。
 * **错误码**：`STALE_EPOCH`（立即终止丢弃）、`RUNNER_REVOKED`（退出码 0）、`Unauthenticated`（仅 Server wire 错重认证，网关 401/403 退避）。
 * **Outbox 投递**：按 `dedupe_key` 合并，指数退避 20 次标 `dead`（可手动重试）；GitHub 限流按 installation 暂停至恢复时间、不计重试。

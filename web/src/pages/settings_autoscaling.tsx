@@ -53,6 +53,10 @@ const templateViewSchema = z.object({
   MaxJobs: z.number(),
   Spot: z.boolean(),
   HourlyCostUSD: z.number(),
+  OSLicensePerVCPUHourlyUSD: z.number().optional().default(0),
+  DiskGBMonthlyUSD: z.number().optional().default(0),
+  EphemeralIPHourlyUSD: z.number().optional().default(0),
+  MinBillingSeconds: z.number().optional().default(60),
   Priority: z.number(),
   MaxInstances: z.number(),
   QueueGraceSeconds: z.number(),
@@ -126,6 +130,11 @@ const usageViewSchema = z.object({
   Preemptions: z.number(),
   JobsExecuted: z.number(),
   RuntimeSeconds: z.number(),
+  ExecSeconds: z.number().optional().default(0),
+  ComputeCostUSD: z.number().optional().default(0),
+  LicenseCostUSD: z.number().optional().default(0),
+  DiskCostUSD: z.number().optional().default(0),
+  IPCostUSD: z.number().optional().default(0),
   EstimatedCostUSD: z.number(),
 })
 
@@ -136,6 +145,11 @@ const monthSummarySchema = z.object({
   Launches: z.number(),
   Preemptions: z.number(),
   RuntimeSeconds: z.number(),
+  ExecSeconds: z.number().optional().default(0),
+  ComputeCostUSD: z.number().optional().default(0),
+  LicenseCostUSD: z.number().optional().default(0),
+  DiskCostUSD: z.number().optional().default(0),
+  IPCostUSD: z.number().optional().default(0),
   EstimatedCostUSD: z.number(),
 })
 
@@ -186,6 +200,10 @@ function detectFailedForm(form: FormState): FailedTarget | null {
     keys.has('cache_disk_type') ||
     keys.has('fast_idle_timeout_seconds') ||
     keys.has('network_tier') ||
+    keys.has('os_license_per_vcpu_hourly_usd') ||
+    keys.has('disk_gb_monthly_usd') ||
+    keys.has('ephemeral_ip_hourly_usd') ||
+    keys.has('min_billing_seconds') ||
     keys.has('zones') ||
     keys.has('image')
   ) {
@@ -308,6 +326,11 @@ function formatUSD(amount: number): string {
   return `$${amount.toFixed(2)}`
 }
 
+function formatEfficiency(execSeconds: number, runtimeSeconds: number): string {
+  if (runtimeSeconds <= 0) return '—'
+  return `${((Math.max(0, execSeconds) / runtimeSeconds) * 100).toFixed(1)}%`
+}
+
 function GlobalControlSection({ data }: { data: Data }) {
   const t = useT()
   const m = data.CurrentMonth
@@ -352,10 +375,25 @@ function GlobalControlSection({ data }: { data: Data }) {
             <span className={css.kpiValue}>{formatRuntime(m.RuntimeSeconds, t)}</span>
           </div>
           <div className={css.kpiCard}>
+            <span className={css.kpiLabel}>{t('autoscaling.kpiExecEfficiency')}</span>
+            <span className={css.kpiValue}>{formatEfficiency(m.ExecSeconds, m.RuntimeSeconds)}</span>
+            {m.RuntimeSeconds > 0 && (
+              <span className={css.kpiSub}>{t('autoscaling.kpiExecSub', { exec: formatRuntime(m.ExecSeconds, t) })}</span>
+            )}
+          </div>
+          <div className={css.kpiCard}>
             <span className={css.kpiLabel}>{t('autoscaling.kpiCost', { month: m.Month })}</span>
             <span className={css.kpiValue}>{formatUSD(m.EstimatedCostUSD)}</span>
           </div>
         </div>
+        <p className={css.kpiBreakdown}>
+          {t('autoscaling.costBreakdown', {
+            compute: formatUSD(m.ComputeCostUSD),
+            license: formatUSD(m.LicenseCostUSD),
+            disk: formatUSD(m.DiskCostUSD),
+            ip: formatUSD(m.IPCostUSD),
+          })}
+        </p>
       </BoxRow>
     </Box>
   )
@@ -764,6 +802,10 @@ function TemplateForm({
   const maxJobsErr = fieldErrProps(form, 'max_jobs')
   const maxInstErr = fieldErrProps(form, 'max_instances')
   const costErr = fieldErrProps(form, 'hourly_cost_usd')
+  const osLicenseErr = fieldErrProps(form, 'os_license_per_vcpu_hourly_usd')
+  const diskCostErr = fieldErrProps(form, 'disk_gb_monthly_usd')
+  const ipCostErr = fieldErrProps(form, 'ephemeral_ip_hourly_usd')
+  const minBillingErr = fieldErrProps(form, 'min_billing_seconds')
   const priorityErr = fieldErrProps(form, 'priority')
   const machineErr = fieldErrProps(form, 'machine_type')
   const zonesErr = fieldErrProps(form, 'zones')
@@ -996,6 +1038,81 @@ function TemplateForm({
         {costErr.err && (
           <FormControl.Validation variant="error">
             <Msg text={costErr.err} />
+          </FormControl.Validation>
+        )}
+      </FormControl>
+
+      <FormControl>
+        <FormControl.Label>{t('autoscaling.osLicenseCost')}</FormControl.Label>
+        <TextInput
+          name="os_license_per_vcpu_hourly_usd"
+          type="number"
+          step="0.0001"
+          min={0}
+          block
+          defaultValue={formVal(form, 'os_license_per_vcpu_hourly_usd', String(template?.OSLicensePerVCPUHourlyUSD ?? 0))}
+          validationStatus={osLicenseErr.validationStatus}
+          aria-invalid={osLicenseErr['aria-invalid']}
+        />
+        {osLicenseErr.err && (
+          <FormControl.Validation variant="error">
+            <Msg text={osLicenseErr.err} />
+          </FormControl.Validation>
+        )}
+      </FormControl>
+
+      <FormControl>
+        <FormControl.Label>{t('autoscaling.diskMonthlyCost')}</FormControl.Label>
+        <TextInput
+          name="disk_gb_monthly_usd"
+          type="number"
+          step="0.0001"
+          min={0}
+          block
+          defaultValue={formVal(form, 'disk_gb_monthly_usd', String(template?.DiskGBMonthlyUSD ?? 0))}
+          validationStatus={diskCostErr.validationStatus}
+          aria-invalid={diskCostErr['aria-invalid']}
+        />
+        {diskCostErr.err && (
+          <FormControl.Validation variant="error">
+            <Msg text={diskCostErr.err} />
+          </FormControl.Validation>
+        )}
+      </FormControl>
+
+      <FormControl>
+        <FormControl.Label>{t('autoscaling.ephemeralIPCost')}</FormControl.Label>
+        <TextInput
+          name="ephemeral_ip_hourly_usd"
+          type="number"
+          step="0.0001"
+          min={0}
+          block
+          defaultValue={formVal(form, 'ephemeral_ip_hourly_usd', String(template?.EphemeralIPHourlyUSD ?? 0))}
+          validationStatus={ipCostErr.validationStatus}
+          aria-invalid={ipCostErr['aria-invalid']}
+        />
+        {ipCostErr.err && (
+          <FormControl.Validation variant="error">
+            <Msg text={ipCostErr.err} />
+          </FormControl.Validation>
+        )}
+      </FormControl>
+
+      <FormControl>
+        <FormControl.Label>{t('autoscaling.minBillingSeconds')}</FormControl.Label>
+        <TextInput
+          name="min_billing_seconds"
+          type="number"
+          min={0}
+          block
+          defaultValue={formVal(form, 'min_billing_seconds', String(template?.MinBillingSeconds ?? 60))}
+          validationStatus={minBillingErr.validationStatus}
+          aria-invalid={minBillingErr['aria-invalid']}
+        />
+        {minBillingErr.err && (
+          <FormControl.Validation variant="error">
+            <Msg text={minBillingErr.err} />
           </FormControl.Validation>
         )}
       </FormControl>
@@ -1469,6 +1586,28 @@ function TemplatesSection({
                     <dt>{t('autoscaling.hourlyCostUSD')}</dt>
                     <dd className="num">{t('autoscaling.hourlyRate', { cost: tpl.HourlyCostUSD.toFixed(4) })}</dd>
                   </div>
+                  {tpl.OSLicensePerVCPUHourlyUSD > 0 && (
+                    <div>
+                      <dt>{t('autoscaling.osLicenseCost')}</dt>
+                      <dd className="num">{t('autoscaling.osLicenseRate', { cost: tpl.OSLicensePerVCPUHourlyUSD.toFixed(4) })}</dd>
+                    </div>
+                  )}
+                  {tpl.DiskGBMonthlyUSD > 0 && (
+                    <div>
+                      <dt>{t('autoscaling.diskMonthlyCost')}</dt>
+                      <dd className="num">{t('autoscaling.diskMonthlyRate', { cost: tpl.DiskGBMonthlyUSD.toFixed(4) })}</dd>
+                    </div>
+                  )}
+                  {tpl.EphemeralIPHourlyUSD > 0 && (
+                    <div>
+                      <dt>{t('autoscaling.ephemeralIPCost')}</dt>
+                      <dd className="num">{t('autoscaling.hourlyRate', { cost: tpl.EphemeralIPHourlyUSD.toFixed(4) })}</dd>
+                    </div>
+                  )}
+                  <div>
+                    <dt>{t('autoscaling.minBillingSeconds')}</dt>
+                    <dd className="num">{tpl.MinBillingSeconds}s</dd>
+                  </div>
                   <div>
                     <dt>{t('autoscaling.maxInstances')}</dt>
                     <dd className="num">{tpl.MaxInstances}</dd>
@@ -1744,6 +1883,11 @@ function UsageSection({ usage }: { usage: Data['MonthlyUsage'] }) {
                   <th scope="col">{t('autoscaling.colPreemptions')}</th>
                   <th scope="col">{t('autoscaling.colJobs')}</th>
                   <th scope="col">{t('autoscaling.colRuntime')}</th>
+                  <th scope="col">{t('autoscaling.colExecEfficiency')}</th>
+                  <th scope="col">{t('autoscaling.colComputeCost')}</th>
+                  <th scope="col">{t('autoscaling.colLicenseCost')}</th>
+                  <th scope="col">{t('autoscaling.colDiskCost')}</th>
+                  <th scope="col">{t('autoscaling.colIPCost')}</th>
                   <th scope="col">{t('autoscaling.colCost')}</th>
                 </tr>
               </thead>
@@ -1778,6 +1922,21 @@ function UsageSection({ usage }: { usage: Data['MonthlyUsage'] }) {
                     </td>
                     <td data-label={t('autoscaling.colRuntime')} className="num">
                       {formatRuntime(u.RuntimeSeconds, t)}
+                    </td>
+                    <td data-label={t('autoscaling.colExecEfficiency')} className="num">
+                      {formatEfficiency(u.ExecSeconds, u.RuntimeSeconds)}
+                    </td>
+                    <td data-label={t('autoscaling.colComputeCost')} className="num">
+                      {formatUSD(u.ComputeCostUSD)}
+                    </td>
+                    <td data-label={t('autoscaling.colLicenseCost')} className="num">
+                      {formatUSD(u.LicenseCostUSD)}
+                    </td>
+                    <td data-label={t('autoscaling.colDiskCost')} className="num">
+                      {formatUSD(u.DiskCostUSD)}
+                    </td>
+                    <td data-label={t('autoscaling.colIPCost')} className="num">
+                      {formatUSD(u.IPCostUSD)}
                     </td>
                     <td data-label={t('autoscaling.colCost')} className="num">
                       {formatUSD(u.EstimatedCostUSD)}

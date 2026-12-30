@@ -284,7 +284,7 @@ Kiln 支持按需拉起云端临时 Runner（多云抽象，当前云驱动为 `
    - `missing_only`：仅补常驻机硬缺口（无在线非暂停常驻机能在空载下满足平台、能力或单机 CPU/内存规格），零等待立即扩容；
    - `auto`：既补硬缺口（零等待），也在常规任务排队超过 `queue_grace_seconds`（默认 `60s`）时按装箱规划溢出扩容。
 
-默认回收超时与网络层级：正常运行时由临时 Runner 按首次启动未接到任务空闲 **5 分钟**（`first_idle_timeout_seconds = 300`）、完成任务后空闲 **10 分钟**（`idle_timeout_seconds = 600`）或最大存活 **6 小时**（`max_lifetime_seconds = 21600`）主动调用 `Retire` 排空退役；同时控制器执行队列与下游 DAG 感知的主动快速空闲回收（`fast_idle_timeout_seconds`，默认 Linux **60 秒**、Windows **30 秒**，合法范围 `0` 或 `15..idle_timeout_seconds`，`0` 表示关闭）——当在线实例零在途任务且活跃 run 中无其可承接的 `pending`/`waiting` 常规 job 时，闲置超阈值即以 `queue_empty_idle` 主动排空并通知退出，存在下游待执行任务时继续保活。若 Runner 失联未上报，Server 兜底按首次空闲叠加离线宽限（至少 5 分钟）或常规空闲（至少 15 分钟）强制回收。GCP 模板公网出口默认使用 `network_tier = STANDARD`（可选 `PREMIUM`）。VM 启动超时默认 `12m`，一次性注册令牌有效期为 `max(启动超时+3m, 15m)`（默认 `15m`）。
+默认回收超时、网络层级与拆项成本：正常运行时由临时 Runner 按首次启动未接到任务空闲 **5 分钟**（`first_idle_timeout_seconds = 300`）、完成任务后空闲 **10 分钟**（`idle_timeout_seconds = 600`）或最大存活 **6 小时**（`max_lifetime_seconds = 21600`）主动调用 `Retire` 排空退役；同时控制器执行队列与下游 DAG 感知的主动快速空闲回收（`fast_idle_timeout_seconds`，默认 Linux **60 秒**、Windows **30 秒**，合法范围 `0` 或 `15..idle_timeout_seconds`，`0` 表示关闭）——当在线实例零在途任务且活跃 run 中无其可承接的 `pending`/`waiting` 常规 job 时，闲置超阈值即以 `queue_empty_idle` 主动排空并通知退出，存在下游待执行任务时继续保活。若 Runner 失联未上报，Server 兜底按首次空闲叠加离线宽限（至少 5 分钟）或常规空闲（至少 15 分钟）强制回收。GCP 模板公网出口默认使用 `network_tier = STANDARD`（可选 `PREMIUM`）。模板支持配置算力小时价（`hourly_cost_usd`）、OS 授权单价（`os_license_per_vcpu_hourly_usd`）、磁盘月单价（`disk_gb_monthly_usd`，用于系统盘与持久化缓存盘）、公网临时 IP 小时价（`ephemeral_ip_hourly_usd`）及单机最低计费时长（`min_billing_seconds`，默认 `60`）；月度用量与当月概览按算力 / 授权 / 磁盘 / IP 拆项核算并展示有效执行率（`exec_seconds / runtime_seconds`）。VM 启动超时默认 `12m`，一次性注册令牌有效期为 `max(启动超时+3m, 15m)`（默认 `15m`）。
 
 #### 创建最小权限 GCP Service Account 与吊销轮换
 
@@ -339,24 +339,25 @@ kiln cloud provider create --name gcp-wif --project-id my-gcp-proj --auth-mode w
   --impersonate-sa kiln-autoscale@my-gcp-proj.iam.gserviceaccount.com \
   --wif-subject kiln:cloud:gcp:gcp-wif --validate --json   # 控制面 SA 与 --vm-service-account 严格隔离
 
-# 3. 创建弹性模板（可选快速空闲回收 --fast-idle-timeout、网络层级 --network-tier 与持久化缓存数据盘）、切换策略并开启全局开关
+# 3. 创建弹性模板（可选快速空闲回收、网络层级、拆项计费单价与持久化缓存数据盘）、切换策略并开启全局开关
 kiln cloud template create --provider gcp-prod --name linux-spot-4c \
   --platforms linux/amd64 --executors host,oci --cpu 4 --memory-gib 8 \
   --machine-type e2-standard-4 --image projects/my-gcp-proj/global/images/family/kiln-linux \
   --zones us-central1-a,us-central1-b --scale-mode missing_only --max-instances 3 \
+  --hourly-cost-usd 0.04 --os-license-cost 0 --disk-monthly-cost 0.1 --ephemeral-ip-cost 0.005 --min-billing-seconds 60 \
   --fast-idle-timeout 60 --network-tier STANDARD \
   --cache-disk --cache-disk-size-gb 80 --cache-disk-type pd-balanced
-kiln cloud template update linux-spot-4c --fast-idle-timeout 0 --network-tier PREMIUM  # --fast-idle-timeout 0 关闭快速回收；--network-tier 可选 STANDARD|PREMIUM
+kiln cloud template update linux-spot-4c --fast-idle-timeout 0 --network-tier PREMIUM --disk-monthly-cost 0.17  # --fast-idle-timeout 0 关闭快速回收；--network-tier 可选 STANDARD|PREMIUM
 kiln cloud template update linux-spot-4c --cache-disk-size-gb 100 --cache-disk-type ""  # 盘型传空字符串恢复继承 disk_type；--no-cache-disk 关闭缓存盘
 kiln cloud template set-mode linux-spot-4c auto
 kiln cloud enable && kiln cloud status --json
 
-# 4. 查看活跃/近期实例、管理缓存数据盘（闲置超 KILN_RETENTION 默认 12h 自动销毁）、查看用量与清理
+# 4. 查看活跃/近期实例、管理缓存数据盘（闲置超 KILN_RETENTION 默认 12h 自动销毁）、查看拆项用量/有效率与清理
 kiln cloud instance list --all
 kiln cloud instance terminate kiln-gcp-01
 kiln cloud disk list --template linux-spot-4c   # 加 --all 包含已删除/失败历史记录
 kiln cloud disk delete kiln-cache-linux-spot-4c-a1b2c3d4  # 接受 idle 盘且对 deleting 幂等；挂载中需先 terminate 实例
-kiln cloud usage --month 2026-12 --json
+kiln cloud usage --month 2026-12 --json         # 含算力/授权/磁盘/IP 拆项成本与有效执行率
 kiln cloud template delete linux-spot-4c && kiln cloud provider delete gcp-prod  # 存在未释放缓存盘时会拒绝，需先清理
 ```
 

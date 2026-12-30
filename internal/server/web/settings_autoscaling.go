@@ -52,40 +52,44 @@ type cloudProviderView struct {
 }
 
 type cloudTemplateView struct {
-	ID                      int64
-	ProviderID              int64
-	ProviderName            string
-	ProviderKind            string
-	Name                    string
-	Pool                    string
-	ScaleMode               string
-	Platforms               []string
-	Executors               []string
-	CPU                     float64
-	MemoryGiB               float64
-	MaxJobs                 int
-	Spot                    bool
-	HourlyCostUSD           float64
-	Priority                int
-	MaxInstances            int
-	QueueGraceSeconds       int
-	IdleTimeoutSeconds      int
-	FirstIdleTimeoutSeconds int
-	FastIdleTimeoutSeconds  int
-	MaxLifetimeSeconds      int
-	MachineType             string
-	Image                   string
-	DiskSizeGB              int
-	DiskType                string
-	CacheDiskEnabled        bool
-	CacheDiskSizeGB         int
-	CacheDiskType           string
-	Zones                   []string
-	ExternalIP              bool
-	NetworkTier             string
-	RunnerDownloadURL       string
-	CooldownUntil           *time.Time
-	LastError               string
+	ID                        int64
+	ProviderID                int64
+	ProviderName              string
+	ProviderKind              string
+	Name                      string
+	Pool                      string
+	ScaleMode                 string
+	Platforms                 []string
+	Executors                 []string
+	CPU                       float64
+	MemoryGiB                 float64
+	MaxJobs                   int
+	Spot                      bool
+	HourlyCostUSD             float64
+	OSLicensePerVCPUHourlyUSD float64
+	DiskGBMonthlyUSD          float64
+	EphemeralIPHourlyUSD      float64
+	MinBillingSeconds         int
+	Priority                  int
+	MaxInstances              int
+	QueueGraceSeconds         int
+	IdleTimeoutSeconds        int
+	FirstIdleTimeoutSeconds   int
+	FastIdleTimeoutSeconds    int
+	MaxLifetimeSeconds        int
+	MachineType               string
+	Image                     string
+	DiskSizeGB                int
+	DiskType                  string
+	CacheDiskEnabled          bool
+	CacheDiskSizeGB           int
+	CacheDiskType             string
+	Zones                     []string
+	ExternalIP                bool
+	NetworkTier               string
+	RunnerDownloadURL         string
+	CooldownUntil             *time.Time
+	LastError                 string
 }
 
 type cloudInstanceView struct {
@@ -136,6 +140,11 @@ type cloudUsageView struct {
 	Preemptions      int
 	JobsExecuted     int
 	RuntimeSeconds   int64
+	ExecSeconds      int64
+	ComputeCostUSD   float64
+	LicenseCostUSD   float64
+	DiskCostUSD      float64
+	IPCostUSD        float64
 	EstimatedCostUSD float64
 }
 
@@ -146,6 +155,11 @@ type cloudMonthSummary struct {
 	Launches         int
 	Preemptions      int
 	RuntimeSeconds   int64
+	ExecSeconds      int64
+	ComputeCostUSD   float64
+	LicenseCostUSD   float64
+	DiskCostUSD      float64
+	IPCostUSD        float64
 	EstimatedCostUSD float64
 }
 
@@ -174,6 +188,11 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 			Launches:         ov.CurrentMonth.Launches,
 			Preemptions:      ov.CurrentMonth.Preemptions,
 			RuntimeSeconds:   ov.CurrentMonth.RuntimeSeconds,
+			ExecSeconds:      ov.CurrentMonth.ExecSeconds,
+			ComputeCostUSD:   ov.CurrentMonth.ComputeCostUSD,
+			LicenseCostUSD:   ov.CurrentMonth.LicenseCostUSD,
+			DiskCostUSD:      ov.CurrentMonth.DiskCostUSD,
+			IPCostUSD:        ov.CurrentMonth.IPCostUSD,
 			EstimatedCostUSD: ov.CurrentMonth.EstimatedCostUSD,
 		},
 		Form: f,
@@ -198,40 +217,44 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 	}
 	for _, tpl := range ov.Templates {
 		p.Templates = append(p.Templates, cloudTemplateView{
-			ID:                      tpl.ID,
-			ProviderID:              tpl.ProviderID,
-			ProviderName:            tpl.ProviderName,
-			ProviderKind:            tpl.ProviderKind,
-			Name:                    tpl.Name,
-			Pool:                    tpl.Pool,
-			ScaleMode:               string(tpl.ScaleMode),
-			Platforms:               tpl.Platforms,
-			Executors:               tpl.Executors,
-			CPU:                     tpl.CPU,
-			MemoryGiB:               float64(tpl.MemoryBytes) / float64(bytesPerGiB),
-			MaxJobs:                 tpl.MaxJobs,
-			Spot:                    tpl.Spot,
-			HourlyCostUSD:           tpl.HourlyCostUSD,
-			Priority:                tpl.Priority,
-			MaxInstances:            tpl.MaxInstances,
-			QueueGraceSeconds:       tpl.QueueGraceSeconds,
-			IdleTimeoutSeconds:      tpl.IdleTimeoutSeconds,
-			FirstIdleTimeoutSeconds: tpl.FirstIdleTimeoutSeconds,
-			FastIdleTimeoutSeconds:  tpl.FastIdleTimeoutSeconds,
-			MaxLifetimeSeconds:      tpl.MaxLifetimeSeconds,
-			MachineType:             tpl.MachineType,
-			Image:                   tpl.Image,
-			DiskSizeGB:              int(tpl.DiskSizeGB),
-			DiskType:                tpl.DiskType,
-			CacheDiskEnabled:        tpl.CacheDiskEnabled,
-			CacheDiskSizeGB:         tpl.CacheDiskSizeGB,
-			CacheDiskType:           tpl.CacheDiskType,
-			Zones:                   tpl.Zones,
-			ExternalIP:              tpl.ExternalIP,
-			NetworkTier:             tpl.NetworkTier,
-			RunnerDownloadURL:       tpl.RunnerDownloadURL,
-			CooldownUntil:           tpl.CooldownUntil,
-			LastError:               tpl.LastError,
+			ID:                        tpl.ID,
+			ProviderID:                tpl.ProviderID,
+			ProviderName:              tpl.ProviderName,
+			ProviderKind:              tpl.ProviderKind,
+			Name:                      tpl.Name,
+			Pool:                      tpl.Pool,
+			ScaleMode:                 string(tpl.ScaleMode),
+			Platforms:                 tpl.Platforms,
+			Executors:                 tpl.Executors,
+			CPU:                       tpl.CPU,
+			MemoryGiB:                 float64(tpl.MemoryBytes) / float64(bytesPerGiB),
+			MaxJobs:                   tpl.MaxJobs,
+			Spot:                      tpl.Spot,
+			HourlyCostUSD:             tpl.HourlyCostUSD,
+			OSLicensePerVCPUHourlyUSD: tpl.OSLicensePerVCPUHourlyUSD,
+			DiskGBMonthlyUSD:          tpl.DiskGBMonthlyUSD,
+			EphemeralIPHourlyUSD:      tpl.EphemeralIPHourlyUSD,
+			MinBillingSeconds:         tpl.MinBillingSeconds,
+			Priority:                  tpl.Priority,
+			MaxInstances:              tpl.MaxInstances,
+			QueueGraceSeconds:         tpl.QueueGraceSeconds,
+			IdleTimeoutSeconds:        tpl.IdleTimeoutSeconds,
+			FirstIdleTimeoutSeconds:   tpl.FirstIdleTimeoutSeconds,
+			FastIdleTimeoutSeconds:    tpl.FastIdleTimeoutSeconds,
+			MaxLifetimeSeconds:        tpl.MaxLifetimeSeconds,
+			MachineType:               tpl.MachineType,
+			Image:                     tpl.Image,
+			DiskSizeGB:                int(tpl.DiskSizeGB),
+			DiskType:                  tpl.DiskType,
+			CacheDiskEnabled:          tpl.CacheDiskEnabled,
+			CacheDiskSizeGB:           tpl.CacheDiskSizeGB,
+			CacheDiskType:             tpl.CacheDiskType,
+			Zones:                     tpl.Zones,
+			ExternalIP:                tpl.ExternalIP,
+			NetworkTier:               tpl.NetworkTier,
+			RunnerDownloadURL:         tpl.RunnerDownloadURL,
+			CooldownUntil:             tpl.CooldownUntil,
+			LastError:                 tpl.LastError,
 		})
 	}
 	for _, inst := range ov.Instances {
@@ -285,6 +308,11 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 			Preemptions:      u.Preemptions,
 			JobsExecuted:     u.JobsExecuted,
 			RuntimeSeconds:   u.RuntimeSeconds,
+			ExecSeconds:      u.ExecSeconds,
+			ComputeCostUSD:   u.ComputeCostUSD,
+			LicenseCostUSD:   u.LicenseCostUSD,
+			DiskCostUSD:      u.DiskCostUSD,
+			IPCostUSD:        u.IPCostUSD,
 			EstimatedCostUSD: u.EstimatedCostUSD,
 		})
 	}
@@ -488,37 +516,41 @@ func (d *Dashboard) postAutoscalingProviderDelete(w http.ResponseWriter, r *http
 }
 
 type templateFormData struct {
-	id                      int64
-	providerID              int64
-	name                    string
-	pool                    string
-	scaleMode               autoscale.ScaleMode
-	platforms               []string
-	executors               []string
-	cpu                     float64
-	memoryBytes             int64
-	maxJobs                 int
-	spot                    bool
-	hourlyCostUSD           float64
-	priority                int
-	maxInstances            int
-	queueGraceSeconds       int
-	idleTimeoutSeconds      int
-	firstIdleTimeoutSeconds int
-	fastIdleTimeoutSeconds  *int
-	maxLifetimeSeconds      int
-	machineType             string
-	image                   string
-	diskSizeGB              int64
-	diskType                string
-	cacheDiskEnabled        bool
-	cacheDiskSizeGB         int
-	cacheDiskType           string
-	zones                   []string
-	externalIP              bool
-	networkTier             string
-	setNetworkTier          bool
-	runnerDownload          string
+	id                        int64
+	providerID                int64
+	name                      string
+	pool                      string
+	scaleMode                 autoscale.ScaleMode
+	platforms                 []string
+	executors                 []string
+	cpu                       float64
+	memoryBytes               int64
+	maxJobs                   int
+	spot                      bool
+	hourlyCostUSD             float64
+	osLicensePerVCPUHourlyUSD float64
+	diskGBMonthlyUSD          float64
+	ephemeralIPHourlyUSD      float64
+	minBillingSeconds         int
+	priority                  int
+	maxInstances              int
+	queueGraceSeconds         int
+	idleTimeoutSeconds        int
+	firstIdleTimeoutSeconds   int
+	fastIdleTimeoutSeconds    *int
+	maxLifetimeSeconds        int
+	machineType               string
+	image                     string
+	diskSizeGB                int64
+	diskType                  string
+	cacheDiskEnabled          bool
+	cacheDiskSizeGB           int
+	cacheDiskType             string
+	zones                     []string
+	externalIP                bool
+	networkTier               string
+	setNetworkTier            bool
+	runnerDownload            string
 }
 
 func readTemplateForm(r *http.Request) (*formState, templateFormData) {
@@ -527,7 +559,9 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	var data templateFormData
 	fields := []string{
 		"id", "provider_id", "name", "pool", "scale_mode", "platforms", "executors",
-		"cpu", "memory_gib", "max_jobs", "spot", "hourly_cost_usd", "priority", "max_instances",
+		"cpu", "memory_gib", "max_jobs", "spot", "hourly_cost_usd",
+		"os_license_per_vcpu_hourly_usd", "disk_gb_monthly_usd", "ephemeral_ip_hourly_usd", "min_billing_seconds",
+		"priority", "max_instances",
 		"queue_grace_seconds", "idle_timeout_seconds", "first_idle_timeout_seconds", "fast_idle_timeout_seconds", "max_lifetime_seconds",
 		"machine_type", "image", "disk_size_gb", "disk_type",
 		"cache_disk_enabled", "cache_disk_size_gb", "cache_disk_type",
@@ -576,6 +610,10 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	cpu := parsePositiveFloatField(f, "cpu", msgAutoscalingErrCPUPositive)
 	memGiB := parsePositiveFloatField(f, "memory_gib", msgAutoscalingErrMemoryPositive)
 	hourlyCost := parseNonNegFloatField(f, "hourly_cost_usd", 0)
+	osLicenseCost := parseNonNegFloatField(f, "os_license_per_vcpu_hourly_usd", 0)
+	diskMonthlyCost := parseNonNegFloatField(f, "disk_gb_monthly_usd", 0)
+	ephemeralIPCost := parseNonNegFloatField(f, "ephemeral_ip_hourly_usd", 0)
+	minBillingSec := parseIntField(f, "min_billing_seconds", admin.DefaultTemplateMinBillingSec, 0)
 	maxJobs := parseIntField(f, "max_jobs", admin.DefaultTemplateMaxJobs, 1)
 	priority := parseIntField(f, "priority", admin.DefaultTemplatePriority, math.MinInt32)
 	maxInst := parseIntField(f, "max_instances", admin.DefaultTemplateMaxInstances, 0)
@@ -604,6 +642,10 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	data.maxJobs = maxJobs
 	data.spot = parseBoolDefault(f.Values["spot"], true)
 	data.hourlyCostUSD = hourlyCost
+	data.osLicensePerVCPUHourlyUSD = osLicenseCost
+	data.diskGBMonthlyUSD = diskMonthlyCost
+	data.ephemeralIPHourlyUSD = ephemeralIPCost
+	data.minBillingSeconds = minBillingSec
 	data.priority = priority
 	data.maxInstances = maxInst
 	data.queueGraceSeconds = queueGrace
@@ -640,35 +682,39 @@ func (d *Dashboard) postAutoscalingTemplate(w http.ResponseWriter, r *http.Reque
 	)
 	if data.id == 0 {
 		tpl, err = d.admin.CreateCloudTemplate(ctx, admin.CreateCloudTemplateParams{
-			ProviderID:              data.providerID,
-			Name:                    data.name,
-			Pool:                    data.pool,
-			ScaleMode:               data.scaleMode,
-			Platforms:               data.platforms,
-			Executors:               data.executors,
-			CPU:                     data.cpu,
-			MemoryBytes:             data.memoryBytes,
-			MaxJobs:                 new(data.maxJobs),
-			Spot:                    new(data.spot),
-			HourlyCostUSD:           data.hourlyCostUSD,
-			Priority:                new(data.priority),
-			MaxInstances:            new(data.maxInstances),
-			QueueGraceSeconds:       new(data.queueGraceSeconds),
-			IdleTimeoutSeconds:      new(data.idleTimeoutSeconds),
-			FirstIdleTimeoutSeconds: new(data.firstIdleTimeoutSeconds),
-			FastIdleTimeoutSeconds:  data.fastIdleTimeoutSeconds,
-			MaxLifetimeSeconds:      new(data.maxLifetimeSeconds),
-			MachineType:             data.machineType,
-			Image:                   data.image,
-			DiskSizeGB:              new(data.diskSizeGB),
-			DiskType:                data.diskType,
-			CacheDiskEnabled:        data.cacheDiskEnabled,
-			CacheDiskSizeGB:         new(data.cacheDiskSizeGB),
-			CacheDiskType:           data.cacheDiskType,
-			Zones:                   data.zones,
-			ExternalIP:              new(data.externalIP),
-			NetworkTier:             data.networkTier,
-			RunnerDownloadURL:       data.runnerDownload,
+			ProviderID:                data.providerID,
+			Name:                      data.name,
+			Pool:                      data.pool,
+			ScaleMode:                 data.scaleMode,
+			Platforms:                 data.platforms,
+			Executors:                 data.executors,
+			CPU:                       data.cpu,
+			MemoryBytes:               data.memoryBytes,
+			MaxJobs:                   new(data.maxJobs),
+			Spot:                      new(data.spot),
+			HourlyCostUSD:             data.hourlyCostUSD,
+			OSLicensePerVCPUHourlyUSD: data.osLicensePerVCPUHourlyUSD,
+			DiskGBMonthlyUSD:          data.diskGBMonthlyUSD,
+			EphemeralIPHourlyUSD:      data.ephemeralIPHourlyUSD,
+			MinBillingSeconds:         new(data.minBillingSeconds),
+			Priority:                  new(data.priority),
+			MaxInstances:              new(data.maxInstances),
+			QueueGraceSeconds:         new(data.queueGraceSeconds),
+			IdleTimeoutSeconds:        new(data.idleTimeoutSeconds),
+			FirstIdleTimeoutSeconds:   new(data.firstIdleTimeoutSeconds),
+			FastIdleTimeoutSeconds:    data.fastIdleTimeoutSeconds,
+			MaxLifetimeSeconds:        new(data.maxLifetimeSeconds),
+			MachineType:               data.machineType,
+			Image:                     data.image,
+			DiskSizeGB:                new(data.diskSizeGB),
+			DiskType:                  data.diskType,
+			CacheDiskEnabled:          data.cacheDiskEnabled,
+			CacheDiskSizeGB:           new(data.cacheDiskSizeGB),
+			CacheDiskType:             data.cacheDiskType,
+			Zones:                     data.zones,
+			ExternalIP:                new(data.externalIP),
+			NetworkTier:               data.networkTier,
+			RunnerDownloadURL:         data.runnerDownload,
 		}, se.Login)
 	} else {
 		var networkTier *string
@@ -676,38 +722,42 @@ func (d *Dashboard) postAutoscalingTemplate(w http.ResponseWriter, r *http.Reque
 			networkTier = new(data.networkTier)
 		}
 		tpl, err = d.admin.UpdateCloudTemplate(ctx, data.id, "", admin.UpdateCloudTemplateParams{
-			ProviderID:              new(data.providerID),
-			Name:                    new(data.name),
-			Pool:                    new(data.pool),
-			ScaleMode:               new(data.scaleMode),
-			Platforms:               data.platforms,
-			SetPlatforms:            true,
-			Executors:               data.executors,
-			SetExecutors:            true,
-			CPU:                     new(data.cpu),
-			MemoryBytes:             new(data.memoryBytes),
-			MaxJobs:                 new(data.maxJobs),
-			Spot:                    new(data.spot),
-			HourlyCostUSD:           new(data.hourlyCostUSD),
-			Priority:                new(data.priority),
-			MaxInstances:            new(data.maxInstances),
-			QueueGraceSeconds:       new(data.queueGraceSeconds),
-			IdleTimeoutSeconds:      new(data.idleTimeoutSeconds),
-			FirstIdleTimeoutSeconds: new(data.firstIdleTimeoutSeconds),
-			FastIdleTimeoutSeconds:  data.fastIdleTimeoutSeconds,
-			MaxLifetimeSeconds:      new(data.maxLifetimeSeconds),
-			MachineType:             new(data.machineType),
-			Image:                   new(data.image),
-			DiskSizeGB:              new(data.diskSizeGB),
-			DiskType:                new(data.diskType),
-			CacheDiskEnabled:        new(data.cacheDiskEnabled),
-			CacheDiskSizeGB:         new(data.cacheDiskSizeGB),
-			CacheDiskType:           new(data.cacheDiskType),
-			Zones:                   data.zones,
-			SetZones:                true,
-			ExternalIP:              new(data.externalIP),
-			NetworkTier:             networkTier,
-			RunnerDownloadURL:       new(data.runnerDownload),
+			ProviderID:                new(data.providerID),
+			Name:                      new(data.name),
+			Pool:                      new(data.pool),
+			ScaleMode:                 new(data.scaleMode),
+			Platforms:                 data.platforms,
+			SetPlatforms:              true,
+			Executors:                 data.executors,
+			SetExecutors:              true,
+			CPU:                       new(data.cpu),
+			MemoryBytes:               new(data.memoryBytes),
+			MaxJobs:                   new(data.maxJobs),
+			Spot:                      new(data.spot),
+			HourlyCostUSD:             new(data.hourlyCostUSD),
+			OSLicensePerVCPUHourlyUSD: new(data.osLicensePerVCPUHourlyUSD),
+			DiskGBMonthlyUSD:          new(data.diskGBMonthlyUSD),
+			EphemeralIPHourlyUSD:      new(data.ephemeralIPHourlyUSD),
+			MinBillingSeconds:         new(data.minBillingSeconds),
+			Priority:                  new(data.priority),
+			MaxInstances:              new(data.maxInstances),
+			QueueGraceSeconds:         new(data.queueGraceSeconds),
+			IdleTimeoutSeconds:        new(data.idleTimeoutSeconds),
+			FirstIdleTimeoutSeconds:   new(data.firstIdleTimeoutSeconds),
+			FastIdleTimeoutSeconds:    data.fastIdleTimeoutSeconds,
+			MaxLifetimeSeconds:        new(data.maxLifetimeSeconds),
+			MachineType:               new(data.machineType),
+			Image:                     new(data.image),
+			DiskSizeGB:                new(data.diskSizeGB),
+			DiskType:                  new(data.diskType),
+			CacheDiskEnabled:          new(data.cacheDiskEnabled),
+			CacheDiskSizeGB:           new(data.cacheDiskSizeGB),
+			CacheDiskType:             new(data.cacheDiskType),
+			Zones:                     data.zones,
+			SetZones:                  true,
+			ExternalIP:                new(data.externalIP),
+			NetworkTier:               networkTier,
+			RunnerDownloadURL:         new(data.runnerDownload),
 		}, se.Login)
 	}
 	if err != nil {

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -237,17 +239,27 @@ func (a *app) jobDetail(ctx context.Context, args []string) error {
 	if a.jsonOutput {
 		attempts := make([]map[string]any, 0, len(m.Attempts))
 		for _, at := range m.Attempts {
+			cacheHits := map[string]bool{}
+			if len(at.CacheHits) > 0 {
+				cacheHits = maps.Clone(at.CacheHits)
+			}
 			item := map[string]any{
-				"id":          at.Id,
-				"n":           at.N,
-				"epoch":       at.Epoch,
-				"runner":      at.Runner,
-				"outcome":     at.Outcome,
-				"error_class": at.ErrorClass,
-				"message":     at.Message,
-				"started_at":  at.StartedAt,
-				"finished_at": at.FinishedAt,
-				"current":     at.Current,
+				"id":                at.Id,
+				"n":                 at.N,
+				"epoch":             at.Epoch,
+				"runner":            at.Runner,
+				"outcome":           at.Outcome,
+				"error_class":       at.ErrorClass,
+				"message":           at.Message,
+				"started_at":        at.StartedAt,
+				"finished_at":       at.FinishedAt,
+				"current":           at.Current,
+				"prepare_ms":        at.PrepareMs,
+				"step_ms":           at.StepMs,
+				"upload_ms":         at.UploadMs,
+				"peak_memory_bytes": at.PeakMemoryBytes,
+				"oom_killed":        at.OomKilled,
+				"cache_hits":        cacheHits,
 			}
 			if at.ExitCode != nil {
 				item["exit_code"] = *at.ExitCode
@@ -304,6 +316,7 @@ func (a *app) jobDetail(ctx context.Context, args []string) error {
 	}
 	if len(m.Attempts) > 0 {
 		fmt.Fprintln(a.stdout, "\n尝试记录：")
+		showProfile := slices.ContainsFunc(m.Attempts, hasAttemptProfile)
 		rows := make([][]string, 0, len(m.Attempts))
 		for _, at := range m.Attempts {
 			cur := ""
@@ -314,12 +327,20 @@ func (a *app) jobDetail(ctx context.Context, args []string) error {
 			if at.ExitCode != nil {
 				code = strconv.Itoa(int(*at.ExitCode))
 			}
-			rows = append(rows, []string{
+			row := []string{
 				cur + "#" + strconv.FormatInt(at.Id, 10), strconv.Itoa(int(at.N)), dashText(at.Runner),
 				dashText(at.Outcome), code, dashText(at.ErrorClass), truncate(at.Message, 60), ago(at.StartedAt),
-			})
+			}
+			if showProfile {
+				row = append(row, formatAttemptPhases(at), formatAttemptMemory(at), formatAttemptCacheHits(at.CacheHits))
+			}
+			rows = append(rows, row)
 		}
-		a.table("ATTEMPT\t次序\tRunner\t结果\t退出码\t错误类\t说明\t开始", rows)
+		header := "ATTEMPT\t次序\tRunner\t结果\t退出码\t错误类\t说明\t开始"
+		if showProfile {
+			header += "\t分段耗时\t内存峰值\t缓存命中"
+		}
+		a.table(header, rows)
 	}
 	if m.Outputs != nil && len(m.Outputs.Outputs) > 0 {
 		fmt.Fprintln(a.stdout, "\n产物：")
@@ -560,4 +581,74 @@ func formatUnixShort(ts int64) string {
 		return "-"
 	}
 	return time.Unix(ts, 0).Local().Format("2006-01-02 15:04")
+}
+
+func hasAttemptProfile(at *apiv1.JobAttempt) bool {
+	return at.PrepareMs > 0 || at.StepMs > 0 || at.UploadMs > 0 || at.PeakMemoryBytes > 0 || at.OomKilled || len(at.CacheHits) > 0
+}
+
+func formatDurationMS(ms int64) string {
+	if ms <= 0 {
+		return "-"
+	}
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	if ms < 60_000 {
+		return fmt.Sprintf("%.1fs", float64(ms)/1000)
+	}
+	return fmt.Sprintf("%dm%ds", ms/60_000, (ms%60_000)/1000)
+}
+
+func formatAttemptPhases(at *apiv1.JobAttempt) string {
+	if at.PrepareMs <= 0 && at.StepMs <= 0 && at.UploadMs <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("准备 %s / 步骤 %s / 上传 %s", formatDurationMS(at.PrepareMs), formatDurationMS(at.StepMs), formatDurationMS(at.UploadMs))
+}
+
+func formatAttemptMemory(at *apiv1.JobAttempt) string {
+	switch {
+	case at.PeakMemoryBytes > 0 && at.OomKilled:
+		return bytesize.Format(at.PeakMemoryBytes) + " [OOM]"
+	case at.PeakMemoryBytes > 0:
+		return bytesize.Format(at.PeakMemoryBytes)
+	case at.OomKilled:
+		return "[OOM]"
+	default:
+		return "-"
+	}
+}
+
+var cacheHitOrder = []string{"git", "image", "runtime", "toolcache"}
+
+func formatAttemptCacheHits(hits map[string]bool) string {
+	if len(hits) == 0 {
+		return "-"
+	}
+	var keys []string
+	seen := make(map[string]bool, len(hits))
+	for _, k := range cacheHitOrder {
+		if _, ok := hits[k]; ok {
+			keys = append(keys, k)
+			seen[k] = true
+		}
+	}
+	var extra []string
+	for k := range hits {
+		if !seen[k] {
+			extra = append(extra, k)
+		}
+	}
+	slices.Sort(extra)
+	keys = append(keys, extra...)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		state := "未命中"
+		if hits[k] {
+			state = "命中"
+		}
+		parts = append(parts, k+":"+state)
+	}
+	return strings.Join(parts, ", ")
 }

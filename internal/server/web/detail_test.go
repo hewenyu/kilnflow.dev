@@ -942,3 +942,30 @@ func TestPageJobQueuePosition(t *testing.T) {
 	p = pageData[jobData](t, e.get(e.bob, url).Body.String())
 	expect(t, "不在排队时没有排队位置", p.Queue, p.Queue == nil)
 }
+
+func TestPageJobAttemptProfile(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+	run := e.addRun(runOpts{state: store.RunFailed})
+	job := e.addJob(jobOpts{runID: run, state: store.JobFailed})
+	var aid int64
+	e.must(e.db.QueryRow(e.ctx, `INSERT INTO attempts
+		(job_id, epoch, runner_id, runner_name, acquire_request_id, outcome, error_class, exit_code,
+		 prepare_ms, step_ms, upload_ms, peak_memory_bytes, oom_killed, cache_hits)
+		VALUES ($1, 1, NULL, 'prof-runner', '', 'failed', 'user.oom', 137,
+		 1500, 32000, 200, 1073741824, true, '{"git":true,"image":false}'::jsonb) RETURNING id`, job).Scan(&aid))
+	e.exec(`UPDATE jobs SET current_attempt_id=$2, epoch=1, attempt_count=1 WHERE id=$1`, job, aid)
+
+	p := pageData[jobData](t, e.get(e.bob, "/jobs/"+strconv.FormatInt(job, 10)).Body.String())
+	if !expect(t, "尝试列表", p.Attempts, len(p.Attempts) == 1) {
+		return
+	}
+	a := p.Attempts[0]
+	expect(t, "attempt 画像字段", a,
+		a.PrepareMS != nil && *a.PrepareMS == 1500,
+		a.StepMS != nil && *a.StepMS == 32000,
+		a.UploadMS != nil && *a.UploadMS == 200,
+		a.PeakMemoryBytes != nil && *a.PeakMemoryBytes == 1073741824,
+		a.OOMKilled,
+		len(a.CacheHits) == 2 && a.CacheHits["git"] && !a.CacheHits["image"])
+}

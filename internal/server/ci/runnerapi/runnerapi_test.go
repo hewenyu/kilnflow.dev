@@ -934,3 +934,61 @@ func TestVerifyOutputEntries(t *testing.T) {
 		})
 	}
 }
+
+func TestService_Complete_attemptProfile(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	r := h.enrollRunner()
+
+	// 1. 完整画像字段（含 OOM 与缓存命中）落库并可由 cistore.GetAttempt 读回。
+	_, ref1 := h.claimOne(r)
+	if err := r.complete(&runnerv1.CompleteRequest{
+		Ref:             ref1,
+		Outcome:         runnerv1.Outcome_OUTCOME_FAILED,
+		ErrorClass:      "user.oom",
+		ExitCode:        137,
+		Message:         "内存超限",
+		PrepareMs:       1250,
+		StepMs:          48200,
+		UploadMs:        310,
+		PeakMemoryBytes: 512 << 20,
+		OomKilled:       true,
+		CacheHits:       map[string]bool{"git": true, "image": false, "runtime": true, "toolcache": false},
+	}); err != nil {
+		t.Fatalf("Complete(带画像)：%v", err)
+	}
+	a1, err := cistore.GetAttempt(t.Context(), h.db, ref1.AttemptId)
+	if err != nil {
+		t.Fatalf("GetAttempt(1)：%v", err)
+	}
+	if a1.PrepareMS == nil || *a1.PrepareMS != 1250 ||
+		a1.StepMS == nil || *a1.StepMS != 48200 ||
+		a1.UploadMS == nil || *a1.UploadMS != 310 ||
+		a1.PeakMemoryBytes == nil || *a1.PeakMemoryBytes != 512<<20 ||
+		!a1.OOMKilled ||
+		len(a1.CacheHits) != 4 || !a1.CacheHits["git"] || a1.CacheHits["image"] || !a1.CacheHits["runtime"] || a1.CacheHits["toolcache"] {
+		t.Fatalf("画像字段持久化不符：%+v", a1)
+	}
+
+	// 2. 负数会被钳制为 0（存库为 NULL），旧版全空请求保持兼容。
+	_, ref2 := h.claimOne(r)
+	manifest := h.putResult("dist", map[string]string{"a": "b"}, true)
+	if err := r.complete(&runnerv1.CompleteRequest{
+		Ref:                  ref2,
+		Outcome:              runnerv1.Outcome_OUTCOME_SUCCEEDED,
+		ResultManifestDigest: manifest,
+		PrepareMs:            -10,
+		StepMs:               -20,
+		UploadMs:             -30,
+		PeakMemoryBytes:      -40,
+	}); err != nil {
+		t.Fatalf("Complete(负数与空值)：%v", err)
+	}
+	a2, err := cistore.GetAttempt(t.Context(), h.db, ref2.AttemptId)
+	if err != nil {
+		t.Fatalf("GetAttempt(2)：%v", err)
+	}
+	if a2.PrepareMS != nil || a2.StepMS != nil || a2.UploadMS != nil || a2.PeakMemoryBytes != nil || a2.OOMKilled || len(a2.CacheHits) != 0 {
+		t.Fatalf("旧版空值/负数钳制后应为空：%+v", a2)
+	}
+}

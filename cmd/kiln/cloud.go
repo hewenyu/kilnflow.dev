@@ -68,9 +68,13 @@ GCP 无交互导入
   cloud template create --provider ID|NAME --name NAME --platforms P --executors E
                         --cpu N --memory-gib N --machine-type T --image IMG --zones Z
                         [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
+                        [--os-license-cost N] [--disk-monthly-cost N] [--ephemeral-ip-cost N]
+                        [--min-billing-seconds N]
                         [--cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
                                             创建弹性规格模板
   cloud template update ID|NAME [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
+                        [--os-license-cost N] [--disk-monthly-cost N] [--ephemeral-ip-cost N]
+                        [--min-billing-seconds N]
                         [--cache-disk | --no-cache-disk] [--cache-disk-size-gb N]
                         [--cache-disk-type TYPE] [...]
                                             更新弹性规格模板（仅修改传入的字段）
@@ -108,9 +112,11 @@ const cloudTemplateUsage = `用法：kiln cloud template <子命令> [参数] [-
   get ID|NAME                               查看模板详情
   create --provider ID|NAME --name NAME --platforms P --executors E --cpu N --memory-gib N --machine-type T --image IMG --zones Z
          [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
+         [--os-license-cost N] [--disk-monthly-cost N] [--ephemeral-ip-cost N] [--min-billing-seconds N]
          [--cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
                                             创建弹性模板
   update ID|NAME [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
+         [--os-license-cost N] [--disk-monthly-cost N] [--ephemeral-ip-cost N] [--min-billing-seconds N]
          [--cache-disk | --no-cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
                                             更新弹性模板
   set-mode ID|NAME off|missing_only|auto    切换扩容策略
@@ -170,13 +176,19 @@ func noExtraArgs(pos []string, what string) error {
 }
 
 type cloudMonthSummaryJSON struct {
-	Month            string  `json:"month"`
-	ActiveInstances  int32   `json:"active_instances"`
-	BootingInstances int32   `json:"booting_instances"`
-	Launches         int32   `json:"launches"`
-	Preemptions      int32   `json:"preemptions"`
-	RuntimeSeconds   int64   `json:"runtime_seconds"`
-	EstimatedCostUSD float64 `json:"estimated_cost_usd"`
+	Month             string  `json:"month"`
+	ActiveInstances   int32   `json:"active_instances"`
+	BootingInstances  int32   `json:"booting_instances"`
+	Launches          int32   `json:"launches"`
+	Preemptions       int32   `json:"preemptions"`
+	RuntimeSeconds    int64   `json:"runtime_seconds"`
+	ExecSeconds       int64   `json:"exec_seconds"`
+	ExecEfficiencyPct float64 `json:"exec_efficiency_pct"`
+	ComputeCostUSD    float64 `json:"compute_cost_usd"`
+	LicenseCostUSD    float64 `json:"license_cost_usd"`
+	DiskCostUSD       float64 `json:"disk_cost_usd"`
+	IPCostUSD         float64 `json:"ip_cost_usd"`
+	EstimatedCostUSD  float64 `json:"estimated_cost_usd"`
 }
 
 type cloudProviderJSON struct {
@@ -239,45 +251,49 @@ type cloudConnectionReportJSON struct {
 }
 
 type cloudTemplateJSON struct {
-	ID                      int64    `json:"id"`
-	ProviderID              int64    `json:"provider_id"`
-	ProviderName            string   `json:"provider_name"`
-	ProviderKind            string   `json:"provider_kind"`
-	Name                    string   `json:"name"`
-	Pool                    string   `json:"pool"`
-	ScaleMode               string   `json:"scale_mode"`
-	Platforms               []string `json:"platforms"`
-	Executors               []string `json:"executors"`
-	CPU                     float64  `json:"cpu"`
-	MemoryBytes             int64    `json:"memory_bytes"`
-	MemoryGiB               float64  `json:"memory_gib"`
-	MaxJobs                 int32    `json:"max_jobs"`
-	Spot                    bool     `json:"spot"`
-	HourlyCostUSD           float64  `json:"hourly_cost_usd"`
-	Priority                int32    `json:"priority"`
-	MaxInstances            int32    `json:"max_instances"`
-	QueueGraceSeconds       int32    `json:"queue_grace_seconds"`
-	IdleTimeoutSeconds      int32    `json:"idle_timeout_seconds"`
-	FirstIdleTimeoutSeconds int32    `json:"first_idle_timeout_seconds"`
-	FastIdleTimeoutSeconds  int32    `json:"fast_idle_timeout_seconds"`
-	MaxLifetimeSeconds      int32    `json:"max_lifetime_seconds"`
-	MachineType             string   `json:"machine_type"`
-	Image                   string   `json:"image"`
-	DiskSizeGB              int64    `json:"disk_size_gb"`
-	DiskType                string   `json:"disk_type"`
-	CacheDiskEnabled        bool     `json:"cache_disk_enabled"`
-	CacheDiskSizeGB         int32    `json:"cache_disk_size_gb"`
-	CacheDiskType           string   `json:"cache_disk_type"`
-	Zones                   []string `json:"zones"`
-	ExternalIP              bool     `json:"external_ip"`
-	NetworkTier             string   `json:"network_tier"`
-	RunnerDownloadURL       string   `json:"runner_download_url"`
-	StartupExtra            string   `json:"startup_extra"`
-	NetworkTags             []string `json:"network_tags"`
-	CooldownUntil           int64    `json:"cooldown_until"`
-	LastError               string   `json:"last_error"`
-	CreatedAt               int64    `json:"created_at"`
-	UpdatedAt               int64    `json:"updated_at"`
+	ID                        int64    `json:"id"`
+	ProviderID                int64    `json:"provider_id"`
+	ProviderName              string   `json:"provider_name"`
+	ProviderKind              string   `json:"provider_kind"`
+	Name                      string   `json:"name"`
+	Pool                      string   `json:"pool"`
+	ScaleMode                 string   `json:"scale_mode"`
+	Platforms                 []string `json:"platforms"`
+	Executors                 []string `json:"executors"`
+	CPU                       float64  `json:"cpu"`
+	MemoryBytes               int64    `json:"memory_bytes"`
+	MemoryGiB                 float64  `json:"memory_gib"`
+	MaxJobs                   int32    `json:"max_jobs"`
+	Spot                      bool     `json:"spot"`
+	HourlyCostUSD             float64  `json:"hourly_cost_usd"`
+	OSLicensePerVCPUHourlyUSD float64  `json:"os_license_per_vcpu_hourly_usd"`
+	DiskGBMonthlyUSD          float64  `json:"disk_gb_monthly_usd"`
+	EphemeralIPHourlyUSD      float64  `json:"ephemeral_ip_hourly_usd"`
+	MinBillingSeconds         int32    `json:"min_billing_seconds"`
+	Priority                  int32    `json:"priority"`
+	MaxInstances              int32    `json:"max_instances"`
+	QueueGraceSeconds         int32    `json:"queue_grace_seconds"`
+	IdleTimeoutSeconds        int32    `json:"idle_timeout_seconds"`
+	FirstIdleTimeoutSeconds   int32    `json:"first_idle_timeout_seconds"`
+	FastIdleTimeoutSeconds    int32    `json:"fast_idle_timeout_seconds"`
+	MaxLifetimeSeconds        int32    `json:"max_lifetime_seconds"`
+	MachineType               string   `json:"machine_type"`
+	Image                     string   `json:"image"`
+	DiskSizeGB                int64    `json:"disk_size_gb"`
+	DiskType                  string   `json:"disk_type"`
+	CacheDiskEnabled          bool     `json:"cache_disk_enabled"`
+	CacheDiskSizeGB           int32    `json:"cache_disk_size_gb"`
+	CacheDiskType             string   `json:"cache_disk_type"`
+	Zones                     []string `json:"zones"`
+	ExternalIP                bool     `json:"external_ip"`
+	NetworkTier               string   `json:"network_tier"`
+	RunnerDownloadURL         string   `json:"runner_download_url"`
+	StartupExtra              string   `json:"startup_extra"`
+	NetworkTags               []string `json:"network_tags"`
+	CooldownUntil             int64    `json:"cooldown_until"`
+	LastError                 string   `json:"last_error"`
+	CreatedAt                 int64    `json:"created_at"`
+	UpdatedAt                 int64    `json:"updated_at"`
 }
 
 type cloudInstanceJSON struct {
@@ -329,18 +345,38 @@ type cloudCacheDiskJSON struct {
 }
 
 type cloudUsageRowJSON struct {
-	Month            string  `json:"month"`
-	ProviderKind     string  `json:"provider_kind"`
-	ProviderName     string  `json:"provider_name"`
-	TemplateName     string  `json:"template_name"`
-	Spot             bool    `json:"spot"`
-	Launches         int32   `json:"launches"`
-	Failures         int32   `json:"failures"`
-	Preemptions      int32   `json:"preemptions"`
-	JobsExecuted     int32   `json:"jobs_executed"`
-	RuntimeSeconds   int64   `json:"runtime_seconds"`
-	EstimatedCostUSD float64 `json:"estimated_cost_usd"`
-	UpdatedAt        int64   `json:"updated_at"`
+	Month             string  `json:"month"`
+	ProviderKind      string  `json:"provider_kind"`
+	ProviderName      string  `json:"provider_name"`
+	TemplateName      string  `json:"template_name"`
+	Spot              bool    `json:"spot"`
+	Launches          int32   `json:"launches"`
+	Failures          int32   `json:"failures"`
+	Preemptions       int32   `json:"preemptions"`
+	JobsExecuted      int32   `json:"jobs_executed"`
+	RuntimeSeconds    int64   `json:"runtime_seconds"`
+	ExecSeconds       int64   `json:"exec_seconds"`
+	ExecEfficiencyPct float64 `json:"exec_efficiency_pct"`
+	ComputeCostUSD    float64 `json:"compute_cost_usd"`
+	LicenseCostUSD    float64 `json:"license_cost_usd"`
+	DiskCostUSD       float64 `json:"disk_cost_usd"`
+	IPCostUSD         float64 `json:"ip_cost_usd"`
+	EstimatedCostUSD  float64 `json:"estimated_cost_usd"`
+	UpdatedAt         int64   `json:"updated_at"`
+}
+
+func execEfficiencyPct(execSec, runtimeSec int64) float64 {
+	if runtimeSec <= 0 || execSec <= 0 {
+		return 0
+	}
+	return math.Round(float64(execSec)*10000/float64(runtimeSec)) / 100
+}
+
+func formatExecEfficiency(execSec, runtimeSec int64) string {
+	if runtimeSec <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%.1f%%", float64(max(execSec, 0))*100/float64(runtimeSec))
 }
 
 func nonNilSlice(s []string) []string {
@@ -355,13 +391,19 @@ func toMonthSummaryJSON(m *apiv1.CloudMonthSummary) cloudMonthSummaryJSON {
 		return cloudMonthSummaryJSON{}
 	}
 	return cloudMonthSummaryJSON{
-		Month:            m.Month,
-		ActiveInstances:  m.ActiveInstances,
-		BootingInstances: m.BootingInstances,
-		Launches:         m.Launches,
-		Preemptions:      m.Preemptions,
-		RuntimeSeconds:   m.RuntimeSeconds,
-		EstimatedCostUSD: m.EstimatedCostUsd,
+		Month:             m.Month,
+		ActiveInstances:   m.ActiveInstances,
+		BootingInstances:  m.BootingInstances,
+		Launches:          m.Launches,
+		Preemptions:       m.Preemptions,
+		RuntimeSeconds:    m.RuntimeSeconds,
+		ExecSeconds:       m.ExecSeconds,
+		ExecEfficiencyPct: execEfficiencyPct(m.ExecSeconds, m.RuntimeSeconds),
+		ComputeCostUSD:    m.ComputeCostUsd,
+		LicenseCostUSD:    m.LicenseCostUsd,
+		DiskCostUSD:       m.DiskCostUsd,
+		IPCostUSD:         m.IpCostUsd,
+		EstimatedCostUSD:  m.EstimatedCostUsd,
 	}
 }
 
@@ -444,45 +486,49 @@ func toTemplateJSON(t *apiv1.CloudTemplate) cloudTemplateJSON {
 		return cloudTemplateJSON{Platforms: []string{}, Executors: []string{}, Zones: []string{}, NetworkTags: []string{}}
 	}
 	return cloudTemplateJSON{
-		ID:                      t.Id,
-		ProviderID:              t.ProviderId,
-		ProviderName:            t.ProviderName,
-		ProviderKind:            t.ProviderKind,
-		Name:                    t.Name,
-		Pool:                    t.Pool,
-		ScaleMode:               t.ScaleMode,
-		Platforms:               nonNilSlice(t.Platforms),
-		Executors:               nonNilSlice(t.Executors),
-		CPU:                     t.Cpu,
-		MemoryBytes:             t.MemoryBytes,
-		MemoryGiB:               float64(t.MemoryBytes) / float64(bytesPerGiB),
-		MaxJobs:                 t.MaxJobs,
-		Spot:                    t.Spot,
-		HourlyCostUSD:           t.HourlyCostUsd,
-		Priority:                t.Priority,
-		MaxInstances:            t.MaxInstances,
-		QueueGraceSeconds:       t.QueueGraceSeconds,
-		IdleTimeoutSeconds:      t.IdleTimeoutSeconds,
-		FirstIdleTimeoutSeconds: t.FirstIdleTimeoutSeconds,
-		FastIdleTimeoutSeconds:  t.FastIdleTimeoutSeconds,
-		MaxLifetimeSeconds:      t.MaxLifetimeSeconds,
-		MachineType:             t.MachineType,
-		Image:                   t.Image,
-		DiskSizeGB:              t.DiskSizeGb,
-		DiskType:                t.DiskType,
-		CacheDiskEnabled:        t.CacheDiskEnabled,
-		CacheDiskSizeGB:         t.CacheDiskSizeGb,
-		CacheDiskType:           t.CacheDiskType,
-		Zones:                   nonNilSlice(t.Zones),
-		ExternalIP:              t.ExternalIp,
-		NetworkTier:             t.NetworkTier,
-		RunnerDownloadURL:       t.RunnerDownloadUrl,
-		StartupExtra:            t.StartupExtra,
-		NetworkTags:             nonNilSlice(t.NetworkTags),
-		CooldownUntil:           t.CooldownUntil,
-		LastError:               t.LastError,
-		CreatedAt:               t.CreatedAt,
-		UpdatedAt:               t.UpdatedAt,
+		ID:                        t.Id,
+		ProviderID:                t.ProviderId,
+		ProviderName:              t.ProviderName,
+		ProviderKind:              t.ProviderKind,
+		Name:                      t.Name,
+		Pool:                      t.Pool,
+		ScaleMode:                 t.ScaleMode,
+		Platforms:                 nonNilSlice(t.Platforms),
+		Executors:                 nonNilSlice(t.Executors),
+		CPU:                       t.Cpu,
+		MemoryBytes:               t.MemoryBytes,
+		MemoryGiB:                 float64(t.MemoryBytes) / float64(bytesPerGiB),
+		MaxJobs:                   t.MaxJobs,
+		Spot:                      t.Spot,
+		HourlyCostUSD:             t.HourlyCostUsd,
+		OSLicensePerVCPUHourlyUSD: t.OsLicensePerVcpuHourlyUsd,
+		DiskGBMonthlyUSD:          t.DiskGbMonthlyUsd,
+		EphemeralIPHourlyUSD:      t.EphemeralIpHourlyUsd,
+		MinBillingSeconds:         t.MinBillingSeconds,
+		Priority:                  t.Priority,
+		MaxInstances:              t.MaxInstances,
+		QueueGraceSeconds:         t.QueueGraceSeconds,
+		IdleTimeoutSeconds:        t.IdleTimeoutSeconds,
+		FirstIdleTimeoutSeconds:   t.FirstIdleTimeoutSeconds,
+		FastIdleTimeoutSeconds:    t.FastIdleTimeoutSeconds,
+		MaxLifetimeSeconds:        t.MaxLifetimeSeconds,
+		MachineType:               t.MachineType,
+		Image:                     t.Image,
+		DiskSizeGB:                t.DiskSizeGb,
+		DiskType:                  t.DiskType,
+		CacheDiskEnabled:          t.CacheDiskEnabled,
+		CacheDiskSizeGB:           t.CacheDiskSizeGb,
+		CacheDiskType:             t.CacheDiskType,
+		Zones:                     nonNilSlice(t.Zones),
+		ExternalIP:                t.ExternalIp,
+		NetworkTier:               t.NetworkTier,
+		RunnerDownloadURL:         t.RunnerDownloadUrl,
+		StartupExtra:              t.StartupExtra,
+		NetworkTags:               nonNilSlice(t.NetworkTags),
+		CooldownUntil:             t.CooldownUntil,
+		LastError:                 t.LastError,
+		CreatedAt:                 t.CreatedAt,
+		UpdatedAt:                 t.UpdatedAt,
 	}
 }
 
@@ -711,8 +757,10 @@ func (a *app) cloudStatus(ctx context.Context, args []string) error {
 	fmt.Fprintf(a.stdout, "全局开关：%s\n", boolText(m.GlobalEnabled, "开启", "关闭"))
 	fmt.Fprintf(a.stdout, "支持厂商：%s\n", strings.Join(m.SupportedKinds, ", "))
 	if cm := m.CurrentMonth; cm != nil {
-		fmt.Fprintf(a.stdout, "当月汇总（%s）：活跃实例 %d（启动中 %d），启动 %d，抢占 %d，累计时长 %ds，估算费用 $%.4f\n",
-			cm.Month, cm.ActiveInstances, cm.BootingInstances, cm.Launches, cm.Preemptions, cm.RuntimeSeconds, cm.EstimatedCostUsd)
+		fmt.Fprintf(a.stdout, "当月汇总（%s）：活跃实例 %d（启动中 %d），启动 %d，抢占 %d，累计时长 %ds（有效执行 %ds，有效率 %s），估算费用 $%.4f（算力 $%.4f / 授权 $%.4f / 磁盘 $%.4f / IP $%.4f）\n",
+			cm.Month, cm.ActiveInstances, cm.BootingInstances, cm.Launches, cm.Preemptions,
+			cm.RuntimeSeconds, cm.ExecSeconds, formatExecEfficiency(cm.ExecSeconds, cm.RuntimeSeconds),
+			cm.EstimatedCostUsd, cm.ComputeCostUsd, cm.LicenseCostUsd, cm.DiskCostUsd, cm.IpCostUsd)
 	}
 	return nil
 }
@@ -1497,11 +1545,11 @@ func (a *app) cloudTemplateGet(ctx context.Context, args []string) error {
 	if t.FastIdleTimeoutSeconds > 0 {
 		fastIdleDesc = fmt.Sprintf("%ds", t.FastIdleTimeoutSeconds)
 	}
-	fmt.Fprintf(a.stdout, "ID：%d\n名称：%s\n云账号：%s（#%d，%s）\nPool：%s\n扩容模式：%s\n平台：%s\n执行器：%s\n规格：%.1f CPU / %.1f GiB / 最多 %d 并发\n计费：%s（$%.4f/h）\n优先级：%d  实例上限：%d\n超时：宽限 %ds / 空闲 %ds / 首空 %ds / 快回 %s / 最长 %ds\n机型：%s  镜像：%s\n磁盘：%d GB（%s）  公网 IP：%s  网络层级：%s\n缓存盘：%s\n可用区：%s\nRunner 下载地址：%s\n",
+	fmt.Fprintf(a.stdout, "ID：%d\n名称：%s\n云账号：%s（#%d，%s）\nPool：%s\n扩容模式：%s\n平台：%s\n执行器：%s\n规格：%.1f CPU / %.1f GiB / 最多 %d 并发\n计费：%s（算力 $%.4f/h，授权 $%.4f/vCPU·h，磁盘 $%.4f/GB·月，IP $%.4f/h，最低计费 %ds）\n优先级：%d  实例上限：%d\n超时：宽限 %ds / 空闲 %ds / 首空 %ds / 快回 %s / 最长 %ds\n机型：%s  镜像：%s\n磁盘：%d GB（%s）  公网 IP：%s  网络层级：%s\n缓存盘：%s\n可用区：%s\nRunner 下载地址：%s\n",
 		t.Id, t.Name, t.ProviderName, t.ProviderId, t.ProviderKind, t.Pool, t.ScaleMode,
 		strings.Join(t.Platforms, ", "), strings.Join(t.Executors, ", "),
 		t.Cpu, float64(t.MemoryBytes)/float64(bytesPerGiB), t.MaxJobs,
-		boolText(t.Spot, "Spot", "按需"), t.HourlyCostUsd,
+		boolText(t.Spot, "Spot", "按需"), t.HourlyCostUsd, t.OsLicensePerVcpuHourlyUsd, t.DiskGbMonthlyUsd, t.EphemeralIpHourlyUsd, t.MinBillingSeconds,
 		t.Priority, t.MaxInstances,
 		t.QueueGraceSeconds, t.IdleTimeoutSeconds, t.FirstIdleTimeoutSeconds, fastIdleDesc, t.MaxLifetimeSeconds,
 		t.MachineType, t.Image, t.DiskSizeGb, t.DiskType, boolText(t.ExternalIp, "是", "否"), cmp.Or(t.NetworkTier, "STANDARD"),
@@ -1511,68 +1559,76 @@ func (a *app) cloudTemplateGet(ctx context.Context, args []string) error {
 }
 
 type templateFlags struct {
-	provider          *string
-	name              *string
-	pool              *string
-	scaleMode         *string
-	platforms         multi
-	executors         multi
-	cpu               *float64
-	memoryGiB         *float64
-	maxJobs           *int32
-	spot              *bool
-	hourlyCostUSD     *float64
-	priority          *int32
-	maxInstances      *int32
-	queueGraceSec     *int32
-	idleTimeoutSec    *int32
-	firstIdleSec      *int32
-	fastIdleTimeout   *int32
-	maxLifetimeSec    *int32
-	machineType       *string
-	image             *string
-	diskSizeGB        *int64
-	diskType          *string
-	cacheDisk         *bool
-	cacheDiskSizeGB   *int32
-	cacheDiskType     *string
-	zones             multi
-	externalIP        *bool
-	networkTier       *string
-	runnerDownloadURL *string
-	startupExtra      *string
-	networkTags       multi
+	provider           *string
+	name               *string
+	pool               *string
+	scaleMode          *string
+	platforms          multi
+	executors          multi
+	cpu                *float64
+	memoryGiB          *float64
+	maxJobs            *int32
+	spot               *bool
+	hourlyCostUSD      *float64
+	osLicenseCostUSD   *float64
+	diskMonthlyCostUSD *float64
+	ephemeralIPCostUSD *float64
+	minBillingSeconds  *int32
+	priority           *int32
+	maxInstances       *int32
+	queueGraceSec      *int32
+	idleTimeoutSec     *int32
+	firstIdleSec       *int32
+	fastIdleTimeout    *int32
+	maxLifetimeSec     *int32
+	machineType        *string
+	image              *string
+	diskSizeGB         *int64
+	diskType           *string
+	cacheDisk          *bool
+	cacheDiskSizeGB    *int32
+	cacheDiskType      *string
+	zones              multi
+	externalIP         *bool
+	networkTier        *string
+	runnerDownloadURL  *string
+	startupExtra       *string
+	networkTags        multi
 }
 
 func registerTemplateFlags(fs *flag.FlagSet) *templateFlags {
 	tf := &templateFlags{
-		provider:          fs.String("provider", "", "所属云账号 ID 或名称"),
-		name:              fs.String("name", "", "模板名称"),
-		pool:              fs.String("pool", "", "Runner pool（默认 default）"),
-		scaleMode:         fs.String("scale-mode", "", "扩容模式（off / missing_only / auto）"),
-		cpu:               fs.Float64("cpu", 0, "CPU 核数"),
-		memoryGiB:         fs.Float64("memory-gib", 0, "内存（GiB）"),
-		maxJobs:           int32Flag(fs, "max-jobs", 1, "单机最大并发 job 数"),
-		spot:              fs.Bool("spot", true, "是否使用 Spot 抢占式实例"),
-		hourlyCostUSD:     fs.Float64("hourly-cost-usd", 0, "估算每小时费用（USD）"),
-		priority:          int32Flag(fs, "priority", 100, "模板优先级（数值越小越优先）"),
-		maxInstances:      int32Flag(fs, "max-instances", 2, "模板最大并发实例数"),
-		queueGraceSec:     int32Flag(fs, "queue-grace-seconds", 60, "溢出扩容排队宽限时间（秒）"),
-		idleTimeoutSec:    int32Flag(fs, "idle-timeout-seconds", 600, "完成任务后空闲回收时间（秒）"),
-		firstIdleSec:      int32Flag(fs, "first-idle-timeout-seconds", 300, "首次空闲回收时间（秒）"),
-		fastIdleTimeout:   int32Flag(fs, "fast-idle-timeout", 60, "空队列快速空闲回收时间（秒，0 表示关闭；默认 60，Windows 默认 30）"),
-		maxLifetimeSec:    int32Flag(fs, "max-lifetime-seconds", 21600, "最大存活时间（秒）"),
-		machineType:       fs.String("machine-type", "", "云主机机型（如 e2-standard-4）"),
-		image:             fs.String("image", "", "系统镜像路径"),
-		diskSizeGB:        fs.Int64("disk-size-gb", 50, "系统盘大小（GB）"),
-		diskType:          fs.String("disk-type", "", "系统盘类型（默认 pd-balanced）"),
-		cacheDisk:         fs.Bool("cache-disk", false, "是否启用持久化缓存数据盘"),
-		cacheDiskSizeGB:   int32Flag(fs, "cache-disk-size-gb", defaultCacheDiskSizeGB, "缓存数据盘大小（GB，启用时默认 60，范围 10-65536）"),
-		cacheDiskType:     fs.String("cache-disk-type", "", "缓存数据盘类型（留空继承系统盘 disk_type；更新时传空字符串可清空）"),
-		externalIP:        fs.Bool("external-ip", true, "是否分配公网临时 IP"),
-		networkTier:       fs.String("network-tier", "", "GCP 公网网络层级（STANDARD 或 PREMIUM，默认 STANDARD）"),
-		runnerDownloadURL: fs.String("runner-download-url", "", "Runner 二进制下载地址"),
-		startupExtra:      fs.String("startup-extra", "", "额外启动脚本"),
+		provider:           fs.String("provider", "", "所属云账号 ID 或名称"),
+		name:               fs.String("name", "", "模板名称"),
+		pool:               fs.String("pool", "", "Runner pool（默认 default）"),
+		scaleMode:          fs.String("scale-mode", "", "扩容模式（off / missing_only / auto）"),
+		cpu:                fs.Float64("cpu", 0, "CPU 核数"),
+		memoryGiB:          fs.Float64("memory-gib", 0, "内存（GiB）"),
+		maxJobs:            int32Flag(fs, "max-jobs", 1, "单机最大并发 job 数"),
+		spot:               fs.Bool("spot", true, "是否使用 Spot 抢占式实例"),
+		hourlyCostUSD:      fs.Float64("hourly-cost-usd", 0, "估算每小时算力费用（USD）"),
+		osLicenseCostUSD:   fs.Float64("os-license-cost", 0, "每 vCPU 每小时 OS 授权费用（USD，如 Windows 授权）"),
+		diskMonthlyCostUSD: fs.Float64("disk-monthly-cost", 0, "每 GB 每月磁盘存储费用（USD，用于系统盘与缓存盘）"),
+		ephemeralIPCostUSD: fs.Float64("ephemeral-ip-cost", 0, "每小时公网临时 IP 费用（USD）"),
+		minBillingSeconds:  int32Flag(fs, "min-billing-seconds", 60, "单实例最低计费时长（秒，默认 60）"),
+		priority:           int32Flag(fs, "priority", 100, "模板优先级（数值越小越优先）"),
+		maxInstances:       int32Flag(fs, "max-instances", 2, "模板最大并发实例数"),
+		queueGraceSec:      int32Flag(fs, "queue-grace-seconds", 60, "溢出扩容排队宽限时间（秒）"),
+		idleTimeoutSec:     int32Flag(fs, "idle-timeout-seconds", 600, "完成任务后空闲回收时间（秒）"),
+		firstIdleSec:       int32Flag(fs, "first-idle-timeout-seconds", 300, "首次空闲回收时间（秒）"),
+		fastIdleTimeout:    int32Flag(fs, "fast-idle-timeout", 60, "空队列快速空闲回收时间（秒，0 表示关闭；默认 60，Windows 默认 30）"),
+		maxLifetimeSec:     int32Flag(fs, "max-lifetime-seconds", 21600, "最大存活时间（秒）"),
+		machineType:        fs.String("machine-type", "", "云主机机型（如 e2-standard-4）"),
+		image:              fs.String("image", "", "系统镜像路径"),
+		diskSizeGB:         fs.Int64("disk-size-gb", 50, "系统盘大小（GB）"),
+		diskType:           fs.String("disk-type", "", "系统盘类型（默认 pd-balanced）"),
+		cacheDisk:          fs.Bool("cache-disk", false, "是否启用持久化缓存数据盘"),
+		cacheDiskSizeGB:    int32Flag(fs, "cache-disk-size-gb", defaultCacheDiskSizeGB, "缓存数据盘大小（GB，启用时默认 60，范围 10-65536）"),
+		cacheDiskType:      fs.String("cache-disk-type", "", "缓存数据盘类型（留空继承系统盘 disk_type；更新时传空字符串可清空）"),
+		externalIP:         fs.Bool("external-ip", true, "是否分配公网临时 IP"),
+		networkTier:        fs.String("network-tier", "", "GCP 公网网络层级（STANDARD 或 PREMIUM，默认 STANDARD）"),
+		runnerDownloadURL:  fs.String("runner-download-url", "", "Runner 二进制下载地址"),
+		startupExtra:       fs.String("startup-extra", "", "额外启动脚本"),
 	}
 	fs.Var(&tf.platforms, "platforms", "目标平台（逗号分隔或重复传入，如 linux/amd64）")
 	fs.Var(&tf.executors, "executors", "执行器（逗号分隔或重复传入，如 host,oci）")
@@ -1641,26 +1697,29 @@ func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 		}
 	}
 	msg := &apiv1.CreateCloudTemplateRequest{
-		ProviderId:        provID,
-		ProviderName:      provName,
-		Name:              *tf.name,
-		Pool:              *tf.pool,
-		ScaleMode:         *tf.scaleMode,
-		Platforms:         splitCommaMulti(tf.platforms),
-		Executors:         splitCommaMulti(tf.executors),
-		Cpu:               *tf.cpu,
-		MemoryBytes:       memBytes,
-		HourlyCostUsd:     *tf.hourlyCostUSD,
-		MachineType:       *tf.machineType,
-		Image:             *tf.image,
-		DiskType:          *tf.diskType,
-		CacheDiskEnabled:  *tf.cacheDisk,
-		CacheDiskType:     *tf.cacheDiskType,
-		Zones:             splitCommaMulti(tf.zones),
-		NetworkTier:       *tf.networkTier,
-		RunnerDownloadUrl: *tf.runnerDownloadURL,
-		StartupExtra:      *tf.startupExtra,
-		NetworkTags:       splitCommaMulti(tf.networkTags),
+		ProviderId:                provID,
+		ProviderName:              provName,
+		Name:                      *tf.name,
+		Pool:                      *tf.pool,
+		ScaleMode:                 *tf.scaleMode,
+		Platforms:                 splitCommaMulti(tf.platforms),
+		Executors:                 splitCommaMulti(tf.executors),
+		Cpu:                       *tf.cpu,
+		MemoryBytes:               memBytes,
+		HourlyCostUsd:             *tf.hourlyCostUSD,
+		OsLicensePerVcpuHourlyUsd: *tf.osLicenseCostUSD,
+		DiskGbMonthlyUsd:          *tf.diskMonthlyCostUSD,
+		EphemeralIpHourlyUsd:      *tf.ephemeralIPCostUSD,
+		MachineType:               *tf.machineType,
+		Image:                     *tf.image,
+		DiskType:                  *tf.diskType,
+		CacheDiskEnabled:          *tf.cacheDisk,
+		CacheDiskType:             *tf.cacheDiskType,
+		Zones:                     splitCommaMulti(tf.zones),
+		NetworkTier:               *tf.networkTier,
+		RunnerDownloadUrl:         *tf.runnerDownloadURL,
+		StartupExtra:              *tf.startupExtra,
+		NetworkTags:               splitCommaMulti(tf.networkTags),
 	}
 	if set["max-jobs"] {
 		msg.MaxJobs = new(*tf.maxJobs)
@@ -1697,6 +1756,9 @@ func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 	}
 	if set["external-ip"] {
 		msg.ExternalIp = new(*tf.externalIP)
+	}
+	if set["min-billing-seconds"] {
+		msg.MinBillingSeconds = new(*tf.minBillingSeconds)
 	}
 	cl, err := a.client()
 	if err != nil {
@@ -1800,6 +1862,18 @@ func applyTemplateUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templat
 	}
 	if set["hourly-cost-usd"] {
 		msg.HourlyCostUsd = new(*tf.hourlyCostUSD)
+	}
+	if set["os-license-cost"] {
+		msg.OsLicensePerVcpuHourlyUsd = new(*tf.osLicenseCostUSD)
+	}
+	if set["disk-monthly-cost"] {
+		msg.DiskGbMonthlyUsd = new(*tf.diskMonthlyCostUSD)
+	}
+	if set["ephemeral-ip-cost"] {
+		msg.EphemeralIpHourlyUsd = new(*tf.ephemeralIPCostUSD)
+	}
+	if set["min-billing-seconds"] {
+		msg.MinBillingSeconds = new(*tf.minBillingSeconds)
 	}
 	if set["priority"] {
 		msg.Priority = new(*tf.priority)
@@ -2222,18 +2296,24 @@ func (a *app) cloudUsageCmd(ctx context.Context, args []string) error {
 		rows := make([]cloudUsageRowJSON, 0, len(resp.Msg.MonthlyUsage))
 		for _, u := range resp.Msg.MonthlyUsage {
 			rows = append(rows, cloudUsageRowJSON{
-				Month:            u.Month,
-				ProviderKind:     u.ProviderKind,
-				ProviderName:     u.ProviderName,
-				TemplateName:     u.TemplateName,
-				Spot:             u.Spot,
-				Launches:         u.Launches,
-				Failures:         u.Failures,
-				Preemptions:      u.Preemptions,
-				JobsExecuted:     u.JobsExecuted,
-				RuntimeSeconds:   u.RuntimeSeconds,
-				EstimatedCostUSD: u.EstimatedCostUsd,
-				UpdatedAt:        u.UpdatedAt,
+				Month:             u.Month,
+				ProviderKind:      u.ProviderKind,
+				ProviderName:      u.ProviderName,
+				TemplateName:      u.TemplateName,
+				Spot:              u.Spot,
+				Launches:          u.Launches,
+				Failures:          u.Failures,
+				Preemptions:       u.Preemptions,
+				JobsExecuted:      u.JobsExecuted,
+				RuntimeSeconds:    u.RuntimeSeconds,
+				ExecSeconds:       u.ExecSeconds,
+				ExecEfficiencyPct: execEfficiencyPct(u.ExecSeconds, u.RuntimeSeconds),
+				ComputeCostUSD:    u.ComputeCostUsd,
+				LicenseCostUSD:    u.LicenseCostUsd,
+				DiskCostUSD:       u.DiskCostUsd,
+				IPCostUSD:         u.IpCostUsd,
+				EstimatedCostUSD:  u.EstimatedCostUsd,
+				UpdatedAt:         u.UpdatedAt,
 			})
 		}
 		return a.writeJSON(map[string]any{
@@ -2243,8 +2323,10 @@ func (a *app) cloudUsageCmd(ctx context.Context, args []string) error {
 		})
 	}
 	if cm := resp.Msg.CurrentMonth; cm != nil {
-		fmt.Fprintf(a.stdout, "当月汇总（%s）：活跃实例 %d（启动中 %d），启动 %d，抢占 %d，累计时长 %ds，估算费用 $%.4f\n",
-			cm.Month, cm.ActiveInstances, cm.BootingInstances, cm.Launches, cm.Preemptions, cm.RuntimeSeconds, cm.EstimatedCostUsd)
+		fmt.Fprintf(a.stdout, "当月汇总（%s）：活跃实例 %d（启动中 %d），启动 %d，抢占 %d，累计时长 %ds（有效执行 %ds，有效率 %s），估算费用 $%.4f（算力 $%.4f / 授权 $%.4f / 磁盘 $%.4f / IP $%.4f）\n",
+			cm.Month, cm.ActiveInstances, cm.BootingInstances, cm.Launches, cm.Preemptions,
+			cm.RuntimeSeconds, cm.ExecSeconds, formatExecEfficiency(cm.ExecSeconds, cm.RuntimeSeconds),
+			cm.EstimatedCostUsd, cm.ComputeCostUsd, cm.LicenseCostUsd, cm.DiskCostUsd, cm.IpCostUsd)
 	}
 	rows := make([][]string, 0, len(resp.Msg.MonthlyUsage))
 	for _, u := range resp.Msg.MonthlyUsage {
@@ -2258,10 +2340,15 @@ func (a *app) cloudUsageCmd(ctx context.Context, args []string) error {
 			strconv.FormatInt(int64(u.Preemptions), 10),
 			strconv.FormatInt(int64(u.JobsExecuted), 10),
 			strconv.FormatInt(u.RuntimeSeconds, 10),
+			formatExecEfficiency(u.ExecSeconds, u.RuntimeSeconds),
+			fmt.Sprintf("$%.4f", u.ComputeCostUsd),
+			fmt.Sprintf("$%.4f", u.LicenseCostUsd),
+			fmt.Sprintf("$%.4f", u.DiskCostUsd),
+			fmt.Sprintf("$%.4f", u.IpCostUsd),
 			fmt.Sprintf("$%.4f", u.EstimatedCostUsd),
 		})
 	}
-	a.table("月份\t云账号\t模板\t计费\t启动\t失败\t抢占\t任务\t时长(s)\t估算费用", rows)
+	a.table("月份\t云账号\t模板\t计费\t启动\t失败\t抢占\t任务\t时长(s)\t有效率\t算力\t授权\t磁盘\tIP\t总费用", rows)
 	return nil
 }
 

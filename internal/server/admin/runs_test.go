@@ -9,6 +9,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/planner"
 	"github.com/hewenyu/kilnflow.dev/internal/server/logstore"
@@ -465,5 +466,33 @@ func TestService_OpenJobLog(t *testing.T) {
 		if err != nil || !bytes.Equal(b, []byte(c.want)) || f.Size != int64(len(c.want)) || f.Attempt != c.wantAttemptID {
 			t.Errorf("%s：内容 %q 大小 %d attempt %d，应为 %q %d %d", c.name, b, f.Size, f.Attempt, c.want, len(c.want), c.wantAttemptID)
 		}
+	}
+}
+
+func TestRPC_GetJob_attemptProfile(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	r := e.addRunner("r-prof", runnerOpts{})
+	run := e.addRun(runOpts{})
+	job := e.addJob(jobOpts{runID: run})
+	oldAttempt := e.addAttempt(job, r, "succeeded")
+	newAttempt := e.addAttempt(job, r, "failed")
+	e.exec(`UPDATE attempts SET error_class='user.oom', exit_code=137,
+		prepare_ms=1100, step_ms=22000, upload_ms=450, peak_memory_bytes=268435456, oom_killed=true,
+		cache_hits='{"git":true,"runtime":false}'::jsonb WHERE id=$1`, newAttempt)
+
+	resp, err := cl.GetJob(e.ctx, req(&apiv1.GetJobRequest{Id: job}))
+	e.must(err)
+	if len(resp.Msg.Attempts) != 2 {
+		t.Fatalf("应返回 2 条 attempt，实际 %d", len(resp.Msg.Attempts))
+	}
+	aOld, aNew := resp.Msg.Attempts[0], resp.Msg.Attempts[1]
+	if aOld.Id != oldAttempt || aOld.PrepareMs != 0 || aOld.StepMs != 0 || aOld.UploadMs != 0 || aOld.PeakMemoryBytes != 0 || aOld.OomKilled || len(aOld.CacheHits) != 0 {
+		t.Fatalf("旧 attempt 空画像异常：%v", aOld)
+	}
+	if aNew.Id != newAttempt || aNew.PrepareMs != 1100 || aNew.StepMs != 22000 || aNew.UploadMs != 450 ||
+		aNew.PeakMemoryBytes != 268435456 || !aNew.OomKilled || len(aNew.CacheHits) != 2 || !aNew.CacheHits["git"] || aNew.CacheHits["runtime"] {
+		t.Fatalf("新 attempt 画像字段异常：%v", aNew)
 	}
 }

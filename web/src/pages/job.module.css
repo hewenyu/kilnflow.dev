@@ -340,6 +340,23 @@
   overflow-wrap: anywhere;
 }
 
+.attemptProfile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 6px;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+.attemptCacheList {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
 .attemptAction {
   flex: none;
   font-size: 12px;

@@ -23,7 +23,7 @@
 
 .kpiGrid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 12px;
   padding: 16px;
 }
@@ -31,7 +31,22 @@
 .kpiCard {
   display: grid;
   gap: 2px;
+  align-content: start;
   min-width: 0;
+}
+
+.kpiSub {
+  color: var(--fgColor-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpiBreakdown {
+  padding: 0 16px 14px;
+  margin: 0;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .kpiLabel {
