@@ -754,3 +754,61 @@ func TestDocker(t *testing.T) {
 		}
 	}
 }
+
+// TestPageSettings_MultiAccountBatchAndOverrides：验证多账号下 /settings 批量复用 ListEnvironments 与 npm 配置，
+// 跳过未配置账号的 Docker 查询，且 /settings 与 /settings/docker 均准确展示仓库级同名覆盖关系。
+func TestPageSettings_MultiAccountBatchAndOverrides(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+	e.must(store.UpsertInstallation(e.ctx, e.db, store.InstallationMeta{ID: 778, AccountID: 9002, AccountLogin: "acme-org"}))
+	e.must(store.UpsertInstallation(e.ctx, e.db, store.InstallationMeta{ID: 779, AccountID: 9003, AccountLogin: "deleted-org"}))
+	e.exec(`UPDATE installations SET deleted=true WHERE id=779`)
+
+	// tester 配置 Docker Hub、同名仓库级覆盖与 npm；acme-org 均未配置
+	const tok = "dckr_pat_multi_account_secret"
+	wantRedirect(t, "保存 tester Docker", e.post(e.alice, "/settings/docker", url.Values{
+		"account": {testAccount}, "username": {"bot"}, "namespace": {"acme"}, "token": {tok},
+	}), dockerPageURL)
+	e.upsertEnv(testAccount, testRepo, "Docker-Release")
+	wantRedirect(t, "保存 tester npm", e.post(e.alice, "/settings/npm", url.Values{
+		"account": {testAccount}, "scope": {"tester"}, "token": {"npm_multi_secret_123"},
+	}), npmPageURL)
+
+	type dockerCard struct {
+		Account, Username, Namespace, Status string
+		Env                                  *envData
+		Missing                              []string
+	}
+	type settingsData struct {
+		Docker []dockerCard
+		Npm    []npmData
+	}
+	w := e.get(e.alice, "/settings")
+	wantStatus(t, "/settings 多账号", w, http.StatusOK)
+	noLeak(t, "/settings 多账号", w, tok, "npm_multi_secret_123")
+	p := pageData[settingsData](t, w.Body.String())
+	if len(p.Docker) != 2 || len(p.Npm) != 2 {
+		t.Fatalf("应只列出 2 个未删除账号：docker=%+v npm=%+v", p.Docker, p.Npm)
+	}
+	// 按登录名排序：acme-org 在前，tester 在后
+	if d0 := p.Docker[0]; d0.Account != "acme-org" || d0.Status != dockerUnconfigured || d0.Env != nil ||
+		!slices.Equal(d0.Missing, []string{dockerFieldUser, dockerFieldNS, dockerFieldToken}) {
+		t.Errorf("未配置账号 acme-org 的 Docker 卡片异常：%+v", d0)
+	}
+	if d1 := p.Docker[1]; d1.Account != testAccount || d1.Status != dockerSaved || d1.Username != "bot" || d1.Namespace != "acme" ||
+		d1.Env == nil || !d1.Env.Docker || !slices.Equal(d1.Env.OverriddenIn, []string{testRepo}) {
+		t.Errorf("已配置账号 tester 的 Docker 卡片异常：%+v", d1)
+	}
+	if p.Npm[0].Account != "acme-org" || p.Npm[0].Config != nil ||
+		p.Npm[1].Account != testAccount || p.Npm[1].Config == nil || p.Npm[1].Config.Scope != "@tester" {
+		t.Errorf("npm 卡片异常：%+v", p.Npm)
+	}
+
+	// 单账号编辑页 /settings/docker 通过 dockerEnvOverrides 保留覆盖关系
+	dw := e.get(e.alice, dockerPageURL)
+	wantStatus(t, "/settings/docker 编辑页", dw, http.StatusOK)
+	dp := pageData[struct{ Docker dockerCard }](t, dw.Body.String())
+	if dp.Docker.Env == nil || !slices.Equal(dp.Docker.Env.OverriddenIn, []string{testRepo}) {
+		t.Errorf("编辑页 Docker Env 覆盖关系异常：%+v", dp.Docker.Env)
+	}
+}

@@ -38,6 +38,8 @@ const (
 	auditTimeout = 5 * time.Second
 	// auditActor 是清理写入审计日志时的操作者。
 	auditActor = "kiln"
+	// maxRetainedCachePurgesPerRunner 是每台 Runner 保留的最近缓存清理记录条数（与管理面展示上限一致）。
+	maxRetainedCachePurgesPerRunner = 20
 )
 
 // Blobs 是清理需要的 CAS 操作（cas.FSStore 实现）。
@@ -105,10 +107,11 @@ type Result struct {
 	// Blobs、BlobBytes 是删除的 CAS 对象数和字节数（包括上传中断留下的临时文件）。
 	Blobs     int   `json:"blobs"`
 	BlobBytes int64 `json:"blob_bytes"`
-	// Events、Outbox、EnrollTokens 是删除的 webhook 事件、outbox 记录和注册令牌数。
+	// Events、Outbox、EnrollTokens、CachePurges 是删除的 webhook 事件、outbox 记录、注册令牌和超额终态缓存清理记录数。
 	Events       int64 `json:"events"`
 	Outbox       int64 `json:"outbox"`
 	EnrollTokens int64 `json:"enroll_tokens"`
+	CachePurges  int64 `json:"cache_purges,omitempty"`
 	// WorkDirs 是删除的发布 job 残留工作目录数。
 	WorkDirs int `json:"work_dirs"`
 	// Domains 是其他领域（Purgers）各项删除的数量。
@@ -118,7 +121,7 @@ type Result struct {
 // empty 表示这次清理什么也没有删除。
 func (r *Result) empty() bool {
 	if r.Runs != 0 || r.Logs != 0 || r.CacheEntries != 0 || r.Blobs != 0 || r.BlobBytes != 0 || r.Events != 0 || r.Outbox != 0 ||
-		r.EnrollTokens != 0 || r.WorkDirs != 0 {
+		r.EnrollTokens != 0 || r.CachePurges != 0 || r.WorkDirs != 0 {
 		return false
 	}
 	for _, n := range r.Domains {
@@ -157,7 +160,7 @@ func (c *Collector) runOnce(ctx context.Context) {
 	}
 	c.log.Info("清理过程数据", "retention", c.cfg.Retention, "runs", res.Runs, "logs", res.Logs, "cache_entries", res.CacheEntries,
 		"blobs", res.Blobs, "blob_mib", res.BlobBytes>>20, "events", res.Events, "outbox", res.Outbox,
-		"enroll_tokens", res.EnrollTokens, "work_dirs", res.WorkDirs, "domains", res.Domains)
+		"enroll_tokens", res.EnrollTokens, "cache_purges", res.CachePurges, "work_dirs", res.WorkDirs, "domains", res.Domains)
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
 	defer cancel()
 	if err := store.Audit(actx, c.db, auditActor, "retention.collect", res); err != nil {
@@ -367,6 +370,18 @@ func (c *Collector) deleteRows(ctx context.Context, cutoff time.Time, res *Resul
 		{"已完成 outbox 记录", `DELETE FROM outbox WHERE state = 'done' AND updated_at < $1`, []any{cutoff}, &res.Outbox},
 		{"死信 outbox 记录", `DELETE FROM outbox WHERE state = 'dead' AND updated_at < $1`, []any{deadCutoff}, &res.Outbox},
 		{"注册令牌", `DELETE FROM enrollment_tokens WHERE expires_at < $1`, []any{cutoff}, &res.EnrollTokens},
+		{
+			"超额缓存清理记录", `WITH ranked AS (
+				SELECT id, state, coalesce(done_at, created_at) AS finished_at,
+				       row_number() OVER (PARTITION BY runner_id ORDER BY id DESC) AS rn
+				FROM runner_cache_purges
+			)
+			DELETE FROM runner_cache_purges p
+			USING ranked r
+			WHERE p.id = r.id AND r.state = 'done' AND r.rn > $1 AND r.finished_at < $2`,
+			[]any{maxRetainedCachePurgesPerRunner, cutoff},
+			&res.CachePurges,
+		},
 	}
 	var errs []error
 	for _, st := range steps {

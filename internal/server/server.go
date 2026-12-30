@@ -274,7 +274,7 @@ func (s *Server) init(ctx context.Context) error {
 		Retention: s.cfg.Retention, Interval: s.cfg.RetentionInterval, PublishWorkDir: publishDir,
 	}, retention.Deps{
 		DB: s.db, CAS: s.cas, Logs: s.logs, Log: s.log,
-		Purgers: []retention.Purger{autoscalePurger{purger: autoscaleStore, hub: s.hub}, s.oidc},
+		Purgers: []retention.Purger{autoscalePurger{purger: autoscaleStore, hub: s.hub}, s.oidc, s.mergeQueue},
 	})
 	s.admin = admin.New(admin.Config{
 		MasterKey:    s.cfg.MasterKey,
