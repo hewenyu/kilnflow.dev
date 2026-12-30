@@ -544,7 +544,7 @@ enum Outcome {
 message CompleteRequest {
   AttemptRef ref = 1;
   Outcome outcome = 2;
-  // user | timeout | infra.prepare | infra.fetch | infra.upload | infra.lost | infra.disk
+  // user | user.oom | timeout | infra.prepare | infra.fetch | infra.upload | infra.lost | infra.disk
   string error_class = 3;
   int32 exit_code = 4;
   // 结果 manifest 的 digest（"sha256:…"），其中列出每个命名输出的 manifest。
@@ -554,6 +554,16 @@ message CompleteRequest {
   // 原 AI 任务结果字段（已随 C15/C21 退役）。
   reserved 8, 9, 10, 11;
   reserved "ai_report", "ai_delivery", "agent_version", "agent_model";
+  // 执行三阶段耗时（毫秒，单调时钟）。
+  int64 prepare_ms = 12;
+  int64 step_ms = 13;
+  int64 upload_ms = 14;
+  // 执行期间观测到的内存峰值（字节）；不可得时为 0。
+  int64 peak_memory_bytes = 15;
+  // 容器是否因内存超限（OOM）被系统终止。
+  bool oom_killed = 16;
+  // 本次 job 使用到的缓存命中情况（git / image / runtime / toolcache）。
+  map<string, bool> cache_hits = 17;
 }
 
 message CompleteResponse {}

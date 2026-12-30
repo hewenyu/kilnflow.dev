@@ -992,3 +992,52 @@ func TestCancelRun_NotFound(t *testing.T) {
 		t.Fatalf("CancelRun 不存在的 run：%v，期望包装 pgx.ErrNoRows", err)
 	}
 }
+
+func TestFinishAttempt_ExecutionProfile(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	run := e.newRun(runOpts{})
+	withProf := e.addJob(run, jobOpts{name: "with-profile"})
+	legacy := e.addJob(run, jobOpts{name: "legacy-runner"})
+	e.advance(run)
+
+	e.claim(withProf)
+	wantCache := map[string]bool{"go": true, "pnpm": false, "sccache": true}
+	e.finish(withProf, AttemptResult{
+		Outcome:         store.OutcomeFailed,
+		ExitCode:        137,
+		Message:         "进程被 OOM 终止",
+		PrepareMS:       1250,
+		StepMS:          58400,
+		UploadMS:        640,
+		PeakMemoryBytes: 2 * 1024 * 1024 * 1024,
+		OOMKilled:       true,
+		CacheHits:       wantCache,
+	})
+
+	e.claim(legacy)
+	e.finish(legacy, AttemptResult{Outcome: store.OutcomeSucceeded})
+
+	as, err := cistore.AttemptsByJob(e.ctx, e.db, withProf)
+	if err != nil || len(as) != 1 {
+		t.Fatalf("AttemptsByJob(withProf) 异常：as=%+v err=%v", as, err)
+	}
+	p := as[0]
+	if p.PrepareMS == nil || *p.PrepareMS != 1250 ||
+		p.StepMS == nil || *p.StepMS != 58400 ||
+		p.UploadMS == nil || *p.UploadMS != 640 ||
+		p.PeakMemoryBytes == nil || *p.PeakMemoryBytes != 2*1024*1024*1024 ||
+		!p.OOMKilled ||
+		len(p.CacheHits) != len(wantCache) || !p.CacheHits["go"] || p.CacheHits["pnpm"] || !p.CacheHits["sccache"] {
+		t.Fatalf("写入的 attempt 画像与读回不符：%+v", p)
+	}
+
+	las, err := cistore.AttemptsByJob(e.ctx, e.db, legacy)
+	if err != nil || len(las) != 1 {
+		t.Fatalf("AttemptsByJob(legacy) 异常：as=%+v err=%v", las, err)
+	}
+	l := las[0]
+	if l.PrepareMS != nil || l.StepMS != nil || l.UploadMS != nil || l.PeakMemoryBytes != nil || l.OOMKilled || l.CacheHits != nil {
+		t.Fatalf("零值画像应以 NULL 写入以兼容老 Runner：%+v", l)
+	}
+}

@@ -467,7 +467,8 @@ func (s *Store) UpdateProviderHealth(ctx context.Context, id int64, checkedAt ti
 }
 
 const templateCols = `id, provider_id, name, pool, scale_mode, platforms, executors,
-	cpu, memory_bytes, max_jobs, spot, hourly_cost_usd, priority, max_instances,
+	cpu, memory_bytes, max_jobs, spot, hourly_cost_usd, os_license_per_vcpu_hourly_usd,
+	disk_gb_monthly_usd, ephemeral_ip_hourly_usd, min_billing_seconds, priority, max_instances,
 	queue_grace_seconds, idle_timeout_seconds, first_idle_timeout_seconds, fast_idle_timeout_seconds, max_lifetime_seconds,
 	cache_disk_enabled, cache_disk_size_gb, config_revision,
 	provider_config, cooldown_until, last_error, created_at, updated_at`
@@ -475,7 +476,8 @@ const templateCols = `id, provider_id, name, pool, scale_mode, platforms, execut
 func scanTemplate(row pgx.Row) (*CloudTemplate, error) {
 	var t CloudTemplate
 	err := row.Scan(&t.ID, &t.ProviderID, &t.Name, &t.Pool, &t.ScaleMode, &t.Platforms, &t.Executors,
-		&t.CPU, &t.MemoryBytes, &t.MaxJobs, &t.Spot, &t.HourlyCostUSD, &t.Priority, &t.MaxInstances,
+		&t.CPU, &t.MemoryBytes, &t.MaxJobs, &t.Spot, &t.HourlyCostUSD, &t.OSLicensePerVCPUHourlyUSD,
+		&t.DiskGBMonthlyUSD, &t.EphemeralIPHourlyUSD, &t.MinBillingSeconds, &t.Priority, &t.MaxInstances,
 		&t.QueueGraceSeconds, &t.IdleTimeoutSeconds, &t.FirstIdleTimeoutSeconds, &t.FastIdleTimeoutSeconds, &t.MaxLifetimeSeconds,
 		&t.CacheDiskEnabled, &t.CacheDiskSizeGB, &t.ConfigRevision,
 		&t.ProviderConfig, &t.CooldownUntil, &t.LastError, &t.CreatedAt, &t.UpdatedAt)
@@ -497,6 +499,21 @@ func normalizeTemplateInput(in TemplateInput) (TemplateInput, error) {
 	}
 	if in.CPU <= 0 || in.MemoryBytes <= 0 {
 		return in, errors.New("模板 CPU 与内存规格必须大于 0")
+	}
+	if in.HourlyCostUSD < 0 {
+		return in, errors.New("模板小时单价不能为负数")
+	}
+	if in.OSLicensePerVCPUHourlyUSD < 0 {
+		return in, errors.New("操作系统授权单价不能为负数")
+	}
+	if in.DiskGBMonthlyUSD < 0 {
+		return in, errors.New("磁盘月单价不能为负数")
+	}
+	if in.EphemeralIPHourlyUSD < 0 {
+		return in, errors.New("临时公网 IP 单价不能为负数")
+	}
+	if in.MinBillingSeconds < 0 {
+		return in, errors.New("最低计费时长不能为负数")
 	}
 	if in.CacheDiskSizeGB < 0 {
 		return in, errors.New("缓存数据盘容量不能为负数")
@@ -543,12 +560,14 @@ func (s *Store) CreateTemplate(ctx context.Context, in TemplateInput) (*CloudTem
 	}
 	return scanTemplate(s.runner().QueryRow(ctx, `INSERT INTO cloud_templates (
 		provider_id, name, pool, scale_mode, platforms, executors,
-		cpu, memory_bytes, max_jobs, spot, hourly_cost_usd, priority, max_instances,
+		cpu, memory_bytes, max_jobs, spot, hourly_cost_usd, os_license_per_vcpu_hourly_usd,
+		disk_gb_monthly_usd, ephemeral_ip_hourly_usd, min_billing_seconds, priority, max_instances,
 		queue_grace_seconds, idle_timeout_seconds, first_idle_timeout_seconds, fast_idle_timeout_seconds, max_lifetime_seconds,
 		cache_disk_enabled, cache_disk_size_gb, provider_config
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING `+templateCols,
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING `+templateCols,
 		in.ProviderID, in.Name, in.Pool, in.ScaleMode, in.Platforms, in.Executors,
-		in.CPU, in.MemoryBytes, in.MaxJobs, in.Spot, in.HourlyCostUSD, in.Priority, in.MaxInstances,
+		in.CPU, in.MemoryBytes, in.MaxJobs, in.Spot, in.HourlyCostUSD, in.OSLicensePerVCPUHourlyUSD,
+		in.DiskGBMonthlyUSD, in.EphemeralIPHourlyUSD, in.MinBillingSeconds, in.Priority, in.MaxInstances,
 		in.QueueGraceSeconds, in.IdleTimeoutSeconds, in.FirstIdleTimeoutSeconds, in.FastIdleTimeoutSeconds, in.MaxLifetimeSeconds,
 		in.CacheDiskEnabled, in.CacheDiskSizeGB, in.ProviderConfig))
 }
@@ -628,13 +647,17 @@ func (s *Store) updateTemplateOn(ctx context.Context, q store.Querier, id int64,
 	}
 	return scanTemplate(q.QueryRow(ctx, `UPDATE cloud_templates SET
 		provider_id=$2, name=$3, pool=$4, scale_mode=$5, platforms=$6, executors=$7,
-		cpu=$8, memory_bytes=$9, max_jobs=$10, spot=$11, hourly_cost_usd=$12, priority=$13, max_instances=$14,
-		queue_grace_seconds=$15, idle_timeout_seconds=$16, first_idle_timeout_seconds=$17, fast_idle_timeout_seconds=$18, max_lifetime_seconds=$19,
-		cache_disk_enabled=$20, cache_disk_size_gb=$21,
-		provider_config=$22, config_revision=config_revision+1, updated_at=now()
+		cpu=$8, memory_bytes=$9, max_jobs=$10, spot=$11, hourly_cost_usd=$12,
+		os_license_per_vcpu_hourly_usd=$13, disk_gb_monthly_usd=$14, ephemeral_ip_hourly_usd=$15, min_billing_seconds=$16,
+		priority=$17, max_instances=$18,
+		queue_grace_seconds=$19, idle_timeout_seconds=$20, first_idle_timeout_seconds=$21, fast_idle_timeout_seconds=$22, max_lifetime_seconds=$23,
+		cache_disk_enabled=$24, cache_disk_size_gb=$25,
+		provider_config=$26, config_revision=config_revision+1, updated_at=now()
 		WHERE id=$1 RETURNING `+templateCols,
 		id, in.ProviderID, in.Name, in.Pool, in.ScaleMode, in.Platforms, in.Executors,
-		in.CPU, in.MemoryBytes, in.MaxJobs, in.Spot, in.HourlyCostUSD, in.Priority, in.MaxInstances,
+		in.CPU, in.MemoryBytes, in.MaxJobs, in.Spot, in.HourlyCostUSD,
+		in.OSLicensePerVCPUHourlyUSD, in.DiskGBMonthlyUSD, in.EphemeralIPHourlyUSD, in.MinBillingSeconds,
+		in.Priority, in.MaxInstances,
 		in.QueueGraceSeconds, in.IdleTimeoutSeconds, in.FirstIdleTimeoutSeconds, in.FastIdleTimeoutSeconds, in.MaxLifetimeSeconds,
 		in.CacheDiskEnabled, in.CacheDiskSizeGB, in.ProviderConfig))
 }
@@ -683,11 +706,15 @@ func (s *Store) SetTemplateCooldown(ctx context.Context, id int64, until *time.T
 }
 
 const instanceCols = `id, provider_id, template_id, name, zone, provider_ref, request_id,
-	runner_id, state, spot, hourly_cost_usd, trigger_reason, termination_reason,
+	runner_id, state, spot, cpu, boot_disk_size_gb, hourly_cost_usd,
+	os_license_per_vcpu_hourly_usd, disk_gb_monthly_usd, ephemeral_ip_hourly_usd, min_billing_seconds,
+	trigger_reason, termination_reason,
 	jobs_executed, billed_reported, created_at, booted_at, terminated_at, last_error`
 
 const instanceSelectCols = `ci.id, ci.provider_id, ci.template_id, ci.name, ci.zone, ci.provider_ref, ci.request_id,
-	ci.runner_id, ci.state, ci.spot, ci.hourly_cost_usd, ci.trigger_reason, ci.termination_reason,
+	ci.runner_id, ci.state, ci.spot, ci.cpu, ci.boot_disk_size_gb, ci.hourly_cost_usd,
+	ci.os_license_per_vcpu_hourly_usd, ci.disk_gb_monthly_usd, ci.ephemeral_ip_hourly_usd, ci.min_billing_seconds,
+	ci.trigger_reason, ci.termination_reason,
 	ci.jobs_executed, ci.billed_reported, ci.created_at, ci.booted_at, ci.terminated_at, ci.last_error,
 	d.id, coalesce(d.name, '')`
 
@@ -696,7 +723,8 @@ const instanceFromSQL = `FROM cloud_instances ci LEFT JOIN cloud_cache_disks d O
 func scanInstance(row pgx.Row) (*CloudInstance, error) {
 	var inst CloudInstance
 	err := row.Scan(&inst.ID, &inst.ProviderID, &inst.TemplateID, &inst.Name, &inst.Zone, &inst.ProviderRef,
-		&inst.RequestID, &inst.RunnerID, &inst.State, &inst.Spot, &inst.HourlyCostUSD,
+		&inst.RequestID, &inst.RunnerID, &inst.State, &inst.Spot, &inst.CPU, &inst.BootDiskSizeGB, &inst.HourlyCostUSD,
+		&inst.OSLicensePerVCPUHourlyUSD, &inst.DiskGBMonthlyUSD, &inst.EphemeralIPHourlyUSD, &inst.MinBillingSeconds,
 		&inst.TriggerReason, &inst.TerminationReason, &inst.JobsExecuted, &inst.BilledReported,
 		&inst.CreatedAt, &inst.BootedAt, &inst.TerminatedAt, &inst.LastError)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -711,7 +739,8 @@ func scanInstance(row pgx.Row) (*CloudInstance, error) {
 func scanInstanceWithDisk(row pgx.Row) (*CloudInstance, error) {
 	var inst CloudInstance
 	err := row.Scan(&inst.ID, &inst.ProviderID, &inst.TemplateID, &inst.Name, &inst.Zone, &inst.ProviderRef,
-		&inst.RequestID, &inst.RunnerID, &inst.State, &inst.Spot, &inst.HourlyCostUSD,
+		&inst.RequestID, &inst.RunnerID, &inst.State, &inst.Spot, &inst.CPU, &inst.BootDiskSizeGB, &inst.HourlyCostUSD,
+		&inst.OSLicensePerVCPUHourlyUSD, &inst.DiskGBMonthlyUSD, &inst.EphemeralIPHourlyUSD, &inst.MinBillingSeconds,
 		&inst.TriggerReason, &inst.TerminationReason, &inst.JobsExecuted, &inst.BilledReported,
 		&inst.CreatedAt, &inst.BootedAt, &inst.TerminatedAt, &inst.LastError,
 		&inst.CacheDiskID, &inst.CacheDiskName)
@@ -731,6 +760,11 @@ func (s *Store) CreateInstanceIntent(ctx context.Context, in CreateInstanceInten
 	}
 	if in.Name == "" {
 		return nil, "", time.Time{}, errors.New("实例名称不能为空")
+	}
+	if in.CPU < 0 || in.BootDiskSizeGB < 0 || in.HourlyCostUSD < 0 ||
+		in.OSLicensePerVCPUHourlyUSD < 0 || in.DiskGBMonthlyUSD < 0 ||
+		in.EphemeralIPHourlyUSD < 0 || in.MinBillingSeconds < 0 {
+		return nil, "", time.Time{}, errors.New("实例规格与计费单价快照不能为负数")
 	}
 	pool := in.Pool
 	if pool == "" {
@@ -774,9 +808,13 @@ func (s *Store) CreateInstanceIntent(ctx context.Context, in CreateInstanceInten
 		}
 
 		created, qerr := scanInstance(tx.QueryRow(ctx, `INSERT INTO cloud_instances (
-			provider_id, template_id, name, request_id, state, spot, hourly_cost_usd, trigger_reason
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+instanceCols,
-			in.ProviderID, in.TemplateID, in.Name, in.RequestID, InstanceCreating, in.Spot, in.HourlyCostUSD, in.TriggerReason))
+			provider_id, template_id, name, request_id, state, spot,
+			cpu, boot_disk_size_gb, hourly_cost_usd, os_license_per_vcpu_hourly_usd,
+			disk_gb_monthly_usd, ephemeral_ip_hourly_usd, min_billing_seconds, trigger_reason
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING `+instanceCols,
+			in.ProviderID, in.TemplateID, in.Name, in.RequestID, InstanceCreating, in.Spot,
+			in.CPU, in.BootDiskSizeGB, in.HourlyCostUSD, in.OSLicensePerVCPUHourlyUSD,
+			in.DiskGBMonthlyUSD, in.EphemeralIPHourlyUSD, in.MinBillingSeconds, in.TriggerReason))
 		if qerr != nil {
 			return qerr
 		}
@@ -985,6 +1023,7 @@ func (s *Store) finalizeAttachedCacheDisk(ctx context.Context, tx pgx.Tx, inst *
 					attached_instance_id=NULL,
 					cooldown_until=NULL,
 					deleted_at=coalesce(deleted_at, $2),
+					billed_reported=(provider_ref=''),
 					last_error=CASE WHEN last_error='' THEN '实例未建出即终止' ELSE last_error END
 				WHERE id=$1`, diskID, terminatedAt)
 			return err
@@ -1119,15 +1158,15 @@ func (s *Store) MarkInstanceDeleting(ctx context.Context, id int64, reason strin
 }
 
 const cacheDiskCols = `id, provider_id, template_id, name, zone, provider_ref, size_gb, disk_type,
-	state, attached_instance_id, boot_failures, cooldown_until, last_used_at, created_at, deleted_at, last_error`
+	disk_gb_monthly_usd, state, attached_instance_id, boot_failures, cooldown_until, last_used_at, created_at, deleted_at, billed_reported, last_error`
 
 const cacheDiskAliasCols = `d.id, d.provider_id, d.template_id, d.name, d.zone, d.provider_ref, d.size_gb, d.disk_type,
-	d.state, d.attached_instance_id, d.boot_failures, d.cooldown_until, d.last_used_at, d.created_at, d.deleted_at, d.last_error`
+	d.disk_gb_monthly_usd, d.state, d.attached_instance_id, d.boot_failures, d.cooldown_until, d.last_used_at, d.created_at, d.deleted_at, d.billed_reported, d.last_error`
 
 func scanCacheDisk(row pgx.Row) (*CloudCacheDisk, error) {
 	var d CloudCacheDisk
 	err := row.Scan(&d.ID, &d.ProviderID, &d.TemplateID, &d.Name, &d.Zone, &d.ProviderRef, &d.SizeGB, &d.DiskType,
-		&d.State, &d.AttachedInstanceID, &d.BootFailures, &d.CooldownUntil, &d.LastUsedAt, &d.CreatedAt, &d.DeletedAt, &d.LastError)
+		&d.DiskGBMonthlyUSD, &d.State, &d.AttachedInstanceID, &d.BootFailures, &d.CooldownUntil, &d.LastUsedAt, &d.CreatedAt, &d.DeletedAt, &d.BilledReported, &d.LastError)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1212,10 +1251,13 @@ func (s *Store) CreateCacheDiskForInstance(ctx context.Context, in CreateCacheDi
 	if in.SizeGB <= 0 {
 		return nil, errors.New("缓存数据盘容量必须大于 0")
 	}
+	if in.DiskGBMonthlyUSD < 0 {
+		return nil, errors.New("缓存数据盘月单价不能为负数")
+	}
 	return scanCacheDisk(s.runner().QueryRow(ctx, `INSERT INTO cloud_cache_disks (
-		provider_id, template_id, name, zone, size_gb, disk_type, state, attached_instance_id
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+cacheDiskCols,
-		in.ProviderID, in.TemplateID, in.Name, in.Zone, in.SizeGB, in.DiskType, CacheDiskCreating, in.InstanceID))
+		provider_id, template_id, name, zone, size_gb, disk_type, disk_gb_monthly_usd, state, attached_instance_id
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+cacheDiskCols,
+		in.ProviderID, in.TemplateID, in.Name, in.Zone, in.SizeGB, in.DiskType, in.DiskGBMonthlyUSD, CacheDiskCreating, in.InstanceID))
 }
 
 // ConfirmCacheDiskAttached 将 creating 缓存盘确认推进为 attached 并补全可用区与云端引用；若已为同引用 attached 则幂等返回 nil。
@@ -1257,7 +1299,7 @@ func (s *Store) MarkCacheDiskFailed(ctx context.Context, diskID int64, lastErr s
 	}
 	tag, err := s.runner().Exec(ctx, `UPDATE cloud_cache_disks
 		SET state='failed', attached_instance_id=NULL, cooldown_until=NULL,
-			deleted_at=coalesce(deleted_at, $2), last_error=$3
+			deleted_at=coalesce(deleted_at, $2), billed_reported=(provider_ref=''), last_error=$3
 		WHERE id=$1 AND state='creating'`, diskID, at, lastErr)
 	if err != nil {
 		return err
@@ -1423,6 +1465,17 @@ func (s *Store) ListDeletingCacheDisks(ctx context.Context) ([]CloudCacheDisk, e
 	return collectCacheDisks(rows)
 }
 
+// ListUnbilledTerminalCacheDisks 返回已进入终态但尚未入账月度存储费用的缓存数据盘。
+func (s *Store) ListUnbilledTerminalCacheDisks(ctx context.Context) ([]CloudCacheDisk, error) {
+	rows, err := s.runner().Query(ctx, `SELECT `+cacheDiskCols+` FROM cloud_cache_disks
+		WHERE state IN ('deleted','failed') AND billed_reported=false ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectCacheDisks(rows)
+}
+
 // MarkInstanceFailedAt 以指定终止时间将实例推进为 failed 终态、记录失败原因并作废绑定注册令牌。
 func (s *Store) MarkInstanceFailedAt(ctx context.Context, id int64, reason, lastErr string, terminatedAt time.Time) error {
 	if terminatedAt.IsZero() {
@@ -1464,7 +1517,7 @@ func (s *Store) RecordMonthlyUsage(ctx context.Context, in UsageReportInput) (re
 	err = s.tx(ctx, func(tx pgx.Tx) error {
 		var (
 			spot         bool
-			hourlyCost   float64
+			costSpec     InstanceCostSpec
 			instJobs     int
 			createdAt    time.Time
 			bootedAt     *time.Time
@@ -1474,8 +1527,12 @@ func (s *Store) RecordMonthlyUsage(ctx context.Context, in UsageReportInput) (re
 		qerr := tx.QueryRow(ctx, `UPDATE cloud_instances
 			SET billed_reported=true
 			WHERE id=$1 AND billed_reported=false AND state IN (`+terminalInstanceStatesSQL+`)
-			RETURNING spot, hourly_cost_usd, jobs_executed, created_at, booted_at, terminated_at, state`, in.InstanceID).
-			Scan(&spot, &hourlyCost, &instJobs, &createdAt, &bootedAt, &terminatedAt, &instState)
+			RETURNING spot, cpu, boot_disk_size_gb, hourly_cost_usd,
+				os_license_per_vcpu_hourly_usd, disk_gb_monthly_usd, ephemeral_ip_hourly_usd, min_billing_seconds,
+				jobs_executed, created_at, booted_at, terminated_at, state`, in.InstanceID).
+			Scan(&spot, &costSpec.CPU, &costSpec.BootDiskSizeGB, &costSpec.HourlyCostUSD,
+				&costSpec.OSLicensePerVCPUHourlyUSD, &costSpec.DiskGBMonthlyUSD, &costSpec.EphemeralIPHourlyUSD, &costSpec.MinBillingSeconds,
+				&instJobs, &createdAt, &bootedAt, &terminatedAt, &instState)
 		if errors.Is(qerr, pgx.ErrNoRows) {
 			var curState InstanceState
 			var already bool
@@ -1507,11 +1564,33 @@ func (s *Store) RecordMonthlyUsage(ctx context.Context, in UsageReportInput) (re
 		if runtimeSec == 0 && terminatedAt != nil && (instState != InstanceFailed || bootedAt != nil) {
 			runtimeSec = max(int64(terminatedAt.Sub(createdAt).Seconds()), int64(0))
 		}
+		execSec := max(in.ExecSeconds, int64(0))
 		jobs := max(in.JobsExecuted, instJobs)
-		cost := in.EstimatedCostUSD
-		if cost <= 0 && hourlyCost > 0 && runtimeSec > 0 {
-			cost = hourlyCost * float64(runtimeSec) / 3600.0
+
+		var computeCost, licenseCost, diskCost, ipCost, totalCost float64
+		hasBreakdown := in.ComputeCostUSD > 0 || in.LicenseCostUSD > 0 || in.DiskCostUSD > 0 || in.IPCostUSD > 0
+		switch {
+		case hasBreakdown:
+			computeCost = max(in.ComputeCostUSD, 0)
+			licenseCost = max(in.LicenseCostUSD, 0)
+			diskCost = max(in.DiskCostUSD, 0)
+			ipCost = max(in.IPCostUSD, 0)
+			totalCost = in.EstimatedCostUSD
+			if totalCost <= 0 {
+				totalCost = computeCost + licenseCost + diskCost + ipCost
+			}
+		case in.EstimatedCostUSD > 0:
+			computeCost = in.EstimatedCostUSD
+			totalCost = in.EstimatedCostUSD
+		default:
+			bd := EstimateInstanceCost(costSpec, runtimeSec)
+			computeCost = bd.ComputeUSD
+			licenseCost = bd.LicenseUSD
+			diskCost = bd.DiskUSD
+			ipCost = bd.IPUSD
+			totalCost = bd.TotalUSD
 		}
+
 		failures := 0
 		if in.Failed || instState == InstanceFailed {
 			failures = 1
@@ -1523,19 +1602,95 @@ func (s *Store) RecordMonthlyUsage(ctx context.Context, in UsageReportInput) (re
 
 		if _, qerr = tx.Exec(ctx, `INSERT INTO cloud_usage_monthly (
 			month, provider_kind, provider_name, template_name, spot,
-			launches, failures, preemptions, jobs_executed, runtime_seconds, estimated_cost_usd, updated_at
-		) VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8,$9,$10,now())
+			launches, failures, preemptions, jobs_executed, runtime_seconds, exec_seconds,
+			compute_cost_usd, license_cost_usd, disk_cost_usd, ip_cost_usd, estimated_cost_usd, updated_at
+		) VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,now())
 		ON CONFLICT (month, provider_kind, provider_name, template_name, spot) DO UPDATE SET
 			launches           = cloud_usage_monthly.launches + EXCLUDED.launches,
 			failures           = cloud_usage_monthly.failures + EXCLUDED.failures,
 			preemptions        = cloud_usage_monthly.preemptions + EXCLUDED.preemptions,
 			jobs_executed      = cloud_usage_monthly.jobs_executed + EXCLUDED.jobs_executed,
 			runtime_seconds    = cloud_usage_monthly.runtime_seconds + EXCLUDED.runtime_seconds,
+			exec_seconds       = cloud_usage_monthly.exec_seconds + EXCLUDED.exec_seconds,
+			compute_cost_usd   = cloud_usage_monthly.compute_cost_usd + EXCLUDED.compute_cost_usd,
+			license_cost_usd   = cloud_usage_monthly.license_cost_usd + EXCLUDED.license_cost_usd,
+			disk_cost_usd      = cloud_usage_monthly.disk_cost_usd + EXCLUDED.disk_cost_usd,
+			ip_cost_usd        = cloud_usage_monthly.ip_cost_usd + EXCLUDED.ip_cost_usd,
 			estimated_cost_usd = cloud_usage_monthly.estimated_cost_usd + EXCLUDED.estimated_cost_usd,
 			updated_at         = now()`,
 			month, in.ProviderKind, in.ProviderName, in.TemplateName, spot,
-			failures, preemptions, jobs, runtimeSec, cost); qerr != nil {
+			failures, preemptions, jobs, runtimeSec, execSec,
+			computeCost, licenseCost, diskCost, ipCost, totalCost); qerr != nil {
 			return qerr
+		}
+		reported = true
+		return nil
+	})
+	return reported, err
+}
+
+// RecordCacheDiskMonthlyUsage 以 billed_reported=false 原子守卫将单个终态缓存数据盘的存盘费幂等累加至月度用量表。
+// 返回 reported=true 表示本次完成结算标记，false 表示该盘此前已结算（无重复累加）。
+func (s *Store) RecordCacheDiskMonthlyUsage(ctx context.Context, in CacheDiskUsageReportInput) (reported bool, err error) {
+	if in.DiskID <= 0 {
+		return false, errors.New("结算缓存数据盘费用需要有效的缓存盘 ID")
+	}
+	if in.ProviderKind == "" || in.ProviderName == "" || in.TemplateName == "" {
+		return false, errors.New("结算缓存数据盘费用需要完整的云厂商、账号与模板名称")
+	}
+	err = s.tx(ctx, func(tx pgx.Tx) error {
+		var (
+			providerRef      string
+			sizeGB           int
+			diskGBMonthlyUSD float64
+			createdAt        time.Time
+			deletedAt        *time.Time
+		)
+		qerr := tx.QueryRow(ctx, `UPDATE cloud_cache_disks
+			SET billed_reported=true
+			WHERE id=$1 AND billed_reported=false AND state IN ('deleted','failed')
+			RETURNING provider_ref, size_gb, disk_gb_monthly_usd, created_at, deleted_at`, in.DiskID).
+			Scan(&providerRef, &sizeGB, &diskGBMonthlyUSD, &createdAt, &deletedAt)
+		if errors.Is(qerr, pgx.ErrNoRows) {
+			var curState CacheDiskState
+			var already bool
+			if err := tx.QueryRow(ctx, `SELECT state, billed_reported FROM cloud_cache_disks WHERE id=$1`, in.DiskID).
+				Scan(&curState, &already); errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			} else if err != nil {
+				return err
+			}
+			if already {
+				reported = false
+				return nil
+			}
+			return fmt.Errorf("缓存数据盘 %d 当前状态为 %s，尚未进入终态：%w", in.DiskID, curState, ErrInvalidTransition)
+		}
+		if qerr != nil {
+			return qerr
+		}
+
+		if providerRef != "" && deletedAt != nil {
+			diskSec := max(int64(deletedAt.Sub(createdAt).Seconds()), int64(0))
+			diskCost := EstimateCacheDiskCost(sizeGB, diskGBMonthlyUSD, diskSec)
+			if diskCost > 0 {
+				month := in.Month
+				if month == "" {
+					month = deletedAt.UTC().Format("2006-01")
+				}
+				if _, qerr = tx.Exec(ctx, `INSERT INTO cloud_usage_monthly (
+					month, provider_kind, provider_name, template_name, spot,
+					launches, failures, preemptions, jobs_executed, runtime_seconds, exec_seconds,
+					compute_cost_usd, license_cost_usd, disk_cost_usd, ip_cost_usd, estimated_cost_usd, updated_at
+				) VALUES ($1,$2,$3,$4,$5,0,0,0,0,0,0,0,0,$6,0,$6,now())
+				ON CONFLICT (month, provider_kind, provider_name, template_name, spot) DO UPDATE SET
+					disk_cost_usd      = cloud_usage_monthly.disk_cost_usd + EXCLUDED.disk_cost_usd,
+					estimated_cost_usd = cloud_usage_monthly.estimated_cost_usd + EXCLUDED.estimated_cost_usd,
+					updated_at         = now()`,
+					month, in.ProviderKind, in.ProviderName, in.TemplateName, in.Spot, diskCost); qerr != nil {
+					return qerr
+				}
+			}
 		}
 		reported = true
 		return nil
@@ -1550,7 +1705,8 @@ func (s *Store) ListMonthlyUsage(ctx context.Context, month string) ([]MonthlyUs
 		err  error
 	)
 	const cols = `month, provider_kind, provider_name, template_name, spot,
-		launches, failures, preemptions, jobs_executed, runtime_seconds, estimated_cost_usd, updated_at`
+		launches, failures, preemptions, jobs_executed, runtime_seconds, exec_seconds,
+		compute_cost_usd, license_cost_usd, disk_cost_usd, ip_cost_usd, estimated_cost_usd, updated_at`
 	if month != "" {
 		rows, err = s.runner().Query(ctx, `SELECT `+cols+` FROM cloud_usage_monthly
 			WHERE month=$1 ORDER BY provider_kind, provider_name, template_name, spot`, month)
@@ -1566,7 +1722,8 @@ func (s *Store) ListMonthlyUsage(ctx context.Context, month string) ([]MonthlyUs
 	for rows.Next() {
 		var u MonthlyUsage
 		if err := rows.Scan(&u.Month, &u.ProviderKind, &u.ProviderName, &u.TemplateName, &u.Spot,
-			&u.Launches, &u.Failures, &u.Preemptions, &u.JobsExecuted, &u.RuntimeSeconds,
+			&u.Launches, &u.Failures, &u.Preemptions, &u.JobsExecuted, &u.RuntimeSeconds, &u.ExecSeconds,
+			&u.ComputeCostUSD, &u.LicenseCostUSD, &u.DiskCostUSD, &u.IPCostUSD,
 			&u.EstimatedCostUSD, &u.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -1598,7 +1755,7 @@ func (s *Store) Purge(ctx context.Context, cutoff time.Time) (map[string]int64, 
 	}
 
 	disksTag, err := s.runner().Exec(ctx, `DELETE FROM cloud_cache_disks
-		WHERE state IN ('deleted','failed') AND deleted_at < $1`, cutoff)
+		WHERE state IN ('deleted','failed') AND billed_reported=true AND deleted_at < $1`, cutoff)
 	if err != nil {
 		errs = append(errs, fmt.Errorf("清理过期缓存数据盘记录：%w", err))
 	} else if n := disksTag.RowsAffected(); n > 0 {

@@ -101,23 +101,45 @@ type attemptView struct {
 	// N 是序号：第 N 次尝试。
 	N int
 	// Current 表示这是 job 当前的 attempt。
-	Current bool
+	Current         bool
+	PrepareMS       *int64
+	StepMS          *int64
+	UploadMS        *int64
+	PeakMemoryBytes *int64
+	OOMKilled       bool
+	CacheHits       map[string]bool
 }
 
 func (d *Dashboard) attemptViews(ctx context.Context, j *cistore.Job) ([]attemptView, error) {
-	rows, err := d.db.Query(ctx, `SELECT a.id, a.epoch, `+cistore.AttemptExecutorSQL+`, coalesce(a.outcome,''), coalesce(a.error_class,''), coalesce(a.message,''), a.exit_code,
-		extract(epoch from a.started_at)::bigint, coalesce(extract(epoch from a.finished_at)::bigint, 0), 0, false
-		FROM attempts a LEFT JOIN runners r ON r.id=a.runner_id WHERE a.job_id=$1 ORDER BY a.started_at, a.id`, j.ID)
+	attempts, err := cistore.AttemptsByJob(ctx, d.db, j.ID)
 	if err != nil {
 		return nil, err
 	}
-	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[attemptView])
-	if err != nil {
-		return nil, err
-	}
-	for i := range list {
-		list[i].N = i + 1
-		list[i].Current = j.CurrentAttemptID != nil && list[i].ID == *j.CurrentAttemptID
+	list := make([]attemptView, 0, len(attempts))
+	for i, a := range attempts {
+		var finished int64
+		if a.FinishedAt != nil {
+			finished = a.FinishedAt.Unix()
+		}
+		list = append(list, attemptView{
+			ID:              a.ID,
+			Epoch:           a.Epoch,
+			Runner:          a.Runner,
+			Outcome:         string(a.Outcome),
+			ErrorClass:      a.ErrorClass,
+			Message:         a.Message,
+			ExitCode:        a.ExitCode,
+			Started:         a.StartedAt.Unix(),
+			Finished:        finished,
+			N:               i + 1,
+			Current:         j.CurrentAttemptID != nil && a.ID == *j.CurrentAttemptID,
+			PrepareMS:       a.PrepareMS,
+			StepMS:          a.StepMS,
+			UploadMS:        a.UploadMS,
+			PeakMemoryBytes: a.PeakMemoryBytes,
+			OOMKilled:       a.OOMKilled,
+			CacheHits:       a.CacheHits,
+		})
 	}
 	return list, nil
 }

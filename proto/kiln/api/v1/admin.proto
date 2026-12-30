@@ -552,6 +552,12 @@ message JobAttempt {
   int64 started_at = 9;
   int64 finished_at = 10;
   bool current = 11;
+  int64 prepare_ms = 12;
+  int64 step_ms = 13;
+  int64 upload_ms = 14;
+  int64 peak_memory_bytes = 15;
+  bool oom_killed = 16;
+  map<string, bool> cache_hits = 17;
 }
 
 message QueuePosition {
@@ -1066,6 +1072,11 @@ message CloudMonthSummary {
   int32 preemptions = 5;
   int64 runtime_seconds = 6;
   double estimated_cost_usd = 7;
+  int64 exec_seconds = 8;
+  double compute_cost_usd = 9;
+  double license_cost_usd = 10;
+  double disk_cost_usd = 11;
+  double ip_cost_usd = 12;
 }
 
 message GetAutoscaleStatusRequest {}
@@ -1276,6 +1287,10 @@ message CloudTemplate {
   string cache_disk_type = 36;
   int32 fast_idle_timeout_seconds = 37;
   string network_tier = 38;
+  double os_license_per_vcpu_hourly_usd = 39;
+  double disk_gb_monthly_usd = 40;
+  double ephemeral_ip_hourly_usd = 41;
+  int32 min_billing_seconds = 42;
 }
 
 message ListCloudTemplatesRequest {
@@ -1329,6 +1344,10 @@ message CreateCloudTemplateRequest {
   string cache_disk_type = 30;
   optional int32 fast_idle_timeout_seconds = 31;
   string network_tier = 32;
+  double os_license_per_vcpu_hourly_usd = 33;
+  double disk_gb_monthly_usd = 34;
+  double ephemeral_ip_hourly_usd = 35;
+  optional int32 min_billing_seconds = 36;
 }
 
 message CreateCloudTemplateResponse {
@@ -1374,6 +1393,10 @@ message UpdateCloudTemplateRequest {
   optional string cache_disk_type = 36;
   optional int32 fast_idle_timeout_seconds = 37;
   optional string network_tier = 38;
+  optional double os_license_per_vcpu_hourly_usd = 39;
+  optional double disk_gb_monthly_usd = 40;
+  optional double ephemeral_ip_hourly_usd = 41;
+  optional int32 min_billing_seconds = 42;
 }
 
 message UpdateCloudTemplateResponse {
@@ -1497,6 +1520,11 @@ message CloudMonthlyUsage {
   int64 runtime_seconds = 10;
   double estimated_cost_usd = 11;
   int64 updated_at = 12;
+  int64 exec_seconds = 13;
+  double compute_cost_usd = 14;
+  double license_cost_usd = 15;
+  double disk_cost_usd = 16;
+  double ip_cost_usd = 17;
 }
 
 message GetCloudUsageRequest {

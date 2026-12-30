@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"path"
 	"strconv"
@@ -381,31 +382,43 @@ func (a *rpcAPI) GetRun(ctx context.Context, req *connect.Request[apiv1.GetRunRe
 	return connect.NewResponse(resp), nil
 }
 
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
 func (s *Service) jobAttempts(ctx context.Context, j *cistore.Job) ([]*apiv1.JobAttempt, error) {
-	rows, err := s.db.Query(ctx, `SELECT a.id, a.epoch, `+cistore.AttemptExecutorSQL+`, coalesce(a.outcome,''), coalesce(a.error_class,''), coalesce(a.message,''), a.exit_code,
-		extract(epoch from a.started_at)::bigint, coalesce(extract(epoch from a.finished_at)::bigint, 0)
-		FROM attempts a LEFT JOIN runners r ON r.id=a.runner_id WHERE a.job_id=$1 ORDER BY a.started_at, a.id`, j.ID)
+	attempts, err := cistore.AttemptsByJob(ctx, s.db, j.ID)
 	if err != nil {
 		return nil, err
 	}
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*apiv1.JobAttempt, error) {
-		var a apiv1.JobAttempt
-		var exitCode *int
-		if err := row.Scan(&a.Id, &a.Epoch, &a.Runner, &a.Outcome, &a.ErrorClass, &a.Message, &exitCode, &a.StartedAt, &a.FinishedAt); err != nil {
-			return nil, err
+	list := make([]*apiv1.JobAttempt, 0, len(attempts))
+	for i, a := range attempts {
+		item := &apiv1.JobAttempt{
+			Id:              a.ID,
+			N:               clampInt32(i + 1),
+			Epoch:           a.Epoch,
+			Runner:          a.Runner,
+			Outcome:         string(a.Outcome),
+			ErrorClass:      a.ErrorClass,
+			Message:         a.Message,
+			StartedAt:       a.StartedAt.Unix(),
+			FinishedAt:      unixOrZero(a.FinishedAt),
+			Current:         j.CurrentAttemptID != nil && a.ID == *j.CurrentAttemptID,
+			PrepareMs:       derefInt64(a.PrepareMS),
+			StepMs:          derefInt64(a.StepMS),
+			UploadMs:        derefInt64(a.UploadMS),
+			PeakMemoryBytes: derefInt64(a.PeakMemoryBytes),
+			OomKilled:       a.OOMKilled,
+			CacheHits:       maps.Clone(a.CacheHits),
 		}
-		if exitCode != nil {
-			v := clampInt32(*exitCode)
-			a.ExitCode = &v
+		if a.ExitCode != nil {
+			v := clampInt32(*a.ExitCode)
+			item.ExitCode = &v
 		}
-		return &a, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	for i, item := range list {
-		item.N = clampInt32(i + 1)
-		item.Current = j.CurrentAttemptID != nil && item.Id == *j.CurrentAttemptID
+		list = append(list, item)
 	}
 	return list, nil
 }

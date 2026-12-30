@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -1349,5 +1350,119 @@ func TestRPC_AutoscaleTemplateFastIdleAndNetworkTier(t *testing.T) {
 	e.must(err)
 	if got.Msg.Template.FastIdleTimeoutSeconds != 45 || got.Msg.Template.NetworkTier != "STANDARD" {
 		t.Fatalf("GetCloudTemplate 字段异常：%v", got.Msg.Template)
+	}
+}
+
+func TestRPC_AutoscaleCostModelAndUsageBreakdown(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	provResp, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name:            "gcp-cost",
+		Kind:            "gcp",
+		ProjectId:       "proj-cost",
+		CredentialsJson: []byte(`{"client_email":"sa@proj.iam.gserviceaccount.com","private_key":"k"}`),
+	}))
+	e.must(err)
+
+	base := func(name string) *apiv1.CreateCloudTemplateRequest {
+		return &apiv1.CreateCloudTemplateRequest{
+			ProviderId:        provResp.Msg.Provider.Id,
+			Name:              name,
+			Platforms:         []string{"windows/amd64"},
+			Executors:         []string{"host"},
+			Cpu:               4,
+			MemoryBytes:       16 << 30,
+			HourlyCostUsd:     0.12,
+			MachineType:       "n2d-standard-4",
+			Image:             "projects/windows-cloud/global/images/family/windows-2022",
+			Zones:             []string{"us-central1-a"},
+			RunnerDownloadUrl: "https://example.com/kiln-runner.exe",
+		}
+	}
+
+	// 默认 min_billing_seconds = 60，其余拆项单价默认为 0
+	defResp, err := cl.CreateCloudTemplate(ctx, req(base("tpl-cost-def")))
+	e.must(err)
+	if defResp.Msg.Template.MinBillingSeconds != DefaultTemplateMinBillingSec ||
+		defResp.Msg.Template.OsLicensePerVcpuHourlyUsd != 0 ||
+		defResp.Msg.Template.DiskGbMonthlyUsd != 0 ||
+		defResp.Msg.Template.EphemeralIpHourlyUsd != 0 {
+		t.Fatalf("默认成本字段异常：%v", defResp.Msg.Template)
+	}
+
+	// 显式指定拆项单价与 min_billing_seconds = 0
+	customReq := base("tpl-cost-custom")
+	customReq.OsLicensePerVcpuHourlyUsd = 0.046
+	customReq.DiskGbMonthlyUsd = 0.1
+	customReq.EphemeralIpHourlyUsd = 0.005
+	customReq.MinBillingSeconds = new(int32(0))
+	customResp, err := cl.CreateCloudTemplate(ctx, req(customReq))
+	e.must(err)
+	got := customResp.Msg.Template
+	if got.OsLicensePerVcpuHourlyUsd != 0.046 || got.DiskGbMonthlyUsd != 0.1 || got.EphemeralIpHourlyUsd != 0.005 || got.MinBillingSeconds != 0 {
+		t.Fatalf("自定义成本字段异常：%v", got)
+	}
+
+	// Update 仅改部分字段，保留未传字段
+	updResp, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:        "tpl-cost-custom",
+		DiskGbMonthlyUsd:  new(0.17),
+		MinBillingSeconds: new(int32(120)),
+	}))
+	e.must(err)
+	if updResp.Msg.Template.OsLicensePerVcpuHourlyUsd != 0.046 ||
+		updResp.Msg.Template.DiskGbMonthlyUsd != 0.17 ||
+		updResp.Msg.Template.EphemeralIpHourlyUsd != 0.005 ||
+		updResp.Msg.Template.MinBillingSeconds != 120 {
+		t.Fatalf("更新后成本字段异常：%v", updResp.Msg.Template)
+	}
+
+	// 非法价格（负数 / NaN / Inf）与负 min_billing_seconds 一律拒绝
+	for _, tc := range []struct {
+		name string
+		mod  func(*apiv1.CreateCloudTemplateRequest)
+	}{
+		{"负授权价", func(r *apiv1.CreateCloudTemplateRequest) { r.OsLicensePerVcpuHourlyUsd = -0.01 }},
+		{"NaN授权价", func(r *apiv1.CreateCloudTemplateRequest) { r.OsLicensePerVcpuHourlyUsd = math.NaN() }},
+		{"Inf磁盘价", func(r *apiv1.CreateCloudTemplateRequest) { r.DiskGbMonthlyUsd = math.Inf(1) }},
+		{"负IP价", func(r *apiv1.CreateCloudTemplateRequest) { r.EphemeralIpHourlyUsd = -0.001 }},
+		{"负最低计费秒", func(r *apiv1.CreateCloudTemplateRequest) { r.MinBillingSeconds = new(int32(-1)) }},
+	} {
+		r := base("bad-" + tc.name)
+		tc.mod(r)
+		_, err = cl.CreateCloudTemplate(ctx, req(r))
+		wantCode(t, tc.name, err, connect.CodeInvalidArgument)
+	}
+
+	// 月度用量拆项透传与当月汇总聚合
+	curMonth := time.Now().UTC().Format("2006-01")
+	e.exec(`INSERT INTO cloud_usage_monthly
+		(month, provider_kind, provider_name, template_name, spot, launches, failures, preemptions, jobs_executed,
+		 runtime_seconds, exec_seconds, compute_cost_usd, license_cost_usd, disk_cost_usd, ip_cost_usd, estimated_cost_usd)
+		VALUES
+		($1, 'gcp', 'gcp-cost', 'tpl-cost-custom', true, 3, 0, 1, 5, 1000, 750, 0.20, 0.10, 0.05, 0.02, 0.37),
+		($1, 'gcp', 'gcp-cost', 'tpl-cost-def', false, 2, 1, 0, 2, 500, 250, 0.30, 0.00, 0.03, 0.01, 0.34)`, curMonth)
+
+	usageResp, err := cl.GetCloudUsage(ctx, req(&apiv1.GetCloudUsageRequest{Month: curMonth}))
+	e.must(err)
+	if len(usageResp.Msg.MonthlyUsage) != 2 {
+		t.Fatalf("应返回 2 条月度明细，实际 %d", len(usageResp.Msg.MonthlyUsage))
+	}
+	cm := usageResp.Msg.CurrentMonth
+	if cm.RuntimeSeconds != 1500 || cm.ExecSeconds != 1000 ||
+		math.Abs(cm.ComputeCostUsd-0.50) > 1e-9 ||
+		math.Abs(cm.LicenseCostUsd-0.10) > 1e-9 ||
+		math.Abs(cm.DiskCostUsd-0.08) > 1e-9 ||
+		math.Abs(cm.IpCostUsd-0.03) > 1e-9 ||
+		math.Abs(cm.EstimatedCostUsd-0.71) > 1e-9 {
+		t.Fatalf("当月拆项汇总不符：%v", cm)
+	}
+	ov, err := e.svc.AutoscaleOverview(ctx)
+	e.must(err)
+	if ov.CurrentMonth.ExecSeconds != 1000 || math.Abs(ov.CurrentMonth.LicenseCostUSD-0.10) > 1e-9 {
+		t.Fatalf("AutoscaleOverview 当月汇总不符：%+v", ov.CurrentMonth)
 	}
 }

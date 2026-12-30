@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
@@ -433,6 +434,163 @@ func TestCloudTemplatesFastIdleTimeoutSchema(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, fast_idle_timeout_seconds)
 		VALUES ($1, 'tpl-fast-idle-neg', 2, 4294967296, -1)`, provID); !isPGCode(err, "23514") {
 		t.Fatalf("负数 fast_idle_timeout_seconds 应触发 CHECK 违例 23514，实际：%v", err)
+	}
+}
+
+func TestCostModelAndAttemptProfileSchema(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.Pool(t)
+	ctx := t.Context()
+
+	var provID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind, credentials_hint)
+		VALUES ('gcp-cost-schema', 'gcp', 'wif:test') RETURNING id`).Scan(&provID); err != nil {
+		t.Fatal(err)
+	}
+	tplID := checkCostModelTemplatesSchema(t, pool, provID)
+	instID := checkCostModelInstancesSchema(t, pool, provID, tplID)
+	checkCostModelCacheDisksAndUsageSchema(t, pool, provID, tplID, instID)
+	checkAttemptProfileSchema(t, pool)
+}
+
+func checkCostModelTemplatesSchema(t *testing.T, pool *pgxpool.Pool, provID int64) int64 {
+	t.Helper()
+	ctx := t.Context()
+	var tplID int64
+	var tplLic, tplDisk, tplIP float64
+	var tplMinBill int
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes)
+		VALUES ($1, 'tpl-cost-default', 4, 8589934592)
+		RETURNING id, os_license_per_vcpu_hourly_usd, disk_gb_monthly_usd, ephemeral_ip_hourly_usd, min_billing_seconds`,
+		provID).Scan(&tplID, &tplLic, &tplDisk, &tplIP, &tplMinBill); err != nil {
+		t.Fatal(err)
+	}
+	if tplLic != 0 || tplDisk != 0 || tplIP != 0 || tplMinBill != 60 {
+		t.Fatalf("cloud_templates 计费列默认值不符：lic=%v disk=%v ip=%v minBill=%d", tplLic, tplDisk, tplIP, tplMinBill)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, min_billing_seconds)
+		VALUES ($1, 'tpl-cost-zero-min', 2, 4294967296, 0)`, provID); err != nil {
+		t.Fatalf("min_billing_seconds=0 应允许写入：%v", err)
+	}
+	for _, tc := range []struct{ name, sql string }{
+		{"模板负授权费", `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, os_license_per_vcpu_hourly_usd) VALUES ($1, 't-bad-lic', 2, 4294967296, -0.01)`},
+		{"模板负盘费", `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, disk_gb_monthly_usd) VALUES ($1, 't-bad-disk', 2, 4294967296, -0.01)`},
+		{"模板负 IP 费", `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, ephemeral_ip_hourly_usd) VALUES ($1, 't-bad-ip', 2, 4294967296, -0.001)`},
+		{"模板负最低计费秒", `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, min_billing_seconds) VALUES ($1, 't-bad-min', 2, 4294967296, -1)`},
+	} {
+		if _, err := pool.Exec(ctx, tc.sql, provID); !isPGCode(err, "23514") {
+			t.Errorf("%s 应触发 CHECK 违例 23514，实际：%v", tc.name, err)
+		}
+	}
+	return tplID
+}
+
+func checkCostModelInstancesSchema(t *testing.T, pool *pgxpool.Pool, provID, tplID int64) int64 {
+	t.Helper()
+	ctx := t.Context()
+	var instID int64
+	var instCPU, instLic, instDisk, instIP float64
+	var instBootGB, instMinBill int
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_instances (provider_id, template_id, name, state)
+		VALUES ($1, $2, 'inst-cost-default', 'creating')
+		RETURNING id, cpu, boot_disk_size_gb, os_license_per_vcpu_hourly_usd, disk_gb_monthly_usd, ephemeral_ip_hourly_usd, min_billing_seconds`,
+		provID, tplID).Scan(&instID, &instCPU, &instBootGB, &instLic, &instDisk, &instIP, &instMinBill); err != nil {
+		t.Fatal(err)
+	}
+	if instCPU != 0 || instBootGB != 0 || instLic != 0 || instDisk != 0 || instIP != 0 || instMinBill != 60 {
+		t.Fatalf("cloud_instances 计费快照列默认值不符：cpu=%v boot=%d lic=%v disk=%v ip=%v minBill=%d",
+			instCPU, instBootGB, instLic, instDisk, instIP, instMinBill)
+	}
+	for _, tc := range []struct{ name, sql string }{
+		{"实例负 CPU", `INSERT INTO cloud_instances (provider_id, template_id, name, state, cpu) VALUES ($1, $2, 'i-bad-cpu', 'creating', -1)`},
+		{"实例负系统盘", `INSERT INTO cloud_instances (provider_id, template_id, name, state, boot_disk_size_gb) VALUES ($1, $2, 'i-bad-boot', 'creating', -1)`},
+		{"实例负授权费", `INSERT INTO cloud_instances (provider_id, template_id, name, state, os_license_per_vcpu_hourly_usd) VALUES ($1, $2, 'i-bad-lic', 'creating', -0.01)`},
+		{"实例负盘费", `INSERT INTO cloud_instances (provider_id, template_id, name, state, disk_gb_monthly_usd) VALUES ($1, $2, 'i-bad-disk', 'creating', -0.01)`},
+		{"实例负 IP 费", `INSERT INTO cloud_instances (provider_id, template_id, name, state, ephemeral_ip_hourly_usd) VALUES ($1, $2, 'i-bad-ip', 'creating', -0.01)`},
+		{"实例负最低计费秒", `INSERT INTO cloud_instances (provider_id, template_id, name, state, min_billing_seconds) VALUES ($1, $2, 'i-bad-min', 'creating', -1)`},
+	} {
+		if _, err := pool.Exec(ctx, tc.sql, provID, tplID); !isPGCode(err, "23514") {
+			t.Errorf("%s 应触发 CHECK 违例 23514，实际：%v", tc.name, err)
+		}
+	}
+	return instID
+}
+
+func checkCostModelCacheDisksAndUsageSchema(t *testing.T, pool *pgxpool.Pool, provID, tplID, instID int64) {
+	t.Helper()
+	ctx := t.Context()
+	var diskPrice float64
+	var diskBilled bool
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_cache_disks (provider_id, template_id, name, size_gb, state, attached_instance_id)
+		VALUES ($1, $2, 'disk-cost-default', 100, 'creating', $3)
+		RETURNING disk_gb_monthly_usd, billed_reported`,
+		provID, tplID, instID).Scan(&diskPrice, &diskBilled); err != nil {
+		t.Fatal(err)
+	}
+	if diskPrice != 0 || diskBilled {
+		t.Fatalf("cloud_cache_disks 计费列默认值不符：price=%v billed=%v", diskPrice, diskBilled)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, state, disk_gb_monthly_usd)
+		VALUES ($1, $2, 'disk-bad-price', 'us-central1-a', 'ref-bad', 100, 'idle', -0.01)`, provID, tplID); !isPGCode(err, "23514") {
+		t.Fatalf("负数 cloud_cache_disks.disk_gb_monthly_usd 应触发 CHECK 违例 23514，实际：%v", err)
+	}
+
+	var execSec int64
+	var compCost, licCost, diskCost, ipCost float64
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_usage_monthly (month, provider_kind, provider_name, template_name, spot)
+		VALUES ('2026-12', 'gcp', 'gcp-cost-schema', 'tpl-cost-default', true)
+		RETURNING exec_seconds, compute_cost_usd, license_cost_usd, disk_cost_usd, ip_cost_usd`).
+		Scan(&execSec, &compCost, &licCost, &diskCost, &ipCost); err != nil {
+		t.Fatal(err)
+	}
+	if execSec != 0 || compCost != 0 || licCost != 0 || diskCost != 0 || ipCost != 0 {
+		t.Fatalf("cloud_usage_monthly 拆项列默认值不符：exec=%d comp=%v lic=%v disk=%v ip=%v",
+			execSec, compCost, licCost, diskCost, ipCost)
+	}
+}
+
+func checkAttemptProfileSchema(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url) VALUES (901, 1, 1, 'alice', 'prof', 'https://example.com/alice/prof.git')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO runners (id, name, public_key) VALUES (901, 'r-prof', '\x01')`); err != nil {
+		t.Fatal(err)
+	}
+	var runID, jobID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+		VALUES (901, 'ci.yml', 'push', 'refs/heads/main', 'abc', 'webhook', 'run-prof', 'active') RETURNING id`).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state)
+		VALUES ('normal', $1, 'build', 'build', 'build', '{}', 'linux/amd64', 'host', 'running') RETURNING id`, runID).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+
+	var prepMS, stepMS, upMS, peakMem *int64
+	var oom bool
+	var cacheHits []byte
+	if err := pool.QueryRow(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id)
+		VALUES ($1, 1, 901, 'req-prof-null')
+		RETURNING prepare_ms, step_ms, upload_ms, peak_memory_bytes, oom_killed, cache_hits`, jobID).
+		Scan(&prepMS, &stepMS, &upMS, &peakMem, &oom, &cacheHits); err != nil {
+		t.Fatal(err)
+	}
+	if prepMS != nil || stepMS != nil || upMS != nil || peakMem != nil || oom || cacheHits != nil {
+		t.Fatalf("attempts 新画像列默认值不符：prep=%v step=%v up=%v mem=%v oom=%v cache=%s",
+			prepMS, stepMS, upMS, peakMem, oom, string(cacheHits))
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, prepare_ms, step_ms, upload_ms, peak_memory_bytes, oom_killed, cache_hits)
+		VALUES ($1, 2, 901, 'req-prof-val', 1200, 34500, 800, 536870912, true, '{"go":true,"pnpm":false}'::jsonb)
+		RETURNING prepare_ms, step_ms, upload_ms, peak_memory_bytes, oom_killed, cache_hits`, jobID).
+		Scan(&prepMS, &stepMS, &upMS, &peakMem, &oom, &cacheHits); err != nil {
+		t.Fatal(err)
+	}
+	if prepMS == nil || *prepMS != 1200 || stepMS == nil || *stepMS != 34500 || upMS == nil || *upMS != 800 ||
+		peakMem == nil || *peakMem != 536870912 || !oom || len(cacheHits) == 0 {
+		t.Fatalf("attempts 写入画像列后读回不符：prep=%v step=%v up=%v mem=%v oom=%v cache=%s",
+			prepMS, stepMS, upMS, peakMem, oom, string(cacheHits))
 	}
 }
 

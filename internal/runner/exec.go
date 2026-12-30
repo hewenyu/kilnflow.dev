@@ -54,6 +54,14 @@ type executor interface {
 	// run 执行一个 step，返回退出码；用户造成的错误返回 *userError。
 	run(ctx context.Context, s stepSpec, out io.Writer) (int, error)
 	destroy(ctx context.Context)
+	stats() execStats
+}
+
+// execStats 是 executor 在执行和销毁前观测到的资源与 OOM 信息。
+type execStats struct {
+	peakMemoryBytes int64
+	oomKilled       bool
+	oomMessage      string
 }
 
 // gitPlan 是 executor 准备 git 凭据通道用到的信息（宿主机上的路径）。

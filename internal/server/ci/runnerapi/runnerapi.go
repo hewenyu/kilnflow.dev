@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path"
 	"path/filepath"
 	"slices"
@@ -454,8 +455,17 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[runnerv1.Co
 	}
 	m := req.Msg
 	res := engine.AttemptResult{
-		Outcome: outcomeFromProto(m.Outcome), ErrClass: m.ErrorClass, ExitCode: int(m.ExitCode),
-		Message: m.Message, Manifest: m.ResultManifestDigest,
+		Outcome:         outcomeFromProto(m.Outcome),
+		ErrClass:        m.ErrorClass,
+		ExitCode:        int(m.ExitCode),
+		Message:         m.Message,
+		Manifest:        m.ResultManifestDigest,
+		PrepareMS:       max(m.PrepareMs, 0),
+		StepMS:          max(m.StepMs, 0),
+		UploadMS:        max(m.UploadMs, 0),
+		PeakMemoryBytes: max(m.PeakMemoryBytes, 0),
+		OOMKilled:       m.OomKilled,
+		CacheHits:       maps.Clone(m.CacheHits),
 	}
 	if res.Outcome == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("缺少 outcome"))

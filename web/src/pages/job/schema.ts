@@ -19,6 +19,12 @@ export const attemptSchema = z.object({
   /** 第 N 次尝试。 */
   N: z.number(),
   Current: z.boolean(),
+  PrepareMS: z.number().nullable().optional(),
+  StepMS: z.number().nullable().optional(),
+  UploadMS: z.number().nullable().optional(),
+  PeakMemoryBytes: z.number().nullable().optional(),
+  OOMKilled: z.boolean().optional().default(false),
+  CacheHits: z.record(z.string(), z.boolean()).nullable().optional(),
 })
 export type Attempt = z.infer<typeof attemptSchema>
 

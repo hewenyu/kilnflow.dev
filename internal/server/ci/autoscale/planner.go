@@ -29,23 +29,36 @@ type ProviderSnapshot struct {
 
 // TemplateSnapshot 是扩容规划时单个弹性模板的只读快照。
 type TemplateSnapshot struct {
-	ID              int64
-	ProviderID      int64
-	Name            string
-	Pool            string
-	ScaleMode       ScaleMode
-	Platforms       []string
-	Executors       []string
-	CPU             float64
-	MemoryBytes     int64
-	MaxJobs         int
-	Spot            bool
-	HourlyCostUSD   float64
-	Priority        int
-	MaxInstances    int
-	ActiveInstances int
-	QueueGrace      time.Duration
-	CooldownUntil   *time.Time
+	ID                        int64
+	ProviderID                int64
+	Name                      string
+	Pool                      string
+	ScaleMode                 ScaleMode
+	Platforms                 []string
+	Executors                 []string
+	CPU                       float64
+	MemoryBytes               int64
+	MaxJobs                   int
+	Spot                      bool
+	HourlyCostUSD             float64
+	OSLicensePerVCPUHourlyUSD float64
+	DiskGBMonthlyUSD          float64
+	EphemeralIPHourlyUSD      float64
+	BootDiskSizeGB            int
+	Priority                  int
+	MaxInstances              int
+	ActiveInstances           int
+	QueueGrace                time.Duration
+	CooldownUntil             *time.Time
+}
+
+// EffectiveHourlyCostUSD 返回模板包含算力、OS 授权、临时公网 IP 与系统盘分摊的等效小时成本（美元）。
+func (t TemplateSnapshot) EffectiveHourlyCostUSD() float64 {
+	bootDiskHourly := float64(max(t.BootDiskSizeGB, 0)) * max(t.DiskGBMonthlyUSD, 0) / hoursPerMonth
+	return max(t.HourlyCostUSD, 0) +
+		max(t.CPU, 0)*max(t.OSLicensePerVCPUHourlyUSD, 0) +
+		max(t.EphemeralIPHourlyUSD, 0) +
+		bootDiskHourly
 }
 
 // InstanceSnapshot 表示正在创建或启动中（creating / booting）的在途云实例。
@@ -585,7 +598,7 @@ func packOnTemplate(t TemplateSnapshot, anchorIdx int, unmet []unmetJob, covered
 
 	cand.excessCPU = max(t.CPU-cand.usedCPU, 0)
 	cand.excessMem = max(t.MemoryBytes-cand.usedMem, 0)
-	cand.unitCost = t.HourlyCostUSD / float64(len(cand.jobIDs))
+	cand.unitCost = t.EffectiveHourlyCostUSD() / float64(len(cand.jobIDs))
 	return cand
 }
 

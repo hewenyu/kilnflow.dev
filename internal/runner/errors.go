@@ -25,6 +25,7 @@ var (
 // 上报给 Server 的错误分类（CompleteRequest.error_class）。
 const (
 	classUser           = "user"
+	classUserOOM        = "user.oom"
 	classTimeout        = "timeout"
 	classRunnerShutdown = "infra.runner_shutdown"
 	classDisconnected   = "infra.disconnected"
@@ -39,6 +40,7 @@ const (
 
 // userError 是由用户的配置或代码导致的失败（job 结果为 failed，而不是基础设施错误）。
 type userError struct {
+	class    string // 为空时默认 classUser
 	msg      string
 	exitCode int // step 的非零退出码；其他用户错误为 0
 }
@@ -72,7 +74,11 @@ func resultFromErr(err error) *jobResult {
 		return &jobResult{outcome: runnerv1.Outcome_OUTCOME_CANCELLED, msg: err.Error()}
 	}
 	if ue, ok := errors.AsType[*userError](err); ok {
-		return &jobResult{outcome: runnerv1.Outcome_OUTCOME_FAILED, class: classUser, exitCode: ue.exitCode, msg: ue.msg}
+		class := ue.class
+		if class == "" {
+			class = classUser
+		}
+		return &jobResult{outcome: runnerv1.Outcome_OUTCOME_FAILED, class: class, exitCode: ue.exitCode, msg: ue.msg}
 	}
 	class := classExec
 	if ie, ok := errors.AsType[*infraError](err); ok {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/user"
@@ -22,15 +23,43 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
+const (
+	cacheHitGit       = "git"
+	cacheHitImage     = "image"
+	cacheHitRuntime   = "runtime"
+	cacheHitToolcache = "toolcache"
+)
+
 // execution 是一次执行过程中各阶段共享的状态。
 type execution struct {
-	j       *job
-	dirs    *attemptDirs
-	ex      executor
-	secrets map[string]string // job 引用的 secret
-	env     map[string]string // 全部 step 共用的环境变量
-	kc      *keychain         // signing 的临时 keychain（没有 signing 时为 nil）
-	git     *gitChannel       // step 中 git 的凭据通道（gitchannel.go）
+	j         *job
+	dirs      *attemptDirs
+	ex        executor
+	secrets   map[string]string // job 引用的 secret
+	env       map[string]string // 全部 step 共用的环境变量
+	kc        *keychain         // signing 的临时 keychain（没有 signing 时为 nil）
+	git       *gitChannel       // step 中 git 的凭据通道（gitchannel.go）
+	prepareMS int64
+	stepMS    int64
+	uploadMS  int64
+	cacheHits map[string]bool
+}
+
+func (e *execution) setCacheHit(key string, hit bool) {
+	if e.cacheHits == nil {
+		e.cacheHits = map[string]bool{}
+	}
+	e.cacheHits[key] = hit
+}
+
+func dirNonEmpty(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(1)
+	return len(entries) > 0 && (err == nil || errors.Is(err, io.EOF))
 }
 
 // execute 执行 job 的全部阶段，返回结果。
@@ -60,6 +89,16 @@ func (j *job) execute(ctx context.Context) (res *jobResult) {
 
 // run 依次执行各阶段，返回结果 manifest 的 digest。
 func (e *execution) run(ctx context.Context) (string, error) {
+	prepareStart := time.Now()
+	prepareDone := false
+	finishPrepare := func() {
+		if !prepareDone {
+			e.prepareMS = max(time.Since(prepareStart).Milliseconds(), 0)
+			prepareDone = true
+		}
+	}
+	defer finishPrepare()
+
 	e.addRuntimeSourceSecrets()
 	if err := e.fetchSecrets(ctx); err != nil {
 		return "", err
@@ -90,10 +129,53 @@ func (e *execution) run(ctx context.Context) (string, error) {
 	if err := e.ex.prepare(ctx, e.j.log); err != nil {
 		return "", infra(classPrepare, err)
 	}
-	if err := e.runSteps(ctx); err != nil {
-		return "", err
+	finishPrepare()
+
+	stepStart := time.Now()
+	stepErr := e.runSteps(ctx)
+	e.stepMS = max(time.Since(stepStart).Milliseconds(), 0)
+	if stepErr != nil {
+		return "", stepErr
 	}
-	return e.collectOutputs(ctx)
+
+	uploadStart := time.Now()
+	manifest, uploadErr := e.collectOutputs(ctx)
+	e.uploadMS = max(time.Since(uploadStart).Milliseconds(), 0)
+	if uploadErr != nil {
+		return "", uploadErr
+	}
+	return manifest, nil
+}
+
+// applyProfile 在销毁容器采集完峰值内存与 OOM 状态后补全执行画像，并防止 OOM 被误判为 infra.*。
+func (e *execution) applyProfile(res *jobResult) {
+	if res == nil {
+		return
+	}
+	var st execStats
+	if e.ex != nil {
+		st = e.ex.stats()
+	}
+	res.profile = jobProfile{
+		prepareMS:       e.prepareMS,
+		stepMS:          e.stepMS,
+		uploadMS:        e.uploadMS,
+		peakMemoryBytes: st.peakMemoryBytes,
+		oomKilled:       st.oomKilled,
+		cacheHits:       maps.Clone(e.cacheHits),
+	}
+	if st.oomKilled && res.outcome != runnerv1.Outcome_OUTCOME_CANCELLED && res.class != classUserOOM {
+		res.outcome = runnerv1.Outcome_OUTCOME_FAILED
+		res.class = classUserOOM
+		if st.oomMessage != "" {
+			e.j.log.Printf("%s", st.oomMessage)
+			if res.msg != "" {
+				res.msg = res.msg + "；" + st.oomMessage
+			} else {
+				res.msg = st.oomMessage
+			}
+		}
+	}
 }
 
 // cleanup 销毁执行环境并删除工作区（失败时按配置保留现场）。
@@ -107,6 +189,7 @@ func (e *execution) cleanup(ctx context.Context, res *jobResult) {
 	if e.ex != nil {
 		e.ex.destroy(ctx)
 	}
+	e.applyProfile(res)
 	if o, ok := e.ex.(*ociExec); ok {
 		j.r.recordImages(o.imagesUsed())
 	}
@@ -171,7 +254,11 @@ func (e *execution) fetchSource(ctx context.Context) error {
 	}
 	e.j.prog.set(runnerv1.Phase_PHASE_PREPARE, "拉取源码 "+src.Repository+"@"+shorten.Hash(src.Sha))
 	t := time.Now()
-	if err := e.j.r.fetchSourceWithRepos(ctx, src, e.j.spec.Repositories, e.j, e.dirs.ws, e.j.log); err != nil {
+	hit, checked, err := e.j.r.fetchSourceWithReposHit(ctx, src, e.j.spec.Repositories, e.j, e.dirs.ws, e.j.log)
+	if checked {
+		e.setCacheHit(cacheHitGit, hit)
+	}
+	if err != nil {
 		return infra(classFetch, err)
 	}
 	e.j.log.Printf("源码 %s@%s 已检出（%s）", src.Repository, shorten.Hash(src.Sha), time.Since(t).Round(time.Millisecond))
@@ -193,7 +280,9 @@ func (e *execution) setupExecutor(ctx context.Context) error {
 		e.addProxySecrets(cfg.Proxy.OCI)
 		// 先登记，镜像准备失败时 destroy 也能清理
 		e.ex = o
-		if err := o.prepareImage(ctx, e.j.log); err != nil {
+		err := o.prepareImage(ctx, e.j.log)
+		e.setCacheHit(cacheHitImage, o.imageCacheHit)
+		if err != nil {
 			return infra(classPrepare, err)
 		}
 		if bk := sp.Executor.GetBuildkitImage(); bk != "" {
@@ -230,6 +319,9 @@ func (e *execution) addRuntimeSourceSecrets() {
 
 // installRuntimes 安装 job 使用的 runtime，返回挂载信息（阶段 4）。
 func (e *execution) installRuntimes(ctx context.Context) ([]toolchain.Mounted, error) {
+	if len(e.j.spec.Runtimes) == 0 {
+		return nil, nil
+	}
 	mounted := make([]toolchain.Mounted, 0, len(e.j.spec.Runtimes))
 	ins := e.j.r.runtimeInstaller()
 	cfg := e.j.r.cfg
@@ -238,6 +330,7 @@ func (e *execution) installRuntimes(ctx context.Context) ([]toolchain.Mounted, e
 	if !cfg.sameCacheDir() {
 		preinstalledRT = cfg.path(rtDirName)
 	}
+	allHit := true
 	for _, rt := range e.j.spec.Runtimes {
 		e.j.prog.set(runnerv1.Phase_PHASE_PREPARE, "准备 runtime "+rt.Name+" "+rt.Version)
 		t := time.Now()
@@ -257,12 +350,17 @@ func (e *execution) installRuntimes(ctx context.Context) ([]toolchain.Mounted, e
 		}
 		in, err := ins.Install(ctx, cacheRT, ref)
 		if err != nil {
+			e.setCacheHit(cacheHitRuntime, false)
 			return nil, infra(classRuntime, err)
+		}
+		if !in.Reused {
+			allHit = false
 		}
 		runnerkit.Touch(in.Dir)
 		mounted = append(mounted, toolchain.Mounted{Mount: e.ex.rtMount(rt.Name, in.Dir), Meta: in.Meta})
 		e.j.log.Printf("runtime %s %s（%s）：%s", rt.Name, rt.Version, rt.Platform, toolchain.InstallSummary(in.Reused, in.Source, in.Fallback, time.Since(t)))
 	}
+	e.setCacheHit(cacheHitRuntime, allHit)
 	return mounted, nil
 }
 
@@ -333,21 +431,28 @@ func (e *execution) buildEnv(ctx context.Context, mounted []toolchain.Mounted) e
 	if err := toolchain.ApplyEnvWithSep(env, mounted, ex.pathListSep()); err != nil {
 		return infra(classRuntime, err)
 	}
-	for _, tc := range sp.Toolcache {
-		// 纵深防御：Server 已经校验过 workflow，但 Runner 不应信任收到的任务描述，
-		// 否则 name 中的 .. 可以逃出缓存根目录并挂载宿主机任意目录，env 可以覆写关键变量。
-		if !workflow.ValidToolCacheName(tc.Name) {
-			return userErrorf("toolcache 的 name %q 无效", tc.Name)
+	if len(sp.Toolcache) > 0 {
+		toolcacheHit := false
+		for _, tc := range sp.Toolcache {
+			// 纵深防御：Server 已经校验过 workflow，但 Runner 不应信任收到的任务描述，
+			// 否则 name 中的 .. 可以逃出缓存根目录并挂载宿主机任意目录，env 可以覆写关键变量。
+			if !workflow.ValidToolCacheName(tc.Name) {
+				return userErrorf("toolcache 的 name %q 无效", tc.Name)
+			}
+			if !workflow.ValidToolCacheEnv(tc.Env) {
+				return userErrorf("toolcache 的 env %q 无效或会覆盖保留的环境变量", tc.Env)
+			}
+			dir := e.j.r.cfg.cachePath(toolcacheDirName, ex.cacheDomain(), strconv.FormatInt(sp.Source.GetRepoId(), 10), platformDir(sp.Executor.Platform), tc.Name)
+			if !toolcacheHit && dirNonEmpty(dir) {
+				toolcacheHit = true
+			}
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return infra(classPrepare, err)
+			}
+			runnerkit.Touch(dir) // 记录最后使用的时间（gc.go）
+			env[tc.Env] = ex.toolcacheMount(tc.Name, dir)
 		}
-		if !workflow.ValidToolCacheEnv(tc.Env) {
-			return userErrorf("toolcache 的 env %q 无效或会覆盖保留的环境变量", tc.Env)
-		}
-		dir := e.j.r.cfg.cachePath(toolcacheDirName, ex.cacheDomain(), strconv.FormatInt(sp.Source.GetRepoId(), 10), platformDir(sp.Executor.Platform), tc.Name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return infra(classPrepare, err)
-		}
-		runnerkit.Touch(dir) // 记录最后使用的时间（gc.go）
-		env[tc.Env] = ex.toolcacheMount(tc.Name, dir)
+		e.setCacheHit(cacheHitToolcache, toolcacheHit)
 	}
 	mergeEnv(env, sp.Env, e.subst, e.caseInsensitiveEnv())
 	syncProxyCase(env, sp.Env)
@@ -454,7 +559,11 @@ func (e *execution) runSteps(ctx context.Context) error {
 			}
 			if ue, ok := errors.AsType[*userError](err); ok {
 				log.Printf("step %q：%s", name, ue.msg)
-				return userErrorf("step %q：%s", name, ue.msg)
+				return &userError{
+					class:    ue.class,
+					exitCode: ue.exitCode,
+					msg:      fmt.Sprintf("step %q：%s", name, ue.msg),
+				}
 			}
 			return infra(classExec, fmt.Errorf("step %q：%w", name, err))
 		}

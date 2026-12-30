@@ -3611,3 +3611,149 @@ func TestController_FastIdleDisabledWhenZeroKeepsOfflineFallback(t *testing.T) {
 		t.Fatalf("超过 15m 离线兜底时应按 idle 回收：%+v err=%v", got, err)
 	}
 }
+
+func assertMonthlyUsageCost(t *testing.T, u MonthlyUsage, wantLaunches int, wantRuntime, wantExec int64, wantComp, wantLic, wantDisk, wantIP, wantTotal float64) {
+	t.Helper()
+	if u.Launches != wantLaunches || u.RuntimeSeconds != wantRuntime || u.ExecSeconds != wantExec {
+		t.Fatalf("月度用量计数不符：got=(launches=%d runtime=%d exec=%d) want=(%d %d %d)",
+			u.Launches, u.RuntimeSeconds, u.ExecSeconds, wantLaunches, wantRuntime, wantExec)
+	}
+	if absDiff(u.ComputeCostUSD, wantComp) > 1e-9 ||
+		absDiff(u.LicenseCostUSD, wantLic) > 1e-9 ||
+		absDiff(u.DiskCostUSD, wantDisk) > 1e-9 ||
+		absDiff(u.IPCostUSD, wantIP) > 1e-9 ||
+		absDiff(u.EstimatedCostUSD, wantTotal) > 1e-9 {
+		t.Fatalf("月度拆项费用不符：got=(comp=%v lic=%v disk=%v ip=%v total=%v) want=(%v %v %v %v %v)",
+			u.ComputeCostUSD, u.LicenseCostUSD, u.DiskCostUSD, u.IPCostUSD, u.EstimatedCostUSD,
+			wantComp, wantLic, wantDisk, wantIP, wantTotal)
+	}
+}
+
+func TestController_CostBreakdownExecSecondsAndCacheDiskBilling(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-cost-ctrl", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID:                prov.ID,
+		Name:                      "win-cost-4c",
+		ScaleMode:                 ScaleModeAuto,
+		Platforms:                 []string{"windows/amd64"},
+		Executors:                 []string{"host"},
+		CPU:                       4,
+		MemoryBytes:               16 * testGiB,
+		MaxJobs:                   1,
+		Spot:                      true,
+		HourlyCostUSD:             0.18,
+		OSLicensePerVCPUHourlyUSD: 0.046,
+		DiskGBMonthlyUSD:          0.10,
+		EphemeralIPHourlyUSD:      0.005,
+		MinBillingSeconds:         60,
+		MaxInstances:              2,
+		IdleTimeoutSeconds:        600,
+		FirstIdleTimeoutSeconds:   300,
+		FastIdleTimeoutSeconds:    60,
+		CacheDiskEnabled:          true,
+		CacheDiskSizeGB:           100,
+		ProviderConfig:            json.RawMessage(`{"zones":["us-central1-a"],"disk_size_gb":80,"disk_type":"pd-balanced"}`),
+	})
+
+	h.addPendingJob("windows/amd64", workflow.ExecutorHost, 4, 8, false)
+	mustReconcile(t, h)
+	spec := h.fake.Created()[0].Spec
+
+	inst, err := h.store.GetInstanceByName(ctx, spec.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst.CPU != 4 || inst.BootDiskSizeGB != 80 || inst.HourlyCostUSD != 0.18 ||
+		inst.OSLicensePerVCPUHourlyUSD != 0.046 || inst.DiskGBMonthlyUSD != 0.10 ||
+		inst.EphemeralIPHourlyUSD != 0.005 || inst.MinBillingSeconds != 60 || inst.CacheDiskID == nil {
+		t.Fatalf("控制器建机写入的实例单价快照或缓存盘绑定不符：%+v", inst)
+	}
+	disk, err := h.store.GetCacheDisk(ctx, *inst.CacheDiskID)
+	if err != nil || disk.DiskGBMonthlyUSD != 0.10 {
+		t.Fatalf("控制器创建缓存盘单价快照不符：%+v err=%v", disk, err)
+	}
+
+	t0 := h.Now()
+	h.exec(`UPDATE cloud_instances SET created_at=$2 WHERE id=$1`, inst.ID, t0)
+	h.exec(`UPDATE cloud_cache_disks SET created_at=$2 WHERE id=$1`, disk.ID, t0)
+
+	sr := h.enrollSimulatedRunner(spec, 4, 16, 1)
+	jobs := sr.acquire()
+	if len(jobs) != 1 {
+		t.Fatalf("应领到 1 个 job，实际 %d", len(jobs))
+	}
+	sr.completeSuccess(jobs[0].Ref)
+
+	job2ID := h.addPendingJob("windows/amd64", workflow.ExecutorHost, 4, 8, false)
+	h.exec(`UPDATE jobs SET state='succeeded' WHERE id=$1`, job2ID)
+	h.exec(`UPDATE attempts SET started_at=$2, finished_at=$3 WHERE runner_id=$1`, sr.id, t0.Add(60*time.Second), t0.Add(180*time.Second))
+	h.exec(`INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, started_at, finished_at)
+		VALUES ($1, 1, $2, 'req-exec-2', 'succeeded', $3, $4)`, job2ID, sr.id, t0.Add(200*time.Second), t0.Add(380*time.Second))
+
+	h.Advance(600 * time.Second)
+	h.exec(`UPDATE runners SET last_seen_at=$2 WHERE id=$1`, sr.id, h.Now())
+	mustReconcile(t, h)
+	mustReconcile(t, h)
+
+	month := h.Now().UTC().Format("2006-01")
+	usage, err := h.store.ListMonthlyUsage(ctx, month)
+	if err != nil || len(usage) != 1 {
+		t.Fatalf("实例回收后应写入 1 条月度用量：usage=%+v err=%v", usage, err)
+	}
+	wantComp := 0.18 * 600.0 / 3600.0
+	wantLic := 4.0 * 0.046 * 600.0 / 3600.0
+	wantBootDisk := 80.0 * 0.10 * 600.0 / (30.0 * 86400.0)
+	wantIP := 0.005 * 600.0 / 3600.0
+	wantInstTotal := wantComp + wantLic + wantBootDisk + wantIP
+	assertMonthlyUsageCost(t, usage[0], 1, 600, 300, wantComp, wantLic, wantBootDisk, wantIP, wantInstTotal)
+
+	h.Advance(3000 * time.Second)
+	if err := h.store.MarkCacheDiskDeleting(ctx, disk.ID, "test-reclaim-bill"); err != nil {
+		t.Fatal(err)
+	}
+	mustReconcile(t, h)
+
+	gotDisk, err := h.store.GetCacheDisk(ctx, disk.ID)
+	if err != nil || gotDisk.State != CacheDiskDeleted || !gotDisk.BilledReported {
+		t.Fatalf("缓存盘销毁后应进入 deleted 且 billed_reported=true：%+v err=%v", gotDisk, err)
+	}
+	wantCacheDiskCost := 100.0 * 0.10 * 3600.0 / (30.0 * 86400.0)
+	usage, err = h.store.ListMonthlyUsage(ctx, month)
+	if err != nil || len(usage) != 1 {
+		t.Fatalf("缓存盘入账后应合并在同一月度行：usage=%+v err=%v", usage, err)
+	}
+	assertMonthlyUsageCost(t, usage[0], 1, 600, 300, wantComp, wantLic, wantBootDisk+wantCacheDiskCost, wantIP, wantInstTotal+wantCacheDiskCost)
+
+	var backfillDiskID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, disk_gb_monthly_usd, state, created_at, deleted_at, billed_reported
+	) VALUES ($1,$2,'kiln-cache-backfill','us-central1-a','ref-bf',50,'pd-balanced',0.10,'deleted',$3,$4,false) RETURNING id`,
+		prov.ID, tpl.ID, t0, t0.Add(7200*time.Second)).Scan(&backfillDiskID); err != nil {
+		t.Fatal(err)
+	}
+	mustReconcile(t, h)
+	gotBF, err := h.store.GetCacheDisk(ctx, backfillDiskID)
+	if err != nil || !gotBF.BilledReported {
+		t.Fatalf("reclaimInstances 应补结算未入账终态缓存盘：%+v err=%v", gotBF, err)
+	}
+	wantBFCost := 50.0 * 0.10 * 7200.0 / (30.0 * 86400.0)
+	usage, err = h.store.ListMonthlyUsage(ctx, month)
+	if err != nil || len(usage) != 1 {
+		t.Fatalf("补结算缓存盘费后月度用量行数不符：%+v err=%v", usage, err)
+	}
+	assertMonthlyUsageCost(t, usage[0], 1, 600, 300, wantComp, wantLic, wantBootDisk+wantCacheDiskCost+wantBFCost, wantIP, wantInstTotal+wantCacheDiskCost+wantBFCost)
+}
+
+func absDiff(a, b float64) float64 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}

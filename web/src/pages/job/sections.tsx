@@ -631,6 +631,31 @@ export function ReleaseSection({ release }: { release: Release | null }) {
   )
 }
 
+const cacheHitOrder = ['git', 'image', 'runtime', 'toolcache'] as const
+
+function formatPhaseMs(ms: number | null | undefined): string {
+  if (!ms || ms <= 0) return '—'
+  if (ms < 1000) return `${ms}ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  return `${Math.floor(ms / 60_000)}m${Math.floor((ms % 60_000) / 1000)}s`
+}
+
+function orderedCacheHits(hits: Record<string, boolean> | null | undefined): [string, boolean][] {
+  if (!hits) return []
+  const entries: [string, boolean][] = []
+  const seen = new Set<string>()
+  for (const k of cacheHitOrder) {
+    if (Object.prototype.hasOwnProperty.call(hits, k)) {
+      entries.push([k, Boolean(hits[k])])
+      seen.add(k)
+    }
+  }
+  for (const k of Object.keys(hits).sort()) {
+    if (!seen.has(k)) entries.push([k, Boolean(hits[k])])
+  }
+  return entries
+}
+
 function AttemptRow({ a, jobID, viewing }: { a: Attempt; jobID: number; viewing: boolean }) {
   const t = useT()
   const { locale } = useLocale()
@@ -639,6 +664,10 @@ function AttemptRow({ a, jobID, viewing }: { a: Attempt; jobID: number; viewing:
     a.ExitCode !== null ? t('job.attemptExit', { code: a.ExitCode }) : '',
     a.ErrorClass,
   ].filter(Boolean)
+  const hasPhases = (a.PrepareMS ?? 0) > 0 || (a.StepMS ?? 0) > 0 || (a.UploadMS ?? 0) > 0
+  const peakMem = a.PeakMemoryBytes ?? 0
+  const cacheEntries = orderedCacheHits(a.CacheHits)
+  const hasProfile = hasPhases || peakMem > 0 || cacheEntries.length > 0
   return (
     <BoxRow className={`${css.attempt} ${viewing ? css.attemptViewing ?? '' : ''}`} aria-current={viewing ? 'true' : undefined}>
       <StatusIcon state={a.Outcome || 'running'} tone={tone} label={outcome(a.Outcome, locale)} />
@@ -648,6 +677,7 @@ function AttemptRow({ a, jobID, viewing }: { a: Attempt; jobID: number; viewing:
           <Label variant={labelVariant(tone)} title={a.Outcome}>
             {outcome(a.Outcome, locale)}
           </Label>
+          {a.OOMKilled && <Label variant="danger">{t('job.attemptOOM')}</Label>}
           {a.Current && <Label variant="accent">{t('job.attemptCurrent')}</Label>}
         </div>
         <p className={css.attemptMeta}>
@@ -657,6 +687,29 @@ function AttemptRow({ a, jobID, viewing }: { a: Attempt; jobID: number; viewing:
           {meta.map((m) => t('list.separator') + m).join('')} <code>#{a.ID} · epoch {a.Epoch}</code>
         </p>
         {a.Message && <p className={css.attemptMsg}>{a.Message}</p>}
+        {hasProfile && (
+          <div className={css.attemptProfile}>
+            {hasPhases && (
+              <span className="num">
+                {t('job.attemptPhases', {
+                  prepare: formatPhaseMs(a.PrepareMS),
+                  step: formatPhaseMs(a.StepMS),
+                  upload: formatPhaseMs(a.UploadMS),
+                })}
+              </span>
+            )}
+            {peakMem > 0 && <span className="num">{t('job.attemptPeakMemory', { size: size(peakMem) })}</span>}
+            {cacheEntries.length > 0 && (
+              <span className={css.attemptCacheList}>
+                {cacheEntries.map(([kind, hit]) => (
+                  <Label key={kind} variant={hit ? 'success' : 'secondary'}>
+                    {t(hit ? 'job.cacheHit' : 'job.cacheMiss', { kind })}
+                  </Label>
+                ))}
+              </span>
+            )}
+          </div>
+        )}
       </div>
       <div className={css.attemptAction}>
         {viewing ? (

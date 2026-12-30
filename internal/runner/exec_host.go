@@ -22,11 +22,12 @@ const (
 
 // hostExec 直接在宿主机上以 Runner 的用户执行 step。
 type hostExec struct {
-	d         *attemptDirs
-	extraPath []string
-	network   bool          // job 的 network；为 false 时注入不可用的代理
-	proxy     ProxySettings // network: true 时注入的代理（[proxy.host]）
-	git       *hostGit
+	d               *attemptDirs
+	extraPath       []string
+	network         bool          // job 的 network；为 false 时注入不可用的代理
+	proxy           ProxySettings // network: true 时注入的代理（[proxy.host]）
+	git             *hostGit
+	peakMemoryBytes int64
 }
 
 func (h *hostExec) workspace() string                       { return h.d.ws }
@@ -80,6 +81,7 @@ func (h *hostExec) gitAccess(ctx context.Context, env map[string]string, workDir
 
 func (h *hostExec) prepare(context.Context, *runnerkit.LogShipper) error { return nil }
 func (h *hostExec) destroy(context.Context)                              {}
+func (h *hostExec) stats() execStats                                     { return execStats{peakMemoryBytes: h.peakMemoryBytes} }
 
 // joinRaw 用分隔符拼接 dir 和 rel，不做词法规整（filepath.Join 会 Clean，在文件系统解析符号链接之前就消掉 ..）：用于要与
 // 另一个进程（shell、git、libcurl）按同样的字节打开同一个文件的路径——PATH 项、NETRC、HOME、git --exec-path 的输出——由
@@ -159,5 +161,9 @@ func (h *hostExec) run(ctx context.Context, s stepSpec, out io.Writer) (int, err
 	}
 	dir := filepath.Join(h.d.ws, filepath.FromSlash(s.workDir))
 	argv[0] = resolveStepExe(argv[0], s.shell, s.env, dir)
-	return runStepCmd(ctx, argv, dir, envList(s.env), out)
+	code, peak, err := runStepCmd(ctx, argv, dir, envList(s.env), out)
+	if peak > h.peakMemoryBytes {
+		h.peakMemoryBytes = peak
+	}
+	return code, err
 }

@@ -951,3 +951,89 @@ func TestCloudCLITemplateFastIdleAndNetworkTierFlags(t *testing.T) {
 	}
 	assertNoSecretInAudit(t, e.db, "TOP-SECRET-NET")
 }
+
+func TestCloudCLICostModelAndUsageBreakdown(t *testing.T) {
+	e := newCloudTestEnv(t)
+
+	type templateResp struct {
+		OK       bool              `json:"ok"`
+		Template cloudTemplateJSON `json:"template"`
+	}
+	type usageResp struct {
+		OK           bool                  `json:"ok"`
+		CurrentMonth cloudMonthSummaryJSON `json:"current_month"`
+		MonthlyUsage []cloudUsageRowJSON   `json:"monthly_usage"`
+	}
+
+	pRes := runApp(t, e.configPath, `{"type":"service_account","private_key":"TOP-SECRET-COST"}`,
+		"cloud", "provider", "create", "--name", "gcp-cost-cli", "--project-id", "proj-cost", "--json")
+	if pRes.code != exitOK {
+		t.Fatalf("create provider 失败：%s %s", pRes.stdout, pRes.stderr)
+	}
+
+	create := runApp(t, e.configPath, "",
+		"cloud", "template", "create",
+		"--provider", "gcp-cost-cli", "--name", "win-cost",
+		"--platforms", "windows/amd64", "--executors", "host",
+		"--cpu", "4", "--memory-gib", "16",
+		"--hourly-cost-usd", "0.12",
+		"--os-license-cost", "0.046",
+		"--disk-monthly-cost", "0.1",
+		"--ephemeral-ip-cost", "0.005",
+		"--min-billing-seconds", "120",
+		"--machine-type", "n2d-standard-4", "--image", "projects/windows-cloud/global/images/family/windows-2022",
+		"--zones", "us-central1-a", "--json",
+	)
+	if create.code != exitOK {
+		t.Fatalf("create template 失败：code=%d stdout=%s stderr=%s", create.code, create.stdout, create.stderr)
+	}
+	tpl := decodeJSON[templateResp](t, create.stdout).Template
+	if tpl.OSLicensePerVCPUHourlyUSD != 0.046 || tpl.DiskGBMonthlyUSD != 0.1 || tpl.EphemeralIPHourlyUSD != 0.005 || tpl.MinBillingSeconds != 120 {
+		t.Fatalf("模板成本字段不符：%+v", tpl)
+	}
+
+	upd := runApp(t, e.configPath, "",
+		"cloud", "template", "update", "win-cost",
+		"--disk-monthly-cost", "0.17",
+		"--min-billing-seconds", "0",
+		"--json",
+	)
+	if upd.code != exitOK {
+		t.Fatalf("update template 失败：code=%d stdout=%s stderr=%s", upd.code, upd.stdout, upd.stderr)
+	}
+	tpl2 := decodeJSON[templateResp](t, upd.stdout).Template
+	if tpl2.DiskGBMonthlyUSD != 0.17 || tpl2.MinBillingSeconds != 0 || tpl2.OSLicensePerVCPUHourlyUSD != 0.046 {
+		t.Fatalf("更新后模板成本字段不符：%+v", tpl2)
+	}
+
+	getTxt := runApp(t, e.configPath, "", "cloud", "template", "get", "win-cost")
+	if getTxt.code != exitOK || !strings.Contains(getTxt.stdout, "授权 $0.0460/vCPU·h") || !strings.Contains(getTxt.stdout, "磁盘 $0.1700/GB·月") {
+		t.Fatalf("template get 文本输出缺少成本信息：%s", getTxt.stdout)
+	}
+
+	curMonth := time.Now().UTC().Format("2006-01")
+	if _, err := e.db.Exec(t.Context(), `INSERT INTO cloud_usage_monthly
+		(month, provider_kind, provider_name, template_name, spot, launches, failures, preemptions, jobs_executed,
+		 runtime_seconds, exec_seconds, compute_cost_usd, license_cost_usd, disk_cost_usd, ip_cost_usd, estimated_cost_usd)
+		VALUES ($1, 'gcp', 'gcp-cost-cli', 'win-cost', true, 4, 0, 1, 6, 1000, 750, 0.25, 0.10, 0.05, 0.02, 0.42)`, curMonth); err != nil {
+		t.Fatal(err)
+	}
+
+	usageJSON := runApp(t, e.configPath, "", "cloud", "usage", "--month", curMonth, "--json")
+	if usageJSON.code != exitOK {
+		t.Fatalf("cloud usage --json 失败：code=%d stdout=%s stderr=%s", usageJSON.code, usageJSON.stdout, usageJSON.stderr)
+	}
+	u := decodeJSON[usageResp](t, usageJSON.stdout)
+	if u.CurrentMonth.ExecSeconds != 750 || u.CurrentMonth.ExecEfficiencyPct != 75 ||
+		u.CurrentMonth.ComputeCostUSD != 0.25 || u.CurrentMonth.LicenseCostUSD != 0.10 ||
+		u.CurrentMonth.DiskCostUSD != 0.05 || u.CurrentMonth.IPCostUSD != 0.02 ||
+		len(u.MonthlyUsage) != 1 || u.MonthlyUsage[0].ExecEfficiencyPct != 75 {
+		t.Fatalf("cloud usage --json 输出不符：%+v", u)
+	}
+
+	usageTxt := runApp(t, e.configPath, "", "cloud", "usage", "--month", curMonth)
+	if usageTxt.code != exitOK || !strings.Contains(usageTxt.stdout, "有效率 75.0%") ||
+		!strings.Contains(usageTxt.stdout, "授权 $0.1000") || !strings.Contains(usageTxt.stdout, "磁盘 $0.0500") {
+		t.Fatalf("cloud usage 文本输出不符：%s", usageTxt.stdout)
+	}
+}

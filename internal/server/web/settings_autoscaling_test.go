@@ -890,3 +890,88 @@ func TestAutoscalingFastIdleAndNetworkTierForm(t *testing.T) {
 	}))
 	wantStatus(t, "调低 idle 低于已有 fast_idle", w, http.StatusUnprocessableEntity)
 }
+
+func TestAutoscalingTemplateCostModelAndUsageBreakdown(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+
+	wantRedirect(t, "创建云账号", e.post(e.alice, autoscalingURL+"/providers", url.Values{
+		"name":             {"gcp-cost-web"},
+		"kind":             {"gcp"},
+		"project_id":       {"proj-cost-web"},
+		"credentials_json": {`{"client_email":"sa@proj.iam.gserviceaccount.com","private_key":"k"}`},
+	}), autoscalingURL)
+	p0 := pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	provID := strconv.FormatInt(p0.Providers[0].ID, 10)
+
+	form := func(name string, extra url.Values) url.Values {
+		v := url.Values{
+			"provider_id":         {provID},
+			"name":                {name},
+			"pool":                {"default"},
+			"scale_mode":          {"auto"},
+			"platforms":           {"windows/amd64"},
+			"executors":           {"host"},
+			"cpu":                 {"4"},
+			"memory_gib":          {"16"},
+			"max_jobs":            {"1"},
+			"hourly_cost_usd":     {"0.12"},
+			"machine_type":        {"n2d-standard-4"},
+			"image":               {"projects/windows-cloud/global/images/family/windows-2022"},
+			"zones":               {"us-central1-a"},
+			"runner_download_url": {"https://example.com/kiln-runner.exe"},
+		}
+		maps.Copy(v, extra)
+		return v
+	}
+
+	// 负价格与负最低计费秒数拒绝
+	w := e.post(e.alice, autoscalingURL+"/templates", form("bad-cost", url.Values{
+		"os_license_per_vcpu_hourly_usd": {"-0.01"},
+		"min_billing_seconds":            {"-5"},
+	}))
+	wantStatus(t, "非法成本参数", w, http.StatusUnprocessableEntity)
+	pf := pageData[autoscalingPage](t, w.Body.String()).Form
+	if pf == nil || pf.Errors["os_license_per_vcpu_hourly_usd"].id != msgAutoscalingErrNonNeg || pf.Errors["min_billing_seconds"].id != msgAutoscalingErrIntMin {
+		t.Fatalf("成本表单校验错误不符：%+v", pf)
+	}
+
+	// 创建带拆项单价模板
+	flash := wantRedirect(t, "创建成本模板", e.post(e.alice, autoscalingURL+"/templates", form("win-cost", url.Values{
+		"os_license_per_vcpu_hourly_usd": {"0.046"},
+		"disk_gb_monthly_usd":            {"0.1"},
+		"ephemeral_ip_hourly_usd":        {"0.005"},
+		"min_billing_seconds":            {"120"},
+	})), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateCreated {
+		t.Fatalf("创建成本模板提示 = %+v", got)
+	}
+
+	curMonth := time.Now().UTC().Format("2006-01")
+	e.exec(`INSERT INTO cloud_usage_monthly
+		(month, provider_kind, provider_name, template_name, spot, launches, failures, preemptions, jobs_executed,
+		 runtime_seconds, exec_seconds, compute_cost_usd, license_cost_usd, disk_cost_usd, ip_cost_usd, estimated_cost_usd)
+		VALUES ($1, 'gcp', 'gcp-cost-web', 'win-cost', true, 2, 0, 0, 3, 1000, 800, 0.25, 0.12, 0.04, 0.01, 0.42)`, curMonth)
+
+	p := pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if !expect(t, "模板列表", p.Templates, len(p.Templates) == 1) {
+		return
+	}
+	tpl := p.Templates[0]
+	expect(t, "模板拆项单价", tpl,
+		tpl.OSLicensePerVCPUHourlyUSD == 0.046,
+		tpl.DiskGBMonthlyUSD == 0.1,
+		tpl.EphemeralIPHourlyUSD == 0.005,
+		tpl.MinBillingSeconds == 120)
+	expect(t, "当月拆项汇总", p.CurrentMonth,
+		p.CurrentMonth.RuntimeSeconds == 1000,
+		p.CurrentMonth.ExecSeconds == 800,
+		p.CurrentMonth.ComputeCostUSD == 0.25,
+		p.CurrentMonth.LicenseCostUSD == 0.12,
+		p.CurrentMonth.DiskCostUSD == 0.04,
+		p.CurrentMonth.IPCostUSD == 0.01)
+	if expect(t, "月度用量明细", p.MonthlyUsage, len(p.MonthlyUsage) == 1) {
+		u := p.MonthlyUsage[0]
+		expect(t, "月度明细拆项", u, u.ExecSeconds == 800, u.ComputeCostUSD == 0.25, u.LicenseCostUSD == 0.12, u.DiskCostUSD == 0.04, u.IPCostUSD == 0.01)
+	}
+}

@@ -755,3 +755,40 @@ func TestPlanSortPendingJobsByCreatedAtBeforeQueuedAt(t *testing.T) {
 		t.Fatalf("CreatedAt 更早的后继 job 应优先触发扩容：actions=%+v reasons=%+v", out.Actions, out.JobReasons)
 	}
 }
+
+func TestPlanEffectiveHourlyCostIncludesLicenseIPAndBootDisk(t *testing.T) {
+	t.Parallel()
+	now := testNow()
+
+	// 仅填 HourlyCostUSD 时等效小时成本与 HourlyCostUSD 完全一致。
+	base := linuxTemplate(1, 1, "base", 4, 8, 1, true, 0.20)
+	if got := base.EffectiveHourlyCostUSD(); got != 0.20 {
+		t.Fatalf("仅填 HourlyCostUSD 时 EffectiveHourlyCostUSD = %v，期望 0.20", got)
+	}
+
+	// 模板 A 裸算力更便宜（0.10），但叠加上 Windows 按核授权（4 * 0.046 = 0.184）+ 临时 IP（0.005）+ 系统盘（100 * 0.10 / 720 ≈ 0.01389）后高于模板 B（0.20）。
+	tplA := linuxTemplate(10, 1, "tpl-hidden-extras", 4, 8, 1, true, 0.10)
+	tplA.OSLicensePerVCPUHourlyUSD = 0.046
+	tplA.EphemeralIPHourlyUSD = 0.005
+	tplA.DiskGBMonthlyUSD = 0.10
+	tplA.BootDiskSizeGB = 100
+
+	tplB := linuxTemplate(20, 1, "tpl-all-in", 4, 8, 1, true, 0.20)
+
+	out := Plan(PlanInput{
+		GlobalEnabled:      true,
+		GlobalMaxInstances: 4,
+		Now:                now,
+		Providers:          []ProviderSnapshot{gcpProvider(1, true, 4)},
+		Templates:          []TemplateSnapshot{tplA, tplB},
+		PendingJobs: []PendingJob{{
+			ID: 1, RepoID: 100, RunID: 1,
+			CreatedAt: now.Add(-2 * time.Minute),
+			QueuedAt:  now.Add(-2 * time.Minute),
+			Req:       testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+		}},
+	})
+	if len(out.Actions) != 1 || out.Actions[0].TemplateID != tplB.ID {
+		t.Fatalf("计入 OS 授权/IP/系统盘等效单价后应优先选 tplB(%d)，实际 actions=%+v", tplB.ID, out.Actions)
+	}
+}

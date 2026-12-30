@@ -158,83 +158,97 @@ type ProviderInput struct {
 
 // CloudTemplate 表示持久化的弹性 Runner 规格模板。
 type CloudTemplate struct {
-	ID                      int64
-	ProviderID              int64
-	Name                    string
-	Pool                    string
-	ScaleMode               ScaleMode
-	Platforms               []string
-	Executors               []string
-	CPU                     float64
-	MemoryBytes             int64
-	MaxJobs                 int
-	Spot                    bool
-	HourlyCostUSD           float64
-	Priority                int
-	MaxInstances            int
-	QueueGraceSeconds       int
-	IdleTimeoutSeconds      int
-	FirstIdleTimeoutSeconds int
-	FastIdleTimeoutSeconds  int
-	MaxLifetimeSeconds      int
-	CacheDiskEnabled        bool
-	CacheDiskSizeGB         int
-	ConfigRevision          int64
-	ProviderConfig          json.RawMessage
-	CooldownUntil           *time.Time
-	LastError               string
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
+	ID                        int64
+	ProviderID                int64
+	Name                      string
+	Pool                      string
+	ScaleMode                 ScaleMode
+	Platforms                 []string
+	Executors                 []string
+	CPU                       float64
+	MemoryBytes               int64
+	MaxJobs                   int
+	Spot                      bool
+	HourlyCostUSD             float64
+	OSLicensePerVCPUHourlyUSD float64
+	DiskGBMonthlyUSD          float64
+	EphemeralIPHourlyUSD      float64
+	MinBillingSeconds         int
+	Priority                  int
+	MaxInstances              int
+	QueueGraceSeconds         int
+	IdleTimeoutSeconds        int
+	FirstIdleTimeoutSeconds   int
+	FastIdleTimeoutSeconds    int
+	MaxLifetimeSeconds        int
+	CacheDiskEnabled          bool
+	CacheDiskSizeGB           int
+	ConfigRevision            int64
+	ProviderConfig            json.RawMessage
+	CooldownUntil             *time.Time
+	LastError                 string
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
 }
 
 // TemplateInput 是创建或更新弹性模板的输入。
 type TemplateInput struct {
-	ProviderID              int64
-	Name                    string
-	Pool                    string
-	ScaleMode               ScaleMode
-	Platforms               []string
-	Executors               []string
-	CPU                     float64
-	MemoryBytes             int64
-	MaxJobs                 int
-	Spot                    bool
-	HourlyCostUSD           float64
-	Priority                int
-	MaxInstances            int
-	QueueGraceSeconds       int
-	IdleTimeoutSeconds      int
-	FirstIdleTimeoutSeconds int
-	FastIdleTimeoutSeconds  int
-	MaxLifetimeSeconds      int
-	CacheDiskEnabled        bool
-	CacheDiskSizeGB         int
-	ProviderConfig          json.RawMessage
+	ProviderID                int64
+	Name                      string
+	Pool                      string
+	ScaleMode                 ScaleMode
+	Platforms                 []string
+	Executors                 []string
+	CPU                       float64
+	MemoryBytes               int64
+	MaxJobs                   int
+	Spot                      bool
+	HourlyCostUSD             float64
+	OSLicensePerVCPUHourlyUSD float64
+	DiskGBMonthlyUSD          float64
+	EphemeralIPHourlyUSD      float64
+	MinBillingSeconds         int
+	Priority                  int
+	MaxInstances              int
+	QueueGraceSeconds         int
+	IdleTimeoutSeconds        int
+	FirstIdleTimeoutSeconds   int
+	FastIdleTimeoutSeconds    int
+	MaxLifetimeSeconds        int
+	CacheDiskEnabled          bool
+	CacheDiskSizeGB           int
+	ProviderConfig            json.RawMessage
 }
 
 // CloudInstance 表示持久化的云端弹性实例记录。
 type CloudInstance struct {
-	ID                int64
-	ProviderID        int64
-	TemplateID        int64
-	Name              string
-	Zone              string
-	ProviderRef       string
-	RequestID         string
-	RunnerID          *int64
-	CacheDiskID       *int64
-	CacheDiskName     string
-	State             InstanceState
-	Spot              bool
-	HourlyCostUSD     float64
-	TriggerReason     string
-	TerminationReason string
-	JobsExecuted      int
-	BilledReported    bool
-	CreatedAt         time.Time
-	BootedAt          *time.Time
-	TerminatedAt      *time.Time
-	LastError         string
+	ID                        int64
+	ProviderID                int64
+	TemplateID                int64
+	Name                      string
+	Zone                      string
+	ProviderRef               string
+	RequestID                 string
+	RunnerID                  *int64
+	CacheDiskID               *int64
+	CacheDiskName             string
+	State                     InstanceState
+	Spot                      bool
+	CPU                       float64
+	BootDiskSizeGB            int
+	HourlyCostUSD             float64
+	OSLicensePerVCPUHourlyUSD float64
+	DiskGBMonthlyUSD          float64
+	EphemeralIPHourlyUSD      float64
+	MinBillingSeconds         int
+	TriggerReason             string
+	TerminationReason         string
+	JobsExecuted              int
+	BilledReported            bool
+	CreatedAt                 time.Time
+	BootedAt                  *time.Time
+	TerminatedAt              *time.Time
+	LastError                 string
 }
 
 // CloudCacheDisk 表示持久化的云端缓存数据盘记录。
@@ -247,6 +261,7 @@ type CloudCacheDisk struct {
 	ProviderRef        string
 	SizeGB             int
 	DiskType           string
+	DiskGBMonthlyUSD   float64
 	State              CacheDiskState
 	AttachedInstanceID *int64
 	BootFailures       int
@@ -254,36 +269,44 @@ type CloudCacheDisk struct {
 	LastUsedAt         time.Time
 	CreatedAt          time.Time
 	DeletedAt          *time.Time
+	BilledReported     bool
 	LastError          string
 }
 
 // CreateCacheDiskInput 是为扩容实例创建新缓存数据盘意图的输入。
 type CreateCacheDiskInput struct {
-	ProviderID int64
-	TemplateID int64
-	InstanceID int64
-	Name       string
-	Zone       string
-	SizeGB     int
-	DiskType   string
+	ProviderID       int64
+	TemplateID       int64
+	InstanceID       int64
+	Name             string
+	Zone             string
+	SizeGB           int
+	DiskType         string
+	DiskGBMonthlyUSD float64
 }
 
 // CreateInstanceIntentInput 是创建云实例意图与绑定注册令牌的输入。
 type CreateInstanceIntentInput struct {
-	ProviderID               int64
-	TemplateID               int64
-	ExpectedProviderRevision int64
-	ExpectedTemplateRevision int64
-	Name                     string
-	Pool                     string
-	RequestID                string
-	Spot                     bool
-	HourlyCostUSD            float64
-	TriggerReason            string
-	EnrollTokenTTL           time.Duration
+	ProviderID                int64
+	TemplateID                int64
+	ExpectedProviderRevision  int64
+	ExpectedTemplateRevision  int64
+	Name                      string
+	Pool                      string
+	RequestID                 string
+	Spot                      bool
+	CPU                       float64
+	BootDiskSizeGB            int
+	HourlyCostUSD             float64
+	OSLicensePerVCPUHourlyUSD float64
+	DiskGBMonthlyUSD          float64
+	EphemeralIPHourlyUSD      float64
+	MinBillingSeconds         int
+	TriggerReason             string
+	EnrollTokenTTL            time.Duration
 }
 
-// MonthlyUsage 表示按月聚合的弹性算力用量与估算费用。
+// MonthlyUsage 表示按月聚合的弹性算力用量与拆项估算费用。
 type MonthlyUsage struct {
 	Month            string
 	ProviderKind     string
@@ -295,6 +318,11 @@ type MonthlyUsage struct {
 	Preemptions      int
 	JobsExecuted     int
 	RuntimeSeconds   int64
+	ExecSeconds      int64
+	ComputeCostUSD   float64
+	LicenseCostUSD   float64
+	DiskCostUSD      float64
+	IPCostUSD        float64
 	EstimatedCostUSD float64
 	UpdatedAt        time.Time
 }
@@ -310,5 +338,20 @@ type UsageReportInput struct {
 	Preempted        bool
 	JobsExecuted     int
 	RuntimeSeconds   int64
+	ExecSeconds      int64
+	ComputeCostUSD   float64
+	LicenseCostUSD   float64
+	DiskCostUSD      float64
+	IPCostUSD        float64
 	EstimatedCostUSD float64
+}
+
+// CacheDiskUsageReportInput 是终态缓存数据盘结算月度存储费用的输入。
+type CacheDiskUsageReportInput struct {
+	DiskID       int64
+	Month        string
+	ProviderKind string
+	ProviderName string
+	TemplateName string
+	Spot         bool
 }

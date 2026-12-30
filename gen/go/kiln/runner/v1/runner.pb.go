@@ -3819,15 +3819,25 @@ type CompleteRequest struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Ref     *AttemptRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
 	Outcome Outcome                `protobuf:"varint,2,opt,name=outcome,proto3,enum=kiln.runner.v1.Outcome" json:"outcome,omitempty"`
-	// user | timeout | infra.prepare | infra.fetch | infra.upload | infra.lost | infra.disk
+	// user | user.oom | timeout | infra.prepare | infra.fetch | infra.upload | infra.lost | infra.disk
 	ErrorClass string `protobuf:"bytes,3,opt,name=error_class,json=errorClass,proto3" json:"error_class,omitempty"`
 	ExitCode   int32  `protobuf:"varint,4,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
 	// 结果 manifest 的 digest（"sha256:…"），其中列出每个命名输出的 manifest。
 	ResultManifestDigest string  `protobuf:"bytes,5,opt,name=result_manifest_digest,json=resultManifestDigest,proto3" json:"result_manifest_digest,omitempty"`
 	Message              string  `protobuf:"bytes,6,opt,name=message,proto3" json:"message,omitempty"`
 	CpuSeconds           float64 `protobuf:"fixed64,7,opt,name=cpu_seconds,json=cpuSeconds,proto3" json:"cpu_seconds,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// 执行三阶段耗时（毫秒，单调时钟）。
+	PrepareMs int64 `protobuf:"varint,12,opt,name=prepare_ms,json=prepareMs,proto3" json:"prepare_ms,omitempty"`
+	StepMs    int64 `protobuf:"varint,13,opt,name=step_ms,json=stepMs,proto3" json:"step_ms,omitempty"`
+	UploadMs  int64 `protobuf:"varint,14,opt,name=upload_ms,json=uploadMs,proto3" json:"upload_ms,omitempty"`
+	// 执行期间观测到的内存峰值（字节）；不可得时为 0。
+	PeakMemoryBytes int64 `protobuf:"varint,15,opt,name=peak_memory_bytes,json=peakMemoryBytes,proto3" json:"peak_memory_bytes,omitempty"`
+	// 容器是否因内存超限（OOM）被系统终止。
+	OomKilled bool `protobuf:"varint,16,opt,name=oom_killed,json=oomKilled,proto3" json:"oom_killed,omitempty"`
+	// 本次 job 使用到的缓存命中情况（git / image / runtime / toolcache）。
+	CacheHits     map[string]bool `protobuf:"bytes,17,rep,name=cache_hits,json=cacheHits,proto3" json:"cache_hits,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CompleteRequest) Reset() {
@@ -3907,6 +3917,48 @@ func (x *CompleteRequest) GetCpuSeconds() float64 {
 		return x.CpuSeconds
 	}
 	return 0
+}
+
+func (x *CompleteRequest) GetPrepareMs() int64 {
+	if x != nil {
+		return x.PrepareMs
+	}
+	return 0
+}
+
+func (x *CompleteRequest) GetStepMs() int64 {
+	if x != nil {
+		return x.StepMs
+	}
+	return 0
+}
+
+func (x *CompleteRequest) GetUploadMs() int64 {
+	if x != nil {
+		return x.UploadMs
+	}
+	return 0
+}
+
+func (x *CompleteRequest) GetPeakMemoryBytes() int64 {
+	if x != nil {
+		return x.PeakMemoryBytes
+	}
+	return 0
+}
+
+func (x *CompleteRequest) GetOomKilled() bool {
+	if x != nil {
+		return x.OomKilled
+	}
+	return false
+}
+
+func (x *CompleteRequest) GetCacheHits() map[string]bool {
+	if x != nil {
+		return x.CacheHits
+	}
+	return nil
 }
 
 type CompleteResponse struct {
@@ -4371,7 +4423,7 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\x03ref\x18\x01 \x01(\v2\x1a.kiln.runner.v1.AttemptRefR\x03ref\x12\x18\n" +
 	"\adigests\x18\x02 \x03(\tR\adigests\"U\n" +
 	"\x17PrepareDownloadResponse\x12:\n" +
-	"\tdownloads\x18\x01 \x03(\v2\x1c.kiln.runner.v1.UploadTargetR\tdownloads\"\xed\x02\n" +
+	"\tdownloads\x18\x01 \x03(\v2\x1c.kiln.runner.v1.UploadTargetR\tdownloads\"\x9a\x05\n" +
 	"\x0fCompleteRequest\x12,\n" +
 	"\x03ref\x18\x01 \x01(\v2\x1a.kiln.runner.v1.AttemptRefR\x03ref\x121\n" +
 	"\aoutcome\x18\x02 \x01(\x0e2\x17.kiln.runner.v1.OutcomeR\aoutcome\x12\x1f\n" +
@@ -4381,7 +4433,19 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\x16result_manifest_digest\x18\x05 \x01(\tR\x14resultManifestDigest\x12\x18\n" +
 	"\amessage\x18\x06 \x01(\tR\amessage\x12\x1f\n" +
 	"\vcpu_seconds\x18\a \x01(\x01R\n" +
-	"cpuSecondsJ\x04\b\b\x10\tJ\x04\b\t\x10\n" +
+	"cpuSeconds\x12\x1d\n" +
+	"\n" +
+	"prepare_ms\x18\f \x01(\x03R\tprepareMs\x12\x17\n" +
+	"\astep_ms\x18\r \x01(\x03R\x06stepMs\x12\x1b\n" +
+	"\tupload_ms\x18\x0e \x01(\x03R\buploadMs\x12*\n" +
+	"\x11peak_memory_bytes\x18\x0f \x01(\x03R\x0fpeakMemoryBytes\x12\x1d\n" +
+	"\n" +
+	"oom_killed\x18\x10 \x01(\bR\toomKilled\x12M\n" +
+	"\n" +
+	"cache_hits\x18\x11 \x03(\v2..kiln.runner.v1.CompleteRequest.CacheHitsEntryR\tcacheHits\x1a<\n" +
+	"\x0eCacheHitsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01J\x04\b\b\x10\tJ\x04\b\t\x10\n" +
 	"J\x04\b\n" +
 	"\x10\vJ\x04\b\v\x10\fR\tai_reportR\vai_deliveryR\ragent_versionR\vagent_model\"\x12\n" +
 	"\x10CompleteResponse\"'\n" +
@@ -4433,7 +4497,7 @@ func file_kiln_runner_v1_runner_proto_rawDescGZIP() []byte {
 }
 
 var file_kiln_runner_v1_runner_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_kiln_runner_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 62)
+var file_kiln_runner_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 63)
 var file_kiln_runner_v1_runner_proto_goTypes = []any{
 	(Phase)(0),                       // 0: kiln.runner.v1.Phase
 	(Outcome)(0),                     // 1: kiln.runner.v1.Outcome
@@ -4499,6 +4563,7 @@ var file_kiln_runner_v1_runner_proto_goTypes = []any{
 	nil,                              // 61: kiln.runner.v1.JobSpec.EnvEntry
 	nil,                              // 62: kiln.runner.v1.FetchCredentialsResponse.SecretsEntry
 	nil,                              // 63: kiln.runner.v1.FetchSecretsResponse.SecretsEntry
+	nil,                              // 64: kiln.runner.v1.CompleteRequest.CacheHitsEntry
 }
 var file_kiln_runner_v1_runner_proto_depIdxs = []int32{
 	3,  // 0: kiln.runner.v1.RunnerState.free:type_name -> kiln.runner.v1.Resources
@@ -4555,38 +4620,39 @@ var file_kiln_runner_v1_runner_proto_depIdxs = []int32{
 	49, // 51: kiln.runner.v1.PrepareDownloadResponse.downloads:type_name -> kiln.runner.v1.UploadTarget
 	2,  // 52: kiln.runner.v1.CompleteRequest.ref:type_name -> kiln.runner.v1.AttemptRef
 	1,  // 53: kiln.runner.v1.CompleteRequest.outcome:type_name -> kiln.runner.v1.Outcome
-	3,  // 54: kiln.runner.v1.Capacity.ExecutorLimitsEntry.value:type_name -> kiln.runner.v1.Resources
-	13, // 55: kiln.runner.v1.RunnerService.Enroll:input_type -> kiln.runner.v1.EnrollRequest
-	15, // 56: kiln.runner.v1.RunnerService.Authenticate:input_type -> kiln.runner.v1.AuthenticateRequest
-	17, // 57: kiln.runner.v1.RunnerService.Acquire:input_type -> kiln.runner.v1.AcquireRequest
-	34, // 58: kiln.runner.v1.RunnerService.FetchCredentials:input_type -> kiln.runner.v1.FetchCredentialsRequest
-	36, // 59: kiln.runner.v1.RunnerService.FetchSecrets:input_type -> kiln.runner.v1.FetchSecretsRequest
-	38, // 60: kiln.runner.v1.RunnerService.IssueGitToken:input_type -> kiln.runner.v1.IssueGitTokenRequest
-	40, // 61: kiln.runner.v1.RunnerService.RevokeGitToken:input_type -> kiln.runner.v1.RevokeGitTokenRequest
-	42, // 62: kiln.runner.v1.RunnerService.Heartbeat:input_type -> kiln.runner.v1.HeartbeatRequest
-	45, // 63: kiln.runner.v1.RunnerService.AppendLog:input_type -> kiln.runner.v1.AppendLogRequest
-	48, // 64: kiln.runner.v1.RunnerService.PrepareUpload:input_type -> kiln.runner.v1.PrepareUploadRequest
-	51, // 65: kiln.runner.v1.RunnerService.PrepareDownload:input_type -> kiln.runner.v1.PrepareDownloadRequest
-	53, // 66: kiln.runner.v1.RunnerService.Complete:input_type -> kiln.runner.v1.CompleteRequest
-	55, // 67: kiln.runner.v1.RunnerService.Retire:input_type -> kiln.runner.v1.RetireRequest
-	14, // 68: kiln.runner.v1.RunnerService.Enroll:output_type -> kiln.runner.v1.EnrollResponse
-	16, // 69: kiln.runner.v1.RunnerService.Authenticate:output_type -> kiln.runner.v1.AuthenticateResponse
-	20, // 70: kiln.runner.v1.RunnerService.Acquire:output_type -> kiln.runner.v1.AcquireResponse
-	35, // 71: kiln.runner.v1.RunnerService.FetchCredentials:output_type -> kiln.runner.v1.FetchCredentialsResponse
-	37, // 72: kiln.runner.v1.RunnerService.FetchSecrets:output_type -> kiln.runner.v1.FetchSecretsResponse
-	39, // 73: kiln.runner.v1.RunnerService.IssueGitToken:output_type -> kiln.runner.v1.IssueGitTokenResponse
-	41, // 74: kiln.runner.v1.RunnerService.RevokeGitToken:output_type -> kiln.runner.v1.RevokeGitTokenResponse
-	44, // 75: kiln.runner.v1.RunnerService.Heartbeat:output_type -> kiln.runner.v1.HeartbeatResponse
-	46, // 76: kiln.runner.v1.RunnerService.AppendLog:output_type -> kiln.runner.v1.AppendLogResponse
-	50, // 77: kiln.runner.v1.RunnerService.PrepareUpload:output_type -> kiln.runner.v1.PrepareUploadResponse
-	52, // 78: kiln.runner.v1.RunnerService.PrepareDownload:output_type -> kiln.runner.v1.PrepareDownloadResponse
-	54, // 79: kiln.runner.v1.RunnerService.Complete:output_type -> kiln.runner.v1.CompleteResponse
-	56, // 80: kiln.runner.v1.RunnerService.Retire:output_type -> kiln.runner.v1.RetireResponse
-	68, // [68:81] is the sub-list for method output_type
-	55, // [55:68] is the sub-list for method input_type
-	55, // [55:55] is the sub-list for extension type_name
-	55, // [55:55] is the sub-list for extension extendee
-	0,  // [0:55] is the sub-list for field type_name
+	64, // 54: kiln.runner.v1.CompleteRequest.cache_hits:type_name -> kiln.runner.v1.CompleteRequest.CacheHitsEntry
+	3,  // 55: kiln.runner.v1.Capacity.ExecutorLimitsEntry.value:type_name -> kiln.runner.v1.Resources
+	13, // 56: kiln.runner.v1.RunnerService.Enroll:input_type -> kiln.runner.v1.EnrollRequest
+	15, // 57: kiln.runner.v1.RunnerService.Authenticate:input_type -> kiln.runner.v1.AuthenticateRequest
+	17, // 58: kiln.runner.v1.RunnerService.Acquire:input_type -> kiln.runner.v1.AcquireRequest
+	34, // 59: kiln.runner.v1.RunnerService.FetchCredentials:input_type -> kiln.runner.v1.FetchCredentialsRequest
+	36, // 60: kiln.runner.v1.RunnerService.FetchSecrets:input_type -> kiln.runner.v1.FetchSecretsRequest
+	38, // 61: kiln.runner.v1.RunnerService.IssueGitToken:input_type -> kiln.runner.v1.IssueGitTokenRequest
+	40, // 62: kiln.runner.v1.RunnerService.RevokeGitToken:input_type -> kiln.runner.v1.RevokeGitTokenRequest
+	42, // 63: kiln.runner.v1.RunnerService.Heartbeat:input_type -> kiln.runner.v1.HeartbeatRequest
+	45, // 64: kiln.runner.v1.RunnerService.AppendLog:input_type -> kiln.runner.v1.AppendLogRequest
+	48, // 65: kiln.runner.v1.RunnerService.PrepareUpload:input_type -> kiln.runner.v1.PrepareUploadRequest
+	51, // 66: kiln.runner.v1.RunnerService.PrepareDownload:input_type -> kiln.runner.v1.PrepareDownloadRequest
+	53, // 67: kiln.runner.v1.RunnerService.Complete:input_type -> kiln.runner.v1.CompleteRequest
+	55, // 68: kiln.runner.v1.RunnerService.Retire:input_type -> kiln.runner.v1.RetireRequest
+	14, // 69: kiln.runner.v1.RunnerService.Enroll:output_type -> kiln.runner.v1.EnrollResponse
+	16, // 70: kiln.runner.v1.RunnerService.Authenticate:output_type -> kiln.runner.v1.AuthenticateResponse
+	20, // 71: kiln.runner.v1.RunnerService.Acquire:output_type -> kiln.runner.v1.AcquireResponse
+	35, // 72: kiln.runner.v1.RunnerService.FetchCredentials:output_type -> kiln.runner.v1.FetchCredentialsResponse
+	37, // 73: kiln.runner.v1.RunnerService.FetchSecrets:output_type -> kiln.runner.v1.FetchSecretsResponse
+	39, // 74: kiln.runner.v1.RunnerService.IssueGitToken:output_type -> kiln.runner.v1.IssueGitTokenResponse
+	41, // 75: kiln.runner.v1.RunnerService.RevokeGitToken:output_type -> kiln.runner.v1.RevokeGitTokenResponse
+	44, // 76: kiln.runner.v1.RunnerService.Heartbeat:output_type -> kiln.runner.v1.HeartbeatResponse
+	46, // 77: kiln.runner.v1.RunnerService.AppendLog:output_type -> kiln.runner.v1.AppendLogResponse
+	50, // 78: kiln.runner.v1.RunnerService.PrepareUpload:output_type -> kiln.runner.v1.PrepareUploadResponse
+	52, // 79: kiln.runner.v1.RunnerService.PrepareDownload:output_type -> kiln.runner.v1.PrepareDownloadResponse
+	54, // 80: kiln.runner.v1.RunnerService.Complete:output_type -> kiln.runner.v1.CompleteResponse
+	56, // 81: kiln.runner.v1.RunnerService.Retire:output_type -> kiln.runner.v1.RetireResponse
+	69, // [69:82] is the sub-list for method output_type
+	56, // [56:69] is the sub-list for method input_type
+	56, // [56:56] is the sub-list for extension type_name
+	56, // [56:56] is the sub-list for extension extendee
+	0,  // [0:56] is the sub-list for field type_name
 }
 
 func init() { file_kiln_runner_v1_runner_proto_init() }
@@ -4600,7 +4666,7 @@ func file_kiln_runner_v1_runner_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kiln_runner_v1_runner_proto_rawDesc), len(file_kiln_runner_v1_runner_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   62,
+			NumMessages:   63,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

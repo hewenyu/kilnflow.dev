@@ -3632,20 +3632,26 @@ func (x *GetRunResponse) GetViewedRerun() int32 {
 }
 
 type JobAttempt struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	N             int32                  `protobuf:"varint,2,opt,name=n,proto3" json:"n,omitempty"`
-	Epoch         int64                  `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Runner        string                 `protobuf:"bytes,4,opt,name=runner,proto3" json:"runner,omitempty"`
-	Outcome       string                 `protobuf:"bytes,5,opt,name=outcome,proto3" json:"outcome,omitempty"`
-	ErrorClass    string                 `protobuf:"bytes,6,opt,name=error_class,json=errorClass,proto3" json:"error_class,omitempty"`
-	Message       string                 `protobuf:"bytes,7,opt,name=message,proto3" json:"message,omitempty"`
-	ExitCode      *int32                 `protobuf:"varint,8,opt,name=exit_code,json=exitCode,proto3,oneof" json:"exit_code,omitempty"`
-	StartedAt     int64                  `protobuf:"varint,9,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
-	FinishedAt    int64                  `protobuf:"varint,10,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
-	Current       bool                   `protobuf:"varint,11,opt,name=current,proto3" json:"current,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Id              int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	N               int32                  `protobuf:"varint,2,opt,name=n,proto3" json:"n,omitempty"`
+	Epoch           int64                  `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	Runner          string                 `protobuf:"bytes,4,opt,name=runner,proto3" json:"runner,omitempty"`
+	Outcome         string                 `protobuf:"bytes,5,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	ErrorClass      string                 `protobuf:"bytes,6,opt,name=error_class,json=errorClass,proto3" json:"error_class,omitempty"`
+	Message         string                 `protobuf:"bytes,7,opt,name=message,proto3" json:"message,omitempty"`
+	ExitCode        *int32                 `protobuf:"varint,8,opt,name=exit_code,json=exitCode,proto3,oneof" json:"exit_code,omitempty"`
+	StartedAt       int64                  `protobuf:"varint,9,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	FinishedAt      int64                  `protobuf:"varint,10,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
+	Current         bool                   `protobuf:"varint,11,opt,name=current,proto3" json:"current,omitempty"`
+	PrepareMs       int64                  `protobuf:"varint,12,opt,name=prepare_ms,json=prepareMs,proto3" json:"prepare_ms,omitempty"`
+	StepMs          int64                  `protobuf:"varint,13,opt,name=step_ms,json=stepMs,proto3" json:"step_ms,omitempty"`
+	UploadMs        int64                  `protobuf:"varint,14,opt,name=upload_ms,json=uploadMs,proto3" json:"upload_ms,omitempty"`
+	PeakMemoryBytes int64                  `protobuf:"varint,15,opt,name=peak_memory_bytes,json=peakMemoryBytes,proto3" json:"peak_memory_bytes,omitempty"`
+	OomKilled       bool                   `protobuf:"varint,16,opt,name=oom_killed,json=oomKilled,proto3" json:"oom_killed,omitempty"`
+	CacheHits       map[string]bool        `protobuf:"bytes,17,rep,name=cache_hits,json=cacheHits,proto3" json:"cache_hits,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *JobAttempt) Reset() {
@@ -3753,6 +3759,48 @@ func (x *JobAttempt) GetCurrent() bool {
 		return x.Current
 	}
 	return false
+}
+
+func (x *JobAttempt) GetPrepareMs() int64 {
+	if x != nil {
+		return x.PrepareMs
+	}
+	return 0
+}
+
+func (x *JobAttempt) GetStepMs() int64 {
+	if x != nil {
+		return x.StepMs
+	}
+	return 0
+}
+
+func (x *JobAttempt) GetUploadMs() int64 {
+	if x != nil {
+		return x.UploadMs
+	}
+	return 0
+}
+
+func (x *JobAttempt) GetPeakMemoryBytes() int64 {
+	if x != nil {
+		return x.PeakMemoryBytes
+	}
+	return 0
+}
+
+func (x *JobAttempt) GetOomKilled() bool {
+	if x != nil {
+		return x.OomKilled
+	}
+	return false
+}
+
+func (x *JobAttempt) GetCacheHits() map[string]bool {
+	if x != nil {
+		return x.CacheHits
+	}
+	return nil
 }
 
 type QueuePosition struct {
@@ -8689,6 +8737,11 @@ type CloudMonthSummary struct {
 	Preemptions      int32                  `protobuf:"varint,5,opt,name=preemptions,proto3" json:"preemptions,omitempty"`
 	RuntimeSeconds   int64                  `protobuf:"varint,6,opt,name=runtime_seconds,json=runtimeSeconds,proto3" json:"runtime_seconds,omitempty"`
 	EstimatedCostUsd float64                `protobuf:"fixed64,7,opt,name=estimated_cost_usd,json=estimatedCostUsd,proto3" json:"estimated_cost_usd,omitempty"`
+	ExecSeconds      int64                  `protobuf:"varint,8,opt,name=exec_seconds,json=execSeconds,proto3" json:"exec_seconds,omitempty"`
+	ComputeCostUsd   float64                `protobuf:"fixed64,9,opt,name=compute_cost_usd,json=computeCostUsd,proto3" json:"compute_cost_usd,omitempty"`
+	LicenseCostUsd   float64                `protobuf:"fixed64,10,opt,name=license_cost_usd,json=licenseCostUsd,proto3" json:"license_cost_usd,omitempty"`
+	DiskCostUsd      float64                `protobuf:"fixed64,11,opt,name=disk_cost_usd,json=diskCostUsd,proto3" json:"disk_cost_usd,omitempty"`
+	IpCostUsd        float64                `protobuf:"fixed64,12,opt,name=ip_cost_usd,json=ipCostUsd,proto3" json:"ip_cost_usd,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -8768,6 +8821,41 @@ func (x *CloudMonthSummary) GetRuntimeSeconds() int64 {
 func (x *CloudMonthSummary) GetEstimatedCostUsd() float64 {
 	if x != nil {
 		return x.EstimatedCostUsd
+	}
+	return 0
+}
+
+func (x *CloudMonthSummary) GetExecSeconds() int64 {
+	if x != nil {
+		return x.ExecSeconds
+	}
+	return 0
+}
+
+func (x *CloudMonthSummary) GetComputeCostUsd() float64 {
+	if x != nil {
+		return x.ComputeCostUsd
+	}
+	return 0
+}
+
+func (x *CloudMonthSummary) GetLicenseCostUsd() float64 {
+	if x != nil {
+		return x.LicenseCostUsd
+	}
+	return 0
+}
+
+func (x *CloudMonthSummary) GetDiskCostUsd() float64 {
+	if x != nil {
+		return x.DiskCostUsd
+	}
+	return 0
+}
+
+func (x *CloudMonthSummary) GetIpCostUsd() float64 {
+	if x != nil {
+		return x.IpCostUsd
 	}
 	return 0
 }
@@ -10347,47 +10435,51 @@ func (x *DeleteCloudProviderResponse) GetName() string {
 }
 
 type CloudTemplate struct {
-	state                   protoimpl.MessageState `protogen:"open.v1"`
-	Id                      int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	ProviderId              int64                  `protobuf:"varint,2,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
-	ProviderName            string                 `protobuf:"bytes,3,opt,name=provider_name,json=providerName,proto3" json:"provider_name,omitempty"`
-	ProviderKind            string                 `protobuf:"bytes,4,opt,name=provider_kind,json=providerKind,proto3" json:"provider_kind,omitempty"`
-	Name                    string                 `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`
-	Pool                    string                 `protobuf:"bytes,6,opt,name=pool,proto3" json:"pool,omitempty"`
-	ScaleMode               string                 `protobuf:"bytes,7,opt,name=scale_mode,json=scaleMode,proto3" json:"scale_mode,omitempty"`
-	Platforms               []string               `protobuf:"bytes,8,rep,name=platforms,proto3" json:"platforms,omitempty"`
-	Executors               []string               `protobuf:"bytes,9,rep,name=executors,proto3" json:"executors,omitempty"`
-	Cpu                     float64                `protobuf:"fixed64,10,opt,name=cpu,proto3" json:"cpu,omitempty"`
-	MemoryBytes             int64                  `protobuf:"varint,11,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
-	MaxJobs                 int32                  `protobuf:"varint,12,opt,name=max_jobs,json=maxJobs,proto3" json:"max_jobs,omitempty"`
-	Spot                    bool                   `protobuf:"varint,13,opt,name=spot,proto3" json:"spot,omitempty"`
-	HourlyCostUsd           float64                `protobuf:"fixed64,14,opt,name=hourly_cost_usd,json=hourlyCostUsd,proto3" json:"hourly_cost_usd,omitempty"`
-	Priority                int32                  `protobuf:"varint,15,opt,name=priority,proto3" json:"priority,omitempty"`
-	MaxInstances            int32                  `protobuf:"varint,16,opt,name=max_instances,json=maxInstances,proto3" json:"max_instances,omitempty"`
-	QueueGraceSeconds       int32                  `protobuf:"varint,17,opt,name=queue_grace_seconds,json=queueGraceSeconds,proto3" json:"queue_grace_seconds,omitempty"`
-	IdleTimeoutSeconds      int32                  `protobuf:"varint,18,opt,name=idle_timeout_seconds,json=idleTimeoutSeconds,proto3" json:"idle_timeout_seconds,omitempty"`
-	FirstIdleTimeoutSeconds int32                  `protobuf:"varint,19,opt,name=first_idle_timeout_seconds,json=firstIdleTimeoutSeconds,proto3" json:"first_idle_timeout_seconds,omitempty"`
-	MaxLifetimeSeconds      int32                  `protobuf:"varint,20,opt,name=max_lifetime_seconds,json=maxLifetimeSeconds,proto3" json:"max_lifetime_seconds,omitempty"`
-	MachineType             string                 `protobuf:"bytes,21,opt,name=machine_type,json=machineType,proto3" json:"machine_type,omitempty"`
-	Image                   string                 `protobuf:"bytes,22,opt,name=image,proto3" json:"image,omitempty"`
-	DiskSizeGb              int64                  `protobuf:"varint,23,opt,name=disk_size_gb,json=diskSizeGb,proto3" json:"disk_size_gb,omitempty"`
-	DiskType                string                 `protobuf:"bytes,24,opt,name=disk_type,json=diskType,proto3" json:"disk_type,omitempty"`
-	Zones                   []string               `protobuf:"bytes,25,rep,name=zones,proto3" json:"zones,omitempty"`
-	ExternalIp              bool                   `protobuf:"varint,26,opt,name=external_ip,json=externalIp,proto3" json:"external_ip,omitempty"`
-	RunnerDownloadUrl       string                 `protobuf:"bytes,27,opt,name=runner_download_url,json=runnerDownloadUrl,proto3" json:"runner_download_url,omitempty"`
-	StartupExtra            string                 `protobuf:"bytes,28,opt,name=startup_extra,json=startupExtra,proto3" json:"startup_extra,omitempty"`
-	NetworkTags             []string               `protobuf:"bytes,29,rep,name=network_tags,json=networkTags,proto3" json:"network_tags,omitempty"`
-	CooldownUntil           int64                  `protobuf:"varint,30,opt,name=cooldown_until,json=cooldownUntil,proto3" json:"cooldown_until,omitempty"`
-	LastError               string                 `protobuf:"bytes,31,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
-	CreatedAt               int64                  `protobuf:"varint,32,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	UpdatedAt               int64                  `protobuf:"varint,33,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	CacheDiskEnabled        bool                   `protobuf:"varint,34,opt,name=cache_disk_enabled,json=cacheDiskEnabled,proto3" json:"cache_disk_enabled,omitempty"`
-	CacheDiskSizeGb         int32                  `protobuf:"varint,35,opt,name=cache_disk_size_gb,json=cacheDiskSizeGb,proto3" json:"cache_disk_size_gb,omitempty"`
-	CacheDiskType           string                 `protobuf:"bytes,36,opt,name=cache_disk_type,json=cacheDiskType,proto3" json:"cache_disk_type,omitempty"`
-	FastIdleTimeoutSeconds  int32                  `protobuf:"varint,37,opt,name=fast_idle_timeout_seconds,json=fastIdleTimeoutSeconds,proto3" json:"fast_idle_timeout_seconds,omitempty"`
-	NetworkTier             string                 `protobuf:"bytes,38,opt,name=network_tier,json=networkTier,proto3" json:"network_tier,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	Id                        int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	ProviderId                int64                  `protobuf:"varint,2,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	ProviderName              string                 `protobuf:"bytes,3,opt,name=provider_name,json=providerName,proto3" json:"provider_name,omitempty"`
+	ProviderKind              string                 `protobuf:"bytes,4,opt,name=provider_kind,json=providerKind,proto3" json:"provider_kind,omitempty"`
+	Name                      string                 `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`
+	Pool                      string                 `protobuf:"bytes,6,opt,name=pool,proto3" json:"pool,omitempty"`
+	ScaleMode                 string                 `protobuf:"bytes,7,opt,name=scale_mode,json=scaleMode,proto3" json:"scale_mode,omitempty"`
+	Platforms                 []string               `protobuf:"bytes,8,rep,name=platforms,proto3" json:"platforms,omitempty"`
+	Executors                 []string               `protobuf:"bytes,9,rep,name=executors,proto3" json:"executors,omitempty"`
+	Cpu                       float64                `protobuf:"fixed64,10,opt,name=cpu,proto3" json:"cpu,omitempty"`
+	MemoryBytes               int64                  `protobuf:"varint,11,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	MaxJobs                   int32                  `protobuf:"varint,12,opt,name=max_jobs,json=maxJobs,proto3" json:"max_jobs,omitempty"`
+	Spot                      bool                   `protobuf:"varint,13,opt,name=spot,proto3" json:"spot,omitempty"`
+	HourlyCostUsd             float64                `protobuf:"fixed64,14,opt,name=hourly_cost_usd,json=hourlyCostUsd,proto3" json:"hourly_cost_usd,omitempty"`
+	Priority                  int32                  `protobuf:"varint,15,opt,name=priority,proto3" json:"priority,omitempty"`
+	MaxInstances              int32                  `protobuf:"varint,16,opt,name=max_instances,json=maxInstances,proto3" json:"max_instances,omitempty"`
+	QueueGraceSeconds         int32                  `protobuf:"varint,17,opt,name=queue_grace_seconds,json=queueGraceSeconds,proto3" json:"queue_grace_seconds,omitempty"`
+	IdleTimeoutSeconds        int32                  `protobuf:"varint,18,opt,name=idle_timeout_seconds,json=idleTimeoutSeconds,proto3" json:"idle_timeout_seconds,omitempty"`
+	FirstIdleTimeoutSeconds   int32                  `protobuf:"varint,19,opt,name=first_idle_timeout_seconds,json=firstIdleTimeoutSeconds,proto3" json:"first_idle_timeout_seconds,omitempty"`
+	MaxLifetimeSeconds        int32                  `protobuf:"varint,20,opt,name=max_lifetime_seconds,json=maxLifetimeSeconds,proto3" json:"max_lifetime_seconds,omitempty"`
+	MachineType               string                 `protobuf:"bytes,21,opt,name=machine_type,json=machineType,proto3" json:"machine_type,omitempty"`
+	Image                     string                 `protobuf:"bytes,22,opt,name=image,proto3" json:"image,omitempty"`
+	DiskSizeGb                int64                  `protobuf:"varint,23,opt,name=disk_size_gb,json=diskSizeGb,proto3" json:"disk_size_gb,omitempty"`
+	DiskType                  string                 `protobuf:"bytes,24,opt,name=disk_type,json=diskType,proto3" json:"disk_type,omitempty"`
+	Zones                     []string               `protobuf:"bytes,25,rep,name=zones,proto3" json:"zones,omitempty"`
+	ExternalIp                bool                   `protobuf:"varint,26,opt,name=external_ip,json=externalIp,proto3" json:"external_ip,omitempty"`
+	RunnerDownloadUrl         string                 `protobuf:"bytes,27,opt,name=runner_download_url,json=runnerDownloadUrl,proto3" json:"runner_download_url,omitempty"`
+	StartupExtra              string                 `protobuf:"bytes,28,opt,name=startup_extra,json=startupExtra,proto3" json:"startup_extra,omitempty"`
+	NetworkTags               []string               `protobuf:"bytes,29,rep,name=network_tags,json=networkTags,proto3" json:"network_tags,omitempty"`
+	CooldownUntil             int64                  `protobuf:"varint,30,opt,name=cooldown_until,json=cooldownUntil,proto3" json:"cooldown_until,omitempty"`
+	LastError                 string                 `protobuf:"bytes,31,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
+	CreatedAt                 int64                  `protobuf:"varint,32,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt                 int64                  `protobuf:"varint,33,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	CacheDiskEnabled          bool                   `protobuf:"varint,34,opt,name=cache_disk_enabled,json=cacheDiskEnabled,proto3" json:"cache_disk_enabled,omitempty"`
+	CacheDiskSizeGb           int32                  `protobuf:"varint,35,opt,name=cache_disk_size_gb,json=cacheDiskSizeGb,proto3" json:"cache_disk_size_gb,omitempty"`
+	CacheDiskType             string                 `protobuf:"bytes,36,opt,name=cache_disk_type,json=cacheDiskType,proto3" json:"cache_disk_type,omitempty"`
+	FastIdleTimeoutSeconds    int32                  `protobuf:"varint,37,opt,name=fast_idle_timeout_seconds,json=fastIdleTimeoutSeconds,proto3" json:"fast_idle_timeout_seconds,omitempty"`
+	NetworkTier               string                 `protobuf:"bytes,38,opt,name=network_tier,json=networkTier,proto3" json:"network_tier,omitempty"`
+	OsLicensePerVcpuHourlyUsd float64                `protobuf:"fixed64,39,opt,name=os_license_per_vcpu_hourly_usd,json=osLicensePerVcpuHourlyUsd,proto3" json:"os_license_per_vcpu_hourly_usd,omitempty"`
+	DiskGbMonthlyUsd          float64                `protobuf:"fixed64,40,opt,name=disk_gb_monthly_usd,json=diskGbMonthlyUsd,proto3" json:"disk_gb_monthly_usd,omitempty"`
+	EphemeralIpHourlyUsd      float64                `protobuf:"fixed64,41,opt,name=ephemeral_ip_hourly_usd,json=ephemeralIpHourlyUsd,proto3" json:"ephemeral_ip_hourly_usd,omitempty"`
+	MinBillingSeconds         int32                  `protobuf:"varint,42,opt,name=min_billing_seconds,json=minBillingSeconds,proto3" json:"min_billing_seconds,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *CloudTemplate) Reset() {
@@ -10686,6 +10778,34 @@ func (x *CloudTemplate) GetNetworkTier() string {
 	return ""
 }
 
+func (x *CloudTemplate) GetOsLicensePerVcpuHourlyUsd() float64 {
+	if x != nil {
+		return x.OsLicensePerVcpuHourlyUsd
+	}
+	return 0
+}
+
+func (x *CloudTemplate) GetDiskGbMonthlyUsd() float64 {
+	if x != nil {
+		return x.DiskGbMonthlyUsd
+	}
+	return 0
+}
+
+func (x *CloudTemplate) GetEphemeralIpHourlyUsd() float64 {
+	if x != nil {
+		return x.EphemeralIpHourlyUsd
+	}
+	return 0
+}
+
+func (x *CloudTemplate) GetMinBillingSeconds() int32 {
+	if x != nil {
+		return x.MinBillingSeconds
+	}
+	return 0
+}
+
 type ListCloudTemplatesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ProviderId    int64                  `protobuf:"varint,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
@@ -10879,41 +10999,45 @@ func (x *GetCloudTemplateResponse) GetTemplate() *CloudTemplate {
 }
 
 type CreateCloudTemplateRequest struct {
-	state                   protoimpl.MessageState `protogen:"open.v1"`
-	ProviderId              int64                  `protobuf:"varint,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
-	ProviderName            string                 `protobuf:"bytes,2,opt,name=provider_name,json=providerName,proto3" json:"provider_name,omitempty"`
-	Name                    string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	Pool                    string                 `protobuf:"bytes,4,opt,name=pool,proto3" json:"pool,omitempty"`
-	ScaleMode               string                 `protobuf:"bytes,5,opt,name=scale_mode,json=scaleMode,proto3" json:"scale_mode,omitempty"`
-	Platforms               []string               `protobuf:"bytes,6,rep,name=platforms,proto3" json:"platforms,omitempty"`
-	Executors               []string               `protobuf:"bytes,7,rep,name=executors,proto3" json:"executors,omitempty"`
-	Cpu                     float64                `protobuf:"fixed64,8,opt,name=cpu,proto3" json:"cpu,omitempty"`
-	MemoryBytes             int64                  `protobuf:"varint,9,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
-	MaxJobs                 *int32                 `protobuf:"varint,10,opt,name=max_jobs,json=maxJobs,proto3,oneof" json:"max_jobs,omitempty"`
-	Spot                    *bool                  `protobuf:"varint,11,opt,name=spot,proto3,oneof" json:"spot,omitempty"`
-	HourlyCostUsd           float64                `protobuf:"fixed64,12,opt,name=hourly_cost_usd,json=hourlyCostUsd,proto3" json:"hourly_cost_usd,omitempty"`
-	Priority                *int32                 `protobuf:"varint,13,opt,name=priority,proto3,oneof" json:"priority,omitempty"`
-	MaxInstances            *int32                 `protobuf:"varint,14,opt,name=max_instances,json=maxInstances,proto3,oneof" json:"max_instances,omitempty"`
-	QueueGraceSeconds       *int32                 `protobuf:"varint,15,opt,name=queue_grace_seconds,json=queueGraceSeconds,proto3,oneof" json:"queue_grace_seconds,omitempty"`
-	IdleTimeoutSeconds      *int32                 `protobuf:"varint,16,opt,name=idle_timeout_seconds,json=idleTimeoutSeconds,proto3,oneof" json:"idle_timeout_seconds,omitempty"`
-	FirstIdleTimeoutSeconds *int32                 `protobuf:"varint,17,opt,name=first_idle_timeout_seconds,json=firstIdleTimeoutSeconds,proto3,oneof" json:"first_idle_timeout_seconds,omitempty"`
-	MaxLifetimeSeconds      *int32                 `protobuf:"varint,18,opt,name=max_lifetime_seconds,json=maxLifetimeSeconds,proto3,oneof" json:"max_lifetime_seconds,omitempty"`
-	MachineType             string                 `protobuf:"bytes,19,opt,name=machine_type,json=machineType,proto3" json:"machine_type,omitempty"`
-	Image                   string                 `protobuf:"bytes,20,opt,name=image,proto3" json:"image,omitempty"`
-	DiskSizeGb              *int64                 `protobuf:"varint,21,opt,name=disk_size_gb,json=diskSizeGb,proto3,oneof" json:"disk_size_gb,omitempty"`
-	DiskType                string                 `protobuf:"bytes,22,opt,name=disk_type,json=diskType,proto3" json:"disk_type,omitempty"`
-	Zones                   []string               `protobuf:"bytes,23,rep,name=zones,proto3" json:"zones,omitempty"`
-	ExternalIp              *bool                  `protobuf:"varint,24,opt,name=external_ip,json=externalIp,proto3,oneof" json:"external_ip,omitempty"`
-	RunnerDownloadUrl       string                 `protobuf:"bytes,25,opt,name=runner_download_url,json=runnerDownloadUrl,proto3" json:"runner_download_url,omitempty"`
-	StartupExtra            string                 `protobuf:"bytes,26,opt,name=startup_extra,json=startupExtra,proto3" json:"startup_extra,omitempty"`
-	NetworkTags             []string               `protobuf:"bytes,27,rep,name=network_tags,json=networkTags,proto3" json:"network_tags,omitempty"`
-	CacheDiskEnabled        bool                   `protobuf:"varint,28,opt,name=cache_disk_enabled,json=cacheDiskEnabled,proto3" json:"cache_disk_enabled,omitempty"`
-	CacheDiskSizeGb         *int32                 `protobuf:"varint,29,opt,name=cache_disk_size_gb,json=cacheDiskSizeGb,proto3,oneof" json:"cache_disk_size_gb,omitempty"`
-	CacheDiskType           string                 `protobuf:"bytes,30,opt,name=cache_disk_type,json=cacheDiskType,proto3" json:"cache_disk_type,omitempty"`
-	FastIdleTimeoutSeconds  *int32                 `protobuf:"varint,31,opt,name=fast_idle_timeout_seconds,json=fastIdleTimeoutSeconds,proto3,oneof" json:"fast_idle_timeout_seconds,omitempty"`
-	NetworkTier             string                 `protobuf:"bytes,32,opt,name=network_tier,json=networkTier,proto3" json:"network_tier,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId                int64                  `protobuf:"varint,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	ProviderName              string                 `protobuf:"bytes,2,opt,name=provider_name,json=providerName,proto3" json:"provider_name,omitempty"`
+	Name                      string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	Pool                      string                 `protobuf:"bytes,4,opt,name=pool,proto3" json:"pool,omitempty"`
+	ScaleMode                 string                 `protobuf:"bytes,5,opt,name=scale_mode,json=scaleMode,proto3" json:"scale_mode,omitempty"`
+	Platforms                 []string               `protobuf:"bytes,6,rep,name=platforms,proto3" json:"platforms,omitempty"`
+	Executors                 []string               `protobuf:"bytes,7,rep,name=executors,proto3" json:"executors,omitempty"`
+	Cpu                       float64                `protobuf:"fixed64,8,opt,name=cpu,proto3" json:"cpu,omitempty"`
+	MemoryBytes               int64                  `protobuf:"varint,9,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	MaxJobs                   *int32                 `protobuf:"varint,10,opt,name=max_jobs,json=maxJobs,proto3,oneof" json:"max_jobs,omitempty"`
+	Spot                      *bool                  `protobuf:"varint,11,opt,name=spot,proto3,oneof" json:"spot,omitempty"`
+	HourlyCostUsd             float64                `protobuf:"fixed64,12,opt,name=hourly_cost_usd,json=hourlyCostUsd,proto3" json:"hourly_cost_usd,omitempty"`
+	Priority                  *int32                 `protobuf:"varint,13,opt,name=priority,proto3,oneof" json:"priority,omitempty"`
+	MaxInstances              *int32                 `protobuf:"varint,14,opt,name=max_instances,json=maxInstances,proto3,oneof" json:"max_instances,omitempty"`
+	QueueGraceSeconds         *int32                 `protobuf:"varint,15,opt,name=queue_grace_seconds,json=queueGraceSeconds,proto3,oneof" json:"queue_grace_seconds,omitempty"`
+	IdleTimeoutSeconds        *int32                 `protobuf:"varint,16,opt,name=idle_timeout_seconds,json=idleTimeoutSeconds,proto3,oneof" json:"idle_timeout_seconds,omitempty"`
+	FirstIdleTimeoutSeconds   *int32                 `protobuf:"varint,17,opt,name=first_idle_timeout_seconds,json=firstIdleTimeoutSeconds,proto3,oneof" json:"first_idle_timeout_seconds,omitempty"`
+	MaxLifetimeSeconds        *int32                 `protobuf:"varint,18,opt,name=max_lifetime_seconds,json=maxLifetimeSeconds,proto3,oneof" json:"max_lifetime_seconds,omitempty"`
+	MachineType               string                 `protobuf:"bytes,19,opt,name=machine_type,json=machineType,proto3" json:"machine_type,omitempty"`
+	Image                     string                 `protobuf:"bytes,20,opt,name=image,proto3" json:"image,omitempty"`
+	DiskSizeGb                *int64                 `protobuf:"varint,21,opt,name=disk_size_gb,json=diskSizeGb,proto3,oneof" json:"disk_size_gb,omitempty"`
+	DiskType                  string                 `protobuf:"bytes,22,opt,name=disk_type,json=diskType,proto3" json:"disk_type,omitempty"`
+	Zones                     []string               `protobuf:"bytes,23,rep,name=zones,proto3" json:"zones,omitempty"`
+	ExternalIp                *bool                  `protobuf:"varint,24,opt,name=external_ip,json=externalIp,proto3,oneof" json:"external_ip,omitempty"`
+	RunnerDownloadUrl         string                 `protobuf:"bytes,25,opt,name=runner_download_url,json=runnerDownloadUrl,proto3" json:"runner_download_url,omitempty"`
+	StartupExtra              string                 `protobuf:"bytes,26,opt,name=startup_extra,json=startupExtra,proto3" json:"startup_extra,omitempty"`
+	NetworkTags               []string               `protobuf:"bytes,27,rep,name=network_tags,json=networkTags,proto3" json:"network_tags,omitempty"`
+	CacheDiskEnabled          bool                   `protobuf:"varint,28,opt,name=cache_disk_enabled,json=cacheDiskEnabled,proto3" json:"cache_disk_enabled,omitempty"`
+	CacheDiskSizeGb           *int32                 `protobuf:"varint,29,opt,name=cache_disk_size_gb,json=cacheDiskSizeGb,proto3,oneof" json:"cache_disk_size_gb,omitempty"`
+	CacheDiskType             string                 `protobuf:"bytes,30,opt,name=cache_disk_type,json=cacheDiskType,proto3" json:"cache_disk_type,omitempty"`
+	FastIdleTimeoutSeconds    *int32                 `protobuf:"varint,31,opt,name=fast_idle_timeout_seconds,json=fastIdleTimeoutSeconds,proto3,oneof" json:"fast_idle_timeout_seconds,omitempty"`
+	NetworkTier               string                 `protobuf:"bytes,32,opt,name=network_tier,json=networkTier,proto3" json:"network_tier,omitempty"`
+	OsLicensePerVcpuHourlyUsd float64                `protobuf:"fixed64,33,opt,name=os_license_per_vcpu_hourly_usd,json=osLicensePerVcpuHourlyUsd,proto3" json:"os_license_per_vcpu_hourly_usd,omitempty"`
+	DiskGbMonthlyUsd          float64                `protobuf:"fixed64,34,opt,name=disk_gb_monthly_usd,json=diskGbMonthlyUsd,proto3" json:"disk_gb_monthly_usd,omitempty"`
+	EphemeralIpHourlyUsd      float64                `protobuf:"fixed64,35,opt,name=ephemeral_ip_hourly_usd,json=ephemeralIpHourlyUsd,proto3" json:"ephemeral_ip_hourly_usd,omitempty"`
+	MinBillingSeconds         *int32                 `protobuf:"varint,36,opt,name=min_billing_seconds,json=minBillingSeconds,proto3,oneof" json:"min_billing_seconds,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *CreateCloudTemplateRequest) Reset() {
@@ -11170,6 +11294,34 @@ func (x *CreateCloudTemplateRequest) GetNetworkTier() string {
 	return ""
 }
 
+func (x *CreateCloudTemplateRequest) GetOsLicensePerVcpuHourlyUsd() float64 {
+	if x != nil {
+		return x.OsLicensePerVcpuHourlyUsd
+	}
+	return 0
+}
+
+func (x *CreateCloudTemplateRequest) GetDiskGbMonthlyUsd() float64 {
+	if x != nil {
+		return x.DiskGbMonthlyUsd
+	}
+	return 0
+}
+
+func (x *CreateCloudTemplateRequest) GetEphemeralIpHourlyUsd() float64 {
+	if x != nil {
+		return x.EphemeralIpHourlyUsd
+	}
+	return 0
+}
+
+func (x *CreateCloudTemplateRequest) GetMinBillingSeconds() int32 {
+	if x != nil && x.MinBillingSeconds != nil {
+		return *x.MinBillingSeconds
+	}
+	return 0
+}
+
 type CreateCloudTemplateResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Template      *CloudTemplate         `protobuf:"bytes,1,opt,name=template,proto3" json:"template,omitempty"`
@@ -11215,47 +11367,51 @@ func (x *CreateCloudTemplateResponse) GetTemplate() *CloudTemplate {
 }
 
 type UpdateCloudTemplateRequest struct {
-	state                   protoimpl.MessageState `protogen:"open.v1"`
-	Id                      int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
-	TargetName              string                 `protobuf:"bytes,2,opt,name=target_name,json=targetName,proto3" json:"target_name,omitempty"`
-	ProviderId              *int64                 `protobuf:"varint,3,opt,name=provider_id,json=providerId,proto3,oneof" json:"provider_id,omitempty"`
-	ProviderName            *string                `protobuf:"bytes,4,opt,name=provider_name,json=providerName,proto3,oneof" json:"provider_name,omitempty"`
-	Name                    *string                `protobuf:"bytes,5,opt,name=name,proto3,oneof" json:"name,omitempty"`
-	Pool                    *string                `protobuf:"bytes,6,opt,name=pool,proto3,oneof" json:"pool,omitempty"`
-	ScaleMode               *string                `protobuf:"bytes,7,opt,name=scale_mode,json=scaleMode,proto3,oneof" json:"scale_mode,omitempty"`
-	Platforms               []string               `protobuf:"bytes,8,rep,name=platforms,proto3" json:"platforms,omitempty"`
-	SetPlatforms            bool                   `protobuf:"varint,9,opt,name=set_platforms,json=setPlatforms,proto3" json:"set_platforms,omitempty"`
-	Executors               []string               `protobuf:"bytes,10,rep,name=executors,proto3" json:"executors,omitempty"`
-	SetExecutors            bool                   `protobuf:"varint,11,opt,name=set_executors,json=setExecutors,proto3" json:"set_executors,omitempty"`
-	Cpu                     *float64               `protobuf:"fixed64,12,opt,name=cpu,proto3,oneof" json:"cpu,omitempty"`
-	MemoryBytes             *int64                 `protobuf:"varint,13,opt,name=memory_bytes,json=memoryBytes,proto3,oneof" json:"memory_bytes,omitempty"`
-	MaxJobs                 *int32                 `protobuf:"varint,14,opt,name=max_jobs,json=maxJobs,proto3,oneof" json:"max_jobs,omitempty"`
-	Spot                    *bool                  `protobuf:"varint,15,opt,name=spot,proto3,oneof" json:"spot,omitempty"`
-	HourlyCostUsd           *float64               `protobuf:"fixed64,16,opt,name=hourly_cost_usd,json=hourlyCostUsd,proto3,oneof" json:"hourly_cost_usd,omitempty"`
-	Priority                *int32                 `protobuf:"varint,17,opt,name=priority,proto3,oneof" json:"priority,omitempty"`
-	MaxInstances            *int32                 `protobuf:"varint,18,opt,name=max_instances,json=maxInstances,proto3,oneof" json:"max_instances,omitempty"`
-	QueueGraceSeconds       *int32                 `protobuf:"varint,19,opt,name=queue_grace_seconds,json=queueGraceSeconds,proto3,oneof" json:"queue_grace_seconds,omitempty"`
-	IdleTimeoutSeconds      *int32                 `protobuf:"varint,20,opt,name=idle_timeout_seconds,json=idleTimeoutSeconds,proto3,oneof" json:"idle_timeout_seconds,omitempty"`
-	FirstIdleTimeoutSeconds *int32                 `protobuf:"varint,21,opt,name=first_idle_timeout_seconds,json=firstIdleTimeoutSeconds,proto3,oneof" json:"first_idle_timeout_seconds,omitempty"`
-	MaxLifetimeSeconds      *int32                 `protobuf:"varint,22,opt,name=max_lifetime_seconds,json=maxLifetimeSeconds,proto3,oneof" json:"max_lifetime_seconds,omitempty"`
-	MachineType             *string                `protobuf:"bytes,23,opt,name=machine_type,json=machineType,proto3,oneof" json:"machine_type,omitempty"`
-	Image                   *string                `protobuf:"bytes,24,opt,name=image,proto3,oneof" json:"image,omitempty"`
-	DiskSizeGb              *int64                 `protobuf:"varint,25,opt,name=disk_size_gb,json=diskSizeGb,proto3,oneof" json:"disk_size_gb,omitempty"`
-	DiskType                *string                `protobuf:"bytes,26,opt,name=disk_type,json=diskType,proto3,oneof" json:"disk_type,omitempty"`
-	Zones                   []string               `protobuf:"bytes,27,rep,name=zones,proto3" json:"zones,omitempty"`
-	SetZones                bool                   `protobuf:"varint,28,opt,name=set_zones,json=setZones,proto3" json:"set_zones,omitempty"`
-	ExternalIp              *bool                  `protobuf:"varint,29,opt,name=external_ip,json=externalIp,proto3,oneof" json:"external_ip,omitempty"`
-	RunnerDownloadUrl       *string                `protobuf:"bytes,30,opt,name=runner_download_url,json=runnerDownloadUrl,proto3,oneof" json:"runner_download_url,omitempty"`
-	StartupExtra            *string                `protobuf:"bytes,31,opt,name=startup_extra,json=startupExtra,proto3,oneof" json:"startup_extra,omitempty"`
-	NetworkTags             []string               `protobuf:"bytes,32,rep,name=network_tags,json=networkTags,proto3" json:"network_tags,omitempty"`
-	SetNetworkTags          bool                   `protobuf:"varint,33,opt,name=set_network_tags,json=setNetworkTags,proto3" json:"set_network_tags,omitempty"`
-	CacheDiskEnabled        *bool                  `protobuf:"varint,34,opt,name=cache_disk_enabled,json=cacheDiskEnabled,proto3,oneof" json:"cache_disk_enabled,omitempty"`
-	CacheDiskSizeGb         *int32                 `protobuf:"varint,35,opt,name=cache_disk_size_gb,json=cacheDiskSizeGb,proto3,oneof" json:"cache_disk_size_gb,omitempty"`
-	CacheDiskType           *string                `protobuf:"bytes,36,opt,name=cache_disk_type,json=cacheDiskType,proto3,oneof" json:"cache_disk_type,omitempty"`
-	FastIdleTimeoutSeconds  *int32                 `protobuf:"varint,37,opt,name=fast_idle_timeout_seconds,json=fastIdleTimeoutSeconds,proto3,oneof" json:"fast_idle_timeout_seconds,omitempty"`
-	NetworkTier             *string                `protobuf:"bytes,38,opt,name=network_tier,json=networkTier,proto3,oneof" json:"network_tier,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	Id                        int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	TargetName                string                 `protobuf:"bytes,2,opt,name=target_name,json=targetName,proto3" json:"target_name,omitempty"`
+	ProviderId                *int64                 `protobuf:"varint,3,opt,name=provider_id,json=providerId,proto3,oneof" json:"provider_id,omitempty"`
+	ProviderName              *string                `protobuf:"bytes,4,opt,name=provider_name,json=providerName,proto3,oneof" json:"provider_name,omitempty"`
+	Name                      *string                `protobuf:"bytes,5,opt,name=name,proto3,oneof" json:"name,omitempty"`
+	Pool                      *string                `protobuf:"bytes,6,opt,name=pool,proto3,oneof" json:"pool,omitempty"`
+	ScaleMode                 *string                `protobuf:"bytes,7,opt,name=scale_mode,json=scaleMode,proto3,oneof" json:"scale_mode,omitempty"`
+	Platforms                 []string               `protobuf:"bytes,8,rep,name=platforms,proto3" json:"platforms,omitempty"`
+	SetPlatforms              bool                   `protobuf:"varint,9,opt,name=set_platforms,json=setPlatforms,proto3" json:"set_platforms,omitempty"`
+	Executors                 []string               `protobuf:"bytes,10,rep,name=executors,proto3" json:"executors,omitempty"`
+	SetExecutors              bool                   `protobuf:"varint,11,opt,name=set_executors,json=setExecutors,proto3" json:"set_executors,omitempty"`
+	Cpu                       *float64               `protobuf:"fixed64,12,opt,name=cpu,proto3,oneof" json:"cpu,omitempty"`
+	MemoryBytes               *int64                 `protobuf:"varint,13,opt,name=memory_bytes,json=memoryBytes,proto3,oneof" json:"memory_bytes,omitempty"`
+	MaxJobs                   *int32                 `protobuf:"varint,14,opt,name=max_jobs,json=maxJobs,proto3,oneof" json:"max_jobs,omitempty"`
+	Spot                      *bool                  `protobuf:"varint,15,opt,name=spot,proto3,oneof" json:"spot,omitempty"`
+	HourlyCostUsd             *float64               `protobuf:"fixed64,16,opt,name=hourly_cost_usd,json=hourlyCostUsd,proto3,oneof" json:"hourly_cost_usd,omitempty"`
+	Priority                  *int32                 `protobuf:"varint,17,opt,name=priority,proto3,oneof" json:"priority,omitempty"`
+	MaxInstances              *int32                 `protobuf:"varint,18,opt,name=max_instances,json=maxInstances,proto3,oneof" json:"max_instances,omitempty"`
+	QueueGraceSeconds         *int32                 `protobuf:"varint,19,opt,name=queue_grace_seconds,json=queueGraceSeconds,proto3,oneof" json:"queue_grace_seconds,omitempty"`
+	IdleTimeoutSeconds        *int32                 `protobuf:"varint,20,opt,name=idle_timeout_seconds,json=idleTimeoutSeconds,proto3,oneof" json:"idle_timeout_seconds,omitempty"`
+	FirstIdleTimeoutSeconds   *int32                 `protobuf:"varint,21,opt,name=first_idle_timeout_seconds,json=firstIdleTimeoutSeconds,proto3,oneof" json:"first_idle_timeout_seconds,omitempty"`
+	MaxLifetimeSeconds        *int32                 `protobuf:"varint,22,opt,name=max_lifetime_seconds,json=maxLifetimeSeconds,proto3,oneof" json:"max_lifetime_seconds,omitempty"`
+	MachineType               *string                `protobuf:"bytes,23,opt,name=machine_type,json=machineType,proto3,oneof" json:"machine_type,omitempty"`
+	Image                     *string                `protobuf:"bytes,24,opt,name=image,proto3,oneof" json:"image,omitempty"`
+	DiskSizeGb                *int64                 `protobuf:"varint,25,opt,name=disk_size_gb,json=diskSizeGb,proto3,oneof" json:"disk_size_gb,omitempty"`
+	DiskType                  *string                `protobuf:"bytes,26,opt,name=disk_type,json=diskType,proto3,oneof" json:"disk_type,omitempty"`
+	Zones                     []string               `protobuf:"bytes,27,rep,name=zones,proto3" json:"zones,omitempty"`
+	SetZones                  bool                   `protobuf:"varint,28,opt,name=set_zones,json=setZones,proto3" json:"set_zones,omitempty"`
+	ExternalIp                *bool                  `protobuf:"varint,29,opt,name=external_ip,json=externalIp,proto3,oneof" json:"external_ip,omitempty"`
+	RunnerDownloadUrl         *string                `protobuf:"bytes,30,opt,name=runner_download_url,json=runnerDownloadUrl,proto3,oneof" json:"runner_download_url,omitempty"`
+	StartupExtra              *string                `protobuf:"bytes,31,opt,name=startup_extra,json=startupExtra,proto3,oneof" json:"startup_extra,omitempty"`
+	NetworkTags               []string               `protobuf:"bytes,32,rep,name=network_tags,json=networkTags,proto3" json:"network_tags,omitempty"`
+	SetNetworkTags            bool                   `protobuf:"varint,33,opt,name=set_network_tags,json=setNetworkTags,proto3" json:"set_network_tags,omitempty"`
+	CacheDiskEnabled          *bool                  `protobuf:"varint,34,opt,name=cache_disk_enabled,json=cacheDiskEnabled,proto3,oneof" json:"cache_disk_enabled,omitempty"`
+	CacheDiskSizeGb           *int32                 `protobuf:"varint,35,opt,name=cache_disk_size_gb,json=cacheDiskSizeGb,proto3,oneof" json:"cache_disk_size_gb,omitempty"`
+	CacheDiskType             *string                `protobuf:"bytes,36,opt,name=cache_disk_type,json=cacheDiskType,proto3,oneof" json:"cache_disk_type,omitempty"`
+	FastIdleTimeoutSeconds    *int32                 `protobuf:"varint,37,opt,name=fast_idle_timeout_seconds,json=fastIdleTimeoutSeconds,proto3,oneof" json:"fast_idle_timeout_seconds,omitempty"`
+	NetworkTier               *string                `protobuf:"bytes,38,opt,name=network_tier,json=networkTier,proto3,oneof" json:"network_tier,omitempty"`
+	OsLicensePerVcpuHourlyUsd *float64               `protobuf:"fixed64,39,opt,name=os_license_per_vcpu_hourly_usd,json=osLicensePerVcpuHourlyUsd,proto3,oneof" json:"os_license_per_vcpu_hourly_usd,omitempty"`
+	DiskGbMonthlyUsd          *float64               `protobuf:"fixed64,40,opt,name=disk_gb_monthly_usd,json=diskGbMonthlyUsd,proto3,oneof" json:"disk_gb_monthly_usd,omitempty"`
+	EphemeralIpHourlyUsd      *float64               `protobuf:"fixed64,41,opt,name=ephemeral_ip_hourly_usd,json=ephemeralIpHourlyUsd,proto3,oneof" json:"ephemeral_ip_hourly_usd,omitempty"`
+	MinBillingSeconds         *int32                 `protobuf:"varint,42,opt,name=min_billing_seconds,json=minBillingSeconds,proto3,oneof" json:"min_billing_seconds,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *UpdateCloudTemplateRequest) Reset() {
@@ -11552,6 +11708,34 @@ func (x *UpdateCloudTemplateRequest) GetNetworkTier() string {
 		return *x.NetworkTier
 	}
 	return ""
+}
+
+func (x *UpdateCloudTemplateRequest) GetOsLicensePerVcpuHourlyUsd() float64 {
+	if x != nil && x.OsLicensePerVcpuHourlyUsd != nil {
+		return *x.OsLicensePerVcpuHourlyUsd
+	}
+	return 0
+}
+
+func (x *UpdateCloudTemplateRequest) GetDiskGbMonthlyUsd() float64 {
+	if x != nil && x.DiskGbMonthlyUsd != nil {
+		return *x.DiskGbMonthlyUsd
+	}
+	return 0
+}
+
+func (x *UpdateCloudTemplateRequest) GetEphemeralIpHourlyUsd() float64 {
+	if x != nil && x.EphemeralIpHourlyUsd != nil {
+		return *x.EphemeralIpHourlyUsd
+	}
+	return 0
+}
+
+func (x *UpdateCloudTemplateRequest) GetMinBillingSeconds() int32 {
+	if x != nil && x.MinBillingSeconds != nil {
+		return *x.MinBillingSeconds
+	}
+	return 0
 }
 
 type UpdateCloudTemplateResponse struct {
@@ -12612,6 +12796,11 @@ type CloudMonthlyUsage struct {
 	RuntimeSeconds   int64                  `protobuf:"varint,10,opt,name=runtime_seconds,json=runtimeSeconds,proto3" json:"runtime_seconds,omitempty"`
 	EstimatedCostUsd float64                `protobuf:"fixed64,11,opt,name=estimated_cost_usd,json=estimatedCostUsd,proto3" json:"estimated_cost_usd,omitempty"`
 	UpdatedAt        int64                  `protobuf:"varint,12,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	ExecSeconds      int64                  `protobuf:"varint,13,opt,name=exec_seconds,json=execSeconds,proto3" json:"exec_seconds,omitempty"`
+	ComputeCostUsd   float64                `protobuf:"fixed64,14,opt,name=compute_cost_usd,json=computeCostUsd,proto3" json:"compute_cost_usd,omitempty"`
+	LicenseCostUsd   float64                `protobuf:"fixed64,15,opt,name=license_cost_usd,json=licenseCostUsd,proto3" json:"license_cost_usd,omitempty"`
+	DiskCostUsd      float64                `protobuf:"fixed64,16,opt,name=disk_cost_usd,json=diskCostUsd,proto3" json:"disk_cost_usd,omitempty"`
+	IpCostUsd        float64                `protobuf:"fixed64,17,opt,name=ip_cost_usd,json=ipCostUsd,proto3" json:"ip_cost_usd,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -12726,6 +12915,41 @@ func (x *CloudMonthlyUsage) GetEstimatedCostUsd() float64 {
 func (x *CloudMonthlyUsage) GetUpdatedAt() int64 {
 	if x != nil {
 		return x.UpdatedAt
+	}
+	return 0
+}
+
+func (x *CloudMonthlyUsage) GetExecSeconds() int64 {
+	if x != nil {
+		return x.ExecSeconds
+	}
+	return 0
+}
+
+func (x *CloudMonthlyUsage) GetComputeCostUsd() float64 {
+	if x != nil {
+		return x.ComputeCostUsd
+	}
+	return 0
+}
+
+func (x *CloudMonthlyUsage) GetLicenseCostUsd() float64 {
+	if x != nil {
+		return x.LicenseCostUsd
+	}
+	return 0
+}
+
+func (x *CloudMonthlyUsage) GetDiskCostUsd() float64 {
+	if x != nil {
+		return x.DiskCostUsd
+	}
+	return 0
+}
+
+func (x *CloudMonthlyUsage) GetIpCostUsd() float64 {
+	if x != nil {
+		return x.IpCostUsd
 	}
 	return 0
 }
@@ -15053,7 +15277,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\bactivity\x18\x04 \x03(\v2\x17.kiln.api.v1.AuditEntryR\bactivity\x12;\n" +
 	"\vmerge_queue\x18\x05 \x01(\v2\x1a.kiln.api.v1.RunMergeQueueR\n" +
 	"mergeQueue\x12!\n" +
-	"\fviewed_rerun\x18\x06 \x01(\x05R\vviewedRerun\"\xb7\x02\n" +
+	"\fviewed_rerun\x18\x06 \x01(\x05R\vviewedRerun\"\xdc\x04\n" +
 	"\n" +
 	"JobAttempt\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\f\n" +
@@ -15070,7 +15294,19 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\vfinished_at\x18\n" +
 	" \x01(\x03R\n" +
 	"finishedAt\x12\x18\n" +
-	"\acurrent\x18\v \x01(\bR\acurrentB\f\n" +
+	"\acurrent\x18\v \x01(\bR\acurrent\x12\x1d\n" +
+	"\n" +
+	"prepare_ms\x18\f \x01(\x03R\tprepareMs\x12\x17\n" +
+	"\astep_ms\x18\r \x01(\x03R\x06stepMs\x12\x1b\n" +
+	"\tupload_ms\x18\x0e \x01(\x03R\buploadMs\x12*\n" +
+	"\x11peak_memory_bytes\x18\x0f \x01(\x03R\x0fpeakMemoryBytes\x12\x1d\n" +
+	"\n" +
+	"oom_killed\x18\x10 \x01(\bR\toomKilled\x12E\n" +
+	"\n" +
+	"cache_hits\x18\x11 \x03(\v2&.kiln.api.v1.JobAttempt.CacheHitsEntryR\tcacheHits\x1a<\n" +
+	"\x0eCacheHitsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01B\f\n" +
 	"\n" +
 	"_exit_code\"G\n" +
 	"\rQueuePosition\x12\x14\n" +
@@ -15405,7 +15641,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x0e\n" +
 	"\x02pr\x18\x02 \x01(\x05R\x02pr\x12\x16\n" +
 	"\x06action\x18\x03 \x01(\tR\x06action\"!\n" +
-	"\x1fResolveMergeQueueIssuesResponse\"\x96\x02\n" +
+	"\x1fResolveMergeQueueIssuesResponse\"\xd1\x03\n" +
 	"\x11CloudMonthSummary\x12\x14\n" +
 	"\x05month\x18\x01 \x01(\tR\x05month\x12)\n" +
 	"\x10active_instances\x18\x02 \x01(\x05R\x0factiveInstances\x12+\n" +
@@ -15413,7 +15649,13 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\blaunches\x18\x04 \x01(\x05R\blaunches\x12 \n" +
 	"\vpreemptions\x18\x05 \x01(\x05R\vpreemptions\x12'\n" +
 	"\x0fruntime_seconds\x18\x06 \x01(\x03R\x0eruntimeSeconds\x12,\n" +
-	"\x12estimated_cost_usd\x18\a \x01(\x01R\x10estimatedCostUsd\"\x1b\n" +
+	"\x12estimated_cost_usd\x18\a \x01(\x01R\x10estimatedCostUsd\x12!\n" +
+	"\fexec_seconds\x18\b \x01(\x03R\vexecSeconds\x12(\n" +
+	"\x10compute_cost_usd\x18\t \x01(\x01R\x0ecomputeCostUsd\x12(\n" +
+	"\x10license_cost_usd\x18\n" +
+	" \x01(\x01R\x0elicenseCostUsd\x12\"\n" +
+	"\rdisk_cost_usd\x18\v \x01(\x01R\vdiskCostUsd\x12\x1e\n" +
+	"\vip_cost_usd\x18\f \x01(\x01R\tipCostUsd\"\x1b\n" +
 	"\x19GetAutoscaleStatusRequest\"\xd1\x01\n" +
 	"\x1aGetAutoscaleStatusResponse\x12\x1e\n" +
 	"\n" +
@@ -15574,8 +15816,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"A\n" +
 	"\x1bDeleteCloudProviderResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\xb7\n" +
-	"\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\x90\f\n" +
 	"\rCloudTemplate\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1f\n" +
 	"\vprovider_id\x18\x02 \x01(\x03R\n" +
@@ -15622,7 +15863,11 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x12cache_disk_size_gb\x18# \x01(\x05R\x0fcacheDiskSizeGb\x12&\n" +
 	"\x0fcache_disk_type\x18$ \x01(\tR\rcacheDiskType\x129\n" +
 	"\x19fast_idle_timeout_seconds\x18% \x01(\x05R\x16fastIdleTimeoutSeconds\x12!\n" +
-	"\fnetwork_tier\x18& \x01(\tR\vnetworkTier\"a\n" +
+	"\fnetwork_tier\x18& \x01(\tR\vnetworkTier\x12A\n" +
+	"\x1eos_license_per_vcpu_hourly_usd\x18' \x01(\x01R\x19osLicensePerVcpuHourlyUsd\x12-\n" +
+	"\x13disk_gb_monthly_usd\x18( \x01(\x01R\x10diskGbMonthlyUsd\x125\n" +
+	"\x17ephemeral_ip_hourly_usd\x18) \x01(\x01R\x14ephemeralIpHourlyUsd\x12.\n" +
+	"\x13min_billing_seconds\x18* \x01(\x05R\x11minBillingSeconds\"a\n" +
 	"\x19ListCloudTemplatesRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\x03R\n" +
 	"providerId\x12#\n" +
@@ -15633,7 +15878,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"R\n" +
 	"\x18GetCloudTemplateResponse\x126\n" +
-	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"\xbb\v\n" +
+	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"\xb1\r\n" +
 	"\x1aCreateCloudTemplateRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\x03R\n" +
 	"providerId\x12#\n" +
@@ -15672,7 +15917,11 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"R\x0fcacheDiskSizeGb\x88\x01\x01\x12&\n" +
 	"\x0fcache_disk_type\x18\x1e \x01(\tR\rcacheDiskType\x12>\n" +
 	"\x19fast_idle_timeout_seconds\x18\x1f \x01(\x05H\vR\x16fastIdleTimeoutSeconds\x88\x01\x01\x12!\n" +
-	"\fnetwork_tier\x18  \x01(\tR\vnetworkTierB\v\n" +
+	"\fnetwork_tier\x18  \x01(\tR\vnetworkTier\x12A\n" +
+	"\x1eos_license_per_vcpu_hourly_usd\x18! \x01(\x01R\x19osLicensePerVcpuHourlyUsd\x12-\n" +
+	"\x13disk_gb_monthly_usd\x18\" \x01(\x01R\x10diskGbMonthlyUsd\x125\n" +
+	"\x17ephemeral_ip_hourly_usd\x18# \x01(\x01R\x14ephemeralIpHourlyUsd\x123\n" +
+	"\x13min_billing_seconds\x18$ \x01(\x05H\fR\x11minBillingSeconds\x88\x01\x01B\v\n" +
 	"\t_max_jobsB\a\n" +
 	"\x05_spotB\v\n" +
 	"\t_priorityB\x10\n" +
@@ -15684,9 +15933,10 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\r_disk_size_gbB\x0e\n" +
 	"\f_external_ipB\x15\n" +
 	"\x13_cache_disk_size_gbB\x1c\n" +
-	"\x1a_fast_idle_timeout_seconds\"U\n" +
+	"\x1a_fast_idle_timeout_secondsB\x16\n" +
+	"\x14_min_billing_seconds\"U\n" +
 	"\x1bCreateCloudTemplateResponse\x126\n" +
-	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"\xcc\x0f\n" +
+	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"\xa8\x12\n" +
 	"\x1aUpdateCloudTemplateRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1f\n" +
 	"\vtarget_name\x18\x02 \x01(\tR\n" +
@@ -15732,7 +15982,11 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x12cache_disk_size_gb\x18# \x01(\x05H\x18R\x0fcacheDiskSizeGb\x88\x01\x01\x12+\n" +
 	"\x0fcache_disk_type\x18$ \x01(\tH\x19R\rcacheDiskType\x88\x01\x01\x12>\n" +
 	"\x19fast_idle_timeout_seconds\x18% \x01(\x05H\x1aR\x16fastIdleTimeoutSeconds\x88\x01\x01\x12&\n" +
-	"\fnetwork_tier\x18& \x01(\tH\x1bR\vnetworkTier\x88\x01\x01B\x0e\n" +
+	"\fnetwork_tier\x18& \x01(\tH\x1bR\vnetworkTier\x88\x01\x01\x12F\n" +
+	"\x1eos_license_per_vcpu_hourly_usd\x18' \x01(\x01H\x1cR\x19osLicensePerVcpuHourlyUsd\x88\x01\x01\x122\n" +
+	"\x13disk_gb_monthly_usd\x18( \x01(\x01H\x1dR\x10diskGbMonthlyUsd\x88\x01\x01\x12:\n" +
+	"\x17ephemeral_ip_hourly_usd\x18) \x01(\x01H\x1eR\x14ephemeralIpHourlyUsd\x88\x01\x01\x123\n" +
+	"\x13min_billing_seconds\x18* \x01(\x05H\x1fR\x11minBillingSeconds\x88\x01\x01B\x0e\n" +
 	"\f_provider_idB\x10\n" +
 	"\x0e_provider_nameB\a\n" +
 	"\x05_nameB\a\n" +
@@ -15761,7 +16015,11 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x13_cache_disk_size_gbB\x12\n" +
 	"\x10_cache_disk_typeB\x1c\n" +
 	"\x1a_fast_idle_timeout_secondsB\x0f\n" +
-	"\r_network_tier\"U\n" +
+	"\r_network_tierB!\n" +
+	"\x1f_os_license_per_vcpu_hourly_usdB\x16\n" +
+	"\x14_disk_gb_monthly_usdB\x1a\n" +
+	"\x18_ephemeral_ip_hourly_usdB\x16\n" +
+	"\x14_min_billing_seconds\"U\n" +
 	"\x1bUpdateCloudTemplateResponse\x126\n" +
 	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"e\n" +
 	" SetCloudTemplateScaleModeRequest\x12\x0e\n" +
@@ -15853,7 +16111,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"X\n" +
 	"\x1eTerminateCloudInstanceResponse\x126\n" +
-	"\binstance\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudInstanceR\binstance\"\xa1\x03\n" +
+	"\binstance\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudInstanceR\binstance\"\xdc\x04\n" +
 	"\x11CloudMonthlyUsage\x12\x14\n" +
 	"\x05month\x18\x01 \x01(\tR\x05month\x12#\n" +
 	"\rprovider_kind\x18\x02 \x01(\tR\fproviderKind\x12#\n" +
@@ -15868,7 +16126,12 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	" \x01(\x03R\x0eruntimeSeconds\x12,\n" +
 	"\x12estimated_cost_usd\x18\v \x01(\x01R\x10estimatedCostUsd\x12\x1d\n" +
 	"\n" +
-	"updated_at\x18\f \x01(\x03R\tupdatedAt\",\n" +
+	"updated_at\x18\f \x01(\x03R\tupdatedAt\x12!\n" +
+	"\fexec_seconds\x18\r \x01(\x03R\vexecSeconds\x12(\n" +
+	"\x10compute_cost_usd\x18\x0e \x01(\x01R\x0ecomputeCostUsd\x12(\n" +
+	"\x10license_cost_usd\x18\x0f \x01(\x01R\x0elicenseCostUsd\x12\"\n" +
+	"\rdisk_cost_usd\x18\x10 \x01(\x01R\vdiskCostUsd\x12\x1e\n" +
+	"\vip_cost_usd\x18\x11 \x01(\x01R\tipCostUsd\",\n" +
 	"\x14GetCloudUsageRequest\x12\x14\n" +
 	"\x05month\x18\x01 \x01(\tR\x05month\"\xa1\x01\n" +
 	"\x15GetCloudUsageResponse\x12C\n" +
@@ -16127,7 +16390,7 @@ func file_kiln_api_v1_admin_proto_rawDescGZIP() []byte {
 	return file_kiln_api_v1_admin_proto_rawDescData
 }
 
-var file_kiln_api_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 218)
+var file_kiln_api_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 219)
 var file_kiln_api_v1_admin_proto_goTypes = []any{
 	(*CreateEnrollTokenRequest)(nil),               // 0: kiln.api.v1.CreateEnrollTokenRequest
 	(*CreateEnrollTokenResponse)(nil),              // 1: kiln.api.v1.CreateEnrollTokenResponse
@@ -16346,7 +16609,8 @@ var file_kiln_api_v1_admin_proto_goTypes = []any{
 	(*RotateCloudOIDCKeyResponse)(nil),             // 214: kiln.api.v1.RotateCloudOIDCKeyResponse
 	nil,                                            // 215: kiln.api.v1.Runner.HostFingerprintEntry
 	nil,                                            // 216: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
-	nil,                                            // 217: kiln.api.v1.DispatchRequest.InputsEntry
+	nil,                                            // 217: kiln.api.v1.JobAttempt.CacheHitsEntry
+	nil,                                            // 218: kiln.api.v1.DispatchRequest.InputsEntry
 }
 var file_kiln_api_v1_admin_proto_depIdxs = []int32{
 	215, // 0: kiln.api.v1.Runner.host_fingerprint:type_name -> kiln.api.v1.Runner.HostFingerprintEntry
@@ -16379,249 +16643,250 @@ var file_kiln_api_v1_admin_proto_depIdxs = []int32{
 	39,  // 27: kiln.api.v1.GetRunResponse.reruns:type_name -> kiln.api.v1.RunRerun
 	40,  // 28: kiln.api.v1.GetRunResponse.activity:type_name -> kiln.api.v1.AuditEntry
 	41,  // 29: kiln.api.v1.GetRunResponse.merge_queue:type_name -> kiln.api.v1.RunMergeQueue
-	48,  // 30: kiln.api.v1.JobOutput.files:type_name -> kiln.api.v1.JobOutputFile
-	49,  // 31: kiln.api.v1.JobOutputs.outputs:type_name -> kiln.api.v1.JobOutput
-	51,  // 32: kiln.api.v1.ReleaseInfo.targets:type_name -> kiln.api.v1.ReleaseTargetInfo
-	38,  // 33: kiln.api.v1.GetJobResponse.job:type_name -> kiln.api.v1.Job
-	36,  // 34: kiln.api.v1.GetJobResponse.run:type_name -> kiln.api.v1.Run
-	46,  // 35: kiln.api.v1.GetJobResponse.attempts:type_name -> kiln.api.v1.JobAttempt
-	47,  // 36: kiln.api.v1.GetJobResponse.queue:type_name -> kiln.api.v1.QueuePosition
-	50,  // 37: kiln.api.v1.GetJobResponse.outputs:type_name -> kiln.api.v1.JobOutputs
-	52,  // 38: kiln.api.v1.GetJobResponse.release:type_name -> kiln.api.v1.ReleaseInfo
-	63,  // 39: kiln.api.v1.DispatchWorkflow.inputs:type_name -> kiln.api.v1.DispatchInput
-	64,  // 40: kiln.api.v1.ListDispatchWorkflowsResponse.workflows:type_name -> kiln.api.v1.DispatchWorkflow
-	217, // 41: kiln.api.v1.DispatchRequest.inputs:type_name -> kiln.api.v1.DispatchRequest.InputsEntry
-	71,  // 42: kiln.api.v1.SetSecretRequest.scope:type_name -> kiln.api.v1.Scope
-	71,  // 43: kiln.api.v1.DeleteSecretRequest.scope:type_name -> kiln.api.v1.Scope
-	71,  // 44: kiln.api.v1.ListSecretsRequest.scope:type_name -> kiln.api.v1.Scope
-	76,  // 45: kiln.api.v1.ListSecretsResponse.secrets:type_name -> kiln.api.v1.SecretInfo
-	85,  // 46: kiln.api.v1.SetNpmAccountResponse.account:type_name -> kiln.api.v1.NpmAccount
-	85,  // 47: kiln.api.v1.ListNpmAccountsResponse.accounts:type_name -> kiln.api.v1.NpmAccount
-	71,  // 48: kiln.api.v1.SetVariableRequest.scope:type_name -> kiln.api.v1.Scope
-	71,  // 49: kiln.api.v1.DeleteVariableRequest.scope:type_name -> kiln.api.v1.Scope
-	71,  // 50: kiln.api.v1.ListVariablesRequest.scope:type_name -> kiln.api.v1.Scope
-	90,  // 51: kiln.api.v1.ListVariablesResponse.variables:type_name -> kiln.api.v1.Variable
-	93,  // 52: kiln.api.v1.UpsertEnvironmentRequest.environment:type_name -> kiln.api.v1.Environment
-	71,  // 53: kiln.api.v1.DeleteEnvironmentRequest.scope:type_name -> kiln.api.v1.Scope
-	93,  // 54: kiln.api.v1.ListEnvironmentsResponse.environments:type_name -> kiln.api.v1.Environment
-	100, // 55: kiln.api.v1.ListOutboxResponse.items:type_name -> kiln.api.v1.OutboxItem
-	111, // 56: kiln.api.v1.RepoMergeQueue.queued:type_name -> kiln.api.v1.MergeQueueEntry
-	111, // 57: kiln.api.v1.RepoMergeQueue.recent:type_name -> kiln.api.v1.MergeQueueEntry
-	111, // 58: kiln.api.v1.ListMergeQueueResponse.queued:type_name -> kiln.api.v1.MergeQueueEntry
-	111, // 59: kiln.api.v1.ListMergeQueueResponse.recent:type_name -> kiln.api.v1.MergeQueueEntry
-	112, // 60: kiln.api.v1.ListMergeQueueResponse.queues:type_name -> kiln.api.v1.RepoMergeQueue
-	119, // 61: kiln.api.v1.ListAutoTagsResponse.tags:type_name -> kiln.api.v1.AutoTag
-	4,   // 62: kiln.api.v1.RequestRunnerUpgradeResponse.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
-	4,   // 63: kiln.api.v1.CancelRunnerUpgradeResponse.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
-	136, // 64: kiln.api.v1.GetAutoscaleStatusResponse.current_month:type_name -> kiln.api.v1.CloudMonthSummary
-	141, // 65: kiln.api.v1.ListCloudProvidersResponse.providers:type_name -> kiln.api.v1.CloudProvider
-	141, // 66: kiln.api.v1.GetCloudProviderResponse.provider:type_name -> kiln.api.v1.CloudProvider
-	141, // 67: kiln.api.v1.CreateCloudProviderResponse.provider:type_name -> kiln.api.v1.CloudProvider
-	155, // 68: kiln.api.v1.CreateCloudProviderResponse.report:type_name -> kiln.api.v1.CloudConnectionReport
-	141, // 69: kiln.api.v1.UpdateCloudProviderResponse.provider:type_name -> kiln.api.v1.CloudProvider
-	155, // 70: kiln.api.v1.UpdateCloudProviderResponse.report:type_name -> kiln.api.v1.CloudConnectionReport
-	141, // 71: kiln.api.v1.RotateCloudProviderCredentialsResponse.provider:type_name -> kiln.api.v1.CloudProvider
-	141, // 72: kiln.api.v1.SetCloudProviderEnabledResponse.provider:type_name -> kiln.api.v1.CloudProvider
-	154, // 73: kiln.api.v1.CloudConnectionReport.checks:type_name -> kiln.api.v1.CloudConnectionCheck
-	141, // 74: kiln.api.v1.TestCloudProviderResponse.provider:type_name -> kiln.api.v1.CloudProvider
-	155, // 75: kiln.api.v1.TestCloudProviderResponse.report:type_name -> kiln.api.v1.CloudConnectionReport
-	160, // 76: kiln.api.v1.ListCloudTemplatesResponse.templates:type_name -> kiln.api.v1.CloudTemplate
-	160, // 77: kiln.api.v1.GetCloudTemplateResponse.template:type_name -> kiln.api.v1.CloudTemplate
-	160, // 78: kiln.api.v1.CreateCloudTemplateResponse.template:type_name -> kiln.api.v1.CloudTemplate
-	160, // 79: kiln.api.v1.UpdateCloudTemplateResponse.template:type_name -> kiln.api.v1.CloudTemplate
-	160, // 80: kiln.api.v1.SetCloudTemplateScaleModeResponse.template:type_name -> kiln.api.v1.CloudTemplate
-	174, // 81: kiln.api.v1.ListCloudCacheDisksResponse.disks:type_name -> kiln.api.v1.CloudCacheDisk
-	174, // 82: kiln.api.v1.DeleteCloudCacheDiskResponse.disk:type_name -> kiln.api.v1.CloudCacheDisk
-	173, // 83: kiln.api.v1.ListCloudInstancesResponse.instances:type_name -> kiln.api.v1.CloudInstance
-	173, // 84: kiln.api.v1.TerminateCloudInstanceResponse.instance:type_name -> kiln.api.v1.CloudInstance
-	183, // 85: kiln.api.v1.GetCloudUsageResponse.monthly_usage:type_name -> kiln.api.v1.CloudMonthlyUsage
-	136, // 86: kiln.api.v1.GetCloudUsageResponse.current_month:type_name -> kiln.api.v1.CloudMonthSummary
-	186, // 87: kiln.api.v1.DockerConnection.verified:type_name -> kiln.api.v1.DockerPublishInfo
-	187, // 88: kiln.api.v1.ListDockerConnectionsResponse.connections:type_name -> kiln.api.v1.DockerConnection
-	187, // 89: kiln.api.v1.SaveDockerConnectionResponse.connection:type_name -> kiln.api.v1.DockerConnection
-	194, // 90: kiln.api.v1.ListConfigScopesResponse.accounts:type_name -> kiln.api.v1.ConfigScopeSummary
-	194, // 91: kiln.api.v1.ListConfigScopesResponse.repos:type_name -> kiln.api.v1.ConfigScopeSummary
-	194, // 92: kiln.api.v1.ListConfigScopesResponse.environments:type_name -> kiln.api.v1.ConfigScopeSummary
-	197, // 93: kiln.api.v1.GetOverviewResponse.stats_24h:type_name -> kiln.api.v1.OverviewStats
-	36,  // 94: kiln.api.v1.GetOverviewResponse.running:type_name -> kiln.api.v1.Run
-	36,  // 95: kiln.api.v1.GetOverviewResponse.queued:type_name -> kiln.api.v1.Run
-	36,  // 96: kiln.api.v1.GetOverviewResponse.failures:type_name -> kiln.api.v1.Run
-	198, // 97: kiln.api.v1.GetOverviewResponse.runner_counts:type_name -> kiln.api.v1.OverviewRunnerCounts
-	199, // 98: kiln.api.v1.GetOverviewResponse.setup:type_name -> kiln.api.v1.OverviewSetupItem
-	27,  // 99: kiln.api.v1.GetOpsInfoResponse.last_sync:type_name -> kiln.api.v1.RepoSyncStatus
-	204, // 100: kiln.api.v1.ListMembersResponse.members:type_name -> kiln.api.v1.Member
-	40,  // 101: kiln.api.v1.ListAuditLogResponse.entries:type_name -> kiln.api.v1.AuditEntry
-	209, // 102: kiln.api.v1.CloudOIDCInfo.keys:type_name -> kiln.api.v1.CloudOIDCKey
-	210, // 103: kiln.api.v1.GetCloudOIDCInfoResponse.info:type_name -> kiln.api.v1.CloudOIDCInfo
-	210, // 104: kiln.api.v1.RotateCloudOIDCKeyResponse.info:type_name -> kiln.api.v1.CloudOIDCInfo
-	5,   // 105: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry.value:type_name -> kiln.api.v1.ResourceAmount
-	105, // 106: kiln.api.v1.AdminService.GetAdminBinding:input_type -> kiln.api.v1.GetAdminBindingRequest
-	107, // 107: kiln.api.v1.AdminService.SetTokenLogin:input_type -> kiln.api.v1.SetTokenLoginRequest
-	109, // 108: kiln.api.v1.AdminService.UnbindAdmin:input_type -> kiln.api.v1.UnbindAdminRequest
-	0,   // 109: kiln.api.v1.AdminService.CreateEnrollToken:input_type -> kiln.api.v1.CreateEnrollTokenRequest
-	15,  // 110: kiln.api.v1.AdminService.ListRunners:input_type -> kiln.api.v1.ListRunnersRequest
-	18,  // 111: kiln.api.v1.AdminService.GetRunner:input_type -> kiln.api.v1.GetRunnerRequest
-	20,  // 112: kiln.api.v1.AdminService.RevokeRunner:input_type -> kiln.api.v1.RevokeRunnerRequest
-	22,  // 113: kiln.api.v1.AdminService.DeleteRunner:input_type -> kiln.api.v1.DeleteRunnerRequest
-	24,  // 114: kiln.api.v1.AdminService.DrainRunner:input_type -> kiln.api.v1.DrainRunnerRequest
-	10,  // 115: kiln.api.v1.AdminService.GetRunnerCache:input_type -> kiln.api.v1.GetRunnerCacheRequest
-	12,  // 116: kiln.api.v1.AdminService.PurgeRunnerCache:input_type -> kiln.api.v1.PurgeRunnerCacheRequest
-	28,  // 117: kiln.api.v1.AdminService.ListRepos:input_type -> kiln.api.v1.ListReposRequest
-	30,  // 118: kiln.api.v1.AdminService.SyncInstallations:input_type -> kiln.api.v1.SyncInstallationsRequest
-	32,  // 119: kiln.api.v1.AdminService.ReconcileRepo:input_type -> kiln.api.v1.ReconcileRepoRequest
-	34,  // 120: kiln.api.v1.AdminService.BumpCacheSalt:input_type -> kiln.api.v1.BumpCacheSaltRequest
-	42,  // 121: kiln.api.v1.AdminService.ListRuns:input_type -> kiln.api.v1.ListRunsRequest
-	44,  // 122: kiln.api.v1.AdminService.GetRun:input_type -> kiln.api.v1.GetRunRequest
-	53,  // 123: kiln.api.v1.AdminService.GetJob:input_type -> kiln.api.v1.GetJobRequest
-	55,  // 124: kiln.api.v1.AdminService.GetJobOutputDownloadURL:input_type -> kiln.api.v1.GetJobOutputDownloadURLRequest
-	57,  // 125: kiln.api.v1.AdminService.CancelRun:input_type -> kiln.api.v1.CancelRunRequest
-	59,  // 126: kiln.api.v1.AdminService.RerunRun:input_type -> kiln.api.v1.RerunRunRequest
-	61,  // 127: kiln.api.v1.AdminService.RerunJob:input_type -> kiln.api.v1.RerunJobRequest
-	65,  // 128: kiln.api.v1.AdminService.ListDispatchWorkflows:input_type -> kiln.api.v1.ListDispatchWorkflowsRequest
-	67,  // 129: kiln.api.v1.AdminService.Dispatch:input_type -> kiln.api.v1.DispatchRequest
-	69,  // 130: kiln.api.v1.AdminService.GetJobLog:input_type -> kiln.api.v1.GetJobLogRequest
-	195, // 131: kiln.api.v1.AdminService.ListConfigScopes:input_type -> kiln.api.v1.ListConfigScopesRequest
-	72,  // 132: kiln.api.v1.AdminService.SetSecret:input_type -> kiln.api.v1.SetSecretRequest
-	74,  // 133: kiln.api.v1.AdminService.DeleteSecret:input_type -> kiln.api.v1.DeleteSecretRequest
-	77,  // 134: kiln.api.v1.AdminService.ListSecrets:input_type -> kiln.api.v1.ListSecretsRequest
-	86,  // 135: kiln.api.v1.AdminService.SetVariable:input_type -> kiln.api.v1.SetVariableRequest
-	88,  // 136: kiln.api.v1.AdminService.DeleteVariable:input_type -> kiln.api.v1.DeleteVariableRequest
-	91,  // 137: kiln.api.v1.AdminService.ListVariables:input_type -> kiln.api.v1.ListVariablesRequest
-	94,  // 138: kiln.api.v1.AdminService.UpsertEnvironment:input_type -> kiln.api.v1.UpsertEnvironmentRequest
-	96,  // 139: kiln.api.v1.AdminService.DeleteEnvironment:input_type -> kiln.api.v1.DeleteEnvironmentRequest
-	98,  // 140: kiln.api.v1.AdminService.ListEnvironments:input_type -> kiln.api.v1.ListEnvironmentsRequest
-	188, // 141: kiln.api.v1.AdminService.ListDockerConnections:input_type -> kiln.api.v1.ListDockerConnectionsRequest
-	190, // 142: kiln.api.v1.AdminService.SaveDockerConnection:input_type -> kiln.api.v1.SaveDockerConnectionRequest
-	192, // 143: kiln.api.v1.AdminService.DeleteDockerConnection:input_type -> kiln.api.v1.DeleteDockerConnectionRequest
-	79,  // 144: kiln.api.v1.AdminService.SetNpmAccount:input_type -> kiln.api.v1.SetNpmAccountRequest
-	81,  // 145: kiln.api.v1.AdminService.DeleteNpmAccount:input_type -> kiln.api.v1.DeleteNpmAccountRequest
-	83,  // 146: kiln.api.v1.AdminService.ListNpmAccounts:input_type -> kiln.api.v1.ListNpmAccountsRequest
-	113, // 147: kiln.api.v1.AdminService.ListMergeQueue:input_type -> kiln.api.v1.ListMergeQueueRequest
-	115, // 148: kiln.api.v1.AdminService.AddToMergeQueue:input_type -> kiln.api.v1.AddToMergeQueueRequest
-	117, // 149: kiln.api.v1.AdminService.RemoveFromMergeQueue:input_type -> kiln.api.v1.RemoveFromMergeQueueRequest
-	134, // 150: kiln.api.v1.AdminService.ResolveMergeQueueIssues:input_type -> kiln.api.v1.ResolveMergeQueueIssuesRequest
-	120, // 151: kiln.api.v1.AdminService.ListAutoTags:input_type -> kiln.api.v1.ListAutoTagsRequest
-	122, // 152: kiln.api.v1.AdminService.RetryAutoTag:input_type -> kiln.api.v1.RetryAutoTagRequest
-	124, // 153: kiln.api.v1.AdminService.GetRunnerUpgrade:input_type -> kiln.api.v1.GetRunnerUpgradeRequest
-	126, // 154: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:input_type -> kiln.api.v1.SetRunnerUpgradeRegistryRequest
-	128, // 155: kiln.api.v1.AdminService.RequestRunnerUpgrade:input_type -> kiln.api.v1.RequestRunnerUpgradeRequest
-	130, // 156: kiln.api.v1.AdminService.CancelRunnerUpgrade:input_type -> kiln.api.v1.CancelRunnerUpgradeRequest
-	132, // 157: kiln.api.v1.AdminService.CheckRunnerUpgrade:input_type -> kiln.api.v1.CheckRunnerUpgradeRequest
-	101, // 158: kiln.api.v1.AdminService.ListOutbox:input_type -> kiln.api.v1.ListOutboxRequest
-	103, // 159: kiln.api.v1.AdminService.RetryOutbox:input_type -> kiln.api.v1.RetryOutboxRequest
-	200, // 160: kiln.api.v1.AdminService.GetOverview:input_type -> kiln.api.v1.GetOverviewRequest
-	202, // 161: kiln.api.v1.AdminService.GetOpsInfo:input_type -> kiln.api.v1.GetOpsInfoRequest
-	205, // 162: kiln.api.v1.AdminService.ListMembers:input_type -> kiln.api.v1.ListMembersRequest
-	207, // 163: kiln.api.v1.AdminService.ListAuditLog:input_type -> kiln.api.v1.ListAuditLogRequest
-	137, // 164: kiln.api.v1.AdminService.GetAutoscaleStatus:input_type -> kiln.api.v1.GetAutoscaleStatusRequest
-	139, // 165: kiln.api.v1.AdminService.SetAutoscaleGlobal:input_type -> kiln.api.v1.SetAutoscaleGlobalRequest
-	142, // 166: kiln.api.v1.AdminService.ListCloudProviders:input_type -> kiln.api.v1.ListCloudProvidersRequest
-	144, // 167: kiln.api.v1.AdminService.GetCloudProvider:input_type -> kiln.api.v1.GetCloudProviderRequest
-	146, // 168: kiln.api.v1.AdminService.CreateCloudProvider:input_type -> kiln.api.v1.CreateCloudProviderRequest
-	148, // 169: kiln.api.v1.AdminService.UpdateCloudProvider:input_type -> kiln.api.v1.UpdateCloudProviderRequest
-	150, // 170: kiln.api.v1.AdminService.RotateCloudProviderCredentials:input_type -> kiln.api.v1.RotateCloudProviderCredentialsRequest
-	152, // 171: kiln.api.v1.AdminService.SetCloudProviderEnabled:input_type -> kiln.api.v1.SetCloudProviderEnabledRequest
-	156, // 172: kiln.api.v1.AdminService.TestCloudProvider:input_type -> kiln.api.v1.TestCloudProviderRequest
-	158, // 173: kiln.api.v1.AdminService.DeleteCloudProvider:input_type -> kiln.api.v1.DeleteCloudProviderRequest
-	161, // 174: kiln.api.v1.AdminService.ListCloudTemplates:input_type -> kiln.api.v1.ListCloudTemplatesRequest
-	163, // 175: kiln.api.v1.AdminService.GetCloudTemplate:input_type -> kiln.api.v1.GetCloudTemplateRequest
-	165, // 176: kiln.api.v1.AdminService.CreateCloudTemplate:input_type -> kiln.api.v1.CreateCloudTemplateRequest
-	167, // 177: kiln.api.v1.AdminService.UpdateCloudTemplate:input_type -> kiln.api.v1.UpdateCloudTemplateRequest
-	169, // 178: kiln.api.v1.AdminService.SetCloudTemplateScaleMode:input_type -> kiln.api.v1.SetCloudTemplateScaleModeRequest
-	171, // 179: kiln.api.v1.AdminService.DeleteCloudTemplate:input_type -> kiln.api.v1.DeleteCloudTemplateRequest
-	179, // 180: kiln.api.v1.AdminService.ListCloudInstances:input_type -> kiln.api.v1.ListCloudInstancesRequest
-	181, // 181: kiln.api.v1.AdminService.TerminateCloudInstance:input_type -> kiln.api.v1.TerminateCloudInstanceRequest
-	175, // 182: kiln.api.v1.AdminService.ListCloudCacheDisks:input_type -> kiln.api.v1.ListCloudCacheDisksRequest
-	177, // 183: kiln.api.v1.AdminService.DeleteCloudCacheDisk:input_type -> kiln.api.v1.DeleteCloudCacheDiskRequest
-	184, // 184: kiln.api.v1.AdminService.GetCloudUsage:input_type -> kiln.api.v1.GetCloudUsageRequest
-	211, // 185: kiln.api.v1.AdminService.GetCloudOIDCInfo:input_type -> kiln.api.v1.GetCloudOIDCInfoRequest
-	213, // 186: kiln.api.v1.AdminService.RotateCloudOIDCKey:input_type -> kiln.api.v1.RotateCloudOIDCKeyRequest
-	106, // 187: kiln.api.v1.AdminService.GetAdminBinding:output_type -> kiln.api.v1.GetAdminBindingResponse
-	108, // 188: kiln.api.v1.AdminService.SetTokenLogin:output_type -> kiln.api.v1.SetTokenLoginResponse
-	110, // 189: kiln.api.v1.AdminService.UnbindAdmin:output_type -> kiln.api.v1.UnbindAdminResponse
-	1,   // 190: kiln.api.v1.AdminService.CreateEnrollToken:output_type -> kiln.api.v1.CreateEnrollTokenResponse
-	16,  // 191: kiln.api.v1.AdminService.ListRunners:output_type -> kiln.api.v1.ListRunnersResponse
-	19,  // 192: kiln.api.v1.AdminService.GetRunner:output_type -> kiln.api.v1.GetRunnerResponse
-	21,  // 193: kiln.api.v1.AdminService.RevokeRunner:output_type -> kiln.api.v1.RevokeRunnerResponse
-	23,  // 194: kiln.api.v1.AdminService.DeleteRunner:output_type -> kiln.api.v1.DeleteRunnerResponse
-	25,  // 195: kiln.api.v1.AdminService.DrainRunner:output_type -> kiln.api.v1.DrainRunnerResponse
-	11,  // 196: kiln.api.v1.AdminService.GetRunnerCache:output_type -> kiln.api.v1.GetRunnerCacheResponse
-	13,  // 197: kiln.api.v1.AdminService.PurgeRunnerCache:output_type -> kiln.api.v1.PurgeRunnerCacheResponse
-	29,  // 198: kiln.api.v1.AdminService.ListRepos:output_type -> kiln.api.v1.ListReposResponse
-	31,  // 199: kiln.api.v1.AdminService.SyncInstallations:output_type -> kiln.api.v1.SyncInstallationsResponse
-	33,  // 200: kiln.api.v1.AdminService.ReconcileRepo:output_type -> kiln.api.v1.ReconcileRepoResponse
-	35,  // 201: kiln.api.v1.AdminService.BumpCacheSalt:output_type -> kiln.api.v1.BumpCacheSaltResponse
-	43,  // 202: kiln.api.v1.AdminService.ListRuns:output_type -> kiln.api.v1.ListRunsResponse
-	45,  // 203: kiln.api.v1.AdminService.GetRun:output_type -> kiln.api.v1.GetRunResponse
-	54,  // 204: kiln.api.v1.AdminService.GetJob:output_type -> kiln.api.v1.GetJobResponse
-	56,  // 205: kiln.api.v1.AdminService.GetJobOutputDownloadURL:output_type -> kiln.api.v1.GetJobOutputDownloadURLResponse
-	58,  // 206: kiln.api.v1.AdminService.CancelRun:output_type -> kiln.api.v1.CancelRunResponse
-	60,  // 207: kiln.api.v1.AdminService.RerunRun:output_type -> kiln.api.v1.RerunRunResponse
-	62,  // 208: kiln.api.v1.AdminService.RerunJob:output_type -> kiln.api.v1.RerunJobResponse
-	66,  // 209: kiln.api.v1.AdminService.ListDispatchWorkflows:output_type -> kiln.api.v1.ListDispatchWorkflowsResponse
-	68,  // 210: kiln.api.v1.AdminService.Dispatch:output_type -> kiln.api.v1.DispatchResponse
-	70,  // 211: kiln.api.v1.AdminService.GetJobLog:output_type -> kiln.api.v1.GetJobLogResponse
-	196, // 212: kiln.api.v1.AdminService.ListConfigScopes:output_type -> kiln.api.v1.ListConfigScopesResponse
-	73,  // 213: kiln.api.v1.AdminService.SetSecret:output_type -> kiln.api.v1.SetSecretResponse
-	75,  // 214: kiln.api.v1.AdminService.DeleteSecret:output_type -> kiln.api.v1.DeleteSecretResponse
-	78,  // 215: kiln.api.v1.AdminService.ListSecrets:output_type -> kiln.api.v1.ListSecretsResponse
-	87,  // 216: kiln.api.v1.AdminService.SetVariable:output_type -> kiln.api.v1.SetVariableResponse
-	89,  // 217: kiln.api.v1.AdminService.DeleteVariable:output_type -> kiln.api.v1.DeleteVariableResponse
-	92,  // 218: kiln.api.v1.AdminService.ListVariables:output_type -> kiln.api.v1.ListVariablesResponse
-	95,  // 219: kiln.api.v1.AdminService.UpsertEnvironment:output_type -> kiln.api.v1.UpsertEnvironmentResponse
-	97,  // 220: kiln.api.v1.AdminService.DeleteEnvironment:output_type -> kiln.api.v1.DeleteEnvironmentResponse
-	99,  // 221: kiln.api.v1.AdminService.ListEnvironments:output_type -> kiln.api.v1.ListEnvironmentsResponse
-	189, // 222: kiln.api.v1.AdminService.ListDockerConnections:output_type -> kiln.api.v1.ListDockerConnectionsResponse
-	191, // 223: kiln.api.v1.AdminService.SaveDockerConnection:output_type -> kiln.api.v1.SaveDockerConnectionResponse
-	193, // 224: kiln.api.v1.AdminService.DeleteDockerConnection:output_type -> kiln.api.v1.DeleteDockerConnectionResponse
-	80,  // 225: kiln.api.v1.AdminService.SetNpmAccount:output_type -> kiln.api.v1.SetNpmAccountResponse
-	82,  // 226: kiln.api.v1.AdminService.DeleteNpmAccount:output_type -> kiln.api.v1.DeleteNpmAccountResponse
-	84,  // 227: kiln.api.v1.AdminService.ListNpmAccounts:output_type -> kiln.api.v1.ListNpmAccountsResponse
-	114, // 228: kiln.api.v1.AdminService.ListMergeQueue:output_type -> kiln.api.v1.ListMergeQueueResponse
-	116, // 229: kiln.api.v1.AdminService.AddToMergeQueue:output_type -> kiln.api.v1.AddToMergeQueueResponse
-	118, // 230: kiln.api.v1.AdminService.RemoveFromMergeQueue:output_type -> kiln.api.v1.RemoveFromMergeQueueResponse
-	135, // 231: kiln.api.v1.AdminService.ResolveMergeQueueIssues:output_type -> kiln.api.v1.ResolveMergeQueueIssuesResponse
-	121, // 232: kiln.api.v1.AdminService.ListAutoTags:output_type -> kiln.api.v1.ListAutoTagsResponse
-	123, // 233: kiln.api.v1.AdminService.RetryAutoTag:output_type -> kiln.api.v1.RetryAutoTagResponse
-	125, // 234: kiln.api.v1.AdminService.GetRunnerUpgrade:output_type -> kiln.api.v1.GetRunnerUpgradeResponse
-	127, // 235: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:output_type -> kiln.api.v1.SetRunnerUpgradeRegistryResponse
-	129, // 236: kiln.api.v1.AdminService.RequestRunnerUpgrade:output_type -> kiln.api.v1.RequestRunnerUpgradeResponse
-	131, // 237: kiln.api.v1.AdminService.CancelRunnerUpgrade:output_type -> kiln.api.v1.CancelRunnerUpgradeResponse
-	133, // 238: kiln.api.v1.AdminService.CheckRunnerUpgrade:output_type -> kiln.api.v1.CheckRunnerUpgradeResponse
-	102, // 239: kiln.api.v1.AdminService.ListOutbox:output_type -> kiln.api.v1.ListOutboxResponse
-	104, // 240: kiln.api.v1.AdminService.RetryOutbox:output_type -> kiln.api.v1.RetryOutboxResponse
-	201, // 241: kiln.api.v1.AdminService.GetOverview:output_type -> kiln.api.v1.GetOverviewResponse
-	203, // 242: kiln.api.v1.AdminService.GetOpsInfo:output_type -> kiln.api.v1.GetOpsInfoResponse
-	206, // 243: kiln.api.v1.AdminService.ListMembers:output_type -> kiln.api.v1.ListMembersResponse
-	208, // 244: kiln.api.v1.AdminService.ListAuditLog:output_type -> kiln.api.v1.ListAuditLogResponse
-	138, // 245: kiln.api.v1.AdminService.GetAutoscaleStatus:output_type -> kiln.api.v1.GetAutoscaleStatusResponse
-	140, // 246: kiln.api.v1.AdminService.SetAutoscaleGlobal:output_type -> kiln.api.v1.SetAutoscaleGlobalResponse
-	143, // 247: kiln.api.v1.AdminService.ListCloudProviders:output_type -> kiln.api.v1.ListCloudProvidersResponse
-	145, // 248: kiln.api.v1.AdminService.GetCloudProvider:output_type -> kiln.api.v1.GetCloudProviderResponse
-	147, // 249: kiln.api.v1.AdminService.CreateCloudProvider:output_type -> kiln.api.v1.CreateCloudProviderResponse
-	149, // 250: kiln.api.v1.AdminService.UpdateCloudProvider:output_type -> kiln.api.v1.UpdateCloudProviderResponse
-	151, // 251: kiln.api.v1.AdminService.RotateCloudProviderCredentials:output_type -> kiln.api.v1.RotateCloudProviderCredentialsResponse
-	153, // 252: kiln.api.v1.AdminService.SetCloudProviderEnabled:output_type -> kiln.api.v1.SetCloudProviderEnabledResponse
-	157, // 253: kiln.api.v1.AdminService.TestCloudProvider:output_type -> kiln.api.v1.TestCloudProviderResponse
-	159, // 254: kiln.api.v1.AdminService.DeleteCloudProvider:output_type -> kiln.api.v1.DeleteCloudProviderResponse
-	162, // 255: kiln.api.v1.AdminService.ListCloudTemplates:output_type -> kiln.api.v1.ListCloudTemplatesResponse
-	164, // 256: kiln.api.v1.AdminService.GetCloudTemplate:output_type -> kiln.api.v1.GetCloudTemplateResponse
-	166, // 257: kiln.api.v1.AdminService.CreateCloudTemplate:output_type -> kiln.api.v1.CreateCloudTemplateResponse
-	168, // 258: kiln.api.v1.AdminService.UpdateCloudTemplate:output_type -> kiln.api.v1.UpdateCloudTemplateResponse
-	170, // 259: kiln.api.v1.AdminService.SetCloudTemplateScaleMode:output_type -> kiln.api.v1.SetCloudTemplateScaleModeResponse
-	172, // 260: kiln.api.v1.AdminService.DeleteCloudTemplate:output_type -> kiln.api.v1.DeleteCloudTemplateResponse
-	180, // 261: kiln.api.v1.AdminService.ListCloudInstances:output_type -> kiln.api.v1.ListCloudInstancesResponse
-	182, // 262: kiln.api.v1.AdminService.TerminateCloudInstance:output_type -> kiln.api.v1.TerminateCloudInstanceResponse
-	176, // 263: kiln.api.v1.AdminService.ListCloudCacheDisks:output_type -> kiln.api.v1.ListCloudCacheDisksResponse
-	178, // 264: kiln.api.v1.AdminService.DeleteCloudCacheDisk:output_type -> kiln.api.v1.DeleteCloudCacheDiskResponse
-	185, // 265: kiln.api.v1.AdminService.GetCloudUsage:output_type -> kiln.api.v1.GetCloudUsageResponse
-	212, // 266: kiln.api.v1.AdminService.GetCloudOIDCInfo:output_type -> kiln.api.v1.GetCloudOIDCInfoResponse
-	214, // 267: kiln.api.v1.AdminService.RotateCloudOIDCKey:output_type -> kiln.api.v1.RotateCloudOIDCKeyResponse
-	187, // [187:268] is the sub-list for method output_type
-	106, // [106:187] is the sub-list for method input_type
-	106, // [106:106] is the sub-list for extension type_name
-	106, // [106:106] is the sub-list for extension extendee
-	0,   // [0:106] is the sub-list for field type_name
+	217, // 30: kiln.api.v1.JobAttempt.cache_hits:type_name -> kiln.api.v1.JobAttempt.CacheHitsEntry
+	48,  // 31: kiln.api.v1.JobOutput.files:type_name -> kiln.api.v1.JobOutputFile
+	49,  // 32: kiln.api.v1.JobOutputs.outputs:type_name -> kiln.api.v1.JobOutput
+	51,  // 33: kiln.api.v1.ReleaseInfo.targets:type_name -> kiln.api.v1.ReleaseTargetInfo
+	38,  // 34: kiln.api.v1.GetJobResponse.job:type_name -> kiln.api.v1.Job
+	36,  // 35: kiln.api.v1.GetJobResponse.run:type_name -> kiln.api.v1.Run
+	46,  // 36: kiln.api.v1.GetJobResponse.attempts:type_name -> kiln.api.v1.JobAttempt
+	47,  // 37: kiln.api.v1.GetJobResponse.queue:type_name -> kiln.api.v1.QueuePosition
+	50,  // 38: kiln.api.v1.GetJobResponse.outputs:type_name -> kiln.api.v1.JobOutputs
+	52,  // 39: kiln.api.v1.GetJobResponse.release:type_name -> kiln.api.v1.ReleaseInfo
+	63,  // 40: kiln.api.v1.DispatchWorkflow.inputs:type_name -> kiln.api.v1.DispatchInput
+	64,  // 41: kiln.api.v1.ListDispatchWorkflowsResponse.workflows:type_name -> kiln.api.v1.DispatchWorkflow
+	218, // 42: kiln.api.v1.DispatchRequest.inputs:type_name -> kiln.api.v1.DispatchRequest.InputsEntry
+	71,  // 43: kiln.api.v1.SetSecretRequest.scope:type_name -> kiln.api.v1.Scope
+	71,  // 44: kiln.api.v1.DeleteSecretRequest.scope:type_name -> kiln.api.v1.Scope
+	71,  // 45: kiln.api.v1.ListSecretsRequest.scope:type_name -> kiln.api.v1.Scope
+	76,  // 46: kiln.api.v1.ListSecretsResponse.secrets:type_name -> kiln.api.v1.SecretInfo
+	85,  // 47: kiln.api.v1.SetNpmAccountResponse.account:type_name -> kiln.api.v1.NpmAccount
+	85,  // 48: kiln.api.v1.ListNpmAccountsResponse.accounts:type_name -> kiln.api.v1.NpmAccount
+	71,  // 49: kiln.api.v1.SetVariableRequest.scope:type_name -> kiln.api.v1.Scope
+	71,  // 50: kiln.api.v1.DeleteVariableRequest.scope:type_name -> kiln.api.v1.Scope
+	71,  // 51: kiln.api.v1.ListVariablesRequest.scope:type_name -> kiln.api.v1.Scope
+	90,  // 52: kiln.api.v1.ListVariablesResponse.variables:type_name -> kiln.api.v1.Variable
+	93,  // 53: kiln.api.v1.UpsertEnvironmentRequest.environment:type_name -> kiln.api.v1.Environment
+	71,  // 54: kiln.api.v1.DeleteEnvironmentRequest.scope:type_name -> kiln.api.v1.Scope
+	93,  // 55: kiln.api.v1.ListEnvironmentsResponse.environments:type_name -> kiln.api.v1.Environment
+	100, // 56: kiln.api.v1.ListOutboxResponse.items:type_name -> kiln.api.v1.OutboxItem
+	111, // 57: kiln.api.v1.RepoMergeQueue.queued:type_name -> kiln.api.v1.MergeQueueEntry
+	111, // 58: kiln.api.v1.RepoMergeQueue.recent:type_name -> kiln.api.v1.MergeQueueEntry
+	111, // 59: kiln.api.v1.ListMergeQueueResponse.queued:type_name -> kiln.api.v1.MergeQueueEntry
+	111, // 60: kiln.api.v1.ListMergeQueueResponse.recent:type_name -> kiln.api.v1.MergeQueueEntry
+	112, // 61: kiln.api.v1.ListMergeQueueResponse.queues:type_name -> kiln.api.v1.RepoMergeQueue
+	119, // 62: kiln.api.v1.ListAutoTagsResponse.tags:type_name -> kiln.api.v1.AutoTag
+	4,   // 63: kiln.api.v1.RequestRunnerUpgradeResponse.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
+	4,   // 64: kiln.api.v1.CancelRunnerUpgradeResponse.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
+	136, // 65: kiln.api.v1.GetAutoscaleStatusResponse.current_month:type_name -> kiln.api.v1.CloudMonthSummary
+	141, // 66: kiln.api.v1.ListCloudProvidersResponse.providers:type_name -> kiln.api.v1.CloudProvider
+	141, // 67: kiln.api.v1.GetCloudProviderResponse.provider:type_name -> kiln.api.v1.CloudProvider
+	141, // 68: kiln.api.v1.CreateCloudProviderResponse.provider:type_name -> kiln.api.v1.CloudProvider
+	155, // 69: kiln.api.v1.CreateCloudProviderResponse.report:type_name -> kiln.api.v1.CloudConnectionReport
+	141, // 70: kiln.api.v1.UpdateCloudProviderResponse.provider:type_name -> kiln.api.v1.CloudProvider
+	155, // 71: kiln.api.v1.UpdateCloudProviderResponse.report:type_name -> kiln.api.v1.CloudConnectionReport
+	141, // 72: kiln.api.v1.RotateCloudProviderCredentialsResponse.provider:type_name -> kiln.api.v1.CloudProvider
+	141, // 73: kiln.api.v1.SetCloudProviderEnabledResponse.provider:type_name -> kiln.api.v1.CloudProvider
+	154, // 74: kiln.api.v1.CloudConnectionReport.checks:type_name -> kiln.api.v1.CloudConnectionCheck
+	141, // 75: kiln.api.v1.TestCloudProviderResponse.provider:type_name -> kiln.api.v1.CloudProvider
+	155, // 76: kiln.api.v1.TestCloudProviderResponse.report:type_name -> kiln.api.v1.CloudConnectionReport
+	160, // 77: kiln.api.v1.ListCloudTemplatesResponse.templates:type_name -> kiln.api.v1.CloudTemplate
+	160, // 78: kiln.api.v1.GetCloudTemplateResponse.template:type_name -> kiln.api.v1.CloudTemplate
+	160, // 79: kiln.api.v1.CreateCloudTemplateResponse.template:type_name -> kiln.api.v1.CloudTemplate
+	160, // 80: kiln.api.v1.UpdateCloudTemplateResponse.template:type_name -> kiln.api.v1.CloudTemplate
+	160, // 81: kiln.api.v1.SetCloudTemplateScaleModeResponse.template:type_name -> kiln.api.v1.CloudTemplate
+	174, // 82: kiln.api.v1.ListCloudCacheDisksResponse.disks:type_name -> kiln.api.v1.CloudCacheDisk
+	174, // 83: kiln.api.v1.DeleteCloudCacheDiskResponse.disk:type_name -> kiln.api.v1.CloudCacheDisk
+	173, // 84: kiln.api.v1.ListCloudInstancesResponse.instances:type_name -> kiln.api.v1.CloudInstance
+	173, // 85: kiln.api.v1.TerminateCloudInstanceResponse.instance:type_name -> kiln.api.v1.CloudInstance
+	183, // 86: kiln.api.v1.GetCloudUsageResponse.monthly_usage:type_name -> kiln.api.v1.CloudMonthlyUsage
+	136, // 87: kiln.api.v1.GetCloudUsageResponse.current_month:type_name -> kiln.api.v1.CloudMonthSummary
+	186, // 88: kiln.api.v1.DockerConnection.verified:type_name -> kiln.api.v1.DockerPublishInfo
+	187, // 89: kiln.api.v1.ListDockerConnectionsResponse.connections:type_name -> kiln.api.v1.DockerConnection
+	187, // 90: kiln.api.v1.SaveDockerConnectionResponse.connection:type_name -> kiln.api.v1.DockerConnection
+	194, // 91: kiln.api.v1.ListConfigScopesResponse.accounts:type_name -> kiln.api.v1.ConfigScopeSummary
+	194, // 92: kiln.api.v1.ListConfigScopesResponse.repos:type_name -> kiln.api.v1.ConfigScopeSummary
+	194, // 93: kiln.api.v1.ListConfigScopesResponse.environments:type_name -> kiln.api.v1.ConfigScopeSummary
+	197, // 94: kiln.api.v1.GetOverviewResponse.stats_24h:type_name -> kiln.api.v1.OverviewStats
+	36,  // 95: kiln.api.v1.GetOverviewResponse.running:type_name -> kiln.api.v1.Run
+	36,  // 96: kiln.api.v1.GetOverviewResponse.queued:type_name -> kiln.api.v1.Run
+	36,  // 97: kiln.api.v1.GetOverviewResponse.failures:type_name -> kiln.api.v1.Run
+	198, // 98: kiln.api.v1.GetOverviewResponse.runner_counts:type_name -> kiln.api.v1.OverviewRunnerCounts
+	199, // 99: kiln.api.v1.GetOverviewResponse.setup:type_name -> kiln.api.v1.OverviewSetupItem
+	27,  // 100: kiln.api.v1.GetOpsInfoResponse.last_sync:type_name -> kiln.api.v1.RepoSyncStatus
+	204, // 101: kiln.api.v1.ListMembersResponse.members:type_name -> kiln.api.v1.Member
+	40,  // 102: kiln.api.v1.ListAuditLogResponse.entries:type_name -> kiln.api.v1.AuditEntry
+	209, // 103: kiln.api.v1.CloudOIDCInfo.keys:type_name -> kiln.api.v1.CloudOIDCKey
+	210, // 104: kiln.api.v1.GetCloudOIDCInfoResponse.info:type_name -> kiln.api.v1.CloudOIDCInfo
+	210, // 105: kiln.api.v1.RotateCloudOIDCKeyResponse.info:type_name -> kiln.api.v1.CloudOIDCInfo
+	5,   // 106: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry.value:type_name -> kiln.api.v1.ResourceAmount
+	105, // 107: kiln.api.v1.AdminService.GetAdminBinding:input_type -> kiln.api.v1.GetAdminBindingRequest
+	107, // 108: kiln.api.v1.AdminService.SetTokenLogin:input_type -> kiln.api.v1.SetTokenLoginRequest
+	109, // 109: kiln.api.v1.AdminService.UnbindAdmin:input_type -> kiln.api.v1.UnbindAdminRequest
+	0,   // 110: kiln.api.v1.AdminService.CreateEnrollToken:input_type -> kiln.api.v1.CreateEnrollTokenRequest
+	15,  // 111: kiln.api.v1.AdminService.ListRunners:input_type -> kiln.api.v1.ListRunnersRequest
+	18,  // 112: kiln.api.v1.AdminService.GetRunner:input_type -> kiln.api.v1.GetRunnerRequest
+	20,  // 113: kiln.api.v1.AdminService.RevokeRunner:input_type -> kiln.api.v1.RevokeRunnerRequest
+	22,  // 114: kiln.api.v1.AdminService.DeleteRunner:input_type -> kiln.api.v1.DeleteRunnerRequest
+	24,  // 115: kiln.api.v1.AdminService.DrainRunner:input_type -> kiln.api.v1.DrainRunnerRequest
+	10,  // 116: kiln.api.v1.AdminService.GetRunnerCache:input_type -> kiln.api.v1.GetRunnerCacheRequest
+	12,  // 117: kiln.api.v1.AdminService.PurgeRunnerCache:input_type -> kiln.api.v1.PurgeRunnerCacheRequest
+	28,  // 118: kiln.api.v1.AdminService.ListRepos:input_type -> kiln.api.v1.ListReposRequest
+	30,  // 119: kiln.api.v1.AdminService.SyncInstallations:input_type -> kiln.api.v1.SyncInstallationsRequest
+	32,  // 120: kiln.api.v1.AdminService.ReconcileRepo:input_type -> kiln.api.v1.ReconcileRepoRequest
+	34,  // 121: kiln.api.v1.AdminService.BumpCacheSalt:input_type -> kiln.api.v1.BumpCacheSaltRequest
+	42,  // 122: kiln.api.v1.AdminService.ListRuns:input_type -> kiln.api.v1.ListRunsRequest
+	44,  // 123: kiln.api.v1.AdminService.GetRun:input_type -> kiln.api.v1.GetRunRequest
+	53,  // 124: kiln.api.v1.AdminService.GetJob:input_type -> kiln.api.v1.GetJobRequest
+	55,  // 125: kiln.api.v1.AdminService.GetJobOutputDownloadURL:input_type -> kiln.api.v1.GetJobOutputDownloadURLRequest
+	57,  // 126: kiln.api.v1.AdminService.CancelRun:input_type -> kiln.api.v1.CancelRunRequest
+	59,  // 127: kiln.api.v1.AdminService.RerunRun:input_type -> kiln.api.v1.RerunRunRequest
+	61,  // 128: kiln.api.v1.AdminService.RerunJob:input_type -> kiln.api.v1.RerunJobRequest
+	65,  // 129: kiln.api.v1.AdminService.ListDispatchWorkflows:input_type -> kiln.api.v1.ListDispatchWorkflowsRequest
+	67,  // 130: kiln.api.v1.AdminService.Dispatch:input_type -> kiln.api.v1.DispatchRequest
+	69,  // 131: kiln.api.v1.AdminService.GetJobLog:input_type -> kiln.api.v1.GetJobLogRequest
+	195, // 132: kiln.api.v1.AdminService.ListConfigScopes:input_type -> kiln.api.v1.ListConfigScopesRequest
+	72,  // 133: kiln.api.v1.AdminService.SetSecret:input_type -> kiln.api.v1.SetSecretRequest
+	74,  // 134: kiln.api.v1.AdminService.DeleteSecret:input_type -> kiln.api.v1.DeleteSecretRequest
+	77,  // 135: kiln.api.v1.AdminService.ListSecrets:input_type -> kiln.api.v1.ListSecretsRequest
+	86,  // 136: kiln.api.v1.AdminService.SetVariable:input_type -> kiln.api.v1.SetVariableRequest
+	88,  // 137: kiln.api.v1.AdminService.DeleteVariable:input_type -> kiln.api.v1.DeleteVariableRequest
+	91,  // 138: kiln.api.v1.AdminService.ListVariables:input_type -> kiln.api.v1.ListVariablesRequest
+	94,  // 139: kiln.api.v1.AdminService.UpsertEnvironment:input_type -> kiln.api.v1.UpsertEnvironmentRequest
+	96,  // 140: kiln.api.v1.AdminService.DeleteEnvironment:input_type -> kiln.api.v1.DeleteEnvironmentRequest
+	98,  // 141: kiln.api.v1.AdminService.ListEnvironments:input_type -> kiln.api.v1.ListEnvironmentsRequest
+	188, // 142: kiln.api.v1.AdminService.ListDockerConnections:input_type -> kiln.api.v1.ListDockerConnectionsRequest
+	190, // 143: kiln.api.v1.AdminService.SaveDockerConnection:input_type -> kiln.api.v1.SaveDockerConnectionRequest
+	192, // 144: kiln.api.v1.AdminService.DeleteDockerConnection:input_type -> kiln.api.v1.DeleteDockerConnectionRequest
+	79,  // 145: kiln.api.v1.AdminService.SetNpmAccount:input_type -> kiln.api.v1.SetNpmAccountRequest
+	81,  // 146: kiln.api.v1.AdminService.DeleteNpmAccount:input_type -> kiln.api.v1.DeleteNpmAccountRequest
+	83,  // 147: kiln.api.v1.AdminService.ListNpmAccounts:input_type -> kiln.api.v1.ListNpmAccountsRequest
+	113, // 148: kiln.api.v1.AdminService.ListMergeQueue:input_type -> kiln.api.v1.ListMergeQueueRequest
+	115, // 149: kiln.api.v1.AdminService.AddToMergeQueue:input_type -> kiln.api.v1.AddToMergeQueueRequest
+	117, // 150: kiln.api.v1.AdminService.RemoveFromMergeQueue:input_type -> kiln.api.v1.RemoveFromMergeQueueRequest
+	134, // 151: kiln.api.v1.AdminService.ResolveMergeQueueIssues:input_type -> kiln.api.v1.ResolveMergeQueueIssuesRequest
+	120, // 152: kiln.api.v1.AdminService.ListAutoTags:input_type -> kiln.api.v1.ListAutoTagsRequest
+	122, // 153: kiln.api.v1.AdminService.RetryAutoTag:input_type -> kiln.api.v1.RetryAutoTagRequest
+	124, // 154: kiln.api.v1.AdminService.GetRunnerUpgrade:input_type -> kiln.api.v1.GetRunnerUpgradeRequest
+	126, // 155: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:input_type -> kiln.api.v1.SetRunnerUpgradeRegistryRequest
+	128, // 156: kiln.api.v1.AdminService.RequestRunnerUpgrade:input_type -> kiln.api.v1.RequestRunnerUpgradeRequest
+	130, // 157: kiln.api.v1.AdminService.CancelRunnerUpgrade:input_type -> kiln.api.v1.CancelRunnerUpgradeRequest
+	132, // 158: kiln.api.v1.AdminService.CheckRunnerUpgrade:input_type -> kiln.api.v1.CheckRunnerUpgradeRequest
+	101, // 159: kiln.api.v1.AdminService.ListOutbox:input_type -> kiln.api.v1.ListOutboxRequest
+	103, // 160: kiln.api.v1.AdminService.RetryOutbox:input_type -> kiln.api.v1.RetryOutboxRequest
+	200, // 161: kiln.api.v1.AdminService.GetOverview:input_type -> kiln.api.v1.GetOverviewRequest
+	202, // 162: kiln.api.v1.AdminService.GetOpsInfo:input_type -> kiln.api.v1.GetOpsInfoRequest
+	205, // 163: kiln.api.v1.AdminService.ListMembers:input_type -> kiln.api.v1.ListMembersRequest
+	207, // 164: kiln.api.v1.AdminService.ListAuditLog:input_type -> kiln.api.v1.ListAuditLogRequest
+	137, // 165: kiln.api.v1.AdminService.GetAutoscaleStatus:input_type -> kiln.api.v1.GetAutoscaleStatusRequest
+	139, // 166: kiln.api.v1.AdminService.SetAutoscaleGlobal:input_type -> kiln.api.v1.SetAutoscaleGlobalRequest
+	142, // 167: kiln.api.v1.AdminService.ListCloudProviders:input_type -> kiln.api.v1.ListCloudProvidersRequest
+	144, // 168: kiln.api.v1.AdminService.GetCloudProvider:input_type -> kiln.api.v1.GetCloudProviderRequest
+	146, // 169: kiln.api.v1.AdminService.CreateCloudProvider:input_type -> kiln.api.v1.CreateCloudProviderRequest
+	148, // 170: kiln.api.v1.AdminService.UpdateCloudProvider:input_type -> kiln.api.v1.UpdateCloudProviderRequest
+	150, // 171: kiln.api.v1.AdminService.RotateCloudProviderCredentials:input_type -> kiln.api.v1.RotateCloudProviderCredentialsRequest
+	152, // 172: kiln.api.v1.AdminService.SetCloudProviderEnabled:input_type -> kiln.api.v1.SetCloudProviderEnabledRequest
+	156, // 173: kiln.api.v1.AdminService.TestCloudProvider:input_type -> kiln.api.v1.TestCloudProviderRequest
+	158, // 174: kiln.api.v1.AdminService.DeleteCloudProvider:input_type -> kiln.api.v1.DeleteCloudProviderRequest
+	161, // 175: kiln.api.v1.AdminService.ListCloudTemplates:input_type -> kiln.api.v1.ListCloudTemplatesRequest
+	163, // 176: kiln.api.v1.AdminService.GetCloudTemplate:input_type -> kiln.api.v1.GetCloudTemplateRequest
+	165, // 177: kiln.api.v1.AdminService.CreateCloudTemplate:input_type -> kiln.api.v1.CreateCloudTemplateRequest
+	167, // 178: kiln.api.v1.AdminService.UpdateCloudTemplate:input_type -> kiln.api.v1.UpdateCloudTemplateRequest
+	169, // 179: kiln.api.v1.AdminService.SetCloudTemplateScaleMode:input_type -> kiln.api.v1.SetCloudTemplateScaleModeRequest
+	171, // 180: kiln.api.v1.AdminService.DeleteCloudTemplate:input_type -> kiln.api.v1.DeleteCloudTemplateRequest
+	179, // 181: kiln.api.v1.AdminService.ListCloudInstances:input_type -> kiln.api.v1.ListCloudInstancesRequest
+	181, // 182: kiln.api.v1.AdminService.TerminateCloudInstance:input_type -> kiln.api.v1.TerminateCloudInstanceRequest
+	175, // 183: kiln.api.v1.AdminService.ListCloudCacheDisks:input_type -> kiln.api.v1.ListCloudCacheDisksRequest
+	177, // 184: kiln.api.v1.AdminService.DeleteCloudCacheDisk:input_type -> kiln.api.v1.DeleteCloudCacheDiskRequest
+	184, // 185: kiln.api.v1.AdminService.GetCloudUsage:input_type -> kiln.api.v1.GetCloudUsageRequest
+	211, // 186: kiln.api.v1.AdminService.GetCloudOIDCInfo:input_type -> kiln.api.v1.GetCloudOIDCInfoRequest
+	213, // 187: kiln.api.v1.AdminService.RotateCloudOIDCKey:input_type -> kiln.api.v1.RotateCloudOIDCKeyRequest
+	106, // 188: kiln.api.v1.AdminService.GetAdminBinding:output_type -> kiln.api.v1.GetAdminBindingResponse
+	108, // 189: kiln.api.v1.AdminService.SetTokenLogin:output_type -> kiln.api.v1.SetTokenLoginResponse
+	110, // 190: kiln.api.v1.AdminService.UnbindAdmin:output_type -> kiln.api.v1.UnbindAdminResponse
+	1,   // 191: kiln.api.v1.AdminService.CreateEnrollToken:output_type -> kiln.api.v1.CreateEnrollTokenResponse
+	16,  // 192: kiln.api.v1.AdminService.ListRunners:output_type -> kiln.api.v1.ListRunnersResponse
+	19,  // 193: kiln.api.v1.AdminService.GetRunner:output_type -> kiln.api.v1.GetRunnerResponse
+	21,  // 194: kiln.api.v1.AdminService.RevokeRunner:output_type -> kiln.api.v1.RevokeRunnerResponse
+	23,  // 195: kiln.api.v1.AdminService.DeleteRunner:output_type -> kiln.api.v1.DeleteRunnerResponse
+	25,  // 196: kiln.api.v1.AdminService.DrainRunner:output_type -> kiln.api.v1.DrainRunnerResponse
+	11,  // 197: kiln.api.v1.AdminService.GetRunnerCache:output_type -> kiln.api.v1.GetRunnerCacheResponse
+	13,  // 198: kiln.api.v1.AdminService.PurgeRunnerCache:output_type -> kiln.api.v1.PurgeRunnerCacheResponse
+	29,  // 199: kiln.api.v1.AdminService.ListRepos:output_type -> kiln.api.v1.ListReposResponse
+	31,  // 200: kiln.api.v1.AdminService.SyncInstallations:output_type -> kiln.api.v1.SyncInstallationsResponse
+	33,  // 201: kiln.api.v1.AdminService.ReconcileRepo:output_type -> kiln.api.v1.ReconcileRepoResponse
+	35,  // 202: kiln.api.v1.AdminService.BumpCacheSalt:output_type -> kiln.api.v1.BumpCacheSaltResponse
+	43,  // 203: kiln.api.v1.AdminService.ListRuns:output_type -> kiln.api.v1.ListRunsResponse
+	45,  // 204: kiln.api.v1.AdminService.GetRun:output_type -> kiln.api.v1.GetRunResponse
+	54,  // 205: kiln.api.v1.AdminService.GetJob:output_type -> kiln.api.v1.GetJobResponse
+	56,  // 206: kiln.api.v1.AdminService.GetJobOutputDownloadURL:output_type -> kiln.api.v1.GetJobOutputDownloadURLResponse
+	58,  // 207: kiln.api.v1.AdminService.CancelRun:output_type -> kiln.api.v1.CancelRunResponse
+	60,  // 208: kiln.api.v1.AdminService.RerunRun:output_type -> kiln.api.v1.RerunRunResponse
+	62,  // 209: kiln.api.v1.AdminService.RerunJob:output_type -> kiln.api.v1.RerunJobResponse
+	66,  // 210: kiln.api.v1.AdminService.ListDispatchWorkflows:output_type -> kiln.api.v1.ListDispatchWorkflowsResponse
+	68,  // 211: kiln.api.v1.AdminService.Dispatch:output_type -> kiln.api.v1.DispatchResponse
+	70,  // 212: kiln.api.v1.AdminService.GetJobLog:output_type -> kiln.api.v1.GetJobLogResponse
+	196, // 213: kiln.api.v1.AdminService.ListConfigScopes:output_type -> kiln.api.v1.ListConfigScopesResponse
+	73,  // 214: kiln.api.v1.AdminService.SetSecret:output_type -> kiln.api.v1.SetSecretResponse
+	75,  // 215: kiln.api.v1.AdminService.DeleteSecret:output_type -> kiln.api.v1.DeleteSecretResponse
+	78,  // 216: kiln.api.v1.AdminService.ListSecrets:output_type -> kiln.api.v1.ListSecretsResponse
+	87,  // 217: kiln.api.v1.AdminService.SetVariable:output_type -> kiln.api.v1.SetVariableResponse
+	89,  // 218: kiln.api.v1.AdminService.DeleteVariable:output_type -> kiln.api.v1.DeleteVariableResponse
+	92,  // 219: kiln.api.v1.AdminService.ListVariables:output_type -> kiln.api.v1.ListVariablesResponse
+	95,  // 220: kiln.api.v1.AdminService.UpsertEnvironment:output_type -> kiln.api.v1.UpsertEnvironmentResponse
+	97,  // 221: kiln.api.v1.AdminService.DeleteEnvironment:output_type -> kiln.api.v1.DeleteEnvironmentResponse
+	99,  // 222: kiln.api.v1.AdminService.ListEnvironments:output_type -> kiln.api.v1.ListEnvironmentsResponse
+	189, // 223: kiln.api.v1.AdminService.ListDockerConnections:output_type -> kiln.api.v1.ListDockerConnectionsResponse
+	191, // 224: kiln.api.v1.AdminService.SaveDockerConnection:output_type -> kiln.api.v1.SaveDockerConnectionResponse
+	193, // 225: kiln.api.v1.AdminService.DeleteDockerConnection:output_type -> kiln.api.v1.DeleteDockerConnectionResponse
+	80,  // 226: kiln.api.v1.AdminService.SetNpmAccount:output_type -> kiln.api.v1.SetNpmAccountResponse
+	82,  // 227: kiln.api.v1.AdminService.DeleteNpmAccount:output_type -> kiln.api.v1.DeleteNpmAccountResponse
+	84,  // 228: kiln.api.v1.AdminService.ListNpmAccounts:output_type -> kiln.api.v1.ListNpmAccountsResponse
+	114, // 229: kiln.api.v1.AdminService.ListMergeQueue:output_type -> kiln.api.v1.ListMergeQueueResponse
+	116, // 230: kiln.api.v1.AdminService.AddToMergeQueue:output_type -> kiln.api.v1.AddToMergeQueueResponse
+	118, // 231: kiln.api.v1.AdminService.RemoveFromMergeQueue:output_type -> kiln.api.v1.RemoveFromMergeQueueResponse
+	135, // 232: kiln.api.v1.AdminService.ResolveMergeQueueIssues:output_type -> kiln.api.v1.ResolveMergeQueueIssuesResponse
+	121, // 233: kiln.api.v1.AdminService.ListAutoTags:output_type -> kiln.api.v1.ListAutoTagsResponse
+	123, // 234: kiln.api.v1.AdminService.RetryAutoTag:output_type -> kiln.api.v1.RetryAutoTagResponse
+	125, // 235: kiln.api.v1.AdminService.GetRunnerUpgrade:output_type -> kiln.api.v1.GetRunnerUpgradeResponse
+	127, // 236: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:output_type -> kiln.api.v1.SetRunnerUpgradeRegistryResponse
+	129, // 237: kiln.api.v1.AdminService.RequestRunnerUpgrade:output_type -> kiln.api.v1.RequestRunnerUpgradeResponse
+	131, // 238: kiln.api.v1.AdminService.CancelRunnerUpgrade:output_type -> kiln.api.v1.CancelRunnerUpgradeResponse
+	133, // 239: kiln.api.v1.AdminService.CheckRunnerUpgrade:output_type -> kiln.api.v1.CheckRunnerUpgradeResponse
+	102, // 240: kiln.api.v1.AdminService.ListOutbox:output_type -> kiln.api.v1.ListOutboxResponse
+	104, // 241: kiln.api.v1.AdminService.RetryOutbox:output_type -> kiln.api.v1.RetryOutboxResponse
+	201, // 242: kiln.api.v1.AdminService.GetOverview:output_type -> kiln.api.v1.GetOverviewResponse
+	203, // 243: kiln.api.v1.AdminService.GetOpsInfo:output_type -> kiln.api.v1.GetOpsInfoResponse
+	206, // 244: kiln.api.v1.AdminService.ListMembers:output_type -> kiln.api.v1.ListMembersResponse
+	208, // 245: kiln.api.v1.AdminService.ListAuditLog:output_type -> kiln.api.v1.ListAuditLogResponse
+	138, // 246: kiln.api.v1.AdminService.GetAutoscaleStatus:output_type -> kiln.api.v1.GetAutoscaleStatusResponse
+	140, // 247: kiln.api.v1.AdminService.SetAutoscaleGlobal:output_type -> kiln.api.v1.SetAutoscaleGlobalResponse
+	143, // 248: kiln.api.v1.AdminService.ListCloudProviders:output_type -> kiln.api.v1.ListCloudProvidersResponse
+	145, // 249: kiln.api.v1.AdminService.GetCloudProvider:output_type -> kiln.api.v1.GetCloudProviderResponse
+	147, // 250: kiln.api.v1.AdminService.CreateCloudProvider:output_type -> kiln.api.v1.CreateCloudProviderResponse
+	149, // 251: kiln.api.v1.AdminService.UpdateCloudProvider:output_type -> kiln.api.v1.UpdateCloudProviderResponse
+	151, // 252: kiln.api.v1.AdminService.RotateCloudProviderCredentials:output_type -> kiln.api.v1.RotateCloudProviderCredentialsResponse
+	153, // 253: kiln.api.v1.AdminService.SetCloudProviderEnabled:output_type -> kiln.api.v1.SetCloudProviderEnabledResponse
+	157, // 254: kiln.api.v1.AdminService.TestCloudProvider:output_type -> kiln.api.v1.TestCloudProviderResponse
+	159, // 255: kiln.api.v1.AdminService.DeleteCloudProvider:output_type -> kiln.api.v1.DeleteCloudProviderResponse
+	162, // 256: kiln.api.v1.AdminService.ListCloudTemplates:output_type -> kiln.api.v1.ListCloudTemplatesResponse
+	164, // 257: kiln.api.v1.AdminService.GetCloudTemplate:output_type -> kiln.api.v1.GetCloudTemplateResponse
+	166, // 258: kiln.api.v1.AdminService.CreateCloudTemplate:output_type -> kiln.api.v1.CreateCloudTemplateResponse
+	168, // 259: kiln.api.v1.AdminService.UpdateCloudTemplate:output_type -> kiln.api.v1.UpdateCloudTemplateResponse
+	170, // 260: kiln.api.v1.AdminService.SetCloudTemplateScaleMode:output_type -> kiln.api.v1.SetCloudTemplateScaleModeResponse
+	172, // 261: kiln.api.v1.AdminService.DeleteCloudTemplate:output_type -> kiln.api.v1.DeleteCloudTemplateResponse
+	180, // 262: kiln.api.v1.AdminService.ListCloudInstances:output_type -> kiln.api.v1.ListCloudInstancesResponse
+	182, // 263: kiln.api.v1.AdminService.TerminateCloudInstance:output_type -> kiln.api.v1.TerminateCloudInstanceResponse
+	176, // 264: kiln.api.v1.AdminService.ListCloudCacheDisks:output_type -> kiln.api.v1.ListCloudCacheDisksResponse
+	178, // 265: kiln.api.v1.AdminService.DeleteCloudCacheDisk:output_type -> kiln.api.v1.DeleteCloudCacheDiskResponse
+	185, // 266: kiln.api.v1.AdminService.GetCloudUsage:output_type -> kiln.api.v1.GetCloudUsageResponse
+	212, // 267: kiln.api.v1.AdminService.GetCloudOIDCInfo:output_type -> kiln.api.v1.GetCloudOIDCInfoResponse
+	214, // 268: kiln.api.v1.AdminService.RotateCloudOIDCKey:output_type -> kiln.api.v1.RotateCloudOIDCKeyResponse
+	188, // [188:269] is the sub-list for method output_type
+	107, // [107:188] is the sub-list for method input_type
+	107, // [107:107] is the sub-list for extension type_name
+	107, // [107:107] is the sub-list for extension extendee
+	0,   // [0:107] is the sub-list for field type_name
 }
 
 func init() { file_kiln_api_v1_admin_proto_init() }
@@ -16641,7 +16906,7 @@ func file_kiln_api_v1_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kiln_api_v1_admin_proto_rawDesc), len(file_kiln_api_v1_admin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   218,
+			NumMessages:   219,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

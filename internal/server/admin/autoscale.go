@@ -41,6 +41,7 @@ const (
 	DefaultTemplateDiskSizeGB         = 50
 	DefaultTemplateDiskType           = "pd-balanced"
 	DefaultTemplateCacheDiskSizeGB    = 60
+	DefaultTemplateMinBillingSec      = autoscale.DefaultMinBillingSeconds
 
 	MinIdleTimeoutSec          = 60
 	MinFastIdleTimeoutSec      = 15
@@ -95,6 +96,11 @@ type CloudMonthSummary struct {
 	Launches         int
 	Preemptions      int
 	RuntimeSeconds   int64
+	ExecSeconds      int64
+	ComputeCostUSD   float64
+	LicenseCostUSD   float64
+	DiskCostUSD      float64
+	IPCostUSD        float64
 	EstimatedCostUSD float64
 }
 
@@ -186,120 +192,132 @@ type CloudProviderTestResult struct {
 
 // CloudTemplateDetail 是弹性模板的管理视图。
 type CloudTemplateDetail struct {
-	ID                      int64
-	ProviderID              int64
-	ProviderName            string
-	ProviderKind            string
-	Name                    string
-	Pool                    string
-	ScaleMode               autoscale.ScaleMode
-	Platforms               []string
-	Executors               []string
-	CPU                     float64
-	MemoryBytes             int64
-	MaxJobs                 int
-	Spot                    bool
-	HourlyCostUSD           float64
-	Priority                int
-	MaxInstances            int
-	QueueGraceSeconds       int
-	IdleTimeoutSeconds      int
-	FirstIdleTimeoutSeconds int
-	FastIdleTimeoutSeconds  int
-	MaxLifetimeSeconds      int
-	MachineType             string
-	Image                   string
-	DiskSizeGB              int64
-	DiskType                string
-	CacheDiskEnabled        bool
-	CacheDiskSizeGB         int
-	CacheDiskType           string
-	Zones                   []string
-	ExternalIP              bool
-	NetworkTier             string
-	RunnerDownloadURL       string
-	StartupExtra            string
-	NetworkTags             []string
-	CooldownUntil           *time.Time
-	LastError               string
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
+	ID                        int64
+	ProviderID                int64
+	ProviderName              string
+	ProviderKind              string
+	Name                      string
+	Pool                      string
+	ScaleMode                 autoscale.ScaleMode
+	Platforms                 []string
+	Executors                 []string
+	CPU                       float64
+	MemoryBytes               int64
+	MaxJobs                   int
+	Spot                      bool
+	HourlyCostUSD             float64
+	OSLicensePerVCPUHourlyUSD float64
+	DiskGBMonthlyUSD          float64
+	EphemeralIPHourlyUSD      float64
+	MinBillingSeconds         int
+	Priority                  int
+	MaxInstances              int
+	QueueGraceSeconds         int
+	IdleTimeoutSeconds        int
+	FirstIdleTimeoutSeconds   int
+	FastIdleTimeoutSeconds    int
+	MaxLifetimeSeconds        int
+	MachineType               string
+	Image                     string
+	DiskSizeGB                int64
+	DiskType                  string
+	CacheDiskEnabled          bool
+	CacheDiskSizeGB           int
+	CacheDiskType             string
+	Zones                     []string
+	ExternalIP                bool
+	NetworkTier               string
+	RunnerDownloadURL         string
+	StartupExtra              string
+	NetworkTags               []string
+	CooldownUntil             *time.Time
+	LastError                 string
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
 }
 
 // CreateCloudTemplateParams 是创建弹性模板的输入参数。
 type CreateCloudTemplateParams struct {
-	ProviderID              int64
-	ProviderName            string
-	Name                    string
-	Pool                    string
-	ScaleMode               autoscale.ScaleMode
-	Platforms               []string
-	Executors               []string
-	CPU                     float64
-	MemoryBytes             int64
-	MaxJobs                 *int
-	Spot                    *bool
-	HourlyCostUSD           float64
-	Priority                *int
-	MaxInstances            *int
-	QueueGraceSeconds       *int
-	IdleTimeoutSeconds      *int
-	FirstIdleTimeoutSeconds *int
-	FastIdleTimeoutSeconds  *int
-	MaxLifetimeSeconds      *int
-	MachineType             string
-	Image                   string
-	DiskSizeGB              *int64
-	DiskType                string
-	CacheDiskEnabled        bool
-	CacheDiskSizeGB         *int
-	CacheDiskType           string
-	Zones                   []string
-	ExternalIP              *bool
-	NetworkTier             string
-	RunnerDownloadURL       string
-	StartupExtra            string
-	NetworkTags             []string
+	ProviderID                int64
+	ProviderName              string
+	Name                      string
+	Pool                      string
+	ScaleMode                 autoscale.ScaleMode
+	Platforms                 []string
+	Executors                 []string
+	CPU                       float64
+	MemoryBytes               int64
+	MaxJobs                   *int
+	Spot                      *bool
+	HourlyCostUSD             float64
+	OSLicensePerVCPUHourlyUSD float64
+	DiskGBMonthlyUSD          float64
+	EphemeralIPHourlyUSD      float64
+	MinBillingSeconds         *int
+	Priority                  *int
+	MaxInstances              *int
+	QueueGraceSeconds         *int
+	IdleTimeoutSeconds        *int
+	FirstIdleTimeoutSeconds   *int
+	FastIdleTimeoutSeconds    *int
+	MaxLifetimeSeconds        *int
+	MachineType               string
+	Image                     string
+	DiskSizeGB                *int64
+	DiskType                  string
+	CacheDiskEnabled          bool
+	CacheDiskSizeGB           *int
+	CacheDiskType             string
+	Zones                     []string
+	ExternalIP                *bool
+	NetworkTier               string
+	RunnerDownloadURL         string
+	StartupExtra              string
+	NetworkTags               []string
 }
 
 // UpdateCloudTemplateParams 是更新弹性模板的输入参数（nil 字段保持原值）。
 type UpdateCloudTemplateParams struct {
-	ProviderID              *int64
-	ProviderName            *string
-	Name                    *string
-	Pool                    *string
-	ScaleMode               *autoscale.ScaleMode
-	Platforms               []string
-	SetPlatforms            bool
-	Executors               []string
-	SetExecutors            bool
-	CPU                     *float64
-	MemoryBytes             *int64
-	MaxJobs                 *int
-	Spot                    *bool
-	HourlyCostUSD           *float64
-	Priority                *int
-	MaxInstances            *int
-	QueueGraceSeconds       *int
-	IdleTimeoutSeconds      *int
-	FirstIdleTimeoutSeconds *int
-	FastIdleTimeoutSeconds  *int
-	MaxLifetimeSeconds      *int
-	MachineType             *string
-	Image                   *string
-	DiskSizeGB              *int64
-	DiskType                *string
-	CacheDiskEnabled        *bool
-	CacheDiskSizeGB         *int
-	CacheDiskType           *string
-	Zones                   []string
-	SetZones                bool
-	ExternalIP              *bool
-	NetworkTier             *string
-	RunnerDownloadURL       *string
-	StartupExtra            *string
-	NetworkTags             []string
-	SetNetworkTags          bool
+	ProviderID                *int64
+	ProviderName              *string
+	Name                      *string
+	Pool                      *string
+	ScaleMode                 *autoscale.ScaleMode
+	Platforms                 []string
+	SetPlatforms              bool
+	Executors                 []string
+	SetExecutors              bool
+	CPU                       *float64
+	MemoryBytes               *int64
+	MaxJobs                   *int
+	Spot                      *bool
+	HourlyCostUSD             *float64
+	OSLicensePerVCPUHourlyUSD *float64
+	DiskGBMonthlyUSD          *float64
+	EphemeralIPHourlyUSD      *float64
+	MinBillingSeconds         *int
+	Priority                  *int
+	MaxInstances              *int
+	QueueGraceSeconds         *int
+	IdleTimeoutSeconds        *int
+	FirstIdleTimeoutSeconds   *int
+	FastIdleTimeoutSeconds    *int
+	MaxLifetimeSeconds        *int
+	MachineType               *string
+	Image                     *string
+	DiskSizeGB                *int64
+	DiskType                  *string
+	CacheDiskEnabled          *bool
+	CacheDiskSizeGB           *int
+	CacheDiskType             *string
+	Zones                     []string
+	SetZones                  bool
+	ExternalIP                *bool
+	NetworkTier               *string
+	RunnerDownloadURL         *string
+	StartupExtra              *string
+	NetworkTags               []string
+	SetNetworkTags            bool
 }
 
 // CloudInstanceDetail 是弹性实例的管理视图。
@@ -470,44 +488,48 @@ func toCloudTemplateDetail(tpl autoscale.CloudTemplate, prov autoscale.CloudProv
 		tags = []string{}
 	}
 	return CloudTemplateDetail{
-		ID:                      tpl.ID,
-		ProviderID:              tpl.ProviderID,
-		ProviderName:            prov.Name,
-		ProviderKind:            prov.Kind,
-		Name:                    tpl.Name,
-		Pool:                    tpl.Pool,
-		ScaleMode:               tpl.ScaleMode,
-		Platforms:               platforms,
-		Executors:               executors,
-		CPU:                     tpl.CPU,
-		MemoryBytes:             tpl.MemoryBytes,
-		MaxJobs:                 tpl.MaxJobs,
-		Spot:                    tpl.Spot,
-		HourlyCostUSD:           tpl.HourlyCostUSD,
-		Priority:                tpl.Priority,
-		MaxInstances:            tpl.MaxInstances,
-		QueueGraceSeconds:       tpl.QueueGraceSeconds,
-		IdleTimeoutSeconds:      tpl.IdleTimeoutSeconds,
-		FirstIdleTimeoutSeconds: tpl.FirstIdleTimeoutSeconds,
-		FastIdleTimeoutSeconds:  tpl.FastIdleTimeoutSeconds,
-		MaxLifetimeSeconds:      tpl.MaxLifetimeSeconds,
-		MachineType:             cfg.MachineType,
-		Image:                   cfg.Image,
-		DiskSizeGB:              cfg.DiskSizeGB,
-		DiskType:                cfg.DiskType,
-		CacheDiskEnabled:        tpl.CacheDiskEnabled,
-		CacheDiskSizeGB:         tpl.CacheDiskSizeGB,
-		CacheDiskType:           cfg.CacheDiskType,
-		Zones:                   zones,
-		ExternalIP:              cfg.HasExternalIP(),
-		NetworkTier:             cfg.EffectiveNetworkTier(),
-		RunnerDownloadURL:       cfg.RunnerDownloadURL,
-		StartupExtra:            cfg.StartupExtra,
-		NetworkTags:             tags,
-		CooldownUntil:           tpl.CooldownUntil,
-		LastError:               tpl.LastError,
-		CreatedAt:               tpl.CreatedAt,
-		UpdatedAt:               tpl.UpdatedAt,
+		ID:                        tpl.ID,
+		ProviderID:                tpl.ProviderID,
+		ProviderName:              prov.Name,
+		ProviderKind:              prov.Kind,
+		Name:                      tpl.Name,
+		Pool:                      tpl.Pool,
+		ScaleMode:                 tpl.ScaleMode,
+		Platforms:                 platforms,
+		Executors:                 executors,
+		CPU:                       tpl.CPU,
+		MemoryBytes:               tpl.MemoryBytes,
+		MaxJobs:                   tpl.MaxJobs,
+		Spot:                      tpl.Spot,
+		HourlyCostUSD:             tpl.HourlyCostUSD,
+		OSLicensePerVCPUHourlyUSD: tpl.OSLicensePerVCPUHourlyUSD,
+		DiskGBMonthlyUSD:          tpl.DiskGBMonthlyUSD,
+		EphemeralIPHourlyUSD:      tpl.EphemeralIPHourlyUSD,
+		MinBillingSeconds:         tpl.MinBillingSeconds,
+		Priority:                  tpl.Priority,
+		MaxInstances:              tpl.MaxInstances,
+		QueueGraceSeconds:         tpl.QueueGraceSeconds,
+		IdleTimeoutSeconds:        tpl.IdleTimeoutSeconds,
+		FirstIdleTimeoutSeconds:   tpl.FirstIdleTimeoutSeconds,
+		FastIdleTimeoutSeconds:    tpl.FastIdleTimeoutSeconds,
+		MaxLifetimeSeconds:        tpl.MaxLifetimeSeconds,
+		MachineType:               cfg.MachineType,
+		Image:                     cfg.Image,
+		DiskSizeGB:                cfg.DiskSizeGB,
+		DiskType:                  cfg.DiskType,
+		CacheDiskEnabled:          tpl.CacheDiskEnabled,
+		CacheDiskSizeGB:           tpl.CacheDiskSizeGB,
+		CacheDiskType:             cfg.CacheDiskType,
+		Zones:                     zones,
+		ExternalIP:                cfg.HasExternalIP(),
+		NetworkTier:               cfg.EffectiveNetworkTier(),
+		RunnerDownloadURL:         cfg.RunnerDownloadURL,
+		StartupExtra:              cfg.StartupExtra,
+		NetworkTags:               tags,
+		CooldownUntil:             tpl.CooldownUntil,
+		LastError:                 tpl.LastError,
+		CreatedAt:                 tpl.CreatedAt,
+		UpdatedAt:                 tpl.UpdatedAt,
 	}
 }
 
@@ -583,6 +605,11 @@ func buildMonthSummary(month string, active []autoscale.CloudInstance, usage []a
 		sum.Launches += u.Launches
 		sum.Preemptions += u.Preemptions
 		sum.RuntimeSeconds += u.RuntimeSeconds
+		sum.ExecSeconds += u.ExecSeconds
+		sum.ComputeCostUSD += u.ComputeCostUSD
+		sum.LicenseCostUSD += u.LicenseCostUSD
+		sum.DiskCostUSD += u.DiskCostUSD
+		sum.IPCostUSD += u.IPCostUSD
 		sum.EstimatedCostUSD += u.EstimatedCostUSD
 	}
 	return sum
@@ -1684,8 +1711,8 @@ func validateTemplateFields(in autoscale.TemplateInput) error {
 	if in.MemoryBytes <= 0 {
 		return invalid(errors.New("内存规格必须大于 0"))
 	}
-	if math.IsNaN(in.HourlyCostUSD) || math.IsInf(in.HourlyCostUSD, 0) || in.HourlyCostUSD < 0 {
-		return invalid(errors.New("hourly_cost_usd 不能为负数"))
+	if err := validateTemplatePricingFields(in); err != nil {
+		return err
 	}
 	if in.MaxJobs < 1 {
 		return invalid(errors.New("max_jobs 必须是不少于 1 的整数"))
@@ -1714,6 +1741,26 @@ func validateTemplateFields(in autoscale.TemplateInput) error {
 		return invalid(fmt.Errorf("max_lifetime_seconds 必须是不少于 %d 的整数", MinMaxLifetimeSec))
 	}
 	return validateTemplateCacheDiskFields(in.CacheDiskEnabled, in.CacheDiskSizeGB)
+}
+
+func validateTemplatePricingFields(in autoscale.TemplateInput) error {
+	for _, p := range []struct {
+		name string
+		val  float64
+	}{
+		{"hourly_cost_usd", in.HourlyCostUSD},
+		{"os_license_per_vcpu_hourly_usd", in.OSLicensePerVCPUHourlyUSD},
+		{"disk_gb_monthly_usd", in.DiskGBMonthlyUSD},
+		{"ephemeral_ip_hourly_usd", in.EphemeralIPHourlyUSD},
+	} {
+		if math.IsNaN(p.val) || math.IsInf(p.val, 0) || p.val < 0 {
+			return invalid(fmt.Errorf("%s 不能为负数", p.name))
+		}
+	}
+	if in.MinBillingSeconds < 0 {
+		return invalid(errors.New("min_billing_seconds 必须是不少于 0 的整数"))
+	}
+	return nil
 }
 
 func validateTemplateCacheDiskFields(enabled bool, sizeGB int) error {
@@ -1864,28 +1911,36 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 	if err != nil {
 		return nil, err
 	}
+	minBillingSec := DefaultTemplateMinBillingSec
+	if params.MinBillingSeconds != nil {
+		minBillingSec = *params.MinBillingSeconds
+	}
 
 	in := autoscale.TemplateInput{
-		ProviderID:              prov.ID,
-		Name:                    strings.TrimSpace(params.Name),
-		Pool:                    pool,
-		ScaleMode:               mode,
-		Platforms:               platforms,
-		Executors:               cleanStringList(params.Executors),
-		CPU:                     params.CPU,
-		MemoryBytes:             params.MemoryBytes,
-		MaxJobs:                 maxJobs,
-		Spot:                    spot,
-		HourlyCostUSD:           params.HourlyCostUSD,
-		Priority:                priority,
-		MaxInstances:            maxInst,
-		QueueGraceSeconds:       queueGrace,
-		IdleTimeoutSeconds:      idleSec,
-		FirstIdleTimeoutSeconds: firstIdleSec,
-		FastIdleTimeoutSeconds:  fastIdleSec,
-		MaxLifetimeSeconds:      maxLifeSec,
-		CacheDiskEnabled:        params.CacheDiskEnabled,
-		CacheDiskSizeGB:         cacheDiskSizeGB,
+		ProviderID:                prov.ID,
+		Name:                      strings.TrimSpace(params.Name),
+		Pool:                      pool,
+		ScaleMode:                 mode,
+		Platforms:                 platforms,
+		Executors:                 cleanStringList(params.Executors),
+		CPU:                       params.CPU,
+		MemoryBytes:               params.MemoryBytes,
+		MaxJobs:                   maxJobs,
+		Spot:                      spot,
+		HourlyCostUSD:             params.HourlyCostUSD,
+		OSLicensePerVCPUHourlyUSD: params.OSLicensePerVCPUHourlyUSD,
+		DiskGBMonthlyUSD:          params.DiskGBMonthlyUSD,
+		EphemeralIPHourlyUSD:      params.EphemeralIPHourlyUSD,
+		MinBillingSeconds:         minBillingSec,
+		Priority:                  priority,
+		MaxInstances:              maxInst,
+		QueueGraceSeconds:         queueGrace,
+		IdleTimeoutSeconds:        idleSec,
+		FirstIdleTimeoutSeconds:   firstIdleSec,
+		FastIdleTimeoutSeconds:    fastIdleSec,
+		MaxLifetimeSeconds:        maxLifeSec,
+		CacheDiskEnabled:          params.CacheDiskEnabled,
+		CacheDiskSizeGB:           cacheDiskSizeGB,
 	}
 	if err := validateTemplateFields(in); err != nil {
 		return nil, err
@@ -1965,26 +2020,30 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 	}
 
 	in := autoscale.TemplateInput{
-		ProviderID:              prov.ID,
-		Name:                    existing.Name,
-		Pool:                    existing.Pool,
-		ScaleMode:               existing.ScaleMode,
-		Platforms:               slices.Clone(existing.Platforms),
-		Executors:               slices.Clone(existing.Executors),
-		CPU:                     existing.CPU,
-		MemoryBytes:             existing.MemoryBytes,
-		MaxJobs:                 existing.MaxJobs,
-		Spot:                    existing.Spot,
-		HourlyCostUSD:           existing.HourlyCostUSD,
-		Priority:                existing.Priority,
-		MaxInstances:            existing.MaxInstances,
-		QueueGraceSeconds:       existing.QueueGraceSeconds,
-		IdleTimeoutSeconds:      existing.IdleTimeoutSeconds,
-		FirstIdleTimeoutSeconds: existing.FirstIdleTimeoutSeconds,
-		FastIdleTimeoutSeconds:  existing.FastIdleTimeoutSeconds,
-		MaxLifetimeSeconds:      existing.MaxLifetimeSeconds,
-		CacheDiskEnabled:        existing.CacheDiskEnabled,
-		CacheDiskSizeGB:         existing.CacheDiskSizeGB,
+		ProviderID:                prov.ID,
+		Name:                      existing.Name,
+		Pool:                      existing.Pool,
+		ScaleMode:                 existing.ScaleMode,
+		Platforms:                 slices.Clone(existing.Platforms),
+		Executors:                 slices.Clone(existing.Executors),
+		CPU:                       existing.CPU,
+		MemoryBytes:               existing.MemoryBytes,
+		MaxJobs:                   existing.MaxJobs,
+		Spot:                      existing.Spot,
+		HourlyCostUSD:             existing.HourlyCostUSD,
+		OSLicensePerVCPUHourlyUSD: existing.OSLicensePerVCPUHourlyUSD,
+		DiskGBMonthlyUSD:          existing.DiskGBMonthlyUSD,
+		EphemeralIPHourlyUSD:      existing.EphemeralIPHourlyUSD,
+		MinBillingSeconds:         existing.MinBillingSeconds,
+		Priority:                  existing.Priority,
+		MaxInstances:              existing.MaxInstances,
+		QueueGraceSeconds:         existing.QueueGraceSeconds,
+		IdleTimeoutSeconds:        existing.IdleTimeoutSeconds,
+		FirstIdleTimeoutSeconds:   existing.FirstIdleTimeoutSeconds,
+		FastIdleTimeoutSeconds:    existing.FastIdleTimeoutSeconds,
+		MaxLifetimeSeconds:        existing.MaxLifetimeSeconds,
+		CacheDiskEnabled:          existing.CacheDiskEnabled,
+		CacheDiskSizeGB:           existing.CacheDiskSizeGB,
 	}
 	applyTemplateInputPatch(&in, params)
 	if err := validateTemplateFields(in); err != nil {
@@ -2071,6 +2130,18 @@ func applyTemplateInputPatch(in *autoscale.TemplateInput, p UpdateCloudTemplateP
 	}
 	if p.HourlyCostUSD != nil {
 		in.HourlyCostUSD = *p.HourlyCostUSD
+	}
+	if p.OSLicensePerVCPUHourlyUSD != nil {
+		in.OSLicensePerVCPUHourlyUSD = *p.OSLicensePerVCPUHourlyUSD
+	}
+	if p.DiskGBMonthlyUSD != nil {
+		in.DiskGBMonthlyUSD = *p.DiskGBMonthlyUSD
+	}
+	if p.EphemeralIPHourlyUSD != nil {
+		in.EphemeralIPHourlyUSD = *p.EphemeralIPHourlyUSD
+	}
+	if p.MinBillingSeconds != nil {
+		in.MinBillingSeconds = *p.MinBillingSeconds
 	}
 	if p.Priority != nil {
 		in.Priority = *p.Priority

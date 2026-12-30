@@ -1413,32 +1413,54 @@ func TestStoreCacheDiskPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	insertDisk := func(name string, state CacheDiskState, instID *int64, lastUsed time.Time, deletedAt *time.Time) int64 {
+	insertDisk := func(name string, state CacheDiskState, instID *int64, lastUsed time.Time, deletedAt *time.Time, billed bool) int64 {
 		t.Helper()
 		var id int64
 		if err := db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
 			provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state,
-			attached_instance_id, last_used_at, deleted_at
-		) VALUES ($1,$2,$3,'us-central1-a',$4,100,'pd-balanced',$5,$6,$7,$8) RETURNING id`,
-			p.ID, tpl.ID, name, "ref-"+name, state, instID, lastUsed, deletedAt).Scan(&id); err != nil {
+			attached_instance_id, last_used_at, deleted_at, billed_reported
+		) VALUES ($1,$2,$3,'us-central1-a',$4,100,'pd-balanced',$5,$6,$7,$8,$9) RETURNING id`,
+			p.ID, tpl.ID, name, "ref-"+name, state, instID, lastUsed, deletedAt, billed).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		return id
 	}
 
-	expiredIdleID := insertDisk("d-idle-old", CacheDiskIdle, nil, oldTime, nil)
-	freshIdleID := insertDisk("d-idle-new", CacheDiskIdle, nil, newTime, nil)
-	oldAttachedID := insertDisk("d-att-old", CacheDiskAttached, &inst.ID, oldTime, nil)
-	deletingID := insertDisk("d-deleting", CacheDiskDeleting, nil, oldTime, nil)
-	oldDeletedID := insertDisk("d-deleted-old", CacheDiskDeleted, nil, oldTime, &oldTime)
-	oldFailedID := insertDisk("d-failed-old", CacheDiskFailed, nil, oldTime, &oldTime)
-	newDeletedID := insertDisk("d-deleted-new", CacheDiskDeleted, nil, newTime, &newTime)
+	expiredIdleID := insertDisk("d-idle-old", CacheDiskIdle, nil, oldTime, nil, false)
+	freshIdleID := insertDisk("d-idle-new", CacheDiskIdle, nil, newTime, nil, false)
+	oldAttachedID := insertDisk("d-att-old", CacheDiskAttached, &inst.ID, oldTime, nil, false)
+	deletingID := insertDisk("d-deleting", CacheDiskDeleting, nil, oldTime, nil, false)
+	oldDeletedBilledID := insertDisk("d-deleted-old-billed", CacheDiskDeleted, nil, oldTime, &oldTime, true)
+	oldDeletedUnbilledID := insertDisk("d-deleted-old-unbilled", CacheDiskDeleted, nil, oldTime, &oldTime, false)
+	oldFailedBilledID := insertDisk("d-failed-old-billed", CacheDiskFailed, nil, oldTime, &oldTime, true)
+	newDeletedID := insertDisk("d-deleted-new", CacheDiskDeleted, nil, newTime, &newTime, true)
+
+	// MarkCacheDiskFailed 对从未建出云端盘（provider_ref=''）的失败盘自动标 billed_reported=true，防止滞留。
+	instFail, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-purge-fail", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	neverCreatedDisk, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: instFail.ID,
+		Name: "d-failed-never-created", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkCacheDiskFailed(ctx, neverCreatedDisk.ID, "create failed", oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetCacheDisk(ctx, neverCreatedDisk.ID); err != nil || !got.BilledReported {
+		t.Fatalf("从未建出的失败缓存盘应标记 billed_reported=true：%+v err=%v", got, err)
+	}
 
 	counts, err := s.Purge(ctx, cutoff)
 	if err != nil {
 		t.Fatalf("Purge 失败：%v", err)
 	}
-	if counts["cloud_cache_disks_expired"] != 1 || counts["cloud_cache_disks"] != 2 {
+	if counts["cloud_cache_disks_expired"] != 1 || counts["cloud_cache_disks"] != 3 {
 		t.Fatalf("Purge 缓存盘计数不符：%+v", counts)
 	}
 
@@ -1455,10 +1477,13 @@ func TestStoreCacheDiskPurge(t *testing.T) {
 	if gotDel, err := s.GetCacheDisk(ctx, deletingID); err != nil || gotDel.State != CacheDiskDeleting {
 		t.Fatalf("deleting 盘应保留：%+v err=%v", gotDel, err)
 	}
-	for _, goneID := range []int64{oldDeletedID, oldFailedID} {
+	for _, goneID := range []int64{oldDeletedBilledID, oldFailedBilledID, neverCreatedDisk.ID} {
 		if _, err := s.GetCacheDisk(ctx, goneID); !errors.Is(err, ErrNotFound) {
-			t.Errorf("超期终态盘 %d 应物理删除，实际 err=%v", goneID, err)
+			t.Errorf("已结算超期终态盘 %d 应物理删除，实际 err=%v", goneID, err)
 		}
+	}
+	if gotUnbilled, err := s.GetCacheDisk(ctx, oldDeletedUnbilledID); err != nil || gotUnbilled.BilledReported {
+		t.Fatalf("未结算终态盘应受保留守卫保护不被 Purge 删除：%+v err=%v", gotUnbilled, err)
 	}
 	if _, err := s.GetCacheDisk(ctx, newDeletedID); err != nil {
 		t.Fatalf("未超期终态盘应保留：err=%v", err)
@@ -2059,5 +2084,273 @@ func TestStoreWithTxRollback(t *testing.T) {
 	}
 	if _, err := s.GetProviderByName(ctx, "gcp-rollback"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("外层事务回滚后不应残留云账号记录，实际 %v", err)
+	}
+}
+
+func assertStoreUsageBreakdown(t *testing.T, u MonthlyUsage, wantComp, wantLic, wantDisk, wantIP, wantTotal float64) {
+	t.Helper()
+	if math.Abs(u.ComputeCostUSD-wantComp) > 1e-9 ||
+		math.Abs(u.LicenseCostUSD-wantLic) > 1e-9 ||
+		math.Abs(u.DiskCostUSD-wantDisk) > 1e-9 ||
+		math.Abs(u.IPCostUSD-wantIP) > 1e-9 ||
+		math.Abs(u.EstimatedCostUSD-wantTotal) > 1e-9 {
+		t.Fatalf("拆项费用不符：got=(comp=%v lic=%v disk=%v ip=%v total=%v) want=(%v %v %v %v %v)",
+			u.ComputeCostUSD, u.LicenseCostUSD, u.DiskCostUSD, u.IPCostUSD, u.EstimatedCostUSD,
+			wantComp, wantLic, wantDisk, wantIP, wantTotal)
+	}
+}
+
+func TestStoreCostBreakdownMinBillingAndImmutableSnapshot(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+
+	p, err := s.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-cost", Kind: "gcp", Enabled: true, MaxInstances: 5, Credentials: []byte("creds"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		in   TemplateInput
+	}{
+		{"负授权单价", TemplateInput{ProviderID: p.ID, Name: "bad-lic", CPU: 4, MemoryBytes: 8 * testGiB, OSLicensePerVCPUHourlyUSD: -0.01}},
+		{"负盘月单价", TemplateInput{ProviderID: p.ID, Name: "bad-disk", CPU: 4, MemoryBytes: 8 * testGiB, DiskGBMonthlyUSD: -0.01}},
+		{"负 IP 单价", TemplateInput{ProviderID: p.ID, Name: "bad-ip", CPU: 4, MemoryBytes: 8 * testGiB, EphemeralIPHourlyUSD: -0.01}},
+		{"负最低计费秒", TemplateInput{ProviderID: p.ID, Name: "bad-min", CPU: 4, MemoryBytes: 8 * testGiB, MinBillingSeconds: -1}},
+	} {
+		if _, err := s.CreateTemplate(ctx, tc.in); err == nil {
+			t.Errorf("%s 应被拦截", tc.name)
+		}
+	}
+
+	tpl, err := s.CreateTemplate(ctx, TemplateInput{
+		ProviderID:                p.ID,
+		Name:                      "win-4c",
+		CPU:                       4,
+		MemoryBytes:               16 * testGiB,
+		MaxJobs:                   1,
+		Spot:                      true,
+		HourlyCostUSD:             0.18,
+		OSLicensePerVCPUHourlyUSD: 0.046,
+		DiskGBMonthlyUSD:          0.10,
+		EphemeralIPHourlyUSD:      0.005,
+		MinBillingSeconds:         60,
+		MaxInstances:              2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tpl.OSLicensePerVCPUHourlyUSD != 0.046 || tpl.DiskGBMonthlyUSD != 0.10 || tpl.EphemeralIPHourlyUSD != 0.005 || tpl.MinBillingSeconds != 60 {
+		t.Fatalf("模板计费字段回读不符：%+v", tpl)
+	}
+
+	inst1, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "win-short-15s", Spot: true,
+		CPU: 4, BootDiskSizeGB: 100, HourlyCostUSD: 0.18, OSLicensePerVCPUHourlyUSD: 0.046,
+		DiskGBMonthlyUSD: 0.10, EphemeralIPHourlyUSD: 0.005, MinBillingSeconds: 60, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst1.CPU != 4 || inst1.BootDiskSizeGB != 100 || inst1.MinBillingSeconds != 60 {
+		t.Fatalf("实例单价快照落库不符：%+v", inst1)
+	}
+
+	// 建机后修改模板价格，历史实例账单仍使用不可变快照。
+	if _, err := s.UpdateTemplateGuarded(ctx, tpl.ID, TemplateInput{
+		ProviderID: p.ID, Name: "win-4c", CPU: 8, MemoryBytes: 32 * testGiB, MaxJobs: 1, Spot: true,
+		HourlyCostUSD: 9.99, OSLicensePerVCPUHourlyUSD: 9.99, DiskGBMonthlyUSD: 9.99, EphemeralIPHourlyUSD: 9.99,
+		MinBillingSeconds: 0, MaxInstances: 2,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.FinalizeTerminatedInstance(ctx, inst1.ID, "idle", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := s.RecordMonthlyUsage(ctx, UsageReportInput{
+		InstanceID: inst1.ID, Month: "2026-12", ProviderKind: "gcp", ProviderName: "gcp-cost", TemplateName: "win-4c",
+		JobsExecuted: 1, RuntimeSeconds: 15, ExecSeconds: 10,
+	}); err != nil || !rep {
+		t.Fatalf("RecordMonthlyUsage 失败：rep=%v err=%v", rep, err)
+	}
+
+	wantCompute := 0.18 * 60.0 / 3600.0
+	wantLicense := 4.0 * 0.046 * 60.0 / 3600.0
+	wantDisk := 100.0 * 0.10 * 60.0 / (30.0 * 86400.0)
+	wantIP := 0.005 * 60.0 / 3600.0
+	wantTotal := wantCompute + wantLicense + wantDisk + wantIP
+
+	rows, err := s.ListMonthlyUsage(ctx, "2026-12")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("ListMonthlyUsage 异常：rows=%+v err=%v", rows, err)
+	}
+	if rows[0].RuntimeSeconds != 15 || rows[0].ExecSeconds != 10 {
+		t.Fatalf("RuntimeSeconds/ExecSeconds 不符：%+v", rows[0])
+	}
+	assertStoreUsageBreakdown(t, rows[0], wantCompute, wantLicense, wantDisk, wantIP, wantTotal)
+}
+
+func TestStoreCostBreakdownZeroRuntimeAndLegacyCompat(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateProviderAndTemplate(t, s)
+
+	// 创建即失败（runtimeSec=0）即便 MinBillingSeconds=60 费用也为 0。
+	instZero, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "win-create-failed", Spot: true,
+		CPU: 4, BootDiskSizeGB: 100, HourlyCostUSD: 0.18, OSLicensePerVCPUHourlyUSD: 0.046,
+		DiskGBMonthlyUSD: 0.10, EphemeralIPHourlyUSD: 0.005, MinBillingSeconds: 60, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkInstanceFailedAt(ctx, instZero.ID, "create_failed", "quota", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := s.RecordMonthlyUsage(ctx, UsageReportInput{
+		InstanceID: instZero.ID, Month: "2026-12", ProviderKind: "gcp", ProviderName: p.Name, TemplateName: tpl.Name, Failed: true,
+	}); err != nil || !rep {
+		t.Fatalf("create_failed 实例结算失败：rep=%v err=%v", rep, err)
+	}
+
+	// 向后兼容：调用方显式传 EstimatedCostUSD 且未填分项时计入 compute_cost_usd。
+	instLegacy, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "win-legacy-cost", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinalizeTerminatedInstance(ctx, instLegacy.ID, "idle", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := s.RecordMonthlyUsage(ctx, UsageReportInput{
+		InstanceID: instLegacy.ID, Month: "2026-12", ProviderKind: "gcp", ProviderName: p.Name, TemplateName: tpl.Name,
+		RuntimeSeconds: 300, EstimatedCostUSD: 0.42,
+	}); err != nil || !rep {
+		t.Fatalf("兼容旧 EstimatedCostUSD 结算失败：rep=%v err=%v", rep, err)
+	}
+
+	rows, err := s.ListMonthlyUsage(ctx, "2026-12")
+	if err != nil || len(rows) != 1 {
+		t.Fatal(err)
+	}
+	if rows[0].Launches != 2 || rows[0].Failures != 1 || rows[0].RuntimeSeconds != 300 {
+		t.Fatalf("累计计数不符：%+v", rows[0])
+	}
+	assertStoreUsageBreakdown(t, rows[0], 0.42, 0, 0, 0, 0.42)
+}
+
+func runConcurrentCacheDiskBilling(t *testing.T, s *Store, in CacheDiskUsageReportInput, workers int) int32 {
+	t.Helper()
+	var reportedCount atomic.Int32
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	start := make(chan struct{})
+	for range workers {
+		wg.Go(func() {
+			<-start
+			rep, rerr := s.RecordCacheDiskMonthlyUsage(t.Context(), in)
+			if rerr != nil {
+				errs <- rerr
+				return
+			}
+			if rep {
+				reportedCount.Add(1)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for rerr := range errs {
+		t.Fatalf("并发结算缓存盘报错：%v", rerr)
+	}
+	return reportedCount.Load()
+}
+
+func TestStoreCacheDiskMonthlyUsageIdempotentAndConcurrent(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-disk-bill", 100)
+
+	inst, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-disk-bill", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: inst.ID,
+		Name: "kiln-cache-bill-1", SizeGB: 100, DiskType: "pd-balanced", DiskGBMonthlyUSD: 0.10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk.DiskGBMonthlyUSD != 0.10 || disk.BilledReported {
+		t.Fatalf("缓存盘单价快照或初始 billed_reported 不符：%+v", disk)
+	}
+	if err := s.ConfirmCacheDiskAttached(ctx, disk.ID, "us-central1-a", "projects/p/zones/us-central1-a/disks/kiln-cache-bill-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	reportIn := CacheDiskUsageReportInput{
+		DiskID: disk.ID, Month: "2026-12", ProviderKind: p.Kind, ProviderName: p.Name, TemplateName: tpl.Name, Spot: true,
+	}
+	if _, err := s.RecordCacheDiskMonthlyUsage(ctx, reportIn); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("非终态缓存盘结算应返回 ErrInvalidTransition，实际 %v", err)
+	}
+
+	createdAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	deletedAt := createdAt.Add(15 * 24 * time.Hour)
+	if _, err := db.Exec(ctx, `UPDATE cloud_cache_disks SET created_at=$2 WHERE id=$1`, disk.ID, createdAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DetachCacheDiskForDeleting(ctx, disk.ID, "us-central1-a", "projects/p/zones/us-central1-a/disks/kiln-cache-bill-1", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkCacheDiskDeleted(ctx, disk.ID, "done", deletedAt); err != nil {
+		t.Fatal(err)
+	}
+
+	if unbilled, err := s.ListUnbilledTerminalCacheDisks(ctx); err != nil || len(unbilled) != 1 || unbilled[0].ID != disk.ID {
+		t.Fatalf("ListUnbilledTerminalCacheDisks 异常：%+v err=%v", unbilled, err)
+	}
+	if got := runConcurrentCacheDiskBilling(t, s, reportIn, 8); got != 1 {
+		t.Fatalf("缓存盘并发结算应严格成功 1 次，实际 %d 次", got)
+	}
+
+	rows, err := s.ListMonthlyUsage(ctx, "2026-12")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("ListMonthlyUsage 异常：rows=%+v err=%v", rows, err)
+	}
+	u := rows[0]
+	if u.Launches != 0 || u.Failures != 0 || u.Preemptions != 0 || u.JobsExecuted != 0 || u.RuntimeSeconds != 0 || u.ExecSeconds != 0 {
+		t.Fatalf("缓存盘入账不应修改实例计数器：%+v", u)
+	}
+	assertStoreUsageBreakdown(t, u, 0, 0, 5.0, 0, 5.0)
+
+	var noRefID int64
+	if err := db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, size_gb, disk_type, disk_gb_monthly_usd, state, created_at, deleted_at, billed_reported
+	) VALUES ($1,$2,'d-no-ref-fail',100,'pd-balanced',0.10,'failed',$3,$4,false) RETURNING id`,
+		p.ID, tpl.ID, createdAt, deletedAt).Scan(&noRefID); err != nil {
+		t.Fatal(err)
+	}
+	noRefIn := reportIn
+	noRefIn.DiskID = noRefID
+	if rep, err := s.RecordCacheDiskMonthlyUsage(ctx, noRefIn); err != nil || !rep {
+		t.Fatalf("无 provider_ref 失败盘结算应翻标成功：rep=%v err=%v", rep, err)
+	}
+	if got, err := s.GetCacheDisk(ctx, noRefID); err != nil || !got.BilledReported {
+		t.Fatalf("无 provider_ref 失败盘结算后应 billed_reported=true：%+v err=%v", got, err)
+	}
+	if rows, err = s.ListMonthlyUsage(ctx, "2026-12"); err != nil || len(rows) != 1 || math.Abs(rows[0].DiskCostUSD-5.0) > 1e-9 {
+		t.Fatalf("无 provider_ref 失败盘不应增加费用：%+v err=%v", rows, err)
 	}
 }
