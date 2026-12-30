@@ -171,8 +171,13 @@ func (d *Dashboard) postOutboxRetry(w http.ResponseWriter, r *http.Request, se *
 	id := pathID(r)
 	if err := d.admin.RetryOutbox(r.Context(), id, se.Login); err != nil {
 		msg := d.failureFlash(r, err, msgOpsRetryFailed, msgOpsRetryFailedRef, intArg(argID, id))
-		if ce, ok := errors.AsType[*connect.Error](err); ok && ce.Code() == connect.CodeNotFound {
-			msg = message(msgOpsRetryNotFound, intArg(argID, id))
+		if ce, ok := errors.AsType[*connect.Error](err); ok {
+			switch ce.Code() {
+			case connect.CodeNotFound:
+				msg = message(msgOpsRetryNotFound, intArg(argID, id))
+			case connect.CodeFailedPrecondition:
+				msg = message(msgOpsRetryDone, intArg(argID, id))
+			}
 		}
 		d.flashMsg(w, r, "/settings/ops", msg)
 		return

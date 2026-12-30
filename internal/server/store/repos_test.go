@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,7 +158,10 @@ func TestUpsertInstallation(t *testing.T) {
 	}
 
 	// 已标记卸载的 installation 重新安装后恢复
-	if err := db.Tx(ctx, func(tx pgx.Tx) error { return DeactivateInstallation(ctx, tx, 1) }); err != nil {
+	if err := db.Tx(ctx, func(tx pgx.Tx) error {
+		_, err := DeactivateInstallation(ctx, tx, 1)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if s := installationState(t, db, 1); s != InstallationDeleted {
@@ -194,10 +198,17 @@ func TestMarkInstallationDeleted(t *testing.T) {
 		insertRepo(t, db, 11, 1, 100, "alice", "b")
 		insertRepo(t, db, 20, 2, 100, "alice", "c") // 其他 installation 的仓库不受影响
 		// payload 中的账号信息不覆盖已有记录
+		var deactivated []int64
 		if err := db.Tx(t.Context(), func(tx pgx.Tx) error {
-			return MarkInstallationDeleted(t.Context(), tx, InstallationMeta{ID: 1, AccountID: 100, AccountLogin: "renamed", Suspended: true})
+			var err error
+			deactivated, err = MarkInstallationDeleted(t.Context(), tx, InstallationMeta{ID: 1, AccountID: 100, AccountLogin: "renamed", Suspended: true})
+			return err
 		}); err != nil {
 			t.Fatal(err)
+		}
+		slices.Sort(deactivated)
+		if !slices.Equal(deactivated, []int64{10, 11}) {
+			t.Errorf("停用的仓库 ID = %v，应为 [10 11]", deactivated)
 		}
 		if got, want := *getInstallation(t, db, 1), (installationRow{AccountID: 100, AccountLogin: "alice", Type: "Organization", Deleted: true}); got != want {
 			t.Errorf("installation = %+v，应为 %+v", got, want)
@@ -212,7 +223,11 @@ func TestMarkInstallationDeleted(t *testing.T) {
 		t.Parallel()
 		db := newDB(t)
 		if err := db.Tx(t.Context(), func(tx pgx.Tx) error {
-			return MarkInstallationDeleted(t.Context(), tx, InstallationMeta{ID: 5, AccountID: 500, AccountLogin: "carol"})
+			deactivated, err := MarkInstallationDeleted(t.Context(), tx, InstallationMeta{ID: 5, AccountID: 500, AccountLogin: "carol"})
+			if err == nil && len(deactivated) != 0 {
+				t.Errorf("本地没有仓库时不应返回停用 ID：%v", deactivated)
+			}
+			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -233,8 +248,16 @@ func TestDeactivateInstallation(t *testing.T) {
 	}
 	insertRepo(t, db, 10, 1, 100, "alice", "a")
 	insertRepo(t, db, 20, 2, 100, "alice", "b")
-	if err := db.Tx(t.Context(), func(tx pgx.Tx) error { return DeactivateInstallation(t.Context(), tx, 1) }); err != nil {
+	var deactivated []int64
+	if err := db.Tx(t.Context(), func(tx pgx.Tx) error {
+		var err error
+		deactivated, err = DeactivateInstallation(t.Context(), tx, 1)
+		return err
+	}); err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(deactivated, []int64{10}) {
+		t.Errorf("停用的仓库 ID = %v，应为 [10]", deactivated)
 	}
 	if s := installationState(t, db, 1); s != InstallationDeleted {
 		t.Errorf("状态应为 Deleted，实际 %v", s)
@@ -245,7 +268,13 @@ func TestDeactivateInstallation(t *testing.T) {
 	}
 
 	// 本地没有记录时不新建记录（与 MarkInstallationDeleted 不同）
-	if err := db.Tx(t.Context(), func(tx pgx.Tx) error { return DeactivateInstallation(t.Context(), tx, 9) }); err != nil {
+	if err := db.Tx(t.Context(), func(tx pgx.Tx) error {
+		deactivated, err := DeactivateInstallation(t.Context(), tx, 9)
+		if err == nil && len(deactivated) != 0 {
+			t.Errorf("不存在的 installation 不应返回停用 ID：%v", deactivated)
+		}
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if r := getInstallation(t, db, 9); r != nil {
@@ -286,17 +315,18 @@ func TestDeactivateRepoAndMarkRepoDeleted(t *testing.T) {
 		name string
 		// existing 是已有记录的 installation 和是否启用；nil 表示本地没有记录
 		existing *RepoState
-		op       func(ctx context.Context, q Execer, m RepoMeta) error
+		op       func(ctx context.Context, q Execer, m RepoMeta) (bool, error)
 		event    int64 // 事件中的 installation
 		want     RepoState
+		wantOK   bool
 	}{
-		{"移出：同一 installation 的仓库停用", &RepoState{1, true}, DeactivateRepo, 1, RepoState{1, false}},
-		{"移出：仓库属于其他 installation 时不变", &RepoState{2, true}, DeactivateRepo, 1, RepoState{2, true}},
-		{"移出：本地没有记录时记下停用的记录", nil, DeactivateRepo, 1, RepoState{1, false}},
-		{"移出：已停用的保持停用", &RepoState{1, false}, DeactivateRepo, 1, RepoState{1, false}},
-		{"删除：同一 installation 的仓库停用", &RepoState{1, true}, MarkRepoDeleted, 1, RepoState{1, false}},
-		{"删除：不论属于哪个 installation 都停用", &RepoState{2, true}, MarkRepoDeleted, 1, RepoState{2, false}},
-		{"删除：本地没有记录时记下停用的记录", nil, MarkRepoDeleted, 1, RepoState{1, false}},
+		{"移出：同一 installation 的仓库停用", &RepoState{1, true}, DeactivateRepo, 1, RepoState{1, false}, true},
+		{"移出：仓库属于其他 installation 时不变", &RepoState{2, true}, DeactivateRepo, 1, RepoState{2, true}, false},
+		{"移出：本地没有记录时记下停用的记录", nil, DeactivateRepo, 1, RepoState{1, false}, true},
+		{"移出：已停用的保持停用", &RepoState{1, false}, DeactivateRepo, 1, RepoState{1, false}, false},
+		{"删除：同一 installation 的仓库停用", &RepoState{1, true}, MarkRepoDeleted, 1, RepoState{1, false}, true},
+		{"删除：不论属于哪个 installation 都停用", &RepoState{2, true}, MarkRepoDeleted, 1, RepoState{2, false}, true},
+		{"删除：本地没有记录时记下停用的记录", nil, MarkRepoDeleted, 1, RepoState{1, false}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -306,8 +336,12 @@ func TestDeactivateRepoAndMarkRepoDeleted(t *testing.T) {
 				insertRepo(t, db, 10, c.existing.InstallationID, 100, "alice", "app")
 				mustExec(t, db, `UPDATE repos SET active=$1, cache_salt='keep' WHERE id=10`, c.existing.Active)
 			}
-			if err := c.op(t.Context(), db, meta(10, c.event)); err != nil {
+			ok, err := c.op(t.Context(), db, meta(10, c.event))
+			if err != nil {
 				t.Fatal(err)
+			}
+			if ok != c.wantOK {
+				t.Errorf("deactivated = %v，应为 %v", ok, c.wantOK)
 			}
 			if got := repoActive(t, db, 10)[10]; got != c.want {
 				t.Fatalf("仓库状态 = %+v，应为 %+v", got, c.want)

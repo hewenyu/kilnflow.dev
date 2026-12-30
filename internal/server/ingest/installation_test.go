@@ -432,3 +432,102 @@ func TestBriefRepoMeta(t *testing.T) {
 		})
 	}
 }
+
+// TestDeactivationNotifiesMergeQueueAndAutoTag（F47）：仓库移除、删除、installation 卸载、Sync 停用仓库时，
+// 有排队 PR 或 pending auto_tags 的仓库立即产生对应 outbox 通知；无待办的仓库不写多余 outbox。
+func TestDeactivationNotifiesMergeQueueAndAutoTag(t *testing.T) {
+	t.Parallel()
+	outboxKeys := func(h *harness) []string {
+		h.t.Helper()
+		rows, err := h.db.Query(h.ctx, `SELECT dedupe_key FROM outbox WHERE kind IN ('mergequeue.repo','autotag.repo') ORDER BY dedupe_key`)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		defer rows.Close()
+		var keys []string
+		for rows.Next() {
+			var k string
+			if err := rows.Scan(&k); err != nil {
+				h.t.Fatal(err)
+			}
+			keys = append(keys, k)
+		}
+		return keys
+	}
+	seedWork := func(h *harness, repoID int64, withMQ, withAT bool) {
+		h.t.Helper()
+		if withMQ {
+			h.exec(`INSERT INTO merge_queue (repo_id, pr_number, head_sha, enqueued_by) VALUES ($1, 1, 'aaaa', 'auto')`, repoID)
+		}
+		if withAT {
+			h.exec(`INSERT INTO auto_tags (repo_id, sha, pr_number, labels, merged_by, base_ref, source, state)
+				VALUES ($1, 'bbbb', 1, '{}', 'alice', 'main', 'webhook', 'pending')`, repoID)
+		}
+	}
+
+	t.Run("installation_repositories.removed", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		busy, _ := h.addRepo(202, "busy", 0, true)
+		idle, _ := h.addRepo(203, "idle", 0, true)
+		inst := h.fake.InstallationID
+		h.deliverOK("installation", h.fake.InstallationPayload("created", inst))
+		seedWork(h, 202, true, true)
+		h.exec(`DELETE FROM outbox`)
+
+		h.deliverOK("installation_repositories", h.installationRepos("removed", inst, nil, []*fakegithub.Repo{busy, idle}))
+		if got, want := outboxKeys(h), []string{"autotag:repo:202", "mergequeue:repo:202"}; !slices.Equal(got, want) {
+			t.Fatalf("outbox = %v，期望 %v", got, want)
+		}
+	})
+
+	t.Run("repository.deleted", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		idle, _ := h.addRepo(204, "idle", 0, true)
+		h.deliverOK("installation", h.fake.InstallationPayload("created", h.fake.InstallationID))
+		seedWork(h, demoRepoID, true, false)
+		h.exec(`DELETE FROM outbox`)
+
+		h.deliverOK("repository", h.fake.RepositoryPayload(h.demo, "deleted"))
+		h.deliverOK("repository", h.fake.RepositoryPayload(idle, "deleted"))
+		if got, want := outboxKeys(h), []string{fmt.Sprintf("mergequeue:repo:%d", demoRepoID)}; !slices.Equal(got, want) {
+			t.Fatalf("outbox = %v，期望 %v", got, want)
+		}
+	})
+
+	t.Run("installation.deleted", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.addRepo(205, "idle", 0, true)
+		h.deliverOK("installation", h.fake.InstallationPayload("created", h.fake.InstallationID))
+		seedWork(h, demoRepoID, false, true)
+		h.exec(`DELETE FROM outbox`)
+
+		h.deliverOK("installation", h.fake.InstallationPayload("deleted", h.fake.InstallationID))
+		if got, want := outboxKeys(h), []string{fmt.Sprintf("autotag:repo:%d", demoRepoID)}; !slices.Equal(got, want) {
+			t.Fatalf("outbox = %v，期望 %v", got, want)
+		}
+	})
+
+	t.Run("SyncInstallations 停用仓库与卸载 installation", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.exec(`INSERT INTO installations (id, account_id, account_login) VALUES (777, 9001, 'tester'), (999, 9001, 'tester')`)
+		h.exec(`INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url) VALUES
+			(901, 999, 9001, 'tester', 'gone-inst-busy', 'x'),
+			(902, 999, 9001, 'tester', 'gone-inst-idle', 'x'),
+			(903, 777, 9001, 'tester', 'gone-repo-busy', 'x'),
+			(904, 777, 9001, 'tester', 'gone-repo-idle', 'x')`)
+		seedWork(h, 901, true, false)
+		seedWork(h, 903, false, true)
+		h.exec(`DELETE FROM outbox`)
+
+		if _, err := h.ing.SyncInstallations(h.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := outboxKeys(h), []string{"autotag:repo:903", "mergequeue:repo:901"}; !slices.Equal(got, want) {
+			t.Fatalf("outbox = %v，期望 %v", got, want)
+		}
+	})
+}

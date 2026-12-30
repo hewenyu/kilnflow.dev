@@ -78,7 +78,14 @@ func (s *Service) Process(ctx context.Context, repoID int64) (err error) {
 	// 先检查自动入队的候选（新入队的在这次处理中接着处理），再处理队列，最后关闭已合并的 PR 关联的 issue：
 	// 前面的失败（稍后重试）不影响后面的
 	_, aerr := p.autoEnqueue(ctx)
-	return errors.Join(aerr, p.run(ctx), p.closeIssues(ctx))
+	err = errors.Join(aerr, p.run(ctx), p.closeIssues(ctx))
+	if err == nil && p.requeue {
+		err = mqevents.EnqueueMergeQueue(ctx, s.outbox, conn, repoID)
+		if err == nil {
+			s.wake()
+		}
+	}
+	return err
 }
 
 // inactiveReason 是仓库停用时队列项的出队原因。
@@ -126,9 +133,10 @@ type pass struct {
 	repo *store.Repo
 	f    forge.Repo
 	// cfg、cfgErr 是 .kiln/merge.yml（第一次需要时读取）。
-	cfg    *mergecfg.Config
-	cfgErr string
-	loaded bool
+	cfg     *mergecfg.Config
+	cfgErr  string
+	loaded  bool
+	requeue bool
 }
 
 // shouldAbortPass 判断错误是否要中止本轮处理（ctx 结束、仓库级的限流、401/403 鉴权失败）：这些错误下继续请求平台没有意义，
@@ -170,10 +178,8 @@ func (p *pass) run(ctx context.Context) error {
 		}
 		for _, b := range to {
 			if scheduled[b] {
-				// 新分支本轮已经处理过（或已经排入后面的位置）：写一条通知让下一次处理接着排它，避免等兜底检查
-				if err := mqevents.KickMergeQueue(ctx, p.s.outbox, p.conn, p.repo.ID, 0); err != nil {
-					errs = append(errs, err)
-				}
+				// 新分支本轮已经处理过（或已经排入后面的位置）：成功后统一重新入队，避免等兜底检查，也不打断失败路径的 outbox 退避
+				p.requeue = true
 				continue
 			}
 			scheduled[b] = true
@@ -378,17 +384,22 @@ func (p *pass) observeBase(ctx context.Context, e *Entry, base string) (bool, er
 		return false, nil
 	}
 	if _, err := p.conn.Exec(ctx, `UPDATE merge_queue SET base_ref=$2, action_head='', action_base='',
-		action=CASE WHEN action=$3 THEN 'none' ELSE action END,
-		action_at=CASE WHEN action=$3 THEN NULL ELSE action_at END,
-		action_tries=CASE WHEN action=$3 THEN 0 ELSE action_tries END,
-		status=CASE WHEN action=$3 THEN '' ELSE status END,
-		status_code=CASE WHEN action=$3 THEN '' ELSE status_code END,
-		status_params=CASE WHEN action=$3 THEN '{}' ELSE status_params END,
-		updated_at=now() WHERE id=$1 AND state='queued'`, e.ID, base, actionUpdating); err != nil {
+		action=CASE WHEN action IN ($3, $4) THEN 'none' ELSE action END,
+		action_at=CASE WHEN action IN ($3, $4) THEN NULL ELSE action_at END,
+		action_tries=CASE WHEN action IN ($3, $4) THEN 0 ELSE action_tries END,
+		merge_labels=CASE WHEN action=$4 THEN NULL ELSE merge_labels END,
+		issues=CASE WHEN action=$4 THEN NULL ELSE issues END,
+		status=CASE WHEN action IN ($3, $4) THEN '' ELSE status END,
+		status_code=CASE WHEN action IN ($3, $4) THEN '' ELSE status_code END,
+		status_params=CASE WHEN action IN ($3, $4) THEN '{}' ELSE status_params END,
+		updated_at=now() WHERE id=$1 AND state='queued'`, e.ID, base, actionUpdating, actionMerging); err != nil {
 		return false, err
 	}
 	e.BaseRef, e.ActionHead, e.ActionBase = base, "", ""
-	if e.Action == actionUpdating {
+	if e.Action == actionUpdating || e.Action == actionMerging {
+		if e.Action == actionMerging {
+			e.MergeLabels = nil
+		}
 		e.Action, e.ActionAt, e.ActionTries, e.Status, e.StatusNote = actionNone, nil, 0, "", Note{}
 	}
 	return true, nil
@@ -556,10 +567,12 @@ func (p *pass) apply(ctx context.Context, e *Entry, pull *forge.Pull, d decision
 	case actWait:
 		return true, p.setStatus(ctx, e, d.StatusNote)
 	case actMerged:
-		if e.Action == actionMerging && !mergedByHuman(pull) {
+		if e.Action == actionMerging && !mergedByHuman(pull) &&
+			(e.ActionHead == "" || e.ActionHead == pull.HeadSHA) &&
+			(e.ActionBase == "" || e.ActionBase == pull.BaseRef) {
 			// 上一次合并请求的结果未知（响应丢失、记录结果之前 Server 重启），PR 已经合并：按队列自己合并的处理。
-			// 平台记录的合并者是人时不是：期间用户自己合并了，按在队列之外合并处理，自动打 tag
-			// 由 webhook 按合并那一刻的 label 记录
+			// 平台记录的合并者是人，或者已合并的 head/base 与冻结意图不一致时不是：按在队列之外合并处理，
+			// 自动打 tag 由 webhook 按合并那一刻的 label 记录
 			return false, p.finishMerged(ctx, e, pull, pull.MergeSHA, Note{})
 		}
 		return false, p.finishMerged(ctx, e, pull, pull.MergeSHA, Note{Code: ReasonMergedOutside})
@@ -600,8 +613,12 @@ func (p *pass) remove(ctx context.Context, e *Entry, pull *forge.Pull, d decisio
 	if d.Comment && (e.Action != actionRemoving || e.Reason != reason || e.ReasonNote.Code != d.ReasonNote.Code) {
 		st := Note{Code: StatusRemoving}
 		if _, err := p.conn.Exec(ctx, `UPDATE merge_queue SET action='removing', reason=$2, reason_code=$4, reason_params=$5, removal=$3,
+			action_head=CASE WHEN action=$9 THEN '' ELSE action_head END,
+			action_base=CASE WHEN action=$9 THEN '' ELSE action_base END,
+			merge_labels=CASE WHEN action=$9 THEN NULL ELSE merge_labels END,
+			issues=CASE WHEN action=$9 THEN NULL ELSE issues END,
 			status=$6, status_code=$7, status_params=$8, updated_at=now() WHERE id=$1 AND state='queued'`,
-			e.ID, reason, d.Removal, d.ReasonNote.Code, d.ReasonNote.Params, st.Text(), st.Code, st.Params); err != nil {
+			e.ID, reason, d.Removal, d.ReasonNote.Code, d.ReasonNote.Params, st.Text(), st.Code, st.Params, actionMerging); err != nil {
 			return err
 		}
 	}
@@ -615,22 +632,33 @@ func (p *pass) remove(ctx context.Context, e *Entry, pull *forge.Pull, d decisio
 			return err
 		}
 	}
-	return p.tx(ctx, func(tx pgx.Tx) error {
+	var recorded bool
+	err := p.tx(ctx, func(tx pgx.Tx) error {
+		recorded = false
 		tag, err := tx.Exec(ctx, `UPDATE merge_queue SET state='removed', reason=$2, reason_code=$4, reason_params=$5, removal=$3,
+			action_head=CASE WHEN action=$6 THEN '' ELSE action_head END,
+			action_base=CASE WHEN action=$6 THEN '' ELSE action_base END,
+			merge_labels=CASE WHEN action=$6 THEN NULL ELSE merge_labels END,
+			issues=CASE WHEN action=$6 THEN NULL ELSE issues END,
 			status='', status_code='', status_params='{}', action='none', finished_at=now(), updated_at=now()
-			WHERE id=$1 AND state='queued'`, e.ID, reason, d.Removal, d.ReasonNote.Code, d.ReasonNote.Params)
+			WHERE id=$1 AND state='queued'`, e.ID, reason, d.Removal, d.ReasonNote.Code, d.ReasonNote.Params, actionMerging)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
 		// 因为推送了新的 commit 出队：新 head 的提名可能在旧 head 还排队时到达、被丢掉了（验证先于这次处理完成），
-		// 这里重新提名，由自动入队检查新 head（PLAN #29.5）。没有开启 auto 时检查只读配置、丢掉候选
+		// 这里只写候选并在本轮成功后统一重入队，避免失败路径打断 outbox 退避（PLAN #29.5）。
 		if pull != nil && pull.State == forge.PullOpen && pull.HeadSHA != e.HeadSHA {
-			if err := mqevents.NominateAutoMerge(ctx, p.s.outbox, tx, e.RepoID, e.PR); err != nil {
+			recorded, err = mqevents.RecordAutoCandidate(ctx, p.s.outbox, tx, e.RepoID, e.PR)
+			if err != nil {
 				return err
 			}
 		}
 		return store.Audit(ctx, tx, auditActor, "mergequeue.removed", map[string]any{"repo_id": e.RepoID, "pr": e.PR, "reason": reason})
 	})
+	if err == nil && recorded {
+		p.requeue = true
+	}
+	return err
 }
 
 // commentAttempted 是 merge_queue.comment_state 的取值：出队评论已经尝试过。
@@ -725,48 +753,72 @@ func (p *pass) recordAutoTag(ctx context.Context, tx pgx.Tx, e *Entry, pull *for
 	return mqevents.EnqueueAutoTag(ctx, p.s.outbox, tx, e.RepoID)
 }
 
-// releaseSender 返回发布的真实发起者和它是否是机器人：人给 PR 加了 kiln:merge（github:<login>）时是那个人；自动入队、
-// 由 App 自己加 label 入队时是 PR 的作者，作者是机器人或未知时照实记下，不静默跳过（判定的规则在自动打 tag 中）。
+// releaseSender 返回发布的真实发起者和它是否是机器人：人类经 webhook（github:<login>）、Dashboard 或 CLI（裸登录名或
+// admin）入队时归因该操作者；自动入队或由 Bot 加 label 入队时回退为 PR 作者并如实标记是否机器人。
 func releaseSender(enqueuedBy string, pull *forge.Pull) (sender string, isBot bool) {
-	if by, ok := strings.CutPrefix(enqueuedBy, "github:"); ok && by != "" && !strings.HasSuffix(by, "[bot]") {
-		return by, false
+	if enqueuedBy != "" && enqueuedBy != AutoActor {
+		if by := strings.TrimPrefix(enqueuedBy, "github:"); by != "" && !strings.HasSuffix(by, "[bot]") {
+			return by, false
+		}
 	}
 	return pull.Author, pull.Author == "" || pull.AuthorBot || strings.HasSuffix(pull.Author, "[bot]")
 }
 
-// OwnsMerge 判断仓库 repoID 的 PR pr 的合并（合并 commit 为 sha）是否正由合并队列处理、或者已经由合并队列完成。事件接入
-// 据此避免用未冻结的 webhook label 抢先写入自动打 tag 的记录（PLAN #29.4）：由队列合并的在同一事务中已经按请求合并时的
-// label 记下。
-func OwnsMerge(ctx context.Context, q store.Querier, repoID int64, pr int, sha string) (bool, error) {
+// OwnsMerge 判断仓库 repoID 的 PR pr 的合并（合并 commit 为 mergeSHA、head 为 headSHA、目标分支为 baseRef）是否正由合并队列处理、
+// 或者已经由合并队列完成。事件接入据此避免用未冻结的 webhook label 抢先写入自动打 tag 的记录（PLAN #29.4）。
+func OwnsMerge(ctx context.Context, q store.Querier, repoID int64, pr int, mergeSHA, headSHA, baseRef string) (bool, error) {
 	var own bool
 	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM merge_queue WHERE repo_id=$1 AND pr_number=$2
-		AND ((state='queued' AND action='merging') OR (state='merged' AND merge_sha=$3 AND reason='')))`, repoID, pr, sha).Scan(&own)
+		AND ((state='queued' AND action='merging'
+			AND (action_head='' OR $4='' OR action_head=$4)
+			AND (action_base='' OR $5='' OR action_base=$5))
+		OR (state='merged' AND merge_sha=$3 AND reason='')))`, repoID, pr, mergeSHA, headSHA, baseRef).Scan(&own)
 	return own, err
+}
+
+func (p *pass) clearActionTarget(ctx context.Context, e *Entry) error {
+	if _, err := p.conn.Exec(ctx, `UPDATE merge_queue SET action_head='', action_base='', updated_at=now() WHERE id=$1 AND state='queued'`, e.ID); err != nil {
+		return err
+	}
+	e.ActionHead, e.ActionBase = "", ""
+	return nil
 }
 
 // update 请求更新 PR 分支：先记录请求（中途崩溃后下一次处理会等待而不是重复请求），再调用平台。记录更新意图时一并
 // 写下这次更新的目标分支（action_base 和展示用的 base_ref）：期间 PR 改投别的分支时，接受新 head 不能跨分支。
 func (p *pass) update(ctx context.Context, e *Entry, pull *forge.Pull) (bool, error) {
+	wasUpdating := e.Action == actionUpdating
 	// action_at 与判断超时用同一个时钟（s.now）
 	st := Note{Code: StatusUpdating}
 	if _, err := p.conn.Exec(ctx, `UPDATE merge_queue SET action='updating', action_head=$2, action_base=$4, action_at=$3,
-		action_tries=action_tries+1, base_ref=$4, status=$5, status_code=$6, status_params=$7, updated_at=now()
+		action_tries=action_tries+1, base_ref=$4, merge_labels=NULL, issues=NULL, status=$5, status_code=$6, status_params=$7, updated_at=now()
 		WHERE id=$1 AND state='queued'`,
 		e.ID, e.HeadSHA, p.s.now(), pull.BaseRef, st.Text(), st.Code, st.Params); err != nil {
 		return false, err
 	}
-	e.BaseRef, e.ActionBase = pull.BaseRef, pull.BaseRef
+	e.Action, e.ActionHead, e.ActionBase, e.BaseRef, e.MergeLabels = actionUpdating, e.HeadSHA, pull.BaseRef, pull.BaseRef, nil
 	err := p.f.UpdateBranch(ctx, e.PR, e.HeadSHA)
 	switch {
 	case err == nil:
 		p.s.log.Info("合并队列：更新 PR 分支", "repo", p.repo.FullName(), "pr", e.PR, "head", e.HeadSHA)
 		return true, nil
 	case errors.Is(err, forge.ErrHeadChanged):
-		// head 已经变了（可能是上一次请求已经完成）：下一轮按新的 head 判断
+		if !wasUpdating {
+			// 首次更新即收到 head 变化，确认平台未生成更新合并提交；清掉更新意图以免后续把用户 merge commit 误判为队列更新
+			if _, uerr := p.conn.Exec(ctx, `UPDATE merge_queue SET action='none', action_head='', action_base='', action_at=NULL, action_tries=0,
+				status='', status_code='', status_params='{}', updated_at=now() WHERE id=$1 AND state='queued'`, e.ID); uerr != nil {
+				return false, uerr
+			}
+			e.Action, e.ActionHead, e.ActionBase, e.ActionAt, e.ActionTries, e.Status, e.StatusNote = actionNone, "", "", nil, 0, "", Note{}
+		}
+		// head 已经变了（重试时可能是上一次请求已经完成）：下一轮按新的 head 判断
 		return false, nil
 	case errors.Is(err, forge.ErrMergeConflict):
 		return p.conflict(ctx, e, pull.BaseRef, err)
 	case forge.IsRejected(err):
+		if uerr := p.clearActionTarget(ctx, e); uerr != nil {
+			return false, errors.Join(err, uerr)
+		}
 		return false, p.remove(ctx, e, pull, removeWithComment(note(ReasonUpdateRejected, NoteParams{Detail: err.Error()})))
 	}
 	// 暂时失败：结果未知（平台可能已经接受了请求，只是响应丢失），保留更新意图和 action_head，清空请求时间并且不计这次请求。
@@ -822,6 +874,9 @@ func (p *pass) conflict(ctx context.Context, e *Entry, expectedBase string, caus
 	d := removeWithComment(Note{Code: ReasonConflictAuthor, Params: params})
 	d.Removal = RemovalConflictAuthor
 	p.s.log.Info("合并队列：PR 与目标分支冲突", "repo", p.repo.FullName(), "pr", e.PR, "head", e.HeadSHA, "base", base, "removal", d.Removal)
+	if err := p.clearActionTarget(ctx, e); err != nil {
+		return false, err
+	}
 	return false, p.remove(ctx, e, cur, d)
 }
 
@@ -831,6 +886,10 @@ func (p *pass) conflict(ctx context.Context, e *Entry, expectedBase string, caus
 // 同时冻结合并时应关闭的 issue（当时打开的关联 issue，PLAN #29.8）：之后被人重新打开的不会被关闭。读取失败（例如 App
 // 没有 Issues 权限）不阻止合并，合并后第一次处理时再冻结。
 func (p *pass) merge(ctx context.Context, e *Entry, pull *forge.Pull) (bool, error) {
+	expectedBase := e.BaseRef
+	if pull != nil {
+		expectedBase = pull.BaseRef
+	}
 	// 读取失败时写入 SQL NULL（不能是 JSON 的 null：那样会被当成已经冻结、没有 issue）
 	var frozen any
 	if issues, err := p.f.ClosingIssues(ctx, e.PR); err == nil {
@@ -844,18 +903,27 @@ func (p *pass) merge(ctx context.Context, e *Entry, pull *forge.Pull) (bool, err
 	} else {
 		p.s.log.Info("合并队列：合并前读取关联的 issue 失败，合并后再读取", "repo", p.repo.FullName(), "pr", e.PR, "err", err)
 	}
-	// 同时记下合并这一刻的 label（自动打 tag 用，PLAN #29.4）：响应丢失后重新读到的 label 可能已经被人整理过
-	labels := []string{}
-	if pull != nil { // 只在测试中为 nil
-		labels = append(labels, pull.Labels...)
+	// GitHub Merge API 仅支持 expected_head_sha，不支持原子校验 base，因此在写合并意图前紧邻复核 PR 快照
+	cur, err := p.f.GetPull(ctx, e.PR)
+	if err != nil {
+		return false, fmt.Errorf("合并前复核 PR #%d：%w", e.PR, err)
 	}
+	if cur.State != forge.PullOpen || cur.HeadSHA != e.HeadSHA ||
+		(expectedBase != "" && cur.BaseRef != expectedBase) || cur.Draft || !cur.HasLabel(Label) {
+		return false, nil
+	}
+	if pull != nil {
+		pull = cur
+	}
+	// 同时记下合并这一刻的 label（自动打 tag 用，PLAN #29.4）：响应丢失后重新读到的 label 可能已经被人整理过
+	labels := append([]string{}, cur.Labels...)
 	st := Note{Code: StatusMerging}
-	if _, err := p.conn.Exec(ctx, `UPDATE merge_queue SET action=$2, issues=$3, merge_labels=$4, status=$5, status_code=$6,
-		status_params=$7, updated_at=now() WHERE id=$1 AND state='queued'`,
-		e.ID, actionMerging, frozen, labels, st.Text(), st.Code, st.Params); err != nil {
+	if _, err := p.conn.Exec(ctx, `UPDATE merge_queue SET action=$2, action_head=$3, action_base=$4, base_ref=$4, issues=$5, merge_labels=$6, status=$7, status_code=$8,
+		status_params=$9, updated_at=now() WHERE id=$1 AND state='queued'`,
+		e.ID, actionMerging, e.HeadSHA, cur.BaseRef, frozen, labels, st.Text(), st.Code, st.Params); err != nil {
 		return false, err
 	}
-	e.MergeLabels = labels
+	e.Action, e.ActionHead, e.ActionBase, e.BaseRef, e.MergeLabels = actionMerging, e.HeadSHA, cur.BaseRef, cur.BaseRef, labels
 	sha, err := p.f.Merge(ctx, e.PR, p.cfg.Method, e.HeadSHA)
 	switch {
 	case err == nil:
@@ -863,16 +931,26 @@ func (p *pass) merge(ctx context.Context, e *Entry, pull *forge.Pull) (bool, err
 		return false, p.finishMerged(ctx, e, pull, sha, Note{})
 	case errors.Is(err, forge.ErrHeadChanged):
 		// 平台确认没有合并：清掉合并意图，之后在队列之外合并的不会被当成队列合并的
-		_, err := p.conn.Exec(ctx, `UPDATE merge_queue SET action='none', merge_labels=NULL, updated_at=now()
+		_, err := p.conn.Exec(ctx, `UPDATE merge_queue SET action='none', action_head='', action_base='', merge_labels=NULL, issues=NULL, updated_at=now()
 			WHERE id=$1 AND state='queued' AND action=$2`, e.ID, actionMerging)
+		if err == nil {
+			e.Action, e.ActionHead, e.ActionBase, e.MergeLabels = actionNone, "", "", nil
+		}
 		return false, err
 	case forge.IsRejected(err):
+		if _, uerr := p.conn.Exec(ctx, `UPDATE merge_queue SET action_head='', action_base='', merge_labels=NULL, issues=NULL, updated_at=now()
+			WHERE id=$1 AND state='queued'`, e.ID); uerr != nil {
+			return false, errors.Join(err, uerr)
+		}
+		e.ActionHead, e.ActionBase, e.MergeLabels = "", "", nil
 		return false, p.remove(ctx, e, pull, removeWithComment(note(ReasonMergeRejected, NoteParams{Detail: err.Error()})))
 	case !forge.Uncertain(err):
 		// 平台明确没有执行（限流、其他 4xx）：清掉合并意图和记下的 label，之后用户自己合并的不会被当成队列合并的；稍后重试
-		if _, uerr := p.conn.Exec(ctx, `UPDATE merge_queue SET action='none', merge_labels=NULL, updated_at=now()
+		if _, uerr := p.conn.Exec(ctx, `UPDATE merge_queue SET action='none', action_head='', action_base='', merge_labels=NULL, issues=NULL, updated_at=now()
 			WHERE id=$1 AND state='queued' AND action=$2`, e.ID, actionMerging); uerr != nil {
 			err = errors.Join(err, uerr)
+		} else {
+			e.Action, e.ActionHead, e.ActionBase, e.MergeLabels = actionNone, "", "", nil
 		}
 	}
 	return false, fmt.Errorf("合并 PR #%d：%w", e.PR, err)

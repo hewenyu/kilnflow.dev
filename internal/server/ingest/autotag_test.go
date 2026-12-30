@@ -405,3 +405,33 @@ func TestMergedPullQueueOwnershipBoundaries(t *testing.T) {
 		})
 	}
 }
+
+// TestMergedPullRetargetedNotOwnedByQueue（F11）：merge_queue 为 action='merging' 绑定了 main 分支，
+// 但 PR 被改投到 dev 并由外部 bot 合并时，OwnsMerge 返回 false，webhook 按 dev 的真实 label 记下 auto_tags。
+func TestMergedPullRetargetedNotOwnedByQueue(t *testing.T) {
+	t.Parallel()
+	const sha = "1234567890123456789012345678901234567890"
+	h := newHarness(t)
+	h.ing.autoTag = dbAutoTag{db: h.db}
+	h.ing.isSelf = func(string) bool { return false }
+	h.git.git("checkout", "-q", "-b", "feature")
+	head := h.git.commit(map[string]string{"f.txt": "1\n"}, "feature")
+	h.git.git("checkout", "-q", "main")
+	h.deliverOK("pull_request", h.prPayload(h.demo, "opened", 7, "feature", head, "main"))
+
+	h.exec(`INSERT INTO merge_queue (repo_id, pr_number, state, action, head_sha, base_ref, action_head, action_base, enqueued_by, merge_labels)
+		VALUES ($1,7,'queued','merging',$2,'main',$2,'main','auto',$3)`,
+		demoRepoID, head, []string{"release:skip"})
+
+	p := h.prPayload(h.demo, "closed", 7, "feature", head, "dev")
+	pull := field(t, p, "pull_request")
+	pull["state"], pull["merged"], pull["merge_commit_sha"] = "closed", true, sha
+	pull["merged_by"] = map[string]any{"login": "external-bot[bot]", "id": 2, "type": "Bot"}
+	pull["labels"] = []any{map[string]any{"name": "release:minor"}}
+	h.deliverOK("pull_request", p)
+
+	source, labels, _, _, ok := h.autoTagRow(sha)
+	if !ok || source != mqevents.AutoTagFromWebhook || !slices.Equal(labels, []string{"release:minor"}) {
+		t.Fatalf("改投分支后外部 bot 合并应由 webhook 记录真实 label：ok=%v source=%s labels=%v", ok, source, labels)
+	}
+}

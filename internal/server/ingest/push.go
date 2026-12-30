@@ -191,7 +191,7 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 		if defaultBranch == "" {
 			defaultBranch = repo.DefaultBranch
 		}
-		if autoTag, err = i.recordMerged(ctx, repo, defaultBranch, pr.Number, pr.Base.Ref, pr.MergeCommitSHA, pr.MergedBy, &pr.User,
+		if autoTag, err = i.recordMerged(ctx, repo, defaultBranch, pr.Number, pr.Head.SHA, pr.Base.Ref, pr.MergeCommitSHA, pr.MergedBy, &pr.User,
 			pr.Labels, gh.IsFork(pr.Head, pr.Base), isSelf); err != nil {
 			return "", err
 		}
@@ -264,14 +264,14 @@ func (i *Ingester) handlePullRequest(ctx context.Context, delivery string, repo 
 // 交给这里按合并那一刻的 label 记录，人合并不会丢。
 //
 // defaultBranch 是合并那一刻的默认分支（事件中的 repository.default_branch）。
-func (i *Ingester) recordMerged(ctx context.Context, repo *store.Repo, defaultBranch string, pr int, base, sha string,
+func (i *Ingester) recordMerged(ctx context.Context, repo *store.Repo, defaultBranch string, pr int, head, base, sha string,
 	by, author *gh.Account, labels []gh.Label, fork, isSelf bool,
 ) (string, error) {
 	if i.autoTag == nil || sha == "" || fork {
 		return "", nil
 	}
 	if i.queue != nil && (isSelf || !isHumanAccount(i.isSelf, by)) {
-		own, err := mergequeue.OwnsMerge(ctx, i.db, repo.ID, pr, sha)
+		own, err := mergequeue.OwnsMerge(ctx, i.db, repo.ID, pr, sha, head, base)
 		if err != nil {
 			return "", fmt.Errorf("判断合并是否由合并队列完成：%w", err)
 		}

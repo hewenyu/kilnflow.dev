@@ -84,6 +84,8 @@ const (
 	maxRPCMessage = 16 << 20
 	// maxCASObject 是通过预签名 URL 上传的单个对象的上限。
 	maxCASObject = cas.MaxObjectSize
+	// repoOutboxConcurrency 是按仓库执行的合并队列与自动打 tag outbox 车道的最大并发数。
+	repoOutboxConcurrency = 4
 )
 
 // appInfo 是 GitHub App 自身的信息，启动时读取一次。
@@ -251,11 +253,11 @@ func (s *Server) init(ctx context.Context) error {
 		DB: s.db, Forge: forgeFor, Outbox: s.outbox, Hub: s.hub, Log: s.log, PublicURL: s.cfg.PublicURL,
 		Verifications: []store.VerificationSource{engine.PRVerifications},
 	})
-	s.outboxWorker.Handle(mqevents.KindMergeQueue, s.mergeQueue.HandleOutbox)
+	s.outboxWorker.HandleConcurrent(mqevents.KindMergeQueue, repoOutboxConcurrency, s.mergeQueue.HandleOutbox)
 	s.autoTag = autotag.New(autotag.Deps{
 		DB: s.db, Forge: autotag.ForgeFunc(forgeFor), Planner: tagPlanner{s.planner}, Outbox: s.outbox, Hub: s.hub, Log: s.log,
 	})
-	s.outboxWorker.Handle(mqevents.KindAutoTag, s.autoTag.HandleOutbox)
+	s.outboxWorker.HandleConcurrent(mqevents.KindAutoTag, repoOutboxConcurrency, s.autoTag.HandleOutbox)
 	s.outboxWorker.Handle(outbox.KindPRVerified, s.handlePRVerified)
 
 	// 事件接入、保留策略、管理操作、Dashboard

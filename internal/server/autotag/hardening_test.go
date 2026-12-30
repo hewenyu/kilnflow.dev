@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/fakegithub"
 	"github.com/hewenyu/kilnflow.dev/internal/forge"
@@ -152,5 +153,127 @@ func TestKnownTagsCachesPerPass(t *testing.T) {
 	}
 	if got := cf.calls.Load(); got != 1 {
 		t.Fatalf("同一轮 knownTags 调用平台 Tags = %d 次，预期 1 次", got)
+	}
+}
+
+func TestTagCreationStopsAtMaxTagTriesAndUnblocksNextCommit(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, tagConfig)
+	sha1 := h.commit(nil, "PR 1")
+	sha2 := h.commit(nil, "PR 2")
+	h.record(sha1, 1)
+	h.record(sha2, 2)
+
+	h.fake.SetFault(refsRoute, fakegithub.Fault{Status: http.StatusBadGateway, Times: maxTagTries})
+	for i := 1; i < maxTagTries; i++ {
+		if err := h.process(); err == nil {
+			t.Fatalf("第 %d 次建 tag 502 应返回错误", i)
+		}
+		if r := h.wantState(sha1, StateTagging, "v0.1.0"); r.Tries != i {
+			t.Fatalf("第 %d 次失败后 tries=%d", i, r.Tries)
+		}
+		// 尚未超限时后一条保持 pending，不越序（T3）
+		h.wantState(sha2, StatePending, "")
+	}
+
+	// 第 maxTagTries 次失败：sha1 转 failed(tag_failed) 并解除队头阻塞，sha2 照常打 tag 并规划
+	h.mustProcess()
+	r1 := h.wantState(sha1, StateFailed, "v0.1.0")
+	if r1.Tries != maxTagTries || r1.ReasonNote.Code != ReasonTagFailed {
+		t.Fatalf("超限后 sha1 = %+v，期望 failed(tag_failed), tries=%d", r1, maxTagTries)
+	}
+	var audits int
+	if err := h.db.QueryRow(h.ctx, `SELECT count(*) FROM audit_log WHERE action='autotag.failed' AND detail->>'sha'=$1`, sha1).Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("autotag.failed 审计条数 = %d, err = %v", audits, err)
+	}
+	h.wantState(sha2, StatePlanned, "v0.1.0")
+}
+
+func TestRateLimitDoesNotIncrementTagTries(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, tagConfig)
+	sha := h.commit(nil, "PR 1")
+	h.record(sha, 1)
+
+	h.fake.SetRateLimit(h.fake.InstallationID, &fakegithub.RateLimit{Status: http.StatusTooManyRequests, Until: time.Now().Add(time.Hour)})
+	if err := h.process(); err == nil {
+		t.Fatal("限流时应返回错误")
+	}
+	if r := h.wantState(sha, StatePending, ""); r.Tries != 0 {
+		t.Fatalf("限流不应递增 tries，实际 tries=%d", r.Tries)
+	}
+}
+
+func TestRetryTagFailedRecognizesExistingTagWithoutDuplicate(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, tagConfig)
+	sha := h.commit(nil, "PR 1")
+	h.record(sha, 1)
+
+	// 第一次创建响应丢失（tag 实际已在 GitHub 建出），随后按名查询连续 502 耗尽 maxTagTries
+	h.fake.SetFault(refsRoute, fakegithub.Fault{Lost: true})
+	if err := h.process(); err == nil {
+		t.Fatal("响应丢失应返回错误")
+	}
+	h.wantState(sha, StateTagging, "v0.1.0")
+
+	const tagQueryRoute = "GET /repos/alice/demo/git/ref/tags/v0.1.0"
+	h.fake.SetFault(tagQueryRoute, fakegithub.Fault{Status: http.StatusBadGateway, Times: maxTagTries - 1})
+	for range maxTagTries - 2 {
+		if err := h.process(); err == nil {
+			t.Fatal("查 tag 502 应返回错误")
+		}
+	}
+	h.mustProcess()
+	r := h.wantState(sha, StateFailed, "v0.1.0")
+	if r.ReasonNote.Code != ReasonTagFailed {
+		t.Fatalf("应转 failed(tag_failed)：%+v", r)
+	}
+
+	// 人工 Retry 回到 pending：decide 按 knownTags 认出既有 v0.1.0，不重复建 tag，直接续做规划
+	if err := h.svc.Retry(h.ctx, repoID, sha, "admin"); err != nil {
+		t.Fatalf("Retry：%v", err)
+	}
+	h.wantState(sha, StatePending, "")
+	createBefore := 0
+	for _, req := range h.fake.Requests() {
+		if req == refsRoute {
+			createBefore++
+		}
+	}
+	h.mustProcess()
+	h.wantState(sha, StatePlanned, "v0.1.0")
+	createAfter := 0
+	for _, req := range h.fake.Requests() {
+		if req == refsRoute {
+			createAfter++
+		}
+	}
+	if createAfter != createBefore {
+		t.Fatalf("已有 tag 时不应重复建 tag：创建请求从 %d 增至 %d", createBefore, createAfter)
+	}
+}
+
+func TestAutoTagSweepUsesWakeWithoutResettingBackoff(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, tagConfig)
+	sha := h.commit(nil, "PR 1")
+	h.record(sha, 1)
+
+	future := time.Now().Add(30 * time.Minute)
+	if _, err := h.db.Exec(h.ctx, `UPDATE outbox SET state='pending', attempts=5, last_error='502', next_attempt_at=$1 WHERE kind='autotag.repo'`, future); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.sweep(h.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var attempts int
+	var lastErr string
+	var nextAt time.Time
+	if err := h.db.QueryRow(h.ctx, `SELECT attempts, coalesce(last_error,''), next_attempt_at FROM outbox WHERE kind='autotag.repo'`).Scan(&attempts, &lastErr, &nextAt); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 5 || lastErr != "502" || nextAt.Before(future.Add(-2*time.Second)) {
+		t.Fatalf("sweep 不应重置退避：attempts=%d last_error=%q next_attempt_at=%s", attempts, lastErr, nextAt)
 	}
 }

@@ -91,17 +91,21 @@ func (p *pass) autoEnqueueOne(ctx context.Context, pr int) (bool, error) {
 		return false, nil
 	}
 	var queued bool
-	var removed []string
+	var removed, removedUpdateHeads []string
 	if err := p.conn.QueryRow(ctx, `SELECT
 			EXISTS(SELECT 1 FROM merge_queue WHERE repo_id=$1 AND pr_number=$2 AND state='queued'),
-			ARRAY(SELECT DISTINCT head_sha FROM merge_queue WHERE repo_id=$1 AND pr_number=$2 AND state='removed')`,
-		p.repo.ID, pr).Scan(&queued, &removed); err != nil {
+			ARRAY(SELECT DISTINCT head_sha FROM merge_queue WHERE repo_id=$1 AND pr_number=$2 AND state='removed'),
+			ARRAY(SELECT DISTINCT action_head FROM merge_queue
+				WHERE repo_id=$1 AND pr_number=$2 AND state='removed'
+				AND action_head <> '' AND action_head = head_sha AND removal = ''
+				AND (action_base = '' OR action_base = $3))`,
+		p.repo.ID, pr, pull.BaseRef).Scan(&queued, &removed, &removedUpdateHeads); err != nil {
 		return false, err
 	}
 	if queued {
 		return false, nil
 	}
-	if again, err := p.removedBefore(ctx, pull.HeadSHA, removed); err != nil || again {
+	if again, err := p.removedBefore(ctx, pull.HeadSHA, removed, removedUpdateHeads); err != nil || again {
 		return false, err
 	}
 	s := &snapshot{Pull: pull, DefaultBranch: p.repo.DefaultBranch, Required: p.cfg.Requirements, Now: p.s.now()}
@@ -140,19 +144,20 @@ func (p *pass) autoEnqueueOne(ctx context.Context, pr int) (bool, error) {
 	return added, err
 }
 
-// removedBefore 判断 head 是否被移出过队列（PLAN #29.5）：队列更新分支生成的 merge commit 若父提交命中 removed 同样视作已移出。
-func (p *pass) removedBefore(ctx context.Context, head string, removed []string) (bool, error) {
+// removedBefore 判断 head 是否被移出过队列（PLAN #29.5）：精确命中 removed 视为已移出；仅对队列更新分支期间被移出的
+// action_head，进一步按首父匹配队列生成的二父 merge commit。
+func (p *pass) removedBefore(ctx context.Context, head string, removed, removedUpdateHeads []string) (bool, error) {
 	if slices.Contains(removed, head) {
 		return true, nil
 	}
-	if len(removed) == 0 {
+	if len(removedUpdateHeads) == 0 {
 		return false, nil
 	}
 	parents, err := p.f.CommitParents(ctx, head)
 	if err != nil {
 		return false, fmt.Errorf("读取 %s 的父提交：%w", head, err)
 	}
-	return len(parents) == 2 && slices.ContainsFunc(parents, func(s string) bool { return slices.Contains(removed, s) }), nil
+	return len(parents) == 2 && slices.Contains(removedUpdateHeads, parents[0]), nil
 }
 
 // autoPullEligible 判断 PR 本身是否可以自动入队：打开、不是 draft、不是 fork、目标是允许合并的分支、没有 kiln:hold。
