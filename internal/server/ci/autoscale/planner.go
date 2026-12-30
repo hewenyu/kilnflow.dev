@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
@@ -13,9 +14,16 @@ import (
 )
 
 const (
-	costEpsilon          = 1e-9
-	cpuEpsilon           = 1e-6
-	defaultEstimatedBoot = 60 * time.Second
+	costEpsilon                  = 1e-9
+	cpuEpsilon                   = 1e-6
+	defaultEstimatedBoot         = 60 * time.Second
+	defaultEstimatedJobDuration  = 120 * time.Second
+	minStarvationThreshold       = 10 * time.Minute
+	defaultColdCachePenalty      = 30 * time.Second
+	defaultCacheDiskRetentionSec = 12 * 3600
+	maxSpotPreemptRate           = 0.5
+	machineSpecMinSamples        = 3
+	stageGraceWait               = 5
 )
 
 // ProviderSnapshot 是扩容规划时单个云账号的只读快照。
@@ -26,6 +34,16 @@ type ProviderSnapshot struct {
 	Enabled         bool
 	MaxInstances    int
 	ActiveInstances int
+}
+
+// WarmCacheDiskSnapshot 表示当前可立即认领的空闲未冷却缓存数据盘快照。
+type WarmCacheDiskSnapshot struct {
+	ProviderID int64
+	ArchKey    string
+	DiskType   string
+	SizeGB     int
+	Zone       string
+	LastRepoID int64
 }
 
 // TemplateSnapshot 是扩容规划时单个弹性模板的只读快照。
@@ -54,6 +72,16 @@ type TemplateSnapshot struct {
 	QueueGrace                time.Duration
 	EstimatedBoot             time.Duration
 	CooldownUntil             *time.Time
+	MachineSpec               string
+	CacheDiskEnabled          bool
+	CacheDiskSizeGB           int
+	CacheDiskType             string
+	ArchKey                   string
+	Zones                     []string
+	ColdCachePenalty          time.Duration
+	WarmCacheDisks            int
+	SpotPreemptRate           float64
+	FastIdleTimeout           time.Duration
 }
 
 func (t TemplateSnapshot) effectiveBoot() time.Duration {
@@ -61,6 +89,54 @@ func (t TemplateSnapshot) effectiveBoot() time.Duration {
 		return t.EstimatedBoot
 	}
 	return defaultEstimatedBoot
+}
+
+func (t TemplateSnapshot) effectiveMachineSpec() string {
+	if s := strings.TrimSpace(t.MachineSpec); s != "" {
+		return s
+	}
+	return strings.TrimSpace(t.Name)
+}
+
+func (t TemplateSnapshot) effectiveArchKey() string {
+	if s := strings.TrimSpace(t.ArchKey); s != "" {
+		return s
+	}
+	return templateArchKey(t.Platforms)
+}
+
+func (t TemplateSnapshot) effectiveColdCachePenalty() time.Duration {
+	if t.ColdCachePenalty > 0 {
+		return t.ColdCachePenalty
+	}
+	return defaultColdCachePenalty
+}
+
+func (t TemplateSnapshot) effectiveSpotPreemptRate() float64 {
+	if !t.Spot || t.SpotPreemptRate <= 0 {
+		return 0
+	}
+	return min(t.SpotPreemptRate, maxSpotPreemptRate)
+}
+
+func (t TemplateSnapshot) spotRetryOverhead(bootDur, execDur time.Duration) (retryTime time.Duration, retryCostUSD float64) {
+	p := t.effectiveSpotPreemptRate()
+	if p <= 0 {
+		return 0, 0
+	}
+	expectedRetries := p / (1.0 - p)
+	wastedPerAttempt := bootDur + execDur/2
+	retryTime = time.Duration(expectedRetries * float64(wastedPerAttempt))
+	wastedSec := int64(math.Ceil(wastedPerAttempt.Seconds()))
+	retryCostUSD = expectedRetries * EstimateInstanceCost(t.costSpec(), wastedSec).TotalUSD
+	return retryTime, retryCostUSD
+}
+
+func (t TemplateSnapshot) coldCacheDiskIncrementalCost() float64 {
+	if !t.CacheDiskEnabled || t.CacheDiskSizeGB <= 0 || t.DiskGBMonthlyUSD <= 0 {
+		return 0
+	}
+	return EstimateCacheDiskCost(t.CacheDiskSizeGB, t.DiskGBMonthlyUSD, defaultCacheDiskRetentionSec)
 }
 
 // EffectiveHourlyCostUSD 返回模板包含算力、OS 授权、临时公网 IP 与系统盘分摊的等效小时成本（美元）。
@@ -74,28 +150,34 @@ func (t TemplateSnapshot) EffectiveHourlyCostUSD() float64 {
 
 // InstanceSnapshot 表示正在创建或启动中（creating / booting）的在途云实例。
 type InstanceSnapshot struct {
-	ID         int64
-	ProviderID int64
-	TemplateID int64
-	State      InstanceState
+	ID            int64
+	ProviderID    int64
+	TemplateID    int64
+	State         InstanceState
+	CreatedAt     time.Time
+	HasWarmDisk   bool
+	EstimatedBoot time.Duration
 }
 
 // RunnerSnapshot 表示在线 Runner 的静态规格与当前账本。
 type RunnerSnapshot struct {
-	ID         int64
-	Name       string
-	Pool       string
-	Online     bool
-	Drain      bool
-	Ephemeral  bool
-	Spot       bool
-	Platforms  []string
-	Executors  []string
-	Cap        *store.RunnerCapacity
-	LegacyFree *store.Resources
-	Used       map[string]store.Resources
-	Running    int
-	Exclusive  int
+	ID          int64
+	Name        string
+	Pool        string
+	Online      bool
+	Drain       bool
+	Ephemeral   bool
+	Spot        bool
+	TemplateID  int64
+	MachineSpec string
+	CreatedAt   time.Time
+	Platforms   []string
+	Executors   []string
+	Cap         *store.RunnerCapacity
+	LegacyFree  *store.Resources
+	Used        map[string]store.Resources
+	Running     int
+	Exclusive   int
 }
 
 // MatrixKey 唯一标识一次 run 中的矩阵 job 组。
@@ -107,6 +189,7 @@ type MatrixKey struct {
 // RunningJobEstimate 描述在途运行中任务的已运行耗时与历史预估总耗时。
 type RunningJobEstimate struct {
 	RunnerID       int64
+	RunID          int64
 	Elapsed        time.Duration
 	EstimatedTotal time.Duration
 }
@@ -119,18 +202,43 @@ func (e RunningJobEstimate) Remaining() time.Duration {
 	return max(e.EstimatedTotal-e.Elapsed, 0)
 }
 
+func (e RunningJobEstimate) effectiveRemaining() time.Duration {
+	total := e.EstimatedTotal
+	if total <= 0 {
+		total = defaultEstimatedJobDuration
+	}
+	return max(total-max(e.Elapsed, 0), 0)
+}
+
 // PendingJob 是待评估扩容的排队任务快照。
 type PendingJob struct {
-	ID                int64
-	RepoID            int64
-	RunID             int64
-	MatrixGroup       string
-	Priority          int
-	PreemptedCount    int
-	CreatedAt         time.Time
-	QueuedAt          time.Time
-	EstimatedDuration time.Duration
-	Req               scheduler.Requirements
+	ID                      int64
+	RepoID                  int64
+	RunID                   int64
+	MatrixGroup             string
+	Priority                int
+	PreemptedCount          int
+	CreatedAt               time.Time
+	QueuedAt                time.Time
+	EstimatedDuration       time.Duration
+	EstimatedDurationBySpec map[string]time.Duration
+	RepoPlatformDuration    time.Duration
+	Req                     scheduler.Requirements
+}
+
+func (j PendingJob) estimateDurationFor(machineSpec string) time.Duration {
+	if machineSpec != "" && len(j.EstimatedDurationBySpec) > 0 {
+		if d := j.EstimatedDurationBySpec[machineSpec]; d > 0 {
+			return d
+		}
+	}
+	if j.EstimatedDuration > 0 {
+		return j.EstimatedDuration
+	}
+	if j.RepoPlatformDuration > 0 {
+		return j.RepoPlatformDuration
+	}
+	return defaultEstimatedJobDuration
 }
 
 // PlanInput 是纯函数扩容规划器的完整输入。
@@ -145,6 +253,7 @@ type PlanInput struct {
 	Runners            []RunnerSnapshot
 	RunningJobs        []RunningJobEstimate
 	PendingJobs        []PendingJob
+	WarmCacheDisks     []WarmCacheDiskSnapshot
 	RepoRunning        map[int64]int
 	RepoMaxConcurrency map[int64]int
 	MatrixRunning      map[MatrixKey]int
@@ -153,17 +262,28 @@ type PlanInput struct {
 
 // ScaleAction 是规划器输出的一条按模板扩容指令。
 type ScaleAction struct {
-	ProviderID    int64
-	TemplateID    int64
-	Count         int
-	TriggerReason string
-	JobIDs        []int64
+	ProviderID         int64
+	TemplateID         int64
+	Count              int
+	TriggerReason      string
+	JobIDs             []int64
+	DecisionKind       string
+	DecisionReason     string
+	ParallelCount      int
+	IncrementalCostUSD float64
+	SavedSeconds       float64
 }
 
-// PlanOutput 是规划器的输出结果：扩容指令列表与未触发扩容任务的解释原因。
+// PlanOutput 是规划器的输出结果：扩容指令列表、未触发扩容任务的解释原因与批次决策指标。
 type PlanOutput struct {
-	Actions    []ScaleAction
-	JobReasons map[int64]string
+	Actions                  []ScaleAction
+	JobReasons               map[int64]string
+	UncoveredJobs            int
+	SerialReuseCount         int
+	ParallelLaunchCount      int
+	TotalIncrementalCostUSD  float64
+	TotalSavedSeconds        float64
+	EstimatedMakespanSeconds float64
 }
 
 type gapKind int
@@ -179,39 +299,95 @@ type unmetJob struct {
 }
 
 type virtualNode struct {
-	runner   *scheduler.NativeRunner
-	inFlight bool
+	runner *scheduler.NativeRunner
 }
 
 type planState struct {
-	profile       ScalePolicyProfile
-	globalMax     int
-	globalUsed    int
-	provByID      map[int64]ProviderSnapshot
-	provUsed      map[int64]int
-	tplUsed       map[int64]int
-	repoRunning   map[int64]int
-	repoMax       map[int64]int
-	matrixRunning map[MatrixKey]int
-	matrixMax     map[MatrixKey]int
+	profile          ScalePolicyProfile
+	globalMax        int
+	globalUsed       int
+	provByID         map[int64]ProviderSnapshot
+	provUsed         map[int64]int
+	tplUsed          map[int64]int
+	repoRunning      map[int64]int
+	repoMax          map[int64]int
+	matrixRunning    map[MatrixKey]int
+	matrixMax        map[MatrixKey]int
+	warmDisks        []WarmCacheDiskSnapshot
+	warmDiskUsed     []bool
+	tplWarmRemaining map[int64]int
 }
 
-type busyRunnerState struct {
-	runnerID    int64
-	emptyRunner *scheduler.NativeRunner
-	remaining   time.Duration
+type timelineRunnerKind uint8
+
+const (
+	timelinePermanent timelineRunnerKind = iota
+	timelineOnlineEphemeral
+	timelineInFlight
+	timelinePlanned
+)
+
+type timelineRunner struct {
+	key              int64
+	kind             timelineRunnerKind
+	emptyRunner      *scheduler.NativeRunner
+	firstWaveRunner  *scheduler.NativeRunner
+	firstWaveReadyAt time.Duration
+	availableAt      time.Duration
+	machineSpec      string
+	costSpec         *InstanceCostSpec
+	baseRuntimeSec   int64
+	fastIdle         time.Duration
+	spotPreemptRate  float64
+	runIDs           map[int64]bool
+}
+
+func (tr *timelineRunner) addRunID(runID int64) {
+	if runID <= 0 {
+		return
+	}
+	if tr.runIDs == nil {
+		tr.runIDs = map[int64]bool{}
+	}
+	tr.runIDs[runID] = true
+}
+
+func (tr *timelineRunner) marginalCostUSD(addedExec time.Duration) float64 {
+	if tr.costSpec == nil || addedExec <= 0 {
+		return 0
+	}
+	addedSec := int64(math.Ceil(addedExec.Seconds()))
+	if addedSec <= 0 {
+		return 0
+	}
+	before := EstimateInstanceCost(*tr.costSpec, tr.baseRuntimeSec).TotalUSD
+	after := EstimateInstanceCost(*tr.costSpec, tr.baseRuntimeSec+addedSec).TotalUSD
+	return max(after-before, 0)
 }
 
 type candidatePlan struct {
-	tpl       TemplateSnapshot
-	indices   []int
-	jobIDs    []int64
-	usedCPU   float64
-	usedMem   int64
-	trigger   string
-	excessCPU float64
-	excessMem int64
-	unitCost  float64
+	tpl          TemplateSnapshot
+	indices      []int
+	jobIDs       []int64
+	usedCPU      float64
+	usedMem      int64
+	trigger      string
+	excessCPU    float64
+	excessMem    int64
+	unitCost     float64
+	hasWarmDisk  bool
+	bootDuration time.Duration
+	waveDuration time.Duration
+	launchCost   float64
+}
+
+type parallelEval struct {
+	allow              bool
+	batchSaved         time.Duration
+	deltaCostUSD       float64
+	costPerSavedMinute float64
+	earliestAvailable  time.Duration
+	reason             string
 }
 
 type actionKey struct {
@@ -220,7 +396,7 @@ type actionKey struct {
 	reason     string
 }
 
-// Plan 根据当前队列、在线 Runner、在途实例、并发配额与模板策略，计算本次需要扩容的云实例计划。
+// Plan 根据当前队列、在线 Runner、在途实例、热盘、Spot 健康度、并发配额与模板策略，计算本次扩容计划。
 func Plan(in PlanInput) PlanOutput {
 	out := PlanOutput{JobReasons: map[int64]string{}}
 	jobs := sortPendingJobs(in.PendingJobs)
@@ -239,8 +415,7 @@ func Plan(in PlanInput) PlanOutput {
 		tplByID[t.ID] = t
 	}
 	state := newPlanState(in)
-	fleet, emptyPermanents := buildVirtualFleet(in.Runners, in.InFlightInstances, tplByID)
-	busyRunners := buildBusyRunnerPool(in.Runners, in.RunningJobs)
+	onlineFleet, emptyPermanents := buildOnlineFleet(in.Runners)
 
 	var unmet []unmetJob
 	for _, j := range jobs {
@@ -248,7 +423,7 @@ func Plan(in PlanInput) PlanOutput {
 			out.JobReasons[j.ID] = why
 			continue
 		}
-		if placeInVirtualFleet(fleet, j.Req) {
+		if placeInVirtualFleet(onlineFleet, j.Req) {
 			recordConcurrency(j, state.repoRunning, state.matrixRunning)
 			continue
 		}
@@ -262,61 +437,169 @@ func Plan(in PlanInput) PlanOutput {
 		return out
 	}
 
+	starvationThreshold := computeStarvationThreshold(in.Templates, state.profile)
+	sortUnmetBase(unmet, in.Now, starvationThreshold)
+	timelinePool := buildTimelinePool(in.Runners, in.RunningJobs, in.InFlightInstances, tplByID, in.Now)
+
 	covered := make([]bool, len(unmet))
 	actionIdx := map[actionKey]int{}
-	for i, u := range unmet {
-		if covered[i] {
-			continue
+	nextPlannedKey := int64(1_000_000)
+
+	for {
+		idx := pickNextUnmet(unmet, covered, in.Templates, in.Now, starvationThreshold, state)
+		if idx < 0 {
+			break
 		}
+		u := unmet[idx]
 		if why := blockedByConcurrency(u.job, state.repoRunning, state.repoMax, state.matrixRunning, state.matrixMax); why != "" {
 			out.JobReasons[u.job.ID] = why
-			covered[i] = true
+			covered[idx] = true
 			continue
 		}
 
-		best, minBoot, ok, reason := pickBestTemplate(u, i, unmet, covered, in.Templates, in.Now, state)
-		if !ok {
-			out.JobReasons[u.job.ID] = reason
-			covered[i] = true
+		avoidSpot := u.job.PreemptedCount >= 1 && hasAvailableOnDemandTemplate(u, in.Templates, in.Now, state)
+		if placeInFlightFirstWave(timelinePool, u.job, avoidSpot) {
+			recordConcurrency(u.job, state.repoRunning, state.matrixRunning)
+			covered[idx] = true
 			continue
 		}
-		if u.gap == gapOverflow {
-			if reuseReason := trySuppressByReuse(u.job, minBoot, state.profile, busyRunners); reuseReason != "" {
-				out.JobReasons[u.job.ID] = reuseReason
-				covered[i] = true
+
+		compat := compatibleTimelineRunners(timelinePool, u.job.Req, avoidSpot)
+		best, ok, stage, reason := pickBestTemplate(u, idx, unmet, covered, in.Templates, in.Now, state)
+
+		if len(compat) == 0 {
+			if !ok {
+				out.JobReasons[u.job.ID] = reason
+				if stage != stageGraceWait {
+					out.UncoveredJobs++
+				}
+				covered[idx] = true
 				continue
 			}
+			launchCandidate(best, DecisionCoverage,
+				fmt.Sprintf("无兼容机器覆盖需求（%s，估算成本 $%.4f）", best.tpl.Name, best.launchCost),
+				0, 0,
+				unmet, covered, state, &timelinePool, &nextPlannedKey, &out, actionIdx)
+			continue
 		}
 
-		state.globalUsed++
-		state.provUsed[best.tpl.ProviderID]++
-		state.tplUsed[best.tpl.ID]++
-		for _, idx := range best.indices {
+		if !ok {
+			if stage == stageGraceWait {
+				out.JobReasons[u.job.ID] = reason
+			} else {
+				assignSerialOnTimeline(compat, u.job)
+				out.SerialReuseCount++
+				out.JobReasons[u.job.ID] = reason + "，排入已有兼容机串行复用"
+			}
 			covered[idx] = true
-			recordConcurrency(unmet[idx].job, state.repoRunning, state.matrixRunning)
+			continue
 		}
-		mergeAction(&out.Actions, actionIdx, ScaleAction{
-			ProviderID:    best.tpl.ProviderID,
-			TemplateID:    best.tpl.ID,
-			Count:         1,
-			TriggerReason: best.trigger,
-			JobIDs:        best.jobIDs,
-		})
+
+		eval := evaluateParallelVsSerial(u, idx, best, unmet, covered, timelinePool, compat, avoidSpot, in.Now, state)
+		if !eval.allow {
+			assignSerialOnTimeline(compat, u.job)
+			out.SerialReuseCount++
+			out.JobReasons[u.job.ID] = eval.reason
+			covered[idx] = true
+			continue
+		}
+
+		launchCandidate(best, DecisionParallel, eval.reason, eval.deltaCostUSD, eval.batchSaved.Seconds(),
+			unmet, covered, state, &timelinePool, &nextPlannedKey, &out, actionIdx)
 	}
+
+	var maxMakespan time.Duration
+	for _, tr := range timelinePool {
+		if tr.availableAt > maxMakespan {
+			maxMakespan = tr.availableAt
+		}
+	}
+	out.EstimatedMakespanSeconds = maxMakespan.Seconds()
 	return out
+}
+
+func launchCandidate(
+	cand candidatePlan,
+	kind string,
+	decisionReason string,
+	incrementalCostUSD float64,
+	savedSeconds float64,
+	unmet []unmetJob,
+	covered []bool,
+	state *planState,
+	timelinePool *[]*timelineRunner,
+	nextPlannedKey *int64,
+	out *PlanOutput,
+	actionIdx map[actionKey]int,
+) {
+	state.globalUsed++
+	state.provUsed[cand.tpl.ProviderID]++
+	state.tplUsed[cand.tpl.ID]++
+	if cand.hasWarmDisk {
+		state.consumeWarmDisk(cand.tpl, unmet[cand.indices[0]].job.RepoID)
+	}
+
+	runIDs := map[int64]bool{}
+	for _, i := range cand.indices {
+		covered[i] = true
+		recordConcurrency(unmet[i].job, state.repoRunning, state.matrixRunning)
+		if rid := unmet[i].job.RunID; rid > 0 {
+			runIDs[rid] = true
+		}
+	}
+
+	spec := cand.tpl.costSpec()
+	totalFinish := cand.bootDuration + cand.waveDuration
+	baseRuntimeSec := int64(math.Ceil((totalFinish + cand.tpl.FastIdleTimeout).Seconds()))
+	*timelinePool = append(*timelinePool, &timelineRunner{
+		key:             *nextPlannedKey,
+		kind:            timelinePlanned,
+		emptyRunner:     templateRunner(cand.tpl),
+		availableAt:     totalFinish,
+		machineSpec:     cand.tpl.effectiveMachineSpec(),
+		costSpec:        &spec,
+		baseRuntimeSec:  baseRuntimeSec,
+		fastIdle:        cand.tpl.FastIdleTimeout,
+		spotPreemptRate: cand.tpl.effectiveSpotPreemptRate(),
+		runIDs:          runIDs,
+	})
+	*nextPlannedKey++
+
+	parallelCnt := 0
+	if kind == DecisionParallel {
+		parallelCnt = 1
+		out.ParallelLaunchCount++
+		out.TotalIncrementalCostUSD += incrementalCostUSD
+		out.TotalSavedSeconds += savedSeconds
+	}
+	mergeAction(&out.Actions, actionIdx, ScaleAction{
+		ProviderID:         cand.tpl.ProviderID,
+		TemplateID:         cand.tpl.ID,
+		Count:              1,
+		TriggerReason:      cand.trigger,
+		JobIDs:             cand.jobIDs,
+		DecisionKind:       kind,
+		DecisionReason:     decisionReason,
+		ParallelCount:      parallelCnt,
+		IncrementalCostUSD: incrementalCostUSD,
+		SavedSeconds:       savedSeconds,
+	})
 }
 
 func newPlanState(in PlanInput) *planState {
 	s := &planState{
-		profile:       in.Policy.Profile(),
-		globalMax:     in.GlobalMaxInstances,
-		provByID:      make(map[int64]ProviderSnapshot, len(in.Providers)),
-		provUsed:      make(map[int64]int, len(in.Providers)),
-		tplUsed:       make(map[int64]int, len(in.Templates)),
-		repoRunning:   maps.Clone(in.RepoRunning),
-		repoMax:       in.RepoMaxConcurrency,
-		matrixRunning: maps.Clone(in.MatrixRunning),
-		matrixMax:     in.MatrixMaxParallel,
+		profile:          in.Policy.Profile(),
+		globalMax:        in.GlobalMaxInstances,
+		provByID:         make(map[int64]ProviderSnapshot, len(in.Providers)),
+		provUsed:         make(map[int64]int, len(in.Providers)),
+		tplUsed:          make(map[int64]int, len(in.Templates)),
+		repoRunning:      maps.Clone(in.RepoRunning),
+		repoMax:          in.RepoMaxConcurrency,
+		matrixRunning:    maps.Clone(in.MatrixRunning),
+		matrixMax:        in.MatrixMaxParallel,
+		warmDisks:        slices.Clone(in.WarmCacheDisks),
+		warmDiskUsed:     make([]bool, len(in.WarmCacheDisks)),
+		tplWarmRemaining: make(map[int64]int, len(in.Templates)),
 	}
 	if s.repoRunning == nil {
 		s.repoRunning = map[int64]int{}
@@ -341,8 +624,92 @@ func newPlanState(in PlanInput) *planState {
 	}
 	for _, t := range in.Templates {
 		s.tplUsed[t.ID] = max(t.ActiveInstances, inFlightByTpl[t.ID])
+		if t.WarmCacheDisks > 0 {
+			s.tplWarmRemaining[t.ID] = t.WarmCacheDisks
+		}
 	}
 	return s
+}
+
+func (s *planState) findWarmDiskIndex(t TemplateSnapshot, preferRepoID int64) int {
+	if !t.CacheDiskEnabled {
+		return -1
+	}
+	archKey := t.effectiveArchKey()
+	bestIdx := -1
+	for i, d := range s.warmDisks {
+		if s.warmDiskUsed[i] {
+			continue
+		}
+		if d.ProviderID != t.ProviderID || d.SizeGB != t.CacheDiskSizeGB {
+			continue
+		}
+		if archKey != "" && d.ArchKey != "" && d.ArchKey != archKey {
+			continue
+		}
+		if t.CacheDiskType != "" && d.DiskType != "" && d.DiskType != t.CacheDiskType {
+			continue
+		}
+		if len(t.Zones) > 0 && d.Zone != "" && !slices.Contains(t.Zones, d.Zone) {
+			continue
+		}
+		if preferRepoID > 0 && d.LastRepoID == preferRepoID {
+			return i
+		}
+		if bestIdx < 0 {
+			bestIdx = i
+		}
+	}
+	return bestIdx
+}
+
+func (s *planState) hasWarmDisk(t TemplateSnapshot, preferRepoID int64) bool {
+	if !t.CacheDiskEnabled {
+		return false
+	}
+	if len(s.warmDisks) > 0 {
+		return s.findWarmDiskIndex(t, preferRepoID) >= 0
+	}
+	return s.tplWarmRemaining[t.ID] > 0
+}
+
+func (s *planState) consumeWarmDisk(t TemplateSnapshot, preferRepoID int64) {
+	if !t.CacheDiskEnabled {
+		return
+	}
+	if len(s.warmDisks) > 0 {
+		if idx := s.findWarmDiskIndex(t, preferRepoID); idx >= 0 {
+			s.warmDiskUsed[idx] = true
+		}
+		return
+	}
+	if s.tplWarmRemaining[t.ID] > 0 {
+		s.tplWarmRemaining[t.ID]--
+	}
+}
+
+func computeStarvationThreshold(templates []TemplateSnapshot, profile ScalePolicyProfile) time.Duration {
+	var maxGrace time.Duration
+	for _, t := range templates {
+		if g := effectiveQueueGrace(t, profile); g > maxGrace {
+			maxGrace = g
+		}
+	}
+	return max(2*maxGrace, minStarvationThreshold)
+}
+
+func queueWaitAge(j PendingJob, now time.Time) time.Duration {
+	if now.IsZero() {
+		return 0
+	}
+	q := j.QueuedAt
+	if q.IsZero() {
+		q = j.CreatedAt
+	}
+	if q.IsZero() {
+		return 0
+	}
+	return max(now.Sub(q), 0)
 }
 
 func effectiveCreatedAt(j PendingJob) time.Time {
@@ -352,31 +719,135 @@ func effectiveCreatedAt(j PendingJob) time.Time {
 	return j.QueuedAt
 }
 
+func compareJobTimeAndID(a, b PendingJob) int {
+	ca, cb := effectiveCreatedAt(a), effectiveCreatedAt(b)
+	if !ca.Equal(cb) {
+		if ca.Before(cb) {
+			return -1
+		}
+		return 1
+	}
+	if !a.QueuedAt.Equal(b.QueuedAt) {
+		if a.QueuedAt.Before(b.QueuedAt) {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Compare(a.ID, b.ID)
+}
+
 func sortPendingJobs(in []PendingJob) []PendingJob {
 	jobs := slices.Clone(in)
 	slices.SortFunc(jobs, func(a, b PendingJob) int {
 		if c := cmp.Compare(b.Priority, a.Priority); c != 0 {
 			return c
 		}
-		ca, cb := effectiveCreatedAt(a), effectiveCreatedAt(b)
-		if !ca.Equal(cb) {
-			if ca.Before(cb) {
-				return -1
-			}
-			return 1
-		}
-		if !a.QueuedAt.Equal(b.QueuedAt) {
-			if a.QueuedAt.Before(b.QueuedAt) {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(a.ID, b.ID)
+		return compareJobTimeAndID(a, b)
 	})
 	return jobs
 }
 
-func buildVirtualFleet(runners []RunnerSnapshot, inFlight []InstanceSnapshot, tplByID map[int64]TemplateSnapshot) (fleet []*virtualNode, emptyPermanents []*scheduler.NativeRunner) {
+func sortUnmetBase(unmet []unmetJob, now time.Time, starvationThreshold time.Duration) {
+	slices.SortFunc(unmet, func(a, b unmetJob) int {
+		if c := cmp.Compare(b.job.Priority, a.job.Priority); c != 0 {
+			return c
+		}
+		sa := queueWaitAge(a.job, now) >= starvationThreshold
+		sb := queueWaitAge(b.job, now) >= starvationThreshold
+		if sa != sb {
+			if sa {
+				return -1
+			}
+			return 1
+		}
+		if sa {
+			return compareJobTimeAndID(a.job, b.job)
+		}
+		if a.gap != b.gap {
+			if a.gap == gapMissing {
+				return -1
+			}
+			return 1
+		}
+		if math.Abs(a.job.Req.Resources.CPU-b.job.Req.Resources.CPU) > cpuEpsilon {
+			if a.job.Req.Resources.CPU > b.job.Req.Resources.CPU {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(b.job.Req.Resources.Memory, a.job.Req.Resources.Memory); c != 0 {
+			return c
+		}
+		return compareJobTimeAndID(a.job, b.job)
+	})
+}
+
+func availableTemplateCount(u unmetJob, templates []TemplateSnapshot, now time.Time, state *planState) int {
+	avoidSpot := u.job.PreemptedCount >= 1 && hasAvailableOnDemandTemplate(u, templates, now, state)
+	count := 0
+	for _, t := range templates {
+		if avoidSpot && t.Spot {
+			continue
+		}
+		if _, why := evaluateTemplate(t, u, now, state); why == "" {
+			count++
+		}
+	}
+	return count
+}
+
+func pickNextUnmet(unmet []unmetJob, covered []bool, templates []TemplateSnapshot, now time.Time, starvationThreshold time.Duration, state *planState) int {
+	bestIdx := -1
+	bestAvail := 0
+	bestStarved := false
+	for i, u := range unmet {
+		if covered[i] {
+			continue
+		}
+		starved := queueWaitAge(u.job, now) >= starvationThreshold
+		avail := availableTemplateCount(u, templates, now, state)
+		if bestIdx < 0 {
+			bestIdx, bestAvail, bestStarved = i, avail, starved
+			continue
+		}
+		if unmetMoreUrgent(u, starved, avail, unmet[bestIdx], bestStarved, bestAvail) {
+			bestIdx, bestAvail, bestStarved = i, avail, starved
+		}
+	}
+	return bestIdx
+}
+
+func unmetMoreUrgent(a unmetJob, aStarved bool, aAvail int, b unmetJob, bStarved bool, bAvail int) bool {
+	if a.job.Priority != b.job.Priority {
+		return a.job.Priority > b.job.Priority
+	}
+	if aStarved != bStarved {
+		return aStarved
+	}
+	if aStarved {
+		return compareJobTimeAndID(a.job, b.job) < 0
+	}
+	if a.gap != b.gap {
+		return a.gap == gapMissing
+	}
+	aHas := aAvail > 0
+	bHas := bAvail > 0
+	if aHas != bHas {
+		return aHas
+	}
+	if aAvail != bAvail {
+		return aAvail < bAvail
+	}
+	if math.Abs(a.job.Req.Resources.CPU-b.job.Req.Resources.CPU) > cpuEpsilon {
+		return a.job.Req.Resources.CPU > b.job.Req.Resources.CPU
+	}
+	if a.job.Req.Resources.Memory != b.job.Req.Resources.Memory {
+		return a.job.Req.Resources.Memory > b.job.Req.Resources.Memory
+	}
+	return compareJobTimeAndID(a.job, b.job) < 0
+}
+
+func buildOnlineFleet(runners []RunnerSnapshot) (fleet []*virtualNode, emptyPermanents []*scheduler.NativeRunner) {
 	for _, r := range runners {
 		if !r.Online || r.Drain {
 			continue
@@ -418,19 +889,409 @@ func buildVirtualFleet(runners []RunnerSnapshot, inFlight []InstanceSnapshot, tp
 			})
 		}
 	}
+	return fleet, emptyPermanents
+}
+
+func buildTimelinePool(
+	runners []RunnerSnapshot,
+	runningJobs []RunningJobEstimate,
+	inFlight []InstanceSnapshot,
+	tplByID map[int64]TemplateSnapshot,
+	now time.Time,
+) []*timelineRunner {
+	remByRunner := make(map[int64]time.Duration, len(runningJobs))
+	hasEst := make(map[int64]bool, len(runningJobs))
+	runsByRunner := make(map[int64]map[int64]bool, len(runningJobs))
+	for _, est := range runningJobs {
+		rem := est.effectiveRemaining()
+		if !hasEst[est.RunnerID] || rem > remByRunner[est.RunnerID] {
+			remByRunner[est.RunnerID] = rem
+			hasEst[est.RunnerID] = true
+		}
+		if est.RunID > 0 {
+			if runsByRunner[est.RunnerID] == nil {
+				runsByRunner[est.RunnerID] = map[int64]bool{}
+			}
+			runsByRunner[est.RunnerID][est.RunID] = true
+		}
+	}
+
+	var pool []*timelineRunner
+	for _, r := range runners {
+		if !r.Online || r.Drain || r.Running <= 0 || !hasEst[r.ID] {
+			continue
+		}
+		rem := remByRunner[r.ID]
+		tr := &timelineRunner{
+			key:         r.ID,
+			kind:        timelinePermanent,
+			emptyRunner: emptyRunnerFromSnapshot(r),
+			availableAt: rem,
+			machineSpec: strings.TrimSpace(r.MachineSpec),
+			runIDs:      runsByRunner[r.ID],
+		}
+		if r.Ephemeral {
+			tr.kind = timelineOnlineEphemeral
+			if tpl, ok := tplByID[r.TemplateID]; ok {
+				spec := tpl.costSpec()
+				tr.costSpec = &spec
+				tr.fastIdle = tpl.FastIdleTimeout
+				tr.spotPreemptRate = tpl.effectiveSpotPreemptRate()
+				if tr.machineSpec == "" {
+					tr.machineSpec = tpl.effectiveMachineSpec()
+				}
+				var elapsed time.Duration
+				if !r.CreatedAt.IsZero() && !now.IsZero() && now.After(r.CreatedAt) {
+					elapsed = now.Sub(r.CreatedAt)
+				}
+				tr.baseRuntimeSec = int64(math.Ceil((elapsed + rem + tpl.FastIdleTimeout).Seconds()))
+			}
+		}
+		pool = append(pool, tr)
+	}
+
 	for _, inst := range inFlight {
 		if inst.State != "" && inst.State != InstanceCreating && inst.State != InstanceBooting {
 			continue
 		}
-		t, ok := tplByID[inst.TemplateID]
+		tpl, ok := tplByID[inst.TemplateID]
 		if !ok {
 			continue
 		}
-		nr := templateRunner(t)
+		bootDur := inst.EstimatedBoot
+		if bootDur <= 0 {
+			bootDur = tpl.effectiveBoot()
+			if tpl.CacheDiskEnabled && !inst.HasWarmDisk {
+				bootDur += tpl.effectiveColdCachePenalty()
+			}
+		}
+		var elapsed time.Duration
+		if !inst.CreatedAt.IsZero() && !now.IsZero() && now.After(inst.CreatedAt) {
+			elapsed = now.Sub(inst.CreatedAt)
+		}
+		readyIn := max(bootDur-elapsed, 0)
+		spec := tpl.costSpec()
+		nr := templateRunner(tpl)
 		nr.ID = inst.ID
-		fleet = append(fleet, &virtualNode{runner: nr, inFlight: true})
+		empty := templateRunner(tpl)
+		empty.ID = inst.ID
+		pool = append(pool, &timelineRunner{
+			key:              100_000 + inst.ID,
+			kind:             timelineInFlight,
+			emptyRunner:      empty,
+			firstWaveRunner:  nr,
+			firstWaveReadyAt: readyIn,
+			availableAt:      readyIn,
+			machineSpec:      tpl.effectiveMachineSpec(),
+			costSpec:         &spec,
+			baseRuntimeSec:   int64(math.Ceil((elapsed + readyIn + tpl.FastIdleTimeout).Seconds())),
+			fastIdle:         tpl.FastIdleTimeout,
+			spotPreemptRate:  tpl.effectiveSpotPreemptRate(),
+		})
 	}
-	return fleet, emptyPermanents
+
+	slices.SortFunc(pool, func(a, b *timelineRunner) int {
+		return cmp.Compare(a.key, b.key)
+	})
+	return pool
+}
+
+func placeInFlightFirstWave(pool []*timelineRunner, job PendingJob, avoidSpot bool) bool {
+	var best *timelineRunner
+	for _, tr := range pool {
+		if tr.firstWaveRunner == nil {
+			continue
+		}
+		if avoidSpot && tr.firstWaveRunner.Spot {
+			continue
+		}
+		if !canAcceptNow(tr.firstWaveRunner, job.Req) {
+			continue
+		}
+		if best == nil || inFlightWaveBetter(tr, best, job.Req) {
+			best = tr
+		}
+	}
+	if best == nil {
+		return false
+	}
+	best.firstWaveRunner.Add(job.Req)
+	dur := job.estimateDurationFor(best.machineSpec)
+	finish := best.firstWaveReadyAt + dur
+	if finish > best.availableAt {
+		deltaSec := int64(math.Ceil((finish - best.availableAt).Seconds()))
+		best.availableAt = finish
+		best.baseRuntimeSec += deltaSec
+	}
+	best.addRunID(job.RunID)
+	return true
+}
+
+func inFlightWaveBetter(a, b *timelineRunner, req scheduler.Requirements) bool {
+	if a.firstWaveReadyAt != b.firstWaveReadyAt {
+		return a.firstWaveReadyAt < b.firstWaveReadyAt
+	}
+	if scheduler.OutranksNative(a.firstWaveRunner, b.firstWaveRunner, req) {
+		return true
+	}
+	if scheduler.OutranksNative(b.firstWaveRunner, a.firstWaveRunner, req) {
+		return false
+	}
+	return a.key < b.key
+}
+
+func compatibleTimelineRunners(pool []*timelineRunner, req scheduler.Requirements, avoidSpot bool) []*timelineRunner {
+	var out []*timelineRunner
+	for _, tr := range pool {
+		if avoidSpot && tr.emptyRunner.Spot {
+			continue
+		}
+		if !canAcceptNow(tr.emptyRunner, req) {
+			continue
+		}
+		out = append(out, tr)
+	}
+	return out
+}
+
+func assignSerialOnTimeline(compat []*timelineRunner, job PendingJob) *timelineRunner {
+	var best *timelineRunner
+	var bestFinish time.Duration
+	for _, tr := range compat {
+		finish := tr.availableAt + job.estimateDurationFor(tr.machineSpec)
+		if best == nil || finish < bestFinish || (finish == bestFinish && tr.key < best.key) {
+			best = tr
+			bestFinish = finish
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	dur := job.estimateDurationFor(best.machineSpec)
+	best.availableAt += dur
+	best.baseRuntimeSec += int64(math.Ceil(dur.Seconds()))
+	best.addRunID(job.RunID)
+	return best
+}
+
+func collectBatchTail(
+	anchor unmetJob,
+	anchorIdx int,
+	tpl TemplateSnapshot,
+	unmet []unmetJob,
+	covered []bool,
+	now time.Time,
+	state *planState,
+) []PendingJob {
+	tail := []PendingJob{anchor.job}
+	tplRunner := templateRunner(tpl)
+	simRepo := maps.Clone(state.repoRunning)
+	simMatrix := maps.Clone(state.matrixRunning)
+	recordConcurrency(anchor.job, simRepo, simMatrix)
+	for i, u := range unmet {
+		if i == anchorIdx || covered[i] {
+			continue
+		}
+		if !canAcceptNow(tplRunner, u.job.Req) {
+			continue
+		}
+		if !templateAllowsJob(tpl, u, now, state.profile) {
+			continue
+		}
+		if tpl.Spot && u.job.PreemptedCount >= 1 {
+			continue
+		}
+		if blockedByConcurrency(u.job, simRepo, state.repoMax, simMatrix, state.matrixMax) != "" {
+			continue
+		}
+		tail = append(tail, u.job)
+	}
+	return tail
+}
+
+type simSlot struct {
+	tr        *timelineRunner
+	avail     time.Duration
+	addedExec time.Duration
+	touched   bool
+	sameRun   bool
+}
+
+func initSimSlots(pool []*timelineRunner, anchorRunID int64) []simSlot {
+	slots := make([]simSlot, 0, len(pool))
+	for _, tr := range pool {
+		slots = append(slots, simSlot{
+			tr:      tr,
+			avail:   tr.availableAt,
+			sameRun: anchorRunID > 0 && tr.runIDs[anchorRunID],
+		})
+	}
+	return slots
+}
+
+func earliestFinishSlot(slots []simSlot, bj PendingJob, avoidSpot bool) (int, time.Duration) {
+	bestSlot := -1
+	var bestFinish time.Duration
+	for i := range slots {
+		tr := slots[i].tr
+		if avoidSpot && tr.emptyRunner.Spot {
+			continue
+		}
+		if !canAcceptNow(tr.emptyRunner, bj.Req) {
+			continue
+		}
+		finish := slots[i].avail + bj.estimateDurationFor(tr.machineSpec)
+		if bestSlot < 0 || finish < bestFinish || (finish == bestFinish && tr.key < slots[bestSlot].tr.key) {
+			bestSlot = i
+			bestFinish = finish
+		}
+	}
+	return bestSlot, bestFinish
+}
+
+func assignToSimSlot(slots []simSlot, idx int, bj PendingJob) {
+	dur := bj.estimateDurationFor(slots[idx].tr.machineSpec)
+	slots[idx].avail += dur
+	slots[idx].addedExec += dur
+	slots[idx].touched = true
+}
+
+func simulateSerialSchedule(pool []*timelineRunner, tail []PendingJob, anchorRunID int64, avoidSpot bool) []simSlot {
+	slots := initSimSlots(pool, anchorRunID)
+	for _, bj := range tail {
+		if idx, _ := earliestFinishSlot(slots, bj, avoidSpot); idx >= 0 {
+			assignToSimSlot(slots, idx, bj)
+		}
+	}
+	return slots
+}
+
+func simulateParallelSchedule(pool []*timelineRunner, tail []PendingJob, anchorRunID int64, cand candidatePlan, avoidSpot bool) (slots []simSlot, newAvail, newExec time.Duration) {
+	slots = initSimSlots(pool, anchorRunID)
+	newSpec := cand.tpl.effectiveMachineSpec()
+	newAvail = cand.bootDuration
+	newRunner := templateRunner(cand.tpl)
+	for _, bj := range tail {
+		bestSlot, bestFinish := earliestFinishSlot(slots, bj, avoidSpot)
+		if canAcceptNow(newRunner, bj.Req) {
+			newDur := bj.estimateDurationFor(newSpec)
+			retryTime, _ := cand.tpl.spotRetryOverhead(cand.bootDuration, newDur)
+			newFinish := newAvail + newDur + retryTime
+			if bestSlot < 0 || newFinish < bestFinish {
+				newAvail = newFinish
+				newExec += newDur
+				continue
+			}
+		}
+		if bestSlot >= 0 {
+			assignToSimSlot(slots, bestSlot, bj)
+		}
+	}
+	return slots, newAvail, newExec
+}
+
+func evaluateParallelVsSerial(
+	anchor unmetJob,
+	anchorIdx int,
+	cand candidatePlan,
+	unmet []unmetJob,
+	covered []bool,
+	timelinePool []*timelineRunner,
+	compat []*timelineRunner,
+	avoidSpot bool,
+	now time.Time,
+	state *planState,
+) parallelEval {
+	tail := collectBatchTail(anchor, anchorIdx, cand.tpl, unmet, covered, now, state)
+
+	earliest := compat[0].availableAt
+	for _, tr := range compat[1:] {
+		if tr.availableAt < earliest {
+			earliest = tr.availableAt
+		}
+	}
+
+	slotsS := simulateSerialSchedule(timelinePool, tail, anchor.job.RunID, avoidSpot)
+	slotsP, newAvail, newExec := simulateParallelSchedule(timelinePool, tail, anchor.job.RunID, cand, avoidSpot)
+
+	var makespanS, makespanP time.Duration
+	var costS, costP float64
+	for i := range slotsS {
+		if slotsS[i].touched || slotsP[i].touched || slotsS[i].sameRun {
+			makespanS = max(makespanS, slotsS[i].avail)
+			makespanP = max(makespanP, slotsP[i].avail)
+		}
+		costS += slotsS[i].tr.marginalCostUSD(slotsS[i].addedExec)
+		costP += slotsP[i].tr.marginalCostUSD(slotsP[i].addedExec)
+	}
+	if newExec > 0 {
+		makespanP = max(makespanP, newAvail)
+		costP += estimateNewVMCost(cand.tpl, cand.hasWarmDisk, cand.bootDuration, newExec)
+	}
+
+	return decideParallelGate(cand.tpl.Name, state.profile, earliest, max(makespanS-makespanP, 0), costP-costS, newExec)
+}
+
+func decideParallelGate(tplName string, profile ScalePolicyProfile, earliest, batchSaved time.Duration, deltaCost float64, newExec time.Duration) parallelEval {
+	var costPerSavedMin float64
+	if batchSaved > 0 && deltaCost > 0 {
+		costPerSavedMin = deltaCost / (batchSaved.Seconds() / 60.0)
+	}
+
+	if newExec <= 0 || batchSaved <= 0 {
+		return parallelEval{
+			allow:             false,
+			batchSaved:        0,
+			deltaCostUSD:      deltaCost,
+			earliestAvailable: earliest,
+			reason: fmt.Sprintf("已有兼容机器预计 %s 内空闲，并行加开 %s 无法缩短整批完工时间，优先复用",
+				earliest.Round(time.Second), tplName),
+		}
+	}
+	if profile.MinParallelTimeSaved > 0 && batchSaved < profile.MinParallelTimeSaved {
+		return parallelEval{
+			allow:              false,
+			batchSaved:         batchSaved,
+			deltaCostUSD:       deltaCost,
+			costPerSavedMinute: costPerSavedMin,
+			earliestAvailable:  earliest,
+			reason: fmt.Sprintf("已有兼容机器预计 %s 内空闲，并行加开 %s 仅缩短整批完工 %s（低于策略阈值 %s，增量成本 $%.4f），优先复用",
+				earliest.Round(time.Second), tplName, batchSaved.Round(time.Second),
+				profile.MinParallelTimeSaved.Round(time.Second), deltaCost),
+		}
+	}
+	if deltaCost > 0 && profile.MaxParallelCostPerSavedMinute > 0 && costPerSavedMin > profile.MaxParallelCostPerSavedMinute {
+		return parallelEval{
+			allow:              false,
+			batchSaved:         batchSaved,
+			deltaCostUSD:       deltaCost,
+			costPerSavedMinute: costPerSavedMin,
+			earliestAvailable:  earliest,
+			reason: fmt.Sprintf("并行加开 %s 预计缩短整批完工 %s，但增量成本 $%.4f（$%.4f/分钟高于策略上限 $%.4f/分钟），优先复用",
+				tplName, batchSaved.Round(time.Second), deltaCost, costPerSavedMin, profile.MaxParallelCostPerSavedMinute),
+		}
+	}
+	return parallelEval{
+		allow:              true,
+		batchSaved:         batchSaved,
+		deltaCostUSD:       deltaCost,
+		costPerSavedMinute: costPerSavedMin,
+		earliestAvailable:  earliest,
+		reason: fmt.Sprintf("并行加开 %s 预计缩短整批完工 %s（增量成本 $%.4f，$%.4f/分钟）",
+			tplName, batchSaved.Round(time.Second), deltaCost, max(costPerSavedMin, 0)),
+	}
+}
+
+func estimateNewVMCost(t TemplateSnapshot, hasWarmDisk bool, bootDur, execDur time.Duration) float64 {
+	totalRuntime := bootDur + execDur + t.FastIdleTimeout
+	runtimeSec := int64(math.Ceil(totalRuntime.Seconds()))
+	vmCost := EstimateInstanceCost(t.costSpec(), runtimeSec).TotalUSD
+	var diskCost float64
+	if t.CacheDiskEnabled && !hasWarmDisk {
+		diskCost = t.coldCacheDiskIncrementalCost()
+	}
+	_, spotRetryCost := t.spotRetryOverhead(bootDur, execDur)
+	return vmCost + diskCost + spotRetryCost
 }
 
 func templateCapacity(cpu float64, memoryBytes int64, maxJobs int, nominalCapacity bool) *store.RunnerCapacity {
@@ -488,9 +1349,6 @@ func placeInVirtualFleet(fleet []*virtualNode, req scheduler.Requirements) bool 
 }
 
 func virtualBetter(a, b *virtualNode, req scheduler.Requirements) bool {
-	if a.inFlight != b.inFlight {
-		return !a.inFlight
-	}
 	if scheduler.OutranksNative(a.runner, b.runner, req) {
 		return true
 	}
@@ -541,42 +1399,6 @@ func hasAvailableOnDemandTemplate(u unmetJob, templates []TemplateSnapshot, now 
 	return false
 }
 
-func buildBusyRunnerPool(runners []RunnerSnapshot, runningJobs []RunningJobEstimate) []*busyRunnerState {
-	if len(runningJobs) == 0 {
-		return nil
-	}
-	remByRunner := make(map[int64]time.Duration, len(runningJobs))
-	hasEst := make(map[int64]bool, len(runningJobs))
-	for _, est := range runningJobs {
-		if est.EstimatedTotal <= 0 {
-			continue
-		}
-		rem := est.Remaining()
-		if !hasEst[est.RunnerID] || rem > remByRunner[est.RunnerID] {
-			remByRunner[est.RunnerID] = rem
-			hasEst[est.RunnerID] = true
-		}
-	}
-	if len(hasEst) == 0 {
-		return nil
-	}
-	var pool []*busyRunnerState
-	for _, r := range runners {
-		if !r.Online || r.Drain || r.Running <= 0 || !hasEst[r.ID] {
-			continue
-		}
-		pool = append(pool, &busyRunnerState{
-			runnerID:    r.ID,
-			emptyRunner: emptyRunnerFromSnapshot(r),
-			remaining:   remByRunner[r.ID],
-		})
-	}
-	slices.SortFunc(pool, func(a, b *busyRunnerState) int {
-		return cmp.Compare(a.runnerID, b.runnerID)
-	})
-	return pool
-}
-
 func emptyRunnerFromSnapshot(r RunnerSnapshot) *scheduler.NativeRunner {
 	pool := r.Pool
 	if pool == "" {
@@ -597,38 +1419,6 @@ func emptyRunnerFromSnapshot(r RunnerSnapshot) *scheduler.NativeRunner {
 	}
 }
 
-func trySuppressByReuse(job PendingJob, minBoot time.Duration, profile ScalePolicyProfile, busyRunners []*busyRunnerState) string {
-	if (profile.ReuseSlack <= 0 && profile.ShortJobMax <= 0) || len(busyRunners) == 0 {
-		return ""
-	}
-	var best *busyRunnerState
-	for _, br := range busyRunners {
-		if !canAcceptNow(br.emptyRunner, job.Req) {
-			continue
-		}
-		if best == nil || br.remaining < best.remaining || (br.remaining == best.remaining && br.runnerID < best.runnerID) {
-			best = br
-		}
-	}
-	if best == nil {
-		return ""
-	}
-	minRem := best.remaining
-	if profile.ReuseSlack > 0 && minRem <= minBoot+profile.ReuseSlack {
-		if job.EstimatedDuration > 0 {
-			best.remaining += job.EstimatedDuration
-		}
-		return fmt.Sprintf("已有兼容机器预计 %s 内空闲（不高于新机启动 %s + 复用窗口 %s），优先复用",
-			minRem.Round(time.Second), minBoot.Round(time.Second), profile.ReuseSlack.Round(time.Second))
-	}
-	if profile.ShortJobMax > 0 && job.EstimatedDuration > 0 && job.EstimatedDuration <= profile.ShortJobMax && minRem <= 2*profile.ShortJobMax {
-		best.remaining += job.EstimatedDuration
-		return fmt.Sprintf("短任务预计耗时 %s 且兼容机器 %s 内空闲，优先复用",
-			job.EstimatedDuration.Round(time.Second), minRem.Round(time.Second))
-	}
-	return ""
-}
-
 func effectiveQueueGrace(t TemplateSnapshot, profile ScalePolicyProfile) time.Duration {
 	if t.QueueGrace <= 0 || profile.GraceMultiplier <= 0 {
 		return 0
@@ -636,10 +1426,9 @@ func effectiveQueueGrace(t TemplateSnapshot, profile ScalePolicyProfile) time.Du
 	return time.Duration(float64(t.QueueGrace) * profile.GraceMultiplier)
 }
 
-func pickBestTemplate(anchor unmetJob, anchorIdx int, unmet []unmetJob, covered []bool, templates []TemplateSnapshot, now time.Time, state *planState) (candidatePlan, time.Duration, bool, string) {
+func pickBestTemplate(anchor unmetJob, anchorIdx int, unmet []unmetJob, covered []bool, templates []TemplateSnapshot, now time.Time, state *planState) (candidatePlan, bool, int, string) {
 	var (
 		best      candidatePlan
-		minBoot   time.Duration
 		hasBest   bool
 		bestStage = -1
 		bestWhy   = "没有匹配的云模板"
@@ -660,16 +1449,12 @@ func pickBestTemplate(anchor unmetJob, anchorIdx int, unmet []unmetJob, covered 
 			}
 			continue
 		}
-		boot := t.effectiveBoot()
-		if !hasBest || boot < minBoot {
-			minBoot = boot
-		}
 		cand := packOnTemplate(t, anchorIdx, unmet, covered, templates, now, state)
 		if !hasBest || candidateBetter(cand, best) {
 			best, hasBest = cand, true
 		}
 	}
-	return best, minBoot, hasBest, bestWhy
+	return best, hasBest, bestStage, bestWhy
 }
 
 func evaluateTemplate(t TemplateSnapshot, u unmetJob, now time.Time, state *planState) (stage int, reason string) {
@@ -702,7 +1487,7 @@ func evaluateTemplate(t TemplateSnapshot, u unmetJob, now time.Time, state *plan
 		grace := effectiveQueueGrace(t, state.profile)
 		if grace > 0 && now.Sub(u.job.QueuedAt) < grace {
 			remain := (grace - now.Sub(u.job.QueuedAt)).Round(time.Second)
-			return 5, fmt.Sprintf("排队时间未满宽限期（还需 %s）", remain)
+			return stageGraceWait, fmt.Sprintf("排队时间未满宽限期（还需 %s）", remain)
 		}
 	}
 	if t.CooldownUntil != nil && now.Before(*t.CooldownUntil) {
@@ -740,6 +1525,7 @@ func packOnTemplate(t TemplateSnapshot, anchorIdx int, unmet []unmetJob, covered
 	nr := templateRunner(t)
 	simRepo := maps.Clone(state.repoRunning)
 	simMatrix := maps.Clone(state.matrixRunning)
+	spec := t.effectiveMachineSpec()
 
 	cand := candidatePlan{tpl: t, trigger: TriggerOverflow}
 	add := func(idx int, u unmetJob) {
@@ -749,14 +1535,17 @@ func packOnTemplate(t TemplateSnapshot, anchorIdx int, unmet []unmetJob, covered
 		cand.jobIDs = append(cand.jobIDs, u.job.ID)
 		cand.usedCPU += u.job.Req.Resources.CPU
 		cand.usedMem += u.job.Req.Resources.Memory
+		if dur := u.job.estimateDurationFor(spec); dur > cand.waveDuration {
+			cand.waveDuration = dur
+		}
 		if u.gap == gapMissing {
 			cand.trigger = TriggerMissing
 		}
 	}
 
 	add(anchorIdx, unmet[anchorIdx])
-	for i := anchorIdx + 1; i < len(unmet); i++ {
-		if covered[i] || !nr.SlotFree() || nr.Exclusive > 0 {
+	for i := range unmet {
+		if i == anchorIdx || covered[i] || !nr.SlotFree() || nr.Exclusive > 0 {
 			continue
 		}
 		u := unmet[i]
@@ -775,9 +1564,22 @@ func packOnTemplate(t TemplateSnapshot, anchorIdx int, unmet []unmetJob, covered
 		add(i, u)
 	}
 
+	cand.hasWarmDisk = state.hasWarmDisk(t, unmet[anchorIdx].job.RepoID)
+	cand.bootDuration = t.effectiveBoot()
+	if t.CacheDiskEnabled && !cand.hasWarmDisk {
+		cand.bootDuration += t.effectiveColdCachePenalty()
+	}
+	retryTime, _ := t.spotRetryOverhead(cand.bootDuration, cand.waveDuration)
+	cand.waveDuration += retryTime
+	cand.launchCost = estimateNewVMCost(t, cand.hasWarmDisk, cand.bootDuration, cand.waveDuration-retryTime)
+
 	cand.excessCPU = max(t.CPU-cand.usedCPU, 0)
 	cand.excessMem = max(t.MemoryBytes-cand.usedMem, 0)
-	cand.unitCost = t.EffectiveHourlyCostUSD() / float64(len(cand.jobIDs))
+	if cand.launchCost > 0 {
+		cand.unitCost = cand.launchCost / float64(len(cand.jobIDs))
+	} else {
+		cand.unitCost = t.EffectiveHourlyCostUSD() / float64(len(cand.jobIDs))
+	}
 	return cand
 }
 
@@ -802,9 +1604,22 @@ func candidateBetter(a, b candidatePlan) bool {
 
 func mergeAction(actions *[]ScaleAction, idx map[actionKey]int, act ScaleAction) {
 	k := actionKey{providerID: act.ProviderID, templateID: act.TemplateID, reason: act.TriggerReason}
-	if pos, ok := idx[k]; ok {
-		(*actions)[pos].Count += act.Count
-		(*actions)[pos].JobIDs = append((*actions)[pos].JobIDs, act.JobIDs...)
+	if i, ok := idx[k]; ok {
+		(*actions)[i].Count += act.Count
+		(*actions)[i].JobIDs = append((*actions)[i].JobIDs, act.JobIDs...)
+		(*actions)[i].ParallelCount += act.ParallelCount
+		(*actions)[i].IncrementalCostUSD += act.IncrementalCostUSD
+		(*actions)[i].SavedSeconds += act.SavedSeconds
+		if act.DecisionReason != "" && (*actions)[i].DecisionReason != act.DecisionReason {
+			if (*actions)[i].DecisionReason == "" {
+				(*actions)[i].DecisionReason = act.DecisionReason
+			} else {
+				(*actions)[i].DecisionReason = (*actions)[i].DecisionReason + "；" + act.DecisionReason
+			}
+		}
+		if (*actions)[i].DecisionKind != act.DecisionKind && act.DecisionKind != "" {
+			(*actions)[i].DecisionKind = DecisionCoverage + "+" + DecisionParallel
+		}
 		return
 	}
 	idx[k] = len(*actions)

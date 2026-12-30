@@ -1127,7 +1127,8 @@ func TestCloudReplayEndToEnd(t *testing.T) {
 	repTxt := runApp(t, e.configPath, "", "cloud", "replay", "--days", "7", "--policies", "frugal,fast", "--idle", "30,60")
 	if repTxt.code != exitOK || !strings.Contains(repTxt.stdout, "回放窗口：") ||
 		!strings.Contains(repTxt.stdout, "frugal") || !strings.Contains(repTxt.stdout, "fast") ||
-		!strings.Contains(repTxt.stdout, "排队 P50/P95") {
+		!strings.Contains(repTxt.stdout, "排队 P50/P95") || !strings.Contains(repTxt.stdout, "整批 P50/P95") ||
+		!strings.Contains(repTxt.stdout, "未覆盖") || !strings.Contains(repTxt.stdout, "决策摘要") {
 		t.Fatalf("cloud replay 文本输出异常：code=%d out=%q err=%q", repTxt.code, repTxt.stdout, repTxt.stderr)
 	}
 
@@ -1144,6 +1145,11 @@ func TestCloudReplayEndToEnd(t *testing.T) {
 	rr := decodeJSON[replayResp](t, repJSON.stdout)
 	if !rr.OK || rr.JobsCount != 1 || rr.RunsCount != 1 || len(rr.Results) != 4 {
 		t.Fatalf("cloud replay --json 结构不符：%+v", rr)
+	}
+	for _, item := range rr.Results {
+		if item.UncoveredJobs != 0 || item.BatchCompletionP50Sec <= 0 || item.DecisionSummary == "" {
+			t.Fatalf("cloud replay --json 缺少新增观测字段：%+v", item)
+		}
 	}
 
 	// 非法 --idle 参数返回用法错误

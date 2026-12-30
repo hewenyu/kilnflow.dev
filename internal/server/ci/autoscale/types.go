@@ -17,24 +17,32 @@ const (
 	ScalePolicyBalanced ScalePolicy = "balanced"
 	ScalePolicyFast     ScalePolicy = "fast"
 
-	frugalReuseSlack      = 180 * time.Second
-	frugalShortJobMax     = 120 * time.Second
-	frugalGraceMultiplier = 2.0
+	frugalReuseSlack                 = 180 * time.Second
+	frugalShortJobMax                = 120 * time.Second
+	frugalGraceMultiplier            = 2.0
+	frugalMinParallelTimeSaved       = 120 * time.Second
+	frugalMaxParallelCostPerSavedMin = 0.008
 
-	balancedReuseSlack      = 60 * time.Second
-	balancedShortJobMax     = 60 * time.Second
-	balancedGraceMultiplier = 1.0
+	balancedReuseSlack                 = 60 * time.Second
+	balancedShortJobMax                = 60 * time.Second
+	balancedGraceMultiplier            = 1.0
+	balancedMinParallelTimeSaved       = 60 * time.Second
+	balancedMaxParallelCostPerSavedMin = 0.020
 
-	fastReuseSlack      = 0
-	fastShortJobMax     = 0
-	fastGraceMultiplier = 0.0
+	fastReuseSlack                 = 0
+	fastShortJobMax                = 0
+	fastGraceMultiplier            = 0.0
+	fastMinParallelTimeSaved       = 15 * time.Second
+	fastMaxParallelCostPerSavedMin = 0.100
 )
 
 // ScalePolicyProfile 定义单档扩容策略的命名行为参数。
 type ScalePolicyProfile struct {
-	ReuseSlack      time.Duration
-	ShortJobMax     time.Duration
-	GraceMultiplier float64
+	ReuseSlack                    time.Duration
+	ShortJobMax                   time.Duration
+	GraceMultiplier               float64
+	MinParallelTimeSaved          time.Duration
+	MaxParallelCostPerSavedMinute float64
 }
 
 // ParseScalePolicy 校验并规范化扩容策略档位名称。
@@ -56,21 +64,27 @@ func (p ScalePolicy) Profile() ScalePolicyProfile {
 	switch p {
 	case ScalePolicyFrugal:
 		return ScalePolicyProfile{
-			ReuseSlack:      frugalReuseSlack,
-			ShortJobMax:     frugalShortJobMax,
-			GraceMultiplier: frugalGraceMultiplier,
+			ReuseSlack:                    frugalReuseSlack,
+			ShortJobMax:                   frugalShortJobMax,
+			GraceMultiplier:               frugalGraceMultiplier,
+			MinParallelTimeSaved:          frugalMinParallelTimeSaved,
+			MaxParallelCostPerSavedMinute: frugalMaxParallelCostPerSavedMin,
 		}
 	case ScalePolicyFast:
 		return ScalePolicyProfile{
-			ReuseSlack:      fastReuseSlack,
-			ShortJobMax:     fastShortJobMax,
-			GraceMultiplier: fastGraceMultiplier,
+			ReuseSlack:                    fastReuseSlack,
+			ShortJobMax:                   fastShortJobMax,
+			GraceMultiplier:               fastGraceMultiplier,
+			MinParallelTimeSaved:          fastMinParallelTimeSaved,
+			MaxParallelCostPerSavedMinute: fastMaxParallelCostPerSavedMin,
 		}
 	default:
 		return ScalePolicyProfile{
-			ReuseSlack:      balancedReuseSlack,
-			ShortJobMax:     balancedShortJobMax,
-			GraceMultiplier: balancedGraceMultiplier,
+			ReuseSlack:                    balancedReuseSlack,
+			ShortJobMax:                   balancedShortJobMax,
+			GraceMultiplier:               balancedGraceMultiplier,
+			MinParallelTimeSaved:          balancedMinParallelTimeSaved,
+			MaxParallelCostPerSavedMinute: balancedMaxParallelCostPerSavedMin,
 		}
 	}
 }
@@ -144,6 +158,12 @@ const ToxicCacheDiskBootFailureThreshold = 2
 const (
 	TriggerMissing  = "missing"
 	TriggerOverflow = "overflow"
+)
+
+// 扩容决策类型常量。
+const (
+	DecisionCoverage = "coverage"
+	DecisionParallel = "parallel"
 )
 
 var (

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -507,5 +508,115 @@ func TestLoadReplayWorkloadNominalAndStrict_Postgres(t *testing.T) {
 	}
 	if len(wl.Jobs) != 1 || !wl.Jobs[0].Req.StrictResources {
 		t.Fatalf("LoadReplayWorkload 未透传 resources_strict：%+v", wl.Jobs)
+	}
+}
+
+func TestSimulateReplay_UncoveredJobsAndFixedWorkloadComparison(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	t2c := linuxTemplate(1, 1, "linux-2c4g", 2, 4, 1, true, 0.06)
+	t2c.NominalCapacity = true
+	t2c.MaxInstances = 1
+	t2c.EstimatedBoot = 60 * time.Second
+	t2c.MinBillingSeconds = 60
+	t2c.QueueGrace = 0
+
+	t4c := linuxTemplate(2, 1, "linux-4c8g", 4, 8, 1, true, 0.12)
+	t4c.NominalCapacity = true
+	t4c.MaxInstances = 1
+	t4c.EstimatedBoot = 60 * time.Second
+	t4c.MinBillingSeconds = 60
+	t4c.QueueGrace = 0
+
+	t8c := linuxTemplate(3, 1, "linux-8c16g", 8, 16, 1, true, 0.24)
+	t8c.NominalCapacity = true
+	t8c.MaxInstances = 1
+	t8c.EstimatedBoot = 60 * time.Second
+	t8c.MinBillingSeconds = 60
+	t8c.QueueGrace = 0
+
+	// 固定工作负载：包含 8C16G 大任务、4C8G 中任务、2C4G 短/长任务以及一个无匹配模板的 Windows 任务。
+	fixedJobs := []ReplayJob{
+		{ID: 1, RepoID: 1, RunID: 1, Workflow: "ci.yml", JobName: "heavy", QueuedAt: base, Duration: 240 * time.Second, Req: testReq("linux/amd64", workflow.ExecutorOCI, 8, 16)},
+		{ID: 2, RepoID: 1, RunID: 1, Workflow: "ci.yml", JobName: "lint", QueuedAt: base, Duration: 30 * time.Second, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+		{ID: 3, RepoID: 1, RunID: 2, Workflow: "ci.yml", JobName: "build", QueuedAt: base.Add(15 * time.Minute), Duration: 240 * time.Second, Req: testReq("linux/amd64", workflow.ExecutorOCI, 4, 8)},
+		{ID: 4, RepoID: 1, RunID: 2, Workflow: "ci.yml", JobName: "unit", QueuedAt: base.Add(15 * time.Minute), Duration: 240 * time.Second, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+		{ID: 5, RepoID: 1, RunID: 3, Workflow: "ci.yml", JobName: "win", QueuedAt: base.Add(20 * time.Minute), Duration: 60 * time.Second, Req: testReq("windows/amd64", workflow.ExecutorHost, 4, 8, withCap(workflow.CapMSVC))},
+	}
+
+	// 单档 4C8G 无法覆盖 8C16G 与 Windows 任务：必须准确暴露 UncoveredJobs=2，避免因漏算而误判费用偏低。
+	singleTier := SimulateReplay(ReplayInput{
+		WindowStart:        base,
+		WindowEnd:          base.Add(time.Hour),
+		Providers:          []ProviderSnapshot{gcpProvider(1, true, 3)},
+		Templates:          []TemplateSnapshot{t4c},
+		Jobs:               fixedJobs,
+		Scenarios:          []ReplayScenario{{Policy: ScalePolicyBalanced, FastIdleSeconds: 60}},
+		GlobalMaxInstances: 3,
+	})
+	stRes := singleTier.Results[0]
+	if stRes.UncoveredJobs != 2 {
+		t.Fatalf("单档 4C8G 应暴露 2 个未覆盖任务（8C16G 与 Windows），实际 UncoveredJobs=%d", stRes.UncoveredJobs)
+	}
+	if !strings.Contains(stRes.DecisionSummary, "未覆盖 2 个任务") {
+		t.Fatalf("决策摘要应包含未覆盖任务数，实际 %q", stRes.DecisionSummary)
+	}
+
+	// 三档 2C/4C/8C 覆盖全部 Linux 任务（仅 Windows 1 个未覆盖）：Run 1 短 2C 复用 8C，Run 2 长 2C 并行加速。
+	threeTier := SimulateReplay(ReplayInput{
+		WindowStart:        base,
+		WindowEnd:          base.Add(time.Hour),
+		Providers:          []ProviderSnapshot{gcpProvider(1, true, 3)},
+		Templates:          []TemplateSnapshot{t2c, t4c, t8c},
+		Jobs:               fixedJobs,
+		Scenarios:          []ReplayScenario{{Policy: ScalePolicyBalanced, FastIdleSeconds: 60}},
+		GlobalMaxInstances: 3,
+	})
+	ttRes := threeTier.Results[0]
+	if ttRes.UncoveredJobs != 1 {
+		t.Fatalf("三档配置应仅剩 1 个 Windows 未覆盖任务，实际 UncoveredJobs=%d", ttRes.UncoveredJobs)
+	}
+	if ttRes.SerialReuses < 1 {
+		t.Fatalf("Run 1 的 30s 短 2C 任务应串行复用 8C16G，实际 SerialReuses=%d", ttRes.SerialReuses)
+	}
+	if ttRes.ParallelLaunches < 1 || ttRes.EstimatedSavedSeconds <= 0 {
+		t.Fatalf("Run 2 的 240s 2C 任务应并行加开并记录省时，实际 parallel=%d saved=%.1f",
+			ttRes.ParallelLaunches, ttRes.EstimatedSavedSeconds)
+	}
+	if ttRes.BatchCompletionP50Sec <= 0 || ttRes.BatchCompletionP95Sec < ttRes.BatchCompletionP50Sec {
+		t.Fatalf("整批完成 P50/P95 异常：P50=%.1f P95=%.1f", ttRes.BatchCompletionP50Sec, ttRes.BatchCompletionP95Sec)
+	}
+}
+
+func TestBuildReplayDurationEstimatesFourLevels(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 30, 13, 0, 0, 0, time.UTC)
+	req := testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)
+
+	jobs := []ReplayJob{
+		{ID: 1, RepoID: 10, RunID: 1, Workflow: "ci.yml", JobName: "build", MachineSpec: "e2-standard-2", QueuedAt: base, Duration: 200 * time.Second, Req: req},
+		{ID: 2, RepoID: 10, RunID: 2, Workflow: "ci.yml", JobName: "build", MachineSpec: "e2-standard-2", QueuedAt: base, Duration: 220 * time.Second, Req: req},
+		{ID: 3, RepoID: 10, RunID: 3, Workflow: "ci.yml", JobName: "build", MachineSpec: "e2-standard-2", QueuedAt: base, Duration: 240 * time.Second, Req: req},
+		{ID: 4, RepoID: 10, RunID: 4, Workflow: "ci.yml", JobName: "build", MachineSpec: "e2-standard-8", QueuedAt: base, Duration: 80 * time.Second, Req: req},
+		{ID: 5, RepoID: 10, RunID: 5, Workflow: "ci.yml", JobName: "build", MachineSpec: "e2-standard-8", QueuedAt: base, Duration: 90 * time.Second, Req: req},
+	}
+	est := buildReplayDurationEstimates(jobs)
+
+	// Level 1：e2-standard-2 样本数 >= 3 命中专属 P50 (220s)
+	if got := est.forJob(jobDurationKey{repoID: 10, workflow: "ci.yml", jobName: "build", platform: "linux/amd64"}, "e2-standard-2"); got != 220*time.Second {
+		t.Fatalf("Level 1 机型 P50 = %s，期望 220s", got)
+	}
+	// e2-standard-8 仅 2 条样本，不足 3 条回退 Level 2 全部样本 P50 (200s)
+	if got := est.forJob(jobDurationKey{repoID: 10, workflow: "ci.yml", jobName: "build", platform: "linux/amd64"}, "e2-standard-8"); got != 200*time.Second {
+		t.Fatalf("Level 2 回退 P50 = %s，期望 200s", got)
+	}
+	// 新 job 回退 Level 3 (repo, platform) P50 (200s)
+	if got := est.forJob(jobDurationKey{repoID: 10, workflow: "ci.yml", jobName: "new-job", platform: "linux/amd64"}, "e2-standard-2"); got != 200*time.Second {
+		t.Fatalf("Level 3 仓库+平台 P50 = %s，期望 200s", got)
+	}
+	// 完全无样本的仓库/平台回退 Level 4 默认兜底 120s
+	if got := est.forJob(jobDurationKey{repoID: 99, workflow: "ci.yml", jobName: "unknown", platform: "linux/arm64"}, "c4a-standard-4"); got != defaultEstimatedJobDuration {
+		t.Fatalf("Level 4 默认兜底 = %s，期望 %s", got, defaultEstimatedJobDuration)
 	}
 }

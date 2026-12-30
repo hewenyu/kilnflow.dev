@@ -895,12 +895,12 @@ func TestPlanPreemptedJobFallsBackToOnDemandAndNeverStarves(t *testing.T) {
 				Templates:          []TemplateSnapshot{spotCheap, onDemand},
 				PendingJobs: []PendingJob{
 					{
-						ID: 1, RepoID: 100, RunID: 1, PreemptedCount: 0,
+						ID: 1, RepoID: 100, RunID: 1, Priority: 2, PreemptedCount: 0,
 						CreatedAt: now.Add(-3 * time.Minute), QueuedAt: now.Add(-3 * time.Minute),
 						Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
 					},
 					{
-						ID: 2, RepoID: 100, RunID: 2, PreemptedCount: 1,
+						ID: 2, RepoID: 100, RunID: 2, Priority: 1, PreemptedCount: 1,
 						CreatedAt: now.Add(-2 * time.Minute), QueuedAt: now.Add(-2 * time.Minute),
 						Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
 					},
@@ -929,12 +929,12 @@ func TestPlanPreemptedJobFallsBackToOnDemandAndNeverStarves(t *testing.T) {
 				Templates:          []TemplateSnapshot{spotCheap},
 				PendingJobs: []PendingJob{
 					{
-						ID: 1, RepoID: 100, RunID: 1, PreemptedCount: 0,
+						ID: 1, RepoID: 100, RunID: 1, Priority: 2, PreemptedCount: 0,
 						CreatedAt: now.Add(-3 * time.Minute), QueuedAt: now.Add(-3 * time.Minute),
 						Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
 					},
 					{
-						ID: 2, RepoID: 100, RunID: 2, PreemptedCount: 1,
+						ID: 2, RepoID: 100, RunID: 2, Priority: 1, PreemptedCount: 1,
 						CreatedAt: now.Add(-2 * time.Minute), QueuedAt: now.Add(-2 * time.Minute),
 						Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
 					},
@@ -1010,7 +1010,7 @@ func TestPlanScalePolicyAndSmartReuse(t *testing.T) {
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertNoActionWithReason(t, out, 101, "已有兼容机器预计 1m30s 内空闲（不高于新机启动 1m0s + 复用窗口 1m0s），优先复用")
+				assertNoActionWithReason(t, out, 101, "已有兼容机器预计 1m30s 内空闲，并行加开 linux-auto 仅缩短整批完工 30s")
 			},
 		},
 		{
@@ -1039,7 +1039,7 @@ func TestPlanScalePolicyAndSmartReuse(t *testing.T) {
 			},
 		},
 		{
-			name: "在途任务无有效估算时不抑制扩容",
+			name: "在途任务缺历史样本时按默认兜底时长纳入时间轴复用评估",
 			in: PlanInput{
 				GlobalEnabled:      true,
 				GlobalMaxInstances: 4,
@@ -1059,11 +1059,14 @@ func TestPlanScalePolicyAndSmartReuse(t *testing.T) {
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertSingleAction(t, out, autoTpl.ID, 1, TriggerOverflow, []int64{103})
+				assertNoActionWithReason(t, out, 103, "已有兼容机器预计 1m50s 内空闲")
+				if out.SerialReuseCount != 1 {
+					t.Fatalf("期望 SerialReuseCount=1，实际 %d", out.SerialReuseCount)
+				}
 			},
 		},
 		{
-			name: "短任务命中规则二复用抑制（minRem 超过 boot+slack 但 <= 2*ShortJobMax）",
+			name: "短任务并行省时不足策略阈值时优先复用",
 			in: PlanInput{
 				GlobalEnabled:      true,
 				GlobalMaxInstances: 4,
@@ -1084,7 +1087,7 @@ func TestPlanScalePolicyAndSmartReuse(t *testing.T) {
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertNoActionWithReason(t, out, 104, "短任务预计耗时 45s 且兼容机器 1m50s 内空闲，优先复用")
+				assertNoActionWithReason(t, out, 104, "已有兼容机器预计 1m50s 内空闲，并行加开 linux-auto 仅缩短整批完工 45s")
 			},
 		},
 		{
@@ -1200,7 +1203,7 @@ func TestPlanScalePolicyAndSmartReuse(t *testing.T) {
 			},
 		},
 		{
-			name: "frugal 策略下 gapMissing 硬缺口不受宽限与复用抑制影响，零等待立即扩容",
+			name: "frugal 策略下 gapMissing 无兼容机时零等待立即扩容，已有即将空闲的兼容临时机时避免盲目双开",
 			in: PlanInput{
 				GlobalEnabled:      true,
 				GlobalMaxInstances: 4,
@@ -1230,11 +1233,11 @@ func TestPlanScalePolicyAndSmartReuse(t *testing.T) {
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertSingleAction(t, out, 20, 1, TriggerMissing, []int64{109})
+				assertNoActionWithReason(t, out, 109, "已有兼容机器预计 5s 内空闲，并行加开 win-4c 无法缩短整批完工时间")
 			},
 		},
 		{
-			name: "fast 策略零宽限且不复用抑制，立刻并行扩容",
+			name: "fast 策略零宽限且省时达标时立刻并行扩容，无法省时仍不盲目加机",
 			in: PlanInput{
 				GlobalEnabled:      true,
 				GlobalMaxInstances: 4,
@@ -1244,18 +1247,21 @@ func TestPlanScalePolicyAndSmartReuse(t *testing.T) {
 				Templates:          []TemplateSnapshot{autoTpl},
 				Runners:            []RunnerSnapshot{busyLinuxPerm(1)},
 				RunningJobs: []RunningJobEstimate{
-					{RunnerID: 1, Elapsed: 55 * time.Second, EstimatedTotal: 60 * time.Second},
+					{RunnerID: 1, Elapsed: 20 * time.Second, EstimatedTotal: 120 * time.Second},
 				},
 				PendingJobs: []PendingJob{{
 					ID: 110, RepoID: 1, RunID: 1,
 					QueuedAt:          now,
-					EstimatedDuration: 20 * time.Second,
+					EstimatedDuration: 60 * time.Second,
 					Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
 				}},
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
 				assertSingleAction(t, out, autoTpl.ID, 1, TriggerOverflow, []int64{110})
+				if out.Actions[0].DecisionKind != DecisionParallel || out.Actions[0].SavedSeconds <= 0 {
+					t.Fatalf("期望并行加速决策与正省时，实际 %+v", out.Actions[0])
+				}
 			},
 		},
 		{
@@ -1343,7 +1349,7 @@ func TestPlanNominalTierMatchingAndStrictEscalation(t *testing.T) {
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertSingleAction(t, out, t8c16g.ID, 2, TriggerMissing, []int64{3, 4})
+				assertSingleAction(t, out, t8c16g.ID, 2, TriggerMissing, []int64{4, 3})
 			},
 		},
 		{
@@ -1447,6 +1453,419 @@ func TestPlanNominalTierMatchingAndStrictEscalation(t *testing.T) {
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
 				assertSingleAction(t, out, t4c8g.ID, 1, TriggerMissing, []int64{10})
+			},
+		},
+	})
+}
+
+func TestPlanBatchCoveragePriorityAndAntiStarvation(t *testing.T) {
+	t.Parallel()
+	now := testNow()
+
+	t2c := linuxTemplate(1, 1, "amd-2c4g", 2, 4, 1, true, 0.06)
+	t2c.NominalCapacity = true
+	t2c.MaxInstances = 1
+	t4c := linuxTemplate(2, 1, "amd-4c8g", 4, 8, 1, true, 0.12)
+	t4c.NominalCapacity = true
+	t4c.MaxInstances = 1
+	t8c := linuxTemplate(3, 1, "amd-8c16g", 8, 16, 1, true, 0.24)
+	t8c.NominalCapacity = true
+	t8c.MaxInstances = 1
+	tiers := []TemplateSnapshot{t2c, t4c, t8c}
+
+	runPlanCases(t, []planCase{
+		{
+			name: "同优先级仅余 1 个名额：先到 2C 与后到 8C 同排时优先开 8C，2C 后续串行复用",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 1,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 1)},
+				Templates:          tiers,
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 10, RunID: 1, Priority: 1,
+						CreatedAt: now.Add(-2 * time.Minute), QueuedAt: now.Add(-2 * time.Minute),
+						EstimatedDuration: 60 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+					{
+						ID: 2, RepoID: 10, RunID: 1, Priority: 1,
+						CreatedAt: now.Add(-1 * time.Minute), QueuedAt: now.Add(-1 * time.Minute),
+						EstimatedDuration: 180 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 8, 16),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				assertSingleAction(t, out, t8c.ID, 1, TriggerMissing, []int64{2})
+				if out.SerialReuseCount != 1 || out.UncoveredJobs != 0 {
+					t.Fatalf("期望 2C 排入串行复用且无未覆盖任务，实际 serial=%d uncovered=%d reasons=%+v",
+						out.SerialReuseCount, out.UncoveredJobs, out.JobReasons)
+				}
+			},
+		},
+		{
+			name: "更高优先级 2C 绝对优先于低优先级 8C",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 1,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 1)},
+				Templates:          tiers,
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 10, RunID: 1, Priority: 5,
+						CreatedAt: now, QueuedAt: now,
+						Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+					{
+						ID: 2, RepoID: 10, RunID: 2, Priority: 1,
+						CreatedAt: now.Add(-1 * time.Minute), QueuedAt: now.Add(-1 * time.Minute),
+						Req: testReq("linux/amd64", workflow.ExecutorOCI, 8, 16),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				assertSingleAction(t, out, t2c.ID, 1, TriggerMissing, []int64{1})
+				if out.UncoveredJobs != 1 {
+					t.Fatalf("8C 无法在 2C 上复用且名额已满，应计入 UncoveredJobs=1，实际 %d", out.UncoveredJobs)
+				}
+			},
+		},
+		{
+			name: "防饥饿护栏：等待超过饥饿阈值的同优先级 2C 优先于新到 8C",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 1,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 1)},
+				Templates:          tiers,
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 10, RunID: 1, Priority: 1,
+						CreatedAt: now.Add(-12 * time.Minute), QueuedAt: now.Add(-12 * time.Minute),
+						Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+					{
+						ID: 2, RepoID: 10, RunID: 2, Priority: 1,
+						CreatedAt: now.Add(-10 * time.Second), QueuedAt: now.Add(-10 * time.Second),
+						Req: testReq("linux/amd64", workflow.ExecutorOCI, 8, 16),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				assertSingleAction(t, out, t2c.ID, 1, TriggerMissing, []int64{1})
+			},
+		},
+		{
+			name: "ARM64 与 AMD64 各自按档计数并共享账号上限（MRV 先覆盖两架构稀缺需求）",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 4,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 2)},
+				Templates: func() []TemplateSnapshot {
+					arm4c := linuxTemplate(4, 1, "arm-4c8g", 4, 8, 1, true, 0.10)
+					arm4c.Platforms = []string{"linux/arm64"}
+					arm4c.NominalCapacity = true
+					arm4c.MaxInstances = 1
+					return append(slices.Clone(tiers), arm4c)
+				}(),
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 10, RunID: 1, Priority: 1,
+						CreatedAt: now.Add(-2 * time.Minute), QueuedAt: now.Add(-2 * time.Minute),
+						EstimatedDuration: 180 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+					{
+						ID: 2, RepoID: 10, RunID: 1, Priority: 1,
+						CreatedAt: now.Add(-1 * time.Minute), QueuedAt: now.Add(-1 * time.Minute),
+						EstimatedDuration: 180 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 8, 16),
+					},
+					{
+						ID: 3, RepoID: 10, RunID: 1, Priority: 1,
+						CreatedAt: now.Add(-30 * time.Second), QueuedAt: now.Add(-30 * time.Second),
+						EstimatedDuration: 180 * time.Second,
+						Req:               testReq("linux/arm64", workflow.ExecutorOCI, 4, 8),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				if len(out.Actions) != 2 {
+					t.Fatalf("账号上限 2 应分别开 amd-8c16g 与 arm-4c8g，实际 %+v", out.Actions)
+				}
+				if out.Actions[0].TemplateID != t8c.ID || out.Actions[1].TemplateID != 4 {
+					t.Fatalf("期望先开 amd-8c16g(3) 再开 arm-4c8g(4)，实际 %+v", out.Actions)
+				}
+				if out.SerialReuseCount != 1 || out.UncoveredJobs != 0 {
+					t.Fatalf("amd 2C 应串行复用 amd-8c16g 且零未覆盖，实际 serial=%d uncovered=%d",
+						out.SerialReuseCount, out.UncoveredJobs)
+				}
+			},
+		},
+	})
+}
+
+func TestPlanSerialVsParallelIncrementalCostAndCriticalPath(t *testing.T) {
+	t.Parallel()
+	now := testNow()
+
+	t2c := linuxTemplate(1, 1, "linux-2c4g", 2, 4, 1, true, 0.06)
+	t2c.NominalCapacity = true
+	t2c.MaxInstances = 1
+	t2c.EstimatedBoot = 60 * time.Second
+	t2c.MinBillingSeconds = 60
+
+	t4c := linuxTemplate(2, 1, "linux-4c8g", 4, 8, 1, true, 0.12)
+	t4c.NominalCapacity = true
+	t4c.MaxInstances = 1
+	t4c.EstimatedBoot = 60 * time.Second
+	t4c.MinBillingSeconds = 60
+
+	t8c := linuxTemplate(3, 1, "linux-8c16g", 8, 16, 1, true, 0.24)
+	t8c.NominalCapacity = true
+	t8c.MaxInstances = 1
+	t8c.EstimatedBoot = 60 * time.Second
+	t8c.MinBillingSeconds = 60
+
+	tiers := []TemplateSnapshot{t2c, t4c, t8c}
+
+	runPlanCases(t, []planCase{
+		{
+			name: "单台 4C8G 可串行消化整批且加开 2C4G 几乎不缩短整批完工：不开 2C4G",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 3,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 3)},
+				Templates:          tiers,
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 180 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+					},
+					{
+						ID: 2, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 30 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				assertSingleAction(t, out, t4c.ID, 1, TriggerMissing, []int64{1})
+				if out.SerialReuseCount != 1 || out.ParallelLaunchCount != 0 {
+					t.Fatalf("期望 2C4G 串行复用 4C8G，实际 serial=%d parallel=%d reasons=%+v",
+						out.SerialReuseCount, out.ParallelLaunchCount, out.JobReasons)
+				}
+				if !strings.Contains(out.JobReasons[2], "优先复用") {
+					t.Fatalf("job 2 原因应说明优先复用，实际 %q", out.JobReasons[2])
+				}
+			},
+		},
+		{
+			name: "关键路径长且加开 2C4G 明显缩短整批完工且划算：允许同架构多档并行",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 3,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 3)},
+				Templates:          tiers,
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 240 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+					},
+					{
+						ID: 2, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 240 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				if len(out.Actions) != 2 {
+					t.Fatalf("期望同时启动 4C8G 与 2C4G 并行，实际 %+v（原因 %+v）", out.Actions, out.JobReasons)
+				}
+				if out.Actions[0].TemplateID != t4c.ID || out.Actions[0].DecisionKind != DecisionCoverage {
+					t.Fatalf("动作 0 应为 4C8G coverage，实际 %+v", out.Actions[0])
+				}
+				if out.Actions[1].TemplateID != t2c.ID || out.Actions[1].DecisionKind != DecisionParallel || out.Actions[1].SavedSeconds < 180 {
+					t.Fatalf("动作 1 应为 2C4G parallel 且显著省时，实际 %+v", out.Actions[1])
+				}
+				if out.ParallelLaunchCount != 1 || out.TotalSavedSeconds < 180 {
+					t.Fatalf("PlanOutput 并行统计异常：%+v", out)
+				}
+			},
+		},
+		{
+			name: "同 run 存在 8C16G 更长关键路径时，2C4G 串行在 4C8G 上不拉长关键路径则不加开第三台",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 3,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 3)},
+				Templates:          tiers,
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 360 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 8, 16),
+					},
+					{
+						ID: 2, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 180 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+					},
+					{
+						ID: 3, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 120 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				if len(out.Actions) != 2 {
+					t.Fatalf("仅应开 8C16G 与 4C8G，不应为不缩短关键路径的 2C4G 开第三台：%+v", out.Actions)
+				}
+				if out.Actions[0].TemplateID != t8c.ID || out.Actions[1].TemplateID != t4c.ID {
+					t.Fatalf("期望启动 8C16G 与 4C8G，实际 %+v", out.Actions)
+				}
+				if !strings.Contains(out.JobReasons[3], "无法缩短整批完工时间") {
+					t.Fatalf("job 3 应因无法缩短整批完工时间而复用，实际 %q", out.JobReasons[3])
+				}
+			},
+		},
+		{
+			name: "冷盘存盘增量成本与 Spot 高抢占重试成本抬高增量成本并抑制不划算的并行加机",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 3,
+				Now:                now,
+				Policy:             ScalePolicyFrugal,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 3)},
+				Templates: func() []TemplateSnapshot {
+					cold2c := t2c
+					cold2c.CacheDiskEnabled = true
+					cold2c.CacheDiskSizeGB = 100
+					cold2c.DiskGBMonthlyUSD = 0.20
+					cold2c.SpotPreemptRate = 0.35
+					return []TemplateSnapshot{cold2c, t4c}
+				}(),
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 240 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+					},
+					{
+						ID: 2, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 180 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				assertSingleAction(t, out, t4c.ID, 1, TriggerMissing, []int64{1})
+				if !strings.Contains(out.JobReasons[2], "优先复用") {
+					t.Fatalf("冷盘+Spot 高抢占成本应抑制 frugal 并行加开，实际原因 %q", out.JobReasons[2])
+				}
+			},
+		},
+		{
+			name: "有可用热盘时免冷盘额外成本与冷启动惩罚，允许同条件并行加速",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 3,
+				Now:                now,
+				Policy:             ScalePolicyFrugal,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 3)},
+				Templates: func() []TemplateSnapshot {
+					warm2c := t2c
+					warm2c.CacheDiskEnabled = true
+					warm2c.CacheDiskSizeGB = 100
+					warm2c.DiskGBMonthlyUSD = 0.20
+					warm2c.CacheDiskType = "pd-balanced"
+					warm2c.Zones = []string{"us-central1-a"}
+					return []TemplateSnapshot{warm2c, t4c}
+				}(),
+				WarmCacheDisks: []WarmCacheDiskSnapshot{{
+					ProviderID: 1, ArchKey: "linux/amd64", DiskType: "pd-balanced",
+					SizeGB: 100, Zone: "us-central1-a", LastRepoID: 1,
+				}},
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 240 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+					},
+					{
+						ID: 2, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 180 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				if len(out.Actions) != 2 || out.Actions[1].TemplateID != t2c.ID || out.Actions[1].DecisionKind != DecisionParallel {
+					t.Fatalf("有可用热盘时应允许并行开启 2C4G，实际 %+v（原因 %+v）", out.Actions, out.JobReasons)
+				}
+			},
+		},
+		{
+			name: "在途实例按 CreatedAt 扣减已启动时间参与串行与并行评估",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 3,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 3)},
+				Templates:          tiers,
+				InFlightInstances: []InstanceSnapshot{{
+					ID: 500, ProviderID: 1, TemplateID: t4c.ID,
+					State: InstanceBooting, CreatedAt: now.Add(-45 * time.Second),
+				}},
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 120 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+					},
+					{
+						ID: 2, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 30 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				if len(out.Actions) != 0 {
+					t.Fatalf("在途 4C8G 剩余 15s 启动并可消化短 2C 任务，不应再开新机：%+v", out.Actions)
+				}
+				if out.SerialReuseCount != 1 {
+					t.Fatalf("期望 SerialReuseCount=1，实际 %d", out.SerialReuseCount)
+				}
 			},
 		},
 	})

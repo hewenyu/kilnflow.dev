@@ -1595,18 +1595,7 @@ func TestRPC_AutoscalePolicyAndReplay(t *testing.T) {
 	// 默认参数：14 天窗口、3 策略 x 3 空闲档 = 9 场景
 	defRep, err := cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{}))
 	e.must(err)
-	if defRep.Msg.JobsCount != 1 || defRep.Msg.RunsCount != 1 || len(defRep.Msg.Results) != 9 {
-		t.Fatalf("默认回放结果异常：jobs=%d runs=%d results=%d", defRep.Msg.JobsCount, defRep.Msg.RunsCount, len(defRep.Msg.Results))
-	}
-	windowDays := (defRep.Msg.WindowEnd - defRep.Msg.WindowStart) / 86400
-	if windowDays != DefaultReplayDays {
-		t.Fatalf("默认回放窗口天数 = %d，期望 %d", windowDays, DefaultReplayDays)
-	}
-	for _, r := range defRep.Msg.Results {
-		if r.JobsTotal != 1 || r.Launches < 1 || r.EstimatedCostUsd <= 0 {
-			t.Fatalf("回放场景指标异常：%v", r)
-		}
-	}
+	assertReplayDefaultResults(t, defRep.Msg)
 
 	// 去重与自定义参数
 	customRep, err := cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{
@@ -1621,5 +1610,21 @@ func TestRPC_AutoscalePolicyAndReplay(t *testing.T) {
 	if customRep.Msg.Results[0].Policy != "frugal" || customRep.Msg.Results[0].FastIdleSeconds != 60 ||
 		customRep.Msg.Results[3].Policy != "fast" || customRep.Msg.Results[3].FastIdleSeconds != 0 {
 		t.Fatalf("自定义场景排序或去重异常：%v", customRep.Msg.Results)
+	}
+}
+
+func assertReplayDefaultResults(t *testing.T, msg *apiv1.ReplayAutoscaleResponse) {
+	t.Helper()
+	if msg.JobsCount != 1 || msg.RunsCount != 1 || len(msg.Results) != 9 {
+		t.Fatalf("默认回放结果异常：jobs=%d runs=%d results=%d", msg.JobsCount, msg.RunsCount, len(msg.Results))
+	}
+	windowDays := (msg.WindowEnd - msg.WindowStart) / 86400
+	if windowDays != DefaultReplayDays {
+		t.Fatalf("默认回放窗口天数 = %d，期望 %d", windowDays, DefaultReplayDays)
+	}
+	for _, r := range msg.Results {
+		if r.JobsTotal != 1 || r.Launches < 1 || r.EstimatedCostUsd <= 0 || r.UncoveredJobs != 0 || r.BatchCompletionP50Sec <= 0 || r.DecisionSummary == "" {
+			t.Fatalf("回放场景指标异常：%v", r)
+		}
 	}
 }

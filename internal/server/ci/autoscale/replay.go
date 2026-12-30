@@ -8,8 +8,10 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -25,6 +27,7 @@ type ReplayJob struct {
 	RunID             int64
 	Workflow          string
 	JobName           string
+	MachineSpec       string
 	QueuedAt          time.Time
 	Duration          time.Duration
 	Req               scheduler.Requirements
@@ -46,6 +49,7 @@ type ReplayInput struct {
 	Templates          []TemplateSnapshot
 	Providers          []ProviderSnapshot
 	PermanentRunners   []RunnerSnapshot
+	WarmCacheDisks     []WarmCacheDiskSnapshot
 	Jobs               []ReplayJob
 	RepoMaxConcurrency map[int64]int
 	Scenarios          []ReplayScenario
@@ -54,18 +58,26 @@ type ReplayInput struct {
 
 // ReplayScenarioResult 是单个策略组合在历史负载上的回放指标汇总。
 type ReplayScenarioResult struct {
-	Policy           ScalePolicy
-	FastIdleSeconds  int
-	JobsTotal        int
-	Launches         int
-	TotalVMSeconds   int64
-	ExecSeconds      int64
-	UtilizationPct   float64
-	EstimatedCostUSD float64
-	QueueWaitP50Sec  float64
-	QueueWaitP95Sec  float64
-	CompletionP50Sec float64
-	CompletionP95Sec float64
+	Policy                ScalePolicy
+	FastIdleSeconds       int
+	JobsTotal             int
+	Launches              int
+	TotalVMSeconds        int64
+	ExecSeconds           int64
+	UtilizationPct        float64
+	EstimatedCostUSD      float64
+	QueueWaitP50Sec       float64
+	QueueWaitP95Sec       float64
+	CompletionP50Sec      float64
+	CompletionP95Sec      float64
+	UncoveredJobs         int
+	BatchCompletionP50Sec float64
+	BatchCompletionP95Sec float64
+	ParallelLaunches      int
+	SerialReuses          int
+	IncrementalCostUSD    float64
+	EstimatedSavedSeconds float64
+	DecisionSummary       string
 }
 
 // ReplayReport 是离线负载回放的完整多场景对比报告。
@@ -84,6 +96,7 @@ type ReplayWorkload struct {
 	Providers          []ProviderSnapshot
 	Templates          []TemplateSnapshot
 	PermanentRunners   []RunnerSnapshot
+	WarmCacheDisks     []WarmCacheDiskSnapshot
 	Jobs               []ReplayJob
 	RepoMaxConcurrency map[int64]int
 }
@@ -96,6 +109,7 @@ func (w ReplayWorkload) ToInput(scenarios []ReplayScenario, globalMaxInstances i
 		Templates:          w.Templates,
 		Providers:          w.Providers,
 		PermanentRunners:   w.PermanentRunners,
+		WarmCacheDisks:     w.WarmCacheDisks,
 		Jobs:               w.Jobs,
 		RepoMaxConcurrency: w.RepoMaxConcurrency,
 		Scenarios:          scenarios,
@@ -119,7 +133,7 @@ func (t TemplateSnapshot) costSpec() InstanceCostSpec {
 	}
 }
 
-// SimulateReplay 按离散事件驱动离线回放历史负载，确定性输出各策略组合的成本、利用率与排队/完成延迟对比。
+// SimulateReplay 按离散事件驱动离线回放历史负载，确定性输出各策略组合的成本、利用率、未覆盖任务数与排队/完成延迟对比。
 func SimulateReplay(in ReplayInput) ReplayReport {
 	jobs := sortReplayJobs(in.Jobs)
 	report := ReplayReport{
@@ -129,9 +143,9 @@ func SimulateReplay(in ReplayInput) ReplayReport {
 		RunsCount:   countUniqueRuns(jobs),
 		Results:     make([]ReplayScenarioResult, 0, len(in.Scenarios)),
 	}
-	durMedians := buildReplayDurationMedians(jobs)
+	durEst := buildReplayDurationEstimates(jobs)
 	for _, sc := range in.Scenarios {
-		report.Results = append(report.Results, simulateScenario(in, jobs, durMedians, sc))
+		report.Results = append(report.Results, simulateScenario(in, jobs, durEst, sc))
 	}
 	return report
 }
@@ -163,41 +177,97 @@ func countUniqueRuns(jobs []ReplayJob) int {
 	return len(runs)
 }
 
-func buildReplayDurationMedians(jobs []ReplayJob) map[jobDurationKey]time.Duration {
-	grouped := map[jobDurationKey][]float64{}
+func buildReplayDurationEstimates(jobs []ReplayJob) durationEstimates {
+	bySpecRaw := map[jobDurationSpecKey][]float64{}
+	byJobRaw := map[jobDurationKey][]float64{}
+	byRPRaw := map[repoPlatformKey][]float64{}
 	for _, j := range jobs {
-		if (j.Workflow == "" && j.JobName == "") || j.Duration <= 0 {
+		if j.Duration <= 0 {
 			continue
 		}
-		k := jobDurationKey{
+		sec := j.Duration.Seconds()
+		rp := repoPlatformKey{repoID: j.RepoID, platform: j.Req.Platform}
+		byRPRaw[rp] = append(byRPRaw[rp], sec)
+		if j.Workflow == "" && j.JobName == "" {
+			continue
+		}
+		jk := jobDurationKey{
 			repoID:   j.RepoID,
 			workflow: j.Workflow,
 			jobName:  j.JobName,
 			platform: j.Req.Platform,
 		}
-		grouped[k] = append(grouped[k], j.Duration.Seconds())
+		byJobRaw[jk] = append(byJobRaw[jk], sec)
+		if ms := strings.TrimSpace(j.MachineSpec); ms != "" {
+			sk := jobDurationSpecKey{
+				repoID:      j.RepoID,
+				workflow:    j.Workflow,
+				jobName:     j.JobName,
+				platform:    j.Req.Platform,
+				machineSpec: ms,
+			}
+			bySpecRaw[sk] = append(bySpecRaw[sk], sec)
+		}
 	}
-	medians := make(map[jobDurationKey]time.Duration, len(grouped))
-	for k, vals := range grouped {
+
+	est := durationEstimates{
+		bySpec:         make(map[jobDurationSpecKey]time.Duration, len(bySpecRaw)),
+		byJob:          make(map[jobDurationKey]time.Duration, len(byJobRaw)),
+		byRepoPlatform: make(map[repoPlatformKey]time.Duration, len(byRPRaw)),
+	}
+	for k, vals := range bySpecRaw {
+		if len(vals) < machineSpecMinSamples {
+			continue
+		}
 		slices.Sort(vals)
-		medians[k] = time.Duration(percentileSorted(vals, 0.5) * float64(time.Second))
+		est.bySpec[k] = time.Duration(percentileSorted(vals, 0.5) * float64(time.Second))
 	}
-	return medians
+	for k, vals := range byJobRaw {
+		slices.Sort(vals)
+		est.byJob[k] = time.Duration(percentileSorted(vals, 0.5) * float64(time.Second))
+	}
+	for k, vals := range byRPRaw {
+		slices.Sort(vals)
+		est.byRepoPlatform[k] = time.Duration(percentileSorted(vals, 0.5) * float64(time.Second))
+	}
+	return est
 }
 
-func replayJobEstimatedDuration(j ReplayJob, medians map[jobDurationKey]time.Duration) time.Duration {
+func replayJobDurationKey(j ReplayJob) jobDurationKey {
+	return jobDurationKey{
+		repoID:   j.RepoID,
+		workflow: j.Workflow,
+		jobName:  j.JobName,
+		platform: j.Req.Platform,
+	}
+}
+
+func replayJobEstimatedDuration(j ReplayJob, est durationEstimates, machineSpec string) time.Duration {
 	if j.Workflow != "" || j.JobName != "" {
-		k := jobDurationKey{
-			repoID:   j.RepoID,
-			workflow: j.Workflow,
-			jobName:  j.JobName,
-			platform: j.Req.Platform,
+		k := replayJobDurationKey(j)
+		if machineSpec != "" {
+			sk := jobDurationSpecKey{
+				repoID:      k.repoID,
+				workflow:    k.workflow,
+				jobName:     k.jobName,
+				platform:    k.platform,
+				machineSpec: machineSpec,
+			}
+			if d := est.bySpec[sk]; d > 0 {
+				return d
+			}
 		}
-		if d, ok := medians[k]; ok && d > 0 {
+		if d := est.byJob[k]; d > 0 {
 			return d
 		}
 	}
-	return max(j.Duration, 0)
+	if j.Duration > 0 {
+		return j.Duration
+	}
+	if d := est.byRepoPlatform[repoPlatformKey{repoID: j.RepoID, platform: j.Req.Platform}]; d > 0 {
+		return d
+	}
+	return defaultEstimatedJobDuration
 }
 
 type replayRunningJob struct {
@@ -209,8 +279,10 @@ type replayRunningJob struct {
 }
 
 type replayPendingJob struct {
-	job               ReplayJob
-	estimatedDuration time.Duration
+	job                     ReplayJob
+	estimatedDuration       time.Duration
+	estimatedDurationBySpec map[string]time.Duration
+	repoPlatformDuration    time.Duration
 }
 
 type replayBooting struct {
@@ -244,7 +316,7 @@ func (r *replayRunner) rebuildLedger() {
 }
 
 func (r *replayRunner) toSnapshot() RunnerSnapshot {
-	return RunnerSnapshot{
+	snap := RunnerSnapshot{
 		ID:         r.id,
 		Name:       r.runner.Name,
 		Pool:       r.runner.Pool,
@@ -260,6 +332,26 @@ func (r *replayRunner) toSnapshot() RunnerSnapshot {
 		Running:    r.runner.Running,
 		Exclusive:  r.runner.Exclusive,
 	}
+	if r.ephemeral {
+		snap.TemplateID = r.tpl.ID
+		snap.MachineSpec = r.tpl.effectiveMachineSpec()
+		snap.CreatedAt = r.createdAt
+	}
+	return snap
+}
+
+type replayBatchTrack struct {
+	totalJobs     int
+	completedJobs int
+	firstQueuedAt time.Time
+	lastFinishAt  time.Time
+}
+
+func replayBatchKey(j ReplayJob) int64 {
+	if j.RunID > 0 {
+		return j.RunID
+	}
+	return -j.ID
 }
 
 type replaySim struct {
@@ -268,9 +360,11 @@ type replaySim struct {
 	policy      ScalePolicy
 	profile     ScalePolicyProfile
 	idleTimeout time.Duration
+	starveAfter time.Duration
 	jobs        []ReplayJob
 	nextJobIdx  int
-	durMedians  map[jobDurationKey]time.Duration
+	durEst      durationEstimates
+	tplSpecs    []string
 
 	providers     []ProviderSnapshot
 	templates     []TemplateSnapshot
@@ -286,15 +380,21 @@ type replaySim struct {
 	nextInstID   int64
 	nextRunnerID int64
 
-	launches       int
-	totalVMSeconds int64
-	execDur        time.Duration
-	totalCostUSD   float64
-	queueWaits     []float64
-	completions    []float64
+	launches              int
+	coverageLaunches      int
+	parallelLaunches      int
+	serialReusedJobs      map[int64]bool
+	incrementalCostUSD    float64
+	estimatedSavedSeconds float64
+	totalVMSeconds        int64
+	execDur               time.Duration
+	totalCostUSD          float64
+	queueWaits            []float64
+	completions           []float64
+	batches               map[int64]*replayBatchTrack
 }
 
-func simulateScenario(in ReplayInput, jobs []ReplayJob, durMedians map[jobDurationKey]time.Duration, sc ReplayScenario) ReplayScenarioResult {
+func simulateScenario(in ReplayInput, jobs []ReplayJob, durEst durationEstimates, sc ReplayScenario) ReplayScenarioResult {
 	policy := sc.Policy
 	if policy == "" {
 		policy = ScalePolicyBalanced
@@ -304,7 +404,7 @@ func simulateScenario(in ReplayInput, jobs []ReplayJob, durMedians map[jobDurati
 		idleTimeout = time.Duration(sc.FastIdleSeconds) * time.Second
 	}
 
-	sim := newReplaySim(in, jobs, durMedians, sc, policy, idleTimeout)
+	sim := newReplaySim(in, jobs, durEst, sc, policy, idleTimeout)
 	if len(jobs) == 0 {
 		return sim.result()
 	}
@@ -333,7 +433,7 @@ func simulateScenario(in ReplayInput, jobs []ReplayJob, durMedians map[jobDurati
 	return sim.result()
 }
 
-func newReplaySim(in ReplayInput, jobs []ReplayJob, durMedians map[jobDurationKey]time.Duration, sc ReplayScenario, policy ScalePolicy, idleTimeout time.Duration) *replaySim {
+func newReplaySim(in ReplayInput, jobs []ReplayJob, durEst durationEstimates, sc ReplayScenario, policy ScalePolicy, idleTimeout time.Duration) *replaySim {
 	providers := make([]ProviderSnapshot, len(in.Providers))
 	enabledProv := make(map[int64]bool, len(in.Providers))
 	for i, p := range in.Providers {
@@ -343,11 +443,22 @@ func newReplaySim(in ReplayInput, jobs []ReplayJob, durMedians map[jobDurationKe
 	}
 	templates := make([]TemplateSnapshot, len(in.Templates))
 	tplByID := make(map[int64]TemplateSnapshot, len(in.Templates))
+	tplSpecs := make([]string, 0, len(in.Templates))
+	seenSpec := make(map[string]struct{}, len(in.Templates))
 	for i, t := range in.Templates {
 		t.ActiveInstances = 0
 		t.CooldownUntil = nil
+		if sc.FastIdleSeconds > 0 {
+			t.FastIdleTimeout = idleTimeout
+		}
 		templates[i] = t
 		tplByID[t.ID] = t
+		if sp := t.effectiveMachineSpec(); sp != "" {
+			if _, ok := seenSpec[sp]; !ok {
+				seenSpec[sp] = struct{}{}
+				tplSpecs = append(tplSpecs, sp)
+			}
+		}
 	}
 
 	var (
@@ -375,30 +486,46 @@ func newReplaySim(in ReplayInput, jobs []ReplayJob, durMedians map[jobDurationKe
 	})
 
 	matrixMax := map[MatrixKey]int{}
+	batches := make(map[int64]*replayBatchTrack)
 	for _, j := range jobs {
 		if j.MatrixGroup != "" && j.MatrixMaxParallel > 0 {
 			matrixMax[MatrixKey{RunID: j.RunID, Group: j.MatrixGroup}] = j.MatrixMaxParallel
 		}
+		bk := replayBatchKey(j)
+		bt, ok := batches[bk]
+		if !ok {
+			bt = &replayBatchTrack{firstQueuedAt: j.QueuedAt}
+			batches[bk] = bt
+		}
+		bt.totalJobs++
+		if j.QueuedAt.Before(bt.firstQueuedAt) {
+			bt.firstQueuedAt = j.QueuedAt
+		}
 	}
 
+	profile := policy.Profile()
 	return &replaySim{
-		in:            in,
-		scenario:      sc,
-		policy:        policy,
-		profile:       policy.Profile(),
-		idleTimeout:   idleTimeout,
-		jobs:          jobs,
-		durMedians:    durMedians,
-		providers:     providers,
-		templates:     templates,
-		tplByID:       tplByID,
-		enabledProv:   enabledProv,
-		runners:       runners,
-		repoRunning:   map[int64]int{},
-		matrixRunning: map[MatrixKey]int{},
-		matrixMax:     matrixMax,
-		nextInstID:    1,
-		nextRunnerID:  maxRunnerID + 1,
+		in:               in,
+		scenario:         sc,
+		policy:           policy,
+		profile:          profile,
+		idleTimeout:      idleTimeout,
+		starveAfter:      computeStarvationThreshold(templates, profile),
+		jobs:             jobs,
+		durEst:           durEst,
+		tplSpecs:         tplSpecs,
+		providers:        providers,
+		templates:        templates,
+		tplByID:          tplByID,
+		enabledProv:      enabledProv,
+		runners:          runners,
+		repoRunning:      map[int64]int{},
+		matrixRunning:    map[MatrixKey]int{},
+		matrixMax:        matrixMax,
+		nextInstID:       1,
+		nextRunnerID:     maxRunnerID + 1,
+		serialReusedJobs: map[int64]bool{},
+		batches:          batches,
 	}
 }
 
@@ -448,6 +575,12 @@ func (s *replaySim) completeFinished(now time.Time) bool {
 			}
 			s.queueWaits = append(s.queueWaits, max(rj.startedAt.Sub(rj.job.QueuedAt).Seconds(), 0))
 			s.completions = append(s.completions, max(rj.finishedAt.Sub(rj.job.QueuedAt).Seconds(), 0))
+			if bt := s.batches[replayBatchKey(rj.job)]; bt != nil {
+				bt.completedJobs++
+				if bt.lastFinishAt.IsZero() || rj.finishedAt.After(bt.lastFinishAt) {
+					bt.lastFinishAt = rj.finishedAt
+				}
+			}
 			if r.ephemeral {
 				s.execDur += max(rj.job.Duration, 0)
 			}
@@ -467,9 +600,12 @@ func (s *replaySim) enqueueArrivals(now time.Time) {
 	for s.nextJobIdx < len(s.jobs) && !s.jobs[s.nextJobIdx].QueuedAt.After(now) {
 		j := s.jobs[s.nextJobIdx]
 		s.nextJobIdx++
+		k := replayJobDurationKey(j)
 		s.pending = append(s.pending, replayPendingJob{
-			job:               j,
-			estimatedDuration: replayJobEstimatedDuration(j, s.durMedians),
+			job:                     j,
+			estimatedDuration:       replayJobEstimatedDuration(j, s.durEst, ""),
+			estimatedDurationBySpec: s.durEst.specMapForJob(k, s.tplSpecs),
+			repoPlatformDuration:    s.durEst.byRepoPlatform[repoPlatformKey{repoID: j.RepoID, platform: j.Req.Platform}],
 		})
 	}
 }
@@ -503,12 +639,16 @@ func (s *replaySim) dispatchPending(now time.Time) {
 			continue
 		}
 		dur := max(pj.job.Duration, 0)
+		machineSpec := ""
+		if best.ephemeral {
+			machineSpec = best.tpl.effectiveMachineSpec()
+		}
 		rj := &replayRunningJob{
 			job:            pj.job,
 			runnerID:       best.id,
 			startedAt:      now,
 			finishedAt:     now.Add(dur),
-			estimatedTotal: pj.estimatedDuration,
+			estimatedTotal: replayJobEstimatedDuration(pj.job, s.durEst, machineSpec),
 		}
 		best.runningJobs = append(best.runningJobs, rj)
 		best.runner.Add(pj.job.Req)
@@ -612,11 +752,20 @@ func (s *replaySim) scalePending(now time.Time) {
 		return
 	}
 	planOut := Plan(s.buildPlanInput(now))
+	for jobID, reason := range planOut.JobReasons {
+		if strings.Contains(reason, "复用") {
+			s.serialReusedJobs[jobID] = true
+		}
+	}
+	s.parallelLaunches += planOut.ParallelLaunchCount
+	s.incrementalCostUSD += planOut.TotalIncrementalCostUSD
+	s.estimatedSavedSeconds += planOut.TotalSavedSeconds
 	for _, act := range planOut.Actions {
 		tpl, ok := s.tplByID[act.TemplateID]
 		if !ok {
 			continue
 		}
+		s.coverageLaunches += act.Count - act.ParallelCount
 		boot := tpl.effectiveBoot()
 		for range act.Count {
 			s.booting = append(s.booting, &replayBooting{
@@ -642,10 +791,12 @@ func (s *replaySim) buildPlanInput(now time.Time) PlanInput {
 		provActive[b.providerID]++
 		tplActive[b.tpl.ID]++
 		inFlight = append(inFlight, InstanceSnapshot{
-			ID:         b.instID,
-			ProviderID: b.providerID,
-			TemplateID: b.tpl.ID,
-			State:      InstanceBooting,
+			ID:            b.instID,
+			ProviderID:    b.providerID,
+			TemplateID:    b.tpl.ID,
+			State:         InstanceBooting,
+			CreatedAt:     b.createdAt,
+			EstimatedBoot: b.readyAt.Sub(b.createdAt),
 		})
 	}
 	runnerSnaps := make([]RunnerSnapshot, 0, len(s.runners))
@@ -659,6 +810,7 @@ func (s *replaySim) buildPlanInput(now time.Time) PlanInput {
 		for _, rj := range r.runningJobs {
 			runningEsts = append(runningEsts, RunningJobEstimate{
 				RunnerID:       rj.runnerID,
+				RunID:          rj.job.RunID,
 				Elapsed:        max(now.Sub(rj.startedAt), 0),
 				EstimatedTotal: rj.estimatedTotal,
 			})
@@ -677,15 +829,17 @@ func (s *replaySim) buildPlanInput(now time.Time) PlanInput {
 	pending := make([]PendingJob, 0, len(s.pending))
 	for _, pj := range s.pending {
 		pending = append(pending, PendingJob{
-			ID:                pj.job.ID,
-			RepoID:            pj.job.RepoID,
-			RunID:             pj.job.RunID,
-			MatrixGroup:       pj.job.MatrixGroup,
-			Priority:          pj.job.Priority,
-			CreatedAt:         pj.job.QueuedAt,
-			QueuedAt:          pj.job.QueuedAt,
-			EstimatedDuration: pj.estimatedDuration,
-			Req:               pj.job.Req,
+			ID:                      pj.job.ID,
+			RepoID:                  pj.job.RepoID,
+			RunID:                   pj.job.RunID,
+			MatrixGroup:             pj.job.MatrixGroup,
+			Priority:                pj.job.Priority,
+			CreatedAt:               pj.job.QueuedAt,
+			QueuedAt:                pj.job.QueuedAt,
+			EstimatedDuration:       pj.estimatedDuration,
+			EstimatedDurationBySpec: pj.estimatedDurationBySpec,
+			RepoPlatformDuration:    pj.repoPlatformDuration,
+			Req:                     pj.job.Req,
 		})
 	}
 
@@ -700,6 +854,7 @@ func (s *replaySim) buildPlanInput(now time.Time) PlanInput {
 		Runners:            runnerSnaps,
 		RunningJobs:        runningEsts,
 		PendingJobs:        pending,
+		WarmCacheDisks:     s.in.WarmCacheDisks,
 		RepoRunning:        maps.Clone(s.repoRunning),
 		RepoMaxConcurrency: s.in.RepoMaxConcurrency,
 		MatrixRunning:      maps.Clone(s.matrixRunning),
@@ -749,6 +904,11 @@ func (s *replaySim) nextEventTime(now time.Time) (time.Time, bool) {
 				consider(pj.job.QueuedAt.Add(grace))
 			}
 		}
+		if s.starveAfter > 0 {
+			for _, pj := range s.pending {
+				consider(pj.job.QueuedAt.Add(s.starveAfter))
+			}
+		}
 	}
 	return next, has
 }
@@ -761,19 +921,41 @@ func (s *replaySim) result() ReplayScenarioResult {
 	}
 	slices.Sort(s.queueWaits)
 	slices.Sort(s.completions)
+
+	batchCompletions := make([]float64, 0, len(s.batches))
+	for _, bt := range s.batches {
+		if bt.totalJobs > 0 && bt.completedJobs == bt.totalJobs && !bt.lastFinishAt.IsZero() {
+			batchCompletions = append(batchCompletions, max(bt.lastFinishAt.Sub(bt.firstQueuedAt).Seconds(), 0))
+		}
+	}
+	slices.Sort(batchCompletions)
+
+	uncovered := len(s.pending)
+	serialReuses := len(s.serialReusedJobs)
+	summary := fmt.Sprintf("覆盖扩容 %d 次，并行加速 %d 次（增量 $%.4f，预计省时 %.0fs），串行复用 %d 次，未覆盖 %d 个任务",
+		s.coverageLaunches, s.parallelLaunches, s.incrementalCostUSD, s.estimatedSavedSeconds, serialReuses, uncovered)
+
 	return ReplayScenarioResult{
-		Policy:           s.policy,
-		FastIdleSeconds:  s.scenario.FastIdleSeconds,
-		JobsTotal:        len(s.jobs),
-		Launches:         s.launches,
-		TotalVMSeconds:   s.totalVMSeconds,
-		ExecSeconds:      execSec,
-		UtilizationPct:   utilPct,
-		EstimatedCostUSD: s.totalCostUSD,
-		QueueWaitP50Sec:  percentileSorted(s.queueWaits, 0.50),
-		QueueWaitP95Sec:  percentileSorted(s.queueWaits, 0.95),
-		CompletionP50Sec: percentileSorted(s.completions, 0.50),
-		CompletionP95Sec: percentileSorted(s.completions, 0.95),
+		Policy:                s.policy,
+		FastIdleSeconds:       s.scenario.FastIdleSeconds,
+		JobsTotal:             len(s.jobs),
+		Launches:              s.launches,
+		TotalVMSeconds:        s.totalVMSeconds,
+		ExecSeconds:           execSec,
+		UtilizationPct:        utilPct,
+		EstimatedCostUSD:      s.totalCostUSD,
+		QueueWaitP50Sec:       percentileSorted(s.queueWaits, 0.50),
+		QueueWaitP95Sec:       percentileSorted(s.queueWaits, 0.95),
+		CompletionP50Sec:      percentileSorted(s.completions, 0.50),
+		CompletionP95Sec:      percentileSorted(s.completions, 0.95),
+		UncoveredJobs:         uncovered,
+		BatchCompletionP50Sec: percentileSorted(batchCompletions, 0.50),
+		BatchCompletionP95Sec: percentileSorted(batchCompletions, 0.95),
+		ParallelLaunches:      s.parallelLaunches,
+		SerialReuses:          serialReuses,
+		IncrementalCostUSD:    s.incrementalCostUSD,
+		EstimatedSavedSeconds: s.estimatedSavedSeconds,
+		DecisionSummary:       summary,
 	}
 }
 
@@ -795,7 +977,7 @@ func percentileSorted(sorted []float64, p float64) float64 {
 	return sorted[lo] + (sorted[hi]-sorted[lo])*frac
 }
 
-// LoadReplayWorkload 只读加载指定时间窗口内的历史常规任务与当前云账号、模板及常驻机快照。
+// LoadReplayWorkload 只读加载指定时间窗口内的历史常规任务与当前云账号、模板、热盘、可用区健康度及常驻机快照。
 func LoadReplayWorkload(ctx context.Context, conn store.Querier, since, until time.Time) (ReplayWorkload, error) {
 	if until.IsZero() {
 		until = time.Now().UTC()
@@ -811,11 +993,15 @@ func LoadReplayWorkload(ctx context.Context, conn store.Querier, since, until ti
 	if err != nil {
 		return ReplayWorkload{}, err
 	}
-	templates, err := loadReplayTemplates(ctx, conn)
+	templates, err := loadReplayTemplates(ctx, conn, until)
 	if err != nil {
 		return ReplayWorkload{}, err
 	}
 	permanents, err := loadReplayPermanentRunners(ctx, conn)
+	if err != nil {
+		return ReplayWorkload{}, err
+	}
+	warmDisks, err := loadReplayWarmCacheDisks(ctx, conn, until)
 	if err != nil {
 		return ReplayWorkload{}, err
 	}
@@ -833,6 +1019,7 @@ func LoadReplayWorkload(ctx context.Context, conn store.Querier, since, until ti
 		Providers:          providers,
 		Templates:          templates,
 		PermanentRunners:   permanents,
+		WarmCacheDisks:     warmDisks,
 		Jobs:               jobs,
 		RepoMaxConcurrency: repoMax,
 	}, nil
@@ -855,11 +1042,12 @@ func loadReplayProviders(ctx context.Context, conn store.Querier) ([]ProviderSna
 	return list, rows.Err()
 }
 
-func loadReplayTemplates(ctx context.Context, conn store.Querier) ([]TemplateSnapshot, error) {
+func loadReplayTemplates(ctx context.Context, conn store.Querier, now time.Time) ([]TemplateSnapshot, error) {
 	rows, err := conn.Query(ctx, `SELECT id, provider_id, name, pool, scale_mode, platforms, executors,
 		cpu, memory_bytes, max_jobs, nominal_capacity, spot, hourly_cost_usd,
 		os_license_per_vcpu_hourly_usd, disk_gb_monthly_usd, ephemeral_ip_hourly_usd,
-		min_billing_seconds, priority, max_instances, queue_grace_seconds, provider_config
+		min_billing_seconds, priority, max_instances, queue_grace_seconds,
+		fast_idle_timeout_seconds, cache_disk_enabled, cache_disk_size_gb, provider_config
 		FROM cloud_templates ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("加载回放模板快照：%w", err)
@@ -872,19 +1060,27 @@ func loadReplayTemplates(ctx context.Context, conn store.Querier) ([]TemplateSna
 		var (
 			t           TemplateSnapshot
 			graceSec    int
+			fastIdleSec int
 			providerCfg json.RawMessage
 		)
 		if err := rows.Scan(
 			&t.ID, &t.ProviderID, &t.Name, &t.Pool, &t.ScaleMode, &t.Platforms, &t.Executors,
 			&t.CPU, &t.MemoryBytes, &t.MaxJobs, &t.NominalCapacity, &t.Spot, &t.HourlyCostUSD,
 			&t.OSLicensePerVCPUHourlyUSD, &t.DiskGBMonthlyUSD, &t.EphemeralIPHourlyUSD,
-			&t.MinBillingSeconds, &t.Priority, &t.MaxInstances, &graceSec, &providerCfg,
+			&t.MinBillingSeconds, &t.Priority, &t.MaxInstances, &graceSec,
+			&fastIdleSec, &t.CacheDiskEnabled, &t.CacheDiskSizeGB, &providerCfg,
 		); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		cacheCfg := cloud.ParseTemplateCacheConfig(nil, providerCfg)
 		t.BootDiskSizeGB = parseTemplateBootDiskSizeGB(providerCfg)
+		t.MachineSpec = parseTemplateMachineSpec(providerCfg, t.Name)
+		t.CacheDiskType = cacheCfg.DiskType
+		t.ArchKey = templateArchKey(t.Platforms)
+		t.Zones = cacheCfg.Zones
 		t.QueueGrace = time.Duration(graceSec) * time.Second
+		t.FastIdleTimeout = time.Duration(max(fastIdleSec, 0)) * time.Second
 		list = append(list, t)
 		tplIDs = append(tplIDs, t.ID)
 	}
@@ -896,14 +1092,40 @@ func loadReplayTemplates(ctx context.Context, conn store.Querier) ([]TemplateSna
 	if err != nil {
 		return nil, fmt.Errorf("加载回放模板启动耗时：%w", err)
 	}
+	zoneHealth, err := queryZoneHealthByTemplates(ctx, conn, tplIDs)
+	if err != nil {
+		return nil, fmt.Errorf("加载回放模板可用区健康度：%w", err)
+	}
+	spotRates := computeTemplateSpotPreemptRates(list, zoneHealth, now)
 	for i := range list {
 		if b := bootMedians[list[i].ID]; b > 0 {
 			list[i].EstimatedBoot = b
 		} else {
 			list[i].EstimatedBoot = defaultEstimatedBoot
 		}
+		list[i].SpotPreemptRate = spotRates[list[i].ID]
 	}
 	return list, nil
+}
+
+func loadReplayWarmCacheDisks(ctx context.Context, conn store.Querier, now time.Time) ([]WarmCacheDiskSnapshot, error) {
+	rows, err := conn.Query(ctx, `SELECT provider_id, coalesce(arch_key, ''), disk_type, size_gb, zone, coalesce(last_repo_id, 0)
+		FROM cloud_cache_disks
+		WHERE state='idle' AND (cooldown_until IS NULL OR cooldown_until <= $1)
+		ORDER BY last_used_at DESC, id DESC`, now)
+	if err != nil {
+		return nil, fmt.Errorf("加载回放可用热盘快照：%w", err)
+	}
+	defer rows.Close()
+	var out []WarmCacheDiskSnapshot
+	for rows.Next() {
+		var d WarmCacheDiskSnapshot
+		if err := rows.Scan(&d.ProviderID, &d.ArchKey, &d.DiskType, &d.SizeGB, &d.Zone, &d.LastRepoID); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 func loadReplayPermanentRunners(ctx context.Context, conn store.Querier) ([]RunnerSnapshot, error) {
@@ -947,14 +1169,19 @@ func loadReplayJobs(ctx context.Context, conn store.Querier, since, until time.T
 	rows, err := conn.Query(ctx, `SELECT j.id, r.repo_id, r.id, r.workflow, j.rerun, j.job_name,
 		j.platform, j.executor_kind, j.spec, j.effects, j.priority,
 		coalesce(j.queued_at, j.created_at) AS queued_at,
-		greatest(extract(epoch FROM (a.finished_at - a.started_at)), 0) AS dur_sec
+		greatest(extract(epoch FROM (a.finished_at - a.started_at)), 0) AS dur_sec,
+		coalesce(a.machine_spec, '')
 		FROM jobs j
 		JOIN runs r ON r.id=j.run_id
 		JOIN LATERAL (
-			SELECT started_at, finished_at
-			FROM attempts
-			WHERE job_id=j.id AND finished_at IS NOT NULL
-			ORDER BY (outcome='succeeded') DESC, epoch DESC, id DESC
+			SELECT att.started_at, att.finished_at,
+				coalesce(nullif(btrim(att.machine_type), ''), nullif(btrim(t.provider_config->>'machine_type'), ''), nullif(btrim(t.name), '')) AS machine_spec
+			FROM attempts att
+			LEFT JOIN ci_runners c ON c.runner_id=att.runner_id
+			LEFT JOIN cloud_instances ci ON ci.id=c.cloud_instance_id
+			LEFT JOIN cloud_templates t ON t.id=ci.template_id
+			WHERE att.job_id=j.id AND att.finished_at IS NOT NULL
+			ORDER BY (att.outcome='succeeded') DESC, att.epoch DESC, att.id DESC
 			LIMIT 1
 		) a ON true
 		WHERE j.kind='normal'
@@ -983,7 +1210,7 @@ func loadReplayJobs(ctx context.Context, conn store.Querier, since, until time.T
 		)
 		if err := rows.Scan(
 			&rj.ID, &rj.RepoID, &rj.RunID, &rj.Workflow, &rerun, &rj.JobName,
-			&platform, &execKind, &specRaw, &effects, &rj.Priority, &rj.QueuedAt, &durSec,
+			&platform, &execKind, &specRaw, &effects, &rj.Priority, &rj.QueuedAt, &durSec, &rj.MachineSpec,
 		); err != nil {
 			return nil, nil, err
 		}

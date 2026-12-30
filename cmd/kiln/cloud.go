@@ -814,18 +814,26 @@ func (a *app) cloudStatus(ctx context.Context, args []string) error {
 }
 
 type cloudReplayResultJSON struct {
-	Policy           string  `json:"policy"`
-	FastIdleSeconds  int32   `json:"fast_idle_seconds"`
-	JobsTotal        int32   `json:"jobs_total"`
-	Launches         int32   `json:"launches"`
-	TotalVMSeconds   int64   `json:"total_vm_seconds"`
-	ExecSeconds      int64   `json:"exec_seconds"`
-	UtilizationPct   float64 `json:"utilization_pct"`
-	EstimatedCostUSD float64 `json:"estimated_cost_usd"`
-	QueueWaitP50Sec  float64 `json:"queue_wait_p50_sec"`
-	QueueWaitP95Sec  float64 `json:"queue_wait_p95_sec"`
-	CompletionP50Sec float64 `json:"completion_p50_sec"`
-	CompletionP95Sec float64 `json:"completion_p95_sec"`
+	Policy                string  `json:"policy"`
+	FastIdleSeconds       int32   `json:"fast_idle_seconds"`
+	JobsTotal             int32   `json:"jobs_total"`
+	Launches              int32   `json:"launches"`
+	TotalVMSeconds        int64   `json:"total_vm_seconds"`
+	ExecSeconds           int64   `json:"exec_seconds"`
+	UtilizationPct        float64 `json:"utilization_pct"`
+	EstimatedCostUSD      float64 `json:"estimated_cost_usd"`
+	QueueWaitP50Sec       float64 `json:"queue_wait_p50_sec"`
+	QueueWaitP95Sec       float64 `json:"queue_wait_p95_sec"`
+	CompletionP50Sec      float64 `json:"completion_p50_sec"`
+	CompletionP95Sec      float64 `json:"completion_p95_sec"`
+	UncoveredJobs         int32   `json:"uncovered_jobs"`
+	BatchCompletionP50Sec float64 `json:"batch_completion_p50_sec"`
+	BatchCompletionP95Sec float64 `json:"batch_completion_p95_sec"`
+	ParallelLaunches      int32   `json:"parallel_launches"`
+	SerialReuses          int32   `json:"serial_reuses"`
+	IncrementalCostUSD    float64 `json:"incremental_cost_usd"`
+	EstimatedSavedSeconds float64 `json:"estimated_saved_seconds"`
+	DecisionSummary       string  `json:"decision_summary"`
 }
 
 func formatReplayDuration(seconds int64) string {
@@ -962,18 +970,26 @@ func (a *app) cloudReplayCmd(ctx context.Context, args []string) error {
 		rows := make([]cloudReplayResultJSON, 0, len(m.Results))
 		for _, r := range m.Results {
 			rows = append(rows, cloudReplayResultJSON{
-				Policy:           r.Policy,
-				FastIdleSeconds:  r.FastIdleSeconds,
-				JobsTotal:        r.JobsTotal,
-				Launches:         r.Launches,
-				TotalVMSeconds:   r.TotalVmSeconds,
-				ExecSeconds:      r.ExecSeconds,
-				UtilizationPct:   r.UtilizationPct,
-				EstimatedCostUSD: r.EstimatedCostUsd,
-				QueueWaitP50Sec:  r.QueueWaitP50Sec,
-				QueueWaitP95Sec:  r.QueueWaitP95Sec,
-				CompletionP50Sec: r.CompletionP50Sec,
-				CompletionP95Sec: r.CompletionP95Sec,
+				Policy:                r.Policy,
+				FastIdleSeconds:       r.FastIdleSeconds,
+				JobsTotal:             r.JobsTotal,
+				Launches:              r.Launches,
+				TotalVMSeconds:        r.TotalVmSeconds,
+				ExecSeconds:           r.ExecSeconds,
+				UtilizationPct:        r.UtilizationPct,
+				EstimatedCostUSD:      r.EstimatedCostUsd,
+				QueueWaitP50Sec:       r.QueueWaitP50Sec,
+				QueueWaitP95Sec:       r.QueueWaitP95Sec,
+				CompletionP50Sec:      r.CompletionP50Sec,
+				CompletionP95Sec:      r.CompletionP95Sec,
+				UncoveredJobs:         r.UncoveredJobs,
+				BatchCompletionP50Sec: r.BatchCompletionP50Sec,
+				BatchCompletionP95Sec: r.BatchCompletionP95Sec,
+				ParallelLaunches:      r.ParallelLaunches,
+				SerialReuses:          r.SerialReuses,
+				IncrementalCostUSD:    r.IncrementalCostUsd,
+				EstimatedSavedSeconds: r.EstimatedSavedSeconds,
+				DecisionSummary:       r.DecisionSummary,
 			})
 		}
 		return a.writeJSON(map[string]any{
@@ -997,15 +1013,24 @@ func (a *app) cloudReplayCmd(ctx context.Context, args []string) error {
 		rows = append(rows, []string{
 			r.Policy,
 			fmt.Sprintf("%ds", r.FastIdleSeconds),
-			strconv.Itoa(int(r.Launches)),
+			fmt.Sprintf("%d(%d)", r.Launches, r.ParallelLaunches),
+			strconv.Itoa(int(r.SerialReuses)),
+			strconv.Itoa(int(r.UncoveredJobs)),
 			formatReplayDuration(r.TotalVmSeconds),
 			fmt.Sprintf("%.1f%%", r.UtilizationPct),
-			fmt.Sprintf("$%.4f", r.EstimatedCostUsd),
+			fmt.Sprintf("$%.4f($%+.4f)", r.EstimatedCostUsd, r.IncrementalCostUsd),
+			fmt.Sprintf("%.0fs", r.EstimatedSavedSeconds),
 			fmt.Sprintf("%.1fs / %.1fs", r.QueueWaitP50Sec, r.QueueWaitP95Sec),
 			fmt.Sprintf("%.1fs / %.1fs", r.CompletionP50Sec, r.CompletionP95Sec),
+			fmt.Sprintf("%.1fs / %.1fs", r.BatchCompletionP50Sec, r.BatchCompletionP95Sec),
 		})
 	}
-	a.table("策略\t空闲回收\t启动次数\t总开机时长\t有效率\t估算成本\t排队 P50/P95\t完成 P50/P95", rows)
+	a.table("策略\t空闲回收\t启动(并行)\t复用\t未覆盖\t总开机时长\t有效率\t估算成本(增量)\t预计省时\t排队 P50/P95\t完成 P50/P95\t整批 P50/P95", rows)
+	for _, r := range m.Results {
+		if r.DecisionSummary != "" {
+			fmt.Fprintf(a.stdout, "决策摘要 [%s / %ds]：%s\n", r.Policy, r.FastIdleSeconds, r.DecisionSummary)
+		}
+	}
 	return nil
 }
 

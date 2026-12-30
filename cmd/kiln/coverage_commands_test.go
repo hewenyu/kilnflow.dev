@@ -340,22 +340,31 @@ func TestCloudPolicyAndReplayCLI(t *testing.T) {
 		JobsCount:   12,
 		RunsCount:   4,
 		Results: []*apiv1.ReplayAutoscaleScenarioResult{{
-			Policy:           "frugal",
-			FastIdleSeconds:  60,
-			JobsTotal:        12,
-			Launches:         3,
-			TotalVmSeconds:   1800,
-			ExecSeconds:      1200,
-			UtilizationPct:   66.7,
-			EstimatedCostUsd: 0.1234,
-			QueueWaitP50Sec:  12.5,
-			QueueWaitP95Sec:  45.0,
-			CompletionP50Sec: 110.0,
-			CompletionP95Sec: 240.5,
+			Policy:                "frugal",
+			FastIdleSeconds:       60,
+			JobsTotal:             12,
+			Launches:              3,
+			TotalVmSeconds:        1800,
+			ExecSeconds:           1200,
+			UtilizationPct:        66.7,
+			EstimatedCostUsd:      0.1234,
+			QueueWaitP50Sec:       12.5,
+			QueueWaitP95Sec:       45.0,
+			CompletionP50Sec:      110.0,
+			CompletionP95Sec:      240.5,
+			UncoveredJobs:         1,
+			BatchCompletionP50Sec: 180.0,
+			BatchCompletionP95Sec: 320.0,
+			ParallelLaunches:      1,
+			SerialReuses:          4,
+			IncrementalCostUsd:    0.0123,
+			EstimatedSavedSeconds: 150.0,
+			DecisionSummary:       "覆盖扩容 2 次，并行加速 1 次",
 		}},
 	})
 	got = runApp(t, cfg, "", "cloud", "replay", "--days", "14", "--policies", "frugal", "--idle", "60", "--json")
-	if got.code != exitOK || !strings.Contains(got.stdout, `"utilization_pct": 66.7`) {
+	if got.code != exitOK || !strings.Contains(got.stdout, `"utilization_pct": 66.7`) ||
+		!strings.Contains(got.stdout, `"uncovered_jobs": 1`) || !strings.Contains(got.stdout, `"batch_completion_p95_sec": 320`) {
 		t.Fatalf("cloud replay --json 失败：code=%d out=%q err=%q", got.code, got.stdout, got.stderr)
 	}
 	wantRequest(t, f, "ReplayAutoscale", &apiv1.ReplayAutoscaleRequest{

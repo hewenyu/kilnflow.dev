@@ -9294,21 +9294,29 @@ func (x *ReplayAutoscaleRequest) GetFastIdleSeconds() []int32 {
 }
 
 type ReplayAutoscaleScenarioResult struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	Policy           string                 `protobuf:"bytes,1,opt,name=policy,proto3" json:"policy,omitempty"`
-	FastIdleSeconds  int32                  `protobuf:"varint,2,opt,name=fast_idle_seconds,json=fastIdleSeconds,proto3" json:"fast_idle_seconds,omitempty"`
-	JobsTotal        int32                  `protobuf:"varint,3,opt,name=jobs_total,json=jobsTotal,proto3" json:"jobs_total,omitempty"`
-	Launches         int32                  `protobuf:"varint,4,opt,name=launches,proto3" json:"launches,omitempty"`
-	TotalVmSeconds   int64                  `protobuf:"varint,5,opt,name=total_vm_seconds,json=totalVmSeconds,proto3" json:"total_vm_seconds,omitempty"`
-	ExecSeconds      int64                  `protobuf:"varint,6,opt,name=exec_seconds,json=execSeconds,proto3" json:"exec_seconds,omitempty"`
-	UtilizationPct   float64                `protobuf:"fixed64,7,opt,name=utilization_pct,json=utilizationPct,proto3" json:"utilization_pct,omitempty"`
-	EstimatedCostUsd float64                `protobuf:"fixed64,8,opt,name=estimated_cost_usd,json=estimatedCostUsd,proto3" json:"estimated_cost_usd,omitempty"`
-	QueueWaitP50Sec  float64                `protobuf:"fixed64,9,opt,name=queue_wait_p50_sec,json=queueWaitP50Sec,proto3" json:"queue_wait_p50_sec,omitempty"`
-	QueueWaitP95Sec  float64                `protobuf:"fixed64,10,opt,name=queue_wait_p95_sec,json=queueWaitP95Sec,proto3" json:"queue_wait_p95_sec,omitempty"`
-	CompletionP50Sec float64                `protobuf:"fixed64,11,opt,name=completion_p50_sec,json=completionP50Sec,proto3" json:"completion_p50_sec,omitempty"`
-	CompletionP95Sec float64                `protobuf:"fixed64,12,opt,name=completion_p95_sec,json=completionP95Sec,proto3" json:"completion_p95_sec,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	Policy                string                 `protobuf:"bytes,1,opt,name=policy,proto3" json:"policy,omitempty"`
+	FastIdleSeconds       int32                  `protobuf:"varint,2,opt,name=fast_idle_seconds,json=fastIdleSeconds,proto3" json:"fast_idle_seconds,omitempty"`
+	JobsTotal             int32                  `protobuf:"varint,3,opt,name=jobs_total,json=jobsTotal,proto3" json:"jobs_total,omitempty"`
+	Launches              int32                  `protobuf:"varint,4,opt,name=launches,proto3" json:"launches,omitempty"`
+	TotalVmSeconds        int64                  `protobuf:"varint,5,opt,name=total_vm_seconds,json=totalVmSeconds,proto3" json:"total_vm_seconds,omitempty"`
+	ExecSeconds           int64                  `protobuf:"varint,6,opt,name=exec_seconds,json=execSeconds,proto3" json:"exec_seconds,omitempty"`
+	UtilizationPct        float64                `protobuf:"fixed64,7,opt,name=utilization_pct,json=utilizationPct,proto3" json:"utilization_pct,omitempty"`
+	EstimatedCostUsd      float64                `protobuf:"fixed64,8,opt,name=estimated_cost_usd,json=estimatedCostUsd,proto3" json:"estimated_cost_usd,omitempty"`
+	QueueWaitP50Sec       float64                `protobuf:"fixed64,9,opt,name=queue_wait_p50_sec,json=queueWaitP50Sec,proto3" json:"queue_wait_p50_sec,omitempty"`
+	QueueWaitP95Sec       float64                `protobuf:"fixed64,10,opt,name=queue_wait_p95_sec,json=queueWaitP95Sec,proto3" json:"queue_wait_p95_sec,omitempty"`
+	CompletionP50Sec      float64                `protobuf:"fixed64,11,opt,name=completion_p50_sec,json=completionP50Sec,proto3" json:"completion_p50_sec,omitempty"`
+	CompletionP95Sec      float64                `protobuf:"fixed64,12,opt,name=completion_p95_sec,json=completionP95Sec,proto3" json:"completion_p95_sec,omitempty"`
+	UncoveredJobs         int32                  `protobuf:"varint,13,opt,name=uncovered_jobs,json=uncoveredJobs,proto3" json:"uncovered_jobs,omitempty"`
+	BatchCompletionP50Sec float64                `protobuf:"fixed64,14,opt,name=batch_completion_p50_sec,json=batchCompletionP50Sec,proto3" json:"batch_completion_p50_sec,omitempty"`
+	BatchCompletionP95Sec float64                `protobuf:"fixed64,15,opt,name=batch_completion_p95_sec,json=batchCompletionP95Sec,proto3" json:"batch_completion_p95_sec,omitempty"`
+	ParallelLaunches      int32                  `protobuf:"varint,16,opt,name=parallel_launches,json=parallelLaunches,proto3" json:"parallel_launches,omitempty"`
+	SerialReuses          int32                  `protobuf:"varint,17,opt,name=serial_reuses,json=serialReuses,proto3" json:"serial_reuses,omitempty"`
+	IncrementalCostUsd    float64                `protobuf:"fixed64,18,opt,name=incremental_cost_usd,json=incrementalCostUsd,proto3" json:"incremental_cost_usd,omitempty"`
+	EstimatedSavedSeconds float64                `protobuf:"fixed64,19,opt,name=estimated_saved_seconds,json=estimatedSavedSeconds,proto3" json:"estimated_saved_seconds,omitempty"`
+	DecisionSummary       string                 `protobuf:"bytes,20,opt,name=decision_summary,json=decisionSummary,proto3" json:"decision_summary,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *ReplayAutoscaleScenarioResult) Reset() {
@@ -9423,6 +9431,62 @@ func (x *ReplayAutoscaleScenarioResult) GetCompletionP95Sec() float64 {
 		return x.CompletionP95Sec
 	}
 	return 0
+}
+
+func (x *ReplayAutoscaleScenarioResult) GetUncoveredJobs() int32 {
+	if x != nil {
+		return x.UncoveredJobs
+	}
+	return 0
+}
+
+func (x *ReplayAutoscaleScenarioResult) GetBatchCompletionP50Sec() float64 {
+	if x != nil {
+		return x.BatchCompletionP50Sec
+	}
+	return 0
+}
+
+func (x *ReplayAutoscaleScenarioResult) GetBatchCompletionP95Sec() float64 {
+	if x != nil {
+		return x.BatchCompletionP95Sec
+	}
+	return 0
+}
+
+func (x *ReplayAutoscaleScenarioResult) GetParallelLaunches() int32 {
+	if x != nil {
+		return x.ParallelLaunches
+	}
+	return 0
+}
+
+func (x *ReplayAutoscaleScenarioResult) GetSerialReuses() int32 {
+	if x != nil {
+		return x.SerialReuses
+	}
+	return 0
+}
+
+func (x *ReplayAutoscaleScenarioResult) GetIncrementalCostUsd() float64 {
+	if x != nil {
+		return x.IncrementalCostUsd
+	}
+	return 0
+}
+
+func (x *ReplayAutoscaleScenarioResult) GetEstimatedSavedSeconds() float64 {
+	if x != nil {
+		return x.EstimatedSavedSeconds
+	}
+	return 0
+}
+
+func (x *ReplayAutoscaleScenarioResult) GetDecisionSummary() string {
+	if x != nil {
+		return x.DecisionSummary
+	}
+	return ""
 }
 
 type ReplayAutoscaleResponse struct {
@@ -16158,7 +16222,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x16ReplayAutoscaleRequest\x12\x12\n" +
 	"\x04days\x18\x01 \x01(\x05R\x04days\x12\x1a\n" +
 	"\bpolicies\x18\x02 \x03(\tR\bpolicies\x12*\n" +
-	"\x11fast_idle_seconds\x18\x03 \x03(\x05R\x0ffastIdleSeconds\"\xf8\x03\n" +
+	"\x11fast_idle_seconds\x18\x03 \x03(\x05R\x0ffastIdleSeconds\"\xf8\x06\n" +
 	"\x1dReplayAutoscaleScenarioResult\x12\x16\n" +
 	"\x06policy\x18\x01 \x01(\tR\x06policy\x12*\n" +
 	"\x11fast_idle_seconds\x18\x02 \x01(\x05R\x0ffastIdleSeconds\x12\x1d\n" +
@@ -16173,7 +16237,15 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x12queue_wait_p95_sec\x18\n" +
 	" \x01(\x01R\x0fqueueWaitP95Sec\x12,\n" +
 	"\x12completion_p50_sec\x18\v \x01(\x01R\x10completionP50Sec\x12,\n" +
-	"\x12completion_p95_sec\x18\f \x01(\x01R\x10completionP95Sec\"\xdf\x01\n" +
+	"\x12completion_p95_sec\x18\f \x01(\x01R\x10completionP95Sec\x12%\n" +
+	"\x0euncovered_jobs\x18\r \x01(\x05R\runcoveredJobs\x127\n" +
+	"\x18batch_completion_p50_sec\x18\x0e \x01(\x01R\x15batchCompletionP50Sec\x127\n" +
+	"\x18batch_completion_p95_sec\x18\x0f \x01(\x01R\x15batchCompletionP95Sec\x12+\n" +
+	"\x11parallel_launches\x18\x10 \x01(\x05R\x10parallelLaunches\x12#\n" +
+	"\rserial_reuses\x18\x11 \x01(\x05R\fserialReuses\x120\n" +
+	"\x14incremental_cost_usd\x18\x12 \x01(\x01R\x12incrementalCostUsd\x126\n" +
+	"\x17estimated_saved_seconds\x18\x13 \x01(\x01R\x15estimatedSavedSeconds\x12)\n" +
+	"\x10decision_summary\x18\x14 \x01(\tR\x0fdecisionSummary\"\xdf\x01\n" +
 	"\x17ReplayAutoscaleResponse\x12!\n" +
 	"\fwindow_start\x18\x01 \x01(\x03R\vwindowStart\x12\x1d\n" +
 	"\n" +
