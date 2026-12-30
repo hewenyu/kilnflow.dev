@@ -29,10 +29,38 @@ type Item struct {
 	UpdatedAt time.Time
 }
 
+const itemCols = `id, coalesce(dedupe_key,''), kind, state, attempts, coalesce(last_error,''), updated_at`
+
 // List 返回状态在 states 中的 outbox 记录，按 ID 倒序，最多 limit 条。
 func List(ctx context.Context, q store.Querier, states []string, limit int) ([]*Item, error) {
-	rows, err := q.Query(ctx, `SELECT id, coalesce(dedupe_key,''), kind, state, attempts, coalesce(last_error,''), updated_at
-		FROM outbox WHERE state = ANY($1) ORDER BY id DESC LIMIT $2`, states, limit)
+	var hasPending, hasDead, hasOther bool
+	for _, st := range states {
+		switch st {
+		case store.OutboxPending:
+			hasPending = true
+		case store.OutboxDead:
+			hasDead = true
+		default:
+			hasOther = true
+		}
+	}
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	switch {
+	case !hasOther && hasPending && !hasDead:
+		rows, err = q.Query(ctx, `SELECT `+itemCols+` FROM outbox WHERE state='pending' ORDER BY id DESC LIMIT $1`, limit)
+	case !hasOther && !hasPending && hasDead:
+		rows, err = q.Query(ctx, `SELECT `+itemCols+` FROM outbox WHERE state='dead' ORDER BY id DESC LIMIT $1`, limit)
+	case !hasOther && hasPending && hasDead:
+		rows, err = q.Query(ctx, `(SELECT `+itemCols+` FROM outbox WHERE state='pending' ORDER BY id DESC LIMIT $1)
+			UNION ALL
+			(SELECT `+itemCols+` FROM outbox WHERE state='dead' ORDER BY id DESC LIMIT $1)
+			ORDER BY id DESC LIMIT $1`, limit)
+	default:
+		rows, err = q.Query(ctx, `SELECT `+itemCols+` FROM outbox WHERE state = ANY($1) ORDER BY id DESC LIMIT $2`, states, limit)
+	}
 	if err != nil {
 		return nil, err
 	}

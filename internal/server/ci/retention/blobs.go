@@ -27,9 +27,18 @@ func (c *Collector) reachable(ctx context.Context) (map[string]bool, error) {
 	// 在一个只读快照中读取根：job 的结果和缓存条目
 	var roots []string
 	err := pgx.BeginTxFunc(ctx, c.db.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT j.result_manifest FROM jobs j LEFT JOIN runs r ON r.id=j.run_id
-			WHERE j.result_manifest IS NOT NULL AND (r.purged_at IS NULL OR j.created_at >= r.purged_at)
-			UNION SELECT manifest_digest FROM action_cache`)
+		rows, err := tx.Query(ctx, `SELECT j.result_manifest
+			FROM runs r
+			JOIN jobs j ON j.run_id = r.id
+			WHERE (r.purged_at IS NULL OR r.finished_at IS NULL OR r.purged_at <= r.finished_at)
+			  AND j.result_manifest IS NOT NULL
+			  AND (r.purged_at IS NULL OR j.created_at >= r.purged_at)
+			UNION
+			SELECT result_manifest
+			FROM jobs
+			WHERE run_id IS NULL AND result_manifest IS NOT NULL
+			UNION
+			SELECT manifest_digest FROM action_cache`)
 		if err != nil {
 			return err
 		}
@@ -105,34 +114,57 @@ func (c *Collector) sweepBlobs(ctx context.Context, cutoff time.Time, res *Resul
 	if err := c.adoptOrphans(ctx, cutoff, res); err != nil {
 		return err
 	}
-	after := ""
-	var errs []error
+	type blobCursor struct {
+		LastRefAt time.Time
+		Digest    string
+	}
+	var (
+		hasCursor bool
+		afterTime time.Time
+		afterKey  string
+		errs      []error
+	)
 	for {
-		rows, err := c.db.Query(ctx, `SELECT digest FROM blobs WHERE last_ref_at < $1 AND digest > $2 ORDER BY digest LIMIT $3`, cutoff, after, blobBatch)
+		var (
+			rows pgx.Rows
+			err  error
+		)
+		if !hasCursor {
+			rows, err = c.db.Query(ctx, `SELECT last_ref_at, digest FROM blobs
+				WHERE last_ref_at < $1 ORDER BY last_ref_at, digest LIMIT $2`, cutoff, blobBatch)
+		} else {
+			rows, err = c.db.Query(ctx, `SELECT last_ref_at, digest FROM blobs
+				WHERE last_ref_at < $1 AND (last_ref_at, digest) > ($2, $3)
+				ORDER BY last_ref_at, digest LIMIT $4`, cutoff, afterTime, afterKey, blobBatch)
+		}
 		if err != nil {
 			return errors.Join(append(errs, err)...)
 		}
-		batch, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		batch, err := pgx.CollectRows(rows, pgx.RowToStructByPos[blobCursor])
 		if err != nil || len(batch) == 0 {
 			if err != nil {
 				errs = append(errs, err)
 			}
 			return errors.Join(errs...)
 		}
-		after = batch[len(batch)-1]
-		for _, d := range batch {
-			if live[d] {
+		last := batch[len(batch)-1]
+		afterTime, afterKey, hasCursor = last.LastRefAt, last.Digest, true
+		for _, item := range batch {
+			if live[item.Digest] {
 				continue
 			}
-			if err := c.deleteBlob(ctx, d, cutoff, res); err != nil {
+			if err := c.deleteBlob(ctx, item.Digest, cutoff, res); err != nil {
 				if c.log != nil {
-					c.log.Warn("删除产物对象失败，继续清理其余对象", "digest", d, "err", err)
+					c.log.Warn("删除产物对象失败，继续清理其余对象", "digest", item.Digest, "err", err)
 				}
-				errs = append(errs, fmt.Errorf("删除 %s：%w", d, err))
+				errs = append(errs, fmt.Errorf("删除 %s：%w", item.Digest, err))
 				if len(errs) >= maxRunErrors {
 					return errors.Join(errs...)
 				}
 			}
+		}
+		if len(batch) < blobBatch {
+			return errors.Join(errs...)
 		}
 	}
 }

@@ -42,7 +42,9 @@ func scanEnv(row pgx.Row) (*Environment, error) {
 // LookupEnvironment 查找 environment：仓库级优先，整体取代账号级（不合并）。不存在时返回 nil。
 func LookupEnvironment(ctx context.Context, q Querier, repoID int64, name string) (*Environment, error) {
 	e, err := scanEnv(q.QueryRow(ctx, `SELECT `+envCols+` FROM environments e
-		WHERE lower(name)=lower($2) AND (repo_id=$1 OR (repo_id IS NULL AND owner_id=(SELECT owner_id FROM repos WHERE id=$1)))
+		WHERE owner_id=(SELECT owner_id FROM repos WHERE id=$1)
+			AND (repo_id=$1 OR repo_id IS NULL)
+			AND lower(name)=lower($2)
 		ORDER BY repo_id NULLS LAST LIMIT 1`, repoID, name))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
