@@ -451,7 +451,7 @@ kiln cloud gcp import --from-gcloud --auth-mode service_account_key \
   - *Packer 自动化*：用 Packer `googlecompute` builder 基于 `windows-server-2022` 无人值守安装上述工具并产出同一 image family，模板的 `image` 填 `projects/<PROJECT_ID>/global/images/family/kiln-win-msvc`。
 - **Linux（Docker / BuildKit / Git）**：
   - 基于 Debian/Ubuntu 最小镜像安装 `git`、`curl`、`ca-certificates` 与 Docker Engine（搭配缓存盘走预烤快路径时预写 `/etc/docker/daemon.json` 并禁用 `docker` 开机自启；需要 `buildkit: true` 时在 `startup_extra` 写入 `config.toml` 的 `buildkit = true`），清理包缓存与 SSH 主机密钥后切盘或用 Packer 产出 image family。
-- 模板的 `zones` 建议填写同一 region 下 2–3 个可用区（如 `["us-central1-a", "us-central1-b", "us-central1-c"]`），某可用区 Spot 库存不足时自动回退到其余可用区。
+- 模板的 `zones` 建议填写同一 region 下 2–3 个可用区（如 `["us-central1-a", "us-central1-b", "us-central1-c"]`），控制器按近 24 小时缺货与抢占健康度自动排序候选区并在缺货时回退其余可用区；同一 job 因 Spot 抢占重跑且存在可用非 Spot 按需模板时自动回退按需执行。同一云账号下同架构、同盘型、同容量的多个套餐模板（如 2C/4C/8C）自动共享缓存盘池，并优先复用同仓库最近使用的热盘。
 
 #### `kiln-runner run-ephemeral`
 
