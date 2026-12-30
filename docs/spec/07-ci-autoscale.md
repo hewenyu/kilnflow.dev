@@ -15,9 +15,12 @@
 
 ## 1. 三级开关与装箱规划
 
-* **开关层级**：L0 全局（`kv` `autoscaling.enabled`，默认关）→ L1 云账号 `enabled` → L2 模板 `scale_mode`（`off` / `missing_only` / `auto`）。三级同时启用才触发扩容。
-* **纯函数装箱**：将队列 `pending` 常规 job 装入常驻、在线临时与启动中（`creating` / `booting`）容量池，并扣减仓库并发与矩阵 `max-parallel` 配额。
-* **硬缺口与溢出**：余项分为**硬缺口**（零宽限：无在线未暂停常驻机在空载下可容该 job）与**溢出**（模板 `auto` 且等待超 `queue_grace_seconds`，默认 `60s`）。
+* **开关层级与三档策略**：L0 全局开关（`kv` `autoscaling.enabled`，默认关）→ L1 云账号 `enabled` → L2 模板 `scale_mode`（`off` / `missing_only` / `auto`），三级同时启用才触发扩容。全局策略存 `kv` `autoscaling.policy`（默认 `balanced`），决定溢出宽限倍率与忙碌机器复用窗口：
+  * `frugal`（省钱）：`GraceMultiplier=2.0`、`ReuseSlack=180s`、`ShortJobMax=120s`；
+  * `balanced`（均衡，默认）：`GraceMultiplier=1.0`、`ReuseSlack=60s`、`ShortJobMax=60s`；
+  * `fast`（极速）：`GraceMultiplier=0`（零溢出宽限）、`ReuseSlack=0`、`ShortJobMax=0`（关闭复用抑制）。
+* **纯函数装箱与硬缺口/溢出分流**：将队列 `pending` 常规 job 装入常驻、在线临时与启动中（`creating` / `booting`）容量池，并扣减仓库并发与矩阵 `max-parallel` 配额。余项分为**硬缺口**（`gapMissing`，零宽限：无在线未暂停常驻机空载可容该 job）与**溢出**（`gapOverflow`，模板 `auto` 且等待超 `queue_grace_seconds * GraceMultiplier`）。
+* **P50 历史耗时复用抑制与 `gapMissing` 豁免**：控制器取近 20 条成功记录计算各 `(repo_id, workflow, job_name, platform)` 任务耗时 P50 与各模板启动耗时 P50（无样本回退 `60s`）。仅对 `gapOverflow` 执行复用抑制（**`gapMissing` 豁免，零等待立即扩容**）：寻找预计最早空闲的兼容在线忙碌 Runner（剩余时长 `minRem`），若 `minRem <= minBoot + ReuseSlack` 或短任务满足 `EstimatedDuration <= ShortJobMax` 且 `minRem <= 2*ShortJobMax`，则抑制扩容并把该任务预估耗时累加到该 Runner 剩余时长，防止同轮多任务重复复用同一台机。
 * **全成本选型与 Spot 抢占回退**：按含算力、OS 授权、系统盘与公网 IP 的全成本摊薄、剩余容量、优先级与 ID 确定性择优。当锚点任务已有 `infra.preempted` 历史重试（`PreemptedCount >= 1`）且存在可用非 Spot 按需模板时，跳过 Spot 模板自动回退按需（无可用按需模板时仍允许 Spot 兜底；Spot 混装亦不硬塞存在可用按需备选的已抢占任务）。
 
 
@@ -27,6 +30,7 @@
 
 * **模板计费参数**：模板配置 `hourly_cost_usd`、`os_license_per_vcpu_hourly_usd`、`disk_gb_monthly_usd`、`ephemeral_ip_hourly_usd` 与 `min_billing_seconds`（默认 `60s`）。
 * **单价冻结与月度结算**：实例与缓存盘在写入意图行时冻结单价；终态结算按算力、授权、磁盘与公网 IP 拆项累计写入 `cloud_usage_monthly`，并统计 `exec_seconds` 有效执行率。
+* **离线历史负载回放**：`LoadReplayWorkload` 只读加载指定窗口（`days` 默认 14，范围 `1..90`）内的已完成常规任务与当前算力快照，`SimulateReplay` 复用同一 `Plan` 与拆项成本公式按离散事件模拟各 `(policy, fast_idle_seconds)` 场景（默认 `[frugal, balanced, fast]` × `[30, 60, 180]`，组合上限 36），经 `ReplayAutoscale` RPC 与 `kiln cloud replay` 输出启动次数、总开机时长、有效率、估算成本及排队/完成 P50/P95 对比表。
 
 
 ---

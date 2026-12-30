@@ -24,6 +24,7 @@ type autoscalingPage struct {
 	settingsBase
 	Configured     bool
 	GlobalEnabled  bool
+	Policy         string
 	SupportedKinds []string
 	Providers      []cloudProviderView
 	Templates      []cloudTemplateView
@@ -171,10 +172,15 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 	if err != nil {
 		return nil, err
 	}
+	policy := ov.Policy
+	if policy == "" {
+		policy = string(autoscale.ScalePolicyBalanced)
+	}
 	p := &autoscalingPage{
 		Section:        sectionAutoscaling,
 		Configured:     d.cfg.MasterKeyConfigured && ov.Configured,
 		GlobalEnabled:  ov.GlobalEnabled,
+		Policy:         policy,
 		SupportedKinds: ov.SupportedKinds,
 		Providers:      make([]cloudProviderView, 0, len(ov.Providers)),
 		Templates:      make([]cloudTemplateView, 0, len(ov.Templates)),
@@ -347,6 +353,16 @@ func (d *Dashboard) postAutoscalingGlobal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingGlobalDisabled))
+}
+
+func (d *Dashboard) postAutoscalingPolicy(w http.ResponseWriter, r *http.Request, se *session) {
+	raw := strings.TrimSpace(lastFormValue(r, "policy"))
+	st, err := d.admin.SetAutoscalePolicy(r.Context(), raw, se.Login)
+	if err != nil {
+		d.flashMsg(w, r, autoscalingURL, d.failureFlash(r, err, msgAutoscalingActionFailed, msgAutoscalingActionFailedRef))
+		return
+	}
+	d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingPolicyUpdated, strArg(argPolicy, st.Policy)))
 }
 
 type providerFormData struct {

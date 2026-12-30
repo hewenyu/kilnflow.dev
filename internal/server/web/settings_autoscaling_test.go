@@ -97,6 +97,7 @@ func TestAutoscalingAuthAndCSRF(t *testing.T) {
 		form url.Values
 	}{
 		{autoscalingURL + "/global", url.Values{"enabled": {"true"}}},
+		{autoscalingURL + "/policy", url.Values{"policy": {"frugal"}}},
 		{autoscalingURL + "/providers", url.Values{"name": {"p1"}}},
 		{autoscalingURL + "/providers/1/toggle", url.Values{"enabled": {"false"}}},
 		{autoscalingURL + "/providers/1/test", nil},
@@ -156,6 +157,38 @@ func TestAutoscalingGlobalSwitch(t *testing.T) {
 	}
 	if audits := e.audits("autoscaling.global"); len(audits) != 2 || audits[0].Actor != "alice" {
 		t.Errorf("全局开关审计 = %+v", audits)
+	}
+}
+
+func TestAutoscalingPolicySwitch(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+
+	p := pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if p.Policy != "balanced" {
+		t.Fatalf("初始页面策略 = %q，期望 balanced", p.Policy)
+	}
+
+	ch := e.hub.JobsChanged()
+	flash := wantRedirect(t, "切换策略为 frugal", e.post(e.alice, autoscalingURL+"/policy", url.Values{"policy": {"frugal"}}), autoscalingURL)
+	assertHubWoken(t, "切换策略", ch)
+	if got := parseFlash(flash); got.id != msgAutoscalingPolicyUpdated || got.params[argPolicy] != "frugal" {
+		t.Errorf("切换策略提示 = %+v", got)
+	}
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if p.Policy != "frugal" {
+		t.Fatalf("切换后页面策略 = %q，期望 frugal", p.Policy)
+	}
+
+	flash = wantRedirect(t, "非法策略", e.post(e.alice, autoscalingURL+"/policy", url.Values{"policy": {"invalid"}}), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingActionFailed {
+		t.Errorf("非法策略提示 = %+v", got)
+	}
+	if stored, err := e.autoscale.ScalePolicy(e.ctx); err != nil || stored != autoscale.ScalePolicyFrugal {
+		t.Errorf("非法策略不应覆盖已保存值：%v %v", stored, err)
+	}
+	if audits := e.audits("autoscale.policy.set"); len(audits) != 1 || audits[0].Actor != "alice" {
+		t.Errorf("策略切换审计 = %+v", audits)
 	}
 }
 
