@@ -1759,8 +1759,8 @@ func (h *controllerHarness) seedIdleCacheDisk(provID, tplID int64, name, zone st
 	})
 	var diskID int64
 	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
-		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state, last_used_at, created_at
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,'idle',$8,$8) RETURNING id`,
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, arch_key, state, last_used_at, created_at
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,coalesce((SELECT platforms[1] FROM cloud_templates WHERE id=$2), ''),'idle',$8,$8) RETURNING id`,
 		provID, tplID, name, zone, ref, sizeGB, diskType, lastUsedAt).Scan(&diskID); err != nil {
 		h.t.Fatalf("预置 idle 缓存盘失败：%v", err)
 	}
@@ -3756,4 +3756,297 @@ func absDiff(a, b float64) float64 {
 		return a - b
 	}
 	return b - a
+}
+
+func TestSortZonesByHealth(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	recent := now.Add(-2 * time.Hour)
+	expired := now.Add(-25 * time.Hour)
+
+	zones := []string{"z-a", "z-b", "z-c", "z-d"}
+	health := []ZoneHealth{
+		// z-a: 1 stockout (score 2) + 1 preempt (score 3) = 5
+		{Zone: "z-a", StockoutCount: 1, PreemptCount: 1, LastStockoutAt: &recent, LastPreemptAt: &recent},
+		// z-b: 2 stockouts (score 4)
+		{Zone: "z-b", StockoutCount: 2, LastStockoutAt: &recent},
+		// z-c: 全部超过 24h 衰减窗口 -> score 0（与 z-d 同为 0，保持原序 z-c 在 z-d 前）
+		{Zone: "z-c", StockoutCount: 10, PreemptCount: 5, LastStockoutAt: &expired, LastPreemptAt: &expired},
+	}
+
+	got := sortZonesByHealth(zones, health, now)
+	want := []string{"z-c", "z-d", "z-b", "z-a"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("sortZonesByHealth = %v，期望 %v", got, want)
+	}
+	if !slices.Equal(zones, []string{"z-a", "z-b", "z-c", "z-d"}) {
+		t.Fatalf("sortZonesByHealth 不应修改输入切片：%v", zones)
+	}
+}
+
+func (h *controllerHarness) addPendingJobForRepo(repoID int64, platform string, exec workflow.ExecutorKind, cpu float64, memGiB int64) int64 {
+	h.t.Helper()
+	n := h.seq.Add(1)
+	h.exec(`INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url, max_concurrency)
+		VALUES ($1, 1, 1, 'org', $2, 'https://example.com/r.git', 8)
+		ON CONFLICT (id) DO NOTHING`, repoID, fmt.Sprintf("repo-%d", repoID))
+	var runID int64
+	if err := h.db.QueryRow(h.t.Context(), `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'deadbeef', 'webhook', $2, 'active') RETURNING id`,
+		repoID, fmt.Sprintf("run-repo-%d-%d", repoID, n)).Scan(&runID); err != nil {
+		h.t.Fatal(err)
+	}
+	h.exec(`INSERT INTO run_reruns (run_id, rerun, state) VALUES ($1, 0, 'active')`, runID)
+	spec := workflow.Spec{
+		Platform:       platform,
+		Executor:       exec,
+		Container:      "alpine",
+		CPU:            cpu,
+		MemoryBytes:    memGiB * testGiB,
+		Steps:          []workflow.StepSpec{{Name: "test", Run: "echo ok", Shell: "sh"}},
+		TimeoutMinutes: 10,
+	}
+	var jobID int64
+	if err := h.db.QueryRow(h.t.Context(), `INSERT INTO jobs (
+		kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state, priority, queued_at
+	) VALUES ('normal', $1, $2, $2, $2, $3, $4, $5, 'pending', 1, now()) RETURNING id`,
+		runID, fmt.Sprintf("job-repo-%d-%d", repoID, n), store.MustJSON(spec), platform, exec).Scan(&jobID); err != nil {
+		h.t.Fatal(err)
+	}
+	return jobID
+}
+
+func TestController_SharedCacheDiskPoolRepoAffinityAndPoolCapEviction(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-pool-ctrl", true, 3)
+	mkTpl := func(name string, cpu float64, cost float64, maxInst int) *CloudTemplate {
+		t.Helper()
+		return h.addTemplate(TemplateInput{
+			ProviderID: prov.ID, Name: name, ScaleMode: ScaleModeAuto,
+			Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
+			CPU: cpu, MemoryBytes: int64(cpu) * 2 * testGiB, MaxJobs: 1,
+			Spot: true, HourlyCostUSD: cost, MaxInstances: maxInst,
+			CacheDiskEnabled: true, CacheDiskSizeGB: 80,
+			ProviderConfig: json.RawMessage(`{"disk_type":"pd-balanced","zones":["us-central1-a"]}`),
+		})
+	}
+	tpl2C := mkTpl("linux-2c", 2, 0.05, 2)
+	tpl8C := mkTpl("linux-8c", 8, 0.20, 2)
+
+	// 1. 2C 模板为 repo 9001 建机并执行完任务终止 -> 释放回 idle 且回填 last_repo_id = 9001。
+	job1 := h.addPendingJobForRepo(9001, "linux/amd64", workflow.ExecutorOCI, 2, 4)
+	mustReconcile(t, h)
+	created := h.fake.Created()
+	if len(created) != 1 || created[0].Spec.TemplateID != tpl2C.ID {
+		t.Fatalf("应由 2C 模板建机：%+v", created)
+	}
+	disk1, err := h.store.GetCacheDiskByName(ctx, created[0].Spec.CacheDisk.Name)
+	if err != nil || disk1.ArchKey != "linux/amd64" {
+		t.Fatalf("新建盘应写入 arch_key=linux/amd64：%+v err=%v", disk1, err)
+	}
+	r1 := h.enrollSimulatedRunner(created[0].Spec, 2, 4, 1)
+	acq1 := r1.acquire()
+	if len(acq1) != 1 || acq1[0].JobId != job1 {
+		t.Fatalf("2C Runner 应领到 job %d，实际 %+v", job1, acq1)
+	}
+	r1.completeSuccess(acq1[0].Ref)
+	r1.retire("idle")
+	mustReconcile(t, h)
+
+	disk1After, err := h.store.GetCacheDisk(ctx, disk1.ID)
+	if err != nil || disk1After.State != CacheDiskIdle || disk1After.LastRepoID == nil || *disk1After.LastRepoID != 9001 {
+		t.Fatalf("2C 终止释放盘后应回 idle 且回填 last_repo_id=9001：%+v err=%v", disk1After, err)
+	}
+
+	// 再预置一块更新的 repo 9002 空闲盘，验证 8C 为 repo 9001 扩容时仍优先命中 2C 留下的 repo 9001 亲和盘。
+	h.Advance(time.Minute)
+	disk9002 := h.seedIdleCacheDisk(prov.ID, tpl8C.ID, "kiln-cache-9002-new", "us-central1-a", 80, "pd-balanced", h.Now())
+	h.exec(`UPDATE cloud_cache_disks SET last_repo_id=9002 WHERE id=$1`, disk9002.ID)
+
+	job2 := h.addPendingJobForRepo(9001, "linux/amd64", workflow.ExecutorOCI, 8, 16)
+	mustReconcile(t, h)
+	created = h.fake.Created()
+	if len(created) != 2 || created[1].Spec.TemplateID != tpl8C.ID {
+		t.Fatalf("应由 8C 模板建机：len=%d %+v", len(created), created)
+	}
+	assertReuseCacheDiskSpec(t, created[1].Spec, disk1After)
+
+	// 2. 池上限淘汰：tpl2C(max=2) + tpl8C(max=2) 之和为 4，受 prov.MaxInstances=3 封顶；
+	// 当前已有 1 块 attached (disk1) + 1 块 idle (disk9002)，再塞 2 块更老的 idle -> 总数 4 超 3，只淘汰最老 1 块 idle。
+	old1 := h.seedIdleCacheDisk(prov.ID, tpl2C.ID, "kiln-cache-pool-old1", "us-central1-a", 80, "pd-balanced", h.Now().Add(-3*time.Hour))
+	old2 := h.seedIdleCacheDisk(prov.ID, tpl8C.ID, "kiln-cache-pool-old2", "us-central1-a", 80, "pd-balanced", h.Now().Add(-2*time.Hour))
+	mustReconcile(t, h)
+	if got, _ := h.store.GetCacheDisk(ctx, old1.ID); got.State != CacheDiskDeleted {
+		t.Fatalf("超出共享池上限的最老盘应被淘汰：%+v", got)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, old2.ID); got.State != CacheDiskIdle {
+		t.Fatalf("在共享池上限 3 以内的盘应保留：%+v", got)
+	}
+
+	// 3. 停用创建者 tpl2C 的缓存盘后，只要同池 tpl8C 仍启用缓存盘，disk1 释放回 idle 仍兼容保留。
+	if _, err := h.store.UpdateTemplateGuarded(ctx, tpl2C.ID, TemplateInput{
+		ProviderID: prov.ID, Name: tpl2C.Name, ScaleMode: tpl2C.ScaleMode,
+		Platforms: tpl2C.Platforms, Executors: tpl2C.Executors, CPU: tpl2C.CPU, MemoryBytes: tpl2C.MemoryBytes,
+		MaxJobs: 1, Spot: true, HourlyCostUSD: tpl2C.HourlyCostUSD, MaxInstances: 2,
+		CacheDiskEnabled: false, CacheDiskSizeGB: 0,
+		ProviderConfig: tpl2C.ProviderConfig,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	// 现在只有 tpl8C 启用缓存盘（max=2），释放 attached 实例后总数 3 裁剪至 2，disk1（最新）应保持 idle 而非因 tpl2C 停用被销毁。
+	inst8C, err := h.store.GetInstanceByName(ctx, created[1].Spec.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2 := h.enrollSimulatedRunner(created[1].Spec, 8, 16, 1)
+	acq2 := r2.acquire()
+	if len(acq2) != 1 || acq2[0].JobId != job2 {
+		t.Fatalf("8C Runner 应领到 job %d，实际 %+v", job2, acq2)
+	}
+	r2.completeSuccess(acq2[0].Ref)
+	r2.retire("idle")
+	h.Advance(time.Minute)
+	mustReconcile(t, h)
+	gotInst8C, _ := h.store.GetInstance(ctx, inst8C.ID)
+	if gotInst8C.State != InstanceTerminated {
+		t.Fatalf("8C 实例应已终止：%+v", gotInst8C)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, disk1.ID); got.State != CacheDiskIdle {
+		t.Fatalf("同池 tpl8C 仍启用缓存盘时，disk1 释放应保持 idle：%+v", got)
+	}
+}
+
+func TestController_ZoneHealthSortingAndPreemptRecording(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-zone-health", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID: prov.ID, Name: "linux-zh", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1,
+		Spot: true, HourlyCostUSD: 0.10, MaxInstances: 5,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a","us-central1-b","us-central1-c"]}`),
+	})
+
+	// 1. us-central1-a 缺货 -> 首轮自动回退至 us-central1-b 成功，同时记录 z-a stockout 与 z-b success。
+	h.fake.SetStockoutZones("us-central1-a")
+	_ = h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+
+	created := h.fake.Created()
+	if len(created) != 1 || created[0].Result.Zone != "us-central1-b" {
+		t.Fatalf("首轮应回退到 us-central1-b 建机：%+v", created)
+	}
+	health, err := h.store.ListZoneHealth(ctx, prov.ID, tpl.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byZone := map[string]ZoneHealth{}
+	for _, zh := range health {
+		byZone[zh.Zone] = zh
+	}
+	if byZone["us-central1-a"].StockoutCount != 1 || byZone["us-central1-b"].SuccessCount != 1 {
+		t.Fatalf("首轮后健康度统计不符：%+v", byZone)
+	}
+
+	// 2. 模拟该 us-central1-b 实例被 Spot 抢占终止 -> 记录 z-b preempt_count = 1（故障分 3 > z-a 缺货分 2 > z-c 0）。
+	inst1, err := h.store.GetInstanceByName(ctx, created[0].Spec.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.DrainInstanceAndRunner(ctx, inst1.ID, reasonPreempted); err != nil {
+		t.Fatal(err)
+	}
+	mustReconcile(t, h)
+
+	health, err = h.store.ListZoneHealth(ctx, prov.ID, tpl.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byZone = map[string]ZoneHealth{}
+	for _, zh := range health {
+		byZone[zh.Zone] = zh
+	}
+	if byZone["us-central1-b"].PreemptCount != 1 {
+		t.Fatalf("抢占终止后应记录 us-central1-b preempt_count=1：%+v", byZone)
+	}
+
+	// 3. 解除缺货并再来一个任务：按健康分排序 CandidateZones 应为 [us-central1-c (0), us-central1-a (2), us-central1-b (3)]。
+	h.fake.SetStockoutZones()
+	mustReconcile(t, h)
+	created = h.fake.Created()
+	if len(created) != 2 {
+		t.Fatalf("期望第 2 次建机，实际 %d", len(created))
+	}
+	wantOrder := []string{"us-central1-c", "us-central1-a", "us-central1-b"}
+	if !slices.Equal(created[1].Spec.CandidateZones, wantOrder) {
+		t.Fatalf("第 2 次建机 CandidateZones = %v，期望 %v", created[1].Spec.CandidateZones, wantOrder)
+	}
+	if created[1].Result.Zone != "us-central1-c" {
+		t.Fatalf("第 2 次建机应落在最健康可用区 us-central1-c，实际 %s", created[1].Result.Zone)
+	}
+}
+
+func TestController_SpotPreemptedJobFallbackToOnDemand(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-spot-fb", true, 5)
+	spotTpl := h.addTemplate(TemplateInput{
+		ProviderID: prov.ID, Name: "linux-spot", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1,
+		Spot: true, HourlyCostUSD: 0.05, MaxInstances: 3,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+	onDemandTpl := h.addTemplate(TemplateInput{
+		ProviderID: prov.ID, Name: "linux-ondemand", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1,
+		Spot: false, HourlyCostUSD: 0.25, MaxInstances: 1,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	// 写入一条已有 infra.preempted 历史 attempt 的 pending job。
+	job1 := h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	var rid int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO runners (name, public_key) VALUES ('r-preempt-hist', '\x01') RETURNING id`).Scan(&rid); err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, error_class, started_at, finished_at)
+		VALUES ($1, 1, $2, 'req-preempt-1', 'infra_error', 'infra.preempted', now() - interval '2 minute', now() - interval '1 minute')`,
+		job1, rid)
+
+	mustReconcile(t, h)
+	created := h.fake.Created()
+	if len(created) != 1 || created[0].Spec.TemplateID != onDemandTpl.ID || created[0].Spec.Spot {
+		t.Fatalf("被抢占任务存在可用按需模板时应强制回退按需模板 %d，实际 %+v", onDemandTpl.ID, created)
+	}
+
+	// 再来第二个同样有 infra.preempted 历史的 job：按需模板已达 MaxInstances=1 -> 允许回退 Spot 不饿死。
+	job2 := h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	h.exec(`INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, error_class, started_at, finished_at)
+		VALUES ($1, 1, $2, 'req-preempt-2', 'infra_error', 'infra.preempted', now() - interval '2 minute', now() - interval '1 minute')`,
+		job2, rid)
+
+	mustReconcile(t, h)
+	created = h.fake.Created()
+	if len(created) != 2 || created[1].Spec.TemplateID != spotTpl.ID || !created[1].Spec.Spot {
+		t.Fatalf("按需模板满载时应允许回退 Spot 模板 %d 不饿死，实际 %+v", spotTpl.ID, created)
+	}
 }

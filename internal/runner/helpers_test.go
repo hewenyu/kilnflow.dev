@@ -191,15 +191,17 @@ type fakeServer struct {
 	logLimit    int // >0 时日志总长超过它的追加被拒收（返回原 offset，与 Server 的上限一致）
 	appendErrs  []error
 
-	blobs        map[string][]byte
-	casUploads   *cas.FSStore
-	casChunkSize int64
-	casMaxBody   int64
-	casSigGen    int
-	casMethods   []string
-	putCalls     int
-	patchCalls   int
-	patchBytes   int64
+	blobs           map[string][]byte
+	casUploads      *cas.FSStore
+	casChunkSize    int64
+	casSupportsZstd bool
+	casMaxBody      int64
+	casSigGen       int
+	casMethods      []string
+	casPutEncodings []string
+	putCalls        int
+	patchCalls      int
+	patchBytes      int64
 	// putHook 不为 nil 时在每次 PUT 前调用，返回非 0 的状态码时直接以它响应（模拟上传失败）。
 	putHook func(digest string) int
 	// patchHook 不为 nil 时在每次 PATCH 时调用，返回 true 表示已由钩子接管响应。
@@ -405,11 +407,24 @@ func (f *fakeServer) serveCASPut(w http.ResponseWriter, r *http.Request, d strin
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	useZstd, ok := cas.ParseContentEncoding(r.Header.Values("Content-Encoding"))
+	if !ok {
+		http.Error(w, "bad encoding", http.StatusUnsupportedMediaType)
+		return
+	}
+	if useZstd {
+		b, err = cas.DecompressZstd(b, cas.MaxChunkSize)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 	if cas.Digest(b) != d {
 		http.Error(w, "digest mismatch", http.StatusBadRequest)
 		return
 	}
 	f.mu.Lock()
+	f.casPutEncodings = append(f.casPutEncodings, r.Header.Get("Content-Encoding"))
 	f.blobs[d] = b
 	f.putCalls++
 	f.mu.Unlock()
@@ -1013,6 +1028,13 @@ func (f *fakeServer) AppendLog(_ context.Context, req *connect.Request[runnerv1.
 		return nil, err
 	}
 	id, off, data := req.Msg.Ref.AttemptId, req.Msg.Offset, req.Msg.Data
+	if req.Msg.GetCompression() == cas.EncodingZstd {
+		var err error
+		data, err = cas.DecompressZstd(data, 4<<20)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+	}
 	cur := f.logs[id]
 	size := int64(len(cur))
 	if off > size {
@@ -1036,7 +1058,7 @@ func (f *fakeServer) PrepareUpload(_ context.Context, req *connect.Request[runne
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	resp := &runnerv1.PrepareUploadResponse{ChunkSize: f.casChunkSize}
+	resp := &runnerv1.PrepareUploadResponse{ChunkSize: f.casChunkSize, SupportsZstd: f.casSupportsZstd}
 	for _, b := range req.Msg.Blobs {
 		if !cas.ValidDigest(b.Digest) {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("无效的 digest %q", b.Digest))

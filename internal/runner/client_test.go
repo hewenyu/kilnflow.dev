@@ -274,7 +274,7 @@ func TestCASUploadGatewayLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	err = casPutSection(t.Context(), c, putURL, f, int64(len(data)), nil)
+	err = casPutSection(t.Context(), c, putURL, f, int64(len(data)), false, nil)
 	if err == nil || !strings.Contains(err.Error(), "HTTP 413") || !strings.Contains(err.Error(), "cloudflare") {
 		t.Fatalf("超限整包 PUT = %v，期望 HTTP 413 cloudflare", err)
 	}

@@ -95,14 +95,15 @@ type MatrixKey struct {
 
 // PendingJob 是待评估扩容的排队任务快照。
 type PendingJob struct {
-	ID          int64
-	RepoID      int64
-	RunID       int64
-	MatrixGroup string
-	Priority    int
-	CreatedAt   time.Time
-	QueuedAt    time.Time
-	Req         scheduler.Requirements
+	ID             int64
+	RepoID         int64
+	RunID          int64
+	MatrixGroup    string
+	Priority       int
+	PreemptedCount int
+	CreatedAt      time.Time
+	QueuedAt       time.Time
+	Req            scheduler.Requirements
 }
 
 // PlanInput 是纯函数扩容规划器的完整输入。
@@ -475,6 +476,18 @@ func recordConcurrency(j PendingJob, repoRunning map[int64]int, matrixRunning ma
 	}
 }
 
+func hasAvailableOnDemandTemplate(u unmetJob, templates []TemplateSnapshot, now time.Time, state *planState) bool {
+	for _, t := range templates {
+		if t.Spot {
+			continue
+		}
+		if _, why := evaluateTemplate(t, u, now, state); why == "" {
+			return true
+		}
+	}
+	return false
+}
+
 func pickBestTemplate(anchor unmetJob, anchorIdx int, unmet []unmetJob, covered []bool, templates []TemplateSnapshot, now time.Time, state *planState) (candidatePlan, bool, string) {
 	var (
 		best      candidatePlan
@@ -482,7 +495,15 @@ func pickBestTemplate(anchor unmetJob, anchorIdx int, unmet []unmetJob, covered 
 		bestStage = -1
 		bestWhy   = "没有匹配的云模板"
 	)
+	avoidSpot := anchor.job.PreemptedCount >= 1 && hasAvailableOnDemandTemplate(anchor, templates, now, state)
 	for _, t := range templates {
+		if avoidSpot && t.Spot {
+			const preemptStage = 1
+			if preemptStage > bestStage {
+				bestStage, bestWhy = preemptStage, "任务已被 Spot 抢占，优先回退至按需模板"
+			}
+			continue
+		}
 		stage, why := evaluateTemplate(t, anchor, now, state)
 		if why != "" {
 			if stage > bestStage {
@@ -490,7 +511,7 @@ func pickBestTemplate(anchor unmetJob, anchorIdx int, unmet []unmetJob, covered 
 			}
 			continue
 		}
-		cand := packOnTemplate(t, anchorIdx, unmet, covered, now, state)
+		cand := packOnTemplate(t, anchorIdx, unmet, covered, templates, now, state)
 		if !hasBest || candidateBetter(cand, best) {
 			best, hasBest = cand, true
 		}
@@ -560,7 +581,7 @@ func templateAllowsJob(t TemplateSnapshot, u unmetJob, now time.Time) bool {
 	return true
 }
 
-func packOnTemplate(t TemplateSnapshot, anchorIdx int, unmet []unmetJob, covered []bool, now time.Time, state *planState) candidatePlan {
+func packOnTemplate(t TemplateSnapshot, anchorIdx int, unmet []unmetJob, covered []bool, templates []TemplateSnapshot, now time.Time, state *planState) candidatePlan {
 	nr := templateRunner(t)
 	simRepo := maps.Clone(state.repoRunning)
 	simMatrix := maps.Clone(state.matrixRunning)
@@ -584,6 +605,9 @@ func packOnTemplate(t TemplateSnapshot, anchorIdx int, unmet []unmetJob, covered
 			continue
 		}
 		u := unmet[i]
+		if t.Spot && u.job.PreemptedCount >= 1 && hasAvailableOnDemandTemplate(u, templates, now, state) {
+			continue
+		}
 		if !templateAllowsJob(t, u, now) {
 			continue
 		}

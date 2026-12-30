@@ -594,6 +594,94 @@ func checkAttemptProfileSchema(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
+func TestSharedCacheDisksAndZoneHealthSchema(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.Pool(t)
+	ctx := t.Context()
+
+	var idxExists bool
+	if err := pool.QueryRow(ctx, `SELECT exists(
+		SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'cloud_cache_disks_idle_pool_lookup'
+	)`).Scan(&idxExists); err != nil {
+		t.Fatalf("查询索引 cloud_cache_disks_idle_pool_lookup：%v", err)
+	}
+	if !idxExists {
+		t.Fatal("缺少迁移索引 cloud_cache_disks_idle_pool_lookup")
+	}
+
+	var provID, tplID, instID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind, credentials_hint)
+		VALUES ('gcp-m3-schema', 'gcp', 'wif:test') RETURNING id`).Scan(&provID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, platforms, cpu, memory_bytes, cache_disk_enabled, cache_disk_size_gb)
+		VALUES ($1, 'tpl-m3-schema', '{linux/amd64}', 4, 8589934592, true, 100) RETURNING id`, provID).Scan(&tplID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_instances (provider_id, template_id, name, state)
+		VALUES ($1, $2, 'inst-m3-schema', 'booting') RETURNING id`, provID, tplID).Scan(&instID); err != nil {
+		t.Fatal(err)
+	}
+
+	var archKey string
+	var lastRepoID *int64
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, state)
+		VALUES ($1, $2, 'disk-m3-default', 'us-central1-a', 'ref-m3-1', 100, 'idle')
+		RETURNING arch_key, last_repo_id`, provID, tplID).Scan(&archKey, &lastRepoID); err != nil {
+		t.Fatal(err)
+	}
+	if archKey != "" || lastRepoID != nil {
+		t.Fatalf("cloud_cache_disks 新列默认值不符：arch_key=%q last_repo_id=%v", archKey, lastRepoID)
+	}
+
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, arch_key, last_repo_id, state)
+		VALUES ($1, $2, 'disk-m3-val', 'us-central1-a', 'ref-m3-2', 100, 'linux/amd64', 42, 'idle')
+		RETURNING arch_key, last_repo_id`, provID, tplID).Scan(&archKey, &lastRepoID); err != nil {
+		t.Fatal(err)
+	}
+	if archKey != "linux/amd64" || lastRepoID == nil || *lastRepoID != 42 {
+		t.Fatalf("cloud_cache_disks 写入新列读回不符：arch_key=%q last_repo_id=%v", archKey, lastRepoID)
+	}
+
+	// cloud_zone_health 默认值、CHECK 约束、主键与级联删除校验。
+	var stockout, preempt, success int
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_zone_health (provider_id, template_id, zone)
+		VALUES ($1, $2, 'us-central1-a')
+		RETURNING stockout_count, preempt_count, success_count`, provID, tplID).Scan(&stockout, &preempt, &success); err != nil {
+		t.Fatal(err)
+	}
+	if stockout != 0 || preempt != 0 || success != 0 {
+		t.Fatalf("cloud_zone_health 默认计数不符：stockout=%d preempt=%d success=%d", stockout, preempt, success)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO cloud_zone_health (provider_id, template_id, zone)
+		VALUES ($1, $2, 'us-central1-a')`, provID, tplID); !isPGCode(err, "23505") {
+		t.Fatalf("cloud_zone_health 重复主键应触发 23505，实际：%v", err)
+	}
+	for _, tc := range []struct{ name, sql string }{
+		{"负 stockout_count", `INSERT INTO cloud_zone_health (provider_id, template_id, zone, stockout_count) VALUES ($1, $2, 'z-neg-s', -1)`},
+		{"负 preempt_count", `INSERT INTO cloud_zone_health (provider_id, template_id, zone, preempt_count) VALUES ($1, $2, 'z-neg-p', -1)`},
+		{"负 success_count", `INSERT INTO cloud_zone_health (provider_id, template_id, zone, success_count) VALUES ($1, $2, 'z-neg-ok', -1)`},
+	} {
+		if _, err := pool.Exec(ctx, tc.sql, provID, tplID); !isPGCode(err, "23514") {
+			t.Errorf("%s 应触发 CHECK 违例 23514，实际：%v", tc.name, err)
+		}
+	}
+
+	if _, err := pool.Exec(ctx, `DELETE FROM cloud_instances WHERE id=$1`, instID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM cloud_templates WHERE id=$1`, tplID); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM cloud_zone_health WHERE provider_id=$1 AND template_id=$2`, provID, tplID).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("删除 cloud_templates 后 cloud_zone_health 应级联清空，残留 %d 行", remaining)
+	}
+}
+
 func isPGCode(err error, code string) bool {
 	pe, ok := errors.AsType[*pgconn.PgError](err)
 	return ok && pe.Code == code

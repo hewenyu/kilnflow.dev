@@ -359,6 +359,8 @@ message JobSpec {
   reserved "ai_review", "ai_develop";
   // Windows 宿主机声明式 MSVC 开发环境激活（vswhere / vcvarsall.bat）。
   MSVC msvc = 29;
+  // Server 是否支持 AppendLog 的 zstd 压缩传输（旧版 Server 为 false）。
+  bool log_compression_zstd = 30;
 }
 
 message MSVC {
@@ -493,6 +495,8 @@ message AppendLogRequest {
   AttemptRef ref = 1;
   int64 offset = 2;
   bytes data = 3;
+  // 载荷压缩算法：空字符串为原文，"zstd" 为 zstd 压缩；offset 始终为未压缩逻辑字节偏移。
+  string compression = 4;
 }
 
 message AppendLogResponse {
@@ -521,6 +525,8 @@ message PrepareUploadResponse {
   repeated UploadTarget uploads = 1;
   // 分片上传的单片字节上限；0 表示仅支持整文件 PUT。
   int64 chunk_size = 2;
+  // Server CAS 端点是否支持 Content-Encoding: zstd 上传压缩（旧版 Server 为 false）。
+  bool supports_zstd = 3;
 }
 
 message PrepareDownloadRequest {

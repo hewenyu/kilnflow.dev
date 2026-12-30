@@ -50,6 +50,8 @@ const (
 	diskInUseCooldown        = 15 * time.Second
 	cacheDiskNamePrefix      = "kiln-cache-"
 	cacheDiskReuseRetrySlack = 3
+	zoneStockoutPenalty      = 2
+	zonePreemptPenalty       = 3
 )
 
 // ControllerConfig 是弹性伸缩控制器的运行参数，零值字段均取默认配置。
@@ -618,6 +620,39 @@ func fastIdleDecision(
 	return reclaimNone, ""
 }
 
+func templateArchKey(platforms []string) string {
+	if len(platforms) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(platforms[0])
+}
+
+type cacheDiskPoolKey struct {
+	providerID       int64
+	archKey          string
+	diskType         string
+	sizeGB           int
+	legacyTemplateID int64
+}
+
+func cacheDiskPoolKeyForDisk(d CloudCacheDisk) cacheDiskPoolKey {
+	archKey := strings.TrimSpace(d.ArchKey)
+	if archKey == "" {
+		return cacheDiskPoolKey{
+			providerID:       d.ProviderID,
+			diskType:         d.DiskType,
+			sizeGB:           d.SizeGB,
+			legacyTemplateID: d.TemplateID,
+		}
+	}
+	return cacheDiskPoolKey{
+		providerID: d.ProviderID,
+		archKey:    archKey,
+		diskType:   d.DiskType,
+		sizeGB:     d.SizeGB,
+	}
+}
+
 func (c *Controller) parseTemplateCacheConfig(provKind string, raw json.RawMessage) cloud.TemplateCacheConfig {
 	drv, _ := c.registry.Get(cloud.Kind(provKind))
 	return cloud.ParseTemplateCacheConfig(drv, raw)
@@ -632,6 +667,97 @@ func (c *Controller) cacheDiskMatchesTemplate(disk CloudCacheDisk, tpl CloudTemp
 		return false
 	}
 	return slices.Contains(cfg.Zones, disk.Zone)
+}
+
+func (c *Controller) cacheDiskMatchesPool(disk CloudCacheDisk, cfgMaps *providerMaps) bool {
+	archKey := strings.TrimSpace(disk.ArchKey)
+	if archKey == "" {
+		tpl, hasTpl := cfgMaps.tplByID[disk.TemplateID]
+		provKind := ""
+		if hasTpl {
+			if prov, ok := cfgMaps.provByID[tpl.ProviderID]; ok {
+				provKind = prov.Kind
+			}
+		}
+		return c.cacheDiskMatchesTemplate(disk, tpl, hasTpl, provKind)
+	}
+	prov, ok := cfgMaps.provByID[disk.ProviderID]
+	if !ok {
+		return false
+	}
+	for _, tpl := range cfgMaps.templates {
+		if tpl.ProviderID != disk.ProviderID || !tpl.CacheDiskEnabled || tpl.CacheDiskSizeGB != disk.SizeGB {
+			continue
+		}
+		if templateArchKey(tpl.Platforms) != archKey {
+			continue
+		}
+		cfg := c.parseTemplateCacheConfig(prov.Kind, tpl.ProviderConfig)
+		if disk.DiskType == cfg.DiskType && slices.Contains(cfg.Zones, disk.Zone) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Controller) cacheDiskPoolCap(key cacheDiskPoolKey, cfgMaps *providerMaps) int {
+	prov, ok := cfgMaps.provByID[key.providerID]
+	if !ok {
+		return 0
+	}
+	provCap := max(prov.MaxInstances, 0)
+	if key.legacyTemplateID > 0 {
+		tpl, hasTpl := cfgMaps.tplByID[key.legacyTemplateID]
+		if !hasTpl || tpl.ProviderID != key.providerID || !tpl.CacheDiskEnabled {
+			return 0
+		}
+		return min(max(tpl.MaxInstances, 0), provCap)
+	}
+	total := 0
+	for _, tpl := range cfgMaps.templates {
+		if tpl.ProviderID != key.providerID || !tpl.CacheDiskEnabled || tpl.CacheDiskSizeGB != key.sizeGB {
+			continue
+		}
+		if templateArchKey(tpl.Platforms) != key.archKey {
+			continue
+		}
+		cfg := c.parseTemplateCacheConfig(prov.Kind, tpl.ProviderConfig)
+		if cfg.DiskType != key.diskType {
+			continue
+		}
+		total += max(tpl.MaxInstances, 0)
+	}
+	return min(total, provCap)
+}
+
+func zoneFailureScore(h ZoneHealth, cutoff time.Time) int {
+	score := 0
+	if h.StockoutCount > 0 && h.LastStockoutAt != nil && !h.LastStockoutAt.Before(cutoff) {
+		score += h.StockoutCount * zoneStockoutPenalty
+	}
+	if h.PreemptCount > 0 && h.LastPreemptAt != nil && !h.LastPreemptAt.Before(cutoff) {
+		score += h.PreemptCount * zonePreemptPenalty
+	}
+	return score
+}
+
+func sortZonesByHealth(zones []string, health []ZoneHealth, now time.Time) []string {
+	if len(zones) <= 1 || len(health) == 0 {
+		return slices.Clone(zones)
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cutoff := now.Add(-zoneHealthWindow)
+	scores := make(map[string]int, len(health))
+	for _, h := range health {
+		scores[h.Zone] = zoneFailureScore(h, cutoff)
+	}
+	sorted := slices.Clone(zones)
+	slices.SortStableFunc(sorted, func(a, b string) int {
+		return cmp.Compare(scores[a], scores[b])
+	})
+	return sorted
 }
 
 func orphanCreatingDisks(disks []CloudCacheDisk, active []CloudInstance) []CloudCacheDisk {
@@ -950,6 +1076,11 @@ func (p *reconcilePass) deleteAndFinalizeInstance(ctx context.Context, cfgMaps *
 		return stateChanged, err
 	}
 	stateChanged = true
+	if finalInst.TerminationReason == reasonPreempted && finalInst.Zone != "" {
+		if zerr := p.store.RecordZonePreempt(ctx, finalInst.ProviderID, finalInst.TemplateID, finalInst.Zone, p.c.now()); zerr != nil {
+			p.c.log.Warn("记录可用区抢占健康度失败", "provider_id", finalInst.ProviderID, "template_id", finalInst.TemplateID, "zone", finalInst.Zone, "err", zerr)
+		}
+	}
 	p.c.log.Info("已回收并销毁云端实例", "instance", finalInst.Name, "reason", finalInst.TerminationReason, "jobs_executed", finalInst.JobsExecuted)
 	return stateChanged, p.reportInstanceUsage(ctx, cfgMaps, *finalInst)
 }
@@ -966,14 +1097,7 @@ func (p *reconcilePass) prepareAttachedDiskForFinalize(ctx context.Context, cfgM
 		resolved, rerr := p.resolveCreatingDiskOnTermination(ctx, cfgMaps, attachedDisk, "实例终止时缓存盘未完成挂载确认")
 		return resolved, false, rerr
 	}
-	tpl, hasTpl := cfgMaps.tplByID[attachedDisk.TemplateID]
-	provKind := ""
-	if hasTpl {
-		if prov, ok := cfgMaps.provByID[tpl.ProviderID]; ok {
-			provKind = prov.Kind
-		}
-	}
-	return true, p.c.cacheDiskMatchesTemplate(*attachedDisk, tpl, hasTpl, provKind), nil
+	return true, p.c.cacheDiskMatchesPool(*attachedDisk, cfgMaps), nil
 }
 
 func (p *reconcilePass) resolveCreatingDiskOnTermination(ctx context.Context, cfgMaps *providerMaps, disk *CloudCacheDisk, reason string) (bool, error) {
@@ -1023,38 +1147,29 @@ func (p *reconcilePass) reconcileCacheDiskPolicy(ctx context.Context) error {
 	}
 
 	var errs []error
-	tplCount := map[int64]int{}
-	tplIdle := map[int64][]CloudCacheDisk{}
+	poolCount := map[cacheDiskPoolKey]int{}
+	poolIdle := map[cacheDiskPoolKey][]CloudCacheDisk{}
 
 	for _, d := range disks {
+		key := cacheDiskPoolKeyForDisk(d)
 		switch d.State {
 		case CacheDiskCreating, CacheDiskAttached:
-			tplCount[d.TemplateID]++
+			poolCount[key]++
 		case CacheDiskIdle:
-			tpl, hasTpl := cfgMaps.tplByID[d.TemplateID]
-			provKind := ""
-			if hasTpl {
-				if prov, ok := cfgMaps.provByID[tpl.ProviderID]; ok {
-					provKind = prov.Kind
-				}
-			}
-			if !p.c.cacheDiskMatchesTemplate(d, tpl, hasTpl, provKind) {
-				if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, "模板缓存盘配置不匹配，标记销毁"); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
+			if !p.c.cacheDiskMatchesPool(d, cfgMaps) {
+				if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, "缓存盘池配置不匹配，标记销毁"); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
 					errs = append(errs, merr)
 				}
 				continue
 			}
-			tplCount[d.TemplateID]++
-			tplIdle[d.TemplateID] = append(tplIdle[d.TemplateID], d)
+			poolCount[key]++
+			poolIdle[key] = append(poolIdle[key], d)
 		}
 	}
 
-	for tplID, idleDisks := range tplIdle {
-		tpl, hasTpl := cfgMaps.tplByID[tplID]
-		if !hasTpl {
-			continue
-		}
-		excess := tplCount[tplID] - max(tpl.MaxInstances, 0)
+	for key, idleDisks := range poolIdle {
+		capLimit := p.c.cacheDiskPoolCap(key, cfgMaps)
+		excess := poolCount[key] - capLimit
 		if excess <= 0 {
 			continue
 		}
@@ -1069,11 +1184,14 @@ func (p *reconcilePass) reconcileCacheDiskPolicy(ctx context.Context) error {
 		})
 		for i := range min(excess, len(idleDisks)) {
 			d := idleDisks[i]
-			if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, "超出模板缓存盘数量上限，按最近使用时间淘汰"); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
+			if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, "超出缓存盘池数量上限，按最近使用时间淘汰"); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
 				errs = append(errs, merr)
 				continue
 			}
-			p.c.log.Info("缓存数据盘超出模板上限，标记销毁", "disk", d.Name, "template", tpl.Name, "zone", d.Zone, "last_used_at", d.LastUsedAt)
+			p.c.log.Info("缓存数据盘超出共享池上限，标记销毁",
+				"disk", d.Name, "provider_id", key.providerID, "arch_key", key.archKey,
+				"disk_type", key.diskType, "size_gb", key.sizeGB, "pool_cap", capLimit,
+				"zone", d.Zone, "last_used_at", d.LastUsedAt)
 		}
 	}
 	return errors.Join(errs...)
@@ -1280,9 +1398,13 @@ func (p *reconcilePass) scaleUp(ctx context.Context) error {
 	if len(planOut.Actions) == 0 {
 		return nil
 	}
+	jobRepoByID := make(map[int64]int64, len(planIn.PendingJobs))
+	for _, pj := range planIn.PendingJobs {
+		jobRepoByID[pj.ID] = pj.RepoID
+	}
 	var errs []error
 	for _, act := range planOut.Actions {
-		if err := p.executeScaleAction(ctx, cfgMaps, act); err != nil {
+		if err := p.executeScaleAction(ctx, cfgMaps, act, jobRepoByID); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -1580,6 +1702,11 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 		}
 	}
 
+	preemptedCount, err := p.loadJobPreemptedCounts(ctx, jobs)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+
 	pending = make([]PendingJob, 0, len(jobs))
 	for _, j := range jobs {
 		queuedAt := j.CreatedAt
@@ -1592,24 +1719,100 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 			matrixMax[MatrixKey{RunID: j.RunID, Group: group}] = j.Spec.MaxParallel
 		}
 		pending = append(pending, PendingJob{
-			ID:          j.ID,
-			RepoID:      repoOf[j.RunID],
-			RunID:       j.RunID,
-			MatrixGroup: group,
-			Priority:    j.Priority,
-			CreatedAt:   j.CreatedAt,
-			QueuedAt:    queuedAt,
-			Req:         scheduler.RequirementsOf(j),
+			ID:             j.ID,
+			RepoID:         repoOf[j.RunID],
+			RunID:          j.RunID,
+			MatrixGroup:    group,
+			Priority:       j.Priority,
+			PreemptedCount: preemptedCount[j.ID],
+			CreatedAt:      j.CreatedAt,
+			QueuedAt:       queuedAt,
+			Req:            scheduler.RequirementsOf(j),
 		})
 	}
 	return pending, repoRunning, repoMax, matrixRunning, matrixMax, nil
+}
+
+func (p *reconcilePass) loadJobPreemptedCounts(ctx context.Context, jobs []*cistore.Job) (map[int64]int, error) {
+	counts := make(map[int64]int, len(jobs))
+	if len(jobs) == 0 {
+		return counts, nil
+	}
+	jobIDs := make([]int64, 0, len(jobs))
+	for _, j := range jobs {
+		jobIDs = append(jobIDs, j.ID)
+	}
+	rows, err := p.conn.Query(ctx, `SELECT job_id, count(*)
+		FROM attempts
+		WHERE job_id=ANY($1) AND error_class='infra.preempted'
+		GROUP BY job_id`, jobIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var jobID int64
+		var n int
+		if err := rows.Scan(&jobID, &n); err != nil {
+			return nil, err
+		}
+		counts[jobID] = n
+	}
+	return counts, rows.Err()
 }
 
 func matrixGroupKey(rerun int, jobName string) string {
 	return fmt.Sprintf("%d:%s", rerun, jobName)
 }
 
-func (p *reconcilePass) executeScaleAction(ctx context.Context, cfgMaps *providerMaps, act ScaleAction) error {
+func preferRepoForAction(act ScaleAction, idx int, jobRepoByID map[int64]int64) int64 {
+	if len(act.JobIDs) == 0 {
+		return 0
+	}
+	if idx < len(act.JobIDs) {
+		return jobRepoByID[act.JobIDs[idx]]
+	}
+	return jobRepoByID[act.JobIDs[0]]
+}
+
+func (p *reconcilePass) sortedCandidateZones(ctx context.Context, providerID, templateID int64, zones []string) []string {
+	if len(zones) <= 1 {
+		return slices.Clone(zones)
+	}
+	health, err := p.store.ListZoneHealth(ctx, providerID, templateID)
+	if err != nil {
+		p.c.log.Warn("读取可用区健康度失败，回退模板原序", "provider_id", providerID, "template_id", templateID, "err", err)
+		return slices.Clone(zones)
+	}
+	return sortZonesByHealth(zones, health, p.c.now())
+}
+
+func (p *reconcilePass) recordZonesStockout(ctx context.Context, providerID, templateID int64, zones []string) {
+	now := p.c.now()
+	for _, z := range zones {
+		if strings.TrimSpace(z) == "" {
+			continue
+		}
+		if err := p.store.RecordZoneStockout(ctx, providerID, templateID, z, now); err != nil {
+			p.c.log.Warn("记录可用区缺货健康度失败", "provider_id", providerID, "template_id", templateID, "zone", z, "err", err)
+		}
+	}
+}
+
+func (p *reconcilePass) recordZoneCreateSuccess(ctx context.Context, providerID, templateID int64, attemptedZones []string, chosenZone string) {
+	now := p.c.now()
+	if idx := slices.Index(attemptedZones, chosenZone); idx > 0 {
+		p.recordZonesStockout(ctx, providerID, templateID, attemptedZones[:idx])
+	}
+	if strings.TrimSpace(chosenZone) == "" {
+		return
+	}
+	if err := p.store.RecordZoneSuccess(ctx, providerID, templateID, chosenZone, now); err != nil {
+		p.c.log.Warn("记录可用区成功健康度失败", "provider_id", providerID, "template_id", templateID, "zone", chosenZone, "err", err)
+	}
+}
+
+func (p *reconcilePass) executeScaleAction(ctx context.Context, cfgMaps *providerMaps, act ScaleAction, jobRepoByID map[int64]int64) error {
 	prov, ok := cfgMaps.provByID[act.ProviderID]
 	if !ok {
 		return nil
@@ -1629,18 +1832,20 @@ func (p *reconcilePass) executeScaleAction(ctx context.Context, cfgMaps *provide
 	if len(tpl.Platforms) > 0 {
 		platform = tpl.Platforms[0]
 	}
+	archKey := templateArchKey(tpl.Platforms)
 	clusterTag := p.c.providerClusterTag(prov)
 	tokenTTL := p.c.enrollTokenTTL()
 	diskProv, supportsCacheDisk := cloudProv.(cloud.CacheDiskProvider)
 	useCacheDisk := tpl.CacheDiskEnabled && supportsCacheDisk
 
-	for range act.Count {
+	for idx := range act.Count {
+		preferRepoID := preferRepoForAction(act, idx, jobRepoByID)
 		var (
 			succeeded bool
 			stepErr   error
 		)
 		if useCacheDisk {
-			succeeded, stepErr = p.createInstanceWithCacheDisk(ctx, prov, tpl, cloudProv, diskProv, platform, clusterTag, tokenTTL, act.TriggerReason)
+			succeeded, stepErr = p.createInstanceWithCacheDisk(ctx, prov, tpl, cloudProv, diskProv, platform, archKey, preferRepoID, clusterTag, tokenTTL, act.TriggerReason)
 		} else {
 			succeeded, stepErr = p.createInstanceWithoutCacheDisk(ctx, prov, tpl, cloudProv, platform, clusterTag, tokenTTL, act.TriggerReason)
 		}
@@ -1663,6 +1868,9 @@ func (p *reconcilePass) createInstanceWithoutCacheDisk(
 	tokenTTL time.Duration,
 	triggerReason string,
 ) (bool, error) {
+	tplCfg := p.c.parseTemplateCacheConfig(prov.Kind, tpl.ProviderConfig)
+	sortedZones := p.sortedCandidateZones(ctx, prov.ID, tpl.ID, tplCfg.Zones)
+
 	name := generateInstanceName(tpl.Name)
 	reqID := newUUIDv4()
 	inst, rawToken, _, err := p.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
@@ -1700,6 +1908,7 @@ func (p *reconcilePass) createInstanceWithoutCacheDisk(
 		Spot:                    tpl.Spot,
 		RequestID:               reqID,
 		TemplateConfig:          tpl.ProviderConfig,
+		CandidateZones:          sortedZones,
 		ServerURL:               p.c.cfg.PublicURL,
 		EnrollToken:             rawToken,
 		RunnerName:              name,
@@ -1714,10 +1923,14 @@ func (p *reconcilePass) createInstanceWithoutCacheDisk(
 		}
 	}
 	if createErr == nil {
+		p.recordZoneCreateSuccess(ctx, prov.ID, tpl.ID, sortedZones, res.Zone)
 		if err := p.finalizeCreatedInstance(ctx, prov, tpl, inst.ID, name, res, triggerReason, ""); err != nil {
 			return false, err
 		}
 		return true, nil
+	}
+	if cloud.IsKind(createErr, cloud.ErrStockout) || cloud.IsKind(createErr, cloud.ErrQuota) {
+		p.recordZonesStockout(ctx, prov.ID, tpl.ID, sortedZones)
 	}
 	return false, p.failCreatedInstance(ctx, prov, tpl, inst.ID, name, createErr)
 }
@@ -1736,7 +1949,9 @@ func (p *reconcilePass) createInstanceWithCacheDisk(
 	tpl CloudTemplate,
 	cloudProv cloud.Provider,
 	diskProv cloud.CacheDiskProvider,
-	platform, clusterTag string,
+	platform, archKey string,
+	preferRepoID int64,
+	clusterTag string,
 	tokenTTL time.Duration,
 	triggerReason string,
 ) (bool, error) {
@@ -1785,7 +2000,7 @@ func (p *reconcilePass) createInstanceWithCacheDisk(
 		FirstIdleTimeoutSeconds: tpl.FirstIdleTimeoutSeconds,
 		MaxLifetimeSeconds:      tpl.MaxLifetimeSeconds,
 	}
-	remainingZones := slices.Clone(tplCfg.Zones)
+	remainingZones := p.sortedCandidateZones(ctx, prov.ID, tpl.ID, tplCfg.Zones)
 	maxAttempts := len(tplCfg.Zones) + cacheDiskReuseRetrySlack
 	var lastErr error
 
@@ -1797,7 +2012,7 @@ func (p *reconcilePass) createInstanceWithCacheDisk(
 			}
 		}
 
-		disk, cerr := p.store.ClaimIdleCacheDiskForInstance(ctx, inst.ID, tpl.ID, tpl.CacheDiskSizeGB, tplCfg.DiskType, remainingZones, p.c.now())
+		disk, cerr := p.store.ClaimIdleCacheDiskForInstance(ctx, inst.ID, tpl.ID, archKey, tpl.CacheDiskSizeGB, tplCfg.DiskType, remainingZones, preferRepoID, p.c.now())
 		if cerr != nil {
 			return false, cerr
 		}
@@ -1816,7 +2031,7 @@ func (p *reconcilePass) createInstanceWithCacheDisk(
 			break
 		}
 
-		succeeded, createErr, dbErr := p.tryCreateNewCacheDisk(ctx, prov, tpl, cloudProv, diskProv, baseSpec, inst.ID, reqID, tplCfg.DiskType, remainingZones, triggerReason)
+		succeeded, createErr, dbErr := p.tryCreateNewCacheDisk(ctx, prov, tpl, cloudProv, diskProv, baseSpec, inst.ID, reqID, archKey, tplCfg.DiskType, remainingZones, triggerReason)
 		if dbErr != nil {
 			return false, dbErr
 		}
@@ -1864,6 +2079,7 @@ func (p *reconcilePass) tryReuseCacheDisk(
 		}
 	}
 	if createErr == nil {
+		p.recordZoneCreateSuccess(ctx, prov.ID, tpl.ID, spec.CandidateZones, res.Zone)
 		if err := p.finalizeCreatedInstance(ctx, prov, tpl, instID, spec.Name, res, triggerReason, disk.Name); err != nil {
 			return reuseStop, nil, err
 		}
@@ -1896,6 +2112,7 @@ func (p *reconcilePass) tryReuseCacheDisk(
 			"disk", disk.Name, "zone", disk.Zone, "err", createErr)
 		return reuseContinue, createErr, nil
 	case cloud.IsKind(createErr, cloud.ErrStockout), cloud.IsKind(createErr, cloud.ErrQuota):
+		p.recordZonesStockout(ctx, prov.ID, tpl.ID, []string{disk.Zone})
 		if rerr := p.store.ReleaseCacheDiskToIdle(ctx, disk.ID, nil, createErr.Error()); rerr != nil {
 			return reuseStop, nil, rerr
 		}
@@ -1922,7 +2139,7 @@ func (p *reconcilePass) tryCreateNewCacheDisk(
 	diskProv cloud.CacheDiskProvider,
 	baseSpec cloud.CreateSpec,
 	instID int64,
-	reqID, diskType string,
+	reqID, archKey, diskType string,
 	remainingZones []string,
 	triggerReason string,
 ) (succeeded bool, createErr, dbErr error) {
@@ -1934,6 +2151,7 @@ func (p *reconcilePass) tryCreateNewCacheDisk(
 		Name:             diskName,
 		SizeGB:           tpl.CacheDiskSizeGB,
 		DiskType:         diskType,
+		ArchKey:          archKey,
 		DiskGBMonthlyUSD: tpl.DiskGBMonthlyUSD,
 	})
 	if err != nil {
@@ -1957,6 +2175,7 @@ func (p *reconcilePass) tryCreateNewCacheDisk(
 		}
 	}
 	if createErr == nil {
+		p.recordZoneCreateSuccess(ctx, prov.ID, tpl.ID, spec.CandidateZones, res.Zone)
 		if err := p.confirmNewCacheDiskAttached(ctx, diskProv, spec.ClusterTag, newDisk.ID, spec.Name, diskName, res); err != nil {
 			return false, nil, err
 		}
@@ -1966,6 +2185,9 @@ func (p *reconcilePass) tryCreateNewCacheDisk(
 		return true, nil, nil
 	}
 
+	if cloud.IsKind(createErr, cloud.ErrStockout) || cloud.IsKind(createErr, cloud.ErrQuota) {
+		p.recordZonesStockout(ctx, prov.ID, tpl.ID, spec.CandidateZones)
+	}
 	if err := p.cleanupFailedNewDisk(ctx, diskProv, spec.ClusterTag, newDisk, createErr); err != nil {
 		return false, nil, err
 	}

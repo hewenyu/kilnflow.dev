@@ -9,6 +9,7 @@ import (
 	"time"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
+	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
 )
 
@@ -38,6 +39,8 @@ const (
 	completeTotalTimeout = 30 * time.Minute
 	// rpcAttempts 是普通 RPC 的重试次数。
 	rpcAttempts = 5
+	// minLogZstdBytes 是单次 AppendLog 尝试 zstd 压缩的最小未压缩字节数。
+	minLogZstdBytes = 1024
 )
 
 type job struct {
@@ -355,7 +358,14 @@ func (j *job) beatOnce(parent context.Context) {
 
 // appendLog 把日志追加到 Server（runnerkit.LogShipper 的 AppendFunc）。
 func (j *job) appendLog(ctx context.Context, offset int64, data []byte) (int64, error) {
-	resp, err := runnerkit.Call(ctx, j.r.c, j.r.c.RPC().AppendLog, &runnerv1.AppendLogRequest{Ref: j.spec.Ref, Offset: offset, Data: data})
+	req := &runnerv1.AppendLogRequest{Ref: j.spec.Ref, Offset: offset, Data: data}
+	if j.spec.GetLogCompressionZstd() && len(data) >= minLogZstdBytes {
+		if compressed, err := cas.CompressZstd(data); err == nil && len(compressed) < len(data) {
+			req.Data = compressed
+			req.Compression = cas.EncodingZstd
+		}
+	}
+	resp, err := runnerkit.Call(ctx, j.r.c, j.r.c.RPC().AppendLog, req)
 	if err != nil {
 		return 0, err
 	}

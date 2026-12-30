@@ -515,7 +515,7 @@ func TestJobPutObjectRefreshAlreadyUploaded(t *testing.T) {
 	fs.putBlob(data)
 	j.prog.set(runnerv1.Phase_PHASE_UPLOAD, "上传产物")
 	j.prog.planUpload(1, int64(len(data)), 0, 0)
-	if err := j.putObject(t.Context(), expiredTarget, 16<<10, file, int64(len(data)), map[string]string{digest: "dist/bin"}); err != nil {
+	if err := j.putObject(t.Context(), expiredTarget, 16<<10, false, file, int64(len(data)), map[string]string{digest: "dist/bin"}); err != nil {
 		t.Fatalf("续签发现 Server 已有对象时应直接完成：%v", err)
 	}
 	if s := j.prog.snapshot(); s.GetFilesDone() != 1 || s.GetBytesDone() != int64(len(data)) {
@@ -530,7 +530,7 @@ func TestJobPutObjectRefreshAlreadyUploaded(t *testing.T) {
 	err := j.putObject(t.Context(), &runnerv1.UploadTarget{
 		Digest: missingDigest,
 		Url:    "/cas/" + missingDigest + "?sig=expired",
-	}, 16<<10, missingFile, int64(len(missingData)), nil)
+	}, 16<<10, false, missingFile, int64(len(missingData)), nil)
 	if err == nil {
 		t.Fatal("Runner 已吊销时续签上传应返回错误")
 	}

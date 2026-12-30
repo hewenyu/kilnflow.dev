@@ -342,3 +342,343 @@ func TestCASChunkedUploadRejectionsAndCleanup(t *testing.T) {
 		t.Fatal("被拒绝的对象不应存在于存储中")
 	}
 }
+
+func assertNoCASTempFiles(t *testing.T, store *cas.FSStore) {
+	t.Helper()
+	var temps []string
+	if err := store.Walk(t.Context(), func(o cas.Object) error {
+		if o.Digest == "" {
+			temps = append(temps, o.Path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(temps) != 0 {
+		for _, p := range temps {
+			_ = os.Remove(p)
+		}
+		t.Fatalf("存储中残留临时文件：%v", temps)
+	}
+}
+
+func TestCASZstdPutAndGetRoundTrip(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+
+	payload := bytes.Repeat([]byte("kiln-cas-zstd-put-get-payload-"), 512)
+	digest := cas.Digest(payload)
+	comp, err := cas.CompressZstd(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	putURL := srv.URL + s.keys.CASURL(auth.CASOpPut, digest, time.Minute)
+	getURL := srv.URL + s.keys.CASURL(auth.CASOpGet, digest, time.Minute)
+
+	// 未知 Content-Encoding 返回 415
+	badEnc := send(t, http.MethodPut, putURL, bytes.NewReader(payload), map[string]string{
+		"Content-Encoding": "gzip",
+	})
+	if badEnc.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("未知 Content-Encoding PUT = %d，期望 415", badEnc.Code)
+	}
+
+	// zstd 整包 PUT 成功，落盘与 blobs.size 均为原始未压缩字节
+	putResp := send(t, http.MethodPut, putURL, bytes.NewReader(comp), map[string]string{
+		"Content-Type":     "application/octet-stream",
+		"Content-Encoding": cas.EncodingZstd,
+	})
+	if putResp.Code != http.StatusCreated {
+		t.Fatalf("zstd PUT = %d：%s", putResp.Code, putResp.Body)
+	}
+	var dbSize int64
+	if err := s.db.QueryRow(t.Context(), `SELECT size FROM blobs WHERE digest=$1`, digest).Scan(&dbSize); err != nil || dbSize != int64(len(payload)) {
+		t.Fatalf("blobs.size = (%d, %v)，期望 %d", dbSize, err, len(payload))
+	}
+
+	// identity 编码 PUT 兼容原逻辑
+	small := []byte("small-identity-blob")
+	smallDigest := cas.Digest(small)
+	smallPutURL := srv.URL + s.keys.CASURL(auth.CASOpPut, smallDigest, time.Minute)
+	smallGetURL := srv.URL + s.keys.CASURL(auth.CASOpGet, smallDigest, time.Minute)
+	idResp := send(t, http.MethodPut, smallPutURL, bytes.NewReader(small), map[string]string{
+		"Content-Encoding": cas.EncodingIdentity,
+	})
+	if idResp.Code != http.StatusCreated {
+		t.Fatalf("identity PUT = %d：%s", idResp.Code, idResp.Body)
+	}
+
+	// GET 带 Accept-Encoding: zstd 且对象 >= 4 KiB：流式 zstd 返回并设 Vary
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, getURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept-Encoding", cas.EncodingZstd)
+	dlResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusOK || dlResp.Header.Get("Content-Encoding") != cas.EncodingZstd || dlResp.Header.Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("zstd GET 响应异常：status=%d, header=%v", dlResp.StatusCode, dlResp.Header)
+	}
+	zr, err := cas.NewBoundedZstdReader(dlResp.Body, int64(len(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	got, err := io.ReadAll(zr)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("zstd GET 解压后不匹配：err=%v, len=%d", err, len(got))
+	}
+
+	// 旧客户端不带 zstd 或显式 q=0：原样返回
+	for _, ae := range []string{"identity", "zstd;q=0"} {
+		plainReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, getURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plainReq.Header.Set("Accept-Encoding", ae)
+		plainResp, err := http.DefaultClient.Do(plainReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plainBytes, rerr := io.ReadAll(plainResp.Body)
+		_ = plainResp.Body.Close()
+		if rerr != nil || plainResp.StatusCode != http.StatusOK || plainResp.Header.Get("Content-Encoding") != "" || !bytes.Equal(plainBytes, payload) {
+			t.Fatalf("Accept-Encoding=%q GET = (%d, ce=%q, len=%d, err=%v)", ae, plainResp.StatusCode, plainResp.Header.Get("Content-Encoding"), len(plainBytes), rerr)
+		}
+	}
+
+	// 小于 4 KiB 对象即使带 Accept-Encoding: zstd 也原样返回
+	smallReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, smallGetURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smallReq.Header.Set("Accept-Encoding", cas.EncodingZstd)
+	smallResp, err := http.DefaultClient.Do(smallReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smallGot, rerr := io.ReadAll(smallResp.Body)
+	_ = smallResp.Body.Close()
+	if rerr != nil || smallResp.Header.Get("Content-Encoding") != "" || !bytes.Equal(smallGot, small) {
+		t.Fatalf("小对象 GET 不应压缩：ce=%q, len=%d, err=%v", smallResp.Header.Get("Content-Encoding"), len(smallGot), rerr)
+	}
+
+	// HEAD 带 Accept-Encoding: zstd 返回原始 Content-Length 且不压缩
+	headResp := send(t, http.MethodHead, getURL, nil, map[string]string{
+		"Accept-Encoding": cas.EncodingZstd,
+	})
+	if headResp.Code != http.StatusOK || headResp.Header.Get("Content-Encoding") != "" || headResp.Header.Get("Content-Length") != strconv.Itoa(len(payload)) {
+		t.Fatalf("HEAD 响应异常：code=%d, header=%v", headResp.Code, headResp.Header)
+	}
+}
+
+func TestCASZstdChunkedUploadAndResume(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+
+	chunk1 := bytes.Repeat([]byte("chunk-1-compressible-"), 512)
+	chunk2 := []byte("chunk-2-plain-middle")
+	chunk3 := bytes.Repeat([]byte("chunk-3-compressible-"), 512)
+	payload := append(append(append([]byte(nil), chunk1...), chunk2...), chunk3...)
+	total := int64(len(payload))
+	digest := cas.Digest(payload)
+	putURL := srv.URL + s.keys.CASURL(auth.CASOpPut, digest, time.Minute)
+
+	start := send(t, http.MethodPost, putURL, nil, map[string]string{
+		cas.HeaderUploadLength: strconv.FormatInt(total, 10),
+	})
+	if start.Code != http.StatusCreated {
+		t.Fatalf("POST = %d：%s", start.Code, start.Body)
+	}
+	sessionURL := putURL + "&" + cas.UploadQueryParam + "=" + start.Header.Get(cas.HeaderUploadID)
+
+	comp1, err := cas.CompressZstd(chunk1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1 := send(t, http.MethodPatch, sessionURL, bytes.NewReader(comp1), map[string]string{
+		"Content-Encoding":     cas.EncodingZstd,
+		cas.HeaderUploadOffset: "0",
+	})
+	if r1.Code != http.StatusOK || r1.Header.Get(cas.HeaderUploadOffset) != strconv.Itoa(len(chunk1)) {
+		t.Fatalf("第 1 片 zstd PATCH = %d, header=%v：%s", r1.Code, r1.Header, r1.Body)
+	}
+
+	// HEAD 查询的偏移必须是未压缩逻辑字节偏移
+	head := send(t, http.MethodHead, sessionURL, nil, nil)
+	if head.Code != http.StatusOK || head.Header.Get(cas.HeaderUploadOffset) != strconv.Itoa(len(chunk1)) || head.Header.Get(cas.HeaderUploadLength) != strconv.FormatInt(total, 10) {
+		t.Fatalf("HEAD = %d, header=%v", head.Code, head.Header)
+	}
+
+	// 第 2 片以未压缩方式上传，验证同一会话内混发压缩与未压缩分片
+	r2 := send(t, http.MethodPatch, sessionURL, bytes.NewReader(chunk2), map[string]string{
+		cas.HeaderUploadOffset: strconv.Itoa(len(chunk1)),
+	})
+	off2 := len(chunk1) + len(chunk2)
+	if r2.Code != http.StatusOK || r2.Header.Get(cas.HeaderUploadOffset) != strconv.Itoa(off2) {
+		t.Fatalf("第 2 片原文 PATCH = %d, header=%v：%s", r2.Code, r2.Header, r2.Body)
+	}
+
+	// 第 3 片再次使用 zstd 完成提交
+	comp3, err := cas.CompressZstd(chunk3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r3 := send(t, http.MethodPatch, sessionURL, bytes.NewReader(comp3), map[string]string{
+		"Content-Encoding":     cas.EncodingZstd,
+		cas.HeaderUploadOffset: strconv.Itoa(off2),
+	})
+	if r3.Code != http.StatusCreated || r3.Header.Get(cas.HeaderUploadComplete) != cas.UploadCompleteValue || r3.Header.Get(cas.HeaderUploadOffset) != strconv.FormatInt(total, 10) {
+		t.Fatalf("第 3 片 zstd PATCH = %d, header=%v：%s", r3.Code, r3.Header, r3.Body)
+	}
+
+	rc, size, err := s.cas.Get(t.Context(), digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil || size != total || !bytes.Equal(got, payload) {
+		t.Fatalf("最终落盘校验失败：size=%d, len=%d, err=%v", size, len(got), err)
+	}
+	assertNoCASTempFiles(t, s.cas)
+}
+
+func TestCASZstdRejectionsAndTempCleanup(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+
+	payload := bytes.Repeat([]byte("valid-zstd-target-"), 512)
+	total := int64(len(payload))
+	digest := cas.Digest(payload)
+	putURL := srv.URL + s.keys.CASURL(auth.CASOpPut, digest, time.Minute)
+
+	tamperedComp, err := cas.CompressZstd(bytes.Repeat([]byte("wrong-content-"), 512))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// PUT 拒绝损坏流、空流、sha256 不匹配
+	for _, tc := range []struct {
+		name string
+		body []byte
+		want int
+	}{
+		{name: "PUT 损坏 zstd 流", body: []byte("corrupt-zstd-bytes"), want: http.StatusBadRequest},
+		{name: "PUT 空 zstd 体", body: nil, want: http.StatusBadRequest},
+		{name: "PUT 解压后摘要不符", body: tamperedComp, want: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := send(t, http.MethodPut, putURL, bytes.NewReader(tc.body), map[string]string{
+				"Content-Encoding": cas.EncodingZstd,
+			})
+			if resp.Code != tc.want {
+				t.Fatalf("%s = %d，期望 %d：%s", tc.name, resp.Code, tc.want, resp.Body)
+			}
+		})
+	}
+
+	// 构造超出声明长度的压缩炸弹（声明 total，实际解压 2 MiB 全零）
+	bomb, err := cas.CompressZstd(make([]byte, 2<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongSameLen := make([]byte, total)
+	wrongSameLenComp, err := cas.CompressZstd(wrongSameLen)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// PATCH 未知编码返回 415
+	st415 := send(t, http.MethodPost, putURL, nil, map[string]string{
+		cas.HeaderUploadLength: strconv.FormatInt(total, 10),
+	})
+	if st415.Code != http.StatusCreated {
+		t.Fatalf("POST = %d", st415.Code)
+	}
+	id415 := st415.Header.Get(cas.HeaderUploadID)
+	u415 := putURL + "&" + cas.UploadQueryParam + "=" + id415
+	resp415 := send(t, http.MethodPatch, u415, bytes.NewReader(payload), map[string]string{
+		"Content-Encoding":     "br",
+		cas.HeaderUploadOffset: "0",
+	})
+	if resp415.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("未知编码 PATCH = %d，期望 415", resp415.Code)
+	}
+	if err := s.cas.AbortUpload(t.Context(), digest, id415); err != nil {
+		t.Fatal(err)
+	}
+
+	// PATCH 损坏 zstd 流、超出声明长度的压缩炸弹、解压后 sha256 不匹配：全部拒绝并清理临时文件
+	for _, tc := range []struct {
+		name       string
+		body       []byte
+		wantStatus int
+	}{
+		{name: "PATCH 损坏 zstd 流", body: []byte("corrupt-chunk"), wantStatus: http.StatusBadRequest},
+		{name: "PATCH 超 Upload-Length 压缩炸弹", body: bomb, wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "PATCH 解压后 sha256 不匹配", body: wrongSameLenComp, wantStatus: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := send(t, http.MethodPost, putURL, nil, map[string]string{
+				cas.HeaderUploadLength: strconv.FormatInt(total, 10),
+			})
+			if st.Code != http.StatusCreated {
+				t.Fatalf("POST = %d", st.Code)
+			}
+			u := putURL + "&" + cas.UploadQueryParam + "=" + st.Header.Get(cas.HeaderUploadID)
+			resp := send(t, http.MethodPatch, u, bytes.NewReader(tc.body), map[string]string{
+				"Content-Encoding":     cas.EncodingZstd,
+				cas.HeaderUploadOffset: "0",
+			})
+			if resp.Code != tc.wantStatus {
+				t.Fatalf("%s = %d，期望 %d：%s", tc.name, resp.Code, tc.wantStatus, resp.Body)
+			}
+			if resp.Header.Get(cas.HeaderUploadOffset) != "" {
+				t.Fatalf("%s 不应返回可续传 Upload-Offset：%v", tc.name, resp.Header)
+			}
+			if head := send(t, http.MethodHead, u, nil, nil); head.Code != http.StatusNotFound {
+				t.Fatalf("%s 拒绝后临时会话未清理：HEAD = %d", tc.name, head.Code)
+			}
+		})
+	}
+
+	// 声明超过单片上限（128 MiB）的对象，单片发送 65 MiB 压缩炸弹：在单片上限 64 MiB+1 处立即 413 拒收并清理临时文件
+	bigTotal := int64(128 << 20)
+	bigBomb, err := cas.CompressZstd(make([]byte, cas.MaxChunkSize+4096))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stBig := send(t, http.MethodPost, putURL, nil, map[string]string{
+		cas.HeaderUploadLength: strconv.FormatInt(bigTotal, 10),
+	})
+	if stBig.Code != http.StatusCreated {
+		t.Fatalf("大对象 POST = %d", stBig.Code)
+	}
+	uBig := putURL + "&" + cas.UploadQueryParam + "=" + stBig.Header.Get(cas.HeaderUploadID)
+	respBig := send(t, http.MethodPatch, uBig, bytes.NewReader(bigBomb), map[string]string{
+		"Content-Encoding":     cas.EncodingZstd,
+		cas.HeaderUploadOffset: "0",
+	})
+	if respBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("超单片上限压缩炸弹 = %d，期望 413：%s", respBig.Code, respBig.Body)
+	}
+	if head := send(t, http.MethodHead, uBig, nil, nil); head.Code != http.StatusNotFound {
+		t.Fatalf("超单片上限炸弹拒绝后临时会话未清理：HEAD = %d", head.Code)
+	}
+
+	if has, err := s.cas.Has(t.Context(), digest); err != nil || has {
+		t.Fatalf("被拒绝的对象不应落盘：has=%v, err=%v", has, err)
+	}
+	assertNoCASTempFiles(t, s.cas)
+}

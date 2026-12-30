@@ -2247,9 +2247,11 @@ type JobSpec struct {
 	// Runner 在执行 step 前建立 job 专用的临时 keychain，结束后删除（PLAN #8.10）。
 	Signing *Signing `protobuf:"bytes,26,opt,name=signing,proto3" json:"signing,omitempty"`
 	// Windows 宿主机声明式 MSVC 开发环境激活（vswhere / vcvarsall.bat）。
-	Msvc          *MSVC `protobuf:"bytes,29,opt,name=msvc,proto3" json:"msvc,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Msvc *MSVC `protobuf:"bytes,29,opt,name=msvc,proto3" json:"msvc,omitempty"`
+	// Server 是否支持 AppendLog 的 zstd 压缩传输（旧版 Server 为 false）。
+	LogCompressionZstd bool `protobuf:"varint,30,opt,name=log_compression_zstd,json=logCompressionZstd,proto3" json:"log_compression_zstd,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *JobSpec) Reset() {
@@ -2462,6 +2464,13 @@ func (x *JobSpec) GetMsvc() *MSVC {
 		return x.Msvc
 	}
 	return nil
+}
+
+func (x *JobSpec) GetLogCompressionZstd() bool {
+	if x != nil {
+		return x.LogCompressionZstd
+	}
+	return false
 }
 
 type MSVC struct {
@@ -3404,10 +3413,12 @@ func (x *HeartbeatResponse) GetLeaseExpiresAt() int64 {
 }
 
 type AppendLogRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ref           *AttemptRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
-	Offset        int64                  `protobuf:"varint,2,opt,name=offset,proto3" json:"offset,omitempty"`
-	Data          []byte                 `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Ref    *AttemptRef            `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
+	Offset int64                  `protobuf:"varint,2,opt,name=offset,proto3" json:"offset,omitempty"`
+	Data   []byte                 `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
+	// 载荷压缩算法：空字符串为原文，"zstd" 为 zstd 压缩；offset 始终为未压缩逻辑字节偏移。
+	Compression   string `protobuf:"bytes,4,opt,name=compression,proto3" json:"compression,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3461,6 +3472,13 @@ func (x *AppendLogRequest) GetData() []byte {
 		return x.Data
 	}
 	return nil
+}
+
+func (x *AppendLogRequest) GetCompression() string {
+	if x != nil {
+		return x.Compression
+	}
+	return ""
 }
 
 type AppendLogResponse struct {
@@ -3670,7 +3688,9 @@ type PrepareUploadResponse struct {
 	// 只包含 Server 上缺失的对象。
 	Uploads []*UploadTarget `protobuf:"bytes,1,rep,name=uploads,proto3" json:"uploads,omitempty"`
 	// 分片上传的单片字节上限；0 表示仅支持整文件 PUT。
-	ChunkSize     int64 `protobuf:"varint,2,opt,name=chunk_size,json=chunkSize,proto3" json:"chunk_size,omitempty"`
+	ChunkSize int64 `protobuf:"varint,2,opt,name=chunk_size,json=chunkSize,proto3" json:"chunk_size,omitempty"`
+	// Server CAS 端点是否支持 Content-Encoding: zstd 上传压缩（旧版 Server 为 false）。
+	SupportsZstd  bool `protobuf:"varint,3,opt,name=supports_zstd,json=supportsZstd,proto3" json:"supports_zstd,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3717,6 +3737,13 @@ func (x *PrepareUploadResponse) GetChunkSize() int64 {
 		return x.ChunkSize
 	}
 	return 0
+}
+
+func (x *PrepareUploadResponse) GetSupportsZstd() bool {
+	if x != nil {
+		return x.SupportsZstd
+	}
+	return false
 }
 
 type PrepareDownloadRequest struct {
@@ -4289,7 +4316,7 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"1\n" +
 	"\tToolCache\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
-	"\x03env\x18\x02 \x01(\tR\x03env\"\xaa\t\n" +
+	"\x03env\x18\x02 \x01(\tR\x03env\"\xdc\t\n" +
 	"\aJobSpec\x12,\n" +
 	"\x03ref\x18\x01 \x01(\v2\x1a.kiln.runner.v1.AttemptRefR\x03ref\x12*\n" +
 	"\x11lease_ttl_seconds\x18\x02 \x01(\x05R\x0fleaseTtlSeconds\x12.\n" +
@@ -4317,7 +4344,8 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\fsecret_names\x18\x18 \x03(\tR\vsecretNames\x12\"\n" +
 	"\frepositories\x18\x19 \x03(\tR\frepositories\x121\n" +
 	"\asigning\x18\x1a \x01(\v2\x17.kiln.runner.v1.SigningR\asigning\x12(\n" +
-	"\x04msvc\x18\x1d \x01(\v2\x14.kiln.runner.v1.MSVCR\x04msvc\x1a6\n" +
+	"\x04msvc\x18\x1d \x01(\v2\x14.kiln.runner.v1.MSVCR\x04msvc\x120\n" +
+	"\x14log_compression_zstd\x18\x1e \x01(\bR\x12logCompressionZstd\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x1b\x10\x1cJ\x04\b\x1c\x10\x1dR\tai_reviewR\n" +
@@ -4399,11 +4427,12 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"last_error\x18\f \x01(\tR\tlastError\"h\n" +
 	"\x11HeartbeatResponse\x12)\n" +
 	"\x10cancel_requested\x18\x01 \x01(\bR\x0fcancelRequested\x12(\n" +
-	"\x10lease_expires_at\x18\x02 \x01(\x03R\x0eleaseExpiresAt\"l\n" +
+	"\x10lease_expires_at\x18\x02 \x01(\x03R\x0eleaseExpiresAt\"\x8e\x01\n" +
 	"\x10AppendLogRequest\x12,\n" +
 	"\x03ref\x18\x01 \x01(\v2\x1a.kiln.runner.v1.AttemptRefR\x03ref\x12\x16\n" +
 	"\x06offset\x18\x02 \x01(\x03R\x06offset\x12\x12\n" +
-	"\x04data\x18\x03 \x01(\fR\x04data\"1\n" +
+	"\x04data\x18\x03 \x01(\fR\x04data\x12 \n" +
+	"\vcompression\x18\x04 \x01(\tR\vcompression\"1\n" +
 	"\x11AppendLogResponse\x12\x1c\n" +
 	"\tcommitted\x18\x01 \x01(\x03R\tcommitted\"5\n" +
 	"\aBlobRef\x12\x16\n" +
@@ -4414,11 +4443,12 @@ const file_kiln_runner_v1_runner_proto_rawDesc = "" +
 	"\x05blobs\x18\x02 \x03(\v2\x17.kiln.runner.v1.BlobRefR\x05blobs\"8\n" +
 	"\fUploadTarget\x12\x16\n" +
 	"\x06digest\x18\x01 \x01(\tR\x06digest\x12\x10\n" +
-	"\x03url\x18\x02 \x01(\tR\x03url\"n\n" +
+	"\x03url\x18\x02 \x01(\tR\x03url\"\x93\x01\n" +
 	"\x15PrepareUploadResponse\x126\n" +
 	"\auploads\x18\x01 \x03(\v2\x1c.kiln.runner.v1.UploadTargetR\auploads\x12\x1d\n" +
 	"\n" +
-	"chunk_size\x18\x02 \x01(\x03R\tchunkSize\"`\n" +
+	"chunk_size\x18\x02 \x01(\x03R\tchunkSize\x12#\n" +
+	"\rsupports_zstd\x18\x03 \x01(\bR\fsupportsZstd\"`\n" +
 	"\x16PrepareDownloadRequest\x12,\n" +
 	"\x03ref\x18\x01 \x01(\v2\x1a.kiln.runner.v1.AttemptRefR\x03ref\x12\x18\n" +
 	"\adigests\x18\x02 \x03(\tR\adigests\"U\n" +

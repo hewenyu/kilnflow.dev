@@ -1113,8 +1113,8 @@ func TestStoreClaimIdleCacheDiskFilteringOrderingAndConcurrency(t *testing.T) {
 		t.Helper()
 		var id int64
 		if err := db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
-			provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state, last_used_at, cooldown_until
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,'idle',$8,$9) RETURNING id`,
+			provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, arch_key, state, last_used_at, cooldown_until
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,'linux/amd64','idle',$8,$9) RETURNING id`,
 			p.ID, tpl.ID, name, zone, "projects/p/zones/"+zone+"/disks/"+name, sizeGB, diskType, lastUsed, cool).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
@@ -1136,11 +1136,11 @@ func TestStoreClaimIdleCacheDiskFilteringOrderingAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d, err := s.ClaimIdleCacheDiskForInstance(ctx, inst1.ID, tpl.ID, 100, "pd-balanced", nil, now); err != nil || d != nil {
+	if d, err := s.ClaimIdleCacheDiskForInstance(ctx, inst1.ID, tpl.ID, "linux/amd64", 100, "pd-balanced", nil, 0, now); err != nil || d != nil {
 		t.Fatalf("空候选区应返回 nil, nil，实际 disk=%+v err=%v", d, err)
 	}
 
-	claimed1, err := s.ClaimIdleCacheDiskForInstance(ctx, inst1.ID, tpl.ID, 100, "pd-balanced", []string{"us-central1-a", "us-central1-b"}, now)
+	claimed1, err := s.ClaimIdleCacheDiskForInstance(ctx, inst1.ID, tpl.ID, "linux/amd64", 100, "pd-balanced", []string{"us-central1-a", "us-central1-b"}, 0, now)
 	if err != nil || claimed1 == nil || claimed1.ID != newestID {
 		t.Fatalf("应认领最新可用盘 %d，实际 disk=%+v err=%v", newestID, claimed1, err)
 	}
@@ -1164,7 +1164,7 @@ func TestStoreClaimIdleCacheDiskFilteringOrderingAndConcurrency(t *testing.T) {
 	for _, iid := range instIDs {
 		wg.Go(func() {
 			<-start
-			d, cerr := s.ClaimIdleCacheDiskForInstance(ctx, iid, tpl.ID, 100, "pd-balanced", []string{"us-central1-a", "us-central1-b"}, now)
+			d, cerr := s.ClaimIdleCacheDiskForInstance(ctx, iid, tpl.ID, "linux/amd64", 100, "pd-balanced", []string{"us-central1-a", "us-central1-b"}, 0, now)
 			if cerr != nil {
 				errs <- cerr
 				return
@@ -1297,7 +1297,7 @@ func TestStoreFinalizeTerminatedInstanceAttachedAndToxicDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed1, err := s.ClaimIdleCacheDiskForInstance(ctx, instTox1.ID, tpl.ID, 100, "pd-balanced", []string{"us-central1-a"}, termAt)
+	claimed1, err := s.ClaimIdleCacheDiskForInstance(ctx, instTox1.ID, tpl.ID, "linux/amd64", 100, "pd-balanced", []string{"us-central1-a"}, 0, termAt)
 	if err != nil || claimed1 == nil || claimed1.ID != disk.ID {
 		t.Fatalf("认领毒盘失败：%+v err=%v", claimed1, err)
 	}
@@ -1317,7 +1317,7 @@ func TestStoreFinalizeTerminatedInstanceAttachedAndToxicDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed2, err := s.ClaimIdleCacheDiskForInstance(ctx, instTox2.ID, tpl.ID, 100, "pd-balanced", []string{"us-central1-a"}, fail1At)
+	claimed2, err := s.ClaimIdleCacheDiskForInstance(ctx, instTox2.ID, tpl.ID, "linux/amd64", 100, "pd-balanced", []string{"us-central1-a"}, 0, fail1At)
 	if err != nil || claimed2 == nil || claimed2.ID != disk.ID {
 		t.Fatalf("第 2 次认领毒盘失败：%+v err=%v", claimed2, err)
 	}
@@ -1656,8 +1656,8 @@ func TestStoreCacheDiskCrossProviderIsolationAndUpdateTemplateGuarded(t *testing
 	// 2. ClaimIdleCacheDiskForInstance 绝不认领不同 provider_id 的 idle 盘，只认领同账号盘。
 	var p1IdleID int64
 	if err := db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
-		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state
-	) VALUES ($1,$2,'kiln-cache-xprov-p1-idle','us-central1-a','projects/p1/zones/us-central1-a/disks/p1-idle',100,'pd-balanced','idle') RETURNING id`,
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, arch_key, state
+	) VALUES ($1,$2,'kiln-cache-xprov-p1-idle','us-central1-a','projects/p1/zones/us-central1-a/disks/p1-idle',100,'pd-balanced','linux/amd64','idle') RETURNING id`,
 		p1.ID, tpl.ID).Scan(&p1IdleID); err != nil {
 		t.Fatal(err)
 	}
@@ -1667,7 +1667,7 @@ func TestStoreCacheDiskCrossProviderIsolationAndUpdateTemplateGuarded(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimedCross, err := s.ClaimIdleCacheDiskForInstance(ctx, instP2.ID, tpl.ID, 100, "pd-balanced", []string{"us-central1-a"}, time.Now().UTC())
+	claimedCross, err := s.ClaimIdleCacheDiskForInstance(ctx, instP2.ID, tpl.ID, "linux/amd64", 100, "pd-balanced", []string{"us-central1-a"}, 0, time.Now().UTC())
 	if err != nil || claimedCross != nil {
 		t.Fatalf("P2 实例绝不能认领 P1 的空闲盘：claimed=%+v err=%v", claimedCross, err)
 	}
@@ -2352,5 +2352,260 @@ func TestStoreCacheDiskMonthlyUsageIdempotentAndConcurrent(t *testing.T) {
 	}
 	if rows, err = s.ListMonthlyUsage(ctx, "2026-12"); err != nil || len(rows) != 1 || math.Abs(rows[0].DiskCostUSD-5.0) > 1e-9 {
 		t.Fatalf("无 provider_ref 失败盘不应增加费用：%+v err=%v", rows, err)
+	}
+}
+
+func TestStoreSharedCacheDiskPoolRepoAffinityAndIsolation(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+
+	p, err := s.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-shared-pool", Kind: "gcp", Enabled: true, MaxInstances: 10, Credentials: []byte("creds"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkTpl := func(name string, cpu float64, platforms []string, sizeGB int) *CloudTemplate {
+		t.Helper()
+		tpl, err := s.CreateTemplate(ctx, TemplateInput{
+			ProviderID: p.ID, Name: name, Platforms: platforms, Executors: []string{"oci", "host"},
+			CPU: cpu, MemoryBytes: int64(cpu) * 2 << 30, MaxJobs: 1, Spot: true, MaxInstances: 4,
+			CacheDiskEnabled: true, CacheDiskSizeGB: sizeGB,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tpl
+	}
+	tpl2C := mkTpl("linux-2c", 2, []string{"linux/amd64"}, 100)
+	tpl4C := mkTpl("linux-4c", 4, []string{"linux/amd64"}, 100)
+	tpl8C := mkTpl("linux-8c", 8, []string{"linux/amd64"}, 100)
+	tplArm := mkTpl("linux-arm-4c", 4, []string{"linux/arm64"}, 100)
+	tplBig := mkTpl("linux-big-4c", 4, []string{"linux/amd64"}, 200)
+	tplNoArch := mkTpl("legacy-no-arch", 4, nil, 100)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	insertDisk := func(tplID int64, name, archKey, diskType string, sizeGB int, lastRepoID *int64, lastUsed time.Time) int64 {
+		t.Helper()
+		var id int64
+		if err := db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+			provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, arch_key, last_repo_id, state, last_used_at
+		) VALUES ($1,$2,$3,'us-central1-a',$4,$5,$6,$7,$8,'idle',$9) RETURNING id`,
+			p.ID, tplID, name, "ref-"+name, sizeGB, diskType, archKey, lastRepoID, lastUsed).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	repoA := int64(101)
+	repoB := int64(202)
+	// 2C 模板创建的盘（repoA，较老）与 4C 模板创建的盘（repoB，较新），同属 linux/amd64 + pd-balanced + 100GB 共享池。
+	diskRepoA := insertDisk(tpl2C.ID, "d-2c-repo-a", "linux/amd64", "pd-balanced", 100, &repoA, now.Add(-30*time.Minute))
+	diskRepoB := insertDisk(tpl4C.ID, "d-4c-repo-b", "linux/amd64", "pd-balanced", 100, &repoB, now.Add(-5*time.Minute))
+	// 隔离样本：不同架构、不同盘型、不同容量、以及无 arch_key 的遗留盘。
+	diskArm := insertDisk(tplArm.ID, "d-arm-repo-a", "linux/arm64", "pd-balanced", 100, &repoA, now.Add(-1*time.Minute))
+	_ = insertDisk(tpl4C.ID, "d-ssd-repo-a", "linux/amd64", "pd-ssd", 100, &repoA, now.Add(-1*time.Minute))
+	_ = insertDisk(tplBig.ID, "d-200g-repo-a", "linux/amd64", "pd-balanced", 200, &repoA, now.Add(-1*time.Minute))
+	diskLegacy := insertDisk(tplNoArch.ID, "d-legacy-noarch", "", "pd-balanced", 100, &repoA, now.Add(-1*time.Minute))
+
+	// 1. 8C 模板扩容 repoA：跨套餐共享认领 2C 创建的 repoA 盘（即使 4C 的 repoB 盘更新）。
+	inst8CA, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl8C.ID, Name: "inst-8c-a", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimedA, err := s.ClaimIdleCacheDiskForInstance(ctx, inst8CA.ID, tpl8C.ID, "linux/amd64", 100, "pd-balanced", []string{"us-central1-a"}, repoA, now)
+	if err != nil || claimedA == nil || claimedA.ID != diskRepoA {
+		t.Fatalf("8C 实例应优先跨套餐认领同仓库盘 %d，实际=%+v err=%v", diskRepoA, claimedA, err)
+	}
+	if claimedA.ArchKey != "linux/amd64" || claimedA.LastRepoID == nil || *claimedA.LastRepoID != repoA {
+		t.Fatalf("认领盘 ArchKey/LastRepoID 不符：%+v", claimedA)
+	}
+
+	// 2. 8C 模板扩容陌生仓库 repoC(303)：无匹配仓库时按 last_used_at DESC 认领剩余同池盘 diskRepoB，绝不越池拿 arm/ssd/200g/legacy。
+	inst8CC, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl8C.ID, Name: "inst-8c-c", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimedB, err := s.ClaimIdleCacheDiskForInstance(ctx, inst8CC.ID, tpl8C.ID, "linux/amd64", 100, "pd-balanced", []string{"us-central1-a"}, 303, now)
+	if err != nil || claimedB == nil || claimedB.ID != diskRepoB {
+		t.Fatalf("无同仓库盘时应按最近使用认领同池盘 %d，实际=%+v err=%v", diskRepoB, claimedB, err)
+	}
+
+	// 3. 同池空闲盘耗尽后，再次以 linux/amd64 认领返回 nil（证明不同架构/盘型/容量严格隔离）。
+	inst8CEmpty, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl8C.ID, Name: "inst-8c-empty", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.ClaimIdleCacheDiskForInstance(ctx, inst8CEmpty.ID, tpl8C.ID, "linux/amd64", 100, "pd-balanced", []string{"us-central1-a"}, repoA, now); err != nil || d != nil {
+		t.Fatalf("同池耗尽后绝不可越池认领其他架构/盘型/容量盘：disk=%+v err=%v", d, err)
+	}
+
+	// 4. arm64 模板只能认领 arm64 盘；archKey=="" 时回退按 template_id 认领 legacy 盘。
+	instArm, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tplArm.ID, Name: "inst-arm", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.ClaimIdleCacheDiskForInstance(ctx, instArm.ID, tplArm.ID, "linux/arm64", 100, "pd-balanced", []string{"us-central1-a"}, repoA, now); err != nil || d == nil || d.ID != diskArm {
+		t.Fatalf("arm64 模板应认领 arm64 盘 %d：disk=%+v err=%v", diskArm, d, err)
+	}
+	instLeg, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tplNoArch.ID, Name: "inst-legacy", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.ClaimIdleCacheDiskForInstance(ctx, instLeg.ID, tplNoArch.ID, "", 100, "pd-balanced", []string{"us-central1-a"}, repoA, now); err != nil || d == nil || d.ID != diskLegacy {
+		t.Fatalf("archKey 为空时应兼容回退按 template_id 认领 %d：disk=%+v err=%v", diskLegacy, d, err)
+	}
+}
+
+func TestStoreFinalizeBackfillsLastRepoIDAndPreservesWhenIdle(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-repo-backfill", 100)
+	if _, err := db.Exec(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url)
+		VALUES (501, 1, 1, 'org', 'r501', 'https://example.com/501.git'),
+		       (502, 1, 1, 'org', 'r502', 'https://example.com/502.git')`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 实例 1 执行过 501 和 502（502 更新），释放盘回 idle 时应回填 last_repo_id = 502。
+	inst1, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-bf-1", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: inst1.ID,
+		Name: "kiln-cache-bf-1", SizeGB: 100, DiskType: "pd-balanced", ArchKey: "linux/amd64",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmCacheDiskAttached(ctx, disk.ID, "us-central1-a", "ref-bf-1"); err != nil {
+		t.Fatal(err)
+	}
+	attachTestRunnerToInstance(t, db, inst1.ID, "inst-bf-1")
+	var runner1ID int64
+	if err := db.QueryRow(ctx, `SELECT runner_id FROM cloud_instances WHERE id=$1`, inst1.ID).Scan(&runner1ID); err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Now().UTC().Truncate(time.Microsecond)
+	insertAttempt := func(repoID int64, key string, runnerID int64, finishedAt time.Time) {
+		t.Helper()
+		var runID, jobID int64
+		if err := db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+			VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'abc', 'webhook', $2, 'active') RETURNING id`,
+			repoID, "run-"+key).Scan(&runID); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state)
+			VALUES ('normal', $1, $2, $2, $2, '{}', 'linux/amd64', 'oci', 'succeeded') RETURNING id`,
+			runID, "job-"+key).Scan(&jobID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, started_at, finished_at)
+			VALUES ($1, 1, $2, $3, 'succeeded', $4, $5)`,
+			jobID, runnerID, "req-"+key, finishedAt.Add(-time.Minute), finishedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertAttempt(501, "k1", runner1ID, t0.Add(-5*time.Minute))
+	insertAttempt(502, "k2", runner1ID, t0.Add(-1*time.Minute))
+
+	if _, err := s.FinalizeTerminatedInstance(ctx, inst1.ID, "idle", t0); err != nil {
+		t.Fatal(err)
+	}
+	got1, err := s.GetCacheDisk(ctx, disk.ID)
+	if err != nil || got1.State != CacheDiskIdle || got1.LastRepoID == nil || *got1.LastRepoID != 502 {
+		t.Fatalf("释放盘回 idle 应回填最近任务仓库 502：%+v err=%v", got1, err)
+	}
+
+	// 实例 2 认领该盘上线但未执行任何任务即终止 -> 应保留原 last_repo_id = 502。
+	inst2, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-bf-2", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimIdleCacheDiskForInstance(ctx, inst2.ID, tpl.ID, "linux/amd64", 100, "pd-balanced", []string{"us-central1-a"}, 502, t0); err != nil {
+		t.Fatal(err)
+	}
+	attachTestRunnerToInstance(t, db, inst2.ID, "inst-bf-2")
+	if _, err := s.FinalizeTerminatedInstance(ctx, inst2.ID, "idle", t0.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got2, err := s.GetCacheDisk(ctx, disk.ID)
+	if err != nil || got2.State != CacheDiskIdle || got2.LastRepoID == nil || *got2.LastRepoID != 502 {
+		t.Fatalf("无任务执行时释放盘应保留原 last_repo_id=502：%+v err=%v", got2, err)
+	}
+}
+
+func TestStoreZoneHealthRecordingAnd24hDecay(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+
+	p, tpl := mustCreateProviderAndTemplate(t, s)
+	t0 := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+
+	if err := s.RecordZoneStockout(ctx, p.ID, tpl.ID, "us-central1-a", t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordZoneStockout(ctx, p.ID, tpl.ID, "us-central1-a", t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordZonePreempt(ctx, p.ID, tpl.ID, "us-central1-a", t0.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordZoneSuccess(ctx, p.ID, tpl.ID, "us-central1-a", t0.Add(4*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordZoneSuccess(ctx, p.ID, tpl.ID, "us-central1-b", t0.Add(4*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := s.ListZoneHealth(ctx, p.ID, tpl.ID)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("ListZoneHealth = %+v err=%v", list, err)
+	}
+	if list[0].Zone != "us-central1-a" || list[0].StockoutCount != 2 || list[0].PreemptCount != 1 || list[0].SuccessCount != 1 {
+		t.Fatalf("us-central1-a 窗口内累计计数异常：%+v", list[0])
+	}
+	if list[1].Zone != "us-central1-b" || list[1].StockoutCount != 0 || list[1].PreemptCount != 0 || list[1].SuccessCount != 1 {
+		t.Fatalf("us-central1-b 计数异常：%+v", list[1])
+	}
+
+	// 超过 24h 窗口后再记录一次缺货与抢占 -> 自动重置旧计数为 1（不叠加旧计数）。
+	afterWindow := t0.Add(28 * time.Hour)
+	if err := s.RecordZoneStockout(ctx, p.ID, tpl.ID, "us-central1-a", afterWindow); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordZonePreempt(ctx, p.ID, tpl.ID, "us-central1-a", afterWindow); err != nil {
+		t.Fatal(err)
+	}
+	list2, err := s.ListZoneHealth(ctx, p.ID, tpl.ID)
+	if err != nil || len(list2) != 2 {
+		t.Fatalf("24h 衰减后 ListZoneHealth = %+v err=%v", list2, err)
+	}
+	if list2[0].StockoutCount != 1 || list2[0].PreemptCount != 1 || list2[0].SuccessCount != 1 {
+		t.Fatalf("超过 24h 窗口后应自动重置缺货与抢占计数为 1：%+v", list2[0])
+	}
+	if list2[0].LastStockoutAt == nil || !list2[0].LastStockoutAt.Equal(afterWindow) ||
+		list2[0].LastPreemptAt == nil || !list2[0].LastPreemptAt.Equal(afterWindow) {
+		t.Fatalf("窗口重置后最近故障时间应刷新为 %v：%+v", afterWindow, list2[0])
 	}
 }

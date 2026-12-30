@@ -21,11 +21,10 @@
   * `cas/sha256/<前2位>/<hex>`：文件对象、输出 manifest（`kiln.output.v1`）、结果 manifest（`kiln.result.v1`）；
   * `logs/<attempt_id>.log`；
   * `publish/`：发布 job 临时工作目录，结束删除。
-* **上传与下载**：`PrepareUpload` 仅对缺失对象签发 1 小时 HMAC 预签名上传 URL 并返回分片大小 `chunk_size`（默认 `32 MiB`，客户端上限 `64 MiB`；已有对象校准 `blobs.size` 并刷新 `last_ref_at`）：
-  * 小于等于 `chunk_size`（或旧版 `chunk_size = 0`）的对象单次 `PUT` 直传；
-  * 大于 `chunk_size` 的对象沿用同一预签名 URL 走分片续传会话（响应带 `Cache-Control: no-store`）：`POST`（`Upload-Length`，超 `10 GiB` 返回 `413`）在同分片目录创建 `.upload-<sha256>-<size>_<token>` 并返回 `Upload-ID`；`PATCH`（`?upload=<id>` + `Upload-Offset`）按序追加分片；传输中断后 Runner 经 `HEAD`（`?upload=<id>`）查询服务端已落盘 `Upload-Offset` 并仅补传剩余字节，心跳进度对齐至已确认偏移量；长传期间预签名过期返回 `403` 时 Runner 重新调用 `PrepareUpload` 续签并沿用原会话，错误与日志均剥离预签名 URL；
-  * 全部字节落盘后服务端重算完整对象 `sha256` 校验一致再原子 `rename` 到位并更新 `blobs`；摘要不符、负数或越界偏移（`400`）、重复或乱序分片（`409`）、超 `10 GiB`（`413`）立即报错并删除临时文件，未完成且超期的 `.upload-*` 临时文件由 Server GC 统一清理。
-  * `Complete` 前核对结果 manifest 引用对象全部存在；`PrepareDownload` 签发预签名 `GET`，Runner 落盘前必重算 `sha256`。
+* **上传、下载与压缩协商**：`PrepareUpload` 仅对缺失对象签发 1 小时 HMAC 预签名上传 URL，返回分片大小 `chunk_size`（默认 `32 MiB`，客户端上限 `64 MiB`）与 `supports_zstd = true`（已有对象校准 `blobs.size` 并刷新 `last_ref_at`）：
+  * 小于等于 `chunk_size`（或旧版 `chunk_size = 0`）的对象单次 `PUT` 直传；大于 `chunk_size` 走分片续传会话（响应带 `Cache-Control: no-store`）：`POST`（`Upload-Length`，超 `10 GiB` 返回 `413`）创建 `.upload-<sha256>-<size>_<token>` 并返回 `Upload-ID`；`PATCH`（`?upload=<id>` + `Upload-Offset`）按序追加；中断后经 `HEAD` 查询已落盘 `Upload-Offset` 续传，预签名过期返回 `403` 时重新 `PrepareUpload` 续签沿用原会话，错误与日志剥离预签名 URL。
+  * **CAS zstd 传输**：协商支持时，Runner 对 `>= 4 KiB` 且压缩后更小的 `PUT` / `PATCH` 载荷附 `Content-Encoding: zstd`（`Upload-Offset`、`Upload-Length` 与心跳进度始终按未压缩逻辑字节对齐）；服务端流式有界解压（防压缩炸弹，未知编码 `415`、损坏流 `400`、超限 `413`）后按原始字节重算 `sha256` 再原子 `rename` 更新 `blobs`，校验失败删临时文件。`PrepareDownload` 签发预签名 `GET`，Runner 附 `Accept-Encoding: zstd`（对象 `>= 4 KiB` 服务端返回 `Content-Encoding: zstd` + `Vary: Accept-Encoding`），落盘前有界解压并重算原始 `sha256`；`Complete` 前核对结果 manifest 引用对象全部存在。
+  * **日志 zstd 协商**：`JobSpec.log_compression_zstd = true` 时，Runner 对 `>= 1 KiB` 且压缩更小的 `AppendLog` 分块设 `compression = "zstd"`，服务端以 `4 MiB` 上限有界解压并沿用未压缩逻辑 `offset`（未知编码或超限返回 `InvalidArgument`）；老端不带字段自动走原文兼容。
 
 ### 1.2 保留期限总表（C10）
 

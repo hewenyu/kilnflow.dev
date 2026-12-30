@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -45,6 +46,7 @@ type casUploadOptions struct {
 	URL            string
 	File           string
 	ChunkSize      int64
+	SupportsZstd   bool
 	MaxRetries     int
 	RetryBaseDelay time.Duration
 	RefreshURL     func(ctx context.Context) (newURL string, done bool, err error)
@@ -88,17 +90,42 @@ func casUploadURL(c *runnerkit.Client, u, uploadID string) (string, error) {
 	return parsed.String(), nil
 }
 
-func casPutSection(ctx context.Context, c *runnerkit.Client, u string, r io.ReaderAt, size int64, sent func(int64)) error {
-	var body io.Reader = io.NewSectionReader(r, 0, size)
+func prepareCASUploadBody(r io.ReaderAt, offset, rawLen int64, supportsZstd bool, sent func(int64)) (body io.Reader, wireLen int64, encoding string, err error) {
+	if supportsZstd && rawLen >= cas.MinZstdBytes && rawLen <= cas.MaxChunkSize {
+		compressed, ok, cerr := cas.CompressZstdIfSmaller(io.NewSectionReader(r, offset, rawLen), rawLen)
+		if cerr != nil {
+			return nil, 0, "", cerr
+		}
+		if ok {
+			wireLen = int64(len(compressed))
+			body = bytes.NewReader(compressed)
+			if sent != nil {
+				body = &scaledCountingReader{r: body, wireLen: wireLen, rawLen: rawLen, onSent: sent}
+			}
+			return body, wireLen, cas.EncodingZstd, nil
+		}
+	}
+	body = io.NewSectionReader(r, offset, rawLen)
 	if sent != nil {
 		body = &countingReader{r: body, n: sent}
+	}
+	return body, rawLen, "", nil
+}
+
+func casPutSection(ctx context.Context, c *runnerkit.Client, u string, r io.ReaderAt, size int64, supportsZstd bool, sent func(int64)) error {
+	body, wireLen, encoding, err := prepareCASUploadBody(r, 0, size, supportsZstd, sent)
+	if err != nil {
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, casURL(c, u), body)
 	if err != nil {
 		return hideURL(err)
 	}
-	req.ContentLength = size
+	req.ContentLength = wireLen
 	req.Header.Set("Content-Type", "application/octet-stream")
+	if encoding != "" {
+		req.Header.Set("Content-Encoding", encoding)
+	}
 	resp, err := c.HTTP().Do(req)
 	if err != nil {
 		return hideURL(err)
@@ -139,7 +166,7 @@ func casUploadSingle(ctx context.Context, c *runnerkit.Client, f *os.File, total
 	attempt := 1
 	for {
 		opts.reportOffset(0)
-		err := casPutSection(ctx, c, uploadURL, f, totalSize, opts.OnSent)
+		err := casPutSection(ctx, c, uploadURL, f, totalSize, opts.SupportsZstd, opts.OnSent)
 		if err == nil {
 			return nil
 		}
@@ -283,7 +310,7 @@ func (s *chunkUploadState) syncOffset(ctx context.Context) (done, reset bool, er
 
 func (s *chunkUploadState) sendNextChunk(ctx context.Context) (bool, error) {
 	chunkLen := min(s.chunkSize, s.totalSize-s.offset)
-	newOffset, complete, err := casPatchUpload(ctx, s.c, s.uploadURL, s.uploadID, s.f, s.offset, chunkLen, s.totalSize, s.opts.OnSent)
+	newOffset, complete, err := casPatchUpload(ctx, s.c, s.uploadURL, s.uploadID, s.f, s.offset, chunkLen, s.totalSize, s.opts.SupportsZstd, s.opts.OnSent)
 	if err != nil {
 		s.opts.reportOffset(s.offset)
 		s.needSync = true
@@ -448,22 +475,26 @@ func casPatchUpload(
 	u, uploadID string,
 	r io.ReaderAt,
 	offset, chunkLen, totalSize int64,
+	supportsZstd bool,
 	sent func(int64),
 ) (newOffset int64, complete bool, err error) {
 	targetURL, err := casUploadURL(c, u, uploadID)
 	if err != nil {
 		return offset, false, err
 	}
-	var body io.Reader = io.NewSectionReader(r, offset, chunkLen)
-	if sent != nil {
-		body = &countingReader{r: body, n: sent}
+	body, wireLen, encoding, err := prepareCASUploadBody(r, offset, chunkLen, supportsZstd, sent)
+	if err != nil {
+		return offset, false, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, targetURL, body)
 	if err != nil {
 		return offset, false, hideURL(err)
 	}
-	req.ContentLength = chunkLen
+	req.ContentLength = wireLen
 	req.Header.Set("Content-Type", "application/octet-stream")
+	if encoding != "" {
+		req.Header.Set("Content-Encoding", encoding)
+	}
 	req.Header.Set(cas.HeaderUploadOffset, strconv.FormatInt(offset, 10))
 	resp, err := c.HTTP().Do(req)
 	if err != nil {
@@ -533,6 +564,32 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// scaledCountingReader 把压缩后已写出的字节按比例映射回未压缩逻辑字节进度，保证心跳进度不失真。
+type scaledCountingReader struct {
+	r        io.Reader
+	wireLen  int64
+	rawLen   int64
+	wireRead int64
+	rawSent  int64
+	onSent   func(int64)
+}
+
+func (s *scaledCountingReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 {
+		s.wireRead += int64(n)
+		target := s.rawLen
+		if s.wireLen > 0 && s.wireRead < s.wireLen {
+			target = s.rawLen * s.wireRead / s.wireLen
+		}
+		if delta := target - s.rawSent; delta > 0 {
+			s.rawSent = target
+			s.onSent(delta)
+		}
+	}
+	return n, err
+}
+
 // hideURL 去掉 net/http 错误中的请求地址：预签名地址带有签名，不能出现在日志和结果说明中。
 func hideURL(err error) error {
 	if ue, ok := errors.AsType[*url.Error](err); ok {
@@ -542,10 +599,33 @@ func hideURL(err error) error {
 }
 
 func casGet(ctx context.Context, c *runnerkit.Client, u string) (io.ReadCloser, error) {
+	return casGetBounded(ctx, c, u, cas.MaxObjectSize)
+}
+
+type decodedResponseBody struct {
+	dec  io.ReadCloser
+	body io.ReadCloser
+}
+
+func (d *decodedResponseBody) Read(p []byte) (int, error) {
+	return d.dec.Read(p)
+}
+
+func (d *decodedResponseBody) Close() error {
+	derr := d.dec.Close()
+	berr := d.body.Close()
+	if derr != nil {
+		return derr
+	}
+	return berr
+}
+
+func casGetBounded(ctx context.Context, c *runnerkit.Client, u string, maxBytes int64) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, casURL(c, u), nil)
 	if err != nil {
 		return nil, hideURL(err)
 	}
+	req.Header.Set("Accept-Encoding", cas.EncodingZstd)
 	resp, err := c.HTTP().Do(req)
 	if err != nil {
 		return nil, hideURL(err)
@@ -555,7 +635,21 @@ func casGet(ctx context.Context, c *runnerkit.Client, u string) (io.ReadCloser, 
 		_ = resp.Body.Close()
 		return nil, fmt.Errorf("下载失败：HTTP %d %s", resp.StatusCode, msg)
 	}
-	return resp.Body, nil
+	useZstd, ok := cas.ParseContentEncoding(resp.Header.Values("Content-Encoding"))
+	if !ok {
+		ce := resp.Header.Get("Content-Encoding")
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("下载失败：不支持的 Content-Encoding %q", ce)
+	}
+	if !useZstd {
+		return resp.Body, nil
+	}
+	zr, err := cas.NewBoundedZstdReader(resp.Body, maxBytes)
+	if err != nil {
+		_ = resp.Body.Close()
+		return nil, err
+	}
+	return &decodedResponseBody{dec: zr, body: resp.Body}, nil
 }
 
 func readCASErrorBody(r io.Reader, u *url.URL) string {

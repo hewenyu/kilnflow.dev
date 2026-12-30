@@ -792,3 +792,158 @@ func TestPlanEffectiveHourlyCostIncludesLicenseIPAndBootDisk(t *testing.T) {
 		t.Fatalf("计入 OS 授权/IP/系统盘等效单价后应优先选 tplB(%d)，实际 actions=%+v", tplB.ID, out.Actions)
 	}
 }
+
+func TestPlanPreemptedJobFallsBackToOnDemandAndNeverStarves(t *testing.T) {
+	t.Parallel()
+	now := testNow()
+
+	spotCheap := linuxTemplate(10, 1, "spot-4c", 4, 8, 2, true, 0.05)
+	onDemand := linuxTemplate(20, 1, "ondemand-4c", 4, 8, 2, false, 0.25)
+
+	runPlanCases(t, []planCase{
+		{
+			name: "PreemptedCount>=1 且存在可用按需模板时跳过更便宜的 Spot 回退按需",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 4,
+				Now:                now,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 4)},
+				Templates:          []TemplateSnapshot{spotCheap, onDemand},
+				PendingJobs: []PendingJob{{
+					ID: 1, RepoID: 100, RunID: 1, PreemptedCount: 1,
+					CreatedAt: now.Add(-2 * time.Minute), QueuedAt: now.Add(-2 * time.Minute),
+					Req: testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+				}},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				assertSingleAction(t, out, onDemand.ID, 1, TriggerMissing, []int64{1})
+			},
+		},
+		{
+			name: "PreemptedCount==0 仍选更便宜的 Spot",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 4,
+				Now:                now,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 4)},
+				Templates:          []TemplateSnapshot{spotCheap, onDemand},
+				PendingJobs: []PendingJob{{
+					ID: 1, RepoID: 100, RunID: 1, PreemptedCount: 0,
+					CreatedAt: now.Add(-2 * time.Minute), QueuedAt: now.Add(-2 * time.Minute),
+					Req: testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+				}},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				assertSingleAction(t, out, spotCheap.ID, 1, TriggerMissing, []int64{1})
+			},
+		},
+		{
+			name: "无按需模板时 PreemptedCount>=1 仍允许 Spot 兜底不饿死",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 4,
+				Now:                now,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 4)},
+				Templates:          []TemplateSnapshot{spotCheap},
+				PendingJobs: []PendingJob{{
+					ID: 1, RepoID: 100, RunID: 1, PreemptedCount: 2,
+					CreatedAt: now.Add(-2 * time.Minute), QueuedAt: now.Add(-2 * time.Minute),
+					Req: testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+				}},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				assertSingleAction(t, out, spotCheap.ID, 1, TriggerMissing, []int64{1})
+			},
+		},
+		{
+			name: "按需模板处于冷却期或达上限时仍允许 Spot 兜底不饿死",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 4,
+				Now:                now,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 4)},
+				Templates: func() []TemplateSnapshot {
+					cool := now.Add(5 * time.Minute)
+					odCool := onDemand
+					odCool.CooldownUntil = &cool
+					odFull := linuxTemplate(21, 1, "ondemand-full", 4, 8, 1, false, 0.25)
+					odFull.MaxInstances = 1
+					odFull.ActiveInstances = 1
+					return []TemplateSnapshot{spotCheap, odCool, odFull}
+				}(),
+				PendingJobs: []PendingJob{{
+					ID: 1, RepoID: 100, RunID: 1, PreemptedCount: 1,
+					CreatedAt: now.Add(-2 * time.Minute), QueuedAt: now.Add(-2 * time.Minute),
+					Req: testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+				}},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				assertSingleAction(t, out, spotCheap.ID, 1, TriggerMissing, []int64{1})
+			},
+		},
+		{
+			name: "Spot 混装不硬塞 PreemptedCount>=1 且存在可用按需模板的任务",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 4,
+				Now:                now,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 4)},
+				Templates:          []TemplateSnapshot{spotCheap, onDemand},
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 100, RunID: 1, PreemptedCount: 0,
+						CreatedAt: now.Add(-3 * time.Minute), QueuedAt: now.Add(-3 * time.Minute),
+						Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+					{
+						ID: 2, RepoID: 100, RunID: 2, PreemptedCount: 1,
+						CreatedAt: now.Add(-2 * time.Minute), QueuedAt: now.Add(-2 * time.Minute),
+						Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				if len(out.Actions) != 2 {
+					t.Fatalf("期望 2 条独立扩容动作（normal 走 Spot，preempted 走按需），实际 %+v", out.Actions)
+				}
+				if out.Actions[0].TemplateID != spotCheap.ID || !slices.Equal(out.Actions[0].JobIDs, []int64{1}) {
+					t.Fatalf("动作 0 应仅装普通 job 1 到 Spot：%+v", out.Actions[0])
+				}
+				if out.Actions[1].TemplateID != onDemand.ID || !slices.Equal(out.Actions[1].JobIDs, []int64{2}) {
+					t.Fatalf("动作 1 应把被抢占 job 2 路由到按需模板：%+v", out.Actions[1])
+				}
+			},
+		},
+		{
+			name: "无可用按需模板时 Spot 混装仍可合并 PreemptedCount>=1 任务",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 4,
+				Now:                now,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 4)},
+				Templates:          []TemplateSnapshot{spotCheap},
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 100, RunID: 1, PreemptedCount: 0,
+						CreatedAt: now.Add(-3 * time.Minute), QueuedAt: now.Add(-3 * time.Minute),
+						Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+					{
+						ID: 2, RepoID: 100, RunID: 2, PreemptedCount: 1,
+						CreatedAt: now.Add(-2 * time.Minute), QueuedAt: now.Add(-2 * time.Minute),
+						Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				assertSingleAction(t, out, spotCheap.ID, 1, TriggerMissing, []int64{1, 2})
+			},
+		},
+	})
+}
