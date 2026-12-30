@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -114,4 +116,57 @@ func TestOverviewActiveCountAtLimit(t *testing.T) {
 			t.Errorf("活跃 run 数 = %d，应为 %d（1 + 列出的 %d 不等于总数）", page.Active, total, overviewActiveLimit)
 		}
 	})
+}
+
+// TestOverviewRunnersSkipUpgradeAndCache：总览只展示前 8 台未吊销 Runner 与统计计数，
+// 跳过 cache_report、容量分配与自升级查询；同时列表 run 摘要保留 PR head_ref 且不加载完整 JSONB。
+func TestOverviewRunnersSkipUpgradeAndCache(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+	now := time.Now()
+	run := e.addRun(runOpts{state: store.RunActive, ref: "refs/pull/42/head"})
+	e.exec(`UPDATE runs SET event='pull_request', pr_number=42,
+		github_ctx='{"head_ref":"feat/pr-branch","base_ref":"main","actor":"alice"}',
+		inputs='{"channel":"beta"}' WHERE id=$1`, run)
+
+	var lastRunner int64
+	for i := range 9 {
+		name := fmt.Sprintf("node-%02d", i+1)
+		id := e.addRunner(name, runnerOpts{lastSeen: &now})
+		e.exec(`UPDATE ci_runners SET capacity='{"machine":{"cpu":4,"memory_bytes":8589934592},"max_jobs":2}',
+			cache_report='{"generatedAt":"1","entries":[{"kind":"cas","sizeBytes":"512"}]}', cache_reported_at=now() WHERE runner_id=$1`, id)
+		e.exec(`UPDATE runners SET upgrade='{"state":"idle","launcher":true,"latest":"9.9.9"}' WHERE id=$1`, id)
+		lastRunner = id
+	}
+	e.addRunner("retired-01", runnerOpts{lastSeen: &now, state: store.RunnerRevoked})
+
+	// 把运行中 job 放在第 9 台（超出总览前 8 台上限）与第 1 台，验证 RunnerCounts.Jobs 统计全量
+	job := e.addJob(jobOpts{runID: run, key: "build", state: store.JobRunning})
+	e.addAttempt(job, lastRunner, "")
+
+	body := e.get(e.alice, "/").Body.String()
+	p := pageData[overviewPage](t, body)
+	if len(p.Runners) != overviewRunnersLimit || p.MoreRunners != 1 {
+		t.Fatalf("总览 Runner 列表 = %d、MoreRunners = %d，应为 %d 和 1", len(p.Runners), p.MoreRunners, overviewRunnersLimit)
+	}
+	wantCounts := runnerCounts{Total: 10, Online: 9, Accepting: 9, Revoked: 1, Jobs: 1}
+	if p.RunnerCounts != wantCounts {
+		t.Errorf("总览 RunnerCounts = %+v，应为 %+v", p.RunnerCounts, wantCounts)
+	}
+	for _, r := range p.Runners {
+		if r.Upgrade != nil || r.Capacity != nil || r.CacheBytes != 0 {
+			t.Errorf("总览 Runner %s 不应加载 Upgrade/Capacity/CacheBytes：upgrade=%+v cap=%+v cache=%d",
+				r.Name, r.Upgrade, r.Capacity, r.CacheBytes)
+		}
+	}
+	if len(p.Running) != 1 || p.Running[0].GitHubCtx.HeadRef != "feat/pr-branch" ||
+		p.Running[0].GitHubCtx.BaseRef != "" || p.Running[0].Inputs != nil {
+		t.Errorf("总览 PR run 摘要应保留 HeadRef 且跳过全量 JSONB：%+v", p.Running)
+	}
+
+	runsPageData := pageData[runsPage](t, e.get(e.bob, "/runs").Body.String())
+	if len(runsPageData.Runs) != 1 || runsPageData.Runs[0].GitHubCtx.HeadRef != "feat/pr-branch" ||
+		runsPageData.Runs[0].GitHubCtx.BaseRef != "" || runsPageData.Runs[0].Inputs != nil {
+		t.Errorf("/runs 列表 PR run 摘要应保留 HeadRef 且跳过全量 JSONB：%+v", runsPageData.Runs)
+	}
 }

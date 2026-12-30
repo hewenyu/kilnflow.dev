@@ -371,8 +371,12 @@ func (d *Dashboard) jobPageData(ctx context.Context, j *cistore.Job) (*jobPage, 
 			}
 		}
 	}
+	siblings, err := cistore.RerunJobs(ctx, d.db, run.ID, j.Rerun, false)
+	if err != nil {
+		return nil, err
+	}
 	if !p.RunActive {
-		if p.Rerun, err = d.jobRerunFor(ctx, j, run); err != nil {
+		if p.Rerun, err = d.jobRerunFor(ctx, j, run, siblings); err != nil {
 			return nil, err
 		}
 	}
@@ -381,10 +385,6 @@ func (d *Dashboard) jobPageData(ctx context.Context, j *cistore.Job) (*jobPage, 
 		return nil, err
 	}
 	p.Spec = string(spec)
-	siblings, err := cistore.RerunJobs(ctx, d.db, run.ID, j.Rerun, false)
-	if err != nil {
-		return nil, err
-	}
 	if p.Jobs, err = d.jobViews(ctx, siblings); err != nil {
 		return nil, err
 	}
@@ -433,8 +433,9 @@ type jobRerun struct {
 	Replan int
 }
 
-// jobRerunFor 计算重跑 job 的说明。job 不在最新一次运行中时不能直接重跑，给出最新一次运行中同一个 job。
-func (d *Dashboard) jobRerunFor(ctx context.Context, j *cistore.Job, run *cistore.Run) (*jobRerun, error) {
+// jobRerunFor 计算重跑 job 的说明。job 不在最新一次运行中时不能直接重跑，给出最新一次运行中同一个 job；
+// 在最新一次运行中时直接复用已加载的 siblings，避免重复查询 cistore.RerunJobs。
+func (d *Dashboard) jobRerunFor(ctx context.Context, j *cistore.Job, run *cistore.Run, siblings []*cistore.Job) (*jobRerun, error) {
 	if j.Rerun != run.CurrentRerun {
 		r := &jobRerun{}
 		err := d.db.QueryRow(ctx, `SELECT id FROM jobs WHERE run_id=$1 AND rerun=$2 AND job_key=$3`, run.ID, run.CurrentRerun, j.JobKey).Scan(&r.LatestID)
@@ -443,11 +444,7 @@ func (d *Dashboard) jobRerunFor(ctx context.Context, j *cistore.Job, run *cistor
 		}
 		return r, nil
 	}
-	jobs, err := cistore.RerunJobs(ctx, d.db, run.ID, run.CurrentRerun, false)
-	if err != nil {
-		return nil, err
-	}
-	return newJobRerun(j, jobs, run.Purged()), nil
+	return newJobRerun(j, siblings, run.Purged()), nil
 }
 
 // newJobRerun 按 job 所在运行的全部 job 计算重跑说明；purged 表示这次运行的产物已经清理（cistore.Run.Purged）。

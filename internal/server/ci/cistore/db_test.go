@@ -19,12 +19,24 @@ func TestQueriesReportDatabaseErrors(t *testing.T) {
 			_, err := ListCIRunners(ctx, db, store.RunnerFilter{})
 			return err
 		},
+		"QueryCIRunners": func() error {
+			_, err := QueryCIRunners(ctx, db, CIRunnerQuery{Pool: "default", Cache: CacheReportBytes})
+			return err
+		},
+		"ListCIRunnerBriefs": func() error {
+			_, err := ListCIRunnerBriefs(ctx, db)
+			return err
+		},
 		"RunningJobs": func() error {
 			_, err := RunningJobs(ctx, db, []int64{1})
 			return err
 		},
 		"RunnerAllocations": func() error {
 			_, err := RunnerAllocations(ctx, db, []int64{1})
+			return err
+		},
+		"RunningJobsAndAllocations": func() error {
+			_, _, err := RunningJobsAndAllocations(ctx, db, []int64{1})
 			return err
 		},
 		"AttemptProgresses": func() error {

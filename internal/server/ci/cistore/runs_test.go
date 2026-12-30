@@ -3,6 +3,7 @@ package cistore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -208,6 +209,75 @@ func TestQueryRuns(t *testing.T) {
 	})
 }
 
+func TestQueryRuns_SummaryAndWorkflowFile(t *testing.T) {
+	t.Parallel()
+	t.Run("摘要列跳过全量 JSONB 但保留 head_ref，GetRun 返回完整字段", func(t *testing.T) {
+		t.Parallel()
+		db := newDB(t)
+		insertRepo(t, db, 10, 1, 100, "alice", "app")
+		gctx := GitHubCtx{
+			EventName: "pull_request", SHA: "deadbeef", Ref: "refs/pull/9/head",
+			HeadRef: "feat/summary", BaseRef: "main", Actor: "alice",
+		}
+		inputs := map[string]string{"env": "staging"}
+		var prID int64
+		if err := db.QueryRow(t.Context(), `INSERT INTO runs (repo_id, workflow, workflow_name, event, ref, sha, source, dedupe_key, pr_number,
+			sender_login, state, github_ctx, inputs) VALUES (10, 'ci.yml', 'CI', 'pull_request', 'refs/pull/9/head', 'deadbeef', 'webhook',
+			'd-summary', 9, 'alice', 'active', $1, $2) RETURNING id`, store.MustJSON(gctx), store.MustJSON(inputs)).Scan(&prID); err != nil {
+			t.Fatal(err)
+		}
+		// 写入无法反序列化为 GitHubCtx/Inputs 结构的 JSONB，验证 QueryRuns 确实不解析完整 JSONB
+		malformed := insertRun(t, db, runFixture{repoID: 10, workflow: "broken.yml"})
+		mustExec(t, db, `UPDATE runs SET github_ctx='[]', inputs='{"n":1}' WHERE id=$1`, malformed)
+
+		runs, _, err := QueryRuns(t.Context(), db, &RunFilter{RepoID: 10, Limit: 10})
+		if err != nil {
+			t.Fatalf("QueryRuns 不应因完整 JSONB 结构异常而失败：%v", err)
+		}
+		if len(runs) != 2 {
+			t.Fatalf("QueryRuns 返回 %d 条，应为 2", len(runs))
+		}
+		byID := map[int64]*Run{}
+		for _, r := range runs {
+			byID[r.ID] = r
+		}
+		summary := byID[prID]
+		if summary.GitHubCtx.HeadRef != "feat/summary" {
+			t.Errorf("摘要应保留 PR 的 HeadRef，实际 %q", summary.GitHubCtx.HeadRef)
+		}
+		if summary.GitHubCtx.BaseRef != "" || summary.GitHubCtx.Actor != "" || summary.Inputs != nil {
+			t.Errorf("摘要不应加载完整 GitHubCtx/Inputs：ctx=%+v inputs=%v", summary.GitHubCtx, summary.Inputs)
+		}
+		if byID[malformed].GitHubCtx.HeadRef != "" || byID[malformed].Inputs != nil {
+			t.Errorf("非对象 github_ctx 摘要异常：%+v", byID[malformed])
+		}
+
+		detail, err := GetRun(t.Context(), db, prID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if detail.GitHubCtx != gctx || !reflect.DeepEqual(detail.Inputs, inputs) {
+			t.Errorf("GetRun 应返回完整 GitHubCtx 与 Inputs：ctx=%+v inputs=%v", detail.GitHubCtx, detail.Inputs)
+		}
+	})
+
+	t.Run("带扩展名 workflow 只精确匹配文件名", func(t *testing.T) {
+		t.Parallel()
+		db := newDB(t)
+		insertRepo(t, db, 10, 1, 100, "alice", "app")
+		exact := insertRun(t, db, runFixture{repoID: 10, workflow: "ci.yml", name: "CI"})
+		insertRun(t, db, runFixture{repoID: 10, workflow: "other.yml", name: "ci.yml"})
+
+		runs, _, err := QueryRuns(t.Context(), db, &RunFilter{RepoID: 10, Workflow: "ci.yml", Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(runs) != 1 || runs[0].ID != exact {
+			t.Errorf("带扩展名 workflow 应只匹配文件名：%v（应为 [%d]）", runs, exact)
+		}
+	})
+}
+
 // 用游标从头翻到尾再翻回来，每一页都不重叠、不遗漏。
 func TestQueryRuns_PagingRoundTrip(t *testing.T) {
 	t.Parallel()
@@ -248,37 +318,88 @@ func TestQueryRuns_PagingRoundTrip(t *testing.T) {
 
 func TestRunWorkflows(t *testing.T) {
 	t.Parallel()
-	db := newDB(t)
-	insertRepo(t, db, 10, 1, 100, "alice", "app")
-	insertRepo(t, db, 20, 1, 100, "alice", "web")
-	for _, f := range []runFixture{
-		{repoID: 10, workflow: "release.yml"},
-		{repoID: 10, workflow: "ci.yml"},
-		{repoID: 10, workflow: "ci.yml"},
-		{repoID: 20, workflow: "deploy.yml"},
-		{repoID: 20, workflow: "ci.yml"},
-	} {
-		insertRun(t, db, f)
-	}
-	for _, c := range []struct {
-		name  string
-		repo  int64
-		limit int
-		want  []string
-	}{
-		{"全部仓库，去重并排序", 0, 10, []string{"ci.yml", "deploy.yml", "release.yml"}},
-		{"limit", 0, 2, []string{"ci.yml", "deploy.yml"}},
-		{"一个仓库", 10, 10, []string{"ci.yml", "release.yml"}},
-		{"没有 run 的仓库", 99, 10, []string{}},
-	} {
-		got, err := RunWorkflows(t.Context(), db, c.repo, c.limit)
-		if err != nil {
-			t.Fatal(err)
+	t.Run("空表", func(t *testing.T) {
+		t.Parallel()
+		db := newDB(t)
+		for _, repo := range []int64{0, 10} {
+			got, err := RunWorkflows(t.Context(), db, repo, 200)
+			if err != nil {
+				t.Fatalf("repo=%d：%v", repo, err)
+			}
+			if len(got) != 0 {
+				t.Errorf("空表 repo=%d 应返回空切片，实际 %v", repo, got)
+			}
 		}
-		if !slices.Equal(got, c.want) {
-			t.Errorf("%s：RunWorkflows = %v，应为 %v", c.name, got, c.want)
+	})
+
+	t.Run("基础去重与排序", func(t *testing.T) {
+		t.Parallel()
+		db := newDB(t)
+		insertRepo(t, db, 10, 1, 100, "alice", "app")
+		insertRepo(t, db, 20, 1, 100, "alice", "web")
+		for _, f := range []runFixture{
+			{repoID: 10, workflow: "release.yml"},
+			{repoID: 10, workflow: "ci.yml"},
+			{repoID: 10, workflow: "ci.yml"},
+			{repoID: 20, workflow: "deploy.yml"},
+			{repoID: 20, workflow: "ci.yml"},
+		} {
+			insertRun(t, db, f)
 		}
-	}
+		for _, c := range []struct {
+			name  string
+			repo  int64
+			limit int
+			want  []string
+		}{
+			{"全部仓库，去重并排序", 0, 10, []string{"ci.yml", "deploy.yml", "release.yml"}},
+			{"limit", 0, 2, []string{"ci.yml", "deploy.yml"}},
+			{"limit 为 0", 0, 0, []string{}},
+			{"一个仓库", 10, 10, []string{"ci.yml", "release.yml"}},
+			{"单个仓库 limit 截断", 10, 1, []string{"ci.yml"}},
+			{"没有 run 的仓库", 99, 10, []string{}},
+		} {
+			got, err := RunWorkflows(t.Context(), db, c.repo, c.limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("%s：RunWorkflows = %v，应为 %v", c.name, got, c.want)
+			}
+		}
+	})
+
+	t.Run("大量重复与多 workflow 分页截断", func(t *testing.T) {
+		t.Parallel()
+		db := newDB(t)
+		insertRepo(t, db, 10, 1, 100, "alice", "app")
+		insertRepo(t, db, 20, 1, 100, "alice", "web")
+		var wantAll, wantRepo10 []string
+		for i := range 25 {
+			wf := fmt.Sprintf("wf-%02d.yml", i)
+			wantAll = append(wantAll, wf)
+			repoID := int64(20)
+			if i%2 == 0 {
+				repoID = 10
+				wantRepo10 = append(wantRepo10, wf)
+			}
+			for range 4 {
+				insertRun(t, db, runFixture{repoID: repoID, workflow: wf})
+			}
+		}
+		got, err := RunWorkflows(t.Context(), db, 0, 200)
+		if err != nil || !slices.Equal(got, wantAll) {
+			t.Fatalf("全量 = %v (err=%v)，应为 %v", got, err, wantAll)
+		}
+		got, err = RunWorkflows(t.Context(), db, 0, 7)
+		if err != nil || !slices.Equal(got, wantAll[:7]) {
+			t.Fatalf("全量 limit=7 = %v (err=%v)，应为 %v", got, err, wantAll[:7])
+		}
+		got, err = RunWorkflows(t.Context(), db, 10, 5)
+		if err != nil || !slices.Equal(got, wantRepo10[:5]) {
+			t.Fatalf("单仓 limit=5 = %v (err=%v)，应为 %v", got, err, wantRepo10[:5])
+		}
+	})
 }
 
 func TestPrefixCols(t *testing.T) {
