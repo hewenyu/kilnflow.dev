@@ -4,9 +4,9 @@
 * **依赖规格**：[02 [K-ARCH-01]](02-arch.md)、[03 [K-CI-WF]](03-ci-workflow.md)、[05 [K-CI-STORE]](05-ci-store.md)
 * **旧章节映射**：`PLAN §6`、`§7.1/7.5–7.8`、`§8`（除 GC）、`§9`、`§14`、`§17.1`、`§32`
 
-> **核心不变量**：本页定义 CI 执行闭环：Job 状态机、租约 + epoch 围栏、原子调度核心（C22）、多云弹性扩缩容与缓存盘、`kiln-runner` 执行器与源码凭据、`runner.v1`。
+> **核心不变量**：覆盖 CI 执行闭环（状态机、租约与 epoch、原子调度 C22、弹性扩缩容与缓存盘、执行器、源码凭据、`runner.v1`）。
 >
-> 1. **结果至多提交一次（D11）**：状态变更必带 `epoch = $2 AND state = 'running'`；过期一律 `STALE_EPOCH`。
+> 1. **结果至多提交一次（D11）**：状态变更必带 `epoch = $2 AND state = 'running'`；过期一律 `STALE_EPOCH`（Server 端 `publish` job 由单 worker 租约与行锁守护，不走 `attempts`/`epoch`，见 [06 [K-GH-REL]](06-github-release.md)）。
 > 2. **领取/预留即 `running`（C22）**：同事务选中、`epoch+1`、建 attempt；未开始前 `jobs.started_at IS NULL`。
 > 3. **边界**：`jobs` 仅含 CI `normal`/`publish`；调度快照只读 `ci_runners`，`runner.v1` 仅服务 CI Runner。
 
@@ -27,7 +27,7 @@
 
 ### 1.2 租约、epoch、加锁顺序与时间参数
 
-* **加锁顺序（防死锁）**：① 并发组 advisory lock（按 `(repo_id, concurrency_key)` 排序）→ ② `runs` 行锁（ID 升序）→ ③ `jobs` 行锁（ID 升序）。预留入口锁触发方资源 → 候选 `FOR UPDATE SKIP LOCKED` → 仓库配额 advisory lock 升序；死锁/序列化最多重试 5 次。
+* **加锁顺序**：① 并发组 advisory lock（按 `(repo_id, concurrency_key)`）→ ② `runs` 行锁 → ③ `jobs` 行锁（均 ID 升序）。预留入口锁触发方资源 → 候选 `FOR UPDATE SKIP LOCKED` → 仓库配额 advisory lock 升序；死锁/序列化最多重试 5 次。
 * **时间参数**：心跳 `min(5s, lease_ttl/4)`、`lease_ttl = 60s`（可配）、长轮询 `25s`、`runner_max_disconnected = 10m`（`effects` 为 `lease_ttl`）、启动宽限 `2 × lease_ttl`、默认 `job_timeout = 60m`、`cancel_grace = 30s`、`infra_retry_max = 2`（最多 3 次 attempt，仅 `infra.*` 重试）。
 * **并发组与取消**：`cancel-in-progress: true` 取消组内未结束旧 run（旧 run 尚有任务未退时新 run 先 `queued`，待其结束激活）；默认 `false` 保留至多 1 执行 + 1 `queued`（取代旧排队）；PR 关闭或分支删除取消未结束 run（tag 删除不取消，由发布阶段 A 校验）。
 * **重跑（4 种）**：仅终态 run 可重跑（`current_rerun + 1`）——重跑失败 job（成功且产物在 CAS 沿用 `reused_from_job_id`）、重跑单 job 及下游（上次成功设 `force_execute`）、全部重跑、全部重跑跳过缓存；GitHub 重跑按 `(run_id, delivery_id)` 幂等；清理与重跑在 run 行锁下互斥。
@@ -38,7 +38,7 @@
 
 ## 2. 统一 CI 调度核心与弹性扩缩容（原 §14 + §32，C22）
 
-`internal/server/ci/scheduler` 为协议与云 SDK 无关核心，Native 领取（`runnerapi`）与托管预留共用唯一原子入口 `scheduler.Reserve`（生产未注入 `ManagedSource`，预留不变量已单测守护）。
+`internal/server/ci/scheduler` 为协议与云 SDK 无关核心，Native 领取（`runnerapi`）与托管预留共用唯一原子入口 `scheduler.Reserve`。
 
 ### 2.1 排队全序与无队首阻塞
 
@@ -54,18 +54,18 @@
 
 ### 2.3 托管分阶段（C22）与判活边界
 
-`attempts.phase ∈ {reserved, submitting, queued, running, unknown}`（Native 恒 `running`）：`jobs.started_at` 非空当且仅当已开始；`lease_expires_at` 仅对 Native `running` 与托管 `reserved` 非空，启动顺延、失联与超时共用 `locallyLeasedJobs` 且锁后复查，绝不对可能已在外部运行的托管 attempt 自动判失联或重排（I11）；`Release` 保留 `created_at`/`queued_at` 与 `attempt_count - 1`；`submitting`/`unknown` 遇 infra 错转 `unknown` 等对账（I5）。
+当前生产未接入托管池/Provider，仅按 C22 保留预留不变量（单测守护），现网弹性算力走 2.4 临时 Native Runner。`attempts.phase ∈ {reserved, submitting, queued, running, unknown}`（Native 恒 `running`）：`jobs.started_at` 非空当且仅当已开始；`lease_expires_at` 仅对 Native `running` 与托管 `reserved` 非空，启动顺延、失联与超时共用 `locallyLeasedJobs` 且锁后复查，绝不对可能已在外部运行的托管 attempt 自动判失联或重排（I11）；`Release` 保留 `created_at`/`queued_at` 与 `attempt_count - 1`；`submitting`/`unknown` 遇 infra 错转 `unknown` 等对账（I5）。
 
 ### 2.4 多云弹性扩缩容（`ci/autoscale` + `internal/cloud`）
 
 `internal/server/ci/autoscale` 与 `internal/cloud`（驱动 `gcp`，零云 SDK）按需拉起出站临时 Runner：
 
 * **开关与装箱规划**：L0 全局（`kv` `autoscaling.enabled`，默认关）→ L1 云账号 `enabled` → L2 模板 `scale_mode`（`off`/`missing_only`/`auto`）。纯函数规划将 pending 装入常驻、在线临时与启动中（`creating`/`booting`）容量池并扣仓库/矩阵配额；余项分**硬缺口**（零宽限：无在线未暂停常驻机空载可容）与**溢出**（`auto` 且超 `queue_grace_seconds`），按摊薄成本、剩余容量、优先级与 ID 选型。
-* **意图与回收（C19）**：同事务写 `cloud_instances` 与绑名、≥ 启动超时（默认 15m）的一次性令牌再调云 API；多区缺货回退，全区缺货冷却；删 VM 前核验 `managed-by=kiln` 与 `kiln-cluster`。`run-ephemeral`（禁自升级）按空闲（10m）、首次零任务（5m）、最大存活（6h）及 GCP 30s 抢占（报 `infra.preempted` 重试并 drain）调 `Retire` 并可 `--poweroff-on-exit`；控制器管超时回收、终止、删 VM、归档与 5m 孤儿对账。
+* **意图与回收（C19）**：同事务写 `cloud_instances` 与绑名一次性令牌（启动超时默认 `12m`，令牌 TTL `max(启动超时+3m, 15m)`）再调云 API；多区缺货回退，全区缺货冷却；删 VM 前核验 `managed-by=kiln` 与 `kiln-cluster`。`run-ephemeral`（禁自升级）按空闲（10m）、首次零任务（5m）、最大存活（6h）及 GCP 30s 抢占（报 `infra.preempted` 重试并 drain）调 `Retire` 并可 `--poweroff-on-exit`；控制器管超时回收、终止、删 VM、归档与 5m 孤儿对账（宽限 `2m`）。
 * **持久化缓存数据盘**：模板启用后挂独立 `autoDelete: false` 盘（命名 `kiln-cache-<slug>-<8hex>` ≤63 字节，三标签 `managed-by=kiln`、`kiln-cluster`、`kiln-disk-role=cache`，留空盘型继承 `disk_type`）；`cloud_cache_disks` 库层约束单实例独占与 `attached_instance_id ON DELETE RESTRICT`：
-  * **同区复用与原子建盘**：扩容复用单 `cloud_instances` 意图行，优先 `FOR UPDATE SKIP LOCKED` 认领兼容 `idle` 盘并在其区建机；遇 `ErrDiskInUse` 回 `idle` 冷却 15s（不罚模板），遇 `ErrNotFound` 标 `deleted`，缺货/配额除区换 `request_id` 回退；无可用盘写 `creating` 意图经 `initializeParams` 原子新建，并按 `ListDisks` 周期补确认。
-  * **熔断与淘汰**：`Enroll` 同事务清零 `boot_failures` 并刷 `last_used_at`；未上线即毁递增，**`boot_failures >= 2` 解绑直转 `deleting`**。每轮依序执行实例回收 → 策略淘汰（关闭/改规格/改盘型/删区，或非终态盘超 `max_instances` 按 `last_used_at ASC` 淘汰多余 `idle` 盘，不动挂载盘）→ 删盘 → 扩容 → 孤儿对账；闲置过期归 `retention`（见 [05 [K-CI-STORE]](05-ci-store.md#12-保留期限总表c10)）。
-  * **删盘校验与守卫**：`DeleteDisk` 前 `GET` 核验三标签且 `users` 为空（非空重试）；5m 孤儿对账清非库内活跃、无 `users` 且超宽限盘；有非终态盘禁删模板/账号或改项目/集群标签/认证模式；删账号查远端实例与盘（瞬态阻断，鉴权跳过记审计）。
+  * **同区复用与原子建盘**：扩容复用单 `cloud_instances` 意图行，优先 `FOR UPDATE SKIP LOCKED` 认领兼容 `idle` 盘并在其区建机；遇 `ErrDiskInUse` 回 `idle` 冷却 15s（不罚模板），遇 `ErrNotFound` 标 `deleted`，缺货/配额除区回退，重试切换盘/区时换 `request_id`；无可用盘写 `creating` 意图经 `initializeParams` 原子新建，并按 `ListDisks` 周期补确认。
+  * **熔断与淘汰**：`Enroll` 同事务清零 `boot_failures` 并刷 `last_used_at`；`boot_failures` 仅计未上线启动失败，**`>= 2` 解绑直转 `deleting`**（运行期损坏靠启动 `e2fsck`/探写自愈、12h 闲置淘汰与手动 `kiln cloud disk delete`）。每轮依序：实例回收 → 策略淘汰（关闭/改规格/改盘型/删区，或非终态盘超 `max_instances` 按 `last_used_at ASC` 淘多余 `idle` 盘，不动挂载盘）→ 删盘 → 扩容 → 孤儿对账；闲置过期归 `retention`（见 [05 [K-CI-STORE]](05-ci-store.md#12-保留期限总表c10)）。
+  * **删盘校验与守卫**：`DeleteDisk` 前 `GET` 核验三标签且 `users` 为空（非空重试）；5m 孤儿对账清非库内活跃、无 `users` 且超 `2m` 宽限盘；有非终态盘禁删模板/账号或改项目/集群标签/认证模式；删账号查远端实例与盘（瞬态阻断，鉴权跳过记审计）。
 * **GCP 条件 IAM 兼容**：`DiagnoseConnection` 以只读 `ListDisks` 探测 `compute.disks.list`（不将条件磁盘写权限纳入 `testIamPermissions`）；仅账号存在启用缓存盘模板时缺失升级 `failed` 报错，否则标 `unverified` 不阻断。
 
 
@@ -76,7 +76,7 @@
 ### 3.1 环境规范化与执行器
 
 * 统一注入 `TZ=UTC`、`LANG=C.UTF-8`、`umask 022`、`SOURCE_DATE_EPOCH=315532800`、`KILN_WORKSPACE`；不继承 Runner 环境。
-* **`host`**：Runner 用户执行，`PATH = runtime + extra_path + 系统路径`，`HOME`/`TMPDIR` 隔离在 `work/<attempt>/`；Windows 透传系统与 VS/SDK 必需目录变量（含 `CommonProgramFiles*`/`ProgramW6432`），支持 `pwsh`/`powershell`/`cmd`/`bash`/`sh`/`python`，声明 `msvc` 时经 `vswhere`/`vcvarsall.bat` 在 `runtime` 前置 `PATH` 之前注入编译环境（保证锁定 `cmake`/`ninja`/`sccache` 优先）；取消时 Unix `SIGTERM → 10s SIGKILL`、Windows 经 Job Object 清理进程树。
+* **`host`**：Runner 用户执行（与 Runner 密钥/配置/并发工作区同 UID 边界，见 C2），`PATH = runtime + extra_path + 系统路径`，`HOME`/`TMPDIR` 隔离在 `work/<attempt>/`；Windows 透传系统与 VS/SDK 必需目录变量（含 `CommonProgramFiles*`/`ProgramW6432`），支持 `pwsh`/`powershell`/`cmd`/`bash`/`sh`/`python`，声明 `msvc` 时经 `vswhere`/`vcvarsall.bat` 在 `runtime` 前置 `PATH` 前注入编译环境（锁定 `cmake`/`ninja`/`sccache` 优先）；取消时 Unix `SIGTERM → 10s SIGKILL`、Windows 经 Job Object 清理进程树。
 * **`oci`**：每 job 独立容器（digest 固定），runtime 只读挂 `/opt/kiln/rt/<name>`，有 `services` 建独立网络，结束删任务容器/网络/临时卷（15s 强停）；BuildKit 持久化缓存卷见 [05 [K-CI-STORE]](05-ci-store.md#13-gc-机制与-runner-缓存布局)。
 * **代理与下载源**：`[proxy.host]`/`[proxy.oci]`（禁 `localhost`/`127.0.0.0/8`/`::1`）仅注入 `network: true` job，大小写同步、不计入 action key；`[runtime_sources]` 见 [05 [K-CI-STORE]](05-ci-store.md#32-挂载并发安装与复用128)，URL 凭据脱敏。
 * **失败现场**：支持重跑保留工作区 12h；心跳上报阶段与上传进度（`prepare`/`step`/`upload`/`cleanup`/`complete`）。

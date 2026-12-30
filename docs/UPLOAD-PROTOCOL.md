@@ -24,7 +24,7 @@ publish:
 
 | 字段 | 说明 |
 |---|---|
-| `url` | 必填，即下文的 `{url}`。必须 `https://`（主机为 `localhost`、`127.0.0.0/8`、`::1` 时可用 `http://`，供本地测试）；不能带查询参数、fragment 或用户信息。可引用 `vars`、`github`，规划时求值 |
+| `url` | 必填，即下文的 `{url}`。必须 `https://`（主机为 `localhost`、`*.localhost`、`127.0.0.0/8`、`::1` 时可用 `http://`，供本地测试）；不能带查询参数、fragment 或用户信息。可引用 `vars`、`github`，规划时求值 |
 | `token` | 必填，必须引用 secret（如 `${{ secrets.X }}`），只在发布阶段由 Server 解密，构建 job 拿不到 |
 | `name` | 展示名（Dashboard、日志），默认 `url` 的主机名 |
 | `latest` | `auto`：本版本是正式版（tag 去掉开头 `v` 后是无预发布段的 semver）且不低于同一仓库向同一 `url` 发布过的所有正式版时为 true；`true` / `false`：固定 |
@@ -118,6 +118,6 @@ Content-Digest: sha-256=:n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=:
 
 ## 安全
 
-- 只用 HTTPS、不跟随重定向；token 只发给 `url` 所在服务，日志中替换为 `***`。
+- 除本机回环地址（`localhost`/`*.localhost`/`127.0.0.0/8`/`::1`）外只用 HTTPS、不跟随重定向；token 只发给 `url` 所在服务，日志中替换为 `***`。
 - 推荐将 token 存在带 ref 策略（如 `refs/tags/v*`）的 environment secret 中：声明了 `environment` 的发布 job 须满足其 ref 策略才能解密；解密写审计日志 `publish.credentials`，每次提交写 `publish.upload`。
 - Kiln 不限制 `url` 指向的地址（不做内网地址拦截）：只构建白名单账号的自有仓库（PLAN #16.1），能改 workflow 的人本来就能用这些 secret；服务端只接受自己签发的 token 即可防止凭据被滥用。

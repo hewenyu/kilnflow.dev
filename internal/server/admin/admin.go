@@ -78,7 +78,7 @@ type Deps struct {
 }
 
 // Service 执行管理操作。按职责分布在 admin.go、binding.go、runs.go、outputs.go、runners.go、runner_cache.go、settings.go、
-// docker.go、npm.go、mergequeue.go、autotag.go、ops.go 和 autoscale.go 中；AdminService 的认证和错误处理见 rpc.go。
+// docker.go、npm.go、mergequeue.go、autotag.go、ops.go、upgrade.go 和 autoscale.go 中；AdminService 适配见 rpc.go 和 autoscale_rpc.go。
 type Service struct {
 	cfg        Config
 	db         *store.DB

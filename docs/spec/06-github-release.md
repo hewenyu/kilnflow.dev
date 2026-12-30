@@ -65,7 +65,7 @@
 
 ### 3.1 入队、多目标分支队列与冲突处理
 
-* **允许合并的目标分支（`branches`）**：`.kiln/merge.yml` 可选配置精确短分支名列表 `branches`（省略默认 `[<仓库默认分支>]`，拒绝通配符/空白/重复/显式空数组）。队列按平台最新 `pull.BaseRef` 分组，每条目标分支拥有独立队首与 `maxSteps` 推进预算；`action_base` 与 `UpdatedFrom` 严格按目标分支隔离，防止 PR 改投目标分支后误接受旧更新提交；`.kiln/merge.yml` 有配置错误时一律等待不误出队。
+* **允许合并的目标分支（`branches`）**：`.kiln/merge.yml` 可选配置精确短分支名列表 `branches`（省略默认 `[<仓库默认分支>]`，拒绝通配符/空白/重复/显式空数组）。队列按平台最新 `pull.BaseRef` 分组，每条目标分支拥有独立队首与 `maxSteps` 推进预算；`action_base` 与 `base_ref` 严格按目标分支隔离，防止 PR 改投目标分支后误接受旧更新提交；`.kiln/merge.yml` 有配置错误时一律等待不误出队。
 * **入队**：PR 打 `kiln:merge`、Dashboard/CLI 操作，或开启 `auto: true` 自动入队；按目标分支分组、按入队先后处理各分支队首。
 * **核心检查序**：已合并 → 继续未完出队 → 已关闭/无 label → fork/非允许目标分支/draft → head 变化（非队列更新或目标分支改投则出队/重置）→ 更新分支等待（10m 重试、3 次超时出队）→ `.kiln/merge.yml` 有效 → `pr_plans` 规划完成 → 无失败/取消验证 → 非空验证且满足 `required` → 落后则 `UpdateBranch` → 不落后则在冻结关联 Issue 后紧邻复核 PR 快照，落盘 `action=merging` 并绑定 `action_head`/`action_base` 后带 `expected_head_sha` 合并（GitHub Merge API 仅支持 `expected_head_sha`，无原子 `expected_base`）。
 * **合并冲突处理**：平台报冲突且复读确认 `mergeable=false && mergeable_state=dirty` 时，PR 统一以 `removal=conflict_author` 出队并评论请提交者处理。
