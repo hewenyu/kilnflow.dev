@@ -326,6 +326,13 @@ func TestIssuerRotationOverlapRestartAndExpiry(t *testing.T) {
 	if meta2.Kid == st1.ActiveKid {
 		t.Fatal("轮换后应生成新的 kid")
 	}
+	var retiringCT, retiringDEK []byte
+	if err := db.QueryRow(ctx, `SELECT private_key_ct, private_key_dek FROM oidc_signing_keys WHERE kid=$1`, st1.ActiveKid).Scan(&retiringCT, &retiringDEK); err != nil {
+		t.Fatal(err)
+	}
+	if len(retiringCT) != 0 || len(retiringDEK) != 0 {
+		t.Fatalf("轮换后 retiring 密钥应已清空私钥密文：ct=%d dek=%d", len(retiringCT), len(retiringDEK))
+	}
 	tok2, err := issRestarted.SignToken(ctx, aud, sub, 5*time.Minute)
 	if err != nil {
 		t.Fatalf("轮换后 SignToken 失败：%v", err)
@@ -425,11 +432,34 @@ func TestIssuerStatusReflectsExpiredKeyAndPurge(t *testing.T) {
 		t.Fatalf("超过 expires_at 后 Status 应反映 retired，实际 %q", seen)
 	}
 
-	purged, err := iss.Purge(ctx, nowFn())
-	if err != nil || purged["oidc_retired_keys"] != 1 {
-		t.Fatalf("Purge = (%+v, %v)，期望 oidc_retired_keys=1", purged, err)
+	beforeCutoff := nowFn().Add(-10 * time.Minute)
+	purged, err := iss.Purge(ctx, beforeCutoff)
+	if err != nil || purged["oidc_retired_keys"] != 1 || purged["oidc_deleted_keys"] != 0 {
+		t.Fatalf("未过 cutoff 时 Purge 应仅归档不删除：(%+v, %v)", purged, err)
 	}
-	if again, err := iss.Purge(ctx, nowFn()); err != nil || len(again) != 0 {
-		t.Fatalf("重复 Purge = (%+v, %v)，期望空结果", again, err)
+	var ct, dek []byte
+	if err := db.QueryRow(ctx, `SELECT private_key_ct, private_key_dek FROM oidc_signing_keys WHERE kid=$1 AND state='retired'`, first.Kid).Scan(&ct, &dek); err != nil {
+		t.Fatalf("未过 cutoff 时 retired 行应保留：%v", err)
+	}
+	if len(ct) != 0 || len(dek) != 0 {
+		t.Fatalf("retired 行私钥密文应为空：ct=%d dek=%d", len(ct), len(dek))
+	}
+	if again, err := iss.Purge(ctx, beforeCutoff); err != nil || len(again) != 0 {
+		t.Fatalf("重复 Purge（未过 cutoff）= (%+v, %v)，期望空结果", again, err)
+	}
+
+	deleted, err := iss.Purge(ctx, nowFn().Add(time.Minute))
+	if err != nil || deleted["oidc_deleted_keys"] != 1 || deleted["oidc_retired_keys"] != 0 {
+		t.Fatalf("超过 cutoff 后 Purge 应物理删除 1 条 retired 密钥：(%+v, %v)", deleted, err)
+	}
+	var left int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM oidc_signing_keys WHERE kid=$1`, first.Kid).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Fatalf("物理删除后数据库不应残留旧 kid=%s，实际 %d", first.Kid, left)
+	}
+	if again, err := iss.Purge(ctx, nowFn().Add(time.Minute)); err != nil || len(again) != 0 {
+		t.Fatalf("再次 Purge = (%+v, %v)，期望空结果", again, err)
 	}
 }

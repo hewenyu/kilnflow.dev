@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	neturl "net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,15 +35,12 @@ const (
 )
 
 func hasMaxConnsParam(raw string) bool {
-	if u, err := neturl.Parse(raw); err == nil && (u.Scheme == "postgres" || u.Scheme == "postgresql") {
-		return u.Query().Has(maxConnsParam)
+	cfg, err := pgx.ParseConfig(raw)
+	if err != nil {
+		return false
 	}
-	for field := range strings.FieldsSeq(raw) {
-		if k, _, ok := strings.Cut(field, "="); ok && k == maxConnsParam {
-			return true
-		}
-	}
-	return false
+	_, ok := cfg.RuntimeParams[maxConnsParam]
+	return ok
 }
 
 // Open 连接数据库并执行迁移。

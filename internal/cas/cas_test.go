@@ -320,3 +320,58 @@ func TestFSStoreDeleteWalk(t *testing.T) {
 		t.Errorf("fn 的错误应返回：%v", err)
 	}
 }
+
+func TestFSStoreWalkStrictShardLayout(t *testing.T) {
+	t.Parallel()
+	s := &FSStore{Root: t.TempDir()}
+	valid := Digest([]byte("valid-object"))
+	if _, err := s.Put(t.Context(), valid, strings.NewReader("valid-object")); err != nil {
+		t.Fatal(err)
+	}
+	validHex := strings.TrimPrefix(valid, DigestPrefix)
+	wrongPrefix := "ff"
+	if validHex[:2] == wrongPrefix {
+		wrongPrefix = "00"
+	}
+	fakeHex := strings.Repeat("a", 64)
+	root := filepath.Join(s.Root, "sha256")
+	badFiles := []string{
+		filepath.Join(root, wrongPrefix, validHex),
+		filepath.Join(root, fakeHex),
+		filepath.Join(root, "aa", "nested", fakeHex),
+		filepath.Join(root, ".upload-root"),
+		filepath.Join(root, "zz", ".upload-nonhex"),
+		filepath.Join(root, "aa", "nested", ".upload-deep"),
+	}
+	for _, p := range badFiles {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	validTemp := filepath.Join(root, "aa", ".upload-ok")
+	if err := os.WriteFile(validTemp, []byte("tmp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotDigests []string
+	var gotTemps []string
+	if err := s.Walk(t.Context(), func(o Object) error {
+		if o.Digest == "" {
+			gotTemps = append(gotTemps, o.Path)
+		} else {
+			gotDigests = append(gotDigests, o.Digest)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(gotDigests, []string{valid}) {
+		t.Fatalf("Walk 应仅返回合法分片内的对象 %v，实际 %v", []string{valid}, gotDigests)
+	}
+	if !slices.Equal(gotTemps, []string{validTemp}) {
+		t.Fatalf("Walk 应仅返回合法两级分片内的临时文件 %v，实际 %v", []string{validTemp}, gotTemps)
+	}
+}

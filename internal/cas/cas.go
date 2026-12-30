@@ -254,7 +254,15 @@ type Object struct {
 	ModTime time.Time
 }
 
-// Walk 列出存储中的对象和临时文件；不认识的文件跳过。fn 返回错误时停止并返回该错误。
+func isHexByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
+
+func isShardDir(name string) bool {
+	return len(name) == 2 && isHexByte(name[0]) && isHexByte(name[1])
+}
+
+// Walk 列出存储中的对象和临时文件；不认识的文件或不在合法两级分片目录内的文件跳过。fn 返回错误时停止并返回该错误。
 func (s *FSStore) Walk(ctx context.Context, fn func(Object) error) error {
 	root := filepath.Join(s.Root, "sha256")
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -270,6 +278,26 @@ func (s *FSStore) Walk(ctx context.Context, fn func(Object) error) error {
 		if d.IsDir() {
 			return nil
 		}
+		dir := filepath.Dir(p)
+		if filepath.Dir(dir) != root {
+			return nil
+		}
+		parent := filepath.Base(dir)
+		if !isShardDir(parent) {
+			return nil
+		}
+		name := d.Name()
+		var digest string
+		switch {
+		case strings.HasPrefix(name, tempPrefix):
+		case ValidDigest(DigestPrefix + name):
+			if name[:2] != parent {
+				return nil
+			}
+			digest = DigestPrefix + name
+		default:
+			return nil
+		}
 		info, err := d.Info()
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -277,16 +305,7 @@ func (s *FSStore) Walk(ctx context.Context, fn func(Object) error) error {
 		if err != nil {
 			return err
 		}
-		o := Object{Path: p, Size: info.Size(), ModTime: info.ModTime()}
-		name := d.Name()
-		switch {
-		case strings.HasPrefix(name, tempPrefix):
-		case ValidDigest(DigestPrefix + name):
-			o.Digest = DigestPrefix + name
-		default:
-			return nil
-		}
-		return fn(o)
+		return fn(Object{Digest: digest, Path: p, Size: info.Size(), ModTime: info.ModTime()})
 	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil

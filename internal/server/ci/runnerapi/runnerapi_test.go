@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -148,6 +149,40 @@ func TestService_Heartbeat(t *testing.T) {
 	h.exec(`UPDATE jobs SET state='timed_out' WHERE id=$1`, id)
 	if _, err := r.heartbeat(ref, 3); !rpcerr.IsStaleEpoch(err) {
 		t.Fatalf("job 结束后心跳应返回 STALE_EPOCH：%v", err)
+	}
+}
+
+func TestService_HeartbeatProgressGuard(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	r := h.enrollRunner()
+	other := h.enrollRunner()
+	_, ref := h.claimOne(r)
+
+	sendProgress := func(runner *testRunner, target *runnerv1.AttemptRef, detail string) error {
+		_, err := h.client.Heartbeat(t.Context(), withAuth(runner.token, &runnerv1.HeartbeatRequest{
+			Ref:         target,
+			CurrentStep: 1,
+			Progress:    &runnerv1.Progress{Phase: runnerv1.Phase_PHASE_STEP, Detail: detail},
+		}))
+		return err
+	}
+	if err := sendProgress(r, ref, "initial"); err != nil {
+		t.Fatalf("首次心跳：%v", err)
+	}
+	if err := sendProgress(r, &runnerv1.AttemptRef{AttemptId: ref.AttemptId, Epoch: ref.Epoch + 1}, "wrong-epoch"); !rpcerr.IsStaleEpoch(err) {
+		t.Fatalf("旧 epoch 心跳应返回 STALE_EPOCH：%v", err)
+	}
+	if err := sendProgress(other, ref, "wrong-runner"); !rpcerr.IsStaleEpoch(err) {
+		t.Fatalf("非归属 Runner 心跳应返回 STALE_EPOCH：%v", err)
+	}
+	// 即使 job 行暂未切出 running，一旦 attempt 已写入终态 outcome，晚到心跳也不得覆盖 progress。
+	h.exec(`UPDATE attempts SET outcome='succeeded' WHERE id=$1`, ref.AttemptId)
+	if err := sendProgress(r, ref, "late-overwrite"); !rpcerr.IsStaleEpoch(err) {
+		t.Fatalf("终态 attempt 的心跳应返回 STALE_EPOCH：%v", err)
+	}
+	if p := h.progress(ref.AttemptId); p == nil || p.Detail != "initial" {
+		t.Fatalf("终态 attempt 进度被意外覆盖：%+v", p)
 	}
 }
 
@@ -360,6 +395,25 @@ func TestService_PrepareUploadDownload(t *testing.T) {
 	if _, err := h.client.PrepareUpload(t.Context(), withAuth(r.token, &runnerv1.PrepareUploadRequest{Ref: ref, Blobs: []*runnerv1.BlobRef{{Digest: "md5:x"}}})); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("无效的 digest 应返回 InvalidArgument：%v", err)
 	}
+	tooMany := make([]*runnerv1.BlobRef, maxPrepareUploadBlobs+1)
+	for i := range tooMany {
+		tooMany[i] = &runnerv1.BlobRef{Digest: missing, Size: 10}
+	}
+	for _, tc := range []struct {
+		name  string
+		blobs []*runnerv1.BlobRef
+	}{
+		{"超过批次上限", tooMany},
+		{"负数大小", []*runnerv1.BlobRef{{Digest: missing, Size: -1}}},
+		{"超过最大对象大小", []*runnerv1.BlobRef{{Digest: missing, Size: cas.MaxObjectSize + 1}}},
+		{"已有对象非零大小冲突", []*runnerv1.BlobRef{{Digest: have, Size: 999}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := h.client.PrepareUpload(t.Context(), withAuth(r.token, &runnerv1.PrepareUploadRequest{Ref: ref, Blobs: tc.blobs})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Fatalf("%s 应返回 InvalidArgument，实际：%v", tc.name, err)
+			}
+		})
+	}
 
 	down, err := h.client.PrepareDownload(t.Context(), withAuth(r.token, &runnerv1.PrepareDownloadRequest{Ref: ref, Digests: []string{omDigest, have}}))
 	if err != nil {
@@ -542,6 +596,44 @@ func TestService_AppendLog_lostAttempt(t *testing.T) {
 	_, err := h.client.AppendLog(t.Context(), withAuth(r.token, &runnerv1.AppendLogRequest{Ref: ref, Offset: 0, Data: []byte("late\n")}))
 	if !rpcerr.IsStaleEpoch(err) {
 		t.Fatalf("已判为失联的 attempt 写日志应返回 STALE_EPOCH：%v", err)
+	}
+}
+
+func TestService_AppendLog_purgedAndRerun(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	r := h.enrollRunner()
+	run := h.addRun(h.addRepo())
+	oldJob := h.addJob(run)
+	oldRef := r.mustAcquire(1, 1)[0].Ref
+
+	// 模拟该 run 在旧 job 创建之后完成过一次保留期清理并删除日志。
+	h.exec(`UPDATE jobs SET created_at=now() - interval '2 hours', state='succeeded' WHERE id=$1`, oldJob)
+	h.exec(`UPDATE runs SET purged_at=now() - interval '1 hour' WHERE id=$1`, run)
+	if err := h.svc.logs.Delete(oldRef.AttemptId); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, off := range []int64{0, 10} {
+		if _, err := h.client.AppendLog(t.Context(), withAuth(r.token, &runnerv1.AppendLogRequest{
+			Ref: oldRef, Offset: off, Data: []byte("late\n"),
+		})); !rpcerr.IsStaleEpoch(err) {
+			t.Fatalf("已清理 job 写日志（offset=%d）应返回 STALE_EPOCH：%v", off, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(h.logDir, fmt.Sprintf("%d.log", oldRef.AttemptId))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("已清理 job 不应重建日志文件：%v", err)
+	}
+
+	// 关键回归：对已清理 run 发起重跑时 runs.purged_at 仍非空，但新 job 的 created_at >= purged_at，新 attempt 必须能正常写日志。
+	rerunJob := h.addJob(run, func(j *jobRow) { j.name = "build-rerun" })
+	h.exec(`UPDATE jobs SET rerun=1, created_at=now() WHERE id=$1`, rerunJob)
+	rerunRef := r.mustAcquire(1, 1)[0].Ref
+	resp, err := h.client.AppendLog(t.Context(), withAuth(r.token, &runnerv1.AppendLogRequest{
+		Ref: rerunRef, Offset: 0, Data: []byte("rerun-ok\n"),
+	}))
+	if err != nil || resp.Msg.Committed != 9 {
+		t.Fatalf("重跑后的新 attempt 写日志应成功：resp=%+v err=%v", resp, err)
 	}
 }
 

@@ -3,6 +3,7 @@
 package runnerapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +38,8 @@ import (
 const (
 	// casURLTTL 是下发给 Runner 的 CAS 预签名 URL 的有效期。
 	casURLTTL = time.Hour
+	// maxPrepareUploadBlobs 是单次 PrepareUpload 允许查询的对象数上限。
+	maxPrepareUploadBlobs = 1000
 	// errClassUpload 是结果不完整（上传的对象缺失或 manifest 无效）时 attempt 的错误分类，与 Runner 上报的相同。
 	errClassUpload = "infra.upload"
 	// errClassPreempted 是 Spot 实例收到云厂商抢占通知时 attempt 的错误分类。
@@ -242,26 +246,41 @@ func (s *Service) Heartbeat(ctx context.Context, req *connect.Request[runnerv1.H
 	if _, err := s.attemptJob(ctx, s.db, id, ref, false); err != nil {
 		return nil, err
 	}
-	var cancel bool
-	var exp time.Time
-	err = s.db.QueryRow(ctx, `UPDATE jobs SET lease_expires_at=now()+make_interval(secs => $3), started_step = started_step OR $4
-		WHERE current_attempt_id=$1 AND epoch=$2 AND state='running' RETURNING cancel_requested, lease_expires_at`,
-		ref.AttemptId, ref.Epoch, s.cfg.LeaseTTL.Seconds(), req.Msg.CurrentStep >= 0).Scan(&cancel, &exp)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, rpcerr.StaleEpoch()
-	}
-	if err != nil {
-		return nil, err
-	}
 	// 旧版 Runner 不上报进度（nil）：保留原值（NULL），Dashboard 显示"进度暂不可用"
+	var prog []byte
 	if p := req.Msg.Progress; p != nil {
-		prog, err := json.Marshal(progressFromProto(p, req.Msg.CurrentStep, time.Now()))
+		prog, err = json.Marshal(progressFromProto(p, req.Msg.CurrentStep, time.Now()))
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.db.Exec(ctx, `UPDATE attempts SET progress=$2::jsonb WHERE id=$1`, ref.AttemptId, prog); err != nil {
-			return nil, err
+	}
+	var cancel bool
+	var exp time.Time
+	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `UPDATE jobs SET lease_expires_at=now()+make_interval(secs => $3), started_step = started_step OR $4
+			WHERE current_attempt_id=$1 AND epoch=$2 AND state='running' RETURNING cancel_requested, lease_expires_at`,
+			ref.AttemptId, ref.Epoch, s.cfg.LeaseTTL.Seconds(), req.Msg.CurrentStep >= 0).Scan(&cancel, &exp)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return rpcerr.StaleEpoch()
 		}
+		if err != nil {
+			return err
+		}
+		if prog != nil {
+			tag, err := tx.Exec(ctx, `UPDATE attempts SET progress=$2::jsonb
+				WHERE id=$1 AND epoch=$3 AND runner_id=$4 AND outcome IS NULL`,
+				ref.AttemptId, prog, ref.Epoch, id)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return rpcerr.StaleEpoch()
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	if _, err := s.db.Exec(ctx, `UPDATE runners SET last_seen_at=now() WHERE id=$1`, id); err != nil {
 		return nil, err
@@ -279,13 +298,16 @@ func (s *Service) AppendLog(ctx context.Context, req *connect.Request[runnerv1.A
 	if req.Msg.Offset < 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("无效的 offset %d", req.Msg.Offset))
 	}
-	// 日志要求 attempt 属于这个 Runner，并且没有被 Server 判为失联（失联的 attempt 已被取代，job 可能已被重新领取；
-	// 与 Heartbeat、Complete 一致返回 STALE_EPOCH）。正常结束的 attempt 仍允许补传最后一段。
+	// 日志要求 attempt 属于这个 Runner、没有被 Server 判为失联，且所属 job 未被保留策略清理；
+	// 重跑已清理 run 时新 job 的 created_at >= r.purged_at，正常放行。
 	var owner int64
 	var errClass string
-	err = s.db.QueryRow(ctx, `SELECT coalesce(runner_id, 0), coalesce(error_class, '') FROM attempts WHERE id=$1 AND epoch=$2`,
-		ref.GetAttemptId(), ref.GetEpoch()).Scan(&owner, &errClass)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (owner != id || errClass == engine.ErrClassLost)) {
+	var purged bool
+	err = s.db.QueryRow(ctx, `SELECT coalesce(a.runner_id, 0), coalesce(a.error_class, ''), (r.purged_at IS NOT NULL AND j.created_at < r.purged_at)
+		FROM attempts a JOIN jobs j ON j.id=a.job_id LEFT JOIN runs r ON r.id=j.run_id
+		WHERE a.id=$1 AND a.epoch=$2`,
+		ref.GetAttemptId(), ref.GetEpoch()).Scan(&owner, &errClass, &purged)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (owner != id || errClass == engine.ErrClassLost || purged)) {
 		return nil, rpcerr.StaleEpoch()
 	}
 	if err != nil {
@@ -318,16 +340,25 @@ func (s *Service) PrepareUpload(ctx context.Context, req *connect.Request[runner
 	if _, err := s.attemptJob(ctx, s.db, id, req.Msg.Ref, false); err != nil {
 		return nil, err
 	}
+	if len(req.Msg.Blobs) > maxPrepareUploadBlobs {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("单次 PrepareUpload 最多 %d 个对象，收到 %d 个", maxPrepareUploadBlobs, len(req.Msg.Blobs)))
+	}
 	resp := &runnerv1.PrepareUploadResponse{ChunkSize: s.chunkSize()}
 	for _, b := range req.Msg.Blobs {
 		if !cas.ValidDigest(b.Digest) {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("无效的 digest %q", b.Digest))
+		}
+		if b.Size < 0 || b.Size > cas.MaxObjectSize {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("对象 %s 的大小无效：%d", b.Digest, b.Size))
 		}
 		size, err := s.cas.Size(ctx, b.Digest)
 		if err != nil && !errors.Is(err, cas.ErrNotFound) {
 			return nil, err
 		}
 		if err == nil {
+			if b.Size > 0 && b.Size != size {
+				return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("对象 %s 声明大小 %d 与实际大小 %d 不符", b.Digest, b.Size, size))
+			}
 			// 只有刷新到 blobs 记录才算已存在：保留策略的清理在行锁下删除对象（PLAN #10.4），
 			// 记录已被删除（或者文件没有记录）时让 Runner 重新上传
 			tag, err := s.db.Exec(ctx, `UPDATE blobs SET size=$2, last_ref_at=now() WHERE digest=$1`, b.Digest, size)
@@ -434,10 +465,14 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[runnerv1.Co
 	if _, err := s.attemptJob(ctx, s.db, id, m.Ref, false); err != nil {
 		return nil, err
 	}
+	var verifiedBlobs []blobRef
 	if res.Outcome == store.OutcomeSucceeded {
-		if err := s.verifyResult(ctx, m.ResultManifestDigest); err != nil {
+		refs, err := s.verifyResult(ctx, m.ResultManifestDigest)
+		if err != nil {
 			// 结果不完整：按 infra.upload 处理
 			res.Outcome, res.ErrClass, res.Message = store.OutcomeInfraError, errClassUpload, err.Error()
+		} else {
+			verifiedBlobs = refs
 		}
 	}
 	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
@@ -448,6 +483,19 @@ func (s *Service) Complete(ctx context.Context, req *connect.Request[runnerv1.Co
 		j, err := s.attemptJob(ctx, tx, id, m.Ref, true)
 		if err != nil {
 			return err
+		}
+		if res.Outcome == store.OutcomeSucceeded && len(verifiedBlobs) > 0 {
+			digests := make([]string, len(verifiedBlobs))
+			sizes := make([]int64, len(verifiedBlobs))
+			for i, b := range verifiedBlobs {
+				digests[i], sizes[i] = b.digest, b.size
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO blobs (digest, size, last_ref_at)
+				SELECT d, s, now() FROM unnest($1::text[], $2::bigint[]) AS u(d, s)
+				ON CONFLICT (digest) DO UPDATE SET size=EXCLUDED.size, last_ref_at=now()`,
+				digests, sizes); err != nil {
+				return fmt.Errorf("刷新产物引用时间：%w", err)
+			}
 		}
 		if err := s.engine.FinishAttempt(ctx, tx, j, res, runs); err != nil {
 			return err
@@ -528,55 +576,70 @@ func normalizeRetireReason(raw string) string {
 
 const maxManifestSymlinkHops = 40
 
-// verifyResult 检查结果 manifest 的路径/符号链接边界与引用对象完整性和大小（PLAN #10.2）。
-func (s *Service) verifyResult(ctx context.Context, digest string) error {
+type blobRef struct {
+	digest string
+	size   int64
+}
+
+// verifyResult 纯只读检查结果 manifest 的路径/符号链接边界与引用对象完整性和大小（PLAN #10.2），返回按 digest 排序去重后的对象列表。
+func (s *Service) verifyResult(ctx context.Context, digest string) ([]blobRef, error) {
 	if !cas.ValidDigest(digest) {
-		return fmt.Errorf("结果 manifest 的 digest 无效：%q", digest)
+		return nil, fmt.Errorf("结果 manifest 的 digest 无效：%q", digest)
 	}
 	var rm cas.ResultManifest
 	if err := cas.ReadJSON(ctx, s.cas, digest, &rm); err != nil {
-		return fmt.Errorf("读取结果 manifest：%w", err)
+		return nil, fmt.Errorf("读取结果 manifest：%w", err)
 	}
 	if rm.Schema != cas.ResultSchema {
-		return fmt.Errorf("结果 manifest 的 schema 不正确：%s", rm.Schema)
+		return nil, fmt.Errorf("结果 manifest 的 schema 不正确：%s", rm.Schema)
 	}
-	digests := []string{digest}
+	rmSize, err := s.cas.Size(ctx, digest)
+	if err != nil {
+		return nil, fmt.Errorf("读取结果 manifest：%w", err)
+	}
+	byDigest := map[string]int64{digest: rmSize}
 	for name, od := range rm.Outputs {
 		if !cas.ValidDigest(od) {
-			return fmt.Errorf("输出 %s 的 manifest digest 无效：%q", name, od)
+			return nil, fmt.Errorf("输出 %s 的 manifest digest 无效：%q", name, od)
 		}
 		var om cas.OutputManifest
 		if err := cas.ReadJSON(ctx, s.cas, od, &om); err != nil {
-			return fmt.Errorf("输出 %s 的 manifest：%w", name, err)
+			return nil, fmt.Errorf("输出 %s 的 manifest：%w", name, err)
 		}
 		if om.Schema != cas.OutputSchema {
-			return fmt.Errorf("输出 %s 的 manifest schema 不正确：%s", name, om.Schema)
+			return nil, fmt.Errorf("输出 %s 的 manifest schema 不正确：%s", name, om.Schema)
 		}
 		if err := verifyOutputEntries(name, om.Files); err != nil {
-			return err
+			return nil, err
 		}
-		digests = append(digests, od)
+		odSize, err := s.cas.Size(ctx, od)
+		if err != nil {
+			return nil, fmt.Errorf("输出 %s 的 manifest：%w", name, err)
+		}
+		byDigest[od] = odSize
 		for _, f := range om.Files {
 			if f.Symlink != "" {
 				continue
 			}
 			actualSize, err := s.cas.Size(ctx, f.Digest)
 			if errors.Is(err, cas.ErrNotFound) {
-				return fmt.Errorf("输出 %s 的文件 %s（%s）没有上传", name, f.Path, f.Digest)
+				return nil, fmt.Errorf("输出 %s 的文件 %s（%s）没有上传", name, f.Path, f.Digest)
 			}
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if actualSize != f.Size {
-				return fmt.Errorf("输出 %s 的文件 %s 大小不符（声明 %d，实际 %d）", name, f.Path, f.Size, actualSize)
+				return nil, fmt.Errorf("输出 %s 的文件 %s 大小不符（声明 %d，实际 %d）", name, f.Path, f.Size, actualSize)
 			}
-			digests = append(digests, f.Digest)
+			byDigest[f.Digest] = actualSize
 		}
 	}
-	if _, err := s.db.Exec(ctx, `UPDATE blobs SET last_ref_at=now() WHERE digest = ANY($1)`, digests); err != nil {
-		return fmt.Errorf("刷新产物引用时间：%w", err)
+	refs := make([]blobRef, 0, len(byDigest))
+	for d, sz := range byDigest {
+		refs = append(refs, blobRef{digest: d, size: sz})
 	}
-	return nil
+	slices.SortFunc(refs, func(a, b blobRef) int { return cmp.Compare(a.digest, b.digest) })
+	return refs, nil
 }
 
 func verifyOutputEntries(output string, files []cas.FileEntry) error {

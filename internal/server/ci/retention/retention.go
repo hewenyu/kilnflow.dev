@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,6 +45,7 @@ type Blobs interface {
 	cas.Store
 	Delete(ctx context.Context, digest string) error
 	Walk(ctx context.Context, fn func(cas.Object) error) error
+	RemoveStaleUpload(ctx context.Context, path string, cutoff time.Time) (size int64, removed bool, err error)
 }
 
 // Config 是保留策略的配置。
@@ -182,7 +184,7 @@ func (c *Collector) Collect(ctx context.Context) (Result, error) {
 	if err := c.deleteRows(ctx, cutoff, &res); err != nil {
 		errs = append(errs, err)
 	}
-	if err := c.sweepWorkDirs(cutoff, &res); err != nil {
+	if err := c.sweepWorkDirs(ctx, cutoff, &res); err != nil {
 		errs = append(errs, fmt.Errorf("清理发布工作目录：%w", err))
 	}
 	if err := c.runPurgers(ctx, cutoff, &res); err != nil {
@@ -378,8 +380,8 @@ func (c *Collector) deleteRows(ctx context.Context, cutoff time.Time, res *Resul
 	return errors.Join(errs...)
 }
 
-// sweepWorkDirs 删除发布工作目录中超过保留期的子目录（发布 job 结束时会删除自己的目录，残留的是进程中断留下的）。
-func (c *Collector) sweepWorkDirs(cutoff time.Time, res *Result) error {
+// sweepWorkDirs 删除发布工作目录中超过保留期且非运行中发布 job 的子目录。
+func (c *Collector) sweepWorkDirs(ctx context.Context, cutoff time.Time, res *Result) error {
 	if c.cfg.PublishWorkDir == "" {
 		return nil
 	}
@@ -390,13 +392,45 @@ func (c *Collector) sweepWorkDirs(cutoff time.Time, res *Result) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
+	type staleEntry struct {
+		name  string
+		jobID int64
+	}
+	var stale []staleEntry
+	var jobIDs []int64
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil || !info.ModTime().Before(cutoff) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(c.cfg.PublishWorkDir, e.Name())); err != nil {
+		var jobID int64
+		if id, err := strconv.ParseInt(e.Name(), 10, 64); err == nil && id > 0 {
+			jobID = id
+			jobIDs = append(jobIDs, id)
+		}
+		stale = append(stale, staleEntry{name: e.Name(), jobID: jobID})
+	}
+	active := make(map[int64]bool)
+	if len(jobIDs) > 0 {
+		rows, err := c.db.Query(ctx, `SELECT id FROM jobs WHERE kind=$1 AND state=$2 AND id = ANY($3)`,
+			workflow.JobKindPublish, store.JobRunning, jobIDs)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			active[id] = true
+		}
+	}
+	var errs []error
+	for _, e := range stale {
+		if e.jobID > 0 && active[e.jobID] {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(c.cfg.PublishWorkDir, e.name)); err != nil {
 			errs = append(errs, err)
 			continue
 		}

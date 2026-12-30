@@ -47,7 +47,7 @@
 
 ### 2.2 硬约束、择优与延迟调度
 
-* **硬约束**：可用（active、未 drain；**归档临时机 `ci_runners.archived_at IS NOT NULL` 退出快照**）→ `pool` → 平台与 executor（`host` 仅原生，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`msvc`/`services`/`effects`；**Spot 拒 `effects: true`**）→ 独占（用 secret 的 `host` job）→ 槽位（`max_jobs`/`MaxConcurrent`）→ 装箱（Native 静态容量减账本，默认 1 CPU/1GiB）→ 仓库 `max_concurrency`（默认 8，含托管预留）→ 矩阵 `max-parallel`。
+* **硬约束**：可用（active、未 drain；**归档临时机 `ci_runners.archived_at IS NOT NULL` 退出快照**）→ `pool` → 平台与 executor（`host` 仅原生，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`msvc`/`services`/`effects`；**Spot 拒 `effects: true`**）→ 独占（用 secret 或 signing 的 `host` job）→ 槽位（`max_jobs`/`MaxConcurrent`）→ 装箱（Native 静态容量减账本，默认 1 CPU/1GiB）→ 仓库 `max_concurrency`（默认 8，含托管预留）→ 矩阵 `max-parallel`。
 * **超集不变量（I7）**：SQL 预过滤与核心共用 `accepts`（含 Spot 拒 `effects: true`），绝不漏掉可接受 job。
 * **确定性择优**：**常驻 Native > 非 Spot 临时 > Spot 临时 > 托管池** → `ready > degraded` → 常驻按剩余空闲多均衡（先 CPU 后内存），**临时机按装箱优先**（在途 `Running` 多优先，次按剩余容量小，助空闲机回收），托管按剩余槽位 → ID/Key 破平。
 * **延迟调度（`SchedDelay = 10s`）**：有严格更优在线空闲资源时跳过写 `last_skip_reason`（并列不让）；超 10s 不让。

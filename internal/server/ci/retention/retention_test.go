@@ -596,3 +596,71 @@ func TestCollectSweepsIncompleteChunkUploads(t *testing.T) {
 		t.Fatalf("保留期内分片会话续传完成失败：complete=%v, err=%v", complete, err)
 	}
 }
+
+func TestCollectUsesShorterTTLForTempUploads(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.c.cfg.Retention = 12 * time.Hour
+	ctx := t.Context()
+
+	staleData := []byte("stale-3h-temp-upload")
+	staleDigest := cas.Digest(staleData)
+	staleID, err := h.cas.CreateUpload(ctx, staleDigest, int64(len(staleData)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.cas.AppendUpload(ctx, staleDigest, staleID, 0, 8, bytes.NewReader(staleData[:8])); err != nil {
+		t.Fatal(err)
+	}
+
+	activeData := []byte("active-1h-temp-upload")
+	activeDigest := cas.Digest(activeData)
+	activeID, err := h.cas.CreateUpload(ctx, activeDigest, int64(len(activeData)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.cas.AppendUpload(ctx, activeDigest, activeID, 0, 9, bytes.NewReader(activeData[:9])); err != nil {
+		t.Fatal(err)
+	}
+
+	committedData := []byte("committed-3h-orphan-object")
+	committedDigest := cas.Digest(committedData)
+	if _, err := h.cas.Put(ctx, committedDigest, bytes.NewReader(committedData)); err != nil {
+		t.Fatal(err)
+	}
+	committedPath, err := h.cas.Path(committedDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	threeHoursAgo := time.Now().Add(-3 * time.Hour)
+	oneHourAgo := time.Now().Add(-time.Hour)
+	if err := h.cas.Walk(ctx, func(o cas.Object) error {
+		switch {
+		case o.Digest == "" && strings.Contains(o.Path, staleID):
+			return os.Chtimes(o.Path, threeHoursAgo, threeHoursAgo)
+		case o.Digest == "" && strings.Contains(o.Path, activeID):
+			return os.Chtimes(o.Path, oneHourAgo, oneHourAgo)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(committedPath, threeHoursAgo, threeHoursAgo); err != nil {
+		t.Fatal(err)
+	}
+
+	res := h.collect()
+	if res.Blobs != 1 || res.BlobBytes != 8 {
+		t.Fatalf("清理结果 = %+v，期望仅删除 1 个 8 字节的 3h 临时上传文件", res)
+	}
+	if _, _, err := h.cas.UploadOffset(ctx, staleDigest, staleID); !errors.Is(err, cas.ErrUploadNotFound) {
+		t.Fatalf("超过 2h 的临时上传文件应被清理：%v", err)
+	}
+	if off, _, err := h.cas.UploadOffset(ctx, activeDigest, activeID); err != nil || off != 9 {
+		t.Fatalf("1h 内的活跃临时上传文件应保留：off=%d err=%v", off, err)
+	}
+	if ok, err := h.cas.Has(ctx, committedDigest); err != nil || !ok {
+		t.Fatalf("未满 12h 的已提交对象应保留：ok=%v err=%v", ok, err)
+	}
+}

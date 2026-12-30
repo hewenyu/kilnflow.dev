@@ -217,6 +217,52 @@ func TestStateCheckConstraintsMatchGoEnums(t *testing.T) {
 	}
 }
 
+func TestScopeKindCheckConstraintsMatchGoEnums(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.Pool(t)
+	ctx := t.Context()
+
+	wantScopes := []string{
+		string(store.ScopeOwner),
+		string(store.ScopeRepo),
+		string(store.ScopeEnvironment),
+	}
+	for _, constraint := range []string{"variables_scope_kind_check", "secrets_scope_kind_check"} {
+		var def string
+		if err := pool.QueryRow(ctx, `SELECT pg_get_constraintdef(c.oid)
+			FROM pg_constraint c
+			JOIN pg_namespace n ON n.oid = c.connamespace
+			WHERE n.nspname = current_schema() AND c.conname = $1`, constraint).Scan(&def); err != nil {
+			t.Fatalf("读取约束 %s：%v", constraint, err)
+		}
+		var got []string
+		for _, m := range quotedLiteralRe.FindAllStringSubmatch(def, -1) {
+			got = append(got, m[1])
+		}
+		want := slices.Clone(wantScopes)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("约束 %s 允许值 = %v，与 Go 枚举 %v 不一致（def=%s）", constraint, got, want, def)
+		}
+	}
+
+	for i, sk := range wantScopes {
+		if _, err := pool.Exec(ctx, `INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ($1, $2, 'K', 'v')`, sk, i+1); err != nil {
+			t.Fatalf("写入合法 variables.scope_kind=%q 失败：%v", sk, err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO secrets (scope_kind, scope_id, name, ciphertext, wrapped_dek) VALUES ($1, $2, 'S', '\x01', '\x02')`, sk, i+1); err != nil {
+			t.Fatalf("写入合法 secrets.scope_kind=%q 失败：%v", sk, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO variables (scope_kind, scope_id, name, value) VALUES ('global', 1, 'K', 'v')`); !isPGCode(err, "23514") {
+		t.Fatalf("variables.scope_kind 非法值应触发 23514，实际：%v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO secrets (scope_kind, scope_id, name, ciphertext, wrapped_dek) VALUES ('org', 1, 'S', '\x01', '\x02')`); !isPGCode(err, "23514") {
+		t.Fatalf("secrets.scope_kind 非法值应触发 23514，实际：%v", err)
+	}
+}
+
 func TestCloudCacheDisksSchemaConstraintsAndIndexes(t *testing.T) {
 	t.Parallel()
 	pool := pgtest.Pool(t)

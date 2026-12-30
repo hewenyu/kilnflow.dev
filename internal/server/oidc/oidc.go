@@ -233,12 +233,12 @@ func (i *Issuer) RotateKeyWithTx(ctx context.Context, onTx func(context.Context,
 
 	err = i.db.Tx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE oidc_signing_keys
-			SET state='retired'
+			SET state='retired', private_key_ct='\x'::bytea, private_key_dek='\x'::bytea
 			WHERE state='retiring' AND expires_at IS NOT NULL AND expires_at <= $1`, now); err != nil {
 			return fmt.Errorf("归档过期 OIDC 密钥：%w", err)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE oidc_signing_keys
-			SET state='retiring', rotated_at=$1, expires_at=$2
+			SET state='retiring', rotated_at=$1, expires_at=$2, private_key_ct='\x'::bytea, private_key_dek='\x'::bytea
 			WHERE state='active'`, now, expiresAt); err != nil {
 			return fmt.Errorf("切换旧 OIDC 密钥为 retiring：%w", err)
 		}
@@ -262,11 +262,11 @@ func (i *Issuer) RotateKeyWithTx(ctx context.Context, onTx func(context.Context,
 	return &meta, nil
 }
 
-// RetireExpiredKeys 将已过重叠窗口的 retiring 密钥推进为 retired，返回更新行数。
+// RetireExpiredKeys 将已过重叠窗口的 retiring 密钥推进为 retired 并清空私钥密文，返回更新行数。
 func (i *Issuer) RetireExpiredKeys(ctx context.Context) (int64, error) {
 	now := i.now().UTC()
 	tag, err := i.db.Exec(ctx, `UPDATE oidc_signing_keys
-		SET state='retired'
+		SET state='retired', private_key_ct='\x'::bytea, private_key_dek='\x'::bytea
 		WHERE state='retiring' AND expires_at IS NOT NULL AND expires_at <= $1`, now)
 	if err != nil {
 		return 0, fmt.Errorf("归档过期 OIDC 密钥：%w", err)
@@ -274,16 +274,29 @@ func (i *Issuer) RetireExpiredKeys(ctx context.Context) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
-// Purge 归档已超过重叠窗口的 retiring OIDC 签名密钥（供 retention 周期清理调用）。
-func (i *Issuer) Purge(ctx context.Context, _ time.Time) (map[string]int64, error) {
-	n, err := i.RetireExpiredKeys(ctx)
+// Purge 归档已超过重叠窗口的 retiring 密钥，并删除过期早于 cutoff 的 retired 密钥行（供 retention 周期清理调用）。
+func (i *Issuer) Purge(ctx context.Context, cutoff time.Time) (map[string]int64, error) {
+	retired, err := i.RetireExpiredKeys(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if n == 0 {
+	tag, err := i.db.Exec(ctx, `DELETE FROM oidc_signing_keys
+		WHERE state='retired' AND expires_at IS NOT NULL AND expires_at < $1`, cutoff.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("删除过期 OIDC 密钥：%w", err)
+	}
+	deleted := tag.RowsAffected()
+	if retired == 0 && deleted == 0 {
 		return nil, nil
 	}
-	return map[string]int64{"oidc_retired_keys": n}, nil
+	res := make(map[string]int64, 2)
+	if retired > 0 {
+		res["oidc_retired_keys"] = retired
+	}
+	if deleted > 0 {
+		res["oidc_deleted_keys"] = deleted
+	}
+	return res, nil
 }
 
 type jwtHeader struct {

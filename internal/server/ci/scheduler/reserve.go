@@ -158,6 +158,9 @@ const candidateFilter = `state='pending' AND kind='normal' AND platform = ANY($1
 	AND (NOT effects OR $8::boolean)
 	AND (spec->'msvc' IS NULL OR $9::boolean)`
 
+// exclusiveFilter 与 RequirementsOf 的 Exclusive 判定保持一致。
+const exclusiveFilter = `j.executor_kind='host' AND (jsonb_array_length(coalesce(j.spec->'secrets','[]'))>0 OR j.spec->'signing' IS NOT NULL)`
+
 // candidates 取从 after 开始的一页候选 job（按排队顺序，锁住取到的行）。
 func candidates(ctx context.Context, tx pgx.Tx, acc *accepts, after *Cursor) ([]*cistore.Job, error) {
 	args := acc.filterArgs()
@@ -665,7 +668,7 @@ func loadNatives(ctx context.Context, tx pgx.Tx, self *NativeTrigger) (map[int64
 	// 账本：正在执行的 job 声明的资源（旧版 Runner 上报的空闲资源已经扣掉了它们，只计数）。托管 attempt 没有 Runner，
 	// 由 loadPoolLedger 统计
 	lrows, err := tx.Query(ctx, `SELECT a.runner_id, j.executor_kind, count(*),
-		count(*) FILTER (WHERE j.executor_kind='host' AND jsonb_array_length(coalesce(j.spec->'secrets','[]'))>0),
+		count(*) FILTER (WHERE `+exclusiveFilter+`),
 		coalesce(sum((j.spec->>'cpu')::float8), 0), coalesce(sum((j.spec->>'memory_bytes')::bigint), 0)
 		FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id WHERE j.state='running' AND a.runner_id IS NOT NULL GROUP BY 1, 2`)
 	if err != nil {

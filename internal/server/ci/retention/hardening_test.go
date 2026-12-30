@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -130,7 +133,7 @@ func TestCollectRetiresExpiredOIDCKeys(t *testing.T) {
 	h := newHarness(t)
 
 	var mu sync.Mutex
-	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Add(-2 * time.Hour)
 	nowFn := func() time.Time {
 		mu.Lock()
 		defer mu.Unlock()
@@ -148,28 +151,82 @@ func TestCollectRetiresExpiredOIDCKeys(t *testing.T) {
 	})
 	h.c.purgers = append(h.c.purgers, iss)
 
-	if _, err := iss.EnsureActiveKey(t.Context()); err != nil {
+	first, err := iss.EnsureActiveKey(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := iss.RotateKey(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if res := h.collect(); res.Domains["oidc_retired_keys"] != 0 {
-		t.Fatalf("未过窗口时不应归档 OIDC 密钥：%+v", res.Domains)
+	if res := h.collect(); res.Domains["oidc_retired_keys"] != 0 || res.Domains["oidc_deleted_keys"] != 0 {
+		t.Fatalf("未过窗口时不应归档或删除 OIDC 密钥：%+v", res.Domains)
 	}
 
+	// 推进到重叠窗口之后，但 expires_at 仍在 testRetention（7天）保留期内：转 retired、密文清空、行保留。
 	mu.Lock()
-	now = now.Add(2 * time.Hour)
+	now = time.Now().UTC()
 	mu.Unlock()
 
 	res := h.collect()
-	if res.Domains["oidc_retired_keys"] != 1 {
-		t.Fatalf("过期后 retention 应归档 1 把 OIDC 密钥：%+v", res.Domains)
+	if res.Domains["oidc_retired_keys"] != 1 || res.Domains["oidc_deleted_keys"] != 0 {
+		t.Fatalf("过重叠期未过 cutoff 时应仅归档 1 把密钥：%+v", res.Domains)
 	}
-	var dbRetired int
-	h.scan(`SELECT count(*) FROM oidc_signing_keys WHERE state='retired'`, &dbRetired)
-	if dbRetired != 1 {
-		t.Fatalf("数据库中 retired 密钥数 = %d，期望 1", dbRetired)
+	var ct, dek []byte
+	if err := h.db.QueryRow(t.Context(), `SELECT private_key_ct, private_key_dek FROM oidc_signing_keys WHERE kid=$1 AND state='retired'`, first.Kid).Scan(&ct, &dek); err != nil {
+		t.Fatalf("retired 密钥行应保留：%v", err)
+	}
+	if len(ct) != 0 || len(dek) != 0 {
+		t.Fatalf("retired 密钥私钥密文应清空：ct=%d dek=%d", len(ct), len(dek))
+	}
+
+	// expires_at 超过 cutoff 后物理删除。
+	h.exec(`UPDATE oidc_signing_keys SET expires_at = now() - interval '8 days' WHERE kid=$1`, first.Kid)
+	res = h.collect()
+	if res.Domains["oidc_deleted_keys"] != 1 {
+		t.Fatalf("过 cutoff 后应物理删除 1 把 retired 密钥：%+v", res.Domains)
+	}
+	var left int
+	h.scan(`SELECT count(*) FROM oidc_signing_keys WHERE kid=$1`, &left, first.Kid)
+	if left != 0 {
+		t.Fatalf("物理删除后不应残留旧密钥行，剩余 %d", left)
+	}
+}
+
+func TestSweepWorkDirsSkipsRunningPublishJobs(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	runID := h.run("")
+	runningJob := h.job(runID, "publish", "")
+	h.exec(`UPDATE jobs SET state='running' WHERE id=$1`, runningJob)
+	doneJob := h.job(runID, "publish", "")
+
+	old := time.Now().Add(-9 * 24 * time.Hour)
+	makeOldDir := func(name string) string {
+		dir := filepath.Join(h.work, name)
+		if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	runningDir := makeOldDir(strconv.FormatInt(runningJob, 10))
+	doneDir := makeOldDir(strconv.FormatInt(doneJob, 10))
+	orphanIDDir := makeOldDir("999999")
+	miscDir := makeOldDir("leftover-misc")
+
+	res := h.collect()
+	if res.WorkDirs != 3 {
+		t.Fatalf("清理工作目录数 = %d，期望 3（保留运行中发布 job）", res.WorkDirs)
+	}
+	if _, err := os.Stat(runningDir); err != nil {
+		t.Fatalf("运行中发布 job 的工作目录不应被删除：%v", err)
+	}
+	for _, dir := range []string{doneDir, orphanIDDir, miscDir} {
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("非运行中超期工作目录 %s 应被删除：%v", dir, err)
+		}
 	}
 }
 
