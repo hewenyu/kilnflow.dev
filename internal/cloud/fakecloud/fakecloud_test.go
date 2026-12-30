@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -440,4 +441,27 @@ func TestCacheDiskSafetyGuardsAndScopedProvider(t *testing.T) {
 		t.Fatalf("ListDisks 失败注入不应导致 DiagnoseConnection 变红：rep=%+v err=%v", rep, err)
 	}
 	drv.Provider().SetFailListDisks(nil)
+}
+
+func TestDriverParseTemplateCacheConfig(t *testing.T) {
+	t.Parallel()
+
+	gcpDrv := NewDriver(cloud.KindGCP)
+	if got := cloud.ParseTemplateCacheConfig(gcpDrv, []byte(`{"zones":[" us-central1-a ","us-central1-a"]}`)); got.DiskType != "pd-balanced" || !slices.Equal(got.Zones, []string{"us-central1-a"}) {
+		t.Fatalf("GCP fakecloud 应默认 pd-balanced：%+v", got)
+	}
+
+	awsDrv := NewDriver(cloud.Kind("aws"))
+	awsDrv.DefaultDiskType = "gp3"
+	if got := cloud.ParseTemplateCacheConfig(awsDrv, []byte(`{"zones":["us-east-1a","us-east-1b"]}`)); got.DiskType != "gp3" || !slices.Equal(got.Zones, []string{"us-east-1a", "us-east-1b"}) {
+		t.Fatalf("自定义 AWS DefaultDiskType 应生效：%+v", got)
+	}
+	if got := cloud.ParseTemplateCacheConfig(awsDrv, []byte(`{"disk_type":"io2","cache_disk_type":"io2-block","zones":["us-east-1a"]}`)); got.DiskType != "io2-block" {
+		t.Fatalf("显式 cache_disk_type 应覆盖 DefaultDiskType：%+v", got)
+	}
+
+	otherDrv := NewDriver(cloud.Kind("other"))
+	if got := cloud.ParseTemplateCacheConfig(otherDrv, []byte(`{"zones":["z1"]}`)); got.DiskType != "" || !slices.Equal(got.Zones, []string{"z1"}) {
+		t.Fatalf("未设置 DefaultDiskType 的非 GCP 驱动不应回退 pd-balanced：%+v", got)
+	}
 }

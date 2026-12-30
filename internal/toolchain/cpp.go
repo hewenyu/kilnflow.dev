@@ -27,8 +27,8 @@ type githubRelease struct {
 	Prerelease bool   `json:"prerelease"`
 }
 
-func githubAPIScope() (*sourceScope, error) {
-	d := defaultInstaller.sources.Normalize().Default
+func (ins *Installer) githubAPIScope() (*sourceScope, error) {
+	d := ins.sources.Normalize().Default
 	resolved := ResolvedSource{
 		BaseURL:    officialGitHubAPIBase,
 		Redacted:   officialGitHubAPIBase,
@@ -42,10 +42,10 @@ func githubAPIScope() (*sourceScope, error) {
 			IsOfficial: false,
 		}
 	}
-	return defaultInstaller.scopeFor(resolved)
+	return ins.scopeFor(resolved)
 }
 
-func resolveGitHubReleaseVersion(ctx context.Context, tool, repo, spec string) (string, error) {
+func resolveGitHubReleaseVersion(ctx context.Context, ins *Installer, tool, repo, spec string) (string, error) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
 		return "", fmt.Errorf("无效的 %s 版本 %q", tool, spec)
@@ -56,7 +56,7 @@ func resolveGitHubReleaseVersion(ctx context.Context, tool, repo, spec string) (
 	if exactVersion(spec) {
 		return strings.TrimPrefix(spec, "v"), nil
 	}
-	sc, err := githubAPIScope()
+	sc, err := ins.githubAPIScope()
 	if err != nil {
 		return "", err
 	}
@@ -115,10 +115,12 @@ func checkRegularExecutable(p string, chmodUnix bool) error {
 
 type cmakeImporter struct{}
 
-func (cmakeImporter) PlatformIndependent(context.Context, string) (bool, error) { return false, nil }
+func (cmakeImporter) PlatformIndependent(context.Context, *Installer, string) (bool, error) {
+	return false, nil
+}
 
-func (cmakeImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
-	return resolveGitHubReleaseVersion(ctx, "CMake", cmakeGitHubRepo, spec)
+func (cmakeImporter) ResolveVersion(ctx context.Context, ins *Installer, spec string) (string, error) {
+	return resolveGitHubReleaseVersion(ctx, ins, "CMake", cmakeGitHubRepo, spec)
 }
 
 func cmakeCandidates(version, platform string) (files []string, format string, err error) {
@@ -168,8 +170,8 @@ func cmakeCandidates(version, platform string) (files []string, format string, e
 	return nil, "", unsupportedPlatformf("没有 %s 平台的 CMake 发行包", platform)
 }
 
-func (c cmakeImporter) Artifact(ctx context.Context, version, platform string) (artifact, error) {
-	sc, err := defaultScope("cmake")
+func (c cmakeImporter) Artifact(ctx context.Context, ins *Installer, version, platform string) (artifact, error) {
+	sc, err := ins.toolScope("cmake")
 	if err != nil {
 		return artifact{}, err
 	}
@@ -221,10 +223,12 @@ func (cmakeImporter) PostExtract(dir, platform string) error {
 
 type ninjaImporter struct{}
 
-func (ninjaImporter) PlatformIndependent(context.Context, string) (bool, error) { return false, nil }
+func (ninjaImporter) PlatformIndependent(context.Context, *Installer, string) (bool, error) {
+	return false, nil
+}
 
-func (ninjaImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
-	return resolveGitHubReleaseVersion(ctx, "Ninja", ninjaGitHubRepo, spec)
+func (ninjaImporter) ResolveVersion(ctx context.Context, ins *Installer, spec string) (string, error) {
+	return resolveGitHubReleaseVersion(ctx, ins, "Ninja", ninjaGitHubRepo, spec)
 }
 
 func ninjaAsset(platform string) (string, error) {
@@ -258,8 +262,8 @@ func ninjaAsset(platform string) (string, error) {
 	return "", unsupportedPlatformf("没有 %s 平台的 Ninja 发行包", platform)
 }
 
-func (n ninjaImporter) Artifact(ctx context.Context, version, platform string) (artifact, error) {
-	sc, err := defaultScope("ninja")
+func (n ninjaImporter) Artifact(ctx context.Context, ins *Installer, version, platform string) (artifact, error) {
+	sc, err := ins.toolScope("ninja")
 	if err != nil {
 		return artifact{}, err
 	}
@@ -293,10 +297,12 @@ func (ninjaImporter) PostExtract(dir, platform string) error {
 
 type sccacheImporter struct{}
 
-func (sccacheImporter) PlatformIndependent(context.Context, string) (bool, error) { return false, nil }
+func (sccacheImporter) PlatformIndependent(context.Context, *Installer, string) (bool, error) {
+	return false, nil
+}
 
-func (sccacheImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
-	return resolveGitHubReleaseVersion(ctx, "sccache", sccacheGitHubRepo, spec)
+func (sccacheImporter) ResolveVersion(ctx context.Context, ins *Installer, spec string) (string, error) {
+	return resolveGitHubReleaseVersion(ctx, ins, "sccache", sccacheGitHubRepo, spec)
 }
 
 func sccacheTarget(platform string) (string, error) {
@@ -329,8 +335,8 @@ func sccacheTarget(platform string) (string, error) {
 	}
 }
 
-func (s sccacheImporter) Artifact(ctx context.Context, version, platform string) (artifact, error) {
-	sc, err := defaultScope("sccache")
+func (s sccacheImporter) Artifact(ctx context.Context, ins *Installer, version, platform string) (artifact, error) {
+	sc, err := ins.toolScope("sccache")
 	if err != nil {
 		return artifact{}, err
 	}

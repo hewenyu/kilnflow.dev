@@ -40,6 +40,8 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
+const testGCPDiskType = "pd-balanced"
+
 type controllerHarness struct {
 	t      *testing.T
 	db     *store.DB
@@ -1811,7 +1813,7 @@ func TestController_CacheDiskAtomicCreateUnbindAndReuse(t *testing.T) {
 		t.Fatalf("应创建 1 台实例，实际 %d", len(created))
 	}
 	spec1 := created[0].Spec
-	assertNewCacheDiskSpec(t, spec1.CacheDisk, 60, defaultGCPDiskType)
+	assertNewCacheDiskSpec(t, spec1.CacheDisk, 60, testGCPDiskType)
 
 	inst1, err := h.store.GetInstanceByName(ctx, spec1.Name)
 	if err != nil || inst1.State != InstanceBooting || inst1.CacheDiskID == nil || inst1.CacheDiskName != spec1.CacheDisk.Name {
@@ -1821,7 +1823,7 @@ func TestController_CacheDiskAtomicCreateUnbindAndReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertDiskAttachedTo(t, disk, inst1.ID, "us-central1-a", defaultGCPDiskType)
+	assertDiskAttachedTo(t, disk, inst1.ID, "us-central1-a", testGCPDiskType)
 
 	// Runner 上线完成任务后空闲退役 -> 销毁 VM，盘保留并解绑回 idle。
 	sr1 := h.enrollSimulatedRunner(spec1, 4, 8, 1)
@@ -1945,7 +1947,7 @@ func TestController_CacheDiskInUseCooldownAndNotFoundFallback(t *testing.T) {
 
 	// 场景 1：ErrDiskInUse -> 放回 idle + 15s 短冷却、不惩罚模板冷却，换 request_id 无缝建新盘成功。
 	oldUsed := h.Now().Add(-time.Hour)
-	busyDisk := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-busy-11111111", "us-central1-a", 60, defaultGCPDiskType, oldUsed)
+	busyDisk := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-busy-11111111", "us-central1-a", 60, testGCPDiskType, oldUsed)
 	h.fake.SetBusyDisks(busyDisk.Name)
 	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
 
@@ -1969,7 +1971,7 @@ func TestController_CacheDiskInUseCooldownAndNotFoundFallback(t *testing.T) {
 	}
 
 	// 场景 2：云端盘被手工删除（ErrNotFound）-> 原子标 deleted 并无缝建新盘成功。
-	goneDisk := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-gone-22222222", "us-central1-a", 60, defaultGCPDiskType, h.Now())
+	goneDisk := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-gone-22222222", "us-central1-a", 60, testGCPDiskType, h.Now())
 	h.fake.RemoveDisk(goneDisk.Name)
 	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
 
@@ -1992,7 +1994,7 @@ func TestController_CacheDiskInUseCooldownAndNotFoundFallback(t *testing.T) {
 	tplExhaust := h.addCacheDiskTemplate(prov.ID, "linux-busy-exhaust", 5, 60, `{"zones":["us-central1-a"]}`)
 	var busyNames []string
 	for i := range 5 {
-		d := h.seedIdleCacheDisk(prov.ID, tplExhaust.ID, fmt.Sprintf("kiln-cache-exhaust-%08d", i), "us-central1-a", 60, defaultGCPDiskType, h.Now().Add(time.Duration(i)*time.Second))
+		d := h.seedIdleCacheDisk(prov.ID, tplExhaust.ID, fmt.Sprintf("kiln-cache-exhaust-%08d", i), "us-central1-a", 60, testGCPDiskType, h.Now().Add(time.Duration(i)*time.Second))
 		busyNames = append(busyNames, d.Name)
 	}
 	h.fake.SetBusyDisks(busyNames...)
@@ -2233,7 +2235,7 @@ func TestController_ReclaimDisksRetryAndMissingRefBackfill(t *testing.T) {
 	tpl := h.addCacheDiskTemplate(prov.ID, "linux-del-retry", 3, 60, `{"zones":["us-central1-a"]}`)
 
 	// 1. DeleteDisk 遇 ErrDiskInUse / 瞬态错：保持 deleting、记录 last_error，下轮重试成功。
-	dBusy := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-delbusy-00000001", "us-central1-a", 60, defaultGCPDiskType, h.Now())
+	dBusy := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-delbusy-00000001", "us-central1-a", 60, testGCPDiskType, h.Now())
 	if err := h.store.MarkCacheDiskDeleting(ctx, dBusy.ID, "管理员手动删除"); err != nil {
 		t.Fatal(err)
 	}
@@ -2291,8 +2293,8 @@ func TestController_RetentionExpiresIdleDiskAndWakesController(t *testing.T) {
 	prov := h.addProvider("gcp-ret-disk", true, 5)
 	tpl := h.addCacheDiskTemplate(prov.ID, "linux-ret-disk", 3, 60, `{"zones":["us-central1-a"]}`)
 
-	expiredDisk := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-expired-00000001", "us-central1-a", 60, defaultGCPDiskType, time.Now().Add(-13*time.Hour))
-	freshDisk := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-fresh-00000002", "us-central1-a", 60, defaultGCPDiskType, time.Now())
+	expiredDisk := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-expired-00000001", "us-central1-a", 60, testGCPDiskType, time.Now().Add(-13*time.Hour))
+	freshDisk := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-fresh-00000002", "us-central1-a", 60, testGCPDiskType, time.Now())
 
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -2363,7 +2365,7 @@ func TestController_OrphanCacheDiskReconciliation(t *testing.T) {
 	now := h.Now()
 
 	// 在册非终态盘：绝不清理。
-	h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-tracked-00000001", "us-central1-a", 60, defaultGCPDiskType, now.Add(-10*time.Minute))
+	h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-tracked-00000001", "us-central1-a", 60, testGCPDiskType, now.Add(-10*time.Minute))
 	// 其余 4 块远端盘不在 DB 非终态集合中：
 	h.fake.SeedDisks(
 		cloud.RemoteDisk{
@@ -2440,9 +2442,10 @@ const (
 )
 
 type cacheDiskFaultDriver struct {
-	base *fakecloud.Provider
-	mu   sync.Mutex
-	mode transientCreateMode
+	driver *fakecloud.Driver
+	base   *fakecloud.Provider
+	mu     sync.Mutex
+	mode   transientCreateMode
 }
 
 func (d *cacheDiskFaultDriver) setMode(m transientCreateMode) {
@@ -2452,6 +2455,10 @@ func (d *cacheDiskFaultDriver) setMode(m transientCreateMode) {
 }
 
 func (d *cacheDiskFaultDriver) Kind() cloud.Kind { return cloud.KindGCP }
+func (d *cacheDiskFaultDriver) ParseTemplateCacheConfig(cfgJSON []byte) cloud.TemplateCacheConfig {
+	return d.driver.ParseTemplateCacheConfig(cfgJSON)
+}
+
 func (d *cacheDiskFaultDriver) ValidateProviderConfig(_, _ []byte) (string, error) {
 	return "hint", nil
 }
@@ -2515,7 +2522,7 @@ var (
 func newFaultControllerHarness(t *testing.T) (*controllerHarness, *cacheDiskFaultDriver) {
 	t.Helper()
 	h := newControllerHarness(t)
-	faultDrv := &cacheDiskFaultDriver{base: h.fake}
+	faultDrv := &cacheDiskFaultDriver{driver: h.driver, base: h.fake}
 	h.ctrl = NewController(ControllerConfig{
 		Interval:           30 * time.Second,
 		OrphanInterval:     5 * time.Minute,
@@ -2559,7 +2566,7 @@ func TestController_CacheDiskTransientAdoptionAndPartialCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertDiskAttachedTo(t, adoptedDisk, active[0].ID, "us-central1-a", defaultGCPDiskType)
+	assertDiskAttachedTo(t, adoptedDisk, active[0].ID, "us-central1-a", testGCPDiskType)
 
 	// 场景 2：CreateInstance 瞬态超时且仅建出云盘（无 VM）-> DetachCacheDiskForDeleting -> 下轮删云盘进入 deleted。
 	faultDrv.setMode(transientLostOnlyDiskCreated)
@@ -2604,7 +2611,7 @@ func TestController_CacheDiskCrashRecoveryReclaim(t *testing.T) {
 	}
 	crashDisk, err := h.store.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
 		ProviderID: prov.ID, TemplateID: tpl.ID, InstanceID: crashInst.ID,
-		Name: "kiln-cache-crashed-00000001", SizeGB: 60, DiskType: defaultGCPDiskType,
+		Name: "kiln-cache-crashed-00000001", SizeGB: 60, DiskType: testGCPDiskType,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2628,7 +2635,7 @@ func TestController_CacheDiskCrashRecoveryReclaim(t *testing.T) {
 		}
 		d, err := h.store.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
 			ProviderID: prov.ID, TemplateID: tpl.ID, InstanceID: inst.ID,
-			Name: diskName, SizeGB: 60, DiskType: defaultGCPDiskType,
+			Name: diskName, SizeGB: 60, DiskType: testGCPDiskType,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -2661,21 +2668,30 @@ func TestController_CacheDiskCrashRecoveryReclaim(t *testing.T) {
 
 func TestParseTemplateCacheConfigAndDiskNaming(t *testing.T) {
 	t.Parallel()
-	cfg1 := parseTemplateCacheConfig("gcp", json.RawMessage(`{"zones":[" us-central1-a ","us-central1-a","us-central1-b"]}`))
-	if cfg1.diskType != defaultGCPDiskType || !slices.Equal(cfg1.zones, []string{"us-central1-a", "us-central1-b"}) {
-		t.Fatalf("GCP 历史空 disk_type 应回退 pd-balanced 且去重 zones：%+v", cfg1)
+	gcpDrv := fakecloud.NewDriver(cloud.KindGCP)
+	awsDrv := fakecloud.NewDriver(cloud.Kind("aws"))
+	awsDrv.DefaultDiskType = "gp3"
+	ctrl := &Controller{registry: cloud.NewRegistry(gcpDrv, awsDrv)}
+
+	cfg1 := ctrl.parseTemplateCacheConfig("gcp", json.RawMessage(`{"zones":[" us-central1-a ","us-central1-a","us-central1-b"]}`))
+	if cfg1.DiskType != testGCPDiskType || !slices.Equal(cfg1.Zones, []string{"us-central1-a", "us-central1-b"}) {
+		t.Fatalf("GCP 历史空 disk_type 应经驱动回退 pd-balanced 且去重 zones：%+v", cfg1)
 	}
-	cfg2 := parseTemplateCacheConfig("gcp", json.RawMessage(`{"disk_type":"hyperdisk-balanced","zones":["us-central1-a"]}`))
-	if cfg2.diskType != "hyperdisk-balanced" {
+	cfg2 := ctrl.parseTemplateCacheConfig("gcp", json.RawMessage(`{"disk_type":"hyperdisk-balanced","zones":["us-central1-a"]}`))
+	if cfg2.DiskType != "hyperdisk-balanced" {
 		t.Fatalf("未填 cache_disk_type 时应继承 disk_type：%+v", cfg2)
 	}
-	cfg3 := parseTemplateCacheConfig("gcp", json.RawMessage(`{"disk_type":"pd-balanced","cache_disk_type":"pd-ssd","zones":["us-central1-a"]}`))
-	if cfg3.diskType != "pd-ssd" {
+	cfg3 := ctrl.parseTemplateCacheConfig("gcp", json.RawMessage(`{"disk_type":"pd-balanced","cache_disk_type":"pd-ssd","zones":["us-central1-a"]}`))
+	if cfg3.DiskType != "pd-ssd" {
 		t.Fatalf("显式 cache_disk_type 应覆盖 disk_type：%+v", cfg3)
 	}
-	cfg4 := parseTemplateCacheConfig("other", json.RawMessage(`{"zones":["z1"]}`))
-	if cfg4.diskType != "" {
-		t.Fatalf("非 GCP 驱动空 disk_type 不应套用 GCP 默认值：%+v", cfg4)
+	cfg4 := ctrl.parseTemplateCacheConfig("aws", json.RawMessage(`{"zones":["us-east-1a"]}`))
+	if cfg4.DiskType != "gp3" || !slices.Equal(cfg4.Zones, []string{"us-east-1a"}) {
+		t.Fatalf("自定义 AWS 驱动应回退其默认盘型 gp3：%+v", cfg4)
+	}
+	cfg5 := ctrl.parseTemplateCacheConfig("other", json.RawMessage(`{"zones":["z1"]}`))
+	if cfg5.DiskType != "" || !slices.Equal(cfg5.Zones, []string{"z1"}) {
+		t.Fatalf("未注册驱动空 disk_type 不应套用任何厂商默认值：%+v", cfg5)
 	}
 
 	for _, tplName := range []string{
@@ -2854,6 +2870,10 @@ type hookCloudDriver struct {
 }
 
 func (d *hookCloudDriver) Kind() cloud.Kind { return d.base.Kind() }
+func (d *hookCloudDriver) ParseTemplateCacheConfig(cfgJSON []byte) cloud.TemplateCacheConfig {
+	return d.base.ParseTemplateCacheConfig(cfgJSON)
+}
+
 func (d *hookCloudDriver) ValidateProviderConfig(cfg, creds []byte) (string, error) {
 	return d.base.ValidateProviderConfig(cfg, creds)
 }
@@ -3126,5 +3146,108 @@ func TestController_ConfirmPendingCacheDisksAfterTransientAdoption(t *testing.T)
 	defer mu.Unlock()
 	if !slices.Equal(seenSizesGB, []int64{80, 80}) {
 		t.Fatalf("建盘与复用两条路径均须透传精确 SizeGB=80，实际 %v", seenSizesGB)
+	}
+}
+
+func TestController_NonGCPCustomCloudDriverCacheDiskEndToEnd(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	h.exec(`ALTER TABLE cloud_providers DROP CONSTRAINT cloud_providers_kind_check`)
+
+	awsKind := cloud.Kind("aws")
+	awsDrv := fakecloud.NewDriver(awsKind)
+	awsDrv.DefaultDiskType = "gp3"
+	awsProv := awsDrv.Provider()
+	awsProv.SetNow(h.Now)
+	h.ctrl.registry = cloud.NewRegistry(h.driver, awsDrv)
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov, err := h.store.CreateProvider(ctx, ProviderInput{
+		Name:            "aws-prod",
+		Kind:            string(awsKind),
+		Enabled:         true,
+		MaxInstances:    5,
+		Config:          json.RawMessage(`{"cluster_tag":"kiln-aws"}`),
+		Credentials:     []byte(`{"role_arn":"arn:aws:iam::123456789012:role/kiln"}`),
+		CredentialsHint: "arn:aws:iam::123456789012:role/kiln",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := h.addCacheDiskTemplate(prov.ID, "aws-linux-cache", 3, 80, `{"zones":["us-east-1a"]}`)
+
+	job1 := h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	created := awsProv.Created()
+	if len(created) != 1 {
+		t.Fatalf("AWS 驱动应创建 1 台实例，实际 %d", len(created))
+	}
+	spec1 := created[0].Spec
+	assertNewCacheDiskSpec(t, spec1.CacheDisk, 80, "gp3")
+
+	inst1, err := h.store.GetInstanceByName(ctx, spec1.Name)
+	if err != nil || inst1.State != InstanceBooting || inst1.CacheDiskID == nil {
+		t.Fatalf("AWS 首次扩容实例状态异常：%+v err=%v", inst1, err)
+	}
+	disk, err := h.store.GetCacheDisk(ctx, *inst1.CacheDiskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertDiskAttachedTo(t, disk, inst1.ID, "us-east-1a", "gp3")
+
+	sr1 := h.enrollSimulatedRunner(spec1, 4, 8, 1)
+	jobs := sr1.acquire()
+	if len(jobs) != 1 || jobs[0].JobId != job1 {
+		t.Fatalf("应领取 job1=%d，实际 %+v", job1, jobs)
+	}
+	sr1.completeSuccess(jobs[0].Ref)
+	sr1.retire("idle")
+	h.Advance(10 * time.Minute)
+	mustReconcile(t, h)
+
+	diskAfter1 := assertDiskStateAndFailures(t, h, disk.ID, CacheDiskIdle, 0)
+	if diskAfter1.DiskType != "gp3" {
+		t.Fatalf("AWS 解绑后空闲盘类型应保持 gp3：%+v", diskAfter1)
+	}
+
+	job2 := h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	created = awsProv.Created()
+	if len(created) != 2 {
+		t.Fatalf("AWS 驱动应创建第 2 台实例，实际 %d", len(created))
+	}
+	assertReuseCacheDiskSpec(t, created[1].Spec, diskAfter1)
+
+	sr2 := h.enrollSimulatedRunner(created[1].Spec, 4, 8, 1)
+	jobs2 := sr2.acquire()
+	if len(jobs2) != 1 || jobs2[0].JobId != job2 {
+		t.Fatalf("应领取 job2=%d，实际 %+v", job2, jobs2)
+	}
+	sr2.completeSuccess(jobs2[0].Ref)
+	sr2.retire("idle")
+	h.Advance(10 * time.Minute)
+	mustReconcile(t, h)
+
+	if _, err := h.store.UpdateTemplateGuarded(ctx, tpl.ID, TemplateInput{
+		ProviderID: prov.ID, Name: tpl.Name, ScaleMode: ScaleModeAuto,
+		Platforms: tpl.Platforms, Executors: tpl.Executors, CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes,
+		MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
+		CacheDiskEnabled: true, CacheDiskSizeGB: 80,
+		ProviderConfig: json.RawMessage(`{"cache_disk_type":"io2","zones":["us-east-1a"]}`),
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	mustReconcile(t, h)
+
+	diskFinal, err := h.store.GetCacheDisk(ctx, disk.ID)
+	if err != nil || diskFinal.State != CacheDiskDeleted {
+		t.Fatalf("模板切换为 io2 后旧 gp3 缓存盘应被回收为 deleted：%+v err=%v", diskFinal, err)
+	}
+	if len(awsProv.DeletedDisks()) != 1 || awsProv.DeletedDisks()[0].Name != disk.Name {
+		t.Fatalf("AWS 驱动应删除旧 gp3 缓存盘，实际 %+v", awsProv.DeletedDisks())
 	}
 }

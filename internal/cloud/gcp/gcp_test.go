@@ -1986,3 +1986,52 @@ func assertLinuxDaemonJSONMerge(t *testing.T, script string) {
 		t.Fatalf("daemon.json 合并未保留原有字段或未写入 data-root：%v", merged)
 	}
 }
+
+func TestDriverParseTemplateCacheConfig(t *testing.T) {
+	t.Parallel()
+
+	drv := Driver()
+	if _, ok := drv.(cloud.CacheDiskDriver); !ok {
+		t.Fatalf("GCP Driver 必须实现 cloud.CacheDiskDriver")
+	}
+
+	cases := []struct {
+		name     string
+		raw      string
+		wantType string
+		wantZone []string
+	}{
+		{
+			name:     "省略盘型回退默认 pd-balanced 并去重可用区",
+			raw:      `{"zones":[" us-central1-a ","us-central1-a","","us-central1-b"]}`,
+			wantType: defaultDiskType,
+			wantZone: []string{"us-central1-a", "us-central1-b"},
+		},
+		{
+			name:     "未设 cache_disk_type 时回退 disk_type",
+			raw:      `{"disk_type":"hyperdisk-balanced","zones":["us-central1-a"]}`,
+			wantType: "hyperdisk-balanced",
+			wantZone: []string{"us-central1-a"},
+		},
+		{
+			name:     "cache_disk_type 优先于 disk_type",
+			raw:      `{"disk_type":"pd-balanced","cache_disk_type":"pd-ssd","zones":["us-central1-a"]}`,
+			wantType: "pd-ssd",
+			wantZone: []string{"us-central1-a"},
+		},
+		{
+			name:     "空配置回退默认盘型",
+			raw:      ``,
+			wantType: defaultDiskType,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := cloud.ParseTemplateCacheConfig(drv, []byte(tc.raw))
+			if got.DiskType != tc.wantType || !slices.Equal(got.Zones, tc.wantZone) {
+				t.Fatalf("ParseTemplateCacheConfig = %+v，期望 DiskType=%q Zones=%v", got, tc.wantType, tc.wantZone)
+			}
+		})
+	}
+}

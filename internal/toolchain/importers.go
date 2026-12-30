@@ -39,9 +39,9 @@ type EnvSpec struct {
 }
 
 type importer interface {
-	PlatformIndependent(ctx context.Context, version string) (bool, error)
-	ResolveVersion(ctx context.Context, spec string) (string, error)
-	Artifact(ctx context.Context, version, platform string) (artifact, error)
+	PlatformIndependent(ctx context.Context, ins *Installer, version string) (bool, error)
+	ResolveVersion(ctx context.Context, ins *Installer, spec string) (string, error)
+	Artifact(ctx context.Context, ins *Installer, version, platform string) (artifact, error)
 	artifactWith(ctx context.Context, sc *sourceScope, version, platform string) (artifact, error)
 	Env(platform string) map[string]EnvSpec
 	PostExtract(dir, platform string) error
@@ -64,10 +64,6 @@ const (
 )
 
 var httpClient = &http.Client{Timeout: httpTimeout}
-
-func defaultScope(tool string) (*sourceScope, error) {
-	return defaultInstaller.scopeFor(defaultInstaller.sources.Resolve(tool))
-}
 
 type unsupportedPlatformError struct{ msg string }
 
@@ -163,10 +159,12 @@ type goRelease struct {
 	} `json:"files"`
 }
 
-func (goImporter) PlatformIndependent(context.Context, string) (bool, error) { return false, nil }
+func (goImporter) PlatformIndependent(context.Context, *Installer, string) (bool, error) {
+	return false, nil
+}
 
-func (goImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
-	sc, err := defaultScope("go")
+func (goImporter) ResolveVersion(ctx context.Context, ins *Installer, spec string) (string, error) {
+	sc, err := ins.toolScope("go")
 	if err != nil {
 		return "", err
 	}
@@ -207,8 +205,8 @@ func resolveGoVersion(rels []goRelease, spec string) (string, error) {
 	return v, nil
 }
 
-func (g goImporter) Artifact(ctx context.Context, version, platform string) (artifact, error) {
-	sc, err := defaultScope("go")
+func (g goImporter) Artifact(ctx context.Context, ins *Installer, version, platform string) (artifact, error) {
+	sc, err := ins.toolScope("go")
 	if err != nil {
 		return artifact{}, err
 	}
@@ -275,10 +273,12 @@ type nodeRelease struct {
 	LTS     any    `json:"lts"`
 }
 
-func (nodeImporter) PlatformIndependent(context.Context, string) (bool, error) { return false, nil }
+func (nodeImporter) PlatformIndependent(context.Context, *Installer, string) (bool, error) {
+	return false, nil
+}
 
-func (nodeImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
-	sc, err := defaultScope("node")
+func (nodeImporter) ResolveVersion(ctx context.Context, ins *Installer, spec string) (string, error) {
+	sc, err := ins.toolScope("node")
 	if err != nil {
 		return "", err
 	}
@@ -377,8 +377,8 @@ func nodePlatform(platform string) (string, error) {
 	}
 }
 
-func (n nodeImporter) Artifact(ctx context.Context, version, platform string) (artifact, error) {
-	sc, err := defaultScope("node")
+func (n nodeImporter) Artifact(ctx context.Context, ins *Installer, version, platform string) (artifact, error) {
+	sc, err := ins.toolScope("node")
 	if err != nil {
 		return artifact{}, err
 	}
@@ -449,8 +449,8 @@ func pnpmVersionManifest(ctx context.Context, sc *sourceScope, pkg, version stri
 	return &m, nil
 }
 
-func (pnpmImporter) PlatformIndependent(ctx context.Context, version string) (bool, error) {
-	sc, err := defaultScope("pnpm")
+func (pnpmImporter) PlatformIndependent(ctx context.Context, ins *Installer, version string) (bool, error) {
+	sc, err := ins.toolScope("pnpm")
 	if err != nil {
 		return false, err
 	}
@@ -461,8 +461,8 @@ func (pnpmImporter) PlatformIndependent(ctx context.Context, version string) (bo
 	return !m.native(), nil
 }
 
-func (pnpmImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
-	sc, err := defaultScope("pnpm")
+func (pnpmImporter) ResolveVersion(ctx context.Context, ins *Installer, spec string) (string, error) {
+	sc, err := ins.toolScope("pnpm")
 	if err != nil {
 		return "", err
 	}
@@ -541,8 +541,8 @@ func resolveNPMPackageTarball(rawTarball, cleanBase string) (string, error) {
 	return rawTarball, nil
 }
 
-func (p pnpmImporter) Artifact(ctx context.Context, version, platform string) (artifact, error) {
-	sc, err := defaultScope("pnpm")
+func (p pnpmImporter) Artifact(ctx context.Context, ins *Installer, version, platform string) (artifact, error) {
+	sc, err := ins.toolScope("pnpm")
 	if err != nil {
 		return artifact{}, err
 	}
@@ -650,10 +650,12 @@ func readPackageOptional(dir string) (*pnpmManifest, error) {
 
 type bunImporter struct{}
 
-func (bunImporter) PlatformIndependent(context.Context, string) (bool, error) { return false, nil }
+func (bunImporter) PlatformIndependent(context.Context, *Installer, string) (bool, error) {
+	return false, nil
+}
 
-func (bunImporter) ResolveVersion(ctx context.Context, spec string) (string, error) {
-	sc, err := defaultScope("pnpm")
+func (bunImporter) ResolveVersion(ctx context.Context, ins *Installer, spec string) (string, error) {
+	sc, err := ins.toolScope("pnpm")
 	if err != nil {
 		return "", err
 	}
@@ -691,8 +693,8 @@ func bunTarget(platform string) (string, error) {
 	return t, nil
 }
 
-func (b bunImporter) Artifact(ctx context.Context, version, platform string) (artifact, error) {
-	sc, err := defaultScope("bun")
+func (b bunImporter) Artifact(ctx context.Context, ins *Installer, version, platform string) (artifact, error) {
+	sc, err := ins.toolScope("bun")
 	if err != nil {
 		return artifact{}, err
 	}

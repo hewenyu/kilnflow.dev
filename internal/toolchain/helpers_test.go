@@ -62,7 +62,7 @@ func (f *fakeUpstream) holdRequests(t *testing.T, rawURL string) (arrived <-chan
 	return f.arrived, release
 }
 
-// newFakeUpstream 启动假的上游并替换 httpClient，测试结束时恢复，并清空发行索引的缓存。
+// newFakeUpstream 启动假的上游并替换 httpClient，测试结束时恢复。
 func newFakeUpstream(t *testing.T) *fakeUpstream {
 	t.Helper()
 	f := &fakeUpstream{routes: map[string][]byte{}, hits: map[string]int{}, queries: map[string]string{}}
@@ -73,18 +73,11 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 	}
 	old := httpClient
 	httpClient = &http.Client{Transport: rewriteTransport{base: f.srv.Client().Transport, target: target}}
-	resetIndexes()
 	t.Cleanup(func() {
 		httpClient = old
-		resetIndexes()
 		f.srv.Close()
 	})
 	return f
-}
-
-// resetIndexes 清空进程内缓存的发行索引，避免测试之间互相影响。
-func resetIndexes() {
-	defaultInstaller.resetIndexes()
 }
 
 func (f *fakeUpstream) serve(w http.ResponseWriter, r *http.Request) {

@@ -114,6 +114,7 @@ func TestPlatformNames(t *testing.T) {
 func TestImporterResolve(t *testing.T) {
 	f := newFakeUpstream(t)
 	rel := registerAll(t, f)
+	ins := NewInstaller(Sources{}, nil)
 	ctx := context.Background()
 
 	versions := []struct {
@@ -133,7 +134,7 @@ func TestImporterResolve(t *testing.T) {
 		{name: "bun", spec: "v1.2.0-canary.1", want: "1.2.0-canary.1"},
 	}
 	for _, v := range versions {
-		got, err := importers[v.name].ResolveVersion(ctx, v.spec)
+		got, err := importers[v.name].ResolveVersion(ctx, ins, v.spec)
 		if err != nil || got != v.want {
 			t.Errorf("%s.ResolveVersion(%q) = %q, %v，期望 %q", v.name, v.spec, got, err, v.want)
 		}
@@ -155,7 +156,7 @@ func TestImporterResolve(t *testing.T) {
 		{name: "bun", version: "1.1.30", platform: "windows/amd64", want: artifact{URL: rel.bunWin.url, SHA256: sha256Hex(rel.bunWin.body), Format: formatZip, Strip: 1}},
 	}
 	for _, a := range arts {
-		got, err := importers[a.name].Artifact(ctx, a.version, a.platform)
+		got, err := importers[a.name].Artifact(ctx, ins, a.version, a.platform)
 		if err != nil || got != a.want {
 			t.Errorf("%s.Artifact(%s, %s) = %+v, %v，期望 %+v", a.name, a.version, a.platform, got, err, a.want)
 		}
@@ -172,7 +173,7 @@ func TestImporterResolve(t *testing.T) {
 		{"pnpm", "12.14.0", false},
 	}
 	for _, c := range independent {
-		if got, err := importers[c.name].PlatformIndependent(ctx, c.version); err != nil || got != c.want {
+		if got, err := importers[c.name].PlatformIndependent(ctx, ins, c.version); err != nil || got != c.want {
 			t.Errorf("%s.PlatformIndependent(%s) = %v, %v，期望 %v", c.name, c.version, got, err, c.want)
 		}
 	}
@@ -181,6 +182,7 @@ func TestImporterResolve(t *testing.T) {
 func TestImporterArtifactErrors(t *testing.T) {
 	f := newFakeUpstream(t)
 	registerAll(t, f)
+	ins := NewInstaller(Sources{}, nil)
 	ctx := context.Background()
 	cases := []struct {
 		name, imp, version, platform, want string
@@ -201,7 +203,7 @@ func TestImporterArtifactErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := importers[c.imp].Artifact(ctx, c.version, c.platform)
+			_, err := importers[c.imp].Artifact(ctx, ins, c.version, c.platform)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("Artifact = %v，期望包含 %q", err, c.want)
 			}
@@ -212,20 +214,21 @@ func TestImporterArtifactErrors(t *testing.T) {
 // 上游索引不可用（非 200、不是合法 JSON）时返回错误，不缓存失败的结果。
 func TestIndexUnavailable(t *testing.T) {
 	f := newFakeUpstream(t)
+	ins := NewInstaller(Sources{}, nil)
 	ctx := context.Background()
-	if _, err := importers["go"].ResolveVersion(ctx, "1.24"); err == nil || !strings.Contains(err.Error(), "404") {
+	if _, err := importers["go"].ResolveVersion(ctx, ins, "1.24"); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("索引 404 时 ResolveVersion = %v", err)
 	}
 	f.set(t, "https://nodejs.org/dist/index.json", []byte("<html>"))
-	if _, err := importers["node"].ResolveVersion(ctx, "22"); err == nil {
+	if _, err := importers["node"].ResolveVersion(ctx, ins, "22"); err == nil {
 		t.Fatal("索引不是 JSON 时应返回错误")
 	}
 	// 上游恢复后可以正常解析
 	registerAll(t, f)
-	if v, err := importers["go"].ResolveVersion(ctx, "1.24"); err != nil || v != "1.24.4" {
+	if v, err := importers["go"].ResolveVersion(ctx, ins, "1.24"); err != nil || v != "1.24.4" {
 		t.Fatalf("上游恢复后 ResolveVersion = %q, %v", v, err)
 	}
-	if v, err := importers["node"].ResolveVersion(ctx, "22"); err != nil || v != "22.11.0" {
+	if v, err := importers["node"].ResolveVersion(ctx, ins, "22"); err != nil || v != "22.11.0" {
 		t.Fatalf("上游恢复后 ResolveVersion = %q, %v", v, err)
 	}
 }

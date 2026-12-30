@@ -112,7 +112,7 @@ func TestHashURL(t *testing.T) {
 	good := "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
 	ctx := context.Background()
 
-	sc, err := defaultScope("pnpm")
+	sc, err := NewInstaller(Sources{}, srv.Client()).toolScope("pnpm")
 	if err != nil {
 		t.Fatal(err)
 	}

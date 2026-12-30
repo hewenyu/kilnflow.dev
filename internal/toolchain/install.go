@@ -72,13 +72,15 @@ func NewInstaller(sources Sources, client *http.Client) *Installer {
 	}
 }
 
-var defaultInstaller = NewInstaller(Sources{}, nil)
-
 func (ins *Installer) baseHTTPClient() *http.Client {
 	if ins.client != nil {
 		return ins.client
 	}
 	return httpClient
+}
+
+func (ins *Installer) toolScope(tool string) (*sourceScope, error) {
+	return ins.scopeFor(ins.sources.Resolve(tool))
 }
 
 func (ins *Installer) goIndexFor(rawURL string) *indexCache[goRelease] {
@@ -129,14 +131,6 @@ func (ins *Installer) invalidateGoIndex(rawURL string) {
 	delete(ins.goIndex, rawURL)
 }
 
-func (ins *Installer) resetIndexes() {
-	ins.mu.Lock()
-	defer ins.mu.Unlock()
-	ins.goIndex = map[string]*indexCache[goRelease]{}
-	ins.nodeIndex = map[string]*indexCache[nodeRelease]{}
-	ins.ghIndex = map[string]*indexCache[githubRelease]{}
-}
-
 func validMeta(m *Meta, ref Ref) bool {
 	return m != nil && m.Digest == ref.Digest && m.Name == ref.Name && m.Platform == ref.Platform && (ref.Version == "" || m.Version == ref.Version)
 }
@@ -161,7 +155,7 @@ func Lookup(root string, ref Ref) (*Installed, bool) {
 
 // Install 使用默认官方源确保 runtime 已经下载并解包到 <root>/<digest hex>。
 func Install(ctx context.Context, root string, ref Ref) (*Installed, error) {
-	return defaultInstaller.Install(ctx, root, ref)
+	return NewInstaller(Sources{}, nil).Install(ctx, root, ref)
 }
 
 // Install 确保 runtime 已经下载并解包到 <root>/<digest hex>：已有完整安装时直接复用，否则按源下载、用 lockfile 的
@@ -349,8 +343,8 @@ func download(ctx context.Context, sc *sourceScope, rawURL string, w io.Writer) 
 	return cas.FormatDigest(h.Sum(nil)), nil
 }
 
-func hashArtifact(ctx context.Context, name string, art artifact) (string, error) {
-	sc, err := defaultScope(name)
+func (ins *Installer) hashArtifact(ctx context.Context, name string, art artifact) (string, error) {
+	sc, err := ins.toolScope(name)
 	if err != nil {
 		return "", err
 	}

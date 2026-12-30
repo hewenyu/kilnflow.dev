@@ -14,6 +14,11 @@ import (
 // Generate 为 needs 中的每个 runtime（名称 → 平台列表）生成 lockfile。
 // 版本来自项目文件中的声明（查找规则见 declFinder）；old 中版本相同、平台已存在的条目直接沿用。
 func Generate(ctx context.Context, repoDir string, needs map[string][]string, old *Lock, logf func(string, ...any)) (*Lock, error) {
+	return NewInstaller(Sources{}, nil).Generate(ctx, repoDir, needs, old, logf)
+}
+
+// Generate 使用当前 Installer 的下载源与 HTTP 客户端为 needs 中的每个 runtime 生成 lockfile。
+func (ins *Installer) Generate(ctx context.Context, repoDir string, needs map[string][]string, old *Lock, logf func(string, ...any)) (*Lock, error) {
 	finder, err := newDeclFinder(ctx, repoDir)
 	if err != nil {
 		return nil, err
@@ -24,7 +29,7 @@ func Generate(ctx context.Context, repoDir string, needs map[string][]string, ol
 		if !ok {
 			return nil, fmt.Errorf("runtime %s 不是内置 runtime（只支持 go、node、pnpm、bun、cmake、ninja、sccache）", name)
 		}
-		version, sourceDesc, err := resolveRuntimeVersion(ctx, finder, imp, name, old)
+		version, sourceDesc, err := ins.resolveRuntimeVersion(ctx, finder, imp, name, old)
 		if err != nil {
 			return nil, err
 		}
@@ -36,14 +41,14 @@ func Generate(ctx context.Context, repoDir string, needs map[string][]string, ol
 			}
 		}
 		plats := needs[name]
-		independent, err := imp.PlatformIndependent(ctx, version)
+		independent, err := imp.PlatformIndependent(ctx, ins, version)
 		if err != nil {
 			return nil, err
 		}
 		if independent {
 			plats = []string{anyPlatform}
 		}
-		e, err := lockEntry(ctx, imp, name, version, plats, prev, logf)
+		e, err := ins.lockEntry(ctx, imp, name, version, plats, prev, logf)
 		if err != nil {
 			return nil, err
 		}
@@ -52,10 +57,10 @@ func Generate(ctx context.Context, repoDir string, needs map[string][]string, ol
 	return lock, nil
 }
 
-func resolveRuntimeVersion(ctx context.Context, finder *declFinder, imp importer, name string, old *Lock) (version, sourceDesc string, err error) {
+func (ins *Installer) resolveRuntimeVersion(ctx context.Context, finder *declFinder, imp importer, name string, old *Lock) (version, sourceDesc string, err error) {
 	cands, err := finder.find(name)
 	if err == nil {
-		version, err = sameVersion(ctx, imp, name, cands)
+		version, err = sameVersion(ctx, ins, imp, name, cands)
 		if err != nil {
 			return "", "", err
 		}
@@ -69,7 +74,7 @@ func resolveRuntimeVersion(ctx context.Context, finder *declFinder, imp importer
 			return p.Version, "沿用 " + LockPath, nil
 		}
 	}
-	version, err = imp.ResolveVersion(ctx, "*")
+	version, err = imp.ResolveVersion(ctx, ins, "*")
 	if err != nil {
 		return "", "", fmt.Errorf("%s（默认最新正式版）：%w", name, err)
 	}
@@ -77,7 +82,7 @@ func resolveRuntimeVersion(ctx context.Context, finder *declFinder, imp importer
 }
 
 // lockEntry 计算一个 runtime 在各平台上的 digest；prev 中已有的平台直接沿用。
-func lockEntry(ctx context.Context, imp importer, name, version string, plats []string, prev *LockEntry, logf func(string, ...any)) (*LockEntry, error) {
+func (ins *Installer) lockEntry(ctx context.Context, imp importer, name, version string, plats []string, prev *LockEntry, logf func(string, ...any)) (*LockEntry, error) {
 	e := &LockEntry{Name: name, Version: version, Platforms: map[string]string{}}
 	for _, p := range plats {
 		p = platformBase(p)
@@ -85,14 +90,14 @@ func lockEntry(ctx context.Context, imp importer, name, version string, plats []
 			e.Platforms[p] = prev.Platforms[p]
 			continue
 		}
-		art, err := imp.Artifact(ctx, version, p)
+		art, err := imp.Artifact(ctx, ins, version, p)
 		if err != nil {
 			return nil, err
 		}
 		digest := cas.DigestPrefix + strings.ToLower(art.SHA256)
 		if art.SHA256 == "" {
 			logf("  下载 %s 计算 sha256 …", art.URL)
-			if digest, err = hashArtifact(ctx, name, art); err != nil {
+			if digest, err = ins.hashArtifact(ctx, name, art); err != nil {
 				return nil, err
 			}
 		}

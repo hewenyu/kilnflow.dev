@@ -125,7 +125,20 @@ func NewDriver(opts ...Option) cloud.Driver {
 	return &driver{opts: o}
 }
 
+var (
+	_ cloud.Driver          = (*driver)(nil)
+	_ cloud.CacheDiskDriver = (*driver)(nil)
+)
+
 func (d *driver) Kind() cloud.Kind { return cloud.KindGCP }
+
+func (d *driver) ParseTemplateCacheConfig(cfgJSON []byte) cloud.TemplateCacheConfig {
+	cfg := cloud.ParseTemplateCacheConfig(nil, cfgJSON)
+	if cfg.DiskType == "" {
+		cfg.DiskType = defaultDiskType
+	}
+	return cfg
+}
 
 func (d *driver) ValidateProviderConfig(cfgJSON, credsJSON []byte) (string, error) {
 	cfg, err := ParseProviderConfig(cfgJSON)

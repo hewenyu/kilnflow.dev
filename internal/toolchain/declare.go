@@ -413,14 +413,14 @@ func exampleFile(name string) string {
 }
 
 // sameVersion 确认所有候选解析出同一个精确版本，返回该版本；不一致时报歧义，并提示如何显式选择。
-func sameVersion(ctx context.Context, imp importer, name string, cands []declared) (string, error) {
+func sameVersion(ctx context.Context, ins *Installer, imp importer, name string, cands []declared) (string, error) {
 	resolved := make([]string, len(cands))
 	cache := map[string]string{}
 	for i, d := range cands {
 		v, ok := cache[d.Spec]
 		if !ok {
 			var err error
-			if v, err = imp.ResolveVersion(ctx, d.Spec); err != nil {
+			if v, err = imp.ResolveVersion(ctx, ins, d.Spec); err != nil {
 				return "", fmt.Errorf("%s（%s = %q）：%w", name, d.Source, d.Spec, err)
 			}
 			cache[d.Spec] = v
