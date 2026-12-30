@@ -71,6 +71,7 @@ type cloudTemplateView struct {
 	QueueGraceSeconds       int
 	IdleTimeoutSeconds      int
 	FirstIdleTimeoutSeconds int
+	FastIdleTimeoutSeconds  int
 	MaxLifetimeSeconds      int
 	MachineType             string
 	Image                   string
@@ -81,6 +82,7 @@ type cloudTemplateView struct {
 	CacheDiskType           string
 	Zones                   []string
 	ExternalIP              bool
+	NetworkTier             string
 	RunnerDownloadURL       string
 	CooldownUntil           *time.Time
 	LastError               string
@@ -215,6 +217,7 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 			QueueGraceSeconds:       tpl.QueueGraceSeconds,
 			IdleTimeoutSeconds:      tpl.IdleTimeoutSeconds,
 			FirstIdleTimeoutSeconds: tpl.FirstIdleTimeoutSeconds,
+			FastIdleTimeoutSeconds:  tpl.FastIdleTimeoutSeconds,
 			MaxLifetimeSeconds:      tpl.MaxLifetimeSeconds,
 			MachineType:             tpl.MachineType,
 			Image:                   tpl.Image,
@@ -225,6 +228,7 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 			CacheDiskType:           tpl.CacheDiskType,
 			Zones:                   tpl.Zones,
 			ExternalIP:              tpl.ExternalIP,
+			NetworkTier:             tpl.NetworkTier,
 			RunnerDownloadURL:       tpl.RunnerDownloadURL,
 			CooldownUntil:           tpl.CooldownUntil,
 			LastError:               tpl.LastError,
@@ -501,6 +505,7 @@ type templateFormData struct {
 	queueGraceSeconds       int
 	idleTimeoutSeconds      int
 	firstIdleTimeoutSeconds int
+	fastIdleTimeoutSeconds  *int
 	maxLifetimeSeconds      int
 	machineType             string
 	image                   string
@@ -511,6 +516,8 @@ type templateFormData struct {
 	cacheDiskType           string
 	zones                   []string
 	externalIP              bool
+	networkTier             string
+	setNetworkTier          bool
 	runnerDownload          string
 }
 
@@ -521,10 +528,10 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	fields := []string{
 		"id", "provider_id", "name", "pool", "scale_mode", "platforms", "executors",
 		"cpu", "memory_gib", "max_jobs", "spot", "hourly_cost_usd", "priority", "max_instances",
-		"queue_grace_seconds", "idle_timeout_seconds", "first_idle_timeout_seconds", "max_lifetime_seconds",
+		"queue_grace_seconds", "idle_timeout_seconds", "first_idle_timeout_seconds", "fast_idle_timeout_seconds", "max_lifetime_seconds",
 		"machine_type", "image", "disk_size_gb", "disk_type",
 		"cache_disk_enabled", "cache_disk_size_gb", "cache_disk_type",
-		"zones", "external_ip", "runner_download_url",
+		"zones", "external_ip", "network_tier", "runner_download_url",
 	}
 	for _, k := range fields {
 		f.Values[k] = strings.TrimSpace(lastFormValue(r, k))
@@ -575,6 +582,7 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	queueGrace := parseIntField(f, "queue_grace_seconds", admin.DefaultTemplateQueueGraceSec, 0)
 	idleSec := parseIntField(f, "idle_timeout_seconds", admin.DefaultTemplateIdleTimeoutSec, admin.MinIdleTimeoutSec)
 	firstIdleSec := parseIntField(f, "first_idle_timeout_seconds", admin.DefaultTemplateFirstIdleSec, admin.MinIdleTimeoutSec)
+	fastIdleSec := parseFastIdleField(f, idleSec)
 	maxLifeSec := parseIntField(f, "max_lifetime_seconds", admin.DefaultTemplateMaxLifetimeSec, admin.MinMaxLifetimeSec)
 	diskSizeGB := parseIntField(f, "disk_size_gb", admin.DefaultTemplateDiskSizeGB, 0)
 	diskType := f.Values["disk_type"]
@@ -583,6 +591,7 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	}
 	cacheDiskEnabled := parseBoolDefault(f.Values["cache_disk_enabled"], false)
 	cacheDiskSizeGB := parseCacheDiskSizeField(f, cacheDiskEnabled)
+	networkTier, setNetworkTier := parseNetworkTierField(f)
 
 	data.providerID = provID
 	data.name = name
@@ -600,6 +609,7 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	data.queueGraceSeconds = queueGrace
 	data.idleTimeoutSeconds = idleSec
 	data.firstIdleTimeoutSeconds = firstIdleSec
+	data.fastIdleTimeoutSeconds = fastIdleSec
 	data.maxLifetimeSeconds = maxLifeSec
 	data.machineType = f.Values["machine_type"]
 	data.image = f.Values["image"]
@@ -610,6 +620,8 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	data.cacheDiskType = f.Values["cache_disk_type"]
 	data.zones = splitList(f.Values["zones"])
 	data.externalIP = parseBoolDefault(f.Values["external_ip"], true)
+	data.networkTier = networkTier
+	data.setNetworkTier = setNetworkTier
 	data.runnerDownload = f.Values["runner_download_url"]
 	return f, data
 }
@@ -644,6 +656,7 @@ func (d *Dashboard) postAutoscalingTemplate(w http.ResponseWriter, r *http.Reque
 			QueueGraceSeconds:       new(data.queueGraceSeconds),
 			IdleTimeoutSeconds:      new(data.idleTimeoutSeconds),
 			FirstIdleTimeoutSeconds: new(data.firstIdleTimeoutSeconds),
+			FastIdleTimeoutSeconds:  data.fastIdleTimeoutSeconds,
 			MaxLifetimeSeconds:      new(data.maxLifetimeSeconds),
 			MachineType:             data.machineType,
 			Image:                   data.image,
@@ -654,9 +667,14 @@ func (d *Dashboard) postAutoscalingTemplate(w http.ResponseWriter, r *http.Reque
 			CacheDiskType:           data.cacheDiskType,
 			Zones:                   data.zones,
 			ExternalIP:              new(data.externalIP),
+			NetworkTier:             data.networkTier,
 			RunnerDownloadURL:       data.runnerDownload,
 		}, se.Login)
 	} else {
+		var networkTier *string
+		if data.setNetworkTier {
+			networkTier = new(data.networkTier)
+		}
 		tpl, err = d.admin.UpdateCloudTemplate(ctx, data.id, "", admin.UpdateCloudTemplateParams{
 			ProviderID:              new(data.providerID),
 			Name:                    new(data.name),
@@ -676,6 +694,7 @@ func (d *Dashboard) postAutoscalingTemplate(w http.ResponseWriter, r *http.Reque
 			QueueGraceSeconds:       new(data.queueGraceSeconds),
 			IdleTimeoutSeconds:      new(data.idleTimeoutSeconds),
 			FirstIdleTimeoutSeconds: new(data.firstIdleTimeoutSeconds),
+			FastIdleTimeoutSeconds:  data.fastIdleTimeoutSeconds,
 			MaxLifetimeSeconds:      new(data.maxLifetimeSeconds),
 			MachineType:             new(data.machineType),
 			Image:                   new(data.image),
@@ -687,6 +706,7 @@ func (d *Dashboard) postAutoscalingTemplate(w http.ResponseWriter, r *http.Reque
 			Zones:                   data.zones,
 			SetZones:                true,
 			ExternalIP:              new(data.externalIP),
+			NetworkTier:             networkTier,
 			RunnerDownloadURL:       new(data.runnerDownload),
 		}, se.Login)
 	}
@@ -827,6 +847,34 @@ func parseCacheDiskSizeField(f *formState, enabled bool) int {
 	f.failText("cache_disk_size_gb", message(msgAutoscalingErrCacheDiskSize,
 		intArg(argMin, admin.MinTemplateCacheDiskSizeGB), intArg(argMax, admin.MaxTemplateCacheDiskSizeGB)))
 	return 0
+}
+
+func parseFastIdleField(f *formState, idleSec int) *int {
+	raw := f.Values["fast_idle_timeout_seconds"]
+	if raw == "" {
+		return nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || (v != 0 && (v < admin.MinFastIdleTimeoutSec || v > idleSec)) {
+		f.failText("fast_idle_timeout_seconds", message(msgAutoscalingErrFastIdle,
+			intArg(argMin, admin.MinFastIdleTimeoutSec), intArg(argMax, int64(idleSec))))
+		return nil
+	}
+	return &v
+}
+
+func parseNetworkTierField(f *formState) (string, bool) {
+	raw := f.Values["network_tier"]
+	if raw == "" {
+		return "", false
+	}
+	tier := strings.ToUpper(raw)
+	if !admin.ValidNetworkTier(tier) {
+		f.failText("network_tier", message(msgAutoscalingErrNetworkTier))
+		return "", false
+	}
+	f.Values["network_tier"] = tier
+	return tier, true
 }
 
 func parsePositiveFloatField(f *formState, key string, msg msgID) float64 {

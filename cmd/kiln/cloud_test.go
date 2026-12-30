@@ -851,3 +851,103 @@ func TestConsumeLeadingJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudCLITemplateFastIdleAndNetworkTierFlags(t *testing.T) {
+	e := newCloudTestEnv(t)
+
+	type templateResp struct {
+		OK       bool              `json:"ok"`
+		Template cloudTemplateJSON `json:"template"`
+	}
+	type templatesResp struct {
+		OK        bool                `json:"ok"`
+		Templates []cloudTemplateJSON `json:"templates"`
+	}
+
+	pRes := runApp(t, e.configPath, `{"type":"service_account","private_key":"TOP-SECRET-NET"}`,
+		"cloud", "provider", "create", "--name", "gcp-net", "--project-id", "proj-net", "--json")
+	if pRes.code != exitOK {
+		t.Fatalf("create provider 失败：%s %s", pRes.stdout, pRes.stderr)
+	}
+
+	// Windows 默认 30s + STANDARD
+	winCreate := runApp(t, e.configPath, "",
+		"cloud", "template", "create",
+		"--provider", "gcp-net", "--name", "win-fast",
+		"--platforms", "windows/amd64", "--executors", "host",
+		"--cpu", "4", "--memory-gib", "8",
+		"--machine-type", "e2-standard-4", "--image", "projects/proj-net/global/images/win",
+		"--zones", "us-central1-a", "--json",
+	)
+	if winCreate.code != exitOK {
+		t.Fatalf("create win template 失败：code=%d stdout=%s stderr=%s", winCreate.code, winCreate.stdout, winCreate.stderr)
+	}
+	winTpl := decodeJSON[templateResp](t, winCreate.stdout).Template
+	if winTpl.FastIdleTimeoutSeconds != 30 || winTpl.NetworkTier != "STANDARD" {
+		t.Fatalf("Windows 模板默认值异常：%+v", winTpl)
+	}
+
+	// 显式关闭快回（0）+ PREMIUM
+	linuxCreate := runApp(t, e.configPath, "",
+		"cloud", "template", "create",
+		"--provider", "gcp-net", "--name", "linux-prem",
+		"--platforms", "linux/amd64", "--executors", "host,oci",
+		"--cpu", "4", "--memory-gib", "8",
+		"--machine-type", "e2-standard-4", "--image", "projects/proj-net/global/images/linux",
+		"--zones", "us-central1-a",
+		"--fast-idle-timeout", "0",
+		"--network-tier", "premium",
+		"--json",
+	)
+	if linuxCreate.code != exitOK {
+		t.Fatalf("create linux template 失败：code=%d stdout=%s stderr=%s", linuxCreate.code, linuxCreate.stdout, linuxCreate.stderr)
+	}
+	linuxTpl := decodeJSON[templateResp](t, linuxCreate.stdout).Template
+	if linuxTpl.FastIdleTimeoutSeconds != 0 || linuxTpl.NetworkTier != "PREMIUM" {
+		t.Fatalf("Linux 模板字段异常：%+v", linuxTpl)
+	}
+
+	// list / get 文本与 JSON 输出均包含两项字段
+	getOff := runApp(t, e.configPath, "", "cloud", "template", "get", "linux-prem")
+	if getOff.code != exitOK || !strings.Contains(getOff.stdout, "快回 关闭") || !strings.Contains(getOff.stdout, "网络层级：PREMIUM") {
+		t.Fatalf("template get 文本输出异常：code=%d stdout=%s", getOff.code, getOff.stdout)
+	}
+	listText := runApp(t, e.configPath, "", "cloud", "template", "list")
+	if listText.code != exitOK || !strings.Contains(listText.stdout, "30s") || !strings.Contains(listText.stdout, "PREMIUM") || !strings.Contains(listText.stdout, "关闭") {
+		t.Fatalf("template list 文本输出异常：code=%d stdout=%s", listText.code, listText.stdout)
+	}
+	listJSON := runApp(t, e.configPath, "", "cloud", "template", "list", "--json")
+	if listJSON.code != exitOK || len(decodeJSON[templatesResp](t, listJSON.stdout).Templates) != 2 {
+		t.Fatalf("template list --json 异常：code=%d stdout=%s", listJSON.code, listJSON.stdout)
+	}
+
+	// update --fast-idle-timeout 与 --network-tier
+	upd := runApp(t, e.configPath, "",
+		"cloud", "template", "update", "linux-prem",
+		"--fast-idle-timeout", "90",
+		"--network-tier", "standard",
+		"--json",
+	)
+	if upd.code != exitOK {
+		t.Fatalf("update template 失败：code=%d stdout=%s stderr=%s", upd.code, upd.stdout, upd.stderr)
+	}
+	updated := decodeJSON[templateResp](t, upd.stdout).Template
+	if updated.FastIdleTimeoutSeconds != 90 || updated.NetworkTier != "STANDARD" {
+		t.Fatalf("update 后字段异常：%+v", updated)
+	}
+	getOn := runApp(t, e.configPath, "", "cloud", "template", "get", "linux-prem")
+	if getOn.code != exitOK || !strings.Contains(getOn.stdout, "快回 90s") || !strings.Contains(getOn.stdout, "网络层级：STANDARD") {
+		t.Fatalf("update 后 template get 文本输出异常：code=%d stdout=%s", getOn.code, getOn.stdout)
+	}
+
+	// 更新 idle 低于已有 fast_idle 应被拒绝
+	badUpd := runApp(t, e.configPath, "",
+		"cloud", "template", "update", "linux-prem",
+		"--idle-timeout-seconds", "60",
+		"--json",
+	)
+	if badUpd.code != exitError || decodeJSON[jsonErrorEnvelope](t, badUpd.stdout).ErrorCode != "invalid_argument" {
+		t.Fatalf("idle < fast_idle 应被拒绝：code=%d stdout=%s", badUpd.code, badUpd.stdout)
+	}
+	assertNoSecretInAudit(t, e.db, "TOP-SECRET-NET")
+}

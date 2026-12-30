@@ -67,9 +67,11 @@ GCP 无交互导入
   cloud template get ID|NAME                查看单个弹性模板详情
   cloud template create --provider ID|NAME --name NAME --platforms P --executors E
                         --cpu N --memory-gib N --machine-type T --image IMG --zones Z
+                        [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
                         [--cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
                                             创建弹性规格模板
-  cloud template update ID|NAME [--cache-disk | --no-cache-disk] [--cache-disk-size-gb N]
+  cloud template update ID|NAME [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
+                        [--cache-disk | --no-cache-disk] [--cache-disk-size-gb N]
                         [--cache-disk-type TYPE] [...]
                                             更新弹性规格模板（仅修改传入的字段）
   cloud template set-mode ID|NAME off|missing_only|auto
@@ -105,9 +107,11 @@ const cloudTemplateUsage = `用法：kiln cloud template <子命令> [参数] [-
   list [--provider ID|NAME]                 列出弹性模板
   get ID|NAME                               查看模板详情
   create --provider ID|NAME --name NAME --platforms P --executors E --cpu N --memory-gib N --machine-type T --image IMG --zones Z
+         [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
          [--cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
                                             创建弹性模板
-  update ID|NAME [--cache-disk | --no-cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
+  update ID|NAME [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
+         [--cache-disk | --no-cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
                                             更新弹性模板
   set-mode ID|NAME off|missing_only|auto    切换扩容策略
   delete ID|NAME                            删除弹性模板
@@ -255,6 +259,7 @@ type cloudTemplateJSON struct {
 	QueueGraceSeconds       int32    `json:"queue_grace_seconds"`
 	IdleTimeoutSeconds      int32    `json:"idle_timeout_seconds"`
 	FirstIdleTimeoutSeconds int32    `json:"first_idle_timeout_seconds"`
+	FastIdleTimeoutSeconds  int32    `json:"fast_idle_timeout_seconds"`
 	MaxLifetimeSeconds      int32    `json:"max_lifetime_seconds"`
 	MachineType             string   `json:"machine_type"`
 	Image                   string   `json:"image"`
@@ -265,6 +270,7 @@ type cloudTemplateJSON struct {
 	CacheDiskType           string   `json:"cache_disk_type"`
 	Zones                   []string `json:"zones"`
 	ExternalIP              bool     `json:"external_ip"`
+	NetworkTier             string   `json:"network_tier"`
 	RunnerDownloadURL       string   `json:"runner_download_url"`
 	StartupExtra            string   `json:"startup_extra"`
 	NetworkTags             []string `json:"network_tags"`
@@ -458,6 +464,7 @@ func toTemplateJSON(t *apiv1.CloudTemplate) cloudTemplateJSON {
 		QueueGraceSeconds:       t.QueueGraceSeconds,
 		IdleTimeoutSeconds:      t.IdleTimeoutSeconds,
 		FirstIdleTimeoutSeconds: t.FirstIdleTimeoutSeconds,
+		FastIdleTimeoutSeconds:  t.FastIdleTimeoutSeconds,
 		MaxLifetimeSeconds:      t.MaxLifetimeSeconds,
 		MachineType:             t.MachineType,
 		Image:                   t.Image,
@@ -468,6 +475,7 @@ func toTemplateJSON(t *apiv1.CloudTemplate) cloudTemplateJSON {
 		CacheDiskType:           t.CacheDiskType,
 		Zones:                   nonNilSlice(t.Zones),
 		ExternalIP:              t.ExternalIp,
+		NetworkTier:             t.NetworkTier,
 		RunnerDownloadURL:       t.RunnerDownloadUrl,
 		StartupExtra:            t.StartupExtra,
 		NetworkTags:             nonNilSlice(t.NetworkTags),
@@ -1428,6 +1436,10 @@ func (a *app) cloudTemplateList(ctx context.Context, args []string) error {
 				cacheDisk += "/" + t.CacheDiskType
 			}
 		}
+		fastIdle := "关闭"
+		if t.FastIdleTimeoutSeconds > 0 {
+			fastIdle = fmt.Sprintf("%ds", t.FastIdleTimeoutSeconds)
+		}
 		rows = append(rows, []string{
 			strconv.FormatInt(t.Id, 10),
 			t.Name,
@@ -1440,9 +1452,11 @@ func (a *app) cloudTemplateList(ctx context.Context, args []string) error {
 			strconv.FormatInt(int64(t.MaxInstances), 10),
 			t.MachineType,
 			cacheDisk,
+			fastIdle,
+			cmp.Or(t.NetworkTier, "STANDARD"),
 		})
 	}
-	a.table("ID\t名称\t云账号\tPool\t模式\t平台\t规格\t计费\t上限\t机型\t缓存盘", rows)
+	a.table("ID\t名称\t云账号\tPool\t模式\t平台\t规格\t计费\t上限\t机型\t缓存盘\t快速回收\t网络层级", rows)
 	return nil
 }
 
@@ -1479,14 +1493,18 @@ func (a *app) cloudTemplateGet(ctx context.Context, args []string) error {
 		}
 		cacheDiskDesc = fmt.Sprintf("开启（%d GB，%s）", t.CacheDiskSizeGb, dt)
 	}
-	fmt.Fprintf(a.stdout, "ID：%d\n名称：%s\n云账号：%s（#%d，%s）\nPool：%s\n扩容模式：%s\n平台：%s\n执行器：%s\n规格：%.1f CPU / %.1f GiB / 最多 %d 并发\n计费：%s（$%.4f/h）\n优先级：%d  实例上限：%d\n超时：宽限 %ds / 空闲 %ds / 首空 %ds / 最长 %ds\n机型：%s  镜像：%s\n磁盘：%d GB（%s）  公网 IP：%s\n缓存盘：%s\n可用区：%s\nRunner 下载地址：%s\n",
+	fastIdleDesc := "关闭"
+	if t.FastIdleTimeoutSeconds > 0 {
+		fastIdleDesc = fmt.Sprintf("%ds", t.FastIdleTimeoutSeconds)
+	}
+	fmt.Fprintf(a.stdout, "ID：%d\n名称：%s\n云账号：%s（#%d，%s）\nPool：%s\n扩容模式：%s\n平台：%s\n执行器：%s\n规格：%.1f CPU / %.1f GiB / 最多 %d 并发\n计费：%s（$%.4f/h）\n优先级：%d  实例上限：%d\n超时：宽限 %ds / 空闲 %ds / 首空 %ds / 快回 %s / 最长 %ds\n机型：%s  镜像：%s\n磁盘：%d GB（%s）  公网 IP：%s  网络层级：%s\n缓存盘：%s\n可用区：%s\nRunner 下载地址：%s\n",
 		t.Id, t.Name, t.ProviderName, t.ProviderId, t.ProviderKind, t.Pool, t.ScaleMode,
 		strings.Join(t.Platforms, ", "), strings.Join(t.Executors, ", "),
 		t.Cpu, float64(t.MemoryBytes)/float64(bytesPerGiB), t.MaxJobs,
 		boolText(t.Spot, "Spot", "按需"), t.HourlyCostUsd,
 		t.Priority, t.MaxInstances,
-		t.QueueGraceSeconds, t.IdleTimeoutSeconds, t.FirstIdleTimeoutSeconds, t.MaxLifetimeSeconds,
-		t.MachineType, t.Image, t.DiskSizeGb, t.DiskType, boolText(t.ExternalIp, "是", "否"),
+		t.QueueGraceSeconds, t.IdleTimeoutSeconds, t.FirstIdleTimeoutSeconds, fastIdleDesc, t.MaxLifetimeSeconds,
+		t.MachineType, t.Image, t.DiskSizeGb, t.DiskType, boolText(t.ExternalIp, "是", "否"), cmp.Or(t.NetworkTier, "STANDARD"),
 		cacheDiskDesc,
 		strings.Join(t.Zones, ", "), t.RunnerDownloadUrl)
 	return nil
@@ -1509,6 +1527,7 @@ type templateFlags struct {
 	queueGraceSec     *int32
 	idleTimeoutSec    *int32
 	firstIdleSec      *int32
+	fastIdleTimeout   *int32
 	maxLifetimeSec    *int32
 	machineType       *string
 	image             *string
@@ -1519,6 +1538,7 @@ type templateFlags struct {
 	cacheDiskType     *string
 	zones             multi
 	externalIP        *bool
+	networkTier       *string
 	runnerDownloadURL *string
 	startupExtra      *string
 	networkTags       multi
@@ -1540,6 +1560,7 @@ func registerTemplateFlags(fs *flag.FlagSet) *templateFlags {
 		queueGraceSec:     int32Flag(fs, "queue-grace-seconds", 60, "溢出扩容排队宽限时间（秒）"),
 		idleTimeoutSec:    int32Flag(fs, "idle-timeout-seconds", 600, "完成任务后空闲回收时间（秒）"),
 		firstIdleSec:      int32Flag(fs, "first-idle-timeout-seconds", 300, "首次空闲回收时间（秒）"),
+		fastIdleTimeout:   int32Flag(fs, "fast-idle-timeout", 60, "空队列快速空闲回收时间（秒，0 表示关闭；默认 60，Windows 默认 30）"),
 		maxLifetimeSec:    int32Flag(fs, "max-lifetime-seconds", 21600, "最大存活时间（秒）"),
 		machineType:       fs.String("machine-type", "", "云主机机型（如 e2-standard-4）"),
 		image:             fs.String("image", "", "系统镜像路径"),
@@ -1549,6 +1570,7 @@ func registerTemplateFlags(fs *flag.FlagSet) *templateFlags {
 		cacheDiskSizeGB:   int32Flag(fs, "cache-disk-size-gb", defaultCacheDiskSizeGB, "缓存数据盘大小（GB，启用时默认 60，范围 10-65536）"),
 		cacheDiskType:     fs.String("cache-disk-type", "", "缓存数据盘类型（留空继承系统盘 disk_type；更新时传空字符串可清空）"),
 		externalIP:        fs.Bool("external-ip", true, "是否分配公网临时 IP"),
+		networkTier:       fs.String("network-tier", "", "GCP 公网网络层级（STANDARD 或 PREMIUM，默认 STANDARD）"),
 		runnerDownloadURL: fs.String("runner-download-url", "", "Runner 二进制下载地址"),
 		startupExtra:      fs.String("startup-extra", "", "额外启动脚本"),
 	}
@@ -1635,6 +1657,7 @@ func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 		CacheDiskEnabled:  *tf.cacheDisk,
 		CacheDiskType:     *tf.cacheDiskType,
 		Zones:             splitCommaMulti(tf.zones),
+		NetworkTier:       *tf.networkTier,
 		RunnerDownloadUrl: *tf.runnerDownloadURL,
 		StartupExtra:      *tf.startupExtra,
 		NetworkTags:       splitCommaMulti(tf.networkTags),
@@ -1659,6 +1682,9 @@ func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 	}
 	if set["first-idle-timeout-seconds"] {
 		msg.FirstIdleTimeoutSeconds = new(*tf.firstIdleSec)
+	}
+	if set["fast-idle-timeout"] {
+		msg.FastIdleTimeoutSeconds = new(*tf.fastIdleTimeout)
 	}
 	if set["max-lifetime-seconds"] {
 		msg.MaxLifetimeSeconds = new(*tf.maxLifetimeSec)
@@ -1790,6 +1816,9 @@ func applyTemplateUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templat
 	if set["first-idle-timeout-seconds"] {
 		msg.FirstIdleTimeoutSeconds = new(*tf.firstIdleSec)
 	}
+	if set["fast-idle-timeout"] {
+		msg.FastIdleTimeoutSeconds = new(*tf.fastIdleTimeout)
+	}
 	if set["max-lifetime-seconds"] {
 		msg.MaxLifetimeSeconds = new(*tf.maxLifetimeSec)
 	}
@@ -1819,6 +1848,9 @@ func applyTemplateProviderConfigUpdateFlags(msg *apiv1.UpdateCloudTemplateReques
 	}
 	if set["external-ip"] {
 		msg.ExternalIp = new(*tf.externalIP)
+	}
+	if set["network-tier"] {
+		msg.NetworkTier = new(*tf.networkTier)
 	}
 	if set["runner-download-url"] {
 		msg.RunnerDownloadUrl = new(*tf.runnerDownloadURL)

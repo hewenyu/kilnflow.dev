@@ -1274,6 +1274,8 @@ message CloudTemplate {
   bool cache_disk_enabled = 34;
   int32 cache_disk_size_gb = 35;
   string cache_disk_type = 36;
+  int32 fast_idle_timeout_seconds = 37;
+  string network_tier = 38;
 }
 
 message ListCloudTemplatesRequest {
@@ -1325,6 +1327,8 @@ message CreateCloudTemplateRequest {
   bool cache_disk_enabled = 28;
   optional int32 cache_disk_size_gb = 29;
   string cache_disk_type = 30;
+  optional int32 fast_idle_timeout_seconds = 31;
+  string network_tier = 32;
 }
 
 message CreateCloudTemplateResponse {
@@ -1368,6 +1372,8 @@ message UpdateCloudTemplateRequest {
   optional bool cache_disk_enabled = 34;
   optional int32 cache_disk_size_gb = 35;
   optional string cache_disk_type = 36;
+  optional int32 fast_idle_timeout_seconds = 37;
+  optional string network_tier = 38;
 }
 
 message UpdateCloudTemplateResponse {

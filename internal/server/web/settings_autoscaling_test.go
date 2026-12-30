@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
+	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 )
 
@@ -797,4 +798,95 @@ func TestAutoscalingCacheDiskTemplateAndManagement(t *testing.T) {
 	if got := parseFlash(flash); got.id != msgAutoscalingProviderDeleted {
 		t.Errorf("清理后删除云账号失败：%+v", got)
 	}
+}
+
+func TestAutoscalingFastIdleAndNetworkTierForm(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+
+	prov, err := e.autoscale.CreateProvider(e.ctx, autoscale.ProviderInput{
+		Name: "gcp-net", Kind: "gcp", Enabled: true, MaxInstances: 5,
+		Config: []byte(`{"project_id":"net-proj","cluster_tag":"kiln"}`), Credentials: []byte(`{}`), CredentialsHint: "hint",
+	})
+	e.must(err)
+	provID := strconv.FormatInt(prov.ID, 10)
+
+	baseForm := func(name, platform string, extra url.Values) url.Values {
+		vals := url.Values{
+			"provider_id": {provID}, "name": {name}, "pool": {"default"}, "scale_mode": {"auto"},
+			"platforms": {platform}, "executors": {"host"}, "cpu": {"4"}, "memory_gib": {"8"},
+			"max_jobs": {"1"}, "spot": {"true"}, "hourly_cost_usd": {"0.05"}, "priority": {"100"},
+			"max_instances": {"2"}, "idle_timeout_seconds": {"600"}, "first_idle_timeout_seconds": {"300"},
+			"max_lifetime_seconds": {"21600"}, "machine_type": {"e2-standard-4"},
+			"image": {"projects/net-proj/global/images/base"}, "disk_size_gb": {"50"}, "disk_type": {"pd-balanced"},
+			"zones": {"us-central1-a"}, "external_ip": {"true"},
+		}
+		maps.Copy(vals, extra)
+		return vals
+	}
+
+	// 非法 fast_idle_timeout_seconds 与 network_tier 返回 422
+	for _, bad := range []string{"-1", "10", "601", "abc"} {
+		w := e.post(e.alice, autoscalingURL+"/templates", baseForm("bad-fi", "linux/amd64", url.Values{
+			"fast_idle_timeout_seconds": {bad},
+		}))
+		wantStatus(t, "非法快速空闲 "+bad, w, http.StatusUnprocessableEntity)
+		pf := pageData[autoscalingPage](t, w.Body.String()).Form
+		if pf == nil || pf.Errors["fast_idle_timeout_seconds"].id != msgAutoscalingErrFastIdle {
+			t.Errorf("fast_idle_timeout_seconds=%s 期望 msgAutoscalingErrFastIdle：%+v", bad, pf)
+		}
+	}
+	w := e.post(e.alice, autoscalingURL+"/templates", baseForm("bad-tier", "linux/amd64", url.Values{
+		"network_tier": {"ULTRA"},
+	}))
+	wantStatus(t, "非法网络层级", w, http.StatusUnprocessableEntity)
+	if pf := pageData[autoscalingPage](t, w.Body.String()).Form; pf == nil || pf.Errors["network_tier"].id != msgAutoscalingErrNetworkTier {
+		t.Errorf("非法 network_tier 期望 msgAutoscalingErrNetworkTier：%+v", pf)
+	}
+
+	// 留空 fast_idle_timeout_seconds 与 network_tier：Windows 默认 30s + STANDARD
+	flash := wantRedirect(t, "创建 Windows 默认模板", e.post(e.alice, autoscalingURL+"/templates", baseForm("win-default", "windows/amd64", nil)), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateCreated {
+		t.Fatalf("创建模板提示 = %+v", got)
+	}
+	// 显式指定 fast_idle=0 与 network_tier=premium
+	flash = wantRedirect(t, "创建 Linux 自定义模板", e.post(e.alice, autoscalingURL+"/templates", baseForm("linux-prem", "linux/amd64", url.Values{
+		"fast_idle_timeout_seconds": {"0"},
+		"network_tier":              {"premium"},
+	})), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateCreated {
+		t.Fatalf("创建模板提示 = %+v", got)
+	}
+
+	p := pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	byName := map[string]cloudTemplateView{}
+	for _, tpl := range p.Templates {
+		byName[tpl.Name] = tpl
+	}
+	expect(t, "Windows 默认值", byName["win-default"], byName["win-default"].FastIdleTimeoutSeconds == admin.DefaultTemplateWindowsFastIdleSec, byName["win-default"].NetworkTier == "STANDARD")
+	expect(t, "Linux 自定义值", byName["linux-prem"], byName["linux-prem"].FastIdleTimeoutSeconds == 0, byName["linux-prem"].NetworkTier == "PREMIUM")
+
+	// 更新模板：设置 fast_idle=120 与 STANDARD
+	linuxID := strconv.FormatInt(byName["linux-prem"].ID, 10)
+	flash = wantRedirect(t, "更新模板快回与网络层级", e.post(e.alice, autoscalingURL+"/templates", baseForm("linux-prem", "linux/amd64", url.Values{
+		"id":                        {linuxID},
+		"fast_idle_timeout_seconds": {"120"},
+		"network_tier":              {"STANDARD"},
+	})), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateUpdated {
+		t.Fatalf("更新模板提示 = %+v", got)
+	}
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	for _, tpl := range p.Templates {
+		if tpl.Name == "linux-prem" {
+			expect(t, "更新后字段", tpl, tpl.FastIdleTimeoutSeconds == 120, tpl.NetworkTier == "STANDARD")
+		}
+	}
+
+	// 更新时将 idle_timeout_seconds 降到低于已有 fast_idle_timeout_seconds（未传快回）必须失败
+	w = e.post(e.alice, autoscalingURL+"/templates", baseForm("linux-prem", "linux/amd64", url.Values{
+		"id":                   {linuxID},
+		"idle_timeout_seconds": {"90"},
+	}))
+	wantStatus(t, "调低 idle 低于已有 fast_idle", w, http.StatusUnprocessableEntity)
 }

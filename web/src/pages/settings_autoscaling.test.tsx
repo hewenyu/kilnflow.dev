@@ -41,6 +41,7 @@ const baseTemplate = {
   QueueGraceSeconds: 60,
   IdleTimeoutSeconds: 600,
   FirstIdleTimeoutSeconds: 300,
+  FastIdleTimeoutSeconds: 60,
   MaxLifetimeSeconds: 21600,
   MachineType: 'c3d-standard-4',
   Image: 'projects/kiln-ci-prod/global/images/family/kiln-linux',
@@ -51,6 +52,7 @@ const baseTemplate = {
   CacheDiskType: 'hyperdisk-balanced',
   Zones: ['us-central1-a', 'us-central1-b'],
   ExternalIP: true,
+  NetworkTier: 'STANDARD',
   RunnerDownloadURL: 'https://downloads.example.com/kiln-runner',
   CooldownUntil: null,
   LastError: '',
@@ -417,7 +419,9 @@ describe('设置 · 弹性云算力', () => {
     expect(tplBody.get('spot')).toBe('true')
     expect(tplBody.get('idle_timeout_seconds')).toBe('600')
     expect(tplBody.get('first_idle_timeout_seconds')).toBe('300')
+    expect(tplBody.get('fast_idle_timeout_seconds')).toBe('')
     expect(tplBody.get('max_lifetime_seconds')).toBe('21600')
+    expect(tplBody.get('network_tier')).toBe('STANDARD')
     expect(tplBody.get('disk_size_gb')).toBe('50')
     expect(tplBody.get('disk_type')).toBe('pd-balanced')
     expect(tplBody.get('cache_disk_enabled')).toBe('false')
@@ -724,5 +728,88 @@ describe('设置 · 弹性云算力', () => {
       screen.getByText('wif:kiln-ctl@kiln-ci-prod.iam.gserviceaccount.com (sub:kiln:cloud:gcp:gcp-wif)'),
     ).toBeInTheDocument()
     expect(screen.queryByText('未设置')).not.toBeInTheDocument()
+  })
+
+  it('模板卡片与表单支持快速空闲回收与公网网络层级，并本地化展示 queue_empty_idle 终止原因', async () => {
+    renderPage(
+      makePage({
+        Templates: [
+          { ...baseTemplate, ID: 11, Name: 'linux-fast', FastIdleTimeoutSeconds: 45, NetworkTier: 'STANDARD' },
+          { ...baseTemplate, ID: 12, Name: 'linux-off', FastIdleTimeoutSeconds: 0, NetworkTier: 'PREMIUM' },
+        ],
+        Instances: [
+          {
+            ID: 301,
+            Name: 'kiln-gcp-fast-301',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-fast',
+            Zone: 'us-central1-a',
+            CacheDiskName: '',
+            State: 'draining',
+            Spot: true,
+            TriggerReason: 'overflow',
+            TerminationReason: 'queue_empty_idle',
+            JobsExecuted: 1,
+            CreatedAt: '2026-11-05T04:30:00Z',
+            BootedAt: '2026-11-05T04:31:00Z',
+            LastError: '',
+          },
+        ],
+      }),
+      '/settings/autoscaling',
+    )
+
+    expect(screen.getByText('45s')).toBeInTheDocument()
+    expect(screen.getByText('STANDARD')).toBeInTheDocument()
+    expect(screen.getByText('PREMIUM')).toBeInTheDocument()
+    expect(screen.getByText('空队列快速空闲回收')).toBeInTheDocument()
+
+    const editButton = screen.getAllByRole('button', { name: '编辑' })[0]
+    if (!editButton) throw new Error('missing edit button')
+    await userEvent.click(editButton)
+    const editForm = screen.getByRole('form', { name: '编辑弹性模板 linux-fast' })
+    const fastInput = within(editForm).getByLabelText(/快速空闲回收（秒）/)
+    const tierSelect = within(editForm).getByLabelText(/公网网络层级/)
+    expect(fastInput).toHaveValue(45)
+    expect(tierSelect).toHaveValue('STANDARD')
+
+    await userEvent.clear(fastInput)
+    await userEvent.type(fastInput, '0')
+    await userEvent.selectOptions(tierSelect, 'PREMIUM')
+    await userEvent.click(within(editForm).getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    const body = new URLSearchParams(posts[0]?.body)
+    expect(body.get('fast_idle_timeout_seconds')).toBe('0')
+    expect(body.get('network_tier')).toBe('PREMIUM')
+
+    await switchLocale('English')
+    expect(screen.getByText('Queue-empty fast idle reclaim')).toBeInTheDocument()
+  })
+
+  it('422 快速空闲回收或网络层级校验失败时自动展开模板表单并展示错误', () => {
+    renderPage(
+      makePage({
+        Form: {
+          Failed: true,
+          Values: {
+            form_kind: 'template',
+            id: '',
+            fast_idle_timeout_seconds: '5',
+            network_tier: 'ULTRA',
+          },
+          Errors: {
+            fast_idle_timeout_seconds: { id: 'settingsAutoscaling.errFastIdle', params: { min: 15, max: 600 } },
+            network_tier: { id: 'settingsAutoscaling.errNetworkTier' },
+          },
+        },
+      }),
+      '/settings/autoscaling',
+    )
+    const addForm = screen.getByRole('form', { name: '添加弹性模板表单' })
+    expect(within(addForm).getByDisplayValue('5')).toBeInTheDocument()
+    expect(within(addForm).getByText(/快速空闲回收必须为 0（关闭）或在 15 到 600 秒之间/)).toBeInTheDocument()
+    expect(within(addForm).getByText('网络层级必须是 STANDARD 或 PREMIUM')).toBeInTheDocument()
   })
 })
