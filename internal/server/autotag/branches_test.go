@@ -480,3 +480,31 @@ func TestConcurrentRecordAndDecideKeepsRelease(t *testing.T) {
 		t.Fatalf("候选应清空，实际 %d 条", n)
 	}
 }
+
+func TestListVisibleKeepsNonBranchSkips(t *testing.T) {
+	t.Parallel()
+	if SkipCodeBranchNotRelease != "branch_not_release" {
+		t.Fatalf("SkipCodeBranchNotRelease = %q，与部分索引字面量不一致", SkipCodeBranchNotRelease)
+	}
+	h := newHarness(t, "branches: [dev]\ntag:\n  branch: master\n")
+	cDev := h.commit(nil, "合入 dev")
+	cSkipLabel := h.commit(nil, "带 release:skip 合入 master")
+	cRelease := h.commit(nil, "正常合入 master")
+
+	h.recordBase(cDev, 1, "dev", "main")
+	h.recordBase(cSkipLabel, 2, "master", "main", LabelSkip)
+	h.recordBase(cRelease, 3, "master", "main")
+	h.mustProcess()
+
+	visible, err := ListVisible(h.ctx, h.db, []int64{repoID}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotSHAs []string
+	for _, r := range visible {
+		gotSHAs = append(gotSHAs, r.SHA)
+	}
+	if want := []string{cRelease, cSkipLabel}; !slices.Equal(gotSHAs, want) {
+		t.Fatalf("ListVisible = %v，期望 %v（只排除 branch_not_release，保留 release:skip）", gotSHAs, want)
+	}
+}

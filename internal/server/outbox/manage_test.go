@@ -15,7 +15,8 @@ func TestList(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.exec(`INSERT INTO outbox (dedupe_key, kind, state, attempts, last_error) VALUES
-		('a', 'k', 'done', 0, NULL), ('b', 'k', 'dead', 20, 'boom'), ('c', 'k', 'pending', 3, 'later'), ('d', 'k', 'dead', 20, 'again')`)
+		('a', 'k', 'done', 0, NULL), ('b', 'k', 'dead', 20, 'boom'), ('c', 'k', 'pending', 3, 'later'),
+		('d', 'k', 'dead', 20, 'again'), ('e', 'k', 'pending', 1, 'wait')`)
 	tests := []struct {
 		name   string
 		states []string
@@ -23,8 +24,13 @@ func TestList(t *testing.T) {
 		want   []string
 	}{
 		{"只看 dead", []string{store.OutboxDead}, 10, []string{"d", "b"}},
-		{"dead 和 pending", []string{store.OutboxDead, store.OutboxPending}, 10, []string{"d", "c", "b"}},
-		{"限制条数", []string{store.OutboxDead, store.OutboxPending, store.OutboxDone}, 2, []string{"d", "c"}},
+		{"只看 pending", []string{store.OutboxPending}, 10, []string{"e", "c"}},
+		{"只看 done", []string{store.OutboxDone}, 10, []string{"a"}},
+		{"dead 和 pending 全量", []string{store.OutboxDead, store.OutboxPending}, 10, []string{"e", "d", "c", "b"}},
+		{"dead 和 pending 截断按 ID 倒序", []string{store.OutboxPending, store.OutboxDead}, 3, []string{"e", "d", "c"}},
+		{"重复状态不去重失败", []string{store.OutboxDead, store.OutboxDead}, 10, []string{"d", "b"}},
+		{"混合 done 限制条数", []string{store.OutboxDead, store.OutboxPending, store.OutboxDone}, 2, []string{"e", "d"}},
+		{"空状态", nil, 10, nil},
 		{"没有匹配", []string{"other"}, 10, nil},
 	}
 	for _, tt := range tests {
