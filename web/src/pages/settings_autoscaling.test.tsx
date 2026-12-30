@@ -897,4 +897,24 @@ describe('设置 · 弹性云算力', () => {
     expect(body.get('ephemeral_ip_hourly_usd')).toBe('0.005')
     expect(body.get('min_billing_seconds')).toBe('90')
   })
+
+  it('全局控制区支持省钱/均衡/极速三档扩容策略切换并在中英文间无残留切换', async () => {
+    const { container } = renderPage(makePage({ Policy: 'balanced' }), '/settings/autoscaling')
+    const group = screen.getByRole('group', { name: '切换全局弹性扩容策略' })
+    expect(within(group).getByRole('button', { name: '均衡 (balanced)' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(group).getByRole('button', { name: '省钱 (frugal)' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(group).getByRole('button', { name: '极速 (fast)' })).toHaveAttribute('aria-pressed', 'false')
+
+    await userEvent.click(within(group).getByRole('button', { name: '省钱 (frugal)' }))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]?.url).toBe('/settings/autoscaling/policy')
+    const body = new URLSearchParams(posts[0]?.body)
+    expect(body.get('policy')).toBe('frugal')
+    expect(body.get('csrf')).toBe('csrf-token')
+
+    await switchLocale('English')
+    const enGroup = screen.getByRole('group', { name: 'Switch global autoscaling policy' })
+    expect(within(enGroup).getByRole('button', { name: 'Balanced (balanced)' })).toHaveAttribute('aria-pressed', 'true')
+    expect(chineseLeft(container)).toEqual([])
+  })
 })

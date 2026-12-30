@@ -454,6 +454,7 @@ const (
 	msgUpgradeSetCheckRequested       msgID = "settingsUpgrade.checkRequested"
 	msgAutoscalingGlobalEnabled       msgID = "settingsAutoscaling.globalEnabled"
 	msgAutoscalingGlobalDisabled      msgID = "settingsAutoscaling.globalDisabled"
+	msgAutoscalingPolicyUpdated       msgID = "settingsAutoscaling.policyUpdated"
 	msgAutoscalingProviderCreated     msgID = "settingsAutoscaling.providerCreated"
 	msgAutoscalingProviderUpdated     msgID = "settingsAutoscaling.providerUpdated"
 	msgAutoscalingProviderEnabled     msgID = "settingsAutoscaling.providerEnabled"
@@ -622,6 +623,7 @@ const (
 	argMin           = "min"
 	argMode          = "mode"
 	argOp            = "op"
+	argPolicy        = "policy"
 	argPool          = "pool"
 	argPrevious      = "previous"
 	argPulls         = "pulls"
@@ -976,6 +978,7 @@ var messages = map[msgID]msgSpec{
 	msgUpgradeSetCheckRequested:       {params: map[string]paramKind{argCount: paramInt, argPoll: paramInt}, flash: true},
 	msgAutoscalingGlobalEnabled:       {flash: true},
 	msgAutoscalingGlobalDisabled:      {flash: true},
+	msgAutoscalingPolicyUpdated:       {params: map[string]paramKind{argPolicy: paramString}, flash: true},
 	msgAutoscalingProviderCreated:     {params: map[string]paramKind{argName: paramString}, flash: true},
 	msgAutoscalingProviderUpdated:     {params: map[string]paramKind{argName: paramString}, flash: true},
 	msgAutoscalingProviderEnabled:     {params: map[string]paramKind{argName: paramString}, flash: true},

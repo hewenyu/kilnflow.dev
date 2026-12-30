@@ -311,3 +311,54 @@ func TestRunnersScopesOpsAdminCLI(t *testing.T) {
 	}
 	wantRequest(t, f, "ListAuditLog", &apiv1.ListAuditLogRequest{Actor: "alice", BeforeId: 100, Limit: 10})
 }
+
+func TestCloudPolicyAndReplayCLI(t *testing.T) {
+	cfg, f, _ := loggedIn(t)
+
+	f.reply("GetAutoscaleStatus", &apiv1.GetAutoscaleStatusResponse{
+		Configured: true, GlobalEnabled: true, Policy: "balanced", SupportedKinds: []string{"gcp"},
+	})
+	got := runApp(t, cfg, "", "cloud", "policy", "--json")
+	if got.code != exitOK || !strings.Contains(got.stdout, `"policy": "balanced"`) {
+		t.Fatalf("cloud policy 失败：code=%d out=%q err=%q", got.code, got.stdout, got.stderr)
+	}
+	wantRequest(t, f, "GetAutoscaleStatus", &apiv1.GetAutoscaleStatusRequest{})
+
+	f.reply("SetAutoscalePolicy", &apiv1.SetAutoscalePolicyResponse{
+		Status: &apiv1.AutoscaleStatus{Configured: true, GlobalEnabled: true, Policy: "fast", SupportedKinds: []string{"gcp"}},
+	})
+	got = runApp(t, cfg, "", "cloud", "policy", "set", "fast")
+	if got.code != exitOK || !strings.Contains(got.stdout, "已将弹性扩容策略切换为 fast") {
+		t.Fatalf("cloud policy set 失败：code=%d out=%q err=%q", got.code, got.stdout, got.stderr)
+	}
+	wantRequest(t, f, "SetAutoscalePolicy", &apiv1.SetAutoscalePolicyRequest{Policy: "fast"})
+
+	now := time.Now().UTC().Unix()
+	f.reply("ReplayAutoscale", &apiv1.ReplayAutoscaleResponse{
+		WindowStart: now - 14*86400,
+		WindowEnd:   now,
+		JobsCount:   12,
+		RunsCount:   4,
+		Results: []*apiv1.ReplayAutoscaleScenarioResult{{
+			Policy:           "frugal",
+			FastIdleSeconds:  60,
+			JobsTotal:        12,
+			Launches:         3,
+			TotalVmSeconds:   1800,
+			ExecSeconds:      1200,
+			UtilizationPct:   66.7,
+			EstimatedCostUsd: 0.1234,
+			QueueWaitP50Sec:  12.5,
+			QueueWaitP95Sec:  45.0,
+			CompletionP50Sec: 110.0,
+			CompletionP95Sec: 240.5,
+		}},
+	})
+	got = runApp(t, cfg, "", "cloud", "replay", "--days", "14", "--policies", "frugal", "--idle", "60", "--json")
+	if got.code != exitOK || !strings.Contains(got.stdout, `"utilization_pct": 66.7`) {
+		t.Fatalf("cloud replay --json 失败：code=%d out=%q err=%q", got.code, got.stdout, got.stderr)
+	}
+	wantRequest(t, f, "ReplayAutoscale", &apiv1.ReplayAutoscaleRequest{
+		Days: 14, Policies: []string{"frugal"}, FastIdleSeconds: []int32{60},
+	})
+}

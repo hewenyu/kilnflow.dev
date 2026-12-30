@@ -93,9 +93,11 @@ service AdminService {
   rpc ListMembers(ListMembersRequest) returns (ListMembersResponse);
   rpc ListAuditLog(ListAuditLogRequest) returns (ListAuditLogResponse);
 
-  // 弹性算力管理：全局开关、云账号、模板、实例与月度用量。
+  // 弹性算力管理：全局开关、扩容策略、历史负载回放、云账号、模板、实例与月度用量。
   rpc GetAutoscaleStatus(GetAutoscaleStatusRequest) returns (GetAutoscaleStatusResponse);
   rpc SetAutoscaleGlobal(SetAutoscaleGlobalRequest) returns (SetAutoscaleGlobalResponse);
+  rpc SetAutoscalePolicy(SetAutoscalePolicyRequest) returns (SetAutoscalePolicyResponse);
+  rpc ReplayAutoscale(ReplayAutoscaleRequest) returns (ReplayAutoscaleResponse);
   rpc ListCloudProviders(ListCloudProvidersRequest) returns (ListCloudProvidersResponse);
   rpc GetCloudProvider(GetCloudProviderRequest) returns (GetCloudProviderResponse);
   rpc CreateCloudProvider(CreateCloudProviderRequest) returns (CreateCloudProviderResponse);
@@ -1079,6 +1081,14 @@ message CloudMonthSummary {
   double ip_cost_usd = 12;
 }
 
+message AutoscaleStatus {
+  bool configured = 1;
+  bool global_enabled = 2;
+  repeated string supported_kinds = 3;
+  CloudMonthSummary current_month = 4;
+  string policy = 5;
+}
+
 message GetAutoscaleStatusRequest {}
 
 message GetAutoscaleStatusResponse {
@@ -1086,6 +1096,7 @@ message GetAutoscaleStatusResponse {
   bool global_enabled = 2;
   repeated string supported_kinds = 3;
   CloudMonthSummary current_month = 4;
+  string policy = 5;
 }
 
 message SetAutoscaleGlobalRequest {
@@ -1094,6 +1105,43 @@ message SetAutoscaleGlobalRequest {
 
 message SetAutoscaleGlobalResponse {
   bool global_enabled = 1;
+}
+
+message SetAutoscalePolicyRequest {
+  string policy = 1;
+}
+
+message SetAutoscalePolicyResponse {
+  AutoscaleStatus status = 1;
+}
+
+message ReplayAutoscaleRequest {
+  int32 days = 1;
+  repeated string policies = 2;
+  repeated int32 fast_idle_seconds = 3;
+}
+
+message ReplayAutoscaleScenarioResult {
+  string policy = 1;
+  int32 fast_idle_seconds = 2;
+  int32 jobs_total = 3;
+  int32 launches = 4;
+  int64 total_vm_seconds = 5;
+  int64 exec_seconds = 6;
+  double utilization_pct = 7;
+  double estimated_cost_usd = 8;
+  double queue_wait_p50_sec = 9;
+  double queue_wait_p95_sec = 10;
+  double completion_p50_sec = 11;
+  double completion_p95_sec = 12;
+}
+
+message ReplayAutoscaleResponse {
+  int64 window_start = 1;
+  int64 window_end = 2;
+  int32 jobs_count = 3;
+  int32 runs_count = 4;
+  repeated ReplayAutoscaleScenarioResult results = 5;
 }
 
 // CloudProvider 是云账号的脱敏视图（绝不返回明文凭据）。

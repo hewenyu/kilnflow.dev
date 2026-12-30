@@ -202,6 +202,19 @@ func protoIntPtr(p *int32) *int {
 	return &v
 }
 
+func protoAutoscaleStatus(st *AutoscaleStatus) *apiv1.AutoscaleStatus {
+	if st == nil {
+		return nil
+	}
+	return &apiv1.AutoscaleStatus{
+		Configured:     st.Configured,
+		GlobalEnabled:  st.GlobalEnabled,
+		SupportedKinds: st.SupportedKinds,
+		CurrentMonth:   protoMonthSummary(st.CurrentMonth),
+		Policy:         st.Policy,
+	}
+}
+
 func (a *rpcAPI) GetAutoscaleStatus(ctx context.Context, _ *connect.Request[apiv1.GetAutoscaleStatusRequest]) (*connect.Response[apiv1.GetAutoscaleStatusResponse], error) {
 	st, err := a.s.AutoscaleStatus(ctx)
 	if err != nil {
@@ -212,6 +225,7 @@ func (a *rpcAPI) GetAutoscaleStatus(ctx context.Context, _ *connect.Request[apiv
 		GlobalEnabled:  st.GlobalEnabled,
 		SupportedKinds: st.SupportedKinds,
 		CurrentMonth:   protoMonthSummary(st.CurrentMonth),
+		Policy:         st.Policy,
 	}), nil
 }
 
@@ -221,6 +235,55 @@ func (a *rpcAPI) SetAutoscaleGlobal(ctx context.Context, req *connect.Request[ap
 		return nil, err
 	}
 	return connect.NewResponse(&apiv1.SetAutoscaleGlobalResponse{GlobalEnabled: enabled}), nil
+}
+
+func (a *rpcAPI) SetAutoscalePolicy(ctx context.Context, req *connect.Request[apiv1.SetAutoscalePolicyRequest]) (*connect.Response[apiv1.SetAutoscalePolicyResponse], error) {
+	st, err := a.s.SetAutoscalePolicy(ctx, req.Msg.Policy, rpcActor(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&apiv1.SetAutoscalePolicyResponse{
+		Status: protoAutoscaleStatus(st),
+	}), nil
+}
+
+func (a *rpcAPI) ReplayAutoscale(ctx context.Context, req *connect.Request[apiv1.ReplayAutoscaleRequest]) (*connect.Response[apiv1.ReplayAutoscaleResponse], error) {
+	idles := make([]int, 0, len(req.Msg.FastIdleSeconds))
+	for _, sec := range req.Msg.FastIdleSeconds {
+		idles = append(idles, int(sec))
+	}
+	report, err := a.s.ReplayAutoscale(ctx, ReplayAutoscaleParams{
+		Days:            int(req.Msg.Days),
+		Policies:        req.Msg.Policies,
+		FastIdleSeconds: idles,
+	})
+	if err != nil {
+		return nil, err
+	}
+	results := make([]*apiv1.ReplayAutoscaleScenarioResult, 0, len(report.Results))
+	for _, r := range report.Results {
+		results = append(results, &apiv1.ReplayAutoscaleScenarioResult{
+			Policy:           string(r.Policy),
+			FastIdleSeconds:  clampInt32(r.FastIdleSeconds),
+			JobsTotal:        clampInt32(r.JobsTotal),
+			Launches:         clampInt32(r.Launches),
+			TotalVmSeconds:   r.TotalVMSeconds,
+			ExecSeconds:      r.ExecSeconds,
+			UtilizationPct:   r.UtilizationPct,
+			EstimatedCostUsd: r.EstimatedCostUSD,
+			QueueWaitP50Sec:  r.QueueWaitP50Sec,
+			QueueWaitP95Sec:  r.QueueWaitP95Sec,
+			CompletionP50Sec: r.CompletionP50Sec,
+			CompletionP95Sec: r.CompletionP95Sec,
+		})
+	}
+	return connect.NewResponse(&apiv1.ReplayAutoscaleResponse{
+		WindowStart: report.WindowStart.Unix(),
+		WindowEnd:   report.WindowEnd.Unix(),
+		JobsCount:   clampInt32(report.JobsCount),
+		RunsCount:   clampInt32(report.RunsCount),
+		Results:     results,
+	}), nil
 }
 
 func (a *rpcAPI) ListCloudProviders(ctx context.Context, _ *connect.Request[apiv1.ListCloudProvidersRequest]) (*connect.Response[apiv1.ListCloudProvidersResponse], error) {

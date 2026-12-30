@@ -1466,3 +1466,160 @@ func TestRPC_AutoscaleCostModelAndUsageBreakdown(t *testing.T) {
 		t.Fatalf("AutoscaleOverview 当月汇总不符：%+v", ov.CurrentMonth)
 	}
 }
+
+func TestRPC_AutoscalePolicyAndReplay(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	// 未启用 autoscale 存储时也安全返回默认 balanced
+	noAutoscaleSvc := New(Config{}, Deps{DB: e.db})
+	stNil, err := noAutoscaleSvc.AutoscaleStatus(ctx)
+	e.must(err)
+	if stNil.Policy != string(autoscale.ScalePolicyBalanced) {
+		t.Fatalf("autoscale=nil 时 AutoscaleStatus.Policy = %q，期望 balanced", stNil.Policy)
+	}
+	ovNil, err := noAutoscaleSvc.AutoscaleOverview(ctx)
+	e.must(err)
+	if ovNil.Policy != string(autoscale.ScalePolicyBalanced) {
+		t.Fatalf("autoscale=nil 时 AutoscaleOverview.Policy = %q，期望 balanced", ovNil.Policy)
+	}
+
+	// 初始状态默认 balanced
+	st, err := cl.GetAutoscaleStatus(ctx, req(&apiv1.GetAutoscaleStatusRequest{}))
+	e.must(err)
+	if st.Msg.Policy != "balanced" {
+		t.Fatalf("初始策略 = %q，期望 balanced", st.Msg.Policy)
+	}
+
+	// 非法策略拒绝
+	_, err = cl.SetAutoscalePolicy(ctx, req(&apiv1.SetAutoscalePolicyRequest{Policy: "turbo"}))
+	wantCode(t, "非法策略", err, connect.CodeInvalidArgument)
+
+	// 合法策略切换：落库 + 审计 + 唤醒 hub + 返回最新状态
+	ch := e.hub.JobsChanged()
+	setResp, err := cl.SetAutoscalePolicy(ctx, req(&apiv1.SetAutoscalePolicyRequest{Policy: "FRUGAL"}))
+	e.must(err)
+	if setResp.Msg.Status == nil || setResp.Msg.Status.Policy != "frugal" {
+		t.Fatalf("SetAutoscalePolicy 响应异常：%v", setResp.Msg)
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("SetAutoscalePolicy 未唤醒 hub")
+	}
+	storedPolicy, err := e.autoscale.ScalePolicy(ctx)
+	e.must(err)
+	if storedPolicy != autoscale.ScalePolicyFrugal {
+		t.Fatalf("持久化策略 = %q，期望 frugal", storedPolicy)
+	}
+	var auditCount int
+	if err := e.db.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action='autoscale.policy.set' AND detail->>'policy'='frugal'`).Scan(&auditCount); err != nil {
+		t.Fatal(err)
+	}
+	if auditCount != 1 {
+		t.Fatalf("autoscale.policy.set 审计条数 = %d，期望 1", auditCount)
+	}
+	st2, err := cl.GetAutoscaleStatus(ctx, req(&apiv1.GetAutoscaleStatusRequest{}))
+	e.must(err)
+	if st2.Msg.Policy != "frugal" {
+		t.Fatalf("切换后 GetAutoscaleStatus.Policy = %q，期望 frugal", st2.Msg.Policy)
+	}
+	ov, err := e.svc.AutoscaleOverview(ctx)
+	e.must(err)
+	if ov.Policy != "frugal" {
+		t.Fatalf("切换后 AutoscaleOverview.Policy = %q，期望 frugal", ov.Policy)
+	}
+
+	// ReplayAutoscale 参数校验
+	_, err = cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{Days: -1}))
+	wantCode(t, "负回放天数", err, connect.CodeInvalidArgument)
+	_, err = cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{Days: 91}))
+	wantCode(t, "超限回放天数", err, connect.CodeInvalidArgument)
+	_, err = cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{Policies: []string{"invalid"}}))
+	wantCode(t, "非法回放策略", err, connect.CodeInvalidArgument)
+	_, err = cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{FastIdleSeconds: []int32{-5}}))
+	wantCode(t, "负空闲回收秒数", err, connect.CodeInvalidArgument)
+	tooManyIdles := make([]int32, 0, 13)
+	for i := range int32(13) {
+		tooManyIdles = append(tooManyIdles, i*10)
+	}
+	_, err = cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{
+		Policies:        []string{"frugal", "balanced", "fast"},
+		FastIdleSeconds: tooManyIdles,
+	}))
+	wantCode(t, "笛卡尔积超限", err, connect.CodeInvalidArgument)
+
+	// 写入云账号、模板与历史已完成常规 job 后验证回放
+	const creds = `{"type":"service_account","client_email":"replay@proj.iam.gserviceaccount.com","private_key":"k"}`
+	e.fakeCloud.SetCredentialsHint("replay@proj.iam.gserviceaccount.com (key:r1)")
+	provResp, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-replay", Kind: "gcp", Enabled: new(true), MaxInstances: new(int32(4)),
+		ProjectId: "replay-proj", CredentialsJson: []byte(creds),
+	}))
+	e.must(err)
+	_, err = cl.CreateCloudTemplate(ctx, req(&apiv1.CreateCloudTemplateRequest{
+		ProviderId: provResp.Msg.Provider.Id, Name: "linux-replay-4c",
+		Platforms: []string{"linux/amd64"}, Executors: []string{"host"},
+		Cpu: 4, MemoryBytes: 8 << 30, HourlyCostUsd: 0.12,
+		ScaleMode: "auto", MaxInstances: new(int32(4)),
+		MachineType: "e2-standard-4", Image: "projects/p/global/images/linux", Zones: []string{"us-central1-a"},
+	}))
+	e.must(err)
+
+	var repoID, runID, jobID, runnerID int64
+	if err := e.db.QueryRow(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url, default_branch, active)
+		VALUES (901, 1, 1, 'acme', 'replay', 'https://example.invalid/acme/replay.git', 'main', true) RETURNING id`).Scan(&repoID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.QueryRow(ctx, `INSERT INTO runners (name, public_key, state) VALUES ('replay-hist-runner', '\x01', 'active') RETURNING id`).Scan(&runnerID); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := e.db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, state, source, dedupe_key, created_at)
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'abc123', 'succeeded', 'webhook', 'admin-replay-r1', $2) RETURNING id`,
+		repoID, now.Add(-2*time.Hour)).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.QueryRow(ctx, `INSERT INTO jobs
+		(run_id, rerun, job_key, job_name, display_name, kind, platform, executor_kind, spec, state, created_at, queued_at)
+		VALUES ($1, 0, 'build', 'build', 'build', 'normal', 'linux/amd64', 'host',
+		        '{"cpu":2,"memory_bytes":2147483648,"steps":[{"run":"go test"}]}'::jsonb, 'succeeded', $2, $2)
+		RETURNING id`, runID, now.Add(-2*time.Hour)).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, started_at, finished_at)
+		VALUES ($1, 1, $2, 'admin-replay-a1', 'succeeded', $3, $4)`, jobID, runnerID, now.Add(-2*time.Hour), now.Add(-2*time.Hour+2*time.Minute))
+
+	// 默认参数：14 天窗口、3 策略 x 3 空闲档 = 9 场景
+	defRep, err := cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{}))
+	e.must(err)
+	if defRep.Msg.JobsCount != 1 || defRep.Msg.RunsCount != 1 || len(defRep.Msg.Results) != 9 {
+		t.Fatalf("默认回放结果异常：jobs=%d runs=%d results=%d", defRep.Msg.JobsCount, defRep.Msg.RunsCount, len(defRep.Msg.Results))
+	}
+	windowDays := (defRep.Msg.WindowEnd - defRep.Msg.WindowStart) / 86400
+	if windowDays != DefaultReplayDays {
+		t.Fatalf("默认回放窗口天数 = %d，期望 %d", windowDays, DefaultReplayDays)
+	}
+	for _, r := range defRep.Msg.Results {
+		if r.JobsTotal != 1 || r.Launches < 1 || r.EstimatedCostUsd <= 0 {
+			t.Fatalf("回放场景指标异常：%v", r)
+		}
+	}
+
+	// 去重与自定义参数
+	customRep, err := cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{
+		Days:            7,
+		Policies:        []string{"frugal", "FRUGAL", "fast"},
+		FastIdleSeconds: []int32{60, 60, 0},
+	}))
+	e.must(err)
+	if len(customRep.Msg.Results) != 4 {
+		t.Fatalf("去重后应为 2x2=4 场景，实际 %d", len(customRep.Msg.Results))
+	}
+	if customRep.Msg.Results[0].Policy != "frugal" || customRep.Msg.Results[0].FastIdleSeconds != 60 ||
+		customRep.Msg.Results[3].Policy != "fast" || customRep.Msg.Results[3].FastIdleSeconds != 0 {
+		t.Fatalf("自定义场景排序或去重异常：%v", customRep.Msg.Results)
+	}
+}

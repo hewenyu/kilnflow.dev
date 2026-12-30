@@ -157,6 +157,7 @@ const schema = z.object({
   Section: z.string().optional().default('autoscaling'),
   Configured: z.boolean(),
   GlobalEnabled: z.boolean(),
+  Policy: z.string().optional().default('balanced'),
   SupportedKinds: list(z.string()),
   Providers: list(providerViewSchema),
   Templates: list(templateViewSchema),
@@ -169,6 +170,7 @@ const schema = z.object({
 type Data = z.infer<typeof schema>
 
 const scaleModes = ['off', 'missing_only', 'auto'] as const
+const scalePolicies = ['frugal', 'balanced', 'fast'] as const
 const networkTiers = ['STANDARD', 'PREMIUM'] as const
 const cooldownTickMs = 30_000
 
@@ -272,6 +274,16 @@ function scaleModeLabel(mode: string, t: TFn): string {
   return isMsgKey(key) ? t(key) : mode
 }
 
+function scalePolicyLabel(policy: string, t: TFn): string {
+  const key = `scalePolicy.${policy}`
+  return isMsgKey(key) ? t(key) : policy
+}
+
+function scalePolicyDesc(policy: string, t: TFn): string {
+  const key = `scalePolicyDesc.${policy}`
+  return isMsgKey(key) ? t(key) : ''
+}
+
 function networkTierOptionLabel(tier: string, t: TFn): string {
   return tier === 'PREMIUM' ? t('autoscaling.networkTierPremium') : t('autoscaling.networkTierStandard')
 }
@@ -334,6 +346,7 @@ function formatEfficiency(execSeconds: number, runtimeSeconds: number): string {
 function GlobalControlSection({ data }: { data: Data }) {
   const t = useT()
   const m = data.CurrentMonth
+  const activePolicy = scalePolicies.find((p) => p === data.Policy) ?? 'balanced'
   return (
     <Box as="section" aria-labelledby="global-control-title">
       <BoxHeader title={t('autoscaling.globalTitle')} id="global-control-title">
@@ -351,6 +364,34 @@ function GlobalControlSection({ data }: { data: Data }) {
             {t(data.GlobalEnabled ? 'autoscaling.disableGlobal' : 'autoscaling.enableGlobal')}
           </SubmitButton>
         </Form>
+      </BoxRow>
+      <BoxRow className={css.globalRow}>
+        <div className={css.globalText}>
+          <div className={css.policyHead}>
+            <strong>{t('autoscaling.policyLabel')}</strong>
+            <Label variant="accent">{scalePolicyLabel(activePolicy, t)}</Label>
+          </div>
+          <p>{scalePolicyDesc(activePolicy, t) || t('autoscaling.policyDesc')}</p>
+          <p className={css.note}>{t('autoscaling.policyDesc')}</p>
+        </div>
+        <div className={css.modeGroup} role="group" aria-label={t('autoscaling.policyGroupLabel')}>
+          {scalePolicies.map((policy) => (
+            <Form
+              key={policy}
+              action="/settings/autoscaling/policy"
+              aria-label={t('autoscaling.switchPolicyLabel', { policy: scalePolicyLabel(policy, t) })}
+            >
+              <input type="hidden" name="policy" value={policy} />
+              <SubmitButton
+                size="small"
+                variant={activePolicy === policy ? 'primary' : 'default'}
+                aria-pressed={activePolicy === policy}
+              >
+                {scalePolicyLabel(policy, t)}
+              </SubmitButton>
+            </Form>
+          ))}
+        </div>
       </BoxRow>
       <BoxRow className={css.itemBody}>
         <div className={css.kpiGrid} aria-label={t('autoscaling.kpiLabel', { month: m.Month })}>

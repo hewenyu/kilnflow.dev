@@ -43,6 +43,12 @@ const (
 	DefaultTemplateCacheDiskSizeGB    = 60
 	DefaultTemplateMinBillingSec      = autoscale.DefaultMinBillingSeconds
 
+	DefaultReplayDays          = 14
+	MinReplayDays              = 1
+	MaxReplayDays              = 90
+	MaxReplayScenarios         = 36
+	defaultReplayGlobalMaxInst = 20
+
 	MinIdleTimeoutSec          = 60
 	MinFastIdleTimeoutSec      = 15
 	MinMaxLifetimeSec          = 300
@@ -70,12 +76,20 @@ func (e *CloudDuplicateNameError) Error() string {
 	return fmt.Sprintf("%s名称 %s 已存在", e.Resource, e.Name)
 }
 
-// AutoscaleStatus 描述弹性算力的全局开关状态与当月摘要。
+// AutoscaleStatus 描述弹性算力的全局开关状态、策略档位与当月摘要。
 type AutoscaleStatus struct {
 	Configured     bool
 	GlobalEnabled  bool
+	Policy         string
 	SupportedKinds []string
 	CurrentMonth   CloudMonthSummary
+}
+
+// ReplayAutoscaleParams 是离线历史负载回放的输入参数。
+type ReplayAutoscaleParams struct {
+	Days            int
+	Policies        []string
+	FastIdleSeconds []int
 }
 
 // AutoscaleOverview 汇总弹性算力管理页所需的完整只读快照。
@@ -626,6 +640,7 @@ func (s *Service) AutoscaleOverview(ctx context.Context) (*AutoscaleOverview, er
 		MonthlyUsage: []autoscale.MonthlyUsage{},
 	}
 	out.Configured = s.masterKeyConfigured() && s.autoscale != nil
+	out.Policy = string(autoscale.ScalePolicyBalanced)
 	out.SupportedKinds = s.supportedCloudKinds()
 	out.CurrentMonth = CloudMonthSummary{Month: month}
 	if s.autoscale == nil {
@@ -635,6 +650,11 @@ func (s *Service) AutoscaleOverview(ctx context.Context) (*AutoscaleOverview, er
 	if out.GlobalEnabled, err = s.autoscale.GlobalEnabled(ctx); err != nil {
 		return nil, err
 	}
+	policy, err := s.autoscale.ScalePolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out.Policy = string(policy)
 	providers, err := s.autoscale.ListProviders(ctx)
 	if err != nil {
 		return nil, err
@@ -679,11 +699,12 @@ func (s *Service) AutoscaleOverview(ctx context.Context) (*AutoscaleOverview, er
 	return out, nil
 }
 
-// AutoscaleStatus 返回全局弹性开关、配置就绪状态、支持的云驱动类型和当月汇总。
+// AutoscaleStatus 返回全局弹性开关、策略档位、配置就绪状态、支持的云驱动类型和当月汇总。
 func (s *Service) AutoscaleStatus(ctx context.Context) (*AutoscaleStatus, error) {
 	month := time.Now().UTC().Format("2006-01")
 	st := &AutoscaleStatus{
 		Configured:     s.masterKeyConfigured() && s.autoscale != nil,
+		Policy:         string(autoscale.ScalePolicyBalanced),
 		SupportedKinds: s.supportedCloudKinds(),
 		CurrentMonth:   CloudMonthSummary{Month: month},
 	}
@@ -694,6 +715,11 @@ func (s *Service) AutoscaleStatus(ctx context.Context) (*AutoscaleStatus, error)
 	if st.GlobalEnabled, err = s.autoscale.GlobalEnabled(ctx); err != nil {
 		return nil, err
 	}
+	policy, err := s.autoscale.ScalePolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	st.Policy = string(policy)
 	active, err := s.autoscale.ListActiveInstances(ctx)
 	if err != nil {
 		return nil, err
@@ -721,6 +747,113 @@ func (s *Service) SetAutoscaleGlobalEnabled(ctx context.Context, enabled bool, a
 	}
 	s.kickAll()
 	return enabled, nil
+}
+
+// SetAutoscalePolicy 校验并更新全局弹性扩容策略档位，同事务记录审计日志并唤醒控制器。
+func (s *Service) SetAutoscalePolicy(ctx context.Context, rawPolicy, actor string) (*AutoscaleStatus, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	policy, err := autoscale.ParseScalePolicy(rawPolicy)
+	if err != nil {
+		return nil, invalid(err)
+	}
+	if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		if err := s.autoscale.WithTx(tx).SetScalePolicy(ctx, policy); err != nil {
+			return err
+		}
+		return store.Audit(ctx, tx, actor, "autoscale.policy.set", map[string]any{"policy": string(policy)})
+	}); err != nil {
+		return nil, err
+	}
+	s.kickAll()
+	return s.AutoscaleStatus(ctx)
+}
+
+// ReplayAutoscale 只读加载指定天数的历史负载，离线回放各策略与快速回收参数组合并输出对比指标。
+func (s *Service) ReplayAutoscale(ctx context.Context, params ReplayAutoscaleParams) (*autoscale.ReplayReport, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	days := params.Days
+	if days == 0 {
+		days = DefaultReplayDays
+	}
+	if days < MinReplayDays || days > MaxReplayDays {
+		return nil, invalid(fmt.Errorf("回放天数必须在 %d 到 %d 之间", MinReplayDays, MaxReplayDays))
+	}
+
+	policies, err := normalizeReplayPolicies(params.Policies)
+	if err != nil {
+		return nil, err
+	}
+	idles, err := normalizeReplayIdleSeconds(params.FastIdleSeconds)
+	if err != nil {
+		return nil, err
+	}
+	if len(policies)*len(idles) > MaxReplayScenarios {
+		return nil, invalid(fmt.Errorf("回放场景组合数 (%d) 超过上限 %d", len(policies)*len(idles), MaxReplayScenarios))
+	}
+
+	scenarios := make([]autoscale.ReplayScenario, 0, len(policies)*len(idles))
+	for _, p := range policies {
+		for _, idle := range idles {
+			scenarios = append(scenarios, autoscale.ReplayScenario{
+				Policy:          p,
+				FastIdleSeconds: idle,
+			})
+		}
+	}
+
+	until := time.Now().UTC()
+	since := until.Add(-time.Duration(days) * 24 * time.Hour)
+	workload, err := autoscale.LoadReplayWorkload(ctx, s.db, since, until)
+	if err != nil {
+		return nil, err
+	}
+	report := autoscale.SimulateReplay(workload.ToInput(scenarios, defaultReplayGlobalMaxInst))
+	return &report, nil
+}
+
+func normalizeReplayPolicies(raw []string) ([]autoscale.ScalePolicy, error) {
+	if len(raw) == 0 {
+		return []autoscale.ScalePolicy{
+			autoscale.ScalePolicyFrugal,
+			autoscale.ScalePolicyBalanced,
+			autoscale.ScalePolicyFast,
+		}, nil
+	}
+	seen := make(map[autoscale.ScalePolicy]bool, len(raw))
+	out := make([]autoscale.ScalePolicy, 0, len(raw))
+	for _, item := range raw {
+		p, err := autoscale.ParseScalePolicy(item)
+		if err != nil {
+			return nil, invalid(err)
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func normalizeReplayIdleSeconds(raw []int) ([]int, error) {
+	if len(raw) == 0 {
+		return []int{30, 60, 180}, nil
+	}
+	seen := make(map[int]bool, len(raw))
+	out := make([]int, 0, len(raw))
+	for _, sec := range raw {
+		if sec < 0 {
+			return nil, invalid(fmt.Errorf("快速空闲回收秒数不能为负数：%d", sec))
+		}
+		if !seen[sec] {
+			seen[sec] = true
+			out = append(out, sec)
+		}
+	}
+	return out, nil
 }
 
 func (s *Service) resolveProvider(ctx context.Context, id int64, name string) (*autoscale.CloudProvider, error) {

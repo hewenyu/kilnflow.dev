@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	costEpsilon = 1e-9
-	cpuEpsilon  = 1e-6
+	costEpsilon          = 1e-9
+	cpuEpsilon           = 1e-6
+	defaultEstimatedBoot = 60 * time.Second
 )
 
 // ProviderSnapshot 是扩容规划时单个云账号的只读快照。
@@ -45,11 +46,20 @@ type TemplateSnapshot struct {
 	DiskGBMonthlyUSD          float64
 	EphemeralIPHourlyUSD      float64
 	BootDiskSizeGB            int
+	MinBillingSeconds         int
 	Priority                  int
 	MaxInstances              int
 	ActiveInstances           int
 	QueueGrace                time.Duration
+	EstimatedBoot             time.Duration
 	CooldownUntil             *time.Time
+}
+
+func (t TemplateSnapshot) effectiveBoot() time.Duration {
+	if t.EstimatedBoot > 0 {
+		return t.EstimatedBoot
+	}
+	return defaultEstimatedBoot
 }
 
 // EffectiveHourlyCostUSD 返回模板包含算力、OS 授权、临时公网 IP 与系统盘分摊的等效小时成本（美元）。
@@ -93,17 +103,33 @@ type MatrixKey struct {
 	Group string
 }
 
+// RunningJobEstimate 描述在途运行中任务的已运行耗时与历史预估总耗时。
+type RunningJobEstimate struct {
+	RunnerID       int64
+	Elapsed        time.Duration
+	EstimatedTotal time.Duration
+}
+
+// Remaining 返回该在途任务的预计剩余耗时（下界为 0）；无有效预估时返回 0。
+func (e RunningJobEstimate) Remaining() time.Duration {
+	if e.EstimatedTotal <= 0 {
+		return 0
+	}
+	return max(e.EstimatedTotal-e.Elapsed, 0)
+}
+
 // PendingJob 是待评估扩容的排队任务快照。
 type PendingJob struct {
-	ID             int64
-	RepoID         int64
-	RunID          int64
-	MatrixGroup    string
-	Priority       int
-	PreemptedCount int
-	CreatedAt      time.Time
-	QueuedAt       time.Time
-	Req            scheduler.Requirements
+	ID                int64
+	RepoID            int64
+	RunID             int64
+	MatrixGroup       string
+	Priority          int
+	PreemptedCount    int
+	CreatedAt         time.Time
+	QueuedAt          time.Time
+	EstimatedDuration time.Duration
+	Req               scheduler.Requirements
 }
 
 // PlanInput 是纯函数扩容规划器的完整输入。
@@ -111,10 +137,12 @@ type PlanInput struct {
 	GlobalEnabled      bool
 	GlobalMaxInstances int
 	Now                time.Time
+	Policy             ScalePolicy
 	Providers          []ProviderSnapshot
 	Templates          []TemplateSnapshot
 	InFlightInstances  []InstanceSnapshot
 	Runners            []RunnerSnapshot
+	RunningJobs        []RunningJobEstimate
 	PendingJobs        []PendingJob
 	RepoRunning        map[int64]int
 	RepoMaxConcurrency map[int64]int
@@ -155,6 +183,7 @@ type virtualNode struct {
 }
 
 type planState struct {
+	profile       ScalePolicyProfile
 	globalMax     int
 	globalUsed    int
 	provByID      map[int64]ProviderSnapshot
@@ -164,6 +193,12 @@ type planState struct {
 	repoMax       map[int64]int
 	matrixRunning map[MatrixKey]int
 	matrixMax     map[MatrixKey]int
+}
+
+type busyRunnerState struct {
+	runnerID    int64
+	emptyRunner *scheduler.NativeRunner
+	remaining   time.Duration
 }
 
 type candidatePlan struct {
@@ -204,6 +239,7 @@ func Plan(in PlanInput) PlanOutput {
 	}
 	state := newPlanState(in)
 	fleet, emptyPermanents := buildVirtualFleet(in.Runners, in.InFlightInstances, tplByID)
+	busyRunners := buildBusyRunnerPool(in.Runners, in.RunningJobs)
 
 	var unmet []unmetJob
 	for _, j := range jobs {
@@ -237,11 +273,18 @@ func Plan(in PlanInput) PlanOutput {
 			continue
 		}
 
-		best, ok, reason := pickBestTemplate(u, i, unmet, covered, in.Templates, in.Now, state)
+		best, minBoot, ok, reason := pickBestTemplate(u, i, unmet, covered, in.Templates, in.Now, state)
 		if !ok {
 			out.JobReasons[u.job.ID] = reason
 			covered[i] = true
 			continue
+		}
+		if u.gap == gapOverflow {
+			if reuseReason := trySuppressByReuse(u.job, minBoot, state.profile, busyRunners); reuseReason != "" {
+				out.JobReasons[u.job.ID] = reuseReason
+				covered[i] = true
+				continue
+			}
 		}
 
 		state.globalUsed++
@@ -264,6 +307,7 @@ func Plan(in PlanInput) PlanOutput {
 
 func newPlanState(in PlanInput) *planState {
 	s := &planState{
+		profile:       in.Policy.Profile(),
 		globalMax:     in.GlobalMaxInstances,
 		provByID:      make(map[int64]ProviderSnapshot, len(in.Providers)),
 		provUsed:      make(map[int64]int, len(in.Providers)),
@@ -488,9 +532,105 @@ func hasAvailableOnDemandTemplate(u unmetJob, templates []TemplateSnapshot, now 
 	return false
 }
 
-func pickBestTemplate(anchor unmetJob, anchorIdx int, unmet []unmetJob, covered []bool, templates []TemplateSnapshot, now time.Time, state *planState) (candidatePlan, bool, string) {
+func buildBusyRunnerPool(runners []RunnerSnapshot, runningJobs []RunningJobEstimate) []*busyRunnerState {
+	if len(runningJobs) == 0 {
+		return nil
+	}
+	remByRunner := make(map[int64]time.Duration, len(runningJobs))
+	hasEst := make(map[int64]bool, len(runningJobs))
+	for _, est := range runningJobs {
+		if est.EstimatedTotal <= 0 {
+			continue
+		}
+		rem := est.Remaining()
+		if !hasEst[est.RunnerID] || rem > remByRunner[est.RunnerID] {
+			remByRunner[est.RunnerID] = rem
+			hasEst[est.RunnerID] = true
+		}
+	}
+	if len(hasEst) == 0 {
+		return nil
+	}
+	var pool []*busyRunnerState
+	for _, r := range runners {
+		if !r.Online || r.Drain || r.Running <= 0 || !hasEst[r.ID] {
+			continue
+		}
+		pool = append(pool, &busyRunnerState{
+			runnerID:    r.ID,
+			emptyRunner: emptyRunnerFromSnapshot(r),
+			remaining:   remByRunner[r.ID],
+		})
+	}
+	slices.SortFunc(pool, func(a, b *busyRunnerState) int {
+		return cmp.Compare(a.runnerID, b.runnerID)
+	})
+	return pool
+}
+
+func emptyRunnerFromSnapshot(r RunnerSnapshot) *scheduler.NativeRunner {
+	pool := r.Pool
+	if pool == "" {
+		pool = store.DefaultPool
+	}
+	return &scheduler.NativeRunner{
+		ID:         r.ID,
+		Name:       r.Name,
+		Pool:       pool,
+		Online:     true,
+		Ephemeral:  r.Ephemeral,
+		Spot:       r.Spot,
+		Platforms:  slices.Clone(r.Platforms),
+		Executors:  slices.Clone(r.Executors),
+		Cap:        r.Cap,
+		LegacyFree: r.LegacyFree,
+		Used:       map[string]store.Resources{},
+	}
+}
+
+func trySuppressByReuse(job PendingJob, minBoot time.Duration, profile ScalePolicyProfile, busyRunners []*busyRunnerState) string {
+	if (profile.ReuseSlack <= 0 && profile.ShortJobMax <= 0) || len(busyRunners) == 0 {
+		return ""
+	}
+	var best *busyRunnerState
+	for _, br := range busyRunners {
+		if !canAcceptNow(br.emptyRunner, job.Req) {
+			continue
+		}
+		if best == nil || br.remaining < best.remaining || (br.remaining == best.remaining && br.runnerID < best.runnerID) {
+			best = br
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	minRem := best.remaining
+	if profile.ReuseSlack > 0 && minRem <= minBoot+profile.ReuseSlack {
+		if job.EstimatedDuration > 0 {
+			best.remaining += job.EstimatedDuration
+		}
+		return fmt.Sprintf("已有兼容机器预计 %s 内空闲（不高于新机启动 %s + 复用窗口 %s），优先复用",
+			minRem.Round(time.Second), minBoot.Round(time.Second), profile.ReuseSlack.Round(time.Second))
+	}
+	if profile.ShortJobMax > 0 && job.EstimatedDuration > 0 && job.EstimatedDuration <= profile.ShortJobMax && minRem <= 2*profile.ShortJobMax {
+		best.remaining += job.EstimatedDuration
+		return fmt.Sprintf("短任务预计耗时 %s 且兼容机器 %s 内空闲，优先复用",
+			job.EstimatedDuration.Round(time.Second), minRem.Round(time.Second))
+	}
+	return ""
+}
+
+func effectiveQueueGrace(t TemplateSnapshot, profile ScalePolicyProfile) time.Duration {
+	if t.QueueGrace <= 0 || profile.GraceMultiplier <= 0 {
+		return 0
+	}
+	return time.Duration(float64(t.QueueGrace) * profile.GraceMultiplier)
+}
+
+func pickBestTemplate(anchor unmetJob, anchorIdx int, unmet []unmetJob, covered []bool, templates []TemplateSnapshot, now time.Time, state *planState) (candidatePlan, time.Duration, bool, string) {
 	var (
 		best      candidatePlan
+		minBoot   time.Duration
 		hasBest   bool
 		bestStage = -1
 		bestWhy   = "没有匹配的云模板"
@@ -511,12 +651,16 @@ func pickBestTemplate(anchor unmetJob, anchorIdx int, unmet []unmetJob, covered 
 			}
 			continue
 		}
+		boot := t.effectiveBoot()
+		if !hasBest || boot < minBoot {
+			minBoot = boot
+		}
 		cand := packOnTemplate(t, anchorIdx, unmet, covered, templates, now, state)
 		if !hasBest || candidateBetter(cand, best) {
 			best, hasBest = cand, true
 		}
 	}
-	return best, hasBest, bestWhy
+	return best, minBoot, hasBest, bestWhy
 }
 
 func evaluateTemplate(t TemplateSnapshot, u unmetJob, now time.Time, state *planState) (stage int, reason string) {
@@ -546,8 +690,9 @@ func evaluateTemplate(t TemplateSnapshot, u unmetJob, now time.Time, state *plan
 		if t.ScaleMode == ScaleModeMissingOnly {
 			return 4, fmt.Sprintf("模板 %s 仅在缺口时扩容 (missing_only)", t.Name)
 		}
-		if t.QueueGrace > 0 && now.Sub(u.job.QueuedAt) < t.QueueGrace {
-			remain := (t.QueueGrace - now.Sub(u.job.QueuedAt)).Round(time.Second)
+		grace := effectiveQueueGrace(t, state.profile)
+		if grace > 0 && now.Sub(u.job.QueuedAt) < grace {
+			remain := (grace - now.Sub(u.job.QueuedAt)).Round(time.Second)
 			return 5, fmt.Sprintf("排队时间未满宽限期（还需 %s）", remain)
 		}
 	}
@@ -566,7 +711,7 @@ func evaluateTemplate(t TemplateSnapshot, u unmetJob, now time.Time, state *plan
 	return 0, ""
 }
 
-func templateAllowsJob(t TemplateSnapshot, u unmetJob, now time.Time) bool {
+func templateAllowsJob(t TemplateSnapshot, u unmetJob, now time.Time, profile ScalePolicyProfile) bool {
 	if t.ScaleMode == ScaleModeOff {
 		return false
 	}
@@ -574,7 +719,8 @@ func templateAllowsJob(t TemplateSnapshot, u unmetJob, now time.Time) bool {
 		if t.ScaleMode != ScaleModeAuto {
 			return false
 		}
-		if t.QueueGrace > 0 && now.Sub(u.job.QueuedAt) < t.QueueGrace {
+		grace := effectiveQueueGrace(t, profile)
+		if grace > 0 && now.Sub(u.job.QueuedAt) < grace {
 			return false
 		}
 	}
@@ -608,7 +754,7 @@ func packOnTemplate(t TemplateSnapshot, anchorIdx int, unmet []unmetJob, covered
 		if t.Spot && u.job.PreemptedCount >= 1 && hasAvailableOnDemandTemplate(u, templates, now, state) {
 			continue
 		}
-		if !templateAllowsJob(t, u, now) {
+		if !templateAllowsJob(t, u, now, state.profile) {
 			continue
 		}
 		if blockedByConcurrency(u.job, simRepo, state.repoMax, simMatrix, state.matrixMax) != "" {
