@@ -318,7 +318,7 @@ func TestDBPerfIndexesQueryPlans(t *testing.T) {
 		},
 		{
 			name:      "DB-01/06 runs_repo_workflow_id",
-			sql:       `EXPLAIN SELECT id FROM runs WHERE repo_id = 10 AND workflow = 'ci.yml' ORDER BY id DESC LIMIT 20`,
+			sql:       `EXPLAIN SELECT id FROM runs WHERE repo_id = 10 AND workflow = 'nightly.yml' ORDER BY id DESC LIMIT 10`,
 			wantParts: []string{"runs_repo_workflow_id"},
 		},
 		{
@@ -427,15 +427,18 @@ func seedPlanData(t *testing.T, pool *pgxpool.Pool) {
 		(20, 1, 100, 'alice', 'web', 'https://example.invalid/alice/web.git')`)
 	exec(`INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state, finished_at, purged_at)
 		SELECT CASE WHEN g % 2 = 0 THEN 10 ELSE 20 END,
-		       CASE (g / 2) % 4
-		         WHEN 0 THEN 'ci.yml'
-		         WHEN 1 THEN 'lint.yml'
-		         WHEN 2 THEN 'release.yml'
-		         ELSE 'docker.yml'
+		       CASE
+		         WHEN g % 80 IN (0, 1) THEN 'nightly.yml'
+		         ELSE CASE (g / 2) % 4
+		           WHEN 0 THEN 'ci.yml'
+		           WHEN 1 THEN 'lint.yml'
+		           WHEN 2 THEN 'release.yml'
+		           ELSE 'docker.yml'
+		         END
 		       END,
 		       'push', 'refs/heads/main', 's' || g, 'webhook', 'purged-' || g,
 		       'succeeded', now() - interval '10 days', now() - interval '9 days'
-		FROM generate_series(1, 1600) AS g`)
+		FROM generate_series(1, 3200) AS g`)
 	exec(`INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state, finished_at)
 		SELECT 10, 'ci.yml', 'push', 'refs/heads/main', 'l' || g, 'webhook', 'live-' || g, 'succeeded', now() - interval '1 hour'
 		FROM generate_series(1, 5) AS g`)
