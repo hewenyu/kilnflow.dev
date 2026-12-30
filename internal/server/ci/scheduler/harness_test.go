@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,72 +20,33 @@ import (
 
 func TestMain(m *testing.M) { pgtest.Main(m) }
 
-// 测试环境：真实的 Postgres（pgtest）、Engine 和 Reserver；托管池由 fakePools 提供（PLAN #32.10）。Native Runner 直接写入
-// runners 和 ci_runners，领取直接调用 Reserve（Native 的协议适配由 runnerapi 的测试覆盖）。
-
 const (
 	testLeaseTTL = 2 * time.Minute
 	gib          = int64(1 << 30)
-	// testPoolKey 是默认托管池的 Key，testPoolName 是它的 pool 名称（job 的 pool 指向它即只在托管上执行）。
-	testPoolKey  = "gcp-a"
-	testPoolName = "cloud"
 )
 
-// fakePools 是托管池的来源（ManagedSource 的替身），测试中可以随时修改。
-type fakePools struct {
-	mu   sync.Mutex
-	list []ManagedPool
-	err  error
-}
-
-func (f *fakePools) Pools(context.Context) ([]ManagedPool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]ManagedPool(nil), f.list...), f.err
-}
-
-func (f *fakePools) set(list ...ManagedPool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.list = list
-}
-
-// pool 返回一个可用的托管池：linux 的 oci、具备 services 和 effects、每个执行槽 4 CPU / 16 GiB。
-func pool(key string, maxConcurrent int, opts ...func(*ManagedPool)) ManagedPool {
-	p := ManagedPool{
-		Key: key, Name: key, Pool: testPoolName, Platforms: []string{"linux/arm64", "linux/amd64"}, Executors: []string{"oci"},
-		Caps: []string{CapServices, CapEffects}, PerJob: store.Resources{CPU: 4, Memory: 16 * gib}, MaxConcurrent: maxConcurrent, State: PoolReady,
-	}
-	for _, f := range opts {
-		f(&p)
-	}
-	return p
-}
-
 type harness struct {
-	t     *testing.T
-	ctx   context.Context
-	db    *store.DB
-	eng   *engine.Engine
-	ob    *outbox.Writer
-	pools *fakePools
-	r     *Reserver
-	seq   atomic.Int64
+	t   *testing.T
+	ctx context.Context
+	db  *store.DB
+	eng *engine.Engine
+	ob  *outbox.Writer
+	r   *Reserver
+	seq atomic.Int64
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{t: t, ctx: t.Context(), db: store.New(pgtest.Pool(t)), ob: outbox.NewWriter(true), pools: &fakePools{}}
+	h := &harness{t: t, ctx: t.Context(), db: store.New(pgtest.Pool(t)), ob: outbox.NewWriter(true)}
 	h.restart()
 	return h
 }
 
-// restart 模拟 Server 重启：新建 Engine 和 Reserver（数据库不变）。
 func (h *harness) restart() {
 	log := slog.New(slog.DiscardHandler)
 	h.eng = engine.New(engine.Config{InfraRetryMax: 2, LeaseTTL: testLeaseTTL, CancelGrace: 30 * time.Second, SweepInterval: time.Hour},
 		engine.Deps{DB: h.db, CAS: &cas.FSStore{Root: h.t.TempDir()}, Outbox: h.ob, Hub: notify.NewHub(), Log: log})
-	h.r = New(Config{LeaseTTL: testLeaseTTL}, Deps{DB: h.db, Engine: h.eng, Outbox: h.ob, Managed: h.pools, Log: log})
+	h.r = New(Config{LeaseTTL: testLeaseTTL}, Deps{DB: h.db, Engine: h.eng, Outbox: h.ob, Log: log})
 }
 
 func (h *harness) next() int64 { return h.seq.Add(1) }
@@ -107,7 +67,6 @@ func (h *harness) queryInt(sql string, args ...any) int64 {
 	return n
 }
 
-// nativeOpts 描述 Native Runner。
 type nativeOpts struct {
 	pool      string
 	platforms []string
@@ -117,7 +76,6 @@ type nativeOpts struct {
 	spot      bool
 }
 
-// addNative 登记一台在线的 CI Runner（默认 linux/arm64、oci、8 CPU / 32 GiB、max_jobs 4），返回它的领取触发方。
 func (h *harness) addNative(opts ...func(*nativeOpts)) *NativeTrigger {
 	h.t.Helper()
 	o := nativeOpts{
@@ -142,7 +100,6 @@ func (h *harness) addNative(opts ...func(*nativeOpts)) *NativeTrigger {
 	}
 }
 
-// addRepo 登记一个仓库，返回仓库 ID。
 func (h *harness) addRepo(maxConcurrency int) int64 {
 	h.t.Helper()
 	id := 1000 + h.next()
@@ -151,7 +108,6 @@ func (h *harness) addRepo(maxConcurrency int) int64 {
 	return id
 }
 
-// addRun 在仓库中创建一个 active 的 run（rerun 0），返回 run ID。
 func (h *harness) addRun(repoID int64) int64 {
 	h.t.Helper()
 	var id int64
@@ -163,7 +119,6 @@ func (h *harness) addRun(repoID int64) int64 {
 	return id
 }
 
-// jobRow 描述要插入的 job。
 type jobRow struct {
 	name      string
 	matrix    map[string]any
@@ -171,17 +126,13 @@ type jobRow struct {
 	effects   bool
 	actionKey string
 	state     store.JobState
-	// fresh 为 true 时刚刚排队（延迟调度生效）；默认排队已超过 SchedDelay。
-	fresh    bool
-	priority int
-	// submitted 是提交时间（jobs.created_at）；nil 时为插入的时间。
+	fresh     bool
+	priority  int
 	submitted *time.Time
-	// needs 是上游 job；rerun 是所属的那次运行。
-	needs []int64
-	rerun int
+	needs     []int64
+	rerun     int
 }
 
-// addJob 在 run 中插入一个 job（默认 pending、linux/arm64、oci、1 CPU / 1 GiB），返回 job ID。
 func (h *harness) addJob(runID int64, opts ...func(*jobRow)) int64 {
 	h.t.Helper()
 	n := h.next()
@@ -208,7 +159,6 @@ func (h *harness) addJob(runID int64, opts ...func(*jobRow)) int64 {
 	if j.needs == nil {
 		j.needs = []int64{}
 	}
-	// waiting 的 job 没有 queued_at（就绪时由 engine.MarkPending 写入）
 	err := h.db.QueryRow(h.ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, matrix, spec, platform, executor_kind, state,
 		priority, effects, action_key, input_digest, queued_at, created_at, needs, rerun)
 		VALUES ('normal', $1, $2, $3, $2, $4, $5, $6, $7, $8, $9, $10, nullif($11, ''), 'in',
@@ -221,47 +171,30 @@ func (h *harness) addJob(runID int64, opts ...func(*jobRow)) int64 {
 	return id
 }
 
-// pendingJob 是"一个仓库、一个 run、一个 pending job"的快捷方式。
 func (h *harness) pendingJob(opts ...func(*jobRow)) int64 {
 	h.t.Helper()
 	return h.addJob(h.addRun(h.addRepo(8)), opts...)
 }
 
-func inPool(p string) func(*jobRow) { return func(j *jobRow) { j.spec.Pool = p } }
-
 func fresh(j *jobRow) { j.fresh = true }
 
-// submittedAt 设置 job 的提交时间。
 func submittedAt(at time.Time) func(*jobRow) { return func(j *jobRow) { j.submitted = &at } }
 
-// noPrepare 是不需要准备的触发方的 Prepare 回调。
 func noPrepare(context.Context, store.Querier, *cistore.Job, int64, int64) (struct{}, error) {
 	return struct{}{}, nil
 }
 
-// reserveManaged 为托管池 key 预留最多 maxJobs 个 job（一页候选）。
-func (h *harness) reserveManaged(key string, maxJobs int, after *Cursor) Result[struct{}] {
-	h.t.Helper()
-	res, err := Reserve(h.ctx, h.r, Trigger{Managed: &ManagedTrigger{Pool: key, Max: maxJobs}}, after, noPrepare)
-	if err != nil {
-		h.t.Fatalf("托管预留：%v", err)
-	}
-	return res
-}
-
-// acquireNative 为 Native Runner 领取（一页候选，每次用新的 request_id）。
 func (h *harness) acquireNative(t *NativeTrigger, maxJobs int) Result[struct{}] {
 	h.t.Helper()
 	tr := *t
 	tr.MaxJobs, tr.RequestID = maxJobs, fmt.Sprintf("req-%d", h.next())
-	res, err := Reserve(h.ctx, h.r, Trigger{Native: &tr}, nil, noPrepare)
+	res, err := Reserve(h.ctx, h.r, &tr, nil, noPrepare)
 	if err != nil {
 		h.t.Fatalf("Native 领取：%v", err)
 	}
 	return res
 }
 
-// jobState 是测试关心的 job 字段。
 type jobState struct {
 	State      store.JobState
 	Epoch      int64
@@ -272,26 +205,22 @@ type jobState struct {
 	Reason     string
 	SkipReason string
 	Follows    *int64
-	// Pool、Phase、Runner 是当前 attempt 的（没有时为空）。
-	Pool   string
-	Phase  string
-	Runner *int64
+	Runner     *int64
 }
 
 func (h *harness) job(id int64) jobState {
 	h.t.Helper()
 	var s jobState
 	err := h.db.QueryRow(h.ctx, `SELECT j.state, j.epoch, (SELECT count(*) FROM attempts WHERE job_id=j.id), j.started_at, j.lease_expires_at, j.queued_at,
-		coalesce(j.reason, ''), coalesce(j.last_skip_reason, ''), j.follows_job_id, coalesce(a.managed_pool, ''), coalesce(a.phase, ''), a.runner_id
+		coalesce(j.reason, ''), coalesce(j.last_skip_reason, ''), j.follows_job_id, a.runner_id
 		FROM jobs j LEFT JOIN attempts a ON a.id=j.current_attempt_id WHERE j.id=$1`, id).
-		Scan(&s.State, &s.Epoch, &s.Attempts, &s.StartedAt, &s.Lease, &s.QueuedAt, &s.Reason, &s.SkipReason, &s.Follows, &s.Pool, &s.Phase, &s.Runner)
+		Scan(&s.State, &s.Epoch, &s.Attempts, &s.StartedAt, &s.Lease, &s.QueuedAt, &s.Reason, &s.SkipReason, &s.Follows, &s.Runner)
 	if err != nil {
 		h.t.Fatalf("读取 job %d：%v", id, err)
 	}
 	return s
 }
 
-// claimedIDs 返回结果中的 job ID。
 func claimedIDs[T any](res Result[T]) []int64 {
 	out := make([]int64, 0, len(res.Claims))
 	for _, c := range res.Claims {

@@ -22,8 +22,8 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-// Native Runner 的领取（PLAN #14.1、PLAN #32）：长轮询、request_id 快速路径、升级指令、缓存清理在这里；选 job 和领取由调度核心的
-// 原子预留入口（scheduler.Reserve）完成，领取即 running，同一个事务中完成领取、epoch+1、签发租约。
+// Native Runner 的领取（PLAN #14.1、PLAN #32）：长轮询、request_id 快速路径、升级指令、缓存清理在这里；选 job 和领取由调度核心
+// （scheduler.Reserve）完成，领取即 running，同一个事务中完成领取、epoch+1、签发租约。
 
 // runnerInfo 是领取时用到的 CI Runner 信息（来自 runners 和 ci_runners）。
 type runnerInfo struct {
@@ -373,7 +373,7 @@ func (s *Service) replayAcquire(ctx context.Context, q store.Querier, runnerID i
 // tryAcquire 考察从 after 开始的一页候选（after 为 nil 时从队首开始），为 Runner 选出并领取 job（scheduler.Reserve）。
 // 同一个 request_id 已经领取过时返回那批任务（Result.Replayed）。
 func (s *Service) tryAcquire(ctx context.Context, ri *runnerInfo, req *runnerv1.AcquireRequest, after *scheduler.Cursor) (scheduler.Result[*runnerv1.JobSpec], error) {
-	return scheduler.Reserve(ctx, s.sched, scheduler.Trigger{Native: nativeTrigger(ri, req)}, after, s.prepareSpec)
+	return scheduler.Reserve(ctx, s.sched, nativeTrigger(ri, req), after, s.prepareSpec)
 }
 
 // prepareSpec 是 Native 领取的 Prepare 回调：生成下发给 Runner 的 JobSpec。job 本身的问题（*specError）转换为

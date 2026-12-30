@@ -28,17 +28,12 @@ const (
 	errClassTimeout = "timeout"
 )
 
-// locallyLeasedJobs 是 SQL 条件：由 Server 在本地判断是否还活着的 job（PLAN #32.6）——Native Runner 执行中的（领取时签发、
-// 心跳续期的租约），和托管池中还没有提交的预留（预留期限）。可能已在外部执行的托管 attempt（submitting、queued、托管
-// running、unknown）没有租约，不在其中：Server 没有收到消息不等于远端已经停止，只能由 Provider 确认远端结束（I11）。
-// 发布 job 由 Server 执行，它的租约标记的是发布 worker，也不在其中。
-// 启动顺延租约、过期租约（失联）、超时三处判定都只用这一个条件。状态必须写成字面量，不能改成参数：规划器要据此选用
-// 部分索引 jobs_leased（WHERE state = 'running'）。
+// locallyLeasedJobs 是 SQL 条件：由 Runner 租约守护的运行中 CI job（不含 Server 执行的 publish job）。
+// 启动顺延租约、过期租约（失联）、超时三处判定共用这一个条件；状态保持字面量以命中部分索引 jobs_leased。
 const locallyLeasedJobs = `state='running' AND kind<>'publish' AND lease_expires_at IS NOT NULL`
 
 // timedOutJobs 在候选扫描和加锁处理时使用同一超时条件；$1 为宽限时间（秒），$2 为默认超时（分钟）。
 // timeout_minutes 没有或不是正数时按默认超时，与下发给 Runner 的超时一致（runnerapi 的 buildJobSpec）。
-// 按 started_at 判定：还没有开始执行的预留（started_at 为空）不会超时。
 const timedOutJobs = locallyLeasedJobs + `
 	AND started_at + make_interval(secs => (CASE WHEN (spec->>'timeout_minutes')::int > 0
 		THEN (spec->>'timeout_minutes')::int ELSE $2 END * 60 + $1)) < now()`
@@ -57,9 +52,7 @@ func (e *Engine) RunSweeper(ctx context.Context) {
 	}
 }
 
-// ExtendLeasesOnStartup 在 Server 启动时为所有活动租约延期，避免停机期间的 job 被判定为失联（PLAN #6.5）。只顺延非空的租约
-// （locallyLeasedJobs）：已提交的托管 attempt 没有租约，不能凭空生成一个（PLAN #32.6）；托管的预留因此有 2 × lease_ttl 的
-// 时间由派发者接手。
+// ExtendLeasesOnStartup 在 Server 启动时为所有活动租约延期，避免停机期间的 job 被判定为失联（PLAN #6.5）。
 // 超时判定同样推迟到启动后 2 × lease_ttl：停机期间按时完成的 job 要等 Runner 重新提交结果，
 // 不能因为超时从 started_at 算起就在第一轮被判为超时。
 func (e *Engine) ExtendLeasesOnStartup(ctx context.Context) error {
@@ -186,19 +179,6 @@ func (e *Engine) sweepExpiredLeases(ctx context.Context, stage string) (bool, er
 		if err := tx.QueryRow(ctx, `SELECT lease_expires_at < now() FROM jobs WHERE id=$1`, id).Scan(&expired); err != nil || !expired {
 			return 0, false, err
 		}
-		exec, err := cistore.GetAttemptExec(ctx, tx, j.CurrentAttemptID)
-		if err != nil {
-			return 0, false, err
-		}
-		if exec.Managed() {
-			// 加锁后复查：托管的预留到期撤销（没有发出任何外部调用）；其他托管阶段不应有租约，不由 Server 在本地结束（I11）
-			if exec.Phase == cistore.PhaseReserved {
-				e.log.Info("托管预留到期，撤销", "job", j.ID, "epoch", j.Epoch, "pool", exec.ManagedPool)
-				return 0, true, e.Release(ctx, tx, j, "预留到期，没有派发")
-			}
-			e.log.Error("托管 attempt 不应有 Server 本地的租约，不按失联结束", "job", j.ID, "epoch", j.Epoch, "pool", exec.ManagedPool, "phase", exec.Phase)
-			return 0, false, nil
-		}
 		e.log.Warn("租约过期", "job", j.ID, "epoch", j.Epoch)
 		ended, err := e.finishNative(ctx, tx, j, AttemptResult{Outcome: store.OutcomeInfraError, ErrClass: ErrClassLost, Message: "Runner 失联（租约过期）"}, runs)
 		return ended, true, err
@@ -234,15 +214,6 @@ func (e *Engine) timeoutJob(ctx context.Context, tx pgx.Tx, id int64) (int64, er
 		int64((e.cfg.CancelGrace+e.cfg.LeaseTTL)/time.Second), workflow.DefaultTimeoutMinutes, id)
 	if err != nil || len(jobs) == 0 {
 		return 0, err
-	}
-	exec, err := cistore.GetAttemptExec(ctx, tx, jobs[0].CurrentAttemptID)
-	if err != nil {
-		return 0, err
-	}
-	if exec.Managed() {
-		// 托管执行的时限由 Provider 在远端强制，超时后由对账请求取消（PLAN #32.6）；Server 不在本地判定超时（I11）
-		e.log.Error("托管 attempt 不应由 Server 判定超时，不结束", "job", jobs[0].ID, "pool", exec.ManagedPool, "phase", exec.Phase)
-		return 0, nil
 	}
 	return e.finishNative(ctx, tx, jobs[0], AttemptResult{Outcome: store.OutcomeTimedOut, ErrClass: errClassTimeout, Message: "超时（Server 判定）"}, runs)
 }

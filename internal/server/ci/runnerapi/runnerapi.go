@@ -71,7 +71,7 @@ type Deps struct {
 	Logs *logstore.Store
 	// Engine 在 Complete 时结束 attempt，并读取上游输出的 manifest。
 	Engine *engine.Engine
-	// Scheduler 是 CI 调度核心的原子预留入口：Acquire 经它选 job 并领取（PLAN #32）。
+	// Scheduler 是 CI 调度核心的原子领取入口：Acquire 经它选 job 并领取（PLAN #32）。
 	Scheduler *scheduler.Reserver
 	// Hub 用于 Acquire 的长轮询，以及状态变化后唤醒各组件。
 	Hub *notify.Hub

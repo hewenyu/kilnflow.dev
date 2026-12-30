@@ -448,31 +448,3 @@ func TestUpsertCheckRecreatesMissing(t *testing.T) {
 		t.Fatalf("jobs.check_run_id = %v，期望新建的 %d", got, c.ID)
 	}
 }
-
-// TestJobCheckNotStarted：running 但还没有开始执行（托管执行已预留，jobs.started_at 为空）的 job 显示为 queued，
-// 汇总 Check Run 也不算已开始；写入 started_at 后才是 in_progress（PLAN #32.6，I4）。
-func TestJobCheckNotStarted(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, true)
-	runID := h.insertRun(runSpec{})
-	j := h.insertJob(runID, jobSpec{Display: "build (linux)"})
-	h.exec(`UPDATE jobs SET state='running', started_at=NULL, reason='已预留到托管池 gcp-a，等待开始执行' WHERE id=$1`, j.ID)
-	h.enqueueJob(j.ID)
-	h.deliver()
-	c, out := h.check(jobExternalID(j.ID))
-	if c.Status != gh.CheckStatusQueued || out.Title != titleNotStarted || !strings.Contains(out.Summary, "已预留到托管池 gcp-a") {
-		t.Fatalf("预留后 Check Run = %+v（标题 %q，摘要 %q），期望 queued、%q", c, out.Title, out.Summary, titleNotStarted)
-	}
-	if rc, _ := h.check(runExternalID(runID, 0)); rc.Status != gh.CheckStatusQueued {
-		t.Fatalf("只有预留的 job 时汇总 Check Run = %+v，期望 queued", rc)
-	}
-	h.exec(`UPDATE jobs SET started_at=now() WHERE id=$1`, j.ID)
-	h.enqueueJob(j.ID)
-	h.deliver()
-	if c, out := h.check(jobExternalID(j.ID)); c.Status != gh.CheckStatusInProgress || out.Title != "执行中" {
-		t.Fatalf("开始执行后 Check Run = %+v（标题 %q），期望 in_progress", c, out.Title)
-	}
-	if rc, _ := h.check(runExternalID(runID, 0)); rc.Status != gh.CheckStatusInProgress {
-		t.Fatalf("开始执行后汇总 Check Run = %+v，期望 in_progress", rc)
-	}
-}

@@ -1,13 +1,13 @@
 # 04 [K-CI-EXEC] CI Job 生命周期、统一调度、Runner 执行器与协议
 
-* **关联红线**：`AGENTS.md` C2、C3、C15、C19、C22；D2、D4、D5、D9、D11
+* **关联红线**：`AGENTS.md` C2、C3、C15、C19；D2、D4、D5、D9、D11
 * **依赖规格**：[02 [K-ARCH-01]](02-arch.md)、[03 [K-CI-WF]](03-ci-workflow.md)、[05 [K-CI-STORE]](05-ci-store.md)
 * **旧章节映射**：`PLAN §6`、`§7.1/7.5–7.8`、`§8`（除 GC）、`§9`、`§14`、`§17.1`、`§32`
 
-> **核心不变量**：覆盖 CI 执行闭环（状态机、租约与 epoch、原子调度 C22、弹性扩缩容与缓存盘、执行器、源码凭据、`runner.v1`）。
+> **核心不变量**：覆盖 CI 执行闭环（状态机、租约与 epoch、原子调度、弹性扩缩容与缓存盘、执行器、源码凭据、`runner.v1`）。
 >
 > 1. **结果至多提交一次（D11）**：状态变更必带 `epoch = $2 AND state = 'running'`；过期一律 `STALE_EPOCH`（Server 端 `publish` job 由单 worker 租约与行锁守护，不走 `attempts`/`epoch`，见 [06 [K-GH-REL]](06-github-release.md)）。
-> 2. **领取/预留即 `running`（C22）**：同事务选中、`epoch+1`、建 attempt；未开始前 `jobs.started_at IS NULL`。
+> 2. **领取即 `running`**：Native Runner（含弹性临时 Runner）领取时同事务选中、`epoch+1`、建 attempt、写 `jobs.started_at` 并签发租约。
 > 3. **边界**：`jobs` 仅含 CI `normal`/`publish`；调度快照只读 `ci_runners`，`runner.v1` 仅服务 CI Runner。
 
 
@@ -27,7 +27,7 @@
 
 ### 1.2 租约、epoch、加锁顺序与时间参数
 
-* **加锁顺序**：① 并发组 advisory lock（按 `(repo_id, concurrency_key)`）→ ② `runs` 行锁 → ③ `jobs` 行锁（均 ID 升序）。预留入口锁触发方资源 → 候选 `FOR UPDATE SKIP LOCKED` → 仓库配额 advisory lock 升序；死锁/序列化最多重试 5 次。
+* **加锁顺序**：① 并发组 advisory lock（按 `(repo_id, concurrency_key)`）→ ② `runs` 行锁 → ③ `jobs` 行锁（均 ID 升序）。领取入口锁 `runners` 行 → 候选 `FOR UPDATE SKIP LOCKED` → 仓库配额 advisory lock 升序；死锁/序列化最多重试 5 次。
 * **时间参数**：心跳 `min(5s, lease_ttl/4)`、`lease_ttl = 60s`（可配）、长轮询 `25s`、`runner_max_disconnected = 10m`（`effects` 为 `lease_ttl`）、启动宽限 `2 × lease_ttl`、默认 `job_timeout = 60m`、`cancel_grace = 30s`、`infra_retry_max = 2`（最多 3 次 attempt，仅 `infra.*` 重试）。
 * **并发组与取消**：`cancel-in-progress: true` 取消组内未结束旧 run（旧 run 尚有任务未退时新 run 先 `queued`，待其结束激活）；默认 `false` 保留至多 1 执行 + 1 `queued`（取代旧排队）；PR 关闭或分支删除取消未结束 run（tag 删除不取消，由发布阶段 A 校验）。
 * **重跑（4 种）**：仅终态 run 可重跑（`current_rerun + 1`）——重跑失败 job（成功且产物在 CAS 沿用 `reused_from_job_id`）、重跑单 job 及下游（上次成功设 `force_execute`）、全部重跑、全部重跑跳过缓存；GitHub 重跑按 `(run_id, delivery_id)` 幂等；清理与重跑在 run 行锁下互斥。
@@ -36,27 +36,23 @@
 
 ---
 
-## 2. 统一 CI 调度核心与弹性扩缩容（原 §14 + §32，C22）
+## 2. 统一 CI 调度核心与弹性扩缩容（原 §14 + §32）
 
-`internal/server/ci/scheduler` 为协议与云 SDK 无关核心，Native 领取（`runnerapi`）与托管预留共用唯一原子入口 `scheduler.Reserve`。
+`internal/server/ci/scheduler` 为协议与云 SDK 无关核心，Native Runner（含常驻与弹性临时 Runner）经唯一原子领取入口 `scheduler.Reserve` 选任务、递增 `epoch` 并签发租约。
 
 ### 2.1 排队全序与无队首阻塞
 
-* **唯一队列序**：`ORDER BY priority DESC, created_at, queued_at, id`（命中 `jobs_pending`）。`priority`：tag = `3`、默认分支 = `2`、其他 = `1`；`created_at` 取规划/重跑事务时间 `now()`（后继 job 继承，重试/撤销预留不变）。
+* **唯一队列序**：`ORDER BY priority DESC, created_at, queued_at, id`（命中 `jobs_pending`）。`priority`：tag = `3`、默认分支 = `2`、其他 = `1`；`created_at` 取规划/重跑事务时间 `now()`（后继 job 继承，基础设施重试不变）。
 * 每页 `LIMIT 300 FOR UPDATE SKIP LOCKED` 游标翻页，无队首阻塞；单 job 生成 `JobSpec` 失败仅置该 job `failed`。
 
 ### 2.2 硬约束、择优与延迟调度
 
-* **硬约束**：可用（active、未 drain；**归档临时机 `ci_runners.archived_at IS NOT NULL` 退出快照**）→ `pool` → 平台与 executor（`host` 仅原生，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`msvc`/`services`/`effects`；**Spot 拒 `effects: true`**）→ 独占（用 secret 或 signing 的 `host` job）→ 槽位（`max_jobs`/`MaxConcurrent`）→ 装箱（Native 静态容量减账本，默认 1 CPU/1GiB）→ 仓库 `max_concurrency`（默认 8，含托管预留）→ 矩阵 `max-parallel`。
+* **硬约束**：可用（active、未 drain；**归档临时机 `ci_runners.archived_at IS NOT NULL` 退出快照**）→ `pool` → 平台与 executor（`host` 仅原生，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`msvc`/`effects`；**Spot 拒 `effects: true`**）→ 独占（用 secret 或 signing 的 `host` job）→ 槽位（`max_jobs`）→ 装箱（Native 静态容量减账本，默认 1 CPU/1GiB）→ 仓库 `max_concurrency`（默认 8）→ 矩阵 `max-parallel`。
 * **超集不变量（I7）**：SQL 预过滤与核心共用 `accepts`（含 Spot 拒 `effects: true`），绝不漏掉可接受 job。
-* **确定性择优**：**常驻 Native > 非 Spot 临时 > Spot 临时 > 托管池** → `ready > degraded` → 常驻按剩余空闲多均衡（先 CPU 后内存），**临时机按装箱优先**（在途 `Running` 多优先，次按剩余容量小，助空闲机回收），托管按剩余槽位 → ID/Key 破平。
-* **延迟调度（`SchedDelay = 10s`）**：有严格更优在线空闲资源时跳过写 `last_skip_reason`（并列不让）；超 10s 不让。
+* **确定性择优**：**常驻 Native > 非 Spot 临时 > Spot 临时** → 常驻按剩余空闲多均衡（先 CPU 后内存），**临时机按装箱优先**（在途 `Running` 多优先，次按剩余容量小，助空闲机回收）→ ID 破平。
+* **延迟调度（`SchedDelay = 10s`）**：有严格更优在线空闲 Runner 时跳过写 `last_skip_reason`（并列不让）；超 10s 不让。
 
-### 2.3 托管分阶段（C22）与判活边界
-
-当前生产未接入托管池/Provider，仅按 C22 保留预留不变量（单测守护），现网弹性算力走 2.4 临时 Native Runner。`attempts.phase ∈ {reserved, submitting, queued, running, unknown}`（Native 恒 `running`）：`jobs.started_at` 非空当且仅当已开始；`lease_expires_at` 仅对 Native `running` 与托管 `reserved` 非空，启动顺延、失联与超时共用 `locallyLeasedJobs` 且锁后复查，绝不对可能已在外部运行的托管 attempt 自动判失联或重排（I11）；`Release` 保留 `created_at`/`queued_at` 与 `attempt_count - 1`；`submitting`/`unknown` 遇 infra 错转 `unknown` 等对账（I5）。
-
-### 2.4 多云弹性扩缩容（`ci/autoscale` + `internal/cloud`）
+### 2.3 多云弹性扩缩容（`ci/autoscale` + `internal/cloud`）
 
 `internal/server/ci/autoscale` 与 `internal/cloud`（驱动 `gcp`，零云 SDK）按需拉起出站临时 Runner：
 

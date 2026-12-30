@@ -1620,7 +1620,7 @@ func (s *Store) Purge(ctx context.Context, cutoff time.Time) (map[string]int64, 
 		if qerr != nil || len(ids) == 0 {
 			return qerr
 		}
-		// 删除 Runner 前回填 attempts.runner_name，满足 attempts_executor_known 约束并保留历史执行者名称。
+		// 删除 Runner 前回填 attempts.runner_name，满足 attempts_runner_known 约束并保留历史执行者名称。
 		if _, qerr = tx.Exec(ctx, `UPDATE attempts a SET runner_name=r.name
 			FROM runners r WHERE a.runner_id=r.id AND a.runner_id=ANY($1) AND a.runner_name IS NULL`, ids); qerr != nil {
 			return qerr

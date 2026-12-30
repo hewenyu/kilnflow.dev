@@ -10,7 +10,7 @@
 |---|---|
 | [02 [K-ARCH-01]](spec/02-arch.md) | 系统架构、术语、领域边界、数据归属、安全与凭据模型、测试分层 |
 | [03 [K-CI-WF]](spec/03-ci-workflow.md) | Workflow 语义、Kiln 特有字段、规划时表达式、`runtimes.lock` 与 Planner |
-| [04 [K-CI-EXEC]](spec/04-ci-exec.md) | CI Job 生命周期、租约与 epoch、统一调度（C22）、Runner 执行器、源码凭据与 `runner.v1` |
+| [04 [K-CI-EXEC]](spec/04-ci-exec.md) | CI Job 生命周期、租约与 epoch、统一调度、Runner 执行器、源码凭据与 `runner.v1` |
 | [05 [K-CI-STORE]](spec/05-ci-store.md) | CAS 存储、12 小时保留与 GC、action key 缓存、Runtime 体系与 CI Runner 自升级（C10、C16） |
 | [06 [K-GH-REL]](spec/06-github-release.md) | GitHub 事件与对账、Check Run、多目标发布、合并队列（C17）、自动打 tag 与自动入队（C18）、外部写操作至多一次（C19） |
 | [10 [K-PRODUCT]](spec/10-product.md) | 产品定位、用户场景与 Dashboard 信息架构 |
@@ -37,7 +37,7 @@
 | #13.1–#13.3、#13.5 | GitHub 集成 | [06 [K-GH-REL]](spec/06-github-release.md) |
 | #13.4、#13.6–#13.9 | 发布 | [06 [K-GH-REL]](spec/06-github-release.md)、[UPLOAD-PROTOCOL.md](UPLOAD-PROTOCOL.md) |
 | #14、#32 | 调度算法、统一 CI 调度核心 | [04 [K-CI-EXEC]](spec/04-ci-exec.md) |
-| #15 | Provider 与多云弹性扩缩容 | [04 [K-CI-EXEC]](spec/04-ci-exec.md)（§2.4）、[DEPLOY.md](DEPLOY.md)（§5.6） |
+| #15 | Provider 与多云弹性扩缩容 | [04 [K-CI-EXEC]](spec/04-ci-exec.md)（§2.3）、[DEPLOY.md](DEPLOY.md)（§5.6） |
 | #16 | 安全模型 | [02 [K-ARCH-01]](spec/02-arch.md) |
 | #17.1 | 环境规范化与确定性打包 | [04 [K-CI-EXEC]](spec/04-ci-exec.md) |
 | #18.5 | Dashboard | [10 [K-PRODUCT]](spec/10-product.md)；日志见 [05 [K-CI-STORE]](spec/05-ci-store.md) |

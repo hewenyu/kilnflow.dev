@@ -224,7 +224,6 @@ func (s *Server) init(ctx context.Context) error {
 	s.planner = planner.New(planner.Deps{DB: s.db, GitHub: s.gh, Git: git, Engine: s.engine, Outbox: s.outbox, Hub: s.hub, Log: s.log})
 	cicheck.New(cicheck.Config{AppID: s.cfg.GitHubAppID, PublicURL: s.cfg.PublicURL},
 		cicheck.Deps{DB: s.db, GitHub: s.gh, Logs: s.logs}).Register(s.outboxWorker)
-	// 调度核心（PLAN #32）：现在没有托管池（Managed 为 nil），只有 Native Runner 的领取经过它
 	sched := scheduler.New(scheduler.Config{LeaseTTL: s.cfg.LeaseTTL},
 		scheduler.Deps{DB: s.db, Engine: s.engine, Outbox: s.outbox, Log: s.log})
 	s.runnerAPI = runnerapi.New(runnerapi.Config{
