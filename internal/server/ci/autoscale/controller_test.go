@@ -2857,9 +2857,11 @@ func (d *hookCloudDriver) Kind() cloud.Kind { return d.base.Kind() }
 func (d *hookCloudDriver) ValidateProviderConfig(cfg, creds []byte) (string, error) {
 	return d.base.ValidateProviderConfig(cfg, creds)
 }
+
 func (d *hookCloudDriver) ValidateTemplateConfig(cfg []byte) error {
 	return d.base.ValidateTemplateConfig(cfg)
 }
+
 func (d *hookCloudDriver) Open(cfg, creds []byte) (cloud.Provider, error) {
 	p, err := d.base.Open(cfg, creds)
 	if err != nil {

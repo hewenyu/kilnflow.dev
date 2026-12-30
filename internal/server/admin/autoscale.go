@@ -782,6 +782,53 @@ func (s *Service) probeCandidateProvider(ctx context.Context, drv cloud.Driver, 
 	return report, nil
 }
 
+func (s *Service) buildCreateProviderConfig(name string, params CreateCloudProviderParams) (authMode string, cfg gcp.ProviderConfig, creds []byte, err error) {
+	authMode = strings.TrimSpace(params.AuthMode)
+	if authMode == "" {
+		authMode = gcp.AuthModeServiceAccountKey
+	}
+	creds = []byte(strings.TrimSpace(string(params.Credentials)))
+	cfg = gcp.ProviderConfig{
+		ProjectID:           strings.TrimSpace(params.ProjectID),
+		Network:             strings.TrimSpace(params.Network),
+		Subnetwork:          strings.TrimSpace(params.Subnetwork),
+		ClusterTag:          strings.TrimSpace(params.ClusterTag),
+		ServiceAccountEmail: strings.TrimSpace(params.VMServiceAccountEmail),
+		AuthMode:            authMode,
+	}
+
+	switch authMode {
+	case gcp.AuthModeWIFOIDC:
+		if len(creds) > 0 {
+			return "", cfg, nil, invalid(errors.New("WIF 无密钥模式不接受服务账号私钥 JSON"))
+		}
+		if err := s.requireMasterKey(); err != nil {
+			return "", cfg, nil, err
+		}
+		cfg.WIFAudience = strings.TrimSpace(params.WIFAudience)
+		cfg.ImpersonateServiceAccount = strings.TrimSpace(params.ImpersonateServiceAccount)
+		cfg.WIFSubject = strings.TrimSpace(params.WIFSubject)
+		if cfg.WIFSubject == "" {
+			cfg.WIFSubject = DefaultGCPOIDCSubjectPrefix + name
+		}
+	case gcp.AuthModeServiceAccountKey:
+		if strings.TrimSpace(params.WIFAudience) != "" ||
+			strings.TrimSpace(params.ImpersonateServiceAccount) != "" ||
+			strings.TrimSpace(params.WIFSubject) != "" {
+			return "", cfg, nil, invalid(errors.New("service_account_key 模式不支持 WIF 字段，如需使用无密钥认证请设置 auth_mode=wif_oidc"))
+		}
+		if len(creds) == 0 {
+			return "", cfg, nil, invalid(errors.New("新建云账号时必须提供凭据 JSON"))
+		}
+		if err := s.requireMasterKey(); err != nil {
+			return "", cfg, nil, err
+		}
+	default:
+		return "", cfg, nil, invalid(fmt.Errorf("不支持的认证模式 %q，仅支持 %q 或 %q", authMode, gcp.AuthModeServiceAccountKey, gcp.AuthModeWIFOIDC))
+	}
+	return authMode, cfg, creds, nil
+}
+
 // CreateCloudProvider 校验配置与认证模式，可选先探后写，落库并唤醒控制器。
 func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudProviderParams, actor string) (*CloudProviderWriteResult, error) {
 	if err := s.requireAutoscale(); err != nil {
@@ -811,48 +858,9 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 		return nil, invalid(errors.New("max_instances 必须是不少于 0 的整数"))
 	}
 
-	authMode := strings.TrimSpace(params.AuthMode)
-	if authMode == "" {
-		authMode = gcp.AuthModeServiceAccountKey
-	}
-	creds := []byte(strings.TrimSpace(string(params.Credentials)))
-	cfg := gcp.ProviderConfig{
-		ProjectID:           strings.TrimSpace(params.ProjectID),
-		Network:             strings.TrimSpace(params.Network),
-		Subnetwork:          strings.TrimSpace(params.Subnetwork),
-		ClusterTag:          strings.TrimSpace(params.ClusterTag),
-		ServiceAccountEmail: strings.TrimSpace(params.VMServiceAccountEmail),
-		AuthMode:            authMode,
-	}
-
-	switch authMode {
-	case gcp.AuthModeWIFOIDC:
-		if len(creds) > 0 {
-			return nil, invalid(errors.New("WIF 无密钥模式不接受服务账号私钥 JSON"))
-		}
-		if err := s.requireMasterKey(); err != nil {
-			return nil, err
-		}
-		cfg.WIFAudience = strings.TrimSpace(params.WIFAudience)
-		cfg.ImpersonateServiceAccount = strings.TrimSpace(params.ImpersonateServiceAccount)
-		cfg.WIFSubject = strings.TrimSpace(params.WIFSubject)
-		if cfg.WIFSubject == "" {
-			cfg.WIFSubject = DefaultGCPOIDCSubjectPrefix + name
-		}
-	case gcp.AuthModeServiceAccountKey:
-		if strings.TrimSpace(params.WIFAudience) != "" ||
-			strings.TrimSpace(params.ImpersonateServiceAccount) != "" ||
-			strings.TrimSpace(params.WIFSubject) != "" {
-			return nil, invalid(errors.New("service_account_key 模式不支持 WIF 字段，如需使用无密钥认证请设置 auth_mode=wif_oidc"))
-		}
-		if len(creds) == 0 {
-			return nil, invalid(errors.New("新建云账号时必须提供凭据 JSON"))
-		}
-		if err := s.requireMasterKey(); err != nil {
-			return nil, err
-		}
-	default:
-		return nil, invalid(fmt.Errorf("不支持的认证模式 %q，仅支持 %q 或 %q", authMode, gcp.AuthModeServiceAccountKey, gcp.AuthModeWIFOIDC))
+	authMode, cfg, creds, err := s.buildCreateProviderConfig(name, params)
+	if err != nil {
+		return nil, err
 	}
 
 	cfgJSON, err := json.Marshal(cfg)
@@ -1481,7 +1489,7 @@ func (s *Service) checkNoRemoteProviderResources(ctx context.Context, target *au
 			return "list_instances_auth_error", nil
 		}
 		return "", connect.NewError(connect.CodeUnavailable,
-			fmt.Errorf("删除云账号 %s 前查询远端实例失败，请稍后重试：%v", target.Name, err))
+			fmt.Errorf("删除云账号 %s 前查询远端实例失败，请稍后重试：%w", target.Name, err))
 	}
 	if len(remotes) > 0 {
 		return "", connect.NewError(connect.CodeFailedPrecondition,
@@ -1495,7 +1503,7 @@ func (s *Service) checkNoRemoteProviderResources(ctx context.Context, target *au
 				return "list_disks_auth_error", nil
 			}
 			return "", connect.NewError(connect.CodeUnavailable,
-				fmt.Errorf("删除云账号 %s 前查询远端缓存数据盘失败，请稍后重试：%v", target.Name, err))
+				fmt.Errorf("删除云账号 %s 前查询远端缓存数据盘失败，请稍后重试：%w", target.Name, err))
 		}
 		if len(remoteDisks) > 0 {
 			return "", connect.NewError(connect.CodeFailedPrecondition,
