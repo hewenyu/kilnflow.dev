@@ -408,3 +408,104 @@ func TestSimulateReplayZeroDurationConvergenceAndBilling(t *testing.T) {
 		t.Fatalf("Completion P50/P95 应均为 30s，实际 P50=%v P95=%v", res.CompletionP50Sec, res.CompletionP95Sec)
 	}
 }
+
+func TestSimulateReplayNominalTierAndStrictConsistency(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+
+	t4c8g := linuxTemplate(31, 1, "linux-4c8g-nom", 4, 8, 1, true, 0.36)
+	t4c8g.NominalCapacity = true
+	t4c8g.EstimatedBoot = 30 * time.Second
+	t4c8g.MinBillingSeconds = 60
+
+	t8c16g := linuxTemplate(32, 1, "linux-8c16g-nom", 8, 16, 1, true, 3.60)
+	t8c16g.NominalCapacity = true
+	t8c16g.EstimatedBoot = 30 * time.Second
+	t8c16g.MinBillingSeconds = 60
+
+	run := func(strict bool) ReplayScenarioResult {
+		req := testReq("linux/amd64", workflow.ExecutorOCI, 4, 8)
+		req.StrictResources = strict
+		rep := SimulateReplay(ReplayInput{
+			WindowStart:        base,
+			WindowEnd:          base.Add(30 * time.Minute),
+			GlobalMaxInstances: 4,
+			Providers:          []ProviderSnapshot{gcpProvider(1, true, 4)},
+			Templates:          []TemplateSnapshot{t4c8g, t8c16g},
+			Jobs: []ReplayJob{{
+				ID: 1, RepoID: 1, RunID: 1, Workflow: "ci.yml", JobName: "build",
+				QueuedAt: base, Duration: 10 * time.Minute, Req: req,
+			}},
+			Scenarios: []ReplayScenario{{Policy: ScalePolicyBalanced, FastIdleSeconds: 60}},
+		})
+		return rep.Results[0]
+	}
+
+	nomRes := run(false)
+	strictRes := run(true)
+	if nomRes.Launches != 1 || strictRes.Launches != 1 {
+		t.Fatalf("均应拉起 1 台临时机：nom=%+v strict=%+v", nomRes, strictRes)
+	}
+	// 8C16G 单价为 4C8G 的 10 倍，以此验证非严格走 4C8G、严格走 8C16G。
+	if nomRes.EstimatedCostUSD*5 >= strictRes.EstimatedCostUSD {
+		t.Fatalf("非严格 4C8G 应选低价 4C8G 模板而严格 4C8G 应升档 8C16G：nomCost=%f strictCost=%f",
+			nomRes.EstimatedCostUSD, strictRes.EstimatedCostUSD)
+	}
+}
+
+func TestLoadReplayWorkloadNominalAndStrict_Postgres(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+	base := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+
+	prov, err := s.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-replay-nom", Kind: "gcp", Enabled: true, MaxInstances: 4, Credentials: []byte("creds"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := s.CreateTemplate(ctx, TemplateInput{
+		ProviderID: prov.ID, Name: "linux-4c8g-nom", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, NominalCapacity: true, Spot: true,
+		HourlyCostUSD: 0.12, MaxInstances: 4,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"],"disk_size_gb":50}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repoID = int64(5099)
+	if _, err := db.Exec(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url)
+		VALUES ($1, 1, 1, 'acme', 'nom', 'https://example.invalid/acme/nom.git')`, repoID); err != nil {
+		t.Fatal(err)
+	}
+	var runID, jobID, runnerID int64
+	if err := db.QueryRow(ctx, `INSERT INTO runners (name, public_key, state) VALUES ('r-nom-replay', '\x01', 'active') RETURNING id`).Scan(&runnerID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'sha', 'webhook', 'replay-nom-1', 'succeeded') RETURNING id`, repoID).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, rerun, job_key, job_name, display_name, spec, platform, executor_kind, state, queued_at)
+		VALUES ('normal', $1, 0, 'strict-job', 'strict-job', 'strict-job', '{"cpu":4,"memory_bytes":8589934592,"resources_strict":true}', 'linux/amd64', 'oci', 'succeeded', $2) RETURNING id`,
+		runID, base.Add(time.Minute)).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, started_at, finished_at)
+		VALUES ($1, 1, $2, 'req-1', 'succeeded', $3, $4)`, jobID, runnerID, base.Add(2*time.Minute), base.Add(4*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	wl, err := LoadReplayWorkload(ctx, db, base, base.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wl.Templates) != 1 || wl.Templates[0].ID != tpl.ID || !wl.Templates[0].NominalCapacity {
+		t.Fatalf("LoadReplayWorkload 未透传 NominalCapacity：%+v", wl.Templates)
+	}
+	if len(wl.Jobs) != 1 || !wl.Jobs[0].Req.StrictResources {
+		t.Fatalf("LoadReplayWorkload 未透传 resources_strict：%+v", wl.Jobs)
+	}
+}

@@ -308,8 +308,14 @@ export function Facts({ runner: r, upgrade = true }: { runner: RunnerView; upgra
           <Ago t={r.LastSeen} fallback={t('runners.never')} />
         </dd>
       </div>
+      {c?.Nominal && (
+        <div>
+          <dt>{t('runners.factNominal')}</dt>
+          <dd>{resourcesText(c.Nominal, t)}</dd>
+        </div>
+      )}
       <div>
-        <dt>{t('runners.factSpec')}</dt>
+        <dt>{c?.Nominal ? t('runners.factMeasuredSpec') : t('runners.factSpec')}</dt>
         <dd>{c ? resourcesText(c.Machine, t) : t('runners.specNotReported')}</dd>
       </div>
       {c && (

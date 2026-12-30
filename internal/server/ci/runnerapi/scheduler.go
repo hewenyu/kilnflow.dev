@@ -27,16 +27,33 @@ import (
 
 // runnerInfo 是领取时用到的 CI Runner 信息（来自 runners 和 ci_runners）。
 type runnerInfo struct {
-	ID              int64
-	Name            string
-	Pool            string
-	Drain           bool
-	Ephemeral       bool
-	Spot            bool
-	CloudInstanceID *int64
-	Terminate       bool
-	Platforms       []string
-	Executors       []string
+	ID                  int64
+	Name                string
+	Pool                string
+	Drain               bool
+	Ephemeral           bool
+	Spot                bool
+	CloudInstanceID     *int64
+	Terminate           bool
+	Platforms           []string
+	Executors           []string
+	TemplateNominal     bool
+	TemplateCPU         float64
+	TemplateMemoryBytes int64
+	TemplateMaxJobs     int
+}
+
+func (ri *runnerInfo) applyTemplateNominal(c *store.RunnerCapacity) *store.RunnerCapacity {
+	if c == nil || !ri.Ephemeral || c.MaxJobs != 1 || !ri.TemplateNominal {
+		return c
+	}
+	if ri.TemplateMaxJobs == 1 && finitePositive(ri.TemplateCPU) && ri.TemplateMemoryBytes > 0 {
+		c.Nominal = &store.Resources{CPU: ri.TemplateCPU, Memory: ri.TemplateMemoryBytes}
+		if !c.NominalValid() {
+			c.Nominal = nil
+		}
+	}
+	return c
 }
 
 // touchRunner 记录 Runner 在线；st 不为 nil 时同时更新它上报的平台、executor、资源、容量、缓存清单和清理结果。
@@ -46,28 +63,10 @@ func (s *Service) touchRunner(ctx context.Context, runnerID int64, st *runnerv1.
 		runnerID, st.GetVersion()); err != nil {
 		return ri, err
 	}
-	if st != nil {
-		var capJSON, report []byte
-		if c := capacityFromProto(st.GetCapacity()); c != nil {
-			capJSON = store.MustJSON(c)
-		}
-		if st.GetCacheReport() != nil {
-			b, err := protojson.Marshal(st.GetCacheReport())
-			if err != nil {
-				return nil, err
-			}
-			report = b
-		}
-		if _, err := s.db.Exec(ctx, `UPDATE ci_runners SET platforms=$2, executors=$3, capabilities=$4, running_jobs=$5,
-			capacity=$6, cache_report=coalesce($7, cache_report), cache_reported_at=CASE WHEN $7::jsonb IS NULL THEN cache_reported_at ELSE now() END
-			WHERE runner_id=$1`,
-			runnerID, orEmpty(st.Platforms), orEmpty(st.Executors), store.MustJSON(runnerCaps(st)), st.RunningJobs, capJSON, report); err != nil {
-			return ri, err
-		}
-	}
 	if err := s.db.QueryRow(ctx, `SELECT `+runnerInfoCols+` FROM runners r
 		JOIN ci_runners c ON c.runner_id=r.id
 		LEFT JOIN cloud_instances ci ON ci.id=c.cloud_instance_id
+		LEFT JOIN cloud_templates t ON t.id=ci.template_id
 		WHERE r.id=$1`, runnerID).
 		Scan(ri.scanDest()...); err != nil {
 		return ri, err
@@ -75,15 +74,41 @@ func (s *Service) touchRunner(ctx context.Context, runnerID int64, st *runnerv1.
 	if st == nil {
 		return ri, nil
 	}
+	var capJSON, report []byte
+	if c := ri.applyTemplateNominal(capacityFromProto(st.GetCapacity())); c != nil {
+		capJSON = store.MustJSON(c)
+	}
+	if st.GetCacheReport() != nil {
+		b, err := protojson.Marshal(st.GetCacheReport())
+		if err != nil {
+			return nil, err
+		}
+		report = b
+	}
+	platforms := orEmpty(st.Platforms)
+	executors := orEmpty(st.Executors)
+	if _, err := s.db.Exec(ctx, `UPDATE ci_runners SET platforms=$2, executors=$3, capabilities=$4, running_jobs=$5,
+		capacity=$6, cache_report=coalesce($7, cache_report), cache_reported_at=CASE WHEN $7::jsonb IS NULL THEN cache_reported_at ELSE now() END
+		WHERE runner_id=$1`,
+		runnerID, platforms, executors, store.MustJSON(runnerCaps(st)), st.RunningJobs, capJSON, report); err != nil {
+		return ri, err
+	}
+	ri.Platforms = platforms
+	ri.Executors = executors
 	return ri, s.recordPurgeResults(ctx, runnerID, st.GetPurgeResults())
 }
 
-// runnerInfoCols 是 runnerInfo 读取的列（runners r、ci_runners c、cloud_instances ci），顺序与 scanDest 一致。
+// runnerInfoCols 是 runnerInfo 读取的列（runners r、ci_runners c、cloud_instances ci、cloud_templates t），顺序与 scanDest 一致。
 const runnerInfoCols = `r.name, c.pool, r.drain, c.ephemeral, c.spot, c.cloud_instance_id,
-	coalesce(ci.state IN ('draining', 'deleting', 'terminated', 'failed'), false), c.platforms, c.executors`
+	coalesce(ci.state IN ('draining', 'deleting', 'terminated', 'failed'), false), c.platforms, c.executors,
+	coalesce(t.nominal_capacity, false), coalesce(t.cpu, 0), coalesce(t.memory_bytes, 0), coalesce(t.max_jobs, 0)`
 
 func (ri *runnerInfo) scanDest() []any {
-	return []any{&ri.Name, &ri.Pool, &ri.Drain, &ri.Ephemeral, &ri.Spot, &ri.CloudInstanceID, &ri.Terminate, &ri.Platforms, &ri.Executors}
+	return []any{
+		&ri.Name, &ri.Pool, &ri.Drain, &ri.Ephemeral, &ri.Spot, &ri.CloudInstanceID,
+		&ri.Terminate, &ri.Platforms, &ri.Executors,
+		&ri.TemplateNominal, &ri.TemplateCPU, &ri.TemplateMemoryBytes, &ri.TemplateMaxJobs,
+	}
 }
 
 // recordPurgeResults 记录 Runner 执行完的缓存清理请求的结果（只更新属于这台 Runner、还没有完成的）。

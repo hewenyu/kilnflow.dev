@@ -44,14 +44,17 @@ type Requirements struct {
 	Caps []string
 	// Exclusive 表示需要独占 Native Runner（引用了 secret 或声明了 signing 的 host job，PLAN #8.5）。
 	Exclusive bool
+	// StrictResources 表示要求按实测可用容量逐字节严格匹配，不走独占弹性机标称套餐语义。
+	StrictResources bool
 }
 
 // RequirementsOf 计算 job 的 Requirements。
 func RequirementsOf(j *cistore.Job) Requirements {
 	r := Requirements{
 		Platform: j.Platform, Executor: j.Executor, Pool: j.Spec.Pool,
-		Resources: store.Resources{CPU: j.Spec.CPU, Memory: j.Spec.MemoryBytes},
-		Exclusive: j.Executor == workflow.ExecutorHost && (len(j.Spec.Secrets) > 0 || j.Spec.Signing != nil),
+		Resources:       store.Resources{CPU: j.Spec.CPU, Memory: j.Spec.MemoryBytes},
+		Exclusive:       j.Executor == workflow.ExecutorHost && (len(j.Spec.Secrets) > 0 || j.Spec.Signing != nil),
+		StrictResources: j.Spec.ResourcesStrict,
 	}
 	for _, c := range []struct {
 		need bool
@@ -198,6 +201,14 @@ func (f *NativeRunner) SlotFree() bool {
 
 // Fits 判断现在能否放下 req。
 func (f *NativeRunner) Fits(req Requirements) bool {
+	if f.Cap != nil {
+		if matchCap, usingNominal := f.Cap.MatchCapacity(string(req.Executor), f.Ephemeral, req.StrictResources); usingNominal {
+			if f.Running > 0 {
+				return false
+			}
+			return matchCap.Covers(req.Resources)
+		}
+	}
 	free, known := f.Free(string(req.Executor))
 	return !known || free.Covers(req.Resources)
 }
@@ -312,10 +323,18 @@ func (s *Snapshot) WaitReason(req Requirements) string {
 		free, _ := f.Free(string(req.Executor))
 		switch {
 		case known:
-			if capa.Covers(need) {
+			matchCap, usingNominal := f.Cap.MatchCapacity(string(req.Executor), f.Ephemeral, req.StrictResources)
+			if matchCap.Covers(need) {
 				everFits = true
 			}
-			lines = append(lines, fmt.Sprintf("%s 容量 %s、空闲 %s", f.Name, capa, nonNegative(free)))
+			switch {
+			case usingNominal:
+				lines = append(lines, fmt.Sprintf("%s 标称套餐 %s（实际可用 %s）、空闲 %s", f.Name, matchCap, capa, nonNegative(free)))
+			case f.Ephemeral && f.Cap.NominalValid():
+				lines = append(lines, fmt.Sprintf("%s 实际可用 %s（标称套餐 %s，严格模式未按标称匹配）、空闲 %s", f.Name, capa, *f.Cap.Nominal, nonNegative(free)))
+			default:
+				lines = append(lines, fmt.Sprintf("%s 容量 %s、空闲 %s", f.Name, capa, nonNegative(free)))
+			}
 		case f.LegacyFree != nil:
 			everFits = true
 			lines = append(lines, fmt.Sprintf("%s 空闲 %s（旧版 Runner，没有上报容量）", f.Name, nonNegative(free)))

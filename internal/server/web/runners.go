@@ -108,6 +108,7 @@ type capacityView struct {
 	Reserved    resourcesView
 	Allocatable resourcesView
 	Allocated   resourcesView
+	Nominal     *resourcesView `json:",omitempty"`
 	// Limits 是各 executor 的固定上限（按 executor 排序）。
 	Limits  []limitView
 	MaxJobs int
@@ -123,6 +124,9 @@ func newCapacityView(c *store.RunnerCapacity, allocated store.Resources) *capaci
 	v := &capacityView{
 		Machine: fullResources(c.Machine), Reserved: fullResources(c.Reserved), Allocatable: fullResources(c.Allocatable()),
 		Allocated: fullResources(allocated), MaxJobs: c.MaxJobs,
+	}
+	if c.NominalValid() {
+		v.Nominal = new(fullResources(*c.Nominal))
 	}
 	for _, k := range slices.Sorted(maps.Keys(c.Limits)) {
 		if l := newResourcesView(c.Limits[k]); l != (resourcesView{}) {

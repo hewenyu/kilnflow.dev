@@ -230,6 +230,9 @@ func (a *app) runnerList(ctx context.Context, args []string) error {
 		spec, alloc := "-", "-"
 		if c := r.Capacity; c != nil {
 			spec = resources(c.Machine)
+			if c.Nominal != nil {
+				spec += "（套餐 " + resources(c.Nominal) + "）"
+			}
 			alloc = resources(c.Allocated) + " / " + resources(c.Allocatable)
 		}
 		cache := "-"
@@ -315,6 +318,9 @@ func (a *app) runnerGet(ctx context.Context, args []string) error {
 	if c := r.Capacity; c != nil {
 		fmt.Fprintf(a.stdout, "容量：机器 %s，可分配 %s，已分配 %s，max_jobs=%d\n",
 			resources(c.Machine), resources(c.Allocatable), resources(c.Allocated), c.MaxJobs)
+		if c.Nominal != nil {
+			fmt.Fprintf(a.stdout, "标称套餐：%s（仅非严格独占任务按标称匹配）\n", resources(c.Nominal))
+		}
 	}
 	if len(r.HostFingerprint) > 0 {
 		pairs := make([]string, 0, len(r.HostFingerprint))

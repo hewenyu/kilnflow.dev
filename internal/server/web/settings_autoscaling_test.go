@@ -1008,3 +1008,73 @@ func TestAutoscalingTemplateCostModelAndUsageBreakdown(t *testing.T) {
 		expect(t, "月度明细拆项", u, u.ExecSeconds == 800, u.ComputeCostUSD == 0.25, u.LicenseCostUSD == 0.12, u.DiskCostUSD == 0.04, u.IPCostUSD == 0.01)
 	}
 }
+
+func TestSettingsAutoscalingNominalCapacity(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+
+	wantRedirect(t, "创建云账号", e.post(e.alice, autoscalingURL+"/providers", url.Values{
+		"name":             {"gcp-nom-web"},
+		"kind":             {"gcp"},
+		"project_id":       {"proj-nom-web"},
+		"credentials_json": {`{"client_email":"sa@proj.iam.gserviceaccount.com","private_key":"k"}`},
+	}), autoscalingURL)
+	p0 := pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	provID := strconv.FormatInt(p0.Providers[0].ID, 10)
+	baseForm := func(name string, extra url.Values) url.Values {
+		v := url.Values{
+			"provider_id":         {provID},
+			"name":                {name},
+			"pool":                {"default"},
+			"scale_mode":          {"auto"},
+			"platforms":           {"linux/amd64"},
+			"executors":           {"oci,host"},
+			"cpu":                 {"4"},
+			"memory_gib":          {"8"},
+			"max_jobs":            {"1"},
+			"nominal_capacity":    {"true"},
+			"hourly_cost_usd":     {"0.08"},
+			"machine_type":        {"e2-custom-4-8192"},
+			"image":               {"projects/kiln/global/images/family/kiln-linux"},
+			"zones":               {"us-central1-a"},
+			"runner_download_url": {"https://example.com/kiln-runner"},
+		}
+		maps.Copy(v, extra)
+		return v
+	}
+
+	// max_jobs=2 时拒绝开启 nominal_capacity
+	w := e.post(e.alice, autoscalingURL+"/templates", baseForm("bad-nom-multi", url.Values{"max_jobs": {"2"}}))
+	wantStatus(t, "多任务模板开启标称匹配应被拒绝", w, http.StatusUnprocessableEntity)
+	pf := pageData[autoscalingPage](t, w.Body.String()).Form
+	if pf == nil || pf.Errors["nominal_capacity"].id != msgAutoscalingErrNominalExclusive {
+		t.Fatalf("期望 nominal_capacity 字段报错 msgAutoscalingErrNominalExclusive：%+v", pf)
+	}
+
+	// 独占模板正常创建并回读标称规格与规划可调度内存
+	flash := wantRedirect(t, "创建标称套餐模板", e.post(e.alice, autoscalingURL+"/templates", baseForm("linux-4c8g-nom", nil)), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateCreated {
+		t.Fatalf("创建提示 = %+v", got)
+	}
+	p := pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if len(p.Templates) != 1 {
+		t.Fatalf("模板数量 = %d，期望 1", len(p.Templates))
+	}
+	tpl := p.Templates[0]
+	if !tpl.NominalCapacity || tpl.CPU != 4 || tpl.MemoryGiB != 8 || tpl.SchedulableMemoryGiB != 7.5 {
+		t.Fatalf("模板标称与规划可调度内存回读不符：%+v", tpl)
+	}
+
+	// 编辑关闭 nominal_capacity 后回读
+	flash = wantRedirect(t, "关闭标称套餐", e.post(e.alice, autoscalingURL+"/templates", baseForm("linux-4c8g-nom", url.Values{
+		"id":               {strconv.FormatInt(tpl.ID, 10)},
+		"nominal_capacity": {"false"},
+	})), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateUpdated {
+		t.Fatalf("更新提示 = %+v", got)
+	}
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if p.Templates[0].NominalCapacity || p.Templates[0].SchedulableMemoryGiB != 8 {
+		t.Fatalf("关闭标称后回读不符：%+v", p.Templates[0])
+	}
+}

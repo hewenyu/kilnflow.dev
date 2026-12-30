@@ -917,4 +917,86 @@ describe('设置 · 弹性云算力', () => {
     expect(within(enGroup).getByRole('button', { name: 'Balanced (balanced)' })).toHaveAttribute('aria-pressed', 'true')
     expect(chineseLeft(container)).toEqual([])
   })
+
+  it('三平台 2C4G/4C8G/8C16G 套餐模板区分展示套餐规格与规划可调度内存，且表单仅在 max_jobs=1 允许启用标称匹配', async () => {
+    const tierTemplates = [
+      {
+        ...baseTemplate,
+        ID: 21,
+        Name: 'linux-amd64-2c4g',
+        Platforms: ['linux/amd64'],
+        CPU: 2,
+        MemoryGiB: 4,
+        SchedulableMemoryGiB: 3.75,
+        MaxJobs: 1,
+        NominalCapacity: true,
+        MachineType: 'e2-custom-2-4096',
+      },
+      {
+        ...baseTemplate,
+        ID: 22,
+        Name: 'linux-arm64-4c8g',
+        Platforms: ['linux/arm64'],
+        CPU: 4,
+        MemoryGiB: 8,
+        SchedulableMemoryGiB: 7.5,
+        MaxJobs: 1,
+        NominalCapacity: true,
+        MachineType: 't2a-standard-4',
+      },
+      {
+        ...baseTemplate,
+        ID: 23,
+        Name: 'windows-amd64-8c16g',
+        Platforms: ['windows/amd64'],
+        Executors: ['host'],
+        CPU: 8,
+        MemoryGiB: 16,
+        SchedulableMemoryGiB: 15.5,
+        MaxJobs: 1,
+        NominalCapacity: true,
+        MachineType: 'n2d-standard-8',
+      },
+    ]
+
+    const { container } = renderPage(makePage({ Templates: tierTemplates }), '/settings/autoscaling')
+    expect(screen.getByText('2 核 / 4 GiB（2C4G · 独占套餐，最多 1 并发）')).toBeInTheDocument()
+    expect(screen.getByText('3.75 GiB（严格模式基线）')).toBeInTheDocument()
+    expect(screen.getByText('4 核 / 8 GiB（4C8G · 独占套餐，最多 1 并发）')).toBeInTheDocument()
+    expect(screen.getByText('7.5 GiB（严格模式基线）')).toBeInTheDocument()
+    expect(screen.getByText('8 核 / 16 GiB（8C16G · 独占套餐，最多 1 并发）')).toBeInTheDocument()
+    expect(screen.getByText('15.5 GiB（严格模式基线）')).toBeInTheDocument()
+
+    // 新增模板默认 max_jobs=2 时标称开关禁用，改为 1 后可勾选并提交 nominal_capacity=true
+    await userEvent.click(screen.getByRole('button', { name: '添加模板' }))
+    const addForm = screen.getByRole('form', { name: '添加弹性模板表单' })
+    const nominalCheck = within(addForm).getByRole('checkbox', { name: '按标称套餐匹配容量（独占弹性机）' })
+    expect(nominalCheck).toBeDisabled()
+
+    const maxJobsInput = within(addForm).getByLabelText(/单机最大并发 job/)
+    await userEvent.clear(maxJobsInput)
+    await userEvent.type(maxJobsInput, '1')
+    expect(nominalCheck).toBeEnabled()
+    await userEvent.click(nominalCheck)
+    expect(nominalCheck).toBeChecked()
+
+    await userEvent.type(within(addForm).getByLabelText(/模板名称/), 'tier-4c8g')
+    await userEvent.clear(within(addForm).getByLabelText(/套餐标称内存/))
+    await userEvent.type(within(addForm).getByLabelText(/套餐标称内存/), '8')
+    await userEvent.type(within(addForm).getByLabelText(/机型/), 'e2-custom-4-8192')
+    await userEvent.type(within(addForm).getByLabelText(/可用区/), 'us-central1-a')
+    await userEvent.type(within(addForm).getByLabelText(/镜像/), 'projects/p/global/images/linux')
+    expect(within(addForm).getByText(/严格内存请求（strict: true）将按保守实测基线 7\.5 GiB 规划/)).toBeInTheDocument()
+
+    await userEvent.click(within(addForm).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    const body = new URLSearchParams(posts[0]?.body)
+    expect(body.get('max_jobs')).toBe('1')
+    expect(body.get('nominal_capacity')).toBe('true')
+
+    await switchLocale('English')
+    expect(screen.getByText('4 CPU / 8 GiB (4C8G · nominal exclusive, max 1 job)')).toBeInTheDocument()
+    expect(screen.getByText('7.5 GiB (strict-mode baseline)')).toBeInTheDocument()
+    expect(chineseLeft(container)).toEqual([])
+  })
 })

@@ -446,16 +446,17 @@ func (p *reconcilePass) loadFastIdleDemand(ctx context.Context, runnerIDs []int6
 
 func emptyRunnerForInstance(inst CloudInstance, tpl CloudTemplate, runnerSpecs map[int64]*scheduler.NativeRunner) *scheduler.NativeRunner {
 	fallback := templateRunner(TemplateSnapshot{
-		ID:          tpl.ID,
-		ProviderID:  tpl.ProviderID,
-		Name:        tpl.Name,
-		Pool:        tpl.Pool,
-		Platforms:   tpl.Platforms,
-		Executors:   tpl.Executors,
-		CPU:         tpl.CPU,
-		MemoryBytes: tpl.MemoryBytes,
-		MaxJobs:     tpl.MaxJobs,
-		Spot:        tpl.Spot,
+		ID:              tpl.ID,
+		ProviderID:      tpl.ProviderID,
+		Name:            tpl.Name,
+		Pool:            tpl.Pool,
+		Platforms:       tpl.Platforms,
+		Executors:       tpl.Executors,
+		CPU:             tpl.CPU,
+		MemoryBytes:     tpl.MemoryBytes,
+		MaxJobs:         tpl.MaxJobs,
+		NominalCapacity: tpl.NominalCapacity,
+		Spot:            tpl.Spot,
 	})
 	if inst.RunnerID == nil {
 		return fallback
@@ -1474,6 +1475,7 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 			CPU:                       t.CPU,
 			MemoryBytes:               t.MemoryBytes,
 			MaxJobs:                   t.MaxJobs,
+			NominalCapacity:           t.NominalCapacity,
 			Spot:                      t.Spot,
 			HourlyCostUSD:             t.HourlyCostUSD,
 			OSLicensePerVCPUHourlyUSD: t.OSLicensePerVCPUHourlyUSD,
@@ -1578,10 +1580,7 @@ func (p *reconcilePass) loadRunnerSnapshots(ctx context.Context, tplByID map[int
 		}
 		if snap.Cap == nil && tplID != nil {
 			if tpl, ok := tplByID[*tplID]; ok {
-				snap.Cap = &store.RunnerCapacity{
-					Machine: store.Resources{CPU: tpl.CPU, Memory: tpl.MemoryBytes},
-					MaxJobs: max(tpl.MaxJobs, 1),
-				}
+				snap.Cap = templateCapacity(tpl.CPU, tpl.MemoryBytes, tpl.MaxJobs, tpl.NominalCapacity)
 			}
 		}
 		if snap.Cap == nil {

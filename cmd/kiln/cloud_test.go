@@ -1152,3 +1152,86 @@ func TestCloudReplayEndToEnd(t *testing.T) {
 		t.Fatalf("负数 --idle 应返回 usage 错误：code=%d err=%q", badIdle.code, badIdle.stderr)
 	}
 }
+
+func TestCloudTemplateNominalCapacityCLI(t *testing.T) {
+	e := newCloudTestEnv(t)
+	const creds = `{"type":"service_account","client_email":"nom@p.iam.gserviceaccount.com","private_key":"k"}`
+	e.fakeCloud.SetCredentialsHint("nom@p.iam.gserviceaccount.com (key:n1)")
+	if r := runApp(t, e.configPath, creds, "cloud", "provider", "create", "--name", "gcp-nom", "--project-id", "proj-nom"); r.code != exitOK {
+		t.Fatalf("create provider 失败：%s", r.stderr)
+	}
+
+	// 多任务模板不允许开启 --nominal-capacity
+	bad := runApp(t, e.configPath, "",
+		"cloud", "template", "create",
+		"--provider", "gcp-nom", "--name", "bad-multi",
+		"--platforms", "linux/amd64", "--executors", "oci",
+		"--cpu", "4", "--memory-gib", "8", "--max-jobs", "2", "--nominal-capacity",
+		"--machine-type", "e2-custom-4-8192", "--image", "projects/p/global/images/linux", "--zones", "us-central1-a",
+	)
+	if bad.code != exitUsage {
+		t.Fatalf("多任务模板开启 --nominal-capacity 应报 usage 错误：code=%d err=%q", bad.code, bad.stderr)
+	}
+
+	// 独占 4C8G 模板开启 --nominal-capacity，核对 list/get 文本与 JSON
+	if r := runApp(t, e.configPath, "",
+		"cloud", "template", "create",
+		"--provider", "gcp-nom", "--name", "linux-4c8g",
+		"--platforms", "linux/amd64", "--executors", "oci,host",
+		"--cpu", "4", "--memory-gib", "8", "--max-jobs", "1", "--nominal-capacity",
+		"--machine-type", "e2-custom-4-8192", "--image", "projects/p/global/images/linux", "--zones", "us-central1-a",
+	); r.code != exitOK {
+		t.Fatalf("create 4C8G 模板失败：%s", r.stderr)
+	}
+
+	listTxt := runApp(t, e.configPath, "", "cloud", "template", "list")
+	if listTxt.code != exitOK || !strings.Contains(listTxt.stdout, "4C8G(套餐，规划7.5GiB)") {
+		t.Fatalf("template list 文本应展示套餐规格与规划内存：code=%d out=%q err=%q", listTxt.code, listTxt.stdout, listTxt.stderr)
+	}
+	getTxt := runApp(t, e.configPath, "", "cloud", "template", "get", "linux-4c8g")
+	if getTxt.code != exitOK || !strings.Contains(getTxt.stdout, "套餐规格：4 CPU / 8 GiB（4C8G") || !strings.Contains(getTxt.stdout, "规划可调度内存（严格模式）：7.5 GiB") {
+		t.Fatalf("template get 文本应展示套餐规格与规划可调度内存：code=%d out=%q err=%q", getTxt.code, getTxt.stdout, getTxt.stderr)
+	}
+
+	type getResp struct {
+		OK       bool              `json:"ok"`
+		Template cloudTemplateJSON `json:"template"`
+	}
+	getJSON := runApp(t, e.configPath, "", "cloud", "template", "get", "linux-4c8g", "--json")
+	if getJSON.code != exitOK {
+		t.Fatalf("template get --json 失败：%s", getJSON.stderr)
+	}
+	got := decodeJSON[getResp](t, getJSON.stdout)
+	if !got.OK || !got.Template.NominalCapacity || got.Template.MemoryGiB != 8 || got.Template.SchedulableMemoryGiB != 7.5 {
+		t.Fatalf("template get --json 标称字段不符：%+v", got.Template)
+	}
+
+	// 通过 --no-nominal-capacity 关闭标称匹配
+	if r := runApp(t, e.configPath, "", "cloud", "template", "update", "linux-4c8g", "--no-nominal-capacity"); r.code != exitOK {
+		t.Fatalf("update --no-nominal-capacity 失败：%s", r.stderr)
+	}
+	getJSON2 := runApp(t, e.configPath, "", "cloud", "template", "get", "linux-4c8g", "--json")
+	got2 := decodeJSON[getResp](t, getJSON2.stdout)
+	if got2.Template.NominalCapacity || got2.Template.SchedulableMemoryGiB != 8 {
+		t.Fatalf("关闭标称匹配后回读不符：%+v", got2.Template)
+	}
+
+	// 在线 Runner 展示实测与标称套餐容量
+	var runnerID int64
+	if err := e.db.QueryRow(t.Context(), `INSERT INTO runners (name, public_key, state, last_seen_at)
+		VALUES ('ep-4c8g-cli', '\x01', 'active', now()) RETURNING id`).Scan(&runnerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Exec(t.Context(), `INSERT INTO ci_runners (runner_id, pool, ephemeral, spot, platforms, executors, capacity)
+		VALUES ($1, 'default', true, true, ARRAY['linux/amd64'], ARRAY['oci'], '{"machine":{"cpu":4,"memory":8375186227},"reserved":{"cpu":0,"memory":0},"max_jobs":1,"nominal":{"cpu":4,"memory":8589934592}}'::jsonb)`, runnerID); err != nil {
+		t.Fatal(err)
+	}
+	rList := runApp(t, e.configPath, "", "runner", "list")
+	if rList.code != exitOK || !strings.Contains(rList.stdout, "套餐 4 核 / 8.0 GiB") {
+		t.Fatalf("runner list 应展示标称套餐：code=%d out=%q err=%q", rList.code, rList.stdout, rList.stderr)
+	}
+	rGet := runApp(t, e.configPath, "", "runner", "get", "ep-4c8g-cli")
+	if rGet.code != exitOK || !strings.Contains(rGet.stdout, "标称套餐：4 核 / 8.0 GiB") || !strings.Contains(rGet.stdout, "机器 4 核 / 7.8 GiB") {
+		t.Fatalf("runner get 应同时展示实测与标称套餐：code=%d out=%q err=%q", rGet.code, rGet.stdout, rGet.stderr)
+	}
+}

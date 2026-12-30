@@ -40,6 +40,7 @@ type TemplateSnapshot struct {
 	CPU                       float64
 	MemoryBytes               int64
 	MaxJobs                   int
+	NominalCapacity           bool
 	Spot                      bool
 	HourlyCostUSD             float64
 	OSLicensePerVCPUHourlyUSD float64
@@ -432,14 +433,25 @@ func buildVirtualFleet(runners []RunnerSnapshot, inFlight []InstanceSnapshot, tp
 	return fleet, emptyPermanents
 }
 
+func templateCapacity(cpu float64, memoryBytes int64, maxJobs int, nominalCapacity bool) *store.RunnerCapacity {
+	if maxJobs <= 0 {
+		maxJobs = 1
+	}
+	rc := &store.RunnerCapacity{
+		Machine: store.Resources{CPU: cpu, Memory: memoryBytes},
+		MaxJobs: maxJobs,
+	}
+	if nominalCapacity && maxJobs == 1 && cpu > 0 && memoryBytes > 0 {
+		rc.Machine.Memory = store.NominalEstimatedMachineMemory(memoryBytes)
+		rc.Nominal = &store.Resources{CPU: cpu, Memory: memoryBytes}
+	}
+	return rc
+}
+
 func templateRunner(t TemplateSnapshot) *scheduler.NativeRunner {
 	pool := t.Pool
 	if pool == "" {
 		pool = store.DefaultPool
-	}
-	maxJobs := t.MaxJobs
-	if maxJobs <= 0 {
-		maxJobs = 1
 	}
 	return &scheduler.NativeRunner{
 		Name:      t.Name,
@@ -449,11 +461,8 @@ func templateRunner(t TemplateSnapshot) *scheduler.NativeRunner {
 		Spot:      t.Spot,
 		Platforms: slices.Clone(t.Platforms),
 		Executors: slices.Clone(t.Executors),
-		Cap: &store.RunnerCapacity{
-			Machine: store.Resources{CPU: t.CPU, Memory: t.MemoryBytes},
-			MaxJobs: maxJobs,
-		},
-		Used: map[string]store.Resources{},
+		Cap:       templateCapacity(t.CPU, t.MemoryBytes, t.MaxJobs, t.NominalCapacity),
+		Used:      map[string]store.Resources{},
 	}
 }
 

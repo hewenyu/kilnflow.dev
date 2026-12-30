@@ -132,3 +132,24 @@ func TestService_RunnerCachePurge(t *testing.T) {
 		t.Errorf("GetRunnerCache(missing) = %v", err)
 	}
 }
+
+func TestCapacityViewNominalGuardrail(t *testing.T) {
+	t.Parallel()
+	const gib = int64(1 << 30)
+	valid := capacityView(&store.RunnerCapacity{
+		Machine: store.Resources{CPU: 4, Memory: 78 * gib / 10},
+		MaxJobs: 1,
+		Nominal: &store.Resources{CPU: 4, Memory: 8 * gib},
+	}, store.Resources{})
+	if valid.GetNominal().GetCpu() != 4 || valid.GetNominal().GetMemoryBytes() != 8*gib {
+		t.Fatalf("通过护栏时应返回 Nominal：%+v", valid)
+	}
+	mismatch := capacityView(&store.RunnerCapacity{
+		Machine: store.Resources{CPU: 2, Memory: 4 * gib},
+		MaxJobs: 1,
+		Nominal: &store.Resources{CPU: 4, Memory: 8 * gib},
+	}, store.Resources{})
+	if mismatch.GetNominal() != nil {
+		t.Fatalf("未通过 NominalValid 护栏时不应透出 Nominal：%+v", mismatch.GetNominal())
+	}
+}

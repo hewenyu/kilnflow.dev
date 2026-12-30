@@ -64,7 +64,9 @@ type cloudTemplateView struct {
 	Executors                 []string
 	CPU                       float64
 	MemoryGiB                 float64
+	SchedulableMemoryGiB      float64
 	MaxJobs                   int
+	NominalCapacity           bool
 	Spot                      bool
 	HourlyCostUSD             float64
 	OSLicensePerVCPUHourlyUSD float64
@@ -222,6 +224,10 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 		})
 	}
 	for _, tpl := range ov.Templates {
+		schedMemBytes := tpl.MemoryBytes
+		if tpl.NominalCapacity && tpl.MaxJobs == 1 {
+			schedMemBytes = store.NominalEstimatedMachineMemory(tpl.MemoryBytes)
+		}
 		p.Templates = append(p.Templates, cloudTemplateView{
 			ID:                        tpl.ID,
 			ProviderID:                tpl.ProviderID,
@@ -234,7 +240,9 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 			Executors:                 tpl.Executors,
 			CPU:                       tpl.CPU,
 			MemoryGiB:                 float64(tpl.MemoryBytes) / float64(bytesPerGiB),
+			SchedulableMemoryGiB:      float64(schedMemBytes) / float64(bytesPerGiB),
 			MaxJobs:                   tpl.MaxJobs,
+			NominalCapacity:           tpl.NominalCapacity,
 			Spot:                      tpl.Spot,
 			HourlyCostUSD:             tpl.HourlyCostUSD,
 			OSLicensePerVCPUHourlyUSD: tpl.OSLicensePerVCPUHourlyUSD,
@@ -542,6 +550,7 @@ type templateFormData struct {
 	cpu                       float64
 	memoryBytes               int64
 	maxJobs                   int
+	nominalCapacity           bool
 	spot                      bool
 	hourlyCostUSD             float64
 	osLicensePerVCPUHourlyUSD float64
@@ -575,7 +584,7 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	var data templateFormData
 	fields := []string{
 		"id", "provider_id", "name", "pool", "scale_mode", "platforms", "executors",
-		"cpu", "memory_gib", "max_jobs", "spot", "hourly_cost_usd",
+		"cpu", "memory_gib", "max_jobs", "nominal_capacity", "spot", "hourly_cost_usd",
 		"os_license_per_vcpu_hourly_usd", "disk_gb_monthly_usd", "ephemeral_ip_hourly_usd", "min_billing_seconds",
 		"priority", "max_instances",
 		"queue_grace_seconds", "idle_timeout_seconds", "first_idle_timeout_seconds", "fast_idle_timeout_seconds", "max_lifetime_seconds",
@@ -656,6 +665,10 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	data.cpu = cpu
 	data.memoryBytes = int64(math.Round(memGiB * float64(bytesPerGiB)))
 	data.maxJobs = maxJobs
+	data.nominalCapacity = parseBoolDefault(f.Values["nominal_capacity"], false)
+	if data.nominalCapacity && data.maxJobs != 1 {
+		f.failText("nominal_capacity", message(msgAutoscalingErrNominalExclusive))
+	}
 	data.spot = parseBoolDefault(f.Values["spot"], true)
 	data.hourlyCostUSD = hourlyCost
 	data.osLicensePerVCPUHourlyUSD = osLicenseCost
@@ -707,6 +720,7 @@ func (d *Dashboard) postAutoscalingTemplate(w http.ResponseWriter, r *http.Reque
 			CPU:                       data.cpu,
 			MemoryBytes:               data.memoryBytes,
 			MaxJobs:                   new(data.maxJobs),
+			NominalCapacity:           data.nominalCapacity,
 			Spot:                      new(data.spot),
 			HourlyCostUSD:             data.hourlyCostUSD,
 			OSLicensePerVCPUHourlyUSD: data.osLicensePerVCPUHourlyUSD,
@@ -749,6 +763,7 @@ func (d *Dashboard) postAutoscalingTemplate(w http.ResponseWriter, r *http.Reque
 			CPU:                       new(data.cpu),
 			MemoryBytes:               new(data.memoryBytes),
 			MaxJobs:                   new(data.maxJobs),
+			NominalCapacity:           new(data.nominalCapacity),
 			Spot:                      new(data.spot),
 			HourlyCostUSD:             new(data.hourlyCostUSD),
 			OSLicensePerVCPUHourlyUSD: new(data.osLicensePerVCPUHourlyUSD),

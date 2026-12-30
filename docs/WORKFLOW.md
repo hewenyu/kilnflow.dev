@@ -131,7 +131,7 @@ jobs:
 | `network` | `false` | oci 用 `--network none`（有 services 时为不能访问外网的内部网络）。host **不强制**：合并 `env` 后把 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`（含小写）指向不可达地址、`NO_PROXY` 只留本机，挡不住直连 socket；要强制断网用 oci。`true` 只表示允许联网 |
 | `reproducible` | `false` | 只是标记，供**尚未实现**的抽样校验和 `release.verify-reproducible` 用 |
 | `cache` | `true` | `false` 时每次执行、不写缓存；`effects` job、发布 job 强制 `false` |
-| `resources` | `{cpu: 1, memory: 1Gi}` | 按 Runner 有效容量装箱，超过所有兼容 Runner 则一直等；oci 用 `--cpus`、`--memory` 强制，host 不限制。弹性独占临时机（`max_jobs = 1`）上的 oci job 自动将 `--cpus` 放开至整机可分配核数并保留宿主机内存安全垫；step 注入 `KILN_CPU_COUNT`（可用正整数核数） |
+| `resources` | `{cpu: 1, memory: 1Gi, strict: false}` | 按 Runner 有效容量装箱，超限则等待；oci 用 `--cpus`/`--memory` 强制，host 不限制。`strict: false`（默认）在开启 `nominal_capacity` 的独占弹性机上按标称套餐匹配，`strict: true` 按实测内存逐字节严格匹配（见 [07 [K-CI-AUTOSCALE]](spec/07-ci-autoscale.md)）。独占弹性机 oci job 放开 `--cpus` 至整机核数并保留宿主与 `services` 内存；step 注入 `KILN_CPU_COUNT` |
 | `toolcache` | 无 | `[{name, env}]`：按 `(Runner, 执行身份, 仓库, 平台, name)` 隔离。`name` 为安全单段标识（最长 64 字符，不含 `..`/分隔符/冒号）；`env` 为合法变量名（不以 `__` 开头），禁覆写（大小写不敏感）Runner/系统保留变量、`LD_*`/`DYLD_*`/`GIT_*`/`KILN_*` 前缀及 MSVC 注入变量（`INCLUDE`/`LIB`/`LIBPATH`/`CL`/`_CL_`/`LINK`/`_LINK_`）。**不计入 action key**，仅用于自校验并发安全缓存（如 `GOCACHE`、`SCCACHE_DIR`、`CCACHE_DIR`、`VCPKG_DEFAULT_BINARY_CACHE`） |
 | `services` | 无 | `{<服务名>: {image, env, command}}`，只用于带 `container:` 的 job；服务名与 `toolcache.name` 同一规则（字母或数字开头，只含字母、数字、点、下划线和连字符，最长 64 字符，不含 `..`）；`image`（含表达式展开后的结果）必须固定为 `@sha256:<64 位小写十六进制>`；按服务名访问；有 HEALTHCHECK 时等 healthy 再跑第一个 step（最多 2 分钟，超时或容器退出按 `infra.prepare` 失败，附服务最后几行日志）；`env` 不能引用 secret；镜像 digest、env、command 计入 action key |
 | `repositories` | 无 | 额外只读访问的仓库（`owner/name`，须同一 installation），拉私有依赖用；计入 action key |

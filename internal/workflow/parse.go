@@ -403,6 +403,7 @@ func (d *decoder) parseResources(v *yaml.Node) Resources {
 				d.errAt(v, "resources.memory：%v", err)
 			}
 		},
+		"strict": func(_, v *yaml.Node) { r.Strict = d.boolv(v) },
 	}, nil)
 	return r
 }

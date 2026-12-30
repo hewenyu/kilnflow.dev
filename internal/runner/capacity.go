@@ -88,33 +88,58 @@ func (c runnerCapacity) ociHostMemory() int64 {
 	return mem
 }
 
-func (c runnerCapacity) exclusiveOCIResources(jobCPU float64, jobMem int64, serviceCount int) (cpu float64, mem int64) {
-	cpu, mem = jobCPU, jobMem
+type ociResourcePlan struct {
+	cpu            float64
+	memory         int64
+	usable         runnerResources
+	hostMem        int64
+	safetyPad      int64
+	serviceReserve int64
+	serviceCount   int
+	dockerLimit    runnerResources
+	exclusive      bool
+}
+
+func (c runnerCapacity) planOCIResources(jobCPU float64, jobMem int64, serviceCount int, exclusive bool) ociResourcePlan {
 	ociCap := c.executorCapacity(string(workflow.ExecutorOCI))
-	if ociCap.cpu > cpu {
-		cpu = ociCap.cpu
+	plan := ociResourcePlan{
+		cpu:          jobCPU,
+		memory:       jobMem,
+		usable:       ociCap,
+		hostMem:      c.ociHostMemory(),
+		serviceCount: serviceCount,
+		dockerLimit:  c.limits[string(workflow.ExecutorOCI)],
+		exclusive:    exclusive,
 	}
-	hostMem := c.ociHostMemory()
-	if hostMem <= 0 {
-		return cpu, mem
+	if !exclusive {
+		return plan
 	}
-	safetyPad := max(c.reserved.memory, min(int64(exclusiveHostMemoryPadMax), hostMem/exclusiveHostMemoryPadDivisor))
-	maxContainerMem := hostMem - safetyPad
+	if ociCap.cpu > 0 {
+		plan.cpu = ociCap.cpu
+	}
+	if plan.hostMem <= 0 {
+		return plan
+	}
+	plan.safetyPad = max(c.reserved.memory, min(int64(exclusiveHostMemoryPadMax), plan.hostMem/exclusiveHostMemoryPadDivisor))
+	maxContainerMem := plan.hostMem - plan.safetyPad
 	if maxContainerMem <= 0 {
-		return cpu, mem
+		return plan
 	}
-	var serviceReserve int64
 	if serviceCount > 0 {
 		perService := min(int64(exclusiveServiceMemoryPerUnit), maxContainerMem/exclusiveServiceMemoryUnitDivisor)
 		maxServiceReserve := maxContainerMem / exclusiveServiceMemoryTotalDivisor
 		if perService > 0 {
-			serviceReserve = min(int64(serviceCount), maxServiceReserve/perService+1) * perService
-			serviceReserve = min(serviceReserve, maxServiceReserve)
+			plan.serviceReserve = min(int64(serviceCount), maxServiceReserve/perService+1) * perService
+			plan.serviceReserve = min(plan.serviceReserve, maxServiceReserve)
 		}
 	}
-	targetMem := maxContainerMem - serviceReserve
-	mem = min(max(jobMem, targetMem), maxContainerMem)
-	return cpu, mem
+	plan.memory = maxContainerMem - plan.serviceReserve
+	return plan
+}
+
+func (c runnerCapacity) exclusiveOCIResources(jobCPU float64, jobMem int64, serviceCount int) (cpu float64, mem int64) {
+	plan := c.planOCIResources(jobCPU, jobMem, serviceCount, true)
+	return plan.cpu, plan.memory
 }
 
 // capacity 返回上报给 Server 的规格和容量。

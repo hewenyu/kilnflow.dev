@@ -223,6 +223,8 @@ message RunnerCapacity {
   ResourceAmount allocatable = 5;
   // 正在执行的 job 声明的资源之和。
   ResourceAmount allocated = 6;
+  // 独占弹性机由模板绑定的标称套餐规格（未启用套餐匹配或非独占机时不返回）。
+  ResourceAmount nominal = 7;
 }
 
 message RunnerCacheEntry {
@@ -1339,6 +1341,7 @@ message CloudTemplate {
   double disk_gb_monthly_usd = 40;
   double ephemeral_ip_hourly_usd = 41;
   int32 min_billing_seconds = 42;
+  bool nominal_capacity = 43;
 }
 
 message ListCloudTemplatesRequest {
@@ -1396,6 +1399,7 @@ message CreateCloudTemplateRequest {
   double disk_gb_monthly_usd = 34;
   double ephemeral_ip_hourly_usd = 35;
   optional int32 min_billing_seconds = 36;
+  bool nominal_capacity = 37;
 }
 
 message CreateCloudTemplateResponse {
@@ -1445,6 +1449,7 @@ message UpdateCloudTemplateRequest {
   optional double disk_gb_monthly_usd = 40;
   optional double ephemeral_ip_hourly_usd = 41;
   optional int32 min_billing_seconds = 42;
+  optional bool nominal_capacity = 43;
 }
 
 message UpdateCloudTemplateResponse {

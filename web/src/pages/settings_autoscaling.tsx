@@ -50,7 +50,9 @@ const templateViewSchema = z.object({
   Executors: list(z.string()),
   CPU: z.number(),
   MemoryGiB: z.number(),
+  SchedulableMemoryGiB: z.number().optional(),
   MaxJobs: z.number(),
+  NominalCapacity: z.boolean().optional().default(false),
   Spot: z.boolean(),
   HourlyCostUSD: z.number(),
   OSLicensePerVCPUHourlyUSD: z.number().optional().default(0),
@@ -197,6 +199,7 @@ function detectFailedForm(form: FormState): FailedTarget | null {
     keys.has('executors') ||
     keys.has('cpu') ||
     keys.has('memory_gib') ||
+    keys.has('nominal_capacity') ||
     keys.has('cache_disk_enabled') ||
     keys.has('cache_disk_size_gb') ||
     keys.has('cache_disk_type') ||
@@ -222,6 +225,19 @@ function detectFailedForm(form: FormState): FailedTarget | null {
     return { kind: 'provider', editID }
   }
   return null
+}
+
+function estimatedSchedulableMemoryGiB(memGiB: number, nominal: boolean, maxJobs: number): number {
+  if (!nominal || maxJobs !== 1 || !Number.isFinite(memGiB) || memGiB <= 0) return memGiB
+  const bytesPerGiB = 1024 ** 3
+  const memBytes = Math.round(memGiB * bytesPerGiB)
+  const deduct = Math.min(512 * 1024 ** 2, Math.floor(memBytes / 16))
+  return Math.max(memBytes - deduct, 0) / bytesPerGiB
+}
+
+function formatGiB(v: number): string {
+  if (!Number.isFinite(v)) return '0'
+  return String(Number(v.toFixed(2)))
 }
 
 function formVal(form: FormState, name: string, fallback: string): string {
@@ -825,12 +841,21 @@ function TemplateForm({
   const t = useT()
   const [spot, setSpot] = useState(() => formBool(form, 'spot', template ? template.Spot : true))
   const [externalIP, setExternalIP] = useState(() => formBool(form, 'external_ip', template ? template.ExternalIP : true))
+  const [memoryGiB, setMemoryGiB] = useState(() => formVal(form, 'memory_gib', String(template?.MemoryGiB ?? 16)))
+  const [maxJobs, setMaxJobs] = useState(() => formVal(form, 'max_jobs', String(template?.MaxJobs ?? 2)))
+  const [nominalCapacity, setNominalCapacity] = useState(() =>
+    formBool(form, 'nominal_capacity', template ? template.NominalCapacity : false),
+  )
   const [cacheDiskEnabled, setCacheDiskEnabled] = useState(() => formBool(form, 'cache_disk_enabled', template ? template.CacheDiskEnabled : false))
   const [cacheDiskSizeGB, setCacheDiskSizeGB] = useState(() =>
     formVal(form, 'cache_disk_size_gb', template && template.CacheDiskSizeGB > 0 ? String(template.CacheDiskSizeGB) : '60'),
   )
   const [cacheDiskType, setCacheDiskType] = useState(() => formVal(form, 'cache_disk_type', template?.CacheDiskType ?? ''))
   const editing = template !== null
+  const maxJobsNum = Number(maxJobs)
+  const isExclusive = maxJobsNum === 1
+  const nominalEffective = nominalCapacity && isExclusive
+  const previewSchedGiB = estimatedSchedulableMemoryGiB(Number(memoryGiB), nominalEffective, maxJobsNum)
   const defaultProviderID = formVal(form, 'provider_id', template ? String(template.ProviderID) : String(providers[0]?.ID ?? ''))
   const nameErr = fieldErrProps(form, 'name')
   const providerErr = fieldErrProps(form, 'provider_id')
@@ -841,6 +866,7 @@ function TemplateForm({
   const cpuErr = fieldErrProps(form, 'cpu')
   const memErr = fieldErrProps(form, 'memory_gib')
   const maxJobsErr = fieldErrProps(form, 'max_jobs')
+  const nominalErr = fieldErrProps(form, 'nominal_capacity')
   const maxInstErr = fieldErrProps(form, 'max_instances')
   const costErr = fieldErrProps(form, 'hourly_cost_usd')
   const osLicenseErr = fieldErrProps(form, 'os_license_per_vcpu_hourly_usd')
@@ -871,6 +897,7 @@ function TemplateForm({
       <input type="hidden" name="id" value={editing ? String(template.ID) : ''} />
       <input type="hidden" name="spot" value={spot ? 'true' : 'false'} />
       <input type="hidden" name="external_ip" value={externalIP ? 'true' : 'false'} />
+      <input type="hidden" name="nominal_capacity" value={nominalEffective ? 'true' : 'false'} />
       <input type="hidden" name="cache_disk_enabled" value={cacheDiskEnabled ? 'true' : 'false'} />
 
       <FormControl required>
@@ -1010,17 +1037,21 @@ function TemplateForm({
       </FormControl>
 
       <FormControl required>
-        <FormControl.Label>{t('autoscaling.memoryGiB')}</FormControl.Label>
+        <FormControl.Label>{nominalEffective ? t('autoscaling.memoryGiBNominal') : t('autoscaling.memoryGiB')}</FormControl.Label>
         <TextInput
           name="memory_gib"
           type="number"
           step="0.5"
           min={1}
           block
-          defaultValue={formVal(form, 'memory_gib', String(template?.MemoryGiB ?? 16))}
+          value={memoryGiB}
+          onChange={(e) => setMemoryGiB(e.target.value)}
           validationStatus={memErr.validationStatus}
           aria-invalid={memErr['aria-invalid']}
         />
+        {nominalEffective && Number(memoryGiB) > 0 && (
+          <FormControl.Caption>{t('autoscaling.memoryGiBNominalCaption', { mem: formatGiB(previewSchedGiB) })}</FormControl.Caption>
+        )}
         {memErr.err && (
           <FormControl.Validation variant="error">
             <Msg text={memErr.err} />
@@ -1035,13 +1066,31 @@ function TemplateForm({
           type="number"
           min={1}
           block
-          defaultValue={formVal(form, 'max_jobs', String(template?.MaxJobs ?? 2))}
+          value={maxJobs}
+          onChange={(e) => setMaxJobs(e.target.value)}
           validationStatus={maxJobsErr.validationStatus}
           aria-invalid={maxJobsErr['aria-invalid']}
         />
         {maxJobsErr.err && (
           <FormControl.Validation variant="error">
             <Msg text={maxJobsErr.err} />
+          </FormControl.Validation>
+        )}
+      </FormControl>
+
+      <FormControl className={css.formFull} disabled={!isExclusive}>
+        <Checkbox checked={nominalEffective} onChange={(e) => setNominalCapacity(e.target.checked)} />
+        <FormControl.Label>{t('autoscaling.nominalCapacityLabel')}</FormControl.Label>
+        <FormControl.Caption>
+          {!isExclusive
+            ? t('autoscaling.nominalCapacityOnlyExclusive')
+            : nominalEffective && Number(memoryGiB) > 0
+              ? t('autoscaling.nominalCapacityCaptionActive', { mem: formatGiB(previewSchedGiB) })
+              : t('autoscaling.nominalCapacityCaption')}
+        </FormControl.Caption>
+        {nominalErr.err && (
+          <FormControl.Validation variant="error">
+            <Msg text={nominalErr.err} />
           </FormControl.Validation>
         )}
       </FormControl>
@@ -1595,12 +1644,44 @@ function TemplatesSection({
                     <dt>{t('autoscaling.executors')}</dt>
                     <dd>{tpl.Executors.join(', ') || '—'}</dd>
                   </div>
-                  <div>
-                    <dt>{t('autoscaling.spec')}</dt>
-                    <dd className="num">
-                      {t('autoscaling.specValue', { cpu: tpl.CPU, mem: tpl.MemoryGiB, jobs: tpl.MaxJobs })}
-                    </dd>
-                  </div>
+                  {tpl.NominalCapacity ? (
+                    <>
+                      <div>
+                        <dt>{t('autoscaling.tierSpec')}</dt>
+                        <dd className="num">
+                          {t('autoscaling.tierSpecValue', {
+                            cpu: tpl.CPU,
+                            mem: formatGiB(tpl.MemoryGiB),
+                            tier: `${tpl.CPU}C${formatGiB(tpl.MemoryGiB)}G`,
+                            jobs: tpl.MaxJobs,
+                          })}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>{t('autoscaling.schedulableMemory')}</dt>
+                        <dd className="num">
+                          {t('autoscaling.schedulableMemoryStrict', {
+                            mem: formatGiB(
+                              tpl.SchedulableMemoryGiB ?? estimatedSchedulableMemoryGiB(tpl.MemoryGiB, tpl.NominalCapacity, tpl.MaxJobs),
+                            ),
+                          })}
+                        </dd>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <dt>{t('autoscaling.spec')}</dt>
+                        <dd className="num">
+                          {t('autoscaling.specValue', { cpu: tpl.CPU, mem: formatGiB(tpl.MemoryGiB), jobs: tpl.MaxJobs })}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>{t('autoscaling.schedulableMemory')}</dt>
+                        <dd className="num">{t('autoscaling.schedulableMemoryExact', { mem: formatGiB(tpl.MemoryGiB) })}</dd>
+                      </div>
+                    </>
+                  )}
                   <div>
                     <dt>{t('autoscaling.machineType')}</dt>
                     <dd className="mono">{tpl.MachineType}</dd>

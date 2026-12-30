@@ -503,7 +503,7 @@ func (s *Store) UpdateProviderHealth(ctx context.Context, id int64, checkedAt ti
 }
 
 const templateCols = `id, provider_id, name, pool, scale_mode, platforms, executors,
-	cpu, memory_bytes, max_jobs, spot, hourly_cost_usd, os_license_per_vcpu_hourly_usd,
+	cpu, memory_bytes, max_jobs, nominal_capacity, spot, hourly_cost_usd, os_license_per_vcpu_hourly_usd,
 	disk_gb_monthly_usd, ephemeral_ip_hourly_usd, min_billing_seconds, priority, max_instances,
 	queue_grace_seconds, idle_timeout_seconds, first_idle_timeout_seconds, fast_idle_timeout_seconds, max_lifetime_seconds,
 	cache_disk_enabled, cache_disk_size_gb, config_revision,
@@ -512,7 +512,7 @@ const templateCols = `id, provider_id, name, pool, scale_mode, platforms, execut
 func scanTemplate(row pgx.Row) (*CloudTemplate, error) {
 	var t CloudTemplate
 	err := row.Scan(&t.ID, &t.ProviderID, &t.Name, &t.Pool, &t.ScaleMode, &t.Platforms, &t.Executors,
-		&t.CPU, &t.MemoryBytes, &t.MaxJobs, &t.Spot, &t.HourlyCostUSD, &t.OSLicensePerVCPUHourlyUSD,
+		&t.CPU, &t.MemoryBytes, &t.MaxJobs, &t.NominalCapacity, &t.Spot, &t.HourlyCostUSD, &t.OSLicensePerVCPUHourlyUSD,
 		&t.DiskGBMonthlyUSD, &t.EphemeralIPHourlyUSD, &t.MinBillingSeconds, &t.Priority, &t.MaxInstances,
 		&t.QueueGraceSeconds, &t.IdleTimeoutSeconds, &t.FirstIdleTimeoutSeconds, &t.FastIdleTimeoutSeconds, &t.MaxLifetimeSeconds,
 		&t.CacheDiskEnabled, &t.CacheDiskSizeGB, &t.ConfigRevision,
@@ -575,6 +575,9 @@ func normalizeTemplateInput(in TemplateInput) (TemplateInput, error) {
 	if in.MaxJobs == 0 {
 		in.MaxJobs = 1
 	}
+	if in.NominalCapacity && in.MaxJobs != 1 {
+		return in, errors.New("仅独占模板（max_jobs = 1）支持按标称套餐匹配容量")
+	}
 	if in.IdleTimeoutSeconds == 0 {
 		in.IdleTimeoutSeconds = defaultIdleTimeoutSec
 	}
@@ -596,13 +599,13 @@ func (s *Store) CreateTemplate(ctx context.Context, in TemplateInput) (*CloudTem
 	}
 	return scanTemplate(s.runner().QueryRow(ctx, `INSERT INTO cloud_templates (
 		provider_id, name, pool, scale_mode, platforms, executors,
-		cpu, memory_bytes, max_jobs, spot, hourly_cost_usd, os_license_per_vcpu_hourly_usd,
+		cpu, memory_bytes, max_jobs, nominal_capacity, spot, hourly_cost_usd, os_license_per_vcpu_hourly_usd,
 		disk_gb_monthly_usd, ephemeral_ip_hourly_usd, min_billing_seconds, priority, max_instances,
 		queue_grace_seconds, idle_timeout_seconds, first_idle_timeout_seconds, fast_idle_timeout_seconds, max_lifetime_seconds,
 		cache_disk_enabled, cache_disk_size_gb, provider_config
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING `+templateCols,
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26) RETURNING `+templateCols,
 		in.ProviderID, in.Name, in.Pool, in.ScaleMode, in.Platforms, in.Executors,
-		in.CPU, in.MemoryBytes, in.MaxJobs, in.Spot, in.HourlyCostUSD, in.OSLicensePerVCPUHourlyUSD,
+		in.CPU, in.MemoryBytes, in.MaxJobs, in.NominalCapacity, in.Spot, in.HourlyCostUSD, in.OSLicensePerVCPUHourlyUSD,
 		in.DiskGBMonthlyUSD, in.EphemeralIPHourlyUSD, in.MinBillingSeconds, in.Priority, in.MaxInstances,
 		in.QueueGraceSeconds, in.IdleTimeoutSeconds, in.FirstIdleTimeoutSeconds, in.FastIdleTimeoutSeconds, in.MaxLifetimeSeconds,
 		in.CacheDiskEnabled, in.CacheDiskSizeGB, in.ProviderConfig))
@@ -683,15 +686,15 @@ func (s *Store) updateTemplateOn(ctx context.Context, q store.Querier, id int64,
 	}
 	return scanTemplate(q.QueryRow(ctx, `UPDATE cloud_templates SET
 		provider_id=$2, name=$3, pool=$4, scale_mode=$5, platforms=$6, executors=$7,
-		cpu=$8, memory_bytes=$9, max_jobs=$10, spot=$11, hourly_cost_usd=$12,
-		os_license_per_vcpu_hourly_usd=$13, disk_gb_monthly_usd=$14, ephemeral_ip_hourly_usd=$15, min_billing_seconds=$16,
-		priority=$17, max_instances=$18,
-		queue_grace_seconds=$19, idle_timeout_seconds=$20, first_idle_timeout_seconds=$21, fast_idle_timeout_seconds=$22, max_lifetime_seconds=$23,
-		cache_disk_enabled=$24, cache_disk_size_gb=$25,
-		provider_config=$26, config_revision=config_revision+1, updated_at=now()
+		cpu=$8, memory_bytes=$9, max_jobs=$10, nominal_capacity=$11, spot=$12, hourly_cost_usd=$13,
+		os_license_per_vcpu_hourly_usd=$14, disk_gb_monthly_usd=$15, ephemeral_ip_hourly_usd=$16, min_billing_seconds=$17,
+		priority=$18, max_instances=$19,
+		queue_grace_seconds=$20, idle_timeout_seconds=$21, first_idle_timeout_seconds=$22, fast_idle_timeout_seconds=$23, max_lifetime_seconds=$24,
+		cache_disk_enabled=$25, cache_disk_size_gb=$26,
+		provider_config=$27, config_revision=config_revision+1, updated_at=now()
 		WHERE id=$1 RETURNING `+templateCols,
 		id, in.ProviderID, in.Name, in.Pool, in.ScaleMode, in.Platforms, in.Executors,
-		in.CPU, in.MemoryBytes, in.MaxJobs, in.Spot, in.HourlyCostUSD,
+		in.CPU, in.MemoryBytes, in.MaxJobs, in.NominalCapacity, in.Spot, in.HourlyCostUSD,
 		in.OSLicensePerVCPUHourlyUSD, in.DiskGBMonthlyUSD, in.EphemeralIPHourlyUSD, in.MinBillingSeconds,
 		in.Priority, in.MaxInstances,
 		in.QueueGraceSeconds, in.IdleTimeoutSeconds, in.FirstIdleTimeoutSeconds, in.FastIdleTimeoutSeconds, in.MaxLifetimeSeconds,
