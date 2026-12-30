@@ -246,46 +246,62 @@ func (s *Service) Heartbeat(ctx context.Context, req *connect.Request[runnerv1.H
 		return nil, err
 	}
 	ref := req.Msg.Ref
-	if _, err := s.attemptJob(ctx, s.db, id, ref, false); err != nil {
-		return nil, err
+	if ref == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("缺少 AttemptRef"))
 	}
 	// 旧版 Runner 不上报进度（nil）：保留原值（NULL），Dashboard 显示"进度暂不可用"
-	var prog []byte
+	var prog *string
 	if p := req.Msg.Progress; p != nil {
-		prog, err = json.Marshal(progressFromProto(p, req.Msg.CurrentStep, time.Now()))
+		raw, err := json.Marshal(progressFromProto(p, req.Msg.CurrentStep, time.Now()))
 		if err != nil {
 			return nil, err
 		}
+		str := string(raw)
+		prog = &str
 	}
 	var cancel bool
 	var exp time.Time
 	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `UPDATE jobs SET lease_expires_at=now()+make_interval(secs => $3), started_step = started_step OR $4
-			WHERE current_attempt_id=$1 AND epoch=$2 AND state='running' RETURNING cancel_requested, lease_expires_at`,
-			ref.AttemptId, ref.Epoch, s.cfg.LeaseTTL.Seconds(), req.Msg.CurrentStep >= 0).Scan(&cancel, &exp)
-		if errors.Is(err, pgx.ErrNoRows) {
+		var attUpdated bool
+		err := tx.QueryRow(ctx, `WITH att AS (
+				SELECT job_id FROM attempts
+				WHERE id=$1 AND epoch=$2 AND runner_id=$3
+				  AND ($6::jsonb IS NULL OR outcome IS NULL)
+			),
+			upd_job AS (
+				UPDATE jobs j
+				SET lease_expires_at=now()+make_interval(secs => $4),
+				    started_step=j.started_step OR $5
+				FROM att
+				WHERE j.id=att.job_id AND j.current_attempt_id=$1 AND j.epoch=$2 AND j.state='running'
+				RETURNING j.cancel_requested, j.lease_expires_at
+			),
+			upd_att AS (
+				UPDATE attempts a
+				SET progress=$6::jsonb
+				FROM upd_job
+				WHERE $6::jsonb IS NOT NULL
+				  AND a.id=$1 AND a.epoch=$2 AND a.runner_id=$3 AND a.outcome IS NULL
+				RETURNING 1
+			),
+			upd_runner AS (
+				UPDATE runners
+				SET last_seen_at=now()
+				WHERE id=$3
+				  AND EXISTS (SELECT 1 FROM upd_job)
+				  AND ($6::jsonb IS NULL OR EXISTS (SELECT 1 FROM upd_att))
+			)
+			SELECT cancel_requested, lease_expires_at,
+			       ($6::jsonb IS NULL OR EXISTS (SELECT 1 FROM upd_att))
+			FROM upd_job`,
+			ref.AttemptId, ref.Epoch, id, s.cfg.LeaseTTL.Seconds(), req.Msg.CurrentStep >= 0, prog,
+		).Scan(&cancel, &exp, &attUpdated)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !attUpdated) {
 			return rpcerr.StaleEpoch()
 		}
-		if err != nil {
-			return err
-		}
-		if prog != nil {
-			tag, err := tx.Exec(ctx, `UPDATE attempts SET progress=$2::jsonb
-				WHERE id=$1 AND epoch=$3 AND runner_id=$4 AND outcome IS NULL`,
-				ref.AttemptId, prog, ref.Epoch, id)
-			if err != nil {
-				return err
-			}
-			if tag.RowsAffected() == 0 {
-				return rpcerr.StaleEpoch()
-			}
-		}
-		return nil
+		return err
 	})
 	if err != nil {
-		return nil, err
-	}
-	if _, err := s.db.Exec(ctx, `UPDATE runners SET last_seen_at=now() WHERE id=$1`, id); err != nil {
 		return nil, err
 	}
 	return connect.NewResponse(&runnerv1.HeartbeatResponse{CancelRequested: cancel, LeaseExpiresAt: exp.Unix()}), nil
@@ -357,7 +373,7 @@ func (s *Service) PrepareUpload(ctx context.Context, req *connect.Request[runner
 	if len(req.Msg.Blobs) > maxPrepareUploadBlobs {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("单次 PrepareUpload 最多 %d 个对象，收到 %d 个", maxPrepareUploadBlobs, len(req.Msg.Blobs)))
 	}
-	resp := &runnerv1.PrepareUploadResponse{ChunkSize: s.chunkSize(), SupportsZstd: true}
+	hitSizes := make(map[string]int64)
 	for _, b := range req.Msg.Blobs {
 		if !cas.ValidDigest(b.Digest) {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("无效的 digest %q", b.Digest))
@@ -373,15 +389,43 @@ func (s *Service) PrepareUpload(ctx context.Context, req *connect.Request[runner
 			if b.Size > 0 && b.Size != size {
 				return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("对象 %s 声明大小 %d 与实际大小 %d 不符", b.Digest, b.Size, size))
 			}
-			// 只有刷新到 blobs 记录才算已存在：保留策略的清理在行锁下删除对象（PLAN #10.4），
-			// 记录已被删除（或者文件没有记录）时让 Runner 重新上传
-			tag, err := s.db.Exec(ctx, `UPDATE blobs SET size=$2, last_ref_at=now() WHERE digest=$1`, b.Digest, size)
-			if err != nil {
-				return nil, err
-			}
-			if tag.RowsAffected() > 0 {
-				continue
-			}
+			hitSizes[b.Digest] = size
+		}
+	}
+	refreshed := make(map[string]bool, len(hitSizes))
+	if len(hitSizes) > 0 {
+		// 按 digest 排序后单条批量刷新，避免并发互锁；只有刷新到 blobs 记录才算已存在（PLAN #10.4）。
+		digests := slices.Sorted(maps.Keys(hitSizes))
+		sizes := make([]int64, len(digests))
+		for i, d := range digests {
+			sizes[i] = hitSizes[d]
+		}
+		rows, err := s.db.Query(ctx, `WITH locked AS (
+				SELECT b.digest, u.s
+				FROM unnest($1::text[], $2::bigint[]) AS u(d, s)
+				JOIN blobs b ON b.digest=u.d
+				ORDER BY b.digest
+				FOR UPDATE OF b
+			)
+			UPDATE blobs b SET size=l.s, last_ref_at=now()
+			FROM locked l
+			WHERE b.digest=l.digest
+			RETURNING b.digest`, digests, sizes)
+		if err != nil {
+			return nil, err
+		}
+		updated, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range updated {
+			refreshed[d] = true
+		}
+	}
+	resp := &runnerv1.PrepareUploadResponse{ChunkSize: s.chunkSize(), SupportsZstd: true}
+	for _, b := range req.Msg.Blobs {
+		if refreshed[b.Digest] {
+			continue
 		}
 		resp.Uploads = append(resp.Uploads, &runnerv1.UploadTarget{Digest: b.Digest, Url: s.keys.CASURL(auth.CASOpPut, b.Digest, casURLTTL)})
 	}

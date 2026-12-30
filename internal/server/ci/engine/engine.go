@@ -115,10 +115,13 @@ func (e *Engine) AdvanceRun(ctx context.Context, tx pgx.Tx, runID int64) error {
 	if err != nil {
 		return err
 	}
-	byID := map[int64]*cistore.Job{}
+	byID := make(map[int64]*cistore.Job, len(jobs))
+	byKey := make(map[string]*cistore.Job, len(jobs))
 	for _, j := range jobs {
 		byID[j.ID] = j
+		byKey[j.JobKey] = j
 	}
+	pass := &advanceState{run: run, jobs: jobs, byID: byID, byKey: byKey}
 	for changed := true; changed; {
 		changed = false
 		for _, j := range jobs {
@@ -130,7 +133,7 @@ func (e *Engine) AdvanceRun(ctx context.Context, tx pgx.Tx, runID int64) error {
 			if j.State != store.JobWaiting {
 				continue
 			}
-			c, err = e.advanceWaitingJob(ctx, tx, run, j, jobs, byID)
+			c, err = e.advanceWaitingJob(ctx, tx, pass, j)
 			if err != nil {
 				return err
 			}
@@ -145,8 +148,27 @@ func (e *Engine) AdvanceRun(ctx context.Context, tx pgx.Tx, runID int64) error {
 	return e.finishRun(ctx, tx, run, jobs)
 }
 
+type advanceState struct {
+	run   *cistore.Run
+	jobs  []*cistore.Job
+	byID  map[int64]*cistore.Job
+	byKey map[string]*cistore.Job
+	repo  *store.Repo
+}
+
+func (s *advanceState) getRepo(ctx context.Context, tx pgx.Tx) (*store.Repo, error) {
+	if s.repo == nil {
+		repo, err := store.GetRepo(ctx, tx, s.run.RepoID)
+		if err != nil {
+			return nil, err
+		}
+		s.repo = repo
+	}
+	return s.repo, nil
+}
+
 // advanceWaitingJob 处理一个 waiting 的 job，返回它的状态是否发生了变化。
-func (e *Engine) advanceWaitingJob(ctx context.Context, tx pgx.Tx, run *cistore.Run, j *cistore.Job, jobs []*cistore.Job, byID map[int64]*cistore.Job) (bool, error) {
+func (e *Engine) advanceWaitingJob(ctx context.Context, tx pgx.Tx, s *advanceState, j *cistore.Job) (bool, error) {
 	if j.Follows != nil {
 		f, err := cistore.GetJob(ctx, tx, *j.Follows, false)
 		if err != nil {
@@ -170,7 +192,7 @@ func (e *Engine) advanceWaitingJob(ctx context.Context, tx pgx.Tx, run *cistore.
 	}
 	ready := true
 	for _, n := range j.Needs {
-		up := byID[n]
+		up := s.byID[n]
 		if up == nil {
 			continue
 		}
@@ -185,16 +207,16 @@ func (e *Engine) advanceWaitingJob(ctx context.Context, tx pgx.Tx, run *cistore.
 		return false, nil
 	}
 	old := j.State
-	if err := e.readiness(ctx, tx, run, j, jobs); err != nil {
+	if err := e.readiness(ctx, tx, s, j); err != nil {
 		return false, err
 	}
 	return j.State != old, nil
 }
 
 // readiness 是就绪判定（PLAN #6.1）。j 的上游已经全部成功。
-func (e *Engine) readiness(ctx context.Context, tx pgx.Tx, run *cistore.Run, j *cistore.Job, jobs []*cistore.Job) error {
+func (e *Engine) readiness(ctx context.Context, tx pgx.Tx, s *advanceState, j *cistore.Job) error {
 	if j.Kind == workflow.JobKindNormal {
-		done, err := e.reuseByActionKey(ctx, tx, run, j, jobs)
+		done, err := e.reuseByActionKeyInPass(ctx, tx, s, j)
 		if err != nil || done {
 			return err
 		}
@@ -205,13 +227,21 @@ func (e *Engine) readiness(ctx context.Context, tx pgx.Tx, run *cistore.Run, j *
 // reuseByActionKey 计算 action key，并尝试命中缓存或跟随 action key 相同的 job。
 // 返回 true 表示 job 已经处理完（命中缓存或开始跟随），不需要继续就绪判定。
 func (e *Engine) reuseByActionKey(ctx context.Context, tx pgx.Tx, run *cistore.Run, j *cistore.Job, jobs []*cistore.Job) (bool, error) {
+	byKey := make(map[string]*cistore.Job, len(jobs))
+	for _, x := range jobs {
+		byKey[x.JobKey] = x
+	}
+	return e.reuseByActionKeyInPass(ctx, tx, &advanceState{run: run, jobs: jobs, byKey: byKey}, j)
+}
+
+func (e *Engine) reuseByActionKeyInPass(ctx context.Context, tx pgx.Tx, s *advanceState, j *cistore.Job) (bool, error) {
 	if j.ActionKey == nil {
-		key, err := e.computeActionKey(ctx, tx, run, j, jobs)
+		key, err := e.computeActionKey(ctx, tx, s, j)
 		if err != nil {
 			if err := e.SetTerminal(ctx, tx, j, store.JobFailed, "计算 action key 失败："+err.Error()); err != nil {
 				return true, err
 			}
-			_, err := e.failFastInJobs(ctx, tx, j, jobs)
+			_, err := e.failFastInJobs(ctx, tx, j, s.jobs)
 			return true, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE jobs SET action_key=$2 WHERE id=$1`, j.ID, key); err != nil {
@@ -375,8 +405,8 @@ func (e *Engine) activateQueued(ctx context.Context, tx pgx.Tx, id int64) error 
 }
 
 // computeActionKey 按 PLAN #11.1 计算 action key。
-func (e *Engine) computeActionKey(ctx context.Context, tx pgx.Tx, run *cistore.Run, j *cistore.Job, jobs []*cistore.Job) (string, error) {
-	repo, err := store.GetRepo(ctx, tx, run.RepoID)
+func (e *Engine) computeActionKey(ctx context.Context, tx pgx.Tx, s *advanceState, j *cistore.Job) (string, error) {
+	repo, err := s.getRepo(ctx, tx)
 	if err != nil {
 		return "", err
 	}
@@ -409,12 +439,8 @@ func (e *Engine) computeActionKey(ctx context.Context, tx pgx.Tx, run *cistore.R
 	for _, o := range sp.Outputs {
 		in.Outputs[o.Name] = o.Path
 	}
-	byKey := map[string]*cistore.Job{}
-	for _, x := range jobs {
-		byKey[x.JobKey] = x
-	}
 	for _, f := range sp.Fetch {
-		up := byKey[f.JobKey]
+		up := s.byKey[f.JobKey]
 		if up == nil || up.ResultManifest == nil {
 			return "", fmt.Errorf("上游 %s 没有结果", f.JobKey)
 		}
