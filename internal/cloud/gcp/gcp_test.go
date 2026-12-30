@@ -158,8 +158,15 @@ func TestConfigAndSanitizeLabel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseTemplateConfig 失败：%v", err)
 	}
-	if tcfg.DiskSizeGB != 50 || tcfg.DiskType != "pd-balanced" || tcfg.EffectiveCacheDiskType() != "pd-balanced" || !tcfg.HasExternalIP() {
+	if tcfg.DiskSizeGB != 50 || tcfg.DiskType != "pd-balanced" || tcfg.EffectiveCacheDiskType() != "pd-balanced" || !tcfg.HasExternalIP() ||
+		tcfg.NetworkTier != NetworkTierStandard || tcfg.EffectiveNetworkTier() != NetworkTierStandard {
 		t.Fatalf("TemplateConfig 默认值异常：%+v", tcfg)
+	}
+	if (TemplateConfig{}).EffectiveNetworkTier() != NetworkTierStandard {
+		t.Fatalf("零值 TemplateConfig.EffectiveNetworkTier() 应返回 STANDARD")
+	}
+	if (TemplateConfig{NetworkTier: " premium "}).EffectiveNetworkTier() != NetworkTierPremium {
+		t.Fatalf("EffectiveNetworkTier() 应去空白并转大写")
 	}
 	if !slices.Equal(tcfg.Zones, []string{"us-central1-a", "us-central1-b"}) {
 		t.Fatalf("Zones 去重保序失败：%v", tcfg.Zones)
@@ -189,6 +196,25 @@ func TestConfigAndSanitizeLabel(t *testing.T) {
 		t.Fatalf("显式 external_ip=false 应生效")
 	}
 
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{`{"machine_type":"e2-standard-4","image":"img","zones":["us-central1-a"],"network_tier":""}`, NetworkTierStandard},
+		{`{"machine_type":"e2-standard-4","image":"img","zones":["us-central1-a"],"network_tier":"  "}`, NetworkTierStandard},
+		{`{"machine_type":"e2-standard-4","image":"img","zones":["us-central1-a"],"network_tier":"standard"}`, NetworkTierStandard},
+		{`{"machine_type":"e2-standard-4","image":"img","zones":["us-central1-a"],"network_tier":"premium"}`, NetworkTierPremium},
+		{`{"machine_type":"e2-standard-4","image":"img","zones":["us-central1-a"],"network_tier":" PREMIUM "}`, NetworkTierPremium},
+	} {
+		got, err := ParseTemplateConfig([]byte(tc.raw))
+		if err != nil {
+			t.Fatalf("ParseTemplateConfig(%s) 失败：%v", tc.raw, err)
+		}
+		if got.NetworkTier != tc.want || got.EffectiveNetworkTier() != tc.want {
+			t.Fatalf("ParseTemplateConfig(%s) NetworkTier=(%q, %q)，期望 %q", tc.raw, got.NetworkTier, got.EffectiveNetworkTier(), tc.want)
+		}
+	}
+
 	for _, bad := range []string{
 		`{}`,
 		`{"machine_type":"e2","image":"img","zones":[]}`,
@@ -198,6 +224,8 @@ func TestConfigAndSanitizeLabel(t *testing.T) {
 		`{"machine_type":"e2","image":"img","zones":["us-central1-a"],"cache_disk_type":"pd ssd"}`,
 		`{"machine_type":"e2","image":"img","zones":["us-central1-a"],"cache_disk_type":"pd\tssd"}`,
 		`{"machine_type":"e2","image":"img","zones":["us-central1-a"],"runner_download_url":"ftp://bad"}`,
+		`{"machine_type":"e2","image":"img","zones":["us-central1-a"],"network_tier":"FAST"}`,
+		`{"machine_type":"e2","image":"img","zones":["us-central1-a"],"network_tier":"standard_plus"}`,
 	} {
 		if _, err := ParseTemplateConfig([]byte(bad)); !cloud.IsKind(err, cloud.ErrInvalidConfig) {
 			t.Errorf("非法模板 %s 应返回 ErrInvalidConfig，实际 %v", bad, err)
@@ -543,6 +571,9 @@ func TestTestConnectionErrorsAndNonSpot(t *testing.T) {
 	}
 	if len(gotPayload.NetworkInterfaces) != 1 || len(gotPayload.NetworkInterfaces[0].AccessConfigs) != 1 {
 		t.Fatalf("默认应配置 External NAT accessConfig：%+v", gotPayload.NetworkInterfaces)
+	}
+	if gotPayload.NetworkInterfaces[0].AccessConfigs[0].NetworkTier != NetworkTierStandard {
+		t.Fatalf("默认 accessConfig.networkTier = %q，期望 %q", gotPayload.NetworkInterfaces[0].AccessConfigs[0].NetworkTier, NetworkTierStandard)
 	}
 }
 
@@ -2033,5 +2064,114 @@ func TestDriverParseTemplateCacheConfig(t *testing.T) {
 				t.Fatalf("ParseTemplateCacheConfig = %+v，期望 DiskType=%q Zones=%v", got, tc.wantType, tc.wantZone)
 			}
 		})
+	}
+}
+
+func TestCreateInstanceNetworkTier(t *testing.T) {
+	t.Parallel()
+
+	_, pemStr := testRSAKey(t)
+	var mu sync.Mutex
+	var rawBodies []map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			fmt.Fprint(w, `{"access_token":"tok","expires_in":3600}`)
+			return
+		}
+		var raw map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			t.Errorf("解码创建请求体失败：%v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		rawBodies = append(rawBodies, raw)
+		mu.Unlock()
+		fmt.Fprint(w, `{"status":"DONE"}`)
+	}))
+	defer srv.Close()
+
+	drv := NewDriver(WithHTTPClient(srv.Client()), WithAPIURL(srv.URL), WithTokenURL(srv.URL+"/token"))
+	p, err := drv.Open([]byte(`{"project_id":"p"}`), testServiceAccountJSON(t, pemStr, "k", srv.URL+"/token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name          string
+		tplJSON       string
+		wantHasAccess bool
+		wantTier      string
+	}{
+		{
+			name:          "省略 network_tier 默认透传 STANDARD",
+			tplJSON:       `{"machine_type":"e2-standard-2","image":"img","zones":["us-central1-a"]}`,
+			wantHasAccess: true,
+			wantTier:      NetworkTierStandard,
+		},
+		{
+			name:          "显式小写 premium 规范并透传 PREMIUM",
+			tplJSON:       `{"machine_type":"e2-standard-2","image":"img","zones":["us-central1-a"],"network_tier":"premium"}`,
+			wantHasAccess: true,
+			wantTier:      NetworkTierPremium,
+		},
+		{
+			name:          "显式大写 PREMIUM 透传 PREMIUM",
+			tplJSON:       `{"machine_type":"e2-standard-2","image":"img","zones":["us-central1-a"],"network_tier":"PREMIUM"}`,
+			wantHasAccess: true,
+			wantTier:      NetworkTierPremium,
+		},
+		{
+			name:          "external_ip=false 不发送 accessConfigs",
+			tplJSON:       `{"machine_type":"e2-standard-2","image":"img","zones":["us-central1-a"],"external_ip":false,"network_tier":"PREMIUM"}`,
+			wantHasAccess: false,
+		},
+	}
+
+	for i, tc := range cases {
+		if _, err := p.CreateInstance(t.Context(), cloud.CreateSpec{
+			Name:           fmt.Sprintf("vm-tier-%d", i),
+			TemplateConfig: json.RawMessage(tc.tplJSON),
+		}); err != nil {
+			t.Fatalf("%s：CreateInstance 失败：%v", tc.name, err)
+		}
+		mu.Lock()
+		body := rawBodies[len(rawBodies)-1]
+		mu.Unlock()
+
+		nics, ok := body["networkInterfaces"].([]any)
+		if !ok || len(nics) != 1 {
+			t.Fatalf("%s：networkInterfaces 异常：%#v", tc.name, body["networkInterfaces"])
+		}
+		nic, ok := nics[0].(map[string]any)
+		if !ok {
+			t.Fatalf("%s：networkInterfaces[0] 类型异常：%#v", tc.name, nics[0])
+		}
+		rawAccess, hasAccess := nic["accessConfigs"]
+		if hasAccess != tc.wantHasAccess {
+			t.Fatalf("%s：hasAccessConfigs = %v，期望 %v（nic=%#v）", tc.name, hasAccess, tc.wantHasAccess, nic)
+		}
+		if !tc.wantHasAccess {
+			continue
+		}
+		acs, ok := rawAccess.([]any)
+		if !ok || len(acs) != 1 {
+			t.Fatalf("%s：accessConfigs 异常：%#v", tc.name, rawAccess)
+		}
+		ac, ok := acs[0].(map[string]any)
+		if !ok {
+			t.Fatalf("%s：accessConfigs[0] 类型异常：%#v", tc.name, acs[0])
+		}
+		if gotTier, _ := ac["networkTier"].(string); gotTier != tc.wantTier {
+			t.Fatalf("%s：accessConfigs[0].networkTier = %q，期望 %q", tc.name, gotTier, tc.wantTier)
+		}
+	}
+
+	if _, err := p.CreateInstance(t.Context(), cloud.CreateSpec{
+		Name:           "vm-tier-invalid",
+		TemplateConfig: json.RawMessage(`{"machine_type":"e2-standard-2","image":"img","zones":["us-central1-a"],"network_tier":"FAST"}`),
+	}); !cloud.IsKind(err, cloud.ErrInvalidConfig) {
+		t.Fatalf("非法 network_tier 应返回 ErrInvalidConfig，实际 %v", err)
 	}
 }
