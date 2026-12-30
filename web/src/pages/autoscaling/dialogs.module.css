@@ -1,0 +1,93 @@
+.dialogBody > * + * {
+  margin-top: 16px;
+}
+
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+
+.formFull {
+  grid-column: 1 / -1;
+}
+
+.advancedSection {
+  border: 1px solid var(--borderColor-default);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+}
+
+.advancedSummary {
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.advancedGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+  padding: 12px;
+  border-top: 1px solid var(--borderColor-muted);
+  background-color: var(--bgColor-default);
+  border-radius: 0 0 6px 6px;
+}
+
+.dialogActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--borderColor-muted);
+}
+
+.inspectorAlerts > * + * {
+  margin-top: 8px;
+}
+
+.inspectorSection {
+  padding: 12px 14px;
+  border: 1px solid var(--borderColor-default);
+  border-radius: 6px;
+}
+
+.inspectorHeading {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fgColor-muted);
+}
+
+.inspectorGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.inspectorGrid > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.inspectorGrid dt {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+.inspectorGrid dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 767px) {
+  .formGrid,
+  .advancedGrid,
+  .inspectorGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

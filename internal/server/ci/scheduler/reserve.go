@@ -212,10 +212,7 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t *NativeTrig
 	if err != nil || len(cands) == 0 {
 		return err
 	}
-	if err := lockRepoQuotas(ctx, tx, cands); err != nil {
-		return err
-	}
-	quotas, err := loadQuotas(ctx, tx, cands)
+	quotas, err := lockAndLoadQuotas(ctx, tx, cands)
 	if err != nil {
 		return err
 	}
@@ -325,14 +322,26 @@ func Replayed(ctx context.Context, q store.Querier, runnerID int64, requestID st
 		return nil, err
 	}
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[claimed])
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	jobIDs := make([]int64, len(list))
+	for i, c := range list {
+		jobIDs[i] = c.JobID
+	}
+	jobs, err := cistore.QueryJobs(ctx, q, `id = ANY($1)`, jobIDs)
 	if err != nil {
 		return nil, err
 	}
+	byID := make(map[int64]*cistore.Job, len(jobs))
+	for _, j := range jobs {
+		byID[j.ID] = j
+	}
 	out := make([]Claim[struct{}], 0, len(list))
 	for _, c := range list {
-		j, err := cistore.GetJob(ctx, q, c.JobID, false)
-		if err != nil {
-			return nil, err
+		j, ok := byID[c.JobID]
+		if !ok {
+			return nil, fmt.Errorf("读取 job %d：%w", c.JobID, pgx.ErrNoRows)
 		}
 		out = append(out, Claim[struct{}]{Job: j, AttemptID: c.AttemptID, Epoch: c.Epoch})
 	}
@@ -352,32 +361,6 @@ func setSkipReasons(ctx context.Context, tx pgx.Tx, skip map[int64]string) error
 		FROM unnest($1::bigint[], $2::text[]) AS u(id, why)
 		WHERE j.id=u.id AND j.last_skip_reason IS DISTINCT FROM u.why`, ids, whys)
 	return err
-}
-
-func lockRepoQuotas(ctx context.Context, tx pgx.Tx, cands []*cistore.Job) error {
-	runIDs := make([]int64, 0, len(cands))
-	var parallelRuns []int64
-	for _, j := range cands {
-		runIDs = append(runIDs, j.RunID)
-		if j.Spec.MaxParallel > 0 {
-			parallelRuns = append(parallelRuns, j.RunID)
-		}
-	}
-	rows, err := tx.Query(ctx, `SELECT DISTINCT r.repo_id FROM runs r JOIN repos p ON p.id=r.repo_id
-		WHERE r.id = ANY($1) AND (p.max_concurrency > 0 OR r.id = ANY($2)) ORDER BY r.repo_id`, runIDs, parallelRuns)
-	if err != nil {
-		return err
-	}
-	repos, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return err
-	}
-	for _, id := range repos {
-		if err := store.LockXact(ctx, tx, RepoQuotaLockKey(id)); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // RepoQuotaLockKey 是仓库配额 advisory lock 的键（与并发组的键 cistore.LockConcurrencyGroup 不会重复）。
@@ -405,7 +388,7 @@ func (q *quotaSnapshot) Counts(j *cistore.Job) (QuotaCounts, error) {
 	return c, nil
 }
 
-func loadQuotas(ctx context.Context, tx pgx.Tx, cands []*cistore.Job) (*quotaSnapshot, error) {
+func lockAndLoadQuotas(ctx context.Context, tx pgx.Tx, cands []*cistore.Job) (*quotaSnapshot, error) {
 	q := &quotaSnapshot{
 		repoOf:   make(map[int64]int64, len(cands)),
 		max:      map[int64]int{},
@@ -415,63 +398,64 @@ func loadQuotas(ctx context.Context, tx pgx.Tx, cands []*cistore.Job) (*quotaSna
 	runIDs := make([]int64, 0, len(cands))
 	seen := make(map[int64]struct{}, len(cands))
 	var parallelRuns []int64
-	var parallelSeen map[int64]struct{}
+	parallelSet := map[int64]bool{}
 	for _, j := range cands {
 		if _, ok := seen[j.RunID]; !ok {
 			seen[j.RunID] = struct{}{}
 			runIDs = append(runIDs, j.RunID)
 		}
-		if j.Spec.MaxParallel > 0 {
-			if parallelSeen == nil {
-				parallelSeen = map[int64]struct{}{}
-			}
-			if _, ok := parallelSeen[j.RunID]; !ok {
-				parallelSeen[j.RunID] = struct{}{}
-				parallelRuns = append(parallelRuns, j.RunID)
-			}
+		if j.Spec.MaxParallel > 0 && !parallelSet[j.RunID] {
+			parallelSet[j.RunID] = true
+			parallelRuns = append(parallelRuns, j.RunID)
 		}
 	}
-	rows, err := tx.Query(ctx, `SELECT id, repo_id FROM runs WHERE id = ANY($1)`, runIDs)
+	rows, err := tx.Query(ctx, `SELECT r.id, r.repo_id, p.max_concurrency
+		FROM runs r JOIN repos p ON p.id=r.repo_id WHERE r.id = ANY($1)`, runIDs)
 	if err != nil {
 		return nil, err
 	}
-	var runID, repoID int64
-	if _, err := pgx.ForEachRow(rows, []any{&runID, &repoID}, func() error {
+	var (
+		runID, repoID int64
+		maxConc       int
+	)
+	repos := make([]int64, 0, len(runIDs))
+	repoSeen := make(map[int64]bool, len(runIDs))
+	lockSeen := map[int64]bool{}
+	var lockRepos []int64
+	if _, err := pgx.ForEachRow(rows, []any{&runID, &repoID, &maxConc}, func() error {
 		q.repoOf[runID] = repoID
+		q.max[repoID] = maxConc
+		if !repoSeen[repoID] {
+			repoSeen[repoID] = true
+			repos = append(repos, repoID)
+		}
+		if (maxConc > 0 || parallelSet[runID]) && !lockSeen[repoID] {
+			lockSeen[repoID] = true
+			lockRepos = append(lockRepos, repoID)
+		}
 		return nil
 	}); err != nil {
 		return nil, err
 	}
-	repos := make([]int64, 0, len(q.repoOf))
-	repoSeen := make(map[int64]struct{}, len(q.repoOf))
-	for _, id := range q.repoOf {
-		if _, ok := repoSeen[id]; !ok {
-			repoSeen[id] = struct{}{}
-			repos = append(repos, id)
+	slices.Sort(lockRepos)
+	for _, id := range lockRepos {
+		if err := store.LockXact(ctx, tx, RepoQuotaLockKey(id)); err != nil {
+			return nil, err
 		}
 	}
-	rows, err = tx.Query(ctx, `SELECT id, max_concurrency FROM repos WHERE id = ANY($1)`, repos)
-	if err != nil {
-		return nil, err
-	}
-	var maxConc int
-	if _, err := pgx.ForEachRow(rows, []any{&repoID, &maxConc}, func() error {
-		q.max[repoID] = maxConc
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	rows, err = tx.Query(ctx, `SELECT r.repo_id, count(*) FROM jobs j JOIN runs r ON r.id=j.run_id
-		WHERE j.state='running' AND r.repo_id = ANY($1) GROUP BY 1`, repos)
-	if err != nil {
-		return nil, err
-	}
-	var n int
-	if _, err := pgx.ForEachRow(rows, []any{&repoID, &n}, func() error {
-		q.running[repoID] = n
-		return nil
-	}); err != nil {
-		return nil, err
+	if len(repos) > 0 {
+		rows, err = tx.Query(ctx, `SELECT r.repo_id, count(*) FROM jobs j JOIN runs r ON r.id=j.run_id
+			WHERE j.state='running' AND r.repo_id = ANY($1) GROUP BY 1`, repos)
+		if err != nil {
+			return nil, err
+		}
+		var n int
+		if _, err := pgx.ForEachRow(rows, []any{&repoID, &n}, func() error {
+			q.running[repoID] = n
+			return nil
+		}); err != nil {
+			return nil, err
+		}
 	}
 	if len(parallelRuns) > 0 {
 		rows, err = tx.Query(ctx, `SELECT run_id, rerun, job_name, count(*) FROM jobs
@@ -479,7 +463,10 @@ func loadQuotas(ctx context.Context, tx pgx.Tx, cands []*cistore.Job) (*quotaSna
 		if err != nil {
 			return nil, err
 		}
-		var k siblingKey
+		var (
+			k siblingKey
+			n int
+		)
 		if _, err := pgx.ForEachRow(rows, []any{&k.runID, &k.rerun, &k.jobName, &n}, func() error {
 			q.siblings[k] = n
 			return nil
