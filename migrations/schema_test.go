@@ -38,7 +38,7 @@ func TestAuditHardeningIndexesAndDroppedColumns(t *testing.T) {
 		}
 	}
 
-	for _, col := range []string{"log_size", "current_step"} {
+	for _, col := range []string{"log_size", "current_step", "managed_pool", "phase"} {
 		var exists bool
 		if err := pool.QueryRow(ctx, `SELECT exists(
 			SELECT 1 FROM information_schema.columns
@@ -214,6 +214,14 @@ func TestStateCheckConstraintsMatchGoEnums(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome)
 		VALUES ($1, 99, 1, 'req-bad', 'unknown')`, jobID); !isPGCode(err, "23514") {
 		t.Fatalf("attempts.outcome 非法值应触发 23514，实际：%v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, runner_name, acquire_request_id)
+		VALUES ($1, 100, NULL, NULL, 'req-no-runner')`, jobID); !isPGCode(err, "23514") {
+		t.Fatalf("attempts_runner_known 约束（runner_id 与 runner_name 均为空）应触发 23514，实际：%v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, runner_name, acquire_request_id)
+		VALUES ($1, 101, NULL, 'deleted-runner', 'req-deleted-runner')`, jobID); err != nil {
+		t.Fatalf("已删除 Runner 保留 runner_name 应满足 attempts_runner_known，写入失败：%v", err)
 	}
 }
 

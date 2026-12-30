@@ -71,8 +71,6 @@ type harnessOpts struct {
 	longPoll time.Duration
 	// github 是 GitHub App 客户端；nil 表示没有配置 GitHub App。
 	github *gh.Client
-	// managed 是托管池的来源（调度核心的测试替身）；nil 表示没有托管池。
-	managed scheduler.ManagedSource
 	// gitcred 是签发登记的配置（配置了 GitHub App 时）。
 	gitcred gitcred.Config
 	// casChunkSize 是下发给 Runner 的 CAS 分片字节上限（0 表示默认）。
@@ -117,7 +115,7 @@ func newHarness(t *testing.T, opts ...func(*harnessOpts)) *harness {
 		engine.Deps{DB: db, CAS: casStore, Outbox: ob, Hub: hub, Log: log, AttemptEnded: ended, ReconcileGitCred: reconcile})
 	master := bytes.Repeat([]byte{7}, secretbox.KeySize)
 	keys := auth.NewKeys([]byte("token-key"), []byte("cas-key"), "admin")
-	sched := scheduler.New(scheduler.Config{LeaseTTL: testLeaseTTL}, scheduler.Deps{DB: db, Engine: eng, Outbox: ob, Managed: o.managed, Log: log})
+	sched := scheduler.New(scheduler.Config{LeaseTTL: testLeaseTTL}, scheduler.Deps{DB: db, Engine: eng, Outbox: ob, Log: log})
 	svc := New(Config{LeaseTTL: testLeaseTTL, AcquireLongPoll: o.longPoll, MasterKey: master, CASChunkSize: o.casChunkSize}, Deps{
 		DB: db, GitHub: o.github, GitCred: reg, CAS: casStore, Keys: keys, Logs: ls, Engine: eng, Scheduler: sched, Hub: hub, Log: log,
 	})

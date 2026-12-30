@@ -899,23 +899,22 @@ func TestRunDuration(t *testing.T) {
 	}
 }
 
-// TestPageJobManagedAttempt：托管池的 attempt 没有 Runner，页面上显示"托管池 <Key>"（attempt 列表和 job 列表），
-// 不显示为已删除的 Runner（PLAN #32.9）。
-func TestPageJobManagedAttempt(t *testing.T) {
+// TestPageJobDeletedRunnerAttempt：Runner 被删除后，历史 attempt 的 runner_id 为 NULL，页面从 attempts.runner_name 回退显示名称。
+func TestPageJobDeletedRunnerAttempt(t *testing.T) {
 	t.Parallel()
 	e := newWebEnv(t)
-	run := e.addRun(runOpts{state: store.RunActive})
-	job := e.addJob(jobOpts{runID: run, state: store.JobRunning})
+	run := e.addRun(runOpts{state: store.RunSucceeded})
+	job := e.addJob(jobOpts{runID: run, state: store.JobSucceeded})
 	var aid int64
-	e.must(e.db.QueryRow(e.ctx, `INSERT INTO attempts (job_id, epoch, managed_pool, phase, acquire_request_id) VALUES ($1, 1, 'gcp-a', 'reserved', '')
-		RETURNING id`, job).Scan(&aid))
+	e.must(e.db.QueryRow(e.ctx, `INSERT INTO attempts (job_id, epoch, runner_id, runner_name, acquire_request_id, outcome)
+		VALUES ($1, 1, NULL, 'old-mini', '', 'succeeded') RETURNING id`, job).Scan(&aid))
 	e.exec(`UPDATE jobs SET current_attempt_id=$2, epoch=1, attempt_count=1 WHERE id=$1`, job, aid)
 	p := pageData[jobData](t, e.get(e.bob, "/jobs/"+strconv.FormatInt(job, 10)).Body.String())
 	if expect(t, "尝试", p.Attempts, len(p.Attempts) == 1) {
-		expect(t, "托管的尝试", p.Attempts[0], p.Attempts[0].Runner == "托管池 gcp-a")
+		expect(t, "已删除 Runner 的尝试", p.Attempts[0], p.Attempts[0].Runner == "old-mini")
 	}
 	if expect(t, "job 列表", p.Jobs, len(p.Jobs) == 1) {
-		expect(t, "托管的 job", p.Jobs[0], p.Jobs[0].Runner == "托管池 gcp-a")
+		expect(t, "已删除 Runner 的 job", p.Jobs[0], p.Jobs[0].Runner == "old-mini")
 	}
 }
 

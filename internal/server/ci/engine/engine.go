@@ -82,7 +82,7 @@ func New(cfg Config, d Deps) *Engine {
 
 // AttemptEnded 通知 Deps.AttemptEnded：attemptID 已经结束。调用方在 FinishAttempt 所在的事务提交之后调用（与唤醒相同）：
 // Runner 的 Complete（完成、取消、Runner 判定的超时）由 runnerapi 调用，租约过期、Server 判定的超时由 sweeper 调用。
-// 不经 Runner 执行的 attempt（发布 job、托管池）不签发源码 token，不需要通知。
+// 不经 Runner 执行的发布 job 不签发源码 token，不需要通知。
 func (e *Engine) AttemptEnded(ctx context.Context, attemptID int64) {
 	if e.ended != nil {
 		e.ended(ctx, attemptID)
@@ -556,40 +556,14 @@ func (e *Engine) nextState(j *cistore.Job, res AttemptResult) (store.JobState, s
 	return store.JobFailed, fmt.Sprintf("基础设施错误（%s：%s），已重试 %d 次", res.ErrClass, res.Message, e.cfg.InfraRetryMax)
 }
 
-// 托管 attempt 的结束规则（PLAN #32.6），排在 nextState 的规则之前。
-const (
-	// reasonUnknownSubmit 是托管执行的提交结果未知时 job 的原因。
-	reasonUnknownSubmit = "托管执行的提交结果未知，等待对账（不会自动重新提交）"
-	// reasonManagedEffects 是有副作用的托管 job 已越过预留后遇到基础设施错误时的原因（与已开始 step 的 effects job 相同）。
-	reasonManagedEffects = "有副作用的 job 已提交到托管执行，不自动重试；请确认外部状态后手动重跑"
-)
-
-// finishState 计算 attempt 结束后 job 的状态和原因：托管 attempt 的两条规则在前，之后是 nextState。
-// 返回 store.JobRunning 表示结果未知：attempt 转为 unknown、不结束，job 保持 running（继续占用配额），等待对账（I5）。
-func (e *Engine) finishState(j *cistore.Job, exec cistore.AttemptExec, res AttemptResult) (store.JobState, string) {
-	infra := res.Outcome == store.OutcomeInfraError
-	switch {
-	// 提交中或结果未知的托管执行遇到基础设施错误、失联：远端可能已经在执行，不重排，否则会产生第二个远端执行
-	case infra && exec.Managed() && (exec.Phase == cistore.PhaseSubmitting || exec.Phase == cistore.PhaseUnknown):
-		return store.JobRunning, reasonUnknownSubmit
-	case infra && j.Effects && exec.Submitted():
-		return store.JobFailed, reasonManagedEffects + "（" + res.ErrClass + "：" + res.Message + "）"
-	}
-	return e.nextState(j, res)
-}
+// ErrStale 表示 attempt 已经不是 job 当前的 attempt 或 epoch 已过期。
+var ErrStale = errors.New("attempt 已过期")
 
 // FinishAttempt 处理一次 attempt 的结束（Complete 或租约过期），PLAN #6.1 的 running 行。
 // 调用方应在锁 j 之前用 cistore.LockRunsOfJob 锁住 run（加锁顺序见 cistore.LockRuns），把返回的已锁 run 集合作为
 // lockedRuns 传入，并在事务提交后调用 AttemptEnded。
 func (e *Engine) FinishAttempt(ctx context.Context, tx pgx.Tx, j *cistore.Job, res AttemptResult, lockedRuns []int64) error {
-	exec, err := cistore.GetAttemptExec(ctx, tx, j.CurrentAttemptID)
-	if err != nil {
-		return err
-	}
-	state, reason := e.finishState(j, exec, res)
-	if state == store.JobRunning {
-		return e.markUnknown(ctx, tx, j, reason)
-	}
+	state, reason := e.nextState(j, res)
 	isPublish := j.Kind == workflow.JobKindPublish
 	if j.CurrentAttemptID != nil {
 		// 非 publish 路径额外带上 epoch 条件：晚到的、属于旧 epoch 的结果不能结束当前的 attempt（结果只提交一次，I5）。
@@ -736,28 +710,8 @@ func (e *Engine) cancelJob(ctx context.Context, tx pgx.Tx, j *cistore.Job, reaso
 		if j.CancelRequested {
 			return nil
 		}
-		exec, err := cistore.GetAttemptExec(ctx, tx, j.CurrentAttemptID)
-		if err != nil {
-			return err
-		}
-		if exec.Managed() && exec.Phase == cistore.PhaseReserved {
-			// 预留还没有发出任何外部调用：直接撤销并置为 cancelled，不等确认（PLAN #32.6）。
-			// 与 Provider 的提交并发、预留已经推进到 submitting 时 cancelReserved 返回 ErrStale：不能当作没发出去，
-			// 退回下面的 cancel_requested，由 Provider 确认远端结束。
-			switch err := e.cancelReserved(ctx, tx, j, reason); {
-			case err == nil:
-				return nil
-			case !errors.Is(err, ErrStale):
-				return err
-			}
-		}
-		// Native 由 Runner 确认（不确认时靠租约过期兜底）；已提交的托管执行由 Provider 确认远端结束
-		wait := "（等待 Runner 确认）"
-		if exec.Managed() {
-			wait = "（等待托管执行确认结束）"
-		}
 		if _, err := tx.Exec(ctx, `UPDATE jobs SET cancel_requested=true, cancel_reason=$2, reason=$3 WHERE id=$1`,
-			j.ID, reason, reason.Text()+wait); err != nil {
+			j.ID, reason, reason.Text()+"（等待 Runner 确认）"); err != nil {
 			return err
 		}
 		r := string(reason)

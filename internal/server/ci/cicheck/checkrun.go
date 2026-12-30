@@ -215,8 +215,7 @@ func (s *Syncer) syncJobCheck(ctx context.Context, jobID int64) error {
 	title, summary := s.jobSummary(j)
 	cr.Output = &gh.CheckRunOutput{Title: title, Summary: summary}
 	switch {
-	case j.State.Queued() || notStarted(j):
-		// 已预留到托管池、还没有开始执行的 job 也是 queued：不显示为已在机器上运行（PLAN #32.6）
+	case j.State.Queued():
 		cr.Status = gh.CheckStatusQueued
 	case j.State == store.JobRunning:
 		cr.Status = gh.CheckStatusInProgress
@@ -235,11 +234,8 @@ func (s *Syncer) jobSummary(j *cistore.Job) (string, string) {
 	reason := deref(j.Reason)
 	var b strings.Builder
 	title := j.State.Title()
-	switch {
-	case j.State == store.JobSucceeded && j.CachedFrom != nil:
+	if j.State == store.JobSucceeded && j.CachedFrom != nil {
 		title = "成功（命中缓存）"
-	case notStarted(j):
-		title = titleNotStarted
 	}
 	if reason != "" {
 		b.WriteString(reason + "\n\n")
@@ -313,13 +309,6 @@ func (s *Syncer) syncRunCheck(ctx context.Context, runID int64, rerun int) error
 		return err
 	})
 }
-
-// titleNotStarted 是已预留、还没有开始执行的 job 的 Check Run 标题。
-const titleNotStarted = "已预留，等待开始执行"
-
-// notStarted 判断 job 处于 running 但还没有开始执行（托管执行已预留、已提交或在外部排队，jobs.started_at 为空，PLAN #32.6）。
-// Native 领取时写 started_at，所以 Native 的 running 总是已开始。
-func notStarted(j *cistore.Job) bool { return j.State == store.JobRunning && j.StartedAt == nil }
 
 // jobsStarted 判断是否有 job 已经开始执行（正在执行，或执行过后结束）。
 func jobsStarted(jobs []*cistore.Job) bool {

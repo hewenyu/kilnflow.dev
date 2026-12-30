@@ -15,7 +15,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
-// 排队顺序（PLAN #14.2）：同 priority 内先提交的 run 先，后继 job 继承 run 的提交时间；重跑按重跑的时间；基础设施重试、撤销预留
+// 排队顺序（PLAN #14.2）：同 priority 内先提交的 run 先，后继 job 继承 run 的提交时间；重跑按重跑的时间；基础设施重试
 // 不改变提交时间；不引入队首阻塞，翻页按同一个排序键。
 
 // oneSlot 是只能同时执行一个 job 的 Runner（issue 中的 linux/arm64 机器）。
@@ -153,12 +153,10 @@ func TestRerunQueuesAtRerunTime(t *testing.T) {
 	h.acquireOne(runner, rerun, "然后是重跑")
 }
 
-// TestRequeueKeepsSubmission：基础设施重试（FinishAttempt 回到 pending，queued_at 更新）和撤销托管预留（Release）后，job
-// 仍排在更晚提交的 run 前面。
+// TestRequeueKeepsSubmission：基础设施重试（FinishAttempt 回到 pending，queued_at 更新）后，job 仍排在更晚提交的 run 前面。
 func TestRequeueKeepsSubmission(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.pools.set(pool(testPoolKey, 1))
 	runner := h.addNative(oneSlot)
 	repo := h.addRepo(0)
 	base := time.Now().Add(-time.Hour)
@@ -173,15 +171,6 @@ func TestRequeueKeepsSubmission(t *testing.T) {
 		t.Fatalf("基础设施重试后应回到 pending，queued_at 晚于后提交的 job：%+v", s)
 	}
 	h.acquireOne(runner, early, "基础设施重试后仍先于更晚提交的 run")
-
-	// 撤销托管预留：同样不退到更晚的 run 之后
-	h.succeed(early)
-	again := h.addJob(h.addRun(repo), submittedAt(base), func(j *jobRow) { j.spec.CPU = 2 })
-	if got := claimedIDs(h.reserveManaged(testPoolKey, 1, nil)); !slices.Equal(got, []int64{again}) {
-		t.Fatalf("托管应预留早提交的 job %d：%v", again, got)
-	}
-	h.requeue(again, func(tx pgx.Tx, j *cistore.Job, _ []int64) error { return h.eng.Release(h.ctx, tx, j, "池被停用") })
-	h.acquireOne(runner, again, "撤销预留后仍先于更晚提交的 run")
 }
 
 // requeue 在加锁的事务中对 running 的 job 执行 f（让它回到 pending）。
@@ -299,7 +288,7 @@ func TestPagingByQueueKey(t *testing.T) {
 	cur = nil
 	for pages := range 5 {
 		tr.RequestID = fmt.Sprintf("req-page-%d", pages)
-		res, err := Reserve(h.ctx, h.r, Trigger{Native: &tr}, cur, noPrepare)
+		res, err := Reserve(h.ctx, h.r, &tr, cur, noPrepare)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -607,7 +607,7 @@ func TestStorePurgeRetention(t *testing.T) {
 			VALUES ('normal', $1, $2, $2, $2, '{}', 'linux/amd64', 'oci', $3, 1) RETURNING id`, runID, key, jobState).Scan(&jobID); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.QueryRow(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, phase, acquire_request_id) VALUES ($1, 1, $2, 'running', '') RETURNING id`, jobID, runnerID).Scan(&attID); err != nil {
+		if err := db.QueryRow(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id) VALUES ($1, 1, $2, '') RETURNING id`, jobID, runnerID).Scan(&attID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(ctx, `UPDATE jobs SET current_attempt_id=$2 WHERE id=$1`, jobID, attID); err != nil {
