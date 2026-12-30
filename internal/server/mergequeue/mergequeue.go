@@ -45,6 +45,9 @@ const (
 // sweepInterval 是兜底检查的间隔：队列非空的仓库每隔这么久检查一次（处理超时和丢失的 webhook）。
 const sweepInterval = 5 * time.Minute
 
+// prPlanRetention 是 pr_plans 的最低保留期限：保留至少 30 天，避免打开多日的 PR 入队时被误判未规划。
+const prPlanRetention = 30 * 24 * time.Hour
+
 // auditActor 是审计日志中合并队列自己的操作者。
 const auditActor = "mergequeue"
 
@@ -309,4 +312,25 @@ func (s *Service) sweep(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Purge 按 C10 清理过期的 pr_plans 记录（至少保留 30 天，并跳过仍在排队中的 PR）。
+func (s *Service) Purge(ctx context.Context, cutoff time.Time) (map[string]int64, error) {
+	prCutoff := s.now().Add(-prPlanRetention)
+	if cutoff.Before(prCutoff) {
+		prCutoff = cutoff
+	}
+	tag, err := s.db.Exec(ctx, `DELETE FROM pr_plans p
+		WHERE p.planned_at < $1
+		  AND NOT EXISTS (
+			  SELECT 1 FROM merge_queue q
+			  WHERE q.repo_id = p.repo_id AND q.pr_number = p.pr_number AND q.state = 'queued'
+		  )`, prCutoff)
+	if err != nil {
+		return nil, fmt.Errorf("清理过期 pr_plans：%w", err)
+	}
+	if n := tag.RowsAffected(); n > 0 {
+		return map[string]int64{"pr_plans": n}, nil
+	}
+	return nil, nil
 }
