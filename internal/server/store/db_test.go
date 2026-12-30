@@ -215,7 +215,8 @@ func TestQueriesReportDatabaseErrors(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-			return MarkInstallationDeleted(ctx, tx, InstallationMeta{ID: 1})
+			_, err = MarkInstallationDeleted(ctx, tx, InstallationMeta{ID: 1})
+			return err
 		},
 		"DeactivateInstallation": func() error {
 			tx, err := db.Begin(t.Context())
@@ -223,7 +224,8 @@ func TestQueriesReportDatabaseErrors(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-			return DeactivateInstallation(ctx, tx, 1)
+			_, err = DeactivateInstallation(ctx, tx, 1)
+			return err
 		},
 		"RepoStates": func() error {
 			_, err := RepoStates(ctx, db, []int64{1})

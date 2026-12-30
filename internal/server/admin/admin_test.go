@@ -629,8 +629,10 @@ func TestService_RetryOutbox(t *testing.T) {
 	e.wantAudit("outbox.retry", testActor, map[string]any{"id": id})
 
 	wantCode(t, "记录不存在", e.svc.RetryOutbox(e.ctx, id+100, testActor), connect.CodeNotFound)
+	doneID := e.addOutbox("checkrun:job:2", store.OutboxDone, 0)
+	wantCode(t, "已完成记录不可重试", e.svc.RetryOutbox(e.ctx, doneID, testActor), connect.CodeFailedPrecondition)
 	if len(e.audits("outbox.retry")) != 1 {
-		t.Errorf("记录不存在时不应写审计日志")
+		t.Errorf("记录不存在或已完成时不应写审计日志")
 	}
 }
 

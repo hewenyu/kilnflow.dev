@@ -94,7 +94,7 @@
 
 * **部分索引字面量约定**：`jobs_pending`、`jobs_leased`、`runs_concurrency` 等部分索引条件为字面量，查询 SQL 中的状态值必须写字面量而非 `$1` 参数，否则无法命中索引。
 * **按 commit 索引**：`runs` 永久保留，建立 `(repo_id, sha)` 索引（`runs_repo_sha`），防止历史增长拖慢 PR 查验。
-* **单实例现状**：进程内唤醒使用 `notify.Hub`（未用 Postgres `LISTEN/NOTIFY`）；生产注册 9 个后台循环（`ingest`、`outbox`、`engine-sweeper`、`publish`、`reconcile`、`retention`、`autoscale`、`mergequeue`、`autotag`），其中合并队列、自动打 tag 使用仓库级 advisory lock，弹性伸缩控制器 `ci/autoscale` 使用全局 advisory lock（`kiln:ci-autoscale`）。
+* **单实例现状**：进程内唤醒使用 `notify.Hub`（未用 Postgres `LISTEN/NOTIFY`）；生产注册 9 个后台循环（`ingest`、`outbox`、`engine-sweeper`、`publish`、`reconcile`、`retention`、`autoscale`、`mergequeue`、`autotag`），其中 `outbox` 在单实例内按 `kind` 分车道有限并发投递并以内存集合去重在途记录（`mergequeue.repo`/`autotag.repo` 允许多仓库并行，其余类型单车道保同 installation 限流首次探测），合并队列、自动打 tag 使用仓库级 advisory lock，弹性伸缩控制器 `ci/autoscale` 使用全局 advisory lock（`kiln:ci-autoscale`）。
 
 
 ---

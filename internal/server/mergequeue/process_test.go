@@ -1235,3 +1235,130 @@ func TestSingleConnectionPool(t *testing.T) {
 	}
 	h.wantState(8, StateRemoved, "仓库已停用")
 }
+
+// TestRemoveWithPeerBranchFailurePreservesOutboxBackoff（F07）：同一轮处理中，一个 PR 因新 commit 出队并记录自动入队候选，
+// 另一条目标分支发生暂时失败时，Process 不重入队 outbox（保留既有退避和 updated_at）；下一轮重试后自动入队新 head 并合并。
+func TestRemoveWithPeerBranchFailurePreservesOutboxBackoff(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.commit(map[string]string{".kiln/merge.yml": "branches: [main, dev]\nauto: true\nrequired: [ci, lint]\n"}, "开启多分支和 auto")
+	h.targetBranch("dev")
+
+	// PR #7 指向 main：入队后用户推送新 head，验证已通过
+	h1 := h.branch("feature-main")
+	h.openPR(7, "feature-main", h1)
+	h.git("checkout", "-q", "feature-main")
+	h2 := h.commit(map[string]string{"more.txt": "2\n"}, "新的 commit")
+	h.git("checkout", "-q", "main")
+	h.fake.UpdatePull(h.repo, 7, func(p *fakegithub.Pull) { p.HeadSHA = h2 })
+	h.autoRuns(7, h2, store.RunSucceeded, store.RunSucceeded)
+
+	// PR #8 指向 dev：合并时返回 502（本轮失败）
+	d8 := h.branchFrom("feature-dev", "dev")
+	h.openPRBase(8, "feature-dev", d8, "dev")
+	h.autoRunsBase(8, d8, "dev", store.RunSucceeded, store.RunSucceeded)
+	h.fake.SetFault("PUT /repos/alice/demo/pulls/8/merge", fakegithub.Fault{Status: http.StatusBadGateway})
+
+	// 预先将 mergequeue outbox 置为退避状态
+	future := time.Now().Add(20 * time.Minute)
+	h.exec(`UPDATE outbox SET state='pending', attempts=3, last_error='prev', next_attempt_at=$1, updated_at=now()-interval '5 minutes' WHERE kind=$2`,
+		future, mqevents.KindMergeQueue)
+	var beforeUpdated time.Time
+	if err := h.db.QueryRow(h.ctx, `SELECT updated_at FROM outbox WHERE kind=$1`, mqevents.KindMergeQueue).Scan(&beforeUpdated); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.svc.Process(h.ctx, repoID); err == nil {
+		t.Fatal("dev 分支合并 502 时 Process 应返回错误")
+	}
+
+	// outbox 退避未被自入队破坏
+	var attempts int
+	var lastErr string
+	var nextAt, afterUpdated time.Time
+	if err := h.db.QueryRow(h.ctx, `SELECT attempts, coalesce(last_error,''), next_attempt_at, updated_at FROM outbox WHERE kind=$1`,
+		mqevents.KindMergeQueue).Scan(&attempts, &lastErr, &nextAt, &afterUpdated); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 3 || lastErr != "prev" || nextAt.Before(future.Add(-2*time.Second)) || !afterUpdated.Equal(beforeUpdated) {
+		t.Fatalf("失败路径不应碰 outbox 退避：attempts=%d last_error=%q next=%s updated=%s (before %s)",
+			attempts, lastErr, nextAt, afterUpdated, beforeUpdated)
+	}
+	// 候选已持久化，下一轮重试自动入队新 head 并合并
+	if got := h.candidates(); !slices.Equal(got, []int{7}) {
+		t.Fatalf("PR #7 候选应保留：%v", got)
+	}
+	h.process()
+	e := h.wantState(7, StateMerged, "")
+	if e.HeadSHA != h2 || e.EnqueuedBy != AutoActor {
+		t.Fatalf("下一轮重试后新 head 应自动入队并合并：%+v", e)
+	}
+}
+
+// TestReleaseSenderAttribution（F43）：验证 webhook（github:<login>）、Dashboard/CLI 裸登录名、未绑定 admin、
+// auto、空串和 Bot 入队时对人类作者与 Bot 作者 PR 的 auto_tags.merged_by / sender_is_bot 归因。
+func TestReleaseSenderAttribution(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		enqueuedBy string
+		author     string
+		wantSender string
+		wantBot    bool
+	}{
+		{"webhook 人类入队（人类 PR）", "github:alice", "bob", "alice", false},
+		{"webhook 人类入队（Bot PR）", "github:alice", "renovate[bot]", "alice", false},
+		{"Dashboard/CLI 裸登录名（人类 PR）", "alice", "bob", "alice", false},
+		{"Dashboard/CLI 裸登录名（Bot PR）", "alice", "renovate[bot]", "alice", false},
+		{"未绑定 admin（人类 PR）", "admin", "bob", "admin", false},
+		{"未绑定 admin（Bot PR）", "admin", "renovate[bot]", "admin", false},
+		{"自动入队（人类 PR）", AutoActor, "bob", "bob", false},
+		{"自动入队（Bot PR）", AutoActor, "renovate[bot]", "renovate[bot]", true},
+		{"空操作者（人类 PR）", "", "bob", "bob", false},
+		{"空操作者（Bot PR）", "", "renovate[bot]", "renovate[bot]", true},
+		{"App bot 入队（人类 PR）", "github:kiln-test[bot]", "bob", "bob", false},
+		{"App bot 入队（Bot PR）", "github:kiln-test[bot]", "renovate[bot]", "renovate[bot]", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			head := h.branch("feature")
+			h.fake.SetPull(h.repo, fakegithub.Pull{
+				Number: 7, Title: "PR", HeadRef: "feature", HeadSHA: head, Author: tc.author, Labels: []string{Label},
+			})
+			if _, err := h.svc.Enqueue(h.ctx, repoID, 7, head, "main", tc.enqueuedBy); err != nil {
+				t.Fatal(err)
+			}
+			h.verified(7, head, store.RunSucceeded)
+			h.process()
+			e := h.wantState(7, StateMerged, "")
+
+			var mergedBy string
+			var senderIsBot bool
+			if err := h.db.QueryRow(h.ctx, `SELECT merged_by, sender_is_bot FROM auto_tags WHERE repo_id=$1 AND sha=$2`,
+				repoID, e.MergeSHA).Scan(&mergedBy, &senderIsBot); err != nil {
+				t.Fatal(err)
+			}
+			if mergedBy != tc.wantSender || senderIsBot != tc.wantBot {
+				t.Fatalf("merged_by=%q sender_is_bot=%v，期望 %q %v", mergedBy, senderIsBot, tc.wantSender, tc.wantBot)
+			}
+		})
+	}
+}
+
+// TestNoteParamsIgnoresLegacyJSONBKeys（F50）：删除历史死字段 From/WorkItem 后，含旧 JSONB 键的历史行仍可无错扫描。
+func TestNoteParamsIgnoresLegacyJSONBKeys(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.exec(`INSERT INTO merge_queue (repo_id, pr_number, state, head_sha, enqueued_by, reason_code, reason_params, finished_at)
+		VALUES ($1, 77, 'removed', 'deadbeef', 'auto', $2, '{"branch":"main","from":"dev","work_item":42}'::jsonb, now())`,
+		repoID, ReasonBranchNotAllowed)
+	e, err := Latest(h.ctx, h.db, repoID, 77)
+	if err != nil {
+		t.Fatalf("扫描含旧 JSONB 键的记录失败：%v", err)
+	}
+	if e == nil || e.ReasonNote.Params.Branch != "main" {
+		t.Fatalf("扫描结果 = %+v，期望 Branch=main", e)
+	}
+}
