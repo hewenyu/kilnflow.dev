@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -454,12 +455,12 @@ func (u *Upgrader) handle(ctx context.Context, d *runnerv1.UpgradeDirective) boo
 	case u.boot != nil && u.boot.failedAt(d.Version, d.Generation):
 		return false // 失败过（回滚、integrity 不符），等管理员重试
 	}
-	// 复用之前下载好的包时也按本轮指令的 generation 写 trial：回滚后的失败记录要挡住这一轮（U3），否则管理员
-	// 改了目标（generation+1）又指定回同一版本时，回滚后会被同一条指令再试一次
-	u.target, u.targetGen = d.Version, d.Generation
 	if d.Generation <= u.failedGen {
 		return false // 这一轮已经失败（上报的 failed 结束请求）；管理员重新请求（更大的 generation）立即执行
 	}
+	// 复用之前下载好的包时也按本轮指令的 generation 写 trial：回滚后的失败记录要挡住这一轮（U3），否则管理员
+	// 改了目标（generation+1）又指定回同一版本时，回滚后会被同一条指令再试一次
+	u.target, u.targetGen = d.Version, d.Generation
 	if u.ready == d.Version {
 		if !u.launched {
 			u.set(upgrade.StateManual, d.Version, "没有经过启动器运行（前台 run 或旧的服务），需要手动升级或重新执行 service install")
@@ -586,13 +587,53 @@ func (u *Upgrader) prepare(ctx context.Context, version, registry string) error 
 	// 其他进程可能已经装好了同一个版本：直接用它的，不删除、不覆盖（正在运行的进程可能正在执行它）
 	if err := u.checkVersion(ctx, u.l.programIn(final), version); err == nil {
 		return nil
+	} else if _, statErr := os.Stat(final); statErr == nil {
+		if ctx.Err() != nil {
+			return errors.Join(err, ctx.Err())
+		}
+		protected, perr := u.isProtectedVersionLocked(version)
+		if perr != nil {
+			return fmt.Errorf("读取启动状态失败，拒绝替换既有目录 %s：%w", version, perr)
+		}
+		if protected {
+			return fmt.Errorf("版本 %s 处于在用或可回滚状态，拒绝删除既有目录：%w", version, err)
+		}
+		backup := filepath.Join(u.l.tmpDir(), fmt.Sprintf("backup-%s-%d", version, time.Now().UnixNano()))
+		if rerr := renameWithRetry(ctx, final, backup); rerr != nil {
+			return rerr
+		}
+		if rerr := renameWithRetry(ctx, staging, final); rerr != nil {
+			_ = os.Rename(backup, final)
+			return rerr
+		}
+		_ = os.RemoveAll(backup)
+		installed = true
+		return syncDir(u.l.versionsRoot())
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		return statErr
 	}
-	_ = os.RemoveAll(final)
 	if err := renameWithRetry(ctx, staging, final); err != nil {
 		return err
 	}
 	installed = true
 	return syncDir(u.l.versionsRoot())
+}
+
+func (u *Upgrader) isProtectedVersionLocked(version string) (bool, error) {
+	if version == u.version {
+		return true, nil
+	}
+	st, err := u.l.load()
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && !u.l.installed() {
+			return false, nil
+		}
+		return false, err
+	}
+	if st.Current == version || st.Previous == version || (st.Trial != nil && st.Trial.Version == version) {
+		return true, nil
+	}
+	return false, nil
 }
 
 func renameWithRetry(ctx context.Context, src, dst string) error {
@@ -622,13 +663,22 @@ func (u *Upgrader) resolve(ctx context.Context, version, registry string) (*npm.
 		return nil, fmt.Errorf("%s 上没有 %s", registry, u.pkg)
 	}
 	v, ok := doc.Versions[version]
-	switch {
-	case !ok:
+	if !ok {
 		return nil, fmt.Errorf("%s 上没有 %s@%s", registry, u.pkg, version)
-	case !strings.HasPrefix(v.Dist.Integrity, "sha512-"):
+	}
+	if !strings.HasPrefix(v.Dist.Integrity, "sha512-") {
 		return nil, fmt.Errorf("%s@%s 的 integrity %q 不是 sha512", u.pkg, version, v.Dist.Integrity)
-	case !strings.HasPrefix(v.Dist.Tarball, "https://") && !strings.HasPrefix(v.Dist.Tarball, "http://"):
+	}
+	regURL, err := url.Parse(registry)
+	if err != nil {
+		return nil, fmt.Errorf("registry 地址 %q 无效：%w", registry, err)
+	}
+	tbURL, err := url.Parse(v.Dist.Tarball)
+	if err != nil || tbURL.Hostname() == "" || (!strings.EqualFold(tbURL.Scheme, "https") && !strings.EqualFold(tbURL.Scheme, "http")) {
 		return nil, fmt.Errorf("%s@%s 的下载地址 %q 无效", u.pkg, version, v.Dist.Tarball)
+	}
+	if strings.EqualFold(regURL.Scheme, "https") && !strings.EqualFold(tbURL.Scheme, "https") {
+		return nil, fmt.Errorf("%s@%s 的下载地址 %q 拒绝从 HTTPS registry 降级到明文 HTTP", u.pkg, version, v.Dist.Tarball)
 	}
 	return &v.Dist, nil
 }

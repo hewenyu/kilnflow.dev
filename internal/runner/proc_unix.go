@@ -81,13 +81,12 @@ func runStepCmd(ctx context.Context, argv []string, dir string, env []string, ou
 		return func() { _ = syscall.Kill(-pgid, sig) }
 	}
 	werr := waitCmd(ctx, cmd, hostStopGrace, signalGroup(syscall.SIGTERM), signalGroup(syscall.SIGKILL))
-	signalGroup(syscall.SIGKILL)()
 	if ctx.Err() != nil {
 		return -1, ctx.Err()
 	}
 	code, err := exitStatus(werr)
 	if errors.Is(err, exec.ErrWaitDelay) {
-		fmt.Fprintln(out, "（step 已退出，但仍有后台进程占用输出，已结束这些进程）")
+		fmt.Fprintln(out, "（step 已退出，但仍有后台进程占用输出，已关闭输出管道）")
 		return 0, nil
 	}
 	return code, err

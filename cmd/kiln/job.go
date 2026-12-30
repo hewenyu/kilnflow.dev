@@ -29,7 +29,10 @@ const jobUsage = `用法：kiln job <ID | 子命令> [参数] [--json]
 `
 
 func (a *app) jobCmd(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	switch sub {
 	case "":
 		if a.jsonOutput {

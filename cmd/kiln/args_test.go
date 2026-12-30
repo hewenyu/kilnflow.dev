@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 )
 
 func TestParse(t *testing.T) {
@@ -166,12 +168,104 @@ func TestMultiFlag(t *testing.T) {
 
 func TestSplitSub(t *testing.T) {
 	t.Parallel()
-	if sub, rest := splitSub(nil); sub != "" || rest != nil {
-		t.Errorf("splitSub(nil) = %q, %q", sub, rest)
+	a := &app{}
+	if sub, rest, err := a.splitSub(nil); err != nil || sub != "" || rest != nil {
+		t.Errorf("splitSub(nil) = %q, %q, %v", sub, rest, err)
 	}
-	if sub, rest := splitSub([]string{"set", "A", "B"}); sub != "set" || !slices.Equal(rest, []string{"A", "B"}) {
-		t.Errorf("splitSub() = %q, %q", sub, rest)
+	if sub, rest, err := a.splitSub([]string{"set", "A", "B"}); err != nil || sub != "set" || !slices.Equal(rest, []string{"A", "B"}) {
+		t.Errorf("splitSub() = %q, %q, %v", sub, rest, err)
 	}
+	a = &app{}
+	if sub, rest, err := a.splitSub([]string{"--json", "status", "extra"}); err != nil || !a.jsonOutput || sub != "status" || !slices.Equal(rest, []string{"extra"}) {
+		t.Errorf("splitSub(--json) = %q, %q, json=%v, err=%v", sub, rest, a.jsonOutput, err)
+	}
+	a = &app{}
+	if sub, rest, err := a.splitSub([]string{"--json"}); err != nil || !a.jsonOutput || sub != "" || rest != nil {
+		t.Errorf("splitSub(仅 --json) = %q, %q, json=%v, err=%v", sub, rest, a.jsonOutput, err)
+	}
+}
+
+func TestJSONFlagDoesNotSwallowFlagValue(t *testing.T) {
+	t.Run("runs --workflow --json 不吞值型 flag 参数", func(t *testing.T) {
+		cfg, f, _ := loggedIn(t)
+		f.reply("ListRuns", &apiv1.ListRunsResponse{})
+		got := runApp(t, cfg, "", "runs", "--workflow", "--json")
+		if got.code != exitOK {
+			t.Fatalf("code=%d stderr=%q stdout=%q", got.code, got.stderr, got.stdout)
+		}
+		reqs := f.requests("ListRuns")
+		if len(reqs) != 1 {
+			t.Fatalf("ListRuns 调用次数 = %d，期望 1", len(reqs))
+		}
+		reqMsg, ok := reqs[0].(*apiv1.ListRunsRequest)
+		if !ok || reqMsg.Workflow != "--json" {
+			t.Fatalf("ListRunsRequest = %+v，期望 Workflow == \"--json\"", reqMsg)
+		}
+		if strings.HasPrefix(strings.TrimSpace(got.stdout), "{") {
+			t.Fatalf("未开启 --json 时不应输出 JSON：%q", got.stdout)
+		}
+	})
+
+	t.Run("--json runs --workflow --json 两者并存", func(t *testing.T) {
+		cfg, f, _ := loggedIn(t)
+		f.reply("ListRuns", &apiv1.ListRunsResponse{})
+		got := runApp(t, cfg, "", "--json", "runs", "--workflow", "--json")
+		if got.code != exitOK {
+			t.Fatalf("code=%d stderr=%q stdout=%q", got.code, got.stderr, got.stdout)
+		}
+		reqs := f.requests("ListRuns")
+		if len(reqs) != 1 {
+			t.Fatalf("ListRuns 调用次数 = %d，期望 1", len(reqs))
+		}
+		reqMsg, ok := reqs[0].(*apiv1.ListRunsRequest)
+		if !ok || reqMsg.Workflow != "--json" {
+			t.Fatalf("ListRunsRequest = %+v，期望 Workflow == \"--json\"", reqMsg)
+		}
+		if !strings.HasPrefix(strings.TrimSpace(got.stdout), "{") {
+			t.Fatalf("前导 --json 应输出 JSON：%q", got.stdout)
+		}
+	})
+
+	t.Run("var set --repo o/r -- FOO --json", func(t *testing.T) {
+		cfg, f, _ := loggedIn(t)
+		got := runApp(t, cfg, "", "var", "set", "--repo", "o/r", "--", "FOO", "--json")
+		if got.code != exitOK {
+			t.Fatalf("code=%d stderr=%q stdout=%q", got.code, got.stderr, got.stdout)
+		}
+		reqs := f.requests("SetVariable")
+		if len(reqs) != 1 {
+			t.Fatalf("SetVariable 调用次数 = %d，期望 1", len(reqs))
+		}
+		reqMsg, ok := reqs[0].(*apiv1.SetVariableRequest)
+		if !ok || reqMsg.Name != "FOO" || reqMsg.Value != "--json" {
+			t.Fatalf("SetVariableRequest = %+v，期望 Name=FOO Value=--json", reqMsg)
+		}
+		if strings.HasPrefix(strings.TrimSpace(got.stdout), "{") {
+			t.Fatalf("-- 后的 --json 不应触发 JSON 输出：%q", got.stdout)
+		}
+	})
+
+	t.Run("无 flag 叶子命令支持尾随 --json", func(t *testing.T) {
+		cfg, f, _ := loggedIn(t)
+		f.reply("GetAdminBinding", &apiv1.GetAdminBindingResponse{Bound: false, TokenLogin: true})
+
+		ver := runApp(t, cfg, "", "version", "--json")
+		if ver.code != exitOK || !strings.Contains(ver.stdout, `"version"`) {
+			t.Fatalf("version --json 失败：code=%d out=%q err=%q", ver.code, ver.stdout, ver.stderr)
+		}
+		st := runApp(t, cfg, "", "admin", "status", "--json")
+		if st.code != exitOK || !strings.Contains(st.stdout, `"token_login"`) {
+			t.Fatalf("admin status --json 失败：code=%d out=%q err=%q", st.code, st.stdout, st.stderr)
+		}
+		tl := runApp(t, cfg, "", "admin", "token-login", "on", "--json")
+		if tl.code != exitOK || !strings.Contains(tl.stdout, `"token_login": true`) {
+			t.Fatalf("admin token-login on --json 失败：code=%d out=%q err=%q", tl.code, tl.stdout, tl.stderr)
+		}
+		ub := runApp(t, cfg, "", "admin", "unbind", "--json")
+		if ub.code != exitOK || !strings.Contains(ub.stdout, `"bound": false`) {
+			t.Fatalf("admin unbind --json 失败：code=%d out=%q err=%q", ub.code, ub.stdout, ub.stderr)
+		}
+	})
 }
 
 // 标准输入不是终端（测试中是 strings.Reader 或管道）时不当作终端处理。

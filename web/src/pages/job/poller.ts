@@ -83,6 +83,7 @@ export class LogPoller {
     clearTimeout(this.timer)
     this.timer = undefined
     this.stopped = false
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibility)
     void this.poll()
   }
 

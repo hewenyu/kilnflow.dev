@@ -1703,3 +1703,107 @@ func TestTrialDeadlineCancelsHangingRequest(t *testing.T) {
 		t.Fatal("试用期限到期后认证仍然挂着")
 	}
 }
+
+func TestUpgraderResolveRejectsHTTPSDowngrade(t *testing.T) {
+	t.Parallel()
+	e := newUpEnv(t)
+	u := e.upgraderAt("1.0.0")
+
+	var plainHits atomic.Int32
+	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(plainSrv.Close)
+
+	crossTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(crossTLS.Close)
+
+	var tarballURL string
+	regTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"name":      u.pkg,
+			"dist-tags": map[string]string{"latest": "1.1.0"},
+			"versions": map[string]any{
+				"1.1.0": map[string]any{
+					"version": "1.1.0",
+					"dist": map[string]string{
+						"tarball":   tarballURL,
+						"integrity": "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+					},
+				},
+			},
+		})
+	}))
+	t.Cleanup(regTLS.Close)
+
+	u.client = regTLS.Client()
+	u.npmOpts = []npm.Option{npm.WithHTTPClient(regTLS.Client()), npm.WithRetry(1, time.Millisecond)}
+
+	tarballURL = plainSrv.URL + "/pkg.tgz"
+	if err := u.prepare(t.Context(), "1.1.0", regTLS.URL); err == nil || !strings.Contains(err.Error(), "降级") {
+		t.Fatalf("HTTPS registry 返回 HTTP tarball 应拒绝，实际：%v", err)
+	}
+	if plainHits.Load() != 0 {
+		t.Fatalf("降级被拒后不应向明文地址发起请求：%d 次", plainHits.Load())
+	}
+
+	tarballURL = crossTLS.URL + "/pkg.tgz"
+	dist, err := u.resolve(t.Context(), "1.1.0", regTLS.URL)
+	if err != nil {
+		t.Fatalf("跨主机 HTTPS tarball 应允许，实际：%v", err)
+	}
+	if dist.Tarball != tarballURL {
+		t.Fatalf("dist.Tarball = %q，期望 %q", dist.Tarball, tarballURL)
+	}
+}
+
+func TestUpgraderFailedGenerationDoesNotPolluteTarget(t *testing.T) {
+	t.Parallel()
+	e := newUpEnv(t)
+	u := e.upgraderAt("1.0.0")
+	u.mu.Lock()
+	u.target, u.targetGen = "1.1.0", 2
+	u.failedGen = 1
+	u.mu.Unlock()
+
+	if drain := u.handle(t.Context(), &runnerv1.UpgradeDirective{Version: "1.0.1", Generation: 1}); drain {
+		t.Fatal("已失败的 generation 不应触发 drain")
+	}
+	u.mu.Lock()
+	gotTarget, gotGen := u.target, u.targetGen
+	u.mu.Unlock()
+	if gotTarget != "1.1.0" || gotGen != 2 {
+		t.Fatalf("过期 generation 污染了 target：got=(%q, %d)，期望 (1.1.0, 2)", gotTarget, gotGen)
+	}
+}
+
+func TestUpgraderPrepareProtectsActiveVersionDir(t *testing.T) {
+	t.Parallel()
+	e := newUpEnv(t)
+	e.serve("1.1.0", goodPackage(t, "1.1.0"), 1)
+	installVersion(t, e.l, "1.1.0", 0)
+	if err := e.l.save(&BootState{Current: "1.0.0", Previous: "1.1.0"}); err != nil {
+		t.Fatal(err)
+	}
+
+	u := e.upgraderAt("1.0.0")
+	finalBin := e.l.program("1.1.0")
+	u.runVersion = func(_ context.Context, program string) ([]byte, error) {
+		if program == finalBin {
+			return nil, errors.New("transient check failure")
+		}
+		return []byte("kiln-runner v1.1.0\n"), nil
+	}
+
+	err := u.prepare(t.Context(), "1.1.0", e.srv.URL)
+	if err == nil || !strings.Contains(err.Error(), "拒绝删除既有目录") {
+		t.Fatalf("在用/可回滚版本目录校验瞬时失败时应拒绝删除，实际：%v", err)
+	}
+	if _, statErr := os.Stat(finalBin); statErr != nil {
+		t.Fatalf("受保护版本目录被误删：%v", statErr)
+	}
+}

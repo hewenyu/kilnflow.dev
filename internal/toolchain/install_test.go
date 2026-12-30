@@ -731,3 +731,103 @@ func TestLookup(t *testing.T) {
 		t.Error("损坏的 .kiln-runtime.json 不应命中")
 	}
 }
+
+func TestInstallReinstallsWhenMetaMismatched(t *testing.T) {
+	f := newFakeUpstream(t)
+	rel := registerAll(t, f)
+	ref := Ref{Name: "go", Version: "1.24.4", Platform: "linux/amd64", Digest: rel.goLinux.digest}
+	hex := strings.TrimPrefix(ref.Digest, cas.DigestPrefix)
+
+	cases := []struct {
+		name string
+		meta Meta
+	}{
+		{name: "name 不匹配", meta: Meta{Name: "node", Version: ref.Version, Platform: ref.Platform, Digest: ref.Digest}},
+		{name: "platform 不匹配", meta: Meta{Name: ref.Name, Version: ref.Version, Platform: "darwin/arm64", Digest: ref.Digest}},
+		{name: "version 不匹配", meta: Meta{Name: ref.Name, Version: "1.23.0", Platform: ref.Platform, Digest: ref.Digest}},
+		{name: "digest 不匹配", meta: Meta{Name: ref.Name, Version: ref.Version, Platform: ref.Platform, Digest: cas.Digest([]byte("other"))}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			rtDir := filepath.Join(root, hex)
+			if err := os.MkdirAll(rtDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			b, err := json.Marshal(tc.meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(rtDir, metaFile), string(b))
+
+			beforeHits := f.hitCount(t, rel.goLinux.url)
+			in, err := Install(context.Background(), root, ref)
+			if err != nil {
+				t.Fatalf("Install = %v", err)
+			}
+			if in.Reused {
+				t.Error("元数据不匹配时不应返回 Reused=true")
+			}
+			if got := f.hitCount(t, rel.goLinux.url); got != beforeHits+1 {
+				t.Errorf("应重新下载发行包：before=%d after=%d", beforeHits, got)
+			}
+			onDisk, err := readMeta(rtDir)
+			if err != nil || !validMeta(onDisk, ref) {
+				t.Errorf("重装后元数据未恢复：%+v %v", onDisk, err)
+			}
+		})
+	}
+}
+
+func TestInstallRejectsInvalidVersion(t *testing.T) {
+	f := newFakeUpstream(t)
+	rel := registerAll(t, f)
+	ins := NewInstaller(Sources{}, nil)
+	for _, bad := range []string{"../x", "1.0/a", "1.0?q=1", "1.0#f", `1.0\a`, "1.0 2"} {
+		_, err := ins.Install(context.Background(), t.TempDir(), Ref{
+			Name:     "go",
+			Version:  bad,
+			Platform: "linux/amd64",
+			Digest:   rel.goLinux.digest,
+		})
+		if err == nil || !strings.Contains(err.Error(), "version 无效") {
+			t.Errorf("Install(%q) = %v，期望拒绝非法版本", bad, err)
+		}
+	}
+}
+
+func TestIndexCacheDoesNotBlockCanceledCaller(t *testing.T) {
+	f := newFakeUpstream(t)
+	registerAll(t, f)
+	indexURL := "https://go.dev/dl/?mode=json&include=all"
+	arrived, release := f.holdRequests(t, indexURL)
+	defer release()
+
+	sc, err := defaultInstaller.scopeFor(OfficialResolvedSource("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := &indexCache[goRelease]{url: indexURL}
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := cache.get(context.Background(), sc, false)
+		firstDone <- err
+	}()
+	<-arrived
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = cache.get(ctx, sc, false)
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("并发取消请求应返回上下文错误，实际：%v", err)
+	}
+	if el := time.Since(start); el > 500*time.Millisecond {
+		t.Fatalf("并发请求被慢索引拉取阻塞了 %s", el)
+	}
+	release()
+	if err := <-firstDone; err != nil {
+		t.Fatalf("首个索引请求失败：%v", err)
+	}
+}

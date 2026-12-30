@@ -571,8 +571,15 @@ func TestRunEphemeralEnrollsAndRetires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.UpgradeEnabled() {
-		t.Error("run-ephemeral 应关闭 config.toml 中的自升级")
+	if cfg.Upgrade != nil || !cfg.UpgradeEnabled() {
+		t.Errorf("run-ephemeral 不应向 config.toml 持久化 upgrade = false：Upgrade=%v UpgradeEnabled=%v", cfg.Upgrade, cfg.UpgradeEnabled())
+	}
+	rawCfg, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawCfg), "upgrade = false") {
+		t.Errorf("config.toml 不应被写入 upgrade = false：\n%s", rawCfg)
 	}
 	st, err := cfg.LoadState()
 	if err != nil {

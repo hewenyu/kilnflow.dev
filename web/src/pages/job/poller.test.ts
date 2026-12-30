@@ -259,4 +259,24 @@ describe('LogPoller', () => {
     expect(t.statuses).toEqual([])
     expect(t.fetchFn).toHaveBeenCalledTimes(1)
   })
+
+  it('4xx 停止后在隐藏页签触发 retryNow，切回可见后自动恢复轮询并读取日志', async () => {
+    const t = setup([new Response('', { status: 400 }), logRes('recovered\n', { next: 10, finished: true, terminal: true, state: 'succeeded' }), logRes('', { next: 10, finished: true, terminal: true, state: 'succeeded' })])
+    t.p.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(last(t.statuses)).toEqual({ kind: 'failed', status: 400 })
+    expect(t.fetchFn).toHaveBeenCalledTimes(1)
+
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+    t.p.retryNow()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.fetchFn).toHaveBeenCalledTimes(1)
+
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.fetchFn).toHaveBeenCalledTimes(3)
+    expect(t.text()).toBe('recovered\n')
+    expect(last(t.statuses)).toEqual({ kind: 'complete' })
+  })
 })

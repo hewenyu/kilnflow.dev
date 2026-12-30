@@ -402,6 +402,7 @@ func TestExpandExecutorErrors(t *testing.T) {
 		{"Windows 不支持 container", "{ runs-on: windows/amd64, container: 'docker.io/library/debian@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', steps: [{run: x}] }", "job a：container 只能用于 linux/* 平台（当前 runs-on 为 windows/amd64）"},
 		{"runs-on 表达式出错", "{ runs-on: '${{ nope }}', steps: [{run: x}] }", "job a：runs-on：表达式"},
 		{"表达式展开后的 container 没有 digest", "{ runs-on: linux/arm64, container: '${{ github.ref_name }}', steps: [{run: x}] }", "job a：container 必须用 digest 固定：main"},
+		{"表达式展开后的 vm 没有 digest", "{ strategy: { matrix: { vm: ['macos-15'] } }, runs-on: darwin/arm64, vm: '${{ matrix.vm }}', steps: [{run: x}] }", "vm 必须用 digest 固定：macos-15"},
 		{"多个错误都报告", "{ runs-on: linux/arm64, env: { A: '${{ x }}' }, steps: [{ run: '${{ y }}' }] }", "job a：steps.run：表达式 \"y\""},
 	}
 	for _, c := range cases {

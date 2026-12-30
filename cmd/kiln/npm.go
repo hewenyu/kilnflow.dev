@@ -13,7 +13,10 @@ import (
 // npmCmd 管理账号级 npm 配置（PLAN #27.2）：set（token 从标准输入读取）、list、delete。
 // release.npm 发布到 @<scope>/<name>，registry、scope、token 都来自这里，workflow 中不写凭据。
 func (a *app) npmCmd(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	var account, scope, registry string
 	switch sub {
 	case "set":

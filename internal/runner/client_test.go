@@ -142,6 +142,9 @@ func TestRetry(t *testing.T) {
 			if !errors.Is(err, c.err) || calls != c.calls {
 				t.Errorf("retry = %v，调用 %d 次，期望 %v、%d 次", err, calls, c.err, c.calls)
 			}
+			if c.cancelled && !errors.Is(err, context.Canceled) {
+				t.Errorf("ctx 取消时 retry = %v，期望同时包含 context.Canceled", err)
+			}
 		})
 	}
 	v, err := runnerkit.Retry(t.Context(), 3, func() (string, error) { return "ok", nil })

@@ -820,19 +820,34 @@ func assertNoSecretInAudit(t *testing.T, db *store.DB, secret string) {
 	}
 }
 
-func TestExtractGlobalFlags(t *testing.T) {
+func TestConsumeLeadingJSON(t *testing.T) {
 	t.Parallel()
 
-	jsonMode, rest, err := extractGlobalFlags([]string{"cloud", "status", "--json"})
-	if err != nil || !jsonMode || !slices.Equal(rest, []string{"cloud", "status"}) {
-		t.Fatalf("后置 --json 解析异常：json=%v rest=%v err=%v", jsonMode, rest, err)
+	a := &app{}
+	rest, err := a.consumeLeadingJSON([]string{"--json", "cloud", "status"})
+	if err != nil || !a.jsonOutput || !slices.Equal(rest, []string{"cloud", "status"}) {
+		t.Fatalf("前置 --json 解析异常：json=%v rest=%v err=%v", a.jsonOutput, rest, err)
 	}
-	jsonMode, rest, err = extractGlobalFlags([]string{"--json", "cloud", "status"})
-	if err != nil || !jsonMode || !slices.Equal(rest, []string{"cloud", "status"}) {
-		t.Fatalf("前置 --json 解析异常：json=%v rest=%v err=%v", jsonMode, rest, err)
+	a = &app{}
+	rest, err = a.consumeLeadingJSON([]string{"cloud", "status", "--json"})
+	if err != nil || a.jsonOutput || !slices.Equal(rest, []string{"cloud", "status", "--json"}) {
+		t.Fatalf("非前导 --json 不应在顶层被提前剥离：json=%v rest=%v err=%v", a.jsonOutput, rest, err)
 	}
-	jsonMode, rest, err = extractGlobalFlags([]string{"runs", "--", "--json"})
-	if err != nil || jsonMode || !slices.Equal(rest, []string{"runs", "--", "--json"}) {
-		t.Fatalf("-- 之后不应当作全局 flag：json=%v rest=%v err=%v", jsonMode, rest, err)
+	a = &app{}
+	rest, err = a.consumeLeadingJSON([]string{"runs", "--workflow", "--json"})
+	if err != nil || a.jsonOutput || !slices.Equal(rest, []string{"runs", "--workflow", "--json"}) {
+		t.Fatalf("值型 flag 参数 --json 不应被提前剥离：json=%v rest=%v err=%v", a.jsonOutput, rest, err)
+	}
+
+	cfg := filepath.Join(t.TempDir(), "cli.json")
+	for _, args := range [][]string{
+		{"cloud", "status", "--json"},
+		{"cloud", "--json", "status"},
+		{"job", "--json"},
+	} {
+		got := runApp(t, cfg, "", args...)
+		if got.stderr != "" || !strings.HasPrefix(strings.TrimSpace(got.stdout), "{") {
+			t.Fatalf("args=%v 期望输出结构化 JSON 错误：code=%d stdout=%q stderr=%q", args, got.code, got.stdout, got.stderr)
+		}
 	}
 }

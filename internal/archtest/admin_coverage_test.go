@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -30,6 +31,7 @@ type adminOperationSpec struct {
 	ID            string   `json:"id"`
 	Domain        string   `json:"domain"`
 	Description   string   `json:"description"`
+	CLIOnly       bool     `json:"cli_only,omitempty"`
 	WebRoutes     []string `json:"web_routes"`
 	RPCs          []string `json:"rpcs"`
 	CLI           []string `json:"cli"`
@@ -71,6 +73,11 @@ var allowedTopLevelRoutes = map[string]bool{
 var allowedTopLevelRegistrars = map[string]bool{
 	"s.dashboard.Register": true,
 	"s.oidc.Register":      true,
+}
+
+var allowedRouteConstructors = map[string]bool{
+	"runnerv1connect.NewRunnerServiceHandler": true,
+	"admin.NewHandler":                        true,
 }
 
 func loadAdminCoverageManifest(path string) (*adminCoverageManifest, error) {
@@ -215,30 +222,7 @@ func extractDashboardRoutes(files []*ast.File) (routes []string, runnerOps, upgr
 				continue
 			}
 			foundRegister = true
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok || (sel.Sel.Name != "HandleFunc" && sel.Sel.Name != "Handle") {
-					return true
-				}
-				if len(call.Args) == 0 {
-					dynamicErrs = append(dynamicErrs, "mux."+sel.Sel.Name+" 缺少路由参数")
-					return true
-				}
-				pat, ok := evalStringExpr(call.Args[0], consts)
-				if !ok {
-					dynamicErrs = append(dynamicErrs, fmt.Sprintf("Dashboard.Register 中存在无法静态求值的动态路由表达式（%s）", sel.Sel.Name))
-					return true
-				}
-				if !seen[pat] {
-					seen[pat] = true
-					routes = append(routes, pat)
-				}
-				return true
-			})
+			inspectDashboardRegisterFn(fn, consts, seen, &routes, &dynamicErrs)
 		}
 	}
 	if !foundRegister {
@@ -249,6 +233,185 @@ func extractDashboardRoutes(files []*ast.File) (routes []string, runnerOps, upgr
 	}
 	sort.Strings(routes)
 	return routes, runnerOps, upgradeOps, nil
+}
+
+func inspectDashboardRegisterFn(fn *ast.FuncDecl, consts map[string]string, seen map[string]bool, routes, dynamicErrs *[]string) {
+	muxName := firstParamName(fn.Type.Params)
+	if muxName == "" {
+		*dynamicErrs = append(*dynamicErrs, "Dashboard.Register 缺少命名的 ServeMux 参数")
+		return
+	}
+	allowedMuxIdents := map[*ast.Ident]bool{}
+	inspectUnshadowed(fn.Body, muxName, func(n ast.Node) {
+		inspectDashboardMuxCall(n, muxName, consts, seen, allowedMuxIdents, routes, dynamicErrs)
+	})
+	inspectUnshadowed(fn.Body, muxName, func(n ast.Node) {
+		inspectDashboardMuxAbuse(n, muxName, dynamicErrs)
+	})
+	if hasUnauthorizedIdentRef(fn.Body, muxName, allowedMuxIdents) && len(*dynamicErrs) == 0 {
+		*dynamicErrs = append(*dynamicErrs, fmt.Sprintf("Dashboard.Register 中存在未授权的 %s 引用", muxName))
+	}
+}
+
+func inspectDashboardMuxCall(
+	n ast.Node,
+	muxName string,
+	consts map[string]string,
+	seen map[string]bool,
+	allowedMuxIdents map[*ast.Ident]bool,
+	routes, dynamicErrs *[]string,
+) {
+	call, ok := n.(*ast.CallExpr)
+	if !ok {
+		return
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	recv, ok := sel.X.(*ast.Ident)
+	if !ok || recv.Name != muxName {
+		return
+	}
+	if sel.Sel.Name != "HandleFunc" && sel.Sel.Name != "Handle" {
+		*dynamicErrs = append(*dynamicErrs, fmt.Sprintf("Dashboard.Register 对 %s 调用了未授权方法 %s", muxName, sel.Sel.Name))
+		return
+	}
+	allowedMuxIdents[recv] = true
+	if len(call.Args) == 0 {
+		*dynamicErrs = append(*dynamicErrs, muxName+"."+sel.Sel.Name+" 缺少路由参数")
+		return
+	}
+	pat, ok := evalStringExpr(call.Args[0], consts)
+	if !ok {
+		*dynamicErrs = append(*dynamicErrs, fmt.Sprintf("Dashboard.Register 中存在无法静态求值的动态路由表达式（%s）", sel.Sel.Name))
+		return
+	}
+	if !seen[pat] {
+		seen[pat] = true
+		*routes = append(*routes, pat)
+	}
+}
+
+func inspectDashboardMuxAbuse(n ast.Node, muxName string, dynamicErrs *[]string) {
+	switch node := n.(type) {
+	case *ast.AssignStmt:
+		for _, rhs := range node.Rhs {
+			if exprRefsIdent(rhs, muxName) {
+				*dynamicErrs = append(*dynamicErrs, fmt.Sprintf("Dashboard.Register 禁止将 %s 赋给局部别名", muxName))
+				return
+			}
+		}
+	case *ast.ValueSpec:
+		for _, val := range node.Values {
+			if exprRefsIdent(val, muxName) {
+				*dynamicErrs = append(*dynamicErrs, fmt.Sprintf("Dashboard.Register 禁止将 %s 赋给局部别名", muxName))
+				return
+			}
+		}
+	case *ast.CallExpr:
+		if callUsesIdentArg(node.Args, muxName) {
+			*dynamicErrs = append(*dynamicErrs, fmt.Sprintf("Dashboard.Register 禁止将 %s 传给未白名单 helper（%s）", muxName, exprDotPath(node.Fun)))
+		}
+	}
+}
+
+func firstParamName(params *ast.FieldList) string {
+	if params == nil {
+		return ""
+	}
+	for _, field := range params.List {
+		if len(field.Names) > 0 && field.Names[0].Name != "_" {
+			return field.Names[0].Name
+		}
+	}
+	return ""
+}
+
+func fieldListDeclares(fl *ast.FieldList, name string) bool {
+	if fl == nil {
+		return false
+	}
+	for _, field := range fl.List {
+		for _, id := range field.Names {
+			if id.Name == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func inspectUnshadowed(root ast.Node, name string, visit func(ast.Node)) {
+	ast.Inspect(root, func(n ast.Node) bool {
+		if n == nil {
+			return false
+		}
+		if fl, ok := n.(*ast.FuncLit); ok && fieldListDeclares(fl.Type.Params, name) {
+			return false
+		}
+		visit(n)
+		return true
+	})
+}
+
+func exprRefsIdent(expr ast.Expr, name string) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if found || n == nil {
+			return false
+		}
+		switch node := n.(type) {
+		case *ast.FuncLit:
+			return !fieldListDeclares(node.Type.Params, name)
+		case *ast.SelectorExpr:
+			found = exprRefsIdent(node.X, name)
+			return false
+		case *ast.KeyValueExpr:
+			found = exprRefsIdent(node.Value, name)
+			return false
+		case *ast.Ident:
+			if node.Name == name {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
+
+func hasUnauthorizedIdentRef(body *ast.BlockStmt, name string, allowed map[*ast.Ident]bool) bool {
+	found := false
+	var walk func(ast.Node)
+	walk = func(root ast.Node) {
+		if found || root == nil {
+			return
+		}
+		ast.Inspect(root, func(n ast.Node) bool {
+			if found || n == nil {
+				return false
+			}
+			switch node := n.(type) {
+			case *ast.FuncLit:
+				return !fieldListDeclares(node.Type.Params, name)
+			case *ast.SelectorExpr:
+				walk(node.X)
+				return false
+			case *ast.KeyValueExpr:
+				walk(node.Value)
+				return false
+			case *ast.Ident:
+				if node.Name == name && !allowed[node] {
+					found = true
+					return false
+				}
+			}
+			return true
+		})
+	}
+	walk(body)
+	return found
 }
 
 func recvTypeIs(recv *ast.FieldList, want string) bool {
@@ -279,7 +442,7 @@ func exprDotPath(expr ast.Expr) string {
 
 func callUsesIdentArg(args []ast.Expr, name string) bool {
 	for _, a := range args {
-		if id, ok := a.(*ast.Ident); ok && id.Name == name {
+		if exprRefsIdent(a, name) {
 			return true
 		}
 	}
@@ -298,32 +461,9 @@ func extractServerTopLevelRoutes(files []*ast.File) (routes, registrars []string
 				continue
 			}
 			foundHandler = true
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-					if recv, ok := sel.X.(*ast.Ident); ok && recv.Name == "mux" {
-						pat, handled, cerr := extractMuxCallRoute(sel.Sel.Name, call.Args, consts)
-						if cerr != "" {
-							errs = append(errs, cerr)
-						} else if handled && pat != "" {
-							routes = append(routes, pat)
-						}
-						return true
-					}
-				}
-				if callUsesIdentArg(call.Args, "mux") {
-					name := exprDotPath(call.Fun)
-					if name == "" {
-						errs = append(errs, "Server.Handler() 中存在未授权的动态 mux 注册调用")
-						return true
-					}
-					registrars = append(registrars, name)
-				}
-				return true
-			})
+			muxName := findServeMuxVar(fn.Body)
+			allowedRouteVars := map[string]bool{}
+			walkServerStmts(fn.Body.List, muxName, consts, allowedRouteVars, &routes, &registrars, &errs)
 		}
 	}
 	if !foundHandler {
@@ -337,7 +477,172 @@ func extractServerTopLevelRoutes(files []*ast.File) (routes, registrars []string
 	return routes, registrars, nil
 }
 
-func extractMuxCallRoute(method string, args []ast.Expr, consts map[string]string) (pat string, handled bool, errMsg string) {
+func findServeMuxVar(body *ast.BlockStmt) string {
+	muxName := "mux"
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch stmt := n.(type) {
+		case *ast.AssignStmt:
+			if len(stmt.Lhs) == 1 && len(stmt.Rhs) == 1 {
+				if call, ok := stmt.Rhs[0].(*ast.CallExpr); ok && exprDotPath(call.Fun) == "http.NewServeMux" {
+					if id, ok := stmt.Lhs[0].(*ast.Ident); ok && id.Name != "_" {
+						muxName = id.Name
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			if len(stmt.Names) == 1 && len(stmt.Values) == 1 {
+				if call, ok := stmt.Values[0].(*ast.CallExpr); ok && exprDotPath(call.Fun) == "http.NewServeMux" {
+					if stmt.Names[0].Name != "_" {
+						muxName = stmt.Names[0].Name
+					}
+				}
+			}
+		}
+		return true
+	})
+	return muxName
+}
+
+func inspectServerExprs(node ast.Node, muxName string, consts map[string]string, allowedRouteVars map[string]bool, routes, registrars, errs *[]string) {
+	inspectUnshadowed(node, muxName, func(n ast.Node) {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+			if recv, ok := sel.X.(*ast.Ident); ok && recv.Name == muxName {
+				pat, handled, cerr := extractMuxCallRoute(sel.Sel.Name, call.Args, consts, allowedRouteVars)
+				if cerr != "" {
+					*errs = append(*errs, cerr)
+				} else if handled && pat != "" {
+					*routes = append(*routes, pat)
+				}
+				return
+			}
+		}
+		if callUsesIdentArg(call.Args, muxName) {
+			name := exprDotPath(call.Fun)
+			if name == "" {
+				*errs = append(*errs, "Server.Handler() 中存在未授权的动态 mux 注册调用")
+				return
+			}
+			*registrars = append(*registrars, name)
+		}
+	})
+}
+
+func walkServerAssign(stmt *ast.AssignStmt, muxName string, consts map[string]string, allowedRouteVars map[string]bool, routes, registrars, errs *[]string) {
+	for _, rhs := range stmt.Rhs {
+		if exprRefsIdent(rhs, muxName) {
+			*errs = append(*errs, fmt.Sprintf("Server.Handler() 禁止将 %s 赋给局部别名", muxName))
+		}
+		inspectServerExprs(rhs, muxName, consts, allowedRouteVars, routes, registrars, errs)
+	}
+	matchedCtor := false
+	if len(stmt.Rhs) == 1 {
+		if call, ok := stmt.Rhs[0].(*ast.CallExpr); ok && allowedRouteConstructors[exprDotPath(call.Fun)] {
+			matchedCtor = true
+		}
+	}
+	for i, lhs := range stmt.Lhs {
+		id, ok := lhs.(*ast.Ident)
+		if !ok || id.Name == "_" {
+			continue
+		}
+		if matchedCtor && i == 0 {
+			allowedRouteVars[id.Name] = true
+		} else {
+			delete(allowedRouteVars, id.Name)
+		}
+	}
+}
+
+func walkServerDecl(stmt *ast.DeclStmt, muxName string, consts map[string]string, allowedRouteVars map[string]bool, routes, registrars, errs *[]string) {
+	gd, ok := stmt.Decl.(*ast.GenDecl)
+	if !ok || gd.Tok != token.VAR {
+		return
+	}
+	for _, sp := range gd.Specs {
+		vs, ok := sp.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		for _, val := range vs.Values {
+			if exprRefsIdent(val, muxName) {
+				*errs = append(*errs, fmt.Sprintf("Server.Handler() 禁止将 %s 赋给局部别名", muxName))
+			}
+			inspectServerExprs(val, muxName, consts, allowedRouteVars, routes, registrars, errs)
+		}
+		for _, name := range vs.Names {
+			delete(allowedRouteVars, name.Name)
+		}
+	}
+}
+
+func walkServerStmts(
+	stmts []ast.Stmt,
+	muxName string,
+	consts map[string]string,
+	allowedRouteVars map[string]bool,
+	routes, registrars, errs *[]string,
+) {
+	inspectExprs := func(node ast.Node) {
+		inspectServerExprs(node, muxName, consts, allowedRouteVars, routes, registrars, errs)
+	}
+	for _, s := range stmts {
+		switch stmt := s.(type) {
+		case *ast.AssignStmt:
+			walkServerAssign(stmt, muxName, consts, allowedRouteVars, routes, registrars, errs)
+		case *ast.DeclStmt:
+			walkServerDecl(stmt, muxName, consts, allowedRouteVars, routes, registrars, errs)
+		case *ast.BlockStmt:
+			walkServerStmts(stmt.List, muxName, consts, maps.Clone(allowedRouteVars), routes, registrars, errs)
+		case *ast.IfStmt:
+			inner := maps.Clone(allowedRouteVars)
+			if stmt.Init != nil {
+				walkServerStmts([]ast.Stmt{stmt.Init}, muxName, consts, inner, routes, registrars, errs)
+			}
+			inspectExprs(stmt.Cond)
+			walkServerStmts(stmt.Body.List, muxName, consts, maps.Clone(inner), routes, registrars, errs)
+			if stmt.Else != nil {
+				walkServerStmts([]ast.Stmt{stmt.Else}, muxName, consts, maps.Clone(inner), routes, registrars, errs)
+			}
+		case *ast.ForStmt:
+			inner := maps.Clone(allowedRouteVars)
+			if stmt.Init != nil {
+				walkServerStmts([]ast.Stmt{stmt.Init}, muxName, consts, inner, routes, registrars, errs)
+			}
+			if stmt.Cond != nil {
+				inspectExprs(stmt.Cond)
+			}
+			if stmt.Post != nil {
+				walkServerStmts([]ast.Stmt{stmt.Post}, muxName, consts, inner, routes, registrars, errs)
+			}
+			walkServerStmts(stmt.Body.List, muxName, consts, maps.Clone(inner), routes, registrars, errs)
+		case *ast.RangeStmt:
+			inspectExprs(stmt.X)
+			walkServerStmts(stmt.Body.List, muxName, consts, maps.Clone(allowedRouteVars), routes, registrars, errs)
+		case *ast.SwitchStmt:
+			inner := maps.Clone(allowedRouteVars)
+			if stmt.Init != nil {
+				walkServerStmts([]ast.Stmt{stmt.Init}, muxName, consts, inner, routes, registrars, errs)
+			}
+			if stmt.Tag != nil {
+				inspectExprs(stmt.Tag)
+			}
+			walkServerStmts(stmt.Body.List, muxName, consts, inner, routes, registrars, errs)
+		case *ast.CaseClause:
+			for _, e := range stmt.List {
+				inspectExprs(e)
+			}
+			walkServerStmts(stmt.Body, muxName, consts, maps.Clone(allowedRouteVars), routes, registrars, errs)
+		default:
+			inspectExprs(stmt)
+		}
+	}
+}
+
+func extractMuxCallRoute(method string, args []ast.Expr, consts map[string]string, allowedRouteVars map[string]bool) (pat string, handled bool, errMsg string) {
 	switch method {
 	case "HandleFunc":
 		if len(args) == 0 {
@@ -352,7 +657,7 @@ func extractMuxCallRoute(method string, args []ast.Expr, consts map[string]strin
 		if len(args) == 0 {
 			return "", true, "Server.Handler() 中 Handle 缺少路由参数"
 		}
-		if id, ok := args[0].(*ast.Ident); ok && id.Name == "route" {
+		if id, ok := args[0].(*ast.Ident); ok && allowedRouteVars[id.Name] {
 			return "", true, ""
 		}
 		p, ok := evalStringExpr(args[0], consts)
@@ -373,26 +678,249 @@ func adminServiceRPCs() map[string]bool {
 	return out
 }
 
-// extractCalledAdminRPCs 解析 cmd/kiln 非测试源码，提取所有实际调用的 AdminService RPC 方法名。
+const adminConnectImportPath = "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1/apiv1connect"
+
+func adminConnectAliases(f *ast.File) map[string]bool {
+	aliases := map[string]bool{"apiv1connect": true}
+	for _, imp := range f.Imports {
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || p != adminConnectImportPath {
+			continue
+		}
+		if imp.Name != nil && imp.Name.Name != "_" && imp.Name.Name != "." {
+			aliases[imp.Name.Name] = true
+		}
+	}
+	return aliases
+}
+
+func isAdminClientType(expr ast.Expr, aliases map[string]bool) bool {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "AdminServiceClient" {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && aliases[pkg.Name]
+}
+
+func isAdminClientExpr(expr ast.Expr, clients, aliases map[string]bool) bool {
+	switch e := expr.(type) {
+	case *ast.ParenExpr:
+		return isAdminClientExpr(e.X, clients, aliases)
+	case *ast.Ident:
+		return clients[e.Name]
+	case *ast.CallExpr:
+		if id, ok := e.Fun.(*ast.Ident); ok && id.Name == "newClient" {
+			return true
+		}
+		if sel, ok := e.Fun.(*ast.SelectorExpr); ok {
+			if sel.Sel.Name == "client" {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); ok && aliases[pkg.Name] && sel.Sel.Name == "NewAdminServiceClient" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// extractCalledAdminRPCs 解析 cmd/kiln 非测试源码，按函数作用域追踪 AdminServiceClient 接收者并提取实际调用的 RPC 方法名。
 func extractCalledAdminRPCs(files []*ast.File, knownRPCs map[string]bool) map[string]bool {
 	called := map[string]bool{}
 	for _, f := range files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok || len(call.Args) != 2 {
-				return true
+		aliases := adminConnectAliases(f)
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
 			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			if knownRPCs[sel.Sel.Name] {
-				called[sel.Sel.Name] = true
-			}
-			return true
-		})
+			clients := map[string]bool{}
+			bindParamClients(fn.Type.Params, clients, aliases)
+			collectAdminRPCsInStmts(fn.Body.List, clients, aliases, knownRPCs, called)
+		}
 	}
 	return called
+}
+
+func bindParamClients(params *ast.FieldList, clients, aliases map[string]bool) {
+	if params == nil {
+		return
+	}
+	for _, field := range params.List {
+		isClient := isAdminClientType(field.Type, aliases)
+		for _, name := range field.Names {
+			if name.Name == "_" {
+				continue
+			}
+			if isClient {
+				clients[name.Name] = true
+			} else {
+				delete(clients, name.Name)
+			}
+		}
+	}
+}
+
+func collectAdminRPCsInExpr(expr ast.Expr, clients, aliases, knownRPCs, called map[string]bool) {
+	if expr == nil {
+		return
+	}
+	ast.Inspect(expr, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.FuncLit:
+			inner := maps.Clone(clients)
+			bindParamClients(node.Type.Params, inner, aliases)
+			if node.Body != nil {
+				collectAdminRPCsInStmts(node.Body.List, inner, aliases, knownRPCs, called)
+			}
+			return false
+		case *ast.CallExpr:
+			if len(node.Args) == 2 {
+				if sel, ok := node.Fun.(*ast.SelectorExpr); ok && knownRPCs[sel.Sel.Name] {
+					if isAdminClientExpr(sel.X, clients, aliases) {
+						called[sel.Sel.Name] = true
+					}
+				}
+			}
+		}
+		return true
+	})
+}
+
+func collectAdminRPCsInAssign(stmt *ast.AssignStmt, clients, aliases, knownRPCs, called map[string]bool) {
+	for _, rhs := range stmt.Rhs {
+		collectAdminRPCsInExpr(rhs, clients, aliases, knownRPCs, called)
+	}
+	singleClient := len(stmt.Rhs) == 1 && len(stmt.Lhs) >= 1 && isAdminClientExpr(stmt.Rhs[0], clients, aliases)
+	for i, lhs := range stmt.Lhs {
+		id, ok := lhs.(*ast.Ident)
+		if !ok || id.Name == "_" {
+			continue
+		}
+		if (singleClient && i == 0) || (!singleClient && i < len(stmt.Rhs) && isAdminClientExpr(stmt.Rhs[i], clients, aliases)) {
+			clients[id.Name] = true
+		} else {
+			delete(clients, id.Name)
+		}
+	}
+}
+
+func collectAdminRPCsInDecl(stmt *ast.DeclStmt, clients, aliases, knownRPCs, called map[string]bool) {
+	gd, ok := stmt.Decl.(*ast.GenDecl)
+	if !ok || gd.Tok != token.VAR {
+		return
+	}
+	for _, sp := range gd.Specs {
+		vs, ok := sp.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		for _, val := range vs.Values {
+			collectAdminRPCsInExpr(val, clients, aliases, knownRPCs, called)
+		}
+		isType := isAdminClientType(vs.Type, aliases)
+		for i, name := range vs.Names {
+			if name.Name == "_" {
+				continue
+			}
+			if isType || (i < len(vs.Values) && isAdminClientExpr(vs.Values[i], clients, aliases)) {
+				clients[name.Name] = true
+			} else {
+				delete(clients, name.Name)
+			}
+		}
+	}
+}
+
+func collectAdminRPCsInControl(s ast.Stmt, clients, aliases, knownRPCs, called map[string]bool) bool {
+	switch stmt := s.(type) {
+	case *ast.BlockStmt:
+		collectAdminRPCsInStmts(stmt.List, maps.Clone(clients), aliases, knownRPCs, called)
+	case *ast.IfStmt:
+		inner := maps.Clone(clients)
+		if stmt.Init != nil {
+			collectAdminRPCsInStmts([]ast.Stmt{stmt.Init}, inner, aliases, knownRPCs, called)
+		}
+		collectAdminRPCsInExpr(stmt.Cond, inner, aliases, knownRPCs, called)
+		collectAdminRPCsInStmts(stmt.Body.List, maps.Clone(inner), aliases, knownRPCs, called)
+		if stmt.Else != nil {
+			collectAdminRPCsInStmts([]ast.Stmt{stmt.Else}, maps.Clone(inner), aliases, knownRPCs, called)
+		}
+	case *ast.ForStmt:
+		inner := maps.Clone(clients)
+		if stmt.Init != nil {
+			collectAdminRPCsInStmts([]ast.Stmt{stmt.Init}, inner, aliases, knownRPCs, called)
+		}
+		collectAdminRPCsInExpr(stmt.Cond, inner, aliases, knownRPCs, called)
+		if stmt.Post != nil {
+			collectAdminRPCsInStmts([]ast.Stmt{stmt.Post}, inner, aliases, knownRPCs, called)
+		}
+		collectAdminRPCsInStmts(stmt.Body.List, maps.Clone(inner), aliases, knownRPCs, called)
+	case *ast.RangeStmt:
+		inner := maps.Clone(clients)
+		collectAdminRPCsInExpr(stmt.X, inner, aliases, knownRPCs, called)
+		collectAdminRPCsInStmts(stmt.Body.List, inner, aliases, knownRPCs, called)
+	case *ast.SwitchStmt:
+		inner := maps.Clone(clients)
+		if stmt.Init != nil {
+			collectAdminRPCsInStmts([]ast.Stmt{stmt.Init}, inner, aliases, knownRPCs, called)
+		}
+		collectAdminRPCsInExpr(stmt.Tag, inner, aliases, knownRPCs, called)
+		collectAdminRPCsInStmts(stmt.Body.List, inner, aliases, knownRPCs, called)
+	case *ast.TypeSwitchStmt:
+		inner := maps.Clone(clients)
+		if stmt.Init != nil {
+			collectAdminRPCsInStmts([]ast.Stmt{stmt.Init}, inner, aliases, knownRPCs, called)
+		}
+		collectAdminRPCsInStmts([]ast.Stmt{stmt.Assign}, inner, aliases, knownRPCs, called)
+		collectAdminRPCsInStmts(stmt.Body.List, inner, aliases, knownRPCs, called)
+	case *ast.SelectStmt:
+		collectAdminRPCsInStmts(stmt.Body.List, maps.Clone(clients), aliases, knownRPCs, called)
+	default:
+		return false
+	}
+	return true
+}
+
+func collectAdminRPCsInStmts(stmts []ast.Stmt, clients, aliases, knownRPCs, called map[string]bool) {
+	for _, s := range stmts {
+		if collectAdminRPCsInControl(s, clients, aliases, knownRPCs, called) {
+			continue
+		}
+		switch stmt := s.(type) {
+		case *ast.AssignStmt:
+			collectAdminRPCsInAssign(stmt, clients, aliases, knownRPCs, called)
+		case *ast.DeclStmt:
+			collectAdminRPCsInDecl(stmt, clients, aliases, knownRPCs, called)
+		case *ast.CaseClause:
+			for _, e := range stmt.List {
+				collectAdminRPCsInExpr(e, clients, aliases, knownRPCs, called)
+			}
+			collectAdminRPCsInStmts(stmt.Body, maps.Clone(clients), aliases, knownRPCs, called)
+		case *ast.CommClause:
+			inner := maps.Clone(clients)
+			if stmt.Comm != nil {
+				collectAdminRPCsInStmts([]ast.Stmt{stmt.Comm}, inner, aliases, knownRPCs, called)
+			}
+			collectAdminRPCsInStmts(stmt.Body, inner, aliases, knownRPCs, called)
+		case *ast.ExprStmt:
+			collectAdminRPCsInExpr(stmt.X, clients, aliases, knownRPCs, called)
+		case *ast.ReturnStmt:
+			for _, r := range stmt.Results {
+				collectAdminRPCsInExpr(r, clients, aliases, knownRPCs, called)
+			}
+		case *ast.DeferStmt:
+			collectAdminRPCsInExpr(stmt.Call, clients, aliases, knownRPCs, called)
+		case *ast.GoStmt:
+			collectAdminRPCsInExpr(stmt.Call, clients, aliases, knownRPCs, called)
+		case *ast.SendStmt:
+			collectAdminRPCsInExpr(stmt.Chan, clients, aliases, knownRPCs, called)
+			collectAdminRPCsInExpr(stmt.Value, clients, aliases, knownRPCs, called)
+		case *ast.LabeledStmt:
+			collectAdminRPCsInStmts([]ast.Stmt{stmt.Stmt}, clients, aliases, knownRPCs, called)
+		}
+	}
 }
 
 func validateOperations(ops []adminOperationSpec) (opBaseRoutes, opExactRoutes, manifestRPCs map[string]bool, errs []string) {
@@ -418,6 +946,12 @@ func validateOperations(ops []adminOperationSpec) (opBaseRoutes, opExactRoutes, 
 		}
 		if len(op.CLIHelpTokens) == 0 {
 			errs = append(errs, fmt.Sprintf("operation %q 的 cli_help_tokens 不能为空", op.ID))
+		}
+		if op.CLIOnly && len(op.WebRoutes) > 0 {
+			errs = append(errs, fmt.Sprintf("operation %q 标记为 cli_only，web_routes 必须为空", op.ID))
+		}
+		if !op.CLIOnly && len(op.WebRoutes) == 0 {
+			errs = append(errs, fmt.Sprintf("operation %q 未标记 cli_only，web_routes 不能为空", op.ID))
 		}
 		for _, r := range op.WebRoutes {
 			opExactRoutes[r] = true
@@ -718,5 +1252,191 @@ func (s *Server) Handler() http.Handler {
 		map[string]bool{"GetA": true}, map[string]bool{"GetA": true})
 	if !slices.ContainsFunc(errs, func(s string) bool { return strings.Contains(s, "s.other.Register") }) {
 		t.Fatalf("应检出 Server.Handler() 中未登记的顶层 mux 注册器，实际 errors = %v", errs)
+	}
+}
+
+func TestAdminCoverageDetectsDashboardRegisterAliasAndHelper(t *testing.T) {
+	t.Parallel()
+	t.Run("局部别名绕过被拒", func(t *testing.T) {
+		t.Parallel()
+		src := `package web
+import "net/http"
+type Dashboard struct{}
+func (d *Dashboard) Register(r *http.ServeMux) {
+	m := r
+	m.HandleFunc("POST /backdoor", nil)
+}
+`
+		f, err := parser.ParseFile(token.NewFileSet(), "web.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := extractDashboardRoutes([]*ast.File{f}); err == nil || !strings.Contains(err.Error(), "局部别名") {
+			t.Fatalf("应拒绝 Dashboard.Register 别名绕过，实际 err = %v", err)
+		}
+	})
+	t.Run("未白名单 helper 绕过被拒", func(t *testing.T) {
+		t.Parallel()
+		src := `package web
+import "net/http"
+type Dashboard struct{}
+func registerExtra(m *http.ServeMux) { m.HandleFunc("POST /backdoor", nil) }
+func (d *Dashboard) Register(r *http.ServeMux) {
+	r.HandleFunc("GET /ok", nil)
+	registerExtra(r)
+}
+`
+		f, err := parser.ParseFile(token.NewFileSet(), "web.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := extractDashboardRoutes([]*ast.File{f}); err == nil || !strings.Contains(err.Error(), "未白名单 helper") {
+			t.Fatalf("应拒绝 Dashboard.Register helper 绕过，实际 err = %v", err)
+		}
+	})
+	t.Run("非 mux 形参名且内层闭包遮蔽同名参数合法", func(t *testing.T) {
+		t.Parallel()
+		src := `package web
+import "net/http"
+type Dashboard struct{}
+func (d *Dashboard) Register(r *http.ServeMux) {
+	r.HandleFunc("GET /ok", func(w http.ResponseWriter, r *http.Request) { _ = r })
+}
+`
+		f, err := parser.ParseFile(token.NewFileSet(), "web.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		routes, _, _, err := extractDashboardRoutes([]*ast.File{f})
+		if err != nil || !slices.Equal(routes, []string{"GET /ok"}) {
+			t.Fatalf("非 mux 形参名应正常提取路由：routes=%v err=%v", routes, err)
+		}
+	})
+}
+
+func TestAdminCoverageDetectsServerHandlerMuxAlias(t *testing.T) {
+	t.Parallel()
+	src := `package server
+import "net/http"
+type Server struct{}
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	m := mux
+	m.HandleFunc("POST /backdoor", nil)
+	return mux
+}
+`
+	f, err := parser.ParseFile(token.NewFileSet(), "server.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := extractServerTopLevelRoutes([]*ast.File{f}); err == nil || !strings.Contains(err.Error(), "局部别名") {
+		t.Fatalf("应拒绝 Server.Handler() mux 局部别名绕过，实际 err = %v", err)
+	}
+}
+
+func TestAdminCoverageDetectsServerHandlerArbitraryRouteVar(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "直接赋给 route 变量",
+			src: `package server
+import "net/http"
+type Server struct{}
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	route := "/backdoor"
+	mux.Handle(route, nil)
+	return mux
+}
+`,
+		},
+		{
+			name: "合法构造器后覆写 route 变量",
+			src: `package server
+import "net/http"
+type Server struct{}
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	route, h := admin.NewHandler()
+	mux.Handle(route, h)
+	route = "/backdoor"
+	mux.Handle(route, h)
+	return mux
+}
+`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, err := parser.ParseFile(token.NewFileSet(), "server.go", tc.src, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := extractServerTopLevelRoutes([]*ast.File{f}); err == nil || !strings.Contains(err.Error(), "未授权的动态路由表达式") {
+				t.Fatalf("应拒绝任意 route 变量绕过，实际 err = %v", err)
+			}
+		})
+	}
+}
+
+func TestAdminCoverageIgnoresNonAdminClientRPC(t *testing.T) {
+	t.Parallel()
+	src := `package main
+import (
+	"context"
+	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1/apiv1connect"
+)
+type fakeClient struct{}
+func (fakeClient) ListRuns(a, b any) {}
+func decoy(a, b any) {
+	var fake fakeClient
+	fake.ListRuns(a, b)
+}
+func realCall(ctx context.Context, cl apiv1connect.AdminServiceClient, req any) {
+	cl.GetRun(ctx, req)
+}
+func viaMethod(ctx context.Context, a *app, req any) {
+	cl, _ := a.client()
+	cl.GetOverview(ctx, req)
+	newClient(nil, 0).ListRunners(ctx, req)
+}
+`
+	f, err := parser.ParseFile(token.NewFileSet(), "cli.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := map[string]bool{"ListRuns": true, "GetRun": true, "GetOverview": true, "ListRunners": true}
+	called := extractCalledAdminRPCs([]*ast.File{f}, known)
+	if called["ListRuns"] {
+		t.Fatalf("非 AdminServiceClient 接收者的同名二参调用不应计入覆盖：%v", called)
+	}
+	for _, want := range []string{"GetRun", "GetOverview", "ListRunners"} {
+		if !called[want] {
+			t.Errorf("合法 AdminServiceClient 调用 %s 未被识别：%v", want, called)
+		}
+	}
+}
+
+func TestAdminCoverageDetectsCLIOnlyInvariant(t *testing.T) {
+	t.Parallel()
+	m := &adminCoverageManifest{
+		Version: 1,
+		Operations: []adminOperationSpec{
+			{ID: "bad.cli_only", Domain: "ops", Description: "desc", CLIOnly: true, WebRoutes: []string{"GET /a"}, RPCs: []string{"GetA"}, CLI: []string{"a"}, CLIHelpTokens: []string{"a"}},
+			{ID: "bad.empty_web", Domain: "ops", Description: "desc", CLIOnly: false, WebRoutes: nil, RPCs: []string{"GetB"}, CLI: []string{"b"}, CLIHelpTokens: []string{"b"}},
+		},
+	}
+	errs := validateAdminCoverage(m, []string{"GET /a"}, nil, nil, nil, nil,
+		map[string]bool{"GetA": true, "GetB": true}, map[string]bool{"GetA": true, "GetB": true})
+	if !slices.ContainsFunc(errs, func(s string) bool { return strings.Contains(s, `operation "bad.cli_only" 标记为 cli_only`) }) {
+		t.Fatalf("应拒绝 cli_only=true 且 web_routes 非空：%v", errs)
+	}
+	if !slices.ContainsFunc(errs, func(s string) bool { return strings.Contains(s, `operation "bad.empty_web" 未标记 cli_only`) }) {
+		t.Fatalf("应拒绝 cli_only=false 且 web_routes 为空：%v", errs)
 	}
 }

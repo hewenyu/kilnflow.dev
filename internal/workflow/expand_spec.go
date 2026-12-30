@@ -144,6 +144,9 @@ func (x *expander) expandExecutor(spec *Spec, j *Job, cx jobContexts, in *interp
 		}
 	case spec.VM != "":
 		executor = ExecutorTart
+		if !hasPinnedDigest(spec.VM) {
+			in.fail(fmt.Errorf("vm 必须用 digest 固定：%s", spec.VM))
+		}
 	}
 	spec.Executor = executor
 	spec.Runtimes = j.Runtimes

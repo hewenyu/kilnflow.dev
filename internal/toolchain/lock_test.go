@@ -87,3 +87,25 @@ func TestLockFormatStable(t *testing.T) {
 		t.Errorf("Format =\n%s\n期望\n%s", body, want)
 	}
 }
+
+func TestParseLockVersionValidation(t *testing.T) {
+	t.Parallel()
+	validDigest := "sha256:" + strings.Repeat("a", 64)
+	for _, v := range []string{"1.27.3", "1.27rc1", "24.0.0-nightly.1", "3.31.0-rc1"} {
+		data := "[go]\nversion = \"" + v + "\"\n\"linux/amd64\" = \"" + validDigest + "\"\n"
+		l, err := ParseLock([]byte(data))
+		if err != nil {
+			t.Errorf("ParseLock 合法版本 %q 报错：%v", v, err)
+			continue
+		}
+		if l.Entries["go"].Version != v {
+			t.Errorf("Version = %q，期望 %q", l.Entries["go"].Version, v)
+		}
+	}
+	for _, v := range []string{"../x", "1.0/a", "1.0?q=1", "1.0#f", `1.0\a`, "1.0 2", ".1.0", "-1.0"} {
+		data := "[go]\nversion = " + `"` + strings.ReplaceAll(v, `\`, `\\`) + `"` + "\n\"linux/amd64\" = \"" + validDigest + "\"\n"
+		if _, err := ParseLock([]byte(data)); err == nil || !strings.Contains(err.Error(), "无效") {
+			t.Errorf("ParseLock 非法版本 %q 应报错，实际：%v", v, err)
+		}
+	}
+}

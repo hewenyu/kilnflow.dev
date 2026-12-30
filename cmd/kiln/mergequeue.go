@@ -5,9 +5,8 @@ import (
 	"fmt"
 	"strconv"
 
-	"connectrpc.com/connect"
-
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
+	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1/apiv1connect"
 	"github.com/hewenyu/kilnflow.dev/internal/shorten"
 )
 
@@ -48,7 +47,10 @@ func toMergeQueueEntriesJSON(list []*apiv1.MergeQueueEntry) []map[string]any {
 
 // mergeQueue 管理合并队列（PLAN #28）：list、add、remove、resolve-issues。
 func (a *app) mergeQueue(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	switch sub {
 	case "-h", "--help", "help":
 		fmt.Fprintln(a.stdout, mergeQueueUsage)
@@ -133,10 +135,7 @@ func (a *app) mergeQueue(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) mergeQueueList(ctx context.Context, cl interface {
-	ListMergeQueue(context.Context, *connect.Request[apiv1.ListMergeQueueRequest]) (*connect.Response[apiv1.ListMergeQueueResponse], error)
-}, repo string,
-) error {
+func (a *app) mergeQueueList(ctx context.Context, cl apiv1connect.AdminServiceClient, repo string) error {
 	resp, err := cl.ListMergeQueue(ctx, req(&apiv1.ListMergeQueueRequest{Repo: repo}))
 	if err != nil {
 		return err

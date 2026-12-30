@@ -109,15 +109,19 @@ type indexCache[T any] struct {
 
 func (c *indexCache[T]) get(ctx context.Context, sc *sourceScope, refresh bool) ([]T, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.data != nil && !refresh {
-		return c.data, nil
+		data := c.data
+		c.mu.Unlock()
+		return data, nil
 	}
+	c.mu.Unlock()
 	var rels []T
 	if err := sc.getJSON(ctx, c.url, &rels); err != nil {
 		return nil, err
 	}
+	c.mu.Lock()
 	c.data = rels
+	c.mu.Unlock()
 	return rels, nil
 }
 

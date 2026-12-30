@@ -294,3 +294,12 @@ func TestCppPlatformGuardsAndMirrorTamper(t *testing.T) {
 	}
 	_ = fs.ModeDir
 }
+
+func TestParseCMakeListsVersionUnicodeByteExpansion(t *testing.T) {
+	t.Parallel()
+	src := "set(AUTHOR \"İstanbul Ⱥ ẞ\")\ncmake_minimum_required(VERSION 3.28)\nproject(demo)\n"
+	got, ok := parseCMakeListsVersion([]byte(src), "CMakeLists.txt")
+	if !ok || got.Spec != ">=3.28" {
+		t.Fatalf("含变长 Unicode 字符时 parseCMakeListsVersion = %+v, %v，期望 >=3.28", got, ok)
+	}
+}

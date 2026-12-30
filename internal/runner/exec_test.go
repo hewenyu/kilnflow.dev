@@ -36,6 +36,9 @@ func TestHostExecBackgroundHoldsPipe(t *testing.T) {
 	if !bytes.Contains(out.Bytes(), []byte("hi")) {
 		t.Fatalf("输出：%s", out.String())
 	}
+	if !bytes.Contains(out.Bytes(), []byte("已关闭输出管道")) {
+		t.Fatalf("ErrWaitDelay 应提示已关闭输出管道，实际输出：%s", out.String())
+	}
 }
 
 func TestHostExecExitCodeAndCancel(t *testing.T) {
@@ -48,7 +51,8 @@ func TestHostExecExitCodeAndCancel(t *testing.T) {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 
-	sleepScript := "sleep 30\n"
+	pidFile := filepath.Join(t.TempDir(), "sleep.pid")
+	sleepScript := "sleep 30 &\necho $! > " + pidFile + "\nwait\n"
 	if runtime.GOOS == "windows" {
 		sleepScript = "Start-Sleep -Seconds 30\n"
 	}
@@ -61,6 +65,15 @@ func TestHostExecExitCodeAndCancel(t *testing.T) {
 	}
 	if el := time.Since(start); el > 5*time.Second {
 		t.Fatalf("取消后没有及时结束：%s", el)
+	}
+	if runtime.GOOS != "windows" {
+		if raw, rerr := os.ReadFile(pidFile); rerr == nil {
+			if pid := strings.TrimSpace(string(raw)); pid != "" {
+				if err := exec.Command("kill", "-0", pid).Run(); err == nil {
+					t.Fatalf("取消后子进程 %s 仍在运行", pid)
+				}
+			}
+		}
 	}
 }
 

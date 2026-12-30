@@ -133,7 +133,10 @@ func (a *app) gcloudExec() gcloudRunner {
 }
 
 func (a *app) cloudGCPCmd(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	if sub == "" {
 		if a.jsonOutput {
 			return &cliError{

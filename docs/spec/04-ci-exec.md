@@ -76,7 +76,7 @@
 ### 3.1 环境规范化与执行器
 
 * 统一注入 `TZ=UTC`、`LANG=C.UTF-8`、`umask 022`、`SOURCE_DATE_EPOCH=315532800`、`KILN_WORKSPACE`；不继承 Runner 环境。
-* **`host`**：Runner 用户执行，`PATH = runtime + extra_path + 系统路径`，`HOME`/`TMPDIR` 隔离在 `work/<attempt>/`；Windows 透传系统与 VS/SDK 必需目录变量（含 `CommonProgramFiles*`/`ProgramW6432`），支持 `pwsh`/`powershell`/`cmd`/`bash`/`sh`/`python`，声明 `msvc` 时经 `vswhere`/`vcvarsall.bat` 在 `runtime` 前置 `PATH` 之前注入编译环境（保证锁定 `cmake`/`ninja`/`sccache` 优先）；结束时 Unix `SIGTERM → 10s SIGKILL`、Windows 经 Job Object 清理进程树。
+* **`host`**：Runner 用户执行，`PATH = runtime + extra_path + 系统路径`，`HOME`/`TMPDIR` 隔离在 `work/<attempt>/`；Windows 透传系统与 VS/SDK 必需目录变量（含 `CommonProgramFiles*`/`ProgramW6432`），支持 `pwsh`/`powershell`/`cmd`/`bash`/`sh`/`python`，声明 `msvc` 时经 `vswhere`/`vcvarsall.bat` 在 `runtime` 前置 `PATH` 之前注入编译环境（保证锁定 `cmake`/`ninja`/`sccache` 优先）；取消时 Unix `SIGTERM → 10s SIGKILL`、Windows 经 Job Object 清理进程树。
 * **`oci`**：每 job 独立容器（digest 固定），runtime 只读挂 `/opt/kiln/rt/<name>`，有 `services` 建独立网络，结束删任务容器/网络/临时卷（15s 强停）；BuildKit 持久化缓存卷见 [05 [K-CI-STORE]](05-ci-store.md#13-gc-机制与-runner-缓存布局)。
 * **代理与下载源**：`[proxy.host]`/`[proxy.oci]`（禁 `localhost`/`127.0.0.0/8`/`::1`）仅注入 `network: true` job，大小写同步、不计入 action key；`[runtime_sources]` 见 [05 [K-CI-STORE]](05-ci-store.md#32-挂载并发安装与复用128)，URL 凭据脱敏。
 * **失败现场**：支持重跑保留工作区 12h；心跳上报阶段与上传进度（`prepare`/`step`/`upload`/`cleanup`/`complete`）。

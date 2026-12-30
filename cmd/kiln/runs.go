@@ -442,7 +442,10 @@ const dispatchUsage = `用法：kiln dispatch <子命令或参数> [--json]
 `
 
 func (a *app) dispatch(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	switch sub {
 	case "-h", "--help", "help":
 		fmt.Fprint(a.stdout, dispatchUsage)

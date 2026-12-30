@@ -26,7 +26,10 @@ const runnerUsage = `用法：kiln runner <子命令> [参数] [--json]
 
 // runner 管理 Runner：token、list、get/inspect、drain、undrain、revoke、delete、cache、upgrade。
 func (a *app) runner(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	switch sub {
 	case "-h", "--help", "help":
 		fmt.Fprint(a.stdout, runnerUsage)
@@ -361,8 +364,12 @@ const purgeStateDone = "done"
 
 // runnerCache 显示 Runner 的缓存清单（kiln runner cache NAME），或清理（kiln runner cache purge NAME ...）。
 func (a *app) runnerCache(ctx context.Context, args []string) error {
-	if len(args) > 0 && args[0] == "purge" {
-		return a.runnerCachePurge(ctx, args[1:])
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
+	if sub == "purge" {
+		return a.runnerCachePurge(ctx, rest)
 	}
 	pos, err := a.parse(newFlags("runner cache"), args)
 	if err != nil {

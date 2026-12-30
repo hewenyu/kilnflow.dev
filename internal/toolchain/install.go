@@ -137,6 +137,10 @@ func (ins *Installer) resetIndexes() {
 	ins.ghIndex = map[string]*indexCache[githubRelease]{}
 }
 
+func validMeta(m *Meta, ref Ref) bool {
+	return m != nil && m.Digest == ref.Digest && m.Name == ref.Name && m.Platform == ref.Platform && (ref.Version == "" || m.Version == ref.Version)
+}
+
 // Lookup 只读查找 root 下对应 ref 的已完整安装的 runtime（校验 .kiln-runtime.json 与 ref 一致，
 // 不触发安装、不加锁、不修改 mtime）。
 func Lookup(root string, ref Ref) (*Installed, bool) {
@@ -149,10 +153,7 @@ func Lookup(root string, ref Ref) (*Installed, bool) {
 	hex := strings.TrimPrefix(ref.Digest, cas.DigestPrefix)
 	dir := filepath.Join(root, hex)
 	m, err := readMeta(dir)
-	if err != nil {
-		return nil, false
-	}
-	if m.Digest != ref.Digest || m.Name != ref.Name || m.Platform != ref.Platform || (ref.Version != "" && m.Version != ref.Version) {
+	if err != nil || !validMeta(m, ref) {
 		return nil, false
 	}
 	return &Installed{Dir: dir, Meta: m, Reused: true}, true
@@ -181,9 +182,12 @@ func (ins *Installer) install(ctx context.Context, root string, ref Ref) (*Insta
 	if !cas.ValidDigest(ref.Digest) {
 		return nil, fmt.Errorf("digest 无效：%s", ref.Digest)
 	}
+	if ref.Version != "" && !validLockVersion(ref.Version) {
+		return nil, fmt.Errorf("version 无效：%q", ref.Version)
+	}
 	hex := strings.TrimPrefix(ref.Digest, cas.DigestPrefix)
 	dir := filepath.Join(root, hex)
-	if m, err := readMeta(dir); err == nil {
+	if m, err := readMeta(dir); err == nil && validMeta(m, ref) {
 		return &Installed{Dir: dir, Meta: m, Reused: true}, nil
 	}
 	unlock, err := lockInstall(ctx, root, hex)
@@ -191,7 +195,7 @@ func (ins *Installer) install(ctx context.Context, root string, ref Ref) (*Insta
 		return nil, err
 	}
 	defer unlock()
-	if m, err := readMeta(dir); err == nil {
+	if m, err := readMeta(dir); err == nil && validMeta(m, ref) {
 		return &Installed{Dir: dir, Meta: m, Reused: true}, nil
 	}
 

@@ -25,6 +25,9 @@ func newFlags(name string) *flag.FlagSet {
 // parse 允许参数和 flag 混排，返回位置参数。
 // -h 时输出参数说明并返回 flag.ErrHelp；其他解析错误返回 usageError。
 func (a *app) parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	if fs.Lookup("json") == nil {
+		fs.Var(&jsonFlag{target: &a.jsonOutput}, "json", "以 JSON 格式输出结果")
+	}
 	var pos []string
 	for {
 		if err := fs.Parse(args); err != nil {
@@ -49,12 +52,13 @@ func (a *app) parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-// splitSub 把参数拆成子命令和其余参数。
-func splitSub(args []string) (sub string, rest []string) {
-	if len(args) == 0 {
-		return "", nil
+// splitSub 消费子命令前的前导 --json，并把参数拆成子命令和其余参数。
+func (a *app) splitSub(args []string) (sub string, rest []string, err error) {
+	rest, err = a.consumeLeadingJSON(args)
+	if err != nil || len(rest) == 0 {
+		return "", nil, err
 	}
-	return args[0], args[1:]
+	return rest[0], rest[1:], nil
 }
 
 // need 在位置参数不足时返回用法错误。

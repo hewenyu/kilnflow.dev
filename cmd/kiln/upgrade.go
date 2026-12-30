@@ -27,15 +27,15 @@ var requestStateText = map[string]string{
 
 // runnerUpgrade 是 Runner 按台升级（PLAN #27.14）。
 func (a *app) runnerUpgrade(ctx context.Context, args []string) error {
-	sub, rest := splitSub(args)
+	sub, rest, err := a.splitSub(args)
+	if err != nil {
+		return err
+	}
 	if sub == "-h" || sub == "--help" || sub == "help" {
 		fmt.Fprintln(a.stdout, runnerUpgradeUsage)
 		return nil
 	}
-	var (
-		call func(apiv1connect.AdminServiceClient) error
-		err  error
-	)
+	var call func(apiv1connect.AdminServiceClient) error
 	switch sub {
 	case "":
 		call = a.showRunnerUpgrade(ctx)

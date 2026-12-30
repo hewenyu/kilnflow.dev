@@ -335,8 +335,6 @@ func (a *app) runEphemeral(ctx context.Context, args []string) error {
 	}
 	defer func() { _ = closeLog() }()
 
-	disabled := false
-	cfg.Upgrade = &disabled
 	st, err := runner.Enroll(ctx, cfg, serverURL, *token, *name)
 	if err != nil {
 		return err
@@ -359,7 +357,10 @@ func (a *app) runEphemeral(ctx context.Context, args []string) error {
 	if visited["max-lifetime"] {
 		opts.MaxLifetime = *maxLifetime
 	}
-	r, err := runner.New(ctx, cfg, log)
+	runCfg := *cfg
+	disabled := false
+	runCfg.Upgrade = &disabled
+	r, err := runner.New(ctx, &runCfg, log)
 	if err != nil {
 		return err
 	}
