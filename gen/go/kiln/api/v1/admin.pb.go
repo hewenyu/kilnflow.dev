@@ -10384,6 +10384,8 @@ type CloudTemplate struct {
 	CacheDiskEnabled        bool                   `protobuf:"varint,34,opt,name=cache_disk_enabled,json=cacheDiskEnabled,proto3" json:"cache_disk_enabled,omitempty"`
 	CacheDiskSizeGb         int32                  `protobuf:"varint,35,opt,name=cache_disk_size_gb,json=cacheDiskSizeGb,proto3" json:"cache_disk_size_gb,omitempty"`
 	CacheDiskType           string                 `protobuf:"bytes,36,opt,name=cache_disk_type,json=cacheDiskType,proto3" json:"cache_disk_type,omitempty"`
+	FastIdleTimeoutSeconds  int32                  `protobuf:"varint,37,opt,name=fast_idle_timeout_seconds,json=fastIdleTimeoutSeconds,proto3" json:"fast_idle_timeout_seconds,omitempty"`
+	NetworkTier             string                 `protobuf:"bytes,38,opt,name=network_tier,json=networkTier,proto3" json:"network_tier,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -10670,6 +10672,20 @@ func (x *CloudTemplate) GetCacheDiskType() string {
 	return ""
 }
 
+func (x *CloudTemplate) GetFastIdleTimeoutSeconds() int32 {
+	if x != nil {
+		return x.FastIdleTimeoutSeconds
+	}
+	return 0
+}
+
+func (x *CloudTemplate) GetNetworkTier() string {
+	if x != nil {
+		return x.NetworkTier
+	}
+	return ""
+}
+
 type ListCloudTemplatesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ProviderId    int64                  `protobuf:"varint,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
@@ -10894,6 +10910,8 @@ type CreateCloudTemplateRequest struct {
 	CacheDiskEnabled        bool                   `protobuf:"varint,28,opt,name=cache_disk_enabled,json=cacheDiskEnabled,proto3" json:"cache_disk_enabled,omitempty"`
 	CacheDiskSizeGb         *int32                 `protobuf:"varint,29,opt,name=cache_disk_size_gb,json=cacheDiskSizeGb,proto3,oneof" json:"cache_disk_size_gb,omitempty"`
 	CacheDiskType           string                 `protobuf:"bytes,30,opt,name=cache_disk_type,json=cacheDiskType,proto3" json:"cache_disk_type,omitempty"`
+	FastIdleTimeoutSeconds  *int32                 `protobuf:"varint,31,opt,name=fast_idle_timeout_seconds,json=fastIdleTimeoutSeconds,proto3,oneof" json:"fast_idle_timeout_seconds,omitempty"`
+	NetworkTier             string                 `protobuf:"bytes,32,opt,name=network_tier,json=networkTier,proto3" json:"network_tier,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -11138,6 +11156,20 @@ func (x *CreateCloudTemplateRequest) GetCacheDiskType() string {
 	return ""
 }
 
+func (x *CreateCloudTemplateRequest) GetFastIdleTimeoutSeconds() int32 {
+	if x != nil && x.FastIdleTimeoutSeconds != nil {
+		return *x.FastIdleTimeoutSeconds
+	}
+	return 0
+}
+
+func (x *CreateCloudTemplateRequest) GetNetworkTier() string {
+	if x != nil {
+		return x.NetworkTier
+	}
+	return ""
+}
+
 type CreateCloudTemplateResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Template      *CloudTemplate         `protobuf:"bytes,1,opt,name=template,proto3" json:"template,omitempty"`
@@ -11220,6 +11252,8 @@ type UpdateCloudTemplateRequest struct {
 	CacheDiskEnabled        *bool                  `protobuf:"varint,34,opt,name=cache_disk_enabled,json=cacheDiskEnabled,proto3,oneof" json:"cache_disk_enabled,omitempty"`
 	CacheDiskSizeGb         *int32                 `protobuf:"varint,35,opt,name=cache_disk_size_gb,json=cacheDiskSizeGb,proto3,oneof" json:"cache_disk_size_gb,omitempty"`
 	CacheDiskType           *string                `protobuf:"bytes,36,opt,name=cache_disk_type,json=cacheDiskType,proto3,oneof" json:"cache_disk_type,omitempty"`
+	FastIdleTimeoutSeconds  *int32                 `protobuf:"varint,37,opt,name=fast_idle_timeout_seconds,json=fastIdleTimeoutSeconds,proto3,oneof" json:"fast_idle_timeout_seconds,omitempty"`
+	NetworkTier             *string                `protobuf:"bytes,38,opt,name=network_tier,json=networkTier,proto3,oneof" json:"network_tier,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -11502,6 +11536,20 @@ func (x *UpdateCloudTemplateRequest) GetCacheDiskSizeGb() int32 {
 func (x *UpdateCloudTemplateRequest) GetCacheDiskType() string {
 	if x != nil && x.CacheDiskType != nil {
 		return *x.CacheDiskType
+	}
+	return ""
+}
+
+func (x *UpdateCloudTemplateRequest) GetFastIdleTimeoutSeconds() int32 {
+	if x != nil && x.FastIdleTimeoutSeconds != nil {
+		return *x.FastIdleTimeoutSeconds
+	}
+	return 0
+}
+
+func (x *UpdateCloudTemplateRequest) GetNetworkTier() string {
+	if x != nil && x.NetworkTier != nil {
+		return *x.NetworkTier
 	}
 	return ""
 }
@@ -15526,7 +15574,8 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"A\n" +
 	"\x1bDeleteCloudProviderResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\xd9\t\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\xb7\n" +
+	"\n" +
 	"\rCloudTemplate\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1f\n" +
 	"\vprovider_id\x18\x02 \x01(\x03R\n" +
@@ -15571,7 +15620,9 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"updated_at\x18! \x01(\x03R\tupdatedAt\x12,\n" +
 	"\x12cache_disk_enabled\x18\" \x01(\bR\x10cacheDiskEnabled\x12+\n" +
 	"\x12cache_disk_size_gb\x18# \x01(\x05R\x0fcacheDiskSizeGb\x12&\n" +
-	"\x0fcache_disk_type\x18$ \x01(\tR\rcacheDiskType\"a\n" +
+	"\x0fcache_disk_type\x18$ \x01(\tR\rcacheDiskType\x129\n" +
+	"\x19fast_idle_timeout_seconds\x18% \x01(\x05R\x16fastIdleTimeoutSeconds\x12!\n" +
+	"\fnetwork_tier\x18& \x01(\tR\vnetworkTier\"a\n" +
 	"\x19ListCloudTemplatesRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\x03R\n" +
 	"providerId\x12#\n" +
@@ -15582,8 +15633,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"R\n" +
 	"\x18GetCloudTemplateResponse\x126\n" +
-	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"\xba\n" +
-	"\n" +
+	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"\xbb\v\n" +
 	"\x1aCreateCloudTemplateRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\x03R\n" +
 	"providerId\x12#\n" +
@@ -15620,7 +15670,9 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x12cache_disk_enabled\x18\x1c \x01(\bR\x10cacheDiskEnabled\x120\n" +
 	"\x12cache_disk_size_gb\x18\x1d \x01(\x05H\n" +
 	"R\x0fcacheDiskSizeGb\x88\x01\x01\x12&\n" +
-	"\x0fcache_disk_type\x18\x1e \x01(\tR\rcacheDiskTypeB\v\n" +
+	"\x0fcache_disk_type\x18\x1e \x01(\tR\rcacheDiskType\x12>\n" +
+	"\x19fast_idle_timeout_seconds\x18\x1f \x01(\x05H\vR\x16fastIdleTimeoutSeconds\x88\x01\x01\x12!\n" +
+	"\fnetwork_tier\x18  \x01(\tR\vnetworkTierB\v\n" +
 	"\t_max_jobsB\a\n" +
 	"\x05_spotB\v\n" +
 	"\t_priorityB\x10\n" +
@@ -15631,9 +15683,10 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x15_max_lifetime_secondsB\x0f\n" +
 	"\r_disk_size_gbB\x0e\n" +
 	"\f_external_ipB\x15\n" +
-	"\x13_cache_disk_size_gb\"U\n" +
+	"\x13_cache_disk_size_gbB\x1c\n" +
+	"\x1a_fast_idle_timeout_seconds\"U\n" +
 	"\x1bCreateCloudTemplateResponse\x126\n" +
-	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"\xb5\x0e\n" +
+	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"\xcc\x0f\n" +
 	"\x1aUpdateCloudTemplateRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1f\n" +
 	"\vtarget_name\x18\x02 \x01(\tR\n" +
@@ -15677,7 +15730,9 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x10set_network_tags\x18! \x01(\bR\x0esetNetworkTags\x121\n" +
 	"\x12cache_disk_enabled\x18\" \x01(\bH\x17R\x10cacheDiskEnabled\x88\x01\x01\x120\n" +
 	"\x12cache_disk_size_gb\x18# \x01(\x05H\x18R\x0fcacheDiskSizeGb\x88\x01\x01\x12+\n" +
-	"\x0fcache_disk_type\x18$ \x01(\tH\x19R\rcacheDiskType\x88\x01\x01B\x0e\n" +
+	"\x0fcache_disk_type\x18$ \x01(\tH\x19R\rcacheDiskType\x88\x01\x01\x12>\n" +
+	"\x19fast_idle_timeout_seconds\x18% \x01(\x05H\x1aR\x16fastIdleTimeoutSeconds\x88\x01\x01\x12&\n" +
+	"\fnetwork_tier\x18& \x01(\tH\x1bR\vnetworkTier\x88\x01\x01B\x0e\n" +
 	"\f_provider_idB\x10\n" +
 	"\x0e_provider_nameB\a\n" +
 	"\x05_nameB\a\n" +
@@ -15704,7 +15759,9 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x0e_startup_extraB\x15\n" +
 	"\x13_cache_disk_enabledB\x15\n" +
 	"\x13_cache_disk_size_gbB\x12\n" +
-	"\x10_cache_disk_type\"U\n" +
+	"\x10_cache_disk_typeB\x1c\n" +
+	"\x1a_fast_idle_timeout_secondsB\x0f\n" +
+	"\r_network_tier\"U\n" +
 	"\x1bUpdateCloudTemplateResponse\x126\n" +
 	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"e\n" +
 	" SetCloudTemplateScaleModeRequest\x12\x0e\n" +

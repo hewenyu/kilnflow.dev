@@ -1212,3 +1212,142 @@ func TestRPC_AutoscaleTemplateProviderChangeGuard(t *testing.T) {
 		t.Fatalf("清理缓存盘后应允许模板切换云账号：%v", moved.Msg.Template)
 	}
 }
+
+func TestRPC_AutoscaleTemplateFastIdleAndNetworkTier(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	created, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-fast-idle", Kind: "gcp", ProjectId: "proj-fi", CredentialsJson: []byte(`{"type":"service_account"}`),
+	}))
+	e.must(err)
+	provID := created.Msg.Provider.Id
+
+	base := func(name string, platforms []string) *apiv1.CreateCloudTemplateRequest {
+		return &apiv1.CreateCloudTemplateRequest{
+			ProviderId:  provID,
+			Name:        name,
+			Platforms:   platforms,
+			Executors:   []string{"host"},
+			Cpu:         4,
+			MemoryBytes: 8 << 30,
+			MachineType: "c3d-standard-4",
+			Image:       "projects/proj-fi/global/images/family/base",
+			Zones:       []string{"us-central1-a"},
+		}
+	}
+
+	// Linux 默认 60s + STANDARD
+	linuxResp, err := cl.CreateCloudTemplate(ctx, req(base("tpl-linux-def", []string{"linux/amd64"})))
+	e.must(err)
+	if linuxResp.Msg.Template.FastIdleTimeoutSeconds != DefaultTemplateFastIdleSec || linuxResp.Msg.Template.NetworkTier != "STANDARD" {
+		t.Fatalf("Linux 模板默认值异常：%v", linuxResp.Msg.Template)
+	}
+
+	// Windows 默认 30s + STANDARD
+	winResp, err := cl.CreateCloudTemplate(ctx, req(base("tpl-win-def", []string{"windows/amd64"})))
+	e.must(err)
+	if winResp.Msg.Template.FastIdleTimeoutSeconds != DefaultTemplateWindowsFastIdleSec || winResp.Msg.Template.NetworkTier != "STANDARD" {
+		t.Fatalf("Windows 模板默认值异常：%v", winResp.Msg.Template)
+	}
+
+	// 显式关闭（0）+ 小写 premium 规范为 PREMIUM
+	offReq := base("tpl-off-prem", []string{"linux/amd64"})
+	offReq.FastIdleTimeoutSeconds = new(int32(0))
+	offReq.NetworkTier = " premium "
+	offResp, err := cl.CreateCloudTemplate(ctx, req(offReq))
+	e.must(err)
+	if offResp.Msg.Template.FastIdleTimeoutSeconds != 0 || offResp.Msg.Template.NetworkTier != "PREMIUM" {
+		t.Fatalf("显式关闭快回与 PREMIUM 配置异常：%v", offResp.Msg.Template)
+	}
+
+	// 边界值：15s 与等于 idle_timeout_seconds（120s）
+	minReq := base("tpl-min-fi", []string{"linux/amd64"})
+	minReq.FastIdleTimeoutSeconds = new(int32(MinFastIdleTimeoutSec))
+	minResp, err := cl.CreateCloudTemplate(ctx, req(minReq))
+	e.must(err)
+	if minResp.Msg.Template.FastIdleTimeoutSeconds != MinFastIdleTimeoutSec {
+		t.Fatalf("最小快速空闲阈值创建异常：%v", minResp.Msg.Template)
+	}
+
+	eqReq := base("tpl-eq-fi", []string{"linux/amd64"})
+	eqReq.IdleTimeoutSeconds = new(int32(120))
+	eqReq.FastIdleTimeoutSeconds = new(int32(120))
+	eqResp, err := cl.CreateCloudTemplate(ctx, req(eqReq))
+	e.must(err)
+	if eqResp.Msg.Template.FastIdleTimeoutSeconds != 120 || eqResp.Msg.Template.IdleTimeoutSeconds != 120 {
+		t.Fatalf("等于 idle_timeout_seconds 边界创建异常：%v", eqResp.Msg.Template)
+	}
+
+	// 非法 fast_idle_timeout_seconds 与 network_tier
+	for _, tc := range []struct {
+		name     string
+		idle     *int32
+		fastIdle *int32
+		tier     string
+	}{
+		{"负数快回", nil, new(int32(-1)), ""},
+		{"低于下限14s", nil, new(int32(MinFastIdleTimeoutSec - 1)), ""},
+		{"高于默认空闲601s", nil, new(int32(DefaultTemplateIdleTimeoutSec + 1)), ""},
+		{"高于自定义空闲91s", new(int32(90)), new(int32(91)), ""},
+		{"非法网络层级", nil, nil, "ULTRA"},
+	} {
+		r := base("bad-"+tc.name, []string{"linux/amd64"})
+		r.IdleTimeoutSeconds = tc.idle
+		r.FastIdleTimeoutSeconds = tc.fastIdle
+		r.NetworkTier = tc.tier
+		_, err = cl.CreateCloudTemplate(ctx, req(r))
+		wantCode(t, tc.name, err, connect.CodeInvalidArgument)
+	}
+
+	// 更新 idle_timeout_seconds 低于已有 fast_idle_timeout_seconds 时必须拒绝
+	_, err = cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:         "tpl-eq-fi",
+		IdleTimeoutSeconds: new(int32(90)),
+	}))
+	wantCode(t, "调低 idle_timeout_seconds 低于已有 fast_idle", err, connect.CodeInvalidArgument)
+
+	// 同时调低 fast_idle_timeout_seconds 与 idle_timeout_seconds 允许通过，且未传 network_tier 保持原值
+	updBoth, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:             "tpl-eq-fi",
+		IdleTimeoutSeconds:     new(int32(90)),
+		FastIdleTimeoutSeconds: new(int32(45)),
+	}))
+	e.must(err)
+	if updBoth.Msg.Template.IdleTimeoutSeconds != 90 || updBoth.Msg.Template.FastIdleTimeoutSeconds != 45 || updBoth.Msg.Template.NetworkTier != "STANDARD" {
+		t.Fatalf("同步调低空闲阈值异常：%v", updBoth.Msg.Template)
+	}
+
+	// 更新 network_tier：非法值拒绝、传空字符串归为 STANDARD、未传保留原值
+	_, err = cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:  "tpl-off-prem",
+		NetworkTier: new("FAST"),
+	}))
+	wantCode(t, "更新非法 network_tier", err, connect.CodeInvalidArgument)
+
+	keepPrem, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:         "tpl-off-prem",
+		IdleTimeoutSeconds: new(int32(60)),
+	}))
+	e.must(err)
+	if keepPrem.Msg.Template.FastIdleTimeoutSeconds != 0 || keepPrem.Msg.Template.NetworkTier != "PREMIUM" {
+		t.Fatalf("快回关闭时调低 idle 且未传 network_tier 应保留 PREMIUM：%v", keepPrem.Msg.Template)
+	}
+
+	resetStd, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:  "tpl-off-prem",
+		NetworkTier: new(""),
+	}))
+	e.must(err)
+	if resetStd.Msg.Template.NetworkTier != "STANDARD" {
+		t.Fatalf("空 network_tier 更新应规范为 STANDARD：%v", resetStd.Msg.Template)
+	}
+
+	got, err := cl.GetCloudTemplate(ctx, req(&apiv1.GetCloudTemplateRequest{Name: "tpl-eq-fi"}))
+	e.must(err)
+	if got.Msg.Template.FastIdleTimeoutSeconds != 45 || got.Msg.Template.NetworkTier != "STANDARD" {
+		t.Fatalf("GetCloudTemplate 字段异常：%v", got.Msg.Template)
+	}
+}

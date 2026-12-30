@@ -25,6 +25,11 @@ const (
 	AuthModeServiceAccountKey = "service_account_key"
 	// AuthModeWIFOIDC 表示使用自托管 OIDC + GCP Workload Identity Federation 无密钥认证。
 	AuthModeWIFOIDC = "wif_oidc"
+
+	// NetworkTierStandard 表示 GCP Standard 网络层级（默认）。
+	NetworkTierStandard = "STANDARD"
+	// NetworkTierPremium 表示 GCP Premium 网络层级。
+	NetworkTierPremium = "PREMIUM"
 )
 
 // ProviderConfig 描述 GCP Compute Engine 项目级连接配置。
@@ -163,6 +168,7 @@ type TemplateConfig struct {
 	CacheDiskType     string   `json:"cache_disk_type,omitempty"`
 	Zones             []string `json:"zones"`
 	ExternalIP        *bool    `json:"external_ip,omitempty"`
+	NetworkTier       string   `json:"network_tier,omitempty"`
 	RunnerDownloadURL string   `json:"runner_download_url,omitempty"`
 	StartupExtra      string   `json:"startup_extra,omitempty"`
 	NetworkTags       []string `json:"network_tags,omitempty"`
@@ -171,6 +177,15 @@ type TemplateConfig struct {
 // HasExternalIP 返回实例是否分配公网临时 IP（未设置时默认为 true）。
 func (c TemplateConfig) HasExternalIP() bool {
 	return c.ExternalIP == nil || *c.ExternalIP
+}
+
+// EffectiveNetworkTier 返回规范化后的公网网络层级（未设置时默认为 STANDARD）。
+func (c TemplateConfig) EffectiveNetworkTier() string {
+	tier := strings.ToUpper(strings.TrimSpace(c.NetworkTier))
+	if tier == "" {
+		return NetworkTierStandard
+	}
+	return tier
 }
 
 // EffectiveCacheDiskType 返回缓存数据盘类型（留空时回退为模板 DiskType，再回退默认盘型）。
@@ -223,6 +238,18 @@ func ParseTemplateConfig(cfgJSON []byte) (TemplateConfig, error) {
 	cfg.Zones = zones
 	if cfg.ExternalIP == nil {
 		cfg.ExternalIP = new(true)
+	}
+	cfg.NetworkTier = strings.ToUpper(strings.TrimSpace(cfg.NetworkTier))
+	if cfg.NetworkTier == "" {
+		cfg.NetworkTier = NetworkTierStandard
+	}
+	switch cfg.NetworkTier {
+	case NetworkTierStandard, NetworkTierPremium:
+	default:
+		return TemplateConfig{}, &cloud.CloudError{
+			Kind:    cloud.ErrInvalidConfig,
+			Message: fmt.Sprintf("不支持的 GCP 模板 network_tier %q，仅支持 %q 或 %q", cfg.NetworkTier, NetworkTierStandard, NetworkTierPremium),
+		}
 	}
 	cfg.RunnerDownloadURL = strings.TrimSpace(cfg.RunnerDownloadURL)
 	if cfg.RunnerDownloadURL != "" {

@@ -486,6 +486,8 @@ const (
 	msgAutoscalingErrMemoryPositive   msgID = "settingsAutoscaling.errMemoryPositive"
 	msgAutoscalingErrCacheDiskSize    msgID = "settingsAutoscaling.errCacheDiskSize"
 	msgAutoscalingErrCacheDiskName    msgID = "settingsAutoscaling.errCacheDiskName"
+	msgAutoscalingErrFastIdle         msgID = "settingsAutoscaling.errFastIdle"
+	msgAutoscalingErrNetworkTier      msgID = "settingsAutoscaling.errNetworkTier"
 	msgAutoscalingErrInstanceID       msgID = "settingsAutoscaling.errInstanceID"
 	msgAutoscalingErrIntMin           msgID = "settingsAutoscaling.errIntMin"
 	msgAutoscalingErrNonNeg           msgID = "settingsAutoscaling.errNonNeg"
@@ -1006,6 +1008,8 @@ var messages = map[msgID]msgSpec{
 	msgAutoscalingErrMemoryPositive:   {},
 	msgAutoscalingErrCacheDiskSize:    {params: map[string]paramKind{argMin: paramInt, argMax: paramInt}},
 	msgAutoscalingErrCacheDiskName:    {flash: true},
+	msgAutoscalingErrFastIdle:         {params: map[string]paramKind{argMin: paramInt, argMax: paramInt}},
+	msgAutoscalingErrNetworkTier:      {},
 	msgAutoscalingErrInstanceID:       {flash: true},
 	msgAutoscalingErrIntMin:           {params: map[string]paramKind{argName: paramString, argMin: paramInt}},
 	msgAutoscalingErrNonNeg:           {params: map[string]paramKind{argName: paramString}},

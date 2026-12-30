@@ -58,6 +58,7 @@ const templateViewSchema = z.object({
   QueueGraceSeconds: z.number(),
   IdleTimeoutSeconds: z.number(),
   FirstIdleTimeoutSeconds: z.number(),
+  FastIdleTimeoutSeconds: z.number().optional().default(60),
   MaxLifetimeSeconds: z.number(),
   MachineType: z.string(),
   Image: z.string(),
@@ -68,6 +69,7 @@ const templateViewSchema = z.object({
   CacheDiskType: z.string().optional().default(''),
   Zones: list(z.string()),
   ExternalIP: z.boolean(),
+  NetworkTier: z.string().optional().default('STANDARD'),
   RunnerDownloadURL: z.string(),
   CooldownUntil: z.string().nullable().optional(),
   LastError: z.string(),
@@ -153,6 +155,7 @@ const schema = z.object({
 type Data = z.infer<typeof schema>
 
 const scaleModes = ['off', 'missing_only', 'auto'] as const
+const networkTiers = ['STANDARD', 'PREMIUM'] as const
 const cooldownTickMs = 30_000
 
 interface FailedTarget {
@@ -181,6 +184,8 @@ function detectFailedForm(form: FormState): FailedTarget | null {
     keys.has('cache_disk_enabled') ||
     keys.has('cache_disk_size_gb') ||
     keys.has('cache_disk_type') ||
+    keys.has('fast_idle_timeout_seconds') ||
+    keys.has('network_tier') ||
     keys.has('zones') ||
     keys.has('image')
   ) {
@@ -247,6 +252,15 @@ function providerKindLabel(kind: string, t: TFn): string {
 function scaleModeLabel(mode: string, t: TFn): string {
   const key = `scaleMode.${mode}`
   return isMsgKey(key) ? t(key) : mode
+}
+
+function networkTierOptionLabel(tier: string, t: TFn): string {
+  return tier === 'PREMIUM' ? t('autoscaling.networkTierPremium') : t('autoscaling.networkTierStandard')
+}
+
+function terminationReasonText(reason: string, t: TFn): string {
+  const key = `terminationReason.${reason}`
+  return isMsgKey(key) ? t(key) : reason
 }
 
 function elasticStateVariant(state: string): 'success' | 'attention' | 'danger' | 'secondary' {
@@ -761,7 +775,9 @@ function TemplateForm({
   const graceErr = fieldErrProps(form, 'queue_grace_seconds')
   const idleErr = fieldErrProps(form, 'idle_timeout_seconds')
   const firstIdleErr = fieldErrProps(form, 'first_idle_timeout_seconds')
+  const fastIdleErr = fieldErrProps(form, 'fast_idle_timeout_seconds')
   const lifetimeErr = fieldErrProps(form, 'max_lifetime_seconds')
+  const networkTierErr = fieldErrProps(form, 'network_tier')
   const dlErr = fieldErrProps(form, 'runner_download_url')
   return (
     <Form
@@ -1199,6 +1215,26 @@ function TemplateForm({
         )}
       </FormControl>
 
+      <FormControl>
+        <FormControl.Label>{t('autoscaling.fastIdleTimeoutSeconds')}</FormControl.Label>
+        <TextInput
+          name="fast_idle_timeout_seconds"
+          type="number"
+          min={0}
+          block
+          defaultValue={formVal(form, 'fast_idle_timeout_seconds', template ? String(template.FastIdleTimeoutSeconds) : '')}
+          placeholder="60"
+          validationStatus={fastIdleErr.validationStatus}
+          aria-invalid={fastIdleErr['aria-invalid']}
+        />
+        <FormControl.Caption>{t('autoscaling.fastIdleTimeoutCaption')}</FormControl.Caption>
+        {fastIdleErr.err && (
+          <FormControl.Validation variant="error">
+            <Msg text={fastIdleErr.err} />
+          </FormControl.Validation>
+        )}
+      </FormControl>
+
       <FormControl required>
         <FormControl.Label>{t('autoscaling.maxLifetimeSeconds')}</FormControl.Label>
         <TextInput
@@ -1213,6 +1249,29 @@ function TemplateForm({
         {lifetimeErr.err && (
           <FormControl.Validation variant="error">
             <Msg text={lifetimeErr.err} />
+          </FormControl.Validation>
+        )}
+      </FormControl>
+
+      <FormControl>
+        <FormControl.Label>{t('autoscaling.networkTier')}</FormControl.Label>
+        <Select
+          name="network_tier"
+          block
+          defaultValue={formVal(form, 'network_tier', template?.NetworkTier || 'STANDARD')}
+          validationStatus={networkTierErr.validationStatus}
+          aria-invalid={networkTierErr['aria-invalid']}
+        >
+          {networkTiers.map((tier) => (
+            <Select.Option key={tier} value={tier}>
+              {networkTierOptionLabel(tier, t)}
+            </Select.Option>
+          ))}
+        </Select>
+        <FormControl.Caption>{t('autoscaling.networkTierCaption')}</FormControl.Caption>
+        {networkTierErr.err && (
+          <FormControl.Validation variant="error">
+            <Msg text={networkTierErr.err} />
           </FormControl.Validation>
         )}
       </FormControl>
@@ -1429,6 +1488,16 @@ function TemplatesSection({
                       })}
                     </dd>
                   </div>
+                  <div>
+                    <dt>{t('autoscaling.fastIdleTimeout')}</dt>
+                    <dd className={tpl.FastIdleTimeoutSeconds > 0 ? 'num' : settingsCss.muted}>
+                      {tpl.FastIdleTimeoutSeconds > 0 ? `${tpl.FastIdleTimeoutSeconds}s` : t('autoscaling.fastIdleDisabled')}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>{t('autoscaling.networkTier')}</dt>
+                    <dd className="mono">{tpl.NetworkTier || '—'}</dd>
+                  </div>
                 </dl>
 
                 {inCooldown && <p className={css.warn}>{t('autoscaling.cooldownUntil', { until: clock(tpl.CooldownUntil, locale) })}</p>}
@@ -1508,7 +1577,7 @@ function InstancesSection({ instances }: { instances: readonly CloudInstance[] }
                           <Label variant={elasticStateVariant(inst.State)}>{elasticStateText(inst.State, t)}</Label>
                           {inst.Spot && <Label variant="accent">{t('runnerType.spot')}</Label>}
                         </span>
-                        {inst.TerminationReason && <span className={settingsCss.muted}>{inst.TerminationReason}</span>}
+                        {inst.TerminationReason && <span className={settingsCss.muted}>{terminationReasonText(inst.TerminationReason, t)}</span>}
                         {inst.LastError && <span className={table.err}>{inst.LastError}</span>}
                       </div>
                     </td>

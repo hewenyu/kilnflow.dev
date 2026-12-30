@@ -28,19 +28,22 @@ import (
 const (
 	ProviderTestTimeout = 15 * time.Second
 
-	DefaultProviderMaxInstances    = 5
-	DefaultTemplateMaxJobs         = 1
-	DefaultTemplatePriority        = 100
-	DefaultTemplateMaxInstances    = 2
-	DefaultTemplateQueueGraceSec   = 60
-	DefaultTemplateIdleTimeoutSec  = 600
-	DefaultTemplateFirstIdleSec    = 300
-	DefaultTemplateMaxLifetimeSec  = 21600
-	DefaultTemplateDiskSizeGB      = 50
-	DefaultTemplateDiskType        = "pd-balanced"
-	DefaultTemplateCacheDiskSizeGB = 60
+	DefaultProviderMaxInstances       = 5
+	DefaultTemplateMaxJobs            = 1
+	DefaultTemplatePriority           = 100
+	DefaultTemplateMaxInstances       = 2
+	DefaultTemplateQueueGraceSec      = 60
+	DefaultTemplateIdleTimeoutSec     = 600
+	DefaultTemplateFirstIdleSec       = 300
+	DefaultTemplateFastIdleSec        = 60
+	DefaultTemplateWindowsFastIdleSec = 30
+	DefaultTemplateMaxLifetimeSec     = 21600
+	DefaultTemplateDiskSizeGB         = 50
+	DefaultTemplateDiskType           = "pd-balanced"
+	DefaultTemplateCacheDiskSizeGB    = 60
 
 	MinIdleTimeoutSec          = 60
+	MinFastIdleTimeoutSec      = 15
 	MinMaxLifetimeSec          = 300
 	MinTemplateCacheDiskSizeGB = 10
 	MaxTemplateCacheDiskSizeGB = 65536
@@ -202,6 +205,7 @@ type CloudTemplateDetail struct {
 	QueueGraceSeconds       int
 	IdleTimeoutSeconds      int
 	FirstIdleTimeoutSeconds int
+	FastIdleTimeoutSeconds  int
 	MaxLifetimeSeconds      int
 	MachineType             string
 	Image                   string
@@ -212,6 +216,7 @@ type CloudTemplateDetail struct {
 	CacheDiskType           string
 	Zones                   []string
 	ExternalIP              bool
+	NetworkTier             string
 	RunnerDownloadURL       string
 	StartupExtra            string
 	NetworkTags             []string
@@ -240,6 +245,7 @@ type CreateCloudTemplateParams struct {
 	QueueGraceSeconds       *int
 	IdleTimeoutSeconds      *int
 	FirstIdleTimeoutSeconds *int
+	FastIdleTimeoutSeconds  *int
 	MaxLifetimeSeconds      *int
 	MachineType             string
 	Image                   string
@@ -250,6 +256,7 @@ type CreateCloudTemplateParams struct {
 	CacheDiskType           string
 	Zones                   []string
 	ExternalIP              *bool
+	NetworkTier             string
 	RunnerDownloadURL       string
 	StartupExtra            string
 	NetworkTags             []string
@@ -276,6 +283,7 @@ type UpdateCloudTemplateParams struct {
 	QueueGraceSeconds       *int
 	IdleTimeoutSeconds      *int
 	FirstIdleTimeoutSeconds *int
+	FastIdleTimeoutSeconds  *int
 	MaxLifetimeSeconds      *int
 	MachineType             *string
 	Image                   *string
@@ -287,6 +295,7 @@ type UpdateCloudTemplateParams struct {
 	Zones                   []string
 	SetZones                bool
 	ExternalIP              *bool
+	NetworkTier             *string
 	RunnerDownloadURL       *string
 	StartupExtra            *string
 	NetworkTags             []string
@@ -353,6 +362,15 @@ type CloudUsageSummary struct {
 func ValidScaleMode(mode autoscale.ScaleMode) bool {
 	switch mode {
 	case autoscale.ScaleModeOff, autoscale.ScaleModeMissingOnly, autoscale.ScaleModeAuto:
+		return true
+	}
+	return false
+}
+
+// ValidNetworkTier 判断模板公网网络层级是否合法（忽略大小写与前后空白）。
+func ValidNetworkTier(raw string) bool {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case gcp.NetworkTierStandard, gcp.NetworkTierPremium:
 		return true
 	}
 	return false
@@ -471,6 +489,7 @@ func toCloudTemplateDetail(tpl autoscale.CloudTemplate, prov autoscale.CloudProv
 		QueueGraceSeconds:       tpl.QueueGraceSeconds,
 		IdleTimeoutSeconds:      tpl.IdleTimeoutSeconds,
 		FirstIdleTimeoutSeconds: tpl.FirstIdleTimeoutSeconds,
+		FastIdleTimeoutSeconds:  tpl.FastIdleTimeoutSeconds,
 		MaxLifetimeSeconds:      tpl.MaxLifetimeSeconds,
 		MachineType:             cfg.MachineType,
 		Image:                   cfg.Image,
@@ -481,6 +500,7 @@ func toCloudTemplateDetail(tpl autoscale.CloudTemplate, prov autoscale.CloudProv
 		CacheDiskType:           cfg.CacheDiskType,
 		Zones:                   zones,
 		ExternalIP:              cfg.HasExternalIP(),
+		NetworkTier:             cfg.EffectiveNetworkTier(),
 		RunnerDownloadURL:       cfg.RunnerDownloadURL,
 		StartupExtra:            cfg.StartupExtra,
 		NetworkTags:             tags,
@@ -1682,6 +1702,14 @@ func validateTemplateFields(in autoscale.TemplateInput) error {
 	if in.FirstIdleTimeoutSeconds < MinIdleTimeoutSec {
 		return invalid(fmt.Errorf("first_idle_timeout_seconds 必须是不少于 %d 的整数", MinIdleTimeoutSec))
 	}
+	if in.FastIdleTimeoutSeconds != 0 {
+		if in.FastIdleTimeoutSeconds < MinFastIdleTimeoutSec {
+			return invalid(fmt.Errorf("fast_idle_timeout_seconds 必须为 0 或不少于 %d 的整数", MinFastIdleTimeoutSec))
+		}
+		if in.FastIdleTimeoutSeconds > in.IdleTimeoutSeconds {
+			return invalid(fmt.Errorf("fast_idle_timeout_seconds（%d）不能大于 idle_timeout_seconds（%d）", in.FastIdleTimeoutSeconds, in.IdleTimeoutSeconds))
+		}
+	}
 	if in.MaxLifetimeSeconds < MinMaxLifetimeSec {
 		return invalid(fmt.Errorf("max_lifetime_seconds 必须是不少于 %d 的整数", MinMaxLifetimeSec))
 	}
@@ -1723,6 +1751,31 @@ func validateAndNormalizeTemplateConfig(kind string, drv cloud.Driver, tplCfg gc
 		return nil, invalid(err)
 	}
 	return cfgJSON, nil
+}
+
+func defaultFastIdleTimeoutSec(platforms []string, idleTimeoutSec int) int {
+	def := DefaultTemplateFastIdleSec
+	for _, p := range platforms {
+		if strings.HasPrefix(p, "windows/") {
+			def = DefaultTemplateWindowsFastIdleSec
+			break
+		}
+	}
+	if idleTimeoutSec > 0 && def > idleTimeoutSec {
+		return idleTimeoutSec
+	}
+	return def
+}
+
+func normalizeNetworkTier(raw string) (string, error) {
+	tier := strings.ToUpper(strings.TrimSpace(raw))
+	if tier == "" {
+		return gcp.NetworkTierStandard, nil
+	}
+	if !ValidNetworkTier(tier) {
+		return "", invalid(fmt.Errorf("network_tier 必须是 %s 或 %s", gcp.NetworkTierStandard, gcp.NetworkTierPremium))
+	}
+	return tier, nil
 }
 
 func cleanStringList(items []string) []string {
@@ -1800,12 +1853,24 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 		cacheDiskSizeGB = DefaultTemplateCacheDiskSizeGB
 	}
 
+	platforms := cleanStringList(params.Platforms)
+	var fastIdleSec int
+	if params.FastIdleTimeoutSeconds != nil {
+		fastIdleSec = *params.FastIdleTimeoutSeconds
+	} else {
+		fastIdleSec = defaultFastIdleTimeoutSec(platforms, idleSec)
+	}
+	networkTier, err := normalizeNetworkTier(params.NetworkTier)
+	if err != nil {
+		return nil, err
+	}
+
 	in := autoscale.TemplateInput{
 		ProviderID:              prov.ID,
 		Name:                    strings.TrimSpace(params.Name),
 		Pool:                    pool,
 		ScaleMode:               mode,
-		Platforms:               cleanStringList(params.Platforms),
+		Platforms:               platforms,
 		Executors:               cleanStringList(params.Executors),
 		CPU:                     params.CPU,
 		MemoryBytes:             params.MemoryBytes,
@@ -1817,6 +1882,7 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 		QueueGraceSeconds:       queueGrace,
 		IdleTimeoutSeconds:      idleSec,
 		FirstIdleTimeoutSeconds: firstIdleSec,
+		FastIdleTimeoutSeconds:  fastIdleSec,
 		MaxLifetimeSeconds:      maxLifeSec,
 		CacheDiskEnabled:        params.CacheDiskEnabled,
 		CacheDiskSizeGB:         cacheDiskSizeGB,
@@ -1833,6 +1899,7 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 		CacheDiskType:     params.CacheDiskType,
 		Zones:             cleanStringList(params.Zones),
 		ExternalIP:        new(externalIP),
+		NetworkTier:       networkTier,
 		RunnerDownloadURL: strings.TrimSpace(params.RunnerDownloadURL),
 		StartupExtra:      params.StartupExtra,
 		NetworkTags:       cleanStringList(params.NetworkTags),
@@ -1852,6 +1919,7 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 		if aerr := store.Audit(ctx, tx, actor, "autoscaling.template.create", map[string]any{
 			"id": created.ID, "name": created.Name, "provider_id": created.ProviderID, "scale_mode": string(created.ScaleMode),
 			"cache_disk_enabled": created.CacheDiskEnabled, "cache_disk_size_gb": created.CacheDiskSizeGB,
+			"fast_idle_timeout_seconds": created.FastIdleTimeoutSeconds, "network_tier": networkTier,
 		}); aerr != nil {
 			return aerr
 		}
@@ -1913,6 +1981,7 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 		QueueGraceSeconds:       existing.QueueGraceSeconds,
 		IdleTimeoutSeconds:      existing.IdleTimeoutSeconds,
 		FirstIdleTimeoutSeconds: existing.FirstIdleTimeoutSeconds,
+		FastIdleTimeoutSeconds:  existing.FastIdleTimeoutSeconds,
 		MaxLifetimeSeconds:      existing.MaxLifetimeSeconds,
 		CacheDiskEnabled:        existing.CacheDiskEnabled,
 		CacheDiskSizeGB:         existing.CacheDiskSizeGB,
@@ -1926,7 +1995,9 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 	if len(existing.ProviderConfig) > 0 {
 		_ = json.Unmarshal(existing.ProviderConfig, &tplCfg)
 	}
-	applyTemplateConfigPatch(&tplCfg, params)
+	if err := applyTemplateConfigPatch(&tplCfg, params); err != nil {
+		return nil, err
+	}
 	cfgJSON, err := validateAndNormalizeTemplateConfig(prov.Kind, drv, tplCfg)
 	if err != nil {
 		return nil, err
@@ -1943,6 +2014,7 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 		if aerr := store.Audit(ctx, tx, actor, "autoscaling.template.update", map[string]any{
 			"id": updated.ID, "name": updated.Name, "provider_id": updated.ProviderID, "scale_mode": string(updated.ScaleMode),
 			"cache_disk_enabled": updated.CacheDiskEnabled, "cache_disk_size_gb": updated.CacheDiskSizeGB,
+			"fast_idle_timeout_seconds": updated.FastIdleTimeoutSeconds, "network_tier": tplCfg.EffectiveNetworkTier(),
 		}); aerr != nil {
 			return aerr
 		}
@@ -2015,6 +2087,9 @@ func applyTemplateInputPatch(in *autoscale.TemplateInput, p UpdateCloudTemplateP
 	if p.FirstIdleTimeoutSeconds != nil {
 		in.FirstIdleTimeoutSeconds = *p.FirstIdleTimeoutSeconds
 	}
+	if p.FastIdleTimeoutSeconds != nil {
+		in.FastIdleTimeoutSeconds = *p.FastIdleTimeoutSeconds
+	}
 	if p.MaxLifetimeSeconds != nil {
 		in.MaxLifetimeSeconds = *p.MaxLifetimeSeconds
 	}
@@ -2028,7 +2103,7 @@ func applyTemplateInputPatch(in *autoscale.TemplateInput, p UpdateCloudTemplateP
 	}
 }
 
-func applyTemplateConfigPatch(cfg *gcp.TemplateConfig, p UpdateCloudTemplateParams) {
+func applyTemplateConfigPatch(cfg *gcp.TemplateConfig, p UpdateCloudTemplateParams) error {
 	if p.MachineType != nil {
 		cfg.MachineType = strings.TrimSpace(*p.MachineType)
 	}
@@ -2054,6 +2129,13 @@ func applyTemplateConfigPatch(cfg *gcp.TemplateConfig, p UpdateCloudTemplatePara
 	if p.ExternalIP != nil {
 		cfg.ExternalIP = new(*p.ExternalIP)
 	}
+	if p.NetworkTier != nil {
+		tier, err := normalizeNetworkTier(*p.NetworkTier)
+		if err != nil {
+			return err
+		}
+		cfg.NetworkTier = tier
+	}
 	if p.RunnerDownloadURL != nil {
 		cfg.RunnerDownloadURL = strings.TrimSpace(*p.RunnerDownloadURL)
 	}
@@ -2063,6 +2145,7 @@ func applyTemplateConfigPatch(cfg *gcp.TemplateConfig, p UpdateCloudTemplatePara
 	if p.SetNetworkTags {
 		cfg.NetworkTags = cleanStringList(p.NetworkTags)
 	}
+	return nil
 }
 
 // SetCloudTemplateScaleMode 切换弹性模板的扩容策略。

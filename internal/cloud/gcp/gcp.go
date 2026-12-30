@@ -323,8 +323,9 @@ type networkInterface struct {
 }
 
 type accessConfig struct {
-	Type string `json:"type"`
-	Name string `json:"name"`
+	Type        string `json:"type"`
+	Name        string `json:"name"`
+	NetworkTier string `json:"networkTier,omitempty"`
 }
 
 type instanceMetadata struct {
@@ -732,7 +733,11 @@ func (p *provider) buildInsertPayload(
 		Subnetwork: resolveSubnetwork(p.cfg.Subnetwork, zone),
 	}
 	if tpl.HasExternalIP() {
-		nic.AccessConfigs = []accessConfig{{Type: "ONE_TO_ONE_NAT", Name: "External NAT"}}
+		nic.AccessConfigs = []accessConfig{{
+			Type:        "ONE_TO_ONE_NAT",
+			Name:        "External NAT",
+			NetworkTier: tpl.EffectiveNetworkTier(),
+		}}
 	}
 
 	disks := []attachedDisk{{

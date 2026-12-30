@@ -45,6 +45,7 @@ const (
 	reasonBootTimeout        = "boot_timeout"
 	reasonMaxLifetime        = "max_lifetime"
 	reasonIdle               = "idle"
+	reasonQueueEmptyIdle     = "queue_empty_idle"
 	reasonCreateFailed       = "create_failed"
 	diskInUseCooldown        = 15 * time.Second
 	cacheDiskNamePrefix      = "kiln-cache-"
@@ -313,8 +314,14 @@ func (c *Controller) providerClusterTag(prov CloudProvider) string {
 }
 
 type runnerRuntimeInfo struct {
-	lastSeen *time.Time
-	running  int
+	lastSeen       *time.Time
+	lastFinishedAt *time.Time
+	running        int
+}
+
+type fastIdleDemand struct {
+	reqs        []scheduler.Requirements
+	runnerSpecs map[int64]*scheduler.NativeRunner
 }
 
 func (p *reconcilePass) loadRunnerRuntime(ctx context.Context, active []CloudInstance) (map[int64]runnerRuntimeInfo, error) {
@@ -352,18 +359,136 @@ func (p *reconcilePass) loadRunnerRuntime(ctx context.Context, active []CloudIns
 	if err != nil {
 		return nil, err
 	}
-	defer rrows.Close()
 	for rrows.Next() {
 		var id int64
 		var n int
 		if err := rrows.Scan(&id, &n); err != nil {
+			rrows.Close()
 			return nil, err
 		}
 		st := info[id]
 		st.running = n
 		info[id] = st
 	}
-	return info, rrows.Err()
+	rrows.Close()
+	if err := rrows.Err(); err != nil {
+		return nil, err
+	}
+	frows, err := p.conn.Query(ctx, `SELECT runner_id, max(finished_at)
+		FROM attempts
+		WHERE runner_id=ANY($1) AND finished_at IS NOT NULL
+		GROUP BY runner_id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer frows.Close()
+	for frows.Next() {
+		var id int64
+		var finishedAt *time.Time
+		if err := frows.Scan(&id, &finishedAt); err != nil {
+			return nil, err
+		}
+		st := info[id]
+		st.lastFinishedAt = finishedAt
+		info[id] = st
+	}
+	return info, frows.Err()
+}
+
+func (p *reconcilePass) loadFastIdleDemand(ctx context.Context, runnerIDs []int64) (*fastIdleDemand, error) {
+	jobs, err := cistore.QueryJobs(ctx, p.conn,
+		`state IN ('pending','waiting') AND kind='normal' AND EXISTS (SELECT 1 FROM runs r WHERE r.id=jobs.run_id AND r.state='active')`)
+	if err != nil {
+		return nil, err
+	}
+	reqs := make([]scheduler.Requirements, 0, len(jobs))
+	for _, job := range jobs {
+		reqs = append(reqs, scheduler.RequirementsOf(job))
+	}
+	specs := make(map[int64]*scheduler.NativeRunner, len(runnerIDs))
+	if len(reqs) == 0 || len(runnerIDs) == 0 {
+		return &fastIdleDemand{reqs: reqs, runnerSpecs: specs}, nil
+	}
+	rows, err := p.conn.Query(ctx, `SELECT r.id, r.name, c.pool, c.ephemeral, c.spot, c.platforms, c.executors, c.capacity
+		FROM runners r
+		JOIN ci_runners c ON c.runner_id=r.id
+		WHERE r.id=ANY($1)`, runnerIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			nr     scheduler.NativeRunner
+			capRaw []byte
+		)
+		if err := rows.Scan(&nr.ID, &nr.Name, &nr.Pool, &nr.Ephemeral, &nr.Spot, &nr.Platforms, &nr.Executors, &capRaw); err != nil {
+			return nil, err
+		}
+		nr.Online = true
+		nr.Used = map[string]store.Resources{}
+		if len(capRaw) > 0 {
+			var rc store.RunnerCapacity
+			if json.Unmarshal(capRaw, &rc) == nil {
+				nr.Cap = &rc
+			}
+		}
+		specs[nr.ID] = &nr
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &fastIdleDemand{reqs: reqs, runnerSpecs: specs}, nil
+}
+
+func emptyRunnerForInstance(inst CloudInstance, tpl CloudTemplate, runnerSpecs map[int64]*scheduler.NativeRunner) *scheduler.NativeRunner {
+	fallback := templateRunner(TemplateSnapshot{
+		ID:          tpl.ID,
+		ProviderID:  tpl.ProviderID,
+		Name:        tpl.Name,
+		Pool:        tpl.Pool,
+		Platforms:   tpl.Platforms,
+		Executors:   tpl.Executors,
+		CPU:         tpl.CPU,
+		MemoryBytes: tpl.MemoryBytes,
+		MaxJobs:     tpl.MaxJobs,
+		Spot:        tpl.Spot,
+	})
+	if inst.RunnerID == nil {
+		return fallback
+	}
+	raw, ok := runnerSpecs[*inst.RunnerID]
+	if !ok {
+		return fallback
+	}
+	nr := *raw
+	nr.Online = true
+	nr.Drain = false
+	nr.Running = 0
+	nr.Exclusive = 0
+	nr.Used = map[string]store.Resources{}
+	if nr.Pool == "" {
+		nr.Pool = fallback.Pool
+	}
+	if len(nr.Platforms) == 0 {
+		nr.Platforms = fallback.Platforms
+	}
+	if len(nr.Executors) == 0 {
+		nr.Executors = fallback.Executors
+	}
+	if nr.Cap == nil {
+		nr.Cap = fallback.Cap
+	}
+	return &nr
+}
+
+func hasMatchingDemand(emptyRunner *scheduler.NativeRunner, reqs []scheduler.Requirements) bool {
+	for _, req := range reqs {
+		if canAcceptNow(emptyRunner, req) {
+			return true
+		}
+	}
+	return false
 }
 
 type reclaimAction uint8
@@ -374,20 +499,24 @@ const (
 	reclaimDelete
 )
 
-func (c *Controller) reclaimDecision(inst CloudInstance, tpl CloudTemplate, hasTpl bool, rt map[int64]runnerRuntimeInfo, now time.Time) (reclaimAction, string) {
-	running := 0
-	var lastSeen *time.Time
-	hasRunner := false
+func (c *Controller) reclaimDecision(
+	inst CloudInstance,
+	tpl CloudTemplate,
+	hasTpl bool,
+	rt map[int64]runnerRuntimeInfo,
+	demand *fastIdleDemand,
+	now time.Time,
+) (reclaimAction, string) {
+	var (
+		info      runnerRuntimeInfo
+		hasRunner bool
+	)
 	if inst.RunnerID != nil {
-		if r, ok := rt[*inst.RunnerID]; ok {
-			running = r.running
-			lastSeen = r.lastSeen
-			hasRunner = true
-		}
+		info, hasRunner = rt[*inst.RunnerID]
 	}
 	switch inst.State {
 	case InstanceDraining:
-		if running == 0 || inst.TerminationReason == reasonPreempted {
+		if info.running == 0 || inst.TerminationReason == reasonPreempted {
 			return reclaimDelete, cmp.Or(inst.TerminationReason, reasonIdle)
 		}
 	case InstanceDeleting:
@@ -397,48 +526,94 @@ func (c *Controller) reclaimDecision(inst CloudInstance, tpl CloudTemplate, hasT
 			return reclaimDelete, reasonBootTimeout
 		}
 	case InstanceOnline:
-		if running == 0 && inst.TerminationReason == reasonPreempted {
-			return reclaimDelete, reasonPreempted
+		return c.reclaimOnlineDecision(inst, tpl, hasTpl, info, hasRunner, demand, now)
+	}
+	return reclaimNone, ""
+}
+
+func (c *Controller) reclaimOnlineDecision(
+	inst CloudInstance,
+	tpl CloudTemplate,
+	hasTpl bool,
+	info runnerRuntimeInfo,
+	hasRunner bool,
+	demand *fastIdleDemand,
+	now time.Time,
+) (reclaimAction, string) {
+	if info.running == 0 && inst.TerminationReason == reasonPreempted {
+		return reclaimDelete, reasonPreempted
+	}
+	ref := inst.CreatedAt
+	if inst.BootedAt != nil {
+		ref = *inst.BootedAt
+	}
+	maxLifeSec := defaultMaxLifetimeSec
+	idleSec := defaultIdleTimeoutSec
+	if hasTpl {
+		if tpl.MaxLifetimeSeconds > 0 {
+			maxLifeSec = tpl.MaxLifetimeSeconds
 		}
-		ref := inst.CreatedAt
-		if inst.BootedAt != nil {
-			ref = *inst.BootedAt
+		if tpl.IdleTimeoutSeconds > 0 {
+			idleSec = tpl.IdleTimeoutSeconds
 		}
-		maxLifeSec := defaultMaxLifetimeSec
-		idleSec := defaultIdleTimeoutSec
-		if hasTpl {
-			if tpl.MaxLifetimeSeconds > 0 {
-				maxLifeSec = tpl.MaxLifetimeSeconds
-			}
-			if tpl.IdleTimeoutSeconds > 0 {
-				idleSec = tpl.IdleTimeoutSeconds
-			}
+	}
+	if now.Sub(ref) > time.Duration(maxLifeSec)*time.Second {
+		if info.running > 0 {
+			return reclaimDrain, reasonMaxLifetime
 		}
-		if now.Sub(ref) > time.Duration(maxLifeSec)*time.Second {
-			if running > 0 {
-				return reclaimDrain, reasonMaxLifetime
-			}
-			return reclaimDelete, reasonMaxLifetime
-		}
-		if running == 0 {
-			var offlineLimit time.Duration
-			if inst.JobsExecuted == 0 {
-				firstIdleSec := defaultFirstIdleSec
-				if hasTpl && tpl.FirstIdleTimeoutSeconds > 0 {
-					firstIdleSec = tpl.FirstIdleTimeoutSeconds
-				}
-				offlineLimit = max(time.Duration(firstIdleSec)*time.Second+firstIdleOfflineBuffer, minFirstIdleOfflineGrace)
-			} else {
-				offlineLimit = max(time.Duration(idleSec)*time.Second, defaultMinOfflineGrace)
-			}
-			seenRef := ref
-			if hasRunner && lastSeen != nil {
-				seenRef = *lastSeen
-			}
-			if now.Sub(seenRef) > offlineLimit {
-				return reclaimDelete, reasonIdle
-			}
-		}
+		return reclaimDelete, reasonMaxLifetime
+	}
+	if info.running > 0 {
+		return reclaimNone, ""
+	}
+	if now.Sub(onlineSeenRef(ref, info, hasRunner)) > offlineReclaimLimit(inst, tpl, hasTpl, idleSec) {
+		return reclaimDelete, reasonIdle
+	}
+	return fastIdleDecision(inst, tpl, hasTpl, info, hasRunner, demand, now)
+}
+
+func onlineSeenRef(bootRef time.Time, info runnerRuntimeInfo, hasRunner bool) time.Time {
+	if hasRunner && info.lastSeen != nil {
+		return *info.lastSeen
+	}
+	return bootRef
+}
+
+func offlineReclaimLimit(inst CloudInstance, tpl CloudTemplate, hasTpl bool, idleSec int) time.Duration {
+	if inst.JobsExecuted > 0 {
+		return max(time.Duration(idleSec)*time.Second, defaultMinOfflineGrace)
+	}
+	firstIdleSec := defaultFirstIdleSec
+	if hasTpl && tpl.FirstIdleTimeoutSeconds > 0 {
+		firstIdleSec = tpl.FirstIdleTimeoutSeconds
+	}
+	return max(time.Duration(firstIdleSec)*time.Second+firstIdleOfflineBuffer, minFirstIdleOfflineGrace)
+}
+
+func fastIdleDecision(
+	inst CloudInstance,
+	tpl CloudTemplate,
+	hasTpl bool,
+	info runnerRuntimeInfo,
+	hasRunner bool,
+	demand *fastIdleDemand,
+	now time.Time,
+) (reclaimAction, string) {
+	if !hasTpl || tpl.FastIdleTimeoutSeconds <= 0 {
+		return reclaimNone, ""
+	}
+	if demand != nil && hasMatchingDemand(emptyRunnerForInstance(inst, tpl, demand.runnerSpecs), demand.reqs) {
+		return reclaimNone, ""
+	}
+	idleSince := inst.CreatedAt
+	if inst.BootedAt != nil && inst.BootedAt.After(idleSince) {
+		idleSince = *inst.BootedAt
+	}
+	if hasRunner && info.lastFinishedAt != nil && info.lastFinishedAt.After(idleSince) {
+		idleSince = *info.lastFinishedAt
+	}
+	if now.Sub(idleSince) >= time.Duration(tpl.FastIdleTimeoutSeconds)*time.Second {
+		return reclaimDrain, reasonQueueEmptyIdle
 	}
 	return reclaimNone, ""
 }
@@ -555,6 +730,53 @@ func (p *reconcilePass) confirmPendingCacheDisks(ctx context.Context, cfgMaps *p
 	return errors.Join(errs...)
 }
 
+func (p *reconcilePass) loadFastIdleDemandIfNeeded(
+	ctx context.Context,
+	active []CloudInstance,
+	cfgMaps *providerMaps,
+	rt map[int64]runnerRuntimeInfo,
+) (*fastIdleDemand, error) {
+	var (
+		needFastIdleDemand bool
+		fastIdleRunnerIDs  []int64
+	)
+	for _, inst := range active {
+		if inst.State != InstanceOnline {
+			continue
+		}
+		running := 0
+		if inst.RunnerID != nil {
+			running = rt[*inst.RunnerID].running
+		}
+		tpl, hasTpl := cfgMaps.tplByID[inst.TemplateID]
+		if running == 0 && hasTpl && tpl.FastIdleTimeoutSeconds > 0 {
+			needFastIdleDemand = true
+			if inst.RunnerID != nil {
+				fastIdleRunnerIDs = append(fastIdleRunnerIDs, *inst.RunnerID)
+			}
+		}
+	}
+	if !needFastIdleDemand {
+		return nil, nil
+	}
+	return p.loadFastIdleDemand(ctx, fastIdleRunnerIDs)
+}
+
+func (p *reconcilePass) drainReclaimInstance(ctx context.Context, inst CloudInstance, reason string) (bool, error) {
+	if err := p.store.DrainInstanceAndRunner(ctx, inst.ID, reason); err != nil {
+		if errors.Is(err, ErrInvalidTransition) || errors.Is(err, ErrNotFound) {
+			return true, nil
+		}
+		return false, err
+	}
+	if reason == reasonQueueEmptyIdle {
+		p.c.log.Info("云端实例空队列闲置超时，触发主动排空回收", "instance", inst.Name, "reason", reason)
+	} else {
+		p.c.log.Info("云端实例达到最大存活时限，先排空运行中任务", "instance", inst.Name, "reason", reason)
+	}
+	return true, nil
+}
+
 func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 	active, err := p.store.ListActiveInstances(ctx)
 	if err != nil {
@@ -585,9 +807,16 @@ func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 			errs = append(errs, cerr)
 		}
 	}
-	var rt map[int64]runnerRuntimeInfo
+	var (
+		rt     map[int64]runnerRuntimeInfo
+		demand *fastIdleDemand
+	)
 	if len(active) > 0 {
 		rt, err = p.loadRunnerRuntime(ctx, active)
+		if err != nil {
+			return err
+		}
+		demand, err = p.loadFastIdleDemandIfNeeded(ctx, active, cfgMaps, rt)
 		if err != nil {
 			return err
 		}
@@ -595,7 +824,7 @@ func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 	now := p.c.now()
 	for _, inst := range active {
 		tpl, hasTpl := cfgMaps.tplByID[inst.TemplateID]
-		action, reason := p.c.reclaimDecision(inst, tpl, hasTpl, rt, now)
+		action, reason := p.c.reclaimDecision(inst, tpl, hasTpl, rt, demand, now)
 		if action == reclaimNone {
 			continue
 		}
@@ -603,12 +832,12 @@ func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 			reason = reasonPreempted
 		}
 		if action == reclaimDrain {
-			if derr := p.store.DrainInstanceAndRunner(ctx, inst.ID, reason); derr != nil && !errors.Is(derr, ErrInvalidTransition) && !errors.Is(derr, ErrNotFound) {
+			drained, derr := p.drainReclaimInstance(ctx, inst, reason)
+			if derr != nil {
 				errs = append(errs, derr)
 				continue
 			}
-			p.c.log.Info("云端实例达到最大存活时限，先排空运行中任务", "instance", inst.Name, "reason", reason)
-			notifyHub = true
+			notifyHub = notifyHub || drained
 			continue
 		}
 		changed, derr := p.deleteAndFinalizeInstance(ctx, cfgMaps, inst, reason)
