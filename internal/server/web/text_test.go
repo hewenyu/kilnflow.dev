@@ -283,10 +283,18 @@ func collectIdents(node ast.Node, used map[string]bool) {
 	})
 }
 
+func isMessageSpecsFuncDecl(decl ast.Decl) bool {
+	fn, ok := decl.(*ast.FuncDecl)
+	return ok && fn.Recv == nil && strings.HasSuffix(fn.Name.Name, "MessageSpecs")
+}
+
 func usedIdentsOutsideMsgRegistry(files []*ast.File) map[string]bool {
 	used := map[string]bool{}
 	for _, f := range files {
 		for _, decl := range f.Decls {
+			if isMessageSpecsFuncDecl(decl) {
+				continue
+			}
 			g, ok := decl.(*ast.GenDecl)
 			if !ok {
 				collectIdents(decl, used)
@@ -348,6 +356,56 @@ func TestMsgIDsRegistered(t *testing.T) {
 	}
 	if n != len(messages) {
 		t.Errorf("声明了 %d 个 msgID 常量，messages 中登记了 %d 条", n, len(messages))
+	}
+}
+
+func TestMergeMessageSpecs(t *testing.T) {
+	got := mergeMessageSpecs(
+		map[msgID]msgSpec{"a.one": {flash: true}},
+		map[msgID]msgSpec{"b.two": {params: map[string]paramKind{"name": paramString}}},
+	)
+	if len(got) != 2 || !got["a.one"].flash || got["b.two"].params["name"] != paramString {
+		t.Fatalf("合并结果不符：%+v", got)
+	}
+
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("重复消息键应触发 panic")
+		}
+	}()
+	mergeMessageSpecs(
+		map[msgID]msgSpec{"dup.key": {}},
+		map[msgID]msgSpec{"dup.key": {flash: true}},
+	)
+}
+
+func TestUsedIdentsOutsideMsgRegistrySkipsMessageSpecsFuncs(t *testing.T) {
+	const src = `package web
+
+const (
+	msgOnlyInCatalog msgID = "catalog.only"
+	msgUsedInCode    msgID = "code.used"
+)
+
+func sampleMessageSpecs() map[msgID]msgSpec {
+	return map[msgID]msgSpec{
+		msgOnlyInCatalog: {},
+		msgUsedInCode:    {},
+	}
+}
+
+func caller() msgID { return msgUsedInCode }
+`
+	f, err := parser.ParseFile(token.NewFileSet(), "sample.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := usedIdentsOutsideMsgRegistry([]*ast.File{f})
+	if used["msgOnlyInCatalog"] {
+		t.Fatal("仅出现在 *MessageSpecs 中的 msgID 不应计为业务代码已使用")
+	}
+	if !used["msgUsedInCode"] {
+		t.Fatal("业务代码引用的 msgID 应计为已使用")
 	}
 }
 
