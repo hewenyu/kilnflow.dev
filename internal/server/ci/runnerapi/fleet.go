@@ -47,7 +47,7 @@ func nativeTrigger(ri *runnerInfo, req *runnerv1.AcquireRequest) *scheduler.Nati
 	}
 	if st := req.State; st != nil {
 		rep := &scheduler.NativeReport{
-			Platforms: st.Platforms, Executors: st.Executors, Cap: capacityFromProto(st.GetCapacity()), Running: int(st.GetRunningJobs()),
+			Platforms: st.Platforms, Executors: st.Executors, Cap: ri.applyTemplateNominal(capacityFromProto(st.GetCapacity())), Running: int(st.GetRunningJobs()),
 		}
 		if rep.Cap == nil {
 			if cpu, ok := reportedFreeCPU(st); ok && cpu > 0 {

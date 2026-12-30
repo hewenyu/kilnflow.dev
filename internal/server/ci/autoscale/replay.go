@@ -857,7 +857,7 @@ func loadReplayProviders(ctx context.Context, conn store.Querier) ([]ProviderSna
 
 func loadReplayTemplates(ctx context.Context, conn store.Querier) ([]TemplateSnapshot, error) {
 	rows, err := conn.Query(ctx, `SELECT id, provider_id, name, pool, scale_mode, platforms, executors,
-		cpu, memory_bytes, max_jobs, spot, hourly_cost_usd,
+		cpu, memory_bytes, max_jobs, nominal_capacity, spot, hourly_cost_usd,
 		os_license_per_vcpu_hourly_usd, disk_gb_monthly_usd, ephemeral_ip_hourly_usd,
 		min_billing_seconds, priority, max_instances, queue_grace_seconds, provider_config
 		FROM cloud_templates ORDER BY id`)
@@ -876,7 +876,7 @@ func loadReplayTemplates(ctx context.Context, conn store.Querier) ([]TemplateSna
 		)
 		if err := rows.Scan(
 			&t.ID, &t.ProviderID, &t.Name, &t.Pool, &t.ScaleMode, &t.Platforms, &t.Executors,
-			&t.CPU, &t.MemoryBytes, &t.MaxJobs, &t.Spot, &t.HourlyCostUSD,
+			&t.CPU, &t.MemoryBytes, &t.MaxJobs, &t.NominalCapacity, &t.Spot, &t.HourlyCostUSD,
 			&t.OSLicensePerVCPUHourlyUSD, &t.DiskGBMonthlyUSD, &t.EphemeralIPHourlyUSD,
 			&t.MinBillingSeconds, &t.Priority, &t.MaxInstances, &graceSec, &providerCfg,
 		); err != nil {

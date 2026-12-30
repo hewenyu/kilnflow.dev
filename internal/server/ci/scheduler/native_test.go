@@ -91,3 +91,87 @@ func TestFleetRunnerFits(t *testing.T) {
 		t.Error("没有上报资源的旧版 Runner 不按资源判断")
 	}
 }
+
+func TestFleetRunnerNominalTierMatching(t *testing.T) {
+	t.Parallel()
+	const gib = int64(1 << 30)
+	real78 := 78 * gib / 10
+	reqOf := func(exec workflow.ExecutorKind, cpu float64, mem int64, strict bool) Requirements {
+		return RequirementsOf(&cistore.Job{
+			Platform: "linux/amd64",
+			Executor: exec,
+			Spec:     workflow.Spec{CPU: cpu, MemoryBytes: mem, ResourcesStrict: strict},
+		})
+	}
+	ephemeral4C8G := &NativeRunner{
+		ID: 1, Name: "ep-4c8g", Pool: "default", Online: true, Ephemeral: true,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"host", "oci"},
+		Cap: &store.RunnerCapacity{
+			Machine: store.Resources{CPU: 4, Memory: real78},
+			Limits:  map[string]store.Resources{"oci": {CPU: 4, Memory: real78}},
+			MaxJobs: 1,
+			Nominal: &store.Resources{CPU: 4, Memory: 8 * gib},
+		},
+		Used: map[string]store.Resources{},
+	}
+
+	if !ephemeral4C8G.AcceptsNow(reqOf(workflow.ExecutorOCI, 4, 8*gib, false)) {
+		t.Fatal("4C8G 独占弹性机实测 7.8 GiB 应接受非严格 4C/8GiB 请求")
+	}
+	if ephemeral4C8G.AcceptsNow(reqOf(workflow.ExecutorOCI, 4, 9*gib, false)) {
+		t.Fatal("4C8G 独占弹性机不应接受超标称 4C/9GiB 请求")
+	}
+	if ephemeral4C8G.AcceptsNow(reqOf(workflow.ExecutorOCI, 4, 8*gib, true)) {
+		t.Fatal("4C8G 独占弹性机实测 7.8 GiB 不应接受 strict 4C/8GiB 请求")
+	}
+
+	snap := &Snapshot{Natives: map[int64]*NativeRunner{1: ephemeral4C8G}}
+	strictReason := snap.WaitReason(reqOf(workflow.ExecutorOCI, 4, 8*gib, true))
+	if !containsAll(strictReason, "实际可用", "标称套餐", "严格模式") {
+		t.Fatalf("strict 等待原因应同时展示实际可用与标称套餐，实际：%s", strictReason)
+	}
+	oversizeReason := snap.WaitReason(reqOf(workflow.ExecutorOCI, 4, 9*gib, false))
+	if !containsAll(oversizeReason, "标称套餐", "实际可用") {
+		t.Fatalf("非严格超档等待原因应同时展示标称套餐与实际可用，实际：%s", oversizeReason)
+	}
+
+	ephemeral4C8G.Add(reqOf(workflow.ExecutorOCI, 4, 8*gib, false))
+	if ephemeral4C8G.Fits(reqOf(workflow.ExecutorOCI, 1, gib, false)) {
+		t.Fatal("独占机运行中（Running > 0）不得再接第二个任务")
+	}
+
+	permanent := &NativeRunner{
+		ID: 2, Name: "perm-4c8g", Pool: "default", Online: true, Ephemeral: false,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
+		Cap: &store.RunnerCapacity{
+			Machine: store.Resources{CPU: 4, Memory: real78},
+			MaxJobs: 1,
+			Nominal: &store.Resources{CPU: 4, Memory: 8 * gib},
+		},
+	}
+	if permanent.AcceptsNow(reqOf(workflow.ExecutorOCI, 4, 8*gib, false)) {
+		t.Fatal("常驻机即使带 Nominal 也不得按标称放行")
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if !containsStr(s, sub) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsStr(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && indexStr(s, sub) >= 0)
+}
+
+func indexStr(s, sub string) int {
+	for i := 0; i <= len(s)-len(sub); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}

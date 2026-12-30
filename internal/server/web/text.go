@@ -492,6 +492,7 @@ const (
 	msgAutoscalingErrInstanceID       msgID = "settingsAutoscaling.errInstanceID"
 	msgAutoscalingErrIntMin           msgID = "settingsAutoscaling.errIntMin"
 	msgAutoscalingErrNonNeg           msgID = "settingsAutoscaling.errNonNeg"
+	msgAutoscalingErrNominalExclusive msgID = "settingsAutoscaling.errNominalExclusive"
 	msgAccountBindNoOAuth             msgID = "settingsAccount.bindNoOAuth"
 	msgAccountUnbindUnconfirmed       msgID = "settingsAccount.unbindUnconfirmed"
 	msgAccountUnbindFailed            msgID = "settingsAccount.unbindFailed"
@@ -1016,6 +1017,7 @@ var messages = map[msgID]msgSpec{
 	msgAutoscalingErrInstanceID:       {flash: true},
 	msgAutoscalingErrIntMin:           {params: map[string]paramKind{argName: paramString, argMin: paramInt}},
 	msgAutoscalingErrNonNeg:           {params: map[string]paramKind{argName: paramString}},
+	msgAutoscalingErrNominalExclusive: {},
 	msgAccountBindNoOAuth:             {flash: true},
 	msgAccountUnbindUnconfirmed:       {flash: true},
 	msgAccountUnbindFailed:            {params: map[string]paramKind{argReason: paramString}, flash: true},

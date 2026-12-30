@@ -235,6 +235,7 @@ type CloudTemplate struct {
 	CPU                       float64
 	MemoryBytes               int64
 	MaxJobs                   int
+	NominalCapacity           bool
 	Spot                      bool
 	HourlyCostUSD             float64
 	OSLicensePerVCPUHourlyUSD float64
@@ -269,6 +270,7 @@ type TemplateInput struct {
 	CPU                       float64
 	MemoryBytes               int64
 	MaxJobs                   int
+	NominalCapacity           bool
 	Spot                      bool
 	HourlyCostUSD             float64
 	OSLicensePerVCPUHourlyUSD float64

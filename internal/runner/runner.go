@@ -175,13 +175,15 @@ func (r *Runner) capacity() runnerCapacity {
 	return r.host.runnerCapacity(r.cfg)
 }
 
-func (r *Runner) effectiveOCIResources(sp *runnerv1.JobSpec) (float64, int64) {
+func (r *Runner) planOCIResources(sp *runnerv1.JobSpec) ociResourcePlan {
 	cpu := sp.GetResources().GetCpu()
 	mem := sp.GetResources().GetMemoryBytes()
-	if !r.isEphemeralExclusive() {
-		return cpu, mem
-	}
-	return r.capacity().exclusiveOCIResources(cpu, mem, len(sp.GetServices()))
+	return r.capacity().planOCIResources(cpu, mem, len(sp.GetServices()), r.isEphemeralExclusive())
+}
+
+func (r *Runner) effectiveOCIResources(sp *runnerv1.JobSpec) (float64, int64) {
+	plan := r.planOCIResources(sp)
+	return plan.cpu, plan.memory
 }
 
 // stateMsg 返回上报给 Server 的状态，包括正在执行的 job。

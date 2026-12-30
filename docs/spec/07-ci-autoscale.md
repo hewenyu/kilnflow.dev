@@ -20,6 +20,10 @@
   * `balanced`（均衡，默认）：`GraceMultiplier=1.0`、`ReuseSlack=60s`、`ShortJobMax=60s`；
   * `fast`（极速）：`GraceMultiplier=0`（零溢出宽限）、`ReuseSlack=0`、`ShortJobMax=0`（关闭复用抑制）。
 * **纯函数装箱与硬缺口/溢出分流**：将队列 `pending` 常规 job 装入常驻、在线临时与启动中（`creating` / `booting`）容量池，并扣减仓库并发与矩阵 `max-parallel` 配额。余项分为**硬缺口**（`gapMissing`，零宽限：无在线未暂停常驻机空载可容该 job）与**溢出**（`gapOverflow`，模板 `auto` 且等待超 `queue_grace_seconds * GraceMultiplier`）。
+* **独占弹性机标称套餐匹配**：模板可选开启 `nominal_capacity`（库层与接口约束仅 `max_jobs = 1` 允许）。开启后，规划、在途、在线接单与离线回放统一经 `store.RunnerCapacity.MatchCapacity` 判定：
+  * 非严格请求（`resources.strict: false`，默认）在独占弹性机且实测物理容量通过护栏（CPU 不少于标称、内存不少于标称 75%，防小机错配冒充大档；显式缩容的 cgroup/Docker 上限仍生效）时按模板标称规格（如 2C4G/4C8G/8C16G）匹配；超出标称自动升档。
+  * 严格请求（`resources.strict: true`）、常驻机与 `max_jobs > 1` 模板跳过标称、按实测/保守可用容量逐字节匹配；`templateRunner` 与 `loadRunnerSnapshots` 兜底对 `nominal_capacity` 模板同步扣除典型 OS/固件预留 `min(512MiB, mem/16)` 作为规划基线，确保严格请求在四条路径一致升档不空转。
+  * Runner 上报 `Acquire` 时，Server 在写 `ci_runners.capacity` 与构造 `NativeTrigger` 前保留实测 `Machine`/`Reserved`/`Limits`，仅对开启 `nominal_capacity` 的独占弹性机合并模板 `Nominal`；Dashboard 与 CLI 区分展示套餐规格、规划可调度内存与在线实例实测容量。
 * **P50 历史耗时复用抑制与 `gapMissing` 豁免**：控制器取近 20 条成功记录计算各 `(repo_id, workflow, job_name, platform)` 任务耗时 P50 与各模板启动耗时 P50（无样本回退 `60s`）。仅对 `gapOverflow` 执行复用抑制（**`gapMissing` 豁免，零等待立即扩容**）：寻找预计最早空闲的兼容在线忙碌 Runner（剩余时长 `minRem`），若 `minRem <= minBoot + ReuseSlack` 或短任务满足 `EstimatedDuration <= ShortJobMax` 且 `minRem <= 2*ShortJobMax`，则抑制扩容并把该任务预估耗时累加到该 Runner 剩余时长，防止同轮多任务重复复用同一台机。
 * **全成本选型与 Spot 抢占回退**：按含算力、OS 授权、系统盘与公网 IP 的全成本摊薄、剩余容量、优先级与 ID 确定性择优。当锚点任务已有 `infra.preempted` 历史重试（`PreemptedCount >= 1`）且存在可用非 Spot 按需模板时，跳过 Spot 模板自动回退按需（无可用按需模板时仍允许 Spot 兜底；Spot 混装亦不硬塞存在可用按需备选的已抢占任务）。
 

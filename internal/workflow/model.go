@@ -221,6 +221,7 @@ func splitRef(s string) (job, output string) {
 type Resources struct {
 	CPU    float64
 	Memory string // 例如 4Gi，见 ParseMemory
+	Strict bool
 }
 
 // ToolCache 是跨 run 保留的工具缓存目录，路径通过环境变量 Env 传给 job。

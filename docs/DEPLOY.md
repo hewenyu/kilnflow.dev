@@ -339,15 +339,15 @@ kiln cloud provider create --name gcp-wif --project-id my-gcp-proj --auth-mode w
   --impersonate-sa kiln-autoscale@my-gcp-proj.iam.gserviceaccount.com \
   --wif-subject kiln:cloud:gcp:gcp-wif --validate --json   # 控制面 SA 与 --vm-service-account 严格隔离
 
-# 3. 创建弹性模板（可选快速空闲回收、网络层级、拆项计费单价与持久化缓存数据盘）、切换策略并开启全局开关
+# 3. 创建弹性模板（可选标称套餐匹配、快速空闲回收、网络层级、拆项计费单价与持久化缓存数据盘）、切换策略并开启全局开关
 kiln cloud template create --provider gcp-prod --name linux-spot-4c \
-  --platforms linux/amd64 --executors host,oci --cpu 4 --memory-gib 8 \
+  --platforms linux/amd64 --executors host,oci --cpu 4 --memory-gib 8 --max-jobs 1 --nominal-capacity \
   --machine-type e2-standard-4 --image projects/my-gcp-proj/global/images/family/kiln-linux \
   --zones us-central1-a,us-central1-b --scale-mode missing_only --max-instances 3 \
   --hourly-cost-usd 0.04 --os-license-cost 0 --disk-monthly-cost 0.1 --ephemeral-ip-cost 0.005 --min-billing-seconds 60 \
   --fast-idle-timeout 60 --network-tier STANDARD \
   --cache-disk --cache-disk-size-gb 80 --cache-disk-type pd-balanced
-kiln cloud template update linux-spot-4c --fast-idle-timeout 0 --network-tier PREMIUM --disk-monthly-cost 0.17  # --fast-idle-timeout 0 关闭快速回收；--network-tier 可选 STANDARD|PREMIUM
+kiln cloud template update linux-spot-4c --fast-idle-timeout 0 --network-tier PREMIUM --disk-monthly-cost 0.17  # --fast-idle-timeout 0 关闭快速回收；--network-tier 可选 STANDARD|PREMIUM；--no-nominal-capacity 可关闭标称套餐匹配
 kiln cloud template update linux-spot-4c --cache-disk-size-gb 100 --cache-disk-type ""  # 盘型传空字符串恢复继承 disk_type；--no-cache-disk 关闭缓存盘
 kiln cloud template set-mode linux-spot-4c auto
 kiln cloud enable && kiln cloud status --json

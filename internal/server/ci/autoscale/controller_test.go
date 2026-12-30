@@ -4208,3 +4208,98 @@ func TestController_PolicyHistoryP50AndBootMedianReuse(t *testing.T) {
 		t.Fatalf("fast 策略应零宽限立即建机 1 台，实际 %d 台", got)
 	}
 }
+
+// 4C8G 实测 7.8 GiB 全链路验证：非严格 4C/8GiB 任务规划开 4C8G、在途不重扩、上线实测 7.8 GiB 不重扩且不误触发快回；
+// 严格 4C/8GiB（strict: true）任务则一致升档 8C16G。
+func TestController_NominalTierFullLifecycle(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-tier-flow", true, 6)
+	t4c8g := h.addTemplate(TemplateInput{
+		ProviderID: prov.ID, Name: "linux-4c8g", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, NominalCapacity: true, Spot: true,
+		HourlyCostUSD: 0.12, MaxInstances: 4, QueueGraceSeconds: 0,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+	t8c16g := h.addTemplate(TemplateInput{
+		ProviderID: prov.ID, Name: "linux-8c16g", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
+		CPU: 8, MemoryBytes: 16 * testGiB, MaxJobs: 1, NominalCapacity: true, Spot: true,
+		HourlyCostUSD: 0.24, MaxInstances: 4, QueueGraceSeconds: 0,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	const repoID = int64(7101)
+	h.exec(`INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url, max_concurrency)
+		VALUES ($1, 1, 1, 'acme', 'tier-flow', 'https://example.invalid/acme/tier-flow.git', 8)`, repoID)
+	var runID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'sha-tier', 'webhook', 'run-tier-1', 'active') RETURNING id`,
+		repoID).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	var tierJobID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state, queued_at)
+		VALUES ('normal', $1, 'build-tier', 'build-tier', 'build-tier', '{"cpu":4,"memory_bytes":8589934592}', 'linux/amd64', 'oci', 'pending', $2) RETURNING id`,
+		runID, h.now).Scan(&tierJobID); err != nil {
+		t.Fatal(err)
+	}
+
+	mustReconcile(t, h)
+	created := h.fake.Created()
+	if len(created) != 1 || created[0].Spec.TemplateID != t4c8g.ID {
+		t.Fatalf("非严格 4C/8GiB 应开启 4C8G 模板 %d，实际 %+v", t4c8g.ID, created)
+	}
+
+	// 启动中（booting）再次对账：在途容量应命中 4C8G，不得重复扩容。
+	mustReconcile(t, h)
+	if len(h.fake.Created()) != 1 {
+		t.Fatalf("4C8G 在途启动中不应重复扩容，实际建机 %d 台", len(h.fake.Created()))
+	}
+
+	// 模拟 4C8G 上线并上报 7.8 GiB 实测容量 + Server 合并的 Nominal（尚未接单）：再次对账不得重扩，也不应被误判无需求快回。
+	insts, err := h.store.ListActiveInstances(ctx)
+	if err != nil || len(insts) != 1 {
+		t.Fatalf("应存在 1 个活跃实例：%v %+v", err, insts)
+	}
+	real78 := 78 * testGiB / 10
+	capJSON := store.MustJSON(store.RunnerCapacity{
+		Machine: store.Resources{CPU: 4, Memory: real78},
+		Limits:  map[string]store.Resources{"oci": {CPU: 4, Memory: real78}},
+		MaxJobs: 1,
+		Nominal: &store.Resources{CPU: 4, Memory: 8 * testGiB},
+	})
+	var runnerID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO runners (name, public_key, state, last_seen_at)
+		VALUES ($1, '\x01', 'active', $2) RETURNING id`, insts[0].Name, h.now).Scan(&runnerID); err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`INSERT INTO ci_runners (runner_id, pool, ephemeral, spot, cloud_instance_id, platforms, executors, capacity)
+		VALUES ($1, 'default', true, true, $2, ARRAY['linux/amd64'], ARRAY['oci','host'], $3)`,
+		runnerID, insts[0].ID, capJSON)
+	h.exec(`UPDATE cloud_instances SET runner_id=$1, state='online', booted_at=$2 WHERE id=$3`, runnerID, h.now, insts[0].ID)
+
+	mustReconcile(t, h)
+	if len(h.fake.Created()) != 1 {
+		t.Fatalf("上线实测 7.8 GiB 的 4C8G 标称机应覆盖 4C/8GiB 任务，不应重复扩容，实际 %d 台", len(h.fake.Created()))
+	}
+
+	// 新增严格 4C/8GiB（strict: true）任务：跳过 4C8G，一致升档 8C16G。
+	if _, err := h.db.Exec(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state, queued_at)
+		VALUES ('normal', $1, 'build-strict', 'build-strict', 'build-strict', '{"cpu":4,"memory_bytes":8589934592,"resources_strict":true}', 'linux/amd64', 'oci', 'pending', $2)`,
+		runID, h.now); err != nil {
+		t.Fatal(err)
+	}
+	mustReconcile(t, h)
+	created = h.fake.Created()
+	if len(created) != 2 || created[1].Spec.TemplateID != t8c16g.ID {
+		t.Fatalf("严格 4C/8GiB 应升档开启 8C16G 模板 %d，实际 %+v", t8c16g.ID, created)
+	}
+	_ = tierJobID
+}

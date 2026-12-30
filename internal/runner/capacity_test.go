@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
@@ -162,13 +163,22 @@ func TestRunnerCapacityExclusiveOCIResources(t *testing.T) {
 			wantMem: 4*gib - 512*mib,
 		},
 		{
-			name:     "含service时仍不低于job声明内存且不超过安全上限",
+			name:     "含service时主容器上限扣留serviceReserve不被jobMem吃掉",
 			cap:      runnerCapacity{machine: runnerResources{cpu: 4, memory: 8 * gib}},
 			jobCPU:   2,
 			jobMem:   6*gib + 800*mib,
 			services: 2,
 			wantCPU:  4,
-			wantMem:  6*gib + 800*mib,
+			wantMem:  6 * gib,
+		},
+		{
+			name:     "4C8G实测7.8GiB接8GiB套餐单且含1个service保留安全垫与service空间",
+			cap:      runnerCapacity{machine: runnerResources{cpu: 4, memory: 78 * gib / 10}},
+			jobCPU:   4,
+			jobMem:   8 * gib,
+			services: 1,
+			wantCPU:  4,
+			wantMem:  (78 * gib / 10) - (78*gib/10)/8 - 512*mib,
 		},
 		{
 			name: "Docker虚拟机上限低于宿主机时受限于OCI上限",
@@ -244,6 +254,54 @@ func TestRunnerEffectiveOCIResourcesModes(t *testing.T) {
 		cpu, mem := r.effectiveOCIResources(spec)
 		if cpu != 2 || mem != 4*gib {
 			t.Errorf("effectiveOCIResources = (%.2f, %d)，期望 (2.00, %d)", cpu, mem, 4*gib)
+		}
+	})
+}
+
+func TestFormatExecutorResourceSummaryThreePaths(t *testing.T) {
+	t.Parallel()
+	const gib = int64(1 << 30)
+	real78 := 78 * gib / 10
+
+	t.Run("Linux OCI 弹性独占含 services 与安全垫", func(t *testing.T) {
+		t.Parallel()
+		rc := runnerCapacity{
+			machine: runnerResources{cpu: 4, memory: real78},
+			limits:  map[string]runnerResources{"oci": {cpu: 4, memory: real78}},
+		}
+		plan := rc.planOCIResources(4, 8*gib, 1, true)
+		msg := formatExecutorResourceSummary("oci", "linux/amd64", "弹性独占", rc, runnerResources{cpu: 4, memory: 8 * gib}, &plan, 4)
+		for _, want := range []string{"oci", "弹性独占", "linux/amd64", "实际可用", "宿主安全垫", "1 个 services 预留", "KILN_CPU_COUNT=4"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("Linux OCI 日志缺少 %q：%s", want, msg)
+			}
+		}
+	})
+
+	t.Run("Linux host 含 cgroup 限制", func(t *testing.T) {
+		t.Parallel()
+		rc := runnerCapacity{
+			machine: runnerResources{cpu: 4, memory: real78},
+			limits:  map[string]runnerResources{"host": {cpu: 2, memory: 4 * gib}},
+		}
+		msg := formatExecutorResourceSummary("host", "linux/amd64", "弹性独占", rc, runnerResources{cpu: 2, memory: 4 * gib}, nil, 2)
+		for _, want := range []string{"host", "linux/amd64", "实际可用", "cgroup 限制", "KILN_CPU_COUNT=2", "内存不设容器上限"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("Linux host 日志缺少 %q：%s", want, msg)
+			}
+		}
+	})
+
+	t.Run("Windows host", func(t *testing.T) {
+		t.Parallel()
+		rc := runnerCapacity{
+			machine: runnerResources{cpu: 8, memory: 17176121344},
+		}
+		msg := formatExecutorResourceSummary("host", "windows/amd64", "弹性独占", rc, runnerResources{cpu: 8, memory: 16 * gib}, nil, 8)
+		for _, want := range []string{"host", "windows/amd64", "实际可用", "Windows host", "KILN_CPU_COUNT=8", "内存不设容器上限"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("Windows host 日志缺少 %q：%s", want, msg)
+			}
 		}
 	})
 }

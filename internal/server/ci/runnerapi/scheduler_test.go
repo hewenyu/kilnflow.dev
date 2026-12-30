@@ -984,3 +984,94 @@ func TestService_Acquire_upgradeRegistry(t *testing.T) {
 		t.Fatalf("应下发设置的 registry，暂停接单时也下发升级指令：%+v", d)
 	}
 }
+
+// 独占弹性机（max_jobs=1）绑定开启 nominal_capacity 的模板时，touchRunner 与 NativeTrigger.applyTo 均合并模板标称规格，
+// 保留 Runner 实测 Machine/Limits，使实测 7.8 GiB 的 4C8G 机器能接非严格 4C/8GiB 任务，同时拒绝严格 8GiB 与超档 9GiB 任务。
+func TestService_Acquire_nominalTierMatching(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := t.Context()
+	const gib = int64(1 << 30)
+	real78 := 78 * gib / 10
+
+	var provID, tplNomID, tplExactID, instNomID, instExactID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind, enabled) VALUES ('gcp-nom', 'gcp', true) RETURNING id`).Scan(&provID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, max_jobs, nominal_capacity)
+		VALUES ($1, 'linux-4c8g-nom', 4, $2, 1, true) RETURNING id`, provID, 8*gib).Scan(&tplNomID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, max_jobs, nominal_capacity)
+		VALUES ($1, 'linux-4c8g-exact', 4, $2, 1, false) RETURNING id`, provID, 8*gib).Scan(&tplExactID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_instances (provider_id, template_id, name, state)
+		VALUES ($1, $2, 'inst-nom-1', 'online') RETURNING id`, provID, tplNomID).Scan(&instNomID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_instances (provider_id, template_id, name, state)
+		VALUES ($1, $2, 'inst-exact-1', 'online') RETURNING id`, provID, tplExactID).Scan(&instExactID); err != nil {
+		t.Fatal(err)
+	}
+
+	nomRunner := h.enrollRunner()
+	h.exec(`UPDATE ci_runners SET ephemeral=true, cloud_instance_id=$2 WHERE runner_id=$1`, nomRunner.id, instNomID)
+	nomRunner.state.Capacity = &runnerv1.Capacity{
+		Machine:        &runnerv1.Resources{Cpu: 4, MemoryBytes: real78},
+		Reserved:       &runnerv1.Resources{},
+		ExecutorLimits: map[string]*runnerv1.Resources{"oci": {Cpu: 4, MemoryBytes: real78}},
+		MaxJobs:        1,
+	}
+
+	strictJob := h.pendingJob(func(j *jobRow) {
+		j.spec.CPU, j.spec.MemoryBytes, j.spec.ResourcesStrict = 4, 8*gib, true
+	})
+	oversizeJob := h.pendingJob(func(j *jobRow) {
+		j.spec.CPU, j.spec.MemoryBytes = 4, 9*gib
+	})
+	nomRunner.mustAcquire(1, 0)
+	h.wantSkip(strictJob, "严格模式未按标称匹配")
+	h.wantSkip(oversizeJob, "标称套餐 4 CPU / 8.0 GiB")
+
+	var raw []byte
+	if err := h.db.QueryRow(ctx, `SELECT capacity FROM ci_runners WHERE runner_id=$1`, nomRunner.id).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var saved store.RunnerCapacity
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Machine.Memory != real78 {
+		t.Fatalf("落库实测 Machine.Memory 被篡改：%d，期望 %d", saved.Machine.Memory, real78)
+	}
+	if saved.Nominal == nil || saved.Nominal.CPU != 4 || saved.Nominal.Memory != 8*gib {
+		t.Fatalf("落库 ci_runners.capacity.nominal = %+v，期望 4C / 8GiB", saved.Nominal)
+	}
+
+	tierJob := h.pendingJob(func(j *jobRow) {
+		j.spec.CPU, j.spec.MemoryBytes = 4, 8*gib
+	})
+	claimed := nomRunner.mustAcquire(1, 1)
+	if claimed[0].JobId != tierJob {
+		t.Fatalf("实测 7.8 GiB 的标称 4C8G 独占弹性机应立即领取非严格 4C/8GiB 任务 %d，实际 %d", tierJob, claimed[0].JobId)
+	}
+
+	// 未开启 nominal_capacity 的模板与常驻机均不得合并 Nominal，也无法接实测超出内存的 8GiB 任务。
+	exactRunner := h.enrollRunner()
+	h.exec(`UPDATE ci_runners SET ephemeral=true, cloud_instance_id=$2 WHERE runner_id=$1`, exactRunner.id, instExactID)
+	exactRunner.state.Capacity = nomRunner.state.Capacity
+	tierJob2 := h.pendingJob(func(j *jobRow) { j.spec.CPU, j.spec.MemoryBytes = 4, 8*gib })
+	exactRunner.mustAcquire(1, 0)
+	h.wantSkip(tierJob2, exactRunner.name+" 容量 4 CPU / 7.8 GiB")
+	if err := h.db.QueryRow(ctx, `SELECT capacity FROM ci_runners WHERE runner_id=$1`, exactRunner.id).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var savedExact store.RunnerCapacity
+	if err := json.Unmarshal(raw, &savedExact); err != nil {
+		t.Fatal(err)
+	}
+	if savedExact.Nominal != nil {
+		t.Fatalf("未开启 nominal_capacity 的模板不应写入 Nominal：%+v", savedExact.Nominal)
+	}
+}

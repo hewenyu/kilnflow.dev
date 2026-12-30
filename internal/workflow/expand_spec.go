@@ -61,6 +61,7 @@ func newSpec(w *Workflow, j *Job) *Spec {
 			spec.MemoryBytes = m
 		}
 	}
+	spec.ResourcesStrict = j.Resources.Strict
 	if j.Effects {
 		spec.Cache = false
 	}

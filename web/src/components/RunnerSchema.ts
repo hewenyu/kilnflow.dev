@@ -23,6 +23,7 @@ export const capacityViewSchema = z.object({
   Reserved: resourcesSchema,
   Allocatable: resourcesSchema,
   Allocated: resourcesSchema,
+  Nominal: resourcesSchema.nullish(),
   Limits: list(resourcesSchema.extend({ Executor: z.string() })),
   MaxJobs: z.number(),
 })

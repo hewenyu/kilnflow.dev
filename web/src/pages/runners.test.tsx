@@ -252,6 +252,41 @@ describe('Runner 列表', () => {
     expect(screen.queryByText(/linux-spot-8c ·/)).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: '前往弹性云算力设置查看详情' })).toHaveAttribute('href', '/settings/autoscaling')
   })
+
+  it('启用标称套餐的独占弹性机同时展示标称套餐与实测规格（中英文无残留）', async () => {
+    const runners = fixture.Data.Runners.map((r, i) =>
+      i === 0
+        ? {
+            ...r,
+            Name: 'kiln-ep-4c8g',
+            Ephemeral: true,
+            Capacity: {
+              Machine: { CPU: '4', Memory: '7.8 GiB' },
+              Reserved: { CPU: '0', Memory: '0 MiB' },
+              Allocatable: { CPU: '4', Memory: '7.8 GiB' },
+              Allocated: { CPU: '0', Memory: '0 MiB' },
+              Nominal: { CPU: '4', Memory: '8.0 GiB' },
+              Limits: [],
+              MaxJobs: 1,
+            },
+          }
+        : r,
+    )
+    const { container } = renderPage(withData(envelope(fixture), { Runners: runners }), '/runners')
+    const ep = row('kiln-ep-4c8g')
+    expect(ep.getByText('标称套餐')).toBeInTheDocument()
+    expect(ep.getByText('4 核 / 8.0 GiB')).toBeInTheDocument()
+    expect(ep.getByText('实测规格')).toBeInTheDocument()
+    expect(ep.getByText('4 核 / 7.8 GiB')).toBeInTheDocument()
+
+    await switchLocale('English')
+    const epEn = row('kiln-ep-4c8g')
+    expect(epEn.getByText('Nominal tier')).toBeInTheDocument()
+    expect(epEn.getByText('4 CPU / 8.0 GiB')).toBeInTheDocument()
+    expect(epEn.getByText('Measured spec')).toBeInTheDocument()
+    expect(epEn.getByText('4 CPU / 7.8 GiB')).toBeInTheDocument()
+    expect(chineseLeft(container, ['0.4.3 连续 3 次启动后没有连上 Server，已回滚到 0.4.2'])).toEqual([])
+  })
 })
 
 describe('Runner 列表（英文与切换语言）', () => {

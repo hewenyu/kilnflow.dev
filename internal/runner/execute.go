@@ -308,15 +308,15 @@ func (e *execution) setupExecutor(ctx context.Context) error {
 	switch kind := workflow.ExecutorKind(sp.GetExecutor().GetKind()); kind {
 	case workflow.ExecutorHost:
 		e.ex = &hostExec{d: e.dirs, extraPath: cfg.ExtraPath, network: sp.Network, proxy: cfg.Proxy.Host}
+		e.j.log.Printf("%s", e.formatExecutorResourceLog(kind, nil))
 	case workflow.ExecutorOCI:
 		o := newOCIExec(cfg.Docker, e.dirs, sp, e.j.r.state.RunnerID)
-		o.cpu, o.memory = e.j.r.effectiveOCIResources(sp)
-		if o.cpu != sp.GetResources().GetCpu() || o.memory != sp.GetResources().GetMemoryBytes() {
-			e.j.log.Printf("弹性独占模式：容器配额调整为 %.2f CPU / %s 内存", o.cpu, bytesize.Format(o.memory))
-		}
+		plan := e.j.r.planOCIResources(sp)
+		o.cpu, o.memory = plan.cpu, plan.memory
 		o.proxy = cfg.Proxy.OCI
 		// 先登记，镜像准备失败时 destroy 也能清理
 		e.ex = o
+		e.j.log.Printf("%s", e.formatExecutorResourceLog(kind, &plan))
 		err := o.prepareImage(ctx, e.j.log)
 		e.setCacheHit(cacheHitImage, o.imageCacheHit)
 		if err != nil {
@@ -336,6 +336,103 @@ func (e *execution) setupExecutor(ctx context.Context) error {
 		return infra(classPrepare, fmt.Errorf("不支持的 executor %q", kind))
 	}
 	return nil
+}
+
+func (e *execution) formatExecutorResourceLog(kind workflow.ExecutorKind, plan *ociResourcePlan) string {
+	r := e.j.r
+	sp := e.j.spec
+	platform := sp.GetExecutor().GetPlatform()
+	if platform == "" {
+		platform = runtime.GOOS + "/" + runtime.GOARCH
+	}
+	return formatExecutorResourceSummary(
+		kind,
+		platform,
+		r.modeLabel(),
+		r.capacity(),
+		runnerResources{cpu: sp.GetResources().GetCpu(), memory: sp.GetResources().GetMemoryBytes()},
+		plan,
+		e.effectiveCPUCount(),
+	)
+}
+
+func (r *Runner) modeLabel() string {
+	switch {
+	case r.isEphemeralExclusive():
+		return "弹性独占"
+	case r.ephemeral.Enabled:
+		return fmt.Sprintf("弹性多任务 max_jobs=%d", r.cfg.MaxJobs)
+	case r.cfg.MaxJobs > 1:
+		return fmt.Sprintf("常驻多任务 max_jobs=%d", r.cfg.MaxJobs)
+	default:
+		return "常驻"
+	}
+}
+
+func formatRunnerRes(r runnerResources) string {
+	return fmt.Sprintf("%.2f CPU / %s", r.cpu, bytesize.Format(r.memory))
+}
+
+func formatExecutorResourceSummary(
+	kind workflow.ExecutorKind,
+	platform, mode string,
+	rc runnerCapacity,
+	requested runnerResources,
+	plan *ociResourcePlan,
+	cpuCount int,
+) string {
+	usable := rc.executorCapacity(string(kind))
+	extraLimit := ""
+	switch kind {
+	case workflow.ExecutorOCI:
+		if plan != nil && (plan.dockerLimit.cpu > 0 || plan.dockerLimit.memory > 0) {
+			extraLimit = "，Docker 上限 " + formatRunnerRes(plan.dockerLimit)
+		}
+		var reason string
+		if plan != nil && plan.exclusive {
+			if plan.hostMem > 0 {
+				svcPart := "（无 services）"
+				if plan.serviceCount > 0 {
+					svcPart = fmt.Sprintf("与 %d 个 services 预留 %s", plan.serviceCount, bytesize.Format(plan.serviceReserve))
+				}
+				reason = fmt.Sprintf("弹性独占模式释放整机可分配 CPU，容器内存按实测 %s 扣除宿主安全垫 %s%s",
+					bytesize.Format(plan.hostMem), bytesize.Format(plan.safetyPad), svcPart)
+			} else {
+				reason = "弹性独占模式释放整机可分配 CPU，物理内存未知沿用任务声明内存"
+			}
+			if plan.dockerLimit.cpu > 0 && plan.dockerLimit.cpu < rc.allocatable().cpu ||
+				(plan.dockerLimit.memory > 0 && rc.machine.memory > 0 && plan.dockerLimit.memory < rc.machine.memory) {
+				reason += "，受 Docker 上限约束"
+			}
+		} else {
+			reason = "非弹性独占模式，严格按 job 声明的 resources 限制容器配额"
+		}
+		eff := requested
+		if plan != nil {
+			eff = runnerResources{cpu: plan.cpu, memory: plan.memory}
+		}
+		return fmt.Sprintf("资源配额（oci，%s，平台 %s）：实际可用 %s（物理 %s，预留 %s%s）；任务声明 %s；容器生效 %s（KILN_CPU_COUNT=%d；原因：%s）",
+			mode, platform, formatRunnerRes(usable), formatRunnerRes(rc.machine), formatRunnerRes(rc.reserved), extraLimit,
+			formatRunnerRes(requested), formatRunnerRes(eff), cpuCount, reason)
+	default:
+		hostLimit := rc.limits[string(workflow.ExecutorHost)]
+		hasCgroup := hostLimit.cpu > 0 || hostLimit.memory > 0
+		if hasCgroup {
+			extraLimit = "，cgroup 限制 " + formatRunnerRes(hostLimit)
+		}
+		var reason string
+		switch {
+		case strings.HasPrefix(platform, "windows/"):
+			reason = "Windows host 执行器直接运行在宿主机，不强制容器内存/CPU 限额，按宿主机实际可用容量运行"
+		case hasCgroup:
+			reason = "host 执行器不强制单任务容器限额，按宿主机实际可用容量并受 cgroup 限制运行"
+		default:
+			reason = "host 执行器直接运行在宿主机，不强制容器内存/CPU 限额，按宿主机实际可用容量运行"
+		}
+		return fmt.Sprintf("资源配额（host，%s，平台 %s）：实际可用 %s（物理 %s，预留 %s%s）；任务声明 %s；生效 KILN_CPU_COUNT=%d，内存不设容器上限（原因：%s）",
+			mode, platform, formatRunnerRes(usable), formatRunnerRes(rc.machine), formatRunnerRes(rc.reserved), extraLimit,
+			formatRunnerRes(requested), cpuCount, reason)
+	}
 }
 
 func (e *execution) addJobProxySecrets() {

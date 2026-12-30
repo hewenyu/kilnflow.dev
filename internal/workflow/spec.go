@@ -144,37 +144,38 @@ type Spec struct {
 
 	Container string `json:"container,omitempty"`
 	// BuildkitImage 非空表示 buildkit: true：Runner 为 job 启动这个 BuildKit daemon。
-	BuildkitImage  string            `json:"buildkit_image,omitempty"`
-	VM             string            `json:"vm,omitempty"`
-	Host           string            `json:"host,omitempty"`
-	Pool           string            `json:"pool,omitempty"`
-	Runtimes       []string          `json:"runtimes,omitempty"`
-	Inputs         []string          `json:"inputs"`
-	InputsDefault  bool              `json:"inputs_default"`
-	Submodules     string            `json:"submodules,omitempty"`
-	Outputs        []NamedPath       `json:"outputs,omitempty"`
-	Fetch          []FetchRef        `json:"fetch,omitempty"`
-	Network        bool              `json:"network"`
-	Reproducible   bool              `json:"reproducible"`
-	Cache          bool              `json:"cache"`
-	Effects        bool              `json:"effects"`
-	CPU            float64           `json:"cpu"`
-	MemoryBytes    int64             `json:"memory_bytes"`
-	Toolcache      []ToolCache       `json:"toolcache,omitempty"`
-	Services       []ServiceSpec     `json:"services,omitempty"`
-	Repositories   []string          `json:"repositories,omitempty"`
-	Signing        *Signing          `json:"signing,omitempty"`
-	MSVC           *MSVC             `json:"msvc,omitempty"`
-	Env            map[string]string `json:"env"`
-	Steps          []StepSpec        `json:"steps,omitempty"`
-	TimeoutMinutes int               `json:"timeout_minutes"`
-	Environment    string            `json:"environment,omitempty"`
-	EnvironmentURL string            `json:"environment_url,omitempty"`
-	Secrets        []string          `json:"secrets,omitempty"`
-	FailFast       bool              `json:"fail_fast"`
-	MaxParallel    int               `json:"max_parallel,omitempty"`
-	Release        *Release          `json:"release,omitempty"`
-	Image          *ImageJob         `json:"image,omitempty"`
+	BuildkitImage   string            `json:"buildkit_image,omitempty"`
+	VM              string            `json:"vm,omitempty"`
+	Host            string            `json:"host,omitempty"`
+	Pool            string            `json:"pool,omitempty"`
+	Runtimes        []string          `json:"runtimes,omitempty"`
+	Inputs          []string          `json:"inputs"`
+	InputsDefault   bool              `json:"inputs_default"`
+	Submodules      string            `json:"submodules,omitempty"`
+	Outputs         []NamedPath       `json:"outputs,omitempty"`
+	Fetch           []FetchRef        `json:"fetch,omitempty"`
+	Network         bool              `json:"network"`
+	Reproducible    bool              `json:"reproducible"`
+	Cache           bool              `json:"cache"`
+	Effects         bool              `json:"effects"`
+	CPU             float64           `json:"cpu"`
+	MemoryBytes     int64             `json:"memory_bytes"`
+	ResourcesStrict bool              `json:"resources_strict,omitempty"`
+	Toolcache       []ToolCache       `json:"toolcache,omitempty"`
+	Services        []ServiceSpec     `json:"services,omitempty"`
+	Repositories    []string          `json:"repositories,omitempty"`
+	Signing         *Signing          `json:"signing,omitempty"`
+	MSVC            *MSVC             `json:"msvc,omitempty"`
+	Env             map[string]string `json:"env"`
+	Steps           []StepSpec        `json:"steps,omitempty"`
+	TimeoutMinutes  int               `json:"timeout_minutes"`
+	Environment     string            `json:"environment,omitempty"`
+	EnvironmentURL  string            `json:"environment_url,omitempty"`
+	Secrets         []string          `json:"secrets,omitempty"`
+	FailFast        bool              `json:"fail_fast"`
+	MaxParallel     int               `json:"max_parallel,omitempty"`
+	Release         *Release          `json:"release,omitempty"`
+	Image           *ImageJob         `json:"image,omitempty"`
 	// RuntimeRefs 由 Planner 根据 lockfile 填写。
 	RuntimeRefs []RuntimeRef `json:"runtime_refs,omitempty"`
 }

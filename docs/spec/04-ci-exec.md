@@ -47,7 +47,7 @@
 
 ### 2.2 硬约束、择优与延迟调度
 
-* **硬约束**：可用（active、未 drain；**归档临时机 `ci_runners.archived_at IS NOT NULL` 退出快照**）→ `pool` → 平台与 executor（`host` 仅原生，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`msvc`/`effects`；**Spot 拒 `effects: true`**）→ 独占（用 secret 或 signing 的 `host` job）→ 槽位（`max_jobs`）→ 装箱（Native 静态容量减账本，默认 1 CPU/1GiB）→ 仓库 `max_concurrency`（默认 8）→ 矩阵 `max-parallel`。
+* **硬约束**：可用（active、未 drain；**归档临时机 `ci_runners.archived_at IS NOT NULL` 退出快照**）→ `pool` → 平台与 executor（`host` 仅原生，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`msvc`/`effects`；**Spot 拒 `effects: true`**）→ 独占（用 secret 或 signing 的 `host` job）→ 槽位（`max_jobs`）→ 装箱（统一走 `store.RunnerCapacity.MatchCapacity`，默认 1 CPU/1GiB；仅非严格 `resources` 的独占弹性机且模板开启 `nominal_capacity` 并通过实测护栏时按标称套餐匹配，其余按实测可用容量逐字节扣账）→ 仓库 `max_concurrency`（默认 8）→ 矩阵 `max-parallel`。
 * **超集不变量（I7）**：SQL 预过滤与核心共用 `accepts`（含 Spot 拒 `effects: true`），绝不漏掉可接受 job。
 * **确定性择优**：**常驻 Native > 非 Spot 临时 > Spot 临时** → 常驻按剩余空闲多均衡（先 CPU 后内存），**临时机按装箱优先**（在途 `Running` 多优先，次按剩余容量小，助空闲机回收）→ ID 破平。
 * **延迟调度（`SchedDelay = 10s`）**：有严格更优在线空闲 Runner 时跳过写 `last_skip_reason`（并列不让）；超 10s 不让。
@@ -65,7 +65,7 @@
 
 * 统一注入 `TZ=UTC`、`LANG=C.UTF-8`、`umask 022`、`SOURCE_DATE_EPOCH=315532800`、`KILN_WORKSPACE`、`KILN_CPU_COUNT`（正整数可用核数：host 取可分配核数或 `runtime.NumCPU()`，oci 取生效 `--cpus` 核数）；不继承 Runner 环境。
 * **`host`**：Runner 用户执行（与 Runner 密钥/配置/并发工作区同 UID 边界，见 C2），`PATH = runtime + extra_path + 系统路径`，`HOME`/`TMPDIR` 隔离在 `work/<attempt>/`；Windows 透传系统与 VS/SDK 必需目录变量（含 `CommonProgramFiles*`/`ProgramW6432`），支持 `pwsh`/`powershell`/`cmd`/`bash`/`sh`/`python`，声明 `msvc` 时经 `vswhere`/`vcvarsall.bat` 在 `runtime` 前置 `PATH` 前注入编译环境（锁定 `cmake`/`ninja`/`sccache` 优先）；取消时 Unix `SIGTERM → 10s SIGKILL`、Windows 经 Job Object 清理进程树。
-* **`oci`**：每 job 独立容器（digest 固定），runtime 只读挂 `/opt/kiln/rt/<name>`，有 `services` 建独立网络，结束删任务容器/网络/临时卷（15s 强停）；BuildKit 持久化缓存卷见 [05 [K-CI-STORE]](05-ci-store.md#13-gc-机制与-runner-缓存布局)。常驻机或 `max_jobs > 1` 严格按 `job.resources` 限死 `--cpus`/`--memory`；**弹性独占机**（`ephemeral && max_jobs == 1`）将主容器 `--cpus` 放开至整机可分配核数，`--memory` 强制保留宿主机安全垫 `max(reserve_memory, min(1GiB, machine_mem/8))`（声明 `services` 时额外扣留 service 内存，结果不低于 `job.resources.memory` 且不超过 `machine_mem - 安全垫`）。
+* **`oci`**：每 job 独立容器（digest 固定），runtime 只读挂 `/opt/kiln/rt/<name>`，有 `services` 建独立网络，结束删任务容器/网络/临时卷（15s 强停）；BuildKit 持久化缓存卷见 [05 [K-CI-STORE]](05-ci-store.md#13-gc-机制与-runner-缓存布局)。常驻机或 `max_jobs > 1` 严格按 `job.resources` 限死 `--cpus`/`--memory`；**弹性独占机**（`ephemeral && max_jobs == 1`）将主容器 `--cpus` 放开至整机可分配核数，`--memory` 强制保留宿主机安全垫 `max(reserve_memory, min(1GiB, machine_mem/8))` 及 `services` 预留空间（主容器上限为 `host_mem - 安全垫 - service_reserve`，不被 `job.resources.memory` 挤占）。准备执行环境时在 Linux OCI、Linux host 与 Windows host 三条路径均日志输出实测可用容量、生效限额及原因（含安全垫、`services` 预留与 cgroup/Docker 限制）。
 * **准备期四路并发**：`FetchSecrets` 串行完成（注册脱敏与版本探测）后，以 `errgroup` 并发执行四路独立 I/O：① 源码拉取检出（`fetchSource`）、② executor/镜像与 BuildKit 准备、③ runtime 下载/预装核验、④ 上游 `fetch` 的 CAS blob 预下载；全部完成后再按确定顺序挂载 runtime 并将已落盘 CAS 文件写入工作区，保持错误分类与 `prepare_ms`/`cache_hits` 准确。
 * **代理与下载源**：`[proxy.host]`/`[proxy.oci]`（禁 `localhost`/`127.0.0.0/8`/`::1`）仅注入 `network: true` job，大小写同步、不计入 action key；`[runtime_sources]` 见 [05 [K-CI-STORE]](05-ci-store.md#32-挂载并发安装与复用128)，URL 凭据脱敏。
 * **失败现场**：支持重跑保留工作区 12h；心跳上报阶段与上传进度（`prepare`/`step`/`upload`/`cleanup`/`complete`）。

@@ -275,3 +275,53 @@ func TestRuntimePlatforms(t *testing.T) {
 		t.Fatalf("没有 plan 时应为空，实际 %v", got)
 	}
 }
+
+func TestResourcesStrictParseAndSpec(t *testing.T) {
+	t.Parallel()
+	const yml = `on: push
+jobs:
+  tier:
+    runs-on: linux/amd64
+    resources: { cpu: 4, memory: 8Gi }
+    steps: [{ run: echo tier }]
+  strict:
+    runs-on: linux/amd64
+    resources: { cpu: 4, memory: 8Gi, strict: true }
+    steps: [{ run: echo strict }]
+`
+	wf, diags := Parse("strict.yml", []byte(yml))
+	if len(diags) != 0 {
+		t.Fatalf("解析不应报错：%v", diags)
+	}
+	if wf.Job("tier").Resources.Strict {
+		t.Fatal("未写 strict 时默认应为 false")
+	}
+	if !wf.Job("strict").Resources.Strict {
+		t.Fatal("strict: true 应解析为 true")
+	}
+	plan := mustExpand(t, yml, ctx())
+	byID := map[string]*Spec{}
+	for _, j := range plan.Jobs {
+		byID[j.JobID] = j.Spec
+	}
+	if byID["tier"].ResourcesStrict {
+		t.Fatal("tier job Spec.ResourcesStrict 应为 false")
+	}
+	if !byID["strict"].ResourcesStrict {
+		t.Fatal("strict job Spec.ResourcesStrict 应为 true")
+	}
+	raw, err := json.Marshal(byID["strict"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var round Spec
+	if err := json.Unmarshal(raw, &round); err != nil {
+		t.Fatal(err)
+	}
+	if !round.ResourcesStrict {
+		t.Fatalf("Spec JSON 往返丢失 resources_strict：%s", raw)
+	}
+	if _, badDiags := Parse("bad.yml", []byte("on: push\njobs:\n  a:\n    runs-on: linux/amd64\n    resources: { cpu: 4, memory: 8Gi, strict: yes }\n    steps: [{ run: x }]\n")); len(badDiags) == 0 {
+		t.Fatal("resources.strict 为非布尔值时应报解析错误")
+	}
+}
