@@ -485,6 +485,16 @@ func TestStorePurgeRetention(t *testing.T) {
 	}
 }
 
+func assertZoneHealthCounts(t *testing.T, got ZoneHealth, zone string, stockout, preempt, success int, lastSuccess time.Time) {
+	t.Helper()
+	if got.Zone != zone || got.StockoutCount != stockout || got.PreemptCount != preempt || got.SuccessCount != success {
+		t.Fatalf("%s 计数异常：%+v", zone, got)
+	}
+	if got.LastSuccessAt == nil || !got.LastSuccessAt.Equal(lastSuccess) {
+		t.Fatalf("%s LastSuccessAt 异常：got=%v want=%v", zone, got.LastSuccessAt, lastSuccess)
+	}
+}
+
 func TestStoreZoneHealthRecordingAnd24hDecay(t *testing.T) {
 	t.Parallel()
 	s, _ := newTestStore(t)
@@ -493,48 +503,41 @@ func TestStoreZoneHealthRecordingAnd24hDecay(t *testing.T) {
 	p, tpl := mustCreateProviderAndTemplate(t, s)
 	t0 := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 
-	if err := s.RecordZoneStockout(ctx, p.ID, tpl.ID, "us-central1-a", t0); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RecordZoneStockout(ctx, p.ID, tpl.ID, "us-central1-a", t0.Add(2*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RecordZonePreempt(ctx, p.ID, tpl.ID, "us-central1-a", t0.Add(3*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RecordZoneSuccess(ctx, p.ID, tpl.ID, "us-central1-a", t0.Add(4*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RecordZoneSuccess(ctx, p.ID, tpl.ID, "us-central1-b", t0.Add(4*time.Hour)); err != nil {
-		t.Fatal(err)
+	for _, fn := range []func() error{
+		func() error { return s.RecordZoneStockout(ctx, p.ID, tpl.ID, "us-central1-a", t0) },
+		func() error { return s.RecordZoneStockout(ctx, p.ID, tpl.ID, "us-central1-a", t0.Add(2*time.Hour)) },
+		func() error { return s.RecordZonePreempt(ctx, p.ID, tpl.ID, "us-central1-a", t0.Add(3*time.Hour)) },
+		func() error { return s.RecordZoneSuccess(ctx, p.ID, tpl.ID, "us-central1-a", t0.Add(4*time.Hour)) },
+		func() error { return s.RecordZoneSuccess(ctx, p.ID, tpl.ID, "us-central1-b", t0.Add(4*time.Hour)) },
+	} {
+		if err := fn(); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	list, err := s.ListZoneHealth(ctx, p.ID, tpl.ID)
 	if err != nil || len(list) != 2 {
 		t.Fatalf("ListZoneHealth = %+v err=%v", list, err)
 	}
-	if list[0].Zone != "us-central1-a" || list[0].StockoutCount != 2 || list[0].PreemptCount != 1 || list[0].SuccessCount != 1 {
-		t.Fatalf("us-central1-a 窗口内累计计数异常：%+v", list[0])
-	}
-	if list[1].Zone != "us-central1-b" || list[1].StockoutCount != 0 || list[1].PreemptCount != 0 || list[1].SuccessCount != 1 {
-		t.Fatalf("us-central1-b 计数异常：%+v", list[1])
-	}
+	assertZoneHealthCounts(t, list[0], "us-central1-a", 2, 1, 1, t0.Add(4*time.Hour))
+	assertZoneHealthCounts(t, list[1], "us-central1-b", 0, 0, 1, t0.Add(4*time.Hour))
 
-	// 超过 24h 窗口后再记录一次缺货与抢占 -> 自动重置旧计数为 1（不叠加旧计数）。
-	afterWindow := t0.Add(28 * time.Hour)
-	if err := s.RecordZoneStockout(ctx, p.ID, tpl.ID, "us-central1-a", afterWindow); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RecordZonePreempt(ctx, p.ID, tpl.ID, "us-central1-a", afterWindow); err != nil {
-		t.Fatal(err)
+	// 超过 24h 窗口后再记录一次缺货、抢占与成功 -> 均自动重置旧计数为 1（不叠加旧计数）。
+	afterWindow := t0.Add(29 * time.Hour)
+	for _, fn := range []func() error{
+		func() error { return s.RecordZoneStockout(ctx, p.ID, tpl.ID, "us-central1-a", afterWindow) },
+		func() error { return s.RecordZonePreempt(ctx, p.ID, tpl.ID, "us-central1-a", afterWindow) },
+		func() error { return s.RecordZoneSuccess(ctx, p.ID, tpl.ID, "us-central1-a", afterWindow) },
+	} {
+		if err := fn(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	list2, err := s.ListZoneHealth(ctx, p.ID, tpl.ID)
 	if err != nil || len(list2) != 2 {
 		t.Fatalf("24h 衰减后 ListZoneHealth = %+v err=%v", list2, err)
 	}
-	if list2[0].StockoutCount != 1 || list2[0].PreemptCount != 1 || list2[0].SuccessCount != 1 {
-		t.Fatalf("超过 24h 窗口后应自动重置缺货与抢占计数为 1：%+v", list2[0])
-	}
+	assertZoneHealthCounts(t, list2[0], "us-central1-a", 1, 1, 1, afterWindow)
 	if list2[0].LastStockoutAt == nil || !list2[0].LastStockoutAt.Equal(afterWindow) ||
 		list2[0].LastPreemptAt == nil || !list2[0].LastPreemptAt.Equal(afterWindow) {
 		t.Fatalf("窗口重置后最近故障时间应刷新为 %v：%+v", afterWindow, list2[0])

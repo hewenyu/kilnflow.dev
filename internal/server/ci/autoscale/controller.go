@@ -1,6 +1,7 @@
 package autoscale
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +51,7 @@ const (
 	zoneStockoutPenalty      = 2
 	zonePreemptPenalty       = 3
 	historySampleLimit       = 20
+	historyRunScanLimit      = 200
 )
 
 // ControllerConfig 是弹性伸缩控制器的运行参数，零值字段均取默认配置。
@@ -182,6 +185,12 @@ type reconcilePass struct {
 	conn  *pgxpool.Conn
 	store *Store
 	cache map[int64]cachedProvider
+
+	cfgMaps          *providerMaps
+	activeInstances  []CloudInstance
+	activeValid      bool
+	nonTerminalDisks []CloudCacheDisk
+	disksValid       bool
 }
 
 func (c *Controller) withLock(ctx context.Context, fn func(context.Context, *reconcilePass) error) (err error) {
@@ -257,6 +266,9 @@ type providerMaps struct {
 }
 
 func (p *reconcilePass) loadConfigMaps(ctx context.Context) (*providerMaps, error) {
+	if p.cfgMaps != nil {
+		return p.cfgMaps, nil
+	}
 	providers, err := p.store.ListProviders(ctx)
 	if err != nil {
 		return nil, err
@@ -277,7 +289,97 @@ func (p *reconcilePass) loadConfigMaps(ctx context.Context) (*providerMaps, erro
 	for _, t := range templates {
 		m.tplByID[t.ID] = t
 	}
+	p.cfgMaps = m
 	return m, nil
+}
+
+func (p *reconcilePass) listProviders(ctx context.Context) ([]CloudProvider, error) {
+	if p.cfgMaps != nil {
+		return p.cfgMaps.providers, nil
+	}
+	return p.store.ListProviders(ctx)
+}
+
+func (p *reconcilePass) listActiveInstances(ctx context.Context) ([]CloudInstance, error) {
+	if p.activeValid {
+		return p.activeInstances, nil
+	}
+	active, err := p.store.ListActiveInstances(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p.activeInstances = active
+	p.activeValid = true
+	return active, nil
+}
+
+func (p *reconcilePass) listNonTerminalCacheDisks(ctx context.Context) ([]CloudCacheDisk, error) {
+	if p.disksValid {
+		return p.nonTerminalDisks, nil
+	}
+	disks, err := p.store.ListNonTerminalCacheDisks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p.nonTerminalDisks = disks
+	p.disksValid = true
+	return disks, nil
+}
+
+func (p *reconcilePass) listDeletingCacheDisks(ctx context.Context) ([]CloudCacheDisk, error) {
+	if !p.disksValid {
+		return p.store.ListDeletingCacheDisks(ctx)
+	}
+	var deleting []CloudCacheDisk
+	for _, d := range p.nonTerminalDisks {
+		if d.State == CacheDiskDeleting {
+			deleting = append(deleting, d)
+		}
+	}
+	return deleting, nil
+}
+
+func (p *reconcilePass) listIdleCacheDisks(ctx context.Context, now time.Time) ([]CloudCacheDisk, error) {
+	if !p.disksValid {
+		return p.store.ListIdleCacheDisks(ctx, now)
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	var idle []CloudCacheDisk
+	for _, d := range p.nonTerminalDisks {
+		if d.State == CacheDiskIdle && (d.CooldownUntil == nil || !d.CooldownUntil.After(now)) {
+			idle = append(idle, d)
+		}
+	}
+	slices.SortFunc(idle, func(a, b CloudCacheDisk) int {
+		if !a.LastUsedAt.Equal(b.LastUsedAt) {
+			if a.LastUsedAt.After(b.LastUsedAt) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+	return idle, nil
+}
+
+func (p *reconcilePass) invalidateConfigMaps() { p.cfgMaps = nil }
+
+func (p *reconcilePass) invalidateInstances() {
+	p.activeInstances = nil
+	p.activeValid = false
+}
+
+func (p *reconcilePass) invalidateDisks() {
+	p.nonTerminalDisks = nil
+	p.disksValid = false
+}
+
+func (p *reconcilePass) invalidateAfterCloudIO() {
+	p.invalidateConfigMaps()
+	p.invalidateInstances()
+	p.invalidateDisks()
 }
 
 func (p *reconcilePass) openProvider(ctx context.Context, prov CloudProvider) (cloud.Provider, error) {
@@ -313,15 +415,15 @@ func (c *Controller) providerClusterTag(prov CloudProvider) string {
 }
 
 func (p *reconcilePass) reconcileOrphans(ctx context.Context) error {
-	providers, err := p.store.ListProviders(ctx)
+	providers, err := p.listProviders(ctx)
 	if err != nil || len(providers) == 0 {
 		return err
 	}
-	active, err := p.store.ListActiveInstances(ctx)
+	active, err := p.listActiveInstances(ctx)
 	if err != nil {
 		return err
 	}
-	nonTerminalDisks, err := p.store.ListNonTerminalCacheDisks(ctx)
+	nonTerminalDisks, err := p.listNonTerminalCacheDisks(ctx)
 	if err != nil {
 		return err
 	}

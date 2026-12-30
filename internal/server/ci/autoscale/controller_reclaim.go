@@ -354,10 +354,12 @@ func (p *reconcilePass) loadFastIdleDemandIfNeeded(
 func (p *reconcilePass) drainReclaimInstance(ctx context.Context, inst CloudInstance, reason string) (bool, error) {
 	if err := p.store.DrainInstanceAndRunner(ctx, inst.ID, reason); err != nil {
 		if errors.Is(err, ErrInvalidTransition) || errors.Is(err, ErrNotFound) {
+			p.invalidateInstances()
 			return true, nil
 		}
 		return false, err
 	}
+	p.invalidateInstances()
 	if reason == reasonQueueEmptyIdle {
 		p.c.log.Info("云端实例空队列闲置超时，触发主动排空回收", "instance", inst.Name, "reason", reason)
 	} else {
@@ -367,7 +369,7 @@ func (p *reconcilePass) drainReclaimInstance(ctx context.Context, inst CloudInst
 }
 
 func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
-	active, err := p.store.ListActiveInstances(ctx)
+	active, err := p.listActiveInstances(ctx)
 	if err != nil {
 		return err
 	}
@@ -379,7 +381,7 @@ func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	nonTerminalDisks, err := p.store.ListNonTerminalCacheDisks(ctx)
+	nonTerminalDisks, err := p.listNonTerminalCacheDisks(ctx)
 	if err != nil {
 		return err
 	}
@@ -483,6 +485,7 @@ func (p *reconcilePass) deleteRemoteInstance(ctx context.Context, cfgMaps *provi
 	clusterTag := p.c.providerClusterTag(prov)
 	if inst.Zone == "" {
 		remote, found, lerr := p.lookupCreatedRemote(ctx, cloudProv, clusterTag, inst.Name)
+		p.invalidateAfterCloudIO()
 		if lerr != nil {
 			p.c.log.Warn("反查无可用区记录的云端实例失败，将在下轮重试", "instance", inst.Name, "provider", prov.Name, "err", lerr)
 			_ = p.store.SetInstanceLastError(ctx, inst.ID, lerr.Error())
@@ -503,6 +506,7 @@ func (p *reconcilePass) deleteRemoteInstance(ctx context.Context, cfgMaps *provi
 		ProviderRef: inst.ProviderRef,
 		ClusterTag:  clusterTag,
 	})
+	p.invalidateAfterCloudIO()
 	if delErr != nil && !cloud.IsKind(delErr, cloud.ErrNotFound) {
 		p.c.log.Warn("删除云端实例失败，将在下轮重试", "instance", inst.Name, "zone", inst.Zone, "err", delErr)
 		_ = p.store.SetInstanceLastError(ctx, inst.ID, delErr.Error())
@@ -515,10 +519,12 @@ func (p *reconcilePass) deleteAndFinalizeInstance(ctx context.Context, cfgMaps *
 	if inst.State != InstanceDeleting {
 		if err := p.store.MarkInstanceDeleting(ctx, inst.ID, reason); err != nil {
 			if errors.Is(err, ErrInvalidTransition) || errors.Is(err, ErrNotFound) {
+				p.invalidateInstances()
 				return false, nil
 			}
 			return false, err
 		}
+		p.invalidateInstances()
 		stateChanged = true
 	}
 
@@ -538,6 +544,8 @@ func (p *reconcilePass) deleteAndFinalizeInstance(ctx context.Context, cfgMaps *
 	if err != nil {
 		return stateChanged, err
 	}
+	p.invalidateInstances()
+	p.invalidateDisks()
 	stateChanged = true
 	if finalInst.TerminationReason == reasonPreempted && finalInst.Zone != "" {
 		if zerr := p.store.RecordZonePreempt(ctx, finalInst.ProviderID, finalInst.TemplateID, finalInst.Zone, p.c.now()); zerr != nil {
@@ -579,9 +587,11 @@ func (p *reconcilePass) resolveCreatingDiskOnTermination(ctx context.Context, cf
 		if ferr := p.store.MarkCacheDiskFailed(ctx, disk.ID, reason, p.c.now()); ferr != nil && !errors.Is(ferr, ErrInvalidTransition) && !errors.Is(ferr, ErrNotFound) {
 			return false, ferr
 		}
+		p.invalidateDisks()
 		return true, nil
 	}
 	remote, found, lerr := p.lookupRemoteDisk(ctx, diskProv, p.c.providerClusterTag(prov), disk.Name)
+	p.invalidateAfterCloudIO()
 	if lerr != nil {
 		p.c.log.Warn("反查创建中孤立缓存盘失败，将在下轮重试", "disk", disk.Name, "provider", prov.Name, "err", lerr)
 		return false, nil
@@ -590,12 +600,14 @@ func (p *reconcilePass) resolveCreatingDiskOnTermination(ctx context.Context, cf
 		if derr := p.store.DetachCacheDiskForDeleting(ctx, disk.ID, remote.Zone, remote.ProviderRef, reason); derr != nil && !errors.Is(derr, ErrInvalidTransition) && !errors.Is(derr, ErrNotFound) {
 			return false, derr
 		}
+		p.invalidateDisks()
 		p.c.log.Warn("发现创建中孤立缓存盘已存在于云端，已转入待销毁", "disk", disk.Name, "provider", prov.Name, "zone", remote.Zone)
 		return true, nil
 	}
 	if ferr := p.store.MarkCacheDiskFailed(ctx, disk.ID, reason, p.c.now()); ferr != nil && !errors.Is(ferr, ErrInvalidTransition) && !errors.Is(ferr, ErrNotFound) {
 		return false, ferr
 	}
+	p.invalidateDisks()
 	return true, nil
 }
 

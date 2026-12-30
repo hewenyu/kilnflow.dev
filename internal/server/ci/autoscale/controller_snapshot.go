@@ -19,7 +19,7 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 	if err != nil {
 		return PlanInput{}, err
 	}
-	active, err := p.store.ListActiveInstances(ctx)
+	active, err := p.listActiveInstances(ctx)
 	if err != nil {
 		return PlanInput{}, err
 	}
@@ -64,7 +64,7 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 	if err != nil {
 		return PlanInput{}, err
 	}
-	idleDisks, err := p.store.ListIdleCacheDisks(ctx, now)
+	idleDisks, err := p.listIdleCacheDisks(ctx, now)
 	if err != nil {
 		return PlanInput{}, err
 	}
@@ -238,7 +238,7 @@ func computeTemplateSpotPreemptRates(templates []TemplateSnapshot, health []Zone
 		if h.PreemptCount > 0 && h.LastPreemptAt != nil && !h.LastPreemptAt.Before(cutoff) {
 			cur.preempts += h.PreemptCount
 		}
-		if h.SuccessCount > 0 {
+		if h.SuccessCount > 0 && h.LastSuccessAt != nil && !h.LastSuccessAt.Before(cutoff) {
 			cur.successes += h.SuccessCount
 		}
 		agg[h.TemplateID] = cur

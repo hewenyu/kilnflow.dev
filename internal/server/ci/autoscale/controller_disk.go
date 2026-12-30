@@ -185,6 +185,7 @@ func (p *reconcilePass) confirmPendingCacheDisks(ctx context.Context, cfgMaps *p
 				continue
 			}
 			listed, lerr := diskProv.ListDisks(ctx, cloud.ListFilter{ClusterTag: p.c.providerClusterTag(prov)})
+			p.invalidateAfterCloudIO()
 			if lerr != nil {
 				failedProviders[prov.ID] = true
 				p.c.log.Warn("补确认创建中缓存盘时列举远端磁盘失败，留待下轮重试", "disk", d.Name, "provider", prov.Name, "err", lerr)
@@ -207,6 +208,7 @@ func (p *reconcilePass) confirmPendingCacheDisks(ctx context.Context, cfgMaps *p
 				errs = append(errs, cerr)
 				break
 			}
+			p.invalidateDisks()
 			p.c.log.Info("已补确认创建中缓存数据盘云端挂载", "disk", d.Name, "instance", inst.Name, "zone", r.Zone)
 			break
 		}
@@ -218,7 +220,7 @@ func (p *reconcilePass) confirmPendingCacheDisks(ctx context.Context, cfgMaps *p
 }
 
 func (p *reconcilePass) reconcileCacheDiskPolicy(ctx context.Context) error {
-	disks, err := p.store.ListNonTerminalCacheDisks(ctx)
+	disks, err := p.listNonTerminalCacheDisks(ctx)
 	if err != nil || len(disks) == 0 {
 		return err
 	}
@@ -238,6 +240,7 @@ func (p *reconcilePass) reconcileCacheDiskPolicy(ctx context.Context) error {
 			poolCount[key]++
 		case CacheDiskIdle:
 			if !p.c.cacheDiskMatchesPool(d, cfgMaps) {
+				p.invalidateDisks()
 				if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, "缓存盘池配置不匹配，标记销毁"); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
 					errs = append(errs, merr)
 				}
@@ -265,6 +268,7 @@ func (p *reconcilePass) reconcileCacheDiskPolicy(ctx context.Context) error {
 		})
 		for i := range min(excess, len(idleDisks)) {
 			d := idleDisks[i]
+			p.invalidateDisks()
 			if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, "超出缓存盘池数量上限，按最近使用时间淘汰"); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
 				errs = append(errs, merr)
 				continue
@@ -294,7 +298,7 @@ func (p *reconcilePass) attachDeletingDiskCloudRef(ctx context.Context, diskID i
 }
 
 func (p *reconcilePass) reclaimDisks(ctx context.Context) error {
-	disks, err := p.store.ListDeletingCacheDisks(ctx)
+	disks, err := p.listDeletingCacheDisks(ctx)
 	if err != nil || len(disks) == 0 {
 		return err
 	}
@@ -344,6 +348,7 @@ func (p *reconcilePass) reclaimSingleDisk(ctx context.Context, cfgMaps *provider
 		ProviderRef: ref,
 		ClusterTag:  clusterTag,
 	})
+	p.invalidateAfterCloudIO()
 	if delErr != nil && !cloud.IsKind(delErr, cloud.ErrNotFound) {
 		p.c.log.Warn("删除云端缓存数据盘失败，将在下轮重试", "disk", d.Name, "zone", zone, "err", delErr)
 		p.setCacheDiskLastError(ctx, d.ID, delErr.Error())
@@ -352,6 +357,7 @@ func (p *reconcilePass) reclaimSingleDisk(ctx context.Context, cfgMaps *provider
 	if merr := p.store.MarkCacheDiskDeleted(ctx, d.ID, "", p.c.now()); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
 		return merr
 	}
+	p.invalidateDisks()
 	p.c.log.Info("已删除云端缓存数据盘", "disk", d.Name, "provider", prov.Name, "zone", zone)
 	return p.reportCacheDiskUsage(ctx, cfgMaps, d)
 }
@@ -372,6 +378,7 @@ func (p *reconcilePass) resolveDeletingDiskRef(
 	remotes, cached := remoteCache[prov.ID]
 	if !cached {
 		listed, lerr := diskProv.ListDisks(ctx, cloud.ListFilter{ClusterTag: clusterTag})
+		p.invalidateAfterCloudIO()
 		if lerr != nil {
 			p.c.log.Warn("反查待删除缓存数据盘失败，将在下轮重试", "disk", d.Name, "provider", prov.Name, "err", lerr)
 			p.setCacheDiskLastError(ctx, d.ID, lerr.Error())
@@ -395,6 +402,7 @@ func (p *reconcilePass) resolveDeletingDiskRef(
 	if merr := p.store.MarkCacheDiskDeleted(ctx, d.ID, reason, p.c.now()); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
 		return "", "", false, merr
 	}
+	p.invalidateDisks()
 	p.c.log.Info("云端未发现待删除缓存数据盘，已标记为已删除", "disk", d.Name, "provider", prov.Name)
 	return "", "", false, p.reportCacheDiskUsage(ctx, cfgMaps, d)
 }

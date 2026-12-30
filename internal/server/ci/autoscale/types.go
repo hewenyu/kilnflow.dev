@@ -388,6 +388,7 @@ type ZoneHealth struct {
 	SuccessCount   int
 	LastStockoutAt *time.Time
 	LastPreemptAt  *time.Time
+	LastSuccessAt  *time.Time
 	UpdatedAt      time.Time
 }
 
