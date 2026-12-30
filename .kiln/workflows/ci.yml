@@ -80,8 +80,6 @@ jobs:
         command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "max_connections=500"]
     env:
       GOTOOLCHAIN: local
-      GOMAXPROCS: "2"
-      GOFLAGS: "-p=2"
       KILN_TEST_DATABASE_URL: postgres://postgres:kiln@postgres/postgres?sslmode=disable
     toolcache:
       - { name: gomod, env: GOMODCACHE }
@@ -108,8 +106,6 @@ jobs:
         to: internal/server/web/ui/dist/
     env:
       GOTOOLCHAIN: local
-      GOMAXPROCS: "2"
-      GOFLAGS: "-p=2"
     toolcache:
       - { name: gomod, env: GOMODCACHE }
       - { name: gocache, env: GOCACHE }

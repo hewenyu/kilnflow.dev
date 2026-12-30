@@ -16,22 +16,17 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 )
 
-// placeFetch 把上游输出放到工作区的 to 目录下，返回文件数。
-//
-// 写入都通过 os.Root 进行，而且根限定在输出目录 to 之内，不只是工作区：manifest 不可信，工作区中可能存在
-// 符号链接，允许写入落出输出目录就等于允许覆盖同一工作区的其他源码（cas.FileEntry.Symlink 也要求链接目标
-// 落在输出目录内）。to 为空时输出目录就是工作区本身。
-func (j *job) placeFetch(ctx context.Context, f *runnerv1.FetchSpec, ws string) (int, error) {
+func (j *job) prefetchFetch(ctx context.Context, f *runnerv1.FetchSpec) (cas.OutputManifest, error) {
 	if strings.ContainsRune(f.To, '\\') {
-		return 0, fmt.Errorf("fetch 的目标路径 %q 不能包含反斜杠，请使用 / 分隔", f.To)
+		return cas.OutputManifest{}, fmt.Errorf("fetch 的目标路径 %q 不能包含反斜杠，请使用 / 分隔", f.To)
 	}
 	if err := j.ensureLocal(ctx, []string{f.ManifestDigest}); err != nil {
-		return 0, err
+		return cas.OutputManifest{}, err
 	}
 	store := j.r.casStore()
 	var om cas.OutputManifest
 	if err := cas.ReadJSON(ctx, store, f.ManifestDigest, &om); err != nil {
-		return 0, err
+		return cas.OutputManifest{}, err
 	}
 	var ds []string
 	for _, fe := range om.Files {
@@ -40,8 +35,29 @@ func (j *job) placeFetch(ctx context.Context, f *runnerv1.FetchSpec, ws string) 
 		}
 	}
 	if err := j.ensureLocal(ctx, ds); err != nil {
+		return cas.OutputManifest{}, err
+	}
+	return om, nil
+}
+
+// placeFetch 把上游输出放到工作区的 to 目录下，返回文件数。
+//
+// 写入都通过 os.Root 进行，而且根限定在输出目录 to 之内，不只是工作区：manifest 不可信，工作区中可能存在
+// 符号链接，允许写入落出输出目录就等于允许覆盖同一工作区的其他源码（cas.FileEntry.Symlink 也要求链接目标
+// 落在输出目录内）。to 为空时输出目录就是工作区本身。
+func (j *job) placeFetch(ctx context.Context, f *runnerv1.FetchSpec, ws string) (int, error) {
+	om, err := j.prefetchFetch(ctx, f)
+	if err != nil {
 		return 0, err
 	}
+	return j.placeManifest(f, om, ws)
+}
+
+func (j *job) placeManifest(f *runnerv1.FetchSpec, om cas.OutputManifest, ws string) (int, error) {
+	if strings.ContainsRune(f.To, '\\') {
+		return 0, fmt.Errorf("fetch 的目标路径 %q 不能包含反斜杠，请使用 / 分隔", f.To)
+	}
+	store := j.r.casStore()
 	wsRoot, err := os.OpenRoot(ws)
 	if err != nil {
 		return 0, err

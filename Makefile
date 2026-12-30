@@ -41,7 +41,7 @@ GOLANGCI_LINT := go tool $(GOLANGCI_TOOL)
 # 被发现。golangci-lint 为本机构建（go tool -n 给出它的路径；直接 GOOS=… go tool 会把它编译成目标平台的、无法执行），
 # 再带目标平台的 GOOS、GOARCH 运行。
 # 主平台跑完整 .golangci.yml；其余平台跑跨平台类型/syscall 规则集，并仅对含专属构建文件的包补跑完整规则集。
-# 并发度按 GOMAXPROCS（每 2 核 1 个实例，可用 LINT_JOBS 覆盖）自适应，详见 .kiln/scripts/lint-go.sh。
+# 并发度按 GOMAXPROCS / KILN_CPU_COUNT / cgroup 配额（每 2 核 1 个实例，可用 LINT_JOBS 覆盖）自适应，详见 .kiln/scripts/lint-go.sh。
 lint-go: lint-coverage
 	@MOD='$(MOD)' TARGETS='$(TARGETS)' GOLANGCI_TOOL='$(GOLANGCI_TOOL)' LINT_JOBS='$(LINT_JOBS)' bash .kiln/scripts/lint-go.sh
 	go mod tidy -diff

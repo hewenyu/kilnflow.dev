@@ -75,6 +75,8 @@ type Runner struct {
 	idlePoll time.Duration
 	// ephemeral 是弹性临时 Runner 生命周期配置。
 	ephemeral EphemeralOptions
+	// capacityOverride 为非 nil 时替换探测到的本机容量（测试用）。
+	capacityOverride *runnerCapacity
 	// preemptRetryInterval / preemptFlush 是测试中缩短抢占轮询和刷盘等待的钩子。
 	preemptRetryInterval time.Duration
 	preemptFlush         time.Duration
@@ -160,6 +162,26 @@ func (r *Runner) runtimeInstaller() *toolchain.Installer {
 		r.toolchains = toolchain.NewInstaller(r.cfg.RuntimeSources, nil)
 	}
 	return r.toolchains
+}
+
+func (r *Runner) isEphemeralExclusive() bool {
+	return r.ephemeral.Enabled && r.cfg.MaxJobs == 1
+}
+
+func (r *Runner) capacity() runnerCapacity {
+	if r.capacityOverride != nil {
+		return *r.capacityOverride
+	}
+	return r.host.runnerCapacity(r.cfg)
+}
+
+func (r *Runner) effectiveOCIResources(sp *runnerv1.JobSpec) (float64, int64) {
+	cpu := sp.GetResources().GetCpu()
+	mem := sp.GetResources().GetMemoryBytes()
+	if !r.isEphemeralExclusive() {
+		return cpu, mem
+	}
+	return r.capacity().exclusiveOCIResources(cpu, mem, len(sp.GetServices()))
 }
 
 // stateMsg 返回上报给 Server 的状态，包括正在执行的 job。
