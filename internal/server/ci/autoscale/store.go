@@ -468,7 +468,7 @@ func (s *Store) UpdateProviderHealth(ctx context.Context, id int64, checkedAt ti
 
 const templateCols = `id, provider_id, name, pool, scale_mode, platforms, executors,
 	cpu, memory_bytes, max_jobs, spot, hourly_cost_usd, priority, max_instances,
-	queue_grace_seconds, idle_timeout_seconds, first_idle_timeout_seconds, max_lifetime_seconds,
+	queue_grace_seconds, idle_timeout_seconds, first_idle_timeout_seconds, fast_idle_timeout_seconds, max_lifetime_seconds,
 	cache_disk_enabled, cache_disk_size_gb, config_revision,
 	provider_config, cooldown_until, last_error, created_at, updated_at`
 
@@ -476,7 +476,7 @@ func scanTemplate(row pgx.Row) (*CloudTemplate, error) {
 	var t CloudTemplate
 	err := row.Scan(&t.ID, &t.ProviderID, &t.Name, &t.Pool, &t.ScaleMode, &t.Platforms, &t.Executors,
 		&t.CPU, &t.MemoryBytes, &t.MaxJobs, &t.Spot, &t.HourlyCostUSD, &t.Priority, &t.MaxInstances,
-		&t.QueueGraceSeconds, &t.IdleTimeoutSeconds, &t.FirstIdleTimeoutSeconds, &t.MaxLifetimeSeconds,
+		&t.QueueGraceSeconds, &t.IdleTimeoutSeconds, &t.FirstIdleTimeoutSeconds, &t.FastIdleTimeoutSeconds, &t.MaxLifetimeSeconds,
 		&t.CacheDiskEnabled, &t.CacheDiskSizeGB, &t.ConfigRevision,
 		&t.ProviderConfig, &t.CooldownUntil, &t.LastError, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -503,6 +503,9 @@ func normalizeTemplateInput(in TemplateInput) (TemplateInput, error) {
 	}
 	if in.CacheDiskEnabled && in.CacheDiskSizeGB <= 0 {
 		return in, errors.New("启用缓存数据盘时容量必须大于 0")
+	}
+	if in.FastIdleTimeoutSeconds < 0 {
+		return in, errors.New("快速空闲回收超时不能为负数")
 	}
 	if in.Pool == "" {
 		in.Pool = store.DefaultPool
@@ -541,12 +544,12 @@ func (s *Store) CreateTemplate(ctx context.Context, in TemplateInput) (*CloudTem
 	return scanTemplate(s.runner().QueryRow(ctx, `INSERT INTO cloud_templates (
 		provider_id, name, pool, scale_mode, platforms, executors,
 		cpu, memory_bytes, max_jobs, spot, hourly_cost_usd, priority, max_instances,
-		queue_grace_seconds, idle_timeout_seconds, first_idle_timeout_seconds, max_lifetime_seconds,
+		queue_grace_seconds, idle_timeout_seconds, first_idle_timeout_seconds, fast_idle_timeout_seconds, max_lifetime_seconds,
 		cache_disk_enabled, cache_disk_size_gb, provider_config
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING `+templateCols,
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING `+templateCols,
 		in.ProviderID, in.Name, in.Pool, in.ScaleMode, in.Platforms, in.Executors,
 		in.CPU, in.MemoryBytes, in.MaxJobs, in.Spot, in.HourlyCostUSD, in.Priority, in.MaxInstances,
-		in.QueueGraceSeconds, in.IdleTimeoutSeconds, in.FirstIdleTimeoutSeconds, in.MaxLifetimeSeconds,
+		in.QueueGraceSeconds, in.IdleTimeoutSeconds, in.FirstIdleTimeoutSeconds, in.FastIdleTimeoutSeconds, in.MaxLifetimeSeconds,
 		in.CacheDiskEnabled, in.CacheDiskSizeGB, in.ProviderConfig))
 }
 
@@ -626,13 +629,13 @@ func (s *Store) updateTemplateOn(ctx context.Context, q store.Querier, id int64,
 	return scanTemplate(q.QueryRow(ctx, `UPDATE cloud_templates SET
 		provider_id=$2, name=$3, pool=$4, scale_mode=$5, platforms=$6, executors=$7,
 		cpu=$8, memory_bytes=$9, max_jobs=$10, spot=$11, hourly_cost_usd=$12, priority=$13, max_instances=$14,
-		queue_grace_seconds=$15, idle_timeout_seconds=$16, first_idle_timeout_seconds=$17, max_lifetime_seconds=$18,
-		cache_disk_enabled=$19, cache_disk_size_gb=$20,
-		provider_config=$21, config_revision=config_revision+1, updated_at=now()
+		queue_grace_seconds=$15, idle_timeout_seconds=$16, first_idle_timeout_seconds=$17, fast_idle_timeout_seconds=$18, max_lifetime_seconds=$19,
+		cache_disk_enabled=$20, cache_disk_size_gb=$21,
+		provider_config=$22, config_revision=config_revision+1, updated_at=now()
 		WHERE id=$1 RETURNING `+templateCols,
 		id, in.ProviderID, in.Name, in.Pool, in.ScaleMode, in.Platforms, in.Executors,
 		in.CPU, in.MemoryBytes, in.MaxJobs, in.Spot, in.HourlyCostUSD, in.Priority, in.MaxInstances,
-		in.QueueGraceSeconds, in.IdleTimeoutSeconds, in.FirstIdleTimeoutSeconds, in.MaxLifetimeSeconds,
+		in.QueueGraceSeconds, in.IdleTimeoutSeconds, in.FirstIdleTimeoutSeconds, in.FastIdleTimeoutSeconds, in.MaxLifetimeSeconds,
 		in.CacheDiskEnabled, in.CacheDiskSizeGB, in.ProviderConfig))
 }
 

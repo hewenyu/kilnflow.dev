@@ -362,6 +362,51 @@ func TestStoreTemplateCRUDAndControls(t *testing.T) {
 	}
 }
 
+func TestStoreTemplateFastIdleTimeout(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+
+	p, err := s.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-fast-idle", Kind: "gcp", Enabled: true, MaxInstances: 5, Credentials: []byte("creds"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateTemplate(ctx, TemplateInput{
+		ProviderID: p.ID, Name: "bad-fast-idle",
+		CPU: 2, MemoryBytes: 4 * testGiB, FastIdleTimeoutSeconds: -1,
+	}); err == nil {
+		t.Fatal("负数 FastIdleTimeoutSeconds 创建模板应失败")
+	}
+
+	tpl, err := s.CreateTemplate(ctx, TemplateInput{
+		ProviderID: p.ID, Name: "linux-fast-idle",
+		CPU: 4, MemoryBytes: 8 * testGiB, FastIdleTimeoutSeconds: 45,
+	})
+	if err != nil || tpl.FastIdleTimeoutSeconds != 45 {
+		t.Fatalf("创建模板 FastIdleTimeoutSeconds 异常：tpl=%+v err=%v", tpl, err)
+	}
+	got, err := s.GetTemplate(ctx, tpl.ID)
+	if err != nil || got.FastIdleTimeoutSeconds != 45 {
+		t.Fatalf("读取模板 FastIdleTimeoutSeconds 异常：got=%+v err=%v", got, err)
+	}
+
+	upd, err := s.UpdateTemplateGuarded(ctx, tpl.ID, TemplateInput{
+		ProviderID: p.ID, Name: "linux-fast-idle",
+		CPU: 4, MemoryBytes: 8 * testGiB, FastIdleTimeoutSeconds: 0,
+	}, false)
+	if err != nil || upd.FastIdleTimeoutSeconds != 0 {
+		t.Fatalf("更新模板 FastIdleTimeoutSeconds=0 异常：upd=%+v err=%v", upd, err)
+	}
+	if _, err := s.UpdateTemplateGuarded(ctx, tpl.ID, TemplateInput{
+		ProviderID: p.ID, Name: "linux-fast-idle",
+		CPU: 4, MemoryBytes: 8 * testGiB, FastIdleTimeoutSeconds: -5,
+	}, false); err == nil {
+		t.Fatal("负数 FastIdleTimeoutSeconds 更新模板应失败")
+	}
+}
+
 func TestStoreInstanceIntentAndToken(t *testing.T) {
 	t.Parallel()
 	s, db := newTestStore(t)

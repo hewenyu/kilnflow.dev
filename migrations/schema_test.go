@@ -402,6 +402,40 @@ func TestCloudCacheDisksSchemaConstraintsAndIndexes(t *testing.T) {
 	}
 }
 
+func TestCloudTemplatesFastIdleTimeoutSchema(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.Pool(t)
+	ctx := t.Context()
+
+	var provID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind, credentials_hint) VALUES ('gcp-fast-idle', 'gcp', 'wif:test') RETURNING id`).Scan(&provID); err != nil {
+		t.Fatal(err)
+	}
+
+	var defaultVal int
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes)
+		VALUES ($1, 'tpl-fast-idle-default', 2, 4294967296) RETURNING fast_idle_timeout_seconds`, provID).Scan(&defaultVal); err != nil {
+		t.Fatal(err)
+	}
+	if defaultVal != 60 {
+		t.Fatalf("fast_idle_timeout_seconds 默认值 = %d，期望 60", defaultVal)
+	}
+
+	var zeroVal int
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, fast_idle_timeout_seconds)
+		VALUES ($1, 'tpl-fast-idle-zero', 2, 4294967296, 0) RETURNING fast_idle_timeout_seconds`, provID).Scan(&zeroVal); err != nil {
+		t.Fatalf("fast_idle_timeout_seconds=0 应允许写入：%v", err)
+	}
+	if zeroVal != 0 {
+		t.Fatalf("fast_idle_timeout_seconds 显式 0 写入后 = %d", zeroVal)
+	}
+
+	if _, err := pool.Exec(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, fast_idle_timeout_seconds)
+		VALUES ($1, 'tpl-fast-idle-neg', 2, 4294967296, -1)`, provID); !isPGCode(err, "23514") {
+		t.Fatalf("负数 fast_idle_timeout_seconds 应触发 CHECK 违例 23514，实际：%v", err)
+	}
+}
+
 func isPGCode(err error, code string) bool {
 	pe, ok := errors.AsType[*pgconn.PgError](err)
 	return ok && pe.Code == code

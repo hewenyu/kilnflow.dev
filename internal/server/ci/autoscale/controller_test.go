@@ -178,17 +178,22 @@ func (h *controllerHarness) addTemplate(in TemplateInput) *CloudTemplate {
 
 func (h *controllerHarness) addPendingJob(platform string, exec workflow.ExecutorKind, cpu float64, memGiB int64, effects bool) int64 {
 	h.t.Helper()
+	return h.addJobWithState(store.RunActive, store.JobPending, platform, exec, cpu, memGiB, effects)
+}
+
+func (h *controllerHarness) addJobWithState(runState store.RunState, jobState store.JobState, platform string, exec workflow.ExecutorKind, cpu float64, memGiB int64, effects bool) int64 {
+	h.t.Helper()
 	n := h.seq.Add(1)
 	repoID := 2000 + n
 	h.exec(`INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url, max_concurrency)
 		VALUES ($1, 1, 1, 'org', $2, 'https://example.com/r.git', 8)`, repoID, fmt.Sprintf("repo-%d", n))
 	var runID int64
 	if err := h.db.QueryRow(h.t.Context(), `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
-		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'deadbeef', 'webhook', $2, 'active') RETURNING id`,
-		repoID, fmt.Sprintf("run-%d", n)).Scan(&runID); err != nil {
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'deadbeef', 'webhook', $2, $3) RETURNING id`,
+		repoID, fmt.Sprintf("run-%d", n), runState).Scan(&runID); err != nil {
 		h.t.Fatal(err)
 	}
-	h.exec(`INSERT INTO run_reruns (run_id, rerun, state) VALUES ($1, 0, 'active')`, runID)
+	h.exec(`INSERT INTO run_reruns (run_id, rerun, state) VALUES ($1, 0, $2)`, runID, runState)
 	spec := workflow.Spec{
 		Platform:       platform,
 		Executor:       exec,
@@ -202,8 +207,8 @@ func (h *controllerHarness) addPendingJob(platform string, exec workflow.Executo
 	var jobID int64
 	if err := h.db.QueryRow(h.t.Context(), `INSERT INTO jobs (
 		kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, effects, state, priority, queued_at
-	) VALUES ('normal', $1, $2, $2, $2, $3, $4, $5, $6, 'pending', 1, now()) RETURNING id`,
-		runID, fmt.Sprintf("job-%d", n), store.MustJSON(spec), platform, exec, effects).Scan(&jobID); err != nil {
+	) VALUES ('normal', $1, $2, $2, $2, $3, $4, $5, $6, $7, 1, now()) RETURNING id`,
+		runID, fmt.Sprintf("job-%d", n), store.MustJSON(spec), platform, exec, effects, jobState).Scan(&jobID); err != nil {
 		h.t.Fatal(err)
 	}
 	return jobID
@@ -286,7 +291,7 @@ func (h *controllerHarness) enrollSimulatedRunner(spec cloud.CreateSpec, cpu flo
 	}
 }
 
-func (r *simRunner) acquire() []*runnerv1.JobSpec {
+func (r *simRunner) acquireResp() *runnerv1.AcquireResponse {
 	r.h.t.Helper()
 	req := connect.NewRequest(&runnerv1.AcquireRequest{
 		State:     r.state,
@@ -298,7 +303,12 @@ func (r *simRunner) acquire() []*runnerv1.JobSpec {
 	if err != nil {
 		r.h.t.Fatalf("Acquire：%v", err)
 	}
-	return resp.Msg.Jobs
+	return resp.Msg
+}
+
+func (r *simRunner) acquire() []*runnerv1.JobSpec {
+	r.h.t.Helper()
+	return r.acquireResp().Jobs
 }
 
 func (r *simRunner) completeSuccess(ref *runnerv1.AttemptRef) {
@@ -1670,6 +1680,7 @@ func TestController_FirstIdleOfflineFallbackReclaim(t *testing.T) {
 		MaxInstances:            4,
 		IdleTimeoutSeconds:      600,
 		FirstIdleTimeoutSeconds: 60,
+		FastIdleTimeoutSeconds:  0,
 		ProviderConfig:          json.RawMessage(`{"zones":["us-central1-a"]}`),
 	})
 
@@ -3249,5 +3260,354 @@ func TestController_NonGCPCustomCloudDriverCacheDiskEndToEnd(t *testing.T) {
 	}
 	if len(awsProv.DeletedDisks()) != 1 || awsProv.DeletedDisks()[0].Name != disk.Name {
 		t.Fatalf("AWS 驱动应删除旧 gp3 缓存盘，实际 %+v", awsProv.DeletedDisks())
+	}
+}
+
+func TestController_FastIdleEmptyQueueDrainsThenDeletesAndReleasesCacheDisk(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-fast-idle-a", true, 5)
+	h.addTemplate(TemplateInput{
+		ProviderID:              prov.ID,
+		Name:                    "linux-fast-idle-disk",
+		ScaleMode:               ScaleModeAuto,
+		Platforms:               []string{"linux/amd64"},
+		Executors:               []string{"oci", "host"},
+		CPU:                     4,
+		MemoryBytes:             8 * testGiB,
+		MaxJobs:                 1,
+		Spot:                    true,
+		HourlyCostUSD:           0.20,
+		MaxInstances:            3,
+		IdleTimeoutSeconds:      600,
+		FirstIdleTimeoutSeconds: 300,
+		FastIdleTimeoutSeconds:  60,
+		MaxLifetimeSeconds:      21600,
+		CacheDiskEnabled:        true,
+		CacheDiskSizeGB:         60,
+		ProviderConfig:          json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	spec := h.fake.Created()[0].Spec
+	sr := h.enrollSimulatedRunner(spec, 4, 8, 1)
+	inst, err := h.store.GetInstanceByName(ctx, spec.Name)
+	if err != nil || inst.CacheDiskID == nil {
+		t.Fatalf("实例应已上线并绑定缓存盘：%+v err=%v", inst, err)
+	}
+	diskID := *inst.CacheDiskID
+
+	jobs := sr.acquire()
+	if len(jobs) != 1 {
+		t.Fatalf("应领到 1 个 job，实际 %d", len(jobs))
+	}
+	sr.completeSuccess(jobs[0].Ref)
+
+	// 固定时间戳，精准验证阈值边界：59s 不回收，60s 触发 draining。
+	baseTime := h.Now()
+	h.exec(`UPDATE cloud_instances SET created_at=$2, booted_at=$2 WHERE id=$1`, inst.ID, baseTime)
+	h.exec(`UPDATE attempts SET finished_at=$2 WHERE runner_id=$1`, sr.id, baseTime)
+
+	h.Advance(59 * time.Second)
+	mustReconcile(t, h)
+	inst, err = h.store.GetInstance(ctx, inst.ID)
+	if err != nil || inst.State != InstanceOnline {
+		t.Fatalf("未满 60s 不应触发快速回收：%+v err=%v", inst, err)
+	}
+
+	h.Advance(1 * time.Second)
+	woke := h.hub.JobsChanged()
+	mustReconcile(t, h)
+	select {
+	case <-woke:
+	default:
+		t.Fatal("快速空闲回收进入 draining 时应调用 hub.All 唤醒长轮询")
+	}
+
+	inst, err = h.store.GetInstance(ctx, inst.ID)
+	if err != nil || inst.State != InstanceDraining || inst.TerminationReason != reasonQueueEmptyIdle {
+		t.Fatalf("满 60s 应进入 draining/queue_empty_idle：%+v err=%v", inst, err)
+	}
+	var drain bool
+	if err := h.db.QueryRow(ctx, `SELECT drain FROM runners WHERE id=$1`, sr.id).Scan(&drain); err != nil || !drain {
+		t.Fatalf("排空时应置 runners.drain=true：drain=%v err=%v", drain, err)
+	}
+	acqResp := sr.acquireResp()
+	if len(acqResp.Jobs) != 0 || !acqResp.Directives.GetTerminate() || !acqResp.Directives.GetDrain() {
+		t.Fatalf("长轮询应立即收到 Terminate=true 与 Drain=true：%+v", acqResp)
+	}
+	if len(h.fake.Instances()) != 1 {
+		t.Fatalf("首轮进入 draining 不应立即删除云端 VM，实际 %d", len(h.fake.Instances()))
+	}
+
+	mustReconcile(t, h)
+	if len(h.fake.Instances()) != 0 {
+		t.Fatalf("下轮应销毁排空完成的 VM，残留 %+v", h.fake.Instances())
+	}
+	inst, err = h.store.GetInstance(ctx, inst.ID)
+	if err != nil || inst.State != InstanceTerminated || inst.TerminationReason != reasonQueueEmptyIdle || !inst.BilledReported {
+		t.Fatalf("销毁后应保留 queue_empty_idle 原因并完成结算：%+v err=%v", inst, err)
+	}
+	disk, err := h.store.GetCacheDisk(ctx, diskID)
+	if err != nil || disk.State != CacheDiskIdle || disk.AttachedInstanceID != nil {
+		t.Fatalf("销毁后缓存盘应释放回 idle：%+v err=%v", disk, err)
+	}
+}
+
+func TestController_FastIdleRespectsPendingAndWaitingDAGDemand(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-fast-idle-dag", true, 5)
+	h.addTemplate(TemplateInput{
+		ProviderID:              prov.ID,
+		Name:                    "linux-fast-idle-dag",
+		ScaleMode:               ScaleModeAuto,
+		Platforms:               []string{"linux/amd64"},
+		Executors:               []string{"oci", "host"},
+		CPU:                     4,
+		MemoryBytes:             8 * testGiB,
+		MaxJobs:                 1,
+		Spot:                    true,
+		MaxInstances:            3,
+		IdleTimeoutSeconds:      600,
+		FirstIdleTimeoutSeconds: 300,
+		FastIdleTimeoutSeconds:  60,
+		ProviderConfig:          json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	seedJob := h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	spec := h.fake.Created()[0].Spec
+	sr := h.enrollSimulatedRunner(spec, 4, 8, 1)
+	jobs := sr.acquire()
+	if len(jobs) != 1 || jobs[0].JobId != seedJob {
+		t.Fatalf("应领到初始 job=%d，实际 %+v", seedJob, jobs)
+	}
+	sr.completeSuccess(jobs[0].Ref)
+
+	inst, err := h.store.GetInstanceByName(ctx, spec.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 关闭全局扩容，避免后续添加异平台/匹配任务干扰本测试对回收决策的观察。
+	if err := h.store.SetGlobalEnabled(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	h.Advance(2 * time.Minute)
+
+	// (b) 存在匹配的 pending 任务：不触发快速回收。
+	pendingID := h.addJobWithState(store.RunActive, store.JobPending, "linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	if got, _ := h.store.GetInstance(ctx, inst.ID); got.State != InstanceOnline {
+		t.Fatalf("存在匹配 pending 任务时不应快速回收：%+v", got)
+	}
+	h.exec(`UPDATE jobs SET state='succeeded' WHERE id=$1`, pendingID)
+
+	// (c) 存在同平台活跃 run 的 waiting 下游任务：不触发快速回收。
+	waitingID := h.addJobWithState(store.RunActive, store.JobWaiting, "linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	if got, _ := h.store.GetInstance(ctx, inst.ID); got.State != InstanceOnline {
+		t.Fatalf("存在同平台活跃 run 的 waiting 下游任务时不应快速回收：%+v", got)
+	}
+	h.exec(`UPDATE jobs SET state='succeeded' WHERE id=$1`, waitingID)
+
+	// (d) 仅存在异平台、非 active run、或 Spot 不可接（effects=true）/规格超限任务：照常快速回收。
+	h.addJobWithState(store.RunActive, store.JobWaiting, "windows/amd64", workflow.ExecutorHost, 4, 8, false)
+	h.addJobWithState(store.RunCancelled, store.JobWaiting, "linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	h.addJobWithState(store.RunSucceeded, store.JobWaiting, "linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	h.addJobWithState(store.RunActive, store.JobWaiting, "linux/amd64", workflow.ExecutorOCI, 4, 8, true)
+	h.addJobWithState(store.RunActive, store.JobWaiting, "linux/amd64", workflow.ExecutorOCI, 8, 16, false)
+
+	mustReconcile(t, h)
+	got, err := h.store.GetInstance(ctx, inst.ID)
+	if err != nil || got.State != InstanceDraining || got.TerminationReason != reasonQueueEmptyIdle {
+		t.Fatalf("仅存在异平台/非 active run/不兼容任务时应触发快速回收：%+v err=%v", got, err)
+	}
+}
+
+func TestController_FastIdleResetsTimerOnAttemptFinishedAt(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-fast-idle-reset", true, 5)
+	h.addTemplate(TemplateInput{
+		ProviderID:              prov.ID,
+		Name:                    "linux-fast-idle-reset",
+		ScaleMode:               ScaleModeAuto,
+		Platforms:               []string{"linux/amd64"},
+		Executors:               []string{"oci"},
+		CPU:                     4,
+		MemoryBytes:             8 * testGiB,
+		MaxJobs:                 1,
+		Spot:                    true,
+		MaxInstances:            2,
+		IdleTimeoutSeconds:      600,
+		FirstIdleTimeoutSeconds: 300,
+		FastIdleTimeoutSeconds:  60,
+		ProviderConfig:          json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	spec := h.fake.Created()[0].Spec
+	sr := h.enrollSimulatedRunner(spec, 4, 8, 1)
+	jobs := sr.acquire()
+	if len(jobs) != 1 {
+		t.Fatalf("应领到 1 个 job，实际 %d", len(jobs))
+	}
+
+	inst, err := h.store.GetInstanceByName(ctx, spec.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 将 created_at 与 booted_at 回拨到 10 分钟前，然后完成任务刷新 attempts.finished_at。
+	h.exec(`UPDATE cloud_instances SET created_at=$2, booted_at=$2 WHERE id=$1`, inst.ID, h.Now().Add(-10*time.Minute))
+	sr.completeSuccess(jobs[0].Ref)
+
+	h.Advance(30 * time.Second)
+	mustReconcile(t, h)
+	if got, _ := h.store.GetInstance(ctx, inst.ID); got.State != InstanceOnline {
+		t.Fatalf("任务刚完成 30s 不应按 10m 前的 booted_at 误回收：%+v", got)
+	}
+
+	h.Advance(35 * time.Second)
+	mustReconcile(t, h)
+	got, err := h.store.GetInstance(ctx, inst.ID)
+	if err != nil || got.State != InstanceDraining || got.TerminationReason != reasonQueueEmptyIdle {
+		t.Fatalf("距 attempts.finished_at 满 65s 后应触发快速回收：%+v err=%v", got, err)
+	}
+}
+
+func TestController_FastIdleDrainingWithConcurrentRunningJobWaitsBeforeDelete(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-fast-idle-race", true, 5)
+	h.addTemplate(TemplateInput{
+		ProviderID:              prov.ID,
+		Name:                    "linux-fast-idle-race",
+		ScaleMode:               ScaleModeAuto,
+		Platforms:               []string{"linux/amd64"},
+		Executors:               []string{"oci"},
+		CPU:                     4,
+		MemoryBytes:             8 * testGiB,
+		MaxJobs:                 1,
+		Spot:                    true,
+		MaxInstances:            2,
+		IdleTimeoutSeconds:      600,
+		FirstIdleTimeoutSeconds: 300,
+		FastIdleTimeoutSeconds:  60,
+		ProviderConfig:          json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	spec := h.fake.Created()[0].Spec
+	sr := h.enrollSimulatedRunner(spec, 4, 8, 1)
+	jobs := sr.acquire()
+	if len(jobs) != 1 {
+		t.Fatalf("应领到 1 个 job，实际 %d", len(jobs))
+	}
+
+	inst, err := h.store.GetInstanceByName(ctx, spec.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟并发窗口：Runner 刚领到任务（running=1）的同时控制器将其置为 draining(queue_empty_idle)。
+	if err := h.store.DrainInstanceAndRunner(ctx, inst.ID, reasonQueueEmptyIdle); err != nil {
+		t.Fatal(err)
+	}
+	mustReconcile(t, h)
+	if len(h.fake.Instances()) != 1 {
+		t.Fatalf("draining 且仍有运行中任务时绝不可强杀 VM，当前远端实例数=%d", len(h.fake.Instances()))
+	}
+	if got, _ := h.store.GetInstance(ctx, inst.ID); got.State != InstanceDraining {
+		t.Fatalf("运行中任务未结束时实例应保持 draining：%+v", got)
+	}
+
+	sr.completeSuccess(jobs[0].Ref)
+	mustReconcile(t, h)
+	if len(h.fake.Instances()) != 0 {
+		t.Fatalf("任务结束后应立即销毁 draining VM，残留 %+v", h.fake.Instances())
+	}
+	got, err := h.store.GetInstance(ctx, inst.ID)
+	if err != nil || got.State != InstanceTerminated || got.TerminationReason != reasonQueueEmptyIdle {
+		t.Fatalf("销毁后终态与原因异常：%+v err=%v", got, err)
+	}
+}
+
+func TestController_FastIdleDisabledWhenZeroKeepsOfflineFallback(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-fast-idle-off", true, 5)
+	h.addTemplate(TemplateInput{
+		ProviderID:              prov.ID,
+		Name:                    "linux-fast-idle-off",
+		ScaleMode:               ScaleModeAuto,
+		Platforms:               []string{"linux/amd64"},
+		Executors:               []string{"oci"},
+		CPU:                     4,
+		MemoryBytes:             8 * testGiB,
+		MaxJobs:                 1,
+		Spot:                    true,
+		MaxInstances:            2,
+		IdleTimeoutSeconds:      600,
+		FirstIdleTimeoutSeconds: 300,
+		FastIdleTimeoutSeconds:  0,
+		ProviderConfig:          json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	spec := h.fake.Created()[0].Spec
+	sr := h.enrollSimulatedRunner(spec, 4, 8, 1)
+	jobs := sr.acquire()
+	if len(jobs) != 1 {
+		t.Fatalf("应领到 1 个 job，实际 %d", len(jobs))
+	}
+	sr.completeSuccess(jobs[0].Ref)
+
+	inst, err := h.store.GetInstanceByName(ctx, spec.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 队列已空、空闲已超 5 分钟，但心跳新鲜且 fast_idle_timeout_seconds=0 -> 不触发快速回收。
+	h.Advance(5 * time.Minute)
+	h.exec(`UPDATE runners SET last_seen_at=$2 WHERE id=$1`, sr.id, h.Now())
+	mustReconcile(t, h)
+	if got, _ := h.store.GetInstance(ctx, inst.ID); got.State != InstanceOnline {
+		t.Fatalf("fast_idle_timeout_seconds=0 时在线空闲实例不应被快速回收：%+v", got)
+	}
+
+	// 心跳失联超过 15m 离线兜底后仍正常回收。
+	h.Advance(16 * time.Minute)
+	mustReconcile(t, h)
+	got, err := h.store.GetInstance(ctx, inst.ID)
+	if err != nil || got.State != InstanceTerminated || got.TerminationReason != reasonIdle {
+		t.Fatalf("超过 15m 离线兜底时应按 idle 回收：%+v err=%v", got, err)
 	}
 }

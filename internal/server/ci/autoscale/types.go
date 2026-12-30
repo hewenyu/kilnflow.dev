@@ -175,6 +175,7 @@ type CloudTemplate struct {
 	QueueGraceSeconds       int
 	IdleTimeoutSeconds      int
 	FirstIdleTimeoutSeconds int
+	FastIdleTimeoutSeconds  int
 	MaxLifetimeSeconds      int
 	CacheDiskEnabled        bool
 	CacheDiskSizeGB         int
@@ -204,6 +205,7 @@ type TemplateInput struct {
 	QueueGraceSeconds       int
 	IdleTimeoutSeconds      int
 	FirstIdleTimeoutSeconds int
+	FastIdleTimeoutSeconds  int
 	MaxLifetimeSeconds      int
 	CacheDiskEnabled        bool
 	CacheDiskSizeGB         int
