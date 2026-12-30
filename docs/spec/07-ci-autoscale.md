@@ -41,9 +41,9 @@
 * **网络与可用区健康度排序**：GCP 公网出口默认 `network_tier=STANDARD`（可选 `PREMIUM`）；控制器在 `cloud_zone_health` 记录近 24h 可用区缺货、抢占与建机成功统计（超窗自动重置衰减），建机前按故障分（`stockout*2 + preempt*3`）升序稳定排序候选可用区，遇缺货/配额自动回退其余可用区，全区缺货进入冷却。
 * **被动退出与兜底**：`run-ephemeral` 禁用按台自升级，按空闲（`10m`）、首空（`5m`）、最大存活（`6h`）与 GCP 30s 抢占通知（上报 `infra.preempted` 重试并 drain）调用 `Retire` 并可 `--poweroff-on-exit`；控制器负责超时兜底回收、删除 VM、归档记录与 5m 周期孤儿实例对账（宽限 `2m`）。
 * **队列与 DAG 感知主动空闲回收**：在线零任务实例且活跃 run 无其可承接的 `pending` / `waiting` 常规 job 时，闲置超 `fast_idle_timeout_seconds`（默认 Linux `60s` / Windows `30s`，`0` 关闭）由控制器以 `queue_empty_idle` 主动排空，经 `Acquire` 的 `RunnerDirectives.terminate` 驱动退出并在零任务后删 VM；存在下游待执行任务时保持在线。
-* **GCP 预烤基础镜像快启动**：Linux 挂盘启动脚本配置 Docker `data-root`（`/var/lib/kiln-cache/docker`）时区分两条路径：
+* **GCP 预烤基础镜像快启动**：弹性 VM 启动引导脚本仅负责确保 `kiln-runner` 就位（若启用缓存盘且既有旧版不支持 `prepare-cache-disk`，配了 `runner_download_url` 则下载覆盖最新版，否则告警回退系统盘），随后执行纯 Go 跨平台子命令 `kiln-runner prepare-cache-disk --cloud gcp` 完成挂盘、自愈与导出 `KILN_CACHE_DIR`。Linux 侧用纯 Go `encoding/json` 原子合并 `/etc/docker/daemon.json` 配置 Docker `data-root`（`/var/lib/kiln-cache/docker`）并区分两条路径：
   * **预烤快路径**：`/etc/docker/daemon.json` 已存在且其 JSON `data-root` 已等于 `/var/lib/kiln-cache/docker`，同时 `docker.service` 与 `docker.socket` 当前均未运行（镜像已禁用开机自启），则跳过 `systemctl stop` 与重写 `daemon.json`，挂载缓存盘后直接一次性 `systemctl start docker.service`。
-  * **通用回退与自愈**：未满足快路径（普通未预烤镜像、`daemon.json` 未指向缓存盘，或 `docker` 已先于脚本启动）沿用 `systemctl stop`（仅在运行中时）→ 幂等合并写 `daemon.json` → `systemctl start docker.service`；两条路径共用启动失败清空 `/var/lib/kiln-cache/docker` 并重试一次的自愈逻辑。镜像制作与配置要点见 [DEPLOY.md](../DEPLOY.md)。
+  * **通用回退与自愈**：未满足快路径（普通未预烤镜像、`daemon.json` 未指向缓存盘，或 `docker` 已先于子命令启动）沿用 `systemctl stop`（仅在运行中时）→ 纯 Go 幂等原子合并写 `daemon.json` → `systemctl start docker.service`；两条路径共用启动失败清空 `/var/lib/kiln-cache/docker` 并重试一次的自愈逻辑。Windows 侧以强类型 `net/http` + `encoding/json` 核验 GCE 多盘元数据 `deviceName` 与 `index`（兼数字/字符串），基于 `golang.org/x/sys/windows` 只读探测与纯 Go 安全守卫状态机完成多盘歧义/外盘卷标保护、GPT+NTFS 初始化（优先 `K:`）、探写自愈与 Defender 排除；所有可降级错误均告警至 stderr、留空 stdout 并以 0 退出回退系统盘。镜像制作与配置要点见 [DEPLOY.md](../DEPLOY.md)。
 
 
 ---

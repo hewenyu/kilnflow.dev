@@ -43,6 +43,7 @@ func TestRun(t *testing.T) {
 		{name: "enroll 配置损坏", args: []string{"enroll", "--token", "x"}, wantCode: exitError, wantStderr: "config.toml"},
 		{name: "enroll -h 不读配置", args: []string{"enroll", "-h"}, wantCode: exitOK, wantStderr: "-server"},
 		{name: "run-ephemeral -h 不读配置", args: []string{"run-ephemeral", "-h"}, wantCode: exitOK, wantStderr: "-cloud-metadata"},
+		{name: "prepare-cache-disk -h 不读配置", args: []string{"prepare-cache-disk", "-h"}, wantCode: exitOK, wantStderr: "-device-name"},
 		{name: "run --help 不启动", args: []string{"run", "--help"}, wantCode: exitOK, wantStderr: "kiln-runner run"},
 		{name: "run 多余参数拒绝", args: []string{"run", "extra"}, wantCode: exitUsage, wantStderr: "多余的参数"},
 		{name: "launch --help 不启动", args: []string{"launch", "--help"}, wantCode: exitOK, wantStderr: "kiln-runner launch"},
@@ -594,4 +595,75 @@ func TestRunEphemeralEnrollsAndRetires(t *testing.T) {
 	if !slices.Equal(retires, []string{"first_idle"}) {
 		t.Errorf("retires = %v，期望 [first_idle]", retires)
 	}
+}
+
+func TestPrepareCacheDiskCommand(t *testing.T) {
+	t.Run("参数校验错误返回退出码 2", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			args []string
+		}{
+			{"缺少 cloud", []string{"prepare-cache-disk"}},
+			{"不支持的 cloud", []string{"prepare-cache-disk", "--cloud", "aws"}},
+			{"非法 device-name 路径穿越", []string{"prepare-cache-disk", "--cloud", "gcp", "--device-name", "../bad"}},
+			{"空 device-name", []string{"prepare-cache-disk", "--cloud", "gcp", "--device-name", " "}},
+			{"负数 size-gb", []string{"prepare-cache-disk", "--cloud", "gcp", "--size-gb", "-1"}},
+			{"多余位置参数", []string{"prepare-cache-disk", "--cloud", "gcp", "extra"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var stdout, stderr bytes.Buffer
+				if code := run(tc.args, &stdout, &stderr); code != exitUsage {
+					t.Fatalf("退出码 = %d，期望 %d；stderr=%s", code, exitUsage, stderr.String())
+				}
+				if stdout.Len() != 0 {
+					t.Fatalf("错误时 stdout 应为空，实际 %q", stdout.String())
+				}
+			})
+		}
+	})
+
+	t.Run("成功仅向 stdout 输出 KILN_CACHE_DIR 且透传参数", func(t *testing.T) {
+		var gotOpts runner.CacheDiskOptions
+		var stdout, stderr bytes.Buffer
+		a := &app{
+			stdout: &stdout,
+			stderr: &stderr,
+			prepareCacheDiskFn: func(_ context.Context, opts runner.CacheDiskOptions) string {
+				gotOpts = opts
+				_, _ = opts.Stderr.Write([]byte("kiln: info: mounted\n"))
+				return `K:\kiln`
+			},
+		}
+		code := a.exitCode(a.execute(t.Context(), []string{
+			"prepare-cache-disk", "--cloud", "GCP", "--device-name", "my-cache", "--size-gb", "150", "--metadata-url", "http://127.0.0.1:9999/disks",
+		}))
+		if code != exitOK {
+			t.Fatalf("退出码 = %d，期望 0；stderr=%s", code, stderr.String())
+		}
+		if stdout.String() != "K:\\kiln\n" {
+			t.Fatalf("stdout = %q，期望 \"K:\\\\kiln\\n\"", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "mounted") {
+			t.Fatalf("日志应输出到 stderr：%q", stderr.String())
+		}
+		if gotOpts.Cloud != "gcp" || gotOpts.DeviceName != "my-cache" || gotOpts.SizeGB != 150 || gotOpts.MetadataURL != "http://127.0.0.1:9999/disks" {
+			t.Fatalf("透传参数不符：%+v", gotOpts)
+		}
+	})
+
+	t.Run("降级失败时 stdout 为空、stderr 有告警、退出码 0", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		a := &app{
+			stdout: &stdout,
+			stderr: &stderr,
+			prepareCacheDiskFn: func(_ context.Context, opts runner.CacheDiskOptions) string {
+				_, _ = opts.Stderr.Write([]byte("kiln: warning: fallback\n"))
+				return ""
+			},
+		}
+		code := a.exitCode(a.execute(t.Context(), []string{"prepare-cache-disk", "--cloud", "gcp"}))
+		if code != exitOK || stdout.Len() != 0 || !strings.Contains(stderr.String(), "fallback") {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+	})
 }

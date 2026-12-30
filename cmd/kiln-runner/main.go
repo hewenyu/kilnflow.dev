@@ -38,6 +38,9 @@ const usage = `用法：kiln-runner <命令> [参数]
                 [--name NAME] [--cloud-metadata gcp]
                 [--poweroff-on-exit] [--idle-timeout D]
                 [--first-idle-timeout D] [--max-lifetime D]
+  prepare-cache-disk --cloud gcp                    探测、挂载或自愈云端缓存数据盘，成功时仅向 stdout 输出 KILN_CACHE_DIR，
+                     [--device-name NAME]           告警输出到 stderr；可降级失败均以 0 退出并留空 stdout（安全回退系统盘）
+                     [--size-gb GB] [--metadata-url URL]
   launch                                            服务入口：按 bin/state.json 启动当前版本或正在试的新版本（自升级，service install 写入）
   service install | uninstall                       安装为开机自启的服务（macOS LaunchAgent / systemd 用户服务）；
                                                     入口是启动器 bin/launcher，收到升级指令后自动切换、失败自动回滚
@@ -84,6 +87,8 @@ type app struct {
 	runGC func(context.Context, *runner.Config, runner.GCOptions, *slog.Logger) *runner.GCReport
 	// poweroffFn 替换关机钩子，为 nil 时使用平台默认关机命令（测试注入）。
 	poweroffFn func() error
+	// prepareCacheDiskFn 替换缓存盘准备实现，为 nil 时使用 runner.PrepareCacheDisk（测试注入）。
+	prepareCacheDiskFn func(context.Context, runner.CacheDiskOptions) string
 }
 
 func main() {
@@ -130,6 +135,8 @@ func (a *app) execute(ctx context.Context, args []string) error {
 		return a.runForeground(ctx)
 	case "run-ephemeral":
 		return a.runEphemeral(ctx, rest)
+	case "prepare-cache-disk":
+		return a.prepareCacheDisk(ctx, rest)
 	case "launch":
 		if err := a.noArgs("launch", "服务入口：按 bin/state.json 启动当前版本或正在试的新版本", rest); err != nil {
 			return err
@@ -370,6 +377,50 @@ func (a *app) runEphemeral(ctx context.Context, args []string) error {
 			return nil
 		}
 		return err
+	}
+	return nil
+}
+
+func (a *app) prepareCacheDisk(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("prepare-cache-disk", flag.ContinueOnError)
+	fs.SetOutput(a.stderr)
+	cloudKind := fs.String("cloud", "", "云厂商类型（目前支持 gcp）")
+	deviceName := fs.String("device-name", runner.DefaultCacheDiskDeviceName, "缓存数据盘设备名")
+	sizeGB := fs.Int64("size-gb", 0, "期望的缓存盘精确容量（GiB，0 表示不限）")
+	metadataURL := fs.String("metadata-url", "", "覆盖云元数据查询地址（仅用于测试或自定义环境）")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return &usageError{}
+	}
+	if fs.NArg() > 0 {
+		return usageErrorf("多余的参数 %q", fs.Args())
+	}
+	cloud := strings.ToLower(strings.TrimSpace(*cloudKind))
+	if cloud != "gcp" {
+		return usageErrorf("需要 --cloud gcp（当前值 %q）", *cloudKind)
+	}
+	dev := strings.TrimSpace(*deviceName)
+	if dev == "" || strings.ContainsAny(dev, `/\`) || strings.Contains(dev, "..") {
+		return usageErrorf("非法的 --device-name %q", *deviceName)
+	}
+	if *sizeGB < 0 {
+		return usageErrorf("--size-gb 不能为负数")
+	}
+	opts := runner.CacheDiskOptions{
+		Cloud:       cloud,
+		DeviceName:  dev,
+		SizeGB:      *sizeGB,
+		MetadataURL: strings.TrimSpace(*metadataURL),
+		Stderr:      a.stderr,
+	}
+	fn := a.prepareCacheDiskFn
+	if fn == nil {
+		fn = runner.PrepareCacheDisk
+	}
+	if dir := strings.TrimSpace(fn(ctx, opts)); dir != "" {
+		fmt.Fprintln(a.stdout, dir)
 	}
 	return nil
 }

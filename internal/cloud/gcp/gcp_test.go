@@ -1821,25 +1821,35 @@ func TestCacheDiskStartupScriptsLinuxAndWindows(t *testing.T) {
 		"machine_type": "e2-standard-4",
 		"image": "img",
 		"zones": ["us-central1-a"],
+		"runner_download_url": "https://downloads.example.com/kiln-runner",
+		"startup_extra": "# EXTRA_HOOK_MARKER"
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tplNoDownload, err := ParseTemplateConfig([]byte(`{
+		"machine_type": "e2-standard-4",
+		"image": "img",
+		"zones": ["us-central1-a"],
 		"startup_extra": "# EXTRA_HOOK_MARKER"
 	}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	t.Run("无缓存盘时不注入挂盘逻辑", func(t *testing.T) {
+	t.Run("无缓存盘时不注入挂盘引导", func(t *testing.T) {
 		t.Parallel()
 		_, linuxScript := buildStartupScript(cloud.CreateSpec{Name: "vm", Platform: "linux/amd64"}, tpl)
-		if strings.Contains(linuxScript, "KILN_CACHE_DIR") || strings.Contains(linuxScript, "kiln_setup_cache_disk") {
-			t.Fatalf("未启用缓存盘不应注入 Linux 挂盘脚本")
+		if strings.Contains(linuxScript, "KILN_CACHE_DIR") || strings.Contains(linuxScript, "prepare-cache-disk") {
+			t.Fatalf("未启用缓存盘不应注入 Linux 缓存盘引导")
 		}
 		_, winScript := buildStartupScript(cloud.CreateSpec{Name: "vm", Platform: "windows/amd64"}, tpl)
-		if strings.Contains(winScript, "KILN_CACHE_DIR") || strings.Contains(winScript, "Get-Disk") {
-			t.Fatalf("未启用缓存盘不应注入 Windows 挂盘脚本")
+		if strings.Contains(winScript, "KILN_CACHE_DIR") || strings.Contains(winScript, "prepare-cache-disk") {
+			t.Fatalf("未启用缓存盘不应注入 Windows 缓存盘引导")
 		}
 	})
 
-	t.Run("Linux 挂盘与 Docker 自愈在 startup_extra 之前且 bash 语法有效", func(t *testing.T) {
+	t.Run("Linux 极简引导在 startup_extra 之前调用 prepare-cache-disk 且 bash 语法与行为正确", func(t *testing.T) {
 		t.Parallel()
 		key, script := buildStartupScript(cloud.CreateSpec{
 			Name:        "vm-linux",
@@ -1851,30 +1861,24 @@ func TestCacheDiskStartupScriptsLinuxAndWindows(t *testing.T) {
 		if key != linuxStartupMetadataKey {
 			t.Fatalf("metadata key = %q", key)
 		}
-		setupIdx := strings.Index(script, "kiln_setup_cache_disk\n")
+		prepIdx := strings.Index(script, "kiln-runner prepare-cache-disk --cloud gcp --device-name 'kiln-cache' --size-gb 100")
 		extraIdx := strings.Index(script, "# EXTRA_HOOK_MARKER")
-		if setupIdx < 0 || extraIdx < 0 || setupIdx >= extraIdx {
-			t.Fatalf("挂盘脚本必须位于 startup_extra 之前：setupIdx=%d extraIdx=%d", setupIdx, extraIdx)
+		if prepIdx < 0 || extraIdx < 0 || prepIdx >= extraIdx {
+			t.Fatalf("缓存盘引导必须位于 startup_extra 之前：prepIdx=%d extraIdx=%d\n%s", prepIdx, extraIdx, script)
 		}
 		for _, want := range []string{
-			"/dev/disk/by-id/google-kiln-cache",
-			"mkfs.ext4 -F -L",
-			"e2fsck -p",
-			"-ge 4",
-			"mount -o noatime",
-			"/var/lib/kiln-cache/kiln",
-			"export KILN_CACHE_DIR=",
-			"command -v dockerd",
-			"/var/lib/kiln-cache/docker",
-			"/etc/docker/daemon.json",
-			"kiln_docker_daemon_json_ready",
-			"kiln_configure_docker_cache_root",
-			"systemctl stop docker.service docker.socket",
-			"systemctl start docker.service",
-			"data-root",
+			"kiln-runner prepare-cache-disk -h >/dev/null 2>&1",
+			"curl -fsSL 'https://downloads.example.com/kiln-runner' -o \"$tmp_bin\" && chmod +x \"$tmp_bin\" && mkdir -p /usr/local/bin && mv \"$tmp_bin\" /usr/local/bin/kiln-runner",
+			`export KILN_CACHE_DIR="$cache_dir"`,
+			"exec kiln-runner run-ephemeral",
 		} {
 			if !strings.Contains(script, want) {
-				t.Errorf("Linux 缓存盘启动脚本缺少 %q", want)
+				t.Errorf("Linux 缓存盘引导缺少 %q：\n%s", want, script)
+			}
+		}
+		for _, removed := range []string{"mkfs.ext4", "e2fsck", "python3", "daemon.json"} {
+			if strings.Contains(script, removed) {
+				t.Errorf("Linux 引导脚本不应再内嵌手拼逻辑 %q", removed)
 			}
 		}
 
@@ -1884,70 +1888,54 @@ func TestCacheDiskStartupScriptsLinuxAndWindows(t *testing.T) {
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("Linux startup script bash -n 语法检查失败：%v\n%s", err, out)
 			}
+			assertLinuxBootstrapBehavior(t, bashPath, tplNoDownload)
 		}
-
-		assertLinuxDaemonJSONMerge(t, script)
-		assertLinuxDockerFastPathAndFallback(t, script)
 	})
 
-	t.Run("Windows 挂盘与自愈在 startup_extra 之前", func(t *testing.T) {
+	t.Run("Windows 极简引导在 startup_extra 之前调用 prepare-cache-disk 且不含手拼磁盘逻辑", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name        string
 			disk        *cloud.CacheDiskAttachment
+			cfg         TemplateConfig
 			wantContain []string
 			wantAbsent  []string
 		}{
 			{
-				name: "指定精确容量与默认 deviceName",
+				name: "指定精确容量并配置 runner_download_url",
 				disk: &cloud.CacheDiskAttachment{Name: "kiln-cache-win-1", SizeGB: 150},
+				cfg:  tpl,
 				wantContain: []string{
-					"try {",
-					"} catch {",
-					"Write-Warning",
-					"$kilnDeviceName = 'kiln-cache'",
-					"http://metadata.google.internal/computeMetadata/v1/instance/disks/?recursive=true",
-					"'Metadata-Flavor' = 'Google'",
-					"$nonBootMeta = @($metaDisks | Where-Object { $null -ne $_.index -and [int]$_.index -ne 0 -and -not $_.boot })",
-					"$matchedMeta = @($nonBootMeta | Where-Object { $_.deviceName -eq $kilnDeviceName })",
-					"$singleGCEDataDisk = $true",
-					"-not $_.IsBoot -and -not $_.IsSystem -and $_.BusType -notin @('USB', 'File Backed Virtual')",
-					"-and $_.Size -eq ([int64]150 * 1GB)",
-					"elseif ($candidates.Count -eq 1)",
-					"ambiguous cache disk candidates",
-					"Set-Disk -Number $kilnCacheDisk.Number -IsOffline $false",
-					"Set-Disk -Number $kilnCacheDisk.Number -IsReadOnly $false",
-					"PartitionStyle -eq 'RAW'",
-					"Initialize-Disk -Number $DiskNumber -PartitionStyle GPT",
-					"-DriveLetter K",
-					"-FileSystem NTFS -NewFileSystemLabel 'KILN-CACHE'",
-					"$singleGCEDataDisk -and $foreignLabels.Count -eq 0",
-					"refusing to clear non-RAW disk",
-					"Set-Partition -InputObject $targetPart -NewDriveLetter K",
-					".kiln-cache-probe",
-					"if ($foreignLabels.Count -eq 0)",
-					"Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false",
-					"Add-MpPreference -ExclusionPath $driveRoot -ErrorAction SilentlyContinue",
+					"$kilnHasPrepare = $false",
+					"& kiln-runner prepare-cache-disk -h *> $null",
+					"finally { $ErrorActionPreference = $prevEAP }",
+					"if (-not $kilnHasRunner -or -not $kilnHasPrepare)",
+					"Invoke-WebRequest -UseBasicParsing -Uri 'https://downloads.example.com/kiln-runner'",
+					"& kiln-runner prepare-cache-disk --cloud gcp --device-name 'kiln-cache' --size-gb 150",
 					"$env:KILN_CACHE_DIR = $cacheDir",
+					"Write-Warning 'kiln: kiln-runner does not support prepare-cache-disk, falling back to boot disk'",
 				},
 				wantAbsent: []string{
-					"$_.Number -ne 0",
-					"Select-Object -First 1",
-					"Sort-Object Size -Descending",
+					"Get-Disk",
+					"Clear-Disk",
+					"Invoke-RestMethod",
+					"Format-Volume",
 				},
 			},
 			{
-				name: "自定义 deviceName 且未指定容量时不拼接精确容量条件",
+				name: "自定义 deviceName、未指定容量且未配下载地址",
 				disk: &cloud.CacheDiskAttachment{Name: "kiln-cache-win-2", DeviceName: "custom-cache"},
+				cfg:  tplNoDownload,
 				wantContain: []string{
-					"$kilnDeviceName = 'custom-cache'",
-					"-not $_.IsBoot -and -not $_.IsSystem -and $_.BusType -notin @('USB', 'File Backed Virtual')",
+					"& kiln-runner prepare-cache-disk -h *> $null",
+					"& kiln-runner prepare-cache-disk --cloud gcp --device-name 'custom-cache'",
+					"Write-Warning 'kiln: kiln-runner does not support prepare-cache-disk, falling back to boot disk'",
 				},
 				wantAbsent: []string{
-					"$_.Size -eq ([int64]",
-					"$_.Number -ne 0",
-					"Select-Object -First 1",
-					"Sort-Object Size -Descending",
+					"--size-gb",
+					"Invoke-WebRequest",
+					"Get-Disk",
+					"Invoke-RestMethod",
 				},
 			},
 		} {
@@ -1959,23 +1947,23 @@ func TestCacheDiskStartupScriptsLinuxAndWindows(t *testing.T) {
 					ServerURL:   "https://ci.example.com",
 					EnrollToken: "tok",
 					CacheDisk:   tc.disk,
-				}, tpl)
+				}, tc.cfg)
 				if key != windowsStartupMetadataKey {
 					t.Fatalf("metadata key = %q", key)
 				}
-				tryIdx := strings.Index(script, "try {\n")
+				prepIdx := strings.Index(script, "prepare-cache-disk --cloud gcp")
 				extraIdx := strings.Index(script, "# EXTRA_HOOK_MARKER")
-				if tryIdx < 0 || extraIdx < 0 || tryIdx >= extraIdx {
-					t.Fatalf("Windows 挂盘脚本必须位于 startup_extra 之前：tryIdx=%d extraIdx=%d", tryIdx, extraIdx)
+				if prepIdx < 0 || extraIdx < 0 || prepIdx >= extraIdx {
+					t.Fatalf("Windows 引导必须位于 startup_extra 之前：prepIdx=%d extraIdx=%d", prepIdx, extraIdx)
 				}
 				for _, want := range tc.wantContain {
 					if !strings.Contains(script, want) {
-						t.Errorf("Windows 缓存盘启动脚本缺少 %q", want)
+						t.Errorf("Windows 引导缺少 %q：\n%s", want, script)
 					}
 				}
 				for _, forbidden := range tc.wantAbsent {
 					if strings.Contains(script, forbidden) {
-						t.Errorf("Windows 缓存盘启动脚本不应包含不安全片段 %q", forbidden)
+						t.Errorf("Windows 引导不应包含 %q：\n%s", forbidden, script)
 					}
 				}
 			})
@@ -1983,200 +1971,87 @@ func TestCacheDiskStartupScriptsLinuxAndWindows(t *testing.T) {
 	})
 }
 
-func assertLinuxDaemonJSONMerge(t *testing.T, script string) {
+func assertLinuxBootstrapBehavior(t *testing.T, bashPath string, tplNoDownload TemplateConfig) {
 	t.Helper()
-	bashPath, err := exec.LookPath("bash")
-	if err != nil {
-		return
-	}
-	if _, err := exec.LookPath("python3"); err != nil {
-		return
-	}
-	tmpDir := t.TempDir()
-	daemonPath := filepath.Join(tmpDir, "daemon.json")
-	if err := os.WriteFile(daemonPath, []byte(`{"log-driver":"json-file","mtu":1460}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	startFn := strings.Index(script, "kiln_merge_docker_daemon_json()")
-	endFn := strings.Index(script, "kiln_setup_cache_disk()")
-	if startFn < 0 || endFn <= startFn {
-		t.Fatalf("未找到 kiln_merge_docker_daemon_json 定义")
-	}
-	mergeDef := script[startFn:endFn]
-	runSnippet := "set -euo pipefail\n" + mergeDef + "\nkiln_merge_docker_daemon_json " + bashQuote(daemonPath) + " '/var/lib/kiln-cache/docker'\n"
-	cmd := exec.CommandContext(t.Context(), bashPath, "-c", runSnippet)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("执行 daemon.json 合并失败：%v\n%s", err, out)
-	}
-	mergedBytes, err := os.ReadFile(daemonPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var merged map[string]any
-	if err := json.Unmarshal(mergedBytes, &merged); err != nil {
-		t.Fatalf("解析合并后的 daemon.json 失败：%v\n%s", err, mergedBytes)
-	}
-	if merged["data-root"] != "/var/lib/kiln-cache/docker" || merged["log-driver"] != "json-file" || merged["mtu"] != float64(1460) {
-		t.Fatalf("daemon.json 合并未保留原有字段或未写入 data-root：%v", merged)
-	}
-}
 
-func runLinuxDockerCacheCase(t *testing.T, bashPath, helpersDef, daemonContent, activeUnits string, failFirstStart bool) (calls []string, finalDaemon, dockerRoot string, staleLeft bool) {
-	t.Helper()
-	tmpDir := t.TempDir()
-	binDir := filepath.Join(tmpDir, "bin")
-	etcDir := filepath.Join(tmpDir, "etc-docker")
-	dockerRoot = filepath.Join(tmpDir, "docker-root")
-	logFile := filepath.Join(tmpDir, "systemctl.log")
-	failFlag := filepath.Join(tmpDir, "fail-once")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dockerRoot, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	staleMarker := filepath.Join(dockerRoot, "stale-layer")
-	if err := os.WriteFile(staleMarker, []byte("dirty"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	daemonPath := filepath.Join(etcDir, "daemon.json")
-	if daemonContent != "" {
-		if err := os.MkdirAll(etcDir, 0o755); err != nil {
+	t.Run("新版 kiln-runner 导出 KILN_CACHE_DIR 并传入 run-ephemeral", func(t *testing.T) {
+		tmp := t.TempDir()
+		binDir := filepath.Join(tmp, "bin")
+		logFile := filepath.Join(tmp, "run.log")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		rendered := strings.ReplaceAll(daemonContent, "__DOCKER_ROOT__", dockerRoot)
-		if err := os.WriteFile(daemonPath, []byte(rendered), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if failFirstStart {
-		if err := os.WriteFile(failFlag, []byte("1"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	writeStub := func(name, body string) {
-		p := filepath.Join(binDir, name)
-		if err := os.WriteFile(p, []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeStub("dockerd", "exit 0\n")
-	writeStub("systemctl", fmt.Sprintf(`
-if [ "${1:-}" = "is-active" ]; then
-  unit="${3:-}"
-  case " %s " in
-    *" $unit "*) exit 0 ;;
-    *) exit 3 ;;
-  esac
+		stub := fmt.Sprintf(`#!/usr/bin/env bash
+if [ "${1:-}" = "prepare-cache-disk" ]; then
+  if [ "${2:-}" = "-h" ]; then exit 0; fi
+  echo "/var/lib/kiln-cache/kiln"
+  exit 0
 fi
-echo "$*" >> %s
-if [ "${1:-}" = "start" ] && [ -f %s ]; then
-  rm -f %s
-  exit 1
+printf 'CACHE=%%s ARGS=%%s\n' "${KILN_CACHE_DIR:-}" "$*" > %s
+`, bashQuote(logFile))
+		if err := os.WriteFile(filepath.Join(binDir, "kiln-runner"), []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, script := buildStartupScript(cloud.CreateSpec{
+			Name:        "vm-new",
+			Platform:    "linux/amd64",
+			ServerURL:   "https://ci.example.com",
+			EnrollToken: "tok",
+			CacheDisk:   &cloud.CacheDiskAttachment{Name: "d1", SizeGB: 80},
+		}, tplNoDownload)
+		cmd := exec.CommandContext(t.Context(), bashPath, "-c", script)
+		cmd.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("执行 Linux 引导失败：%v\n%s", err, out)
+		}
+		got, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), "CACHE=/var/lib/kiln-cache/kiln ") {
+			t.Fatalf("未导出 KILN_CACHE_DIR：%s", got)
+		}
+	})
+
+	t.Run("旧版 kiln-runner 且未配下载地址时告警降级系统盘并正常启动", func(t *testing.T) {
+		tmp := t.TempDir()
+		binDir := filepath.Join(tmp, "bin")
+		logFile := filepath.Join(tmp, "run.log")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		stub := fmt.Sprintf(`#!/usr/bin/env bash
+if [ "${1:-}" = "prepare-cache-disk" ]; then
+  echo "未知的命令 prepare-cache-disk" >&2
+  exit 2
 fi
-exit 0
-`, activeUnits, bashQuote(logFile), bashQuote(failFlag), bashQuote(failFlag)))
-
-	snippet := "set -euo pipefail\nexport PATH=" + bashQuote(binDir) + ":\"$PATH\"\n" +
-		helpersDef + "\nkiln_configure_docker_cache_root " + bashQuote(daemonPath) + " " + bashQuote(dockerRoot) + "\n"
-	cmd := exec.CommandContext(t.Context(), bashPath, "-c", snippet)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("执行 kiln_configure_docker_cache_root 失败：%v\n%s", err, out)
-	}
-
-	if b, err := os.ReadFile(logFile); err == nil {
-		for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
-			if line != "" {
-				calls = append(calls, line)
-			}
+printf 'CACHE=%%s ARGS=%%s\n' "${KILN_CACHE_DIR:-}" "$*" > %s
+`, bashQuote(logFile))
+		if err := os.WriteFile(filepath.Join(binDir, "kiln-runner"), []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if b, err := os.ReadFile(daemonPath); err == nil {
-		finalDaemon = string(b)
-	}
-	_, statErr := os.Stat(staleMarker)
-	staleLeft = statErr == nil
-	return calls, finalDaemon, dockerRoot, staleLeft
-}
-
-func assertLinuxDockerFastPathAndFallback(t *testing.T, script string) {
-	t.Helper()
-	bashPath, err := exec.LookPath("bash")
-	if err != nil {
-		return
-	}
-	if _, err := exec.LookPath("python3"); err != nil {
-		return
-	}
-
-	startFn := strings.Index(script, "kiln_docker_daemon_json_ready()")
-	endFn := strings.Index(script, "kiln_setup_cache_disk()")
-	if startFn < 0 || endFn <= startFn {
-		t.Fatalf("未找到 Docker 缓存盘配置函数定义")
-	}
-	helpersDef := script[startFn:endFn]
-
-	t.Run("预烤镜像快路径跳过 stop 与重写 daemon.json 直接启动", func(t *testing.T) {
-		const rawTemplate = `{"data-root":"__DOCKER_ROOT__","log-driver":"json-file"}`
-		calls, finalDaemon, dockerRoot, staleLeft := runLinuxDockerCacheCase(t, bashPath, helpersDef, rawTemplate, "", false)
-		wantCalls := []string{"start docker.service"}
-		if !slices.Equal(calls, wantCalls) {
-			t.Fatalf("预烤快路径调用序 = %v，期望 %v", calls, wantCalls)
+		_, script := buildStartupScript(cloud.CreateSpec{
+			Name:        "vm-old",
+			Platform:    "linux/amd64",
+			ServerURL:   "https://ci.example.com",
+			EnrollToken: "tok",
+			CacheDisk:   &cloud.CacheDiskAttachment{Name: "d1", SizeGB: 80},
+		}, tplNoDownload)
+		cmd := exec.CommandContext(t.Context(), bashPath, "-c", script)
+		cmd.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("旧版 runner 应安全降级而不阻断启动：%v\n%s", err, out)
 		}
-		wantDaemon := strings.ReplaceAll(rawTemplate, "__DOCKER_ROOT__", dockerRoot)
-		if finalDaemon != wantDaemon {
-			t.Fatalf("预烤快路径不应重写 daemon.json：got=%q want=%q", finalDaemon, wantDaemon)
+		if !strings.Contains(string(out), "does not support prepare-cache-disk") {
+			t.Fatalf("缺少降级告警：%s", out)
 		}
-		if !staleLeft {
-			t.Fatalf("正常启动不应清空缓存目录")
+		got, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
-
-	t.Run("docker 已运行时即使 daemon.json 指向缓存盘仍走 stop 与回退重写", func(t *testing.T) {
-		calls, finalDaemon, _, staleLeft := runLinuxDockerCacheCase(t, bashPath, helpersDef, `{"data-root":"__DOCKER_ROOT__","log-driver":"json-file"}`, "docker.service", false)
-		wantCalls := []string{"stop docker.service docker.socket", "start docker.service"}
-		if !slices.Equal(calls, wantCalls) {
-			t.Fatalf("docker 已运行时调用序 = %v，期望 %v", calls, wantCalls)
-		}
-		if !strings.Contains(finalDaemon, `"data-root"`) || !strings.Contains(finalDaemon, `"log-driver"`) {
-			t.Fatalf("回退路径应合并写入 daemon.json：%s", finalDaemon)
-		}
-		if !staleLeft {
-			t.Fatalf("正常启动不应清空缓存目录")
-		}
-	})
-
-	t.Run("docker.socket 已激活时回退 stop 并重写 daemon.json", func(t *testing.T) {
-		calls, finalDaemon, _, _ := runLinuxDockerCacheCase(t, bashPath, helpersDef, `{"mtu":1460}`, "docker.socket", false)
-		wantCalls := []string{"stop docker.service docker.socket", "start docker.service"}
-		if !slices.Equal(calls, wantCalls) {
-			t.Fatalf("docker.socket 激活时调用序 = %v，期望 %v", calls, wantCalls)
-		}
-		if !strings.Contains(finalDaemon, `"data-root"`) || !strings.Contains(finalDaemon, `"mtu": 1460`) {
-			t.Fatalf("回退路径应合并写入 daemon.json：%s", finalDaemon)
-		}
-	})
-
-	t.Run("未预烤镜像缺失 daemon.json 且 docker 未运行时跳过 stop 并写入配置", func(t *testing.T) {
-		calls, finalDaemon, _, _ := runLinuxDockerCacheCase(t, bashPath, helpersDef, "", "", false)
-		wantCalls := []string{"start docker.service"}
-		if !slices.Equal(calls, wantCalls) {
-			t.Fatalf("未预烤且 docker 未运行时调用序 = %v，期望 %v", calls, wantCalls)
-		}
-		if !strings.Contains(finalDaemon, `"data-root"`) {
-			t.Fatalf("应自动生成含 data-root 的 daemon.json：%s", finalDaemon)
-		}
-	})
-
-	t.Run("启动失败时保留清盘并重试一次的自愈兜底", func(t *testing.T) {
-		calls, _, _, staleLeft := runLinuxDockerCacheCase(t, bashPath, helpersDef, `{"data-root":"__DOCKER_ROOT__"}`, "", true)
-		wantCalls := []string{"start docker.service", "stop docker.service docker.socket", "start docker.service"}
-		if !slices.Equal(calls, wantCalls) {
-			t.Fatalf("启动失败自愈调用序 = %v，期望 %v", calls, wantCalls)
-		}
-		if staleLeft {
-			t.Fatalf("启动失败重试前应清空 docker_root 内脏数据")
+		if !strings.HasPrefix(string(got), "CACHE= ARGS=run-ephemeral") {
+			t.Fatalf("降级后应留空 KILN_CACHE_DIR 并启动 run-ephemeral：%s", got)
 		}
 	})
 }
