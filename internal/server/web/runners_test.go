@@ -506,6 +506,58 @@ func TestPageRunners_NoneAccepting(t *testing.T) {
 	}
 }
 
+// TestPageRunners_PoolFilterSQL：按 pool 筛选下推 SQL 后，全局统计与 pool 列表仍覆盖全部 Runner，
+// 目标 pool 的缓存字节、容量分配、正在执行的 job 与升级状态均准确返回；空库按 pool 筛选不报错。
+func TestPageRunners_PoolFilterSQL(t *testing.T) {
+	t.Parallel()
+	t.Run("空库带 pool 参数", func(t *testing.T) {
+		t.Parallel()
+		e := newWebEnv(t)
+		w := e.get(e.bob, "/runners?pool=linux")
+		wantStatus(t, "空库按 pool 筛选", w, http.StatusOK)
+		p := pageData[runnersData](t, w.Body.String())
+		if p.Pool != "" || len(p.Runners) != 0 || p.Counts != (runnerCounts{}) {
+			t.Errorf("空库按 pool 筛选 = %+v", p)
+		}
+	})
+
+	t.Run("多 pool 筛选保留全局统计与完整视图", func(t *testing.T) {
+		t.Parallel()
+		e := newWebEnv(t)
+		now := time.Now()
+		mac := e.addRunner("mac-1", runnerOpts{pool: "mac", lastSeen: &now})
+		lin := e.addRunner("linux-1", runnerOpts{pool: "linux", lastSeen: &now})
+		e.exec(`UPDATE ci_runners SET capacity=$2, cache_report='{"entries":[{"kind":"cas","sizeBytes":"256"},{"kind":"git","sizeBytes":"44"}]}', cache_reported_at=now() WHERE runner_id=$1`,
+			lin, store.MustJSON(store.RunnerCapacity{Machine: store.Resources{CPU: 4, Memory: 8 << 30}, MaxJobs: 2}))
+		e.exec(`UPDATE runners SET upgrade='{"state":"idle","launcher":true,"latest":"1.2.3"}' WHERE id=$1`, lin)
+
+		run := e.addRun(runOpts{state: store.RunActive})
+		jMac := e.addJob(jobOpts{runID: run, key: "mac-job", state: store.JobRunning})
+		e.addAttempt(jMac, mac, "")
+		jLin := e.addJob(jobOpts{runID: run, key: "lin-job", state: store.JobRunning})
+		e.exec(`UPDATE jobs SET spec='{"cpu":2,"memory_bytes":1073741824}' WHERE id=$1`, jLin)
+		e.addAttempt(jLin, lin, "")
+
+		w := e.get(e.bob, "/runners?pool=linux")
+		wantStatus(t, "按 pool=linux 筛选", w, http.StatusOK)
+		p := pageData[runnersData](t, w.Body.String())
+		if want := (runnerCounts{Total: 2, Online: 2, Accepting: 2, Jobs: 2}); p.Counts != want {
+			t.Errorf("全局统计 = %+v，应为 %+v", p.Counts, want)
+		}
+		if !slices.Equal(p.Pools, []string{"linux", "mac"}) || p.Pool != "linux" {
+			t.Errorf("Pools=%v Pool=%q", p.Pools, p.Pool)
+		}
+		if len(p.Runners) != 1 || p.Runners[0].Name != "linux-1" {
+			t.Fatalf("应只列出 linux-1：%+v", p.Runners)
+		}
+		r := p.Runners[0]
+		if r.CacheBytes != 300 || r.Capacity == nil || r.Capacity.Allocated != (resourcesView{CPU: "2", Memory: "1.0 GiB"}) ||
+			len(r.Jobs) != 1 || r.Jobs[0].Name != "lin-job" || r.Upgrade == nil || r.Upgrade.Latest != "1.2.3" {
+			t.Errorf("linux-1 详情字段异常：%+v", r)
+		}
+	})
+}
+
 func TestPostRunnerOp(t *testing.T) {
 	t.Parallel()
 	e := newWebEnv(t)
