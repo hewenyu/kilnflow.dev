@@ -205,21 +205,79 @@ func (s *Store) RecordCacheDiskMonthlyUsage(ctx context.Context, in CacheDiskUsa
 	return reported, err
 }
 
-// ListMonthlyUsage 查询月度用量汇总；month 为空时返回全部月份（按月份倒序）。
+const (
+	listMonthlyUsageRecentSQL = `WITH RECURSIVE recent_months AS (
+			(SELECT month FROM cloud_usage_monthly ORDER BY month DESC LIMIT 1)
+			UNION ALL
+			SELECT next_m.month
+			FROM recent_months r
+			CROSS JOIN LATERAL (
+				SELECT u.month
+				FROM cloud_usage_monthly u
+				WHERE u.month < r.month
+				ORDER BY u.month DESC
+				LIMIT 1
+			) next_m
+		),
+		bounded_months AS (
+			SELECT month FROM recent_months LIMIT $1
+		)
+		SELECT u.month, u.provider_kind, u.provider_name, u.template_name, u.spot,
+			u.launches, u.failures, u.preemptions, u.jobs_executed, u.runtime_seconds, u.exec_seconds,
+			u.compute_cost_usd, u.license_cost_usd, u.disk_cost_usd, u.ip_cost_usd, u.estimated_cost_usd, u.updated_at
+		FROM bounded_months m
+		JOIN cloud_usage_monthly u ON u.month = m.month
+		ORDER BY u.month DESC, u.provider_kind, u.provider_name, u.template_name, u.spot`
+
+	purgeExpiredInstancesSQL = `WITH batch AS (
+			SELECT id FROM cloud_instances
+			WHERE state IN (` + terminalInstanceStatesSQL + `)
+			  AND billed_reported=true
+			  AND terminated_at < $1
+			ORDER BY terminated_at
+			LIMIT $2
+			FOR UPDATE SKIP LOCKED
+		)
+		DELETE FROM cloud_instances ci
+		USING batch b
+		WHERE ci.id = b.id`
+
+	purgeDeletedCacheDisksSQL = `WITH batch AS (
+			SELECT id FROM cloud_cache_disks
+			WHERE state IN ('deleted','failed')
+			  AND billed_reported=true
+			  AND deleted_at < $1
+			ORDER BY deleted_at
+			LIMIT $2
+			FOR UPDATE SKIP LOCKED
+		)
+		DELETE FROM cloud_cache_disks d
+		USING batch b
+		WHERE d.id = b.id`
+)
+
+// ListMonthlyUsage 查询月度用量汇总；month 为空时返回最近 24 个有记录的月份（按月份倒序），指定 month 时返回该月全部明细。
 func (s *Store) ListMonthlyUsage(ctx context.Context, month string) ([]MonthlyUsage, error) {
+	return s.listMonthlyUsage(ctx, month, defaultMonthlyUsageMonths)
+}
+
+func (s *Store) listMonthlyUsage(ctx context.Context, month string, maxMonths int) ([]MonthlyUsage, error) {
 	var (
 		rows pgx.Rows
 		err  error
 	)
-	const cols = `month, provider_kind, provider_name, template_name, spot,
-		launches, failures, preemptions, jobs_executed, runtime_seconds, exec_seconds,
-		compute_cost_usd, license_cost_usd, disk_cost_usd, ip_cost_usd, estimated_cost_usd, updated_at`
 	if month != "" {
-		rows, err = s.runner().Query(ctx, `SELECT `+cols+` FROM cloud_usage_monthly
-			WHERE month=$1 ORDER BY provider_kind, provider_name, template_name, spot`, month)
+		rows, err = s.runner().Query(ctx, `SELECT month, provider_kind, provider_name, template_name, spot,
+			launches, failures, preemptions, jobs_executed, runtime_seconds, exec_seconds,
+			compute_cost_usd, license_cost_usd, disk_cost_usd, ip_cost_usd, estimated_cost_usd, updated_at
+			FROM cloud_usage_monthly
+			WHERE month=$1
+			ORDER BY provider_kind, provider_name, template_name, spot`, month)
 	} else {
-		rows, err = s.runner().Query(ctx, `SELECT `+cols+` FROM cloud_usage_monthly
-			ORDER BY month DESC, provider_kind, provider_name, template_name, spot`)
+		if maxMonths <= 0 {
+			maxMonths = defaultMonthlyUsageMonths
+		}
+		rows, err = s.runner().Query(ctx, listMonthlyUsageRecentSQL, maxMonths)
 	}
 	if err != nil {
 		return nil, err
@@ -239,87 +297,172 @@ func (s *Store) ListMonthlyUsage(ctx context.Context, month string) ([]MonthlyUs
 	return list, rows.Err()
 }
 
-// Purge 实现 retention.Purger：删除超过保留期且已完成月度结算的终态云实例、标记超期闲置缓存盘待删并清理过期终态盘记录，以及已归档、已吊销且无在途任务的临时 Runner。
+// Purge 实现 retention.Purger：按有界批次删除超过保留期且已完成月度结算的终态云实例、标记超期闲置缓存盘待删并清理过期终态盘记录，以及已归档、已吊销且无在途任务的临时 Runner。
 func (s *Store) Purge(ctx context.Context, cutoff time.Time) (map[string]int64, error) {
+	return s.purgeBatched(ctx, cutoff, defaultPurgeBatchSize)
+}
+
+func (s *Store) purgeBatched(ctx context.Context, cutoff time.Time, batchSize int) (map[string]int64, error) {
+	if batchSize <= 0 {
+		batchSize = defaultPurgeBatchSize
+	}
 	deleted := map[string]int64{}
 	var errs []error
 
-	tag, err := s.runner().Exec(ctx, `DELETE FROM cloud_instances
-		WHERE state IN (`+terminalInstanceStatesSQL+`) AND billed_reported=true AND terminated_at < $1`, cutoff)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("清理过期云实例：%w", err))
-	} else if n := tag.RowsAffected(); n > 0 {
-		deleted["cloud_instances"] = n
+	if n, err := s.purgeExpiredInstances(ctx, cutoff, batchSize); n > 0 || err != nil {
+		if n > 0 {
+			deleted["cloud_instances"] = n
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("清理过期云实例：%w", err))
+		}
 	}
 
-	expiredTag, err := s.runner().Exec(ctx, `UPDATE cloud_cache_disks
-		SET state='deleting', cooldown_until=NULL, last_error=$2
-		WHERE state='idle' AND last_used_at < $1`, cutoff, expiredCacheDiskReason)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("标记过期缓存数据盘：%w", err))
-	} else if n := expiredTag.RowsAffected(); n > 0 {
-		deleted["cloud_cache_disks_expired"] = n
+	if n, err := s.expireIdleCacheDisks(ctx, cutoff, batchSize); n > 0 || err != nil {
+		if n > 0 {
+			deleted["cloud_cache_disks_expired"] = n
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("标记过期缓存数据盘：%w", err))
+		}
 	}
 
-	disksTag, err := s.runner().Exec(ctx, `DELETE FROM cloud_cache_disks
-		WHERE state IN ('deleted','failed') AND billed_reported=true AND deleted_at < $1`, cutoff)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("清理过期缓存数据盘记录：%w", err))
-	} else if n := disksTag.RowsAffected(); n > 0 {
-		deleted["cloud_cache_disks"] = n
+	if n, err := s.purgeDeletedCacheDisks(ctx, cutoff, batchSize); n > 0 || err != nil {
+		if n > 0 {
+			deleted["cloud_cache_disks"] = n
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("清理过期缓存数据盘记录：%w", err))
+		}
 	}
 
-	var runnersDeleted int64
-	err = s.tx(ctx, func(tx pgx.Tx) error {
-		ids, qerr := store.QueryIDs(ctx, tx, `SELECT r.id
-			FROM runners r
-			JOIN ci_runners c ON c.runner_id=r.id
-			WHERE c.ephemeral=true
-				AND c.archived_at < $1
-				AND r.state=$2
-				AND NOT EXISTS (
-					SELECT 1 FROM jobs j
-					JOIN attempts a ON a.id=j.current_attempt_id
-					WHERE j.state='running' AND a.runner_id=r.id
-				)
-			ORDER BY r.id
-			FOR UPDATE OF r SKIP LOCKED`, cutoff, store.RunnerRevoked)
-		if qerr != nil || len(ids) == 0 {
-			return qerr
+	if n, err := s.purgeEphemeralRunners(ctx, cutoff, batchSize); n > 0 || err != nil {
+		if n > 0 {
+			deleted["ephemeral_runners"] = n
 		}
-		// 删除 Runner 前回填 attempts.runner_name 及机型规格，满足 attempts_runner_known 约束并保留历史执行画像。
-		if _, qerr = tx.Exec(ctx, `UPDATE attempts a SET
-			runner_name = coalesce(a.runner_name, r.name),
-			runner_cpu = coalesce(a.runner_cpu, nullif(ci.cpu, 0), (c.capacity->'nominal'->>'cpu')::double precision, (c.capacity->'machine'->>'cpu')::double precision),
-			machine_type = coalesce(a.machine_type, nullif(btrim(t.provider_config->>'machine_type'), ''), nullif(btrim(t.name), ''))
-			FROM runners r
-			LEFT JOIN ci_runners c ON c.runner_id=r.id
-			LEFT JOIN cloud_instances ci ON ci.id=c.cloud_instance_id
-			LEFT JOIN cloud_templates t ON t.id=ci.template_id
-			WHERE a.runner_id=r.id AND a.runner_id=ANY($1)
-			  AND (a.runner_name IS NULL OR a.runner_cpu IS NULL OR a.machine_type IS NULL)`, ids); qerr != nil {
-			return qerr
+		if err != nil {
+			errs = append(errs, fmt.Errorf("清理归档临时 Runner：%w", err))
 		}
-		if _, qerr = tx.Exec(ctx, `DELETE FROM auth_nonces WHERE runner_id=ANY($1)`, ids); qerr != nil {
-			return qerr
-		}
-		if _, qerr = tx.Exec(ctx, `UPDATE enrollment_tokens SET runner_id=NULL WHERE runner_id=ANY($1)`, ids); qerr != nil {
-			return qerr
-		}
-		rtag, qerr := tx.Exec(ctx, `DELETE FROM runners WHERE id=ANY($1)`, ids)
-		if qerr != nil {
-			return qerr
-		}
-		runnersDeleted = rtag.RowsAffected()
-		return nil
-	})
-	if err != nil {
-		errs = append(errs, fmt.Errorf("清理归档临时 Runner：%w", err))
-	} else if runnersDeleted > 0 {
-		deleted["ephemeral_runners"] = runnersDeleted
 	}
 
 	return deleted, errors.Join(errs...)
+}
+
+func (s *Store) purgeExpiredInstances(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	var total int64
+	for {
+		tag, err := s.runner().Exec(ctx, purgeExpiredInstancesSQL, cutoff, batchSize)
+		if err != nil {
+			return total, err
+		}
+		n := tag.RowsAffected()
+		total += n
+		if n < int64(batchSize) {
+			return total, nil
+		}
+	}
+}
+
+func (s *Store) expireIdleCacheDisks(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	var total int64
+	for {
+		tag, err := s.runner().Exec(ctx, `WITH batch AS (
+				SELECT id FROM cloud_cache_disks
+				WHERE state='idle' AND last_used_at < $1
+				ORDER BY last_used_at
+				LIMIT $3
+				FOR UPDATE SKIP LOCKED
+			)
+			UPDATE cloud_cache_disks d
+			SET state='deleting', cooldown_until=NULL, last_error=$2
+			FROM batch b
+			WHERE d.id = b.id`, cutoff, expiredCacheDiskReason, batchSize)
+		if err != nil {
+			return total, err
+		}
+		n := tag.RowsAffected()
+		total += n
+		if n < int64(batchSize) {
+			return total, nil
+		}
+	}
+}
+
+func (s *Store) purgeDeletedCacheDisks(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	var total int64
+	for {
+		tag, err := s.runner().Exec(ctx, purgeDeletedCacheDisksSQL, cutoff, batchSize)
+		if err != nil {
+			return total, err
+		}
+		n := tag.RowsAffected()
+		total += n
+		if n < int64(batchSize) {
+			return total, nil
+		}
+	}
+}
+
+func (s *Store) purgeEphemeralRunners(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	var total int64
+	for {
+		var (
+			selectedCount int
+			batchDeleted  int64
+		)
+		err := s.tx(ctx, func(tx pgx.Tx) error {
+			ids, qerr := store.QueryIDs(ctx, tx, `SELECT r.id
+				FROM runners r
+				JOIN ci_runners c ON c.runner_id=r.id
+				WHERE c.ephemeral=true
+					AND c.archived_at < $1
+					AND r.state=$2
+					AND NOT EXISTS (
+						SELECT 1 FROM jobs j
+						JOIN attempts a ON a.id=j.current_attempt_id
+						WHERE j.state='running' AND a.runner_id=r.id
+					)
+				ORDER BY r.id
+				LIMIT $3
+				FOR UPDATE OF r SKIP LOCKED`, cutoff, store.RunnerRevoked, batchSize)
+			if qerr != nil || len(ids) == 0 {
+				return qerr
+			}
+			selectedCount = len(ids)
+			// 删除 Runner 前回填 attempts.runner_name 及机型规格，满足 attempts_runner_known 约束并保留历史执行画像。
+			if _, qerr = tx.Exec(ctx, `UPDATE attempts a SET
+				runner_name = coalesce(a.runner_name, r.name),
+				runner_cpu = coalesce(a.runner_cpu, nullif(ci.cpu, 0), (c.capacity->'nominal'->>'cpu')::double precision, (c.capacity->'machine'->>'cpu')::double precision),
+				machine_type = coalesce(a.machine_type, nullif(btrim(t.provider_config->>'machine_type'), ''), nullif(btrim(t.name), ''))
+				FROM runners r
+				LEFT JOIN ci_runners c ON c.runner_id=r.id
+				LEFT JOIN cloud_instances ci ON ci.id=c.cloud_instance_id
+				LEFT JOIN cloud_templates t ON t.id=ci.template_id
+				WHERE a.runner_id=r.id AND a.runner_id=ANY($1)
+				  AND (a.runner_name IS NULL OR a.runner_cpu IS NULL OR a.machine_type IS NULL)`, ids); qerr != nil {
+				return qerr
+			}
+			if _, qerr = tx.Exec(ctx, `DELETE FROM auth_nonces WHERE runner_id=ANY($1)`, ids); qerr != nil {
+				return qerr
+			}
+			if _, qerr = tx.Exec(ctx, `UPDATE enrollment_tokens SET runner_id=NULL WHERE runner_id=ANY($1)`, ids); qerr != nil {
+				return qerr
+			}
+			rtag, qerr := tx.Exec(ctx, `DELETE FROM runners WHERE id=ANY($1)`, ids)
+			if qerr != nil {
+				return qerr
+			}
+			batchDeleted = rtag.RowsAffected()
+			return nil
+		})
+		if err != nil {
+			return total, err
+		}
+		total += batchDeleted
+		if selectedCount < batchSize || batchDeleted == 0 {
+			return total, nil
+		}
+	}
 }
 
 func validateZoneHealthKey(providerID, templateID int64, zone string) (string, error) {
@@ -381,7 +524,7 @@ func (s *Store) RecordZonePreempt(ctx context.Context, providerID, templateID in
 	return err
 }
 
-// RecordZoneSuccess 记录一次可用区建机成功。
+// RecordZoneSuccess 记录一次可用区建机成功；超过 24 小时窗口时自动重置旧计数再加 1。
 func (s *Store) RecordZoneSuccess(ctx context.Context, providerID, templateID int64, zone string, at time.Time) error {
 	zone, err := validateZoneHealthKey(providerID, templateID, zone)
 	if err != nil {
@@ -390,20 +533,25 @@ func (s *Store) RecordZoneSuccess(ctx context.Context, providerID, templateID in
 	if at.IsZero() {
 		at = time.Now()
 	}
+	cutoff := at.Add(-zoneHealthWindow)
 	_, err = s.runner().Exec(ctx, `INSERT INTO cloud_zone_health (
-		provider_id, template_id, zone, success_count, updated_at
-	) VALUES ($1,$2,$3,1,$4)
+		provider_id, template_id, zone, success_count, last_success_at, updated_at
+	) VALUES ($1,$2,$3,1,$4,$4)
 	ON CONFLICT (provider_id, template_id, zone) DO UPDATE SET
-		success_count = cloud_zone_health.success_count + 1,
+		success_count = CASE
+			WHEN cloud_zone_health.last_success_at IS NULL OR cloud_zone_health.last_success_at < $5 THEN 1
+			ELSE cloud_zone_health.success_count + 1
+		END,
+		last_success_at = GREATEST(coalesce(cloud_zone_health.last_success_at, $4), $4),
 		updated_at = GREATEST(cloud_zone_health.updated_at, $4)`,
-		providerID, templateID, zone, at)
+		providerID, templateID, zone, at, cutoff)
 	return err
 }
 
 // ListZoneHealth 列出指定云账号与模板下的可用区健康度统计。
 func (s *Store) ListZoneHealth(ctx context.Context, providerID, templateID int64) ([]ZoneHealth, error) {
 	rows, err := s.runner().Query(ctx, `SELECT provider_id, template_id, zone,
-		stockout_count, preempt_count, success_count, last_stockout_at, last_preempt_at, updated_at
+		stockout_count, preempt_count, success_count, last_stockout_at, last_preempt_at, last_success_at, updated_at
 		FROM cloud_zone_health
 		WHERE provider_id=$1 AND template_id=$2
 		ORDER BY zone`, providerID, templateID)
@@ -424,7 +572,7 @@ func queryZoneHealthByTemplates(ctx context.Context, q store.Querier, templateID
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `SELECT provider_id, template_id, zone,
-		stockout_count, preempt_count, success_count, last_stockout_at, last_preempt_at, updated_at
+		stockout_count, preempt_count, success_count, last_stockout_at, last_preempt_at, last_success_at, updated_at
 		FROM cloud_zone_health
 		WHERE template_id=ANY($1)
 		ORDER BY template_id, zone`, templateIDs)
@@ -441,7 +589,7 @@ func collectZoneHealth(rows pgx.Rows) ([]ZoneHealth, error) {
 		var h ZoneHealth
 		if err := rows.Scan(&h.ProviderID, &h.TemplateID, &h.Zone,
 			&h.StockoutCount, &h.PreemptCount, &h.SuccessCount,
-			&h.LastStockoutAt, &h.LastPreemptAt, &h.UpdatedAt); err != nil {
+			&h.LastStockoutAt, &h.LastPreemptAt, &h.LastSuccessAt, &h.UpdatedAt); err != nil {
 			return nil, err
 		}
 		list = append(list, h)

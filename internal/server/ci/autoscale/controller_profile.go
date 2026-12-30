@@ -130,6 +130,119 @@ func loadRunningJobRefs(ctx context.Context, q store.Querier) ([]runningJobRef, 
 	return refs, rows.Err()
 }
 
+const (
+	queryDurationL1L2SQL = `WITH wf_keys(repo_id, workflow) AS (
+			SELECT * FROM unnest($1::bigint[], $2::text[])
+		),
+		job_keys(repo_id, workflow, job_name, platform) AS (
+			SELECT * FROM unnest($3::bigint[], $4::text[], $5::text[], $6::text[])
+		),
+		recent_runs AS MATERIALIZED (
+			SELECT w.repo_id, w.workflow, rr.id AS run_id
+			FROM wf_keys w
+			CROSS JOIN LATERAL (
+				SELECT r.id
+				FROM runs r
+				WHERE r.repo_id = w.repo_id AND r.workflow = w.workflow
+				ORDER BY r.id DESC
+				LIMIT $7
+			) rr
+		),
+		samples AS MATERIALIZED (
+			SELECT k.repo_id, k.workflow, k.job_name, k.platform,
+				coalesce(nullif(btrim(a.machine_type), ''), nullif(btrim(t.provider_config->>'machine_type'), ''), nullif(btrim(t.name), '')) AS machine_spec,
+				greatest(extract(epoch FROM (a.finished_at - a.started_at)), 0) AS dur_sec,
+				a.finished_at, a.id
+			FROM recent_runs rr
+			JOIN jobs j ON j.run_id = rr.run_id
+			JOIN job_keys k ON k.repo_id = rr.repo_id AND k.workflow = rr.workflow AND k.job_name = j.job_name AND k.platform = j.platform
+			JOIN attempts a ON a.job_id = j.id
+			LEFT JOIN ci_runners c ON c.runner_id = a.runner_id
+			LEFT JOIN cloud_instances ci ON ci.id = c.cloud_instance_id
+			LEFT JOIN cloud_templates t ON t.id = ci.template_id
+			WHERE a.outcome = 'succeeded' AND a.finished_at IS NOT NULL
+		),
+		l1_ranked AS (
+			SELECT repo_id, workflow, job_name, platform, machine_spec, dur_sec,
+				row_number() OVER (
+					PARTITION BY repo_id, workflow, job_name, platform, machine_spec
+					ORDER BY finished_at DESC, id DESC
+				) AS rn
+			FROM samples
+			WHERE machine_spec IS NOT NULL
+		),
+		l2_ranked AS (
+			SELECT repo_id, workflow, job_name, platform, dur_sec,
+				row_number() OVER (
+					PARTITION BY repo_id, workflow, job_name, platform
+					ORDER BY finished_at DESC, id DESC
+				) AS rn
+			FROM samples
+		)
+		SELECT 1 AS lvl, repo_id, workflow, job_name, platform, machine_spec,
+			percentile_cont(0.5) WITHIN GROUP (ORDER BY dur_sec)
+		FROM l1_ranked
+		WHERE rn <= $8
+		GROUP BY repo_id, workflow, job_name, platform, machine_spec
+		HAVING count(*) >= $9
+		UNION ALL
+		SELECT 2 AS lvl, repo_id, workflow, job_name, platform, '' AS machine_spec,
+			percentile_cont(0.5) WITHIN GROUP (ORDER BY dur_sec)
+		FROM l2_ranked
+		WHERE rn <= $8
+		GROUP BY repo_id, workflow, job_name, platform`
+
+	queryDurationL3SQL = `WITH rp_keys(repo_id, platform) AS (
+			SELECT * FROM unnest($1::bigint[], $2::text[])
+		),
+		recent_runs AS MATERIALIZED (
+			SELECT u.repo_id, rr.id AS run_id
+			FROM unnest($3::bigint[]) AS u(repo_id)
+			CROSS JOIN LATERAL (
+				SELECT r.id
+				FROM runs r
+				WHERE r.repo_id = u.repo_id
+				ORDER BY r.id DESC
+				LIMIT $4
+			) rr
+		),
+		ranked AS (
+			SELECT k.repo_id, k.platform,
+				greatest(extract(epoch FROM (a.finished_at - a.started_at)), 0) AS dur_sec,
+				row_number() OVER (
+					PARTITION BY k.repo_id, k.platform
+					ORDER BY a.finished_at DESC, a.id DESC
+				) AS rn
+			FROM recent_runs rr
+			JOIN jobs j ON j.run_id = rr.run_id
+			JOIN rp_keys k ON k.repo_id = rr.repo_id AND k.platform = j.platform
+			JOIN attempts a ON a.job_id = j.id
+			WHERE a.outcome = 'succeeded' AND a.finished_at IS NOT NULL
+		)
+		SELECT repo_id, platform,
+			percentile_cont(0.5) WITHIN GROUP (ORDER BY dur_sec)
+		FROM ranked
+		WHERE rn <= $5
+		GROUP BY repo_id, platform`
+
+	queryTemplateBootMediansSQL = `SELECT t.template_id,
+			percentile_cont(0.5) WITHIN GROUP (ORDER BY recent.boot_sec)
+		FROM unnest($1::bigint[]) AS t(template_id)
+		CROSS JOIN LATERAL (
+			SELECT greatest(extract(epoch FROM (ci.booted_at - ci.created_at)), 0) AS boot_sec
+			FROM cloud_instances ci
+			WHERE ci.template_id = t.template_id AND ci.booted_at IS NOT NULL
+			ORDER BY ci.booted_at DESC, ci.id DESC
+			LIMIT $2
+		) recent
+		GROUP BY t.template_id`
+)
+
+type repoWorkflowKey struct {
+	repoID   int64
+	workflow string
+}
+
 func queryJobDurationProfiles(ctx context.Context, q store.Querier, keys []jobDurationKey) (durationEstimates, error) {
 	est := durationEstimates{
 		bySpec:         map[jobDurationSpecKey]time.Duration{},
@@ -139,148 +252,91 @@ func queryJobDurationProfiles(ctx context.Context, q store.Querier, keys []jobDu
 	if len(keys) == 0 {
 		return est, nil
 	}
-	repoIDs := make([]int64, len(keys))
-	workflows := make([]string, len(keys))
-	jobNames := make([]string, len(keys))
-	platforms := make([]string, len(keys))
+
+	seenKey := make(map[jobDurationKey]struct{}, len(keys))
+	repoIDs := make([]int64, 0, len(keys))
+	workflows := make([]string, 0, len(keys))
+	jobNames := make([]string, 0, len(keys))
+	platforms := make([]string, 0, len(keys))
+
+	seenWF := make(map[repoWorkflowKey]struct{}, len(keys))
+	wfRepoIDs := make([]int64, 0, len(keys))
+	wfNames := make([]string, 0, len(keys))
+
 	seenRP := make(map[repoPlatformKey]struct{}, len(keys))
 	rpRepoIDs := make([]int64, 0, len(keys))
 	rpPlatforms := make([]string, 0, len(keys))
-	for i, k := range keys {
-		repoIDs[i] = k.repoID
-		workflows[i] = k.workflow
-		jobNames[i] = k.jobName
-		platforms[i] = k.platform
+	seenRepo := make(map[int64]struct{}, len(keys))
+	uniqueRepos := make([]int64, 0, len(keys))
+
+	for _, k := range keys {
+		if _, ok := seenKey[k]; !ok {
+			seenKey[k] = struct{}{}
+			repoIDs = append(repoIDs, k.repoID)
+			workflows = append(workflows, k.workflow)
+			jobNames = append(jobNames, k.jobName)
+			platforms = append(platforms, k.platform)
+		}
+		wf := repoWorkflowKey{repoID: k.repoID, workflow: k.workflow}
+		if _, ok := seenWF[wf]; !ok {
+			seenWF[wf] = struct{}{}
+			wfRepoIDs = append(wfRepoIDs, wf.repoID)
+			wfNames = append(wfNames, wf.workflow)
+		}
 		rp := repoPlatformKey{repoID: k.repoID, platform: k.platform}
 		if _, ok := seenRP[rp]; !ok {
 			seenRP[rp] = struct{}{}
 			rpRepoIDs = append(rpRepoIDs, rp.repoID)
 			rpPlatforms = append(rpPlatforms, rp.platform)
 		}
+		if _, ok := seenRepo[k.repoID]; !ok {
+			seenRepo[k.repoID] = struct{}{}
+			uniqueRepos = append(uniqueRepos, k.repoID)
+		}
 	}
 
-	// Level 1: (repo_id, workflow, job_name, platform, machine_spec)，样本 >= 3 取 P50
-	specRows, err := q.Query(ctx, `WITH keys(repo_id, workflow, job_name, platform) AS (
-			SELECT * FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[])
-		),
-		samples AS (
-			SELECT k.repo_id, k.workflow, k.job_name, k.platform,
-				coalesce(nullif(btrim(a.machine_type), ''), nullif(btrim(t.provider_config->>'machine_type'), ''), nullif(btrim(t.name), '')) AS machine_spec,
-				greatest(extract(epoch FROM (a.finished_at - a.started_at)), 0) AS dur_sec,
-				a.finished_at, a.id
-			FROM keys k
-			JOIN runs r ON r.repo_id=k.repo_id AND r.workflow=k.workflow
-			JOIN jobs j ON j.run_id=r.id AND j.job_name=k.job_name AND j.platform=k.platform
-			JOIN attempts a ON a.job_id=j.id
-			LEFT JOIN ci_runners c ON c.runner_id=a.runner_id
-			LEFT JOIN cloud_instances ci ON ci.id=c.cloud_instance_id
-			LEFT JOIN cloud_templates t ON t.id=ci.template_id
-			WHERE a.outcome='succeeded' AND a.finished_at IS NOT NULL
-		),
-		ranked AS (
-			SELECT repo_id, workflow, job_name, platform, machine_spec, dur_sec,
-				row_number() OVER (
-					PARTITION BY repo_id, workflow, job_name, platform, machine_spec
-					ORDER BY finished_at DESC, id DESC
-				) AS rn
-			FROM samples
-			WHERE machine_spec IS NOT NULL
-		)
-		SELECT repo_id, workflow, job_name, platform, machine_spec,
-			percentile_cont(0.5) WITHIN GROUP (ORDER BY dur_sec)
-		FROM ranked
-		WHERE rn <= $5
-		GROUP BY repo_id, workflow, job_name, platform, machine_spec
-		HAVING count(*) >= $6`,
-		repoIDs, workflows, jobNames, platforms, historySampleLimit, machineSpecMinSamples)
+	// Level 1 + Level 2 合并为单次有界采样：按去重 (repo_id, workflow) 命中 runs_repo_workflow_id 取最近 runs。
+	rows, err := q.Query(ctx, queryDurationL1L2SQL,
+		wfRepoIDs, wfNames, repoIDs, workflows, jobNames, platforms,
+		historyRunScanLimit, historySampleLimit, machineSpecMinSamples)
 	if err != nil {
 		return durationEstimates{}, err
 	}
-	for specRows.Next() {
+	for rows.Next() {
 		var (
-			k   jobDurationSpecKey
-			sec float64
+			lvl         int
+			k           jobDurationKey
+			machineSpec string
+			sec         float64
 		)
-		if err := specRows.Scan(&k.repoID, &k.workflow, &k.jobName, &k.platform, &k.machineSpec, &sec); err != nil {
-			specRows.Close()
+		if err := rows.Scan(&lvl, &k.repoID, &k.workflow, &k.jobName, &k.platform, &machineSpec, &sec); err != nil {
+			rows.Close()
 			return durationEstimates{}, err
 		}
-		if sec > 0 {
-			est.bySpec[k] = time.Duration(sec * float64(time.Second))
+		if sec <= 0 {
+			continue
+		}
+		dur := time.Duration(sec * float64(time.Second))
+		if lvl == 1 {
+			est.bySpec[jobDurationSpecKey{
+				repoID:      k.repoID,
+				workflow:    k.workflow,
+				jobName:     k.jobName,
+				platform:    k.platform,
+				machineSpec: machineSpec,
+			}] = dur
+		} else {
+			est.byJob[k] = dur
 		}
 	}
-	specRows.Close()
-	if err := specRows.Err(); err != nil {
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return durationEstimates{}, err
 	}
 
-	// Level 2: (repo_id, workflow, job_name, platform)，样本 >= 1 取 P50
-	jobRows, err := q.Query(ctx, `WITH keys(repo_id, workflow, job_name, platform) AS (
-			SELECT * FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[])
-		),
-		ranked AS (
-			SELECT k.repo_id, k.workflow, k.job_name, k.platform,
-				greatest(extract(epoch FROM (a.finished_at - a.started_at)), 0) AS dur_sec,
-				row_number() OVER (
-					PARTITION BY k.repo_id, k.workflow, k.job_name, k.platform
-					ORDER BY a.finished_at DESC, a.id DESC
-				) AS rn
-			FROM keys k
-			JOIN runs r ON r.repo_id=k.repo_id AND r.workflow=k.workflow
-			JOIN jobs j ON j.run_id=r.id AND j.job_name=k.job_name AND j.platform=k.platform
-			JOIN attempts a ON a.job_id=j.id
-			WHERE a.outcome='succeeded' AND a.finished_at IS NOT NULL
-		)
-		SELECT repo_id, workflow, job_name, platform,
-			percentile_cont(0.5) WITHIN GROUP (ORDER BY dur_sec)
-		FROM ranked
-		WHERE rn <= $5
-		GROUP BY repo_id, workflow, job_name, platform`,
-		repoIDs, workflows, jobNames, platforms, historySampleLimit)
-	if err != nil {
-		return durationEstimates{}, err
-	}
-	for jobRows.Next() {
-		var (
-			k   jobDurationKey
-			sec float64
-		)
-		if err := jobRows.Scan(&k.repoID, &k.workflow, &k.jobName, &k.platform, &sec); err != nil {
-			jobRows.Close()
-			return durationEstimates{}, err
-		}
-		if sec > 0 {
-			est.byJob[k] = time.Duration(sec * float64(time.Second))
-		}
-	}
-	jobRows.Close()
-	if err := jobRows.Err(); err != nil {
-		return durationEstimates{}, err
-	}
-
-	// Level 3: (repo_id, platform)，样本 >= 1 取 P50
-	rpRows, err := q.Query(ctx, `WITH keys(repo_id, platform) AS (
-			SELECT * FROM unnest($1::bigint[], $2::text[])
-		),
-		ranked AS (
-			SELECT k.repo_id, k.platform,
-				greatest(extract(epoch FROM (a.finished_at - a.started_at)), 0) AS dur_sec,
-				row_number() OVER (
-					PARTITION BY k.repo_id, k.platform
-					ORDER BY a.finished_at DESC, a.id DESC
-				) AS rn
-			FROM keys k
-			JOIN runs r ON r.repo_id=k.repo_id
-			JOIN jobs j ON j.run_id=r.id AND j.platform=k.platform
-			JOIN attempts a ON a.job_id=j.id
-			WHERE a.outcome='succeeded' AND a.finished_at IS NOT NULL
-		)
-		SELECT repo_id, platform,
-			percentile_cont(0.5) WITHIN GROUP (ORDER BY dur_sec)
-		FROM ranked
-		WHERE rn <= $3
-		GROUP BY repo_id, platform`,
-		rpRepoIDs, rpPlatforms, historySampleLimit)
+	// Level 3: (repo_id, platform) 按去重 repo_id 命中 runs_repo 取最近 runs，样本 >= 1 取 P50。
+	rpRows, err := q.Query(ctx, queryDurationL3SQL,
+		rpRepoIDs, rpPlatforms, uniqueRepos, historyRunScanLimit, historySampleLimit)
 	if err != nil {
 		return durationEstimates{}, err
 	}
@@ -306,21 +362,16 @@ func queryTemplateBootMedians(ctx context.Context, q store.Querier, tplIDs []int
 	if len(tplIDs) == 0 {
 		return medians, nil
 	}
-	rows, err := q.Query(ctx, `WITH ranked AS (
-			SELECT template_id,
-				greatest(extract(epoch FROM (booted_at - created_at)), 0) AS boot_sec,
-				row_number() OVER (
-					PARTITION BY template_id
-					ORDER BY booted_at DESC, id DESC
-				) AS rn
-			FROM cloud_instances
-			WHERE template_id=ANY($1) AND booted_at IS NOT NULL
-		)
-		SELECT template_id,
-			percentile_cont(0.5) WITHIN GROUP (ORDER BY boot_sec)
-		FROM ranked
-		WHERE rn <= $2
-		GROUP BY template_id`, tplIDs, historySampleLimit)
+	uniqueIDs := make([]int64, 0, len(tplIDs))
+	seen := make(map[int64]struct{}, len(tplIDs))
+	for _, id := range tplIDs {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	rows, err := q.Query(ctx, queryTemplateBootMediansSQL, uniqueIDs, historySampleLimit)
 	if err != nil {
 		return nil, err
 	}

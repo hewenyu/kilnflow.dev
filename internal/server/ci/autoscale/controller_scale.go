@@ -161,6 +161,7 @@ func (p *reconcilePass) executeScaleAction(ctx context.Context, cfgMaps *provide
 		until := p.c.recordTemplateFailure(tpl.ID, defaultAuthCooldown)
 		p.c.log.Warn("打开云账号驱动失败，模板进入冷却期", "provider", prov.Name, "template", tpl.Name, "cooldown_until", until, "err", err)
 		_ = p.store.SetTemplateCooldown(ctx, tpl.ID, &until, err.Error())
+		p.invalidateConfigMaps()
 		return nil
 	}
 	platform := ""
@@ -228,12 +229,14 @@ func (p *reconcilePass) createInstanceWithoutCacheDisk(
 		EnrollTokenTTL:            tokenTTL,
 	})
 	if errors.Is(err, ErrConfigChanged) {
+		p.invalidateConfigMaps()
 		p.c.log.Info("云账号或模板配置已变更，中止本次建机意图待下轮重算", "provider", prov.Name, "template", tpl.Name)
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	p.invalidateAfterCloudIO()
 	res, createErr := cloudProv.CreateInstance(ctx, cloud.CreateSpec{
 		Name:                    name,
 		ClusterTag:              clusterTag,
@@ -313,12 +316,14 @@ func (p *reconcilePass) createInstanceWithCacheDisk(
 		EnrollTokenTTL:            tokenTTL,
 	})
 	if errors.Is(err, ErrConfigChanged) {
+		p.invalidateConfigMaps()
 		p.c.log.Info("云账号或模板配置已变更，中止本次建机意图待下轮重算", "provider", prov.Name, "template", tpl.Name)
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	p.invalidateAfterCloudIO()
 
 	baseSpec := cloud.CreateSpec{
 		Name:                    name,

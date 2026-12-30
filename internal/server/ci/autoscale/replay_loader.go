@@ -201,8 +201,10 @@ func loadReplayPermanentRunners(ctx context.Context, conn store.Querier) ([]Runn
 	return list, rows.Err()
 }
 
-func loadReplayJobs(ctx context.Context, conn store.Querier, since, until time.Time) ([]ReplayJob, []int64, error) {
-	rows, err := conn.Query(ctx, `SELECT j.id, r.repo_id, r.id, r.workflow, j.rerun, j.job_name,
+const (
+	defaultReplayMaxJobs = 10000
+
+	loadReplayJobsSQL = `SELECT j.id, r.repo_id, r.id, r.workflow, j.rerun, j.job_name,
 		j.platform, j.executor_kind, j.spec, j.effects, j.priority,
 		coalesce(j.queued_at, j.created_at) AS queued_at,
 		greatest(extract(epoch FROM (a.finished_at - a.started_at)), 0) AS dur_sec,
@@ -223,7 +225,19 @@ func loadReplayJobs(ctx context.Context, conn store.Querier, since, until time.T
 		WHERE j.kind='normal'
 		  AND coalesce(j.queued_at, j.created_at) >= $1
 		  AND coalesce(j.queued_at, j.created_at) < $2
-		ORDER BY queued_at ASC, j.priority DESC, j.id ASC`, since, until)
+		ORDER BY coalesce(j.queued_at, j.created_at) DESC, j.id DESC
+		LIMIT $3`
+)
+
+func loadReplayJobs(ctx context.Context, conn store.Querier, since, until time.Time) ([]ReplayJob, []int64, error) {
+	return loadReplayJobsLimit(ctx, conn, since, until, defaultReplayMaxJobs)
+}
+
+func loadReplayJobsLimit(ctx context.Context, conn store.Querier, since, until time.Time, limit int) ([]ReplayJob, []int64, error) {
+	if limit <= 0 {
+		limit = defaultReplayMaxJobs
+	}
+	rows, err := conn.Query(ctx, loadReplayJobsSQL, since, until, limit)
 	if err != nil {
 		return nil, nil, fmt.Errorf("加载回放历史任务：%w", err)
 	}
@@ -271,7 +285,10 @@ func loadReplayJobs(ctx context.Context, conn store.Querier, since, until time.T
 			repoIDs = append(repoIDs, rj.RepoID)
 		}
 	}
-	return jobs, repoIDs, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return sortReplayJobs(jobs), repoIDs, nil
 }
 
 func loadReplayRepoConcurrency(ctx context.Context, conn store.Querier, repoIDs []int64) (map[int64]int, error) {
