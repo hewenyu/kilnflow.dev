@@ -287,6 +287,8 @@ func (s *Service) RetryOutbox(ctx context.Context, id int64, actor string) error
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		if err := outbox.Retry(ctx, tx, id); errors.Is(err, outbox.ErrNotFound) {
 			return notFound("没有 outbox 记录 #%d", id)
+		} else if errors.Is(err, outbox.ErrNotRetryable) {
+			return connect.NewError(connect.CodeFailedPrecondition, err)
 		} else if err != nil {
 			return err
 		}

@@ -433,8 +433,8 @@ func TestAutoEnqueueAfterRemovedDuringUpdate(t *testing.T) {
 	h := newHarness(t)
 	h.commit(map[string]string{".kiln/merge.yml": autoConfig}, "开启 auto")
 	old := h.branch("feature")
-	h.exec(`INSERT INTO merge_queue (repo_id, pr_number, head_sha, enqueued_by, state, reason, finished_at)
-		VALUES ($1,7,$2,'github:alice','removed','去掉了 kiln:merge label',now())`, repoID, old)
+	h.exec(`INSERT INTO merge_queue (repo_id, pr_number, head_sha, action_head, action_base, enqueued_by, state, reason, finished_at)
+		VALUES ($1,7,$2,$2,'main','github:alice','removed','去掉了 kiln:merge label',now())`, repoID, old)
 	// 队列更新分支：把 main 合并进 feature（两个父提交：旧 head 和 main）
 	h.commit(map[string]string{"main.txt": "x\n"}, "main 前进")
 	h.git("checkout", "-q", "feature")
@@ -460,4 +460,68 @@ func TestAutoEnqueueAfterRemovedDuringUpdate(t *testing.T) {
 	if e, _ := Latest(h.ctx, h.db, repoID, 7); e == nil || e.State != StateQueued || e.EnqueuedBy != AutoActor {
 		t.Fatalf("用户推送新 commit 后应自动入队：%+v", e)
 	}
+}
+
+// TestAutoEnqueueAfterConflictOrCIFailureUserMerge（F42）：冲突出队或 CI 失败出队后，用户自行 git merge main
+// 产生二父 merge commit（首父是曾出队的 head），CI 通过后必须正常自动入队。
+func TestAutoEnqueueAfterConflictOrCIFailureUserMerge(t *testing.T) {
+	t.Parallel()
+	t.Run("冲突出队后用户合并目标分支解决冲突可自动入队", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.commit(map[string]string{".kiln/merge.yml": autoConfig, "shared.txt": "base\n"}, "开启 auto")
+		h.git("checkout", "-q", "-b", "feature")
+		old := h.commit(map[string]string{"shared.txt": "feature\n"}, "feature 修改")
+		h.git("checkout", "-q", "main")
+		h.commit(map[string]string{"shared.txt": "main\n"}, "main 冲突修改")
+
+		h.openPR(7, "feature", old)
+		h.autoRuns(7, old, store.RunSucceeded, store.RunSucceeded)
+		h.process()
+		removed := h.wantState(7, StateRemoved, "冲突")
+		if removed.Removal != RemovalConflictAuthor || removed.ActionHead != "" || removed.ActionBase != "" {
+			t.Fatalf("冲突出队应记录 conflict_author 并清空 action_head/action_base：%+v", removed)
+		}
+
+		// 用户按出队评论指引 git merge main 解决冲突产生二父 commit
+		h.git("checkout", "-q", "feature")
+		h.git("merge", "-q", "-s", "ours", "--no-edit", "main")
+		resolved := h.git("rev-parse", "HEAD")
+		h.git("checkout", "-q", "main")
+
+		h.fake.UpdatePull(h.repo, 7, func(p *fakegithub.Pull) { p.HeadSHA = resolved })
+		h.autoRuns(7, resolved, store.RunSucceeded, store.RunSucceeded)
+		h.nominate(7)
+		h.process()
+		e := h.wantState(7, StateMerged, "")
+		if e.HeadSHA != resolved || e.EnqueuedBy != AutoActor {
+			t.Fatalf("冲突解决后的二父 merge commit 应正常自动入队并合并：%+v", e)
+		}
+	})
+
+	t.Run("CI失败出队后用户合并目标分支可自动入队", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.commit(map[string]string{".kiln/merge.yml": autoConfig}, "开启 auto")
+		old := h.branch("feature")
+		h.openPR(7, "feature", old)
+		h.autoRuns(7, old, store.RunFailed, store.RunSucceeded)
+		h.process()
+		h.wantState(7, StateRemoved, "验证没有通过")
+
+		h.commit(map[string]string{"main.txt": "x\n"}, "main 前进")
+		h.git("checkout", "-q", "feature")
+		h.git("merge", "-q", "--no-edit", "main")
+		merged := h.git("rev-parse", "HEAD")
+		h.git("checkout", "-q", "main")
+
+		h.fake.UpdatePull(h.repo, 7, func(p *fakegithub.Pull) { p.HeadSHA = merged })
+		h.autoRuns(7, merged, store.RunSucceeded, store.RunSucceeded)
+		h.nominate(7)
+		h.process()
+		e := h.wantState(7, StateMerged, "")
+		if e.HeadSHA != merged || e.EnqueuedBy != AutoActor {
+			t.Fatalf("CI 失败出队后用户合并目标分支应正常自动入队并合并：%+v", e)
+		}
+	})
 }

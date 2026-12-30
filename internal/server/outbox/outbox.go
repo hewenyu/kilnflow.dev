@@ -31,14 +31,14 @@ func NewWriter(enabled bool) *Writer { return &Writer{enabled: enabled} }
 // Enabled 表示是否写入记录（配置了 GitHub App）。
 func (w *Writer) Enabled() bool { return w.enabled }
 
-// enqueue 写入一条 outbox 记录。同一 key 已有记录时合并：换成新的 payload 并重新排队（清零重试次数，立即投递）。
+// enqueue 写入一条 outbox 记录。同一 key 已有记录时合并：换成新的 payload 并重新排队（清零重试次数与旧错误，立即投递）。
 // cond 不为空时只在条件成立时写入（SQL 条件，参数从 $4 起依次为 condArgs）。
 func enqueue(ctx context.Context, q store.Execer, key, kind string, payload any, cond string, condArgs ...any) error {
 	if cond == "" {
 		cond = "true"
 	}
 	_, err := q.Exec(ctx, `INSERT INTO outbox (dedupe_key, kind, payload) SELECT $1, $2, $3 WHERE `+cond+`
-		ON CONFLICT (dedupe_key) DO UPDATE SET payload=EXCLUDED.payload, state='pending', next_attempt_at=now(), attempts=0, updated_at=now()`,
+		ON CONFLICT (dedupe_key) DO UPDATE SET payload=EXCLUDED.payload, state='pending', next_attempt_at=now(), attempts=0, last_error=NULL, updated_at=now()`,
 		append([]any{key, kind, store.MustJSON(payload)}, condArgs...)...)
 	return err
 }
@@ -66,6 +66,18 @@ func (w *Writer) EnqueueIf(ctx context.Context, q store.Execer, key, kind string
 		return nil
 	}
 	return enqueue(ctx, q, key, kind, payload, cond, args...)
+}
+
+// Wake 供周期兜底检查唤醒 outbox 记录：缺失时插入，已 done 时重新排队；不打断 pending（退避、限流或在途），也不复活 dead。
+func (w *Writer) Wake(ctx context.Context, q store.Execer, key, kind string, payload any) error {
+	if !w.enabled {
+		return nil
+	}
+	_, err := q.Exec(ctx, `INSERT INTO outbox (dedupe_key, kind, payload) VALUES ($1, $2, $3)
+		ON CONFLICT (dedupe_key) DO UPDATE SET payload=EXCLUDED.payload, state='pending', next_attempt_at=now(), attempts=0, last_error=NULL, updated_at=now()
+		WHERE outbox.state='done'`,
+		key, kind, store.MustJSON(payload))
+	return err
 }
 
 // PRVerified 写入 PR pr 的一个验证结束的事件（KindPRVerified）。通过和没有通过的分开合并：没有通过的不会覆盖通过的提名。

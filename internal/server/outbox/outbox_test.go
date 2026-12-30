@@ -150,8 +150,7 @@ func (h *harness) enqueue(n int64) {
 // deliver 同步投递全部到期的记录（与 Run 中的一轮相同）。
 func (h *harness) deliver() {
 	h.t.Helper()
-	for h.worker.deliverBatch(h.ctx) > 0 {
-	}
+	h.worker.DeliverDue(h.ctx)
 }
 
 // outboxRow 是 outbox 表中的一条记录。
@@ -263,8 +262,8 @@ func TestWriterMerge(t *testing.T) {
 			h.exec(`UPDATE outbox SET state=$2, attempts=7, last_error='x', next_attempt_at=now()+interval '1 hour', payload='{}' WHERE dedupe_key=$1`, key, state)
 			h.enqueue(n)
 			r := h.mustRow(key)
-			if r.State != store.OutboxPending || r.Attempts != 0 || r.Payload == "{}" || r.NextAttempt.After(time.Now().Add(time.Second)) {
-				t.Fatalf("合并后 = %+v，期望 pending、attempts=0、新的 payload、立即投递", r)
+			if r.State != store.OutboxPending || r.Attempts != 0 || r.LastError != "" || r.Payload == "{}" || r.NextAttempt.After(time.Now().Add(time.Second)) {
+				t.Fatalf("合并后 = %+v，期望 pending、attempts=0、清除 last_error、新的 payload、立即投递", r)
 			}
 			var c int
 			if err := h.db.QueryRow(h.ctx, `SELECT count(*) FROM outbox WHERE dedupe_key=$1`, key).Scan(&c); err != nil {
@@ -309,5 +308,40 @@ func TestInterruptedDeliveryDoesNotCountAsTry(t *testing.T) {
 	}
 	if !strings.Contains(lastErr, "中断") || !future {
 		t.Fatalf("last_error = %q，next_attempt_at 在未来 = %t", lastErr, future)
+	}
+}
+
+func TestWriterWakePreservesPendingAndDead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+
+	// 缺失时插入 pending
+	n1 := h.newItem()
+	key1 := testKey(n1)
+	h.tx(func(tx pgx.Tx) error { return h.writer.Wake(h.ctx, tx, key1, testKind, testPayload{N: n1}) })
+	if r := h.mustRow(key1); r.State != store.OutboxPending || r.Attempts != 0 {
+		t.Fatalf("缺失时 Wake = %+v，期望插入 pending", r)
+	}
+
+	// done 时重新排队并清空旧错误
+	h.exec(`UPDATE outbox SET state='done', attempts=3, last_error='old', next_attempt_at=now()+interval '1 hour' WHERE dedupe_key=$1`, key1)
+	h.tx(func(tx pgx.Tx) error { return h.writer.Wake(h.ctx, tx, key1, testKind, testPayload{N: n1}) })
+	if r := h.mustRow(key1); r.State != store.OutboxPending || r.Attempts != 0 || r.LastError != "" || r.NextAttempt.After(time.Now().Add(time.Second)) {
+		t.Fatalf("done 时 Wake = %+v，期望重新排队并清空错误", r)
+	}
+
+	// pending（退避/限流中）不被打断
+	future := time.Now().Add(30 * time.Minute)
+	h.exec(`UPDATE outbox SET state='pending', attempts=4, last_error='rate limited', next_attempt_at=$2 WHERE dedupe_key=$1`, key1, future)
+	h.tx(func(tx pgx.Tx) error { return h.writer.Wake(h.ctx, tx, key1, testKind, testPayload{N: n1}) })
+	if r := h.mustRow(key1); r.State != store.OutboxPending || r.Attempts != 4 || r.LastError != "rate limited" || r.NextAttempt.Before(future.Add(-2*time.Second)) {
+		t.Fatalf("pending 退避期间 Wake 不应重置 = %+v", r)
+	}
+
+	// dead 绝不静默复活
+	h.exec(`UPDATE outbox SET state='dead', attempts=20, last_error='fatal', next_attempt_at=$2 WHERE dedupe_key=$1`, key1, future)
+	h.tx(func(tx pgx.Tx) error { return h.writer.Wake(h.ctx, tx, key1, testKind, testPayload{N: n1}) })
+	if r := h.mustRow(key1); r.State != store.OutboxDead || r.Attempts != 20 || r.LastError != "fatal" {
+		t.Fatalf("dead 记录不应被 Wake 复活 = %+v", r)
 	}
 }

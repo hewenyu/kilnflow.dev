@@ -38,6 +38,7 @@ const (
 	// ReasonRetrying：暂时失败（Detail），稍后重试。
 	ReasonRetrying   = "retrying"
 	ReasonPlanFailed = "plan_failed"
+	ReasonTagFailed  = "tag_failed"
 	// ReasonConfigError：默认分支的 .kiln/merge.yml 有错误（Detail）。
 	ReasonConfigError = "config_error"
 	// ReasonNoTagConfig：默认分支的 .kiln/merge.yml 没有 tag:。
@@ -67,7 +68,7 @@ const (
 // ReasonCodes 返回全部原因码（契约测试用：Dashboard 为每一个给出消息）。
 func ReasonCodes() []string {
 	return []string{
-		ReasonRepoInactive, ReasonRetrying, ReasonPlanFailed, ReasonConfigError, ReasonNoTagConfig, ReasonBranchUnknown, ReasonNotTagBranch,
+		ReasonRepoInactive, ReasonRetrying, ReasonPlanFailed, ReasonTagFailed, ReasonConfigError, ReasonNoTagConfig, ReasonBranchUnknown, ReasonNotTagBranch,
 		ReasonNotDefaultBranch, ReasonSkipLabel, ReasonAlreadyTagged, ReasonVersionOrder, ReasonVersionOverflow,
 		ReasonTagOccupied, ReasonTagRejected, ReasonPermission,
 	}
@@ -89,6 +90,8 @@ func (n Note) Text() string {
 		return "暂时失败，稍后重试：" + p.Detail
 	case ReasonPlanFailed:
 		return "发布规划连续失败，已停止自动重试。" + p.Detail
+	case ReasonTagFailed:
+		return "创建 tag 连续失败，已停止自动重试。" + p.Detail
 	case ReasonConfigError:
 		return "默认分支的配置错误：" + p.Detail
 	case ReasonNoTagConfig:

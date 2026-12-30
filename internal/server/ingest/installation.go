@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	gh "github.com/hewenyu/kilnflow.dev/internal/github"
+	"github.com/hewenyu/kilnflow.dev/internal/server/mqevents"
 	"github.com/hewenyu/kilnflow.dev/internal/server/repodir"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
@@ -121,7 +122,14 @@ func (i *Ingester) handleRepositoryDeleted(ctx context.Context, head *eventHead)
 		return "仓库不属于白名单账号，忽略", nil
 	}
 	m := store.RepoMeta{ID: r.ID, InstallationID: head.Installation.ID, OwnerID: r.Owner.ID, Owner: r.Owner.Login, Name: r.Name, Private: r.Private}
-	if err := store.MarkRepoDeleted(ctx, i.db, m); err != nil {
+	err := i.db.Tx(ctx, func(tx pgx.Tx) error {
+		ok, err := store.MarkRepoDeleted(ctx, tx, m)
+		if err != nil || !ok {
+			return err
+		}
+		return mqevents.NotifyDeactivated(ctx, i.outbox, tx, []int64{r.ID})
+	})
+	if err != nil {
 		return "", err
 	}
 	i.hub.All()
@@ -165,7 +173,13 @@ func (i *Ingester) handleInstallationEvent(ctx context.Context, typ, action stri
 		return dropEvent("没有 installation，忽略")
 	}
 	if typ == eventInstallation && action == actionDeleted {
-		err := i.db.Tx(ctx, func(tx pgx.Tx) error { return store.MarkInstallationDeleted(ctx, tx, installationMeta(&inst)) })
+		err := i.db.Tx(ctx, func(tx pgx.Tx) error {
+			deactivated, err := store.MarkInstallationDeleted(ctx, tx, installationMeta(&inst))
+			if err != nil {
+				return err
+			}
+			return mqevents.NotifyDeactivated(ctx, i.outbox, tx, deactivated)
+		})
 		if err != nil {
 			return "", err
 		}
@@ -210,12 +224,17 @@ func (i *Ingester) handleInstallationEvent(ctx context.Context, typ, action stri
 				return err
 			}
 		}
+		var deactivated []int64
 		for _, r := range removed {
-			if err := store.DeactivateRepo(ctx, tx, briefRepoMeta(&inst, r)); err != nil {
+			ok, err := store.DeactivateRepo(ctx, tx, briefRepoMeta(&inst, r))
+			if err != nil {
 				return err
 			}
+			if ok {
+				deactivated = append(deactivated, r.ID)
+			}
 		}
-		return nil
+		return mqevents.NotifyDeactivated(ctx, i.outbox, tx, deactivated)
 	})
 	if err != nil {
 		return "", err
@@ -315,7 +334,13 @@ func (i *Ingester) SyncInstallations(ctx context.Context) (SyncResult, error) {
 			continue
 		}
 		// 标记卸载和停用仓库在同一事务中：否则中途失败时 installation 已标记卸载、仓库仍然启用，之后的刷新不会再处理它
-		if err := i.db.Tx(ctx, func(tx pgx.Tx) error { return store.DeactivateInstallation(ctx, tx, id) }); err != nil {
+		if err := i.db.Tx(ctx, func(tx pgx.Tx) error {
+			deactivated, err := store.DeactivateInstallation(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			return mqevents.NotifyDeactivated(ctx, i.outbox, tx, deactivated)
+		}); err != nil {
 			return res, err
 		}
 	}
@@ -336,10 +361,19 @@ func (i *Ingester) syncInstallation(ctx context.Context, inst *gh.Installation) 
 	ids := make([]int64, 0, len(repos))
 	for _, r := range repos {
 		ids = append(ids, r.ID)
-		if err := store.UpsertRepo(ctx, i.db, repodir.MetaOf(inst.ID, &r)); err != nil {
+	}
+	return i.db.Tx(ctx, func(tx pgx.Tx) error {
+		for _, r := range repos {
+			if err := store.UpsertRepo(ctx, tx, repodir.MetaOf(inst.ID, &r)); err != nil {
+				return err
+			}
+		}
+		deactivated, err := store.QueryIDs(ctx, tx,
+			`UPDATE repos SET active=false, updated_at=now() WHERE installation_id=$1 AND active AND NOT (id = ANY($2)) RETURNING id`,
+			inst.ID, ids)
+		if err != nil {
 			return err
 		}
-	}
-	_, err = i.db.Exec(ctx, `UPDATE repos SET active=false WHERE installation_id=$1 AND NOT (id = ANY($2))`, inst.ID, ids)
-	return err
+		return mqevents.NotifyDeactivated(ctx, i.outbox, tx, deactivated)
+	})
 }

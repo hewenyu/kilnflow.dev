@@ -38,6 +38,7 @@ const SkipCodeBranchNotRelease = mqevents.SkipCodeBranchNotRelease
 const (
 	auditActor    = "autotag"
 	maxSteps      = 10
+	maxTagTries   = 10
 	maxPlanTries  = 6
 	maxReasonLen  = 1000
 	sweepInterval = 10 * time.Minute
@@ -246,7 +247,7 @@ func (s *Service) sweep(ctx context.Context) error {
 		return err
 	}
 	for _, id := range ids {
-		if err := mqevents.EnqueueAutoTag(ctx, s.outbox, s.db, id); err != nil {
+		if err := mqevents.WakeAutoTag(ctx, s.outbox, s.db, id); err != nil {
 			return err
 		}
 	}
@@ -404,6 +405,12 @@ func (p *pass) process(ctx context.Context, r *Record) error {
 		}
 		if forge.IsRejected(err) {
 			return p.finishNote(ctx, r, StateFailed, note(ReasonPermission, NoteParams{Detail: err.Error()}), "autotag.failed")
+		}
+		if forge.RateLimited(err) {
+			return fmt.Errorf("自动打 tag（%s，PR #%d）：%w", shorten.Hash(r.SHA), r.PR, err)
+		}
+		if r.Tries+1 >= maxTagTries {
+			return p.finishTagFailed(ctx, r, note(ReasonTagFailed, NoteParams{Detail: err.Error()}))
 		}
 		n := note(ReasonRetrying, NoteParams{Detail: err.Error()})
 		if _, uerr := p.conn.Exec(ctx, `UPDATE auto_tags SET tries=tries+1, reason=$2, reason_code=$3, reason_params=$4, updated_at=now()
@@ -604,6 +611,27 @@ func (p *pass) reload(ctx context.Context, r *Record) error {
 // finishNote 与 finish 相同，中文说明是原因码的说明。
 func (p *pass) finishNote(ctx context.Context, r *Record, state string, why Note, action string) error {
 	return p.finish(ctx, r, state, why.Text(), why, action)
+}
+
+func (p *pass) finishTagFailed(ctx context.Context, r *Record, why Note) error {
+	reason := shorten.Text(why.Text(), maxReasonLen)
+	err := store.TxOn(ctx, p.conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE auto_tags SET state=$2, tries=tries+1, reason=$3, reason_code=$4, reason_params=$5, skip_code='',
+			updated_at=now() WHERE id=$1`, r.ID, StateFailed, reason, why.Code, why.Params); err != nil {
+			return err
+		}
+		if err := clearCandidates(ctx, tx, r.RepoID, r.SHA); err != nil {
+			return err
+		}
+		detail := auditFields(r)
+		detail["reason"] = reason
+		return store.Audit(ctx, tx, auditActor, "autotag.failed", detail)
+	})
+	if err != nil {
+		return err
+	}
+	r.State, r.Tries, r.Reason, r.ReasonNote, r.SkipCode = StateFailed, r.Tries+1, reason, why, ""
+	return nil
 }
 
 // finish 把记录结束为 state（skipped / failed）并写审计日志：reason 是中文说明，why 是同一个原因的原因码（零值表示没有）。

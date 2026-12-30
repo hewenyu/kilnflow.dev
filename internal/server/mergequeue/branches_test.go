@@ -693,3 +693,106 @@ func TestCommentForbiddenAbortsPass(t *testing.T) {
 		t.Fatalf("出队失败的 PR #7 应保持排队：%+v", e)
 	}
 }
+
+type retargetOnClosingIssues struct {
+	forge.Repo
+	onCall func()
+}
+
+func (f *retargetOnClosingIssues) ClosingIssues(ctx context.Context, number int) ([]forge.Issue, error) {
+	if fn := f.onCall; fn != nil {
+		f.onCall = nil
+		fn()
+	}
+	return f.Repo.ClosingIssues(ctx, number)
+}
+
+// TestMergeRechecksBaseAfterClosingIssues（F10）：在 ClosingIssues 与 Merge 之间 PR 改投到其他分支（head 未变），
+// merge() 紧邻复核 GetPull 发现 base 变化后立即放弃合并，不写 action=merging，转新分支重判。
+func TestMergeRechecksBaseAfterClosingIssues(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.commit(map[string]string{".kiln/merge.yml": "branches: [main, dev]\n"}, "允许多个目标分支")
+	h.targetBranch("dev")
+	head := h.branch("feature")
+	h.openPR(7, "feature", head)
+	h.verified(7, head, store.RunSucceeded)
+
+	baseForge := h.svc.forge
+	h.svc.forge = func(r *store.Repo) forge.Repo {
+		return &retargetOnClosingIssues{
+			Repo: baseForge(r),
+			onCall: func() {
+				h.fake.UpdatePull(h.repo, 7, func(p *fakegithub.Pull) { p.BaseRef = "dev" })
+			},
+		}
+	}
+
+	h.process()
+	if h.pull(7).Merged {
+		t.Fatal("ClosingIssues 期间改投分支后不应按旧分支合并")
+	}
+	if n := h.countRequests("PUT /repos/alice/demo/pulls/7/merge"); n != 0 {
+		t.Fatalf("不应发出 Merge 请求，实际 %d 次", n)
+	}
+	e := h.entry(7)
+	if e.State != StateQueued || e.Action != actionNone || e.BaseRef != "dev" || e.ActionHead != "" || e.ActionBase != "" {
+		t.Fatalf("改投后应保持在 dev 排队等待规划且无合并意图：%+v", e)
+	}
+}
+
+// TestMergingRetargetClearsIntentAndOutsideBotMerge（F11）：action=merging（502 Uncertain）后 PR 改投分支 B，
+// observeBase 清除 action/merge_labels/issues；之后外部 bot 在 B 合并时，队列按 ReasonMergedOutside 收尾、
+// 不按旧 label 写 auto_tags，OwnsMerge 返回 false。
+func TestMergingRetargetClearsIntentAndOutsideBotMerge(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.commit(map[string]string{".kiln/merge.yml": "branches: [main, dev]\n"}, "允许多个目标分支")
+	h.targetBranch("dev")
+	head := h.branch("feature")
+	h.openPR(7, "feature", head)
+	h.fake.UpdatePull(h.repo, 7, func(p *fakegithub.Pull) { p.Labels = []string{Label, "release:skip"} })
+	h.verified(7, head, store.RunSucceeded)
+
+	// 合并请求 502 Uncertain：落盘 action=merging、action_head、action_base='main'、merge_labels=['kiln:merge','release:skip']
+	h.fake.SetFault("PUT /repos/alice/demo/pulls/7/merge", fakegithub.Fault{Status: http.StatusBadGateway})
+	if err := h.svc.Process(h.ctx, repoID); err == nil {
+		t.Fatal("合并 502 应返回错误")
+	}
+	e := h.entry(7)
+	if e.Action != actionMerging || e.ActionHead != head || e.ActionBase != "main" || !slices.Contains(e.MergeLabels, "release:skip") {
+		t.Fatalf("502 后应绑定 action_head/action_base 与 merge_labels：%+v", e)
+	}
+
+	// PR 改投到 dev（未在 dev 规划），先处理一轮触发 observeBase 清理合并意图
+	h.fake.UpdatePull(h.repo, 7, func(p *fakegithub.Pull) { p.BaseRef = "dev" })
+	h.process()
+	e = h.entry(7)
+	if e.Action != actionNone || e.ActionHead != "" || e.ActionBase != "" || e.BaseRef != "dev" || e.MergeLabels != nil {
+		t.Fatalf("observeBase 改投应清掉 action=merging 与 merge_labels：%+v", e)
+	}
+	var issuesNull bool
+	if err := h.db.QueryRow(h.ctx, `SELECT issues IS NULL FROM merge_queue WHERE id=$1`, e.ID).Scan(&issuesNull); err != nil || !issuesNull {
+		t.Fatalf("observeBase 改投应清掉 issues：issuesNull=%v err=%v", issuesNull, err)
+	}
+
+	// 外部 bot 在 dev 上合并该 PR
+	const mergeSHA = "9999999999999999999999999999999999999999"
+	h.fake.UpdatePull(h.repo, 7, func(p *fakegithub.Pull) {
+		p.State = "closed"
+		p.Merged = true
+		p.MergeCommitSHA = mergeSHA
+		p.MergedBy = "external-bot[bot]"
+		p.MergedByBot = true
+		p.Labels = []string{"release:minor"}
+	})
+	if own, err := OwnsMerge(h.ctx, h.db, repoID, 7, mergeSHA, head, "dev"); err != nil || own {
+		t.Fatalf("改投后外部合并 OwnsMerge = %v, %v，期望 false", own, err)
+	}
+	h.process()
+	h.wantState(7, StateMerged, "合并队列之外")
+	var autoTags int
+	if err := h.db.QueryRow(h.ctx, `SELECT count(*) FROM auto_tags WHERE repo_id=$1 AND pr_number=7`, repoID).Scan(&autoTags); err != nil || autoTags != 0 {
+		t.Fatalf("外部合并队列不应写 auto_tags（由 webhook 按 B 分支真实 label 记录）：%d (%v)", autoTags, err)
+	}
+}

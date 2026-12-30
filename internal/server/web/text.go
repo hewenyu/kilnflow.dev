@@ -328,6 +328,7 @@ const (
 	msgATReasonRepoInactive    msgID = "autoTagReason.repoInactive"
 	msgATReasonRetrying        msgID = "autoTagReason.retrying"
 	msgATReasonPlanFailed      msgID = "autoTagReason.planFailed"
+	msgATReasonTagFailed       msgID = "autoTagReason.tagFailed"
 	msgATReasonConfigError     msgID = "autoTagReason.configError"
 	msgATReasonNoTagConfig     msgID = "autoTagReason.noTagConfig"
 	msgATReasonBranchUnknown   msgID = "autoTagReason.branchUnknown"
@@ -505,6 +506,7 @@ const (
 	msgReposReconcileFailedRef        msgID = "settingsRepos.reconcileFailedRef"
 	msgReposReconcileLimited          msgID = "settingsRepos.reconcileRateLimited"
 	msgOpsRetried                     msgID = "settingsOps.retried"
+	msgOpsRetryDone                   msgID = "settingsOps.retryDone"
 	msgOpsRetryNotFound               msgID = "settingsOps.retryNotFound"
 	msgOpsRetryFailed                 msgID = "settingsOps.retryFailed"
 	msgOpsRetryFailedRef              msgID = "settingsOps.retryFailedRef"
@@ -850,6 +852,7 @@ var messages = map[msgID]msgSpec{
 	msgATReasonAlreadyTagged:   {},
 	msgATReasonRetrying:        {params: map[string]paramKind{argDetail: paramString}},
 	msgATReasonPlanFailed:      {params: map[string]paramKind{argDetail: paramString}},
+	msgATReasonTagFailed:       {params: map[string]paramKind{argDetail: paramString}},
 	msgATReasonConfigError:     {params: map[string]paramKind{argDetail: paramString}},
 	msgATReasonNoTagConfig:     {params: map[string]paramKind{argPath: paramString}},
 	msgATReasonBranchUnknown:   {params: map[string]paramKind{argRelease: paramString}},
@@ -1023,6 +1026,7 @@ var messages = map[msgID]msgSpec{
 	msgReposReconcileFailedRef:        {params: map[string]paramKind{argRepo: paramString, argRef: paramString}, flash: true},
 	msgReposReconcileLimited:          {params: map[string]paramKind{argRepo: paramString, argAt: paramInt}, flash: true},
 	msgOpsRetried:                     {params: map[string]paramKind{argID: paramInt}, flash: true},
+	msgOpsRetryDone:                   {params: map[string]paramKind{argID: paramInt}, flash: true},
 	msgOpsRetryNotFound:               {params: map[string]paramKind{argID: paramInt}, flash: true},
 	msgOpsRetryFailed:                 {params: map[string]paramKind{argID: paramInt, argReason: paramString}, flash: true},
 	msgOpsRetryFailedRef:              {params: map[string]paramKind{argID: paramInt, argRef: paramString}, flash: true},

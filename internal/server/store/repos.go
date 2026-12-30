@@ -144,30 +144,29 @@ func GetInstallationState(ctx context.Context, q Querier, id int64) (Installatio
 	return InstallationActive, nil
 }
 
-// MarkInstallationDeleted 在事务中标记 installation 已卸载并停用它的仓库。本地还没有记录时也记下一条已卸载的记录，
-// 之后晚到的旧事件据此知道它已经卸载。
-func MarkInstallationDeleted(ctx context.Context, tx pgx.Tx, m InstallationMeta) error {
+// MarkInstallationDeleted 在事务中标记 installation 已卸载并停用它的仓库，返回实际被停用的仓库 ID。
+// 本地还没有记录时也记下一条已卸载的记录，之后晚到的旧事件据此知道它已经卸载。
+func MarkInstallationDeleted(ctx context.Context, tx pgx.Tx, m InstallationMeta) ([]int64, error) {
 	_, err := tx.Exec(ctx, `INSERT INTO installations (id, account_id, account_login, account_type, suspended, deleted)
 		VALUES ($1,$2,$3,coalesce(nullif($4,''),'User'),$5,true) ON CONFLICT (id) DO UPDATE SET deleted=true, updated_at=now()`,
 		m.ID, m.AccountID, m.AccountLogin, m.AccountType, m.Suspended)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return deactivateRepos(ctx, tx, m.ID)
 }
 
-// DeactivateInstallation 在事务中标记本地已有的 installation 已卸载并停用它的仓库。
-func DeactivateInstallation(ctx context.Context, tx pgx.Tx, id int64) error {
+// DeactivateInstallation 在事务中标记本地已有的 installation 已卸载并停用它的仓库，返回实际被停用的仓库 ID。
+func DeactivateInstallation(ctx context.Context, tx pgx.Tx, id int64) ([]int64, error) {
 	if _, err := tx.Exec(ctx, `UPDATE installations SET deleted=true, updated_at=now() WHERE id=$1`, id); err != nil {
-		return err
+		return nil, err
 	}
 	return deactivateRepos(ctx, tx, id)
 }
 
-// deactivateRepos 停用 installation 下的全部仓库。
-func deactivateRepos(ctx context.Context, q Execer, installationID int64) error {
-	_, err := q.Exec(ctx, `UPDATE repos SET active=false, updated_at=now() WHERE installation_id=$1 AND active`, installationID)
-	return err
+// deactivateRepos 停用 installation 下的全部仓库，返回实际从启用变为停用的仓库 ID。
+func deactivateRepos(ctx context.Context, q Querier, installationID int64) ([]int64, error) {
+	return QueryIDs(ctx, q, `UPDATE repos SET active=false, updated_at=now() WHERE installation_id=$1 AND active RETURNING id`, installationID)
 }
 
 // RepoState 是仓库在本地的归属和启用状态。
@@ -195,23 +194,23 @@ func RepoStates(ctx context.Context, q Querier, ids []int64) (map[int64]RepoStat
 	return states, rows.Err()
 }
 
-// DeactivateRepo 停用移出 installation m.InstallationID 的仓库（本地配置和历史保留）；仓库在本地属于其他 installation 时不变。
-// 本地还没有记录时记下一条停用的记录，之后晚到的旧 added 事件据此知道它已经移除。
-func DeactivateRepo(ctx context.Context, q Execer, m RepoMeta) error {
-	_, err := q.Exec(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, private, default_branch, clone_url, active)
+// DeactivateRepo 停用移出 installation m.InstallationID 的仓库（本地配置和历史保留），返回是否实际写入或停用了记录；
+// 仓库在本地属于其他 installation 时不变。本地还没有记录时记下一条停用的记录，之后晚到的旧 added 事件据此知道它已经移除。
+func DeactivateRepo(ctx context.Context, q Execer, m RepoMeta) (bool, error) {
+	tag, err := q.Exec(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, private, default_branch, clone_url, active)
 		VALUES ($1,$2,$3,$4,$5,$6,'','',false) ON CONFLICT (id) DO UPDATE SET active=false, updated_at=now()
 		WHERE repos.installation_id=EXCLUDED.installation_id AND repos.active`,
 		m.ID, m.InstallationID, m.OwnerID, m.Owner, m.Name, m.Private)
-	return err
+	return tag.RowsAffected() > 0, err
 }
 
-// MarkRepoDeleted 停用在 GitHub 上已删除的仓库（不论它在本地属于哪个 installation，本地配置和历史保留）。
+// MarkRepoDeleted 停用在 GitHub 上已删除的仓库（不论它在本地属于哪个 installation，本地配置和历史保留），返回是否实际写入或停用了记录。
 // 本地还没有记录时记下一条停用的记录，之后晚到的旧 added / created 事件据此知道它已经删除。
-func MarkRepoDeleted(ctx context.Context, q Execer, m RepoMeta) error {
-	_, err := q.Exec(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, private, default_branch, clone_url, active)
+func MarkRepoDeleted(ctx context.Context, q Execer, m RepoMeta) (bool, error) {
+	tag, err := q.Exec(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, private, default_branch, clone_url, active)
 		VALUES ($1,$2,$3,$4,$5,$6,'','',false) ON CONFLICT (id) DO UPDATE SET active=false, updated_at=now() WHERE repos.active`,
 		m.ID, m.InstallationID, m.OwnerID, m.Owner, m.Name, m.Private)
-	return err
+	return tag.RowsAffected() > 0, err
 }
 
 // RepoMeta 是写入 repos 表的仓库信息。DefaultBranch、CloneURL 为空表示不知道（installation 事件的 payload 中没有），
