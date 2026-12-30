@@ -77,10 +77,10 @@ mkdir -p ~/kiln-server/data && cd ~/kiln-server
 cp /path/to/repo/deploy/server.env.example server.env && chmod 600 server.env
 cp ~/Downloads/<app>.private-key.pem github-app.pem && chmod 600 github-app.pem
 openssl rand -hex 24  # → KILN_ADMIN_TOKEN
-openssl rand -hex 32  # → KILN_MASTER_KEY（务必备份：丢失后已保存的 secret 无法解密）
+openssl rand -hex 32  # → KILN_MASTER_KEY（加密 secrets、npm token、云账号凭据与 OIDC 签名私钥；不支持在线无停机轮换，务必妥善备份）
 ```
 
-`server.env` 必填 `KILN_DATABASE_URL`、`KILN_ADMIN_TOKEN`（至少 16 个字符）、`KILN_MASTER_KEY`（后两项可改用 `KILN_ADMIN_TOKEN_FILE`、`KILN_MASTER_KEY_FILE`）；接 GitHub 还要 `KILN_GITHUB_APP_ID`、`KILN_GITHUB_PRIVATE_KEY_FILE`、`KILN_GITHUB_WEBHOOK_SECRET`、`KILN_ALLOWED_ACCOUNTS`（你的 GitHub 登录名，其他账号的安装会被自动卸载）。全部变量见 `kiln-server --help` 和 `deploy/server.env.example`，常用的：
+`server.env` 必填 `KILN_DATABASE_URL`、`KILN_ADMIN_TOKEN`（至少 16 个字符）、`KILN_MASTER_KEY`（后两项可改用 `KILN_ADMIN_TOKEN_FILE`、`KILN_MASTER_KEY_FILE`）；`KILN_MASTER_KEY` 加密范围涵盖 secrets、npm token、云账号凭据与 OIDC 签名私钥，**不支持在线无停机轮换**，丢失后已加密数据无法解密，务必妥善备份；接 GitHub 还要 `KILN_GITHUB_APP_ID`、`KILN_GITHUB_PRIVATE_KEY_FILE`、`KILN_GITHUB_WEBHOOK_SECRET`、`KILN_ALLOWED_ACCOUNTS`（你的 GitHub 登录名，其他账号的安装会被自动卸载）。全部变量见 `kiln-server --help` 和 `deploy/server.env.example`，常用的：
 
 | 变量 | 说明 |
 |---|---|
@@ -208,6 +208,8 @@ reserve_memory = "4Gi"
 
 job 的 `resources`（默认 1 CPU / 1GiB）超出可分配量（规格减预留）时一直等待（PLAN #14.1），`kiln runner list` 看已分配 / 可分配。2 核 / 约 2GiB 的机器把 `reserve_cpu`、`reserve_memory` 设为 0；同机有其他服务时建议 `max_jobs = 1`。
 
+**执行隔离边界**：`host` executor 以 Runner 同一操作系统用户执行 step，step 进程可访问数据目录中的 `keys/runner.ed25519`、`config.toml` 与同机并发 `work/` 目录。该模式依赖仅构建自有可信仓库的前提（见 C2），需要隔离时请改用 `oci` executor 或独立 VM。
+
 ### 5.3 清理与本地缓存
 
 服务空闲时每小时按保留期、容量上限和磁盘水位清理（PLAN #8.3）：缓存、git 镜像、CAS、BuildKit 缓存卷（`kiln-bk-*`）、镜像和失败现场 12 小时；装好的 runtime（`rt/`）是工具，30 天没有用到才删，总量超过 `runtime_max_size` 时从最久没用的删起，为 `cache_max_size` 或磁盘水位回收时排在缓存之后（PLAN #12.8）。job 日志中 runtime 一行写明"已安装，直接使用"、"复用镜像预装版本（只读）"或"从 <源> 下载并安装，用时 …"。
@@ -282,7 +284,7 @@ Kiln 支持按需拉起云端临时 Runner（多云抽象，当前云驱动为 `
    - `missing_only`：仅补常驻机硬缺口（无在线非暂停常驻机能在空载下满足平台、能力或单机 CPU/内存规格），零等待立即扩容；
    - `auto`：既补硬缺口（零等待），也在常规任务排队超过 `queue_grace_seconds`（默认 `60s`）时按装箱规划溢出扩容。
 
-默认回收超时：正常运行时由临时 Runner 按首次启动未接到任务空闲 **5 分钟**（`first_idle_timeout_seconds = 300`）、完成任务后空闲 **10 分钟**（`idle_timeout_seconds = 600`）或最大存活 **6 小时**（`max_lifetime_seconds = 21600`）主动调用 `Retire` 排空退役；若 Runner 失联未上报，Server 兜底按首次空闲叠加离线宽限（至少 5 分钟）或常规空闲（至少 15 分钟）强制回收。一次性注册令牌有效期不短于启动超时（默认 15 分钟）。
+默认回收超时：正常运行时由临时 Runner 按首次启动未接到任务空闲 **5 分钟**（`first_idle_timeout_seconds = 300`）、完成任务后空闲 **10 分钟**（`idle_timeout_seconds = 600`）或最大存活 **6 小时**（`max_lifetime_seconds = 21600`）主动调用 `Retire` 排空退役；若 Runner 失联未上报，Server 兜底按首次空闲叠加离线宽限（至少 5 分钟）或常规空闲（至少 15 分钟）强制回收。VM 启动超时默认 `12m`，一次性注册令牌有效期为 `max(启动超时+3m, 15m)`（默认 `15m`）。
 
 #### 创建最小权限 GCP Service Account 与吊销轮换
 
@@ -315,7 +317,7 @@ Kiln 支持按需拉起云端临时 Runner（多云抽象，当前云驱动为 `
 
 #### 使用 `kiln cloud` CLI 管理弹性算力
 
-所有弹性算力操作与 Dashboard 共用 `AdminService` 鉴权、校验、加密存储与审计日志；加上全局 `--json` 参数可在无终端环境中输出稳定 JSON 与结构化错误（含 `error_code`、`message`、`candidates`、`next_steps`、`retryable` 及非零退出码）：
+所有弹性算力操作与 Dashboard 共用 `AdminService` 鉴权、校验、加密存储与审计日志（Dashboard 云账号表单当前仅支持 `service_account_key`，自托管 OIDC + GCP WIF `wif_oidc` 认证与 OIDC 密钥操作由 `kiln cloud` CLI 管理）；加上全局 `--json` 参数可在无终端环境中输出稳定 JSON 与结构化错误（含 `error_code`、`message`、`candidates`、`next_steps`、`retryable` 及非零退出码）：
 
 ```bash
 # 1. 创建云账号（凭据从标准输入读，严禁写入命令行参数）并执行只读分项连通性诊断
@@ -351,7 +353,7 @@ kiln cloud enable && kiln cloud status --json
 kiln cloud instance list --all
 kiln cloud instance terminate kiln-gcp-01
 kiln cloud disk list --template linux-spot-4c   # 加 --all 包含已删除/失败历史记录
-kiln cloud disk delete kiln-cache-linux-spot-4c-a1b2c3d4  # 仅允许删除 idle 盘；挂载中需先 terminate 实例
+kiln cloud disk delete kiln-cache-linux-spot-4c-a1b2c3d4  # 接受 idle 盘且对 deleting 幂等；挂载中需先 terminate 实例
 kiln cloud usage --month 2026-12 --json
 kiln cloud template delete linux-spot-4c && kiln cloud provider delete gcp-prod  # 存在未释放缓存盘时会拒绝，需先清理
 ```
@@ -455,7 +457,7 @@ kiln-runner run-ephemeral --server https://kiln.example.com --token kiln-enroll-
 #   --idle-timeout 10m --first-idle-timeout 5m --max-lifetime 6h
 ```
 
-`run-ephemeral` 强制关闭按台自升级；开启 `--cloud-metadata gcp` 后持续监听 GCP 30 秒 Spot 抢占元数据并在抢占时上报 `infra.preempted` 与 `Retire`；退出前在 `--poweroff-on-exit` 开启时执行本机关机，配合 Server 定时孤儿实例对账（仅操作带 `managed-by=kiln` 标签的 VM）防止云主机残留计费。
+`run-ephemeral` 强制关闭按台自升级；开启 `--cloud-metadata gcp` 后持续监听 GCP 30 秒 Spot 抢占元数据并在抢占时上报 `infra.preempted` 与 `Retire`；退出前在 `--poweroff-on-exit` 开启时执行本机关机，配合 Server 定时孤儿实例对账（仅操作带 `managed-by=kiln` 标签的 VM）防止云主机残留计费。`run-ephemeral` 假设独占弹性 VM 上的 Docker daemon，启动时会跨 `RunnerID` 清理带 `dev.kiln.runner` 标签的已停/僵尸容器、网络与悬空卷，请勿与常驻 Runner 共用同一 Docker daemon。
 
 ## 6. 第一个 workflow
 

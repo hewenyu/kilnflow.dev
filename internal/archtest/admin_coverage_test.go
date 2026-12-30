@@ -60,7 +60,6 @@ var allowedExemptWriteRoutes = map[string]bool{
 
 // allowedTopLevelRoutes 是 Server.Handler() 允许直接挂在顶层 mux 上的非 Dashboard 路由；
 // 禁止绕过 Dashboard.Register 私自新增管理路由。
-// 后续自托管 OIDC（#63）新增只读 /oidc/* 端点时，应在此显式登记并写明用途。
 var allowedTopLevelRoutes = map[string]bool{
 	"POST /webhook": true,
 	"GET /healthz":  true,
@@ -69,7 +68,6 @@ var allowedTopLevelRoutes = map[string]bool{
 
 // allowedTopLevelRegistrars 是 Server.Handler() 中允许接收 mux 作为参数进行路由注册的调用白名单；
 // 禁止通过未登记的 *.Register(mux) 绕过 Dashboard.Register 私挂管理路由。
-// 后续自托管 OIDC（#63）新增只读注册器（如 s.oidc.Register）时，应在此显式登记。
 var allowedTopLevelRegistrars = map[string]bool{
 	"s.dashboard.Register": true,
 	"s.oidc.Register":      true,

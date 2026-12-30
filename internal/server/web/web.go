@@ -33,7 +33,7 @@ const maxFormBodyBytes = 1 << 20
 //   - merge_queue.go：合并队列页、入队和移除，以及 run 详情页上 PR 的队列状态。
 //   - runners.go：CI Runner 页面和注册新的 Runner；runner_cache.go：Runner 的本地缓存页和清理请求。
 //   - settings.go：设置分区页面和 environment；settings_scope.go：作用域配置页、变量和 secret；settings_npm.go：账号级 npm 配置；settings_docker.go：Docker Hub 连接；
-//     settings_upgrade.go：Runner 升级（registry、每台 Runner 的版本一览）。
+//     settings_upgrade.go：Runner 升级（registry、每台 Runner 的版本一览）；settings_autoscaling.go：弹性算力配置（全局开关、云账号、模板与用量）。
 //   - runner_detail.go：Runner 详情页和按台升级。
 
 // pageNavs 是页面在顶部导航中高亮的一项（不在表中的页面高亮与页面同名的一项）。

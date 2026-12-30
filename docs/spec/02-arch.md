@@ -9,7 +9,7 @@
 > 1. **唯一真相源**：所有业务状态在 Postgres；GitHub Check Run 只是投影。
 > 2. **业务级外部写操作由 Server 独占**：Check Run、合并/tag 与多目标发布全部由 Server 经 outbox / publisher / 仓库执行者完成，无幂等键的最多尝试一次（C19）；唯一的窄例外是 CI 中显式声明 `effects: true` 的 job。
 > 3. **三领域与组装边界**：共用、CI、合并三领域零跨领域非法包依赖，表归属由 `internal/archtest` 强制校验。
-> 4. **四道安全闸门（C2）**：私有 App → `KILN_ALLOWED_ACCOUNTS` 白名单（非白名单自动卸载）→ fork PR 直接丢弃 → Bot 不下发 secret。
+> 4. **四道安全闸门（C2）**：私有 App → `KILN_ALLOWED_ACCOUNTS` 白名单（非白名单自动卸载）→ fork PR 直接丢弃 → Bot 不下发 secret（可信自动 tag push 例外，见 C18）。
 
 
 ---
@@ -71,7 +71,7 @@
 | **共用（无领域判断）** | `internal/server/{auth,oidc,upgradectl,logstore,notify,outbox,store,repodir,checkrun,gitread,gitcred}`、`internal/upgrade` | `installations`、`repos`、`ref_heads`、`events`、`outbox`、`runners`、`enrollment_tokens`、`auth_nonces`、`runner_upgrade_requests`、`environments`、`variables`、`secrets`、`npm_accounts`、`oidc_signing_keys`、`admin_binding`、`audit_log`、`kv`、`blobs` |
 | **CI 领域** | `internal/server/ci/{cistore,cicheck,planner,engine,scheduler,runnerapi,publish,retention,autoscale}`、`internal/{workflow,expr,actionkey,runner,runnerkit}`、`cmd/kiln-runner` | `ci_runners`、`runner_cache_purges`、`runs`、`run_reruns`、`jobs`、`attempts`、`action_cache`、`releases`、`release_targets`、`image_publishes`、`cloud_providers`、`cloud_templates`、`cloud_instances`、`cloud_cache_disks`、`cloud_usage_monthly` |
 | **合并领域** | `internal/server/{mergequeue,autotag,mqevents}`、`internal/mergecfg` | `merge_queue`、`merge_auto_candidates`、`auto_tags`、`auto_tag_candidates`、`pr_plans` |
-| **组装与展示** | `internal/server`、`ingest`、`admin`、`web`、`cmd/kiln`、`cmd/kiln-server` | 允许跨领域接线与展示 |
+| **组装与展示** | `internal/server`、`ingest`、`admin`、`web`、`cmd/kiln`、`cmd/kiln-server`、`internal/archtest` | 允许跨领域接线与展示 |
 
 **强依赖约束（`internal/archtest` 自动验证）**：
 
@@ -106,12 +106,12 @@
 1. **私有 GitHub App**：安装范围 `Only on this account`。
 2. **账号白名单**：`KILN_ALLOWED_ACCOUNTS` 校验，非白名单 installation 丢弃事件并自动调 API 卸载。
 3. **Fork PR 丢弃**：`head.repo.id != base.repo.id` 直接丢弃，不建 run/Check Run，不进合并队列与自动打 tag，不提供开关。
-4. **Bot 不下发 secret**：`sender_is_bot`（含 Dependabot/Renovate；**本 App 自己合并/更新分支不算 Bot**）的 run 中，引用 secret 的 job 与发布 job 规划时直接 `skipped`。
+4. **Bot 不下发 secret**：`sender_is_bot`（含 Dependabot/Renovate；**本 App 自己合并/更新分支不算 Bot**）的 run 中，引用 secret 的 job 与发布 job 规划时直接 `skipped`；可信自动 tag push（`SourceAutoTag`）除外，允许执行 secret 与发布 job（见 C18）。
 
 ### 5.2 威胁与对策
 
 * **Webhook 伪造/重放**：GitHub `X-Hub-Signature-256` HMAC 校验 + `delivery_id` 去重。
-* **CI Runner 失陷**：仅见分给自己的 job 与其引用的 secret（仅执行前经 `FetchSecrets` 下发、日志多形式脱敏、不落盘）；源码凭据按操作签发只读短期 token、用后吊销；npm/镜像等发布凭据仅留 Server（macOS 签名证书除外，须放在带 ref 策略的 environment）。
+* **CI Runner 失陷**：仅见分给自己的 job 与其引用的 secret（仅执行前经 `FetchSecrets` 下发、不落盘，日志多形式脱敏：长度 ≥4 字节，覆盖原文、base64 标准/无填充、URL Query/Path 编码与换行归一化/逐行，不覆盖 JSON/HTML 转义等变体）；源码凭据按操作签发只读短期 token、用后吊销；npm/镜像等发布凭据仅留 Server（macOS 签名证书除外，须放在带 ref 策略的 environment）。
 
 ### 5.3 Secret、变量与 Environment（三级作用域）
 

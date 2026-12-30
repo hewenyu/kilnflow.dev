@@ -83,7 +83,7 @@ plan(event):
      - dispatch:        <repo_id>:<wf>:dispatch:<request_id>
      - 注：事件与分支匹配但被 paths 排除时，仍建 skipped run 及 skipped 汇总 Check Run，防止 required check 永久挂起
   4. 解析、严格校验、展开矩阵（单 run 上限 256 job，display_name 不可重名）、检查 DAG 无环
-  5. 逐 job 求值 if、Bot 规则（sender_is_bot 跳过带 secret 与发布 job）、environment ref 策略
+  5. 逐 job 求值 if、Bot 规则（sender_is_bot 跳过带 secret 与发布 job；可信自动 tag push SourceAutoTag 例外，允许执行 secret 与发布 job，见 C18）、environment ref 策略
   6. 计算每个 job 的输入摘要：
      input_digest = sha256( 按 path 字节序拼接 "path\0mode\0object_sha\n" )
   7. 无上游 job 直接进入就绪判定（算 action key → 查缓存 → 同 key 合并 → pending）；有上游为 waiting
