@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -20,9 +21,13 @@ import (
 
 // maxWebhookBody 是 webhook 请求体的上限（GitHub 的 payload 最大 25 MiB）。
 const (
-	maxWebhookBody     = 25 << 20
-	maxWebhookInflight = 8
+	maxWebhookBody         = 25 << 20
+	maxWebhookReadInflight = 32
+	maxWebhookInflight     = 8
+	webhookReadTimeout     = 10 * time.Second
 )
+
+var errWebhookBusy = errors.New("webhook 请求过多，请稍后重试")
 
 // 事件处理的重试策略：第 n 次失败后等待 eventBackoffBase·2^n（5·2^n 秒），失败 eventMaxTries 次后放弃。
 // GitHub 限流不算失败：推迟到恢复时间，不计入次数（deferRateLimited）。
@@ -52,34 +57,39 @@ func (i *Ingester) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "签名无效", http.StatusUnauthorized)
 		return
 	}
-	if i.webhookSem != nil {
-		select {
-		case i.webhookSem <- struct{}{}:
-			defer func() { <-i.webhookSem }()
-		default:
-			http.Error(w, "webhook 请求过多，请稍后重试", http.StatusTooManyRequests)
-			return
-		}
+	delivery := r.Header.Get(gh.HeaderDelivery)
+	event := r.Header.Get(gh.HeaderEvent)
+	if delivery == "" || event == "" {
+		http.Error(w, "缺少 "+gh.HeaderDelivery+" 或 "+gh.HeaderEvent, http.StatusBadRequest)
+		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
+	body, err := i.readWebhookBody(w, r)
 	if err != nil {
-		// 超过上限时明确返回 413：截断的请求体签名也校验不过，报 401 会让发送方以为是凭据问题
-		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+		switch {
+		case errors.Is(err, errWebhookBusy):
+			http.Error(w, errWebhookBusy.Error(), http.StatusTooManyRequests)
+		case isMaxBytesError(err):
+			// 超过上限时明确返回 413：截断的请求体签名也校验不过，报 401 会让发送方以为是凭据问题
 			http.Error(w, "请求体超过上限", http.StatusRequestEntityTooLarge)
-			return
+		case isNetTimeout(err):
+			http.Error(w, "读取请求超时", http.StatusRequestTimeout)
+		default:
+			http.Error(w, "读取请求失败", http.StatusBadRequest)
 		}
-		http.Error(w, "读取请求失败", http.StatusBadRequest)
 		return
 	}
 	if !gh.VerifySignature([]byte(i.cfg.WebhookSecret), body, sigHeader) {
 		http.Error(w, "签名无效", http.StatusUnauthorized)
 		return
 	}
-	delivery := r.Header.Get(gh.HeaderDelivery)
-	event := r.Header.Get(gh.HeaderEvent)
-	if delivery == "" || event == "" {
-		http.Error(w, "缺少 "+gh.HeaderDelivery+" 或 "+gh.HeaderEvent, http.StatusBadRequest)
-		return
+	if i.webhookSem != nil {
+		select {
+		case i.webhookSem <- struct{}{}:
+			defer func() { <-i.webhookSem }()
+		default:
+			http.Error(w, errWebhookBusy.Error(), http.StatusTooManyRequests)
+			return
+		}
 	}
 	var head struct {
 		Action string `json:"action"`
@@ -95,6 +105,36 @@ func (i *Ingester) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	i.hub.KickIngest()
 	w.WriteHeader(http.StatusAccepted)
+}
+
+func (i *Ingester) readWebhookBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	if i.webhookReadSem != nil {
+		select {
+		case i.webhookReadSem <- struct{}{}:
+			defer func() { <-i.webhookReadSem }()
+		default:
+			return nil, errWebhookBusy
+		}
+	}
+	timeout := i.readTimeout
+	if timeout <= 0 {
+		timeout = webhookReadTimeout
+	}
+	rc := http.NewResponseController(w)
+	if err := rc.SetReadDeadline(time.Now().Add(timeout)); err == nil {
+		defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
+	}
+	return io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
+}
+
+func isMaxBytesError(err error) bool {
+	_, ok := errors.AsType[*http.MaxBytesError](err)
+	return ok
+}
+
+func isNetTimeout(err error) bool {
+	ne, ok := errors.AsType[net.Error](err)
+	return ok && ne.Timeout()
 }
 
 func validWebhookSignatureHeader(header string) bool {

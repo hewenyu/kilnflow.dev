@@ -238,7 +238,7 @@ func (k *keychain) output(cmd *exec.Cmd) ([]byte, error) {
 
 // securityCommandLine 把一条 security 命令转成 `security -i` 的输入行：每个参数加双引号，转义其中的反斜杠与双引号
 // （macOS 的 security 按这条路解析，含空格、引号、反斜杠、$ 的路径都能正确传入）。换行会提前结束这一行，
-// 含换行的参数不能用 runSecurity（调用方检查后改用 run）。
+// 含换行的参数不能用 runSecurity，调用方须提前拒绝。
 func securityCommandLine(args []string) string {
 	var b strings.Builder
 	for i, a := range args {
@@ -288,6 +288,9 @@ func (k *keychain) create(ctx context.Context) error {
 
 // importCertificate 把 base64 编码的 .p12 导入 keychain。
 func (k *keychain) importCertificate(ctx context.Context, n int, p12, password string) error {
+	if strings.ContainsAny(password, "\r\n") {
+		return userErrorf("signing.certificates 第 %d 个：证书密码不能包含换行符（请检查 secret 是否多带了末尾换行）", n)
+	}
 	data, err := decodeBase64(p12)
 	if err != nil {
 		return userErrorf("signing.certificates 第 %d 个：p12 应为 base64 编码的 .p12（例如 base64 -i cert.p12 的输出）：%v", n, err)
@@ -299,15 +302,8 @@ func (k *keychain) importCertificate(ctx context.Context, n int, p12, password s
 	defer func() { _ = os.Remove(f) }()
 	// -A：临时 keychain 只属于这个 job（引用 secret 的 host job 独占 Runner），job 结束即删除，
 	// 允许所有程序使用私钥，避免无人值守时弹出授权框
-	// p12 的密码来自 job 的 secret，也经 stdin 传入；含换行时无法放进 security -i 的一行命令，退回命令行参数
-	var importErr error
-	if strings.ContainsAny(password, "\r\n") {
-		_, importErr = k.run(ctx, securityTool, "import", f, "-k", k.path, "-f", "pkcs12", "-P", password, "-A")
-	} else {
-		_, importErr = k.runSecurity(ctx, "import", f, "-k", k.path, "-f", "pkcs12", "-P", password, "-A")
-	}
-	if importErr != nil {
-		return userErrorf("signing.certificates 第 %d 个导入失败（p12 内容或密码不对？OpenSSL 3 生成的 .p12 在旧版 macOS 上要加 -legacy）：%v", n, importErr)
+	if _, err := k.runSecurity(ctx, "import", f, "-k", k.path, "-f", "pkcs12", "-P", password, "-A"); err != nil {
+		return userErrorf("signing.certificates 第 %d 个导入失败（p12 内容或密码不对？OpenSSL 3 生成的 .p12 在旧版 macOS 上要加 -legacy）：%v", n, err)
 	}
 	k.log.Printf("已导入证书 %d", n)
 	return nil

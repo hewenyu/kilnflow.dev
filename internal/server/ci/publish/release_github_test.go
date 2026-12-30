@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -411,6 +412,81 @@ func TestWorker_publishGitHubRelease_replacesMismatchedAsset(t *testing.T) {
 	}
 	e.checkChecksums(rel, "SHA256SUMS")
 	e.wantReleaseRequests(map[string]int{"POST /releases": 1, "DELETE": 1})
+}
+
+// draft 中已有同名同大小但 GitHub 未返回 digest 的 asset：不能仅凭大小跳过，必须删除旧 asset 并重传。
+func TestWorker_publishGitHubRelease_replacesDigestlessAssetOnDraft(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	r := e.tagRun("v1.2.0")
+	e.builds(r)
+	id := e.publishJob(r, ghRelease())
+
+	// 第一次在上传 dist-linux.tar.gz 时失败，使 dist-darwin.tar.gz 已落在 draft 上并可取得其精确字节数。
+	e.faults.failOnce(isUpload("dist-linux.tar.gz"))
+	e.publish()
+	e.wantJob(id, store.JobFailed, "上传 dist-linux.tar.gz")
+	pre := e.oneRelease(srcRepo)
+	origData := e.fake.AssetData(pre.ID, "dist-darwin.tar.gz")
+	if len(origData) == 0 {
+		t.Fatal("draft 上应已有 dist-darwin.tar.gz")
+	}
+
+	// 把 draft 上的 dist-darwin.tar.gz 替换成等长但内容损坏的字节，并让 ListReleaseAssets 返回空 digest。
+	for _, a := range pre.Assets {
+		if a.Name == "dist-darwin.tar.gz" {
+			if err := e.inst().DeleteReleaseAsset(t.Context(), srcRepo, a.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	corrupted := bytes.Repeat([]byte("X"), len(origData))
+	if _, err := e.inst().UploadReleaseAsset(t.Context(), srcRepo, pre.ID, "dist-darwin.tar.gz", bytes.NewReader(corrupted), int64(len(corrupted))); err != nil {
+		t.Fatal(err)
+	}
+	e.faults.set(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/assets") {
+			return nil, nil
+		}
+		resp, err := e.faults.next.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		var assets []map[string]any
+		if err := json.Unmarshal(raw, &assets); err != nil {
+			return nil, err
+		}
+		for _, a := range assets {
+			if a["name"] == "dist-darwin.tar.gz" {
+				a["digest"] = ""
+			}
+		}
+		patched, err := json.Marshal(assets)
+		if err != nil {
+			return nil, err
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(patched))
+		resp.ContentLength = int64(len(patched))
+		return resp, nil
+	})
+
+	again := e.rerun(r)
+	e.publish()
+	e.wantJob(again, store.JobSucceeded, "")
+	if l := e.log(again); strings.Contains(l, "asset dist-darwin.tar.gz 已存在且一致，跳过") {
+		t.Fatalf("无 digest 的 draft asset 不应跳过：\n%s", l)
+	}
+	rel := e.oneRelease(srcRepo)
+	if !bytes.Equal(e.fake.AssetData(rel.ID, "dist-darwin.tar.gz"), origData) {
+		t.Fatal("无 digest 的旧 asset 未被删除重传")
+	}
+	e.checkChecksums(rel, "SHA256SUMS")
+	e.wantReleaseRequests(map[string]int{"DELETE": 2})
 }
 
 // release.github 的各个选项：prerelease、latest、notes.from、checksums、archive、asset 名。

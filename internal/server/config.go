@@ -9,14 +9,17 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
+	"github.com/hewenyu/kilnflow.dev/internal/endpoint"
 	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/retention"
 )
@@ -49,6 +52,7 @@ const (
 	envReconcileInterval    = "KILN_RECONCILE_INTERVAL"
 	envReconcileRepos       = "KILN_RECONCILE_REPOS"
 	envRetention            = "KILN_RETENTION"
+	envTrustedProxies       = "KILN_TRUSTED_PROXIES"
 )
 
 const (
@@ -86,6 +90,8 @@ type Config struct {
 	// Admins / Users 是可以登录 Dashboard 的 GitHub 登录名或 ID（小写）。
 	Admins map[string]bool
 	Users  map[string]bool
+	// TrustedProxies 是可信反向代理的 IP 或 CIDR 列表（KILN_TRUSTED_PROXIES）；为空时忽略 X-Forwarded-For。
+	TrustedProxies []netip.Prefix
 
 	AdminToken string
 	MasterKey  []byte
@@ -152,6 +158,21 @@ func LoadConfig() (*Config, error) {
 	}
 	if err := checkPublicURL(c.PublicURL); err != nil {
 		return nil, err
+	}
+	if c.GitHubAPIURL != "" {
+		if err := endpoint.Check(c.GitHubAPIURL, envGitHubAPIURL); err != nil {
+			return nil, err
+		}
+	}
+	if c.GitHubUploadURL != "" {
+		if err := endpoint.Check(c.GitHubUploadURL, envGitHubUploadURL); err != nil {
+			return nil, err
+		}
+	}
+	if proxies, err := parseTrustedProxies(os.Getenv(envTrustedProxies)); err != nil {
+		return nil, err
+	} else {
+		c.TrustedProxies = proxies
 	}
 	if c.DatabaseURL == "" {
 		return nil, errors.New("需要设置 " + envDatabaseURL)
@@ -344,6 +365,31 @@ func parsePositiveDurationEnv(env string) (time.Duration, bool, error) {
 		return 0, false, fmt.Errorf("%s 无效：%s，应大于 0", env, s)
 	}
 	return d, true, nil
+}
+
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	parts := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' || unicode.IsSpace(r) })
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, p := range parts {
+		if strings.Contains(p, "/") {
+			prefix, err := netip.ParsePrefix(p)
+			if err != nil {
+				return nil, fmt.Errorf("%s 中的 %q 无效：应为 IP 或 CIDR（例如 127.0.0.1/32,::1/128）", envTrustedProxies, p)
+			}
+			out = append(out, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s 中的 %q 无效：应为 IP 或 CIDR（例如 127.0.0.1/32,::1/128）", envTrustedProxies, p)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
 }
 
 func splitSet(s string) map[string]bool {

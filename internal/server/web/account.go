@@ -1,6 +1,7 @@
 package web
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/http"
@@ -91,7 +92,7 @@ func (d *Dashboard) postBindStart(w http.ResponseWriter, r *http.Request, se *se
 // finishBind 完成绑定：只有发起绑定的那个管理员会话可以完成；绑定后当前会话换成这个 GitHub 账号的 GitHub 登录。
 func (d *Dashboard) finishBind(w http.ResponseWriter, r *http.Request, fingerprint, code string) {
 	se := d.getSession(r)
-	if se == nil || !se.Admin() || fingerprint != d.bindFingerprint(se) {
+	if se == nil || !se.Admin() || subtle.ConstantTimeCompare([]byte(fingerprint), []byte(d.bindFingerprint(se))) != 1 {
 		d.showError(w, r, &errorPage{
 			Status: http.StatusBadRequest, Heading: message(msgErrBindBadHeading), Reason: message(msgErrBindBadReason),
 			Links: []errorLink{{Label: message(msgErrLinkAccount), URL: accountURL, Primary: true}},
