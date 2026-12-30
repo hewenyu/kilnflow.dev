@@ -1,9 +1,18 @@
 package toolchain
 
 import (
+	"archive/tar"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/hewenyu/kilnflow.dev/internal/cas"
 )
 
 // 同一目录中版本声明的优先级（PLAN #12.3）：表驱动覆盖每条规则。
@@ -317,6 +326,215 @@ func assertLock(t *testing.T, got *Lock, want map[string]*LockEntry) {
 			if g.Platforms[p] != d {
 				t.Errorf("%s 的 %s = %s，期望 %s", name, p, g.Platforms[p], d)
 			}
+		}
+	}
+}
+
+type headerRoundTripper struct {
+	base  http.RoundTripper
+	key   string
+	value string
+}
+
+func (rt headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Set(rt.key, rt.value)
+	return rt.base.RoundTrip(clone)
+}
+
+func TestInstallerConcurrentGenerateAndInstallIsolation(t *testing.T) {
+	t.Parallel()
+
+	type fixture struct {
+		tag        string
+		goVersion  string
+		pnpmVer    string
+		cmakeVer   string
+		goBody     []byte
+		pnpmBody   []byte
+		cmakeBody  []byte
+		goDigest   string
+		pnpmDigest string
+		cmakeDig   string
+		srv        *httptest.Server
+		ins        *Installer
+		mu         sync.Mutex
+		badHeaders []string
+	}
+
+	makeFixture := func(tag, goVer, pnpmVer, cmakeVer string) *fixture {
+		t.Helper()
+		fx := &fixture{
+			tag:       tag,
+			goVersion: goVer,
+			pnpmVer:   pnpmVer,
+			cmakeVer:  cmakeVer,
+			goBody:    goTarball(t, goVer+"-"+tag),
+			pnpmBody: tarGzBytes(t, []tarEntry{
+				{name: "package/package.json", typ: tar.TypeReg, body: `{"name":"pnpm"}`},
+				{name: "package/bin/pnpm.cjs", typ: tar.TypeReg, body: "pnpm-" + tag},
+				{name: "package/bin/pnpx.cjs", typ: tar.TypeReg, body: "pnpx-" + tag},
+			}),
+			cmakeBody: tarGzBytes(t, []tarEntry{
+				{name: "cmake-" + cmakeVer + "-linux-x86_64/bin/cmake", typ: tar.TypeReg, mode: 0o755, body: "cmake-" + tag},
+				{name: "cmake-" + cmakeVer + "-linux-x86_64/bin/ctest", typ: tar.TypeReg, mode: 0o755, body: "ctest-" + tag},
+				{name: "cmake-" + cmakeVer + "-linux-x86_64/bin/cpack", typ: tar.TypeReg, mode: 0o755, body: "cpack-" + tag},
+			}),
+		}
+		fx.goDigest = cas.Digest(fx.goBody)
+		fx.pnpmDigest = cas.Digest(fx.pnpmBody)
+		fx.cmakeDig = cas.Digest(fx.cmakeBody)
+
+		goFile := "go" + goVer + ".linux-amd64.tar.gz"
+		cmakeFile := "cmake-" + cmakeVer + "-linux-x86_64.tar.gz"
+
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if got := r.Header.Get("X-Installer-Tag"); got != tag {
+				fx.mu.Lock()
+				fx.badHeaders = append(fx.badHeaders, got+"@"+r.URL.Path)
+				fx.mu.Unlock()
+				http.Error(w, "wrong installer header", http.StatusForbidden)
+				return
+			}
+			switch r.URL.Path {
+			case "/go/":
+				_ = json.NewEncoder(w).Encode([]map[string]any{{
+					"version": "go" + goVer,
+					"stable":  true,
+					"files": []map[string]any{{
+						"filename": goFile,
+						"os":       "linux",
+						"arch":     "amd64",
+						"sha256":   sha256Hex(fx.goBody),
+						"kind":     "archive",
+					}},
+				}})
+			case "/go/" + goFile:
+				_, _ = w.Write(fx.goBody)
+			case "/npm/pnpm":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"versions": map[string]any{pnpmVer: map[string]any{}},
+				})
+			case "/npm/pnpm/" + pnpmVer:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"dist": map[string]any{
+						"tarball":   srv.URL + "/npm/pnpm/-/pnpm-" + pnpmVer + ".tgz",
+						"integrity": sha512Integrity(fx.pnpmBody),
+					},
+				})
+			case "/npm/pnpm/-/pnpm-" + pnpmVer + ".tgz":
+				_, _ = w.Write(fx.pnpmBody)
+			case "/proxy/https://api.github.com/repos/Kitware/CMake/releases":
+				_ = json.NewEncoder(w).Encode([]githubRelease{{TagName: "v" + cmakeVer}})
+			case "/cmake/v" + cmakeVer + "/cmake-" + cmakeVer + "-SHA-256.txt":
+				_, _ = w.Write([]byte(sha256Hex(fx.cmakeBody) + "  " + cmakeFile + "\n"))
+			case "/cmake/v" + cmakeVer + "/" + cmakeFile:
+				_, _ = w.Write(fx.cmakeBody)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		fx.srv = srv
+
+		client := &http.Client{
+			Transport: headerRoundTripper{
+				base:  srv.Client().Transport,
+				key:   "X-Installer-Tag",
+				value: tag,
+			},
+		}
+		fx.ins = NewInstaller(Sources{
+			Default: srv.URL + "/proxy",
+			Go:      srv.URL + "/go",
+			Pnpm:    srv.URL + "/npm",
+			CMake:   srv.URL + "/cmake",
+		}, client)
+		return fx
+	}
+
+	fxA := makeFixture("A", "1.24.4", "9.12.0", "4.0.2")
+	fxB := makeFixture("B", "1.24.5", "9.12.1", "4.0.3")
+
+	repo := writeRepo(t, map[string]string{
+		"go.mod":         "module x\n\ngo 1.24\n",
+		"package.json":   `{"packageManager":"pnpm@^9"}`,
+		"CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\n",
+	})
+	needs := map[string][]string{
+		"go":    {"linux/amd64"},
+		"pnpm":  {"linux/amd64"},
+		"cmake": {"linux/amd64"},
+	}
+
+	const workersPerFixture = 4
+	start := make(chan struct{})
+	errCh := make(chan error, workersPerFixture*2)
+	var wg sync.WaitGroup
+
+	runWorker := func(fx *fixture) {
+		defer wg.Done()
+		<-start
+		ctx := t.Context()
+		lock, err := fx.ins.Generate(ctx, repo, needs, nil, discardf)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		if lock.Entries["go"].Version != fx.goVersion || lock.Entries["go"].Platforms["linux/amd64"] != fx.goDigest {
+			errCh <- os.ErrInvalid
+			return
+		}
+		if lock.Entries["pnpm"].Version != fx.pnpmVer || lock.Entries["pnpm"].Platforms[anyPlatform] != fx.pnpmDigest {
+			errCh <- os.ErrInvalid
+			return
+		}
+		if lock.Entries["cmake"].Version != fx.cmakeVer || lock.Entries["cmake"].Platforms["linux/amd64"] != fx.cmakeDig {
+			errCh <- os.ErrInvalid
+			return
+		}
+
+		root := t.TempDir()
+		inGo, err := fx.ins.Install(ctx, root, Ref{
+			Name:     "go",
+			Version:  fx.goVersion,
+			Platform: "linux/amd64",
+			Digest:   fx.goDigest,
+		})
+		if err != nil {
+			errCh <- err
+			return
+		}
+		verBytes, err := os.ReadFile(filepath.Join(inGo.Dir, "VERSION"))
+		if err != nil {
+			errCh <- err
+			return
+		}
+		if got, want := string(verBytes), "go"+fx.goVersion+"-"+fx.tag; got != want || inGo.Source != fx.srv.URL+"/go" {
+			errCh <- os.ErrInvalid
+			return
+		}
+	}
+
+	for range workersPerFixture {
+		wg.Add(2)
+		go runWorker(fxA)
+		go runWorker(fxB)
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("并发 Installer Generate/Install 失败或串扰：%v", err)
+	}
+	for _, fx := range []*fixture{fxA, fxB} {
+		fx.mu.Lock()
+		bad := fx.badHeaders
+		fx.mu.Unlock()
+		if len(bad) > 0 {
+			t.Fatalf("上游 %s 收到跨实例请求：%v", fx.tag, bad)
 		}
 	}
 }

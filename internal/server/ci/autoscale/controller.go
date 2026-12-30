@@ -46,7 +46,6 @@ const (
 	reasonMaxLifetime        = "max_lifetime"
 	reasonIdle               = "idle"
 	reasonCreateFailed       = "create_failed"
-	defaultGCPDiskType       = "pd-balanced"
 	diskInUseCooldown        = 15 * time.Second
 	cacheDiskNamePrefix      = "kiln-cache-"
 	cacheDiskReuseRetrySlack = 3
@@ -444,45 +443,20 @@ func (c *Controller) reclaimDecision(inst CloudInstance, tpl CloudTemplate, hasT
 	return reclaimNone, ""
 }
 
-type templateCacheConfig struct {
-	diskType string
-	zones    []string
+func (c *Controller) parseTemplateCacheConfig(provKind string, raw json.RawMessage) cloud.TemplateCacheConfig {
+	drv, _ := c.registry.Get(cloud.Kind(provKind))
+	return cloud.ParseTemplateCacheConfig(drv, raw)
 }
 
-func parseTemplateCacheConfig(provKind string, raw json.RawMessage) templateCacheConfig {
-	var cfg struct {
-		DiskType      string   `json:"disk_type"`
-		CacheDiskType string   `json:"cache_disk_type"`
-		Zones         []string `json:"zones"`
-	}
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &cfg)
-	}
-	diskType := cmp.Or(strings.TrimSpace(cfg.CacheDiskType), strings.TrimSpace(cfg.DiskType))
-	if diskType == "" && cloud.Kind(provKind) == cloud.KindGCP {
-		diskType = defaultGCPDiskType
-	}
-	zones := make([]string, 0, len(cfg.Zones))
-	for _, z := range cfg.Zones {
-		if z = strings.TrimSpace(z); z != "" && !slices.Contains(zones, z) {
-			zones = append(zones, z)
-		}
-	}
-	return templateCacheConfig{
-		diskType: diskType,
-		zones:    zones,
-	}
-}
-
-func cacheDiskMatchesTemplate(disk CloudCacheDisk, tpl CloudTemplate, hasTpl bool, provKind string) bool {
+func (c *Controller) cacheDiskMatchesTemplate(disk CloudCacheDisk, tpl CloudTemplate, hasTpl bool, provKind string) bool {
 	if !hasTpl || !tpl.CacheDiskEnabled || disk.ProviderID != tpl.ProviderID || disk.SizeGB != tpl.CacheDiskSizeGB {
 		return false
 	}
-	cfg := parseTemplateCacheConfig(provKind, tpl.ProviderConfig)
-	if disk.DiskType != cfg.diskType {
+	cfg := c.parseTemplateCacheConfig(provKind, tpl.ProviderConfig)
+	if disk.DiskType != cfg.DiskType {
 		return false
 	}
-	return slices.Contains(cfg.zones, disk.Zone)
+	return slices.Contains(cfg.Zones, disk.Zone)
 }
 
 func orphanCreatingDisks(disks []CloudCacheDisk, active []CloudInstance) []CloudCacheDisk {
@@ -755,7 +729,7 @@ func (p *reconcilePass) prepareAttachedDiskForFinalize(ctx context.Context, cfgM
 			provKind = prov.Kind
 		}
 	}
-	return true, cacheDiskMatchesTemplate(*attachedDisk, tpl, hasTpl, provKind), nil
+	return true, p.c.cacheDiskMatchesTemplate(*attachedDisk, tpl, hasTpl, provKind), nil
 }
 
 func (p *reconcilePass) resolveCreatingDiskOnTermination(ctx context.Context, cfgMaps *providerMaps, disk *CloudCacheDisk, reason string) (bool, error) {
@@ -820,7 +794,7 @@ func (p *reconcilePass) reconcileCacheDiskPolicy(ctx context.Context) error {
 					provKind = prov.Kind
 				}
 			}
-			if !cacheDiskMatchesTemplate(d, tpl, hasTpl, provKind) {
+			if !p.c.cacheDiskMatchesTemplate(d, tpl, hasTpl, provKind) {
 				if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, "模板缓存盘配置不匹配，标记销毁"); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
 					errs = append(errs, merr)
 				}
@@ -1482,7 +1456,7 @@ func (p *reconcilePass) createInstanceWithCacheDisk(
 	tokenTTL time.Duration,
 	triggerReason string,
 ) (bool, error) {
-	tplCfg := parseTemplateCacheConfig(prov.Kind, tpl.ProviderConfig)
+	tplCfg := p.c.parseTemplateCacheConfig(prov.Kind, tpl.ProviderConfig)
 	name := generateInstanceName(tpl.Name)
 	reqID := newUUIDv4()
 	inst, rawToken, _, err := p.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
@@ -1521,8 +1495,8 @@ func (p *reconcilePass) createInstanceWithCacheDisk(
 		FirstIdleTimeoutSeconds: tpl.FirstIdleTimeoutSeconds,
 		MaxLifetimeSeconds:      tpl.MaxLifetimeSeconds,
 	}
-	remainingZones := slices.Clone(tplCfg.zones)
-	maxAttempts := len(tplCfg.zones) + cacheDiskReuseRetrySlack
+	remainingZones := slices.Clone(tplCfg.Zones)
+	maxAttempts := len(tplCfg.Zones) + cacheDiskReuseRetrySlack
 	var lastErr error
 
 	for attempt := range maxAttempts {
@@ -1533,7 +1507,7 @@ func (p *reconcilePass) createInstanceWithCacheDisk(
 			}
 		}
 
-		disk, cerr := p.store.ClaimIdleCacheDiskForInstance(ctx, inst.ID, tpl.ID, tpl.CacheDiskSizeGB, tplCfg.diskType, remainingZones, p.c.now())
+		disk, cerr := p.store.ClaimIdleCacheDiskForInstance(ctx, inst.ID, tpl.ID, tpl.CacheDiskSizeGB, tplCfg.DiskType, remainingZones, p.c.now())
 		if cerr != nil {
 			return false, cerr
 		}
@@ -1552,7 +1526,7 @@ func (p *reconcilePass) createInstanceWithCacheDisk(
 			break
 		}
 
-		succeeded, createErr, dbErr := p.tryCreateNewCacheDisk(ctx, prov, tpl, cloudProv, diskProv, baseSpec, inst.ID, reqID, tplCfg.diskType, remainingZones, triggerReason)
+		succeeded, createErr, dbErr := p.tryCreateNewCacheDisk(ctx, prov, tpl, cloudProv, diskProv, baseSpec, inst.ID, reqID, tplCfg.DiskType, remainingZones, triggerReason)
 		if dbErr != nil {
 			return false, dbErr
 		}

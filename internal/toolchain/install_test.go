@@ -803,7 +803,7 @@ func TestIndexCacheDoesNotBlockCanceledCaller(t *testing.T) {
 	arrived, release := f.holdRequests(t, indexURL)
 	defer release()
 
-	sc, err := defaultInstaller.scopeFor(OfficialResolvedSource("go"))
+	sc, err := NewInstaller(Sources{}, nil).scopeFor(OfficialResolvedSource("go"))
 	if err != nil {
 		t.Fatal(err)
 	}

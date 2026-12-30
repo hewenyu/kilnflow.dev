@@ -257,15 +257,16 @@ func TestRuntimesTomlVersionsAndNinjaLockReuse(t *testing.T) {
 func TestCppPlatformGuardsAndMirrorTamper(t *testing.T) {
 	f := newFakeUpstream(t)
 	_, _, _, ninjaLinux, _, sccacheLinux, _ := registerCppUpstream(t, f)
+	defaultIns := NewInstaller(Sources{}, nil)
 	ctx := context.Background()
 
-	if _, err := importers["cmake"].Artifact(ctx, "4.0.2", "linux/amd64/musl"); err == nil || !strings.Contains(err.Error(), "musl") {
+	if _, err := importers["cmake"].Artifact(ctx, defaultIns, "4.0.2", "linux/amd64/musl"); err == nil || !strings.Contains(err.Error(), "musl") {
 		t.Errorf("CMake musl 应拒绝：%v", err)
 	}
-	if _, err := importers["ninja"].Artifact(ctx, "1.13.2", "linux/amd64/musl"); err == nil || !strings.Contains(err.Error(), "musl") {
+	if _, err := importers["ninja"].Artifact(ctx, defaultIns, "1.13.2", "linux/amd64/musl"); err == nil || !strings.Contains(err.Error(), "musl") {
 		t.Errorf("Ninja musl 应拒绝：%v", err)
 	}
-	if art, err := importers["sccache"].Artifact(ctx, "0.23.0", "linux/amd64/musl"); err != nil || art.SHA256 != sha256Hex(sccacheLinux.body) {
+	if art, err := importers["sccache"].Artifact(ctx, defaultIns, "0.23.0", "linux/amd64/musl"); err != nil || art.SHA256 != sha256Hex(sccacheLinux.body) {
 		t.Errorf("sccache musl 应支持：%v %+v", err, art)
 	}
 

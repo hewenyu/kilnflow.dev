@@ -163,3 +163,48 @@ func TestDiagnoseConnectionFallback(t *testing.T) {
 		t.Fatalf("回退失败诊断异常：rep=%+v err=%v", rep, err)
 	}
 }
+
+type customCacheDiskDriver struct {
+	Driver
+	cfg TemplateCacheConfig
+}
+
+func (d customCacheDiskDriver) ParseTemplateCacheConfig([]byte) TemplateCacheConfig {
+	return d.cfg
+}
+
+func TestParseTemplateCacheConfig(t *testing.T) {
+	t.Parallel()
+
+	custom := customCacheDiskDriver{
+		Driver: stubDriver{kind: Kind("aws")},
+		cfg: TemplateCacheConfig{
+			DiskType: "gp3",
+			Zones:    []string{"us-east-1a"},
+		},
+	}
+	if got := ParseTemplateCacheConfig(custom, []byte(`{"zones":["ignored"]}`)); got.DiskType != "gp3" || !slices.Equal(got.Zones, []string{"us-east-1a"}) {
+		t.Fatalf("实现 CacheDiskDriver 时应直接委托驱动：got=%+v", got)
+	}
+
+	plain := stubDriver{kind: KindGCP}
+	gotEmpty := ParseTemplateCacheConfig(plain, []byte(`{"zones":[" us-central1-a ","","us-central1-a","us-central1-b"]}`))
+	if gotEmpty.DiskType != "" || !slices.Equal(gotEmpty.Zones, []string{"us-central1-a", "us-central1-b"}) {
+		t.Fatalf("未实现 CacheDiskDriver 时不应硬编码厂商默认盘型：got=%+v", gotEmpty)
+	}
+
+	gotFallback := ParseTemplateCacheConfig(nil, []byte(`{"disk_type":" io2 ","zones":["z1","z1","z2"]}`))
+	if gotFallback.DiskType != "io2" || !slices.Equal(gotFallback.Zones, []string{"z1", "z2"}) {
+		t.Fatalf("nil 驱动应按通用 JSON 解析 disk_type 与去重 zones：got=%+v", gotFallback)
+	}
+
+	gotOverride := ParseTemplateCacheConfig(plain, []byte(`{"disk_type":"gp2","cache_disk_type":" gp3 ","zones":["z1"]}`))
+	if gotOverride.DiskType != "gp3" || !slices.Equal(gotOverride.Zones, []string{"z1"}) {
+		t.Fatalf("cache_disk_type 应优先于 disk_type：got=%+v", gotOverride)
+	}
+
+	gotInvalid := ParseTemplateCacheConfig(nil, []byte(`{invalid`))
+	if gotInvalid.DiskType != "" || len(gotInvalid.Zones) != 0 {
+		t.Fatalf("非法 JSON 应返回空配置：got=%+v", gotInvalid)
+	}
+}

@@ -21,6 +21,7 @@ const (
 	defaultZone        = "fake-zone-a"
 	defaultClusterTag  = "kiln"
 	defaultCredentials = "fake-sa@example.iam.gserviceaccount.com (key:fakekey0)"
+	defaultGCPDiskType = "pd-balanced"
 )
 
 // CreatedRecord 记录一次成功创建实例的入参与结果。
@@ -41,6 +42,8 @@ type CallCounts struct {
 
 // Driver 是内存中的 cloud.Driver 替身，Open 返回关联的共享 Provider，便于测试检查与故障注入。
 type Driver struct {
+	DefaultDiskType string
+
 	mu                   sync.Mutex
 	kind                 cloud.Kind
 	provider             *Provider
@@ -49,6 +52,11 @@ type Driver struct {
 	failValidateTemplate error
 	failOpen             error
 }
+
+var (
+	_ cloud.Driver          = (*Driver)(nil)
+	_ cloud.CacheDiskDriver = (*Driver)(nil)
+)
 
 // NewDriver 创建指定类型的内存云驱动；kind 为空时默认 cloud.KindGCP。
 func NewDriver(kind cloud.Kind) *Driver {
@@ -70,6 +78,18 @@ func (d *Driver) Provider() *Provider {
 // Kind 返回驱动类型。
 func (d *Driver) Kind() cloud.Kind {
 	return d.kind
+}
+
+// ParseTemplateCacheConfig 解析模板缓存盘配置；未指定盘型时回退到 DefaultDiskType（GCP 默认 pd-balanced）。
+func (d *Driver) ParseTemplateCacheConfig(cfgJSON []byte) cloud.TemplateCacheConfig {
+	cfg := cloud.ParseTemplateCacheConfig(nil, cfgJSON)
+	if cfg.DiskType == "" {
+		cfg.DiskType = strings.TrimSpace(d.DefaultDiskType)
+		if cfg.DiskType == "" && d.kind == cloud.KindGCP {
+			cfg.DiskType = defaultGCPDiskType
+		}
+	}
+	return cfg
 }
 
 // SetCredentialsHint 自定义 ValidateProviderConfig 返回的凭据提示文本。

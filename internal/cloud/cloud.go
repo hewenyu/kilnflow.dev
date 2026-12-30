@@ -2,11 +2,13 @@
 package cloud
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -166,6 +168,46 @@ type RemoteDisk struct {
 type CacheDiskProvider interface {
 	DeleteDisk(ctx context.Context, spec DeleteDiskSpec) error
 	ListDisks(ctx context.Context, filter ListFilter) ([]RemoteDisk, error)
+}
+
+// TemplateCacheConfig 描述从模板配置中解析出的缓存数据盘类型与去重后的候选可用区。
+type TemplateCacheConfig struct {
+	DiskType string
+	Zones    []string
+}
+
+// CacheDiskDriver 是支持解析模板缓存数据盘配置的可选 Driver 扩展接口。
+type CacheDiskDriver interface {
+	ParseTemplateCacheConfig(cfgJSON []byte) TemplateCacheConfig
+}
+
+// ParseTemplateCacheConfig 优先委托 Driver 解析模板缓存盘配置；未实现扩展接口时按通用 JSON 解析且不套用厂商默认值。
+func ParseTemplateCacheConfig(d Driver, cfgJSON []byte) TemplateCacheConfig {
+	if cdd, ok := d.(CacheDiskDriver); ok {
+		return cdd.ParseTemplateCacheConfig(cfgJSON)
+	}
+	return parseGenericTemplateCacheConfig(cfgJSON)
+}
+
+func parseGenericTemplateCacheConfig(cfgJSON []byte) TemplateCacheConfig {
+	var cfg struct {
+		DiskType      string   `json:"disk_type"`
+		CacheDiskType string   `json:"cache_disk_type"`
+		Zones         []string `json:"zones"`
+	}
+	if len(cfgJSON) > 0 {
+		_ = json.Unmarshal(cfgJSON, &cfg)
+	}
+	zones := make([]string, 0, len(cfg.Zones))
+	for _, z := range cfg.Zones {
+		if z = strings.TrimSpace(z); z != "" && !slices.Contains(zones, z) {
+			zones = append(zones, z)
+		}
+	}
+	return TemplateCacheConfig{
+		DiskType: cmp.Or(strings.TrimSpace(cfg.CacheDiskType), strings.TrimSpace(cfg.DiskType)),
+		Zones:    zones,
+	}
 }
 
 // Driver 负责某类云厂商的配置校验与 Provider 构造。
