@@ -29,6 +29,13 @@ export default tseslint.config(
     rules: { 'kiln/no-hardcoded-ui-text': 'error' },
   },
   {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/i18n/locales/**', 'src/**/gen/**', 'gen/**'],
+    rules: {
+      'max-lines': ['error', { max: 1000, skipBlankLines: false, skipComments: false }],
+    },
+  },
+  {
     files: ['src/pages/job/log.ts'],
     rules: { 'no-control-regex': 'off' },
   },
