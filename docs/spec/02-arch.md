@@ -129,7 +129,7 @@
 
 * GitHub App OAuth 登录：`KILN_ADMINS`（全权限）、`KILN_USERS`（查看、启动、重跑、取消），名单外拒绝。
 * **管理员绑定（C11）**：首登 admin token 后在“设置 → 登录与身份”绑定 GitHub 账号（按 ID 识别），经 GitHub 成功登录后可关闭 Dashboard token 登录（CLI 仍用 admin token，`kiln admin token-login on` 恢复）。
-* 权限每请求实时重算（会话 7 天）；登录 OAuth state 绑定 `HttpOnly` cookie 防登录 CSRF；`POST /logout` 校验 CSRF；页面 JSON 须带 `X-Kiln-UI: 1`；禁止 iframe 嵌入（`X-Frame-Options: DENY`、`frame-ancestors 'none'`）；管理写操作全部记审计日志。
+* 权限每请求实时重算（会话 7 天）；登录 OAuth state 绑定 `HttpOnly` cookie 防登录 CSRF；`POST /logout` 校验 CSRF；页面 JSON 须带 `X-Kiln-UI: 1`；禁止 iframe 嵌入（`X-Frame-Options: DENY`、`frame-ancestors 'none'`）；管理写操作与审计日志同事务提交（跨外部 API 的同步、对账与连通性诊断按 best-effort 记录）。
 
 ### 5.5 自托管 OIDC 与弹性云凭据
 

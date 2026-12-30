@@ -646,3 +646,112 @@ func TestPlanIsPureAndDoesNotMutateInput(t *testing.T) {
 		t.Fatalf("Plan 修改了调用方的输入 map：used=%v repo=%v matrix=%v", runnerUsed, repoRunning, matrixRunning)
 	}
 }
+
+func TestPlannerMatchesSchedulerOutranksNative(t *testing.T) {
+	t.Parallel()
+	req := testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)
+	mkRunner := func(id int64, eph, spot bool, running int, cpu, usedCPU float64) *scheduler.NativeRunner {
+		return &scheduler.NativeRunner{
+			ID: id, Name: "r", Pool: store.DefaultPool, Online: true,
+			Ephemeral: eph, Spot: spot, Running: running,
+			Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
+			Cap:  &store.RunnerCapacity{Machine: store.Resources{CPU: cpu, Memory: 16 * testGiB}, MaxJobs: 4},
+			Used: map[string]store.Resources{"oci": {CPU: usedCPU, Memory: 2 * testGiB}},
+		}
+	}
+
+	cases := []struct {
+		name      string
+		a, b      *scheduler.NativeRunner
+		wantAOver bool
+	}{
+		{
+			name:      "常驻优于临时",
+			a:         mkRunner(20, false, false, 0, 4, 0),
+			b:         mkRunner(1, true, false, 2, 8, 2),
+			wantAOver: true,
+		},
+		{
+			name:      "常驻按空闲容量更多优先",
+			a:         mkRunner(20, false, false, 0, 8, 2),
+			b:         mkRunner(1, false, false, 0, 8, 4),
+			wantAOver: true,
+		},
+		{
+			name:      "临时非 Spot 优于 Spot",
+			a:         mkRunner(20, true, false, 0, 4, 0),
+			b:         mkRunner(1, true, true, 2, 4, 2),
+			wantAOver: true,
+		},
+		{
+			name:      "临时同级 Running 更多者优先装箱",
+			a:         mkRunner(20, true, true, 2, 8, 4),
+			b:         mkRunner(1, true, true, 1, 8, 2),
+			wantAOver: true,
+		},
+		{
+			name:      "临时同为非零 Running 按剩余更小优先装箱",
+			a:         mkRunner(20, true, true, 1, 8, 6),
+			b:         mkRunner(1, true, true, 1, 8, 2),
+			wantAOver: true,
+		},
+		{
+			name:      "临时均空闲时按较低 ID 破平",
+			a:         mkRunner(1, true, true, 0, 8, 0),
+			b:         mkRunner(2, true, true, 0, 8, 0),
+			wantAOver: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			schedAB := scheduler.OutranksNative(tc.a, tc.b, req)
+			schedBA := scheduler.OutranksNative(tc.b, tc.a, req)
+			if schedAB && schedBA {
+				t.Fatalf("OutranksNative 违反非对称性")
+			}
+			gotAB := virtualBetter(&virtualNode{runner: tc.a}, &virtualNode{runner: tc.b}, req)
+			gotBA := virtualBetter(&virtualNode{runner: tc.b}, &virtualNode{runner: tc.a}, req)
+			if gotAB != tc.wantAOver || gotBA == tc.wantAOver {
+				t.Fatalf("virtualBetter(%s): gotAB=%v gotBA=%v wantAOver=%v", tc.name, gotAB, gotBA, tc.wantAOver)
+			}
+			if schedAB && !gotAB {
+				t.Fatalf("scheduler.OutranksNative(a,b)=true 但 virtualBetter=false")
+			}
+			if schedBA && !gotBA {
+				t.Fatalf("scheduler.OutranksNative(b,a)=true 但 virtualBetter(b,a)=false")
+			}
+		})
+	}
+}
+
+func TestPlanSortPendingJobsByCreatedAtBeforeQueuedAt(t *testing.T) {
+	t.Parallel()
+	now := testNow()
+	// 后继 job（ID=20）属于更早提交的 run（CreatedAt 更早），即使 QueuedAt 更晚，也必须先于较晚提交的 run（ID=10）抢占唯一并发额度。
+	out := Plan(PlanInput{
+		GlobalEnabled:      true,
+		GlobalMaxInstances: 1,
+		Now:                now,
+		Providers:          []ProviderSnapshot{gcpProvider(1, true, 1)},
+		Templates:          []TemplateSnapshot{linuxTemplate(10, 1, "linux-1", 4, 8, 1, true, 0.10)},
+		PendingJobs: []PendingJob{
+			{
+				ID: 10, RepoID: 100, RunID: 2, Priority: 0,
+				CreatedAt: now.Add(-2 * time.Minute),
+				QueuedAt:  now.Add(-2 * time.Minute),
+				Req:       testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+			},
+			{
+				ID: 20, RepoID: 100, RunID: 1, Priority: 0,
+				CreatedAt: now.Add(-10 * time.Minute),
+				QueuedAt:  now.Add(-1 * time.Minute),
+				Req:       testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+			},
+		},
+	})
+	if len(out.Actions) != 1 || !slices.Equal(out.Actions[0].JobIDs, []int64{20}) {
+		t.Fatalf("CreatedAt 更早的后继 job 应优先触发扩容：actions=%+v reasons=%+v", out.Actions, out.JobReasons)
+	}
+}

@@ -1858,42 +1858,92 @@ func TestCacheDiskStartupScriptsLinuxAndWindows(t *testing.T) {
 
 	t.Run("Windows 挂盘与自愈在 startup_extra 之前", func(t *testing.T) {
 		t.Parallel()
-		key, script := buildStartupScript(cloud.CreateSpec{
-			Name:        "vm-win",
-			Platform:    "windows/amd64",
-			ServerURL:   "https://ci.example.com",
-			EnrollToken: "tok",
-			CacheDisk:   &cloud.CacheDiskAttachment{Name: "kiln-cache-win-1", SizeGB: 150},
-		}, tpl)
-		if key != windowsStartupMetadataKey {
-			t.Fatalf("metadata key = %q", key)
-		}
-		tryIdx := strings.Index(script, "try {\n")
-		extraIdx := strings.Index(script, "# EXTRA_HOOK_MARKER")
-		if tryIdx < 0 || extraIdx < 0 || tryIdx >= extraIdx {
-			t.Fatalf("Windows 挂盘脚本必须位于 startup_extra 之前：tryIdx=%d extraIdx=%d", tryIdx, extraIdx)
-		}
-		for _, want := range []string{
-			"try {",
-			"} catch {",
-			"Write-Warning",
-			"Get-Disk",
-			"$_.Number -ne 0",
-			"Set-Disk -Number $kilnCacheDisk.Number -IsOffline $false",
-			"Set-Disk -Number $kilnCacheDisk.Number -IsReadOnly $false",
-			"PartitionStyle -eq 'RAW'",
-			"Initialize-Disk -Number $DiskNumber -PartitionStyle GPT",
-			"-DriveLetter K",
-			"-FileSystem NTFS -NewFileSystemLabel 'KILN-CACHE'",
-			"Set-Partition -InputObject $targetPart -NewDriveLetter K",
-			".kiln-cache-probe",
-			"Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false",
-			"Add-MpPreference -ExclusionPath $driveRoot -ErrorAction SilentlyContinue",
-			"$env:KILN_CACHE_DIR = $cacheDir",
+		for _, tc := range []struct {
+			name        string
+			disk        *cloud.CacheDiskAttachment
+			wantContain []string
+			wantAbsent  []string
+		}{
+			{
+				name: "指定精确容量与默认 deviceName",
+				disk: &cloud.CacheDiskAttachment{Name: "kiln-cache-win-1", SizeGB: 150},
+				wantContain: []string{
+					"try {",
+					"} catch {",
+					"Write-Warning",
+					"$kilnDeviceName = 'kiln-cache'",
+					"http://metadata.google.internal/computeMetadata/v1/instance/disks/?recursive=true",
+					"'Metadata-Flavor' = 'Google'",
+					"$_.deviceName -eq $kilnDeviceName -and -not $_.boot",
+					"$singleGCEDataDisk = $true",
+					"-not $_.IsBoot -and -not $_.IsSystem -and $_.BusType -notin @('USB', 'File Backed Virtual')",
+					"-and $_.Size -eq ([int64]150 * 1GB)",
+					"elseif ($candidates.Count -eq 1)",
+					"ambiguous cache disk candidates",
+					"Set-Disk -Number $kilnCacheDisk.Number -IsOffline $false",
+					"Set-Disk -Number $kilnCacheDisk.Number -IsReadOnly $false",
+					"PartitionStyle -eq 'RAW'",
+					"Initialize-Disk -Number $DiskNumber -PartitionStyle GPT",
+					"-DriveLetter K",
+					"-FileSystem NTFS -NewFileSystemLabel 'KILN-CACHE'",
+					"$singleGCEDataDisk -and $foreignLabels.Count -eq 0",
+					"refusing to clear non-RAW disk",
+					"Set-Partition -InputObject $targetPart -NewDriveLetter K",
+					".kiln-cache-probe",
+					"if ($foreignLabels.Count -eq 0)",
+					"Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false",
+					"Add-MpPreference -ExclusionPath $driveRoot -ErrorAction SilentlyContinue",
+					"$env:KILN_CACHE_DIR = $cacheDir",
+				},
+				wantAbsent: []string{
+					"$_.Number -ne 0",
+					"Select-Object -First 1",
+					"Sort-Object Size -Descending",
+				},
+			},
+			{
+				name: "自定义 deviceName 且未指定容量时不拼接精确容量条件",
+				disk: &cloud.CacheDiskAttachment{Name: "kiln-cache-win-2", DeviceName: "custom-cache"},
+				wantContain: []string{
+					"$kilnDeviceName = 'custom-cache'",
+					"-not $_.IsBoot -and -not $_.IsSystem -and $_.BusType -notin @('USB', 'File Backed Virtual')",
+				},
+				wantAbsent: []string{
+					"$_.Size -eq ([int64]",
+					"$_.Number -ne 0",
+					"Select-Object -First 1",
+					"Sort-Object Size -Descending",
+				},
+			},
 		} {
-			if !strings.Contains(script, want) {
-				t.Errorf("Windows 缓存盘启动脚本缺少 %q", want)
-			}
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				key, script := buildStartupScript(cloud.CreateSpec{
+					Name:        "vm-win",
+					Platform:    "windows/amd64",
+					ServerURL:   "https://ci.example.com",
+					EnrollToken: "tok",
+					CacheDisk:   tc.disk,
+				}, tpl)
+				if key != windowsStartupMetadataKey {
+					t.Fatalf("metadata key = %q", key)
+				}
+				tryIdx := strings.Index(script, "try {\n")
+				extraIdx := strings.Index(script, "# EXTRA_HOOK_MARKER")
+				if tryIdx < 0 || extraIdx < 0 || tryIdx >= extraIdx {
+					t.Fatalf("Windows 挂盘脚本必须位于 startup_extra 之前：tryIdx=%d extraIdx=%d", tryIdx, extraIdx)
+				}
+				for _, want := range tc.wantContain {
+					if !strings.Contains(script, want) {
+						t.Errorf("Windows 缓存盘启动脚本缺少 %q", want)
+					}
+				}
+				for _, forbidden := range tc.wantAbsent {
+					if strings.Contains(script, forbidden) {
+						t.Errorf("Windows 缓存盘启动脚本不应包含不安全片段 %q", forbidden)
+					}
+				}
+			})
 		}
 	})
 }

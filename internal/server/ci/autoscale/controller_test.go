@@ -844,14 +844,14 @@ func TestController_SwitchesOffStillReclaimExistingVMs(t *testing.T) {
 		}
 	}
 
-	// 全局开关开启但 Provider 停用：仍不扩容，且能继续销毁该 Provider 下的 draining 实例。
+	// 全局开关开启但 Provider 停用：仍不扩容，且能继续销毁该 Provider 下的既有 draining 实例。
+	disabledProvInst := seedVM("vm-disabled-prov", InstanceDraining)
 	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.SetProviderEnabled(ctx, prov.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	disabledProvInst := seedVM("vm-disabled-prov", InstanceDraining)
 	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -2157,7 +2157,7 @@ func TestController_CacheDiskPolicyEvictionAndCap(t *testing.T) {
 			ProviderConfig: json.RawMessage(`{"disk_type":"pd-balanced","zones":["us-central1-a","us-central1-b"]}`),
 		}
 		mutate(&in)
-		updated, err := h.store.UpdateTemplate(ctx, tpl.ID, in)
+		updated, err := h.store.UpdateTemplateGuarded(ctx, tpl.ID, in, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2807,7 +2807,7 @@ func TestController_CacheDiskCrossProviderMigrationReclaimsOnOldProvider(t *test
 	}
 
 	// 将模板归属切换到新账号 prov2（模拟历史或异常跨账号迁移），并入队 1 个待扩容任务。
-	if _, err := h.store.UpdateTemplate(ctx, tpl.ID, TemplateInput{
+	if _, err := h.store.updateTemplateOn(ctx, h.db, tpl.ID, TemplateInput{
 		ProviderID: prov2.ID, Name: tpl.Name, ScaleMode: ScaleModeAuto,
 		Platforms: tpl.Platforms, Executors: tpl.Executors, CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes,
 		MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
@@ -2844,5 +2844,285 @@ func TestController_CacheDiskCrossProviderMigrationReclaimsOnOldProvider(t *test
 	newDisk, err := h.store.GetCacheDisk(ctx, *newInst.CacheDiskID)
 	if err != nil || newDisk.ProviderID != prov2.ID || newDisk.State != CacheDiskAttached {
 		t.Fatalf("新缓存盘应归属 prov2 且为 attached：%+v err=%v", newDisk, err)
+	}
+}
+
+type hookCloudDriver struct {
+	base       *fakecloud.Driver
+	onOpen     func(cfgJSON []byte, base cloud.Provider) cloud.Provider
+	openedCfgs []string
+}
+
+func (d *hookCloudDriver) Kind() cloud.Kind { return d.base.Kind() }
+func (d *hookCloudDriver) ValidateProviderConfig(cfg, creds []byte) (string, error) {
+	return d.base.ValidateProviderConfig(cfg, creds)
+}
+func (d *hookCloudDriver) ValidateTemplateConfig(cfg []byte) error {
+	return d.base.ValidateTemplateConfig(cfg)
+}
+func (d *hookCloudDriver) Open(cfg, creds []byte) (cloud.Provider, error) {
+	p, err := d.base.Open(cfg, creds)
+	if err != nil {
+		return nil, err
+	}
+	d.openedCfgs = append(d.openedCfgs, string(cfg))
+	if d.onOpen != nil {
+		return d.onOpen(cfg, p), nil
+	}
+	return p, nil
+}
+
+type hookCloudProvider struct {
+	cloud.Provider
+	diskProv cloud.CacheDiskProvider
+	onCreate func(context.Context, cloud.CreateSpec) (cloud.CreateResult, error)
+	onDelete func(context.Context, cloud.DeleteSpec) error
+}
+
+func (p *hookCloudProvider) CreateInstance(ctx context.Context, spec cloud.CreateSpec) (cloud.CreateResult, error) {
+	if p.onCreate != nil {
+		return p.onCreate(ctx, spec)
+	}
+	return p.Provider.CreateInstance(ctx, spec)
+}
+
+func (p *hookCloudProvider) DeleteInstance(ctx context.Context, spec cloud.DeleteSpec) error {
+	if p.onDelete != nil {
+		return p.onDelete(ctx, spec)
+	}
+	return p.Provider.DeleteInstance(ctx, spec)
+}
+
+func (p *hookCloudProvider) ListDisks(ctx context.Context, filter cloud.ListFilter) ([]cloud.RemoteDisk, error) {
+	return p.diskProv.ListDisks(ctx, filter)
+}
+
+func (p *hookCloudProvider) DeleteDisk(ctx context.Context, spec cloud.DeleteDiskSpec) error {
+	return p.diskProv.DeleteDisk(ctx, spec)
+}
+
+func TestController_MultiInstanceScaleActionNotHurtByCooldown(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-multi-count", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID: prov.ID, Name: "linux-multi", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, Spot: true, MaxInstances: 5,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+
+	mustReconcile(t, h)
+	if got := len(h.fake.Created()); got != 2 {
+		t.Fatalf("act.Count=2 应在同一轮成功建出 2 台实例（首台 SetTemplateCooldown 不得触发假 ErrConfigChanged），实际 %d", got)
+	}
+	gotTpl, err := h.store.GetTemplate(ctx, tpl.ID)
+	if err != nil || gotTpl.ConfigRevision != 1 {
+		t.Fatalf("SetTemplateCooldown 不应递增模板 config_revision：%+v err=%v", gotTpl, err)
+	}
+}
+
+func TestController_ReconcilePassCacheInvalidatedOnProviderRevisionChange(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov, err := h.store.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-pass-cache", Kind: string(cloud.KindGCP), Enabled: true, MaxInstances: 5,
+		Config:          json.RawMessage(`{"project_id":"proj-old","cluster_tag":"tag-old"}`),
+		Credentials:     []byte(`{"client_email":"sa@demo.iam.gserviceaccount.com"}`),
+		CredentialsHint: "sa@demo",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID: prov.ID, Name: "linux-pass-cache", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, Spot: true, MaxInstances: 5,
+		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
+	})
+
+	oldInst, _, _, err := h.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "vm-old-before-edit", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.MarkInstanceBooting(ctx, oldInst.ID, "us-central1-a", "fake://old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.DrainInstanceAndRunner(ctx, oldInst.ID, "idle"); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu              sync.Mutex
+		createdProjects []string
+		mutated         bool
+	)
+	baseDrv := fakecloud.NewDriver(cloud.KindGCP)
+	baseDrv.Provider().SeedInstance(cloud.RemoteInstance{
+		Name: oldInst.Name, Zone: "us-central1-a",
+		Labels: map[string]string{"managed-by": "kiln", "kiln-cluster": "tag-old"},
+	})
+	hookDrv := &hookCloudDriver{
+		base: baseDrv,
+		onOpen: func(cfgJSON []byte, base cloud.Provider) cloud.Provider {
+			var cfg struct {
+				ProjectID string `json:"project_id"`
+			}
+			_ = json.Unmarshal(cfgJSON, &cfg)
+			dp, _ := base.(cloud.CacheDiskProvider)
+			return &hookCloudProvider{
+				Provider: base,
+				diskProv: dp,
+				onDelete: func(ctx context.Context, spec cloud.DeleteSpec) error {
+					if derr := base.DeleteInstance(ctx, spec); derr != nil {
+						return derr
+					}
+					mu.Lock()
+					doMutate := !mutated
+					mutated = true
+					mu.Unlock()
+					if doMutate {
+						_, _ = h.store.UpdateProviderGuarded(ctx, prov.ID, ProviderInput{
+							Name: prov.Name, Kind: prov.Kind, Enabled: true, MaxInstances: 5,
+							Config: json.RawMessage(`{"project_id":"proj-new","cluster_tag":"tag-new"}`),
+						}, false)
+					}
+					return nil
+				},
+				onCreate: func(ctx context.Context, spec cloud.CreateSpec) (cloud.CreateResult, error) {
+					mu.Lock()
+					createdProjects = append(createdProjects, cfg.ProjectID)
+					mu.Unlock()
+					return base.CreateInstance(ctx, spec)
+				},
+			}
+		},
+	}
+	h.ctrl.registry = cloud.NewRegistry(hookDrv)
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+
+	mustReconcile(t, h)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(createdProjects) != 1 || createdProjects[0] != "proj-new" {
+		t.Fatalf("同一 pass 中配置变更后 scaleUp 必须使用新版本客户端，实际创建目标项目=%v opened=%v", createdProjects, hookDrv.openedCfgs)
+	}
+	created := baseDrv.Provider().Created()
+	if len(created) != 1 || created[0].Spec.ClusterTag != "tag-new" {
+		t.Fatalf("新实例必须使用新 cluster_tag=tag-new，实际 %+v", created)
+	}
+}
+
+func TestController_ConfirmPendingCacheDisksAfterTransientAdoption(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-f15", true, 5)
+	_ = h.addCacheDiskTemplate(prov.ID, "linux-f15", 5, 80, `{"zones":["us-central1-a"]}`)
+
+	var (
+		mu          sync.Mutex
+		injectOnce  = true
+		seenSizesGB []int64
+	)
+	baseDrv := fakecloud.NewDriver(cloud.KindGCP)
+	fp := baseDrv.Provider()
+	fp.SetNow(h.Now)
+	hookDrv := &hookCloudDriver{
+		base: baseDrv,
+		onOpen: func(_ []byte, base cloud.Provider) cloud.Provider {
+			dp, _ := base.(cloud.CacheDiskProvider)
+			return &hookCloudProvider{
+				Provider: base,
+				diskProv: dp,
+				onCreate: func(ctx context.Context, spec cloud.CreateSpec) (cloud.CreateResult, error) {
+					if spec.CacheDisk != nil {
+						mu.Lock()
+						seenSizesGB = append(seenSizesGB, spec.CacheDisk.SizeGB)
+						mu.Unlock()
+					}
+					res, err := base.CreateInstance(ctx, spec)
+					if err != nil {
+						return res, err
+					}
+					mu.Lock()
+					shouldInject := injectOnce
+					injectOnce = false
+					mu.Unlock()
+					if shouldInject {
+						fp.SetFailListDisks(&cloud.CloudError{Kind: cloud.ErrTransient, Message: "disks api timeout"})
+						return cloud.CreateResult{}, &cloud.CloudError{Kind: cloud.ErrTransient, Message: "create timeout"}
+					}
+					return res, nil
+				},
+			}
+		},
+	}
+	h.ctrl.registry = cloud.NewRegistry(hookDrv)
+
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+
+	created := fp.Created()
+	if len(created) != 1 {
+		t.Fatalf("期望创建 1 台实例，实际 %d", len(created))
+	}
+	inst1, err := h.store.GetInstanceByName(ctx, created[0].Spec.Name)
+	if err != nil || inst1.State != InstanceBooting || inst1.CacheDiskID == nil {
+		t.Fatalf("收养后实例应为 booting 且绑定缓存盘：%+v err=%v", inst1, err)
+	}
+	disk1, err := h.store.GetCacheDisk(ctx, *inst1.CacheDiskID)
+	if err != nil || disk1.State != CacheDiskCreating {
+		t.Fatalf("ListDisks 失败时缓存盘应暂留 creating：%+v err=%v", disk1, err)
+	}
+
+	runner := h.enrollSimulatedRunner(created[0].Spec, 4, 8, 1)
+	jobs := runner.acquire()
+	if len(jobs) != 1 {
+		t.Fatalf("期望领取 1 个任务，实际 %d", len(jobs))
+	}
+	runner.completeSuccess(jobs[0].Ref)
+	runner.retire("idle")
+
+	fp.SetFailListDisks(nil)
+	mustReconcile(t, h)
+
+	diskAfterRetire, err := h.store.GetCacheDisk(ctx, disk1.ID)
+	if err != nil || diskAfterRetire.State != CacheDiskIdle || diskAfterRetire.ProviderRef == "" {
+		t.Fatalf("健康盘补确认后随实例退役应转入 idle 而非销毁：%+v err=%v", diskAfterRetire, err)
+	}
+	if len(fp.DeletedDisks()) != 0 {
+		t.Fatalf("健康缓存盘不应被销毁，实际删除列表=%+v", fp.DeletedDisks())
+	}
+
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+
+	created = fp.Created()
+	if len(created) != 2 || created[1].Spec.CacheDisk == nil || created[1].Spec.CacheDisk.Name != disk1.Name {
+		t.Fatalf("第 2 台实例应复用已恢复的健康缓存盘 %s，实际 %+v", disk1.Name, created)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(seenSizesGB, []int64{80, 80}) {
+		t.Fatalf("建盘与复用两条路径均须透传精确 SizeGB=80，实际 %v", seenSizesGB)
 	}
 }
