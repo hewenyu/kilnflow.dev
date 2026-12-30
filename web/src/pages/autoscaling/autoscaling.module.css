@@ -1,0 +1,490 @@
+.page > * + * {
+  margin-top: 16px;
+}
+
+.chrome {
+  display: grid;
+  gap: 12px;
+}
+
+.scopeBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--borderColor-default);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+}
+
+.kindGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.kindCount {
+  margin-left: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
+.scopeAccountWrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.accountMenuOverlay {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.tabBar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--borderColor-muted);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.tabBtn {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--fgColor-muted);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tabBtn:hover {
+  background-color: var(--bgColor-neutral-muted);
+  color: var(--fgColor-default);
+}
+
+.tabBtnActive {
+  color: var(--fgColor-default);
+  font-weight: 600;
+}
+
+.tabBtnActive::after {
+  content: '';
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  left: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background-color: var(--underlineNav-borderColor-active);
+}
+
+.attnDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.attnDotWarn {
+  background-color: var(--bgColor-attention-emphasis);
+}
+
+.attnDotDanger {
+  background-color: var(--bgColor-danger-emphasis);
+}
+
+.tabPanel > * + * {
+  margin-top: 16px;
+}
+
+.globalRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.globalText {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.globalText p {
+  margin: 0;
+  color: var(--fgColor-muted);
+  font-size: 13px;
+}
+
+.policyHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 13px;
+}
+
+.kpiDeck {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.kpiTile {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--borderColor-default);
+  border-radius: 6px;
+  background-color: var(--bgColor-default);
+  color: inherit;
+  text-align: left;
+}
+
+.kpiTileInteractive {
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.kpiTileInteractive:hover {
+  background-color: var(--bgColor-muted);
+  border-color: var(--borderColor-emphasis);
+}
+
+.kpiHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kpiArrow {
+  color: var(--fgColor-muted);
+  flex: none;
+}
+
+.kpiLabel {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.kpiValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpiSub {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.healthOk {
+  color: var(--fgColor-success);
+}
+
+.healthWarn {
+  color: var(--fgColor-attention);
+}
+
+.healthDanger {
+  color: var(--fgColor-danger);
+}
+
+.costBarCompact {
+  display: grid;
+  gap: 5px;
+}
+
+.costBarWrap {
+  display: grid;
+  gap: 8px;
+}
+
+.costTrack {
+  display: flex;
+  gap: 2px;
+  height: 7px;
+  border-radius: 4px;
+  overflow: hidden;
+  background-color: var(--bgColor-neutral-muted);
+}
+
+.costSeg {
+  height: 100%;
+  min-width: 3px;
+}
+
+.costSegCompute {
+  background-color: var(--bgColor-accent-emphasis);
+}
+
+.costSegLicense {
+  background-color: var(--bgColor-done-emphasis);
+}
+
+.costSegDisk {
+  background-color: var(--bgColor-attention-emphasis);
+}
+
+.costSegIP {
+  background-color: var(--bgColor-neutral-emphasis);
+}
+
+.costSegEmpty {
+  width: 100%;
+  background-color: var(--bgColor-neutral-muted);
+}
+
+.costLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12px;
+}
+
+.costLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.costDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.costLegendLabel,
+.costLegendPct {
+  color: var(--fgColor-muted);
+}
+
+.costLegendPct {
+  font-variant-numeric: tabular-nums;
+}
+
+.headerWithCount {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.attentionRow,
+.quickRow,
+.fleetRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.attentionMain,
+.quickMain,
+.fleetMain {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.attentionTop,
+.quickTop,
+.fleetTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.quickMeta,
+.fleetMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 4px;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+.fleetStats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+}
+
+.fleetStatItem {
+  display: grid;
+  gap: 1px;
+  font-size: 12px;
+}
+
+.fleetStatLabel {
+  color: var(--fgColor-muted);
+  font-size: 11px;
+}
+
+.groupSubheader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--borderColor-muted);
+  background-color: var(--bgColor-muted);
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.footerLinkRow {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 16px;
+}
+
+.sectionBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.sectionBarDesc {
+  margin: 0;
+  color: var(--fgColor-muted);
+  font-size: 13px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.searchBox {
+  flex: 1 1 200px;
+  max-width: 280px;
+  min-width: 160px;
+}
+
+.toolbarSpacer {
+  flex: 1 1 auto;
+}
+
+.btnCounter {
+  margin-left: 6px;
+}
+
+.liveHint {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.modeGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.note {
+  margin: 8px 0 0;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+.warn,
+.inlineWarn {
+  color: var(--fgColor-attention);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.warn {
+  margin: 4px 0 0;
+}
+
+.err {
+  margin: 4px 0 0;
+  color: var(--fgColor-danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.cellStack {
+  display: grid;
+  gap: 3px;
+}
+
+.labels {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.empty {
+  color: var(--fgColor-muted);
+  font-size: 13px;
+}
+
+.emptyWithAction {
+  display: grid;
+  justify-items: center;
+  padding-bottom: 20px;
+}
+
+.alertErrors {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+@media (max-width: 1011px) {
+  .kpiDeck {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
+  .searchBox {
+    max-width: none;
+    flex: 1 1 100%;
+  }
+}
+
+@media (max-width: 543px) {
+  .kpiDeck {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

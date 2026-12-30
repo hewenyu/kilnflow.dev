@@ -1,0 +1,289 @@
+.groupToggleHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  width: 100%;
+  padding: 10px 16px;
+  border: 0;
+  background-color: var(--bgColor-muted);
+  color: var(--fgColor-default);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.groupToggleHeader:hover {
+  background-color: var(--bgColor-neutral-muted);
+}
+
+.groupToggleTitle {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.platformCluster {
+  border-top: 1px solid var(--borderColor-muted);
+}
+
+.platformCluster:first-child {
+  border-top: 0;
+}
+
+.clusterHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  width: 100%;
+  padding: 10px 16px;
+  border: 0;
+  background-color: var(--bgColor-default);
+  color: var(--fgColor-default);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.clusterHeader:hover {
+  background-color: var(--bgColor-muted);
+}
+
+.clusterLeft,
+.clusterRight {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.clusterPlatform {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.clusterStat,
+.clusterMuted {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+.clusterSpec {
+  padding: 1px 6px;
+  border: 1px solid var(--borderColor-muted);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.clusterBody {
+  border-top: 1px solid var(--borderColor-muted);
+  background-color: var(--bgColor-default);
+}
+
+.templateRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-left: 28px;
+}
+
+.templateMain {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.templateTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.templateNameBtn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fgColor-default);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.templateNameBtn:hover {
+  color: var(--fgColor-accent);
+  text-decoration: underline;
+}
+
+.templateMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 4px;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+.itemHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  width: 100%;
+}
+
+.itemTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.itemTitle h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.itemOps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.itemBody {
+  display: block;
+}
+
+.providerSummaryLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.inlineDisclosureBtn,
+.usageExpandBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fgColor-accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.usageExpandBtn {
+  color: var(--fgColor-default);
+  font-weight: 600;
+  text-align: left;
+}
+
+.usageExpandBtn:hover,
+.inlineDisclosureBtn:hover {
+  text-decoration: underline;
+}
+
+.disclosurePanel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--borderColor-muted);
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.facts > div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.facts dt {
+  color: var(--fgColor-muted);
+  flex: none;
+}
+
+.facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.usageSummaryBody {
+  display: grid;
+  gap: 14px;
+}
+
+.usageSummaryMetrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+}
+
+.usageSummaryItem {
+  display: grid;
+  gap: 2px;
+}
+
+.usageTotalValue {
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.usageSubValue {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.usageDetailRow td {
+  background-color: var(--bgColor-muted);
+}
+
+.usageDetailBox {
+  display: grid;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+@media (max-width: 767px) {
+  .templateRow {
+    padding-left: 16px;
+  }
+}
+
+@media (max-width: 543px) {
+  .facts > div {
+    flex-direction: column;
+    gap: 2px;
+  }
+}
