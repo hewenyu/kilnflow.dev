@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -159,6 +160,7 @@ type TemplateConfig struct {
 	Image             string   `json:"image"`
 	DiskSizeGB        int64    `json:"disk_size_gb,omitempty"`
 	DiskType          string   `json:"disk_type,omitempty"`
+	CacheDiskType     string   `json:"cache_disk_type,omitempty"`
 	Zones             []string `json:"zones"`
 	ExternalIP        *bool    `json:"external_ip,omitempty"`
 	RunnerDownloadURL string   `json:"runner_download_url,omitempty"`
@@ -169,6 +171,11 @@ type TemplateConfig struct {
 // HasExternalIP 返回实例是否分配公网临时 IP（未设置时默认为 true）。
 func (c TemplateConfig) HasExternalIP() bool {
 	return c.ExternalIP == nil || *c.ExternalIP
+}
+
+// EffectiveCacheDiskType 返回缓存数据盘类型（留空时回退为模板 DiskType，再回退默认盘型）。
+func (c TemplateConfig) EffectiveCacheDiskType() string {
+	return cmp.Or(strings.TrimSpace(c.CacheDiskType), strings.TrimSpace(c.DiskType), defaultDiskType)
 }
 
 // ParseTemplateConfig 解析并校验 GCP 模板配置。
@@ -197,6 +204,17 @@ func ParseTemplateConfig(cfgJSON []byte) (TemplateConfig, error) {
 	cfg.DiskType = strings.TrimSpace(cfg.DiskType)
 	if cfg.DiskType == "" {
 		cfg.DiskType = defaultDiskType
+	}
+	if strings.ContainsAny(cfg.DiskType, " \t\r\n") {
+		return TemplateConfig{}, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: fmt.Sprintf("GCP 模板配置 disk_type 无效：%q", cfg.DiskType)}
+	}
+	rawCacheDiskType := cfg.CacheDiskType
+	cfg.CacheDiskType = strings.TrimSpace(cfg.CacheDiskType)
+	if rawCacheDiskType != "" && cfg.CacheDiskType == "" {
+		return TemplateConfig{}, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "GCP 模板配置 cache_disk_type 不能仅包含空白字符"}
+	}
+	if strings.ContainsAny(cfg.CacheDiskType, " \t\r\n") {
+		return TemplateConfig{}, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: fmt.Sprintf("GCP 模板配置 cache_disk_type 无效：%q", cfg.CacheDiskType)}
 	}
 	zones, err := normalizeZones(cfg.Zones)
 	if err != nil {

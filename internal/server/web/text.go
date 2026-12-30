@@ -465,6 +465,7 @@ const (
 	msgAutoscalingTemplateMode        msgID = "settingsAutoscaling.templateModeUpdated"
 	msgAutoscalingTemplateDeleted     msgID = "settingsAutoscaling.templateDeleted"
 	msgAutoscalingInstanceDraining    msgID = "settingsAutoscaling.instanceDraining"
+	msgAutoscalingCacheDiskDeleting   msgID = "settingsAutoscaling.cacheDiskDeleting"
 	msgAutoscalingActionFailed        msgID = "settingsAutoscaling.actionFailed"
 	msgAutoscalingActionFailedRef     msgID = "settingsAutoscaling.actionFailedRef"
 	msgAutoscalingErrInvalidBool      msgID = "settingsAutoscaling.errInvalidBool"
@@ -482,6 +483,8 @@ const (
 	msgAutoscalingErrExecutorsReq     msgID = "settingsAutoscaling.errExecutorsRequired"
 	msgAutoscalingErrCPUPositive      msgID = "settingsAutoscaling.errCPUPositive"
 	msgAutoscalingErrMemoryPositive   msgID = "settingsAutoscaling.errMemoryPositive"
+	msgAutoscalingErrCacheDiskSize    msgID = "settingsAutoscaling.errCacheDiskSize"
+	msgAutoscalingErrCacheDiskName    msgID = "settingsAutoscaling.errCacheDiskName"
 	msgAutoscalingErrInstanceID       msgID = "settingsAutoscaling.errInstanceID"
 	msgAutoscalingErrIntMin           msgID = "settingsAutoscaling.errIntMin"
 	msgAutoscalingErrNonNeg           msgID = "settingsAutoscaling.errNonNeg"
@@ -611,6 +614,7 @@ const (
 	argEnv           = "env"
 	argFields        = "fields"
 	argInstallations = "installations"
+	argMax           = "max"
 	argMin           = "min"
 	argMode          = "mode"
 	argOp            = "op"
@@ -979,6 +983,7 @@ var messages = map[msgID]msgSpec{
 	msgAutoscalingTemplateMode:        {params: map[string]paramKind{argName: paramString, argMode: paramString}, flash: true},
 	msgAutoscalingTemplateDeleted:     {params: map[string]paramKind{argName: paramString}, flash: true},
 	msgAutoscalingInstanceDraining:    {params: map[string]paramKind{argName: paramString}, flash: true},
+	msgAutoscalingCacheDiskDeleting:   {params: map[string]paramKind{argName: paramString}, flash: true},
 	msgAutoscalingActionFailed:        {params: map[string]paramKind{argReason: paramString}, flash: true},
 	msgAutoscalingActionFailedRef:     {params: map[string]paramKind{argRef: paramString}, flash: true},
 	msgAutoscalingErrInvalidBool:      {flash: true},
@@ -996,6 +1001,8 @@ var messages = map[msgID]msgSpec{
 	msgAutoscalingErrExecutorsReq:     {},
 	msgAutoscalingErrCPUPositive:      {},
 	msgAutoscalingErrMemoryPositive:   {},
+	msgAutoscalingErrCacheDiskSize:    {params: map[string]paramKind{argMin: paramInt, argMax: paramInt}},
+	msgAutoscalingErrCacheDiskName:    {flash: true},
 	msgAutoscalingErrInstanceID:       {flash: true},
 	msgAutoscalingErrIntMin:           {params: map[string]paramKind{argName: paramString, argMin: paramInt}},
 	msgAutoscalingErrNonNeg:           {params: map[string]paramKind{argName: paramString}},

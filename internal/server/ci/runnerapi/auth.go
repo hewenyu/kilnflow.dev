@@ -127,6 +127,11 @@ func (s *Service) enrollCI(ctx context.Context, m *runnerv1.EnrollRequest) (enro
 			if tag.RowsAffected() != 1 {
 				return Reject("注册令牌关联的云实例已失效或已终止，不能继续注册")
 			}
+			if _, qerr = tx.Exec(ctx, `UPDATE cloud_cache_disks
+				SET boot_failures=0, last_used_at=now()
+				WHERE attached_instance_id=$1 AND state IN ('creating','attached')`, *cloudInstanceID); qerr != nil {
+				return qerr
+			}
 			var idleSec, firstIdleSec, maxLifeSec int
 			qerr = tx.QueryRow(ctx, `SELECT t.idle_timeout_seconds, t.first_idle_timeout_seconds, t.max_lifetime_seconds
 				FROM cloud_instances ci JOIN cloud_templates t ON t.id=ci.template_id WHERE ci.id=$1`, *cloudInstanceID).

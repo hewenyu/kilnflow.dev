@@ -12,6 +12,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1706,5 +1708,1141 @@ func TestController_FirstIdleOfflineFallbackReclaim(t *testing.T) {
 	gotAfter, err := h.store.GetInstance(ctx, afterJobAlive.ID)
 	if err != nil || gotAfter.State != InstanceOnline {
 		t.Fatalf("已执行过 job 且仅失联 6m 不应被提前回收，实际 %+v err=%v", gotAfter, err)
+	}
+}
+
+func (h *controllerHarness) addCacheDiskTemplate(provID int64, name string, maxInst int, sizeGB int, provCfg string) *CloudTemplate {
+	h.t.Helper()
+	return h.addTemplate(TemplateInput{
+		ProviderID:              provID,
+		Name:                    name,
+		ScaleMode:               ScaleModeAuto,
+		Platforms:               []string{"linux/amd64"},
+		Executors:               []string{"oci", "host"},
+		CPU:                     4,
+		MemoryBytes:             8 * testGiB,
+		MaxJobs:                 1,
+		Spot:                    true,
+		HourlyCostUSD:           0.20,
+		MaxInstances:            maxInst,
+		IdleTimeoutSeconds:      600,
+		FirstIdleTimeoutSeconds: 300,
+		MaxLifetimeSeconds:      21600,
+		CacheDiskEnabled:        true,
+		CacheDiskSizeGB:         sizeGB,
+		ProviderConfig:          json.RawMessage(provCfg),
+	})
+}
+
+func (h *controllerHarness) seedIdleCacheDisk(provID, tplID int64, name, zone string, sizeGB int, diskType string, lastUsedAt time.Time) *CloudCacheDisk {
+	h.t.Helper()
+	ctx := h.t.Context()
+	ref := fmt.Sprintf("fake://gcp/zones/%s/disks/%s", zone, name)
+	h.fake.SeedDisk(cloud.RemoteDisk{
+		Name:        name,
+		Zone:        zone,
+		ProviderRef: ref,
+		CreatedAt:   lastUsedAt,
+	})
+	var diskID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state, last_used_at, created_at
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,'idle',$8,$8) RETURNING id`,
+		provID, tplID, name, zone, ref, sizeGB, diskType, lastUsedAt).Scan(&diskID); err != nil {
+		h.t.Fatalf("预置 idle 缓存盘失败：%v", err)
+	}
+	disk, err := h.store.GetCacheDisk(ctx, diskID)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return disk
+}
+
+func assertNewCacheDiskSpec(t *testing.T, cd *cloud.CacheDiskAttachment, wantSize int64, wantType string) {
+	t.Helper()
+	if cd == nil || cd.ProviderRef != "" {
+		t.Fatalf("新建盘 CreateSpec.CacheDisk 应非空且 ProviderRef 为空：%+v", cd)
+	}
+	if !strings.HasPrefix(cd.Name, cacheDiskNamePrefix) || len(cd.Name) > maxInstanceNameLen {
+		t.Fatalf("新建盘名称格式异常：%q", cd.Name)
+	}
+	if cd.DeviceName != cloud.DefaultCacheDiskDeviceName || cd.SizeGB != wantSize || cd.DiskType != wantType {
+		t.Fatalf("新建盘规格异常：%+v", cd)
+	}
+}
+
+func assertDiskAttachedTo(t *testing.T, disk *CloudCacheDisk, instID int64, zone, diskType string) {
+	t.Helper()
+	if disk.State != CacheDiskAttached || disk.Zone != zone || disk.ProviderRef == "" || disk.DiskType != diskType {
+		t.Fatalf("盘挂载状态或引用异常：%+v", disk)
+	}
+	if disk.AttachedInstanceID == nil || *disk.AttachedInstanceID != instID {
+		t.Fatalf("盘应绑定实例 %d：%+v", instID, disk)
+	}
+}
+
+func assertReuseCacheDiskSpec(t *testing.T, spec cloud.CreateSpec, wantDisk *CloudCacheDisk) {
+	t.Helper()
+	if spec.CacheDisk == nil || spec.CacheDisk.Name != wantDisk.Name || spec.CacheDisk.ProviderRef != wantDisk.ProviderRef {
+		t.Fatalf("第二次扩容应复用既有盘：spec=%+v", spec)
+	}
+	if spec.CacheDisk.Zone != wantDisk.Zone || !slices.Equal(spec.CandidateZones, []string{wantDisk.Zone}) {
+		t.Fatalf("复用盘应锁定盘所在可用区：spec=%+v", spec)
+	}
+}
+
+func TestController_CacheDiskAtomicCreateUnbindAndReuse(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-cache-reuse", true, 5)
+	// 故意省略 disk_type，验证 GCP 历史配置自动回退为 pd-balanced。
+	tpl := h.addCacheDiskTemplate(prov.ID, "linux-cache-reuse", 3, 60, `{"zones":["us-central1-a"]}`)
+
+	// 第 1 次扩容：无空闲盘 -> 原子新建盘并绑定挂载。
+	job1 := h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	created := h.fake.Created()
+	if len(created) != 1 {
+		t.Fatalf("应创建 1 台实例，实际 %d", len(created))
+	}
+	spec1 := created[0].Spec
+	assertNewCacheDiskSpec(t, spec1.CacheDisk, 60, defaultGCPDiskType)
+
+	inst1, err := h.store.GetInstanceByName(ctx, spec1.Name)
+	if err != nil || inst1.State != InstanceBooting || inst1.CacheDiskID == nil || inst1.CacheDiskName != spec1.CacheDisk.Name {
+		t.Fatalf("首次扩容实例状态异常：%+v err=%v", inst1, err)
+	}
+	disk, err := h.store.GetCacheDisk(ctx, *inst1.CacheDiskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertDiskAttachedTo(t, disk, inst1.ID, "us-central1-a", defaultGCPDiskType)
+
+	// Runner 上线完成任务后空闲退役 -> 销毁 VM，盘保留并解绑回 idle。
+	sr1 := h.enrollSimulatedRunner(spec1, 4, 8, 1)
+	jobs := sr1.acquire()
+	if len(jobs) != 1 || jobs[0].JobId != job1 {
+		t.Fatalf("应领取 job1=%d，实际 %+v", job1, jobs)
+	}
+	sr1.completeSuccess(jobs[0].Ref)
+	sr1.retire("idle")
+	h.Advance(10 * time.Minute)
+	mustReconcile(t, h)
+
+	diskAfter1 := assertDiskStateAndFailures(t, h, disk.ID, CacheDiskIdle, 0)
+	if diskAfter1.AttachedInstanceID != nil || !diskAfter1.LastUsedAt.Equal(h.Now()) {
+		t.Fatalf("上线实例解绑应清空绑定并刷新 last_used_at=%s：%+v", h.Now(), diskAfter1)
+	}
+	if remoteDisks := h.fake.Disks(); len(remoteDisks) != 1 || len(remoteDisks[0].Users) != 0 {
+		t.Fatalf("云端缓存盘应保留且无挂载用户：%+v", remoteDisks)
+	}
+
+	// 第 2 次扩容：复用同一块 idle 盘，不新建盘。
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	created = h.fake.Created()
+	if len(created) != 2 {
+		t.Fatalf("应累计创建 2 台实例，实际 %d", len(created))
+	}
+	spec2 := created[1].Spec
+	assertReuseCacheDiskSpec(t, spec2, disk)
+	inst2, err := h.store.GetInstanceByName(ctx, spec2.Name)
+	if err != nil || inst2.State != InstanceBooting || inst2.CacheDiskID == nil || *inst2.CacheDiskID != disk.ID {
+		t.Fatalf("第二次实例应绑定同一缓存盘：%+v err=%v", inst2, err)
+	}
+	if remoteDisks := h.fake.Disks(); len(remoteDisks) != 1 || len(remoteDisks[0].Users) != 1 {
+		t.Fatalf("复用后云端应仍只有 1 块盘且挂在 VM2 上：%+v", remoteDisks)
+	}
+	allDisks, err := h.store.ListCacheDisks(ctx, true, 10)
+	if err != nil || len(allDisks) != 1 || allDisks[0].State != CacheDiskAttached || allDisks[0].TemplateID != tpl.ID {
+		t.Fatalf("数据库中应只有 1 块 attached 缓存盘：%+v err=%v", allDisks, err)
+	}
+}
+
+func assertIdleDiskUnchanged(t *testing.T, h *controllerHarness, diskID int64, wantLastUsed time.Time) {
+	t.Helper()
+	got, err := h.store.GetCacheDisk(h.t.Context(), diskID)
+	if err != nil || got.State != CacheDiskIdle || got.AttachedInstanceID != nil || got.CooldownUntil != nil {
+		t.Fatalf("缺货回退后盘应保持 idle 且无冷却：%+v err=%v", got, err)
+	}
+	if !got.LastUsedAt.Equal(wantLastUsed) {
+		t.Fatalf("缺货回退绝不能刷新 last_used_at：want=%s got=%s", wantLastUsed, got.LastUsedAt)
+	}
+}
+
+func TestController_CacheDiskZoneStockoutFallbackSingleIntentNoFalseFailure(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-cache-zone-fallback", true, 5)
+	tpl := h.addCacheDiskTemplate(prov.ID, "linux-multi-zone", 4, 80, `{"disk_type":"hyperdisk-balanced","zones":["us-central1-a","us-central1-b"]}`)
+
+	oldUsed := h.Now().Add(-2 * time.Hour)
+	diskA := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-zone-a-11111111", "us-central1-a", 80, "hyperdisk-balanced", oldUsed)
+
+	// A 区 Spot 缺货：放回 idle（不刷 last_used_at），复用同一实例意图行在 B 区原子新建盘成功。
+	h.fake.SetStockoutZones("us-central1-a")
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("跨区回退扩容失败：%v", err)
+	}
+	assertIdleDiskUnchanged(t, h, diskA.ID, oldUsed)
+
+	recentInsts, err := h.store.ListRecentInstances(ctx, 10)
+	if err != nil || len(recentInsts) != 1 {
+		t.Fatalf("跨区回退应复用同一实例意图行，不应制造假失败行：%+v err=%v", recentInsts, err)
+	}
+	inst := recentInsts[0]
+	if inst.State != InstanceBooting || inst.Zone != "us-central1-b" || inst.CacheDiskID == nil || *inst.CacheDiskID == diskA.ID {
+		t.Fatalf("实例应在 B 区启动并挂载新建盘：%+v", inst)
+	}
+	diskB, err := h.store.GetCacheDisk(ctx, *inst.CacheDiskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertDiskAttachedTo(t, diskB, inst.ID, "us-central1-b", "hyperdisk-balanced")
+	if usage, err := h.store.ListMonthlyUsage(ctx, ""); err != nil || len(usage) != 0 {
+		t.Fatalf("跨区回退成功不应产生月度 failures：%+v err=%v", usage, err)
+	}
+	if gotTpl, err := h.store.GetTemplate(ctx, tpl.ID); err != nil || gotTpl.CooldownUntil != nil || gotTpl.LastError != "" {
+		t.Fatalf("跨区回退成功不应触发模板冷却：%+v err=%v", gotTpl, err)
+	}
+
+	// 全区缺货：两个区均缺货时释放已选盘、实例记 failed、计入 1 次失败并触发模板冷却。
+	h.fake.SetStockoutZones("us-central1-a", "us-central1-b")
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if usage, err := h.store.ListMonthlyUsage(ctx, ""); err != nil || len(usage) != 1 || usage[0].Failures != 1 {
+		t.Fatalf("全区缺货应计入 1 次月度失败：%+v err=%v", usage, err)
+	}
+	if gotTpl, err := h.store.GetTemplate(ctx, tpl.ID); err != nil || gotTpl.CooldownUntil == nil {
+		t.Fatalf("全区缺货后模板应进入冷却期：%+v err=%v", gotTpl, err)
+	}
+	assertIdleDiskUnchanged(t, h, diskA.ID, oldUsed)
+}
+
+func TestController_CacheDiskInUseCooldownAndNotFoundFallback(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-cache-races", true, 5)
+	tpl := h.addCacheDiskTemplate(prov.ID, "linux-races", 5, 60, `{"zones":["us-central1-a"]}`)
+
+	// 场景 1：ErrDiskInUse -> 放回 idle + 15s 短冷却、不惩罚模板冷却，换 request_id 无缝建新盘成功。
+	oldUsed := h.Now().Add(-time.Hour)
+	busyDisk := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-busy-11111111", "us-central1-a", 60, defaultGCPDiskType, oldUsed)
+	h.fake.SetBusyDisks(busyDisk.Name)
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ErrDiskInUse 回退扩容失败：%v", err)
+	}
+	gotBusy, err := h.store.GetCacheDisk(ctx, busyDisk.ID)
+	if err != nil || gotBusy.State != CacheDiskIdle || gotBusy.CooldownUntil == nil || !gotBusy.CooldownUntil.Equal(h.Now().Add(diskInUseCooldown)) {
+		t.Fatalf("占用盘应放回 idle 并设置 15s 短冷却：%+v err=%v", gotBusy, err)
+	}
+	if !gotBusy.LastUsedAt.Equal(oldUsed) {
+		t.Fatalf("ErrDiskInUse 回退不应刷新 last_used_at：want=%s got=%s", oldUsed, gotBusy.LastUsedAt)
+	}
+	gotTpl, err := h.store.GetTemplate(ctx, tpl.ID)
+	if err != nil || gotTpl.CooldownUntil != nil {
+		t.Fatalf("ErrDiskInUse 不应让模板进入冷却期：%+v err=%v", gotTpl, err)
+	}
+	recent, err := h.store.ListRecentInstances(ctx, 10)
+	if err != nil || len(recent) != 1 || recent[0].State != InstanceBooting || recent[0].CacheDiskID == nil || *recent[0].CacheDiskID == busyDisk.ID {
+		t.Fatalf("应复用唯一实例行并无缝建新盘成功：%+v err=%v", recent, err)
+	}
+
+	// 场景 2：云端盘被手工删除（ErrNotFound）-> 原子标 deleted 并无缝建新盘成功。
+	goneDisk := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-gone-22222222", "us-central1-a", 60, defaultGCPDiskType, h.Now())
+	h.fake.RemoveDisk(goneDisk.Name)
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ErrNotFound 回退扩容失败：%v", err)
+	}
+	gotGone, err := h.store.GetCacheDisk(ctx, goneDisk.ID)
+	if err != nil || gotGone.State != CacheDiskDeleted || gotGone.AttachedInstanceID != nil || gotGone.DeletedAt == nil {
+		t.Fatalf("云端 404 的盘应立即标为 deleted 终态：%+v err=%v", gotGone, err)
+	}
+	gotTpl, _ = h.store.GetTemplate(ctx, tpl.ID)
+	if gotTpl.CooldownUntil != nil {
+		t.Fatalf("ErrNotFound 回退建新盘成功不应触发模板冷却：%+v", gotTpl)
+	}
+	if len(h.fake.Created()) != 2 {
+		t.Fatalf("两次回退均应成功创建实例，实际 %d", len(h.fake.Created()))
+	}
+
+	// 场景 3：连续多块盘全部 ErrDiskInUse 耗尽重试上限 -> 实例失败但绝不惩罚模板冷却。
+	tplExhaust := h.addCacheDiskTemplate(prov.ID, "linux-busy-exhaust", 5, 60, `{"zones":["us-central1-a"]}`)
+	var busyNames []string
+	for i := range 5 {
+		d := h.seedIdleCacheDisk(prov.ID, tplExhaust.ID, fmt.Sprintf("kiln-cache-exhaust-%08d", i), "us-central1-a", 60, defaultGCPDiskType, h.Now().Add(time.Duration(i)*time.Second))
+		busyNames = append(busyNames, d.Name)
+	}
+	h.fake.SetBusyDisks(busyNames...)
+	// 停用前一个模板，确保新 job 命中 tplExhaust。
+	if err := h.store.SetTemplateScaleMode(ctx, tpl.ID, ScaleModeOff); err != nil {
+		t.Fatal(err)
+	}
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotExhaustTpl, err := h.store.GetTemplate(ctx, tplExhaust.ID)
+	if err != nil || gotExhaustTpl.CooldownUntil != nil {
+		t.Fatalf("ErrDiskInUse 重试耗尽绝不能惩罚模板进入冷却期：%+v err=%v", gotExhaustTpl, err)
+	}
+}
+
+func mustReconcile(t *testing.T, h *controllerHarness) {
+	t.Helper()
+	if err := h.ctrl.ReconcileOnce(h.t.Context()); err != nil {
+		t.Fatalf("ReconcileOnce：%v", err)
+	}
+}
+
+func assertDiskStateAndFailures(t *testing.T, h *controllerHarness, diskID int64, wantState CacheDiskState, wantFailures int) *CloudCacheDisk {
+	t.Helper()
+	got, err := h.store.GetCacheDisk(h.t.Context(), diskID)
+	if err != nil || got.State != wantState || got.BootFailures != wantFailures {
+		t.Fatalf("盘 %d 期望 state=%s failures=%d，实际 %+v err=%v", diskID, wantState, wantFailures, got, err)
+	}
+	return got
+}
+
+func TestController_CacheDiskToxicCircuitBreakerAndEnrollReset(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-toxic", true, 5)
+	h.addCacheDiskTemplate(prov.ID, "linux-toxic", 2, 60, `{"zones":["us-central1-a"]}`)
+
+	// 第 1 台 VM 原子建盘，但不 Enroll，直接 boot_timeout -> boot_failures=1，同轮由第 2 台 VM 复用。
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	spec1 := h.fake.Created()[0].Spec
+	disk, err := h.store.GetCacheDiskByName(ctx, spec1.CacheDisk.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origLastUsed := disk.LastUsedAt
+
+	h.Advance(13 * time.Minute)
+	mustReconcile(t, h)
+	created := h.fake.Created()
+	if len(created) != 2 || created[1].Spec.CacheDisk == nil || created[1].Spec.CacheDisk.Name != disk.Name {
+		t.Fatalf("第 1 次 boot_timeout 后盘仍健康，应立即被第 2 台 VM 复用：%+v", created)
+	}
+	got1 := assertDiskStateAndFailures(t, h, disk.ID, CacheDiskAttached, 1)
+	if !got1.LastUsedAt.Equal(origLastUsed) {
+		t.Fatalf("未上线 boot_timeout 不应刷新 last_used_at：orig=%s got=%s", origLastUsed, got1.LastUsedAt)
+	}
+
+	// 第 2 台 VM 成功 Enroll -> 立即清零 boot_failures=0；随后退役解绑回 idle。
+	sr2 := h.enrollSimulatedRunner(created[1].Spec, 4, 8, 1)
+	assertDiskStateAndFailures(t, h, disk.ID, CacheDiskAttached, 0)
+	jobs := sr2.acquire()
+	if len(jobs) != 1 {
+		t.Fatalf("应领到 1 个 job，实际 %d", len(jobs))
+	}
+	sr2.completeSuccess(jobs[0].Ref)
+	sr2.retire("idle")
+	h.Advance(1 * time.Minute)
+	mustReconcile(t, h)
+	assertDiskStateAndFailures(t, h, disk.ID, CacheDiskIdle, 0)
+
+	// 连续 2 次 boot_timeout（中间无 Enroll）：触发毒盘熔断 -> deleting -> DeleteDisk -> deleted。
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	h.Advance(13 * time.Minute)
+	mustReconcile(t, h)
+	if err := h.store.SetGlobalEnabled(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	inst4, err := h.store.GetInstanceByName(ctx, h.fake.Created()[3].Spec.Name)
+	if err != nil || inst4.CacheDiskID == nil || *inst4.CacheDiskID != disk.ID {
+		t.Fatalf("第 4 台 VM 应复用同一块盘：%+v err=%v", inst4, err)
+	}
+	h.exec(`UPDATE cloud_instances SET created_at = $2 WHERE id=$1`, inst4.ID, h.Now().Add(-15*time.Minute))
+	mustReconcile(t, h)
+	melted := assertDiskStateAndFailures(t, h, disk.ID, CacheDiskDeleted, ToxicCacheDiskBootFailureThreshold)
+	if melted.DeletedAt == nil || len(h.fake.Disks()) != 0 {
+		t.Fatalf("毒盘应在云端彻底删除并记录 deleted_at：disk=%+v remote=%+v", melted, h.fake.Disks())
+	}
+}
+
+func TestController_CacheDiskPolicyEvictionAndCap(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	prov := h.addProvider("gcp-policy", true, 10)
+	tpl := h.addCacheDiskTemplate(prov.ID, "linux-policy", 2, 60, `{"disk_type":"pd-balanced","zones":["us-central1-a","us-central1-b"]}`)
+	now := h.Now()
+
+	// 1. 超过 max_instances=2：1 块 attached + 3 块 idle -> 绝不动 attached，按 last_used_at ASC 淘汰最老的 2 块 idle，保留最新 1 块 idle。
+	attInst, _, _, err := h.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "vm-hold-disk", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.fake.SeedInstance(cloud.RemoteInstance{Name: "vm-hold-disk", Zone: "us-central1-a"})
+	if err := h.store.MarkInstanceBooting(ctx, attInst.ID, "us-central1-a", "fake://gcp/zones/us-central1-a/instances/vm-hold-disk"); err != nil {
+		t.Fatal(err)
+	}
+	attDisk, err := h.store.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, InstanceID: attInst.ID, Name: "kiln-cache-att-00000001", SizeGB: 60, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.fake.SeedDisk(cloud.RemoteDisk{
+		Name: attDisk.Name, Zone: "us-central1-a",
+		Users: []string{"fake://gcp/zones/us-central1-a/instances/vm-hold-disk"},
+	})
+	if err := h.store.ConfirmCacheDiskAttached(ctx, attDisk.ID, "us-central1-a", "fake://gcp/zones/us-central1-a/disks/"+attDisk.Name); err != nil {
+		t.Fatal(err)
+	}
+
+	dOld1 := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-old1-00000001", "us-central1-a", 60, "pd-balanced", now.Add(-3*time.Hour))
+	dOld2 := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-old2-00000002", "us-central1-b", 60, "pd-balanced", now.Add(-2*time.Hour))
+	dKeep := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-keep-00000003", "us-central1-a", 60, "pd-balanced", now.Add(-1*time.Hour))
+
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{dOld1.ID, dOld2.ID} {
+		got, err := h.store.GetCacheDisk(ctx, id)
+		if err != nil || got.State != CacheDiskDeleted {
+			t.Fatalf("超上限最老 idle 盘 %d 应已被删为 deleted：%+v err=%v", id, got, err)
+		}
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, dKeep.ID); got.State != CacheDiskIdle {
+		t.Fatalf("最新 idle 盘应保留：%+v", got)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, attDisk.ID); got.State != CacheDiskAttached {
+		t.Fatalf("attached 盘绝不可被上限裁剪误伤：%+v", got)
+	}
+
+	// 2. 移除 zone -> 不在模板 zones 内的 idle 盘淘汰，在 zones 内的保留。
+	dZoneB := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-zoneb-00000004", "us-central1-b", 60, "pd-balanced", now)
+	updateTpl := func(mutate func(*TemplateInput)) {
+		t.Helper()
+		in := TemplateInput{
+			ProviderID: prov.ID, Name: tpl.Name, ScaleMode: tpl.ScaleMode,
+			Platforms: tpl.Platforms, Executors: tpl.Executors, CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes,
+			MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: 5,
+			CacheDiskEnabled: true, CacheDiskSizeGB: 60,
+			ProviderConfig: json.RawMessage(`{"disk_type":"pd-balanced","zones":["us-central1-a","us-central1-b"]}`),
+		}
+		mutate(&in)
+		updated, err := h.store.UpdateTemplate(ctx, tpl.ID, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl = updated
+	}
+	updateTpl(func(in *TemplateInput) {
+		in.ProviderConfig = json.RawMessage(`{"disk_type":"pd-balanced","zones":["us-central1-b"]}`)
+	})
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, dKeep.ID); got.State != CacheDiskDeleted {
+		t.Fatalf("移出 zone 的 idle 盘应被删除：%+v", got)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, dZoneB.ID); got.State != CacheDiskIdle {
+		t.Fatalf("仍在模板 zone 内的 idle 盘应保留：%+v", got)
+	}
+
+	// 3. 改 cache_disk_type -> 盘型不匹配的 idle 盘淘汰。
+	updateTpl(func(in *TemplateInput) {
+		in.ProviderConfig = json.RawMessage(`{"disk_type":"pd-balanced","cache_disk_type":"pd-ssd","zones":["us-central1-b"]}`)
+	})
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, dZoneB.ID); got.State != CacheDiskDeleted {
+		t.Fatalf("盘型不匹配的 idle 盘应被删除：%+v", got)
+	}
+
+	// 4. 改 cache_disk_size_gb -> 容量不匹配的 idle 盘淘汰。
+	dSSD := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-ssd-00000005", "us-central1-b", 60, "pd-ssd", now)
+	updateTpl(func(in *TemplateInput) {
+		in.CacheDiskSizeGB = 120
+		in.ProviderConfig = json.RawMessage(`{"disk_type":"pd-balanced","cache_disk_type":"pd-ssd","zones":["us-central1-b"]}`)
+	})
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, dSSD.ID); got.State != CacheDiskDeleted {
+		t.Fatalf("容量变更后旧 idle 盘应被删除：%+v", got)
+	}
+
+	// 5. 关闭 cache_disk_enabled -> 所有 idle 盘淘汰，且在用 VM 销毁解绑时也因不兼容直接转 deleting 并被删除。
+	d120 := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-120-00000006", "us-central1-b", 120, "pd-ssd", now)
+	updateTpl(func(in *TemplateInput) {
+		in.CacheDiskEnabled = false
+		in.CacheDiskSizeGB = 0
+		in.ProviderConfig = json.RawMessage(`{"disk_type":"pd-balanced","zones":["us-central1-b"]}`)
+	})
+	if err := h.store.DrainInstanceAndRunner(ctx, attInst.ID, "idle"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, d120.ID); got.State != CacheDiskDeleted {
+		t.Fatalf("关闭缓存盘后 idle 盘应被删除：%+v", got)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, attDisk.ID); got.State != CacheDiskDeleted {
+		t.Fatalf("关闭缓存盘后原挂载盘在 VM 销毁时应直接转 deleting 并被删除：%+v", got)
+	}
+	if len(h.fake.Disks()) != 0 {
+		t.Fatalf("云端应无任何残留磁盘：%+v", h.fake.Disks())
+	}
+}
+
+func TestController_ReclaimDisksRetryAndMissingRefBackfill(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	prov := h.addProvider("gcp-del-retry", true, 5)
+	tpl := h.addCacheDiskTemplate(prov.ID, "linux-del-retry", 3, 60, `{"zones":["us-central1-a"]}`)
+
+	// 1. DeleteDisk 遇 ErrDiskInUse / 瞬态错：保持 deleting、记录 last_error，下轮重试成功。
+	dBusy := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-delbusy-00000001", "us-central1-a", 60, defaultGCPDiskType, h.Now())
+	if err := h.store.MarkCacheDiskDeleting(ctx, dBusy.ID, "管理员手动删除"); err != nil {
+		t.Fatal(err)
+	}
+	h.fake.SetBusyDisks(dBusy.Name)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotBusy, err := h.store.GetCacheDisk(ctx, dBusy.ID)
+	if err != nil || gotBusy.State != CacheDiskDeleting || !strings.Contains(gotBusy.LastError, string(cloud.ErrDiskInUse)) {
+		t.Fatalf("ErrDiskInUse 应保持 deleting 并更新 last_error：%+v err=%v", gotBusy, err)
+	}
+	h.fake.SetBusyDisks()
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, dBusy.ID); got.State != CacheDiskDeleted {
+		t.Fatalf("解除占用后下轮应删除成功：%+v", got)
+	}
+
+	// 2. deleting 盘缺少 zone/provider_ref：通过 ListDisks 反查补全并删除；云端不存在的直接标 deleted。
+	var idWithRemote, idMissingRemote int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state
+	) VALUES ($1,$2,'kiln-cache-noref-found','','',60,'pd-balanced','deleting') RETURNING id`, prov.ID, tpl.ID).Scan(&idWithRemote); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state
+	) VALUES ($1,$2,'kiln-cache-noref-gone','','',60,'pd-balanced','deleting') RETURNING id`, prov.ID, tpl.ID).Scan(&idMissingRemote); err != nil {
+		t.Fatal(err)
+	}
+	h.fake.SeedDisk(cloud.RemoteDisk{Name: "kiln-cache-noref-found", Zone: "us-central1-a"})
+
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, idWithRemote); got.State != CacheDiskDeleted || got.Zone != "us-central1-a" || got.ProviderRef == "" {
+		t.Fatalf("缺引用盘应经 ListDisks 反查补全并删除：%+v", got)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, idMissingRemote); got.State != CacheDiskDeleted {
+		t.Fatalf("云端不存在的缺引用 deleting 盘应等价 404 标为 deleted：%+v", got)
+	}
+	if len(h.fake.Disks()) != 0 {
+		t.Fatalf("远端缓存盘应已清空，残留 %+v", h.fake.Disks())
+	}
+}
+
+func TestController_RetentionExpiresIdleDiskAndWakesController(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t, func(cfg *ControllerConfig) {
+		cfg.Interval = time.Hour
+	})
+	ctx := t.Context()
+
+	prov := h.addProvider("gcp-ret-disk", true, 5)
+	tpl := h.addCacheDiskTemplate(prov.ID, "linux-ret-disk", 3, 60, `{"zones":["us-central1-a"]}`)
+
+	expiredDisk := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-expired-00000001", "us-central1-a", 60, defaultGCPDiskType, time.Now().Add(-13*time.Hour))
+	freshDisk := h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-fresh-00000002", "us-central1-a", 60, defaultGCPDiskType, time.Now())
+
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ctrl.Run(runCtx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	collector := retention.New(retention.Config{Retention: 12 * time.Hour}, retention.Deps{
+		DB:   h.db,
+		CAS:  h.cas,
+		Logs: h.logs,
+		Log:  slog.New(slog.DiscardHandler),
+		Purgers: []retention.Purger{
+			purgerFunc(func(ctx context.Context, cutoff time.Time) (map[string]int64, error) {
+				res, err := h.store.Purge(ctx, cutoff)
+				if res["cloud_cache_disks_expired"] > 0 {
+					h.hub.All()
+				}
+				return res, err
+			}),
+		},
+	})
+	res, err := collector.Collect(ctx)
+	if err != nil {
+		t.Fatalf("retention.Collect：%v", err)
+	}
+	if res.Domains["cloud_cache_disks_expired"] != 1 {
+		t.Fatalf("retention 应标记 1 块过期缓存盘，实际 %+v", res.Domains)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, err := h.store.GetCacheDisk(ctx, expiredDisk.ID)
+		if err == nil && got.State == CacheDiskDeleted {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("唤醒后控制器未在 5s 内删除过期缓存盘：%+v err=%v", got, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if gotFresh, _ := h.store.GetCacheDisk(ctx, freshDisk.ID); gotFresh.State != CacheDiskIdle {
+		t.Fatalf("未过期的 idle 盘不应被删除：%+v", gotFresh)
+	}
+	if disks := h.fake.Disks(); len(disks) != 1 || disks[0].Name != freshDisk.Name {
+		t.Fatalf("云端应仅保留未过期盘 %s，实际 %+v", freshDisk.Name, disks)
+	}
+}
+
+type purgerFunc func(ctx context.Context, cutoff time.Time) (map[string]int64, error)
+
+func (f purgerFunc) Purge(ctx context.Context, cutoff time.Time) (map[string]int64, error) {
+	return f(ctx, cutoff)
+}
+
+func TestController_OrphanCacheDiskReconciliation(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	prov := h.addProvider("gcp-orphan-disk", true, 5)
+	tpl := h.addCacheDiskTemplate(prov.ID, "linux-orphan-disk", 3, 60, `{"zones":["us-central1-a"]}`)
+	now := h.Now()
+
+	// 在册非终态盘：绝不清理。
+	h.seedIdleCacheDisk(prov.ID, tpl.ID, "kiln-cache-tracked-00000001", "us-central1-a", 60, defaultGCPDiskType, now.Add(-10*time.Minute))
+	// 其余 4 块远端盘不在 DB 非终态集合中：
+	h.fake.SeedDisks(
+		cloud.RemoteDisk{
+			Name:      "kiln-cache-orphan-stale",
+			Zone:      "us-central1-a",
+			CreatedAt: now.Add(-5 * time.Minute),
+		},
+		cloud.RemoteDisk{
+			Name:      "kiln-cache-orphan-in-use",
+			Zone:      "us-central1-a",
+			Users:     []string{"fake://gcp/zones/us-central1-a/instances/vm-using"},
+			CreatedAt: now.Add(-10 * time.Minute),
+		},
+		cloud.RemoteDisk{
+			Name:      "kiln-cache-orphan-fresh",
+			Zone:      "us-central1-a",
+			CreatedAt: now.Add(-30 * time.Second),
+		},
+		cloud.RemoteDisk{
+			Name:      "kiln-cache-other-cluster",
+			Zone:      "us-central1-a",
+			CreatedAt: now.Add(-10 * time.Minute),
+			Labels:    map[string]string{"managed-by": "kiln", "kiln-cluster": "other", "kiln-disk-role": "cache"},
+		},
+	)
+
+	if err := h.ctrl.ReconcileOrphansOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	remaining := map[string]bool{}
+	for _, d := range h.fake.Disks() {
+		remaining[d.Name] = true
+	}
+	if remaining["kiln-cache-orphan-stale"] {
+		t.Fatal("超过宽限期且无用户的孤儿缓存盘应被清理")
+	}
+	for _, keep := range []string{"kiln-cache-tracked-00000001", "kiln-cache-orphan-in-use", "kiln-cache-orphan-fresh", "kiln-cache-other-cluster"} {
+		if !remaining[keep] {
+			t.Errorf("盘 %s 不应被清理，当前存活 %+v", keep, remaining)
+		}
+	}
+
+	// 推进时钟越过 OrphanInterval 与 OrphanGrace：新生孤儿盘现应被周期对账清理，挂机盘仍被跳过。
+	h.Advance(6 * time.Minute)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	remaining = map[string]bool{}
+	for _, d := range h.fake.Disks() {
+		remaining[d.Name] = true
+	}
+	if remaining["kiln-cache-orphan-fresh"] {
+		t.Fatal("宽限期过后孤儿盘 kiln-cache-orphan-fresh 应被清理")
+	}
+	for _, keep := range []string{"kiln-cache-tracked-00000001", "kiln-cache-orphan-in-use", "kiln-cache-other-cluster"} {
+		if !remaining[keep] {
+			t.Errorf("盘 %s 仍应保留，当前存活 %+v", keep, remaining)
+		}
+	}
+	for _, del := range h.fake.DeletedDisks() {
+		if del.Name == "kiln-cache-orphan-in-use" || del.Name == "kiln-cache-tracked-00000001" || del.Name == "kiln-cache-other-cluster" {
+			t.Fatalf("不应向保留盘发起 DeleteDisk 请求：%+v", del)
+		}
+	}
+}
+
+type transientCreateMode int
+
+const (
+	transientNormal transientCreateMode = iota
+	transientLostBothVMAndDisk
+	transientLostOnlyDiskCreated
+	transientNothingCreated
+)
+
+type cacheDiskFaultDriver struct {
+	base *fakecloud.Provider
+	mu   sync.Mutex
+	mode transientCreateMode
+}
+
+func (d *cacheDiskFaultDriver) setMode(m transientCreateMode) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.mode = m
+}
+
+func (d *cacheDiskFaultDriver) Kind() cloud.Kind { return cloud.KindGCP }
+func (d *cacheDiskFaultDriver) ValidateProviderConfig(_, _ []byte) (string, error) {
+	return "hint", nil
+}
+func (d *cacheDiskFaultDriver) ValidateTemplateConfig(_ []byte) error    { return nil }
+func (d *cacheDiskFaultDriver) Open(_, _ []byte) (cloud.Provider, error) { return d, nil }
+func (d *cacheDiskFaultDriver) TestConnection(ctx context.Context) error {
+	return d.base.TestConnection(ctx)
+}
+
+func (d *cacheDiskFaultDriver) CreateInstance(ctx context.Context, spec cloud.CreateSpec) (cloud.CreateResult, error) {
+	d.mu.Lock()
+	mode := d.mode
+	d.mu.Unlock()
+
+	switch mode {
+	case transientLostBothVMAndDisk:
+		if _, err := d.base.CreateInstance(ctx, spec); err != nil {
+			return cloud.CreateResult{}, err
+		}
+		return cloud.CreateResult{}, &cloud.CloudError{Kind: cloud.ErrTransient, Message: "response EOF after VM+disk create"}
+	case transientLostOnlyDiskCreated:
+		if spec.CacheDisk != nil {
+			zone := "us-central1-a"
+			if len(spec.CandidateZones) > 0 {
+				zone = spec.CandidateZones[0]
+			}
+			d.base.SeedDisk(cloud.RemoteDisk{
+				Name: spec.CacheDisk.Name,
+				Zone: zone,
+			})
+		}
+		return cloud.CreateResult{}, &cloud.CloudError{Kind: cloud.ErrTransient, Message: "timeout after partial disk creation"}
+	case transientNothingCreated:
+		return cloud.CreateResult{}, &cloud.CloudError{Kind: cloud.ErrTransient, Message: "network timeout before create"}
+	default:
+		return d.base.CreateInstance(ctx, spec)
+	}
+}
+
+func (d *cacheDiskFaultDriver) DeleteInstance(ctx context.Context, spec cloud.DeleteSpec) error {
+	return d.base.DeleteInstance(ctx, spec)
+}
+
+func (d *cacheDiskFaultDriver) ListInstances(ctx context.Context, filter cloud.ListFilter) ([]cloud.RemoteInstance, error) {
+	return d.base.ListInstances(ctx, filter)
+}
+
+func (d *cacheDiskFaultDriver) DeleteDisk(ctx context.Context, spec cloud.DeleteDiskSpec) error {
+	return d.base.DeleteDisk(ctx, spec)
+}
+
+func (d *cacheDiskFaultDriver) ListDisks(ctx context.Context, filter cloud.ListFilter) ([]cloud.RemoteDisk, error) {
+	return d.base.ListDisks(ctx, filter)
+}
+
+var (
+	_ cloud.Provider          = (*cacheDiskFaultDriver)(nil)
+	_ cloud.CacheDiskProvider = (*cacheDiskFaultDriver)(nil)
+)
+
+func newFaultControllerHarness(t *testing.T) (*controllerHarness, *cacheDiskFaultDriver) {
+	t.Helper()
+	h := newControllerHarness(t)
+	faultDrv := &cacheDiskFaultDriver{base: h.fake}
+	h.ctrl = NewController(ControllerConfig{
+		Interval:           30 * time.Second,
+		OrphanInterval:     5 * time.Minute,
+		BootTimeout:        12 * time.Minute,
+		StockoutCooldown:   2 * time.Minute,
+		GlobalMaxInstances: 10,
+		PublicURL:          "https://ci.example.com",
+		ClusterTag:         "kiln",
+		OrphanGrace:        2 * time.Minute,
+		Now:                h.Now,
+	}, ControllerDeps{
+		DB:       h.db,
+		Store:    h.store,
+		Registry: cloud.NewRegistry(faultDrv),
+		Hub:      h.hub,
+		Log:      slog.New(slog.DiscardHandler),
+	})
+	return h, faultDrv
+}
+
+func TestController_CacheDiskTransientAdoptionAndPartialCreate(t *testing.T) {
+	t.Parallel()
+	h, faultDrv := newFaultControllerHarness(t)
+	ctx := t.Context()
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov := h.addProvider("gcp-transient-disk", true, 10)
+	h.addCacheDiskTemplate(prov.ID, "linux-transient", 5, 60, `{"zones":["us-central1-a"]}`)
+
+	// 场景 1：CreateInstance 瞬态超时但云端已建出 VM 与盘 -> 反查认领 VM 并经 ListDisks 补全盘引用确认 attached。
+	faultDrv.setMode(transientLostBothVMAndDisk)
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	active, err := h.store.ListActiveInstances(ctx)
+	if err != nil || len(active) != 1 || active[0].State != InstanceBooting || active[0].Zone != "us-central1-a" || active[0].CacheDiskID == nil {
+		t.Fatalf("应认领远端已建出的 VM：%+v err=%v", active, err)
+	}
+	adoptedDisk, err := h.store.GetCacheDisk(ctx, *active[0].CacheDiskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertDiskAttachedTo(t, adoptedDisk, active[0].ID, "us-central1-a", defaultGCPDiskType)
+
+	// 场景 2：CreateInstance 瞬态超时且仅建出云盘（无 VM）-> DetachCacheDiskForDeleting -> 下轮删云盘进入 deleted。
+	faultDrv.setMode(transientLostOnlyDiskCreated)
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+	mustReconcile(t, h)
+	deletingDisks, err := h.store.ListDeletingCacheDisks(ctx)
+	if err != nil || len(deletingDisks) != 1 || deletingDisks[0].Zone != "us-central1-a" || deletingDisks[0].ProviderRef == "" {
+		t.Fatalf("仅建出盘的瞬态超时应转为 deleting 并补全引用：%+v err=%v", deletingDisks, err)
+	}
+	partialDiskID := deletingDisks[0].ID
+
+	// 场景 3：CreateInstance 瞬态超时且云端无 VM 也无盘 -> MarkCacheDiskFailed（failed 终态）。
+	faultDrv.setMode(transientNothingCreated)
+	h.Advance(2 * time.Minute)
+	mustReconcile(t, h)
+	if got, _ := h.store.GetCacheDisk(ctx, partialDiskID); got.State != CacheDiskDeleted {
+		t.Fatalf("partialDisk 应在下轮 reclaimDisks 被删除为 deleted：%+v", got)
+	}
+	allDisks, err := h.store.ListCacheDisks(ctx, true, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(allDisks, func(d CloudCacheDisk) bool { return d.State == CacheDiskFailed && d.DeletedAt != nil }) {
+		t.Fatalf("云端无盘的瞬态失败应记为 failed 终态：%+v", allDisks)
+	}
+}
+
+func TestController_CacheDiskCrashRecoveryReclaim(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	prov := h.addProvider("gcp-crash-rec", true, 10)
+	tpl := h.addCacheDiskTemplate(prov.ID, "linux-crash", 5, 60, `{"zones":["us-central1-a"]}`)
+
+	// 1. 进程在 CreateInstance 后、写库前崩溃（inst.Zone=="" 且盘为 creating），超时回收必须反查删 VM 与删盘。
+	crashInst, _, _, err := h.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "vm-crashed-before-db", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crashDisk, err := h.store.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, InstanceID: crashInst.ID,
+		Name: "kiln-cache-crashed-00000001", SizeGB: 60, DiskType: defaultGCPDiskType,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crashVMRef := "fake://gcp/zones/us-central1-a/instances/vm-crashed-before-db"
+	h.fake.SeedInstance(cloud.RemoteInstance{Name: crashInst.Name, Zone: "us-central1-a", ProviderRef: crashVMRef})
+	h.fake.SeedDisk(cloud.RemoteDisk{Name: crashDisk.Name, Zone: "us-central1-a", Users: []string{crashVMRef}})
+	h.exec(`UPDATE cloud_instances SET created_at = $2 WHERE id=$1`, crashInst.ID, h.Now().Add(-15*time.Minute))
+
+	// 2. 两块挂在已终态实例上的孤立 creating 盘：一块云端存在（转 deleting -> deleted），一块云端不存在（转 failed）。
+	seedOrphanCreating := func(vmName, diskName string, seedRemote bool) *CloudCacheDisk {
+		t.Helper()
+		inst, _, _, err := h.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+			ProviderID: prov.ID, TemplateID: tpl.ID, Name: vmName, Spot: true, TriggerReason: TriggerMissing,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.store.MarkInstanceFailedAt(ctx, inst.ID, reasonCreateFailed, "crash", h.Now()); err != nil {
+			t.Fatal(err)
+		}
+		d, err := h.store.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+			ProviderID: prov.ID, TemplateID: tpl.ID, InstanceID: inst.ID,
+			Name: diskName, SizeGB: 60, DiskType: defaultGCPDiskType,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seedRemote {
+			h.fake.SeedDisk(cloud.RemoteDisk{Name: diskName, Zone: "us-central1-a"})
+		}
+		return d
+	}
+	orphanExists := seedOrphanCreating("vm-term-orphan-exists", "kiln-cache-orphan-creating-1", true)
+	orphanMissing := seedOrphanCreating("vm-term-orphan-missing", "kiln-cache-orphan-creating-2", false)
+
+	mustReconcile(t, h)
+	if len(h.fake.Instances()) != 0 {
+		t.Fatalf("无 zone 的崩溃实例必须经反查删除，残留 %+v", h.fake.Instances())
+	}
+	if got, _ := h.store.GetInstance(ctx, crashInst.ID); got.State != InstanceTerminated || got.Zone != "us-central1-a" {
+		t.Fatalf("崩溃实例应补全 zone 并终结：%+v", got)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, crashDisk.ID); got.State != CacheDiskDeleted {
+		t.Fatalf("崩溃实例的 creating 盘在云端存在，应在同轮删为 deleted：%+v", got)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, orphanExists.ID); got.State != CacheDiskDeleted {
+		t.Fatalf("已终态实例的云端存在孤立 creating 盘应删为 deleted：%+v", got)
+	}
+	if got, _ := h.store.GetCacheDisk(ctx, orphanMissing.ID); got.State != CacheDiskFailed || got.DeletedAt == nil {
+		t.Fatalf("已终态实例的云端不存在孤立 creating 盘应标为 failed：%+v", got)
+	}
+}
+
+func TestParseTemplateCacheConfigAndDiskNaming(t *testing.T) {
+	t.Parallel()
+	cfg1 := parseTemplateCacheConfig("gcp", json.RawMessage(`{"zones":[" us-central1-a ","us-central1-a","us-central1-b"]}`))
+	if cfg1.diskType != defaultGCPDiskType || !slices.Equal(cfg1.zones, []string{"us-central1-a", "us-central1-b"}) {
+		t.Fatalf("GCP 历史空 disk_type 应回退 pd-balanced 且去重 zones：%+v", cfg1)
+	}
+	cfg2 := parseTemplateCacheConfig("gcp", json.RawMessage(`{"disk_type":"hyperdisk-balanced","zones":["us-central1-a"]}`))
+	if cfg2.diskType != "hyperdisk-balanced" {
+		t.Fatalf("未填 cache_disk_type 时应继承 disk_type：%+v", cfg2)
+	}
+	cfg3 := parseTemplateCacheConfig("gcp", json.RawMessage(`{"disk_type":"pd-balanced","cache_disk_type":"pd-ssd","zones":["us-central1-a"]}`))
+	if cfg3.diskType != "pd-ssd" {
+		t.Fatalf("显式 cache_disk_type 应覆盖 disk_type：%+v", cfg3)
+	}
+	cfg4 := parseTemplateCacheConfig("other", json.RawMessage(`{"zones":["z1"]}`))
+	if cfg4.diskType != "" {
+		t.Fatalf("非 GCP 驱动空 disk_type 不应套用 GCP 默认值：%+v", cfg4)
+	}
+
+	for _, tplName := range []string{
+		"Linux_C4A_Spot",
+		strings.Repeat("very-long-template-name-", 5),
+		"---中文---",
+	} {
+		got := generateCacheDiskName(tplName)
+		if !strings.HasPrefix(got, cacheDiskNamePrefix) || len(got) > maxInstanceNameLen {
+			t.Fatalf("generateCacheDiskName(%q) = %q（len=%d）不符合前缀或 63 字节上限", tplName, got, len(got))
+		}
+	}
+}
+
+type multiProjectFakeDriver struct {
+	providers map[string]*fakecloud.Provider
+}
+
+func (d *multiProjectFakeDriver) Kind() cloud.Kind { return cloud.KindGCP }
+func (d *multiProjectFakeDriver) ValidateProviderConfig(_, _ []byte) (string, error) {
+	return "hint", nil
+}
+func (d *multiProjectFakeDriver) ValidateTemplateConfig(_ []byte) error { return nil }
+
+func (d *multiProjectFakeDriver) Open(cfgJSON, _ []byte) (cloud.Provider, error) {
+	var cfg struct {
+		ProjectID string `json:"project_id"`
+	}
+	if err := json.Unmarshal(cfgJSON, &cfg); err != nil {
+		return nil, err
+	}
+	p, ok := d.providers[cfg.ProjectID]
+	if !ok {
+		return nil, fmt.Errorf("unknown project %q", cfg.ProjectID)
+	}
+	return p, nil
+}
+
+func TestController_CacheDiskCrossProviderMigrationReclaimsOnOldProvider(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	fakeP1 := fakecloud.NewProvider(cloud.KindGCP)
+	fakeP1.SetClusterTag("cluster-p1")
+	fakeP1.SetNow(h.Now)
+	fakeP2 := fakecloud.NewProvider(cloud.KindGCP)
+	fakeP2.SetClusterTag("cluster-p2")
+	fakeP2.SetNow(h.Now)
+
+	h.ctrl = NewController(ControllerConfig{
+		Interval:           30 * time.Second,
+		OrphanInterval:     5 * time.Minute,
+		BootTimeout:        12 * time.Minute,
+		StockoutCooldown:   2 * time.Minute,
+		GlobalMaxInstances: 10,
+		PublicURL:          "https://ci.example.com",
+		ClusterTag:         "kiln",
+		OrphanGrace:        2 * time.Minute,
+		Now:                h.Now,
+	}, ControllerDeps{
+		DB:       h.db,
+		Store:    h.store,
+		Registry: cloud.NewRegistry(&multiProjectFakeDriver{providers: map[string]*fakecloud.Provider{"proj-a": fakeP1, "proj-b": fakeP2}}),
+		Hub:      h.hub,
+		Log:      slog.New(slog.DiscardHandler),
+	})
+
+	if err := h.store.SetGlobalEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	prov1, err := h.store.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-proj-a", Kind: string(cloud.KindGCP), Enabled: true, MaxInstances: 5,
+		Config:          json.RawMessage(`{"project_id":"proj-a","cluster_tag":"cluster-p1"}`),
+		Credentials:     []byte(`{"client_email":"a@proj-a.iam.gserviceaccount.com"}`),
+		CredentialsHint: "a@proj-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov2, err := h.store.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-proj-b", Kind: string(cloud.KindGCP), Enabled: true, MaxInstances: 5,
+		Config:          json.RawMessage(`{"project_id":"proj-b","cluster_tag":"cluster-p2"}`),
+		Credentials:     []byte(`{"client_email":"b@proj-b.iam.gserviceaccount.com"}`),
+		CredentialsHint: "b@proj-b",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tpl := h.addCacheDiskTemplate(prov1.ID, "linux-migrate", 4, 60, `{"disk_type":"pd-balanced","zones":["us-central1-a"]}`)
+
+	// 在旧账号 prov1 下预置：1 块 idle 盘 + 1 台 draining 实例及其 attached 盘。
+	idleRef := "fake://gcp/zones/us-central1-a/disks/kiln-cache-p1-idle"
+	fakeP1.SeedDisk(cloud.RemoteDisk{Name: "kiln-cache-p1-idle", Zone: "us-central1-a", ProviderRef: idleRef, CreatedAt: h.Now()})
+	var idleDiskID int64
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state, last_used_at
+	) VALUES ($1,$2,'kiln-cache-p1-idle','us-central1-a',$3,60,'pd-balanced','idle',$4) RETURNING id`,
+		prov1.ID, tpl.ID, idleRef, h.Now()).Scan(&idleDiskID); err != nil {
+		t.Fatal(err)
+	}
+
+	oldInst, _, _, err := h.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: prov1.ID, TemplateID: tpl.ID, Name: "vm-p1-old", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldVMRef := "fake://gcp/zones/us-central1-a/instances/vm-p1-old"
+	fakeP1.SeedInstance(cloud.RemoteInstance{Name: "vm-p1-old", Zone: "us-central1-a", ProviderRef: oldVMRef})
+	if err := h.store.MarkInstanceBooting(ctx, oldInst.ID, "us-central1-a", oldVMRef); err != nil {
+		t.Fatal(err)
+	}
+	attDisk, err := h.store.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: prov1.ID, TemplateID: tpl.ID, InstanceID: oldInst.ID,
+		Name: "kiln-cache-p1-att", SizeGB: 60, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attRef := "fake://gcp/zones/us-central1-a/disks/kiln-cache-p1-att"
+	fakeP1.SeedDisk(cloud.RemoteDisk{Name: attDisk.Name, Zone: "us-central1-a", ProviderRef: attRef, Users: []string{oldVMRef}})
+	if err := h.store.ConfirmCacheDiskAttached(ctx, attDisk.ID, "us-central1-a", attRef); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.DrainInstanceAndRunner(ctx, oldInst.ID, "idle"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 将模板归属切换到新账号 prov2（模拟历史或异常跨账号迁移），并入队 1 个待扩容任务。
+	if _, err := h.store.UpdateTemplate(ctx, tpl.ID, TemplateInput{
+		ProviderID: prov2.ID, Name: tpl.Name, ScaleMode: ScaleModeAuto,
+		Platforms: tpl.Platforms, Executors: tpl.Executors, CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes,
+		MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
+		CacheDiskEnabled: true, CacheDiskSizeGB: 60,
+		ProviderConfig: json.RawMessage(`{"disk_type":"pd-balanced","zones":["us-central1-a"]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
+
+	mustReconcile(t, h)
+
+	// 旧账号的 idle 盘与刚解绑盘均应经旧账号 prov1 删除进入 deleted，新账号 prov2 不得收到删盘或跨账号复用请求。
+	for _, id := range []int64{idleDiskID, attDisk.ID} {
+		got, err := h.store.GetCacheDisk(ctx, id)
+		if err != nil || got.State != CacheDiskDeleted {
+			t.Fatalf("旧账号盘 %d 应在同轮转为 deleted：%+v err=%v", id, got, err)
+		}
+	}
+	if len(fakeP1.Disks()) != 0 || len(fakeP1.Instances()) != 0 {
+		t.Fatalf("旧账号 prov1 的 VM 与两块旧盘均应被清理：insts=%+v disks=%+v", fakeP1.Instances(), fakeP1.Disks())
+	}
+	if len(fakeP1.DeletedDisks()) != 2 || len(fakeP2.DeletedDisks()) != 0 {
+		t.Fatalf("删盘必须走旧账号 prov1 且不触碰 prov2：p1=%+v p2=%+v", fakeP1.DeletedDisks(), fakeP2.DeletedDisks())
+	}
+	createdP2 := fakeP2.Created()
+	if len(createdP2) != 1 || createdP2[0].Spec.CacheDisk == nil || createdP2[0].Spec.CacheDisk.ProviderRef != "" {
+		t.Fatalf("新账号 prov2 应原子新建专属缓存盘，绝不跨账号挂载旧盘：%+v", createdP2)
+	}
+	newInst, err := h.store.GetInstanceByName(ctx, createdP2[0].Spec.Name)
+	if err != nil || newInst.ProviderID != prov2.ID || newInst.CacheDiskID == nil {
+		t.Fatalf("新实例应归属 prov2 并绑定新盘：%+v err=%v", newInst, err)
+	}
+	newDisk, err := h.store.GetCacheDisk(ctx, *newInst.CacheDiskID)
+	if err != nil || newDisk.ProviderID != prov2.ID || newDisk.State != CacheDiskAttached {
+		t.Fatalf("新缓存盘应归属 prov2 且为 attached：%+v err=%v", newDisk, err)
 	}
 }

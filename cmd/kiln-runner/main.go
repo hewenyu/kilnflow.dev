@@ -53,7 +53,8 @@ const usage = `用法：kiln-runner <命令> [参数]
   git-credential get | store | erase                由 step 中的 git 调用：经本 job 的凭据通道取得这次传输的只读 token；
                                                     git exec 镜像中的 git-remote-http(s) 也是 kiln-runner（传输包装）
 
-数据目录：$KILN_RUNNER_DIR，默认 ~/kiln（config.toml、密钥、缓存、工作区）
+数据目录：$KILN_RUNNER_DIR，默认 ~/kiln（config.toml、密钥、工作区、日志）
+缓存目录：config.toml 的 cache_dir 或 $KILN_CACHE_DIR，默认与数据目录相同（rt、toolcache、git、cas、buildkit、images.json、gc.json）
 日志：KILN_DEBUG 设置后输出调试日志；KILN_LOG_FORMAT 为 text（默认）或 json；
       KILN_LOG_DIR 设置后 run 的日志写到该目录中按天切分的 runner-<日期>.log，保留 7 天（service install 自动设置）
 退出码：0 成功，1 运行错误，2 用法错误

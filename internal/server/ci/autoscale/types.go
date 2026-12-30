@@ -44,6 +44,35 @@ func (s InstanceState) Terminal() bool {
 	return s == InstanceTerminated || s == InstanceFailed
 }
 
+// CacheDiskState 是云端持久化缓存数据盘的生命周期状态。
+type CacheDiskState string
+
+const (
+	CacheDiskCreating CacheDiskState = "creating"
+	CacheDiskAttached CacheDiskState = "attached"
+	CacheDiskIdle     CacheDiskState = "idle"
+	CacheDiskDeleting CacheDiskState = "deleting"
+	CacheDiskDeleted  CacheDiskState = "deleted"
+	CacheDiskFailed   CacheDiskState = "failed"
+)
+
+// Active 返回缓存盘是否尚未进入终态。
+func (s CacheDiskState) Active() bool {
+	switch s {
+	case CacheDiskCreating, CacheDiskAttached, CacheDiskIdle, CacheDiskDeleting:
+		return true
+	}
+	return false
+}
+
+// Terminal 返回缓存盘是否已进入终态。
+func (s CacheDiskState) Terminal() bool {
+	return s == CacheDiskDeleted || s == CacheDiskFailed
+}
+
+// ToxicCacheDiskBootFailureThreshold 是触发毒盘熔断淘汰的连续未上线启动失败次数阈值。
+const ToxicCacheDiskBootFailureThreshold = 2
+
 // 扩容触发原因常量。
 const (
 	TriggerMissing  = "missing"
@@ -57,6 +86,8 @@ var (
 	ErrInvalidTransition = errors.New("云实例状态不允许该转换")
 	// ErrActiveInstances 表示云账号或模板仍有活跃实例，禁止执行破坏归属的变更。
 	ErrActiveInstances = errors.New("存在活跃弹性实例")
+	// ErrActiveCacheDisks 表示云账号或模板仍有非终态缓存数据盘，禁止执行破坏归属的变更或删除。
+	ErrActiveCacheDisks = errors.New("存在未释放缓存数据盘")
 )
 
 // ActiveInstancesError 携带阻塞操作的活跃实例数量。
@@ -69,6 +100,17 @@ func (e *ActiveInstancesError) Error() string {
 }
 
 func (e *ActiveInstancesError) Unwrap() error { return ErrActiveInstances }
+
+// ActiveCacheDisksError 携带阻塞操作的非终态缓存数据盘数量。
+type ActiveCacheDisksError struct {
+	Count int
+}
+
+func (e *ActiveCacheDisksError) Error() string {
+	return fmt.Sprintf("仍有 %d 块未释放缓存数据盘", e.Count)
+}
+
+func (e *ActiveCacheDisksError) Unwrap() error { return ErrActiveCacheDisks }
 
 // CloudProvider 表示持久化的云账号配置（不含明文凭据）。
 type CloudProvider struct {
@@ -118,6 +160,8 @@ type CloudTemplate struct {
 	IdleTimeoutSeconds      int
 	FirstIdleTimeoutSeconds int
 	MaxLifetimeSeconds      int
+	CacheDiskEnabled        bool
+	CacheDiskSizeGB         int
 	ProviderConfig          json.RawMessage
 	CooldownUntil           *time.Time
 	LastError               string
@@ -144,6 +188,8 @@ type TemplateInput struct {
 	IdleTimeoutSeconds      int
 	FirstIdleTimeoutSeconds int
 	MaxLifetimeSeconds      int
+	CacheDiskEnabled        bool
+	CacheDiskSizeGB         int
 	ProviderConfig          json.RawMessage
 }
 
@@ -157,6 +203,8 @@ type CloudInstance struct {
 	ProviderRef       string
 	RequestID         string
 	RunnerID          *int64
+	CacheDiskID       *int64
+	CacheDiskName     string
 	State             InstanceState
 	Spot              bool
 	HourlyCostUSD     float64
@@ -168,6 +216,37 @@ type CloudInstance struct {
 	BootedAt          *time.Time
 	TerminatedAt      *time.Time
 	LastError         string
+}
+
+// CloudCacheDisk 表示持久化的云端缓存数据盘记录。
+type CloudCacheDisk struct {
+	ID                 int64
+	ProviderID         int64
+	TemplateID         int64
+	Name               string
+	Zone               string
+	ProviderRef        string
+	SizeGB             int
+	DiskType           string
+	State              CacheDiskState
+	AttachedInstanceID *int64
+	BootFailures       int
+	CooldownUntil      *time.Time
+	LastUsedAt         time.Time
+	CreatedAt          time.Time
+	DeletedAt          *time.Time
+	LastError          string
+}
+
+// CreateCacheDiskInput 是为扩容实例创建新缓存数据盘意图的输入。
+type CreateCacheDiskInput struct {
+	ProviderID int64
+	TemplateID int64
+	InstanceID int64
+	Name       string
+	Zone       string
+	SizeGB     int
+	DiskType   string
 }
 
 // CreateInstanceIntentInput 是创建云实例意图与绑定注册令牌的输入。

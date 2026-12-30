@@ -200,7 +200,7 @@ func (e *execution) setupExecutor(ctx context.Context) error {
 			if !cfg.Buildkit {
 				return infra(classPrepare, errors.New("job 需要 buildkit，但这个 Runner 没有开启（config.toml 中 buildkit = true）"))
 			}
-			if err := o.prepareBuildkitClient(ctx, bk, cfg.path(buildkitDirName), e.j.log); err != nil {
+			if err := o.prepareBuildkitClient(ctx, bk, cfg.cachePath(buildkitDirName), e.j.log); err != nil {
 				return infra(classPrepare, err)
 			}
 		}
@@ -232,15 +232,34 @@ func (e *execution) addRuntimeSourceSecrets() {
 func (e *execution) installRuntimes(ctx context.Context) ([]toolchain.Mounted, error) {
 	mounted := make([]toolchain.Mounted, 0, len(e.j.spec.Runtimes))
 	ins := e.j.r.runtimeInstaller()
+	cfg := e.j.r.cfg
+	cacheRT := cfg.cachePath(rtDirName)
+	var preinstalledRT string
+	if !cfg.sameCacheDir() {
+		preinstalledRT = cfg.path(rtDirName)
+	}
 	for _, rt := range e.j.spec.Runtimes {
 		e.j.prog.set(runnerv1.Phase_PHASE_PREPARE, "准备 runtime "+rt.Name+" "+rt.Version)
 		t := time.Now()
 		ref := toolchain.Ref{Name: rt.Name, Version: rt.Version, Platform: rt.Platform, Digest: rt.Digest}
-		in, err := ins.Install(ctx, e.j.r.cfg.path(rtDirName), ref)
+		if in, ok := toolchain.Lookup(cacheRT, ref); ok {
+			runnerkit.Touch(in.Dir)
+			mounted = append(mounted, toolchain.Mounted{Mount: e.ex.rtMount(rt.Name, in.Dir), Meta: in.Meta})
+			e.j.log.Printf("runtime %s %s（%s）：%s", rt.Name, rt.Version, rt.Platform, toolchain.InstallSummary(in.Reused, in.Source, in.Fallback, time.Since(t)))
+			continue
+		}
+		if preinstalledRT != "" {
+			if in, ok := toolchain.Lookup(preinstalledRT, ref); ok {
+				mounted = append(mounted, toolchain.Mounted{Mount: e.ex.rtMount(rt.Name, in.Dir), Meta: in.Meta})
+				e.j.log.Printf("runtime %s %s（%s）：复用镜像预装版本（只读）", rt.Name, rt.Version, rt.Platform)
+				continue
+			}
+		}
+		in, err := ins.Install(ctx, cacheRT, ref)
 		if err != nil {
 			return nil, infra(classRuntime, err)
 		}
-		runnerkit.Touch(in.Dir) // 记录最后使用的时间（gc.go）
+		runnerkit.Touch(in.Dir)
 		mounted = append(mounted, toolchain.Mounted{Mount: e.ex.rtMount(rt.Name, in.Dir), Meta: in.Meta})
 		e.j.log.Printf("runtime %s %s（%s）：%s", rt.Name, rt.Version, rt.Platform, toolchain.InstallSummary(in.Reused, in.Source, in.Fallback, time.Since(t)))
 	}
@@ -323,7 +342,7 @@ func (e *execution) buildEnv(ctx context.Context, mounted []toolchain.Mounted) e
 		if !workflow.ValidToolCacheEnv(tc.Env) {
 			return userErrorf("toolcache 的 env %q 无效或会覆盖保留的环境变量", tc.Env)
 		}
-		dir := e.j.r.cfg.path(toolcacheDirName, ex.cacheDomain(), strconv.FormatInt(sp.Source.GetRepoId(), 10), platformDir(sp.Executor.Platform), tc.Name)
+		dir := e.j.r.cfg.cachePath(toolcacheDirName, ex.cacheDomain(), strconv.FormatInt(sp.Source.GetRepoId(), 10), platformDir(sp.Executor.Platform), tc.Name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return infra(classPrepare, err)
 		}

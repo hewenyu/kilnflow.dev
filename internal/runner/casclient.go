@@ -27,9 +27,9 @@ const (
 	transferAttempts = 4
 )
 
-// casStore 返回 Runner 的本地 CAS 缓存（<dir>/cas）。
+// casStore 返回 Runner 的本地 CAS 缓存（<cacheDir>/cas）。
 func (r *Runner) casStore() *cas.FSStore {
-	return &cas.FSStore{Root: r.cfg.path(casDirName)}
+	return &cas.FSStore{Root: r.cfg.cachePath(casDirName)}
 }
 
 // uploadBlobs 上传 Server 缺失的对象（不记录进度，用于 manifest 等小对象）。local 是 digest → 本地文件。

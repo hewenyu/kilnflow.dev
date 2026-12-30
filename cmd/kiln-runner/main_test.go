@@ -283,14 +283,16 @@ func TestCommandsRequireEnroll(t *testing.T) {
 	}
 }
 
-// doctor 有检查项不通过时退出码为 1。
+// doctor 有检查项不通过时退出码为 1，同时输出解析后的缓存目录。
 func TestDoctorNotEnrolled(t *testing.T) {
 	dataDir(t, "")
+	cacheDir := t.TempDir()
+	t.Setenv(runner.CacheDirEnv, cacheDir)
 	code, stdout, stderr := runCmd("doctor")
 	if code != exitError || !strings.Contains(stderr, "运行环境检查未通过") {
 		t.Errorf("退出码 = %d，stderr = %q", code, stderr)
 	}
-	if !strings.Contains(stdout, "✗ 注册") || !strings.Contains(stdout, "✓ git") {
+	if !strings.Contains(stdout, "✗ 注册") || !strings.Contains(stdout, "✓ git") || !strings.Contains(stdout, "缓存目录") || !strings.Contains(stdout, cacheDir) {
 		t.Errorf("stdout = %q", stdout)
 	}
 }

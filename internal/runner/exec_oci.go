@@ -59,14 +59,16 @@ const (
 // 工作区目录：实际上就是 root（或与 Runner 相同的 uid）。因此 step 脚本和环境变量文件只给属主权限，
 // 不影响容器中的读取（root 不受文件权限位限制）。
 type ociExec struct {
-	docker   string
-	d        *attemptDirs
-	name     string
-	image    string
-	platform string
-	cpu      float64
-	memory   int64
-	network  bool
+	docker         string
+	d              *attemptDirs
+	name           string
+	repoID         int64
+	image          string
+	platform       string
+	targetPlatform string
+	cpu            float64
+	memory         int64
+	network        bool
 	// proxy 是 network: true 时注入 job 容器和 BuildKit daemon 的代理（[proxy.oci]，容器可达的地址）。
 	proxy     ProxySettings
 	services  []ociService
@@ -78,7 +80,10 @@ type ociExec struct {
 	started   []string // 需要清理的容器
 	volumes   []string // 需要清理的 volume
 	// buildkitImage 非空时为 job 启动 BuildKit daemon（buildkit: true，见 exec_buildkit.go）。
-	buildkitImage string
+	buildkitImage      string
+	buildkitCacheDir   string
+	buildkitSlotLock   string
+	buildkitSlotUnlock func()
 	// label 是创建的容器、网络和 volume 的标签（runnerLabel=<Runner ID>）：Runner 空闲时据此清理
 	// 进程被强行结束时残留的对象（gc.go）。
 	label string
@@ -103,15 +108,17 @@ type ociService struct {
 // newOCIExec 按 JobSpec 创建 oci executor；镜像由 prepareImage 准备。runnerID 用于给创建的对象加标签。
 func newOCIExec(docker string, d *attemptDirs, sp *runnerv1.JobSpec, runnerID int64) *ociExec {
 	o := &ociExec{
-		docker:  docker,
-		label:   runnerLabelValue(runnerID),
-		d:       d,
-		name:    fmt.Sprintf("kiln-%d", sp.Ref.AttemptId),
-		image:   sp.Executor.Image,
-		network: sp.Network,
-		cpu:     sp.GetResources().GetCpu(),
-		memory:  sp.GetResources().GetMemoryBytes(),
-		hostOS:  runtime.GOOS,
+		docker:         docker,
+		label:          runnerLabelValue(runnerID),
+		d:              d,
+		name:           fmt.Sprintf("kiln-%d", sp.Ref.AttemptId),
+		repoID:         sp.GetSource().GetRepoId(),
+		image:          sp.Executor.Image,
+		targetPlatform: sp.GetExecutor().GetPlatform(),
+		network:        sp.Network,
+		cpu:            sp.GetResources().GetCpu(),
+		memory:         sp.GetResources().GetMemoryBytes(),
+		hostOS:         runtime.GOOS,
 
 		gitCheckTimeout: ociGitPrepareTimeout,
 	}
@@ -520,6 +527,7 @@ func (o *ociExec) destroy(ctx context.Context) {
 	if len(o.volumes) > 0 {
 		_ = exec.CommandContext(ctx, o.docker, append([]string{"volume", "rm", "-f"}, o.volumes...)...).Run()
 	}
+	o.releaseBuildkitSlot()
 }
 
 // imagesUsed 返回这个 job 用到的镜像（job、service 和 BuildKit）：Runner 记录最后使用的时间，

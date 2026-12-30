@@ -2,6 +2,7 @@ package web
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -38,15 +39,26 @@ func testAutoscalingPage(now time.Time) *autoscalingPage {
 				CPU: 4, MemoryGiB: 8, MaxJobs: 2, Spot: true, HourlyCostUSD: 0.04, Priority: 100, MaxInstances: 3,
 				QueueGraceSeconds: 60, IdleTimeoutSeconds: 600, FirstIdleTimeoutSeconds: 300, MaxLifetimeSeconds: 21600,
 				MachineType: "e2-standard-4", Image: "projects/demo/global/images/family/linux",
-				DiskSizeGB: 50, DiskType: "pd-balanced", Zones: []string{"us-central1-a", "us-central1-b"},
+				DiskSizeGB: 50, DiskType: "pd-balanced",
+				CacheDiskEnabled: true, CacheDiskSizeGB: 60, CacheDiskType: "hyperdisk-balanced",
+				Zones:      []string{"us-central1-a", "us-central1-b"},
 				ExternalIP: true,
 			},
 		},
 		Instances: []cloudInstanceView{
 			{
 				ID: 100, Name: "kiln-spot-1", ProviderName: "gcp-main", ProviderKind: "gcp",
-				TemplateName: "linux-spot-4c", Zone: "us-central1-a", State: "online", Spot: true,
+				TemplateName: "linux-spot-4c", Zone: "us-central1-a", CacheDiskName: "kiln-cache-t10-a1",
+				State: "online", Spot: true,
 				TriggerReason: "missing", JobsExecuted: 2, CreatedAt: now.Add(-10 * time.Minute), BootedAt: &booted,
+			},
+		},
+		CacheDisks: []cloudCacheDiskView{
+			{
+				ID: 500, Name: "kiln-cache-t10-a1", ProviderName: "gcp-main", ProviderKind: "gcp",
+				TemplateName: "linux-spot-4c", Zone: "us-central1-a", SizeGB: 60, DiskType: "hyperdisk-balanced",
+				State: "attached", AttachedInstanceName: "kiln-spot-1", BootFailures: 0,
+				LastUsedAt: now.Add(-2 * time.Minute), CreatedAt: now.Add(-24 * time.Hour),
 			},
 		},
 		MonthlyUsage: []cloudUsageView{
@@ -92,6 +104,7 @@ func TestAutoscalingAuthAndCSRF(t *testing.T) {
 		{autoscalingURL + "/templates/1/mode", url.Values{"scale_mode": {"off"}}},
 		{autoscalingURL + "/templates/1/delete", nil},
 		{autoscalingURL + "/instances/1/terminate", nil},
+		{autoscalingURL + "/disks/delete", url.Values{"name": {"disk-1"}}},
 	}
 	for _, ep := range endpoints {
 		wantStatus(t, "成员 POST "+ep.path, e.post(e.bob, ep.path, ep.form), http.StatusForbidden)
@@ -572,5 +585,216 @@ func TestRunnersPageElasticAndArchived(t *testing.T) {
 	wantStatus(t, "驱动模板校验失败", w, http.StatusUnprocessableEntity)
 	if pf := pageData[autoscalingPage](t, w.Body.String()).Form; pf == nil || !strings.Contains(pf.Errors[formGeneral].raw, "镜像不存在") {
 		t.Errorf("驱动错误未显示在表单中：%+v", pf)
+	}
+}
+
+func TestAutoscalingCacheDiskTemplateAndManagement(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+
+	prov, err := e.autoscale.CreateProvider(e.ctx, autoscale.ProviderInput{
+		Name: "gcp-cache", Kind: "gcp", Enabled: true, MaxInstances: 5,
+		Config: []byte(`{"project_id":"cache-proj","cluster_tag":"kiln"}`), Credentials: []byte(`{}`), CredentialsHint: "hint",
+	})
+	e.must(err)
+	provID := strconv.FormatInt(prov.ID, 10)
+
+	baseTemplateForm := func(extra url.Values) url.Values {
+		vals := url.Values{
+			"provider_id": {provID}, "name": {"linux-cache-4c"}, "pool": {"default"}, "scale_mode": {"auto"},
+			"platforms": {"linux/amd64"}, "executors": {"host", "oci"}, "cpu": {"4"}, "memory_gib": {"16"},
+			"max_jobs": {"2"}, "spot": {"true"}, "hourly_cost_usd": {"0.05"}, "priority": {"100"},
+			"max_instances": {"3"}, "machine_type": {"c3d-standard-4"},
+			"image":        {"projects/cache-proj/global/images/family/kiln-linux"},
+			"disk_size_gb": {"50"}, "disk_type": {"pd-balanced"}, "zones": {"us-central1-a"},
+			"external_ip": {"true"},
+		}
+		maps.Copy(vals, extra)
+		return vals
+	}
+
+	for _, badSize := range []string{"5", "70000", "abc"} {
+		w := e.post(e.alice, autoscalingURL+"/templates", baseTemplateForm(url.Values{
+			"cache_disk_enabled": {"true"},
+			"cache_disk_size_gb": {badSize},
+		}))
+		wantStatus(t, "非法缓存盘容量 "+badSize, w, http.StatusUnprocessableEntity)
+		pf := pageData[autoscalingPage](t, w.Body.String()).Form
+		if pf == nil || pf.Errors["cache_disk_size_gb"].id != msgAutoscalingErrCacheDiskSize {
+			t.Errorf("cache_disk_size_gb=%s 应返回 msgAutoscalingErrCacheDiskSize：%+v", badSize, pf)
+		}
+	}
+
+	flash := wantRedirect(t, "创建启用默认容量缓存盘的模板", e.post(e.alice, autoscalingURL+"/templates", baseTemplateForm(url.Values{
+		"cache_disk_enabled": {"true"},
+		"cache_disk_size_gb": {""},
+		"cache_disk_type":    {"hyperdisk-balanced"},
+	})), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateCreated {
+		t.Fatalf("创建模板提示 = %+v", got)
+	}
+
+	p := pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if len(p.Templates) != 1 {
+		t.Fatalf("模板数 = %d", len(p.Templates))
+	}
+	tpl := p.Templates[0]
+	expect(t, "创建后的缓存盘模板", tpl, tpl.CacheDiskEnabled, tpl.CacheDiskSizeGB == 60, tpl.CacheDiskType == "hyperdisk-balanced")
+	tplID := strconv.FormatInt(tpl.ID, 10)
+
+	flash = wantRedirect(t, "编辑模板修改容量并清空缓存盘类型", e.post(e.alice, autoscalingURL+"/templates", baseTemplateForm(url.Values{
+		"id":                 {tplID},
+		"cache_disk_enabled": {"true"},
+		"cache_disk_size_gb": {"120"},
+		"cache_disk_type":    {""},
+	})), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateUpdated {
+		t.Fatalf("更新模板提示 = %+v", got)
+	}
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	expect(t, "清空 cache_disk_type 后", p.Templates[0], p.Templates[0].CacheDiskEnabled, p.Templates[0].CacheDiskSizeGB == 120, p.Templates[0].CacheDiskType == "")
+
+	flash = wantRedirect(t, "编辑模板勾选关闭缓存盘", e.post(e.alice, autoscalingURL+"/templates", baseTemplateForm(url.Values{
+		"id":                 {tplID},
+		"cache_disk_enabled": {"false"},
+	})), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateUpdated {
+		t.Fatalf("关闭缓存盘提示 = %+v", got)
+	}
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if p.Templates[0].CacheDiskEnabled {
+		t.Fatalf("勾选关闭后 CacheDiskEnabled 应为 false：%+v", p.Templates[0])
+	}
+
+	flash = wantRedirect(t, "重新开启缓存盘并指定盘类型", e.post(e.alice, autoscalingURL+"/templates", baseTemplateForm(url.Values{
+		"id":                 {tplID},
+		"cache_disk_enabled": {"true"},
+		"cache_disk_size_gb": {"80"},
+		"cache_disk_type":    {"pd-ssd"},
+	})), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateUpdated {
+		t.Fatalf("重新开启提示 = %+v", got)
+	}
+
+	instAtt, _, _, err := e.autoscale.CreateInstanceIntent(e.ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "kiln-att-1", Pool: "default", RequestID: "req-att", Spot: true,
+	})
+	e.must(err)
+	e.must(e.autoscale.MarkInstanceBooting(e.ctx, instAtt.ID, "us-central1-a", "ref-att"))
+
+	diskAtt, err := e.autoscale.CreateCacheDiskForInstance(e.ctx, autoscale.CreateCacheDiskInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, InstanceID: instAtt.ID,
+		Name: "kiln-cache-att-1", Zone: "us-central1-a", SizeGB: 80, DiskType: "pd-ssd",
+	})
+	e.must(err)
+	e.must(e.autoscale.ConfirmCacheDiskAttached(e.ctx, diskAtt.ID, "us-central1-a", "zones/us-central1-a/disks/kiln-cache-att-1"))
+
+	instOld, _, _, err := e.autoscale.CreateInstanceIntent(e.ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "kiln-old-1", Pool: "default", RequestID: "req-old", Spot: true,
+	})
+	e.must(err)
+	diskIdle, err := e.autoscale.CreateCacheDiskForInstance(e.ctx, autoscale.CreateCacheDiskInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, InstanceID: instOld.ID,
+		Name: "kiln-cache-idle-1", Zone: "us-central1-a", SizeGB: 80, DiskType: "pd-ssd",
+	})
+	e.must(err)
+	e.must(e.autoscale.ConfirmCacheDiskAttached(e.ctx, diskIdle.ID, "us-central1-a", "zones/us-central1-a/disks/kiln-cache-idle-1"))
+	e.must(e.autoscale.ReleaseCacheDiskToIdle(e.ctx, diskIdle.ID, nil, "最近一次建机失败回退"))
+	e.exec(`UPDATE cloud_cache_disks SET boot_failures=1 WHERE id=$1`, diskIdle.ID)
+	_, err = e.autoscale.FinalizeTerminatedInstance(e.ctx, instOld.ID, "manual", time.Now())
+	e.must(err)
+	curMonth := time.Now().UTC().Format("2006-01")
+	_, err = e.autoscale.RecordMonthlyUsage(e.ctx, autoscale.UsageReportInput{
+		InstanceID: instOld.ID, Month: curMonth, ProviderKind: "gcp", ProviderName: "gcp-cache", TemplateName: "linux-cache-4c", RuntimeSeconds: 30,
+	})
+	e.must(err)
+
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if len(p.Instances) != 1 || p.Instances[0].CacheDiskName != "kiln-cache-att-1" {
+		t.Fatalf("活跃实例应携带关联缓存盘名称：%+v", p.Instances)
+	}
+	if len(p.CacheDisks) != 2 {
+		t.Fatalf("缓存盘列表数 = %d，期望 2：%+v", len(p.CacheDisks), p.CacheDisks)
+	}
+	disksByName := map[string]cloudCacheDiskView{}
+	for _, d := range p.CacheDisks {
+		disksByName[d.Name] = d
+	}
+	expect(t, "attached 缓存盘序列化", disksByName["kiln-cache-att-1"],
+		disksByName["kiln-cache-att-1"].State == "attached",
+		disksByName["kiln-cache-att-1"].AttachedInstanceName == "kiln-att-1",
+		disksByName["kiln-cache-att-1"].SizeGB == 80,
+		disksByName["kiln-cache-att-1"].DiskType == "pd-ssd",
+		disksByName["kiln-cache-att-1"].TemplateName == "linux-cache-4c")
+	expect(t, "idle 缓存盘序列化", disksByName["kiln-cache-idle-1"],
+		disksByName["kiln-cache-idle-1"].State == "idle",
+		disksByName["kiln-cache-idle-1"].AttachedInstanceName == "",
+		disksByName["kiln-cache-idle-1"].BootFailures == 1,
+		disksByName["kiln-cache-idle-1"].LastError == "最近一次建机失败回退")
+
+	flash = wantRedirect(t, "空盘名删除", e.post(e.alice, autoscalingURL+"/disks/delete", url.Values{"name": {""}}), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingErrCacheDiskName {
+		t.Errorf("空盘名应提示 msgAutoscalingErrCacheDiskName：%+v", got)
+	}
+
+	flash = wantRedirect(t, "删除 attached 盘应拒绝", e.post(e.alice, autoscalingURL+"/disks/delete", url.Values{"name": {"kiln-cache-att-1"}}), autoscalingURL)
+	got := parseFlash(flash)
+	reason, _ := got.params[argReason].(string)
+	if got.id != msgAutoscalingActionFailed || !strings.Contains(reason, "kiln-att-1") {
+		t.Errorf("attached 盘删除应拒绝并提示关联实例：%+v", got)
+	}
+	gotAtt, err := e.autoscale.GetCacheDisk(e.ctx, diskAtt.ID)
+	e.must(err)
+	if gotAtt.State != autoscale.CacheDiskAttached {
+		t.Fatalf("拒绝后 attached 盘状态不应变化：%s", gotAtt.State)
+	}
+
+	ch := e.hub.JobsChanged()
+	flash = wantRedirect(t, "删除 idle 盘成功", e.post(e.alice, autoscalingURL+"/disks/delete", url.Values{"name": {"kiln-cache-idle-1"}}), autoscalingURL)
+	assertHubWoken(t, "删除 idle 盘", ch)
+	if got := parseFlash(flash); got.id != msgAutoscalingCacheDiskDeleting || got.params[argName] != "kiln-cache-idle-1" {
+		t.Errorf("删除 idle 盘提示 = %+v", got)
+	}
+	gotIdle, err := e.autoscale.GetCacheDisk(e.ctx, diskIdle.ID)
+	e.must(err)
+	if gotIdle.State != autoscale.CacheDiskDeleting {
+		t.Fatalf("删除后 idle 盘应转为 deleting，实际 %s", gotIdle.State)
+	}
+	if audits := e.audits("cloud.cache_disk.delete"); len(audits) != 1 || audits[0].Actor != "alice" {
+		t.Errorf("缓存盘删除审计 = %+v", audits)
+	}
+
+	// 终止并结算活跃实例后，仅剩余未释放缓存盘时仍应拒绝删除模板与云账号并透传清晰错误
+	_, err = e.autoscale.FinalizeTerminatedInstance(e.ctx, instAtt.ID, "manual", time.Now())
+	e.must(err)
+	_, err = e.autoscale.RecordMonthlyUsage(e.ctx, autoscale.UsageReportInput{
+		InstanceID: instAtt.ID, Month: curMonth, ProviderKind: "gcp", ProviderName: "gcp-cache", TemplateName: "linux-cache-4c", RuntimeSeconds: 60,
+	})
+	e.must(err)
+
+	flash = wantRedirect(t, "存在未释放缓存盘时删除模板应拒绝", e.post(e.alice, autoscalingURL+"/templates/"+tplID+"/delete", nil), autoscalingURL)
+	got = parseFlash(flash)
+	reason, _ = got.params[argReason].(string)
+	if got.id != msgAutoscalingActionFailed || !strings.Contains(reason, "缓存数据盘") {
+		t.Errorf("活跃缓存盘阻塞删除模板应透传清晰错误：%+v", got)
+	}
+
+	flash = wantRedirect(t, "存在未释放缓存盘时删除云账号应拒绝", e.post(e.alice, autoscalingURL+"/providers/"+provID+"/delete", nil), autoscalingURL)
+	got = parseFlash(flash)
+	reason, _ = got.params[argReason].(string)
+	if got.id != msgAutoscalingActionFailed || !strings.Contains(reason, "缓存数据盘") {
+		t.Errorf("活跃缓存盘阻塞删除云账号应透传清晰错误：%+v", got)
+	}
+
+	e.must(e.autoscale.MarkCacheDiskDeleted(e.ctx, diskAtt.ID, "cleanup", time.Now()))
+	e.must(e.autoscale.MarkCacheDiskDeleted(e.ctx, diskIdle.ID, "cleanup", time.Now()))
+
+	flash = wantRedirect(t, "缓存盘全部清理后删除模板", e.post(e.alice, autoscalingURL+"/templates/"+tplID+"/delete", nil), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingTemplateDeleted {
+		t.Errorf("清理后删除模板失败：%+v", got)
+	}
+	flash = wantRedirect(t, "缓存盘全部清理后删除云账号", e.post(e.alice, autoscalingURL+"/providers/"+provID+"/delete", nil), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingProviderDeleted {
+		t.Errorf("清理后删除云账号失败：%+v", got)
 	}
 }

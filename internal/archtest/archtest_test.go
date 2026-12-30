@@ -406,7 +406,7 @@ var tables = map[string]domain{
 	"npm_accounts": shared, "oidc_signing_keys": shared, "outbox": shared, "ref_heads": shared, "repos": shared, "runner_upgrade_requests": shared,
 	"runners": shared, "secrets": shared, "variables": shared,
 	// CI
-	"action_cache": ci, "attempts": ci, "ci_runners": ci, "cloud_instances": ci, "cloud_providers": ci,
+	"action_cache": ci, "attempts": ci, "ci_runners": ci, "cloud_cache_disks": ci, "cloud_instances": ci, "cloud_providers": ci,
 	"cloud_templates": ci, "cloud_usage_monthly": ci, "image_publishes": ci, "jobs": ci, "release_targets": ci,
 	"releases": ci, "run_reruns": ci, "runner_cache_purges": ci, "runs": ci,
 	// 合并

@@ -51,7 +51,10 @@ func runnerLabelValue(runnerID int64) string {
 // lockImages 锁住 images.json（flock，跨进程）：记录 job 用到的镜像与清理可能同时进行，也可能来自不同的进程
 // （服务在运行时手动执行的 kiln-runner gc）。
 func lockImages(cfg *Config) (func(), error) {
-	return runnerkit.FlockWait(cfg.path(imagesFileName + ".lock"))
+	if err := os.MkdirAll(cfg.cacheDir(), 0o755); err != nil {
+		return nil, err
+	}
+	return runnerkit.FlockWait(cfg.cachePath(imagesFileName + ".lock"))
 }
 
 // imageUsage 是 Runner 用过的镜像和拉取（或第一次用到）的时间，保存在 <数据目录>/images.json。
@@ -94,7 +97,7 @@ func recordImages(cfg *Config, log *slog.Logger, images []string) {
 		return
 	}
 	defer unlock()
-	path := cfg.path(imagesFileName)
+	path := cfg.cachePath(imagesFileName)
 	m := loadImages(path)
 	now := time.Now().UTC()
 	changed := false
@@ -139,7 +142,7 @@ func GC(ctx context.Context, cfg *Config, opts GCOptions, log *slog.Logger) *GCR
 	rm := newRemover(cfg, opts.Docker, cmp.Or(opts.RunnerID, opts.LabelID))
 	items, err := scanCache(ctx, cfg)
 	if err != nil {
-		rep.fail("", cfg.Dir, err)
+		rep.fail("", cfg.cacheDir(), err)
 	}
 	now := time.Now()
 	kept := items[:0]
@@ -153,14 +156,14 @@ func GC(ctx context.Context, cfg *Config, opts GCOptions, log *slog.Logger) *GCR
 		}
 	}
 	// 删除后变空的上层目录（toolcache/<执行身份>/<repo>/<平台>）
-	removeEmptyDirs(cfg.path(toolcacheDirName), toolcacheParentDepth)
+	removeEmptyDirs(cfg.cachePath(toolcacheDirName), toolcacheParentDepth)
 	if opts.Evict {
 		usage := opts.DiskUsage
 		if usage == nil {
 			usage = diskUsage
 		}
 		evict(ctx, cfg, rm, kept, usage, rep)
-		removeEmptyDirs(cfg.path(toolcacheDirName), toolcacheParentDepth)
+		removeEmptyDirs(cfg.cachePath(toolcacheDirName), toolcacheParentDepth)
 	}
 	// Runner 的日志：按天切分的文件由 logging.DailyFile 自己清理，这里删除其他过期的文件（例如旧版本的 runner.log）；
 	// 日志用于排查 Runner 本身，与它们一样保留 logging.FileRetention，不按缓存的保留期

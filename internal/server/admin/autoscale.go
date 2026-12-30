@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
@@ -27,26 +27,32 @@ import (
 const (
 	ProviderTestTimeout = 15 * time.Second
 
-	DefaultProviderMaxInstances   = 5
-	DefaultTemplateMaxJobs        = 1
-	DefaultTemplatePriority       = 100
-	DefaultTemplateMaxInstances   = 2
-	DefaultTemplateQueueGraceSec  = 60
-	DefaultTemplateIdleTimeoutSec = 600
-	DefaultTemplateFirstIdleSec   = 300
-	DefaultTemplateMaxLifetimeSec = 21600
-	DefaultTemplateDiskSizeGB     = 50
-	DefaultTemplateDiskType       = "pd-balanced"
+	DefaultProviderMaxInstances    = 5
+	DefaultTemplateMaxJobs         = 1
+	DefaultTemplatePriority        = 100
+	DefaultTemplateMaxInstances    = 2
+	DefaultTemplateQueueGraceSec   = 60
+	DefaultTemplateIdleTimeoutSec  = 600
+	DefaultTemplateFirstIdleSec    = 300
+	DefaultTemplateMaxLifetimeSec  = 21600
+	DefaultTemplateDiskSizeGB      = 50
+	DefaultTemplateDiskType        = "pd-balanced"
+	DefaultTemplateCacheDiskSizeGB = 60
 
-	MinIdleTimeoutSec = 60
-	MinMaxLifetimeSec = 300
+	MinIdleTimeoutSec          = 60
+	MinMaxLifetimeSec          = 300
+	MinTemplateCacheDiskSizeGB = 10
+	MaxTemplateCacheDiskSizeGB = 65536
 
 	// DefaultGCPOIDCSubjectPrefix 是 GCP WIF 默认的确定性 OIDC subject 前缀（<prefix><provider_name>）。
 	DefaultGCPOIDCSubjectPrefix = "kiln:cloud:gcp:"
 
-	defaultCloudInstanceLimit = 100
-	maxCloudInstanceLimit     = 500
-	pgErrUniqueViolation      = "23505"
+	defaultCloudInstanceLimit   = 100
+	maxCloudInstanceLimit       = 500
+	defaultCloudCacheDiskLimit  = 100
+	maxCloudCacheDiskLimit      = 500
+	manualCacheDiskDeleteReason = "管理员手动删除"
+	pgErrUniqueViolation        = "23505"
 )
 
 // CloudDuplicateNameError 表示云账号或模板名称与已有记录冲突。
@@ -73,6 +79,7 @@ type AutoscaleOverview struct {
 	Providers    []CloudProviderDetail
 	Templates    []CloudTemplateDetail
 	Instances    []CloudInstanceDetail
+	CacheDisks   []CloudCacheDiskDetail
 	MonthlyUsage []autoscale.MonthlyUsage
 }
 
@@ -199,6 +206,9 @@ type CloudTemplateDetail struct {
 	Image                   string
 	DiskSizeGB              int64
 	DiskType                string
+	CacheDiskEnabled        bool
+	CacheDiskSizeGB         int
+	CacheDiskType           string
 	Zones                   []string
 	ExternalIP              bool
 	RunnerDownloadURL       string
@@ -234,6 +244,9 @@ type CreateCloudTemplateParams struct {
 	Image                   string
 	DiskSizeGB              *int64
 	DiskType                string
+	CacheDiskEnabled        bool
+	CacheDiskSizeGB         *int
+	CacheDiskType           string
 	Zones                   []string
 	ExternalIP              *bool
 	RunnerDownloadURL       string
@@ -267,6 +280,9 @@ type UpdateCloudTemplateParams struct {
 	Image                   *string
 	DiskSizeGB              *int64
 	DiskType                *string
+	CacheDiskEnabled        *bool
+	CacheDiskSizeGB         *int
+	CacheDiskType           *string
 	Zones                   []string
 	SetZones                bool
 	ExternalIP              *bool
@@ -288,6 +304,8 @@ type CloudInstanceDetail struct {
 	Zone              string
 	ProviderRef       string
 	RunnerID          *int64
+	CacheDiskID       *int64
+	CacheDiskName     string
 	State             autoscale.InstanceState
 	Spot              bool
 	HourlyCostUSD     float64
@@ -298,6 +316,30 @@ type CloudInstanceDetail struct {
 	BootedAt          *time.Time
 	TerminatedAt      *time.Time
 	LastError         string
+}
+
+// CloudCacheDiskDetail 是缓存数据盘的管理视图。
+type CloudCacheDiskDetail struct {
+	ID                   int64
+	ProviderID           int64
+	ProviderName         string
+	ProviderKind         string
+	TemplateID           int64
+	TemplateName         string
+	Name                 string
+	Zone                 string
+	ProviderRef          string
+	SizeGB               int
+	DiskType             string
+	State                autoscale.CacheDiskState
+	AttachedInstanceID   *int64
+	AttachedInstanceName string
+	BootFailures         int
+	CooldownUntil        *time.Time
+	LastUsedAt           time.Time
+	CreatedAt            time.Time
+	DeletedAt            *time.Time
+	LastError            string
 }
 
 // CloudUsageSummary 是月度用量明细与当月聚合摘要。
@@ -433,6 +475,9 @@ func toCloudTemplateDetail(tpl autoscale.CloudTemplate, prov autoscale.CloudProv
 		Image:                   cfg.Image,
 		DiskSizeGB:              cfg.DiskSizeGB,
 		DiskType:                cfg.DiskType,
+		CacheDiskEnabled:        tpl.CacheDiskEnabled,
+		CacheDiskSizeGB:         tpl.CacheDiskSizeGB,
+		CacheDiskType:           cfg.CacheDiskType,
 		Zones:                   zones,
 		ExternalIP:              cfg.HasExternalIP(),
 		RunnerDownloadURL:       cfg.RunnerDownloadURL,
@@ -457,6 +502,8 @@ func toCloudInstanceDetail(inst autoscale.CloudInstance, prov autoscale.CloudPro
 		Zone:              inst.Zone,
 		ProviderRef:       inst.ProviderRef,
 		RunnerID:          inst.RunnerID,
+		CacheDiskID:       inst.CacheDiskID,
+		CacheDiskName:     inst.CacheDiskName,
 		State:             inst.State,
 		Spot:              inst.Spot,
 		HourlyCostUSD:     inst.HourlyCostUSD,
@@ -467,6 +514,36 @@ func toCloudInstanceDetail(inst autoscale.CloudInstance, prov autoscale.CloudPro
 		BootedAt:          inst.BootedAt,
 		TerminatedAt:      inst.TerminatedAt,
 		LastError:         inst.LastError,
+	}
+}
+
+func toCloudCacheDiskDetail(
+	d autoscale.CloudCacheDisk,
+	prov autoscale.CloudProvider,
+	tpl autoscale.CloudTemplate,
+	attachedInstanceName string,
+) CloudCacheDiskDetail {
+	return CloudCacheDiskDetail{
+		ID:                   d.ID,
+		ProviderID:           d.ProviderID,
+		ProviderName:         prov.Name,
+		ProviderKind:         prov.Kind,
+		TemplateID:           d.TemplateID,
+		TemplateName:         tpl.Name,
+		Name:                 d.Name,
+		Zone:                 d.Zone,
+		ProviderRef:          d.ProviderRef,
+		SizeGB:               d.SizeGB,
+		DiskType:             d.DiskType,
+		State:                d.State,
+		AttachedInstanceID:   d.AttachedInstanceID,
+		AttachedInstanceName: attachedInstanceName,
+		BootFailures:         d.BootFailures,
+		CooldownUntil:        d.CooldownUntil,
+		LastUsedAt:           d.LastUsedAt,
+		CreatedAt:            d.CreatedAt,
+		DeletedAt:            d.DeletedAt,
+		LastError:            d.LastError,
 	}
 }
 
@@ -497,6 +574,7 @@ func (s *Service) AutoscaleOverview(ctx context.Context) (*AutoscaleOverview, er
 		Providers:    []CloudProviderDetail{},
 		Templates:    []CloudTemplateDetail{},
 		Instances:    []CloudInstanceDetail{},
+		CacheDisks:   []CloudCacheDiskDetail{},
 		MonthlyUsage: []autoscale.MonthlyUsage{},
 	}
 	out.Configured = s.masterKeyConfigured() && s.autoscale != nil
@@ -531,8 +609,18 @@ func (s *Service) AutoscaleOverview(ctx context.Context) (*AutoscaleOverview, er
 	if err != nil {
 		return nil, err
 	}
+	activeNameByID := make(map[int64]string, len(active))
 	for _, inst := range active {
+		activeNameByID[inst.ID] = inst.Name
 		out.Instances = append(out.Instances, toCloudInstanceDetail(inst, provByID[inst.ProviderID], tplByID[inst.TemplateID]))
+	}
+	disks, err := s.autoscale.ListCacheDisks(ctx, false, defaultCloudCacheDiskLimit)
+	if err != nil {
+		return nil, err
+	}
+	out.CacheDisks, err = s.enrichCacheDiskDetails(ctx, disks, provByID, tplByID, activeNameByID)
+	if err != nil {
+		return nil, err
 	}
 	usage, err := s.autoscale.ListMonthlyUsage(ctx, "")
 	if err != nil {
@@ -920,9 +1008,79 @@ func (s *Service) activeProviderInstanceCount(ctx context.Context, providerID in
 	return active, err
 }
 
+func (s *Service) activeProviderCacheDiskCount(ctx context.Context, providerID int64) (int, error) {
+	var active int
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM cloud_cache_disks
+		WHERE provider_id=$1 AND state IN ('creating','attached','idle','deleting')`, providerID).Scan(&active)
+	return active, err
+}
+
+func (s *Service) unbilledProviderInstanceCount(ctx context.Context, providerID int64) (int, error) {
+	var unbilled int
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
+		WHERE provider_id=$1 AND state IN ('terminated','failed') AND billed_reported=false`, providerID).Scan(&unbilled)
+	return unbilled, err
+}
+
+func (s *Service) activeTemplateInstanceCount(ctx context.Context, templateID int64) (int, error) {
+	var active int
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
+		WHERE template_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, templateID).Scan(&active)
+	return active, err
+}
+
+func (s *Service) activeTemplateCacheDiskCount(ctx context.Context, templateID int64) (int, error) {
+	var active int
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM cloud_cache_disks
+		WHERE template_id=$1 AND state IN ('creating','attached','idle','deleting')`, templateID).Scan(&active)
+	return active, err
+}
+
+func (s *Service) unbilledTemplateInstanceCount(ctx context.Context, templateID int64) (int, error) {
+	var unbilled int
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
+		WHERE template_id=$1 AND state IN ('terminated','failed') AND billed_reported=false`, templateID).Scan(&unbilled)
+	return unbilled, err
+}
+
 func providerActiveUpdateError(name string, count int) error {
 	return connect.NewError(connect.CodeFailedPrecondition,
 		fmt.Errorf("云账号 %s 仍有 %d 台活跃弹性实例，存在活跃实例时禁止修改项目、集群标签或认证模式，请先停用并等待或手动终止后再修改", name, count))
+}
+
+func providerActiveCacheDisksUpdateError(name string, count int) error {
+	return connect.NewError(connect.CodeFailedPrecondition,
+		fmt.Errorf("云账号 %s 仍有 %d 块未释放缓存数据盘，存在未释放缓存盘时禁止修改项目、集群标签或认证模式，请先执行 kiln cloud disk list 查看并通过 kiln cloud disk delete <盘名> 清理后再修改", name, count))
+}
+
+func providerActiveDeleteError(name string, count int) error {
+	return connect.NewError(connect.CodeFailedPrecondition,
+		fmt.Errorf("云账号 %s 仍有 %d 台活跃弹性实例，请先停用并等待或手动终止后再删除", name, count))
+}
+
+func providerActiveCacheDisksDeleteError(name string, count int) error {
+	return connect.NewError(connect.CodeFailedPrecondition,
+		fmt.Errorf("云账号 %s 仍有 %d 块未释放缓存数据盘，请先执行 kiln cloud disk list 查看并通过 kiln cloud disk delete <盘名>（挂载中的盘需先终止实例）清理后再删除", name, count))
+}
+
+func templateActiveDeleteError(name string, count int) error {
+	return connect.NewError(connect.CodeFailedPrecondition,
+		fmt.Errorf("模板 %s 仍有 %d 台活跃弹性实例，请先将模板切换为 off 并等待或手动终止后再删除", name, count))
+}
+
+func templateActiveCacheDisksDeleteError(name string, count int) error {
+	return connect.NewError(connect.CodeFailedPrecondition,
+		fmt.Errorf("模板 %s 仍有 %d 块未释放缓存数据盘，请先执行 kiln cloud disk list --template %s 查看并通过 kiln cloud disk delete <盘名> 清理后再删除", name, count, name))
+}
+
+func templateActiveProviderChangeError(name string, count int) error {
+	return connect.NewError(connect.CodeFailedPrecondition,
+		fmt.Errorf("模板 %s 仍有 %d 台活跃弹性实例，存在活跃实例时禁止切换所属云账号，请先将模板切换为 off 并等待或手动终止后再修改", name, count))
+}
+
+func templateActiveCacheDisksProviderChangeError(name string, count int) error {
+	return connect.NewError(connect.CodeFailedPrecondition,
+		fmt.Errorf("模板 %s 仍有 %d 块未释放缓存数据盘，存在未释放缓存盘时禁止切换所属云账号，请先执行 kiln cloud disk list --template %s 查看并通过 kiln cloud disk delete <盘名> 清理后再修改", name, count, name))
 }
 
 func (s *Service) checkProviderUpdateGuardAndProbe(
@@ -933,6 +1091,9 @@ func (s *Service) checkProviderUpdateGuardAndProbe(
 	cfgJSON, credsForValidation []byte,
 	identityChanged, validateConn bool,
 ) (*cloud.ConnectionReport, error) {
+	if !validateConn {
+		return nil, nil
+	}
 	if identityChanged {
 		active, err := s.activeProviderInstanceCount(ctx, existing.ID)
 		if err != nil {
@@ -941,9 +1102,13 @@ func (s *Service) checkProviderUpdateGuardAndProbe(
 		if active > 0 {
 			return nil, providerActiveUpdateError(existing.Name, active)
 		}
-	}
-	if !validateConn {
-		return nil, nil
+		disks, err := s.activeProviderCacheDiskCount(ctx, existing.ID)
+		if err != nil {
+			return nil, err
+		}
+		if disks > 0 {
+			return nil, providerActiveCacheDisksUpdateError(existing.Name, disks)
+		}
 	}
 	if newName != existing.Name {
 		if dup, err := s.autoscale.GetProviderByName(ctx, newName); err == nil && dup.ID != existing.ID {
@@ -1040,6 +1205,9 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 	if err != nil {
 		if aerr, ok := errors.AsType[*autoscale.ActiveInstancesError](err); ok {
 			return nil, providerActiveUpdateError(existing.Name, aerr.Count)
+		}
+		if derr, ok := errors.AsType[*autoscale.ActiveCacheDisksError](err); ok {
+			return nil, providerActiveCacheDisksUpdateError(existing.Name, derr.Count)
 		}
 		if isPGUniqueViolation(err) {
 			return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "云账号", Name: name})
@@ -1183,6 +1351,9 @@ func (s *Service) TestCloudProvider(ctx context.Context, id int64, name string, 
 			}},
 		}
 	}
+	if err := s.applyCacheDiskDiagnosticCheck(ctx, prov, report); err != nil {
+		return nil, err
+	}
 	lastErr := ""
 	if !report.OK {
 		switch {
@@ -1205,6 +1376,52 @@ func (s *Service) TestCloudProvider(ctx context.Context, id int64, name string, 
 	})
 	detail := s.providerDetailOrFallback(ctx, prov)
 	return &CloudProviderTestResult{Provider: &detail, Report: report}, nil
+}
+
+func (s *Service) applyCacheDiskDiagnosticCheck(ctx context.Context, prov *autoscale.CloudProvider, report *cloud.ConnectionReport) error {
+	templates, err := s.autoscale.ListTemplatesByProvider(ctx, prov.ID)
+	if err != nil {
+		return err
+	}
+	hasCacheDiskTemplate := false
+	for _, tpl := range templates {
+		if tpl.CacheDiskEnabled {
+			hasCacheDiskTemplate = true
+			break
+		}
+	}
+	if !hasCacheDiskTemplate {
+		return nil
+	}
+	var provCfg gcp.ProviderConfig
+	if len(prov.Config) > 0 {
+		_ = json.Unmarshal(prov.Config, &provCfg)
+	}
+	project := cmp.Or(strings.TrimSpace(provCfg.ProjectID), "<PROJECT_ID>")
+	for i := range report.Checks {
+		chk := &report.Checks[i]
+		if chk.Name != "compute.disks.list" {
+			continue
+		}
+		if chk.Status != cloud.CheckStatusUnverified && chk.Status != cloud.CheckStatusFailed {
+			continue
+		}
+		detail := strings.TrimSpace(chk.Message)
+		msg := fmt.Sprintf("该云账号下已存在启用缓存数据盘的模板，但 compute.disks.list 探测未通过。请为控制面服务账号补充最小只读磁盘列举权限（如：gcloud iam roles update <自定义角色> --project=%s --add-permissions=compute.disks.list）", project)
+		if detail != "" {
+			msg = fmt.Sprintf("该云账号下已存在启用缓存数据盘的模板，但 compute.disks.list 探测未通过（%s）。请为控制面服务账号补充最小只读磁盘列举权限（如：gcloud iam roles update <自定义角色> --project=%s --add-permissions=compute.disks.list）", detail, project)
+		}
+		chk.Status = cloud.CheckStatusFailed
+		chk.Message = msg
+		report.Unverified = slices.DeleteFunc(slices.Clone(report.Unverified), func(c string) bool {
+			return c == "compute.disks.list"
+		})
+		report.OK = false
+		if report.ErrorMessage == "" {
+			report.ErrorMessage = msg
+		}
+	}
+	return nil
 }
 
 func (s *Service) providerDetailOrFallback(ctx context.Context, fallback *autoscale.CloudProvider) CloudProviderDetail {
@@ -1252,7 +1469,7 @@ func (s *Service) checkNoRemoteProviderInstances(ctx context.Context, target *au
 	return nil
 }
 
-// DeleteCloudProvider 在校验远端无本集群孤儿且事务内无活跃/未结算实例后删除云账号并唤醒控制器。
+// DeleteCloudProvider 在校验远端无本集群孤儿且事务内无活跃实例、未释放缓存盘与未结算记录后删除云账号并唤醒控制器。
 func (s *Service) DeleteCloudProvider(ctx context.Context, id int64, name string, actor string) (*CloudProviderDetail, error) {
 	target, err := s.resolveProvider(ctx, id, name)
 	if err != nil {
@@ -1261,41 +1478,37 @@ func (s *Service) DeleteCloudProvider(ctx context.Context, id int64, name string
 	if err := s.checkNoRemoteProviderInstances(ctx, target); err != nil {
 		return nil, err
 	}
-	var deletedName string
-	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		if qerr := tx.QueryRow(ctx, `SELECT name FROM cloud_providers WHERE id=$1 FOR UPDATE`, target.ID).Scan(&deletedName); errors.Is(qerr, pgx.ErrNoRows) {
-			return notFound("云账号 #%d 不存在", target.ID)
-		} else if qerr != nil {
-			return qerr
+	if unbilled, err := s.unbilledProviderInstanceCount(ctx, target.ID); err != nil {
+		return nil, err
+	} else if unbilled > 0 {
+		if active, aerr := s.activeProviderInstanceCount(ctx, target.ID); aerr != nil {
+			return nil, aerr
+		} else if active > 0 {
+			return nil, providerActiveDeleteError(target.Name, active)
 		}
-		var active int
-		if qerr := tx.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
-			WHERE provider_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, target.ID).Scan(&active); qerr != nil {
-			return qerr
+		if disks, derr := s.activeProviderCacheDiskCount(ctx, target.ID); derr != nil {
+			return nil, derr
+		} else if disks > 0 {
+			return nil, providerActiveCacheDisksDeleteError(target.Name, disks)
 		}
-		if active > 0 {
-			return connect.NewError(connect.CodeFailedPrecondition,
-				fmt.Errorf("云账号 %s 仍有 %d 台活跃弹性实例，请先停用并等待或手动终止后再删除", deletedName, active))
+		return nil, connect.NewError(connect.CodeFailedPrecondition,
+			fmt.Errorf("云账号 %s 仍有 %d 条未结算的弹性实例记录，请等待月度账本结算后再删除", target.Name, unbilled))
+	}
+	if err := s.autoscale.DeleteProviderGuarded(ctx, target.ID); err != nil {
+		if aerr, ok := errors.AsType[*autoscale.ActiveInstancesError](err); ok {
+			return nil, providerActiveDeleteError(target.Name, aerr.Count)
 		}
-		var unbilled int
-		if qerr := tx.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
-			WHERE provider_id=$1 AND state IN ('terminated','failed') AND billed_reported=false`, target.ID).Scan(&unbilled); qerr != nil {
-			return qerr
+		if derr, ok := errors.AsType[*autoscale.ActiveCacheDisksError](err); ok {
+			return nil, providerActiveCacheDisksDeleteError(target.Name, derr.Count)
 		}
-		if unbilled > 0 {
-			return connect.NewError(connect.CodeFailedPrecondition,
-				fmt.Errorf("云账号 %s 仍有 %d 条未结算的弹性实例记录，请等待月度账本结算后再删除", deletedName, unbilled))
+		if errors.Is(err, autoscale.ErrNotFound) {
+			return nil, notFound("云账号 #%d 不存在", target.ID)
 		}
-		_, qerr := tx.Exec(ctx, `DELETE FROM cloud_providers WHERE id=$1`, target.ID)
-		return qerr
-	})
-	if err != nil {
 		return nil, err
 	}
-	s.auditBestEffort(ctx, actor, "autoscaling.provider.delete", map[string]any{"id": target.ID, "name": deletedName})
+	s.auditBestEffort(ctx, actor, "autoscaling.provider.delete", map[string]any{"id": target.ID, "name": target.Name})
 	s.kickAll()
 	detail := toCloudProviderDetail(*target)
-	detail.Name = deletedName
 	return &detail, nil
 }
 
@@ -1432,7 +1645,44 @@ func validateTemplateFields(in autoscale.TemplateInput) error {
 	if in.MaxLifetimeSeconds < MinMaxLifetimeSec {
 		return invalid(fmt.Errorf("max_lifetime_seconds 必须是不少于 %d 的整数", MinMaxLifetimeSec))
 	}
+	return validateTemplateCacheDiskFields(in.CacheDiskEnabled, in.CacheDiskSizeGB)
+}
+
+func validateTemplateCacheDiskFields(enabled bool, sizeGB int) error {
+	if sizeGB < 0 {
+		return invalid(errors.New("cache_disk_size_gb 不能为负数"))
+	}
+	if enabled {
+		if sizeGB < MinTemplateCacheDiskSizeGB || sizeGB > MaxTemplateCacheDiskSizeGB {
+			return invalid(fmt.Errorf("启用缓存数据盘时 cache_disk_size_gb 必须在 %d 到 %d GB 之间", MinTemplateCacheDiskSizeGB, MaxTemplateCacheDiskSizeGB))
+		}
+		return nil
+	}
+	if sizeGB != 0 && (sizeGB < MinTemplateCacheDiskSizeGB || sizeGB > MaxTemplateCacheDiskSizeGB) {
+		return invalid(fmt.Errorf("cache_disk_size_gb 必须为 0 或在 %d 到 %d GB 之间", MinTemplateCacheDiskSizeGB, MaxTemplateCacheDiskSizeGB))
+	}
 	return nil
+}
+
+func validateAndNormalizeTemplateConfig(kind string, drv cloud.Driver, tplCfg gcp.TemplateConfig) ([]byte, error) {
+	cfgJSON, err := json.Marshal(tplCfg)
+	if err != nil {
+		return nil, err
+	}
+	if kind == string(cloud.KindGCP) {
+		parsed, perr := gcp.ParseTemplateConfig(cfgJSON)
+		if perr != nil {
+			return nil, invalid(perr)
+		}
+		cfgJSON, err = json.Marshal(parsed)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := drv.ValidateTemplateConfig(cfgJSON); err != nil {
+		return nil, invalid(err)
+	}
+	return cfgJSON, nil
 }
 
 func cleanStringList(items []string) []string {
@@ -1503,6 +1753,12 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 	if params.ExternalIP != nil {
 		externalIP = *params.ExternalIP
 	}
+	cacheDiskSizeGB := 0
+	if params.CacheDiskSizeGB != nil {
+		cacheDiskSizeGB = *params.CacheDiskSizeGB
+	} else if params.CacheDiskEnabled {
+		cacheDiskSizeGB = DefaultTemplateCacheDiskSizeGB
+	}
 
 	in := autoscale.TemplateInput{
 		ProviderID:              prov.ID,
@@ -1522,6 +1778,8 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 		IdleTimeoutSeconds:      idleSec,
 		FirstIdleTimeoutSeconds: firstIdleSec,
 		MaxLifetimeSeconds:      maxLifeSec,
+		CacheDiskEnabled:        params.CacheDiskEnabled,
+		CacheDiskSizeGB:         cacheDiskSizeGB,
 	}
 	if err := validateTemplateFields(in); err != nil {
 		return nil, err
@@ -1532,18 +1790,16 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 		Image:             strings.TrimSpace(params.Image),
 		DiskSizeGB:        diskSizeGB,
 		DiskType:          diskType,
+		CacheDiskType:     params.CacheDiskType,
 		Zones:             cleanStringList(params.Zones),
 		ExternalIP:        new(externalIP),
 		RunnerDownloadURL: strings.TrimSpace(params.RunnerDownloadURL),
 		StartupExtra:      params.StartupExtra,
 		NetworkTags:       cleanStringList(params.NetworkTags),
 	}
-	cfgJSON, err := json.Marshal(tplCfg)
+	cfgJSON, err := validateAndNormalizeTemplateConfig(prov.Kind, drv, tplCfg)
 	if err != nil {
 		return nil, err
-	}
-	if err := drv.ValidateTemplateConfig(cfgJSON); err != nil {
-		return nil, invalid(err)
 	}
 	in.ProviderConfig = cfgJSON
 
@@ -1556,6 +1812,7 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 	}
 	s.auditBestEffort(ctx, actor, "autoscaling.template.create", map[string]any{
 		"id": tpl.ID, "name": tpl.Name, "provider_id": tpl.ProviderID, "scale_mode": string(tpl.ScaleMode),
+		"cache_disk_enabled": tpl.CacheDiskEnabled, "cache_disk_size_gb": tpl.CacheDiskSizeGB,
 	})
 	s.kickAll()
 	detail := toCloudTemplateDetail(*tpl, *prov)
@@ -1607,6 +1864,8 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 		IdleTimeoutSeconds:      existing.IdleTimeoutSeconds,
 		FirstIdleTimeoutSeconds: existing.FirstIdleTimeoutSeconds,
 		MaxLifetimeSeconds:      existing.MaxLifetimeSeconds,
+		CacheDiskEnabled:        existing.CacheDiskEnabled,
+		CacheDiskSizeGB:         existing.CacheDiskSizeGB,
 	}
 	applyTemplateInputPatch(&in, params)
 	if err := validateTemplateFields(in); err != nil {
@@ -1618,17 +1877,24 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 		_ = json.Unmarshal(existing.ProviderConfig, &tplCfg)
 	}
 	applyTemplateConfigPatch(&tplCfg, params)
-	cfgJSON, err := json.Marshal(tplCfg)
+	cfgJSON, err := validateAndNormalizeTemplateConfig(prov.Kind, drv, tplCfg)
 	if err != nil {
 		return nil, err
 	}
-	if err := drv.ValidateTemplateConfig(cfgJSON); err != nil {
-		return nil, invalid(err)
-	}
 	in.ProviderConfig = cfgJSON
 
-	tpl, err := s.autoscale.UpdateTemplate(ctx, existing.ID, in)
+	providerChanged := prov.ID != existing.ProviderID
+	tpl, err := s.autoscale.UpdateTemplateGuarded(ctx, existing.ID, in, providerChanged)
 	if err != nil {
+		if aerr, ok := errors.AsType[*autoscale.ActiveInstancesError](err); ok {
+			return nil, templateActiveProviderChangeError(existing.Name, aerr.Count)
+		}
+		if derr, ok := errors.AsType[*autoscale.ActiveCacheDisksError](err); ok {
+			return nil, templateActiveCacheDisksProviderChangeError(existing.Name, derr.Count)
+		}
+		if errors.Is(err, autoscale.ErrNotFound) {
+			return nil, notFound("模板 #%d 不存在", existing.ID)
+		}
 		if isPGUniqueViolation(err) {
 			return nil, connect.NewError(connect.CodeAlreadyExists, &CloudDuplicateNameError{Resource: "模板", Name: in.Name})
 		}
@@ -1636,6 +1902,7 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 	}
 	s.auditBestEffort(ctx, actor, "autoscaling.template.update", map[string]any{
 		"id": tpl.ID, "name": tpl.Name, "provider_id": tpl.ProviderID, "scale_mode": string(tpl.ScaleMode),
+		"cache_disk_enabled": tpl.CacheDiskEnabled, "cache_disk_size_gb": tpl.CacheDiskSizeGB,
 	})
 	s.kickAll()
 	detail := toCloudTemplateDetail(*tpl, *prov)
@@ -1691,6 +1958,14 @@ func applyTemplateInputPatch(in *autoscale.TemplateInput, p UpdateCloudTemplateP
 	if p.MaxLifetimeSeconds != nil {
 		in.MaxLifetimeSeconds = *p.MaxLifetimeSeconds
 	}
+	if p.CacheDiskEnabled != nil {
+		in.CacheDiskEnabled = *p.CacheDiskEnabled
+	}
+	if p.CacheDiskSizeGB != nil {
+		in.CacheDiskSizeGB = *p.CacheDiskSizeGB
+	} else if in.CacheDiskEnabled && in.CacheDiskSizeGB == 0 {
+		in.CacheDiskSizeGB = DefaultTemplateCacheDiskSizeGB
+	}
 }
 
 func applyTemplateConfigPatch(cfg *gcp.TemplateConfig, p UpdateCloudTemplateParams) {
@@ -1709,6 +1984,9 @@ func applyTemplateConfigPatch(cfg *gcp.TemplateConfig, p UpdateCloudTemplatePara
 	}
 	if p.DiskType != nil {
 		cfg.DiskType = cmp.Or(strings.TrimSpace(*p.DiskType), DefaultTemplateDiskType)
+	}
+	if p.CacheDiskType != nil {
+		cfg.CacheDiskType = *p.CacheDiskType
 	}
 	if p.SetZones {
 		cfg.Zones = cleanStringList(p.Zones)
@@ -1756,47 +2034,43 @@ func (s *Service) SetCloudTemplateScaleMode(ctx context.Context, id int64, name 
 	return &detail, nil
 }
 
-// DeleteCloudTemplate 在事务中校验无活跃实例后删除弹性模板。
+// DeleteCloudTemplate 在事务行锁下校验无活跃实例、未释放缓存盘与未结算记录后删除弹性模板。
 func (s *Service) DeleteCloudTemplate(ctx context.Context, id int64, name string, actor string) (*CloudTemplateDetail, error) {
 	target, err := s.resolveTemplate(ctx, id, name)
 	if err != nil {
 		return nil, err
 	}
-	var deletedName string
-	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
-		if qerr := tx.QueryRow(ctx, `SELECT name FROM cloud_templates WHERE id=$1 FOR UPDATE`, target.ID).Scan(&deletedName); errors.Is(qerr, pgx.ErrNoRows) {
-			return notFound("模板 #%d 不存在", target.ID)
-		} else if qerr != nil {
-			return qerr
+	if unbilled, err := s.unbilledTemplateInstanceCount(ctx, target.ID); err != nil {
+		return nil, err
+	} else if unbilled > 0 {
+		if active, aerr := s.activeTemplateInstanceCount(ctx, target.ID); aerr != nil {
+			return nil, aerr
+		} else if active > 0 {
+			return nil, templateActiveDeleteError(target.Name, active)
 		}
-		var active int
-		if qerr := tx.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
-			WHERE template_id=$1 AND state IN ('creating','booting','online','draining','deleting')`, target.ID).Scan(&active); qerr != nil {
-			return qerr
+		if disks, derr := s.activeTemplateCacheDiskCount(ctx, target.ID); derr != nil {
+			return nil, derr
+		} else if disks > 0 {
+			return nil, templateActiveCacheDisksDeleteError(target.Name, disks)
 		}
-		if active > 0 {
-			return connect.NewError(connect.CodeFailedPrecondition,
-				fmt.Errorf("模板 %s 仍有 %d 台活跃弹性实例，请先将模板切换为 off 并等待或手动终止后再删除", deletedName, active))
+		return nil, connect.NewError(connect.CodeFailedPrecondition,
+			fmt.Errorf("模板 %s 仍有 %d 条未结算的弹性实例记录，请等待月度账本结算后再删除", target.Name, unbilled))
+	}
+	if err := s.autoscale.DeleteTemplateGuarded(ctx, target.ID); err != nil {
+		if aerr, ok := errors.AsType[*autoscale.ActiveInstancesError](err); ok {
+			return nil, templateActiveDeleteError(target.Name, aerr.Count)
 		}
-		var unbilled int
-		if qerr := tx.QueryRow(ctx, `SELECT count(*) FROM cloud_instances
-			WHERE template_id=$1 AND state IN ('terminated','failed') AND billed_reported=false`, target.ID).Scan(&unbilled); qerr != nil {
-			return qerr
+		if derr, ok := errors.AsType[*autoscale.ActiveCacheDisksError](err); ok {
+			return nil, templateActiveCacheDisksDeleteError(target.Name, derr.Count)
 		}
-		if unbilled > 0 {
-			return connect.NewError(connect.CodeFailedPrecondition,
-				fmt.Errorf("模板 %s 仍有 %d 条未结算的弹性实例记录，请等待月度账本结算后再删除", deletedName, unbilled))
+		if errors.Is(err, autoscale.ErrNotFound) {
+			return nil, notFound("模板 #%d 不存在", target.ID)
 		}
-		_, qerr := tx.Exec(ctx, `DELETE FROM cloud_templates WHERE id=$1`, target.ID)
-		return qerr
-	})
-	if err != nil {
 		return nil, err
 	}
-	s.auditBestEffort(ctx, actor, "autoscaling.template.delete", map[string]any{"id": target.ID, "name": deletedName})
+	s.auditBestEffort(ctx, actor, "autoscaling.template.delete", map[string]any{"id": target.ID, "name": target.Name})
 	s.kickAll()
 	detail := toCloudTemplateDetail(*target, autoscale.CloudProvider{})
-	detail.Name = deletedName
 	return &detail, nil
 }
 
@@ -1897,6 +2171,206 @@ func (s *Service) TerminateCloudInstance(ctx context.Context, id int64, name str
 	s.auditBestEffort(ctx, actor, "autoscaling.instance.terminate", map[string]any{"id": refreshed.ID, "name": refreshed.Name})
 	s.kickAll()
 	detail := toCloudInstanceDetail(*refreshed, provVal, tplVal)
+	return &detail, nil
+}
+
+func (s *Service) listCacheDisksByTemplate(ctx context.Context, templateID int64, includeTerminal bool, limit int) ([]autoscale.CloudCacheDisk, error) {
+	const cols = `id, provider_id, template_id, name, zone, provider_ref, size_gb, disk_type,
+		state, attached_instance_id, boot_failures, cooldown_until, last_used_at, created_at, deleted_at, last_error`
+	q := `SELECT ` + cols + ` FROM cloud_cache_disks WHERE template_id=$1 ORDER BY last_used_at DESC, id DESC LIMIT $2`
+	if !includeTerminal {
+		q = `SELECT ` + cols + ` FROM cloud_cache_disks
+			WHERE template_id=$1 AND state IN ('creating','attached','idle','deleting')
+			ORDER BY last_used_at DESC, id DESC LIMIT $2`
+	}
+	rows, err := s.db.Query(ctx, q, templateID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []autoscale.CloudCacheDisk
+	for rows.Next() {
+		var d autoscale.CloudCacheDisk
+		if err := rows.Scan(&d.ID, &d.ProviderID, &d.TemplateID, &d.Name, &d.Zone, &d.ProviderRef, &d.SizeGB, &d.DiskType,
+			&d.State, &d.AttachedInstanceID, &d.BootFailures, &d.CooldownUntil, &d.LastUsedAt, &d.CreatedAt, &d.DeletedAt, &d.LastError); err != nil {
+			return nil, err
+		}
+		list = append(list, d)
+	}
+	return list, rows.Err()
+}
+
+func (s *Service) enrichCacheDiskDetails(
+	ctx context.Context,
+	disks []autoscale.CloudCacheDisk,
+	provByID map[int64]autoscale.CloudProvider,
+	tplByID map[int64]autoscale.CloudTemplate,
+	knownInstNames map[int64]string,
+) ([]CloudCacheDiskDetail, error) {
+	missingInstIDs := make([]int64, 0)
+	seen := make(map[int64]bool)
+	for _, d := range disks {
+		if d.AttachedInstanceID == nil {
+			continue
+		}
+		id := *d.AttachedInstanceID
+		if _, ok := knownInstNames[id]; ok || seen[id] {
+			continue
+		}
+		seen[id] = true
+		missingInstIDs = append(missingInstIDs, id)
+	}
+	instNames := make(map[int64]string, len(knownInstNames)+len(missingInstIDs))
+	maps.Copy(instNames, knownInstNames)
+	if len(missingInstIDs) > 0 {
+		rows, err := s.db.Query(ctx, `SELECT id, name FROM cloud_instances WHERE id = ANY($1)`, missingInstIDs)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			var name string
+			if err := rows.Scan(&id, &name); err != nil {
+				return nil, err
+			}
+			instNames[id] = name
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]CloudCacheDiskDetail, 0, len(disks))
+	for _, d := range disks {
+		instName := ""
+		if d.AttachedInstanceID != nil {
+			instName = instNames[*d.AttachedInstanceID]
+		}
+		out = append(out, toCloudCacheDiskDetail(d, provByID[d.ProviderID], tplByID[d.TemplateID], instName))
+	}
+	return out, nil
+}
+
+// ListCloudCacheDisks 查询缓存数据盘列表，支持按模板名称筛选与是否包含终态记录。
+func (s *Service) ListCloudCacheDisks(ctx context.Context, includeTerminal bool, template string, limit int) ([]CloudCacheDiskDetail, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = defaultCloudCacheDiskLimit
+	} else if limit > maxCloudCacheDiskLimit {
+		limit = maxCloudCacheDiskLimit
+	}
+	providers, err := s.autoscale.ListProviders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	provByID := make(map[int64]autoscale.CloudProvider, len(providers))
+	for _, p := range providers {
+		provByID[p.ID] = p
+	}
+	templates, err := s.autoscale.ListTemplates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tplByID := make(map[int64]autoscale.CloudTemplate, len(templates))
+	template = strings.TrimSpace(template)
+	var filterTemplateID int64
+	for _, t := range templates {
+		tplByID[t.ID] = t
+		if template != "" && t.Name == template {
+			filterTemplateID = t.ID
+		}
+	}
+	if template != "" && filterTemplateID == 0 {
+		return nil, notFound("模板 %s 不存在", template)
+	}
+	var disks []autoscale.CloudCacheDisk
+	if filterTemplateID > 0 {
+		disks, err = s.listCacheDisksByTemplate(ctx, filterTemplateID, includeTerminal, limit)
+	} else {
+		disks, err = s.autoscale.ListCacheDisks(ctx, includeTerminal, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.enrichCacheDiskDetails(ctx, disks, provByID, tplByID, nil)
+}
+
+func (s *Service) deleteCacheDiskRejectError(ctx context.Context, disk *autoscale.CloudCacheDisk) error {
+	switch disk.State {
+	case autoscale.CacheDiskCreating, autoscale.CacheDiskAttached:
+		instName := ""
+		if disk.AttachedInstanceID != nil {
+			if inst, err := s.autoscale.GetInstance(ctx, *disk.AttachedInstanceID); err == nil {
+				instName = inst.Name
+			}
+		}
+		if instName != "" {
+			return connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("缓存数据盘 %s 当前状态为 %s，正绑定实例 %s，请先执行 kiln cloud instance terminate %s 终止实例后再删除", disk.Name, disk.State, instName, instName))
+		}
+		return connect.NewError(connect.CodeFailedPrecondition,
+			fmt.Errorf("缓存数据盘 %s 当前状态为 %s，正绑定运行中的实例，请先执行 kiln cloud instance terminate <实例名> 终止实例后再删除", disk.Name, disk.State))
+	case autoscale.CacheDiskDeleted, autoscale.CacheDiskFailed:
+		return connect.NewError(connect.CodeFailedPrecondition,
+			fmt.Errorf("缓存数据盘 %s 已处于终态 %s，无需再次删除", disk.Name, disk.State))
+	default:
+		return connect.NewError(connect.CodeFailedPrecondition,
+			fmt.Errorf("缓存数据盘 %s 当前状态为 %s，无法删除", disk.Name, disk.State))
+	}
+}
+
+// DeleteCloudCacheDisk 标记闲置（或幂等 deleting）缓存数据盘待销毁，记录审计日志并唤醒控制器立即删除云盘。
+func (s *Service) DeleteCloudCacheDisk(ctx context.Context, name string, actor string) (*CloudCacheDiskDetail, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, invalid(errors.New("需要提供缓存数据盘名称"))
+	}
+	disk, err := s.autoscale.GetCacheDiskByName(ctx, name)
+	if errors.Is(err, autoscale.ErrNotFound) {
+		return nil, notFound("缓存数据盘 %s 不存在", name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := s.autoscale.MarkCacheDiskDeleting(ctx, disk.ID, manualCacheDiskDeleteReason); err != nil {
+		if errors.Is(err, autoscale.ErrNotFound) {
+			return nil, notFound("缓存数据盘 %s 不存在", name)
+		}
+		if errors.Is(err, autoscale.ErrInvalidTransition) {
+			cur, rerr := s.autoscale.GetCacheDisk(ctx, disk.ID)
+			if rerr == nil {
+				disk = cur
+			}
+			return nil, s.deleteCacheDiskRejectError(ctx, disk)
+		}
+		return nil, err
+	}
+	refreshed, err := s.autoscale.GetCacheDisk(ctx, disk.ID)
+	if err != nil {
+		refreshed = disk
+	}
+	prov, _ := s.autoscale.GetProvider(ctx, refreshed.ProviderID)
+	tpl, _ := s.autoscale.GetTemplate(ctx, refreshed.TemplateID)
+	var provVal autoscale.CloudProvider
+	var tplVal autoscale.CloudTemplate
+	if prov != nil {
+		provVal = *prov
+	}
+	if tpl != nil {
+		tplVal = *tpl
+	}
+	s.auditBestEffort(ctx, actor, "cloud.cache_disk.delete", map[string]any{
+		"id": refreshed.ID, "name": refreshed.Name,
+		"provider_id": refreshed.ProviderID, "template_id": refreshed.TemplateID,
+		"zone": refreshed.Zone, "previous_state": string(disk.State),
+	})
+	s.kickAll()
+	detail := toCloudCacheDiskDetail(*refreshed, provVal, tplVal, "")
 	return &detail, nil
 }
 

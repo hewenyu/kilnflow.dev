@@ -165,7 +165,7 @@ func (sc *submoduleCheckoutCtx) fetchSubmodule(ctx context.Context, subPath, res
 	if repo != "" {
 		bucket = "auth"
 	}
-	mirror := sc.r.cfg.path(gitDirName, fmt.Sprintf("%d-sub-%s-%s.git", sc.repoID, bucket, shortURLHash(resolvedURL)))
+	mirror := sc.r.cfg.cachePath(gitDirName, fmt.Sprintf("%d-sub-%s-%s.git", sc.repoID, bucket, shortURLHash(resolvedURL)))
 	if err := ensureBareMirror(ctx, mirror); err != nil {
 		return "", fmt.Errorf("准备子模块 %s 镜像：%w", subPath, err)
 	}

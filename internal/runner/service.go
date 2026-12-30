@@ -77,6 +77,13 @@ func Doctor(ctx context.Context, cfg *Config, opts DoctorOptions, out func(ok bo
 	if _, free, ok := diskUsage(cfg.Dir); ok {
 		check(free > minFreeDisk, "磁盘空间", fmt.Sprintf("%s 可用 %.1f GiB", cfg.Dir, float64(free)/(1<<30)))
 	}
+	cacheDir := cfg.cacheDir()
+	out(true, "缓存目录", cacheDir)
+	if !cfg.sameCacheDir() {
+		if _, free, ok := diskUsage(cacheDir); ok {
+			check(free > minFreeDisk, "缓存磁盘空间", fmt.Sprintf("%s 可用 %.1f GiB", cacheDir, float64(free)/(1<<30)))
+		}
+	}
 	h := detectHost(ctx, cfg)
 	out(true, "平台", strings.Join(h.platforms, ", "))
 	out(true, "executor", strings.Join(h.executors, ", "))

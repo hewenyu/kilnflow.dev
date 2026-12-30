@@ -10381,6 +10381,9 @@ type CloudTemplate struct {
 	LastError               string                 `protobuf:"bytes,31,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
 	CreatedAt               int64                  `protobuf:"varint,32,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt               int64                  `protobuf:"varint,33,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	CacheDiskEnabled        bool                   `protobuf:"varint,34,opt,name=cache_disk_enabled,json=cacheDiskEnabled,proto3" json:"cache_disk_enabled,omitempty"`
+	CacheDiskSizeGb         int32                  `protobuf:"varint,35,opt,name=cache_disk_size_gb,json=cacheDiskSizeGb,proto3" json:"cache_disk_size_gb,omitempty"`
+	CacheDiskType           string                 `protobuf:"bytes,36,opt,name=cache_disk_type,json=cacheDiskType,proto3" json:"cache_disk_type,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -10646,6 +10649,27 @@ func (x *CloudTemplate) GetUpdatedAt() int64 {
 	return 0
 }
 
+func (x *CloudTemplate) GetCacheDiskEnabled() bool {
+	if x != nil {
+		return x.CacheDiskEnabled
+	}
+	return false
+}
+
+func (x *CloudTemplate) GetCacheDiskSizeGb() int32 {
+	if x != nil {
+		return x.CacheDiskSizeGb
+	}
+	return 0
+}
+
+func (x *CloudTemplate) GetCacheDiskType() string {
+	if x != nil {
+		return x.CacheDiskType
+	}
+	return ""
+}
+
 type ListCloudTemplatesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ProviderId    int64                  `protobuf:"varint,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
@@ -10867,6 +10891,9 @@ type CreateCloudTemplateRequest struct {
 	RunnerDownloadUrl       string                 `protobuf:"bytes,25,opt,name=runner_download_url,json=runnerDownloadUrl,proto3" json:"runner_download_url,omitempty"`
 	StartupExtra            string                 `protobuf:"bytes,26,opt,name=startup_extra,json=startupExtra,proto3" json:"startup_extra,omitempty"`
 	NetworkTags             []string               `protobuf:"bytes,27,rep,name=network_tags,json=networkTags,proto3" json:"network_tags,omitempty"`
+	CacheDiskEnabled        bool                   `protobuf:"varint,28,opt,name=cache_disk_enabled,json=cacheDiskEnabled,proto3" json:"cache_disk_enabled,omitempty"`
+	CacheDiskSizeGb         *int32                 `protobuf:"varint,29,opt,name=cache_disk_size_gb,json=cacheDiskSizeGb,proto3,oneof" json:"cache_disk_size_gb,omitempty"`
+	CacheDiskType           string                 `protobuf:"bytes,30,opt,name=cache_disk_type,json=cacheDiskType,proto3" json:"cache_disk_type,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -11090,6 +11117,27 @@ func (x *CreateCloudTemplateRequest) GetNetworkTags() []string {
 	return nil
 }
 
+func (x *CreateCloudTemplateRequest) GetCacheDiskEnabled() bool {
+	if x != nil {
+		return x.CacheDiskEnabled
+	}
+	return false
+}
+
+func (x *CreateCloudTemplateRequest) GetCacheDiskSizeGb() int32 {
+	if x != nil && x.CacheDiskSizeGb != nil {
+		return *x.CacheDiskSizeGb
+	}
+	return 0
+}
+
+func (x *CreateCloudTemplateRequest) GetCacheDiskType() string {
+	if x != nil {
+		return x.CacheDiskType
+	}
+	return ""
+}
+
 type CreateCloudTemplateResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Template      *CloudTemplate         `protobuf:"bytes,1,opt,name=template,proto3" json:"template,omitempty"`
@@ -11169,6 +11217,9 @@ type UpdateCloudTemplateRequest struct {
 	StartupExtra            *string                `protobuf:"bytes,31,opt,name=startup_extra,json=startupExtra,proto3,oneof" json:"startup_extra,omitempty"`
 	NetworkTags             []string               `protobuf:"bytes,32,rep,name=network_tags,json=networkTags,proto3" json:"network_tags,omitempty"`
 	SetNetworkTags          bool                   `protobuf:"varint,33,opt,name=set_network_tags,json=setNetworkTags,proto3" json:"set_network_tags,omitempty"`
+	CacheDiskEnabled        *bool                  `protobuf:"varint,34,opt,name=cache_disk_enabled,json=cacheDiskEnabled,proto3,oneof" json:"cache_disk_enabled,omitempty"`
+	CacheDiskSizeGb         *int32                 `protobuf:"varint,35,opt,name=cache_disk_size_gb,json=cacheDiskSizeGb,proto3,oneof" json:"cache_disk_size_gb,omitempty"`
+	CacheDiskType           *string                `protobuf:"bytes,36,opt,name=cache_disk_type,json=cacheDiskType,proto3,oneof" json:"cache_disk_type,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -11432,6 +11483,27 @@ func (x *UpdateCloudTemplateRequest) GetSetNetworkTags() bool {
 		return x.SetNetworkTags
 	}
 	return false
+}
+
+func (x *UpdateCloudTemplateRequest) GetCacheDiskEnabled() bool {
+	if x != nil && x.CacheDiskEnabled != nil {
+		return *x.CacheDiskEnabled
+	}
+	return false
+}
+
+func (x *UpdateCloudTemplateRequest) GetCacheDiskSizeGb() int32 {
+	if x != nil && x.CacheDiskSizeGb != nil {
+		return *x.CacheDiskSizeGb
+	}
+	return 0
+}
+
+func (x *UpdateCloudTemplateRequest) GetCacheDiskType() string {
+	if x != nil && x.CacheDiskType != nil {
+		return *x.CacheDiskType
+	}
+	return ""
 }
 
 type UpdateCloudTemplateResponse struct {
@@ -11708,6 +11780,8 @@ type CloudInstance struct {
 	BootedAt          int64                  `protobuf:"varint,18,opt,name=booted_at,json=bootedAt,proto3" json:"booted_at,omitempty"`
 	TerminatedAt      int64                  `protobuf:"varint,19,opt,name=terminated_at,json=terminatedAt,proto3" json:"terminated_at,omitempty"`
 	LastError         string                 `protobuf:"bytes,20,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
+	CacheDiskId       int64                  `protobuf:"varint,21,opt,name=cache_disk_id,json=cacheDiskId,proto3" json:"cache_disk_id,omitempty"`
+	CacheDiskName     string                 `protobuf:"bytes,22,opt,name=cache_disk_name,json=cacheDiskName,proto3" json:"cache_disk_name,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -11882,6 +11956,408 @@ func (x *CloudInstance) GetLastError() string {
 	return ""
 }
 
+func (x *CloudInstance) GetCacheDiskId() int64 {
+	if x != nil {
+		return x.CacheDiskId
+	}
+	return 0
+}
+
+func (x *CloudInstance) GetCacheDiskName() string {
+	if x != nil {
+		return x.CacheDiskName
+	}
+	return ""
+}
+
+type CloudCacheDisk struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	Id                   int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	ProviderId           int64                  `protobuf:"varint,2,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	ProviderName         string                 `protobuf:"bytes,3,opt,name=provider_name,json=providerName,proto3" json:"provider_name,omitempty"`
+	ProviderKind         string                 `protobuf:"bytes,4,opt,name=provider_kind,json=providerKind,proto3" json:"provider_kind,omitempty"`
+	TemplateId           int64                  `protobuf:"varint,5,opt,name=template_id,json=templateId,proto3" json:"template_id,omitempty"`
+	TemplateName         string                 `protobuf:"bytes,6,opt,name=template_name,json=templateName,proto3" json:"template_name,omitempty"`
+	Name                 string                 `protobuf:"bytes,7,opt,name=name,proto3" json:"name,omitempty"`
+	Zone                 string                 `protobuf:"bytes,8,opt,name=zone,proto3" json:"zone,omitempty"`
+	ProviderRef          string                 `protobuf:"bytes,9,opt,name=provider_ref,json=providerRef,proto3" json:"provider_ref,omitempty"`
+	SizeGb               int32                  `protobuf:"varint,10,opt,name=size_gb,json=sizeGb,proto3" json:"size_gb,omitempty"`
+	DiskType             string                 `protobuf:"bytes,11,opt,name=disk_type,json=diskType,proto3" json:"disk_type,omitempty"`
+	State                string                 `protobuf:"bytes,12,opt,name=state,proto3" json:"state,omitempty"`
+	AttachedInstanceId   int64                  `protobuf:"varint,13,opt,name=attached_instance_id,json=attachedInstanceId,proto3" json:"attached_instance_id,omitempty"`
+	AttachedInstanceName string                 `protobuf:"bytes,14,opt,name=attached_instance_name,json=attachedInstanceName,proto3" json:"attached_instance_name,omitempty"`
+	BootFailures         int32                  `protobuf:"varint,15,opt,name=boot_failures,json=bootFailures,proto3" json:"boot_failures,omitempty"`
+	CooldownUntil        int64                  `protobuf:"varint,16,opt,name=cooldown_until,json=cooldownUntil,proto3" json:"cooldown_until,omitempty"`
+	LastUsedAt           int64                  `protobuf:"varint,17,opt,name=last_used_at,json=lastUsedAt,proto3" json:"last_used_at,omitempty"`
+	CreatedAt            int64                  `protobuf:"varint,18,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	DeletedAt            int64                  `protobuf:"varint,19,opt,name=deleted_at,json=deletedAt,proto3" json:"deleted_at,omitempty"`
+	LastError            string                 `protobuf:"bytes,20,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *CloudCacheDisk) Reset() {
+	*x = CloudCacheDisk{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[174]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CloudCacheDisk) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CloudCacheDisk) ProtoMessage() {}
+
+func (x *CloudCacheDisk) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[174]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CloudCacheDisk.ProtoReflect.Descriptor instead.
+func (*CloudCacheDisk) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{174}
+}
+
+func (x *CloudCacheDisk) GetId() int64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *CloudCacheDisk) GetProviderId() int64 {
+	if x != nil {
+		return x.ProviderId
+	}
+	return 0
+}
+
+func (x *CloudCacheDisk) GetProviderName() string {
+	if x != nil {
+		return x.ProviderName
+	}
+	return ""
+}
+
+func (x *CloudCacheDisk) GetProviderKind() string {
+	if x != nil {
+		return x.ProviderKind
+	}
+	return ""
+}
+
+func (x *CloudCacheDisk) GetTemplateId() int64 {
+	if x != nil {
+		return x.TemplateId
+	}
+	return 0
+}
+
+func (x *CloudCacheDisk) GetTemplateName() string {
+	if x != nil {
+		return x.TemplateName
+	}
+	return ""
+}
+
+func (x *CloudCacheDisk) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CloudCacheDisk) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+func (x *CloudCacheDisk) GetProviderRef() string {
+	if x != nil {
+		return x.ProviderRef
+	}
+	return ""
+}
+
+func (x *CloudCacheDisk) GetSizeGb() int32 {
+	if x != nil {
+		return x.SizeGb
+	}
+	return 0
+}
+
+func (x *CloudCacheDisk) GetDiskType() string {
+	if x != nil {
+		return x.DiskType
+	}
+	return ""
+}
+
+func (x *CloudCacheDisk) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *CloudCacheDisk) GetAttachedInstanceId() int64 {
+	if x != nil {
+		return x.AttachedInstanceId
+	}
+	return 0
+}
+
+func (x *CloudCacheDisk) GetAttachedInstanceName() string {
+	if x != nil {
+		return x.AttachedInstanceName
+	}
+	return ""
+}
+
+func (x *CloudCacheDisk) GetBootFailures() int32 {
+	if x != nil {
+		return x.BootFailures
+	}
+	return 0
+}
+
+func (x *CloudCacheDisk) GetCooldownUntil() int64 {
+	if x != nil {
+		return x.CooldownUntil
+	}
+	return 0
+}
+
+func (x *CloudCacheDisk) GetLastUsedAt() int64 {
+	if x != nil {
+		return x.LastUsedAt
+	}
+	return 0
+}
+
+func (x *CloudCacheDisk) GetCreatedAt() int64 {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return 0
+}
+
+func (x *CloudCacheDisk) GetDeletedAt() int64 {
+	if x != nil {
+		return x.DeletedAt
+	}
+	return 0
+}
+
+func (x *CloudCacheDisk) GetLastError() string {
+	if x != nil {
+		return x.LastError
+	}
+	return ""
+}
+
+type ListCloudCacheDisksRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	IncludeTerminal bool                   `protobuf:"varint,1,opt,name=include_terminal,json=includeTerminal,proto3" json:"include_terminal,omitempty"`
+	Template        string                 `protobuf:"bytes,2,opt,name=template,proto3" json:"template,omitempty"`
+	Limit           int32                  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ListCloudCacheDisksRequest) Reset() {
+	*x = ListCloudCacheDisksRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[175]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListCloudCacheDisksRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListCloudCacheDisksRequest) ProtoMessage() {}
+
+func (x *ListCloudCacheDisksRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[175]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListCloudCacheDisksRequest.ProtoReflect.Descriptor instead.
+func (*ListCloudCacheDisksRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{175}
+}
+
+func (x *ListCloudCacheDisksRequest) GetIncludeTerminal() bool {
+	if x != nil {
+		return x.IncludeTerminal
+	}
+	return false
+}
+
+func (x *ListCloudCacheDisksRequest) GetTemplate() string {
+	if x != nil {
+		return x.Template
+	}
+	return ""
+}
+
+func (x *ListCloudCacheDisksRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type ListCloudCacheDisksResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Disks         []*CloudCacheDisk      `protobuf:"bytes,1,rep,name=disks,proto3" json:"disks,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListCloudCacheDisksResponse) Reset() {
+	*x = ListCloudCacheDisksResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[176]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListCloudCacheDisksResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListCloudCacheDisksResponse) ProtoMessage() {}
+
+func (x *ListCloudCacheDisksResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[176]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListCloudCacheDisksResponse.ProtoReflect.Descriptor instead.
+func (*ListCloudCacheDisksResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{176}
+}
+
+func (x *ListCloudCacheDisksResponse) GetDisks() []*CloudCacheDisk {
+	if x != nil {
+		return x.Disks
+	}
+	return nil
+}
+
+type DeleteCloudCacheDiskRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteCloudCacheDiskRequest) Reset() {
+	*x = DeleteCloudCacheDiskRequest{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[177]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteCloudCacheDiskRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteCloudCacheDiskRequest) ProtoMessage() {}
+
+func (x *DeleteCloudCacheDiskRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[177]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteCloudCacheDiskRequest.ProtoReflect.Descriptor instead.
+func (*DeleteCloudCacheDiskRequest) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{177}
+}
+
+func (x *DeleteCloudCacheDiskRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+type DeleteCloudCacheDiskResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Disk          *CloudCacheDisk        `protobuf:"bytes,1,opt,name=disk,proto3" json:"disk,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteCloudCacheDiskResponse) Reset() {
+	*x = DeleteCloudCacheDiskResponse{}
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[178]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteCloudCacheDiskResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteCloudCacheDiskResponse) ProtoMessage() {}
+
+func (x *DeleteCloudCacheDiskResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[178]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteCloudCacheDiskResponse.ProtoReflect.Descriptor instead.
+func (*DeleteCloudCacheDiskResponse) Descriptor() ([]byte, []int) {
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{178}
+}
+
+func (x *DeleteCloudCacheDiskResponse) GetDisk() *CloudCacheDisk {
+	if x != nil {
+		return x.Disk
+	}
+	return nil
+}
+
 type ListCloudInstancesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ActiveOnly    bool                   `protobuf:"varint,1,opt,name=active_only,json=activeOnly,proto3" json:"active_only,omitempty"`
@@ -11892,7 +12368,7 @@ type ListCloudInstancesRequest struct {
 
 func (x *ListCloudInstancesRequest) Reset() {
 	*x = ListCloudInstancesRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[174]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[179]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11904,7 +12380,7 @@ func (x *ListCloudInstancesRequest) String() string {
 func (*ListCloudInstancesRequest) ProtoMessage() {}
 
 func (x *ListCloudInstancesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[174]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[179]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11917,7 +12393,7 @@ func (x *ListCloudInstancesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCloudInstancesRequest.ProtoReflect.Descriptor instead.
 func (*ListCloudInstancesRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{174}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{179}
 }
 
 func (x *ListCloudInstancesRequest) GetActiveOnly() bool {
@@ -11943,7 +12419,7 @@ type ListCloudInstancesResponse struct {
 
 func (x *ListCloudInstancesResponse) Reset() {
 	*x = ListCloudInstancesResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[175]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[180]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11955,7 +12431,7 @@ func (x *ListCloudInstancesResponse) String() string {
 func (*ListCloudInstancesResponse) ProtoMessage() {}
 
 func (x *ListCloudInstancesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[175]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[180]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11968,7 +12444,7 @@ func (x *ListCloudInstancesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCloudInstancesResponse.ProtoReflect.Descriptor instead.
 func (*ListCloudInstancesResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{175}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{180}
 }
 
 func (x *ListCloudInstancesResponse) GetInstances() []*CloudInstance {
@@ -11988,7 +12464,7 @@ type TerminateCloudInstanceRequest struct {
 
 func (x *TerminateCloudInstanceRequest) Reset() {
 	*x = TerminateCloudInstanceRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[176]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[181]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12000,7 +12476,7 @@ func (x *TerminateCloudInstanceRequest) String() string {
 func (*TerminateCloudInstanceRequest) ProtoMessage() {}
 
 func (x *TerminateCloudInstanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[176]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[181]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12013,7 +12489,7 @@ func (x *TerminateCloudInstanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminateCloudInstanceRequest.ProtoReflect.Descriptor instead.
 func (*TerminateCloudInstanceRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{176}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{181}
 }
 
 func (x *TerminateCloudInstanceRequest) GetId() int64 {
@@ -12039,7 +12515,7 @@ type TerminateCloudInstanceResponse struct {
 
 func (x *TerminateCloudInstanceResponse) Reset() {
 	*x = TerminateCloudInstanceResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[177]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[182]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12051,7 +12527,7 @@ func (x *TerminateCloudInstanceResponse) String() string {
 func (*TerminateCloudInstanceResponse) ProtoMessage() {}
 
 func (x *TerminateCloudInstanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[177]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[182]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12064,7 +12540,7 @@ func (x *TerminateCloudInstanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminateCloudInstanceResponse.ProtoReflect.Descriptor instead.
 func (*TerminateCloudInstanceResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{177}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{182}
 }
 
 func (x *TerminateCloudInstanceResponse) GetInstance() *CloudInstance {
@@ -12094,7 +12570,7 @@ type CloudMonthlyUsage struct {
 
 func (x *CloudMonthlyUsage) Reset() {
 	*x = CloudMonthlyUsage{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[178]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[183]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12106,7 +12582,7 @@ func (x *CloudMonthlyUsage) String() string {
 func (*CloudMonthlyUsage) ProtoMessage() {}
 
 func (x *CloudMonthlyUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[178]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[183]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12119,7 +12595,7 @@ func (x *CloudMonthlyUsage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloudMonthlyUsage.ProtoReflect.Descriptor instead.
 func (*CloudMonthlyUsage) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{178}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{183}
 }
 
 func (x *CloudMonthlyUsage) GetMonth() string {
@@ -12215,7 +12691,7 @@ type GetCloudUsageRequest struct {
 
 func (x *GetCloudUsageRequest) Reset() {
 	*x = GetCloudUsageRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[179]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[184]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12227,7 +12703,7 @@ func (x *GetCloudUsageRequest) String() string {
 func (*GetCloudUsageRequest) ProtoMessage() {}
 
 func (x *GetCloudUsageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[179]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[184]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12240,7 +12716,7 @@ func (x *GetCloudUsageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCloudUsageRequest.ProtoReflect.Descriptor instead.
 func (*GetCloudUsageRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{179}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{184}
 }
 
 func (x *GetCloudUsageRequest) GetMonth() string {
@@ -12260,7 +12736,7 @@ type GetCloudUsageResponse struct {
 
 func (x *GetCloudUsageResponse) Reset() {
 	*x = GetCloudUsageResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[180]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[185]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12272,7 +12748,7 @@ func (x *GetCloudUsageResponse) String() string {
 func (*GetCloudUsageResponse) ProtoMessage() {}
 
 func (x *GetCloudUsageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[180]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[185]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12285,7 +12761,7 @@ func (x *GetCloudUsageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCloudUsageResponse.ProtoReflect.Descriptor instead.
 func (*GetCloudUsageResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{180}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{185}
 }
 
 func (x *GetCloudUsageResponse) GetMonthlyUsage() []*CloudMonthlyUsage {
@@ -12313,7 +12789,7 @@ type DockerPublishInfo struct {
 
 func (x *DockerPublishInfo) Reset() {
 	*x = DockerPublishInfo{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[181]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[186]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12325,7 +12801,7 @@ func (x *DockerPublishInfo) String() string {
 func (*DockerPublishInfo) ProtoMessage() {}
 
 func (x *DockerPublishInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[181]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[186]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12338,7 +12814,7 @@ func (x *DockerPublishInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DockerPublishInfo.ProtoReflect.Descriptor instead.
 func (*DockerPublishInfo) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{181}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{186}
 }
 
 func (x *DockerPublishInfo) GetImage() string {
@@ -12383,7 +12859,7 @@ type DockerConnection struct {
 
 func (x *DockerConnection) Reset() {
 	*x = DockerConnection{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[182]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[187]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12395,7 +12871,7 @@ func (x *DockerConnection) String() string {
 func (*DockerConnection) ProtoMessage() {}
 
 func (x *DockerConnection) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[182]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[187]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12408,7 +12884,7 @@ func (x *DockerConnection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DockerConnection.ProtoReflect.Descriptor instead.
 func (*DockerConnection) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{182}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{187}
 }
 
 func (x *DockerConnection) GetAccount() string {
@@ -12504,7 +12980,7 @@ type ListDockerConnectionsRequest struct {
 
 func (x *ListDockerConnectionsRequest) Reset() {
 	*x = ListDockerConnectionsRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[183]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[188]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12516,7 +12992,7 @@ func (x *ListDockerConnectionsRequest) String() string {
 func (*ListDockerConnectionsRequest) ProtoMessage() {}
 
 func (x *ListDockerConnectionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[183]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[188]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12529,7 +13005,7 @@ func (x *ListDockerConnectionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDockerConnectionsRequest.ProtoReflect.Descriptor instead.
 func (*ListDockerConnectionsRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{183}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{188}
 }
 
 func (x *ListDockerConnectionsRequest) GetAccount() string {
@@ -12548,7 +13024,7 @@ type ListDockerConnectionsResponse struct {
 
 func (x *ListDockerConnectionsResponse) Reset() {
 	*x = ListDockerConnectionsResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[184]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[189]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12560,7 +13036,7 @@ func (x *ListDockerConnectionsResponse) String() string {
 func (*ListDockerConnectionsResponse) ProtoMessage() {}
 
 func (x *ListDockerConnectionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[184]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[189]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12573,7 +13049,7 @@ func (x *ListDockerConnectionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDockerConnectionsResponse.ProtoReflect.Descriptor instead.
 func (*ListDockerConnectionsResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{184}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{189}
 }
 
 func (x *ListDockerConnectionsResponse) GetConnections() []*DockerConnection {
@@ -12597,7 +13073,7 @@ type SaveDockerConnectionRequest struct {
 
 func (x *SaveDockerConnectionRequest) Reset() {
 	*x = SaveDockerConnectionRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[185]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[190]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12609,7 +13085,7 @@ func (x *SaveDockerConnectionRequest) String() string {
 func (*SaveDockerConnectionRequest) ProtoMessage() {}
 
 func (x *SaveDockerConnectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[185]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[190]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12622,7 +13098,7 @@ func (x *SaveDockerConnectionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveDockerConnectionRequest.ProtoReflect.Descriptor instead.
 func (*SaveDockerConnectionRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{185}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{190}
 }
 
 func (x *SaveDockerConnectionRequest) GetAccount() string {
@@ -12679,7 +13155,7 @@ type SaveDockerConnectionResponse struct {
 
 func (x *SaveDockerConnectionResponse) Reset() {
 	*x = SaveDockerConnectionResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[186]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[191]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12691,7 +13167,7 @@ func (x *SaveDockerConnectionResponse) String() string {
 func (*SaveDockerConnectionResponse) ProtoMessage() {}
 
 func (x *SaveDockerConnectionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[186]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[191]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12704,7 +13180,7 @@ func (x *SaveDockerConnectionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveDockerConnectionResponse.ProtoReflect.Descriptor instead.
 func (*SaveDockerConnectionResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{186}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{191}
 }
 
 func (x *SaveDockerConnectionResponse) GetConnection() *DockerConnection {
@@ -12744,7 +13220,7 @@ type DeleteDockerConnectionRequest struct {
 
 func (x *DeleteDockerConnectionRequest) Reset() {
 	*x = DeleteDockerConnectionRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[187]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[192]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12756,7 +13232,7 @@ func (x *DeleteDockerConnectionRequest) String() string {
 func (*DeleteDockerConnectionRequest) ProtoMessage() {}
 
 func (x *DeleteDockerConnectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[187]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[192]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12769,7 +13245,7 @@ func (x *DeleteDockerConnectionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteDockerConnectionRequest.ProtoReflect.Descriptor instead.
 func (*DeleteDockerConnectionRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{187}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{192}
 }
 
 func (x *DeleteDockerConnectionRequest) GetAccount() string {
@@ -12789,7 +13265,7 @@ type DeleteDockerConnectionResponse struct {
 
 func (x *DeleteDockerConnectionResponse) Reset() {
 	*x = DeleteDockerConnectionResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[188]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[193]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12801,7 +13277,7 @@ func (x *DeleteDockerConnectionResponse) String() string {
 func (*DeleteDockerConnectionResponse) ProtoMessage() {}
 
 func (x *DeleteDockerConnectionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[188]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[193]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12814,7 +13290,7 @@ func (x *DeleteDockerConnectionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteDockerConnectionResponse.ProtoReflect.Descriptor instead.
 func (*DeleteDockerConnectionResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{188}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{193}
 }
 
 func (x *DeleteDockerConnectionResponse) GetAccount() string {
@@ -12848,7 +13324,7 @@ type ConfigScopeSummary struct {
 
 func (x *ConfigScopeSummary) Reset() {
 	*x = ConfigScopeSummary{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[189]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[194]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12860,7 +13336,7 @@ func (x *ConfigScopeSummary) String() string {
 func (*ConfigScopeSummary) ProtoMessage() {}
 
 func (x *ConfigScopeSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[189]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[194]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12873,7 +13349,7 @@ func (x *ConfigScopeSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigScopeSummary.ProtoReflect.Descriptor instead.
 func (*ConfigScopeSummary) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{189}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{194}
 }
 
 func (x *ConfigScopeSummary) GetKind() string {
@@ -12940,7 +13416,7 @@ type ListConfigScopesRequest struct {
 
 func (x *ListConfigScopesRequest) Reset() {
 	*x = ListConfigScopesRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[190]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[195]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12952,7 +13428,7 @@ func (x *ListConfigScopesRequest) String() string {
 func (*ListConfigScopesRequest) ProtoMessage() {}
 
 func (x *ListConfigScopesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[190]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[195]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12965,7 +13441,7 @@ func (x *ListConfigScopesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListConfigScopesRequest.ProtoReflect.Descriptor instead.
 func (*ListConfigScopesRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{190}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{195}
 }
 
 type ListConfigScopesResponse struct {
@@ -12979,7 +13455,7 @@ type ListConfigScopesResponse struct {
 
 func (x *ListConfigScopesResponse) Reset() {
 	*x = ListConfigScopesResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[191]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[196]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12991,7 +13467,7 @@ func (x *ListConfigScopesResponse) String() string {
 func (*ListConfigScopesResponse) ProtoMessage() {}
 
 func (x *ListConfigScopesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[191]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[196]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13004,7 +13480,7 @@ func (x *ListConfigScopesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListConfigScopesResponse.ProtoReflect.Descriptor instead.
 func (*ListConfigScopesResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{191}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{196}
 }
 
 func (x *ListConfigScopesResponse) GetAccounts() []*ConfigScopeSummary {
@@ -13041,7 +13517,7 @@ type OverviewStats struct {
 
 func (x *OverviewStats) Reset() {
 	*x = OverviewStats{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[192]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[197]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13053,7 +13529,7 @@ func (x *OverviewStats) String() string {
 func (*OverviewStats) ProtoMessage() {}
 
 func (x *OverviewStats) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[192]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[197]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13066,7 +13542,7 @@ func (x *OverviewStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverviewStats.ProtoReflect.Descriptor instead.
 func (*OverviewStats) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{192}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{197}
 }
 
 func (x *OverviewStats) GetTotal() int32 {
@@ -13119,7 +13595,7 @@ type OverviewRunnerCounts struct {
 
 func (x *OverviewRunnerCounts) Reset() {
 	*x = OverviewRunnerCounts{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[193]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[198]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13131,7 +13607,7 @@ func (x *OverviewRunnerCounts) String() string {
 func (*OverviewRunnerCounts) ProtoMessage() {}
 
 func (x *OverviewRunnerCounts) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[193]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[198]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13144,7 +13620,7 @@ func (x *OverviewRunnerCounts) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverviewRunnerCounts.ProtoReflect.Descriptor instead.
 func (*OverviewRunnerCounts) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{193}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{198}
 }
 
 func (x *OverviewRunnerCounts) GetTotal() int32 {
@@ -13207,7 +13683,7 @@ type OverviewSetupItem struct {
 
 func (x *OverviewSetupItem) Reset() {
 	*x = OverviewSetupItem{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[194]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[199]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13219,7 +13695,7 @@ func (x *OverviewSetupItem) String() string {
 func (*OverviewSetupItem) ProtoMessage() {}
 
 func (x *OverviewSetupItem) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[194]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[199]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13232,7 +13708,7 @@ func (x *OverviewSetupItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverviewSetupItem.ProtoReflect.Descriptor instead.
 func (*OverviewSetupItem) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{194}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{199}
 }
 
 func (x *OverviewSetupItem) GetKey() string {
@@ -13257,7 +13733,7 @@ type GetOverviewRequest struct {
 
 func (x *GetOverviewRequest) Reset() {
 	*x = GetOverviewRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[195]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[200]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13269,7 +13745,7 @@ func (x *GetOverviewRequest) String() string {
 func (*GetOverviewRequest) ProtoMessage() {}
 
 func (x *GetOverviewRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[195]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[200]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13282,7 +13758,7 @@ func (x *GetOverviewRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOverviewRequest.ProtoReflect.Descriptor instead.
 func (*GetOverviewRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{195}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{200}
 }
 
 type GetOverviewResponse struct {
@@ -13301,7 +13777,7 @@ type GetOverviewResponse struct {
 
 func (x *GetOverviewResponse) Reset() {
 	*x = GetOverviewResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[196]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[201]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13313,7 +13789,7 @@ func (x *GetOverviewResponse) String() string {
 func (*GetOverviewResponse) ProtoMessage() {}
 
 func (x *GetOverviewResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[196]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[201]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13326,7 +13802,7 @@ func (x *GetOverviewResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOverviewResponse.ProtoReflect.Descriptor instead.
 func (*GetOverviewResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{196}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{201}
 }
 
 func (x *GetOverviewResponse) GetStats_24H() *OverviewStats {
@@ -13393,7 +13869,7 @@ type GetOpsInfoRequest struct {
 
 func (x *GetOpsInfoRequest) Reset() {
 	*x = GetOpsInfoRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[197]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[202]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13405,7 +13881,7 @@ func (x *GetOpsInfoRequest) String() string {
 func (*GetOpsInfoRequest) ProtoMessage() {}
 
 func (x *GetOpsInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[197]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[202]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13418,7 +13894,7 @@ func (x *GetOpsInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOpsInfoRequest.ProtoReflect.Descriptor instead.
 func (*GetOpsInfoRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{197}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{202}
 }
 
 type GetOpsInfoResponse struct {
@@ -13437,7 +13913,7 @@ type GetOpsInfoResponse struct {
 
 func (x *GetOpsInfoResponse) Reset() {
 	*x = GetOpsInfoResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[198]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[203]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13449,7 +13925,7 @@ func (x *GetOpsInfoResponse) String() string {
 func (*GetOpsInfoResponse) ProtoMessage() {}
 
 func (x *GetOpsInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[198]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[203]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13462,7 +13938,7 @@ func (x *GetOpsInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOpsInfoResponse.ProtoReflect.Descriptor instead.
 func (*GetOpsInfoResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{198}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{203}
 }
 
 func (x *GetOpsInfoResponse) GetVersion() string {
@@ -13536,7 +14012,7 @@ type Member struct {
 
 func (x *Member) Reset() {
 	*x = Member{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[199]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[204]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13548,7 +14024,7 @@ func (x *Member) String() string {
 func (*Member) ProtoMessage() {}
 
 func (x *Member) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[199]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[204]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13561,7 +14037,7 @@ func (x *Member) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Member.ProtoReflect.Descriptor instead.
 func (*Member) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{199}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{204}
 }
 
 func (x *Member) GetLogin() string {
@@ -13607,7 +14083,7 @@ type ListMembersRequest struct {
 
 func (x *ListMembersRequest) Reset() {
 	*x = ListMembersRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[200]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[205]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13619,7 +14095,7 @@ func (x *ListMembersRequest) String() string {
 func (*ListMembersRequest) ProtoMessage() {}
 
 func (x *ListMembersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[200]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[205]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13632,7 +14108,7 @@ func (x *ListMembersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMembersRequest.ProtoReflect.Descriptor instead.
 func (*ListMembersRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{200}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{205}
 }
 
 type ListMembersResponse struct {
@@ -13647,7 +14123,7 @@ type ListMembersResponse struct {
 
 func (x *ListMembersResponse) Reset() {
 	*x = ListMembersResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[201]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[206]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13659,7 +14135,7 @@ func (x *ListMembersResponse) String() string {
 func (*ListMembersResponse) ProtoMessage() {}
 
 func (x *ListMembersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[201]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[206]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13672,7 +14148,7 @@ func (x *ListMembersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMembersResponse.ProtoReflect.Descriptor instead.
 func (*ListMembersResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{201}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{206}
 }
 
 func (x *ListMembersResponse) GetMembers() []*Member {
@@ -13714,7 +14190,7 @@ type ListAuditLogRequest struct {
 
 func (x *ListAuditLogRequest) Reset() {
 	*x = ListAuditLogRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[202]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[207]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13726,7 +14202,7 @@ func (x *ListAuditLogRequest) String() string {
 func (*ListAuditLogRequest) ProtoMessage() {}
 
 func (x *ListAuditLogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[202]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[207]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13739,7 +14215,7 @@ func (x *ListAuditLogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAuditLogRequest.ProtoReflect.Descriptor instead.
 func (*ListAuditLogRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{202}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{207}
 }
 
 func (x *ListAuditLogRequest) GetActor() string {
@@ -13775,7 +14251,7 @@ type ListAuditLogResponse struct {
 
 func (x *ListAuditLogResponse) Reset() {
 	*x = ListAuditLogResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[203]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[208]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13787,7 +14263,7 @@ func (x *ListAuditLogResponse) String() string {
 func (*ListAuditLogResponse) ProtoMessage() {}
 
 func (x *ListAuditLogResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[203]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[208]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13800,7 +14276,7 @@ func (x *ListAuditLogResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAuditLogResponse.ProtoReflect.Descriptor instead.
 func (*ListAuditLogResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{203}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{208}
 }
 
 func (x *ListAuditLogResponse) GetEntries() []*AuditEntry {
@@ -13846,7 +14322,7 @@ type CloudOIDCKey struct {
 
 func (x *CloudOIDCKey) Reset() {
 	*x = CloudOIDCKey{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[204]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[209]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13858,7 +14334,7 @@ func (x *CloudOIDCKey) String() string {
 func (*CloudOIDCKey) ProtoMessage() {}
 
 func (x *CloudOIDCKey) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[204]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[209]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13871,7 +14347,7 @@ func (x *CloudOIDCKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloudOIDCKey.ProtoReflect.Descriptor instead.
 func (*CloudOIDCKey) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{204}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{209}
 }
 
 func (x *CloudOIDCKey) GetKid() string {
@@ -13932,7 +14408,7 @@ type CloudOIDCInfo struct {
 
 func (x *CloudOIDCInfo) Reset() {
 	*x = CloudOIDCInfo{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[205]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[210]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13944,7 +14420,7 @@ func (x *CloudOIDCInfo) String() string {
 func (*CloudOIDCInfo) ProtoMessage() {}
 
 func (x *CloudOIDCInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[205]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[210]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13957,7 +14433,7 @@ func (x *CloudOIDCInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloudOIDCInfo.ProtoReflect.Descriptor instead.
 func (*CloudOIDCInfo) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{205}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{210}
 }
 
 func (x *CloudOIDCInfo) GetIssuerUri() string {
@@ -14026,7 +14502,7 @@ type GetCloudOIDCInfoRequest struct {
 
 func (x *GetCloudOIDCInfoRequest) Reset() {
 	*x = GetCloudOIDCInfoRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[206]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[211]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14038,7 +14514,7 @@ func (x *GetCloudOIDCInfoRequest) String() string {
 func (*GetCloudOIDCInfoRequest) ProtoMessage() {}
 
 func (x *GetCloudOIDCInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[206]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[211]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14051,7 +14527,7 @@ func (x *GetCloudOIDCInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCloudOIDCInfoRequest.ProtoReflect.Descriptor instead.
 func (*GetCloudOIDCInfoRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{206}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{211}
 }
 
 func (x *GetCloudOIDCInfoRequest) GetEnsureKey() bool {
@@ -14070,7 +14546,7 @@ type GetCloudOIDCInfoResponse struct {
 
 func (x *GetCloudOIDCInfoResponse) Reset() {
 	*x = GetCloudOIDCInfoResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[207]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[212]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14082,7 +14558,7 @@ func (x *GetCloudOIDCInfoResponse) String() string {
 func (*GetCloudOIDCInfoResponse) ProtoMessage() {}
 
 func (x *GetCloudOIDCInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[207]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[212]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14095,7 +14571,7 @@ func (x *GetCloudOIDCInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCloudOIDCInfoResponse.ProtoReflect.Descriptor instead.
 func (*GetCloudOIDCInfoResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{207}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{212}
 }
 
 func (x *GetCloudOIDCInfoResponse) GetInfo() *CloudOIDCInfo {
@@ -14113,7 +14589,7 @@ type RotateCloudOIDCKeyRequest struct {
 
 func (x *RotateCloudOIDCKeyRequest) Reset() {
 	*x = RotateCloudOIDCKeyRequest{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[208]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[213]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14125,7 +14601,7 @@ func (x *RotateCloudOIDCKeyRequest) String() string {
 func (*RotateCloudOIDCKeyRequest) ProtoMessage() {}
 
 func (x *RotateCloudOIDCKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[208]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[213]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14138,7 +14614,7 @@ func (x *RotateCloudOIDCKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateCloudOIDCKeyRequest.ProtoReflect.Descriptor instead.
 func (*RotateCloudOIDCKeyRequest) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{208}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{213}
 }
 
 type RotateCloudOIDCKeyResponse struct {
@@ -14150,7 +14626,7 @@ type RotateCloudOIDCKeyResponse struct {
 
 func (x *RotateCloudOIDCKeyResponse) Reset() {
 	*x = RotateCloudOIDCKeyResponse{}
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[209]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[214]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14162,7 +14638,7 @@ func (x *RotateCloudOIDCKeyResponse) String() string {
 func (*RotateCloudOIDCKeyResponse) ProtoMessage() {}
 
 func (x *RotateCloudOIDCKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kiln_api_v1_admin_proto_msgTypes[209]
+	mi := &file_kiln_api_v1_admin_proto_msgTypes[214]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14175,7 +14651,7 @@ func (x *RotateCloudOIDCKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateCloudOIDCKeyResponse.ProtoReflect.Descriptor instead.
 func (*RotateCloudOIDCKeyResponse) Descriptor() ([]byte, []int) {
-	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{209}
+	return file_kiln_api_v1_admin_proto_rawDescGZIP(), []int{214}
 }
 
 func (x *RotateCloudOIDCKeyResponse) GetInfo() *CloudOIDCInfo {
@@ -15050,7 +15526,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"A\n" +
 	"\x1bDeleteCloudProviderResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\xd6\b\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\xd9\t\n" +
 	"\rCloudTemplate\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1f\n" +
 	"\vprovider_id\x18\x02 \x01(\x03R\n" +
@@ -15092,7 +15568,10 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\n" +
 	"created_at\x18  \x01(\x03R\tcreatedAt\x12\x1d\n" +
 	"\n" +
-	"updated_at\x18! \x01(\x03R\tupdatedAt\"a\n" +
+	"updated_at\x18! \x01(\x03R\tupdatedAt\x12,\n" +
+	"\x12cache_disk_enabled\x18\" \x01(\bR\x10cacheDiskEnabled\x12+\n" +
+	"\x12cache_disk_size_gb\x18# \x01(\x05R\x0fcacheDiskSizeGb\x12&\n" +
+	"\x0fcache_disk_type\x18$ \x01(\tR\rcacheDiskType\"a\n" +
 	"\x19ListCloudTemplatesRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\x03R\n" +
 	"providerId\x12#\n" +
@@ -15103,7 +15582,8 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"R\n" +
 	"\x18GetCloudTemplateResponse\x126\n" +
-	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"\x9b\t\n" +
+	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"\xba\n" +
+	"\n" +
 	"\x1aCreateCloudTemplateRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\x03R\n" +
 	"providerId\x12#\n" +
@@ -15136,7 +15616,11 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"externalIp\x88\x01\x01\x12.\n" +
 	"\x13runner_download_url\x18\x19 \x01(\tR\x11runnerDownloadUrl\x12#\n" +
 	"\rstartup_extra\x18\x1a \x01(\tR\fstartupExtra\x12!\n" +
-	"\fnetwork_tags\x18\x1b \x03(\tR\vnetworkTagsB\v\n" +
+	"\fnetwork_tags\x18\x1b \x03(\tR\vnetworkTags\x12,\n" +
+	"\x12cache_disk_enabled\x18\x1c \x01(\bR\x10cacheDiskEnabled\x120\n" +
+	"\x12cache_disk_size_gb\x18\x1d \x01(\x05H\n" +
+	"R\x0fcacheDiskSizeGb\x88\x01\x01\x12&\n" +
+	"\x0fcache_disk_type\x18\x1e \x01(\tR\rcacheDiskTypeB\v\n" +
 	"\t_max_jobsB\a\n" +
 	"\x05_spotB\v\n" +
 	"\t_priorityB\x10\n" +
@@ -15146,9 +15630,10 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x1b_first_idle_timeout_secondsB\x17\n" +
 	"\x15_max_lifetime_secondsB\x0f\n" +
 	"\r_disk_size_gbB\x0e\n" +
-	"\f_external_ip\"U\n" +
+	"\f_external_ipB\x15\n" +
+	"\x13_cache_disk_size_gb\"U\n" +
 	"\x1bCreateCloudTemplateResponse\x126\n" +
-	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"\xe1\f\n" +
+	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"\xb5\x0e\n" +
 	"\x1aUpdateCloudTemplateRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1f\n" +
 	"\vtarget_name\x18\x02 \x01(\tR\n" +
@@ -15189,7 +15674,10 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x13runner_download_url\x18\x1e \x01(\tH\x15R\x11runnerDownloadUrl\x88\x01\x01\x12(\n" +
 	"\rstartup_extra\x18\x1f \x01(\tH\x16R\fstartupExtra\x88\x01\x01\x12!\n" +
 	"\fnetwork_tags\x18  \x03(\tR\vnetworkTags\x12(\n" +
-	"\x10set_network_tags\x18! \x01(\bR\x0esetNetworkTagsB\x0e\n" +
+	"\x10set_network_tags\x18! \x01(\bR\x0esetNetworkTags\x121\n" +
+	"\x12cache_disk_enabled\x18\" \x01(\bH\x17R\x10cacheDiskEnabled\x88\x01\x01\x120\n" +
+	"\x12cache_disk_size_gb\x18# \x01(\x05H\x18R\x0fcacheDiskSizeGb\x88\x01\x01\x12+\n" +
+	"\x0fcache_disk_type\x18$ \x01(\tH\x19R\rcacheDiskType\x88\x01\x01B\x0e\n" +
 	"\f_provider_idB\x10\n" +
 	"\x0e_provider_nameB\a\n" +
 	"\x05_nameB\a\n" +
@@ -15213,7 +15701,10 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"_disk_typeB\x0e\n" +
 	"\f_external_ipB\x16\n" +
 	"\x14_runner_download_urlB\x10\n" +
-	"\x0e_startup_extra\"U\n" +
+	"\x0e_startup_extraB\x15\n" +
+	"\x13_cache_disk_enabledB\x15\n" +
+	"\x13_cache_disk_size_gbB\x12\n" +
+	"\x10_cache_disk_type\"U\n" +
 	"\x1bUpdateCloudTemplateResponse\x126\n" +
 	"\btemplate\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudTemplateR\btemplate\"e\n" +
 	" SetCloudTemplateScaleModeRequest\x12\x0e\n" +
@@ -15228,7 +15719,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"A\n" +
 	"\x1bDeleteCloudTemplateResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\x85\x05\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\xd1\x05\n" +
 	"\rCloudInstance\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1f\n" +
 	"\vprovider_id\x18\x02 \x01(\x03R\n" +
@@ -15254,7 +15745,47 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\tbooted_at\x18\x12 \x01(\x03R\bbootedAt\x12#\n" +
 	"\rterminated_at\x18\x13 \x01(\x03R\fterminatedAt\x12\x1d\n" +
 	"\n" +
-	"last_error\x18\x14 \x01(\tR\tlastError\"R\n" +
+	"last_error\x18\x14 \x01(\tR\tlastError\x12\"\n" +
+	"\rcache_disk_id\x18\x15 \x01(\x03R\vcacheDiskId\x12&\n" +
+	"\x0fcache_disk_name\x18\x16 \x01(\tR\rcacheDiskName\"\x9b\x05\n" +
+	"\x0eCloudCacheDisk\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1f\n" +
+	"\vprovider_id\x18\x02 \x01(\x03R\n" +
+	"providerId\x12#\n" +
+	"\rprovider_name\x18\x03 \x01(\tR\fproviderName\x12#\n" +
+	"\rprovider_kind\x18\x04 \x01(\tR\fproviderKind\x12\x1f\n" +
+	"\vtemplate_id\x18\x05 \x01(\x03R\n" +
+	"templateId\x12#\n" +
+	"\rtemplate_name\x18\x06 \x01(\tR\ftemplateName\x12\x12\n" +
+	"\x04name\x18\a \x01(\tR\x04name\x12\x12\n" +
+	"\x04zone\x18\b \x01(\tR\x04zone\x12!\n" +
+	"\fprovider_ref\x18\t \x01(\tR\vproviderRef\x12\x17\n" +
+	"\asize_gb\x18\n" +
+	" \x01(\x05R\x06sizeGb\x12\x1b\n" +
+	"\tdisk_type\x18\v \x01(\tR\bdiskType\x12\x14\n" +
+	"\x05state\x18\f \x01(\tR\x05state\x120\n" +
+	"\x14attached_instance_id\x18\r \x01(\x03R\x12attachedInstanceId\x124\n" +
+	"\x16attached_instance_name\x18\x0e \x01(\tR\x14attachedInstanceName\x12#\n" +
+	"\rboot_failures\x18\x0f \x01(\x05R\fbootFailures\x12%\n" +
+	"\x0ecooldown_until\x18\x10 \x01(\x03R\rcooldownUntil\x12 \n" +
+	"\flast_used_at\x18\x11 \x01(\x03R\n" +
+	"lastUsedAt\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\x12 \x01(\x03R\tcreatedAt\x12\x1d\n" +
+	"\n" +
+	"deleted_at\x18\x13 \x01(\x03R\tdeletedAt\x12\x1d\n" +
+	"\n" +
+	"last_error\x18\x14 \x01(\tR\tlastError\"y\n" +
+	"\x1aListCloudCacheDisksRequest\x12)\n" +
+	"\x10include_terminal\x18\x01 \x01(\bR\x0fincludeTerminal\x12\x1a\n" +
+	"\btemplate\x18\x02 \x01(\tR\btemplate\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\x05R\x05limit\"P\n" +
+	"\x1bListCloudCacheDisksResponse\x121\n" +
+	"\x05disks\x18\x01 \x03(\v2\x1b.kiln.api.v1.CloudCacheDiskR\x05disks\"1\n" +
+	"\x1bDeleteCloudCacheDiskRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"O\n" +
+	"\x1cDeleteCloudCacheDiskResponse\x12/\n" +
+	"\x04disk\x18\x01 \x01(\v2\x1b.kiln.api.v1.CloudCacheDiskR\x04disk\"R\n" +
 	"\x19ListCloudInstancesRequest\x12\x1f\n" +
 	"\vactive_only\x18\x01 \x01(\bR\n" +
 	"activeOnly\x12\x14\n" +
@@ -15439,7 +15970,7 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x04info\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudOIDCInfoR\x04info\"\x1b\n" +
 	"\x19RotateCloudOIDCKeyRequest\"L\n" +
 	"\x1aRotateCloudOIDCKeyResponse\x12.\n" +
-	"\x04info\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudOIDCInfoR\x04info2\xbe:\n" +
+	"\x04info\x18\x01 \x01(\v2\x1a.kiln.api.v1.CloudOIDCInfoR\x04info2\x95<\n" +
 	"\fAdminService\x12\\\n" +
 	"\x0fGetAdminBinding\x12#.kiln.api.v1.GetAdminBindingRequest\x1a$.kiln.api.v1.GetAdminBindingResponse\x12V\n" +
 	"\rSetTokenLogin\x12!.kiln.api.v1.SetTokenLoginRequest\x1a\".kiln.api.v1.SetTokenLoginResponse\x12P\n" +
@@ -15518,7 +16049,9 @@ const file_kiln_api_v1_admin_proto_rawDesc = "" +
 	"\x19SetCloudTemplateScaleMode\x12-.kiln.api.v1.SetCloudTemplateScaleModeRequest\x1a..kiln.api.v1.SetCloudTemplateScaleModeResponse\x12h\n" +
 	"\x13DeleteCloudTemplate\x12'.kiln.api.v1.DeleteCloudTemplateRequest\x1a(.kiln.api.v1.DeleteCloudTemplateResponse\x12e\n" +
 	"\x12ListCloudInstances\x12&.kiln.api.v1.ListCloudInstancesRequest\x1a'.kiln.api.v1.ListCloudInstancesResponse\x12q\n" +
-	"\x16TerminateCloudInstance\x12*.kiln.api.v1.TerminateCloudInstanceRequest\x1a+.kiln.api.v1.TerminateCloudInstanceResponse\x12V\n" +
+	"\x16TerminateCloudInstance\x12*.kiln.api.v1.TerminateCloudInstanceRequest\x1a+.kiln.api.v1.TerminateCloudInstanceResponse\x12h\n" +
+	"\x13ListCloudCacheDisks\x12'.kiln.api.v1.ListCloudCacheDisksRequest\x1a(.kiln.api.v1.ListCloudCacheDisksResponse\x12k\n" +
+	"\x14DeleteCloudCacheDisk\x12(.kiln.api.v1.DeleteCloudCacheDiskRequest\x1a).kiln.api.v1.DeleteCloudCacheDiskResponse\x12V\n" +
 	"\rGetCloudUsage\x12!.kiln.api.v1.GetCloudUsageRequest\x1a\".kiln.api.v1.GetCloudUsageResponse\x12_\n" +
 	"\x10GetCloudOIDCInfo\x12$.kiln.api.v1.GetCloudOIDCInfoRequest\x1a%.kiln.api.v1.GetCloudOIDCInfoResponse\x12e\n" +
 	"\x12RotateCloudOIDCKey\x12&.kiln.api.v1.RotateCloudOIDCKeyRequest\x1a'.kiln.api.v1.RotateCloudOIDCKeyResponseB\xa5\x01\n" +
@@ -15537,7 +16070,7 @@ func file_kiln_api_v1_admin_proto_rawDescGZIP() []byte {
 	return file_kiln_api_v1_admin_proto_rawDescData
 }
 
-var file_kiln_api_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 213)
+var file_kiln_api_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 218)
 var file_kiln_api_v1_admin_proto_goTypes = []any{
 	(*CreateEnrollTokenRequest)(nil),               // 0: kiln.api.v1.CreateEnrollTokenRequest
 	(*CreateEnrollTokenResponse)(nil),              // 1: kiln.api.v1.CreateEnrollTokenResponse
@@ -15713,54 +16246,59 @@ var file_kiln_api_v1_admin_proto_goTypes = []any{
 	(*DeleteCloudTemplateRequest)(nil),             // 171: kiln.api.v1.DeleteCloudTemplateRequest
 	(*DeleteCloudTemplateResponse)(nil),            // 172: kiln.api.v1.DeleteCloudTemplateResponse
 	(*CloudInstance)(nil),                          // 173: kiln.api.v1.CloudInstance
-	(*ListCloudInstancesRequest)(nil),              // 174: kiln.api.v1.ListCloudInstancesRequest
-	(*ListCloudInstancesResponse)(nil),             // 175: kiln.api.v1.ListCloudInstancesResponse
-	(*TerminateCloudInstanceRequest)(nil),          // 176: kiln.api.v1.TerminateCloudInstanceRequest
-	(*TerminateCloudInstanceResponse)(nil),         // 177: kiln.api.v1.TerminateCloudInstanceResponse
-	(*CloudMonthlyUsage)(nil),                      // 178: kiln.api.v1.CloudMonthlyUsage
-	(*GetCloudUsageRequest)(nil),                   // 179: kiln.api.v1.GetCloudUsageRequest
-	(*GetCloudUsageResponse)(nil),                  // 180: kiln.api.v1.GetCloudUsageResponse
-	(*DockerPublishInfo)(nil),                      // 181: kiln.api.v1.DockerPublishInfo
-	(*DockerConnection)(nil),                       // 182: kiln.api.v1.DockerConnection
-	(*ListDockerConnectionsRequest)(nil),           // 183: kiln.api.v1.ListDockerConnectionsRequest
-	(*ListDockerConnectionsResponse)(nil),          // 184: kiln.api.v1.ListDockerConnectionsResponse
-	(*SaveDockerConnectionRequest)(nil),            // 185: kiln.api.v1.SaveDockerConnectionRequest
-	(*SaveDockerConnectionResponse)(nil),           // 186: kiln.api.v1.SaveDockerConnectionResponse
-	(*DeleteDockerConnectionRequest)(nil),          // 187: kiln.api.v1.DeleteDockerConnectionRequest
-	(*DeleteDockerConnectionResponse)(nil),         // 188: kiln.api.v1.DeleteDockerConnectionResponse
-	(*ConfigScopeSummary)(nil),                     // 189: kiln.api.v1.ConfigScopeSummary
-	(*ListConfigScopesRequest)(nil),                // 190: kiln.api.v1.ListConfigScopesRequest
-	(*ListConfigScopesResponse)(nil),               // 191: kiln.api.v1.ListConfigScopesResponse
-	(*OverviewStats)(nil),                          // 192: kiln.api.v1.OverviewStats
-	(*OverviewRunnerCounts)(nil),                   // 193: kiln.api.v1.OverviewRunnerCounts
-	(*OverviewSetupItem)(nil),                      // 194: kiln.api.v1.OverviewSetupItem
-	(*GetOverviewRequest)(nil),                     // 195: kiln.api.v1.GetOverviewRequest
-	(*GetOverviewResponse)(nil),                    // 196: kiln.api.v1.GetOverviewResponse
-	(*GetOpsInfoRequest)(nil),                      // 197: kiln.api.v1.GetOpsInfoRequest
-	(*GetOpsInfoResponse)(nil),                     // 198: kiln.api.v1.GetOpsInfoResponse
-	(*Member)(nil),                                 // 199: kiln.api.v1.Member
-	(*ListMembersRequest)(nil),                     // 200: kiln.api.v1.ListMembersRequest
-	(*ListMembersResponse)(nil),                    // 201: kiln.api.v1.ListMembersResponse
-	(*ListAuditLogRequest)(nil),                    // 202: kiln.api.v1.ListAuditLogRequest
-	(*ListAuditLogResponse)(nil),                   // 203: kiln.api.v1.ListAuditLogResponse
-	(*CloudOIDCKey)(nil),                           // 204: kiln.api.v1.CloudOIDCKey
-	(*CloudOIDCInfo)(nil),                          // 205: kiln.api.v1.CloudOIDCInfo
-	(*GetCloudOIDCInfoRequest)(nil),                // 206: kiln.api.v1.GetCloudOIDCInfoRequest
-	(*GetCloudOIDCInfoResponse)(nil),               // 207: kiln.api.v1.GetCloudOIDCInfoResponse
-	(*RotateCloudOIDCKeyRequest)(nil),              // 208: kiln.api.v1.RotateCloudOIDCKeyRequest
-	(*RotateCloudOIDCKeyResponse)(nil),             // 209: kiln.api.v1.RotateCloudOIDCKeyResponse
-	nil,                                            // 210: kiln.api.v1.Runner.HostFingerprintEntry
-	nil,                                            // 211: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
-	nil,                                            // 212: kiln.api.v1.DispatchRequest.InputsEntry
+	(*CloudCacheDisk)(nil),                         // 174: kiln.api.v1.CloudCacheDisk
+	(*ListCloudCacheDisksRequest)(nil),             // 175: kiln.api.v1.ListCloudCacheDisksRequest
+	(*ListCloudCacheDisksResponse)(nil),            // 176: kiln.api.v1.ListCloudCacheDisksResponse
+	(*DeleteCloudCacheDiskRequest)(nil),            // 177: kiln.api.v1.DeleteCloudCacheDiskRequest
+	(*DeleteCloudCacheDiskResponse)(nil),           // 178: kiln.api.v1.DeleteCloudCacheDiskResponse
+	(*ListCloudInstancesRequest)(nil),              // 179: kiln.api.v1.ListCloudInstancesRequest
+	(*ListCloudInstancesResponse)(nil),             // 180: kiln.api.v1.ListCloudInstancesResponse
+	(*TerminateCloudInstanceRequest)(nil),          // 181: kiln.api.v1.TerminateCloudInstanceRequest
+	(*TerminateCloudInstanceResponse)(nil),         // 182: kiln.api.v1.TerminateCloudInstanceResponse
+	(*CloudMonthlyUsage)(nil),                      // 183: kiln.api.v1.CloudMonthlyUsage
+	(*GetCloudUsageRequest)(nil),                   // 184: kiln.api.v1.GetCloudUsageRequest
+	(*GetCloudUsageResponse)(nil),                  // 185: kiln.api.v1.GetCloudUsageResponse
+	(*DockerPublishInfo)(nil),                      // 186: kiln.api.v1.DockerPublishInfo
+	(*DockerConnection)(nil),                       // 187: kiln.api.v1.DockerConnection
+	(*ListDockerConnectionsRequest)(nil),           // 188: kiln.api.v1.ListDockerConnectionsRequest
+	(*ListDockerConnectionsResponse)(nil),          // 189: kiln.api.v1.ListDockerConnectionsResponse
+	(*SaveDockerConnectionRequest)(nil),            // 190: kiln.api.v1.SaveDockerConnectionRequest
+	(*SaveDockerConnectionResponse)(nil),           // 191: kiln.api.v1.SaveDockerConnectionResponse
+	(*DeleteDockerConnectionRequest)(nil),          // 192: kiln.api.v1.DeleteDockerConnectionRequest
+	(*DeleteDockerConnectionResponse)(nil),         // 193: kiln.api.v1.DeleteDockerConnectionResponse
+	(*ConfigScopeSummary)(nil),                     // 194: kiln.api.v1.ConfigScopeSummary
+	(*ListConfigScopesRequest)(nil),                // 195: kiln.api.v1.ListConfigScopesRequest
+	(*ListConfigScopesResponse)(nil),               // 196: kiln.api.v1.ListConfigScopesResponse
+	(*OverviewStats)(nil),                          // 197: kiln.api.v1.OverviewStats
+	(*OverviewRunnerCounts)(nil),                   // 198: kiln.api.v1.OverviewRunnerCounts
+	(*OverviewSetupItem)(nil),                      // 199: kiln.api.v1.OverviewSetupItem
+	(*GetOverviewRequest)(nil),                     // 200: kiln.api.v1.GetOverviewRequest
+	(*GetOverviewResponse)(nil),                    // 201: kiln.api.v1.GetOverviewResponse
+	(*GetOpsInfoRequest)(nil),                      // 202: kiln.api.v1.GetOpsInfoRequest
+	(*GetOpsInfoResponse)(nil),                     // 203: kiln.api.v1.GetOpsInfoResponse
+	(*Member)(nil),                                 // 204: kiln.api.v1.Member
+	(*ListMembersRequest)(nil),                     // 205: kiln.api.v1.ListMembersRequest
+	(*ListMembersResponse)(nil),                    // 206: kiln.api.v1.ListMembersResponse
+	(*ListAuditLogRequest)(nil),                    // 207: kiln.api.v1.ListAuditLogRequest
+	(*ListAuditLogResponse)(nil),                   // 208: kiln.api.v1.ListAuditLogResponse
+	(*CloudOIDCKey)(nil),                           // 209: kiln.api.v1.CloudOIDCKey
+	(*CloudOIDCInfo)(nil),                          // 210: kiln.api.v1.CloudOIDCInfo
+	(*GetCloudOIDCInfoRequest)(nil),                // 211: kiln.api.v1.GetCloudOIDCInfoRequest
+	(*GetCloudOIDCInfoResponse)(nil),               // 212: kiln.api.v1.GetCloudOIDCInfoResponse
+	(*RotateCloudOIDCKeyRequest)(nil),              // 213: kiln.api.v1.RotateCloudOIDCKeyRequest
+	(*RotateCloudOIDCKeyResponse)(nil),             // 214: kiln.api.v1.RotateCloudOIDCKeyResponse
+	nil,                                            // 215: kiln.api.v1.Runner.HostFingerprintEntry
+	nil,                                            // 216: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
+	nil,                                            // 217: kiln.api.v1.DispatchRequest.InputsEntry
 }
 var file_kiln_api_v1_admin_proto_depIdxs = []int32{
-	210, // 0: kiln.api.v1.Runner.host_fingerprint:type_name -> kiln.api.v1.Runner.HostFingerprintEntry
+	215, // 0: kiln.api.v1.Runner.host_fingerprint:type_name -> kiln.api.v1.Runner.HostFingerprintEntry
 	6,   // 1: kiln.api.v1.Runner.capacity:type_name -> kiln.api.v1.RunnerCapacity
 	3,   // 2: kiln.api.v1.Runner.upgrade:type_name -> kiln.api.v1.RunnerUpgradeInfo
 	4,   // 3: kiln.api.v1.RunnerUpgradeInfo.request:type_name -> kiln.api.v1.RunnerUpgradeRequest
 	5,   // 4: kiln.api.v1.RunnerCapacity.machine:type_name -> kiln.api.v1.ResourceAmount
 	5,   // 5: kiln.api.v1.RunnerCapacity.reserved:type_name -> kiln.api.v1.ResourceAmount
-	211, // 6: kiln.api.v1.RunnerCapacity.executor_limits:type_name -> kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
+	216, // 6: kiln.api.v1.RunnerCapacity.executor_limits:type_name -> kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry
 	5,   // 7: kiln.api.v1.RunnerCapacity.allocatable:type_name -> kiln.api.v1.ResourceAmount
 	5,   // 8: kiln.api.v1.RunnerCapacity.allocated:type_name -> kiln.api.v1.ResourceAmount
 	8,   // 9: kiln.api.v1.RunnerCachePurge.failures:type_name -> kiln.api.v1.RunnerCacheFailure
@@ -15795,7 +16333,7 @@ var file_kiln_api_v1_admin_proto_depIdxs = []int32{
 	52,  // 38: kiln.api.v1.GetJobResponse.release:type_name -> kiln.api.v1.ReleaseInfo
 	63,  // 39: kiln.api.v1.DispatchWorkflow.inputs:type_name -> kiln.api.v1.DispatchInput
 	64,  // 40: kiln.api.v1.ListDispatchWorkflowsResponse.workflows:type_name -> kiln.api.v1.DispatchWorkflow
-	212, // 41: kiln.api.v1.DispatchRequest.inputs:type_name -> kiln.api.v1.DispatchRequest.InputsEntry
+	217, // 41: kiln.api.v1.DispatchRequest.inputs:type_name -> kiln.api.v1.DispatchRequest.InputsEntry
 	71,  // 42: kiln.api.v1.SetSecretRequest.scope:type_name -> kiln.api.v1.Scope
 	71,  // 43: kiln.api.v1.DeleteSecretRequest.scope:type_name -> kiln.api.v1.Scope
 	71,  // 44: kiln.api.v1.ListSecretsRequest.scope:type_name -> kiln.api.v1.Scope
@@ -15835,192 +16373,198 @@ var file_kiln_api_v1_admin_proto_depIdxs = []int32{
 	160, // 78: kiln.api.v1.CreateCloudTemplateResponse.template:type_name -> kiln.api.v1.CloudTemplate
 	160, // 79: kiln.api.v1.UpdateCloudTemplateResponse.template:type_name -> kiln.api.v1.CloudTemplate
 	160, // 80: kiln.api.v1.SetCloudTemplateScaleModeResponse.template:type_name -> kiln.api.v1.CloudTemplate
-	173, // 81: kiln.api.v1.ListCloudInstancesResponse.instances:type_name -> kiln.api.v1.CloudInstance
-	173, // 82: kiln.api.v1.TerminateCloudInstanceResponse.instance:type_name -> kiln.api.v1.CloudInstance
-	178, // 83: kiln.api.v1.GetCloudUsageResponse.monthly_usage:type_name -> kiln.api.v1.CloudMonthlyUsage
-	136, // 84: kiln.api.v1.GetCloudUsageResponse.current_month:type_name -> kiln.api.v1.CloudMonthSummary
-	181, // 85: kiln.api.v1.DockerConnection.verified:type_name -> kiln.api.v1.DockerPublishInfo
-	182, // 86: kiln.api.v1.ListDockerConnectionsResponse.connections:type_name -> kiln.api.v1.DockerConnection
-	182, // 87: kiln.api.v1.SaveDockerConnectionResponse.connection:type_name -> kiln.api.v1.DockerConnection
-	189, // 88: kiln.api.v1.ListConfigScopesResponse.accounts:type_name -> kiln.api.v1.ConfigScopeSummary
-	189, // 89: kiln.api.v1.ListConfigScopesResponse.repos:type_name -> kiln.api.v1.ConfigScopeSummary
-	189, // 90: kiln.api.v1.ListConfigScopesResponse.environments:type_name -> kiln.api.v1.ConfigScopeSummary
-	192, // 91: kiln.api.v1.GetOverviewResponse.stats_24h:type_name -> kiln.api.v1.OverviewStats
-	36,  // 92: kiln.api.v1.GetOverviewResponse.running:type_name -> kiln.api.v1.Run
-	36,  // 93: kiln.api.v1.GetOverviewResponse.queued:type_name -> kiln.api.v1.Run
-	36,  // 94: kiln.api.v1.GetOverviewResponse.failures:type_name -> kiln.api.v1.Run
-	193, // 95: kiln.api.v1.GetOverviewResponse.runner_counts:type_name -> kiln.api.v1.OverviewRunnerCounts
-	194, // 96: kiln.api.v1.GetOverviewResponse.setup:type_name -> kiln.api.v1.OverviewSetupItem
-	27,  // 97: kiln.api.v1.GetOpsInfoResponse.last_sync:type_name -> kiln.api.v1.RepoSyncStatus
-	199, // 98: kiln.api.v1.ListMembersResponse.members:type_name -> kiln.api.v1.Member
-	40,  // 99: kiln.api.v1.ListAuditLogResponse.entries:type_name -> kiln.api.v1.AuditEntry
-	204, // 100: kiln.api.v1.CloudOIDCInfo.keys:type_name -> kiln.api.v1.CloudOIDCKey
-	205, // 101: kiln.api.v1.GetCloudOIDCInfoResponse.info:type_name -> kiln.api.v1.CloudOIDCInfo
-	205, // 102: kiln.api.v1.RotateCloudOIDCKeyResponse.info:type_name -> kiln.api.v1.CloudOIDCInfo
-	5,   // 103: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry.value:type_name -> kiln.api.v1.ResourceAmount
-	105, // 104: kiln.api.v1.AdminService.GetAdminBinding:input_type -> kiln.api.v1.GetAdminBindingRequest
-	107, // 105: kiln.api.v1.AdminService.SetTokenLogin:input_type -> kiln.api.v1.SetTokenLoginRequest
-	109, // 106: kiln.api.v1.AdminService.UnbindAdmin:input_type -> kiln.api.v1.UnbindAdminRequest
-	0,   // 107: kiln.api.v1.AdminService.CreateEnrollToken:input_type -> kiln.api.v1.CreateEnrollTokenRequest
-	15,  // 108: kiln.api.v1.AdminService.ListRunners:input_type -> kiln.api.v1.ListRunnersRequest
-	18,  // 109: kiln.api.v1.AdminService.GetRunner:input_type -> kiln.api.v1.GetRunnerRequest
-	20,  // 110: kiln.api.v1.AdminService.RevokeRunner:input_type -> kiln.api.v1.RevokeRunnerRequest
-	22,  // 111: kiln.api.v1.AdminService.DeleteRunner:input_type -> kiln.api.v1.DeleteRunnerRequest
-	24,  // 112: kiln.api.v1.AdminService.DrainRunner:input_type -> kiln.api.v1.DrainRunnerRequest
-	10,  // 113: kiln.api.v1.AdminService.GetRunnerCache:input_type -> kiln.api.v1.GetRunnerCacheRequest
-	12,  // 114: kiln.api.v1.AdminService.PurgeRunnerCache:input_type -> kiln.api.v1.PurgeRunnerCacheRequest
-	28,  // 115: kiln.api.v1.AdminService.ListRepos:input_type -> kiln.api.v1.ListReposRequest
-	30,  // 116: kiln.api.v1.AdminService.SyncInstallations:input_type -> kiln.api.v1.SyncInstallationsRequest
-	32,  // 117: kiln.api.v1.AdminService.ReconcileRepo:input_type -> kiln.api.v1.ReconcileRepoRequest
-	34,  // 118: kiln.api.v1.AdminService.BumpCacheSalt:input_type -> kiln.api.v1.BumpCacheSaltRequest
-	42,  // 119: kiln.api.v1.AdminService.ListRuns:input_type -> kiln.api.v1.ListRunsRequest
-	44,  // 120: kiln.api.v1.AdminService.GetRun:input_type -> kiln.api.v1.GetRunRequest
-	53,  // 121: kiln.api.v1.AdminService.GetJob:input_type -> kiln.api.v1.GetJobRequest
-	55,  // 122: kiln.api.v1.AdminService.GetJobOutputDownloadURL:input_type -> kiln.api.v1.GetJobOutputDownloadURLRequest
-	57,  // 123: kiln.api.v1.AdminService.CancelRun:input_type -> kiln.api.v1.CancelRunRequest
-	59,  // 124: kiln.api.v1.AdminService.RerunRun:input_type -> kiln.api.v1.RerunRunRequest
-	61,  // 125: kiln.api.v1.AdminService.RerunJob:input_type -> kiln.api.v1.RerunJobRequest
-	65,  // 126: kiln.api.v1.AdminService.ListDispatchWorkflows:input_type -> kiln.api.v1.ListDispatchWorkflowsRequest
-	67,  // 127: kiln.api.v1.AdminService.Dispatch:input_type -> kiln.api.v1.DispatchRequest
-	69,  // 128: kiln.api.v1.AdminService.GetJobLog:input_type -> kiln.api.v1.GetJobLogRequest
-	190, // 129: kiln.api.v1.AdminService.ListConfigScopes:input_type -> kiln.api.v1.ListConfigScopesRequest
-	72,  // 130: kiln.api.v1.AdminService.SetSecret:input_type -> kiln.api.v1.SetSecretRequest
-	74,  // 131: kiln.api.v1.AdminService.DeleteSecret:input_type -> kiln.api.v1.DeleteSecretRequest
-	77,  // 132: kiln.api.v1.AdminService.ListSecrets:input_type -> kiln.api.v1.ListSecretsRequest
-	86,  // 133: kiln.api.v1.AdminService.SetVariable:input_type -> kiln.api.v1.SetVariableRequest
-	88,  // 134: kiln.api.v1.AdminService.DeleteVariable:input_type -> kiln.api.v1.DeleteVariableRequest
-	91,  // 135: kiln.api.v1.AdminService.ListVariables:input_type -> kiln.api.v1.ListVariablesRequest
-	94,  // 136: kiln.api.v1.AdminService.UpsertEnvironment:input_type -> kiln.api.v1.UpsertEnvironmentRequest
-	96,  // 137: kiln.api.v1.AdminService.DeleteEnvironment:input_type -> kiln.api.v1.DeleteEnvironmentRequest
-	98,  // 138: kiln.api.v1.AdminService.ListEnvironments:input_type -> kiln.api.v1.ListEnvironmentsRequest
-	183, // 139: kiln.api.v1.AdminService.ListDockerConnections:input_type -> kiln.api.v1.ListDockerConnectionsRequest
-	185, // 140: kiln.api.v1.AdminService.SaveDockerConnection:input_type -> kiln.api.v1.SaveDockerConnectionRequest
-	187, // 141: kiln.api.v1.AdminService.DeleteDockerConnection:input_type -> kiln.api.v1.DeleteDockerConnectionRequest
-	79,  // 142: kiln.api.v1.AdminService.SetNpmAccount:input_type -> kiln.api.v1.SetNpmAccountRequest
-	81,  // 143: kiln.api.v1.AdminService.DeleteNpmAccount:input_type -> kiln.api.v1.DeleteNpmAccountRequest
-	83,  // 144: kiln.api.v1.AdminService.ListNpmAccounts:input_type -> kiln.api.v1.ListNpmAccountsRequest
-	113, // 145: kiln.api.v1.AdminService.ListMergeQueue:input_type -> kiln.api.v1.ListMergeQueueRequest
-	115, // 146: kiln.api.v1.AdminService.AddToMergeQueue:input_type -> kiln.api.v1.AddToMergeQueueRequest
-	117, // 147: kiln.api.v1.AdminService.RemoveFromMergeQueue:input_type -> kiln.api.v1.RemoveFromMergeQueueRequest
-	134, // 148: kiln.api.v1.AdminService.ResolveMergeQueueIssues:input_type -> kiln.api.v1.ResolveMergeQueueIssuesRequest
-	120, // 149: kiln.api.v1.AdminService.ListAutoTags:input_type -> kiln.api.v1.ListAutoTagsRequest
-	122, // 150: kiln.api.v1.AdminService.RetryAutoTag:input_type -> kiln.api.v1.RetryAutoTagRequest
-	124, // 151: kiln.api.v1.AdminService.GetRunnerUpgrade:input_type -> kiln.api.v1.GetRunnerUpgradeRequest
-	126, // 152: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:input_type -> kiln.api.v1.SetRunnerUpgradeRegistryRequest
-	128, // 153: kiln.api.v1.AdminService.RequestRunnerUpgrade:input_type -> kiln.api.v1.RequestRunnerUpgradeRequest
-	130, // 154: kiln.api.v1.AdminService.CancelRunnerUpgrade:input_type -> kiln.api.v1.CancelRunnerUpgradeRequest
-	132, // 155: kiln.api.v1.AdminService.CheckRunnerUpgrade:input_type -> kiln.api.v1.CheckRunnerUpgradeRequest
-	101, // 156: kiln.api.v1.AdminService.ListOutbox:input_type -> kiln.api.v1.ListOutboxRequest
-	103, // 157: kiln.api.v1.AdminService.RetryOutbox:input_type -> kiln.api.v1.RetryOutboxRequest
-	195, // 158: kiln.api.v1.AdminService.GetOverview:input_type -> kiln.api.v1.GetOverviewRequest
-	197, // 159: kiln.api.v1.AdminService.GetOpsInfo:input_type -> kiln.api.v1.GetOpsInfoRequest
-	200, // 160: kiln.api.v1.AdminService.ListMembers:input_type -> kiln.api.v1.ListMembersRequest
-	202, // 161: kiln.api.v1.AdminService.ListAuditLog:input_type -> kiln.api.v1.ListAuditLogRequest
-	137, // 162: kiln.api.v1.AdminService.GetAutoscaleStatus:input_type -> kiln.api.v1.GetAutoscaleStatusRequest
-	139, // 163: kiln.api.v1.AdminService.SetAutoscaleGlobal:input_type -> kiln.api.v1.SetAutoscaleGlobalRequest
-	142, // 164: kiln.api.v1.AdminService.ListCloudProviders:input_type -> kiln.api.v1.ListCloudProvidersRequest
-	144, // 165: kiln.api.v1.AdminService.GetCloudProvider:input_type -> kiln.api.v1.GetCloudProviderRequest
-	146, // 166: kiln.api.v1.AdminService.CreateCloudProvider:input_type -> kiln.api.v1.CreateCloudProviderRequest
-	148, // 167: kiln.api.v1.AdminService.UpdateCloudProvider:input_type -> kiln.api.v1.UpdateCloudProviderRequest
-	150, // 168: kiln.api.v1.AdminService.RotateCloudProviderCredentials:input_type -> kiln.api.v1.RotateCloudProviderCredentialsRequest
-	152, // 169: kiln.api.v1.AdminService.SetCloudProviderEnabled:input_type -> kiln.api.v1.SetCloudProviderEnabledRequest
-	156, // 170: kiln.api.v1.AdminService.TestCloudProvider:input_type -> kiln.api.v1.TestCloudProviderRequest
-	158, // 171: kiln.api.v1.AdminService.DeleteCloudProvider:input_type -> kiln.api.v1.DeleteCloudProviderRequest
-	161, // 172: kiln.api.v1.AdminService.ListCloudTemplates:input_type -> kiln.api.v1.ListCloudTemplatesRequest
-	163, // 173: kiln.api.v1.AdminService.GetCloudTemplate:input_type -> kiln.api.v1.GetCloudTemplateRequest
-	165, // 174: kiln.api.v1.AdminService.CreateCloudTemplate:input_type -> kiln.api.v1.CreateCloudTemplateRequest
-	167, // 175: kiln.api.v1.AdminService.UpdateCloudTemplate:input_type -> kiln.api.v1.UpdateCloudTemplateRequest
-	169, // 176: kiln.api.v1.AdminService.SetCloudTemplateScaleMode:input_type -> kiln.api.v1.SetCloudTemplateScaleModeRequest
-	171, // 177: kiln.api.v1.AdminService.DeleteCloudTemplate:input_type -> kiln.api.v1.DeleteCloudTemplateRequest
-	174, // 178: kiln.api.v1.AdminService.ListCloudInstances:input_type -> kiln.api.v1.ListCloudInstancesRequest
-	176, // 179: kiln.api.v1.AdminService.TerminateCloudInstance:input_type -> kiln.api.v1.TerminateCloudInstanceRequest
-	179, // 180: kiln.api.v1.AdminService.GetCloudUsage:input_type -> kiln.api.v1.GetCloudUsageRequest
-	206, // 181: kiln.api.v1.AdminService.GetCloudOIDCInfo:input_type -> kiln.api.v1.GetCloudOIDCInfoRequest
-	208, // 182: kiln.api.v1.AdminService.RotateCloudOIDCKey:input_type -> kiln.api.v1.RotateCloudOIDCKeyRequest
-	106, // 183: kiln.api.v1.AdminService.GetAdminBinding:output_type -> kiln.api.v1.GetAdminBindingResponse
-	108, // 184: kiln.api.v1.AdminService.SetTokenLogin:output_type -> kiln.api.v1.SetTokenLoginResponse
-	110, // 185: kiln.api.v1.AdminService.UnbindAdmin:output_type -> kiln.api.v1.UnbindAdminResponse
-	1,   // 186: kiln.api.v1.AdminService.CreateEnrollToken:output_type -> kiln.api.v1.CreateEnrollTokenResponse
-	16,  // 187: kiln.api.v1.AdminService.ListRunners:output_type -> kiln.api.v1.ListRunnersResponse
-	19,  // 188: kiln.api.v1.AdminService.GetRunner:output_type -> kiln.api.v1.GetRunnerResponse
-	21,  // 189: kiln.api.v1.AdminService.RevokeRunner:output_type -> kiln.api.v1.RevokeRunnerResponse
-	23,  // 190: kiln.api.v1.AdminService.DeleteRunner:output_type -> kiln.api.v1.DeleteRunnerResponse
-	25,  // 191: kiln.api.v1.AdminService.DrainRunner:output_type -> kiln.api.v1.DrainRunnerResponse
-	11,  // 192: kiln.api.v1.AdminService.GetRunnerCache:output_type -> kiln.api.v1.GetRunnerCacheResponse
-	13,  // 193: kiln.api.v1.AdminService.PurgeRunnerCache:output_type -> kiln.api.v1.PurgeRunnerCacheResponse
-	29,  // 194: kiln.api.v1.AdminService.ListRepos:output_type -> kiln.api.v1.ListReposResponse
-	31,  // 195: kiln.api.v1.AdminService.SyncInstallations:output_type -> kiln.api.v1.SyncInstallationsResponse
-	33,  // 196: kiln.api.v1.AdminService.ReconcileRepo:output_type -> kiln.api.v1.ReconcileRepoResponse
-	35,  // 197: kiln.api.v1.AdminService.BumpCacheSalt:output_type -> kiln.api.v1.BumpCacheSaltResponse
-	43,  // 198: kiln.api.v1.AdminService.ListRuns:output_type -> kiln.api.v1.ListRunsResponse
-	45,  // 199: kiln.api.v1.AdminService.GetRun:output_type -> kiln.api.v1.GetRunResponse
-	54,  // 200: kiln.api.v1.AdminService.GetJob:output_type -> kiln.api.v1.GetJobResponse
-	56,  // 201: kiln.api.v1.AdminService.GetJobOutputDownloadURL:output_type -> kiln.api.v1.GetJobOutputDownloadURLResponse
-	58,  // 202: kiln.api.v1.AdminService.CancelRun:output_type -> kiln.api.v1.CancelRunResponse
-	60,  // 203: kiln.api.v1.AdminService.RerunRun:output_type -> kiln.api.v1.RerunRunResponse
-	62,  // 204: kiln.api.v1.AdminService.RerunJob:output_type -> kiln.api.v1.RerunJobResponse
-	66,  // 205: kiln.api.v1.AdminService.ListDispatchWorkflows:output_type -> kiln.api.v1.ListDispatchWorkflowsResponse
-	68,  // 206: kiln.api.v1.AdminService.Dispatch:output_type -> kiln.api.v1.DispatchResponse
-	70,  // 207: kiln.api.v1.AdminService.GetJobLog:output_type -> kiln.api.v1.GetJobLogResponse
-	191, // 208: kiln.api.v1.AdminService.ListConfigScopes:output_type -> kiln.api.v1.ListConfigScopesResponse
-	73,  // 209: kiln.api.v1.AdminService.SetSecret:output_type -> kiln.api.v1.SetSecretResponse
-	75,  // 210: kiln.api.v1.AdminService.DeleteSecret:output_type -> kiln.api.v1.DeleteSecretResponse
-	78,  // 211: kiln.api.v1.AdminService.ListSecrets:output_type -> kiln.api.v1.ListSecretsResponse
-	87,  // 212: kiln.api.v1.AdminService.SetVariable:output_type -> kiln.api.v1.SetVariableResponse
-	89,  // 213: kiln.api.v1.AdminService.DeleteVariable:output_type -> kiln.api.v1.DeleteVariableResponse
-	92,  // 214: kiln.api.v1.AdminService.ListVariables:output_type -> kiln.api.v1.ListVariablesResponse
-	95,  // 215: kiln.api.v1.AdminService.UpsertEnvironment:output_type -> kiln.api.v1.UpsertEnvironmentResponse
-	97,  // 216: kiln.api.v1.AdminService.DeleteEnvironment:output_type -> kiln.api.v1.DeleteEnvironmentResponse
-	99,  // 217: kiln.api.v1.AdminService.ListEnvironments:output_type -> kiln.api.v1.ListEnvironmentsResponse
-	184, // 218: kiln.api.v1.AdminService.ListDockerConnections:output_type -> kiln.api.v1.ListDockerConnectionsResponse
-	186, // 219: kiln.api.v1.AdminService.SaveDockerConnection:output_type -> kiln.api.v1.SaveDockerConnectionResponse
-	188, // 220: kiln.api.v1.AdminService.DeleteDockerConnection:output_type -> kiln.api.v1.DeleteDockerConnectionResponse
-	80,  // 221: kiln.api.v1.AdminService.SetNpmAccount:output_type -> kiln.api.v1.SetNpmAccountResponse
-	82,  // 222: kiln.api.v1.AdminService.DeleteNpmAccount:output_type -> kiln.api.v1.DeleteNpmAccountResponse
-	84,  // 223: kiln.api.v1.AdminService.ListNpmAccounts:output_type -> kiln.api.v1.ListNpmAccountsResponse
-	114, // 224: kiln.api.v1.AdminService.ListMergeQueue:output_type -> kiln.api.v1.ListMergeQueueResponse
-	116, // 225: kiln.api.v1.AdminService.AddToMergeQueue:output_type -> kiln.api.v1.AddToMergeQueueResponse
-	118, // 226: kiln.api.v1.AdminService.RemoveFromMergeQueue:output_type -> kiln.api.v1.RemoveFromMergeQueueResponse
-	135, // 227: kiln.api.v1.AdminService.ResolveMergeQueueIssues:output_type -> kiln.api.v1.ResolveMergeQueueIssuesResponse
-	121, // 228: kiln.api.v1.AdminService.ListAutoTags:output_type -> kiln.api.v1.ListAutoTagsResponse
-	123, // 229: kiln.api.v1.AdminService.RetryAutoTag:output_type -> kiln.api.v1.RetryAutoTagResponse
-	125, // 230: kiln.api.v1.AdminService.GetRunnerUpgrade:output_type -> kiln.api.v1.GetRunnerUpgradeResponse
-	127, // 231: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:output_type -> kiln.api.v1.SetRunnerUpgradeRegistryResponse
-	129, // 232: kiln.api.v1.AdminService.RequestRunnerUpgrade:output_type -> kiln.api.v1.RequestRunnerUpgradeResponse
-	131, // 233: kiln.api.v1.AdminService.CancelRunnerUpgrade:output_type -> kiln.api.v1.CancelRunnerUpgradeResponse
-	133, // 234: kiln.api.v1.AdminService.CheckRunnerUpgrade:output_type -> kiln.api.v1.CheckRunnerUpgradeResponse
-	102, // 235: kiln.api.v1.AdminService.ListOutbox:output_type -> kiln.api.v1.ListOutboxResponse
-	104, // 236: kiln.api.v1.AdminService.RetryOutbox:output_type -> kiln.api.v1.RetryOutboxResponse
-	196, // 237: kiln.api.v1.AdminService.GetOverview:output_type -> kiln.api.v1.GetOverviewResponse
-	198, // 238: kiln.api.v1.AdminService.GetOpsInfo:output_type -> kiln.api.v1.GetOpsInfoResponse
-	201, // 239: kiln.api.v1.AdminService.ListMembers:output_type -> kiln.api.v1.ListMembersResponse
-	203, // 240: kiln.api.v1.AdminService.ListAuditLog:output_type -> kiln.api.v1.ListAuditLogResponse
-	138, // 241: kiln.api.v1.AdminService.GetAutoscaleStatus:output_type -> kiln.api.v1.GetAutoscaleStatusResponse
-	140, // 242: kiln.api.v1.AdminService.SetAutoscaleGlobal:output_type -> kiln.api.v1.SetAutoscaleGlobalResponse
-	143, // 243: kiln.api.v1.AdminService.ListCloudProviders:output_type -> kiln.api.v1.ListCloudProvidersResponse
-	145, // 244: kiln.api.v1.AdminService.GetCloudProvider:output_type -> kiln.api.v1.GetCloudProviderResponse
-	147, // 245: kiln.api.v1.AdminService.CreateCloudProvider:output_type -> kiln.api.v1.CreateCloudProviderResponse
-	149, // 246: kiln.api.v1.AdminService.UpdateCloudProvider:output_type -> kiln.api.v1.UpdateCloudProviderResponse
-	151, // 247: kiln.api.v1.AdminService.RotateCloudProviderCredentials:output_type -> kiln.api.v1.RotateCloudProviderCredentialsResponse
-	153, // 248: kiln.api.v1.AdminService.SetCloudProviderEnabled:output_type -> kiln.api.v1.SetCloudProviderEnabledResponse
-	157, // 249: kiln.api.v1.AdminService.TestCloudProvider:output_type -> kiln.api.v1.TestCloudProviderResponse
-	159, // 250: kiln.api.v1.AdminService.DeleteCloudProvider:output_type -> kiln.api.v1.DeleteCloudProviderResponse
-	162, // 251: kiln.api.v1.AdminService.ListCloudTemplates:output_type -> kiln.api.v1.ListCloudTemplatesResponse
-	164, // 252: kiln.api.v1.AdminService.GetCloudTemplate:output_type -> kiln.api.v1.GetCloudTemplateResponse
-	166, // 253: kiln.api.v1.AdminService.CreateCloudTemplate:output_type -> kiln.api.v1.CreateCloudTemplateResponse
-	168, // 254: kiln.api.v1.AdminService.UpdateCloudTemplate:output_type -> kiln.api.v1.UpdateCloudTemplateResponse
-	170, // 255: kiln.api.v1.AdminService.SetCloudTemplateScaleMode:output_type -> kiln.api.v1.SetCloudTemplateScaleModeResponse
-	172, // 256: kiln.api.v1.AdminService.DeleteCloudTemplate:output_type -> kiln.api.v1.DeleteCloudTemplateResponse
-	175, // 257: kiln.api.v1.AdminService.ListCloudInstances:output_type -> kiln.api.v1.ListCloudInstancesResponse
-	177, // 258: kiln.api.v1.AdminService.TerminateCloudInstance:output_type -> kiln.api.v1.TerminateCloudInstanceResponse
-	180, // 259: kiln.api.v1.AdminService.GetCloudUsage:output_type -> kiln.api.v1.GetCloudUsageResponse
-	207, // 260: kiln.api.v1.AdminService.GetCloudOIDCInfo:output_type -> kiln.api.v1.GetCloudOIDCInfoResponse
-	209, // 261: kiln.api.v1.AdminService.RotateCloudOIDCKey:output_type -> kiln.api.v1.RotateCloudOIDCKeyResponse
-	183, // [183:262] is the sub-list for method output_type
-	104, // [104:183] is the sub-list for method input_type
-	104, // [104:104] is the sub-list for extension type_name
-	104, // [104:104] is the sub-list for extension extendee
-	0,   // [0:104] is the sub-list for field type_name
+	174, // 81: kiln.api.v1.ListCloudCacheDisksResponse.disks:type_name -> kiln.api.v1.CloudCacheDisk
+	174, // 82: kiln.api.v1.DeleteCloudCacheDiskResponse.disk:type_name -> kiln.api.v1.CloudCacheDisk
+	173, // 83: kiln.api.v1.ListCloudInstancesResponse.instances:type_name -> kiln.api.v1.CloudInstance
+	173, // 84: kiln.api.v1.TerminateCloudInstanceResponse.instance:type_name -> kiln.api.v1.CloudInstance
+	183, // 85: kiln.api.v1.GetCloudUsageResponse.monthly_usage:type_name -> kiln.api.v1.CloudMonthlyUsage
+	136, // 86: kiln.api.v1.GetCloudUsageResponse.current_month:type_name -> kiln.api.v1.CloudMonthSummary
+	186, // 87: kiln.api.v1.DockerConnection.verified:type_name -> kiln.api.v1.DockerPublishInfo
+	187, // 88: kiln.api.v1.ListDockerConnectionsResponse.connections:type_name -> kiln.api.v1.DockerConnection
+	187, // 89: kiln.api.v1.SaveDockerConnectionResponse.connection:type_name -> kiln.api.v1.DockerConnection
+	194, // 90: kiln.api.v1.ListConfigScopesResponse.accounts:type_name -> kiln.api.v1.ConfigScopeSummary
+	194, // 91: kiln.api.v1.ListConfigScopesResponse.repos:type_name -> kiln.api.v1.ConfigScopeSummary
+	194, // 92: kiln.api.v1.ListConfigScopesResponse.environments:type_name -> kiln.api.v1.ConfigScopeSummary
+	197, // 93: kiln.api.v1.GetOverviewResponse.stats_24h:type_name -> kiln.api.v1.OverviewStats
+	36,  // 94: kiln.api.v1.GetOverviewResponse.running:type_name -> kiln.api.v1.Run
+	36,  // 95: kiln.api.v1.GetOverviewResponse.queued:type_name -> kiln.api.v1.Run
+	36,  // 96: kiln.api.v1.GetOverviewResponse.failures:type_name -> kiln.api.v1.Run
+	198, // 97: kiln.api.v1.GetOverviewResponse.runner_counts:type_name -> kiln.api.v1.OverviewRunnerCounts
+	199, // 98: kiln.api.v1.GetOverviewResponse.setup:type_name -> kiln.api.v1.OverviewSetupItem
+	27,  // 99: kiln.api.v1.GetOpsInfoResponse.last_sync:type_name -> kiln.api.v1.RepoSyncStatus
+	204, // 100: kiln.api.v1.ListMembersResponse.members:type_name -> kiln.api.v1.Member
+	40,  // 101: kiln.api.v1.ListAuditLogResponse.entries:type_name -> kiln.api.v1.AuditEntry
+	209, // 102: kiln.api.v1.CloudOIDCInfo.keys:type_name -> kiln.api.v1.CloudOIDCKey
+	210, // 103: kiln.api.v1.GetCloudOIDCInfoResponse.info:type_name -> kiln.api.v1.CloudOIDCInfo
+	210, // 104: kiln.api.v1.RotateCloudOIDCKeyResponse.info:type_name -> kiln.api.v1.CloudOIDCInfo
+	5,   // 105: kiln.api.v1.RunnerCapacity.ExecutorLimitsEntry.value:type_name -> kiln.api.v1.ResourceAmount
+	105, // 106: kiln.api.v1.AdminService.GetAdminBinding:input_type -> kiln.api.v1.GetAdminBindingRequest
+	107, // 107: kiln.api.v1.AdminService.SetTokenLogin:input_type -> kiln.api.v1.SetTokenLoginRequest
+	109, // 108: kiln.api.v1.AdminService.UnbindAdmin:input_type -> kiln.api.v1.UnbindAdminRequest
+	0,   // 109: kiln.api.v1.AdminService.CreateEnrollToken:input_type -> kiln.api.v1.CreateEnrollTokenRequest
+	15,  // 110: kiln.api.v1.AdminService.ListRunners:input_type -> kiln.api.v1.ListRunnersRequest
+	18,  // 111: kiln.api.v1.AdminService.GetRunner:input_type -> kiln.api.v1.GetRunnerRequest
+	20,  // 112: kiln.api.v1.AdminService.RevokeRunner:input_type -> kiln.api.v1.RevokeRunnerRequest
+	22,  // 113: kiln.api.v1.AdminService.DeleteRunner:input_type -> kiln.api.v1.DeleteRunnerRequest
+	24,  // 114: kiln.api.v1.AdminService.DrainRunner:input_type -> kiln.api.v1.DrainRunnerRequest
+	10,  // 115: kiln.api.v1.AdminService.GetRunnerCache:input_type -> kiln.api.v1.GetRunnerCacheRequest
+	12,  // 116: kiln.api.v1.AdminService.PurgeRunnerCache:input_type -> kiln.api.v1.PurgeRunnerCacheRequest
+	28,  // 117: kiln.api.v1.AdminService.ListRepos:input_type -> kiln.api.v1.ListReposRequest
+	30,  // 118: kiln.api.v1.AdminService.SyncInstallations:input_type -> kiln.api.v1.SyncInstallationsRequest
+	32,  // 119: kiln.api.v1.AdminService.ReconcileRepo:input_type -> kiln.api.v1.ReconcileRepoRequest
+	34,  // 120: kiln.api.v1.AdminService.BumpCacheSalt:input_type -> kiln.api.v1.BumpCacheSaltRequest
+	42,  // 121: kiln.api.v1.AdminService.ListRuns:input_type -> kiln.api.v1.ListRunsRequest
+	44,  // 122: kiln.api.v1.AdminService.GetRun:input_type -> kiln.api.v1.GetRunRequest
+	53,  // 123: kiln.api.v1.AdminService.GetJob:input_type -> kiln.api.v1.GetJobRequest
+	55,  // 124: kiln.api.v1.AdminService.GetJobOutputDownloadURL:input_type -> kiln.api.v1.GetJobOutputDownloadURLRequest
+	57,  // 125: kiln.api.v1.AdminService.CancelRun:input_type -> kiln.api.v1.CancelRunRequest
+	59,  // 126: kiln.api.v1.AdminService.RerunRun:input_type -> kiln.api.v1.RerunRunRequest
+	61,  // 127: kiln.api.v1.AdminService.RerunJob:input_type -> kiln.api.v1.RerunJobRequest
+	65,  // 128: kiln.api.v1.AdminService.ListDispatchWorkflows:input_type -> kiln.api.v1.ListDispatchWorkflowsRequest
+	67,  // 129: kiln.api.v1.AdminService.Dispatch:input_type -> kiln.api.v1.DispatchRequest
+	69,  // 130: kiln.api.v1.AdminService.GetJobLog:input_type -> kiln.api.v1.GetJobLogRequest
+	195, // 131: kiln.api.v1.AdminService.ListConfigScopes:input_type -> kiln.api.v1.ListConfigScopesRequest
+	72,  // 132: kiln.api.v1.AdminService.SetSecret:input_type -> kiln.api.v1.SetSecretRequest
+	74,  // 133: kiln.api.v1.AdminService.DeleteSecret:input_type -> kiln.api.v1.DeleteSecretRequest
+	77,  // 134: kiln.api.v1.AdminService.ListSecrets:input_type -> kiln.api.v1.ListSecretsRequest
+	86,  // 135: kiln.api.v1.AdminService.SetVariable:input_type -> kiln.api.v1.SetVariableRequest
+	88,  // 136: kiln.api.v1.AdminService.DeleteVariable:input_type -> kiln.api.v1.DeleteVariableRequest
+	91,  // 137: kiln.api.v1.AdminService.ListVariables:input_type -> kiln.api.v1.ListVariablesRequest
+	94,  // 138: kiln.api.v1.AdminService.UpsertEnvironment:input_type -> kiln.api.v1.UpsertEnvironmentRequest
+	96,  // 139: kiln.api.v1.AdminService.DeleteEnvironment:input_type -> kiln.api.v1.DeleteEnvironmentRequest
+	98,  // 140: kiln.api.v1.AdminService.ListEnvironments:input_type -> kiln.api.v1.ListEnvironmentsRequest
+	188, // 141: kiln.api.v1.AdminService.ListDockerConnections:input_type -> kiln.api.v1.ListDockerConnectionsRequest
+	190, // 142: kiln.api.v1.AdminService.SaveDockerConnection:input_type -> kiln.api.v1.SaveDockerConnectionRequest
+	192, // 143: kiln.api.v1.AdminService.DeleteDockerConnection:input_type -> kiln.api.v1.DeleteDockerConnectionRequest
+	79,  // 144: kiln.api.v1.AdminService.SetNpmAccount:input_type -> kiln.api.v1.SetNpmAccountRequest
+	81,  // 145: kiln.api.v1.AdminService.DeleteNpmAccount:input_type -> kiln.api.v1.DeleteNpmAccountRequest
+	83,  // 146: kiln.api.v1.AdminService.ListNpmAccounts:input_type -> kiln.api.v1.ListNpmAccountsRequest
+	113, // 147: kiln.api.v1.AdminService.ListMergeQueue:input_type -> kiln.api.v1.ListMergeQueueRequest
+	115, // 148: kiln.api.v1.AdminService.AddToMergeQueue:input_type -> kiln.api.v1.AddToMergeQueueRequest
+	117, // 149: kiln.api.v1.AdminService.RemoveFromMergeQueue:input_type -> kiln.api.v1.RemoveFromMergeQueueRequest
+	134, // 150: kiln.api.v1.AdminService.ResolveMergeQueueIssues:input_type -> kiln.api.v1.ResolveMergeQueueIssuesRequest
+	120, // 151: kiln.api.v1.AdminService.ListAutoTags:input_type -> kiln.api.v1.ListAutoTagsRequest
+	122, // 152: kiln.api.v1.AdminService.RetryAutoTag:input_type -> kiln.api.v1.RetryAutoTagRequest
+	124, // 153: kiln.api.v1.AdminService.GetRunnerUpgrade:input_type -> kiln.api.v1.GetRunnerUpgradeRequest
+	126, // 154: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:input_type -> kiln.api.v1.SetRunnerUpgradeRegistryRequest
+	128, // 155: kiln.api.v1.AdminService.RequestRunnerUpgrade:input_type -> kiln.api.v1.RequestRunnerUpgradeRequest
+	130, // 156: kiln.api.v1.AdminService.CancelRunnerUpgrade:input_type -> kiln.api.v1.CancelRunnerUpgradeRequest
+	132, // 157: kiln.api.v1.AdminService.CheckRunnerUpgrade:input_type -> kiln.api.v1.CheckRunnerUpgradeRequest
+	101, // 158: kiln.api.v1.AdminService.ListOutbox:input_type -> kiln.api.v1.ListOutboxRequest
+	103, // 159: kiln.api.v1.AdminService.RetryOutbox:input_type -> kiln.api.v1.RetryOutboxRequest
+	200, // 160: kiln.api.v1.AdminService.GetOverview:input_type -> kiln.api.v1.GetOverviewRequest
+	202, // 161: kiln.api.v1.AdminService.GetOpsInfo:input_type -> kiln.api.v1.GetOpsInfoRequest
+	205, // 162: kiln.api.v1.AdminService.ListMembers:input_type -> kiln.api.v1.ListMembersRequest
+	207, // 163: kiln.api.v1.AdminService.ListAuditLog:input_type -> kiln.api.v1.ListAuditLogRequest
+	137, // 164: kiln.api.v1.AdminService.GetAutoscaleStatus:input_type -> kiln.api.v1.GetAutoscaleStatusRequest
+	139, // 165: kiln.api.v1.AdminService.SetAutoscaleGlobal:input_type -> kiln.api.v1.SetAutoscaleGlobalRequest
+	142, // 166: kiln.api.v1.AdminService.ListCloudProviders:input_type -> kiln.api.v1.ListCloudProvidersRequest
+	144, // 167: kiln.api.v1.AdminService.GetCloudProvider:input_type -> kiln.api.v1.GetCloudProviderRequest
+	146, // 168: kiln.api.v1.AdminService.CreateCloudProvider:input_type -> kiln.api.v1.CreateCloudProviderRequest
+	148, // 169: kiln.api.v1.AdminService.UpdateCloudProvider:input_type -> kiln.api.v1.UpdateCloudProviderRequest
+	150, // 170: kiln.api.v1.AdminService.RotateCloudProviderCredentials:input_type -> kiln.api.v1.RotateCloudProviderCredentialsRequest
+	152, // 171: kiln.api.v1.AdminService.SetCloudProviderEnabled:input_type -> kiln.api.v1.SetCloudProviderEnabledRequest
+	156, // 172: kiln.api.v1.AdminService.TestCloudProvider:input_type -> kiln.api.v1.TestCloudProviderRequest
+	158, // 173: kiln.api.v1.AdminService.DeleteCloudProvider:input_type -> kiln.api.v1.DeleteCloudProviderRequest
+	161, // 174: kiln.api.v1.AdminService.ListCloudTemplates:input_type -> kiln.api.v1.ListCloudTemplatesRequest
+	163, // 175: kiln.api.v1.AdminService.GetCloudTemplate:input_type -> kiln.api.v1.GetCloudTemplateRequest
+	165, // 176: kiln.api.v1.AdminService.CreateCloudTemplate:input_type -> kiln.api.v1.CreateCloudTemplateRequest
+	167, // 177: kiln.api.v1.AdminService.UpdateCloudTemplate:input_type -> kiln.api.v1.UpdateCloudTemplateRequest
+	169, // 178: kiln.api.v1.AdminService.SetCloudTemplateScaleMode:input_type -> kiln.api.v1.SetCloudTemplateScaleModeRequest
+	171, // 179: kiln.api.v1.AdminService.DeleteCloudTemplate:input_type -> kiln.api.v1.DeleteCloudTemplateRequest
+	179, // 180: kiln.api.v1.AdminService.ListCloudInstances:input_type -> kiln.api.v1.ListCloudInstancesRequest
+	181, // 181: kiln.api.v1.AdminService.TerminateCloudInstance:input_type -> kiln.api.v1.TerminateCloudInstanceRequest
+	175, // 182: kiln.api.v1.AdminService.ListCloudCacheDisks:input_type -> kiln.api.v1.ListCloudCacheDisksRequest
+	177, // 183: kiln.api.v1.AdminService.DeleteCloudCacheDisk:input_type -> kiln.api.v1.DeleteCloudCacheDiskRequest
+	184, // 184: kiln.api.v1.AdminService.GetCloudUsage:input_type -> kiln.api.v1.GetCloudUsageRequest
+	211, // 185: kiln.api.v1.AdminService.GetCloudOIDCInfo:input_type -> kiln.api.v1.GetCloudOIDCInfoRequest
+	213, // 186: kiln.api.v1.AdminService.RotateCloudOIDCKey:input_type -> kiln.api.v1.RotateCloudOIDCKeyRequest
+	106, // 187: kiln.api.v1.AdminService.GetAdminBinding:output_type -> kiln.api.v1.GetAdminBindingResponse
+	108, // 188: kiln.api.v1.AdminService.SetTokenLogin:output_type -> kiln.api.v1.SetTokenLoginResponse
+	110, // 189: kiln.api.v1.AdminService.UnbindAdmin:output_type -> kiln.api.v1.UnbindAdminResponse
+	1,   // 190: kiln.api.v1.AdminService.CreateEnrollToken:output_type -> kiln.api.v1.CreateEnrollTokenResponse
+	16,  // 191: kiln.api.v1.AdminService.ListRunners:output_type -> kiln.api.v1.ListRunnersResponse
+	19,  // 192: kiln.api.v1.AdminService.GetRunner:output_type -> kiln.api.v1.GetRunnerResponse
+	21,  // 193: kiln.api.v1.AdminService.RevokeRunner:output_type -> kiln.api.v1.RevokeRunnerResponse
+	23,  // 194: kiln.api.v1.AdminService.DeleteRunner:output_type -> kiln.api.v1.DeleteRunnerResponse
+	25,  // 195: kiln.api.v1.AdminService.DrainRunner:output_type -> kiln.api.v1.DrainRunnerResponse
+	11,  // 196: kiln.api.v1.AdminService.GetRunnerCache:output_type -> kiln.api.v1.GetRunnerCacheResponse
+	13,  // 197: kiln.api.v1.AdminService.PurgeRunnerCache:output_type -> kiln.api.v1.PurgeRunnerCacheResponse
+	29,  // 198: kiln.api.v1.AdminService.ListRepos:output_type -> kiln.api.v1.ListReposResponse
+	31,  // 199: kiln.api.v1.AdminService.SyncInstallations:output_type -> kiln.api.v1.SyncInstallationsResponse
+	33,  // 200: kiln.api.v1.AdminService.ReconcileRepo:output_type -> kiln.api.v1.ReconcileRepoResponse
+	35,  // 201: kiln.api.v1.AdminService.BumpCacheSalt:output_type -> kiln.api.v1.BumpCacheSaltResponse
+	43,  // 202: kiln.api.v1.AdminService.ListRuns:output_type -> kiln.api.v1.ListRunsResponse
+	45,  // 203: kiln.api.v1.AdminService.GetRun:output_type -> kiln.api.v1.GetRunResponse
+	54,  // 204: kiln.api.v1.AdminService.GetJob:output_type -> kiln.api.v1.GetJobResponse
+	56,  // 205: kiln.api.v1.AdminService.GetJobOutputDownloadURL:output_type -> kiln.api.v1.GetJobOutputDownloadURLResponse
+	58,  // 206: kiln.api.v1.AdminService.CancelRun:output_type -> kiln.api.v1.CancelRunResponse
+	60,  // 207: kiln.api.v1.AdminService.RerunRun:output_type -> kiln.api.v1.RerunRunResponse
+	62,  // 208: kiln.api.v1.AdminService.RerunJob:output_type -> kiln.api.v1.RerunJobResponse
+	66,  // 209: kiln.api.v1.AdminService.ListDispatchWorkflows:output_type -> kiln.api.v1.ListDispatchWorkflowsResponse
+	68,  // 210: kiln.api.v1.AdminService.Dispatch:output_type -> kiln.api.v1.DispatchResponse
+	70,  // 211: kiln.api.v1.AdminService.GetJobLog:output_type -> kiln.api.v1.GetJobLogResponse
+	196, // 212: kiln.api.v1.AdminService.ListConfigScopes:output_type -> kiln.api.v1.ListConfigScopesResponse
+	73,  // 213: kiln.api.v1.AdminService.SetSecret:output_type -> kiln.api.v1.SetSecretResponse
+	75,  // 214: kiln.api.v1.AdminService.DeleteSecret:output_type -> kiln.api.v1.DeleteSecretResponse
+	78,  // 215: kiln.api.v1.AdminService.ListSecrets:output_type -> kiln.api.v1.ListSecretsResponse
+	87,  // 216: kiln.api.v1.AdminService.SetVariable:output_type -> kiln.api.v1.SetVariableResponse
+	89,  // 217: kiln.api.v1.AdminService.DeleteVariable:output_type -> kiln.api.v1.DeleteVariableResponse
+	92,  // 218: kiln.api.v1.AdminService.ListVariables:output_type -> kiln.api.v1.ListVariablesResponse
+	95,  // 219: kiln.api.v1.AdminService.UpsertEnvironment:output_type -> kiln.api.v1.UpsertEnvironmentResponse
+	97,  // 220: kiln.api.v1.AdminService.DeleteEnvironment:output_type -> kiln.api.v1.DeleteEnvironmentResponse
+	99,  // 221: kiln.api.v1.AdminService.ListEnvironments:output_type -> kiln.api.v1.ListEnvironmentsResponse
+	189, // 222: kiln.api.v1.AdminService.ListDockerConnections:output_type -> kiln.api.v1.ListDockerConnectionsResponse
+	191, // 223: kiln.api.v1.AdminService.SaveDockerConnection:output_type -> kiln.api.v1.SaveDockerConnectionResponse
+	193, // 224: kiln.api.v1.AdminService.DeleteDockerConnection:output_type -> kiln.api.v1.DeleteDockerConnectionResponse
+	80,  // 225: kiln.api.v1.AdminService.SetNpmAccount:output_type -> kiln.api.v1.SetNpmAccountResponse
+	82,  // 226: kiln.api.v1.AdminService.DeleteNpmAccount:output_type -> kiln.api.v1.DeleteNpmAccountResponse
+	84,  // 227: kiln.api.v1.AdminService.ListNpmAccounts:output_type -> kiln.api.v1.ListNpmAccountsResponse
+	114, // 228: kiln.api.v1.AdminService.ListMergeQueue:output_type -> kiln.api.v1.ListMergeQueueResponse
+	116, // 229: kiln.api.v1.AdminService.AddToMergeQueue:output_type -> kiln.api.v1.AddToMergeQueueResponse
+	118, // 230: kiln.api.v1.AdminService.RemoveFromMergeQueue:output_type -> kiln.api.v1.RemoveFromMergeQueueResponse
+	135, // 231: kiln.api.v1.AdminService.ResolveMergeQueueIssues:output_type -> kiln.api.v1.ResolveMergeQueueIssuesResponse
+	121, // 232: kiln.api.v1.AdminService.ListAutoTags:output_type -> kiln.api.v1.ListAutoTagsResponse
+	123, // 233: kiln.api.v1.AdminService.RetryAutoTag:output_type -> kiln.api.v1.RetryAutoTagResponse
+	125, // 234: kiln.api.v1.AdminService.GetRunnerUpgrade:output_type -> kiln.api.v1.GetRunnerUpgradeResponse
+	127, // 235: kiln.api.v1.AdminService.SetRunnerUpgradeRegistry:output_type -> kiln.api.v1.SetRunnerUpgradeRegistryResponse
+	129, // 236: kiln.api.v1.AdminService.RequestRunnerUpgrade:output_type -> kiln.api.v1.RequestRunnerUpgradeResponse
+	131, // 237: kiln.api.v1.AdminService.CancelRunnerUpgrade:output_type -> kiln.api.v1.CancelRunnerUpgradeResponse
+	133, // 238: kiln.api.v1.AdminService.CheckRunnerUpgrade:output_type -> kiln.api.v1.CheckRunnerUpgradeResponse
+	102, // 239: kiln.api.v1.AdminService.ListOutbox:output_type -> kiln.api.v1.ListOutboxResponse
+	104, // 240: kiln.api.v1.AdminService.RetryOutbox:output_type -> kiln.api.v1.RetryOutboxResponse
+	201, // 241: kiln.api.v1.AdminService.GetOverview:output_type -> kiln.api.v1.GetOverviewResponse
+	203, // 242: kiln.api.v1.AdminService.GetOpsInfo:output_type -> kiln.api.v1.GetOpsInfoResponse
+	206, // 243: kiln.api.v1.AdminService.ListMembers:output_type -> kiln.api.v1.ListMembersResponse
+	208, // 244: kiln.api.v1.AdminService.ListAuditLog:output_type -> kiln.api.v1.ListAuditLogResponse
+	138, // 245: kiln.api.v1.AdminService.GetAutoscaleStatus:output_type -> kiln.api.v1.GetAutoscaleStatusResponse
+	140, // 246: kiln.api.v1.AdminService.SetAutoscaleGlobal:output_type -> kiln.api.v1.SetAutoscaleGlobalResponse
+	143, // 247: kiln.api.v1.AdminService.ListCloudProviders:output_type -> kiln.api.v1.ListCloudProvidersResponse
+	145, // 248: kiln.api.v1.AdminService.GetCloudProvider:output_type -> kiln.api.v1.GetCloudProviderResponse
+	147, // 249: kiln.api.v1.AdminService.CreateCloudProvider:output_type -> kiln.api.v1.CreateCloudProviderResponse
+	149, // 250: kiln.api.v1.AdminService.UpdateCloudProvider:output_type -> kiln.api.v1.UpdateCloudProviderResponse
+	151, // 251: kiln.api.v1.AdminService.RotateCloudProviderCredentials:output_type -> kiln.api.v1.RotateCloudProviderCredentialsResponse
+	153, // 252: kiln.api.v1.AdminService.SetCloudProviderEnabled:output_type -> kiln.api.v1.SetCloudProviderEnabledResponse
+	157, // 253: kiln.api.v1.AdminService.TestCloudProvider:output_type -> kiln.api.v1.TestCloudProviderResponse
+	159, // 254: kiln.api.v1.AdminService.DeleteCloudProvider:output_type -> kiln.api.v1.DeleteCloudProviderResponse
+	162, // 255: kiln.api.v1.AdminService.ListCloudTemplates:output_type -> kiln.api.v1.ListCloudTemplatesResponse
+	164, // 256: kiln.api.v1.AdminService.GetCloudTemplate:output_type -> kiln.api.v1.GetCloudTemplateResponse
+	166, // 257: kiln.api.v1.AdminService.CreateCloudTemplate:output_type -> kiln.api.v1.CreateCloudTemplateResponse
+	168, // 258: kiln.api.v1.AdminService.UpdateCloudTemplate:output_type -> kiln.api.v1.UpdateCloudTemplateResponse
+	170, // 259: kiln.api.v1.AdminService.SetCloudTemplateScaleMode:output_type -> kiln.api.v1.SetCloudTemplateScaleModeResponse
+	172, // 260: kiln.api.v1.AdminService.DeleteCloudTemplate:output_type -> kiln.api.v1.DeleteCloudTemplateResponse
+	180, // 261: kiln.api.v1.AdminService.ListCloudInstances:output_type -> kiln.api.v1.ListCloudInstancesResponse
+	182, // 262: kiln.api.v1.AdminService.TerminateCloudInstance:output_type -> kiln.api.v1.TerminateCloudInstanceResponse
+	176, // 263: kiln.api.v1.AdminService.ListCloudCacheDisks:output_type -> kiln.api.v1.ListCloudCacheDisksResponse
+	178, // 264: kiln.api.v1.AdminService.DeleteCloudCacheDisk:output_type -> kiln.api.v1.DeleteCloudCacheDiskResponse
+	185, // 265: kiln.api.v1.AdminService.GetCloudUsage:output_type -> kiln.api.v1.GetCloudUsageResponse
+	212, // 266: kiln.api.v1.AdminService.GetCloudOIDCInfo:output_type -> kiln.api.v1.GetCloudOIDCInfoResponse
+	214, // 267: kiln.api.v1.AdminService.RotateCloudOIDCKey:output_type -> kiln.api.v1.RotateCloudOIDCKeyResponse
+	187, // [187:268] is the sub-list for method output_type
+	106, // [106:187] is the sub-list for method input_type
+	106, // [106:106] is the sub-list for extension type_name
+	106, // [106:106] is the sub-list for extension extendee
+	0,   // [0:106] is the sub-list for field type_name
 }
 
 func init() { file_kiln_api_v1_admin_proto_init() }
@@ -16040,7 +16584,7 @@ func file_kiln_api_v1_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kiln_api_v1_admin_proto_rawDesc), len(file_kiln_api_v1_admin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   213,
+			NumMessages:   218,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

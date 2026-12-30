@@ -16,6 +16,9 @@ type Kind string
 // KindGCP 表示 Google Cloud Platform（Compute Engine）驱动。
 const KindGCP Kind = "gcp"
 
+// DefaultCacheDiskDeviceName 是挂载持久化缓存数据盘时使用的默认设备名。
+const DefaultCacheDiskDeviceName = "kiln-cache"
+
 // ErrorKind 对云 API 错误做稳定分类，供上层决定重试、冷却或降级策略。
 type ErrorKind string
 
@@ -24,6 +27,7 @@ const (
 	ErrStockout      ErrorKind = "stockout"
 	ErrQuota         ErrorKind = "quota"
 	ErrNotFound      ErrorKind = "not_found"
+	ErrDiskInUse     ErrorKind = "disk_in_use"
 	ErrInvalidConfig ErrorKind = "invalid_config"
 	ErrTransient     ErrorKind = "transient"
 )
@@ -78,6 +82,17 @@ func IsKind(err error, kind ErrorKind) bool {
 	return errors.Is(err, kind)
 }
 
+// CacheDiskAttachment 描述实例挂载的持久化缓存数据盘。
+// ProviderRef 非空表示复用已有盘（Reuse）；为空表示随实例一步原子新建（CreateNew）。
+type CacheDiskAttachment struct {
+	Name        string
+	Zone        string
+	ProviderRef string
+	DeviceName  string
+	SizeGB      int64
+	DiskType    string
+}
+
 // CreateSpec 描述创建一台云上临时 Runner 实例所需的全部参数。
 type CreateSpec struct {
 	Name                    string
@@ -88,6 +103,8 @@ type CreateSpec struct {
 	Spot                    bool
 	RequestID               string
 	TemplateConfig          json.RawMessage
+	CandidateZones          []string
+	CacheDisk               *CacheDiskAttachment
 	ServerURL               string
 	EnrollToken             string
 	RunnerName              string
@@ -98,8 +115,9 @@ type CreateSpec struct {
 
 // CreateResult 是创建实例成功后的远端标识。
 type CreateResult struct {
-	Zone        string
-	ProviderRef string
+	Zone            string
+	ProviderRef     string
+	DiskProviderRef string
 }
 
 // DeleteSpec 指定要删除的远端实例及其集群归属校验标签。
@@ -110,7 +128,15 @@ type DeleteSpec struct {
 	ClusterTag  string
 }
 
-// ListFilter 过滤列举的远端托管实例。
+// DeleteDiskSpec 指定要删除的远端缓存数据盘及其集群归属校验标签。
+type DeleteDiskSpec struct {
+	Name        string
+	Zone        string
+	ProviderRef string
+	ClusterTag  string
+}
+
+// ListFilter 过滤列举的远端托管实例或缓存数据盘。
 type ListFilter struct {
 	ClusterTag string
 }
@@ -123,6 +149,23 @@ type RemoteInstance struct {
 	Status      string
 	Labels      map[string]string
 	CreatedAt   time.Time
+}
+
+// RemoteDisk 表示云端当前存在的一块 Kiln 托管缓存数据盘。
+type RemoteDisk struct {
+	Name        string
+	Zone        string
+	ProviderRef string
+	Status      string
+	Labels      map[string]string
+	Users       []string
+	CreatedAt   time.Time
+}
+
+// CacheDiskProvider 是支持持久化缓存数据盘删除与列举的可选 Provider 扩展接口。
+type CacheDiskProvider interface {
+	DeleteDisk(ctx context.Context, spec DeleteDiskSpec) error
+	ListDisks(ctx context.Context, filter ListFilter) ([]RemoteDisk, error)
 }
 
 // Driver 负责某类云厂商的配置校验与 Provider 构造。

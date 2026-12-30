@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,10 @@ const (
 	reasonMaxLifetime        = "max_lifetime"
 	reasonIdle               = "idle"
 	reasonCreateFailed       = "create_failed"
+	defaultGCPDiskType       = "pd-balanced"
+	diskInUseCooldown        = 15 * time.Second
+	cacheDiskNamePrefix      = "kiln-cache-"
+	cacheDiskReuseRetrySlack = 3
 )
 
 // ControllerConfig 是弹性伸缩控制器的运行参数，零值字段均取默认配置。
@@ -202,10 +207,12 @@ func (c *Controller) withLock(ctx context.Context, fn func(context.Context, *rec
 	return fn(ctx, p)
 }
 
-// ReconcileOnce 执行一轮完整的回收销毁、按需扩容与周期性孤儿实例对账。
+// ReconcileOnce 执行一轮完整的实例回收、缓存盘策略与删盘、按需扩容及周期性孤儿资源对账。
 func (c *Controller) ReconcileOnce(ctx context.Context) error {
 	return c.withLock(ctx, func(ctx context.Context, p *reconcilePass) error {
 		reclaimErr := p.reclaimInstances(ctx)
+		policyErr := p.reconcileCacheDiskPolicy(ctx)
+		diskErr := p.reclaimDisks(ctx)
 		scaleErr := p.scaleUp(ctx)
 
 		var orphanErr error
@@ -213,7 +220,7 @@ func (c *Controller) ReconcileOnce(ctx context.Context) error {
 			orphanErr = p.reconcileOrphans(ctx)
 			c.markOrphanDone()
 		}
-		return errors.Join(reclaimErr, scaleErr, orphanErr)
+		return errors.Join(reclaimErr, policyErr, diskErr, scaleErr, orphanErr)
 	})
 }
 
@@ -432,6 +439,68 @@ func (c *Controller) reclaimDecision(inst CloudInstance, tpl CloudTemplate, hasT
 	return reclaimNone, ""
 }
 
+type templateCacheConfig struct {
+	diskType string
+	zones    []string
+}
+
+func parseTemplateCacheConfig(provKind string, raw json.RawMessage) templateCacheConfig {
+	var cfg struct {
+		DiskType      string   `json:"disk_type"`
+		CacheDiskType string   `json:"cache_disk_type"`
+		Zones         []string `json:"zones"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &cfg)
+	}
+	diskType := cmp.Or(strings.TrimSpace(cfg.CacheDiskType), strings.TrimSpace(cfg.DiskType))
+	if diskType == "" && cloud.Kind(provKind) == cloud.KindGCP {
+		diskType = defaultGCPDiskType
+	}
+	zones := make([]string, 0, len(cfg.Zones))
+	for _, z := range cfg.Zones {
+		if z = strings.TrimSpace(z); z != "" && !slices.Contains(zones, z) {
+			zones = append(zones, z)
+		}
+	}
+	return templateCacheConfig{
+		diskType: diskType,
+		zones:    zones,
+	}
+}
+
+func cacheDiskMatchesTemplate(disk CloudCacheDisk, tpl CloudTemplate, hasTpl bool, provKind string) bool {
+	if !hasTpl || !tpl.CacheDiskEnabled || disk.ProviderID != tpl.ProviderID || disk.SizeGB != tpl.CacheDiskSizeGB {
+		return false
+	}
+	cfg := parseTemplateCacheConfig(provKind, tpl.ProviderConfig)
+	if disk.DiskType != cfg.diskType {
+		return false
+	}
+	return slices.Contains(cfg.zones, disk.Zone)
+}
+
+func (p *reconcilePass) findOrphanCreatingDisks(ctx context.Context, active []CloudInstance) ([]CloudCacheDisk, error) {
+	disks, err := p.store.ListNonTerminalCacheDisks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	activeIDs := make(map[int64]struct{}, len(active))
+	for _, inst := range active {
+		activeIDs[inst.ID] = struct{}{}
+	}
+	var orphans []CloudCacheDisk
+	for _, d := range disks {
+		if d.State != CacheDiskCreating || d.AttachedInstanceID == nil {
+			continue
+		}
+		if _, ok := activeIDs[*d.AttachedInstanceID]; !ok {
+			orphans = append(orphans, d)
+		}
+	}
+	return orphans, nil
+}
+
 func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 	active, err := p.store.ListActiveInstances(ctx)
 	if err != nil {
@@ -441,16 +510,23 @@ func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(active) == 0 && len(unbilled) == 0 {
+	orphanCreating, err := p.findOrphanCreatingDisks(ctx, active)
+	if err != nil {
+		return err
+	}
+	if len(active) == 0 && len(unbilled) == 0 && len(orphanCreating) == 0 {
 		return nil
 	}
 	cfgMaps, err := p.loadConfigMaps(ctx)
 	if err != nil {
 		return err
 	}
-	rt, err := p.loadRunnerRuntime(ctx, active)
-	if err != nil {
-		return err
+	var rt map[int64]runnerRuntimeInfo
+	if len(active) > 0 {
+		rt, err = p.loadRunnerRuntime(ctx, active)
+		if err != nil {
+			return err
+		}
 	}
 	now := p.c.now()
 	var (
@@ -483,6 +559,11 @@ func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 			errs = append(errs, derr)
 		}
 	}
+	for i := range orphanCreating {
+		if _, rerr := p.resolveCreatingDiskOnTermination(ctx, cfgMaps, &orphanCreating[i], "所属实例已终结，清理孤立创建中缓存盘"); rerr != nil {
+			errs = append(errs, rerr)
+		}
+	}
 	for _, inst := range unbilled {
 		if berr := p.reportInstanceUsage(ctx, cfgMaps, inst); berr != nil {
 			errs = append(errs, berr)
@@ -492,6 +573,49 @@ func (p *reconcilePass) reclaimInstances(ctx context.Context) error {
 		p.c.hub.All()
 	}
 	return errors.Join(errs...)
+}
+
+func (p *reconcilePass) deleteRemoteInstance(ctx context.Context, cfgMaps *providerMaps, inst *CloudInstance) (okToFinalize bool) {
+	prov, ok := cfgMaps.provByID[inst.ProviderID]
+	if !ok {
+		p.c.log.Error("待删除云实例所属云账号不存在", "instance", inst.Name, "provider_id", inst.ProviderID)
+		return false
+	}
+	cloudProv, err := p.openProvider(ctx, prov)
+	if err != nil {
+		p.c.log.Warn("打开云账号驱动失败，稍后重试删除实例", "instance", inst.Name, "provider", prov.Name, "err", err)
+		_ = p.store.SetInstanceLastError(ctx, inst.ID, err.Error())
+		return false
+	}
+	clusterTag := p.c.providerClusterTag(prov)
+	if inst.Zone == "" {
+		remote, found, lerr := p.lookupCreatedRemote(ctx, cloudProv, clusterTag, inst.Name)
+		if lerr != nil {
+			p.c.log.Warn("反查无可用区记录的云端实例失败，将在下轮重试", "instance", inst.Name, "provider", prov.Name, "err", lerr)
+			_ = p.store.SetInstanceLastError(ctx, inst.ID, lerr.Error())
+			return false
+		}
+		if found {
+			inst.Zone = remote.Zone
+			inst.ProviderRef = cmp.Or(inst.ProviderRef, remote.ProviderRef)
+			_ = p.store.AttachInstanceCloudRef(ctx, inst.ID, inst.Zone, inst.ProviderRef)
+		}
+	}
+	if inst.Zone == "" && inst.ProviderRef == "" {
+		return true
+	}
+	delErr := cloudProv.DeleteInstance(ctx, cloud.DeleteSpec{
+		Name:        inst.Name,
+		Zone:        inst.Zone,
+		ProviderRef: inst.ProviderRef,
+		ClusterTag:  clusterTag,
+	})
+	if delErr != nil && !cloud.IsKind(delErr, cloud.ErrNotFound) {
+		p.c.log.Warn("删除云端实例失败，将在下轮重试", "instance", inst.Name, "zone", inst.Zone, "err", delErr)
+		_ = p.store.SetInstanceLastError(ctx, inst.ID, delErr.Error())
+		return false
+	}
+	return true
 }
 
 func (p *reconcilePass) deleteAndFinalizeInstance(ctx context.Context, cfgMaps *providerMaps, inst CloudInstance, reason string) (stateChanged bool, err error) {
@@ -505,38 +629,270 @@ func (p *reconcilePass) deleteAndFinalizeInstance(ctx context.Context, cfgMaps *
 		stateChanged = true
 	}
 
-	if inst.Zone != "" || inst.ProviderRef != "" {
-		prov, ok := cfgMaps.provByID[inst.ProviderID]
-		if !ok {
-			p.c.log.Error("待删除云实例所属云账号不存在", "instance", inst.Name, "provider_id", inst.ProviderID)
-			return stateChanged, nil
-		}
-		cloudProv, err := p.openProvider(ctx, prov)
-		if err != nil {
-			p.c.log.Warn("打开云账号驱动失败，稍后重试删除实例", "instance", inst.Name, "provider", prov.Name, "err", err)
-			_ = p.store.SetInstanceLastError(ctx, inst.ID, err.Error())
-			return stateChanged, nil
-		}
-		delErr := cloudProv.DeleteInstance(ctx, cloud.DeleteSpec{
-			Name:        inst.Name,
-			Zone:        inst.Zone,
-			ProviderRef: inst.ProviderRef,
-			ClusterTag:  p.c.providerClusterTag(prov),
-		})
-		if delErr != nil && !cloud.IsKind(delErr, cloud.ErrNotFound) {
-			p.c.log.Warn("删除云端实例失败，将在下轮重试", "instance", inst.Name, "zone", inst.Zone, "err", delErr)
-			_ = p.store.SetInstanceLastError(ctx, inst.ID, delErr.Error())
-			return stateChanged, nil
-		}
+	if !p.deleteRemoteInstance(ctx, cfgMaps, &inst) {
+		return stateChanged, nil
 	}
 
-	finalInst, err := p.store.FinalizeTerminatedInstance(ctx, inst.ID, reason, p.c.now())
+	ready, diskCompatible, err := p.prepareAttachedDiskForFinalize(ctx, cfgMaps, inst.ID)
+	if err != nil {
+		return stateChanged, err
+	}
+	if !ready {
+		return stateChanged, nil
+	}
+
+	finalInst, err := p.store.FinalizeTerminatedInstanceWithDiskPolicy(ctx, inst.ID, reason, p.c.now(), diskCompatible)
 	if err != nil {
 		return stateChanged, err
 	}
 	stateChanged = true
 	p.c.log.Info("已回收并销毁云端实例", "instance", finalInst.Name, "reason", finalInst.TerminationReason, "jobs_executed", finalInst.JobsExecuted)
 	return stateChanged, p.reportInstanceUsage(ctx, cfgMaps, *finalInst)
+}
+
+func (p *reconcilePass) prepareAttachedDiskForFinalize(ctx context.Context, cfgMaps *providerMaps, instID int64) (ready, compatible bool, err error) {
+	attachedDisk, err := p.store.GetCacheDiskByInstance(ctx, instID)
+	if errors.Is(err, ErrNotFound) {
+		return true, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	if attachedDisk.State == CacheDiskCreating {
+		resolved, rerr := p.resolveCreatingDiskOnTermination(ctx, cfgMaps, attachedDisk, "实例终止时缓存盘未完成挂载确认")
+		return resolved, false, rerr
+	}
+	tpl, hasTpl := cfgMaps.tplByID[attachedDisk.TemplateID]
+	provKind := ""
+	if hasTpl {
+		if prov, ok := cfgMaps.provByID[tpl.ProviderID]; ok {
+			provKind = prov.Kind
+		}
+	}
+	return true, cacheDiskMatchesTemplate(*attachedDisk, tpl, hasTpl, provKind), nil
+}
+
+func (p *reconcilePass) resolveCreatingDiskOnTermination(ctx context.Context, cfgMaps *providerMaps, disk *CloudCacheDisk, reason string) (bool, error) {
+	prov, ok := cfgMaps.provByID[disk.ProviderID]
+	if !ok {
+		p.c.log.Error("创建中孤立缓存盘所属云账号不存在", "disk", disk.Name, "provider_id", disk.ProviderID)
+		return false, nil
+	}
+	cloudProv, err := p.openProvider(ctx, prov)
+	if err != nil {
+		p.c.log.Warn("打开云账号驱动失败，稍后重试核实创建中缓存盘", "disk", disk.Name, "provider", prov.Name, "err", err)
+		return false, nil
+	}
+	diskProv, ok := cloudProv.(cloud.CacheDiskProvider)
+	if !ok {
+		if ferr := p.store.MarkCacheDiskFailed(ctx, disk.ID, reason, p.c.now()); ferr != nil && !errors.Is(ferr, ErrInvalidTransition) && !errors.Is(ferr, ErrNotFound) {
+			return false, ferr
+		}
+		return true, nil
+	}
+	remote, found, lerr := p.lookupRemoteDisk(ctx, diskProv, p.c.providerClusterTag(prov), disk.Name)
+	if lerr != nil {
+		p.c.log.Warn("反查创建中孤立缓存盘失败，将在下轮重试", "disk", disk.Name, "provider", prov.Name, "err", lerr)
+		return false, nil
+	}
+	if found {
+		if derr := p.store.DetachCacheDiskForDeleting(ctx, disk.ID, remote.Zone, remote.ProviderRef, reason); derr != nil && !errors.Is(derr, ErrInvalidTransition) && !errors.Is(derr, ErrNotFound) {
+			return false, derr
+		}
+		p.c.log.Warn("发现创建中孤立缓存盘已存在于云端，已转入待销毁", "disk", disk.Name, "provider", prov.Name, "zone", remote.Zone)
+		return true, nil
+	}
+	if ferr := p.store.MarkCacheDiskFailed(ctx, disk.ID, reason, p.c.now()); ferr != nil && !errors.Is(ferr, ErrInvalidTransition) && !errors.Is(ferr, ErrNotFound) {
+		return false, ferr
+	}
+	return true, nil
+}
+
+func (p *reconcilePass) reconcileCacheDiskPolicy(ctx context.Context) error {
+	disks, err := p.store.ListNonTerminalCacheDisks(ctx)
+	if err != nil || len(disks) == 0 {
+		return err
+	}
+	cfgMaps, err := p.loadConfigMaps(ctx)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+	tplCount := map[int64]int{}
+	tplIdle := map[int64][]CloudCacheDisk{}
+
+	for _, d := range disks {
+		switch d.State {
+		case CacheDiskCreating, CacheDiskAttached:
+			tplCount[d.TemplateID]++
+		case CacheDiskIdle:
+			tpl, hasTpl := cfgMaps.tplByID[d.TemplateID]
+			provKind := ""
+			if hasTpl {
+				if prov, ok := cfgMaps.provByID[tpl.ProviderID]; ok {
+					provKind = prov.Kind
+				}
+			}
+			if !cacheDiskMatchesTemplate(d, tpl, hasTpl, provKind) {
+				if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, "模板缓存盘配置不匹配，标记销毁"); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
+					errs = append(errs, merr)
+				}
+				continue
+			}
+			tplCount[d.TemplateID]++
+			tplIdle[d.TemplateID] = append(tplIdle[d.TemplateID], d)
+		}
+	}
+
+	for tplID, idleDisks := range tplIdle {
+		tpl, hasTpl := cfgMaps.tplByID[tplID]
+		if !hasTpl {
+			continue
+		}
+		excess := tplCount[tplID] - max(tpl.MaxInstances, 0)
+		if excess <= 0 {
+			continue
+		}
+		slices.SortFunc(idleDisks, func(a, b CloudCacheDisk) int {
+			if !a.LastUsedAt.Equal(b.LastUsedAt) {
+				if a.LastUsedAt.Before(b.LastUsedAt) {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(a.ID, b.ID)
+		})
+		for i := range min(excess, len(idleDisks)) {
+			d := idleDisks[i]
+			if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, "超出模板缓存盘数量上限，按最近使用时间淘汰"); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
+				errs = append(errs, merr)
+				continue
+			}
+			p.c.log.Info("缓存数据盘超出模板上限，标记销毁", "disk", d.Name, "template", tpl.Name, "zone", d.Zone, "last_used_at", d.LastUsedAt)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (p *reconcilePass) setCacheDiskLastError(ctx context.Context, diskID int64, lastErr string) {
+	if _, err := p.conn.Exec(ctx, `UPDATE cloud_cache_disks SET last_error=$2 WHERE id=$1 AND state='deleting'`, diskID, lastErr); err != nil {
+		p.c.log.Warn("记录缓存数据盘最近错误失败", "disk_id", diskID, "err", err)
+	}
+}
+
+func (p *reconcilePass) attachDeletingDiskCloudRef(ctx context.Context, diskID int64, zone, providerRef string) {
+	if _, err := p.conn.Exec(ctx, `UPDATE cloud_cache_disks
+		SET zone=coalesce(nullif(zone, ''), $2),
+			provider_ref=coalesce(nullif(provider_ref, ''), $3)
+		WHERE id=$1 AND state='deleting'`, diskID, zone, providerRef); err != nil {
+		p.c.log.Warn("补写待删除缓存数据盘云端引用失败", "disk_id", diskID, "err", err)
+	}
+}
+
+func (p *reconcilePass) reclaimDisks(ctx context.Context) error {
+	disks, err := p.store.ListDeletingCacheDisks(ctx)
+	if err != nil || len(disks) == 0 {
+		return err
+	}
+	cfgMaps, err := p.loadConfigMaps(ctx)
+	if err != nil {
+		return err
+	}
+
+	var (
+		errs        []error
+		remoteCache = map[int64][]cloud.RemoteDisk{}
+	)
+	for _, d := range disks {
+		if rerr := p.reclaimSingleDisk(ctx, cfgMaps, d, remoteCache); rerr != nil {
+			errs = append(errs, rerr)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (p *reconcilePass) reclaimSingleDisk(ctx context.Context, cfgMaps *providerMaps, d CloudCacheDisk, remoteCache map[int64][]cloud.RemoteDisk) error {
+	prov, ok := cfgMaps.provByID[d.ProviderID]
+	if !ok {
+		p.c.log.Error("待删除缓存数据盘所属云账号不存在", "disk", d.Name, "provider_id", d.ProviderID)
+		return nil
+	}
+	cloudProv, err := p.openProvider(ctx, prov)
+	if err != nil {
+		p.c.log.Warn("打开云账号驱动失败，稍后重试删除缓存数据盘", "disk", d.Name, "provider", prov.Name, "err", err)
+		p.setCacheDiskLastError(ctx, d.ID, err.Error())
+		return nil
+	}
+	diskProv, ok := cloudProv.(cloud.CacheDiskProvider)
+	if !ok {
+		p.c.log.Warn("云账号驱动不支持缓存数据盘接口，跳过删除", "disk", d.Name, "provider", prov.Name)
+		return nil
+	}
+	clusterTag := p.c.providerClusterTag(prov)
+	zone, ref, proceed, err := p.resolveDeletingDiskRef(ctx, prov, diskProv, clusterTag, d, remoteCache)
+	if err != nil || !proceed {
+		return err
+	}
+
+	delErr := diskProv.DeleteDisk(ctx, cloud.DeleteDiskSpec{
+		Name:        d.Name,
+		Zone:        zone,
+		ProviderRef: ref,
+		ClusterTag:  clusterTag,
+	})
+	if delErr != nil && !cloud.IsKind(delErr, cloud.ErrNotFound) {
+		p.c.log.Warn("删除云端缓存数据盘失败，将在下轮重试", "disk", d.Name, "zone", zone, "err", delErr)
+		p.setCacheDiskLastError(ctx, d.ID, delErr.Error())
+		return nil
+	}
+	if merr := p.store.MarkCacheDiskDeleted(ctx, d.ID, "", p.c.now()); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
+		return merr
+	}
+	p.c.log.Info("已删除云端缓存数据盘", "disk", d.Name, "provider", prov.Name, "zone", zone)
+	return nil
+}
+
+func (p *reconcilePass) resolveDeletingDiskRef(
+	ctx context.Context,
+	prov CloudProvider,
+	diskProv cloud.CacheDiskProvider,
+	clusterTag string,
+	d CloudCacheDisk,
+	remoteCache map[int64][]cloud.RemoteDisk,
+) (zone, ref string, proceed bool, err error) {
+	zone, ref = d.Zone, d.ProviderRef
+	if zone != "" && ref != "" {
+		return zone, ref, true, nil
+	}
+	remotes, cached := remoteCache[prov.ID]
+	if !cached {
+		listed, lerr := diskProv.ListDisks(ctx, cloud.ListFilter{ClusterTag: clusterTag})
+		if lerr != nil {
+			p.c.log.Warn("反查待删除缓存数据盘失败，将在下轮重试", "disk", d.Name, "provider", prov.Name, "err", lerr)
+			p.setCacheDiskLastError(ctx, d.ID, lerr.Error())
+			return "", "", false, nil
+		}
+		remoteCache[prov.ID] = listed
+		remotes = listed
+	}
+	for _, r := range remotes {
+		if r.Name == d.Name {
+			zone = cmp.Or(zone, r.Zone)
+			ref = cmp.Or(ref, r.ProviderRef)
+			p.attachDeletingDiskCloudRef(ctx, d.ID, zone, ref)
+			return zone, ref, true, nil
+		}
+	}
+	reason := ""
+	if d.LastError == "" {
+		reason = "云端不存在待删除缓存数据盘"
+	}
+	if merr := p.store.MarkCacheDiskDeleted(ctx, d.ID, reason, p.c.now()); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
+		return "", "", false, merr
+	}
+	p.c.log.Info("云端未发现待删除缓存数据盘，已标记为已删除", "disk", d.Name, "provider", prov.Name)
+	return "", "", false, nil
 }
 
 func (p *reconcilePass) reportInstanceUsage(ctx context.Context, cfgMaps *providerMaps, inst CloudInstance) error {
@@ -936,83 +1292,406 @@ func (p *reconcilePass) executeScaleAction(ctx context.Context, cfgMaps *provide
 	}
 	clusterTag := p.c.providerClusterTag(prov)
 	tokenTTL := p.c.enrollTokenTTL()
+	diskProv, supportsCacheDisk := cloudProv.(cloud.CacheDiskProvider)
+	useCacheDisk := tpl.CacheDiskEnabled && supportsCacheDisk
 
 	for range act.Count {
-		name := generateInstanceName(tpl.Name)
-		reqID := newUUIDv4()
-		inst, rawToken, _, err := p.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
-			ProviderID:     prov.ID,
-			TemplateID:     tpl.ID,
-			Name:           name,
-			Pool:           tpl.Pool,
-			RequestID:      reqID,
-			Spot:           tpl.Spot,
-			HourlyCostUSD:  tpl.HourlyCostUSD,
-			TriggerReason:  act.TriggerReason,
-			EnrollTokenTTL: tokenTTL,
-		})
-		if err != nil {
-			return err
+		var (
+			succeeded bool
+			stepErr   error
+		)
+		if useCacheDisk {
+			succeeded, stepErr = p.createInstanceWithCacheDisk(ctx, prov, tpl, cloudProv, diskProv, platform, clusterTag, tokenTTL, act.TriggerReason)
+		} else {
+			succeeded, stepErr = p.createInstanceWithoutCacheDisk(ctx, prov, tpl, cloudProv, platform, clusterTag, tokenTTL, act.TriggerReason)
 		}
-		res, createErr := cloudProv.CreateInstance(ctx, cloud.CreateSpec{
-			Name:                    name,
-			ClusterTag:              clusterTag,
-			ProviderID:              prov.ID,
-			TemplateID:              tpl.ID,
-			Platform:                platform,
-			Spot:                    tpl.Spot,
-			RequestID:               reqID,
-			TemplateConfig:          tpl.ProviderConfig,
-			ServerURL:               p.c.cfg.PublicURL,
-			EnrollToken:             rawToken,
-			RunnerName:              name,
-			IdleTimeoutSeconds:      tpl.IdleTimeoutSeconds,
-			FirstIdleTimeoutSeconds: tpl.FirstIdleTimeoutSeconds,
-			MaxLifetimeSeconds:      tpl.MaxLifetimeSeconds,
-		})
-		if createErr != nil && cloud.IsKind(createErr, cloud.ErrTransient) {
-			if adopted, ok := p.findCreatedRemote(ctx, cloudProv, clusterTag, name); ok {
-				res = adopted
-				createErr = nil
-			}
+		if stepErr != nil {
+			return stepErr
 		}
-		if createErr == nil {
-			if merr := p.store.MarkInstanceBooting(ctx, inst.ID, res.Zone, res.ProviderRef); errors.Is(merr, ErrInvalidTransition) {
-				if aerr := p.store.AttachInstanceCloudRef(ctx, inst.ID, res.Zone, res.ProviderRef); aerr != nil {
-					return aerr
-				}
-			} else if merr != nil {
-				return merr
+		if !succeeded {
+			return nil
+		}
+	}
+	return nil
+}
+
+func (p *reconcilePass) createInstanceWithoutCacheDisk(
+	ctx context.Context,
+	prov CloudProvider,
+	tpl CloudTemplate,
+	cloudProv cloud.Provider,
+	platform, clusterTag string,
+	tokenTTL time.Duration,
+	triggerReason string,
+) (bool, error) {
+	name := generateInstanceName(tpl.Name)
+	reqID := newUUIDv4()
+	inst, rawToken, _, err := p.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID:     prov.ID,
+		TemplateID:     tpl.ID,
+		Name:           name,
+		Pool:           tpl.Pool,
+		RequestID:      reqID,
+		Spot:           tpl.Spot,
+		HourlyCostUSD:  tpl.HourlyCostUSD,
+		TriggerReason:  triggerReason,
+		EnrollTokenTTL: tokenTTL,
+	})
+	if err != nil {
+		return false, err
+	}
+	res, createErr := cloudProv.CreateInstance(ctx, cloud.CreateSpec{
+		Name:                    name,
+		ClusterTag:              clusterTag,
+		ProviderID:              prov.ID,
+		TemplateID:              tpl.ID,
+		Platform:                platform,
+		Spot:                    tpl.Spot,
+		RequestID:               reqID,
+		TemplateConfig:          tpl.ProviderConfig,
+		ServerURL:               p.c.cfg.PublicURL,
+		EnrollToken:             rawToken,
+		RunnerName:              name,
+		IdleTimeoutSeconds:      tpl.IdleTimeoutSeconds,
+		FirstIdleTimeoutSeconds: tpl.FirstIdleTimeoutSeconds,
+		MaxLifetimeSeconds:      tpl.MaxLifetimeSeconds,
+	})
+	if createErr != nil && cloud.IsKind(createErr, cloud.ErrTransient) {
+		if adopted, ok := p.findCreatedRemote(ctx, cloudProv, clusterTag, name); ok {
+			res = adopted
+			createErr = nil
+		}
+	}
+	if createErr == nil {
+		if err := p.finalizeCreatedInstance(ctx, prov, tpl, inst.ID, name, res, triggerReason, ""); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, p.failCreatedInstance(ctx, prov, tpl, inst.ID, name, createErr)
+}
+
+type cacheDiskReuseOutcome uint8
+
+const (
+	reuseSucceeded cacheDiskReuseOutcome = iota
+	reuseContinue
+	reuseStop
+)
+
+func (p *reconcilePass) createInstanceWithCacheDisk(
+	ctx context.Context,
+	prov CloudProvider,
+	tpl CloudTemplate,
+	cloudProv cloud.Provider,
+	diskProv cloud.CacheDiskProvider,
+	platform, clusterTag string,
+	tokenTTL time.Duration,
+	triggerReason string,
+) (bool, error) {
+	tplCfg := parseTemplateCacheConfig(prov.Kind, tpl.ProviderConfig)
+	name := generateInstanceName(tpl.Name)
+	reqID := newUUIDv4()
+	inst, rawToken, _, err := p.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID:     prov.ID,
+		TemplateID:     tpl.ID,
+		Name:           name,
+		Pool:           tpl.Pool,
+		RequestID:      reqID,
+		Spot:           tpl.Spot,
+		HourlyCostUSD:  tpl.HourlyCostUSD,
+		TriggerReason:  triggerReason,
+		EnrollTokenTTL: tokenTTL,
+	})
+	if err != nil {
+		return false, err
+	}
+
+	baseSpec := cloud.CreateSpec{
+		Name:                    name,
+		ClusterTag:              clusterTag,
+		ProviderID:              prov.ID,
+		TemplateID:              tpl.ID,
+		Platform:                platform,
+		Spot:                    tpl.Spot,
+		TemplateConfig:          tpl.ProviderConfig,
+		ServerURL:               p.c.cfg.PublicURL,
+		EnrollToken:             rawToken,
+		RunnerName:              name,
+		IdleTimeoutSeconds:      tpl.IdleTimeoutSeconds,
+		FirstIdleTimeoutSeconds: tpl.FirstIdleTimeoutSeconds,
+		MaxLifetimeSeconds:      tpl.MaxLifetimeSeconds,
+	}
+	remainingZones := slices.Clone(tplCfg.zones)
+	maxAttempts := len(tplCfg.zones) + cacheDiskReuseRetrySlack
+	var lastErr error
+
+	for attempt := range maxAttempts {
+		if attempt > 0 {
+			reqID = newUUIDv4()
+			if uerr := p.store.UpdateInstanceRequestID(ctx, inst.ID, reqID); uerr != nil {
+				return false, uerr
 			}
-			p.c.clearTemplateFailure(tpl.ID)
-			if cerr := p.store.SetTemplateCooldown(ctx, tpl.ID, nil, ""); cerr != nil {
-				return cerr
-			}
-			p.c.log.Info("已创建云端弹性实例", "instance", name, "provider", prov.Name, "template", tpl.Name, "zone", res.Zone, "trigger", act.TriggerReason)
-			continue
 		}
 
-		if ferr := p.store.MarkInstanceFailedAt(ctx, inst.ID, reasonCreateFailed, createErr.Error(), p.c.now()); ferr != nil {
-			return ferr
+		disk, cerr := p.store.ClaimIdleCacheDiskForInstance(ctx, inst.ID, tpl.ID, tpl.CacheDiskSizeGB, tplCfg.diskType, remainingZones, p.c.now())
+		if cerr != nil {
+			return false, cerr
 		}
-		if _, uerr := p.store.RecordMonthlyUsage(ctx, UsageReportInput{
-			InstanceID:   inst.ID,
-			ProviderKind: prov.Kind,
-			ProviderName: prov.Name,
-			TemplateName: tpl.Name,
-			Failed:       true,
-		}); uerr != nil {
-			return uerr
+		if disk != nil {
+			outcome, createErr, dbErr := p.tryReuseCacheDisk(ctx, prov, tpl, cloudProv, baseSpec, inst.ID, reqID, disk, &remainingZones, triggerReason)
+			if dbErr != nil {
+				return false, dbErr
+			}
+			if outcome == reuseSucceeded {
+				return true, nil
+			}
+			lastErr = createErr
+			if outcome == reuseContinue {
+				continue
+			}
+			break
 		}
-		base := p.c.cooldownBaseFor(createErr)
-		until := p.c.recordTemplateFailure(tpl.ID, base)
-		if cerr := p.store.SetTemplateCooldown(ctx, tpl.ID, &until, createErr.Error()); cerr != nil {
-			return cerr
+
+		succeeded, createErr, dbErr := p.tryCreateNewCacheDisk(ctx, prov, tpl, cloudProv, diskProv, baseSpec, inst.ID, reqID, tplCfg.diskType, remainingZones, triggerReason)
+		if dbErr != nil {
+			return false, dbErr
 		}
-		p.c.log.Warn("创建云端实例失败，模板进入冷却期",
-			"instance", name, "provider", prov.Name, "template", tpl.Name, "cooldown_until", until, "err", createErr)
+		if succeeded {
+			return true, nil
+		}
+		lastErr = createErr
+		break
+	}
+
+	if lastErr == nil {
+		lastErr = errors.New("缓存数据盘选盘重试次数耗尽")
+	}
+	return false, p.failCreatedInstance(ctx, prov, tpl, inst.ID, name, lastErr)
+}
+
+func (p *reconcilePass) tryReuseCacheDisk(
+	ctx context.Context,
+	prov CloudProvider,
+	tpl CloudTemplate,
+	cloudProv cloud.Provider,
+	baseSpec cloud.CreateSpec,
+	instID int64,
+	reqID string,
+	disk *CloudCacheDisk,
+	remainingZones *[]string,
+	triggerReason string,
+) (cacheDiskReuseOutcome, error, error) {
+	spec := baseSpec
+	spec.RequestID = reqID
+	spec.CandidateZones = []string{disk.Zone}
+	spec.CacheDisk = &cloud.CacheDiskAttachment{
+		Name:        disk.Name,
+		Zone:        disk.Zone,
+		ProviderRef: disk.ProviderRef,
+		DeviceName:  cloud.DefaultCacheDiskDeviceName,
+		SizeGB:      int64(disk.SizeGB),
+		DiskType:    disk.DiskType,
+	}
+	res, createErr := cloudProv.CreateInstance(ctx, spec)
+	if createErr != nil && cloud.IsKind(createErr, cloud.ErrTransient) {
+		if adopted, ok := p.findCreatedRemote(ctx, cloudProv, spec.ClusterTag, spec.Name); ok {
+			res = adopted
+			createErr = nil
+		}
+	}
+	if createErr == nil {
+		if err := p.finalizeCreatedInstance(ctx, prov, tpl, instID, spec.Name, res, triggerReason, disk.Name); err != nil {
+			return reuseStop, nil, err
+		}
+		return reuseSucceeded, nil, nil
+	}
+
+	switch {
+	case cloud.IsKind(createErr, cloud.ErrDiskInUse):
+		until := p.c.now().Add(diskInUseCooldown)
+		if rerr := p.store.ReleaseCacheDiskToIdle(ctx, disk.ID, &until, createErr.Error()); rerr != nil {
+			return reuseStop, nil, rerr
+		}
+		p.c.log.Info("缓存数据盘短暂占用中，已放回空闲并设置短冷却",
+			"disk", disk.Name, "zone", disk.Zone, "cooldown_until", until, "err", createErr)
+		return reuseContinue, createErr, nil
+	case cloud.IsKind(createErr, cloud.ErrNotFound):
+		if merr := p.store.MarkAttachedCacheDiskMissingDeleted(ctx, disk.ID, createErr.Error(), p.c.now()); merr != nil {
+			return reuseStop, nil, merr
+		}
+		p.c.log.Warn("缓存数据盘在云端已不存在，已标记为已删除并将继续尝试",
+			"disk", disk.Name, "zone", disk.Zone, "err", createErr)
+		return reuseContinue, createErr, nil
+	case cloud.IsKind(createErr, cloud.ErrStockout), cloud.IsKind(createErr, cloud.ErrQuota):
+		if rerr := p.store.ReleaseCacheDiskToIdle(ctx, disk.ID, nil, createErr.Error()); rerr != nil {
+			return reuseStop, nil, rerr
+		}
+		*remainingZones = slices.DeleteFunc(*remainingZones, func(z string) bool { return z == disk.Zone })
+		p.c.log.Info("缓存数据盘所在可用区容量或配额不足，已放回空闲并回退其余可用区",
+			"disk", disk.Name, "zone", disk.Zone, "remaining_zones", *remainingZones, "err", createErr)
+		if len(*remainingZones) > 0 {
+			return reuseContinue, createErr, nil
+		}
+		return reuseStop, createErr, nil
+	default:
+		if rerr := p.store.ReleaseCacheDiskToIdle(ctx, disk.ID, nil, createErr.Error()); rerr != nil {
+			return reuseStop, nil, rerr
+		}
+		return reuseStop, createErr, nil
+	}
+}
+
+func (p *reconcilePass) tryCreateNewCacheDisk(
+	ctx context.Context,
+	prov CloudProvider,
+	tpl CloudTemplate,
+	cloudProv cloud.Provider,
+	diskProv cloud.CacheDiskProvider,
+	baseSpec cloud.CreateSpec,
+	instID int64,
+	reqID, diskType string,
+	remainingZones []string,
+	triggerReason string,
+) (succeeded bool, createErr, dbErr error) {
+	diskName := generateCacheDiskName(tpl.Name)
+	newDisk, err := p.store.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: prov.ID,
+		TemplateID: tpl.ID,
+		InstanceID: instID,
+		Name:       diskName,
+		SizeGB:     tpl.CacheDiskSizeGB,
+		DiskType:   diskType,
+	})
+	if err != nil {
+		return false, nil, err
+	}
+
+	spec := baseSpec
+	spec.RequestID = reqID
+	spec.CandidateZones = slices.Clone(remainingZones)
+	spec.CacheDisk = &cloud.CacheDiskAttachment{
+		Name:       diskName,
+		DeviceName: cloud.DefaultCacheDiskDeviceName,
+		SizeGB:     int64(tpl.CacheDiskSizeGB),
+		DiskType:   diskType,
+	}
+	res, createErr := cloudProv.CreateInstance(ctx, spec)
+	if createErr != nil && cloud.IsKind(createErr, cloud.ErrTransient) {
+		if adopted, ok := p.findCreatedRemote(ctx, cloudProv, spec.ClusterTag, spec.Name); ok {
+			res = adopted
+			createErr = nil
+		}
+	}
+	if createErr == nil {
+		if err := p.confirmNewCacheDiskAttached(ctx, diskProv, spec.ClusterTag, newDisk.ID, spec.Name, diskName, res); err != nil {
+			return false, nil, err
+		}
+		if err := p.finalizeCreatedInstance(ctx, prov, tpl, instID, spec.Name, res, triggerReason, diskName); err != nil {
+			return false, nil, err
+		}
+		return true, nil, nil
+	}
+
+	if err := p.cleanupFailedNewDisk(ctx, diskProv, spec.ClusterTag, newDisk, createErr); err != nil {
+		return false, nil, err
+	}
+	return false, createErr, nil
+}
+
+func (p *reconcilePass) confirmNewCacheDiskAttached(
+	ctx context.Context,
+	diskProv cloud.CacheDiskProvider,
+	clusterTag string,
+	diskID int64,
+	instName, diskName string,
+	res cloud.CreateResult,
+) error {
+	diskZone := res.Zone
+	diskRef := res.DiskProviderRef
+	if diskRef == "" {
+		if remote, found, lerr := p.lookupRemoteDisk(ctx, diskProv, clusterTag, diskName); lerr == nil && found {
+			diskZone = cmp.Or(diskZone, remote.Zone)
+			diskRef = remote.ProviderRef
+		}
+	}
+	if diskZone == "" || diskRef == "" {
+		p.c.log.Warn("创建实例成功但未能补全缓存数据盘云端引用，暂保留 creating 状态等待后续核实",
+			"instance", instName, "disk", diskName, "zone", diskZone)
 		return nil
 	}
+	return p.store.ConfirmCacheDiskAttached(ctx, diskID, diskZone, diskRef)
+}
+
+func (p *reconcilePass) cleanupFailedNewDisk(ctx context.Context, diskProv cloud.CacheDiskProvider, clusterTag string, disk *CloudCacheDisk, createErr error) error {
+	if cloud.IsKind(createErr, cloud.ErrTransient) {
+		remote, found, lerr := p.lookupRemoteDisk(ctx, diskProv, clusterTag, disk.Name)
+		if lerr != nil {
+			return p.store.DetachCacheDiskForDeleting(ctx, disk.ID, "", "", "建机与反查缓存盘均遇瞬态错误，转待清理核实")
+		}
+		if found {
+			p.c.log.Warn("建机遇瞬态错误但云端已建出缓存数据盘，已转入待销毁",
+				"disk", disk.Name, "zone", remote.Zone, "err", createErr)
+			return p.store.DetachCacheDiskForDeleting(ctx, disk.ID, remote.Zone, remote.ProviderRef, "建机瞬态异常但远端已建出缓存盘，转待清理")
+		}
+	}
+	return p.store.MarkCacheDiskFailed(ctx, disk.ID, createErr.Error(), p.c.now())
+}
+
+func (p *reconcilePass) finalizeCreatedInstance(
+	ctx context.Context,
+	prov CloudProvider,
+	tpl CloudTemplate,
+	instID int64,
+	name string,
+	res cloud.CreateResult,
+	triggerReason, cacheDiskName string,
+) error {
+	if merr := p.store.MarkInstanceBooting(ctx, instID, res.Zone, res.ProviderRef); errors.Is(merr, ErrInvalidTransition) {
+		if aerr := p.store.AttachInstanceCloudRef(ctx, instID, res.Zone, res.ProviderRef); aerr != nil {
+			return aerr
+		}
+	} else if merr != nil {
+		return merr
+	}
+	p.c.clearTemplateFailure(tpl.ID)
+	if cerr := p.store.SetTemplateCooldown(ctx, tpl.ID, nil, ""); cerr != nil {
+		return cerr
+	}
+	if cacheDiskName != "" {
+		p.c.log.Info("已创建云端弹性实例并挂载缓存数据盘",
+			"instance", name, "provider", prov.Name, "template", tpl.Name, "zone", res.Zone, "trigger", triggerReason, "cache_disk", cacheDiskName)
+		return nil
+	}
+	p.c.log.Info("已创建云端弹性实例", "instance", name, "provider", prov.Name, "template", tpl.Name, "zone", res.Zone, "trigger", triggerReason)
+	return nil
+}
+
+func (p *reconcilePass) failCreatedInstance(ctx context.Context, prov CloudProvider, tpl CloudTemplate, instID int64, name string, createErr error) error {
+	if ferr := p.store.MarkInstanceFailedAt(ctx, instID, reasonCreateFailed, createErr.Error(), p.c.now()); ferr != nil {
+		return ferr
+	}
+	if _, uerr := p.store.RecordMonthlyUsage(ctx, UsageReportInput{
+		InstanceID:   instID,
+		ProviderKind: prov.Kind,
+		ProviderName: prov.Name,
+		TemplateName: tpl.Name,
+		Failed:       true,
+	}); uerr != nil {
+		return uerr
+	}
+	if cloud.IsKind(createErr, cloud.ErrDiskInUse) {
+		p.c.log.Warn("缓存数据盘持续占用导致选盘重试耗尽，本次不触发模板冷却",
+			"instance", name, "provider", prov.Name, "template", tpl.Name, "err", createErr)
+		return nil
+	}
+	base := p.c.cooldownBaseFor(createErr)
+	until := p.c.recordTemplateFailure(tpl.ID, base)
+	if cerr := p.store.SetTemplateCooldown(ctx, tpl.ID, &until, createErr.Error()); cerr != nil {
+		return cerr
+	}
+	p.c.log.Warn("创建云端实例失败，模板进入冷却期",
+		"instance", name, "provider", prov.Name, "template", tpl.Name, "cooldown_until", until, "err", createErr)
 	return nil
 }
 
@@ -1028,16 +1707,37 @@ func (c *Controller) cooldownBaseFor(err error) time.Duration {
 }
 
 func (p *reconcilePass) findCreatedRemote(ctx context.Context, cloudProv cloud.Provider, clusterTag, name string) (cloud.CreateResult, bool) {
-	remotes, err := cloudProv.ListInstances(ctx, cloud.ListFilter{ClusterTag: clusterTag})
+	res, found, err := p.lookupCreatedRemote(ctx, cloudProv, clusterTag, name)
 	if err != nil {
 		return cloud.CreateResult{}, false
 	}
+	return res, found
+}
+
+func (p *reconcilePass) lookupCreatedRemote(ctx context.Context, cloudProv cloud.Provider, clusterTag, name string) (cloud.CreateResult, bool, error) {
+	remotes, err := cloudProv.ListInstances(ctx, cloud.ListFilter{ClusterTag: clusterTag})
+	if err != nil {
+		return cloud.CreateResult{}, false, err
+	}
 	for _, r := range remotes {
 		if r.Name == name {
-			return cloud.CreateResult{Zone: r.Zone, ProviderRef: r.ProviderRef}, true
+			return cloud.CreateResult{Zone: r.Zone, ProviderRef: r.ProviderRef}, true, nil
 		}
 	}
-	return cloud.CreateResult{}, false
+	return cloud.CreateResult{}, false, nil
+}
+
+func (p *reconcilePass) lookupRemoteDisk(ctx context.Context, diskProv cloud.CacheDiskProvider, clusterTag, name string) (cloud.RemoteDisk, bool, error) {
+	remotes, err := diskProv.ListDisks(ctx, cloud.ListFilter{ClusterTag: clusterTag})
+	if err != nil {
+		return cloud.RemoteDisk{}, false, err
+	}
+	for _, r := range remotes {
+		if r.Name == name {
+			return r, true, nil
+		}
+	}
+	return cloud.RemoteDisk{}, false, nil
 }
 
 func (p *reconcilePass) reconcileOrphans(ctx context.Context) error {
@@ -1049,9 +1749,17 @@ func (p *reconcilePass) reconcileOrphans(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	nonTerminalDisks, err := p.store.ListNonTerminalCacheDisks(ctx)
+	if err != nil {
+		return err
+	}
 	activeNames := make(map[string]struct{}, len(active))
 	for _, inst := range active {
 		activeNames[inst.Name] = struct{}{}
+	}
+	activeDiskNames := make(map[string]struct{}, len(nonTerminalDisks))
+	for _, d := range nonTerminalDisks {
+		activeDiskNames[d.Name] = struct{}{}
 	}
 	now := p.c.now()
 	for _, prov := range providers {
@@ -1061,35 +1769,82 @@ func (p *reconcilePass) reconcileOrphans(ctx context.Context) error {
 			continue
 		}
 		clusterTag := p.c.providerClusterTag(prov)
-		remotes, err := cloudProv.ListInstances(ctx, cloud.ListFilter{ClusterTag: clusterTag})
-		if err != nil {
-			p.c.log.Warn("孤儿对账列举远端实例失败", "provider", prov.Name, "err", err)
-			continue
-		}
-		for _, remote := range remotes {
-			if _, ok := activeNames[remote.Name]; ok {
-				continue
-			}
-			if remote.CreatedAt.IsZero() || now.Sub(remote.CreatedAt) <= p.c.cfg.OrphanGrace {
-				continue
-			}
-			delErr := cloudProv.DeleteInstance(ctx, cloud.DeleteSpec{
-				Name:        remote.Name,
-				Zone:        remote.Zone,
-				ProviderRef: remote.ProviderRef,
-				ClusterTag:  clusterTag,
-			})
-			if delErr != nil && !cloud.IsKind(delErr, cloud.ErrNotFound) {
-				p.c.log.Warn("删除孤儿云实例失败", "provider", prov.Name, "instance", remote.Name, "zone", remote.Zone, "err", delErr)
-				continue
-			}
-			p.c.log.Warn("已清理孤儿云实例", "provider", prov.Name, "instance", remote.Name, "zone", remote.Zone, "created_at", remote.CreatedAt)
-		}
+		p.reconcileOrphanInstances(ctx, prov, cloudProv, clusterTag, activeNames, now)
+		p.reconcileOrphanDisks(ctx, prov, cloudProv, clusterTag, activeDiskNames, now)
 	}
 	return nil
 }
 
+func (p *reconcilePass) reconcileOrphanInstances(ctx context.Context, prov CloudProvider, cloudProv cloud.Provider, clusterTag string, activeNames map[string]struct{}, now time.Time) {
+	remotes, err := cloudProv.ListInstances(ctx, cloud.ListFilter{ClusterTag: clusterTag})
+	if err != nil {
+		p.c.log.Warn("孤儿对账列举远端实例失败", "provider", prov.Name, "err", err)
+		return
+	}
+	for _, remote := range remotes {
+		if _, ok := activeNames[remote.Name]; ok {
+			continue
+		}
+		if remote.CreatedAt.IsZero() || now.Sub(remote.CreatedAt) <= p.c.cfg.OrphanGrace {
+			continue
+		}
+		delErr := cloudProv.DeleteInstance(ctx, cloud.DeleteSpec{
+			Name:        remote.Name,
+			Zone:        remote.Zone,
+			ProviderRef: remote.ProviderRef,
+			ClusterTag:  clusterTag,
+		})
+		if delErr != nil && !cloud.IsKind(delErr, cloud.ErrNotFound) {
+			p.c.log.Warn("删除孤儿云实例失败", "provider", prov.Name, "instance", remote.Name, "zone", remote.Zone, "err", delErr)
+			continue
+		}
+		p.c.log.Warn("已清理孤儿云实例", "provider", prov.Name, "instance", remote.Name, "zone", remote.Zone, "created_at", remote.CreatedAt)
+	}
+}
+
+func (p *reconcilePass) reconcileOrphanDisks(ctx context.Context, prov CloudProvider, cloudProv cloud.Provider, clusterTag string, activeDiskNames map[string]struct{}, now time.Time) {
+	diskProv, ok := cloudProv.(cloud.CacheDiskProvider)
+	if !ok {
+		return
+	}
+	remotes, err := diskProv.ListDisks(ctx, cloud.ListFilter{ClusterTag: clusterTag})
+	if err != nil {
+		p.c.log.Warn("孤儿对账列举远端缓存数据盘失败", "provider", prov.Name, "err", err)
+		return
+	}
+	for _, remote := range remotes {
+		if _, ok := activeDiskNames[remote.Name]; ok {
+			continue
+		}
+		if len(remote.Users) > 0 {
+			continue
+		}
+		if remote.CreatedAt.IsZero() || now.Sub(remote.CreatedAt) <= p.c.cfg.OrphanGrace {
+			continue
+		}
+		delErr := diskProv.DeleteDisk(ctx, cloud.DeleteDiskSpec{
+			Name:        remote.Name,
+			Zone:        remote.Zone,
+			ProviderRef: remote.ProviderRef,
+			ClusterTag:  clusterTag,
+		})
+		if delErr != nil && !cloud.IsKind(delErr, cloud.ErrNotFound) {
+			p.c.log.Warn("删除孤儿缓存数据盘失败", "provider", prov.Name, "disk", remote.Name, "zone", remote.Zone, "err", delErr)
+			continue
+		}
+		p.c.log.Warn("已清理孤儿缓存数据盘", "provider", prov.Name, "disk", remote.Name, "zone", remote.Zone, "created_at", remote.CreatedAt)
+	}
+}
+
 func generateInstanceName(tplName string) string {
+	return generateResourceName("kiln-", tplName)
+}
+
+func generateCacheDiskName(tplName string) string {
+	return generateResourceName(cacheDiskNamePrefix, tplName)
+}
+
+func generateResourceName(prefix, tplName string) string {
 	var b strings.Builder
 	for i := range len(tplName) {
 		ch := tplName[i]
@@ -1106,11 +1861,8 @@ func generateInstanceName(tplName string) string {
 	for strings.Contains(slug, "--") {
 		slug = strings.ReplaceAll(slug, "--", "-")
 	}
-	const (
-		prefix      = "kiln-"
-		suffixBytes = 4
-		maxSlugLen  = maxInstanceNameLen - len(prefix) - 1 - suffixBytes*2
-	)
+	const suffixBytes = 4
+	maxSlugLen := maxInstanceNameLen - len(prefix) - 1 - suffixBytes*2
 	if len(slug) > maxSlugLen {
 		slug = strings.TrimRight(slug[:maxSlugLen], "-")
 	}

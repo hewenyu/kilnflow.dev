@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -65,16 +66,22 @@ GCP 无交互导入
   cloud template list [--provider ID|NAME]  列出全部或指定云账号下的弹性模板
   cloud template get ID|NAME                查看单个弹性模板详情
   cloud template create --provider ID|NAME --name NAME --platforms P --executors E
-                        --cpu N --memory-gib N --machine-type T --image IMG --zones Z [...]
+                        --cpu N --memory-gib N --machine-type T --image IMG --zones Z
+                        [--cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
                                             创建弹性规格模板
-  cloud template update ID|NAME [...]       更新弹性规格模板（仅修改传入的字段）
+  cloud template update ID|NAME [--cache-disk | --no-cache-disk] [--cache-disk-size-gb N]
+                        [--cache-disk-type TYPE] [...]
+                                            更新弹性规格模板（仅修改传入的字段）
   cloud template set-mode ID|NAME off|missing_only|auto
                                             切换模板扩容策略
-  cloud template delete ID|NAME             删除无活跃实例的弹性模板
+  cloud template delete ID|NAME             删除无活跃实例与未释放缓存盘的弹性模板
 
-弹性实例与用量
+弹性实例、缓存盘与用量
   cloud instance list [--all] [-n 100]      列出活跃弹性实例（--all 查看近期含终态实例）
   cloud instance terminate ID|NAME          手动排空并终止弹性实例
+  cloud disk list [--all] [--template NAME] [-n 100]
+                                            列出活跃缓存数据盘（--all 查看含终态记录）
+  cloud disk delete NAME                    请求删除闲置缓存数据盘
   cloud usage [--month YYYY-MM]             查看月度用量明细与当月汇总
 `
 
@@ -97,9 +104,11 @@ const cloudTemplateUsage = `用法：kiln cloud template <子命令> [参数] [-
 
   list [--provider ID|NAME]                 列出弹性模板
   get ID|NAME                               查看模板详情
-  create --provider ID|NAME --name NAME --platforms P --executors E --cpu N --memory-gib N --machine-type T --image IMG --zones Z [...]
+  create --provider ID|NAME --name NAME --platforms P --executors E --cpu N --memory-gib N --machine-type T --image IMG --zones Z
+         [--cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
                                             创建弹性模板
-  update ID|NAME [...]                      更新弹性模板
+  update ID|NAME [--cache-disk | --no-cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
+                                            更新弹性模板
   set-mode ID|NAME off|missing_only|auto    切换扩容策略
   delete ID|NAME                            删除弹性模板
 `
@@ -110,6 +119,12 @@ const cloudInstanceUsage = `用法：kiln cloud instance <子命令> [参数] [-
   terminate ID|NAME                         手动排空并终止弹性实例
 `
 
+const cloudDiskUsage = `用法：kiln cloud disk <子命令> [参数] [--json]
+
+  list [--all] [--template NAME] [-n 100]   列出活跃缓存数据盘（--all 包含终态记录）
+  delete NAME                               请求删除闲置缓存数据盘（挂载中的盘需先终止实例）
+`
+
 const cloudOIDCUsage = `用法：kiln cloud oidc <子命令> [参数] [--json]
 
   info [--init]                             查看 Server 自托管 OIDC Issuer 信息与密钥状态
@@ -118,8 +133,11 @@ const cloudOIDCUsage = `用法：kiln cloud oidc <子命令> [参数] [--json]
 `
 
 const (
-	bytesPerGiB  = 1 << 30
-	maxMemoryGiB = float64(math.MaxInt64 / bytesPerGiB)
+	bytesPerGiB            = 1 << 30
+	maxMemoryGiB           = float64(math.MaxInt64 / bytesPerGiB)
+	defaultCacheDiskSizeGB = 60
+	minCacheDiskSizeGB     = 10
+	maxCacheDiskSizeGB     = 65536
 )
 
 func parseMemoryGiBBytes(gib float64) (int64, error) {
@@ -242,6 +260,9 @@ type cloudTemplateJSON struct {
 	Image                   string   `json:"image"`
 	DiskSizeGB              int64    `json:"disk_size_gb"`
 	DiskType                string   `json:"disk_type"`
+	CacheDiskEnabled        bool     `json:"cache_disk_enabled"`
+	CacheDiskSizeGB         int32    `json:"cache_disk_size_gb"`
+	CacheDiskType           string   `json:"cache_disk_type"`
 	Zones                   []string `json:"zones"`
 	ExternalIP              bool     `json:"external_ip"`
 	RunnerDownloadURL       string   `json:"runner_download_url"`
@@ -264,6 +285,8 @@ type cloudInstanceJSON struct {
 	Zone              string  `json:"zone"`
 	ProviderRef       string  `json:"provider_ref"`
 	RunnerID          int64   `json:"runner_id"`
+	CacheDiskID       int64   `json:"cache_disk_id"`
+	CacheDiskName     string  `json:"cache_disk_name"`
 	State             string  `json:"state"`
 	Spot              bool    `json:"spot"`
 	HourlyCostUSD     float64 `json:"hourly_cost_usd"`
@@ -274,6 +297,29 @@ type cloudInstanceJSON struct {
 	BootedAt          int64   `json:"booted_at"`
 	TerminatedAt      int64   `json:"terminated_at"`
 	LastError         string  `json:"last_error"`
+}
+
+type cloudCacheDiskJSON struct {
+	ID                   int64  `json:"id"`
+	ProviderID           int64  `json:"provider_id"`
+	ProviderName         string `json:"provider_name"`
+	ProviderKind         string `json:"provider_kind"`
+	TemplateID           int64  `json:"template_id"`
+	TemplateName         string `json:"template_name"`
+	Name                 string `json:"name"`
+	Zone                 string `json:"zone"`
+	ProviderRef          string `json:"provider_ref"`
+	SizeGB               int32  `json:"size_gb"`
+	DiskType             string `json:"disk_type"`
+	State                string `json:"state"`
+	AttachedInstanceID   int64  `json:"attached_instance_id"`
+	AttachedInstanceName string `json:"attached_instance_name"`
+	BootFailures         int32  `json:"boot_failures"`
+	CooldownUntil        int64  `json:"cooldown_until"`
+	LastUsedAt           int64  `json:"last_used_at"`
+	CreatedAt            int64  `json:"created_at"`
+	DeletedAt            int64  `json:"deleted_at"`
+	LastError            string `json:"last_error"`
 }
 
 type cloudUsageRowJSON struct {
@@ -417,6 +463,9 @@ func toTemplateJSON(t *apiv1.CloudTemplate) cloudTemplateJSON {
 		Image:                   t.Image,
 		DiskSizeGB:              t.DiskSizeGb,
 		DiskType:                t.DiskType,
+		CacheDiskEnabled:        t.CacheDiskEnabled,
+		CacheDiskSizeGB:         t.CacheDiskSizeGb,
+		CacheDiskType:           t.CacheDiskType,
 		Zones:                   nonNilSlice(t.Zones),
 		ExternalIP:              t.ExternalIp,
 		RunnerDownloadURL:       t.RunnerDownloadUrl,
@@ -444,6 +493,8 @@ func toInstanceJSON(i *apiv1.CloudInstance) cloudInstanceJSON {
 		Zone:              i.Zone,
 		ProviderRef:       i.ProviderRef,
 		RunnerID:          i.RunnerId,
+		CacheDiskID:       i.CacheDiskId,
+		CacheDiskName:     i.CacheDiskName,
 		State:             i.State,
 		Spot:              i.Spot,
 		HourlyCostUSD:     i.HourlyCostUsd,
@@ -454,6 +505,34 @@ func toInstanceJSON(i *apiv1.CloudInstance) cloudInstanceJSON {
 		BootedAt:          i.BootedAt,
 		TerminatedAt:      i.TerminatedAt,
 		LastError:         i.LastError,
+	}
+}
+
+func toCacheDiskJSON(d *apiv1.CloudCacheDisk) cloudCacheDiskJSON {
+	if d == nil {
+		return cloudCacheDiskJSON{}
+	}
+	return cloudCacheDiskJSON{
+		ID:                   d.Id,
+		ProviderID:           d.ProviderId,
+		ProviderName:         d.ProviderName,
+		ProviderKind:         d.ProviderKind,
+		TemplateID:           d.TemplateId,
+		TemplateName:         d.TemplateName,
+		Name:                 d.Name,
+		Zone:                 d.Zone,
+		ProviderRef:          d.ProviderRef,
+		SizeGB:               d.SizeGb,
+		DiskType:             d.DiskType,
+		State:                d.State,
+		AttachedInstanceID:   d.AttachedInstanceId,
+		AttachedInstanceName: d.AttachedInstanceName,
+		BootFailures:         d.BootFailures,
+		CooldownUntil:        d.CooldownUntil,
+		LastUsedAt:           d.LastUsedAt,
+		CreatedAt:            d.CreatedAt,
+		DeletedAt:            d.DeletedAt,
+		LastError:            d.LastError,
 	}
 }
 
@@ -546,7 +625,7 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 			return &cliError{
 				Code:       "usage_error",
 				Message:    "缺少 cloud 子命令",
-				Candidates: []string{"status", "enable", "disable", "provider", "oidc", "gcp", "template", "instance", "usage"},
+				Candidates: []string{"status", "enable", "disable", "provider", "oidc", "gcp", "template", "instance", "disk", "usage"},
 				NextSteps:  []string{"运行 kiln cloud --help 查看用法"},
 				ExitCode:   exitUsage,
 			}
@@ -575,13 +654,15 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 		return a.cloudTemplateCmd(ctx, rest)
 	case "instance":
 		return a.cloudInstanceCmd(ctx, rest)
+	case "disk":
+		return a.cloudDiskCmd(ctx, rest)
 	case "usage":
 		return a.cloudUsageCmd(ctx, rest)
 	default:
 		return &cliError{
 			Code:       "usage_error",
 			Message:    fmt.Sprintf("未知的 cloud 子命令 %q", sub),
-			Candidates: []string{"status", "enable", "disable", "provider", "oidc", "gcp", "template", "instance", "usage"},
+			Candidates: []string{"status", "enable", "disable", "provider", "oidc", "gcp", "template", "instance", "disk", "usage"},
 			NextSteps:  []string{"运行 kiln cloud --help 查看用法"},
 			ExitCode:   exitUsage,
 		}
@@ -1331,6 +1412,13 @@ func (a *app) cloudTemplateList(ctx context.Context, args []string) error {
 	rows := make([][]string, 0, len(resp.Msg.Templates))
 	for _, t := range resp.Msg.Templates {
 		spec := fmt.Sprintf("%.1fc/%.1fGiB", t.Cpu, float64(t.MemoryBytes)/float64(bytesPerGiB))
+		cacheDisk := "-"
+		if t.CacheDiskEnabled {
+			cacheDisk = fmt.Sprintf("%dGB", t.CacheDiskSizeGb)
+			if t.CacheDiskType != "" {
+				cacheDisk += "/" + t.CacheDiskType
+			}
+		}
 		rows = append(rows, []string{
 			strconv.FormatInt(t.Id, 10),
 			t.Name,
@@ -1342,9 +1430,10 @@ func (a *app) cloudTemplateList(ctx context.Context, args []string) error {
 			boolText(t.Spot, "spot", "on-demand"),
 			strconv.FormatInt(int64(t.MaxInstances), 10),
 			t.MachineType,
+			cacheDisk,
 		})
 	}
-	a.table("ID\t名称\t云账号\tPool\t模式\t平台\t规格\t计费\t上限\t机型", rows)
+	a.table("ID\t名称\t云账号\tPool\t模式\t平台\t规格\t计费\t上限\t机型\t缓存盘", rows)
 	return nil
 }
 
@@ -1373,7 +1462,15 @@ func (a *app) cloudTemplateGet(ctx context.Context, args []string) error {
 	if a.jsonOutput {
 		return a.writeJSON(map[string]any{"ok": true, "template": toTemplateJSON(t)})
 	}
-	fmt.Fprintf(a.stdout, "ID：%d\n名称：%s\n云账号：%s（#%d，%s）\nPool：%s\n扩容模式：%s\n平台：%s\n执行器：%s\n规格：%.1f CPU / %.1f GiB / 最多 %d 并发\n计费：%s（$%.4f/h）\n优先级：%d  实例上限：%d\n超时：宽限 %ds / 空闲 %ds / 首空 %ds / 最长 %ds\n机型：%s  镜像：%s\n磁盘：%d GB（%s）  公网 IP：%s\n可用区：%s\nRunner 下载地址：%s\n",
+	cacheDiskDesc := "关闭"
+	if t.CacheDiskEnabled {
+		dt := t.CacheDiskType
+		if dt == "" {
+			dt = fmt.Sprintf("继承系统盘(%s)", t.DiskType)
+		}
+		cacheDiskDesc = fmt.Sprintf("开启（%d GB，%s）", t.CacheDiskSizeGb, dt)
+	}
+	fmt.Fprintf(a.stdout, "ID：%d\n名称：%s\n云账号：%s（#%d，%s）\nPool：%s\n扩容模式：%s\n平台：%s\n执行器：%s\n规格：%.1f CPU / %.1f GiB / 最多 %d 并发\n计费：%s（$%.4f/h）\n优先级：%d  实例上限：%d\n超时：宽限 %ds / 空闲 %ds / 首空 %ds / 最长 %ds\n机型：%s  镜像：%s\n磁盘：%d GB（%s）  公网 IP：%s\n缓存盘：%s\n可用区：%s\nRunner 下载地址：%s\n",
 		t.Id, t.Name, t.ProviderName, t.ProviderId, t.ProviderKind, t.Pool, t.ScaleMode,
 		strings.Join(t.Platforms, ", "), strings.Join(t.Executors, ", "),
 		t.Cpu, float64(t.MemoryBytes)/float64(bytesPerGiB), t.MaxJobs,
@@ -1381,6 +1478,7 @@ func (a *app) cloudTemplateGet(ctx context.Context, args []string) error {
 		t.Priority, t.MaxInstances,
 		t.QueueGraceSeconds, t.IdleTimeoutSeconds, t.FirstIdleTimeoutSeconds, t.MaxLifetimeSeconds,
 		t.MachineType, t.Image, t.DiskSizeGb, t.DiskType, boolText(t.ExternalIp, "是", "否"),
+		cacheDiskDesc,
 		strings.Join(t.Zones, ", "), t.RunnerDownloadUrl)
 	return nil
 }
@@ -1407,6 +1505,9 @@ type templateFlags struct {
 	image             *string
 	diskSizeGB        *int64
 	diskType          *string
+	cacheDisk         *bool
+	cacheDiskSizeGB   *int32
+	cacheDiskType     *string
 	zones             multi
 	externalIP        *bool
 	runnerDownloadURL *string
@@ -1435,6 +1536,9 @@ func registerTemplateFlags(fs *flag.FlagSet) *templateFlags {
 		image:             fs.String("image", "", "系统镜像路径"),
 		diskSizeGB:        fs.Int64("disk-size-gb", 50, "系统盘大小（GB）"),
 		diskType:          fs.String("disk-type", "", "系统盘类型（默认 pd-balanced）"),
+		cacheDisk:         fs.Bool("cache-disk", false, "是否启用持久化缓存数据盘"),
+		cacheDiskSizeGB:   int32Flag(fs, "cache-disk-size-gb", defaultCacheDiskSizeGB, "缓存数据盘大小（GB，启用时默认 60，范围 10-65536）"),
+		cacheDiskType:     fs.String("cache-disk-type", "", "缓存数据盘类型（留空继承系统盘 disk_type；更新时传空字符串可清空）"),
 		externalIP:        fs.Bool("external-ip", true, "是否分配公网临时 IP"),
 		runnerDownloadURL: fs.String("runner-download-url", "", "Runner 二进制下载地址"),
 		startupExtra:      fs.String("startup-extra", "", "额外启动脚本"),
@@ -1444,6 +1548,33 @@ func registerTemplateFlags(fs *flag.FlagSet) *templateFlags {
 	fs.Var(&tf.zones, "zones", "候选可用区（逗号分隔或重复传入，如 us-central1-a,us-central1-b）")
 	fs.Var(&tf.networkTags, "network-tags", "GCP 网络标签（逗号分隔或重复传入）")
 	return tf
+}
+
+func validateCacheDiskSizeFlag(sizeGB int32, enabled, enabledKnown bool) error {
+	if sizeGB < 0 {
+		return usageErrorf("--cache-disk-size-gb 不能为负数：%d", sizeGB)
+	}
+	if enabledKnown && enabled {
+		if sizeGB < minCacheDiskSizeGB || sizeGB > maxCacheDiskSizeGB {
+			return usageErrorf("启用缓存数据盘时 --cache-disk-size-gb 必须在 %d 到 %d GB 之间：%d", minCacheDiskSizeGB, maxCacheDiskSizeGB, sizeGB)
+		}
+		return nil
+	}
+	if sizeGB != 0 && (sizeGB < minCacheDiskSizeGB || sizeGB > maxCacheDiskSizeGB) {
+		return usageErrorf("--cache-disk-size-gb 必须为 0 或在 %d 到 %d GB 之间：%d", minCacheDiskSizeGB, maxCacheDiskSizeGB, sizeGB)
+	}
+	return nil
+}
+
+func validateCacheDiskTypeFlag(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if raw != "" && trimmed == "" {
+		return usageErrorf("--cache-disk-type 不能仅包含空白字符")
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n") {
+		return usageErrorf("--cache-disk-type 无效：%q", raw)
+	}
+	return nil
 }
 
 func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
@@ -1468,6 +1599,16 @@ func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 		return err
 	}
 	set := visitedFlags(fs)
+	if set["cache-disk-size-gb"] {
+		if err := validateCacheDiskSizeFlag(*tf.cacheDiskSizeGB, *tf.cacheDisk, true); err != nil {
+			return err
+		}
+	}
+	if set["cache-disk-type"] {
+		if err := validateCacheDiskTypeFlag(*tf.cacheDiskType); err != nil {
+			return err
+		}
+	}
 	msg := &apiv1.CreateCloudTemplateRequest{
 		ProviderId:        provID,
 		ProviderName:      provName,
@@ -1482,6 +1623,8 @@ func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 		MachineType:       *tf.machineType,
 		Image:             *tf.image,
 		DiskType:          *tf.diskType,
+		CacheDiskEnabled:  *tf.cacheDisk,
+		CacheDiskType:     *tf.cacheDiskType,
 		Zones:             splitCommaMulti(tf.zones),
 		RunnerDownloadUrl: *tf.runnerDownloadURL,
 		StartupExtra:      *tf.startupExtra,
@@ -1514,6 +1657,9 @@ func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 	if set["disk-size-gb"] {
 		msg.DiskSizeGb = new(*tf.diskSizeGB)
 	}
+	if set["cache-disk-size-gb"] {
+		msg.CacheDiskSizeGb = new(*tf.cacheDiskSizeGB)
+	}
 	if set["external-ip"] {
 		msg.ExternalIp = new(*tf.externalIP)
 	}
@@ -1536,6 +1682,7 @@ func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 func (a *app) cloudTemplateUpdate(ctx context.Context, args []string) error {
 	fs := newFlags("cloud template update")
 	tf := registerTemplateFlags(fs)
+	noCacheDisk := fs.Bool("no-cache-disk", false, "关闭持久化缓存数据盘")
 	pos, err := a.parse(fs, args)
 	if err != nil {
 		return err
@@ -1552,7 +1699,7 @@ func (a *app) cloudTemplateUpdate(ctx context.Context, args []string) error {
 		return usageErrorf("请至少指定一个要更新的参数")
 	}
 	msg := &apiv1.UpdateCloudTemplateRequest{Id: id, TargetName: targetName}
-	if err := applyTemplateUpdateFlags(msg, tf, set); err != nil {
+	if err := applyTemplateUpdateFlags(msg, tf, *noCacheDisk, set); err != nil {
 		return err
 	}
 	cl, err := a.client()
@@ -1571,7 +1718,7 @@ func (a *app) cloudTemplateUpdate(ctx context.Context, args []string) error {
 	return nil
 }
 
-func applyTemplateUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templateFlags, set map[string]bool) error {
+func applyTemplateUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templateFlags, noCacheDisk bool, set map[string]bool) error {
 	if set["provider"] {
 		provID, provName, err := parseTargetIDOrName(*tf.provider)
 		if err != nil {
@@ -1637,6 +1784,14 @@ func applyTemplateUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templat
 	if set["max-lifetime-seconds"] {
 		msg.MaxLifetimeSeconds = new(*tf.maxLifetimeSec)
 	}
+	if err := applyTemplateCacheDiskUpdateFlags(msg, tf, noCacheDisk, set); err != nil {
+		return err
+	}
+	applyTemplateProviderConfigUpdateFlags(msg, tf, set)
+	return nil
+}
+
+func applyTemplateProviderConfigUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templateFlags, set map[string]bool) {
 	if set["machine-type"] {
 		msg.MachineType = new(*tf.machineType)
 	}
@@ -1665,6 +1820,30 @@ func applyTemplateUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templat
 	if set["network-tags"] {
 		msg.NetworkTags = splitCommaMulti(tf.networkTags)
 		msg.SetNetworkTags = true
+	}
+}
+
+func applyTemplateCacheDiskUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templateFlags, noCacheDisk bool, set map[string]bool) error {
+	if set["cache-disk"] && set["no-cache-disk"] {
+		return usageErrorf("不能同时指定 --cache-disk 与 --no-cache-disk")
+	}
+	if set["cache-disk"] {
+		msg.CacheDiskEnabled = new(*tf.cacheDisk)
+	} else if set["no-cache-disk"] {
+		msg.CacheDiskEnabled = new(!noCacheDisk)
+	}
+	if set["cache-disk-size-gb"] {
+		enabled := msg.CacheDiskEnabled != nil && *msg.CacheDiskEnabled
+		if err := validateCacheDiskSizeFlag(*tf.cacheDiskSizeGB, enabled, msg.CacheDiskEnabled != nil); err != nil {
+			return err
+		}
+		msg.CacheDiskSizeGb = new(*tf.cacheDiskSizeGB)
+	}
+	if set["cache-disk-type"] {
+		if err := validateCacheDiskTypeFlag(*tf.cacheDiskType); err != nil {
+			return err
+		}
+		msg.CacheDiskType = new(*tf.cacheDiskType)
 	}
 	return nil
 }
@@ -1821,13 +2000,14 @@ func (a *app) cloudInstanceList(ctx context.Context, args []string) error {
 			i.ProviderName,
 			i.TemplateName,
 			i.Zone,
+			cmp.Or(i.CacheDiskName, "-"),
 			boolText(i.Spot, "spot", "on-demand"),
 			strconv.FormatInt(int64(i.JobsExecuted), 10),
 			reason,
 			time.Unix(i.CreatedAt, 0).Format("2006-01-02 15:04"),
 		})
 	}
-	a.table("ID\t名称\t状态\t云账号\t模板\t可用区\t计费\t任务数\t原因\t创建时间", rows)
+	a.table("ID\t名称\t状态\t云账号\t模板\t可用区\t缓存盘\t计费\t任务数\t原因\t创建时间", rows)
 	return nil
 }
 
@@ -1857,6 +2037,119 @@ func (a *app) cloudInstanceTerminate(ctx context.Context, args []string) error {
 		return a.writeJSON(map[string]any{"ok": true, "instance": toInstanceJSON(inst)})
 	}
 	fmt.Fprintf(a.stdout, "已请求排空并终止实例 %s（状态：%s）\n", inst.Name, inst.State)
+	return nil
+}
+
+func (a *app) cloudDiskCmd(ctx context.Context, args []string) error {
+	sub, rest := splitSub(args)
+	if sub == "" {
+		if a.jsonOutput {
+			return &cliError{
+				Code:       "usage_error",
+				Message:    "缺少 cloud disk 子命令",
+				Candidates: []string{"list", "delete"},
+				NextSteps:  []string{"运行 kiln cloud disk --help 查看用法"},
+				ExitCode:   exitUsage,
+			}
+		}
+		fmt.Fprint(a.stderr, cloudDiskUsage)
+		return &usageError{}
+	}
+	if isHelpArg(sub) {
+		fmt.Fprint(a.stdout, cloudDiskUsage)
+		return nil
+	}
+	switch sub {
+	case "list":
+		return a.cloudDiskList(ctx, rest)
+	case "delete":
+		return a.cloudDiskDelete(ctx, rest)
+	default:
+		return &cliError{
+			Code:       "usage_error",
+			Message:    fmt.Sprintf("未知的 cloud disk 子命令 %q", sub),
+			Candidates: []string{"list", "delete"},
+			NextSteps:  []string{"运行 kiln cloud disk --help 查看用法"},
+			ExitCode:   exitUsage,
+		}
+	}
+}
+
+func (a *app) cloudDiskList(ctx context.Context, args []string) error {
+	fs := newFlags("cloud disk list")
+	all := fs.Bool("all", false, "包含已删除或失败的终态缓存数据盘")
+	template := fs.String("template", "", "按弹性模板名称筛选")
+	limit := int32Flag(fs, "n", 100, "最多返回的记录数")
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := noExtraArgs(pos, "cloud disk list [--all] [--template NAME] [-n 100]"); err != nil {
+		return err
+	}
+	cl, err := a.client()
+	if err != nil {
+		return err
+	}
+	resp, err := cl.ListCloudCacheDisks(ctx, req(&apiv1.ListCloudCacheDisksRequest{
+		IncludeTerminal: *all,
+		Template:        *template,
+		Limit:           *limit,
+	}))
+	if err != nil {
+		return err
+	}
+	if a.jsonOutput {
+		list := make([]cloudCacheDiskJSON, 0, len(resp.Msg.Disks))
+		for _, d := range resp.Msg.Disks {
+			list = append(list, toCacheDiskJSON(d))
+		}
+		return a.writeJSON(map[string]any{"ok": true, "disks": list})
+	}
+	rows := make([][]string, 0, len(resp.Msg.Disks))
+	for _, d := range resp.Msg.Disks {
+		rows = append(rows, []string{
+			d.Name,
+			d.State,
+			d.TemplateName,
+			cmp.Or(d.Zone, "-"),
+			fmt.Sprintf("%dGB/%s", d.SizeGb, cmp.Or(d.DiskType, "-")),
+			cmp.Or(d.AttachedInstanceName, "-"),
+			strconv.FormatInt(int64(d.BootFailures), 10),
+			ago(d.LastUsedAt),
+			truncate(d.LastError, 48),
+		})
+	}
+	a.table("名称\t状态\t模板\t可用区\t规格\t绑定实例\t失败\t最近使用\t最近错误", rows)
+	return nil
+}
+
+func (a *app) cloudDiskDelete(ctx context.Context, args []string) error {
+	fs := newFlags("cloud disk delete")
+	pos, err := a.parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := exactArgs(pos, 1, "cloud disk delete NAME"); err != nil {
+		return err
+	}
+	name := strings.TrimSpace(pos[0])
+	if name == "" {
+		return usageErrorf("缓存数据盘名称不能为空")
+	}
+	cl, err := a.client()
+	if err != nil {
+		return err
+	}
+	resp, err := cl.DeleteCloudCacheDisk(ctx, req(&apiv1.DeleteCloudCacheDiskRequest{Name: name}))
+	if err != nil {
+		return err
+	}
+	d := resp.Msg.Disk
+	if a.jsonOutput {
+		return a.writeJSON(map[string]any{"ok": true, "disk": toCacheDiskJSON(d)})
+	}
+	fmt.Fprintf(a.stdout, "已标记缓存数据盘 %s 待销毁（状态：%s）\n", d.Name, d.State)
 	return nil
 }
 

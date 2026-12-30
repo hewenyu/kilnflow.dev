@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -702,5 +704,902 @@ func TestStoreDrainCreatingInvalidatesTokenAndGuardedProviderUpdate(t *testing.T
 		Config: json.RawMessage(`{"project_id":"changed"}`),
 	}, true); err != nil {
 		t.Fatalf("无活跃实例后 UpdateProviderGuarded 应放行，实际 %v", err)
+	}
+}
+
+func mustCreateCacheDiskTemplate(t *testing.T, s *Store, name string, sizeGB int) (*CloudProvider, *CloudTemplate) {
+	t.Helper()
+	ctx := t.Context()
+	p, err := s.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-" + name, Kind: "gcp", Enabled: true, MaxInstances: 5, Credentials: []byte("creds"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := s.CreateTemplate(ctx, TemplateInput{
+		ProviderID: p.ID, Name: name, Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 2, Spot: true, HourlyCostUSD: 0.36, MaxInstances: 5,
+		CacheDiskEnabled: true, CacheDiskSizeGB: sizeGB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, tpl
+}
+
+func TestStoreTemplateCacheDiskConfig(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+
+	p, err := s.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-tpl-disk", Kind: "gcp", Enabled: true, MaxInstances: 5, Credentials: []byte("creds"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := TemplateInput{
+		ProviderID: p.ID, Name: "tpl-disk", Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
+		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 2, Spot: true, MaxInstances: 2,
+	}
+
+	badZero := base
+	badZero.CacheDiskEnabled = true
+	badZero.CacheDiskSizeGB = 0
+	if _, err := s.CreateTemplate(ctx, badZero); err == nil {
+		t.Fatal("启用缓存盘且容量为 0 应拒绝")
+	}
+
+	badNeg := base
+	badNeg.CacheDiskSizeGB = -10
+	if _, err := s.CreateTemplate(ctx, badNeg); err == nil {
+		t.Fatal("缓存盘容量为负数应拒绝")
+	}
+
+	enabled := base
+	enabled.CacheDiskEnabled = true
+	enabled.CacheDiskSizeGB = 120
+	tpl, err := s.CreateTemplate(ctx, enabled)
+	if err != nil || !tpl.CacheDiskEnabled || tpl.CacheDiskSizeGB != 120 {
+		t.Fatalf("创建启用缓存盘模板异常：tpl=%+v err=%v", tpl, err)
+	}
+
+	// 关闭缓存盘时允许保留原容量或置 0。
+	disabledKeep := base
+	disabledKeep.CacheDiskEnabled = false
+	disabledKeep.CacheDiskSizeGB = 120
+	upd, err := s.UpdateTemplate(ctx, tpl.ID, disabledKeep)
+	if err != nil || upd.CacheDiskEnabled || upd.CacheDiskSizeGB != 120 {
+		t.Fatalf("关闭缓存盘保留容量异常：upd=%+v err=%v", upd, err)
+	}
+
+	disabledZero := base
+	disabledZero.CacheDiskEnabled = false
+	disabledZero.CacheDiskSizeGB = 0
+	upd, err = s.UpdateTemplate(ctx, tpl.ID, disabledZero)
+	if err != nil || upd.CacheDiskEnabled || upd.CacheDiskSizeGB != 0 {
+		t.Fatalf("关闭缓存盘容量置 0 异常：upd=%+v err=%v", upd, err)
+	}
+
+	if _, err := s.UpdateTemplate(ctx, tpl.ID, badZero); err == nil {
+		t.Fatal("UpdateTemplate 启用缓存盘且容量为 0 应拒绝")
+	}
+}
+
+func assertInstDisk(t *testing.T, label string, inst *CloudInstance, err error, wantDiskID int64, wantDiskName string) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s 失败：%v", label, err)
+	}
+	if inst.CacheDiskID == nil || *inst.CacheDiskID != wantDiskID || inst.CacheDiskName != wantDiskName {
+		t.Fatalf("%s LEFT JOIN 异常：%+v", label, inst)
+	}
+}
+
+func TestStoreCacheDiskStateAndInstanceJoin(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+
+	for _, st := range []CacheDiskState{CacheDiskCreating, CacheDiskAttached, CacheDiskIdle, CacheDiskDeleting} {
+		if !st.Active() || st.Terminal() {
+			t.Errorf("状态 %s 应为 Active 且非 Terminal", st)
+		}
+	}
+	for _, st := range []CacheDiskState{CacheDiskDeleted, CacheDiskFailed} {
+		if st.Active() || !st.Terminal() {
+			t.Errorf("状态 %s 应为 Terminal 且非 Active", st)
+		}
+	}
+
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-join", 100)
+	inst1, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-cd-join-1", RequestID: "req-1", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.UpdateInstanceRequestID(ctx, inst1.ID, "req-2"); err != nil {
+		t.Fatalf("creating 状态更新 request_id 失败：%v", err)
+	}
+	if err := s.UpdateInstanceRequestID(ctx, 99999999, "req-x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("不存在的实例应返回 ErrNotFound，实际 %v", err)
+	}
+
+	disk1, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: inst1.ID,
+		Name: "kiln-cache-join-1", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk1.State != CacheDiskCreating || disk1.AttachedInstanceID == nil || *disk1.AttachedInstanceID != inst1.ID {
+		t.Fatalf("CreateCacheDiskForInstance 结果异常：%+v", disk1)
+	}
+
+	gotInst, err := s.GetInstance(ctx, inst1.ID)
+	assertInstDisk(t, "GetInstance", gotInst, err, disk1.ID, disk1.Name)
+	if gotInst.RequestID != "req-2" {
+		t.Fatalf("RequestID = %q，期望 req-2", gotInst.RequestID)
+	}
+	gotByName, err := s.GetInstanceByName(ctx, inst1.Name)
+	assertInstDisk(t, "GetInstanceByName", gotByName, err, disk1.ID, disk1.Name)
+
+	activeInsts, err := s.ListActiveInstances(ctx)
+	if err != nil || len(activeInsts) != 1 {
+		t.Fatalf("ListActiveInstances 异常：len=%d err=%v", len(activeInsts), err)
+	}
+	assertInstDisk(t, "ListActiveInstances", &activeInsts[0], nil, disk1.ID, disk1.Name)
+
+	recentInsts, err := s.ListRecentInstances(ctx, 10)
+	if err != nil || len(recentInsts) != 1 {
+		t.Fatalf("ListRecentInstances 异常：len=%d err=%v", len(recentInsts), err)
+	}
+	assertInstDisk(t, "ListRecentInstances", &recentInsts[0], nil, disk1.ID, disk1.Name)
+
+	if gotDisk, err := s.GetCacheDiskByInstance(ctx, inst1.ID); err != nil || gotDisk.ID != disk1.ID {
+		t.Fatalf("GetCacheDiskByInstance 异常：%+v err=%v", gotDisk, err)
+	}
+	if gotDisk, err := s.GetCacheDiskByName(ctx, disk1.Name); err != nil || gotDisk.ID != disk1.ID {
+		t.Fatalf("GetCacheDiskByName 异常：%+v err=%v", gotDisk, err)
+	}
+
+	if err := s.MarkInstanceBooting(ctx, inst1.ID, "us-central1-a", "inst-ref-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateInstanceRequestID(ctx, inst1.ID, "req-3"); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("booting 状态更新 request_id 应返回 ErrInvalidTransition，实际 %v", err)
+	}
+}
+
+func TestStoreCacheDiskConfirmAndRelease(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-confirm", 100)
+
+	inst, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-cd-confirm", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: inst.ID,
+		Name: "kiln-cache-confirm-1", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.ConfirmCacheDiskAttached(ctx, disk.ID, "", "ref"); err == nil {
+		t.Fatal("空 zone 应拒绝")
+	}
+	const ref1 = "projects/p/zones/us-central1-a/disks/kiln-cache-confirm-1"
+	if err := s.ConfirmCacheDiskAttached(ctx, disk.ID, "us-central1-a", ref1); err != nil {
+		t.Fatalf("ConfirmCacheDiskAttached 失败：%v", err)
+	}
+	if err := s.ConfirmCacheDiskAttached(ctx, disk.ID, "us-central1-a", ref1); err != nil {
+		t.Fatalf("ConfirmCacheDiskAttached 同 ref 应幂等：%v", err)
+	}
+	if err := s.ConfirmCacheDiskAttached(ctx, disk.ID, "us-central1-b", ref1); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("ConfirmCacheDiskAttached 异区应返回 ErrInvalidTransition，实际 %v", err)
+	}
+	if err := s.MarkCacheDiskDeleting(ctx, disk.ID, "manual"); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("attached 盘不允许 MarkCacheDiskDeleting，实际 %v", err)
+	}
+	if err := s.MarkCacheDiskDeleted(ctx, disk.ID, "gone", time.Now()); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("attached 盘不允许直接 MarkCacheDiskDeleted，实际 %v", err)
+	}
+
+	oldUsed := time.Now().UTC().Add(-4 * time.Hour).Truncate(time.Microsecond)
+	if _, err := db.Exec(ctx, `UPDATE cloud_cache_disks SET last_used_at=$2 WHERE id=$1`, disk.ID, oldUsed); err != nil {
+		t.Fatal(err)
+	}
+	coolUntil := time.Now().UTC().Add(15 * time.Second).Truncate(time.Microsecond)
+	if err := s.ReleaseCacheDiskToIdle(ctx, disk.ID, &coolUntil, "RESOURCE_IN_USE"); err != nil {
+		t.Fatalf("ReleaseCacheDiskToIdle 失败：%v", err)
+	}
+	after, err := s.GetCacheDisk(ctx, disk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != CacheDiskIdle || after.AttachedInstanceID != nil || !after.LastUsedAt.Equal(oldUsed) || after.CooldownUntil == nil || !after.CooldownUntil.Equal(coolUntil) || after.LastError != "RESOURCE_IN_USE" {
+		t.Fatalf("ReleaseCacheDiskToIdle 后字段异常：%+v", after)
+	}
+	if _, err := s.GetCacheDiskByInstance(ctx, inst.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("解绑后 GetCacheDiskByInstance 应返回 ErrNotFound，实际 %v", err)
+	}
+	if err := s.ReleaseCacheDiskToIdle(ctx, disk.ID, nil, ""); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("idle 盘重复 ReleaseCacheDiskToIdle 应返回 ErrInvalidTransition，实际 %v", err)
+	}
+}
+
+func TestStoreCacheDiskMissingAndDetachForDeleting(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-detach", 100)
+
+	inst, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-cd-detach", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	disk1, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: inst.ID,
+		Name: "kiln-cache-dt-1", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmCacheDiskAttached(ctx, disk1.ID, "us-central1-a", "ref-dt-1"); err != nil {
+		t.Fatal(err)
+	}
+	missingAt := time.Now().UTC().Truncate(time.Microsecond)
+	if err := s.MarkAttachedCacheDiskMissingDeleted(ctx, disk1.ID, "云端磁盘已被手工删除(404)", missingAt); err != nil {
+		t.Fatalf("MarkAttachedCacheDiskMissingDeleted 失败：%v", err)
+	}
+	d1, err := s.GetCacheDisk(ctx, disk1.ID)
+	if err != nil || d1.State != CacheDiskDeleted || d1.AttachedInstanceID != nil || d1.DeletedAt == nil || !d1.DeletedAt.Equal(missingAt) {
+		t.Fatalf("404 标记 deleted 后状态异常：%+v err=%v", d1, err)
+	}
+
+	// 404 原子解绑后同实例可立即建新盘，并验证 creating -> deleting 补全 zone/ref 与 deleting 幂等。
+	disk2, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: inst.ID,
+		Name: "kiln-cache-dt-2", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatalf("404 解绑后同实例建新盘意图失败：%v", err)
+	}
+	if err := s.DetachCacheDiskForDeleting(ctx, disk2.ID, "us-central1-a", "ref-orphan-2", "建机异常残留云盘"); err != nil {
+		t.Fatalf("DetachCacheDiskForDeleting 失败：%v", err)
+	}
+	if err := s.MarkCacheDiskDeleting(ctx, disk2.ID, "二次标记"); err != nil {
+		t.Fatalf("deleting 状态调用 MarkCacheDiskDeleting 应幂等：%v", err)
+	}
+	deletingList, err := s.ListDeletingCacheDisks(ctx)
+	if err != nil || len(deletingList) != 1 || deletingList[0].ID != disk2.ID || deletingList[0].Zone != "us-central1-a" || deletingList[0].ProviderRef != "ref-orphan-2" {
+		t.Fatalf("ListDeletingCacheDisks 异常：%+v err=%v", deletingList, err)
+	}
+	if err := s.MarkCacheDiskDeleted(ctx, disk2.ID, "已删除", time.Now().UTC()); err != nil {
+		t.Fatalf("MarkCacheDiskDeleted 失败：%v", err)
+	}
+}
+
+func TestStoreCacheDiskFailAndListing(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-list", 100)
+
+	inst, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-cd-list", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// attached 盘转 deleting 时保留原有 zone/ref。
+	disk1, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: inst.ID,
+		Name: "kiln-cache-ls-1", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmCacheDiskAttached(ctx, disk1.ID, "us-central1-b", "ref-ls-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DetachCacheDiskForDeleting(ctx, disk1.ID, "", "", "手动清理"); err != nil {
+		t.Fatal(err)
+	}
+	d1, err := s.GetCacheDisk(ctx, disk1.ID)
+	if err != nil || d1.State != CacheDiskDeleting || d1.Zone != "us-central1-b" || d1.ProviderRef != "ref-ls-1" {
+		t.Fatalf("attached 盘 DetachCacheDiskForDeleting 应保留原 zone/ref：%+v err=%v", d1, err)
+	}
+
+	// creating -> failed。
+	disk2, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: inst.ID,
+		Name: "kiln-cache-ls-2", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failedAt := time.Now().UTC().Truncate(time.Microsecond)
+	if err := s.MarkCacheDiskFailed(ctx, disk2.ID, "stockout", failedAt); err != nil {
+		t.Fatalf("MarkCacheDiskFailed 失败：%v", err)
+	}
+	d2, err := s.GetCacheDisk(ctx, disk2.ID)
+	if err != nil || d2.State != CacheDiskFailed || d2.AttachedInstanceID != nil || d2.DeletedAt == nil || !d2.DeletedAt.Equal(failedAt) {
+		t.Fatalf("MarkCacheDiskFailed 后状态异常：%+v err=%v", d2, err)
+	}
+
+	nonTerm, err := s.ListNonTerminalCacheDisks(ctx)
+	if err != nil || len(nonTerm) != 1 || nonTerm[0].ID != disk1.ID {
+		t.Fatalf("ListNonTerminalCacheDisks 应只剩 deleting 盘 %d：%+v err=%v", disk1.ID, nonTerm, err)
+	}
+	onlyActive, err := s.ListCacheDisks(ctx, false, 10)
+	if err != nil || len(onlyActive) != 1 || onlyActive[0].ID != disk1.ID {
+		t.Fatalf("includeTerminal=false 应返回 1 块活跃盘：%+v err=%v", onlyActive, err)
+	}
+	allDisks, err := s.ListCacheDisks(ctx, true, 10)
+	if err != nil || len(allDisks) != 2 {
+		t.Fatalf("includeTerminal=true 应返回 2 块盘：len=%d err=%v", len(allDisks), err)
+	}
+}
+
+func TestStoreClaimIdleCacheDiskFilteringOrderingAndConcurrency(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-claim", 100)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	insertIdle := func(name, zone, diskType string, sizeGB int, lastUsed time.Time, cool *time.Time) int64 {
+		t.Helper()
+		var id int64
+		if err := db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+			provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state, last_used_at, cooldown_until
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,'idle',$8,$9) RETURNING id`,
+			p.ID, tpl.ID, name, zone, "projects/p/zones/"+zone+"/disks/"+name, sizeGB, diskType, lastUsed, cool).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	futureCool := now.Add(30 * time.Second)
+	pastCool := now.Add(-1 * time.Second)
+	_ = insertIdle("d-cooling", "us-central1-a", "pd-balanced", 100, now.Add(-1*time.Minute), &futureCool)
+	_ = insertIdle("d-wrong-size", "us-central1-a", "pd-balanced", 200, now.Add(-1*time.Minute), nil)
+	_ = insertIdle("d-wrong-type", "us-central1-a", "pd-ssd", 100, now.Add(-1*time.Minute), nil)
+	_ = insertIdle("d-wrong-zone", "europe-west1-b", "pd-balanced", 100, now.Add(-1*time.Minute), nil)
+	olderID := insertIdle("d-older", "us-central1-a", "pd-balanced", 100, now.Add(-20*time.Minute), nil)
+	newestID := insertIdle("d-newest", "us-central1-b", "pd-balanced", 100, now.Add(-5*time.Minute), &pastCool)
+
+	inst1, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-claim-1", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.ClaimIdleCacheDiskForInstance(ctx, inst1.ID, tpl.ID, 100, "pd-balanced", nil, now); err != nil || d != nil {
+		t.Fatalf("空候选区应返回 nil, nil，实际 disk=%+v err=%v", d, err)
+	}
+
+	claimed1, err := s.ClaimIdleCacheDiskForInstance(ctx, inst1.ID, tpl.ID, 100, "pd-balanced", []string{"us-central1-a", "us-central1-b"}, now)
+	if err != nil || claimed1 == nil || claimed1.ID != newestID {
+		t.Fatalf("应认领最新可用盘 %d，实际 disk=%+v err=%v", newestID, claimed1, err)
+	}
+
+	const workers = 8
+	instIDs := make([]int64, workers)
+	for i := range workers {
+		inst, _, _, ierr := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+			ProviderID: p.ID, TemplateID: tpl.ID, Name: fmt.Sprintf("inst-race-%d", i), Spot: true, TriggerReason: TriggerOverflow,
+		})
+		if ierr != nil {
+			t.Fatal(ierr)
+		}
+		instIDs[i] = inst.ID
+	}
+
+	var won atomic.Int32
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	start := make(chan struct{})
+	for _, iid := range instIDs {
+		wg.Go(func() {
+			<-start
+			d, cerr := s.ClaimIdleCacheDiskForInstance(ctx, iid, tpl.ID, 100, "pd-balanced", []string{"us-central1-a", "us-central1-b"}, now)
+			if cerr != nil {
+				errs <- cerr
+				return
+			}
+			if d != nil {
+				if d.ID != olderID {
+					errs <- fmt.Errorf("认领到非预期盘 %d，期望 %d", d.ID, olderID)
+					return
+				}
+				won.Add(1)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for cerr := range errs {
+		t.Fatalf("并发认领报错：%v", cerr)
+	}
+	if won.Load() != 1 {
+		t.Fatalf("并发认领同一空闲盘应严格成功 1 次，实际 %d 次", won.Load())
+	}
+}
+
+func attachTestRunnerToInstance(t *testing.T, db *store.DB, instID int64, runnerName string) {
+	t.Helper()
+	ctx := t.Context()
+	var rid int64
+	if err := db.QueryRow(ctx, `INSERT INTO runners (name, public_key, last_seen_at) VALUES ($1, '\x01', now()) RETURNING id`, runnerName).Scan(&rid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE cloud_instances SET state='online', runner_id=$2 WHERE id=$1`, instID, rid); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStoreFinalizeTerminatedInstanceCreatingDisks(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-fin-creating", 100)
+	termAt := time.Now().UTC().Truncate(time.Microsecond)
+
+	// creating 盘 + 实例无 zone -> failed (deleted_at = termAt)。
+	inst1, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "fin-c1", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d1, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: inst1.ID, Name: "kiln-cache-fin-c1", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinalizeTerminatedInstance(ctx, inst1.ID, "boot_timeout", termAt); err != nil {
+		t.Fatal(err)
+	}
+	got1, err := s.GetCacheDisk(ctx, d1.ID)
+	if err != nil || got1.State != CacheDiskFailed || got1.AttachedInstanceID != nil || got1.DeletedAt == nil || !got1.DeletedAt.Equal(termAt) {
+		t.Fatalf("creating 且实例无 zone 应转 failed：%+v err=%v", got1, err)
+	}
+
+	// creating 盘 + 实例有 zone -> deleting（补全 zone 交由对账兜底）。
+	inst2, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "fin-c2", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkInstanceBooting(ctx, inst2.ID, "us-central1-a", "inst-ref-c2"); err != nil {
+		t.Fatal(err)
+	}
+	d2, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: inst2.ID, Name: "kiln-cache-fin-c2", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinalizeTerminatedInstance(ctx, inst2.ID, "boot_timeout", termAt); err != nil {
+		t.Fatal(err)
+	}
+	got2, err := s.GetCacheDisk(ctx, d2.ID)
+	if err != nil || got2.State != CacheDiskDeleting || got2.AttachedInstanceID != nil || got2.Zone != "us-central1-a" {
+		t.Fatalf("creating 且实例有 zone 应转 deleting 并补齐 zone：%+v err=%v", got2, err)
+	}
+}
+
+func TestStoreFinalizeTerminatedInstanceAttachedAndToxicDisk(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-fin-toxic", 100)
+	termAt := time.Now().UTC().Truncate(time.Microsecond)
+
+	// 上线实例终止：清零 boot_failures、刷新 last_used_at、转 idle。
+	instOn, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "fin-on", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: instOn.ID, Name: "kiln-cache-fin-on", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmCacheDiskAttached(ctx, disk.ID, "us-central1-a", "ref-fin-on"); err != nil {
+		t.Fatal(err)
+	}
+	oldUsed := termAt.Add(-5 * time.Hour)
+	if _, err := db.Exec(ctx, `UPDATE cloud_cache_disks SET boot_failures=1, last_used_at=$2 WHERE id=$1`, disk.ID, oldUsed); err != nil {
+		t.Fatal(err)
+	}
+	attachTestRunnerToInstance(t, db, instOn.ID, "fin-on")
+	if _, err := s.FinalizeTerminatedInstance(ctx, instOn.ID, "idle_timeout", termAt); err != nil {
+		t.Fatal(err)
+	}
+	gotOn, err := s.GetCacheDisk(ctx, disk.ID)
+	if err != nil || gotOn.State != CacheDiskIdle || gotOn.AttachedInstanceID != nil || gotOn.BootFailures != 0 || !gotOn.LastUsedAt.Equal(termAt) {
+		t.Fatalf("上线实例终止后盘应转 idle、清零 boot_failures、刷新 last_used_at：%+v err=%v", gotOn, err)
+	}
+
+	// 毒盘熔断第 1 次：未上线终止 -> boot_failures=1、回 idle、不刷新 last_used_at。
+	instTox1, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "fin-tox-1", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed1, err := s.ClaimIdleCacheDiskForInstance(ctx, instTox1.ID, tpl.ID, 100, "pd-balanced", []string{"us-central1-a"}, termAt)
+	if err != nil || claimed1 == nil || claimed1.ID != disk.ID {
+		t.Fatalf("认领毒盘失败：%+v err=%v", claimed1, err)
+	}
+	fail1At := termAt.Add(10 * time.Minute)
+	if _, err := s.FinalizeTerminatedInstance(ctx, instTox1.ID, "boot_timeout", fail1At); err != nil {
+		t.Fatal(err)
+	}
+	after1, err := s.GetCacheDisk(ctx, disk.ID)
+	if err != nil || after1.State != CacheDiskIdle || after1.BootFailures != 1 || !after1.LastUsedAt.Equal(termAt) {
+		t.Fatalf("第 1 次未上线终止应 boot_failures=1、回 idle 且不刷新 last_used_at：%+v err=%v", after1, err)
+	}
+
+	// 毒盘熔断第 2 次：boot_failures=2 达到阈值 -> 直接转 deleting 且不刷新 last_used_at。
+	instTox2, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "fin-tox-2", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed2, err := s.ClaimIdleCacheDiskForInstance(ctx, instTox2.ID, tpl.ID, 100, "pd-balanced", []string{"us-central1-a"}, fail1At)
+	if err != nil || claimed2 == nil || claimed2.ID != disk.ID {
+		t.Fatalf("第 2 次认领毒盘失败：%+v err=%v", claimed2, err)
+	}
+	fail2At := termAt.Add(20 * time.Minute)
+	if _, err := s.FinalizeTerminatedInstance(ctx, instTox2.ID, "boot_timeout", fail2At); err != nil {
+		t.Fatal(err)
+	}
+	after2, err := s.GetCacheDisk(ctx, disk.ID)
+	if err != nil || after2.State != CacheDiskDeleting || after2.BootFailures != ToxicCacheDiskBootFailureThreshold || !after2.LastUsedAt.Equal(termAt) || !strings.Contains(after2.LastError, "毒盘熔断") {
+		t.Fatalf("第 2 次未上线终止应触发毒盘熔断直接转 deleting 且不刷新 last_used_at：%+v err=%v", after2, err)
+	}
+}
+
+func TestStoreFinalizeTerminatedInstanceIncompatibleDisk(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-fin-incomp", 100)
+	termAt := time.Now().UTC().Truncate(time.Microsecond)
+
+	// 调用方传入 diskCompatible=false 时，即使上线也直接转 deleting。
+	inst1, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "fin-incomp-1", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d1, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: inst1.ID, Name: "kiln-cache-incomp-1", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmCacheDiskAttached(ctx, d1.ID, "us-central1-a", "ref-incomp-1"); err != nil {
+		t.Fatal(err)
+	}
+	attachTestRunnerToInstance(t, db, inst1.ID, "fin-incomp-1")
+	if _, err := s.FinalizeTerminatedInstanceWithDiskPolicy(ctx, inst1.ID, "idle_timeout", termAt, false); err != nil {
+		t.Fatal(err)
+	}
+	got1, err := s.GetCacheDisk(ctx, d1.ID)
+	if err != nil || got1.State != CacheDiskDeleting || got1.BootFailures != 0 || !got1.LastUsedAt.Equal(termAt) {
+		t.Fatalf("diskCompatible=false 时应直接转 deleting：%+v err=%v", got1, err)
+	}
+
+	// 模板容量变更时，默认 FinalizeTerminatedInstance 亦直接转 deleting。
+	inst2, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "fin-incomp-2", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, InstanceID: inst2.ID, Name: "kiln-cache-incomp-2", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmCacheDiskAttached(ctx, d2.ID, "us-central1-a", "ref-incomp-2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateTemplate(ctx, tpl.ID, TemplateInput{
+		ProviderID: p.ID, Name: tpl.Name, Platforms: tpl.Platforms, Executors: tpl.Executors,
+		CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes, MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
+		CacheDiskEnabled: true, CacheDiskSizeGB: 200,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attachTestRunnerToInstance(t, db, inst2.ID, "fin-incomp-2")
+	if _, err := s.FinalizeTerminatedInstance(ctx, inst2.ID, "idle_timeout", termAt); err != nil {
+		t.Fatal(err)
+	}
+	got2, err := s.GetCacheDisk(ctx, d2.ID)
+	if err != nil || got2.State != CacheDiskDeleting {
+		t.Fatalf("模板规格变更后终止实例应将旧规格盘直接转 deleting：%+v err=%v", got2, err)
+	}
+}
+
+func TestStoreCacheDiskPurge(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-purge-disk", 100)
+
+	cutoff := time.Now().UTC().Add(-12 * time.Hour).Truncate(time.Microsecond)
+	oldTime := cutoff.Add(-time.Hour)
+	newTime := cutoff.Add(time.Hour)
+
+	inst, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-purge-att", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	insertDisk := func(name string, state CacheDiskState, instID *int64, lastUsed time.Time, deletedAt *time.Time) int64 {
+		t.Helper()
+		var id int64
+		if err := db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+			provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state,
+			attached_instance_id, last_used_at, deleted_at
+		) VALUES ($1,$2,$3,'us-central1-a',$4,100,'pd-balanced',$5,$6,$7,$8) RETURNING id`,
+			p.ID, tpl.ID, name, "ref-"+name, state, instID, lastUsed, deletedAt).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	expiredIdleID := insertDisk("d-idle-old", CacheDiskIdle, nil, oldTime, nil)
+	freshIdleID := insertDisk("d-idle-new", CacheDiskIdle, nil, newTime, nil)
+	oldAttachedID := insertDisk("d-att-old", CacheDiskAttached, &inst.ID, oldTime, nil)
+	deletingID := insertDisk("d-deleting", CacheDiskDeleting, nil, oldTime, nil)
+	oldDeletedID := insertDisk("d-deleted-old", CacheDiskDeleted, nil, oldTime, &oldTime)
+	oldFailedID := insertDisk("d-failed-old", CacheDiskFailed, nil, oldTime, &oldTime)
+	newDeletedID := insertDisk("d-deleted-new", CacheDiskDeleted, nil, newTime, &newTime)
+
+	counts, err := s.Purge(ctx, cutoff)
+	if err != nil {
+		t.Fatalf("Purge 失败：%v", err)
+	}
+	if counts["cloud_cache_disks_expired"] != 1 || counts["cloud_cache_disks"] != 2 {
+		t.Fatalf("Purge 缓存盘计数不符：%+v", counts)
+	}
+
+	gotExp, err := s.GetCacheDisk(ctx, expiredIdleID)
+	if err != nil || gotExp.State != CacheDiskDeleting || gotExp.LastError != expiredCacheDiskReason {
+		t.Fatalf("超期 idle 盘应标记 deleting 并写入原因：%+v err=%v", gotExp, err)
+	}
+	if gotFresh, err := s.GetCacheDisk(ctx, freshIdleID); err != nil || gotFresh.State != CacheDiskIdle {
+		t.Fatalf("未超期 idle 盘应保持 idle：%+v err=%v", gotFresh, err)
+	}
+	if gotAtt, err := s.GetCacheDisk(ctx, oldAttachedID); err != nil || gotAtt.State != CacheDiskAttached {
+		t.Fatalf("挂载中盘即使 last_used_at 早于 cutoff 也不应过期：%+v err=%v", gotAtt, err)
+	}
+	if gotDel, err := s.GetCacheDisk(ctx, deletingID); err != nil || gotDel.State != CacheDiskDeleting {
+		t.Fatalf("deleting 盘应保留：%+v err=%v", gotDel, err)
+	}
+	for _, goneID := range []int64{oldDeletedID, oldFailedID} {
+		if _, err := s.GetCacheDisk(ctx, goneID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("超期终态盘 %d 应物理删除，实际 err=%v", goneID, err)
+		}
+	}
+	if _, err := s.GetCacheDisk(ctx, newDeletedID); err != nil {
+		t.Fatalf("未超期终态盘应保留：err=%v", err)
+	}
+}
+
+func TestStoreCacheDiskGuards(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+	p, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-guards", 100)
+
+	if err := s.DeleteTemplateGuarded(ctx, 99999999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteTemplateGuarded 不存在应返回 ErrNotFound，实际 %v", err)
+	}
+	if err := s.DeleteProviderGuarded(ctx, 99999999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteProviderGuarded 不存在应返回 ErrNotFound，实际 %v", err)
+	}
+
+	inst, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p.ID, TemplateID: tpl.ID, Name: "inst-guard-1", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteTemplateGuarded(ctx, tpl.ID); !errors.Is(err, ErrActiveInstances) {
+		t.Fatalf("存在活跃实例时 DeleteTemplateGuarded 应返回 ErrActiveInstances，实际 %v", err)
+	}
+	if err := s.DeleteProviderGuarded(ctx, p.ID); !errors.Is(err, ErrActiveInstances) {
+		t.Fatalf("存在活跃实例时 DeleteProviderGuarded 应返回 ErrActiveInstances，实际 %v", err)
+	}
+	if _, err := s.FinalizeTerminatedInstance(ctx, inst.ID, "manual", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	var idleDiskID int64
+	if err := db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state
+	) VALUES ($1,$2,'kiln-cache-guard-idle','us-central1-a','ref-guard',100,'pd-balanced','idle') RETURNING id`,
+		p.ID, tpl.ID).Scan(&idleDiskID); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = s.UpdateProviderGuarded(ctx, p.ID, ProviderInput{
+		Name: p.Name, Kind: p.Kind, Enabled: true, MaxInstances: 5,
+		Config: json.RawMessage(`{"project_id":"changed"}`),
+	}, true)
+	if diskErr, ok := errors.AsType[*ActiveCacheDisksError](err); !ok || !errors.Is(err, ErrActiveCacheDisks) || diskErr.Count != 1 {
+		t.Fatalf("存在非终态缓存盘时 UpdateProviderGuarded(forbidActive=true) 应返回 ActiveCacheDisksError(1)，实际 %v", err)
+	}
+	if _, err := s.UpdateProviderGuarded(ctx, p.ID, ProviderInput{
+		Name: p.Name, Kind: p.Kind, Enabled: true, MaxInstances: 7,
+	}, false); err != nil {
+		t.Fatalf("forbidActive=false 应放行，实际 %v", err)
+	}
+
+	if diskErr, ok := errors.AsType[*ActiveCacheDisksError](s.DeleteTemplateGuarded(ctx, tpl.ID)); !ok || diskErr.Count != 1 {
+		t.Fatalf("存在非终态缓存盘时 DeleteTemplateGuarded 应返回 ActiveCacheDisksError(1)，实际 %v", diskErr)
+	}
+	if diskErr, ok := errors.AsType[*ActiveCacheDisksError](s.DeleteProviderGuarded(ctx, p.ID)); !ok || diskErr.Count != 1 {
+		t.Fatalf("存在非终态缓存盘时 DeleteProviderGuarded 应返回 ActiveCacheDisksError(1)，实际 %v", diskErr)
+	}
+
+	if err := s.MarkCacheDiskDeleted(ctx, idleDiskID, "manual", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, size_gb, state, deleted_at
+	) VALUES ($1,$2,'kiln-cache-guard-failed',100,'failed',now())`, p.ID, tpl.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.UpdateProviderGuarded(ctx, p.ID, ProviderInput{
+		Name: p.Name, Kind: p.Kind, Enabled: true, MaxInstances: 5,
+		Config: json.RawMessage(`{"project_id":"changed"}`),
+	}, true); err != nil {
+		t.Fatalf("仅剩终态盘时 UpdateProviderGuarded 应放行，实际 %v", err)
+	}
+	if err := s.DeleteTemplateGuarded(ctx, tpl.ID); err != nil {
+		t.Fatalf("仅剩终态实例与终态盘时 DeleteTemplateGuarded 应成功，实际 %v", err)
+	}
+	if _, err := s.GetTemplate(ctx, tpl.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("删除模板后应返回 ErrNotFound，实际 %v", err)
+	}
+	if err := s.DeleteProviderGuarded(ctx, p.ID); err != nil {
+		t.Fatalf("无活跃资源时 DeleteProviderGuarded 应成功，实际 %v", err)
+	}
+	if _, err := s.GetProvider(ctx, p.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("删除云账号后应返回 ErrNotFound，实际 %v", err)
+	}
+}
+
+func TestStoreCacheDiskCrossProviderIsolationAndUpdateTemplateGuarded(t *testing.T) {
+	t.Parallel()
+	s, db := newTestStore(t)
+	ctx := t.Context()
+
+	p1, tpl := mustCreateCacheDiskTemplate(t, s, "tpl-xprov", 100)
+	p2, err := s.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-tpl-xprov-2", Kind: "gcp", Enabled: true, MaxInstances: 5, Credentials: []byte("creds2"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tplInput := func(provID int64) TemplateInput {
+		return TemplateInput{
+			ProviderID: provID, Name: tpl.Name, Platforms: tpl.Platforms, Executors: tpl.Executors,
+			CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes, MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
+			CacheDiskEnabled: true, CacheDiskSizeGB: 100,
+		}
+	}
+
+	if _, err := s.UpdateTemplateGuarded(ctx, 99999999, tplInput(p2.ID), true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateTemplateGuarded 不存在模板应返回 ErrNotFound，实际 %v", err)
+	}
+
+	// 1. 存在活跃实例时 UpdateTemplateGuarded(forbidActive=true) 返回 ActiveInstancesError；forbidActive=false 放行。
+	inst1, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p1.ID, TemplateID: tpl.ID, Name: "inst-xprov-1", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateTemplateGuarded(ctx, tpl.ID, tplInput(p2.ID), true); !errors.Is(err, ErrActiveInstances) {
+		t.Fatalf("存在活跃实例时 UpdateTemplateGuarded(forbidActive=true) 应返回 ErrActiveInstances，实际 %v", err)
+	}
+	if _, err := s.UpdateTemplateGuarded(ctx, tpl.ID, tplInput(p1.ID), false); err != nil {
+		t.Fatalf("forbidActive=false 应放行，实际 %v", err)
+	}
+
+	// 挂一块属于 P1 的盘，模拟模板随后切到 P2（例如历史残留），验证 FinalizeTerminatedInstance 识别 provider_id 不一致直接转 deleting。
+	diskAttached, err := s.CreateCacheDiskForInstance(ctx, CreateCacheDiskInput{
+		ProviderID: p1.ID, TemplateID: tpl.ID, InstanceID: inst1.ID,
+		Name: "kiln-cache-xprov-att", SizeGB: 100, DiskType: "pd-balanced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmCacheDiskAttached(ctx, diskAttached.ID, "us-central1-a", "projects/p1/zones/us-central1-a/disks/kiln-cache-xprov-att"); err != nil {
+		t.Fatal(err)
+	}
+	attachTestRunnerToInstance(t, db, inst1.ID, "inst-xprov-1")
+	if _, err := db.Exec(ctx, `UPDATE cloud_templates SET provider_id=$2 WHERE id=$1`, tpl.ID, p2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinalizeTerminatedInstance(ctx, inst1.ID, "idle_timeout", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	gotAtt, err := s.GetCacheDisk(ctx, diskAttached.ID)
+	if err != nil || gotAtt.State != CacheDiskDeleting {
+		t.Fatalf("模板切换云账号后旧账号 attached 盘终止应直接转 deleting：%+v err=%v", gotAtt, err)
+	}
+	if err := s.MarkCacheDiskDeleted(ctx, diskAttached.ID, "cleaned", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. ClaimIdleCacheDiskForInstance 绝不认领不同 provider_id 的 idle 盘，只认领同账号盘。
+	var p1IdleID int64
+	if err := db.QueryRow(ctx, `INSERT INTO cloud_cache_disks (
+		provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, state
+	) VALUES ($1,$2,'kiln-cache-xprov-p1-idle','us-central1-a','projects/p1/zones/us-central1-a/disks/p1-idle',100,'pd-balanced','idle') RETURNING id`,
+		p1.ID, tpl.ID).Scan(&p1IdleID); err != nil {
+		t.Fatal(err)
+	}
+	instP2, _, _, err := s.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: p2.ID, TemplateID: tpl.ID, Name: "inst-xprov-p2", Spot: true, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimedCross, err := s.ClaimIdleCacheDiskForInstance(ctx, instP2.ID, tpl.ID, 100, "pd-balanced", []string{"us-central1-a"}, time.Now().UTC())
+	if err != nil || claimedCross != nil {
+		t.Fatalf("P2 实例绝不能认领 P1 的空闲盘：claimed=%+v err=%v", claimedCross, err)
+	}
+	if _, err := s.FinalizeTerminatedInstance(ctx, instP2.ID, "manual", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. 存在非终态盘（p1IdleID）时 UpdateTemplateGuarded(forbidActive=true) 返回 ActiveCacheDisksError；清理为终态后放行并成功切换 provider_id。
+	_, err = s.UpdateTemplateGuarded(ctx, tpl.ID, tplInput(p1.ID), true)
+	if diskErr, ok := errors.AsType[*ActiveCacheDisksError](err); !ok || !errors.Is(err, ErrActiveCacheDisks) || diskErr.Count != 1 {
+		t.Fatalf("存在非终态盘时 UpdateTemplateGuarded(forbidActive=true) 应返回 ActiveCacheDisksError(1)，实际 %v", err)
+	}
+	if err := s.MarkCacheDiskDeleted(ctx, p1IdleID, "cleaned", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.UpdateTemplateGuarded(ctx, tpl.ID, tplInput(p1.ID), true)
+	if err != nil || updated.ProviderID != p1.ID {
+		t.Fatalf("仅剩终态资源时 UpdateTemplateGuarded 应放行并更新 provider_id：tpl=%+v err=%v", updated, err)
 	}
 }

@@ -46,6 +46,9 @@ const baseTemplate = {
   Image: 'projects/kiln-ci-prod/global/images/family/kiln-linux',
   DiskSizeGB: 50,
   DiskType: 'pd-balanced',
+  CacheDiskEnabled: true,
+  CacheDiskSizeGB: 80,
+  CacheDiskType: 'hyperdisk-balanced',
   Zones: ['us-central1-a', 'us-central1-b'],
   ExternalIP: true,
   RunnerDownloadURL: 'https://downloads.example.com/kiln-runner',
@@ -95,6 +98,7 @@ function makePage(overrides: Record<string, unknown> = {}) {
           ProviderKind: 'gcp',
           TemplateName: 'linux-spot-4c',
           Zone: 'us-central1-a',
+          CacheDiskName: 'kiln-cache-t11-a1',
           State: 'online',
           Spot: true,
           TriggerReason: 'overflow',
@@ -102,6 +106,44 @@ function makePage(overrides: Record<string, unknown> = {}) {
           JobsExecuted: 3,
           CreatedAt: '2026-11-05T04:30:00Z',
           BootedAt: '2026-11-05T04:31:00Z',
+          LastError: '',
+        },
+      ],
+      CacheDisks: [
+        {
+          ID: 501,
+          Name: 'kiln-cache-t11-a1',
+          ProviderName: 'gcp-main',
+          ProviderKind: 'gcp',
+          TemplateName: 'linux-spot-4c',
+          Zone: 'us-central1-a',
+          SizeGB: 80,
+          DiskType: 'hyperdisk-balanced',
+          State: 'attached',
+          AttachedInstanceName: 'kiln-gcp-linux-101',
+          BootFailures: 0,
+          CooldownUntil: null,
+          LastUsedAt: '2026-11-05T04:35:00Z',
+          CreatedAt: '2026-11-04T02:00:00Z',
+          DeletedAt: null,
+          LastError: '',
+        },
+        {
+          ID: 502,
+          Name: 'kiln-cache-t11-b2',
+          ProviderName: 'gcp-main',
+          ProviderKind: 'gcp',
+          TemplateName: 'linux-spot-4c',
+          Zone: 'us-central1-b',
+          SizeGB: 80,
+          DiskType: 'hyperdisk-balanced',
+          State: 'idle',
+          AttachedInstanceName: '',
+          BootFailures: 1,
+          CooldownUntil: null,
+          LastUsedAt: '2026-11-05T01:20:00Z',
+          CreatedAt: '2026-11-03T10:00:00Z',
+          DeletedAt: null,
           LastError: '',
         },
       ],
@@ -144,7 +186,9 @@ describe('设置 · 弹性云算力', () => {
     expect(screen.getByText('gcp-main')).toBeInTheDocument()
     expect(screen.getByText('kiln-sa@kiln-ci-prod.iam.gserviceaccount.com (…a1b2)')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 3, name: 'linux-spot-4c' })).toBeInTheDocument()
-    expect(screen.getByText('kiln-gcp-linux-101')).toBeInTheDocument()
+    expect(screen.getAllByText('kiln-gcp-linux-101').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText('kiln-cache-t11-a1').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('kiln-cache-t11-b2')).toBeInTheDocument()
     expect(screen.getByText('2026-11')).toBeInTheDocument()
   })
 
@@ -376,6 +420,260 @@ describe('设置 · 弹性云算力', () => {
     expect(tplBody.get('max_lifetime_seconds')).toBe('21600')
     expect(tplBody.get('disk_size_gb')).toBe('50')
     expect(tplBody.get('disk_type')).toBe('pd-balanced')
+    expect(tplBody.get('cache_disk_enabled')).toBe('false')
+  })
+
+  it('模板卡片显示缓存盘摘要，新建与编辑表单支持开启、默认 60 GiB、清空盘类型与关闭开关', async () => {
+    renderPage(
+      makePage({
+        Templates: [
+          baseTemplate,
+          { ...baseTemplate, ID: 12, Name: 'linux-inherit', CacheDiskEnabled: true, CacheDiskSizeGB: 60, CacheDiskType: '' },
+          { ...baseTemplate, ID: 13, Name: 'linux-no-cache', CacheDiskEnabled: false, CacheDiskSizeGB: 0, CacheDiskType: '' },
+        ],
+      }),
+      '/settings/autoscaling',
+    )
+
+    expect(screen.getAllByText('80 GiB · hyperdisk-balanced').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText('60 GiB · 继承 pd-balanced')).toBeInTheDocument()
+    expect(screen.getByText('未启用')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '添加模板' }))
+    const addForm = screen.getByRole('form', { name: '添加弹性模板表单' })
+    const enableBox = within(addForm).getByRole('checkbox', { name: '启用持久化缓存盘' })
+    expect(enableBox).not.toBeChecked()
+    await userEvent.click(enableBox)
+    const sizeInput = within(addForm).getByLabelText(/缓存盘容量（GiB）/)
+    const typeInput = within(addForm).getByLabelText(/缓存盘类型/)
+    expect(sizeInput).toHaveValue(60)
+    expect(typeInput).toHaveAttribute('placeholder', expect.stringContaining('hyperdisk-balanced'))
+    expect(typeInput).toHaveAttribute('placeholder', expect.stringContaining('pd-balanced'))
+
+    await userEvent.type(within(addForm).getByLabelText(/模板名称/), 'linux-cache-new')
+    await userEvent.type(within(addForm).getByLabelText(/机型/), 'c4a-standard-4')
+    await userEvent.type(within(addForm).getByLabelText(/可用区/), 'us-central1-a')
+    await userEvent.type(within(addForm).getByLabelText(/镜像/), 'projects/p/global/images/linux')
+    await userEvent.clear(sizeInput)
+    await userEvent.type(sizeInput, '100')
+    await userEvent.type(typeInput, 'hyperdisk-balanced')
+    await userEvent.click(within(addForm).getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]?.url).toBe('/settings/autoscaling/templates')
+    const createBody = new URLSearchParams(posts[0]?.body)
+    expect(createBody.get('cache_disk_enabled')).toBe('true')
+    expect(createBody.get('cache_disk_size_gb')).toBe('100')
+    expect(createBody.get('cache_disk_type')).toBe('hyperdisk-balanced')
+
+    const editButton = screen.getAllByRole('button', { name: '编辑' })[0]
+    if (!editButton) throw new Error('missing edit button')
+    await userEvent.click(editButton)
+    const editForm = screen.getByRole('form', { name: '编辑弹性模板 linux-spot-4c' })
+    const editType = within(editForm).getByLabelText(/缓存盘类型/)
+    expect(editType).toHaveValue('hyperdisk-balanced')
+    await userEvent.clear(editType)
+    await userEvent.click(within(editForm).getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(posts).toHaveLength(2))
+    const clearTypeBody = new URLSearchParams(posts[1]?.body)
+    expect(clearTypeBody.get('id')).toBe('11')
+    expect(clearTypeBody.get('cache_disk_enabled')).toBe('true')
+    expect(clearTypeBody.get('cache_disk_size_gb')).toBe('80')
+    expect(clearTypeBody.get('cache_disk_type')).toBe('')
+
+    await userEvent.click(within(editForm).getByRole('checkbox', { name: '启用持久化缓存盘' }))
+    await userEvent.click(within(editForm).getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(posts).toHaveLength(3))
+    const disableBody = new URLSearchParams(posts[2]?.body)
+    expect(disableBody.get('id')).toBe('11')
+    expect(disableBody.get('cache_disk_enabled')).toBe('false')
+  })
+
+  it('422 缓存盘容量校验失败时自动展开模板表单并展示错误', () => {
+    renderPage(
+      makePage({
+        Form: {
+          Failed: true,
+          Values: {
+            form_kind: 'template',
+            id: '',
+            cache_disk_enabled: 'true',
+            cache_disk_size_gb: '5',
+            cache_disk_type: 'pd-ssd',
+          },
+          Errors: {
+            cache_disk_size_gb: { id: 'settingsAutoscaling.errCacheDiskSize', params: { min: 10, max: 65536 } },
+          },
+        },
+      }),
+      '/settings/autoscaling',
+    )
+    const addForm = screen.getByRole('form', { name: '添加弹性模板表单' })
+    expect(within(addForm).getByRole('checkbox', { name: '启用持久化缓存盘' })).toBeChecked()
+    expect(within(addForm).getByDisplayValue('5')).toBeInTheDocument()
+    expect(within(addForm).getByText(/缓存盘容量必须在 10 到 65,536 GiB 之间/)).toBeInTheDocument()
+  })
+
+  it('持久化缓存盘列表渲染全部 6 种状态、失败信息与仅对 idle 盘提供带确认删除按钮', async () => {
+    const future = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+    renderPage(
+      makePage({
+        CacheDisks: [
+          {
+            ID: 601,
+            Name: 'disk-creating',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-spot-4c',
+            Zone: 'us-central1-a',
+            SizeGB: 60,
+            DiskType: 'pd-balanced',
+            State: 'creating',
+            AttachedInstanceName: 'inst-1',
+            BootFailures: 0,
+            CooldownUntil: null,
+            LastUsedAt: '2026-11-05T04:50:00Z',
+            CreatedAt: '2026-11-05T04:50:00Z',
+            DeletedAt: null,
+            LastError: '',
+          },
+          {
+            ID: 602,
+            Name: 'disk-attached',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-spot-4c',
+            Zone: 'us-central1-a',
+            SizeGB: 80,
+            DiskType: 'hyperdisk-balanced',
+            State: 'attached',
+            AttachedInstanceName: 'inst-2',
+            BootFailures: 0,
+            CooldownUntil: null,
+            LastUsedAt: '2026-11-05T04:45:00Z',
+            CreatedAt: '2026-11-05T04:00:00Z',
+            DeletedAt: null,
+            LastError: '',
+          },
+          {
+            ID: 603,
+            Name: 'disk-idle',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-spot-4c',
+            Zone: 'us-central1-b',
+            SizeGB: 60,
+            DiskType: 'pd-balanced',
+            State: 'idle',
+            AttachedInstanceName: '',
+            BootFailures: 1,
+            CooldownUntil: future,
+            LastUsedAt: '2026-11-05T03:00:00Z',
+            CreatedAt: '2026-11-04T03:00:00Z',
+            DeletedAt: null,
+            LastError: 'boot timeout once',
+          },
+          {
+            ID: 604,
+            Name: 'disk-deleting',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-spot-4c',
+            Zone: 'us-central1-b',
+            SizeGB: 60,
+            DiskType: 'pd-balanced',
+            State: 'deleting',
+            AttachedInstanceName: '',
+            BootFailures: 2,
+            CooldownUntil: null,
+            LastUsedAt: '2026-11-05T02:00:00Z',
+            CreatedAt: '2026-11-04T02:00:00Z',
+            DeletedAt: null,
+            LastError: 'manual delete',
+          },
+          {
+            ID: 605,
+            Name: 'disk-deleted',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-spot-4c',
+            Zone: 'us-central1-b',
+            SizeGB: 60,
+            DiskType: 'pd-balanced',
+            State: 'deleted',
+            AttachedInstanceName: '',
+            BootFailures: 0,
+            CooldownUntil: null,
+            LastUsedAt: '2026-11-05T01:00:00Z',
+            CreatedAt: '2026-11-04T01:00:00Z',
+            DeletedAt: '2026-11-05T01:30:00Z',
+            LastError: '',
+          },
+          {
+            ID: 606,
+            Name: 'disk-failed',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-spot-4c',
+            Zone: 'us-central1-c',
+            SizeGB: 60,
+            DiskType: 'pd-ssd',
+            State: 'failed',
+            AttachedInstanceName: '',
+            BootFailures: 0,
+            CooldownUntil: null,
+            LastUsedAt: '2026-11-05T00:30:00Z',
+            CreatedAt: '2026-11-05T00:30:00Z',
+            DeletedAt: '2026-11-05T00:31:00Z',
+            LastError: 'quota exceeded',
+          },
+        ],
+      }),
+      '/settings/autoscaling',
+    )
+
+    const diskRow = (name: string) => {
+      const row = screen.getByText(name).closest('tr')
+      if (!row) throw new Error(`missing row for ${name}`)
+      return row
+    }
+
+    expect(within(diskRow('disk-creating')).getByText('创建中')).toBeInTheDocument()
+    expect(within(diskRow('disk-creating')).queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
+    expect(within(diskRow('disk-creating')).getByText('需先终止实例')).toBeInTheDocument()
+
+    expect(within(diskRow('disk-attached')).getByText('已挂载')).toBeInTheDocument()
+    expect(within(diskRow('disk-attached')).getByText('inst-2')).toBeInTheDocument()
+    expect(within(diskRow('disk-attached')).queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
+    expect(within(diskRow('disk-attached')).getByText('需先终止实例')).toBeInTheDocument()
+
+    expect(within(diskRow('disk-deleting')).getByText('销毁中')).toBeInTheDocument()
+    expect(within(diskRow('disk-deleting')).queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
+
+    expect(within(diskRow('disk-deleted')).getByText('已删除')).toBeInTheDocument()
+    expect(within(diskRow('disk-deleted')).queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
+
+    expect(within(diskRow('disk-failed')).getByText('失败')).toBeInTheDocument()
+    expect(within(diskRow('disk-failed')).getByText('quota exceeded')).toBeInTheDocument()
+    expect(within(diskRow('disk-failed')).queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
+
+    const idleRow = diskRow('disk-idle')
+    expect(within(idleRow).getByText('闲置')).toBeInTheDocument()
+    expect(within(idleRow).getByText(/冷却中，持续至/)).toBeInTheDocument()
+    expect(within(idleRow).getByText('boot timeout once')).toBeInTheDocument()
+
+    await userEvent.click(within(idleRow).getByRole('button', { name: '删除' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('删除缓存数据盘 disk-idle？')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '确认删除 disk-idle' }))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]?.url).toBe('/settings/autoscaling/disks/delete')
+    const delBody = new URLSearchParams(posts[0]?.body)
+    expect(delBody.get('name')).toBe('disk-idle')
+    expect(delBody.get('csrf')).toBe('csrf-token')
   })
 
   it('活跃弹性实例支持确认后手动终止', async () => {

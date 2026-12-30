@@ -676,3 +676,58 @@ func TestPnpmPostExtractMJS(t *testing.T) {
 		}
 	}
 }
+
+func TestLookup(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	digest := cas.Digest([]byte("preinstalled-go"))
+	hex := strings.TrimPrefix(digest, cas.DigestPrefix)
+	rtDir := filepath.Join(root, hex)
+	ref := Ref{Name: "go", Version: "1.24.0", Platform: "linux/amd64", Digest: digest}
+
+	if _, ok := Lookup(root, ref); ok {
+		t.Fatal("目录不存在时 Lookup 不应命中")
+	}
+	meta := Meta{Name: ref.Name, Version: ref.Version, Platform: ref.Platform, Digest: ref.Digest, Env: goImporter{}.Env(ref.Platform)}
+	b, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(rtDir, metaFile), string(b))
+	oldTime := time.Now().Add(-72 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(rtDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok := Lookup(root, ref)
+	if !ok || got == nil || !got.Reused || got.Dir != rtDir || got.Meta.Digest != digest {
+		t.Fatalf("Lookup = %+v, %v", got, ok)
+	}
+	st, err := os.Stat(rtDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.ModTime().Equal(oldTime) {
+		t.Errorf("Lookup 不应修改 mtime：实际 %v，期望 %v", st.ModTime(), oldTime)
+	}
+
+	for _, bad := range []Ref{
+		{Name: "unknown", Version: ref.Version, Platform: ref.Platform, Digest: ref.Digest},
+		{Name: "go", Version: ref.Version, Platform: ref.Platform, Digest: "bad-digest"},
+		{Name: "node", Version: ref.Version, Platform: ref.Platform, Digest: ref.Digest},
+		{Name: "go", Version: "1.25.0", Platform: ref.Platform, Digest: ref.Digest},
+		{Name: "go", Version: ref.Version, Platform: "linux/arm64", Digest: ref.Digest},
+	} {
+		if _, ok := Lookup(root, bad); ok {
+			t.Errorf("元数据不匹配时 Lookup(%+v) 不应命中", bad)
+		}
+	}
+
+	writeFile(t, filepath.Join(rtDir, metaFile), "{bad-json")
+	if _, ok := Lookup(root, ref); ok {
+		t.Error("损坏的 .kiln-runtime.json 不应命中")
+	}
+}

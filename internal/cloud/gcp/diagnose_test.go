@@ -285,3 +285,107 @@ func TestDiagnoseConnectionNetworkAndSubnetworkFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestDiagnoseConnectionCacheDiskProbeAndConditionalIAMSafety(t *testing.T) {
+	t.Parallel()
+
+	// 条件绑定磁盘权限严禁进入项目级 testIamPermissions 硬失败列表。
+	for _, forbidden := range []string{
+		"compute.disks.get",
+		"compute.disks.use",
+		"compute.disks.setLabels",
+		"compute.disks.delete",
+		"compute.disks.list",
+	} {
+		if slices.Contains(iamProbePermissions, forbidden) {
+			t.Fatalf("iamProbePermissions 严禁包含条件绑定或可选磁盘权限 %q", forbidden)
+		}
+	}
+
+	_, pemStr := testRSAKey(t)
+
+	cases := []struct {
+		name           string
+		disksStatus    int
+		disksBody      string
+		wantCheckState cloud.ConnectionCheckStatus
+		wantInVerified bool
+	}{
+		{
+			name:           "ListDisks 成功记 verified",
+			disksStatus:    http.StatusOK,
+			disksBody:      `{"items":{"zones/us-central1-a":{"disks":[{"name":"kiln-cache-1","zone":"zones/us-central1-a","status":"READY"}]}}}`,
+			wantCheckState: cloud.CheckStatusVerified,
+			wantInVerified: true,
+		},
+		{
+			name:           "ListDisks 返回 403 记 unverified 且不阻断 OK",
+			disksStatus:    http.StatusForbidden,
+			disksBody:      `{"error":{"code":403,"message":"compute.disks.list permission denied"}}`,
+			wantCheckState: cloud.CheckStatusUnverified,
+			wantInVerified: false,
+		},
+		{
+			name:           "ListDisks 返回 401 记 unverified 且不阻断 OK",
+			disksStatus:    http.StatusUnauthorized,
+			disksBody:      `{"error":{"code":401,"message":"unauthorized"}}`,
+			wantCheckState: cloud.CheckStatusUnverified,
+			wantInVerified: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/token":
+					fmt.Fprint(w, `{"access_token":"tok","expires_in":3600}`)
+				case "/compute/v1/projects/my-proj":
+					fmt.Fprint(w, `{"name":"my-proj"}`)
+				case "/compute/v1/projects/my-proj/aggregated/instances":
+					fmt.Fprint(w, `{"items":{}}`)
+				case "/compute/v1/projects/my-proj/aggregated/disks":
+					w.WriteHeader(tc.disksStatus)
+					fmt.Fprint(w, tc.disksBody)
+				case "/v1/projects/my-proj:testIamPermissions":
+					_ = json.NewEncoder(w).Encode(testIAMPermissionsResponse{Permissions: iamProbePermissions})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			drv := NewDriver(WithHTTPClient(srv.Client()), WithAPIURL(srv.URL), WithResourceManagerURL(srv.URL), WithTokenURL(srv.URL+"/token"))
+			p, err := drv.Open([]byte(`{"project_id":"my-proj"}`), testServiceAccountJSON(t, pemStr, "k1", srv.URL+"/token"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep, err := cloud.DiagnoseConnection(t.Context(), p)
+			if err != nil || !rep.OK {
+				t.Fatalf("DiagnoseConnection 不应因 compute.disks.list 变红：rep=%+v err=%v", rep, err)
+			}
+			found := false
+			for _, c := range rep.Checks {
+				if c.Name == "compute.disks.list" {
+					found = true
+					if c.Status != tc.wantCheckState {
+						t.Fatalf("compute.disks.list check 状态 = %s，期望 %s", c.Status, tc.wantCheckState)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("诊断报告缺少 compute.disks.list 检查项：%+v", rep.Checks)
+			}
+			if tc.wantInVerified {
+				if !slices.Contains(rep.Verified, "compute.disks.list") || slices.Contains(rep.Unverified, "compute.disks.list") {
+					t.Fatalf("Verified/Unverified 归类异常：verified=%v unverified=%v", rep.Verified, rep.Unverified)
+				}
+			} else {
+				if slices.Contains(rep.Verified, "compute.disks.list") || !slices.Contains(rep.Unverified, "compute.disks.list") {
+					t.Fatalf("Verified/Unverified 归类异常：verified=%v unverified=%v", rep.Verified, rep.Unverified)
+				}
+			}
+		})
+	}
+}

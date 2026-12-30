@@ -248,6 +248,12 @@ const (
 	// AdminServiceTerminateCloudInstanceProcedure is the fully-qualified name of the AdminService's
 	// TerminateCloudInstance RPC.
 	AdminServiceTerminateCloudInstanceProcedure = "/kiln.api.v1.AdminService/TerminateCloudInstance"
+	// AdminServiceListCloudCacheDisksProcedure is the fully-qualified name of the AdminService's
+	// ListCloudCacheDisks RPC.
+	AdminServiceListCloudCacheDisksProcedure = "/kiln.api.v1.AdminService/ListCloudCacheDisks"
+	// AdminServiceDeleteCloudCacheDiskProcedure is the fully-qualified name of the AdminService's
+	// DeleteCloudCacheDisk RPC.
+	AdminServiceDeleteCloudCacheDiskProcedure = "/kiln.api.v1.AdminService/DeleteCloudCacheDisk"
 	// AdminServiceGetCloudUsageProcedure is the fully-qualified name of the AdminService's
 	// GetCloudUsage RPC.
 	AdminServiceGetCloudUsageProcedure = "/kiln.api.v1.AdminService/GetCloudUsage"
@@ -358,6 +364,8 @@ type AdminServiceClient interface {
 	DeleteCloudTemplate(context.Context, *connect.Request[v1.DeleteCloudTemplateRequest]) (*connect.Response[v1.DeleteCloudTemplateResponse], error)
 	ListCloudInstances(context.Context, *connect.Request[v1.ListCloudInstancesRequest]) (*connect.Response[v1.ListCloudInstancesResponse], error)
 	TerminateCloudInstance(context.Context, *connect.Request[v1.TerminateCloudInstanceRequest]) (*connect.Response[v1.TerminateCloudInstanceResponse], error)
+	ListCloudCacheDisks(context.Context, *connect.Request[v1.ListCloudCacheDisksRequest]) (*connect.Response[v1.ListCloudCacheDisksResponse], error)
+	DeleteCloudCacheDisk(context.Context, *connect.Request[v1.DeleteCloudCacheDiskRequest]) (*connect.Response[v1.DeleteCloudCacheDiskResponse], error)
 	GetCloudUsage(context.Context, *connect.Request[v1.GetCloudUsageRequest]) (*connect.Response[v1.GetCloudUsageResponse], error)
 	GetCloudOIDCInfo(context.Context, *connect.Request[v1.GetCloudOIDCInfoRequest]) (*connect.Response[v1.GetCloudOIDCInfoResponse], error)
 	RotateCloudOIDCKey(context.Context, *connect.Request[v1.RotateCloudOIDCKeyRequest]) (*connect.Response[v1.RotateCloudOIDCKeyResponse], error)
@@ -830,6 +838,18 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("TerminateCloudInstance")),
 			connect.WithClientOptions(opts...),
 		),
+		listCloudCacheDisks: connect.NewClient[v1.ListCloudCacheDisksRequest, v1.ListCloudCacheDisksResponse](
+			httpClient,
+			baseURL+AdminServiceListCloudCacheDisksProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListCloudCacheDisks")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteCloudCacheDisk: connect.NewClient[v1.DeleteCloudCacheDiskRequest, v1.DeleteCloudCacheDiskResponse](
+			httpClient,
+			baseURL+AdminServiceDeleteCloudCacheDiskProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("DeleteCloudCacheDisk")),
+			connect.WithClientOptions(opts...),
+		),
 		getCloudUsage: connect.NewClient[v1.GetCloudUsageRequest, v1.GetCloudUsageResponse](
 			httpClient,
 			baseURL+AdminServiceGetCloudUsageProcedure,
@@ -929,6 +949,8 @@ type adminServiceClient struct {
 	deleteCloudTemplate            *connect.Client[v1.DeleteCloudTemplateRequest, v1.DeleteCloudTemplateResponse]
 	listCloudInstances             *connect.Client[v1.ListCloudInstancesRequest, v1.ListCloudInstancesResponse]
 	terminateCloudInstance         *connect.Client[v1.TerminateCloudInstanceRequest, v1.TerminateCloudInstanceResponse]
+	listCloudCacheDisks            *connect.Client[v1.ListCloudCacheDisksRequest, v1.ListCloudCacheDisksResponse]
+	deleteCloudCacheDisk           *connect.Client[v1.DeleteCloudCacheDiskRequest, v1.DeleteCloudCacheDiskResponse]
 	getCloudUsage                  *connect.Client[v1.GetCloudUsageRequest, v1.GetCloudUsageResponse]
 	getCloudOIDCInfo               *connect.Client[v1.GetCloudOIDCInfoRequest, v1.GetCloudOIDCInfoResponse]
 	rotateCloudOIDCKey             *connect.Client[v1.RotateCloudOIDCKeyRequest, v1.RotateCloudOIDCKeyResponse]
@@ -1314,6 +1336,16 @@ func (c *adminServiceClient) TerminateCloudInstance(ctx context.Context, req *co
 	return c.terminateCloudInstance.CallUnary(ctx, req)
 }
 
+// ListCloudCacheDisks calls kiln.api.v1.AdminService.ListCloudCacheDisks.
+func (c *adminServiceClient) ListCloudCacheDisks(ctx context.Context, req *connect.Request[v1.ListCloudCacheDisksRequest]) (*connect.Response[v1.ListCloudCacheDisksResponse], error) {
+	return c.listCloudCacheDisks.CallUnary(ctx, req)
+}
+
+// DeleteCloudCacheDisk calls kiln.api.v1.AdminService.DeleteCloudCacheDisk.
+func (c *adminServiceClient) DeleteCloudCacheDisk(ctx context.Context, req *connect.Request[v1.DeleteCloudCacheDiskRequest]) (*connect.Response[v1.DeleteCloudCacheDiskResponse], error) {
+	return c.deleteCloudCacheDisk.CallUnary(ctx, req)
+}
+
 // GetCloudUsage calls kiln.api.v1.AdminService.GetCloudUsage.
 func (c *adminServiceClient) GetCloudUsage(ctx context.Context, req *connect.Request[v1.GetCloudUsageRequest]) (*connect.Response[v1.GetCloudUsageResponse], error) {
 	return c.getCloudUsage.CallUnary(ctx, req)
@@ -1428,6 +1460,8 @@ type AdminServiceHandler interface {
 	DeleteCloudTemplate(context.Context, *connect.Request[v1.DeleteCloudTemplateRequest]) (*connect.Response[v1.DeleteCloudTemplateResponse], error)
 	ListCloudInstances(context.Context, *connect.Request[v1.ListCloudInstancesRequest]) (*connect.Response[v1.ListCloudInstancesResponse], error)
 	TerminateCloudInstance(context.Context, *connect.Request[v1.TerminateCloudInstanceRequest]) (*connect.Response[v1.TerminateCloudInstanceResponse], error)
+	ListCloudCacheDisks(context.Context, *connect.Request[v1.ListCloudCacheDisksRequest]) (*connect.Response[v1.ListCloudCacheDisksResponse], error)
+	DeleteCloudCacheDisk(context.Context, *connect.Request[v1.DeleteCloudCacheDiskRequest]) (*connect.Response[v1.DeleteCloudCacheDiskResponse], error)
 	GetCloudUsage(context.Context, *connect.Request[v1.GetCloudUsageRequest]) (*connect.Response[v1.GetCloudUsageResponse], error)
 	GetCloudOIDCInfo(context.Context, *connect.Request[v1.GetCloudOIDCInfoRequest]) (*connect.Response[v1.GetCloudOIDCInfoResponse], error)
 	RotateCloudOIDCKey(context.Context, *connect.Request[v1.RotateCloudOIDCKeyRequest]) (*connect.Response[v1.RotateCloudOIDCKeyResponse], error)
@@ -1896,6 +1930,18 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("TerminateCloudInstance")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceListCloudCacheDisksHandler := connect.NewUnaryHandler(
+		AdminServiceListCloudCacheDisksProcedure,
+		svc.ListCloudCacheDisks,
+		connect.WithSchema(adminServiceMethods.ByName("ListCloudCacheDisks")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceDeleteCloudCacheDiskHandler := connect.NewUnaryHandler(
+		AdminServiceDeleteCloudCacheDiskProcedure,
+		svc.DeleteCloudCacheDisk,
+		connect.WithSchema(adminServiceMethods.ByName("DeleteCloudCacheDisk")),
+		connect.WithHandlerOptions(opts...),
+	)
 	adminServiceGetCloudUsageHandler := connect.NewUnaryHandler(
 		AdminServiceGetCloudUsageProcedure,
 		svc.GetCloudUsage,
@@ -2068,6 +2114,10 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceListCloudInstancesHandler.ServeHTTP(w, r)
 		case AdminServiceTerminateCloudInstanceProcedure:
 			adminServiceTerminateCloudInstanceHandler.ServeHTTP(w, r)
+		case AdminServiceListCloudCacheDisksProcedure:
+			adminServiceListCloudCacheDisksHandler.ServeHTTP(w, r)
+		case AdminServiceDeleteCloudCacheDiskProcedure:
+			adminServiceDeleteCloudCacheDiskHandler.ServeHTTP(w, r)
 		case AdminServiceGetCloudUsageProcedure:
 			adminServiceGetCloudUsageHandler.ServeHTTP(w, r)
 		case AdminServiceGetCloudOIDCInfoProcedure:
@@ -2385,6 +2435,14 @@ func (UnimplementedAdminServiceHandler) ListCloudInstances(context.Context, *con
 
 func (UnimplementedAdminServiceHandler) TerminateCloudInstance(context.Context, *connect.Request[v1.TerminateCloudInstanceRequest]) (*connect.Response[v1.TerminateCloudInstanceResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.TerminateCloudInstance is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListCloudCacheDisks(context.Context, *connect.Request[v1.ListCloudCacheDisksRequest]) (*connect.Response[v1.ListCloudCacheDisksResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ListCloudCacheDisks is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) DeleteCloudCacheDisk(context.Context, *connect.Request[v1.DeleteCloudCacheDiskRequest]) (*connect.Response[v1.DeleteCloudCacheDiskResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.DeleteCloudCacheDisk is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) GetCloudUsage(context.Context, *connect.Request[v1.GetCloudUsageRequest]) (*connect.Response[v1.GetCloudUsageResponse], error) {

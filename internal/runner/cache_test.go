@@ -336,3 +336,88 @@ func TestBlockUsage(t *testing.T) {
 		t.Errorf("blockUsage(100, 50, 4096) = %d, %d, %v；想要 %d, %d, true", total, free, ok, 100*4096, 50*4096)
 	}
 }
+
+// 缓存目录独立时：缓存和 gc.json / images.json 全部落 cacheDir，身份与 work/ 留在 Dir；
+// evict() 的磁盘水位按 cacheDir 检测而非 Dir。
+func TestCacheDirIsolation(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	dataDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "cache-disk")
+	cfg := &Config{Dir: dataDir, CacheDir: cacheDir, Docker: dockerDisabled}
+	if _, err := Enroll(t.Context(), cfg, fs.URL(), "enroll-token", "cache-iso"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(t.Context(), cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(dataDir, workDirName)) {
+		t.Error("work/ 应在数据目录创建")
+	}
+	for _, d := range []string{casDirName, rtDirName, gitDirName, toolcacheDirName} {
+		if !exists(filepath.Join(cacheDir, d)) {
+			t.Errorf("%s 应在缓存目录创建", d)
+		}
+		if exists(filepath.Join(dataDir, d)) {
+			t.Errorf("%s 不应在数据目录创建", d)
+		}
+	}
+
+	// 运行带 toolcache 的 job，验证落入 cacheDir
+	spec := hostJob(1, bash("tc", `echo hi > "$GOMODCACHE/v"`))
+	spec.Source = &runnerv1.Source{RepoId: 11}
+	spec.Toolcache = []*runnerv1.ToolCache{{Name: "gomod", Env: "GOMODCACHE"}}
+	got, log := runJob(t, r, fs, spec)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+	tcFile := cfg.cachePath(toolcacheDirName, "host", "11", platformDir(runnerkit.NativePlatform()), "gomod", "v")
+	if !exists(tcFile) {
+		t.Fatalf("toolcache 未落入缓存目录：%s", tcFile)
+	}
+
+	// images.json、gc.json 落 cacheDir；work/ 落 dataDir
+	recordImages(cfg, slog.New(slog.DiscardHandler), []string{"alpine:3"})
+	if !exists(filepath.Join(cacheDir, imagesFileName)) || exists(filepath.Join(dataDir, imagesFileName)) {
+		t.Error("images.json 应仅在缓存目录")
+	}
+	writeSized(t, cfg.path(workDirName, "77"), 16, time.Hour)
+	writeSized(t, cfg.cachePath(gitDirName, "11.git"), 4096, 2*time.Hour)
+
+	// evict 必须对 cacheDir（而不是 dataDir）调用 DiskUsage
+	var checkedDir string
+	const total = 100 << 10
+	rep := GC(t.Context(), cfg, GCOptions{
+		Evict: true,
+		DiskUsage: func(dir string) (int64, int64, bool) {
+			checkedDir = dir
+			return total, total - (90 << 10), true // 90% > 80% 高水位
+		},
+	}, slog.New(slog.DiscardHandler))
+	if err := rep.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if checkedDir != cacheDir {
+		t.Errorf("evict 检查磁盘水位的目录 = %q，期望缓存目录 %q", checkedDir, cacheDir)
+	}
+	if !exists(filepath.Join(cacheDir, gcFileName)) || exists(filepath.Join(dataDir, gcFileName)) {
+		t.Error("gc.json 应仅在缓存目录")
+	}
+	if exists(cfg.cachePath(gitDirName, "11.git")) {
+		t.Error("高水位淘汰应删除缓存目录中的 git 镜像")
+	}
+
+	// Inventory 清单路径分别相对 cacheDir 和 Dir
+	writeSized(t, cfg.cachePath(rtDirName, "abcd"), 32, time.Hour)
+	writeSized(t, cfg.path(workDirName, "88"), 16, time.Hour)
+	inv, err := Inventory(t.Context(), cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]bool{}
+	for _, e := range inv.Entries {
+		paths[e.Path] = true
+	}
+	if !paths["rt/abcd"] || !paths["work/88"] {
+		t.Errorf("Inventory 相对路径异常：%v", paths)
+	}
+}

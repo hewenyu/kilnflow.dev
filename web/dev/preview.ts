@@ -29,6 +29,7 @@ const routes: [RegExp, string][] = [
   [/^\/settings\/repos$/, 'settings_repos'],
   [/^\/settings\/ops$/, 'settings_ops'],
   [/^\/settings\/runner-upgrade$/, 'settings_upgrade'],
+  [/^\/settings\/autoscaling$/, 'settings_autoscaling'],
   [/^\/settings\/account$/, 'settings_account'],
   [/^\/settings\/members$/, 'settings_members'],
   [/^\/settings\/activity$/, 'settings_activity'],

@@ -445,3 +445,617 @@ func TestRPC_AutoscaleTemplatePlatformValidation(t *testing.T) {
 		t.Fatalf("合法多平台模板创建异常：%v", okResp.Msg.Template)
 	}
 }
+
+func TestRPC_AutoscaleTemplateCacheDiskConfig(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	created, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-cd", Kind: "gcp", ProjectId: "proj-cd", CredentialsJson: []byte(`{"type":"service_account"}`),
+	}))
+	e.must(err)
+	provID := created.Msg.Provider.Id
+
+	base := func(name string) *apiv1.CreateCloudTemplateRequest {
+		return &apiv1.CreateCloudTemplateRequest{
+			ProviderId:  provID,
+			Name:        name,
+			Platforms:   []string{"linux/amd64"},
+			Executors:   []string{"host", "oci"},
+			Cpu:         4,
+			MemoryBytes: 8 << 30,
+			MachineType: "c4a-standard-4",
+			Image:       "projects/proj-cd/global/images/family/linux",
+			DiskType:    "hyperdisk-balanced",
+			Zones:       []string{"us-central1-a"},
+		}
+	}
+
+	defReq := base("tpl-default-size")
+	defReq.CacheDiskEnabled = true
+	defResp, err := cl.CreateCloudTemplate(ctx, req(defReq))
+	e.must(err)
+	if !defResp.Msg.Template.CacheDiskEnabled || defResp.Msg.Template.CacheDiskSizeGb != DefaultTemplateCacheDiskSizeGB || defResp.Msg.Template.CacheDiskType != "" {
+		t.Fatalf("开启缓存盘未指定容量时应默认 60GB：%v", defResp.Msg.Template)
+	}
+
+	customReq := base("tpl-custom")
+	customReq.CacheDiskEnabled = true
+	customReq.CacheDiskSizeGb = new(int32(120))
+	customReq.CacheDiskType = " hyperdisk-balanced "
+	customResp, err := cl.CreateCloudTemplate(ctx, req(customReq))
+	e.must(err)
+	if !customResp.Msg.Template.CacheDiskEnabled || customResp.Msg.Template.CacheDiskSizeGb != 120 || customResp.Msg.Template.CacheDiskType != "hyperdisk-balanced" {
+		t.Fatalf("自定义缓存盘配置异常：%v", customResp.Msg.Template)
+	}
+
+	minReq := base("tpl-min")
+	minReq.CacheDiskEnabled = true
+	minReq.CacheDiskSizeGb = new(int32(MinTemplateCacheDiskSizeGB))
+	_, err = cl.CreateCloudTemplate(ctx, req(minReq))
+	e.must(err)
+
+	maxReq := base("tpl-max")
+	maxReq.CacheDiskEnabled = true
+	maxReq.CacheDiskSizeGb = new(int32(MaxTemplateCacheDiskSizeGB))
+	_, err = cl.CreateCloudTemplate(ctx, req(maxReq))
+	e.must(err)
+
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		size    *int32
+		dtype   string
+	}{
+		{"启用时显式 0", true, new(int32(0)), ""},
+		{"启用时小于 10", true, new(int32(9)), ""},
+		{"启用时大于 65536", true, new(int32(65537)), ""},
+		{"禁用时非法非零", false, new(int32(5)), ""},
+		{"负数容量", false, new(int32(-1)), ""},
+		{"纯空白盘型", true, new(int32(60)), "   "},
+		{"含空格盘型", true, new(int32(60)), "pd balanced"},
+	} {
+		r := base("bad-" + tc.name)
+		r.CacheDiskEnabled = tc.enabled
+		r.CacheDiskSizeGb = tc.size
+		r.CacheDiskType = tc.dtype
+		_, err = cl.CreateCloudTemplate(ctx, req(r))
+		wantCode(t, tc.name, err, connect.CodeInvalidArgument)
+	}
+
+	// 未传缓存盘字段更新模板时应保留原有缓存盘配置
+	keepResp, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:   "tpl-custom",
+		MaxInstances: new(int32(4)),
+	}))
+	e.must(err)
+	if !keepResp.Msg.Template.CacheDiskEnabled || keepResp.Msg.Template.CacheDiskSizeGb != 120 || keepResp.Msg.Template.CacheDiskType != "hyperdisk-balanced" {
+		t.Fatalf("更新无关字段不应修改缓存盘配置：%v", keepResp.Msg.Template)
+	}
+
+	// 显式传空字符串清空 cache_disk_type
+	clearResp, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:    "tpl-custom",
+		CacheDiskType: new(""),
+	}))
+	e.must(err)
+	if !clearResp.Msg.Template.CacheDiskEnabled || clearResp.Msg.Template.CacheDiskSizeGb != 120 || clearResp.Msg.Template.CacheDiskType != "" {
+		t.Fatalf("显式清空 cache_disk_type 失败：%v", clearResp.Msg.Template)
+	}
+
+	// 纯空白 cache_disk_type 应被 gcp.ParseTemplateConfig 拒绝
+	_, err = cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:    "tpl-custom",
+		CacheDiskType: new("   "),
+	}))
+	wantCode(t, "更新纯空白 cache_disk_type", err, connect.CodeInvalidArgument)
+
+	// 初始未启用缓存盘的模板在更新开启时未传容量自动补齐 60GB
+	offResp, err := cl.CreateCloudTemplate(ctx, req(base("tpl-off")))
+	e.must(err)
+	if offResp.Msg.Template.CacheDiskEnabled || offResp.Msg.Template.CacheDiskSizeGb != 0 {
+		t.Fatalf("默认应关闭缓存盘：%v", offResp.Msg.Template)
+	}
+	onResp, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:       "tpl-off",
+		CacheDiskEnabled: new(true),
+	}))
+	e.must(err)
+	if !onResp.Msg.Template.CacheDiskEnabled || onResp.Msg.Template.CacheDiskSizeGb != DefaultTemplateCacheDiskSizeGB {
+		t.Fatalf("更新开启缓存盘未传容量应默认 60GB：%v", onResp.Msg.Template)
+	}
+
+	// 关闭后保留原容量，再次开启沿用原容量
+	offAgain, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:       "tpl-custom",
+		CacheDiskEnabled: new(false),
+	}))
+	e.must(err)
+	if offAgain.Msg.Template.CacheDiskEnabled || offAgain.Msg.Template.CacheDiskSizeGb != 120 {
+		t.Fatalf("关闭缓存盘异常：%v", offAgain.Msg.Template)
+	}
+	reEnabled, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:       "tpl-custom",
+		CacheDiskEnabled: new(true),
+	}))
+	e.must(err)
+	if !reEnabled.Msg.Template.CacheDiskEnabled || reEnabled.Msg.Template.CacheDiskSizeGb != 120 {
+		t.Fatalf("重新开启缓存盘应保留原容量：%v", reEnabled.Msg.Template)
+	}
+}
+
+func TestRPC_AutoscaleCacheDiskGuards(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	created, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name:            "gcp-disk-guard",
+		Kind:            "gcp",
+		ProjectId:       "proj-a",
+		ClusterTag:      "tag-a",
+		CredentialsJson: []byte(`{"type":"service_account"}`),
+	}))
+	e.must(err)
+	prov := created.Msg.Provider
+
+	tplResp, err := cl.CreateCloudTemplate(ctx, req(&apiv1.CreateCloudTemplateRequest{
+		ProviderId:       prov.Id,
+		Name:             "tpl-disk-guard",
+		Platforms:        []string{"linux/amd64"},
+		Executors:        []string{"host"},
+		Cpu:              4,
+		MemoryBytes:      8 << 30,
+		MachineType:      "e2-standard-4",
+		Image:            "img",
+		Zones:            []string{"us-central1-a"},
+		CacheDiskEnabled: true,
+		CacheDiskSizeGb:  new(int32(80)),
+	}))
+	e.must(err)
+	tpl := tplResp.Msg.Template
+
+	// 创建实例与缓存盘并使实例终态结算，仅保留一块 idle 缓存盘
+	inst, _, _, err := e.autoscale.CreateInstanceIntent(ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.Id, TemplateID: tpl.Id, Name: "kiln-vm-seed", Pool: "default", RequestID: "req-seed", Spot: true, TriggerReason: "missing",
+	})
+	e.must(err)
+	disk, err := e.autoscale.CreateCacheDiskForInstance(ctx, autoscale.CreateCacheDiskInput{
+		ProviderID: prov.Id, TemplateID: tpl.Id, InstanceID: inst.ID, Name: "kiln-cache-guard-1", SizeGB: 80, DiskType: "pd-balanced",
+	})
+	e.must(err)
+	e.must(e.autoscale.ConfirmCacheDiskAttached(ctx, disk.ID, "us-central1-a", "projects/proj-a/zones/us-central1-a/disks/kiln-cache-guard-1"))
+	_, err = e.autoscale.FinalizeTerminatedInstance(ctx, inst.ID, "idle", time.Now())
+	e.must(err)
+	_, err = e.autoscale.RecordMonthlyUsage(ctx, autoscale.UsageReportInput{
+		InstanceID: inst.ID, Month: time.Now().UTC().Format("2006-01"),
+		ProviderKind: "gcp", ProviderName: prov.Name, TemplateName: tpl.Name, RuntimeSeconds: 60,
+	})
+	e.must(err)
+
+	// idle 盘应阻塞删除模板、删除云账号和修改云账号归属字段，并引导使用 kiln cloud disk 命令
+	_, err = cl.DeleteCloudTemplate(ctx, req(&apiv1.DeleteCloudTemplateRequest{Id: tpl.Id}))
+	wantCode(t, "活跃缓存盘阻止删模板", err, connect.CodeFailedPrecondition)
+	if !strings.Contains(err.Error(), "kiln cloud disk list") || !strings.Contains(err.Error(), "kiln cloud disk delete") {
+		t.Fatalf("删模板报错缺少引导提示：%v", err)
+	}
+
+	_, err = cl.DeleteCloudProvider(ctx, req(&apiv1.DeleteCloudProviderRequest{Id: prov.Id}))
+	wantCode(t, "活跃缓存盘阻止删云账号", err, connect.CodeFailedPrecondition)
+	if !strings.Contains(err.Error(), "kiln cloud disk list") || !strings.Contains(err.Error(), "kiln cloud disk delete") {
+		t.Fatalf("删云账号报错缺少引导提示：%v", err)
+	}
+
+	_, err = cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:        prov.Id,
+		ProjectId: new("proj-b"),
+	}))
+	wantCode(t, "活跃缓存盘阻止改 project_id", err, connect.CodeFailedPrecondition)
+	if !strings.Contains(err.Error(), "kiln cloud disk list") {
+		t.Fatalf("更新云账号报错缺少引导提示：%v", err)
+	}
+
+	beforeCalls := e.fakeCloud.Provider().Counts().TestConnection
+	_, err = cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:                 prov.Id,
+		ClusterTag:         new("tag-b"),
+		ValidateConnection: true,
+	}))
+	wantCode(t, "活跃缓存盘阻止 --validate 改 cluster_tag", err, connect.CodeFailedPrecondition)
+	if e.fakeCloud.Provider().Counts().TestConnection != beforeCalls {
+		t.Fatal("存在未释放缓存盘时应在探测远端前快速拒绝")
+	}
+
+	// 允许调整非归属字段
+	updOK, err := cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:           prov.Id,
+		MaxInstances: new(int32(9)),
+	}))
+	e.must(err)
+	if updOK.Msg.Provider.MaxInstances != 9 {
+		t.Fatalf("调整 max_instances 异常：%v", updOK.Msg.Provider)
+	}
+
+	// 标记 deleting 仍是非终态，继续拦截；标记 deleted 后放行
+	e.must(e.autoscale.MarkCacheDiskDeleting(ctx, disk.ID, "清理中"))
+	_, err = cl.DeleteCloudTemplate(ctx, req(&apiv1.DeleteCloudTemplateRequest{Id: tpl.Id}))
+	wantCode(t, "deleting 缓存盘仍阻止删模板", err, connect.CodeFailedPrecondition)
+
+	e.must(e.autoscale.MarkCacheDiskDeleted(ctx, disk.ID, "已删", time.Now()))
+	updAfter, err := cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		Id:        prov.Id,
+		ProjectId: new("proj-b"),
+	}))
+	e.must(err)
+	if updAfter.Msg.Provider.ProjectId != "proj-b" {
+		t.Fatalf("缓存盘销毁后应允许更新 project_id：%v", updAfter.Msg.Provider)
+	}
+	_, err = cl.DeleteCloudTemplate(ctx, req(&apiv1.DeleteCloudTemplateRequest{Id: tpl.Id}))
+	e.must(err)
+	_, err = cl.DeleteCloudProvider(ctx, req(&apiv1.DeleteCloudProviderRequest{Id: prov.Id}))
+	e.must(err)
+}
+
+func TestRPC_AutoscaleCacheDiskListDeleteAndInstanceFields(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	created, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-disks", Kind: "gcp", ProjectId: "proj-d", CredentialsJson: []byte(`{"type":"service_account"}`),
+	}))
+	e.must(err)
+	prov := created.Msg.Provider
+
+	mkTpl := func(name string) *apiv1.CloudTemplate {
+		t.Helper()
+		resp, err := cl.CreateCloudTemplate(ctx, req(&apiv1.CreateCloudTemplateRequest{
+			ProviderId:       prov.Id,
+			Name:             name,
+			Platforms:        []string{"linux/amd64"},
+			Executors:        []string{"host"},
+			Cpu:              4,
+			MemoryBytes:      8 << 30,
+			MachineType:      "e2-standard-4",
+			Image:            "img",
+			Zones:            []string{"us-central1-a"},
+			CacheDiskEnabled: true,
+			CacheDiskSizeGb:  new(int32(60)),
+		}))
+		e.must(err)
+		return resp.Msg.Template
+	}
+	tplA := mkTpl("tpl-a")
+	tplB := mkTpl("tpl-b")
+
+	// 1. creating 盘绑定 inst-creating
+	instCreating, _, _, err := e.autoscale.CreateInstanceIntent(ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.Id, TemplateID: tplA.Id, Name: "inst-creating", Pool: "default", RequestID: "r-c", Spot: true,
+	})
+	e.must(err)
+	_, err = e.autoscale.CreateCacheDiskForInstance(ctx, autoscale.CreateCacheDiskInput{
+		ProviderID: prov.Id, TemplateID: tplA.Id, InstanceID: instCreating.ID, Name: "kiln-cache-creating", SizeGB: 60, DiskType: "pd-balanced",
+	})
+	e.must(err)
+
+	// 2. attached 盘绑定 inst-attached
+	instAttached, _, _, err := e.autoscale.CreateInstanceIntent(ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.Id, TemplateID: tplA.Id, Name: "inst-attached", Pool: "default", RequestID: "r-a", Spot: true,
+	})
+	e.must(err)
+	diskAttached, err := e.autoscale.CreateCacheDiskForInstance(ctx, autoscale.CreateCacheDiskInput{
+		ProviderID: prov.Id, TemplateID: tplA.Id, InstanceID: instAttached.ID, Name: "kiln-cache-attached", SizeGB: 60, DiskType: "pd-balanced",
+	})
+	e.must(err)
+	e.must(e.autoscale.ConfirmCacheDiskAttached(ctx, diskAttached.ID, "us-central1-a", "ref-attached"))
+	e.must(e.autoscale.MarkInstanceBooting(ctx, instAttached.ID, "us-central1-a", "vm-ref-attached"))
+
+	// 3. idle 盘归属 tpl-a
+	instIdle, _, _, err := e.autoscale.CreateInstanceIntent(ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.Id, TemplateID: tplA.Id, Name: "inst-idle", Pool: "default", RequestID: "r-i", Spot: true,
+	})
+	e.must(err)
+	diskIdle, err := e.autoscale.CreateCacheDiskForInstance(ctx, autoscale.CreateCacheDiskInput{
+		ProviderID: prov.Id, TemplateID: tplA.Id, InstanceID: instIdle.ID, Name: "kiln-cache-idle", SizeGB: 60, DiskType: "pd-balanced",
+	})
+	e.must(err)
+	e.must(e.autoscale.ConfirmCacheDiskAttached(ctx, diskIdle.ID, "us-central1-a", "ref-idle"))
+	_, err = e.autoscale.FinalizeTerminatedInstance(ctx, instIdle.ID, "idle", time.Now())
+	e.must(err)
+
+	// 4. deleted 盘归属 tpl-b
+	instDel, _, _, err := e.autoscale.CreateInstanceIntent(ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: prov.Id, TemplateID: tplB.Id, Name: "inst-del", Pool: "default", RequestID: "r-d", Spot: true,
+	})
+	e.must(err)
+	diskDel, err := e.autoscale.CreateCacheDiskForInstance(ctx, autoscale.CreateCacheDiskInput{
+		ProviderID: prov.Id, TemplateID: tplB.Id, InstanceID: instDel.ID, Name: "kiln-cache-deleted", SizeGB: 60, DiskType: "pd-balanced",
+	})
+	e.must(err)
+	e.must(e.autoscale.ConfirmCacheDiskAttached(ctx, diskDel.ID, "us-central1-a", "ref-del"))
+	_, err = e.autoscale.FinalizeTerminatedInstance(ctx, instDel.ID, "idle", time.Now())
+	e.must(err)
+	e.must(e.autoscale.MarkCacheDiskDeleted(ctx, diskDel.ID, "过期清理", time.Now()))
+
+	// CloudInstance 携带 cache_disk_id 与 cache_disk_name
+	instResp, err := cl.ListCloudInstances(ctx, req(&apiv1.ListCloudInstancesRequest{ActiveOnly: true}))
+	e.must(err)
+	byInstName := map[string]*apiv1.CloudInstance{}
+	for _, i := range instResp.Msg.Instances {
+		byInstName[i.Name] = i
+	}
+	if got := byInstName["inst-attached"]; got == nil || got.CacheDiskId != diskAttached.ID || got.CacheDiskName != "kiln-cache-attached" {
+		t.Fatalf("CloudInstance 未补全缓存盘字段：%v", got)
+	}
+
+	// ListCloudCacheDisks：默认不含终态，补齐 Provider/Template/AttachedInstanceName
+	activeDisks, err := cl.ListCloudCacheDisks(ctx, req(&apiv1.ListCloudCacheDisksRequest{}))
+	e.must(err)
+	if len(activeDisks.Msg.Disks) != 3 {
+		t.Fatalf("默认应返回 3 块非终态盘，实际 %d：%v", len(activeDisks.Msg.Disks), activeDisks.Msg.Disks)
+	}
+	byDiskName := map[string]*apiv1.CloudCacheDisk{}
+	for _, d := range activeDisks.Msg.Disks {
+		byDiskName[d.Name] = d
+	}
+	att := byDiskName["kiln-cache-attached"]
+	if att == nil || att.ProviderName != "gcp-disks" || att.ProviderKind != "gcp" || att.TemplateName != "tpl-a" ||
+		att.AttachedInstanceId != instAttached.ID || att.AttachedInstanceName != "inst-attached" || att.Zone != "us-central1-a" || att.ProviderRef != "ref-attached" {
+		t.Fatalf("attached 盘字段补全异常：%v", att)
+	}
+	if cr := byDiskName["kiln-cache-creating"]; cr == nil || cr.AttachedInstanceName != "inst-creating" {
+		t.Fatalf("creating 盘绑定实例名异常：%v", cr)
+	}
+
+	// include_terminal=true 与按 template 筛选
+	allDisks, err := cl.ListCloudCacheDisks(ctx, req(&apiv1.ListCloudCacheDisksRequest{IncludeTerminal: true}))
+	e.must(err)
+	if len(allDisks.Msg.Disks) != 4 {
+		t.Fatalf("include_terminal=true 应返回 4 块盘，实际 %d", len(allDisks.Msg.Disks))
+	}
+	tplBActive, err := cl.ListCloudCacheDisks(ctx, req(&apiv1.ListCloudCacheDisksRequest{Template: "tpl-b"}))
+	e.must(err)
+	if len(tplBActive.Msg.Disks) != 0 {
+		t.Fatalf("tpl-b 不应有非终态盘：%v", tplBActive.Msg.Disks)
+	}
+	tplBAll, err := cl.ListCloudCacheDisks(ctx, req(&apiv1.ListCloudCacheDisksRequest{Template: "tpl-b", IncludeTerminal: true}))
+	e.must(err)
+	if len(tplBAll.Msg.Disks) != 1 || tplBAll.Msg.Disks[0].Name != "kiln-cache-deleted" || tplBAll.Msg.Disks[0].DeletedAt == 0 {
+		t.Fatalf("tpl-b 含终态盘筛选异常：%v", tplBAll.Msg.Disks)
+	}
+	_, err = cl.ListCloudCacheDisks(ctx, req(&apiv1.ListCloudCacheDisksRequest{Template: "no-such-tpl"}))
+	wantCode(t, "按不存在模板筛选", err, connect.CodeNotFound)
+
+	// DeleteCloudCacheDisk 拒绝校验
+	_, err = cl.DeleteCloudCacheDisk(ctx, req(&apiv1.DeleteCloudCacheDiskRequest{Name: "   "}))
+	wantCode(t, "空盘名", err, connect.CodeInvalidArgument)
+	_, err = cl.DeleteCloudCacheDisk(ctx, req(&apiv1.DeleteCloudCacheDiskRequest{Name: "kiln-cache-missing"}))
+	wantCode(t, "不存在的盘", err, connect.CodeNotFound)
+
+	_, err = cl.DeleteCloudCacheDisk(ctx, req(&apiv1.DeleteCloudCacheDiskRequest{Name: "kiln-cache-creating"}))
+	wantCode(t, "creating 盘禁止删除", err, connect.CodeFailedPrecondition)
+	if !strings.Contains(err.Error(), "kiln cloud instance terminate inst-creating") {
+		t.Fatalf("creating 盘拒绝提示缺少实例终止命令：%v", err)
+	}
+
+	_, err = cl.DeleteCloudCacheDisk(ctx, req(&apiv1.DeleteCloudCacheDiskRequest{Name: "kiln-cache-attached"}))
+	wantCode(t, "attached 盘禁止删除", err, connect.CodeFailedPrecondition)
+	if !strings.Contains(err.Error(), "kiln cloud instance terminate inst-attached") {
+		t.Fatalf("attached 盘拒绝提示缺少实例终止命令：%v", err)
+	}
+
+	_, err = cl.DeleteCloudCacheDisk(ctx, req(&apiv1.DeleteCloudCacheDiskRequest{Name: "kiln-cache-deleted"}))
+	wantCode(t, "deleted 终态盘拒绝删除", err, connect.CodeFailedPrecondition)
+
+	// DeleteCloudCacheDisk 正常删除 idle 盘 + 唤醒 hub + 写审计日志 + 幂等 deleting
+	ch := e.hub.JobsChanged()
+	delResp, err := cl.DeleteCloudCacheDisk(ctx, req(&apiv1.DeleteCloudCacheDiskRequest{Name: "kiln-cache-idle"}))
+	e.must(err)
+	if delResp.Msg.Disk.State != string(autoscale.CacheDiskDeleting) || delResp.Msg.Disk.LastError != manualCacheDiskDeleteReason {
+		t.Fatalf("DeleteCloudCacheDisk 返回异常：%v", delResp.Msg.Disk)
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("DeleteCloudCacheDisk 未唤醒 hub.All()")
+	}
+	if n := e.count(`SELECT count(*) FROM audit_log WHERE action='cloud.cache_disk.delete' AND detail->>'name'='kiln-cache-idle'`); n != 1 {
+		t.Fatalf("缺少 cloud.cache_disk.delete 审计记录，count=%d", n)
+	}
+
+	// 对已处于 deleting 的盘再次调用幂等成功
+	ch2 := e.hub.JobsChanged()
+	delAgain, err := cl.DeleteCloudCacheDisk(ctx, req(&apiv1.DeleteCloudCacheDiskRequest{Name: "kiln-cache-idle"}))
+	e.must(err)
+	if delAgain.Msg.Disk.State != string(autoscale.CacheDiskDeleting) {
+		t.Fatalf("幂等删除 deleting 盘异常：%v", delAgain.Msg.Disk)
+	}
+	select {
+	case <-ch2:
+	default:
+		t.Fatal("幂等删除 deleting 盘未唤醒 hub.All()")
+	}
+}
+
+func TestRPC_AutoscaleTestProviderCacheDiskDiagnostic(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	created, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-diag", Kind: "gcp", ProjectId: "proj-diag", CredentialsJson: []byte(`{"type":"service_account"}`),
+	}))
+	e.must(err)
+	provID := created.Msg.Provider.Id
+
+	tplResp, err := cl.CreateCloudTemplate(ctx, req(&apiv1.CreateCloudTemplateRequest{
+		ProviderId:  provID,
+		Name:        "tpl-diag",
+		Platforms:   []string{"linux/amd64"},
+		Executors:   []string{"host"},
+		Cpu:         4,
+		MemoryBytes: 8 << 30,
+		MachineType: "e2-standard-4",
+		Image:       "img",
+		Zones:       []string{"us-central1-a"},
+	}))
+	e.must(err)
+
+	// 无模板开启缓存盘时，compute.disks.list 无权保持 unverified 且不误报红
+	e.fakeCloud.Provider().SetFailListDisks(&cloud.CloudError{Kind: cloud.ErrAuth, Message: "403 forbidden"})
+	noCacheRes, err := cl.TestCloudProvider(ctx, req(&apiv1.TestCloudProviderRequest{Id: provID}))
+	e.must(err)
+	if !noCacheRes.Msg.Report.Ok || noCacheRes.Msg.Provider.LastError != "" {
+		t.Fatalf("未启用缓存盘模板时不应误报红：%v", noCacheRes.Msg)
+	}
+	var foundUnverified bool
+	for _, c := range noCacheRes.Msg.Report.Checks {
+		if c.Name == "compute.disks.list" && c.Status == string(cloud.CheckStatusUnverified) {
+			foundUnverified = true
+		}
+	}
+	if !foundUnverified {
+		t.Fatalf("未启用缓存盘时 compute.disks.list 应保持 unverified：%v", noCacheRes.Msg.Report.Checks)
+	}
+
+	// 开启缓存盘模板后，compute.disks.list 必须升级为 failed 并给出最小权限补充提示
+	_, err = cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		Id:               tplResp.Msg.Template.Id,
+		CacheDiskEnabled: new(true),
+	}))
+	e.must(err)
+
+	withCacheRes, err := cl.TestCloudProvider(ctx, req(&apiv1.TestCloudProviderRequest{Id: provID}))
+	e.must(err)
+	if withCacheRes.Msg.Report.Ok || !strings.Contains(withCacheRes.Msg.Report.ErrorMessage, "compute.disks.list") ||
+		!strings.Contains(withCacheRes.Msg.Report.ErrorMessage, "gcloud iam roles update") ||
+		!strings.Contains(withCacheRes.Msg.Report.ErrorMessage, "proj-diag") {
+		t.Fatalf("启用缓存盘模板后应报红并给出补权限提示：%v", withCacheRes.Msg.Report)
+	}
+	if slices.Contains(withCacheRes.Msg.Report.Unverified, "compute.disks.list") {
+		t.Fatalf("升级为 failed 后不应留在 unverified：%v", withCacheRes.Msg.Report.Unverified)
+	}
+	var foundFailed bool
+	for _, c := range withCacheRes.Msg.Report.Checks {
+		if c.Name == "compute.disks.list" && c.Status == string(cloud.CheckStatusFailed) && strings.Contains(c.Message, "compute.disks.list") {
+			foundFailed = true
+		}
+	}
+	if !foundFailed {
+		t.Fatalf("compute.disks.list 检查项应为 failed：%v", withCacheRes.Msg.Report.Checks)
+	}
+
+	// 补齐权限后恢复通过
+	e.fakeCloud.Provider().SetFailListDisks(nil)
+	okRes, err := cl.TestCloudProvider(ctx, req(&apiv1.TestCloudProviderRequest{Id: provID}))
+	e.must(err)
+	if !okRes.Msg.Report.Ok || okRes.Msg.Provider.LastError != "" {
+		t.Fatalf("补齐权限后应通过：%v", okRes.Msg)
+	}
+}
+
+func TestRPC_AutoscaleTemplateProviderChangeGuard(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	provA, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-mig-a", Kind: "gcp", ProjectId: "proj-a", CredentialsJson: []byte(`{"type":"service_account"}`),
+	}))
+	e.must(err)
+	provB, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-mig-b", Kind: "gcp", ProjectId: "proj-b", CredentialsJson: []byte(`{"type":"service_account"}`),
+	}))
+	e.must(err)
+
+	tplResp, err := cl.CreateCloudTemplate(ctx, req(&apiv1.CreateCloudTemplateRequest{
+		ProviderId:       provA.Msg.Provider.Id,
+		Name:             "tpl-mig",
+		Platforms:        []string{"linux/amd64"},
+		Executors:        []string{"host"},
+		Cpu:              4,
+		MemoryBytes:      8 << 30,
+		MachineType:      "e2-standard-4",
+		Image:            "img",
+		Zones:            []string{"us-central1-a"},
+		CacheDiskEnabled: true,
+		CacheDiskSizeGb:  new(int32(80)),
+	}))
+	e.must(err)
+	tpl := tplResp.Msg.Template
+
+	// 1. 存在活跃实例时禁止切换 provider_id，但允许更新非归属字段
+	inst, _, _, err := e.autoscale.CreateInstanceIntent(ctx, autoscale.CreateInstanceIntentInput{
+		ProviderID: provA.Msg.Provider.Id, TemplateID: tpl.Id, Name: "kiln-mig-vm", Pool: "default", RequestID: "req-mig", Spot: true,
+	})
+	e.must(err)
+	disk, err := e.autoscale.CreateCacheDiskForInstance(ctx, autoscale.CreateCacheDiskInput{
+		ProviderID: provA.Msg.Provider.Id, TemplateID: tpl.Id, InstanceID: inst.ID, Name: "kiln-cache-mig-1", SizeGB: 80, DiskType: "pd-balanced",
+	})
+	e.must(err)
+	e.must(e.autoscale.ConfirmCacheDiskAttached(ctx, disk.ID, "us-central1-a", "projects/proj-a/zones/us-central1-a/disks/kiln-cache-mig-1"))
+
+	_, err = cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		Id:         tpl.Id,
+		ProviderId: new(provB.Msg.Provider.Id),
+	}))
+	wantCode(t, "活跃实例阻止模板切换云账号", err, connect.CodeFailedPrecondition)
+	if !strings.Contains(err.Error(), "活跃弹性实例") {
+		t.Fatalf("报错缺少活跃实例提示：%v", err)
+	}
+
+	updNoMove, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		Id:           tpl.Id,
+		MaxInstances: new(int32(4)),
+	}))
+	e.must(err)
+	if updNoMove.Msg.Template.MaxInstances != 4 || updNoMove.Msg.Template.ProviderId != provA.Msg.Provider.Id {
+		t.Fatalf("不改 provider_id 时应允许更新模板：%v", updNoMove.Msg.Template)
+	}
+
+	// 2. 实例终态后仅剩 idle 缓存盘，仍禁止切换 provider_id（含按 provider_name 切换），但允许更新其他字段
+	_, err = e.autoscale.FinalizeTerminatedInstance(ctx, inst.ID, "idle", time.Now())
+	e.must(err)
+
+	_, err = cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:   "tpl-mig",
+		ProviderName: new("gcp-mig-b"),
+	}))
+	wantCode(t, "idle 缓存盘阻止模板切换云账号", err, connect.CodeFailedPrecondition)
+	if !strings.Contains(err.Error(), "kiln cloud disk list --template tpl-mig") || !strings.Contains(err.Error(), "kiln cloud disk delete") {
+		t.Fatalf("报错缺少缓存盘清理引导提示：%v", err)
+	}
+
+	updSize, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:      "tpl-mig",
+		CacheDiskSizeGb: new(int32(100)),
+	}))
+	e.must(err)
+	if updSize.Msg.Template.CacheDiskSizeGb != 100 || updSize.Msg.Template.ProviderId != provA.Msg.Provider.Id {
+		t.Fatalf("存在 idle 盘但不改 provider_id 应允许更新模板：%v", updSize.Msg.Template)
+	}
+
+	// 3. deleting 状态仍为非终态，继续拦截；进入 deleted 终态后放行切换云账号
+	e.must(e.autoscale.MarkCacheDiskDeleting(ctx, disk.ID, "清理中"))
+	_, err = cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		Id:         tpl.Id,
+		ProviderId: new(provB.Msg.Provider.Id),
+	}))
+	wantCode(t, "deleting 缓存盘仍阻止模板切换云账号", err, connect.CodeFailedPrecondition)
+
+	e.must(e.autoscale.MarkCacheDiskDeleted(ctx, disk.ID, "已删除", time.Now()))
+	moved, err := cl.UpdateCloudTemplate(ctx, req(&apiv1.UpdateCloudTemplateRequest{
+		TargetName:   "tpl-mig",
+		ProviderName: new("gcp-mig-b"),
+	}))
+	e.must(err)
+	if moved.Msg.Template.ProviderId != provB.Msg.Provider.Id || moved.Msg.Template.ProviderName != "gcp-mig-b" {
+		t.Fatalf("清理缓存盘后应允许模板切换云账号：%v", moved.Msg.Template)
+	}
+}

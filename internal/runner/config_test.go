@@ -164,3 +164,67 @@ fallback_to_official = true
 		t.Errorf("错误暴露了密码：%v", err)
 	}
 }
+
+func TestLoadConfigCacheDirPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	envCache := filepath.Join(t.TempDir(), "env-cache")
+	tomlCache := filepath.Join(t.TempDir(), "toml-cache")
+
+	// 默认：无 config.toml 与无 KILN_CACHE_DIR 时回退到 Dir
+	t.Setenv(CacheDirEnv, "")
+	c, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.cacheDir() != dir || !c.sameCacheDir() || c.EffectiveCacheDir() != dir {
+		t.Fatalf("默认 cacheDir = %q，期望 %q", c.cacheDir(), dir)
+	}
+
+	// 仅设置 KILN_CACHE_DIR：生效且 Save 不把环境变量写进 config.toml
+	t.Setenv(CacheDirEnv, envCache)
+	c, err = LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.cacheDir() != envCache || c.sameCacheDir() || c.CacheDir != "" {
+		t.Fatalf("环境变量 cacheDir = %q (CacheDir=%q)，期望 %q", c.cacheDir(), c.CacheDir, envCache)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "cache_dir") {
+		t.Errorf("仅由环境变量指定时 Save 不应写出 cache_dir：\n%s", raw)
+	}
+
+	// config.toml 的 cache_dir 优先于 KILN_CACHE_DIR，且 Save 往返保持
+	mustWrite(t, filepath.Join(dir, "config.toml"), "cache_dir = "+`"`+filepath.ToSlash(tomlCache)+`"`+"\n")
+	c, err = LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.cacheDir() != tomlCache || c.CacheDir != tomlCache {
+		t.Fatalf("config.toml 应优先于环境变量：cacheDir = %q，期望 %q", c.cacheDir(), tomlCache)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.CacheDir != tomlCache || reloaded.cacheDir() != tomlCache {
+		t.Errorf("Save 往返后 cacheDir = %q，期望 %q", reloaded.cacheDir(), tomlCache)
+	}
+
+	// cache_dir 指向普通文件时报错
+	notDir := filepath.Join(t.TempDir(), "not-a-dir")
+	mustWrite(t, notDir, "x")
+	t.Setenv(CacheDirEnv, notDir)
+	if _, err := LoadConfig(t.TempDir()); err == nil || !strings.Contains(err.Error(), "cache_dir") {
+		t.Errorf("cache_dir 为普通文件时应报错，实际 %v", err)
+	}
+}

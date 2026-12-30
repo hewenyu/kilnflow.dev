@@ -139,3 +139,31 @@ func TestRemoverFallsBackToCleanupContainer(t *testing.T) {
 		t.Errorf("docker 调用 = %q\n期望 %q", got, want)
 	}
 }
+
+// 缓存目录独立时：remover 允许删缓存目录的缓存子目录与数据目录的 work/logs，但拒绝删系统盘的预装 rt/。
+func TestRemoverSplitCacheDir(t *testing.T) {
+	t.Parallel()
+	cfg := &Config{Dir: t.TempDir(), CacheDir: t.TempDir()}
+	rm := newRemover(cfg, "", 0)
+
+	cacheItem := cfg.cachePath(rtDirName, "cached-rt")
+	preinstalled := cfg.path(rtDirName, "golden-rt")
+	workItem := cfg.path(workDirName, "12")
+	cacheWork := cfg.cachePath(workDirName, "12")
+	for _, p := range []string{cacheItem, preinstalled, workItem, cacheWork} {
+		mustWrite(t, filepath.Join(p, "f"), "abc")
+	}
+
+	if _, err := rm.remove(t.Context(), preinstalled); err == nil || !exists(preinstalled) {
+		t.Fatalf("应拒绝删除系统盘预装 runtime：%v", err)
+	}
+	if _, err := rm.remove(t.Context(), cacheWork); err == nil || !exists(cacheWork) {
+		t.Fatalf("应拒绝删除缓存盘上的非白名单 work 目录：%v", err)
+	}
+	if n, err := rm.remove(t.Context(), cacheItem); err != nil || n != 3 || exists(cacheItem) {
+		t.Fatalf("应允许删除缓存盘上的 rt：%d, %v", n, err)
+	}
+	if n, err := rm.remove(t.Context(), workItem); err != nil || n != 3 || exists(workItem) {
+		t.Fatalf("应允许删除数据目录上的 work：%d, %v", n, err)
+	}
+}

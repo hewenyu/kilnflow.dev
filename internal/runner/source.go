@@ -196,7 +196,7 @@ func (r *Runner) fetchSourceWithRepos(ctx context.Context, src *runnerv1.Source,
 	mu := r.repoLock(src.RepoId)
 	mu.Lock()
 	defer mu.Unlock()
-	mirror := r.cfg.path(gitDirName, strconv.FormatInt(src.RepoId, 10)+".git")
+	mirror := r.cfg.cachePath(gitDirName, strconv.FormatInt(src.RepoId, 10)+".git")
 	if err := ensureBareMirror(ctx, mirror); err != nil {
 		return err
 	}
