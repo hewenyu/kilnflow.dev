@@ -620,3 +620,45 @@ func TestBuildReplayDurationEstimatesFourLevels(t *testing.T) {
 		t.Fatalf("Level 4 默认兜底 = %s，期望 %s", got, defaultEstimatedJobDuration)
 	}
 }
+
+func TestSimulateReplay_SerialReuseClearedWhenLaterLaunched(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 30, 14, 0, 0, 0, time.UTC)
+
+	t4c := linuxTemplate(1, 1, "linux-4c8g", 4, 8, 1, false, 0.12)
+	t4c.MaxInstances = 2
+	t4c.EstimatedBoot = 60 * time.Second
+	t4c.QueueGrace = 0
+
+	// 常驻 4C8G 在 t=0 接下 240s 的 job 1：
+	// - t=150s：job 2 (240s) 到达，常驻机剩余 90s，单开仅省 30s < 60s → job 2 进入 SerialReuseJobIDs；
+	// - t=160s：job 3 (240s) 到达，批次尾长变长触发以 job 2 为锚点拉起新机（act.JobIDs=[2]），job 2 必须从 serialReusedJobs 剔除；
+	// 最终仅 job 3 计入 SerialReuses（等于 1，而非把 job 2 重复计为 2）。
+	req := testReq("linux/amd64", workflow.ExecutorOCI, 4, 8)
+	jobs := []ReplayJob{
+		{ID: 1, RepoID: 1, RunID: 1, Workflow: "ci.yml", JobName: "build", QueuedAt: base, Duration: 240 * time.Second, Req: req},
+		{ID: 2, RepoID: 1, RunID: 2, Workflow: "ci.yml", JobName: "build", QueuedAt: base.Add(150 * time.Second), Duration: 240 * time.Second, Req: req},
+		{ID: 3, RepoID: 1, RunID: 3, Workflow: "ci.yml", JobName: "build", QueuedAt: base.Add(160 * time.Second), Duration: 240 * time.Second, Req: req},
+	}
+
+	rep := SimulateReplay(ReplayInput{
+		WindowStart:        base,
+		WindowEnd:          base.Add(time.Hour),
+		Providers:          []ProviderSnapshot{gcpProvider(1, true, 2)},
+		Templates:          []TemplateSnapshot{t4c},
+		PermanentRunners:   []RunnerSnapshot{linuxPerm(10, 4, 8, 1)},
+		Jobs:               jobs,
+		Scenarios:          []ReplayScenario{{Policy: ScalePolicyBalanced, FastIdleSeconds: 60}},
+		GlobalMaxInstances: 2,
+	})
+	res := rep.Results[0]
+	if res.UncoveredJobs != 0 {
+		t.Fatalf("期望零未覆盖任务，实际 %d", res.UncoveredJobs)
+	}
+	if res.Launches != 1 {
+		t.Fatalf("期望拉起 1 台并行机，实际 Launches=%d", res.Launches)
+	}
+	if res.SerialReuses != 1 {
+		t.Fatalf("job 2 后续触发扩容后应从串行复用集合剔除，仅余 job 3 计为 SerialReuses=1，实际 %d", res.SerialReuses)
+	}
+}

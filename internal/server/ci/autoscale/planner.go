@@ -119,17 +119,21 @@ func (t TemplateSnapshot) effectiveSpotPreemptRate() float64 {
 	return min(t.SpotPreemptRate, maxSpotPreemptRate)
 }
 
-func (t TemplateSnapshot) spotRetryOverhead(bootDur, execDur time.Duration) (retryTime time.Duration, retryCostUSD float64) {
-	p := t.effectiveSpotPreemptRate()
-	if p <= 0 {
+func computeSpotRetryOverhead(spec InstanceCostSpec, preemptRate float64, bootDur, execDur time.Duration) (retryTime time.Duration, retryCostUSD float64) {
+	if preemptRate <= 0 || execDur <= 0 {
 		return 0, 0
 	}
+	p := min(preemptRate, maxSpotPreemptRate)
 	expectedRetries := p / (1.0 - p)
 	wastedPerAttempt := bootDur + execDur/2
 	retryTime = time.Duration(expectedRetries * float64(wastedPerAttempt))
 	wastedSec := int64(math.Ceil(wastedPerAttempt.Seconds()))
-	retryCostUSD = expectedRetries * EstimateInstanceCost(t.costSpec(), wastedSec).TotalUSD
+	retryCostUSD = expectedRetries * EstimateInstanceCost(spec, wastedSec).TotalUSD
 	return retryTime, retryCostUSD
+}
+
+func (t TemplateSnapshot) spotRetryOverhead(bootDur, execDur time.Duration) (retryTime time.Duration, retryCostUSD float64) {
+	return computeSpotRetryOverhead(t.costSpec(), t.effectiveSpotPreemptRate(), bootDur, execDur)
 }
 
 func (t TemplateSnapshot) coldCacheDiskIncrementalCost() float64 {
@@ -280,6 +284,7 @@ type PlanOutput struct {
 	JobReasons               map[int64]string
 	UncoveredJobs            int
 	SerialReuseCount         int
+	SerialReuseJobIDs        []int64
 	ParallelLaunchCount      int
 	TotalIncrementalCostUSD  float64
 	TotalSavedSeconds        float64
@@ -299,7 +304,14 @@ type unmetJob struct {
 }
 
 type virtualNode struct {
-	runner *scheduler.NativeRunner
+	runner      *scheduler.NativeRunner
+	machineSpec string
+}
+
+type onlinePlacement struct {
+	maxDuration time.Duration
+	runIDs      map[int64]bool
+	placed      int
 }
 
 type planState struct {
@@ -334,6 +346,7 @@ type timelineRunner struct {
 	firstWaveRunner  *scheduler.NativeRunner
 	firstWaveReadyAt time.Duration
 	availableAt      time.Duration
+	bootDuration     time.Duration
 	machineSpec      string
 	costSpec         *InstanceCostSpec
 	baseRuntimeSec   int64
@@ -352,6 +365,19 @@ func (tr *timelineRunner) addRunID(runID int64) {
 	tr.runIDs[runID] = true
 }
 
+func (tr *timelineRunner) spotRetryOverhead(execDur time.Duration) (time.Duration, float64) {
+	if tr.costSpec == nil {
+		return 0, 0
+	}
+	return computeSpotRetryOverhead(*tr.costSpec, tr.spotPreemptRate, tr.bootDuration, execDur)
+}
+
+func (tr *timelineRunner) expectedExecTime(job PendingJob) time.Duration {
+	dur := job.estimateDurationFor(tr.machineSpec)
+	retryTime, _ := tr.spotRetryOverhead(dur)
+	return dur + retryTime
+}
+
 func (tr *timelineRunner) marginalCostUSD(addedExec time.Duration) float64 {
 	if tr.costSpec == nil || addedExec <= 0 {
 		return 0
@@ -362,7 +388,8 @@ func (tr *timelineRunner) marginalCostUSD(addedExec time.Duration) float64 {
 	}
 	before := EstimateInstanceCost(*tr.costSpec, tr.baseRuntimeSec).TotalUSD
 	after := EstimateInstanceCost(*tr.costSpec, tr.baseRuntimeSec+addedSec).TotalUSD
-	return max(after-before, 0)
+	_, retryCost := tr.spotRetryOverhead(addedExec)
+	return max(after-before, 0) + retryCost
 }
 
 type candidatePlan struct {
@@ -415,7 +442,8 @@ func Plan(in PlanInput) PlanOutput {
 		tplByID[t.ID] = t
 	}
 	state := newPlanState(in)
-	onlineFleet, emptyPermanents := buildOnlineFleet(in.Runners)
+	onlineFleet, emptyPermanents := buildOnlineFleet(in.Runners, tplByID)
+	placedByRunner := map[int64]*onlinePlacement{}
 
 	var unmet []unmetJob
 	for _, j := range jobs {
@@ -423,8 +451,23 @@ func Plan(in PlanInput) PlanOutput {
 			out.JobReasons[j.ID] = why
 			continue
 		}
-		if placeInVirtualFleet(onlineFleet, j.Req) {
+		if node := placeInVirtualFleet(onlineFleet, j.Req); node != nil {
 			recordConcurrency(j, state.repoRunning, state.matrixRunning)
+			pl := placedByRunner[node.runner.ID]
+			if pl == nil {
+				pl = &onlinePlacement{}
+				placedByRunner[node.runner.ID] = pl
+			}
+			pl.placed++
+			if dur := j.estimateDurationFor(node.machineSpec); dur > pl.maxDuration {
+				pl.maxDuration = dur
+			}
+			if j.RunID > 0 {
+				if pl.runIDs == nil {
+					pl.runIDs = map[int64]bool{}
+				}
+				pl.runIDs[j.RunID] = true
+			}
 			continue
 		}
 		gap := gapOverflow
@@ -439,7 +482,7 @@ func Plan(in PlanInput) PlanOutput {
 
 	starvationThreshold := computeStarvationThreshold(in.Templates, state.profile)
 	sortUnmetBase(unmet, in.Now, starvationThreshold)
-	timelinePool := buildTimelinePool(in.Runners, in.RunningJobs, in.InFlightInstances, tplByID, in.Now)
+	timelinePool := buildTimelinePool(in.Runners, in.RunningJobs, placedByRunner, in.InFlightInstances, tplByID, in.Now)
 
 	covered := make([]bool, len(unmet))
 	actionIdx := map[actionKey]int{}
@@ -484,11 +527,12 @@ func Plan(in PlanInput) PlanOutput {
 		}
 
 		if !ok {
+			assignSerialOnTimeline(compat, u.job)
 			if stage == stageGraceWait {
 				out.JobReasons[u.job.ID] = reason
 			} else {
-				assignSerialOnTimeline(compat, u.job)
 				out.SerialReuseCount++
+				out.SerialReuseJobIDs = append(out.SerialReuseJobIDs, u.job.ID)
 				out.JobReasons[u.job.ID] = reason + "，排入已有兼容机串行复用"
 			}
 			covered[idx] = true
@@ -499,6 +543,7 @@ func Plan(in PlanInput) PlanOutput {
 		if !eval.allow {
 			assignSerialOnTimeline(compat, u.job)
 			out.SerialReuseCount++
+			out.SerialReuseJobIDs = append(out.SerialReuseJobIDs, u.job.ID)
 			out.JobReasons[u.job.ID] = eval.reason
 			covered[idx] = true
 			continue
@@ -556,6 +601,7 @@ func launchCandidate(
 		kind:            timelinePlanned,
 		emptyRunner:     templateRunner(cand.tpl),
 		availableAt:     totalFinish,
+		bootDuration:    cand.bootDuration,
 		machineSpec:     cand.tpl.effectiveMachineSpec(),
 		costSpec:        &spec,
 		baseRuntimeSec:  baseRuntimeSec,
@@ -847,7 +893,7 @@ func unmetMoreUrgent(a unmetJob, aStarved bool, aAvail int, b unmetJob, bStarved
 	return compareJobTimeAndID(a.job, b.job) < 0
 }
 
-func buildOnlineFleet(runners []RunnerSnapshot) (fleet []*virtualNode, emptyPermanents []*scheduler.NativeRunner) {
+func buildOnlineFleet(runners []RunnerSnapshot, tplByID map[int64]TemplateSnapshot) (fleet []*virtualNode, emptyPermanents []*scheduler.NativeRunner) {
 	for _, r := range runners {
 		if !r.Online || r.Drain {
 			continue
@@ -859,6 +905,12 @@ func buildOnlineFleet(runners []RunnerSnapshot) (fleet []*virtualNode, emptyPerm
 		used := maps.Clone(r.Used)
 		if used == nil {
 			used = map[string]store.Resources{}
+		}
+		machineSpec := strings.TrimSpace(r.MachineSpec)
+		if machineSpec == "" && r.TemplateID > 0 {
+			if tpl, ok := tplByID[r.TemplateID]; ok {
+				machineSpec = tpl.effectiveMachineSpec()
+			}
 		}
 		nr := &scheduler.NativeRunner{
 			ID:         r.ID,
@@ -875,7 +927,7 @@ func buildOnlineFleet(runners []RunnerSnapshot) (fleet []*virtualNode, emptyPerm
 			Running:    r.Running,
 			Exclusive:  r.Exclusive,
 		}
-		fleet = append(fleet, &virtualNode{runner: nr})
+		fleet = append(fleet, &virtualNode{runner: nr, machineSpec: machineSpec})
 		if !r.Ephemeral {
 			emptyPermanents = append(emptyPermanents, &scheduler.NativeRunner{
 				ID:        r.ID,
@@ -895,7 +947,23 @@ func buildOnlineFleet(runners []RunnerSnapshot) (fleet []*virtualNode, emptyPerm
 func buildTimelinePool(
 	runners []RunnerSnapshot,
 	runningJobs []RunningJobEstimate,
+	placedByRunner map[int64]*onlinePlacement,
 	inFlight []InstanceSnapshot,
+	tplByID map[int64]TemplateSnapshot,
+	now time.Time,
+) []*timelineRunner {
+	pool := buildOnlineTimelineRunners(runners, runningJobs, placedByRunner, tplByID, now)
+	pool = append(pool, buildInFlightTimelineRunners(inFlight, tplByID, now)...)
+	slices.SortFunc(pool, func(a, b *timelineRunner) int {
+		return cmp.Compare(a.key, b.key)
+	})
+	return pool
+}
+
+func buildOnlineTimelineRunners(
+	runners []RunnerSnapshot,
+	runningJobs []RunningJobEstimate,
+	placedByRunner map[int64]*onlinePlacement,
 	tplByID map[int64]TemplateSnapshot,
 	now time.Time,
 ) []*timelineRunner {
@@ -918,38 +986,78 @@ func buildTimelinePool(
 
 	var pool []*timelineRunner
 	for _, r := range runners {
-		if !r.Online || r.Drain || r.Running <= 0 || !hasEst[r.ID] {
+		pl := placedByRunner[r.ID]
+		if !r.Online || r.Drain || (r.Running <= 0 && (pl == nil || pl.placed == 0)) {
 			continue
 		}
-		rem := remByRunner[r.ID]
+		avail := onlineRunnerAvailableAt(r, hasEst[r.ID], remByRunner[r.ID], pl)
+		runIDs := mergeRunIDs(runsByRunner[r.ID], pl)
 		tr := &timelineRunner{
 			key:         r.ID,
 			kind:        timelinePermanent,
 			emptyRunner: emptyRunnerFromSnapshot(r),
-			availableAt: rem,
+			availableAt: avail,
 			machineSpec: strings.TrimSpace(r.MachineSpec),
-			runIDs:      runsByRunner[r.ID],
+			runIDs:      runIDs,
 		}
 		if r.Ephemeral {
-			tr.kind = timelineOnlineEphemeral
-			if tpl, ok := tplByID[r.TemplateID]; ok {
-				spec := tpl.costSpec()
-				tr.costSpec = &spec
-				tr.fastIdle = tpl.FastIdleTimeout
-				tr.spotPreemptRate = tpl.effectiveSpotPreemptRate()
-				if tr.machineSpec == "" {
-					tr.machineSpec = tpl.effectiveMachineSpec()
-				}
-				var elapsed time.Duration
-				if !r.CreatedAt.IsZero() && !now.IsZero() && now.After(r.CreatedAt) {
-					elapsed = now.Sub(r.CreatedAt)
-				}
-				tr.baseRuntimeSec = int64(math.Ceil((elapsed + rem + tpl.FastIdleTimeout).Seconds()))
-			}
+			attachEphemeralTimelineCost(tr, r, tplByID, avail, now)
 		}
 		pool = append(pool, tr)
 	}
+	return pool
+}
 
+func onlineRunnerAvailableAt(r RunnerSnapshot, hasEst bool, estRem time.Duration, pl *onlinePlacement) time.Duration {
+	var avail time.Duration
+	if r.Running > 0 {
+		if hasEst {
+			avail = estRem
+		} else {
+			avail = defaultEstimatedJobDuration
+		}
+	}
+	if pl != nil && pl.placed > 0 {
+		avail = max(avail, pl.maxDuration)
+	}
+	return avail
+}
+
+func mergeRunIDs(base map[int64]bool, pl *onlinePlacement) map[int64]bool {
+	runIDs := maps.Clone(base)
+	if pl == nil || len(pl.runIDs) == 0 {
+		return runIDs
+	}
+	if runIDs == nil {
+		runIDs = make(map[int64]bool, len(pl.runIDs))
+	}
+	maps.Copy(runIDs, pl.runIDs)
+	return runIDs
+}
+
+func attachEphemeralTimelineCost(tr *timelineRunner, r RunnerSnapshot, tplByID map[int64]TemplateSnapshot, avail time.Duration, now time.Time) {
+	tr.kind = timelineOnlineEphemeral
+	tpl, ok := tplByID[r.TemplateID]
+	if !ok {
+		return
+	}
+	spec := tpl.costSpec()
+	tr.costSpec = &spec
+	tr.bootDuration = tpl.effectiveBoot()
+	tr.fastIdle = tpl.FastIdleTimeout
+	tr.spotPreemptRate = tpl.effectiveSpotPreemptRate()
+	if tr.machineSpec == "" {
+		tr.machineSpec = tpl.effectiveMachineSpec()
+	}
+	var elapsed time.Duration
+	if !r.CreatedAt.IsZero() && !now.IsZero() && now.After(r.CreatedAt) {
+		elapsed = now.Sub(r.CreatedAt)
+	}
+	tr.baseRuntimeSec = int64(math.Ceil((elapsed + avail + tpl.FastIdleTimeout).Seconds()))
+}
+
+func buildInFlightTimelineRunners(inFlight []InstanceSnapshot, tplByID map[int64]TemplateSnapshot, now time.Time) []*timelineRunner {
+	var pool []*timelineRunner
 	for _, inst := range inFlight {
 		if inst.State != "" && inst.State != InstanceCreating && inst.State != InstanceBooting {
 			continue
@@ -982,6 +1090,7 @@ func buildTimelinePool(
 			firstWaveRunner:  nr,
 			firstWaveReadyAt: readyIn,
 			availableAt:      readyIn,
+			bootDuration:     bootDur,
 			machineSpec:      tpl.effectiveMachineSpec(),
 			costSpec:         &spec,
 			baseRuntimeSec:   int64(math.Ceil((elapsed + readyIn + tpl.FastIdleTimeout).Seconds())),
@@ -989,10 +1098,6 @@ func buildTimelinePool(
 			spotPreemptRate:  tpl.effectiveSpotPreemptRate(),
 		})
 	}
-
-	slices.SortFunc(pool, func(a, b *timelineRunner) int {
-		return cmp.Compare(a.key, b.key)
-	})
 	return pool
 }
 
@@ -1058,7 +1163,7 @@ func assignSerialOnTimeline(compat []*timelineRunner, job PendingJob) *timelineR
 	var best *timelineRunner
 	var bestFinish time.Duration
 	for _, tr := range compat {
-		finish := tr.availableAt + job.estimateDurationFor(tr.machineSpec)
+		finish := tr.availableAt + tr.expectedExecTime(job)
 		if best == nil || finish < bestFinish || (finish == bestFinish && tr.key < best.key) {
 			best = tr
 			bestFinish = finish
@@ -1068,7 +1173,8 @@ func assignSerialOnTimeline(compat []*timelineRunner, job PendingJob) *timelineR
 		return nil
 	}
 	dur := job.estimateDurationFor(best.machineSpec)
-	best.availableAt += dur
+	retryTime, _ := best.spotRetryOverhead(dur)
+	best.availableAt += dur + retryTime
 	best.baseRuntimeSec += int64(math.Ceil(dur.Seconds()))
 	best.addRunID(job.RunID)
 	return best
@@ -1140,7 +1246,7 @@ func earliestFinishSlot(slots []simSlot, bj PendingJob, avoidSpot bool) (int, ti
 		if !canAcceptNow(tr.emptyRunner, bj.Req) {
 			continue
 		}
-		finish := slots[i].avail + bj.estimateDurationFor(tr.machineSpec)
+		finish := slots[i].avail + tr.expectedExecTime(bj)
 		if bestSlot < 0 || finish < bestFinish || (finish == bestFinish && tr.key < slots[bestSlot].tr.key) {
 			bestSlot = i
 			bestFinish = finish
@@ -1150,8 +1256,10 @@ func earliestFinishSlot(slots []simSlot, bj PendingJob, avoidSpot bool) (int, ti
 }
 
 func assignToSimSlot(slots []simSlot, idx int, bj PendingJob) {
-	dur := bj.estimateDurationFor(slots[idx].tr.machineSpec)
-	slots[idx].avail += dur
+	tr := slots[idx].tr
+	dur := bj.estimateDurationFor(tr.machineSpec)
+	retryTime, _ := tr.spotRetryOverhead(dur)
+	slots[idx].avail += dur + retryTime
 	slots[idx].addedExec += dur
 	slots[idx].touched = true
 }
@@ -1331,7 +1439,7 @@ func canAcceptNow(nr *scheduler.NativeRunner, req scheduler.Requirements) bool {
 	return nr.AcceptsNow(req)
 }
 
-func placeInVirtualFleet(fleet []*virtualNode, req scheduler.Requirements) bool {
+func placeInVirtualFleet(fleet []*virtualNode, req scheduler.Requirements) *virtualNode {
 	var best *virtualNode
 	for _, node := range fleet {
 		if !canAcceptNow(node.runner, req) {
@@ -1342,10 +1450,10 @@ func placeInVirtualFleet(fleet []*virtualNode, req scheduler.Requirements) bool 
 		}
 	}
 	if best == nil {
-		return false
+		return nil
 	}
 	best.runner.Add(req)
-	return true
+	return best
 }
 
 func virtualBetter(a, b *virtualNode, req scheduler.Requirements) bool {

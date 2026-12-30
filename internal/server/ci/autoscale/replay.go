@@ -752,15 +752,16 @@ func (s *replaySim) scalePending(now time.Time) {
 		return
 	}
 	planOut := Plan(s.buildPlanInput(now))
-	for jobID, reason := range planOut.JobReasons {
-		if strings.Contains(reason, "复用") {
-			s.serialReusedJobs[jobID] = true
-		}
+	for _, jobID := range planOut.SerialReuseJobIDs {
+		s.serialReusedJobs[jobID] = true
 	}
 	s.parallelLaunches += planOut.ParallelLaunchCount
 	s.incrementalCostUSD += planOut.TotalIncrementalCostUSD
 	s.estimatedSavedSeconds += planOut.TotalSavedSeconds
 	for _, act := range planOut.Actions {
+		for _, jobID := range act.JobIDs {
+			delete(s.serialReusedJobs, jobID)
+		}
 		tpl, ok := s.tplByID[act.TemplateID]
 		if !ok {
 			continue

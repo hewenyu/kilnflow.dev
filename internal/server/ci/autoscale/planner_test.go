@@ -1870,3 +1870,237 @@ func TestPlanSerialVsParallelIncrementalCostAndCriticalPath(t *testing.T) {
 		},
 	})
 }
+
+func TestPlanVerifierRegressions(t *testing.T) {
+	t.Parallel()
+	now := testNow()
+
+	t2c := linuxTemplate(1, 1, "linux-2c4g", 2, 4, 1, true, 0.06)
+	t2c.NominalCapacity = true
+	t2c.MaxInstances = 1
+	t2c.EstimatedBoot = 60 * time.Second
+	t2c.MinBillingSeconds = 60
+
+	t4c := linuxTemplate(2, 1, "linux-4c8g", 4, 8, 1, true, 0.12)
+	t4c.NominalCapacity = true
+	t4c.MaxInstances = 1
+	t4c.EstimatedBoot = 60 * time.Second
+	t4c.MinBillingSeconds = 60
+
+	idleEph4c := func(id int64) RunnerSnapshot {
+		return RunnerSnapshot{
+			ID:         id,
+			Name:       "eph-4c",
+			Pool:       store.DefaultPool,
+			Online:     true,
+			Ephemeral:  true,
+			Spot:       true,
+			TemplateID: t4c.ID,
+			CreatedAt:  now.Add(-2 * time.Minute),
+			Platforms:  []string{"linux/amd64"},
+			Executors:  []string{"oci", "host"},
+			Cap:        templateCapacity(4, 8*testGiB, 1, true),
+			Used:       map[string]store.Resources{},
+		}
+	}
+
+	runPlanCases(t, []planCase{
+		{
+			name: "在线空闲机在 onlineFleet 装入 4C8G 后进入时间轴，同批 2C4G 短任务复用不盲开新机",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 3,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{{ID: 1, Name: "gcp", Kind: "gcp", Enabled: true, MaxInstances: 3, ActiveInstances: 1}},
+				Templates: []TemplateSnapshot{
+					t2c,
+					func() TemplateSnapshot {
+						cp := t4c
+						cp.ActiveInstances = 1
+						return cp
+					}(),
+				},
+				Runners: []RunnerSnapshot{idleEph4c(10)},
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 120 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+					},
+					{
+						ID: 2, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 30 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				if len(out.Actions) != 0 {
+					t.Fatalf("在线空闲 4C8G 已接 120s 任务且可串行消化 30s 2C 任务，不应再开 2C4G：%+v", out.Actions)
+				}
+				if out.SerialReuseCount != 1 || !slices.Equal(out.SerialReuseJobIDs, []int64{2}) || out.UncoveredJobs != 0 {
+					t.Fatalf("应记录 job 2 串行复用且零未覆盖：serial=%d ids=%v uncovered=%d",
+						out.SerialReuseCount, out.SerialReuseJobIDs, out.UncoveredJobs)
+				}
+			},
+		},
+		{
+			name: "在线空闲机装入任务且账号名额已满时，同批小任务归为串行复用而不误报 UncoveredJobs",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 1,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{{ID: 1, Name: "gcp", Kind: "gcp", Enabled: true, MaxInstances: 1, ActiveInstances: 1}},
+				Templates: []TemplateSnapshot{
+					t2c,
+					func() TemplateSnapshot {
+						cp := t4c
+						cp.ActiveInstances = 1
+						return cp
+					}(),
+				},
+				Runners: []RunnerSnapshot{idleEph4c(11)},
+				PendingJobs: []PendingJob{
+					{
+						ID: 1, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 120 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+					},
+					{
+						ID: 2, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+						EstimatedDuration: 30 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				if len(out.Actions) != 0 || out.UncoveredJobs != 0 || out.SerialReuseCount != 1 {
+					t.Fatalf("满额时小任务可复用在线 4C8G，不应误报未覆盖：actions=%+v uncovered=%d serial=%d",
+						out.Actions, out.UncoveredJobs, out.SerialReuseCount)
+				}
+			},
+		},
+		{
+			name: "r.Running>0 但 RunningJobs 缺失条目时按默认兜底时长纳入时间轴，短任务优先复用",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 3,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 3)},
+				Templates:          []TemplateSnapshot{t4c},
+				Runners: func() []RunnerSnapshot {
+					r := linuxPerm(1, 4, 8, 1)
+					r.Running = 1
+					r.Used["oci"] = store.Resources{CPU: 4, Memory: 8 * testGiB}
+					return []RunnerSnapshot{r}
+				}(),
+				PendingJobs: []PendingJob{{
+					ID: 1, RepoID: 1, RunID: 10, Priority: 1,
+					QueuedAt:          now.Add(-2 * time.Minute),
+					EstimatedDuration: 30 * time.Second,
+					Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+				}},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				if len(out.Actions) != 0 || out.SerialReuseCount != 1 {
+					t.Fatalf("缺 RunningJobs 条目时应按默认兜底 120s 纳入时间轴并复用 30s 短任务：actions=%+v serial=%d reasons=%+v",
+						out.Actions, out.SerialReuseCount, out.JobReasons)
+				}
+			},
+		},
+		{
+			name: "高抢占率既有 Spot 机对称计入抢占重试耗时，促使并行开低抢占按需机缩短关键路径",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 3,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{{ID: 1, Name: "gcp", Kind: "gcp", Enabled: true, MaxInstances: 3, ActiveInstances: 1}},
+				Templates: func() []TemplateSnapshot {
+					spot4c := t4c
+					spot4c.ActiveInstances = 1
+					spot4c.SpotPreemptRate = 0.5
+					onDemand2c := t2c
+					onDemand2c.Spot = false
+					onDemand2c.HourlyCostUSD = 0.12
+					return []TemplateSnapshot{onDemand2c, spot4c}
+				}(),
+				Runners: func() []RunnerSnapshot {
+					r := idleEph4c(12)
+					r.Running = 1
+					r.Used["oci"] = store.Resources{CPU: 4, Memory: 8 * testGiB}
+					return []RunnerSnapshot{r}
+				}(),
+				RunningJobs: []RunningJobEstimate{
+					{RunnerID: 12, RunID: 10, Elapsed: 30 * time.Second, EstimatedTotal: 120 * time.Second},
+				},
+				PendingJobs: []PendingJob{{
+					ID: 2, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
+					EstimatedDuration: 120 * time.Second,
+					Req:               testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+				}},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				// 无 Spot 重试折算时：串行 90+120=210s vs 并行 max(90, 60+120)=180s，仅省 30s < 60s 不开；
+				// 对称计入 0.5 抢占率后：串行重试开销 +(60+60)=120s -> 330s vs 并行 180s，净省 150s >= 60s，应并行开启按需 2C！
+				assertSingleAction(t, out, t2c.ID, 1, TriggerMissing, []int64{2})
+				if out.Actions[0].DecisionKind != DecisionParallel || out.Actions[0].SavedSeconds < 120 {
+					t.Fatalf("高抢占率 Spot 串行应计入对称重试耗时并触发按需并行：%+v", out.Actions[0])
+				}
+			},
+		},
+		{
+			name: "stageGraceWait 溢出任务在 compat 上推进时间轴占位且不误计 SerialReuseCount",
+			in: PlanInput{
+				GlobalEnabled:      true,
+				GlobalMaxInstances: 3,
+				Now:                now,
+				Policy:             ScalePolicyBalanced,
+				Providers:          []ProviderSnapshot{gcpProvider(1, true, 3)},
+				Templates:          []TemplateSnapshot{t4c},
+				Runners: func() []RunnerSnapshot {
+					r := linuxPerm(1, 4, 8, 1)
+					r.Running = 1
+					r.Used["oci"] = store.Resources{CPU: 4, Memory: 8 * testGiB}
+					return []RunnerSnapshot{r}
+				}(),
+				RunningJobs: []RunningJobEstimate{
+					{RunnerID: 1, RunID: 1, Elapsed: 30 * time.Second, EstimatedTotal: 120 * time.Second},
+				},
+				PendingJobs: []PendingJob{
+					{
+						// 更高优先级但未满 60s 宽限期：不计 SerialReuseCount，但在 compat 上占位 +120s（90s -> 210s）
+						ID: 1, RepoID: 1, RunID: 2, Priority: 5,
+						QueuedAt:          now.Add(-10 * time.Second),
+						EstimatedDuration: 120 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+					},
+					{
+						// 已满宽限期：若 job 1 未占位则 90s->210s vs 180s 仅省 30s 被误抑制；占位后 210s->330s vs 210s 省 120s 正确扩容
+						ID: 2, RepoID: 1, RunID: 3, Priority: 1,
+						QueuedAt:          now.Add(-90 * time.Second),
+						EstimatedDuration: 120 * time.Second,
+						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+					},
+				},
+			},
+			check: func(t *testing.T, out PlanOutput) {
+				t.Helper()
+				assertSingleAction(t, out, t4c.ID, 1, TriggerOverflow, []int64{2})
+				if out.SerialReuseCount != 0 {
+					t.Fatalf("宽限等待不应计入 SerialReuseCount，实际 %d", out.SerialReuseCount)
+				}
+				if !strings.Contains(out.JobReasons[1], "宽限期") {
+					t.Fatalf("job 1 应保留宽限期原因，实际 %q", out.JobReasons[1])
+				}
+			},
+		},
+	})
+}
