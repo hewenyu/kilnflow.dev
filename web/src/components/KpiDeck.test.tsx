@@ -45,7 +45,7 @@ describe('KpiDeck', () => {
             tone: 'danger',
             active: true,
             onClick: onFilter,
-            progress: <div data-testid="kpi-progress" />,
+            progress: <span data-testid="kpi-progress" />,
           },
           {
             key: 'queue',

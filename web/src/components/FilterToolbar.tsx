@@ -86,25 +86,21 @@ export function FilterToolbar<T extends string = string>({
         <div className={css.pills} role="group" aria-label={pillsLabel ?? t('ui.filterOptions')}>
           {pills.map((pill) => {
             const selected = activePill === pill.value
-            const dotClass = !selected && pill.tone && pill.tone !== 'default' ? pillToneDot[pill.tone] : undefined
+            const dotClass = pill.tone && pill.tone !== 'default' ? pillToneDot[pill.tone] : undefined
             return (
               <Button
                 key={pill.value}
                 type="button"
                 size="small"
-                variant={selected ? 'primary' : 'default'}
+                variant="default"
+                className={selected ? css.pillActive : undefined}
                 aria-pressed={selected}
                 onClick={() => onPillChange(pill.value)}
               >
                 <span className={css.pillInner}>
                   {dotClass && <span className={`${css.toneDot ?? ''} ${dotClass}`} aria-hidden />}
                   <span>{pill.label}</span>
-                  {pill.count !== undefined &&
-                    (selected ? (
-                      <span className={css.pillCount}>{pill.count}</span>
-                    ) : (
-                      <CounterLabel>{pill.count}</CounterLabel>
-                    ))}
+                  {pill.count !== undefined && <CounterLabel>{pill.count}</CounterLabel>}
                 </span>
               </Button>
             )

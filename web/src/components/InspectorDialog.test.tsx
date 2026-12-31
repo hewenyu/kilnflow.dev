@@ -99,4 +99,59 @@ describe('InspectorDialog', () => {
       vi.useRealTimers()
     }
   })
+
+  it('open 为 true 时直接卸载也会释放 useRefreshLock 恢复自动刷新', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchMock = vi.fn(() =>
+        Promise.resolve(new Response(JSON.stringify(fixture), { headers: { 'Content-Type': 'application/json' } })),
+      )
+      vi.stubGlobal('fetch', fetchMock)
+
+      function MountToggle() {
+        useLive(true)
+        const [mounted, setMounted] = useState(true)
+        return (
+          <>
+            <Button type="button" onClick={() => setMounted(false)}>
+              卸载弹窗
+            </Button>
+            {mounted && (
+              <InspectorDialog open title="mac-mini" onClose={() => setMounted(false)}>
+                <p>详情</p>
+              </InspectorDialog>
+            )}
+          </>
+        )
+      }
+
+      renderWithProviders(<MountToggle />)
+      expect(screen.getByRole('dialog', { name: 'mac-mini' })).toBeInTheDocument()
+
+      await act(() => vi.advanceTimersByTimeAsync(liveSeconds * 1000 * 2))
+      expect(fetchMock).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('button', { name: '卸载弹窗', hidden: true }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      await act(() => vi.advanceTimersByTimeAsync(liveSeconds * 1000))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('按 Escape 或点击弹窗右上角关闭按钮均触发 onClose', async () => {
+    renderWithProviders(<LiveHarness initialOpen={true} />)
+    expect(screen.getByRole('dialog', { name: 'mac-mini' })).toBeInTheDocument()
+
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '打开弹窗' }))
+    expect(await screen.findByRole('dialog', { name: 'mac-mini' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
 })

@@ -18,6 +18,18 @@
   gap: 4px;
 }
 
+.pills .pillActive {
+  border-color: var(--borderColor-accent-emphasis);
+  background-color: var(--bgColor-accent-muted);
+  color: var(--fgColor-accent);
+}
+
+.pills .pillActive:hover {
+  border-color: var(--borderColor-accent-emphasis);
+  background-color: var(--bgColor-accent-muted);
+  color: var(--fgColor-accent);
+}
+
 .pillInner {
   display: inline-flex;
   align-items: center;
@@ -45,12 +57,6 @@
 
 .toneAccent {
   background-color: var(--bgColor-accent-emphasis);
-}
-
-.pillCount {
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  opacity: 0.85;
 }
 
 .spacer {

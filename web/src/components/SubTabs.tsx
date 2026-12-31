@@ -50,6 +50,8 @@ export function SubTabs<T extends string>({
     btnRefs.current.get(next.id)?.focus()
   }
 
+  const hasActive = tabs.some((tab) => tab.id === active)
+
   return (
     <div className={css.bar}>
       <div className={css.tabList} role="tablist" aria-label={label}>
@@ -68,7 +70,7 @@ export function SubTabs<T extends string>({
               role="tab"
               aria-selected={selected}
               aria-controls={tab.controls ?? (idPrefix ? `${idPrefix}-panel-${tab.id}` : undefined)}
-              tabIndex={selected ? 0 : -1}
+              tabIndex={selected || (!hasActive && idx === 0) ? 0 : -1}
               className={`${css.tab ?? ''} ${selected ? (css.active ?? '') : ''}`}
               onClick={() => onChange(tab.id)}
               onKeyDown={(e) => onKeyDown(e, idx)}
@@ -78,6 +80,7 @@ export function SubTabs<T extends string>({
               {tab.count !== undefined && <CounterLabel>{tab.count}</CounterLabel>}
               {tab.alertTone && (
                 <span
+                  role="img"
                   className={`${css.dot ?? ''} ${tab.alertTone === 'danger' ? (css.dotDanger ?? '') : (css.dotAttention ?? '')}`}
                   aria-label={t('ui.tabHasAttention')}
                 />

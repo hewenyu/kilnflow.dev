@@ -25,6 +25,7 @@
   border-radius: 6px;
   background-color: var(--bgColor-default);
   color: var(--fgColor-default);
+  font: inherit;
   text-align: left;
   text-decoration: none;
 }
@@ -59,9 +60,11 @@
 }
 
 .label {
+  min-width: 0;
   color: var(--fgColor-muted);
   font-size: 12px;
   font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 .arrow {
@@ -71,12 +74,15 @@
 
 .value {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: 20px;
   font-weight: 600;
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .toneOk {
@@ -104,6 +110,8 @@
 }
 
 .progress {
+  display: block;
+  min-width: 0;
   margin-top: 2px;
 }
 

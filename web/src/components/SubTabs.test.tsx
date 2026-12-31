@@ -48,7 +48,7 @@ describe('SubTabs', () => {
     expect(activeTab).toHaveAttribute('aria-selected', 'true')
     expect(activeTab).toHaveAttribute('tabindex', '0')
     expect(historyTab).toHaveAttribute('tabindex', '-1')
-    expect(screen.getAllByLabelText('包含需关注项')).toHaveLength(2)
+    expect(screen.getAllByRole('img', { name: '包含需关注项' })).toHaveLength(2)
 
     activeTab.focus()
     await userEvent.keyboard('{ArrowRight}')
@@ -69,5 +69,26 @@ describe('SubTabs', () => {
     await userEvent.keyboard('{Home}')
     expect(activeTab).toHaveAttribute('aria-selected', 'true')
     expect(activeTab).toHaveFocus()
+  })
+
+  it('active 未命中任何可见标签时，首项保持 tabIndex=0 以确保键盘可达', () => {
+    render(
+      <ThemeProvider colorMode="light">
+        <BaseStyles>
+          <SubTabs
+            label="视图"
+            active="missing"
+            onChange={() => undefined}
+            tabs={[
+              { id: 'first', label: '第一项' },
+              { id: 'second', label: '第二项' },
+            ]}
+          />
+        </BaseStyles>
+      </ThemeProvider>,
+    )
+
+    expect(screen.getByRole('tab', { name: '第一项' })).toHaveAttribute('tabindex', '0')
+    expect(screen.getByRole('tab', { name: '第二项' })).toHaveAttribute('tabindex', '-1')
   })
 })

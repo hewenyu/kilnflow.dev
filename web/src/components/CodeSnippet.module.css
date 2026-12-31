@@ -1,5 +1,6 @@
 .wrap {
   position: relative;
+  min-width: 0;
   border: 1px solid var(--borderColor-default);
   border-radius: 6px;
   background-color: var(--bgColor-muted);
@@ -19,4 +20,6 @@
   position: absolute;
   top: 6px;
   right: 6px;
+  background-color: var(--bgColor-muted);
+  border-radius: 6px;
 }

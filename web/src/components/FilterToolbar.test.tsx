@@ -61,8 +61,11 @@ describe('FilterToolbar', () => {
 
     const failedPill = screen.getByRole('button', { name: /失败/ })
     expect(failedPill).toHaveAttribute('aria-pressed', 'false')
+    expect(failedPill).toHaveAttribute('data-variant', 'default')
     await userEvent.click(failedPill)
     expect(failedPill).toHaveAttribute('aria-pressed', 'true')
+    expect(failedPill).toHaveAttribute('data-variant', 'default')
+    expect(failedPill.querySelector('[aria-hidden="true"]')).not.toBeNull()
 
     await userEvent.selectOptions(screen.getByLabelText('Pool'), 'default')
     expect(screen.getByLabelText('Pool')).toHaveValue('default')
