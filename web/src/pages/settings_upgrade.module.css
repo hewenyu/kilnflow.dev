@@ -1,13 +1,151 @@
-/* 设置 · Runner 升级：registry 表单、各 Runner 的表格和"全部检查更新"。 */
-.warn {
-  color: var(--fgColor-attention);
+.stack > * + * {
+  margin-top: 16px;
 }
 
-.check {
+.headerTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.rowMain {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.rowTop {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
-  margin-top: 16px;
+  gap: 6px 8px;
+}
+
+.runnerName {
+  font-weight: 600;
+  color: var(--fgColor-default);
+  overflow-wrap: anywhere;
+}
+
+.runnerName:hover {
+  color: var(--fgColor-accent);
+}
+
+.rowMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 4px;
+  color: var(--fgColor-muted);
   font-size: 12px;
+}
+
+.versionDiff {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--fgColor-default);
+}
+
+.errLine {
+  margin: 6px 0 0;
+  color: var(--fgColor-danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.reasonLine {
+  margin: 6px 0 0;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.disclosure {
+  margin-top: 8px;
+}
+
+.rowActions {
+  display: inline-flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.footerHint {
+  font-size: 12px;
+}
+
+.dialogHeaderInner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.dialogHeaderText {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 8px;
+}
+
+.dialogTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.dialogSubtitle {
+  margin: 0;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dialogBody {
+  display: grid;
+  gap: 16px;
+}
+
+.currentRegistry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  color: var(--fgColor-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.currentRegistry code {
+  color: var(--fgColor-default);
+}
+
+.dialogFooter {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--borderColor-muted);
 }

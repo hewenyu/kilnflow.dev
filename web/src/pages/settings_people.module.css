@@ -145,15 +145,7 @@
   background-color: var(--bgColor-muted);
 }
 
-/* 成员、活动、outbox 列表 */
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-
+/* 成员列表 */
 .rows {
   margin: 0;
   padding: 0;
@@ -184,48 +176,6 @@
   gap: 4px 16px;
   color: var(--fgColor-muted);
   font-size: 12px;
-}
-
-.act {
-  gap: 12px;
-}
-
-.actText {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.actAt {
-  flex: none;
-  color: var(--fgColor-muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.pager {
-  display: flex;
-  justify-content: center;
-  gap: 8px;
-  margin-top: 16px;
-}
-
-/* 运维 */
-.kv {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 8px 24px;
-  margin: 0;
-  padding: 16px;
-}
-
-.kv dt {
-  color: var(--fgColor-muted);
-}
-
-.kv dd {
-  margin: 0;
-  overflow-wrap: anywhere;
 }
 
 /* 表格比内容区宽时（设置页的侧栏旁、较长的英文日期和状态）在框内横向滚动，不撑出页面；
@@ -274,10 +224,6 @@
   overflow-wrap: anywhere;
 }
 
-.key {
-  min-width: 150px;
-}
-
 .nowrap {
   color: var(--fgColor-muted);
   white-space: nowrap;
@@ -293,12 +239,6 @@
   min-width: 200px;
 }
 
-.emptyCell {
-  padding: 24px 12px;
-  color: var(--fgColor-muted);
-  text-align: center;
-}
-
 @media (max-width: 767px) {
   .person + .cells {
     justify-content: flex-start;
@@ -306,15 +246,6 @@
 
   .members > li {
     flex-wrap: wrap;
-  }
-
-  .kv {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
-  }
-
-  .kv dd {
-    margin-bottom: 8px;
   }
 
   .table thead {
