@@ -651,6 +651,35 @@ func TestPostRunnerOp(t *testing.T) {
 	}
 }
 
+func TestPostRunnerOpReturnToDetailAndDetailLeaseTTL(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+	e.runnerFixture()
+
+	w := e.get(e.alice, "/runners/detail/mac-1")
+	wantStatus(t, "Runner 详情页", w, http.StatusOK)
+	dp := pageData[runnerPage](t, w.Body.String())
+	if dp.LeaseTTL != 90 || dp.LongPoll != 20 || dp.OfflineAfter != 120 {
+		t.Errorf("详情页时长 = LeaseTTL:%d LongPoll:%d OfflineAfter:%d，应为 90 / 20 / 120", dp.LeaseTTL, dp.LongPoll, dp.OfflineAfter)
+	}
+
+	detail := url.Values{"return_to": {"detail"}}
+	flash := flashZH(t, wantRedirect(t, "详情页暂停 mac-1", e.post(e.alice, "/runners/mac-1/drain", detail), "/runners/detail/mac-1"))
+	mustHave(t, "暂停提示", flash, "已暂停 mac-1 接收新任务")
+
+	flash = flashZH(t, wantRedirect(t, "详情页恢复 mac-1", e.post(e.alice, "/runners/mac-1/undrain", detail), "/runners/detail/mac-1"))
+	mustHave(t, "恢复提示", flash, "mac-1 已恢复接单")
+
+	flash = flashZH(t, wantRedirect(t, "详情页吊销 mac-1", e.post(e.alice, "/runners/mac-1/revoke", detail), "/runners/detail/mac-1"))
+	mustHave(t, "吊销提示", flash, "已吊销 mac-1")
+
+	flash = flashZH(t, wantRedirect(t, "详情页不存在的 Runner", e.post(e.alice, "/runners/ghost/drain", detail), "/runners"))
+	mustHave(t, "不存在提示", flash, "没有名为 ghost 的 Runner")
+
+	flash = flashZH(t, wantRedirect(t, "详情页删除 old-1", e.post(e.alice, "/runners/old-1/delete", detail), "/runners"))
+	mustHave(t, "删除提示", flash, "已删除 old-1")
+}
+
 var enrollTokenRe = regexp.MustCompile(`--token (\S+)`)
 
 // enrollToken 从注册展示页的页面数据中取出令牌：注册命令中的令牌，没有时返回空字符串。

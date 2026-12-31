@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import fixture from '../../dev/fixtures/runner_new.json'
@@ -20,7 +20,7 @@ afterEach(() => {
 const token = 'kiln_enroll_7Hq2xV9pLmN4cR8sT1wY6zB3'
 
 describe('注册新的 Runner', () => {
-  it('第一步说明准备工作，第二步是生成令牌的表单', () => {
+  it('第一步展开说明准备工作，第二步提供 pool 快速填充芯片与生成表单', async () => {
     renderPage(envelope(fixture), '/runners/new')
     expect(screen.getByText('curl -fsS https://kiln.example.com/healthz')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '复制检查命令' })).toBeInTheDocument()
@@ -28,6 +28,15 @@ describe('注册新的 Runner', () => {
     expect(screen.getByText(/已有：default、linux。/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '生成注册令牌' })).toBeInTheDocument()
     expect(document.querySelector('input[name="request_id"]')).toHaveValue('3f1c2a9b8e7d6c5b4a39281706f5e4d3')
+
+    // 点击已有 pool 快速填充芯片自动填入输入框并高亮选中态
+    const poolInput = screen.getByRole('combobox', { name: 'pool' })
+    const chips = within(screen.getByRole('group', { name: '快速填入已有 pool' }))
+    const linuxChip = chips.getByRole('button', { name: 'linux' })
+    expect(linuxChip).toHaveAttribute('aria-pressed', 'false')
+    await userEvent.click(linuxChip)
+    expect(poolInput).toHaveValue('linux')
+    expect(linuxChip).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('字段错误显示在字段旁，并回填输入', () => {
@@ -39,15 +48,24 @@ describe('注册新的 Runner', () => {
     expect(screen.getByText(/pool 只能包含字母/)).toBeInTheDocument()
   })
 
-  it('第一次打开展示页时显示命令、复制按钮和有效期', () => {
-    // fixture 的过期时间是固定的，把"现在"定在它之前
+  it('生成令牌后第一步自动折叠为绿勾单行，点击可展开准备清单，命令与倒计时直达首屏', async () => {
     vi.useFakeTimers({ now: Date.parse('2026-11-05T05:30:00-08:00'), shouldAdvanceTime: true })
     renderPage(envelope(revealFixture), '/runners/enroll/3f1c2a9b8e7d6c5b4a39281706f5e4d3')
+    // 第一步默认折叠，不把一次性警告和命令挤下首屏
+    expect(screen.queryByText('curl -fsS https://kiln.example.com/healthz')).not.toBeInTheDocument()
+    const prepToggle = screen.getByRole('button', { name: /1\. 准备机器/ })
+    expect(prepToggle).toHaveAttribute('aria-expanded', 'false')
+
     expect(screen.getByText('令牌只显示这一次')).toBeInTheDocument()
     expect(screen.getByText(new RegExp(`--token ${token} --name mini-03`))).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '复制命令' })).toBeInTheDocument()
     expect(screen.getByText(/^剩余 \d+ 分钟$/)).toBeInTheDocument()
     expect(screen.getByText('等待注册：令牌还没有被使用。在机器上执行第 3 步的命令后，这里会自动更新。')).toBeInTheDocument()
+
+    // 按需展开第一步准备清单
+    await userEvent.click(prepToggle)
+    expect(prepToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('curl -fsS https://kiln.example.com/healthz')).toBeInTheDocument()
   })
 
   it('自动更新拿到的数据中没有令牌时，仍显示第一次的命令', async () => {
@@ -123,7 +141,6 @@ describe('注册新的 Runner', () => {
   })
 
   it('倒计时的样式由是否过期决定，与语言无关：英文下到期后变为过期样式', async () => {
-    // 令牌在 05:53:46 到期：从到期前 2 分钟开始，倒计时每 10 秒更新
     vi.useFakeTimers({ now: Date.parse('2026-11-05T05:51:46-08:00'), shouldAdvanceTime: true })
     renderPage(envelope(revealFixture), '/runners/enroll/3f1c2a9b8e7d6c5b4a39281706f5e4d3', { locale: 'en' })
     const left = screen.getByText('2 minutes left')

@@ -1,11 +1,13 @@
 import { CheckCircleFillIcon } from '@primer/octicons-react'
-import { Breadcrumbs, FormControl, Link, TextInput } from '@primer/react'
+import { Breadcrumbs, Button, FormControl, Link, TextInput } from '@primer/react'
 import { useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
 import { liveSeconds, useLive } from '../app/live'
+import { BoxRow } from '../components/Box'
 import { Callout } from '../components/Callout'
-import { CopyButton } from '../components/CopyButton'
+import { CodeSnippet } from '../components/CodeSnippet'
+import { CollapsibleGroup } from '../components/CollapsibleGroup'
 import { Form, SubmitButton } from '../components/Form'
 import { connLabel, runnerViewSchema, type RunnerView, type TFn } from '../components/RunnerSchema'
 import { RunnerLabels } from '../components/RunnerStatus'
@@ -15,23 +17,16 @@ import { fieldError, fieldValue, formStateSchema, list, type FormState } from '.
 import { clock, shortVersion, toDate } from '../lib/format'
 import css from './runner_new.module.css'
 
-// 注册新的 Runner（/runners/new）和生成令牌后的一次性展示页（/runners/enroll/{id}）：
-// 按顺序完成四步：准备机器，生成一次性注册令牌，在机器上执行命令，确认上线。令牌只在第一次打开展示页时返回。
-
 const enrollSchema = z.object({
   ID: z.string(),
-  /** 只在第一次打开展示页时有值。 */
   Token: z.string(),
   Pool: z.string(),
   Name: z.string(),
   Created: z.string(),
   Expires: z.string(),
-  /** unused、used、expired */
   Status: z.string(),
   UsedAt: z.string().nullable(),
-  /** 使用了这个令牌的 Runner。 */
   Runner: runnerViewSchema.nullable(),
-  /** 已经存在的同名 Runner：注册会替换它的身份。 */
   Existing: runnerViewSchema.nullable(),
 })
 type Enroll = z.infer<typeof enrollSchema>
@@ -42,23 +37,18 @@ const schema = z.object({
   PublicURL: z.string(),
   ServerVersion: z.string(),
   Pools: list(z.string()),
-  /** 生成后的一次性展示页；为 null 时显示生成令牌的表单。 */
   Reveal: enrollSchema.nullable(),
-  /** 地址中的令牌找不到。 */
   Missing: z.boolean(),
   RegenID: z.string(),
-  /** 在 Runner 机器上执行的注册命令（令牌已经显示过时为空）。 */
   Command: z.string(),
 })
 type Data = z.infer<typeof schema>
 
-/** TokenLeft 是令牌的剩余有效期：expired 表示已过期（样式按它决定，不看文字），minutes 是剩余的整分钟数。 */
 export interface TokenLeft {
   expired: boolean
   minutes: number
 }
 
-/** tokenLeft 返回令牌在 now 时的剩余有效期，精度是分钟；时间无效时返回 null。 */
 export function tokenLeft(expires: string, now: number): TokenLeft | null {
   const d = toDate(expires)
   if (!d) return null
@@ -66,14 +56,12 @@ export function tokenLeft(expires: string, now: number): TokenLeft | null {
   return { expired: left <= 0, minutes: left <= 0 ? 0 : Math.floor(left / 60) }
 }
 
-/** expiresText 返回令牌的剩余有效期的文字，例如"剩余 12 分钟"。 */
 export function expiresText(left: TokenLeft, t: TFn): string {
   if (left.expired) return t('runnerNew.expired')
   if (left.minutes < 1) return t('runnerNew.leftUnderMinute')
   return t('runnerNew.leftMinutes', { count: left.minutes })
 }
 
-/** Countdown 是令牌的有效期倒计时，每 10 秒更新（精度是分钟）。 */
 function Countdown({ expires }: { expires: string }) {
   const t = useT()
   const now = useNow(10 * secondMs)
@@ -84,8 +72,8 @@ function Countdown({ expires }: { expires: string }) {
 
 function Step({ n, title, done, todo, children }: { n: number; title: string; done?: boolean; todo?: boolean; children: ReactNode }) {
   return (
-    <section className={`${css.step} ${todo ? css.todo : ''}`} aria-labelledby={`s${n}`}>
-      <span className={`${css.num} ${done ? css.numDone : ''}`} aria-hidden>
+    <section className={`${css.step ?? ''} ${todo ? (css.todo ?? '') : ''}`} aria-labelledby={`s${n}`}>
+      <span className={`${css.num ?? ''} ${done ? (css.numDone ?? '') : ''}`} aria-hidden>
         {done ? <CheckCircleFillIcon size={24} /> : n}
       </span>
       <div className={css.stepBody}>
@@ -98,60 +86,90 @@ function Step({ n, title, done, todo, children }: { n: number; title: string; do
   )
 }
 
-/** Code 是一段可以复制的命令（GitHub 新建 runner 页的代码块）。 */
-function Code({ code, label }: { code: string; label: string }) {
-  return (
-    <div className={css.code}>
-      <pre>{code}</pre>
-      <span className={css.copy}>
-        <CopyButton value={code} label={label} />
-      </span>
-    </div>
-  )
-}
-
 const rich: Tags = { b: (c) => <b>{c}</b>, code: (c) => <code>{c}</code> }
-
-/** defaultPool 是不写 pool 时 Runner 所在的 pool（配置值，两种语言中都原样显示）。 */
 const defaultPool = 'default'
 
-function Prepare({ data }: { data: Data }) {
+function PrepareChecklist({ data }: { data: Data }) {
   const t = useT()
   const ver = shortVersion(data.ServerVersion)
   return (
+    <ul className={css.list}>
+      <li>
+        <Trans
+          id="runnerNew.prepInstall"
+          params={{ binary: 'kiln-runner-<os>-<arch>', winBinary: 'kiln-runner-windows-amd64.exe' }}
+          tags={{
+            ...rich,
+            ver: () => (
+              <span className="mono" title={data.ServerVersion}>
+                {ver}
+              </span>
+            ),
+          }}
+        />
+      </li>
+      <li>
+        <Trans id="runnerNew.prepHealth" tags={rich} />
+        <CodeSnippet code={`curl -fsS ${data.PublicURL}/healthz`} copyLabel={t('runnerNew.copyCheck')} className={css.codeGap} />
+      </li>
+      <li>
+        <Trans id="runnerNew.prepUser" tags={rich} />
+      </li>
+      <li>
+        <Trans id="runnerNew.prepDocker" tags={rich} />
+      </li>
+      <li>{t('runnerNew.prepSecrets')}</li>
+    </ul>
+  )
+}
+
+function Prepare({ data, collapsed }: { data: Data; collapsed: boolean }) {
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const ver = shortVersion(data.ServerVersion)
+
+  if (collapsed) {
+    return (
+      <CollapsibleGroup
+        className={css.prepCollapsed}
+        title={
+          <span className={css.prepDoneTitle}>
+            <CheckCircleFillIcon size={16} className={css.okIcon} aria-hidden />
+            <span>{t('runnerNew.step1DoneTitle')}</span>
+          </span>
+        }
+        summary={t('runnerNew.step1Summary', { ver })}
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+        label={t('runnerNew.step1')}
+      >
+        <BoxRow className={css.prepCollapsedBody}>
+          <PrepareChecklist data={data} />
+        </BoxRow>
+      </CollapsibleGroup>
+    )
+  }
+
+  return (
     <Step n={1} title={t('runnerNew.step1')}>
-      <ul className={css.list}>
-        <li>
-          <Trans
-            id="runnerNew.prepInstall"
-            params={{ binary: 'kiln-runner-<os>-<arch>', winBinary: 'kiln-runner-windows-amd64.exe' }}
-            tags={{
-              ...rich,
-              ver: () => (
-                <span className="mono" title={data.ServerVersion}>
-                  {ver}
-                </span>
-              ),
-            }}
-          />
-        </li>
-        <li>
-          <Trans id="runnerNew.prepHealth" tags={rich} />
-          <Code code={`curl -fsS ${data.PublicURL}/healthz`} label={t('runnerNew.copyCheck')} />
-        </li>
-        <li>
-          <Trans id="runnerNew.prepUser" tags={rich} />
-        </li>
-        <li>
-          <Trans id="runnerNew.prepDocker" tags={rich} />
-        </li>
-        <li>{t('runnerNew.prepSecrets')}</li>
-      </ul>
+      <PrepareChecklist data={data} />
     </Step>
   )
 }
 
-function Field({ form, name, label, caption, children }: { form: FormState; name: string; label: string; caption: ReactNode; children: (p: { value: string; invalid: boolean }) => ReactNode }) {
+function Field({
+  form,
+  name,
+  label,
+  caption,
+  children,
+}: {
+  form: FormState
+  name: string
+  label: string
+  caption: ReactNode
+  children: (p: { value: string; invalid: boolean }) => ReactNode
+}) {
   const err = fieldError(form, name)
   return (
     <FormControl>
@@ -171,6 +189,8 @@ function TokenForm({ data }: { data: Data }) {
   const t = useT()
   const f = data.Form
   const general = fieldError(f, '_')
+  const [poolValue, setPoolValue] = useState(() => fieldValue(f, 'pool'))
+
   return (
     <Form action="/runners/token" aria-labelledby="s2">
       <input type="hidden" name="request_id" value={data.RequestID} />
@@ -181,30 +201,50 @@ function TokenForm({ data }: { data: Data }) {
           </Callout>
         )}
         <div className={css.fields}>
-          <Field
-            form={f}
-            name="pool"
-            label="pool"
-            caption={
-              <>
-                <Trans id="runnerNew.poolCaption" tags={rich} />
-                {data.Pools.length > 0 && t('runnerNew.poolExisting', { pools: data.Pools.join(t('runner.enumSeparator')) })}
-              </>
-            }
-          >
-            {({ value, invalid }) => (
-              <TextInput
-                name="pool"
-                defaultValue={value}
-                list="e-pools"
-                placeholder={defaultPool}
-                spellCheck={false}
-                autoCapitalize="off"
-                validationStatus={invalid ? 'error' : undefined}
-                aria-invalid={invalid || undefined}
-              />
+          <div className={css.poolField}>
+            <Field
+              form={f}
+              name="pool"
+              label="pool"
+              caption={
+                <>
+                  <Trans id="runnerNew.poolCaption" tags={rich} />
+                  {data.Pools.length > 0 && t('runnerNew.poolExisting', { pools: data.Pools.join(t('runner.enumSeparator')) })}
+                </>
+              }
+            >
+              {({ invalid }) => (
+                <TextInput
+                  name="pool"
+                  value={poolValue}
+                  onChange={(e) => setPoolValue(e.target.value)}
+                  list="e-pools"
+                  placeholder={defaultPool}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  validationStatus={invalid ? 'error' : undefined}
+                  aria-invalid={invalid || undefined}
+                />
+              )}
+            </Field>
+            {data.Pools.length > 0 && (
+              <div className={css.poolChips} role="group" aria-label={t('runnerNew.poolQuickFill')}>
+                {data.Pools.map((p) => (
+                  <Button
+                    key={p}
+                    type="button"
+                    size="small"
+                    variant="default"
+                    className={poolValue === p ? css.poolChipActive : undefined}
+                    aria-pressed={poolValue === p}
+                    onClick={() => setPoolValue(p)}
+                  >
+                    {p}
+                  </Button>
+                ))}
+              </div>
             )}
-          </Field>
+          </div>
           <datalist id="e-pools">
             {data.Pools.map((p) => (
               <option key={p} value={p} />
@@ -233,7 +273,6 @@ function TokenForm({ data }: { data: Data }) {
   )
 }
 
-/** Regen 是重新生成令牌的表单（沿用这次的 pool 和名称）。 */
 function Regen({ data }: { data: Data }) {
   const t = useT()
   return (
@@ -317,7 +356,7 @@ function Commands({ v, command }: { v: Enroll; command: string }) {
     <Step n={3} title={t('runnerNew.step3')} todo={!command}>
       {command ? (
         <>
-          <Code code={command} label={t('runnerNew.copyCommand')} />
+          <CodeSnippet code={command} copyLabel={t('runnerNew.copyCommand')} className={css.codeGap} />
           <ul className={css.list}>
             <li>
               {v.Name ? (
@@ -418,7 +457,7 @@ function RunnerNew({ data }: PageProps<Data>) {
           {t('runnerNew.missingText')}
         </Callout>
       )}
-      <Prepare data={data} />
+      <Prepare data={data} collapsed={v !== null} />
       {v ? (
         <>
           <TokenStatus data={data} v={v} token={token} />
