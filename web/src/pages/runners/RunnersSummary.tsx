@@ -99,7 +99,7 @@ export function RunnersSummary({
             <span className={css.attnMeta}>{r.Pool}</span>
           </span>
         ),
-        detail: r.Upgrade.Request?.Error || uText,
+        detail: r.Upgrade.Error || r.Upgrade.Request?.Error || uText,
         action: (
           <>
             <Button type="button" size="small" leadingVisual={EyeIcon} onClick={() => onInspect(r.ID)}>
@@ -168,7 +168,9 @@ export function RunnersSummary({
     onScopeChange('attention')
     const el = document.getElementById('runners-attention')
     if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      const reduced =
+        typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
     }
   }
 

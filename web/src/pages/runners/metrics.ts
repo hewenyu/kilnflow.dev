@@ -152,6 +152,7 @@ export function filterRunners(runners: readonly RunnerView[], f: RunnerFilterInp
 
 export interface FleetMetrics {
   activeTotal: number
+  activeInList: number
   busyRunners: number
   attentionRunners: number
   revokedInList: number
@@ -215,6 +216,7 @@ export function computeFleetMetrics(
 
   return {
     activeTotal: activeTotal || activeInList,
+    activeInList,
     busyRunners,
     attentionRunners,
     revokedInList,

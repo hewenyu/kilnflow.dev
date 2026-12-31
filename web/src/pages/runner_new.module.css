@@ -124,13 +124,13 @@
   gap: 4px;
 }
 
-.poolChipActive {
+.poolChips .poolChipActive {
   border-color: var(--borderColor-accent-emphasis);
   background-color: var(--bgColor-accent-muted);
   color: var(--fgColor-accent);
 }
 
-.poolChipActive:hover {
+.poolChips .poolChipActive:hover {
   border-color: var(--borderColor-accent-emphasis);
   background-color: var(--bgColor-accent-muted);
   color: var(--fgColor-accent);

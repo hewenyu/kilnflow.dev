@@ -149,6 +149,24 @@ describe('Runner 详情页控制闭环与 3 层布局', () => {
     expect(history.getByText('已完成')).toBeInTheDocument()
   })
 
+  it('升级失败原文在 u.Request.Error 为空时兜底展示 u.Error', () => {
+    const r = failed.Data.Runner
+    renderPage(
+      withData(envelope(failed), {
+        Runner: {
+          ...r,
+          Upgrade: {
+            ...r.Upgrade,
+            Error: 'runner-reported rollback failure',
+            Request: { ...r.Upgrade.Request, Error: '' },
+          },
+        },
+      }),
+      '/runners/detail/mini-02',
+    )
+    expect(screen.getAllByText('runner-reported rollback failure').length).toBeGreaterThanOrEqual(2)
+  })
+
   it('升级记录全部成功且无 pending 时默认折叠为单行摘要，点击可展开', async () => {
     const succeededOnly = failed.Data.History.filter((h) => h.State === 'succeeded')
     renderPage(withData(envelope(failed), { History: succeededOnly }), '/runners/detail/mini-02')

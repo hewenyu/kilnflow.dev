@@ -7,7 +7,7 @@ import noAcceptFixture from '../../dev/fixtures/runners.noaccept.json'
 import offlineFixture from '../../dev/fixtures/runners.offline.json'
 import { chineseLeft, envelope, renderPage, switchLocale, tFor, withData } from '../test/render'
 import { filteredText, runnersURL } from './runners'
-import { RUNNERS_UI_STORAGE_KEY } from './runners/state'
+import { parseRunnersUIState, RUNNERS_UI_STORAGE_KEY } from './runners/state'
 
 let posts: { url: string; body: string }[] = []
 let gets: string[] = []
@@ -276,12 +276,64 @@ describe('Runner 控制中心（/runners）', () => {
     expect(screen.getByRole('combobox', { name: '分组方式' })).toHaveValue('flat')
   })
 
-  it('兼容 URL 书签（?state=offline）且不污染 sessionStorage 中的默认筛选范围，也不重复出现清空筛选', () => {
+  it('兼容 URL 书签（?state=offline）：胶囊计数同口径、不污染 sessionStorage 中的 platform/kind、空态清空筛选同步清状态并跳转', async () => {
+    window.sessionStorage.setItem(
+      RUNNERS_UI_STORAGE_KEY,
+      JSON.stringify({
+        scope: 'active',
+        search: '',
+        pool: '',
+        platform: 'darwin/arm64',
+        kind: 'ephemeral',
+        groupBy: 'pool',
+        expandedGroups: {},
+      }),
+    )
     renderPage(envelope(offlineFixture), '/runners?state=offline')
     expect(screen.getByText('已筛选，状态：离线；显示 1 台。')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 3, name: 'linux-01' })).toBeInTheDocument()
     expect(screen.getAllByText('清空筛选')).toHaveLength(1)
-    expect(window.sessionStorage.getItem(RUNNERS_UI_STORAGE_KEY)).toBeNull()
+
+    // 胶囊「活跃」与「全部」同口径（均为 1，不会出现 活跃 3 > 全部 1）
+    const scopeGroup = within(screen.getByRole('group', { name: '按状态范围筛选' }))
+    expect(scopeGroup.getByRole('button', { name: /活跃/ })).toHaveTextContent('活跃1')
+    expect(scopeGroup.getByRole('button', { name: /全部/ })).toHaveTextContent('全部1')
+
+    // sessionStorage 中的 platform/kind 未被 URL 子集抹除
+    const stored = parseRunnersUIState(JSON.parse(window.sessionStorage.getItem(RUNNERS_UI_STORAGE_KEY) ?? 'null'))
+    expect(stored?.platform).toBe('darwin/arm64')
+    expect(stored?.kind).toBe('ephemeral')
+
+    // 叠加无匹配搜索后点击空态「清空筛选」按钮，同步重置 sessionStorage 并跳转 /runners
+    await userEvent.type(screen.getByRole('textbox', { name: /搜索名称/ }), 'no-such-runner')
+    expect(screen.getByText('没有符合筛选条件的 Runner')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '清空筛选' }))
+    await waitFor(() => expect(gets.some((u) => u.endsWith('/runners'))).toBe(true))
+    const afterClear = parseRunnersUIState(JSON.parse(window.sessionStorage.getItem(RUNNERS_UI_STORAGE_KEY) ?? 'null'))
+    expect(afterClear?.search).toBe('')
+    expect(afterClear?.platform).toBe('')
+    expect(afterClear?.kind).toBe('all')
+  })
+
+  it('升级失败原文在 u.Request.Error 为空时兜底展示 u.Error（异常区与检查器）', async () => {
+    const runners = fixture.Data.Runners.map((r) =>
+      r.Name === 'mini-02'
+        ? {
+            ...r,
+            Upgrade: {
+              ...r.Upgrade,
+              Error: 'fallback rollback error from runner',
+              Request: { ...r.Upgrade.Request, Error: '' },
+            },
+          }
+        : r,
+    )
+    renderPage(withData(envelope(fixture), { Runners: runners }), '/runners')
+    expect(within(screen.getByRole('region', { name: /需立即关注/ })).getByText('fallback rollback error from runner')).toBeInTheDocument()
+
+    await userEvent.click(row('mini-02').getByRole('button', { name: '查看 mini-02 详情面板' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('fallback rollback error from runner')).toBeInTheDocument()
   })
 
   it('无接单告警在异常区提示', () => {

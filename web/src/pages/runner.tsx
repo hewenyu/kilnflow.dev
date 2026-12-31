@@ -107,7 +107,7 @@ function DetailAttentionBanner({ runner: r, offlineAfter }: { runner: RunnerView
     if (upgradeTone(r, u) === 'bad') {
       return (
         <Callout tone="critical" title={upgradeStateText(r, u, t)}>
-          {u.Request?.Error || t('runner.noReason')}
+          {u.Error || u.Request?.Error || t('runner.noReason')}
         </Callout>
       )
     }
@@ -321,8 +321,8 @@ function UpgradeSection(p: UpgradeSectionProps) {
               </p>
             ) : (
               <>
-                {tone === 'bad' && u.Request && (
-                  <p className={`${css.p} ${css.err}`}>{u.Request.Error || t('runner.noReason')}</p>
+                {tone === 'bad' && (u.Error || u.Request) && (
+                  <p className={`${css.p} ${css.err}`}>{u.Error || u.Request?.Error || t('runner.noReason')}</p>
                 )}
                 {u.CanUpgrade ? (
                   <p className={`${css.p} ${css.upWarn}`}>

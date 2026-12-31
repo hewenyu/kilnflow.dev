@@ -3,6 +3,7 @@ import type { RunnerCounts, RunnerView } from '../../components/RunnerSchema'
 import {
   defaultRunnersUIState,
   parseRunnersUIState,
+  reconcilePersistedState,
   reconcileRunnersUIState,
   type RunnersStateSource,
   type RunnersUIState,
@@ -88,11 +89,25 @@ describe('runners/state', () => {
     expect(reconciled.kind).toBe('all')
   })
 
-  it('保留服务端 URL 书签（?state= 与 ?pool=）对应的筛选范围', () => {
+  it('保留服务端 URL 书签（?state= 与 ?pool=）对应的筛选范围，且不抹除 sessionStorage 中的 platform/kind', () => {
     const base = defaultRunnersUIState()
     expect(reconcileRunnersUIState(base, source({ State: 'revoked', Runners: [runner({ Revoked: true })] })).scope).toBe('revoked')
     expect(reconcileRunnersUIState(base, source({ State: 'offline', Runners: [runner({ Online: false })] })).scope).toBe('attention')
     expect(reconcileRunnersUIState(base, source({ State: 'busy' })).scope).toBe('busy')
     expect(reconcileRunnersUIState(base, source({ Pool: 'linux', Pools: ['default', 'linux'] })).pool).toBe('linux')
+
+    const saved: RunnersUIState = {
+      ...base,
+      platform: 'darwin/arm64',
+      kind: 'ephemeral',
+    }
+    const subset = source({ State: 'offline', Runners: [runner({ Online: false, Platforms: ['linux/amd64'], Ephemeral: false })] })
+    // 持久化层原样保留用户的 platform/kind，不因 URL 子集被清空
+    expect(reconcilePersistedState(saved, subset)).toEqual(saved)
+    // 视图层对当前子集兜底，避免陷入空态
+    const view = reconcileRunnersUIState(saved, subset)
+    expect(view.scope).toBe('attention')
+    expect(view.platform).toBe('')
+    expect(view.kind).toBe('all')
   })
 })

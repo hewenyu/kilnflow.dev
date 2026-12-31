@@ -136,9 +136,9 @@ export function RunnerInspectorDialog({
           <Label variant={uTone === 'bad' ? 'danger' : uTone === 'warn' ? 'attention' : uTone === 'run' ? 'accent' : uTone === 'ok' ? 'success' : 'secondary'}>
             {uText}
           </Label>
-          {uTone === 'bad' && u.Request?.Error && (
+          {uTone === 'bad' && (u.Error || u.Request?.Error) && (
             <div className={css.inspectorDanger} title={t('runners.upgradeErrorTitle')}>
-              {u.Request.Error}
+              {u.Error || u.Request?.Error}
             </div>
           )}
           {uTone === 'muted' && !isEmpty(u.Reason) && (

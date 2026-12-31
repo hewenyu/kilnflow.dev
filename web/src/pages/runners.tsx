@@ -196,7 +196,11 @@ function Runners({ data, env }: PageProps<Data>) {
   const confirmRunner = confirmOp !== null ? (data.Runners.find((r) => r.ID === confirmOp.runnerID) ?? null) : null
 
   const scopePills: FilterPill<RunnerScope>[] = [
-    { value: 'active', label: t('runnersPage.scopeActive'), count: metrics.activeTotal },
+    {
+      value: 'active',
+      label: t('runnersPage.scopeActive'),
+      count: data.Filtered ? metrics.activeInList : metrics.activeTotal,
+    },
     {
       value: 'busy',
       label: t('runnersPage.scopeBusy'),
@@ -378,11 +382,7 @@ function Runners({ data, env }: PageProps<Data>) {
                 <EmptyState
                   icon={SearchIcon}
                   title={t('runners.emptyFiltered')}
-                  secondary={
-                    data.Filtered
-                      ? { label: t('runners.clearFilter'), href: '/runners' }
-                      : { label: t('runners.clearFilter'), onClick: handleClearFilters }
-                  }
+                  secondary={{ label: t('runners.clearFilter'), onClick: handleClearFilters }}
                 />
               </Box>
             ) : (

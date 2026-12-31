@@ -97,15 +97,19 @@ export function serverStateToScope(serverState: string): RunnerScope | null {
   }
 }
 
-function reconcilePersistedState(state: RunnersUIState, data: RunnersStateSource): RunnersUIState {
+export function reconcilePersistedState(state: RunnersUIState, data: RunnersStateSource): RunnersUIState {
+  if (data.State !== '' || data.Pool !== '') {
+    return state
+  }
+
   let { scope, pool, platform, kind } = state
 
-  if (data.State === '' && scope === 'revoked' && data.Counts.Revoked === 0 && !data.Runners.some((r) => r.Revoked)) {
+  if (scope === 'revoked' && data.Counts.Revoked === 0 && !data.Runners.some((r) => r.Revoked)) {
     scope = 'active'
   }
 
   const availablePools = collectAvailablePools(data.Pools, data.Runners)
-  if (data.Pool === '' && pool !== '' && !availablePools.includes(pool)) {
+  if (pool !== '' && !availablePools.includes(pool)) {
     pool = ''
   }
 
@@ -130,8 +134,20 @@ export function reconcileRunnersUIState(state: RunnersUIState, data: RunnersStat
   const forcedScope = serverStateToScope(data.State)
   const scope = forcedScope ?? cleaned.scope
   const pool = data.Pool !== '' ? data.Pool : cleaned.pool
-  if (scope === cleaned.scope && pool === cleaned.pool) return cleaned
-  return { ...cleaned, scope, pool }
+
+  const availablePlatforms = collectAvailablePlatforms(data.Runners)
+  const platform = cleaned.platform !== '' && !availablePlatforms.includes(cleaned.platform) ? '' : cleaned.platform
+
+  const hasEphemeral = data.Runners.some((r) => r.Ephemeral)
+  const hasPersistent = data.Runners.some((r) => !r.Ephemeral)
+  let kind = cleaned.kind
+  if (kind === 'ephemeral' && !hasEphemeral) kind = 'all'
+  else if (kind === 'persistent' && !hasPersistent) kind = 'all'
+
+  if (scope === cleaned.scope && pool === cleaned.pool && platform === cleaned.platform && kind === cleaned.kind) {
+    return cleaned
+  }
+  return { ...cleaned, scope, pool, platform, kind }
 }
 
 export function useRunnersUIState(data: RunnersStateSource) {
