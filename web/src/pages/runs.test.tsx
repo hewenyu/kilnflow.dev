@@ -36,21 +36,41 @@ describe('运行列表', () => {
     expect(screen.getByText(/最新的 10 个构建，每 5 秒自动更新。/)).toBeInTheDocument()
   })
 
-  it('筛选表单回填条件；"全部 / 我发起的"标出当前的一个', () => {
+  it('筛选表单回填条件；快捷状态条与"全部 / 我发起的"标出当前项', async () => {
     renderPage(envelope(filteredFixture), '/runs?repo=acme%2Fkiln&state=failed')
     expect(screen.getByLabelText('仓库')).toHaveValue('acme/kiln')
-    expect(screen.getByLabelText('状态')).toHaveValue('failed')
+    const stateNav = screen.getByRole('navigation', { name: '快速状态筛选' })
+    expect(within(stateNav).getByRole('link', { name: '失败' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: '全部' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: '我发起的' })).toHaveAttribute('href', '/runs?actor=octocat&repo=acme%2Fkiln&state=failed')
+    const tokens = screen.getByRole('region', { name: '当前筛选条件' })
+    expect(within(tokens).getByRole('link', { name: '移除筛选：仓库 acme/kiln' })).toHaveAttribute('href', '/runs?state=failed')
+    expect(within(tokens).getByRole('link', { name: '移除筛选：状态 失败' })).toHaveAttribute('href', '/runs?repo=acme%2Fkiln')
     expect(screen.getByText(/已筛选：仓库 acme\/kiln，状态 失败。/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /更多筛选/ }))
+    expect(screen.getByLabelText('状态')).toHaveValue('failed')
   })
 
-  it('筛选没有结果时说明会查找全部历史，可以清空筛选或为该仓库启动构建', () => {
+  it('筛选没有结果时说明会查找全部历史，可以清空筛选或为该仓库启动构建，且整页只有一个主操作按钮', () => {
     renderPage(envelope(filteredFixture), '/runs?repo=acme%2Fkiln&state=failed')
     expect(screen.getByRole('heading', { name: '没有符合筛选条件的构建' })).toBeInTheDocument()
     expect(screen.getByText(/筛选会查找全部历史/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '为 acme/kiln 启动构建' })).toHaveAttribute('href', '/runs/new?from=filter&repo=acme%2Fkiln')
     expect(screen.getAllByRole('link', { name: '清空筛选' })[0]).toHaveAttribute('href', '/runs')
+    expect(document.querySelectorAll('[data-variant="primary"]')).toHaveLength(1)
+  })
+
+  it('URL 带 workflow/ref/actor 时自动展开更多筛选并计数；后端 Repos 列表填充仓库 datalist', () => {
+    const env = withData(envelope(fixture), {
+      Repos: ['acme/alpha', 'acme/beta'],
+      Filter: { Repo: '', State: '', Workflow: 'ci.yml', Ref: 'main', Actor: '', Active: true },
+    })
+    renderPage(env, '/runs?workflow=ci.yml&ref=main')
+    expect(screen.getByRole('button', { name: /更多筛选/ })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByLabelText('workflow')).toHaveValue('ci.yml')
+    expect(screen.getByLabelText('ref')).toHaveValue('main')
+    const opts = Array.from(document.querySelectorAll('#runs-repos option'), (el) => el.getAttribute('value'))
+    expect(opts).toEqual(['acme/alpha', 'acme/beta'])
   })
 
   it('还没有构建时说明怎样开始', () => {
@@ -79,6 +99,7 @@ describe('运行列表', () => {
     const calls = stubFetch(() => json(envelope(filteredFixture)))
     renderPage(envelope(fixture), '/runs')
     await userEvent.type(screen.getByLabelText('仓库'), 'kiln')
+    await userEvent.click(screen.getByRole('button', { name: /更多筛选/ }))
     await userEvent.selectOptions(screen.getByLabelText('状态'), 'failed')
     await userEvent.click(screen.getByRole('button', { name: '筛选' }))
     await waitFor(() => expect(calls).toHaveLength(1))
@@ -97,10 +118,13 @@ describe('运行列表', () => {
 })
 
 describe('运行列表的语言', () => {
-  it('英文：筛选表单、状态选项（服务端的消息）、筛选说明和空状态', () => {
+  it('英文：筛选表单、快捷状态条、高级状态选项、筛选说明和空状态', async () => {
     renderPage(envelope(filteredFixture), '/runs?repo=acme%2Fkiln&state=failed', { locale: 'en' })
     expect(document.title).toBe('Runs · Kiln')
     expect(screen.getByLabelText('Repository')).toHaveValue('acme/kiln')
+    const stateNav = screen.getByRole('navigation', { name: 'Quick status filters' })
+    expect(within(stateNav).getByRole('link', { name: 'Failed' })).toHaveAttribute('aria-current', 'page')
+    await userEvent.click(screen.getByRole('button', { name: /More filters/ }))
     const state = screen.getByLabelText('Status')
     expect(state).toHaveValue('failed')
     expect(within(state).getByRole('option', { name: 'Failed' })).toBeInTheDocument()
@@ -112,6 +136,7 @@ describe('运行列表的语言', () => {
 
   it('筛选表单填写到一半时切换语言：已填的条件保留，文字立即切换', async () => {
     renderPage(envelope(fixture), '/runs')
+    await userEvent.click(screen.getByRole('button', { name: /更多筛选/ }))
     const ref = screen.getByLabelText('ref')
     await userEvent.type(ref, 'release/1.x')
     await switchLocale('English')

@@ -3,37 +3,153 @@
   gap: 16px;
 }
 
-/* 筛选：一行五个字段，按钮靠在最后 */
-.filter {
+.controls {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr)) auto;
-  gap: 8px 12px;
-  align-items: end;
+  gap: 10px;
 }
 
-.filter label {
+.quickBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.statePills,
+.scopeToggle {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--borderColor-default);
+  border-radius: 6px;
+  background-color: var(--bgColor-default);
+  color: var(--fgColor-default);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.pill:hover {
+  background-color: var(--bgColor-muted);
+  border-color: var(--borderColor-emphasis);
+  color: var(--fgColor-default);
+  text-decoration: none;
+}
+
+.pillActive,
+.pillActive:hover {
+  border-color: var(--borderColor-accent-emphasis);
+  background-color: var(--bgColor-accent-muted);
+  color: var(--fgColor-accent);
+  font-weight: 600;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.dotOk {
+  background-color: var(--bgColor-success-emphasis);
+}
+
+.dotWarn {
+  background-color: var(--bgColor-attention-emphasis);
+}
+
+.dotDanger {
+  background-color: var(--bgColor-danger-emphasis);
+}
+
+.dotMuted {
+  background-color: var(--bgColor-neutral-emphasis);
+}
+
+.filterForm {
+  display: grid;
+  gap: 10px;
+}
+
+.primaryRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.repoField {
+  flex: 1 1 240px;
+  max-width: 340px;
+  min-width: 180px;
+}
+
+.moreCount {
+  margin-left: 6px;
+}
+
+.spacer {
+  flex: 1 1 auto;
+}
+
+.liveHint {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.advancedPanel {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--borderColor-default);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+}
+
+.advancedPanel label {
   font-size: 12px;
 }
 
-.filterActions {
+.tokens {
   display: flex;
-  gap: 4px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
-/* "全部 / 我发起的"：Box 标题中的两个切换链接 */
-.scope {
-  display: flex;
-  gap: 16px;
+.token {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--borderColor-accent-muted);
+  border-radius: 2em;
+  background-color: var(--bgColor-accent-muted);
+  color: var(--fgColor-accent);
+  font-size: 12px;
+  line-height: 1.5;
+  text-decoration: none;
+  overflow-wrap: anywhere;
 }
 
-.scope a {
-  color: var(--fgColor-muted);
-  font-weight: 400;
-}
-
-.scope a[aria-current='page'] {
-  color: var(--fgColor-default);
-  font-weight: 600;
+.token:hover {
+  border-color: var(--borderColor-accent-emphasis);
+  text-decoration: none;
 }
 
 .count {
@@ -41,6 +157,17 @@
   font-size: 12px;
   font-weight: 400;
   text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.emptyDesc {
+  display: block;
+  margin: 0;
+}
+
+.emptyAction {
+  display: block;
+  margin-top: 12px;
 }
 
 .pager {
@@ -50,18 +177,21 @@
 }
 
 @media (max-width: 1011px) {
-  .filter {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .advancedPanel {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
+  .repoField {
+    flex: 1 1 100%;
+    max-width: none;
   }
 }
 
 @media (max-width: 543px) {
-  .filter {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-
-  .filter > :first-child {
-    grid-column: 1 / -1;
+  .advancedPanel {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .count {

@@ -129,6 +129,7 @@ type runsPage struct {
 	Runs      []runView
 	States    []textOption
 	Workflows []string
+	Repos     []string
 	// Paged 表示当前不是最新一页（用游标翻过页）；NewestID / OldestID 是本页第一个和最后一个 run。
 	Paged              bool
 	NewestID, OldestID int64
@@ -233,6 +234,10 @@ func (d *Dashboard) pageRuns(w http.ResponseWriter, r *http.Request, se *session
 		}
 	}
 	if p.Workflows, err = cistore.RunWorkflows(ctx, d.db, sf.RepoID, runWorkflowsLimit); err != nil {
+		d.serverError(w, r, err)
+		return
+	}
+	if p.Repos, err = d.activeRepos(ctx); err != nil {
 		d.serverError(w, r, err)
 		return
 	}

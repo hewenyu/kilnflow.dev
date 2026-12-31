@@ -54,6 +54,34 @@
   overflow-wrap: anywhere;
 }
 
+.summaryBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 12px;
+  margin-bottom: 4px;
+  border: 1px solid var(--borderColor-muted);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+.summaryBad {
+  color: var(--fgColor-danger);
+  font-weight: 600;
+}
+
+.summaryRun {
+  color: var(--fgColor-attention);
+  font-weight: 600;
+}
+
+.menuSummary {
+  padding: 4px 8px;
+}
+
 @media (max-width: 1011px) {
   .side {
     display: none;

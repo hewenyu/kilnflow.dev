@@ -285,6 +285,66 @@ describe('run 详情页', () => {
     expect(rowRule).toMatch(/align-items\s*:\s*flex-start\b/)
     expect(cssRule(runHeaderCSS, '.titleGroup')).toMatch(/min-width\s*:\s*0\b/)
   })
+
+  it('失败/阻塞 job 在 Jobs 上方展示完整原因与一键查看日志，正常 run 不展示', () => {
+    const healthy = renderPage(envelope(fixture), '/runs/128')
+    expect(screen.queryByRole('region', { name: /失败或阻塞的 job/ })).not.toBeInTheDocument()
+    healthy.unmount()
+
+    renderPage(envelope(failedFixture), '/runs/128')
+    const banner = screen.getByRole('region', { name: /失败或阻塞的 job/ })
+    expect(within(banner).getByText('exit code 1：go test ./internal/server/... 有 2 个测试失败')).toBeInTheDocument()
+    expect(within(banner).getByRole('link', { name: '查看日志' })).toHaveAttribute('href', '/jobs/402')
+  })
+
+  it('Run.Inputs 非空时在 Summary 底部可展开查看触发输入', async () => {
+    const env = withData(envelope(fixture), {
+      Run: { ...fixture.Data.Run, Inputs: { version: '1.2.3', dry_run: 'true' } },
+    })
+    renderPage(env, '/runs/128')
+    const toggle = screen.getByRole('button', { name: '触发输入 (2)' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(toggle)
+    expect(screen.getByText('version')).toBeInTheDocument()
+    expect(screen.getByText('1.2.3')).toBeInTheDocument()
+    expect(screen.getByText('dry_run')).toBeInTheDocument()
+    expect(screen.getByText('true')).toBeInTheDocument()
+  })
+
+  it('Jobs 支持依赖图与列表视图切换并持久化到 sessionStorage', async () => {
+    sessionStorage.clear()
+    const first = renderPage(envelope(fixture), '/runs/128')
+    const listBtn = screen.getByRole('button', { name: '列表' })
+    expect(screen.getByRole('button', { name: '依赖图' })).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(listBtn)
+    expect(listBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('region', { name: 'Job 列表' })).toBeInTheDocument()
+    expect(sessionStorage.getItem('kiln.runDetail.ui.v1')).toBe('{"jobView":"list"}')
+    first.unmount()
+
+    renderPage(envelope(fixture), '/runs/128')
+    expect(screen.getByRole('region', { name: 'Job 列表' })).toBeInTheDocument()
+    sessionStorage.clear()
+  })
+
+  it('活动记录超过 5 条时默认折叠中间记录，点击后展开与收起', async () => {
+    const extraActivity = Array.from({ length: 5 }, (_, idx) => ({
+      ID: 100 + idx,
+      Actor: 'octocat',
+      Action: 'run.rerun',
+      Detail: null,
+      At: '2026-11-05T04:40:00-08:00',
+      RunText: `重跑了第 ${idx + 2} 次`,
+    }))
+    renderPage(withData(envelope(failedFixture), { Activity: extraActivity }), '/runs/128')
+    // 共 7 条（触发 + 5 条重跑 + 结束），隐藏中间 3 条
+    const expand = screen.getByRole('button', { name: '展开更早的 3 条活动' })
+    expect(screen.queryByText('重跑了第 2 次')).not.toBeInTheDocument()
+    await userEvent.click(expand)
+    expect(screen.getByText('重跑了第 2 次')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '收起' }))
+    expect(screen.queryByText('重跑了第 2 次')).not.toBeInTheDocument()
+  })
 })
 
 describe('run 详情页的语言', () => {
