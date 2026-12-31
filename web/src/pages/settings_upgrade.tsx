@@ -1,23 +1,46 @@
-import { SyncIcon, VersionsIcon } from '@primer/octicons-react'
+import {
+  AlertFillIcon,
+  ArrowRightIcon,
+  CheckCircleFillIcon,
+  GearIcon,
+  SearchIcon,
+  SyncIcon,
+  VersionsIcon,
+} from '@primer/octicons-react'
+import { Button, CounterLabel, LinkButton, Select } from '@primer/react'
+import { useState } from 'react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
-import { useLive } from '../app/live'
-import { Box } from '../components/Box'
+import { liveSeconds, useLive } from '../app/live'
+import { AttentionBox, type AttentionItem } from '../components/AttentionBox'
+import { Box, BoxFooter, BoxHeader } from '../components/Box'
 import { EmptyState } from '../components/EmptyState'
+import { FilterToolbar } from '../components/FilterToolbar'
 import { Form, SubmitButton } from '../components/Form'
-import { runnerViewSchema, upgradeStateText, upgradeTone, type RunnerView } from '../components/RunnerSchema'
+import { KpiDeck } from '../components/KpiDeck'
+import { runnerViewSchema, upgradeTone } from '../components/RunnerSchema'
 import { SettingsLayout } from '../components/SettingsLayout'
 import { Subhead } from '../components/Subhead'
-import { Msg, Trans, useT } from '../i18n/locale'
-import { isEmpty } from '../i18n/messages'
+import { useT } from '../i18n/locale'
 import { formStateSchema, list } from '../lib/envelope'
-import { shortVersion } from '../lib/format'
-import { FormAlert, TextField, settingsCss, settingsTags, withAgo } from './settings/common'
-import table from './settings_people.module.css'
+import { useSessionState } from '../lib/sessionState'
+import {
+  UPGRADE_STORAGE_KEY,
+  classifyRunnerUpgrade,
+  defaultUpgradeUIState,
+  hasUpgradeAttention,
+  matchesUpgradeSearch,
+  parseUpgradeUIState,
+  registryHost,
+  runnerFailureMessage,
+  sortRunnersByUrgency,
+  type UpgradeStatusBucket,
+  type UpgradeStatusFilter,
+} from './settings/upgrade_model'
+import { RegistryConfigDialog, UpgradeRunnerRow } from './settings/upgrade_parts'
 import css from './settings_upgrade.module.css'
 
-// 设置 · Runner 升级（PLAN #27.14）：Runner 查询和下载升级包用的 npm registry（留空用官方），每台 Runner 的版本、
-// 查到的最新版本和升级状态；升级在 Runner 详情页按台操作。修改经服务端 admin.Service（与 CLI kiln runner upgrade 相同的校验和审计）。
+// 设置 · Runner 升级（PLAN #27.14）：舰队态势优先，npm registry 折叠入配置弹窗；按台升级在 Runner 详情页执行（C16）。
 
 const schema = z.object({
   Section: z.string(),
@@ -31,135 +54,226 @@ const schema = z.object({
 })
 type Data = z.infer<typeof schema>
 
-function RegistrySection({ data }: { data: Data }) {
-  const t = useT()
-  return (
-    <section aria-labelledby="up-registry">
-      <Subhead level={2} id="up-registry" description={t('upgradeSettings.registryDesc')}>
-        npm registry
-      </Subhead>
-      <Form action="/settings/runner-upgrade/registry" className={settingsCss.form} aria-label="npm registry">
-        <FormAlert form={data.Form} />
-        <TextField
-          form={data.Form}
-          name="registry"
-          mono
-          label={t('upgradeSettings.registryLabel')}
-          caption={<Trans id="upgradeSettings.registryCaption" params={{ registry: data.DefaultRegistry }} tags={settingsTags} />}
-        />
-        <div className={settingsCss.actions}>
-          <SubmitButton variant="primary">{t('settingsForm.save')}</SubmitButton>
-        </div>
-      </Form>
-      <p className={settingsCss.muted}>
-        {t('upgradeSettings.current')}
-        <span className="mono">{data.Registry || data.DefaultRegistry}</span>
-        {data.Registry ? '' : t('upgradeSettings.official')}
-      </p>
-    </section>
-  )
-}
-
-function LatestCell({ r }: { r: RunnerView }) {
-  const t = useT()
-  const u = r.Upgrade
-  if (!u) return <span className={settingsCss.muted}>—</span>
-  return (
-    <>
-      {u.Latest ? <span className="mono">{u.Latest}</span> : <span className={settingsCss.muted}>{t('upgradeSettings.notFound')}</span>}
-      {u.CheckPending ? (
-        <div className={settingsCss.muted}>{t('upgradeSettings.checkPending')}</div>
-      ) : (
-        u.CheckedAt && (
-          <div className={settingsCss.muted}>
-            <Trans id="upgradeSettings.checkedAt" tags={withAgo(u.CheckedAt)} />
-          </div>
-        )
-      )}
-      {u.CheckError && <div className={table.err}>{u.CheckError}</div>}
-    </>
-  )
-}
-
-function StateCell({ r }: { r: RunnerView }) {
-  const t = useT()
-  const u = r.Upgrade
-  if (!u) return <span className={settingsCss.muted}>—</span>
-  const tone = upgradeTone(r, u)
-  return (
-    <>
-      <span className={tone === 'bad' ? table.err : tone === 'warn' ? css.warn : undefined}>{upgradeStateText(r, u, t)}</span>
-      {tone === 'muted' && !isEmpty(u.Reason) && (
-        <div className={settingsCss.muted}>
-          <Msg text={u.Reason} />
-        </div>
-      )}
-    </>
-  )
-}
-
-function RunnersSection({ data }: { data: Data }) {
-  const t = useT()
-  return (
-    <section aria-labelledby="up-runners" className={settingsCss.section}>
-      <Subhead level={2} id="up-runners" description={t('upgradeSettings.runnersDesc')}>
-        {t('upgradeSettings.runners')}
-      </Subhead>
-      <Box>
-        {data.Runners.length > 0 ? (
-          <table className={table.table} aria-labelledby="up-runners">
-            <thead>
-              <tr>
-                <th scope="col">Runner</th>
-                <th scope="col">{t('upgradeSettings.version')}</th>
-                <th scope="col">{t('upgradeSettings.latest')}</th>
-                <th scope="col">{t('upgradeSettings.upgrade')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.Runners.map((r) => (
-                <tr key={r.ID}>
-                  <td data-label="Runner">
-                    <a href={r.URL}>
-                      <b>{r.Name}</b>
-                    </a>
-                  </td>
-                  <td data-label={t('upgradeSettings.version')} className={table.mono} title={r.Version}>
-                    {r.Version ? shortVersion(r.Version) : '—'}
-                  </td>
-                  <td data-label={t('upgradeSettings.latest')}>
-                    <LatestCell r={r} />
-                  </td>
-                  <td data-label={t('upgradeSettings.upgrade')}>
-                    <StateCell r={r} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <EmptyState icon={VersionsIcon} title={t('upgradeSettings.empty')} />
-        )}
-      </Box>
-      {data.Runners.length > 0 && (
-        <Form action="/settings/runner-upgrade/check" className={css.check} aria-label={t('upgradeSettings.checkAll')}>
-          <SubmitButton leadingVisual={SyncIcon}>{t('upgradeSettings.checkAll')}</SubmitButton>
-          <span className={settingsCss.muted}>{t('upgradeSettings.checkAllHint')}</span>
-        </Form>
-      )}
-    </section>
-  )
-}
-
 function SettingsUpgrade({ data }: PageProps<Data>) {
   const t = useT()
-  // 有 Runner 正在升级或等待检查时自动刷新
-  useLive(data.Runners.some((r) => r.Upgrade && (upgradeTone(r, r.Upgrade) === 'run' || r.Upgrade.CheckPending)))
+  const [ui, setUI] = useSessionState(UPGRADE_STORAGE_KEY, defaultUpgradeUIState(), parseUpgradeUIState)
+  const [registryOpen, setRegistryOpen] = useState(() => Boolean(data.Form?.Failed))
+
+  const liveActive = data.Runners.some((r) => r.Upgrade && (upgradeTone(r, r.Upgrade) === 'run' || r.Upgrade.CheckPending))
+  useLive(liveActive)
+
+  const sorted = sortRunnersByUrgency(data.Runners)
+  const pools = [...new Set(data.Runners.map((r) => r.Pool).filter(Boolean))].sort()
+  const effectivePool = pools.includes(ui.pool) ? ui.pool : ''
+
+  const counts: Record<UpgradeStatusBucket, number> = {
+    available: 0,
+    running: 0,
+    failed: 0,
+    upToDate: 0,
+    unsupported: 0,
+  }
+  let checkPendingCount = 0
+  for (const r of sorted) {
+    counts[classifyRunnerUpgrade(r)]++
+    if (r.Upgrade?.CheckPending) checkPendingCount++
+  }
+
+  const attentionItems: AttentionItem[] = sorted.filter(hasUpgradeAttention).map((r) => {
+    const u = r.Upgrade
+    const failMsg = runnerFailureMessage(u)
+    const isCheckOnly = !failMsg && Boolean(u?.CheckError)
+    const detailParts = [failMsg, u?.CheckError && `${t('upgradePage.checkErrorPrefix')} ${u.CheckError}`].filter(Boolean)
+    return {
+      key: String(r.ID),
+      severity: isCheckOnly ? 'attention' : 'danger',
+      badge: isCheckOnly ? t('upgradePage.badgeCheckError') : t('upgradePage.badgeFailed'),
+      title: <span className="mono">{r.Name}</span>,
+      detail: detailParts.join(' · ') || t('upgradeSettings.upgrade'),
+      action: (
+        <LinkButton size="small" href={r.URL} trailingAction={ArrowRightIcon}>
+          {t('upgradePage.inspectRetry')}
+        </LinkButton>
+      ),
+    }
+  })
+
+  const normalizedQuery = ui.query.trim().toLowerCase()
+  const filtered = sorted.filter((r) => {
+    if (ui.status !== 'all' && classifyRunnerUpgrade(r) !== ui.status) return false
+    if (effectivePool && r.Pool !== effectivePool) return false
+    return matchesUpgradeSearch(r, normalizedQuery)
+  })
+  const hasFilters = normalizedQuery !== '' || ui.status !== 'all' || effectivePool !== ''
+
+  const toggleStatus = (target: UpgradeStatusFilter) => {
+    setUI((prev) => ({ ...prev, status: prev.status === target ? 'all' : target }))
+  }
+  const clearFilters = () => setUI(defaultUpgradeUIState())
+
+  const activeRegistry = data.Registry || data.DefaultRegistry
+
   return (
     <SettingsLayout section={data.Section}>
-      <Subhead description={t('upgradeSettings.description')}>{t('settingsNav.upgrade')}</Subhead>
-      <RegistrySection data={data} />
-      <RunnersSection data={data} />
+      <Subhead
+        description={t('upgradeSettings.description')}
+        actions={
+          <>
+            <Form action="/settings/runner-upgrade/check" aria-label={t('upgradeSettings.checkAll')}>
+              <SubmitButton size="small" leadingVisual={SyncIcon} disabled={data.Runners.length === 0}>
+                {t('upgradeSettings.checkAll')}
+              </SubmitButton>
+            </Form>
+            <Button type="button" size="small" leadingVisual={GearIcon} onClick={() => setRegistryOpen(true)}>
+              {t('upgradePage.configRegistry')}
+            </Button>
+          </>
+        }
+      >
+        {t('settingsNav.upgrade')}
+      </Subhead>
+
+      <div className={css.stack}>
+        <KpiDeck
+          label={t('upgradePage.kpiLabel')}
+          columns={4}
+          items={[
+            {
+              key: 'available',
+              label: t('upgradePage.kpiAvailable'),
+              value: counts.available,
+              tone: counts.available > 0 ? 'warn' : 'default',
+              active: ui.status === 'available',
+              onClick: data.Runners.length > 0 ? () => toggleStatus('available') : undefined,
+              sub: t('upgradePage.kpiTotalSub', { count: data.Runners.length }),
+            },
+            {
+              key: 'running',
+              label: t('upgradePage.kpiRunning'),
+              value: counts.running,
+              tone: counts.running > 0 ? 'accent' : 'default',
+              active: ui.status === 'running',
+              onClick: data.Runners.length > 0 ? () => toggleStatus('running') : undefined,
+              sub:
+                checkPendingCount > 0
+                  ? t('upgradePage.kpiCheckPending', { count: checkPendingCount })
+                  : t('upgradePage.kpiUpToDateSub', { count: counts.upToDate }),
+            },
+            {
+              key: 'failed',
+              label: t('upgradePage.kpiFailed'),
+              value: attentionItems.length > 0 ? attentionItems.length : t('upgradePage.kpiHealthy'),
+              icon:
+                attentionItems.length > 0 ? (
+                  <AlertFillIcon size={16} aria-hidden />
+                ) : (
+                  <CheckCircleFillIcon size={16} aria-hidden />
+                ),
+              tone: attentionItems.length > 0 ? 'danger' : 'ok',
+              active: ui.status === 'failed',
+              onClick: attentionItems.length > 0 ? () => toggleStatus('failed') : undefined,
+              sub:
+                attentionItems.length > 0
+                  ? t('upgradePage.kpiFailedSub', { count: attentionItems.length })
+                  : t('upgradePage.kpiHealthySub'),
+            },
+            {
+              key: 'registry',
+              label: 'npm registry',
+              value: registryHost(activeRegistry),
+              onClick: () => setRegistryOpen(true),
+              sub: data.Registry ? t('upgradePage.registryCustom') : t('upgradePage.registryOfficial'),
+            },
+          ]}
+        />
+
+        <AttentionBox title={t('upgradePage.attentionTitle')} items={attentionItems} />
+
+        {data.Runners.length > 0 && (
+          <FilterToolbar
+            label={t('upgradePage.toolbarLabel')}
+            search={{
+              value: ui.query,
+              onChange: (value) => setUI((prev) => ({ ...prev, query: value })),
+              placeholder: t('upgradePage.searchPlaceholder'),
+            }}
+            pills={[
+              { value: 'all', label: t('upgradePage.filterAll'), count: data.Runners.length },
+              { value: 'available', label: t('upgradePage.filterAvailable'), count: counts.available, tone: 'warn' },
+              { value: 'running', label: t('upgradePage.filterRunning'), count: counts.running, tone: 'accent' },
+              { value: 'failed', label: t('upgradePage.filterFailed'), count: counts.failed, tone: 'danger' },
+              { value: 'upToDate', label: t('upgradePage.filterUpToDate'), count: counts.upToDate, tone: 'ok' },
+              { value: 'unsupported', label: t('upgradePage.filterUnsupported'), count: counts.unsupported },
+            ]}
+            pillsLabel={t('upgradePage.filterStatusLabel')}
+            activePill={ui.status}
+            onPillChange={(status) => setUI((prev) => ({ ...prev, status }))}
+            liveSeconds={liveActive ? liveSeconds : undefined}
+            hasActiveFilters={hasFilters}
+            onClear={clearFilters}
+          >
+            {pools.length >= 2 && (
+              <Select
+                size="small"
+                value={effectivePool}
+                onChange={(e) => setUI((prev) => ({ ...prev, pool: e.target.value }))}
+                aria-label={t('upgradePage.filterPoolLabel')}
+              >
+                <Select.Option value="">{t('upgradePage.filterAllPools')}</Select.Option>
+                {pools.map((pool) => (
+                  <Select.Option key={pool} value={pool}>
+                    {pool}
+                  </Select.Option>
+                ))}
+              </Select>
+            )}
+          </FilterToolbar>
+        )}
+
+        <Box as="section" aria-labelledby="up-runners">
+          <BoxHeader
+            id="up-runners"
+            title={
+              <span className={css.headerTitle}>
+                <span>{t('upgradeSettings.runners')}</span>
+                <CounterLabel>{filtered.length}</CounterLabel>
+              </span>
+            }
+          />
+
+          {data.Runners.length === 0 ? (
+            <EmptyState icon={VersionsIcon} title={t('upgradeSettings.empty')} />
+          ) : filtered.length === 0 ? (
+            <EmptyState
+              icon={SearchIcon}
+              title={t('upgradePage.noMatchTitle')}
+              secondary={{ label: t('ui.clearFilters'), onClick: clearFilters }}
+            >
+              {t('upgradePage.noMatchText')}
+            </EmptyState>
+          ) : (
+            <ul className={css.list} aria-label={t('upgradeSettings.runners')}>
+              {filtered.map((r) => (
+                <UpgradeRunnerRow key={r.ID} runner={r} />
+              ))}
+            </ul>
+          )}
+
+          {data.Runners.length > 0 && (
+            <BoxFooter className={css.footerHint}>
+              {t('upgradeSettings.runnersDesc')} {t('upgradeSettings.checkAllHint')}
+            </BoxFooter>
+          )}
+        </Box>
+      </div>
+
+      <RegistryConfigDialog
+        open={registryOpen}
+        onClose={() => setRegistryOpen(false)}
+        registry={data.Registry}
+        defaultRegistry={data.DefaultRegistry}
+        form={data.Form}
+      />
     </SettingsLayout>
   )
 }
