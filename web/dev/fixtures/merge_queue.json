@@ -179,7 +179,8 @@
             "EnqueuedAt": "2026-11-07T12:10:00-08:00",
             "FinishedAt": "2026-11-07T12:30:00-08:00",
             "BaseRef": "main",
-            "StatusTone": "bad"
+            "StatusTone": "bad",
+            "IssuesFailed": true
           }
         ],
         "AutoTags": [

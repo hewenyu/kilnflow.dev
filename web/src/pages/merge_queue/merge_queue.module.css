@@ -1,0 +1,263 @@
+.page > * + * {
+  margin-top: 16px;
+}
+
+.chrome {
+  display: grid;
+  gap: 12px;
+}
+
+.tabPanel > * + * {
+  margin-top: 16px;
+}
+
+.repoMenuOverlay {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.repoHeaderMeta {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.repoLink {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.lane {
+  border-top: 1px solid var(--borderColor-muted);
+}
+
+.lane:first-of-type {
+  border-top: 0;
+}
+
+.laneHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--borderColor-muted);
+  background-color: var(--bgColor-muted);
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.laneTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.laneBranch {
+  color: var(--fgColor-default);
+  font-family: var(--kiln-mono);
+  overflow-wrap: anywhere;
+}
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.rowHead {
+  border-left: 3px solid var(--borderColor-accent-emphasis);
+  padding-left: 13px;
+}
+
+.pos {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 2em;
+  background-color: var(--bgColor-muted);
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.posHead {
+  background-color: var(--bgColor-accent-muted);
+  color: var(--fgColor-accent);
+}
+
+.text {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.pr {
+  font-weight: 600;
+}
+
+.status {
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  margin: 4px 0 0;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.reason {
+  color: var(--fgColor-default);
+}
+
+.dangerText {
+  color: var(--fgColor-danger);
+}
+
+.warnText {
+  color: var(--fgColor-attention);
+}
+
+.muted {
+  color: var(--fgColor-muted);
+}
+
+.inlineActions {
+  display: inline-flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.idleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.idleMain {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.idleRepoName {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.idleCounts {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.configNote {
+  margin: 0;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.attentionTitleRow {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.attentionRepo {
+  color: var(--fgColor-muted);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.dialogBody > * + * {
+  margin-top: 16px;
+}
+
+.dialogForm {
+  display: grid;
+  gap: 14px;
+}
+
+.dialogHint {
+  margin: 0;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.dialogActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--borderColor-muted);
+}
+
+.alertList {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+@media (max-width: 767px) {
+  .row {
+    gap: 8px;
+  }
+
+  .text {
+    flex: 1 1 200px;
+  }
+
+  .inlineActions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 543px) {
+  .laneHeader {
+    padding: 8px 12px;
+  }
+
+  .dialogActions {
+    justify-content: stretch;
+  }
+
+  .dialogActions > button {
+    flex: 1 1 auto;
+  }
+}
