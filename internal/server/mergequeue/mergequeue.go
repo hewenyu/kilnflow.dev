@@ -65,7 +65,7 @@ type Deps struct {
 	Log *slog.Logger
 	// PublicURL 是 Dashboard 的地址，用于 PR 评论中的链接；可以为空。
 	PublicURL string
-	// Verifications 是 PR 的验证来源（CI），由组装层注入（PLAN #30.3）。
+	// Verifications 是 PR 的验证来源（CI），由组装层注入（K-ARCH-01）。
 	Verifications []store.VerificationSource
 }
 

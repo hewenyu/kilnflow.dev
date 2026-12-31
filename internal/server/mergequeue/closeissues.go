@@ -16,15 +16,15 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/shorten"
 )
 
-// 关闭合并队列合并的 PR 关联的 issue（PLAN #28.3）：平台（GitHub）只在用户合并时按 PR 描述中的关键字
+// 关闭合并队列合并的 PR 关联的 issue（K-GH-REL）：平台（GitHub）只在用户合并时按 PR 描述中的关键字
 // （Closes #N 等）关闭 issue，App 合并时不会，所以由队列关闭。只处理队列自己合并的 PR；用户手动合并时平台自己关闭。
 //
-// 留言和关闭都没有幂等键，按"先写意图、最多尝试一次"处理（PLAN C19、#29.8）：
+// 关闭没有幂等键，按"先写意图、最多尝试一次"处理（C19）：
 //   - 合并时与合并结果同一事务把队列项标记为 issues_state=pending（finishMerged），Server 重启也不会漏掉。
 //   - 第一次处理时读一次关联的 issue，把当时打开的冻结到 issues（issue 号 → 状态）中。之后不再重新读取关联、不再按
-//     "现在是否打开"决定要不要关闭：合并时已经关闭、之后被人重新打开的 issue 不会被关闭；读到滞后的数据也不会重复留言。
-//   - 每个 issue：pending → 先记 commenting 再留言 → 先记 closing 再关闭 → closed。调用前就记下"已尝试"：
-//     结果不明（响应丢失、记录之前重启）时不会再调用一次。重试时 commenting 不再留言、直接关闭；closing 读 issue：
+//     "现在是否打开"决定要不要关闭：合并时已经关闭、之后被人重新打开的 issue 不会被关闭。
+//   - 每个 issue：pending（或升级前遗留的 commenting）→ 先记 closing 再关闭 → closed。调用前就记下"已尝试"：
+//     结果不明（响应丢失、记录之前重启）时不会再调用一次。closing 读 issue：
 //     已关闭 → closed，仍然打开 → unknown（结果不明、不再关闭，状态中写明交给人处理）。
 //   - 平台明确拒绝（例如 App 没有 Issues 权限）时退回上一个状态，不影响合并结果：原因写在 status 中（Dashboard 显示），
 //     下一次处理重试（兜底检查也会检查有 pending 项的仓库）；合并超过 closeIssuesGiveUp 仍失败时放弃（failed）。
@@ -142,7 +142,7 @@ func (p *pass) freezeIssues(ctx context.Context, e *mergedEntry) error {
 		switch {
 		case !is.Open || slices.Contains(e.Closed, n):
 		case slices.Contains(e.Uncertain, n):
-			// 升级前旧版本请求过关闭、结果不明：不再留言、不再关闭，按 closing 读一次确认（仍然打开 → unknown）
+			// 升级前旧版本请求过关闭、结果不明：不再关闭，按 closing 读一次确认（仍然打开 → unknown）
 			frozen[strconv.Itoa(is.Number)] = issueClosing
 		default:
 			frozen[strconv.Itoa(is.Number)] = issuePending
@@ -171,23 +171,10 @@ func (p *pass) setIssue(ctx context.Context, e *mergedEntry, n int, state string
 	return nil
 }
 
-// closeIssue 推进一个 issue：留言（最多尝试一次）、关闭（最多尝试一次）。
+// closeIssue 推进一个 issue：直接幂等尝试关闭（最多尝试一次，兼容升级前遗留的 commenting 态）。
 func (p *pass) closeIssue(ctx context.Context, e *mergedEntry, n int) error {
 	switch e.Issues[strconv.Itoa(n)] {
-	case issuePending:
-		if err := p.setIssue(ctx, e, n, issueCommenting); err != nil {
-			return err
-		}
-		if err := p.f.Comment(ctx, n, closeComment(e)); err != nil {
-			if !forge.Uncertain(err) {
-				// 平台明确没有接受：退回，稍后重试
-				return joinDB(fmt.Errorf("在 issue #%d 上留言：%w", n, err), p.setIssue(ctx, e, n, issuePending))
-			}
-			// 结果不明：可能已经留言，不再留言，继续关闭
-			p.s.log.Warn("合并队列：留言的结果不明，不再重复留言", "repo", p.repo.FullName(), "pr", e.PR, "issue", n, "err", err)
-		}
-		return p.closeIssue(ctx, e, n)
-	case issueCommenting:
+	case issuePending, issueCommenting:
 		if err := p.setIssue(ctx, e, n, issueClosing); err != nil {
 			return err
 		}
@@ -196,7 +183,7 @@ func (p *pass) closeIssue(ctx context.Context, e *mergedEntry, n int) error {
 		case err == nil:
 			return p.recordClosed(ctx, e, n)
 		case !forge.Uncertain(err):
-			return joinDB(fmt.Errorf("关闭 issue #%d：%w", n, err), p.setIssue(ctx, e, n, issueCommenting))
+			return joinDB(fmt.Errorf("关闭 issue #%d：%w", n, err), p.setIssue(ctx, e, n, issuePending))
 		}
 		// 结果不明：下一次处理读 issue 的状态判断（现在读可能读到旧数据）
 		return fmt.Errorf("关闭 issue #%d 的结果不明，稍后确认：%w", n, err)
@@ -333,9 +320,4 @@ func (s *Service) ResolveIssues(ctx context.Context, repo *store.Repo, pr int, d
 		s.wake()
 	}
 	return nil
-}
-
-// closeComment 返回关闭 issue 时的留言。
-func closeComment(e *mergedEntry) string {
-	return fmt.Sprintf("**Kiln 合并队列**：PR #%d 已由合并队列合并（合并提交 %s），按 PR 中的关联关闭这个 issue。", e.PR, e.MergeSHA)
 }

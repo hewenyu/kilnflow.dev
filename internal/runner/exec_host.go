@@ -26,7 +26,7 @@ type hostExec struct {
 	extraPath       []string
 	network         bool          // job 的 network；为 false 时注入不可用的代理
 	proxy           ProxySettings // network: true 时注入的代理（[proxy.host]）
-	git             *hostGit
+	git             *gitAccess
 	peakMemoryBytes int64
 }
 
@@ -54,30 +54,11 @@ func (h *hostExec) lockEnv(env map[string]string) {
 	}
 }
 
-// useGit 让 step 中的 git 直接使用宿主机上的 socket 和 kiln-runner；git exec 镜像按每个 step 的 PATH 中的 git 建（hostGit）。
-// 通道没能打开时 helper 只说明原因。
-func (h *hostExec) useGit(_ context.Context, p gitPlan, log *runnerkit.LogShipper) error {
-	base := gitAccess{scope: p.scope, helper: gitHelperCmd(p.exe), socket: p.sock}
-	if p.unavailable != "" {
-		base = gitAccess{scope: p.scope, helper: gitRefusingHelper("Kiln 的 git 凭据通道不可用（" + p.unavailable + "）")}
-		log.Printf("Kiln 的 git 凭据通道不可用（%s）：step 中的 git 访问私有仓库时会失败", p.unavailable)
-	}
-	h.git = newHostGit(base, h.d.root, p.exe)
-	return nil
+func (h *hostExec) useGit(p gitPlan) {
+	h.git = &gitAccess{scope: p.scope, repoURLs: p.repoURLs, credFile: p.credFile, goos: runtime.GOOS}
 }
 
-// gitAccess 的 workDir 是 step 的 working-directory（相对工作区）：step 的 shell 在那里按 PATH 找 git，这里同样。不合法时
-// 不建镜像（run 随后以同一个原因失败）。
-func (h *hostExec) gitAccess(ctx context.Context, env map[string]string, workDir string, log *runnerkit.LogShipper) *gitAccess {
-	if h.git == nil {
-		return nil
-	}
-	if checkWorkDir(h.d.ws, workDir) != nil {
-		a := h.git.base
-		return &a
-	}
-	return h.git.access(ctx, env, filepath.Join(h.d.ws, filepath.FromSlash(workDir)), log)
-}
+func (h *hostExec) gitAccess() *gitAccess { return h.git }
 
 func (h *hostExec) prepare(context.Context, *runnerkit.LogShipper) error { return nil }
 func (h *hostExec) destroy(context.Context)                              {}

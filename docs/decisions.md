@@ -21,9 +21,9 @@
 | C11 | 管理员与其 GitHub 账号是同一人：绑定后 GitHub 登录即管理员 | 可关闭 Dashboard 的 admin token 登录 |
 | C12 | 默认事件驱动，不在启动或定时全量扫描 | 漏掉的事件靠显式补对账或可选的周期对账 |
 | C13 | 只写模块的功能测试和单元测试，不写端到端测试 | 外部系统用进程内替身 |
-| C14 | Dashboard 用 GitHub 风格，React + `@primer/react`，内嵌在 kiln-server | 概念、位置、图标与 GitHub Actions 一致（[DESIGN.md](../DESIGN.md)） |
+| C14 | Dashboard 用 GitHub 风格，React + `@primer/react`，内嵌在 kiln-server；面向国际开源用户保留中英双语与 `page/` 站点，`AdminService` + `cmd/kiln` CLI 作为 AI Agent 完整控制面（`CLI >= Web`） | 概念、位置、图标与 GitHub Actions 一致（[DESIGN.md](../DESIGN.md)）；CLI 覆盖全量操作 |
 | C15 | Kiln（`kiln-server` 与 `kiln-runner`）专注 CI、多目标发布、合并队列与自动打 tag，不内置 AI 开发或 AI 审计（AI 与沙箱算力作为外部独立系统解耦演进） | CI 保持精简稳定；AI 算力按独立系统演进 |
-| C16 | Runner 升级包发布到 npm（公开），不签名；npm 的 registry、scope、token 按账号在 Kiln 中配置，workflow 只写包的短名；Runner 自己从 npm 查询最新版本、下载核对，管理员在 Runner 详情页按台升级；Runner 本地只留两个版本，由固定的启动器切换和回滚；Server 由用户手动换镜像升级 | Server 不保存升级包、不访问 npm（C10 不变）；`release.npm` 不写凭据 |
+| C16 | Runner 升级包发布到 npm（公开），不签名；npm 的 registry、scope、token 按账号在 Kiln 中配置，workflow 只写包的短名；Runner 自己从 npm 查询最新版本、下载核对，管理员在 Dashboard 按台升级（刚需；自动回滚非刚需，本地留两个版本兜底）；Server 由用户手动换镜像升级 | Server 不保存升级包、不访问 npm（C10 不变）；`release.npm` 不写凭据 |
 | C17 | 合并队列由 Kiln 自己实现（不用平台的 merge queue / auto-merge），写操作由 Server 调平台 API 执行；每个仓库只有一个执行者，每次按最新状态重新判断，允许合并的目标分支由 `.kiln/merge.yml` 的 `branches` 配置、各分支独立排队；现在只接 GitHub，队列只依赖平台接口 | 不需要分支保护；没有"判断"和"执行"之间的异步间隔；以后接其他平台只需实现接口 |
 | C18 | 经过 PR 合入发版分支（`tag.branch`，不写时是合并那一刻的默认分支）的非 fork commit（无 `release:skip`，无论合并者是人或机器人）由 Server 按仓库规则（`.kiln/merge.yml` 的 `tag:`）打 tag，并直接规划这个 tag 的发布；合入其他允许合并的分支的合并不打 tag，同一个 commit 随后从发版分支合入时重新裁决；开启 `auto: true` 的仓库须配置非空 `required`，验证通过后自动入队 | 发版只需要合并 PR；发布仍然只由 tag 触发 |
 | C19 | 需要排队、互斥或按顺序执行的场景（同一对象上的多个写操作、重试、并发事件等），按场景考虑沿用合并队列的做法自己实现：状态在 Postgres 中，每个对象只有一个执行者（advisory lock），不依赖外部平台的队列，也不拆成互相独立的异步任务。"每次按最新状态重新判断"只用于幂等或带条件的写操作（合并带期望的 head、建 tag 时名字被占用会失败）；**没有幂等键的外部写操作（评论、关闭 issue）先写意图、最多尝试一次**：调用前记下"已尝试"，结果不明时不再重试，按之后读到的状态记为完成或"结果未知"交给人（2026-11-09 用户决定）。是否采用看场景，简单的单次通知仍可直接用 outbox | 可控：顺序、重试、失败原因都在一处，可在 Dashboard 中看到；不会因为响应丢失或读到滞后的副本重复评论、重复关闭 |
@@ -43,7 +43,7 @@
 | D6  | 产物放自有 CAS，OCI 只用于容器镜像 | [05 [K-CI-STORE]](spec/05-ci-store.md) |
 | D7  | Workflow 沿用 Actions 写法，表达式只支持规划时可求值子集 | [03 [K-CI-WF]](spec/03-ci-workflow.md) |
 | D8  | 业务级外部写操作（正式分支、PR、Check Run、合并/tag、发布等）统一由 Server 执行 | [06 [K-GH-REL]](spec/06-github-release.md) |
-| D9  | Runner 源码凭据按操作签发只读短期 token、用后吊销 | [04 [K-CI-EXEC]](spec/04-ci-exec.md) |
+| D9  | 拉源码保持操作级短期只读 token、用后即吊销；Step 内 Git 鉴权收口为 job 级单仓只读 token + 标准 `git credential-store`、job 结束即删文件并吊销（2026-12-31 用户确认） | [04 [K-CI-EXEC]](spec/04-ci-exec.md) |
 | D10 | Planner 用 Git Trees API 算输入摘要，命中缓存不占 Runner | [03 [K-CI-WF]](spec/03-ci-workflow.md) |
 | D11 | 有效 epoch 的结果至多提交一次（租约 + epoch），不保证物理进程在断网/租约过期时严格互斥；副作用 job 须声明 `effects: true` 且本身仍须幂等 | [04 [K-CI-EXEC]](spec/04-ci-exec.md) |
 | D12 | npm 与容器镜像推送全部由 Server 执行，凭据不下发 Runner | [06 [K-GH-REL]](spec/06-github-release.md) |

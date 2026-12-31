@@ -40,9 +40,7 @@ var gitEnvDroppedKeys = []string{
 	// 宿主机用户配置、模板与 netrc
 	"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "XDG_CONFIG_HOME", "NETRC", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_TEMPLATE_DIR",
 	// 命令行 / 环境变量形式的配置注入
-	"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-	// 凭据通道与传输包装的私有变量
-	"GIT_EXEC_PATH", "KILN_GIT_OP", "KILN_GIT_OP_ERROR", "KILN_GIT_SOCKET", "KILN_GIT_EXEC_REAL", "KILN_GIT_CONFIG_N",
+	"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_EXEC_PATH",
 	// 认证、协议、TLS 与调试覆盖
 	"GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSL_NO_VERIFY", "GIT_ALLOW_PROTOCOL",
 	"GIT_PROTOCOL_FROM_USER", "GIT_TRACE", "GIT_TRACE_CURL", "GIT_TRACE_PACKET", "GIT_CURL_VERBOSE", "GIT_TRACE_REDACT",
@@ -51,8 +49,7 @@ var gitEnvDroppedKeys = []string{
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 }
 
-// gitEnvDroppedPrefixes 是按前缀去掉的键：编号不定的环境变量配置（GIT_CONFIG_KEY_<n> 等）、Kiln 交给 oci 启动脚本的暂存项。
-var gitEnvDroppedPrefixes = []string{"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "KILN_GIT_CONFIG_KEY_", "KILN_GIT_CONFIG_VALUE_"}
+var gitEnvDroppedPrefixes = []string{"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"}
 
 // gitEnvDropped 判断环境变量名是否要从 gitEnvFrom 的 base 中去掉。
 func gitEnvDropped(name string) bool {

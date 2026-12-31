@@ -69,16 +69,13 @@
 * **代理与下载源**：`[proxy.host]`/`[proxy.oci]`（禁 `localhost`/`127.0.0.0/8`/`::1`）仅注入 `network: true` job，大小写同步、不计入 action key；`[runtime_sources]` 见 [05 [K-CI-STORE]](05-ci-store.md#32-挂载并发安装与复用128)，URL 凭据脱敏。
 * **失败现场**：支持重跑保留工作区 12h；心跳上报阶段与上传进度（`prepare`/`step`/`upload`/`cleanup`/`complete`）。
 
-### 3.2 按操作签发源码凭据（原 §8.4）
+### 3.2 源码凭据与 Step 内 Git 鉴权（D9）
 
-短期 installation token 仅归属单次 git 操作（`contents: read`，单仓库、不续签，用后即 `RevokeGitToken`，失败 ~1h 兜底），**不落盘**：
+短期 installation token 均为单仓库只读（`contents: read`、不续签），用完或 job 结束后调用 `RevokeGitToken` 回收（Server 侧 `AttemptEnded` 与 ~1h 自然过期兜底），并登记到 `LogShipper` 脱敏：
 
-1. 首调 `FetchSecrets` 兼做版本探测（旧 Server 返回 `Unimplemented` 直接报错要求先升级，不退化）。
-2. **源码拉取**：仓库锁内 `cat-file --batch-check` 查 bare 镜像（**仅认 `missing` 为缺失**，异常/不完整即失败，不签发 token）；缺失才签只读 token（隔离宿主 git 配置/netrc），fetch 后吊销，检出校验 `input_digest`。`submodules`（`true`/`recursive`）读 bare `.gitmodules` 做防注入与协议白名单校验（同主机 SSH 转 HTTPS），授权仓 `<repo_id>-sub-auth-*` 按操作签发吊销，公开仓 `<repo_id>-sub-pub-*` 无凭据拉取，经 `os.Root` 写入并限深度与环路。
-3. **Step 内 git（本仓历史 / 私有 `repositories`）**：每 job 建临时 unix socket 通道（Unix 0700；Windows `AF_UNIX`），在原 `GIT_CONFIG_COUNT` 后追加条目（非法原值不篡改；清空 `credential.helper` 指向 `kiln-runner git-credential`、`useHttpPath=true`、禁 askpass），并建 `GIT_EXEC_PATH` 镜像（Unix 软链、`git-remote-http(s)/ftp(s)` 替换包装；Windows NTFS 硬链接镜像 `git-remote-*.exe` 免特权）。
-   * **防旁路**：包装先查三项认证冲突（URL 用户信息、`-z` 非零长度 `http.extraheader`、libcurl netrc 含主机或 `default`，Windows 含 `_netrc`；非普通文件/超限/超时拒发）；`NETRC`、`HOME` `.netrc`/`_netrc`、`git --exec-path` 与 `PATH` 相对项按原始路径分量解析（`joinRaw`），**禁词法 `Join`/`Clean` 消符号链接或 `..`**；通过后长连接在首次 `get` 触发 `IssueGitToken`，断开即吊销；拒发返回 `quit=1` 防回落个人凭据；
-   * `oci` 挂 socket 目录与静态 `kiln-runner`（仅 Linux 同核容器），子 shell 按容器 `git --exec-path` 建镜像；
-   * 收尾先停签发再关全部操作（8 并发、总等 30s）；CI sweeper 对账 `gitcred` 与 `attempts` 补发 `AttemptEnded`。
+1. **版本探测**：首调 `FetchSecrets` 兼做版本探测（旧 Server 返回 `Unimplemented` 直接报错要求先升级，不退化）。
+2. **源码与子模块拉取（操作级）**：仓库锁内 `cat-file --batch-check` 查 bare 镜像（**仅认 `missing` 为缺失**，异常/不完整即失败，不签发 token）；缺失才签发操作级只读 token（隔离宿主 git 配置/netrc），fetch 结束立刻吊销，检出校验 `input_digest`。`submodules`（`true`/`recursive`）读 bare `.gitmodules` 做防注入与协议白名单校验（同主机 SSH 转 HTTPS），授权仓 `<repo_id>-sub-auth-*` 按操作签发吊销，公开仓 `<repo_id>-sub-pub-*` 无凭据拉取，经 `os.Root` 写入并限深度与环路。
+3. **Step 内 git（job 级 `git credential-store`）**：当源仓为 HTTP(S) 或 job 声明 `repositories` 时，`setupGit` 为每个授权仓库签发一枚 job 级单仓只读 token，写入 attempt 私有目录（`work/<attempt>/git/credentials`，权限 `0600`，含 `<repo>` 与 `<repo>.git` 条目）；通过标准 `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_N`/`GIT_CONFIG_VALUE_N`（接续在 workflow 配置之后，非法原值不篡改）设置 `credential.<scheme>://<host>.useHttpPath=true`、清空宿主级 `credential.<scheme>://<host>.helper=""`、为授权仓库精确绑定只读 `git credential-store --file=<credPath> get`（仅响应 `get`，忽略 `store`/`erase` 以避免容器只读挂载锁/重命名失败与瞬时 401 误擦除）及 `core.askPass=""`，并保持 `HOME` 隔离、`GIT_CONFIG_NOSYSTEM=1`、`GIT_TERMINAL_PROMPT=0` 及清理 `GIT_ASKPASS`/`SSH_ASKPASS`。`oci` 模式将该凭据文件只读挂载到 `/kiln/git/credentials`；`cleanup` 在保留工作区之前即删除凭据文件并吊销全部 job 级 token。
 
 ### 3.3 macOS 代码签名与公证（`signing`）
 

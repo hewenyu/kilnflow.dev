@@ -184,7 +184,7 @@ func New(ctx context.Context, cfg *Config, log *slog.Logger) (*Server, error) {
 	return s, nil
 }
 
-// init 读取密钥、创建 GitHub 客户端，并组装 CI、合并两个领域和管理操作、Dashboard（PLAN #30.3：领域之间只通过这里注入的
+// init 读取密钥、创建 GitHub 客户端，并组装 CI、合并两个领域和管理操作、Dashboard（K-ARCH-01：领域之间只通过这里注入的
 // 接口和 outbox 事件交互）。
 func (s *Server) init(ctx context.Context) error {
 	var err error

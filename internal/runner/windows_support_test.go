@@ -2,7 +2,6 @@ package runner
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -185,30 +184,9 @@ func TestPlaceFetchRejectsBackslash(t *testing.T) {
 	}
 }
 
-func TestWindowsNetrcFiles(t *testing.T) {
-	t.Parallel()
-	env := []string{
-		`home=C:\Users\alice`,
-		`userprofile=C:\Users\profile`,
-		`netrc=custom.netrc`,
-	}
-	got := netrcFilesFor(`C:\work`, env, "windows")
-	for _, want := range []string{
-		joinRaw(`C:\work`, "custom.netrc"),
-		joinRaw(`C:\Users\alice`, ".netrc"),
-		joinRaw(`C:\Users\alice`, "_netrc"),
-		joinRaw(`C:\Users\profile`, ".netrc"),
-		joinRaw(`C:\Users\profile`, "_netrc"),
-	} {
-		if !slices.Contains(got, want) {
-			t.Errorf("netrcFilesFor 缺少 %q，实际 %v", want, got)
-		}
-	}
-}
-
 func TestGitEnvDroppedWindowsCaseInsensitive(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"USERPROFILE", "userprofile", "HomeDrive", "homepath", "git_config_key_0", "kiln_git_socket"} {
+	for _, name := range []string{"USERPROFILE", "userprofile", "HomeDrive", "homepath", "git_config_key_0", "git_exec_path"} {
 		if !gitEnvDroppedFor(name, "windows") {
 			t.Errorf("Windows 应丢弃 %q", name)
 		}
@@ -218,56 +196,11 @@ func TestGitEnvDroppedWindowsCaseInsensitive(t *testing.T) {
 	}
 }
 
-func TestGitRemoteHelperExeMatching(t *testing.T) {
+func TestGitStoreHelperWindows(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"git-remote-http.exe", "git-remote-https.exe", "GIT-REMOTE-FTP.EXE", "git-remote-ftps"} {
-		if !isGitRemoteHelperFileFor(name, "windows") {
-			t.Errorf("Windows isGitRemoteHelperFileFor(%q) = false", name)
-		}
-	}
-	if isGitRemoteHelperFileFor("git-remote-https.exe", "linux") {
-		t.Error("Linux 不应把 .exe 识别为远程助手")
-	}
-	if isGitRemoteHelperFileFor("git-upload-pack.exe", "windows") {
-		t.Error("git-upload-pack.exe 不是远程助手")
-	}
-	name, ok := matchGitRemoteHelper(`C:\kiln\git-exec-0\GIT-REMOTE-HTTPS.EXE`, "windows")
-	if !ok || name != "git-remote-https" {
-		t.Errorf("matchGitRemoteHelper = (%q, %v)", name, ok)
-	}
-	if got := gitHelperCmdFor(`C:\Program Files\kiln\kiln-runner.exe`, "windows"); got != `!'C:/Program Files/kiln/kiln-runner.exe' git-credential` {
-		t.Errorf("gitHelperCmdFor = %q", got)
-	}
-}
-
-func TestParseGitExecPath(t *testing.T) {
-	t.Parallel()
-	win := parseGitExecPath([]byte("C:/Program Files/Git/mingw64/libexec/git-core\r\n"), "windows")
-	if win != `C:\Program Files\Git\mingw64\libexec\git-core` {
-		t.Errorf("windows parseGitExecPath = %q", win)
-	}
-	unix := parseGitExecPath([]byte("/usr/lib/git-core\r\n"), "linux")
-	if unix != "/usr/lib/git-core\r" {
-		t.Errorf("linux parseGitExecPath = %q", unix)
-	}
-}
-
-func TestLinkOrCopyGitEntry(t *testing.T) {
-	t.Parallel()
-	src := t.TempDir()
-	dst := t.TempDir()
-	mustWrite(t, filepath.Join(src, "lib.dll"), "dll-bytes")
-	mustWrite(t, filepath.Join(src, "mergetools", "tool"), "tool-bytes")
-	if err := linkOrCopyGitEntry(filepath.Join(src, "lib.dll"), filepath.Join(dst, "lib.dll")); err != nil {
-		t.Fatal(err)
-	}
-	if err := linkOrCopyGitEntry(filepath.Join(src, "mergetools"), filepath.Join(dst, "mergetools")); err != nil {
-		t.Fatal(err)
-	}
-	if b, err := os.ReadFile(filepath.Join(dst, "lib.dll")); err != nil || string(b) != "dll-bytes" {
-		t.Errorf("lib.dll = %q, %v", b, err)
-	}
-	if b, err := os.ReadFile(filepath.Join(dst, "mergetools", "tool")); err != nil || string(b) != "tool-bytes" {
-		t.Errorf("mergetools/tool = %q, %v", b, err)
+	got := gitStoreHelperFor(`C:\Program Files\kiln\work\1\git\credentials`, "windows")
+	want := `!f() { test "$1" != get || exec git credential-store --file='C:/Program Files/kiln/work/1/git/credentials' get; }; f`
+	if got != want {
+		t.Errorf("gitStoreHelperFor = %q，期望 %q", got, want)
 	}
 }

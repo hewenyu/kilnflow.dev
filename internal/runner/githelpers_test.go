@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"net"
 	"net/http"
 	"net/http/cgi"
@@ -18,26 +19,22 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit/runnerkittest"
 )
 
-// TestMain 让测试程序同时充当 kiln-runner：git exec 镜像中的远程助手（按 argv[0]）和 credential helper（git-credential
-// 子命令）都指向测试程序本身（newTestRunner 的 exe），与 cmd/kiln-runner 的 main 一样经 GitCommand 分派。
 func TestMain(m *testing.M) {
-	if code, ok := GitCommand(os.Args, os.Stdin, os.Stdout, os.Stderr); ok {
-		os.Exit(code)
-	}
 	runnerkittest.MaybeRunFake()
-	code := m.Run()
-	removeStaticRunner()
-	os.Exit(code)
+	os.Exit(m.Run())
 }
 
-// testExe 返回测试程序的真实路径（Runner.exe）。
-func testExe(t *testing.T) string {
-	t.Helper()
-	p, err := selfPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p
+type gitTokensFunc struct {
+	issue  func(ctx context.Context, op, repo string) (string, time.Time, error)
+	revoke func(ctx context.Context, op, token string) error
+}
+
+func (f gitTokensFunc) issueGitToken(ctx context.Context, op, repo string) (string, time.Time, error) {
+	return f.issue(ctx, op, repo)
+}
+
+func (f gitTokensFunc) revokeGitToken(ctx context.Context, op, token string) error {
+	return f.revoke(ctx, op, token)
 }
 
 // testWait 是等待事件（签发、吊销、请求到达）的时间上限：只防止测试卡死。

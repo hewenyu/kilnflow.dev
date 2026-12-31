@@ -118,8 +118,6 @@ func newTestRunner(t *testing.T, fs *fakeServer, opts ...func(*Config)) *Runner 
 		log:   slog.New(slog.DiscardHandler),
 		host:  hostInfo{platforms: []string{runnerkit.NativePlatform()}, executors: []string{"host"}, totalCPU: 8, totalMem: 16 << 30},
 		done:  make(chan struct{}, 1),
-		// 测试程序本身就是 kiln-runner：TestMain 按 argv[0] 和子命令分派 git 调用的命令（GitCommand）
-		exe: testExe(t),
 	}
 	if err := os.MkdirAll(cfg.path(workDirName), 0o755); err != nil {
 		t.Fatal(err)
@@ -307,25 +305,4 @@ func newTestShipper(t *testing.T, fs *fakeServer) *runnerkit.LogShipper {
 	fs.mu.Unlock()
 	j := r.newJob(&runnerv1.JobSpec{Ref: &runnerv1.AttemptRef{AttemptId: 1, Epoch: testEpoch}})
 	return runnerkit.NewLogShipper(j.appendLog)
-}
-
-// shortTempDir 是放 unix socket 的临时目录：t.TempDir() 带测试名和随机数，在 macOS 的 $TMPDIR 下可能超过 sun_path 的
-// 上限（104 字节），所以建在 /tmp 下（取 EvalSymlinks，macOS 上是 /private/tmp），测试结束时删除。
-func shortTempDir(t *testing.T) string {
-	t.Helper()
-	parent := "/tmp"
-	if runtime.GOOS == "windows" {
-		parent = ""
-	}
-	//nolint:usetesting // t.TempDir() 的路径太长，见上
-	d, err := os.MkdirTemp(parent, "kr-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(d) })
-	resolved, err := filepath.EvalSymlinks(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resolved
 }

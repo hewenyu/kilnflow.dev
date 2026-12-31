@@ -35,9 +35,9 @@
 - **C11** 管理员与其 GitHub 账号是同一人，绑定后 GitHub 登录即管理员。
 - **C12** 默认事件驱动，不在启动或定时全量扫描。
 - **C13** 只写单元测试和模块功能测试，不写端到端测试；外部系统用进程内替身。
-- **C14** Dashboard 用 GitHub 风格，React + `@primer/react`，内嵌在 kiln-server。
+- **C14** Dashboard 用 GitHub 风格（React + `@primer/react` 内嵌），开源保留双语与 `page/`；`AdminService` + `cmd/kiln` CLI 为 AI Agent 控制面（`CLI >= Web`）。
 - **C15** Kiln（`kiln-server` 与 `kiln-runner`）专注 CI、多目标发布、合并队列与自动打 tag，不内置 AI 开发或 AI 审计（AI 与沙箱算力作为外部独立系统解耦演进）。
-- **C16** Runner 升级包发布到公开 npm，不签名；管理员按台升级，本地留两个版本可回滚；Server 手动换镜像。
+- **C16** Runner 升级包发布到公开 npm，不签名；Dashboard 侧按台升级为刚需（自动回滚非刚需）；Server 手动换镜像。
 - **C17** 合并队列由 Kiln 自己实现，不用平台的 merge queue / auto-merge；每个仓库一个执行者，每次按最新状态重新判断。
 - **C18** 经 PR 合入发版分支的非 fork PR commit（无 `release:skip`，无论合并者是人或机器人）由 Server 按 `.kiln/merge.yml` 打 tag 并规划发布；`auto: true` 须配置非空 `required`，验证通过后自动入队。
 - **C19** 需要排队、互斥的场景沿用合并队列的做法（状态在 Postgres，每个对象一个执行者）；没有幂等键的外部写操作先写意图、最多尝试一次。
@@ -46,6 +46,7 @@
 - **C22** （已退役）原“托管池预留与 attempt phase 分阶段”已废止；CI 执行统一由 Native Runner（含多云弹性临时 Runner）原子领取并立即进入 `running`。
 - **C23** （已退役）合并队列不再保留 `DevOwner` AI 冲突接管接口，PR 合并冲突统一出队并评论请提交者处理。
 - **C24** 每台 Runner（常驻、按需、Spot）同一时刻仅执行 1 个 Job，常驻与弹性机统一按同一公式向当前 Job 释放整机可分配资源（`resources` 仅作准入与选型请求，不作单机切片限额）；云模板默认按标称套餐匹配（保留实测护栏与 `strict: true` 严格模式）；已就绪任务有空闲机或配额内可扩容云机即并行执行，不设人为延迟让位或串行复用拦截（2026-12-30 用户确认）。
+- **D9** 拉源码保持操作级短期只读 token；Step 内 Git 收口为 job 级单仓只读 token + `credential-store`，结束即删文件并吊销。
 
 ## 3. 代码地图
 

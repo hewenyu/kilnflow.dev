@@ -175,8 +175,8 @@ func TestAcceptsGzipMultiLine(t *testing.T) {
 			for _, h := range c.headers {
 				r.Header.Add("Accept-Encoding", h)
 			}
-			if got := acceptsGzip(r); got != c.gzip {
-				t.Errorf("Accept-Encoding=%v 时 acceptsGzip = %v，应为 %v", c.headers, got, c.gzip)
+			if got := requestAcceptsGzip(r); got != c.gzip {
+				t.Errorf("Accept-Encoding=%v 时 requestAcceptsGzip = %v，应为 %v", c.headers, got, c.gzip)
 			}
 		})
 	}
@@ -188,9 +188,7 @@ func TestAcceptsGzipInvalidQuality(t *testing.T) {
 	for _, header := range []string{"gzip;q=invalid", "gzip;q=-1", "gzip;q=2", "gzip;q=NaN", "gzip;q=+Inf", "gzip;q="} {
 		t.Run(header, func(t *testing.T) {
 			t.Parallel()
-			r := httptest.NewRequest(http.MethodGet, "/", nil)
-			r.Header.Set("Accept-Encoding", header)
-			if acceptsGzip(r) {
+			if acceptsGzip(header) {
 				t.Errorf("Accept-Encoding=%q 时不应压缩", header)
 			}
 		})

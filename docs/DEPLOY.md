@@ -62,7 +62,7 @@ Settings → Developer settings → GitHub Apps → New GitHub App：
 |---|---|
 | **Contents: Read and write** | 读代码、发 Release、合并 PR、自动打 tag |
 | **Checks: Read and write** | Check Run |
-| **Issues: Read and write** | 合并后关闭 `Closes #N` 关联的 issue 并留言 |
+| **Issues: Read and write** | 合并后关闭 `Closes #N` 关联的 issue |
 | **Metadata: Read-only** | 必选 |
 | **Pull requests: Read and write** | 读 PR、更新分支、加去 label、评论 |
 

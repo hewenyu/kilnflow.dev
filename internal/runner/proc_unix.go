@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"os/signal"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -54,7 +53,6 @@ func lookPathIn(name, pathEnv, base string) string {
 			dir = "."
 		}
 		p := joinRaw(dir, name)
-		//nolint:gosec // G703：只查看 step 的 PATH 中的文件是否存在、可执行，不读写内容
 		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && syscall.Access(p, accessExecute) == nil {
 			return p
 		}
@@ -100,42 +98,4 @@ func groupCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd.Cancel = func() error { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); return nil }
 	cmd.WaitDelay = gitStopGrace
 	return cmd
-}
-
-func runForwarding(argv0 string, args, env []string, stderr io.Writer) int {
-	//nolint:noctx,gosec // 远程助手由 git 控制生命周期，本进程只转发信号、等它退出；G702：真实的远程助手，参数原样来自 git，不经过 shell
-	cmd := exec.Command(argv0, args...)
-	cmd.Env = env
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(sigs)
-	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(stderr, "kiln-runner：无法运行 %s：%v\n", argv0, err)
-		return 1
-	}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		for {
-			select {
-			case s := <-sigs:
-				_ = cmd.Process.Signal(s)
-			case <-done:
-				return
-			}
-		}
-	}()
-	err := cmd.Wait()
-	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			return 128 + int(ws.Signal())
-		}
-		return ee.ExitCode()
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "kiln-runner：%s：%v\n", argv0, err)
-		return 1
-	}
-	return 0
 }
