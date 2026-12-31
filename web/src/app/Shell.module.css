@@ -1,4 +1,4 @@
-/* 页面外壳：GitHub 仓库页式的顶栏（标识、面包屑、头像菜单）+ 下划线标签导航，内容居中限宽。 */
+/* 页面外壳：GitHub 仓库页式的顶栏（标识、语言切换、头像菜单）+ 下划线标签导航，内容居中限宽。 */
 
 .header {
   background-color: var(--bgColor-inset);
@@ -8,7 +8,7 @@
 .top {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   max-width: var(--kiln-container);
   margin: 0 auto;
   padding: 16px 32px 8px;
@@ -23,6 +23,7 @@
   font-size: 16px;
   font-weight: 600;
   border-radius: 6px;
+  flex: none;
 }
 
 .brand:hover {
@@ -161,6 +162,13 @@
   .main {
     padding-top: 16px;
   }
+}
+
+.localeInline {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  white-space: nowrap;
 }
 
 /* 未登录页面（登录页、错误页）右上角的语言切换 */

@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react'
+import { screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { stubFetch } from '../test/fetch'
 import { envelope, chineseLeft, rawStrings, renderPage, switchLocale } from '../test/render'
@@ -47,16 +47,6 @@ function chineseInterface(json: unknown): string[] {
   return out
 }
 
-/** toLocale 在当前页面上切换语言：已登录时在身份菜单中，未登录的页面（登录页、错误页）用右上角的语言按钮。 */
-async function toLocale(name: 'English' | '简体中文', loggedIn: boolean): Promise<void> {
-  if (loggedIn) {
-    await switchLocale(name)
-    return
-  }
-  fireEvent.click(screen.getByRole('button', { name: /^切换语言|^Change language/ }))
-  fireEvent.click(await screen.findByRole('menuitemradio', { name }))
-}
-
 beforeEach(() => {
   // 页面自己发起的请求（日志、定时刷新）一直不返回：只检查页面数据渲染出的界面
   stubFetch(() => new Promise<Response>(() => undefined))
@@ -99,13 +89,13 @@ describe('全站 fixtures 的英文界面', () => {
     const { container } = renderPage(env, '/')
     const zhHeading = screen.getByRole('heading', { level: 1 }).textContent
     const zhTitle = document.title
-    await toLocale('English', env.Session !== null)
+    await switchLocale('English')
     const enHeading = screen.getByRole('heading', { level: 1 }).textContent
     // 标题含界面文字时随语言变化；作用域页、job 页的标题是对象名（例如 acme/release、build），原样显示
     if (han.test(zhHeading)) expect(enHeading).not.toBe(zhHeading)
     expect(chineseLeft(container, rawStrings(env.Data))).toEqual([])
     expect(document.title).not.toMatch(han)
-    await toLocale('简体中文', env.Session !== null)
+    await switchLocale('简体中文')
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(zhHeading)
     expect(document.title).toBe(zhTitle)
   })

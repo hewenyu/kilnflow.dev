@@ -31,7 +31,7 @@ describe("外壳", () => {
     );
   });
 
-  it('成员看不到"设置"；身份菜单显示角色和退出', async () => {
+  it('成员看不到"设置"；身份菜单显示角色和退出，不包含语言分组', async () => {
     renderPage(
       envelope(errorFixture, {
         Session: { Login: "bob", Admin: false, ViaToken: false, Bound: false },
@@ -49,6 +49,10 @@ describe("外壳", () => {
       screen.getByRole("button", { name: "bob（成员）的菜单" }),
     );
     expect(await screen.findByText("成员")).toBeInTheDocument();
+    expect(screen.queryByText("语言")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitemradio", { name: "English" }),
+    ).not.toBeInTheDocument();
     // 退出登录提交 POST 表单（带 csrf），不是链接
     const submit = vi
       .spyOn(HTMLFormElement.prototype, "submit")
@@ -109,8 +113,9 @@ describe("外壳", () => {
     ).toBeNull();
   });
 
-  it("未登录时不显示顶栏", () => {
+  it("未登录时不显示顶栏，右上角语言切换正常生效", async () => {
     renderPage(envelope(errorFixture, { Session: null, CSRF: "" }), "/nope");
+    expect(screen.queryByRole("banner")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("navigation", { name: "主导航" }),
     ).not.toBeInTheDocument();
@@ -118,12 +123,24 @@ describe("外壳", () => {
       "href",
       "/",
     );
+    const localeBtn = screen.getByRole("button", {
+      name: "切换语言（当前：简体中文）",
+    });
+    expect(localeBtn).toHaveTextContent("简体中文");
+    await userEvent.click(localeBtn);
+    await userEvent.click(
+      await screen.findByRole("menuitemradio", { name: "English" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Change language (current: English)" }),
+    ).toHaveTextContent("English");
+    expect(document.documentElement.lang).toBe("en");
   });
 
-  it("跳转后的提示是消息时按当前语言显示；在身份菜单中切换语言后提示立即切换、不被关闭", async () => {
+  it("已登录页顶栏直接展示独立语言入口，不打开头像菜单即可切换且头像菜单不含语言分组", async () => {
     renderPage(
       envelope(errorFixture, {
-        Session: { Login: "bob", Admin: false, ViaToken: false, Bound: false },
+        Session: { Login: "bob", Admin: true, ViaToken: false, Bound: true },
         Flash: { id: "account.bound", params: { login: "octocat" } },
       }),
       "/settings/account",
@@ -131,14 +148,41 @@ describe("外壳", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "已绑定 GitHub 账号 octocat，现在以 octocat 的身份登录。",
     );
-    await userEvent.click(screen.getByRole("button", { name: "bob（成员）的菜单" }));
-    await userEvent.click(await screen.findByRole("menuitemradio", { name: "English" }));
+    const header = screen.getByRole("banner");
+    const localeBtn = within(header).getByRole("button", {
+      name: "切换语言（当前：简体中文）",
+    });
+    expect(localeBtn).toHaveTextContent("简体中文");
+    await userEvent.click(localeBtn);
+    await userEvent.click(
+      await screen.findByRole("menuitemradio", { name: "English" }),
+    );
     expect(screen.getByRole("status")).toHaveTextContent(
       "Linked GitHub account octocat. You're now signed in as octocat.",
     );
-    expect(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("link", { name: /Runs/ })).toHaveAttribute("href", "/runs");
-    expect(screen.getByRole("button", { name: "Menu for bob (Member)" })).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole(
+        "link",
+        { name: /Runs/ },
+      ),
+    ).toHaveAttribute("href", "/runs");
+    expect(
+      within(header).getByRole("button", {
+        name: "Change language (current: English)",
+      }),
+    ).toHaveTextContent("English");
     expect(document.documentElement.lang).toBe("en");
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Menu for bob (Administrator)" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Sign-in & identity" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Language")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitemradio", { name: "简体中文" }),
+    ).not.toBeInTheDocument();
   });
 
   it("admin token 的提醒按当前语言显示，链接保留", () => {

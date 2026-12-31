@@ -82,7 +82,6 @@ const tabs: readonly {
 function UserMenu({ session, csrf }: { session: Session; csrf: string }) {
   const logout = useRef<HTMLFormElement>(null);
   const t = useT();
-  const { locale, setLocale } = useLocale();
   const role = t(session.Admin ? "role.admin" : "role.member");
   return (
     <>
@@ -107,24 +106,13 @@ function UserMenu({ session, csrf }: { session: Session; csrf: string }) {
           <ActionList>
             <ActionList.Divider />
             {session.Admin && (
-              <ActionList.LinkItem href="/settings/account">
-                {t("shell.account")}
-              </ActionList.LinkItem>
+              <>
+                <ActionList.LinkItem href="/settings/account">
+                  {t("shell.account")}
+                </ActionList.LinkItem>
+                <ActionList.Divider />
+              </>
             )}
-            <ActionList.Group selectionVariant="single">
-              <ActionList.GroupHeading>{t("locale.label")}</ActionList.GroupHeading>
-              {locales.map((l) => (
-                <ActionList.Item
-                  key={l}
-                  lang={l}
-                  selected={l === locale}
-                  onSelect={() => setLocale(l)}
-                >
-                  {localeNames[l]}
-                </ActionList.Item>
-              ))}
-            </ActionList.Group>
-            <ActionList.Divider />
             <ActionList.Item onSelect={() => logout.current?.submit()}>
               <ActionList.LeadingVisual>
                 <SignOutIcon />
@@ -138,12 +126,12 @@ function UserMenu({ session, csrf }: { session: Session; csrf: string }) {
   );
 }
 
-/** LocaleSwitch 是未登录页面（登录页、错误页）右上角的语言切换。 */
-function LocaleSwitch() {
+/** LocaleSwitch 是顶栏及未登录页面（登录页、错误页）右上角的语言切换。 */
+function LocaleSwitch({ inline = false }: { inline?: boolean }) {
   const t = useT();
   const { locale, setLocale } = useLocale();
   return (
-    <div className={css.localeSwitch}>
+    <div className={inline ? css.localeInline : css.localeSwitch}>
       <ActionMenu>
         <ActionMenu.Button
           leadingVisual={GlobeIcon}
@@ -270,6 +258,7 @@ export function Shell({
               <span>Kiln</span>
             </a>
             <span className={css.spacer} />
+            <LocaleSwitch inline />
             <UserMenu session={session} csrf={env.CSRF} />
           </div>
           <div className={css.nav}>
