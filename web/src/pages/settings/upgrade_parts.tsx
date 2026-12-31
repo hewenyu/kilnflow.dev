@@ -88,7 +88,7 @@ export function UpgradeRunnerRow({ runner: r }: { runner: RunnerView }) {
   const tone = u ? upgradeTone(r, u) : 'muted'
   const failMsg = runnerFailureMessage(u)
   const currentShort = r.Version ? shortVersion(r.Version) : '—'
-  const showDiff = Boolean(u?.Latest && r.Version && r.Version.replace(/^v/, '') !== u.Latest)
+  const showDiff = Boolean(u?.Latest && r.Version && r.Version.replace(/^v/, '') !== u.Latest.replace(/^v/, ''))
 
   return (
     <BoxRow as="li" className={css.row}>

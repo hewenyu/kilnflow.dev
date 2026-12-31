@@ -279,8 +279,8 @@ function Ops({ data }: PageProps<Data>) {
 
                       <DisclosurePanel
                         className={css.disclosure}
-                        label={t('opsPage.expandError')}
-                        openLabel={t('opsPage.collapseError')}
+                        label={o.LastError ? t('opsPage.expandError') : t('ui.showDetails')}
+                        openLabel={o.LastError ? t('opsPage.collapseError') : t('ui.hideDetails')}
                         items={[
                           { label: 'ID', value: `#${o.ID}`, mono: true },
                           { label: t('opsPage.detailKind'), value: o.Kind, mono: true },

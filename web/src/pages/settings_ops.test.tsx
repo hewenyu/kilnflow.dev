@@ -125,4 +125,15 @@ describe('运维', () => {
     expect(screen.queryByPlaceholderText('搜索 key、类型或错误信息…')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
   })
+
+  it('尚未出错的 pending 请求使用通用展开/收起详情文案而非错误详情文案', async () => {
+    const cleanPending = withData(envelope(fixture), {
+      Outbox: [{ ...fixture.Data.Outbox[0], LastError: '' }],
+    })
+    renderPage(cleanPending, '/settings/ops')
+    expect(screen.queryByRole('button', { name: '展开错误详情' })).not.toBeInTheDocument()
+    const toggle = screen.getByRole('button', { name: '展开详情' })
+    await userEvent.click(toggle)
+    expect(screen.getByRole('button', { name: '收起详情' })).toBeInTheDocument()
+  })
 })

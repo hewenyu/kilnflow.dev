@@ -134,7 +134,7 @@ function Activity({ data }: PageProps<Data>) {
           pillsLabel={t('activityPage.filterCategoryLabel')}
           activePill={ui.category}
           onPillChange={(category) => setUI((prev) => ({ ...prev, category }))}
-          hasActiveFilters={hasClientFilters}
+          hasActiveFilters={data.Entries.length > 0 && hasClientFilters && !data.Actor}
           onClear={clearClientFilters}
         >
           <ActionMenu>
@@ -155,7 +155,7 @@ function Activity({ data }: PageProps<Data>) {
             </ActionMenu.Overlay>
           </ActionMenu>
           {data.Actor && (
-            <LinkButton size="small" variant="invisible" href="/settings/activity">
+            <LinkButton size="small" variant="invisible" href="/settings/activity" onClick={clearClientFilters}>
               {t('activityPage.clear')}
             </LinkButton>
           )}

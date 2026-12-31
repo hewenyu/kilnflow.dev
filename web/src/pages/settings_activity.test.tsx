@@ -102,4 +102,20 @@ describe('活动', () => {
     renderPage(oneEntry, '/settings/activity', { locale: 'en' })
     expect(screen.getByText('1 event on this page')).toBeInTheDocument()
   })
+
+  it('同时存在服务端 Actor 与客户端筛选（含空列表）时不出现重复清空筛选按钮，点击一并重置客户端筛选', async () => {
+    window.sessionStorage.setItem('kiln.settings.activity.ui.v1', JSON.stringify({ category: 'config', query: 'NPM' }))
+
+    const emptyView = renderPage(envelope(emptyFixture), '/settings/activity?actor=lin-design')
+    expect(screen.getAllByText('清空筛选')).toHaveLength(1)
+    expect(screen.getByRole('link', { name: '清空筛选' })).toHaveAttribute('href', '/settings/activity')
+    emptyView.unmount()
+
+    renderPage(withData(envelope(fixture), { Actor: 'octocat' }), '/settings/activity?actor=octocat')
+    expect(screen.getAllByText('清空筛选')).toHaveLength(1)
+    const clearLink = screen.getByRole('link', { name: '清空筛选' })
+    clearLink.addEventListener('click', (e) => e.preventDefault())
+    await userEvent.click(clearLink)
+    expect(window.sessionStorage.getItem('kiln.settings.activity.ui.v1')).toBe(JSON.stringify({ category: 'all', query: '' }))
+  })
 })
