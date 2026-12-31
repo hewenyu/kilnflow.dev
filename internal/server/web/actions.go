@@ -111,14 +111,18 @@ func (d *Dashboard) postRunnerOp(w http.ResponseWriter, r *http.Request, se *ses
 		d.notFoundText(w, r, message(msgRunnerOpUnknown))
 		return
 	}
-	back := runnersURL(r.PostFormValue("state"), r.PostFormValue("pool"))
+	listBack := runnersURL(r.PostFormValue("state"), r.PostFormValue("pool"))
+	back := listBack
+	if op != runnerOpDelete && r.PostFormValue("return_to") == "detail" {
+		back = runnerURL(name)
+	}
 	v, err := d.runnerByName(ctx, name)
 	if err != nil {
 		d.serverError(w, r, err)
 		return
 	}
 	if v == nil {
-		d.flashMsg(w, r, back, message(msgRunnerOpNotFound, strArg(argName, name)))
+		d.flashMsg(w, r, listBack, message(msgRunnerOpNotFound, strArg(argName, name)))
 		return
 	}
 	switch {

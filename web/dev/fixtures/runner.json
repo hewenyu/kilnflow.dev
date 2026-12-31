@@ -136,6 +136,7 @@
   "Registry": "https://registry.npmjs.org/",
   "RegistryDefault": true,
   "OfflineAfter": 120,
-  "LongPoll": 25
+  "LongPoll": 25,
+  "LeaseTTL": 60
  }
 }

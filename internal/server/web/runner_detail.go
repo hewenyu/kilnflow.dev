@@ -35,8 +35,8 @@ type runnerPage struct {
 	// Registry 是 Runner 查询和下载升级包用的 registry；RegistryDefault 表示是官方 registry（没有设置）。
 	Registry        string
 	RegistryDefault bool
-	// OfflineAfter、LongPoll 是页面说明中用到的时长（秒）。
-	OfflineAfter, LongPoll int64
+	// OfflineAfter、LeaseTTL、LongPoll 是页面说明中用到的时长（秒）。
+	OfflineAfter, LeaseTTL, LongPoll int64
 }
 
 func (d *Dashboard) pageRunner(w http.ResponseWriter, r *http.Request, _ *session) {
@@ -63,7 +63,7 @@ func (d *Dashboard) pageRunner(w http.ResponseWriter, r *http.Request, _ *sessio
 	}
 	p := &runnerPage{
 		Runner: v, Registry: upgrade.Registry(ov.Registry), RegistryDefault: ov.Registry == "",
-		OfflineAfter: seconds(admin.RunnerOfflineAfter), LongPoll: seconds(d.longPoll()),
+		OfflineAfter: seconds(admin.RunnerOfflineAfter), LeaseTTL: seconds(d.leaseTTL()), LongPoll: seconds(d.longPoll()),
 	}
 	for _, q := range reqs {
 		p.History = append(p.History, newUpgradeRequestView(q))

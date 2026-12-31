@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixture from '../../dev/fixtures/runners.json'
@@ -7,23 +7,31 @@ import noAcceptFixture from '../../dev/fixtures/runners.noaccept.json'
 import offlineFixture from '../../dev/fixtures/runners.offline.json'
 import { chineseLeft, envelope, renderPage, switchLocale, tFor, withData } from '../test/render'
 import { filteredText, runnersURL } from './runners'
+import { RUNNERS_UI_STORAGE_KEY } from './runners/state'
 
 let posts: { url: string; body: string }[] = []
+let gets: string[] = []
 
 beforeEach(() => {
   posts = []
+  gets = []
   vi.stubGlobal(
     'fetch',
     vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input)
-      if (init?.method === 'POST') posts.push({ url, body: init.body instanceof URLSearchParams ? init.body.toString() : '' })
-      return Promise.resolve(new Response(JSON.stringify({ Redirect: '/runners?flash=ok' }), { headers: { 'Content-Type': 'application/json' } }))
+      if (init?.method === 'POST') {
+        posts.push({ url, body: init.body instanceof URLSearchParams ? init.body.toString() : '' })
+        return Promise.resolve(new Response(JSON.stringify({ Redirect: '/runners?flash=ok' }), { headers: { 'Content-Type': 'application/json' } }))
+      }
+      gets.push(url)
+      return Promise.resolve(new Response(JSON.stringify(envelope(fixture)), { headers: { 'Content-Type': 'application/json' } }))
     }),
   )
 })
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 const row = (name: string) => {
@@ -33,233 +41,268 @@ const row = (name: string) => {
   return within(li)
 }
 
-describe('Runner 列表', () => {
-  it('只列出 CI Runner，说明中不再链接 AI 执行节点页面', () => {
+describe('Runner 控制中心（/runners）', () => {
+  it('展示 PageHeader、4 格 KPI 卡片与条件异常区，默认隐藏已吊销且按 pool 分组', () => {
     renderPage(envelope(fixture), '/runners')
     expect(screen.getByText('执行 job 的机器（kiln-runner），只向 Server 发出站连接。')).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'AI 执行节点' })).not.toBeInTheDocument()
-    expect(row('mini-01').queryByText('Agent')).not.toBeInTheDocument()
-  })
+    expect(screen.getByRole('link', { name: 'Runner 升级' })).toHaveAttribute('href', '/settings/runner-upgrade')
+    expect(screen.getByRole('link', { name: '注册新的 Runner' })).toHaveAttribute('href', '/runners/new')
+    expect(screen.getByRole('button', { name: '状态、各列和操作是什么意思' })).toBeInTheDocument()
+    // 顶部不再直接铺开 12 项 <details> 术语表
+    expect(document.querySelector('details')).toBeNull()
 
-  it('显示统计、连接和接单状态、正在执行的任务', () => {
-    renderPage(envelope(fixture), '/runners')
-    const counts = screen.getByRole('list', { name: '统计（点击按状态筛选）' })
-    expect(within(counts).getByRole('link', { name: '2 在线' })).toHaveAttribute('href', '/runners?state=online')
-    expect(within(counts).getByRole('link', { name: '3 个任务在执行' })).toHaveAttribute('href', '/runners?state=busy')
+    const kpi = within(screen.getByRole('region', { name: 'Runner 态势概览' }))
+    expect(kpi.getByText('1 / 3')).toBeInTheDocument()
+    expect(kpi.getByText('3')).toBeInTheDocument()
+    expect(kpi.getByText(/已分配 3 \/ 18 核/)).toBeInTheDocument()
+
+    // 异常区自动置顶升级失败（mini-02）与离线（linux-01）
+    const attn = within(screen.getByRole('region', { name: /需立即关注/ }))
+    expect(attn.getByRole('link', { name: 'mini-02' })).toHaveAttribute('href', '/runners/detail/mini-02')
+    expect(attn.getByText('0.4.3 连续 3 次启动后没有连上 Server，已回滚到 0.4.2')).toBeInTheDocument()
+    expect(attn.getByRole('link', { name: 'linux-01' })).toHaveAttribute('href', '/runners/detail/linux-01')
+
+    // 默认范围「活跃」隐藏已吊销的 mac-02；按 pool 分组时行内不重复 pool 标签
+    expect(screen.queryByRole('heading', { level: 3, name: 'mac-02' })).not.toBeInTheDocument()
     const mini = row('mini-01')
-    expect(mini.getByText('在线')).toBeInTheDocument()
+    expect(mini.getByRole('link', { name: 'mini-01' })).toHaveAttribute('href', '/runners/detail/mini-01')
     expect(mini.getByText('接单中')).toBeInTheDocument()
+    expect(mini.queryByText('default')).not.toBeInTheDocument()
     expect(mini.getByRole('link', { name: 'build (darwin/arm64)' })).toHaveAttribute('href', '/jobs/9812')
-    expect(row('mini-02').getByText('已暂停接单，等 1 个任务执行完。')).toBeInTheDocument()
-    expect(row('linux-01').getByText('离线，重新连接后才会领取任务。')).toBeInTheDocument()
+    expect(mini.getByText('+1 个任务')).toBeInTheDocument()
+    expect(mini.getByRole('link', { name: 'mini-01 的本地缓存' })).toHaveTextContent('缓存 3.2 GiB')
+    expect(mini.getByRole('link', { name: 'mini-01 的升级：正在下载：0.4.3' })).toHaveAttribute('href', '/runners/detail/mini-01')
     expect(screen.getByText(/共 4 台，更新于/)).toHaveTextContent(/共 4 台，更新于 \d\d:\d\d:\d\d，每 5 秒自动更新。/)
   })
 
-  it('版本号只在缩短时显示复制按钮', () => {
-    renderPage(envelope(fixture), '/runners')
-    expect(row('mini-02').getByText('0f3c9a7d21e8')).toHaveAttribute('title', '0f3c9a7d21e84b6c55aa90d1e3f7b2c4a8d6e0f1')
-    expect(row('mini-02').getByRole('button', { name: '复制 mini-02 的完整版本号' })).toBeInTheDocument()
-    expect(row('mini-01').queryByRole('button', { name: /完整版本号/ })).not.toBeInTheDocument()
+  it('全部健康时需关注 KPI 显示绿勾「一切正常」，不渲染异常区', () => {
+    const healthy = fixture.Data.Runners.slice(0, 1).map((r) => ({
+      ...r,
+      Upgrade: { ...r.Upgrade, State: 'idle', Request: null, CanUpgrade: false, Latest: '0.4.2', Reason: '' },
+    }))
+    const counts = { Total: 1, Online: 1, Accepting: 1, Paused: 0, Offline: 0, Revoked: 0, Jobs: 0 }
+    renderPage(withData(envelope(fixture), { Runners: healthy, Counts: counts, Pools: ['default'] }), '/runners')
+    expect(screen.getByText('一切正常')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: /需立即关注/ })).not.toBeInTheDocument()
   })
 
-  it('已吊销的 Runner 没有暂停和吊销按钮，只能重新注册或删除', () => {
+  it('客户端即时搜索（含运行中任务与仓库）、范围胶囊、平台/类型/分组筛选可用', async () => {
     renderPage(envelope(fixture), '/runners')
-    const old = row('mac-02')
-    expect(old.queryByRole('button', { name: /暂停接单|吊销/ })).not.toBeInTheDocument()
-    expect(old.getByRole('link', { name: '重新注册…' })).toHaveAttribute('href', '/runners/new?name=mac-02&pool=default')
-    expect(old.getByRole('button', { name: '删除…' })).toBeInTheDocument()
+    const search = screen.getByRole('textbox', { name: /搜索名称/ })
+    await userEvent.type(search, 'notes-app')
+    expect(screen.getByRole('heading', { level: 3, name: 'mini-02' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 3, name: 'mini-01' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 3, name: 'linux-01' })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '清空搜索' }))
+    expect(screen.getByRole('heading', { level: 3, name: 'mini-01' })).toBeInTheDocument()
+
+    // 切到「已吊销」胶囊可看到 mac-02
+    const scopeGroup = within(screen.getByRole('group', { name: '按状态范围筛选' }))
+    await userEvent.click(scopeGroup.getByRole('button', { name: /已吊销/ }))
+    expect(screen.getByRole('heading', { level: 3, name: 'mac-02' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 3, name: 'mini-01' })).not.toBeInTheDocument()
+
+    // 切到「平铺列表」后行内显示 pool 标签
+    await userEvent.click(scopeGroup.getByRole('button', { name: /活跃/ }))
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: '分组方式' }), 'flat')
+    expect(row('mini-01').getByText('default')).toBeInTheDocument()
+
+    // 切到「按平台分组」
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: '分组方式' }), 'platform')
+    expect(screen.getByRole('region', { name: 'darwin/arm64, linux/arm64' })).toBeInTheDocument()
   })
 
-  it('删除已吊销的 Runner 前说明影响，确认后带上筛选条件提交', async () => {
-    renderPage(envelope(fixture), '/runners?state=revoked')
-    await userEvent.click(row('mac-02').getByRole('button', { name: '删除…' }))
-    const dialog = await screen.findByRole('alertdialog')
-    expect(within(dialog).getByText('删除 mac-02？')).toBeInTheDocument()
-    expect(within(dialog).getByText(/job 页面仍显示 Runner 名称 mac-02/)).toBeInTheDocument()
-    expect(within(dialog).getByText(/可以重新注册/)).toBeInTheDocument()
-    await userEvent.click(within(dialog).getByRole('button', { name: '确认删除 mac-02' }))
+  it('超过 3 个 pool 时自动折叠空闲健康 pool，搜索时自动展开命中分组，一键展开/折叠生效', async () => {
+    const base = fixture.Data.Runners[0]
+    if (!base) throw new Error('缺少基准 fixture runner')
+    const healthyUpgrade = { ...base.Upgrade, State: 'idle', Request: null, CanUpgrade: false, Latest: '0.4.2', Reason: '' }
+    const runners = [
+      { ...base, ID: 1, Name: 'busy-1', Pool: 'p-busy', Upgrade: healthyUpgrade },
+      { ...base, ID: 2, Name: 'off-1', Pool: 'p-off', Online: false, Accepting: false, Jobs: [], Upgrade: healthyUpgrade },
+      { ...base, ID: 3, Name: 'idle-a', Pool: 'p-idle-a', Jobs: [], Upgrade: healthyUpgrade },
+      { ...base, ID: 4, Name: 'idle-b', Pool: 'p-idle-b', Jobs: [], Upgrade: healthyUpgrade },
+    ]
+    const counts = { Total: 4, Online: 3, Accepting: 3, Paused: 0, Offline: 1, Revoked: 0, Jobs: 2 }
+    renderPage(
+      withData(envelope(fixture), {
+        Runners: runners,
+        Counts: counts,
+        Pools: ['p-busy', 'p-off', 'p-idle-a', 'p-idle-b'],
+      }),
+      '/runners',
+    )
+
+    expect(screen.getByRole('heading', { level: 3, name: 'busy-1' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3, name: 'off-1' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 3, name: 'idle-a' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 3, name: 'idle-b' })).not.toBeInTheDocument()
+
+    // 搜索命中折叠中的 pool 自动展开，且筛选状态下仍可手动折叠
+    const search = screen.getByRole('textbox', { name: /搜索名称/ })
+    await userEvent.type(search, 'idle-a')
+    expect(screen.getByRole('heading', { level: 3, name: 'idle-a' })).toBeInTheDocument()
+    const idleToggle = within(screen.getByRole('region', { name: 'p-idle-a' })).getByRole('button', { name: /p-idle-a/ })
+    await userEvent.click(idleToggle)
+    expect(screen.queryByRole('heading', { level: 3, name: 'idle-a' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '清空搜索' }))
+    expect(screen.queryByRole('heading', { level: 3, name: 'idle-a' })).not.toBeInTheDocument()
+
+    // 一键全部展开与全部折叠
+    await userEvent.click(screen.getByRole('button', { name: '全部展开' }))
+    expect(screen.getByRole('heading', { level: 3, name: 'idle-a' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3, name: 'idle-b' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '全部折叠' }))
+    expect(screen.queryByRole('heading', { level: 3, name: 'busy-1' })).not.toBeInTheDocument()
+  })
+
+  it('行尾检查器弹窗展示完整规格、进度条、limits、完整版本号复制、运行中任务与升级诊断，打开时暂停自动刷新', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderPage(envelope(fixture), '/runners')
+
+    await userEvent.click(row('mini-01').getByRole('button', { name: '查看 mini-01 详情面板' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('10 核 / 16.0 GiB')).toBeInTheDocument()
+    expect(within(dialog).getByText('2 核 / 4.0 GiB')).toBeInTheDocument()
+    expect(within(dialog).getByText('8 核 / 12.0 GiB')).toBeInTheDocument()
+    expect(within(dialog).getByText('oci 上限 8 核 / 7.7 GiB')).toBeInTheDocument()
+    expect(within(dialog).getByRole('progressbar', { name: 'CPU 已分配 25%' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '复制 mini-01 的完整版本号' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('link', { name: 'build (darwin/arm64)' })).toHaveAttribute('href', '/jobs/9812')
+    expect(within(dialog).getByRole('link', { name: 'test' })).toHaveAttribute('href', '/jobs/9815')
+
+    // 弹窗打开期间暂停 5 秒自动刷新
+    await act(() => vi.advanceTimersByTimeAsync(10_000))
+    expect(gets).toHaveLength(0)
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('点击问号图标打开 12 项术语帮助弹窗', async () => {
+    renderPage(envelope(fixture), '/runners')
+    await userEvent.click(screen.getByRole('button', { name: '状态、各列和操作是什么意思' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('状态、各列和操作是什么意思')).toBeInTheDocument()
+    expect(dialog).toHaveTextContent('这是静态规格，不是实时占用')
+    expect(dialog).toHaveTextContent('调度按声明的资源记账')
+    expect(dialog).toHaveTextContent('点击查看清单、上一次清理的结果')
+  })
+
+  it('行尾 ... 菜单中的暂停、吊销与删除保留完整确认对话框语义，暂停节点提供快捷恢复按钮', async () => {
+    renderPage(envelope(fixture), '/runners')
+
+    // 暂停接单先确认
+    await userEvent.click(row('mini-01').getByRole('button', { name: 'mini-01 的更多操作' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '暂停接单…' }))
+    const drainDialog = await screen.findByRole('alertdialog')
+    expect(within(drainDialog).getByText('暂停 mini-01 接收新任务？')).toBeInTheDocument()
+    expect(within(drainDialog).getByText('正在执行的 2 个任务继续执行到结束，不会被中断。')).toBeInTheDocument()
+    await userEvent.click(within(drainDialog).getByRole('button', { name: '取消' }))
+    expect(posts).toHaveLength(0)
+
+    // 快捷恢复接单直接提交
+    await userEvent.click(row('mini-02').getByRole('button', { name: '恢复接单' }))
     await waitFor(() => expect(posts).toHaveLength(1))
-    expect(posts[0]?.url).toBe('/runners/mac-02/delete')
-  })
+    expect(posts[0]?.url).toBe('/runners/mini-02/undrain')
 
-  it('已吊销但还有未结束任务的 Runner 暂时不能删除', () => {
-    const runners = fixture.Data.Runners.map((r) => (r.Name === 'mac-02' ? { ...r, Jobs: fixture.Data.Runners[0]?.Jobs ?? [] } : r))
-    renderPage(withData(envelope(fixture), { Runners: runners }), '/runners')
-    const old = row('mac-02')
-    expect(old.queryByRole('button', { name: '删除…' })).not.toBeInTheDocument()
-    expect(old.getByText('2 个任务结束后可以删除')).toBeInTheDocument()
-  })
-
-  it('成员看不到注册入口和操作按钮', () => {
-    const env = envelope(fixture, { Session: { Login: 'lin-design', Admin: false, ViaToken: false, Bound: false } })
-    renderPage(env, '/runners')
-    expect(screen.queryByRole('link', { name: /注册新的 Runner/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Runner 升级' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /暂停接单|吊销|恢复接单/ })).not.toBeInTheDocument()
-  })
-
-  it('吊销前在对话框中说明后果，确认后带上筛选条件提交', async () => {
-    renderPage(envelope(fixture), '/runners')
-    await userEvent.click(row('mini-01').getByRole('button', { name: '吊销…' }))
-    const dialog = await screen.findByRole('alertdialog')
-    expect(within(dialog).getByText('吊销 mini-01？')).toBeInTheDocument()
-    expect(within(dialog).getByText(/正在执行的 2 个任务（build \(darwin\/arm64\)、test）会被中断/)).toBeInTheDocument()
-    expect(within(dialog).getByText(/吊销不能撤销/)).toBeInTheDocument()
-    await userEvent.click(within(dialog).getByRole('button', { name: '确认吊销 mini-01' }))
-    await waitFor(() => expect(posts).toHaveLength(1))
-    expect(posts[0]?.url).toBe('/runners/mini-01/revoke')
-    const body = new URLSearchParams(posts[0]?.body)
+    // 吊销先确认并带上筛选字段
+    await userEvent.click(row('mini-01').getByRole('button', { name: 'mini-01 的更多操作' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '吊销…' }))
+    const revokeDialog = await screen.findByRole('alertdialog')
+    expect(within(revokeDialog).getByText('吊销 mini-01？')).toBeInTheDocument()
+    expect(within(revokeDialog).getByText(/正在执行的 2 个任务（build \(darwin\/arm64\)、test）会被中断/)).toBeInTheDocument()
+    await userEvent.click(within(revokeDialog).getByRole('button', { name: '确认吊销 mini-01' }))
+    await waitFor(() => expect(posts).toHaveLength(2))
+    expect(posts[1]?.url).toBe('/runners/mini-01/revoke')
+    const body = new URLSearchParams(posts[1]?.body)
     expect(body.get('state')).toBe('')
     expect(body.get('pool')).toBe('')
     expect(body.get('csrf')).toBe('preview')
   })
 
-  it('暂停接单先确认；恢复接单直接提交', async () => {
+  it('已吊销节点只能重新注册或删除', async () => {
     renderPage(envelope(fixture), '/runners')
-    await userEvent.click(row('mini-01').getByRole('button', { name: '暂停接单…' }))
-    const dialog = await screen.findByRole('alertdialog')
-    expect(within(dialog).getByText('正在执行的 2 个任务继续执行到结束，不会被中断。')).toBeInTheDocument()
-    await userEvent.click(within(dialog).getByRole('button', { name: '取消' }))
-    expect(posts).toHaveLength(0)
-    await userEvent.click(row('mini-02').getByRole('button', { name: '恢复接单' }))
-    await waitFor(() => expect(posts[0]?.url).toBe('/runners/mini-02/undrain'))
+    const scopeGroup = within(screen.getByRole('group', { name: '按状态范围筛选' }))
+    await userEvent.click(scopeGroup.getByRole('button', { name: /已吊销/ }))
+
+    await userEvent.click(row('mac-02').getByRole('button', { name: 'mac-02 的更多操作' }))
+    expect(await screen.findByRole('menuitem', { name: '重新注册…' })).toHaveAttribute('href', '/runners/new?name=mac-02&pool=default')
+    await userEvent.click(screen.getByRole('menuitem', { name: '删除…' }))
+    const delDialog = await screen.findByRole('alertdialog')
+    expect(within(delDialog).getByText('删除 mac-02？')).toBeInTheDocument()
+    await userEvent.click(within(delDialog).getByRole('button', { name: '确认删除 mac-02' }))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]?.url).toBe('/runners/mac-02/delete')
   })
 
-  it('显示规格、已分配 / 可分配和 executor 上限，旧版 Runner 显示未上报', () => {
-    renderPage(envelope(fixture), '/runners')
-    const mini = row('mini-01')
-    expect(mini.getByText('10 核 / 16.0 GiB')).toBeInTheDocument()
-    expect(mini.getByText('2 核 / 2.0 GiB / 8 核 / 12.0 GiB（oci 上限 8 核 / 7.7 GiB）')).toHaveAttribute(
-      'title',
-      '预留 2 核 / 4.0 GiB，最多同时执行 4 个 job',
+  it('已吊销但仍有未结束任务的节点禁用删除并说明原因', async () => {
+    const busyRevoked = fixture.Data.Runners.map((r) => (r.Name === 'mac-02' ? { ...r, Jobs: fixture.Data.Runners[0]?.Jobs ?? [] } : r))
+    renderPage(withData(envelope(fixture), { Runners: busyRevoked }), '/runners')
+    const scopeGroup = within(screen.getByRole('group', { name: '按状态范围筛选' }))
+    await userEvent.click(scopeGroup.getByRole('button', { name: /已吊销/ }))
+    await userEvent.click(row('mac-02').getByRole('button', { name: 'mac-02 的更多操作' }))
+    expect(await screen.findByRole('menuitem', { name: '2 个任务结束后可以删除' })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('成员看不到注册入口、升级设置和管理菜单，但仍可使用检查器与帮助弹窗', () => {
+    const env = envelope(fixture, { Session: { Login: 'lin-design', Admin: false, ViaToken: false, Bound: false } })
+    renderPage(env, '/runners')
+    expect(screen.queryByRole('link', { name: /注册新的 Runner/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Runner 升级' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /更多操作|恢复接单/ })).not.toBeInTheDocument()
+    expect(row('mini-01').getByRole('button', { name: '查看 mini-01 详情面板' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '状态、各列和操作是什么意思' })).toBeInTheDocument()
+  })
+
+  it('sessionStorage 持久化状态并在失效筛选条件出现时自动对账恢复，避免落入静默空态', () => {
+    window.sessionStorage.setItem(
+      RUNNERS_UI_STORAGE_KEY,
+      JSON.stringify({
+        scope: 'revoked',
+        search: '',
+        pool: 'nonexistent-pool',
+        platform: 'windows/amd64',
+        kind: 'ephemeral',
+        groupBy: 'flat',
+        expandedGroups: {},
+      }),
     )
-    expect(row('linux-01').getByText('2 核 / 1.9 GiB')).toBeInTheDocument()
-    const old = row('mac-02')
-    expect(old.getByText('未上报（旧版 kiln-runner）')).toBeInTheDocument()
-    expect(old.queryByText('已分配 / 可分配')).not.toBeInTheDocument()
+    const noRevoked = fixture.Data.Runners.filter((r) => !r.Revoked)
+    const counts = { ...fixture.Data.Counts, Total: noRevoked.length, Revoked: 0 }
+    renderPage(withData(envelope(fixture), { Runners: noRevoked, Counts: counts }), '/runners')
+    // 自动对账后回退到 active 并清除无效 pool/platform/kind，保留有效的 groupBy=flat
+    expect(screen.getByRole('heading', { level: 3, name: 'mini-01' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '分组方式' })).toHaveValue('flat')
   })
 
-  it('名称链接到详情页；升级状态：进行中、上一次失败的原因、不能按台升级的原因', () => {
-    renderPage(envelope(fixture), '/runners')
-    expect(row('mini-01').getByRole('link', { name: 'mini-01' })).toHaveAttribute('href', '/runners/detail/mini-01')
-    expect(row('mini-01').getByRole('link', { name: 'mini-01 的升级：正在下载：0.4.3' })).toHaveAttribute('href', '/runners/detail/mini-01')
-    const m2 = row('mini-02')
-    expect(m2.getByText('升级到 0.4.3 失败')).toBeInTheDocument()
-    expect(m2.getByText('0.4.3 连续 3 次启动后没有连上 Server，已回滚到 0.4.2')).toBeInTheDocument()
-    const linux = row('linux-01')
-    expect(linux.getByText('不能按台升级')).toBeInTheDocument()
-    expect(linux.getByText(/没有经过启动器运行（前台 run/)).toBeInTheDocument()
-    // 已吊销的不显示升级状态
-    expect(row('mac-02').queryByText('升级')).not.toBeInTheDocument()
-    expect(row('mac-02').queryByText('Runner 已吊销')).not.toBeInTheDocument()
+  it('兼容 URL 书签（?state=offline）且不污染 sessionStorage 中的默认筛选范围，也不重复出现清空筛选', () => {
+    renderPage(envelope(offlineFixture), '/runners?state=offline')
+    expect(screen.getByText('已筛选，状态：离线；显示 1 台。')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3, name: 'linux-01' })).toBeInTheDocument()
+    expect(screen.getAllByText('清空筛选')).toHaveLength(1)
+    expect(window.sessionStorage.getItem(RUNNERS_UI_STORAGE_KEY)).toBeNull()
   })
 
-  it('可以升级、已是最新版本', () => {
-    const runners = fixture.Data.Runners.map((r) => {
-      if (r.Name === 'mini-01') return { ...r, Upgrade: { ...r.Upgrade, State: 'idle', Request: null, CanUpgrade: true, Reason: '' } }
-      if (r.Name === 'mini-02') return { ...r, Version: 'v0.4.3', Upgrade: { ...r.Upgrade, CanUpgrade: false, Reason: '已是最新版本' } }
-      return r
-    })
-    renderPage(withData(envelope(fixture), { Runners: runners }), '/runners')
-    expect(row('mini-01').getByText('可以升级到 0.4.3')).toBeInTheDocument()
-    expect(row('mini-02').getByText('已是最新版本')).toBeInTheDocument()
-    // 已经升级成功后不再显示上一次失败的原因
-    expect(row('mini-02').queryByText(/连续 3 次启动/)).not.toBeInTheDocument()
-  })
-
-  it('管理员有 Runner 升级设置的入口，成员没有', () => {
-    renderPage(envelope(fixture), '/runners')
-    expect(screen.getByRole('link', { name: 'Runner 升级' })).toHaveAttribute('href', '/settings/runner-upgrade')
-  })
-
-  it('本地缓存显示总大小并链接到缓存页', () => {
-    renderPage(envelope(fixture), '/runners')
-    expect(row('mini-01').getByRole('link', { name: 'mini-01 的本地缓存' })).toHaveTextContent('3.2 GiB')
-    expect(row('mini-01').getByRole('link', { name: 'mini-01 的本地缓存' })).toHaveAttribute('href', '/runners/cache/mini-01')
-    expect(row('mac-02').getByRole('link', { name: 'mac-02 的本地缓存' })).toHaveTextContent('未上报')
-  })
-
-  it('说明中解释规格是静态的、调度按声明的资源记账', async () => {
-    renderPage(envelope(fixture), '/runners')
-    const summary = screen.getByText('状态、各列和操作是什么意思')
-    await userEvent.click(summary)
-    const help = summary.closest('details')
-    expect(help).toHaveAttribute('open')
-    expect(help).toHaveTextContent('这是静态规格，不是实时占用')
-    expect(help).toHaveTextContent('调度按声明的资源记账，已分配加上新 job 的声明不会超过这个容量')
-    expect(help).toHaveTextContent('点击查看清单、上一次清理的结果')
-  })
-
-  it('没有接单的 Runner 时提醒任务会排队', () => {
+  it('无接单告警在异常区提示', () => {
     renderPage(envelope(noAcceptFixture), '/runners')
     expect(screen.getByText('没有在线并接单的 Runner')).toBeInTheDocument()
     expect(screen.getByText('新的任务会一直排队，直到有 Runner 上线或恢复接单。')).toBeInTheDocument()
   })
 
-  it('筛选后说明条件和数量', () => {
-    renderPage(envelope(offlineFixture), '/runners?state=offline')
-    expect(screen.getByText('已筛选，状态：离线；显示 1 台。')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '状态：离线' })).toBeInTheDocument()
-  })
-
-  it('还没有 Runner 时引导注册', () => {
+  it('空列表展示引导注册空态', () => {
     renderPage(envelope(emptyFixture), '/runners')
     expect(screen.getByText('还没有 Runner')).toBeInTheDocument()
-    expect(screen.getAllByRole('link', { name: '注册新的 Runner' }).length).toBeGreaterThan(0)
   })
 
-  it('筛选地址与服务端一致', () => {
-    expect(runnersURL('', '')).toBe('/runners')
-    expect(runnersURL('offline', 'linux')).toBe('/runners?state=offline&pool=linux')
-  })
-
-  it('临时与 Spot Runner 显示徽标，正在启动弹性 Runner 时显示顶部提示条与设置入口', () => {
-    const runners = fixture.Data.Runners.map((r) =>
-      r.Name === 'mini-01' ? { ...r, Ephemeral: true, Spot: true } : r,
-    )
-    const booting = [
-      {
-        ID: 7,
-        Name: 'kiln-gcp-linux-07',
-        TemplateName: 'linux-spot-4c',
-        ProviderKind: 'gcp',
-        Zone: 'us-central1-a',
-        State: 'booting',
-        Spot: true,
-        CreatedAt: '2026-11-05T04:54:00-08:00',
-      },
-      {
-        ID: 8,
-        Name: 'kiln-gcp-linux-08',
-        TemplateName: 'linux-spot-8c',
-        ProviderKind: 'gcp',
-        Zone: '',
-        State: 'creating',
-        Spot: false,
-        CreatedAt: '2026-11-05T04:55:00-08:00',
-      },
-    ]
-    renderPage(withData(envelope(fixture), { Runners: runners, BootingElastic: booting }), '/runners')
-    const mini = row('mini-01')
-    expect(mini.getByText('临时')).toBeInTheDocument()
-    expect(mini.getByText('Spot')).toBeInTheDocument()
-    expect(row('mini-02').queryByText('临时')).not.toBeInTheDocument()
-
-    expect(screen.getByText('正在启动 2 台弹性 Runner')).toBeInTheDocument()
-    expect(screen.getByText('kiln-gcp-linux-07')).toBeInTheDocument()
-    expect(screen.getByText('linux-spot-4c · us-central1-a')).toBeInTheDocument()
-    expect(screen.getByText('linux-spot-8c')).toBeInTheDocument()
-    expect(screen.queryByText(/linux-spot-8c ·/)).not.toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '前往弹性云算力设置查看详情' })).toHaveAttribute('href', '/settings/autoscaling')
-  })
-
-  it('启用标称套餐的独占弹性机同时展示标称套餐与实测规格（中英文无残留）', async () => {
-    const runners = fixture.Data.Runners.map((r, i) =>
+  it('弹性、Spot、标称套餐与启动中弹性节点展示完整', async () => {
+    const epRunners = fixture.Data.Runners.map((r, i) =>
       i === 0
         ? {
             ...r,
             Name: 'kiln-ep-4c8g',
             Ephemeral: true,
+            Spot: true,
             Capacity: {
               Machine: { CPU: '4', Memory: '7.8 GiB' },
               Reserved: { CPU: '0', Memory: '0 MiB' },
@@ -272,65 +315,71 @@ describe('Runner 列表', () => {
           }
         : r,
     )
-    const { container } = renderPage(withData(envelope(fixture), { Runners: runners }), '/runners')
-    const ep = row('kiln-ep-4c8g')
-    expect(ep.getByText('标称套餐')).toBeInTheDocument()
-    expect(ep.getByText('4 核 / 8.0 GiB')).toBeInTheDocument()
-    expect(ep.getByText('实测规格')).toBeInTheDocument()
-    expect(ep.getByText('4 核 / 7.8 GiB')).toBeInTheDocument()
+    const booting = [
+      {
+        ID: 7,
+        Name: 'kiln-gcp-linux-07',
+        TemplateName: 'linux-spot-4c',
+        ProviderKind: 'gcp',
+        Zone: 'us-central1-a',
+        State: 'booting',
+        Spot: true,
+        CreatedAt: '2026-11-05T04:54:00-08:00',
+      },
+    ]
+    renderPage(withData(envelope(fixture), { Runners: epRunners, BootingElastic: booting }), '/runners')
+    expect(row('kiln-ep-4c8g').getByText('弹性 · Spot')).toBeInTheDocument()
+    expect(screen.getByText('kiln-gcp-linux-07')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '前往弹性云算力设置查看详情' })).toHaveAttribute('href', '/settings/autoscaling')
 
-    await switchLocale('English')
-    const epEn = row('kiln-ep-4c8g')
-    expect(epEn.getByText('Nominal tier')).toBeInTheDocument()
-    expect(epEn.getByText('4 CPU / 8.0 GiB')).toBeInTheDocument()
-    expect(epEn.getByText('Measured spec')).toBeInTheDocument()
-    expect(epEn.getByText('4 CPU / 7.8 GiB')).toBeInTheDocument()
-    expect(chineseLeft(container, ['0.4.3 连续 3 次启动后没有连上 Server，已回滚到 0.4.2'])).toEqual([])
-  })
-})
-
-describe('Runner 列表（英文与切换语言）', () => {
-  /** rawZH 是页面数据中原样显示的中文（Runner 上报的升级失败原因），不是界面文字。 */
-  const rawZH = ['0.4.3 连续 3 次启动后没有连上 Server，已回滚到 0.4.2']
-
-  it('英文：统计、筛选、状态、规格、升级状态和说明都按英文显示，没有残留的中文界面文字', () => {
-    renderPage(envelope(fixture), '/runners', { locale: 'en' })
-    expect(screen.getByRole('button', { name: 'State: All states' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '2 online' })).toHaveAttribute('href', '/runners?state=online')
-    expect(screen.getByText('What the states, fields, and actions mean')).toBeInTheDocument()
-    const r = row('mini-01')
-    expect(r.getByText('Online')).toBeInTheDocument()
-    expect(r.getByText('Accepting jobs')).toBeInTheDocument()
-    expect(r.getByText('10 CPU / 16.0 GiB')).toBeInTheDocument()
-    expect(r.getByText(/oci limit 8 CPU \/ 7\.7 GiB/)).toBeInTheDocument()
-    expect(r.getByRole('link', { name: 'Upgrade of mini-01: Downloading: 0.4.3' })).toBeInTheDocument()
-    // 服务端按原因码给出的不能升级的原因，参数（程序名）原样
-    expect(screen.getAllByText(/run kiln-runner service install once on the machine/).length).toBeGreaterThan(0)
-    expect(chineseLeft(document.body, rawZH)).toEqual([])
+    // 检查器展示标称套餐与实测规格
+    await userEvent.click(row('kiln-ep-4c8g').getByRole('button', { name: '查看 kiln-ep-4c8g 详情面板' }))
+    const dlg = await screen.findByRole('dialog')
+    expect(within(dlg).getByText('标称套餐').nextElementSibling).toHaveTextContent('4 核 / 8.0 GiB')
+    expect(within(dlg).getByText('实测规格').nextElementSibling).toHaveTextContent('4 核 / 7.8 GiB')
   })
 
-  it('吊销对话框打开时切换语言：对话框保持打开，文字立即切换', async () => {
-    renderPage(envelope(fixture), '/runners', { locale: 'en' })
-    await userEvent.click(row('mini-01').getByRole('button', { name: 'Revoke…' }))
-    const dialog = await screen.findByRole('alertdialog')
-    expect(within(dialog).getByText('Revoke mini-01?')).toBeInTheDocument()
-    expect(within(dialog).getByText(/Its 2 running jobs \(build \(darwin\/arm64\), test\) are interrupted; after about 1 minute/)).toBeInTheDocument()
-    await switchLocale('简体中文')
-    expect(screen.getByRole('alertdialog')).toBe(dialog)
-    expect(within(dialog).getByText('吊销 mini-01？')).toBeInTheDocument()
-    expect(within(dialog).getByText(/正在执行的 2 个任务（build \(darwin\/arm64\)、test）会被中断，约 1 分钟后/)).toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: '确认吊销 mini-01' })).toBeInTheDocument()
-    // chineseLeft 能发现中文：英文测试中的空结果不是因为检查失效
-    expect(chineseLeft(dialog)).not.toEqual([])
-  })
-
-  it('筛选说明按语言写，状态的文字来自服务端的消息', () => {
+  it('runnersURL 与 filteredText 辅助函数保持与服务端一致', () => {
+    expect(runnersURL('', '')).toBe('/runners')
+    expect(runnersURL('offline', 'linux')).toBe('/runners?state=offline&pool=linux')
     const data = { Pool: 'linux', Runners: [] }
     expect(filteredText(data, tFor('zh-CN'), '离线')).toBe('已筛选，状态：离线，pool：linux；显示 0 台。')
     expect(filteredText(data, tFor('en'), 'Offline')).toBe('Filtered, state: Offline, pool: linux; showing 0 runners.')
-    renderPage(envelope(offlineFixture), '/runners?state=offline', { locale: 'en' })
-    expect(screen.getByRole('button', { name: 'State: Offline' })).toBeInTheDocument()
-    expect(screen.getByText(/^Filtered, state: Offline; showing \d+ runners?\.$/)).toBeInTheDocument()
   })
 })
 
+describe('Runner 控制中心（英文与语言切换）', () => {
+  const rawZH = ['0.4.3 连续 3 次启动后没有连上 Server，已回滚到 0.4.2']
+
+  it('英文界面无残留中文且单复数语法正确', async () => {
+    renderPage(envelope(fixture), '/runners', { locale: 'en' })
+    const kpi = within(screen.getByRole('region', { name: 'Runner fleet overview' }))
+    expect(kpi.getByText('Accepting / active')).toBeInTheDocument()
+    expect(kpi.getByText('Needs attention')).toBeInTheDocument()
+    expect(screen.getByText(/0 online · 0 jobs/)).toBeInTheDocument()
+    expect(screen.queryByText(/\b1 jobs\b/)).not.toBeInTheDocument()
+    expect(chineseLeft(document.body, rawZH)).toEqual([])
+
+    // 打开检查器确认英文完整无残留
+    await userEvent.click(row('mini-01').getByRole('button', { name: 'Inspect mini-01' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('10 CPU / 16.0 GiB')).toBeInTheDocument()
+    expect(within(dialog).getByText(/oci limit 8 CPU \/ 7\.7 GiB/)).toBeInTheDocument()
+    expect(chineseLeft(dialog, rawZH)).toEqual([])
+  })
+
+  it('吊销确认框打开时切换语言保持打开并立即更新文字', async () => {
+    renderPage(envelope(fixture), '/runners', { locale: 'en' })
+    await userEvent.click(row('mini-01').getByRole('button', { name: 'More actions for mini-01' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Revoke…' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('Revoke mini-01?')).toBeInTheDocument()
+    expect(within(dialog).getByText(/Its 2 running jobs \(build \(darwin\/arm64\), test\) are interrupted/)).toBeInTheDocument()
+
+    await switchLocale('简体中文')
+    expect(screen.getByRole('alertdialog')).toBe(dialog)
+    expect(within(dialog).getByText('吊销 mini-01？')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '确认吊销 mini-01' })).toBeInTheDocument()
+    expect(chineseLeft(dialog)).not.toEqual([])
+  })
+})
