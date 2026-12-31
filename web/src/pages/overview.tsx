@@ -117,7 +117,7 @@ function Setup({ items, done }: { items: SetupItem[]; done: number }) {
   const t = useT()
   const progress = t('overview.setupProgress', { done, total: items.length })
   return (
-    <Box as="section" aria-labelledby="ov-setup-h" className={css.setup}>
+    <Box as="section" aria-labelledby="ov-setup-h">
       <BoxHeader title={t('overview.setupTitle')} id="ov-setup-h">
         <span className={css.muted}>{progress}</span>
       </BoxHeader>
@@ -166,7 +166,7 @@ function RunnerAttentionBanner({
   const t = useT()
   const activeRunners = Math.max(c.Total - c.Revoked, 0)
 
-  if (c.Accepting === 0 && (activeRunners > 0 || queued > 0 || (c.Total === 0 && !hasSetup))) {
+  if (c.Accepting === 0 && (activeRunners > 0 || queued > 0 || !hasSetup)) {
     const tone = queued > 0 ? 'critical' : 'warning'
     const action =
       activeRunners === 0 && admin ? (
@@ -564,10 +564,14 @@ function Overview({ data, env }: PageProps<Data>) {
       key: 'failures',
       label: t('overview.kpiFailures'),
       value: s.Failed,
-      tone: s.Failed > 0 ? 'danger' : 'ok',
-      icon: s.Failed === 0 ? <CheckCircleFillIcon size={16} aria-hidden /> : undefined,
+      tone: s.Failed > 0 ? 'danger' : data.Failures.length > 0 ? 'default' : 'ok',
+      icon: s.Failed === 0 && data.Failures.length === 0 ? <CheckCircleFillIcon size={16} aria-hidden /> : undefined,
       sub:
-        s.Failed > 0 ? t('overview.kpiFailuresRecent', { count: data.Failures.length }) : t('overview.failuresEmpty'),
+        data.Failures.length > 0
+          ? t('overview.kpiFailuresRecent', { count: data.Failures.length })
+          : s.Failed > 0
+            ? t('overview.failuresAll')
+            : t('overview.failuresEmpty'),
       href: '/runs?state=failed',
     },
     {

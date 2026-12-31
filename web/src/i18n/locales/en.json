@@ -1051,7 +1051,7 @@
     "one": "{count, number} build in the last 24 hours",
     "other": "{count, number} builds in the last 24 hours"
   },
-  "overview.kpiRunners": "Online / busy runners",
+  "overview.kpiRunners": "Online runners",
   "overview.kpiRunnersNone": "No runners registered",
   "overview.kpiRunnersSub": {
     "one": "{accepting, number} accepting · {count, number} job",

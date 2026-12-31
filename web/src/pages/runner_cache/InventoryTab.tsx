@@ -55,7 +55,13 @@ export function InventoryTab({
   onQuickPurge?: (entry: Entry) => void
 }) {
   const t = useT()
+  const filterSig = `${state.search.trim().toLowerCase()}|${state.kind}|${state.repo}`
+  const [prevFilterSig, setPrevFilterSig] = useState(filterSig)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
+  if (filterSig !== prevFilterSig) {
+    setPrevFilterSig(filterSig)
+    setCollapsedGroups({})
+  }
 
   const kinds = entryKinds(data.Entries)
   const { repos, hasShared } = entryRepos(data.Entries)
@@ -159,7 +165,7 @@ export function InventoryTab({
             size="small"
             icon={SearchIcon}
             title={t('runnerCache.filteredEmptyTitle')}
-            action={{ label: t('ui.clearFilters'), onClick: onClearFilters }}
+            secondary={{ label: t('ui.clearFilters'), onClick: onClearFilters }}
           >
             {t('runnerCache.filteredEmptyText')}
           </EmptyState>
@@ -198,7 +204,7 @@ export function InventoryTab({
               state.groupBy === 'kind'
                 ? cacheKindText(group.key, t)
                 : group.key || t('runnerCache.shared')
-            const open = hasFilters || !collapsedGroups[groupKey]
+            const open = !collapsedGroups[groupKey]
             return (
               <CollapsibleGroup
                 key={groupKey}

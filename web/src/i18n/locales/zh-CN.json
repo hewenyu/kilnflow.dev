@@ -964,7 +964,7 @@
   "overview.kpiFailuresRecent": "下方列出最近 {count, number} 次失败",
   "overview.kpiLabel": "系统态势概览",
   "overview.kpiRateSub": "过去 24 小时共 {count, number} 个构建",
-  "overview.kpiRunners": "在线 / 忙碌 Runner",
+  "overview.kpiRunners": "在线 Runner",
   "overview.kpiRunnersNone": "尚未注册 Runner",
   "overview.kpiRunnersSub": "{accepting, number} 接单中 · {count, number} 个任务",
   "overview.kpiRunnersValue": "{online, number} / {total, number}",

@@ -262,6 +262,43 @@ describe('Runner 本地缓存（分层重构）', () => {
     expect(within(screen.getByRole('table', { name: '缓存清单' })).getAllByRole('row')).toHaveLength(3)
   })
 
+  it('分组视图在筛选状态下仍可手动折叠分组，切换筛选时重新展开命中分组', async () => {
+    renderPage(envelope(fixture), '/runners/cache/mini-01')
+    await userEvent.selectOptions(screen.getByLabelText('分组方式'), 'repo')
+    await userEvent.type(screen.getByPlaceholderText('搜索名称、路径或仓库…'), 'gomod')
+
+    const groupToggle = screen.getByRole('button', { name: /acme\/kiln/ })
+    expect(groupToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('table', { name: 'acme/kiln' })).toBeInTheDocument()
+
+    // 筛选状态下点击分组头可手动折叠
+    await userEvent.click(groupToggle)
+    expect(groupToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('table', { name: 'acme/kiln' })).not.toBeInTheDocument()
+
+    // 修改筛选词后命中分组自动重新展开
+    await userEvent.clear(screen.getByPlaceholderText('搜索名称、路径或仓库…'))
+    await userEvent.type(screen.getByPlaceholderText('搜索名称、路径或仓库…'), 'gocache')
+    expect(screen.getByRole('button', { name: /acme\/kiln/ })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('table', { name: 'acme/kiln' })).toBeInTheDocument()
+  })
+
+  it('筛选无结果时只使用次要清空按钮，不与页头绿色主按钮冲突', async () => {
+    renderPage(envelope(fixture), '/runners/cache/mini-01')
+    await userEvent.type(screen.getByPlaceholderText('搜索名称、路径或仓库…'), 'no-such-cache-entry')
+    expect(screen.getByText('没有符合条件的缓存')).toBeInTheDocument()
+    const clearButtons = screen.getAllByRole('button', { name: '清空筛选' })
+    expect(clearButtons.length).toBeGreaterThanOrEqual(2)
+    for (const btn of clearButtons) {
+      expect(btn).not.toHaveAttribute('data-variant', 'primary')
+    }
+    const lastClear = clearButtons[clearButtons.length - 1]
+    expect(lastClear).toBeDefined()
+    if (!lastClear) return
+    await userEvent.click(lastClear)
+    expect(screen.getByRole('table', { name: '缓存清单' })).toBeInTheDocument()
+  })
+
   it('清理请求包含失败对象时在顶部异常区直接暴露并可跳转记录页', async () => {
     const failedPurge = {
       ...fixture.Data.Purges[1],

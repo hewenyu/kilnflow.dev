@@ -22,7 +22,7 @@ describe('总览', () => {
     expect(within(kpi).getByText('24 小时成功率')).toBeInTheDocument()
     expect(within(kpi).getByText('80%')).toBeInTheDocument()
     expect(within(kpi).getByText('24 小时失败')).toBeInTheDocument()
-    expect(within(kpi).getByText('在线 / 忙碌 Runner')).toBeInTheDocument()
+    expect(within(kpi).getByText('在线 Runner')).toBeInTheDocument()
     expect(within(kpi).getByText('2 / 3')).toBeInTheDocument()
 
     // 有离线 Runner 时在首屏给出告警横幅
@@ -57,7 +57,7 @@ describe('总览', () => {
     const first = renderPage(noFail)
     expect(screen.getByRole('tab', { name: /我发起的/ })).toHaveAttribute('aria-selected', 'true')
     await userEvent.click(screen.getByRole('tab', { name: /最近失败/ }))
-    expect(screen.getByText('最近没有失败的构建')).toBeInTheDocument()
+    expect(within(screen.getByRole('tabpanel')).getByText('最近没有失败的构建')).toBeInTheDocument()
     first.unmount()
 
     renderPage(noFail)
@@ -89,7 +89,7 @@ describe('总览', () => {
     expect(runnerLinks[2]).toHaveAttribute('href', '/runners/detail/mini-01')
   })
 
-  it('无接单 Runner 时展示高优先级告警横幅；全健康时不显示 Runner 告警', () => {
+  it('无接单 Runner 或全部已吊销时展示告警横幅；全健康时不显示 Runner 告警', () => {
     const noAccept = withData(envelope(fixture), {
       RunnerCounts: { Total: 2, Online: 1, Accepting: 0, Paused: 1, Offline: 1, Revoked: 0, Jobs: 0 },
     })
@@ -98,12 +98,31 @@ describe('总览', () => {
     expect(screen.getByText('1 台离线，1 台已暂停接单；新的构建会排队等待。')).toBeInTheDocument()
     first.unmount()
 
+    const allRevoked = withData(envelope(fixture), {
+      Queued: [],
+      RunnerCounts: { Total: 2, Online: 0, Accepting: 0, Paused: 0, Offline: 0, Revoked: 2, Jobs: 0 },
+    })
+    const second = renderPage(allRevoked)
+    expect(screen.getByText('当前没有接单中的 Runner')).toBeInTheDocument()
+    expect(screen.getByText('还没有可用的 Runner；注册一台后才能执行构建。')).toBeInTheDocument()
+    second.unmount()
+
     const healthy = withData(envelope(fixture), {
       RunnerCounts: { Total: 2, Online: 2, Accepting: 2, Paused: 0, Offline: 0, Revoked: 0, Jobs: 1 },
     })
     renderPage(healthy)
     expect(screen.queryByText('当前没有接单中的 Runner')).not.toBeInTheDocument()
     expect(screen.queryByText(/台 Runner 离线/)).not.toBeInTheDocument()
+  })
+
+  it('24 小时失败为 0 但存在更早的最近失败记录时，KPI 副文案与下方列表一致', () => {
+    const oldFailuresOnly = withData(envelope(fixture), {
+      Stats: { ...fixture.Data.Stats, Failed: 0 },
+    })
+    renderPage(oldFailuresOnly)
+    const kpi = screen.getByRole('region', { name: '系统态势概览' })
+    expect(within(kpi).getByText('下方列出最近 2 次失败')).toBeInTheDocument()
+    expect(within(kpi).queryByText('最近没有失败的构建')).not.toBeInTheDocument()
   })
 
   it('管理员看到初始设置清单和进度', () => {
