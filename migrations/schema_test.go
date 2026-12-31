@@ -2,6 +2,8 @@ package migrations_test
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"regexp"
 	"slices"
 	"testing"
@@ -9,9 +11,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/hewenyu/kilnflow.dev/internal/db"
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
+	"github.com/hewenyu/kilnflow.dev/migrations"
 )
 
 func TestMain(m *testing.M) { pgtest.Main(m) }
@@ -765,6 +769,100 @@ func TestAttemptMachineProfileColumns(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, runner_cpu)
 		VALUES ($1, 3, $2, 'req-neg', -1)`, jobID, runnerID); !isPGCode(err, "23514") {
 		t.Fatalf("负数 runner_cpu 应触发 CHECK 违例 23514，实际：%v", err)
+	}
+}
+
+func TestSingleJobSchedulerDefaults(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.Pool(t)
+	ctx := t.Context()
+
+	var maxConc int
+	if err := pool.QueryRow(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url)
+		VALUES (6801, 1, 1, 'acme', 'defaults', 'https://example.invalid/acme/defaults.git')
+		RETURNING max_concurrency`).Scan(&maxConc); err != nil {
+		t.Fatal(err)
+	}
+	if maxConc != 0 {
+		t.Fatalf("repos.max_concurrency 默认值应为 0，实际 %d", maxConc)
+	}
+
+	var provID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind) VALUES ('gcp-68', 'gcp') RETURNING id`).Scan(&provID); err != nil {
+		t.Fatal(err)
+	}
+	var graceSec int
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes)
+		VALUES ($1, 'tpl-68', 4, 8589934592) RETURNING queue_grace_seconds`, provID).Scan(&graceSec); err != nil {
+		t.Fatal(err)
+	}
+	if graceSec != 0 {
+		t.Fatalf("cloud_templates.queue_grace_seconds 默认值应为 0，实际 %d", graceSec)
+	}
+}
+
+func TestSingleJobSchedulerDefaultsUpgradeFrom0067(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, pgtest.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	if _, err := pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `CREATE TABLE schema_migrations (version int PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
+		t.Fatal(err)
+	}
+	names, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		var v int
+		if _, err := fmt.Sscanf(n, "%d_", &v); err != nil {
+			t.Fatal(err)
+		}
+		if v >= 68 {
+			break
+		}
+		body, err := migrations.FS.ReadFile(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, string(body)); err != nil {
+			t.Fatalf("执行迁移 %s：%v", n, err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO schema_migrations (version, name) VALUES ($1, $2)`, v, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := pool.Exec(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url)
+		VALUES (6811, 1, 1, 'acme', 'default8', 'https://example.invalid/acme/default8.git')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url, max_concurrency)
+		VALUES (6812, 1, 1, 'acme', 'custom3', 'https://example.invalid/acme/custom3.git', 3)`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatalf("升级到 0068 失败：%v", err)
+	}
+
+	var default8, custom3 int
+	if err := pool.QueryRow(ctx, `SELECT max_concurrency FROM repos WHERE id=6811`).Scan(&default8); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT max_concurrency FROM repos WHERE id=6812`).Scan(&custom3); err != nil {
+		t.Fatal(err)
+	}
+	if default8 != 0 || custom3 != 3 {
+		t.Fatalf("升级 0068 后仓库并发不符合预期：default8=%d custom3=%d", default8, custom3)
 	}
 }
 

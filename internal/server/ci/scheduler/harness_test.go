@@ -80,7 +80,7 @@ func (h *harness) addNative(opts ...func(*nativeOpts)) *NativeTrigger {
 	h.t.Helper()
 	o := nativeOpts{
 		pool: "default", platforms: []string{"linux/arm64"}, executors: []string{"oci"},
-		cap: &store.RunnerCapacity{Machine: store.Resources{CPU: 8, Memory: 32 * gib}, MaxJobs: 4},
+		cap: &store.RunnerCapacity{Machine: store.Resources{CPU: 8, Memory: 32 * gib}, MaxJobs: 1},
 	}
 	for _, f := range opts {
 		f(&o)
@@ -151,7 +151,7 @@ func (h *harness) addJob(runID int64, opts ...func(*jobRow)) int64 {
 		matrix = store.MustJSON(j.matrix)
 	}
 	j.spec.Effects = j.effects
-	queuedAgo := 2 * SchedDelay
+	queuedAgo := 20 * time.Second
 	if j.fresh {
 		queuedAgo = 0
 	}

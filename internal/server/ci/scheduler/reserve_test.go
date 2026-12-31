@@ -52,8 +52,8 @@ func TestConcurrentNativeAcquire(t *testing.T) {
 			t.Fatalf("第 %d 轮：%v", round, err)
 		}
 		for _, n := range natives {
-			if got := h.queryInt(`SELECT count(*) FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id WHERE j.state='running' AND a.runner_id=$1`, n.Runner.ID); got > int64(n.MaxJobs) {
-				t.Fatalf("第 %d 轮：Runner %s 同时执行 %d 个，超过 max_jobs %d", round, n.Runner.Name, got, n.MaxJobs)
+			if got := h.queryInt(`SELECT count(*) FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id WHERE j.state='running' AND a.runner_id=$1`, n.Runner.ID); got > 1 {
+				t.Fatalf("第 %d 轮：Runner %s 同时执行 %d 个，超过单机上限 1", round, n.Runner.Name, got)
 			}
 		}
 		h.exec(`UPDATE jobs SET state='succeeded', finished_at=now(), lease_expires_at=NULL WHERE run_id=$1 AND state='running'`, run)
@@ -104,7 +104,8 @@ func TestClaimHoldsQuota(t *testing.T) {
 	}
 	a := h.addJob(mrun, matrix("a"), func(j *jobRow) { j.priority = 9 })
 	b := h.addJob(mrun, matrix("b"))
-	if got := claimedIDs(h.acquireNative(r1, 1)); !slices.Equal(got, []int64{a}) {
+	r3 := h.addNative()
+	if got := claimedIDs(h.acquireNative(r3, 1)); !slices.Equal(got, []int64{a}) {
 		t.Fatalf("应领取 job %d：%v", a, got)
 	}
 	if got := h.acquireNative(r2, 4); len(got.Claims) != 0 {
@@ -219,9 +220,9 @@ func TestPrefilterSupersetOfCore(t *testing.T) {
 	}
 }
 
-// TestReenrollKeepsNativeLedger：同名重新注册清空了数据库中记录的容量（runnerapi 的 EnrollHook），而 Runner 的长轮询这次
-// 上报了容量：账本必须按上报的容量统计已经在执行的 job，8 CPU 的机器在执行 7 CPU 的 job 时不能再领 2 CPU 的 job。
-func TestReenrollKeepsNativeLedger(t *testing.T) {
+// TestReenrollKeepsNativeRunningBlock：同名重新注册清空了数据库中记录的容量（runnerapi 的 EnrollHook），而 Runner 上已有在途任务：
+// Server 账本按 running count(*) 阻止继续领取，直到该任务结束后才可再领。
+func TestReenrollKeepsNativeRunningBlock(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	native := h.addNative()
@@ -231,16 +232,16 @@ func TestReenrollKeepsNativeLedger(t *testing.T) {
 		t.Fatalf("应领到 7 CPU 的 job %d：%v", busy, got)
 	}
 	h.exec(`UPDATE ci_runners SET capacity=NULL WHERE runner_id=$1`, native.Runner.ID)
-	small := h.addJob(run, func(j *jobRow) { j.spec.CPU = 2 })
+	small := h.addJob(run, func(j *jobRow) { j.spec.CPU = 1 })
 	if got := claimedIDs(h.acquireNative(native, 1)); len(got) != 0 {
-		t.Fatalf("8 CPU 的机器已执行 7 CPU，不应再领到 2 CPU 的 job：%v", got)
+		t.Fatalf("在途任务未结束时不应再领新任务：%v", got)
 	}
 	if s := h.job(small); s.State != store.JobPending {
-		t.Fatalf("2 CPU 的 job 应保持 pending：%+v", s)
+		t.Fatalf("1 CPU 的 job 应保持 pending：%+v", s)
 	}
-	fits := h.addJob(run, func(j *jobRow) { j.spec.CPU = 1 })
-	if got := claimedIDs(h.acquireNative(native, 1)); !slices.Equal(got, []int64{fits}) {
-		t.Fatalf("剩余 1 CPU 应领到 1 CPU 的 job %d：%v", fits, got)
+	h.exec(`UPDATE jobs SET state='succeeded', finished_at=now(), lease_expires_at=NULL WHERE id=$1`, busy)
+	if got := claimedIDs(h.acquireNative(native, 1)); !slices.Equal(got, []int64{small}) {
+		t.Fatalf("在途任务结束后应领到 job %d：%v", small, got)
 	}
 }
 
@@ -294,41 +295,52 @@ func TestReservePrepareFailureCounted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Native 领取：%v", err)
 	}
-	if res.Failed != 1 || !slices.Equal(claimedIDs(res), []int64{good}) {
-		t.Fatalf("结果 = %+v（Failed=%d），期望失败的只有 %d、领取 %d", res, res.Failed, bad, good)
+	if res.Failed != 1 || len(res.Claims) != 0 {
+		t.Fatalf("首次结果 = %+v（Failed=%d），期望仅失败 %d", res, res.Failed, bad)
 	}
 	if s := h.job(bad); s.State != store.JobFailed || !strings.Contains(s.Reason, "上游缺少声明的输出") || s.Attempts != 0 {
 		t.Fatalf("无法准备的 job = %+v", s)
+	}
+	tr.RequestID = "req-after-prepare-fail"
+	res2, err := Reserve(h.ctx, h.r, tr, nil, prepare)
+	if err != nil {
+		t.Fatalf("再次 Native 领取：%v", err)
+	}
+	if !slices.Equal(claimedIDs(res2), []int64{good}) {
+		t.Fatalf("其余候选应照常领取 %d，实际 %v", good, claimedIDs(res2))
 	}
 	if s := h.job(good); s.State != store.JobRunning {
 		t.Fatalf("其余候选应照常领取：%+v", s)
 	}
 }
 
-// TestReserveBatchSkipReasons：一次考察的多个候选各自记下自己的跳过原因（批量更新按行写入不同的原因），配额快照同时挡住
-// 同一仓库的多个候选——不是只挡第一个（A1）。
+// TestReserveBatchSkipReasons：一次考察的多个候选各自记下自己的跳过原因（批量更新按行写入不同的原因），
+// 仓库配额与矩阵配额同时挡住排在前面的多个候选并落到后面可领的任务（A1）。
 func TestReserveBatchSkipReasons(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	native := h.addNative()
+	r1, r2, r3 := h.addNative(), h.addNative(), h.addNative()
 	repo := h.addRepo(1)
 	run := h.addRun(repo)
 	first := h.addJob(run, func(j *jobRow) { j.priority = 9 })
-	second := h.addJob(run)
-	third := h.addJob(run)
+	second := h.addJob(run, func(j *jobRow) { j.priority = 5 })
+	third := h.addJob(run, func(j *jobRow) { j.priority = 5 })
 	matrix := func(v string) func(*jobRow) {
 		return func(j *jobRow) { j.name, j.matrix, j.spec.MaxParallel = "m", map[string]any{"v": v}, 1 }
 	}
 	mrun := h.addRun(h.addRepo(0))
-	a := h.addJob(mrun, matrix("a"), func(j *jobRow) { j.priority = 9 })
-	b := h.addJob(mrun, matrix("b"))
+	a := h.addJob(mrun, matrix("a"), func(j *jobRow) { j.priority = 8 })
+	b := h.addJob(mrun, matrix("b"), func(j *jobRow) { j.priority = 4 })
+	free := h.addJob(h.addRun(h.addRepo(0)), func(j *jobRow) { j.priority = 1 })
 
-	got := claimedIDs(h.acquireNative(native, 4))
-	slices.Sort(got)
-	want := []int64{first, a}
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("领取 = %v，想要 %v", got, want)
+	if got := claimedIDs(h.acquireNative(r1, 4)); !slices.Equal(got, []int64{first}) {
+		t.Fatalf("r1 领取 = %v，想要 [%d]", got, first)
+	}
+	if got := claimedIDs(h.acquireNative(r2, 4)); !slices.Equal(got, []int64{a}) {
+		t.Fatalf("r2 领取 = %v，想要 [%d]", got, a)
+	}
+	if got := claimedIDs(h.acquireNative(r3, 4)); !slices.Equal(got, []int64{free}) {
+		t.Fatalf("r3 应跳过配额满的候选并领取 %d，实际 %v", free, got)
 	}
 	for _, id := range []int64{second, third} {
 		if s := h.job(id); !strings.Contains(s.SkipReason, "仓库并发上限 1") {
@@ -363,45 +375,25 @@ func TestSpotRejectsEffectsAndNonSpotEphemeralAccepts(t *testing.T) {
 	}
 }
 
-// TestPermanentAndEphemeralBinPackingReserve：常驻 Runner 优先于临时 Runner；两台临时 Runner 之间忙碌者优先于空闲者（装箱）。
-func TestPermanentAndEphemeralBinPackingReserve(t *testing.T) {
+// TestImmediateClaimNoSchedDelay：移除 SchedDelay 后，在线空闲且满足要求的临时 Runner 立即领走任务，不向常驻机或其他机器让位等待。
+func TestImmediateClaimNoSchedDelay(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	perm := h.addNative(func(o *nativeOpts) {
-		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 2, Memory: 4 * gib}, MaxJobs: 2}
-	})
-	ephBusy := h.addNative(func(o *nativeOpts) {
-		o.ephemeral, o.spot = true, true
-		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 8, Memory: 16 * gib}, MaxJobs: 4}
+	_ = h.addNative(func(o *nativeOpts) {
+		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 8, Memory: 16 * gib}, MaxJobs: 1}
 	})
 	ephIdle := h.addNative(func(o *nativeOpts) {
 		o.ephemeral, o.spot = true, true
-		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 8, Memory: 16 * gib}, MaxJobs: 4}
+		o.cap = &store.RunnerCapacity{Machine: store.Resources{CPU: 2, Memory: 4 * gib}, MaxJobs: 1}
 	})
 
 	j1 := h.pendingJob(fresh)
-	if res := h.acquireNative(ephIdle, 1); len(res.Claims) != 0 || res.RetryAt.IsZero() {
-		t.Fatalf("临时机应让位给常驻机：%+v", res)
-	}
-	if got := claimedIDs(h.acquireNative(perm, 1)); !slices.Equal(got, []int64{j1}) {
-		t.Fatalf("常驻机应领取 job %d：%v", j1, got)
-	}
-	h.pendingJob(func(j *jobRow) { j.spec.CPU = 1 })
-	h.acquireNative(perm, 1)
-
-	seed := h.pendingJob()
-	if got := claimedIDs(h.acquireNative(ephBusy, 1)); !slices.Equal(got, []int64{seed}) {
-		t.Fatalf("ephBusy 应领取 seed %d：%v", seed, got)
+	if got := claimedIDs(h.acquireNative(ephIdle, 1)); !slices.Equal(got, []int64{j1}) {
+		t.Fatalf("在线空闲 Spot 临时机应立即领取 job %d，不应让位等待：实际 %v", j1, got)
 	}
 	j2 := h.pendingJob(fresh)
-	if res := h.acquireNative(ephIdle, 1); len(res.Claims) != 0 || res.RetryAt.IsZero() {
-		t.Fatalf("空闲临时机应让位给忙碌临时机：%+v", res)
-	}
-	if s := h.job(j2); !strings.Contains(s.SkipReason, "等待更合适的 Runner "+ephBusy.Runner.Name) {
-		t.Fatalf("跳过原因 = %q", s.SkipReason)
-	}
-	if got := claimedIDs(h.acquireNative(ephBusy, 1)); !slices.Equal(got, []int64{j2}) {
-		t.Fatalf("忙碌临时机应领取 job %d：%v", j2, got)
+	if got := claimedIDs(h.acquireNative(ephIdle, 1)); len(got) != 0 {
+		t.Fatalf("已有在途任务时不应再领取第二个 job %d：实际 %v", j2, got)
 	}
 }
 
@@ -438,9 +430,8 @@ func TestArchivedEphemeralRunnerIgnored(t *testing.T) {
 	}
 }
 
-// TestExclusiveSigningWithoutSecrets：仅声明 signing（无 secrets）的 host job 在真实 PG 账本中也必须计入 Exclusive，
-// 阻止在同一 Native Runner 上并发调度第二个 job。
-func TestExclusiveSigningWithoutSecrets(t *testing.T) {
+// TestSingleJobBlocksSecondClaim：单机单任务模型下，任何任务运行期间均不允许在同一 Native Runner 上并发调度第二个 job。
+func TestSingleJobBlocksSecondClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	native := h.addNative(func(o *nativeOpts) {
@@ -461,7 +452,7 @@ func TestExclusiveSigningWithoutSecrets(t *testing.T) {
 	})
 
 	if got := claimedIDs(h.acquireNative(native, 2)); !slices.Equal(got, []int64{signingJob}) {
-		t.Fatalf("首次领取应仅领取独占 signing job %d，实际 %v", signingJob, got)
+		t.Fatalf("首次领取应仅领取 1 个 job %d，实际 %v", signingJob, got)
 	}
 	if err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
 		natives, err := loadNatives(h.ctx, tx, nil)
@@ -469,14 +460,14 @@ func TestExclusiveSigningWithoutSecrets(t *testing.T) {
 			return err
 		}
 		got := natives[native.Runner.ID]
-		if got == nil || got.Exclusive != 1 || got.Running != 1 {
-			t.Fatalf("loadNatives 账本 = %+v，期望 Running=1 Exclusive=1", got)
+		if got == nil || got.Running != 1 {
+			t.Fatalf("loadNatives 账本 = %+v，期望 Running=1", got)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if res := h.acquireNative(native, 2); len(res.Claims) != 0 {
-		t.Fatalf("独占 signing job 运行期间不应再并发调度第二个 job %d：%+v", secondJob, claimedIDs(res))
+		t.Fatalf("已有在途任务期间不应再并发调度第二个 job %d：%+v", secondJob, claimedIDs(res))
 	}
 }

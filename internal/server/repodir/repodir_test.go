@@ -268,7 +268,7 @@ func TestComplete(t *testing.T) {
 		}
 		want := store.Repo{
 			ID: 1, InstallationID: e.inst, OwnerID: accountID, Owner: "tester", Name: "priv", Private: true,
-			DefaultBranch: "main", CloneURL: "file:///src/priv", Active: true, MaxConcurrency: 8,
+			DefaultBranch: "main", CloneURL: "file:///src/priv", Active: true, MaxConcurrency: 0,
 		}
 		if *repo != want {
 			t.Errorf("传入的仓库 = %+v\n应为 %+v", *repo, want)

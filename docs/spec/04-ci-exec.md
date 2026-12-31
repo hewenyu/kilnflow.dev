@@ -45,12 +45,11 @@
 * **唯一队列序**：`ORDER BY priority DESC, created_at, queued_at, id`（命中 `jobs_pending`）。`priority`：tag = `3`、默认分支 = `2`、其他 = `1`；`created_at` 取规划/重跑事务时间 `now()`（后继 job 继承，基础设施重试不变）。
 * 每页 `LIMIT 300 FOR UPDATE SKIP LOCKED` 游标翻页，无队首阻塞；单 job 生成 `JobSpec` 失败仅置该 job `failed`。
 
-### 2.2 硬约束、择优与延迟调度
+### 2.2 硬约束、单机准入与空闲择优
 
-* **硬约束**：可用（active、未 drain；**归档临时机 `ci_runners.archived_at IS NOT NULL` 退出快照**）→ `pool` → 平台与 executor（`host` 仅原生，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`msvc`/`effects`；**Spot 拒 `effects: true`**）→ 独占（用 secret 或 signing 的 `host` job）→ 槽位（`max_jobs`）→ 装箱（统一走 `store.RunnerCapacity.MatchCapacity`，默认 1 CPU/1GiB；仅非严格 `resources` 的独占弹性机且模板开启 `nominal_capacity` 并通过实测护栏时按标称套餐匹配，其余按实测可用容量逐字节扣账）→ 仓库 `max_concurrency`（默认 8）→ 矩阵 `max-parallel`。
+* **硬约束（单机单任务，C24）**：可用（`active`、未 drain、空闲 `Running == 0`；**归档临时机 `ci_runners.archived_at IS NOT NULL` 退出快照**）→ `pool` → 平台与 executor（`host` 仅原生，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`msvc`/`effects`；**Spot 拒 `effects: true`**）→ 整机容量准入（统一走 `store.RunnerCapacity.MatchCapacity`，默认 1 CPU/1GiB；弹性机在非 `strict` 下默认按模板标称规格匹配并校检 `Machine.CPU >= Nominal.CPU`、`Machine.Memory >= 0.75 × Nominal.Memory` 实测护栏与显式更紧的 cgroup/Docker `Limits`，常驻机与 `strict: true` 按实测 `ExecutorCapacity` 匹配）→ 仓库 `max_concurrency`（默认 `0`，不限）→ 矩阵 `max-parallel`。
 * **超集不变量（I7）**：SQL 预过滤与核心共用 `accepts`（含 Spot 拒 `effects: true`），绝不漏掉可接受 job。
-* **确定性择优**：**常驻 Native > 非 Spot 临时 > Spot 临时** → 常驻按剩余空闲多均衡（先 CPU 后内存），**临时机按装箱优先**（在途 `Running` 多优先，次按剩余容量小，助空闲机回收）→ ID 破平。
-* **延迟调度（`SchedDelay = 10s`）**：有严格更优在线空闲 Runner 时跳过写 `last_skip_reason`（并列不让）；超 10s 不让。
+* **即时领取与空闲择优**：`Acquire` 对单台 Runner 强制上限 1，在线空闲且满足硬约束即立刻领走执行；多台空闲机并存时由 `OutranksNative` 供扩容规划择优：**常驻 Native > 按需弹性 > Spot 弹性**，常驻按容量大优先（先 CPU 后内存），弹性按容量小优先以把大机留给大任务，同级按 ID 破平。
 
 ### 2.3 多云弹性扩缩容与缓存盘
 

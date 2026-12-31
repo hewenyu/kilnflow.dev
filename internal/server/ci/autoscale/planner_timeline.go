@@ -22,10 +22,6 @@ func buildOnlineFleet(runners []RunnerSnapshot, tplByID map[int64]TemplateSnapsh
 		if pool == "" {
 			pool = store.DefaultPool
 		}
-		used := maps.Clone(r.Used)
-		if used == nil {
-			used = map[string]store.Resources{}
-		}
 		machineSpec := strings.TrimSpace(r.MachineSpec)
 		if machineSpec == "" && r.TemplateID > 0 {
 			if tpl, ok := tplByID[r.TemplateID]; ok {
@@ -43,9 +39,7 @@ func buildOnlineFleet(runners []RunnerSnapshot, tplByID map[int64]TemplateSnapsh
 			Executors:  slices.Clone(r.Executors),
 			Cap:        r.Cap,
 			LegacyFree: r.LegacyFree,
-			Used:       used,
 			Running:    r.Running,
-			Exclusive:  r.Exclusive,
 		}
 		fleet = append(fleet, &virtualNode{runner: nr, machineSpec: machineSpec})
 		if !r.Ephemeral {
@@ -57,7 +51,6 @@ func buildOnlineFleet(runners []RunnerSnapshot, tplByID map[int64]TemplateSnapsh
 				Platforms: slices.Clone(r.Platforms),
 				Executors: slices.Clone(r.Executors),
 				Cap:       r.Cap,
-				Used:      map[string]store.Resources{},
 			})
 		}
 	}

@@ -345,7 +345,7 @@ func TestService_Acquire_concurrentSameRequest(t *testing.T) {
 	}
 }
 
-// 槽位按 Server 的账本检查：Runner 上报的 max_jobs 已经用满时，换一个 request_id、请求的数量再多也不领取。
+// 单机单任务槽位按 Server 账本强制为 1：即使 Runner 上报 max_jobs=2 且请求 MaxJobs=4，有在途任务时也不再领取。
 func TestService_Acquire_serverSlots(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -360,10 +360,10 @@ func TestService_Acquire_serverSlots(t *testing.T) {
 	r.state.RunningJobs = 0
 	r.mustAcquire(4, 0)
 
-	// max_jobs 为 2：一次最多再领 1 个
+	// 即使旧版 Runner 上报 max_jobs=2，Server 侧仍强制单机单任务
 	r.state.Capacity.MaxJobs = 2
 	h.addJob(run)
-	r.mustAcquire(4, 1)
+	r.mustAcquire(4, 0)
 }
 
 // 候选窗口（一页）全被这台 Runner 放不下的 job 占满时，继续考察后面的页，领到能执行的 job。
@@ -381,9 +381,9 @@ func TestService_Acquire_candidateWindowResources(t *testing.T) {
 		t.Fatalf("应领取能执行的 job %d，实际 %d", small, jobs[0].JobId)
 	}
 	h.wantSkip(big, "没有 Runner 的容量满足 job 声明的 resources")
-	// 正常顺序不变：能执行的 job 排在前面时直接领取
+	// 任务结束后正常顺序不变：能执行的 job 排在前面时直接领取
+	h.exec(`UPDATE jobs SET state='succeeded' WHERE id=$1`, small)
 	first := h.addJob(h.addRun(h.addRepo()), func(j *jobRow) { j.priority = 5; j.spec.CPU, j.spec.MemoryBytes = 1, 1<<30 })
-	r.state.RunningJobs = 1
 	if jobs := r.mustAcquire(1, 1); jobs[0].JobId != first {
 		t.Fatalf("应领取优先级最高的 job %d，实际 %d", first, jobs[0].JobId)
 	}
@@ -393,20 +393,21 @@ func TestService_Acquire_candidateWindowResources(t *testing.T) {
 func TestService_Acquire_candidateWindowRepoQuota(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	r := h.enrollRunner()
+	r1 := h.enrollRunner()
+	r2 := h.enrollRunner()
 	busy := h.addRun(h.addRepo(func(o *repoOpts) { o.maxConcurrency = 1 }))
 	running := h.addJob(busy, func(j *jobRow) { j.priority = 2 })
-	r.mustAcquire(1, 1)
+	r1.mustAcquire(1, 1)
 	queued := h.addJob(busy)
 	h.cloneJob(queued, scheduler.CandidateLimit+5)
 	other := h.pendingJob()
-	if jobs := r.mustAcquire(1, 1); jobs[0].JobId != other {
+	if jobs := r2.mustAcquire(1, 1); jobs[0].JobId != other {
 		t.Fatalf("应领取其他仓库的 job %d，实际 %d", other, jobs[0].JobId)
 	}
 	h.wantSkip(queued, "仓库并发上限 1")
 	// 上限释放（运行中的结束）：按顺序领取这个仓库的下一个
 	h.exec(`UPDATE jobs SET state='succeeded' WHERE id=$1`, running)
-	if jobs := r.mustAcquire(1, 1); jobs[0].JobId != queued {
+	if jobs := r1.mustAcquire(1, 1); jobs[0].JobId != queued {
 		t.Fatalf("上限释放后应领取 %d，实际 %d", queued, jobs[0].JobId)
 	}
 }
@@ -508,13 +509,19 @@ func TestService_Acquire_nominalTierMatching(t *testing.T) {
 		t.Fatalf("实测 7.8 GiB 的标称 4C8G 独占弹性机应立即领取非严格 4C/8GiB 任务 %d，实际 %d", tierJob, claimed[0].JobId)
 	}
 
-	// 未开启 nominal_capacity 的模板与常驻机均不得合并 Nominal，也无法接实测超出内存的 8GiB 任务。
+	// 即使旧模板 nominal_capacity=false 或 Runner 上报 max_jobs > 1，所有弹性机均默认绑定标称套餐并能接非严格 4C/8GiB 任务。
 	exactRunner := h.enrollRunner()
 	h.exec(`UPDATE ci_runners SET ephemeral=true, cloud_instance_id=$2 WHERE runner_id=$1`, exactRunner.id, instExactID)
-	exactRunner.state.Capacity = nomRunner.state.Capacity
+	exactRunner.state.Capacity = &runnerv1.Capacity{
+		Machine:        &runnerv1.Resources{Cpu: 4, MemoryBytes: real78},
+		Reserved:       &runnerv1.Resources{},
+		ExecutorLimits: map[string]*runnerv1.Resources{"oci": {Cpu: 4, MemoryBytes: real78}},
+		MaxJobs:        2,
+	}
 	tierJob2 := h.pendingJob(func(j *jobRow) { j.spec.CPU, j.spec.MemoryBytes = 4, 8*gib })
-	exactRunner.mustAcquire(1, 0)
-	h.wantSkip(tierJob2, exactRunner.name+" 容量 4 CPU / 7.8 GiB")
+	if got := exactRunner.mustAcquire(1, 1); got[0].JobId != tierJob2 {
+		t.Fatalf("默认标称匹配下弹性机应领取 %d，实际 %d", tierJob2, got[0].JobId)
+	}
 	if err := h.db.QueryRow(ctx, `SELECT capacity FROM ci_runners WHERE runner_id=$1`, exactRunner.id).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
@@ -522,8 +529,25 @@ func TestService_Acquire_nominalTierMatching(t *testing.T) {
 	if err := json.Unmarshal(raw, &savedExact); err != nil {
 		t.Fatal(err)
 	}
-	if savedExact.Nominal != nil {
-		t.Fatalf("未开启 nominal_capacity 的模板不应写入 Nominal：%+v", savedExact.Nominal)
+	if savedExact.Nominal == nil || savedExact.Nominal.CPU != 4 || savedExact.Nominal.Memory != 8*gib {
+		t.Fatalf("弹性机应默认写入 Nominal 4C/8GiB：%+v", savedExact.Nominal)
+	}
+
+	// 常驻机永不绑定 Nominal，7.8 GiB 实测内存无法接 8GiB 任务。
+	permRunner := h.enrollRunner()
+	permRunner.state.Capacity = nomRunner.state.Capacity
+	tierJob3 := h.pendingJob(func(j *jobRow) { j.spec.CPU, j.spec.MemoryBytes = 4, 8*gib })
+	permRunner.mustAcquire(1, 0)
+	h.wantSkip(tierJob3, permRunner.name+" 容量 4 CPU / 7.8 GiB")
+	if err := h.db.QueryRow(ctx, `SELECT capacity FROM ci_runners WHERE runner_id=$1`, permRunner.id).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var savedPerm store.RunnerCapacity
+	if err := json.Unmarshal(raw, &savedPerm); err != nil {
+		t.Fatal(err)
+	}
+	if savedPerm.Nominal != nil {
+		t.Fatalf("常驻机不应写入 Nominal：%+v", savedPerm.Nominal)
 	}
 
 	// 错配小机（2C/4GiB）绑定 4C/8GiB 标称模板：未通过 NominalValid 护栏，不落库 Nominal 且不得按 4C/8GiB 接单。

@@ -40,7 +40,6 @@ func templateRunner(t TemplateSnapshot) *scheduler.NativeRunner {
 		Platforms: slices.Clone(t.Platforms),
 		Executors: slices.Clone(t.Executors),
 		Cap:       templateCapacity(t.CPU, t.MemoryBytes, t.MaxJobs, t.NominalCapacity),
-		Used:      map[string]store.Resources{},
 	}
 }
 
@@ -132,7 +131,6 @@ func emptyRunnerFromSnapshot(r RunnerSnapshot) *scheduler.NativeRunner {
 		Executors:  slices.Clone(r.Executors),
 		Cap:        r.Cap,
 		LegacyFree: r.LegacyFree,
-		Used:       map[string]store.Resources{},
 	}
 }
 
@@ -262,7 +260,7 @@ func packOnTemplate(t TemplateSnapshot, anchorIdx int, unmet []unmetJob, covered
 
 	add(anchorIdx, unmet[anchorIdx])
 	for i := range unmet {
-		if i == anchorIdx || covered[i] || !nr.SlotFree() || nr.Exclusive > 0 {
+		if i == anchorIdx || covered[i] || nr.Running > 0 {
 			continue
 		}
 		u := unmet[i]

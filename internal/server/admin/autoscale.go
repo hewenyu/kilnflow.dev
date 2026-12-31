@@ -26,7 +26,7 @@ const (
 	DefaultTemplateMaxJobs            = 1
 	DefaultTemplatePriority           = 100
 	DefaultTemplateMaxInstances       = 2
-	DefaultTemplateQueueGraceSec      = 60
+	DefaultTemplateQueueGraceSec      = 0
 	DefaultTemplateIdleTimeoutSec     = 600
 	DefaultTemplateFirstIdleSec       = 300
 	DefaultTemplateFastIdleSec        = 60

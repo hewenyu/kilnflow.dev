@@ -24,13 +24,13 @@ func TestController_OnlinePreemptedWithoutRetireReclaimsImmediately(t *testing.T
 	prov := h.addProvider("gcp-preempt", true, 5)
 	h.addTemplate(TemplateInput{
 		ProviderID:     prov.ID,
-		Name:           "linux-preempt-2j",
+		Name:           "linux-preempt-1j",
 		ScaleMode:      ScaleModeAuto,
 		Platforms:      []string{"linux/amd64"},
 		Executors:      []string{"oci"},
 		CPU:            4,
 		MemoryBytes:    8 * testGiB,
-		MaxJobs:        2,
+		MaxJobs:        1,
 		Spot:           true,
 		HourlyCostUSD:  0.20,
 		MaxInstances:   2,
@@ -38,18 +38,17 @@ func TestController_OnlinePreemptedWithoutRetireReclaimsImmediately(t *testing.T
 	})
 
 	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 2, 4, false)
-	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 2, 4, false)
 	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	spec := h.fake.Created()[0].Spec
-	sr := h.enrollSimulatedRunner(spec, 4, 8, 2)
+	sr := h.enrollSimulatedRunner(spec, 4, 8, 1)
 
-	req := connect.NewRequest(&runnerv1.AcquireRequest{State: sr.state, MaxJobs: 2, RequestId: "acq-two"})
+	req := connect.NewRequest(&runnerv1.AcquireRequest{State: sr.state, MaxJobs: 1, RequestId: "acq-one"})
 	req.Header().Set("Authorization", "Bearer "+sr.token)
 	resp, err := h.client.Acquire(ctx, req)
-	if err != nil || len(resp.Msg.Jobs) != 2 {
-		t.Fatalf("应领到 2 个并发 job：len=%d err=%v", len(resp.Msg.Jobs), err)
+	if err != nil || len(resp.Msg.Jobs) != 1 {
+		t.Fatalf("应领到 1 个 job：len=%d err=%v", len(resp.Msg.Jobs), err)
 	}
 
 	hasRemote := func(name string) bool {
@@ -61,29 +60,28 @@ func TestController_OnlinePreemptedWithoutRetireReclaimsImmediately(t *testing.T
 		return false
 	}
 
-	// 第 1 个 job 上报 infra.preempted，第 2 个仍在刷盘：Runner 置 drain 且不提前销毁。
-	sr.completePreempted(resp.Msg.Jobs[0].Ref)
+	// 任务仍在运行时不应销毁 online 实例。
 	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !hasRemote(spec.Name) {
-		t.Fatalf("仍有第 2 个运行中 job 时不应销毁 online 实例 %s", spec.Name)
+		t.Fatalf("仍有运行中 job 时不应销毁 online 实例 %s", spec.Name)
 	}
 
-	// 第 2 个 job 也完成上报 infra.preempted，但 VM 断电未能调用 Retire：控制器应立即回收（无需等 15 分钟）。
-	sr.completePreempted(resp.Msg.Jobs[1].Ref)
+	// 任务上报 infra.preempted，但 VM 断电未能调用 Retire：控制器应立即回收（无需等 15 分钟）。
+	sr.completePreempted(resp.Msg.Jobs[0].Ref)
 	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if hasRemote(spec.Name) {
-		t.Fatalf("所有任务结束后 online+preempted 实例 %s 应立即销毁", spec.Name)
+		t.Fatalf("任务结束后 online+preempted 实例 %s 应立即销毁", spec.Name)
 	}
 	inst, err := h.store.GetInstanceByName(ctx, spec.Name)
-	if err != nil || inst.State != InstanceTerminated || inst.TerminationReason != "preempted" || inst.JobsExecuted != 2 {
+	if err != nil || inst.State != InstanceTerminated || inst.TerminationReason != "preempted" || inst.JobsExecuted != 1 {
 		t.Fatalf("抢占回收终态异常：%+v err=%v", inst, err)
 	}
 	usage, err := h.store.ListMonthlyUsage(ctx, "")
-	if err != nil || len(usage) != 1 || usage[0].Preemptions != 1 || usage[0].JobsExecuted != 2 {
+	if err != nil || len(usage) != 1 || usage[0].Preemptions != 1 || usage[0].JobsExecuted != 1 {
 		t.Fatalf("抢占统计异常：%+v err=%v", usage, err)
 	}
 }

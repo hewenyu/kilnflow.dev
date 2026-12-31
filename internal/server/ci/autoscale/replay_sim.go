@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
-	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
 type replayRunningJob struct {
@@ -49,9 +48,7 @@ type replayRunner struct {
 }
 
 func (r *replayRunner) rebuildLedger() {
-	r.runner.Used = map[string]store.Resources{}
 	r.runner.Running = 0
-	r.runner.Exclusive = 0
 	for _, rj := range r.runningJobs {
 		r.runner.Add(rj.job.Req)
 	}
@@ -70,9 +67,7 @@ func (r *replayRunner) toSnapshot() RunnerSnapshot {
 		Executors:  r.runner.Executors,
 		Cap:        r.runner.Cap,
 		LegacyFree: r.runner.LegacyFree,
-		Used:       maps.Clone(r.runner.Used),
 		Running:    r.runner.Running,
-		Exclusive:  r.runner.Exclusive,
 	}
 	if r.ephemeral {
 		snap.TemplateID = r.tpl.ID
