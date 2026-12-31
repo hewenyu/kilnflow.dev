@@ -323,37 +323,4 @@ func TestCloudReplayCLI(t *testing.T) {
 		t.Fatalf("cloud status 失败：code=%d out=%q err=%q", got.code, got.stdout, got.stderr)
 	}
 	wantRequest(t, f, "GetAutoscaleStatus", &apiv1.GetAutoscaleStatusRequest{})
-
-	now := time.Now().UTC().Unix()
-	f.reply("ReplayAutoscale", &apiv1.ReplayAutoscaleResponse{
-		WindowStart: now - 14*86400,
-		WindowEnd:   now,
-		JobsCount:   12,
-		RunsCount:   4,
-		Results: []*apiv1.ReplayAutoscaleScenarioResult{{
-			FastIdleSeconds:       60,
-			JobsTotal:             12,
-			Launches:              3,
-			TotalVmSeconds:        1800,
-			ExecSeconds:           1200,
-			UtilizationPct:        66.7,
-			EstimatedCostUsd:      0.1234,
-			QueueWaitP50Sec:       12.5,
-			QueueWaitP95Sec:       45.0,
-			CompletionP50Sec:      110.0,
-			CompletionP95Sec:      240.5,
-			UncoveredJobs:         1,
-			BatchCompletionP50Sec: 180.0,
-			BatchCompletionP95Sec: 320.0,
-			DecisionSummary:       "开机 3 次，未覆盖 1 个任务，有效率 66.7%",
-		}},
-	})
-	got = runApp(t, cfg, "", "cloud", "replay", "--days", "14", "--idle", "60", "--json")
-	if got.code != exitOK || !strings.Contains(got.stdout, `"utilization_pct": 66.7`) ||
-		!strings.Contains(got.stdout, `"uncovered_jobs": 1`) || !strings.Contains(got.stdout, `"batch_completion_p95_sec": 320`) {
-		t.Fatalf("cloud replay --json 失败：code=%d out=%q err=%q", got.code, got.stdout, got.stderr)
-	}
-	wantRequest(t, f, "ReplayAutoscale", &apiv1.ReplayAutoscaleRequest{
-		Days: 14, FastIdleSeconds: []int32{60},
-	})
 }

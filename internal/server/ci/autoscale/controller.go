@@ -51,7 +51,6 @@ const (
 	zoneStockoutPenalty      = 2
 	zonePreemptPenalty       = 3
 	historySampleLimit       = 20
-	historyRunScanLimit      = 200
 )
 
 // ControllerConfig 是弹性伸缩控制器的运行参数，零值字段均取默认配置。

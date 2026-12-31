@@ -433,11 +433,6 @@ func providerActiveCacheDisksDeleteError(name string, count int) error {
 		fmt.Errorf("云账号 %s 仍有 %d 块未释放缓存数据盘，请先执行 kiln cloud disk list 查看并通过 kiln cloud disk delete <盘名>（挂载中的盘需先终止实例）清理后再删除", name, count))
 }
 
-func providerUnbilledDeleteError(name string, count int) error {
-	return connect.NewError(connect.CodeFailedPrecondition,
-		fmt.Errorf("云账号 %s 仍有 %d 条未结算的弹性实例记录，请等待月度账本结算后再删除", name, count))
-}
-
 func (s *Service) checkProviderUpdateGuardAndProbe(
 	ctx context.Context,
 	existing *autoscale.CloudProvider,
@@ -680,7 +675,7 @@ func (s *Service) SetCloudProviderEnabled(ctx context.Context, id int64, name st
 	return &detail, nil
 }
 
-// DeleteCloudProvider 在校验远端无本集群孤儿且事务内无活跃实例、未释放缓存盘与未结算记录后删除云账号并唤醒控制器。
+// DeleteCloudProvider 在校验远端无本集群孤儿且事务内无活跃实例与未释放缓存盘（并先结算未入账终态记录）后删除云账号并唤醒控制器。
 func (s *Service) DeleteCloudProvider(ctx context.Context, id int64, name string, actor string) (*CloudProviderDetail, error) {
 	target, err := s.resolveProvider(ctx, id, name)
 	if err != nil {
@@ -705,9 +700,6 @@ func (s *Service) DeleteCloudProvider(ctx context.Context, id int64, name string
 		}
 		if derr, ok := errors.AsType[*autoscale.ActiveCacheDisksError](err); ok {
 			return nil, providerActiveCacheDisksDeleteError(target.Name, derr.Count)
-		}
-		if uerr, ok := errors.AsType[*autoscale.UnbilledInstancesError](err); ok {
-			return nil, providerUnbilledDeleteError(target.Name, uerr.Count)
 		}
 		if errors.Is(err, autoscale.ErrNotFound) {
 			return nil, notFound("云账号 #%d 不存在", target.ID)

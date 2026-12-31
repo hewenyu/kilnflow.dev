@@ -421,10 +421,9 @@ func TestRPC_AutoscaleCostModelAndUsageBreakdown(t *testing.T) {
 	}
 }
 
-func TestRPC_AutoscaleReplay(t *testing.T) {
+func TestRPC_AutoscaleNilStore(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	cl := e.rpcClient(testAdminToken)
 	ctx := e.ctx
 
 	// 未启用 autoscale 存储时安全返回空状态
@@ -438,96 +437,5 @@ func TestRPC_AutoscaleReplay(t *testing.T) {
 	e.must(err)
 	if ovNil.Configured {
 		t.Fatal("autoscale=nil 时 Overview.Configured 应为 false")
-	}
-
-	// ReplayAutoscale 参数校验
-	_, err = cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{Days: -1}))
-	wantCode(t, "负回放天数", err, connect.CodeInvalidArgument)
-	_, err = cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{Days: 91}))
-	wantCode(t, "超限回放天数", err, connect.CodeInvalidArgument)
-	_, err = cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{FastIdleSeconds: []int32{-5}}))
-	wantCode(t, "负空闲回收秒数", err, connect.CodeInvalidArgument)
-	tooManyIdles := make([]int32, 0, MaxReplayScenarios+1)
-	for i := range int32(MaxReplayScenarios + 1) {
-		tooManyIdles = append(tooManyIdles, i*10)
-	}
-	_, err = cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{
-		FastIdleSeconds: tooManyIdles,
-	}))
-	wantCode(t, "场景数超限", err, connect.CodeInvalidArgument)
-
-	// 写入云账号、模板与历史已完成常规 job 后验证回放
-	const creds = `{"type":"service_account","client_email":"replay@proj.iam.gserviceaccount.com","private_key":"k"}`
-	e.fakeCloud.SetCredentialsHint("replay@proj.iam.gserviceaccount.com (key:r1)")
-	provResp, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
-		Name: "gcp-replay", Kind: "gcp", Enabled: new(true), MaxInstances: new(int32(4)),
-		ProjectId: "replay-proj", CredentialsJson: []byte(creds),
-	}))
-	e.must(err)
-	_, err = cl.CreateCloudTemplate(ctx, req(&apiv1.CreateCloudTemplateRequest{
-		ProviderId: provResp.Msg.Provider.Id, Name: "linux-replay-4c",
-		Platforms: []string{"linux/amd64"}, Executors: []string{"host"},
-		Cpu: 4, MemoryBytes: 8 << 30, HourlyCostUsd: 0.12,
-		ScaleMode: "auto", MaxInstances: new(int32(4)),
-		MachineType: "e2-standard-4", Image: "projects/p/global/images/linux", Zones: []string{"us-central1-a"},
-	}))
-	e.must(err)
-
-	var repoID, runID, jobID, runnerID int64
-	if err := e.db.QueryRow(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url, default_branch, active)
-		VALUES (901, 1, 1, 'acme', 'replay', 'https://example.invalid/acme/replay.git', 'main', true) RETURNING id`).Scan(&repoID); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.db.QueryRow(ctx, `INSERT INTO runners (name, public_key, state) VALUES ('replay-hist-runner', '\x01', 'active') RETURNING id`).Scan(&runnerID); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC().Truncate(time.Second)
-	if err := e.db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, state, source, dedupe_key, created_at)
-		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'abc123', 'succeeded', 'webhook', 'admin-replay-r1', $2) RETURNING id`,
-		repoID, now.Add(-2*time.Hour)).Scan(&runID); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.db.QueryRow(ctx, `INSERT INTO jobs
-		(run_id, rerun, job_key, job_name, display_name, kind, platform, executor_kind, spec, state, created_at, queued_at)
-		VALUES ($1, 0, 'build', 'build', 'build', 'normal', 'linux/amd64', 'host',
-		        '{"cpu":2,"memory_bytes":2147483648,"steps":[{"run":"go test"}]}'::jsonb, 'succeeded', $2, $2)
-		RETURNING id`, runID, now.Add(-2*time.Hour)).Scan(&jobID); err != nil {
-		t.Fatal(err)
-	}
-	e.exec(`INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, started_at, finished_at)
-		VALUES ($1, 1, $2, 'admin-replay-a1', 'succeeded', $3, $4)`, jobID, runnerID, now.Add(-2*time.Hour), now.Add(-2*time.Hour+2*time.Minute))
-
-	// 默认参数：14 天窗口、3 个空闲档 = 3 场景
-	defRep, err := cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{}))
-	e.must(err)
-	assertReplayDefaultResults(t, defRep.Msg)
-
-	// 去重与自定义参数
-	customRep, err := cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{
-		Days:            7,
-		FastIdleSeconds: []int32{60, 60, 0},
-	}))
-	e.must(err)
-	if len(customRep.Msg.Results) != 2 {
-		t.Fatalf("去重后应为 2 场景，实际 %d", len(customRep.Msg.Results))
-	}
-	if customRep.Msg.Results[0].FastIdleSeconds != 60 || customRep.Msg.Results[1].FastIdleSeconds != 0 {
-		t.Fatalf("自定义场景排序或去重异常：%v", customRep.Msg.Results)
-	}
-}
-
-func assertReplayDefaultResults(t *testing.T, msg *apiv1.ReplayAutoscaleResponse) {
-	t.Helper()
-	if msg.JobsCount != 1 || msg.RunsCount != 1 || len(msg.Results) != 3 {
-		t.Fatalf("默认回放结果异常：jobs=%d runs=%d results=%d", msg.JobsCount, msg.RunsCount, len(msg.Results))
-	}
-	windowDays := (msg.WindowEnd - msg.WindowStart) / 86400
-	if windowDays != DefaultReplayDays {
-		t.Fatalf("默认回放窗口天数 = %d，期望 %d", windowDays, DefaultReplayDays)
-	}
-	for _, r := range msg.Results {
-		if r.JobsTotal != 1 || r.Launches < 1 || r.EstimatedCostUsd <= 0 || r.UncoveredJobs != 0 || r.BatchCompletionP50Sec <= 0 || r.DecisionSummary == "" {
-			t.Fatalf("回放场景指标异常：%v", r)
-		}
 	}
 }

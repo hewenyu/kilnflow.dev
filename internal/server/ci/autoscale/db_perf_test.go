@@ -69,132 +69,6 @@ func assertPlanContains(t *testing.T, label, plan string, parts ...string) {
 	}
 }
 
-func TestQueryJobDurationProfiles_DeduplicatedBoundedAndExplain(t *testing.T) {
-	t.Parallel()
-	_, db := newTestStore(t)
-	ctx := t.Context()
-
-	const repoID = int64(8101)
-	if _, err := db.Exec(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url)
-		VALUES
-			($1, 1, 1, 'acme', 'perf-dur', 'https://example.invalid/acme/perf-dur.git'),
-			(8102, 1, 1, 'acme', 'perf-noise', 'https://example.invalid/acme/perf-noise.git')`, repoID); err != nil {
-		t.Fatal(err)
-	}
-	// 写入跨仓库/跨 workflow 背景噪音 runs，使规划器按真实选择度选择复合索引。
-	if _, err := db.Exec(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
-		SELECT CASE WHEN g % 2 = 0 THEN 8102 ELSE $1 END,
-			'noise-' || (g % 5) || '.yml', 'push', 'refs/heads/main', 'sha', 'webhook', 'noise-' || g, 'succeeded'
-		FROM generate_series(1, 1500) g`, repoID); err != nil {
-		t.Fatal(err)
-	}
-	var runnerID int64
-	if err := db.QueryRow(ctx, `INSERT INTO runners (name, public_key, state) VALUES ('r-dur-prof', '\x01', 'active') RETURNING id`).Scan(&runnerID); err != nil {
-		t.Fatal(err)
-	}
-
-	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	// 前 30 轮（超出 historyRunScanLimit=200）写入 999s 异常旧数据，后 205 轮写入 60s/180s 近期样本。
-	const totalRuns = historyRunScanLimit + 35
-	for i := range totalRuns {
-		var runID, buildJobID, lintJobID int64
-		if err := db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
-			VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'sha', 'webhook', $2, 'succeeded') RETURNING id`,
-			repoID, fmt.Sprintf("dur-run-%d", i)).Scan(&runID); err != nil {
-			t.Fatal(err)
-		}
-		startAt := base.Add(time.Duration(i) * time.Minute)
-		if i < 30 {
-			if err := db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state)
-				VALUES ('normal', $1, 'old-only', 'old-only', 'old-only', '{}', 'linux/amd64', 'oci', 'succeeded') RETURNING id`, runID).Scan(&buildJobID); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Exec(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, machine_type, started_at, finished_at)
-				VALUES ($1, 1, $2, '', 'succeeded', 'e2-standard-4', $3, $4)`,
-				buildJobID, runnerID, startAt, startAt.Add(999*time.Second)); err != nil {
-				t.Fatal(err)
-			}
-			continue
-		}
-		if i >= totalRuns-10 {
-			if err := db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state)
-				VALUES ('normal', $1, 'build', 'build', 'build', '{}', 'linux/amd64', 'oci', 'succeeded') RETURNING id`, runID).Scan(&buildJobID); err != nil {
-				t.Fatal(err)
-			}
-			spec := "e2-standard-4"
-			dur := 180 * time.Second
-			if i >= totalRuns-5 {
-				spec = "e2-standard-8"
-				dur = 60 * time.Second
-			}
-			if _, err := db.Exec(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, machine_type, started_at, finished_at)
-				VALUES ($1, 1, $2, '', 'succeeded', $3, $4, $5)`,
-				buildJobID, runnerID, spec, startAt, startAt.Add(dur)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if i >= totalRuns-2 {
-			if err := db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state)
-				VALUES ('normal', $1, 'lint', 'lint', 'lint', '{}', 'linux/amd64', 'oci', 'succeeded') RETURNING id`, runID).Scan(&lintJobID); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Exec(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, machine_type, started_at, finished_at)
-				VALUES ($1, 1, $2, '', 'succeeded', 'e2-standard-2', $3, $4)`,
-				lintJobID, runnerID, startAt, startAt.Add(40*time.Second)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-
-	buildKey := jobDurationKey{repoID: repoID, workflow: "ci.yml", jobName: "build", platform: "linux/amd64"}
-	lintKey := jobDurationKey{repoID: repoID, workflow: "ci.yml", jobName: "lint", platform: "linux/amd64"}
-	oldOnlyKey := jobDurationKey{repoID: repoID, workflow: "ci.yml", jobName: "old-only", platform: "linux/amd64"}
-	newKey := jobDurationKey{repoID: repoID, workflow: "ci.yml", jobName: "brand-new", platform: "linux/amd64"}
-	armKey := jobDurationKey{repoID: repoID, workflow: "ci.yml", jobName: "arm-job", platform: "linux/arm64"}
-
-	// 刻意传入重复键，验证去重与同 workflow 多任务零 K× 放大。
-	est, err := queryJobDurationProfiles(ctx, db, []jobDurationKey{buildKey, buildKey, lintKey, oldOnlyKey, newKey, armKey})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := est.forJob(buildKey, "e2-standard-4"); got != 180*time.Second {
-		t.Fatalf("Level 1 (e2-standard-4) = %s，期望 180s", got)
-	}
-	if got := est.forJob(buildKey, "e2-standard-8"); got != 60*time.Second {
-		t.Fatalf("Level 1 (e2-standard-8) = %s，期望 60s", got)
-	}
-	if got := est.byJob[buildKey]; got != 120*time.Second {
-		t.Fatalf("Level 2 (build) P50 = %s，期望 120s（5×60s + 5×180s）", got)
-	}
-	if _, ok := est.bySpec[jobDurationSpecKey{repoID: repoID, workflow: "ci.yml", jobName: "lint", platform: "linux/amd64", machineSpec: "e2-standard-2"}]; ok {
-		t.Fatal("lint 仅 2 条样本，不应命中 Level 1（需要 >= 3 条）")
-	}
-	if got := est.forJob(lintKey, "e2-standard-2"); got != 40*time.Second {
-		t.Fatalf("Level 2 (lint) = %s，期望 40s", got)
-	}
-	if _, ok := est.byJob[oldOnlyKey]; ok {
-		t.Fatalf("超出最近 %d 轮扫描窗的旧任务不应被全历史扫描纳入：%v", historyRunScanLimit, est.byJob[oldOnlyKey])
-	}
-	if got := est.forJob(newKey, ""); got != 60*time.Second {
-		t.Fatalf("Level 3 (repo, linux/amd64) P50 = %s，期望 60s（12 条近期样本中位数）", got)
-	}
-	if got := est.forJob(armKey, ""); got != defaultEstimatedJobDuration {
-		t.Fatalf("Level 4 兜底 = %s，期望 %s", got, defaultEstimatedJobDuration)
-	}
-
-	planL1L2 := explainPlan(t, db, []string{"runs", "jobs", "attempts"}, queryDurationL1L2SQL,
-		[]int64{repoID}, []string{"ci.yml"},
-		[]int64{repoID, repoID, repoID}, []string{"ci.yml", "ci.yml", "ci.yml"},
-		[]string{"build", "lint", "brand-new"}, []string{"linux/amd64", "linux/amd64", "linux/amd64"},
-		historyRunScanLimit, historySampleLimit, machineSpecMinSamples)
-	assertPlanContains(t, "DB-01 L1+L2", planL1L2, "runs_repo_workflow_id", "Limit", "loops=1")
-
-	planL3 := explainPlan(t, db, []string{"runs", "jobs", "attempts"}, queryDurationL3SQL,
-		[]int64{repoID, repoID}, []string{"linux/amd64", "linux/arm64"},
-		[]int64{repoID}, historyRunScanLimit, historySampleLimit)
-	assertPlanContains(t, "DB-01 L3", planL3, "runs_repo", "Limit", "loops=1")
-}
-
 func TestQueryTemplateBootMedians_LateralIndexAndLatest20(t *testing.T) {
 	t.Parallel()
 	s, db := newTestStore(t)
@@ -468,59 +342,12 @@ func TestStorePurgeBatched_MultiBatchAndExplain(t *testing.T) {
 	}
 }
 
-func TestReplayJobsBoundedAndMonthlyUsageLimit(t *testing.T) {
+func TestMonthlyUsageLimit(t *testing.T) {
 	t.Parallel()
 	s, db := newTestStore(t)
 	ctx := t.Context()
 
-	// 1. loadReplayJobsLimit：命中 jobs_normal_queued_at，仅截断保留最近 limit 条且返回升序。
-	const repoID = int64(8301)
-	if _, err := db.Exec(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url)
-		VALUES ($1, 1, 1, 'acme', 'replay-cap', 'https://example.invalid/acme/replay-cap.git')`, repoID); err != nil {
-		t.Fatal(err)
-	}
-	var runnerID, runID int64
-	if err := db.QueryRow(ctx, `INSERT INTO runners (name, public_key, state) VALUES ('r-replay-cap', '\x01', 'active') RETURNING id`).Scan(&runnerID); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
-		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'sha', 'webhook', 'replay-cap-run', 'succeeded') RETURNING id`, repoID).Scan(&runID); err != nil {
-		t.Fatal(err)
-	}
-	base := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
-	var jobIDs []int64
-	for i := range 5 {
-		var jid int64
-		qAt := base.Add(time.Duration(i+1) * time.Minute)
-		if err := db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, job_key, job_name, display_name, spec, platform, executor_kind, state, queued_at)
-			VALUES ('normal', $1, $2, 'build', 'build', '{"cpu":2,"memory_bytes":4294967296}', 'linux/amd64', 'oci', 'succeeded', $3) RETURNING id`,
-			runID, fmt.Sprintf("j-%d", i), qAt).Scan(&jid); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, started_at, finished_at)
-			VALUES ($1, 1, $2, '', 'succeeded', $3, $4)`, jid, runnerID, qAt, qAt.Add(30*time.Second)); err != nil {
-			t.Fatal(err)
-		}
-		jobIDs = append(jobIDs, jid)
-	}
-
-	gotJobs, repoIDs, err := loadReplayJobsLimit(ctx, db, base, base.Add(10*time.Minute), 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(gotJobs) != 3 || len(repoIDs) != 1 || repoIDs[0] != repoID {
-		t.Fatalf("应截断为最近 3 条任务：jobs=%d repos=%v", len(gotJobs), repoIDs)
-	}
-	if gotJobs[0].ID != jobIDs[2] || gotJobs[1].ID != jobIDs[3] || gotJobs[2].ID != jobIDs[4] {
-		t.Fatalf("应保留最近 3 条任务并按 QueuedAt 升序返回：got=[%d,%d,%d] want=[%d,%d,%d]",
-			gotJobs[0].ID, gotJobs[1].ID, gotJobs[2].ID, jobIDs[2], jobIDs[3], jobIDs[4])
-	}
-
-	replayPlan := explainPlan(t, db, []string{"jobs", "runs", "attempts"}, loadReplayJobsSQL,
-		base, base.Add(10*time.Minute), defaultReplayMaxJobs)
-	assertPlanContains(t, "DB-11 loadReplayJobs", replayPlan, "jobs_normal_queued_at", "Limit")
-
-	// 2. ListMonthlyUsage(ctx, "") 默认限制最近 24 个有记录月份；指定历史月份仍可直查。
+	// ListMonthlyUsage(ctx, "") 默认限制最近 24 个有记录月份；指定历史月份仍可直查。
 	startMonth := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	for i := range 26 {
 		m := startMonth.AddDate(0, i, 0).Format("2006-01")

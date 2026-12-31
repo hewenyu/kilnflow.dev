@@ -88,8 +88,6 @@ var (
 	ErrActiveInstances = errors.New("存在活跃弹性实例")
 	// ErrActiveCacheDisks 表示云账号或模板仍有非终态缓存数据盘，禁止执行破坏归属的变更或删除。
 	ErrActiveCacheDisks = errors.New("存在未释放缓存数据盘")
-	// ErrUnbilledInstances 表示云账号或模板仍有未入账月度用量的终态实例，禁止删除。
-	ErrUnbilledInstances = errors.New("存在未结算弹性实例")
 	// ErrConfigChanged 表示云账号或模板配置已变更或停用，当前建机意图已失效。
 	ErrConfigChanged = errors.New("弹性伸缩配置已变更")
 )
@@ -115,17 +113,6 @@ func (e *ActiveCacheDisksError) Error() string {
 }
 
 func (e *ActiveCacheDisksError) Unwrap() error { return ErrActiveCacheDisks }
-
-// UnbilledInstancesError 携带阻塞删除操作的未结算终态实例数量。
-type UnbilledInstancesError struct {
-	Count int
-}
-
-func (e *UnbilledInstancesError) Error() string {
-	return fmt.Sprintf("仍有 %d 条未结算的弹性实例记录", e.Count)
-}
-
-func (e *UnbilledInstancesError) Unwrap() error { return ErrUnbilledInstances }
 
 // CloudProvider 表示持久化的云账号配置（不含明文凭据）。
 type CloudProvider struct {

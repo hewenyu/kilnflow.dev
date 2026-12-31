@@ -198,24 +198,6 @@ type cloudUsageRowJSON struct {
 	UpdatedAt         int64   `json:"updated_at"`
 }
 
-type cloudReplayResultJSON struct {
-	FastIdleSeconds       int32   `json:"fast_idle_seconds"`
-	JobsTotal             int32   `json:"jobs_total"`
-	Launches              int32   `json:"launches"`
-	TotalVMSeconds        int64   `json:"total_vm_seconds"`
-	ExecSeconds           int64   `json:"exec_seconds"`
-	UtilizationPct        float64 `json:"utilization_pct"`
-	EstimatedCostUSD      float64 `json:"estimated_cost_usd"`
-	QueueWaitP50Sec       float64 `json:"queue_wait_p50_sec"`
-	QueueWaitP95Sec       float64 `json:"queue_wait_p95_sec"`
-	CompletionP50Sec      float64 `json:"completion_p50_sec"`
-	CompletionP95Sec      float64 `json:"completion_p95_sec"`
-	UncoveredJobs         int32   `json:"uncovered_jobs"`
-	BatchCompletionP50Sec float64 `json:"batch_completion_p50_sec"`
-	BatchCompletionP95Sec float64 `json:"batch_completion_p95_sec"`
-	DecisionSummary       string  `json:"decision_summary"`
-}
-
 func execEfficiencyPct(execSec, runtimeSec int64) float64 {
 	if runtimeSec <= 0 || execSec <= 0 {
 		return 0

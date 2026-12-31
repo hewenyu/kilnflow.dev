@@ -200,9 +200,6 @@ const (
 	// AdminServiceSetAutoscaleGlobalProcedure is the fully-qualified name of the AdminService's
 	// SetAutoscaleGlobal RPC.
 	AdminServiceSetAutoscaleGlobalProcedure = "/kiln.api.v1.AdminService/SetAutoscaleGlobal"
-	// AdminServiceReplayAutoscaleProcedure is the fully-qualified name of the AdminService's
-	// ReplayAutoscale RPC.
-	AdminServiceReplayAutoscaleProcedure = "/kiln.api.v1.AdminService/ReplayAutoscale"
 	// AdminServiceListCloudProvidersProcedure is the fully-qualified name of the AdminService's
 	// ListCloudProviders RPC.
 	AdminServiceListCloudProvidersProcedure = "/kiln.api.v1.AdminService/ListCloudProviders"
@@ -348,10 +345,9 @@ type AdminServiceClient interface {
 	GetOpsInfo(context.Context, *connect.Request[v1.GetOpsInfoRequest]) (*connect.Response[v1.GetOpsInfoResponse], error)
 	ListMembers(context.Context, *connect.Request[v1.ListMembersRequest]) (*connect.Response[v1.ListMembersResponse], error)
 	ListAuditLog(context.Context, *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error)
-	// 弹性算力管理：全局开关、历史负载回放、云账号、模板、实例与月度用量。
+	// 弹性算力管理：全局开关、云账号、模板、实例与月度用量。
 	GetAutoscaleStatus(context.Context, *connect.Request[v1.GetAutoscaleStatusRequest]) (*connect.Response[v1.GetAutoscaleStatusResponse], error)
 	SetAutoscaleGlobal(context.Context, *connect.Request[v1.SetAutoscaleGlobalRequest]) (*connect.Response[v1.SetAutoscaleGlobalResponse], error)
-	ReplayAutoscale(context.Context, *connect.Request[v1.ReplayAutoscaleRequest]) (*connect.Response[v1.ReplayAutoscaleResponse], error)
 	ListCloudProviders(context.Context, *connect.Request[v1.ListCloudProvidersRequest]) (*connect.Response[v1.ListCloudProvidersResponse], error)
 	GetCloudProvider(context.Context, *connect.Request[v1.GetCloudProviderRequest]) (*connect.Response[v1.GetCloudProviderResponse], error)
 	CreateCloudProvider(context.Context, *connect.Request[v1.CreateCloudProviderRequest]) (*connect.Response[v1.CreateCloudProviderResponse], error)
@@ -746,12 +742,6 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("SetAutoscaleGlobal")),
 			connect.WithClientOptions(opts...),
 		),
-		replayAutoscale: connect.NewClient[v1.ReplayAutoscaleRequest, v1.ReplayAutoscaleResponse](
-			httpClient,
-			baseURL+AdminServiceReplayAutoscaleProcedure,
-			connect.WithSchema(adminServiceMethods.ByName("ReplayAutoscale")),
-			connect.WithClientOptions(opts...),
-		),
 		listCloudProviders: connect.NewClient[v1.ListCloudProvidersRequest, v1.ListCloudProvidersResponse](
 			httpClient,
 			baseURL+AdminServiceListCloudProvidersProcedure,
@@ -943,7 +933,6 @@ type adminServiceClient struct {
 	listAuditLog                   *connect.Client[v1.ListAuditLogRequest, v1.ListAuditLogResponse]
 	getAutoscaleStatus             *connect.Client[v1.GetAutoscaleStatusRequest, v1.GetAutoscaleStatusResponse]
 	setAutoscaleGlobal             *connect.Client[v1.SetAutoscaleGlobalRequest, v1.SetAutoscaleGlobalResponse]
-	replayAutoscale                *connect.Client[v1.ReplayAutoscaleRequest, v1.ReplayAutoscaleResponse]
 	listCloudProviders             *connect.Client[v1.ListCloudProvidersRequest, v1.ListCloudProvidersResponse]
 	getCloudProvider               *connect.Client[v1.GetCloudProviderRequest, v1.GetCloudProviderResponse]
 	createCloudProvider            *connect.Client[v1.CreateCloudProviderRequest, v1.CreateCloudProviderResponse]
@@ -1267,11 +1256,6 @@ func (c *adminServiceClient) SetAutoscaleGlobal(ctx context.Context, req *connec
 	return c.setAutoscaleGlobal.CallUnary(ctx, req)
 }
 
-// ReplayAutoscale calls kiln.api.v1.AdminService.ReplayAutoscale.
-func (c *adminServiceClient) ReplayAutoscale(ctx context.Context, req *connect.Request[v1.ReplayAutoscaleRequest]) (*connect.Response[v1.ReplayAutoscaleResponse], error) {
-	return c.replayAutoscale.CallUnary(ctx, req)
-}
-
 // ListCloudProviders calls kiln.api.v1.AdminService.ListCloudProviders.
 func (c *adminServiceClient) ListCloudProviders(ctx context.Context, req *connect.Request[v1.ListCloudProvidersRequest]) (*connect.Response[v1.ListCloudProvidersResponse], error) {
 	return c.listCloudProviders.CallUnary(ctx, req)
@@ -1457,10 +1441,9 @@ type AdminServiceHandler interface {
 	GetOpsInfo(context.Context, *connect.Request[v1.GetOpsInfoRequest]) (*connect.Response[v1.GetOpsInfoResponse], error)
 	ListMembers(context.Context, *connect.Request[v1.ListMembersRequest]) (*connect.Response[v1.ListMembersResponse], error)
 	ListAuditLog(context.Context, *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error)
-	// 弹性算力管理：全局开关、历史负载回放、云账号、模板、实例与月度用量。
+	// 弹性算力管理：全局开关、云账号、模板、实例与月度用量。
 	GetAutoscaleStatus(context.Context, *connect.Request[v1.GetAutoscaleStatusRequest]) (*connect.Response[v1.GetAutoscaleStatusResponse], error)
 	SetAutoscaleGlobal(context.Context, *connect.Request[v1.SetAutoscaleGlobalRequest]) (*connect.Response[v1.SetAutoscaleGlobalResponse], error)
-	ReplayAutoscale(context.Context, *connect.Request[v1.ReplayAutoscaleRequest]) (*connect.Response[v1.ReplayAutoscaleResponse], error)
 	ListCloudProviders(context.Context, *connect.Request[v1.ListCloudProvidersRequest]) (*connect.Response[v1.ListCloudProvidersResponse], error)
 	GetCloudProvider(context.Context, *connect.Request[v1.GetCloudProviderRequest]) (*connect.Response[v1.GetCloudProviderResponse], error)
 	CreateCloudProvider(context.Context, *connect.Request[v1.CreateCloudProviderRequest]) (*connect.Response[v1.CreateCloudProviderResponse], error)
@@ -1851,12 +1834,6 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("SetAutoscaleGlobal")),
 		connect.WithHandlerOptions(opts...),
 	)
-	adminServiceReplayAutoscaleHandler := connect.NewUnaryHandler(
-		AdminServiceReplayAutoscaleProcedure,
-		svc.ReplayAutoscale,
-		connect.WithSchema(adminServiceMethods.ByName("ReplayAutoscale")),
-		connect.WithHandlerOptions(opts...),
-	)
 	adminServiceListCloudProvidersHandler := connect.NewUnaryHandler(
 		AdminServiceListCloudProvidersProcedure,
 		svc.ListCloudProviders,
@@ -2105,8 +2082,6 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceGetAutoscaleStatusHandler.ServeHTTP(w, r)
 		case AdminServiceSetAutoscaleGlobalProcedure:
 			adminServiceSetAutoscaleGlobalHandler.ServeHTTP(w, r)
-		case AdminServiceReplayAutoscaleProcedure:
-			adminServiceReplayAutoscaleHandler.ServeHTTP(w, r)
 		case AdminServiceListCloudProvidersProcedure:
 			adminServiceListCloudProvidersHandler.ServeHTTP(w, r)
 		case AdminServiceGetCloudProviderProcedure:
@@ -2396,10 +2371,6 @@ func (UnimplementedAdminServiceHandler) GetAutoscaleStatus(context.Context, *con
 
 func (UnimplementedAdminServiceHandler) SetAutoscaleGlobal(context.Context, *connect.Request[v1.SetAutoscaleGlobalRequest]) (*connect.Response[v1.SetAutoscaleGlobalResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.SetAutoscaleGlobal is not implemented"))
-}
-
-func (UnimplementedAdminServiceHandler) ReplayAutoscale(context.Context, *connect.Request[v1.ReplayAutoscaleRequest]) (*connect.Response[v1.ReplayAutoscaleResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.ReplayAutoscale is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) ListCloudProviders(context.Context, *connect.Request[v1.ListCloudProvidersRequest]) (*connect.Response[v1.ListCloudProvidersResponse], error) {

@@ -36,12 +36,6 @@ const (
 	DefaultTemplateCacheDiskSizeGB    = 60
 	DefaultTemplateMinBillingSec      = autoscale.DefaultMinBillingSeconds
 
-	DefaultReplayDays          = 14
-	MinReplayDays              = 1
-	MaxReplayDays              = 90
-	MaxReplayScenarios         = 36
-	defaultReplayGlobalMaxInst = 20
-
 	MinIdleTimeoutSec          = 60
 	MinFastIdleTimeoutSec      = 15
 	MinMaxLifetimeSec          = 300
@@ -75,12 +69,6 @@ type AutoscaleStatus struct {
 	GlobalEnabled  bool
 	SupportedKinds []string
 	CurrentMonth   CloudMonthSummary
-}
-
-// ReplayAutoscaleParams 是离线历史负载回放的输入参数。
-type ReplayAutoscaleParams struct {
-	Days            int
-	FastIdleSeconds []int
 }
 
 // AutoscaleOverview 汇总弹性算力管理页所需的完整只读快照。
@@ -288,60 +276,4 @@ func (s *Service) SetAutoscaleGlobalEnabled(ctx context.Context, enabled bool, a
 	}
 	s.kickAll()
 	return enabled, nil
-}
-
-// ReplayAutoscale 只读加载指定天数的历史负载，离线回放各快速回收参数并输出对比指标。
-func (s *Service) ReplayAutoscale(ctx context.Context, params ReplayAutoscaleParams) (*autoscale.ReplayReport, error) {
-	if err := s.requireAutoscale(); err != nil {
-		return nil, err
-	}
-	days := params.Days
-	if days == 0 {
-		days = DefaultReplayDays
-	}
-	if days < MinReplayDays || days > MaxReplayDays {
-		return nil, invalid(fmt.Errorf("回放天数必须在 %d 到 %d 之间", MinReplayDays, MaxReplayDays))
-	}
-
-	idles, err := normalizeReplayIdleSeconds(params.FastIdleSeconds)
-	if err != nil {
-		return nil, err
-	}
-	if len(idles) > MaxReplayScenarios {
-		return nil, invalid(fmt.Errorf("回放场景数 (%d) 超过上限 %d", len(idles), MaxReplayScenarios))
-	}
-
-	scenarios := make([]autoscale.ReplayScenario, 0, len(idles))
-	for _, idle := range idles {
-		scenarios = append(scenarios, autoscale.ReplayScenario{
-			FastIdleSeconds: idle,
-		})
-	}
-
-	until := time.Now().UTC()
-	since := until.Add(-time.Duration(days) * 24 * time.Hour)
-	workload, err := autoscale.LoadReplayWorkload(ctx, s.db, since, until)
-	if err != nil {
-		return nil, err
-	}
-	report := autoscale.SimulateReplay(workload.ToInput(scenarios, defaultReplayGlobalMaxInst))
-	return &report, nil
-}
-
-func normalizeReplayIdleSeconds(raw []int) ([]int, error) {
-	if len(raw) == 0 {
-		return []int{30, 60, 180}, nil
-	}
-	seen := make(map[int]bool, len(raw))
-	out := make([]int, 0, len(raw))
-	for _, sec := range raw {
-		if sec < 0 {
-			return nil, invalid(fmt.Errorf("快速空闲回收秒数不能为负数：%d", sec))
-		}
-		if !seen[sec] {
-			seen[sec] = true
-			out = append(out, sec)
-		}
-	}
-	return out, nil
 }

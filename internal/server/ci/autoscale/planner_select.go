@@ -111,25 +111,6 @@ func hasAvailableOnDemandTemplate(u unmetJob, templates []TemplateSnapshot, now 
 	return false
 }
 
-func emptyRunnerFromSnapshot(r RunnerSnapshot) *scheduler.NativeRunner {
-	pool := r.Pool
-	if pool == "" {
-		pool = store.DefaultPool
-	}
-	return &scheduler.NativeRunner{
-		ID:         r.ID,
-		Name:       r.Name,
-		Pool:       pool,
-		Online:     true,
-		Ephemeral:  r.Ephemeral,
-		Spot:       r.Spot,
-		Platforms:  slices.Clone(r.Platforms),
-		Executors:  slices.Clone(r.Executors),
-		Cap:        r.Cap,
-		LegacyFree: r.LegacyFree,
-	}
-}
-
 func effectiveQueueGrace(t TemplateSnapshot) time.Duration {
 	if t.QueueGrace <= 0 {
 		return 0
@@ -226,8 +207,7 @@ func buildCandidatePlan(t TemplateSnapshot, u unmetJob, state *planState) candid
 	if t.CacheDiskEnabled && !hasWarmDisk {
 		bootDur += t.effectiveColdCachePenalty()
 	}
-	execDur := u.job.estimateDurationFor(t.effectiveMachineSpec())
-	launchCost := estimateNewVMCost(t, hasWarmDisk, bootDur, execDur)
+	launchCost := estimateNewVMCost(t, hasWarmDisk, bootDur, defaultJobDuration)
 	unitCost := launchCost
 	if unitCost <= 0 {
 		unitCost = t.EffectiveHourlyCostUSD()

@@ -232,14 +232,9 @@ func TestRPC_AutoscaleActiveProviderGuardDeleteProtectionAndCreatingTerminate(t 
 		t.Fatalf("手动终止 creating 实例应作废绑定令牌，剩余 %d", unused)
 	}
 
-	// F-26：进入终态但未结算（billed_reported=false）时阻止删除模板与云账号。
+	// 进入终态但尚未异步结算（billed_reported=false）时，不阻塞修改身份字段或删模板；删模板事务内先结算再删除。
 	_, err = e.autoscale.FinalizeTerminatedInstance(ctx, inst.ID, "manual", time.Now())
 	e.must(err)
-
-	_, err = cl.DeleteCloudTemplate(ctx, req(&apiv1.DeleteCloudTemplateRequest{Id: tpl.Id}))
-	wantCode(t, "未结算记录阻止删模板", err, connect.CodeFailedPrecondition)
-	_, err = cl.DeleteCloudProvider(ctx, req(&apiv1.DeleteCloudProviderRequest{Id: prov.Id}))
-	wantCode(t, "未结算记录阻止删云账号", err, connect.CodeFailedPrecondition)
 
 	// 活跃实例已终止后允许修改 project_id / cluster_tag。
 	updID, err := cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
@@ -252,14 +247,12 @@ func TestRPC_AutoscaleActiveProviderGuardDeleteProtectionAndCreatingTerminate(t 
 		t.Fatalf("无活跃实例后更新身份字段失败：%v", updID.Msg.Provider)
 	}
 
-	// 结算后可删模板；但远端仍有本集群托管孤儿 VM 时阻止删云账号。
-	_, err = e.autoscale.RecordMonthlyUsage(ctx, autoscale.UsageReportInput{
-		InstanceID: inst.ID, Month: time.Now().UTC().Format("2006-01"),
-		ProviderKind: "gcp", ProviderName: "gcp-guard", TemplateName: "tpl-guard", RuntimeSeconds: 60,
-	})
-	e.must(err)
+	// 未结算终态实例直接放行删模板并自动入账月度用量；但远端仍有本集群托管孤儿 VM 时阻止删云账号。
 	_, err = cl.DeleteCloudTemplate(ctx, req(&apiv1.DeleteCloudTemplateRequest{Id: tpl.Id}))
 	e.must(err)
+	if n := e.count(`SELECT coalesce(sum(launches), 0) FROM cloud_usage_monthly WHERE provider_name='gcp-guard' AND template_name='tpl-guard'`); n != 1 {
+		t.Fatalf("删模板事务应先结算未入账终态实例，期望 launches=1，实际 %d", n)
+	}
 
 	e.fakeCloud.Provider().SeedInstance(cloud.RemoteInstance{
 		Name:   "kiln-orphan-remote",

@@ -350,7 +350,6 @@ kiln cloud template update linux-spot-4c --fast-idle-timeout 0 --network-tier PR
 kiln cloud template update linux-spot-4c --cache-disk-size-gb 100 --cache-disk-type ""  # 盘型传空字符串恢复继承 disk_type；--no-cache-disk 关闭缓存盘
 kiln cloud template set-mode linux-spot-4c auto
 kiln cloud enable && kiln cloud status --json
-kiln cloud replay --days 14 --idle 30,60,180  # 离线回放对比各快速空闲回收档位的开机次数、成本、有效率与延迟（支持 --json）
 
 # 4. 查看活跃/近期实例、管理缓存数据盘（闲置超 KILN_RETENTION 默认 12h 自动销毁）、查看拆项用量/有效率与清理
 kiln cloud instance list --all
@@ -361,74 +360,35 @@ kiln cloud usage --month 2026-12 --json         # 含算力/授权/磁盘/IP 拆
 kiln cloud template delete linux-spot-4c && kiln cloud provider delete gcp-prod  # 存在未释放缓存盘时会拒绝，需先清理
 ```
 
-#### 从本机 `gcloud` 无交互导入 GCP（面向 AI 与自动化）
+#### 使用 `gcloud` 与 `kiln` 接入 GCP（无密钥 WIF）
 
-管理员在本机用 `gcloud` 配好项目、VPC/子网、专用最小权限服务账号与 WIF 后，可直接由 AI 或脚本无交互执行两步导入（只读发现，绝不修改本机 `gcloud` 配置、绝不上传个人 `gcloud`/ADC 凭据、绝不创建 SA 密钥、绝不开启全局扩容或建 VM）：
+推荐直接组合标准 `gcloud` 与 `kiln cloud` 命令完成一次性接入，避免在 CLI 中维护脆弱的云资源发现逻辑：
 
 ```bash
-# 1. 严格只读预览：发现项目/区域/网络/专用 SA、算 diff 并校验 API/WIF/IAM 前置条件
-kiln cloud gcp import --from-gcloud --dry-run --json
+# 1. 导出 Kiln Server OIDC JWKS 与元信息（需 KILN_PUBLIC_URL 为公网 https://）
+kiln cloud oidc info --init --json
+kiln cloud oidc jwks > kiln-jwks.json
 
-# 2. 正式导入并远端验证：按名幂等创建或更新，先探后写失败保旧；重复执行无差异返回 unchanged
-kiln cloud gcp import --from-gcloud --json
+# 2. 用 gcloud 查询项目编号、创建 WIF Pool/Provider（若 WAF 拦回源可附加 --jwk-json-path=kiln-jwks.json）并授权专用控制面 SA
+PROJECT_ID=my-gcp-proj
+PROJECT_NUM=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+gcloud iam workload-identity-pools create kiln --project="$PROJECT_ID" --location=global
+gcloud iam workload-identity-pools providers create-oidc kiln-oidc \
+  --project="$PROJECT_ID" --location=global --workload-identity-pool=kiln \
+  --issuer-uri="https://kiln.example.com" --jwk-json-path=kiln-jwks.json \
+  --attribute-mapping="google.subject=assertion.sub"
+gcloud iam service-accounts add-iam-policy-binding "kiln-autoscale@${PROJECT_ID}.iam.gserviceaccount.com" \
+  --project="$PROJECT_ID" --role="roles/iam.workloadIdentityUser" \
+  --member="principal://iam.googleapis.com/projects/${PROJECT_NUM}/locations/global/workloadIdentityPools/kiln/subject/kiln:cloud:gcp:gcp-wif"
 
-# 多项目/多子网/多配置时显式覆写（支持 --configuration / --project / --region / --zone / --network / --subnet / --service-account / --name / --wif-pool / --wif-provider / --wif-audience / --wif-subject）
-kiln cloud gcp import --from-gcloud --configuration ci-profile \
-  --region asia-east1 --subnet regions/asia-east1/subnetworks/ci-sub --json
-
-# 兼容已有私钥模式（仅当组织允许且显式指定 --auth-mode service_account_key；拒绝 ADC authorized_user）
-kiln cloud gcp import --from-gcloud --auth-mode service_account_key \
-  --credentials-file /private/path/kiln-sa.json --json
+# 3. 写入云账号并先探后写验证连通性
+kiln cloud provider create --name gcp-wif --project-id "$PROJECT_ID" --auth-mode wif_oidc \
+  --network global/networks/ci-vpc --subnetwork regions/asia-east1/subnetworks/ci-sub \
+  --wif-audience "//iam.googleapis.com/projects/${PROJECT_NUM}/locations/global/workloadIdentityPools/kiln/providers/kiln-oidc" \
+  --impersonate-sa "kiln-autoscale@${PROJECT_ID}.iam.gserviceaccount.com" \
+  --wif-subject "kiln:cloud:gcp:gcp-wif" --validate --json
+kiln cloud provider test gcp-wif --json
 ```
-
-成功导入的 JSON 输出结构（退出码 `0`）：
-
-```json
-{
-  "ok": true,
-  "action": "create",
-  "dry_run": false,
-  "server": "https://kiln.example.com",
-  "discovered": {
-    "project_id": { "value": "my-ci-proj", "source": "gcloud_config" },
-    "project_number": { "value": "123456789012", "source": "gcloud_discovery" },
-    "region": { "value": "asia-east1", "source": "flag" },
-    "network": { "value": "global/networks/ci-vpc", "source": "gcloud_discovery" },
-    "subnetwork": { "value": "regions/asia-east1/subnetworks/ci-sub", "source": "flag" },
-    "service_account": { "value": "kiln-autoscale@my-ci-proj.iam.gserviceaccount.com", "source": "gcloud_discovery" },
-    "vm_service_account_email": { "value": "", "source": "default" },
-    "auth_mode": { "value": "wif_oidc", "source": "default" },
-    "wif_audience": { "value": "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/kiln/providers/kiln-oidc", "source": "gcloud_discovery" },
-    "wif_subject": { "value": "kiln:cloud:gcp:gcp-my-ci-proj", "source": "default" }
-  },
-  "diff": { "action": "create", "changes": [] },
-  "prerequisites": [
-    { "name": "server.oidc.https_ready", "status": "ok" },
-    { "name": "gcp.apis", "status": "ok" },
-    { "name": "gcp.wif.provider", "status": "ok" },
-    { "name": "gcp.wif.iam_binding", "status": "ok" },
-    { "name": "gcp.sa.compute_iam", "status": "ok" }
-  ],
-  "verification": {
-    "ok": true,
-    "auth_mode": "wif_oidc",
-    "verified": ["auth", "compute.projects.get", "compute.instances.list", "compute.networks.get", "compute.subnetworks.get"],
-    "unverified": ["compute.instances.live_create"],
-    "checks": []
-  },
-  "retryable": false
-}
-```
-
-常见阻塞与故障恢复（退出码 `1` 为阻塞/远端失败，`2` 为用法错误；输出始终包含 `error_code`、`candidates`、`next_steps`、`retryable`）：
-
-| `error_code` | 原因与恢复方式 |
-|---|---|
-| `region_subnet_conflict` / `ambiguous_subnet` | `gcloud` 默认区域与项目专用子网冲突或存在多子网（拒绝回退 `default` 网络）；直接复制 `candidates` 中的 `--region ... --network ... --subnet ...` 重试 |
-| `ambiguous_service_account` / `service_account_not_found` | 自动排除默认 Compute/App Engine 与 Google 托管账号后剩余多于 1 个或 0 个专用 SA；按 `candidates` 传 `--service-account` 或先创建最小权限 SA |
-| `oidc_not_https_ready` | `KILN_PUBLIC_URL` 非公网 `https://`；修正 Server 配置并重启后执行 `kiln cloud oidc info --json` 复核 |
-| `missing_wif_provider` / `missing_wif_iam_binding` | 缺少匹配 `issuer_uri` 的 WIF Provider 或 `roles/iam.workloadIdentityUser` 绑定；直接执行 `next_steps` 中的 `gcloud` 命令（若 WAF 拦截回源 JWKS，按提示执行 `kiln cloud oidc jwks > kiln-jwks.json` 并加 `--jwk-json-path=kiln-jwks.json`） |
-| `connection_test_failed` | 远端 Server 用自身身份探测失败；更新场景保留原可用配置不变，按 `verification.checks` 与 `next_steps` 排查后直接重试 |
 
 #### 分层制作 Golden Image（Windows 与 Linux）
 

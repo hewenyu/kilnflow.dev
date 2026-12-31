@@ -13,12 +13,11 @@ const (
 	costEpsilon                  = 1e-9
 	cpuEpsilon                   = 1e-6
 	defaultEstimatedBoot         = 60 * time.Second
-	defaultEstimatedJobDuration  = 120 * time.Second
+	defaultJobDuration           = 120 * time.Second
 	minStarvationThreshold       = 10 * time.Minute
 	defaultColdCachePenalty      = 30 * time.Second
 	defaultCacheDiskRetentionSec = 12 * 3600
 	maxSpotPreemptRate           = 0.5
-	machineSpecMinSamples        = 3
 	stageGraceWait               = 5
 )
 
@@ -85,13 +84,6 @@ func (t TemplateSnapshot) effectiveBoot() time.Duration {
 	return defaultEstimatedBoot
 }
 
-func (t TemplateSnapshot) effectiveMachineSpec() string {
-	if s := strings.TrimSpace(t.MachineSpec); s != "" {
-		return s
-	}
-	return strings.TrimSpace(t.Name)
-}
-
 func (t TemplateSnapshot) effectiveArchKey() string {
 	if s := strings.TrimSpace(t.ArchKey); s != "" {
 		return s
@@ -124,6 +116,22 @@ func computeSpotRetryOverhead(spec InstanceCostSpec, preemptRate float64, bootDu
 	wastedSec := int64(math.Ceil(wastedPerAttempt.Seconds()))
 	retryCostUSD = expectedRetries * EstimateInstanceCost(spec, wastedSec).TotalUSD
 	return retryTime, retryCostUSD
+}
+
+func (t TemplateSnapshot) costSpec() InstanceCostSpec {
+	minBill := t.MinBillingSeconds
+	if minBill <= 0 {
+		minBill = DefaultMinBillingSeconds
+	}
+	return InstanceCostSpec{
+		HourlyCostUSD:             t.HourlyCostUSD,
+		CPU:                       t.CPU,
+		BootDiskSizeGB:            t.BootDiskSizeGB,
+		OSLicensePerVCPUHourlyUSD: t.OSLicensePerVCPUHourlyUSD,
+		DiskGBMonthlyUSD:          t.DiskGBMonthlyUSD,
+		EphemeralIPHourlyUSD:      t.EphemeralIPHourlyUSD,
+		MinBillingSeconds:         minBill,
+	}
 }
 
 func (t TemplateSnapshot) spotRetryOverhead(bootDur, execDur time.Duration) (retryTime time.Duration, retryCostUSD float64) {
@@ -184,34 +192,16 @@ type MatrixKey struct {
 
 // PendingJob 是待评估扩容的排队任务快照。
 type PendingJob struct {
-	ID                      int64
-	RepoID                  int64
-	RunID                   int64
-	MatrixGroup             string
-	Priority                int
-	HasDownstream           bool
-	PreemptedCount          int
-	CreatedAt               time.Time
-	QueuedAt                time.Time
-	EstimatedDuration       time.Duration
-	EstimatedDurationBySpec map[string]time.Duration
-	RepoPlatformDuration    time.Duration
-	Req                     scheduler.Requirements
-}
-
-func (j PendingJob) estimateDurationFor(machineSpec string) time.Duration {
-	if machineSpec != "" && len(j.EstimatedDurationBySpec) > 0 {
-		if d := j.EstimatedDurationBySpec[machineSpec]; d > 0 {
-			return d
-		}
-	}
-	if j.EstimatedDuration > 0 {
-		return j.EstimatedDuration
-	}
-	if j.RepoPlatformDuration > 0 {
-		return j.RepoPlatformDuration
-	}
-	return defaultEstimatedJobDuration
+	ID             int64
+	RepoID         int64
+	RunID          int64
+	MatrixGroup    string
+	Priority       int
+	HasDownstream  bool
+	PreemptedCount int
+	CreatedAt      time.Time
+	QueuedAt       time.Time
+	Req            scheduler.Requirements
 }
 
 // PlanInput 是纯函数扩容规划器的完整输入。

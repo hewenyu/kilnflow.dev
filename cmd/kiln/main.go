@@ -89,13 +89,9 @@ Runner
 
 弹性算力
   cloud status | enable | disable           查看弹性扩容状态与当月汇总，或启停全局开关
-  cloud replay [--days 14] [--idle 30,60,180]
-                                            基于历史负载离线回放对比各快速空闲回收参数的成本与延迟
   cloud provider list|get|create|update|rotate-credentials|enable|disable|test|delete
                                             管理云账号、凭据轮换与只读连通性诊断（运行 kiln cloud --help 查看详情）
   cloud oidc info|jwks|rotate               管理 Server 自托管 OIDC Issuer 与签名密钥
-  cloud gcp import --from-gcloud [--dry-run] [...]
-                                            从本机 gcloud 只读发现并以无密钥 WIF 幂等导入 GCP 云账号
   cloud template list|get|create|update|set-mode|delete
                                             管理弹性规格模板与扩容策略（off / missing_only / auto）
   cloud instance list|terminate             查看活跃 / 近期弹性实例并手动排空终止
@@ -143,7 +139,6 @@ type app struct {
 	// server 是 client() 加载配置后得到的 Server 地址，用于输出链接和命令提示。
 	server     string
 	jsonOutput bool
-	gcloud     gcloudRunner
 }
 
 func newApp(stdin io.Reader, stdout, stderr io.Writer) *app {

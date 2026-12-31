@@ -8,7 +8,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
 )
@@ -19,8 +18,6 @@ const cloudUsage = `用法：kiln cloud <子命令> [参数] [--json]
   cloud status                              查看弹性扩容配置就绪状态、全局开关与当月汇总
   cloud enable                              开启全局弹性扩容开关
   cloud disable                             关闭全局弹性扩容开关
-  cloud replay [--days 14] [--idle 30,60,180]
-                                            基于历史负载离线回放对比各快速空闲回收参数的成本、利用率与排队/完成延迟
 
 云账号管理
   cloud provider list                       列出全部云账号（脱敏）
@@ -49,14 +46,6 @@ const cloudUsage = `用法：kiln cloud <子命令> [参数] [--json]
   cloud oidc info [--init]                  查看 Server OIDC Issuer 元信息与签名密钥状态
   cloud oidc jwks                           导出标准 JWKS JSON（按需初始化，供 GCP --jwk-json-path 离线验签）
   cloud oidc rotate                         轮换 OIDC 签名密钥（旧公钥保留在 retiring 重叠窗口）
-
-GCP 无交互导入
-  cloud gcp import --from-gcloud [--dry-run] [--configuration CFG] [--project P] [--region R] [--zone Z]
-                   [--network NET] [--subnet SUB] [--service-account SA] [--name NAME]
-                   [--cluster-tag TAG] [--max-instances N] [--wif-pool POOL] [--wif-provider PROV]
-                   [--wif-audience AUD] [--wif-subject SUB] [--auth-mode wif_oidc|service_account_key]
-                   [--credentials-file PATH|-]
-                                            从本机 gcloud 只读发现配置、检查前置条件并幂等导入 GCP 云账号
 
 弹性模板管理
   cloud template list [--provider ID|NAME]  列出全部或指定云账号下的弹性模板
@@ -154,7 +143,7 @@ func (a *app) readCredentialsInput(path string) ([]byte, error) {
 			return nil, fmt.Errorf("读取凭据失败：%w", err)
 		}
 	} else {
-		f, oerr := os.Open(path) //nolint:gosec // G703：凭据文件路径来自本机管理员命令行 --credentials-file 参数
+		f, oerr := os.Open(path)
 		if oerr != nil {
 			return nil, fmt.Errorf("打开凭据文件失败：%w", oerr)
 		}
@@ -195,7 +184,7 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 			return &cliError{
 				Code:       "usage_error",
 				Message:    "缺少 cloud 子命令",
-				Candidates: []string{"status", "enable", "disable", "replay", "provider", "oidc", "gcp", "template", "instance", "disk", "usage"},
+				Candidates: []string{"status", "enable", "disable", "provider", "oidc", "template", "instance", "disk", "usage"},
 				NextSteps:  []string{"运行 kiln cloud --help 查看用法"},
 				ExitCode:   exitUsage,
 			}
@@ -214,14 +203,10 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 		return a.cloudSetGlobal(ctx, rest, true)
 	case "disable":
 		return a.cloudSetGlobal(ctx, rest, false)
-	case "replay":
-		return a.cloudReplayCmd(ctx, rest)
 	case "provider":
 		return a.cloudProviderCmd(ctx, rest)
 	case "oidc":
 		return a.cloudOIDCCmd(ctx, rest)
-	case "gcp":
-		return a.cloudGCPCmd(ctx, rest)
 	case "template":
 		return a.cloudTemplateCmd(ctx, rest)
 	case "instance":
@@ -234,7 +219,7 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 		return &cliError{
 			Code:       "usage_error",
 			Message:    fmt.Sprintf("未知的 cloud 子命令 %q", sub),
-			Candidates: []string{"status", "enable", "disable", "replay", "provider", "oidc", "gcp", "template", "instance", "disk", "usage"},
+			Candidates: []string{"status", "enable", "disable", "provider", "oidc", "template", "instance", "disk", "usage"},
 			NextSteps:  []string{"运行 kiln cloud --help 查看用法"},
 			ExitCode:   exitUsage,
 		}
@@ -276,115 +261,6 @@ func (a *app) cloudStatus(ctx context.Context, args []string) error {
 			cm.Month, cm.ActiveInstances, cm.BootingInstances, cm.Launches, cm.Preemptions,
 			cm.RuntimeSeconds, cm.ExecSeconds, formatExecEfficiency(cm.ExecSeconds, cm.RuntimeSeconds),
 			cm.EstimatedCostUsd, cm.ComputeCostUsd, cm.LicenseCostUsd, cm.DiskCostUsd, cm.IpCostUsd)
-	}
-	return nil
-}
-
-func formatReplayDuration(seconds int64) string {
-	if seconds <= 0 {
-		return "0s"
-	}
-	if seconds < 60 {
-		return fmt.Sprintf("%ds", seconds)
-	}
-	if seconds < 3600 {
-		return fmt.Sprintf("%dm%02ds", seconds/60, seconds%60)
-	}
-	return fmt.Sprintf("%dh%02dm", seconds/3600, (seconds%3600)/60)
-}
-
-func (a *app) cloudReplayCmd(ctx context.Context, args []string) error {
-	fs := newFlags("cloud replay")
-	days := fs.Int("days", 14, "回放历史窗口天数（1-90）")
-	var idleFlag multi
-	fs.Var(&idleFlag, "idle", "待对比的快速空闲回收秒数（逗号分隔，默认 30,60,180）")
-	pos, err := a.parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if err := noExtraArgs(pos, "cloud replay [--days 14] [--idle 30,60,180]"); err != nil {
-		return err
-	}
-	if *days < 1 || *days > 90 {
-		return usageErrorf("无效的 --days %d：必须在 1 到 90 之间", *days)
-	}
-	rawIdles := splitCommaMulti(idleFlag)
-	idles := make([]int32, 0, len(rawIdles))
-	for _, raw := range rawIdles {
-		v, perr := strconv.ParseInt(raw, 10, 32)
-		if perr != nil || v < 0 {
-			return usageErrorf("无效的 --idle 秒数 %q：需要非负整数", raw)
-		}
-		idles = append(idles, int32(v))
-	}
-	cl, err := a.client()
-	if err != nil {
-		return err
-	}
-	resp, err := cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{
-		Days:            int32(*days),
-		FastIdleSeconds: idles,
-	}))
-	if err != nil {
-		return err
-	}
-	m := resp.Msg
-	if a.jsonOutput {
-		rows := make([]cloudReplayResultJSON, 0, len(m.Results))
-		for _, r := range m.Results {
-			rows = append(rows, cloudReplayResultJSON{
-				FastIdleSeconds:       r.FastIdleSeconds,
-				JobsTotal:             r.JobsTotal,
-				Launches:              r.Launches,
-				TotalVMSeconds:        r.TotalVmSeconds,
-				ExecSeconds:           r.ExecSeconds,
-				UtilizationPct:        r.UtilizationPct,
-				EstimatedCostUSD:      r.EstimatedCostUsd,
-				QueueWaitP50Sec:       r.QueueWaitP50Sec,
-				QueueWaitP95Sec:       r.QueueWaitP95Sec,
-				CompletionP50Sec:      r.CompletionP50Sec,
-				CompletionP95Sec:      r.CompletionP95Sec,
-				UncoveredJobs:         r.UncoveredJobs,
-				BatchCompletionP50Sec: r.BatchCompletionP50Sec,
-				BatchCompletionP95Sec: r.BatchCompletionP95Sec,
-				DecisionSummary:       r.DecisionSummary,
-			})
-		}
-		return a.writeJSON(map[string]any{
-			"ok":           true,
-			"window_start": m.WindowStart,
-			"window_end":   m.WindowEnd,
-			"jobs_count":   m.JobsCount,
-			"runs_count":   m.RunsCount,
-			"results":      rows,
-		})
-	}
-	startStr := time.Unix(m.WindowStart, 0).UTC().Format("2006-01-02 15:04Z")
-	endStr := time.Unix(m.WindowEnd, 0).UTC().Format("2006-01-02 15:04Z")
-	fmt.Fprintf(a.stdout, "回放窗口：%s ~ %s（任务 %d，run %d）\n", startStr, endStr, m.JobsCount, m.RunsCount)
-	if len(m.Results) == 0 {
-		fmt.Fprintln(a.stdout, "无回放结果")
-		return nil
-	}
-	rows := make([][]string, 0, len(m.Results))
-	for _, r := range m.Results {
-		rows = append(rows, []string{
-			fmt.Sprintf("%ds", r.FastIdleSeconds),
-			strconv.Itoa(int(r.Launches)),
-			strconv.Itoa(int(r.UncoveredJobs)),
-			formatReplayDuration(r.TotalVmSeconds),
-			fmt.Sprintf("%.1f%%", r.UtilizationPct),
-			fmt.Sprintf("$%.4f", r.EstimatedCostUsd),
-			fmt.Sprintf("%.1fs / %.1fs", r.QueueWaitP50Sec, r.QueueWaitP95Sec),
-			fmt.Sprintf("%.1fs / %.1fs", r.CompletionP50Sec, r.CompletionP95Sec),
-			fmt.Sprintf("%.1fs / %.1fs", r.BatchCompletionP50Sec, r.BatchCompletionP95Sec),
-		})
-	}
-	a.table("空闲回收\t开机次数\t未覆盖\t总开机时长\t有效率\t估算费用\t排队 P50/P95\t完成 P50/P95\t整批 P50/P95", rows)
-	for _, r := range m.Results {
-		if r.DecisionSummary != "" {
-			fmt.Fprintf(a.stdout, "摘要 [%ds]：%s\n", r.FastIdleSeconds, r.DecisionSummary)
-		}
 	}
 	return nil
 }

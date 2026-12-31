@@ -40,7 +40,7 @@
 |-----|-------|-----|
 | `kiln-server` | Go 单二进制唯一控制面（内嵌 `migrations/` 与 `web/` 前端构建产物） | 全部持久化在 Postgres 与 `KILN_DATA_DIR`（过程数据 12h 清理） |
 | `kiln-runner` | Go CI Runner（执行 `host` / `oci` job） | 无业务状态，仅有可丢弃本地缓存与 30 天复用 runtime |
-| `kiln` | Go 管理 CLI（`AdminService` ConnectRPC、含 `cloud` / `gcp import` 与本地 `lint` / `runtime lock`） | 无状态 |
+| `kiln` | Go 管理 CLI（`AdminService` ConnectRPC、含 `cloud` 与本地 `lint` / `runtime lock`） | 无状态 |
 | Dashboard | React + `@primer/react` SPA，通过同 URL + `X-Kiln-UI: 1` 获取服务端 JSON | 无状态 |
 
 

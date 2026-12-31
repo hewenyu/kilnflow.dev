@@ -205,6 +205,108 @@ func (s *Store) RecordCacheDiskMonthlyUsage(ctx context.Context, in CacheDiskUsa
 	return reported, err
 }
 
+func (s *Store) settleUnbilledResourcesOn(ctx context.Context, tx pgx.Tx, byProvider bool, targetID int64) error {
+	instSQL := `SELECT ci.id, ci.state, ci.termination_reason, ci.jobs_executed,
+		coalesce((SELECT sum(greatest(extract(epoch FROM (coalesce(a.finished_at, now()) - a.started_at)), 0))::bigint
+			FROM attempts a WHERE a.runner_id = ci.runner_id), 0),
+		p.kind, p.name, t.name
+		FROM cloud_instances ci
+		JOIN cloud_providers p ON p.id = ci.provider_id
+		JOIN cloud_templates t ON t.id = ci.template_id
+		WHERE ci.template_id=$1 AND ci.state IN (` + terminalInstanceStatesSQL + `) AND ci.billed_reported=false
+		ORDER BY ci.id`
+	diskSQL := `SELECT d.id, p.kind, p.name, t.name, t.spot
+		FROM cloud_cache_disks d
+		JOIN cloud_providers p ON p.id = d.provider_id
+		JOIN cloud_templates t ON t.id = d.template_id
+		WHERE d.template_id=$1 AND d.state IN ('deleted','failed') AND d.billed_reported=false
+		ORDER BY d.id`
+	if byProvider {
+		instSQL = `SELECT ci.id, ci.state, ci.termination_reason, ci.jobs_executed,
+			coalesce((SELECT sum(greatest(extract(epoch FROM (coalesce(a.finished_at, now()) - a.started_at)), 0))::bigint
+				FROM attempts a WHERE a.runner_id = ci.runner_id), 0),
+			p.kind, p.name, t.name
+			FROM cloud_instances ci
+			JOIN cloud_providers p ON p.id = ci.provider_id
+			JOIN cloud_templates t ON t.id = ci.template_id
+			WHERE ci.provider_id=$1 AND ci.state IN (` + terminalInstanceStatesSQL + `) AND ci.billed_reported=false
+			ORDER BY ci.id`
+		diskSQL = `SELECT d.id, p.kind, p.name, t.name, t.spot
+			FROM cloud_cache_disks d
+			JOIN cloud_providers p ON p.id = d.provider_id
+			JOIN cloud_templates t ON t.id = d.template_id
+			WHERE d.provider_id=$1 AND d.state IN ('deleted','failed') AND d.billed_reported=false
+			ORDER BY d.id`
+	}
+
+	rows, err := tx.Query(ctx, instSQL, targetID)
+	if err != nil {
+		return err
+	}
+	var instReports []UsageReportInput
+	for rows.Next() {
+		var (
+			id         int64
+			state      InstanceState
+			termReason string
+			jobsExec   int
+			execSec    int64
+			provKind   string
+			provName   string
+			tplName    string
+		)
+		if err := rows.Scan(&id, &state, &termReason, &jobsExec, &execSec, &provKind, &provName, &tplName); err != nil {
+			rows.Close()
+			return err
+		}
+		instReports = append(instReports, UsageReportInput{
+			InstanceID:   id,
+			ProviderKind: provKind,
+			ProviderName: provName,
+			TemplateName: tplName,
+			Failed:       state == InstanceFailed || termReason == reasonBootTimeout,
+			Preempted:    termReason == reasonPreempted,
+			JobsExecuted: jobsExec,
+			ExecSeconds:  execSec,
+		})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	drows, err := tx.Query(ctx, diskSQL, targetID)
+	if err != nil {
+		return err
+	}
+	var diskReports []CacheDiskUsageReportInput
+	for drows.Next() {
+		var r CacheDiskUsageReportInput
+		if err := drows.Scan(&r.DiskID, &r.ProviderKind, &r.ProviderName, &r.TemplateName, &r.Spot); err != nil {
+			drows.Close()
+			return err
+		}
+		diskReports = append(diskReports, r)
+	}
+	drows.Close()
+	if err := drows.Err(); err != nil {
+		return err
+	}
+
+	txStore := s.WithTx(tx)
+	for _, r := range instReports {
+		if _, err := txStore.RecordMonthlyUsage(ctx, r); err != nil {
+			return err
+		}
+	}
+	for _, r := range diskReports {
+		if _, err := txStore.RecordCacheDiskMonthlyUsage(ctx, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 const (
 	listMonthlyUsageRecentSQL = `WITH RECURSIVE recent_months AS (
 			(SELECT month FROM cloud_usage_monthly ORDER BY month DESC LIMIT 1)
