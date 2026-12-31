@@ -71,8 +71,6 @@ type harness struct {
 	beforeMerge func()
 	// afterMerge 非空时在合并成功之后执行一次（模拟合并之后、关闭关联的 issue 之前发生的事）。
 	afterMerge func()
-	// afterComment 非空时在评论成功之后执行一次（例如取消这次处理的 context，模拟评论生效后、记录下一步之前进程中断）。
-	afterComment func()
 }
 
 // flakyForge 让评论按 harness.failComments 失败、更新分支和合并按 harness.loseUpdateResponses、loseMergeResponses 丢失响应、
@@ -87,12 +85,7 @@ func (f flakyForge) Comment(ctx context.Context, number int, body string) error 
 	if f.h.failComments.Add(-1) >= 0 {
 		return &gh.RateLimitError{Installation: 1, Kind: gh.RateLimitSecondary, Until: time.Now().Add(time.Minute)}
 	}
-	err := f.Repo.Comment(ctx, number, body)
-	if hook := f.h.afterComment; hook != nil && err == nil {
-		f.h.afterComment = nil
-		hook()
-	}
-	return err
+	return f.Repo.Comment(ctx, number, body)
 }
 
 func (f flakyForge) Merge(ctx context.Context, number int, method, expectedHead string) (string, error) {

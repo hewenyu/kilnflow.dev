@@ -2,7 +2,7 @@ package store
 
 import "context"
 
-// Verification 是 PR head 的一个验证（CI 的 pull_request run，PLAN #30.3）。合并领域据此判断能否合并；
+// Verification 是 PR head 的一个验证（CI 的 pull_request run，K-ARCH-01）。合并领域据此判断能否合并；
 // 只统计 event=pull_request、base 为默认分支的验证。
 type Verification struct {
 	ID int64

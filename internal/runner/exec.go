@@ -45,11 +45,10 @@ type executor interface {
 	jobEnv(env map[string]string)
 	// lockEnv 在合并 workflow 的 env 之后调用，覆盖 workflow 不能修改的变量（network: false 时的代理）。
 	lockEnv(env map[string]string)
-	// useGit 准备 step 中 git 使用的凭据通道（在 prepare 之前调用，gitenv.go）。返回错误时 job 以 infra 失败。
-	useGit(ctx context.Context, p gitPlan, log *runnerkit.LogShipper) error
-	// gitAccess 返回一个 step 中 git 的设置（prepare 之后、按合并 workflow 的 env 之后的 step 环境 env 调用；没有调用过
-	// useGit 时为 nil）。
-	gitAccess(ctx context.Context, env map[string]string, workDir string, log *runnerkit.LogShipper) *gitAccess
+	// useGit 准备 step 中 git 的凭据配置（在 prepare 之前调用，gitcred.go）。
+	useGit(p gitPlan)
+	// gitAccess 返回 step 中 git 的环境配置（未调用 useGit 时为 nil）。
+	gitAccess() *gitAccess
 	prepare(ctx context.Context, log *runnerkit.LogShipper) error
 	// run 执行一个 step，返回退出码；用户造成的错误返回 *userError。
 	run(ctx context.Context, s stepSpec, out io.Writer) (int, error)
@@ -64,14 +63,11 @@ type execStats struct {
 	oomMessage      string
 }
 
-// gitPlan 是 executor 准备 git 凭据通道用到的信息（宿主机上的路径）。
+// gitPlan 是 executor 准备 step 内 git 凭据用到的信息（宿主机路径）。
 type gitPlan struct {
-	scope         string // credential helper 生效的地址（<协议>://<主机>）
-	sockDir, sock string // socket 所在的目录和 socket
-	exe           string // kiln-runner（传输包装、credential helper）
-	required      bool   // job 声明了 repositories：通道在执行环境中不可用时 job 失败
-	// unavailable 非空时通道没能打开（例如 socket 路径太长），是原因：step 中的 git 要凭据时 helper 只说明它。
-	unavailable string
+	scope    string   // <协议>://<主机>
+	repoURLs []string // 已授权的仓库地址（含 .git 变体）
+	credFile string   // 0600 凭据文件路径（无需鉴权时为空）
 }
 
 // rootCleaner 是能删除执行环境中以其他身份（例如容器中的 root）写入工作区的文件的 executor。

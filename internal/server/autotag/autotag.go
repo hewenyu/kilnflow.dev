@@ -58,7 +58,7 @@ type TagPush struct {
 	SenderIsBot bool
 }
 
-// Planner 规划 tag 的 push 事件，返回建出的 run（组装层用 CI 的规划器实现，PLAN #30.3）。重复规划按去重键不会建出第二个 run。
+// Planner 规划 tag 的 push 事件，返回建出的 run（组装层用 CI 的规划器实现，K-ARCH-01）。重复规划按去重键不会建出第二个 run。
 type Planner interface {
 	PlanTagPush(ctx context.Context, ev TagPush) ([]int64, error)
 }

@@ -5,8 +5,6 @@ package runner
 import (
 	"bytes"
 	"context"
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,18 +20,6 @@ func TestWindowsDiskUsage(t *testing.T) {
 	total, free, ok := diskUsage(t.TempDir())
 	if !ok || total <= 0 || free < 0 || free > total {
 		t.Fatalf("diskUsage = (%d, %d, %v)", total, free, ok)
-	}
-}
-
-func TestWindowsOpenNetrcMissing(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	f := filepath.Join(root, "plain")
-	mustWrite(t, f, "x")
-	for _, p := range []string{`NUL\.netrc`, filepath.Join(f, ".netrc"), filepath.Join(root, "missing", ".netrc")} {
-		if _, err := openNetrcFile(p); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("openNetrcFile(%q) = %v，期望 fs.ErrNotExist", p, err)
-		}
 	}
 }
 

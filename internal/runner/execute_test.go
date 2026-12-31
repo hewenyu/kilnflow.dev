@@ -111,8 +111,7 @@ func TestExecuteHostEnv(t *testing.T) {
 			"PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA",
 			"NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "USERNAME",
 			"PSMODULEPATH", "PSEXECUTIONPOLICYPREFERENCE", "POWERSHELL_DISTRIBUTION_CHANNEL",
-			"GIT_EXEC_PATH", "GIT_TERMINAL_PROMPT",
-			strings.ToUpper(gitSocketEnv), strings.ToUpper(gitRealExecEnv),
+			"GIT_TERMINAL_PROMPT",
 		} {
 			allowed[k] = true
 		}
@@ -169,11 +168,7 @@ func TestExecuteHostEnv(t *testing.T) {
 		t.Errorf("USER = %q，LOGNAME = %q", env["USER"], env["LOGNAME"])
 	}
 	// bash 自己设置的变量之外，不能有其他变量
-	allowed := map[string]bool{"USER": true, "LOGNAME": true, "PWD": true, "SHLVL": true, "_": true, "OLDPWD": true}
-	// git 凭据通道的设置（值见 TestGitAccessApply、TestStepGitFetchPerTransport）
-	for _, k := range []string{"GIT_EXEC_PATH", "GIT_TERMINAL_PROMPT", gitSocketEnv, gitRealExecEnv} {
-		allowed[k] = true
-	}
+	allowed := map[string]bool{"USER": true, "LOGNAME": true, "PWD": true, "SHLVL": true, "_": true, "OLDPWD": true, "GIT_TERMINAL_PROMPT": true}
 	for k := range env {
 		if _, ok := want[k]; !ok && !allowed[k] && !strings.HasPrefix(k, "GIT_CONFIG_") {
 			t.Errorf("step 中出现了不该有的环境变量 %s=%s", k, env[k])

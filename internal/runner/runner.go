@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -82,11 +81,6 @@ type Runner struct {
 	// diskUsage 为非 nil 时替换默认的文件系统用量探测（测试用）。
 	diskUsage func(dir string) (total, free int64, ok bool)
 
-	// exe 是 kiln-runner 自己的路径：step 中 git 的传输包装和 credential helper 都是它（gitchannel.go）。
-	exe string
-	// gitSocketParent 非空时代替系统临时目录，作为 git 凭据通道的 socket 目录的父目录（测试用）。
-	gitSocketParent string
-
 	// userHome 非空时代替当前用户的主目录（signing 安装 provisioning profile 的位置，测试用；
 	// 临时 keychain 加入的搜索列表总是 Runner 用户真正的主目录中的，trustd 只读那里）。
 	userHome string
@@ -134,12 +128,7 @@ func newRunner(_ context.Context, cfg *Config, log *slog.Logger, host hostInfo) 
 	if err != nil {
 		return nil, err
 	}
-	exe, err := selfPath()
-	if err != nil {
-		return nil, err
-	}
 	r := &Runner{
-		exe:             exe,
 		cfg:             cfg,
 		state:           st,
 		log:             log,
@@ -603,12 +592,3 @@ func (r *Runner) workDir(attemptID int64) string {
 
 // SetDrain 设置或清除本地 drain 标记（kiln-runner drain / undrain）。
 func SetDrain(cfg *Config, on bool) error { return cfg.home().SetDrain(on) }
-
-// selfPath 返回 kiln-runner 可执行文件的真实路径（解析符号链接）。
-func selfPath() (string, error) {
-	p, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("找不到 kiln-runner 自己的路径：%w", err)
-	}
-	return filepath.EvalSymlinks(p)
-}

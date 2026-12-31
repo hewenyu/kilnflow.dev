@@ -1,4 +1,4 @@
-// Package runnerkit 是 CI Runner 的共用机制（PLAN #30.3）：数据目录与身份、注册与认证、调用与重试、日志上传、
+// Package runnerkit 是 CI Runner 的共用机制（K-ARCH-01）：数据目录与身份、注册与认证、调用与重试、日志上传、
 // 自升级与启动器、服务安装、数据目录锁和 drain。只放机制，不含领域判断；不依赖 internal/runner 及其领域包（依赖测试检查）。
 package runnerkit
 

@@ -177,10 +177,8 @@ func TestOCIExecRun(t *testing.T) {
 		t.Fatalf("run = %d, %v", code, err)
 	}
 	got := dockerCalls(t, calls)
-	// 镜像 ENV 中的 askpass 和外层包装的私有变量去掉（gitenv.go）；没有 git 凭据通道时不建 git exec 镜像
 	want := []string{
-		`exec -w /work/sub kiln-5 sh -c ` + strings.TrimSpace(ociGitResetScript()),
-		`. /kiln/tmp/kiln-env-0.sh && rm -f /kiln/tmp/kiln-env-0.sh || exit 1`,
+		`exec -w /work/sub kiln-5 sh -c . /kiln/tmp/kiln-env-0.sh && rm -f /kiln/tmp/kiln-env-0.sh || exit 1`,
 		`unset GIT_ASKPASS SSH_ASKPASS`,
 		`exec 'sh' '-c' 'if command -v bash >/dev/null 2>&1; then exec bash --noprofile --norc -eo pipefail "$0"; else exec sh -e "$0"; fi' '/kiln/tmp/kiln-step-0.sh'`,
 	}

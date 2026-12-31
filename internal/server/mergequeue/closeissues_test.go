@@ -1,7 +1,6 @@
 package mergequeue
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -62,8 +61,8 @@ func (h *harness) issue(repo string, n int) fakegithub.Issue {
 	return is
 }
 
-// TestCloseLinkedIssues：队列合并 PR 后，执行者关闭它关联的、同一仓库中打开的 issue（state_reason completed）并留言说明
-// PR 和合并提交；已经关闭的 issue 和其他仓库的 issue 不处理；完成后不再请求平台。
+// TestCloseLinkedIssues：队列合并 PR 后，执行者直接关闭它关联的、同一仓库中打开的 issue（state_reason completed），
+// 不额外发装饰性留言；已经关闭的 issue 和其他仓库的 issue 不处理；完成后不再请求平台。
 func TestCloseLinkedIssues(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -80,8 +79,8 @@ func TestCloseLinkedIssues(t *testing.T) {
 	if is.State != "closed" || is.StateReason != "completed" || is.Closes != 1 {
 		t.Fatalf("#3 应以 completed 关闭：%+v", is)
 	}
-	if len(is.Comments) != 1 || !strings.Contains(is.Comments[0], "PR #7") || !strings.Contains(is.Comments[0], e.MergeSHA) {
-		t.Fatalf("#3 的留言应说明 PR 和合并提交 %s：%q", e.MergeSHA, is.Comments)
+	if len(is.Comments) != 0 {
+		t.Fatalf("#3 不应发冗余留言：%q", is.Comments)
 	}
 	if is := h.issue(thisRepo, 4); is.Closes != 0 || len(is.Comments) != 0 {
 		t.Fatalf("已经关闭的 #4 不应处理：%+v", is)
@@ -132,18 +131,18 @@ func TestCloseIssueFailure(t *testing.T) {
 	if p := h.pull(7); !p.Merged {
 		t.Fatalf("PR 应已合并：%+v", p)
 	}
-	if is := h.issue(thisRepo, 3); is.State != "open" || len(is.Comments) != 1 {
-		t.Fatalf("留言成功、关闭失败：%+v", is)
+	if is := h.issue(thisRepo, 3); is.State != "open" || len(is.Comments) != 0 {
+		t.Fatalf("关闭失败且不应留言：%+v", is)
 	}
 	h.process()
 	h.wantIssues(7, issuesPending, "失败（第 2 次")
 
-	// 有了权限之后重试：关闭；留言已经尝试过（commenting），不再留言
+	// 有了权限之后重试：直接关闭
 	h.fake.UpdateIssue(thisRepo, 3, func(is *fakegithub.Issue) { is.CloseErr = nil })
 	h.process()
 	h.wantIssues(7, issuesDone, "#3")
-	if is := h.issue(thisRepo, 3); is.State != "closed" || is.Closes != 1 || len(is.Comments) != 1 {
-		t.Fatalf("重试应关闭 issue 且不重复留言：%+v", is)
+	if is := h.issue(thisRepo, 3); is.State != "closed" || is.Closes != 1 || len(is.Comments) != 0 {
+		t.Fatalf("重试应直接关闭 issue：%+v", is)
 	}
 }
 
@@ -215,11 +214,11 @@ func TestReopenedIssueNotClosedAgain(t *testing.T) {
 	h.fake.UpdateIssue(thisRepo, 4, func(is *fakegithub.Issue) { is.CloseErr = nil })
 	h.process()
 	h.wantIssues(7, issuesDone, "#3、#4")
-	if is := h.issue(thisRepo, 3); is.State != "open" || is.Closes != 1 || len(is.Comments) != 1 {
+	if is := h.issue(thisRepo, 3); is.State != "open" || is.Closes != 1 || len(is.Comments) != 0 {
 		t.Fatalf("重新打开的 issue 不应被再次关闭：%+v", is)
 	}
-	if is := h.issue(thisRepo, 4); is.State != "closed" || len(is.Comments) != 1 {
-		t.Fatalf("#4 应在重试时关闭、不重复留言：%+v", is)
+	if is := h.issue(thisRepo, 4); is.State != "closed" || len(is.Comments) != 0 {
+		t.Fatalf("#4 应在重试时直接关闭：%+v", is)
 	}
 }
 
@@ -234,7 +233,7 @@ func TestCloseIssueUncertainNotRetried(t *testing.T) {
 	h.fake.UpdateIssue(thisRepo, 3, func(is *fakegithub.Issue) { is.CloseErr = nil })
 	h.process()
 	h.wantIssues(7, issuesDone, "#3 的结果不明")
-	if is := h.issue(thisRepo, 3); is.State != "open" || is.Closes != 0 || len(is.Comments) != 1 {
+	if is := h.issue(thisRepo, 3); is.State != "open" || is.Closes != 0 || len(is.Comments) != 0 {
 		t.Fatalf("结果不明后不应再关闭：%+v", is)
 	}
 	mark := len(h.fake.Requests())
@@ -259,35 +258,27 @@ func TestUpgradeUncertainIssueNotClosedAgain(t *testing.T) {
 	h.fake.UpdateIssue(thisRepo, 3, func(is *fakegithub.Issue) { is.CloseErr = nil })
 	h.process()
 	h.wantIssues(7, issuesDone, "#3 的结果不明")
-	if is := h.issue(thisRepo, 3); is.State != "open" || is.Closes != 0 || len(is.Comments) != 1 {
-		t.Fatalf("升级前请求过关闭的 issue 不应再留言或关闭：%+v", is)
+	if is := h.issue(thisRepo, 3); is.State != "open" || is.Closes != 0 || len(is.Comments) != 0 {
+		t.Fatalf("升级前请求过关闭的 issue 不应再关闭：%+v", is)
 	}
-	if is := h.issue(thisRepo, 4); is.State != "closed" || is.Closes != 1 || len(is.Comments) != 1 {
-		t.Fatalf("没有尝试过的 #4 应照常留言并关闭：%+v", is)
+	if is := h.issue(thisRepo, 4); is.State != "closed" || is.Closes != 1 || len(is.Comments) != 0 {
+		t.Fatalf("没有尝试过的 #4 应照常关闭：%+v", is)
 	}
 }
 
-// TestIssueCommentCrashNotRepeated（崩溃点，PLAN #29.8，独立审查发现）：在 issue 上的留言已经生效、记录下一步（closing）
-// 之前进程中断：留言之前已经记下 commenting，重启后的处理不再留言，直接关闭。
-func TestIssueCommentCrashNotRepeated(t *testing.T) {
+// TestLegacyCommentingStateClosesDirectly：兼容升级前遗留的 commenting 态，重启后直接关闭且不留言。
+func TestLegacyCommentingStateClosesDirectly(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.fake.SetIssue(thisRepo, fakegithub.Issue{Number: 3})
-	head := h.branch("feature")
-	h.openPR(7, "feature", head)
-	h.fake.UpdatePull(h.repo, 7, func(p *fakegithub.Pull) { p.ClosingIssues = []fakegithub.IssueRef{{Number: 3}} })
-	h.verified(7, head, store.RunSucceeded)
-	ctx, cancel := context.WithCancel(h.ctx)
-	defer cancel()
-	h.afterComment = cancel // 留言生效后"进程中断"：之后的数据库写入和请求都失败
-	_ = h.svc.Process(ctx, repoID)
-	if is := h.issue(thisRepo, 3); len(is.Comments) != 1 || is.State != "open" {
-		t.Fatalf("中断时应已留言、还没关闭：%+v", is)
-	}
+	forbidden := &fakegithub.APIErr{Status: http.StatusForbidden, Message: "Resource not accessible by integration"}
+	h.fake.SetIssue(thisRepo, fakegithub.Issue{Number: 3, CloseErr: forbidden})
+	h.mergeWithIssues(nil, fakegithub.IssueRef{Number: 3})
+	h.exec(`UPDATE merge_queue SET issues='{"3":"commenting"}'::jsonb WHERE pr_number=7`)
+	h.fake.UpdateIssue(thisRepo, 3, func(is *fakegithub.Issue) { is.CloseErr = nil })
 	h.process()
 	h.wantIssues(7, issuesDone, "#3")
-	if is := h.issue(thisRepo, 3); len(is.Comments) != 1 || is.State != "closed" || is.Closes != 1 {
-		t.Fatalf("重启后不应再留言，直接关闭：%+v", is)
+	if is := h.issue(thisRepo, 3); len(is.Comments) != 0 || is.State != "closed" || is.Closes != 1 {
+		t.Fatalf("遗留 commenting 态应直接关闭且不留言：%+v", is)
 	}
 }
 
@@ -308,8 +299,8 @@ func TestAnotherPRClosesReopenedIssue(t *testing.T) {
 	h.process()
 	h.wantIssues(8, issuesDone, "#3")
 	is := h.issue(thisRepo, 3)
-	if is.State != "closed" || is.Closes != 2 || len(is.Comments) != 2 || !strings.Contains(is.Comments[1], "PR #8") {
-		t.Fatalf("PR #8 应留言并再次关闭 #3：%+v", is)
+	if is.State != "closed" || is.Closes != 2 || len(is.Comments) != 0 {
+		t.Fatalf("PR #8 应再次关闭 #3 且不发冗余留言：%+v", is)
 	}
 }
 
@@ -351,8 +342,8 @@ func TestMergeResponseLost(t *testing.T) {
 	}
 	// 平台记录的合并者是 App 自己：自动打 tag 的发送者仍是入队的人（PLAN #29.4）
 	h.wantAutoTag(7, e.MergeSHA, testAccount, mqevents.AutoTagFromQueue, Label)
-	if is := h.issue(thisRepo, 3); is.State != "closed" || len(is.Comments) != 1 {
-		t.Fatalf("应关闭关联的 issue：%+v", is)
+	if is := h.issue(thisRepo, 3); is.State != "closed" || len(is.Comments) != 0 {
+		t.Fatalf("应关闭关联的 issue 且不留言：%+v", is)
 	}
 }
 
@@ -436,22 +427,7 @@ func TestRemovalCommentRejectedRetried(t *testing.T) {
 	}
 }
 
-// TestAuditIssueCommentStaleRead：在 issue 上的留言已经生效、响应丢失（之后读到的数据里也看不到这条留言）：
-// 不会再留言，issue 照常关闭。
-func TestAuditIssueCommentStaleRead(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.fake.SetIssue(thisRepo, fakegithub.Issue{Number: 3})
-	h.fake.SetFault("POST /repos/"+thisRepo+"/issues/3/comments", fakegithub.Fault{Lost: true})
-	h.mergeWithIssues(nil, fakegithub.IssueRef{Number: 3})
-	h.process()
-	h.wantIssues(7, issuesDone, "#3")
-	if is := h.issue(thisRepo, 3); is.State != "closed" || len(is.Comments) != 1 {
-		t.Fatalf("应只留言一次并关闭：%+v", is)
-	}
-}
-
-// TestAuditIssueClosedAtMergeThenReopened：合并时 issue 已经关闭，之后用户重新打开：Kiln 不会留言也不会关闭它
+// TestAuditIssueClosedAtMergeThenReopened：合并时 issue 已经关闭，之后用户重新打开：Kiln 不会关闭它
 // （GitHub 也只在合并那一刻判断）。合并后第一次处理被限流、晚于重新打开，结果也一样（合并之前已经冻结）。
 func TestAuditIssueClosedAtMergeThenReopened(t *testing.T) {
 	t.Parallel()

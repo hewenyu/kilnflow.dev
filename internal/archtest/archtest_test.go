@@ -21,7 +21,7 @@ import (
 	"testing"
 )
 
-// 领域（PLAN #30.3）。
+// 领域（K-ARCH-01）。
 type domain string
 
 const (
@@ -109,7 +109,7 @@ var domains = map[string]domain{
 	"internal/upload":     lib,
 }
 
-// allowed 是每个领域可以依赖的领域（PLAN #30.3：CI 与合并互不依赖，共用不依赖任何领域，合并只依赖接口）。
+// allowed 是每个领域可以依赖的领域（K-ARCH-01：CI 与合并互不依赖，共用不依赖任何领域，合并只依赖接口）。
 var allowed = map[domain][]domain{
 	shared:   {shared, lib},
 	lib:      {lib},
@@ -497,7 +497,7 @@ func sqlTables(fset *token.FileSet, name string, src any) (map[string]bool, erro
 }
 
 // TestTableOwnership：CI 和合并互不访问对方的表，合并的包只出现合并和共用的表，共用的包只出现共用的表
-// （PLAN #30.3）。组装层不限。只扫描非测试文件。
+// （K-ARCH-01）。组装层不限。只扫描非测试文件。
 func TestTableOwnership(t *testing.T) {
 	t.Parallel()
 	fset := token.NewFileSet()

@@ -9,7 +9,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-// PRVerifications 返回 PR pr 的 head 针对 baseRef 的 CI 验证（pull_request run，PLAN #30.3 的 Verifications）；withJobs 时
+// PRVerifications 返回 PR pr 的 head 针对 baseRef 的 CI 验证（pull_request run，K-ARCH-01 的 Verifications）；withJobs 时
 // 带上各 run 当前这次运行的 job。run 和 job 在同一条语句中读取。实现 store.VerificationSource。
 func PRVerifications(ctx context.Context, q store.Querier, repoID int64, pr int, head, baseRef string, withJobs bool) ([]store.Verification, error) {
 	rows, err := q.Query(ctx, `SELECT r.id, r.workflow_name, r.workflow, r.state,

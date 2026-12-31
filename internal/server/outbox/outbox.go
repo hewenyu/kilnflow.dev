@@ -15,7 +15,7 @@ import (
 
 // outbox 记录的类型。
 const (
-	// KindPRVerified 是 PR 的一个验证（CI 的 PR run）结束的事件（PLAN #30.3）：由组装层注册的处理函数通知合并队列、
+	// KindPRVerified 是 PR 的一个验证（CI 的 PR run）结束的事件（K-ARCH-01）：由组装层注册的处理函数通知合并队列、
 	// 提名自动入队。领域在结束的事务中写入，不直接访问其他领域的表。
 	KindPRVerified = "pr.verified"
 )
@@ -51,7 +51,7 @@ type PRVerifiedPayload struct {
 	Passed bool `json:"passed"`
 }
 
-// Enqueue 写入一条 outbox 记录（kind 由注册了处理函数的领域定义，key 要带领域前缀，PLAN #30.4）。同一 key 已有记录时合并。
+// Enqueue 写入一条 outbox 记录（kind 由注册了处理函数的领域定义，key 要带领域前缀，K-ARCH-01）。同一 key 已有记录时合并。
 // 没有配置 GitHub App 时不写入。
 func (w *Writer) Enqueue(ctx context.Context, q store.Execer, key, kind string, payload any) error {
 	if !w.enabled {

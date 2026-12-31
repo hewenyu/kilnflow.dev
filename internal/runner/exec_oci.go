@@ -89,17 +89,9 @@ type ociExec struct {
 	buildkitSlotUnlock func()
 	// label 是创建的容器、网络和 volume 的标签（runnerLabel=<Runner ID>）：Runner 空闲时据此清理
 	// 进程被强行结束时残留的对象（gc.go）。
-	label string
-	// git 是 step 中 git 的设置（useGit），gitSockDir、gitExe 是挂进容器的 socket 目录和 kiln-runner（不可用时为空），
-	// gitRequired 表示 job 声明了 repositories（通道连不上时 job 失败）。
-	git         *gitAccess
-	gitSockDir  string
-	gitExe      string
-	gitRequired bool
-	// hostOS 是 Runner 所在的操作系统（runtime.GOOS；测试中替换，两种平台的结论在任何平台上都能测到）。
-	hostOS string
-	// gitCheckTimeout 是 checkGit 两步准备共用的总期限（ociGitPrepareTimeout；测试中缩短）。
-	gitCheckTimeout time.Duration
+	label           string
+	git             *gitAccess
+	gitCredFile     string
 	containerID     string
 	imageCacheHit   bool
 	peakMemoryBytes int64
@@ -126,9 +118,6 @@ func newOCIExec(docker string, d *attemptDirs, sp *runnerv1.JobSpec, runnerID in
 		network:        sp.Network,
 		cpu:            sp.GetResources().GetCpu(),
 		memory:         sp.GetResources().GetMemoryBytes(),
-		hostOS:         runtime.GOOS,
-
-		gitCheckTimeout: ociGitPrepareTimeout,
 	}
 	if p := sp.Executor.Platform; p != "" && p != runnerkit.NativePlatform() {
 		o.platform = p
@@ -182,39 +171,16 @@ func (o *ociExec) jobEnv(env map[string]string) {
 // lockEnv 不需要做什么：network: false 时容器本身没有外网（none 或内部网络）。
 func (o *ociExec) lockEnv(map[string]string) {}
 
-// useGit 登记 socket 目录（读写）和 kiln-runner（只读）的挂载，step 中的 git 用容器中的路径；连通在 prepare 中检查。
-// kiln-runner 不能在容器中运行（不是 Linux 上的 Runner，或者不是静态链接的）时通道不可用：声明了 repositories 的 job
-// 失败，其余 job 照常运行，容器中的 git 要凭据时得到说明。
-func (o *ociExec) useGit(_ context.Context, p gitPlan, log *runnerkit.LogShipper) error {
-	o.git = &gitAccess{scope: p.scope, configInScript: true}
-	o.gitRequired = p.required
-	if p.unavailable != "" {
-		return o.gitUnavailable(p.unavailable, log)
+func (o *ociExec) useGit(p gitPlan) {
+	a := &gitAccess{scope: p.scope, repoURLs: p.repoURLs, goos: "linux"}
+	if p.credFile != "" {
+		o.gitCredFile = p.credFile
+		a.credFile = ociGitCredFile
 	}
-	if reason := containerRunnerProblem(o.hostOS, p.exe); reason != "" {
-		return o.gitUnavailable(reason, log)
-	}
-	o.gitSockDir, o.gitExe = p.sockDir, p.exe
-	o.git.helper = gitHelperCmd(ociKilnRunner)
-	o.git.socket = ociGitDir + "/" + filepath.Base(p.sock)
-	return nil
+	o.git = a
 }
 
-// gitUnavailable 处理凭据通道在容器中不可用：声明了 repositories 的 job 返回错误；其余 job 的 credential helper 只说明原因。
-func (o *ociExec) gitUnavailable(reason string, log *runnerkit.LogShipper) error {
-	if o.gitRequired {
-		return fmt.Errorf("%w：%s", errGitUnavailable, reason)
-	}
-	o.git.socket = ""
-	o.git.helper = gitRefusingHelper("Kiln 的 git 凭据通道在容器中不可用（" + reason + "）")
-	log.Printf("Kiln 的 git 凭据通道在容器中不可用（%s）：容器中的 git 访问私有仓库时会失败", reason)
-	return nil
-}
-
-// gitAccess 与 step 的环境无关：git exec 镜像由 step 的启动脚本按容器中的 git 建。
-func (o *ociExec) gitAccess(context.Context, map[string]string, string, *runnerkit.LogShipper) *gitAccess {
-	return o.git
-}
+func (o *ociExec) gitAccess() *gitAccess { return o.git }
 
 // networkMode 返回 job 的 network 对应的 docker 网络（不使用 service 网络时）。
 func (o *ociExec) networkMode() string {
@@ -333,8 +299,8 @@ func (o *ociExec) prepare(ctx context.Context, log *runnerkit.LogShipper) error 
 	for _, m := range o.rwMounts {
 		args = append(args, "-v", m[0]+":"+m[1])
 	}
-	if o.gitSockDir != "" {
-		args = append(args, "-v", o.gitSockDir+":"+ociGitDir, "-v", o.gitExe+":"+ociKilnRunner+":ro")
+	if o.gitCredFile != "" {
+		args = append(args, "-v", o.gitCredFile+":"+ociGitCredFile+":ro")
 	}
 	args = append(args, "--entrypoint", "sleep", o.image, "infinity")
 	const marker = ".kiln-mount-check"
@@ -352,36 +318,7 @@ func (o *ociExec) prepare(ctx context.Context, log *runnerkit.LogShipper) error 
 		return fmt.Errorf("docker 看不到 Runner 的数据目录 %s（colima 默认只共享 $HOME；可以把 %s 放到 $HOME 下，或在 colima 的 mounts 中加入该目录）",
 			filepath.Dir(filepath.Dir(o.d.root)), Program.DirEnv)
 	}
-	if err := os.Remove(filepath.Join(o.d.tmp, marker)); err != nil {
-		return err
-	}
-	return o.checkGit(ctx, log)
-}
-
-// checkGit 在容器中检查 git 凭据通道：连一次 socket（kiln-runner git-socket-check），再试建一次 git exec 镜像（容器中有 git
-// 时，缺少要用的命令等会在这里发现）。不行时按 gitUnavailable 处理：不退回到写文件。
-func (o *ociExec) checkGit(ctx context.Context, log *runnerkit.LogShipper) error {
-	if o.git == nil || o.git.socket == "" {
-		return nil
-	}
-	// 两步准备共用一个总期限（不用整个 job 的）：Runner 一侧迟迟不 accept、镜像中的 git 或文件操作卡住时按通道不可用
-	// 处理，不需要 git 的 job 照常执行；job 本身被取消时按取消返回
-	cctx, cancel := context.WithTimeout(ctx, o.gitCheckTimeout)
-	defer cancel()
-	if _, err := o.output(cctx, "exec", o.name, ociKilnRunner, gitSocketCheckCmd, o.git.socket); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return o.gitUnavailable(fmt.Sprintf("容器中连不上 kiln-runner 的 git 凭据通道：%v", err), log)
-	}
-	script := ociGitSetupScript() + `[ -z "$` + gitOpErrorEnv + `" ] || { printf '%s\n' "$` + gitOpErrorEnv + `" >&2; exit 3; }`
-	if _, err := o.output(cctx, "exec", o.name, "sh", "-c", script); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return o.gitUnavailable(fmt.Sprintf("容器中不能建 git exec 镜像：%v", err), log)
-	}
-	return nil
+	return os.Remove(filepath.Join(o.d.tmp, marker))
 }
 
 // startServices 创建 job 专用的网络，启动 service 容器并等待它们变为 healthy。
@@ -498,17 +435,7 @@ func (o *ociExec) run(ctx context.Context, s stepSpec, out io.Writer) (int, erro
 		quoted[i] = shQuote(a)
 	}
 	inEnv := path.Join(ociTmp, filepath.Base(envFile))
-	// 先清掉父 shell 中镜像 ENV 可能带着的外层包装与凭据通道私有变量，再 source 本次 step 的环境变量文件
-	// （Go 侧已经清过 workflow / step 的 env，只带入本次合法的 KILN_GIT_SOCKET 和暂存的 git 配置）。镜像的 ENV 中可能有
-	// askpass：不给凭据时不能回落到它（gitenv.go），source 之后同样 unset。
-	wrapper := ociGitResetScript()
-	wrapper += ". " + inEnv + " && rm -f " + inEnv + " || exit 1\nunset GIT_ASKPASS SSH_ASKPASS\n"
-	if _, ok := s.env[ociGitConfigN]; ok {
-		wrapper += ociGitConfigScript()
-	}
-	if o.git != nil && o.git.socket != "" {
-		wrapper += ociGitSetupScript()
-	}
+	wrapper := ". " + inEnv + " && rm -f " + inEnv + " || exit 1\nunset GIT_ASKPASS SSH_ASKPASS\n"
 	wrapper += "exec " + strings.Join(quoted, " ")
 	//nolint:noctx // 取消由 waitCmd 处理：先 docker kill 结束容器中的全部进程，宽限期后再结束 docker exec
 	cmd := exec.Command(o.docker, "exec", "-w", path.Join(ociWorkspace, s.workDir), o.name, "sh", "-c", wrapper)

@@ -508,7 +508,7 @@ func (p *pass) snapshot(ctx context.Context, e *Entry, expectedBase string) (*sn
 	return s, "", nil
 }
 
-// loadRuns 读取 head 针对目标分支的验证（CI 的 pull_request run，PLAN #30.3）；配置了必需的 job 时同时读取
+// loadRuns 读取 head 针对目标分支的验证（CI 的 pull_request run，K-ARCH-01）；配置了必需的 job 时同时读取
 // job。全部来源在同一个 REPEATABLE READ 事务中读取（同一个快照）：分开读时，中间提交的重跑会让旧一轮已结束的 run 配上
 // 新一轮还没执行的 job，把正在重跑的 PR 当成验证没有成功而出队。
 func (p *pass) loadRuns(ctx context.Context, s *snapshot, pr int, head string) error {

@@ -15,7 +15,7 @@
 
 ## 1. 产品定位、用户与核心原则
 
-* **定位**：替代 GitHub Actions self-hosted runner 的自托管 CI 流水线（专注 Go/TS 二进制与 runtime 构建发布、合并队列、自动打 tag）；只服务自有私有仓库，只做 CI 不做 CD 审批门禁。
+* **定位**：面向国际开源用户的自托管 CI 流水线（保留中英双语 i18n 与 `page/` 站点），专注 Go/TS/C++ 构建发布、合并队列与自动打 tag；只服务自有私有仓库，只做 CI 不做 CD 审批门禁。`AdminService` 与 `cmd/kiln` CLI 作为 AI Agent 完整控制面（能力满足 `CLI >= Web`），Dashboard 侧按台升级 Runner 为刚需（自动回滚非刚需）。
 * **目标用户**：
   * **管理员**（仓库所有者本人，与绑定 GitHub 账号同一人）：通过桌面浏览器（偶尔手机）排查构建、管理 Runner、合并队列、变量/密钥/环境与运维；
   * **成员**（`KILN_USERS`）：只读查看 + 启动构建、重跑与取消。

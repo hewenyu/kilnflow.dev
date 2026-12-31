@@ -53,8 +53,6 @@ const usage = `用法：kiln-runner <命令> [参数]
                                                     （服务运行时每小时在空闲时自动清理，一般不需要手动执行）；有对象删除失败时退出码为 1
   cache [--json]                                    列出本地缓存：类别、所属仓库、大小、最后使用和到期时间，以及上一次清理的结果
   version
-  git-credential get | store | erase                由 step 中的 git 调用：经本 job 的凭据通道取得这次传输的只读 token；
-                                                    git exec 镜像中的 git-remote-http(s) 也是 kiln-runner（传输包装）
 
 数据目录：$KILN_RUNNER_DIR，默认 ~/kiln（config.toml、密钥、工作区、日志）
 缓存目录：config.toml 的 cache_dir 或 $KILN_CACHE_DIR，默认与数据目录相同（rt、toolcache、git、cas、buildkit、images.json、gc.json）
@@ -92,10 +90,6 @@ type app struct {
 }
 
 func main() {
-	// step 中的 git 调用的 kiln-runner（传输包装、credential helper）：按 argv[0] 或子命令分派，不读配置、不处理信号
-	if code, ok := runner.GitCommand(os.Args, os.Stdin, os.Stdout, os.Stderr); ok {
-		os.Exit(code)
-	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 

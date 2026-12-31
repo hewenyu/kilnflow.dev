@@ -42,7 +42,7 @@ type execution struct {
 	secrets   map[string]string // job 引用的 secret
 	env       map[string]string // 全部 step 共用的环境变量
 	kc        *keychain         // signing 的临时 keychain（没有 signing 时为 nil）
-	git       *gitChannel       // step 中 git 的凭据通道（gitchannel.go）
+	git       *gitCred          // step 中 git 的凭据（gitcred.go）
 	prepareMS int64
 	stepMS    int64
 	uploadMS  int64
@@ -217,7 +217,7 @@ func (e *execution) applyProfile(res *jobResult) {
 func (e *execution) cleanup(ctx context.Context, res *jobResult) {
 	j := e.j
 	j.prog.set(runnerv1.Phase_PHASE_CLEANUP, "清理执行环境和工作区")
-	// 先关闭 git 凭据通道：不再接受新的传输，吊销全部未关闭的操作（step 留下的后台 git 之后拿不到凭据）
+	// 先删除凭据文件并吊销 job 级 git token，保留失败现场时也不保留凭据文件
 	if e.git != nil {
 		e.git.close()
 	}
@@ -263,8 +263,8 @@ func (e *execution) cleanup(ctx context.Context, res *jobResult) {
 }
 
 // fetchSecrets 获取 job 引用的 secret，并登记为需要脱敏的值（阶段 1）。这是执行阶段的第一个 RPC，也是版本探测：旧 Server
-// 不认识它（Unimplemented）时 job 以 infra 失败，不退回到 FetchCredentials（PLAN #8.4）。
-// 源码 token 不在这里：按操作签发（gitchannel.go）。
+// 不认识它（Unimplemented）时 job 以 infra 失败，不退回到 FetchCredentials（D9）。
+// 源码 token 不在这里，由 gitcred.go 单独签发与吊销。
 func (e *execution) fetchSecrets(ctx context.Context) error {
 	j := e.j
 	j.prog.set(runnerv1.Phase_PHASE_PREPARE, "获取 secret")
@@ -645,26 +645,21 @@ func (e *execution) buildEnv(ctx context.Context, mounted []toolchain.Mounted) e
 	return nil
 }
 
-// setupGit 打开 job 的 git 凭据通道，让 executor 准备 step 中 git 的设置（阶段 6，gitchannel.go、gitenv.go）：step 中补取
-// 本仓库的历史、拉取 repositories 中的私有依赖时，每次 git 传输按需签发这个仓库的只读 token，传输结束吊销。
+// setupGit 为 step 内 git 访问准备 job 级只读凭据（gitcred.go）：源仓或 repositories 需要 HTTP(S) 鉴权时签发
+// 只读单仓 token 并写入 0600 凭据文件，经标准 git credential-store 按仓库 URL 精确绑定。
 func (e *execution) setupGit(ctx context.Context) error {
-	sp := e.j.spec
-	scope := newGitScope(sp)
-	p := gitPlan{scope: scope.url(), exe: e.j.r.exe, required: len(sp.Repositories) > 0}
-	ch, err := openGitChannel(ctx, e.j.r.gitSocketParent, scope, e.j, e.j.log)
-	switch {
-	case err != nil && p.required:
-		return infra(classPrepare, fmt.Errorf("%w：%w", errGitUnavailable, err))
-	case err != nil:
-		// 没有声明依赖的 job 照常运行：git 要凭据时 helper 只说明原因，不退回到写文件
-		p.unavailable = err.Error()
-	default:
-		e.git = ch
-		p.sockDir, p.sock = ch.dir, ch.sock
+	scope, repos := stepGitRepos(e.j.spec)
+	p := gitPlan{scope: scope.url()}
+	if len(repos) > 0 {
+		cred, err := openGitCred(ctx, e.dirs.root, scope, repos, e.j, e.j.log)
+		if err != nil {
+			return err
+		}
+		e.git = cred
+		p.repoURLs = cred.repoURLs()
+		p.credFile = cred.credFile
 	}
-	if err := e.ex.useGit(ctx, p, e.j.log); err != nil {
-		return infra(classPrepare, err)
-	}
+	e.ex.useGit(p)
 	return nil
 }
 
@@ -727,12 +722,7 @@ func (e *execution) runSteps(ctx context.Context) error {
 		// step 的 env 同样不能恢复 network: false 的 job 的外网访问
 		syncProxyCase(env, st.Env)
 		e.ex.lockEnv(env)
-		// 外层凭据通道的私有变量不能继承到 step 中：不管这个执行环境有没有可用的
-		// git 凭据通道，都先清掉；有通道时由 a.apply 重新注入本次合法的值
-		clearGitWrapperEnv(env)
-		// git 的设置在 workflow 的 env 之后：环境变量配置追加在 workflow 自己的之后，askpass 等环境变量以这里的为准（step 的
-		// 脚本自己再改环境、用 git -c 的不管，这不是安全边界）
-		if a := e.ex.gitAccess(ctx, env, st.WorkingDirectory, log); a != nil {
+		if a := e.ex.gitAccess(); a != nil {
 			a.apply(env)
 		}
 		t := time.Now()
