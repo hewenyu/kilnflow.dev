@@ -236,7 +236,7 @@ Primer `Label`。run / job / attempt 状态按大类映射（`labelVariant(state
 run / job / attempt 状态都用它，同 Actions、不自创：成功绿勾、失败红叉、执行中自绘琥珀转动圆环、排队 `DotFillIcon` 和等待上游 `ClockIcon`（琥珀）、取消 `StopIcon` 和跳过 `SkipIcon`（灰）、未知灰色 `AlertFillIcon`。RunnerIcon 同理：已吊销红叉、离线琥珀警告、执行中圆环、暂停接单灰色 `CircleSlashIcon`、空闲绿勾。旁有文字时 `aria-hidden`，单独出现必须有 `label`；定时刷新不能让它重新挂载（动画会从头开始）。
 
 ### Navigation
-- **顶栏**：左 32px 窑形标识 + "Kiln"，右 24px 头像菜单（身份、登录与身份、退出登录）。
+- **顶栏**：左 32px 窑形标识 + "Kiln"，右语言切换按钮与 24px 头像菜单（身份、登录与身份、退出登录）。
 - **UnderlineNav**：总览、运行、合并队列、Runner、设置（仅管理员），各带 Octicon；"运行"显示进行中 run 的计数。
 - **PageHeader**（总览、运行、合并队列、Runner 列表和详情、本地缓存）：标题 + 至多一行灰字说明，右侧操作；子页面的返回按钮也放在右侧；长说明放帮助 details。
 - **RunHeader**（run / job 详情）：位置行（运行 / 仓库 / #ID）、24px 状态图标 + run 标题 + 补充 Label、右侧操作、底部分隔线。
@@ -269,7 +269,7 @@ run / job / attempt 状态都用它，同 Actions、不自创：成功绿勾、�
 - `prefers-reduced-motion: reduce`：动画和过渡压到 0.01ms、只播一次；状态仍靠图标形状和颜色表达。
 
 ### Copy
-- 界面支持简体中文（`zh-CN`，默认）和英文（`en`）：按用户手动选择、浏览器语言、`zh-CN` 的顺序决定，头像菜单和未登录页面右上角可以切换，切换立即生效、不重新加载页面。所有给人看的文字（含 `aria-label`、`title`、`placeholder`、表格的 `data-label`、确认对话框）都从词典取，不在组件中写死；服务端给消息键和原始参数，不拼文案；`make lint` 中的 ESLint 规则 `kiln/no-hardcoded-ui-text` 拦截写死的中文和英文界面文字。词典、写法和检查见 [docs/I18N.md](docs/I18N.md)。
+- 界面支持简体中文（`zh-CN`，默认）和英文（`en`）：按用户手动选择、浏览器语言、`zh-CN` 的顺序决定，顶栏右上角（头像旁）和未登录页面右上角可以切换，切换立即生效、不重新加载页面。所有给人看的文字（含 `aria-label`、`title`、`placeholder`、表格的 `data-label`、确认对话框）都从词典取，不在组件中写死；服务端给消息键和原始参数，不拼文案；`make lint` 中的 ESLint 规则 `kiln/no-hardcoded-ui-text` 拦截写死的中文和英文界面文字。词典、写法和检查见 [docs/I18N.md](docs/I18N.md)。
 - 中文文案：Actions 术语保留英文（run、job、workflow、Runner、environment、secret、tag、pool、executor），Re-run 译"重跑"；中文与英文 / 数字间留空格（"6 个 job"）。英文文案用 GitHub 的说法（"Re-run"、"In progress"、"Queued"），句首大写，按钮用动词开头。
 - 原始内容不翻译：日志、仓库名、分支 / tag / commit 标题、job 名和产物名。
 - 相对时间（"13 分钟前" / "13 minutes ago"，悬停显示具体时间），耗时"3 分 30 秒" / "3m 30s"；日期时间按浏览器的时区和语言格式化；长版本号和 SHA 缩短，完整值放 `title` 或复制按钮。
