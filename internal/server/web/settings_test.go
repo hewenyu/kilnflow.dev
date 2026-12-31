@@ -549,21 +549,27 @@ func TestPageSettingsIndexes(t *testing.T) {
 	}
 }
 
-func TestPageRepos(t *testing.T) {
-	t.Parallel()
+// reposData 是仓库页的页面数据（reposPage，内嵌的 repoSearch 的字段在同一层）。
+type reposData struct {
+	repoSearch
+	Pick         string
+	ActiveFilter string
+	Sync         *store.SyncStatus
+}
+
+func seedReposForTest(t *testing.T) *webEnv {
+	t.Helper()
 	e := newWebEnv(t)
 	for i := range 55 {
 		e.addRepo(int64(1000+i), fmt.Sprintf("svc-%02d", i))
 	}
 	e.exec(`UPDATE repos SET active=false WHERE name='svc-54'`)
+	return e
+}
 
-	// reposData 是仓库页的页面数据（reposPage，内嵌的 repoSearch 的字段在同一层）。
-	type reposData struct {
-		repoSearch
-		Pick         string
-		ActiveFilter string
-		Sync         *store.SyncStatus
-	}
+func TestPageRepos(t *testing.T) {
+	t.Parallel()
+	e := seedReposForTest(t)
 	names := func(p *reposData) []string {
 		var out []string
 		for _, r := range p.Repos {
@@ -591,9 +597,14 @@ func TestPageRepos(t *testing.T) {
 	if p := pageData[reposData](t, e.get(e.alice, "/settings/repos?q=zzz").Body.String()); p.Total != 0 || len(p.Repos) != 0 {
 		t.Errorf("没有匹配：%+v", p)
 	}
+}
+
+func TestPageReposActiveAndPickFilters(t *testing.T) {
+	t.Parallel()
+	e := seedReposForTest(t)
 
 	// 选择器模式：为新建仓库级 environment 选择仓库，只列出启用中的仓库且分页链接保留 pick
-	p = pageData[reposData](t, e.get(e.alice, "/settings/repos?pick=env").Body.String())
+	p := pageData[reposData](t, e.get(e.alice, "/settings/repos?pick=env").Body.String())
 	if p.Pick != "env" || p.Total != 55 || p.ActiveFilter != "" || p.NextURL != "/settings/repos?page=2&pick=env" {
 		t.Errorf("选择仓库：Total %d Pick %q ActiveFilter %q NextURL %q", p.Total, p.Pick, p.ActiveFilter, p.NextURL)
 	}
