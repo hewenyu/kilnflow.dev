@@ -1483,7 +1483,6 @@
   "runState.queued": "Queued",
   "runState.skipped": "Skipped",
   "runState.succeeded": "Succeeded",
-  "runner.backToList": "Runner list",
   "runner.cache": "Local cache",
   "runner.canUpgrade": "An upgrade to <v>{version}</v> is available.",
   "runner.cancel": "Cancel upgrade…",

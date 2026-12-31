@@ -1315,7 +1315,6 @@
   "runState.queued": "排队中",
   "runState.skipped": "已跳过",
   "runState.succeeded": "成功",
-  "runner.backToList": "Runner 列表",
   "runner.cache": "本地缓存",
   "runner.canUpgrade": "可以升级到 <v>{version}</v>。",
   "runner.cancel": "取消升级…",
