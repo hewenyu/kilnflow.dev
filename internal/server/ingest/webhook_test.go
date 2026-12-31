@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -635,5 +636,110 @@ func TestHandleWebhookFixedContentLengthSlowloris(t *testing.T) {
 		if !resp.Close {
 			t.Fatal("读体前早拒 401 响应应设置 Connection: close")
 		}
+	})
+}
+
+func TestHandleWebhookStreamingSpillAndCleanup(t *testing.T) {
+	t.Parallel()
+	if maxWebhookReadInflight != 8 {
+		t.Fatalf("maxWebhookReadInflight = %d，期望 8", maxWebhookReadInflight)
+	}
+	assertNoLeftoverTemp := func(t *testing.T, dir string) {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("不应残留临时文件，实际 %d 个", len(entries))
+		}
+	}
+
+	t.Run("正常小包不溢写并成功落库", func(t *testing.T) {
+		h := newHarness(t)
+		tmpDir := t.TempDir()
+		h.ing.webhookTempDir = tmpDir
+		body := []byte(`{"action":"opened","small":true}`)
+		code := postWebhook(t, h.ing, map[string]string{
+			gh.HeaderSignature: gh.Sign([]byte(testSecret), body),
+			gh.HeaderDelivery:  "spill-small-1",
+			gh.HeaderEvent:     "pull_request",
+		}, body)
+		if code != http.StatusAccepted {
+			t.Fatalf("状态码 = %d，期望 202", code)
+		}
+		assertNoLeftoverTemp(t, tmpDir)
+	})
+
+	t.Run("合法大于1MiB大包溢写临时文件后落库并清理", func(t *testing.T) {
+		h := newHarness(t)
+		tmpDir := t.TempDir()
+		h.ing.webhookTempDir = tmpDir
+		pad := strings.Repeat("x", webhookMemorySpillThreshold+64*1024)
+		body := []byte(`{"action":"synchronize","pad":"` + pad + `"}`)
+		code := postWebhook(t, h.ing, map[string]string{
+			gh.HeaderSignature: gh.Sign([]byte(testSecret), body),
+			gh.HeaderDelivery:  "spill-large-valid",
+			gh.HeaderEvent:     "pull_request",
+		}, body)
+		if code != http.StatusAccepted {
+			t.Fatalf("状态码 = %d，期望 202", code)
+		}
+		var action string
+		var payloadLen int
+		if err := h.db.QueryRow(h.ctx, `SELECT action, length(payload::text) FROM events WHERE delivery_id='spill-large-valid'`).
+			Scan(&action, &payloadLen); err != nil {
+			t.Fatal(err)
+		}
+		if action != "synchronize" || payloadLen < webhookMemorySpillThreshold {
+			t.Fatalf("落库异常：action=%q len=%d", action, payloadLen)
+		}
+		assertNoLeftoverTemp(t, tmpDir)
+	})
+
+	t.Run("伪造合法格式签名头的大包返回401关闭连接且无残留临时文件", func(t *testing.T) {
+		h := newHarness(t)
+		tmpDir := t.TempDir()
+		h.ing.webhookTempDir = tmpDir
+		pad := strings.Repeat("y", webhookMemorySpillThreshold+128*1024)
+		body := []byte(`{"action":"opened","pad":"` + pad + `"}`)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhook", bytes.NewReader(body))
+		req.Header.Set(gh.HeaderSignature, "sha256="+strings.Repeat("a", 64))
+		req.Header.Set(gh.HeaderDelivery, "spill-large-forged")
+		req.Header.Set(gh.HeaderEvent, "pull_request")
+		rec := httptest.NewRecorder()
+		h.ing.HandleWebhook(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("状态码 = %d，期望 401", rec.Code)
+		}
+		if got := rec.Header().Get("Connection"); !strings.EqualFold(got, "close") {
+			t.Fatalf("验签失败应关闭连接，Connection=%q", got)
+		}
+		var n int
+		if err := h.db.QueryRow(h.ctx, `SELECT count(*) FROM events WHERE delivery_id='spill-large-forged'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatalf("未认证大包不应落库，实际 %d 条", n)
+		}
+		assertNoLeftoverTemp(t, tmpDir)
+	})
+
+	t.Run("chunked 超过25MiB返回413且无残留临时文件", func(t *testing.T) {
+		h := newHarness(t)
+		tmpDir := t.TempDir()
+		h.ing.webhookTempDir = tmpDir
+		body := bytes.Repeat([]byte("z"), maxWebhookBody+1024)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhook", bytes.NewReader(body))
+		req.ContentLength = -1
+		req.Header.Set(gh.HeaderSignature, "sha256="+strings.Repeat("c", 64))
+		req.Header.Set(gh.HeaderDelivery, "spill-over-25m")
+		req.Header.Set(gh.HeaderEvent, "push")
+		rec := httptest.NewRecorder()
+		h.ing.HandleWebhook(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("状态码 = %d，期望 413", rec.Code)
+		}
+		assertNoLeftoverTemp(t, tmpDir)
 	})
 }

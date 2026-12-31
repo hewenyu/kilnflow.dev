@@ -12,10 +12,19 @@ import (
 	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/pgtest"
+	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
 func TestMain(m *testing.M) { pgtest.Main(m) }
+
+func testMasterKey(seed byte) []byte {
+	k := make([]byte, secretbox.KeySize)
+	for i := range k {
+		k[i] = seed + byte(i)
+	}
+	return k
+}
 
 func testKeys() *Keys {
 	return &Keys{tokenKey: []byte("token-key"), casKey: []byte("cas-key"), adminToken: "admin-token-0123456789"}
@@ -43,14 +52,27 @@ func TestLoad(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db := store.New(pgtest.Pool(t))
-	first, err := Load(ctx, db, "admin-1")
+	mk := testMasterKey(1)
+	first, err := Load(ctx, db, mk, "admin-1")
 	if err != nil {
 		t.Fatalf("第一次 Load：%v", err)
 	}
 	if len(first.tokenKey) == 0 || len(first.casKey) == 0 || string(first.tokenKey) == string(first.casKey) {
 		t.Fatalf("应生成两把不同的非空密钥：token=%q cas=%q", first.tokenKey, first.casKey)
 	}
-	again, err := Load(ctx, db, "admin-2")
+	for _, name := range []string{tokenKeyName, casKeyName} {
+		var stored string
+		if err := db.QueryRow(ctx, `SELECT value FROM kv WHERE key=$1`, name).Scan(&stored); err != nil {
+			t.Fatalf("查询 kv.%s：%v", name, err)
+		}
+		if !strings.HasPrefix(stored, encKeyPrefix) {
+			t.Fatalf("kv.%s 应以 %q 密文存储，实际 %q", name, encKeyPrefix, stored)
+		}
+		if strings.Contains(stored, string(first.tokenKey)) || strings.Contains(stored, string(first.casKey)) {
+			t.Fatalf("kv.%s 不应包含明文密钥", name)
+		}
+	}
+	again, err := Load(ctx, db, mk, "admin-2")
 	if err != nil {
 		t.Fatalf("第二次 Load：%v", err)
 	}
@@ -66,12 +88,65 @@ func TestLoad(t *testing.T) {
 		t.Fatal("admin token 取自参数，不保存在数据库中")
 	}
 
-	other, err := Load(ctx, store.New(pgtest.Pool(t)), "admin-1")
+	other, err := Load(ctx, store.New(pgtest.Pool(t)), mk, "admin-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := other.VerifyToken(tok, "runner-api"); err == nil {
 		t.Fatal("另一个数据库生成的密钥不应能校验这个 token")
+	}
+}
+
+func TestLoadMigratesLegacyPlaintextAndRejectsWrongMasterKey(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := store.New(pgtest.Pool(t))
+	legacyToken := "legacy-plain-runner-token-key-0123456789"
+	legacyCAS := "legacy-plain-cas-url-key-9876543210"
+	if _, err := db.Exec(ctx, `INSERT INTO kv (key, value) VALUES ($1,$2),($3,$4)`,
+		tokenKeyName, legacyToken, casKeyName, legacyCAS); err != nil {
+		t.Fatal(err)
+	}
+	preUpgrade := NewKeys([]byte(legacyToken), []byte(legacyCAS), "admin")
+	tok := preUpgrade.SignToken(Claims{Sub: 42, Exp: time.Now().Add(time.Hour).Unix(), Aud: "runner-api"})
+	casU, _ := url.Parse(preUpgrade.CASURL(CASOpPut, "sha256:deadbeef", time.Hour))
+
+	mk := testMasterKey(7)
+	migrated, err := Load(ctx, db, mk, "admin")
+	if err != nil {
+		t.Fatalf("迁移明文密钥 Load 失败：%v", err)
+	}
+	if string(migrated.tokenKey) != legacyToken || string(migrated.casKey) != legacyCAS {
+		t.Fatalf("迁移后密钥字节变化：token=%q cas=%q", migrated.tokenKey, migrated.casKey)
+	}
+	if _, err := migrated.VerifyToken(tok, "runner-api"); err != nil {
+		t.Fatalf("迁移后旧 token 应继续有效：%v", err)
+	}
+	if !migrated.CheckCASSig(CASOpPut, "sha256:deadbeef", casU.Query().Get("exp"), casU.Query().Get("sig")) {
+		t.Fatal("迁移后旧 CAS 预签名应继续有效")
+	}
+	for _, name := range []string{tokenKeyName, casKeyName} {
+		var stored string
+		if err := db.QueryRow(ctx, `SELECT value FROM kv WHERE key=$1`, name).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(stored, encKeyPrefix) {
+			t.Fatalf("kv.%s 应已就地升级为密文，实际 %q", name, stored)
+		}
+	}
+
+	reloaded, err := Load(ctx, db, mk, "admin")
+	if err != nil {
+		t.Fatalf("升级后重读失败：%v", err)
+	}
+	if string(reloaded.tokenKey) != legacyToken || string(reloaded.casKey) != legacyCAS {
+		t.Fatalf("升级后重读密钥不一致：token=%q cas=%q", reloaded.tokenKey, reloaded.casKey)
+	}
+	if _, err := Load(ctx, db, testMasterKey(99), "admin"); err == nil {
+		t.Fatal("错误 masterKey 应解密失败")
+	}
+	if _, err := Load(ctx, db, []byte("too-short"), "admin"); err == nil {
+		t.Fatal("非法长度 masterKey 应失败")
 	}
 }
 

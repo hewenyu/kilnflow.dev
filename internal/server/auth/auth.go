@@ -18,14 +18,20 @@ import (
 	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/randtoken"
+	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
-// kv 表中保存密钥的键。
 const (
 	tokenKeyName = "runner_token_key"
 	casKeyName   = "cas_url_key"
+	encKeyPrefix = "enc:v1:"
 )
+
+type sealedKVValue struct {
+	Ciphertext []byte `json:"ciphertext"`
+	WrappedDEK []byte `json:"wrapped_dek"`
+}
 
 // Keys 持有 Server 的签名密钥和 admin token。
 type Keys struct {
@@ -41,29 +47,85 @@ func NewKeys(tokenKey, casKey []byte, adminToken string) *Keys {
 	return &Keys{tokenKey: tokenKey, casKey: casKey, adminToken: adminToken}
 }
 
-// Load 从数据库读取（首次启动时生成）签名密钥。adminToken 是 CLI 使用的 admin token。
-func Load(ctx context.Context, db *store.DB, adminToken string) (*Keys, error) {
+// Load 从数据库读取（首次启动时经 secretbox 加密写入）签名密钥；历史明文密钥会在读取时保留原值并就地升级为密文。
+func Load(ctx context.Context, db *store.DB, masterKey []byte, adminToken string) (*Keys, error) {
 	k := &Keys{adminToken: adminToken}
 	var err error
-	if k.tokenKey, err = loadSecretKey(ctx, db, tokenKeyName); err != nil {
+	if k.tokenKey, err = loadSecretKey(ctx, db, masterKey, tokenKeyName); err != nil {
 		return nil, err
 	}
-	if k.casKey, err = loadSecretKey(ctx, db, casKeyName); err != nil {
+	if k.casKey, err = loadSecretKey(ctx, db, masterKey, casKeyName); err != nil {
 		return nil, err
 	}
 	return k, nil
 }
 
-// loadSecretKey 读取或生成保存在 kv 表中的随机密钥（用于签发 token 和 CAS 预签名 URL）。
-func loadSecretKey(ctx context.Context, db *store.DB, name string) ([]byte, error) {
-	v := randtoken.New(32)
-	if _, err := db.Exec(ctx, `INSERT INTO kv (key, value) VALUES ($1,$2) ON CONFLICT DO NOTHING`, name, v); err != nil {
+func authKeyAAD(name string) []byte {
+	return secretbox.AAD("kv", 0, name)
+}
+
+func sealKVKey(masterKey []byte, name string, plain []byte) (string, error) {
+	sealed, err := secretbox.Seal(masterKey, authKeyAAD(name), plain)
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(sealedKVValue{
+		Ciphertext: sealed.Ciphertext,
+		WrappedDEK: sealed.WrappedDEK,
+	})
+	if err != nil {
+		return "", err
+	}
+	return encKeyPrefix + base64.StdEncoding.EncodeToString(raw), nil
+}
+
+func openKVKey(masterKey []byte, name, stored string) ([]byte, error) {
+	encoded, ok := strings.CutPrefix(stored, encKeyPrefix)
+	if !ok {
+		return nil, errors.New("缺少加密前缀")
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("解码密文失败：%w", err)
+	}
+	var v sealedKVValue
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, fmt.Errorf("解析密文结构失败：%w", err)
+	}
+	return secretbox.Open(masterKey, authKeyAAD(name), secretbox.Sealed{
+		Ciphertext: v.Ciphertext,
+		WrappedDEK: v.WrappedDEK,
+	})
+}
+
+func loadSecretKey(ctx context.Context, db *store.DB, masterKey []byte, name string) ([]byte, error) {
+	candidate, err := sealKVKey(masterKey, name, []byte(randtoken.New(32)))
+	if err != nil {
+		return nil, fmt.Errorf("加密密钥 %s：%w", name, err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO kv (key, value) VALUES ($1,$2) ON CONFLICT DO NOTHING`, name, candidate); err != nil {
 		return nil, fmt.Errorf("生成密钥 %s：%w", name, err)
 	}
-	if err := db.QueryRow(ctx, `SELECT value FROM kv WHERE key=$1`, name).Scan(&v); err != nil {
+	var stored string
+	if err := db.QueryRow(ctx, `SELECT value FROM kv WHERE key=$1`, name).Scan(&stored); err != nil {
 		return nil, fmt.Errorf("读取密钥 %s：%w", name, err)
 	}
-	return []byte(v), nil
+	if strings.HasPrefix(stored, encKeyPrefix) {
+		plain, err := openKVKey(masterKey, name, stored)
+		if err != nil {
+			return nil, fmt.Errorf("解密密钥 %s：%w", name, err)
+		}
+		return plain, nil
+	}
+	plain := []byte(stored)
+	upgraded, err := sealKVKey(masterKey, name, plain)
+	if err != nil {
+		return nil, fmt.Errorf("加密迁移密钥 %s：%w", name, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE kv SET value=$1 WHERE key=$2 AND value=$3`, upgraded, name, stored); err != nil {
+		return nil, fmt.Errorf("升级密钥 %s 为密文：%w", name, err)
+	}
+	return plain, nil
 }
 
 // Claims 是 access token 携带的声明。

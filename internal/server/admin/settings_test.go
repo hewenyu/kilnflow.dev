@@ -663,3 +663,26 @@ func TestUpsertEnvironmentConcurrentCaseInsensitive(t *testing.T) {
 		t.Fatalf("environments 的不同名称（小写）数 = %d，应为 1", c)
 	}
 }
+
+func TestService_SetSecretSizeLimit(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	exact := strings.Repeat("a", MaxSecretValueBytes)
+	if err := e.svc.SetSecret(e.ctx, repoScope, "EXACT_1M", exact, testActor); err != nil {
+		t.Fatalf("恰好 1 MiB 的 secret 应写入成功：%v", err)
+	}
+	repo, _ := e.repoAndEnv("")
+	got, err := store.SecretsFor(e.ctx, e.db, testMasterKey, repo, nil, []string{"EXACT_1M"})
+	if err != nil || got["EXACT_1M"] != exact {
+		t.Fatalf("1 MiB secret 读回不匹配：err=%v len=%d", err, len(got["EXACT_1M"]))
+	}
+
+	tooLarge := strings.Repeat("b", MaxSecretValueBytes+1)
+	err = e.svc.SetSecret(e.ctx, repoScope, "OVER_1M", tooLarge, testActor)
+	if !errors.Is(err, ErrSecretTooLarge) {
+		t.Fatalf("1 MiB + 1 的 secret 应返回 ErrSecretTooLarge，实际 %v", err)
+	}
+	if e.secretMeta(repoScope, "OVER_1M") != nil {
+		t.Fatal("超限 secret 不应写入数据库")
+	}
+}

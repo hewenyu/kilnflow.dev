@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -178,6 +180,9 @@ func (c *Collector) Collect(ctx context.Context) (Result, error) {
 	if err := c.purgeRuns(ctx, cutoff, &res); err != nil {
 		errs = append(errs, fmt.Errorf("清理 run 的日志：%w", err))
 	}
+	if err := c.sweepOrphanLogs(ctx, cutoff, &res); err != nil {
+		errs = append(errs, fmt.Errorf("清理孤儿日志：%w", err))
+	}
 	if err := c.expireCache(ctx, cutoff, &res); err != nil {
 		errs = append(errs, fmt.Errorf("清理过期的缓存条目：%w", err))
 	}
@@ -343,6 +348,87 @@ func (c *Collector) deleteRunLogs(logIDs []int64) (int, error) {
 		n++
 	}
 	return n, nil
+}
+
+func (c *Collector) sweepOrphanLogs(ctx context.Context, cutoff time.Time, res *Result) error {
+	if c.logs == nil {
+		return nil
+	}
+	files, err := c.logs.List()
+	if err != nil {
+		return err
+	}
+	var (
+		attemptIDs    []int64
+		publishJobIDs []int64
+		orphanIDs     []int64
+	)
+	for _, f := range files {
+		if !f.ModTime.Before(cutoff) {
+			continue
+		}
+		switch {
+		case f.ID > 0:
+			attemptIDs = append(attemptIDs, f.ID)
+		case f.ID == math.MinInt64:
+			orphanIDs = append(orphanIDs, f.ID)
+		default:
+			publishJobIDs = append(publishJobIDs, -f.ID)
+		}
+	}
+	keepAttempts, err := c.liveLogOwnerIDs(ctx, attemptIDs,
+		`SELECT a.id FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN runs r ON r.id=j.run_id
+		WHERE a.id = ANY($1) AND (r.purged_at IS NULL OR r.finished_at IS NULL OR r.purged_at < r.finished_at)`)
+	if err != nil {
+		return err
+	}
+	for _, id := range attemptIDs {
+		if !keepAttempts[id] {
+			orphanIDs = append(orphanIDs, id)
+		}
+	}
+	keepPublish, err := c.liveLogOwnerIDs(ctx, publishJobIDs,
+		`SELECT j.id FROM jobs j JOIN runs r ON r.id=j.run_id
+		WHERE j.kind = $2 AND j.id = ANY($1) AND (r.purged_at IS NULL OR r.finished_at IS NULL OR r.purged_at < r.finished_at)`,
+		workflow.JobKindPublish)
+	if err != nil {
+		return err
+	}
+	for _, jobID := range publishJobIDs {
+		if !keepPublish[jobID] {
+			orphanIDs = append(orphanIDs, logstore.PublishLogID(jobID))
+		}
+	}
+	var errs []error
+	for _, lid := range orphanIDs {
+		if err := c.logs.Delete(lid); err != nil {
+			errs = append(errs, fmt.Errorf("删除孤儿日志 %d：%w", lid, err))
+			continue
+		}
+		res.Logs++
+	}
+	return errors.Join(errs...)
+}
+
+func (c *Collector) liveLogOwnerIDs(ctx context.Context, ids []int64, query string, extraArgs ...any) (map[int64]bool, error) {
+	live := make(map[int64]bool)
+	for chunk := range slices.Chunk(ids, blobBatch) {
+		args := make([]any, 0, 1+len(extraArgs))
+		args = append(args, chunk)
+		args = append(args, extraArgs...)
+		rows, err := c.db.Query(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range found {
+			live[id] = true
+		}
+	}
+	return live, nil
 }
 
 // expireCache 删除最后一次创建或命中早于 cutoff 的缓存条目（之后不再命中，引用的产物随之可以清理）。

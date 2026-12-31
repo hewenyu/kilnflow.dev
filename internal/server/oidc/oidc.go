@@ -29,15 +29,18 @@ import (
 )
 
 const (
-	algRS256            = "RS256"
-	rsaKeyBits          = 2048
-	defaultRetireWindow = 24 * time.Hour
-	defaultTokenTTL     = 5 * time.Minute
-	maxTokenTTL         = time.Hour
-	oidcPathPrefix      = "/oidc"
-	discoveryPath       = oidcPathPrefix + "/.well-known/openid-configuration"
-	jwksPath            = oidcPathPrefix + "/jwks.json"
-	publicCacheControl  = "public, max-age=300"
+	algRS256             = "RS256"
+	rsaKeyBits           = 2048
+	defaultRetireWindow  = 24 * time.Hour
+	defaultTokenTTL      = 5 * time.Minute
+	maxTokenTTL          = time.Hour
+	oidcPathPrefix       = "/oidc"
+	discoveryPath        = oidcPathPrefix + "/.well-known/openid-configuration"
+	jwksPath             = oidcPathPrefix + "/jwks.json"
+	publicCacheControl   = "public, max-age=300"
+	publicCacheTTL       = 30 * time.Second
+	publicRateLimitBurst = 60
+	publicRatePerSec     = 30
 )
 
 // KeyState 表示 OIDC 签名密钥的生命周期状态。
@@ -116,6 +119,39 @@ type signingKey struct {
 	jwk  PublicJWK
 }
 
+type publicCacheSnapshot struct {
+	valid     bool
+	expiresAt time.Time
+	hasActive bool
+	jwksJSON  []byte
+	discJSON  []byte
+}
+
+type publicRateLimiter struct {
+	mu       sync.Mutex
+	tokens   float64
+	capacity float64
+	rate     float64
+	last     time.Time
+}
+
+func (l *publicRateLimiter) allow(now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last.IsZero() {
+		l.last = now
+		l.tokens = l.capacity
+	} else if elapsed := now.Sub(l.last).Seconds(); elapsed > 0 {
+		l.tokens = min(l.capacity, l.tokens+elapsed*l.rate)
+		l.last = now
+	}
+	if l.tokens < 1 {
+		return false
+	}
+	l.tokens--
+	return true
+}
+
 // Issuer 管理自托管 OIDC 签名密钥、只读 Discovery/JWKS HTTP 端点与短命 JWT 签发。
 type Issuer struct {
 	db                *store.DB
@@ -129,6 +165,11 @@ type Issuer struct {
 
 	mu     sync.Mutex
 	active *signingKey
+
+	cacheMu     sync.Mutex
+	cacheGen    uint64
+	publicCache publicCacheSnapshot
+	limiter     publicRateLimiter
 }
 
 // New 构造自托管 OIDC Issuer；密钥按需在数据库中初始化并复用。
@@ -156,6 +197,10 @@ func New(db *store.DB, cfg Config) *Issuer {
 		allowInsecureHTTP: cfg.AllowInsecureHTTP,
 		retireWindow:      retireWindow,
 		now:               nowFn,
+		limiter: publicRateLimiter{
+			capacity: publicRateLimitBurst,
+			rate:     publicRatePerSec,
+		},
 	}
 }
 
@@ -258,6 +303,7 @@ func (i *Issuer) RotateKeyWithTx(ctx context.Context, onTx func(context.Context,
 	}
 
 	i.active = nextKey
+	i.invalidatePublicCache()
 	meta := nextKey.meta
 	return &meta, nil
 }
@@ -270,6 +316,9 @@ func (i *Issuer) RetireExpiredKeys(ctx context.Context) (int64, error) {
 		WHERE state='retiring' AND expires_at IS NOT NULL AND expires_at <= $1`, now)
 	if err != nil {
 		return 0, fmt.Errorf("归档过期 OIDC 密钥：%w", err)
+	}
+	if tag.RowsAffected() > 0 {
+		i.invalidatePublicCache()
 	}
 	return tag.RowsAffected(), nil
 }
@@ -440,57 +489,111 @@ func (i *Issuer) Register(mux *http.ServeMux) {
 }
 
 func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
+	if !i.allowPublicRequest(w) {
+		return
+	}
 	if i.validateIssuerURL() != nil {
 		http.NotFound(w, r)
 		return
 	}
-	hasActive, err := i.hasActiveKey(r.Context())
+	snap, err := i.loadPublicSnapshot(r.Context())
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if !hasActive {
+	if !snap.hasActive || len(snap.discJSON) == 0 {
 		http.NotFound(w, r)
 		return
 	}
-	writePublicJSON(w, DiscoveryDocument{
-		Issuer:                           i.issuerURL,
-		JWKSURI:                          i.jwksURL,
-		IDTokenSigningAlgValuesSupported: []string{algRS256},
-		ResponseTypesSupported:           []string{"id_token"},
-		SubjectTypesSupported:            []string{"public"},
-	})
+	writePublicJSONBytes(w, snap.discJSON)
 }
 
 func (i *Issuer) handleJWKS(w http.ResponseWriter, r *http.Request) {
-	doc, hasActive, err := i.loadPublishedJWKS(r.Context())
+	if !i.allowPublicRequest(w) {
+		return
+	}
+	snap, err := i.loadPublicSnapshot(r.Context())
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if !hasActive {
+	if !snap.hasActive || len(snap.jwksJSON) == 0 {
 		http.NotFound(w, r)
 		return
 	}
-	writePublicJSON(w, doc)
+	writePublicJSONBytes(w, snap.jwksJSON)
 }
 
-func writePublicJSON(w http.ResponseWriter, v any) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+func (i *Issuer) allowPublicRequest(w http.ResponseWriter) bool {
+	if !i.limiter.allow(i.now().UTC()) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return false
 	}
+	return true
+}
+
+func (i *Issuer) invalidatePublicCache() {
+	i.cacheMu.Lock()
+	i.cacheGen++
+	i.publicCache = publicCacheSnapshot{}
+	i.cacheMu.Unlock()
+}
+
+func (i *Issuer) loadPublicSnapshot(ctx context.Context) (publicCacheSnapshot, error) {
+	now := i.now().UTC()
+	i.cacheMu.Lock()
+	if i.publicCache.valid && now.Before(i.publicCache.expiresAt) {
+		snap := i.publicCache
+		i.cacheMu.Unlock()
+		return snap, nil
+	}
+	gen := i.cacheGen
+	i.cacheMu.Unlock()
+
+	doc, hasActive, err := i.loadPublishedJWKS(ctx)
+	if err != nil {
+		return publicCacheSnapshot{}, err
+	}
+	snap := publicCacheSnapshot{
+		valid:     true,
+		expiresAt: now.Add(publicCacheTTL),
+		hasActive: hasActive,
+	}
+	if hasActive {
+		jwksJSON, err := json.Marshal(doc)
+		if err != nil {
+			return publicCacheSnapshot{}, err
+		}
+		snap.jwksJSON = jwksJSON
+		if i.validateIssuerURL() == nil {
+			discJSON, err := json.Marshal(DiscoveryDocument{
+				Issuer:                           i.issuerURL,
+				JWKSURI:                          i.jwksURL,
+				IDTokenSigningAlgValuesSupported: []string{algRS256},
+				ResponseTypesSupported:           []string{"id_token"},
+				SubjectTypesSupported:            []string{"public"},
+			})
+			if err != nil {
+				return publicCacheSnapshot{}, err
+			}
+			snap.discJSON = discJSON
+		}
+	}
+
+	i.cacheMu.Lock()
+	if i.cacheGen == gen {
+		i.publicCache = snap
+	}
+	i.cacheMu.Unlock()
+	return snap, nil
+}
+
+func writePublicJSONBytes(w http.ResponseWriter, b []byte) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", publicCacheControl)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(b)
-}
-
-func (i *Issuer) hasActiveKey(ctx context.Context) (bool, error) {
-	var exists bool
-	err := i.db.QueryRow(ctx, `SELECT exists(SELECT 1 FROM oidc_signing_keys WHERE state='active')`).Scan(&exists)
-	return exists, err
 }
 
 func (i *Issuer) loadPublishedJWKS(ctx context.Context) (JWKS, bool, error) {
@@ -540,12 +643,11 @@ func (i *Issuer) ensureSigningKey(ctx context.Context) (*signingKey, error) {
 	if i.active != nil {
 		return i.active, nil
 	}
-	sk, err := i.loadActiveSigningKey(ctx)
-	if err == nil {
+	if sk, err := i.loadActiveSigningKey(ctx); err == nil {
 		i.active = sk
+		i.invalidatePublicCache()
 		return sk, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 
@@ -560,11 +662,12 @@ func (i *Issuer) ensureSigningKey(ctx context.Context) (*signingKey, error) {
 		candidate.meta.Kid, candidate.meta.Alg, jwkBytes, sealed.Ciphertext, sealed.WrappedDEK, now); err != nil {
 		return nil, fmt.Errorf("持久化 OIDC 签名密钥：%w", err)
 	}
-	sk, err = i.loadActiveSigningKey(ctx)
+	sk, err := i.loadActiveSigningKey(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("读取 OIDC 签名密钥：%w", err)
 	}
 	i.active = sk
+	i.invalidatePublicCache()
 	return sk, nil
 }
 

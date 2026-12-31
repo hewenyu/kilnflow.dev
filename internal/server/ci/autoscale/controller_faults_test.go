@@ -637,3 +637,114 @@ func TestController_ReconcilePassCacheInvalidatedOnProviderRevisionChange(t *tes
 		t.Fatalf("新实例必须使用新 cluster_tag=tag-new，实际 %+v", created)
 	}
 }
+
+type failingOrphanProvider struct {
+	cloud.Provider
+	diskProv      cloud.CacheDiskProvider
+	failListInst  error
+	failDelInst   error
+	failListDisks error
+	failDelDisk   error
+}
+
+func (p *failingOrphanProvider) ListInstances(ctx context.Context, filter cloud.ListFilter) ([]cloud.RemoteInstance, error) {
+	if p.failListInst != nil {
+		return nil, p.failListInst
+	}
+	return p.Provider.ListInstances(ctx, filter)
+}
+
+func (p *failingOrphanProvider) DeleteInstance(ctx context.Context, spec cloud.DeleteSpec) error {
+	if p.failDelInst != nil {
+		return p.failDelInst
+	}
+	return p.Provider.DeleteInstance(ctx, spec)
+}
+
+func (p *failingOrphanProvider) ListDisks(ctx context.Context, filter cloud.ListFilter) ([]cloud.RemoteDisk, error) {
+	if p.failListDisks != nil {
+		return nil, p.failListDisks
+	}
+	return p.diskProv.ListDisks(ctx, filter)
+}
+
+func (p *failingOrphanProvider) DeleteDisk(ctx context.Context, spec cloud.DeleteDiskSpec) error {
+	if p.failDelDisk != nil {
+		return p.failDelDisk
+	}
+	return p.diskProv.DeleteDisk(ctx, spec)
+}
+
+func TestController_OrphanReconciliationFailureDoesNotAdvanceSchedule(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	h.addProvider("gcp-orphan-err", true, 5)
+	baseDrv := fakecloud.NewDriver(cloud.KindGCP)
+	baseProv := baseDrv.Provider()
+	old := h.Now().Add(-10 * time.Minute)
+	baseProv.SeedInstance(cloud.RemoteInstance{
+		Name: "vm-orphan-err", Zone: "us-central1-a", CreatedAt: old,
+	})
+	baseProv.SeedDisk(cloud.RemoteDisk{
+		Name: "kiln-cache-orphan-err", Zone: "us-central1-a", CreatedAt: old,
+	})
+
+	fp := &failingOrphanProvider{Provider: baseProv, diskProv: baseProv}
+	hookDrv := &hookCloudDriver{
+		base: baseDrv,
+		onOpen: func(_ []byte, _ cloud.Provider) cloud.Provider {
+			return fp
+		},
+	}
+	h.ctrl.registry = cloud.NewRegistry(hookDrv)
+
+	h.Advance(6 * time.Minute)
+	if !h.ctrl.orphanDue() {
+		t.Fatal("推进时钟后应到达孤儿对账周期")
+	}
+
+	// 1. openProvider 失败：报错且不推进周期。
+	baseDrv.SetFailOpen(errors.New("open failed"))
+	if err := h.ctrl.ReconcileOnce(ctx); err == nil {
+		t.Fatal("openProvider 失败时 ReconcileOnce 应返回错误")
+	}
+	if !h.ctrl.orphanDue() {
+		t.Fatal("openProvider 失败后不应推进孤儿对账周期")
+	}
+	baseDrv.SetFailOpen(nil)
+
+	// 2. DeleteInstance 与 DeleteDisk 同时失败：聚合两个错误且不推进周期。
+	fp.failDelInst = errors.New("delete instance boom")
+	fp.failDelDisk = errors.New("delete disk boom")
+	err := h.ctrl.ReconcileOrphansOnce(ctx)
+	if err == nil || !errors.Is(err, fp.failDelInst) || !errors.Is(err, fp.failDelDisk) {
+		t.Fatalf("应聚合实例和磁盘删除错误，实际 %v", err)
+	}
+	if !h.ctrl.orphanDue() {
+		t.Fatal("ReconcileOrphansOnce 失败后不应推进孤儿对账周期")
+	}
+
+	// 3. ListInstances 失败：报错且不推进周期。
+	fp.failDelInst, fp.failDelDisk = nil, nil
+	fp.failListInst = errors.New("list instances boom")
+	if err := h.ctrl.ReconcileOnce(ctx); !errors.Is(err, fp.failListInst) {
+		t.Fatalf("ListInstances 失败应返回原错误，实际 %v", err)
+	}
+	if !h.ctrl.orphanDue() {
+		t.Fatal("ListInstances 失败后不应推进孤儿对账周期")
+	}
+
+	// 4. 故障恢复后无需等待下一周期，立即重试清理并推进周期。
+	fp.failListInst = nil
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("恢复后 ReconcileOnce 失败：%v", err)
+	}
+	if h.ctrl.orphanDue() {
+		t.Fatal("孤儿对账成功后应推进周期")
+	}
+	if len(baseProv.Instances()) != 0 || len(baseProv.Disks()) != 0 {
+		t.Fatalf("孤儿实例与磁盘应全部清理：inst=%+v disks=%+v", baseProv.Instances(), baseProv.Disks())
+	}
+}

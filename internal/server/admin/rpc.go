@@ -24,11 +24,20 @@ type rpcAPI struct{ s *Service }
 
 var _ apiv1connect.AdminServiceHandler = (*rpcAPI)(nil)
 
-// NewHandler 返回 AdminService 的路由前缀和 handler；每个请求都要携带 admin token（keys 校验）。
-// 内部错误由 errorInterceptor 记录日志并转换为 CodeInternal；它在最外层，认证时读取数据库失败也会被记录。
+// NewHandler 返回 AdminService 的路由前缀和 handler；解码请求体前通过 RequestGate 校验 admin token，
+// 通过后再进入 errorInterceptor 与 authInterceptor 解析操作者身份。
 func NewHandler(svc *Service, keys *auth.Keys, opts ...connect.HandlerOption) (string, http.Handler) {
-	opts = append(opts, connect.WithInterceptors(errorInterceptor(svc.log), &authInterceptor{svc: svc, keys: keys}))
-	return apiv1connect.NewAdminServiceHandler(&rpcAPI{s: svc}, opts...)
+	gate := connect.WithRequestGate(func(ctx context.Context, _ connect.Spec, _ connect.Peer, h http.Header) (context.Context, error) {
+		if err := keys.CheckAdmin(h); err != nil {
+			return nil, connect.NewError(connect.CodeUnauthenticated, err)
+		}
+		return ctx, nil
+	})
+	allOpts := make([]connect.HandlerOption, 0, len(opts)+2)
+	allOpts = append(allOpts, gate)
+	allOpts = append(allOpts, opts...)
+	allOpts = append(allOpts, connect.WithInterceptors(errorInterceptor(svc.log), &authInterceptor{svc: svc, keys: keys}))
+	return apiv1connect.NewAdminServiceHandler(&rpcAPI{s: svc}, allOpts...)
 }
 
 // authInterceptor 校验每个 AdminService 请求的 admin token，并把操作者放进 ctx（rpcActor 读取）。
