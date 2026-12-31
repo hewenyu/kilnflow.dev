@@ -221,11 +221,6 @@ func templateActiveCacheDisksDeleteError(name string, count int) error {
 		fmt.Errorf("模板 %s 仍有 %d 块未释放缓存数据盘，请先执行 kiln cloud disk list --template %s 查看并通过 kiln cloud disk delete <盘名> 清理后再删除", name, count, name))
 }
 
-func templateUnbilledDeleteError(name string, count int) error {
-	return connect.NewError(connect.CodeFailedPrecondition,
-		fmt.Errorf("模板 %s 仍有 %d 条未结算的弹性实例记录，请等待月度账本结算后再删除", name, count))
-}
-
 func templateActiveProviderChangeError(name string, count int) error {
 	return connect.NewError(connect.CodeFailedPrecondition,
 		fmt.Errorf("模板 %s 仍有 %d 台活跃弹性实例，存在活跃实例时禁止切换所属云账号，请先将模板切换为 off 并等待或手动终止后再修改", name, count))
@@ -610,7 +605,7 @@ func (s *Service) SetCloudTemplateScaleMode(ctx context.Context, id int64, name 
 	return &detail, nil
 }
 
-// DeleteCloudTemplate 在事务行锁下校验无活跃实例、未释放缓存盘与未结算记录后删除弹性模板。
+// DeleteCloudTemplate 在事务行锁下校验无活跃实例与未释放缓存盘（并先结算未入账终态记录）后删除弹性模板。
 func (s *Service) DeleteCloudTemplate(ctx context.Context, id int64, name string, actor string) (*CloudTemplateDetail, error) {
 	target, err := s.resolveTemplate(ctx, id, name)
 	if err != nil {
@@ -627,9 +622,6 @@ func (s *Service) DeleteCloudTemplate(ctx context.Context, id int64, name string
 		}
 		if derr, ok := errors.AsType[*autoscale.ActiveCacheDisksError](err); ok {
 			return nil, templateActiveCacheDisksDeleteError(target.Name, derr.Count)
-		}
-		if uerr, ok := errors.AsType[*autoscale.UnbilledInstancesError](err); ok {
-			return nil, templateUnbilledDeleteError(target.Name, uerr.Count)
 		}
 		if errors.Is(err, autoscale.ErrNotFound) {
 			return nil, notFound("模板 #%d 不存在", target.ID)

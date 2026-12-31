@@ -552,16 +552,6 @@
       "cli_help_tokens": ["cloud enable", "cloud disable"]
     },
     {
-      "id": "autoscale.replay",
-      "domain": "autoscale",
-      "description": "基于历史常规任务离线回放对比各快速空闲回收参数的成本与延迟",
-      "cli_only": true,
-      "web_routes": [],
-      "rpcs": ["ReplayAutoscale"],
-      "cli": ["cloud replay"],
-      "cli_help_tokens": ["cloud replay [--days 14] [--idle 30,60,180]"]
-    },
-    {
       "id": "autoscale.providers.read",
       "domain": "autoscale",
       "description": "列出全部云账号或查看单个云账号脱敏详情",
@@ -706,16 +696,6 @@
       "rpcs": ["RotateCloudOIDCKey"],
       "cli": ["cloud oidc rotate"],
       "cli_help_tokens": ["cloud oidc rotate"]
-    },
-    {
-      "id": "autoscale.gcp.import",
-      "domain": "autoscale",
-      "description": "从本机 gcloud 只读发现配置、校验前置条件并以无密钥 WIF 或显式密钥模式幂等导入 GCP 云账号",
-      "cli_only": true,
-      "web_routes": [],
-      "rpcs": ["GetCloudOIDCInfo", "ListCloudProviders", "CreateCloudProvider", "UpdateCloudProvider", "TestCloudProvider"],
-      "cli": ["cloud gcp import"],
-      "cli_help_tokens": ["cloud gcp import --from-gcloud"]
     }
   ],
   "cli_exempt_routes": [

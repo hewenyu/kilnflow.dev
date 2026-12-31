@@ -264,52 +264,7 @@ func TestCloudCLICostModelAndUsageBreakdown(t *testing.T) {
 	}
 }
 
-func seedReplayFixtureForCLI(t *testing.T, e *cloudTestEnv) {
-	t.Helper()
-	const creds = `{"type":"service_account","client_email":"rep@p.iam.gserviceaccount.com","private_key":"k"}`
-	e.fakeCloud.SetCredentialsHint("rep@p.iam.gserviceaccount.com (key:r1)")
-	if r := runApp(t, e.configPath, creds, "cloud", "provider", "create", "--name", "gcp-rep", "--project-id", "proj-rep"); r.code != exitOK {
-		t.Fatalf("create provider 失败：%s", r.stderr)
-	}
-	if r := runApp(t, e.configPath, "",
-		"cloud", "template", "create",
-		"--provider", "gcp-rep", "--name", "linux-rep",
-		"--platforms", "linux/amd64", "--executors", "host",
-		"--cpu", "4", "--memory-gib", "8", "--hourly-cost-usd", "0.10",
-		"--scale-mode", "auto", "--max-instances", "4",
-		"--machine-type", "e2-standard-4", "--image", "projects/p/global/images/linux",
-		"--zones", "us-central1-a",
-	); r.code != exitOK {
-		t.Fatalf("create template 失败：%s", r.stderr)
-	}
-	now := time.Now().UTC().Truncate(time.Second)
-	var repoID, runID, jobID, runnerID int64
-	if err := e.db.QueryRow(t.Context(), `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url, default_branch, active)
-		VALUES (951, 1, 1, 'acme', 'rep-cli', 'https://example.invalid/acme/rep-cli.git', 'main', true) RETURNING id`).Scan(&repoID); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.db.QueryRow(t.Context(), `INSERT INTO runners (name, public_key, state) VALUES ('cli-replay-runner', '\x01', 'active') RETURNING id`).Scan(&runnerID); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.db.QueryRow(t.Context(), `INSERT INTO runs (repo_id, workflow, event, ref, sha, state, source, dedupe_key, created_at)
-		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'deadbeef', 'succeeded', 'webhook', 'cli-replay-r1', $2) RETURNING id`,
-		repoID, now.Add(-time.Hour)).Scan(&runID); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.db.QueryRow(t.Context(), `INSERT INTO jobs
-		(run_id, rerun, job_key, job_name, display_name, kind, platform, executor_kind, spec, state, created_at, queued_at)
-		VALUES ($1, 0, 'test', 'test', 'test', 'normal', 'linux/amd64', 'host',
-		        '{"cpu":2,"memory_bytes":2147483648,"steps":[{"run":"go test"}]}'::jsonb, 'succeeded', $2, $2)
-		RETURNING id`, runID, now.Add(-time.Hour)).Scan(&jobID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.db.Exec(t.Context(), `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id, outcome, started_at, finished_at)
-		VALUES ($1, 1, $2, 'cli-replay-a1', 'succeeded', $3, $4)`, jobID, runnerID, now.Add(-time.Hour), now.Add(-time.Hour+90*time.Second)); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestCloudStatusAndReplayEndToEnd(t *testing.T) {
+func TestCloudStatusAndRemovedSubcommandsEndToEnd(t *testing.T) {
 	e := newCloudTestEnv(t)
 
 	// status 文本与 --json 不再输出扩容策略
@@ -322,46 +277,12 @@ func TestCloudStatusAndReplayEndToEnd(t *testing.T) {
 		t.Fatalf("cloud status --json 不应包含 policy：code=%d out=%q err=%q", stJSON.code, stJSON.stdout, stJSON.stderr)
 	}
 
-	// cloud policy 子命令已移除，返回用法错误
-	badSub := runApp(t, e.configPath, "", "cloud", "policy")
-	if badSub.code != exitUsage {
-		t.Fatalf("已移除的 cloud policy 应返回 usage 错误：code=%d err=%q", badSub.code, badSub.stderr)
-	}
-
-	seedReplayFixtureForCLI(t, e)
-
-	repTxt := runApp(t, e.configPath, "", "cloud", "replay", "--days", "7", "--idle", "30,60")
-	if repTxt.code != exitOK || !strings.Contains(repTxt.stdout, "回放窗口：") ||
-		!strings.Contains(repTxt.stdout, "30s") || !strings.Contains(repTxt.stdout, "60s") ||
-		!strings.Contains(repTxt.stdout, "排队 P50/P95") || !strings.Contains(repTxt.stdout, "整批 P50/P95") ||
-		!strings.Contains(repTxt.stdout, "未覆盖") || !strings.Contains(repTxt.stdout, "摘要") {
-		t.Fatalf("cloud replay 文本输出异常：code=%d out=%q err=%q", repTxt.code, repTxt.stdout, repTxt.stderr)
-	}
-
-	type replayResp struct {
-		OK        bool                    `json:"ok"`
-		JobsCount int32                   `json:"jobs_count"`
-		RunsCount int32                   `json:"runs_count"`
-		Results   []cloudReplayResultJSON `json:"results"`
-	}
-	repJSON := runApp(t, e.configPath, "", "cloud", "replay", "--days", "7", "--idle", "30,60", "--json")
-	if repJSON.code != exitOK {
-		t.Fatalf("cloud replay --json 失败：code=%d out=%q err=%q", repJSON.code, repJSON.stdout, repJSON.stderr)
-	}
-	rr := decodeJSON[replayResp](t, repJSON.stdout)
-	if !rr.OK || rr.JobsCount != 1 || rr.RunsCount != 1 || len(rr.Results) != 2 {
-		t.Fatalf("cloud replay --json 结构不符：%+v", rr)
-	}
-	for _, item := range rr.Results {
-		if item.UncoveredJobs != 0 || item.BatchCompletionP50Sec <= 0 || item.DecisionSummary == "" {
-			t.Fatalf("cloud replay --json 缺少观测字段：%+v", item)
+	// 已移除的 cloud policy / replay / gcp 子命令返回用法错误
+	for _, sub := range []string{"policy", "replay", "gcp"} {
+		badSub := runApp(t, e.configPath, "", "cloud", sub)
+		if badSub.code != exitUsage {
+			t.Fatalf("已移除的 cloud %s 应返回 usage 错误：code=%d err=%q", sub, badSub.code, badSub.stderr)
 		}
-	}
-
-	// 非法 --idle 参数返回用法错误
-	badIdle := runApp(t, e.configPath, "", "cloud", "replay", "--idle", "-10")
-	if badIdle.code != exitUsage {
-		t.Fatalf("负数 --idle 应返回 usage 错误：code=%d err=%q", badIdle.code, badIdle.stderr)
 	}
 }
 

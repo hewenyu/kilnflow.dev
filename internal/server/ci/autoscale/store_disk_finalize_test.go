@@ -546,15 +546,9 @@ func TestStoreDeleteGuardsUnbilledAndPriority(t *testing.T) {
 		t.Fatalf("非终态盘应优先于未结算实例拦截删账号，实际 %v", derr)
 	}
 
-	// 3. 删除缓存盘后仅剩 2 条未结算终态实例：Delete* 拦截 UnbilledInstancesError(2)，Update*Guarded 仍放行。
+	// 3. 删除缓存盘后仅剩 2 条未结算终态实例：Update*Guarded 放行，DeleteProviderGuarded 直接在事务内先结算再删除。
 	if err := s.MarkCacheDiskDeleted(ctx, diskID, "cleaned", time.Now().UTC()); err != nil {
 		t.Fatal(err)
-	}
-	if uerr, ok := errors.AsType[*UnbilledInstancesError](s.DeleteTemplateGuarded(ctx, tpl.ID)); !ok || !errors.Is(uerr, ErrUnbilledInstances) || uerr.Count != 2 {
-		t.Fatalf("未结算实例应拦截删模板并返回 Count=2，实际 %v", uerr)
-	}
-	if uerr, ok := errors.AsType[*UnbilledInstancesError](s.DeleteProviderGuarded(ctx, p.ID)); !ok || !errors.Is(uerr, ErrUnbilledInstances) || uerr.Count != 2 {
-		t.Fatalf("未结算实例应拦截删账号并返回 Count=2，实际 %v", uerr)
 	}
 	if _, err := s.UpdateProviderGuarded(ctx, p.ID, ProviderInput{
 		Name: p.Name, Kind: p.Kind, Enabled: true, MaxInstances: 5,
@@ -563,19 +557,14 @@ func TestStoreDeleteGuardsUnbilledAndPriority(t *testing.T) {
 		t.Fatalf("存在未结算终态实例时 UpdateProviderGuarded(forbidActive=true) 应放行，实际 %v", err)
 	}
 
-	// 4. 全部结算后放行删除。
-	for _, id := range []int64{instDone.ID, instAct.ID} {
-		if _, err := s.RecordMonthlyUsage(ctx, UsageReportInput{
-			InstanceID: id, Month: time.Now().UTC().Format("2006-01"),
-			ProviderKind: p.Kind, ProviderName: p.Name, TemplateName: tpl.Name,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := s.DeleteTemplateGuarded(ctx, tpl.ID); err != nil {
-		t.Fatalf("结算后删除模板应成功，实际 %v", err)
-	}
 	if err := s.DeleteProviderGuarded(ctx, p.ID); err != nil {
-		t.Fatalf("结算后删除云账号应成功，实际 %v", err)
+		t.Fatalf("仅剩未结算终态实例时 DeleteProviderGuarded 应自动结算并删除，实际 %v", err)
+	}
+	usage, err := s.ListMonthlyUsage(ctx, time.Now().UTC().Format("2006-01"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(usage) != 1 || usage[0].Launches != 2 || usage[0].Failures != 1 {
+		t.Fatalf("删云账号事务应自动结算 2 条未入账终态实例（含 1 条 failed），实际 %+v", usage)
 	}
 }

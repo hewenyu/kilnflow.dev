@@ -222,47 +222,6 @@ func (a *rpcAPI) SetAutoscaleGlobal(ctx context.Context, req *connect.Request[ap
 	return connect.NewResponse(&apiv1.SetAutoscaleGlobalResponse{GlobalEnabled: enabled}), nil
 }
 
-func (a *rpcAPI) ReplayAutoscale(ctx context.Context, req *connect.Request[apiv1.ReplayAutoscaleRequest]) (*connect.Response[apiv1.ReplayAutoscaleResponse], error) {
-	idles := make([]int, 0, len(req.Msg.FastIdleSeconds))
-	for _, sec := range req.Msg.FastIdleSeconds {
-		idles = append(idles, int(sec))
-	}
-	report, err := a.s.ReplayAutoscale(ctx, ReplayAutoscaleParams{
-		Days:            int(req.Msg.Days),
-		FastIdleSeconds: idles,
-	})
-	if err != nil {
-		return nil, err
-	}
-	results := make([]*apiv1.ReplayAutoscaleScenarioResult, 0, len(report.Results))
-	for _, r := range report.Results {
-		results = append(results, &apiv1.ReplayAutoscaleScenarioResult{
-			FastIdleSeconds:       clampInt32(r.FastIdleSeconds),
-			JobsTotal:             clampInt32(r.JobsTotal),
-			Launches:              clampInt32(r.Launches),
-			TotalVmSeconds:        r.TotalVMSeconds,
-			ExecSeconds:           r.ExecSeconds,
-			UtilizationPct:        r.UtilizationPct,
-			EstimatedCostUsd:      r.EstimatedCostUSD,
-			QueueWaitP50Sec:       r.QueueWaitP50Sec,
-			QueueWaitP95Sec:       r.QueueWaitP95Sec,
-			CompletionP50Sec:      r.CompletionP50Sec,
-			CompletionP95Sec:      r.CompletionP95Sec,
-			UncoveredJobs:         clampInt32(r.UncoveredJobs),
-			BatchCompletionP50Sec: r.BatchCompletionP50Sec,
-			BatchCompletionP95Sec: r.BatchCompletionP95Sec,
-			DecisionSummary:       r.DecisionSummary,
-		})
-	}
-	return connect.NewResponse(&apiv1.ReplayAutoscaleResponse{
-		WindowStart: report.WindowStart.Unix(),
-		WindowEnd:   report.WindowEnd.Unix(),
-		JobsCount:   clampInt32(report.JobsCount),
-		RunsCount:   clampInt32(report.RunsCount),
-		Results:     results,
-	}), nil
-}
-
 func (a *rpcAPI) ListCloudProviders(ctx context.Context, _ *connect.Request[apiv1.ListCloudProvidersRequest]) (*connect.Response[apiv1.ListCloudProvidersResponse], error) {
 	list, err := a.s.ListCloudProviders(ctx)
 	if err != nil {

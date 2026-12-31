@@ -21,11 +21,11 @@
   2. **1 对 1 匹配在途机**：对按紧迫度选出的未满足任务，先核验并发配额，再 1 对 1 匹配未分配的 `creating`/`booting` 在途机（已被 Spot 抢占过且存在可用按需模板的任务跳过 Spot 在途机；多台在途机可承接时按预计剩余启动时间最短、出单优先级与 ID 择优）。
   3. **全成本选型直接开机**：仍未满足的任务从可用模板中选全成本最低者，**直接开机 1 台并行执行**，仅受 `scale_mode`、可选 `queue_grace_seconds`（无倍率）、冷却期及模板/账号/全局 `max_instances` 硬上限限制。
 * **配额受限紧迫度与防饥饿**：同优先级下，等待达饥饿阈值 `max(2*maxQueueGrace, 10m)` 的任务排在未饥饿任务前按创建时间保序；未饥饿任务按 `gapMissing` 优先 → **`HasDownstream` 优先**（在活跃 run 当前 rerun 中被 `waiting` 任务经 `jobs.needs` 依赖的前置任务）→ 可用模板数最少（MRV）→ 资源需求更大（`CPU DESC`、`Memory DESC`）→ 创建时间与 ID 排序，确保配额受限时先释放关键路径下游与稀缺平台任务；ARM64 与 AMD64 各自按模板 `max_instances` 计数并共享账号/全局上限。
-* **默认标称套餐匹配**：所有弹性模板均为单机单任务并默认启用标称套餐匹配，规划、在途、在线接单与离线回放统一经 `store.RunnerCapacity.MatchCapacity` 判定：
+* **默认标称套餐匹配**：所有弹性模板均为单机单任务并默认启用标称套餐匹配，规划、在途与在线接单统一经 `store.RunnerCapacity.MatchCapacity` 判定：
   * 非严格请求（`resources.strict: false`，默认）在弹性机实测物理容量通过护栏（CPU 不少于标称、内存不少于标称 75%，防小机错配冒充大档；显式缩容的 cgroup/Docker 上限仍生效）时按模板标称规格（如 2C4G/4C8G/8C16G）匹配；超出标称自动升档。
   * 严格请求（`resources.strict: true`）与常驻机跳过标称、按实测/保守可用容量逐字节匹配；`templateRunner` 与 `loadRunnerSnapshots` 兜底同步扣除典型 OS/固件预留 `min(512MiB, mem/16)` 作为规划基线，确保严格请求在四条路径一致升档不空转。
   * Dashboard 与 CLI 区分展示模板标称规格、严格模式规划可调度内存与在线实例实测容量。
-* **分层历史耗时、全成本选型与 Spot 抢占回退**：`attempts` 持久化 `runner_cpu` 与 `machine_type`（C10 清理后保留机型画像）；控制器与回放引擎按四级确定性兜底估算任务耗时：`(repo_id, workflow, job_name, platform, machine_spec)`（样本 ≥ 3 取 P50）→ `(repo_id, workflow, job_name, platform)` → `(repo_id, platform)` → `120s` 兜底，模板启动耗时取近 20 条 P50（兜底 `60s`）。单任务全成本综合算力、OS 授权、系统盘、公网 IP、冷缓存盘准备与 12h 存盘增量及 `cloud_zone_health` 近 24h Spot 抢占重试成本，同成本按剩余 CPU/内存、优先级与 ID 确定性择优。当任务已有 `infra.preempted` 历史重试（`PreemptedCount >= 1`）且存在可用非 Spot 按需模板时，跳过 Spot 模板与 Spot 在途机自动回退按需（无可用按需模板时仍允许 Spot 兜底）。
+* **全成本选型与 Spot 抢占回退**：模板启动耗时取近 20 条 P50（兜底 `60s`），任务执行估算采用固定默认值 `120s`。单任务全成本综合算力、OS 授权、系统盘、公网 IP、冷缓存盘准备与 12h 存盘增量及 `cloud_zone_health` 近 24h Spot 抢占重试成本，同成本按剩余 CPU/内存、优先级与 ID 确定性择优。当任务已有 `infra.preempted` 历史重试（`PreemptedCount >= 1`）且存在可用非 Spot 按需模板时，跳过 Spot 模板与 Spot 在途机自动回退按需（无可用按需模板时仍允许 Spot 兜底）。
 
 
 ---
@@ -33,8 +33,7 @@
 ## 2. 拆项成本核算与有效率
 
 * **模板计费参数**：模板配置 `hourly_cost_usd`、`os_license_per_vcpu_hourly_usd`、`disk_gb_monthly_usd`、`ephemeral_ip_hourly_usd` 与 `min_billing_seconds`（默认 `60s`）。
-* **单价冻结与月度结算**：实例与缓存盘在写入意图行时冻结单价；终态结算按算力、授权、磁盘与公网 IP 拆项累计写入 `cloud_usage_monthly`，并统计 `exec_seconds` 有效执行率。
-* **离线历史负载回放**：`LoadReplayWorkload` 只读加载指定窗口（`days` 默认 14，范围 `1..90`）内的已完成常规任务（含 `machine_type`）与当前算力/热盘/可用区健康度快照，`SimulateReplay` 复用同一 `Plan` 与拆项成本公式按离散事件模拟各 `fast_idle_seconds` 档位（默认 `[30, 60, 180]`，上限 36），经 `ReplayAutoscale` RPC 与 `kiln cloud replay` 输出开机次数、未覆盖任务数、总开机时长、有效率、估算费用、排队/单任务/整批完成 P50/P95 及摘要。
+* **单价冻结与月度结算**：实例与缓存盘在写入意图行时冻结单价；终态结算按算力、授权、磁盘与公网 IP 拆项累计写入 `cloud_usage_monthly`，并统计 `exec_seconds` 有效执行率；删除模板或云账号前在同事务内先结算未入账终态记录，不因异步账本滞后阻塞清理。
 
 
 ---

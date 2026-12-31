@@ -46,13 +46,11 @@ func TestPlanDirectParallelLaunchesAndInFlightMatching(t *testing.T) {
 				PendingJobs: []PendingJob{
 					{
 						ID: 1, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
-						EstimatedDuration: 180 * time.Second,
-						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+						Req: testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
 					},
 					{
 						ID: 2, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
-						EstimatedDuration: 30 * time.Second,
-						Req:               testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
+						Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4),
 					},
 				},
 			},
@@ -84,8 +82,7 @@ func TestPlanDirectParallelLaunchesAndInFlightMatching(t *testing.T) {
 				}(),
 				PendingJobs: []PendingJob{{
 					ID: 10, RepoID: 1, RunID: 1, Priority: 1, QueuedAt: now,
-					EstimatedDuration: 30 * time.Second,
-					Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+					Req: testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
 				}},
 			},
 			check: func(t *testing.T, out PlanOutput) {
@@ -197,8 +194,7 @@ func TestPlanDirectParallelLaunchesAndInFlightMatching(t *testing.T) {
 				}},
 				PendingJobs: []PendingJob{{
 					ID: 1, RepoID: 1, RunID: 10, Priority: 1, QueuedAt: now,
-					EstimatedDuration: 300 * time.Second,
-					Req:               testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
+					Req: testReq("linux/amd64", workflow.ExecutorOCI, 4, 8),
 				}},
 			},
 			check: func(t *testing.T, out PlanOutput) {

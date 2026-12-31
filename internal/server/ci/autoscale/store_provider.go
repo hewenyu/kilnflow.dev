@@ -127,31 +127,6 @@ func guardNoActiveProviderResources(ctx context.Context, q store.Querier, provid
 	return nil
 }
 
-func guardProviderDeleteResources(ctx context.Context, q store.Querier, providerID int64) error {
-	var activeInst, unbilledInst int
-	if err := q.QueryRow(ctx, `SELECT
-		count(*) FILTER (WHERE state IN (`+activeInstanceStatesSQL+`)),
-		count(*) FILTER (WHERE state IN (`+terminalInstanceStatesSQL+`) AND billed_reported=false)
-		FROM cloud_instances WHERE provider_id=$1`, providerID).Scan(&activeInst, &unbilledInst); err != nil {
-		return err
-	}
-	if activeInst > 0 {
-		return &ActiveInstancesError{Count: activeInst}
-	}
-	var activeDisks int
-	if err := q.QueryRow(ctx, `SELECT count(*) FROM cloud_cache_disks
-		WHERE provider_id=$1 AND state IN (`+activeCacheDiskStatesSQL+`)`, providerID).Scan(&activeDisks); err != nil {
-		return err
-	}
-	if activeDisks > 0 {
-		return &ActiveCacheDisksError{Count: activeDisks}
-	}
-	if unbilledInst > 0 {
-		return &UnbilledInstancesError{Count: unbilledInst}
-	}
-	return nil
-}
-
 // CheckNoActiveProviderResources 检查云账号是否存在活跃实例或非终态缓存盘，用于管理面探活前快速拒绝。
 func (s *Store) CheckNoActiveProviderResources(ctx context.Context, providerID int64) error {
 	return guardNoActiveProviderResources(ctx, s.runner(), providerID)
@@ -229,7 +204,7 @@ func (s *Store) updateProviderOn(ctx context.Context, q store.Querier, id int64,
 		id, in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, sealed.Ciphertext, sealed.WrappedDEK, hint))
 }
 
-// DeleteProviderGuarded 在单事务行锁下校验无活跃实例、非终态缓存盘及未结算终态实例后删除云账号。
+// DeleteProviderGuarded 在单事务行锁下校验无活跃实例与非终态缓存盘、先结算未入账终态记录后删除云账号。
 func (s *Store) DeleteProviderGuarded(ctx context.Context, id int64) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		var lockedID int64
@@ -238,7 +213,10 @@ func (s *Store) DeleteProviderGuarded(ctx context.Context, id int64) error {
 		} else if err != nil {
 			return err
 		}
-		if err := guardProviderDeleteResources(ctx, tx, id); err != nil {
+		if err := guardNoActiveProviderResources(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := s.settleUnbilledResourcesOn(ctx, tx, true, id); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `DELETE FROM cloud_providers WHERE id=$1`, id)

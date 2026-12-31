@@ -113,31 +113,6 @@ func guardNoActiveTemplateResources(ctx context.Context, q store.Querier, templa
 	return nil
 }
 
-func guardTemplateDeleteResources(ctx context.Context, q store.Querier, templateID int64) error {
-	var activeInst, unbilledInst int
-	if err := q.QueryRow(ctx, `SELECT
-		count(*) FILTER (WHERE state IN (`+activeInstanceStatesSQL+`)),
-		count(*) FILTER (WHERE state IN (`+terminalInstanceStatesSQL+`) AND billed_reported=false)
-		FROM cloud_instances WHERE template_id=$1`, templateID).Scan(&activeInst, &unbilledInst); err != nil {
-		return err
-	}
-	if activeInst > 0 {
-		return &ActiveInstancesError{Count: activeInst}
-	}
-	var activeDisks int
-	if err := q.QueryRow(ctx, `SELECT count(*) FROM cloud_cache_disks
-		WHERE template_id=$1 AND state IN (`+activeCacheDiskStatesSQL+`)`, templateID).Scan(&activeDisks); err != nil {
-		return err
-	}
-	if activeDisks > 0 {
-		return &ActiveCacheDisksError{Count: activeDisks}
-	}
-	if unbilledInst > 0 {
-		return &UnbilledInstancesError{Count: unbilledInst}
-	}
-	return nil
-}
-
 // CreateTemplate 创建弹性规格模板。
 func (s *Store) CreateTemplate(ctx context.Context, in TemplateInput) (*CloudTemplate, error) {
 	in, err := normalizeTemplateInput(in)
@@ -248,7 +223,7 @@ func (s *Store) updateTemplateOn(ctx context.Context, q store.Querier, id int64,
 		in.CacheDiskEnabled, in.CacheDiskSizeGB, in.ProviderConfig))
 }
 
-// DeleteTemplateGuarded 在单事务行锁下校验无活跃实例、非终态缓存盘及未结算终态实例后删除模板。
+// DeleteTemplateGuarded 在单事务行锁下校验无活跃实例与非终态缓存盘、先结算未入账终态记录后删除模板。
 func (s *Store) DeleteTemplateGuarded(ctx context.Context, id int64) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		var lockedID int64
@@ -257,7 +232,10 @@ func (s *Store) DeleteTemplateGuarded(ctx context.Context, id int64) error {
 		} else if err != nil {
 			return err
 		}
-		if err := guardTemplateDeleteResources(ctx, tx, id); err != nil {
+		if err := guardNoActiveTemplateResources(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := s.settleUnbilledResourcesOn(ctx, tx, false, id); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `DELETE FROM cloud_templates WHERE id=$1`, id)

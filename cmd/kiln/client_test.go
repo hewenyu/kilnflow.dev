@@ -329,10 +329,6 @@ func (f *fakeAdmin) GetAutoscaleStatus(_ context.Context, r *connect.Request[api
 	return handle[apiv1.GetAutoscaleStatusResponse](f, "GetAutoscaleStatus", r)
 }
 
-func (f *fakeAdmin) ReplayAutoscale(_ context.Context, r *connect.Request[apiv1.ReplayAutoscaleRequest]) (*connect.Response[apiv1.ReplayAutoscaleResponse], error) {
-	return handle[apiv1.ReplayAutoscaleResponse](f, "ReplayAutoscale", r)
-}
-
 // serveAdmin 启动假 Server，返回它的地址。
 func serveAdmin(t *testing.T, f *fakeAdmin) string {
 	t.Helper()

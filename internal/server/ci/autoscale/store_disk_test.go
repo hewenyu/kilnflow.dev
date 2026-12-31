@@ -570,23 +570,18 @@ func TestStoreCacheDiskGuards(t *testing.T) {
 	}, true); err != nil {
 		t.Fatalf("仅剩终态盘时 UpdateProviderGuarded 应放行（即使存在未结算终态实例），实际 %v", err)
 	}
-	if uerr, ok := errors.AsType[*UnbilledInstancesError](s.DeleteTemplateGuarded(ctx, tpl.ID)); !ok || !errors.Is(uerr, ErrUnbilledInstances) || uerr.Count != 1 {
-		t.Fatalf("存在未结算终态实例时 DeleteTemplateGuarded 应返回 UnbilledInstancesError(1)，实际 %v", uerr)
-	}
-	if uerr, ok := errors.AsType[*UnbilledInstancesError](s.DeleteProviderGuarded(ctx, p.ID)); !ok || !errors.Is(uerr, ErrUnbilledInstances) || uerr.Count != 1 {
-		t.Fatalf("存在未结算终态实例时 DeleteProviderGuarded 应返回 UnbilledInstancesError(1)，实际 %v", uerr)
-	}
-	if _, err := s.RecordMonthlyUsage(ctx, UsageReportInput{
-		InstanceID: inst.ID, Month: time.Now().UTC().Format("2006-01"),
-		ProviderKind: p.Kind, ProviderName: p.Name, TemplateName: tpl.Name, RuntimeSeconds: 60,
-	}); err != nil {
-		t.Fatalf("结算终态实例失败：%v", err)
-	}
 	if err := s.DeleteTemplateGuarded(ctx, tpl.ID); err != nil {
-		t.Fatalf("仅剩已结算终态实例与终态盘时 DeleteTemplateGuarded 应成功，实际 %v", err)
+		t.Fatalf("仅剩未结算终态实例与终态盘时 DeleteTemplateGuarded 应自动结算并放行，实际 %v", err)
 	}
 	if _, err := s.GetTemplate(ctx, tpl.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("删除模板后应返回 ErrNotFound，实际 %v", err)
+	}
+	usage, err := s.ListMonthlyUsage(ctx, time.Now().UTC().Format("2006-01"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(usage) != 1 || usage[0].Launches != 1 {
+		t.Fatalf("删模板事务应已自动结算终态实例至月度账本，实际 %+v", usage)
 	}
 	if err := s.DeleteProviderGuarded(ctx, p.ID); err != nil {
 		t.Fatalf("无活跃资源时 DeleteProviderGuarded 应成功，实际 %v", err)

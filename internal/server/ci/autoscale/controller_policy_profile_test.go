@@ -150,11 +150,8 @@ func TestController_PolicyHistoryP50AndBootMedianReuse(t *testing.T) {
 	if len(planIn.Templates) != 1 || planIn.Templates[0].EstimatedBoot != 40*time.Second {
 		t.Fatalf("模板 EstimatedBoot 应为 40s，实际 %+v", planIn.Templates)
 	}
-	if len(planIn.PendingJobs) != 1 || planIn.PendingJobs[0].EstimatedDuration != 90*time.Second {
-		t.Fatalf("PendingJob EstimatedDuration 应为 90s，实际 %+v", planIn.PendingJobs)
-	}
-	if !planIn.PendingJobs[0].HasDownstream {
-		t.Fatalf("被同 run waiting 下游依赖的 pending 任务应标记 HasDownstream=true：%+v", planIn.PendingJobs[0])
+	if len(planIn.PendingJobs) != 1 || !planIn.PendingJobs[0].HasDownstream {
+		t.Fatalf("被同 run waiting 下游依赖的 pending 任务应标记 HasDownstream=true：%+v", planIn.PendingJobs)
 	}
 
 	// 常驻机忙碌且宽限期为 0 时直接并行开 1 台弹性机，不再等待常驻机复用。
@@ -281,7 +278,7 @@ func TestController_NominalTierFullLifecycle(t *testing.T) {
 	}
 }
 
-func TestController_FourLevelDurationSigningExclusiveWarmDiskAndSpotHealth(t *testing.T) {
+func TestController_WarmDiskRunningCountAndSpotHealth(t *testing.T) {
 	t.Parallel()
 	h := newControllerHarness(t)
 	ctx := t.Context()
@@ -401,11 +398,5 @@ func TestController_FourLevelDurationSigningExclusiveWarmDiskAndSpotHealth(t *te
 	}
 	if len(planIn.PendingJobs) != 2 {
 		t.Fatalf("期望 2 条 pending 任务，实际 %d", len(planIn.PendingJobs))
-	}
-	if got := planIn.PendingJobs[0].EstimatedDurationBySpec["e2-standard-4"]; got != 180*time.Second {
-		t.Fatalf("build 任务 Level 1 (e2-standard-4) 应为 180s，实际 %s", got)
-	}
-	if got := planIn.PendingJobs[1].RepoPlatformDuration; got != 180*time.Second {
-		t.Fatalf("brand-new 任务 Level 3 (repo, platform) 应为 180s，实际 %s", got)
 	}
 }
