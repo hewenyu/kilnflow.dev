@@ -230,7 +230,9 @@ func (c *Controller) ReconcileOnce(ctx context.Context) error {
 		var orphanErr error
 		if c.orphanDue() {
 			orphanErr = p.reconcileOrphans(ctx)
-			c.markOrphanDone()
+			if orphanErr == nil {
+				c.markOrphanDone()
+			}
 		}
 		return errors.Join(reclaimErr, policyErr, diskErr, scaleErr, orphanErr)
 	})
@@ -240,7 +242,9 @@ func (c *Controller) ReconcileOnce(ctx context.Context) error {
 func (c *Controller) ReconcileOrphansOnce(ctx context.Context) error {
 	return c.withLock(ctx, func(ctx context.Context, p *reconcilePass) error {
 		err := p.reconcileOrphans(ctx)
-		c.markOrphanDone()
+		if err == nil {
+			c.markOrphanDone()
+		}
 		return err
 	})
 }
@@ -435,25 +439,32 @@ func (p *reconcilePass) reconcileOrphans(ctx context.Context) error {
 		activeDiskNames[d.Name] = struct{}{}
 	}
 	now := p.c.now()
+	var errs []error
 	for _, prov := range providers {
 		cloudProv, err := p.openProvider(ctx, prov)
 		if err != nil {
 			p.c.log.Warn("孤儿对账跳过无法打开的云账号", "provider", prov.Name, "err", err)
+			errs = append(errs, fmt.Errorf("打开云账号 %s：%w", prov.Name, err))
 			continue
 		}
 		clusterTag := p.c.providerClusterTag(prov)
-		p.reconcileOrphanInstances(ctx, prov, cloudProv, clusterTag, activeNames, now)
-		p.reconcileOrphanDisks(ctx, prov, cloudProv, clusterTag, activeDiskNames, now)
+		if err := p.reconcileOrphanInstances(ctx, prov, cloudProv, clusterTag, activeNames, now); err != nil {
+			errs = append(errs, err)
+		}
+		if err := p.reconcileOrphanDisks(ctx, prov, cloudProv, clusterTag, activeDiskNames, now); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
-func (p *reconcilePass) reconcileOrphanInstances(ctx context.Context, prov CloudProvider, cloudProv cloud.Provider, clusterTag string, activeNames map[string]struct{}, now time.Time) {
+func (p *reconcilePass) reconcileOrphanInstances(ctx context.Context, prov CloudProvider, cloudProv cloud.Provider, clusterTag string, activeNames map[string]struct{}, now time.Time) error {
 	remotes, err := cloudProv.ListInstances(ctx, cloud.ListFilter{ClusterTag: clusterTag})
 	if err != nil {
 		p.c.log.Warn("孤儿对账列举远端实例失败", "provider", prov.Name, "err", err)
-		return
+		return fmt.Errorf("列举云账号 %s 远端实例：%w", prov.Name, err)
 	}
+	var errs []error
 	for _, remote := range remotes {
 		if _, ok := activeNames[remote.Name]; ok {
 			continue
@@ -469,22 +480,25 @@ func (p *reconcilePass) reconcileOrphanInstances(ctx context.Context, prov Cloud
 		})
 		if delErr != nil && !cloud.IsKind(delErr, cloud.ErrNotFound) {
 			p.c.log.Warn("删除孤儿云实例失败", "provider", prov.Name, "instance", remote.Name, "zone", remote.Zone, "err", delErr)
+			errs = append(errs, fmt.Errorf("删除孤儿云实例 %s/%s：%w", prov.Name, remote.Name, delErr))
 			continue
 		}
 		p.c.log.Warn("已清理孤儿云实例", "provider", prov.Name, "instance", remote.Name, "zone", remote.Zone, "created_at", remote.CreatedAt)
 	}
+	return errors.Join(errs...)
 }
 
-func (p *reconcilePass) reconcileOrphanDisks(ctx context.Context, prov CloudProvider, cloudProv cloud.Provider, clusterTag string, activeDiskNames map[string]struct{}, now time.Time) {
+func (p *reconcilePass) reconcileOrphanDisks(ctx context.Context, prov CloudProvider, cloudProv cloud.Provider, clusterTag string, activeDiskNames map[string]struct{}, now time.Time) error {
 	diskProv, ok := cloudProv.(cloud.CacheDiskProvider)
 	if !ok {
-		return
+		return nil
 	}
 	remotes, err := diskProv.ListDisks(ctx, cloud.ListFilter{ClusterTag: clusterTag})
 	if err != nil {
 		p.c.log.Warn("孤儿对账列举远端缓存数据盘失败", "provider", prov.Name, "err", err)
-		return
+		return fmt.Errorf("列举云账号 %s 远端缓存数据盘：%w", prov.Name, err)
 	}
+	var errs []error
 	for _, remote := range remotes {
 		if _, ok := activeDiskNames[remote.Name]; ok {
 			continue
@@ -503,10 +517,12 @@ func (p *reconcilePass) reconcileOrphanDisks(ctx context.Context, prov CloudProv
 		})
 		if delErr != nil && !cloud.IsKind(delErr, cloud.ErrNotFound) {
 			p.c.log.Warn("删除孤儿缓存数据盘失败", "provider", prov.Name, "disk", remote.Name, "zone", remote.Zone, "err", delErr)
+			errs = append(errs, fmt.Errorf("删除孤儿缓存数据盘 %s/%s：%w", prov.Name, remote.Name, delErr))
 			continue
 		}
 		p.c.log.Warn("已清理孤儿缓存数据盘", "provider", prov.Name, "disk", remote.Name, "zone", remote.Zone, "created_at", remote.CreatedAt)
 	}
+	return errors.Join(errs...)
 }
 
 func generateInstanceName(tplName string) string {

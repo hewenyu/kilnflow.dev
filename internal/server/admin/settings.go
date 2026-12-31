@@ -24,6 +24,12 @@ import (
 // 设置的校验和前提错误：稳定的类型（sentinel 或带原始参数的类型），Dashboard 按它显示当前语言的说明，
 // CLI 和日志用 Error() 的中文说明（与原来相同）。
 
+// MaxSecretValueBytes 是单个 secret 值的字节上限（1 MiB）。
+const MaxSecretValueBytes = 1 << 20
+
+// ErrSecretTooLarge 表示 secret 值超过 MaxSecretValueBytes 上限。
+var ErrSecretTooLarge = errors.New("secret 值超过上限（最大 1 MiB）")
+
 // ErrNameEmpty 表示变量或 secret 的名称为空。
 var ErrNameEmpty = errors.New("名称不能为空")
 
@@ -105,13 +111,18 @@ func (s *Service) SetSecret(ctx context.Context, sc *apiv1.Scope, name, value, a
 	if err := ValidName(name); err != nil {
 		return err
 	}
+	if len(value) > MaxSecretValueBytes {
+		return ErrSecretTooLarge
+	}
 	return s.inScope(ctx, sc, func(tx pgx.Tx, ref *store.ScopeRef) error {
 		return s.setSecretTx(ctx, tx, ref, name, value, actor)
 	})
 }
 
-// setSecretTx 在事务 tx 中写入作用域 ref 中的 secret（名称已校验）并记录配置变更。
 func (s *Service) setSecretTx(ctx context.Context, tx pgx.Tx, ref *store.ScopeRef, name, value, actor string) error {
+	if len(value) > MaxSecretValueBytes {
+		return ErrSecretTooLarge
+	}
 	sealed, err := secretbox.Seal(s.cfg.MasterKey, secretbox.AAD(string(ref.Kind), ref.ID, name), []byte(value))
 	if err != nil {
 		return err

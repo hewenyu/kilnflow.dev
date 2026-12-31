@@ -1,14 +1,18 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -21,13 +25,17 @@ import (
 
 // maxWebhookBody 是 webhook 请求体的上限（GitHub 的 payload 最大 25 MiB）。
 const (
-	maxWebhookBody         = 25 << 20
-	maxWebhookReadInflight = 32
-	maxWebhookInflight     = 8
-	webhookReadTimeout     = 10 * time.Second
+	maxWebhookBody              = 25 << 20
+	maxWebhookReadInflight      = 8
+	maxWebhookInflight          = 8
+	webhookMemorySpillThreshold = 1 << 20
+	webhookReadTimeout          = 10 * time.Second
 )
 
-var errWebhookBusy = errors.New("webhook 请求过多，请稍后重试")
+var (
+	errWebhookBusy             = errors.New("webhook 请求过多，请稍后重试")
+	errInvalidWebhookSignature = errors.New("签名无效")
+)
 
 // 事件处理的重试策略：第 n 次失败后等待 eventBackoffBase·2^n（5·2^n 秒），失败 eventMaxTries 次后放弃。
 // GitHub 限流不算失败：推迟到恢复时间，不计入次数（deferRateLimited）。
@@ -53,7 +61,8 @@ func (i *Ingester) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sigHeader := r.Header.Get(gh.HeaderSignature)
-	if len(i.cfg.WebhookSecret) == 0 || !validWebhookSignatureHeader(sigHeader) {
+	wantMAC, ok := parseWebhookSignatureHeader(sigHeader)
+	if len(i.cfg.WebhookSecret) == 0 || !ok {
 		webhookCloseError(w, "签名无效", http.StatusUnauthorized)
 		return
 	}
@@ -63,11 +72,13 @@ func (i *Ingester) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		webhookCloseError(w, "缺少 "+gh.HeaderDelivery+" 或 "+gh.HeaderEvent, http.StatusBadRequest)
 		return
 	}
-	body, err := i.readWebhookBody(w, r)
+	buf, err := i.readAndVerifyWebhookBody(w, r, wantMAC)
 	if err != nil {
 		switch {
 		case errors.Is(err, errWebhookBusy):
 			webhookCloseError(w, errWebhookBusy.Error(), http.StatusTooManyRequests)
+		case errors.Is(err, errInvalidWebhookSignature):
+			webhookCloseError(w, "签名无效", http.StatusUnauthorized)
 		case isMaxBytesError(err):
 			// 超过上限时明确返回 413：截断的请求体签名也校验不过，报 401 会让发送方以为是凭据问题
 			webhookCloseError(w, "请求体超过上限", http.StatusRequestEntityTooLarge)
@@ -78,10 +89,7 @@ func (i *Ingester) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !gh.VerifySignature([]byte(i.cfg.WebhookSecret), body, sigHeader) {
-		http.Error(w, "签名无效", http.StatusUnauthorized)
-		return
-	}
+	defer buf.Cleanup()
 	if i.webhookSem != nil {
 		select {
 		case i.webhookSem <- struct{}{}:
@@ -90,6 +98,12 @@ func (i *Ingester) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, errWebhookBusy.Error(), http.StatusTooManyRequests)
 			return
 		}
+	}
+	body, err := buf.Bytes()
+	if err != nil {
+		i.log.Error("读取已验签 webhook 内容", "err", err)
+		http.Error(w, "读取请求失败", http.StatusInternalServerError)
+		return
 	}
 	var head struct {
 		Action string `json:"action"`
@@ -113,7 +127,69 @@ func webhookCloseError(w http.ResponseWriter, msg string, code int) {
 	http.Error(w, msg, code)
 }
 
-func (i *Ingester) readWebhookBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+type webhookSpillBuffer struct {
+	threshold int64
+	tempDir   string
+	mem       bytes.Buffer
+	file      *os.File
+	filePath  string
+}
+
+func (b *webhookSpillBuffer) Write(p []byte) (int, error) {
+	if b.file != nil {
+		return b.file.Write(p)
+	}
+	if int64(b.mem.Len())+int64(len(p)) <= b.threshold {
+		return b.mem.Write(p)
+	}
+	f, err := os.CreateTemp(b.tempDir, "kiln-webhook-*")
+	if err != nil {
+		return 0, err
+	}
+	path := f.Name()
+	if b.mem.Len() > 0 {
+		if _, err := f.Write(b.mem.Bytes()); err != nil {
+			_ = f.Close()
+			_ = os.Remove(path)
+			return 0, err
+		}
+	}
+	n, err := f.Write(p)
+	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return n, err
+	}
+	b.mem = bytes.Buffer{}
+	b.file = f
+	b.filePath = path
+	return n, nil
+}
+
+func (b *webhookSpillBuffer) Bytes() ([]byte, error) {
+	if b.file == nil {
+		return b.mem.Bytes(), nil
+	}
+	if _, err := b.file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(b.file)
+}
+
+func (b *webhookSpillBuffer) Cleanup() {
+	if b.file == nil {
+		return
+	}
+	path := b.filePath
+	_ = b.file.Close()
+	b.file = nil
+	b.filePath = ""
+	if path != "" {
+		_ = os.Remove(path)
+	}
+}
+
+func (i *Ingester) readAndVerifyWebhookBody(w http.ResponseWriter, r *http.Request, wantMAC []byte) (*webhookSpillBuffer, error) {
 	if i.webhookReadSem != nil {
 		select {
 		case i.webhookReadSem <- struct{}{}:
@@ -128,11 +204,24 @@ func (i *Ingester) readWebhookBody(w http.ResponseWriter, r *http.Request) ([]by
 	}
 	rc := http.NewResponseController(w)
 	deadlineSet := rc.SetReadDeadline(time.Now().Add(timeout)) == nil
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
+	buf := &webhookSpillBuffer{
+		threshold: webhookMemorySpillThreshold,
+		tempDir:   i.webhookTempDir,
+	}
+	mac := hmac.New(sha256.New, []byte(i.cfg.WebhookSecret))
+	_, err := io.Copy(buf, io.TeeReader(http.MaxBytesReader(w, r.Body, maxWebhookBody), mac))
 	if err == nil && deadlineSet {
 		_ = rc.SetReadDeadline(time.Time{})
 	}
-	return body, err
+	if err != nil {
+		buf.Cleanup()
+		return nil, err
+	}
+	if subtle.ConstantTimeCompare(mac.Sum(nil), wantMAC) != 1 {
+		buf.Cleanup()
+		return nil, errInvalidWebhookSignature
+	}
+	return buf, nil
 }
 
 func isMaxBytesError(err error) bool {
@@ -145,13 +234,16 @@ func isNetTimeout(err error) bool {
 	return ok && ne.Timeout()
 }
 
-func validWebhookSignatureHeader(header string) bool {
+func parseWebhookSignatureHeader(header string) ([]byte, bool) {
 	hexSig, ok := strings.CutPrefix(header, "sha256=")
 	if !ok || len(hexSig) != sha256.Size*2 {
-		return false
+		return nil, false
 	}
-	_, err := hex.DecodeString(hexSig)
-	return err == nil
+	want, err := hex.DecodeString(hexSig)
+	if err != nil || len(want) != sha256.Size {
+		return nil, false
+	}
+	return want, true
 }
 
 // Run 循环处理 events 表中待处理的事件（保存 webhook 后立即唤醒，另有 eventPollInterval 的兜底轮询），直到 ctx 结束。

@@ -16,6 +16,7 @@ import (
 
 	"github.com/hewenyu/kilnflow.dev/internal/cas"
 	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
+	"github.com/hewenyu/kilnflow.dev/internal/server/logstore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/notify"
 	"github.com/hewenyu/kilnflow.dev/internal/server/oidc"
 	"github.com/hewenyu/kilnflow.dev/internal/server/outbox"
@@ -260,4 +261,70 @@ func (h *harness) putBlob(content string) string {
 	}
 	h.exec(`INSERT INTO blobs (digest, size, last_ref_at) VALUES ($1, $2, now())`, d, len(content))
 	return d
+}
+
+func TestSweepOrphanLogs(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	old := time.Now().Add(-9 * 24 * time.Hour)
+	setLogMtime := func(id int64, mt time.Time) {
+		t.Helper()
+		p := filepath.Join(h.logDir, strconv.FormatInt(id, 10)+".log")
+		if err := os.Chtimes(p, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. 已标 purged_at 的旧 run 残留的 attempt 日志与 publish 日志：应被补偿清理。
+	purgedRun := h.run("9 days")
+	purgedAttempt := h.attempt(h.job(purgedRun, "normal", ""))
+	purgedPubJob := h.job(purgedRun, "publish", "")
+	purgedPubLog := logstore.PublishLogID(purgedPubJob)
+	h.log(purgedPubLog)
+	h.exec(`UPDATE runs SET purged_at = now() WHERE id=$1`, purgedRun)
+	setLogMtime(purgedAttempt, old)
+	setLogMtime(purgedPubLog, old)
+
+	// 2. 数据库中不存在的孤儿 attempt / publish 日志且早于 cutoff：应被清理。
+	missingAttempt := int64(999991)
+	missingPub := logstore.PublishLogID(999992)
+	h.log(missingAttempt)
+	h.log(missingPub)
+	setLogMtime(missingAttempt, old)
+	setLogMtime(missingPub, old)
+
+	// 3. 数据库中不存在但未过 cutoff 的日志：不应被误删。
+	freshOrphan := int64(999993)
+	h.log(freshOrphan)
+
+	// 4. 运行中（未结束）的 run，即使日志 mtime 很旧：不应被误删。
+	activeRun := h.run("")
+	activeAttempt := h.attempt(h.job(activeRun, "normal", ""))
+	setLogMtime(activeAttempt, old)
+
+	// 5. 曾经清理过但已重跑（purged_at 非空、finished_at 为空）的 run：不应被误删。
+	rerunRun := h.run("")
+	rerunAttempt := h.attempt(h.job(rerunRun, "normal", ""))
+	h.exec(`UPDATE runs SET purged_at = now() - interval '10 days' WHERE id=$1`, rerunRun)
+	setLogMtime(rerunAttempt, old)
+
+	// 6. 刚结束未清理的 run：即使日志 mtime 较旧，因 purged_at 为空不应被孤儿清理误删。
+	recentRun := h.run("1 hour")
+	recentAttempt := h.attempt(h.job(recentRun, "normal", ""))
+	setLogMtime(recentAttempt, old)
+
+	res := h.collect()
+	if res.Logs != 4 {
+		t.Fatalf("孤儿日志清理数 = %d，期望 4", res.Logs)
+	}
+	for _, gone := range []int64{purgedAttempt, purgedPubLog, missingAttempt, missingPub} {
+		if h.hasLog(gone) {
+			t.Errorf("孤儿日志 %d 应已被删除", gone)
+		}
+	}
+	for _, keep := range []int64{freshOrphan, activeAttempt, rerunAttempt, recentAttempt} {
+		if !h.hasLog(keep) {
+			t.Errorf("活跃或未过期日志 %d 不应被误删", keep)
+		}
+	}
 }

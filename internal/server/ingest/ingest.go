@@ -105,6 +105,7 @@ type Ingester struct {
 	// stateTimeout 是记录事件结果的时限；测试中可调小，验证慢处理返回后仍能落盘。
 	stateTimeout   time.Duration
 	readTimeout    time.Duration
+	webhookTempDir string
 	webhookReadSem chan struct{}
 	webhookSem     chan struct{}
 }

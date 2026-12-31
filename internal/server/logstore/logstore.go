@@ -9,8 +9,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -109,6 +111,46 @@ func appendAt(f *os.File, offset int64, data []byte) (int64, error) {
 		return size, err
 	}
 	return size + int64(len(data)), nil
+}
+
+// LogFile 描述日志目录中的一个日志文件及其修改时间。
+type LogFile struct {
+	ID      int64
+	ModTime time.Time
+}
+
+// List 返回日志目录中全部 <id>.log 文件的编号和修改时间；目录不存在时返回空切片。
+func (l *Store) List() ([]LogFile, error) {
+	entries, err := os.ReadDir(l.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]LogFile, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		stem, ok := strings.CutSuffix(e.Name(), ".log")
+		if !ok {
+			continue
+		}
+		id, err := strconv.ParseInt(stem, 10, 64)
+		if err != nil || id == 0 {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		out = append(out, LogFile{ID: id, ModTime: info.ModTime()})
+	}
+	return out, nil
 }
 
 // Delete 删除日志（保留策略，PLAN #10.3）；日志不存在时不报错。

@@ -94,7 +94,7 @@
 
 * **部分索引字面量约定**：`jobs_pending`、`jobs_leased`、`runs_concurrency` 等部分索引条件为字面量，查询 SQL 中的状态值必须写字面量而非 `$1` 参数，否则无法命中索引。
 * **按 commit 索引**：`runs` 永久保留，建立 `(repo_id, sha)` 索引（`runs_repo_sha`），防止历史增长拖慢 PR 查验。
-* **单实例现状**：进程内唤醒使用 `notify.Hub`（未用 Postgres `LISTEN/NOTIFY`）；生产注册 9 个后台循环（`ingest`、`outbox`、`engine-sweeper`、`publish`、`reconcile`、`retention`、`autoscale`、`mergequeue`、`autotag`），其中 `outbox` 在单实例内按 `kind` 分车道有限并发投递并以内存集合去重在途记录（`mergequeue.repo`/`autotag.repo` 允许多仓库并行，其余类型单车道保同 installation 限流首次探测），合并队列、自动打 tag 使用仓库级 advisory lock，弹性伸缩控制器 `ci/autoscale` 使用全局 advisory lock（`kiln:ci-autoscale`）。
+* **单实例现状**：`Server.Run` 启动最前面（租约续期与发布认领重置之前）在独立数据库连接上抢占会话级 advisory lock（`kiln:server-singleton`），冲突时立即失败退出，直至 HTTP 停服且全部后台循环退出后才释放。进程内唤醒使用 `notify.Hub`（未用 Postgres `LISTEN/NOTIFY`）；生产注册 9 个后台循环（`ingest`、`outbox`、`engine-sweeper`、`publish`、`reconcile`、`retention`、`autoscale`、`mergequeue`、`autotag`），其中 `outbox` 按 `kind` 分车道有限并发投递，合并队列与自动打 tag 使用仓库级 advisory lock，`ci/autoscale` 使用全局 advisory lock（`kiln:ci-autoscale`）。
 
 
 ---
@@ -110,8 +110,8 @@
 
 ### 5.2 威胁与对策
 
-* **Webhook 伪造/重放**：GitHub `X-Hub-Signature-256` HMAC 校验 + `delivery_id` 去重。
-* **CI Runner 失陷**：仅见分给自己的 job 与其引用的 secret（仅执行前经 `FetchSecrets` 下发、不落盘，日志多形式脱敏：长度 ≥4 字节，覆盖原文、base64 标准/无填充、URL Query/Path 编码与换行归一化/逐行，不覆盖 JSON/HTML 转义等变体）；源码凭据按操作签发只读短期 token、用后吊销；npm/镜像等发布凭据仅留 Server（macOS 签名证书除外，须放在带 ref 策略的 environment）。
+* **Webhook 与公网 RPC 边界**：Webhook 限制 8 路并发读体并按 `X-Hub-Signature-256` 流式计算 HMAC-SHA256，正文超 1 MiB 溢写临时文件，恒定时间验签失败直接 401 关连接且不读回内存，`delivery_id` 去重落库。`AdminService`（2 MiB）与 `RunnerService`（5 MiB）在解码前经 `connect.WithRequestGate` 鉴权（`Enroll`/`Authenticate` 免 Bearer 但经 Gate 与 `MaxBytesReader` 双重限制 64 KiB）；非 `/cas/` 的 POST/PUT 请求统一加 30s 读体超时（读完即清，不影响 `Acquire` 长轮询与 CAS 大对象上传）。
+* **控制面签名密钥与 Runner 隔离**：`auth` 的 `runner_token_key` 与 `cas_url_key` 以 `secretbox` 信封加密（`enc:v1:` 前缀）存入 `kv`，兼容旧明文并就地升级。CI Runner 仅见分给自己的 job 与其引用的 secret（仅执行前经 `FetchSecrets` 下发、不落盘，日志多形式脱敏：长度 ≥4 字节，覆盖原文、base64 标准/无填充、URL Query/Path 编码与换行归一化/逐行，不覆盖 JSON/HTML 转义等变体）；源码凭据按操作签发只读短期 token、用后吊销；npm/镜像等发布凭据仅留 Server（macOS 签名证书除外，须放在带 ref 策略的 environment）。
 
 ### 5.3 Secret、变量与 Environment（三级作用域）
 
@@ -133,7 +133,7 @@
 
 ### 5.5 自托管 OIDC 与弹性云凭据
 
-* **自托管 OIDC Issuer（`internal/server/oidc`）**：公开暴露只读发现文档（`/oidc/.well-known/openid-configuration`）与公钥集（`/oidc/jwks.json`），生产要求 `KILN_PUBLIC_URL` 为 `https://`；RS256 私钥按需生成并以 `KILN_MASTER_KEY` 经 `secretbox` 信封加密存入 `oidc_signing_keys`，支持 `active`/`retiring` 双公钥平滑轮换（非 `active` 清空私钥密文、超期 `retired` 由 retention 删除）与静态 JWKS 离线导出（`kiln cloud oidc jwks`）。
+* **自托管 OIDC Issuer（`internal/server/oidc`）**：公开暴露只读发现文档（`/oidc/.well-known/openid-configuration`）与公钥集（`/oidc/jwks.json`），两类公网端点经 30s 内存缓存（密钥初始化/轮换/归档后主动失效）与令牌桶限流（超限 429）保护以防打穿数据库连接池；生产要求 `KILN_PUBLIC_URL` 为 `https://`；RS256 私钥按需生成并以 `KILN_MASTER_KEY` 经 `secretbox` 信封加密存入 `oidc_signing_keys`，支持 `active`/`retiring` 双公钥平滑轮换（非 `active` 清空私钥密文、超期 `retired` 由 retention 删除）与静态 JWKS 离线导出（`kiln cloud oidc jwks`）。
 * **云账号凭据与身份隔离（`internal/cloud/gcp`）**：支持无密钥 WIF（`wif_oidc`：短命 RS256 JWT 经 STS 与 `iamcredentials` 模拟控制面专用 SA）与服务账号密钥（`service_account_key`：经 `secretbox` 按 `cloud_provider:<id>` AAD 信封加密存储，只写不读）。控制面 SA 与临时 VM 挂载的 `vm_service_account_email`（默认空）物理隔离，CI 任务无法获取控制面云凭据；配置与导入见 [DEPLOY.md](../DEPLOY.md)。
 
 

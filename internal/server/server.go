@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,8 +81,13 @@ const (
 	shutdownGrace = 7 * time.Second
 	// bgShutdownTimeout 是退出时等待后台循环结束的超时上限。
 	bgShutdownTimeout = 15 * time.Second
-	// maxRPCMessage 是 Connect 请求体的上限。
-	maxRPCMessage = 16 << 20
+	// serverSingletonLockKey 是启动时抢占的数据库会话级单实例锁键名。
+	serverSingletonLockKey = "kiln:server-singleton"
+	// Connect RPC 请求体分级上限与非 CAS 请求体读超时。
+	maxAdminRPCMessage      = 2 << 20
+	maxRunnerRPCMessage     = 5 << 20
+	maxPublicAuthRPCMessage = 64 << 10
+	rpcReadTimeout          = 30 * time.Second
 	// maxCASObject 是通过预签名 URL 上传的单个对象的上限。
 	maxCASObject = cas.MaxObjectSize
 	// repoOutboxConcurrency 是按仓库执行的合并队列与自动打 tag outbox 车道的最大并发数。
@@ -128,12 +134,13 @@ type Server struct {
 	// autoTag 给经过 PR 合入默认分支的 commit 打 tag 并规划发布（PLAN #29.4）。
 	autoTag *autotag.Service
 	// gitCred 是按操作签发 git 凭据的登记；没有配置 GitHub App 时为 nil。
-	gitCred   *gitcred.Registry
-	cloud     *cloud.Registry
-	autoscale *autoscale.Controller
-	admin     *admin.Service
-	dashboard *web.Dashboard
-	retention *retention.Collector
+	gitCred     *gitcred.Registry
+	cloud       *cloud.Registry
+	autoscale   *autoscale.Controller
+	admin       *admin.Service
+	dashboard   *web.Dashboard
+	retention   *retention.Collector
+	readTimeout time.Duration
 
 	appMu     sync.Mutex
 	appClosed bool
@@ -181,7 +188,7 @@ func New(ctx context.Context, cfg *Config, log *slog.Logger) (*Server, error) {
 // 接口和 outbox 事件交互）。
 func (s *Server) init(ctx context.Context) error {
 	var err error
-	if s.keys, err = auth.Load(ctx, s.db, s.cfg.AdminToken); err != nil {
+	if s.keys, err = auth.Load(ctx, s.db, s.cfg.MasterKey, s.cfg.AdminToken); err != nil {
 		return err
 	}
 	if s.cfg.GitHubAppID != 0 {
@@ -489,10 +496,12 @@ func (s *Server) Handler() http.Handler {
 		}
 		_, _ = io.WriteString(w, "ok\n")
 	})
-	route, h := runnerv1connect.NewRunnerServiceHandler(s.runnerAPI, connect.WithReadMaxBytes(maxRPCMessage),
+	route, h := runnerv1connect.NewRunnerServiceHandler(s.runnerAPI,
+		connect.WithReadMaxBytes(maxRunnerRPCMessage),
+		connect.WithRequestGate(s.runnerRequestGate),
 		connect.WithInterceptors(runnerapi.ErrorInterceptor(s.log)))
-	mux.Handle(route, h)
-	route, h = admin.NewHandler(s.admin, s.keys, connect.WithReadMaxBytes(maxRPCMessage))
+	mux.Handle(route, limitPublicAuthBody(h))
+	route, h = admin.NewHandler(s.admin, s.keys, connect.WithReadMaxBytes(maxAdminRPCMessage))
 	mux.Handle(route, h)
 	mux.HandleFunc("/cas/{digest}", s.handleCAS)
 	s.oidc.Register(mux)
@@ -504,7 +513,16 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) OIDC() *oidc.Issuer { return s.oidc }
 
 // Run 启动后台循环和 HTTP 服务，直到 ctx 结束；返回前先停止接纳并取消进行中的同步规划，再等待后台循环退出。
-func (s *Server) Run(ctx context.Context) error {
+func (s *Server) Run(ctx context.Context) (retErr error) {
+	releaseSingleton, err := s.acquireSingletonLock(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if uerr := releaseSingleton(ctx); uerr != nil {
+			retErr = errors.Join(retErr, uerr)
+		}
+	}()
 	if err := s.engine.ExtendLeasesOnStartup(ctx); err != nil {
 		return err
 	}
@@ -570,10 +588,119 @@ func (s *Server) Run(ctx context.Context) error {
 	}, s.stopAppLoad)
 }
 
+func (s *Server) acquireSingletonLock(ctx context.Context) (func(context.Context) error, error) {
+	conn, err := s.db.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("获取单实例启动锁连接失败：%w", err)
+	}
+	unlock, locked, err := store.TryAdvisoryLock(ctx, conn, serverSingletonLockKey)
+	if err != nil {
+		conn.Release()
+		return nil, fmt.Errorf("获取单实例启动锁失败：%w", err)
+	}
+	if !locked {
+		conn.Release()
+		return nil, fmt.Errorf("已有另一个 kiln-server 实例持有单实例启动锁（%s），请先停止旧实例后再启动", serverSingletonLockKey)
+	}
+	return func(ctx context.Context) error {
+		defer conn.Release()
+		if err := unlock(ctx); err != nil {
+			return fmt.Errorf("释放单实例启动锁失败：%w", err)
+		}
+		return nil
+	}, nil
+}
+
+func isPublicRunnerAuthProcedure(path string) bool {
+	return path == runnerv1connect.RunnerServiceEnrollProcedure || path == runnerv1connect.RunnerServiceAuthenticateProcedure
+}
+
+func (s *Server) runnerRequestGate(ctx context.Context, spec connect.Spec, _ connect.Peer, header http.Header) (context.Context, error) {
+	if isPublicRunnerAuthProcedure(spec.Procedure) {
+		if rawLen := header.Get("Content-Length"); rawLen != "" {
+			if n, err := strconv.ParseInt(rawLen, 10, 64); err == nil && n > maxPublicAuthRPCMessage {
+				return nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("请求体超过上限（最大 %d 字节）", maxPublicAuthRPCMessage))
+			}
+		}
+		return ctx, nil
+	}
+	tok, ok := strings.CutPrefix(header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("未认证：缺少 access token"))
+	}
+	if _, err := s.keys.VerifyToken(tok, runnerapi.AccessTokenAudience); err != nil {
+		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("未认证：%w", err))
+	}
+	return ctx, nil
+}
+
+func limitPublicAuthBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isPublicRunnerAuthProcedure(r.URL.Path) {
+			r.Body = http.MaxBytesReader(w, r.Body, maxPublicAuthRPCMessage)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type readDeadlineBody struct {
+	io.ReadCloser
+	rc        *http.ResponseController
+	remaining int64
+	hasLen    bool
+	cleared   atomic.Bool
+}
+
+func (b *readDeadlineBody) clear() {
+	if b.cleared.CompareAndSwap(false, true) {
+		_ = b.rc.SetReadDeadline(time.Time{})
+	}
+}
+
+func (b *readDeadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if b.hasLen && n > 0 {
+		b.remaining -= int64(n)
+	}
+	if errors.Is(err, io.EOF) || (b.hasLen && b.remaining <= 0) {
+		b.clear()
+	}
+	return n, err
+}
+
+func withReadDeadline(timeout time.Duration, next http.Handler) http.Handler {
+	if timeout <= 0 {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method == http.MethodPost || r.Method == http.MethodPut) &&
+			!strings.HasPrefix(r.URL.Path, "/cas/") &&
+			r.ContentLength != 0 {
+			rc := http.NewResponseController(w)
+			if rc.SetReadDeadline(time.Now().Add(timeout)) == nil {
+				r.Body = &readDeadlineBody{
+					ReadCloser: r.Body,
+					rc:         rc,
+					remaining:  r.ContentLength,
+					hasLen:     r.ContentLength > 0,
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) rpcReadTimeout() time.Duration {
+	if s.readTimeout > 0 {
+		return s.readTimeout
+	}
+	return rpcReadTimeout
+}
+
 func (s *Server) newHTTPServer(h http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              s.cfg.Listen,
-		Handler:           h,
+		Handler:           withReadDeadline(s.rpcReadTimeout(), h),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,

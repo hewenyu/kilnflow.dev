@@ -463,3 +463,110 @@ func TestIssuerStatusReflectsExpiredKeyAndPurge(t *testing.T) {
 		t.Fatalf("再次 Purge = (%+v, %v)，期望空结果", again, err)
 	}
 }
+
+func TestIssuerPublicEndpointsCacheInvalidationAndRateLimit(t *testing.T) {
+	t.Parallel()
+	db := store.New(pgtest.Pool(t))
+	ctx := t.Context()
+
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		now = now.Add(d)
+	}
+
+	iss := New(db, Config{
+		PublicURL:    "https://ci.kilnflow.dev",
+		MasterKey:    testMasterKey(17),
+		RetireWindow: time.Hour,
+		Now:          nowFn,
+	})
+	mux := http.NewServeMux()
+	iss.Register(mux)
+
+	first, err := iss.EnsureActiveKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	getJSON := func(path string) (int, []byte) {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec.Code, rec.Body.Bytes()
+	}
+
+	if code, body := getJSON(jwksPath); code != http.StatusOK || !strings.Contains(string(body), first.Kid) {
+		t.Fatalf("首次 JWKS = (%d, %s)，期望 200 且含 %s", code, body, first.Kid)
+	}
+	if code, _ := getJSON(discoveryPath); code != http.StatusOK {
+		t.Fatalf("首次 Discovery = %d，期望 200", code)
+	}
+
+	// 直接改动数据库，在 30s TTL 内仍命中内存缓存而不穿透数据库。
+	if _, err := db.Exec(ctx, `UPDATE oidc_signing_keys SET state='retired' WHERE kid=$1`, first.Kid); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := getJSON(jwksPath); code != http.StatusOK || !strings.Contains(string(body), first.Kid) {
+		t.Fatalf("TTL 内应命中缓存：status=%d body=%s", code, body)
+	}
+	if code, _ := getJSON(discoveryPath); code != http.StatusOK {
+		t.Fatalf("TTL 内 Discovery 应命中缓存：status=%d", code)
+	}
+
+	// 超过 30s TTL 后缓存失效并回源数据库。
+	advance(publicCacheTTL + time.Second)
+	if code, _ := getJSON(jwksPath); code != http.StatusNotFound {
+		t.Fatalf("TTL 过期后应回源并返 404，实际 %d", code)
+	}
+
+	// 恢复 active 并用 RotateKey 验证写库成功后立即失效缓存（无需等 30s）。
+	if _, err := db.Exec(ctx, `UPDATE oidc_signing_keys SET state='active' WHERE kid=$1`, first.Kid); err != nil {
+		t.Fatal(err)
+	}
+	iss.mu.Lock()
+	iss.active = nil
+	iss.mu.Unlock()
+	if _, err := iss.EnsureActiveKey(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := getJSON(jwksPath); code != http.StatusOK || !strings.Contains(string(body), first.Kid) {
+		t.Fatalf("EnsureActiveKey 应立即刷新缓存：status=%d body=%s", code, body)
+	}
+	second, err := iss.RotateKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body := getJSON(jwksPath)
+	if code != http.StatusOK || !strings.Contains(string(body), second.Kid) || !strings.Contains(string(body), first.Kid) {
+		t.Fatalf("RotateKey 后应立即返回新旧两把公钥：status=%d body=%s", code, body)
+	}
+
+	// 突发放量触发限流返回 429，时钟推进补充令牌后恢复 200。
+	advance(5 * time.Second)
+	got429 := false
+	for range publicRateLimitBurst + 10 {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		if rec.Code == http.StatusTooManyRequests {
+			if rec.Header().Get("Retry-After") == "" {
+				t.Fatal("429 响应应携带 Retry-After 头")
+			}
+			got429 = true
+			break
+		}
+	}
+	if !got429 {
+		t.Fatal("超过突发配额应触发 429 限流")
+	}
+	advance(time.Second)
+	if code, _ := getJSON(discoveryPath); code != http.StatusOK {
+		t.Fatalf("令牌补充后应恢复 200，实际 %d", code)
+	}
+}
