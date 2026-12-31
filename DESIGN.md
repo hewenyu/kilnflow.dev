@@ -223,8 +223,10 @@ components:
 ### Labels（状态徽标）
 Primer `Label`。run / job / attempt 状态按大类映射（`labelVariant(stateTone())`）：成功 `success`、失败 `danger`、执行中和排队 `attention`、其他 `secondary`。其他状态照此取色（在线 `success`、离线 `attention`、已吊销 `danger`）；`accent` 表示当前 / 进行中 / 已保存未验证，`secondary` 为中性信息，`done` 只用于已合并。
 
-### Box / Cards
+### Box / Cards 与渐进披露原语
 列表一律用 Box：BoxHeader 浅灰，标题后可放 CounterLabel，右侧放操作或统计；BoxRow 间淡边线，`hoverable` 时整行悬停变浅灰；BoxFooter 灰字（"共 N 台，更新于…"）。Box 内再分节用浅灰小标题行；表格放在 Box 内，表头浅灰、12px；危险 Box 用于设置页危险区。
+
+复杂控制面共用平铺 Primer 原语：`KpiDeck`（2–4 列 `tabular-nums` 指标卡）、`AttentionBox`（无异常不渲染）、`SubTabs`（页内无障碍下划线标签栏）、`CollapsibleGroup` / `DisclosurePanel`（分组与行内详情折叠）、`FilterToolbar`（搜索、分段筛选与自动更新提示）、`InspectorDialog`（xlarge 详情弹窗，打开时自动 `useRefreshLock`）与 `CodeSnippet`（带 `CopyButton` 的等宽块）；筛选、标签和折叠态经 `useSessionState` 跨重挂载保留。
 
 ### RunRow 与 Runner 行
 - **RunRow**：状态图标 / 标题与说明（仓库、事件、commit、提交者）/ ref / 时间与耗时；重跑和配置错误用 Label 标在标题后。
@@ -239,13 +241,13 @@ run / job / attempt 状态都用它，同 Actions、不自创：成功绿勾、�
 - **PageHeader**（总览、运行、合并队列、Runner 列表和详情、本地缓存）：标题 + 至多一行灰字说明，右侧操作；子页面的返回按钮也放在右侧；长说明放帮助 details。
 - **RunHeader**（run / job 详情）：位置行（运行 / 仓库 / #ID）、24px 状态图标 + run 标题 + 补充 Label、右侧操作、底部分隔线。
 - **Subhead**（设置页）：下边线，右侧操作或状态 Label，下方灰字说明；子页在标题中用 Crumbs（"环境 / release"）；`danger` 时标题变红。
-- **SettingsLayout / RunSidebar**：NavList（设置分"构建""账号"两组；run 侧栏为"概要" + "Jobs"，job 前带 StatusIcon），sticky。
+- **SettingsLayout / RunSidebar**：NavList（设置分"配置与集成""算力与运维""身份与审计"三组；run 侧栏为"概要" + "Jobs"，job 前带 StatusIcon），sticky。
 - **RefLabel**：Primer `BranchName` + 12px 分支 / tag / PR 图标，`title` 为完整 ref。
 
 ### Feedback
 - **Notice**（顶栏下通知条）：`info` 操作结果（重定向带的 `?flash=`，只能是服务端登记的消息，可关闭）、`warn` admin token 提醒和登录已过期、`error` 请求失败（可关闭）。
 - **Callout**：页内提示，Primer `Banner` compact，`info / warning / critical / success`，必有 `title`（可 `hideTitle`）。
-- **EmptyState**：Primer `Blankslate` 窄版：图标 + 标题（无句号）+ 一句说明 + 下一步；页头已有同一主要操作时不放按钮，"清空筛选"用次要链接；整页列表 medium，总览分区 small。Box 内某一小节为空只用一行灰字 BoxRow。
+- **EmptyState**：Primer `Blankslate` 窄版：图标 + 标题（无句号）+ 一句说明 + 下一步；页头已有同一主要操作时不放按钮，"清空筛选"用次要链接或按钮；整页列表 medium，总览分区 small。Box 内某一小节为空只用一行灰字 BoxRow。
 - **表单错误**：顶部 critical Callout"没有保存。"，字段下 Validation，焦点移到第一个出错字段，已填的值由服务端回填。
 
 ### Confirmation

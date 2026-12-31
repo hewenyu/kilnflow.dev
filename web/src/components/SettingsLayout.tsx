@@ -29,19 +29,24 @@ interface Item {
 
 const groups: readonly { title: MsgKey; items: readonly Item[] }[] = [
   {
-    title: 'settingsNav.groupBuild',
+    title: 'settingsNav.groupConfig',
     items: [
       { section: 'conn', href: '/settings', label: 'settingsNav.conn', icon: PlugIcon },
       { section: 'vars', href: '/settings/variables', label: 'settingsNav.vars', icon: KeyAsteriskIcon },
       { section: 'envs', href: '/settings/environments', label: 'settingsNav.envs', icon: StackIcon },
       { section: 'repos', href: '/settings/repos', label: 'settingsNav.repos', icon: RepoIcon },
-      { section: 'upgrade', href: '/settings/runner-upgrade', label: 'settingsNav.upgrade', icon: VersionsIcon },
+    ],
+  },
+  {
+    title: 'settingsNav.groupInfra',
+    items: [
       { section: 'autoscaling', href: '/settings/autoscaling', label: 'settingsNav.autoscaling', icon: CloudIcon },
+      { section: 'upgrade', href: '/settings/runner-upgrade', label: 'settingsNav.upgrade', icon: VersionsIcon },
       { section: 'ops', href: '/settings/ops', label: 'settingsNav.ops', icon: ToolsIcon },
     ],
   },
   {
-    title: 'settingsNav.groupAccount',
+    title: 'settingsNav.groupIdentity',
     items: [
       { section: 'account', href: '/settings/account', label: 'settingsNav.account', icon: ShieldLockIcon },
       { section: 'members', href: '/settings/members', label: 'settingsNav.members', icon: PeopleIcon },

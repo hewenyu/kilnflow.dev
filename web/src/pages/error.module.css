@@ -3,6 +3,10 @@
   padding: 48px 0 24px;
 }
 
+.centered {
+  margin: 0 auto;
+}
+
 .brand {
   display: flex;
   align-items: center;
@@ -27,6 +31,10 @@
 }
 
 .ref {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
   margin: 16px 0 0;
   color: var(--fgColor-muted);
   font-size: 12px;

@@ -1,0 +1,123 @@
+.deck {
+  display: grid;
+  gap: 12px;
+}
+
+.cols2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.cols3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.cols4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.tile {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--borderColor-default);
+  border-radius: 6px;
+  background-color: var(--bgColor-default);
+  color: var(--fgColor-default);
+  text-align: left;
+  text-decoration: none;
+}
+
+.interactive {
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.interactive:hover {
+  background-color: var(--bgColor-muted);
+  border-color: var(--borderColor-emphasis);
+  color: var(--fgColor-default);
+  text-decoration: none;
+}
+
+.active {
+  border-color: var(--borderColor-accent-emphasis);
+  background-color: var(--bgColor-accent-muted);
+}
+
+.active:hover {
+  border-color: var(--borderColor-accent-emphasis);
+  background-color: var(--bgColor-accent-muted);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.label {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.arrow {
+  color: var(--fgColor-muted);
+  flex: none;
+}
+
+.value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.toneOk {
+  color: var(--fgColor-success);
+}
+
+.toneWarn {
+  color: var(--fgColor-attention);
+}
+
+.toneDanger {
+  color: var(--fgColor-danger);
+}
+
+.toneAccent {
+  color: var(--fgColor-accent);
+}
+
+.sub {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.progress {
+  margin-top: 2px;
+}
+
+@media (max-width: 1011px) {
+  .cols3,
+  .cols4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 543px) {
+  .cols2,
+  .cols3,
+  .cols4 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

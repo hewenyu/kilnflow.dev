@@ -31,7 +31,7 @@ export function CopyButton({ value, label }: { value: string; label?: string }) 
         variant="invisible"
         onClick={copy}
       />
-      <span className="visually-hidden" role="status" aria-live="polite">
+      <span className="visually-hidden" role={state === '' ? undefined : 'status'} aria-live="polite">
         {state === '' ? '' : text}
       </span>
     </>
