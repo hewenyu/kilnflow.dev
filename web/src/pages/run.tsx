@@ -4,19 +4,22 @@ import {
   GitCommitIcon,
   GitMergeQueueIcon,
   GitPullRequestIcon,
+  ListUnorderedIcon,
   PlayIcon,
   StopIcon,
   SyncIcon,
   TagIcon,
+  WorkflowIcon,
 } from '@primer/octicons-react'
-import { ActionList, ActionMenu, Link, Timeline } from '@primer/react'
-import type { ReactNode } from 'react'
+import { ActionList, ActionMenu, Button, Link, Timeline } from '@primer/react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
 import { useLive } from '../app/live'
 import { Avatar } from '../components/Avatar'
 import { Box, BoxHeader } from '../components/Box'
 import { Callout } from '../components/Callout'
+import { DisclosurePanel, type DisclosureFact } from '../components/CollapsibleGroup'
 import { ConfirmForm } from '../components/Form'
 import { RefLabel } from '../components/RefLabel'
 import { RunHeader } from '../components/RunHeader'
@@ -27,16 +30,15 @@ import { Msg, Trans, useLocale, useT, useText } from '../i18n/locale'
 import { list, textSchema } from '../lib/envelope'
 import { clock, eventLabel, jobStatesSummary, refKind, refName, rerunLabel, runState, short } from '../lib/format'
 import { jobViewSchema, mergeQueueEntrySchema, runSchema, type Run } from '../lib/schemas'
+import { useSessionState } from '../lib/sessionState'
+import { FailedJobsBanner } from './run/FailedJobsBanner'
 import { JobGraph } from './run/JobGraph'
+import { JobList } from './run/JobList'
 import { RerunButton, rerunFormSchema } from './run/RerunDialog'
 import css from './run.module.css'
 
-// run 详情页（GitHub Actions 运行页的布局）：左侧是概要和 job 列表，右侧是标题和操作、触发信息、按阶段排列的 job、活动。
-// 明确正在查看的是哪一次运行（rerun）；地址中的 rerun 无效时给出提示，不显示任何一次运行的 job。
-
 const rerunViewSchema = z.object({
   N: z.number(),
-  /** 这次运行的状态；没有记录时为空。 */
   State: z.string(),
 })
 
@@ -46,21 +48,15 @@ const activitySchema = z.object({
   Action: z.string(),
   Detail: z.record(z.string(), z.unknown()).nullable(),
   At: z.string(),
-  /** 这条活动在 run 详情页上的说明（不含操作者）：服务端给的消息。 */
   RunText: textSchema,
 })
 type Activity = z.infer<typeof activitySchema>
 
-/** PR 的合并队列状态（PLAN #28）。 */
 const mergeQueueSchema = z.object({
-  /** 加入表单的字段。 */
   Repo: z.string(),
   PR: z.number(),
-  /** PR 在队列中最近的一项（排队中的优先）；没有记录时为 null。 */
   Entry: mergeQueueEntrySchema.nullable(),
-  /** 排队中的位置（从 1 开始），不在排队时为 0。 */
   Pos: z.number(),
-  /** 这个仓库的合并队列页。 */
   URL: z.string(),
 })
 type MergeQueue = z.infer<typeof mergeQueueSchema>
@@ -68,10 +64,8 @@ type MergeQueue = z.infer<typeof mergeQueueSchema>
 const schema = z.object({
   Run: runSchema,
   Repo: z.string(),
-  /** "返回运行列表"的地址（从筛选后的列表进入时）。 */
   Back: z.string(),
   Reruns: list(rerunViewSchema),
-  /** 正在查看的运行；地址中的 rerun 无效时为 null，Invalid 是原值。 */
   Viewed: rerunViewSchema.nullable(),
   Invalid: z.string(),
   Jobs: list(jobViewSchema),
@@ -79,22 +73,32 @@ const schema = z.object({
   States: list(z.string()),
   Activity: list(activitySchema),
   GitHub: z.string(),
-  /** run 还没有结束：可以取消，不能重跑。 */
   Active: z.boolean(),
-  /** 重跑的说明；run 没有结束时为 null。 */
   Form: rerunFormSchema.nullable(),
-  /** 正在查看的这次运行的日志和产物按保留策略清理的时间。 */
   Purged: z.string().nullable(),
-  /** PR 的合并队列状态；不是 PR 的 run 为 null。 */
   MergeQueue: mergeQueueSchema.nullable(),
   Start: z.number(),
   End: z.number(),
-  /** 正在查看的不是最新一次运行。 */
   History: z.boolean(),
 })
 type Data = z.infer<typeof schema>
 
-/** runPageURL 返回 run 详情页的地址：rerun 为 null 时是最新一次，back 是运行列表的地址。 */
+type JobViewMode = 'graph' | 'list'
+
+interface RunDetailUIState {
+  jobView: JobViewMode
+}
+
+const RUN_UI_STORAGE_KEY = 'kiln.runDetail.ui.v1'
+const INITIAL_RUN_UI: RunDetailUIState = { jobView: 'graph' }
+
+function parseRunUI(raw: unknown): RunDetailUIState | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const jobView: unknown = Reflect.get(raw, 'jobView')
+  if (jobView === 'graph' || jobView === 'list') return { jobView }
+  return INITIAL_RUN_UI
+}
+
 export function runPageURL(id: number, rerun: number | null, back: string): string {
   const q = new URLSearchParams()
   if (rerun !== null) q.set('rerun', String(rerun))
@@ -103,14 +107,12 @@ export function runPageURL(id: number, rerun: number | null, back: string): stri
   return `/runs/${id}${s ? '?' + s : ''}`
 }
 
-/** useStateText 返回 run 状态的说明；没有记录时为"状态未知"。 */
 function useStateText(): (s: string) => string {
   const t = useT()
   const { locale } = useLocale()
   return (s: string) => (s ? runState(s, locale) : t('run.stateUnknown'))
 }
 
-/** RerunPicker 切换查看这个 run 的每一次运行（GitHub 的 "Latest #2" 菜单）。 */
 function RerunPicker({ data }: { data: Data }) {
   const t = useT()
   const { locale } = useLocale()
@@ -126,7 +128,12 @@ function RerunPicker({ data }: { data: Data }) {
       <ActionMenu.Overlay width="medium">
         <ActionList aria-label={t('run.reruns')}>
           {data.Reruns.toReversed().map((v) => (
-            <ActionList.LinkItem key={v.N} href={runPageURL(r.ID, v.N === r.CurrentRerun ? null : v.N, data.Back)} active={viewed?.N === v.N} aria-current={viewed?.N === v.N ? 'page' : undefined}>
+            <ActionList.LinkItem
+              key={v.N}
+              href={runPageURL(r.ID, v.N === r.CurrentRerun ? null : v.N, data.Back)}
+              active={viewed?.N === v.N}
+              aria-current={viewed?.N === v.N ? 'page' : undefined}
+            >
               <ActionList.LeadingVisual>
                 <StatusIcon state={v.State} label={stateText(v.State)} />
               </ActionList.LeadingVisual>
@@ -142,7 +149,6 @@ function RerunPicker({ data }: { data: Data }) {
   )
 }
 
-/** MergeQueueNotice 是 PR 在合并队列中的状态；没有记录时不显示。队列给出的状态和原因（Status、Reason）按当前语言显示。 */
 function MergeQueueNotice({ mq }: { mq: MergeQueue }) {
   const t = useT()
   const text = useText()
@@ -150,7 +156,9 @@ function MergeQueueNotice({ mq }: { mq: MergeQueue }) {
   if (!e) return null
   const link = <Link href={mq.URL}>{t('run.mqLink')}</Link>
   if (e.State === 'queued') {
-    const detail = [e.BaseRef ? t('run.mqTarget', { branch: e.BaseRef }) : '', t('run.mqPos', { pos: mq.Pos }), text(e.Status)].filter(Boolean).join(' · ')
+    const detail = [e.BaseRef ? t('run.mqTarget', { branch: e.BaseRef }) : '', t('run.mqPos', { pos: mq.Pos }), text(e.Status)]
+      .filter(Boolean)
+      .join(' · ')
     return (
       <Callout title={t('run.mqQueued', { detail })}>
         {t('run.mqQueuedText', { pr: mq.PR })}
@@ -160,7 +168,10 @@ function MergeQueueNotice({ mq }: { mq: MergeQueue }) {
   }
   if (e.State === 'merged') {
     return (
-      <Callout tone="success" title={e.Reason ? text(e.Reason) : (e.MergeSHA ? t('run.mqMergedSHA', { sha: short(e.MergeSHA) }) : t('run.mqMerged'))}>
+      <Callout
+        tone="success"
+        title={e.Reason ? text(e.Reason) : e.MergeSHA ? t('run.mqMergedSHA', { sha: short(e.MergeSHA) }) : t('run.mqMerged')}
+      >
         {link}
       </Callout>
     )
@@ -173,12 +184,10 @@ function MergeQueueNotice({ mq }: { mq: MergeQueue }) {
   )
 }
 
-/** canEnqueue 表示可以把这个 PR 加入合并队列：不在排队中，也没有被合并（PR 是否打开由服务端检查）。 */
 function canEnqueue(mq: MergeQueue | null): mq is MergeQueue {
   return mq !== null && mq.Entry?.State !== 'queued' && mq.Entry?.State !== 'merged'
 }
 
-/** Notices 是标题下方的提示：合并队列状态、无效的 rerun、正在查看历史、配置错误和警告、已清理。 */
 function Notices({ data }: { data: Data }) {
   const t = useT()
   const { locale } = useLocale()
@@ -206,9 +215,17 @@ function Notices({ data }: { data: Data }) {
       <Callout
         key="history"
         tone="warning"
-        title={data.Viewed.State ? t('run.historyTitleState', { rerun: viewed, state: runState(data.Viewed.State, locale) }) : t('run.historyTitle', { rerun: viewed })}
+        title={
+          data.Viewed.State
+            ? t('run.historyTitleState', { rerun: viewed, state: runState(data.Viewed.State, locale) })
+            : t('run.historyTitle', { rerun: viewed })
+        }
       >
-        <Trans id="run.historyText" params={{ rerun: rerunLabel(r.CurrentRerun, locale), state: runState(r.State, locale) }} tags={latestLink} />
+        <Trans
+          id="run.historyText"
+          params={{ rerun: rerunLabel(r.CurrentRerun, locale), state: runState(r.State, locale) }}
+          tags={latestLink}
+        />
       </Callout>,
     )
   } else {
@@ -241,7 +258,6 @@ function gh(base: string, path: string): string {
   return base ? `${base}/${path}` : ''
 }
 
-/** Summary 是触发信息的摘要（GitHub 运行页顶部的卡片）：触发方式、状态、耗时、workflow 文件。 */
 function Summary({ data }: { data: Data }) {
   const t = useT()
   const { locale } = useLocale()
@@ -251,61 +267,79 @@ function Summary({ data }: { data: Data }) {
   const commitURL = gh(data.GitHub, `${data.Repo}/commit/${r.SHA}`)
   const repoURL = gh(data.GitHub, data.Repo)
   const state = data.Viewed?.State ?? ''
+  const inputEntries = r.Inputs ? Object.entries(r.Inputs).sort(([a], [b]) => a.localeCompare(b)) : []
+  const inputFacts: DisclosureFact[] = inputEntries.map(([k, v]) => ({
+    label: <code>{k}</code>,
+    value: v || '—',
+    mono: true,
+  }))
+
   return (
-    <Box className={css.summary}>
-      <div className={css.cell}>
-        <span className={css.label}>
-          {r.PRNumber !== null
-            ? t('run.triggeredByPR', { event: eventLabel(r.Event, locale), pr: r.PRNumber })
-            : t('run.triggeredBy', { event: eventLabel(r.Event, locale) })}{' '}
-          · <Ago t={r.CreatedAt} />
-        </span>
-        <span className={css.trigger}>
-          {r.SenderLogin ? (
-            <>
-              <Avatar login={r.SenderLogin} size={20} />
-              <strong>{r.SenderLogin}</strong>
-            </>
-          ) : (
-            <span className={css.muted}>{r.Source}</span>
-          )}
-          <span className={css.muted} title={`commit ${r.SHA}`}>
-            <GitCommitIcon size={16} aria-hidden />{' '}
-            {commitURL ? (
-              <a href={commitURL} rel="noreferrer" className="mono">
-                {short(r.SHA)}
+    <Box>
+      <div className={css.summary}>
+        <div className={css.cell}>
+          <span className={css.label}>
+            {r.PRNumber !== null
+              ? t('run.triggeredByPR', { event: eventLabel(r.Event, locale), pr: r.PRNumber })
+              : t('run.triggeredBy', { event: eventLabel(r.Event, locale) })}{' '}
+            · <Ago t={r.CreatedAt} />
+          </span>
+          <span className={css.trigger}>
+            {r.SenderLogin ? (
+              <>
+                <Avatar login={r.SenderLogin} size={20} />
+                <strong>{r.SenderLogin}</strong>
+              </>
+            ) : (
+              <span className={css.muted}>{r.Source}</span>
+            )}
+            <span className={css.muted} title={`commit ${r.SHA}`}>
+              <GitCommitIcon size={16} aria-hidden />{' '}
+              {commitURL ? (
+                <a href={commitURL} rel="noreferrer" className="mono">
+                  {short(r.SHA)}
+                </a>
+              ) : (
+                <code>{short(r.SHA)}</code>
+              )}
+            </span>
+            <RefLabel gitRef={r.Ref} href={kind && data.GitHub ? gh(data.GitHub, `${data.Repo}/tree/${refName(r.Ref)}`) : undefined} />
+          </span>
+        </div>
+        <div className={css.cell}>
+          <span className={css.label}>{t('run.state')}</span>
+          <span className={css.value}>{data.Viewed ? stateText(state) : '—'}</span>
+        </div>
+        <div className={css.cell}>
+          <span className={css.label}>{t('run.totalDuration')}</span>
+          <span className={css.value}>
+            <Duration start={data.Start} end={data.End} />
+          </span>
+        </div>
+        <div className={css.cell}>
+          <span className={css.label}>{t('run.repoWorkflow')}</span>
+          <span className={css.plain}>
+            {repoURL ? (
+              <a href={repoURL} rel="noreferrer">
+                {data.Repo}
               </a>
             ) : (
-              <code>{short(r.SHA)}</code>
+              data.Repo
             )}
+            <br />
+            <code>{r.Workflow}</code>
           </span>
-          <RefLabel gitRef={r.Ref} href={kind && data.GitHub ? gh(data.GitHub, `${data.Repo}/tree/${refName(r.Ref)}`) : undefined} />
-        </span>
+        </div>
       </div>
-      <div className={css.cell}>
-        <span className={css.label}>{t('run.state')}</span>
-        <span className={css.value}>{data.Viewed ? stateText(state) : '—'}</span>
-      </div>
-      <div className={css.cell}>
-        <span className={css.label}>{t('run.totalDuration')}</span>
-        <span className={css.value}>
-          <Duration start={data.Start} end={data.End} />
-        </span>
-      </div>
-      <div className={css.cell}>
-        <span className={css.label}>{t('run.repoWorkflow')}</span>
-        <span className={css.plain}>
-          {repoURL ? (
-            <a href={repoURL} rel="noreferrer">
-              {data.Repo}
-            </a>
-          ) : (
-            data.Repo
-          )}
-          <br />
-          <code>{r.Workflow}</code>
-        </span>
-      </div>
+      {inputFacts.length > 0 && (
+        <div className={css.inputsRow}>
+          <DisclosurePanel
+            label={t('run.inputsToggle', { count: inputFacts.length })}
+            openLabel={t('run.inputsHide', { count: inputFacts.length })}
+            items={inputFacts}
+          />
+        </div>
+      )}
     </Box>
   )
 }
@@ -323,17 +357,19 @@ function ActivityIcon({ activity: a }: { activity: Activity }) {
   return <PlayIcon />
 }
 
-/** RunActivity 是这个 run 的活动：谁触发、取消和重跑了它，以及运行结束。 */
+const activityCollapseThreshold = 5
+const activityTailCount = 3
+
 function RunActivity({ data }: { data: Data }) {
   const t = useT()
   const { locale } = useLocale()
+  const [expanded, setExpanded] = useState(false)
   const r = data.Run
-  return (
-    <section aria-labelledby="run-activity-h">
-      <h2 className={css.sectionTitle} id="run-activity-h">
-        {t('run.activity')}
-      </h2>
-      <Timeline clipSidebar>
+
+  const nodes: { key: string; node: ReactNode }[] = [
+    {
+      key: 'trigger',
+      node: (
         <Timeline.Item condensed>
           <Timeline.Badge>
             <TriggerIcon run={r} />
@@ -351,35 +387,84 @@ function RunActivity({ data }: { data: Data }) {
             </span>
           </Timeline.Body>
         </Timeline.Item>
-        {data.Activity.filter((a) => a.Action !== 'run.dispatch').map((a) => {
-          return (
-            <Timeline.Item key={a.ID} condensed>
+      ),
+    },
+    ...data.Activity.filter((a) => a.Action !== 'run.dispatch').map((a) => ({
+      key: `act-${a.ID}`,
+      node: (
+        <Timeline.Item condensed>
+          <Timeline.Badge>
+            <ActivityIcon activity={a} />
+          </Timeline.Badge>
+          <Timeline.Body className={css.event}>
+            <Avatar login={a.Actor} size={20} /> <strong>{a.Actor}</strong> <Msg text={a.RunText} />
+            <span className={css.muted}>
+              {' · '}
+              <Ago t={a.At} />
+            </span>
+          </Timeline.Body>
+        </Timeline.Item>
+      ),
+    })),
+  ]
+
+  if (r.FinishedAt !== null) {
+    nodes.push({
+      key: 'finished',
+      node: (
+        <Timeline.Item condensed>
+          <Timeline.Badge>
+            <StatusIcon state={r.State} />
+          </Timeline.Badge>
+          <Timeline.Body className={css.event}>
+            {t('run.finished', { state: runState(r.State, locale) })}
+            <span className={css.muted}>
+              {' · '}
+              <Ago t={r.FinishedAt} />
+            </span>
+          </Timeline.Body>
+        </Timeline.Item>
+      ),
+    })
+  }
+
+  const canFold = nodes.length > activityCollapseThreshold
+  const hiddenCount = canFold ? nodes.length - 1 - activityTailCount : 0
+  const firstNode = nodes[0]
+  const visibleNodes = canFold && !expanded && firstNode ? [firstNode, ...nodes.slice(-activityTailCount)] : nodes
+
+  return (
+    <section aria-labelledby="run-activity-h">
+      <div className={css.activityHead}>
+        <h2 className={css.sectionTitle} id="run-activity-h">
+          {t('run.activity')}
+        </h2>
+        {canFold && expanded && (
+          <Button type="button" size="small" variant="invisible" onClick={() => setExpanded(false)}>
+            {t('run.activityCollapse')}
+          </Button>
+        )}
+      </div>
+      <Timeline clipSidebar>
+        {canFold && !expanded && firstNode ? (
+          <>
+            <Fragment key={firstNode.key}>{firstNode.node}</Fragment>
+            <Timeline.Item condensed>
               <Timeline.Badge>
-                <ActivityIcon activity={a} />
+                <ClockIcon />
               </Timeline.Badge>
-              <Timeline.Body className={css.event}>
-                <Avatar login={a.Actor} size={20} /> <strong>{a.Actor}</strong> <Msg text={a.RunText} />
-                <span className={css.muted}>
-                  {' · '}
-                  <Ago t={a.At} />
-                </span>
+              <Timeline.Body>
+                <Button type="button" size="small" variant="invisible" onClick={() => setExpanded(true)}>
+                  {t('run.activityShowMore', { count: hiddenCount })}
+                </Button>
               </Timeline.Body>
             </Timeline.Item>
-          )
-        })}
-        {r.FinishedAt !== null && (
-          <Timeline.Item condensed>
-            <Timeline.Badge>
-              <StatusIcon state={r.State} />
-            </Timeline.Badge>
-            <Timeline.Body className={css.event}>
-              {t('run.finished', { state: runState(r.State, locale) })}
-              <span className={css.muted}>
-                {' · '}
-                <Ago t={r.FinishedAt} />
-              </span>
-            </Timeline.Body>
-          </Timeline.Item>
+            {visibleNodes.slice(1).map((item) => (
+              <Fragment key={item.key}>{item.node}</Fragment>
+            ))}
+          </>
+        ) : (
+          visibleNodes.map((item) => <Fragment key={item.key}>{item.node}</Fragment>)
         )}
       </Timeline>
     </section>
@@ -389,8 +474,10 @@ function RunActivity({ data }: { data: Data }) {
 function Jobs({ data }: { data: Data }) {
   const t = useT()
   const { locale } = useLocale()
+  const [ui, setUi] = useSessionState(RUN_UI_STORAGE_KEY, INITIAL_RUN_UI, parseRunUI)
   const r = data.Run
   const stages = data.Stages.length
+
   return (
     <Box as="section" aria-labelledby="run-jobs-h">
       <BoxHeader
@@ -405,13 +492,45 @@ function Jobs({ data }: { data: Data }) {
           </>
         }
       >
-        <span className={css.hint}>
-          {data.Jobs.length > 0 ? jobStatesSummary(data.States, locale) : t('run.noJobs')}
-          {stages > 1 && t('run.stages', { count: stages })}
-        </span>
+        <div className={css.jobsHeaderRight}>
+          <span className={css.hint}>
+            {data.Jobs.length > 0 ? jobStatesSummary(data.States, locale) : t('run.noJobs')}
+            {stages > 1 && t('run.stages', { count: stages })}
+          </span>
+          {data.Jobs.length > 0 && (
+            <div className={css.viewToggle} role="group" aria-label={t('run.viewModeLabel')}>
+              <Button
+                type="button"
+                size="small"
+                variant="default"
+                leadingVisual={WorkflowIcon}
+                className={ui.jobView === 'graph' ? css.viewActive : undefined}
+                aria-pressed={ui.jobView === 'graph'}
+                onClick={() => setUi({ jobView: 'graph' })}
+              >
+                {t('run.viewGraph')}
+              </Button>
+              <Button
+                type="button"
+                size="small"
+                variant="default"
+                leadingVisual={ListUnorderedIcon}
+                className={ui.jobView === 'list' ? css.viewActive : undefined}
+                aria-pressed={ui.jobView === 'list'}
+                onClick={() => setUi({ jobView: 'list' })}
+              >
+                {t('run.viewList')}
+              </Button>
+            </div>
+          )}
+        </div>
       </BoxHeader>
       {data.Jobs.length > 0 ? (
-        <JobGraph stages={data.Stages} />
+        ui.jobView === 'list' ? (
+          <JobList stages={data.Stages} />
+        ) : (
+          <JobGraph stages={data.Stages} />
+        )
       ) : (
         <p className={css.empty}>{t(r.ConfigError !== null ? 'run.emptyJobsConfig' : 'run.emptyJobs')}</p>
       )}
@@ -419,7 +538,6 @@ function Jobs({ data }: { data: Data }) {
   )
 }
 
-/** EnqueueButton 把 PR 加入合并队列（管理员）。 */
 function EnqueueButton({ mq }: { mq: MergeQueue }) {
   const t = useT()
   return (
@@ -476,11 +594,16 @@ function RunPage({ data, env }: PageProps<Data>) {
 
       <div className={css.layout}>
         <aside className={css.side}>
-          <RunSidebar summaryURL={runPageURL(r.ID, data.History && data.Viewed ? data.Viewed.N : null, data.Back)} jobs={data.Jobs} current="summary" />
+          <RunSidebar
+            summaryURL={runPageURL(r.ID, data.History && data.Viewed ? data.Viewed.N : null, data.Back)}
+            jobs={data.Jobs}
+            current="summary"
+          />
         </aside>
         <div className={css.main}>
           <Notices data={data} />
           <Summary data={data} />
+          {!data.Invalid && <FailedJobsBanner jobs={data.Jobs} />}
           {!data.Invalid && <Jobs data={data} />}
           <RunActivity data={data} />
         </div>

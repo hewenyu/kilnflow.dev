@@ -1,13 +1,16 @@
 import { ArrowDownIcon, ChevronDownIcon, ChevronUpIcon, DownloadIcon, SearchIcon } from '@primer/octicons-react'
-import { Button, Checkbox, FormControl, IconButton, Link, TextInput } from '@primer/react'
+import { ActionList, ActionMenu, Button, Checkbox, FormControl, IconButton, Link, TextInput } from '@primer/react'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useRouter } from '../../app/router'
+import { StatusIcon } from '../../components/StatusIcon'
 import { Trans, useLocale, useT } from '../../i18n/locale'
 import { defaultLocale, isEmpty, msg, translate, type Locale, type MsgKey, type Params, type Text } from '../../i18n/messages'
 import { loginURL } from '../../lib/api'
+import { outcome, outcomeTone } from '../../lib/format'
 import { LogBuffer } from './buffer'
 import { findMatches, logDownloadURL, parsePosition, searchLimit, stepIndex, storageKey, type Match } from './log'
 import { LogPoller, type LogSink, type LogStatus } from './poller'
+import type { Attempt } from './schema'
 import css from './LogViewer.module.css'
 
 // 日志面板：深色（浅色和深色模式下都是），头部是状态、搜索、跟随开关和下载；读取逻辑在 poller.ts，DOM 在 buffer.ts。
@@ -99,9 +102,20 @@ export interface LogViewerProps {
   emptyText: Text
   /** 标题旁的说明，例如"第 1 次尝试"或"发布"。 */
   note?: string
+  /** 多次尝试时的快捷切换列表。 */
+  attempts?: readonly Attempt[]
 }
 
-export function LogViewer({ base, attempt: initialAttempt, explicit, attemptKey, state, emptyText, note }: LogViewerProps) {
+export function LogViewer({
+  base,
+  attempt: initialAttempt,
+  explicit,
+  attemptKey,
+  state,
+  emptyText,
+  note,
+  attempts,
+}: LogViewerProps) {
   const { refresh } = useRouter()
   const t = useT()
   const { locale } = useLocale()
@@ -288,13 +302,43 @@ export function LogViewer({ base, attempt: initialAttempt, explicit, attemptKey,
   const streaming = tn === 'run' || tn === 'warn'
   const here = typeof window === 'undefined' ? '' : window.location.pathname + window.location.search
 
+  const activeAttempt = attempts?.find((a) => a.ID === attempt) ?? attempts?.find((a) => a.Current)
+  const showAttemptSwitcher = Boolean(attempts && attempts.length > 1 && activeAttempt)
+
   return (
     <section className={css.panel} aria-labelledby="log-h" data-color-mode="dark" data-dark-theme="dark" data-light-theme="dark">
       <div className={css.head}>
-        <h2 className={css.title} id="log-h">
-          {t('logView.title')}
-          {note && <span className={css.note}>{note}</span>}
-        </h2>
+        <div className={css.headTitle}>
+          <h2 className={css.title} id="log-h">
+            {t('logView.title')}
+            {note && !showAttemptSwitcher && <span className={css.note}>{note}</span>}
+          </h2>
+          {showAttemptSwitcher && attempts && activeAttempt && (
+            <ActionMenu>
+              <ActionMenu.Button size="small" aria-label={t('logView.switchAttempt')}>
+                {t('graph.attemptN', { n: activeAttempt.N })}
+              </ActionMenu.Button>
+              <ActionMenu.Overlay width="medium">
+                <ActionList aria-label={t('logView.switchAttempt')}>
+                  {attempts.map((a) => (
+                    <ActionList.LinkItem
+                      key={a.ID}
+                      href={a.Current ? base : `${base}?attempt=${a.ID}`}
+                      active={a.ID === attempt}
+                      aria-current={a.ID === attempt ? 'page' : undefined}
+                    >
+                      <ActionList.LeadingVisual>
+                        <StatusIcon state={a.Outcome || 'running'} tone={outcomeTone(a.Outcome)} label={outcome(a.Outcome, locale)} />
+                      </ActionList.LeadingVisual>
+                      {t('graph.attemptN', { n: a.N })} · {outcome(a.Outcome, locale)}
+                      {a.Current && <ActionList.TrailingVisual>{t('job.attemptCurrent')}</ActionList.TrailingVisual>}
+                    </ActionList.LinkItem>
+                  ))}
+                </ActionList>
+              </ActionMenu.Overlay>
+            </ActionMenu>
+          )}
+        </div>
         {!toolsHidden && (
           <div className={css.tools}>
             <div className={css.search} role="search" aria-label={t('logView.search')}>

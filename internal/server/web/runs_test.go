@@ -390,6 +390,11 @@ func TestPageRuns_Filters(t *testing.T) {
 	if got := redirectTarget(t, "去掉空字段", e.get(e.bob, "/runs?repo=&state=failed&workflow=+")); got != "/runs?state=failed" {
 		t.Errorf("跳转到 %q", got)
 	}
+
+	p := pageData[runsData](t, e.get(e.bob, "/runs").Body.String())
+	if !slices.Equal(p.Repos, []string{"tester/demo", "tester/other"}) {
+		t.Errorf("活跃仓库候选 Repos = %v，应为 [tester/demo tester/other]", p.Repos)
+	}
 }
 
 func TestPageRunNew(t *testing.T) {

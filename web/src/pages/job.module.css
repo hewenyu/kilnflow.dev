@@ -205,7 +205,7 @@
 
 .file {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) 80px 120px 88px;
+  grid-template-columns: 16px minmax(0, 1fr) 80px auto;
   gap: 12px;
   align-items: center;
   padding: 8px 12px;
@@ -238,15 +238,24 @@
   font-size: 12px;
 }
 
-.fileDigest {
-  color: var(--fgColor-muted);
+.fileAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
   font-size: 12px;
 }
 
-.fileAction {
-  display: flex;
-  justify-content: flex-end;
+.releaseHeaderMeta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
   font-size: 12px;
+}
+
+.releaseAlertBody {
+  padding-bottom: 0;
 }
 
 /* 发布 */
@@ -335,6 +344,11 @@
   font-size: 12px;
 }
 
+.attemptTechMeta {
+  margin-left: 8px;
+  opacity: 0.78;
+}
+
 .attemptMsg {
   margin: 4px 0 0;
   overflow-wrap: anywhere;
@@ -366,22 +380,56 @@
   font-size: 12px;
 }
 
-/* job spec */
-.spec summary {
-  cursor: pointer;
-  color: var(--fgColor-muted);
-  font-size: 14px;
+.metaSpecBody {
+  display: grid;
+  gap: 14px;
+  padding: 12px 16px 16px;
 }
 
-.spec pre {
-  max-height: 480px;
-  margin: 8px 0 0;
-  padding: 16px;
-  overflow: auto;
+.metaFacts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+  margin: 0;
   font-size: 12px;
-  background-color: var(--bgColor-muted);
-  border: 1px solid var(--borderColor-default);
-  border-radius: 6px;
+}
+
+.metaFacts > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.metaFactWide {
+  grid-column: 1 / -1;
+}
+
+.metaFacts dt {
+  color: var(--fgColor-muted);
+}
+
+.metaFacts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.metaCopyValue {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.specBlock {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.specLabel {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .muted {
@@ -413,14 +461,13 @@
     text-align: left;
   }
 
-  /* 窄屏只显示大小，sha256 在宽屏和下载的文件中核对 */
-  .fileDigest {
-    display: none;
-  }
-
   .fileAction {
     grid-column: 3;
     grid-row: 1;
+  }
+
+  .metaFacts {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

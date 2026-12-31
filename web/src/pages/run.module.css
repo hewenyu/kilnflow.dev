@@ -26,7 +26,7 @@
 
 .main {
   display: grid;
-  gap: 24px;
+  gap: 20px;
   min-width: 0;
 }
 
@@ -43,7 +43,6 @@
   overflow-wrap: anywhere;
 }
 
-/* 触发信息摘要：一行四格，格之间是竖线 */
 .summary {
   display: grid;
   grid-template-columns: minmax(0, 2.2fr) repeat(2, minmax(0, 1fr)) minmax(0, 1.4fr);
@@ -60,6 +59,11 @@
 
 .cell:first-child {
   border-left: 0;
+}
+
+.inputsRow {
+  padding: 10px 16px;
+  border-top: 1px solid var(--borderColor-muted);
 }
 
 .label {
@@ -104,10 +108,130 @@
   font-weight: 400;
 }
 
+.jobsHeaderRight {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
 .hint {
   color: var(--fgColor-muted);
   font-size: 12px;
   text-align: right;
+}
+
+.viewToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.viewToggle .viewActive,
+.viewToggle .viewActive:hover {
+  border-color: var(--borderColor-accent-emphasis);
+  background-color: var(--bgColor-accent-muted);
+  color: var(--fgColor-accent);
+}
+
+.attentionJobTitle {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.attentionJobMeta {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.jobListWrap {
+  min-width: 0;
+}
+
+.jobListStage + .jobListStage {
+  border-top: 1px solid var(--borderColor-muted);
+}
+
+.jobListStageHead {
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--borderColor-muted);
+  background-color: var(--bgColor-muted);
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.jobListRows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.jobListRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 12px;
+}
+
+.jobListIcon {
+  flex: none;
+  padding-top: 2px;
+}
+
+.jobListMain {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.jobListTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.jobListName {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.jobListMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 4px;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+.jobListMeta code {
+  font-size: 12px;
+}
+
+.jobListNote {
+  margin: 4px 0 0;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.jobListDanger {
+  color: var(--fgColor-danger);
+}
+
+.jobListWarn {
+  color: var(--fgColor-attention);
+}
+
+.jobListAction {
+  flex: none;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .empty {
@@ -117,8 +241,17 @@
   text-align: center;
 }
 
+.activityHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 .sectionTitle {
-  margin: 0 0 8px;
+  margin: 0;
   font-size: 16px;
   font-weight: 600;
 }

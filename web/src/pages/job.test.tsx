@@ -116,9 +116,36 @@ describe('job 详情页', () => {
     expect(screen.getByText('声明了输出 coverage。job 没有成功，没有产物。')).toBeInTheDocument()
   })
 
-  it('没有声明 outputs', () => {
+  it('没有声明 outputs 时不渲染空白产物卡片', () => {
     renderPage(page(fixture, { Declared: [] }), '/jobs/412')
-    expect(screen.getByText('这个 job 没有声明 outputs，没有产物。')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '产物' })).not.toBeInTheDocument()
+  })
+
+  it('页头 Runner 可点击跳转到详情页；ActionKey 移入底部折叠的技术元数据与 Job spec', async () => {
+    renderPage(page(fixture), '/jobs/412')
+    const info = screen.getByRole('list', { name: 'job 的信息' })
+    expect(within(info).getByRole('link', { name: 'mac-mini' })).toHaveAttribute('href', '/runners/detail/mac-mini')
+    expect(within(info).queryByTitle(/^action key /)).not.toBeInTheDocument()
+
+    const metaToggle = screen.getByRole('button', { name: /技术元数据与 Job spec/ })
+    expect(metaToggle).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(metaToggle)
+    expect(metaToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: '复制完整 action key' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '复制 Job spec' })).toBeInTheDocument()
+  })
+
+  it('多次尝试时日志工具栏提供轻量尝试切换器；单次尝试不显示切换器', async () => {
+    const multi = renderPage(page(fixture), '/jobs/412')
+    const switcher = screen.getByRole('button', { name: '切换尝试' })
+    expect(switcher).toHaveTextContent('第 2 次尝试')
+    await userEvent.click(switcher)
+    expect(await screen.findByRole('menuitem', { name: /第 1 次尝试/ })).toHaveAttribute('href', '/jobs/412?attempt=30')
+    expect(screen.getByRole('menuitem', { name: /第 2 次尝试/ })).toHaveAttribute('href', '/jobs/412')
+    multi.unmount()
+
+    renderPage(page(successFixture), '/jobs/413')
+    expect(screen.queryByRole('button', { name: '切换尝试' })).not.toBeInTheDocument()
   })
 
   it('重跑 job：说明影响，提交到 /jobs/{id}/rerun 并带上 keep 和 csrf', async () => {
@@ -161,6 +188,7 @@ describe('job 详情页', () => {
     expect(within(box).getByText('15.4 MiB')).toBeInTheDocument()
     expect(within(box).getAllByText('可执行')).toHaveLength(3)
     expect(within(box).getByRole('link', { name: '下载 bin/kiln' })).toHaveAttribute('href', '/jobs/413/download?output=bin&path=kiln')
+    expect(within(box).getByRole('button', { name: '复制 kiln 的 sha256 摘要' })).toBeInTheDocument()
     expect(within(box).getByText('符号链接')).toBeInTheDocument()
     expect(within(box).getByText('→ SHA256SUMS')).toBeInTheDocument()
   })

@@ -16,8 +16,16 @@
   border-bottom: 1px solid var(--kiln-log-border);
 }
 
-.title {
+.headTitle {
+  display: inline-flex;
   flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.title {
   margin: 0;
   font-size: 14px;
   font-weight: 600;

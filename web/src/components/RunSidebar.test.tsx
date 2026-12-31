@@ -83,4 +83,24 @@ describe('RunSidebar', () => {
     expect(cssRule(sidebarCSS, '.menuName')).toMatch(/overflow-wrap\s*:\s*anywhere\b/)
     expect(cssRule(runCSS, '.side')).toMatch(/min-width\s*:\s*0\b/)
   })
+
+  it('超过 8 个 job 时顶部显示失败/运行中计数摘要，8 个及以下不显示', () => {
+    const base = jobs[0]
+    if (!base) throw new Error('fixture 中没有 job')
+    const few = render(<RunSidebar summaryURL="/runs/1" jobs={jobs} current="summary" />)
+    expect(screen.queryByRole('group', { name: 'Job 状态汇总' })).not.toBeInTheDocument()
+    few.unmount()
+
+    const many = Array.from({ length: 9 }, (_, i) => ({
+      ...base,
+      ID: 900 + i,
+      DisplayName: `job-${i}`,
+      State: i < 2 ? 'failed' : i < 4 ? 'running' : 'succeeded',
+    }))
+    render(<RunSidebar summaryURL="/runs/1" jobs={many} current="summary" />)
+    const summary = screen.getByRole('group', { name: 'Job 状态汇总' })
+    expect(summary).toHaveTextContent('共 9 个 job')
+    expect(summary).toHaveTextContent('2 失败')
+    expect(summary).toHaveTextContent('2 运行中')
+  })
 })

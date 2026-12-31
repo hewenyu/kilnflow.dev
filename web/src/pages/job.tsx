@@ -1,16 +1,16 @@
 import { definePage, type PageProps } from '../app/definePage'
 import { useLive } from '../app/live'
-import { Msg, useT } from '../i18n/locale'
-import { isEmpty } from '../i18n/messages'
 import { RunHeader } from '../components/RunHeader'
 import { RunSidebar } from '../components/RunSidebar'
+import { Msg, useT } from '../i18n/locale'
+import { isEmpty } from '../i18n/messages'
+import { JobAttempts } from './job/JobAttempts'
+import { JobOutputs } from './job/JobOutputs'
+import { JobRelease } from './job/JobRelease'
+import { JobActions, JobHeader, JobMetaSpec, JobNotices, JobRunNote, runLink } from './job/JobSummary'
 import { LogViewer } from './job/LogViewer'
 import { jobPageSchema, type JobPage } from './job/schema'
-import { AttemptsSection, JobActions, JobHeader, JobNotices, JobRunNote, OutputsSection, ReleaseSection, runLink, SpecSection } from './job/sections'
 import css from './job.module.css'
-
-// job 详情页（GitHub Actions 的 job 页）：顶部是与 run 详情页相同的标题区，左侧是同一次运行中的 job，右侧是 job 的信息、实时日志，
-// 下方是产物或发布结果、每次尝试和 job spec。job 未结束（或 run 还在进行）时每 5 秒刷新页面数据，日志自己轮询。
 
 function logNote(p: JobPage, t: ReturnType<typeof useT>): string | undefined {
   if (p.Publish) return t('job.logNotePublish')
@@ -60,15 +60,12 @@ function Job({ data: p }: PageProps<JobPage>) {
               state={j.State}
               emptyText={p.LogEmpty}
               note={logNote(p, t)}
+              attempts={p.Attempts}
             />
           )}
-          {p.Publish ? (
-            <ReleaseSection release={p.Release} />
-          ) : (
-            <OutputsSection p={p} />
-          )}
-          <AttemptsSection p={p} />
-          <SpecSection spec={p.Spec} />
+          {p.Publish ? <JobRelease release={p.Release} /> : <JobOutputs p={p} />}
+          <JobAttempts p={p} />
+          <JobMetaSpec p={p} />
         </div>
       </div>
     </div>

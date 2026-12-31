@@ -1,8 +1,11 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import jobFixture from '../../../dev/fixtures/job.json'
 import { envelope } from '../../test/render'
-import { AttemptsSection, ReleaseSection } from './sections'
+import { JobAttempts } from './JobAttempts'
+import { JobOutputs } from './JobOutputs'
+import { JobRelease } from './JobRelease'
 import { jobPageSchema, uploadDetailOf, type Attempt, type JobPage, type Release, type ReleaseTarget } from './schema'
 
 // 上传目标的 detail 是 Server 清洗后的形态：不安全的 asset URL 被删除，只保留 name；
@@ -35,7 +38,7 @@ const release: Release = {
 
 const releaseOf = (d: Record<string, unknown>): Release => ({ ...release, Targets: [{ ...target, Detail: d }] })
 
-describe('ReleaseSection 上传目标', () => {
+describe('JobRelease 上传目标与失败排序', () => {
   it('asset 缺少 url 时仍保留同批下载链接和最新版标记', () => {
     // 与 Server 清洗后的同一份 JSON 形态：两个 asset 都要解析出来，latest 也要保留。
     const d = uploadDetailOf(detail)
@@ -45,7 +48,7 @@ describe('ReleaseSection 上传目标', () => {
     ])
     expect(d.latest).toBe(true)
 
-    render(<ReleaseSection release={release} />)
+    render(<JobRelease release={release} />)
     const ok = screen.getByRole('link', { name: 'ok.zip' })
     expect(ok).toHaveAttribute('href', 'https://example.com/ok.zip')
     expect(ok).toHaveAttribute('rel', 'noreferrer')
@@ -58,7 +61,7 @@ describe('ReleaseSection 上传目标', () => {
     // 旧 key（name:url 与 name:idx 拼接）下第一项的 "a:1" 会和第二项的 "a:1" 碰撞。
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
-      render(<ReleaseSection release={releaseOf({ latest: true, assets: [{ name: 'a', url: '1' }, { name: 'a' }] })} />)
+      render(<JobRelease release={releaseOf({ latest: true, assets: [{ name: 'a', url: '1' }, { name: 'a' }] })} />)
       expect(screen.getAllByText('a')).toHaveLength(2)
       expect(error.mock.calls.some((c) => String(c[0]).includes('same key'))).toBe(false)
     } finally {
@@ -71,8 +74,27 @@ describe('ReleaseSection 上传目标', () => {
     expect(d.latest).toBe(true)
     expect(d.assets ?? []).toEqual([])
 
-    render(<ReleaseSection release={releaseOf({ latest: true, assets })} />)
+    render(<JobRelease release={releaseOf({ latest: true, assets })} />)
     expect(screen.getByText('已设为最新版。')).toBeInTheDocument()
+  })
+
+  it('存在失败目标时置顶展示并显示已提交计数与失败告警', () => {
+    const failed: ReleaseTarget = {
+      Kind: 'github',
+      Name: 'acme/kiln',
+      Target: 'acme/kiln',
+      State: 'failed',
+      Detail: {},
+      Error: 'HTTP 502',
+      URL: '',
+    }
+    render(<JobRelease release={{ ...release, State: 'failed', Targets: [target, failed] }} />)
+    const section = screen.getByRole('region', { name: '发布' })
+    expect(within(section).getByText('已提交 1/2')).toBeInTheDocument()
+    expect(within(section).getByText('失败 1')).toBeInTheDocument()
+    expect(within(section).getByText('1 个发布目标失败')).toBeInTheDocument()
+    const strongs = Array.from(section.querySelectorAll('strong'), (el) => el.textContent)
+    expect(strongs[0]).toBe('acme/kiln')
   })
 })
 
@@ -85,7 +107,7 @@ function makeJobPageForAttempts(attempts: Attempt[]): JobPage {
   }
 }
 
-describe('AttemptsSection 执行画像', () => {
+describe('JobAttempts 执行画像与单次成功折叠', () => {
   it('展示分段耗时、内存峰值、OOM 标记与缓存命中', () => {
     const attempt: Attempt = {
       ID: 501,
@@ -106,7 +128,7 @@ describe('AttemptsSection 执行画像', () => {
       OOMKilled: true,
       CacheHits: { git: true, image: false, runtime: true, toolcache: false },
     }
-    render(<AttemptsSection p={makeJobPageForAttempts([attempt])} />)
+    render(<JobAttempts p={makeJobPageForAttempts([attempt])} />)
     expect(screen.getByText('OOM 终止')).toBeInTheDocument()
     expect(screen.getByText('准备 1.2s · 步骤 1m5s · 上传 450ms')).toBeInTheDocument()
     expect(screen.getByText(/内存峰值 512/)).toBeInTheDocument()
@@ -116,7 +138,7 @@ describe('AttemptsSection 执行画像', () => {
     expect(screen.getByText('toolcache 未命中')).toBeInTheDocument()
   })
 
-  it('旧数据画像字段全为空时不渲染杂乱占位', () => {
+  it('单次成功尝试默认折叠为一栏摘要，展开后旧数据不渲染杂乱占位', async () => {
     const legacy: Attempt = {
       ID: 502,
       Epoch: 1,
@@ -136,10 +158,24 @@ describe('AttemptsSection 执行画像', () => {
       OOMKilled: false,
       CacheHits: null,
     }
-    render(<AttemptsSection p={makeJobPageForAttempts([legacy])} />)
+    render(<JobAttempts p={makeJobPageForAttempts([legacy])} />)
+    const toggle = screen.getByRole('button', { name: /尝试/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveTextContent('r-old')
+    await userEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('link', { name: 'r-old' })).toHaveAttribute('href', '/runners/detail/r-old')
     expect(screen.queryByText('OOM 终止')).not.toBeInTheDocument()
     expect(screen.queryByText(/内存峰值/)).not.toBeInTheDocument()
     expect(screen.queryByText(/准备 .* · 步骤/)).not.toBeInTheDocument()
     expect(screen.queryByText(/命中/)).not.toBeInTheDocument()
+  })
+})
+
+describe('JobOutputs 无产物隐藏', () => {
+  it('无产物且未声明 Declared 时返回空', () => {
+    const base = jobPageSchema.parse(envelope(jobFixture).Data)
+    const { container } = render(<JobOutputs p={{ ...base, Outputs: null, Declared: [] }} />)
+    expect(container).toBeEmptyDOMElement()
   })
 })

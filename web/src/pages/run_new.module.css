@@ -6,6 +6,7 @@
 
 .crumbs {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   color: var(--fgColor-muted);
 }
@@ -20,6 +21,7 @@
   font-size: 24px;
   font-weight: 400;
   line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .lead {
@@ -29,17 +31,41 @@
 
 .form {
   display: grid;
-  gap: 24px;
+  gap: 20px;
 }
 
-/* 每一步：标题 + 内容，步骤之间用细线分开 */
+.repoBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--borderColor-default);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+}
+
+.repoBarMain {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fromFilterNote {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
 .step {
   display: grid;
   gap: 12px;
 }
 
 .step + .step {
-  padding-top: 24px;
+  padding-top: 20px;
   border-top: 1px solid var(--borderColor-muted);
 }
 
@@ -49,12 +75,127 @@
   font-weight: 600;
 }
 
-.repoPicked {
+.refRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.refField {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.refLoadAction {
+  flex: none;
+  margin-top: 24px;
+}
+
+.workflowSection {
+  display: grid;
+  gap: 12px;
+}
+
+.wfMetaLabel {
+  margin-left: 6px;
+}
+
+.configErrorBlock {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+}
+
+.configErrorDetail {
+  color: var(--fgColor-danger);
+  font-family: var(--kiln-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.nonDispatchList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nonDispatchRow {
+  display: block;
+}
+
+.nonDispatchMain {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.nonDispatchTitle {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.inputsBlock {
+  display: grid;
+  gap: 10px;
+}
+
+.rawBanner {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--borderColor-attention-muted);
+  border-radius: 6px;
+  background-color: var(--bgColor-attention-muted);
+  font-size: 12px;
+}
+
+.inputsFieldset {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--borderColor-default);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+}
+
+.inputsLegend {
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fgColor-default);
+}
+
+.inputsGrid {
+  display: grid;
+  gap: 14px;
+}
+
+.inputRow {
+  min-width: 0;
+}
+
+.inputName {
+  font-family: var(--kiln-mono);
+  font-weight: 600;
+}
+
+.inputType {
+  margin-left: 6px;
+}
+
+.inputsFooter {
+  margin: 0;
   color: var(--fgColor-muted);
+  font-size: 12px;
 }
 
 .repoName {
@@ -89,14 +230,15 @@ textarea.mono {
 .muted {
   margin: 0;
   color: var(--fgColor-muted);
+  font-size: 12px;
 }
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
-/* 仓库选择器 */
 .search {
   display: flex;
   align-items: flex-start;
@@ -149,4 +291,15 @@ textarea.mono {
   align-items: center;
   justify-content: center;
   gap: 12px;
+}
+
+@media (max-width: 543px) {
+  .refLoadAction {
+    margin-top: 0;
+    width: 100%;
+  }
+
+  .refLoadAction > button {
+    width: 100%;
+  }
 }
