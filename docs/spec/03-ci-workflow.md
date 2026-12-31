@@ -44,7 +44,7 @@
   * `cache`（默认 `true`）：`effects: true` 与发布 job 强制 `false`。
   * `resources`（默认 `{cpu: 1, memory: 1Gi}`）：调度装箱依据，`oci` 用 `--cpus`/`--memory` 强制，`host` 不硬限。
   * `services`：仅限 `container:` job，镜像须 digest 固定，按服务名访问无需 `ports`，支持 HEALTHCHECK（最长等 2 分钟），`env` 不允许引用 secret。
-  * `toolcache`：不进 action key，按 `(Runner, 执行身份, 仓库, 平台, name)` 隔离，仅用于会自校验且支持并发的工具缓存（如 `GOCACHE`、`PNPM_CONFIG_STORE_DIR`、`CCACHE_DIR`、`SCCACHE_DIR`、`VCPKG_DEFAULT_BINARY_CACHE`）；`env` 保留变量检查大小写不敏感，并拦截 Windows 程序目录与 MSVC 编译器注入变量（`INCLUDE`/`LIB`/`LIBPATH`/`CL`/`_CL_`/`LINK`/`_LINK_`）。
+  * `toolcache`：不进 action key，按 `(Runner, 执行身份, 仓库, 平台, name)` 隔离，仅用于会自校验且支持并发的工具缓存（如 `GOCACHE`、`PNPM_STORE_DIR` 配合 `--store-dir`、`CCACHE_DIR`、`SCCACHE_DIR`、`VCPKG_DEFAULT_BINARY_CACHE`）；`env` 保留变量检查大小写不敏感，并拦截 Windows 程序目录与 MSVC 编译器注入变量（`INCLUDE`/`LIB`/`LIBPATH`/`CL`/`_CL_`/`LINK`/`_LINK_`）。
   * `repositories`：同 installation 额外只读仓库列表（拉私有依赖，计入 action key）。
   * `signing`：仅限 `darwin/*` host job；`buildkit: true` 仅限 `container:` job。
   * `concurrency`：仅支持 workflow 级（`cancel-in-progress` 默认 `false`）；job 级未实现。

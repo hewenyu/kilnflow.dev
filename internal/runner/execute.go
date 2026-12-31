@@ -36,18 +36,25 @@ const (
 
 // execution 是一次执行过程中各阶段共享的状态。
 type execution struct {
-	j         *job
-	dirs      *attemptDirs
-	ex        executor
-	secrets   map[string]string // job 引用的 secret
-	env       map[string]string // 全部 step 共用的环境变量
-	kc        *keychain         // signing 的临时 keychain（没有 signing 时为 nil）
-	git       *gitCred          // step 中 git 的凭据（gitcred.go）
-	prepareMS int64
-	stepMS    int64
-	uploadMS  int64
-	cacheMu   sync.Mutex
-	cacheHits map[string]bool
+	j          *job
+	dirs       *attemptDirs
+	ex         executor
+	secrets    map[string]string // job 引用的 secret
+	env        map[string]string // 全部 step 共用的环境变量
+	kc         *keychain         // signing 的临时 keychain（没有 signing 时为 nil）
+	git        *gitCred          // step 中 git 的凭据（gitcred.go）
+	toolcaches []mountedToolcache
+	prepareMS  int64
+	stepMS     int64
+	uploadMS   int64
+	cacheMu    sync.Mutex
+	cacheHits  map[string]bool
+}
+
+type mountedToolcache struct {
+	name string
+	env  string
+	dir  string
 }
 
 type installedRuntime struct {
@@ -172,6 +179,7 @@ func (e *execution) run(ctx context.Context) (string, error) {
 	if stepErr != nil {
 		return "", stepErr
 	}
+	e.warnEmptyToolcaches()
 
 	uploadStart := time.Now()
 	manifest, uploadErr := e.collectOutputs(ctx)
@@ -635,6 +643,7 @@ func (e *execution) buildEnv(ctx context.Context, mounted []toolchain.Mounted) e
 			}
 			runnerkit.Touch(dir) // 记录最后使用的时间（gc.go）
 			env[tc.Env] = ex.toolcacheMount(tc.Name, dir)
+			e.toolcaches = append(e.toolcaches, mountedToolcache{name: tc.Name, env: tc.Env, dir: dir})
 		}
 		e.setCacheHit(cacheHitToolcache, toolcacheHit)
 	}
@@ -643,6 +652,14 @@ func (e *execution) buildEnv(ctx context.Context, mounted []toolchain.Mounted) e
 	ex.lockEnv(env)
 	e.env = env
 	return nil
+}
+
+func (e *execution) warnEmptyToolcaches() {
+	for _, tc := range e.toolcaches {
+		if !dirNonEmpty(tc.dir) {
+			e.j.log.Printf("警告：toolcache %s（%s）在任务结束后仍为空，可能未被工具识别或使用", tc.name, tc.env)
+		}
+	}
 }
 
 // setupGit 为 step 内 git 访问准备 job 级只读凭据（gitcred.go）：源仓或 repositories 需要 HTTP(S) 鉴权时签发

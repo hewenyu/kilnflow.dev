@@ -512,7 +512,7 @@ func TestKilnDockerImageNeedsNamespace(t *testing.T) {
 
 // TestKilnNodeJobsUsePnpmRuntime 检查 ci.yml、release.yml 中 Node 容器的 job（web）用 Runner 管理的 pnpm
 // （PLAN #12.8）：声明 runtimes: [pnpm]，lockfile 中有这个平台的原生包条目（不是 any），版本与 package.json 的
-// packageManager 相同；包存储放在 toolcache（PNPM_CONFIG_STORE_DIR）；step 中不再安装 pnpm。
+// packageManager 相同；包存储放在 toolcache（PNPM_STORE_DIR）并通过 --store-dir 显式传入；step 中不再安装 pnpm。
 func TestKilnNodeJobsUsePnpmRuntime(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(toolchain.LockPath)))
@@ -564,13 +564,20 @@ func TestKilnNodeJobsUsePnpmRuntime(t *testing.T) {
 			} else if plat != sp.Platform || version != pmVersion(dir) {
 				t.Errorf("%s：lockfile 中 pnpm 为 %s（%s），应为 %s 的 %s 原生包条目", where, version, plat, sp.Platform, pmVersion(dir))
 			}
-			if !slices.Contains(sp.Toolcache, ToolCache{Name: "pnpm-store", Env: "PNPM_CONFIG_STORE_DIR"}) {
-				t.Errorf("%s 应把 pnpm 的包存储放在 toolcache（PNPM_CONFIG_STORE_DIR）：%+v", where, sp.Toolcache)
+			if !slices.Contains(sp.Toolcache, ToolCache{Name: "pnpm-store", Env: "PNPM_STORE_DIR"}) {
+				t.Errorf("%s 应把 pnpm 的包存储放在 toolcache（PNPM_STORE_DIR）：%+v", where, sp.Toolcache)
 			}
+			hasExplicitStoreDir := false
 			for _, st := range sp.Steps {
 				if strings.Contains(st.Run, "install --global pnpm") || strings.Contains(st.Run, "install -g pnpm") {
 					t.Errorf("%s 的 step %q 不应再安装 pnpm", where, st.Name)
 				}
+				if strings.Contains(st.Run, "pnpm install") && strings.Contains(st.Run, `--store-dir "$PNPM_STORE_DIR"`) {
+					hasExplicitStoreDir = true
+				}
+			}
+			if !hasExplicitStoreDir {
+				t.Errorf("%s 的 pnpm install 步骤应显式传入 --store-dir \"$PNPM_STORE_DIR\"", where)
 			}
 		}
 		if seen != len(wantDir) {

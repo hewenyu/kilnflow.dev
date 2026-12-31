@@ -40,7 +40,9 @@ func TestValidToolCacheEnv(t *testing.T) {
 		// 本仓库 workflow 中使用的合法配置。
 		{"GOCACHE", true},
 		{"GOMODCACHE", true},
+		{"PNPM_STORE_DIR", true},
 		{"PNPM_CONFIG_STORE_DIR", true},
+		{"npm_config_store_dir", true},
 		{"CCACHE_DIR", true},
 		{"SCCACHE_DIR", true},
 		{"VCPKG_DEFAULT_BINARY_CACHE", true},
