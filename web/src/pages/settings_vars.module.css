@@ -1,17 +1,44 @@
+.stack {
+  display: grid;
+  gap: 16px;
+}
+
+.boxTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.headerNote {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
 .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.main {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
 }
 
 .name {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 auto;
   overflow-wrap: anywhere;
 }
 
-.name svg {
+.icon {
   flex: none;
   color: var(--fgColor-muted);
 }
@@ -20,33 +47,37 @@
   font-weight: 600;
 }
 
+.note {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  padding-left: 24px;
+}
+
+.trailing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
 .counts {
   color: var(--fgColor-muted);
   font-size: 12px;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .empty {
   color: var(--fgColor-muted);
 }
 
-.search {
-  display: flex;
-  gap: 8px;
-  max-width: 480px;
-  margin-bottom: 12px;
-}
+@media (max-width: 543px) {
+  .trailing {
+    width: 100%;
+    justify-content: space-between;
+  }
 
-.search > :first-child {
-  flex: 1 1 auto;
-}
-
-.hint {
-  margin: 0 0 8px;
-  color: var(--fgColor-muted);
-}
-
-.note {
-  color: var(--fgColor-muted);
-  font-size: 12px;
+  .note {
+    padding-left: 0;
+  }
 }

@@ -1,4 +1,5 @@
 import { screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import blank from '../../dev/fixtures/settings_env_new.blank.json'
 import failed from '../../dev/fixtures/settings_env_new.json'
@@ -28,5 +29,24 @@ describe('新建 environment', () => {
     expect(screen.getAllByRole('option')).toHaveLength(2)
     expect(screen.getByRole('link', { name: '搜索并选择仓库' })).toBeInTheDocument()
     expect(screen.queryByText('没有保存。')).not.toBeInTheDocument()
+  })
+
+  it('点击常用预设芯片可向允许的 ref 追加与取消预设值', async () => {
+    renderPage(envelope(blank), '/settings/environments/new')
+    const textarea = screen.getByRole('textbox', { name: '允许的 ref' })
+    expect(textarea).toHaveValue('')
+
+    const tagsChip = screen.getByRole('button', { name: 'refs/tags/v*' })
+    const mainChip = screen.getByRole('button', { name: 'refs/heads/main' })
+    await userEvent.click(tagsChip)
+    expect(tagsChip).toHaveAttribute('aria-pressed', 'true')
+    expect(textarea).toHaveValue('refs/tags/v*')
+
+    await userEvent.click(mainChip)
+    expect(textarea).toHaveValue('refs/tags/v*\nrefs/heads/main')
+
+    await userEvent.click(tagsChip)
+    expect(tagsChip).toHaveAttribute('aria-pressed', 'false')
+    expect(textarea).toHaveValue('refs/heads/main')
   })
 })

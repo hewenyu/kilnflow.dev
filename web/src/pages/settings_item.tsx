@@ -1,14 +1,16 @@
-import { LinkButton } from '@primer/react'
+import { FormControl, Label, LinkButton, TextInput } from '@primer/react'
+import { useState } from 'react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
 import { Callout } from '../components/Callout'
+import { CopyButton } from '../components/CopyButton'
 import { Form, SubmitButton } from '../components/Form'
 import { SettingsLayout, sectionLabel } from '../components/SettingsLayout'
 import { Subhead } from '../components/Subhead'
 import { Ago } from '../components/Time'
-import { Trans, useT } from '../i18n/locale'
+import { Msg, Trans, useT } from '../i18n/locale'
 import type { MsgKey } from '../i18n/messages'
-import { formStateSchema } from '../lib/envelope'
+import { fieldError, fieldValue, formStateSchema } from '../lib/envelope'
 import {
   Crumbs,
   DangerItem,
@@ -23,6 +25,7 @@ import {
   withLink,
 } from './settings/common'
 import { dockerItems, scopePageSchema, secretMetaSchema } from './settings/schemas'
+import css from './settings_item.module.css'
 
 // 变量或 secret 的新建、编辑页。secret 的值只写不读：页面从不显示或回填它，替换时留空则保持不变。
 
@@ -59,11 +62,21 @@ function SettingsItem({ data }: PageProps<Data>) {
   const form = data.Form
   const title = t(itemTitle(data))
   const crumb = sectionLabel(data.Section)
+
+  const [draftName, setDraftName] = useState(() => (editing ? data.Name : fieldValue(form, 'name')))
+  const nameErr = fieldError(form, 'name')
+  const previewName = (editing ? data.Name : draftName).trim()
+  const liveExpr = exprRef(ref, previewName || t('settingsCommon.namePlaceholder'))
+
   return (
     <SettingsLayout section={data.Section}>
       <Subhead
         description={
-          <Trans id="item.scopeDesc" params={{ scope: data.Label, kind: t(scopeKindLabel(data.ScopeKind, data.Repo)) }} tags={withLink(data.URL)} />
+          <Trans
+            id="item.scopeDesc"
+            params={{ scope: data.Label, kind: t(scopeKindLabel(data.ScopeKind, data.Repo)) }}
+            tags={withLink(data.URL)}
+          />
         }
       >
         <Crumbs
@@ -90,24 +103,58 @@ function SettingsItem({ data }: PageProps<Data>) {
         <input type="hidden" name="mode" value={editing ? 'edit' : 'new'} />
         <FormAlert form={form} />
         {editing ? (
-          <TextField form={form} name="name" label={t('settingsForm.name')} value={data.Name} readOnly mono caption={t('item.nameFixed')} />
+          <div>
+            <TextField form={form} name="name" label={t('settingsForm.name')} value={data.Name} readOnly mono caption={t('item.nameFixed')} />
+            <div className={css.exprPreview}>
+              <span className={css.exprLabel}>{t('item.exprPreview')}</span>
+              <code className={css.exprCode}>{liveExpr}</code>
+              <CopyButton value={liveExpr} label={t('scope.copyExpr', { expr: liveExpr })} />
+            </div>
+          </div>
         ) : (
-          <TextField
-            form={form}
-            name="name"
-            label={t('settingsForm.name')}
-            required
-            mono
-            caption={<Trans id="item.nameCaption" params={{ ref: exprRef(ref, t('settingsCommon.namePlaceholder')) }} tags={settingsTags} />}
-          />
+          <div>
+            <FormControl required>
+              <FormControl.Label>{t('settingsForm.name')}</FormControl.Label>
+              <TextInput
+                name="name"
+                block
+                monospace
+                spellCheck={false}
+                autoCapitalize="off"
+                autoComplete="off"
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                aria-invalid={nameErr ? true : undefined}
+                validationStatus={nameErr ? 'error' : undefined}
+              />
+              <FormControl.Caption>
+                <Trans id="item.nameCaption" params={{ ref: exprRef(ref, t('settingsCommon.namePlaceholder')) }} tags={settingsTags} />
+              </FormControl.Caption>
+              {nameErr && (
+                <FormControl.Validation variant="error">
+                  <Msg text={nameErr} />
+                </FormControl.Validation>
+              )}
+            </FormControl>
+            <div className={css.exprPreview}>
+              <span className={css.exprLabel}>{t('item.exprPreview')}</span>
+              <code className={css.exprCode}>{liveExpr}</code>
+              <CopyButton value={liveExpr} label={t('scope.copyExpr', { expr: liveExpr })} />
+            </div>
+          </div>
         )}
         {secret ? (
           <div>
             {data.Secret && (
-              <p className={settingsCss.secretMeta}>
-                {t('item.secretCurrent')} · <Ago t={data.Secret.UpdatedAt} />
-                {data.Secret.UpdatedBy && t('settingsCommon.updatedBy', { login: data.Secret.UpdatedBy })}
-                {t('item.secretUnreadable')}
+              <p className={`${settingsCss.secretMeta ?? ''} ${css.secretMetaRow ?? ''}`}>
+                <Label variant="secondary" className={css.versionBadge}>
+                  {t('scope.secretVersion', { version: data.Secret.Version })}
+                </Label>
+                <span>
+                  {t('item.secretCurrent')} · <Ago t={data.Secret.UpdatedAt} />
+                  {data.Secret.UpdatedBy && t('settingsCommon.updatedBy', { login: data.Secret.UpdatedBy })}
+                  {t('item.secretUnreadable')}
+                </span>
               </p>
             )}
             <TextField

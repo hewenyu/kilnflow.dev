@@ -1,13 +1,63 @@
+.heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stack {
+  display: grid;
+  gap: 16px;
+}
+
+.toolbarControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.groupToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.toolbarControls .toggleActive {
+  color: var(--fgColor-accent);
+  background-color: var(--bgColor-accent-muted);
+  border-color: var(--borderColor-accent-muted);
+}
+
+.toolbarControls .toggleActive:hover {
+  background-color: var(--bgColor-accent-muted);
+  border-color: var(--borderColor-accent-emphasis);
+}
+
+.groups {
+  display: grid;
+  gap: 16px;
+}
+
+.groupTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .row {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
+  grid-template-columns: 16px minmax(0, 1fr) auto;
   gap: 4px 12px;
   align-items: start;
 }
 
 .icon {
-  padding-top: 2px;
+  margin-top: 3px;
   color: var(--fgColor-muted);
+}
+
+.main {
+  min-width: 0;
 }
 
 .title {
@@ -22,10 +72,45 @@
 }
 
 .meta {
-  margin: 2px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 6px;
   color: var(--fgColor-muted);
   font-size: 12px;
+  min-width: 0;
+}
+
+.target {
   overflow-wrap: anywhere;
+}
+
+.chip {
+  padding: 1px 6px;
+  border: 1px solid var(--borderColor-muted);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+  color: var(--fgColor-default);
+  font-family: var(--kiln-mono);
+  font-size: 11px;
+}
+
+.metaChip {
+  padding: 1px 6px;
+  border: 1px solid var(--borderColor-muted);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+  font-size: 11px;
+}
+
+.unrestricted {
+  color: var(--fgColor-muted);
+}
+
+.counts {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .warn {
@@ -39,4 +124,19 @@
 .warn svg {
   flex: none;
   margin-top: 2px;
+}
+
+.action {
+  flex: none;
+}
+
+@media (max-width: 767px) {
+  .row {
+    grid-template-columns: 16px minmax(0, 1fr);
+  }
+
+  .action {
+    grid-column: 2;
+    margin-top: 6px;
+  }
 }

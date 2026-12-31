@@ -21,6 +21,9 @@ export const envViewSchema = z.object({
   URL: z.string(),
   /** Docker Hub 连接使用的账号级 environment。 */
   Docker: z.boolean(),
+  /** 该 environment 中的变量数与 secret 数。 */
+  Vars: z.number().default(0),
+  Secrets: z.number().default(0),
 })
 export type EnvView = z.infer<typeof envViewSchema>
 
