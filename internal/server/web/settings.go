@@ -73,6 +73,8 @@ type envView struct {
 	URL string
 	// Docker 表示这是 Docker Hub 连接使用的账号级 environment。
 	Docker bool
+	// Vars 和 Secrets 是该 environment 中的变量数与 secret 数（由批量聚合查询填充）。
+	Vars, Secrets int
 }
 
 // envViews 为 environment 列表标出同名覆盖关系：仓库级 environment 整体取代所属账号下同名的账号级 environment。
@@ -257,10 +259,21 @@ type repoSearch struct {
 // searchRepos 按搜索词 query 返回第 page 页（从 1 开始，超出时取最后一页）的仓库。activeOnly 为 true 时不列出已停用的仓库。
 // pageURL 返回第 n 页的地址，用于上一页和下一页的链接。
 func (d *Dashboard) searchRepos(ctx context.Context, query string, page int, activeOnly bool, pageURL func(n int) string) (*repoSearch, error) {
+	activeFilter := ""
+	if activeOnly {
+		activeFilter = "active"
+	}
+	return d.searchReposFiltered(ctx, query, page, activeFilter, pageURL)
+}
+
+func (d *Dashboard) searchReposFiltered(ctx context.Context, query string, page int, activeFilter string, pageURL func(n int) string) (*repoSearch, error) {
 	s := &repoSearch{Query: query, Page: max(page, 1)}
 	where := `strpos(lower(owner||'/'||name), lower($1)) > 0`
-	if activeOnly {
+	switch activeFilter {
+	case "active":
 		where += ` AND active`
+	case "inactive":
+		where += ` AND NOT active`
 	}
 	if err := d.db.QueryRow(ctx, `SELECT count(*) FROM repos WHERE `+where, query).Scan(&s.Total); err != nil {
 		return nil, err
@@ -298,18 +311,27 @@ type reposPage struct {
 	*repoSearch
 	// Pick 非空时页面是选择器（"env"：为新建仓库级 environment 选择仓库）。
 	Pick string
+	// ActiveFilter 为 ""（全部）、"active"（仅启用中）或 "inactive"（仅已停用）；选择器模式下始终为空。
+	ActiveFilter string
 	// Sync 是最近一次"刷新仓库"的结果（从没有刷新过时为 nil）。
 	Sync *store.SyncStatus
 }
 
 // reposURL 返回仓库分区第 page 页的地址，保留搜索词和选择器模式。
 func reposURL(query, pick string, page int) string {
+	return reposPageURL(query, pick, "", page)
+}
+
+func reposPageURL(query, pick, active string, page int) string {
 	q := url.Values{}
 	if query != "" {
 		q.Set("q", query)
 	}
 	if pick != "" {
 		q.Set("pick", pick)
+	}
+	if active == "active" || active == "inactive" {
+		q.Set("active", active)
 	}
 	if page > 1 {
 		q.Set("page", strconv.Itoa(page))
@@ -328,8 +350,17 @@ func (d *Dashboard) pageRepos(w http.ResponseWriter, r *http.Request, _ *session
 	}
 	query := strings.TrimSpace(q.Get("q"))
 	page, _ := strconv.Atoi(q.Get("page"))
+	activeFilter := ""
+	if p.Pick != "" {
+		activeFilter = "active"
+	} else if a := q.Get("active"); a == "active" || a == "inactive" {
+		p.ActiveFilter = a
+		activeFilter = a
+	}
 	var err error
-	p.repoSearch, err = d.searchRepos(r.Context(), query, page, false, func(n int) string { return reposURL(query, p.Pick, n) })
+	p.repoSearch, err = d.searchReposFiltered(r.Context(), query, page, activeFilter, func(n int) string {
+		return reposPageURL(query, p.Pick, p.ActiveFilter, n)
+	})
 	if err != nil {
 		d.serverError(w, r, err)
 		return
@@ -366,7 +397,45 @@ const (
 		LEFT JOIN (SELECT scope_id, count(*) n FROM variables WHERE scope_kind='repo' GROUP BY 1) v ON v.scope_id=r.id
 		LEFT JOIN (SELECT scope_id, count(*) n FROM secrets WHERE scope_kind='repo' GROUP BY 1) s ON s.scope_id=r.id
 		WHERE r.active AND (v.n IS NOT NULL OR s.n IS NOT NULL) ORDER BY 1`
+	envCountsSQL = `SELECT lower(coalesce(i.account_login, '')), lower(coalesce(r.owner||'/'||r.name, '')), lower(e.name),
+		coalesce(v.n, 0)::int, coalesce(s.n, 0)::int
+		FROM environments e
+		LEFT JOIN repos r ON r.id=e.repo_id
+		LEFT JOIN LATERAL (SELECT account_login FROM installations WHERE account_id=e.owner_id ORDER BY deleted, id LIMIT 1) i ON true
+		LEFT JOIN (SELECT scope_id, count(*) n FROM variables WHERE scope_kind='environment' GROUP BY 1) v ON v.scope_id=e.id
+		LEFT JOIN (SELECT scope_id, count(*) n FROM secrets WHERE scope_kind='environment' GROUP BY 1) s ON s.scope_id=e.id`
 )
+
+type envCountKey struct {
+	account, repo, name string
+}
+
+type itemCounts struct {
+	vars, secrets int
+}
+
+// envItemCounts 经单次聚合查询返回每个 environment 的变量数与 secret 数，避免 N+1 查询。
+func (d *Dashboard) envItemCounts(ctx context.Context) (map[envCountKey]itemCounts, error) {
+	rows, err := d.db.Query(ctx, envCountsSQL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[envCountKey]itemCounts{}
+	for rows.Next() {
+		var k envCountKey
+		var c itemCounts
+		if err := rows.Scan(&k.account, &k.repo, &k.name, &c.vars, &c.secrets); err != nil {
+			return nil, err
+		}
+		out[k] = c
+	}
+	return out, rows.Err()
+}
+
+func envKey(account, repo, name string) envCountKey {
+	return envCountKey{account: strings.ToLower(account), repo: strings.ToLower(repo), name: strings.ToLower(name)}
+}
 
 // scopeCounts 执行 accountCountsSQL 或 repoCountsSQL，urlFor 返回每个作用域的配置页地址。
 func (d *Dashboard) scopeCounts(ctx context.Context, sql string, urlFor func(name string) string) ([]scopeCount, error) {
@@ -399,12 +468,18 @@ func (d *Dashboard) pageVarsIndex(w http.ResponseWriter, r *http.Request, _ *ses
 		d.serverError(w, r, err)
 		return
 	}
+	counts, err := d.envItemCounts(ctx)
+	if err != nil {
+		d.serverError(w, r, err)
+		return
+	}
 	for _, e := range envViews(envs) {
 		owner := e.Account
 		if e.Repo != "" {
 			owner = e.Repo
 		}
-		p.Envs = append(p.Envs, scopeCount{Name: owner + " / " + e.Name, URL: e.URL, Docker: e.Docker})
+		c := counts[envKey(e.Account, e.Repo, e.Name)]
+		p.Envs = append(p.Envs, scopeCount{Name: owner + " / " + e.Name, URL: e.URL, Vars: c.vars, Secrets: c.secrets, Docker: e.Docker})
 	}
 	d.renderPage(w, r, "settings_vars", message(msgSetTitleVars), p, http.StatusOK)
 }
@@ -416,12 +491,24 @@ type envsPage struct {
 }
 
 func (d *Dashboard) pageEnvs(w http.ResponseWriter, r *http.Request, _ *session) {
-	envs, err := d.admin.ListEnvironments(r.Context(), "")
+	ctx := r.Context()
+	envs, err := d.admin.ListEnvironments(ctx, "")
 	if err != nil {
 		d.serverError(w, r, err)
 		return
 	}
-	d.renderPage(w, r, "settings_envs", message(msgSetTitleEnvs), &envsPage{Section: sectionEnvs, Envs: envViews(envs)}, http.StatusOK)
+	counts, err := d.envItemCounts(ctx)
+	if err != nil {
+		d.serverError(w, r, err)
+		return
+	}
+	views := envViews(envs)
+	for i := range views {
+		c := counts[envKey(views[i].Account, views[i].Repo, views[i].Name)]
+		views[i].Vars = c.vars
+		views[i].Secrets = c.secrets
+	}
+	d.renderPage(w, r, "settings_envs", message(msgSetTitleEnvs), &envsPage{Section: sectionEnvs, Envs: views}, http.StatusOK)
 }
 
 // envNewPage 是新建 environment 页的数据。

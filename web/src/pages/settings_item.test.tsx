@@ -1,4 +1,5 @@
 import { screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import created from '../../dev/fixtures/settings_item.json'
 import edit from '../../dev/fixtures/settings_item.edit.json'
@@ -72,5 +73,22 @@ describe('变量和 secret 的新建、编辑页', () => {
     expect(screen.getByText(en('settingsErr.nameInvalid', { name: 'deploy key' }))).toBeInTheDocument()
     expect(container.querySelector('input[name="name"]')).toHaveValue('deploy key')
     expect(container.querySelector('input[name="value"]')).toHaveValue('')
+  })
+
+  it('实时预览 workflow 表达式并在输入名称后提供复制按钮，替换 secret 显示版本徽标', async () => {
+    const { unmount } = renderPage(
+      withData(envelope(created), { Form: { Values: {}, Errors: {}, Failed: false } }),
+      '/settings/variables/new?repo=acme%2Fkilnflow.dev',
+    )
+    expect(screen.queryByRole('button', { name: /复制表达式/ })).not.toBeInTheDocument()
+    const nameInput = screen.getByRole('textbox', { name: /名称/ })
+    await userEvent.type(nameInput, 'DEPLOY_HOST')
+    expect(screen.getByText('${{ vars.DEPLOY_HOST }}')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '复制表达式 ${{ vars.DEPLOY_HOST }}' })).toBeInTheDocument()
+    unmount()
+
+    renderPage(envelope(secret), '/settings/secrets/edit?account=acme&env=release&name=NPM_TOKEN')
+    expect(screen.getByText('v2')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '复制表达式 ${{ secrets.NPM_TOKEN }}' })).toBeInTheDocument()
   })
 })

@@ -11,17 +11,17 @@ afterEach(() => {
 })
 
 describe('设置 · npm', () => {
-  it('已配置：在连接与发布凭据分区，显示 scope、registry 和 token 的更新记录，不显示 token，表单预填 scope 和 registry', () => {
+  it('已配置：在连接与发布凭据分区，状态卡片只显示包名格式和 token 更新记录（不重复 scope/registry），表单预填 scope 和 registry', () => {
     const { container } = renderPage(envelope(fixture), '/settings/npm?account=acme')
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('连接与发布凭据/npm · acme')
     expect(within(screen.getByRole('heading', { level: 1 })).getByRole('link', { name: '连接与发布凭据' })).toHaveAttribute('href', '/settings')
     expect(screen.getByText('已配置')).toBeInTheDocument()
     const summary = container.querySelector('dl')
     if (!(summary instanceof HTMLElement)) throw new Error('应有 npm 配置摘要')
-    expect(within(summary).getByText('@acme')).toBeInTheDocument()
-    expect(within(summary).getByText('https://registry.npmjs.org/')).toBeInTheDocument()
+    expect(within(summary).getByText('@acme/<name>')).toBeInTheDocument()
     expect(within(summary).getByText('已设置')).toBeInTheDocument()
     expect(within(summary).getByText(/由 octocat 更新/)).toBeInTheDocument()
+    expect(within(summary).queryByText('https://registry.npmjs.org/')).not.toBeInTheDocument()
     const form = screen.getByRole('form', { name: 'npm 配置' })
     expect(form).toHaveAttribute('action', '/settings/npm')
     expect(hidden(form, 'account')).toBe('acme')
@@ -32,6 +32,7 @@ describe('设置 · npm', () => {
     expect(token).toHaveValue('')
     expect(token).toBeRequired()
     expect(within(form).getByText(/每次保存都整体替换/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '复制 workflow 示例' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: '删除 npm 配置' })).toBeInTheDocument()
   })
 

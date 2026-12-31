@@ -5,7 +5,8 @@ import { Form, SubmitButton } from '../components/Form'
 import { SettingsLayout } from '../components/SettingsLayout'
 import { Subhead } from '../components/Subhead'
 import { fieldError, fieldValue, formStateSchema, list } from '../lib/envelope'
-import { Crumbs, EnvRuleFields, FormAlert, TextField, settingsCss, settingsTags } from './settings/common'
+import { Crumbs, FormAlert, TextField, settingsCss, settingsTags } from './settings/common'
+import { RefPolicyField } from './settings/RefPolicyField'
 import css from './settings_env_new.module.css'
 import { Msg, Trans, useT } from '../i18n/locale'
 
@@ -51,7 +52,11 @@ function SettingsEnvNew({ data }: PageProps<Data>) {
           <FormControl.Caption>
             {t('envNew.repoHint')} <Link href="/settings/repos?pick=env">{data.Repo ? t('envNew.changeRepo') : t('envNew.pickRepo')}</Link>
           </FormControl.Caption>
-          {scopeErr && <FormControl.Validation variant="error"><Msg text={scopeErr} /></FormControl.Validation>}
+          {scopeErr && (
+            <FormControl.Validation variant="error">
+              <Msg text={scopeErr} />
+            </FormControl.Validation>
+          )}
         </FormControl>
         <TextField
           form={form}
@@ -62,7 +67,8 @@ function SettingsEnvNew({ data }: PageProps<Data>) {
         />
         <fieldset className={css.fieldset}>
           <legend className={css.legend}>{t('envNew.rules')}</legend>
-          <EnvRuleFields form={form} />
+          <RefPolicyField form={form} />
+          <TextField form={form} name="allowed_publish_repos" label={t('envRules.publish')} caption={t('envRules.publishCaption')} />
         </fieldset>
         <div className={settingsCss.actions}>
           <SubmitButton variant="primary">{t('envNew.submit')}</SubmitButton>

@@ -83,6 +83,7 @@ type envData struct {
 	OverriddenIn        []string
 	Overrides, Docker   bool
 	URL                 string
+	Vars, Secrets       int
 }
 
 // scopeData 是作用域配置页的页面数据（scopePage），另带计算的 URL、Query。
@@ -509,11 +510,29 @@ func TestPageSettingsIndexes(t *testing.T) {
 		e.must(e.svc.SetVariable(e.ctx, scopeProto("", testRepo, ""), n, "1", "setup"))
 	}
 	e.must(e.svc.SetSecret(e.ctx, scopeProto("", testRepo, ""), "T", "x", "setup"))
-	e.must(e.svc.SetVariable(e.ctx, scopeProto(testAccount, "", "release"), "E", "1", "setup"))
+	e.must(e.svc.SetVariable(e.ctx, scopeProto(testAccount, "", "release"), "E1", "1", "setup"))
+	e.must(e.svc.SetVariable(e.ctx, scopeProto(testAccount, "", "release"), "E2", "2", "setup"))
+	e.must(e.svc.SetSecret(e.ctx, scopeProto(testAccount, "", "release"), "ES1", "x", "setup"))
+	e.must(e.svc.SetSecret(e.ctx, scopeProto(testAccount, "", "release"), "ES2", "y", "setup"))
+	e.must(e.svc.SetSecret(e.ctx, scopeProto(testAccount, "", "release"), "ES3", "z", "setup"))
+	e.upsertEnv("", testRepo, "staging")
+	e.must(e.svc.SetVariable(e.ctx, scopeProto("", testRepo, "staging"), "RV1", "1", "setup"))
+	e.must(e.svc.SetSecret(e.ctx, scopeProto("", testRepo, "staging"), "RS1", "a", "setup"))
+	e.must(e.svc.SetSecret(e.ctx, scopeProto("", testRepo, "staging"), "RS2", "b", "setup"))
 	p = pageData[varsIndexPage](t, e.get(e.alice, "/settings/variables").Body.String())
 	if !slices.Equal(p.Accounts, []scopeCount{{Name: testAccount, URL: accountScopeURL, Vars: 2, Secrets: 3}}) ||
-		!slices.Equal(p.Repos, []scopeCount{{Name: testRepo, URL: repoScopeURL, Vars: 2, Secrets: 2}}) {
-		t.Errorf("变量与密钥的数量（2×3）：账号 %+v，仓库 %+v", p.Accounts, p.Repos)
+		!slices.Equal(p.Repos, []scopeCount{{Name: testRepo, URL: repoScopeURL, Vars: 2, Secrets: 2}}) ||
+		!slices.Equal(p.Envs, []scopeCount{
+			{Name: "tester / release", URL: "/settings/scope?account=tester&env=release", Vars: 2, Secrets: 3},
+			{Name: "tester/demo / staging", URL: "/settings/scope?env=staging&repo=tester%2Fdemo", Vars: 1, Secrets: 2},
+		}) {
+		t.Errorf("变量与密钥的数量（2×3 与仓库级 env）：账号 %+v，仓库 %+v，环境 %+v", p.Accounts, p.Repos, p.Envs)
+	}
+	ep := pageData[struct{ Envs []envData }](t, e.get(e.alice, "/settings/environments").Body.String())
+	if len(ep.Envs) != 2 ||
+		ep.Envs[0].Name != "release" || ep.Envs[0].Vars != 2 || ep.Envs[0].Secrets != 3 ||
+		ep.Envs[1].Name != "staging" || ep.Envs[1].Repo != testRepo || ep.Envs[1].Vars != 1 || ep.Envs[1].Secrets != 2 {
+		t.Errorf("/settings/environments 应批量填充账号级与仓库级 env 的 Vars/Secrets 计数：%+v", ep.Envs)
 	}
 	type envNewData struct {
 		Accounts []string
@@ -530,20 +549,27 @@ func TestPageSettingsIndexes(t *testing.T) {
 	}
 }
 
-func TestPageRepos(t *testing.T) {
-	t.Parallel()
+// reposData 是仓库页的页面数据（reposPage，内嵌的 repoSearch 的字段在同一层）。
+type reposData struct {
+	repoSearch
+	Pick         string
+	ActiveFilter string
+	Sync         *store.SyncStatus
+}
+
+func seedReposForTest(t *testing.T) *webEnv {
+	t.Helper()
 	e := newWebEnv(t)
 	for i := range 55 {
 		e.addRepo(int64(1000+i), fmt.Sprintf("svc-%02d", i))
 	}
 	e.exec(`UPDATE repos SET active=false WHERE name='svc-54'`)
+	return e
+}
 
-	// reposData 是仓库页的页面数据（reposPage，内嵌的 repoSearch 的字段在同一层）。
-	type reposData struct {
-		repoSearch
-		Pick string
-		Sync *store.SyncStatus
-	}
+func TestPageRepos(t *testing.T) {
+	t.Parallel()
+	e := seedReposForTest(t)
 	names := func(p *reposData) []string {
 		var out []string
 		for _, r := range p.Repos {
@@ -571,11 +597,34 @@ func TestPageRepos(t *testing.T) {
 	if p := pageData[reposData](t, e.get(e.alice, "/settings/repos?q=zzz").Body.String()); p.Total != 0 || len(p.Repos) != 0 {
 		t.Errorf("没有匹配：%+v", p)
 	}
+}
 
-	// 选择器模式：为新建仓库级 environment 选择仓库，分页链接保留 pick
-	p = pageData[reposData](t, e.get(e.alice, "/settings/repos?pick=env").Body.String())
-	if p.Pick != "env" || p.NextURL != "/settings/repos?page=2&pick=env" {
-		t.Errorf("选择仓库：Pick %q NextURL %q", p.Pick, p.NextURL)
+func TestPageReposActiveAndPickFilters(t *testing.T) {
+	t.Parallel()
+	e := seedReposForTest(t)
+
+	// 选择器模式：为新建仓库级 environment 选择仓库，只列出启用中的仓库且分页链接保留 pick
+	p := pageData[reposData](t, e.get(e.alice, "/settings/repos?pick=env").Body.String())
+	if p.Pick != "env" || p.Total != 55 || p.ActiveFilter != "" || p.NextURL != "/settings/repos?page=2&pick=env" {
+		t.Errorf("选择仓库：Total %d Pick %q ActiveFilter %q NextURL %q", p.Total, p.Pick, p.ActiveFilter, p.NextURL)
+	}
+	p = pageData[reposData](t, e.get(e.alice, "/settings/repos?pick=env&q=svc-54").Body.String())
+	if p.Total != 0 || len(p.Repos) != 0 {
+		t.Errorf("选择器模式不应列出已停用仓库：%+v", p.Repos)
+	}
+
+	// 可选启用/停用筛选：保留在分页链接中，忽略非法值
+	p = pageData[reposData](t, e.get(e.alice, "/settings/repos?active=active").Body.String())
+	if p.ActiveFilter != "active" || p.Total != 55 || p.NextURL != "/settings/repos?active=active&page=2" {
+		t.Errorf("仅看启用中：%+v", p)
+	}
+	p = pageData[reposData](t, e.get(e.alice, "/settings/repos?active=inactive").Body.String())
+	if p.ActiveFilter != "inactive" || p.Total != 1 || len(p.Repos) != 1 || p.Repos[0].FullName != "tester/svc-54" {
+		t.Errorf("仅看已停用：%+v", p)
+	}
+	p = pageData[reposData](t, e.get(e.alice, "/settings/repos?active=bogus").Body.String())
+	if p.ActiveFilter != "" || p.Total != 56 {
+		t.Errorf("非法 active 参数应回退为全部：%+v", p)
 	}
 }
 

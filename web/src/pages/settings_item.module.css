@@ -1,0 +1,33 @@
+.exprPreview {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--borderColor-muted);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+  font-size: 12px;
+}
+
+.exprLabel {
+  color: var(--fgColor-muted);
+}
+
+.exprCode {
+  font-family: var(--kiln-mono);
+  overflow-wrap: anywhere;
+}
+
+.secretMetaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.versionBadge {
+  font-family: var(--kiln-mono);
+  font-variant-numeric: tabular-nums;
+}

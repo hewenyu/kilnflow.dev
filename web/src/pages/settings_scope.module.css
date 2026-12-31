@@ -1,32 +1,95 @@
-.notes {
-  display: grid;
-  gap: 12px;
-  margin-bottom: 24px;
+.subMeta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }
 
-.rules {
+.counts {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stack {
   display: grid;
   gap: 16px;
 }
 
-.edit {
-  margin-top: 4px;
+.notes {
+  display: grid;
+  gap: 12px;
+}
+
+.rules {
+  display: grid;
+  gap: 12px;
+}
+
+.chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  padding: 1px 6px;
+  border: 1px solid var(--borderColor-muted);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+  font-family: var(--kiln-mono);
+  font-size: 12px;
+}
+
+.muted {
+  color: var(--fgColor-muted);
+}
+
+.boxTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.boxDesc {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--borderColor-muted);
+  color: var(--fgColor-muted);
+  font-size: 12px;
 }
 
 .item {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
   align-items: center;
-  gap: 16px;
+  gap: 12px 16px;
+}
+
+.nameCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
 }
 
 .itemName {
   font-family: var(--kiln-mono);
   font-weight: 600;
   overflow-wrap: anywhere;
+  background: transparent;
+  padding: 0;
+}
+
+.valueCell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
 }
 
 .itemValue {
+  flex: 1 1 120px;
   min-width: 0;
   color: var(--fgColor-muted);
   font-family: var(--kiln-mono);
@@ -36,10 +99,41 @@
   white-space: nowrap;
 }
 
+.expandedValue {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--borderColor-muted);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+  font-family: var(--kiln-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.valueControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
 .itemMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
   min-width: 0;
   color: var(--fgColor-muted);
   font-size: 12px;
+}
+
+.version {
+  font-family: var(--kiln-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .itemActions {
@@ -51,8 +145,28 @@
   color: var(--fgColor-muted);
 }
 
-.help {
-  margin-top: 40px;
+.dialogHeaderInner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.dialogTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dialogBody {
+  padding: 16px;
+}
+
+.dialogFooter {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 @media (max-width: 767px) {
@@ -60,7 +174,7 @@
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .itemValue,
+  .valueCell,
   .itemMeta {
     grid-column: 1;
     grid-row: 2;

@@ -1,28 +1,48 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixture from '../../dev/fixtures/settings_scope.json'
 import account from '../../dev/fixtures/settings_scope.account.json'
 import docker from '../../dev/fixtures/settings_scope.docker.json'
 import empty from '../../dev/fixtures/settings_scope.empty.json'
 import repo from '../../dev/fixtures/settings_scope.repo.json'
-import { envelope, renderPage } from '../test/render'
+import { envelope, renderPage, withData } from '../test/render'
 import { hidden, stubSubmit } from './settings/testing'
+
+beforeEach(() => {
+  window.sessionStorage.clear()
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()
 })
 
 describe('作用域配置页', () => {
-  it('environment：保护规则、覆盖关系、变量和 secret（secret 不显示值），以及删除 environment', () => {
+  it('environment：保护规则芯片与弹窗、表达式复制、secret 版本徽标与删除 environment', async () => {
     const { container } = renderPage(envelope(fixture), '/settings/scope?account=acme&env=release')
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('环境/acme/release')
     expect(screen.getByText('账号级 environment（账号下的所有仓库共用）')).toBeInTheDocument()
+    expect(screen.getByText('2 个变量 · 2 个 secret')).toBeInTheDocument()
     expect(screen.getByText('被仓库级 environment 整体覆盖')).toBeInTheDocument()
     expect(container.textContent).toMatch(/会整体覆盖这里的配置：acme\/legacy-api/)
+
     const rules = screen.getByRole('region', { name: '保护规则' })
     expect(within(rules).getByText('acme/kiln')).toBeInTheDocument()
-    expect(screen.getByText('编辑保护规则').closest('details')).not.toHaveAttribute('open')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    // 打开编辑保护规则弹窗，取消仅关闭弹窗不触发跳转
+    await userEvent.click(within(rules).getByRole('button', { name: '编辑保护规则' }))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByRole('heading', { level: 2, name: '编辑保护规则' })).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    await userEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    // 表达式复制与值复制按钮、secret 版本号
+    expect(screen.getByRole('button', { name: '复制表达式 ${{ vars.NPM_REGISTRY }}' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '复制 NPM_REGISTRY 的值' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '复制表达式 ${{ secrets.NPM_TOKEN }}' })).toBeInTheDocument()
+    expect(screen.getByText('v2')).toBeInTheDocument()
 
     expect(screen.getByRole('link', { name: '编辑变量 NPM_REGISTRY' })).toHaveAttribute(
       'href',
@@ -36,16 +56,47 @@ describe('作用域配置页', () => {
     expect(screen.getByText(/同时删除其中的 2 个变量和 2 个 secret/)).toBeInTheDocument()
   })
 
-  it('保护规则保存失败时展开表单，字段标记无效，回传作用域', () => {
+  it('保护规则保存失败时自动打开弹窗（仅保留一个 h1），字段标记无效，回传作用域', () => {
     renderPage(envelope(docker), '/settings/scope?account=acme&env=docker-release')
     expect(screen.getByText(/这是 Docker Hub 连接使用的 environment/)).toBeInTheDocument()
-    expect(screen.getByText('编辑保护规则').closest('details')).toHaveAttribute('open')
-    const form = screen.getByRole('form', { name: '编辑保护规则' })
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    const dialog = screen.getByRole('dialog')
+    const form = within(dialog).getByRole('form', { name: '编辑保护规则' })
     expect(within(form).getByText('没有保存。')).toBeInTheDocument()
     expect(within(form).getByRole('textbox', { name: '允许发布到的仓库' })).toHaveAttribute('aria-invalid', 'true')
     expect(hidden(form, 'account')).toBe('acme')
     expect(hidden(form, 'env')).toBe('docker-release')
     expect(hidden(form, 'name')).toBe('docker-release')
+  })
+
+  it('变量与 secret 总数达到 6 项时显示自适应筛选栏，支持搜索与长值展开', async () => {
+    const longVal = 'line-1\nline-2\nhttps://example.com/very/long/deployment/configuration/value'
+    const env = withData(envelope(fixture), {
+      Vars: [
+        { Name: 'A_VAR', Value: '1' },
+        { Name: 'B_VAR', Value: '2' },
+        { Name: 'C_VAR', Value: '3' },
+        { Name: 'MULTILINE_CFG', Value: longVal },
+      ],
+      Secrets: [
+        { Name: 'SEC_1', UpdatedBy: 'octocat', UpdatedAt: '2026-10-28T16:02:00+08:00', Version: 1 },
+        { Name: 'SEC_2', UpdatedBy: 'octocat', UpdatedAt: '2026-10-28T16:02:00+08:00', Version: 3 },
+      ],
+    })
+    renderPage(env, '/settings/scope?account=acme&env=release')
+
+    const toolbar = screen.getByRole('region', { name: '筛选工具栏' })
+    const expandBtn = screen.getByRole('button', { name: '展开' })
+    expect(expandBtn).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(expandBtn)
+    expect(screen.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true')
+
+    await userEvent.type(within(toolbar).getByRole('textbox', { name: '按名称或变量值搜索' }), 'SEC_2')
+    expect(screen.getByText('SEC_2')).toBeInTheDocument()
+    expect(screen.queryByText('SEC_1')).not.toBeInTheDocument()
+
+    await userEvent.click(within(toolbar).getByRole('button', { name: '清空筛选' }))
+    expect(screen.getByText('SEC_1')).toBeInTheDocument()
   })
 
   it('仓库级：没有保护规则和删除 environment，列表为空时有说明', () => {

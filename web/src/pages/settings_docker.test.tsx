@@ -89,4 +89,10 @@ describe('设置 · Docker Hub 连接', () => {
     expect(document.title).toContain('Docker Hub connection · acme-sandbox')
     expect(screen.getByText(en('dockerStatus.unconfigured'))).toBeInTheDocument()
   })
+
+  it('高级面板内置可一键复制的 workflow 代码片段，未配置时步骤装入卡片', () => {
+    renderPage(envelope(fresh), '/settings/docker?account=acme-sandbox')
+    expect(screen.getByRole('heading', { level: 2, name: '配置步骤' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '复制 workflow 示例' })).toBeInTheDocument()
+  })
 })

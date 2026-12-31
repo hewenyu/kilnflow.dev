@@ -1,0 +1,34 @@
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.presetsLabel {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+.presetCode {
+  font-family: var(--kiln-mono);
+  font-size: 12px;
+  background: transparent;
+  padding: 0;
+}
+
+.presets .presetBtn {
+  font-weight: 400;
+}
+
+.presets .presetActive {
+  color: var(--fgColor-accent);
+  background-color: var(--bgColor-accent-muted);
+  border-color: var(--borderColor-accent-muted);
+}
+
+.presets .presetActive:hover {
+  background-color: var(--bgColor-accent-muted);
+  border-color: var(--borderColor-accent-emphasis);
+}

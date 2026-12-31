@@ -1,6 +1,8 @@
 import { LinkButton } from '@primer/react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
+import { Box, BoxBody, BoxHeader } from '../components/Box'
+import { CodeSnippet } from '../components/CodeSnippet'
 import { Form, SubmitButton } from '../components/Form'
 import { SettingsLayout } from '../components/SettingsLayout'
 import { Subhead } from '../components/Subhead'
@@ -118,7 +120,7 @@ function Advanced({ v, form, defaultRef }: { v: DockerView; form: FormState; def
           />
         )}
         <p>{t('docker.workflowHint')}</p>
-        <pre className={settingsCss.pre}>{workflowExample}</pre>
+        <CodeSnippet code={workflowExample} copyLabel={t('docker.copyWorkflow')} />
         <p className={settingsCss.muted}>
           <Trans id="docker.repoOverrideNote" tags={settingsTags} />
         </p>
@@ -139,21 +141,30 @@ function SettingsDocker({ data }: PageProps<Data>) {
 
       {v.Status !== 'unconfigured' ? (
         <div className={css.summary}>
-          <dl className={settingsCss.kv}>
-            <DockerMoreRows v={v} />
-          </dl>
+          <Box>
+            <BoxBody>
+              <dl className={settingsCss.kv}>
+                <DockerMoreRows v={v} />
+              </dl>
+            </BoxBody>
+          </Box>
           <DockerOverride v={v} />
         </div>
       ) : (
-        <ol className={css.steps}>
-          <li>
-            <Trans id="docker.step1" tags={settingsTags} />
-          </li>
-          <li>{t('docker.step2')}</li>
-          <li>
-            <Trans id="docker.step3" tags={settingsTags} />
-          </li>
-        </ol>
+        <Box className={css.stepsBox}>
+          <BoxHeader title={t('docker.stepsTitle')} />
+          <BoxBody>
+            <ol className={css.steps}>
+              <li>
+                <Trans id="docker.step1" tags={settingsTags} />
+              </li>
+              <li>{t('docker.step2')}</li>
+              <li>
+                <Trans id="docker.step3" tags={settingsTags} />
+              </li>
+            </ol>
+          </BoxBody>
+        </Box>
       )}
 
       <Form action="/settings/docker" className={settingsCss.form} aria-label={t('docker.formLabel')}>

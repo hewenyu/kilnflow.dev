@@ -53,22 +53,22 @@
    {
     "Name": "acme / docker-release",
     "URL": "/settings/scope?account=acme&env=docker-release",
-    "Vars": 0,
-    "Secrets": 0,
+    "Vars": 2,
+    "Secrets": 1,
     "Docker": true
    },
    {
     "Name": "acme / release",
     "URL": "/settings/scope?account=acme&env=release",
-    "Vars": 0,
-    "Secrets": 0,
+    "Vars": 2,
+    "Secrets": 2,
     "Docker": false
    },
    {
     "Name": "acme/legacy-api / docker-release",
     "URL": "/settings/scope?env=docker-release&repo=acme%2Flegacy-api",
-    "Vars": 0,
-    "Secrets": 0,
+    "Vars": 1,
+    "Secrets": 1,
     "Docker": false
    }
   ]

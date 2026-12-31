@@ -29,7 +29,9 @@
     ],
     "Overrides": false,
     "URL": "/settings/scope?account=acme&env=docker-release",
-    "Docker": true
+    "Docker": true,
+    "Vars": 2,
+    "Secrets": 1
    },
    {
     "name": "release",
@@ -45,7 +47,9 @@
     ],
     "Overrides": false,
     "URL": "/settings/scope?account=acme&env=release",
-    "Docker": false
+    "Docker": false,
+    "Vars": 2,
+    "Secrets": 2
    },
    {
     "name": "docker-release",
@@ -58,7 +62,9 @@
     "OverriddenIn": null,
     "Overrides": true,
     "URL": "/settings/scope?env=docker-release&repo=acme%2Flegacy-api",
-    "Docker": false
+    "Docker": false,
+    "Vars": 1,
+    "Secrets": 1
    },
    {
     "name": "staging",
@@ -67,7 +73,9 @@
     "OverriddenIn": null,
     "Overrides": false,
     "URL": "/settings/scope?env=staging&repo=acme-lab%2Fconsole",
-    "Docker": false
+    "Docker": false,
+    "Vars": 0,
+    "Secrets": 0
    }
   ]
  }

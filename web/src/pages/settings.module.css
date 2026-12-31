@@ -1,25 +1,123 @@
+.stack {
+  display: grid;
+  gap: 16px;
+}
+
 .cards {
   display: grid;
   gap: 16px;
+}
+
+.foldedCards {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
 }
 
 .cardTitle {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.account {
-  color: var(--fgColor-muted);
-  font-weight: 400;
+.serviceRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
 }
 
-.body {
+.serviceMain {
+  flex: 1 1 280px;
+  min-width: 0;
   display: grid;
-  gap: 16px;
+  gap: 4px;
 }
 
-.other {
-  margin: 0;
+.serviceHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.serviceIcon {
+  flex: none;
   color: var(--fgColor-muted);
+}
+
+.serviceName {
+  font-weight: 600;
+  color: var(--fgColor-default);
+}
+
+.serviceSummary {
+  font-size: 13px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.summaryLine {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+}
+
+.dot {
+  color: var(--fgColor-muted);
+}
+
+.muted {
+  color: var(--fgColor-muted);
+}
+
+.warnText {
+  color: var(--fgColor-attention);
+}
+
+.disclosure {
+  margin-top: 4px;
+}
+
+.serviceAction {
+  flex: none;
+}
+
+.related {
+  margin-top: 24px;
+}
+
+.relatedRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+
+.relatedMain {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.relatedHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.relatedDesc {
+  margin: 4px 0 0;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}
+
+@media (max-width: 543px) {
+  .serviceAction {
+    width: 100%;
+  }
 }

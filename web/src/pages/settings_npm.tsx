@@ -1,12 +1,15 @@
 import { LinkButton } from '@primer/react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
+import { Box, BoxBody, BoxHeader } from '../components/Box'
+import { CodeSnippet } from '../components/CodeSnippet'
 import { Form, SubmitButton } from '../components/Form'
 import { SettingsLayout } from '../components/SettingsLayout'
 import { Subhead } from '../components/Subhead'
+import { Ago } from '../components/Time'
 import { Trans, useT } from '../i18n/locale'
 import { formStateSchema } from '../lib/envelope'
-import { Crumbs, DangerItem, DangerZone, FormAlert, NpmRows, NpmStatusLabel, TextField, settingsCss, settingsTags } from './settings/common'
+import { Crumbs, DangerItem, DangerZone, FormAlert, NpmStatusLabel, TextField, settingsCss, settingsTags } from './settings/common'
 import { npmViewSchema } from './settings/schemas'
 import css from './settings_npm.module.css'
 
@@ -42,7 +45,8 @@ function SettingsNpm({ data }: PageProps<Data>) {
   const t = useT()
   const v = data.Npm
   const form = data.Form
-  const configured = v.Config !== null
+  const c = v.Config
+  const configured = c !== null
   return (
     <SettingsLayout section={data.Section}>
       <Subhead
@@ -52,18 +56,38 @@ function SettingsNpm({ data }: PageProps<Data>) {
         <Crumbs items={[{ label: t('settingsNav.conn'), href: '/settings' }]} current={`npm · ${v.Account}`} />
       </Subhead>
 
-      {configured ? (
-        <dl className={`${settingsCss.kv} ${css.summary}`}>
-          <NpmRows v={v} />
-        </dl>
+      {c ? (
+        <Box className={css.summary}>
+          <BoxBody>
+            <dl className={settingsCss.kv}>
+              <dt>{t('npm.publishFormatLabel')}</dt>
+              <dd>
+                <Trans id="npm.publishedAs" params={{ scope: c.Scope, pkg: pkgHolder }} tags={settingsTags} />
+              </dd>
+              <dt>{t('settingsConn.npmTokenLabel')}</dt>
+              <dd>
+                <span className={settingsCss.ok}>{t('settingsCommon.set')}</span>{' '}
+                <span className={settingsCss.muted}>
+                  · <Ago t={c.UpdatedAt} />
+                  {c.UpdatedBy && t('settingsCommon.updatedBy', { login: c.UpdatedBy })}
+                </span>
+              </dd>
+            </dl>
+          </BoxBody>
+        </Box>
       ) : (
-        <ol className={css.steps}>
-          <li>{t('npm.step1')}</li>
-          <li>{t('npm.step2')}</li>
-          <li>
-            <Trans id="npm.step3" params={{ scope: scopeHolder, pkg: pkgHolder }} tags={settingsTags} />
-          </li>
-        </ol>
+        <Box className={css.summary}>
+          <BoxHeader title={t('npm.stepsTitle')} />
+          <BoxBody>
+            <ol className={css.steps}>
+              <li>{t('npm.step1')}</li>
+              <li>{t('npm.step2')}</li>
+              <li>
+                <Trans id="npm.step3" params={{ scope: scopeHolder, pkg: pkgHolder }} tags={settingsTags} />
+              </li>
+            </ol>
+          </BoxBody>
+        </Box>
       )}
 
       <Form action="/settings/npm" className={settingsCss.form} aria-label={t('npm.formLabel')}>
@@ -74,14 +98,14 @@ function SettingsNpm({ data }: PageProps<Data>) {
           name="scope"
           required
           mono
-          label="scope"
+          label={t('settingsConn.npmScopeLabel')}
           caption={<Trans id="npm.scopeCaption" params={{ pkg: pkgHolder }} tags={settingsTags} />}
         />
         <TextField
           form={form}
           name="registry"
           mono
-          label="registry"
+          label={t('settingsConn.npmRegistryLabel')}
           caption={<Trans id="npm.registryCaption" params={{ registry: data.DefaultRegistry }} tags={settingsTags} />}
         />
         <TextField
@@ -89,14 +113,17 @@ function SettingsNpm({ data }: PageProps<Data>) {
           name="token"
           type="password"
           required
-          label="token"
+          label={t('settingsConn.npmTokenLabel')}
           caption={configured ? t('npm.tokenCaptionReplace') : t('npm.tokenCaptionNew')}
         />
         <details className={settingsCss.details}>
           <summary>{t('npm.workflowSummary')}</summary>
           <div className={settingsCss.detailsBody}>
             <p>{t('npm.workflowHint')}</p>
-            <pre className={settingsCss.pre}>{workflowExample(t('npm.exampleComment', { scope: scopeHolder }))}</pre>
+            <CodeSnippet
+              code={workflowExample(t('npm.exampleComment', { scope: scopeHolder }))}
+              copyLabel={t('npm.copyWorkflow')}
+            />
             <p>
               <Trans id="npm.cliHint" params={{ account: v.Account, scope: scopeHolder }} tags={settingsTags} />
             </p>
