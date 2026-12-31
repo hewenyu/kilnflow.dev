@@ -27,15 +27,19 @@ jobs:
     # pnpm 是 Runner 管理的 runtime（版本和摘要在 runtimes.lock，取自 package.json 的 packageManager），不在 job 里安装。
     runtimes: [pnpm]
     network: true            # 安装依赖
-    # pnpm 的包存储（按内容寻址、自校验）：依赖不变时不再下载。
+    # pnpm 的包存储（按内容寻址、自校验）：用中性变量配合显式 --store-dir，跨 pnpm 10/12 不受环境变量前缀变更影响。
     toolcache:
-      - { name: pnpm-store, env: PNPM_CONFIG_STORE_DIR }
+      - { name: pnpm-store, env: PNPM_STORE_DIR }
     resources: { cpu: 2, memory: 4Gi }
     timeout-minutes: 20
     steps:
       - name: 构建 Dashboard 前端
         run: |
-          cd web && pnpm install --frozen-lockfile && pnpm build
+          cd web
+          test -n "${PNPM_STORE_DIR:-}"
+          echo "pnpm store path: $(pnpm store path --store-dir "$PNPM_STORE_DIR")"
+          pnpm install --frozen-lockfile --store-dir "$PNPM_STORE_DIR"
+          pnpm build
     outputs:
       dist: internal/server/web/ui/dist/
   build:

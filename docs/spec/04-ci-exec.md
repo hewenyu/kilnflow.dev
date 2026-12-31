@@ -67,7 +67,7 @@
 * **`oci`**：每 job 独立容器（digest 固定），runtime 只读挂 `/opt/kiln/rt/<name>`，有 `services` 建独立网络，结束删任务容器/网络/临时卷（15s 强停）；BuildKit 持久化缓存卷见 [05 [K-CI-STORE]](05-ci-store.md#13-gc-机制与-runner-缓存布局)。每台 Runner 同一时刻仅执行 1 个 job（C24），常驻与弹性机统一将主容器 `--cpus` 放开至整机可分配核数（已扣 `reserve_cpu` 与 Docker `NCPU`），`--memory` 强制保留宿主机安全垫 `max(reserve_memory, min(1GiB, host_mem/8))` 及 `services` 预留空间（主容器上限为 `host_mem - 安全垫 - service_reserve`，`job.resources` 仅作准入与选型请求）。准备执行环境时在 Linux OCI、Linux host 与 Windows host 三条路径均日志输出实测可用容量、生效限额及原因（含安全垫、`services` 预留与 cgroup/Docker 限制）。
 * **准备期四路并发**：`FetchSecrets` 串行完成（注册脱敏与版本探测）后，以 `errgroup` 并发执行四路独立 I/O：① 源码拉取检出（`fetchSource`）、② executor/镜像与 BuildKit 准备、③ runtime 下载/预装核验、④ 上游 `fetch` 的 CAS blob 预下载；全部完成后再按确定顺序挂载 runtime 并将已落盘 CAS 文件写入工作区，保持错误分类与 `prepare_ms`/`cache_hits` 准确。
 * **代理与下载源**：`[proxy.host]`/`[proxy.oci]`（禁 `localhost`/`127.0.0.0/8`/`::1`）仅注入 `network: true` job，大小写同步、不计入 action key；`[runtime_sources]` 见 [05 [K-CI-STORE]](05-ci-store.md#32-挂载并发安装与复用128)，URL 凭据脱敏。
-* **失败现场**：支持重跑保留工作区 12h；心跳上报阶段与上传进度（`prepare`/`step`/`upload`/`cleanup`/`complete`）。
+* **失败现场**：支持重跑保留工作区 12h；心跳上报阶段与上传进度（`prepare`/`step`/`upload`/`cleanup`/`complete`）；job 成功结束后若声明的 `toolcache` 目录仍为空，Runner 输出告警日志以尽早暴露未生效的缓存变量或参数。
 
 ### 3.2 源码凭据与 Step 内 Git 鉴权（D9）
 

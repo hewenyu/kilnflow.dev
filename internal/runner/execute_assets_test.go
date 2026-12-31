@@ -110,6 +110,31 @@ func TestExecuteToolcache(t *testing.T) {
 	}
 }
 
+func TestExecuteToolcacheWarnsWhenEmpty(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	r := newTestRunner(t, fs)
+
+	usedSpec := hostJob(1, bash("tc-used", `echo ok > "$USED_CACHE_DIR/item"`))
+	usedSpec.Source = &runnerv1.Source{RepoId: 42}
+	usedSpec.Toolcache = []*runnerv1.ToolCache{{Name: "used-cache", Env: "USED_CACHE_DIR"}}
+	gotUsed, logUsed := runJob(t, r, fs, usedSpec)
+	wantOutcome(t, gotUsed, logUsed, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+	if strings.Contains(logUsed, "警告：toolcache") {
+		t.Errorf("非空 toolcache 不应输出空目录告警：\n%s", logUsed)
+	}
+
+	unusedSpec := hostJob(2, bash("tc-unused", `echo done`))
+	unusedSpec.Source = &runnerv1.Source{RepoId: 42}
+	unusedSpec.Toolcache = []*runnerv1.ToolCache{{Name: "unused-cache", Env: "UNUSED_CACHE_DIR"}}
+	gotUnused, logUnused := runJob(t, r, fs, unusedSpec)
+	wantOutcome(t, gotUnused, logUnused, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+	wantWarn := "警告：toolcache unused-cache（UNUSED_CACHE_DIR）在任务结束后仍为空"
+	if !strings.Contains(logUnused, wantWarn) {
+		t.Errorf("空 toolcache 应输出告警 %q：\n%s", wantWarn, logUnused)
+	}
+}
+
 // 输出收集：目录、glob、单个文件，上传到 Server 的 CAS；Server 已有的对象不重复上传。
 func TestExecuteOutputs(t *testing.T) {
 	t.Parallel()

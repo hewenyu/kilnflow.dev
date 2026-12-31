@@ -657,9 +657,9 @@ jobs:
     runtimes: [pnpm]
     network: true
     toolcache:
-      - { name: pnpm-store, env: PNPM_CONFIG_STORE_DIR }
+      - { name: pnpm-store, env: PNPM_STORE_DIR }
     steps:
-      - run: cd web && pnpm install --frozen-lockfile && pnpm lint && pnpm test
+      - run: cd web && pnpm install --frozen-lockfile --store-dir "$PNPM_STORE_DIR" && pnpm lint && pnpm test
       - run: cd web && pnpm exec vite build
     outputs:
       dist: internal/server/web/ui/dist/
