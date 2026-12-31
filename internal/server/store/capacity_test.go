@@ -100,7 +100,7 @@ func TestRunnerCapacityNominalValidAndMatchCapacity(t *testing.T) {
 		}
 	})
 
-	t.Run("常驻机与多任务机永不走标称匹配", func(t *testing.T) {
+	t.Run("常驻机永不走标称匹配且弹性机不依赖MaxJobs开关", func(t *testing.T) {
 		t.Parallel()
 		c := &RunnerCapacity{
 			Machine: Resources{CPU: 4, Memory: 78 * gib / 10},
@@ -111,11 +111,11 @@ func TestRunnerCapacityNominalValidAndMatchCapacity(t *testing.T) {
 			t.Fatalf("常驻机不应走标称，实际 (%v, %v)", got, usingNom)
 		}
 		c.MaxJobs = 2
-		if c.NominalValid() {
-			t.Fatal("max_jobs > 1 时 NominalValid 必须为 false")
+		if !c.NominalValid() {
+			t.Fatal("单机单任务下 NominalValid 不应依赖 MaxJobs == 1")
 		}
-		if got, usingNom := c.MatchCapacity("oci", true, false); usingNom || got.Memory != c.Machine.Memory {
-			t.Fatalf("多任务机不应走标称，实际 (%v, %v)", got, usingNom)
+		if got, usingNom := c.MatchCapacity("oci", true, false); !usingNom || got != (Resources{CPU: 4, Memory: 8 * gib}) {
+			t.Fatalf("弹性机上报旧版 max_jobs > 1 时也应走标称匹配，实际 (%v, %v)", got, usingNom)
 		}
 	})
 

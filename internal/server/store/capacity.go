@@ -91,7 +91,7 @@ type RunnerCapacity struct {
 	Limits map[string]Resources `json:"limits,omitempty"`
 	// MaxJobs 是同时执行的 job 数上限。
 	MaxJobs int `json:"max_jobs"`
-	// Nominal 是由 Server 绑定的独占弹性机标称套餐规格（仅模板开启 nominal_capacity 且 MaxJobs == 1 时存在）。
+	// Nominal 是由 Server 绑定的弹性机标称套餐规格。
 	Nominal *Resources `json:"nominal,omitempty"`
 }
 
@@ -117,7 +117,7 @@ func (c *RunnerCapacity) ExecutorCapacity(executor string) Resources {
 
 // NominalValid 校验标称套餐规格是否有效且满足实测物理容量护栏（防止错配小机冒充大档）。
 func (c *RunnerCapacity) NominalValid() bool {
-	if c == nil || c.MaxJobs != 1 || c.Nominal == nil {
+	if c == nil || c.Nominal == nil {
 		return false
 	}
 	if !finitePositive(c.Nominal.CPU) || c.Nominal.Memory <= 0 {
@@ -135,7 +135,7 @@ func (c *RunnerCapacity) MatchCapacity(executor string, ephemeral bool, strict b
 	if c == nil {
 		return Resources{}, false
 	}
-	if !strict && ephemeral && c.MaxJobs == 1 && c.NominalValid() {
+	if !strict && ephemeral && c.NominalValid() {
 		matched := *c.Nominal
 		if l, ok := c.Limits[executor]; ok {
 			if l.CPU > 0 && l.CPU+cpuEpsilon < c.Machine.CPU {

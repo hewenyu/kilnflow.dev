@@ -2,7 +2,6 @@ package scheduler
 
 import (
 	"testing"
-	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
@@ -18,7 +17,7 @@ func TestSelectorDoesNotClobberSkipWithIncompatibleResource(t *testing.T) {
 	}
 	j := &cistore.Job{ID: 99, Platform: "darwin/arm64", Executor: workflow.ExecutorHost}
 
-	sel := NewSelector(snap, snap.Natives[1], time.Now(), 1, 0, nil)
+	sel := NewSelector(snap, snap.Natives[1], 0, nil)
 	if _, err := sel.Consider(j); err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +26,7 @@ func TestSelectorDoesNotClobberSkipWithIncompatibleResource(t *testing.T) {
 	}
 
 	onlyIncompatible := &Snapshot{Natives: map[int64]*NativeRunner{1: snap.Natives[1]}}
-	sel2 := NewSelector(onlyIncompatible, snap.Natives[1], time.Now(), 1, 0, nil)
+	sel2 := NewSelector(onlyIncompatible, snap.Natives[1], 0, nil)
 	if _, err := sel2.Consider(j); err != nil {
 		t.Fatal(err)
 	}

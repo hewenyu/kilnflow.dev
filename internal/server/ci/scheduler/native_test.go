@@ -69,12 +69,9 @@ func TestFleetRunnerFits(t *testing.T) {
 	if !arm.Fits(reqOf("oci", 2, 8*gib)) {
 		t.Error("oci job 不受 host 的上限约束")
 	}
-	arm.Add(reqOf("oci", 3, 8*gib))
-	if arm.Fits(reqOf("host", 2, gib)) {
-		t.Error("所有 executor 合计不能超过机器规格 - 预留（剩 1 CPU）")
-	}
-	if !arm.Fits(reqOf("host", 1, gib)) {
-		t.Error("剩余 1 CPU 时应能放下 1 CPU 的 job")
+	arm.Add(reqOf("oci", 1, gib))
+	if arm.Fits(reqOf("host", 1, gib)) {
+		t.Error("单机单任务模型下 Running > 0 时不得再接任何任务")
 	}
 	small := &NativeRunner{Cap: &store.RunnerCapacity{Machine: store.Resources{CPU: 2, Memory: 2062835712}}}
 	if small.Fits(reqOf("oci", 2, 4*gib)) {
@@ -112,7 +109,6 @@ func TestFleetRunnerNominalTierMatching(t *testing.T) {
 			MaxJobs: 1,
 			Nominal: &store.Resources{CPU: 4, Memory: 8 * gib},
 		},
-		Used: map[string]store.Resources{},
 	}
 
 	if !ephemeral4C8G.AcceptsNow(reqOf(workflow.ExecutorOCI, 4, 8*gib, false)) {

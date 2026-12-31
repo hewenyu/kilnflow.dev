@@ -37,10 +37,6 @@ func withPool(p string) func(*scheduler.Requirements) {
 	return func(r *scheduler.Requirements) { r.Pool = p }
 }
 
-func withExclusive() func(*scheduler.Requirements) {
-	return func(r *scheduler.Requirements) { r.Exclusive = true }
-}
-
 func linuxPerm(id int64, cpu float64, memGiB int64, maxJobs int) RunnerSnapshot {
 	return RunnerSnapshot{
 		ID:        id,
@@ -324,21 +320,18 @@ func TestPlanBinPackingAndCostSelection(t *testing.T) {
 
 	runPlanCases(t, []planCase{
 		{
-			name: "4 个 2C4G 任务装箱进 1 台 8C16G 实例，第 5 个任务选小规格模板",
+			name: "单机单任务按档位匹配最便宜模板（大任务选 8C16G，小任务选 2C4G）",
 			in: PlanInput{
 				GlobalEnabled: true,
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 10)},
 				Templates: []TemplateSnapshot{
 					linuxTemplate(10, 1, "small-2c", 2, 4, 1, true, 0.06),
-					linuxTemplate(11, 1, "large-8c", 8, 16, 4, true, 0.20),
+					linuxTemplate(11, 1, "large-8c", 8, 16, 1, true, 0.20),
 				},
 				PendingJobs: []PendingJob{
-					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 8, 16)},
 					{ID: 2, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
-					{ID: 3, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
-					{ID: 4, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
-					{ID: 5, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
 				},
 			},
 			check: func(t *testing.T, out PlanOutput) {
@@ -346,10 +339,10 @@ func TestPlanBinPackingAndCostSelection(t *testing.T) {
 				if len(out.Actions) != 2 {
 					t.Fatalf("期望 2 条扩容动作，实际 %+v", out.Actions)
 				}
-				if out.Actions[0].TemplateID != 11 || out.Actions[0].Count != 1 || !slices.Equal(out.Actions[0].JobIDs, []int64{1, 2, 3, 4}) {
+				if out.Actions[0].TemplateID != 11 || out.Actions[0].Count != 1 || !slices.Equal(out.Actions[0].JobIDs, []int64{1}) {
 					t.Fatalf("第一条动作 = %+v", out.Actions[0])
 				}
-				if out.Actions[1].TemplateID != 10 || out.Actions[1].Count != 1 || !slices.Equal(out.Actions[1].JobIDs, []int64{5}) {
+				if out.Actions[1].TemplateID != 10 || out.Actions[1].Count != 1 || !slices.Equal(out.Actions[1].JobIDs, []int64{2}) {
 					t.Fatalf("第二条动作 = %+v", out.Actions[1])
 				}
 			},
@@ -360,19 +353,18 @@ func TestPlanBinPackingAndCostSelection(t *testing.T) {
 				GlobalEnabled: true,
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
-				Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "linux-4c", 4, 8, 2, true, 0.10)},
+				Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "linux-4c", 4, 8, 1, true, 0.10)},
 				InFlightInstances: []InstanceSnapshot{
 					{ID: 900, ProviderID: 1, TemplateID: 10, State: InstanceBooting},
 				},
 				PendingJobs: []PendingJob{
 					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
-					{ID: 2, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
 				},
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
 				if len(out.Actions) != 0 {
-					t.Fatalf("在途 4C 实例已足够容纳 2x 2C 任务，不应再扩容：%+v", out.Actions)
+					t.Fatalf("在途 4C 实例已覆盖待执行任务，不应再扩容：%+v", out.Actions)
 				}
 			},
 		},
@@ -420,14 +412,14 @@ func TestPlanBinPackingAndCostSelection(t *testing.T) {
 			},
 		},
 		{
-			name: "独占任务（host+secret）单独占用一台实例，不与其他任务合箱",
+			name: "单机单任务下每个任务单独占用一台实例，不合箱",
 			in: PlanInput{
 				GlobalEnabled: true,
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
-				Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "linux-8c", 8, 16, 4, true, 0.20)},
+				Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "linux-8c", 8, 16, 1, true, 0.20)},
 				PendingJobs: []PendingJob{
-					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorHost, 2, 4, withExclusive())},
+					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorHost, 2, 4)},
 					{ID: 2, RepoID: 100, RunID: 2, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
 				},
 			},

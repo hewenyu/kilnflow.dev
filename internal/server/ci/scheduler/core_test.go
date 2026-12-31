@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -61,97 +60,41 @@ func TestNativeRunnerMismatch(t *testing.T) {
 	})); why != "" {
 		t.Fatalf("Spot Runner 应允许非 effects 的 services 任务，实际 = %q", why)
 	}
-	if req := RequirementsOf(&cistore.Job{
-		Executor: workflow.ExecutorHost, Platform: "darwin/arm64",
-		Spec: workflow.Spec{Signing: &workflow.Signing{ProvisioningProfiles: []string{"vars-profile"}}},
-	}); !req.Exclusive {
-		t.Fatal("声明了 signing 的 host job（即使未引用 secrets）也应独占 Runner")
-	}
 }
 
-// TestEphemeralBetterRanking 验证分层择优与临时机装箱规则：常驻 > 非 Spot 临时 > Spot 临时（同级按 Running 多、剩余小）。
-func TestEphemeralBetterRanking(t *testing.T) {
+// TestOutranksNativeRules 验证单机单任务择优规则：常驻 > 按需弹性 > Spot；常驻按容量大优先，弹性按容量小优先。
+func TestOutranksNativeRules(t *testing.T) {
 	t.Parallel()
 	req := ociJob(workflow.Spec{CPU: 1, MemoryBytes: gib})
-	mkNative := func(id int64, cpu float64, memGiB int64, eph, spot bool, running int, usedCPU float64, usedMemGiB int64) *NativeRunner {
-		used := map[string]store.Resources{}
-		if usedCPU > 0 || usedMemGiB > 0 {
-			used["oci"] = store.Resources{CPU: usedCPU, Memory: usedMemGiB * gib}
-		}
+	mkNative := func(id int64, cpu float64, memGiB int64, eph, spot bool) *NativeRunner {
 		return &NativeRunner{
 			ID: id, Name: fmt.Sprintf("n%d", id), Pool: "default", Online: true, Ephemeral: eph, Spot: spot,
 			Platforms: []string{"linux/arm64"}, Executors: []string{"oci"},
-			Cap:     &store.RunnerCapacity{Machine: store.Resources{CPU: cpu, Memory: memGiB * gib}, MaxJobs: 8},
-			Used:    used,
-			Running: running,
+			Cap: &store.RunnerCapacity{Machine: store.Resources{CPU: cpu, Memory: memGiB * gib}, MaxJobs: 1},
 		}
-	}
-	snap := func(ns ...*NativeRunner) *Snapshot {
-		s := &Snapshot{Natives: map[int64]*NativeRunner{}}
-		for _, n := range ns {
-			s.Natives[n.ID] = n
-		}
-		return s
-	}
-	label := func(r *NativeRunner, ok bool) string {
-		if !ok {
-			return ""
-		}
-		return r.Label()
 	}
 
 	tests := []struct {
-		name string
-		snap *Snapshot
-		self int64
-		want string
+		name      string
+		a, b      *NativeRunner
+		wantAOver bool
 	}{
-		{
-			"常驻优先于临时（即使临时机更空闲）",
-			snap(mkNative(1, 2, 4, false, false, 0, 0, 0), mkNative(2, 16, 32, true, false, 0, 0, 0)),
-			2, "Runner n1",
-		},
-		{
-			"常驻不让给临时",
-			snap(mkNative(1, 2, 4, false, false, 0, 0, 0), mkNative(2, 16, 32, true, false, 0, 0, 0)),
-			1, "",
-		},
-		{
-			"非 Spot 临时优先于 Spot 临时",
-			snap(mkNative(1, 4, 8, true, true, 2, 2, 4), mkNative(2, 4, 8, true, false, 0, 0, 0)),
-			1, "Runner n2",
-		},
-		{
-			"临时机装箱：忙碌临时机优先于空闲临时机",
-			snap(mkNative(1, 8, 16, true, true, 0, 0, 0), mkNative(2, 8, 16, true, true, 1, 2, 4)),
-			1, "Runner n2",
-		},
-		{
-			"临时机装箱：Running 相同且非零时剩余 CPU 更小者优先",
-			snap(mkNative(1, 8, 16, true, true, 1, 2, 4), mkNative(2, 8, 16, true, true, 1, 4, 4)),
-			1, "Runner n2",
-		},
-		{
-			"临时机装箱：Running 和剩余 CPU 均相同时剩余内存更小者优先",
-			snap(mkNative(1, 8, 16, true, true, 1, 4, 4), mkNative(2, 8, 16, true, true, 1, 4, 8)),
-			1, "Runner n2",
-		},
-		{
-			"两台空闲临时机互不让位（避免乒乓）",
-			snap(mkNative(1, 4, 8, true, true, 0, 0, 0), mkNative(2, 8, 16, true, true, 0, 0, 0)),
-			2, "",
-		},
-		{
-			"空闲临时机并列时按较低 ID 稳定选中",
-			snap(mkNative(5, 8, 16, true, false, 0, 0, 0), mkNative(3, 4, 8, true, false, 0, 0, 0), mkNative(9, 8, 16, true, true, 0, 0, 0)),
-			9, "Runner n3",
-		},
+		{"常驻优先于按需弹性", mkNative(1, 2, 4, false, false), mkNative(2, 16, 32, true, false), true},
+		{"按需弹性优先于 Spot", mkNative(1, 16, 32, true, false), mkNative(2, 4, 8, true, true), true},
+		{"常驻按 CPU 容量大优先", mkNative(1, 8, 16, false, false), mkNative(2, 4, 32, false, false), true},
+		{"常驻同 CPU 按内存大优先", mkNative(1, 8, 32, false, false), mkNative(2, 8, 16, false, false), true},
+		{"按需弹性按 CPU 容量小优先以留大机", mkNative(1, 4, 8, true, false), mkNative(2, 8, 16, true, false), true},
+		{"Spot 按内存容量小优先以留大机", mkNative(1, 4, 8, true, true), mkNative(2, 4, 16, true, true), true},
+		{"同级同容量并列不互让", mkNative(1, 4, 8, true, true), mkNative(2, 4, 8, true, true), false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := label(tc.snap.Better(tc.snap.Natives[tc.self], req)); got != tc.want {
-				t.Fatalf("Better = %q，期望 %q", got, tc.want)
+			if got := OutranksNative(tc.a, tc.b, req); got != tc.wantAOver {
+				t.Fatalf("OutranksNative(a, b) = %v，期望 %v", got, tc.wantAOver)
+			}
+			if tc.wantAOver && OutranksNative(tc.b, tc.a, req) {
+				t.Fatal("违反反对称性：OutranksNative(b, a) 应为 false")
 			}
 		})
 	}
@@ -161,31 +104,27 @@ func TestEphemeralBetterRanking(t *testing.T) {
 func TestOutranksStrictWeakOrder(t *testing.T) {
 	t.Parallel()
 	req := ociJob(workflow.Spec{CPU: 1, MemoryBytes: gib})
-	mkNative := func(id int64, cpu float64, memGiB int64, eph, spot bool, running int, usedCPU float64, usedMemGiB int64) *NativeRunner {
+	mkNative := func(id int64, cpu float64, memGiB int64, eph, spot bool) *NativeRunner {
 		return &NativeRunner{
 			ID: id, Name: fmt.Sprintf("n%d", id), Pool: "default", Online: true, Ephemeral: eph, Spot: spot,
 			Platforms: []string{"linux/arm64"}, Executors: []string{"oci"},
-			Cap:     &store.RunnerCapacity{Machine: store.Resources{CPU: cpu, Memory: memGiB * gib}, MaxJobs: 8},
-			Used:    map[string]store.Resources{"oci": {CPU: usedCPU, Memory: usedMemGiB * gib}},
-			Running: running,
+			Cap: &store.RunnerCapacity{Machine: store.Resources{CPU: cpu, Memory: memGiB * gib}, MaxJobs: 1},
 		}
 	}
 
 	items := []*NativeRunner{
-		mkNative(1, 8, 16, false, false, 0, 0, 0),
-		mkNative(2, 8, 32, false, false, 0, 0, 0),
-		mkNative(3, 4, 16, false, false, 0, 0, 0),
-		mkNative(4, 4, 16, false, false, 1, 0, 0),
-		mkNative(5, 8, 16, true, false, 2, 4, 8),
-		mkNative(6, 8, 16, true, false, 2, 2, 8),
-		mkNative(7, 8, 16, true, false, 1, 4, 10),
-		mkNative(8, 8, 16, true, false, 1, 4, 6),
-		mkNative(9, 8, 16, true, false, 0, 0, 0),
-		mkNative(10, 4, 8, true, false, 0, 0, 0),
-		mkNative(11, 8, 16, true, true, 2, 4, 8),
-		mkNative(12, 8, 16, true, true, 1, 2, 4),
-		mkNative(13, 8, 16, true, true, 0, 0, 0),
-		mkNative(14, 4, 8, true, true, 0, 0, 0),
+		mkNative(1, 8, 16, false, false),
+		mkNative(2, 8, 32, false, false),
+		mkNative(3, 4, 16, false, false),
+		mkNative(4, 4, 16, false, false),
+		mkNative(5, 8, 16, true, false),
+		mkNative(6, 4, 8, true, false),
+		mkNative(7, 4, 16, true, false),
+		mkNative(8, 2, 4, true, false),
+		mkNative(9, 8, 16, true, true),
+		mkNative(10, 4, 8, true, true),
+		mkNative(11, 4, 16, true, true),
+		mkNative(12, 2, 4, true, true),
 	}
 	equiv := func(a, b *NativeRunner) bool {
 		return !OutranksNative(a, b, req) && !OutranksNative(b, a, req)
@@ -212,58 +151,6 @@ func TestOutranksStrictWeakOrder(t *testing.T) {
 	}
 }
 
-func TestBetterRanking(t *testing.T) {
-	t.Parallel()
-	req := ociJob(workflow.Spec{CPU: 1, MemoryBytes: gib})
-	native := func(id int64, cpu float64) *NativeRunner {
-		return &NativeRunner{
-			ID: id, Name: fmt.Sprintf("n%d", id), Pool: "default", Online: true, Platforms: []string{"linux/arm64"}, Executors: []string{"oci"},
-			Cap: &store.RunnerCapacity{Machine: store.Resources{CPU: cpu, Memory: 64 * gib}}, Used: map[string]store.Resources{},
-		}
-	}
-	snap := func(ns ...*NativeRunner) *Snapshot {
-		s := &Snapshot{Natives: map[int64]*NativeRunner{}}
-		for _, n := range ns {
-			s.Natives[n.ID] = n
-		}
-		return s
-	}
-	label := func(r *NativeRunner, ok bool) string {
-		if !ok {
-			return ""
-		}
-		return r.Label()
-	}
-	tests := []struct {
-		name string
-		snap *Snapshot
-		self int64
-		want string
-	}{
-		{"空闲更多者优先", snap(native(1, 2), native(2, 8)), 1, "Runner n2"},
-		{"与 self 并列不让", snap(native(1, 8), native(2, 8)), 2, ""},
-		{"Native 并列时 ID 小者", snap(native(5, 2), native(9, 8), native(7, 8)), 5, "Runner n7"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := label(tc.snap.Better(tc.snap.Natives[tc.self], req)); got != tc.want {
-				t.Fatalf("Better = %q，期望 %q", got, tc.want)
-			}
-		})
-	}
-	s := snap(native(1, 2), native(2, 8))
-	s.Natives[2].Online = false
-	if b, ok := s.Better(s.Natives[1], req); ok {
-		t.Fatalf("离线的 Runner 不应让：%s", b.Label())
-	}
-	s.Natives[2].Online = true
-	s.Natives[2].Drain = true
-	if b, ok := s.Better(s.Natives[1], req); ok {
-		t.Fatalf("暂停的 Runner 不应让：%s", b.Label())
-	}
-}
-
 type fakeQuotas struct {
 	repoOf  map[int64]int64
 	running map[int64]int
@@ -279,7 +166,6 @@ func cloneSnapshot(s *Snapshot) *Snapshot {
 	out := &Snapshot{Natives: map[int64]*NativeRunner{}}
 	for id, n := range s.Natives {
 		c := *n
-		c.Used = maps.Clone(n.Used)
 		out.Natives[id] = &c
 	}
 	return out
@@ -293,21 +179,18 @@ func randomSnapshot(rng *rand.Rand) *Snapshot {
 		n := &NativeRunner{
 			ID: int64(i + 1), Name: fmt.Sprintf("n%d", i+1), Pool: "default", Online: rng.IntN(5) > 0,
 			Ephemeral: eph, Spot: eph && rng.IntN(2) == 0,
-			Platforms: []string{"linux/arm64"}, Executors: execs[rng.IntN(len(execs))], Used: map[string]store.Resources{},
+			Platforms: []string{"linux/arm64"}, Executors: execs[rng.IntN(len(execs))],
 			Cap: &store.RunnerCapacity{Machine: store.Resources{CPU: float64(2 * (1 + rng.IntN(2))), Memory: 8 * gib}, MaxJobs: 1 + rng.IntN(4)},
 		}
 		if rng.IntN(3) == 0 {
-			n.Running, n.Used["oci"] = 1, store.Resources{CPU: 1, Memory: gib}
-		}
-		if rng.IntN(8) == 0 {
-			n.Exclusive, n.Running = 1, n.Running+1
+			n.Running = 1
 		}
 		s.Natives[n.ID] = n
 	}
 	return s
 }
 
-func randomJobs(rng *rand.Rand, now time.Time, q *fakeQuotas) []*cistore.Job {
+func randomJobs(rng *rand.Rand, q *fakeQuotas) []*cistore.Job {
 	var out []*cistore.Job
 	for i := range 12 {
 		sp := workflow.Spec{CPU: float64(rng.IntN(3)), MemoryBytes: int64(rng.IntN(3)) * gib}
@@ -321,20 +204,19 @@ func randomJobs(rng *rand.Rand, now time.Time, q *fakeQuotas) []*cistore.Job {
 		if rng.IntN(6) == 0 {
 			sp.BuildkitImage = "bk"
 		}
-		queued := now.Add(-time.Duration(rng.IntN(20)) * time.Second)
 		id := int64(i + 1)
 		out = append(out, &cistore.Job{
 			ID: id, RunID: 1, JobName: fmt.Sprintf("j%d", i), Executor: exec, Platform: "linux/arm64",
-			Effects: rng.IntN(5) == 0, Spec: sp, QueuedAt: &queued,
+			Effects: rng.IntN(5) == 0, Spec: sp,
 		})
 		q.repoOf[id] = int64(1 + rng.IntN(2))
 	}
 	return out
 }
 
-func selectAll(s *Snapshot, selfID int64, jobs []*cistore.Job, now time.Time, maxJobs int, q *fakeQuotas) (*Selector, *NativeRunner) {
+func selectAll(s *Snapshot, selfID int64, jobs []*cistore.Job, q *fakeQuotas) (*Selector, *NativeRunner) {
 	r := s.Natives[selfID]
-	sel := NewSelector(s, r, now, maxJobs, 0, q)
+	sel := NewSelector(s, r, 0, q)
 	if sel.Blocked() {
 		return sel, r
 	}
@@ -349,26 +231,24 @@ func selectAll(s *Snapshot, selfID int64, jobs []*cistore.Job, now time.Time, ma
 	return sel, r
 }
 
-// TestSelectorRandomSnapshots：固定种子的随机快照。对每台 Native Runner 作为触发方运行选择器，检查：选中的 job 不超过容量、槽位，
-// 独占的 job 单独占用一台空闲的 Runner，Spot Runner 不领 effects job，仓库并发不超过上限；相同输入的选择结果和跳过原因相同。
+// TestSelectorRandomSnapshots：固定种子的随机快照。对每台 Native Runner 作为触发方运行选择器，检查：
+// 单次至多选中 1 个任务、忙碌机器不领新任务、满足容量和能力约束、Spot 不领 effects、仓库并发不超限且结果确定。
 func TestSelectorRandomSnapshots(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(137, 32))
-	now := time.Unix(1_700_000_000, 0)
 	for iter := range 300 {
 		q := &fakeQuotas{repoOf: map[int64]int64{}, running: map[int64]int{1: rng.IntN(2)}, max: map[int64]int{1: 1 + rng.IntN(3), 2: 0}}
 		base := randomSnapshot(rng)
-		jobs := randomJobs(rng, now, q)
-		maxJobs := 1 + rng.IntN(4)
+		jobs := randomJobs(rng, q)
 		for _, id := range slices.Sorted(maps.Keys(base.Natives)) {
 			before := base.Natives[id]
-			sel, r := selectAll(cloneSnapshot(base), id, jobs, now, maxJobs, q)
-			again, _ := selectAll(cloneSnapshot(base), id, jobs, now, maxJobs, q)
+			sel, r := selectAll(cloneSnapshot(base), id, jobs, q)
+			again, _ := selectAll(cloneSnapshot(base), id, jobs, q)
 			ctx := fmt.Sprintf("第 %d 轮、触发方 %s", iter, r.Label())
 			if !slices.Equal(ids(sel.Chosen), ids(again.Chosen)) || !maps.Equal(sel.Skip, again.Skip) {
 				t.Fatalf("%s：相同输入的结果不同：%v / %v\n%v\n%v", ctx, ids(sel.Chosen), ids(again.Chosen), sel.Skip, again.Skip)
 			}
-			checkSelection(t, ctx, before, sel.Chosen, maxJobs, q)
+			checkSelection(t, ctx, before, sel.Chosen, q)
 		}
 	}
 }
@@ -381,43 +261,24 @@ func ids(jobs []*cistore.Job) []int64 {
 	return out
 }
 
-func checkSelection(t *testing.T, ctx string, n *NativeRunner, chosen []*cistore.Job, maxJobs int, q *fakeQuotas) {
+func checkSelection(t *testing.T, ctx string, n *NativeRunner, chosen []*cistore.Job, q *fakeQuotas) {
 	t.Helper()
-	if len(chosen) > maxJobs {
-		t.Fatalf("%s：选中 %d 个，超过请求的 %d 个", ctx, len(chosen), maxJobs)
+	if len(chosen) > 1 {
+		t.Fatalf("%s：单机单任务上限为 1，实际选中 %d 个", ctx, len(chosen))
 	}
-	perRepo := map[int64]int{}
+	if n.Running > 0 && len(chosen) > 0 {
+		t.Fatalf("%s：Runner 正在执行任务（Running=%d），不应再选中 %v", ctx, n.Running, ids(chosen))
+	}
 	for _, j := range chosen {
-		perRepo[q.repoOf[j.ID]]++
-	}
-	for repo, count := range perRepo {
-		if m := q.max[repo]; m > 0 && q.running[repo]+count > m {
-			t.Fatalf("%s：仓库 %d 已运行 %d、选中 %d，超过上限 %d", ctx, repo, q.running[repo], count, m)
+		if m := q.max[q.repoOf[j.ID]]; m > 0 && q.running[q.repoOf[j.ID]]+1 > m {
+			t.Fatalf("%s：仓库 %d 已运行 %d、选中 1，超过上限 %d", ctx, q.repoOf[j.ID], q.running[q.repoOf[j.ID]], m)
 		}
-	}
-	if n.Exclusive > 0 && len(chosen) > 0 {
-		t.Fatalf("%s：Runner 正在执行独占 job，仍选中 %v", ctx, ids(chosen))
-	}
-	if n.Cap.MaxJobs > 0 && len(chosen) > 0 && n.Running+len(chosen) > n.Cap.MaxJobs {
-		t.Fatalf("%s：Runner 已有 %d、选中 %d，超过 max_jobs %d", ctx, n.Running, len(chosen), n.Cap.MaxJobs)
-	}
-	used := maps.Clone(n.Used)
-	var total store.Resources
-	for _, u := range used {
-		total = total.Add(u)
-	}
-	for _, j := range chosen {
 		if n.Spot && j.Effects {
 			t.Fatalf("%s：Spot Runner 不应选中 effects job %d", ctx, j.ID)
 		}
 		req := RequirementsOf(j)
-		if req.Exclusive && (len(chosen) > 1 || n.Running > 0) {
-			t.Fatalf("%s：独占的 job %d 没有单独占用空闲的 Runner（选中 %v，已有 %d）", ctx, j.ID, ids(chosen), n.Running)
-		}
-		used[string(req.Executor)] = used[string(req.Executor)].Add(req.Resources)
-		total = total.Add(req.Resources)
-		if !n.Cap.ExecutorCapacity(string(req.Executor)).Covers(used[string(req.Executor)]) || !n.Cap.Allocatable().Covers(total) {
-			t.Fatalf("%s：选中 %v 后超过容量（%s 用 %s，合计 %s）", ctx, ids(chosen), req.Executor, used[string(req.Executor)], total)
+		if !n.Fits(req) {
+			t.Fatalf("%s：选中 job %d 超出容量", ctx, j.ID)
 		}
 	}
 }

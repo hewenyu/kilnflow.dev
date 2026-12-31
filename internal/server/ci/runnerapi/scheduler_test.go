@@ -12,7 +12,6 @@ import (
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 	"github.com/hewenyu/kilnflow.dev/internal/rpcerr"
-	"github.com/hewenyu/kilnflow.dev/internal/server/ci/scheduler"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
@@ -133,7 +132,7 @@ func TestService_Acquire_idempotentRequestID(t *testing.T) {
 	}
 }
 
-// 多个 pending job：按优先级领取，最多 max_jobs 个；max_jobs 为 0 时立即返回。
+// 多个 pending job：按优先级领取，单机单任务下 MaxJobs > 1 收敛为 1；max_jobs <= 0 时不领取。
 func TestService_Acquire_maxJobsAndPriority(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -144,12 +143,20 @@ func TestService_Acquire_maxJobsAndPriority(t *testing.T) {
 	mid := h.addJob(run, func(j *jobRow) { j.priority = 2 })
 
 	r.mustAcquire(0, 0)
-	jobs := r.mustAcquire(2, 2)
-	if jobs[0].JobId != high || jobs[1].JobId != mid {
-		t.Fatalf("应按优先级领取 %d、%d，实际 %d、%d", high, mid, jobs[0].JobId, jobs[1].JobId)
+	jobs := r.mustAcquire(2, 1)
+	if jobs[0].JobId != high {
+		t.Fatalf("应按优先级先领取 %d，实际 %d", high, jobs[0].JobId)
+	}
+	if s := h.job(mid); s.State != store.JobPending {
+		t.Fatalf("未领取的 job 应保持 pending：%s", s.State)
+	}
+	h.exec(`UPDATE jobs SET state='succeeded' WHERE id=$1`, high)
+	jobs = r.mustAcquire(2, 1)
+	if jobs[0].JobId != mid {
+		t.Fatalf("上一个任务结束后应按优先级领取 %d，实际 %d", mid, jobs[0].JobId)
 	}
 	if s := h.job(low); s.State != store.JobPending {
-		t.Fatalf("超过 max_jobs 的 job 应保持 pending：%s", s.State)
+		t.Fatalf("未领取的 job 应保持 pending：%s", s.State)
 	}
 }
 
@@ -270,23 +277,24 @@ func TestService_Acquire_filters(t *testing.T) {
 	}
 }
 
-// 资源（旧版 Runner，没有上报容量）：按上报的空闲资源严格过滤（记录跳过原因），空闲时也一样；
+// 资源（旧版 Runner，没有上报容量）：在途任务非零时禁止再领；空闲时按上报的空闲资源严格过滤（记录跳过原因），
 // 上报的 CPU 不是有限值时当作没有上报，不按资源过滤。
 func TestService_Acquire_resources(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name    string
-		running int32
-		free    *runnerv1.Resources
-		claim   bool
+		name      string
+		running   int32
+		free      *runnerv1.Resources
+		claim     bool
+		checkSkip bool
 	}{
-		{"忙且资源不足", 1, &runnerv1.Resources{Cpu: 1, MemoryBytes: 8 << 30}, false},
-		{"忙但资源足够", 1, &runnerv1.Resources{Cpu: 8, MemoryBytes: 8 << 30}, true},
-		{"忙且内存不足", 1, &runnerv1.Resources{Cpu: 8, MemoryBytes: 1 << 30}, false},
-		{"空闲时也按资源过滤", 0, &runnerv1.Resources{Cpu: 1, MemoryBytes: 1 << 30}, false},
-		{"空闲且资源足够", 0, &runnerv1.Resources{Cpu: 4, MemoryBytes: 4 << 30}, true},
-		{"CPU 为 NaN 时不按资源过滤", 1, &runnerv1.Resources{Cpu: math.NaN(), MemoryBytes: 1 << 30}, true},
-		{"CPU 为无穷大时不按资源过滤", 1, &runnerv1.Resources{Cpu: math.Inf(1), MemoryBytes: 1 << 30}, true},
+		{"忙且资源不足", 1, &runnerv1.Resources{Cpu: 1, MemoryBytes: 8 << 30}, false, false},
+		{"忙即使资源足够也不再领", 1, &runnerv1.Resources{Cpu: 8, MemoryBytes: 8 << 30}, false, false},
+		{"忙且内存不足", 1, &runnerv1.Resources{Cpu: 8, MemoryBytes: 1 << 30}, false, false},
+		{"空闲时按资源过滤", 0, &runnerv1.Resources{Cpu: 1, MemoryBytes: 1 << 30}, false, true},
+		{"空闲且资源足够", 0, &runnerv1.Resources{Cpu: 4, MemoryBytes: 4 << 30}, true, false},
+		{"CPU 为 NaN 且空闲时不按资源过滤", 0, &runnerv1.Resources{Cpu: math.NaN(), MemoryBytes: 1 << 30}, true, false},
+		{"CPU 为无穷大且空闲时不按资源过滤", 0, &runnerv1.Resources{Cpu: math.Inf(1), MemoryBytes: 1 << 30}, true, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -300,7 +308,7 @@ func TestService_Acquire_resources(t *testing.T) {
 				want = 1
 			}
 			r.mustAcquire(1, want)
-			if !tc.claim {
+			if tc.checkSkip {
 				h.wantSkip(id, "需要 4 CPU / 4.0 GiB")
 			}
 			// touchRunner 记录上报的资源：非有限的 CPU 不写入（不能编码为 JSON）
@@ -321,25 +329,29 @@ func TestService_Acquire_resources(t *testing.T) {
 	}
 }
 
-// 仓库并发上限：同一仓库 running 的 job 数（包括本次已选中的）达到上限后不再领取。
+// 仓库并发上限：同一仓库 running 的 job 数达到上限后不再领取，另一台 Runner 跳过它领取其他仓库的任务。
 func TestService_Acquire_repoConcurrency(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	r := h.enrollRunner()
+	r1 := h.enrollRunner()
+	r2 := h.enrollRunner()
+	r3 := h.enrollRunner()
 	repo := h.addRepo(func(o *repoOpts) { o.maxConcurrency = 1 })
 	run := h.addRun(repo)
 	first := h.addJob(run, func(j *jobRow) { j.priority = 2 })
 	second := h.addJob(run)
 	other := h.pendingJob() // 另一个仓库，不受影响
 
-	jobs := r.mustAcquire(3, 2)
-	if jobs[0].JobId != first || jobs[1].JobId != other {
-		t.Fatalf("应领取 %d 和其他仓库的 %d，实际 %d、%d", first, other, jobs[0].JobId, jobs[1].JobId)
+	if jobs := r1.mustAcquire(3, 1); jobs[0].JobId != first {
+		t.Fatalf("r1 应领取 %d，实际 %d", first, jobs[0].JobId)
+	}
+	if jobs := r2.mustAcquire(3, 1); jobs[0].JobId != other {
+		t.Fatalf("r2 应跳过受限仓库并领取其他仓库的 %d，实际 %d", other, jobs[0].JobId)
 	}
 	h.wantSkip(second, "仓库并发上限 1")
 
-	// 下一次领取时第一个仍在运行：仍然跳过
-	r.mustAcquire(1, 0)
+	// 下一次空闲 Runner 领取时第一个仍在运行：仍然跳过
+	r3.mustAcquire(1, 0)
 	h.wantSkip(second, "仓库并发上限 1")
 }
 
@@ -347,7 +359,8 @@ func TestService_Acquire_repoConcurrency(t *testing.T) {
 func TestService_Acquire_maxParallel(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	r := h.enrollRunner()
+	r1 := h.enrollRunner()
+	r2 := h.enrollRunner()
 	run := h.addRun(h.addRepo())
 	variant := func(os string) func(*jobRow) {
 		return func(j *jobRow) {
@@ -356,15 +369,16 @@ func TestService_Acquire_maxParallel(t *testing.T) {
 	}
 	a := h.addJob(run, variant("a"))
 	b := h.addJob(run, variant("b"))
-	jobs := r.mustAcquire(2, 1)
+	jobs := r1.mustAcquire(2, 1)
 	if jobs[0].JobId != a {
 		t.Fatalf("应领取 %d，实际 %d", a, jobs[0].JobId)
 	}
+	r2.mustAcquire(2, 0)
 	h.wantSkip(b, "矩阵 max-parallel = 1")
 }
 
-// 引用了 secret 的 host job 独占 Runner（PLAN #8.5）：Runner 有其他 job 时不领取；领取后不再领其他 job。
-func TestService_Acquire_exclusiveHostJob(t *testing.T) {
+// 单机单任务：Runner 上报有在途任务或数据库中有在途任务时不再领取任何新任务，直到空闲后领下一个。
+func TestService_Acquire_singleJobBusyBlocks(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	r := h.enrollRunner(withPlatforms([]string{"host"}, "darwin/arm64"))
@@ -377,30 +391,26 @@ func TestService_Acquire_exclusiveHostJob(t *testing.T) {
 			}
 		}
 	}
-	exclusive := h.addJob(run, hostJob(true, 3))
-	plain := h.addJob(run, hostJob(false, 1))
+	first := h.addJob(run, hostJob(true, 3))
+	second := h.addJob(run, hostJob(false, 1))
 
-	// Runner 上报正在执行其他 job：独占 job 跳过，普通 job 可以领
+	// Runner 上报正在执行任务：禁止再领任何任务
 	r.state.RunningJobs = 1
-	jobs := r.mustAcquire(2, 1)
-	if jobs[0].JobId != plain {
-		t.Fatalf("Runner 忙时应只领取普通 job %d，实际 %d", plain, jobs[0].JobId)
-	}
-	h.wantSkip(exclusive, "需要独占 Runner")
-
-	// 普通 job 还在这台 Runner 上运行：仍然跳过
-	r.state.RunningJobs = 0
 	r.mustAcquire(2, 0)
-	h.wantSkip(exclusive, "需要独占 Runner")
 
-	// 空闲后单独领取独占 job；之后在它结束前不再领取任何 job
-	h.exec(`UPDATE jobs SET state='succeeded' WHERE id=$1`, plain)
-	h.addJob(run, hostJob(false, 2))
-	jobs = r.mustAcquire(3, 1)
-	if jobs[0].JobId != exclusive {
-		t.Fatalf("空闲时应单独领取独占 job %d，实际 %d", exclusive, jobs[0].JobId)
+	// 空闲后只领取优先级最高的单个任务；在它结束前不再领取第二个
+	r.state.RunningJobs = 0
+	jobs := r.mustAcquire(3, 1)
+	if jobs[0].JobId != first {
+		t.Fatalf("空闲时应领取最高优先级 job %d，实际 %d", first, jobs[0].JobId)
 	}
 	r.mustAcquire(3, 0)
+
+	h.exec(`UPDATE jobs SET state='succeeded' WHERE id=$1`, first)
+	jobs = r.mustAcquire(3, 1)
+	if jobs[0].JobId != second {
+		t.Fatalf("上一个任务完成后应领取 job %d，实际 %d", second, jobs[0].JobId)
+	}
 }
 
 // 暂停接单（drain）的 Runner 领不到 job，响应中带 drain 指令；吊销的 Runner 收到 RUNNER_REVOKED。
@@ -484,7 +494,7 @@ func capacity(cpu float64, mem int64) *runnerv1.Capacity {
 }
 
 // 上报了容量的 Runner，每次分配都检查 job 声明的资源，空闲时也不超过容量；没有机器满足时保持等待，
-// 原因中写明需要多少、各兼容 Runner 的容量和空闲。
+// 原因中写明需要多少、各兼容 Runner 的容量和状态。
 func TestService_Acquire_capacityStrict(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -492,16 +502,19 @@ func TestService_Acquire_capacityStrict(t *testing.T) {
 	r.state.Capacity = capacity(2, 2062835712)
 	big := h.pendingJob(func(j *jobRow) { j.spec.CPU, j.spec.MemoryBytes = 2, 4<<30 })
 	r.mustAcquire(2, 0)
-	h.wantSkip(big, "没有 Runner 的容量满足 job 声明的 resources（需要 2 CPU / 4.0 GiB）："+r.name+" 容量 2 CPU / 1.9 GiB、空闲 2 CPU / 1.9 GiB")
+	h.wantSkip(big, "没有 Runner 的容量满足 job 声明的 resources（需要 2 CPU / 4.0 GiB）："+r.name+" 容量 2 CPU / 1.9 GiB（空闲）")
 	small := h.pendingJob(func(j *jobRow) { j.spec.CPU, j.spec.MemoryBytes = 1, 1<<30 })
 	if jobs := r.mustAcquire(2, 1); jobs[0].JobId != small {
 		t.Fatalf("应领取 1C1G 的 job %d，实际 %d", small, jobs[0].JobId)
 	}
-	// 账本：已经在执行 1C1G，再来一个 1C1G 放不下内存（剩约 0.9 GiB），等待资源释放
-	another := h.pendingJob(func(j *jobRow) { j.spec.CPU, j.spec.MemoryBytes = 1, 1<<30 })
+	// 单机单任务：已有 1 个在途任务，不再领取第二个；另一台容量不足的小机器考察时记录等待资源释放原因
+	another := h.pendingJob(func(j *jobRow) { j.spec.CPU, j.spec.MemoryBytes = 2, 1<<30 })
 	r.state.RunningJobs = 1
 	r.mustAcquire(2, 0)
-	h.wantSkip(another, "等待资源释放（需要 1 CPU / 1.0 GiB）")
+	tiny := h.enrollRunner()
+	tiny.state.Capacity = capacity(1, 1<<30)
+	tiny.mustAcquire(1, 0)
+	h.wantSkip(another, "等待资源释放（需要 2 CPU / 1.0 GiB）")
 
 	var raw []byte
 	if err := h.db.QueryRow(t.Context(), `SELECT capacity FROM ci_runners WHERE runner_id=$1`, r.id).Scan(&raw); err != nil {
@@ -513,8 +526,8 @@ func TestService_Acquire_capacityStrict(t *testing.T) {
 	}
 }
 
-// 同一批领取的声明资源之和不超过容量（扣到 0 后不会被当作"没有上报"）。
-func TestService_Acquire_capacityBatch(t *testing.T) {
+// 单机单任务下即使请求 MaxJobs > 1 且容量足够多任务，一次也至多领取 1 个任务。
+func TestService_Acquire_capacitySingleJobClamp(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	r := h.enrollRunner()
@@ -523,14 +536,13 @@ func TestService_Acquire_capacityBatch(t *testing.T) {
 	for range 3 {
 		h.addJob(run, func(j *jobRow) { j.spec.CPU, j.spec.MemoryBytes = 2, 4<<30 })
 	}
-	r.mustAcquire(4, 2)
-	r.state.RunningJobs = 2
+	r.mustAcquire(4, 1)
+	r.state.RunningJobs = 1
 	r.mustAcquire(4, 0)
 }
 
-// 择优（空闲容量最多者优先）：小机器先来领取时，把 job 让给在线、能放下它且剩余更多的大机器；
-// 等待超过 scheduler.SchedDelay 后小机器也可以领取。大机器放不下的 job 不让。
-func TestService_Acquire_prefersMostFree(t *testing.T) {
+// 移除 SchedDelay 后，在线空闲且满足要求的小机器立即领取，不向在线大机器让位等待。
+func TestService_Acquire_immediateWithoutSchedDelay(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	small := h.enrollRunner()
@@ -540,25 +552,7 @@ func TestService_Acquire_prefersMostFree(t *testing.T) {
 	large.mustAcquire(0, 0) // 上报容量、在线
 
 	id := h.pendingJob(func(j *jobRow) { j.spec.CPU, j.spec.MemoryBytes = 1, 1<<30 })
-	small.mustAcquire(1, 0)
-	h.wantSkip(id, "等待更合适的 Runner "+large.name+" 领取")
-	if jobs := large.mustAcquire(1, 1); jobs[0].JobId != id {
-		t.Fatalf("大机器应领取 job %d", id)
-	}
-
-	// 等待超过 scheduler.SchedDelay：小机器直接领取
-	late := h.pendingJob(func(j *jobRow) { j.spec.CPU, j.spec.MemoryBytes = 1, 1<<30 })
-	h.exec(`UPDATE jobs SET queued_at = now() - interval '1 minute' WHERE id=$1`, late)
-	if jobs := small.mustAcquire(1, 1); jobs[0].JobId != late {
-		t.Fatalf("等待超过 %v 后小机器应领取 job %d", scheduler.SchedDelay, late)
-	}
-
-	// 大机器离线：不再让给它
-	h.exec(`UPDATE runners SET last_seen_at = now() - interval '10 minutes' WHERE id=$1`, large.id)
-	again := h.pendingJob(func(j *jobRow) { j.spec.CPU, j.spec.MemoryBytes = 1, 1<<30 })
-	small.state.RunningJobs = 0
-	h.exec(`UPDATE jobs SET state='succeeded' WHERE id=$1`, late)
-	if jobs := small.mustAcquire(1, 1); jobs[0].JobId != again {
-		t.Fatalf("大机器离线时小机器应领取 job %d", again)
+	if jobs := small.mustAcquire(1, 1); jobs[0].JobId != id {
+		t.Fatalf("小机器满足要求应立即领取 job %d，不应向大机器让位", id)
 	}
 }

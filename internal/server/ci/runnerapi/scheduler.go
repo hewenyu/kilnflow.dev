@@ -37,17 +37,15 @@ type runnerInfo struct {
 	Terminate           bool
 	Platforms           []string
 	Executors           []string
-	TemplateNominal     bool
 	TemplateCPU         float64
 	TemplateMemoryBytes int64
-	TemplateMaxJobs     int
 }
 
 func (ri *runnerInfo) applyTemplateNominal(c *store.RunnerCapacity) *store.RunnerCapacity {
-	if c == nil || !ri.Ephemeral || c.MaxJobs != 1 || !ri.TemplateNominal {
+	if c == nil || !ri.Ephemeral {
 		return c
 	}
-	if ri.TemplateMaxJobs == 1 && finitePositive(ri.TemplateCPU) && ri.TemplateMemoryBytes > 0 {
+	if finitePositive(ri.TemplateCPU) && ri.TemplateMemoryBytes > 0 {
 		c.Nominal = &store.Resources{CPU: ri.TemplateCPU, Memory: ri.TemplateMemoryBytes}
 		if !c.NominalValid() {
 			c.Nominal = nil
@@ -101,13 +99,13 @@ func (s *Service) touchRunner(ctx context.Context, runnerID int64, st *runnerv1.
 // runnerInfoCols 是 runnerInfo 读取的列（runners r、ci_runners c、cloud_instances ci、cloud_templates t），顺序与 scanDest 一致。
 const runnerInfoCols = `r.name, c.pool, r.drain, c.ephemeral, c.spot, c.cloud_instance_id,
 	coalesce(ci.state IN ('draining', 'deleting', 'terminated', 'failed'), false), c.platforms, c.executors,
-	coalesce(t.nominal_capacity, false), coalesce(t.cpu, 0), coalesce(t.memory_bytes, 0), coalesce(t.max_jobs, 0)`
+	coalesce(t.cpu, 0), coalesce(t.memory_bytes, 0)`
 
 func (ri *runnerInfo) scanDest() []any {
 	return []any{
 		&ri.Name, &ri.Pool, &ri.Drain, &ri.Ephemeral, &ri.Spot, &ri.CloudInstanceID,
 		&ri.Terminate, &ri.Platforms, &ri.Executors,
-		&ri.TemplateNominal, &ri.TemplateCPU, &ri.TemplateMemoryBytes, &ri.TemplateMaxJobs,
+		&ri.TemplateCPU, &ri.TemplateMemoryBytes,
 	}
 }
 
@@ -209,15 +207,14 @@ func (s *Service) acquire(ctx context.Context, runnerID int64, req *runnerv1.Acq
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	var (
-		ch      <-chan struct{}
-		cursor  *scheduler.Cursor
-		retryAt time.Time
-		waited  bool // 已经等待过（之后返回前要重新决定升级指令）
+		ch     <-chan struct{}
+		cursor *scheduler.Cursor
+		waited bool // 已经等待过（之后返回前要重新决定升级指令）
 	)
 	for {
 		if cursor == nil {
 			// 每一轮从队首开始考察；分页考察期间的变化由这一轮开始时取得的通知覆盖
-			ch, retryAt = s.hub.JobsChanged(), time.Time{}
+			ch = s.hub.JobsChanged()
 		}
 		res, err := s.tryAcquire(ctx, ri, req, cursor)
 		switch {
@@ -246,9 +243,6 @@ func (s *Service) acquire(ctx context.Context, runnerID int64, req *runnerv1.Acq
 			}
 			continue
 		}
-		if !res.RetryAt.IsZero() && (retryAt.IsZero() || res.RetryAt.Before(retryAt)) {
-			retryAt = res.RetryAt
-		}
 		// 这一页的候选都领不了：立即考察下一页。每页一个事务，锁住的候选不超过一页。
 		// 长轮询到期也要考察完：否则队列长到一次长轮询扫不完时，每次都从队首重新开始，后面的 job 仍然领不到
 		if cursor = res.Next; cursor != nil {
@@ -258,7 +252,7 @@ func (s *Service) acquire(ctx context.Context, runnerID int64, req *runnerv1.Acq
 			continue
 		}
 		waited = true
-		done, err := s.afterWait(ctx, ri, resp, waitJobs(ctx, ch, retryAt, timer))
+		done, err := s.afterWait(ctx, ri, resp, waitJobs(ctx, ch, timer))
 		if err != nil {
 			return nil, err
 		}
@@ -359,23 +353,16 @@ func (s *Service) upgradeDirectives(ctx context.Context, ri *runnerInfo, req *ru
 	return nil
 }
 
-// waitJobs 等待队列变化（ch）或到 retryAt（为了让更合适的 Runner 领取而跳过的 job 到期后再试，期间那台 Runner
-// 领走了就不会再看到它；零值表示没有）。长轮询到期（timer）或 ctx 结束时返回 false。
-func waitJobs(ctx context.Context, ch <-chan struct{}, retryAt time.Time, timer *time.Timer) bool {
-	retry := time.NewTimer(time.Hour)
-	defer retry.Stop()
-	if !retryAt.IsZero() {
-		retry.Reset(max(time.Until(retryAt), 10*time.Millisecond))
-	}
+// waitJobs 等待队列变化（ch）；长轮询到期（timer）或 ctx 结束时返回 false。
+func waitJobs(ctx context.Context, ch <-chan struct{}, timer *time.Timer) bool {
 	select {
 	case <-ctx.Done():
 		return false
 	case <-timer.C:
 		return false
 	case <-ch:
-	case <-retry.C:
+		return true
 	}
-	return true
 }
 
 // replayAcquire 返回 Runner 用 requestID 已经领取、还在执行的那批任务（没有时为空）。

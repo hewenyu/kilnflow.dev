@@ -126,7 +126,6 @@ func (p *reconcilePass) loadFastIdleDemand(ctx context.Context, runnerIDs []int6
 			return nil, err
 		}
 		nr.Online = true
-		nr.Used = map[string]store.Resources{}
 		if len(capRaw) > 0 {
 			var rc store.RunnerCapacity
 			if json.Unmarshal(capRaw, &rc) == nil {
@@ -166,8 +165,6 @@ func emptyRunnerForInstance(inst CloudInstance, tpl CloudTemplate, runnerSpecs m
 	nr.Online = true
 	nr.Drain = false
 	nr.Running = 0
-	nr.Exclusive = 0
-	nr.Used = map[string]store.Resources{}
 	if nr.Pool == "" {
 		nr.Pool = fallback.Pool
 	}

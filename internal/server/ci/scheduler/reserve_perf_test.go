@@ -44,8 +44,21 @@ func TestReplayedBatchesJobReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first.Claims) != 5 {
-		t.Fatalf("首次领取 %d 个 job，期望 5", len(first.Claims))
+	if len(first.Claims) != 1 {
+		t.Fatalf("单机单任务下首次应仅领取 1 个 job，实际 %d", len(first.Claims))
+	}
+	expected := slices.Clone(first.Claims)
+	for _, jid := range wantJobs {
+		if jid == first.Claims[0].Job.ID {
+			continue
+		}
+		var aid int64
+		if err := h.db.QueryRow(h.ctx, `INSERT INTO attempts (job_id, epoch, runner_id, acquire_request_id)
+			VALUES ($1, 1, $2, $3) RETURNING id`, jid, runner.Runner.ID, tr.RequestID).Scan(&aid); err != nil {
+			t.Fatal(err)
+		}
+		h.exec(`UPDATE jobs SET state='running', epoch=1, current_attempt_id=$2 WHERE id=$1`, jid, aid)
+		expected = append(expected, Claim[struct{}]{Job: &cistore.Job{ID: jid}, AttemptID: aid, Epoch: 1})
 	}
 
 	// Replayed 应仅发 2 次查询（attempts JOIN jobs + 批量 QueryJobs），不再逐个 GetJob。
@@ -57,12 +70,12 @@ func TestReplayedBatchesJobReads(t *testing.T) {
 	if acquires := h.db.Stat().AcquireCount() - before; acquires > 2 {
 		t.Fatalf("5 个重放 job 触发了 %d 次连接借用，应为 <= 2", acquires)
 	}
-	if len(replayed) != len(first.Claims) {
-		t.Fatalf("Replayed 返回 %d 条，期望 %d", len(replayed), len(first.Claims))
+	if len(replayed) != len(expected) {
+		t.Fatalf("Replayed 返回 %d 条，期望 %d", len(replayed), len(expected))
 	}
 	for i, c := range replayed {
-		if c.AttemptID != first.Claims[i].AttemptID || c.Epoch != first.Claims[i].Epoch || c.Job.ID != first.Claims[i].Job.ID {
-			t.Errorf("第 %d 项重放结果不匹配：got=%+v want=%+v", i, c, first.Claims[i])
+		if c.AttemptID != expected[i].AttemptID || c.Epoch != expected[i].Epoch || c.Job.ID != expected[i].Job.ID {
+			t.Errorf("第 %d 项重放结果不匹配：got=%+v want=%+v", i, c, expected[i])
 		}
 	}
 

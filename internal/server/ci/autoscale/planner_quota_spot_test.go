@@ -43,14 +43,14 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 			},
 		},
 		{
-			name: "矩阵 max-parallel 限制装箱与扩容数量",
+			name: "矩阵 max-parallel 限制单机单任务扩容数量",
 			in: PlanInput{
 				GlobalEnabled: true,
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 10)},
 				Templates: []TemplateSnapshot{
-					linuxTemplate(10, 1, "med-4c", 4, 8, 2, true, 0.10),
-					linuxTemplate(11, 1, "big-8c", 8, 16, 4, true, 0.20),
+					linuxTemplate(10, 1, "med-4c", 4, 8, 1, true, 0.10),
+					linuxTemplate(11, 1, "big-8c", 8, 16, 1, true, 0.20),
 				},
 				MatrixRunning:     map[MatrixKey]int{{RunID: 7, Group: "test"}: 0},
 				MatrixMaxParallel: map[MatrixKey]int{{RunID: 7, Group: "test"}: 2},
@@ -63,7 +63,7 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertSingleAction(t, out, 10, 1, TriggerMissing, []int64{1, 2})
+				assertSingleAction(t, out, 10, 2, TriggerMissing, []int64{1, 2})
 				for _, id := range []int64{3, 4} {
 					if !strings.Contains(out.JobReasons[id], "矩阵并发上限") {
 						t.Errorf("job %d 原因 = %q", id, out.JobReasons[id])
@@ -222,13 +222,12 @@ func TestPlanIsPureAndDoesNotMutateInput(t *testing.T) {
 func TestPlannerMatchesSchedulerOutranksNative(t *testing.T) {
 	t.Parallel()
 	req := testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)
-	mkRunner := func(id int64, eph, spot bool, running int, cpu, usedCPU float64) *scheduler.NativeRunner {
+	mkRunner := func(id int64, eph, spot bool, cpu float64, memGiB int64) *scheduler.NativeRunner {
 		return &scheduler.NativeRunner{
 			ID: id, Name: "r", Pool: store.DefaultPool, Online: true,
-			Ephemeral: eph, Spot: spot, Running: running,
+			Ephemeral: eph, Spot: spot,
 			Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
-			Cap:  &store.RunnerCapacity{Machine: store.Resources{CPU: cpu, Memory: 16 * testGiB}, MaxJobs: 4},
-			Used: map[string]store.Resources{"oci": {CPU: usedCPU, Memory: 2 * testGiB}},
+			Cap: &store.RunnerCapacity{Machine: store.Resources{CPU: cpu, Memory: memGiB * testGiB}, MaxJobs: 1},
 		}
 	}
 
@@ -239,38 +238,38 @@ func TestPlannerMatchesSchedulerOutranksNative(t *testing.T) {
 	}{
 		{
 			name:      "常驻优于临时",
-			a:         mkRunner(20, false, false, 0, 4, 0),
-			b:         mkRunner(1, true, false, 2, 8, 2),
+			a:         mkRunner(20, false, false, 4, 8),
+			b:         mkRunner(1, true, false, 8, 16),
 			wantAOver: true,
 		},
 		{
-			name:      "常驻按空闲容量更多优先",
-			a:         mkRunner(20, false, false, 0, 8, 2),
-			b:         mkRunner(1, false, false, 0, 8, 4),
+			name:      "常驻按容量更大优先",
+			a:         mkRunner(20, false, false, 8, 16),
+			b:         mkRunner(1, false, false, 4, 16),
 			wantAOver: true,
 		},
 		{
 			name:      "临时非 Spot 优于 Spot",
-			a:         mkRunner(20, true, false, 0, 4, 0),
-			b:         mkRunner(1, true, true, 2, 4, 2),
+			a:         mkRunner(20, true, false, 8, 16),
+			b:         mkRunner(1, true, true, 4, 8),
 			wantAOver: true,
 		},
 		{
-			name:      "临时同级 Running 更多者优先装箱",
-			a:         mkRunner(20, true, true, 2, 8, 4),
-			b:         mkRunner(1, true, true, 1, 8, 2),
+			name:      "临时按需按容量更小优先以留大机",
+			a:         mkRunner(20, true, false, 4, 8),
+			b:         mkRunner(1, true, false, 8, 16),
 			wantAOver: true,
 		},
 		{
-			name:      "临时同为非零 Running 按剩余更小优先装箱",
-			a:         mkRunner(20, true, true, 1, 8, 6),
-			b:         mkRunner(1, true, true, 1, 8, 2),
+			name:      "临时 Spot 按内存更小优先以留大机",
+			a:         mkRunner(20, true, true, 4, 8),
+			b:         mkRunner(1, true, true, 4, 16),
 			wantAOver: true,
 		},
 		{
-			name:      "临时均空闲时按较低 ID 破平",
-			a:         mkRunner(1, true, true, 0, 8, 0),
-			b:         mkRunner(2, true, true, 0, 8, 0),
+			name:      "临时同级同规格按较低 ID 破平",
+			a:         mkRunner(1, true, true, 8, 16),
+			b:         mkRunner(2, true, true, 8, 16),
 			wantAOver: true,
 		},
 	}
@@ -492,7 +491,7 @@ func TestPlanPreemptedJobFallsBackToOnDemandAndNeverStarves(t *testing.T) {
 			},
 		},
 		{
-			name: "无可用按需模板时 Spot 混装仍可合并 PreemptedCount>=1 任务",
+			name: "无可用按需模板时 Spot 仍兜底 PreemptedCount>=1 任务且单机单任务各自开机",
 			in: PlanInput{
 				GlobalEnabled:      true,
 				GlobalMaxInstances: 4,
@@ -514,7 +513,7 @@ func TestPlanPreemptedJobFallsBackToOnDemandAndNeverStarves(t *testing.T) {
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertSingleAction(t, out, spotCheap.ID, 1, TriggerMissing, []int64{1, 2})
+				assertSingleAction(t, out, spotCheap.ID, 2, TriggerMissing, []int64{1, 2})
 			},
 		},
 	})

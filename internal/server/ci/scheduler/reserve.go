@@ -126,9 +126,6 @@ const candidateFilter = `state='pending' AND kind='normal' AND platform = ANY($1
 	AND (NOT effects OR $7::boolean)
 	AND (spec->'msvc' IS NULL OR $8::boolean)`
 
-// exclusiveFilter 与 RequirementsOf 的 Exclusive 判定保持一致。
-const exclusiveFilter = `j.executor_kind='host' AND (jsonb_array_length(coalesce(j.spec->'secrets','[]'))>0 OR j.spec->'signing' IS NOT NULL)`
-
 func candidates(ctx context.Context, tx pgx.Tx, acc *accepts, after *Cursor) ([]*cistore.Job, error) {
 	args := acc.filterArgs()
 	return cistore.QueryJobs(ctx, tx, candidateFilter+candPageSQL(len(args)+1), append(args, pageArgs(after, CandidateLimit)...)...)
@@ -169,8 +166,6 @@ type Result[T any] struct {
 	// Failed 是这一页中因为 job 本身的问题（*PrepareError）被置为失败的候选数：队列因此变了，调用方要唤醒其他等待的
 	// Runner 并重新考察。
 	Failed int
-	// RetryAt 是为了让更合适的 Runner 领取而跳过的 job 中最早可以不再跳过的时间（零值表示没有）。
-	RetryAt time.Time
 	// Next 不为 nil 表示这一页满了却没有选中 job：从这里继续考察下一页。
 	Next *Cursor
 }
@@ -204,6 +199,9 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t *NativeTrig
 		res.Replayed = true
 		return nil
 	}
+	if t.MaxJobs <= 0 {
+		return nil
+	}
 	// 预过滤用这次上报的平台和 executor，以及数据库中的 ephemeral/spot 标记（快照中的 self 也用它们）
 	n := t.Runner
 	n.Ephemeral, n.Spot = ephemeral, spot
@@ -226,7 +224,7 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t *NativeTrig
 	if t.Report != nil {
 		reported = t.Report.Running
 	}
-	sel := NewSelector(snap, self, time.Now(), t.MaxJobs, reported, quotas)
+	sel := NewSelector(snap, self, reported, quotas)
 	if sel.Blocked() {
 		return nil
 	}
@@ -267,19 +265,17 @@ func reserveTx[T any](ctx context.Context, r *Reserver, tx pgx.Tx, t *NativeTrig
 		}
 		res.Claims = append(res.Claims, Claim[T]{Job: j, AttemptID: aid, Epoch: epoch, Prepared: p})
 	}
-	res.RetryAt = sel.RetryAt
 	if len(sel.Chosen) == 0 && !stopped {
 		res.Next = nextCursor(cands, CandidateLimit)
 	}
 	return nil
 }
 
-// applyTo 把这次上报的状态（与 runnerapi 的 touchRunner 写入的相同）用到快照中触发领取的 Runner 上。必须在统计账本之前：
-// 账本是否累计资源取决于有没有容量（Cap），数据库中的容量可能已被清空（例如同名重新注册），而这次上报了容量。
+// applyTo 把这次上报的状态（与 runnerapi 的 touchRunner 写入的相同）用到快照中触发领取的 Runner 上。
 func (t *NativeTrigger) applyTo(natives map[int64]*NativeRunner) {
 	me, ok := natives[t.Runner.ID]
 	if !ok {
-		me = &NativeRunner{ID: t.Runner.ID, Ephemeral: t.Runner.Ephemeral, Spot: t.Runner.Spot, Used: map[string]store.Resources{}}
+		me = &NativeRunner{ID: t.Runner.ID, Ephemeral: t.Runner.Ephemeral, Spot: t.Runner.Spot}
 		natives[t.Runner.ID] = me
 	}
 	me.Name, me.Pool, me.Drain, me.Online = t.Runner.Name, t.Runner.Pool, t.Runner.Drain, true
@@ -486,7 +482,7 @@ func loadNatives(ctx context.Context, tx pgx.Tx, self *NativeTrigger) (map[int64
 	}
 	fl := map[int64]*NativeRunner{}
 	for rows.Next() {
-		f := &NativeRunner{Used: map[string]store.Resources{}}
+		f := &NativeRunner{}
 		var capRaw, capsRaw []byte
 		if err := rows.Scan(&f.ID, &f.Name, &f.Pool, &f.Drain, &f.Ephemeral, &f.Spot, &f.Platforms, &f.Executors, &capRaw, &capsRaw, &f.Online); err != nil {
 			rows.Close()
@@ -510,30 +506,22 @@ func loadNatives(ctx context.Context, tx pgx.Tx, self *NativeTrigger) (map[int64
 	if self != nil {
 		self.applyTo(fl)
 	}
-	lrows, err := tx.Query(ctx, `SELECT a.runner_id, j.executor_kind, count(*),
-		count(*) FILTER (WHERE `+exclusiveFilter+`),
-		coalesce(sum((j.spec->>'cpu')::float8), 0), coalesce(sum((j.spec->>'memory_bytes')::bigint), 0)
-		FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id WHERE j.state='running' AND a.runner_id IS NOT NULL GROUP BY 1, 2`)
+	lrows, err := tx.Query(ctx, `SELECT a.runner_id, count(*)
+		FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id
+		WHERE j.state='running' AND a.runner_id IS NOT NULL
+		GROUP BY 1`)
 	if err != nil {
 		return nil, err
 	}
 	defer lrows.Close()
 	for lrows.Next() {
 		var id int64
-		var executor string
-		var n, excl int
-		var used store.Resources
-		if err := lrows.Scan(&id, &executor, &n, &excl, &used.CPU, &used.Memory); err != nil {
+		var n int
+		if err := lrows.Scan(&id, &n); err != nil {
 			return nil, err
 		}
-		f, ok := fl[id]
-		if !ok {
-			continue
-		}
-		f.Running += n
-		f.Exclusive += excl
-		if f.Cap != nil {
-			f.Used[executor] = f.Used[executor].Add(used)
+		if f, ok := fl[id]; ok {
+			f.Running += n
 		}
 	}
 	return fl, lrows.Err()

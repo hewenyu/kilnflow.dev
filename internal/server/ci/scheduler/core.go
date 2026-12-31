@@ -1,5 +1,5 @@
 // Package scheduler 是 CI 的调度核心（PLAN #32、PLAN #14）：Native Runner（含常驻与弹性临时 Runner）经唯一原子领取入口
-// 从 pending 队列中按硬约束和固定择优规则选 job。
+// 从 pending 队列中按硬约束选出单个 job。
 //
 // 本包分两部分：
 //   - 核心（core.go）：与协议、数据库无关的资源模型（Requirements、NativeRunner、Snapshot）、匹配、择优、
@@ -15,19 +15,13 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/cistore"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-const (
-	// SchedDelay 是为了让更合适的 Runner 领取而跳过一个 job 的最长时间（PLAN #14.3 的延迟调度）。
-	SchedDelay = 10 * time.Second
-	// maxReasonResources 是等待原因中最多列出的 Runner 数。
-	maxReasonResources = 5
-)
+const maxReasonResources = 5
 
 // CapEffects 表示执行有副作用 job 的能力：常驻与非 Spot 临时 Runner 具备，Spot Runner 因可能被云平台抢占而不具备。
 const CapEffects = "effects"
@@ -42,18 +36,17 @@ type Requirements struct {
 	Resources store.Resources
 	// Caps 是需要的能力（workflow.CapBuildkit、workflow.CapSigning、workflow.CapMSVC、CapEffects），按这个顺序。
 	Caps []string
-	// Exclusive 表示需要独占 Native Runner（引用了 secret 或声明了 signing 的 host job，PLAN #8.5）。
-	Exclusive bool
-	// StrictResources 表示要求按实测可用容量逐字节严格匹配，不走独占弹性机标称套餐语义。
+	// StrictResources 表示要求按实测可用容量逐字节严格匹配，不走弹性机标称套餐语义。
 	StrictResources bool
 }
 
 // RequirementsOf 计算 job 的 Requirements。
 func RequirementsOf(j *cistore.Job) Requirements {
 	r := Requirements{
-		Platform: j.Platform, Executor: j.Executor, Pool: j.Spec.Pool,
+		Platform:        j.Platform,
+		Executor:        j.Executor,
+		Pool:            j.Spec.Pool,
 		Resources:       store.Resources{CPU: j.Spec.CPU, Memory: j.Spec.MemoryBytes},
-		Exclusive:       j.Executor == workflow.ExecutorHost && (len(j.Spec.Secrets) > 0 || j.Spec.Signing != nil),
 		StrictResources: j.Spec.ResourcesStrict,
 	}
 	for _, c := range []struct {
@@ -72,7 +65,6 @@ func RequirementsOf(j *cistore.Job) Requirements {
 	return r
 }
 
-// accepts 描述一台 Runner 能接哪些 job（pool、平台、executor、能力）。核心的 mismatch 和候选 SQL 的预过滤（filterArgs）都只由它得出。
 type accepts struct {
 	label     string
 	pool      string
@@ -83,7 +75,6 @@ type accepts struct {
 	lacks     func(capability string) string
 }
 
-// mismatch 检查 pool、executor/平台和能力，返回不能执行的原因（空表示可以）。
 func (a *accepts) mismatch(req Requirements) string {
 	if req.Pool != "" && req.Pool != a.pool {
 		return fmt.Sprintf("只允许在 pool %s 上执行", req.Pool)
@@ -102,18 +93,13 @@ func (a *accepts) mismatch(req Requirements) string {
 	return ""
 }
 
-// NativeRunner 是调度时的一台 Native Runner（来自 runners JOIN ci_runners）：能力、容量和账本（PLAN #14.1、#14.2）。
-//
-// 账本来自 Server 自己的记录：正在这台 Runner 上执行的 job 声明的 resources 之和（按 executor 分开），加上本次已经选中的。
-// job 只有在声明的资源不超过有效容量减去账本时才能领取——不论 Runner 是否空闲。有效容量 = 机器规格 - 预留，再与这种 executor
-// 的固定上限（cgroup、docker 虚拟机）取较小值；所有 executor 合计也不超过机器规格 - 预留。没有上报容量的旧版 Runner 按它
-// 上报的空闲资源判断。
+// NativeRunner 是调度时的一台 Native Runner（来自 runners JOIN ci_runners）：单机单任务模型下的能力、容量和在途计数。
 type NativeRunner struct {
 	ID        int64
 	Name      string
 	Pool      string
 	Drain     bool
-	Online    bool // 最近 store.RunnerOnlineWindow 内领取过
+	Online    bool
 	Ephemeral bool
 	Spot      bool
 	Platforms []string
@@ -121,11 +107,7 @@ type NativeRunner struct {
 	// Cap 为 nil 表示旧版 Runner 没有上报容量，这时用 LegacyFree（没有上报时为 nil，不按资源判断）。
 	Cap        *store.RunnerCapacity
 	LegacyFree *store.Resources
-	// Used 是正在执行（包括本次已选中）的 job 声明的资源，按 executor 分开。
-	Used map[string]store.Resources
-	// Running 是正在执行（包括本次已选中）的 job 数；Exclusive 是其中需要独占 Runner 的数量。
-	Running   int
-	Exclusive int
+	Running    int
 }
 
 // Label 返回写在原因中的 Runner 名。
@@ -166,112 +148,56 @@ func (f *NativeRunner) accepts() *accepts {
 // Mismatch 检查 pool、executor/平台和能力，返回不能执行的原因（空表示可以）。
 func (f *NativeRunner) Mismatch(req Requirements) string { return f.accepts().mismatch(req) }
 
-func (f *NativeRunner) usedTotal() store.Resources {
-	var t store.Resources
-	for _, u := range f.Used {
-		t = t.Add(u)
-	}
-	return t
-}
-
-func (f *NativeRunner) capacityFor(executor string) (store.Resources, bool) {
+func (f *NativeRunner) effectiveCapacity(req Requirements) store.Resources {
 	if f.Cap != nil {
-		return f.Cap.ExecutorCapacity(executor), true
+		c, _ := f.Cap.MatchCapacity(string(req.Executor), f.Ephemeral, req.StrictResources)
+		return c
 	}
-	return store.Resources{}, false
-}
-
-// Free 返回这种 executor 的 job 现在还能用的资源；known 为 false 表示不知道。
-func (f *NativeRunner) Free(executor string) (store.Resources, bool) {
-	if f.Cap == nil {
-		if f.LegacyFree == nil {
-			return store.Resources{}, false
-		}
-		return f.LegacyFree.Sub(f.usedTotal()), true
+	if f.LegacyFree != nil {
+		return *f.LegacyFree
 	}
-	total := f.Cap.Allocatable().Sub(f.usedTotal())
-	perExec := f.Cap.ExecutorCapacity(executor).Sub(f.Used[executor])
-	return store.Resources{CPU: min(total.CPU, perExec.CPU), Memory: min(total.Memory, perExec.Memory)}, true
+	return store.Resources{}
 }
 
-// SlotFree 判断还能再执行一个 job（max_jobs；旧版 Runner 不知道上限，由它自己的 max_jobs 控制）。
-func (f *NativeRunner) SlotFree() bool {
-	return f.Cap == nil || f.Cap.MaxJobs <= 0 || f.Running < f.Cap.MaxJobs
-}
-
-// Fits 判断现在能否放下 req。
+// Fits 判断空闲状态下能否放下 req。
 func (f *NativeRunner) Fits(req Requirements) bool {
+	if f.Running > 0 {
+		return false
+	}
 	if f.Cap != nil {
-		if matchCap, usingNominal := f.Cap.MatchCapacity(string(req.Executor), f.Ephemeral, req.StrictResources); usingNominal {
-			if f.Running > 0 {
-				return false
-			}
-			return matchCap.Covers(req.Resources)
-		}
+		matchCap, _ := f.Cap.MatchCapacity(string(req.Executor), f.Ephemeral, req.StrictResources)
+		return matchCap.Covers(req.Resources)
 	}
-	free, known := f.Free(string(req.Executor))
-	return !known || free.Covers(req.Resources)
+	if f.LegacyFree != nil {
+		return f.LegacyFree.Covers(req.Resources)
+	}
+	return true
 }
 
-// AcceptsNow 判断 Native Runner 当前即可接受 req（在线、未暂停、能力与独占满足、槽位与容量足够；未上报容量的旧版按 Fits 放行）。
+// AcceptsNow 判断 Native Runner 当前即可接受 req（在线、未暂停、空闲且能力与容量满足）。
 func (f *NativeRunner) AcceptsNow(req Requirements) bool {
-	if !f.Online || f.Drain || f.Mismatch(req) != "" || !f.SlotFree() {
-		return false
-	}
-	if f.Exclusive > 0 || (req.Exclusive && f.Running > 0) {
-		return false
-	}
-	return f.Fits(req)
+	return f.Online && !f.Drain && f.Running == 0 && f.Mismatch(req) == "" && f.Fits(req)
 }
 
-// Add 把 req 计入账本。
-func (f *NativeRunner) Add(req Requirements) {
-	if f.Used == nil {
-		f.Used = map[string]store.Resources{}
-	}
-	f.Used[string(req.Executor)] = f.Used[string(req.Executor)].Add(req.Resources)
+// Add 记入一个在途任务。
+func (f *NativeRunner) Add(Requirements) {
 	f.Running++
-	if req.Exclusive {
-		f.Exclusive++
-	}
 }
 
-func (f *NativeRunner) takesNow(req Requirements) bool {
-	if !f.AcceptsNow(req) {
-		return false
-	}
-	_, known := f.Free(string(req.Executor))
-	return known
-}
-
-func (f *NativeRunner) spare(req Requirements) string {
-	free, _ := f.Free(string(req.Executor))
-	return "空闲 " + nonNegative(free).String()
-}
-
-// OutranksNative 判断 Native Runner a 按调度择优规则严格优于 b（满足严格弱序，PLAN #32.5）：
-// 常驻优先于临时；常驻按空闲容量更多优先；临时按非 Spot 优先，同级按装箱优先（Running 更多、剩余容量更小优先）。
+// OutranksNative 判断 Native Runner a 按空闲机择优规则严格优于 b（满足严格弱序）：
+// 常驻 > 按需弹性 > Spot；常驻按容量大优先，弹性按容量小优先以把大机留给大任务。
 func OutranksNative(a, b *NativeRunner, req Requirements) bool {
 	if a.Ephemeral != b.Ephemeral {
 		return !a.Ephemeral
 	}
+	ca, cb := a.effectiveCapacity(req), b.effectiveCapacity(req)
 	if !a.Ephemeral {
-		fa, _ := a.Free(string(req.Executor))
-		fb, _ := b.Free(string(req.Executor))
-		return fb.Less(fa)
+		return cb.Less(ca)
 	}
 	if a.Spot != b.Spot {
 		return !a.Spot
 	}
-	if a.Running != b.Running {
-		return a.Running > b.Running
-	}
-	if a.Running == 0 {
-		return false
-	}
-	fa, _ := a.Free(string(req.Executor))
-	fb, _ := b.Free(string(req.Executor))
-	return fa.Less(fb)
+	return ca.Less(cb)
 }
 
 // Snapshot 是一次领取时全部 active Native Runner（只来自 ci_runners）的快照。
@@ -287,20 +213,6 @@ func (s *Snapshot) natives() []*NativeRunner {
 	return out
 }
 
-// Better 返回另一台现在就能接 req、并且按择优规则严格优于 self 的 Runner 中最好的一台（没有时 ok 为 false）。
-// 与 self 并列时不让：两台同样合适的 Runner 不会互相等待。
-func (s *Snapshot) Better(self *NativeRunner, req Requirements) (best *NativeRunner, ok bool) {
-	for _, r := range s.natives() {
-		if r.ID == self.ID || !r.takesNow(req) || !OutranksNative(r, self, req) {
-			continue
-		}
-		if !ok || OutranksNative(r, best, req) {
-			best, ok = r, true
-		}
-	}
-	return best, ok
-}
-
 func (s *Snapshot) hasCompatible(req Requirements) bool {
 	for _, r := range s.natives() {
 		if r.Mismatch(req) == "" {
@@ -310,7 +222,7 @@ func (s *Snapshot) hasCompatible(req Requirements) bool {
 	return false
 }
 
-// WaitReason 返回没有 Runner 能放下 req 时的等待原因：需要多少，各兼容 Runner 的容量和当前空闲。
+// WaitReason 返回没有 Runner 能放下 req 时的等待原因：需要多少，各兼容 Runner 的容量和当前状态。
 func (s *Snapshot) WaitReason(req Requirements) string {
 	need := req.Resources
 	var lines []string
@@ -319,25 +231,28 @@ func (s *Snapshot) WaitReason(req Requirements) string {
 		if f.Mismatch(req) != "" {
 			continue
 		}
-		capa, known := f.capacityFor(string(req.Executor))
-		free, _ := f.Free(string(req.Executor))
+		status := "空闲"
+		if f.Running > 0 {
+			status = "执行中"
+		}
 		switch {
-		case known:
+		case f.Cap != nil:
+			capa := f.Cap.ExecutorCapacity(string(req.Executor))
 			matchCap, usingNominal := f.Cap.MatchCapacity(string(req.Executor), f.Ephemeral, req.StrictResources)
 			if matchCap.Covers(need) {
 				everFits = true
 			}
 			switch {
 			case usingNominal:
-				lines = append(lines, fmt.Sprintf("%s 标称套餐 %s（实际可用 %s）、空闲 %s", f.Name, matchCap, capa, nonNegative(free)))
+				lines = append(lines, fmt.Sprintf("%s 标称套餐 %s（实际可用 %s，%s）", f.Name, matchCap, capa, status))
 			case f.Ephemeral && f.Cap.NominalValid():
-				lines = append(lines, fmt.Sprintf("%s 实际可用 %s（标称套餐 %s，严格模式未按标称匹配）、空闲 %s", f.Name, capa, *f.Cap.Nominal, nonNegative(free)))
+				lines = append(lines, fmt.Sprintf("%s 实际可用 %s（标称套餐 %s，严格模式未按标称匹配，%s）", f.Name, capa, *f.Cap.Nominal, status))
 			default:
-				lines = append(lines, fmt.Sprintf("%s 容量 %s、空闲 %s", f.Name, capa, nonNegative(free)))
+				lines = append(lines, fmt.Sprintf("%s 容量 %s（%s）", f.Name, capa, status))
 			}
 		case f.LegacyFree != nil:
 			everFits = true
-			lines = append(lines, fmt.Sprintf("%s 空闲 %s（旧版 Runner，没有上报容量）", f.Name, nonNegative(free)))
+			lines = append(lines, fmt.Sprintf("%s 空闲 %s（旧版 Runner，没有上报容量）", f.Name, nonNegative(*f.LegacyFree)))
 		}
 	}
 	if len(lines) > maxReasonResources {
@@ -357,7 +272,7 @@ func nonNegative(r store.Resources) store.Resources {
 	return store.Resources{CPU: max(r.CPU, 0), Memory: max(r.Memory, 0)}
 }
 
-// QuotaCounts 是一个候选 job 的共用配额现状（在持有仓库配额锁的事务中读取，不含本次已选中的）。
+// QuotaCounts 是一个候选 job 的共用配额现状（在持有仓库配额锁的事务中读取）。
 type QuotaCounts struct {
 	RepoID int64
 	// RepoRunning 是仓库中 running 的 job 数，RepoMax 是仓库的 max_concurrency（0 为不限）。
@@ -371,51 +286,45 @@ type Quotas interface {
 	Counts(j *cistore.Job) (QuotaCounts, error)
 }
 
-// Selector 在一次领取中逐个考察候选 job（按队列顺序），决定哪些交给触发方的 Runner self（PLAN #32.5）。
+// Selector 在一次领取中逐个考察候选 job（按队列顺序），为 self 至多选出 1 个任务。
 type Selector struct {
 	snap   *Snapshot
 	self   *NativeRunner
-	now    time.Time
-	max    int
 	quotas Quotas
-	// busy 表示 self 在本次之前已有正在执行的 job（Runner 上报的或 Server 账本中的），独占的 job 要等它空闲。
-	busy bool
-	// Chosen 是选中的 job（按选中的顺序）。
+	busy   bool
+	// Chosen 是选中的 job（至多 1 个）。
 	Chosen []*cistore.Job
 	// Skip 是没有选中的 job → 原因。
 	Skip map[int64]string
-	// RetryAt 是为了让更合适的 Runner 领取而跳过的 job 中最早可以不再跳过的时间（零值表示没有）。
-	RetryAt time.Time
-	perRepo map[int64]int
 }
 
-// NewSelector 返回为 self 选 job 的选择器，最多选 maxJobs 个。reportedRunning 是 Runner 自己上报的正在执行的 job 数。
-func NewSelector(snap *Snapshot, self *NativeRunner, now time.Time, maxJobs, reportedRunning int, quotas Quotas) *Selector {
+// NewSelector 返回为 self 选 job 的选择器（单机单任务上限 1）。reportedRunning 是 Runner 自己上报的正在执行的 job 数。
+func NewSelector(snap *Snapshot, self *NativeRunner, reportedRunning int, quotas Quotas) *Selector {
 	return &Selector{
-		snap: snap, self: self, now: now, max: maxJobs, quotas: quotas,
-		busy: reportedRunning > 0 || self.Running > 0,
-		Skip: map[int64]string{}, perRepo: map[int64]int{},
+		snap:   snap,
+		self:   self,
+		quotas: quotas,
+		busy:   reportedRunning > 0 || self.Running > 0,
+		Skip:   map[int64]string{},
 	}
 }
 
-// Blocked 判断 self 现在不能接任何 job：正在执行独占的 job（host + secret/signing，PLAN #8.5），或者按 Server 账本没有空闲槽位。
-func (p *Selector) Blocked() bool { return p.self.Exclusive > 0 || !p.self.SlotFree() }
+// Blocked 判断 self 现在不能接任何 job（Server 账本或 Runner 上报已有在途任务）。
+func (p *Selector) Blocked() bool { return p.self.Running > 0 || p.busy }
 
-// Full 判断已经选够（达到请求的数量或者槽位用完）。
-func (p *Selector) Full() bool { return len(p.Chosen) >= p.max || !p.self.SlotFree() }
+// Full 判断已经选满单机上限（1 个任务）。
+func (p *Selector) Full() bool { return len(p.Chosen) >= 1 || p.self.Running > 0 }
 
-// Consider 考察一个候选 job：可以选时加入 Chosen，否则在 Skip 中记录原因。返回 true 表示不再继续考察（选中了独占的 job）。
-// 硬约束的顺序：pool、平台与 executor、能力 → 独占 → 资源 → 仓库 max_concurrency → 矩阵 max-parallel；之后按择优规则让位。
+// Consider 考察一个候选 job：可以选时加入 Chosen 并返回 true 表示停止继续考察，否则在 Skip 中记录原因。
 func (p *Selector) Consider(j *cistore.Job) (bool, error) {
+	if p.Blocked() || p.Full() {
+		return true, nil
+	}
 	req := RequirementsOf(j)
 	if why := p.self.Mismatch(req); why != "" {
 		if !p.snap.hasCompatible(req) {
 			p.Skip[j.ID] = why
 		}
-		return false, nil
-	}
-	if req.Exclusive && (len(p.Chosen) > 0 || p.busy) {
-		p.Skip[j.ID] = "引用了 secret 的 host job 需要独占 Runner，等待 Runner 空闲"
 		return false, nil
 	}
 	if !p.self.Fits(req) {
@@ -426,33 +335,15 @@ func (p *Selector) Consider(j *cistore.Job) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if q.RepoMax > 0 && q.RepoRunning+p.perRepo[q.RepoID] >= q.RepoMax {
+	if q.RepoMax > 0 && q.RepoRunning >= q.RepoMax {
 		p.Skip[j.ID] = fmt.Sprintf("仓库并发上限 %d", q.RepoMax)
 		return false, nil
 	}
-	if j.Spec.MaxParallel > 0 {
-		sib := q.Siblings
-		for _, c := range p.Chosen {
-			if c.JobName == j.JobName && c.RunID == j.RunID {
-				sib++
-			}
-		}
-		if sib >= j.Spec.MaxParallel {
-			p.Skip[j.ID] = fmt.Sprintf("矩阵 max-parallel = %d", j.Spec.MaxParallel)
-			return false, nil
-		}
-	}
-	if j.QueuedAt != nil && p.now.Sub(*j.QueuedAt) < SchedDelay {
-		if b, ok := p.snap.Better(p.self, req); ok {
-			p.Skip[j.ID] = fmt.Sprintf("等待更合适的 %s 领取（%s）", b.Label(), b.spare(req))
-			if at := j.QueuedAt.Add(SchedDelay); p.RetryAt.IsZero() || at.Before(p.RetryAt) {
-				p.RetryAt = at
-			}
-			return false, nil
-		}
+	if j.Spec.MaxParallel > 0 && q.Siblings >= j.Spec.MaxParallel {
+		p.Skip[j.ID] = fmt.Sprintf("矩阵 max-parallel = %d", j.Spec.MaxParallel)
+		return false, nil
 	}
 	p.Chosen = append(p.Chosen, j)
-	p.perRepo[q.RepoID]++
 	p.self.Add(req)
-	return req.Exclusive, nil
+	return true, nil
 }

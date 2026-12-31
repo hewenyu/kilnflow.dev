@@ -43,7 +43,7 @@ func nativeTrigger(ri *runnerInfo, req *runnerv1.AcquireRequest) *scheduler.Nati
 			Platforms: ri.Platforms, Executors: ri.Executors,
 		},
 		RequestID: req.RequestId,
-		MaxJobs:   int(req.MaxJobs),
+		MaxJobs:   min(int(req.MaxJobs), 1),
 	}
 	if st := req.State; st != nil {
 		rep := &scheduler.NativeReport{
