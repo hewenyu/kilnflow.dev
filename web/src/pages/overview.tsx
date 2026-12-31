@@ -1,24 +1,31 @@
 import { CheckCircleFillIcon, CheckCircleIcon, CircleIcon, PersonIcon, PlayIcon } from '@primer/octicons-react'
-import { LinkButton, ProgressBar } from '@primer/react'
-import type { ReactNode } from 'react'
+import { CounterLabel, LinkButton, ProgressBar } from '@primer/react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
-import { Msg, Trans, useT } from '../i18n/locale'
-import type { MsgKey, Params } from '../i18n/messages'
 import { useLive } from '../app/live'
-import { Box, BoxHeader } from '../components/Box'
+import { Box, BoxHeader, BoxRow } from '../components/Box'
 import { Callout } from '../components/Callout'
-import { EmptyState } from '../components/EmptyState'
+import { KpiDeck, type KpiItem } from '../components/KpiDeck'
 import { PageHeader } from '../components/PageHeader'
 import { RunRow } from '../components/RunRow'
 import { runnerCountsSchema, runnerViewSchema, type RunnerCounts, type RunnerView } from '../components/RunnerSchema'
 import { RunnerIcon } from '../components/RunnerStatus'
+import { SubTabs, type SubTabItem } from '../components/SubTabs'
 import { Ago } from '../components/Time'
+import { Msg, Trans, useT } from '../i18n/locale'
+import type { MsgKey, Params } from '../i18n/messages'
 import { list, textSchema } from '../lib/envelope'
 import { runViewSchema, type RunView } from '../lib/schemas'
+import { useSessionState } from '../lib/sessionState'
 import css from './overview.module.css'
 
-// 总览（首页）：现在在跑什么、最近有没有坏、Runner 够不够用；管理员的初始设置清单在最上方。列表每 5 秒自动更新。
+const OVERVIEW_STORAGE_KEY = 'kiln.overview.ui.v1'
+type OverviewTab = 'failures' | 'mine'
+
+function parseOverviewTab(raw: unknown): OverviewTab | null {
+  if (raw === 'failures' || raw === 'mine') return raw
+  return null
+}
 
 const statsSchema = z.object({
   Total: z.number(),
@@ -26,13 +33,11 @@ const statsSchema = z.object({
   Failed: z.number(),
   Cancelled: z.number(),
   Active: z.number(),
-  /** 成功率（已结束的 run 中成功的比例），没有已结束的 run 时为空。 */
   Rate: z.string(),
 })
 type Stats = z.infer<typeof statsSchema>
 
 const setupSchema = z.object({
-  /** 稳定的标识（列表的 key，不随语言变化）。 */
   Key: z.string(),
   Title: textSchema,
   Text: textSchema,
@@ -43,7 +48,6 @@ const setupSchema = z.object({
 type SetupItem = z.infer<typeof setupSchema>
 
 const schema = z.object({
-  /** 当前用户的 GitHub 登录名；没有绑定 GitHub 账号的 admin token 登录为空。 */
   Me: z.string(),
   Running: list(runViewSchema),
   Queued: list(runViewSchema),
@@ -52,15 +56,62 @@ const schema = z.object({
   Stats: statsSchema,
   Runners: list(runnerViewSchema),
   RunnerCounts: runnerCountsSchema,
-  /** 没有列出的 Runner 数。 */
   MoreRunners: z.number(),
-  /** 还没完成的初始设置（只给管理员看，全部完成后为空）。 */
   Setup: list(setupSchema),
   SetupDone: z.number(),
   OutboxDead: z.number().optional().default(0),
   MineURL: z.string(),
 })
 type Data = z.infer<typeof schema>
+
+const segments = [
+  { key: 'Succeeded', label: 'overview.statSucceeded', state: 'succeeded', bg: 'success' },
+  { key: 'Failed', label: 'overview.statFailed', state: 'failed', bg: 'danger' },
+  { key: 'Cancelled', label: 'overview.statCancelled', state: 'cancelled', bg: 'neutral' },
+  { key: 'Active', label: 'overview.statActive', state: 'active', bg: 'attention' },
+] as const satisfies readonly { key: keyof Stats; label: MsgKey; state: string; bg: string }[]
+
+function runnerPriority(r: RunnerView): number {
+  if (r.Revoked) return 4
+  if (!r.Online) return 0
+  if (r.Drain) return 1
+  if (r.Jobs.length > 0) return 2
+  return 3
+}
+
+export function sortRunnersForOverview(runners: readonly RunnerView[]): RunnerView[] {
+  return [...runners].sort(
+    (a, b) => runnerPriority(a) - runnerPriority(b) || b.Jobs.length - a.Jobs.length || a.Name.localeCompare(b.Name),
+  )
+}
+
+function DayProgressBar({ s, compact = false }: { s: Stats; compact?: boolean }) {
+  const t = useT()
+  if (s.Total <= 0) return null
+  return (
+    <ProgressBar
+      barSize={compact ? 'small' : 'default'}
+      className={compact ? css.kpiBar : css.bar}
+      aria-label={t('overview.dayBar', {
+        succeeded: s.Succeeded,
+        failed: s.Failed,
+        cancelled: s.Cancelled,
+        active: s.Active,
+      })}
+    >
+      {segments
+        .filter((g) => s[g.key] > 0)
+        .map((g) => (
+          <ProgressBar.Item
+            key={g.key}
+            progress={(s[g.key] * 100) / s.Total}
+            bg={`${g.bg}.emphasis`}
+            aria-label={t('overview.statItem', { label: t(g.label), count: s[g.key] })}
+          />
+        ))}
+    </ProgressBar>
+  )
+}
 
 function Setup({ items, done }: { items: SetupItem[]; done: number }) {
   const t = useT()
@@ -101,48 +152,233 @@ function Setup({ items, done }: { items: SetupItem[]; done: number }) {
   )
 }
 
-/** RunSection 是主栏中的一组 run：标题行右侧是"查看全部"链接，没有 run 时显示 empty。 */
-function RunSection({
-  id,
-  title,
-  more,
-  runs,
-  empty,
+function RunnerAttentionBanner({
+  counts: c,
+  queued,
+  hasSetup,
+  admin,
 }: {
-  id: string
-  title: string
-  more: { label: string; href: string }
-  runs: RunView[]
-  empty: ReactNode
+  counts: RunnerCounts
+  queued: number
+  hasSetup: boolean
+  admin: boolean
 }) {
+  const t = useT()
+  const activeRunners = Math.max(c.Total - c.Revoked, 0)
+
+  if (c.Accepting === 0 && (activeRunners > 0 || queued > 0 || (c.Total === 0 && !hasSetup))) {
+    const tone = queued > 0 ? 'critical' : 'warning'
+    const action =
+      activeRunners === 0 && admin ? (
+        <LinkButton size="small" href="/runners/new">
+          {t('overview.registerRunner')}
+        </LinkButton>
+      ) : (
+        <LinkButton size="small" href="/runners">
+          {t('overview.viewRunners')}
+        </LinkButton>
+      )
+    return (
+      <Callout tone={tone} title={t('overview.runnerAlertNoAcceptTitle')} action={action}>
+        {activeRunners === 0
+          ? t('overview.runnerAlertNoneText')
+          : t('overview.runnerAlertNoAcceptText', { offline: c.Offline, paused: c.Paused })}
+      </Callout>
+    )
+  }
+
+  if (c.Offline > 0) {
+    return (
+      <Callout
+        tone="warning"
+        title={t('overview.runnerAlertOfflineTitle', { count: c.Offline })}
+        action={
+          <LinkButton size="small" href="/runners?state=offline">
+            {t('overview.viewRunners')}
+          </LinkButton>
+        }
+      >
+        {t('overview.runnerAlertOfflineText', { count: c.Accepting })}
+      </Callout>
+    )
+  }
+
+  return null
+}
+
+function ActiveSection({ runs }: { runs: readonly RunView[] }) {
+  const t = useT()
   return (
-    <Box as="section" aria-labelledby={id}>
-      <BoxHeader title={title} id={id}>
-        <a href={more.href} className={css.more}>
-          {more.label}
+    <Box as="section" aria-labelledby="ov-active-h">
+      <BoxHeader
+        id="ov-active-h"
+        title={
+          <span className={css.headerWithCount}>
+            <span>{t('overview.active')}</span>
+            {runs.length > 0 && <CounterLabel>{runs.length}</CounterLabel>}
+          </span>
+        }
+      >
+        <a href="/runs?state=active" className={css.more}>
+          {t('overview.viewAll')}
         </a>
       </BoxHeader>
       {runs.length > 0 ? (
-        <div role="list" aria-label={title}>
+        <div role="list" aria-label={t('overview.active')}>
           {runs.map((r) => (
             <RunRow key={r.ID} run={r} />
           ))}
         </div>
       ) : (
-        empty
+        <BoxRow className={css.quietRow}>
+          <CheckCircleIcon size={16} className={css.quietIcon} aria-hidden />
+          <span className={css.quietText}>
+            <strong>{t('overview.activeEmpty')}</strong>
+            <span className={css.quietSep} aria-hidden>
+              ·
+            </span>
+            <span>{t('overview.activeEmptyText')}</span>
+          </span>
+        </BoxRow>
       )}
     </Box>
   )
 }
 
-const segments = [
-  { key: 'Succeeded', label: 'overview.statSucceeded', state: 'succeeded', bg: 'success' },
-  { key: 'Failed', label: 'overview.statFailed', state: 'failed', bg: 'danger' },
-  { key: 'Cancelled', label: 'overview.statCancelled', state: 'cancelled', bg: 'neutral' },
-  { key: 'Active', label: 'overview.statActive', state: 'active', bg: 'attention' },
-] as const satisfies readonly { key: keyof Stats; label: MsgKey; state: string; bg: string }[]
+function RecentRunsBox({
+  me,
+  mineURL,
+  failures,
+  mine,
+  rawMineCount,
+  tab,
+  onTabChange,
+}: {
+  me: string
+  mineURL: string
+  failures: readonly RunView[]
+  mine: readonly RunView[]
+  rawMineCount: number
+  tab: OverviewTab
+  onTabChange: (tab: OverviewTab) => void
+}) {
+  const t = useT()
 
-/** Day 是右侧栏的"过去 24 小时"：成功率和各结果的比例（像 GitHub 仓库页的 Languages）。 */
+  if (!me) {
+    return (
+      <Box as="section" aria-labelledby="ov-failed-h">
+        <BoxHeader
+          id="ov-failed-h"
+          title={
+            <span className={css.headerWithCount}>
+              <span>{t('overview.failures')}</span>
+              {failures.length > 0 && <CounterLabel>{failures.length}</CounterLabel>}
+            </span>
+          }
+        >
+          <a href="/runs?state=failed" className={css.more}>
+            {t('overview.failuresAll')}
+          </a>
+        </BoxHeader>
+        {failures.length > 0 ? (
+          <div role="list" aria-label={t('overview.failures')}>
+            {failures.map((r) => (
+              <RunRow key={r.ID} run={r} />
+            ))}
+          </div>
+        ) : (
+          <BoxRow className={css.quietRow}>
+            <CheckCircleIcon size={16} className={css.okIcon} aria-hidden />
+            <span className={css.quietText}>{t('overview.failuresEmpty')}</span>
+          </BoxRow>
+        )}
+      </Box>
+    )
+  }
+
+  const tabs: SubTabItem<OverviewTab>[] = [
+    {
+      id: 'failures',
+      label: t('overview.failures'),
+      count: failures.length,
+      alertTone: failures.length > 0 ? 'danger' : undefined,
+    },
+    {
+      id: 'mine',
+      label: t('overview.mineTab'),
+      count: mine.length,
+    },
+  ]
+
+  const trailing =
+    tab === 'failures' ? (
+      <a href="/runs?state=failed" className={css.more}>
+        {t('overview.failuresAll')}
+      </a>
+    ) : (
+      <a href={mineURL} className={css.more}>
+        {t('overview.mineAll')}
+      </a>
+    )
+
+  return (
+    <Box as="section" aria-label={t('overview.runsTabsLabel')}>
+      <div className={css.tabBoxHead}>
+        <SubTabs
+          tabs={tabs}
+          active={tab}
+          onChange={onTabChange}
+          label={t('overview.runsTabsLabel')}
+          trailing={trailing}
+          idPrefix="ov-runs"
+        />
+      </div>
+      {tab === 'failures' ? (
+        <div id="ov-runs-panel-failures" role="tabpanel" aria-labelledby="ov-runs-tab-failures">
+          {failures.length > 0 ? (
+            <div role="list" aria-label={t('overview.failures')}>
+              {failures.map((r) => (
+                <RunRow key={r.ID} run={r} />
+              ))}
+            </div>
+          ) : (
+            <BoxRow className={css.quietRow}>
+              <CheckCircleIcon size={16} className={css.okIcon} aria-hidden />
+              <span className={css.quietText}>{t('overview.failuresEmpty')}</span>
+            </BoxRow>
+          )}
+        </div>
+      ) : (
+        <div id="ov-runs-panel-mine" role="tabpanel" aria-labelledby="ov-runs-tab-mine">
+          {mine.length > 0 ? (
+            <div role="list" aria-label={t('overview.mineTab')}>
+              {mine.map((r) => (
+                <RunRow key={r.ID} run={r} />
+              ))}
+            </div>
+          ) : rawMineCount > 0 ? (
+            <BoxRow className={css.quietRow}>
+              <PersonIcon size={16} className={css.quietIcon} aria-hidden />
+              <span className={css.quietText}>{t('overview.mineAllActive')}</span>
+            </BoxRow>
+          ) : (
+            <BoxRow className={css.quietRow}>
+              <PersonIcon size={16} className={css.quietIcon} aria-hidden />
+              <span className={css.quietText}>
+                <strong>{t('overview.mineEmpty')}</strong>
+                <span className={css.quietSep} aria-hidden>
+                  ·
+                </span>
+                <span>{t('overview.mineEmptyText')}</span>
+              </span>
+            </BoxRow>
+          )}
+        </div>
+      )}
+    </Box>
+  )
+}
+
 function Day({ s }: { s: Stats }) {
   const t = useT()
   return (
@@ -159,21 +395,7 @@ function Day({ s }: { s: Stats }) {
               tags={{ b: (c) => <b className="num">{c}</b>, num: (c) => <span className="num">{c}</span> }}
             />
           </p>
-          <ProgressBar
-            className={css.bar}
-            aria-label={t('overview.dayBar', { succeeded: s.Succeeded, failed: s.Failed, cancelled: s.Cancelled, active: s.Active })}
-          >
-            {segments
-              .filter((g) => s[g.key] > 0)
-              .map((g) => (
-                <ProgressBar.Item
-                  key={g.key}
-                  progress={(s[g.key] * 100) / s.Total}
-                  bg={`${g.bg}.emphasis`}
-                  aria-label={t('overview.statItem', { label: t(g.label), count: s[g.key] })}
-                />
-              ))}
-          </ProgressBar>
+          <DayProgressBar s={s} />
           <ul className={css.legend}>
             {segments.map((g) => (
               <li key={g.key}>
@@ -209,8 +431,13 @@ function RunnerLine({ runner: r }: { runner: RunnerView }) {
   return <>{r.Drain ? t('overview.runnerPaused') : t('overview.runnerIdle')}</>
 }
 
-/** counts 返回在线、离线和任务数的说明（为 0 的离线数和任务数不写），例如"2 在线，1 离线，3 个任务"。 */
-function counts(t: (id: MsgKey, params?: Params) => string, online: number, offline: number, tasks: number, tasksKey: MsgKey): string {
+function countsText(
+  t: (id: MsgKey, params?: Params) => string,
+  online: number,
+  offline: number,
+  tasks: number,
+  tasksKey: MsgKey,
+): string {
   return [
     t('overview.countOnline', { count: online }),
     offline > 0 && t('overview.countOffline', { count: offline }),
@@ -226,27 +453,28 @@ function Runners({
   more,
   admin,
 }: {
-  runners: RunnerView[]
+  runners: readonly RunnerView[]
   counts: RunnerCounts
   more: number
   admin: boolean
 }) {
   const t = useT()
+  const sorted = sortRunnersForOverview(runners)
   return (
     <section className={css.side} aria-labelledby="ov-runners-h">
       <h2 id="ov-runners-h" className={css.sideTitle}>
         <a href="/runners">{t('nav.runners')}</a>
-        <span className={css.sideCount}>{counts(t, c.Online, c.Offline, c.Jobs, 'overview.countJobs')}</span>
+        <span className={css.sideCount}>{countsText(t, c.Online, c.Offline, c.Jobs, 'overview.countJobs')}</span>
       </h2>
-      {runners.length > 0 ? (
+      {sorted.length > 0 ? (
         <ul className={css.runners}>
-          {runners.map((r) => (
+          {sorted.map((r) => (
             <li key={r.ID}>
               <span className={css.runnerIcon}>
                 <RunnerIcon runner={r} running={r.Jobs.length} />
               </span>
               <div className={css.runnerText}>
-                <a href={`/runners#r-${r.ID}`} className={css.runnerName}>
+                <a href={r.URL || `/runners/detail/${encodeURIComponent(r.Name)}`} className={css.runnerName}>
                   {r.Name}
                 </a>{' '}
                 <span className={css.muted}>{r.Pool}</span>
@@ -275,7 +503,6 @@ function Runners({
   )
 }
 
-/** lead 返回页面说明：现在有多少构建在运行、在排队。 */
 function lead(t: (id: MsgKey, params?: Params) => string, data: Data): string {
   const running = data.Running.length
   const queued = data.Queued.length
@@ -292,7 +519,77 @@ function Overview({ data, env }: PageProps<Data>) {
   useLive(true)
   const t = useT()
   const admin = env.Session?.Admin ?? false
+  const [savedTab, setSavedTab] = useSessionState<OverviewTab | null>(OVERVIEW_STORAGE_KEY, null, parseOverviewTab)
+
   const active = [...data.Running, ...data.Queued]
+  const activeIds = new Set(active.map((r) => r.ID))
+  const dedupedMine = data.Mine.filter((r) => !activeIds.has(r.ID))
+
+  const defaultTab: OverviewTab = data.Failures.length > 0 || !data.Me ? 'failures' : 'mine'
+  const effectiveTab: OverviewTab = data.Me ? (savedTab ?? defaultTab) : 'failures'
+
+  const s = data.Stats
+  const c = data.RunnerCounts
+  const activeRunnerTotal = Math.max(c.Total - c.Revoked, c.Online)
+
+  const kpiItems: KpiItem[] = [
+    {
+      key: 'active',
+      label: t('overview.kpiActive'),
+      value: active.length,
+      tone: active.length > 0 ? 'accent' : 'default',
+      sub:
+        active.length > 0
+          ? t('overview.kpiActiveSub', { running: data.Running.length, queued: data.Queued.length })
+          : t('overview.kpiActiveIdle'),
+      href: '/runs?state=active',
+    },
+    {
+      key: 'rate',
+      label: t('overview.kpiSuccessRate'),
+      value: s.Rate || '—',
+      tone:
+        s.Total === 0
+          ? 'default'
+          : s.Failed === 0 && s.Succeeded > 0
+            ? 'ok'
+            : s.Succeeded === 0 && s.Failed > 0
+              ? 'danger'
+              : 'default',
+      progress: s.Total > 0 ? <DayProgressBar s={s} compact /> : undefined,
+      sub: s.Total > 0 ? t('overview.kpiRateSub', { count: s.Total }) : t('overview.dayEmpty'),
+      href: '/runs',
+    },
+    {
+      key: 'failures',
+      label: t('overview.kpiFailures'),
+      value: s.Failed,
+      tone: s.Failed > 0 ? 'danger' : 'ok',
+      icon: s.Failed === 0 ? <CheckCircleFillIcon size={16} aria-hidden /> : undefined,
+      sub:
+        s.Failed > 0 ? t('overview.kpiFailuresRecent', { count: data.Failures.length }) : t('overview.failuresEmpty'),
+      href: '/runs?state=failed',
+    },
+    {
+      key: 'runners',
+      label: t('overview.kpiRunners'),
+      value: activeRunnerTotal > 0 ? t('overview.kpiRunnersValue', { online: c.Online, total: activeRunnerTotal }) : '0',
+      tone:
+        activeRunnerTotal === 0
+          ? 'default'
+          : c.Accepting === 0
+            ? 'danger'
+            : c.Offline > 0
+              ? 'warn'
+              : 'ok',
+      sub:
+        activeRunnerTotal > 0
+          ? t('overview.kpiRunnersSub', { accepting: c.Accepting, count: c.Jobs })
+          : t('overview.kpiRunnersNone'),
+      href: '/runners',
+    },
+  ]
+
   return (
     <div className={css.page}>
       <PageHeader
@@ -324,38 +621,26 @@ function Overview({ data, env }: PageProps<Data>) {
 
       {data.Setup.length > 0 && <Setup items={data.Setup} done={data.SetupDone} />}
 
+      <RunnerAttentionBanner
+        counts={data.RunnerCounts}
+        queued={data.Queued.length}
+        hasSetup={data.Setup.length > 0}
+        admin={admin}
+      />
+
+      <KpiDeck items={kpiItems} label={t('overview.kpiLabel')} columns={4} />
+
       <div className={css.grid}>
         <div className={css.main}>
-          <RunSection
-            id="ov-active-h"
-            title={t('overview.active')}
-            more={{ label: t('overview.viewAll'), href: '/runs?state=active' }}
-            runs={active}
-            empty={
-              <EmptyState size="small" icon={PlayIcon} title={t('overview.activeEmpty')}>
-                {t('overview.activeEmptyText')}
-              </EmptyState>
-            }
-          />
-          {data.Me && (
-            <RunSection
-              id="ov-mine-h"
-              title={t('overview.mine')}
-              more={{ label: t('overview.mineAll'), href: data.MineURL }}
-              runs={data.Mine}
-              empty={
-                <EmptyState size="small" icon={PersonIcon} title={t('overview.mineEmpty')}>
-                  {t('overview.mineEmptyText')}
-                </EmptyState>
-              }
-            />
-          )}
-          <RunSection
-            id="ov-failed-h"
-            title={t('overview.failures')}
-            more={{ label: t('overview.failuresAll'), href: '/runs?state=failed' }}
-            runs={data.Failures}
-            empty={<EmptyState size="small" icon={CheckCircleIcon} title={t('overview.failuresEmpty')} />}
+          <ActiveSection runs={active} />
+          <RecentRunsBox
+            me={data.Me}
+            mineURL={data.MineURL}
+            failures={data.Failures}
+            mine={dedupedMine}
+            rawMineCount={data.Mine.length}
+            tab={effectiveTab}
+            onTabChange={setSavedTab}
           />
         </div>
         <aside className={css.aside} aria-label={t('overview.aside')}>

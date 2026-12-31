@@ -1,6 +1,5 @@
-/* 总览：主栏是 run 列表（Box），右侧栏像 GitHub 仓库页的 About / Languages。 */
 .page > * + * {
-  margin-top: 24px;
+  margin-top: 20px;
 }
 
 .muted {
@@ -9,7 +8,12 @@
   font-size: 12px;
 }
 
-/* 初始设置清单 */
+.headerWithCount {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .setupBar {
   border-radius: 0;
 }
@@ -46,13 +50,14 @@
 
 .okIcon {
   color: var(--fgColor-success);
+  flex: none;
 }
 
 .todoIcon {
   color: var(--fgColor-muted);
+  flex: none;
 }
 
-/* 主栏和右侧栏 */
 .grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 296px;
@@ -68,6 +73,42 @@
 
 .more {
   font-size: 12px;
+  white-space: nowrap;
+}
+
+.tabBoxHead {
+  padding: 4px 12px 0;
+  background-color: var(--bgColor-muted);
+  border-bottom: 1px solid var(--borderColor-default);
+  border-radius: 6px 6px 0 0;
+}
+
+.tabBoxHead > div {
+  border-bottom: 0;
+}
+
+.quietRow {
+  color: var(--fgColor-muted);
+  font-size: 13px;
+}
+
+.quietIcon {
+  color: var(--fgColor-muted);
+  flex: none;
+}
+
+.quietText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.quietText strong {
+  color: var(--fgColor-default);
+  font-weight: 600;
+}
+
+.quietSep {
+  margin: 0 6px;
 }
 
 .aside {
@@ -82,6 +123,7 @@
 
 .sideTitle {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
@@ -117,6 +159,11 @@
 .bar {
   height: 8px;
   border-radius: 6px;
+}
+
+.kpiBar {
+  height: 6px;
+  border-radius: 4px;
 }
 
 .legend {
@@ -180,6 +227,7 @@
 .runnerName {
   color: var(--fgColor-default);
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .runnerText p {
