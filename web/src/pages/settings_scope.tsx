@@ -343,7 +343,7 @@ function SettingsScope({ data }: PageProps<Data>) {
             <EmptyState
               icon={SearchIcon}
               title={t('scope.noMatchAll')}
-              action={{ label: t('ui.clearFilters'), onClick: resetFilters }}
+              secondary={{ label: t('ui.clearFilters'), onClick: resetFilters }}
             />
           </Box>
         ) : (

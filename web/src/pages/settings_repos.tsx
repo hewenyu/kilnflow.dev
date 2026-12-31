@@ -355,7 +355,7 @@ function SettingsRepos({ data }: PageProps<Data>) {
           <EmptyState
             icon={hasFilter ? SearchIcon : RepoIcon}
             title={hasFilter ? t('repos.noMatch') : t('repos.emptyTitle')}
-            action={hasFilter ? { label: t('repos.clear'), href: clearURL } : undefined}
+            secondary={hasFilter ? { label: t('repos.clear'), href: clearURL } : undefined}
           >
             {hasFilter ? t('repos.noMatchHint') : t('repos.empty')}
           </EmptyState>

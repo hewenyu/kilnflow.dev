@@ -66,6 +66,7 @@ describe('设置 · 连接与发布凭据', () => {
     const search = screen.getByRole('textbox', { name: '按 GitHub 账号搜索' })
     await userEvent.type(search, 'none-match')
     expect(screen.getByText('没有匹配的账号')).toBeInTheDocument()
+    expect(document.querySelectorAll('[data-variant="primary"]')).toHaveLength(0)
 
     const clearBtn = screen.getAllByRole('button', { name: '清空筛选' })[0]
     if (!clearBtn) throw new Error('应有清空筛选按钮')

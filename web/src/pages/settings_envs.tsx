@@ -331,7 +331,7 @@ function SettingsEnvs({ data }: PageProps<Data>) {
               <EmptyState
                 icon={SearchIcon}
                 title={t('envs.noMatch')}
-                action={{ label: t('ui.clearFilters'), onClick: resetFilters }}
+                secondary={{ label: t('ui.clearFilters'), onClick: resetFilters }}
               >
                 {t('envs.noMatchHint')}
               </EmptyState>
@@ -378,11 +378,7 @@ function SettingsEnvs({ data }: PageProps<Data>) {
         </div>
       ) : (
         <Box>
-          <EmptyState
-            icon={StackIcon}
-            title={t('envs.emptyTitle')}
-            action={{ label: t('envs.new'), href: '/settings/environments/new' }}
-          >
+          <EmptyState icon={StackIcon} title={t('envs.emptyTitle')}>
             <Trans id="envs.emptyText" params={{ name: t('settingsCommon.namePlaceholder') }} tags={settingsTags} />
           </EmptyState>
         </Box>

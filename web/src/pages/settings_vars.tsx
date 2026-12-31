@@ -207,7 +207,7 @@ function SettingsVars({ data }: PageProps<Data>) {
             <EmptyState
               icon={SearchIcon}
               title={t('vars.noMatch', { query: ui.query.trim() })}
-              action={{ label: t('ui.clearFilters'), onClick: resetFilters }}
+              action={{ label: t('ui.clearFilters'), onClick: resetFilters, variant: 'default' }}
               secondary={{ label: t('vars.searchInRepos', { query: ui.query.trim() }), href: findRepoHref }}
             >
               {t('vars.noMatchHint')}

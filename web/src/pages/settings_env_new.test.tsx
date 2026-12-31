@@ -48,5 +48,13 @@ describe('新建 environment', () => {
     await userEvent.click(tagsChip)
     expect(tagsChip).toHaveAttribute('aria-pressed', 'false')
     expect(textarea).toHaveValue('refs/heads/main')
+
+    // 空格分隔的 ref 列表（与后端 splitList 一致）也正确高亮且不重复追加
+    await userEvent.clear(textarea)
+    await userEvent.type(textarea, 'refs/tags/v* refs/heads/main')
+    expect(tagsChip).toHaveAttribute('aria-pressed', 'true')
+    expect(mainChip).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(tagsChip)
+    expect(textarea).toHaveValue('refs/heads/main')
   })
 })

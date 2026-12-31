@@ -108,7 +108,7 @@ function SettingsItem({ data }: PageProps<Data>) {
             <div className={css.exprPreview}>
               <span className={css.exprLabel}>{t('item.exprPreview')}</span>
               <code className={css.exprCode}>{liveExpr}</code>
-              <CopyButton value={liveExpr} label={t('scope.copyExpr', { expr: liveExpr })} />
+              {previewName !== '' && <CopyButton value={liveExpr} label={t('scope.copyExpr', { expr: liveExpr })} />}
             </div>
           </div>
         ) : (
@@ -139,7 +139,7 @@ function SettingsItem({ data }: PageProps<Data>) {
             <div className={css.exprPreview}>
               <span className={css.exprLabel}>{t('item.exprPreview')}</span>
               <code className={css.exprCode}>{liveExpr}</code>
-              <CopyButton value={liveExpr} label={t('scope.copyExpr', { expr: liveExpr })} />
+              {previewName !== '' && <CopyButton value={liveExpr} label={t('scope.copyExpr', { expr: liveExpr })} />}
             </div>
           </div>
         )}

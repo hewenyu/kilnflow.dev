@@ -515,15 +515,24 @@ func TestPageSettingsIndexes(t *testing.T) {
 	e.must(e.svc.SetSecret(e.ctx, scopeProto(testAccount, "", "release"), "ES1", "x", "setup"))
 	e.must(e.svc.SetSecret(e.ctx, scopeProto(testAccount, "", "release"), "ES2", "y", "setup"))
 	e.must(e.svc.SetSecret(e.ctx, scopeProto(testAccount, "", "release"), "ES3", "z", "setup"))
+	e.upsertEnv("", testRepo, "staging")
+	e.must(e.svc.SetVariable(e.ctx, scopeProto("", testRepo, "staging"), "RV1", "1", "setup"))
+	e.must(e.svc.SetSecret(e.ctx, scopeProto("", testRepo, "staging"), "RS1", "a", "setup"))
+	e.must(e.svc.SetSecret(e.ctx, scopeProto("", testRepo, "staging"), "RS2", "b", "setup"))
 	p = pageData[varsIndexPage](t, e.get(e.alice, "/settings/variables").Body.String())
 	if !slices.Equal(p.Accounts, []scopeCount{{Name: testAccount, URL: accountScopeURL, Vars: 2, Secrets: 3}}) ||
 		!slices.Equal(p.Repos, []scopeCount{{Name: testRepo, URL: repoScopeURL, Vars: 2, Secrets: 2}}) ||
-		!slices.Equal(p.Envs, []scopeCount{{Name: "tester / release", URL: "/settings/scope?account=tester&env=release", Vars: 2, Secrets: 3}}) {
-		t.Errorf("变量与密钥的数量（2×3）：账号 %+v，仓库 %+v，环境 %+v", p.Accounts, p.Repos, p.Envs)
+		!slices.Equal(p.Envs, []scopeCount{
+			{Name: "tester / release", URL: "/settings/scope?account=tester&env=release", Vars: 2, Secrets: 3},
+			{Name: "tester/demo / staging", URL: "/settings/scope?env=staging&repo=tester%2Fdemo", Vars: 1, Secrets: 2},
+		}) {
+		t.Errorf("变量与密钥的数量（2×3 与仓库级 env）：账号 %+v，仓库 %+v，环境 %+v", p.Accounts, p.Repos, p.Envs)
 	}
 	ep := pageData[struct{ Envs []envData }](t, e.get(e.alice, "/settings/environments").Body.String())
-	if len(ep.Envs) != 1 || ep.Envs[0].Vars != 2 || ep.Envs[0].Secrets != 3 {
-		t.Errorf("/settings/environments 应批量填充 Vars/Secrets 计数：%+v", ep.Envs)
+	if len(ep.Envs) != 2 ||
+		ep.Envs[0].Name != "release" || ep.Envs[0].Vars != 2 || ep.Envs[0].Secrets != 3 ||
+		ep.Envs[1].Name != "staging" || ep.Envs[1].Repo != testRepo || ep.Envs[1].Vars != 1 || ep.Envs[1].Secrets != 2 {
+		t.Errorf("/settings/environments 应批量填充账号级与仓库级 env 的 Vars/Secrets 计数：%+v", ep.Envs)
 	}
 	type envNewData struct {
 		Accounts []string

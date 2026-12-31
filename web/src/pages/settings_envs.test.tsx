@@ -42,9 +42,10 @@ describe('设置 · 环境', () => {
     expect(screen.queryByRole('button', { name: /acme/ })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'release' })).toBeInTheDocument()
 
-    // 按账号下拉筛选为 acme-lab（叠加仅看覆盖无匹配）
+    // 按账号下拉筛选为 acme-lab（叠加仅看覆盖无匹配）且整页仍仅 1 个绿色主按钮
     await userEvent.selectOptions(within(toolbar).getByRole('combobox', { name: '按账号筛选' }), 'acme-lab')
     expect(screen.getByText('没有匹配的 environment')).toBeInTheDocument()
+    expect(document.querySelectorAll('[data-variant="primary"]')).toHaveLength(1)
 
     const clearBtn = screen.getAllByRole('button', { name: '清空筛选' })[0]
     if (!clearBtn) throw new Error('应有清空筛选按钮')
@@ -52,9 +53,10 @@ describe('设置 · 环境', () => {
     expect(screen.getByRole('link', { name: 'staging' })).toBeInTheDocument()
   })
 
-  it('没有 environment 时引导新建', () => {
-    renderPage(envelope(empty), '/settings/environments')
+  it('没有 environment 时引导新建，且页头与空态不重复渲染绿色主按钮', () => {
+    const { container } = renderPage(envelope(empty), '/settings/environments')
     expect(screen.getByText('没有 environment')).toBeInTheDocument()
-    expect(screen.getAllByRole('link', { name: '新建 environment' })).toHaveLength(2)
+    expect(screen.getAllByRole('link', { name: '新建 environment' })).toHaveLength(1)
+    expect(container.querySelectorAll('[data-variant="primary"]')).toHaveLength(1)
   })
 })

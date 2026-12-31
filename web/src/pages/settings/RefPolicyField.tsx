@@ -13,7 +13,7 @@ export const REF_POLICY_PRESETS: readonly string[] = [
 
 function parseRefTokens(raw: string): string[] {
   return raw
-    .split(/[\n,]/)
+    .split(/[\s,]+/)
     .map((s) => s.trim())
     .filter((s) => s !== '')
 }
