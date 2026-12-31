@@ -1,0 +1,77 @@
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.searchBox {
+  flex: 1 1 200px;
+  max-width: 280px;
+  min-width: 160px;
+}
+
+.pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.pills .pillActive {
+  border-color: var(--borderColor-accent-emphasis);
+  background-color: var(--bgColor-accent-muted);
+  color: var(--fgColor-accent);
+}
+
+.pills .pillActive:hover {
+  border-color: var(--borderColor-accent-emphasis);
+  background-color: var(--bgColor-accent-muted);
+  color: var(--fgColor-accent);
+}
+
+.pillInner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.toneDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.toneOk {
+  background-color: var(--bgColor-success-emphasis);
+}
+
+.toneWarn {
+  background-color: var(--bgColor-attention-emphasis);
+}
+
+.toneDanger {
+  background-color: var(--bgColor-danger-emphasis);
+}
+
+.toneAccent {
+  background-color: var(--bgColor-accent-emphasis);
+}
+
+.spacer {
+  flex: 1 1 auto;
+}
+
+.liveHint {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+  .searchBox {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+}

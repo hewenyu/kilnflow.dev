@@ -1,0 +1,151 @@
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 0;
+  background-color: var(--bgColor-muted);
+  border-radius: 6px;
+}
+
+.headerOpen {
+  border-bottom: 1px solid var(--borderColor-default);
+  border-radius: 6px 6px 0 0;
+}
+
+.toggle {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-width: 0;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fgColor-default);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.toggle:hover {
+  background-color: var(--bgColor-neutral-muted);
+}
+
+.headerOpen .toggle {
+  border-radius: 6px 6px 0 0;
+}
+
+.titleGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.title {
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.summary {
+  color: var(--fgColor-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.headerActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+}
+
+.body {
+  min-width: 0;
+}
+
+.disclosure {
+  min-width: 0;
+}
+
+.disclosureToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fgColor-accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.disclosureToggle:hover {
+  text-decoration: underline;
+}
+
+.disclosureBody {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--borderColor-muted);
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.facts > div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.facts dt {
+  color: var(--fgColor-muted);
+  flex: none;
+}
+
+.facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.facts + .disclosureExtra {
+  margin-top: 10px;
+}
+
+@media (max-width: 543px) {
+  .facts > div {
+    flex-direction: column;
+    gap: 2px;
+  }
+}

@@ -50,24 +50,44 @@ describe('管理员账号', () => {
     expect(screen.getByRole('button', { name: '用另一个 GitHub 账号重新绑定' })).toBeInTheDocument()
   })
 
-  it('用绑定的账号登录后可以关闭 admin token 登录', async () => {
+  it('用绑定的账号登录后可以关闭 admin token 登录，并提供可复制的恢复命令', async () => {
+    const writeText = vi.fn(() => Promise.resolve())
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
     renderPage(envelope(fixture), '/settings/account')
     expect(screen.getByText('当前就是用 octocat 通过 GitHub 登录的，GitHub 登录可用。')).toBeInTheDocument()
+    expect(screen.getByText('kiln admin token-login on')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '复制恢复命令' }))
+    expect(writeText).toHaveBeenCalledWith('kiln admin token-login on')
+
     await userEvent.click(screen.getByRole('button', { name: '关闭 admin token 登录' }))
     expect(posts).toHaveLength(1)
     expect(posts[0]?.url).toBe('/settings/account/token-login')
     expect(new URLSearchParams(posts[0]?.body).get('enabled')).toBe('0')
   })
 
-  it('关闭后可以重新开启，并提示 CLI 的恢复命令', () => {
+  it('Step 4 全部完成时展示完成摘要并默认折叠管理区，展开后可重新开启并复制恢复命令', async () => {
+    const writeText = vi.fn(() => Promise.resolve())
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
     renderPage(envelope(doneFixture), '/settings/account')
+
+    expect(screen.getByRole('heading', { level: 2, name: '已完成 GitHub 管理员绑定' })).toBeInTheDocument()
+    const toggle = screen.getByRole('button', { name: /管理绑定与备用登录/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('button', { name: '重新开启 admin token 登录' })).not.toBeInTheDocument()
+
+    await userEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('已关闭：Dashboard 只能用 GitHub 登录。admin token 仍然可以用于 CLI。')).toBeInTheDocument()
     expect(screen.getByText('kiln admin token-login on')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重新开启 admin token 登录' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '复制恢复命令' }))
+    expect(writeText).toHaveBeenCalledWith('kiln admin token-login on')
   })
 
-  it('解除绑定先弹出确认，确认后才提交', async () => {
+  it('解除绑定通过 DangerZone 弹出确认，确认后才提交', async () => {
     renderPage(envelope(fixture), '/settings/account')
+    expect(screen.getByRole('heading', { level: 2, name: '危险操作' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '解除绑定' }))
     const dialog = await screen.findByRole('alertdialog', { name: '解除 octocat 的绑定？' })
     expect(dialog).toHaveTextContent('我确认解除 octocat 的绑定。')
@@ -77,6 +97,7 @@ describe('管理员账号', () => {
     expect(posts[0]?.url).toBe('/settings/account/unbind')
     expect(new URLSearchParams(posts[0]?.body).get('confirm')).toBe('1')
   })
+
   it('解除绑定的确认框打开时切换语言：确认框保持打开，标题和说明随之切换', async () => {
     const en = tFor('en')
     renderPage(envelope(fixture), '/settings/account')

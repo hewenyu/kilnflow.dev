@@ -1,0 +1,25 @@
+.wrap {
+  position: relative;
+  min-width: 0;
+  border: 1px solid var(--borderColor-default);
+  border-radius: 6px;
+  background-color: var(--bgColor-muted);
+}
+
+.pre {
+  margin: 0;
+  padding: 12px 44px 12px 16px;
+  overflow-x: auto;
+  font-family: var(--kiln-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--fgColor-default);
+}
+
+.copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  background-color: var(--bgColor-muted);
+  border-radius: 6px;
+}

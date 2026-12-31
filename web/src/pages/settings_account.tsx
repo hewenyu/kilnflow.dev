@@ -6,15 +6,20 @@ import { definePage, type PageProps } from '../app/definePage'
 import { Avatar } from '../components/Avatar'
 import { Box, BoxRow } from '../components/Box'
 import { Callout } from '../components/Callout'
-import { ConfirmForm, Form, SubmitButton } from '../components/Form'
+import { CodeSnippet } from '../components/CodeSnippet'
+import { CollapsibleGroup } from '../components/CollapsibleGroup'
+import { Form, SubmitButton } from '../components/Form'
 import { SettingsLayout } from '../components/SettingsLayout'
 import { Subhead } from '../components/Subhead'
 import { Trans, useT } from '../i18n/locale'
 import type { Session } from '../lib/envelope'
-import { settingsTags, withAgo } from './settings/common'
+import { useSessionState } from '../lib/sessionState'
+import { DangerItem, DangerZone, settingsTags, withAgo } from './settings/common'
 import css from './settings_people.module.css'
 
 // 登录与身份（PLAN #16.5）：管理员绑定 GitHub 账号 → 用 GitHub 登录 → 关闭 admin token 登录。
+
+const RECOVER_CMD = 'kiln admin token-login on'
 
 const bindingSchema = z.object({
   GitHubID: z.number(),
@@ -165,6 +170,7 @@ function TokenStep({ data, b }: { data: Data; b: Binding | null }) {
         <p className={css.hint}>
           <Trans id="accountPage.tokenRecover" tags={settingsTags} />
         </p>
+        <CodeSnippet code={RECOVER_CMD} copyLabel={t('accountPage.copyRecoverCmd')} className={css.snippet} />
         <Form action="/settings/account/token-login" className={css.gapTop}>
           <input type="hidden" name="enabled" value="1" />
           <SubmitButton size="small">{t('accountPage.tokenReenable')}</SubmitButton>
@@ -183,6 +189,7 @@ function TokenStep({ data, b }: { data: Data; b: Binding | null }) {
         <p className={css.hint}>
           <Trans id="accountPage.tokenRecoverLater" tags={settingsTags} />
         </p>
+        <CodeSnippet code={RECOVER_CMD} copyLabel={t('accountPage.copyRecoverCmd')} className={css.snippet} />
       </>
     )
   }
@@ -195,54 +202,81 @@ function TokenStep({ data, b }: { data: Data; b: Binding | null }) {
 
 function Account({ data, env }: PageProps<Data>) {
   const t = useT()
+  const [manageOpen, setManageOpen] = useSessionState('kiln.settings.account.manage.v1', false)
   const b = data.Binding
   const step = data.Step
   const session = env.Session
+
+  const stepsList = (
+    <ul className={css.steps} aria-label={t('accountPage.stepsLabel')}>
+      <Step n={1} step={step} done={step > 1} title={t('accountPage.step1')}>
+        <BindStep data={data} b={b} />
+      </Step>
+      <Step n={2} step={step} done={step > 2} title={t('accountPage.step2')}>
+        {session && <LoginStep data={data} b={b} session={session} />}
+      </Step>
+      <Step n={3} step={step} done={step === 4} title={t('accountPage.step3')}>
+        <TokenStep data={data} b={b} />
+      </Step>
+    </ul>
+  )
+
   return (
     <SettingsLayout section={data.Section}>
       <Subhead description={t('accountPage.description')}>{t('settingsNav.account')}</Subhead>
       {session && <Who session={session} />}
-      <Subhead level={2} spaced>
-        {t('accountPage.threeSteps')}
-      </Subhead>
-      <Box as="ul" className={css.steps} aria-label={t('accountPage.stepsLabel')}>
-        <Step n={1} step={step} done={step > 1} title={t('accountPage.step1')}>
-          <BindStep data={data} b={b} />
-        </Step>
-        <Step n={2} step={step} done={step > 2} title={t('accountPage.step2')}>
-          {session && <LoginStep data={data} b={b} session={session} />}
-        </Step>
-        <Step n={3} step={step} done={step === 4} title={t('accountPage.step3')}>
-          <TokenStep data={data} b={b} />
-        </Step>
-      </Box>
-      {b && (
+
+      {step === 4 && b ? (
         <>
-          <Subhead level={2} spaced danger>
-            {t('settingsCommon.dangerZone')}
-          </Subhead>
-          <Box danger>
-            <BoxRow className={css.danger}>
-              <div>
-                <h3 className={css.stepTitle}>{t('accountPage.unbindTitle')}</h3>
+          <Box as="section" aria-labelledby="setup-complete-h" className={css.gapTop}>
+            <BoxRow className={css.completeSummary}>
+              <CheckCircleFillIcon size={20} className={css.completeIcon} aria-hidden />
+              <div className={css.completeBody}>
+                <h2 id="setup-complete-h" className={css.completeTitle}>
+                  {t('accountPage.setupCompleteTitle')}
+                </h2>
+                <p className={css.p0}>
+                  {t('accountPage.setupCompleteSummary', { login: b.GitHubLogin, id: b.GitHubID })}
+                </p>
                 <p className={css.muted}>
-                  <Trans id="accountPage.unbindText" params={{ login: b.GitHubLogin }} tags={settingsTags} />
+                  <Trans id="accountPage.boundAt" params={{ by: b.BoundBy }} tags={withAgo(b.BoundAt)} />
                 </p>
               </div>
-              <ConfirmForm
-                action="/settings/account/unbind"
-                fields={{ confirm: '1' }}
-                button={t('accountPage.unbindButton')}
-                title={t('accountPage.unbindConfirmTitle', { login: b.GitHubLogin })}
-                confirmLabel={t('accountPage.unbindButton')}
-              >
-                <p className={css.p0}>
-                  <Trans id="accountPage.unbindConfirm" params={{ login: b.GitHubLogin }} tags={settingsTags} />
-                </p>
-              </ConfirmForm>
             </BoxRow>
           </Box>
+          <CollapsibleGroup
+            title={t('accountPage.manageTitle')}
+            summary={t('accountPage.manageSummary')}
+            open={manageOpen}
+            onToggle={() => setManageOpen((o) => !o)}
+            className={css.gapTop}
+          >
+            {stepsList}
+          </CollapsibleGroup>
         </>
+      ) : (
+        <>
+          <Subhead level={2} spaced>
+            {t('accountPage.threeSteps')}
+          </Subhead>
+          <Box>{stepsList}</Box>
+        </>
+      )}
+
+      {b && (
+        <DangerZone>
+          <DangerItem
+            title={t('accountPage.unbindTitle')}
+            action="/settings/account/unbind"
+            fields={{ confirm: '1' }}
+            button={t('accountPage.unbindButton')}
+            confirmTitle={t('accountPage.unbindConfirmTitle', { login: b.GitHubLogin })}
+            confirmLabel={t('accountPage.unbindButton')}
+            confirmBody={<Trans id="accountPage.unbindConfirm" params={{ login: b.GitHubLogin }} tags={settingsTags} />}
+          >
+            <Trans id="accountPage.unbindText" params={{ login: b.GitHubLogin }} tags={settingsTags} />
+          </DangerItem>
+        </DangerZone>
       )}
     </SettingsLayout>
   )

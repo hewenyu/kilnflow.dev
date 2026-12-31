@@ -2,6 +2,7 @@ import { LinkButton } from '@primer/react'
 import { z } from 'zod'
 import { definePage, type PageProps } from '../app/definePage'
 import { KilnMark } from '../app/Shell'
+import { CopyButton } from '../components/CopyButton'
 import { Msg, Trans, useT, useText } from '../i18n/locale'
 import { list, textSchema } from '../lib/envelope'
 import css from './error.module.css'
@@ -23,7 +24,7 @@ function ErrorPage({ data, env }: PageProps<Data>) {
   const t = useT()
   const text = useText()
   return (
-    <section className={css.page} aria-labelledby="err-h">
+    <section className={env.Session ? css.page : `${css.page ?? ''} ${css.centered ?? ''}`} aria-labelledby="err-h">
       {!env.Session && (
         <a className={css.brand} href="/">
           <KilnMark size={28} />
@@ -42,6 +43,7 @@ function ErrorPage({ data, env }: PageProps<Data>) {
           <>
             {' · '}
             <Trans id="error.ref" params={{ ref: data.Ref }} tags={{ code: (c) => <code>{c}</code> }} />
+            <CopyButton value={data.Ref} label={t('error.copyRef')} />
           </>
         )}
       </p>

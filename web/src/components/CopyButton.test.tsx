@@ -12,9 +12,11 @@ describe('CopyButton', () => {
     const writeText = vi.fn(() => Promise.resolve())
     vi.stubGlobal('navigator', { clipboard: { writeText } })
     render(<CopyButton value="v1.2.3" label="复制版本号" />)
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '复制版本号' }))
     expect(writeText).toHaveBeenCalledWith('v1.2.3')
     expect(await screen.findByRole('button', { name: '已复制' })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('已复制')
   })
 
   it('没有剪贴板接口（不是 https）时说明复制失败，不抛出错误', async () => {

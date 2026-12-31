@@ -28,6 +28,44 @@
   margin-top: 12px;
 }
 
+.snippet {
+  margin-top: 8px;
+  max-width: 480px;
+}
+
+.completeSummary {
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.completeIcon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--fgColor-success);
+}
+
+.completeBody {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.completeTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.filterWrap {
+  margin-bottom: 12px;
+}
+
+.headerTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* 当前登录 */
 .who {
   gap: 16px;
@@ -107,15 +145,6 @@
   background-color: var(--bgColor-muted);
 }
 
-.danger {
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.danger .stepTitle {
-  margin-bottom: 2px;
-}
-
 /* 成员、活动、outbox 列表 */
 .toolbar {
   display: flex;
@@ -179,22 +208,6 @@
   justify-content: center;
   gap: 8px;
   margin-top: 16px;
-}
-
-.help {
-  margin-top: 16px;
-}
-
-.help > summary {
-  width: fit-content;
-  cursor: pointer;
-  color: var(--fgColor-accent);
-}
-
-.help p {
-  max-width: 72ch;
-  margin: 8px 0 0;
-  color: var(--fgColor-muted);
 }
 
 /* 运维 */
@@ -287,11 +300,6 @@
 }
 
 @media (max-width: 767px) {
-  .danger {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
   .person + .cells {
     justify-content: flex-start;
   }

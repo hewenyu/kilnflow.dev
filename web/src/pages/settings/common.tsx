@@ -343,6 +343,24 @@ export function EnvRuleFields({ form }: { form: FormState }) {
   )
 }
 
+/** HelpDetails 是设置页统一的折叠说明框（边框、浅灰分割与内边距与 details 一致）。 */
+export function HelpDetails({
+  summary,
+  open,
+  children,
+}: {
+  summary: ReactNode
+  open?: boolean
+  children: ReactNode
+}) {
+  return (
+    <details className={`${css.details ?? ''} ${css.help ?? ''}`} open={open}>
+      <summary>{summary}</summary>
+      <div className={css.detailsBody}>{children}</div>
+    </details>
+  )
+}
+
 /** DangerZone 是页面底部的危险操作区（GitHub 设置页的 Danger Zone）。 */
 export function DangerZone({ children }: { children: ReactNode }) {
   const t = useT()

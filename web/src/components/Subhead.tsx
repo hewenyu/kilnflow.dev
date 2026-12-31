@@ -29,7 +29,7 @@ export function Subhead({
       <H className={css.heading} id={id}>
         {children}
       </H>
-      {actions}
+      {actions && <div className={css.actions}>{actions}</div>}
       {description && <p className={css.description}>{description}</p>}
     </div>
   )
