@@ -64,13 +64,15 @@ func detectHost(ctx context.Context, cfg *Config) hostInfo {
 	return h
 }
 
-// state 返回上报给 Server 的状态（不含正在执行的 job）；usedCPU、usedMem 是 job 占用的资源。
-func (h *hostInfo) state(cfg *Config, usedCPU float64, usedMem int64) *runnerv1.RunnerState {
-	freeCPU := h.totalCPU - cfg.ReserveCPU - usedCPU
-	freeMem := h.totalMem - cfg.reserveMemoryBytes() - usedMem
-	// 0 表示"未上报"，所以用一个极小值表示资源已满
-	freeCPU = max(freeCPU, 0.001)
-	freeMem = max(freeMem, 1)
+// state 返回上报给 Server 的状态（不含正在执行的 job）；busy 表示当前正在执行唯一活跃任务。
+func (h *hostInfo) state(cfg *Config, busy bool) *runnerv1.RunnerState {
+	// 0 表示"未上报"，忙碌或无余量时上报极小值。
+	freeCPU := 0.001
+	freeMem := int64(1)
+	if !busy {
+		freeCPU = max(h.totalCPU-cfg.ReserveCPU, 0.001)
+		freeMem = max(h.totalMem-cfg.reserveMemoryBytes(), 1)
+	}
 	return &runnerv1.RunnerState{
 		Version:         buildinfo.Version(),
 		Platforms:       h.platforms,

@@ -103,7 +103,7 @@ const testProbeTimeout = 2 * time.Minute
 // newTestRunner 创建连接到 fs 的 Runner（不经过 Enroll / New，不探测本机）。
 func newTestRunner(t *testing.T, fs *fakeServer, opts ...func(*Config)) *Runner {
 	t.Helper()
-	cfg := &Config{Dir: t.TempDir(), MaxJobs: 2, ReserveCPU: 1, ReserveMemory: "1Gi", Docker: dockerDisabled, DiskHighWatermark: 100, probeTimeout: testProbeTimeout}
+	cfg := &Config{Dir: t.TempDir(), ReserveCPU: 1, ReserveMemory: "1Gi", Docker: dockerDisabled, DiskHighWatermark: 100, probeTimeout: testProbeTimeout}
 	for _, o := range opts {
 		o(cfg)
 	}
@@ -112,13 +112,12 @@ func newTestRunner(t *testing.T, fs *fakeServer, opts ...func(*Config)) *Runner 
 	fs.pub = publicKey(t, key)
 	fs.mu.Unlock()
 	r := &Runner{
-		cfg:     cfg,
-		state:   &State{Server: fs.URL(), RunnerID: fs.runnerID, Name: "test-runner", Pool: "default"},
-		c:       runnerkit.NewClient(fs.URL(), fs.runnerID, key),
-		log:     slog.New(slog.DiscardHandler),
-		host:    hostInfo{platforms: []string{runnerkit.NativePlatform()}, executors: []string{"host"}, totalCPU: 8, totalMem: 16 << 30},
-		running: map[int64]*job{},
-		done:    make(chan struct{}, 1),
+		cfg:   cfg,
+		state: &State{Server: fs.URL(), RunnerID: fs.runnerID, Name: "test-runner", Pool: "default"},
+		c:     runnerkit.NewClient(fs.URL(), fs.runnerID, key),
+		log:   slog.New(slog.DiscardHandler),
+		host:  hostInfo{platforms: []string{runnerkit.NativePlatform()}, executors: []string{"host"}, totalCPU: 8, totalMem: 16 << 30},
+		done:  make(chan struct{}, 1),
 		// 测试程序本身就是 kiln-runner：TestMain 按 argv[0] 和子命令分派 git 调用的命令（GitCommand）
 		exe: testExe(t),
 	}

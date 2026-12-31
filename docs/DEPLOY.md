@@ -178,7 +178,6 @@ Linux 还要执行一次 `sudo loginctl enable-linger "$USER"`（无人登录时
 ```toml
 server = "https://kiln.example.com"
 name = "mini-01"
-max_jobs = 4  # 同时执行的 job 数，默认 4
 reserve_cpu = 2  # 给宿主机预留，默认 2 核、"4Gi"；小机器写 0 和 "0"
 reserve_memory = "4Gi"
 # cache_dir = "/var/lib/kiln-cache/kiln"  # 本地缓存目录（默认回退 $KILN_CACHE_DIR 或数据目录）；仅由环境变量指定时不写回 config.toml
@@ -206,9 +205,9 @@ reserve_memory = "4Gi"
 
 其他字段：`docker`（命令路径；`"-"` 关闭 oci executor）、`cleanup_image`（清理 root 写入文件的镜像，要能 pull）、`keep_workspaces = true`（调试用）、`upgrade = false`（本机关闭自升级）。独立设置 `cache_dir` / `KILN_CACHE_DIR` 时，身份与运行态（`config.toml`、`runner.json`、`keys/`、`drain`、`logs/`、`bin/`、`work/`）留在数据目录，全部缓存（`rt/`、`toolcache/`、`git/`、`cas/`、`buildkit/`、`images.json`、`gc.json`）落入缓存目录，水位按缓存目录所在卷计算，`kiln-runner doctor` 会一并核对缓存目录与空间。
 
-job 的 `resources`（默认 1 CPU / 1GiB）超出可分配量（规格减预留）时一直等待（PLAN #14.1），`kiln runner list` 看已分配 / 可分配。2 核 / 约 2GiB 的机器把 `reserve_cpu`、`reserve_memory` 设为 0；同机有其他服务时建议 `max_jobs = 1`。
+每台 Runner 同一时刻仅执行 1 个 job（见 C24），常驻机与弹性机统一向当前 job 释放整机可分配资源（oci 放开 `--cpus` 至可分配核数，内存扣除宿主安全垫 `max(reserve_memory, min(1GiB, host_mem/8))` 与 `services` 预留）。job 的 `resources`（默认 1 CPU / 1GiB）仅作准入与选型请求，超出可分配量（规格减预留）时一直等待（PLAN #14.1），`kiln runner list` 看已分配 / 可分配。2 核 / 约 2GiB 的机器把 `reserve_cpu`、`reserve_memory` 设为 0；同机有其他服务时请通过 `reserve_cpu`、`reserve_memory` 留出宿主机安全余量。
 
-**执行隔离边界**：`host` executor 以 Runner 同一操作系统用户执行 step，step 进程可访问数据目录中的 `keys/runner.ed25519`、`config.toml` 与同机并发 `work/` 目录。该模式依赖仅构建自有可信仓库的前提（见 C2），需要隔离时请改用 `oci` executor 或独立 VM。
+**执行隔离边界**：`host` executor 以 Runner 同一操作系统用户执行 step，step 进程可访问数据目录中的 `keys/runner.ed25519`、`config.toml` 与 `work/` 目录。该模式依赖仅构建自有可信仓库的前提（见 C2），需要隔离时请改用 `oci` executor 或独立 VM。
 
 ### 5.3 清理与本地缓存
 

@@ -71,51 +71,55 @@ exit 0
 	return bin, callsLog
 }
 
-func TestExecuteOCIExclusiveAndNonExclusiveQuotas(t *testing.T) {
+func TestExecuteOCIUnifiedQuotas(t *testing.T) {
 	t.Parallel()
 	const gib = int64(1 << 30)
 	cases := []struct {
 		name        string
 		ephemeral   bool
-		maxJobs     int
+		cap         runnerCapacity
 		services    []*runnerv1.Service
 		jobEnv      map[string]string
 		wantRunArgs []string
 		wantCPUEnv  string
 	}{
 		{
-			name:        "弹性独占4C8G释放全核并扣留1GiB安全垫",
+			name:        "弹性机4C8G释放全核并扣留1GiB安全垫",
 			ephemeral:   true,
-			maxJobs:     1,
+			cap:         runnerCapacity{machine: runnerResources{cpu: 4, memory: 8 * gib}},
 			wantRunArgs: []string{"--cpus 4.00", "--memory 7516192768"},
 			wantCPUEnv:  "export KILN_CPU_COUNT='4'",
 		},
 		{
-			name:        "弹性独占4C8G含service额外扣留512MiB",
+			name:        "弹性机4C8G含service额外扣留512MiB",
 			ephemeral:   true,
-			maxJobs:     1,
+			cap:         runnerCapacity{machine: runnerResources{cpu: 4, memory: 8 * gib}},
 			services:    []*runnerv1.Service{{Name: "db", Image: "postgres:16"}},
 			wantRunArgs: []string{"--cpus 4.00", "--memory 6979321856"},
 			wantCPUEnv:  "export KILN_CPU_COUNT='4'",
 		},
 		{
-			name:        "常驻机严格按job配额限制",
+			name:        "常驻机4C8G同样释放全核与安全内存",
 			ephemeral:   false,
-			maxJobs:     1,
-			wantRunArgs: []string{"--cpus 2.00", "--memory 4294967296"},
-			wantCPUEnv:  "export KILN_CPU_COUNT='2'",
+			cap:         runnerCapacity{machine: runnerResources{cpu: 4, memory: 8 * gib}},
+			wantRunArgs: []string{"--cpus 4.00", "--memory 7516192768"},
+			wantCPUEnv:  "export KILN_CPU_COUNT='4'",
 		},
 		{
-			name:        "多任务弹性机max_jobs=2严格按job配额限制",
-			ephemeral:   true,
-			maxJobs:     2,
-			wantRunArgs: []string{"--cpus 2.00", "--memory 4294967296"},
-			wantCPUEnv:  "export KILN_CPU_COUNT='2'",
+			name:      "常驻机8C16G遵守reserve与services预留",
+			ephemeral: false,
+			cap: runnerCapacity{
+				machine:  runnerResources{cpu: 8, memory: 16 * gib},
+				reserved: runnerResources{cpu: 2, memory: 4 * gib},
+			},
+			services:    []*runnerv1.Service{{Name: "db", Image: "postgres:16"}},
+			wantRunArgs: []string{"--cpus 6.00", "--memory 12348030976"},
+			wantCPUEnv:  "export KILN_CPU_COUNT='6'",
 		},
 		{
 			name:        "用户显式设置KILN_CPU_COUNT时保留用户值",
 			ephemeral:   true,
-			maxJobs:     1,
+			cap:         runnerCapacity{machine: runnerResources{cpu: 4, memory: 8 * gib}},
 			jobEnv:      map[string]string{"KILN_CPU_COUNT": "2"},
 			wantRunArgs: []string{"--cpus 4.00", "--memory 7516192768"},
 			wantCPUEnv:  "export KILN_CPU_COUNT='2'",
@@ -128,16 +132,13 @@ func TestExecuteOCIExclusiveAndNonExclusiveQuotas(t *testing.T) {
 			attemptID := int64(100 + i)
 			fs := newFakeServer(t)
 			r := newTestRunner(t, fs, func(cfg *Config) {
-				cfg.MaxJobs = c.maxJobs
 				cfg.ReserveCPU = 0
 				cfg.ReserveMemory = "0"
 			})
 			docker, callsLog := fakeQuotaDocker(t, r.workDir(attemptID))
 			r.cfg.Docker = docker
 			r.ephemeral = EphemeralOptions{Enabled: c.ephemeral}
-			r.capacityOverride = &runnerCapacity{
-				machine: runnerResources{cpu: 4, memory: 8 * gib},
-			}
+			r.capacityOverride = &c.cap
 
 			spec := hostJob(attemptID, bash("check", "true"))
 			spec.Executor = &runnerv1.ExecutorSpec{Kind: "oci", Image: "golang@sha256:abc", Platform: otherPlatform}

@@ -84,7 +84,7 @@ func TestEphemeralIdleTimeoutAfterJob(t *testing.T) {
 func TestEphemeralMaxLifetimeDrainsRunningJob(t *testing.T) {
 	t.Parallel()
 	fs := newFakeServer(t)
-	r := newTestRunner(t, fs, func(c *Config) { c.MaxJobs = 1 })
+	r := newTestRunner(t, fs)
 	r.idlePoll = 20 * time.Millisecond
 	r.SetEphemeral(EphemeralOptions{
 		Enabled:          true,
@@ -118,7 +118,7 @@ func TestEphemeralMaxLifetimeDrainsRunningJob(t *testing.T) {
 func TestEphemeralTerminateDirectiveDrainsAndExits(t *testing.T) {
 	t.Parallel()
 	fs := newFakeServer(t)
-	r := newTestRunner(t, fs, func(c *Config) { c.MaxJobs = 2 })
+	r := newTestRunner(t, fs)
 	r.SetEphemeral(EphemeralOptions{
 		Enabled:          true,
 		FirstIdleTimeout: 10 * time.Second,
@@ -130,7 +130,10 @@ func TestEphemeralTerminateDirectiveDrainsAndExits(t *testing.T) {
 	fs.addJob(hostJob(1, bash("work", "sleep 0.3 && echo ok")))
 
 	_, errc := startRun(t, r)
-	recv(t, secondAcquire, "第二次 Acquire")
+	req2 := recv(t, secondAcquire, "第二次 Acquire")
+	if req2.GetState().GetRunningJobs() != 0 {
+		t.Errorf("单机单任务模式下第二次 Acquire 应在任务完成后发出，RunningJobs = %d", req2.GetState().GetRunningJobs())
+	}
 	fs.setTerminate()
 
 	if err := recv(t, errc, "Run 返回"); err != nil {
@@ -322,7 +325,6 @@ func TestEphemeralDelayedIdleGC(t *testing.T) {
 		cacheDir := t.TempDir()
 		r := newTestRunner(t, fs, func(c *Config) {
 			c.CacheDir = cacheDir
-			c.MaxJobs = 1
 			c.DiskHighWatermark = 80
 			c.DiskLowWatermark = 65
 		})

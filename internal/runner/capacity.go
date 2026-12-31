@@ -12,23 +12,22 @@ import (
 
 	runnerv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1"
 
-	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
 // 静态规格与容量（PLAN #8.6）：Runner 启动时探测一次，不采集实时占用。
 // 有效容量 = 机器规格 - 预留，host 和 oci 各自另有固定上限（服务的 cgroup 限制、docker 的虚拟机规格）；
-// Server 用 job 声明的 resources 记账。
+// 每台 Runner 同一时刻仅执行 1 个 job（C24），常驻与弹性机统一向当前 job 释放整机可分配资源。
 
 // cgroupRoot 是 cgroup v2 的挂载点。
 const cgroupRoot = "/sys/fs/cgroup"
 
 const (
-	exclusiveHostMemoryPadMax          = 1 << 30
-	exclusiveHostMemoryPadDivisor      = 8
-	exclusiveServiceMemoryPerUnit      = 512 << 20
-	exclusiveServiceMemoryUnitDivisor  = 4
-	exclusiveServiceMemoryTotalDivisor = 3
+	ociHostMemoryPadMax          = 1 << 30
+	ociHostMemoryPadDivisor      = 8
+	ociServiceMemoryPerUnit      = 512 << 20
+	ociServiceMemoryUnitDivisor  = 4
+	ociServiceMemoryTotalDivisor = 3
 )
 
 type runnerResources struct {
@@ -97,10 +96,9 @@ type ociResourcePlan struct {
 	serviceReserve int64
 	serviceCount   int
 	dockerLimit    runnerResources
-	exclusive      bool
 }
 
-func (c runnerCapacity) planOCIResources(jobCPU float64, jobMem int64, serviceCount int, exclusive bool) ociResourcePlan {
+func (c runnerCapacity) planOCIResources(jobCPU float64, jobMem int64, serviceCount int) ociResourcePlan {
 	ociCap := c.executorCapacity(string(workflow.ExecutorOCI))
 	plan := ociResourcePlan{
 		cpu:          jobCPU,
@@ -109,10 +107,6 @@ func (c runnerCapacity) planOCIResources(jobCPU float64, jobMem int64, serviceCo
 		hostMem:      c.ociHostMemory(),
 		serviceCount: serviceCount,
 		dockerLimit:  c.limits[string(workflow.ExecutorOCI)],
-		exclusive:    exclusive,
-	}
-	if !exclusive {
-		return plan
 	}
 	if ociCap.cpu > 0 {
 		plan.cpu = ociCap.cpu
@@ -120,14 +114,14 @@ func (c runnerCapacity) planOCIResources(jobCPU float64, jobMem int64, serviceCo
 	if plan.hostMem <= 0 {
 		return plan
 	}
-	plan.safetyPad = max(c.reserved.memory, min(int64(exclusiveHostMemoryPadMax), plan.hostMem/exclusiveHostMemoryPadDivisor))
+	plan.safetyPad = max(c.reserved.memory, min(int64(ociHostMemoryPadMax), plan.hostMem/ociHostMemoryPadDivisor))
 	maxContainerMem := plan.hostMem - plan.safetyPad
 	if maxContainerMem <= 0 {
 		return plan
 	}
 	if serviceCount > 0 {
-		perService := min(int64(exclusiveServiceMemoryPerUnit), maxContainerMem/exclusiveServiceMemoryUnitDivisor)
-		maxServiceReserve := maxContainerMem / exclusiveServiceMemoryTotalDivisor
+		perService := min(int64(ociServiceMemoryPerUnit), maxContainerMem/ociServiceMemoryUnitDivisor)
+		maxServiceReserve := maxContainerMem / ociServiceMemoryTotalDivisor
 		if perService > 0 {
 			plan.serviceReserve = min(int64(serviceCount), maxServiceReserve/perService+1) * perService
 			plan.serviceReserve = min(plan.serviceReserve, maxServiceReserve)
@@ -137,17 +131,12 @@ func (c runnerCapacity) planOCIResources(jobCPU float64, jobMem int64, serviceCo
 	return plan
 }
 
-func (c runnerCapacity) exclusiveOCIResources(jobCPU float64, jobMem int64, serviceCount int) (cpu float64, mem int64) {
-	plan := c.planOCIResources(jobCPU, jobMem, serviceCount, true)
-	return plan.cpu, plan.memory
-}
-
 // capacity 返回上报给 Server 的规格和容量。
 func (h *hostInfo) capacity(cfg *Config) *runnerv1.Capacity {
 	c := &runnerv1.Capacity{
 		Machine:        &runnerv1.Resources{Cpu: h.totalCPU, MemoryBytes: h.totalMem},
 		Reserved:       &runnerv1.Resources{Cpu: cfg.ReserveCPU, MemoryBytes: cfg.reserveMemoryBytes()},
-		MaxJobs:        runnerkit.ClampInt32(cfg.MaxJobs),
+		MaxJobs:        1,
 		ExecutorLimits: map[string]*runnerv1.Resources{},
 	}
 	for kind, l := range h.limits {

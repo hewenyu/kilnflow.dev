@@ -85,11 +85,11 @@ func TestRunAcquiresAndExecutes(t *testing.T) {
 	}
 	reqs := fs.acquireRequests()
 	first := reqs[0]
-	if first.MaxJobs != 2 || first.WaitSeconds != runnerkit.AcquireWaitSeconds || first.RequestId == "" {
+	if first.MaxJobs != 1 || first.WaitSeconds != runnerkit.AcquireWaitSeconds || first.RequestId == "" {
 		t.Errorf("第一次 Acquire = max_jobs %d、wait %d、request_id %q", first.MaxJobs, first.WaitSeconds, first.RequestId)
 	}
 	st := first.State
-	if !slices.Equal(st.Platforms, []string{runnerkit.NativePlatform()}) || !slices.Equal(st.Executors, []string{"host"}) || st.RunningJobs != 0 {
+	if !slices.Equal(st.Platforms, []string{runnerkit.NativePlatform()}) || !slices.Equal(st.Executors, []string{"host"}) || st.RunningJobs != 0 || st.GetCapacity().GetMaxJobs() != 1 {
 		t.Errorf("上报的状态 = %v", st)
 	}
 	// 8 核 16GiB，保留 1 核 1GiB
@@ -102,14 +102,30 @@ func TestRunAcquiresAndExecutes(t *testing.T) {
 	}
 }
 
-// 槽位用满（max_jobs）时不再领取，等有 job 结束后再领取下一个。
+// 单机单任务：有任务在执行期间不再发起并发领取，等当前 job 结束后再领取下一个。
 func TestRunWaitsForFreeSlot(t *testing.T) {
 	t.Parallel()
 	fs := newFakeServer(t)
-	r := newTestRunner(t, fs, func(c *Config) { c.MaxJobs = 1 })
-	fs.addJob(hostJob(1, bash("one", "echo job-1")))
+	r := newTestRunner(t, fs)
+	r.idlePoll = 15 * time.Millisecond
+	started := filepath.Join(t.TempDir(), "started")
+	gate := filepath.Join(t.TempDir(), "go")
+	fs.addJob(hostJob(1, bash("one", `printf ok > "$STARTED"; while [ ! -f "$GATE" ]; do sleep 0.02; done; echo job-1`)))
+	fs.jobs[0].Env = map[string]string{"STARTED": started, "GATE": gate}
 	fs.addJob(hostJob(2, bash("two", "echo job-2")))
 	cancel, errc := startRun(t, r)
+	deadline := time.Now().Add(waitTimeout)
+	for !exists(started) {
+		if time.Now().After(deadline) {
+			t.Fatal("等待第一个 job 启动超时")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if n := len(fs.acquireRequests()); n != 1 {
+		t.Fatalf("任务执行期间不应发起并发 Acquire，实际收到 %d 次", n)
+	}
+	mustWrite(t, gate, "go")
 	first := recv(t, fs.completed, "第一个 job 的结果")
 	second := recv(t, fs.completed, "第二个 job 的结果")
 	cancel()
@@ -120,7 +136,6 @@ func TestRunWaitsForFreeSlot(t *testing.T) {
 		t.Errorf("执行顺序 = %d、%d", first.Ref.AttemptId, second.Ref.AttemptId)
 	}
 	reqs := fs.acquireRequests()
-	// 第一次只领到一个；第二次在第一个 job 结束后才发出
 	if reqs[0].MaxJobs != 1 || reqs[1].MaxJobs != 1 || reqs[1].State.RunningJobs != 0 {
 		t.Errorf("Acquire：max_jobs %d、%d，第二次时执行中 %d 个", reqs[0].MaxJobs, reqs[1].MaxJobs, reqs[1].State.RunningJobs)
 	}
@@ -213,26 +228,28 @@ func TestRunDrainDirective(t *testing.T) {
 
 func TestHostInfoState(t *testing.T) {
 	t.Parallel()
-	cfg := &Config{ReserveCPU: 2, ReserveMemory: "4Gi"}
 	h := &hostInfo{platforms: []string{"darwin/arm64"}, executors: []string{"host"}, fingerprint: map[string]string{"macos": "15.5"}, totalCPU: 10, totalMem: 32 << 30}
 	cases := []struct {
 		name    string
-		cpu     float64
-		mem     int64
+		cfg     Config
+		busy    bool
 		wantCPU float64
 		wantMem int64
 	}{
-		{name: "空闲", wantCPU: 8, wantMem: 28 << 30},
-		{name: "部分占用", cpu: 3, mem: 8 << 30, wantCPU: 5, wantMem: 20 << 30},
-		// 0 表示"未上报"，资源用满时上报极小值
-		{name: "超出", cpu: 20, mem: 64 << 30, wantCPU: 0.001, wantMem: 1},
+		{name: "空闲", cfg: Config{ReserveCPU: 2, ReserveMemory: "4Gi"}, wantCPU: 8, wantMem: 28 << 30},
+		// 0 表示"未上报"，忙碌或预留超出规格时上报极小值
+		{name: "忙碌", cfg: Config{ReserveCPU: 2, ReserveMemory: "4Gi"}, busy: true, wantCPU: 0.001, wantMem: 1},
+		{name: "预留超出", cfg: Config{ReserveCPU: 20, ReserveMemory: "64Gi"}, wantCPU: 0.001, wantMem: 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			st := h.state(cfg, c.cpu, c.mem)
+			st := h.state(&c.cfg, c.busy)
 			if st.Free.Cpu != c.wantCPU || st.Free.MemoryBytes != c.wantMem {
 				t.Errorf("free = %v，期望 cpu %v、memory %d", st.Free, c.wantCPU, c.wantMem)
+			}
+			if st.GetCapacity().GetMaxJobs() != 1 {
+				t.Errorf("capacity.max_jobs = %d，期望 1", st.GetCapacity().GetMaxJobs())
 			}
 			if st.Version == "" || st.HostFingerprint["macos"] != "15.5" || st.Platforms[0] != "darwin/arm64" {
 				t.Errorf("state = %v", st)

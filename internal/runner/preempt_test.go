@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -64,7 +65,7 @@ func TestPreemptWatcherStopsOnCancel(t *testing.T) {
 func TestEphemeralGCPPreemptionAbortsJobAsInfraPreempted(t *testing.T) {
 	t.Parallel()
 	fs := newFakeServer(t)
-	r := newTestRunner(t, fs, func(c *Config) { c.MaxJobs = 2 })
+	r := newTestRunner(t, fs)
 	r.preemptRetryInterval = 10 * time.Millisecond
 
 	preemptNow := make(chan struct{})
@@ -96,12 +97,22 @@ func TestEphemeralGCPPreemptionAbortsJobAsInfraPreempted(t *testing.T) {
 		},
 	})
 
-	secondAcquire := acquireSignal(fs, 2)
-	fs.addJob(hostJob(1, bash("long", "sleep 30")))
+	started := filepath.Join(t.TempDir(), "started")
+	spec := hostJob(1, bash("long", `printf ok > "$STARTED"; sleep 30`))
+	spec.Env = map[string]string{"STARTED": started}
+	fs.addJob(spec)
 
 	_, errc := startRun(t, r)
-	// 等 job 1 已领走并启动、第二次 Acquire 到达后触发抢占。
-	recv(t, secondAcquire, "第二次 Acquire")
+	deadline := time.Now().Add(waitTimeout)
+	for !exists(started) {
+		if time.Now().After(deadline) {
+			t.Fatal("等待 job 1 启动超时")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := len(fs.acquireRequests()); n != 1 {
+		t.Fatalf("任务执行期间不应发起并发 Acquire，实际收到 %d 次", n)
+	}
 	close(preemptNow)
 
 	if err := recv(t, errc, "Run 返回"); err != nil {
