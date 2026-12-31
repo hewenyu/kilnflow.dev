@@ -174,7 +174,7 @@ export function JobNotices({ p }: { p: JobPage }) {
       )}
       {hasWaitRunner && <Callout tone="warning" title={t('job.waitRunnerTitle')}>{j.WaitReason}</Callout>}
       {hasQueue && p.Queue && <QueueNotice job={j} queue={p.Queue} />}
-      {j.Reason !== null && !hasWaiting && !hasWaitRunner && (
+      {j.Reason !== null && (!hasWaitRunner || j.Reason !== j.WaitReason) && (
         <Callout tone={stateTone(j.State) === 'bad' ? 'critical' : 'info'} title={stateTone(j.State) === 'bad' ? t('job.reasonFailed') : t('job.reasonNote')} hideTitle>
           {j.Reason}
         </Callout>

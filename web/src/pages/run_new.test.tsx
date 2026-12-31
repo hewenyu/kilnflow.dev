@@ -100,10 +100,39 @@ describe('启动构建', () => {
     expect(screen.queryByLabelText('inputs（可选）')).not.toBeInTheDocument()
   })
 
-  it('这个 ref 下没有可以手动触发的 workflow 时说明怎么办，不显示提交按钮', () => {
+  it('必填且无默认值的 choice 显示空占位项，选择第一项可正常触发 onChange 并序列化提交', async () => {
+    const calls = stubFetch(() => json({ Redirect: '/runs/142' }))
+    const reqChoiceWorkflow = {
+      File: 'deploy.yml',
+      Name: 'Deploy',
+      Dispatchable: true,
+      ConfigError: '',
+      Inputs: [{ Name: 'env', Type: 'choice', Description: '目标环境', Required: true, Default: '', Options: ['prod', 'staging'] }],
+    }
+    const env = withData(envelope(formFixture), {
+      Target: { ...formFixture.Data.Target, Workflows: [reqChoiceWorkflow] },
+      Dispatchable: 1,
+      Form: null,
+      InputProblems: [],
+      Attempted: false,
+    })
+    renderPage(env, '/runs/new?repo=acme%2Fkiln')
+    const select = screen.getByLabelText(/env/)
+    expect(select).toHaveValue('')
+    expect(select).toBeRequired()
+    expect(screen.getByRole('option', { name: '请选择…' })).toBeInTheDocument()
+    await userEvent.selectOptions(select, 'prod')
+    expect(select).toHaveValue('prod')
+    await userEvent.click(screen.getByRole('button', { name: '启动构建' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    expect(calls.find((c) => c.method === 'POST')?.body.get('inputs')).toBe('env=prod')
+  })
+
+  it('这个 ref 下没有可以手动触发的 workflow 时说明怎么办，不显示提交按钮与矛盾的 inputs 提示', () => {
     renderPage(envelope(noneFixture), '/runs/new?repo=acme%2Fkiln')
     expect(screen.getByText('这个 ref 下没有可以手动触发的 workflow。')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '启动构建' })).not.toBeInTheDocument()
+    expect(screen.queryByText('请先在上方选择一个支持手动触发的 workflow。')).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: '取消' })).toHaveAttribute('href', '/runs?repo=acme%2Fkiln')
   })
 

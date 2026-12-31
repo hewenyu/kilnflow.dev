@@ -15,7 +15,7 @@ function JobsSummary({ jobs }: { jobs: readonly JobView[] }) {
   const running = jobs.filter((j) => j.State === 'running').length
 
   return (
-    <div className={`${css.summaryBar ?? ''} num`} role="status" aria-label={t('run.sidebarSummaryLabel')}>
+    <div className={`${css.summaryBar ?? ''} num`} role="group" aria-label={t('run.sidebarSummaryLabel')}>
       <span>{t('run.sidebarTotal', { count: jobs.length })}</span>
       {failed > 0 && <span className={css.summaryBad}>{t('run.sidebarFailed', { count: failed })}</span>}
       {running > 0 && <span className={css.summaryRun}>{t('run.sidebarRunning', { count: running })}</span>}

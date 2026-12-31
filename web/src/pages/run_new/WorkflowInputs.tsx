@@ -75,7 +75,9 @@ function TypedInputField({
           </Label>
         </FormControl.Label>
         <Select value={value} onChange={(e) => onChange(e.target.value)} block>
-          {!input.Required && !input.Default && <Select.Option value="">{t('runNew.inputChoiceEmpty')}</Select.Option>}
+          {((!input.Required && !input.Default) || value === '') && (
+            <Select.Option value="">{t('runNew.inputChoiceEmpty')}</Select.Option>
+          )}
           {hasCustomValue && <Select.Option value={value}>{value}</Select.Option>}
           {input.Options.map((opt) => (
             <Select.Option key={opt} value={opt}>

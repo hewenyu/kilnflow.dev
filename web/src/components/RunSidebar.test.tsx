@@ -88,7 +88,7 @@ describe('RunSidebar', () => {
     const base = jobs[0]
     if (!base) throw new Error('fixture 中没有 job')
     const few = render(<RunSidebar summaryURL="/runs/1" jobs={jobs} current="summary" />)
-    expect(screen.queryByRole('status', { name: 'Job 状态汇总' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Job 状态汇总' })).not.toBeInTheDocument()
     few.unmount()
 
     const many = Array.from({ length: 9 }, (_, i) => ({
@@ -98,7 +98,7 @@ describe('RunSidebar', () => {
       State: i < 2 ? 'failed' : i < 4 ? 'running' : 'succeeded',
     }))
     render(<RunSidebar summaryURL="/runs/1" jobs={many} current="summary" />)
-    const summary = screen.getByRole('status', { name: 'Job 状态汇总' })
+    const summary = screen.getByRole('group', { name: 'Job 状态汇总' })
     expect(summary).toHaveTextContent('共 9 个 job')
     expect(summary).toHaveTextContent('2 失败')
     expect(summary).toHaveTextContent('2 运行中')

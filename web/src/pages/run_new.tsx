@@ -388,18 +388,20 @@ function DispatchForm({ data }: { data: RunNewData }) {
           {t('runNew.stepWorkflow')}
         </h2>
         <WorkflowPicker data={data} selectedFile={selectedFile} onSelect={handleSelectWorkflow} />
-        <WorkflowInputs
-          workflow={activeWorkflow}
-          hasTarget={data.Target !== null}
-          values={activeValues}
-          rawText={rawText}
-          useRawMode={rawModeForced}
-          errorSummary={inErr}
-          problems={data.InputProblems}
-          onChangeField={handleChangeField}
-          onChangeRaw={setRawText}
-          onSwitchToStructured={handleSwitchToStructured}
-        />
+        {canSubmit && (
+          <WorkflowInputs
+            workflow={activeWorkflow}
+            hasTarget={data.Target !== null}
+            values={activeValues}
+            rawText={rawText}
+            useRawMode={rawModeForced}
+            errorSummary={inErr}
+            problems={data.InputProblems}
+            onChangeField={handleChangeField}
+            onChangeRaw={setRawText}
+            onSwitchToStructured={handleSwitchToStructured}
+          />
+        )}
       </section>
 
       <p className={css.muted}>{t('runNew.publishNote')}</p>

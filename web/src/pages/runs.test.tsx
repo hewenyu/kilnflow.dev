@@ -73,6 +73,30 @@ describe('运行列表', () => {
     expect(opts).toEqual(['acme/alpha', 'acme/beta'])
   })
 
+  it('快捷“我发起的”不展开更多筛选抽屉；按他人 actor 筛选时自动展开', () => {
+    const mine = renderPage(
+      withData(envelope(fixture), {
+        Mine: true,
+        Filter: { Repo: '', State: '', Workflow: '', Ref: '', Actor: 'octocat', Active: true },
+      }),
+      '/runs?actor=octocat',
+    )
+    const mineToggle = screen.getByRole('button', { name: '更多筛选' })
+    expect(mineToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByLabelText('发起人')).not.toBeInTheDocument()
+    mine.unmount()
+
+    renderPage(
+      withData(envelope(fixture), {
+        Mine: false,
+        Filter: { Repo: '', State: '', Workflow: '', Ref: '', Actor: 'alice', Active: true },
+      }),
+      '/runs?actor=alice',
+    )
+    expect(screen.getByRole('button', { name: /更多筛选/ })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByLabelText('发起人')).toHaveValue('alice')
+  })
+
   it('还没有构建时说明怎样开始', () => {
     renderPage(envelope(emptyFixture), '/runs')
     expect(screen.getByRole('heading', { name: '还没有构建' })).toBeInTheDocument()

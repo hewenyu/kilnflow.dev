@@ -207,13 +207,13 @@ function ActiveTokens({ data }: { data: Data }) {
   )
 }
 
-function FilterPanel({ data }: { data: Data }) {
+function FilterPanel({ data, hasLiveCount }: { data: Data; hasLiveCount: boolean }) {
   const t = useT()
   const text = useText()
   const f = data.Filter
-  const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(f.Workflow || f.Ref || f.Actor))
+  const advancedCount = [f.Workflow, f.Ref, data.Mine ? '' : f.Actor].filter(Boolean).length
+  const [advancedOpen, setAdvancedOpen] = useState(() => advancedCount > 0)
 
-  const advancedCount = [f.Workflow, f.Ref, f.Actor].filter(Boolean).length
   const repoHint = data.RepoExact ? t('runs.repoOnly', { repo: data.RepoExact }) : f.Repo ? t('runs.fRepoLike', { repo: f.Repo }) : t('runs.repoHint')
   const repoOptions = data.Repos.length > 0 ? data.Repos : [...new Set(data.Runs.map((r) => r.Repo))].sort()
 
@@ -262,7 +262,9 @@ function FilterPanel({ data }: { data: Data }) {
         </Button>
 
         <span className={css.spacer} />
-        <span className={css.liveHint}>{t('ui.liveEvery', { seconds: liveSeconds })}</span>
+        <span className={`${css.liveHint ?? ''} ${hasLiveCount ? (css.liveHintMobileOnly ?? '') : ''}`}>
+          {t('ui.liveEvery', { seconds: liveSeconds })}
+        </span>
       </div>
 
       {!advancedOpen ? (
@@ -398,7 +400,7 @@ function Runs({ data }: PageProps<Data>) {
       {showFilters && (
         <div className={css.controls}>
           <QuickFilterBar data={data} />
-          <FilterPanel data={data} />
+          <FilterPanel data={data} hasLiveCount={count !== ''} />
           <ActiveTokens data={data} />
         </div>
       )}
