@@ -228,12 +228,12 @@ func TestMaybeGC(t *testing.T) {
 	old := r.cfg.path(gitDirName, "1.git") + "/"
 	aged(t, old, 8*24*time.Hour)
 
-	r.running[1] = &job{}
+	r.active = &job{}
 	r.maybeGC(t.Context())
 	if !r.lastGC.IsZero() || !exists(filepath.Clean(old)) {
 		t.Fatal("有正在执行的 job 时不应清理")
 	}
-	delete(r.running, 1)
+	r.active = nil
 	r.maybeGC(t.Context())
 	if r.lastGC.IsZero() || exists(filepath.Clean(old)) {
 		t.Fatal("空闲时应清理")

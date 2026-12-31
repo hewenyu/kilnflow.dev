@@ -30,15 +30,16 @@ func TestRunnerStartDedupAndState(t *testing.T) {
 	var wg sync.WaitGroup
 	r.start(t.Context(), &wg, spec)
 	r.start(t.Context(), &wg, spec)
+	r.start(t.Context(), &wg, hostJob(2, bash("extra", `echo extra >> "$COUNT"`)))
 	st := r.stateMsg()
-	if st.RunningJobs != 1 || len(st.Running) != 1 || st.Running[0].AttemptId != 1 {
-		t.Errorf("执行中的 job = %d %v", st.RunningJobs, st.Running)
+	if st.RunningJobs != 1 || len(st.Running) != 1 || st.Running[0].AttemptId != 1 || st.GetCapacity().GetMaxJobs() != 1 {
+		t.Errorf("执行中的 job = %d %v max_jobs=%d", st.RunningJobs, st.Running, st.GetCapacity().GetMaxJobs())
 	}
-	if st.Free.Cpu != 5 || st.Free.MemoryBytes != 13<<30 {
-		t.Errorf("执行中的空闲资源 = %v", st.Free)
+	if st.Free.Cpu != 0.001 || st.Free.MemoryBytes != 1 {
+		t.Errorf("执行中的空闲资源 = %v，期望 0.001 CPU / 1 B", st.Free)
 	}
-	if n := r.freeSlots(); n != 1 {
-		t.Errorf("freeSlots = %d，期望 1", n)
+	if n := r.freeSlots(); n != 0 {
+		t.Errorf("freeSlots = %d，期望 0", n)
 	}
 	if err := os.WriteFile(fifo, []byte("go\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -49,7 +50,7 @@ func TestRunnerStartDedupAndState(t *testing.T) {
 		t.Errorf("step 执行次数：%q，%v", b, err)
 	}
 	st = r.stateMsg()
-	if st.RunningJobs != 0 || st.Free.Cpu != 7 || st.Free.MemoryBytes != 15<<30 {
-		t.Errorf("结束后的状态 = %v", st)
+	if st.RunningJobs != 0 || st.Free.Cpu != 7 || st.Free.MemoryBytes != 15<<30 || r.freeSlots() != 1 {
+		t.Errorf("结束后的状态 = %v，freeSlots = %d", st, r.freeSlots())
 	}
 }

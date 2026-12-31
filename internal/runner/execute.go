@@ -357,16 +357,10 @@ func (e *execution) formatExecutorResourceLog(kind workflow.ExecutorKind, plan *
 }
 
 func (r *Runner) modeLabel() string {
-	switch {
-	case r.isEphemeralExclusive():
-		return "弹性独占"
-	case r.ephemeral.Enabled:
-		return fmt.Sprintf("弹性多任务 max_jobs=%d", r.cfg.MaxJobs)
-	case r.cfg.MaxJobs > 1:
-		return fmt.Sprintf("常驻多任务 max_jobs=%d", r.cfg.MaxJobs)
-	default:
-		return "常驻"
+	if r.ephemeral.Enabled {
+		return "弹性"
 	}
+	return "常驻"
 }
 
 func formatRunnerRes(r runnerResources) string {
@@ -389,23 +383,19 @@ func formatExecutorResourceSummary(
 			extraLimit = "，Docker 上限 " + formatRunnerRes(plan.dockerLimit)
 		}
 		var reason string
-		if plan != nil && plan.exclusive {
-			if plan.hostMem > 0 {
-				svcPart := "（无 services）"
-				if plan.serviceCount > 0 {
-					svcPart = fmt.Sprintf("与 %d 个 services 预留 %s", plan.serviceCount, bytesize.Format(plan.serviceReserve))
-				}
-				reason = fmt.Sprintf("弹性独占模式释放整机可分配 CPU，容器内存按实测 %s 扣除宿主安全垫 %s%s",
-					bytesize.Format(plan.hostMem), bytesize.Format(plan.safetyPad), svcPart)
-			} else {
-				reason = "弹性独占模式释放整机可分配 CPU，物理内存未知沿用任务声明内存"
+		if plan != nil && plan.hostMem > 0 {
+			svcPart := "（无 services）"
+			if plan.serviceCount > 0 {
+				svcPart = fmt.Sprintf("与 %d 个 services 预留 %s", plan.serviceCount, bytesize.Format(plan.serviceReserve))
 			}
-			if plan.dockerLimit.cpu > 0 && plan.dockerLimit.cpu < rc.allocatable().cpu ||
-				(plan.dockerLimit.memory > 0 && rc.machine.memory > 0 && plan.dockerLimit.memory < rc.machine.memory) {
-				reason += "，受 Docker 上限约束"
-			}
+			reason = fmt.Sprintf("单机单任务释放整机可分配 CPU，容器内存按实测 %s 扣除宿主安全垫 %s%s",
+				bytesize.Format(plan.hostMem), bytesize.Format(plan.safetyPad), svcPart)
 		} else {
-			reason = "非弹性独占模式，严格按 job 声明的 resources 限制容器配额"
+			reason = "单机单任务释放整机可分配 CPU，物理内存未知沿用任务声明内存"
+		}
+		if plan != nil && (plan.dockerLimit.cpu > 0 && plan.dockerLimit.cpu < rc.allocatable().cpu ||
+			(plan.dockerLimit.memory > 0 && rc.machine.memory > 0 && plan.dockerLimit.memory < rc.machine.memory)) {
+			reason += "，受 Docker 上限约束"
 		}
 		eff := requested
 		if plan != nil {

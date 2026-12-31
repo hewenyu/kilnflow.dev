@@ -56,9 +56,9 @@ func TestHostCapacity(t *testing.T) {
 	}
 	h := hostInfo{totalCPU: 10, totalMem: 16 << 30, limits: detectLimits(t.Context(), docker, testProbeTimeout)}
 	h.limits["host"] = &runnerv1.Resources{} // 没有限制
-	cfg := &Config{ReserveCPU: 2, ReserveMemory: "4Gi", MaxJobs: 3}
+	cfg := &Config{ReserveCPU: 2, ReserveMemory: "4Gi"}
 	c := h.capacity(cfg)
-	if c.Machine.Cpu != 10 || c.Machine.MemoryBytes != 16<<30 || c.Reserved.Cpu != 2 || c.Reserved.MemoryBytes != 4<<30 || c.MaxJobs != 3 {
+	if c.Machine.Cpu != 10 || c.Machine.MemoryBytes != 16<<30 || c.Reserved.Cpu != 2 || c.Reserved.MemoryBytes != 4<<30 || c.MaxJobs != 1 {
 		t.Errorf("capacity = %v", c)
 	}
 	if l := c.ExecutorLimits["oci"]; l.GetCpu() != 4 || l.GetMemoryBytes() != 8326250496 {
@@ -102,7 +102,7 @@ func TestLoadConfigReserveZero(t *testing.T) {
 	}
 }
 
-func TestRunnerCapacityExclusiveOCIResources(t *testing.T) {
+func TestRunnerCapacityOCIResources(t *testing.T) {
 	t.Parallel()
 	const (
 		mib = int64(1 << 20)
@@ -155,7 +155,7 @@ func TestRunnerCapacityExclusiveOCIResources(t *testing.T) {
 			wantMem: 14 * gib,
 		},
 		{
-			name:    "小内存独占机强制保底八分之一安全垫",
+			name:    "小内存机器强制保底八分之一安全垫",
 			cap:     runnerCapacity{machine: runnerResources{cpu: 2, memory: 4 * gib}},
 			jobCPU:  2,
 			jobMem:  4 * gib,
@@ -204,56 +204,54 @@ func TestRunnerCapacityExclusiveOCIResources(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			gotCPU, gotMem := c.cap.exclusiveOCIResources(c.jobCPU, c.jobMem, c.services)
-			if gotCPU != c.wantCPU || gotMem != c.wantMem {
-				t.Errorf("exclusiveOCIResources = (%.2f, %d)，期望 (%.2f, %d)", gotCPU, gotMem, c.wantCPU, c.wantMem)
+			plan := c.cap.planOCIResources(c.jobCPU, c.jobMem, c.services)
+			if plan.cpu != c.wantCPU || plan.memory != c.wantMem {
+				t.Errorf("planOCIResources = (%.2f, %d)，期望 (%.2f, %d)", plan.cpu, plan.memory, c.wantCPU, c.wantMem)
 			}
 		})
 	}
 }
 
-func TestRunnerEffectiveOCIResourcesModes(t *testing.T) {
+func TestRunnerEffectiveOCIResourcesUnified(t *testing.T) {
 	t.Parallel()
-	const gib = int64(1 << 30)
+	const (
+		mib = int64(1 << 20)
+		gib = int64(1 << 30)
+	)
 	spec := &runnerv1.JobSpec{
 		Resources: &runnerv1.Resources{Cpu: 2, MemoryBytes: 4 * gib},
 		Services:  []*runnerv1.Service{{Name: "db", Image: "postgres:16"}},
 	}
 	cap4C8G := &runnerCapacity{machine: runnerResources{cpu: 4, memory: 8 * gib}}
 
-	t.Run("弹性独占机放开配额", func(t *testing.T) {
+	t.Run("弹性机统一释放全量配额", func(t *testing.T) {
 		t.Parallel()
-		r := &Runner{cfg: &Config{MaxJobs: 1}, ephemeral: EphemeralOptions{Enabled: true}, capacityOverride: cap4C8G}
-		if !r.isEphemeralExclusive() {
-			t.Fatal("应判定为弹性独占模式")
+		r := &Runner{cfg: &Config{}, ephemeral: EphemeralOptions{Enabled: true}, capacityOverride: cap4C8G}
+		if got := r.modeLabel(); got != "弹性" {
+			t.Errorf("modeLabel = %q，期望 弹性", got)
 		}
 		cpu, mem := r.effectiveOCIResources(spec)
-		if cpu != 4 || mem != 7*gib-512<<20 {
-			t.Errorf("effectiveOCIResources = (%.2f, %d)，期望 (4.00, %d)", cpu, mem, 7*gib-512<<20)
+		if cpu != 4 || mem != 7*gib-512*mib {
+			t.Errorf("effectiveOCIResources = (%.2f, %d)，期望 (4.00, %d)", cpu, mem, 7*gib-512*mib)
 		}
 	})
 
-	t.Run("常驻机保持job原配额", func(t *testing.T) {
+	t.Run("常驻机统一释放全量配额且遵守预留与services", func(t *testing.T) {
 		t.Parallel()
-		r := &Runner{cfg: &Config{MaxJobs: 1}, capacityOverride: cap4C8G}
-		if r.isEphemeralExclusive() {
-			t.Fatal("常驻机不应判定为弹性独占模式")
+		r := &Runner{
+			cfg: &Config{},
+			capacityOverride: &runnerCapacity{
+				machine:  runnerResources{cpu: 8, memory: 16 * gib},
+				reserved: runnerResources{cpu: 2, memory: 4 * gib},
+				limits:   map[string]runnerResources{"oci": {cpu: 6, memory: 16 * gib}},
+			},
+		}
+		if got := r.modeLabel(); got != "常驻" {
+			t.Errorf("modeLabel = %q，期望 常驻", got)
 		}
 		cpu, mem := r.effectiveOCIResources(spec)
-		if cpu != 2 || mem != 4*gib {
-			t.Errorf("effectiveOCIResources = (%.2f, %d)，期望 (2.00, %d)", cpu, mem, 4*gib)
-		}
-	})
-
-	t.Run("多任务弹性机保持job原配额", func(t *testing.T) {
-		t.Parallel()
-		r := &Runner{cfg: &Config{MaxJobs: 2}, ephemeral: EphemeralOptions{Enabled: true}, capacityOverride: cap4C8G}
-		if r.isEphemeralExclusive() {
-			t.Fatal("max_jobs > 1 不应判定为弹性独占模式")
-		}
-		cpu, mem := r.effectiveOCIResources(spec)
-		if cpu != 2 || mem != 4*gib {
-			t.Errorf("effectiveOCIResources = (%.2f, %d)，期望 (2.00, %d)", cpu, mem, 4*gib)
+		if cpu != 6 || mem != 12*gib-512*mib {
+			t.Errorf("effectiveOCIResources = (%.2f, %d)，期望 (6.00, %d)", cpu, mem, 12*gib-512*mib)
 		}
 	})
 }
@@ -263,17 +261,33 @@ func TestFormatExecutorResourceSummaryThreePaths(t *testing.T) {
 	const gib = int64(1 << 30)
 	real78 := 78 * gib / 10
 
-	t.Run("Linux OCI 弹性独占含 services 与安全垫", func(t *testing.T) {
+	t.Run("Linux OCI 弹性机含 services 与安全垫", func(t *testing.T) {
 		t.Parallel()
 		rc := runnerCapacity{
 			machine: runnerResources{cpu: 4, memory: real78},
 			limits:  map[string]runnerResources{"oci": {cpu: 4, memory: real78}},
 		}
-		plan := rc.planOCIResources(4, 8*gib, 1, true)
-		msg := formatExecutorResourceSummary("oci", "linux/amd64", "弹性独占", rc, runnerResources{cpu: 4, memory: 8 * gib}, &plan, 4)
-		for _, want := range []string{"oci", "弹性独占", "linux/amd64", "实际可用", "宿主安全垫", "1 个 services 预留", "KILN_CPU_COUNT=4"} {
+		plan := rc.planOCIResources(4, 8*gib, 1)
+		msg := formatExecutorResourceSummary("oci", "linux/amd64", "弹性", rc, runnerResources{cpu: 4, memory: 8 * gib}, &plan, 4)
+		for _, want := range []string{"oci", "弹性", "linux/amd64", "实际可用", "单机单任务释放整机可分配 CPU", "宿主安全垫", "1 个 services 预留", "KILN_CPU_COUNT=4"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("Linux OCI 日志缺少 %q：%s", want, msg)
+			}
+		}
+	})
+
+	t.Run("Linux OCI 常驻机含预留与安全垫", func(t *testing.T) {
+		t.Parallel()
+		rc := runnerCapacity{
+			machine:  runnerResources{cpu: 8, memory: 16 * gib},
+			reserved: runnerResources{cpu: 2, memory: 4 * gib},
+			limits:   map[string]runnerResources{"oci": {cpu: 8, memory: 16 * gib}},
+		}
+		plan := rc.planOCIResources(1, gib, 0)
+		msg := formatExecutorResourceSummary("oci", "linux/amd64", "常驻", rc, runnerResources{cpu: 1, memory: gib}, &plan, 6)
+		for _, want := range []string{"oci", "常驻", "linux/amd64", "单机单任务释放整机可分配 CPU", "宿主安全垫", "KILN_CPU_COUNT=6"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("Linux OCI 常驻日志缺少 %q：%s", want, msg)
 			}
 		}
 	})
@@ -284,7 +298,7 @@ func TestFormatExecutorResourceSummaryThreePaths(t *testing.T) {
 			machine: runnerResources{cpu: 4, memory: real78},
 			limits:  map[string]runnerResources{"host": {cpu: 2, memory: 4 * gib}},
 		}
-		msg := formatExecutorResourceSummary("host", "linux/amd64", "弹性独占", rc, runnerResources{cpu: 2, memory: 4 * gib}, nil, 2)
+		msg := formatExecutorResourceSummary("host", "linux/amd64", "弹性", rc, runnerResources{cpu: 2, memory: 4 * gib}, nil, 2)
 		for _, want := range []string{"host", "linux/amd64", "实际可用", "cgroup 限制", "KILN_CPU_COUNT=2", "内存不设容器上限"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("Linux host 日志缺少 %q：%s", want, msg)
@@ -297,7 +311,7 @@ func TestFormatExecutorResourceSummaryThreePaths(t *testing.T) {
 		rc := runnerCapacity{
 			machine: runnerResources{cpu: 8, memory: 17176121344},
 		}
-		msg := formatExecutorResourceSummary("host", "windows/amd64", "弹性独占", rc, runnerResources{cpu: 8, memory: 16 * gib}, nil, 8)
+		msg := formatExecutorResourceSummary("host", "windows/amd64", "弹性", rc, runnerResources{cpu: 8, memory: 16 * gib}, nil, 8)
 		for _, want := range []string{"host", "windows/amd64", "实际可用", "Windows host", "KILN_CPU_COUNT=8", "内存不设容器上限"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("Windows host 日志缺少 %q：%s", want, msg)

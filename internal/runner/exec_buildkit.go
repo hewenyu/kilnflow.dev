@@ -28,7 +28,7 @@ import (
 //   - daemon 的网络跟随 job 的 network：true 时为 bridge（拉取基础镜像、RUN 联网），false 时为 none。
 //   - network: true 时 daemon 的环境中有 [proxy.oci] 的代理（拉取 FROM 的基础镜像）；RUN 中的代理要由
 //     buildctl 以 build-arg 传入（HTTP_PROXY 等是 BuildKit 预定义的 build-arg，不写入镜像的 history 和配置）。
-//   - daemon 与 job 容器一样受 job 的 resources（--cpus、--memory）限制。
+//   - daemon 与 job 容器一样受生效的 OCI 资源上限（--cpus、--memory）限制。
 //   - buildctl 从同一个 daemon 镜像中取出（静态链接），只读挂载到 job 容器的 /opt/kiln/buildkit。
 //   - daemon 的构建缓存挂载按 (repo_id, platform) 槽位锁分配的持久化 Docker 命名卷（/var/lib/buildkit），
 //     job 结束时删除 daemon 容器和 socket 卷，保留缓存卷并释放槽位锁；超时未用由 GC 清理。

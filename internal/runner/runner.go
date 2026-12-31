@@ -17,6 +17,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/buildinfo"
 	"github.com/hewenyu/kilnflow.dev/internal/runnerkit"
 	"github.com/hewenyu/kilnflow.dev/internal/toolchain"
+	"github.com/hewenyu/kilnflow.dev/internal/upgrade"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
@@ -39,12 +40,10 @@ type Runner struct {
 	host  hostInfo
 
 	mu          sync.Mutex
-	running     map[int64]*job // attempt_id → job
+	active      *job
 	jobsHandled int
 	idleSince   time.Time
 	activeEp    *ephemeralState
-	usedCPU     float64
-	usedMem     int64
 	// done 在有 job 结束时收到信号。缓冲为 1、发送不阻塞：等待者还没取走时，
 	// 之后的信号合并为一个（等待者只需要知道"至少有一个 job 结束了"）。
 	done chan struct{}
@@ -96,7 +95,7 @@ type Runner struct {
 // Enroll 用一次性 token 注册 Runner，保存身份信息，并把 Server 地址和名称写回 config.toml。
 func Enroll(ctx context.Context, cfg *Config, server, token, name string) (*State, error) {
 	host := detectHost(ctx, cfg)
-	st, err := runnerkit.Enroll(ctx, cfg.home(), server, token, name, host.state(cfg, 0, 0))
+	st, err := runnerkit.Enroll(ctx, cfg.home(), server, token, name, host.state(cfg, false))
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +145,6 @@ func newRunner(_ context.Context, cfg *Config, log *slog.Logger, host hostInfo) 
 		log:             log,
 		c:               runnerkit.NewClient(cfg.ServerURL(st), st.RunnerID, key),
 		host:            host,
-		running:         map[int64]*job{},
 		maxDisconnected: runnerMaxDisconnected,
 		done:            make(chan struct{}, 1),
 		up:              runnerkit.NewUpgrader(h, cfg.UpgradeEnabled(), log, runnerkit.UpgraderOptions{}),
@@ -164,10 +162,6 @@ func (r *Runner) runtimeInstaller() *toolchain.Installer {
 	return r.toolchains
 }
 
-func (r *Runner) isEphemeralExclusive() bool {
-	return r.ephemeral.Enabled && r.cfg.MaxJobs == 1
-}
-
 func (r *Runner) capacity() runnerCapacity {
 	if r.capacityOverride != nil {
 		return *r.capacityOverride
@@ -178,7 +172,7 @@ func (r *Runner) capacity() runnerCapacity {
 func (r *Runner) planOCIResources(sp *runnerv1.JobSpec) ociResourcePlan {
 	cpu := sp.GetResources().GetCpu()
 	mem := sp.GetResources().GetMemoryBytes()
-	return r.capacity().planOCIResources(cpu, mem, len(sp.GetServices()), r.isEphemeralExclusive())
+	return r.capacity().planOCIResources(cpu, mem, len(sp.GetServices()))
 }
 
 func (r *Runner) effectiveOCIResources(sp *runnerv1.JobSpec) (float64, int64) {
@@ -190,11 +184,11 @@ func (r *Runner) effectiveOCIResources(sp *runnerv1.JobSpec) (float64, int64) {
 func (r *Runner) stateMsg() *runnerv1.RunnerState {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	st := r.host.state(r.cfg, r.usedCPU, r.usedMem)
-	st.RunningJobs = runnerkit.ClampInt32(len(r.running))
+	st := r.host.state(r.cfg, r.active != nil)
 	st.Upgrade = r.up.StatusMsg()
-	for _, j := range r.running {
-		st.Running = append(st.Running, j.spec.Ref)
+	if r.active != nil {
+		st.RunningJobs = 1
+		st.Running = []*runnerv1.AttemptRef{r.active.spec.Ref}
 	}
 	return st
 }
@@ -268,13 +262,10 @@ func (r *Runner) Run(ctx context.Context) error {
 			continue
 		}
 		fileDrain := r.cfg.home().Draining()
-		slots := 0
-		if !fileDrain && !upDrain {
-			var full bool
-			if slots, full = r.acquireSlots(); full {
-				r.waitIdle(loopCtx, ep, true)
-				continue
-			}
+		slots, full := r.nextAcquireSlots(ep, fileDrain, upDrain)
+		if full {
+			r.waitIdle(loopCtx, ep, true)
+			continue
 		}
 		resp, hitDeadline, err := r.acquireOnce(loopCtx, ep, slots, reqID)
 		if err != nil {
@@ -317,12 +308,38 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 		draining = r.updateDrainState(draining, fileDrain || resp.GetDirectives().GetDrain())
 		r.maybeEphemeralAfterAcquire(loopCtx, ep, len(resp.Jobs))
-		if (draining || upDrain) && len(resp.Jobs) == 0 {
-			r.waitIdle(loopCtx, ep, false)
-		}
+		r.waitAfterAcquire(loopCtx, ep, draining, upDrain, len(resp.Jobs))
 	}
 	r.finishRun(ctx, ep, cancelJobs, &wg, exitAction, exitReason)
 	return nil
+}
+
+func (r *Runner) nextAcquireSlots(ep *ephemeralState, fileDrain, upDrain bool) (slots int, full bool) {
+	if fileDrain || upDrain || r.upgradePending(ep) {
+		return 0, false
+	}
+	return r.acquireSlots()
+}
+
+func (r *Runner) waitAfterAcquire(loopCtx context.Context, ep *ephemeralState, draining, upDrain bool, gotJobs int) {
+	if gotJobs > 0 || (upDrain && r.idle()) {
+		return
+	}
+	if draining || upDrain || r.upgradePending(ep) {
+		r.waitIdle(loopCtx, ep, !r.idle())
+	}
+}
+
+func (r *Runner) upgradePending(ep *ephemeralState) bool {
+	if ep != nil || r.up == nil {
+		return false
+	}
+	switch r.up.StatusMsg().GetState() {
+	case upgrade.StateDownloading, upgrade.StateReady:
+		return true
+	default:
+		return false
+	}
 }
 
 func (r *Runner) maybeSwitchUpgrade(upDrain *bool) error {
@@ -416,14 +433,13 @@ func (r *Runner) updateDrainState(prev, next bool) bool {
 // acquireSlots 返回这一轮 Acquire 的 max_jobs。槽位用满时 full 为真（等有 job 结束再领取）；试用的新版本确认之前
 // 不领取任务（第一次 Acquire 只上报版本，Server 立即返回，确认后下一轮才领取，PLAN #27.7 第 5 步）。
 func (r *Runner) acquireSlots() (slots int, full bool) {
-	slots = r.freeSlots()
-	if slots <= 0 {
+	if r.freeSlots() <= 0 {
 		return 0, true
 	}
 	if r.up.Trial() {
 		return 0, false
 	}
-	return slots, false
+	return 1, false
 }
 
 // maybeGC 在没有正在执行的 job、并且距上一次清理超过 GCInterval 时按保留策略清理（gc.go；启动后第一轮即清理）。
@@ -445,7 +461,7 @@ func (r *Runner) maybeGC(ctx context.Context) {
 func (r *Runner) idle() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.running) == 0
+	return r.active == nil
 }
 
 // docker 返回 oci executor 可用时的 docker 命令，否则为空。
@@ -502,11 +518,14 @@ func (r *Runner) runPurges(ctx context.Context) {
 	r.refreshReport(ctx)
 }
 
-// freeSlots 返回还能同时执行的 job 数。
+// freeSlots 返回还能同时执行的 job 数（单机单任务固定为 0 或 1）。
 func (r *Runner) freeSlots() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.cfg.MaxJobs - len(r.running)
+	if r.active != nil {
+		return 0
+	}
+	return 1
 }
 
 // waitIdle 等待 idlePoll；jobDone 为 true 时有 job 结束也会提前返回。
@@ -533,30 +552,28 @@ func (r *Runner) waitIdle(ctx context.Context, ep *ephemeralState, jobDone bool)
 	}
 }
 
-// start 登记并在新的 goroutine 中执行一个 job；同一个 attempt 已经在执行时忽略。
+// start 登记并在新的 goroutine 中执行唯一活跃 job；已有任务在途时忽略。
 func (r *Runner) start(ctx context.Context, wg *sync.WaitGroup, spec *runnerv1.JobSpec) {
 	j := r.newJob(spec)
-	id := spec.Ref.AttemptId
+	id := spec.GetRef().GetAttemptId()
 	r.mu.Lock()
-	if _, dup := r.running[id]; dup {
+	if r.active != nil {
+		activeID := r.active.spec.GetRef().GetAttemptId()
 		r.mu.Unlock()
+		if activeID != id {
+			r.log.Warn("已有任务执行中，忽略多余任务", "active_attempt", activeID, "ignored_attempt", id)
+		}
 		return
 	}
-	r.running[id] = j
+	r.active = j
 	r.jobsHandled++
-	r.usedCPU += spec.GetResources().GetCpu()
-	r.usedMem += spec.GetResources().GetMemoryBytes()
 	r.mu.Unlock()
 	wg.Go(func() {
 		j.run(ctx)
 		r.mu.Lock()
-		delete(r.running, id)
-		r.usedCPU -= spec.GetResources().GetCpu()
-		r.usedMem -= spec.GetResources().GetMemoryBytes()
-		if len(r.running) == 0 {
-			r.idleSince = time.Now()
-			r.activeEp.notifyIdle()
-		}
+		r.active = nil
+		r.idleSince = time.Now()
+		r.activeEp.notifyIdle()
 		r.mu.Unlock()
 		select {
 		case r.done <- struct{}{}:

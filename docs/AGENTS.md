@@ -7,7 +7,7 @@
 | 位置 | 放什么 | 不放什么 |
 |---|---|---|
 | 根 [AGENTS.md](../AGENTS.md) | 每次会话都要遵守的规则，每条一到三行并链接归属 | 故事、示例、步骤、从别处抄来的细节 |
-| [decisions.md](decisions.md) | 已确认的决定 `C1–C23`、`D1–D12` 的唯一正文 | 实现细节 |
+| [decisions.md](decisions.md) | 已确认的决定 `C1–C24`、`D1–D12` 的唯一正文 | 实现细节 |
 | [PLAN.md](PLAN.md) | 规格目录、`PLAN #x.y` 到规格的映射 | 设计正文 |
 | [spec/](PLAN.md) | 系统现在怎么运转：架构、领域边界、状态机、协议语义，每个领域一篇 | 决策理由、计划、历史、字段清单（以 `proto/`、`migrations/` 为准） |
 | [DEPLOY.md](DEPLOY.md)、[WORKFLOW.md](WORKFLOW.md)、[UPLOAD-PROTOCOL.md](UPLOAD-PROTOCOL.md)、[I18N.md](I18N.md) | 面向使用者的手册和契约 | 设计理由 |

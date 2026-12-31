@@ -375,7 +375,10 @@ func (e *ephemeralState) poweroff() {
 func (r *Runner) ephemeralSnapshot() (running, jobsHandled int, idleSince time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.running), r.jobsHandled, r.idleSince
+	if r.active != nil {
+		running = 1
+	}
+	return running, r.jobsHandled, r.idleSince
 }
 
 func (r *Runner) authenticateOnStart(ctx, loopCtx context.Context, ep *ephemeralState) (exited bool, err error) {
@@ -453,10 +456,10 @@ func (r *Runner) finishRun(ctx context.Context, ep *ephemeralState, cancelJobs c
 
 func (r *Runner) waitRunning(wg *sync.WaitGroup) {
 	r.mu.Lock()
-	n := len(r.running)
+	busy := r.active != nil
 	r.mu.Unlock()
-	if n > 0 {
-		r.log.Info("等待正在执行的任务结束", "jobs", n)
+	if busy {
+		r.log.Info("等待正在执行的任务结束", "jobs", 1)
 	}
 	wg.Wait()
 }

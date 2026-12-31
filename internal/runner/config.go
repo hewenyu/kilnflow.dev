@@ -50,7 +50,6 @@ const dockerDisabled = "-"
 
 // 配置的默认值。
 const (
-	defaultMaxJobs       = 4
 	defaultReserveCPU    = 2
 	defaultReserveMemory = "4Gi"
 	// defaultReserveMemoryBytes 与 defaultReserveMemory 相同，用于 ReserveMemory 无法解析时。
@@ -64,8 +63,6 @@ const (
 // Config 是 ~/kiln/config.toml。
 type Config struct {
 	runnerkit.Common
-	// MaxJobs 是同时执行的 job 数上限，默认 4。
-	MaxJobs int `toml:"max_jobs"`
 	// ReserveCPU / ReserveMemory 为宿主机保留的资源（PLAN #8.6），默认 2 核、4Gi。
 	ReserveCPU    float64 `toml:"reserve_cpu"`
 	ReserveMemory string  `toml:"reserve_memory"`
@@ -154,9 +151,6 @@ func LoadConfig(dir string) (*Config, error) {
 		if st, err := os.Stat(cacheDir); err == nil && !st.IsDir() {
 			return nil, fmt.Errorf("读取 %s：cache_dir %s 不是目录", p, cacheDir)
 		}
-	}
-	if c.MaxJobs <= 0 {
-		c.MaxJobs = defaultMaxJobs
 	}
 	// 显式写 reserve_cpu = 0 表示不预留（小机器上把全部资源交给 job）
 	if c.ReserveCPU < 0 || (c.ReserveCPU == 0 && !md.IsDefined("reserve_cpu")) {
