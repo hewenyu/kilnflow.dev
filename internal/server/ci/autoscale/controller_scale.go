@@ -60,17 +60,11 @@ func (p *reconcilePass) scaleUp(ctx context.Context) error {
 		return err
 	}
 	planOut := Plan(planIn)
-	if len(planOut.Actions) > 0 || planOut.UncoveredJobs > 0 || planOut.SerialReuseCount > 0 {
+	if len(planOut.Actions) > 0 || planOut.UncoveredJobs > 0 {
 		p.c.log.Info("弹性扩容规划完成",
-			"policy", planIn.Policy,
 			"pending_jobs", len(planIn.PendingJobs),
 			"actions", len(planOut.Actions),
-			"parallel_launches", planOut.ParallelLaunchCount,
-			"serial_reuses", planOut.SerialReuseCount,
 			"uncovered_jobs", planOut.UncoveredJobs,
-			"incremental_cost_usd", planOut.TotalIncrementalCostUSD,
-			"saved_seconds", planOut.TotalSavedSeconds,
-			"estimated_makespan_sec", planOut.EstimatedMakespanSeconds,
 		)
 	}
 	if len(planOut.Actions) == 0 {
@@ -87,10 +81,6 @@ func (p *reconcilePass) scaleUp(ctx context.Context) error {
 			"template_id", act.TemplateID,
 			"count", act.Count,
 			"trigger_reason", act.TriggerReason,
-			"decision_kind", act.DecisionKind,
-			"decision_reason", act.DecisionReason,
-			"incremental_cost_usd", act.IncrementalCostUSD,
-			"saved_seconds", act.SavedSeconds,
 			"job_ids", act.JobIDs,
 		)
 		if err := p.executeScaleAction(ctx, cfgMaps, act, jobRepoByID); err != nil {

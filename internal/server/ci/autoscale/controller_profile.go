@@ -78,56 +78,16 @@ func (d durationEstimates) specMapForJob(k jobDurationKey, specs []string) map[s
 	return out
 }
 
-type runningJobRef struct {
-	runnerID    int64
-	runID       int64
-	key         jobDurationKey
-	machineSpec string
-	startedAt   time.Time
-}
-
-func collectDurationKeys(pendingKeys map[int64]jobDurationKey, runningRefs []runningJobRef) []jobDurationKey {
-	seen := make(map[jobDurationKey]struct{}, len(pendingKeys)+len(runningRefs))
-	out := make([]jobDurationKey, 0, len(pendingKeys)+len(runningRefs))
+func collectPendingDurationKeys(pendingKeys map[int64]jobDurationKey) []jobDurationKey {
+	seen := make(map[jobDurationKey]struct{}, len(pendingKeys))
+	out := make([]jobDurationKey, 0, len(pendingKeys))
 	for _, k := range pendingKeys {
 		if _, ok := seen[k]; !ok {
 			seen[k] = struct{}{}
 			out = append(out, k)
 		}
 	}
-	for _, r := range runningRefs {
-		if _, ok := seen[r.key]; !ok {
-			seen[r.key] = struct{}{}
-			out = append(out, r.key)
-		}
-	}
 	return out
-}
-
-func loadRunningJobRefs(ctx context.Context, q store.Querier) ([]runningJobRef, error) {
-	rows, err := q.Query(ctx, `SELECT a.runner_id, j.run_id, r.repo_id, r.workflow, j.job_name, j.platform,
-		coalesce(nullif(btrim(a.machine_type), ''), nullif(btrim(t.provider_config->>'machine_type'), ''), nullif(btrim(t.name), ''), ''),
-		a.started_at
-		FROM jobs j
-		JOIN runs r ON r.id=j.run_id
-		JOIN attempts a ON a.id=j.current_attempt_id
-		LEFT JOIN ci_runners c ON c.runner_id=a.runner_id
-		LEFT JOIN cloud_instances ci ON ci.id=c.cloud_instance_id
-		LEFT JOIN cloud_templates t ON t.id=ci.template_id
-		WHERE j.state='running' AND a.runner_id IS NOT NULL`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var refs []runningJobRef
-	for rows.Next() {
-		var r runningJobRef
-		if err := rows.Scan(&r.runnerID, &r.runID, &r.key.repoID, &r.key.workflow, &r.key.jobName, &r.key.platform, &r.machineSpec, &r.startedAt); err != nil {
-			return nil, err
-		}
-		refs = append(refs, r)
-	}
-	return refs, rows.Err()
 }
 
 const (

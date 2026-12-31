@@ -82,8 +82,7 @@
       "Memory": "7.7 GiB",
       "Executor": "oci"
      }
-    ],
-    "MaxJobs": 4
+    ]
    },
    "CacheBytes": 3412000000,
    "CacheReportedAt": "2026-11-05T04:41:10-08:00",

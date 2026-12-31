@@ -62,7 +62,6 @@ function RowWorkload({ runner: r }: { runner: RunnerView }) {
           </a>
         )}
         {extra > 0 && <span>{t('runnersPage.moreJobs', { count: extra })}</span>}
-        {r.Capacity && <span className="num">{t('runnersPage.jobsRatio', { running: r.Jobs.length, max: r.Capacity.MaxJobs })}</span>}
       </span>
     )
   }

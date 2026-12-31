@@ -202,7 +202,7 @@ func TestStoreFinalizeTerminatedInstanceIncompatibleDisk(t *testing.T) {
 	}
 	if _, err := s.UpdateTemplateGuarded(ctx, tpl.ID, TemplateInput{
 		ProviderID: p.ID, Name: tpl.Name, Platforms: tpl.Platforms, Executors: tpl.Executors,
-		CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes, MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
+		CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
 		CacheDiskEnabled: true, CacheDiskSizeGB: 200,
 	}, false); err != nil {
 		t.Fatal(err)
@@ -413,7 +413,7 @@ func TestStoreCacheDiskCrossProviderIsolationAndUpdateTemplateGuarded(t *testing
 	tplInput := func(provID int64) TemplateInput {
 		return TemplateInput{
 			ProviderID: provID, Name: tpl.Name, Platforms: tpl.Platforms, Executors: tpl.Executors,
-			CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes, MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
+			CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
 			CacheDiskEnabled: true, CacheDiskSizeGB: 100,
 		}
 	}

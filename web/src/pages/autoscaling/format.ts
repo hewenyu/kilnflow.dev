@@ -13,16 +13,6 @@ export function scaleModeLabel(mode: string, t: TFn): string {
   return isMsgKey(key) ? t(key) : mode
 }
 
-export function scalePolicyLabel(policy: string, t: TFn): string {
-  const key = `scalePolicy.${policy}`
-  return isMsgKey(key) ? t(key) : policy
-}
-
-export function scalePolicyDesc(policy: string, t: TFn): string {
-  const key = `scalePolicyDesc.${policy}`
-  return isMsgKey(key) ? t(key) : ''
-}
-
 export function networkTierOptionLabel(tier: string, t: TFn): string {
   return tier === 'PREMIUM' ? t('autoscaling.networkTierPremium') : t('autoscaling.networkTierStandard')
 }

@@ -80,7 +80,7 @@ func loadReplayProviders(ctx context.Context, conn store.Querier) ([]ProviderSna
 
 func loadReplayTemplates(ctx context.Context, conn store.Querier, now time.Time) ([]TemplateSnapshot, error) {
 	rows, err := conn.Query(ctx, `SELECT id, provider_id, name, pool, scale_mode, platforms, executors,
-		cpu, memory_bytes, max_jobs, nominal_capacity, spot, hourly_cost_usd,
+		cpu, memory_bytes, spot, hourly_cost_usd,
 		os_license_per_vcpu_hourly_usd, disk_gb_monthly_usd, ephemeral_ip_hourly_usd,
 		min_billing_seconds, priority, max_instances, queue_grace_seconds,
 		fast_idle_timeout_seconds, cache_disk_enabled, cache_disk_size_gb, provider_config
@@ -101,7 +101,7 @@ func loadReplayTemplates(ctx context.Context, conn store.Querier, now time.Time)
 		)
 		if err := rows.Scan(
 			&t.ID, &t.ProviderID, &t.Name, &t.Pool, &t.ScaleMode, &t.Platforms, &t.Executors,
-			&t.CPU, &t.MemoryBytes, &t.MaxJobs, &t.NominalCapacity, &t.Spot, &t.HourlyCostUSD,
+			&t.CPU, &t.MemoryBytes, &t.Spot, &t.HourlyCostUSD,
 			&t.OSLicensePerVCPUHourlyUSD, &t.DiskGBMonthlyUSD, &t.EphemeralIPHourlyUSD,
 			&t.MinBillingSeconds, &t.Priority, &t.MaxInstances, &graceSec,
 			&fastIdleSec, &t.CacheDiskEnabled, &t.CacheDiskSizeGB, &providerCfg,
@@ -186,7 +186,6 @@ func loadReplayPermanentRunners(ctx context.Context, conn store.Querier) ([]Runn
 		}
 		snap.Online = true
 		snap.Ephemeral = false
-		snap.Used = map[string]store.Resources{}
 		if len(capRaw) > 0 {
 			var rc store.RunnerCapacity
 			if json.Unmarshal(capRaw, &rc) == nil {

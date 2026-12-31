@@ -316,10 +316,10 @@ func (a *app) runnerGet(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.stdout, "归档时间：%s\n", formatUnixShort(r.ArchivedAt))
 	}
 	if c := r.Capacity; c != nil {
-		fmt.Fprintf(a.stdout, "容量：机器 %s，可分配 %s，已分配 %s，max_jobs=%d\n",
-			resources(c.Machine), resources(c.Allocatable), resources(c.Allocated), c.MaxJobs)
+		fmt.Fprintf(a.stdout, "容量：机器 %s，可分配 %s，已分配 %s\n",
+			resources(c.Machine), resources(c.Allocatable), resources(c.Allocated))
 		if c.Nominal != nil {
-			fmt.Fprintf(a.stdout, "标称套餐：%s（仅非严格独占任务按标称匹配）\n", resources(c.Nominal))
+			fmt.Fprintf(a.stdout, "标称套餐：%s（仅非严格任务按标称匹配）\n", resources(c.Nominal))
 		}
 	}
 	if len(r.HostFingerprint) > 0 {

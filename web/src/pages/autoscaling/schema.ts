@@ -32,8 +32,6 @@ export const templateViewSchema = z.object({
   CPU: z.number(),
   MemoryGiB: z.number(),
   SchedulableMemoryGiB: z.number().optional(),
-  MaxJobs: z.number(),
-  NominalCapacity: z.boolean().optional().default(false),
   Spot: z.boolean(),
   HourlyCostUSD: z.number(),
   OSLicensePerVCPUHourlyUSD: z.number().optional().default(0),
@@ -142,7 +140,6 @@ export const autoscalingSchema = z.object({
   Section: z.string().optional().default('autoscaling'),
   Configured: z.boolean(),
   GlobalEnabled: z.boolean(),
-  Policy: z.string().optional().default('balanced'),
   SupportedKinds: list(z.string()),
   Providers: list(providerViewSchema),
   Templates: list(templateViewSchema),
@@ -155,7 +152,6 @@ export const autoscalingSchema = z.object({
 export type AutoscalingData = z.infer<typeof autoscalingSchema>
 
 export const scaleModes = ['off', 'missing_only', 'auto'] as const
-export const scalePolicies = ['frugal', 'balanced', 'fast'] as const
 export const networkTiers = ['STANDARD', 'PREMIUM'] as const
 export const cooldownTickMs = 30_000
 
@@ -192,7 +188,6 @@ const templateHeuristicKeys = [
   'executors',
   'cpu',
   'memory_gib',
-  'nominal_capacity',
   'cache_disk_enabled',
   'cache_disk_size_gb',
   'cache_disk_type',
@@ -228,8 +223,8 @@ export function hasAnyFieldError(form: FormState, fields: readonly string[]): bo
   return fields.some((f) => fieldError(form, f) !== undefined)
 }
 
-export function estimatedSchedulableMemoryGiB(memGiB: number, nominal: boolean, maxJobs: number): number {
-  if (!nominal || maxJobs !== 1 || !Number.isFinite(memGiB) || memGiB <= 0) return memGiB
+export function estimatedSchedulableMemoryGiB(memGiB: number): number {
+  if (!Number.isFinite(memGiB) || memGiB <= 0) return memGiB
   const bytesPerGiB = 1024 ** 3
   const memBytes = Math.round(memGiB * bytesPerGiB)
   const deduct = Math.min(512 * 1024 ** 2, Math.floor(memBytes / 16))

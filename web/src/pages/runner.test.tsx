@@ -46,7 +46,7 @@ describe('Runner 详情页控制闭环与 3 层布局', () => {
 
     // 4 格 KPI
     const kpi = within(screen.getByRole('region', { name: 'Runner 核心指标' }))
-    expect(kpi.getByText('2 / 4')).toBeInTheDocument()
+    expect(kpi.getByText('2')).toBeInTheDocument()
     expect(kpi.getByText('2 / 8 核')).toBeInTheDocument()
     expect(kpi.getByRole('link', { name: /本地缓存/ })).toHaveAttribute('href', '/runners/cache/mini-01')
 

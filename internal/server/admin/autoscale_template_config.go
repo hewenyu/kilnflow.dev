@@ -53,12 +53,6 @@ func validateTemplateFields(in autoscale.TemplateInput) error {
 	if err := validateTemplatePricingFields(in); err != nil {
 		return err
 	}
-	if in.MaxJobs < 1 {
-		return invalid(errors.New("max_jobs 必须是不少于 1 的整数"))
-	}
-	if in.NominalCapacity && in.MaxJobs != 1 {
-		return invalid(errors.New("仅独占模板（max_jobs = 1）支持按标称套餐匹配容量"))
-	}
 	if in.MaxInstances < 0 {
 		return invalid(errors.New("max_instances 必须是不少于 0 的整数"))
 	}
@@ -188,12 +182,6 @@ func applyTemplateInputPatch(in *autoscale.TemplateInput, p UpdateCloudTemplateP
 	}
 	if p.MemoryBytes != nil {
 		in.MemoryBytes = *p.MemoryBytes
-	}
-	if p.MaxJobs != nil {
-		in.MaxJobs = *p.MaxJobs
-	}
-	if p.NominalCapacity != nil {
-		in.NominalCapacity = *p.NominalCapacity
 	}
 	if p.Spot != nil {
 		in.Spot = *p.Spot

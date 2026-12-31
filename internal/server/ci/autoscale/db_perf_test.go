@@ -204,7 +204,7 @@ func TestQueryTemplateBootMedians_LateralIndexAndLatest20(t *testing.T) {
 	tplB, err := s.CreateTemplate(ctx, TemplateInput{
 		ProviderID: p.ID, Name: "tpl-no-boot", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
-		CPU: 2, MemoryBytes: 4 * testGiB, MaxJobs: 1, MaxInstances: 2,
+		CPU: 2, MemoryBytes: 4 * testGiB, MaxInstances: 2,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
 	})
 	if err != nil {
@@ -622,7 +622,7 @@ func TestController_ReconcilePassDeduplicatesQueries(t *testing.T) {
 	tpl, err := s.CreateTemplate(ctx, TemplateInput{
 		ProviderID: prov.ID, Name: "linux-dedupe", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, Spot: true, MaxInstances: 4,
+		CPU: 4, MemoryBytes: 8 * testGiB, Spot: true, MaxInstances: 4,
 		QueueGraceSeconds: 300, FastIdleTimeoutSeconds: 0,
 		CacheDiskEnabled: true, CacheDiskSizeGB: 50,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"],"disk_type":"pd-balanced"}`),
@@ -729,7 +729,7 @@ func TestController_ReconcilePassDeduplicatesQueries(t *testing.T) {
 	if _, err := s.UpdateTemplateGuarded(ctx, tpl.ID, TemplateInput{
 		ProviderID: prov.ID, Name: tpl.Name, ScaleMode: ScaleModeAuto,
 		Platforms: tpl.Platforms, Executors: tpl.Executors,
-		CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes, MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
+		CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
 		QueueGraceSeconds: tpl.QueueGraceSeconds, CacheDiskEnabled: false,
 		ProviderConfig: tpl.ProviderConfig,
 	}, false); err != nil {
@@ -745,4 +745,83 @@ func TestController_ReconcilePassDeduplicatesQueries(t *testing.T) {
 	if disk.State != CacheDiskDeleted {
 		t.Fatalf("策略标记 deleting 后应在同一 pass 内被 reclaimDisks 删除，实际状态 %s last_error=%q", disk.State, disk.LastError)
 	}
+}
+
+func TestQueryJobsHasDownstream_IndexAndCurrentRerun(t *testing.T) {
+	t.Parallel()
+	_, db := newTestStore(t)
+	ctx := t.Context()
+
+	const repoID = int64(8501)
+	if _, err := db.Exec(ctx, `INSERT INTO repos (id, installation_id, owner_id, owner, name, clone_url)
+		VALUES ($1, 1, 1, 'acme', 'downstream-perf', 'https://example.invalid/acme/downstream-perf.git')`, repoID); err != nil {
+		t.Fatal(err)
+	}
+	// 写入噪音 runs 与 jobs，确保规划器命中 jobs_run_id_rerun_job_key_key 索引。
+	if _, err := db.Exec(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state)
+		SELECT $1, 'noise.yml', 'push', 'refs/heads/main', 'sha', 'webhook', 'ds-noise-' || g, 'succeeded'
+		FROM generate_series(1, 300) g`, repoID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO jobs (kind, run_id, rerun, job_key, job_name, display_name, spec, platform, executor_kind, state)
+		SELECT 'normal', id, 0, 'n', 'n', 'n', '{}', 'linux/amd64', 'oci', 'succeeded'
+		FROM runs WHERE repo_id=$1 AND workflow='noise.yml'`, repoID); err != nil {
+		t.Fatal(err)
+	}
+
+	// activeRun 当前 rerun=1：
+	// - pCurrent 被当前 rerun=1 的 waiting 任务依赖 → true
+	// - pOldRerun 仅被旧 rerun=0 的 waiting 任务依赖 → false
+	// - pNonWaiting 仅被当前 rerun=1 的 pending/running 任务依赖 → false
+	var activeRunID, doneRunID int64
+	if err := db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state, current_rerun)
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'sha-a', 'webhook', 'ds-active', 'active', 1) RETURNING id`, repoID).Scan(&activeRunID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `INSERT INTO runs (repo_id, workflow, event, ref, sha, source, dedupe_key, state, current_rerun)
+		VALUES ($1, 'ci.yml', 'push', 'refs/heads/main', 'sha-d', 'webhook', 'ds-done', 'succeeded', 0) RETURNING id`, repoID).Scan(&doneRunID); err != nil {
+		t.Fatal(err)
+	}
+
+	mustInsertJob := func(runID int64, rerun int, key, state string, needs []int64) int64 {
+		t.Helper()
+		var id int64
+		if err := db.QueryRow(ctx, `INSERT INTO jobs (kind, run_id, rerun, job_key, job_name, display_name, spec, platform, executor_kind, state, needs)
+			VALUES ('normal', $1, $2, $3, $3, $3, '{}', 'linux/amd64', 'oci', $4, $5) RETURNING id`,
+			runID, rerun, key, state, needs).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	pCurrent := mustInsertJob(activeRunID, 1, "web", "pending", []int64{})
+	pOldRerun := mustInsertJob(activeRunID, 1, "lint", "pending", []int64{})
+	pNonWaiting := mustInsertJob(activeRunID, 1, "fmt", "pending", []int64{})
+	pDoneRun := mustInsertJob(doneRunID, 0, "done-up", "pending", []int64{})
+
+	_ = mustInsertJob(activeRunID, 1, "build", "waiting", []int64{pCurrent})
+	_ = mustInsertJob(activeRunID, 0, "old-downstream", "waiting", []int64{pOldRerun})
+	_ = mustInsertJob(activeRunID, 1, "already-ready", "pending", []int64{pNonWaiting})
+	_ = mustInsertJob(doneRunID, 0, "done-down", "waiting", []int64{pDoneRun})
+
+	got, err := queryJobsHasDownstream(ctx, db, []int64{activeRunID, doneRunID}, []int64{pCurrent, pOldRerun, pNonWaiting, pDoneRun})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got[pCurrent] {
+		t.Fatalf("当前 rerun 的 waiting 下游依赖应命中 pCurrent=%d：%+v", pCurrent, got)
+	}
+	if got[pOldRerun] || got[pNonWaiting] || got[pDoneRun] {
+		t.Fatalf("旧 rerun / 非 waiting / 非 active run 不应命中：%+v", got)
+	}
+
+	// 空切片短路不触发数据库异常。
+	emptyGot, err := queryJobsHasDownstream(ctx, db, nil, nil)
+	if err != nil || len(emptyGot) != 0 {
+		t.Fatalf("空切片应短路返回空集：got=%+v err=%v", emptyGot, err)
+	}
+
+	plan := explainPlan(t, db, []string{"runs", "jobs"}, queryJobsHasDownstreamSQL,
+		[]int64{activeRunID, doneRunID}, []int64{pCurrent, pOldRerun, pNonWaiting, pDoneRun})
+	assertPlanContains(t, "HasDownstream", plan, "jobs_run_id_rerun_job_key_key")
 }

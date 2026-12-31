@@ -31,8 +31,6 @@ type CloudTemplateDetail struct {
 	Executors                 []string
 	CPU                       float64
 	MemoryBytes               int64
-	MaxJobs                   int
-	NominalCapacity           bool
 	Spot                      bool
 	HourlyCostUSD             float64
 	OSLicensePerVCPUHourlyUSD float64
@@ -76,8 +74,6 @@ type CreateCloudTemplateParams struct {
 	Executors                 []string
 	CPU                       float64
 	MemoryBytes               int64
-	MaxJobs                   *int
-	NominalCapacity           bool
 	Spot                      *bool
 	HourlyCostUSD             float64
 	OSLicensePerVCPUHourlyUSD float64
@@ -119,8 +115,6 @@ type UpdateCloudTemplateParams struct {
 	SetExecutors              bool
 	CPU                       *float64
 	MemoryBytes               *int64
-	MaxJobs                   *int
-	NominalCapacity           *bool
 	Spot                      *bool
 	HourlyCostUSD             *float64
 	OSLicensePerVCPUHourlyUSD *float64
@@ -184,8 +178,6 @@ func toCloudTemplateDetail(tpl autoscale.CloudTemplate, prov autoscale.CloudProv
 		Executors:                 executors,
 		CPU:                       tpl.CPU,
 		MemoryBytes:               tpl.MemoryBytes,
-		MaxJobs:                   tpl.MaxJobs,
-		NominalCapacity:           tpl.NominalCapacity,
 		Spot:                      tpl.Spot,
 		HourlyCostUSD:             tpl.HourlyCostUSD,
 		OSLicensePerVCPUHourlyUSD: tpl.OSLicensePerVCPUHourlyUSD,
@@ -337,10 +329,6 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 	if mode == "" {
 		mode = autoscale.ScaleModeAuto
 	}
-	maxJobs := DefaultTemplateMaxJobs
-	if params.MaxJobs != nil {
-		maxJobs = *params.MaxJobs
-	}
 	spot := true
 	if params.Spot != nil {
 		spot = *params.Spot
@@ -410,8 +398,6 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 		Executors:                 cleanStringList(params.Executors),
 		CPU:                       params.CPU,
 		MemoryBytes:               params.MemoryBytes,
-		MaxJobs:                   maxJobs,
-		NominalCapacity:           params.NominalCapacity,
 		Spot:                      spot,
 		HourlyCostUSD:             params.HourlyCostUSD,
 		OSLicensePerVCPUHourlyUSD: params.OSLicensePerVCPUHourlyUSD,
@@ -459,7 +445,6 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 		}
 		if aerr := store.Audit(ctx, tx, actor, "autoscaling.template.create", map[string]any{
 			"id": created.ID, "name": created.Name, "provider_id": created.ProviderID, "scale_mode": string(created.ScaleMode),
-			"nominal_capacity":   created.NominalCapacity,
 			"cache_disk_enabled": created.CacheDiskEnabled, "cache_disk_size_gb": created.CacheDiskSizeGB,
 			"fast_idle_timeout_seconds": created.FastIdleTimeoutSeconds, "network_tier": networkTier,
 		}); aerr != nil {
@@ -515,8 +500,6 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 		Executors:                 slices.Clone(existing.Executors),
 		CPU:                       existing.CPU,
 		MemoryBytes:               existing.MemoryBytes,
-		MaxJobs:                   existing.MaxJobs,
-		NominalCapacity:           existing.NominalCapacity,
 		Spot:                      existing.Spot,
 		HourlyCostUSD:             existing.HourlyCostUSD,
 		OSLicensePerVCPUHourlyUSD: existing.OSLicensePerVCPUHourlyUSD,
@@ -560,7 +543,6 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 		}
 		if aerr := store.Audit(ctx, tx, actor, "autoscaling.template.update", map[string]any{
 			"id": updated.ID, "name": updated.Name, "provider_id": updated.ProviderID, "scale_mode": string(updated.ScaleMode),
-			"nominal_capacity":   updated.NominalCapacity,
 			"cache_disk_enabled": updated.CacheDiskEnabled, "cache_disk_size_gb": updated.CacheDiskSizeGB,
 			"fast_idle_timeout_seconds": updated.FastIdleTimeoutSeconds, "network_tier": tplCfg.EffectiveNetworkTier(),
 		}); aerr != nil {

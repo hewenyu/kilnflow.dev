@@ -63,10 +63,10 @@ func TestPageRunners_CapacityAndCache(t *testing.T) {
 		Machine: resourcesView{"4", "24.0 GiB"}, Reserved: resourcesView{"0", "2.0 GiB"}, Allocatable: resourcesView{"4", "22.0 GiB"},
 		Allocated: resourcesView{"1.5", "1.0 GiB"},
 		// oci 的上限都是 0（不限制），不列出
-		Limits: []limitView{{Executor: "host", resourcesView: resourcesView{"2", "6.0 GiB"}}}, MaxJobs: 2,
+		Limits: []limitView{{Executor: "host", resourcesView: resourcesView{"2", "6.0 GiB"}}},
 	}
 	if c := arm.Capacity; c == nil || c.Machine != want.Machine || c.Reserved != want.Reserved || c.Allocatable != want.Allocatable ||
-		c.Allocated != want.Allocated || !slices.Equal(c.Limits, want.Limits) || c.MaxJobs != want.MaxJobs {
+		c.Allocated != want.Allocated || !slices.Equal(c.Limits, want.Limits) {
 		t.Errorf("arm 的容量 = %+v，应为 %+v", c, want)
 	}
 	if arm.CacheBytes != 142 || arm.CacheReportedAt == nil {

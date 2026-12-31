@@ -25,7 +25,7 @@ afterEach(() => {
 })
 
 describe('弹性云算力 · 概览、多云范围与状态持久化', () => {
-  it('默认进入概览页，展示全局控制条、三档策略、4 格核心 KPI、快捷实例与多云概览', async () => {
+  it('默认进入概览页，展示全局控制条、4 格核心 KPI、快捷实例与多云概览', async () => {
     renderPage(makeAutoscalingPage(), '/settings/autoscaling')
     expect(screen.getByRole('heading', { level: 1, name: '弹性云算力' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: /概览/ })).toHaveAttribute('aria-selected', 'true')
@@ -60,20 +60,12 @@ describe('弹性云算力 · 概览、多云范围与状态持久化', () => {
     expect(screen.getByRole('button', { name: '关闭全局扩容' })).toBeEnabled()
   })
 
-  it('三档扩容策略支持省钱/均衡/极速切换，中英文切换无残留中文', async () => {
-    const { container } = renderPage(makeAutoscalingPage({ Policy: 'balanced' }), '/settings/autoscaling')
-    const group = screen.getByRole('group', { name: '切换全局弹性扩容策略' })
-    expect(within(group).getByRole('button', { name: '均衡 (balanced)' })).toHaveAttribute('aria-pressed', 'true')
-    expect(within(group).getByRole('button', { name: '省钱 (frugal)' })).toHaveAttribute('aria-pressed', 'false')
-
-    await userEvent.click(within(group).getByRole('button', { name: '省钱 (frugal)' }))
-    await waitFor(() => expect(posts).toHaveLength(1))
-    expect(posts[0]?.url).toBe('/settings/autoscaling/policy')
-    expect(new URLSearchParams(posts[0]?.body).get('policy')).toBe('frugal')
+  it('中英文切换无残留中文且不再渲染三档扩容策略区', async () => {
+    const { container } = renderPage(makeAutoscalingPage(), '/settings/autoscaling')
+    expect(screen.queryByRole('group', { name: '切换全局弹性扩容策略' })).not.toBeInTheDocument()
 
     await switchLocale('English')
-    const enGroup = screen.getByRole('group', { name: 'Switch global autoscaling policy' })
-    expect(within(enGroup).getByRole('button', { name: 'Balanced (balanced)' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('group', { name: 'Switch global autoscaling policy' })).not.toBeInTheDocument()
     expect(chineseLeft(container)).toEqual([])
   })
 

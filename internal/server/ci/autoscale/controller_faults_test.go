@@ -34,7 +34,6 @@ func TestController_MultiZoneStockoutFallbackAndCooldown(t *testing.T) {
 		Executors:      []string{"oci"},
 		CPU:            4,
 		MemoryBytes:    8 * testGiB,
-		MaxJobs:        1,
 		Spot:           true,
 		HourlyCostUSD:  0.20,
 		MaxInstances:   4,
@@ -105,7 +104,6 @@ func TestController_OrphanReconciliationAndGrace(t *testing.T) {
 		Executors:      []string{"oci"},
 		CPU:            4,
 		MemoryBytes:    8 * testGiB,
-		MaxJobs:        1,
 		MaxInstances:   4,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
 	})
@@ -250,7 +248,7 @@ func TestController_SingleConnectionPool(t *testing.T) {
 	tpl, err := singleStore.CreateTemplate(ctx, TemplateInput{
 		ProviderID: prov.ID, Name: "linux-single", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, Spot: true, MaxInstances: 3,
+		CPU: 4, MemoryBytes: 8 * testGiB, Spot: true, MaxInstances: 3,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
 	})
 	if err != nil {
@@ -307,7 +305,6 @@ func TestController_ConsecutiveFailureBackoffAndTransientAdoption(t *testing.T) 
 		Executors:      []string{"oci"},
 		CPU:            4,
 		MemoryBytes:    8 * testGiB,
-		MaxJobs:        1,
 		Spot:           true,
 		MaxInstances:   4,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
@@ -411,7 +408,6 @@ func TestController_TransientLostResponseAdoptsExistingRemote(t *testing.T) {
 		Executors:      []string{"oci"},
 		CPU:            4,
 		MemoryBytes:    8 * testGiB,
-		MaxJobs:        1,
 		Spot:           true,
 		MaxInstances:   3,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
@@ -528,7 +524,7 @@ func TestController_MultiInstanceScaleActionNotHurtByCooldown(t *testing.T) {
 	tpl := h.addTemplate(TemplateInput{
 		ProviderID: prov.ID, Name: "linux-multi", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, Spot: true, MaxInstances: 5,
+		CPU: 4, MemoryBytes: 8 * testGiB, Spot: true, MaxInstances: 5,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
 	})
 	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
@@ -564,7 +560,7 @@ func TestController_ReconcilePassCacheInvalidatedOnProviderRevisionChange(t *tes
 	tpl := h.addTemplate(TemplateInput{
 		ProviderID: prov.ID, Name: "linux-pass-cache", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, Spot: true, MaxInstances: 5,
+		CPU: 4, MemoryBytes: 8 * testGiB, Spot: true, MaxInstances: 5,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
 	})
 

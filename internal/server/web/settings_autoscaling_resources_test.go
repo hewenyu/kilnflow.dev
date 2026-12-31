@@ -27,7 +27,7 @@ func TestAutoscalingTemplatesInstancesAndUsage(t *testing.T) {
 	// 校验失败 -> 422（含数值与非负校验均应返回消息 ID 而非硬编码中文）
 	w := e.post(e.alice, autoscalingURL+"/templates", url.Values{
 		"provider_id": {provID}, "name": {"bad-tpl"}, "cpu": {"0"}, "memory_gib": {"-1"}, "scale_mode": {"bogus"},
-		"max_jobs": {"0"}, "hourly_cost_usd": {"-0.5"},
+		"hourly_cost_usd": {"-0.5"},
 	})
 	wantStatus(t, "无效模板参数", w, http.StatusUnprocessableEntity)
 	pf := pageData[autoscalingPage](t, w.Body.String()).Form
@@ -40,7 +40,6 @@ func TestAutoscalingTemplatesInstancesAndUsage(t *testing.T) {
 		"scale_mode":      msgAutoscalingErrScaleMode,
 		"platforms":       msgAutoscalingErrPlatformsReq,
 		"executors":       msgAutoscalingErrExecutorsReq,
-		"max_jobs":        msgAutoscalingErrIntMin,
 		"hourly_cost_usd": msgAutoscalingErrNonNeg,
 	} {
 		if pf.Errors[field].id != want {
@@ -52,7 +51,7 @@ func TestAutoscalingTemplatesInstancesAndUsage(t *testing.T) {
 	ch := e.hub.JobsChanged()
 	flash := wantRedirect(t, "创建模板", e.post(e.alice, autoscalingURL+"/templates", url.Values{
 		"provider_id": {provID}, "name": {"win-spot-8c"}, "pool": {"default"}, "scale_mode": {"missing_only"},
-		"platforms": {"windows/amd64"}, "executors": {"host"}, "cpu": {"8"}, "memory_gib": {"16"}, "max_jobs": {"2"},
+		"platforms": {"windows/amd64"}, "executors": {"host"}, "cpu": {"8"}, "memory_gib": {"16"},
 		"spot": {"true"}, "hourly_cost_usd": {"0.12"}, "priority": {"50"}, "max_instances": {"3"},
 		"queue_grace_seconds": {"45"}, "idle_timeout_seconds": {"600"}, "first_idle_timeout_seconds": {"300"},
 		"max_lifetime_seconds": {"14400"}, "machine_type": {"n2-standard-8"},
@@ -72,7 +71,7 @@ func TestAutoscalingTemplatesInstancesAndUsage(t *testing.T) {
 	tpl := p.Templates[0]
 	expect(t, "创建后的模板", tpl, tpl.Name == "win-spot-8c", tpl.ProviderName == "gcp-a", tpl.ScaleMode == "missing_only",
 		slices.Equal(tpl.Platforms, []string{"windows/amd64"}), slices.Equal(tpl.Executors, []string{"host"}),
-		tpl.CPU == 8, tpl.MemoryGiB == 16, tpl.MaxJobs == 2, tpl.Spot, tpl.HourlyCostUSD == 0.12, tpl.Priority == 50,
+		tpl.CPU == 8, tpl.MemoryGiB == 16, tpl.Spot, tpl.HourlyCostUSD == 0.12, tpl.Priority == 50,
 		tpl.MaxInstances == 3, tpl.QueueGraceSeconds == 45, tpl.IdleTimeoutSeconds == 600, tpl.FirstIdleTimeoutSeconds == 300,
 		tpl.MaxLifetimeSeconds == 14400, tpl.MachineType == "n2-standard-8", tpl.DiskSizeGB == 100, tpl.DiskType == "pd-ssd",
 		slices.Equal(tpl.Zones, []string{"asia-east1-a", "asia-east1-b"}), !tpl.ExternalIP,
@@ -90,7 +89,7 @@ func TestAutoscalingTemplatesInstancesAndUsage(t *testing.T) {
 	// 更新模板
 	flash = wantRedirect(t, "更新模板", e.post(e.alice, autoscalingURL+"/templates", url.Values{
 		"id": {tplID}, "provider_id": {provID}, "name": {"win-spot-8c"}, "pool": {"win"}, "scale_mode": {"auto"},
-		"platforms": {"windows/amd64"}, "executors": {"host"}, "cpu": {"8"}, "memory_gib": {"32"}, "max_jobs": {"1"},
+		"platforms": {"windows/amd64"}, "executors": {"host"}, "cpu": {"8"}, "memory_gib": {"32"},
 		"spot": {"false"}, "hourly_cost_usd": {"0.35"}, "priority": {"80"}, "max_instances": {"2"},
 		"machine_type": {"n2-standard-8"}, "image": {"projects/demo-proj/global/images/win-golden-v2"},
 		"zones": {"asia-east1-a"}, "external_ip": {"true"},
@@ -531,8 +530,6 @@ func TestSettingsAutoscalingNominalCapacity(t *testing.T) {
 			"executors":           {"oci,host"},
 			"cpu":                 {"4"},
 			"memory_gib":          {"8"},
-			"max_jobs":            {"1"},
-			"nominal_capacity":    {"true"},
 			"hourly_cost_usd":     {"0.08"},
 			"machine_type":        {"e2-custom-4-8192"},
 			"image":               {"projects/kiln/global/images/family/kiln-linux"},
@@ -543,15 +540,7 @@ func TestSettingsAutoscalingNominalCapacity(t *testing.T) {
 		return v
 	}
 
-	// max_jobs=2 时拒绝开启 nominal_capacity
-	w := e.post(e.alice, autoscalingURL+"/templates", baseForm("bad-nom-multi", url.Values{"max_jobs": {"2"}}))
-	wantStatus(t, "多任务模板开启标称匹配应被拒绝", w, http.StatusUnprocessableEntity)
-	pf := pageData[autoscalingPage](t, w.Body.String()).Form
-	if pf == nil || pf.Errors["nominal_capacity"].id != msgAutoscalingErrNominalExclusive {
-		t.Fatalf("期望 nominal_capacity 字段报错 msgAutoscalingErrNominalExclusive：%+v", pf)
-	}
-
-	// 独占模板正常创建并回读标称规格与规划可调度内存
+	// 模板默认启用标称套餐匹配并回读规划可调度内存与默认 0s 排队宽限
 	flash := wantRedirect(t, "创建标称套餐模板", e.post(e.alice, autoscalingURL+"/templates", baseForm("linux-4c8g-nom", nil)), autoscalingURL)
 	if got := parseFlash(flash); got.id != msgAutoscalingTemplateCreated {
 		t.Fatalf("创建提示 = %+v", got)
@@ -561,20 +550,7 @@ func TestSettingsAutoscalingNominalCapacity(t *testing.T) {
 		t.Fatalf("模板数量 = %d，期望 1", len(p.Templates))
 	}
 	tpl := p.Templates[0]
-	if !tpl.NominalCapacity || tpl.CPU != 4 || tpl.MemoryGiB != 8 || tpl.SchedulableMemoryGiB != 7.5 {
+	if tpl.CPU != 4 || tpl.MemoryGiB != 8 || tpl.SchedulableMemoryGiB != 7.5 || tpl.QueueGraceSeconds != 0 {
 		t.Fatalf("模板标称与规划可调度内存回读不符：%+v", tpl)
-	}
-
-	// 编辑关闭 nominal_capacity 后回读
-	flash = wantRedirect(t, "关闭标称套餐", e.post(e.alice, autoscalingURL+"/templates", baseForm("linux-4c8g-nom", url.Values{
-		"id":               {strconv.FormatInt(tpl.ID, 10)},
-		"nominal_capacity": {"false"},
-	})), autoscalingURL)
-	if got := parseFlash(flash); got.id != msgAutoscalingTemplateUpdated {
-		t.Fatalf("更新提示 = %+v", got)
-	}
-	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
-	if p.Templates[0].NominalCapacity || p.Templates[0].SchedulableMemoryGiB != 8 {
-		t.Fatalf("关闭标称后回读不符：%+v", p.Templates[0])
 	}
 }

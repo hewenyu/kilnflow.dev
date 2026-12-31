@@ -49,7 +49,6 @@ func linuxPerm(id int64, cpu float64, memGiB int64, maxJobs int) RunnerSnapshot 
 			Machine: store.Resources{CPU: cpu, Memory: memGiB * testGiB},
 			MaxJobs: maxJobs,
 		},
-		Used: map[string]store.Resources{},
 	}
 }
 
@@ -63,7 +62,7 @@ func gcpProvider(id int64, enabled bool, maxInst int) ProviderSnapshot {
 	}
 }
 
-func linuxTemplate(id, provID int64, name string, cpu float64, memGiB int64, maxJobs int, spot bool, cost float64) TemplateSnapshot {
+func linuxTemplate(id, provID int64, name string, cpu float64, memGiB int64, spot bool, cost float64) TemplateSnapshot {
 	return TemplateSnapshot{
 		ID:            id,
 		ProviderID:    provID,
@@ -74,7 +73,6 @@ func linuxTemplate(id, provID int64, name string, cpu float64, memGiB int64, max
 		Executors:     []string{"oci", "host"},
 		CPU:           cpu,
 		MemoryBytes:   memGiB * testGiB,
-		MaxJobs:       maxJobs,
 		Spot:          spot,
 		HourlyCostUSD: cost,
 		Priority:      100,
@@ -94,7 +92,6 @@ func winTemplate(id, provID int64, name string, spot bool, cost float64) Templat
 		Executors:     []string{"host", workflow.CapMSVC},
 		CPU:           4,
 		MemoryBytes:   16 * testGiB,
-		MaxJobs:       1,
 		Spot:          spot,
 		HourlyCostUSD: cost,
 		Priority:      100,
@@ -147,7 +144,6 @@ func TestPlanGapAndOverflow(t *testing.T) {
 	busyPerm := func() []RunnerSnapshot {
 		r := linuxPerm(1, 4, 8, 1)
 		r.Running = 1
-		r.Used["oci"] = store.Resources{CPU: 4, Memory: 8 * testGiB}
 		return []RunnerSnapshot{r}
 	}
 
@@ -173,7 +169,7 @@ func TestPlanGapAndOverflow(t *testing.T) {
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
 				Templates: func() []TemplateSnapshot {
-					tpl := linuxTemplate(10, 1, "linux-8c", 8, 16, 1, true, 0.20)
+					tpl := linuxTemplate(10, 1, "linux-8c", 8, 16, true, 0.20)
 					tpl.ScaleMode = ScaleModeMissingOnly
 					return []TemplateSnapshot{tpl}
 				}(),
@@ -207,7 +203,7 @@ func TestPlanGapAndOverflow(t *testing.T) {
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
 				Templates: func() []TemplateSnapshot {
-					tpl := linuxTemplate(10, 1, "linux-4c", 4, 8, 1, true, 0.10)
+					tpl := linuxTemplate(10, 1, "linux-4c", 4, 8, true, 0.10)
 					tpl.ScaleMode = ScaleModeMissingOnly
 					return []TemplateSnapshot{tpl}
 				}(),
@@ -231,7 +227,7 @@ func TestPlanGapAndOverflow(t *testing.T) {
 				GlobalEnabled: true,
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
-				Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "linux-4c", 4, 8, 1, true, 0.10)},
+				Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "linux-4c", 4, 8, true, 0.10)},
 				Runners:       busyPerm(),
 				PendingJobs: []PendingJob{
 					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now.Add(-30 * time.Second), Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
@@ -253,7 +249,7 @@ func TestPlanGapAndOverflow(t *testing.T) {
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
 				Templates: func() []TemplateSnapshot {
-					tpl := linuxTemplate(10, 1, "linux-8c", 8, 16, 2, true, 0.20)
+					tpl := linuxTemplate(10, 1, "linux-8c", 8, 16, true, 0.20)
 					tpl.ScaleMode = ScaleModeMissingOnly
 					return []TemplateSnapshot{tpl}
 				}(),
@@ -292,9 +288,9 @@ func TestPlanGapAndOverflow(t *testing.T) {
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
 				Templates: func() []TemplateSnapshot {
-					tOff := linuxTemplate(10, 1, "off-tpl", 4, 8, 1, true, 0.10)
+					tOff := linuxTemplate(10, 1, "off-tpl", 4, 8, true, 0.10)
 					tOff.ScaleMode = ScaleModeOff
-					tPool := linuxTemplate(11, 1, "gpu-tpl", 4, 8, 1, true, 0.10)
+					tPool := linuxTemplate(11, 1, "gpu-tpl", 4, 8, true, 0.10)
 					tPool.Pool = "gpu"
 					return []TemplateSnapshot{tOff, tPool}
 				}(),
@@ -314,24 +310,27 @@ func TestPlanGapAndOverflow(t *testing.T) {
 	})
 }
 
-func TestPlanBinPackingAndCostSelection(t *testing.T) {
+func TestPlanDirectParallelAndCostSelection(t *testing.T) {
 	t.Parallel()
 	now := testNow()
 
 	runPlanCases(t, []planCase{
 		{
-			name: "单机单任务按档位匹配最便宜模板（大任务选 8C16G，小任务选 2C4G）",
+			name: "5 个 2C4G 任务直给并行各开 1 台最便宜 2C4G（受模板上限 4 限制后第 5 个开 8C16G）",
 			in: PlanInput{
 				GlobalEnabled: true,
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 10)},
 				Templates: []TemplateSnapshot{
-					linuxTemplate(10, 1, "small-2c", 2, 4, 1, true, 0.06),
-					linuxTemplate(11, 1, "large-8c", 8, 16, 1, true, 0.20),
+					linuxTemplate(10, 1, "small-2c", 2, 4, true, 0.06),
+					linuxTemplate(11, 1, "large-8c", 8, 16, true, 0.20),
 				},
 				PendingJobs: []PendingJob{
-					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 8, 16)},
+					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
 					{ID: 2, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+					{ID: 3, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+					{ID: 4, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+					{ID: 5, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
 				},
 			},
 			check: func(t *testing.T, out PlanOutput) {
@@ -339,33 +338,32 @@ func TestPlanBinPackingAndCostSelection(t *testing.T) {
 				if len(out.Actions) != 2 {
 					t.Fatalf("期望 2 条扩容动作，实际 %+v", out.Actions)
 				}
-				if out.Actions[0].TemplateID != 11 || out.Actions[0].Count != 1 || !slices.Equal(out.Actions[0].JobIDs, []int64{1}) {
+				if out.Actions[0].TemplateID != 10 || out.Actions[0].Count != 4 || !slices.Equal(out.Actions[0].JobIDs, []int64{1, 2, 3, 4}) {
 					t.Fatalf("第一条动作 = %+v", out.Actions[0])
 				}
-				if out.Actions[1].TemplateID != 10 || out.Actions[1].Count != 1 || !slices.Equal(out.Actions[1].JobIDs, []int64{2}) {
+				if out.Actions[1].TemplateID != 11 || out.Actions[1].Count != 1 || !slices.Equal(out.Actions[1].JobIDs, []int64{5}) {
 					t.Fatalf("第二条动作 = %+v", out.Actions[1])
 				}
 			},
 		},
 		{
-			name: "在途 booting 实例吸收待执行任务避免重复拉起",
+			name: "在途 booting 实例 1 对 1 吸收 1 个任务，第 2 个任务直接开 1 台新机",
 			in: PlanInput{
 				GlobalEnabled: true,
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
-				Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "linux-4c", 4, 8, 1, true, 0.10)},
+				Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "linux-4c", 4, 8, true, 0.10)},
 				InFlightInstances: []InstanceSnapshot{
 					{ID: 900, ProviderID: 1, TemplateID: 10, State: InstanceBooting},
 				},
 				PendingJobs: []PendingJob{
 					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+					{ID: 2, RepoID: 100, RunID: 2, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
 				},
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				if len(out.Actions) != 0 {
-					t.Fatalf("在途 4C 实例已覆盖待执行任务，不应再扩容：%+v", out.Actions)
-				}
+				assertSingleAction(t, out, 10, 1, TriggerMissing, []int64{2})
 			},
 		},
 		{
@@ -375,8 +373,8 @@ func TestPlanBinPackingAndCostSelection(t *testing.T) {
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
 				Templates: []TemplateSnapshot{
-					linuxTemplate(11, 1, "huge-16c", 16, 32, 8, true, 0.50),
-					linuxTemplate(10, 1, "small-2c", 2, 4, 1, true, 0.05),
+					linuxTemplate(11, 1, "huge-16c", 16, 32, true, 0.50),
+					linuxTemplate(10, 1, "small-2c", 2, 4, true, 0.05),
 				},
 				PendingJobs: []PendingJob{
 					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
@@ -394,12 +392,12 @@ func TestPlanBinPackingAndCostSelection(t *testing.T) {
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
 				Templates: func() []TemplateSnapshot {
-					t1 := linuxTemplate(20, 1, "free-4c-16g", 4, 16, 1, true, 0)
-					t2 := linuxTemplate(21, 1, "free-4c-8g-p200", 4, 8, 1, true, 0)
+					t1 := linuxTemplate(20, 1, "free-4c-16g", 4, 16, true, 0)
+					t2 := linuxTemplate(21, 1, "free-4c-8g-p200", 4, 8, true, 0)
 					t2.Priority = 200
-					t3 := linuxTemplate(22, 1, "free-4c-8g-p50", 4, 8, 1, true, 0)
+					t3 := linuxTemplate(22, 1, "free-4c-8g-p50", 4, 8, true, 0)
 					t3.Priority = 50
-					t4 := linuxTemplate(23, 1, "free-8c-16g", 8, 16, 1, true, 0)
+					t4 := linuxTemplate(23, 1, "free-8c-16g", 8, 16, true, 0)
 					return []TemplateSnapshot{t1, t2, t3, t4}
 				}(),
 				PendingJobs: []PendingJob{
@@ -412,12 +410,12 @@ func TestPlanBinPackingAndCostSelection(t *testing.T) {
 			},
 		},
 		{
-			name: "单机单任务下每个任务单独占用一台实例，不合箱",
+			name: "所有任务均为单机单任务，host 与 oci 任务各占 1 台实例",
 			in: PlanInput{
 				GlobalEnabled: true,
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
-				Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "linux-8c", 8, 16, 1, true, 0.20)},
+				Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "linux-8c", 8, 16, true, 0.20)},
 				PendingJobs: []PendingJob{
 					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorHost, 2, 4)},
 					{ID: 2, RepoID: 100, RunID: 2, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},

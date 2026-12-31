@@ -32,9 +32,9 @@ func seedCloudInstanceToken(t *testing.T, h *harness, name string, spot bool, id
 	}
 	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_templates (
 		provider_id, name, pool, scale_mode, platforms, executors,
-		cpu, memory_bytes, max_jobs, spot, hourly_cost_usd, max_instances,
+		cpu, memory_bytes, spot, hourly_cost_usd, max_instances,
 		idle_timeout_seconds, first_idle_timeout_seconds, max_lifetime_seconds
-	) VALUES ($1,$2,'default','auto','{linux/arm64}','{oci}',4,8589934592,2,$3,0.2,3,$4,$5,$6) RETURNING id`,
+	) VALUES ($1,$2,'default','auto','{linux/arm64}','{oci}',4,8589934592,$3,0.2,3,$4,$5,$6) RETURNING id`,
 		provID, "tpl-"+name, spot, idleSec, firstIdleSec, maxLifeSec).Scan(&tplID); err != nil {
 		t.Fatal(err)
 	}

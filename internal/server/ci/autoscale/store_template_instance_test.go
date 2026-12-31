@@ -27,7 +27,7 @@ func TestStoreTemplateCRUDAndControls(t *testing.T) {
 	t1, err := s.CreateTemplate(ctx, TemplateInput{
 		ProviderID: p.ID, Name: "win-spot-4c", ScaleMode: ScaleModeMissingOnly,
 		Platforms: []string{"windows/amd64"}, Executors: []string{"host", "msvc"},
-		CPU: 4, MemoryBytes: 16 * testGiB, MaxJobs: 1, Spot: true, HourlyCostUSD: 0.14, Priority: 50, MaxInstances: 3,
+		CPU: 4, MemoryBytes: 16 * testGiB, Spot: true, HourlyCostUSD: 0.14, Priority: 50, MaxInstances: 3,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +39,7 @@ func TestStoreTemplateCRUDAndControls(t *testing.T) {
 	t2, err := s.CreateTemplate(ctx, TemplateInput{
 		ProviderID: p.ID, Name: "linux-auto-8c", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "buildkit"},
-		CPU: 8, MemoryBytes: 32 * testGiB, MaxJobs: 4, Spot: true, HourlyCostUSD: 0.22, Priority: 10, MaxInstances: 2,
+		CPU: 8, MemoryBytes: 32 * testGiB, Spot: true, HourlyCostUSD: 0.22, Priority: 10, MaxInstances: 2,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -71,9 +71,9 @@ func TestStoreTemplateCRUDAndControls(t *testing.T) {
 	upd, err := s.UpdateTemplateGuarded(ctx, t1.ID, TemplateInput{
 		ProviderID: p.ID, Name: "win-ondemand-4c", Pool: "win", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"windows/amd64"}, Executors: []string{"host", "msvc"},
-		CPU: 4, MemoryBytes: 16 * testGiB, MaxJobs: 2, Spot: false, HourlyCostUSD: 0.32, Priority: 20, MaxInstances: 4, QueueGraceSeconds: 30,
+		CPU: 4, MemoryBytes: 16 * testGiB, Spot: false, HourlyCostUSD: 0.32, Priority: 20, MaxInstances: 4, QueueGraceSeconds: 30,
 	}, false)
-	if err != nil || upd.Name != "win-ondemand-4c" || upd.Spot || upd.Pool != "win" || upd.MaxJobs != 2 {
+	if err != nil || upd.Name != "win-ondemand-4c" || upd.Spot || upd.Pool != "win" || upd.QueueGraceSeconds != 30 {
 		t.Fatalf("UpdateTemplateGuarded 异常：%+v err=%v", upd, err)
 	}
 
@@ -143,7 +143,7 @@ func TestStoreTemplateCacheDiskConfig(t *testing.T) {
 	}
 	base := TemplateInput{
 		ProviderID: p.ID, Name: "tpl-disk", Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 2, Spot: true, MaxInstances: 2,
+		CPU: 4, MemoryBytes: 8 * testGiB, Spot: true, MaxInstances: 2,
 	}
 
 	badZero := base
@@ -379,7 +379,7 @@ func TestStoreConfigRevisionAndCreateIntentGuards(t *testing.T) {
 	tUpd, err := s.UpdateTemplateGuarded(ctx, tpl.ID, TemplateInput{
 		ProviderID: p.ID, Name: tpl.Name, ScaleMode: ScaleModeAuto,
 		Platforms: tpl.Platforms, Executors: tpl.Executors, CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes,
-		MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: 3,
+		Spot: tpl.Spot, MaxInstances: 3,
 	}, false)
 	if err != nil || tUpd.ConfigRevision != 3 {
 		t.Fatalf("两次模板配置写后 config_revision 应为 3：%+v err=%v", tUpd, err)
@@ -477,7 +477,7 @@ func TestStoreCreateInstanceIntentConcurrentWithUpdateProviderGuarded(t *testing
 		tpl, err := s.CreateTemplate(ctx, TemplateInput{
 			ProviderID: p.ID, Name: fmt.Sprintf("tpl-race-%d", round), ScaleMode: ScaleModeAuto,
 			Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
-			CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, Spot: true, MaxInstances: 5,
+			CPU: 4, MemoryBytes: 8 * testGiB, Spot: true, MaxInstances: 5,
 		})
 		if err != nil {
 			t.Fatal(err)

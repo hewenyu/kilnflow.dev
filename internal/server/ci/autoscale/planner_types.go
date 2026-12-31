@@ -53,8 +53,6 @@ type TemplateSnapshot struct {
 	Executors                 []string
 	CPU                       float64
 	MemoryBytes               int64
-	MaxJobs                   int
-	NominalCapacity           bool
 	Spot                      bool
 	HourlyCostUSD             float64
 	OSLicensePerVCPUHourlyUSD float64
@@ -159,7 +157,7 @@ type InstanceSnapshot struct {
 	EstimatedBoot time.Duration
 }
 
-// RunnerSnapshot 表示在线 Runner 的静态规格与当前账本。
+// RunnerSnapshot 表示在线 Runner 的静态规格与当前占用状态。
 type RunnerSnapshot struct {
 	ID          int64
 	Name        string
@@ -175,39 +173,13 @@ type RunnerSnapshot struct {
 	Executors   []string
 	Cap         *store.RunnerCapacity
 	LegacyFree  *store.Resources
-	Used        map[string]store.Resources
 	Running     int
-	Exclusive   int
 }
 
 // MatrixKey 唯一标识一次 run 中的矩阵 job 组。
 type MatrixKey struct {
 	RunID int64
 	Group string
-}
-
-// RunningJobEstimate 描述在途运行中任务的已运行耗时与历史预估总耗时。
-type RunningJobEstimate struct {
-	RunnerID       int64
-	RunID          int64
-	Elapsed        time.Duration
-	EstimatedTotal time.Duration
-}
-
-// Remaining 返回该在途任务的预计剩余耗时（下界为 0）；无有效预估时返回 0。
-func (e RunningJobEstimate) Remaining() time.Duration {
-	if e.EstimatedTotal <= 0 {
-		return 0
-	}
-	return max(e.EstimatedTotal-e.Elapsed, 0)
-}
-
-func (e RunningJobEstimate) effectiveRemaining() time.Duration {
-	total := e.EstimatedTotal
-	if total <= 0 {
-		total = defaultEstimatedJobDuration
-	}
-	return max(total-max(e.Elapsed, 0), 0)
 }
 
 // PendingJob 是待评估扩容的排队任务快照。
@@ -217,6 +189,7 @@ type PendingJob struct {
 	RunID                   int64
 	MatrixGroup             string
 	Priority                int
+	HasDownstream           bool
 	PreemptedCount          int
 	CreatedAt               time.Time
 	QueuedAt                time.Time
@@ -246,12 +219,10 @@ type PlanInput struct {
 	GlobalEnabled      bool
 	GlobalMaxInstances int
 	Now                time.Time
-	Policy             ScalePolicy
 	Providers          []ProviderSnapshot
 	Templates          []TemplateSnapshot
 	InFlightInstances  []InstanceSnapshot
 	Runners            []RunnerSnapshot
-	RunningJobs        []RunningJobEstimate
 	PendingJobs        []PendingJob
 	WarmCacheDisks     []WarmCacheDiskSnapshot
 	RepoRunning        map[int64]int
@@ -262,29 +233,18 @@ type PlanInput struct {
 
 // ScaleAction 是规划器输出的一条按模板扩容指令。
 type ScaleAction struct {
-	ProviderID         int64
-	TemplateID         int64
-	Count              int
-	TriggerReason      string
-	JobIDs             []int64
-	DecisionKind       string
-	DecisionReason     string
-	ParallelCount      int
-	IncrementalCostUSD float64
-	SavedSeconds       float64
+	ProviderID    int64
+	TemplateID    int64
+	Count         int
+	TriggerReason string
+	JobIDs        []int64
 }
 
-// PlanOutput 是规划器的输出结果：扩容指令列表、未触发扩容任务的解释原因与批次决策指标。
+// PlanOutput 是规划器的输出结果：扩容指令列表、未触发扩容任务的解释原因与未覆盖计数。
 type PlanOutput struct {
-	Actions                  []ScaleAction
-	JobReasons               map[int64]string
-	UncoveredJobs            int
-	SerialReuseCount         int
-	SerialReuseJobIDs        []int64
-	ParallelLaunchCount      int
-	TotalIncrementalCostUSD  float64
-	TotalSavedSeconds        float64
-	EstimatedMakespanSeconds float64
+	Actions       []ScaleAction
+	JobReasons    map[int64]string
+	UncoveredJobs int
 }
 
 type gapKind int
@@ -300,18 +260,17 @@ type unmetJob struct {
 }
 
 type virtualNode struct {
-	runner      *scheduler.NativeRunner
-	machineSpec string
+	runner *scheduler.NativeRunner
 }
 
-type onlinePlacement struct {
-	maxDuration time.Duration
-	runIDs      map[int64]bool
-	placed      int
+type inFlightSlot struct {
+	id       int64
+	runner   *scheduler.NativeRunner
+	readyIn  time.Duration
+	assigned bool
 }
 
 type planState struct {
-	profile          ScalePolicyProfile
 	globalMax        int
 	globalUsed       int
 	provByID         map[int64]ProviderSnapshot
@@ -326,91 +285,15 @@ type planState struct {
 	tplWarmRemaining map[int64]int
 }
 
-type timelineRunnerKind uint8
-
-const (
-	timelinePermanent timelineRunnerKind = iota
-	timelineOnlineEphemeral
-	timelineInFlight
-	timelinePlanned
-)
-
-type timelineRunner struct {
-	key              int64
-	kind             timelineRunnerKind
-	emptyRunner      *scheduler.NativeRunner
-	firstWaveRunner  *scheduler.NativeRunner
-	firstWaveReadyAt time.Duration
-	availableAt      time.Duration
-	bootDuration     time.Duration
-	machineSpec      string
-	costSpec         *InstanceCostSpec
-	baseRuntimeSec   int64
-	fastIdle         time.Duration
-	spotPreemptRate  float64
-	runIDs           map[int64]bool
-}
-
-func (tr *timelineRunner) addRunID(runID int64) {
-	if runID <= 0 {
-		return
-	}
-	if tr.runIDs == nil {
-		tr.runIDs = map[int64]bool{}
-	}
-	tr.runIDs[runID] = true
-}
-
-func (tr *timelineRunner) spotRetryOverhead(execDur time.Duration) (time.Duration, float64) {
-	if tr.costSpec == nil {
-		return 0, 0
-	}
-	return computeSpotRetryOverhead(*tr.costSpec, tr.spotPreemptRate, tr.bootDuration, execDur)
-}
-
-func (tr *timelineRunner) expectedExecTime(job PendingJob) time.Duration {
-	dur := job.estimateDurationFor(tr.machineSpec)
-	retryTime, _ := tr.spotRetryOverhead(dur)
-	return dur + retryTime
-}
-
-func (tr *timelineRunner) marginalCostUSD(addedExec time.Duration) float64 {
-	if tr.costSpec == nil || addedExec <= 0 {
-		return 0
-	}
-	addedSec := int64(math.Ceil(addedExec.Seconds()))
-	if addedSec <= 0 {
-		return 0
-	}
-	before := EstimateInstanceCost(*tr.costSpec, tr.baseRuntimeSec).TotalUSD
-	after := EstimateInstanceCost(*tr.costSpec, tr.baseRuntimeSec+addedSec).TotalUSD
-	_, retryCost := tr.spotRetryOverhead(addedExec)
-	return max(after-before, 0) + retryCost
-}
-
 type candidatePlan struct {
 	tpl          TemplateSnapshot
-	indices      []int
-	jobIDs       []int64
-	usedCPU      float64
-	usedMem      int64
 	trigger      string
 	excessCPU    float64
 	excessMem    int64
 	unitCost     float64
 	hasWarmDisk  bool
 	bootDuration time.Duration
-	waveDuration time.Duration
 	launchCost   float64
-}
-
-type parallelEval struct {
-	allow              bool
-	batchSaved         time.Duration
-	deltaCostUSD       float64
-	costPerSavedMinute float64
-	earliestAvailable  time.Duration
-	reason             string
 }
 
 type actionKey struct {

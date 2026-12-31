@@ -88,10 +88,9 @@ Runner
   npm list | npm delete --account A
 
 弹性算力
-  cloud status | enable | disable           查看弹性扩容状态、扩容策略与当月汇总，或启停全局开关
-  cloud policy [set frugal|balanced|fast]   查看或切换全局弹性扩容策略（frugal / balanced / fast）
-  cloud replay [--days 14] [--policies frugal,balanced,fast] [--idle 30,60,180]
-                                            基于历史负载离线回放对比各策略的成本与延迟
+  cloud status | enable | disable           查看弹性扩容状态与当月汇总，或启停全局开关
+  cloud replay [--days 14] [--idle 30,60,180]
+                                            基于历史负载离线回放对比各快速空闲回收参数的成本与延迟
   cloud provider list|get|create|update|rotate-credentials|enable|disable|test|delete
                                             管理云账号、凭据轮换与只读连通性诊断（运行 kiln cloud --help 查看详情）
   cloud oidc info|jwks|rotate               管理 Server 自托管 OIDC Issuer 与签名密钥

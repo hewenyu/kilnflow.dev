@@ -34,7 +34,6 @@ function makeRunner(overrides: Partial<RunnerView> = {}): RunnerView {
       Allocatable: { CPU: '6', Memory: '12.0 GiB' },
       Allocated: { CPU: '2', Memory: '3.0 GiB' },
       Limits: [],
-      MaxJobs: 4,
     },
     CacheBytes: 1024,
     CacheReportedAt: '2026-11-05T04:41:10-08:00',

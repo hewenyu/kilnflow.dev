@@ -16,12 +16,11 @@ import (
 const cloudUsage = `用法：kiln cloud <子命令> [参数] [--json]
 
 全局控制
-  cloud status                              查看弹性扩容配置就绪状态、全局开关、扩容策略与当月汇总
+  cloud status                              查看弹性扩容配置就绪状态、全局开关与当月汇总
   cloud enable                              开启全局弹性扩容开关
   cloud disable                             关闭全局弹性扩容开关
-  cloud policy [set frugal|balanced|fast]   查看或切换全局弹性扩容策略（frugal / balanced / fast）
-  cloud replay [--days 14] [--policies frugal,balanced,fast] [--idle 30,60,180]
-                                            基于历史负载离线回放对比各策略的成本、利用率与排队/完成延迟
+  cloud replay [--days 14] [--idle 30,60,180]
+                                            基于历史负载离线回放对比各快速空闲回收参数的成本、利用率与排队/完成延迟
 
 云账号管理
   cloud provider list                       列出全部云账号（脱敏）
@@ -64,14 +63,12 @@ GCP 无交互导入
   cloud template get ID|NAME                查看单个弹性模板详情
   cloud template create --provider ID|NAME --name NAME --platforms P --executors E
                         --cpu N --memory-gib N --machine-type T --image IMG --zones Z
-                        [--nominal-capacity]
                         [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
                         [--os-license-cost N] [--disk-monthly-cost N] [--ephemeral-ip-cost N]
                         [--min-billing-seconds N]
                         [--cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
                                             创建弹性规格模板
-  cloud template update ID|NAME [--nominal-capacity | --no-nominal-capacity]
-                        [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
+  cloud template update ID|NAME [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
                         [--os-license-cost N] [--disk-monthly-cost N] [--ephemeral-ip-cost N]
                         [--min-billing-seconds N]
                         [--cache-disk | --no-cache-disk] [--cache-disk-size-gb N]
@@ -88,12 +85,6 @@ GCP 无交互导入
                                             列出活跃缓存数据盘（--all 查看含终态记录）
   cloud disk delete NAME                    请求删除闲置缓存数据盘
   cloud usage [--month YYYY-MM]             查看月度用量明细与当月汇总
-`
-
-const cloudPolicyUsage = `用法：kiln cloud policy [set frugal|balanced|fast] [--json]
-
-  cloud policy                              查看当前全局弹性扩容策略
-  cloud policy set frugal|balanced|fast     切换全局弹性扩容策略（省钱 / 均衡 / 极速）
 `
 
 const bytesPerGiB = 1 << 30
@@ -204,7 +195,7 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 			return &cliError{
 				Code:       "usage_error",
 				Message:    "缺少 cloud 子命令",
-				Candidates: []string{"status", "enable", "disable", "policy", "replay", "provider", "oidc", "gcp", "template", "instance", "disk", "usage"},
+				Candidates: []string{"status", "enable", "disable", "replay", "provider", "oidc", "gcp", "template", "instance", "disk", "usage"},
 				NextSteps:  []string{"运行 kiln cloud --help 查看用法"},
 				ExitCode:   exitUsage,
 			}
@@ -223,8 +214,6 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 		return a.cloudSetGlobal(ctx, rest, true)
 	case "disable":
 		return a.cloudSetGlobal(ctx, rest, false)
-	case "policy":
-		return a.cloudPolicyCmd(ctx, rest)
 	case "replay":
 		return a.cloudReplayCmd(ctx, rest)
 	case "provider":
@@ -245,18 +234,11 @@ func (a *app) cloudCmd(ctx context.Context, args []string) error {
 		return &cliError{
 			Code:       "usage_error",
 			Message:    fmt.Sprintf("未知的 cloud 子命令 %q", sub),
-			Candidates: []string{"status", "enable", "disable", "policy", "replay", "provider", "oidc", "gcp", "template", "instance", "disk", "usage"},
+			Candidates: []string{"status", "enable", "disable", "replay", "provider", "oidc", "gcp", "template", "instance", "disk", "usage"},
 			NextSteps:  []string{"运行 kiln cloud --help 查看用法"},
 			ExitCode:   exitUsage,
 		}
 	}
-}
-
-func policyOrDefault(p string) string {
-	if strings.TrimSpace(p) == "" {
-		return "balanced"
-	}
-	return p
 }
 
 func (a *app) cloudStatus(ctx context.Context, args []string) error {
@@ -277,20 +259,17 @@ func (a *app) cloudStatus(ctx context.Context, args []string) error {
 		return err
 	}
 	m := resp.Msg
-	policy := policyOrDefault(m.Policy)
 	if a.jsonOutput {
 		return a.writeJSON(map[string]any{
 			"ok":              true,
 			"configured":      m.Configured,
 			"global_enabled":  m.GlobalEnabled,
-			"policy":          policy,
 			"supported_kinds": nonNilSlice(m.SupportedKinds),
 			"current_month":   toMonthSummaryJSON(m.CurrentMonth),
 		})
 	}
 	fmt.Fprintf(a.stdout, "配置就绪：%s\n", boolText(m.Configured, "是", "否（需配置 KILN_MASTER_KEY）"))
 	fmt.Fprintf(a.stdout, "全局开关：%s\n", boolText(m.GlobalEnabled, "开启", "关闭"))
-	fmt.Fprintf(a.stdout, "扩容策略：%s\n", policy)
 	fmt.Fprintf(a.stdout, "支持厂商：%s\n", strings.Join(m.SupportedKinds, ", "))
 	if cm := m.CurrentMonth; cm != nil {
 		fmt.Fprintf(a.stdout, "当月汇总（%s）：活跃实例 %d（启动中 %d），启动 %d，抢占 %d，累计时长 %ds（有效执行 %ds，有效率 %s），估算费用 $%.4f（算力 $%.4f / 授权 $%.4f / 磁盘 $%.4f / IP $%.4f）\n",
@@ -314,101 +293,21 @@ func formatReplayDuration(seconds int64) string {
 	return fmt.Sprintf("%dh%02dm", seconds/3600, (seconds%3600)/60)
 }
 
-func (a *app) cloudPolicyCmd(ctx context.Context, args []string) error {
-	sub, rest, err := a.splitSub(args)
-	if err != nil {
-		return err
-	}
-	if isHelpArg(sub) {
-		fmt.Fprint(a.stdout, cloudPolicyUsage)
-		return nil
-	}
-	if sub == "" {
-		cl, err := a.client()
-		if err != nil {
-			return err
-		}
-		resp, err := cl.GetAutoscaleStatus(ctx, req(&apiv1.GetAutoscaleStatusRequest{}))
-		if err != nil {
-			return err
-		}
-		m := resp.Msg
-		policy := policyOrDefault(m.Policy)
-		if a.jsonOutput {
-			return a.writeJSON(map[string]any{
-				"ok":             true,
-				"policy":         policy,
-				"configured":     m.Configured,
-				"global_enabled": m.GlobalEnabled,
-			})
-		}
-		fmt.Fprintf(a.stdout, "当前弹性扩容策略：%s\n", policy)
-		return nil
-	}
-	if sub != "set" {
-		return &cliError{
-			Code:       "usage_error",
-			Message:    fmt.Sprintf("未知的 cloud policy 子命令 %q", sub),
-			Candidates: []string{"set"},
-			NextSteps:  []string{"运行 kiln cloud policy --help 查看用法"},
-			ExitCode:   exitUsage,
-		}
-	}
-	fs := newFlags("cloud policy set")
-	pos, err := a.parse(fs, rest)
-	if err != nil {
-		return err
-	}
-	if err := exactArgs(pos, 1, "cloud policy set frugal|balanced|fast"); err != nil {
-		return err
-	}
-	cl, err := a.client()
-	if err != nil {
-		return err
-	}
-	resp, err := cl.SetAutoscalePolicy(ctx, req(&apiv1.SetAutoscalePolicyRequest{Policy: pos[0]}))
-	if err != nil {
-		return err
-	}
-	st := resp.Msg.Status
-	policy := policyOrDefault("")
-	if st != nil {
-		policy = policyOrDefault(st.Policy)
-	}
-	if a.jsonOutput {
-		out := map[string]any{
-			"ok":     true,
-			"policy": policy,
-		}
-		if st != nil {
-			out["configured"] = st.Configured
-			out["global_enabled"] = st.GlobalEnabled
-			out["supported_kinds"] = nonNilSlice(st.SupportedKinds)
-			out["current_month"] = toMonthSummaryJSON(st.CurrentMonth)
-		}
-		return a.writeJSON(out)
-	}
-	fmt.Fprintf(a.stdout, "已将弹性扩容策略切换为 %s\n", policy)
-	return nil
-}
-
 func (a *app) cloudReplayCmd(ctx context.Context, args []string) error {
 	fs := newFlags("cloud replay")
 	days := fs.Int("days", 14, "回放历史窗口天数（1-90）")
-	var policiesFlag, idleFlag multi
-	fs.Var(&policiesFlag, "policies", "待对比的策略档位（逗号分隔，默认 frugal,balanced,fast）")
+	var idleFlag multi
 	fs.Var(&idleFlag, "idle", "待对比的快速空闲回收秒数（逗号分隔，默认 30,60,180）")
 	pos, err := a.parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if err := noExtraArgs(pos, "cloud replay [--days 14] [--policies frugal,balanced,fast] [--idle 30,60,180]"); err != nil {
+	if err := noExtraArgs(pos, "cloud replay [--days 14] [--idle 30,60,180]"); err != nil {
 		return err
 	}
 	if *days < 1 || *days > 90 {
 		return usageErrorf("无效的 --days %d：必须在 1 到 90 之间", *days)
 	}
-	policies := splitCommaMulti(policiesFlag)
 	rawIdles := splitCommaMulti(idleFlag)
 	idles := make([]int32, 0, len(rawIdles))
 	for _, raw := range rawIdles {
@@ -424,7 +323,6 @@ func (a *app) cloudReplayCmd(ctx context.Context, args []string) error {
 	}
 	resp, err := cl.ReplayAutoscale(ctx, req(&apiv1.ReplayAutoscaleRequest{
 		Days:            int32(*days),
-		Policies:        policies,
 		FastIdleSeconds: idles,
 	}))
 	if err != nil {
@@ -435,7 +333,6 @@ func (a *app) cloudReplayCmd(ctx context.Context, args []string) error {
 		rows := make([]cloudReplayResultJSON, 0, len(m.Results))
 		for _, r := range m.Results {
 			rows = append(rows, cloudReplayResultJSON{
-				Policy:                r.Policy,
 				FastIdleSeconds:       r.FastIdleSeconds,
 				JobsTotal:             r.JobsTotal,
 				Launches:              r.Launches,
@@ -450,10 +347,6 @@ func (a *app) cloudReplayCmd(ctx context.Context, args []string) error {
 				UncoveredJobs:         r.UncoveredJobs,
 				BatchCompletionP50Sec: r.BatchCompletionP50Sec,
 				BatchCompletionP95Sec: r.BatchCompletionP95Sec,
-				ParallelLaunches:      r.ParallelLaunches,
-				SerialReuses:          r.SerialReuses,
-				IncrementalCostUSD:    r.IncrementalCostUsd,
-				EstimatedSavedSeconds: r.EstimatedSavedSeconds,
 				DecisionSummary:       r.DecisionSummary,
 			})
 		}
@@ -476,24 +369,21 @@ func (a *app) cloudReplayCmd(ctx context.Context, args []string) error {
 	rows := make([][]string, 0, len(m.Results))
 	for _, r := range m.Results {
 		rows = append(rows, []string{
-			r.Policy,
 			fmt.Sprintf("%ds", r.FastIdleSeconds),
-			fmt.Sprintf("%d(%d)", r.Launches, r.ParallelLaunches),
-			strconv.Itoa(int(r.SerialReuses)),
+			strconv.Itoa(int(r.Launches)),
 			strconv.Itoa(int(r.UncoveredJobs)),
 			formatReplayDuration(r.TotalVmSeconds),
 			fmt.Sprintf("%.1f%%", r.UtilizationPct),
-			fmt.Sprintf("$%.4f($%+.4f)", r.EstimatedCostUsd, r.IncrementalCostUsd),
-			fmt.Sprintf("%.0fs", r.EstimatedSavedSeconds),
+			fmt.Sprintf("$%.4f", r.EstimatedCostUsd),
 			fmt.Sprintf("%.1fs / %.1fs", r.QueueWaitP50Sec, r.QueueWaitP95Sec),
 			fmt.Sprintf("%.1fs / %.1fs", r.CompletionP50Sec, r.CompletionP95Sec),
 			fmt.Sprintf("%.1fs / %.1fs", r.BatchCompletionP50Sec, r.BatchCompletionP95Sec),
 		})
 	}
-	a.table("策略\t空闲回收\t启动(并行)\t复用\t未覆盖\t总开机时长\t有效率\t估算成本(增量)\t预计省时\t排队 P50/P95\t完成 P50/P95\t整批 P50/P95", rows)
+	a.table("空闲回收\t开机次数\t未覆盖\t总开机时长\t有效率\t估算费用\t排队 P50/P95\t完成 P50/P95\t整批 P50/P95", rows)
 	for _, r := range m.Results {
 		if r.DecisionSummary != "" {
-			fmt.Fprintf(a.stdout, "决策摘要 [%s / %ds]：%s\n", r.Policy, r.FastIdleSeconds, r.DecisionSummary)
+			fmt.Fprintf(a.stdout, "摘要 [%ds]：%s\n", r.FastIdleSeconds, r.DecisionSummary)
 		}
 	}
 	return nil

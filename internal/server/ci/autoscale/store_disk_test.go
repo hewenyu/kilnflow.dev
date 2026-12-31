@@ -21,7 +21,7 @@ func mustCreateCacheDiskTemplate(t *testing.T, s *Store, name string, sizeGB int
 	}
 	tpl, err := s.CreateTemplate(ctx, TemplateInput{
 		ProviderID: p.ID, Name: name, Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 2, Spot: true, HourlyCostUSD: 0.36, MaxInstances: 5,
+		CPU: 4, MemoryBytes: 8 * testGiB, Spot: true, HourlyCostUSD: 0.36, MaxInstances: 5,
 		CacheDiskEnabled: true, CacheDiskSizeGB: sizeGB,
 	})
 	if err != nil {
@@ -400,7 +400,7 @@ func TestStoreSharedCacheDiskPoolRepoAffinityAndIsolation(t *testing.T) {
 		t.Helper()
 		tpl, err := s.CreateTemplate(ctx, TemplateInput{
 			ProviderID: p.ID, Name: name, Platforms: platforms, Executors: []string{"oci", "host"},
-			CPU: cpu, MemoryBytes: int64(cpu) * 2 << 30, MaxJobs: 1, Spot: true, MaxInstances: 4,
+			CPU: cpu, MemoryBytes: int64(cpu) * 2 << 30, Spot: true, MaxInstances: 4,
 			CacheDiskEnabled: true, CacheDiskSizeGB: sizeGB,
 		})
 		if err != nil {
@@ -605,7 +605,7 @@ func TestStoreListCacheDisksByTemplateAndCheckNoActiveProviderResources(t *testi
 	tpl2, err := s.CreateTemplate(ctx, TemplateInput{
 		ProviderID: p.ID, Name: "tpl-list-2", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, Spot: true, MaxInstances: 2,
+		CPU: 4, MemoryBytes: 8 * testGiB, Spot: true, MaxInstances: 2,
 		CacheDiskEnabled: true, CacheDiskSizeGB: 60,
 	})
 	if err != nil {

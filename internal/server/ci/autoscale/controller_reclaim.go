@@ -142,17 +142,15 @@ func (p *reconcilePass) loadFastIdleDemand(ctx context.Context, runnerIDs []int6
 
 func emptyRunnerForInstance(inst CloudInstance, tpl CloudTemplate, runnerSpecs map[int64]*scheduler.NativeRunner) *scheduler.NativeRunner {
 	fallback := templateRunner(TemplateSnapshot{
-		ID:              tpl.ID,
-		ProviderID:      tpl.ProviderID,
-		Name:            tpl.Name,
-		Pool:            tpl.Pool,
-		Platforms:       tpl.Platforms,
-		Executors:       tpl.Executors,
-		CPU:             tpl.CPU,
-		MemoryBytes:     tpl.MemoryBytes,
-		MaxJobs:         tpl.MaxJobs,
-		NominalCapacity: tpl.NominalCapacity,
-		Spot:            tpl.Spot,
+		ID:          tpl.ID,
+		ProviderID:  tpl.ProviderID,
+		Name:        tpl.Name,
+		Pool:        tpl.Pool,
+		Platforms:   tpl.Platforms,
+		Executors:   tpl.Executors,
+		CPU:         tpl.CPU,
+		MemoryBytes: tpl.MemoryBytes,
+		Spot:        tpl.Spot,
 	})
 	if inst.RunnerID == nil {
 		return fallback

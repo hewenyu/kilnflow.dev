@@ -111,7 +111,6 @@ const (
 	msgUpgradeSetCheckRequested       msgID = "settingsUpgrade.checkRequested"
 	msgAutoscalingGlobalEnabled       msgID = "settingsAutoscaling.globalEnabled"
 	msgAutoscalingGlobalDisabled      msgID = "settingsAutoscaling.globalDisabled"
-	msgAutoscalingPolicyUpdated       msgID = "settingsAutoscaling.policyUpdated"
 	msgAutoscalingProviderCreated     msgID = "settingsAutoscaling.providerCreated"
 	msgAutoscalingProviderUpdated     msgID = "settingsAutoscaling.providerUpdated"
 	msgAutoscalingProviderEnabled     msgID = "settingsAutoscaling.providerEnabled"
@@ -149,7 +148,6 @@ const (
 	msgAutoscalingErrInstanceID       msgID = "settingsAutoscaling.errInstanceID"
 	msgAutoscalingErrIntMin           msgID = "settingsAutoscaling.errIntMin"
 	msgAutoscalingErrNonNeg           msgID = "settingsAutoscaling.errNonNeg"
-	msgAutoscalingErrNominalExclusive msgID = "settingsAutoscaling.errNominalExclusive"
 	msgAccountBindNoOAuth             msgID = "settingsAccount.bindNoOAuth"
 	msgAccountUnbindUnconfirmed       msgID = "settingsAccount.unbindUnconfirmed"
 	msgAccountUnbindFailed            msgID = "settingsAccount.unbindFailed"
@@ -316,7 +314,6 @@ func settingsMessageSpecs() map[msgID]msgSpec {
 		msgUpgradeSetCheckRequested:       {params: map[string]paramKind{argCount: paramInt, argPoll: paramInt}, flash: true},
 		msgAutoscalingGlobalEnabled:       {flash: true},
 		msgAutoscalingGlobalDisabled:      {flash: true},
-		msgAutoscalingPolicyUpdated:       {params: map[string]paramKind{argPolicy: paramString}, flash: true},
 		msgAutoscalingProviderCreated:     {params: map[string]paramKind{argName: paramString}, flash: true},
 		msgAutoscalingProviderUpdated:     {params: map[string]paramKind{argName: paramString}, flash: true},
 		msgAutoscalingProviderEnabled:     {params: map[string]paramKind{argName: paramString}, flash: true},
@@ -354,7 +351,6 @@ func settingsMessageSpecs() map[msgID]msgSpec {
 		msgAutoscalingErrInstanceID:       {flash: true},
 		msgAutoscalingErrIntMin:           {params: map[string]paramKind{argName: paramString, argMin: paramInt}},
 		msgAutoscalingErrNonNeg:           {params: map[string]paramKind{argName: paramString}},
-		msgAutoscalingErrNominalExclusive: {},
 		msgAccountBindNoOAuth:             {flash: true},
 		msgAccountUnbindUnconfirmed:       {flash: true},
 		msgAccountUnbindFailed:            {params: map[string]paramKind{argReason: paramString}, flash: true},

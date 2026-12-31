@@ -23,7 +23,6 @@ func TestController_DelayedBackfillUsesTerminatedAtAndZeroForCreateFailed(t *tes
 		Executors:      []string{"oci"},
 		CPU:            4,
 		MemoryBytes:    8 * testGiB,
-		MaxJobs:        1,
 		Spot:           true,
 		HourlyCostUSD:  0.36,
 		MaxInstances:   3,
@@ -37,7 +36,6 @@ func TestController_DelayedBackfillUsesTerminatedAtAndZeroForCreateFailed(t *tes
 		Executors:      []string{"oci"},
 		CPU:            4,
 		MemoryBytes:    8 * testGiB,
-		MaxJobs:        1,
 		Spot:           true,
 		HourlyCostUSD:  0.36,
 		MaxInstances:   3,
@@ -107,7 +105,6 @@ func TestController_CostBreakdownExecSecondsAndCacheDiskBilling(t *testing.T) {
 		Executors:                 []string{"host"},
 		CPU:                       4,
 		MemoryBytes:               16 * testGiB,
-		MaxJobs:                   1,
 		Spot:                      true,
 		HourlyCostUSD:             0.18,
 		OSLicensePerVCPUHourlyUSD: 0.046,
@@ -259,7 +256,7 @@ func TestController_SharedCacheDiskPoolRepoAffinityAndPoolCapEviction(t *testing
 		return h.addTemplate(TemplateInput{
 			ProviderID: prov.ID, Name: name, ScaleMode: ScaleModeAuto,
 			Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
-			CPU: cpu, MemoryBytes: int64(cpu) * 2 * testGiB, MaxJobs: 1,
+			CPU: cpu, MemoryBytes: int64(cpu) * 2 * testGiB,
 			Spot: true, HourlyCostUSD: cost, MaxInstances: maxInst,
 			CacheDiskEnabled: true, CacheDiskSizeGB: 80,
 			ProviderConfig: json.RawMessage(`{"disk_type":"pd-balanced","zones":["us-central1-a"]}`),
@@ -322,7 +319,7 @@ func TestController_SharedCacheDiskPoolRepoAffinityAndPoolCapEviction(t *testing
 	if _, err := h.store.UpdateTemplateGuarded(ctx, tpl2C.ID, TemplateInput{
 		ProviderID: prov.ID, Name: tpl2C.Name, ScaleMode: tpl2C.ScaleMode,
 		Platforms: tpl2C.Platforms, Executors: tpl2C.Executors, CPU: tpl2C.CPU, MemoryBytes: tpl2C.MemoryBytes,
-		MaxJobs: 1, Spot: true, HourlyCostUSD: tpl2C.HourlyCostUSD, MaxInstances: 2,
+		Spot: true, HourlyCostUSD: tpl2C.HourlyCostUSD, MaxInstances: 2,
 		CacheDiskEnabled: false, CacheDiskSizeGB: 0,
 		ProviderConfig: tpl2C.ProviderConfig,
 	}, false); err != nil {
@@ -363,7 +360,7 @@ func TestController_ZoneHealthSortingAndPreemptRecording(t *testing.T) {
 	tpl := h.addTemplate(TemplateInput{
 		ProviderID: prov.ID, Name: "linux-zh", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1,
+		CPU: 4, MemoryBytes: 8 * testGiB,
 		Spot: true, HourlyCostUSD: 0.10, MaxInstances: 5,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a","us-central1-b","us-central1-c"]}`),
 	})
@@ -439,14 +436,14 @@ func TestController_SpotPreemptedJobFallbackToOnDemand(t *testing.T) {
 	spotTpl := h.addTemplate(TemplateInput{
 		ProviderID: prov.ID, Name: "linux-spot", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1,
+		CPU: 4, MemoryBytes: 8 * testGiB,
 		Spot: true, HourlyCostUSD: 0.05, MaxInstances: 3,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
 	})
 	onDemandTpl := h.addTemplate(TemplateInput{
 		ProviderID: prov.ID, Name: "linux-ondemand", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1,
+		CPU: 4, MemoryBytes: 8 * testGiB,
 		Spot: false, HourlyCostUSD: 0.25, MaxInstances: 1,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
 	})

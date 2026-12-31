@@ -41,8 +41,6 @@ export const baseTemplate = {
   Executors: ['host', 'oci'],
   CPU: 4,
   MemoryGiB: 16,
-  MaxJobs: 2,
-  NominalCapacity: false,
   Spot: true,
   HourlyCostUSD: 0.045,
   OSLicensePerVCPUHourlyUSD: 0,
@@ -51,7 +49,7 @@ export const baseTemplate = {
   MinBillingSeconds: 60,
   Priority: 100,
   MaxInstances: 6,
-  QueueGraceSeconds: 60,
+  QueueGraceSeconds: 0,
   IdleTimeoutSeconds: 600,
   FirstIdleTimeoutSeconds: 300,
   FastIdleTimeoutSeconds: 60,
@@ -86,7 +84,6 @@ export function makeAutoscalingPage(overrides: Record<string, unknown> = {}) {
       Section: 'autoscaling',
       Configured: true,
       GlobalEnabled: true,
-      Policy: 'balanced',
       SupportedKinds: ['gcp'],
       Providers: [
         {
@@ -239,8 +236,8 @@ export function makeMultiCloudPage(overrides: Record<string, unknown> = {}) {
       },
     ],
     Templates: [
-      { ...baseTemplate, ID: 11, ProviderID: 1, ProviderName: 'gcp-prod', ProviderKind: 'gcp', Name: 'gcp-arm-2c', Platforms: ['linux/arm64'], CPU: 2, MemoryGiB: 4, MaxJobs: 1, NominalCapacity: true },
-      { ...baseTemplate, ID: 12, ProviderID: 1, ProviderName: 'gcp-prod', ProviderKind: 'gcp', Name: 'gcp-arm-8c', Platforms: ['linux/arm64'], CPU: 8, MemoryGiB: 16, MaxJobs: 1, NominalCapacity: true, ScaleMode: 'off', Spot: false },
+      { ...baseTemplate, ID: 11, ProviderID: 1, ProviderName: 'gcp-prod', ProviderKind: 'gcp', Name: 'gcp-arm-2c', Platforms: ['linux/arm64'], CPU: 2, MemoryGiB: 4 },
+      { ...baseTemplate, ID: 12, ProviderID: 1, ProviderName: 'gcp-prod', ProviderKind: 'gcp', Name: 'gcp-arm-8c', Platforms: ['linux/arm64'], CPU: 8, MemoryGiB: 16, ScaleMode: 'off', Spot: false },
       { ...baseTemplate, ID: 13, ProviderID: 1, ProviderName: 'gcp-prod', ProviderKind: 'gcp', Name: 'gcp-win-4c', Platforms: ['windows/amd64'], Executors: ['host'], CPU: 4, MemoryGiB: 8 },
       { ...baseTemplate, ID: 21, ProviderID: 2, ProviderName: 'aws-build', ProviderKind: 'aws', Name: 'aws-arm-4c', Platforms: ['linux/arm64'], CPU: 4, MemoryGiB: 8, MachineType: 'c7g.xlarge', Zones: ['us-east-1a'] },
       { ...baseTemplate, ID: 22, ProviderID: 2, ProviderName: 'aws-build', ProviderKind: 'aws', Name: 'aws-mac-m2', Platforms: ['darwin/arm64'], Executors: ['host'], CPU: 8, MemoryGiB: 16, MachineType: 'mac2.metal', Zones: ['us-east-1a'] },

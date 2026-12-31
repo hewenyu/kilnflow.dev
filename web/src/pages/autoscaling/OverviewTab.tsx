@@ -15,8 +15,6 @@ import {
   formatRuntime,
   formatUSD,
   providerKindLabel,
-  scalePolicyDesc,
-  scalePolicyLabel,
   terminationReasonText,
 } from './format'
 import {
@@ -26,7 +24,7 @@ import {
   type HealthSummary,
   type ScopedAutoscaling,
 } from './metrics'
-import { scalePolicies, type AutoscalingData } from './schema'
+import type { AutoscalingData } from './schema'
 import type { JumpTarget } from './state'
 import css from './autoscaling.module.css'
 
@@ -48,7 +46,6 @@ export function OverviewTab({
   const t = useT()
   const { locale } = useLocale()
   const m = scoped.summary
-  const activePolicy = scalePolicies.find((p) => p === data.Policy) ?? 'balanced'
 
   const sortedInstances = [...scoped.instances].sort((a, b) => {
     const aActive = isActiveInstanceState(a.State) ? 0 : 1
@@ -159,33 +156,6 @@ export function OverviewTab({
               {t(data.GlobalEnabled ? 'autoscaling.disableGlobal' : 'autoscaling.enableGlobal')}
             </SubmitButton>
           </Form>
-        </BoxRow>
-        <BoxRow className={css.globalRow}>
-          <div className={css.globalText}>
-            <div className={css.policyHead}>
-              <strong>{t('autoscaling.policyLabel')}</strong>
-              <Label variant="accent">{scalePolicyLabel(activePolicy, t)}</Label>
-            </div>
-            <p>{scalePolicyDesc(activePolicy, t) || t('autoscaling.policyDesc')}</p>
-          </div>
-          <div className={css.modeGroup} role="group" aria-label={t('autoscaling.policyGroupLabel')}>
-            {scalePolicies.map((policy) => (
-              <Form
-                key={policy}
-                action="/settings/autoscaling/policy"
-                aria-label={t('autoscaling.switchPolicyLabel', { policy: scalePolicyLabel(policy, t) })}
-              >
-                <input type="hidden" name="policy" value={policy} />
-                <SubmitButton
-                  size="small"
-                  variant={activePolicy === policy ? 'primary' : 'default'}
-                  aria-pressed={activePolicy === policy}
-                >
-                  {scalePolicyLabel(policy, t)}
-                </SubmitButton>
-              </Form>
-            ))}
-          </div>
         </BoxRow>
       </Box>
 

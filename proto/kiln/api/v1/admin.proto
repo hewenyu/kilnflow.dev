@@ -93,10 +93,9 @@ service AdminService {
   rpc ListMembers(ListMembersRequest) returns (ListMembersResponse);
   rpc ListAuditLog(ListAuditLogRequest) returns (ListAuditLogResponse);
 
-  // 弹性算力管理：全局开关、扩容策略、历史负载回放、云账号、模板、实例与月度用量。
+  // 弹性算力管理：全局开关、历史负载回放、云账号、模板、实例与月度用量。
   rpc GetAutoscaleStatus(GetAutoscaleStatusRequest) returns (GetAutoscaleStatusResponse);
   rpc SetAutoscaleGlobal(SetAutoscaleGlobalRequest) returns (SetAutoscaleGlobalResponse);
-  rpc SetAutoscalePolicy(SetAutoscalePolicyRequest) returns (SetAutoscalePolicyResponse);
   rpc ReplayAutoscale(ReplayAutoscaleRequest) returns (ReplayAutoscaleResponse);
   rpc ListCloudProviders(ListCloudProvidersRequest) returns (ListCloudProvidersResponse);
   rpc GetCloudProvider(GetCloudProviderRequest) returns (GetCloudProviderResponse);
@@ -218,12 +217,13 @@ message RunnerCapacity {
   ResourceAmount reserved = 2;
   // 各 executor 的固定上限（host：服务的 cgroup 限制；oci：docker 的规格），字段为 0 表示不限制。
   map<string, ResourceAmount> executor_limits = 3;
-  int32 max_jobs = 4;
+  reserved 4;
+  reserved "max_jobs";
   // 可以分配给 job 的总量（machine - reserved）。
   ResourceAmount allocatable = 5;
   // 正在执行的 job 声明的资源之和。
   ResourceAmount allocated = 6;
-  // 独占弹性机由模板绑定的标称套餐规格（未启用套餐匹配或非独占机时不返回）。
+  // 弹性机由模板绑定的标称套餐规格。
   ResourceAmount nominal = 7;
 }
 
@@ -1083,14 +1083,6 @@ message CloudMonthSummary {
   double ip_cost_usd = 12;
 }
 
-message AutoscaleStatus {
-  bool configured = 1;
-  bool global_enabled = 2;
-  repeated string supported_kinds = 3;
-  CloudMonthSummary current_month = 4;
-  string policy = 5;
-}
-
 message GetAutoscaleStatusRequest {}
 
 message GetAutoscaleStatusResponse {
@@ -1098,7 +1090,8 @@ message GetAutoscaleStatusResponse {
   bool global_enabled = 2;
   repeated string supported_kinds = 3;
   CloudMonthSummary current_month = 4;
-  string policy = 5;
+  reserved 5;
+  reserved "policy";
 }
 
 message SetAutoscaleGlobalRequest {
@@ -1109,22 +1102,16 @@ message SetAutoscaleGlobalResponse {
   bool global_enabled = 1;
 }
 
-message SetAutoscalePolicyRequest {
-  string policy = 1;
-}
-
-message SetAutoscalePolicyResponse {
-  AutoscaleStatus status = 1;
-}
-
 message ReplayAutoscaleRequest {
   int32 days = 1;
-  repeated string policies = 2;
+  reserved 2;
+  reserved "policies";
   repeated int32 fast_idle_seconds = 3;
 }
 
 message ReplayAutoscaleScenarioResult {
-  string policy = 1;
+  reserved 1, 16, 17, 18, 19;
+  reserved "policy", "parallel_launches", "serial_reuses", "incremental_cost_usd", "estimated_saved_seconds";
   int32 fast_idle_seconds = 2;
   int32 jobs_total = 3;
   int32 launches = 4;
@@ -1139,10 +1126,6 @@ message ReplayAutoscaleScenarioResult {
   int32 uncovered_jobs = 13;
   double batch_completion_p50_sec = 14;
   double batch_completion_p95_sec = 15;
-  int32 parallel_launches = 16;
-  int32 serial_reuses = 17;
-  double incremental_cost_usd = 18;
-  double estimated_saved_seconds = 19;
   string decision_summary = 20;
 }
 
@@ -1318,7 +1301,8 @@ message CloudTemplate {
   repeated string executors = 9;
   double cpu = 10;
   int64 memory_bytes = 11;
-  int32 max_jobs = 12;
+  reserved 12, 43;
+  reserved "max_jobs", "nominal_capacity";
   bool spot = 13;
   double hourly_cost_usd = 14;
   int32 priority = 15;
@@ -1349,7 +1333,6 @@ message CloudTemplate {
   double disk_gb_monthly_usd = 40;
   double ephemeral_ip_hourly_usd = 41;
   int32 min_billing_seconds = 42;
-  bool nominal_capacity = 43;
 }
 
 message ListCloudTemplatesRequest {
@@ -1380,7 +1363,8 @@ message CreateCloudTemplateRequest {
   repeated string executors = 7;
   double cpu = 8;
   int64 memory_bytes = 9;
-  optional int32 max_jobs = 10;
+  reserved 10, 37;
+  reserved "max_jobs", "nominal_capacity";
   optional bool spot = 11;
   double hourly_cost_usd = 12;
   optional int32 priority = 13;
@@ -1407,7 +1391,6 @@ message CreateCloudTemplateRequest {
   double disk_gb_monthly_usd = 34;
   double ephemeral_ip_hourly_usd = 35;
   optional int32 min_billing_seconds = 36;
-  bool nominal_capacity = 37;
 }
 
 message CreateCloudTemplateResponse {
@@ -1428,7 +1411,8 @@ message UpdateCloudTemplateRequest {
   bool set_executors = 11;
   optional double cpu = 12;
   optional int64 memory_bytes = 13;
-  optional int32 max_jobs = 14;
+  reserved 14, 43;
+  reserved "max_jobs", "nominal_capacity";
   optional bool spot = 15;
   optional double hourly_cost_usd = 16;
   optional int32 priority = 17;
@@ -1457,7 +1441,6 @@ message UpdateCloudTemplateRequest {
   optional double disk_gb_monthly_usd = 40;
   optional double ephemeral_ip_hourly_usd = 41;
   optional int32 min_billing_seconds = 42;
-  optional bool nominal_capacity = 43;
 }
 
 message UpdateCloudTemplateResponse {

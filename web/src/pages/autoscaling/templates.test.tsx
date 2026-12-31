@@ -118,8 +118,6 @@ describe('弹性云算力 · 弹性模板三层披露、检视器与表单契约
             CPU: 4,
             MemoryGiB: 8,
             SchedulableMemoryGiB: 7.5,
-            MaxJobs: 1,
-            NominalCapacity: true,
             OSLicensePerVCPUHourlyUSD: 0.046,
             DiskGBMonthlyUSD: 0.1,
             EphemeralIPHourlyUSD: 0.005,
@@ -156,7 +154,7 @@ describe('弹性云算力 · 弹性模板三层披露、检视器与表单契约
     // 打开检视器 Dialog 查看 4 组完整技术参数
     await userEvent.click(screen.getByRole('button', { name: 'linux-arm64-4c8g' }))
     const inspector = screen.getByRole('dialog')
-    expect(within(inspector).getByText('4 核 / 8 GiB（4C8G · 独占套餐，最多 1 并发）')).toBeInTheDocument()
+    expect(within(inspector).getByText('4 核 / 8 GiB（4C8G · 单机单任务）')).toBeInTheDocument()
     expect(within(inspector).getByText('7.5 GiB（严格模式基线）')).toBeInTheDocument()
     expect(within(inspector).getByText('$0.0460/vCPU·小时')).toBeInTheDocument()
     expect(within(inspector).getByText('$0.1000/GB·月')).toBeInTheDocument()
@@ -165,7 +163,7 @@ describe('弹性云算力 · 弹性模板三层披露、检视器与表单契约
     expect(within(inspector).getByText('PREMIUM')).toBeInTheDocument()
 
     await switchLocale('English')
-    expect(within(inspector).getByText('4 CPU / 8 GiB (4C8G · nominal exclusive, max 1 job)')).toBeInTheDocument()
+    expect(within(inspector).getByText('4 CPU / 8 GiB (4C8G · single-job nominal)')).toBeInTheDocument()
     expect(within(inspector).getByText('7.5 GiB (strict-mode baseline)')).toBeInTheDocument()
     expect(chineseLeft(container)).toEqual([])
 
@@ -174,26 +172,20 @@ describe('弹性云算力 · 弹性模板三层披露、检视器与表单契约
     expect(screen.getByRole('form', { name: 'Edit elastic template linux-arm64-4c8g' })).toBeInTheDocument()
   })
 
-  it('新建与编辑模板对话框保留全部默认值、标称独占逻辑、缓存盘开关与高级折叠区提交契约', async () => {
+  it('新建与编辑模板对话框保留全部默认值、标称内存基线预览、缓存盘开关与高级折叠区提交契约', async () => {
     renderPage(makeAutoscalingPage(), '/settings/autoscaling')
     await openAutoscalingTab(/弹性模板/)
 
     await userEvent.click(screen.getByRole('button', { name: '添加模板' }))
     const addForm = screen.getByRole('form', { name: '添加弹性模板表单' })
 
-    // 默认 max_jobs=2 时标称开关禁用；改为 1 后启用
-    const nominalCheck = within(addForm).getByRole('checkbox', { name: '按标称套餐匹配容量（独占弹性机）' })
-    expect(nominalCheck).toBeDisabled()
-    const maxJobsInput = within(addForm).getByLabelText(/单机最大并发 job/)
-    await userEvent.clear(maxJobsInput)
-    await userEvent.type(maxJobsInput, '1')
-    expect(nominalCheck).toBeEnabled()
-    await userEvent.click(nominalCheck)
+    expect(within(addForm).queryByLabelText(/单机最大并发 job/)).not.toBeInTheDocument()
+    expect(within(addForm).queryByRole('checkbox', { name: /标称套餐/ })).not.toBeInTheDocument()
 
     const memInput = within(addForm).getByLabelText(/套餐标称内存/)
     await userEvent.clear(memInput)
     await userEvent.type(memInput, '8')
-    expect(within(addForm).getByText(/严格内存请求（strict: true）将按保守实测基线 7\.5 GiB 规划/)).toBeInTheDocument()
+    expect(within(addForm).getByText(/严格内存模式（strict: true）规划基线约 7\.5 GiB/)).toBeInTheDocument()
 
     // 启用缓存盘：默认 60 GiB
     const cacheBox = within(addForm).getByRole('checkbox', { name: '启用持久化缓存盘' })
@@ -214,8 +206,9 @@ describe('弹性云算力 · 弹性模板三层披露、检视器与表单契约
     expect(posts[0]?.url).toBe('/settings/autoscaling/templates')
     const body = new URLSearchParams(posts[0]?.body)
     expect(body.get('name')).toBe('tier-4c8g')
-    expect(body.get('max_jobs')).toBe('1')
-    expect(body.get('nominal_capacity')).toBe('true')
+    expect(body.get('max_jobs')).toBeNull()
+    expect(body.get('nominal_capacity')).toBeNull()
+    expect(body.get('queue_grace_seconds')).toBe('0')
     expect(body.get('cache_disk_enabled')).toBe('true')
     expect(body.get('cache_disk_size_gb')).toBe('100')
     expect(body.get('cache_disk_type')).toBe('hyperdisk-balanced')
