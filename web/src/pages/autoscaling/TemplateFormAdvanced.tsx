@@ -179,7 +179,7 @@ export function TemplateFormAdvanced({
               type="number"
               min={0}
               block
-              defaultValue={formVal(form, 'queue_grace_seconds', String(template?.QueueGraceSeconds ?? 60))}
+              defaultValue={formVal(form, 'queue_grace_seconds', String(template?.QueueGraceSeconds ?? 0))}
               validationStatus={graceErr.validationStatus}
               aria-invalid={graceErr['aria-invalid']}
             />

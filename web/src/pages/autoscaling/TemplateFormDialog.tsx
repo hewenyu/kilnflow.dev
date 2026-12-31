@@ -38,10 +38,6 @@ export function TemplateFormDialog({
   const [spot, setSpot] = useState(() => formBool(form, 'spot', template ? template.Spot : true))
   const [externalIP, setExternalIP] = useState(() => formBool(form, 'external_ip', template ? template.ExternalIP : true))
   const [memoryGiB, setMemoryGiB] = useState(() => formVal(form, 'memory_gib', String(template?.MemoryGiB ?? 16)))
-  const [maxJobs, setMaxJobs] = useState(() => formVal(form, 'max_jobs', String(template?.MaxJobs ?? 2)))
-  const [nominalCapacity, setNominalCapacity] = useState(() =>
-    formBool(form, 'nominal_capacity', template ? template.NominalCapacity : false),
-  )
   const [cacheDiskEnabled, setCacheDiskEnabled] = useState(() =>
     formBool(form, 'cache_disk_enabled', template ? template.CacheDiskEnabled : false),
   )
@@ -51,10 +47,7 @@ export function TemplateFormDialog({
   const [cacheDiskType, setCacheDiskType] = useState(() => formVal(form, 'cache_disk_type', template?.CacheDiskType ?? ''))
 
   const editing = template !== null
-  const maxJobsNum = Number(maxJobs)
-  const isExclusive = maxJobsNum === 1
-  const nominalEffective = nominalCapacity && isExclusive
-  const previewSchedGiB = estimatedSchedulableMemoryGiB(Number(memoryGiB), nominalEffective, maxJobsNum)
+  const previewSchedGiB = estimatedSchedulableMemoryGiB(Number(memoryGiB))
   const fallbackProviderID = template
     ? String(template.ProviderID)
     : String(preferredProviderID ?? providers[0]?.ID ?? '')
@@ -68,8 +61,6 @@ export function TemplateFormDialog({
   const executorsErr = fieldErrProps(form, 'executors')
   const cpuErr = fieldErrProps(form, 'cpu')
   const memErr = fieldErrProps(form, 'memory_gib')
-  const maxJobsErr = fieldErrProps(form, 'max_jobs')
-  const nominalErr = fieldErrProps(form, 'nominal_capacity')
   const maxInstErr = fieldErrProps(form, 'max_instances')
   const machineErr = fieldErrProps(form, 'machine_type')
   const zonesErr = fieldErrProps(form, 'zones')
@@ -95,7 +86,6 @@ export function TemplateFormDialog({
           <input type="hidden" name="id" value={editing ? String(template.ID) : ''} />
           <input type="hidden" name="spot" value={spot ? 'true' : 'false'} />
           <input type="hidden" name="external_ip" value={externalIP ? 'true' : 'false'} />
-          <input type="hidden" name="nominal_capacity" value={nominalEffective ? 'true' : 'false'} />
           <input type="hidden" name="cache_disk_enabled" value={cacheDiskEnabled ? 'true' : 'false'} />
 
           <FormControl required>
@@ -235,7 +225,7 @@ export function TemplateFormDialog({
           </FormControl>
 
           <FormControl required>
-            <FormControl.Label>{nominalEffective ? t('autoscaling.memoryGiBNominal') : t('autoscaling.memoryGiB')}</FormControl.Label>
+            <FormControl.Label>{t('autoscaling.memoryGiB')}</FormControl.Label>
             <TextInput
               name="memory_gib"
               type="number"
@@ -247,31 +237,12 @@ export function TemplateFormDialog({
               validationStatus={memErr.validationStatus}
               aria-invalid={memErr['aria-invalid']}
             />
-            {nominalEffective && Number(memoryGiB) > 0 && (
+            {Number(memoryGiB) > 0 && (
               <FormControl.Caption>{t('autoscaling.memoryGiBNominalCaption', { mem: formatGiB(previewSchedGiB) })}</FormControl.Caption>
             )}
             {memErr.err && (
               <FormControl.Validation variant="error">
                 <Msg text={memErr.err} />
-              </FormControl.Validation>
-            )}
-          </FormControl>
-
-          <FormControl required>
-            <FormControl.Label>{t('autoscaling.maxJobs')}</FormControl.Label>
-            <TextInput
-              name="max_jobs"
-              type="number"
-              min={1}
-              block
-              value={maxJobs}
-              onChange={(e) => setMaxJobs(e.target.value)}
-              validationStatus={maxJobsErr.validationStatus}
-              aria-invalid={maxJobsErr['aria-invalid']}
-            />
-            {maxJobsErr.err && (
-              <FormControl.Validation variant="error">
-                <Msg text={maxJobsErr.err} />
               </FormControl.Validation>
             )}
           </FormControl>
@@ -290,23 +261,6 @@ export function TemplateFormDialog({
             {maxInstErr.err && (
               <FormControl.Validation variant="error">
                 <Msg text={maxInstErr.err} />
-              </FormControl.Validation>
-            )}
-          </FormControl>
-
-          <FormControl className={dlg.formFull} disabled={!isExclusive}>
-            <Checkbox checked={nominalEffective} onChange={(e) => setNominalCapacity(e.target.checked)} />
-            <FormControl.Label>{t('autoscaling.nominalCapacityLabel')}</FormControl.Label>
-            <FormControl.Caption>
-              {!isExclusive
-                ? t('autoscaling.nominalCapacityOnlyExclusive')
-                : nominalEffective && Number(memoryGiB) > 0
-                  ? t('autoscaling.nominalCapacityCaptionActive', { mem: formatGiB(previewSchedGiB) })
-                  : t('autoscaling.nominalCapacityCaption')}
-            </FormControl.Caption>
-            {nominalErr.err && (
-              <FormControl.Validation variant="error">
-                <Msg text={nominalErr.err} />
               </FormControl.Validation>
             )}
           </FormControl>

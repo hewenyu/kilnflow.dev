@@ -552,24 +552,14 @@
       "cli_help_tokens": ["cloud enable", "cloud disable"]
     },
     {
-      "id": "autoscale.policy.set",
-      "domain": "autoscale",
-      "description": "查询或切换全局弹性扩容策略档位（frugal / balanced / fast）",
-      "cli_only": false,
-      "web_routes": ["POST /settings/autoscaling/policy"],
-      "rpcs": ["SetAutoscalePolicy"],
-      "cli": ["cloud policy"],
-      "cli_help_tokens": ["cloud policy [set frugal|balanced|fast]"]
-    },
-    {
       "id": "autoscale.replay",
       "domain": "autoscale",
-      "description": "基于历史常规任务离线回放对比各策略与快速空闲回收参数的成本与延迟",
+      "description": "基于历史常规任务离线回放对比各快速空闲回收参数的成本与延迟",
       "cli_only": true,
       "web_routes": [],
       "rpcs": ["ReplayAutoscale"],
       "cli": ["cloud replay"],
-      "cli_help_tokens": ["cloud replay [--days 14] [--policies frugal,balanced,fast] [--idle 30,60,180]"]
+      "cli_help_tokens": ["cloud replay [--days 14] [--idle 30,60,180]"]
     },
     {
       "id": "autoscale.providers.read",

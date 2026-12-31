@@ -27,9 +27,8 @@ type ReplayJob struct {
 	Priority          int
 }
 
-// ReplayScenario 表示离线回放待对比的一组扩容策略与空队列快速回收参数。
+// ReplayScenario 表示离线回放待对比的空队列快速回收参数。
 type ReplayScenario struct {
-	Policy          ScalePolicy
 	FastIdleSeconds int
 }
 
@@ -47,9 +46,8 @@ type ReplayInput struct {
 	GlobalMaxInstances int
 }
 
-// ReplayScenarioResult 是单个策略组合在历史负载上的回放指标汇总。
+// ReplayScenarioResult 是单个快速回收参数在历史负载上的回放指标汇总。
 type ReplayScenarioResult struct {
-	Policy                ScalePolicy
 	FastIdleSeconds       int
 	JobsTotal             int
 	Launches              int
@@ -64,10 +62,6 @@ type ReplayScenarioResult struct {
 	UncoveredJobs         int
 	BatchCompletionP50Sec float64
 	BatchCompletionP95Sec float64
-	ParallelLaunches      int
-	SerialReuses          int
-	IncrementalCostUSD    float64
-	EstimatedSavedSeconds float64
 	DecisionSummary       string
 }
 

@@ -96,8 +96,6 @@ func protoCloudTemplate(t CloudTemplateDetail) *apiv1.CloudTemplate {
 		Executors:                 t.Executors,
 		Cpu:                       t.CPU,
 		MemoryBytes:               t.MemoryBytes,
-		MaxJobs:                   clampInt32(t.MaxJobs),
-		NominalCapacity:           t.NominalCapacity,
 		Spot:                      t.Spot,
 		HourlyCostUsd:             t.HourlyCostUSD,
 		OsLicensePerVcpuHourlyUsd: t.OSLicensePerVCPUHourlyUSD,
@@ -203,19 +201,6 @@ func protoIntPtr(p *int32) *int {
 	return &v
 }
 
-func protoAutoscaleStatus(st *AutoscaleStatus) *apiv1.AutoscaleStatus {
-	if st == nil {
-		return nil
-	}
-	return &apiv1.AutoscaleStatus{
-		Configured:     st.Configured,
-		GlobalEnabled:  st.GlobalEnabled,
-		SupportedKinds: st.SupportedKinds,
-		CurrentMonth:   protoMonthSummary(st.CurrentMonth),
-		Policy:         st.Policy,
-	}
-}
-
 func (a *rpcAPI) GetAutoscaleStatus(ctx context.Context, _ *connect.Request[apiv1.GetAutoscaleStatusRequest]) (*connect.Response[apiv1.GetAutoscaleStatusResponse], error) {
 	st, err := a.s.AutoscaleStatus(ctx)
 	if err != nil {
@@ -226,7 +211,6 @@ func (a *rpcAPI) GetAutoscaleStatus(ctx context.Context, _ *connect.Request[apiv
 		GlobalEnabled:  st.GlobalEnabled,
 		SupportedKinds: st.SupportedKinds,
 		CurrentMonth:   protoMonthSummary(st.CurrentMonth),
-		Policy:         st.Policy,
 	}), nil
 }
 
@@ -238,16 +222,6 @@ func (a *rpcAPI) SetAutoscaleGlobal(ctx context.Context, req *connect.Request[ap
 	return connect.NewResponse(&apiv1.SetAutoscaleGlobalResponse{GlobalEnabled: enabled}), nil
 }
 
-func (a *rpcAPI) SetAutoscalePolicy(ctx context.Context, req *connect.Request[apiv1.SetAutoscalePolicyRequest]) (*connect.Response[apiv1.SetAutoscalePolicyResponse], error) {
-	st, err := a.s.SetAutoscalePolicy(ctx, req.Msg.Policy, rpcActor(ctx))
-	if err != nil {
-		return nil, err
-	}
-	return connect.NewResponse(&apiv1.SetAutoscalePolicyResponse{
-		Status: protoAutoscaleStatus(st),
-	}), nil
-}
-
 func (a *rpcAPI) ReplayAutoscale(ctx context.Context, req *connect.Request[apiv1.ReplayAutoscaleRequest]) (*connect.Response[apiv1.ReplayAutoscaleResponse], error) {
 	idles := make([]int, 0, len(req.Msg.FastIdleSeconds))
 	for _, sec := range req.Msg.FastIdleSeconds {
@@ -255,7 +229,6 @@ func (a *rpcAPI) ReplayAutoscale(ctx context.Context, req *connect.Request[apiv1
 	}
 	report, err := a.s.ReplayAutoscale(ctx, ReplayAutoscaleParams{
 		Days:            int(req.Msg.Days),
-		Policies:        req.Msg.Policies,
 		FastIdleSeconds: idles,
 	})
 	if err != nil {
@@ -264,7 +237,6 @@ func (a *rpcAPI) ReplayAutoscale(ctx context.Context, req *connect.Request[apiv1
 	results := make([]*apiv1.ReplayAutoscaleScenarioResult, 0, len(report.Results))
 	for _, r := range report.Results {
 		results = append(results, &apiv1.ReplayAutoscaleScenarioResult{
-			Policy:                string(r.Policy),
 			FastIdleSeconds:       clampInt32(r.FastIdleSeconds),
 			JobsTotal:             clampInt32(r.JobsTotal),
 			Launches:              clampInt32(r.Launches),
@@ -279,10 +251,6 @@ func (a *rpcAPI) ReplayAutoscale(ctx context.Context, req *connect.Request[apiv1
 			UncoveredJobs:         clampInt32(r.UncoveredJobs),
 			BatchCompletionP50Sec: r.BatchCompletionP50Sec,
 			BatchCompletionP95Sec: r.BatchCompletionP95Sec,
-			ParallelLaunches:      clampInt32(r.ParallelLaunches),
-			SerialReuses:          clampInt32(r.SerialReuses),
-			IncrementalCostUsd:    r.IncrementalCostUSD,
-			EstimatedSavedSeconds: r.EstimatedSavedSeconds,
 			DecisionSummary:       r.DecisionSummary,
 		})
 	}
@@ -440,8 +408,6 @@ func (a *rpcAPI) CreateCloudTemplate(ctx context.Context, req *connect.Request[a
 		Executors:                 m.Executors,
 		CPU:                       m.Cpu,
 		MemoryBytes:               m.MemoryBytes,
-		MaxJobs:                   protoIntPtr(m.MaxJobs),
-		NominalCapacity:           m.NominalCapacity,
 		Spot:                      m.Spot,
 		HourlyCostUSD:             m.HourlyCostUsd,
 		OSLicensePerVCPUHourlyUSD: m.OsLicensePerVcpuHourlyUsd,
@@ -494,8 +460,6 @@ func (a *rpcAPI) UpdateCloudTemplate(ctx context.Context, req *connect.Request[a
 		SetExecutors:              m.SetExecutors,
 		CPU:                       m.Cpu,
 		MemoryBytes:               m.MemoryBytes,
-		MaxJobs:                   protoIntPtr(m.MaxJobs),
-		NominalCapacity:           m.NominalCapacity,
 		Spot:                      m.Spot,
 		HourlyCostUSD:             m.HourlyCostUsd,
 		OSLicensePerVCPUHourlyUSD: m.OsLicensePerVcpuHourlyUsd,

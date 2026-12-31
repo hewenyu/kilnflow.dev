@@ -367,7 +367,6 @@ func (h *controllerHarness) addCacheDiskTemplate(provID int64, name string, maxI
 		Executors:               []string{"oci", "host"},
 		CPU:                     4,
 		MemoryBytes:             8 * testGiB,
-		MaxJobs:                 1,
 		Spot:                    true,
 		HourlyCostUSD:           0.20,
 		MaxInstances:            maxInst,

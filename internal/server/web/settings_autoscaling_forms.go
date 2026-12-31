@@ -71,8 +71,6 @@ type templateFormData struct {
 	executors                 []string
 	cpu                       float64
 	memoryBytes               int64
-	maxJobs                   int
-	nominalCapacity           bool
 	spot                      bool
 	hourlyCostUSD             float64
 	osLicensePerVCPUHourlyUSD float64
@@ -106,7 +104,7 @@ func readTemplateForm(r *http.Request) (*formState, templateFormData) {
 	var data templateFormData
 	fields := []string{
 		"id", "provider_id", "name", "pool", "scale_mode", "platforms", "executors",
-		"cpu", "memory_gib", "max_jobs", "nominal_capacity", "spot", "hourly_cost_usd",
+		"cpu", "memory_gib", "spot", "hourly_cost_usd",
 		"os_license_per_vcpu_hourly_usd", "disk_gb_monthly_usd", "ephemeral_ip_hourly_usd", "min_billing_seconds",
 		"priority", "max_instances",
 		"queue_grace_seconds", "idle_timeout_seconds", "first_idle_timeout_seconds", "fast_idle_timeout_seconds", "max_lifetime_seconds",
@@ -179,13 +177,8 @@ func readTemplateCapacityAndCostFields(f *formState, data *templateFormData) {
 	data.diskGBMonthlyUSD = parseNonNegFloatField(f, "disk_gb_monthly_usd", 0)
 	data.ephemeralIPHourlyUSD = parseNonNegFloatField(f, "ephemeral_ip_hourly_usd", 0)
 	data.minBillingSeconds = parseIntField(f, "min_billing_seconds", admin.DefaultTemplateMinBillingSec, 0)
-	data.maxJobs = parseIntField(f, "max_jobs", admin.DefaultTemplateMaxJobs, 1)
 	data.priority = parseIntField(f, "priority", admin.DefaultTemplatePriority, math.MinInt32)
 	data.maxInstances = parseIntField(f, "max_instances", admin.DefaultTemplateMaxInstances, 0)
-	data.nominalCapacity = parseBoolDefault(f.Values["nominal_capacity"], false)
-	if data.nominalCapacity && data.maxJobs != 1 {
-		f.failText("nominal_capacity", message(msgAutoscalingErrNominalExclusive))
-	}
 	data.spot = parseBoolDefault(f.Values["spot"], true)
 }
 

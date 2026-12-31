@@ -36,7 +36,6 @@ func TestRPC_AutoscaleTemplateInstanceAndUsage(t *testing.T) {
 		Executors:         []string{"host", "oci"},
 		Cpu:               4,
 		MemoryBytes:       8 << 30,
-		MaxJobs:           new(int32(2)),
 		Spot:              new(true),
 		HourlyCostUsd:     0.05,
 		Priority:          new(int32(50)),

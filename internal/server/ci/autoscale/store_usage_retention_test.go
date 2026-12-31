@@ -134,7 +134,6 @@ func TestStoreCostBreakdownMinBillingAndImmutableSnapshot(t *testing.T) {
 		Name:                      "win-4c",
 		CPU:                       4,
 		MemoryBytes:               16 * testGiB,
-		MaxJobs:                   1,
 		Spot:                      true,
 		HourlyCostUSD:             0.18,
 		OSLicensePerVCPUHourlyUSD: 0.046,
@@ -164,7 +163,7 @@ func TestStoreCostBreakdownMinBillingAndImmutableSnapshot(t *testing.T) {
 
 	// 建机后修改模板价格，历史实例账单仍使用不可变快照。
 	if _, err := s.UpdateTemplateGuarded(ctx, tpl.ID, TemplateInput{
-		ProviderID: p.ID, Name: "win-4c", CPU: 8, MemoryBytes: 32 * testGiB, MaxJobs: 1, Spot: true,
+		ProviderID: p.ID, Name: "win-4c", CPU: 8, MemoryBytes: 32 * testGiB, Spot: true,
 		HourlyCostUSD: 9.99, OSLicensePerVCPUHourlyUSD: 9.99, DiskGBMonthlyUSD: 9.99, EphemeralIPHourlyUSD: 9.99,
 		MinBillingSeconds: 0, MaxInstances: 2,
 	}, false); err != nil {

@@ -42,11 +42,7 @@ export function TemplateRow({
           <button type="button" className={tplCss.templateNameBtn} onClick={() => onInspect(template)}>
             {template.Name}
           </button>
-          <Label variant={template.NominalCapacity ? 'done' : 'secondary'}>
-            {template.NominalCapacity
-              ? t('autoscaling.tierBadgeNominal', { tier: tierCode })
-              : t('autoscaling.tierBadgeExact', { tier: tierCode, jobs: template.MaxJobs })}
-          </Label>
+          <Label variant="done">{t('autoscaling.tierBadgeNominal', { tier: tierCode })}</Label>
           <Label variant={template.Spot ? 'accent' : 'secondary'}>
             {t(template.Spot ? 'runnerType.spot' : 'autoscaling.onDemand')}
           </Label>

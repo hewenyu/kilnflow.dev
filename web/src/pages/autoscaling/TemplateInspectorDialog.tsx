@@ -31,9 +31,7 @@ export function TemplateInspectorDialog({
   useRefreshLock(true)
 
   const inCooldown = isFutureTimestamp(template.CooldownUntil, now)
-  const schedMem =
-    template.SchedulableMemoryGiB ??
-    estimatedSchedulableMemoryGiB(template.MemoryGiB, template.NominalCapacity, template.MaxJobs)
+  const schedMem = template.SchedulableMemoryGiB ?? estimatedSchedulableMemoryGiB(template.MemoryGiB)
 
   return (
     <Dialog
@@ -81,42 +79,20 @@ export function TemplateInspectorDialog({
                 </Label>
               </dd>
             </div>
-            {template.NominalCapacity ? (
-              <>
-                <div>
-                  <dt>{t('autoscaling.tierSpec')}</dt>
-                  <dd className="num">
-                    {t('autoscaling.tierSpecValue', {
-                      cpu: template.CPU,
-                      mem: formatGiB(template.MemoryGiB),
-                      tier: formatTierCode(template.CPU, template.MemoryGiB),
-                      jobs: template.MaxJobs,
-                    })}
-                  </dd>
-                </div>
-                <div>
-                  <dt>{t('autoscaling.schedulableMemory')}</dt>
-                  <dd className="num">{t('autoscaling.schedulableMemoryStrict', { mem: formatGiB(schedMem) })}</dd>
-                </div>
-              </>
-            ) : (
-              <>
-                <div>
-                  <dt>{t('autoscaling.spec')}</dt>
-                  <dd className="num">
-                    {t('autoscaling.specValue', {
-                      cpu: template.CPU,
-                      mem: formatGiB(template.MemoryGiB),
-                      jobs: template.MaxJobs,
-                    })}
-                  </dd>
-                </div>
-                <div>
-                  <dt>{t('autoscaling.schedulableMemory')}</dt>
-                  <dd className="num">{t('autoscaling.schedulableMemoryExact', { mem: formatGiB(template.MemoryGiB) })}</dd>
-                </div>
-              </>
-            )}
+            <div>
+              <dt>{t('autoscaling.tierSpec')}</dt>
+              <dd className="num">
+                {t('autoscaling.tierSpecValue', {
+                  cpu: template.CPU,
+                  mem: formatGiB(template.MemoryGiB),
+                  tier: formatTierCode(template.CPU, template.MemoryGiB),
+                })}
+              </dd>
+            </div>
+            <div>
+              <dt>{t('autoscaling.schedulableMemory')}</dt>
+              <dd className="num">{t('autoscaling.schedulableMemoryStrict', { mem: formatGiB(schedMem) })}</dd>
+            </div>
             <div>
               <dt>{t('autoscaling.maxInstances')}</dt>
               <dd className="num">{template.MaxInstances}</dd>

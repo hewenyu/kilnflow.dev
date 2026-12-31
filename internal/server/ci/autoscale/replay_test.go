@@ -12,12 +12,12 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
 
-func TestSimulateReplay_PolicyComparison(t *testing.T) {
+func TestSimulateReplay_FastIdleComparison(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
 
-	tpl := linuxTemplate(10, 1, "linux-4c", 4, 8, 1, true, 0.36)
-	tpl.QueueGrace = 30 * time.Second
+	tpl := linuxTemplate(10, 1, "linux-4c", 4, 8, true, 0.36)
+	tpl.QueueGrace = 0
 	tpl.EstimatedBoot = 60 * time.Second
 	tpl.MinBillingSeconds = 60
 	tpl.MaxInstances = 8
@@ -57,9 +57,9 @@ func TestSimulateReplay_PolicyComparison(t *testing.T) {
 		PermanentRunners: []RunnerSnapshot{linuxPerm(1, 4, 8, 1)},
 		Jobs:             jobs,
 		Scenarios: []ReplayScenario{
-			{Policy: ScalePolicyFrugal, FastIdleSeconds: 60},
-			{Policy: ScalePolicyBalanced, FastIdleSeconds: 60},
-			{Policy: ScalePolicyFast, FastIdleSeconds: 60},
+			{FastIdleSeconds: 30},
+			{FastIdleSeconds: 60},
+			{FastIdleSeconds: 180},
 		},
 		GlobalMaxInstances: 8,
 	}
@@ -79,21 +79,14 @@ func TestSimulateReplay_PolicyComparison(t *testing.T) {
 		if report.Results[i].JobsTotal != len(jobs) {
 			t.Fatalf("场景 %d JobsTotal=%d，期望 %d", i, report.Results[i].JobsTotal, len(jobs))
 		}
+		if report.Results[i].Launches == 0 {
+			t.Fatalf("场景 %d 直给并行应触发弹性扩容：%+v", i, report.Results[i])
+		}
 	}
 
-	frugal, balanced, fast := report.Results[0], report.Results[1], report.Results[2]
-	if frugal.Launches > balanced.Launches || balanced.Launches > fast.Launches || frugal.Launches >= fast.Launches {
-		t.Fatalf("期望 frugal(%d) <= balanced(%d) <= fast(%d) 且 frugal < fast",
-			frugal.Launches, balanced.Launches, fast.Launches)
-	}
-	if frugal.EstimatedCostUSD > fast.EstimatedCostUSD || frugal.EstimatedCostUSD >= fast.EstimatedCostUSD {
-		t.Fatalf("期望 frugal 费用(%.6f) < fast 费用(%.6f)", frugal.EstimatedCostUSD, fast.EstimatedCostUSD)
-	}
-	if fast.QueueWaitP95Sec > frugal.QueueWaitP95Sec || fast.QueueWaitP95Sec >= frugal.QueueWaitP95Sec {
-		t.Fatalf("期望 fast P95 排队等待(%.2fs) < frugal P95 排队等待(%.2fs)", fast.QueueWaitP95Sec, frugal.QueueWaitP95Sec)
-	}
-	if fast.CompletionP95Sec > frugal.CompletionP95Sec {
-		t.Fatalf("期望 fast P95 完成耗时(%.2fs) <= frugal P95 完成耗时(%.2fs)", fast.CompletionP95Sec, frugal.CompletionP95Sec)
+	idle30, idle180 := report.Results[0], report.Results[2]
+	if idle30.TotalVMSeconds >= idle180.TotalVMSeconds {
+		t.Fatalf("期望 30s 快回 VM 总时长(%d) < 180s 快回(%d)", idle30.TotalVMSeconds, idle180.TotalVMSeconds)
 	}
 }
 
@@ -101,7 +94,7 @@ func TestSimulateReplay_FastIdleImpactAndMinBilling(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
 
-	tpl := linuxTemplate(10, 1, "linux-4c", 4, 8, 1, false, 0.36)
+	tpl := linuxTemplate(10, 1, "linux-4c", 4, 8, false, 0.36)
 	tpl.EstimatedBoot = 60 * time.Second
 	tpl.MinBillingSeconds = 60
 	req := testReq("linux/amd64", workflow.ExecutorOCI, 4, 8)
@@ -117,8 +110,8 @@ func TestSimulateReplay_FastIdleImpactAndMinBilling(t *testing.T) {
 		Templates:   []TemplateSnapshot{tpl},
 		Jobs:        jobs,
 		Scenarios: []ReplayScenario{
-			{Policy: ScalePolicyFast, FastIdleSeconds: 300},
-			{Policy: ScalePolicyFast, FastIdleSeconds: 30},
+			{FastIdleSeconds: 300},
+			{FastIdleSeconds: 30},
 		},
 		GlobalMaxInstances: 4,
 	})
@@ -131,7 +124,7 @@ func TestSimulateReplay_FastIdleImpactAndMinBilling(t *testing.T) {
 	}
 
 	// 验证不足 1 分钟存活实例严格按 60 秒最低计费（MinBillingSeconds）核算。
-	shortTpl := linuxTemplate(11, 1, "linux-fastboot", 4, 8, 1, false, 3.60)
+	shortTpl := linuxTemplate(11, 1, "linux-fastboot", 4, 8, false, 3.60)
 	shortTpl.EstimatedBoot = 10 * time.Second
 	shortTpl.MinBillingSeconds = 60
 	minBillReport := SimulateReplay(ReplayInput{
@@ -142,7 +135,7 @@ func TestSimulateReplay_FastIdleImpactAndMinBilling(t *testing.T) {
 		Jobs: []ReplayJob{
 			{ID: 1, RepoID: 1, RunID: 1, QueuedAt: base, Duration: 10 * time.Second, Req: req},
 		},
-		Scenarios:          []ReplayScenario{{Policy: ScalePolicyFast, FastIdleSeconds: 5}},
+		Scenarios:          []ReplayScenario{{FastIdleSeconds: 5}},
 		GlobalMaxInstances: 2,
 	})
 	res := minBillReport.Results[0]
@@ -159,7 +152,7 @@ func TestSimulateReplay_ConcurrencyAndUnschedulableSafety(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
 
-	tpl := linuxTemplate(10, 1, "linux-4c", 4, 8, 1, false, 0.36)
+	tpl := linuxTemplate(10, 1, "linux-4c", 4, 8, false, 0.36)
 	tpl.EstimatedBoot = 30 * time.Second
 	tpl.MaxInstances = 5
 	linuxReq := testReq("linux/amd64", workflow.ExecutorOCI, 4, 8)
@@ -178,7 +171,7 @@ func TestSimulateReplay_ConcurrencyAndUnschedulableSafety(t *testing.T) {
 		Templates:          []TemplateSnapshot{tpl},
 		Jobs:               jobs,
 		RepoMaxConcurrency: map[int64]int{1: 1},
-		Scenarios:          []ReplayScenario{{Policy: ScalePolicyFast, FastIdleSeconds: 30}},
+		Scenarios:          []ReplayScenario{{FastIdleSeconds: 30}},
 		GlobalMaxInstances: 5,
 	})
 	res := report.Results[0]
@@ -226,7 +219,7 @@ func seedReplayWorkloadFixture(t *testing.T, s *Store, db *store.DB, base time.T
 	tpl, err := s.CreateTemplate(ctx, TemplateInput{
 		ProviderID: prov.ID, Name: "linux-4c", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, Spot: true,
+		CPU: 4, MemoryBytes: 8 * testGiB, Spot: true,
 		HourlyCostUSD: 0.24, DiskGBMonthlyUSD: 0.10, MinBillingSeconds: 60,
 		MaxInstances: 6, QueueGraceSeconds: 45,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"],"disk_size_gb":50}`),
@@ -330,14 +323,11 @@ func TestLoadReplayWorkload_Postgres(t *testing.T) {
 	}
 
 	report := SimulateReplay(wl.ToInput([]ReplayScenario{
-		{Policy: ScalePolicyFrugal, FastIdleSeconds: 60},
-		{Policy: ScalePolicyFast, FastIdleSeconds: 60},
+		{FastIdleSeconds: 30},
+		{FastIdleSeconds: 180},
 	}, 6))
 	if report.JobsCount != 2 || report.RunsCount != 2 || len(report.Results) != 2 {
 		t.Fatalf("端到端回放报告异常：%+v", report)
-	}
-	if report.Results[1].Launches < report.Results[0].Launches {
-		t.Fatalf("fast 扩容次数不应低于 frugal：frugal=%+v fast=%+v", report.Results[0], report.Results[1])
 	}
 	if _, err := LoadReplayWorkload(ctx, db, until, since); err == nil {
 		t.Fatal("since >= until 应返回错误")
@@ -347,7 +337,7 @@ func TestLoadReplayWorkload_Postgres(t *testing.T) {
 func TestSimulateReplayZeroDurationConvergenceAndBilling(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
-	tpl := linuxTemplate(1, 1, "linux-4c", 4, 8, 1, true, 0.08)
+	tpl := linuxTemplate(1, 1, "linux-4c", 4, 8, true, 0.08)
 	tpl.EstimatedBoot = 30 * time.Second
 	tpl.MinBillingSeconds = 60
 
@@ -381,7 +371,7 @@ func TestSimulateReplayZeroDurationConvergenceAndBilling(t *testing.T) {
 			},
 		},
 		Scenarios: []ReplayScenario{
-			{Policy: ScalePolicyBalanced, FastIdleSeconds: 45},
+			{FastIdleSeconds: 45},
 		},
 	}
 
@@ -414,13 +404,11 @@ func TestSimulateReplayNominalTierAndStrictConsistency(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
 
-	t4c8g := linuxTemplate(31, 1, "linux-4c8g-nom", 4, 8, 1, true, 0.36)
-	t4c8g.NominalCapacity = true
+	t4c8g := linuxTemplate(31, 1, "linux-4c8g-nom", 4, 8, true, 0.36)
 	t4c8g.EstimatedBoot = 30 * time.Second
 	t4c8g.MinBillingSeconds = 60
 
-	t8c16g := linuxTemplate(32, 1, "linux-8c16g-nom", 8, 16, 1, true, 3.60)
-	t8c16g.NominalCapacity = true
+	t8c16g := linuxTemplate(32, 1, "linux-8c16g-nom", 8, 16, true, 3.60)
 	t8c16g.EstimatedBoot = 30 * time.Second
 	t8c16g.MinBillingSeconds = 60
 
@@ -437,7 +425,7 @@ func TestSimulateReplayNominalTierAndStrictConsistency(t *testing.T) {
 				ID: 1, RepoID: 1, RunID: 1, Workflow: "ci.yml", JobName: "build",
 				QueuedAt: base, Duration: 10 * time.Minute, Req: req,
 			}},
-			Scenarios: []ReplayScenario{{Policy: ScalePolicyBalanced, FastIdleSeconds: 60}},
+			Scenarios: []ReplayScenario{{FastIdleSeconds: 60}},
 		})
 		return rep.Results[0]
 	}
@@ -469,7 +457,7 @@ func TestLoadReplayWorkloadNominalAndStrict_Postgres(t *testing.T) {
 	tpl, err := s.CreateTemplate(ctx, TemplateInput{
 		ProviderID: prov.ID, Name: "linux-4c8g-nom", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, NominalCapacity: true, Spot: true,
+		CPU: 4, MemoryBytes: 8 * testGiB, Spot: true,
 		HourlyCostUSD: 0.12, MaxInstances: 4,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"],"disk_size_gb":50}`),
 	})
@@ -503,8 +491,8 @@ func TestLoadReplayWorkloadNominalAndStrict_Postgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(wl.Templates) != 1 || wl.Templates[0].ID != tpl.ID || !wl.Templates[0].NominalCapacity {
-		t.Fatalf("LoadReplayWorkload 未透传 NominalCapacity：%+v", wl.Templates)
+	if len(wl.Templates) != 1 || wl.Templates[0].ID != tpl.ID {
+		t.Fatalf("LoadReplayWorkload 模板快照异常：%+v", wl.Templates)
 	}
 	if len(wl.Jobs) != 1 || !wl.Jobs[0].Req.StrictResources {
 		t.Fatalf("LoadReplayWorkload 未透传 resources_strict：%+v", wl.Jobs)
@@ -515,22 +503,19 @@ func TestSimulateReplay_UncoveredJobsAndFixedWorkloadComparison(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 
-	t2c := linuxTemplate(1, 1, "linux-2c4g", 2, 4, 1, true, 0.06)
-	t2c.NominalCapacity = true
+	t2c := linuxTemplate(1, 1, "linux-2c4g", 2, 4, true, 0.06)
 	t2c.MaxInstances = 1
 	t2c.EstimatedBoot = 60 * time.Second
 	t2c.MinBillingSeconds = 60
 	t2c.QueueGrace = 0
 
-	t4c := linuxTemplate(2, 1, "linux-4c8g", 4, 8, 1, true, 0.12)
-	t4c.NominalCapacity = true
+	t4c := linuxTemplate(2, 1, "linux-4c8g", 4, 8, true, 0.12)
 	t4c.MaxInstances = 1
 	t4c.EstimatedBoot = 60 * time.Second
 	t4c.MinBillingSeconds = 60
 	t4c.QueueGrace = 0
 
-	t8c := linuxTemplate(3, 1, "linux-8c16g", 8, 16, 1, true, 0.24)
-	t8c.NominalCapacity = true
+	t8c := linuxTemplate(3, 1, "linux-8c16g", 8, 16, true, 0.24)
 	t8c.MaxInstances = 1
 	t8c.EstimatedBoot = 60 * time.Second
 	t8c.MinBillingSeconds = 60
@@ -552,7 +537,7 @@ func TestSimulateReplay_UncoveredJobsAndFixedWorkloadComparison(t *testing.T) {
 		Providers:          []ProviderSnapshot{gcpProvider(1, true, 3)},
 		Templates:          []TemplateSnapshot{t4c},
 		Jobs:               fixedJobs,
-		Scenarios:          []ReplayScenario{{Policy: ScalePolicyBalanced, FastIdleSeconds: 60}},
+		Scenarios:          []ReplayScenario{{FastIdleSeconds: 60}},
 		GlobalMaxInstances: 3,
 	})
 	stRes := singleTier.Results[0]
@@ -563,26 +548,22 @@ func TestSimulateReplay_UncoveredJobsAndFixedWorkloadComparison(t *testing.T) {
 		t.Fatalf("决策摘要应包含未覆盖任务数，实际 %q", stRes.DecisionSummary)
 	}
 
-	// 三档 2C/4C/8C 覆盖全部 Linux 任务（仅 Windows 1 个未覆盖）：Run 1 短 2C 复用 8C，Run 2 长 2C 并行加速。
+	// 三档 2C/4C/8C 覆盖全部 Linux 任务（仅 Windows 1 个未覆盖），直给并行直接按最低全成本模板开机。
 	threeTier := SimulateReplay(ReplayInput{
 		WindowStart:        base,
 		WindowEnd:          base.Add(time.Hour),
 		Providers:          []ProviderSnapshot{gcpProvider(1, true, 3)},
 		Templates:          []TemplateSnapshot{t2c, t4c, t8c},
 		Jobs:               fixedJobs,
-		Scenarios:          []ReplayScenario{{Policy: ScalePolicyBalanced, FastIdleSeconds: 60}},
+		Scenarios:          []ReplayScenario{{FastIdleSeconds: 60}},
 		GlobalMaxInstances: 3,
 	})
 	ttRes := threeTier.Results[0]
 	if ttRes.UncoveredJobs != 1 {
 		t.Fatalf("三档配置应仅剩 1 个 Windows 未覆盖任务，实际 UncoveredJobs=%d", ttRes.UncoveredJobs)
 	}
-	if ttRes.SerialReuses < 1 {
-		t.Fatalf("Run 1 的 30s 短 2C 任务应串行复用 8C16G，实际 SerialReuses=%d", ttRes.SerialReuses)
-	}
-	if ttRes.ParallelLaunches < 1 || ttRes.EstimatedSavedSeconds <= 0 {
-		t.Fatalf("Run 2 的 240s 2C 任务应并行加开并记录省时，实际 parallel=%d saved=%.1f",
-			ttRes.ParallelLaunches, ttRes.EstimatedSavedSeconds)
+	if ttRes.Launches < 4 {
+		t.Fatalf("三档直给并行应覆盖 4 个 Linux 任务开机（含 Run 1 与 Run 2），实际 Launches=%d", ttRes.Launches)
 	}
 	if ttRes.BatchCompletionP50Sec <= 0 || ttRes.BatchCompletionP95Sec < ttRes.BatchCompletionP50Sec {
 		t.Fatalf("整批完成 P50/P95 异常：P50=%.1f P95=%.1f", ttRes.BatchCompletionP50Sec, ttRes.BatchCompletionP95Sec)
@@ -621,19 +602,16 @@ func TestBuildReplayDurationEstimatesFourLevels(t *testing.T) {
 	}
 }
 
-func TestSimulateReplay_SerialReuseClearedWhenLaterLaunched(t *testing.T) {
+func TestSimulateReplay_DirectParallelLaunchesForQueuedJobs(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 12, 30, 14, 0, 0, 0, time.UTC)
 
-	t4c := linuxTemplate(1, 1, "linux-4c8g", 4, 8, 1, false, 0.12)
+	t4c := linuxTemplate(1, 1, "linux-4c8g", 4, 8, false, 0.12)
 	t4c.MaxInstances = 2
 	t4c.EstimatedBoot = 60 * time.Second
 	t4c.QueueGrace = 0
 
-	// 常驻 4C8G 在 t=0 接下 240s 的 job 1：
-	// - t=150s：job 2 (240s) 到达，常驻机剩余 90s，单开仅省 30s < 60s → job 2 进入 SerialReuseJobIDs；
-	// - t=160s：job 3 (240s) 到达，批次尾长变长触发以 job 2 为锚点拉起新机（act.JobIDs=[2]），job 2 必须从 serialReusedJobs 剔除；
-	// 最终仅 job 3 计入 SerialReuses（等于 1，而非把 job 2 重复计为 2）。
+	// 常驻 4C8G 在 t=0 接下 240s 的 job 1；job 2 与 job 3 先后到达时直给并行各开 1 台弹性机（受 MaxInstances=2 限制）。
 	req := testReq("linux/amd64", workflow.ExecutorOCI, 4, 8)
 	jobs := []ReplayJob{
 		{ID: 1, RepoID: 1, RunID: 1, Workflow: "ci.yml", JobName: "build", QueuedAt: base, Duration: 240 * time.Second, Req: req},
@@ -648,17 +626,14 @@ func TestSimulateReplay_SerialReuseClearedWhenLaterLaunched(t *testing.T) {
 		Templates:          []TemplateSnapshot{t4c},
 		PermanentRunners:   []RunnerSnapshot{linuxPerm(10, 4, 8, 1)},
 		Jobs:               jobs,
-		Scenarios:          []ReplayScenario{{Policy: ScalePolicyBalanced, FastIdleSeconds: 60}},
+		Scenarios:          []ReplayScenario{{FastIdleSeconds: 60}},
 		GlobalMaxInstances: 2,
 	})
 	res := rep.Results[0]
 	if res.UncoveredJobs != 0 {
 		t.Fatalf("期望零未覆盖任务，实际 %d", res.UncoveredJobs)
 	}
-	if res.Launches != 1 {
-		t.Fatalf("期望拉起 1 台并行机，实际 Launches=%d", res.Launches)
-	}
-	if res.SerialReuses != 1 {
-		t.Fatalf("job 2 后续触发扩容后应从串行复用集合剔除，仅余 job 3 计为 SerialReuses=1，实际 %d", res.SerialReuses)
+	if res.Launches != 2 {
+		t.Fatalf("直给并行应为 job 2 与 job 3 各拉起 1 台弹性机，实际 Launches=%d", res.Launches)
 	}
 }

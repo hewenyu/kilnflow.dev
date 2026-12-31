@@ -15,10 +15,6 @@ import (
 
 func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMaps, jobs []*cistore.Job) (PlanInput, error) {
 	now := p.c.now()
-	policy, err := p.store.ScalePolicy(ctx)
-	if err != nil {
-		return PlanInput{}, err
-	}
 	active, err := p.listActiveInstances(ctx)
 	if err != nil {
 		return PlanInput{}, err
@@ -100,8 +96,6 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 			Executors:                 t.Executors,
 			CPU:                       t.CPU,
 			MemoryBytes:               t.MemoryBytes,
-			MaxJobs:                   t.MaxJobs,
-			NominalCapacity:           t.NominalCapacity,
 			Spot:                      t.Spot,
 			HourlyCostUSD:             t.HourlyCostUSD,
 			OSLicensePerVCPUHourlyUSD: t.OSLicensePerVCPUHourlyUSD,
@@ -137,11 +131,7 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 	if err != nil {
 		return PlanInput{}, err
 	}
-	runningRefs, err := loadRunningJobRefs(ctx, p.conn)
-	if err != nil {
-		return PlanInput{}, err
-	}
-	allKeys := collectDurationKeys(pendingKeys, runningRefs)
+	allKeys := collectPendingDurationKeys(pendingKeys)
 	durEst, err := queryJobDurationProfiles(ctx, p.conn, allKeys)
 	if err != nil {
 		return PlanInput{}, err
@@ -157,26 +147,15 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 			}
 		}
 	}
-	runningJobs := make([]RunningJobEstimate, 0, len(runningRefs))
-	for _, r := range runningRefs {
-		runningJobs = append(runningJobs, RunningJobEstimate{
-			RunnerID:       r.runnerID,
-			RunID:          r.runID,
-			Elapsed:        max(now.Sub(r.startedAt), 0),
-			EstimatedTotal: durEst.forJob(r.key, r.machineSpec),
-		})
-	}
 
 	return PlanInput{
 		GlobalEnabled:      true,
 		GlobalMaxInstances: p.c.cfg.GlobalMaxInstances,
 		Now:                now,
-		Policy:             policy,
 		Providers:          providers,
 		Templates:          templates,
 		InFlightInstances:  inFlight,
 		Runners:            runners,
-		RunningJobs:        runningJobs,
 		PendingJobs:        pending,
 		WarmCacheDisks:     warmDisks,
 		RepoRunning:        repoRunning,
@@ -283,7 +262,6 @@ func (p *reconcilePass) loadRunnerSnapshots(ctx context.Context, tplByID map[int
 			rows.Close()
 			return nil, err
 		}
-		snap.Used = map[string]store.Resources{}
 		snap.Online = lastSeen != nil && lastSeen.After(onlineCutoff)
 		snap.Drain = snap.Drain || ciTerminated
 		if tplID != nil {
@@ -303,7 +281,7 @@ func (p *reconcilePass) loadRunnerSnapshots(ctx context.Context, tplByID map[int
 		}
 		if snap.Cap == nil && tplID != nil {
 			if tpl, ok := tplByID[*tplID]; ok {
-				snap.Cap = templateCapacity(tpl.CPU, tpl.MemoryBytes, tpl.MaxJobs, tpl.NominalCapacity)
+				snap.Cap = templateCapacity(tpl.CPU, tpl.MemoryBytes)
 			}
 		}
 		if snap.Cap == nil {
@@ -320,12 +298,10 @@ func (p *reconcilePass) loadRunnerSnapshots(ctx context.Context, tplByID map[int
 		return list, nil
 	}
 
-	lrows, err := p.conn.Query(ctx, `SELECT a.runner_id, j.executor_kind, count(*),
-		count(*) FILTER (WHERE j.executor_kind='host' AND (jsonb_array_length(coalesce(j.spec->'secrets','[]'))>0 OR j.spec->'signing' IS NOT NULL)),
-		coalesce(sum((j.spec->>'cpu')::float8), 0), coalesce(sum((j.spec->>'memory_bytes')::bigint), 0)
+	lrows, err := p.conn.Query(ctx, `SELECT a.runner_id, count(*)
 		FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id
 		WHERE j.state='running' AND a.runner_id IS NOT NULL
-		GROUP BY 1, 2`)
+		GROUP BY 1`)
 	if err != nil {
 		return nil, err
 	}
@@ -333,11 +309,9 @@ func (p *reconcilePass) loadRunnerSnapshots(ctx context.Context, tplByID map[int
 	for lrows.Next() {
 		var (
 			runnerID int64
-			executor string
-			n, excl  int
-			used     store.Resources
+			n        int
 		)
-		if err := lrows.Scan(&runnerID, &executor, &n, &excl, &used.CPU, &used.Memory); err != nil {
+		if err := lrows.Scan(&runnerID, &n); err != nil {
 			return nil, err
 		}
 		idx, ok := byID[runnerID]
@@ -345,10 +319,6 @@ func (p *reconcilePass) loadRunnerSnapshots(ctx context.Context, tplByID map[int
 			continue
 		}
 		list[idx].Running += n
-		list[idx].Exclusive += excl
-		if list[idx].Cap != nil {
-			list[idx].Used[executor] = list[idx].Used[executor].Add(used)
-		}
 	}
 	return list, lrows.Err()
 }
@@ -478,6 +448,10 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, err
 	}
+	hasDownstream, err := p.loadJobsHasDownstream(ctx, jobs, runIDs)
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, err
+	}
 
 	pending = make([]PendingJob, 0, len(jobs))
 	pendingKeys = make(map[int64]jobDurationKey, len(jobs))
@@ -504,6 +478,7 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 			RunID:          j.RunID,
 			MatrixGroup:    group,
 			Priority:       j.Priority,
+			HasDownstream:  hasDownstream[j.ID],
 			PreemptedCount: preemptedCount[j.ID],
 			CreatedAt:      j.CreatedAt,
 			QueuedAt:       queuedAt,
@@ -511,6 +486,47 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 		})
 	}
 	return pending, pendingKeys, repoRunning, repoMax, matrixRunning, matrixMax, nil
+}
+
+const queryJobsHasDownstreamSQL = `SELECT DISTINCT dep_id
+	FROM jobs w
+	JOIN runs r ON r.id = w.run_id
+	CROSS JOIN LATERAL unnest(w.needs) AS dep_id
+	WHERE w.run_id = ANY($1)
+	  AND w.rerun = r.current_rerun
+	  AND r.state = 'active'
+	  AND w.state = 'waiting'
+	  AND dep_id = ANY($2)`
+
+func (p *reconcilePass) loadJobsHasDownstream(ctx context.Context, jobs []*cistore.Job, runIDs []int64) (map[int64]bool, error) {
+	if len(jobs) == 0 || len(runIDs) == 0 {
+		return map[int64]bool{}, nil
+	}
+	jobIDs := make([]int64, 0, len(jobs))
+	for _, j := range jobs {
+		jobIDs = append(jobIDs, j.ID)
+	}
+	return queryJobsHasDownstream(ctx, p.conn, runIDs, jobIDs)
+}
+
+func queryJobsHasDownstream(ctx context.Context, q store.Querier, runIDs, jobIDs []int64) (map[int64]bool, error) {
+	result := make(map[int64]bool, len(jobIDs))
+	if len(jobIDs) == 0 || len(runIDs) == 0 {
+		return result, nil
+	}
+	rows, err := q.Query(ctx, queryJobsHasDownstreamSQL, runIDs, jobIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var depID int64
+		if err := rows.Scan(&depID); err != nil {
+			return nil, err
+		}
+		result[depID] = true
+	}
+	return result, rows.Err()
 }
 
 func (p *reconcilePass) loadJobPreemptedCounts(ctx context.Context, jobs []*cistore.Job) (map[int64]int, error) {

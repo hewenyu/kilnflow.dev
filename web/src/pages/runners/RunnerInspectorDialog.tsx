@@ -92,12 +92,11 @@ export function RunnerInspectorDialog({
     capacityItems.push({
       label: t('runnersPage.inspectorAllocated'),
       value: (
-        <span title={t('runners.allocTitle', { reserved: resourcesText(c.Reserved, t), max: c.MaxJobs })}>
+        <span title={t('runners.allocTitle', { reserved: resourcesText(c.Reserved, t) })}>
           {resourcesText(c.Allocated, t)}
         </span>
       ),
     })
-    capacityItems.push({ label: t('runnersPage.inspectorMaxJobs'), value: String(c.MaxJobs) })
 
     const cpuPct = usagePercent(parseCPU(c.Allocated.CPU), parseCPU(c.Allocatable.CPU))
     const memPct = usagePercent(parseMemoryBytes(c.Allocated.Memory), parseMemoryBytes(c.Allocatable.Memory))

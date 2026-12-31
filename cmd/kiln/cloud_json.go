@@ -97,8 +97,6 @@ type cloudTemplateJSON struct {
 	MemoryBytes               int64    `json:"memory_bytes"`
 	MemoryGiB                 float64  `json:"memory_gib"`
 	SchedulableMemoryGiB      float64  `json:"schedulable_memory_gib"`
-	MaxJobs                   int32    `json:"max_jobs"`
-	NominalCapacity           bool     `json:"nominal_capacity"`
 	Spot                      bool     `json:"spot"`
 	HourlyCostUSD             float64  `json:"hourly_cost_usd"`
 	OSLicensePerVCPUHourlyUSD float64  `json:"os_license_per_vcpu_hourly_usd"`
@@ -201,7 +199,6 @@ type cloudUsageRowJSON struct {
 }
 
 type cloudReplayResultJSON struct {
-	Policy                string  `json:"policy"`
 	FastIdleSeconds       int32   `json:"fast_idle_seconds"`
 	JobsTotal             int32   `json:"jobs_total"`
 	Launches              int32   `json:"launches"`
@@ -216,10 +213,6 @@ type cloudReplayResultJSON struct {
 	UncoveredJobs         int32   `json:"uncovered_jobs"`
 	BatchCompletionP50Sec float64 `json:"batch_completion_p50_sec"`
 	BatchCompletionP95Sec float64 `json:"batch_completion_p95_sec"`
-	ParallelLaunches      int32   `json:"parallel_launches"`
-	SerialReuses          int32   `json:"serial_reuses"`
-	IncrementalCostUSD    float64 `json:"incremental_cost_usd"`
-	EstimatedSavedSeconds float64 `json:"estimated_saved_seconds"`
 	DecisionSummary       string  `json:"decision_summary"`
 }
 
@@ -339,8 +332,8 @@ func toReportJSON(r *apiv1.CloudConnectionReport) cloudConnectionReportJSON {
 	}
 }
 
-func templateSchedulableMemoryBytes(memBytes int64, maxJobs int32, nominal bool) int64 {
-	if !nominal || maxJobs != 1 || memBytes <= 0 {
+func templateSchedulableMemoryBytes(memBytes int64) int64 {
+	if memBytes <= 0 {
 		return memBytes
 	}
 	const (
@@ -359,7 +352,7 @@ func toTemplateJSON(t *apiv1.CloudTemplate) cloudTemplateJSON {
 	if t == nil {
 		return cloudTemplateJSON{Platforms: []string{}, Executors: []string{}, Zones: []string{}, NetworkTags: []string{}}
 	}
-	schedMem := templateSchedulableMemoryBytes(t.MemoryBytes, t.MaxJobs, t.NominalCapacity)
+	schedMem := templateSchedulableMemoryBytes(t.MemoryBytes)
 	return cloudTemplateJSON{
 		ID:                        t.Id,
 		ProviderID:                t.ProviderId,
@@ -374,8 +367,6 @@ func toTemplateJSON(t *apiv1.CloudTemplate) cloudTemplateJSON {
 		MemoryBytes:               t.MemoryBytes,
 		MemoryGiB:                 float64(t.MemoryBytes) / float64(bytesPerGiB),
 		SchedulableMemoryGiB:      float64(schedMem) / float64(bytesPerGiB),
-		MaxJobs:                   t.MaxJobs,
-		NominalCapacity:           t.NominalCapacity,
 		Spot:                      t.Spot,
 		HourlyCostUSD:             t.HourlyCostUsd,
 		OSLicensePerVCPUHourlyUSD: t.OsLicensePerVcpuHourlyUsd,

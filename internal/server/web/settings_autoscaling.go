@@ -3,7 +3,6 @@ package web
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
@@ -20,7 +19,6 @@ type autoscalingPage struct {
 	settingsBase
 	Configured     bool
 	GlobalEnabled  bool
-	Policy         string
 	SupportedKinds []string
 	Providers      []cloudProviderView
 	Templates      []cloudTemplateView
@@ -61,8 +59,6 @@ type cloudTemplateView struct {
 	CPU                       float64
 	MemoryGiB                 float64
 	SchedulableMemoryGiB      float64
-	MaxJobs                   int
-	NominalCapacity           bool
 	Spot                      bool
 	HourlyCostUSD             float64
 	OSLicensePerVCPUHourlyUSD float64
@@ -170,15 +166,10 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 	if err != nil {
 		return nil, err
 	}
-	policy := ov.Policy
-	if policy == "" {
-		policy = string(autoscale.ScalePolicyBalanced)
-	}
 	return &autoscalingPage{
 		Section:        sectionAutoscaling,
 		Configured:     d.cfg.MasterKeyConfigured && ov.Configured,
 		GlobalEnabled:  ov.GlobalEnabled,
-		Policy:         policy,
 		SupportedKinds: ov.SupportedKinds,
 		Providers:      mapCloudProviderViews(ov.Providers),
 		Templates:      mapCloudTemplateViews(ov.Templates),
@@ -233,10 +224,7 @@ func mapCloudProviderViews(providers []admin.CloudProviderDetail) []cloudProvide
 func mapCloudTemplateViews(templates []admin.CloudTemplateDetail) []cloudTemplateView {
 	out := make([]cloudTemplateView, 0, len(templates))
 	for _, tpl := range templates {
-		schedMemBytes := tpl.MemoryBytes
-		if tpl.NominalCapacity && tpl.MaxJobs == 1 {
-			schedMemBytes = store.NominalEstimatedMachineMemory(tpl.MemoryBytes)
-		}
+		schedMemBytes := store.NominalEstimatedMachineMemory(tpl.MemoryBytes)
 		out = append(out, cloudTemplateView{
 			ID:                        tpl.ID,
 			ProviderID:                tpl.ProviderID,
@@ -250,8 +238,6 @@ func mapCloudTemplateViews(templates []admin.CloudTemplateDetail) []cloudTemplat
 			CPU:                       tpl.CPU,
 			MemoryGiB:                 float64(tpl.MemoryBytes) / float64(bytesPerGiB),
 			SchedulableMemoryGiB:      float64(schedMemBytes) / float64(bytesPerGiB),
-			MaxJobs:                   tpl.MaxJobs,
-			NominalCapacity:           tpl.NominalCapacity,
 			Spot:                      tpl.Spot,
 			HourlyCostUSD:             tpl.HourlyCostUSD,
 			OSLicensePerVCPUHourlyUSD: tpl.OSLicensePerVCPUHourlyUSD,
@@ -385,14 +371,4 @@ func (d *Dashboard) postAutoscalingGlobal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingGlobalDisabled))
-}
-
-func (d *Dashboard) postAutoscalingPolicy(w http.ResponseWriter, r *http.Request, se *session) {
-	raw := strings.TrimSpace(lastFormValue(r, "policy"))
-	st, err := d.admin.SetAutoscalePolicy(r.Context(), raw, se.Login)
-	if err != nil {
-		d.flashMsg(w, r, autoscalingURL, d.failureFlash(r, err, msgAutoscalingActionFailed, msgAutoscalingActionFailedRef))
-		return
-	}
-	d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingPolicyUpdated, strArg(argPolicy, st.Policy)))
 }

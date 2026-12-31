@@ -2,14 +2,13 @@ package autoscale
 
 import (
 	"cmp"
-	"fmt"
 	"maps"
 	"math"
 	"slices"
 	"time"
 )
 
-// Plan 根据当前队列、在线 Runner、在途实例、热盘、Spot 健康度、并发配额与模板策略，计算本次扩容计划。
+// Plan 根据当前队列、在线空闲 Runner、在途实例、热盘、Spot 健康度、并发配额与模板策略，直给并行计算扩容计划。
 func Plan(in PlanInput) PlanOutput {
 	out := PlanOutput{JobReasons: map[int64]string{}}
 	jobs := sortPendingJobs(in.PendingJobs)
@@ -28,8 +27,7 @@ func Plan(in PlanInput) PlanOutput {
 		tplByID[t.ID] = t
 	}
 	state := newPlanState(in)
-	onlineFleet, emptyPermanents := buildOnlineFleet(in.Runners, tplByID)
-	placedByRunner := map[int64]*onlinePlacement{}
+	onlineFleet, emptyPermanents := buildOnlineFleet(in.Runners)
 
 	var unmet []unmetJob
 	for _, j := range jobs {
@@ -37,23 +35,8 @@ func Plan(in PlanInput) PlanOutput {
 			out.JobReasons[j.ID] = why
 			continue
 		}
-		if node := placeInVirtualFleet(onlineFleet, j.Req); node != nil {
+		if placeInVirtualFleet(onlineFleet, j.Req) != nil {
 			recordConcurrency(j, state.repoRunning, state.matrixRunning)
-			pl := placedByRunner[node.runner.ID]
-			if pl == nil {
-				pl = &onlinePlacement{}
-				placedByRunner[node.runner.ID] = pl
-			}
-			pl.placed++
-			if dur := j.estimateDurationFor(node.machineSpec); dur > pl.maxDuration {
-				pl.maxDuration = dur
-			}
-			if j.RunID > 0 {
-				if pl.runIDs == nil {
-					pl.runIDs = map[int64]bool{}
-				}
-				pl.runIDs[j.RunID] = true
-			}
 			continue
 		}
 		gap := gapOverflow
@@ -66,13 +49,12 @@ func Plan(in PlanInput) PlanOutput {
 		return out
 	}
 
-	starvationThreshold := computeStarvationThreshold(in.Templates, state.profile)
+	starvationThreshold := computeStarvationThreshold(in.Templates)
 	sortUnmetBase(unmet, in.Now, starvationThreshold)
-	timelinePool := buildTimelinePool(in.Runners, in.RunningJobs, placedByRunner, in.InFlightInstances, tplByID, in.Now)
+	inFlightSlots := buildInFlightSlots(in.InFlightInstances, tplByID, in.Now)
 
 	covered := make([]bool, len(unmet))
 	actionIdx := map[actionKey]int{}
-	nextPlannedKey := int64(1_000_000)
 
 	for {
 		idx := pickNextUnmet(unmet, covered, in.Templates, in.Now, starvationThreshold, state)
@@ -80,86 +62,36 @@ func Plan(in PlanInput) PlanOutput {
 			break
 		}
 		u := unmet[idx]
+		covered[idx] = true
 		if why := blockedByConcurrency(u.job, state.repoRunning, state.repoMax, state.matrixRunning, state.matrixMax); why != "" {
 			out.JobReasons[u.job.ID] = why
-			covered[idx] = true
 			continue
 		}
 
 		avoidSpot := u.job.PreemptedCount >= 1 && hasAvailableOnDemandTemplate(u, in.Templates, in.Now, state)
-		if placeInFlightFirstWave(timelinePool, u.job, avoidSpot) {
+		if claimInFlightSlot(inFlightSlots, u.job.Req, avoidSpot) {
 			recordConcurrency(u.job, state.repoRunning, state.matrixRunning)
-			covered[idx] = true
 			continue
 		}
 
-		compat := compatibleTimelineRunners(timelinePool, u.job.Req, avoidSpot)
-		best, ok, stage, reason := pickBestTemplate(u, idx, unmet, covered, in.Templates, in.Now, state)
-
-		if len(compat) == 0 {
-			if !ok {
-				out.JobReasons[u.job.ID] = reason
-				if stage != stageGraceWait {
-					out.UncoveredJobs++
-				}
-				covered[idx] = true
-				continue
-			}
-			launchCandidate(best, DecisionCoverage,
-				fmt.Sprintf("无兼容机器覆盖需求（%s，估算成本 $%.4f）", best.tpl.Name, best.launchCost),
-				0, 0,
-				unmet, covered, state, &timelinePool, &nextPlannedKey, &out, actionIdx)
-			continue
-		}
-
+		best, ok, stage, reason := pickBestTemplate(u, in.Templates, in.Now, state)
 		if !ok {
-			assignSerialOnTimeline(compat, u.job)
-			if stage == stageGraceWait {
-				out.JobReasons[u.job.ID] = reason
-			} else {
-				out.SerialReuseCount++
-				out.SerialReuseJobIDs = append(out.SerialReuseJobIDs, u.job.ID)
-				out.JobReasons[u.job.ID] = reason + "，排入已有兼容机串行复用"
+			out.JobReasons[u.job.ID] = reason
+			if stage != stageGraceWait {
+				out.UncoveredJobs++
 			}
-			covered[idx] = true
 			continue
 		}
 
-		eval := evaluateParallelVsSerial(u, idx, best, unmet, covered, timelinePool, compat, avoidSpot, in.Now, state)
-		if !eval.allow {
-			assignSerialOnTimeline(compat, u.job)
-			out.SerialReuseCount++
-			out.SerialReuseJobIDs = append(out.SerialReuseJobIDs, u.job.ID)
-			out.JobReasons[u.job.ID] = eval.reason
-			covered[idx] = true
-			continue
-		}
-
-		launchCandidate(best, DecisionParallel, eval.reason, eval.deltaCostUSD, eval.batchSaved.Seconds(),
-			unmet, covered, state, &timelinePool, &nextPlannedKey, &out, actionIdx)
+		launchSingleInstance(best, u.job, state, &out, actionIdx)
 	}
-
-	var maxMakespan time.Duration
-	for _, tr := range timelinePool {
-		if tr.availableAt > maxMakespan {
-			maxMakespan = tr.availableAt
-		}
-	}
-	out.EstimatedMakespanSeconds = maxMakespan.Seconds()
 	return out
 }
 
-func launchCandidate(
+func launchSingleInstance(
 	cand candidatePlan,
-	kind string,
-	decisionReason string,
-	incrementalCostUSD float64,
-	savedSeconds float64,
-	unmet []unmetJob,
-	covered []bool,
+	job PendingJob,
 	state *planState,
-	timelinePool *[]*timelineRunner,
-	nextPlannedKey *int64,
 	out *PlanOutput,
 	actionIdx map[actionKey]int,
 ) {
@@ -167,60 +99,21 @@ func launchCandidate(
 	state.provUsed[cand.tpl.ProviderID]++
 	state.tplUsed[cand.tpl.ID]++
 	if cand.hasWarmDisk {
-		state.consumeWarmDisk(cand.tpl, unmet[cand.indices[0]].job.RepoID)
+		state.consumeWarmDisk(cand.tpl, job.RepoID)
 	}
+	recordConcurrency(job, state.repoRunning, state.matrixRunning)
 
-	runIDs := map[int64]bool{}
-	for _, i := range cand.indices {
-		covered[i] = true
-		recordConcurrency(unmet[i].job, state.repoRunning, state.matrixRunning)
-		if rid := unmet[i].job.RunID; rid > 0 {
-			runIDs[rid] = true
-		}
-	}
-
-	spec := cand.tpl.costSpec()
-	totalFinish := cand.bootDuration + cand.waveDuration
-	baseRuntimeSec := int64(math.Ceil((totalFinish + cand.tpl.FastIdleTimeout).Seconds()))
-	*timelinePool = append(*timelinePool, &timelineRunner{
-		key:             *nextPlannedKey,
-		kind:            timelinePlanned,
-		emptyRunner:     templateRunner(cand.tpl),
-		availableAt:     totalFinish,
-		bootDuration:    cand.bootDuration,
-		machineSpec:     cand.tpl.effectiveMachineSpec(),
-		costSpec:        &spec,
-		baseRuntimeSec:  baseRuntimeSec,
-		fastIdle:        cand.tpl.FastIdleTimeout,
-		spotPreemptRate: cand.tpl.effectiveSpotPreemptRate(),
-		runIDs:          runIDs,
-	})
-	*nextPlannedKey++
-
-	parallelCnt := 0
-	if kind == DecisionParallel {
-		parallelCnt = 1
-		out.ParallelLaunchCount++
-		out.TotalIncrementalCostUSD += incrementalCostUSD
-		out.TotalSavedSeconds += savedSeconds
-	}
 	mergeAction(&out.Actions, actionIdx, ScaleAction{
-		ProviderID:         cand.tpl.ProviderID,
-		TemplateID:         cand.tpl.ID,
-		Count:              1,
-		TriggerReason:      cand.trigger,
-		JobIDs:             cand.jobIDs,
-		DecisionKind:       kind,
-		DecisionReason:     decisionReason,
-		ParallelCount:      parallelCnt,
-		IncrementalCostUSD: incrementalCostUSD,
-		SavedSeconds:       savedSeconds,
+		ProviderID:    cand.tpl.ProviderID,
+		TemplateID:    cand.tpl.ID,
+		Count:         1,
+		TriggerReason: cand.trigger,
+		JobIDs:        []int64{job.ID},
 	})
 }
 
 func newPlanState(in PlanInput) *planState {
 	s := &planState{
-		profile:          in.Policy.Profile(),
 		globalMax:        in.GlobalMaxInstances,
 		provByID:         make(map[int64]ProviderSnapshot, len(in.Providers)),
 		provUsed:         make(map[int64]int, len(in.Providers)),
@@ -320,10 +213,10 @@ func (s *planState) consumeWarmDisk(t TemplateSnapshot, preferRepoID int64) {
 	}
 }
 
-func computeStarvationThreshold(templates []TemplateSnapshot, profile ScalePolicyProfile) time.Duration {
+func computeStarvationThreshold(templates []TemplateSnapshot) time.Duration {
 	var maxGrace time.Duration
 	for _, t := range templates {
-		if g := effectiveQueueGrace(t, profile); g > maxGrace {
+		if g := effectiveQueueGrace(t); g > maxGrace {
 			maxGrace = g
 		}
 	}
@@ -401,6 +294,12 @@ func sortUnmetBase(unmet []unmetJob, now time.Time, starvationThreshold time.Dur
 			}
 			return 1
 		}
+		if a.job.HasDownstream != b.job.HasDownstream {
+			if a.job.HasDownstream {
+				return -1
+			}
+			return 1
+		}
 		if math.Abs(a.job.Req.Resources.CPU-b.job.Req.Resources.CPU) > cpuEpsilon {
 			if a.job.Req.Resources.CPU > b.job.Req.Resources.CPU {
 				return -1
@@ -461,6 +360,9 @@ func unmetMoreUrgent(a unmetJob, aStarved bool, aAvail int, b unmetJob, bStarved
 	}
 	if a.gap != b.gap {
 		return a.gap == gapMissing
+	}
+	if a.job.HasDownstream != b.job.HasDownstream {
+		return a.job.HasDownstream
 	}
 	aHas := aAvail > 0
 	bHas := bAvail > 0

@@ -437,7 +437,7 @@ func TestService_Acquire_upgradeRegistry(t *testing.T) {
 	}
 }
 
-// 独占弹性机（max_jobs=1）绑定开启 nominal_capacity 的模板时，touchRunner 与 NativeTrigger.applyTo 均合并模板标称规格，
+// 弹性机绑定云模板时，touchRunner 与 NativeTrigger.applyTo 均默认合并模板标称规格，
 // 保留 Runner 实测 Machine/Limits，使实测 7.8 GiB 的 4C8G 机器能接非严格 4C/8GiB 任务，同时拒绝严格 8GiB 与超档 9GiB 任务。
 func TestService_Acquire_nominalTierMatching(t *testing.T) {
 	t.Parallel()
@@ -450,12 +450,12 @@ func TestService_Acquire_nominalTierMatching(t *testing.T) {
 	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind, enabled) VALUES ('gcp-nom', 'gcp', true) RETURNING id`).Scan(&provID); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, max_jobs, nominal_capacity)
-		VALUES ($1, 'linux-4c8g-nom', 4, $2, 1, true) RETURNING id`, provID, 8*gib).Scan(&tplNomID); err != nil {
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes)
+		VALUES ($1, 'linux-4c8g-nom', 4, $2) RETURNING id`, provID, 8*gib).Scan(&tplNomID); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, max_jobs, nominal_capacity)
-		VALUES ($1, 'linux-4c8g-exact', 4, $2, 1, false) RETURNING id`, provID, 8*gib).Scan(&tplExactID); err != nil {
+	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes)
+		VALUES ($1, 'linux-4c8g-exact', 4, $2) RETURNING id`, provID, 8*gib).Scan(&tplExactID); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.db.QueryRow(ctx, `INSERT INTO cloud_instances (provider_id, template_id, name, state)

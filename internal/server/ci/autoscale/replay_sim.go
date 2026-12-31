@@ -12,11 +12,10 @@ import (
 )
 
 type replayRunningJob struct {
-	job            ReplayJob
-	runnerID       int64
-	startedAt      time.Time
-	finishedAt     time.Time
-	estimatedTotal time.Duration
+	job        ReplayJob
+	runnerID   int64
+	startedAt  time.Time
+	finishedAt time.Time
 }
 
 type replayPendingJob struct {
@@ -94,8 +93,6 @@ func replayBatchKey(j ReplayJob) int64 {
 type replaySim struct {
 	in          ReplayInput
 	scenario    ReplayScenario
-	policy      ScalePolicy
-	profile     ScalePolicyProfile
 	idleTimeout time.Duration
 	starveAfter time.Duration
 	jobs        []ReplayJob
@@ -117,31 +114,22 @@ type replaySim struct {
 	nextInstID   int64
 	nextRunnerID int64
 
-	launches              int
-	coverageLaunches      int
-	parallelLaunches      int
-	serialReusedJobs      map[int64]bool
-	incrementalCostUSD    float64
-	estimatedSavedSeconds float64
-	totalVMSeconds        int64
-	execDur               time.Duration
-	totalCostUSD          float64
-	queueWaits            []float64
-	completions           []float64
-	batches               map[int64]*replayBatchTrack
+	launches       int
+	totalVMSeconds int64
+	execDur        time.Duration
+	totalCostUSD   float64
+	queueWaits     []float64
+	completions    []float64
+	batches        map[int64]*replayBatchTrack
 }
 
 func simulateScenario(in ReplayInput, jobs []ReplayJob, durEst durationEstimates, sc ReplayScenario) ReplayScenarioResult {
-	policy := sc.Policy
-	if policy == "" {
-		policy = ScalePolicyBalanced
-	}
 	idleTimeout := time.Duration(defaultIdleTimeoutSec) * time.Second
 	if sc.FastIdleSeconds > 0 {
 		idleTimeout = time.Duration(sc.FastIdleSeconds) * time.Second
 	}
 
-	sim := newReplaySim(in, jobs, durEst, sc, policy, idleTimeout)
+	sim := newReplaySim(in, jobs, durEst, sc, idleTimeout)
 	if len(jobs) == 0 {
 		return sim.result()
 	}
@@ -170,7 +158,7 @@ func simulateScenario(in ReplayInput, jobs []ReplayJob, durEst durationEstimates
 	return sim.result()
 }
 
-func newReplaySim(in ReplayInput, jobs []ReplayJob, durEst durationEstimates, sc ReplayScenario, policy ScalePolicy, idleTimeout time.Duration) *replaySim {
+func newReplaySim(in ReplayInput, jobs []ReplayJob, durEst durationEstimates, sc ReplayScenario, idleTimeout time.Duration) *replaySim {
 	providers := make([]ProviderSnapshot, len(in.Providers))
 	enabledProv := make(map[int64]bool, len(in.Providers))
 	for i, p := range in.Providers {
@@ -240,29 +228,25 @@ func newReplaySim(in ReplayInput, jobs []ReplayJob, durEst durationEstimates, sc
 		}
 	}
 
-	profile := policy.Profile()
 	return &replaySim{
-		in:               in,
-		scenario:         sc,
-		policy:           policy,
-		profile:          profile,
-		idleTimeout:      idleTimeout,
-		starveAfter:      computeStarvationThreshold(templates, profile),
-		jobs:             jobs,
-		durEst:           durEst,
-		tplSpecs:         tplSpecs,
-		providers:        providers,
-		templates:        templates,
-		tplByID:          tplByID,
-		enabledProv:      enabledProv,
-		runners:          runners,
-		repoRunning:      map[int64]int{},
-		matrixRunning:    map[MatrixKey]int{},
-		matrixMax:        matrixMax,
-		nextInstID:       1,
-		nextRunnerID:     maxRunnerID + 1,
-		serialReusedJobs: map[int64]bool{},
-		batches:          batches,
+		in:            in,
+		scenario:      sc,
+		idleTimeout:   idleTimeout,
+		starveAfter:   computeStarvationThreshold(templates),
+		jobs:          jobs,
+		durEst:        durEst,
+		tplSpecs:      tplSpecs,
+		providers:     providers,
+		templates:     templates,
+		tplByID:       tplByID,
+		enabledProv:   enabledProv,
+		runners:       runners,
+		repoRunning:   map[int64]int{},
+		matrixRunning: map[MatrixKey]int{},
+		matrixMax:     matrixMax,
+		nextInstID:    1,
+		nextRunnerID:  maxRunnerID + 1,
+		batches:       batches,
 	}
 }
 
@@ -376,16 +360,11 @@ func (s *replaySim) dispatchPending(now time.Time) {
 			continue
 		}
 		dur := max(pj.job.Duration, 0)
-		machineSpec := ""
-		if best.ephemeral {
-			machineSpec = best.tpl.effectiveMachineSpec()
-		}
 		rj := &replayRunningJob{
-			job:            pj.job,
-			runnerID:       best.id,
-			startedAt:      now,
-			finishedAt:     now.Add(dur),
-			estimatedTotal: replayJobEstimatedDuration(pj.job, s.durEst, machineSpec),
+			job:        pj.job,
+			runnerID:   best.id,
+			startedAt:  now,
+			finishedAt: now.Add(dur),
 		}
 		best.runningJobs = append(best.runningJobs, rj)
 		best.runner.Add(pj.job.Req)
@@ -413,7 +392,7 @@ func (s *replaySim) isConcurrencyBlocked(j ReplayJob) bool {
 func (s *replaySim) pickOnlineRunner(req scheduler.Requirements) *replayRunner {
 	var best *replayRunner
 	for _, r := range s.runners {
-		if !canAcceptNow(r.runner, req) {
+		if len(r.runningJobs) > 0 || !canAcceptNow(r.runner, req) {
 			continue
 		}
 		if best == nil || replayRunnerBetter(r, best, req) {
@@ -489,21 +468,11 @@ func (s *replaySim) scalePending(now time.Time) {
 		return
 	}
 	planOut := Plan(s.buildPlanInput(now))
-	for _, jobID := range planOut.SerialReuseJobIDs {
-		s.serialReusedJobs[jobID] = true
-	}
-	s.parallelLaunches += planOut.ParallelLaunchCount
-	s.incrementalCostUSD += planOut.TotalIncrementalCostUSD
-	s.estimatedSavedSeconds += planOut.TotalSavedSeconds
 	for _, act := range planOut.Actions {
-		for _, jobID := range act.JobIDs {
-			delete(s.serialReusedJobs, jobID)
-		}
 		tpl, ok := s.tplByID[act.TemplateID]
 		if !ok {
 			continue
 		}
-		s.coverageLaunches += act.Count - act.ParallelCount
 		boot := tpl.effectiveBoot()
 		for range act.Count {
 			s.booting = append(s.booting, &replayBooting{
@@ -538,21 +507,12 @@ func (s *replaySim) buildPlanInput(now time.Time) PlanInput {
 		})
 	}
 	runnerSnaps := make([]RunnerSnapshot, 0, len(s.runners))
-	var runningEsts []RunningJobEstimate
 	for _, r := range s.runners {
 		if r.ephemeral {
 			provActive[r.providerID]++
 			tplActive[r.tpl.ID]++
 		}
 		runnerSnaps = append(runnerSnaps, r.toSnapshot())
-		for _, rj := range r.runningJobs {
-			runningEsts = append(runningEsts, RunningJobEstimate{
-				RunnerID:       rj.runnerID,
-				RunID:          rj.job.RunID,
-				Elapsed:        max(now.Sub(rj.startedAt), 0),
-				EstimatedTotal: rj.estimatedTotal,
-			})
-		}
 	}
 
 	providers := slices.Clone(s.providers)
@@ -585,12 +545,10 @@ func (s *replaySim) buildPlanInput(now time.Time) PlanInput {
 		GlobalEnabled:      true,
 		GlobalMaxInstances: s.in.GlobalMaxInstances,
 		Now:                now,
-		Policy:             s.policy,
 		Providers:          providers,
 		Templates:          templates,
 		InFlightInstances:  inFlight,
 		Runners:            runnerSnaps,
-		RunningJobs:        runningEsts,
 		PendingJobs:        pending,
 		WarmCacheDisks:     s.in.WarmCacheDisks,
 		RepoRunning:        maps.Clone(s.repoRunning),
@@ -634,7 +592,7 @@ func (s *replaySim) nextEventTime(now time.Time) (time.Time, bool) {
 			if t.ScaleMode != ScaleModeAuto || !s.enabledProv[t.ProviderID] {
 				continue
 			}
-			grace := effectiveQueueGrace(t, s.profile)
+			grace := effectiveQueueGrace(t)
 			if grace <= 0 {
 				continue
 			}
@@ -669,12 +627,10 @@ func (s *replaySim) result() ReplayScenarioResult {
 	slices.Sort(batchCompletions)
 
 	uncovered := len(s.pending)
-	serialReuses := len(s.serialReusedJobs)
-	summary := fmt.Sprintf("覆盖扩容 %d 次，并行加速 %d 次（增量 $%.4f，预计省时 %.0fs），串行复用 %d 次，未覆盖 %d 个任务",
-		s.coverageLaunches, s.parallelLaunches, s.incrementalCostUSD, s.estimatedSavedSeconds, serialReuses, uncovered)
+	summary := fmt.Sprintf("开机 %d 次，未覆盖 %d 个任务，有效率 %.1f%%",
+		s.launches, uncovered, utilPct)
 
 	return ReplayScenarioResult{
-		Policy:                s.policy,
 		FastIdleSeconds:       s.scenario.FastIdleSeconds,
 		JobsTotal:             len(s.jobs),
 		Launches:              s.launches,
@@ -689,10 +645,6 @@ func (s *replaySim) result() ReplayScenarioResult {
 		UncoveredJobs:         uncovered,
 		BatchCompletionP50Sec: percentileSorted(batchCompletions, 0.50),
 		BatchCompletionP95Sec: percentileSorted(batchCompletions, 0.95),
-		ParallelLaunches:      s.parallelLaunches,
-		SerialReuses:          serialReuses,
-		IncrementalCostUSD:    s.incrementalCostUSD,
-		EstimatedSavedSeconds: s.estimatedSavedSeconds,
 		DecisionSummary:       summary,
 	}
 }

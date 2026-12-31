@@ -264,50 +264,8 @@ func TestCloudCLICostModelAndUsageBreakdown(t *testing.T) {
 	}
 }
 
-func TestCloudPolicyEndToEnd(t *testing.T) {
-	e := newCloudTestEnv(t)
-
-	// status 文本与 --json 包含默认策略 balanced
-	stTxt := runApp(t, e.configPath, "", "cloud", "status")
-	if stTxt.code != exitOK || !strings.Contains(stTxt.stdout, "扩容策略：balanced") {
-		t.Fatalf("cloud status 文本输出缺少策略：code=%d out=%q err=%q", stTxt.code, stTxt.stdout, stTxt.stderr)
-	}
-	stJSON := runApp(t, e.configPath, "", "cloud", "status", "--json")
-	if stJSON.code != exitOK || !strings.Contains(stJSON.stdout, `"policy": "balanced"`) {
-		t.Fatalf("cloud status --json 缺少 policy：code=%d out=%q err=%q", stJSON.code, stJSON.stdout, stJSON.stderr)
-	}
-
-	// cloud policy 查询默认策略
-	polGet := runApp(t, e.configPath, "", "cloud", "policy", "--json")
-	if polGet.code != exitOK || !strings.Contains(polGet.stdout, `"policy": "balanced"`) {
-		t.Fatalf("cloud policy --json 失败：code=%d out=%q err=%q", polGet.code, polGet.stdout, polGet.stderr)
-	}
-
-	// cloud policy set 切换为 frugal
-	polSet := runApp(t, e.configPath, "", "cloud", "policy", "set", "frugal", "--json")
-	if polSet.code != exitOK || !strings.Contains(polSet.stdout, `"policy": "frugal"`) {
-		t.Fatalf("cloud policy set frugal 失败：code=%d out=%q err=%q", polSet.code, polSet.stdout, polSet.stderr)
-	}
-	polTxt := runApp(t, e.configPath, "", "cloud", "policy")
-	if polTxt.code != exitOK || !strings.Contains(polTxt.stdout, "当前弹性扩容策略：frugal") {
-		t.Fatalf("cloud policy 文本输出不符：code=%d out=%q err=%q", polTxt.code, polTxt.stdout, polTxt.stderr)
-	}
-
-	// 非法策略与非法子命令
-	badPol := runApp(t, e.configPath, "", "cloud", "policy", "set", "turbo")
-	if badPol.code == exitOK {
-		t.Fatalf("非法策略应失败：out=%q", badPol.stdout)
-	}
-	badSub := runApp(t, e.configPath, "", "cloud", "policy", "unknown")
-	if badSub.code != exitUsage {
-		t.Fatalf("未知 policy 子命令应返回 usage 错误：code=%d err=%q", badSub.code, badSub.stderr)
-	}
-}
-
-func TestCloudReplayEndToEnd(t *testing.T) {
-	e := newCloudTestEnv(t)
-
-	// 准备云账号、模板与历史已完成常规任务，验证 cloud replay 文本表与 --json
+func seedReplayFixtureForCLI(t *testing.T, e *cloudTestEnv) {
+	t.Helper()
 	const creds = `{"type":"service_account","client_email":"rep@p.iam.gserviceaccount.com","private_key":"k"}`
 	e.fakeCloud.SetCredentialsHint("rep@p.iam.gserviceaccount.com (key:r1)")
 	if r := runApp(t, e.configPath, creds, "cloud", "provider", "create", "--name", "gcp-rep", "--project-id", "proj-rep"); r.code != exitOK {
@@ -349,12 +307,34 @@ func TestCloudReplayEndToEnd(t *testing.T) {
 		VALUES ($1, 1, $2, 'cli-replay-a1', 'succeeded', $3, $4)`, jobID, runnerID, now.Add(-time.Hour), now.Add(-time.Hour+90*time.Second)); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	repTxt := runApp(t, e.configPath, "", "cloud", "replay", "--days", "7", "--policies", "frugal,fast", "--idle", "30,60")
+func TestCloudStatusAndReplayEndToEnd(t *testing.T) {
+	e := newCloudTestEnv(t)
+
+	// status 文本与 --json 不再输出扩容策略
+	stTxt := runApp(t, e.configPath, "", "cloud", "status")
+	if stTxt.code != exitOK || strings.Contains(stTxt.stdout, "扩容策略") {
+		t.Fatalf("cloud status 文本输出异常：code=%d out=%q err=%q", stTxt.code, stTxt.stdout, stTxt.stderr)
+	}
+	stJSON := runApp(t, e.configPath, "", "cloud", "status", "--json")
+	if stJSON.code != exitOK || strings.Contains(stJSON.stdout, `"policy"`) {
+		t.Fatalf("cloud status --json 不应包含 policy：code=%d out=%q err=%q", stJSON.code, stJSON.stdout, stJSON.stderr)
+	}
+
+	// cloud policy 子命令已移除，返回用法错误
+	badSub := runApp(t, e.configPath, "", "cloud", "policy")
+	if badSub.code != exitUsage {
+		t.Fatalf("已移除的 cloud policy 应返回 usage 错误：code=%d err=%q", badSub.code, badSub.stderr)
+	}
+
+	seedReplayFixtureForCLI(t, e)
+
+	repTxt := runApp(t, e.configPath, "", "cloud", "replay", "--days", "7", "--idle", "30,60")
 	if repTxt.code != exitOK || !strings.Contains(repTxt.stdout, "回放窗口：") ||
-		!strings.Contains(repTxt.stdout, "frugal") || !strings.Contains(repTxt.stdout, "fast") ||
+		!strings.Contains(repTxt.stdout, "30s") || !strings.Contains(repTxt.stdout, "60s") ||
 		!strings.Contains(repTxt.stdout, "排队 P50/P95") || !strings.Contains(repTxt.stdout, "整批 P50/P95") ||
-		!strings.Contains(repTxt.stdout, "未覆盖") || !strings.Contains(repTxt.stdout, "决策摘要") {
+		!strings.Contains(repTxt.stdout, "未覆盖") || !strings.Contains(repTxt.stdout, "摘要") {
 		t.Fatalf("cloud replay 文本输出异常：code=%d out=%q err=%q", repTxt.code, repTxt.stdout, repTxt.stderr)
 	}
 
@@ -364,17 +344,17 @@ func TestCloudReplayEndToEnd(t *testing.T) {
 		RunsCount int32                   `json:"runs_count"`
 		Results   []cloudReplayResultJSON `json:"results"`
 	}
-	repJSON := runApp(t, e.configPath, "", "cloud", "replay", "--days", "7", "--policies", "frugal,fast", "--idle", "30,60", "--json")
+	repJSON := runApp(t, e.configPath, "", "cloud", "replay", "--days", "7", "--idle", "30,60", "--json")
 	if repJSON.code != exitOK {
 		t.Fatalf("cloud replay --json 失败：code=%d out=%q err=%q", repJSON.code, repJSON.stdout, repJSON.stderr)
 	}
 	rr := decodeJSON[replayResp](t, repJSON.stdout)
-	if !rr.OK || rr.JobsCount != 1 || rr.RunsCount != 1 || len(rr.Results) != 4 {
+	if !rr.OK || rr.JobsCount != 1 || rr.RunsCount != 1 || len(rr.Results) != 2 {
 		t.Fatalf("cloud replay --json 结构不符：%+v", rr)
 	}
 	for _, item := range rr.Results {
 		if item.UncoveredJobs != 0 || item.BatchCompletionP50Sec <= 0 || item.DecisionSummary == "" {
-			t.Fatalf("cloud replay --json 缺少新增观测字段：%+v", item)
+			t.Fatalf("cloud replay --json 缺少观测字段：%+v", item)
 		}
 	}
 
@@ -393,31 +373,19 @@ func TestCloudTemplateNominalCapacityCLI(t *testing.T) {
 		t.Fatalf("create provider 失败：%s", r.stderr)
 	}
 
-	// 多任务模板不允许开启 --nominal-capacity
-	bad := runApp(t, e.configPath, "",
-		"cloud", "template", "create",
-		"--provider", "gcp-nom", "--name", "bad-multi",
-		"--platforms", "linux/amd64", "--executors", "oci",
-		"--cpu", "4", "--memory-gib", "8", "--max-jobs", "2", "--nominal-capacity",
-		"--machine-type", "e2-custom-4-8192", "--image", "projects/p/global/images/linux", "--zones", "us-central1-a",
-	)
-	if bad.code != exitUsage {
-		t.Fatalf("多任务模板开启 --nominal-capacity 应报 usage 错误：code=%d err=%q", bad.code, bad.stderr)
-	}
-
-	// 独占 4C8G 模板开启 --nominal-capacity，核对 list/get 文本与 JSON
+	// 4C8G 模板默认标称套餐匹配，核对 list/get 文本与 JSON
 	if r := runApp(t, e.configPath, "",
 		"cloud", "template", "create",
 		"--provider", "gcp-nom", "--name", "linux-4c8g",
 		"--platforms", "linux/amd64", "--executors", "oci,host",
-		"--cpu", "4", "--memory-gib", "8", "--max-jobs", "1", "--nominal-capacity",
+		"--cpu", "4", "--memory-gib", "8",
 		"--machine-type", "e2-custom-4-8192", "--image", "projects/p/global/images/linux", "--zones", "us-central1-a",
 	); r.code != exitOK {
 		t.Fatalf("create 4C8G 模板失败：%s", r.stderr)
 	}
 
 	listTxt := runApp(t, e.configPath, "", "cloud", "template", "list")
-	if listTxt.code != exitOK || !strings.Contains(listTxt.stdout, "4C8G(套餐，规划7.5GiB)") {
+	if listTxt.code != exitOK || !strings.Contains(listTxt.stdout, "4C8G(规划7.5GiB)") {
 		t.Fatalf("template list 文本应展示套餐规格与规划内存：code=%d out=%q err=%q", listTxt.code, listTxt.stdout, listTxt.stderr)
 	}
 	getTxt := runApp(t, e.configPath, "", "cloud", "template", "get", "linux-4c8g")
@@ -434,18 +402,8 @@ func TestCloudTemplateNominalCapacityCLI(t *testing.T) {
 		t.Fatalf("template get --json 失败：%s", getJSON.stderr)
 	}
 	got := decodeJSON[getResp](t, getJSON.stdout)
-	if !got.OK || !got.Template.NominalCapacity || got.Template.MemoryGiB != 8 || got.Template.SchedulableMemoryGiB != 7.5 {
+	if !got.OK || got.Template.MemoryGiB != 8 || got.Template.SchedulableMemoryGiB != 7.5 || got.Template.QueueGraceSeconds != 0 {
 		t.Fatalf("template get --json 标称字段不符：%+v", got.Template)
-	}
-
-	// 通过 --no-nominal-capacity 关闭标称匹配
-	if r := runApp(t, e.configPath, "", "cloud", "template", "update", "linux-4c8g", "--no-nominal-capacity"); r.code != exitOK {
-		t.Fatalf("update --no-nominal-capacity 失败：%s", r.stderr)
-	}
-	getJSON2 := runApp(t, e.configPath, "", "cloud", "template", "get", "linux-4c8g", "--json")
-	got2 := decodeJSON[getResp](t, getJSON2.stdout)
-	if got2.Template.NominalCapacity || got2.Template.SchedulableMemoryGiB != 8 {
-		t.Fatalf("关闭标称匹配后回读不符：%+v", got2.Template)
 	}
 
 	// 在线 Runner 展示实测与标称套餐容量

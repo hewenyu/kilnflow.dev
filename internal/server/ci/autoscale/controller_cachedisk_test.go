@@ -361,7 +361,7 @@ func TestController_CacheDiskPolicyEvictionAndCap(t *testing.T) {
 		in := TemplateInput{
 			ProviderID: prov.ID, Name: tpl.Name, ScaleMode: tpl.ScaleMode,
 			Platforms: tpl.Platforms, Executors: tpl.Executors, CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes,
-			MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: 5,
+			Spot: tpl.Spot, MaxInstances: 5,
 			CacheDiskEnabled: true, CacheDiskSizeGB: 60,
 			ProviderConfig: json.RawMessage(`{"disk_type":"pd-balanced","zones":["us-central1-a","us-central1-b"]}`),
 		}

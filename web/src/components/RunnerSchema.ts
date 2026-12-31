@@ -25,7 +25,6 @@ export const capacityViewSchema = z.object({
   Allocated: resourcesSchema,
   Nominal: resourcesSchema.nullish(),
   Limits: list(resourcesSchema.extend({ Executor: z.string() })),
-  MaxJobs: z.number(),
 })
 export type CapacityView = z.infer<typeof capacityViewSchema>
 

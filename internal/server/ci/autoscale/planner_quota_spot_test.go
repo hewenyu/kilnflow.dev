@@ -23,7 +23,7 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 				GlobalEnabled:      true,
 				Now:                now,
 				Providers:          []ProviderSnapshot{gcpProvider(1, true, 10)},
-				Templates:          []TemplateSnapshot{linuxTemplate(10, 1, "linux-2c", 2, 4, 1, true, 0.05)},
+				Templates:          []TemplateSnapshot{linuxTemplate(10, 1, "linux-2c", 2, 4, true, 0.05)},
 				RepoRunning:        map[int64]int{100: 1},
 				RepoMaxConcurrency: map[int64]int{100: 2},
 				PendingJobs: []PendingJob{
@@ -43,14 +43,14 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 			},
 		},
 		{
-			name: "矩阵 max-parallel 限制单机单任务扩容数量",
+			name: "矩阵 max-parallel 限制并行扩容数量",
 			in: PlanInput{
 				GlobalEnabled: true,
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 10)},
 				Templates: []TemplateSnapshot{
-					linuxTemplate(10, 1, "med-4c", 4, 8, 1, true, 0.10),
-					linuxTemplate(11, 1, "big-8c", 8, 16, 1, true, 0.20),
+					linuxTemplate(10, 1, "med-4c", 4, 8, true, 0.10),
+					linuxTemplate(11, 1, "big-8c", 8, 16, true, 0.20),
 				},
 				MatrixRunning:     map[MatrixKey]int{{RunID: 7, Group: "test"}: 0},
 				MatrixMaxParallel: map[MatrixKey]int{{RunID: 7, Group: "test"}: 2},
@@ -78,8 +78,8 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
 				Templates: []TemplateSnapshot{
-					linuxTemplate(10, 1, "spot-4c", 4, 8, 1, true, 0.04),
-					linuxTemplate(11, 1, "ondemand-4c", 4, 8, 1, false, 0.16),
+					linuxTemplate(10, 1, "spot-4c", 4, 8, true, 0.04),
+					linuxTemplate(11, 1, "ondemand-4c", 4, 8, false, 0.16),
 				},
 				PendingJobs: []PendingJob{
 					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4, withCap(scheduler.CapEffects))},
@@ -96,7 +96,7 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 				GlobalEnabled: true,
 				Now:           now,
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
-				Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "spot-4c", 4, 8, 1, true, 0.04)},
+				Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "spot-4c", 4, 8, true, 0.04)},
 				PendingJobs: []PendingJob{
 					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4, withCap(scheduler.CapEffects))},
 				},
@@ -114,7 +114,7 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 				Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
 				Templates: func() []TemplateSnapshot {
 					cool := now.Add(2 * time.Minute)
-					tpl := linuxTemplate(10, 1, "cool-tpl", 4, 8, 1, true, 0.10)
+					tpl := linuxTemplate(10, 1, "cool-tpl", 4, 8, true, 0.10)
 					tpl.CooldownUntil = &cool
 					return []TemplateSnapshot{tpl}
 				}(),
@@ -138,7 +138,7 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 				},
 				Templates: []TemplateSnapshot{
 					winTemplate(10, 1, "win", true, 0.15),
-					linuxTemplate(11, 1, "linux", 2, 4, 1, true, 0.05),
+					linuxTemplate(11, 1, "linux", 2, 4, true, 0.05),
 				},
 				PendingJobs: []PendingJob{
 					{ID: 2, RepoID: 100, RunID: 2, Priority: 1, QueuedAt: now.Add(-time.Minute), Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
@@ -160,7 +160,7 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 				GlobalMaxInstances: 1,
 				Now:                now,
 				Providers:          []ProviderSnapshot{{ID: 1, Name: "gcp-1", Kind: "gcp", Enabled: true, MaxInstances: 5, ActiveInstances: 1}},
-				Templates:          []TemplateSnapshot{linuxTemplate(10, 1, "linux", 2, 4, 1, true, 0.05)},
+				Templates:          []TemplateSnapshot{linuxTemplate(10, 1, "linux", 2, 4, true, 0.05)},
 				PendingJobs: []PendingJob{
 					{ID: 1, RepoID: 100, RunID: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
 				},
@@ -176,7 +176,6 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 func TestPlanIsPureAndDoesNotMutateInput(t *testing.T) {
 	t.Parallel()
 	now := testNow()
-	runnerUsed := map[string]store.Resources{"oci": {CPU: 1, Memory: testGiB}}
 	repoRunning := map[int64]int{100: 0}
 	matrixRunning := map[MatrixKey]int{{RunID: 1, Group: "g"}: 0}
 	jobs := []PendingJob{
@@ -187,13 +186,13 @@ func TestPlanIsPureAndDoesNotMutateInput(t *testing.T) {
 		GlobalEnabled: true,
 		Now:           now,
 		Providers:     []ProviderSnapshot{gcpProvider(1, true, 5)},
-		Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "linux-4c", 4, 8, 2, true, 0.10)},
+		Templates:     []TemplateSnapshot{linuxTemplate(10, 1, "linux-4c", 4, 8, true, 0.10)},
 		Runners: []RunnerSnapshot{
 			{
 				ID: 1, Name: "r1", Pool: store.DefaultPool, Online: true,
 				Platforms: []string{"linux/amd64"}, Executors: []string{"oci"},
-				Cap:  &store.RunnerCapacity{Machine: store.Resources{CPU: 4, Memory: 8 * testGiB}, MaxJobs: 2},
-				Used: runnerUsed, Running: 1,
+				Cap:     &store.RunnerCapacity{Machine: store.Resources{CPU: 4, Memory: 8 * testGiB}, MaxJobs: 1},
+				Running: 1,
 			},
 		},
 		PendingJobs:        jobs,
@@ -214,8 +213,8 @@ func TestPlanIsPureAndDoesNotMutateInput(t *testing.T) {
 	if jobs[0].ID != 2 || jobs[1].ID != 1 {
 		t.Fatalf("Plan 修改了调用方的 PendingJobs 切片顺序：%v", jobs)
 	}
-	if runnerUsed["oci"].CPU != 1 || repoRunning[100] != 0 || matrixRunning[MatrixKey{RunID: 1, Group: "g"}] != 0 {
-		t.Fatalf("Plan 修改了调用方的输入 map：used=%v repo=%v matrix=%v", runnerUsed, repoRunning, matrixRunning)
+	if repoRunning[100] != 0 || matrixRunning[MatrixKey{RunID: 1, Group: "g"}] != 0 {
+		t.Fatalf("Plan 修改了调用方的输入 map：repo=%v matrix=%v", repoRunning, matrixRunning)
 	}
 }
 
@@ -306,7 +305,7 @@ func TestPlanSortPendingJobsByCreatedAtBeforeQueuedAt(t *testing.T) {
 		GlobalMaxInstances: 1,
 		Now:                now,
 		Providers:          []ProviderSnapshot{gcpProvider(1, true, 1)},
-		Templates:          []TemplateSnapshot{linuxTemplate(10, 1, "linux-1", 4, 8, 1, true, 0.10)},
+		Templates:          []TemplateSnapshot{linuxTemplate(10, 1, "linux-1", 4, 8, true, 0.10)},
 		PendingJobs: []PendingJob{
 			{
 				ID: 10, RepoID: 100, RunID: 2, Priority: 0,
@@ -332,19 +331,19 @@ func TestPlanEffectiveHourlyCostIncludesLicenseIPAndBootDisk(t *testing.T) {
 	now := testNow()
 
 	// 仅填 HourlyCostUSD 时等效小时成本与 HourlyCostUSD 完全一致。
-	base := linuxTemplate(1, 1, "base", 4, 8, 1, true, 0.20)
+	base := linuxTemplate(1, 1, "base", 4, 8, true, 0.20)
 	if got := base.EffectiveHourlyCostUSD(); got != 0.20 {
 		t.Fatalf("仅填 HourlyCostUSD 时 EffectiveHourlyCostUSD = %v，期望 0.20", got)
 	}
 
 	// 模板 A 裸算力更便宜（0.10），但叠加上 Windows 按核授权（4 * 0.046 = 0.184）+ 临时 IP（0.005）+ 系统盘（100 * 0.10 / 720 ≈ 0.01389）后高于模板 B（0.20）。
-	tplA := linuxTemplate(10, 1, "tpl-hidden-extras", 4, 8, 1, true, 0.10)
+	tplA := linuxTemplate(10, 1, "tpl-hidden-extras", 4, 8, true, 0.10)
 	tplA.OSLicensePerVCPUHourlyUSD = 0.046
 	tplA.EphemeralIPHourlyUSD = 0.005
 	tplA.DiskGBMonthlyUSD = 0.10
 	tplA.BootDiskSizeGB = 100
 
-	tplB := linuxTemplate(20, 1, "tpl-all-in", 4, 8, 1, true, 0.20)
+	tplB := linuxTemplate(20, 1, "tpl-all-in", 4, 8, true, 0.20)
 
 	out := Plan(PlanInput{
 		GlobalEnabled:      true,
@@ -368,8 +367,8 @@ func TestPlanPreemptedJobFallsBackToOnDemandAndNeverStarves(t *testing.T) {
 	t.Parallel()
 	now := testNow()
 
-	spotCheap := linuxTemplate(10, 1, "spot-4c", 4, 8, 2, true, 0.05)
-	onDemand := linuxTemplate(20, 1, "ondemand-4c", 4, 8, 2, false, 0.25)
+	spotCheap := linuxTemplate(10, 1, "spot-4c", 4, 8, true, 0.05)
+	onDemand := linuxTemplate(20, 1, "ondemand-4c", 4, 8, false, 0.25)
 
 	runPlanCases(t, []planCase{
 		{
@@ -440,7 +439,7 @@ func TestPlanPreemptedJobFallsBackToOnDemandAndNeverStarves(t *testing.T) {
 					cool := now.Add(5 * time.Minute)
 					odCool := onDemand
 					odCool.CooldownUntil = &cool
-					odFull := linuxTemplate(21, 1, "ondemand-full", 4, 8, 1, false, 0.25)
+					odFull := linuxTemplate(21, 1, "ondemand-full", 4, 8, false, 0.25)
 					odFull.MaxInstances = 1
 					odFull.ActiveInstances = 1
 					return []TemplateSnapshot{spotCheap, odCool, odFull}
@@ -491,7 +490,7 @@ func TestPlanPreemptedJobFallsBackToOnDemandAndNeverStarves(t *testing.T) {
 			},
 		},
 		{
-			name: "无可用按需模板时 Spot 仍兜底 PreemptedCount>=1 任务且单机单任务各自开机",
+			name: "无可用按需模板时 PreemptedCount>=1 仍各自拉起 1 台 Spot 兜底",
 			in: PlanInput{
 				GlobalEnabled:      true,
 				GlobalMaxInstances: 4,

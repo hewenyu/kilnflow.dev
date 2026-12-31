@@ -686,43 +686,45 @@ func TestSharedCacheDisksAndZoneHealthSchema(t *testing.T) {
 	}
 }
 
-func TestCloudTemplatesNominalCapacitySchema(t *testing.T) {
+func TestMigration0069DropsTemplateMaxJobsNominalAndPolicy(t *testing.T) {
 	t.Parallel()
 	pool := pgtest.Pool(t)
 	ctx := t.Context()
 
-	var provID int64
-	if err := pool.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind) VALUES ('gcp-nominal-schema', 'gcp') RETURNING id`).Scan(&provID); err != nil {
+	var cols int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'cloud_templates'
+		  AND column_name IN ('max_jobs', 'nominal_capacity')`).Scan(&cols); err != nil {
 		t.Fatal(err)
 	}
-	var tplID int64
-	var nominal bool
+	if cols != 0 {
+		t.Fatalf("迁移 0069 后 cloud_templates 不应再包含 max_jobs 或 nominal_capacity 列，实际残留 %d 列", cols)
+	}
+
+	var chks int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_constraint
+		WHERE conname = 'cloud_templates_nominal_capacity_exclusive_chk'`).Scan(&chks); err != nil {
+		t.Fatal(err)
+	}
+	if chks != 0 {
+		t.Fatalf("迁移 0069 后不应再包含 cloud_templates_nominal_capacity_exclusive_chk 约束")
+	}
+
+	var policyRows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM kv WHERE key = 'autoscaling.policy'`).Scan(&policyRows); err != nil {
+		t.Fatal(err)
+	}
+	if policyRows != 0 {
+		t.Fatalf("迁移 0069 后 kv.autoscaling.policy 应已清空，实际残留 %d 行", policyRows)
+	}
+
+	var provID, tplID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind) VALUES ('gcp-c24-schema', 'gcp') RETURNING id`).Scan(&provID); err != nil {
+		t.Fatal(err)
+	}
 	if err := pool.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes)
-		VALUES ($1, 'tpl-nominal-default', 4, 8589934592)
-		RETURNING id, nominal_capacity`, provID).Scan(&tplID, &nominal); err != nil {
-		t.Fatal(err)
-	}
-	if nominal {
-		t.Fatal("cloud_templates.nominal_capacity 默认值应为 false")
-	}
-
-	var exclusiveID int64
-	if err := pool.QueryRow(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, max_jobs, nominal_capacity)
-		VALUES ($1, 'tpl-nominal-exclusive', 4, 8589934592, 1, true)
-		RETURNING id, nominal_capacity`, provID).Scan(&exclusiveID, &nominal); err != nil {
-		t.Fatalf("max_jobs=1 且 nominal_capacity=true 应允许写入：%v", err)
-	}
-	if !nominal {
-		t.Fatal("写入 nominal_capacity=true 后读回仍应为 true")
-	}
-
-	if _, err := pool.Exec(ctx, `INSERT INTO cloud_templates (provider_id, name, cpu, memory_bytes, max_jobs, nominal_capacity)
-		VALUES ($1, 'tpl-nominal-multi-job', 4, 8589934592, 2, true)`, provID); !isPGCode(err, "23514") {
-		t.Fatalf("max_jobs=2 且 nominal_capacity=true 应触发 CHECK 违例 23514，实际：%v", err)
-	}
-
-	if _, err := pool.Exec(ctx, `UPDATE cloud_templates SET max_jobs=2 WHERE id=$1`, exclusiveID); !isPGCode(err, "23514") {
-		t.Fatalf("将已启用 nominal_capacity 的模板更新为 max_jobs=2 应触发 CHECK 违例 23514，实际：%v", err)
+		VALUES ($1, 'tpl-c24-default', 4, 8589934592) RETURNING id`, provID).Scan(&tplID); err != nil {
+		t.Fatalf("写入 cloud_templates 失败：%v", err)
 	}
 }
 

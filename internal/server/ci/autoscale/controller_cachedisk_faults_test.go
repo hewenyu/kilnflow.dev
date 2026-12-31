@@ -369,7 +369,7 @@ func TestController_CacheDiskCrossProviderMigrationReclaimsOnOldProvider(t *test
 	if _, err := h.store.updateTemplateOn(ctx, h.db, tpl.ID, TemplateInput{
 		ProviderID: prov2.ID, Name: tpl.Name, ScaleMode: ScaleModeAuto,
 		Platforms: tpl.Platforms, Executors: tpl.Executors, CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes,
-		MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
+		Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
 		CacheDiskEnabled: true, CacheDiskSizeGB: 60,
 		ProviderConfig: json.RawMessage(`{"disk_type":"pd-balanced","zones":["us-central1-a"]}`),
 	}); err != nil {
@@ -592,7 +592,7 @@ func TestController_NonGCPCustomCloudDriverCacheDiskEndToEnd(t *testing.T) {
 	if _, err := h.store.UpdateTemplateGuarded(ctx, tpl.ID, TemplateInput{
 		ProviderID: prov.ID, Name: tpl.Name, ScaleMode: ScaleModeAuto,
 		Platforms: tpl.Platforms, Executors: tpl.Executors, CPU: tpl.CPU, MemoryBytes: tpl.MemoryBytes,
-		MaxJobs: tpl.MaxJobs, Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
+		Spot: tpl.Spot, MaxInstances: tpl.MaxInstances,
 		CacheDiskEnabled: true, CacheDiskSizeGB: 80,
 		ProviderConfig: json.RawMessage(`{"cache_disk_type":"io2","zones":["us-east-1a"]}`),
 	}, false); err != nil {

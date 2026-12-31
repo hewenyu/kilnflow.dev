@@ -442,13 +442,9 @@ function SpecsSection({ runner: r, offlineAfter }: { runner: RunnerView; offline
               </div>
               <div>
                 <dt>{t('runnersPage.inspectorAllocated')}</dt>
-                <dd title={t('runners.allocTitle', { reserved: resourcesText(c.Reserved, t), max: c.MaxJobs })}>
+                <dd title={t('runners.allocTitle', { reserved: resourcesText(c.Reserved, t) })}>
                   {resourcesText(c.Allocated, t)}
                 </dd>
-              </div>
-              <div>
-                <dt>{t('runnersPage.inspectorMaxJobs')}</dt>
-                <dd className="num">{c.MaxJobs}</dd>
               </div>
               {(cpuPct !== null || memPct !== null) && (
                 <div className={css.specFull}>
@@ -598,7 +594,7 @@ function Runner({ data, env }: PageProps<Data>) {
     {
       key: 'jobs',
       label: t('runnerDetail.kpiJobs'),
-      value: c ? `${r.Jobs.length} / ${c.MaxJobs}` : String(r.Jobs.length),
+      value: String(r.Jobs.length),
       tone: r.Jobs.length > 0 ? 'accent' : 'default',
       sub:
         r.Jobs.length === 0

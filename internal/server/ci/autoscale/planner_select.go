@@ -2,7 +2,6 @@ package autoscale
 
 import (
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"time"
@@ -11,15 +10,12 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
-func templateCapacity(cpu float64, memoryBytes int64, maxJobs int, nominalCapacity bool) *store.RunnerCapacity {
-	if maxJobs <= 0 {
-		maxJobs = 1
-	}
+func templateCapacity(cpu float64, memoryBytes int64) *store.RunnerCapacity {
 	rc := &store.RunnerCapacity{
 		Machine: store.Resources{CPU: cpu, Memory: memoryBytes},
-		MaxJobs: maxJobs,
+		MaxJobs: 1,
 	}
-	if nominalCapacity && maxJobs == 1 && cpu > 0 && memoryBytes > 0 {
+	if cpu > 0 && memoryBytes > 0 {
 		rc.Machine.Memory = store.NominalEstimatedMachineMemory(memoryBytes)
 		rc.Nominal = &store.Resources{CPU: cpu, Memory: memoryBytes}
 	}
@@ -39,7 +35,7 @@ func templateRunner(t TemplateSnapshot) *scheduler.NativeRunner {
 		Spot:      t.Spot,
 		Platforms: slices.Clone(t.Platforms),
 		Executors: slices.Clone(t.Executors),
-		Cap:       templateCapacity(t.CPU, t.MemoryBytes, t.MaxJobs, t.NominalCapacity),
+		Cap:       templateCapacity(t.CPU, t.MemoryBytes),
 	}
 }
 
@@ -50,7 +46,7 @@ func canAcceptNow(nr *scheduler.NativeRunner, req scheduler.Requirements) bool {
 func placeInVirtualFleet(fleet []*virtualNode, req scheduler.Requirements) *virtualNode {
 	var best *virtualNode
 	for _, node := range fleet {
-		if !canAcceptNow(node.runner, req) {
+		if node.runner.Running > 0 || !canAcceptNow(node.runner, req) {
 			continue
 		}
 		if best == nil || virtualBetter(node, best, req) {
@@ -134,21 +130,21 @@ func emptyRunnerFromSnapshot(r RunnerSnapshot) *scheduler.NativeRunner {
 	}
 }
 
-func effectiveQueueGrace(t TemplateSnapshot, profile ScalePolicyProfile) time.Duration {
-	if t.QueueGrace <= 0 || profile.GraceMultiplier <= 0 {
+func effectiveQueueGrace(t TemplateSnapshot) time.Duration {
+	if t.QueueGrace <= 0 {
 		return 0
 	}
-	return time.Duration(float64(t.QueueGrace) * profile.GraceMultiplier)
+	return t.QueueGrace
 }
 
-func pickBestTemplate(anchor unmetJob, anchorIdx int, unmet []unmetJob, covered []bool, templates []TemplateSnapshot, now time.Time, state *planState) (candidatePlan, bool, int, string) {
+func pickBestTemplate(u unmetJob, templates []TemplateSnapshot, now time.Time, state *planState) (candidatePlan, bool, int, string) {
 	var (
 		best      candidatePlan
 		hasBest   bool
 		bestStage = -1
 		bestWhy   = "没有匹配的云模板"
 	)
-	avoidSpot := anchor.job.PreemptedCount >= 1 && hasAvailableOnDemandTemplate(anchor, templates, now, state)
+	avoidSpot := u.job.PreemptedCount >= 1 && hasAvailableOnDemandTemplate(u, templates, now, state)
 	for _, t := range templates {
 		if avoidSpot && t.Spot {
 			const preemptStage = 1
@@ -157,14 +153,14 @@ func pickBestTemplate(anchor unmetJob, anchorIdx int, unmet []unmetJob, covered 
 			}
 			continue
 		}
-		stage, why := evaluateTemplate(t, anchor, now, state)
+		stage, why := evaluateTemplate(t, u, now, state)
 		if why != "" {
 			if stage > bestStage {
 				bestStage, bestWhy = stage, why
 			}
 			continue
 		}
-		cand := packOnTemplate(t, anchorIdx, unmet, covered, templates, now, state)
+		cand := buildCandidatePlan(t, u, state)
 		if !hasBest || candidateBetter(cand, best) {
 			best, hasBest = cand, true
 		}
@@ -199,7 +195,7 @@ func evaluateTemplate(t TemplateSnapshot, u unmetJob, now time.Time, state *plan
 		if t.ScaleMode == ScaleModeMissingOnly {
 			return 4, fmt.Sprintf("模板 %s 仅在缺口时扩容 (missing_only)", t.Name)
 		}
-		grace := effectiveQueueGrace(t, state.profile)
+		grace := effectiveQueueGrace(t)
 		if grace > 0 && now.Sub(u.job.QueuedAt) < grace {
 			remain := (grace - now.Sub(u.job.QueuedAt)).Round(time.Second)
 			return stageGraceWait, fmt.Sprintf("排队时间未满宽限期（还需 %s）", remain)
@@ -220,82 +216,32 @@ func evaluateTemplate(t TemplateSnapshot, u unmetJob, now time.Time, state *plan
 	return 0, ""
 }
 
-func templateAllowsJob(t TemplateSnapshot, u unmetJob, now time.Time, profile ScalePolicyProfile) bool {
-	if t.ScaleMode == ScaleModeOff {
-		return false
+func buildCandidatePlan(t TemplateSnapshot, u unmetJob, state *planState) candidatePlan {
+	trigger := TriggerOverflow
+	if u.gap == gapMissing {
+		trigger = TriggerMissing
 	}
-	if u.gap == gapOverflow {
-		if t.ScaleMode != ScaleModeAuto {
-			return false
-		}
-		grace := effectiveQueueGrace(t, profile)
-		if grace > 0 && now.Sub(u.job.QueuedAt) < grace {
-			return false
-		}
+	hasWarmDisk := state.hasWarmDisk(t, u.job.RepoID)
+	bootDur := t.effectiveBoot()
+	if t.CacheDiskEnabled && !hasWarmDisk {
+		bootDur += t.effectiveColdCachePenalty()
 	}
-	return true
-}
-
-func packOnTemplate(t TemplateSnapshot, anchorIdx int, unmet []unmetJob, covered []bool, templates []TemplateSnapshot, now time.Time, state *planState) candidatePlan {
-	nr := templateRunner(t)
-	simRepo := maps.Clone(state.repoRunning)
-	simMatrix := maps.Clone(state.matrixRunning)
-	spec := t.effectiveMachineSpec()
-
-	cand := candidatePlan{tpl: t, trigger: TriggerOverflow}
-	add := func(idx int, u unmetJob) {
-		nr.Add(u.job.Req)
-		recordConcurrency(u.job, simRepo, simMatrix)
-		cand.indices = append(cand.indices, idx)
-		cand.jobIDs = append(cand.jobIDs, u.job.ID)
-		cand.usedCPU += u.job.Req.Resources.CPU
-		cand.usedMem += u.job.Req.Resources.Memory
-		if dur := u.job.estimateDurationFor(spec); dur > cand.waveDuration {
-			cand.waveDuration = dur
-		}
-		if u.gap == gapMissing {
-			cand.trigger = TriggerMissing
-		}
+	execDur := u.job.estimateDurationFor(t.effectiveMachineSpec())
+	launchCost := estimateNewVMCost(t, hasWarmDisk, bootDur, execDur)
+	unitCost := launchCost
+	if unitCost <= 0 {
+		unitCost = t.EffectiveHourlyCostUSD()
 	}
-
-	add(anchorIdx, unmet[anchorIdx])
-	for i := range unmet {
-		if i == anchorIdx || covered[i] || nr.Running > 0 {
-			continue
-		}
-		u := unmet[i]
-		if t.Spot && u.job.PreemptedCount >= 1 && hasAvailableOnDemandTemplate(u, templates, now, state) {
-			continue
-		}
-		if !templateAllowsJob(t, u, now, state.profile) {
-			continue
-		}
-		if blockedByConcurrency(u.job, simRepo, state.repoMax, simMatrix, state.matrixMax) != "" {
-			continue
-		}
-		if !canAcceptNow(nr, u.job.Req) {
-			continue
-		}
-		add(i, u)
+	return candidatePlan{
+		tpl:          t,
+		trigger:      trigger,
+		excessCPU:    max(t.CPU-u.job.Req.Resources.CPU, 0),
+		excessMem:    max(t.MemoryBytes-u.job.Req.Resources.Memory, 0),
+		unitCost:     unitCost,
+		hasWarmDisk:  hasWarmDisk,
+		bootDuration: bootDur,
+		launchCost:   launchCost,
 	}
-
-	cand.hasWarmDisk = state.hasWarmDisk(t, unmet[anchorIdx].job.RepoID)
-	cand.bootDuration = t.effectiveBoot()
-	if t.CacheDiskEnabled && !cand.hasWarmDisk {
-		cand.bootDuration += t.effectiveColdCachePenalty()
-	}
-	retryTime, _ := t.spotRetryOverhead(cand.bootDuration, cand.waveDuration)
-	cand.waveDuration += retryTime
-	cand.launchCost = estimateNewVMCost(t, cand.hasWarmDisk, cand.bootDuration, cand.waveDuration-retryTime)
-
-	cand.excessCPU = max(t.CPU-cand.usedCPU, 0)
-	cand.excessMem = max(t.MemoryBytes-cand.usedMem, 0)
-	if cand.launchCost > 0 {
-		cand.unitCost = cand.launchCost / float64(len(cand.jobIDs))
-	} else {
-		cand.unitCost = t.EffectiveHourlyCostUSD() / float64(len(cand.jobIDs))
-	}
-	return cand
 }
 
 func candidateBetter(a, b candidatePlan) bool {
@@ -311,9 +257,6 @@ func candidateBetter(a, b candidatePlan) bool {
 	if a.tpl.Priority != b.tpl.Priority {
 		return a.tpl.Priority < b.tpl.Priority
 	}
-	if len(a.jobIDs) != len(b.jobIDs) {
-		return len(a.jobIDs) > len(b.jobIDs)
-	}
 	return a.tpl.ID < b.tpl.ID
 }
 
@@ -322,19 +265,6 @@ func mergeAction(actions *[]ScaleAction, idx map[actionKey]int, act ScaleAction)
 	if i, ok := idx[k]; ok {
 		(*actions)[i].Count += act.Count
 		(*actions)[i].JobIDs = append((*actions)[i].JobIDs, act.JobIDs...)
-		(*actions)[i].ParallelCount += act.ParallelCount
-		(*actions)[i].IncrementalCostUSD += act.IncrementalCostUSD
-		(*actions)[i].SavedSeconds += act.SavedSeconds
-		if act.DecisionReason != "" && (*actions)[i].DecisionReason != act.DecisionReason {
-			if (*actions)[i].DecisionReason == "" {
-				(*actions)[i].DecisionReason = act.DecisionReason
-			} else {
-				(*actions)[i].DecisionReason = (*actions)[i].DecisionReason + "；" + act.DecisionReason
-			}
-		}
-		if (*actions)[i].DecisionKind != act.DecisionKind && act.DecisionKind != "" {
-			(*actions)[i].DecisionKind = DecisionCoverage + "+" + DecisionParallel
-		}
 		return
 	}
 	idx[k] = len(*actions)

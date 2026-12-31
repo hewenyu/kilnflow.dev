@@ -362,7 +362,6 @@ describe('Runner 控制中心（/runners）', () => {
               Allocated: { CPU: '0', Memory: '0 MiB' },
               Nominal: { CPU: '4', Memory: '8.0 GiB' },
               Limits: [],
-              MaxJobs: 1,
             },
           }
         : r,

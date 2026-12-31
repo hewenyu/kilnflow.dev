@@ -110,13 +110,22 @@ func TestController_PolicyHistoryP50AndBootMedianReuse(t *testing.T) {
 	tpl := h.addTemplate(TemplateInput{
 		ProviderID: prov.ID, Name: "linux-4c", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1,
-		HourlyCostUSD: 0.24, MaxInstances: 4, QueueGraceSeconds: 60,
+		CPU: 4, MemoryBytes: 8 * testGiB,
+		HourlyCostUSD: 0.24, MaxInstances: 4, QueueGraceSeconds: 0,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
 	})
 
 	now := h.now
-	permRunnerID, pendingJobID := seedHistoryForReuseTest(t, h, prov.ID, tpl.ID, 7001, now)
+	_, pendingJobID := seedHistoryForReuseTest(t, h, prov.ID, tpl.ID, 7001, now)
+
+	// 在同 run 下追加一个 waiting 下游任务依赖 pendingJobID，验证 buildPlanInput 填充 HasDownstream。
+	var pendingRunID int64
+	if err := h.db.QueryRow(ctx, `SELECT run_id FROM jobs WHERE id=$1`, pendingJobID).Scan(&pendingRunID); err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`INSERT INTO jobs (kind, run_id, rerun, job_key, job_name, display_name, spec, platform, executor_kind, state, needs)
+		VALUES ('normal', $1, 0, 'downstream-build', 'downstream-build', 'downstream-build', '{}', 'linux/amd64', 'oci', 'waiting', ARRAY[$2::bigint])`,
+		pendingRunID, pendingJobID)
 
 	conn, err := h.db.Acquire(ctx)
 	if err != nil {
@@ -138,32 +147,21 @@ func TestController_PolicyHistoryP50AndBootMedianReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if planIn.Policy != ScalePolicyBalanced {
-		t.Fatalf("默认策略应为 balanced，实际 %q", planIn.Policy)
-	}
 	if len(planIn.Templates) != 1 || planIn.Templates[0].EstimatedBoot != 40*time.Second {
 		t.Fatalf("模板 EstimatedBoot 应为 40s，实际 %+v", planIn.Templates)
 	}
 	if len(planIn.PendingJobs) != 1 || planIn.PendingJobs[0].EstimatedDuration != 90*time.Second {
 		t.Fatalf("PendingJob EstimatedDuration 应为 90s，实际 %+v", planIn.PendingJobs)
 	}
-	if len(planIn.RunningJobs) != 1 || planIn.RunningJobs[0].RunnerID != permRunnerID ||
-		planIn.RunningJobs[0].EstimatedTotal != 90*time.Second || planIn.RunningJobs[0].Elapsed != 30*time.Second {
-		t.Fatalf("RunningJobs 估算不符：%+v", planIn.RunningJobs)
+	if !planIn.PendingJobs[0].HasDownstream {
+		t.Fatalf("被同 run waiting 下游依赖的 pending 任务应标记 HasDownstream=true：%+v", planIn.PendingJobs[0])
 	}
 
-	mustReconcile(t, h)
-	if got := len(h.fake.Created()); got != 0 {
-		t.Fatalf("balanced 复用抑制期间应不建机，实际建机 %d 台", got)
-	}
-
-	if err := h.store.SetScalePolicy(ctx, ScalePolicyFast); err != nil {
-		t.Fatal(err)
-	}
+	// 常驻机忙碌且宽限期为 0 时直接并行开 1 台弹性机，不再等待常驻机复用。
 	h.exec(`UPDATE jobs SET queued_at=$1 WHERE id=$2`, now, pendingJobID)
 	mustReconcile(t, h)
 	if got := len(h.fake.Created()); got != 1 {
-		t.Fatalf("fast 策略应零宽限立即建机 1 台，实际 %d 台", got)
+		t.Fatalf("直给并行零宽限应立即建机 1 台，实际 %d 台", got)
 	}
 }
 
@@ -181,14 +179,14 @@ func TestController_NominalTierFullLifecycle(t *testing.T) {
 	t4c8g := h.addTemplate(TemplateInput{
 		ProviderID: prov.ID, Name: "linux-4c8g", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, NominalCapacity: true, Spot: true,
+		CPU: 4, MemoryBytes: 8 * testGiB, Spot: true,
 		HourlyCostUSD: 0.12, MaxInstances: 4, QueueGraceSeconds: 0, FastIdleTimeoutSeconds: 60,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
 	})
 	t8c16g := h.addTemplate(TemplateInput{
 		ProviderID: prov.ID, Name: "linux-8c16g", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
-		CPU: 8, MemoryBytes: 16 * testGiB, MaxJobs: 1, NominalCapacity: true, Spot: true,
+		CPU: 8, MemoryBytes: 16 * testGiB, Spot: true,
 		HourlyCostUSD: 0.24, MaxInstances: 4, QueueGraceSeconds: 0,
 		ProviderConfig: json.RawMessage(`{"zones":["us-central1-a"]}`),
 	})
@@ -295,7 +293,7 @@ func TestController_FourLevelDurationSigningExclusiveWarmDiskAndSpotHealth(t *te
 	tpl := h.addTemplate(TemplateInput{
 		ProviderID: prov.ID, Name: "linux-4c-spot", ScaleMode: ScaleModeAuto,
 		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
-		CPU: 4, MemoryBytes: 8 * testGiB, MaxJobs: 1, NominalCapacity: true, Spot: true,
+		CPU: 4, MemoryBytes: 8 * testGiB, Spot: true,
 		HourlyCostUSD: 0.12, DiskGBMonthlyUSD: 0.10, MaxInstances: 2,
 		CacheDiskEnabled: true, CacheDiskSizeGB: 50, FastIdleTimeoutSeconds: 60,
 		ProviderConfig: json.RawMessage(`{"machine_type":"e2-standard-4","disk_type":"pd-balanced","zones":["us-central1-a"]}`),
@@ -340,7 +338,7 @@ func TestController_FourLevelDurationSigningExclusiveWarmDiskAndSpotHealth(t *te
 			jid, fmt.Sprintf("req-h-%d", i), now.Add(-24*time.Hour), now.Add(-24*time.Hour+time.Duration(durSec)*time.Second))
 	}
 
-	// 验证 host + signing 运行中任务被 loadRunnerSnapshots 正确计入 Exclusive（与 scheduler.exclusiveFilter 一致）
+	// 验证运行中任务被 loadRunnerSnapshots 正确计入 Running=1
 	var permRunnerID int64
 	if err := h.db.QueryRow(ctx, `INSERT INTO runners (name, public_key, state, last_seen_at)
 		VALUES ('perm-sign', '\x01', 'active', $1) RETURNING id`, now).Scan(&permRunnerID); err != nil {
@@ -398,11 +396,8 @@ func TestController_FourLevelDurationSigningExclusiveWarmDiskAndSpotHealth(t *te
 	if len(planIn.Templates) != 1 || planIn.Templates[0].SpotPreemptRate != 0.25 || planIn.Templates[0].MachineSpec != "e2-standard-4" {
 		t.Fatalf("模板应带 SpotPreemptRate=0.25 与 MachineSpec=e2-standard-4，实际 %+v", planIn.Templates)
 	}
-	if len(planIn.Runners) != 1 || planIn.Runners[0].Exclusive != 1 {
-		t.Fatalf("host+signing 运行中任务应计入 Exclusive=1，实际 %+v", planIn.Runners)
-	}
-	if len(planIn.RunningJobs) != 1 || planIn.RunningJobs[0].EstimatedTotal != 180*time.Second {
-		t.Fatalf("运行中 sign 任务应通过 Level 3 兜底得到 180s，实际 %+v", planIn.RunningJobs)
+	if len(planIn.Runners) != 1 || planIn.Runners[0].Running != 1 {
+		t.Fatalf("运行中任务应计入 Running=1，实际 %+v", planIn.Runners)
 	}
 	if len(planIn.PendingJobs) != 2 {
 		t.Fatalf("期望 2 条 pending 任务，实际 %d", len(planIn.PendingJobs))

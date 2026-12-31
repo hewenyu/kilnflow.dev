@@ -48,7 +48,7 @@ func TestService_ListRunnersCapacity(t *testing.T) {
 	}
 	c := byName["arm"].GetCapacity()
 	if c.GetMachine().GetCpu() != 4 || c.GetAllocatable().GetMemoryBytes() != 22<<30 || c.GetAllocated().GetCpu() != 1.5 ||
-		c.GetAllocated().GetMemoryBytes() != 1<<30 || c.GetExecutorLimits()["host"].GetMemoryBytes() != 6<<30 || c.GetMaxJobs() != 2 {
+		c.GetAllocated().GetMemoryBytes() != 1<<30 || c.GetExecutorLimits()["host"].GetMemoryBytes() != 6<<30 {
 		t.Errorf("容量 = %v", c)
 	}
 	if byName["arm"].CacheBytes != 7 || byName["arm"].CacheReportedAt == 0 {

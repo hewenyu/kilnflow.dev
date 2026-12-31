@@ -117,7 +117,6 @@ const (
 	argMin           = "min"
 	argMode          = "mode"
 	argOp            = "op"
-	argPolicy        = "policy"
 	argPool          = "pool"
 	argPrevious      = "previous"
 	argPulls         = "pulls"

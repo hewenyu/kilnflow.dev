@@ -17,13 +17,11 @@ const cloudTemplateUsage = `用法：kiln cloud template <子命令> [参数] [-
   list [--provider ID|NAME]                 列出弹性模板
   get ID|NAME                               查看模板详情
   create --provider ID|NAME --name NAME --platforms P --executors E --cpu N --memory-gib N --machine-type T --image IMG --zones Z
-         [--nominal-capacity]
          [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
          [--os-license-cost N] [--disk-monthly-cost N] [--ephemeral-ip-cost N] [--min-billing-seconds N]
          [--cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
                                             创建弹性模板
-  update ID|NAME [--nominal-capacity | --no-nominal-capacity]
-         [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
+  update ID|NAME [--fast-idle-timeout N] [--network-tier STANDARD|PREMIUM]
          [--os-license-cost N] [--disk-monthly-cost N] [--ephemeral-ip-cost N] [--min-billing-seconds N]
          [--cache-disk | --no-cache-disk] [--cache-disk-size-gb N] [--cache-disk-type TYPE] [...]
                                             更新弹性模板
@@ -134,11 +132,8 @@ func (a *app) cloudTemplateList(ctx context.Context, args []string) error {
 	rows := make([][]string, 0, len(resp.Msg.Templates))
 	for _, t := range resp.Msg.Templates {
 		memGiB := float64(t.MemoryBytes) / float64(bytesPerGiB)
-		schedGiB := float64(templateSchedulableMemoryBytes(t.MemoryBytes, t.MaxJobs, t.NominalCapacity)) / float64(bytesPerGiB)
-		spec := fmt.Sprintf("%.1fc/%.1fGiB", t.Cpu, memGiB)
-		if t.NominalCapacity {
-			spec = fmt.Sprintf("%sC%sG(套餐，规划%sGiB)", formatCompactNumber(t.Cpu), formatCompactNumber(memGiB), formatCompactNumber(schedGiB))
-		}
+		schedGiB := float64(templateSchedulableMemoryBytes(t.MemoryBytes)) / float64(bytesPerGiB)
+		spec := fmt.Sprintf("%sC%sG(规划%sGiB)", formatCompactNumber(t.Cpu), formatCompactNumber(memGiB), formatCompactNumber(schedGiB))
 		cacheDisk := "-"
 		if t.CacheDiskEnabled {
 			cacheDisk = fmt.Sprintf("%dGB", t.CacheDiskSizeGb)
@@ -208,12 +203,9 @@ func (a *app) cloudTemplateGet(ctx context.Context, args []string) error {
 		fastIdleDesc = fmt.Sprintf("%ds", t.FastIdleTimeoutSeconds)
 	}
 	memGiB := float64(t.MemoryBytes) / float64(bytesPerGiB)
-	schedGiB := float64(templateSchedulableMemoryBytes(t.MemoryBytes, t.MaxJobs, t.NominalCapacity)) / float64(bytesPerGiB)
-	specLine := fmt.Sprintf("规格：%.1f CPU / %.1f GiB / 最多 %d 并发（精确匹配；规划可调度内存 %s GiB）", t.Cpu, memGiB, t.MaxJobs, formatCompactNumber(schedGiB))
-	if t.NominalCapacity {
-		specLine = fmt.Sprintf("套餐规格：%s CPU / %s GiB（%sC%sG，独占套餐匹配，最多 %d 并发）\n规划可调度内存（严格模式）：%s GiB",
-			formatCompactNumber(t.Cpu), formatCompactNumber(memGiB), formatCompactNumber(t.Cpu), formatCompactNumber(memGiB), t.MaxJobs, formatCompactNumber(schedGiB))
-	}
+	schedGiB := float64(templateSchedulableMemoryBytes(t.MemoryBytes)) / float64(bytesPerGiB)
+	specLine := fmt.Sprintf("套餐规格：%s CPU / %s GiB（%sC%sG，单机单任务）\n规划可调度内存（严格模式）：%s GiB",
+		formatCompactNumber(t.Cpu), formatCompactNumber(memGiB), formatCompactNumber(t.Cpu), formatCompactNumber(memGiB), formatCompactNumber(schedGiB))
 	fmt.Fprintf(a.stdout, "ID：%d\n名称：%s\n云账号：%s（#%d，%s）\nPool：%s\n扩容模式：%s\n平台：%s\n执行器：%s\n%s\n计费：%s（算力 $%.4f/h，授权 $%.4f/vCPU·h，磁盘 $%.4f/GB·月，IP $%.4f/h，最低计费 %ds）\n优先级：%d  实例上限：%d\n超时：宽限 %ds / 空闲 %ds / 首空 %ds / 快回 %s / 最长 %ds\n机型：%s  镜像：%s\n磁盘：%d GB（%s）  公网 IP：%s  网络层级：%s\n缓存盘：%s\n可用区：%s\nRunner 下载地址：%s\n",
 		t.Id, t.Name, t.ProviderName, t.ProviderId, t.ProviderKind, t.Pool, t.ScaleMode,
 		strings.Join(t.Platforms, ", "), strings.Join(t.Executors, ", "),
@@ -236,8 +228,6 @@ type templateFlags struct {
 	executors          multi
 	cpu                *float64
 	memoryGiB          *float64
-	maxJobs            *int32
-	nominalCapacity    *bool
 	spot               *bool
 	hourlyCostUSD      *float64
 	osLicenseCostUSD   *float64
@@ -274,8 +264,6 @@ func registerTemplateFlags(fs *flag.FlagSet) *templateFlags {
 		scaleMode:          fs.String("scale-mode", "", "扩容模式（off / missing_only / auto）"),
 		cpu:                fs.Float64("cpu", 0, "CPU 核数"),
 		memoryGiB:          fs.Float64("memory-gib", 0, "内存（GiB）"),
-		maxJobs:            int32Flag(fs, "max-jobs", 1, "单机最大并发 job 数"),
-		nominalCapacity:    fs.Bool("nominal-capacity", false, "启用独占弹性机标称套餐匹配（仅 max_jobs = 1 允许）"),
 		spot:               fs.Bool("spot", true, "是否使用 Spot 抢占式实例"),
 		hourlyCostUSD:      fs.Float64("hourly-cost-usd", 0, "估算每小时算力费用（USD）"),
 		osLicenseCostUSD:   fs.Float64("os-license-cost", 0, "每 vCPU 每小时 OS 授权费用（USD，如 Windows 授权）"),
@@ -284,7 +272,7 @@ func registerTemplateFlags(fs *flag.FlagSet) *templateFlags {
 		minBillingSeconds:  int32Flag(fs, "min-billing-seconds", 60, "单实例最低计费时长（秒，默认 60）"),
 		priority:           int32Flag(fs, "priority", 100, "模板优先级（数值越小越优先）"),
 		maxInstances:       int32Flag(fs, "max-instances", 2, "模板最大并发实例数"),
-		queueGraceSec:      int32Flag(fs, "queue-grace-seconds", 60, "溢出扩容排队宽限时间（秒）"),
+		queueGraceSec:      int32Flag(fs, "queue-grace-seconds", 0, "溢出扩容排队宽限时间（秒，默认 0）"),
 		idleTimeoutSec:     int32Flag(fs, "idle-timeout-seconds", 600, "完成任务后空闲回收时间（秒）"),
 		firstIdleSec:       int32Flag(fs, "first-idle-timeout-seconds", 300, "首次空闲回收时间（秒）"),
 		fastIdleTimeout:    int32Flag(fs, "fast-idle-timeout", 60, "空队列快速空闲回收时间（秒，0 表示关闭；默认 60，Windows 默认 30）"),
@@ -367,9 +355,6 @@ func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	if *tf.nominalCapacity && set["max-jobs"] && *tf.maxJobs != 1 {
-		return usageErrorf("--nominal-capacity 仅允许在 --max-jobs=1 时启用")
-	}
 	msg := &apiv1.CreateCloudTemplateRequest{
 		ProviderId:                provID,
 		ProviderName:              provName,
@@ -380,7 +365,6 @@ func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 		Executors:                 splitCommaMulti(tf.executors),
 		Cpu:                       *tf.cpu,
 		MemoryBytes:               memBytes,
-		NominalCapacity:           *tf.nominalCapacity,
 		HourlyCostUsd:             *tf.hourlyCostUSD,
 		OsLicensePerVcpuHourlyUsd: *tf.osLicenseCostUSD,
 		DiskGbMonthlyUsd:          *tf.diskMonthlyCostUSD,
@@ -395,9 +379,6 @@ func (a *app) cloudTemplateCreate(ctx context.Context, args []string) error {
 		RunnerDownloadUrl:         *tf.runnerDownloadURL,
 		StartupExtra:              *tf.startupExtra,
 		NetworkTags:               splitCommaMulti(tf.networkTags),
-	}
-	if set["max-jobs"] {
-		msg.MaxJobs = new(*tf.maxJobs)
 	}
 	if set["spot"] {
 		msg.Spot = new(*tf.spot)
@@ -455,7 +436,6 @@ func (a *app) cloudTemplateUpdate(ctx context.Context, args []string) error {
 	fs := newFlags("cloud template update")
 	tf := registerTemplateFlags(fs)
 	noCacheDisk := fs.Bool("no-cache-disk", false, "关闭持久化缓存数据盘")
-	noNominalCapacity := fs.Bool("no-nominal-capacity", false, "关闭独占弹性机标称套餐匹配")
 	pos, err := a.parse(fs, args)
 	if err != nil {
 		return err
@@ -472,7 +452,7 @@ func (a *app) cloudTemplateUpdate(ctx context.Context, args []string) error {
 		return usageErrorf("请至少指定一个要更新的参数")
 	}
 	msg := &apiv1.UpdateCloudTemplateRequest{Id: id, TargetName: targetName}
-	if err := applyTemplateUpdateFlags(msg, tf, *noCacheDisk, *noNominalCapacity, set); err != nil {
+	if err := applyTemplateUpdateFlags(msg, tf, *noCacheDisk, set); err != nil {
 		return err
 	}
 	cl, err := a.client()
@@ -491,7 +471,7 @@ func (a *app) cloudTemplateUpdate(ctx context.Context, args []string) error {
 	return nil
 }
 
-func applyTemplateUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templateFlags, noCacheDisk, noNominalCapacity bool, set map[string]bool) error {
+func applyTemplateUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templateFlags, noCacheDisk bool, set map[string]bool) error {
 	if set["provider"] {
 		provID, provName, err := parseTargetIDOrName(*tf.provider)
 		if err != nil {
@@ -529,12 +509,6 @@ func applyTemplateUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templat
 			return err
 		}
 		msg.MemoryBytes = new(memBytes)
-	}
-	if set["max-jobs"] {
-		msg.MaxJobs = new(*tf.maxJobs)
-	}
-	if err := applyTemplateNominalUpdateFlag(msg, tf, noNominalCapacity, set); err != nil {
-		return err
 	}
 	if set["spot"] {
 		msg.Spot = new(*tf.spot)
@@ -579,18 +553,6 @@ func applyTemplateUpdateFlags(msg *apiv1.UpdateCloudTemplateRequest, tf *templat
 		return err
 	}
 	applyTemplateProviderConfigUpdateFlags(msg, tf, set)
-	return nil
-}
-
-func applyTemplateNominalUpdateFlag(msg *apiv1.UpdateCloudTemplateRequest, tf *templateFlags, noNominalCapacity bool, set map[string]bool) error {
-	if noNominalCapacity && set["nominal-capacity"] {
-		return usageErrorf("--nominal-capacity 与 --no-nominal-capacity 不能同时传入")
-	}
-	if noNominalCapacity {
-		msg.NominalCapacity = new(false)
-	} else if set["nominal-capacity"] {
-		msg.NominalCapacity = new(*tf.nominalCapacity)
-	}
 	return nil
 }
 
