@@ -96,6 +96,7 @@ service AdminService {
   // 弹性算力管理：全局开关、云账号、模板、实例与月度用量。
   rpc GetAutoscaleStatus(GetAutoscaleStatusRequest) returns (GetAutoscaleStatusResponse);
   rpc SetAutoscaleGlobal(SetAutoscaleGlobalRequest) returns (SetAutoscaleGlobalResponse);
+  rpc SetAutoscaleGlobalDiskBudget(SetAutoscaleGlobalDiskBudgetRequest) returns (SetAutoscaleGlobalDiskBudgetResponse);
   rpc ListCloudProviders(ListCloudProvidersRequest) returns (ListCloudProvidersResponse);
   rpc GetCloudProvider(GetCloudProviderRequest) returns (GetCloudProviderResponse);
   rpc CreateCloudProvider(CreateCloudProviderRequest) returns (CreateCloudProviderResponse);
@@ -1091,6 +1092,8 @@ message GetAutoscaleStatusResponse {
   CloudMonthSummary current_month = 4;
   reserved 5;
   reserved "policy";
+  optional int32 global_max_idle_cache_disks = 6;
+  int32 idle_cache_disks = 7;
 }
 
 message SetAutoscaleGlobalRequest {
@@ -1099,6 +1102,15 @@ message SetAutoscaleGlobalRequest {
 
 message SetAutoscaleGlobalResponse {
   bool global_enabled = 1;
+}
+
+message SetAutoscaleGlobalDiskBudgetRequest {
+  // 留空（unset）表示清除全局空闲缓存盘上限；0 表示全局不保留空闲盘；大于 0 表示显式上限。
+  optional int32 max_idle_cache_disks = 1;
+}
+
+message SetAutoscaleGlobalDiskBudgetResponse {
+  optional int32 global_max_idle_cache_disks = 1;
 }
 
 // CloudProvider 是云账号的脱敏视图（绝不返回明文凭据）。
@@ -1126,6 +1138,9 @@ message CloudProvider {
   string wif_audience = 18;
   string impersonate_service_account = 19;
   string wif_subject = 20;
+  // 空闲缓存盘预算：未设置（unset）表示跟随 max_instances，0 表示不保留空闲盘，大于 0 为显式上限。
+  optional int32 max_idle_cache_disks = 21;
+  int32 idle_cache_disks = 22;
 }
 
 message ListCloudProvidersRequest {}
@@ -1162,6 +1177,7 @@ message CreateCloudProviderRequest {
   string wif_subject = 14;
   // 为 true 时先在内存中探测连通性，失败拒绝写库，通过后再落库并记录检查时间。
   bool validate_connection = 15;
+  optional int32 max_idle_cache_disks = 16;
 }
 
 message CreateCloudProviderResponse {
@@ -1189,6 +1205,8 @@ message UpdateCloudProviderRequest {
   optional string wif_subject = 16;
   // 为 true 时先在内存中探测候选配置连通性，失败拒绝写库并保留原可用配置。
   bool validate_connection = 17;
+  optional int32 max_idle_cache_disks = 18;
+  bool clear_max_idle_cache_disks = 19;
 }
 
 message UpdateCloudProviderResponse {
@@ -1454,6 +1472,7 @@ message CloudInstance {
   string last_error = 20;
   int64 cache_disk_id = 21;
   string cache_disk_name = 22;
+  string zone_fallback_note = 23;
 }
 
 message CloudCacheDisk {
@@ -1477,12 +1496,17 @@ message CloudCacheDisk {
   int64 created_at = 18;
   int64 deleted_at = 19;
   string last_error = 20;
+  string arch_key = 21;
+  string deletion_reason = 22;
+  // "" | "retired" | "create_failed" | "disk_fault"
+  string error_kind = 23;
 }
 
 message ListCloudCacheDisksRequest {
   bool include_terminal = 1;
   string template = 2;
   int32 limit = 3;
+  string provider = 4;
 }
 
 message ListCloudCacheDisksResponse {

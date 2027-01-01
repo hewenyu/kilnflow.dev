@@ -51,6 +51,7 @@ type CloudInstanceDetail struct {
 	CreatedAt         time.Time
 	BootedAt          *time.Time
 	TerminatedAt      *time.Time
+	ZoneFallbackNote  string
 	LastError         string
 }
 
@@ -67,6 +68,7 @@ type CloudCacheDiskDetail struct {
 	ProviderRef          string
 	SizeGB               int
 	DiskType             string
+	ArchKey              string
 	State                autoscale.CacheDiskState
 	AttachedInstanceID   *int64
 	AttachedInstanceName string
@@ -75,6 +77,8 @@ type CloudCacheDiskDetail struct {
 	LastUsedAt           time.Time
 	CreatedAt            time.Time
 	DeletedAt            *time.Time
+	DeletionReason       string
+	ErrorKind            string
 	LastError            string
 }
 
@@ -107,8 +111,74 @@ func toCloudInstanceDetail(inst autoscale.CloudInstance, prov autoscale.CloudPro
 		CreatedAt:         inst.CreatedAt,
 		BootedAt:          inst.BootedAt,
 		TerminatedAt:      inst.TerminatedAt,
+		ZoneFallbackNote:  inst.ZoneFallbackNote,
 		LastError:         inst.LastError,
 	}
+}
+
+func isNormalDiskRetirementReason(reason string) bool {
+	switch reason {
+	case autoscale.DiskDeletionPoolCap,
+		autoscale.DiskDeletionAccountBudget,
+		autoscale.DiskDeletionGlobalBudget,
+		autoscale.DiskDeletionIdleExpired,
+		autoscale.DiskDeletionConfigMismatch,
+		autoscale.DiskDeletionManual:
+		return true
+	default:
+		return false
+	}
+}
+
+func looksLikeLegacyVMCreateError(lastErr string) bool {
+	lower := strings.ToLower(lastErr)
+	for _, kw := range []string{"stockout", "resource_pool_exhausted", "quota", "insufficient", "创建实例", "配额", "缺货"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeLegacyRetirementProse(lastErr string) bool {
+	for _, kw := range []string{"管理员手动删除", "超出缓存盘池数量上限", "闲置", "过期", "配置不匹配", "配置已变更"} {
+		if strings.Contains(lastErr, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyCacheDiskErrorKind 对缓存数据盘状态做确定性故障分类（兼容新字段与历史遗留文本）：
+// ""（正常）| "retired"（正常生命周期淘汰）| "create_failed"（建机失败未建盘）| "disk_fault"（真实盘故障）。
+func classifyCacheDiskErrorKind(d autoscale.CloudCacheDisk) string {
+	reason := strings.TrimSpace(d.DeletionReason)
+	lastErr := strings.TrimSpace(d.LastError)
+	if reason == autoscale.DiskDeletionCreateFailed || (d.State == autoscale.CacheDiskFailed && strings.TrimSpace(d.ProviderRef) == "") {
+		return CacheDiskErrorCreateFailed
+	}
+	if reason == autoscale.DiskDeletionToxic {
+		return CacheDiskErrorDiskFault
+	}
+	if lastErr != "" {
+		if d.State == autoscale.CacheDiskIdle && d.BootFailures == 0 && looksLikeLegacyVMCreateError(lastErr) {
+			return CacheDiskErrorCreateFailed
+		}
+		if reason == "" && d.State == autoscale.CacheDiskFailed && looksLikeLegacyVMCreateError(lastErr) {
+			return CacheDiskErrorCreateFailed
+		}
+		if reason == "" && (d.State == autoscale.CacheDiskDeleting || d.State == autoscale.CacheDiskDeleted) && looksLikeLegacyRetirementProse(lastErr) {
+			return CacheDiskErrorRetired
+		}
+		return CacheDiskErrorDiskFault
+	}
+	if isNormalDiskRetirementReason(reason) {
+		return CacheDiskErrorRetired
+	}
+	if d.State == autoscale.CacheDiskFailed {
+		return CacheDiskErrorDiskFault
+	}
+	return ""
 }
 
 func toCloudCacheDiskDetail(
@@ -129,6 +199,7 @@ func toCloudCacheDiskDetail(
 		ProviderRef:          d.ProviderRef,
 		SizeGB:               d.SizeGB,
 		DiskType:             d.DiskType,
+		ArchKey:              d.ArchKey,
 		State:                d.State,
 		AttachedInstanceID:   d.AttachedInstanceID,
 		AttachedInstanceName: attachedInstanceName,
@@ -137,6 +208,8 @@ func toCloudCacheDiskDetail(
 		LastUsedAt:           d.LastUsedAt,
 		CreatedAt:            d.CreatedAt,
 		DeletedAt:            d.DeletedAt,
+		DeletionReason:       d.DeletionReason,
+		ErrorKind:            classifyCacheDiskErrorKind(d),
 		LastError:            d.LastError,
 	}
 }
@@ -329,8 +402,8 @@ func (s *Service) enrichCacheDiskDetails(
 	return out, nil
 }
 
-// ListCloudCacheDisks 查询缓存数据盘列表，支持按模板名称筛选与是否包含终态记录。
-func (s *Service) ListCloudCacheDisks(ctx context.Context, includeTerminal bool, template string, limit int) ([]CloudCacheDiskDetail, error) {
+// ListCloudCacheDisks 查询缓存数据盘列表，支持按云账号与模板名称筛选及是否包含终态记录。
+func (s *Service) ListCloudCacheDisks(ctx context.Context, includeTerminal bool, provider, template string, limit int) ([]CloudCacheDiskDetail, error) {
 	if err := s.requireAutoscale(); err != nil {
 		return nil, err
 	}
@@ -344,8 +417,16 @@ func (s *Service) ListCloudCacheDisks(ctx context.Context, includeTerminal bool,
 		return nil, err
 	}
 	provByID := make(map[int64]autoscale.CloudProvider, len(providers))
+	provider = strings.TrimSpace(provider)
+	var filterProviderID int64
 	for _, p := range providers {
 		provByID[p.ID] = p
+		if provider != "" && p.Name == provider {
+			filterProviderID = p.ID
+		}
+	}
+	if provider != "" && filterProviderID == 0 {
+		return nil, notFound("云账号 %s 不存在", provider)
 	}
 	templates, err := s.autoscale.ListTemplates(ctx)
 	if err != nil {
@@ -363,12 +444,7 @@ func (s *Service) ListCloudCacheDisks(ctx context.Context, includeTerminal bool,
 	if template != "" && filterTemplateID == 0 {
 		return nil, notFound("模板 %s 不存在", template)
 	}
-	var disks []autoscale.CloudCacheDisk
-	if filterTemplateID > 0 {
-		disks, err = s.autoscale.ListCacheDisksByTemplate(ctx, filterTemplateID, includeTerminal, limit)
-	} else {
-		disks, err = s.autoscale.ListCacheDisks(ctx, includeTerminal, limit)
-	}
+	disks, err := s.autoscale.ListCacheDisksFiltered(ctx, filterProviderID, filterTemplateID, includeTerminal, limit)
 	if err != nil {
 		return nil, err
 	}

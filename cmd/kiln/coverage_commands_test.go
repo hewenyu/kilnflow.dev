@@ -317,10 +317,99 @@ func TestCloudReplayCLI(t *testing.T) {
 
 	f.reply("GetAutoscaleStatus", &apiv1.GetAutoscaleStatusResponse{
 		Configured: true, GlobalEnabled: true, SupportedKinds: []string{"gcp"},
+		GlobalMaxIdleCacheDisks: new(int32(4)), IdleCacheDisks: 2,
 	})
 	got := runApp(t, cfg, "", "cloud", "status", "--json")
-	if got.code != exitOK || !strings.Contains(got.stdout, `"global_enabled": true`) {
+	if got.code != exitOK || !strings.Contains(got.stdout, `"global_max_idle_cache_disks": 4`) || !strings.Contains(got.stdout, `"idle_cache_disks": 2`) {
 		t.Fatalf("cloud status 失败：code=%d out=%q err=%q", got.code, got.stdout, got.stderr)
 	}
 	wantRequest(t, f, "GetAutoscaleStatus", &apiv1.GetAutoscaleStatusRequest{})
+
+	// cloud disk budget (--max-idle / --clear / usage errors)
+	f.reply("SetAutoscaleGlobalDiskBudget", &apiv1.SetAutoscaleGlobalDiskBudgetResponse{GlobalMaxIdleCacheDisks: new(int32(6))})
+	got = runApp(t, cfg, "", "cloud", "disk", "budget", "--max-idle", "6", "--json")
+	if got.code != exitOK || !strings.Contains(got.stdout, `"global_max_idle_cache_disks": 6`) {
+		t.Fatalf("cloud disk budget --max-idle 6 失败：code=%d out=%q err=%q", got.code, got.stdout, got.stderr)
+	}
+	wantRequest(t, f, "SetAutoscaleGlobalDiskBudget", &apiv1.SetAutoscaleGlobalDiskBudgetRequest{MaxIdleCacheDisks: new(int32(6))})
+
+	cfgClear, fClear, _ := loggedIn(t)
+	fClear.reply("SetAutoscaleGlobalDiskBudget", &apiv1.SetAutoscaleGlobalDiskBudgetResponse{GlobalMaxIdleCacheDisks: nil})
+	got = runApp(t, cfgClear, "", "cloud", "disk", "budget", "--clear")
+	if got.code != exitOK || !strings.Contains(got.stdout, "已清除") {
+		t.Fatalf("cloud disk budget --clear 失败：code=%d out=%q err=%q", got.code, got.stdout, got.stderr)
+	}
+	wantRequest(t, fClear, "SetAutoscaleGlobalDiskBudget", &apiv1.SetAutoscaleGlobalDiskBudgetRequest{})
+
+	for _, bad := range [][]string{
+		{"cloud", "disk", "budget"},
+		{"cloud", "disk", "budget", "--max-idle", "3", "--clear"},
+		{"cloud", "disk", "budget", "--max-idle", "-1"},
+	} {
+		res := runApp(t, cfg, "", bad...)
+		if res.code != exitUsage {
+			t.Fatalf("%v 应返回 exitUsage，实际 code=%d stderr=%q", bad, res.code, res.stderr)
+		}
+	}
+
+	// cloud provider create/update --max-idle-cache-disks + provider list
+	f.reply("CreateCloudProvider", &apiv1.CreateCloudProviderResponse{
+		Provider: &apiv1.CloudProvider{Id: 1, Name: "gcp-overflow", Kind: "gcp", Enabled: true, MaxInstances: 4, MaxIdleCacheDisks: new(int32(0))},
+	})
+	got = runApp(t, cfg, `{"type":"service_account"}`, "cloud", "provider", "create", "--name", "gcp-overflow", "--project-id", "proj", "--max-idle-cache-disks", "0", "--json")
+	if got.code != exitOK || !strings.Contains(got.stdout, `"max_idle_cache_disks": 0`) {
+		t.Fatalf("provider create --max-idle-cache-disks 0 失败：code=%d out=%q err=%q", got.code, got.stdout, got.stderr)
+	}
+	wantRequest(t, f, "CreateCloudProvider", &apiv1.CreateCloudProviderRequest{
+		Name: "gcp-overflow", Kind: "gcp", ProjectId: "proj", CredentialsJson: []byte(`{"type":"service_account"}`), MaxIdleCacheDisks: new(int32(0)),
+	})
+
+	f.reply("UpdateCloudProvider", &apiv1.UpdateCloudProviderResponse{
+		Provider: &apiv1.CloudProvider{Id: 1, Name: "gcp-overflow", Kind: "gcp", Enabled: true, MaxInstances: 4},
+	})
+	got = runApp(t, cfg, "", "cloud", "provider", "update", "gcp-overflow", "--max-idle-cache-disks", "default", "--json")
+	if got.code != exitOK {
+		t.Fatalf("provider update --max-idle-cache-disks default 失败：code=%d out=%q err=%q", got.code, got.stdout, got.stderr)
+	}
+	wantRequest(t, f, "UpdateCloudProvider", &apiv1.UpdateCloudProviderRequest{TargetName: "gcp-overflow", ClearMaxIdleCacheDisks: true})
+
+	f.reply("ListCloudProviders", &apiv1.ListCloudProvidersResponse{
+		Providers: []*apiv1.CloudProvider{{Id: 1, Name: "gcp-main", Kind: "gcp", Enabled: true, MaxInstances: 3, IdleCacheDisks: 2}},
+	})
+	got = runApp(t, cfg, "", "cloud", "provider", "list")
+	if got.code != exitOK || !strings.Contains(got.stdout, "空闲盘/预算") || !strings.Contains(got.stdout, "2/默认(3)") {
+		t.Fatalf("provider list 输出异常：code=%d out=%q err=%q", got.code, got.stdout, got.stderr)
+	}
+
+	// cloud disk list --provider + 共享池/创建模板/故障区分
+	now := time.Now().Unix()
+	f.reply("ListCloudCacheDisks", &apiv1.ListCloudCacheDisksResponse{
+		Disks: []*apiv1.CloudCacheDisk{
+			{Id: 1, Name: "disk-ret", ProviderName: "gcp-main", ArchKey: "linux/amd64", TemplateName: "tpl-4c", Zone: "us-central1-a", SizeGb: 80, DiskType: "pd-balanced", State: "deleted", DeletionReason: "account_idle_budget", ErrorKind: "retired", LastUsedAt: now},
+			{Id: 2, Name: "disk-cf", ProviderName: "gcp-main", ArchKey: "linux/arm64", TemplateName: "tpl-arm", Zone: "us-central1-b", SizeGb: 80, DiskType: "pd-balanced", State: "failed", DeletionReason: "create_failed", ErrorKind: "create_failed", LastError: "stockout", LastUsedAt: now},
+			{Id: 3, Name: "disk-flt", ProviderName: "gcp-main", ArchKey: "windows/amd64", TemplateName: "tpl-win", Zone: "us-central1-c", SizeGb: 100, DiskType: "pd-ssd", State: "deleting", DeletionReason: "toxic_boot_failures", ErrorKind: "disk_fault", LastError: "连续 2 次启动失败", LastUsedAt: now},
+		},
+	})
+	got = runApp(t, cfg, "", "cloud", "disk", "list", "--all", "--provider", "gcp-main")
+	if got.code != exitOK {
+		t.Fatalf("cloud disk list 失败：code=%d stderr=%q", got.code, got.stderr)
+	}
+	wantRequest(t, f, "ListCloudCacheDisks", &apiv1.ListCloudCacheDisksRequest{IncludeTerminal: true, Provider: "gcp-main", Limit: 100})
+	for _, want := range []string{"云账号", "共享池", "创建模板", "说明/故障", "linux/amd64", "淘汰：超出账号空闲盘预算", "建机失败(未建盘)：stockout", "[盘故障] 连续 2 次启动失败"} {
+		if !strings.Contains(got.stdout, want) {
+			t.Errorf("cloud disk list 缺少 %q：\n%s", want, got.stdout)
+		}
+	}
+
+	// cloud instance list 展示 zone_fallback_note
+	f.reply("ListCloudInstances", &apiv1.ListCloudInstancesResponse{
+		Instances: []*apiv1.CloudInstance{{
+			Id: 9, Name: "vm-fb", State: "online", ProviderName: "gcp-main", TemplateName: "tpl-4c",
+			Zone: "us-central1-b", ZoneFallbackNote: "us-central1-a(stockout) -> us-central1-b", CreatedAt: now,
+		}},
+	})
+	got = runApp(t, cfg, "", "cloud", "instance", "list")
+	if got.code != exitOK || !strings.Contains(got.stdout, "换区轨迹") || !strings.Contains(got.stdout, "us-central1-a(stockout) -> us-central1-b") {
+		t.Fatalf("cloud instance list 缺少换区轨迹：code=%d out=%q", got.code, got.stdout)
+	}
 }

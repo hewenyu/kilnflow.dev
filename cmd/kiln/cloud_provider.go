@@ -79,6 +79,27 @@ func (a *app) cloudProviderCmd(ctx context.Context, args []string) error {
 	}
 }
 
+func formatProviderDiskBudget(p *apiv1.CloudProvider) string {
+	if p.MaxIdleCacheDisks == nil {
+		return fmt.Sprintf("默认(%d)", p.MaxInstances)
+	}
+	return strconv.FormatInt(int64(*p.MaxIdleCacheDisks), 10)
+}
+
+func parseMaxIdleCacheDisksFlag(raw string) (val *int32, clearBudget bool, err error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", "default", "auto":
+		return nil, true, nil
+	}
+	n, perr := strconv.ParseInt(s, 10, 32)
+	if perr != nil || n < 0 {
+		return nil, false, usageErrorf("--max-idle-cache-disks 必须是不少于 0 的整数，或 default/auto：%q", raw)
+	}
+	v := int32(n)
+	return &v, false, nil
+}
+
 func (a *app) cloudProviderList(ctx context.Context, args []string) error {
 	fs := newFlags("cloud provider list")
 	pos, err := a.parse(fs, args)
@@ -111,13 +132,14 @@ func (a *app) cloudProviderList(ctx context.Context, args []string) error {
 			p.Kind,
 			boolText(p.Enabled, "启用", "停用"),
 			strconv.FormatInt(int64(p.MaxInstances), 10),
+			fmt.Sprintf("%d/%s", p.IdleCacheDisks, formatProviderDiskBudget(p)),
 			p.ProjectId,
 			p.CredentialsHint,
 			ago(p.LastCheckedAt),
 			truncate(p.LastError, 48),
 		})
 	}
-	a.table("ID\t名称\t厂商\t状态\t上限\t项目\t凭据提示\t最近检查\t最近错误", rows)
+	a.table("ID\t名称\t厂商\t状态\t上限\t空闲盘/预算\t项目\t凭据提示\t最近检查\t最近错误", rows)
 	return nil
 }
 
@@ -146,8 +168,9 @@ func (a *app) cloudProviderGet(ctx context.Context, args []string) error {
 	if a.jsonOutput {
 		return a.writeJSON(map[string]any{"ok": true, "provider": toProviderJSON(p)})
 	}
-	fmt.Fprintf(a.stdout, "ID：%d\n名称：%s\n厂商：%s\n认证模式：%s\n状态：%s\n实例上限：%d\n项目 ID：%s\n网络：%s\n子网：%s\n集群标签：%s\nVM 服务账号：%s\n",
+	fmt.Fprintf(a.stdout, "ID：%d\n名称：%s\n厂商：%s\n认证模式：%s\n状态：%s\n实例上限：%d\n空闲盘/预算：%d / %s\n项目 ID：%s\n网络：%s\n子网：%s\n集群标签：%s\nVM 服务账号：%s\n",
 		p.Id, p.Name, p.Kind, p.AuthMode, boolText(p.Enabled, "启用", "停用"), p.MaxInstances,
+		p.IdleCacheDisks, formatProviderDiskBudget(p),
 		p.ProjectId, p.Network, p.Subnetwork, p.ClusterTag, p.VmServiceAccountEmail)
 	if p.AuthMode == "wif_oidc" {
 		fmt.Fprintf(a.stdout, "WIF Audience：%s\n控制面服务账号：%s\nWIF Subject：%s\n",
@@ -249,6 +272,7 @@ func (a *app) cloudProviderCreate(ctx context.Context, args []string) error {
 	wifSubject := fs.String("wif-subject", "", "OIDC JWT subject（wif_oidc 模式可选，默认 kiln:cloud:gcp:<name>）")
 	validate := fs.Bool("validate", false, "写入前先在内存中执行连通性探测，失败拒绝写库")
 	maxInst := int32Flag(fs, "max-instances", 5, "云账号最大并发实例数")
+	maxIdleDisks := fs.String("max-idle-cache-disks", "", "账号空闲缓存盘预算（default/auto 跟随 max-instances，0 不保留空闲盘，N>0 显式上限）")
 	enabled := fs.Bool("enabled", true, "是否启用")
 	credsFile := fs.String("credentials-file", "-", "凭据 JSON 文件路径（service_account_key 模式生效，- 或省略表示从标准输入读取）")
 	pos, err := a.parse(fs, args)
@@ -302,6 +326,15 @@ func (a *app) cloudProviderCreate(ctx context.Context, args []string) error {
 	if set["max-instances"] {
 		msg.MaxInstances = new(*maxInst)
 	}
+	if set["max-idle-cache-disks"] {
+		val, clearBudget, perr := parseMaxIdleCacheDisksFlag(*maxIdleDisks)
+		if perr != nil {
+			return perr
+		}
+		if !clearBudget {
+			msg.MaxIdleCacheDisks = val
+		}
+	}
 	resp, err := cl.CreateCloudProvider(ctx, req(msg))
 	if err != nil {
 		return a.handleProviderWriteError(err)
@@ -321,6 +354,12 @@ func (a *app) cloudProviderCreate(ctx context.Context, args []string) error {
 	return nil
 }
 
+func setOptionalStrFlag(set map[string]bool, name string, val *string, dst **string) {
+	if set[name] {
+		*dst = new(*val)
+	}
+}
+
 func (a *app) cloudProviderUpdate(ctx context.Context, args []string) error {
 	fs := newFlags("cloud provider update")
 	newName := fs.String("name", "", "新的云账号名称")
@@ -336,6 +375,7 @@ func (a *app) cloudProviderUpdate(ctx context.Context, args []string) error {
 	wifSubject := fs.String("wif-subject", "", "OIDC JWT subject")
 	validate := fs.Bool("validate", false, "写入前先探测候选配置连通性，失败保旧")
 	maxInst := int32Flag(fs, "max-instances", 0, "云账号最大并发实例数")
+	maxIdleDisks := fs.String("max-idle-cache-disks", "", "账号空闲缓存盘预算（default/auto 清除并跟随 max-instances，0 不保留空闲盘，N>0 显式上限）")
 	enabled := fs.Bool("enabled", true, "是否启用")
 	credsFile := fs.String("credentials-file", "", "新凭据 JSON 文件路径（传 - 从 stdin 轮换，不传则保留原凭据）")
 	pos, err := a.parse(fs, args)
@@ -370,41 +410,32 @@ func (a *app) cloudProviderUpdate(ctx context.Context, args []string) error {
 		TargetName:         targetName,
 		ValidateConnection: *validate,
 	}
-	if set["name"] {
-		msg.Name = new(*newName)
-	}
-	if set["kind"] {
-		msg.Kind = new(*kind)
-	}
-	if set["project-id"] {
-		msg.ProjectId = new(*projectID)
-	}
-	if set["network"] {
-		msg.Network = new(*network)
-	}
-	if set["subnetwork"] {
-		msg.Subnetwork = new(*subnetwork)
-	}
-	if set["cluster-tag"] {
-		msg.ClusterTag = new(*clusterTag)
-	}
-	if set["vm-service-account"] {
-		msg.VmServiceAccountEmail = new(*vmSA)
-	}
+	setOptionalStrFlag(set, "name", newName, &msg.Name)
+	setOptionalStrFlag(set, "kind", kind, &msg.Kind)
+	setOptionalStrFlag(set, "project-id", projectID, &msg.ProjectId)
+	setOptionalStrFlag(set, "network", network, &msg.Network)
+	setOptionalStrFlag(set, "subnetwork", subnetwork, &msg.Subnetwork)
+	setOptionalStrFlag(set, "cluster-tag", clusterTag, &msg.ClusterTag)
+	setOptionalStrFlag(set, "vm-service-account", vmSA, &msg.VmServiceAccountEmail)
+	setOptionalStrFlag(set, "wif-audience", wifAudience, &msg.WifAudience)
+	setOptionalStrFlag(set, "impersonate-sa", impersonateSA, &msg.ImpersonateServiceAccount)
+	setOptionalStrFlag(set, "wif-subject", wifSubject, &msg.WifSubject)
 	if set["auth-mode"] {
 		msg.AuthMode = new(strings.TrimSpace(*authMode))
 	}
-	if set["wif-audience"] {
-		msg.WifAudience = new(*wifAudience)
-	}
-	if set["impersonate-sa"] {
-		msg.ImpersonateServiceAccount = new(*impersonateSA)
-	}
-	if set["wif-subject"] {
-		msg.WifSubject = new(*wifSubject)
-	}
 	if set["max-instances"] {
 		msg.MaxInstances = new(*maxInst)
+	}
+	if set["max-idle-cache-disks"] {
+		val, clearBudget, perr := parseMaxIdleCacheDisksFlag(*maxIdleDisks)
+		if perr != nil {
+			return perr
+		}
+		if clearBudget {
+			msg.ClearMaxIdleCacheDisks = true
+		} else {
+			msg.MaxIdleCacheDisks = val
+		}
 	}
 	if set["enabled"] {
 		msg.Enabled = new(*enabled)

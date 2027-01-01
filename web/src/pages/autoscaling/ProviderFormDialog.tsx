@@ -30,6 +30,7 @@ export function ProviderFormDialog({
   const kindErr = fieldErrProps(form, 'kind')
   const projectErr = fieldErrProps(form, 'project_id')
   const maxErr = fieldErrProps(form, 'max_instances')
+  const maxIdleDisksErr = fieldErrProps(form, 'max_idle_cache_disks')
   const clusterErr = fieldErrProps(form, 'cluster_tag')
   const networkErr = fieldErrProps(form, 'network')
   const subnetErr = fieldErrProps(form, 'subnetwork')
@@ -122,6 +123,30 @@ export function ProviderFormDialog({
             {maxErr.err && (
               <FormControl.Validation variant="error">
                 <Msg text={maxErr.err} />
+              </FormControl.Validation>
+            )}
+          </FormControl>
+
+          <FormControl>
+            <FormControl.Label>{t('autoscaling.maxIdleCacheDisks')}</FormControl.Label>
+            <TextInput
+              name="max_idle_cache_disks"
+              type="number"
+              min={0}
+              block
+              defaultValue={formVal(
+                form,
+                'max_idle_cache_disks',
+                provider?.MaxIdleCacheDisks != null ? String(provider.MaxIdleCacheDisks) : '',
+              )}
+              placeholder={t('autoscaling.maxIdleCacheDisksPlaceholder')}
+              validationStatus={maxIdleDisksErr.validationStatus}
+              aria-invalid={maxIdleDisksErr['aria-invalid']}
+            />
+            <FormControl.Caption>{t('autoscaling.maxIdleCacheDisksCaption')}</FormControl.Caption>
+            {maxIdleDisksErr.err && (
+              <FormControl.Validation variant="error">
+                <Msg text={maxIdleDisksErr.err} />
               </FormControl.Validation>
             )}
           </FormControl>

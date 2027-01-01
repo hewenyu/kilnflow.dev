@@ -97,6 +97,7 @@ func TestAutoscalingAuthAndCSRF(t *testing.T) {
 		form url.Values
 	}{
 		{autoscalingURL + "/global", url.Values{"enabled": {"true"}}},
+		{autoscalingURL + "/disk-budget", url.Values{"max_idle_cache_disks": {"4"}}},
 		{autoscalingURL + "/providers", url.Values{"name": {"p1"}}},
 		{autoscalingURL + "/providers/1/toggle", url.Values{"enabled": {"false"}}},
 		{autoscalingURL + "/providers/1/test", nil},
@@ -157,6 +158,40 @@ func TestAutoscalingGlobalSwitch(t *testing.T) {
 	if audits := e.audits("autoscaling.global"); len(audits) != 2 || audits[0].Actor != "alice" {
 		t.Errorf("全局开关审计 = %+v", audits)
 	}
+
+	// 全局空闲缓存盘预算设置、0、清空与非法值校验
+	chBudget := e.hub.JobsChanged()
+	flash = wantRedirect(t, "设置全局空闲盘上限", e.post(e.alice, autoscalingURL+"/disk-budget", url.Values{"max_idle_cache_disks": {"5"}}), autoscalingURL)
+	assertHubWoken(t, "设置全局空闲盘上限", chBudget)
+	if got := parseFlash(flash); got.id != msgAutoscalingDiskBudgetUpdated || got.params[argCount] != int64(5) {
+		t.Errorf("设置全局空闲盘上限提示 = %+v", got)
+	}
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if p.GlobalMaxIdleCacheDisks == nil || *p.GlobalMaxIdleCacheDisks != 5 {
+		t.Fatalf("页面未返回 GlobalMaxIdleCacheDisks=5：%+v", p.GlobalMaxIdleCacheDisks)
+	}
+
+	flash = wantRedirect(t, "设置全局空闲盘上限为 0", e.post(e.alice, autoscalingURL+"/disk-budget", url.Values{"max_idle_cache_disks": {"0"}}), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingDiskBudgetUpdated || got.params[argCount] != int64(0) {
+		t.Errorf("设置 0 提示 = %+v", got)
+	}
+
+	flash = wantRedirect(t, "清除全局空闲盘上限", e.post(e.alice, autoscalingURL+"/disk-budget", url.Values{"max_idle_cache_disks": {""}}), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingDiskBudgetCleared {
+		t.Errorf("清除提示 = %+v", got)
+	}
+	p = pageData[autoscalingPage](t, e.get(e.alice, autoscalingURL).Body.String())
+	if p.GlobalMaxIdleCacheDisks != nil {
+		t.Fatalf("清除后 GlobalMaxIdleCacheDisks 应为 nil：%+v", p.GlobalMaxIdleCacheDisks)
+	}
+
+	flash = wantRedirect(t, "非法负预算", e.post(e.alice, autoscalingURL+"/disk-budget", url.Values{"max_idle_cache_disks": {"-2"}}), autoscalingURL)
+	if got := parseFlash(flash); got.id != msgAutoscalingErrDiskBudget {
+		t.Errorf("非法预算提示 = %+v", got)
+	}
+	if audits := e.audits("autoscaling.disk_budget"); len(audits) != 3 {
+		t.Errorf("全局盘预算审计条数 = %d，期望 3", len(audits))
+	}
 }
 
 func TestAutoscalingProviderCRUD(t *testing.T) {
@@ -191,7 +226,8 @@ func TestAutoscalingProviderCRUD(t *testing.T) {
 	ch := e.hub.JobsChanged()
 	flash := wantRedirect(t, "创建云账号", e.post(e.alice, autoscalingURL+"/providers", url.Values{
 		"name": {"gcp-prod"}, "kind": {"gcp"}, "enabled": {"true"}, "max_instances": {"8"},
-		"project_id": {"my-proj"}, "network": {"global/networks/ci"}, "subnetwork": {"regions/us-central1/subnetworks/ci"},
+		"max_idle_cache_disks": {"0"},
+		"project_id":           {"my-proj"}, "network": {"global/networks/ci"}, "subnetwork": {"regions/us-central1/subnetworks/ci"},
 		"cluster_tag": {"prod-ci"}, "credentials_json": {secretCreds},
 	}), autoscalingURL)
 	assertHubWoken(t, "创建云账号", ch)
@@ -205,6 +241,7 @@ func TestAutoscalingProviderCRUD(t *testing.T) {
 	}
 	prov := p.Providers[0]
 	expect(t, "创建后的云账号", prov, prov.Name == "gcp-prod", prov.Kind == "gcp", prov.Enabled, prov.MaxInstances == 8,
+		prov.MaxIdleCacheDisks != nil && *prov.MaxIdleCacheDisks == 0,
 		prov.ProjectID == "my-proj", prov.Network == "global/networks/ci", prov.Subnetwork == "regions/us-central1/subnetworks/ci",
 		prov.ClusterTag == "prod-ci", prov.HasCredentials, prov.CredentialsHint == "sa@proj.iam.gserviceaccount.com (key:first001)")
 

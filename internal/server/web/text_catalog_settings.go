@@ -111,6 +111,9 @@ const (
 	msgUpgradeSetCheckRequested       msgID = "settingsUpgrade.checkRequested"
 	msgAutoscalingGlobalEnabled       msgID = "settingsAutoscaling.globalEnabled"
 	msgAutoscalingGlobalDisabled      msgID = "settingsAutoscaling.globalDisabled"
+	msgAutoscalingDiskBudgetUpdated   msgID = "settingsAutoscaling.diskBudgetUpdated"
+	msgAutoscalingDiskBudgetCleared   msgID = "settingsAutoscaling.diskBudgetCleared"
+	msgAutoscalingErrDiskBudget       msgID = "settingsAutoscaling.errDiskBudget"
 	msgAutoscalingProviderCreated     msgID = "settingsAutoscaling.providerCreated"
 	msgAutoscalingProviderUpdated     msgID = "settingsAutoscaling.providerUpdated"
 	msgAutoscalingProviderEnabled     msgID = "settingsAutoscaling.providerEnabled"
@@ -314,6 +317,9 @@ func settingsMessageSpecs() map[msgID]msgSpec {
 		msgUpgradeSetCheckRequested:       {params: map[string]paramKind{argCount: paramInt, argPoll: paramInt}, flash: true},
 		msgAutoscalingGlobalEnabled:       {flash: true},
 		msgAutoscalingGlobalDisabled:      {flash: true},
+		msgAutoscalingDiskBudgetUpdated:   {params: map[string]paramKind{argCount: paramInt}, flash: true},
+		msgAutoscalingDiskBudgetCleared:   {flash: true},
+		msgAutoscalingErrDiskBudget:       {flash: true},
 		msgAutoscalingProviderCreated:     {params: map[string]paramKind{argName: paramString}, flash: true},
 		msgAutoscalingProviderUpdated:     {params: map[string]paramKind{argName: paramString}, flash: true},
 		msgAutoscalingProviderEnabled:     {params: map[string]paramKind{argName: paramString}, flash: true},

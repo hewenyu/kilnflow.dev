@@ -32,6 +32,8 @@ type cloudProviderJSON struct {
 	AuthMode                  string `json:"auth_mode"`
 	Enabled                   bool   `json:"enabled"`
 	MaxInstances              int32  `json:"max_instances"`
+	MaxIdleCacheDisks         *int32 `json:"max_idle_cache_disks"`
+	IdleCacheDisks            int32  `json:"idle_cache_disks"`
 	ProjectID                 string `json:"project_id"`
 	Network                   string `json:"network"`
 	Subnetwork                string `json:"subnetwork"`
@@ -152,6 +154,7 @@ type cloudInstanceJSON struct {
 	CreatedAt         int64   `json:"created_at"`
 	BootedAt          int64   `json:"booted_at"`
 	TerminatedAt      int64   `json:"terminated_at"`
+	ZoneFallbackNote  string  `json:"zone_fallback_note"`
 	LastError         string  `json:"last_error"`
 }
 
@@ -167,6 +170,7 @@ type cloudCacheDiskJSON struct {
 	ProviderRef          string `json:"provider_ref"`
 	SizeGB               int32  `json:"size_gb"`
 	DiskType             string `json:"disk_type"`
+	ArchKey              string `json:"arch_key"`
 	State                string `json:"state"`
 	AttachedInstanceID   int64  `json:"attached_instance_id"`
 	AttachedInstanceName string `json:"attached_instance_name"`
@@ -175,6 +179,8 @@ type cloudCacheDiskJSON struct {
 	LastUsedAt           int64  `json:"last_used_at"`
 	CreatedAt            int64  `json:"created_at"`
 	DeletedAt            int64  `json:"deleted_at"`
+	DeletionReason       string `json:"deletion_reason"`
+	ErrorKind            string `json:"error_kind"`
 	LastError            string `json:"last_error"`
 }
 
@@ -252,6 +258,8 @@ func toProviderJSON(p *apiv1.CloudProvider) cloudProviderJSON {
 		AuthMode:                  p.AuthMode,
 		Enabled:                   p.Enabled,
 		MaxInstances:              p.MaxInstances,
+		MaxIdleCacheDisks:         p.MaxIdleCacheDisks,
+		IdleCacheDisks:            p.IdleCacheDisks,
 		ProjectID:                 p.ProjectId,
 		Network:                   p.Network,
 		Subnetwork:                p.Subnetwork,
@@ -401,6 +409,7 @@ func toInstanceJSON(i *apiv1.CloudInstance) cloudInstanceJSON {
 		CreatedAt:         i.CreatedAt,
 		BootedAt:          i.BootedAt,
 		TerminatedAt:      i.TerminatedAt,
+		ZoneFallbackNote:  i.ZoneFallbackNote,
 		LastError:         i.LastError,
 	}
 }
@@ -421,6 +430,7 @@ func toCacheDiskJSON(d *apiv1.CloudCacheDisk) cloudCacheDiskJSON {
 		ProviderRef:          d.ProviderRef,
 		SizeGB:               d.SizeGb,
 		DiskType:             d.DiskType,
+		ArchKey:              d.ArchKey,
 		State:                d.State,
 		AttachedInstanceID:   d.AttachedInstanceId,
 		AttachedInstanceName: d.AttachedInstanceName,
@@ -429,6 +439,8 @@ func toCacheDiskJSON(d *apiv1.CloudCacheDisk) cloudCacheDiskJSON {
 		LastUsedAt:           d.LastUsedAt,
 		CreatedAt:            d.CreatedAt,
 		DeletedAt:            d.DeletedAt,
+		DeletionReason:       d.DeletionReason,
+		ErrorKind:            d.ErrorKind,
 		LastError:            d.LastError,
 	}
 }

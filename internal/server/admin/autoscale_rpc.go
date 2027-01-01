@@ -35,6 +35,14 @@ func protoMonthSummary(s CloudMonthSummary) *apiv1.CloudMonthSummary {
 	}
 }
 
+func protoOptionalInt32(p *int) *int32 {
+	if p == nil {
+		return nil
+	}
+	v := clampInt32(*p)
+	return &v
+}
+
 func protoCloudProvider(p CloudProviderDetail) *apiv1.CloudProvider {
 	return &apiv1.CloudProvider{
 		Id:                        p.ID,
@@ -42,6 +50,8 @@ func protoCloudProvider(p CloudProviderDetail) *apiv1.CloudProvider {
 		Kind:                      p.Kind,
 		Enabled:                   p.Enabled,
 		MaxInstances:              clampInt32(p.MaxInstances),
+		MaxIdleCacheDisks:         protoOptionalInt32(p.MaxIdleCacheDisks),
+		IdleCacheDisks:            clampInt32(p.IdleCacheDisks),
 		ProjectId:                 p.ProjectID,
 		Network:                   p.Network,
 		Subnetwork:                p.Subnetwork,
@@ -160,6 +170,7 @@ func protoCloudInstance(i CloudInstanceDetail) *apiv1.CloudInstance {
 		CreatedAt:         i.CreatedAt.Unix(),
 		BootedAt:          unixOrZero(i.BootedAt),
 		TerminatedAt:      unixOrZero(i.TerminatedAt),
+		ZoneFallbackNote:  i.ZoneFallbackNote,
 		LastError:         i.LastError,
 	}
 }
@@ -181,6 +192,7 @@ func protoCloudCacheDisk(d CloudCacheDiskDetail) *apiv1.CloudCacheDisk {
 		ProviderRef:          d.ProviderRef,
 		SizeGb:               clampInt32(d.SizeGB),
 		DiskType:             d.DiskType,
+		ArchKey:              d.ArchKey,
 		State:                string(d.State),
 		AttachedInstanceId:   attachedID,
 		AttachedInstanceName: d.AttachedInstanceName,
@@ -189,6 +201,8 @@ func protoCloudCacheDisk(d CloudCacheDiskDetail) *apiv1.CloudCacheDisk {
 		LastUsedAt:           d.LastUsedAt.Unix(),
 		CreatedAt:            d.CreatedAt.Unix(),
 		DeletedAt:            unixOrZero(d.DeletedAt),
+		DeletionReason:       d.DeletionReason,
+		ErrorKind:            d.ErrorKind,
 		LastError:            d.LastError,
 	}
 }
@@ -207,10 +221,12 @@ func (a *rpcAPI) GetAutoscaleStatus(ctx context.Context, _ *connect.Request[apiv
 		return nil, err
 	}
 	return connect.NewResponse(&apiv1.GetAutoscaleStatusResponse{
-		Configured:     st.Configured,
-		GlobalEnabled:  st.GlobalEnabled,
-		SupportedKinds: st.SupportedKinds,
-		CurrentMonth:   protoMonthSummary(st.CurrentMonth),
+		Configured:              st.Configured,
+		GlobalEnabled:           st.GlobalEnabled,
+		GlobalMaxIdleCacheDisks: protoOptionalInt32(st.GlobalMaxIdleCacheDisks),
+		IdleCacheDisks:          clampInt32(st.IdleCacheDisks),
+		SupportedKinds:          st.SupportedKinds,
+		CurrentMonth:            protoMonthSummary(st.CurrentMonth),
 	}), nil
 }
 
@@ -220,6 +236,16 @@ func (a *rpcAPI) SetAutoscaleGlobal(ctx context.Context, req *connect.Request[ap
 		return nil, err
 	}
 	return connect.NewResponse(&apiv1.SetAutoscaleGlobalResponse{GlobalEnabled: enabled}), nil
+}
+
+func (a *rpcAPI) SetAutoscaleGlobalDiskBudget(ctx context.Context, req *connect.Request[apiv1.SetAutoscaleGlobalDiskBudgetRequest]) (*connect.Response[apiv1.SetAutoscaleGlobalDiskBudgetResponse], error) {
+	budget, err := a.s.SetAutoscaleGlobalDiskBudget(ctx, protoIntPtr(req.Msg.MaxIdleCacheDisks), rpcActor(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&apiv1.SetAutoscaleGlobalDiskBudgetResponse{
+		GlobalMaxIdleCacheDisks: protoOptionalInt32(budget),
+	}), nil
 }
 
 func (a *rpcAPI) ListCloudProviders(ctx context.Context, _ *connect.Request[apiv1.ListCloudProvidersRequest]) (*connect.Response[apiv1.ListCloudProvidersResponse], error) {
@@ -249,6 +275,7 @@ func (a *rpcAPI) CreateCloudProvider(ctx context.Context, req *connect.Request[a
 		Kind:                      m.Kind,
 		Enabled:                   m.Enabled,
 		MaxInstances:              protoIntPtr(m.MaxInstances),
+		MaxIdleCacheDisks:         protoIntPtr(m.MaxIdleCacheDisks),
 		ProjectID:                 m.ProjectId,
 		Network:                   m.Network,
 		Subnetwork:                m.Subnetwork,
@@ -277,6 +304,8 @@ func (a *rpcAPI) UpdateCloudProvider(ctx context.Context, req *connect.Request[a
 		Kind:                      m.Kind,
 		Enabled:                   m.Enabled,
 		MaxInstances:              protoIntPtr(m.MaxInstances),
+		MaxIdleCacheDisks:         protoIntPtr(m.MaxIdleCacheDisks),
+		ClearMaxIdleCacheDisks:    m.ClearMaxIdleCacheDisks,
 		ProjectID:                 m.ProjectId,
 		Network:                   m.Network,
 		Subnetwork:                m.Subnetwork,
@@ -492,7 +521,7 @@ func (a *rpcAPI) TerminateCloudInstance(ctx context.Context, req *connect.Reques
 }
 
 func (a *rpcAPI) ListCloudCacheDisks(ctx context.Context, req *connect.Request[apiv1.ListCloudCacheDisksRequest]) (*connect.Response[apiv1.ListCloudCacheDisksResponse], error) {
-	list, err := a.s.ListCloudCacheDisks(ctx, req.Msg.IncludeTerminal, req.Msg.Template, int(req.Msg.Limit))
+	list, err := a.s.ListCloudCacheDisks(ctx, req.Msg.IncludeTerminal, req.Msg.Provider, req.Msg.Template, int(req.Msg.Limit))
 	if err != nil {
 		return nil, err
 	}

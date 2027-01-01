@@ -152,4 +152,48 @@ describe('弹性云算力 · 云账号标签与表单对话框', () => {
     expect(screen.getByRole('button', { name: 'Hide details' })).toBeInTheDocument()
     expect(chineseLeft(container)).toEqual([])
   })
+
+  it('展示云账号闲置盘/预算水位并支持在编辑表单中配置 max_idle_cache_disks', async () => {
+    const { container } = renderPage(
+      makeAutoscalingPage({
+        Providers: [
+          {
+            ID: 1,
+            Name: 'gcp-overflow',
+            Kind: 'gcp',
+            Enabled: true,
+            MaxInstances: 5,
+            MaxIdleCacheDisks: 0,
+            IdleCacheDisks: 1,
+            ProjectID: 'kiln-ci-prod',
+            Network: 'default',
+            Subnetwork: '',
+            ClusterTag: 'kiln-ov',
+            CredentialsHint: 'sa@prod',
+            HasCredentials: true,
+            LastError: '',
+            LastCheckedAt: null,
+          },
+        ],
+      }),
+      '/settings/autoscaling',
+    )
+    await openAutoscalingTab(/云账号/)
+    expect(screen.getByText('闲置盘 1 / 预算 0')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '编辑 / 轮换密钥' }))
+    const editForm = screen.getByRole('form', { name: '编辑云账号 gcp-overflow' })
+    const budgetInput = within(editForm).getByLabelText(/空闲缓存盘预算/)
+    expect(budgetInput).toHaveValue(0)
+    await userEvent.clear(budgetInput)
+    await userEvent.type(budgetInput, '3')
+    await userEvent.click(within(editForm).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(new URLSearchParams(posts[0]?.body).get('max_idle_cache_disks')).toBe('3')
+    await userEvent.click(within(editForm).getByRole('button', { name: '取消' }))
+
+    await switchLocale('English')
+    expect(screen.getByText('Idle disks 1 / Budget 0')).toBeInTheDocument()
+    expect(chineseLeft(container)).toEqual([])
+  })
 })

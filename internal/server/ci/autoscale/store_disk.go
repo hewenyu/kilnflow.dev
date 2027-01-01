@@ -335,21 +335,75 @@ func (s *Store) ListCacheDisks(ctx context.Context, includeTerminal bool, limit 
 
 // ListCacheDisksByTemplate 按最近使用时间倒序返回指定模板下的缓存数据盘列表；includeTerminal 为 false 时仅返回非终态盘。
 func (s *Store) ListCacheDisksByTemplate(ctx context.Context, templateID int64, includeTerminal bool, limit int) ([]CloudCacheDisk, error) {
+	return s.ListCacheDisksFiltered(ctx, 0, templateID, includeTerminal, limit)
+}
+
+// ListCacheDisksFiltered 按可选云账号与模板筛选，按最近使用时间倒序返回缓存数据盘列表。
+func (s *Store) ListCacheDisksFiltered(ctx context.Context, providerID, templateID int64, includeTerminal bool, limit int) ([]CloudCacheDisk, error) {
 	if limit <= 0 {
 		limit = defaultRecentDiskLimit
 	}
-	q := `SELECT ` + cacheDiskCols + ` FROM cloud_cache_disks WHERE template_id=$1 ORDER BY last_used_at DESC, id DESC LIMIT $2`
+	var (
+		conds []string
+		args  []any
+	)
 	if !includeTerminal {
-		q = `SELECT ` + cacheDiskCols + ` FROM cloud_cache_disks
-			WHERE template_id=$1 AND state IN (` + activeCacheDiskStatesSQL + `)
-			ORDER BY last_used_at DESC, id DESC LIMIT $2`
+		conds = append(conds, `state IN (`+activeCacheDiskStatesSQL+`)`)
 	}
-	rows, err := s.runner().Query(ctx, q, templateID, limit)
+	if providerID > 0 {
+		args = append(args, providerID)
+		conds = append(conds, `provider_id=$`+itoa(len(args)))
+	}
+	if templateID > 0 {
+		args = append(args, templateID)
+		conds = append(conds, `template_id=$`+itoa(len(args)))
+	}
+	args = append(args, limit)
+	q := `SELECT ` + cacheDiskCols + ` FROM cloud_cache_disks`
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, ` AND `)
+	}
+	q += ` ORDER BY last_used_at DESC, id DESC LIMIT $` + itoa(len(args))
+	rows, err := s.runner().Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	return collectCacheDisks(rows)
+}
+
+// CountIdleCacheDisksByProvider 统计各云账号及全局当前处于 idle 状态的缓存数据盘数量。
+func (s *Store) CountIdleCacheDisksByProvider(ctx context.Context) (map[int64]int, int, error) {
+	rows, err := s.runner().Query(ctx, `SELECT provider_id, count(*)::int FROM cloud_cache_disks WHERE state='idle' GROUP BY provider_id`)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	byProv := make(map[int64]int)
+	total := 0
+	for rows.Next() {
+		var provID int64
+		var n int
+		if err := rows.Scan(&provID, &n); err != nil {
+			return nil, 0, err
+		}
+		byProv[provID] = n
+		total += n
+	}
+	return byProv, total, rows.Err()
+}
+
+func itoa(v int) string {
+	switch v {
+	case 1:
+		return "1"
+	case 2:
+		return "2"
+	case 3:
+		return "3"
+	default:
+		return "4"
+	}
 }
 
 // ListNonTerminalCacheDisks 返回所有尚未进入终态的缓存数据盘。

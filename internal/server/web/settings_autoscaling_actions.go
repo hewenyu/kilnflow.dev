@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/admin"
@@ -29,27 +30,30 @@ func (d *Dashboard) postAutoscalingProvider(w http.ResponseWriter, r *http.Reque
 	)
 	if data.id == 0 {
 		res, err = d.admin.CreateCloudProvider(ctx, admin.CreateCloudProviderParams{
-			Name:         data.name,
-			Kind:         data.kind,
-			Enabled:      new(data.enabled),
-			MaxInstances: new(data.maxInst),
-			ProjectID:    data.projectID,
-			Network:      data.network,
-			Subnetwork:   data.subnetwork,
-			ClusterTag:   data.clusterTag,
-			Credentials:  data.creds,
+			Name:              data.name,
+			Kind:              data.kind,
+			Enabled:           new(data.enabled),
+			MaxInstances:      new(data.maxInst),
+			MaxIdleCacheDisks: data.maxIdleCacheDisks,
+			ProjectID:         data.projectID,
+			Network:           data.network,
+			Subnetwork:        data.subnetwork,
+			ClusterTag:        data.clusterTag,
+			Credentials:       data.creds,
 		}, se.Login)
 	} else {
 		res, err = d.admin.UpdateCloudProvider(ctx, data.id, "", admin.UpdateCloudProviderParams{
-			Name:         new(data.name),
-			Kind:         new(data.kind),
-			Enabled:      new(data.enabled),
-			MaxInstances: new(data.maxInst),
-			ProjectID:    new(data.projectID),
-			Network:      new(data.network),
-			Subnetwork:   new(data.subnetwork),
-			ClusterTag:   new(data.clusterTag),
-			Credentials:  data.creds,
+			Name:                   new(data.name),
+			Kind:                   new(data.kind),
+			Enabled:                new(data.enabled),
+			MaxInstances:           new(data.maxInst),
+			MaxIdleCacheDisks:      data.maxIdleCacheDisks,
+			ClearMaxIdleCacheDisks: data.clearMaxIdleDisks,
+			ProjectID:              new(data.projectID),
+			Network:                new(data.network),
+			Subnetwork:             new(data.subnetwork),
+			ClusterTag:             new(data.clusterTag),
+			Credentials:            data.creds,
 		}, se.Login)
 	}
 	if err != nil {
@@ -296,6 +300,29 @@ func (d *Dashboard) postAutoscalingCacheDiskDelete(w http.ResponseWriter, r *htt
 		return
 	}
 	d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingCacheDiskDeleting, strArg(argName, disk.Name)))
+}
+
+func (d *Dashboard) postAutoscalingDiskBudget(w http.ResponseWriter, r *http.Request, se *session) {
+	raw := strings.TrimSpace(lastFormValue(r, "max_idle_cache_disks"))
+	var limit *int
+	if raw != "" && !strings.EqualFold(raw, "default") && !strings.EqualFold(raw, "auto") {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingErrDiskBudget))
+			return
+		}
+		limit = &v
+	}
+	got, err := d.admin.SetAutoscaleGlobalDiskBudget(r.Context(), limit, se.Login)
+	if err != nil {
+		d.flashMsg(w, r, autoscalingURL, d.failureFlash(r, err, msgAutoscalingActionFailed, msgAutoscalingActionFailedRef))
+		return
+	}
+	if got == nil {
+		d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingDiskBudgetCleared))
+		return
+	}
+	d.flashMsg(w, r, autoscalingURL, message(msgAutoscalingDiskBudgetUpdated, intArg(argCount, int64(*got))))
 }
 
 func (d *Dashboard) failAutoscalingForm(r *http.Request, f *formState, field string, err error) {

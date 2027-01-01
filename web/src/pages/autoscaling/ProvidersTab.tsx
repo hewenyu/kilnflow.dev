@@ -7,7 +7,7 @@ import { ConfirmForm, Form, SubmitButton } from '../../components/Form'
 import { Ago } from '../../components/Time'
 import { useT } from '../../i18n/locale'
 import { settingsCss } from '../settings/common'
-import { providerKindLabel } from './format'
+import { formatProviderDiskBudget, providerKindLabel } from './format'
 import { isActiveInstanceState, type ScopedAutoscaling } from './metrics'
 import type { AutoscalingData, CloudProvider } from './schema'
 import css from './autoscaling.module.css'
@@ -132,6 +132,12 @@ export function ProvidersTab({
                         <span className="num">{t('autoscaling.templateCountLabel', { count: tplCnt })}</span>
                         <span className="num">
                           {t('autoscaling.activeCapRatio', { active: instCnt, max: p.MaxInstances })}
+                        </span>
+                        <span className="num">
+                          {t('autoscaling.idleDiskBudgetRatio', {
+                            idle: p.IdleCacheDisks,
+                            budget: formatProviderDiskBudget(p, t),
+                          })}
                         </span>
                         {p.LastCheckedAt && (
                           <span className={settingsCss.muted}>

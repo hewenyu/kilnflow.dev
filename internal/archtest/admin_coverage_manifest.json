@@ -653,11 +653,20 @@
     {
       "id": "autoscale.disks.list",
       "domain": "autoscale",
-      "description": "列出活跃或含终态的持久化缓存数据盘（支持按模板筛选）",
+      "description": "列出活跃或含终态的持久化缓存数据盘（支持按云账号与模板筛选）",
       "web_routes": ["GET /settings/autoscaling"],
       "rpcs": ["ListCloudCacheDisks"],
       "cli": ["cloud disk list"],
-      "cli_help_tokens": ["cloud disk list [--all] [--template NAME]"]
+      "cli_help_tokens": ["cloud disk list [--all] [--provider NAME] [--template NAME]"]
+    },
+    {
+      "id": "autoscale.disks.budget",
+      "domain": "autoscale",
+      "description": "设置或清除跨账号全局空闲缓存盘总量上限",
+      "web_routes": ["POST /settings/autoscaling/disk-budget"],
+      "rpcs": ["SetAutoscaleGlobalDiskBudget"],
+      "cli": ["cloud disk budget"],
+      "cli_help_tokens": ["cloud disk budget [--max-idle N | --clear]"]
     },
     {
       "id": "autoscale.disks.delete",

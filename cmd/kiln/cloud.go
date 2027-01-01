@@ -23,6 +23,7 @@ const cloudUsage = `用法：kiln cloud <子命令> [参数] [--json]
   cloud provider list                       列出全部云账号（脱敏）
   cloud provider get ID|NAME                查看单个云账号详情
   cloud provider create --name NAME --project-id PROJECT [--kind gcp] [--max-instances N]
+                        [--max-idle-cache-disks N|default]
                         [--network NET] [--subnetwork SUBNET] [--cluster-tag TAG]
                         [--vm-service-account EMAIL] [--enabled=true|false]
                         [--auth-mode service_account_key|wif_oidc]
@@ -31,6 +32,7 @@ const cloudUsage = `用法：kiln cloud <子命令> [参数] [--json]
                                             创建云账号（SA 凭据从 stdin 或文件读取；wif_oidc 为无密钥模式）
   cloud provider update ID|NAME [--name NEW] [--project-id P] [--network NET] [--subnetwork SUB]
                         [--cluster-tag TAG] [--vm-service-account EMAIL] [--max-instances N]
+                        [--max-idle-cache-disks N|default]
                         [--enabled=true|false] [--auth-mode service_account_key|wif_oidc]
                         [--wif-audience AUD] [--impersonate-sa SA] [--wif-subject SUB]
                         [--credentials-file PATH|-] [--validate]
@@ -70,8 +72,10 @@ const cloudUsage = `用法：kiln cloud <子命令> [参数] [--json]
 弹性实例、缓存盘与用量
   cloud instance list [--all] [-n 100]      列出活跃弹性实例（--all 查看近期含终态实例）
   cloud instance terminate ID|NAME          手动排空并终止弹性实例
-  cloud disk list [--all] [--template NAME] [-n 100]
+  cloud disk list [--all] [--provider NAME] [--template NAME] [-n 100]
                                             列出活跃缓存数据盘（--all 查看含终态记录）
+  cloud disk budget [--max-idle N | --clear]
+                                            设置或清除跨账号全局空闲缓存盘总量上限
   cloud disk delete NAME                    请求删除闲置缓存数据盘
   cloud usage [--month YYYY-MM]             查看月度用量明细与当月汇总
 `
@@ -246,15 +250,18 @@ func (a *app) cloudStatus(ctx context.Context, args []string) error {
 	m := resp.Msg
 	if a.jsonOutput {
 		return a.writeJSON(map[string]any{
-			"ok":              true,
-			"configured":      m.Configured,
-			"global_enabled":  m.GlobalEnabled,
-			"supported_kinds": nonNilSlice(m.SupportedKinds),
-			"current_month":   toMonthSummaryJSON(m.CurrentMonth),
+			"ok":                          true,
+			"configured":                  m.Configured,
+			"global_enabled":              m.GlobalEnabled,
+			"global_max_idle_cache_disks": m.GlobalMaxIdleCacheDisks,
+			"idle_cache_disks":            m.IdleCacheDisks,
+			"supported_kinds":             nonNilSlice(m.SupportedKinds),
+			"current_month":               toMonthSummaryJSON(m.CurrentMonth),
 		})
 	}
 	fmt.Fprintf(a.stdout, "配置就绪：%s\n", boolText(m.Configured, "是", "否（需配置 KILN_MASTER_KEY）"))
 	fmt.Fprintf(a.stdout, "全局开关：%s\n", boolText(m.GlobalEnabled, "开启", "关闭"))
+	fmt.Fprintf(a.stdout, "空闲缓存盘：%d（全局上限：%s）\n", m.IdleCacheDisks, formatGlobalDiskBudget(m.GlobalMaxIdleCacheDisks))
 	fmt.Fprintf(a.stdout, "支持厂商：%s\n", strings.Join(m.SupportedKinds, ", "))
 	if cm := m.CurrentMonth; cm != nil {
 		fmt.Fprintf(a.stdout, "当月汇总（%s）：活跃实例 %d（启动中 %d），启动 %d，抢占 %d，累计时长 %ds（有效执行 %ds，有效率 %s），估算费用 $%.4f（算力 $%.4f / 授权 $%.4f / 磁盘 $%.4f / IP $%.4f）\n",

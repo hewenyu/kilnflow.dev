@@ -317,4 +317,134 @@ describe('弹性云算力 · 实例与缓存盘、成本与用量', () => {
     expect(screen.getByRole('combobox', { name: '选择统计月份' })).toHaveValue('__all__')
     expect(screen.getByText('还没有月度用量记录。')).toBeInTheDocument()
   })
+
+  it('缓存盘表格展示创建模板、共享池与多账号筛选，并严格区分淘汰/建机失败与真实盘故障，同时中性展示实例换区轨迹', async () => {
+    const { container } = renderPage(
+      makeAutoscalingPage({
+        Instances: [
+          {
+            ID: 301,
+            Name: 'inst-fallback',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-spot-4c',
+            Zone: 'us-central1-b',
+            CacheDiskName: 'disk-ret',
+            State: 'online',
+            Spot: true,
+            TriggerReason: 'overflow',
+            TerminationReason: '',
+            JobsExecuted: 1,
+            CreatedAt: '2026-11-05T04:40:00Z',
+            BootedAt: '2026-11-05T04:41:00Z',
+            ZoneFallbackNote: 'us-central1-a(stockout) -> us-central1-b',
+            LastError: '',
+          },
+        ],
+        CacheDisks: [
+          {
+            ID: 701,
+            Name: 'disk-retired',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-spot-4c',
+            Zone: 'us-central1-a',
+            SizeGB: 80,
+            DiskType: 'pd-balanced',
+            ArchKey: 'linux/amd64',
+            State: 'deleted',
+            AttachedInstanceName: '',
+            BootFailures: 0,
+            CooldownUntil: null,
+            LastUsedAt: '2026-11-05T03:00:00Z',
+            CreatedAt: '2026-11-04T03:00:00Z',
+            DeletedAt: '2026-11-05T03:10:00Z',
+            DeletionReason: 'account_idle_budget',
+            ErrorKind: 'retired',
+            LastError: '',
+          },
+          {
+            ID: 702,
+            Name: 'disk-create-fail',
+            ProviderName: 'gcp-backup',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-arm-4c',
+            Zone: 'us-central1-b',
+            SizeGB: 80,
+            DiskType: 'pd-balanced',
+            ArchKey: 'linux/arm64',
+            State: 'failed',
+            AttachedInstanceName: '',
+            BootFailures: 0,
+            CooldownUntil: null,
+            LastUsedAt: '2026-11-05T02:00:00Z',
+            CreatedAt: '2026-11-05T02:00:00Z',
+            DeletedAt: '2026-11-05T02:01:00Z',
+            DeletionReason: 'create_failed',
+            ErrorKind: 'create_failed',
+            LastError: 'ZONE_RESOURCE_POOL_EXHAUSTED',
+          },
+          {
+            ID: 703,
+            Name: 'disk-real-fault',
+            ProviderName: 'gcp-main',
+            ProviderKind: 'gcp',
+            TemplateName: 'linux-spot-4c',
+            Zone: 'us-central1-c',
+            SizeGB: 80,
+            DiskType: 'pd-balanced',
+            ArchKey: 'linux/amd64',
+            State: 'deleting',
+            AttachedInstanceName: '',
+            BootFailures: 2,
+            CooldownUntil: null,
+            LastUsedAt: '2026-11-05T01:00:00Z',
+            CreatedAt: '2026-11-04T01:00:00Z',
+            DeletedAt: null,
+            DeletionReason: 'toxic_boot_failures',
+            ErrorKind: 'disk_fault',
+            LastError: 'disk attach failed: device busy',
+          },
+        ],
+      }),
+      '/settings/autoscaling',
+    )
+
+    // 仅 disk-real-fault 触发健康告警（retired 与 create_failed 不触发盘红字告警）
+    expect(screen.getByText('1 项待关注')).toBeInTheDocument()
+
+    await openAutoscalingTab(/实例与缓存盘/)
+    expect(screen.getByText('换区：us-central1-a(stockout) -> us-central1-b')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: /持久化缓存盘/ }))
+    expect(screen.getByRole('columnheader', { name: '创建模板' })).toBeInTheDocument()
+
+    const rowOf = (name: string) => {
+      const row = screen.getByText(name).closest('tr')
+      if (!row) throw new Error(`missing row ${name}`)
+      return row
+    }
+    expect(within(rowOf('disk-retired')).getByText(/linux\/amd64/)).toBeInTheDocument()
+    const retiredNote = within(rowOf('disk-retired')).getByText('已淘汰：超出账号空闲盘预算')
+    expect(retiredNote.className).not.toMatch(/\berr\b/)
+
+    const createFailNote = within(rowOf('disk-create-fail')).getByText('建机失败（未建盘）：ZONE_RESOURCE_POOL_EXHAUSTED')
+    expect(createFailNote.className).not.toMatch(/\berr\b/)
+
+    const faultNote = within(rowOf('disk-real-fault')).getByText('disk attach failed: device busy')
+    expect(faultNote.className).toMatch(/err/)
+
+    // 多云账号筛选
+    const provSelect = screen.getByRole('combobox', { name: '按云账号筛选' })
+    await userEvent.selectOptions(provSelect, 'gcp-backup')
+    expect(screen.getByText('disk-create-fail')).toBeInTheDocument()
+    expect(screen.queryByText('disk-retired')).not.toBeInTheDocument()
+    await userEvent.selectOptions(provSelect, '')
+
+    await switchLocale('English')
+    expect(screen.getByRole('columnheader', { name: 'Created by template' })).toBeInTheDocument()
+    expect(screen.getByText('Retired: Account idle disk budget')).toBeInTheDocument()
+    expect(screen.getByText('VM create failed (no disk created): ZONE_RESOURCE_POOL_EXHAUSTED')).toBeInTheDocument()
+    expect(chineseLeft(container)).toEqual([])
+  })
 })
