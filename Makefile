@@ -56,14 +56,16 @@ lint-web: web/node_modules
 
 # 文档治理（scripts/governance/，只依赖 Node 内置模块）：字数预算、决策记录格式、Markdown 相对链接、路径到文档的归属配置。
 # .claude/skills/、.agents/skills/ 是按 skills-lock.json 安装的第三方内容，不查它们内部的链接。
+# 含 .git（含 worktree 文件）且存在 origin/master 时启用 --base 防退化检查；无 .git 的 CI 沙箱自动回退为静态全量校验。
 GOVERNANCE := node scripts/governance
+GOVERNANCE_BASE_ARGS = $(shell if [ -e .git ] && git rev-parse --verify --quiet origin/master >/dev/null 2>&1 && git merge-base origin/master HEAD >/dev/null 2>&1; then printf '%s' '--base origin/master'; fi)
 lint-docs:
-	$(GOVERNANCE)/verify-doc-budgets.mjs
+	$(GOVERNANCE)/verify-doc-budgets.mjs $(GOVERNANCE_BASE_ARGS)
 	$(GOVERNANCE)/verify-agent-notes.mjs --warn-words 1200
 	$(GOVERNANCE)/verify-md-links.mjs --exclude '.claude/skills/**' --exclude '.agents/skills/**'
-	$(GOVERNANCE)/verify-governance-tree.mjs --append-only migrations --exclude '.claude/skills/**' --exclude '.agents/skills/**'
+	$(GOVERNANCE)/verify-governance-tree.mjs --append-only migrations --exclude '.claude/skills/**' --exclude '.agents/skills/**' $(GOVERNANCE_BASE_ARGS)
 	$(GOVERNANCE)/docs-context.mjs --check
-	$(GOVERNANCE)/ratchet-baseline.mjs
+	$(GOVERNANCE)/ratchet-baseline.mjs $(GOVERNANCE_BASE_ARGS)
 	$(GOVERNANCE)/sync-governance.mjs --check \
 		--source .claude/skills/sustainable-engineering/scripts \
 		--source .claude/skills/doc-stewardship/scripts \
