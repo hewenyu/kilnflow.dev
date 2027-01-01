@@ -257,6 +257,7 @@ func (d *Dashboard) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+runnerUpgradeURL+"/check", d.web(true, d.postRunnerUpgradeCheck))
 	mux.HandleFunc("GET "+autoscalingURL, d.page(d.web(true, d.pageAutoscaling)))
 	mux.HandleFunc("POST "+autoscalingURL+"/global", d.web(true, d.postAutoscalingGlobal))
+	mux.HandleFunc("POST "+autoscalingURL+"/disk-budget", d.web(true, d.postAutoscalingDiskBudget))
 	mux.HandleFunc("POST "+autoscalingURL+"/providers", d.web(true, d.postAutoscalingProvider))
 	mux.HandleFunc("POST "+autoscalingURL+"/providers/{id}/toggle", d.web(true, d.postAutoscalingProviderToggle))
 	mux.HandleFunc("POST "+autoscalingURL+"/providers/{id}/test", d.web(true, d.postAutoscalingProviderTest))

@@ -12,6 +12,7 @@ import table from '../settings_people.module.css'
 import {
   cacheDiskStateText,
   cacheDiskStateVariant,
+  diskDeletionReasonText,
   elasticStateVariant,
   formatCacheDiskSpec,
   isFutureTimestamp,
@@ -40,16 +41,19 @@ export function RuntimeTab({
   const [instanceStateFilter, setInstanceStateFilter] = useState('')
   const [instanceTemplateFilter, setInstanceTemplateFilter] = useState('')
   const [diskStateFilter, setDiskStateFilter] = useState('')
+  const [diskProviderFilter, setDiskProviderFilter] = useState('')
   const [diskTemplateFilter, setDiskTemplateFilter] = useState('')
 
   const instanceStates = [...new Set(scoped.instances.map((i) => i.State).filter(Boolean))].sort()
   const instanceTemplates = [...new Set(scoped.instances.map((i) => i.TemplateName).filter(Boolean))].sort()
   const diskStates = [...new Set(scoped.cacheDisks.map((d) => d.State).filter(Boolean))].sort()
+  const diskProviders = [...new Set(scoped.cacheDisks.map((d) => d.ProviderName).filter(Boolean))].sort()
   const diskTemplates = [...new Set(scoped.cacheDisks.map((d) => d.TemplateName).filter(Boolean))].sort()
 
   const effectiveInstState = instanceStates.includes(instanceStateFilter) ? instanceStateFilter : ''
   const effectiveInstTemplate = instanceTemplates.includes(instanceTemplateFilter) ? instanceTemplateFilter : ''
   const effectiveDiskState = diskStates.includes(diskStateFilter) ? diskStateFilter : ''
+  const effectiveDiskProvider = diskProviders.includes(diskProviderFilter) ? diskProviderFilter : ''
   const effectiveDiskTemplate = diskTemplates.includes(diskTemplateFilter) ? diskTemplateFilter : ''
 
   const filteredInstances = scoped.instances.filter((inst) => {
@@ -60,6 +64,7 @@ export function RuntimeTab({
 
   const filteredDisks = scoped.cacheDisks.filter((disk) => {
     if (effectiveDiskState && disk.State !== effectiveDiskState) return false
+    if (effectiveDiskProvider && disk.ProviderName !== effectiveDiskProvider) return false
     if (effectiveDiskTemplate && disk.TemplateName !== effectiveDiskTemplate) return false
     return true
   })
@@ -134,6 +139,21 @@ export function RuntimeTab({
                 </Select.Option>
               ))}
             </Select>
+            {diskProviders.length > 1 && (
+              <Select
+                size="small"
+                value={effectiveDiskProvider}
+                onChange={(e) => setDiskProviderFilter(e.target.value)}
+                aria-label={t('autoscaling.filterProvider')}
+              >
+                <Select.Option value="">{t('autoscaling.filterAllProviders')}</Select.Option>
+                {diskProviders.map((prov) => (
+                  <Select.Option key={prov} value={prov}>
+                    {prov}
+                  </Select.Option>
+                ))}
+              </Select>
+            )}
             <Select
               size="small"
               value={effectiveDiskTemplate}
@@ -179,6 +199,11 @@ export function RuntimeTab({
                         <div className={css.cellStack}>
                           <span className={table.mono}>{inst.Name}</span>
                           <span className={`${settingsCss.muted} mono`}>{inst.Zone || '—'}</span>
+                          {inst.ZoneFallbackNote && (
+                            <span className={`${settingsCss.muted} mono`}>
+                              {t('autoscaling.zoneFallbackNote', { note: inst.ZoneFallbackNote })}
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td data-label={t('autoscaling.colTemplate')}>
@@ -247,7 +272,7 @@ export function RuntimeTab({
                 <thead>
                   <tr>
                     <th scope="col">{t('autoscaling.colCacheDisk')}</th>
-                    <th scope="col">{t('autoscaling.colTemplate')}</th>
+                    <th scope="col">{t('autoscaling.colCreatedByTemplate')}</th>
                     <th scope="col">{t('autoscaling.colState')}</th>
                     <th scope="col">{t('autoscaling.colAttachedInstance')}</th>
                     <th scope="col">{t('autoscaling.colFailuresUsage')}</th>
@@ -260,17 +285,19 @@ export function RuntimeTab({
                   {filteredDisks.map((disk) => {
                     const inCooldown = isFutureTimestamp(disk.CooldownUntil, now)
                     const diskSpec = formatCacheDiskSpec(disk.SizeGB, disk.DiskType, t)
+                    const poolSummary = [disk.Zone, disk.ArchKey, diskSpec].filter(Boolean).join(' · ')
+                    const showFault =
+                      disk.ErrorKind === 'disk_fault' ||
+                      (disk.ErrorKind === '' && Boolean(disk.LastError))
                     return (
                       <tr key={disk.ID}>
                         <td data-label={t('autoscaling.colCacheDisk')}>
                           <div className={css.cellStack}>
                             <span className={table.mono}>{disk.Name}</span>
-                            <span className={`${settingsCss.muted} mono`}>
-                              {disk.Zone ? `${disk.Zone} · ${diskSpec}` : diskSpec}
-                            </span>
+                            <span className={`${settingsCss.muted} mono`}>{poolSummary}</span>
                           </div>
                         </td>
-                        <td data-label={t('autoscaling.colTemplate')}>
+                        <td data-label={t('autoscaling.colCreatedByTemplate')}>
                           <div className={css.cellStack}>
                             <span>{disk.TemplateName || '—'}</span>
                             {disk.ProviderName && (
@@ -290,7 +317,25 @@ export function RuntimeTab({
                                 {t('autoscaling.cooldownUntil', { until: clock(disk.CooldownUntil, locale) })}
                               </span>
                             )}
-                            {disk.LastError && <span className={table.err}>{disk.LastError}</span>}
+                            {disk.ErrorKind === 'retired' && (
+                              <span className={settingsCss.muted}>
+                                {t('autoscaling.diskRetiredReason', {
+                                  reason: diskDeletionReasonText(disk.DeletionReason, t),
+                                })}
+                              </span>
+                            )}
+                            {disk.ErrorKind === 'create_failed' && (
+                              <span className={css.inlineWarn}>
+                                {disk.LastError
+                                  ? t('autoscaling.diskCreateFailedDetail', { detail: disk.LastError })
+                                  : t('autoscaling.diskCreateFailed')}
+                              </span>
+                            )}
+                            {showFault && (
+                              <span className={table.err}>
+                                {disk.LastError || diskDeletionReasonText(disk.DeletionReason, t)}
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td data-label={t('autoscaling.colAttachedInstance')} className={table.mono}>

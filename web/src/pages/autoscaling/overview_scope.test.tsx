@@ -227,4 +227,34 @@ describe('弹性云算力 · 概览、多云范围与状态持久化', () => {
     await waitFor(() => expect(posts).toHaveLength(1))
     expect(posts[0]?.url).toBe('/settings/autoscaling/instances/105/terminate')
   })
+
+  it('支持在全局控制区设置与清除跨账号空闲缓存盘上限，且中英文切换无残留中文', async () => {
+    const { container } = renderPage(
+      makeAutoscalingPage({
+        GlobalMaxIdleCacheDisks: 4,
+        IdleCacheDisks: 2,
+      }),
+      '/settings/autoscaling',
+    )
+    expect(screen.getByText('当前闲置 2 / 全局上限 4')).toBeInTheDocument()
+
+    const budgetForm = screen.getByRole('form', { name: '设置全局空闲缓存盘总量上限' })
+    const input = within(budgetForm).getByRole('spinbutton', { name: '全局空闲缓存盘上限' })
+    expect(input).toHaveValue(4)
+    await userEvent.clear(input)
+    await userEvent.type(input, '6')
+    await userEvent.click(within(budgetForm).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]?.url).toBe('/settings/autoscaling/disk-budget')
+    expect(new URLSearchParams(posts[0]?.body).get('max_idle_cache_disks')).toBe('6')
+
+    await userEvent.click(screen.getByRole('button', { name: '清除上限' }))
+    await waitFor(() => expect(posts).toHaveLength(2))
+    expect(posts[1]?.url).toBe('/settings/autoscaling/disk-budget')
+    expect(new URLSearchParams(posts[1]?.body).get('max_idle_cache_disks')).toBe('')
+
+    await switchLocale('English')
+    expect(screen.getByText('Idle 2 / Global cap 4')).toBeInTheDocument()
+    expect(chineseLeft(container)).toEqual([])
+  })
 })

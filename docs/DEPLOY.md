@@ -320,13 +320,15 @@ Kiln 支持按需拉起云端临时 Runner（多云抽象，当前云驱动为 `
 
 ```bash
 # 1. 创建云账号（凭据从标准输入读，严禁写入命令行参数）并执行只读分项连通性诊断
+#    --max-idle-cache-disks 省略或传 default 跟随 --max-instances，传 0 不保留空闲盘（适合突发溢出账号），传正整数设显式上限
+#    若多个云账号指向同一个 GCP 项目，务必配置互不相同的 --cluster-tag 隔离孤儿对账范围
 kiln cloud provider create --name gcp-prod --project-id my-gcp-proj \
   --network global/networks/ci-vpc --subnetwork regions/us-central1/subnetworks/ci-sub \
-  --cluster-tag prod-ci --max-instances 8 < /private/path/kiln-sa.json
+  --cluster-tag prod-ci --max-instances 8 --max-idle-cache-disks 6 < /private/path/kiln-sa.json
 kiln cloud provider test gcp-prod --json  # 分项校验身份、projects.get、ListInstances、网络/子网与可选 testIamPermissions
 
 # 2. 更新非敏感字段（不传 --credentials-file 时保留原加密凭据）或单独轮换凭据；--validate 先探后写失败保旧
-kiln cloud provider update gcp-prod --max-instances 12 --cluster-tag prod-ci-v2 --validate
+kiln cloud provider update gcp-prod --max-instances 12 --max-idle-cache-disks default --cluster-tag prod-ci-v2 --validate
 kiln cloud provider rotate-credentials gcp-prod < /private/path/kiln-sa-new.json
 
 # 2b. 组织禁密时改用自托管 OIDC + GCP WIF 无密钥认证（无需新增 VPS 环境变量，要求 KILN_PUBLIC_URL 为 https://）
@@ -351,10 +353,11 @@ kiln cloud template update linux-spot-4c --cache-disk-size-gb 100 --cache-disk-t
 kiln cloud template set-mode linux-spot-4c auto
 kiln cloud enable && kiln cloud status --json
 
-# 4. 查看活跃/近期实例、管理缓存数据盘（闲置超 KILN_RETENTION 默认 12h 自动销毁）、查看拆项用量/有效率与清理
+# 4. 查看活跃/近期实例（含换区轨迹）、管理缓存数据盘与全局空闲盘上限、查看拆项用量/有效率与清理
 kiln cloud instance list --all
 kiln cloud instance terminate kiln-gcp-01
-kiln cloud disk list --template linux-spot-4c   # 加 --all 包含已删除/失败历史记录
+kiln cloud disk list --provider gcp-prod --template linux-spot-4c   # 加 --all 查看已淘汰/失败历史（区分正常淘汰、建机失败与真实盘故障）
+kiln cloud disk budget --max-idle 6             # 可选跨账号全局空闲缓存盘总量上限（--clear 清除上限，0 不保留空闲盘）
 kiln cloud disk delete kiln-cache-linux-spot-4c-a1b2c3d4  # 接受 idle 盘且对 deleting 幂等；挂载中需先 terminate 实例
 kiln cloud usage --month 2026-12 --json         # 含算力/授权/磁盘/IP 拆项成本与有效执行率
 kiln cloud template delete linux-spot-4c && kiln cloud provider delete gcp-prod  # 存在未释放缓存盘时会拒绝，需先清理

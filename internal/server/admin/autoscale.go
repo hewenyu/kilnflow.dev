@@ -49,6 +49,10 @@ const (
 	defaultCloudCacheDiskLimit = 100
 	maxCloudCacheDiskLimit     = 500
 	pgErrUniqueViolation       = "23505"
+
+	CacheDiskErrorRetired      = "retired"
+	CacheDiskErrorCreateFailed = "create_failed"
+	CacheDiskErrorDiskFault    = "disk_fault"
 )
 
 // CloudDuplicateNameError 表示云账号或模板名称与已有记录冲突。
@@ -61,12 +65,14 @@ func (e *CloudDuplicateNameError) Error() string {
 	return fmt.Sprintf("%s名称 %s 已存在", e.Resource, e.Name)
 }
 
-// AutoscaleStatus 描述弹性算力的全局开关状态与当月摘要。
+// AutoscaleStatus 描述弹性算力的全局开关状态、全局空闲盘预算与当月摘要。
 type AutoscaleStatus struct {
-	Configured     bool
-	GlobalEnabled  bool
-	SupportedKinds []string
-	CurrentMonth   CloudMonthSummary
+	Configured              bool
+	GlobalEnabled           bool
+	GlobalMaxIdleCacheDisks *int
+	IdleCacheDisks          int
+	SupportedKinds          []string
+	CurrentMonth            CloudMonthSummary
 }
 
 // AutoscaleOverview 汇总弹性算力管理页所需的完整只读快照。
@@ -188,6 +194,14 @@ func (s *Service) AutoscaleOverview(ctx context.Context) (*AutoscaleOverview, er
 	if out.GlobalEnabled, err = s.autoscale.GlobalEnabled(ctx); err != nil {
 		return nil, err
 	}
+	if out.GlobalMaxIdleCacheDisks, err = s.autoscale.GlobalMaxIdleCacheDisks(ctx); err != nil {
+		return nil, err
+	}
+	idleByProv, totalIdle, err := s.autoscale.CountIdleCacheDisksByProvider(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out.IdleCacheDisks = totalIdle
 	providers, err := s.autoscale.ListProviders(ctx)
 	if err != nil {
 		return nil, err
@@ -195,7 +209,9 @@ func (s *Service) AutoscaleOverview(ctx context.Context) (*AutoscaleOverview, er
 	provByID := make(map[int64]autoscale.CloudProvider, len(providers))
 	for _, p := range providers {
 		provByID[p.ID] = p
-		out.Providers = append(out.Providers, toCloudProviderDetail(p))
+		detail := toCloudProviderDetail(p)
+		detail.IdleCacheDisks = idleByProv[p.ID]
+		out.Providers = append(out.Providers, detail)
 	}
 	templates, err := s.autoscale.ListTemplates(ctx)
 	if err != nil {
@@ -247,6 +263,12 @@ func (s *Service) AutoscaleStatus(ctx context.Context) (*AutoscaleStatus, error)
 	if st.GlobalEnabled, err = s.autoscale.GlobalEnabled(ctx); err != nil {
 		return nil, err
 	}
+	if st.GlobalMaxIdleCacheDisks, err = s.autoscale.GlobalMaxIdleCacheDisks(ctx); err != nil {
+		return nil, err
+	}
+	if _, st.IdleCacheDisks, err = s.autoscale.CountIdleCacheDisksByProvider(ctx); err != nil {
+		return nil, err
+	}
 	active, err := s.autoscale.ListActiveInstances(ctx)
 	if err != nil {
 		return nil, err
@@ -274,4 +296,32 @@ func (s *Service) SetAutoscaleGlobalEnabled(ctx context.Context, enabled bool, a
 	}
 	s.kickAll()
 	return enabled, nil
+}
+
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// SetAutoscaleGlobalDiskBudget 设置或清除跨账号全局空闲缓存盘总量上限并唤醒控制器。
+func (s *Service) SetAutoscaleGlobalDiskBudget(ctx context.Context, limit *int, actor string) (*int, error) {
+	if err := s.requireAutoscale(); err != nil {
+		return nil, err
+	}
+	if limit != nil && *limit < 0 {
+		return nil, invalid(errors.New("max_idle_cache_disks 必须是不少于 0 的整数"))
+	}
+	if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
+		if err := s.autoscale.WithTx(tx).SetGlobalMaxIdleCacheDisks(ctx, limit); err != nil {
+			return err
+		}
+		return store.Audit(ctx, tx, actor, "autoscaling.disk_budget", map[string]any{"max_idle_cache_disks": limit})
+	}); err != nil {
+		return nil, err
+	}
+	s.kickAll()
+	return cloneIntPtr(limit), nil
 }

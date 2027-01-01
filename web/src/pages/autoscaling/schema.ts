@@ -8,6 +8,8 @@ export const providerViewSchema = z.object({
   AuthMode: z.string().optional(),
   Enabled: z.boolean(),
   MaxInstances: z.number(),
+  MaxIdleCacheDisks: z.number().nullable().optional().default(null),
+  IdleCacheDisks: z.number().optional().default(0),
   ProjectID: z.string(),
   Network: z.string(),
   Subnetwork: z.string(),
@@ -76,6 +78,7 @@ export const instanceViewSchema = z.object({
   JobsExecuted: z.number(),
   CreatedAt: z.string(),
   BootedAt: z.string().nullable().optional(),
+  ZoneFallbackNote: z.string().optional().default(''),
   LastError: z.string(),
 })
 export type CloudInstance = z.infer<typeof instanceViewSchema>
@@ -89,6 +92,7 @@ export const cacheDiskViewSchema = z.object({
   Zone: z.string(),
   SizeGB: z.number(),
   DiskType: z.string(),
+  ArchKey: z.string().optional().default(''),
   State: z.string(),
   AttachedInstanceName: z.string(),
   BootFailures: z.number(),
@@ -96,6 +100,8 @@ export const cacheDiskViewSchema = z.object({
   LastUsedAt: z.string(),
   CreatedAt: z.string(),
   DeletedAt: z.string().nullable().optional(),
+  DeletionReason: z.string().optional().default(''),
+  ErrorKind: z.string().optional().default(''),
   LastError: z.string(),
 })
 export type CloudCacheDisk = z.infer<typeof cacheDiskViewSchema>
@@ -140,6 +146,8 @@ export const autoscalingSchema = z.object({
   Section: z.string().optional().default('autoscaling'),
   Configured: z.boolean(),
   GlobalEnabled: z.boolean(),
+  GlobalMaxIdleCacheDisks: z.number().nullable().optional().default(null),
+  IdleCacheDisks: z.number().optional().default(0),
   SupportedKinds: list(z.string()),
   Providers: list(providerViewSchema),
   Templates: list(templateViewSchema),
@@ -201,7 +209,15 @@ const templateHeuristicKeys = [
   'image',
 ] as const
 
-const providerHeuristicKeys = ['project_id', 'kind', 'cluster_tag', 'credentials_json', 'network', 'subnetwork'] as const
+const providerHeuristicKeys = [
+  'project_id',
+  'kind',
+  'cluster_tag',
+  'credentials_json',
+  'network',
+  'subnetwork',
+  'max_idle_cache_disks',
+] as const
 
 export function detectFailedForm(form: FormState): FailedTarget | null {
   if (!form?.Failed) return null

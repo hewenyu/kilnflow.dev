@@ -329,6 +329,30 @@ func (f *fakeAdmin) GetAutoscaleStatus(_ context.Context, r *connect.Request[api
 	return handle[apiv1.GetAutoscaleStatusResponse](f, "GetAutoscaleStatus", r)
 }
 
+func (f *fakeAdmin) SetAutoscaleGlobalDiskBudget(_ context.Context, r *connect.Request[apiv1.SetAutoscaleGlobalDiskBudgetRequest]) (*connect.Response[apiv1.SetAutoscaleGlobalDiskBudgetResponse], error) {
+	return handle[apiv1.SetAutoscaleGlobalDiskBudgetResponse](f, "SetAutoscaleGlobalDiskBudget", r)
+}
+
+func (f *fakeAdmin) ListCloudProviders(_ context.Context, r *connect.Request[apiv1.ListCloudProvidersRequest]) (*connect.Response[apiv1.ListCloudProvidersResponse], error) {
+	return handle[apiv1.ListCloudProvidersResponse](f, "ListCloudProviders", r)
+}
+
+func (f *fakeAdmin) CreateCloudProvider(_ context.Context, r *connect.Request[apiv1.CreateCloudProviderRequest]) (*connect.Response[apiv1.CreateCloudProviderResponse], error) {
+	return handle[apiv1.CreateCloudProviderResponse](f, "CreateCloudProvider", r)
+}
+
+func (f *fakeAdmin) UpdateCloudProvider(_ context.Context, r *connect.Request[apiv1.UpdateCloudProviderRequest]) (*connect.Response[apiv1.UpdateCloudProviderResponse], error) {
+	return handle[apiv1.UpdateCloudProviderResponse](f, "UpdateCloudProvider", r)
+}
+
+func (f *fakeAdmin) ListCloudCacheDisks(_ context.Context, r *connect.Request[apiv1.ListCloudCacheDisksRequest]) (*connect.Response[apiv1.ListCloudCacheDisksResponse], error) {
+	return handle[apiv1.ListCloudCacheDisksResponse](f, "ListCloudCacheDisks", r)
+}
+
+func (f *fakeAdmin) ListCloudInstances(_ context.Context, r *connect.Request[apiv1.ListCloudInstancesRequest]) (*connect.Response[apiv1.ListCloudInstancesResponse], error) {
+	return handle[apiv1.ListCloudInstancesResponse](f, "ListCloudInstances", r)
+}
+
 // serveAdmin 启动假 Server，返回它的地址。
 func serveAdmin(t *testing.T, f *fakeAdmin) string {
 	t.Helper()

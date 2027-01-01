@@ -13,23 +13,25 @@ import (
 )
 
 type providerFormData struct {
-	id         int64
-	name       string
-	kind       string
-	enabled    bool
-	maxInst    int
-	projectID  string
-	network    string
-	subnetwork string
-	clusterTag string
-	creds      []byte
+	id                int64
+	name              string
+	kind              string
+	enabled           bool
+	maxInst           int
+	maxIdleCacheDisks *int
+	clearMaxIdleDisks bool
+	projectID         string
+	network           string
+	subnetwork        string
+	clusterTag        string
+	creds             []byte
 }
 
 func readProviderForm(r *http.Request) (*formState, providerFormData) {
 	f := newForm()
 	f.Values["form_kind"] = "provider"
 	var data providerFormData
-	for _, k := range []string{"id", "name", "kind", "enabled", "max_instances", "project_id", "network", "subnetwork", "cluster_tag"} {
+	for _, k := range []string{"id", "name", "kind", "enabled", "max_instances", "max_idle_cache_disks", "project_id", "network", "subnetwork", "cluster_tag"} {
 		f.Values[k] = strings.TrimSpace(lastFormValue(r, k))
 	}
 	if rawID := f.Values["id"]; rawID != "" {
@@ -51,6 +53,7 @@ func readProviderForm(r *http.Request) (*formState, providerFormData) {
 	}
 	data.enabled = parseBoolDefault(f.Values["enabled"], true)
 	data.maxInst = parseIntField(f, "max_instances", admin.DefaultProviderMaxInstances, 0)
+	data.maxIdleCacheDisks, data.clearMaxIdleDisks = parseOptionalNonNegIntField(f, "max_idle_cache_disks")
 	data.projectID = f.Values["project_id"]
 	data.network = f.Values["network"]
 	data.subnetwork = f.Values["subnetwork"]
@@ -233,6 +236,19 @@ func parseBoolDefault(raw string, def bool) bool {
 	default:
 		return def
 	}
+}
+
+func parseOptionalNonNegIntField(f *formState, key string) (*int, bool) {
+	raw := f.Values[key]
+	if raw == "" || strings.EqualFold(raw, "default") || strings.EqualFold(raw, "auto") {
+		return nil, true
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		f.failText(key, message(msgAutoscalingErrIntMin, strArg(argName, key), intArg(argMin, 0)))
+		return nil, false
+	}
+	return &v, false
 }
 
 func parseIntField(f *formState, key string, def, minVal int) int {

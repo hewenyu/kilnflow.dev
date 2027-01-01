@@ -440,12 +440,167 @@ func TestRPC_AutoscaleNilStore(t *testing.T) {
 
 func assertManualDeletedDisk(t *testing.T, e *testEnv, disk *apiv1.CloudCacheDisk) {
 	t.Helper()
-	if disk.State != string(autoscale.CacheDiskDeleting) || disk.LastError != "" {
+	if disk.State != string(autoscale.CacheDiskDeleting) || disk.LastError != "" ||
+		disk.DeletionReason != autoscale.DiskDeletionManual || disk.ErrorKind != CacheDiskErrorRetired {
 		t.Fatalf("DeleteCloudCacheDisk 返回异常：%v", disk)
 	}
 	got, err := e.autoscale.GetCacheDisk(e.ctx, disk.Id)
 	e.must(err)
 	if got.DeletionReason != autoscale.DiskDeletionManual || got.LastError != "" {
 		t.Fatalf("手动删除应写入 deletion_reason=%q 且不污染 last_error：%+v", autoscale.DiskDeletionManual, got)
+	}
+}
+
+func TestRPC_AutoscaleDiskBudgetsAndErrorClassification(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	cl := e.rpcClient(testAdminToken)
+	ctx := e.ctx
+
+	creds := []byte(`{"client_email":"sa@proj.iam.gserviceaccount.com","private_key":"k"}`)
+	provA, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-a", Kind: "gcp", ProjectId: "proj-a", MaxInstances: new(int32(4)),
+		MaxIdleCacheDisks: new(int32(2)), CredentialsJson: creds,
+	}))
+	e.must(err)
+	if provA.Msg.Provider.MaxIdleCacheDisks == nil || *provA.Msg.Provider.MaxIdleCacheDisks != 2 {
+		t.Fatalf("CreateCloudProvider max_idle_cache_disks 异常：%v", provA.Msg.Provider)
+	}
+
+	provB, err := cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-b", Kind: "gcp", ProjectId: "proj-b", MaxInstances: new(int32(3)),
+		MaxIdleCacheDisks: new(int32(0)), CredentialsJson: creds,
+	}))
+	e.must(err)
+	if provB.Msg.Provider.MaxIdleCacheDisks == nil || *provB.Msg.Provider.MaxIdleCacheDisks != 0 {
+		t.Fatalf("0 预算云账号创建异常：%v", provB.Msg.Provider)
+	}
+
+	_, err = cl.CreateCloudProvider(ctx, req(&apiv1.CreateCloudProviderRequest{
+		Name: "gcp-neg", Kind: "gcp", ProjectId: "proj-neg", MaxIdleCacheDisks: new(int32(-1)), CredentialsJson: creds,
+	}))
+	wantCode(t, "负账号空闲盘预算应拒绝", err, connect.CodeInvalidArgument)
+
+	// Update: 冲突参数拒绝、修改为 5、清除回 nil
+	_, err = cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		TargetName: "gcp-a", MaxIdleCacheDisks: new(int32(3)), ClearMaxIdleCacheDisks: true,
+	}))
+	wantCode(t, "同时设置和清除 max_idle_cache_disks 应拒绝", err, connect.CodeInvalidArgument)
+
+	updA, err := cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		TargetName: "gcp-a", MaxIdleCacheDisks: new(int32(5)),
+	}))
+	e.must(err)
+	if updA.Msg.Provider.MaxIdleCacheDisks == nil || *updA.Msg.Provider.MaxIdleCacheDisks != 5 {
+		t.Fatalf("更新 max_idle_cache_disks=5 异常：%v", updA.Msg.Provider)
+	}
+	clearedA, err := cl.UpdateCloudProvider(ctx, req(&apiv1.UpdateCloudProviderRequest{
+		TargetName: "gcp-a", ClearMaxIdleCacheDisks: true,
+	}))
+	e.must(err)
+	if clearedA.Msg.Provider.MaxIdleCacheDisks != nil {
+		t.Fatalf("清除 max_idle_cache_disks 后应为 nil：%v", clearedA.Msg.Provider)
+	}
+
+	// 全局空闲盘预算 RPC：设 4 -> 设 0 -> 拒 -1 -> 清空
+	ch := e.hub.JobsChanged()
+	set4, err := cl.SetAutoscaleGlobalDiskBudget(ctx, req(&apiv1.SetAutoscaleGlobalDiskBudgetRequest{MaxIdleCacheDisks: new(int32(4))}))
+	e.must(err)
+	if set4.Msg.GlobalMaxIdleCacheDisks == nil || *set4.Msg.GlobalMaxIdleCacheDisks != 4 {
+		t.Fatalf("SetAutoscaleGlobalDiskBudget(4) = %v", set4.Msg)
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("SetAutoscaleGlobalDiskBudget 未唤醒 hub")
+	}
+	set0, err := cl.SetAutoscaleGlobalDiskBudget(ctx, req(&apiv1.SetAutoscaleGlobalDiskBudgetRequest{MaxIdleCacheDisks: new(int32(0))}))
+	e.must(err)
+	if set0.Msg.GlobalMaxIdleCacheDisks == nil || *set0.Msg.GlobalMaxIdleCacheDisks != 0 {
+		t.Fatalf("SetAutoscaleGlobalDiskBudget(0) = %v", set0.Msg)
+	}
+	_, err = cl.SetAutoscaleGlobalDiskBudget(ctx, req(&apiv1.SetAutoscaleGlobalDiskBudgetRequest{MaxIdleCacheDisks: new(int32(-1))}))
+	wantCode(t, "负全局预算应拒绝", err, connect.CodeInvalidArgument)
+
+	tplA, err := cl.CreateCloudTemplate(ctx, req(&apiv1.CreateCloudTemplateRequest{
+		ProviderId: provA.Msg.Provider.Id, Name: "tpl-amd64", Platforms: []string{"linux/amd64"}, Executors: []string{"host"},
+		Cpu: 4, MemoryBytes: 8 << 30, MachineType: "e2-standard-4", Image: "img", Zones: []string{"us-central1-a"},
+		CacheDiskEnabled: true, CacheDiskSizeGb: new(int32(60)),
+	}))
+	e.must(err)
+	tplB, err := cl.CreateCloudTemplate(ctx, req(&apiv1.CreateCloudTemplateRequest{
+		ProviderId: provB.Msg.Provider.Id, Name: "tpl-arm64", Platforms: []string{"linux/arm64"}, Executors: []string{"host"},
+		Cpu: 4, MemoryBytes: 8 << 30, MachineType: "t2a-standard-4", Image: "img", Zones: []string{"us-central1-a"},
+		CacheDiskEnabled: true, CacheDiskSizeGb: new(int32(60)),
+	}))
+	e.must(err)
+
+	// 构造不同故障分类的缓存盘与带换区轨迹的实例
+	e.exec(`INSERT INTO cloud_instances (provider_id, template_id, name, zone, state, spot, zone_fallback_note)
+		VALUES ($1, $2, 'inst-fallback', 'us-central1-b', 'online', true, 'us-central1-a(stockout) -> us-central1-b')`,
+		provA.Msg.Provider.Id, tplA.Msg.Template.Id)
+	e.exec(`INSERT INTO cloud_cache_disks (provider_id, template_id, name, zone, provider_ref, size_gb, disk_type, arch_key, state, deleted_at, deletion_reason, last_error)
+		VALUES
+		($1, $2, 'disk-healthy', 'us-central1-a', 'ref-1', 60, 'pd-balanced', 'linux/amd64', 'idle', NULL, '', ''),
+		($1, $2, 'disk-retired', 'us-central1-a', 'ref-2', 60, 'pd-balanced', 'linux/amd64', 'deleted', now(), 'account_idle_budget', ''),
+		($1, $2, 'disk-create-failed', 'us-central1-a', '', 60, 'pd-balanced', 'linux/amd64', 'failed', now(), 'create_failed', 'ZONE_RESOURCE_POOL_EXHAUSTED'),
+		($1, $2, 'disk-fault', 'us-central1-a', 'ref-3', 60, 'pd-balanced', 'linux/amd64', 'deleting', NULL, 'toxic_boot_failures', '连续 2 次启动未上线'),
+		($1, $2, 'disk-legacy-stockout', 'us-central1-a', 'ref-4', 60, 'pd-balanced', 'linux/amd64', 'idle', NULL, '', '创建实例失败：stockout'),
+		($3, $4, 'disk-prov-b', 'us-central1-a', 'ref-5', 60, 'pd-balanced', 'linux/arm64', 'idle', NULL, '', '')`,
+		provA.Msg.Provider.Id, tplA.Msg.Template.Id, provB.Msg.Provider.Id, tplB.Msg.Template.Id)
+
+	// 状态与云账号空闲盘计数
+	st, err := cl.GetAutoscaleStatus(ctx, req(&apiv1.GetAutoscaleStatusRequest{}))
+	e.must(err)
+	if st.Msg.GlobalMaxIdleCacheDisks == nil || *st.Msg.GlobalMaxIdleCacheDisks != 0 || st.Msg.IdleCacheDisks != 3 {
+		t.Fatalf("GetAutoscaleStatus 预算与闲置盘计数异常：%v", st.Msg)
+	}
+	provsResp, err := cl.ListCloudProviders(ctx, req(&apiv1.ListCloudProvidersRequest{}))
+	e.must(err)
+	idleByName := map[string]int32{}
+	for _, p := range provsResp.Msg.Providers {
+		idleByName[p.Name] = p.IdleCacheDisks
+	}
+	if idleByName["gcp-a"] != 2 || idleByName["gcp-b"] != 1 {
+		t.Fatalf("云账号闲置盘计数异常：%v", idleByName)
+	}
+
+	// 按 provider 筛选与故障分类校验
+	provADisks, err := cl.ListCloudCacheDisks(ctx, req(&apiv1.ListCloudCacheDisksRequest{IncludeTerminal: true, Provider: "gcp-a"}))
+	e.must(err)
+	if len(provADisks.Msg.Disks) != 5 {
+		t.Fatalf("gcp-a 应有 5 块盘，实际 %d", len(provADisks.Msg.Disks))
+	}
+	byName := map[string]*apiv1.CloudCacheDisk{}
+	for _, d := range provADisks.Msg.Disks {
+		byName[d.Name] = d
+	}
+	wantKinds := map[string]string{
+		"disk-healthy":         "",
+		"disk-retired":         CacheDiskErrorRetired,
+		"disk-create-failed":   CacheDiskErrorCreateFailed,
+		"disk-fault":           CacheDiskErrorDiskFault,
+		"disk-legacy-stockout": CacheDiskErrorCreateFailed,
+	}
+	for name, want := range wantKinds {
+		d := byName[name]
+		if d == nil || d.ErrorKind != want || d.ArchKey != "linux/amd64" {
+			t.Fatalf("盘 %s 分类异常：got=%v want error_kind=%q", name, d, want)
+		}
+	}
+	_, err = cl.ListCloudCacheDisks(ctx, req(&apiv1.ListCloudCacheDisksRequest{Provider: "missing-prov"}))
+	wantCode(t, "不存在的云账号筛选", err, connect.CodeNotFound)
+
+	insts, err := cl.ListCloudInstances(ctx, req(&apiv1.ListCloudInstancesRequest{ActiveOnly: true}))
+	e.must(err)
+	if len(insts.Msg.Instances) != 1 || insts.Msg.Instances[0].ZoneFallbackNote != "us-central1-a(stockout) -> us-central1-b" {
+		t.Fatalf("CloudInstance.zone_fallback_note 未透传：%v", insts.Msg.Instances)
+	}
+
+	// 清除全局预算
+	cleared, err := cl.SetAutoscaleGlobalDiskBudget(ctx, req(&apiv1.SetAutoscaleGlobalDiskBudgetRequest{}))
+	e.must(err)
+	if cleared.Msg.GlobalMaxIdleCacheDisks != nil {
+		t.Fatalf("清除全局预算后应为 nil：%v", cleared.Msg)
 	}
 }

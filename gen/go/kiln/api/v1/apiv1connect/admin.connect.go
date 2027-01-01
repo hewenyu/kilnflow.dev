@@ -200,6 +200,9 @@ const (
 	// AdminServiceSetAutoscaleGlobalProcedure is the fully-qualified name of the AdminService's
 	// SetAutoscaleGlobal RPC.
 	AdminServiceSetAutoscaleGlobalProcedure = "/kiln.api.v1.AdminService/SetAutoscaleGlobal"
+	// AdminServiceSetAutoscaleGlobalDiskBudgetProcedure is the fully-qualified name of the
+	// AdminService's SetAutoscaleGlobalDiskBudget RPC.
+	AdminServiceSetAutoscaleGlobalDiskBudgetProcedure = "/kiln.api.v1.AdminService/SetAutoscaleGlobalDiskBudget"
 	// AdminServiceListCloudProvidersProcedure is the fully-qualified name of the AdminService's
 	// ListCloudProviders RPC.
 	AdminServiceListCloudProvidersProcedure = "/kiln.api.v1.AdminService/ListCloudProviders"
@@ -348,6 +351,7 @@ type AdminServiceClient interface {
 	// 弹性算力管理：全局开关、云账号、模板、实例与月度用量。
 	GetAutoscaleStatus(context.Context, *connect.Request[v1.GetAutoscaleStatusRequest]) (*connect.Response[v1.GetAutoscaleStatusResponse], error)
 	SetAutoscaleGlobal(context.Context, *connect.Request[v1.SetAutoscaleGlobalRequest]) (*connect.Response[v1.SetAutoscaleGlobalResponse], error)
+	SetAutoscaleGlobalDiskBudget(context.Context, *connect.Request[v1.SetAutoscaleGlobalDiskBudgetRequest]) (*connect.Response[v1.SetAutoscaleGlobalDiskBudgetResponse], error)
 	ListCloudProviders(context.Context, *connect.Request[v1.ListCloudProvidersRequest]) (*connect.Response[v1.ListCloudProvidersResponse], error)
 	GetCloudProvider(context.Context, *connect.Request[v1.GetCloudProviderRequest]) (*connect.Response[v1.GetCloudProviderResponse], error)
 	CreateCloudProvider(context.Context, *connect.Request[v1.CreateCloudProviderRequest]) (*connect.Response[v1.CreateCloudProviderResponse], error)
@@ -742,6 +746,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("SetAutoscaleGlobal")),
 			connect.WithClientOptions(opts...),
 		),
+		setAutoscaleGlobalDiskBudget: connect.NewClient[v1.SetAutoscaleGlobalDiskBudgetRequest, v1.SetAutoscaleGlobalDiskBudgetResponse](
+			httpClient,
+			baseURL+AdminServiceSetAutoscaleGlobalDiskBudgetProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("SetAutoscaleGlobalDiskBudget")),
+			connect.WithClientOptions(opts...),
+		),
 		listCloudProviders: connect.NewClient[v1.ListCloudProvidersRequest, v1.ListCloudProvidersResponse](
 			httpClient,
 			baseURL+AdminServiceListCloudProvidersProcedure,
@@ -933,6 +943,7 @@ type adminServiceClient struct {
 	listAuditLog                   *connect.Client[v1.ListAuditLogRequest, v1.ListAuditLogResponse]
 	getAutoscaleStatus             *connect.Client[v1.GetAutoscaleStatusRequest, v1.GetAutoscaleStatusResponse]
 	setAutoscaleGlobal             *connect.Client[v1.SetAutoscaleGlobalRequest, v1.SetAutoscaleGlobalResponse]
+	setAutoscaleGlobalDiskBudget   *connect.Client[v1.SetAutoscaleGlobalDiskBudgetRequest, v1.SetAutoscaleGlobalDiskBudgetResponse]
 	listCloudProviders             *connect.Client[v1.ListCloudProvidersRequest, v1.ListCloudProvidersResponse]
 	getCloudProvider               *connect.Client[v1.GetCloudProviderRequest, v1.GetCloudProviderResponse]
 	createCloudProvider            *connect.Client[v1.CreateCloudProviderRequest, v1.CreateCloudProviderResponse]
@@ -1256,6 +1267,11 @@ func (c *adminServiceClient) SetAutoscaleGlobal(ctx context.Context, req *connec
 	return c.setAutoscaleGlobal.CallUnary(ctx, req)
 }
 
+// SetAutoscaleGlobalDiskBudget calls kiln.api.v1.AdminService.SetAutoscaleGlobalDiskBudget.
+func (c *adminServiceClient) SetAutoscaleGlobalDiskBudget(ctx context.Context, req *connect.Request[v1.SetAutoscaleGlobalDiskBudgetRequest]) (*connect.Response[v1.SetAutoscaleGlobalDiskBudgetResponse], error) {
+	return c.setAutoscaleGlobalDiskBudget.CallUnary(ctx, req)
+}
+
 // ListCloudProviders calls kiln.api.v1.AdminService.ListCloudProviders.
 func (c *adminServiceClient) ListCloudProviders(ctx context.Context, req *connect.Request[v1.ListCloudProvidersRequest]) (*connect.Response[v1.ListCloudProvidersResponse], error) {
 	return c.listCloudProviders.CallUnary(ctx, req)
@@ -1444,6 +1460,7 @@ type AdminServiceHandler interface {
 	// 弹性算力管理：全局开关、云账号、模板、实例与月度用量。
 	GetAutoscaleStatus(context.Context, *connect.Request[v1.GetAutoscaleStatusRequest]) (*connect.Response[v1.GetAutoscaleStatusResponse], error)
 	SetAutoscaleGlobal(context.Context, *connect.Request[v1.SetAutoscaleGlobalRequest]) (*connect.Response[v1.SetAutoscaleGlobalResponse], error)
+	SetAutoscaleGlobalDiskBudget(context.Context, *connect.Request[v1.SetAutoscaleGlobalDiskBudgetRequest]) (*connect.Response[v1.SetAutoscaleGlobalDiskBudgetResponse], error)
 	ListCloudProviders(context.Context, *connect.Request[v1.ListCloudProvidersRequest]) (*connect.Response[v1.ListCloudProvidersResponse], error)
 	GetCloudProvider(context.Context, *connect.Request[v1.GetCloudProviderRequest]) (*connect.Response[v1.GetCloudProviderResponse], error)
 	CreateCloudProvider(context.Context, *connect.Request[v1.CreateCloudProviderRequest]) (*connect.Response[v1.CreateCloudProviderResponse], error)
@@ -1834,6 +1851,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("SetAutoscaleGlobal")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceSetAutoscaleGlobalDiskBudgetHandler := connect.NewUnaryHandler(
+		AdminServiceSetAutoscaleGlobalDiskBudgetProcedure,
+		svc.SetAutoscaleGlobalDiskBudget,
+		connect.WithSchema(adminServiceMethods.ByName("SetAutoscaleGlobalDiskBudget")),
+		connect.WithHandlerOptions(opts...),
+	)
 	adminServiceListCloudProvidersHandler := connect.NewUnaryHandler(
 		AdminServiceListCloudProvidersProcedure,
 		svc.ListCloudProviders,
@@ -2082,6 +2105,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceGetAutoscaleStatusHandler.ServeHTTP(w, r)
 		case AdminServiceSetAutoscaleGlobalProcedure:
 			adminServiceSetAutoscaleGlobalHandler.ServeHTTP(w, r)
+		case AdminServiceSetAutoscaleGlobalDiskBudgetProcedure:
+			adminServiceSetAutoscaleGlobalDiskBudgetHandler.ServeHTTP(w, r)
 		case AdminServiceListCloudProvidersProcedure:
 			adminServiceListCloudProvidersHandler.ServeHTTP(w, r)
 		case AdminServiceGetCloudProviderProcedure:
@@ -2371,6 +2396,10 @@ func (UnimplementedAdminServiceHandler) GetAutoscaleStatus(context.Context, *con
 
 func (UnimplementedAdminServiceHandler) SetAutoscaleGlobal(context.Context, *connect.Request[v1.SetAutoscaleGlobalRequest]) (*connect.Response[v1.SetAutoscaleGlobalResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.SetAutoscaleGlobal is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) SetAutoscaleGlobalDiskBudget(context.Context, *connect.Request[v1.SetAutoscaleGlobalDiskBudgetRequest]) (*connect.Response[v1.SetAutoscaleGlobalDiskBudgetResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("kiln.api.v1.AdminService.SetAutoscaleGlobalDiskBudget is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) ListCloudProviders(context.Context, *connect.Request[v1.ListCloudProvidersRequest]) (*connect.Response[v1.ListCloudProvidersResponse], error) {

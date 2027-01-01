@@ -1,5 +1,5 @@
 import { AlertFillIcon, ArrowRightIcon, CheckCircleFillIcon } from '@primer/octicons-react'
-import { Button, CounterLabel, Label } from '@primer/react'
+import { Button, CounterLabel, Label, TextInput } from '@primer/react'
 import { Box, BoxFooter, BoxHeader, BoxRow } from '../../components/Box'
 import { ConfirmForm, Form, SubmitButton } from '../../components/Form'
 import { elasticStateText } from '../../components/RunnerSchema'
@@ -12,6 +12,7 @@ import { OverviewFleet } from './OverviewFleet'
 import {
   elasticStateVariant,
   formatEfficiency,
+  formatGlobalDiskBudget,
   formatRuntime,
   formatUSD,
   providerKindLabel,
@@ -156,6 +157,50 @@ export function OverviewTab({
               {t(data.GlobalEnabled ? 'autoscaling.disableGlobal' : 'autoscaling.enableGlobal')}
             </SubmitButton>
           </Form>
+        </BoxRow>
+        <BoxRow className={css.globalRow}>
+          <div className={css.globalText}>
+            <div className={css.budgetHeader}>
+              <strong>{t('autoscaling.globalDiskBudgetTitle')}</strong>
+              <Label variant="secondary">
+                {t('autoscaling.globalDiskBudgetStatus', {
+                  idle: data.IdleCacheDisks,
+                  budget: formatGlobalDiskBudget(data.GlobalMaxIdleCacheDisks, t),
+                })}
+              </Label>
+            </div>
+            <p>{t('autoscaling.globalDiskBudgetDesc')}</p>
+          </div>
+          <div className={css.budgetActions}>
+            <Form
+              key={`budget-${data.GlobalMaxIdleCacheDisks ?? 'none'}`}
+              action="/settings/autoscaling/disk-budget"
+              className={css.budgetForm}
+              aria-label={t('autoscaling.globalDiskBudgetFormLabel')}
+            >
+              <TextInput
+                name="max_idle_cache_disks"
+                type="number"
+                min={0}
+                size="small"
+                className={css.budgetInput}
+                defaultValue={data.GlobalMaxIdleCacheDisks != null ? String(data.GlobalMaxIdleCacheDisks) : ''}
+                placeholder={t('autoscaling.globalDiskBudgetPlaceholder')}
+                aria-label={t('autoscaling.globalDiskBudgetTitle')}
+              />
+              <SubmitButton size="small" disabled={!data.Configured}>
+                {t('settingsForm.save')}
+              </SubmitButton>
+            </Form>
+            {data.GlobalMaxIdleCacheDisks != null && (
+              <Form action="/settings/autoscaling/disk-budget" aria-label={t('autoscaling.globalDiskBudgetClear')}>
+                <input type="hidden" name="max_idle_cache_disks" value="" />
+                <SubmitButton size="small" disabled={!data.Configured}>
+                  {t('autoscaling.globalDiskBudgetClear')}
+                </SubmitButton>
+              </Form>
+            )}
+          </div>
         </BoxRow>
       </Box>
 
@@ -302,6 +347,9 @@ export function OverviewTab({
                       {inst.ProviderName} · {providerKindLabel(inst.ProviderKind, t)}
                     </span>
                     {inst.Zone && <span className="mono">{inst.Zone}</span>}
+                    {inst.ZoneFallbackNote && (
+                      <span className="mono">{t('autoscaling.zoneFallbackNote', { note: inst.ZoneFallbackNote })}</span>
+                    )}
                     <span className="num">{t('autoscaling.quickJobs', { count: inst.JobsExecuted })}</span>
                     <Ago t={inst.BootedAt || inst.CreatedAt} />
                     {inst.TerminationReason && <span>{terminationReasonText(inst.TerminationReason, t)}</span>}

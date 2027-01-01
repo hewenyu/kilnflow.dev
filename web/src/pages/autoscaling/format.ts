@@ -1,7 +1,7 @@
 import type { TFn } from '../../components/RunnerSchema'
 import { isMsgKey } from '../../i18n/messages'
 import { toDate } from '../../lib/format'
-import { formatGiB, type CloudTemplate } from './schema'
+import { formatGiB, type CloudProvider, type CloudTemplate } from './schema'
 
 export function providerKindLabel(kind: string, t: TFn): string {
   const key = `cloudKind.${kind}`
@@ -54,6 +54,25 @@ export function cacheDiskStateVariant(state: string): 'success' | 'attention' | 
     default:
       return 'secondary'
   }
+}
+
+export function diskDeletionReasonText(reason: string, t: TFn): string {
+  if (!reason) return '—'
+  const key = `diskDeletionReason.${reason}`
+  return isMsgKey(key) ? t(key) : reason
+}
+
+export function formatProviderDiskBudget(provider: CloudProvider, t: TFn): string {
+  if (provider.MaxIdleCacheDisks === null) {
+    return t('autoscaling.diskBudgetFollowMax', { max: provider.MaxInstances })
+  }
+  return String(provider.MaxIdleCacheDisks)
+}
+
+export function formatGlobalDiskBudget(limit: number | null | undefined, t: TFn): string {
+  if (limit === null || limit === undefined) return t('autoscaling.globalDiskBudgetUnset')
+  if (limit === 0) return t('autoscaling.globalDiskBudgetZero')
+  return String(limit)
 }
 
 export function formatRuntime(seconds: number, t: TFn): string {

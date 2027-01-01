@@ -131,6 +131,31 @@
   font-size: 13px;
 }
 
+.budgetHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.budgetActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.budgetForm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.budgetInput {
+  width: 120px;
+}
+
 .kpiDeck {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

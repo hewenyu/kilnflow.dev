@@ -23,6 +23,8 @@ type CloudProviderDetail struct {
 	Kind                      string
 	Enabled                   bool
 	MaxInstances              int
+	MaxIdleCacheDisks         *int
+	IdleCacheDisks            int
 	ProjectID                 string
 	Network                   string
 	Subnetwork                string
@@ -46,6 +48,7 @@ type CreateCloudProviderParams struct {
 	Kind                      string
 	Enabled                   *bool
 	MaxInstances              *int
+	MaxIdleCacheDisks         *int
 	ProjectID                 string
 	Network                   string
 	Subnetwork                string
@@ -65,6 +68,8 @@ type UpdateCloudProviderParams struct {
 	Kind                      *string
 	Enabled                   *bool
 	MaxInstances              *int
+	MaxIdleCacheDisks         *int
+	ClearMaxIdleCacheDisks    bool
 	ProjectID                 *string
 	Network                   *string
 	Subnetwork                *string
@@ -95,6 +100,7 @@ func toCloudProviderDetail(prov autoscale.CloudProvider) CloudProviderDetail {
 		Kind:                      prov.Kind,
 		Enabled:                   prov.Enabled,
 		MaxInstances:              prov.MaxInstances,
+		MaxIdleCacheDisks:         cloneIntPtr(prov.MaxIdleCacheDisks),
 		ProjectID:                 cfg.ProjectID,
 		Network:                   cfg.Network,
 		Subnetwork:                cfg.Subnetwork,
@@ -148,9 +154,15 @@ func (s *Service) ListCloudProviders(ctx context.Context) ([]CloudProviderDetail
 	if err != nil {
 		return nil, err
 	}
+	idleByProv, _, err := s.autoscale.CountIdleCacheDisksByProvider(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]CloudProviderDetail, 0, len(providers))
 	for _, p := range providers {
-		out = append(out, toCloudProviderDetail(p))
+		detail := toCloudProviderDetail(p)
+		detail.IdleCacheDisks = idleByProv[p.ID]
+		out = append(out, detail)
 	}
 	return out, nil
 }
@@ -161,7 +173,12 @@ func (s *Service) GetCloudProvider(ctx context.Context, id int64, name string) (
 	if err != nil {
 		return nil, err
 	}
+	idleByProv, _, err := s.autoscale.CountIdleCacheDisksByProvider(ctx)
+	if err != nil {
+		return nil, err
+	}
 	detail := toCloudProviderDetail(*prov)
+	detail.IdleCacheDisks = idleByProv[prov.ID]
 	return &detail, nil
 }
 
@@ -240,6 +257,9 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 	if maxInst < 0 {
 		return nil, invalid(errors.New("max_instances 必须是不少于 0 的整数"))
 	}
+	if params.MaxIdleCacheDisks != nil && *params.MaxIdleCacheDisks < 0 {
+		return nil, invalid(errors.New("max_idle_cache_disks 必须是不少于 0 的整数"))
+	}
 
 	authMode, cfg, creds, err := s.buildCreateProviderConfig(name, params)
 	if err != nil {
@@ -272,13 +292,14 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 	err = s.db.Tx(ctx, func(tx pgx.Tx) error {
 		as := s.autoscale.WithTx(tx)
 		created, qerr := as.CreateProvider(ctx, autoscale.ProviderInput{
-			Name:            name,
-			Kind:            kind,
-			Enabled:         enabled,
-			MaxInstances:    maxInst,
-			Config:          cfgJSON,
-			Credentials:     creds,
-			CredentialsHint: hint,
+			Name:              name,
+			Kind:              kind,
+			Enabled:           enabled,
+			MaxInstances:      maxInst,
+			MaxIdleCacheDisks: cloneIntPtr(params.MaxIdleCacheDisks),
+			Config:            cfgJSON,
+			Credentials:       creds,
+			CredentialsHint:   hint,
 		})
 		if qerr != nil {
 			return qerr
@@ -296,7 +317,8 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 		if aerr := store.Audit(ctx, tx, actor, "autoscaling.provider.create", map[string]any{
 			"id": created.ID, "name": created.Name, "kind": created.Kind, "auth_mode": authMode,
 			"enabled": created.Enabled, "max_instances": created.MaxInstances,
-			"validated": params.ValidateConnection, "rotated_credentials": false,
+			"max_idle_cache_disks": created.MaxIdleCacheDisks,
+			"validated":            params.ValidateConnection, "rotated_credentials": false,
 		}); aerr != nil {
 			return aerr
 		}
@@ -463,6 +485,22 @@ func (s *Service) checkProviderUpdateGuardAndProbe(
 	return s.probeCandidateProvider(ctx, drv, cfgJSON, credsForValidation)
 }
 
+func resolveProviderMaxIdleCacheDisks(existing *int, params UpdateCloudProviderParams) (*int, error) {
+	if params.ClearMaxIdleCacheDisks && params.MaxIdleCacheDisks != nil {
+		return nil, invalid(errors.New("不能同时设置和清除 max_idle_cache_disks"))
+	}
+	if params.ClearMaxIdleCacheDisks {
+		return nil, nil
+	}
+	if params.MaxIdleCacheDisks != nil {
+		if *params.MaxIdleCacheDisks < 0 {
+			return nil, invalid(errors.New("max_idle_cache_disks 必须是不少于 0 的整数"))
+		}
+		return cloneIntPtr(params.MaxIdleCacheDisks), nil
+	}
+	return cloneIntPtr(existing), nil
+}
+
 // UpdateCloudProvider 更新云账号；未提供凭据时保留原有加密凭据或 WIF 字段，可选先探后写失败保旧。
 func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName string, params UpdateCloudProviderParams, actor string) (*CloudProviderWriteResult, error) {
 	existing, err := s.resolveProvider(ctx, id, targetName)
@@ -499,6 +537,10 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 	if maxInst < 0 {
 		return nil, invalid(errors.New("max_instances 必须是不少于 0 的整数"))
 	}
+	maxIdle, err := resolveProviderMaxIdleCacheDisks(existing.MaxIdleCacheDisks, params)
+	if err != nil {
+		return nil, err
+	}
 
 	var prevCfg cloud.ProviderConfig
 	if len(existing.Config) > 0 {
@@ -534,7 +576,7 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 		Kind:              kind,
 		Enabled:           enabled,
 		MaxInstances:      maxInst,
-		MaxIdleCacheDisks: existing.MaxIdleCacheDisks,
+		MaxIdleCacheDisks: maxIdle,
 		Config:            cfgJSON,
 		ClearCredentials:  clearCredentials,
 	}
@@ -565,7 +607,8 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 		if aerr := store.Audit(ctx, tx, actor, "autoscaling.provider.update", map[string]any{
 			"id": updated.ID, "name": updated.Name, "kind": updated.Kind, "auth_mode": targetAuthMode,
 			"enabled": updated.Enabled, "max_instances": updated.MaxInstances,
-			"validated": params.ValidateConnection, "rotated_credentials": len(newCreds) > 0,
+			"max_idle_cache_disks": updated.MaxIdleCacheDisks,
+			"validated":            params.ValidateConnection, "rotated_credentials": len(newCreds) > 0,
 		}); aerr != nil {
 			return aerr
 		}
@@ -586,6 +629,9 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 	}
 	s.kickAll()
 	detail := toCloudProviderDetail(*prov)
+	if idleByProv, _, ierr := s.autoscale.CountIdleCacheDisksByProvider(ctx); ierr == nil {
+		detail.IdleCacheDisks = idleByProv[prov.ID]
+	}
 	return &CloudProviderWriteResult{Provider: &detail, Report: report}, nil
 }
 

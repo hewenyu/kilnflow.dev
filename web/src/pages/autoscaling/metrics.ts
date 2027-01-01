@@ -248,7 +248,10 @@ export function collectHealthIssues(
   for (const disk of scoped.cacheDisks) {
     const providerID = providerIDByRef.get(`${disk.ProviderKind}\0${disk.ProviderName}`) ?? null
     const inCooldown = Boolean(disk.CooldownUntil && isFutureTimestamp(disk.CooldownUntil, now))
-    if (disk.State === 'failed' || disk.LastError) {
+    const isDiskFault =
+      disk.ErrorKind === 'disk_fault' ||
+      (disk.ErrorKind === '' && (disk.State === 'failed' || Boolean(disk.LastError)))
+    if (isDiskFault) {
       runtimeCount++
       items.push({
         id: `disk-err-${disk.ID}`,

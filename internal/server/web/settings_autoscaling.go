@@ -17,33 +17,37 @@ const (
 
 type autoscalingPage struct {
 	settingsBase
-	Configured     bool
-	GlobalEnabled  bool
-	SupportedKinds []string
-	Providers      []cloudProviderView
-	Templates      []cloudTemplateView
-	Instances      []cloudInstanceView
-	CacheDisks     []cloudCacheDiskView
-	MonthlyUsage   []cloudUsageView
-	CurrentMonth   cloudMonthSummary
-	Form           *formState
+	Configured              bool
+	GlobalEnabled           bool
+	GlobalMaxIdleCacheDisks *int
+	IdleCacheDisks          int
+	SupportedKinds          []string
+	Providers               []cloudProviderView
+	Templates               []cloudTemplateView
+	Instances               []cloudInstanceView
+	CacheDisks              []cloudCacheDiskView
+	MonthlyUsage            []cloudUsageView
+	CurrentMonth            cloudMonthSummary
+	Form                    *formState
 }
 
 type cloudProviderView struct {
-	ID              int64
-	Name            string
-	Kind            string
-	AuthMode        string
-	Enabled         bool
-	MaxInstances    int
-	ProjectID       string
-	Network         string
-	Subnetwork      string
-	ClusterTag      string
-	CredentialsHint string
-	HasCredentials  bool
-	LastError       string
-	LastCheckedAt   *time.Time
+	ID                int64
+	Name              string
+	Kind              string
+	AuthMode          string
+	Enabled           bool
+	MaxInstances      int
+	MaxIdleCacheDisks *int
+	IdleCacheDisks    int
+	ProjectID         string
+	Network           string
+	Subnetwork        string
+	ClusterTag        string
+	CredentialsHint   string
+	HasCredentials    bool
+	LastError         string
+	LastCheckedAt     *time.Time
 }
 
 type cloudTemplateView struct {
@@ -102,6 +106,7 @@ type cloudInstanceView struct {
 	JobsExecuted      int
 	CreatedAt         time.Time
 	BootedAt          *time.Time
+	ZoneFallbackNote  string
 	LastError         string
 }
 
@@ -114,6 +119,7 @@ type cloudCacheDiskView struct {
 	Zone                 string
 	SizeGB               int
 	DiskType             string
+	ArchKey              string
 	State                string
 	AttachedInstanceName string
 	BootFailures         int
@@ -121,6 +127,8 @@ type cloudCacheDiskView struct {
 	LastUsedAt           time.Time
 	CreatedAt            time.Time
 	DeletedAt            *time.Time
+	DeletionReason       string
+	ErrorKind            string
 	LastError            string
 }
 
@@ -167,17 +175,19 @@ func (d *Dashboard) loadAutoscaling(ctx context.Context, f *formState) (*autosca
 		return nil, err
 	}
 	return &autoscalingPage{
-		Section:        sectionAutoscaling,
-		Configured:     d.cfg.MasterKeyConfigured && ov.Configured,
-		GlobalEnabled:  ov.GlobalEnabled,
-		SupportedKinds: ov.SupportedKinds,
-		Providers:      mapCloudProviderViews(ov.Providers),
-		Templates:      mapCloudTemplateViews(ov.Templates),
-		Instances:      mapCloudInstanceViews(ov.Instances),
-		CacheDisks:     mapCloudCacheDiskViews(ov.CacheDisks),
-		MonthlyUsage:   mapCloudUsageViews(ov.MonthlyUsage),
-		CurrentMonth:   mapCloudMonthSummary(ov.CurrentMonth),
-		Form:           f,
+		Section:                 sectionAutoscaling,
+		Configured:              d.cfg.MasterKeyConfigured && ov.Configured,
+		GlobalEnabled:           ov.GlobalEnabled,
+		GlobalMaxIdleCacheDisks: ov.GlobalMaxIdleCacheDisks,
+		IdleCacheDisks:          ov.IdleCacheDisks,
+		SupportedKinds:          ov.SupportedKinds,
+		Providers:               mapCloudProviderViews(ov.Providers),
+		Templates:               mapCloudTemplateViews(ov.Templates),
+		Instances:               mapCloudInstanceViews(ov.Instances),
+		CacheDisks:              mapCloudCacheDiskViews(ov.CacheDisks),
+		MonthlyUsage:            mapCloudUsageViews(ov.MonthlyUsage),
+		CurrentMonth:            mapCloudMonthSummary(ov.CurrentMonth),
+		Form:                    f,
 	}, nil
 }
 
@@ -202,20 +212,22 @@ func mapCloudProviderViews(providers []admin.CloudProviderDetail) []cloudProvide
 	out := make([]cloudProviderView, 0, len(providers))
 	for _, prov := range providers {
 		out = append(out, cloudProviderView{
-			ID:              prov.ID,
-			Name:            prov.Name,
-			Kind:            prov.Kind,
-			AuthMode:        prov.AuthMode,
-			Enabled:         prov.Enabled,
-			MaxInstances:    prov.MaxInstances,
-			ProjectID:       prov.ProjectID,
-			Network:         prov.Network,
-			Subnetwork:      prov.Subnetwork,
-			ClusterTag:      prov.ClusterTag,
-			CredentialsHint: prov.CredentialsHint,
-			HasCredentials:  prov.HasCredentials,
-			LastError:       prov.LastError,
-			LastCheckedAt:   prov.LastCheckedAt,
+			ID:                prov.ID,
+			Name:              prov.Name,
+			Kind:              prov.Kind,
+			AuthMode:          prov.AuthMode,
+			Enabled:           prov.Enabled,
+			MaxInstances:      prov.MaxInstances,
+			MaxIdleCacheDisks: prov.MaxIdleCacheDisks,
+			IdleCacheDisks:    prov.IdleCacheDisks,
+			ProjectID:         prov.ProjectID,
+			Network:           prov.Network,
+			Subnetwork:        prov.Subnetwork,
+			ClusterTag:        prov.ClusterTag,
+			CredentialsHint:   prov.CredentialsHint,
+			HasCredentials:    prov.HasCredentials,
+			LastError:         prov.LastError,
+			LastCheckedAt:     prov.LastCheckedAt,
 		})
 	}
 	return out
@@ -287,6 +299,7 @@ func mapCloudInstanceViews(instances []admin.CloudInstanceDetail) []cloudInstanc
 			JobsExecuted:      inst.JobsExecuted,
 			CreatedAt:         inst.CreatedAt,
 			BootedAt:          inst.BootedAt,
+			ZoneFallbackNote:  inst.ZoneFallbackNote,
 			LastError:         inst.LastError,
 		})
 	}
@@ -305,6 +318,7 @@ func mapCloudCacheDiskViews(disks []admin.CloudCacheDiskDetail) []cloudCacheDisk
 			Zone:                 disk.Zone,
 			SizeGB:               disk.SizeGB,
 			DiskType:             disk.DiskType,
+			ArchKey:              disk.ArchKey,
 			State:                string(disk.State),
 			AttachedInstanceName: disk.AttachedInstanceName,
 			BootFailures:         disk.BootFailures,
@@ -312,6 +326,8 @@ func mapCloudCacheDiskViews(disks []admin.CloudCacheDiskDetail) []cloudCacheDisk
 			LastUsedAt:           disk.LastUsedAt,
 			CreatedAt:            disk.CreatedAt,
 			DeletedAt:            disk.DeletedAt,
+			DeletionReason:       disk.DeletionReason,
+			ErrorKind:            disk.ErrorKind,
 			LastError:            disk.LastError,
 		})
 	}

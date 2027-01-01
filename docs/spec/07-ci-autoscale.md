@@ -25,7 +25,7 @@
   * 非严格请求（`resources.strict: false`，默认）在弹性机实测物理容量通过护栏（CPU 不少于标称、内存不少于标称 75%，防小机错配冒充大档；显式缩容的 cgroup/Docker 上限仍生效）时按模板标称规格（如 2C4G/4C8G/8C16G）匹配；超出标称自动升档。
   * 严格请求（`resources.strict: true`）与常驻机跳过标称、按实测/保守可用容量逐字节匹配；`templateRunner` 与 `loadRunnerSnapshots` 兜底同步扣除典型 OS/固件预留 `min(512MiB, mem/16)` 作为规划基线，确保严格请求在四条路径一致升档不空转。
   * Dashboard 与 CLI 区分展示模板标称规格、严格模式规划可调度内存与在线实例实测容量。
-* **全成本选型与 Spot 抢占回退**：模板启动耗时取近 20 条 P50（兜底 `60s`），任务执行估算采用固定默认值 `120s`。单任务全成本综合算力、OS 授权、系统盘、公网 IP、冷缓存盘准备与 12h 存盘增量及 `cloud_zone_health` 近 24h Spot 抢占重试成本，同成本按剩余 CPU/内存、优先级与 ID 确定性择优。当任务已有 `infra.preempted` 历史重试（`PreemptedCount >= 1`）且存在可用非 Spot 按需模板时，跳过 Spot 模板与 Spot 在途机自动回退按需（无可用按需模板时仍允许 Spot 兜底）。
+* **全成本选型、热盘决胜与 Spot 回退**：模板启动耗时取近 20 条 P50（兜底 `60s`），任务执行估算固定 `120s`。单任务全成本综合算力、OS 授权、系统盘、公网 IP、冷盘准备与 12h 存盘增量及 `cloud_zone_health` 近 24h Spot 抢占成本，同成本优先有兼容热盘（`hasWarmDisk`），次按剩余 CPU/内存、优先级与 ID 择优；当某账号模板因全区缺货/配额进入冷却且仍有待办任务时，单轮内有界重算（最多 4 轮）立即切换同级可用账号。任务已有 `infra.preempted` 历史重试且存在可用按需模板时，跳过 Spot 自动回退按需。
 
 
 ---
@@ -54,7 +54,10 @@
 ## 4. 持久化缓存数据盘与 GCP 条件 IAM 兼容
 
 * **盘归属、跨套餐共享池与库层约束**：模板启用后挂载独立 `autoDelete: false` 数据盘（命名 `kiln-cache-<slug>-<8hex>`，≤63 字节；三标签 `managed-by=kiln`、`kiln-cluster`、`kiln-disk-role=cache`；留空盘型继承 `disk_type`）；`cloud_cache_disks` 记录 `arch_key`（取 `platforms[0]`）与 `last_repo_id`，并在库层约束单实例独占及 `attached_instance_id ON DELETE RESTRICT`。同一云账号下同 `(arch_key, disk_type, size_gb)` 的多个套餐模板（如 2C/4C/8C）共享热盘池。
-* **同区共享认领、仓库亲和与原子建盘**：扩容复用单个 `cloud_instances` 意图行，按健康度排序可用区并优先 `FOR UPDATE SKIP LOCKED` 认领同 `(provider_id, arch_key, disk_type, size_gb, zone)` 的 `idle` 盘（优先命中 `last_repo_id` 同仓库亲和，次按 `last_used_at DESC`；实例释放回盘时按该 runner 最近一次执行回填 `last_repo_id`）；遇 `ErrDiskInUse` 回 `idle` 冷却 `15s`（不罚模板），遇 `ErrNotFound` 标 `deleted`，缺货/配额除区回退，重试切换盘或可用区时更换 `request_id`；无可用盘则写 `creating` 意图经 `initializeParams` 原子新建，并按 `ListDisks` 周期补确认。
-* **熔断与池级淘汰顺序**：`Enroll` 同事务清零 `boot_failures` 并刷新 `last_used_at`；`boot_failures` 仅计未上线启动失败，**`>= 2` 解绑直转 `deleting`**（运行期损坏由启动 `e2fsck` / Windows 探写自愈、12h 闲置淘汰与手动 `kiln cloud disk delete` 兜底）。控制器每轮依序执行：实例回收 → 策略淘汰（按 `(provider_id, arch_key, disk_type, size_gb)` 共享池核验：只要存在任一匹配启用模板且包含该 `zone` 即兼容，池上限为匹配模板 `max_instances` 之和且不超云账号上限，超限时按 `last_used_at ASC` 淘汰多余 `idle` 盘，不动挂载盘）→ 删盘 → 扩容 → 孤儿对账；闲置过期归 `retention`（见 [05 [K-CI-STORE]](05-ci-store.md#12-保留期限总表c10)）。
+* **同区共享认领、故障域隔离与原子建盘**：扩容复用单个 `cloud_instances` 意图行，按健康度排序可用区并优先 `FOR UPDATE SKIP LOCKED` 认领同 `(provider_id, arch_key, disk_type, size_gb, zone)` 的 `idle` 盘（优先命中 `last_repo_id` 同仓库亲和，次按 `last_used_at DESC`；回盘时回填 `last_repo_id`）。遇 `ErrDiskInUse` 回 `idle` 冷却 `15s`，遇 `ErrNotFound` 标 `deleted`；遇缺货、配额等非盘建机错误回盘时**清空盘 `last_error`**，并在 `cloud_instances.zone_fallback_note` 记录换区轨迹；正常淘汰写入 `deletion_reason` 不污染 `last_error`，管理面区分 `retired`、`create_failed` 与真实 `disk_fault`。无可用盘则写 `creating` 意图经 `initializeParams` 原子新建并按 `ListDisks` 补确认。
+* **熔断、防先删再建调度与三层空闲盘预算**：`Enroll` 清零 `boot_failures` 并刷新 `last_used_at`；未上线启动失败 `>= 2` 触发 `toxic_boot_failures` 熔断淘汰。控制器每轮依序执行：实例回收 → 不兼容盘标记（`config_mismatch`）→ 删盘 → 扩容认领（先让待办任务复用热盘）→ **三层预算淘汰** → 立即删盘（同轮不重复重试失败盘）→ 孤儿对账：
+  1. **单池物理上限（`pool_cap`）**：同 `(provider_id, arch_key, disk_type, size_gb)` 池内 `creating + attached + idle` 不超匹配启用模板 `max_instances` 之和与账号上限。
+  2. **账号空闲盘预算（`account_idle_budget`）**：按 `cloud_providers.max_idle_cache_disks`（`NULL` 跟随 `max_instances`，`0` 不留空闲盘，`N` 为显式上限）仅约束 `idle` 盘；不可调度盘优先，其余按池内 `poolRank = activeInPool + idx` 降序与 `last_used_at ASC` 淘汰，为各共享池保底留热盘。
+  3. **全局空闲盘上限（`global_idle_budget`）**：可选 `kv` `autoscaling.max_idle_cache_disks` 跨账号按 `arch_key` 计算 `globalArchRank` 淘汰（停用账号或关闭模板盘最先淘汰）；仅当超限时懒加载待办需求保护对应热盘，并跳过冷却盘。闲置过期归 `retention`（见 [05 [K-CI-STORE]](05-ci-store.md#12-保留期限总表c10)）。
 * **删盘守卫与孤儿对账**：`DeleteDisk` 前 `GET` 核验三标签且 `users` 为空（非空重试）；5m 孤儿对账清理非库内活跃、无 `users` 且超 `2m` 宽限的缓存盘；存在非终态盘时禁止删除模板/账号或修改项目/集群标签/认证模式；删除账号前检查远端实例与缓存盘（瞬态错误阻断，鉴权不足跳过并记审计）。
 * **GCP 条件 IAM 兼容**：`DiagnoseConnection` 以只读 `ListDisks` 探测 `compute.disks.list`（不将条件绑定的磁盘写权限纳入 `testIamPermissions`）；仅当账号下存在启用缓存盘的模板时缺失该权限升级为 `failed` 报错，否则标 `unverified` 不阻断。
