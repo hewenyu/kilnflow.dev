@@ -176,6 +176,11 @@ func checkSlashPath(in *interpolator, what, p string) {
 func expandIO(spec *Spec, j *Job, cx jobContexts, in *interpolator) {
 	spec.InputsDefault = j.Inputs == nil
 	spec.Inputs = in.strs("inputs", j.Inputs, cx.run)
+	for i, raw := range j.Inputs {
+		if expr.HasExpr(raw) && !validExpandedInputPattern(spec.Inputs[i]) {
+			in.fail(fmt.Errorf("inputs 中有无效的匹配模式 %q", spec.Inputs[i]))
+		}
+	}
 	if j.Submodules != "" {
 		sub := strings.ToLower(strings.TrimSpace(in.str("submodules", j.Submodules, cx.run)))
 		switch sub {

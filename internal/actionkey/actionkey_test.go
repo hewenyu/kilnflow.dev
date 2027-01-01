@@ -165,7 +165,7 @@ func TestInputDigestContent(t *testing.T) {
 		{Path: "B", Mode: ModeSubmodule, SHA: "b"},
 		{Path: "a", Mode: ModeFile, SHA: "a"},
 	}
-	want := Sum([]byte("B\x00160000\x00b\na\x00100644\x00a\nz\x00120000\x00c\n"))
+	want := sum([]byte("B\x00160000\x00b\na\x00100644\x00a\nz\x00120000\x00c\n"))
 	if got := InputDigest(entries); got != want {
 		t.Fatalf("InputDigest = %s，期望 %s", got, want)
 	}

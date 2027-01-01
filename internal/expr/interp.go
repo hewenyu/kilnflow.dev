@@ -31,7 +31,7 @@ func split(s string) ([]segment, error) {
 		rest := s[i+len(exprOpen):]
 		j := findClose(rest)
 		if j < 0 {
-			return nil, &Error{Expr: s, Msg: "缺少 '}}'"}
+			return nil, newError(s, "缺少 '}}'")
 		}
 		segs = append(segs, segment{Expr: strings.TrimSpace(rest[:j])})
 		s = rest[j+len(exprClose):]
@@ -84,7 +84,7 @@ func Interpolate(s string, ctx Context) (string, error) {
 	for _, seg := range segs {
 		if seg.Expr == "" {
 			if err := writeStringLimited(&b, seg.Text); err != nil {
-				return "", &Error{Expr: s, Msg: err.Error()}
+				return "", newError(s, err.Error())
 			}
 			continue
 		}
@@ -93,7 +93,7 @@ func Interpolate(s string, ctx Context) (string, error) {
 			return "", err
 		}
 		if err := writeStringLimited(&b, ToString(v)); err != nil {
-			return "", &Error{Expr: s, Msg: err.Error()}
+			return "", newError(s, err.Error())
 		}
 	}
 	return b.String(), nil

@@ -555,3 +555,36 @@ func TestExecuteInfraErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestExecuteStepRunSubstWorkspaceOnly(t *testing.T) {
+	t.Parallel()
+	fs := newFakeServer(t)
+	r := newTestRunner(t, fs)
+	const secret = "top-secret-token-xyz"
+	fs.secrets = map[string]string{"TOKEN": secret}
+	step := &runnerv1.Step{
+		Name:  "check",
+		Shell: "bash",
+		Run: `lit='${{ secrets.TOKEN }}'
+want='$''{{ secrets.TOKEN }}'
+test "$lit" = "$want"
+test "${{ kiln.workspace }}" = "$KILN_WORKSPACE"
+test "$JOB_SECRET" = "` + secret + `"
+echo "ws=${{ kiln.workspace }}"
+echo "lit=$lit"`,
+	}
+	spec := hostJob(1, step)
+	spec.Env = map[string]string{"JOB_SECRET": "${{ secrets.TOKEN }}"}
+	got, log := runJob(t, r, fs, spec)
+	wantOutcome(t, got, log, runnerv1.Outcome_OUTCOME_SUCCEEDED, "")
+	if strings.Contains(log, secret) {
+		t.Errorf("日志中不应出现 secret 明文：\n%s", log)
+	}
+	ws := filepath.Join(r.workDir(1), attemptWorkspaceDir)
+	if !strings.Contains(log, "ws="+ws) {
+		t.Errorf("st.Run 中的工作区占位符未替换，日志：\n%s", log)
+	}
+	if !strings.Contains(log, "lit=${{ secrets.TOKEN }}") {
+		t.Errorf("st.Run 中的字面 secret 占位符不应被替换，日志：\n%s", log)
+	}
+}

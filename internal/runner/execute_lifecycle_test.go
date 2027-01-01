@@ -373,7 +373,7 @@ func TestExecuteCompleteStale(t *testing.T) {
 	}
 }
 
-// secret 替换进脚本和 env，日志中的原文、base64 都被脱敏（PLAN #16.3）。
+// secret 只替换进 env（不替换进 st.Run），日志中的原文、base64 都被脱敏（PLAN #16.3）。
 func TestExecuteSecrets(t *testing.T) {
 	t.Parallel()
 	fs := newFakeServer(t)
@@ -383,7 +383,7 @@ func TestExecuteSecrets(t *testing.T) {
 	step := &runnerv1.Step{
 		Name:  "use",
 		Shell: "bash",
-		Run:   `echo "env=$FROM_ENV"; echo "inline=${{ secrets.TOKEN }}"; printf %s "$FROM_ENV" | base64; test "$FROM_ENV" = "` + secret + `"`,
+		Run:   `echo "env=$FROM_ENV"; echo 'inline=${{ secrets.TOKEN }}'; printf %s "$FROM_ENV" | base64; test "$FROM_ENV" = "` + secret + `"`,
 		Env:   map[string]string{"FROM_ENV": "${{ secrets.TOKEN }}"},
 	}
 	got, log := runJob(t, r, fs, hostJob(1, step))
@@ -393,7 +393,7 @@ func TestExecuteSecrets(t *testing.T) {
 			t.Errorf("日志中出现了 secret（%s）：\n%s", leak, log)
 		}
 	}
-	for _, s := range []string{"env=***", "inline=***"} {
+	for _, s := range []string{"env=***", "inline=${{ secrets.TOKEN }}"} {
 		if !strings.Contains(log, s) {
 			t.Errorf("日志中没有 %q：\n%s", s, log)
 		}
