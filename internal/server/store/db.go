@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -147,4 +148,95 @@ func TryAdvisoryLock(ctx context.Context, conn *pgxpool.Conn, key string) (unloc
 		}
 		return nil
 	}, true, nil
+}
+
+type AdvisoryLock struct {
+	mu     sync.Mutex
+	conn   *pgxpool.Conn
+	key    string
+	pid    int32
+	closed bool
+}
+
+func AcquireAdvisoryLock(ctx context.Context, db *DB, key string) (*AdvisoryLock, bool, error) {
+	conn, err := db.Acquire(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	var (
+		locked bool
+		pid    int32
+	)
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0)), pg_backend_pid()`, key).Scan(&locked, &pid); err != nil {
+		conn.Release()
+		return nil, false, err
+	}
+	if !locked {
+		conn.Release()
+		return nil, false, nil
+	}
+	return &AdvisoryLock{conn: conn, key: key, pid: pid}, true, nil
+}
+
+func (l *AdvisoryLock) PID() int32 { return l.pid }
+
+func (l *AdvisoryLock) Check(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.conn == nil {
+		return errors.New("会话锁连接已关闭")
+	}
+	cctx, cancel := context.WithTimeout(ctx, advisoryUnlockTimeout)
+	defer cancel()
+	var held bool
+	err := l.conn.QueryRow(cctx, `SELECT EXISTS (
+		SELECT 1 FROM pg_locks
+		WHERE locktype = 'advisory'
+		  AND objsubid = 1
+		  AND pid = pg_backend_pid()
+		  AND granted
+		  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		  AND classid = ((hashtextextended($1, 0) >> 32) & 4294967295)::oid
+		  AND objid = (hashtextextended($1, 0) & 4294967295)::oid
+	)`, l.key).Scan(&held)
+	if err != nil {
+		return fmt.Errorf("检查会话锁状态：%w", err)
+	}
+	if !held {
+		return fmt.Errorf("连接不再持有会话锁（%s）", l.key)
+	}
+	return nil
+}
+
+func (l *AdvisoryLock) Release(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.conn == nil {
+		return nil
+	}
+	l.closed = true
+	conn := l.conn
+	l.conn = nil
+	defer conn.Release()
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), advisoryUnlockTimeout)
+	defer cancel()
+	if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, l.key); err != nil {
+		return errors.Join(fmt.Errorf("释放会话锁：%w", err), conn.Conn().Close(uctx))
+	}
+	return nil
+}
+
+func (l *AdvisoryLock) Discard(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.conn == nil {
+		return nil
+	}
+	l.closed = true
+	conn := l.conn
+	l.conn = nil
+	defer conn.Release()
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), advisoryUnlockTimeout)
+	defer cancel()
+	return conn.Conn().Close(uctx)
 }

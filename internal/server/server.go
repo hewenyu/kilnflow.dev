@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -82,12 +83,16 @@ const (
 	// bgShutdownTimeout 是退出时等待后台循环结束的超时上限。
 	bgShutdownTimeout = 15 * time.Second
 	// serverSingletonLockKey 是启动时抢占的数据库会话级单实例锁键名。
-	serverSingletonLockKey = "kiln:server-singleton"
+	serverSingletonLockKey   = "kiln:server-singleton"
+	singletonHeartbeatPeriod = 30 * time.Second
 	// Connect RPC 请求体分级上限与非 CAS 请求体读超时。
 	maxAdminRPCMessage      = 2 << 20
 	maxRunnerRPCMessage     = 5 << 20
 	maxPublicAuthRPCMessage = 64 << 10
 	rpcReadTimeout          = 30 * time.Second
+	publicAuthRateBurst     = 30
+	publicAuthRatePerSec    = 5
+	publicAuthMaxIPKeys     = 4096
 	// maxCASObject 是通过预签名 URL 上传的单个对象的上限。
 	maxCASObject = cas.MaxObjectSize
 	// repoOutboxConcurrency 是按仓库执行的合并队列与自动打 tag outbox 车道的最大并发数。
@@ -134,13 +139,16 @@ type Server struct {
 	// autoTag 给经过 PR 合入默认分支的 commit 打 tag 并规划发布（PLAN #29.4）。
 	autoTag *autotag.Service
 	// gitCred 是按操作签发 git 凭据的登记；没有配置 GitHub App 时为 nil。
-	gitCred     *gitcred.Registry
-	cloud       *cloud.Registry
-	autoscale   *autoscale.Controller
-	admin       *admin.Service
-	dashboard   *web.Dashboard
-	retention   *retention.Collector
-	readTimeout time.Duration
+	gitCred            *gitcred.Registry
+	cloud              *cloud.Registry
+	autoscale          *autoscale.Controller
+	admin              *admin.Service
+	dashboard          *web.Dashboard
+	retention          *retention.Collector
+	readTimeout        time.Duration
+	singletonHeartbeat time.Duration
+	bgShutdownWait     time.Duration
+	publicAuthLimiter  *ipRateLimiter
 
 	appMu     sync.Mutex
 	appClosed bool
@@ -267,12 +275,21 @@ func (s *Server) init(ctx context.Context) error {
 	s.outboxWorker.Handle(outbox.KindPRVerified, s.handlePRVerified)
 
 	// 事件接入、保留策略、管理操作、Dashboard
+	webhookTempDir := filepath.Join(s.cfg.DataDir, "tmp")
+	if err := os.MkdirAll(webhookTempDir, 0o700); err != nil {
+		return err
+	}
+	if err := ingest.CleanupWebhookTempFiles(webhookTempDir); err != nil {
+		s.log.Warn("清理残留 webhook 临时文件失败", "dir", webhookTempDir, "err", err)
+	}
+	s.publicAuthLimiter = newIPRateLimiter(publicAuthRateBurst, publicAuthRatePerSec, publicAuthMaxIPKeys, time.Now)
 	s.ingest = ingest.New(ingest.Config{
 		WebhookSecret:     s.cfg.GitHubWebhookSecret,
 		AllowedAccounts:   s.cfg.AllowedAccounts,
 		ReconcileInterval: s.cfg.ReconcileInterval,
 		ReconcileDelay:    s.cfg.ReconcileDelay,
 		ReconcileRepos:    s.cfg.ReconcileRepos,
+		WebhookTempDir:    webhookTempDir,
 	}, ingest.Deps{
 		DB: s.db, GitHub: s.gh, Planner: s.planner, Outbox: s.outbox, Engine: s.engine, Hub: s.hub, Log: s.log,
 		IsSelf: s.isSelf, MergeQueue: s.mergeQueue, AutoTag: s.autoTag,
@@ -514,35 +531,74 @@ func (s *Server) OIDC() *oidc.Issuer { return s.oidc }
 
 // Run 启动后台循环和 HTTP 服务，直到 ctx 结束；返回前先停止接纳并取消进行中的同步规划，再等待后台循环退出。
 func (s *Server) Run(ctx context.Context) (retErr error) {
-	releaseSingleton, err := s.acquireSingletonLock(ctx)
+	singletonLock, err := s.acquireSingletonLock(ctx)
 	if err != nil {
 		return err
 	}
+	skipUnlock := false
 	defer func() {
-		if uerr := releaseSingleton(ctx); uerr != nil {
-			retErr = errors.Join(retErr, uerr)
+		if skipUnlock {
+			if cerr := singletonLock.Discard(ctx); cerr != nil {
+				s.log.Warn("关闭单实例启动锁连接失败", "err", cerr)
+			}
+			return
+		}
+		if uerr := singletonLock.Release(ctx); uerr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("释放单实例启动锁失败：%w", uerr))
 		}
 	}()
-	if err := s.engine.ExtendLeasesOnStartup(ctx); err != nil {
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	hbCtx, stopHB := context.WithCancel(runCtx)
+	var hbWG sync.WaitGroup
+	lockLost := make(chan error, 1)
+	hbWG.Go(func() {
+		t := time.NewTicker(durationOr(s.singletonHeartbeat, singletonHeartbeatPeriod))
+		defer t.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-t.C:
+			}
+			if err := singletonLock.Check(hbCtx); err != nil {
+				if hbCtx.Err() != nil {
+					return
+				}
+				s.log.Error("单实例启动锁心跳检测失败，触发控制面退出", "lock", serverSingletonLockKey, "pid", singletonLock.PID(), "err", err)
+				lockLost <- fmt.Errorf("单实例启动锁丢失（%s）：%w", serverSingletonLockKey, err)
+				cancelRun()
+				return
+			}
+		}
+	})
+	defer func() {
+		stopHB()
+		hbWG.Wait()
+		select {
+		case lostErr := <-lockLost:
+			skipUnlock = true
+			retErr = errors.Join(retErr, lostErr)
+		default:
+		}
+	}()
+
+	if err := s.engine.ExtendLeasesOnStartup(runCtx); err != nil {
 		return err
 	}
-	if err := s.publish.ResetClaims(ctx); err != nil {
+	if err := s.publish.ResetClaims(runCtx); err != nil {
 		return err
 	}
 	if s.gh != nil {
-		// 在启动 ingest 之前读取 App 信息，事件过滤需要 bot 账号。
-		// 启动时不列出 installation 和仓库：仓库目录按事件增量更新，或由用户显式"刷新仓库"
-		s.loadApp(ctx)
+		s.loadApp(runCtx)
 	} else {
 		s.log.Warn("没有配置 GitHub App（KILN_GITHUB_APP_ID），只能使用 Runner 和管理接口")
 	}
-	// 后台循环都在 bgCtx 结束时退出；HTTP 服务异常退出时也要停止它们，所以用单独的 ctx
-	bgCtx, stop := context.WithCancel(ctx)
-	var (
-		wg        sync.WaitGroup
-		runningMu sync.Mutex
-		running   = map[string]struct{}{}
-	)
+	bgCtx, stop := context.WithCancel(runCtx)
+	var wg sync.WaitGroup
+	var runningMu sync.Mutex
+	running := map[string]struct{}{}
 	startLoop := func(name string, fn func(context.Context)) {
 		runningMu.Lock()
 		running[name] = struct{}{}
@@ -558,7 +614,9 @@ func (s *Server) Run(ctx context.Context) (retErr error) {
 	}
 	defer func() {
 		stop()
-		if !waitGroupWithTimeout(&wg, bgShutdownTimeout) {
+		waitTimeout := durationOr(s.bgShutdownWait, bgShutdownTimeout)
+		if !waitGroupWithTimeout(&wg, waitTimeout) {
+			skipUnlock = true
 			runningMu.Lock()
 			pending := make([]string, 0, len(running))
 			for name := range running {
@@ -566,7 +624,7 @@ func (s *Server) Run(ctx context.Context) (retErr error) {
 			}
 			runningMu.Unlock()
 			slices.Sort(pending)
-			s.log.Warn("等待后台循环退出超时", "timeout", bgShutdownTimeout, "loops", pending)
+			s.log.Warn("等待后台循环退出超时，跳过主动释放单实例锁", "timeout", waitTimeout, "loops", pending)
 		}
 		s.waitGitCred()
 	}()
@@ -575,52 +633,52 @@ func (s *Server) Run(ctx context.Context) (retErr error) {
 	startLoop("outbox", s.outboxWorker.Run)
 	startLoop("engine-sweeper", s.engine.RunSweeper)
 	startLoop("publish", s.publish.Run)
-	startLoop("reconcile", s.ingest.RunReconcile)
+	if s.gh != nil && s.cfg.ReconcileInterval > 0 && len(s.cfg.ReconcileRepos) > 0 {
+		startLoop("reconcile", s.ingest.RunReconcile)
+	}
 	startLoop("retention", s.retention.Run)
 	startLoop("autoscale", s.autoscale.Run)
 	startLoop("mergequeue", s.mergeQueue.Run)
 	startLoop("autotag", s.autoTag.Run)
 
 	srv := s.newHTTPServer(logRequests(s.log, s.Handler()))
-	return serveHTTP(ctx, srv, shutdownGrace, shutdownTimeout, func() {
+	return serveHTTP(runCtx, srv, shutdownGrace, shutdownTimeout, func() {
 		s.log.Info("kiln-server 已启动", "listen", s.cfg.Listen, "public_url", s.cfg.PublicURL, "version", buildinfo.Version())
 		s.warnInsecurePublicURL()
 	}, s.stopAppLoad)
 }
 
-func (s *Server) acquireSingletonLock(ctx context.Context) (func(context.Context) error, error) {
-	conn, err := s.db.Acquire(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("获取单实例启动锁连接失败：%w", err)
+func durationOr(v, def time.Duration) time.Duration {
+	if v > 0 {
+		return v
 	}
-	unlock, locked, err := store.TryAdvisoryLock(ctx, conn, serverSingletonLockKey)
+	return def
+}
+
+func (s *Server) acquireSingletonLock(ctx context.Context) (*store.AdvisoryLock, error) {
+	lock, locked, err := store.AcquireAdvisoryLock(ctx, s.db, serverSingletonLockKey)
 	if err != nil {
-		conn.Release()
 		return nil, fmt.Errorf("获取单实例启动锁失败：%w", err)
 	}
 	if !locked {
-		conn.Release()
 		return nil, fmt.Errorf("已有另一个 kiln-server 实例持有单实例启动锁（%s），请先停止旧实例后再启动", serverSingletonLockKey)
 	}
-	return func(ctx context.Context) error {
-		defer conn.Release()
-		if err := unlock(ctx); err != nil {
-			return fmt.Errorf("释放单实例启动锁失败：%w", err)
-		}
-		return nil
-	}, nil
+	return lock, nil
 }
 
 func isPublicRunnerAuthProcedure(path string) bool {
 	return path == runnerv1connect.RunnerServiceEnrollProcedure || path == runnerv1connect.RunnerServiceAuthenticateProcedure
 }
 
-func (s *Server) runnerRequestGate(ctx context.Context, spec connect.Spec, _ connect.Peer, header http.Header) (context.Context, error) {
+func (s *Server) runnerRequestGate(ctx context.Context, spec connect.Spec, peer connect.Peer, header http.Header) (context.Context, error) {
 	if isPublicRunnerAuthProcedure(spec.Procedure) {
 		if rawLen := header.Get("Content-Length"); rawLen != "" {
 			if n, err := strconv.ParseInt(rawLen, 10, 64); err == nil && n > maxPublicAuthRPCMessage {
 				return nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("请求体超过上限（最大 %d 字节）", maxPublicAuthRPCMessage))
 			}
+		}
+		if s.publicAuthLimiter != nil && !s.publicAuthLimiter.allow(s.clientIP(peer.Addr, header)) {
+			return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("请求过于频繁，请稍后重试"))
 		}
 		return ctx, nil
 	}
@@ -632,6 +690,102 @@ func (s *Server) runnerRequestGate(ctx context.Context, spec connect.Spec, _ con
 		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("未认证：%w", err))
 	}
 	return ctx, nil
+}
+
+type ipTokenBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+type ipRateLimiter struct {
+	mu             sync.Mutex
+	capacity, rate float64
+	maxKeys        int
+	now            func() time.Time
+	buckets        map[string]ipTokenBucket
+}
+
+func newIPRateLimiter(capacity, rate float64, maxKeys int, now func() time.Time) *ipRateLimiter {
+	if now == nil {
+		now = time.Now
+	}
+	return &ipRateLimiter{capacity: capacity, rate: rate, maxKeys: maxKeys, now: now, buckets: make(map[string]ipTokenBucket)}
+}
+
+func (l *ipRateLimiter) allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	b, ok := l.buckets[key]
+	if !ok {
+		if len(l.buckets) >= l.maxKeys {
+			l.evictLocked(now)
+		}
+		b = ipTokenBucket{tokens: l.capacity, last: now}
+	} else if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
+		b.tokens = min(l.capacity, b.tokens+elapsed*l.rate)
+		b.last = now
+	}
+	if b.tokens < 1 {
+		l.buckets[key] = b
+		return false
+	}
+	b.tokens--
+	l.buckets[key] = b
+	return true
+}
+
+func (l *ipRateLimiter) evictLocked(now time.Time) {
+	var oldestKey string
+	var oldestLast time.Time
+	for k, b := range l.buckets {
+		if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 && b.tokens+elapsed*l.rate >= l.capacity {
+			delete(l.buckets, k)
+			continue
+		}
+		if oldestKey == "" || b.last.Before(oldestLast) {
+			oldestKey, oldestLast = k, b.last
+		}
+	}
+	if len(l.buckets) >= l.maxKeys && oldestKey != "" {
+		delete(l.buckets, oldestKey)
+	}
+}
+
+func (s *Server) isTrustedProxy(addr netip.Addr) bool {
+	return s.cfg != nil && slices.ContainsFunc(s.cfg.TrustedProxies, func(p netip.Prefix) bool { return p.Contains(addr) })
+}
+
+func (s *Server) clientIP(remoteAddr string, header http.Header) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil || host == "" {
+		host = remoteAddr
+	}
+	remote, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	remote = remote.Unmap()
+	if !s.isTrustedProxy(remote) {
+		return remote.String()
+	}
+	var hops []string
+	for _, v := range header.Values("X-Forwarded-For") {
+		for part := range strings.SplitSeq(v, ",") {
+			hops = append(hops, strings.TrimSpace(part))
+		}
+	}
+	for _, raw := range slices.Backward(hops) {
+		addr, err := netip.ParseAddr(raw)
+		if err != nil {
+			return remote.String()
+		}
+		addr = addr.Unmap()
+		if !s.isTrustedProxy(addr) {
+			return addr.String()
+		}
+	}
+	return remote.String()
 }
 
 func limitPublicAuthBody(next http.Handler) http.Handler {
@@ -690,17 +844,10 @@ func withReadDeadline(timeout time.Duration, next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) rpcReadTimeout() time.Duration {
-	if s.readTimeout > 0 {
-		return s.readTimeout
-	}
-	return rpcReadTimeout
-}
-
 func (s *Server) newHTTPServer(h http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              s.cfg.Listen,
-		Handler:           withReadDeadline(s.rpcReadTimeout(), h),
+		Handler:           withReadDeadline(durationOr(s.readTimeout, rpcReadTimeout), h),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
@@ -731,7 +878,7 @@ func waitGroupWithTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
 }
 
 func (s *Server) runLoop(ctx context.Context, name string, fn func(context.Context)) {
-	const panicRestartBackoff = time.Second
+	const restartBackoff = time.Second
 	for {
 		panicked := false
 		func() {
@@ -743,10 +890,13 @@ func (s *Server) runLoop(ctx context.Context, name string, fn func(context.Conte
 			}()
 			fn(ctx)
 		}()
-		if !panicked || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return
 		}
-		t := time.NewTimer(panicRestartBackoff)
+		if !panicked {
+			s.log.Error("后台循环意外提前退出，将重启", "loop", name)
+		}
+		t := time.NewTimer(restartBackoff)
 		select {
 		case <-ctx.Done():
 			t.Stop()

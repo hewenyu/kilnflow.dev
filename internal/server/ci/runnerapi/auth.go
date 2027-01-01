@@ -26,7 +26,23 @@ const (
 	minNonceLen         = 16
 	MaxNonceLen         = 128
 	NonceRetention      = 10 * time.Minute
+	enrollPrefix        = "kiln-enroll-"
+	minEnrollTokenLen   = len(enrollPrefix) + 4
+	maxEnrollTokenLen   = 128
 )
+
+func validEnrollTokenShape(tok string) bool {
+	if len(tok) < minEnrollTokenLen || len(tok) > maxEnrollTokenLen || !strings.HasPrefix(tok, enrollPrefix) {
+		return false
+	}
+	for i := len(enrollPrefix); i < len(tok); i++ {
+		c := tok[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
 
 type Rejection struct{ msg string }
 
@@ -62,6 +78,9 @@ func (s *Service) enrollCI(ctx context.Context, m *runnerv1.EnrollRequest) (enro
 	}
 	if m.Name == "" {
 		return res, Reject("需要 Runner 名称")
+	}
+	if !validEnrollTokenShape(m.Token) {
+		return res, Reject("enroll token 无效、已使用或已过期")
 	}
 	err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		var (
@@ -153,6 +172,12 @@ func (s *Service) enrollCI(ctx context.Context, m *runnerv1.EnrollRequest) (enro
 }
 
 func (s *Service) authenticateRunner(ctx context.Context, runnerID, ts int64, nonce string, sig []byte) (string, time.Time, error) {
+	if runnerID <= 0 {
+		return "", time.Time{}, Reject("Runner ID 无效")
+	}
+	if len(sig) != ed25519.SignatureSize {
+		return "", time.Time{}, Reject("签名无效")
+	}
 	if d := time.Since(time.Unix(ts, 0)); d > authClockSkew || d < -authClockSkew {
 		return "", time.Time{}, Reject("时间戳与 Server 相差超过 %d 秒，请检查 Runner 的时钟", int64(authClockSkew/time.Second))
 	}

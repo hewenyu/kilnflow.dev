@@ -94,7 +94,7 @@
 
 * **部分索引字面量约定**：`jobs_pending`、`jobs_leased`、`runs_concurrency` 等部分索引条件为字面量，查询 SQL 中的状态值必须写字面量而非 `$1` 参数，否则无法命中索引。
 * **按 commit 索引**：`runs` 永久保留，建立 `(repo_id, sha)` 索引（`runs_repo_sha`），防止历史增长拖慢 PR 查验。
-* **单实例现状**：`Server.Run` 启动最前面（租约续期与发布认领重置之前）在独立数据库连接上抢占会话级 advisory lock（`kiln:server-singleton`），冲突时立即失败退出，直至 HTTP 停服且全部后台循环退出后才释放。进程内唤醒使用 `notify.Hub`（未用 Postgres `LISTEN/NOTIFY`）；生产注册 9 个后台循环（`ingest`、`outbox`、`engine-sweeper`、`publish`、`reconcile`、`retention`、`autoscale`、`mergequeue`、`autotag`），其中 `outbox` 按 `kind` 分车道有限并发投递，合并队列与自动打 tag 使用仓库级 advisory lock，`ci/autoscale` 使用全局 advisory lock（`kiln:ci-autoscale`）。
+* **单实例现状**：`Server.Run` 启动最前面（租约续期与发布认领重置之前）在独立数据库连接上抢占会话级 advisory lock（`kiln:server-singleton`），冲突时立即失败退出；运行期每 30s 在持锁连接查 `pg_locks` 监测存活，失锁或断连立即取消运行态并返回错误。停服时待 HTTP 停止且全部后台循环退出后主动解锁，若后台退出超时则跳过主动 `pg_advisory_unlock` 直接销毁连接。进程内唤醒使用 `notify.Hub`（未用 Postgres `LISTEN/NOTIFY`）；生产注册 8 个常驻后台循环（`ingest`、`outbox`、`engine-sweeper`、`publish`、`retention`、`autoscale`、`mergequeue`、`autotag`）及按配置启用的 `reconcile`，非取消提前退出记 `ERROR` 并退避重启；`outbox` 按 `kind` 分车道有限并发投递，合并队列与自动打 tag 使用仓库级 advisory lock，`ci/autoscale` 使用全局 advisory lock（`kiln:ci-autoscale`）。
 
 
 ---
@@ -110,7 +110,7 @@
 
 ### 5.2 威胁与对策
 
-* **Webhook 与公网 RPC 边界**：Webhook 限制 8 路并发读体并按 `X-Hub-Signature-256` 流式计算 HMAC-SHA256，正文超 1 MiB 溢写临时文件，恒定时间验签失败直接 401 关连接且不读回内存，`delivery_id` 去重落库。`AdminService`（2 MiB）与 `RunnerService`（5 MiB）在解码前经 `connect.WithRequestGate` 鉴权（`Enroll`/`Authenticate` 免 Bearer 但经 Gate 与 `MaxBytesReader` 双重限制 64 KiB）；非 `/cas/` 的 POST/PUT 请求统一加 30s 读体超时（读完即清，不影响 `Acquire` 长轮询与 CAS 大对象上传）。
+* **Webhook 与公网 RPC 边界**：Webhook 限制 8 路并发读体并按 `X-Hub-Signature-256` 流式计算 HMAC-SHA256，正文超 1 MiB 溢写至 `KILN_DATA_DIR/tmp`（启动时清理残留 `kiln-webhook-*`），恒定时间验签失败直接 401 关连接且不读回内存，`delivery_id` 去重落库。`AdminService`（2 MiB）与 `RunnerService`（5 MiB）在解码前经 `connect.WithRequestGate` 鉴权（`Enroll`/`Authenticate` 免 Bearer，但受 64 KiB 请求体上限、按客户端 IP 令牌桶限流与入库前令牌/参数形状快拒保护）；非 `/cas/` 的 POST/PUT 请求统一加 30s 读体超时（读完即清，不影响 `Acquire` 长轮询与 CAS 大对象上传）。
 * **控制面签名密钥与 Runner 隔离**：`auth` 的 `runner_token_key` 与 `cas_url_key` 以 `secretbox` 信封加密（`enc:v1:` 前缀）存入 `kv`，兼容旧明文并就地升级。CI Runner 仅见分给自己的 job 与其引用的 secret（仅执行前经 `FetchSecrets` 下发、不落盘，日志多形式脱敏：长度 ≥4 字节，覆盖原文、base64 标准/无填充、URL Query/Path 编码与换行归一化/逐行，不覆盖 JSON/HTML 转义等变体）；源码凭据按操作签发只读短期 token、用后吊销；npm/镜像等发布凭据仅留 Server（macOS 签名证书除外，须放在带 ref 策略的 environment）。
 
 ### 5.3 Secret、变量与 Environment（三级作用域）
@@ -129,7 +129,7 @@
 
 * GitHub App OAuth 登录：`KILN_ADMINS`（全权限）、`KILN_USERS`（查看、启动、重跑、取消），名单外拒绝。
 * **管理员绑定（C11）**：首登 admin token 后在“设置 → 登录与身份”绑定 GitHub 账号（按 ID 识别），经 GitHub 成功登录后可关闭 Dashboard token 登录（CLI 仍用 admin token，`kiln admin token-login on` 恢复）。
-* 权限每请求实时重算（会话 7 天）；登录 OAuth state 绑定 `HttpOnly` cookie 防登录 CSRF；`POST /logout` 校验 CSRF；页面 JSON 须带 `X-Kiln-UI: 1`；禁止 iframe 嵌入（`X-Frame-Options: DENY`、`frame-ancestors 'none'`）；管理写操作与审计日志同事务提交（跨外部 API 的同步、对账与连通性诊断按 best-effort 记录）。
+* 权限每请求实时重算（会话 7 天）；登录 OAuth state 绑定 `HttpOnly` cookie 防登录 CSRF；`POST /login` 与 `POST /logout` 均拒绝跨站请求（403），`POST /logout` 同时校验 CSRF；页面 JSON 须带 `X-Kiln-UI: 1`；禁止 iframe 嵌入（`X-Frame-Options: DENY`、`frame-ancestors 'none'`）；管理写操作与审计日志同事务提交（跨外部 API 的同步、对账与连通性诊断按 best-effort 记录）。
 
 ### 5.5 自托管 OIDC 与弹性云凭据
 

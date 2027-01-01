@@ -148,7 +148,7 @@ func TestCASUploadDelayedPatchAfterHead(t *testing.T) {
 	t.Parallel()
 	data, digest, file := writeTestArtifact(t, 12)
 
-	t.Run("首片在 HEAD 之后延迟落盘触发 409 时自动重建会话并完成上传", func(t *testing.T) {
+	t.Run("首片在 HEAD 之后延迟落盘触发 409 时原会话按新偏移续传完成上传", func(t *testing.T) {
 		t.Parallel()
 		fs := newFakeServer(t)
 		c := runnerkit.NewClient(fs.URL(), 1, nil)
@@ -204,6 +204,15 @@ func TestCASUploadDelayedPatchAfterHead(t *testing.T) {
 		}
 		if got, ok := fs.blob(digest); !ok || !slices.Equal(got, data) {
 			t.Fatalf("产物校验失败：ok=%v", ok)
+		}
+		posts := 0
+		for _, m := range fs.casRequestMethods() {
+			if m == http.MethodPost {
+				posts++
+			}
+		}
+		if posts != 1 {
+			t.Fatalf("重复分片 409 应保留原会话续传，POST 次数 = %d，期望 1", posts)
 		}
 	})
 
@@ -265,30 +274,20 @@ func TestCASUploadDelayedPatchAfterHead(t *testing.T) {
 		}
 	})
 
-	t.Run("持续延迟落盘反复触发 409 时受 maxOffset 与重试上限约束退出", func(t *testing.T) {
+	t.Run("持续无进展的 409 时受 maxOffset 与重试上限约束退出", func(t *testing.T) {
 		t.Parallel()
 		fs := newFakeServer(t)
 		c := runnerkit.NewClient(fs.URL(), 1, nil)
 		putURL := "/cas/" + digest + "?sig=" + casSig(http.MethodPut, digest)
 
-		var mu sync.Mutex
-		delayedBySession := map[string][]byte{}
-		fs.patchHook = func(w http.ResponseWriter, r *http.Request, d, uploadID string, off int64) bool {
+		fs.patchHook = func(w http.ResponseWriter, r *http.Request, _ string, _ string, off int64) bool {
 			if off != 4 {
 				return false
 			}
-			mu.Lock()
-			chunk, seen := delayedBySession[uploadID]
-			if !seen {
-				body, _ := io.ReadAll(r.Body)
-				delayedBySession[uploadID] = body
-				mu.Unlock()
-				http.Error(w, "gateway 502 at offset 4", http.StatusBadGateway)
-				return true
-			}
-			mu.Unlock()
-			_, _, _ = fs.casUploads.AppendUpload(r.Context(), d, uploadID, 4, int64(len(chunk)), bytes.NewReader(chunk))
-			return false
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set(cas.HeaderUploadOffset, "4")
+			http.Error(w, "stalled conflict at offset 4", http.StatusConflict)
+			return true
 		}
 
 		failures := 0
@@ -303,7 +302,7 @@ func TestCASUploadDelayedPatchAfterHead(t *testing.T) {
 			},
 		})
 		if err == nil || failures != 3 {
-			t.Fatalf("反复在相同偏移触发 409 应在第 3 次终止：err=%v, failures=%d", err, failures)
+			t.Fatalf("反复在相同偏移触发无进展 409 应在第 3 次终止：err=%v, failures=%d", err, failures)
 		}
 	})
 

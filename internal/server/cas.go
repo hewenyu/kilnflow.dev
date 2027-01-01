@@ -278,7 +278,9 @@ func (s *Server) casAppendError(ctx context.Context, w http.ResponseWriter, dige
 		return
 	}
 	if oe, ok := errors.AsType[*cas.UploadOffsetError](err); ok {
-		w.Header().Set(cas.HeaderUploadOffset, strconv.FormatInt(oe.Current, 10))
+		if oe.Got < oe.Current {
+			w.Header().Set(cas.HeaderUploadOffset, strconv.FormatInt(oe.Current, 10))
+		}
 		http.Error(w, oe.Error(), http.StatusConflict)
 		return
 	}
@@ -345,12 +347,11 @@ func (s *Server) serveCASObjectZstd(w http.ResponseWriter, digest string, rc io.
 		return
 	}
 	_, copyErr := io.Copy(zw, rc)
-	closeErr := zw.Close()
 	if copyErr != nil {
 		s.log.Warn("发送 CAS 对象", "digest", digest, "err", copyErr)
-		return
+		panic(http.ErrAbortHandler)
 	}
-	if closeErr != nil {
+	if closeErr := zw.Close(); closeErr != nil {
 		s.log.Warn("发送 CAS 对象", "digest", digest, "err", closeErr)
 	}
 }
