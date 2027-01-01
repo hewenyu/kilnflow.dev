@@ -57,10 +57,6 @@ export function isOffline(r: RunnerView): boolean {
   return !r.Revoked && !r.Online
 }
 
-export function isPaused(r: RunnerView): boolean {
-  return !r.Revoked && r.Drain
-}
-
 export function isUpgradeFailed(r: RunnerView): boolean {
   return !r.Revoked && r.Upgrade != null && upgradeTone(r, r.Upgrade) === 'bad'
 }

@@ -46,6 +46,6 @@ Kiln 是自托管 CI，替代 GitHub Actions 构建 Go/TS 二进制和各类 run
 
 1. 像 GitHub 一样熟悉：相同概念用相同位置、图标和说法。
 2. 状态可解释：给出原因和下一步。
-3. Dashboard 是唯一操作面：不必去 GitHub Settings 或服务器上找。
+3. Dashboard 与 `kiln` CLI 共同构成完整控制面（`CLI >= Web`，浏览器仅用于 OAuth 绑定管理员账号）：不必去 GitHub Settings 或登录服务器排查常规状态。
 4. 不打断操作：自动更新不丢焦点、选中文字、输入和打开的对话框。
 5. 操作先说后果：改变状态的操作先确认，写清影响、能否撤销和怎么恢复。
