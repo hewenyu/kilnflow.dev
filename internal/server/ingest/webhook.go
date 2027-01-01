@@ -30,6 +30,7 @@ const (
 	maxWebhookInflight          = 8
 	webhookMemorySpillThreshold = 1 << 20
 	webhookReadTimeout          = 10 * time.Second
+	webhookTempPrefix           = "kiln-webhook-"
 )
 
 var (
@@ -142,7 +143,7 @@ func (b *webhookSpillBuffer) Write(p []byte) (int, error) {
 	if int64(b.mem.Len())+int64(len(p)) <= b.threshold {
 		return b.mem.Write(p)
 	}
-	f, err := os.CreateTemp(b.tempDir, "kiln-webhook-*")
+	f, err := os.CreateTemp(b.tempDir, webhookTempPrefix+"*")
 	if err != nil {
 		return 0, err
 	}

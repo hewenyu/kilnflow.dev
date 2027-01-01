@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -742,4 +743,41 @@ func TestHandleWebhookStreamingSpillAndCleanup(t *testing.T) {
 		}
 		assertNoLeftoverTemp(t, tmpDir)
 	})
+}
+
+func TestConfigWebhookTempDirAndCleanup(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	staleFile := filepath.Join(dir, webhookTempPrefix+"stale-123")
+	keepFile := filepath.Join(dir, "other-file.tmp")
+	keepDir := filepath.Join(dir, webhookTempPrefix+"dir")
+	if err := os.WriteFile(staleFile, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keepFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(keepDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	ing := New(Config{WebhookSecret: testSecret, WebhookTempDir: dir}, Deps{})
+	if ing.webhookTempDir != dir {
+		t.Fatalf("webhookTempDir = %q，期望 %q", ing.webhookTempDir, dir)
+	}
+	if err := CleanupWebhookTempFiles(dir); err != nil {
+		t.Fatalf("CleanupWebhookTempFiles：%v", err)
+	}
+	if _, err := os.Stat(staleFile); !os.IsNotExist(err) {
+		t.Fatalf("残留 webhook 临时文件应被清理：err=%v", err)
+	}
+	if _, err := os.Stat(keepFile); err != nil {
+		t.Fatalf("非 webhook 临时文件不应被删除：%v", err)
+	}
+	if _, err := os.Stat(keepDir); err != nil {
+		t.Fatalf("同名目录不应被删除：%v", err)
+	}
+	if err := CleanupWebhookTempFiles(filepath.Join(dir, "missing")); err != nil {
+		t.Fatalf("不存在的目录清理应返回 nil：%v", err)
+	}
 }

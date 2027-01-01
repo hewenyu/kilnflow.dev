@@ -287,7 +287,11 @@ func (s *FSStore) AppendUpload(ctx context.Context, digest, uploadID string, off
 	if offset < 0 || offset > totalSize {
 		return abort(fmt.Errorf("%w：offset %d 超出 [0, %d]", ErrUploadOutOfBounds, offset, totalSize))
 	}
-	if offset != cur {
+	if offset < cur {
+		_ = f.Close()
+		return cur, false, &UploadOffsetError{Current: cur, Got: offset}
+	}
+	if offset > cur {
 		_ = f.Close()
 		_ = os.Remove(uploadPath)
 		return cur, false, &UploadOffsetError{Current: cur, Got: offset}

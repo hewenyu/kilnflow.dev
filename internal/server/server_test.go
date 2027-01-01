@@ -14,12 +14,18 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"connectrpc.com/connect"
 
 	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1/apiv1connect"
 	"github.com/hewenyu/kilnflow.dev/gen/go/kiln/runner/v1/runnerv1connect"
@@ -688,5 +694,199 @@ func TestWaitGroupWithTimeout(t *testing.T) {
 	defer close(unblock)
 	if waitGroupWithTimeout(&slow, 20*time.Millisecond) {
 		t.Fatal("阻塞中的 WaitGroup 应按超时返回 false")
+	}
+}
+
+func TestWebhookTempDirWiredAndCleanedOnStartup(t *testing.T) {
+	t.Parallel()
+	fake := fakegithub.New("tester")
+	t.Cleanup(fake.Close)
+
+	dataDir := t.TempDir()
+	tmpDir := filepath.Join(dataDir, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(tmpDir, "kiln-webhook-leftover")
+	keep := filepath.Join(tmpDir, "keep.txt")
+	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keep, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newTestServer(t, withGitHubApp(t, fake), func(c *Config) { c.DataDir = dataDir })
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("启动时应清理 DataDir/tmp 下残留 kiln-webhook-*：err=%v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("非 webhook 临时文件不应被清理：%v", err)
+	}
+
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+
+	pad := strings.Repeat("a", (1<<20)+64*1024)
+	fullBody := []byte(`{"action":"opened","pad":"` + pad + `"}`)
+	split := len(fullBody) - 64
+
+	pr, pw := io.Pipe()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/webhook", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(gh.HeaderSignature, gh.Sign([]byte(testWebhookSecret), fullBody))
+	req.Header.Set(gh.HeaderDelivery, "wired-spill-1")
+	req.Header.Set(gh.HeaderEvent, "pull_request")
+
+	respCh := make(chan int, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		respCh <- resp.StatusCode
+	}()
+
+	if _, err := pw.Write(fullBody[:split]); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	foundSpill := false
+	for !foundSpill && time.Now().Before(deadline) {
+		entries, err := os.ReadDir(tmpDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "kiln-webhook-") {
+				foundSpill = true
+				break
+			}
+		}
+		if !foundSpill {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if _, err := pw.Write(fullBody[split:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := pw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-errCh:
+		t.Fatalf("发送 webhook 失败：%v", err)
+	case code := <-respCh:
+		if code != http.StatusAccepted {
+			t.Fatalf("状态码 = %d，期望 202", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待 webhook 响应超时")
+	}
+	if !foundSpill {
+		t.Fatal("超过 1 MiB 的 webhook 请求体应溢写到 DataDir/tmp 而非系统临时目录")
+	}
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "kiln-webhook-") {
+			t.Fatalf("请求结束后不应残留临时文件：%s", e.Name())
+		}
+	}
+}
+
+func TestRunLoopLogsAndRestartsOnUnexpectedEarlyExit(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var buf bytes.Buffer
+	s := &Server{log: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))}
+	var runs atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.runLoop(ctx, "early-exit-loop", func(context.Context) {
+			if runs.Add(1) == 1 {
+				return
+			}
+			cancel()
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runLoop 未能在非取消早退后重启并退出")
+	}
+	if runs.Load() < 2 {
+		t.Fatalf("期望早退后至少重启执行 2 次，实际 %d", runs.Load())
+	}
+	if !strings.Contains(buf.String(), "后台循环意外提前退出") || !strings.Contains(buf.String(), "early-exit-loop") {
+		t.Fatalf("应记录 ERROR 早退日志，实际：%q", buf.String())
+	}
+}
+
+func TestPublicRunnerAuthRateLimit(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	s := &Server{
+		cfg:               &Config{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.1/32")}},
+		publicAuthLimiter: newIPRateLimiter(publicAuthRateBurst, publicAuthRatePerSec, 3, clock),
+	}
+	spec := connect.Spec{Procedure: runnerv1connect.RunnerServiceEnrollProcedure}
+	peerA := connect.Peer{Addr: "198.51.100.10:12345"}
+	for i := range publicAuthRateBurst {
+		if _, err := s.runnerRequestGate(t.Context(), spec, peerA, http.Header{}); err != nil {
+			t.Fatalf("第 %d 次突发请求应放行：%v", i+1, err)
+		}
+	}
+	if _, err := s.runnerRequestGate(t.Context(), spec, peerA, http.Header{}); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("超过突发上限应返回 ResourceExhausted，实际 %v", err)
+	}
+	// 非可信代理伪造 X-Forwarded-For 不能绕过同一来源 IP 限流
+	spoofHdr := http.Header{"X-Forwarded-For": {"203.0.113.99"}}
+	if _, err := s.runnerRequestGate(t.Context(), spec, peerA, spoofHdr); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("非可信代理伪造 XFF 不应绕过限流，实际 %v", err)
+	}
+	// 经可信代理透传的其他客户端 IP 仍可正常通过
+	proxyPeer := connect.Peer{Addr: "10.0.0.1:443"}
+	authSpec := connect.Spec{Procedure: runnerv1connect.RunnerServiceAuthenticateProcedure}
+	if _, err := s.runnerRequestGate(t.Context(), authSpec, proxyPeer, http.Header{"X-Forwarded-For": {"203.0.113.20"}}); err != nil {
+		t.Fatalf("可信代理透传的其他 IP 不应受影响：%v", err)
+	}
+	// 时间推进后令牌按速率恢复
+	advance(time.Second)
+	if _, err := s.runnerRequestGate(t.Context(), spec, peerA, http.Header{}); err != nil {
+		t.Fatalf("令牌补充后应恢复放行：%v", err)
+	}
+	// 验证最大键数淘汰上限，防止内存无限增长
+	for i := range 20 {
+		p := connect.Peer{Addr: fmt.Sprintf("198.51.100.%d:1000", 50+i)}
+		_, _ = s.runnerRequestGate(t.Context(), spec, p, http.Header{})
+	}
+	s.publicAuthLimiter.mu.Lock()
+	nKeys := len(s.publicAuthLimiter.buckets)
+	s.publicAuthLimiter.mu.Unlock()
+	if nKeys > 3 {
+		t.Fatalf("限流桶键数 %d 超过上限 3", nKeys)
 	}
 }

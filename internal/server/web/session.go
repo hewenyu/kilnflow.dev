@@ -342,6 +342,10 @@ func (d *Dashboard) pageLogin(w http.ResponseWriter, r *http.Request) {
 // handleLogin 用 admin token 登录。token 不正确时重新显示登录页（401），在字段旁说明，保留安全的 next，不回显 token；
 // 关闭了 token 登录时返回 403。管理员绑定了 GitHub 账号时，登录的身份就是这个账号。
 func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if isCrossSiteRequest(r) {
+		d.csrfFailed(w, r)
+		return
+	}
 	if !d.parseFormBody(w, r) {
 		return
 	}
