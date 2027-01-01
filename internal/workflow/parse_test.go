@@ -218,7 +218,7 @@ jobs:
     timeout-minutes: 15
     environment: { name: prod, url: "https://x" }
     concurrency: { group: g, cancel-in-progress: "${{ true }}" }
-    strategy: { fail-fast: false, max-parallel: 2, matrix: { os: [a] } }
+    strategy: { fail-fast: false, matrix: { os: [a] } }
     env: { B: "2", A: "1" }
     defaults: { run: { shell: zsh } }
     steps:
@@ -282,7 +282,7 @@ func checkJobANested(t *testing.T, a *Job) {
 	if c := a.Concurrency; c == nil || c.Group != "g" || c.CancelInProgress != "${{ true }}" {
 		t.Errorf("job concurrency = %+v", c)
 	}
-	if s := a.Strategy; s.FailFast == nil || *s.FailFast || s.MaxParallel != 2 || !reflect.DeepEqual(s.MatrixOrder, []string{"os"}) {
+	if s := a.Strategy; s.FailFast == nil || *s.FailFast || !reflect.DeepEqual(s.MatrixOrder, []string{"os"}) {
 		t.Errorf("strategy = %+v", s)
 	}
 	if !reflect.DeepEqual(a.Env.Keys, []string{"B", "A"}) {
@@ -363,7 +363,6 @@ func TestParseJobDiags(t *testing.T) {
 		{"strategy 未知字段", "{ runs-on: linux/arm64, strategy: { matrix: { a: [1] }, retries: 1 }, steps: [{run: x}] }", "strategy 中有未知字段 retries"},
 		{"matrix 是列表", "{ runs-on: linux/arm64, strategy: { matrix: [1] }, steps: [{run: x}] }", "strategy.matrix 应为映射"},
 		{"matrix 变量是映射", "{ runs-on: linux/arm64, strategy: { matrix: { os: { a: 1 } } }, steps: [{run: x}] }", "matrix.os 应为列表"},
-		{"max-parallel 不是整数", "{ runs-on: linux/arm64, strategy: { max-parallel: two }, steps: [{run: x}] }", "应为整数"},
 		{"timeout-minutes 不是整数", "{ runs-on: linux/arm64, timeout-minutes: 1.5, steps: [{run: x}] }", "应为整数"},
 		{"布尔字段写成 yes", "{ runs-on: linux/arm64, network: yes, steps: [{run: x}] }", "应为 true 或 false"},
 		{"needs 是映射", "{ runs-on: linux/arm64, needs: { b: 1 }, steps: [{run: x}] }", "应为字符串或字符串列表"},

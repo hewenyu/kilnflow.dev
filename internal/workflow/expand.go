@@ -155,6 +155,9 @@ func (x *expander) expandConcurrency() {
 func (x *expander) expandJobs() map[string][]*PlannedJob {
 	variants := map[string][]*PlannedJob{}
 	for _, j := range x.w.Jobs {
+		if j.Strategy.DeprecatedMaxParallel != (Pos{}) {
+			x.warnf(j.Strategy.DeprecatedMaxParallel, "job %s 的 strategy.max-parallel 已移除并被忽略；矩阵变体按可用或弹性扩容的 Runner 并行执行（C24）", j.ID)
+		}
 		combos, order, err := expandMatrix(j, x.baseCtx(staticEnvironment(j)))
 		if err != nil {
 			x.errf(j.Pos, "job %s 的矩阵：%v", j.ID, err)

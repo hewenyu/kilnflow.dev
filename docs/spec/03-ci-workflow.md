@@ -98,5 +98,5 @@ plan(event):
 
 * **整个 workflow 规划失败（建** **`failure`** **汇总 Check Run 并带行号 annotation）**：YAML 语法/多文档/别名环/合并键 `<<`/未知字段/重复键；`needs` 缺失或成环；`fetch`/`release` 引用缺失或未选唯一变体；未知平台；容器或服务镜像未固定 `@sha256:`；lockfile 缺失或少平台条目；不支持表达式或 `uses:`；`secrets` 位置非法；`services`/`buildkit`/`signing` 错配 job 类型；environment 不存在或跨仓库发布越权/缺 `notes.from`；矩阵超 256 或显示名冲突。
 * **仅单个 job 失败（同 workflow 其他 job 不受影响）**：先求值 `if`（false 为 `skipped`），否则用到未实现功能（`vm:`、`image:`、job 级 `concurrency`、`release.runtimes`、`verify-reproducible`、`sign: cosign`、`provenance`、`sbom`、`notes.from: commits`）、ref 策略不符、发布 job 非 tag 触发或无目标时，仅该 job 判 `failed`。
-* **警告（照常规划并写入汇总 Check Run）**：引用 `secrets` 未设 `cache: false`；`inputs` 某项匹配为空。
+* **警告（照常规划并写入汇总 Check Run）**：引用 `secrets` 未设 `cache: false`；`inputs` 某项匹配为空；声明不支持的 `strategy.max-parallel`（按警告忽略，不限制并行）。
 * **执行期校验**：`repositories` 跨 installation 在签发源码 token 时拒绝。

@@ -17,7 +17,7 @@
 
 * **三级开关**：L0 全局开关（`kv` `autoscaling.enabled`，默认关）→ L1 云账号 `enabled` → L2 模板 `scale_mode`（`off` / `missing_only` / `auto`），三级同时启用才触发扩容。
 * **直给并行三步规划**：全链路坚持单机单任务（C24），不设策略档位与串行复用门控，规划器按三步确定性执行：
-  1. **空闲在线机分配**：就绪 `pending` 任务按 `Priority DESC`、创建时间与 ID 顺序分配给空闲在线机（常驻 > 按需弹性 > Spot，每台在线机仅接 1 个任务），并扣减仓库 `max_concurrency`（>0 时）与矩阵 `max-parallel` 配额；余项按无在线未暂停常驻机空载可容标记硬缺口（`gapMissing`，零宽限），否则标记溢出（`gapOverflow`，模板 `auto` 且等待超 `queue_grace_seconds`，默认 `0`）。
+  1. **空闲在线机分配**：就绪 `pending` 任务按 `Priority DESC`、创建时间与 ID 顺序分配给空闲在线机（常驻 > 按需弹性 > Spot，每台在线机仅接 1 个任务），并扣减仓库 `max_concurrency`（>0 时）配额；余项按无在线未暂停常驻机空载可容标记硬缺口（`gapMissing`，零宽限），否则标记溢出（`gapOverflow`，模板 `auto` 且等待超 `queue_grace_seconds`，默认 `0`）。
   2. **1 对 1 匹配在途机**：对按紧迫度选出的未满足任务，先核验并发配额，再 1 对 1 匹配未分配的 `creating`/`booting` 在途机（已被 Spot 抢占过且存在可用按需模板的任务跳过 Spot 在途机；多台在途机可承接时按预计剩余启动时间最短、出单优先级与 ID 择优）。
   3. **全成本选型直接开机**：仍未满足的任务从可用模板中选全成本最低者，**直接开机 1 台并行执行**，仅受 `scale_mode`、可选 `queue_grace_seconds`（无倍率）、冷却期及模板/账号/全局 `max_instances` 硬上限限制。
 * **配额受限紧迫度与防饥饿**：同优先级下，等待达饥饿阈值 `max(2*maxQueueGrace, 10m)` 的任务排在未饥饿任务前按创建时间保序；未饥饿任务按 `gapMissing` 优先 → **`HasDownstream` 优先**（在活跃 run 当前 rerun 中被 `waiting` 任务经 `jobs.needs` 依赖的前置任务）→ 可用模板数最少（MRV）→ 资源需求更大（`CPU DESC`、`Memory DESC`）→ 创建时间与 ID 排序，确保配额受限时先释放关键路径下游与稀缺平台任务；ARM64 与 AMD64 各自按模板 `max_instances` 计数并共享账号/全局上限。

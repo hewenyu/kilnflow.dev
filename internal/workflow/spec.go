@@ -173,7 +173,6 @@ type Spec struct {
 	EnvironmentURL  string            `json:"environment_url,omitempty"`
 	Secrets         []string          `json:"secrets,omitempty"`
 	FailFast        bool              `json:"fail_fast"`
-	MaxParallel     int               `json:"max_parallel,omitempty"`
 	Release         *Release          `json:"release,omitempty"`
 	Image           *ImageJob         `json:"image,omitempty"`
 	// RuntimeRefs 由 Planner 根据 lockfile 填写。

@@ -520,7 +520,7 @@ func (d *decoder) parseStrategy(v *yaml.Node, s *Strategy) {
 	d.fields(v, "strategy", handlers{
 		"matrix":       func(_, v *yaml.Node) { d.parseMatrix(v, s) },
 		"fail-fast":    func(_, v *yaml.Node) { s.FailFast = d.boolp(v) },
-		"max-parallel": func(_, v *yaml.Node) { s.MaxParallel = d.parseBoundedInt(v, "max-parallel", MaxJobs) },
+		"max-parallel": func(k, _ *yaml.Node) { s.DeprecatedMaxParallel = pos(k) },
 	}, nil)
 }
 

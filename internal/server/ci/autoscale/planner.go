@@ -31,12 +31,12 @@ func Plan(in PlanInput) PlanOutput {
 
 	var unmet []unmetJob
 	for _, j := range jobs {
-		if why := blockedByConcurrency(j, state.repoRunning, state.repoMax, state.matrixRunning, state.matrixMax); why != "" {
+		if why := blockedByConcurrency(j, state.repoRunning, state.repoMax); why != "" {
 			out.JobReasons[j.ID] = why
 			continue
 		}
 		if placeInVirtualFleet(onlineFleet, j.Req) != nil {
-			recordConcurrency(j, state.repoRunning, state.matrixRunning)
+			recordConcurrency(j, state.repoRunning)
 			continue
 		}
 		gap := gapOverflow
@@ -63,14 +63,14 @@ func Plan(in PlanInput) PlanOutput {
 		}
 		u := unmet[idx]
 		covered[idx] = true
-		if why := blockedByConcurrency(u.job, state.repoRunning, state.repoMax, state.matrixRunning, state.matrixMax); why != "" {
+		if why := blockedByConcurrency(u.job, state.repoRunning, state.repoMax); why != "" {
 			out.JobReasons[u.job.ID] = why
 			continue
 		}
 
 		avoidSpot := u.job.PreemptedCount >= 1 && hasAvailableOnDemandTemplate(u, in.Templates, in.Now, state)
 		if claimInFlightSlot(inFlightSlots, u.job.Req, avoidSpot) {
-			recordConcurrency(u.job, state.repoRunning, state.matrixRunning)
+			recordConcurrency(u.job, state.repoRunning)
 			continue
 		}
 
@@ -101,7 +101,7 @@ func launchSingleInstance(
 	if cand.hasWarmDisk {
 		state.consumeWarmDisk(cand.tpl, job.RepoID)
 	}
-	recordConcurrency(job, state.repoRunning, state.matrixRunning)
+	recordConcurrency(job, state.repoRunning)
 
 	mergeAction(&out.Actions, actionIdx, ScaleAction{
 		ProviderID:    cand.tpl.ProviderID,
@@ -120,17 +120,12 @@ func newPlanState(in PlanInput) *planState {
 		tplUsed:          make(map[int64]int, len(in.Templates)),
 		repoRunning:      maps.Clone(in.RepoRunning),
 		repoMax:          in.RepoMaxConcurrency,
-		matrixRunning:    maps.Clone(in.MatrixRunning),
-		matrixMax:        in.MatrixMaxParallel,
 		warmDisks:        slices.Clone(in.WarmCacheDisks),
 		warmDiskUsed:     make([]bool, len(in.WarmCacheDisks)),
 		tplWarmRemaining: make(map[int64]int, len(in.Templates)),
 	}
 	if s.repoRunning == nil {
 		s.repoRunning = map[int64]int{}
-	}
-	if s.matrixRunning == nil {
-		s.matrixRunning = map[MatrixKey]int{}
 	}
 	inFlightByProv := map[int64]int{}
 	inFlightByTpl := map[int64]int{}

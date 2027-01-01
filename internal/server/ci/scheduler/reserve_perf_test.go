@@ -94,8 +94,8 @@ func TestLockAndLoadQuotasPreservesLimitsAndLocks(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	repoA := h.addRepo(1) // 仓库并发上限 1
-	repoB := h.addRepo(0) // 无仓库并发上限，靠矩阵 max_parallel=1 触发配额锁
-	repoC := h.addRepo(0) // 既无仓库并发上限也无 max_parallel：不需要配额锁
+	repoB := h.addRepo(0) // 无仓库并发上限的矩阵任务：不需要配额锁
+	repoC := h.addRepo(0) // 无仓库并发上限：不需要配额锁
 
 	runA := h.addRun(repoA)
 	runB := h.addRun(repoB)
@@ -105,15 +105,13 @@ func TestLockAndLoadQuotasPreservesLimitsAndLocks(t *testing.T) {
 	h.addJob(runA, func(j *jobRow) { j.state = store.JobRunning })
 	candA := h.addJob(runA)
 
-	// repoB 矩阵 test 已有 1 个 running job + 1 个 pending sibling（max_parallel=1）
+	// repoB 矩阵 test 已有 1 个 running job + 1 个 pending sibling
 	h.addJob(runB, func(j *jobRow) {
 		j.name = "matrix"
 		j.state = store.JobRunning
-		j.spec.MaxParallel = 1
 	})
 	candB := h.addJob(runB, func(j *jobRow) {
 		j.name = "matrix"
-		j.spec.MaxParallel = 1
 	})
 	candC := h.addJob(runC)
 
@@ -134,30 +132,30 @@ func TestLockAndLoadQuotasPreservesLimitsAndLocks(t *testing.T) {
 		if c, err := q.Counts(cands[0]); err != nil || c.RepoID != repoA || c.RepoMax != 1 || c.RepoRunning != 1 {
 			t.Errorf("repoA 配额计数 = %+v, err=%v", c, err)
 		}
-		if c, err := q.Counts(cands[1]); err != nil || c.RepoID != repoB || c.RepoMax != 0 || c.RepoRunning != 1 || c.Siblings != 1 {
-			t.Errorf("repoB 矩阵配额计数 = %+v, err=%v", c, err)
+		if c, err := q.Counts(cands[1]); err != nil || c.RepoID != repoB || c.RepoMax != 0 || c.RepoRunning != 1 {
+			t.Errorf("repoB 配额计数 = %+v, err=%v", c, err)
 		}
-		if c, err := q.Counts(cands[2]); err != nil || c.RepoID != repoC || c.RepoMax != 0 || c.RepoRunning != 0 || c.Siblings != 0 {
+		if c, err := q.Counts(cands[2]); err != nil || c.RepoID != repoC || c.RepoMax != 0 || c.RepoRunning != 0 {
 			t.Errorf("repoC 配额计数 = %+v, err=%v", c, err)
 		}
 
-		// 验证本次事务确实仅对 repoA 和 repoB 持有事务级配额 advisory lock。
+		// 验证本次事务确实仅对 repoA 持有事务级配额 advisory lock。
 		var locks int
 		if err := tx.QueryRow(h.ctx, `SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND granted`).Scan(&locks); err != nil {
 			return err
 		}
-		if locks != 2 {
-			t.Errorf("事务级配额锁数量 = %d，期望 2（仅 repoA 与 repoB）", locks)
+		if locks != 1 {
+			t.Errorf("事务级配额锁数量 = %d，期望 1（仅 repoA）", locks)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// 端到端 Reserve 校验：repoA 与 repoB 被配额挡住，仅 repoC 应被领取。
+	// 端到端 Reserve 校验：repoA 被仓库并发上限挡住，无上限的 repoB 矩阵变体应直接被领取。
 	runner := h.addNative()
 	res := h.acquireNative(runner, 4)
-	if got := claimedIDs(res); !slices.Equal(got, []int64{candC}) {
-		t.Fatalf("配额限制下领取的 job = %v，期望仅 [%d]", got, candC)
+	if got := claimedIDs(res); !slices.Equal(got, []int64{candB}) {
+		t.Fatalf("配额限制下领取的 job = %v，期望仅 [%d]", got, candB)
 	}
 }

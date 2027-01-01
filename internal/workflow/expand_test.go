@@ -222,7 +222,7 @@ jobs:
     repositories: [o/z, o/a]
     pool: p
     host: h
-    strategy: { fail-fast: false, max-parallel: 3 }
+    strategy: { fail-fast: false }
     toolcache: [{ name: n, env: E }]
     services:
       zz: { image: "${{ vars.IMG }}", env: { A: "${{ github.sha }}" }, command: [x] }
@@ -253,7 +253,7 @@ jobs:
 	if a.Cache || !a.Network || !a.Reproducible || a.CPU != 0.5 || a.MemoryBytes != 512<<20 || a.TimeoutMinutes != 5 {
 		t.Errorf("资源和开关 = %+v", a)
 	}
-	if !slices.Equal(a.Repositories, []string{"o/a", "o/z"}) || a.Pool != "p" || a.Host != "h" || a.FailFast || a.MaxParallel != 3 {
+	if !slices.Equal(a.Repositories, []string{"o/a", "o/z"}) || a.Pool != "p" || a.Host != "h" || a.FailFast {
 		t.Errorf("repositories/pool/host/strategy = %+v", a)
 	}
 	if !reflect.DeepEqual(a.Toolcache, []ToolCache{{Name: "n", Env: "E"}}) {
@@ -583,6 +583,31 @@ jobs:
 	w := p.Diags.Warnings()
 	if len(w) != 1 || !strings.Contains(w[0].String(), "x.yml:3:3: 警告：job a 引用了 secrets 却没有设置 cache: false") {
 		t.Errorf("警告 = %v", w)
+	}
+}
+
+func TestExpandWarnsAndIgnoresDeprecatedMaxParallel(t *testing.T) {
+	t.Parallel()
+	for _, val := range []string{"1", "0", "two"} {
+		t.Run("max-parallel="+val, func(t *testing.T) {
+			t.Parallel()
+			src := "on: push\njobs:\n  build:\n    runs-on: linux/arm64\n    strategy: { max-parallel: " + val + ", matrix: { os: [a, b] } }\n    steps: [{run: x}]\n"
+			wf, pd := Parse("x.yml", []byte(src))
+			if pd.HasErrors() {
+				t.Fatalf("Parse 不应报错：%v", pd)
+			}
+			p := Expand(wf, ctx())
+			if p.Diags.HasErrors() {
+				t.Fatalf("Expand 不应报错：%v", p.Diags)
+			}
+			if len(p.Jobs) != 2 {
+				t.Fatalf("应展开 2 个变体，实际 %d", len(p.Jobs))
+			}
+			w := p.Diags.Warnings()
+			if len(w) != 1 || !strings.Contains(w[0].String(), "strategy.max-parallel") {
+				t.Fatalf("应输出 1 条 strategy.max-parallel 警告，实际 %v", w)
+			}
+		})
 	}
 }
 
