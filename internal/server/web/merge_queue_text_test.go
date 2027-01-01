@@ -43,7 +43,7 @@ func TestMergeQueueNoteText(t *testing.T) {
 		seen[got.id] = code
 		zh := textZH(t, got)
 		want := n.Text()
-		if code != mergequeue.ReasonNoChecks {
+		if code != mergequeue.ReasonNoChecks && code != mergequeue.StatusWaitPlan {
 			want = zhList(want)
 		}
 		if code == mergequeue.ReasonChecksFailed {

@@ -289,7 +289,7 @@ func TestRunningJobsAndAllocations(t *testing.T) {
 		}
 	})
 
-	t.Run("合并结果与 RunningJobs 和 RunnerAllocations 完全一致", func(t *testing.T) {
+	t.Run("合并结果与 RunningJobs 及资源汇总一致", func(t *testing.T) {
 		t.Parallel()
 		db := newDB(t)
 		insertRepo(t, db, 10, 1, 100, "alice", "app")
@@ -327,21 +327,15 @@ func TestRunningJobsAndAllocations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantAlloc, err := RunnerAllocations(t.Context(), db, ids)
-		if err != nil {
-			t.Fatal(err)
-		}
 		if !reflect.DeepEqual(gotJobs, wantJobs) {
 			t.Errorf("jobs 不一致：\ngot  = %+v\nwant = %+v", gotJobs, wantJobs)
 		}
+		wantAlloc := map[int64]store.Resources{
+			r1: {CPU: 3.5, Memory: 1610612736},
+			r2: {CPU: 0.5, Memory: 128},
+		}
 		if !reflect.DeepEqual(gotAlloc, wantAlloc) {
 			t.Errorf("alloc 不一致：\ngot  = %+v\nwant = %+v", gotAlloc, wantAlloc)
-		}
-		if gotAlloc[r1] != (store.Resources{CPU: 3.5, Memory: 1610612736}) || gotAlloc[r2] != (store.Resources{CPU: 0.5, Memory: 128}) {
-			t.Errorf("alloc 数值异常：%v", gotAlloc)
-		}
-		if _, ok := gotAlloc[r3]; ok {
-			t.Errorf("空闲 Runner 不应在 alloc 中：%v", gotAlloc)
 		}
 	})
 }

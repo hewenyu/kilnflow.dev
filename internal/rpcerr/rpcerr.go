@@ -34,11 +34,6 @@ func IsStaleEpoch(err error) bool {
 	return is(err, connect.CodeFailedPrecondition, ReasonStaleEpoch)
 }
 
-// IsAlreadyExists 判断 err 是否是 Server 返回的"这次执行已经有内容不同的结果"错误。
-func IsAlreadyExists(err error) bool {
-	return is(err, connect.CodeAlreadyExists, ReasonAlreadyExists)
-}
-
 // IsRunnerRevoked 判断 err 是否是 Server 返回的 Runner 已被吊销错误。
 func IsRunnerRevoked(err error) bool {
 	return is(err, connect.CodePermissionDenied, ReasonRunnerRevoked)

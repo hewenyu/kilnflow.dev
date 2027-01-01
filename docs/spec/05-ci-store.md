@@ -84,7 +84,7 @@
 
 * **环境变量注入**：Go 设置 `GOROOT`、`GOTOOLCHAIN=local` 并前置 `bin`；CMake 在 macOS 前置 `CMake.app/Contents/bin`、其余平台前置 `bin`；Node/Bun/pnpm（`.kiln-bin`）/Ninja/sccache 前置 `PATH`；多 runtime 冲突时失败。
 * **挂载**：`host` 直接指向 `rt/<digest>/`；`oci` 只读挂到 `/opt/kiln/rt/<name>`（平台须与容器一致）。
-* **原子安装、文件锁与只读预装回查**：下载校验 → `.extract-*` 解包 → 写 `.kiln-runtime.json` → 原子 `rename`（半成品永不命中）；同 digest 用 `rt/.locks/<digest>` `flock` 跨进程互斥（锁文件不删）；命中直接复用并刷新 mtime，换源无需改锁文件或重下。当 `cache_dir != dir` 时，先查 `cache_dir/rt/<sha256>`，未命中则经 `toolchain.Lookup` 只读回查系统盘 `dir/rt/<sha256>`（校验 `.kiln-runtime.json` 与摘要后只读复用，不加锁、不改 mtime、不入缓存清单与 GC），仍未命中才安装至 `cache_dir/rt/<sha256>`。
+* **原子安装、文件锁与只读预装回查**：下载校验 → `.extract-*` 解包 → 写 `.kiln-runtime.json` → 原子 `rename`（半成品永不命中）；同 digest 用 `rt/.locks/<digest>` `flock` 跨进程互斥（锁文件不删）；命中凭 `.kiln-runtime.json` 元数据复用（不重算目录内容，信任同 UID 缓存边界）并刷新 mtime，换源无需重下。当 `cache_dir != dir` 时，先查 `cache_dir/rt/<sha256>`，未命中则经 `toolchain.Lookup` 只读回查系统盘 `dir/rt/<sha256>`（校验 `.kiln-runtime.json` 与摘要后只读复用，不加锁、不改 mtime、不入缓存清单与 GC），仍未命中才安装至 `cache_dir/rt/<sha256>`。
 * **本机下载源与回退边界（`[runtime_sources]`，C6）**：
   * `default` 设置机器级默认策略（`official` 或通用下载代理前缀 `<default>/<官方源基地址>`）；`go`、`node`、`pnpm`、`bun`、`cmake`、`ninja`、`sccache` 单项覆盖优先于 `default`，单项写 `official` 忽略 `default` 切回官方源。
   * 冷安装全程走生效源，覆盖 Go 发行索引与归档、Node `SHASUMS256.txt` 与归档、pnpm 包及平台原生包 `@pnpm/exe.<os>-<arch>` 元数据与 tarball（未改写 `dist.tarball` 的 `https://registry.npmjs.org/` 前缀自动改写到生效源）、Bun `SHASUMS256.txt` 与归档、CMake `cmake-<ver>-SHA-256.txt` 与归档、Ninja 归档（锁文件 SHA-256 校验）、sccache `.sha256` 与归档。

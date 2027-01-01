@@ -940,8 +940,8 @@ func TestService_Complete_attemptProfile(t *testing.T) {
 	h := newHarness(t)
 	r := h.enrollRunner()
 
-	// 1. 完整画像字段（含 OOM 与缓存命中）落库并可由 cistore.GetAttempt 读回。
-	_, ref1 := h.claimOne(r)
+	// 1. 完整画像字段（含 OOM 与缓存命中）落库并可由 cistore.AttemptsByJob 读回。
+	job1, ref1 := h.claimOne(r)
 	if err := r.complete(&runnerv1.CompleteRequest{
 		Ref:             ref1,
 		Outcome:         runnerv1.Outcome_OUTCOME_FAILED,
@@ -957,10 +957,11 @@ func TestService_Complete_attemptProfile(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Complete(带画像)：%v", err)
 	}
-	a1, err := cistore.GetAttempt(t.Context(), h.db, ref1.AttemptId)
-	if err != nil {
-		t.Fatalf("GetAttempt(1)：%v", err)
+	attempts1, err := cistore.AttemptsByJob(t.Context(), h.db, job1)
+	if err != nil || len(attempts1) != 1 || attempts1[0].ID != ref1.AttemptId {
+		t.Fatalf("AttemptsByJob(1)：%v err=%v", attempts1, err)
 	}
+	a1 := attempts1[0]
 	if a1.PrepareMS == nil || *a1.PrepareMS != 1250 ||
 		a1.StepMS == nil || *a1.StepMS != 48200 ||
 		a1.UploadMS == nil || *a1.UploadMS != 310 ||
@@ -971,7 +972,7 @@ func TestService_Complete_attemptProfile(t *testing.T) {
 	}
 
 	// 2. 负数会被钳制为 0（存库为 NULL），旧版全空请求保持兼容。
-	_, ref2 := h.claimOne(r)
+	job2, ref2 := h.claimOne(r)
 	manifest := h.putResult("dist", map[string]string{"a": "b"}, true)
 	if err := r.complete(&runnerv1.CompleteRequest{
 		Ref:                  ref2,
@@ -984,10 +985,11 @@ func TestService_Complete_attemptProfile(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Complete(负数与空值)：%v", err)
 	}
-	a2, err := cistore.GetAttempt(t.Context(), h.db, ref2.AttemptId)
-	if err != nil {
-		t.Fatalf("GetAttempt(2)：%v", err)
+	attempts2, err := cistore.AttemptsByJob(t.Context(), h.db, job2)
+	if err != nil || len(attempts2) != 1 || attempts2[0].ID != ref2.AttemptId {
+		t.Fatalf("AttemptsByJob(2)：%v err=%v", attempts2, err)
 	}
+	a2 := attempts2[0]
 	if a2.PrepareMS != nil || a2.StepMS != nil || a2.UploadMS != nil || a2.PeakMemoryBytes != nil || a2.OOMKilled || len(a2.CacheHits) != 0 {
 		t.Fatalf("旧版空值/负数钳制后应为空：%+v", a2)
 	}

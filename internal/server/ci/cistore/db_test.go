@@ -31,10 +31,6 @@ func TestQueriesReportDatabaseErrors(t *testing.T) {
 			_, err := RunningJobs(ctx, db, []int64{1})
 			return err
 		},
-		"RunnerAllocations": func() error {
-			_, err := RunnerAllocations(ctx, db, []int64{1})
-			return err
-		},
 		"RunningJobsAndAllocations": func() error {
 			_, _, err := RunningJobsAndAllocations(ctx, db, []int64{1})
 			return err

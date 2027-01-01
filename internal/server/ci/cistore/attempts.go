@@ -60,16 +60,6 @@ func scanAttempt(row pgx.Row) (*Attempt, error) {
 	return &a, nil
 }
 
-// GetAttempt 按 ID 读取一次 attempt 及其执行画像。不存在时返回的错误包装了 pgx.ErrNoRows。
-func GetAttempt(ctx context.Context, q store.Querier, id int64) (*Attempt, error) {
-	a, err := scanAttempt(q.QueryRow(ctx, `SELECT `+attemptSelectCols+`
-		FROM attempts a LEFT JOIN runners r ON r.id=a.runner_id WHERE a.id=$1`, id))
-	if err != nil {
-		return nil, fmt.Errorf("读取 attempt %d：%w", id, err)
-	}
-	return a, nil
-}
-
 // AttemptsByJob 返回 job 的全部 attempt，按开始时间与 ID 升序排列。
 func AttemptsByJob(ctx context.Context, q store.Querier, jobID int64) ([]*Attempt, error) {
 	rows, err := q.Query(ctx, `SELECT `+attemptSelectCols+`
