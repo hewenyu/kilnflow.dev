@@ -530,12 +530,13 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 	}
 
 	in := autoscale.ProviderInput{
-		Name:             name,
-		Kind:             kind,
-		Enabled:          enabled,
-		MaxInstances:     maxInst,
-		Config:           cfgJSON,
-		ClearCredentials: clearCredentials,
+		Name:              name,
+		Kind:              kind,
+		Enabled:           enabled,
+		MaxInstances:      maxInst,
+		MaxIdleCacheDisks: existing.MaxIdleCacheDisks,
+		Config:            cfgJSON,
+		ClearCredentials:  clearCredentials,
 	}
 	if len(newCreds) > 0 {
 		in.Credentials = newCreds

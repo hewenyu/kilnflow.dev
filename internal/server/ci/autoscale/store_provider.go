@@ -13,7 +13,7 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
 
-const providerCols = `id, name, kind, enabled, max_instances, config,
+const providerCols = `id, name, kind, enabled, max_instances, max_idle_cache_disks, config,
 	(credentials_ct IS NOT NULL AND credentials_dek IS NOT NULL), credentials_hint, config_revision,
 	last_error, last_checked_at, created_at, updated_at`
 
@@ -23,7 +23,7 @@ func providerCredAAD(id int64) []byte {
 
 func scanProvider(row pgx.Row) (*CloudProvider, error) {
 	var p CloudProvider
-	err := row.Scan(&p.ID, &p.Name, &p.Kind, &p.Enabled, &p.MaxInstances, &p.Config,
+	err := row.Scan(&p.ID, &p.Name, &p.Kind, &p.Enabled, &p.MaxInstances, &p.MaxIdleCacheDisks, &p.Config,
 		&p.HasCredentials, &p.CredentialsHint, &p.ConfigRevision, &p.LastError, &p.LastCheckedAt, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -49,18 +49,21 @@ func (s *Store) CreateProvider(ctx context.Context, in ProviderInput) (*CloudPro
 	if in.MaxInstances < 0 {
 		return nil, errors.New("云账号实例上限不能为负数")
 	}
+	if in.MaxIdleCacheDisks != nil && *in.MaxIdleCacheDisks < 0 {
+		return nil, errors.New("云账号空闲缓存盘上限不能为负数")
+	}
 	cfg := defaultJSONObject(in.Config)
 	if len(in.Credentials) == 0 {
-		return scanProvider(s.runner().QueryRow(ctx, `INSERT INTO cloud_providers (name, kind, enabled, max_instances, config, credentials_hint)
-			VALUES ($1,$2,$3,$4,$5,$6) RETURNING `+providerCols,
-			in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, hint))
+		return scanProvider(s.runner().QueryRow(ctx, `INSERT INTO cloud_providers (name, kind, enabled, max_instances, max_idle_cache_disks, config, credentials_hint)
+			VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING `+providerCols,
+			in.Name, in.Kind, in.Enabled, in.MaxInstances, in.MaxIdleCacheDisks, cfg, hint))
 	}
 	var out *CloudProvider
 	err := s.tx(ctx, func(tx pgx.Tx) error {
 		var id int64
-		if err := tx.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind, enabled, max_instances, config, credentials_hint)
-			VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-			in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, hint).Scan(&id); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO cloud_providers (name, kind, enabled, max_instances, max_idle_cache_disks, config, credentials_hint)
+			VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+			in.Name, in.Kind, in.Enabled, in.MaxInstances, in.MaxIdleCacheDisks, cfg, hint).Scan(&id); err != nil {
 			return err
 		}
 		sealed, err := secretbox.Seal(s.masterKey, providerCredAAD(id), in.Credentials)
@@ -168,6 +171,9 @@ func (s *Store) updateProviderOn(ctx context.Context, q store.Querier, id int64,
 	if in.MaxInstances < 0 {
 		return nil, errors.New("云账号实例上限不能为负数")
 	}
+	if in.MaxIdleCacheDisks != nil && *in.MaxIdleCacheDisks < 0 {
+		return nil, errors.New("云账号空闲缓存盘上限不能为负数")
+	}
 	if in.ClearCredentials && len(in.Credentials) > 0 {
 		return nil, errors.New("不能同时提供新凭据并清空云账号凭据")
 	}
@@ -179,29 +185,29 @@ func (s *Store) updateProviderOn(ctx context.Context, q store.Querier, id int64,
 				return nil, errors.New("清空云账号凭据时必须提供无密钥凭据提示")
 			}
 			return scanProvider(q.QueryRow(ctx, `UPDATE cloud_providers
-				SET name=$2, kind=$3, enabled=$4, max_instances=$5, config=$6,
-					credentials_ct=NULL, credentials_dek=NULL, credentials_hint=$7,
+				SET name=$2, kind=$3, enabled=$4, max_instances=$5, max_idle_cache_disks=$6, config=$7,
+					credentials_ct=NULL, credentials_dek=NULL, credentials_hint=$8,
 					config_revision=config_revision+1, updated_at=now()
 				WHERE id=$1 RETURNING `+providerCols,
-				id, in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, hint))
+				id, in.Name, in.Kind, in.Enabled, in.MaxInstances, in.MaxIdleCacheDisks, cfg, hint))
 		}
 		return scanProvider(q.QueryRow(ctx, `UPDATE cloud_providers
-			SET name=$2, kind=$3, enabled=$4, max_instances=$5, config=$6,
-				credentials_hint=CASE WHEN $7<>'' THEN $7 ELSE credentials_hint END,
+			SET name=$2, kind=$3, enabled=$4, max_instances=$5, max_idle_cache_disks=$6, config=$7,
+				credentials_hint=CASE WHEN $8<>'' THEN $8 ELSE credentials_hint END,
 				config_revision=config_revision+1, updated_at=now()
 			WHERE id=$1 RETURNING `+providerCols,
-			id, in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, hint))
+			id, in.Name, in.Kind, in.Enabled, in.MaxInstances, in.MaxIdleCacheDisks, cfg, hint))
 	}
 	sealed, err := secretbox.Seal(s.masterKey, providerCredAAD(id), in.Credentials)
 	if err != nil {
 		return nil, fmt.Errorf("加密云账号凭据：%w", err)
 	}
 	return scanProvider(q.QueryRow(ctx, `UPDATE cloud_providers
-		SET name=$2, kind=$3, enabled=$4, max_instances=$5, config=$6,
-			credentials_ct=$7, credentials_dek=$8, credentials_hint=$9,
+		SET name=$2, kind=$3, enabled=$4, max_instances=$5, max_idle_cache_disks=$6, config=$7,
+			credentials_ct=$8, credentials_dek=$9, credentials_hint=$10,
 			config_revision=config_revision+1, updated_at=now()
 		WHERE id=$1 RETURNING `+providerCols,
-		id, in.Name, in.Kind, in.Enabled, in.MaxInstances, cfg, sealed.Ciphertext, sealed.WrappedDEK, hint))
+		id, in.Name, in.Kind, in.Enabled, in.MaxInstances, in.MaxIdleCacheDisks, cfg, sealed.Ciphertext, sealed.WrappedDEK, hint))
 }
 
 // DeleteProviderGuarded 在单事务行锁下校验无活跃实例与非终态缓存盘、先结算未入账终态记录后删除云账号。

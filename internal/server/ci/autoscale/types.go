@@ -128,31 +128,33 @@ func (e *ActiveCacheDisksError) Unwrap() error { return ErrActiveCacheDisks }
 
 // CloudProvider 表示持久化的云账号配置（不含明文凭据）。
 type CloudProvider struct {
-	ID              int64
-	Name            string
-	Kind            string
-	Enabled         bool
-	MaxInstances    int
-	Config          json.RawMessage
-	HasCredentials  bool
-	CredentialsHint string
-	ConfigRevision  int64
-	LastError       string
-	LastCheckedAt   *time.Time
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID                int64
+	Name              string
+	Kind              string
+	Enabled           bool
+	MaxInstances      int
+	MaxIdleCacheDisks *int
+	Config            json.RawMessage
+	HasCredentials    bool
+	CredentialsHint   string
+	ConfigRevision    int64
+	LastError         string
+	LastCheckedAt     *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // ProviderInput 是创建或更新云账号的输入。
 type ProviderInput struct {
-	Name             string
-	Kind             string
-	Enabled          bool
-	MaxInstances     int
-	Config           json.RawMessage
-	Credentials      []byte
-	CredentialsHint  string
-	ClearCredentials bool
+	Name              string
+	Kind              string
+	Enabled           bool
+	MaxInstances      int
+	MaxIdleCacheDisks *int
+	Config            json.RawMessage
+	Credentials       []byte
+	CredentialsHint   string
+	ClearCredentials  bool
 }
 
 // CloudTemplate 表示持久化的弹性 Runner 规格模板。

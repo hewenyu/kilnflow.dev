@@ -219,7 +219,7 @@ func (p *reconcilePass) confirmPendingCacheDisks(ctx context.Context, cfgMaps *p
 	return errors.Join(errs...)
 }
 
-func (p *reconcilePass) reconcileCacheDiskPolicy(ctx context.Context) error {
+func (p *reconcilePass) reconcileIncompatibleCacheDisks(ctx context.Context) error {
 	disks, err := p.listNonTerminalCacheDisks(ctx)
 	if err != nil || len(disks) == 0 {
 		return err
@@ -230,53 +230,13 @@ func (p *reconcilePass) reconcileCacheDiskPolicy(ctx context.Context) error {
 	}
 
 	var errs []error
-	poolCount := map[cacheDiskPoolKey]int{}
-	poolIdle := map[cacheDiskPoolKey][]CloudCacheDisk{}
-
 	for _, d := range disks {
-		key := cacheDiskPoolKeyForDisk(d)
-		switch d.State {
-		case CacheDiskCreating, CacheDiskAttached:
-			poolCount[key]++
-		case CacheDiskIdle:
-			if !p.c.cacheDiskMatchesPool(d, cfgMaps) {
-				p.invalidateDisks()
-				if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, DiskDeletionConfigMismatch); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
-					errs = append(errs, merr)
-				}
-				continue
-			}
-			poolCount[key]++
-			poolIdle[key] = append(poolIdle[key], d)
-		}
-	}
-
-	for key, idleDisks := range poolIdle {
-		capLimit := p.c.cacheDiskPoolCap(key, cfgMaps)
-		excess := poolCount[key] - capLimit
-		if excess <= 0 {
+		if d.State != CacheDiskIdle || p.c.cacheDiskMatchesPool(d, cfgMaps) {
 			continue
 		}
-		slices.SortFunc(idleDisks, func(a, b CloudCacheDisk) int {
-			if !a.LastUsedAt.Equal(b.LastUsedAt) {
-				if a.LastUsedAt.Before(b.LastUsedAt) {
-					return -1
-				}
-				return 1
-			}
-			return cmp.Compare(a.ID, b.ID)
-		})
-		for i := range min(excess, len(idleDisks)) {
-			d := idleDisks[i]
-			p.invalidateDisks()
-			if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, DiskDeletionPoolCap); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
-				errs = append(errs, merr)
-				continue
-			}
-			p.c.log.Info("缓存数据盘超出共享池上限，标记销毁",
-				"disk", d.Name, "provider_id", key.providerID, "arch_key", key.archKey,
-				"disk_type", key.diskType, "size_gb", key.sizeGB, "pool_cap", capLimit,
-				"zone", d.Zone, "last_used_at", d.LastUsedAt)
+		p.invalidateDisks()
+		if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, DiskDeletionConfigMismatch); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
+			errs = append(errs, merr)
 		}
 	}
 	return errors.Join(errs...)
@@ -307,11 +267,18 @@ func (p *reconcilePass) reclaimDisks(ctx context.Context) error {
 		return err
 	}
 
+	if p.diskReclaimTried == nil {
+		p.diskReclaimTried = map[int64]bool{}
+	}
 	var (
 		errs        []error
 		remoteCache = map[int64][]cloud.RemoteDisk{}
 	)
 	for _, d := range disks {
+		if p.diskReclaimTried[d.ID] {
+			continue
+		}
+		p.diskReclaimTried[d.ID] = true
 		if rerr := p.reclaimSingleDisk(ctx, cfgMaps, d, remoteCache); rerr != nil {
 			errs = append(errs, rerr)
 		}

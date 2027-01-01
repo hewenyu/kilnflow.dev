@@ -499,3 +499,31 @@ func TestService_AutoscaleWritesAuditSameTxAndRollback(t *testing.T) {
 		}
 	})
 }
+
+func TestUpdateCloudProviderPreservesMaxIdleCacheDisks(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := e.ctx
+
+	budget := 4
+	prov, err := e.autoscale.CreateProvider(ctx, autoscale.ProviderInput{
+		Name: "gcp-keep-budget", Kind: "gcp", Enabled: true, MaxInstances: 3,
+		MaxIdleCacheDisks: &budget,
+		Config:            []byte(`{"project_id":"proj-keep"}`),
+		Credentials:       []byte(`{"type":"service_account"}`),
+		CredentialsHint:   "sa@keep",
+	})
+	e.must(err)
+
+	newMax := 6
+	_, err = e.svc.UpdateCloudProvider(ctx, prov.ID, "", UpdateCloudProviderParams{
+		MaxInstances: &newMax,
+	}, testActor)
+	e.must(err)
+
+	got, err := e.autoscale.GetProvider(ctx, prov.ID)
+	e.must(err)
+	if got.MaxInstances != 6 || got.MaxIdleCacheDisks == nil || *got.MaxIdleCacheDisks != 4 {
+		t.Fatalf("UpdateCloudProvider 不得擦除已设置的 max_idle_cache_disks：%+v", got)
+	}
+}
