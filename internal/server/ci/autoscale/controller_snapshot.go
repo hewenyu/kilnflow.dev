@@ -3,7 +3,6 @@ package autoscale
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -119,7 +118,7 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 	if err != nil {
 		return PlanInput{}, err
 	}
-	pending, repoRunning, repoMax, matrixRunning, matrixMax, err := p.loadJobQuotaSnapshots(ctx, jobs)
+	pending, repoRunning, repoMax, err := p.loadJobQuotaSnapshots(ctx, jobs)
 	if err != nil {
 		return PlanInput{}, err
 	}
@@ -136,8 +135,6 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 		WarmCacheDisks:     warmDisks,
 		RepoRunning:        repoRunning,
 		RepoMaxConcurrency: repoMax,
-		MatrixRunning:      matrixRunning,
-		MatrixMaxParallel:  matrixMax,
 	}, nil
 }
 
@@ -303,43 +300,33 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 	pending []PendingJob,
 	repoRunning map[int64]int,
 	repoMax map[int64]int,
-	matrixRunning map[MatrixKey]int,
-	matrixMax map[MatrixKey]int,
 	err error,
 ) {
 	runIDs := make([]int64, 0, len(jobs))
 	seenRun := make(map[int64]struct{}, len(jobs))
-	var parallelRuns []int64
-	seenParallel := map[int64]struct{}{}
 	for _, j := range jobs {
 		if _, ok := seenRun[j.RunID]; !ok {
 			seenRun[j.RunID] = struct{}{}
 			runIDs = append(runIDs, j.RunID)
-		}
-		if j.Spec.MaxParallel > 0 {
-			if _, ok := seenParallel[j.RunID]; !ok {
-				seenParallel[j.RunID] = struct{}{}
-				parallelRuns = append(parallelRuns, j.RunID)
-			}
 		}
 	}
 
 	runRepo := make(map[int64]int64, len(runIDs))
 	rows, err := p.conn.Query(ctx, `SELECT id, repo_id FROM runs WHERE id=ANY($1)`, runIDs)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 	for rows.Next() {
 		var runID, repoID int64
 		if err := rows.Scan(&runID, &repoID); err != nil {
 			rows.Close()
-			return nil, nil, nil, nil, nil, err
+			return nil, nil, nil, err
 		}
 		runRepo[runID] = repoID
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	repoIDs := make([]int64, 0, len(runRepo))
@@ -354,73 +341,49 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 	repoMax = make(map[int64]int, len(repoIDs))
 	mrows, err := p.conn.Query(ctx, `SELECT id, max_concurrency FROM repos WHERE id=ANY($1)`, repoIDs)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 	for mrows.Next() {
 		var rid int64
 		var mc int
 		if err := mrows.Scan(&rid, &mc); err != nil {
 			mrows.Close()
-			return nil, nil, nil, nil, nil, err
+			return nil, nil, nil, err
 		}
 		repoMax[rid] = mc
 	}
 	mrows.Close()
 	if err := mrows.Err(); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	repoRunning = make(map[int64]int, len(repoIDs))
 	rrows, err := p.conn.Query(ctx, `SELECT r.repo_id, count(*) FROM jobs j JOIN runs r ON r.id=j.run_id
 		WHERE j.state='running' AND r.repo_id=ANY($1) GROUP BY 1`, repoIDs)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 	for rrows.Next() {
 		var rid int64
 		var n int
 		if err := rrows.Scan(&rid, &n); err != nil {
 			rrows.Close()
-			return nil, nil, nil, nil, nil, err
+			return nil, nil, nil, err
 		}
 		repoRunning[rid] = n
 	}
 	rrows.Close()
 	if err := rrows.Err(); err != nil {
-		return nil, nil, nil, nil, nil, err
-	}
-
-	matrixRunning = map[MatrixKey]int{}
-	matrixMax = map[MatrixKey]int{}
-	if len(parallelRuns) > 0 {
-		prows, err := p.conn.Query(ctx, `SELECT run_id, rerun, job_name, count(*) FROM jobs
-			WHERE state='running' AND run_id=ANY($1) GROUP BY 1, 2, 3`, parallelRuns)
-		if err != nil {
-			return nil, nil, nil, nil, nil, err
-		}
-		for prows.Next() {
-			var runID int64
-			var rerun, n int
-			var jobName string
-			if err := prows.Scan(&runID, &rerun, &jobName, &n); err != nil {
-				prows.Close()
-				return nil, nil, nil, nil, nil, err
-			}
-			matrixRunning[MatrixKey{RunID: runID, Group: matrixGroupKey(rerun, jobName)}] = n
-		}
-		prows.Close()
-		if err := prows.Err(); err != nil {
-			return nil, nil, nil, nil, nil, err
-		}
+		return nil, nil, nil, err
 	}
 
 	preemptedCount, err := p.loadJobPreemptedCounts(ctx, jobs)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 	hasDownstream, err := p.loadJobsHasDownstream(ctx, jobs, runIDs)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	pending = make([]PendingJob, 0, len(jobs))
@@ -429,16 +392,10 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 		if j.QueuedAt != nil {
 			queuedAt = *j.QueuedAt
 		}
-		group := ""
-		if j.Spec.MaxParallel > 0 {
-			group = matrixGroupKey(j.Rerun, j.JobName)
-			matrixMax[MatrixKey{RunID: j.RunID, Group: group}] = j.Spec.MaxParallel
-		}
 		pending = append(pending, PendingJob{
 			ID:             j.ID,
 			RepoID:         runRepo[j.RunID],
 			RunID:          j.RunID,
-			MatrixGroup:    group,
 			Priority:       j.Priority,
 			HasDownstream:  hasDownstream[j.ID],
 			PreemptedCount: preemptedCount[j.ID],
@@ -447,7 +404,7 @@ func (p *reconcilePass) loadJobQuotaSnapshots(ctx context.Context, jobs []*cisto
 			Req:            scheduler.RequirementsOf(j),
 		})
 	}
-	return pending, repoRunning, repoMax, matrixRunning, matrixMax, nil
+	return pending, repoRunning, repoMax, nil
 }
 
 const queryJobsHasDownstreamSQL = `SELECT DISTINCT dep_id
@@ -517,8 +474,4 @@ func (p *reconcilePass) loadJobPreemptedCounts(ctx context.Context, jobs []*cist
 		counts[jobID] = n
 	}
 	return counts, rows.Err()
-}
-
-func matrixGroupKey(rerun int, jobName string) string {
-	return fmt.Sprintf("%d:%s", rerun, jobName)
 }

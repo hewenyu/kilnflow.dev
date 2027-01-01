@@ -93,6 +93,9 @@ func TestKilnWorkflowsPRBuildOnly(t *testing.T) {
 			if p.Diags.HasErrors() {
 				t.Fatal(p.Diags)
 			}
+			if w := p.Diags.Warnings(); len(w) != 0 {
+				t.Fatalf("%s 不应有警告：%v", p.Workflow.File, w)
+			}
 			builds, skipped := 0, 0
 			for _, j := range p.Jobs {
 				if j.FailReason != "" {
@@ -151,6 +154,9 @@ func TestKilnDockerImagePlan(t *testing.T) {
 			})
 			if p.Diags.HasErrors() {
 				t.Fatal(p.Diags)
+			}
+			if w := p.Diags.Warnings(); len(w) != 0 {
+				t.Fatalf("%s 不应有警告：%v", p.Workflow.File, w)
 			}
 			var platforms, imageKeys []string
 			for _, j := range p.Jobs {
@@ -236,6 +242,9 @@ func TestKilnReleasePlan(t *testing.T) {
 			p := Expand(w, PlanContext{GitHub: gctx, Inputs: map[string]string{}})
 			if p.Diags.HasErrors() {
 				t.Fatal(p.Diags)
+			}
+			if w := p.Diags.Warnings(); len(w) != 0 {
+				t.Fatalf("%s 不应有警告：%v", p.Workflow.File, w)
 			}
 			variants := map[string][]*PlannedJob{}
 			var publish *PlannedJob
@@ -447,9 +456,6 @@ func checkReleaseBuild(t *testing.T, j *PlannedJob, tag string) {
 	}
 	if sp.CPU != wantCPU || sp.MemoryBytes != wantMemory || !sp.Network || sp.TimeoutMinutes != 30 {
 		t.Errorf("%s 资源限制不对：cpu=%v memory=%d network=%v timeout=%d", j.JobID, sp.CPU, sp.MemoryBytes, sp.Network, sp.TimeoutMinutes)
-	}
-	if !windows && sp.MaxParallel != 1 {
-		t.Errorf("%s 的变体应逐个构建（max-parallel: 1），实际 %d", j.JobID, sp.MaxParallel)
 	}
 	for k, v := range map[string]string{"VERSION": tag, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local"} {
 		if sp.Env[k] != v {

@@ -184,18 +184,11 @@ type RunnerSnapshot struct {
 	Running     int
 }
 
-// MatrixKey 唯一标识一次 run 中的矩阵 job 组。
-type MatrixKey struct {
-	RunID int64
-	Group string
-}
-
 // PendingJob 是待评估扩容的排队任务快照。
 type PendingJob struct {
 	ID             int64
 	RepoID         int64
 	RunID          int64
-	MatrixGroup    string
 	Priority       int
 	HasDownstream  bool
 	PreemptedCount int
@@ -217,8 +210,6 @@ type PlanInput struct {
 	WarmCacheDisks     []WarmCacheDiskSnapshot
 	RepoRunning        map[int64]int
 	RepoMaxConcurrency map[int64]int
-	MatrixRunning      map[MatrixKey]int
-	MatrixMaxParallel  map[MatrixKey]int
 }
 
 // ScaleAction 是规划器输出的一条按模板扩容指令。
@@ -268,8 +259,6 @@ type planState struct {
 	tplUsed          map[int64]int
 	repoRunning      map[int64]int
 	repoMax          map[int64]int
-	matrixRunning    map[MatrixKey]int
-	matrixMax        map[MatrixKey]int
 	warmDisks        []WarmCacheDiskSnapshot
 	warmDiskUsed     []bool
 	tplWarmRemaining map[int64]int

@@ -105,7 +105,7 @@ jobs:
 | `runs-on: [self-hosted, macOS, ARM64]` | `runs-on: darwin/arm64`：`darwin` / `linux` / `windows` 加 `arm64` / `amd64`（`linux` 可再加 `/gnu`、`/musl`），可用表达式；另可加 `pool:` |
 | `container:` | `<镜像>` 或 `{image: …}`，须 digest 固定，仅支持 `linux/*`（用 oci executor，没写用 host）；只支持 `image`（`env` 写在 job 级） |
 | — | `vm:`：Tart 镜像（OCI 引用，带 digest），tart executor；**尚未实现** |
-| `strategy.matrix`（`include`、`exclude`、`fail-fast`、`max-parallel`）、`env`、`defaults.run`、`needs`、`timeout-minutes`、`environment`（名称或 `{name, url}`） | 相同。不支持 job 级 `continue-on-error` |
+| `strategy.matrix`（`include`、`exclude`、`fail-fast`）、`env`、`defaults.run`、`needs`、`timeout-minutes`、`environment`（名称或 `{name, url}`） | 相同。不支持 job 级 `continue-on-error` 与 `strategy.max-parallel`（声明 `max-parallel` 时按警告忽略，矩阵变体全量并行） |
 | `steps[]` 的 `id`、`name`、`if`、`run`、`shell`、`working-directory`、`env`、`continue-on-error` | 相同（`run` 必填）；`if` 为 false 规划时去掉；不支持 `timeout-minutes`。`shell` 在 Linux/macOS 默认 `bash`（`--noprofile --norc -eo pipefail`），Windows 默认 `pwsh`，另支持 `powershell`、`cmd`、`bash`、`sh`、`python` 或含 `{0}` 的自定义命令 |
 | `concurrency` | workflow 级相同，`cancel-in-progress` 默认 `false`；job 级**未实现** |
 | `services:` | 只支持 `image`、`env`，另加 `command`（覆盖默认命令）；按服务名访问，无需 `ports` |
@@ -143,8 +143,6 @@ jobs:
 | `buildkit` | `false` | 用 BuildKit 构建 Dockerfile，只用于带 `container:` 的 job，Runner 须开启 |
 | `signing` | 无 | macOS 签名与公证：`certificates`、`provisioning-profiles`、`notary` 至少写一项；只用于 `darwin/*` 的 host job，不能与 `container`、`vm` 同时使用（#6.2） |
 | `timeout-minutes` | 60 | 正整数，`1..1440`；不写时取 `60`，`0`、负数或超过 1440 报错。超时按 `timeout` 失败，不重试 |
-
-`strategy.max-parallel` 是正整数，`1..256`（与单个 run 的 job 上限 `MaxJobs` 相同），超出范围报错。
 
 `release.npm[].name` 是不含 scope 的短名，规则与 `internal/npm` 一致：最长 214 字节，只含小写字母、数字、`-`、`.`、`_`，不以 `.` 或 `_` 开头，不能是 npm 保留名（`node_modules`、`favicon.ico`）；发布为 `@<账号级 scope>/<name>`。
 
@@ -280,7 +278,7 @@ version = "9.12.0"
   - `services`、`buildkit`、`signing`、`msvc`、`submodules` 用在不允许的 job 上（#6；`signing`/`msvc` 不能带 `container`/`vm`，`msvc` 仅限 `windows/*` host）。
   - environment 不存在；跨仓库发布时没有 environment、目标不在其允许列表、App 未安装，或没写 `notes.from`。
   - 矩阵展开后单个 run 超过 256 个 job（同 Actions），或 job 显示名重复。
-  - `timeout-minutes` 不在 `1..1440`、`strategy.max-parallel` 不在 `1..256`；`toolcache` 的 `name` / `env`、`services` 的服务名不是安全的标识符或会覆写保留变量；`release.npm[].name` 不符合短名规则；表达式超过 21000 字节、嵌套超过 100 层或结果超过 1 MiB。
+  - `timeout-minutes` 不在 `1..1440`；`toolcache` 的 `name` / `env`、`services` 的服务名不是安全的标识符或会覆写保留变量；`release.npm[].name` 不符合短名规则；表达式超过 21000 字节、嵌套超过 100 层或结果超过 1 MiB。
 - **只让单个 job 失败**：用到未实现的功能；ref 策略不允许当前 ref；发布 job 不是由 tag push 触发，或没有任何目标。`if` 为 false 的 job 先判 skipped。
 - **执行时才检查**：`repositories` 不在同一 installation（签发凭据时拒绝）。
-- **警告**（照常规划，写进汇总 Check Run）：引用 `secrets` 却没设 `cache: false`；`inputs` 某项匹配为空。
+- **警告**（照常规划，写进汇总 Check Run）：引用 `secrets` 却没设 `cache: false`；`inputs` 某项匹配为空；声明不支持的 `strategy.max-parallel`（按警告忽略）。

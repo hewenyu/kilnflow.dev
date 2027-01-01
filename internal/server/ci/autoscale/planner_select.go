@@ -79,24 +79,15 @@ func canAnyPermanentFitEmpty(permanents []*scheduler.NativeRunner, req scheduler
 	return false
 }
 
-func blockedByConcurrency(j PendingJob, repoRunning, repoMax map[int64]int, matrixRunning, matrixMax map[MatrixKey]int) string {
+func blockedByConcurrency(j PendingJob, repoRunning, repoMax map[int64]int) string {
 	if maxC := repoMax[j.RepoID]; maxC > 0 && repoRunning[j.RepoID] >= maxC {
 		return fmt.Sprintf("已达仓库并发上限 (%d)", maxC)
-	}
-	if j.MatrixGroup != "" {
-		mk := MatrixKey{RunID: j.RunID, Group: j.MatrixGroup}
-		if maxP := matrixMax[mk]; maxP > 0 && matrixRunning[mk] >= maxP {
-			return fmt.Sprintf("已达矩阵并发上限 (%d)", maxP)
-		}
 	}
 	return ""
 }
 
-func recordConcurrency(j PendingJob, repoRunning map[int64]int, matrixRunning map[MatrixKey]int) {
+func recordConcurrency(j PendingJob, repoRunning map[int64]int) {
 	repoRunning[j.RepoID]++
-	if j.MatrixGroup != "" {
-		matrixRunning[MatrixKey{RunID: j.RunID, Group: j.MatrixGroup}]++
-	}
 }
 
 func hasAvailableOnDemandTemplate(u unmetJob, templates []TemplateSnapshot, now time.Time, state *planState) bool {

@@ -355,8 +355,8 @@ func TestService_Acquire_repoConcurrency(t *testing.T) {
 	h.wantSkip(second, "仓库并发上限 1")
 }
 
-// 矩阵的 max-parallel：同一个 job 名的变体同时运行的数量受限。
-func TestService_Acquire_maxParallel(t *testing.T) {
+// 同矩阵变体不受历史 max_parallel 限制：两台空闲 Runner 可并行领取同一矩阵的两个变体。
+func TestService_Acquire_matrixVariantsParallel(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	r1 := h.enrollRunner()
@@ -364,17 +364,20 @@ func TestService_Acquire_maxParallel(t *testing.T) {
 	run := h.addRun(h.addRepo())
 	variant := func(os string) func(*jobRow) {
 		return func(j *jobRow) {
-			j.name, j.matrix, j.spec.MaxParallel = "build", map[string]any{"os": os}, 1
+			j.name, j.matrix = "build", map[string]any{"os": os}
 		}
 	}
 	a := h.addJob(run, variant("a"))
 	b := h.addJob(run, variant("b"))
-	jobs := r1.mustAcquire(2, 1)
-	if jobs[0].JobId != a {
-		t.Fatalf("应领取 %d，实际 %d", a, jobs[0].JobId)
+	h.exec(`UPDATE jobs SET spec = spec || '{"max_parallel":1}'::jsonb WHERE id = ANY($1)`, []int64{a, b})
+	jobs1 := r1.mustAcquire(1, 1)
+	if jobs1[0].JobId != a {
+		t.Fatalf("r1 应领取 %d，实际 %d", a, jobs1[0].JobId)
 	}
-	r2.mustAcquire(2, 0)
-	h.wantSkip(b, "矩阵 max-parallel = 1")
+	jobs2 := r2.mustAcquire(1, 1)
+	if jobs2[0].JobId != b {
+		t.Fatalf("r2 应并行领取 %d，实际 %d", b, jobs2[0].JobId)
+	}
 }
 
 // 单机单任务：Runner 上报有在途任务或数据库中有在途任务时不再领取任何新任务，直到空闲后领下一个。

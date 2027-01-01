@@ -47,7 +47,7 @@
 
 ### 2.2 硬约束、单机准入与空闲择优
 
-* **硬约束（单机单任务，C24）**：可用（`active`、未 drain、空闲 `Running == 0`；**归档临时机 `ci_runners.archived_at IS NOT NULL` 退出快照**）→ `pool` → 平台与 executor（`host` 仅原生，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`msvc`/`effects`；**Spot 拒 `effects: true`**）→ 整机容量准入（统一走 `store.RunnerCapacity.MatchCapacity`，默认 1 CPU/1GiB；弹性机在非 `strict` 下默认按模板标称规格匹配并校检 `Machine.CPU >= Nominal.CPU`、`Machine.Memory >= 0.75 × Nominal.Memory` 实测护栏与显式更紧的 cgroup/Docker `Limits`，常驻机与 `strict: true` 按实测 `ExecutorCapacity` 匹配）→ 仓库 `max_concurrency`（默认 `0`，不限）→ 矩阵 `max-parallel`。
+* **硬约束（单机单任务，C24）**：可用（`active`、未 drain、空闲 `Running == 0`；**归档临时机 `ci_runners.archived_at IS NOT NULL` 退出快照**）→ `pool` → 平台与 executor（`host` 仅原生，`oci` 仅 `linux/*`）→ 能力（`buildkit`/`signing`/`msvc`/`effects`；**Spot 拒 `effects: true`**）→ 整机容量准入（统一走 `store.RunnerCapacity.MatchCapacity`，默认 1 CPU/1GiB；弹性机在非 `strict` 下默认按模板标称规格匹配并校检 `Machine.CPU >= Nominal.CPU`、`Machine.Memory >= 0.75 × Nominal.Memory` 实测护栏与显式更紧的 cgroup/Docker `Limits`，常驻机与 `strict: true` 按实测 `ExecutorCapacity` 匹配）→ 仓库 `max_concurrency`（默认 `0`，不限）。
 * **超集不变量（I7）**：SQL 预过滤与核心共用 `accepts`（含 Spot 拒 `effects: true`），绝不漏掉可接受 job。
 * **即时领取与空闲择优**：`Acquire` 对单台 Runner 强制上限 1，在线空闲且满足硬约束即立刻领走执行；多台空闲机并存时由 `OutranksNative` 供扩容规划择优：**常驻 Native > 按需弹性 > Spot 弹性**，常驻按容量大优先（先 CPU 后内存），弹性按容量小优先以把大机留给大任务，同级按 ID 破平。
 

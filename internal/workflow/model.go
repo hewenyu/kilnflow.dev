@@ -243,9 +243,9 @@ type Strategy struct {
 	Matrix      any // 原始值：map[string]any 或表达式字符串；nil 表示没有矩阵
 	MatrixOrder []string
 	// IncludeOrder 是 include 中出现的变量名（按首次出现的顺序），用于显示名。
-	IncludeOrder []string
-	FailFast     *bool
-	MaxParallel  int
+	IncludeOrder          []string
+	FailFast              *bool
+	DeprecatedMaxParallel Pos
 }
 
 // Step 是解析后的 step。

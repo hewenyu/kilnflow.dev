@@ -69,8 +69,8 @@ func TestConcurrentNativeAcquire(t *testing.T) {
 	}
 }
 
-// TestClaimHoldsQuota：领取后 job 是 running，仓库 max_concurrency、矩阵 max-parallel 已被占用，另一台 Runner 领不到同仓库、
-// 同矩阵的 job；action key 相同的 job 跟随已领取的 job（I3）。
+// TestClaimHoldsQuota：领取后 job 是 running，仓库 max_concurrency 已被占用，另一台 Runner 领不到同仓库任务；
+// action key 相同的 job 跟随已领取的 job（I3）；同矩阵变体（含历史残留的 max_parallel JSON）可由空闲 Runner 并行领取。
 func TestClaimHoldsQuota(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -98,21 +98,19 @@ func TestClaimHoldsQuota(t *testing.T) {
 		t.Fatalf("同 key 的 job 应跟随已领取的 job %d：%+v", first, s)
 	}
 
-	mrun := h.addRun(h.addRepo(8))
+	mrun := h.addRun(h.addRepo(0))
 	matrix := func(v string) func(*jobRow) {
-		return func(j *jobRow) { j.name, j.matrix, j.spec.MaxParallel = "m", map[string]any{"v": v}, 1 }
+		return func(j *jobRow) { j.name, j.matrix = "m", map[string]any{"v": v} }
 	}
 	a := h.addJob(mrun, matrix("a"), func(j *jobRow) { j.priority = 9 })
 	b := h.addJob(mrun, matrix("b"))
+	h.exec(`UPDATE jobs SET spec = spec || '{"max_parallel":1}'::jsonb WHERE id = ANY($1)`, []int64{a, b})
 	r3 := h.addNative()
 	if got := claimedIDs(h.acquireNative(r3, 1)); !slices.Equal(got, []int64{a}) {
 		t.Fatalf("应领取 job %d：%v", a, got)
 	}
-	if got := h.acquireNative(r2, 4); len(got.Claims) != 0 {
-		t.Fatalf("矩阵 max-parallel 已被占用，另一台 Runner 不应领到：%v", claimedIDs(got))
-	}
-	if s := h.job(b); !strings.Contains(s.SkipReason, "矩阵 max-parallel = 1") {
-		t.Fatalf("跳过原因 = %q", s.SkipReason)
+	if got := claimedIDs(h.acquireNative(r2, 1)); !slices.Equal(got, []int64{b}) {
+		t.Fatalf("同矩阵变体应并行领取 job %d，实际 %v", b, got)
 	}
 }
 
@@ -315,40 +313,28 @@ func TestReservePrepareFailureCounted(t *testing.T) {
 }
 
 // TestReserveBatchSkipReasons：一次考察的多个候选各自记下自己的跳过原因（批量更新按行写入不同的原因），
-// 仓库配额与矩阵配额同时挡住排在前面的多个候选并落到后面可领的任务（A1）。
+// 仓库配额挡住排在前面的多个候选并落到后面可领的任务（A1）。
 func TestReserveBatchSkipReasons(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	r1, r2, r3 := h.addNative(), h.addNative(), h.addNative()
+	r1, r2 := h.addNative(), h.addNative()
 	repo := h.addRepo(1)
 	run := h.addRun(repo)
 	first := h.addJob(run, func(j *jobRow) { j.priority = 9 })
 	second := h.addJob(run, func(j *jobRow) { j.priority = 5 })
 	third := h.addJob(run, func(j *jobRow) { j.priority = 5 })
-	matrix := func(v string) func(*jobRow) {
-		return func(j *jobRow) { j.name, j.matrix, j.spec.MaxParallel = "m", map[string]any{"v": v}, 1 }
-	}
-	mrun := h.addRun(h.addRepo(0))
-	a := h.addJob(mrun, matrix("a"), func(j *jobRow) { j.priority = 8 })
-	b := h.addJob(mrun, matrix("b"), func(j *jobRow) { j.priority = 4 })
 	free := h.addJob(h.addRun(h.addRepo(0)), func(j *jobRow) { j.priority = 1 })
 
 	if got := claimedIDs(h.acquireNative(r1, 4)); !slices.Equal(got, []int64{first}) {
 		t.Fatalf("r1 领取 = %v，想要 [%d]", got, first)
 	}
-	if got := claimedIDs(h.acquireNative(r2, 4)); !slices.Equal(got, []int64{a}) {
-		t.Fatalf("r2 领取 = %v，想要 [%d]", got, a)
-	}
-	if got := claimedIDs(h.acquireNative(r3, 4)); !slices.Equal(got, []int64{free}) {
-		t.Fatalf("r3 应跳过配额满的候选并领取 %d，实际 %v", free, got)
+	if got := claimedIDs(h.acquireNative(r2, 4)); !slices.Equal(got, []int64{free}) {
+		t.Fatalf("r2 应跳过配额满的候选并领取 %d，实际 %v", free, got)
 	}
 	for _, id := range []int64{second, third} {
 		if s := h.job(id); !strings.Contains(s.SkipReason, "仓库并发上限 1") {
 			t.Errorf("job %d 的跳过原因 = %q", id, s.SkipReason)
 		}
-	}
-	if s := h.job(b); !strings.Contains(s.SkipReason, "矩阵 max-parallel = 1") {
-		t.Errorf("矩阵 job 的跳过原因 = %q", s.SkipReason)
 	}
 }
 

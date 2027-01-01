@@ -53,8 +53,6 @@ jobs:
     resources: { cpu: 1, memory: 1536Mi }
     timeout-minutes: 30
     strategy:
-      # 保持逐个构建，避免同一 Runner 上的 Go toolcache 争用。
-      max-parallel: 1
       matrix:
         include:
           - { os: darwin, arch: arm64 }

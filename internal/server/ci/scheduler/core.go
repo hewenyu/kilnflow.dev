@@ -277,8 +277,6 @@ type QuotaCounts struct {
 	RepoID int64
 	// RepoRunning 是仓库中 running 的 job 数，RepoMax 是仓库的 max_concurrency（0 为不限）。
 	RepoRunning, RepoMax int
-	// Siblings 是同一个矩阵中 running 的变体数（job 没有 max-parallel 时为 0）。
-	Siblings int
 }
 
 // Quotas 读取候选 job 的共用配额现状（Reserver 用数据库实现，核心的单元测试用内存实现）。
@@ -337,10 +335,6 @@ func (p *Selector) Consider(j *cistore.Job) (bool, error) {
 	}
 	if q.RepoMax > 0 && q.RepoRunning >= q.RepoMax {
 		p.Skip[j.ID] = fmt.Sprintf("仓库并发上限 %d", q.RepoMax)
-		return false, nil
-	}
-	if j.Spec.MaxParallel > 0 && q.Siblings >= j.Spec.MaxParallel {
-		p.Skip[j.ID] = fmt.Sprintf("矩阵 max-parallel = %d", j.Spec.MaxParallel)
 		return false, nil
 	}
 	p.Chosen = append(p.Chosen, j)

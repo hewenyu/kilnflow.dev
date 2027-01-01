@@ -43,7 +43,7 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 			},
 		},
 		{
-			name: "矩阵 max-parallel 限制并行扩容数量",
+			name: "同矩阵多变体按配额直接并行扩容",
 			in: PlanInput{
 				GlobalEnabled: true,
 				Now:           now,
@@ -52,23 +52,16 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 					linuxTemplate(10, 1, "med-4c", 4, 8, true, 0.10),
 					linuxTemplate(11, 1, "big-8c", 8, 16, true, 0.20),
 				},
-				MatrixRunning:     map[MatrixKey]int{{RunID: 7, Group: "test"}: 0},
-				MatrixMaxParallel: map[MatrixKey]int{{RunID: 7, Group: "test"}: 2},
 				PendingJobs: []PendingJob{
-					{ID: 1, RepoID: 100, RunID: 7, MatrixGroup: "test", QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
-					{ID: 2, RepoID: 100, RunID: 7, MatrixGroup: "test", QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
-					{ID: 3, RepoID: 100, RunID: 7, MatrixGroup: "test", QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
-					{ID: 4, RepoID: 100, RunID: 7, MatrixGroup: "test", QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+					{ID: 1, RepoID: 100, RunID: 7, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+					{ID: 2, RepoID: 100, RunID: 7, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+					{ID: 3, RepoID: 100, RunID: 7, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+					{ID: 4, RepoID: 100, RunID: 7, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
 				},
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertSingleAction(t, out, 10, 2, TriggerMissing, []int64{1, 2})
-				for _, id := range []int64{3, 4} {
-					if !strings.Contains(out.JobReasons[id], "矩阵并发上限") {
-						t.Errorf("job %d 原因 = %q", id, out.JobReasons[id])
-					}
-				}
+				assertSingleAction(t, out, 10, 4, TriggerMissing, []int64{1, 2, 3, 4})
 			},
 		},
 		{
@@ -177,10 +170,9 @@ func TestPlanIsPureAndDoesNotMutateInput(t *testing.T) {
 	t.Parallel()
 	now := testNow()
 	repoRunning := map[int64]int{100: 0}
-	matrixRunning := map[MatrixKey]int{{RunID: 1, Group: "g"}: 0}
 	jobs := []PendingJob{
-		{ID: 2, RepoID: 100, RunID: 1, MatrixGroup: "g", Priority: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
-		{ID: 1, RepoID: 100, RunID: 1, MatrixGroup: "g", Priority: 5, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+		{ID: 2, RepoID: 100, RunID: 1, Priority: 1, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
+		{ID: 1, RepoID: 100, RunID: 1, Priority: 5, QueuedAt: now, Req: testReq("linux/amd64", workflow.ExecutorOCI, 2, 4)},
 	}
 	in := PlanInput{
 		GlobalEnabled: true,
@@ -198,8 +190,6 @@ func TestPlanIsPureAndDoesNotMutateInput(t *testing.T) {
 		PendingJobs:        jobs,
 		RepoRunning:        repoRunning,
 		RepoMaxConcurrency: map[int64]int{100: 5},
-		MatrixRunning:      matrixRunning,
-		MatrixMaxParallel:  map[MatrixKey]int{{RunID: 1, Group: "g"}: 5},
 	}
 
 	out1 := Plan(in)
@@ -213,8 +203,8 @@ func TestPlanIsPureAndDoesNotMutateInput(t *testing.T) {
 	if jobs[0].ID != 2 || jobs[1].ID != 1 {
 		t.Fatalf("Plan 修改了调用方的 PendingJobs 切片顺序：%v", jobs)
 	}
-	if repoRunning[100] != 0 || matrixRunning[MatrixKey{RunID: 1, Group: "g"}] != 0 {
-		t.Fatalf("Plan 修改了调用方的输入 map：repo=%v matrix=%v", repoRunning, matrixRunning)
+	if repoRunning[100] != 0 {
+		t.Fatalf("Plan 修改了调用方的输入 map：repo=%v", repoRunning)
 	}
 }
 

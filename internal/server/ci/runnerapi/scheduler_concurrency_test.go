@@ -65,7 +65,7 @@ func TestService_Acquire_cachePurges(t *testing.T) {
 	}
 }
 
-// 不同平台的两台 Runner 同时领取同一个仓库的 job 时，仓库并发上限和矩阵 max-parallel 都不能被突破。
+// 不同平台的两台 Runner 同时领取同一个仓库的 job 时，仓库并发上限不能被突破。
 // 先用一个事务占住仓库配额的锁，让两次领取都在检查配额前等待，再一起放行。
 func TestService_Acquire_concurrentQuota(t *testing.T) {
 	t.Parallel()
@@ -80,17 +80,6 @@ func TestService_Acquire_concurrentQuota(t *testing.T) {
 			repo:  func(o *repoOpts) { o.maxConcurrency = 1 },
 			job:   func(p string) func(*jobRow) { return onPlatform(workflow.ExecutorOCI, p) },
 			limit: "仓库并发上限 1",
-		},
-		{
-			name: "矩阵 max-parallel",
-			repo: func(*repoOpts) {},
-			job: func(p string) func(*jobRow) {
-				return func(j *jobRow) {
-					j.spec.Executor, j.spec.Platform = workflow.ExecutorOCI, p
-					j.name, j.matrix, j.spec.MaxParallel = "build", map[string]any{"arch": p}, 1
-				}
-			},
-			limit: "矩阵 max-parallel = 1",
 		},
 	}
 	for _, tc := range cases {

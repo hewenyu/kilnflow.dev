@@ -71,15 +71,13 @@ jobs:
 	}
 }
 
-// timeout-minutes、max-parallel 必须是合理范围内的正整数；services 的服务名必须是安全的单段标识符。
+// timeout-minutes 必须是合理范围内的正整数；services 的服务名必须是安全的单段标识符。
 func TestParseRejectsInvalidBoundsAndNames(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ name, job, want string }{
 		{"timeout 为 0", "{ runs-on: linux/arm64, timeout-minutes: 0, steps: [{run: x}] }", "timeout-minutes 应在 1 到 1440 之间"},
 		{"timeout 为负", "{ runs-on: linux/arm64, timeout-minutes: -1, steps: [{run: x}] }", "timeout-minutes 应在 1 到 1440 之间"},
 		{"timeout 过大", "{ runs-on: linux/arm64, timeout-minutes: 2000, steps: [{run: x}] }", "timeout-minutes 应在 1 到 1440 之间"},
-		{"max-parallel 为 0", "{ runs-on: linux/arm64, strategy: { max-parallel: 0 }, steps: [{run: x}] }", "max-parallel 应在 1 到 256 之间"},
-		{"max-parallel 过大", "{ runs-on: linux/arm64, strategy: { max-parallel: 300 }, steps: [{run: x}] }", "max-parallel 应在 1 到 256 之间"},
 		{"service 名含 ..", "{ runs-on: linux/arm64, container: a@sha256:" + strings.Repeat("a", 64) + `, services: { "..": { image: p@sha256:` + strings.Repeat("b", 64) + ` } }, steps: [{run: x}] }`, "services 的服务名"},
 		{"service 名含 /", "{ runs-on: linux/arm64, container: a@sha256:" + strings.Repeat("a", 64) + `, services: { "a/b": { image: p@sha256:` + strings.Repeat("b", 64) + ` } }, steps: [{run: x}] }`, "services 的服务名"},
 	}

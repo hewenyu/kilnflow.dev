@@ -40,7 +40,6 @@ func newSpec(w *Workflow, j *Job) *Spec {
 		Pool:           j.Pool,
 		Host:           j.Host,
 		FailFast:       true,
-		MaxParallel:    j.Strategy.MaxParallel,
 		Env:            map[string]string{},
 	}
 	if j.Strategy.FailFast != nil {

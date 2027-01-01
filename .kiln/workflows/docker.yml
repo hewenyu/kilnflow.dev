@@ -25,7 +25,6 @@ jobs:
     timeout-minutes: 30
     strategy:
       # 每个变体输出一个平台的 OCI layout，publish 等待全部成功后合并成同一个 tag。
-      max-parallel: 1
       matrix:
         arch: [arm64, amd64]
     env:

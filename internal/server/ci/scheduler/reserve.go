@@ -363,46 +363,28 @@ func setSkipReasons(ctx context.Context, tx pgx.Tx, skip map[int64]string) error
 func RepoQuotaLockKey(repoID int64) string { return fmt.Sprintf("kiln:repo-quota:%d", repoID) }
 
 type quotaSnapshot struct {
-	repoOf   map[int64]int64
-	max      map[int64]int
-	running  map[int64]int
-	siblings map[siblingKey]int
-}
-
-type siblingKey struct {
-	runID   int64
-	rerun   int
-	jobName string
+	repoOf  map[int64]int64
+	max     map[int64]int
+	running map[int64]int
 }
 
 func (q *quotaSnapshot) Counts(j *cistore.Job) (QuotaCounts, error) {
 	repoID := q.repoOf[j.RunID]
-	c := QuotaCounts{RepoID: repoID, RepoRunning: q.running[repoID], RepoMax: q.max[repoID]}
-	if j.Spec.MaxParallel > 0 {
-		c.Siblings = q.siblings[siblingKey{runID: j.RunID, rerun: j.Rerun, jobName: j.JobName}]
-	}
-	return c, nil
+	return QuotaCounts{RepoID: repoID, RepoRunning: q.running[repoID], RepoMax: q.max[repoID]}, nil
 }
 
 func lockAndLoadQuotas(ctx context.Context, tx pgx.Tx, cands []*cistore.Job) (*quotaSnapshot, error) {
 	q := &quotaSnapshot{
-		repoOf:   make(map[int64]int64, len(cands)),
-		max:      map[int64]int{},
-		running:  map[int64]int{},
-		siblings: map[siblingKey]int{},
+		repoOf:  make(map[int64]int64, len(cands)),
+		max:     map[int64]int{},
+		running: map[int64]int{},
 	}
 	runIDs := make([]int64, 0, len(cands))
 	seen := make(map[int64]struct{}, len(cands))
-	var parallelRuns []int64
-	parallelSet := map[int64]bool{}
 	for _, j := range cands {
 		if _, ok := seen[j.RunID]; !ok {
 			seen[j.RunID] = struct{}{}
 			runIDs = append(runIDs, j.RunID)
-		}
-		if j.Spec.MaxParallel > 0 && !parallelSet[j.RunID] {
-			parallelSet[j.RunID] = true
-			parallelRuns = append(parallelRuns, j.RunID)
 		}
 	}
 	rows, err := tx.Query(ctx, `SELECT r.id, r.repo_id, p.max_concurrency
@@ -425,7 +407,7 @@ func lockAndLoadQuotas(ctx context.Context, tx pgx.Tx, cands []*cistore.Job) (*q
 			repoSeen[repoID] = true
 			repos = append(repos, repoID)
 		}
-		if (maxConc > 0 || parallelSet[runID]) && !lockSeen[repoID] {
+		if maxConc > 0 && !lockSeen[repoID] {
 			lockSeen[repoID] = true
 			lockRepos = append(lockRepos, repoID)
 		}
@@ -448,23 +430,6 @@ func lockAndLoadQuotas(ctx context.Context, tx pgx.Tx, cands []*cistore.Job) (*q
 		var n int
 		if _, err := pgx.ForEachRow(rows, []any{&repoID, &n}, func() error {
 			q.running[repoID] = n
-			return nil
-		}); err != nil {
-			return nil, err
-		}
-	}
-	if len(parallelRuns) > 0 {
-		rows, err = tx.Query(ctx, `SELECT run_id, rerun, job_name, count(*) FROM jobs
-			WHERE state='running' AND run_id = ANY($1) GROUP BY 1, 2, 3`, parallelRuns)
-		if err != nil {
-			return nil, err
-		}
-		var (
-			k siblingKey
-			n int
-		)
-		if _, err := pgx.ForEachRow(rows, []any{&k.runID, &k.rerun, &k.jobName, &n}, func() error {
-			q.siblings[k] = n
 			return nil
 		}); err != nil {
 			return nil, err
