@@ -277,3 +277,40 @@ func TestHandleLogoutCrossSiteNoCookie(t *testing.T) {
 		t.Fatal("跨站 Origin POST /logout 不应下发 Set-Cookie")
 	}
 }
+
+func TestHandleLoginCrossSiteProtection(t *testing.T) {
+	t.Parallel()
+	e := newWebEnv(t)
+	form := url.Values{"token": {testAdminToken}, "next": {"/runs"}}.Encode()
+
+	reqCross := httptest.NewRequest(http.MethodPost, "https://kiln.example.com/login", strings.NewReader(form))
+	reqCross.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqCross.Header.Set("Sec-Fetch-Site", "cross-site")
+	wCross := httptest.NewRecorder()
+	e.mux.ServeHTTP(wCross, reqCross)
+	wantStatus(t, "跨站 Sec-Fetch-Site POST /login 应拒绝", wCross, http.StatusForbidden)
+	if setsSessionCookie(wCross) {
+		t.Fatal("跨站 POST /login 不应设置会话 cookie")
+	}
+
+	reqOrigin := httptest.NewRequest(http.MethodPost, "https://kiln.example.com/login", strings.NewReader(form))
+	reqOrigin.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqOrigin.Header.Set("Origin", "https://evil.example")
+	wOrigin := httptest.NewRecorder()
+	e.mux.ServeHTTP(wOrigin, reqOrigin)
+	wantStatus(t, "跨站 Origin POST /login 应拒绝", wOrigin, http.StatusForbidden)
+	if setsSessionCookie(wOrigin) {
+		t.Fatal("跨站 Origin POST /login 不应设置会话 cookie")
+	}
+
+	reqSame := httptest.NewRequest(http.MethodPost, "https://kiln.example.com/login", strings.NewReader(form))
+	reqSame.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqSame.Header.Set("Sec-Fetch-Site", "same-origin")
+	reqSame.Header.Set("Origin", "https://kiln.example.com")
+	wSame := httptest.NewRecorder()
+	e.mux.ServeHTTP(wSame, reqSame)
+	wantRedirect(t, "同源 POST /login 应正常登录", wSame, "/runs")
+	if !setsSessionCookie(wSame) {
+		t.Fatal("同源 POST /login 应设置会话 cookie")
+	}
+}

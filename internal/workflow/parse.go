@@ -25,10 +25,16 @@ const (
 	unsupportedHint   = "不支持"
 )
 
+const maxWorkflowBytes = 1 << 20
+
 // Parse 解析一个 workflow 文件。返回的 Diags 中有错误时，Workflow 可能不完整。
 func Parse(file string, data []byte) (*Workflow, Diags) {
 	d := &decoder{file: file}
 	wf := &Workflow{File: file, Name: BaseName(file), Env: NewOrderedMap(), jobIndex: map[string]*Job{}}
+	if len(data) > maxWorkflowBytes {
+		d.diags = append(d.diags, Diag{File: file, Msg: fmt.Sprintf("workflow 文件超过 %d 字节上限", maxWorkflowBytes)})
+		return wf, d.diags
+	}
 	var root yaml.Node
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(&root); err != nil && !errors.Is(err, io.EOF) {
@@ -65,7 +71,7 @@ func Parse(file string, data []byte) (*Workflow, Diags) {
 		"permissions": permissionsHint,
 		"run-name":    "Kiln 不支持 run-name",
 	})
-	// YAML 1.1 中 on 可能被解析为 true；yaml.v3 不会，但仍然兼容 "true" 键。
+	// YAML 1.1 中 on 可能被解析为 true；yaml.v3 不会。
 	if !hasOn {
 		d.errAt(top, "缺少 on")
 	}

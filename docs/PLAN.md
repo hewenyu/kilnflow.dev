@@ -25,7 +25,7 @@
 | PLAN 章节 | 内容 | 现在的位置 |
 |---|---|---|
 | #0、#1.1–#1.3 | 摘要、背景、目标与范围 | [10 [K-PRODUCT]](spec/10-product.md)、[02 [K-ARCH-01]](spec/02-arch.md) |
-| #1.4 | 已确认的决定 `C1–C23` | [decisions.md](decisions.md) |
+| #1.4 | 已确认的决定 `C1–C24` | [decisions.md](decisions.md) |
 | #2、#3 | 术语、总体架构（`D1–D12`） | [02 [K-ARCH-01]](spec/02-arch.md)；`D1–D12` 正文在 [decisions.md](decisions.md) |
 | #4 | 构建配置规范 | [03 [K-CI-WF]](spec/03-ci-workflow.md)（语义）、[WORKFLOW.md](WORKFLOW.md)（用户语法手册） |
 | #5 | 领域模型与数据库 | [02 [K-ARCH-01]](spec/02-arch.md)（归属）；表结构以 `migrations/` 为准 |

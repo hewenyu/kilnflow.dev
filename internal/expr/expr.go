@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/hewenyu/kilnflow.dev/internal/shorten"
 )
 
 // Object 是可以按属性名查找的上下文对象。
@@ -22,13 +24,21 @@ type Object interface {
 // Context 是表达式可见的顶层名字，例如 github、matrix。
 type Context map[string]any
 
+const errExprLen = 64
+
 // Error 是表达式的语法或求值错误。
 type Error struct {
 	Expr string
 	Msg  string
 }
 
-func (e *Error) Error() string { return fmt.Sprintf("表达式 %q：%s", e.Expr, e.Msg) }
+func newError(src, msg string) *Error {
+	return &Error{Expr: shorten.Text(src, errExprLen), Msg: msg}
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("表达式 %q：%s", shorten.Text(e.Expr, errExprLen), e.Msg)
+}
 
 // EvalString 解析并求值一个表达式。
 func EvalString(src string, ctx Context) (any, error) {
@@ -41,7 +51,7 @@ func EvalString(src string, ctx Context) (any, error) {
 		if _, ok := errors.AsType[*Error](err); ok {
 			return nil, err
 		}
-		return nil, &Error{Expr: src, Msg: err.Error()}
+		return nil, newError(src, err.Error())
 	}
 	return v, nil
 }

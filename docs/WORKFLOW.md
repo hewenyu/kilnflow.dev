@@ -105,7 +105,7 @@ jobs:
 | `runs-on: [self-hosted, macOS, ARM64]` | `runs-on: darwin/arm64`：`darwin` / `linux` / `windows` 加 `arm64` / `amd64`（`linux` 可再加 `/gnu`、`/musl`），可用表达式；另可加 `pool:` |
 | `container:` | `<镜像>` 或 `{image: …}`，须 digest 固定，仅支持 `linux/*`（用 oci executor，没写用 host）；只支持 `image`（`env` 写在 job 级） |
 | — | `vm:`：Tart 镜像（OCI 引用，带 digest），tart executor；**尚未实现** |
-| `strategy.matrix`（`include`、`exclude`、`fail-fast`）、`env`、`defaults.run`、`needs`、`timeout-minutes`、`environment`（名称或 `{name, url}`） | 相同。不支持 job 级 `continue-on-error` 与 `strategy.max-parallel`（声明 `max-parallel` 时按警告忽略，矩阵变体全量并行） |
+| `strategy.matrix`（`include`、`exclude`、`fail-fast`）、`env`、`defaults.run`、`needs`、`timeout-minutes`、`environment`（名称或 `{name, url}`，`url` 仅解析兼容、当前不展示，见 C8） | 相同。不支持 job 级 `continue-on-error` 与 `strategy.max-parallel`（声明 `max-parallel` 时按警告忽略，矩阵变体全量并行） |
 | `steps[]` 的 `id`、`name`、`if`、`run`、`shell`、`working-directory`、`env`、`continue-on-error` | 相同（`run` 必填）；`if` 为 false 规划时去掉；不支持 `timeout-minutes`。`shell` 在 Linux/macOS 默认 `bash`（`--noprofile --norc -eo pipefail`），Windows 默认 `pwsh`，另支持 `powershell`、`cmd`、`bash`、`sh`、`python` 或含 `{0}` 的自定义命令 |
 | `concurrency` | workflow 级相同，`cancel-in-progress` 默认 `false`；job 级**未实现** |
 | `services:` | 只支持 `image`、`env`，另加 `command`（覆盖默认命令）；按服务名访问，无需 `ports` |
@@ -231,10 +231,9 @@ Runner 在执行 step 前建立 job 专用的临时 keychain 并导入下列内�
 | `inputs` | `workflow_dispatch` 的输入（`boolean` 为布尔值，没填取默认值）；其他事件为空串 | 是 |
 | `vars` | 规划时读取，优先级 environment → 仓库 → 账号 | 是 |
 | `kiln` | `workspace`（工作区路径，执行时替换）；`commit_time`（`github.sha` 的 committer 时间，Unix 秒）。不能用在 `if`、job 的 `name`、`environment` | `workspace` 以占位符、`commit_time` 以值进入 |
-| `platform` | `os`、`arch`，只能用在 `image` job 的 `files[].select` | 是 |
 | `secrets` | secret 名称，只能出现在 #5 规定的位置 | 否；Runner 运行时或 Server 发布时注入 |
 
-引用不支持的上下文或字段报错。**表达式**是 Actions 的子集，求值规则同 Actions（字符串比较不区分大小写，`contains` / `startsWith` / `endsWith` 遇到对象返回 false，`join` 的参数不是数组时基本类型返回它自己的字符串形式、对象返回空字符串，`toJSON` 不转义 `<>&`，单个表达式最长 21000 字节，嵌套（括号、`!`、下标、函数参数）最多 100 层）：字面量（单引号字符串、数字、`true`、`false`、`null`）、`a.b`、`a['b']`、比较与逻辑运算符、括号；函数 `contains`、`startsWith`、`endsWith`、`format`、`join`、`toJSON`、`fromJSON`。表达式结果（`format`、`join`、`toJSON` 的构造结果和插值后的字符串）上限为 **1 MiB**（1048576 字节），嵌套调用也无法放大超过它，超过时规划报错。不支持 `hashFiles` 和状态函数（`success()`、`failure()`、`always()`、`cancelled()`）。
+顶层上下文名不区分大小写，各上下文字段（`Strict`/`Lenient`）区分大小写；引用不支持的上下文或字段报错。**表达式**是 Actions 的子集，求值规则同 Actions（字符串比较不区分大小写，`contains` / `startsWith` / `endsWith` 遇到对象返回 false，`join` 的参数不是数组时基本类型返回它自己的字符串形式、对象返回空字符串，`toJSON` 不转义 `<>&`，单个表达式最长 21000 字节，嵌套（括号、`!`、下标、函数参数）最多 100 层）：字面量（单引号字符串、数字、`true`、`false`、`null`）、`a.b`、`a['b']`、比较与逻辑运算符、括号；函数 `contains`、`startsWith`、`endsWith`、`format`、`join`、`toJSON`、`fromJSON`。表达式结果（`format`、`join`、`toJSON` 的构造结果和插值后的字符串）上限为 **1 MiB**（1048576 字节），嵌套调用也无法放大超过它，超过时规划报错。不支持 `hashFiles` 和状态函数（`success()`、`failure()`、`always()`、`cancelled()`）。
 
 | `github.*` | 分支 push | tag push | pull_request | workflow_dispatch |
 |---|---|---|---|---|

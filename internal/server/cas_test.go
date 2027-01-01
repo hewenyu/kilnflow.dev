@@ -269,7 +269,44 @@ func TestCASChunkedUploadRejectionsAndCleanup(t *testing.T) {
 		})
 	}
 
-	// 会话建立后的分片错误：每一种都必须返回对应状态码并立即删除临时文件
+	// 重复/滞后分片（offset < cur）：返回 409 与当前 Upload-Offset，保留会话并可从当前偏移续传完成
+	t.Run("重复分片 409 保留会话并可续传", func(t *testing.T) {
+		dupData := []byte("dup-resume-0123456789")
+		dupTotal := int64(len(dupData))
+		dupDigest := cas.Digest(dupData)
+		dupPutURL := srv.URL + s.keys.CASURL(auth.CASOpPut, dupDigest, time.Minute)
+		st := send(t, http.MethodPost, dupPutURL, nil, map[string]string{
+			cas.HeaderUploadLength: strconv.FormatInt(dupTotal, 10),
+		})
+		if st.Code != http.StatusCreated {
+			t.Fatalf("POST = %d", st.Code)
+		}
+		u := dupPutURL + "&" + cas.UploadQueryParam + "=" + st.Header.Get(cas.HeaderUploadID)
+		r1 := send(t, http.MethodPatch, u, bytes.NewReader(dupData[:10]), map[string]string{
+			cas.HeaderUploadOffset: "0",
+		})
+		if r1.Code != http.StatusOK {
+			t.Fatalf("首片 PATCH = %d：%s", r1.Code, r1.Body)
+		}
+		dup := send(t, http.MethodPatch, u, bytes.NewReader(dupData[:10]), map[string]string{
+			cas.HeaderUploadOffset: "0",
+		})
+		if dup.Code != http.StatusConflict || dup.Header.Get(cas.HeaderUploadOffset) != "10" {
+			t.Fatalf("重复分片 PATCH = %d header=%v，期望 409 且 Upload-Offset=10", dup.Code, dup.Header)
+		}
+		head := send(t, http.MethodHead, u, nil, nil)
+		if head.Code != http.StatusOK || head.Header.Get(cas.HeaderUploadOffset) != "10" {
+			t.Fatalf("重复分片后会话应保留在 10：HEAD = %d header=%v", head.Code, head.Header)
+		}
+		r2 := send(t, http.MethodPatch, u, bytes.NewReader(dupData[10:]), map[string]string{
+			cas.HeaderUploadOffset: "10",
+		})
+		if r2.Code != http.StatusCreated {
+			t.Fatalf("续传剩余分片 = %d：%s", r2.Code, r2.Body)
+		}
+	})
+
+	// 会话建立后的不可恢复分片错误：每一种都必须返回对应状态码并立即删除临时文件
 	cases := []struct {
 		name       string
 		firstBytes int
@@ -277,7 +314,6 @@ func TestCASChunkedUploadRejectionsAndCleanup(t *testing.T) {
 		body       string
 		wantStatus int
 	}{
-		{name: "重复分片 409", firstBytes: 10, offset: "0", body: string(data[:10]), wantStatus: http.StatusConflict},
 		{name: "乱序分片 409", firstBytes: 8, offset: "12", body: string(data[12:16]), wantStatus: http.StatusConflict},
 		{name: "负数偏移 400", firstBytes: 8, offset: "-1", body: "x", wantStatus: http.StatusBadRequest},
 		{name: "缺失偏移 400", firstBytes: 8, offset: "", body: "x", wantStatus: http.StatusBadRequest},
@@ -310,6 +346,9 @@ func TestCASChunkedUploadRejectionsAndCleanup(t *testing.T) {
 			r := send(t, http.MethodPatch, u, strings.NewReader(tc.body), hdr)
 			if r.Code != tc.wantStatus {
 				t.Fatalf("PATCH = %d，期望 %d：%s", r.Code, tc.wantStatus, r.Body)
+			}
+			if tc.wantStatus == http.StatusConflict && r.Header.Get(cas.HeaderUploadOffset) != "" {
+				t.Fatalf("已删除会话的乱序 409 不应返回 Upload-Offset：%v", r.Header)
 			}
 			// 再次 HEAD 应为 404（临时会话文件已被删除）
 			check := send(t, http.MethodHead, u, nil, nil)
@@ -681,4 +720,63 @@ func TestCASZstdRejectionsAndTempCleanup(t *testing.T) {
 		t.Fatalf("被拒绝的对象不应落盘：has=%v, err=%v", has, err)
 	}
 	assertNoCASTempFiles(t, s.cas)
+}
+
+type failMidReader struct {
+	data []byte
+	pos  int
+	err  error
+}
+
+func (r *failMidReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.data) {
+		return 0, r.err
+	}
+	n := copy(p, r.data[r.pos:])
+	r.pos += n
+	return n, nil
+}
+
+func TestServeCASObjectZstdAbortsOnReadError(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	chunk := bytes.Repeat([]byte("zstd-stream-read-error-payload-"), 4096)
+	readErr := errors.New("disk read error")
+
+	t.Run("读源失败直接 panic ErrAbortHandler", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			s.serveCASObjectZstd(rec, "sha256:test", &failMidReader{data: chunk, err: readErr})
+		}()
+		if err, ok := recovered.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
+			t.Fatalf("期望 panic(http.ErrAbortHandler)，实际 %v", recovered)
+		}
+	})
+
+	t.Run("HTTP 客户端不会收到合法 zstd EOF", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			s.serveCASObjectZstd(w, "sha256:test", &failMidReader{data: chunk, err: readErr})
+		}))
+		t.Cleanup(srv.Close)
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		zr, err := cas.NewBoundedZstdReader(resp.Body, int64(len(chunk)*2))
+		if err != nil {
+			return
+		}
+		defer zr.Close()
+		if _, err := io.ReadAll(zr); err == nil {
+			t.Fatal("读源中途失败时客户端不应收到合法 zstd EOF")
+		}
+	})
 }

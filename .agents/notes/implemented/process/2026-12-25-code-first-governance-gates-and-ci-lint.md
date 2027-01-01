@@ -20,6 +20,6 @@ Kiln 此前接入了旧版 `hewenyu/dsh-osc`（`8b71c9fb`），缺少治理树�
 
 ## Consequences
 
-- `make lint-docs` 覆盖全部 9 个治理脚本中的 8 个自动门禁（`verify-review-proof.mjs` 供评审与对抗核查使用），且对新增横幅注释、无说明抑制、治理脚本漂移和历史迁移改动即时报错。
+- `make lint-docs` 覆盖全部 9 个治理脚本中的 8 个自动门禁（`verify-review-proof.mjs` 供评审与对抗核查使用）：在含 `.git` 且存在 `origin/master` 的本地工作区自动为 `verify-doc-budgets.mjs`、`verify-governance-tree.mjs` 和 `ratchet-baseline.mjs` 传入 `--base origin/master` 启用防退化检查（拦截抬高文档预算、修改历史迁移与放松棘轮基线）；在无 `.git` 的断网 CI 沙箱中自动回退为全量静态校验，对新增横幅注释、无说明抑制、治理脚本漂移和历史迁移序号冲突即时报错。
 - `internal/archtest` 对 `darwin/linux × arm64/amd64` 全部文件生效，`ci.yml` 真实执行 `make lint-go` 并构建含真实前端产物的 `kiln-server`。
 - `scripts/governance/ratchet.baseline.json` 中 `no-new-eslint-disable` 存量归零。

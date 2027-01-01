@@ -157,6 +157,49 @@ func TestFSStoreChunkedUploadResumeAfterReadFailure(t *testing.T) {
 	assertNoTempFiles(t, s, digest)
 }
 
+func TestFSStoreChunkedUploadDuplicatePreservesSession(t *testing.T) {
+	t.Parallel()
+	data := []byte("0123456789abcdefghij")
+	digest := Digest(data)
+	total := int64(len(data))
+
+	for _, tc := range []struct {
+		name   string
+		offset int64
+		body   []byte
+	}{
+		{name: "重复首片偏移", offset: 0, body: data[:10]},
+		{name: "重叠滞后偏移", offset: 5, body: data[5:10]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s := &FSStore{Root: t.TempDir()}
+			id, err := s.CreateUpload(ctx, digest, total)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.AppendUpload(ctx, digest, id, 0, 10, bytes.NewReader(data[:10])); err != nil {
+				t.Fatal(err)
+			}
+			gotOff, complete, err := s.AppendUpload(ctx, digest, id, tc.offset, int64(len(tc.body)), bytes.NewReader(tc.body))
+			oe, ok := errors.AsType[*UploadOffsetError](err)
+			if !ok || complete || gotOff != 10 || oe.Current != 10 || oe.Got != tc.offset {
+				t.Fatalf("重复分片结果 = (%d, %v, %v)，期望 UploadOffsetError{Current:10, Got:%d}", gotOff, complete, err, tc.offset)
+			}
+			off, _, err := s.UploadOffset(ctx, digest, id)
+			if err != nil || off != 10 {
+				t.Fatalf("重复分片后会话应保留在 10：off=%d err=%v", off, err)
+			}
+			finalOff, complete, err := s.AppendUpload(ctx, digest, id, 10, total-10, bytes.NewReader(data[10:]))
+			if err != nil || !complete || finalOff != total {
+				t.Fatalf("从保留会话续传应成功：(%d, %v, %v)", finalOff, complete, err)
+			}
+			assertNoTempFiles(t, s, digest)
+		})
+	}
+}
+
 func TestFSStoreChunkedUploadRejectionsCleanTemp(t *testing.T) {
 	t.Parallel()
 	data := []byte("0123456789abcdefghij")
@@ -171,28 +214,6 @@ func TestFSStoreChunkedUploadRejectionsCleanTemp(t *testing.T) {
 		body        []byte
 		matchErr    func(err error) bool
 	}{
-		{
-			name:        "重复分片拒绝",
-			firstChunk:  data[:10],
-			offset:      0,
-			declaredLen: 10,
-			body:        data[:10],
-			matchErr: func(err error) bool {
-				oe, ok := errors.AsType[*UploadOffsetError](err)
-				return ok && oe.Current == 10 && oe.Got == 0
-			},
-		},
-		{
-			name:        "重叠偏移拒绝",
-			firstChunk:  data[:10],
-			offset:      5,
-			declaredLen: 5,
-			body:        data[5:10],
-			matchErr: func(err error) bool {
-				oe, ok := errors.AsType[*UploadOffsetError](err)
-				return ok && oe.Current == 10 && oe.Got == 5
-			},
-		},
 		{
 			name:        "乱序跳跃分片拒绝",
 			firstChunk:  data[:8],

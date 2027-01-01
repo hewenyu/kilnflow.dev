@@ -12,7 +12,10 @@ package ingest
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -50,6 +53,7 @@ type Config struct {
 	// ReconcileRepos 是周期对账的范围：仓库全名（owner/name，小写）；包含 "*" 时为全部启用中的仓库。
 	// 为空时即使设置了 ReconcileInterval 也不对账。
 	ReconcileRepos []string
+	WebhookTempDir string
 }
 
 // Deps 是 Ingester 的依赖。
@@ -117,9 +121,33 @@ func New(cfg Config, d Deps) *Ingester {
 		pushChainLimit: maxPushChain,
 		stateTimeout:   eventStateTimeout,
 		readTimeout:    webhookReadTimeout,
+		webhookTempDir: cfg.WebhookTempDir,
 		webhookReadSem: make(chan struct{}, maxWebhookReadInflight),
 		webhookSem:     make(chan struct{}, maxWebhookInflight),
 	}
+}
+
+func CleanupWebhookTempFiles(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), webhookTempPrefix) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // dropEvent 表示事件被消费但不做任何事：payload 无法解析、找不到对象、或操作本身失败且重试没有意义。
