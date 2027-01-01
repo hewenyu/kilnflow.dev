@@ -18,6 +18,7 @@ func (d *decoder) validate(wf *Workflow) {
 		d.checkExecutor(j)
 		d.checkDigests(j)
 		d.checkServerJob(j)
+		d.checkStaticFields(j)
 		d.checkSecrets(j)
 		d.checkSigning(j)
 		d.checkMSVC(j)
@@ -115,8 +116,28 @@ func (d *decoder) checkExecutor(j *Job) {
 
 // checkServerJob 检查发布 job 和镜像组装 job 没有写只适用于 Runner 的字段。
 func (d *decoder) checkServerJob(j *Job) {
-	if (j.Release != nil || j.Image != nil) && (j.RunsOn != "" || j.Container != "" || len(j.Runtimes) > 0 || j.Submodules != "") {
-		d.errJob(j, Pos{}, "job %s：发布 job 和镜像组装 job 不能写 runs-on、container、runtimes、submodules", j.ID)
+	if (j.Release != nil || j.Image != nil) &&
+		(j.RunsOn != "" || j.Container != "" || len(j.Runtimes) > 0 || j.Submodules != "" ||
+			len(j.Fetch) > 0 || j.Outputs.Len() > 0 || j.Inputs != nil) {
+		d.errJob(j, Pos{}, "job %s：发布 job 和镜像组装 job 不能写 runs-on、container、runtimes、submodules、fetch、outputs、inputs", j.ID)
+	}
+}
+
+func (d *decoder) checkStaticFields(j *Job) {
+	check := func(what, s string) {
+		if expr.HasExpr(s) {
+			d.errJob(j, Pos{}, "job %s 的 %s 不支持表达式", j.ID, what)
+		}
+	}
+	check("pool", j.Pool)
+	check("host", j.Host)
+	for _, r := range j.Repositories {
+		check("repositories", r)
+	}
+	for _, s := range j.Services {
+		for _, arg := range s.Command {
+			check("services."+s.Name+".command", arg)
+		}
 	}
 }
 

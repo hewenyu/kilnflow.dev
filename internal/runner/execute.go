@@ -559,6 +559,13 @@ func (e *execution) subst(s string) string {
 	return strings.NewReplacer(pairs...).Replace(s)
 }
 
+func (e *execution) substWorkspace(s string) string {
+	if !strings.Contains(s, workflow.WorkspacePlaceholder) {
+		return s
+	}
+	return strings.ReplaceAll(s, workflow.WorkspacePlaceholder, e.ex.workspace())
+}
+
 func (e *execution) caseInsensitiveEnv() bool {
 	_, isHost := e.ex.(*hostExec)
 	return runtime.GOOS == "windows" && isHost
@@ -743,7 +750,7 @@ func (e *execution) runSteps(ctx context.Context) error {
 			a.apply(env)
 		}
 		t := time.Now()
-		code, err := e.ex.run(ctx, stepSpec{index: i, script: e.subst(st.Run), shell: st.Shell, workDir: st.WorkingDirectory, env: env}, log)
+		code, err := e.ex.run(ctx, stepSpec{index: i, script: e.substWorkspace(st.Run), shell: st.Shell, workDir: st.WorkingDirectory, env: env}, log)
 		if err != nil {
 			if ctx.Err() != nil {
 				return errCancelled

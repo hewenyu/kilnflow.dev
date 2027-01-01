@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-
-	"github.com/hewenyu/kilnflow.dev/internal/shorten"
 )
 
 // Node 是表达式语法树的节点。
@@ -50,9 +48,6 @@ const maxDepth = 100
 // 不限制长度时几 MB 的表达式就能耗尽栈空间，使进程崩溃（无法 recover）。
 const maxLength = 21000
 
-// errExprLen 是超长表达式在错误信息中保留的字节数。
-const errExprLen = 64
-
 type parser struct {
 	toks  []token
 	pos   int
@@ -71,20 +66,19 @@ func (p *parser) enter() (func(), error) {
 // Parse 解析一个表达式（不含 ${{ }}）。
 func Parse(src string) (Node, error) {
 	if len(src) > maxLength {
-		// 错误信息中不带整个表达式
-		return nil, &Error{Expr: shorten.Text(src, errExprLen), Msg: fmt.Sprintf("表达式超过 %d 字节", maxLength)}
+		return nil, newError(src, fmt.Sprintf("表达式超过 %d 字节", maxLength))
 	}
 	toks, err := lex(src)
 	if err != nil {
-		return nil, &Error{Expr: src, Msg: err.Error()}
+		return nil, newError(src, err.Error())
 	}
 	p := &parser{toks: toks}
 	n, err := p.parseOr()
 	if err != nil {
-		return nil, &Error{Expr: src, Msg: err.Error()}
+		return nil, newError(src, err.Error())
 	}
 	if p.peek().kind != tEOF {
-		return nil, &Error{Expr: src, Msg: "表达式末尾有多余内容"}
+		return nil, newError(src, "表达式末尾有多余内容")
 	}
 	return n, nil
 }

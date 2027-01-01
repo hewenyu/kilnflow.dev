@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // 嵌套 format 每层把结果翻倍：修复前 30 层会分配 GB 级内存，现在在构造过程中就以上限错误失败。
@@ -78,5 +79,48 @@ func TestLenientJSONNormalizesNestedObject(t *testing.T) {
 	}
 	if want := "{\n  \"A\": {\n    \"B\": 1\n  }\n}"; v != want {
 		t.Errorf("toJSON(vars) = %q，期望 %q", v, want)
+	}
+}
+
+func TestErrorTruncatesLongExpr(t *testing.T) {
+	t.Parallel()
+	pad := strings.Repeat("a", 20_000)
+	big := strings.Repeat("x", maxResultBytes)
+	cases := []struct {
+		name string
+		run  func() error
+	}{
+		{"词法错误", func() error { _, err := Parse("'" + pad + "' @"); return err }},
+		{"语法错误", func() error { _, err := Parse("'" + pad + "' =="); return err }},
+		{"末尾多余内容", func() error { _, err := Parse("'" + pad + "' 1"); return err }},
+		{"嵌套超限", func() error {
+			_, err := Parse(strings.Repeat("(", 200) + "'" + pad[:1000] + "'" + strings.Repeat(")", 200))
+			return err
+		}},
+		{"求值错误", func() error { _, err := EvalString("'"+pad+"' == github.event", testCtx()); return err }},
+		{"插值缺少结束符", func() error { _, err := Interpolate("${{ '"+pad, testCtx()); return err }},
+		{"插值结果超限", func() error { _, err := Interpolate(pad+"${{ x }}${{ x }}", Context{"x": big}); return err }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			err := c.run()
+			if err == nil {
+				t.Fatal("期望报错")
+			}
+			e, ok := errors.AsType[*Error](err)
+			if !ok {
+				t.Fatalf("期望 *Error，实际 %T：%v", err, err)
+			}
+			if n := utf8.RuneCountInString(e.Expr); n > 200 {
+				t.Errorf("Error.Expr 长度 %d 字符超过 200", n)
+			}
+			if !strings.HasSuffix(e.Expr, "…") {
+				t.Errorf("超长 Error.Expr 应带省略号：%q", e.Expr)
+			}
+			if len(err.Error()) > 200 {
+				t.Errorf("错误信息长度 %d 超过 200 字节：%q", len(err.Error()), err.Error())
+			}
+		})
 	}
 }

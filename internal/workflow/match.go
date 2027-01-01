@@ -71,13 +71,17 @@ func (p inputPattern) String() string {
 	return p.dir
 }
 
+func validExpandedInputPattern(p string) bool {
+	ip := parseInputPattern(p)
+	return ip.glob == "" || doublestar.ValidatePattern(ip.glob)
+}
+
 // validInputPattern 检查 inputs 模式的 glob 语法。含 ${{ }} 的模式展开后才能确定，这里不检查。
 func validInputPattern(p string) bool {
 	if expr.HasExpr(p) {
 		return true
 	}
-	ip := parseInputPattern(p)
-	return ip.glob == "" || doublestar.ValidatePattern(ip.glob)
+	return validExpandedInputPattern(p)
 }
 
 // NewInputMatcher 构造匹配器。inputs 为 nil 时表示默认值：整个仓库，但不含 .kiln/workflows/。
