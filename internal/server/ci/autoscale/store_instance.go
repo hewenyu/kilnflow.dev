@@ -493,7 +493,7 @@ func (s *Store) MarkInstanceDeleting(ctx context.Context, id int64, reason strin
 	return nil
 }
 
-// MarkInstanceFailedAt 以指定终止时间将实例推进为 failed 终态、记录失败原因并作废绑定注册令牌。
+// MarkInstanceFailedAt 以指定终止时间将 creating 状态的实例推进为 failed 终态、记录失败原因并作废绑定注册令牌。
 func (s *Store) MarkInstanceFailedAt(ctx context.Context, id int64, reason, lastErr string, terminatedAt time.Time) error {
 	if terminatedAt.IsZero() {
 		terminatedAt = time.Now()
@@ -508,7 +508,7 @@ func (s *Store) MarkInstanceFailedAt(ctx context.Context, id int64, reason, last
 				END,
 				last_error=$3,
 				terminated_at=coalesce(terminated_at, $4)
-			WHERE id=$1 AND state NOT IN (`+terminalInstanceStatesSQL+`)`, id, reason, lastErr, terminatedAt)
+			WHERE id=$1 AND state='creating'`, id, reason, lastErr, terminatedAt)
 		if err != nil {
 			return err
 		}

@@ -48,7 +48,7 @@ func (p *provider) DeleteDisk(ctx context.Context, spec cloud.DeleteDiskSpec) er
 	if zone == "" || name == "" {
 		return &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "删除缓存数据盘需要提供有效的 zone 与 name（或 provider_ref）"}
 	}
-	wantCluster := SanitizeLabel(cmp.Or(spec.ClusterTag, p.cfg.ClusterTag, defaultClusterTag))
+	wantCluster := SanitizeLabel(cmp.Or(spec.ClusterTag, p.cfg.ClusterTag, cloud.DefaultClusterTag))
 	if wantCluster == "" {
 		return &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "cluster_tag 清理后为空"}
 	}
@@ -129,7 +129,7 @@ func (p *provider) DeleteDisk(ctx context.Context, spec cloud.DeleteDiskSpec) er
 }
 
 func (p *provider) ListDisks(ctx context.Context, filter cloud.ListFilter) ([]cloud.RemoteDisk, error) {
-	clusterTag := SanitizeLabel(cmp.Or(filter.ClusterTag, p.cfg.ClusterTag, defaultClusterTag))
+	clusterTag := SanitizeLabel(cmp.Or(filter.ClusterTag, p.cfg.ClusterTag, cloud.DefaultClusterTag))
 	if clusterTag == "" {
 		return nil, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "cluster_tag 清理后为空"}
 	}

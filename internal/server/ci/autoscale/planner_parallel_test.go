@@ -2,7 +2,6 @@ package autoscale
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -100,7 +99,7 @@ func TestPlanDirectParallelLaunchesAndInFlightMatching(t *testing.T) {
 				Templates:          tiers,
 				Runners: []RunnerSnapshot{{
 					ID: 10, Name: "eph-4c", Pool: store.DefaultPool, Online: true, Ephemeral: true, Spot: true,
-					TemplateID: t4c.ID, Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
+					Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
 					Cap: templateCapacity(4, 8*testGiB),
 				}},
 				PendingJobs: []PendingJob{
@@ -226,7 +225,7 @@ func TestPlanDirectParallelLaunchesAndInFlightMatching(t *testing.T) {
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
 				assertSingleAction(t, out, t2c.ID, 1, TriggerMissing, []int64{2})
-				if out.UncoveredJobs != 1 || !strings.Contains(out.JobReasons[1], "上限") {
+				if out.UncoveredJobs != 1 || out.JobReasons[1] != ReasonProviderMaxInst {
 					t.Fatalf("job 1 应因上限受限并计入 UncoveredJobs=1，实际 uncovered=%d reason=%q", out.UncoveredJobs, out.JobReasons[1])
 				}
 			},

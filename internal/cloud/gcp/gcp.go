@@ -119,8 +119,11 @@ func NewDriver(opts ...Option) cloud.Driver {
 }
 
 var (
-	_ cloud.Driver          = (*driver)(nil)
-	_ cloud.CacheDiskDriver = (*driver)(nil)
+	_ cloud.Driver                    = (*driver)(nil)
+	_ cloud.CacheDiskDriver           = (*driver)(nil)
+	_ cloud.TemplateConfigNormalizer  = (*driver)(nil)
+	_ cloud.ClusterTagNormalizer      = (*driver)(nil)
+	_ cloud.CacheDiskDiagnosticDriver = (*driver)(nil)
 )
 
 func (d *driver) Kind() cloud.Kind { return cloud.KindGCP }
@@ -131,6 +134,22 @@ func (d *driver) ParseTemplateCacheConfig(cfgJSON []byte) cloud.TemplateCacheCon
 		cfg.DiskType = defaultDiskType
 	}
 	return cfg
+}
+
+func (d *driver) NormalizeTemplateConfig(cfgJSON []byte) ([]byte, error) {
+	parsed, err := ParseTemplateConfig(cfgJSON)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(parsed)
+}
+
+func (d *driver) NormalizeClusterTag(tag string) string {
+	return SanitizeLabel(cmp.Or(strings.TrimSpace(tag), cloud.DefaultClusterTag))
+}
+
+func (d *driver) EnforceCacheDiskDiagnostic(cfgJSON []byte, report *cloud.ConnectionReport) {
+	enforceCacheDiskDiagnostic(cfgJSON, report)
 }
 
 func (d *driver) ValidateProviderConfig(cfgJSON, credsJSON []byte) (string, error) {

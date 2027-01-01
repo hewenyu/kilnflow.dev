@@ -5,14 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"connectrpc.com/connect"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
-	"github.com/hewenyu/kilnflow.dev/internal/cloud/gcp"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 )
 
@@ -131,7 +129,7 @@ func (s *Service) TestCloudProvider(ctx context.Context, id int64, name string, 
 			}},
 		}
 	}
-	if err := s.applyCacheDiskDiagnosticCheck(ctx, prov, report); err != nil {
+	if err := s.applyCacheDiskDiagnosticCheck(ctx, drv, prov, report); err != nil {
 		return nil, err
 	}
 	lastErr := ""
@@ -158,7 +156,7 @@ func (s *Service) TestCloudProvider(ctx context.Context, id int64, name string, 
 	return &CloudProviderTestResult{Provider: &detail, Report: report}, nil
 }
 
-func (s *Service) applyCacheDiskDiagnosticCheck(ctx context.Context, prov *autoscale.CloudProvider, report *cloud.ConnectionReport) error {
+func (s *Service) applyCacheDiskDiagnosticCheck(ctx context.Context, drv cloud.Driver, prov *autoscale.CloudProvider, report *cloud.ConnectionReport) error {
 	templates, err := s.autoscale.ListTemplatesByProvider(ctx, prov.ID)
 	if err != nil {
 		return err
@@ -173,34 +171,7 @@ func (s *Service) applyCacheDiskDiagnosticCheck(ctx context.Context, prov *autos
 	if !hasCacheDiskTemplate {
 		return nil
 	}
-	var provCfg gcp.ProviderConfig
-	if len(prov.Config) > 0 {
-		_ = json.Unmarshal(prov.Config, &provCfg)
-	}
-	project := cmp.Or(strings.TrimSpace(provCfg.ProjectID), "<PROJECT_ID>")
-	for i := range report.Checks {
-		chk := &report.Checks[i]
-		if chk.Name != "compute.disks.list" {
-			continue
-		}
-		if chk.Status != cloud.CheckStatusUnverified && chk.Status != cloud.CheckStatusFailed {
-			continue
-		}
-		detail := strings.TrimSpace(chk.Message)
-		msg := fmt.Sprintf("该云账号下已存在启用缓存数据盘的模板，但 compute.disks.list 探测未通过。请为控制面服务账号补充最小只读磁盘列举权限（如：gcloud iam roles update <自定义角色> --project=%s --add-permissions=compute.disks.list）", project)
-		if detail != "" {
-			msg = fmt.Sprintf("该云账号下已存在启用缓存数据盘的模板，但 compute.disks.list 探测未通过（%s）。请为控制面服务账号补充最小只读磁盘列举权限（如：gcloud iam roles update <自定义角色> --project=%s --add-permissions=compute.disks.list）", detail, project)
-		}
-		chk.Status = cloud.CheckStatusFailed
-		chk.Message = msg
-		report.Unverified = slices.DeleteFunc(slices.Clone(report.Unverified), func(c string) bool {
-			return c == "compute.disks.list"
-		})
-		report.OK = false
-		if report.ErrorMessage == "" {
-			report.ErrorMessage = msg
-		}
-	}
+	cloud.EnforceCacheDiskDiagnostic(drv, prov.Config, report)
 	return nil
 }
 
@@ -227,7 +198,7 @@ func (s *Service) checkNoRemoteProviderResources(ctx context.Context, target *au
 		s.log.Warn("删除云账号前打开云驱动失败，跳过远端孤儿检查", "provider", target.Name, "err", err)
 		return "open_provider_failed", nil
 	}
-	clusterTag := "kiln"
+	clusterTag := cloud.DefaultClusterTag
 	if len(target.Config) > 0 {
 		var cfg struct {
 			ClusterTag string `json:"cluster_tag"`

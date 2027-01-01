@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	apiv1 "github.com/hewenyu/kilnflow.dev/gen/go/kiln/api/v1"
+	"github.com/hewenyu/kilnflow.dev/internal/bytesize"
 )
 
 type cloudMonthSummaryJSON struct {
@@ -315,15 +316,7 @@ func toReportJSON(r *apiv1.CloudConnectionReport) cloudConnectionReportJSON {
 }
 
 func templateSchedulableMemoryBytes(memBytes int64) int64 {
-	if memBytes <= 0 {
-		return memBytes
-	}
-	const (
-		nominalSimReserveMax = 512 << 20
-		nominalSimReserveDiv = 16
-	)
-	deduct := min(int64(nominalSimReserveMax), memBytes/nominalSimReserveDiv)
-	return max(memBytes-deduct, 0)
+	return bytesize.NominalEstimatedMachineMemory(memBytes)
 }
 
 func formatCompactNumber(v float64) string {

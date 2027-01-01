@@ -3,7 +3,6 @@ package autoscale
 import (
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -36,8 +35,8 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 				t.Helper()
 				assertSingleAction(t, out, 10, 1, TriggerMissing, []int64{1})
 				for _, id := range []int64{2, 3} {
-					if !strings.Contains(out.JobReasons[id], "仓库并发上限") {
-						t.Errorf("job %d 原因 = %q", id, out.JobReasons[id])
+					if out.JobReasons[id] != ReasonRepoConcurrency {
+						t.Errorf("job %d 原因 = %q，期望 %q", id, out.JobReasons[id], ReasonRepoConcurrency)
 					}
 				}
 			},
@@ -96,7 +95,7 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertNoActionWithReason(t, out, 1, "Spot")
+				assertNoActionWithReason(t, out, 1, ReasonSpotEffects)
 			},
 		},
 		{
@@ -117,7 +116,7 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertNoActionWithReason(t, out, 1, "冷却期")
+				assertNoActionWithReason(t, out, 1, ReasonTemplateCooldown)
 			},
 		},
 		{
@@ -141,8 +140,8 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
 				assertSingleAction(t, out, 10, 1, TriggerMissing, []int64{1})
-				if got := out.JobReasons[2]; !strings.Contains(got, "云账号") || !strings.Contains(got, "上限") {
-					t.Fatalf("job 2 原因 = %q", got)
+				if got := out.JobReasons[2]; got != ReasonProviderMaxInst {
+					t.Fatalf("job 2 原因 = %q，期望 %q", got, ReasonProviderMaxInst)
 				}
 			},
 		},
@@ -160,7 +159,7 @@ func TestPlanQuotasCooldownAndEffects(t *testing.T) {
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertNoActionWithReason(t, out, 1, "全局实例上限")
+				assertNoActionWithReason(t, out, 1, ReasonGlobalMaxInst)
 			},
 		},
 	})

@@ -144,7 +144,7 @@ func TestConfigAndSanitizeLabel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseProviderConfig 失败：%v", err)
 	}
-	if pcfg.Network != defaultNetwork || pcfg.ClusterTag != defaultClusterTag {
+	if pcfg.Network != defaultNetwork || pcfg.ClusterTag != cloud.DefaultClusterTag {
 		t.Fatalf("ProviderConfig 默认值异常：%+v", pcfg)
 	}
 
@@ -508,5 +508,33 @@ func TestDriverParseTemplateCacheConfig(t *testing.T) {
 				t.Fatalf("ParseTemplateCacheConfig = %+v，期望 DiskType=%q Zones=%v", got, tc.wantType, tc.wantZone)
 			}
 		})
+	}
+}
+
+func TestDriverNormalizeTemplateConfigAndClusterTag(t *testing.T) {
+	t.Parallel()
+
+	drv := Driver()
+	raw := []byte(`{"machine_type":" e2-standard-4 ","image":" img ","zones":["us-central1-a","us-central1-a"],"network_tier":"premium"}`)
+	norm, err := cloud.NormalizeTemplateConfig(drv, raw)
+	if err != nil {
+		t.Fatalf("NormalizeTemplateConfig 失败：%v", err)
+	}
+	var got TemplateConfig
+	if err := json.Unmarshal(norm, &got); err != nil {
+		t.Fatalf("反序列化归一化配置失败：%v", err)
+	}
+	if got.MachineType != "e2-standard-4" || got.Image != "img" || got.DiskSizeGB != defaultDiskSizeGB ||
+		got.DiskType != defaultDiskType || got.NetworkTier != NetworkTierPremium || !slices.Equal(got.Zones, []string{"us-central1-a"}) {
+		t.Fatalf("归一化结果异常：%+v", got)
+	}
+	if _, err := cloud.NormalizeTemplateConfig(drv, []byte(`{"machine_type":"e2","image":"img","zones":["us-central1-a"],"cache_disk_type":"   "}`)); !cloud.IsKind(err, cloud.ErrInvalidConfig) {
+		t.Fatalf("纯空白 cache_disk_type 应返回 ErrInvalidConfig，实际 %v", err)
+	}
+	if tag := cloud.NormalizeClusterTag(drv, ""); tag != cloud.DefaultClusterTag {
+		t.Fatalf("空标签应回退默认值 %q，实际 %q", cloud.DefaultClusterTag, tag)
+	}
+	if tag := cloud.NormalizeClusterTag(drv, " Prod/Main "); tag != "prod-main" {
+		t.Fatalf("NormalizeClusterTag = %q，期望 prod-main", tag)
 	}
 }

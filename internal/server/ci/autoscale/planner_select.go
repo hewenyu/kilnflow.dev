@@ -1,7 +1,6 @@
 package autoscale
 
 import (
-	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -79,9 +78,9 @@ func canAnyPermanentFitEmpty(permanents []*scheduler.NativeRunner, req scheduler
 	return false
 }
 
-func blockedByConcurrency(j PendingJob, repoRunning, repoMax map[int64]int) string {
+func blockedByConcurrency(j PendingJob, repoRunning, repoMax map[int64]int) JobReasonCode {
 	if maxC := repoMax[j.RepoID]; maxC > 0 && repoRunning[j.RepoID] >= maxC {
-		return fmt.Sprintf("已达仓库并发上限 (%d)", maxC)
+		return ReasonRepoConcurrency
 	}
 	return ""
 }
@@ -109,19 +108,19 @@ func effectiveQueueGrace(t TemplateSnapshot) time.Duration {
 	return t.QueueGrace
 }
 
-func pickBestTemplate(u unmetJob, templates []TemplateSnapshot, now time.Time, state *planState) (candidatePlan, bool, int, string) {
+func pickBestTemplate(u unmetJob, templates []TemplateSnapshot, now time.Time, state *planState) (candidatePlan, bool, int, JobReasonCode) {
 	var (
 		best      candidatePlan
 		hasBest   bool
 		bestStage = -1
-		bestWhy   = "没有匹配的云模板"
+		bestWhy   = ReasonNoMatchingTemplate
 	)
 	avoidSpot := u.job.PreemptedCount >= 1 && hasAvailableOnDemandTemplate(u, templates, now, state)
 	for _, t := range templates {
 		if avoidSpot && t.Spot {
 			const preemptStage = 1
 			if preemptStage > bestStage {
-				bestStage, bestWhy = preemptStage, "任务已被 Spot 抢占，优先回退至按需模板"
+				bestStage, bestWhy = preemptStage, ReasonPreemptedAvoidSpot
 			}
 			continue
 		}
@@ -140,50 +139,45 @@ func pickBestTemplate(u unmetJob, templates []TemplateSnapshot, now time.Time, s
 	return best, hasBest, bestStage, bestWhy
 }
 
-func evaluateTemplate(t TemplateSnapshot, u unmetJob, now time.Time, state *planState) (stage int, reason string) {
+func evaluateTemplate(t TemplateSnapshot, u unmetJob, now time.Time, state *planState) (stage int, reason JobReasonCode) {
 	nr := templateRunner(t)
 	if !canAcceptNow(nr, u.job.Req) {
 		if t.Spot {
 			nonSpot := t
 			nonSpot.Spot = false
 			if canAcceptNow(templateRunner(nonSpot), u.job.Req) {
-				return 1, "Spot 模板不执行声明了 effects 的 job"
+				return 1, ReasonSpotEffects
 			}
 		}
-		return 0, "没有匹配的云模板"
+		return 0, ReasonNoMatchingTemplate
 	}
 	prov, ok := state.provByID[t.ProviderID]
 	if !ok || !prov.Enabled {
-		name := prov.Name
-		if name == "" {
-			name = fmt.Sprintf("#%d", t.ProviderID)
-		}
-		return 2, fmt.Sprintf("云账号 %s 已停用", name)
+		return 2, ReasonProviderDisabled
 	}
 	if t.ScaleMode == ScaleModeOff {
-		return 3, fmt.Sprintf("模板 %s 扩容模式为关闭 (off)", t.Name)
+		return 3, ReasonTemplateOff
 	}
 	if u.gap == gapOverflow {
 		if t.ScaleMode == ScaleModeMissingOnly {
-			return 4, fmt.Sprintf("模板 %s 仅在缺口时扩容 (missing_only)", t.Name)
+			return 4, ReasonTemplateMissingOnly
 		}
 		grace := effectiveQueueGrace(t)
 		if grace > 0 && now.Sub(u.job.QueuedAt) < grace {
-			remain := (grace - now.Sub(u.job.QueuedAt)).Round(time.Second)
-			return stageGraceWait, fmt.Sprintf("排队时间未满宽限期（还需 %s）", remain)
+			return stageGraceWait, ReasonQueueGraceWait
 		}
 	}
 	if t.CooldownUntil != nil && now.Before(*t.CooldownUntil) {
-		return 6, fmt.Sprintf("模板 %s 处于冷却期", t.Name)
+		return 6, ReasonTemplateCooldown
 	}
 	if state.tplUsed[t.ID] >= t.MaxInstances {
-		return 7, fmt.Sprintf("模板 %s 已达实例上限 (%d)", t.Name, t.MaxInstances)
+		return 7, ReasonTemplateMaxInst
 	}
 	if state.provUsed[prov.ID] >= prov.MaxInstances {
-		return 8, fmt.Sprintf("云账号 %s 已达实例上限 (%d)", prov.Name, prov.MaxInstances)
+		return 8, ReasonProviderMaxInst
 	}
 	if state.globalMax > 0 && state.globalUsed >= state.globalMax {
-		return 9, fmt.Sprintf("已达全局实例上限 (%d)", state.globalMax)
+		return 9, ReasonGlobalMaxInst
 	}
 	return 0, ""
 }
@@ -198,20 +192,17 @@ func buildCandidatePlan(t TemplateSnapshot, u unmetJob, state *planState) candid
 	if t.CacheDiskEnabled && !hasWarmDisk {
 		bootDur += t.effectiveColdCachePenalty()
 	}
-	launchCost := estimateNewVMCost(t, hasWarmDisk, bootDur, defaultJobDuration)
-	unitCost := launchCost
+	unitCost := estimateNewVMCost(t, hasWarmDisk, bootDur, defaultJobDuration)
 	if unitCost <= 0 {
 		unitCost = t.EffectiveHourlyCostUSD()
 	}
 	return candidatePlan{
-		tpl:          t,
-		trigger:      trigger,
-		excessCPU:    max(t.CPU-u.job.Req.Resources.CPU, 0),
-		excessMem:    max(t.MemoryBytes-u.job.Req.Resources.Memory, 0),
-		unitCost:     unitCost,
-		hasWarmDisk:  hasWarmDisk,
-		bootDuration: bootDur,
-		launchCost:   launchCost,
+		tpl:         t,
+		trigger:     trigger,
+		excessCPU:   max(t.CPU-u.job.Req.Resources.CPU, 0),
+		excessMem:   max(t.MemoryBytes-u.job.Req.Resources.Memory, 0),
+		unitCost:    unitCost,
+		hasWarmDisk: hasWarmDisk,
 	}
 }
 

@@ -76,7 +76,6 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 			provKind = prov.Kind
 		}
 		cacheCfg := p.c.parseTemplateCacheConfig(provKind, t.ProviderConfig)
-		machineSpec := parseTemplateMachineSpec(t.ProviderConfig, t.Name)
 		templates = append(templates, TemplateSnapshot{
 			ID:                        t.ID,
 			ProviderID:                t.ProviderID,
@@ -100,7 +99,6 @@ func (p *reconcilePass) buildPlanInput(ctx context.Context, cfgMaps *providerMap
 			QueueGrace:                time.Duration(t.QueueGraceSeconds) * time.Second,
 			EstimatedBoot:             estBoot,
 			CooldownUntil:             t.CooldownUntil,
-			MachineSpec:               machineSpec,
 			CacheDiskEnabled:          t.CacheDiskEnabled,
 			CacheDiskSizeGB:           t.CacheDiskSizeGB,
 			CacheDiskType:             cacheCfg.DiskType,
@@ -207,7 +205,7 @@ func computeTemplateSpotPreemptRates(templates []TemplateSnapshot, health []Zone
 
 func (p *reconcilePass) loadRunnerSnapshots(ctx context.Context, tplByID map[int64]CloudTemplate, now time.Time) ([]RunnerSnapshot, error) {
 	rows, err := p.conn.Query(ctx, `SELECT r.id, r.name, c.pool, r.drain, c.ephemeral, c.spot, c.platforms, c.executors,
-		c.capacity, c.capabilities, r.last_seen_at, ci.template_id, ci.created_at,
+		c.capacity, c.capabilities, r.last_seen_at, ci.template_id,
 		coalesce(ci.state IN ('draining','deleting','terminated','failed'), false)
 		FROM runners r
 		JOIN ci_runners c ON c.runner_id=r.id
@@ -227,25 +225,15 @@ func (p *reconcilePass) loadRunnerSnapshots(ctx context.Context, tplByID map[int
 			capsRaw      []byte
 			lastSeen     *time.Time
 			tplID        *int64
-			ciCreatedAt  *time.Time
 			ciTerminated bool
 		)
 		if err := rows.Scan(&snap.ID, &snap.Name, &snap.Pool, &snap.Drain, &snap.Ephemeral, &snap.Spot,
-			&snap.Platforms, &snap.Executors, &capRaw, &capsRaw, &lastSeen, &tplID, &ciCreatedAt, &ciTerminated); err != nil {
+			&snap.Platforms, &snap.Executors, &capRaw, &capsRaw, &lastSeen, &tplID, &ciTerminated); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		snap.Online = lastSeen != nil && lastSeen.After(onlineCutoff)
 		snap.Drain = snap.Drain || ciTerminated
-		if tplID != nil {
-			snap.TemplateID = *tplID
-			if tpl, ok := tplByID[*tplID]; ok {
-				snap.MachineSpec = parseTemplateMachineSpec(tpl.ProviderConfig, tpl.Name)
-			}
-		}
-		if ciCreatedAt != nil {
-			snap.CreatedAt = *ciCreatedAt
-		}
 		if len(capRaw) > 0 {
 			var rc store.RunnerCapacity
 			if json.Unmarshal(capRaw, &rc) == nil {

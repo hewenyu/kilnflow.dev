@@ -389,3 +389,39 @@ func TestDiagnoseConnectionCacheDiskProbeAndConditionalIAMSafety(t *testing.T) {
 		})
 	}
 }
+
+func TestDriverEnforceCacheDiskDiagnostic(t *testing.T) {
+	t.Parallel()
+
+	drv := Driver()
+	rep := &cloud.ConnectionReport{
+		OK: true,
+		Checks: []cloud.ConnectionCheck{
+			{Name: "compute.instances.list", Status: cloud.CheckStatusVerified},
+			{Name: "compute.disks.list", Status: cloud.CheckStatusUnverified, Message: "403 forbidden"},
+		},
+		Unverified: []string{"compute.disks.list", "compute.instances.live_create"},
+	}
+	cloud.EnforceCacheDiskDiagnostic(drv, []byte(`{"project_id":"demo-proj"}`), rep)
+	if rep.OK || !strings.Contains(rep.ErrorMessage, "gcloud iam roles update") || !strings.Contains(rep.ErrorMessage, "--project=demo-proj") {
+		t.Fatalf("EnforceCacheDiskDiagnostic 应升级为 failed 并含补权限命令：%+v", rep)
+	}
+	if slices.Contains(rep.Unverified, "compute.disks.list") {
+		t.Fatalf("compute.disks.list 不应留在 Unverified：%v", rep.Unverified)
+	}
+	if rep.Checks[1].Status != cloud.CheckStatusFailed {
+		t.Fatalf("compute.disks.list check 状态 = %s，期望 failed", rep.Checks[1].Status)
+	}
+
+	okRep := &cloud.ConnectionReport{
+		OK: true,
+		Checks: []cloud.ConnectionCheck{
+			{Name: "compute.disks.list", Status: cloud.CheckStatusVerified},
+		},
+		Verified: []string{"compute.disks.list"},
+	}
+	cloud.EnforceCacheDiskDiagnostic(drv, []byte(`{"project_id":"demo-proj"}`), okRep)
+	if !okRep.OK || okRep.Checks[0].Status != cloud.CheckStatusVerified {
+		t.Fatalf("已验证通过的报告不应被修改：%+v", okRep)
+	}
+}

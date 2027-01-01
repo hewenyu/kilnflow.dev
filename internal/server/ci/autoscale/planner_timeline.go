@@ -61,12 +61,9 @@ func buildInFlightSlots(inFlight []InstanceSnapshot, tplByID map[int64]TemplateS
 		if !ok {
 			continue
 		}
-		bootDur := inst.EstimatedBoot
-		if bootDur <= 0 {
-			bootDur = tpl.effectiveBoot()
-			if tpl.CacheDiskEnabled && !inst.HasWarmDisk {
-				bootDur += tpl.effectiveColdCachePenalty()
-			}
+		bootDur := tpl.effectiveBoot()
+		if tpl.CacheDiskEnabled && !inst.HasWarmDisk {
+			bootDur += tpl.effectiveColdCachePenalty()
 		}
 		var elapsed time.Duration
 		if !inst.CreatedAt.IsZero() && !now.IsZero() && now.After(inst.CreatedAt) {

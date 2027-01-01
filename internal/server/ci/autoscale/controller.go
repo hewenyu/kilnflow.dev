@@ -31,8 +31,9 @@ const (
 	maxTemplateCooldown      = 15 * time.Minute
 	maxCooldownShift         = 4
 	defaultGlobalMaxInst     = 20
-	defaultClusterTag        = "kiln"
 	defaultOrphanGrace       = 2 * time.Minute
+	defaultOrphanRetryBase   = time.Minute
+	maxOrphanRetryBackoff    = maxTemplateCooldown
 	defaultMinOfflineGrace   = 15 * time.Minute
 	firstIdleOfflineBuffer   = 2 * time.Minute
 	minFirstIdleOfflineGrace = 5 * time.Minute
@@ -75,6 +76,12 @@ type ControllerDeps struct {
 	Log      *slog.Logger
 }
 
+type orphanProviderState struct {
+	nextAt         time.Time
+	failStreak     int
+	configRevision int64
+}
+
 // Controller 负责多云弹性临时 Runner 的按需创建、回收销毁与孤儿实例对账。
 type Controller struct {
 	cfg      ControllerConfig
@@ -84,9 +91,11 @@ type Controller struct {
 	hub      *notify.Hub
 	log      *slog.Logger
 
-	mu         sync.Mutex
-	lastOrphan time.Time
-	failStreak map[int64]int
+	mu           sync.Mutex
+	orphanInitAt time.Time
+	nextOrphanAt time.Time
+	orphanState  map[int64]orphanProviderState
+	failStreak   map[int64]int
 }
 
 // NewController 构造弹性伸缩控制器并填充缺省配置。
@@ -107,7 +116,7 @@ func NewController(cfg ControllerConfig, deps ControllerDeps) *Controller {
 		cfg.GlobalMaxInstances = defaultGlobalMaxInst
 	}
 	if strings.TrimSpace(cfg.ClusterTag) == "" {
-		cfg.ClusterTag = defaultClusterTag
+		cfg.ClusterTag = cloud.DefaultClusterTag
 	}
 	if cfg.OrphanGrace <= 0 {
 		cfg.OrphanGrace = defaultOrphanGrace
@@ -119,15 +128,18 @@ func NewController(cfg ControllerConfig, deps ControllerDeps) *Controller {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
+	initAt := cfg.Now()
 	return &Controller{
-		cfg:        cfg,
-		db:         deps.DB,
-		store:      deps.Store,
-		registry:   deps.Registry,
-		hub:        deps.Hub,
-		log:        log,
-		lastOrphan: cfg.Now(),
-		failStreak: map[int64]int{},
+		cfg:          cfg,
+		db:           deps.DB,
+		store:        deps.Store,
+		registry:     deps.Registry,
+		hub:          deps.Hub,
+		log:          log,
+		orphanInitAt: initAt,
+		nextOrphanAt: initAt.Add(cfg.OrphanInterval),
+		orphanState:  map[int64]orphanProviderState{},
+		failStreak:   map[int64]int{},
 	}
 }
 
@@ -229,10 +241,7 @@ func (c *Controller) ReconcileOnce(ctx context.Context) error {
 
 		var orphanErr error
 		if c.orphanDue() {
-			orphanErr = p.reconcileOrphans(ctx)
-			if orphanErr == nil {
-				c.markOrphanDone()
-			}
+			orphanErr = p.reconcileOrphans(ctx, false)
 		}
 		return errors.Join(reclaimErr, policyErr, diskErr, scaleErr, orphanErr)
 	})
@@ -241,24 +250,83 @@ func (c *Controller) ReconcileOnce(ctx context.Context) error {
 // ReconcileOrphansOnce 立即执行一次孤儿云实例对账与清理。
 func (c *Controller) ReconcileOrphansOnce(ctx context.Context) error {
 	return c.withLock(ctx, func(ctx context.Context, p *reconcilePass) error {
-		err := p.reconcileOrphans(ctx)
-		if err == nil {
-			c.markOrphanDone()
-		}
-		return err
+		return p.reconcileOrphans(ctx, true)
 	})
 }
 
 func (c *Controller) orphanDue() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.now().Sub(c.lastOrphan) >= c.cfg.OrphanInterval
+	return !c.now().Before(c.nextOrphanAt)
 }
 
-func (c *Controller) markOrphanDone() {
+func (c *Controller) orphanProviderDue(provID, configRev int64, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.lastOrphan = c.now()
+	st, ok := c.orphanState[provID]
+	if !ok {
+		return !now.Before(c.orphanInitAt.Add(c.cfg.OrphanInterval))
+	}
+	if st.failStreak > 0 && st.configRevision != configRev {
+		return true
+	}
+	return !now.Before(st.nextAt)
+}
+
+func (c *Controller) recordOrphanProviderSuccess(provID, configRev int64, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.orphanState[provID] = orphanProviderState{
+		nextAt:         now.Add(c.cfg.OrphanInterval),
+		failStreak:     0,
+		configRevision: configRev,
+	}
+}
+
+func (c *Controller) recordOrphanProviderFailure(provID, configRev int64, now time.Time) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	prev := c.orphanState[provID]
+	streak := prev.failStreak + 1
+	if prev.configRevision != configRev {
+		streak = 1
+	}
+	base := min(defaultOrphanRetryBase, c.cfg.OrphanInterval)
+	maxBackoff := max(maxOrphanRetryBackoff, c.cfg.OrphanInterval)
+	shift := min(streak-1, maxCooldownShift)
+	backoff := min(base<<shift, maxBackoff)
+	nextAt := now.Add(backoff)
+	c.orphanState[provID] = orphanProviderState{
+		nextAt:         nextAt,
+		failStreak:     streak,
+		configRevision: configRev,
+	}
+	return nextAt
+}
+
+func (c *Controller) finalizeOrphanSchedule(liveIDs map[int64]bool, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id := range c.orphanState {
+		if !liveIDs[id] {
+			delete(c.orphanState, id)
+		}
+	}
+	if len(liveIDs) == 0 {
+		c.nextOrphanAt = now.Add(c.cfg.OrphanInterval)
+		return
+	}
+	var earliest time.Time
+	for id := range liveIDs {
+		t := c.orphanInitAt.Add(c.cfg.OrphanInterval)
+		if st, ok := c.orphanState[id]; ok {
+			t = st.nextAt
+		}
+		if earliest.IsZero() || t.Before(earliest) {
+			earliest = t
+		}
+	}
+	c.nextOrphanAt = earliest
 }
 
 type providerMaps struct {
@@ -417,10 +485,15 @@ func (c *Controller) providerClusterTag(prov CloudProvider) string {
 	return c.cfg.ClusterTag
 }
 
-func (p *reconcilePass) reconcileOrphans(ctx context.Context) error {
+func (p *reconcilePass) reconcileOrphans(ctx context.Context, force bool) error {
+	now := p.c.now()
 	providers, err := p.listProviders(ctx)
-	if err != nil || len(providers) == 0 {
+	if err != nil {
 		return err
+	}
+	if len(providers) == 0 {
+		p.c.finalizeOrphanSchedule(nil, now)
+		return nil
 	}
 	active, err := p.listActiveInstances(ctx)
 	if err != nil {
@@ -431,31 +504,67 @@ func (p *reconcilePass) reconcileOrphans(ctx context.Context) error {
 		return err
 	}
 	activeNames := make(map[string]struct{}, len(active))
+	trackedProviders := make(map[int64]bool, len(active)+len(nonTerminalDisks))
 	for _, inst := range active {
 		activeNames[inst.Name] = struct{}{}
+		trackedProviders[inst.ProviderID] = true
 	}
 	activeDiskNames := make(map[string]struct{}, len(nonTerminalDisks))
 	for _, d := range nonTerminalDisks {
 		activeDiskNames[d.Name] = struct{}{}
+		trackedProviders[d.ProviderID] = true
 	}
-	now := p.c.now()
+	liveIDs := make(map[int64]bool, len(providers))
 	var errs []error
 	for _, prov := range providers {
+		liveIDs[prov.ID] = true
+		if !force && !p.c.orphanProviderDue(prov.ID, prov.ConfigRevision, now) {
+			continue
+		}
 		cloudProv, err := p.openProvider(ctx, prov)
 		if err != nil {
-			p.c.log.Warn("孤儿对账跳过无法打开的云账号", "provider", prov.Name, "err", err)
+			if !prov.Enabled && !trackedProviders[prov.ID] {
+				p.c.log.Warn("孤儿对账跳过已停用且无活跃资源的异常云账号", "provider", prov.Name, "err", err)
+				p.c.recordOrphanProviderSuccess(prov.ID, prov.ConfigRevision, now)
+				continue
+			}
+			nextAt := p.c.recordOrphanProviderFailure(prov.ID, prov.ConfigRevision, now)
+			p.c.log.Warn("孤儿对账跳过无法打开的云账号，进入账号级退避", "provider", prov.Name, "next_retry_at", nextAt, "err", err)
 			errs = append(errs, fmt.Errorf("打开云账号 %s：%w", prov.Name, err))
 			continue
 		}
 		clusterTag := p.c.providerClusterTag(prov)
-		if err := p.reconcileOrphanInstances(ctx, prov, cloudProv, clusterTag, activeNames, now); err != nil {
-			errs = append(errs, err)
+		instErr := p.reconcileOrphanInstances(ctx, prov, cloudProv, clusterTag, activeNames, now)
+		diskErr := p.reconcileOrphanDisks(ctx, prov, cloudProv, clusterTag, activeDiskNames, now)
+		provErr := errors.Join(instErr, diskErr)
+		if provErr != nil {
+			if !prov.Enabled && !trackedProviders[prov.ID] && isOnlyAuthErrors(instErr, diskErr) {
+				p.c.log.Warn("孤儿对账跳过已停用且鉴权失效的空云账号", "provider", prov.Name, "err", provErr)
+				p.c.recordOrphanProviderSuccess(prov.ID, prov.ConfigRevision, now)
+				continue
+			}
+			p.c.recordOrphanProviderFailure(prov.ID, prov.ConfigRevision, now)
+			errs = append(errs, provErr)
+			continue
 		}
-		if err := p.reconcileOrphanDisks(ctx, prov, cloudProv, clusterTag, activeDiskNames, now); err != nil {
-			errs = append(errs, err)
+		p.c.recordOrphanProviderSuccess(prov.ID, prov.ConfigRevision, now)
+	}
+	p.c.finalizeOrphanSchedule(liveIDs, now)
+	return errors.Join(errs...)
+}
+
+func isOnlyAuthErrors(errs ...error) bool {
+	hasErr := false
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		hasErr = true
+		if !cloud.IsKind(err, cloud.ErrAuth) {
+			return false
 		}
 	}
-	return errors.Join(errs...)
+	return hasErr
 }
 
 func (p *reconcilePass) reconcileOrphanInstances(ctx context.Context, prov CloudProvider, cloudProv cloud.Provider, clusterTag string, activeNames map[string]struct{}, now time.Time) error {

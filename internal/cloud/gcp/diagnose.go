@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -326,6 +327,40 @@ func (p *provider) checkIAMPermissions(
 		Status:  cloud.CheckStatusVerified,
 		Message: fmt.Sprintf("已通过 testIamPermissions 验证 %d 项所需权限", len(probePerms)),
 	})
+}
+
+func enforceCacheDiskDiagnostic(cfgJSON []byte, report *cloud.ConnectionReport) {
+	if report == nil {
+		return
+	}
+	var provCfg ProviderConfig
+	if len(cfgJSON) > 0 {
+		_ = json.Unmarshal(cfgJSON, &provCfg)
+	}
+	project := cmp.Or(strings.TrimSpace(provCfg.ProjectID), "<PROJECT_ID>")
+	for i := range report.Checks {
+		chk := &report.Checks[i]
+		if chk.Name != "compute.disks.list" {
+			continue
+		}
+		if chk.Status != cloud.CheckStatusUnverified && chk.Status != cloud.CheckStatusFailed {
+			continue
+		}
+		detail := strings.TrimSpace(chk.Message)
+		msg := fmt.Sprintf("该云账号下已存在启用缓存数据盘的模板，但 compute.disks.list 探测未通过。请为控制面服务账号补充最小只读磁盘列举权限（如：gcloud iam roles update <自定义角色> --project=%s --add-permissions=compute.disks.list）", project)
+		if detail != "" {
+			msg = fmt.Sprintf("该云账号下已存在启用缓存数据盘的模板，但 compute.disks.list 探测未通过（%s）。请为控制面服务账号补充最小只读磁盘列举权限（如：gcloud iam roles update <自定义角色> --project=%s --add-permissions=compute.disks.list）", detail, project)
+		}
+		chk.Status = cloud.CheckStatusFailed
+		chk.Message = msg
+		report.Unverified = slices.DeleteFunc(slices.Clone(report.Unverified), func(c string) bool {
+			return c == "compute.disks.list"
+		})
+		report.OK = false
+		if report.ErrorMessage == "" {
+			report.ErrorMessage = msg
+		}
+	}
 }
 
 func stripComputePrefix(raw string) string {

@@ -14,7 +14,6 @@ import (
 
 const (
 	defaultNetwork            = "global/networks/default"
-	defaultClusterTag         = "kiln"
 	defaultDiskSizeGB         = 50
 	defaultDiskType           = "pd-balanced"
 	defaultAPIURL             = "https://compute.googleapis.com"
@@ -22,14 +21,14 @@ const (
 	maxGCPLabelLen            = 63
 
 	// AuthModeServiceAccountKey 表示使用传统服务账号 JSON 私钥认证（默认兼容模式）。
-	AuthModeServiceAccountKey = "service_account_key"
+	AuthModeServiceAccountKey = cloud.AuthModeServiceAccountKey
 	// AuthModeWIFOIDC 表示使用自托管 OIDC + GCP Workload Identity Federation 无密钥认证。
-	AuthModeWIFOIDC = "wif_oidc"
+	AuthModeWIFOIDC = cloud.AuthModeWIFOIDC
 
 	// NetworkTierStandard 表示 GCP Standard 网络层级（默认）。
-	NetworkTierStandard = "STANDARD"
+	NetworkTierStandard = cloud.NetworkTierStandard
 	// NetworkTierPremium 表示 GCP Premium 网络层级。
-	NetworkTierPremium = "PREMIUM"
+	NetworkTierPremium = cloud.NetworkTierPremium
 )
 
 // ProviderConfig 描述 GCP Compute Engine 项目级连接配置。
@@ -83,7 +82,7 @@ func ParseProviderConfig(cfgJSON []byte) (ProviderConfig, error) {
 	cfg.Subnetwork = strings.TrimSpace(cfg.Subnetwork)
 	cfg.ClusterTag = strings.TrimSpace(cfg.ClusterTag)
 	if cfg.ClusterTag == "" {
-		cfg.ClusterTag = defaultClusterTag
+		cfg.ClusterTag = cloud.DefaultClusterTag
 	}
 	if SanitizeLabel(cfg.ClusterTag) == "" {
 		return ProviderConfig{}, &cloud.CloudError{

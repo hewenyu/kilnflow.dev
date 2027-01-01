@@ -238,6 +238,9 @@ func TestStoreInstanceLifecycle(t *testing.T) {
 	if err := s.MarkInstanceBooting(ctx, inst.ID, "us-central1-a", "projects/p/zones/us-central1-a/instances/kiln-eph-02"); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.MarkInstanceFailedAt(ctx, inst.ID, "create_failed", "late error", time.Now()); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("booting 实例不应被 MarkInstanceFailedAt 覆写为 failed，实际 err=%v", err)
+	}
 	var runnerID int64
 	if err := db.QueryRow(ctx, `INSERT INTO runners (name, public_key, last_seen_at) VALUES ('kiln-eph-02', '\x01', now()) RETURNING id`).Scan(&runnerID); err != nil {
 		t.Fatal(err)
