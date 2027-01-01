@@ -114,11 +114,10 @@ func Compute(in Input) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return Sum(b), nil
+	return sum(b), nil
 }
 
-// Sum 返回 sha256 的 hex。
-func Sum(b []byte) string {
+func sum(b []byte) string {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:])
 }

@@ -189,3 +189,40 @@ func TestFilterRegexpUnicodeAndClassEscapes(t *testing.T) {
 		t.Error("字符类缺少 ']' 应报错")
 	}
 }
+
+func TestExpandRejectsInvalidExpandedInputPattern(t *testing.T) {
+	t.Parallel()
+	const src = `on: push
+jobs:
+  a:
+    runs-on: linux/arm64
+    inputs: ["${{ vars.PAT }}"]
+    steps: [{run: x}]
+`
+	for _, bad := range []string{"[bad", "${{ [bad"} {
+		t.Run(bad, func(t *testing.T) {
+			t.Parallel()
+			pc := ctx()
+			pc.Vars = func(string) map[string]string { return map[string]string{"PAT": bad} }
+			p := Expand(mustParse(t, src), pc)
+			if !strings.Contains(p.Diags.Error(), "inputs 中有无效的匹配模式") {
+				t.Fatalf("展开为 %q 应报错，实际：%s", bad, p.Diags.Error())
+			}
+		})
+	}
+	pc := ctx()
+	pc.Vars = func(string) map[string]string { return map[string]string{"PAT": "src/**/*.go"} }
+	if p := Expand(mustParse(t, src), pc); p.Diags.HasErrors() {
+		t.Fatalf("合法 glob 不应报错：%s", p.Diags.Error())
+	}
+}
+
+func TestParseWorkflowSizeLimit(t *testing.T) {
+	t.Parallel()
+	oversized := make([]byte, maxWorkflowBytes+1)
+	for i := range oversized {
+		oversized[i] = ' '
+	}
+	_, diags := Parse("big.yml", oversized)
+	wantDiag(t, diags, "超过")
+}

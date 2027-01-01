@@ -102,6 +102,13 @@ func TestCheckExecutorAndDigests(t *testing.T) {
 		{"发布 job 写 runs-on", "{ runs-on: linux/arm64, release: { github: {} } }", "job a：发布 job 和镜像组装 job 不能写 runs-on、container、runtimes"},
 		{"镜像组装 job 写 runtimes", "{ runtimes: [go], image: { base: a@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa } }", "job a：发布 job 和镜像组装 job 不能写 runs-on、container、runtimes"},
 		{"发布 job 写 container", "{ container: a@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, release: { github: {} } }", "发布 job 和镜像组装 job 不能写"},
+		{"发布 job 写 fetch", "{ needs: [b], fetch: [{ from: b.bin, to: out/ }], release: { github: {} } }", "发布 job 和镜像组装 job 不能写"},
+		{"发布 job 写 outputs", "{ outputs: { o: dist/ }, release: { github: {} } }", "发布 job 和镜像组装 job 不能写"},
+		{"发布 job 写 inputs", "{ inputs: [go.mod], release: { github: {} } }", "发布 job 和镜像组装 job 不能写"},
+		{"发布 job 写空 inputs", "{ inputs: [], release: { github: {} } }", "发布 job 和镜像组装 job 不能写"},
+		{"镜像组装 job 写 fetch", "{ needs: [b], fetch: [{ from: b.bin, to: out/ }], image: { base: a@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa } }", "发布 job 和镜像组装 job 不能写"},
+		{"镜像组装 job 写 outputs", "{ outputs: { o: dist/ }, image: { base: a@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa } }", "发布 job 和镜像组装 job 不能写"},
+		{"镜像组装 job 写 inputs", "{ inputs: [go.mod], image: { base: a@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa } }", "发布 job 和镜像组装 job 不能写"},
 		{"vm 没有 digest", "{ runs-on: darwin/arm64, vm: macos:15, steps: [{run: x}] }", "job a 的 vm 必须用 digest 固定（例如 image@sha256:…）：macos:15"},
 		{"service 镜像没有 digest", "{ runs-on: linux/arm64, container: a@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, services: { pg: { image: postgres:17 } }, steps: [{run: x}] }", "job a 的 services.pg.image 必须用 digest 固定"},
 	}
@@ -118,6 +125,26 @@ func TestCheckExecutorAndDigests(t *testing.T) {
 	t.Run("发布 job 不需要 runs-on", func(t *testing.T) {
 		mustParse(t, "on: push\njobs:\n  a: { release: { github: {} } }\n")
 	})
+}
+
+func TestCheckStaticFieldsRejectsExpr(t *testing.T) {
+	img := "a@sha256:" + strings.Repeat("a", 64)
+	cases := []struct {
+		name string
+		job  string
+		want string
+	}{
+		{"pool", `{ runs-on: linux/arm64, pool: "${{ vars.POOL }}", steps: [{run: x}] }`, "job a 的 pool 不支持表达式"},
+		{"host", `{ runs-on: linux/arm64, host: "${{ vars.HOST }}", steps: [{run: x}] }`, "job a 的 host 不支持表达式"},
+		{"repositories", `{ runs-on: linux/arm64, repositories: ["o/${{ vars.REPO }}"], steps: [{run: x}] }`, "job a 的 repositories 不支持表达式"},
+		{"services.command", `{ runs-on: linux/arm64, container: ` + img + `, services: { pg: { image: ` + img + `, command: ["postgres", "${{ vars.ARG }}"] } }, steps: [{run: x}] }`, "job a 的 services.pg.command 不支持表达式"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, diags := Parse("x.yml", []byte("on: push\njobs:\n  a: "+c.job+"\n"))
+			wantDiag(t, diags, c.want)
+		})
+	}
 }
 
 // secrets 只能用在 env 中（发布 job 的凭证字段除外）。

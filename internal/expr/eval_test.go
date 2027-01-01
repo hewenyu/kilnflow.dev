@@ -162,14 +162,17 @@ func TestOperatorPrecedenceAndShortCircuit(t *testing.T) {
 	}
 }
 
-// 属性访问和下标：map 不区分大小写，访问不存在的属性或越界下标得到 null。
+// 属性访问和下标：普通 map[string]any 不区分大小写，Strict/Lenient 区分大小写，访问不存在的属性或越界下标得到 null。
 func TestPropertyAccess(t *testing.T) {
 	cases := []struct {
 		src  string
 		want any
 	}{
-		{"matrix.OS", "linux"}, // map[string]any 的键不区分大小写
+		{"matrix.OS", "linux"}, // testCtx 中 matrix 用普通 map[string]any 以覆盖 lookupFold；生产环境 matrix 为 Strict，字段区分大小写
 		{"MATRIX.os", "linux"}, // 上下文名不区分大小写
+		{"GITHUB.ref", "refs/heads/main"},
+		{"VARS.CHANNEL", "stable"},
+		{"vars.channel", ""}, // Lenient 字段区分大小写，大小写不匹配时按不存在处理
 		{"nested.name", "kiln"},
 		{"nested.list[0].k", "v"},
 		{"nested['list'][0]['K']", "v"},
@@ -237,6 +240,19 @@ func TestEvalErrorPropagation(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("生产 Strict matrix 字段区分大小写且顶层名不区分大小写", func(t *testing.T) {
+		ctx := Context{"matrix": Strict{Name: "matrix", Fields: map[string]any{"os": "linux"}}}
+		v, err := EvalString("MATRIX.os", ctx)
+		if err != nil || v != "linux" {
+			t.Fatalf("MATRIX.os = %#v, %v，期望 \"linux\"", v, err)
+		}
+		for _, src := range []string{"matrix.OS", "matrix.missing"} {
+			if _, err := EvalString(src, ctx); err == nil || !strings.Contains(err.Error(), "不支持的字段") {
+				t.Errorf("%s 应报不支持的字段，实际 %v", src, err)
+			}
+		}
+	})
 }
 
 func TestToString(t *testing.T) {
