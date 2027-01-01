@@ -147,8 +147,16 @@ func TestStoreFinalizeTerminatedInstanceAttachedAndToxicDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	after2, err := s.GetCacheDisk(ctx, disk.ID)
-	if err != nil || after2.State != CacheDiskDeleting || after2.BootFailures != ToxicCacheDiskBootFailureThreshold || !after2.LastUsedAt.Equal(termAt) || !strings.Contains(after2.LastError, "毒盘熔断") {
-		t.Fatalf("第 2 次未上线终止应触发毒盘熔断直接转 deleting 且不刷新 last_used_at：%+v err=%v", after2, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertToxicDiskDeleting(t, after2, termAt)
+}
+
+func assertToxicDiskDeleting(t *testing.T, d *CloudCacheDisk, wantLastUsed time.Time) {
+	t.Helper()
+	if d.State != CacheDiskDeleting || d.BootFailures != ToxicCacheDiskBootFailureThreshold || !d.LastUsedAt.Equal(wantLastUsed) || d.DeletionReason != DiskDeletionToxic || !strings.Contains(d.LastError, "毒盘熔断") {
+		t.Fatalf("第 2 次未上线终止应触发毒盘熔断直接转 deleting 且记录 deletion_reason 与详情：%+v", d)
 	}
 }
 
@@ -180,8 +188,8 @@ func TestStoreFinalizeTerminatedInstanceIncompatibleDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	got1, err := s.GetCacheDisk(ctx, d1.ID)
-	if err != nil || got1.State != CacheDiskDeleting || got1.BootFailures != 0 || !got1.LastUsedAt.Equal(termAt) {
-		t.Fatalf("diskCompatible=false 时应直接转 deleting：%+v err=%v", got1, err)
+	if err != nil || got1.State != CacheDiskDeleting || got1.BootFailures != 0 || !got1.LastUsedAt.Equal(termAt) || got1.DeletionReason != DiskDeletionConfigMismatch || got1.LastError != "" {
+		t.Fatalf("diskCompatible=false 时应直接转 deleting 且记录 config_mismatch 不污染 last_error：%+v err=%v", got1, err)
 	}
 
 	// 模板容量变更时，默认 FinalizeTerminatedInstance 亦直接转 deleting。
@@ -212,8 +220,8 @@ func TestStoreFinalizeTerminatedInstanceIncompatibleDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	got2, err := s.GetCacheDisk(ctx, d2.ID)
-	if err != nil || got2.State != CacheDiskDeleting {
-		t.Fatalf("模板规格变更后终止实例应将旧规格盘直接转 deleting：%+v err=%v", got2, err)
+	if err != nil || got2.State != CacheDiskDeleting || got2.DeletionReason != DiskDeletionConfigMismatch || got2.LastError != "" {
+		t.Fatalf("模板规格变更后终止实例应将旧规格盘直接转 deleting 且记录 config_mismatch：%+v err=%v", got2, err)
 	}
 }
 
@@ -372,8 +380,8 @@ func TestStoreCacheDiskPurge(t *testing.T) {
 	}
 
 	gotExp, err := s.GetCacheDisk(ctx, expiredIdleID)
-	if err != nil || gotExp.State != CacheDiskDeleting || gotExp.LastError != expiredCacheDiskReason {
-		t.Fatalf("超期 idle 盘应标记 deleting 并写入原因：%+v err=%v", gotExp, err)
+	if err != nil || gotExp.State != CacheDiskDeleting || gotExp.DeletionReason != DiskDeletionIdleExpired || gotExp.LastError != "" {
+		t.Fatalf("超期 idle 盘应标记 deleting、写入 deletion_reason=%q 且不污染 last_error：%+v err=%v", DiskDeletionIdleExpired, gotExp, err)
 	}
 	if gotFresh, err := s.GetCacheDisk(ctx, freshIdleID); err != nil || gotFresh.State != CacheDiskIdle {
 		t.Fatalf("未超期 idle 盘应保持 idle：%+v err=%v", gotFresh, err)

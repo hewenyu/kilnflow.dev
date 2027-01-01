@@ -18,13 +18,13 @@ const instanceCols = `id, provider_id, template_id, name, zone, provider_ref, re
 	runner_id, state, spot, cpu, boot_disk_size_gb, hourly_cost_usd,
 	os_license_per_vcpu_hourly_usd, disk_gb_monthly_usd, ephemeral_ip_hourly_usd, min_billing_seconds,
 	trigger_reason, termination_reason,
-	jobs_executed, billed_reported, created_at, booted_at, terminated_at, last_error`
+	jobs_executed, billed_reported, created_at, booted_at, terminated_at, zone_fallback_note, last_error`
 
 const instanceSelectCols = `ci.id, ci.provider_id, ci.template_id, ci.name, ci.zone, ci.provider_ref, ci.request_id,
 	ci.runner_id, ci.state, ci.spot, ci.cpu, ci.boot_disk_size_gb, ci.hourly_cost_usd,
 	ci.os_license_per_vcpu_hourly_usd, ci.disk_gb_monthly_usd, ci.ephemeral_ip_hourly_usd, ci.min_billing_seconds,
 	ci.trigger_reason, ci.termination_reason,
-	ci.jobs_executed, ci.billed_reported, ci.created_at, ci.booted_at, ci.terminated_at, ci.last_error,
+	ci.jobs_executed, ci.billed_reported, ci.created_at, ci.booted_at, ci.terminated_at, ci.zone_fallback_note, ci.last_error,
 	d.id, coalesce(d.name, '')`
 
 const instanceFromSQL = `FROM cloud_instances ci LEFT JOIN cloud_cache_disks d ON d.attached_instance_id = ci.id`
@@ -35,7 +35,7 @@ func scanInstance(row pgx.Row) (*CloudInstance, error) {
 		&inst.RequestID, &inst.RunnerID, &inst.State, &inst.Spot, &inst.CPU, &inst.BootDiskSizeGB, &inst.HourlyCostUSD,
 		&inst.OSLicensePerVCPUHourlyUSD, &inst.DiskGBMonthlyUSD, &inst.EphemeralIPHourlyUSD, &inst.MinBillingSeconds,
 		&inst.TriggerReason, &inst.TerminationReason, &inst.JobsExecuted, &inst.BilledReported,
-		&inst.CreatedAt, &inst.BootedAt, &inst.TerminatedAt, &inst.LastError)
+		&inst.CreatedAt, &inst.BootedAt, &inst.TerminatedAt, &inst.ZoneFallbackNote, &inst.LastError)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -51,7 +51,7 @@ func scanInstanceWithDisk(row pgx.Row) (*CloudInstance, error) {
 		&inst.RequestID, &inst.RunnerID, &inst.State, &inst.Spot, &inst.CPU, &inst.BootDiskSizeGB, &inst.HourlyCostUSD,
 		&inst.OSLicensePerVCPUHourlyUSD, &inst.DiskGBMonthlyUSD, &inst.EphemeralIPHourlyUSD, &inst.MinBillingSeconds,
 		&inst.TriggerReason, &inst.TerminationReason, &inst.JobsExecuted, &inst.BilledReported,
-		&inst.CreatedAt, &inst.BootedAt, &inst.TerminatedAt, &inst.LastError,
+		&inst.CreatedAt, &inst.BootedAt, &inst.TerminatedAt, &inst.ZoneFallbackNote, &inst.LastError,
 		&inst.CacheDiskID, &inst.CacheDiskName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -215,9 +215,14 @@ func (s *Store) checkTransitionErr(ctx context.Context, q store.Querier, id int6
 
 // MarkInstanceBooting 将创建中的云实例推进为 booting 并记录可用区与云端引用。
 func (s *Store) MarkInstanceBooting(ctx context.Context, id int64, zone, providerRef string) error {
+	return s.MarkInstanceBootingWithFallbackNote(ctx, id, zone, providerRef, "")
+}
+
+// MarkInstanceBootingWithFallbackNote 将创建中的云实例推进为 booting，记录可用区、云端引用与跨区回退轨迹且清空错误。
+func (s *Store) MarkInstanceBootingWithFallbackNote(ctx context.Context, id int64, zone, providerRef, zoneFallbackNote string) error {
 	tag, err := s.runner().Exec(ctx, `UPDATE cloud_instances
-		SET state='booting', zone=$2, provider_ref=$3, booted_at=coalesce(booted_at, now()), last_error=''
-		WHERE id=$1 AND state='creating'`, id, zone, providerRef)
+		SET state='booting', zone=$2, provider_ref=$3, zone_fallback_note=$4, booted_at=coalesce(booted_at, now()), last_error=''
+		WHERE id=$1 AND state='creating'`, id, zone, providerRef, zoneFallbackNote)
 	if err != nil {
 		return err
 	}
@@ -229,11 +234,17 @@ func (s *Store) MarkInstanceBooting(ctx context.Context, id int64, zone, provide
 
 // AttachInstanceCloudRef 在实例已进入 booting/online/draining/deleting 时补写可用区与云端引用。
 func (s *Store) AttachInstanceCloudRef(ctx context.Context, id int64, zone, providerRef string) error {
+	return s.AttachInstanceCloudRefWithFallbackNote(ctx, id, zone, providerRef, "")
+}
+
+// AttachInstanceCloudRefWithFallbackNote 在实例已进入活跃状态时补写可用区、云端引用与跨区回退轨迹且清空错误。
+func (s *Store) AttachInstanceCloudRefWithFallbackNote(ctx context.Context, id int64, zone, providerRef, zoneFallbackNote string) error {
 	_, err := s.runner().Exec(ctx, `UPDATE cloud_instances
 		SET zone=coalesce(nullif(zone, ''), $2),
 			provider_ref=coalesce(nullif(provider_ref, ''), $3),
+			zone_fallback_note=CASE WHEN $4<>'' THEN $4 ELSE zone_fallback_note END,
 			last_error=''
-		WHERE id=$1 AND state IN ('booting','online','draining','deleting')`, id, zone, providerRef)
+		WHERE id=$1 AND state IN ('booting','online','draining','deleting')`, id, zone, providerRef, zoneFallbackNote)
 	return err
 }
 
@@ -334,8 +345,9 @@ func (s *Store) finalizeAttachedCacheDisk(ctx context.Context, tx pgx.Tx, inst *
 					cooldown_until=NULL,
 					deleted_at=coalesce(deleted_at, $2),
 					billed_reported=(provider_ref=''),
+					deletion_reason=CASE WHEN provider_ref='' AND deletion_reason='' THEN $3 ELSE deletion_reason END,
 					last_error=CASE WHEN last_error='' THEN '实例未建出即终止' ELSE last_error END
-				WHERE id=$1`, diskID, terminatedAt)
+				WHERE id=$1`, diskID, terminatedAt, DiskDeletionCreateFailed)
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE cloud_cache_disks
@@ -390,10 +402,10 @@ func (s *Store) finalizeAttachedCacheDisk(ctx context.Context, tx pgx.Tx, inst *
 		}
 
 		nextState := CacheDiskIdle
-		lastErr := ""
+		deletionReason := ""
 		if !compatible {
 			nextState = CacheDiskDeleting
-			lastErr = "模板缓存盘配置已变更，释放后销毁"
+			deletionReason = DiskDeletionConfigMismatch
 		}
 		_, err = tx.Exec(ctx, `UPDATE cloud_cache_disks
 			SET state=$2,
@@ -402,29 +414,33 @@ func (s *Store) finalizeAttachedCacheDisk(ctx context.Context, tx pgx.Tx, inst *
 				cooldown_until=NULL,
 				last_used_at=$3,
 				last_repo_id=coalesce($4, last_repo_id),
-				last_error=$5
-			WHERE id=$1`, diskID, nextState, terminatedAt, lastRepoID, lastErr)
+				deletion_reason=$5,
+				last_error=''
+			WHERE id=$1`, diskID, nextState, terminatedAt, lastRepoID, deletionReason)
 		return err
 	}
 
 	newFailures := bootFailures + 1
 	nextState := CacheDiskIdle
+	deletionReason := ""
 	lastErr := ""
 	switch {
 	case newFailures >= ToxicCacheDiskBootFailureThreshold:
 		nextState = CacheDiskDeleting
+		deletionReason = DiskDeletionToxic
 		lastErr = fmt.Sprintf("连续 %d 次启动未上线，触发毒盘熔断淘汰", newFailures)
 	case !compatible:
 		nextState = CacheDiskDeleting
-		lastErr = "模板缓存盘配置已变更，释放后销毁"
+		deletionReason = DiskDeletionConfigMismatch
 	}
 	_, err = tx.Exec(ctx, `UPDATE cloud_cache_disks
 		SET state=$2,
 			attached_instance_id=NULL,
 			boot_failures=$3,
 			cooldown_until=NULL,
-			last_error=$4
-		WHERE id=$1`, diskID, nextState, newFailures, lastErr)
+			deletion_reason=$4,
+			last_error=$5
+		WHERE id=$1`, diskID, nextState, newFailures, deletionReason, lastErr)
 	return err
 }
 
@@ -495,6 +511,11 @@ func (s *Store) MarkInstanceDeleting(ctx context.Context, id int64, reason strin
 
 // MarkInstanceFailedAt 以指定终止时间将 creating 状态的实例推进为 failed 终态、记录失败原因并作废绑定注册令牌。
 func (s *Store) MarkInstanceFailedAt(ctx context.Context, id int64, reason, lastErr string, terminatedAt time.Time) error {
+	return s.MarkInstanceFailedAtWithFallbackNote(ctx, id, reason, lastErr, "", terminatedAt)
+}
+
+// MarkInstanceFailedAtWithFallbackNote 以指定终止时间将 creating 实例推进为 failed 终态，同时持久化跨区回退轨迹与失败错误。
+func (s *Store) MarkInstanceFailedAtWithFallbackNote(ctx context.Context, id int64, reason, lastErr, zoneFallbackNote string, terminatedAt time.Time) error {
 	if terminatedAt.IsZero() {
 		terminatedAt = time.Now()
 	}
@@ -507,8 +528,9 @@ func (s *Store) MarkInstanceFailedAt(ctx context.Context, id int64, reason, last
 					ELSE termination_reason
 				END,
 				last_error=$3,
-				terminated_at=coalesce(terminated_at, $4)
-			WHERE id=$1 AND state='creating'`, id, reason, lastErr, terminatedAt)
+				zone_fallback_note=$4,
+				terminated_at=coalesce(terminated_at, $5)
+			WHERE id=$1 AND state='creating'`, id, reason, lastErr, zoneFallbackNote, terminatedAt)
 		if err != nil {
 			return err
 		}

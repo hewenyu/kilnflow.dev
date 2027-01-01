@@ -24,7 +24,6 @@ const (
 	defaultRecentDiskLimit    = 100
 	defaultMonthlyUsageMonths = 24
 	defaultPurgeBatchSize     = 250
-	expiredCacheDiskReason    = "闲置超过保留期自动清理"
 	zoneHealthWindow          = 24 * time.Hour
 	activeInstanceStatesSQL   = "'creating','booting','online','draining','deleting'"
 	terminalInstanceStatesSQL = "'terminated','failed'"

@@ -12,15 +12,15 @@ import (
 )
 
 const cacheDiskCols = `id, provider_id, template_id, name, zone, provider_ref, size_gb, disk_type,
-	arch_key, last_repo_id, disk_gb_monthly_usd, state, attached_instance_id, boot_failures, cooldown_until, last_used_at, created_at, deleted_at, billed_reported, last_error`
+	arch_key, last_repo_id, disk_gb_monthly_usd, state, attached_instance_id, boot_failures, cooldown_until, last_used_at, created_at, deleted_at, billed_reported, deletion_reason, last_error`
 
 const cacheDiskAliasCols = `d.id, d.provider_id, d.template_id, d.name, d.zone, d.provider_ref, d.size_gb, d.disk_type,
-	d.arch_key, d.last_repo_id, d.disk_gb_monthly_usd, d.state, d.attached_instance_id, d.boot_failures, d.cooldown_until, d.last_used_at, d.created_at, d.deleted_at, d.billed_reported, d.last_error`
+	d.arch_key, d.last_repo_id, d.disk_gb_monthly_usd, d.state, d.attached_instance_id, d.boot_failures, d.cooldown_until, d.last_used_at, d.created_at, d.deleted_at, d.billed_reported, d.deletion_reason, d.last_error`
 
 func scanCacheDisk(row pgx.Row) (*CloudCacheDisk, error) {
 	var d CloudCacheDisk
 	err := row.Scan(&d.ID, &d.ProviderID, &d.TemplateID, &d.Name, &d.Zone, &d.ProviderRef, &d.SizeGB, &d.DiskType,
-		&d.ArchKey, &d.LastRepoID, &d.DiskGBMonthlyUSD, &d.State, &d.AttachedInstanceID, &d.BootFailures, &d.CooldownUntil, &d.LastUsedAt, &d.CreatedAt, &d.DeletedAt, &d.BilledReported, &d.LastError)
+		&d.ArchKey, &d.LastRepoID, &d.DiskGBMonthlyUSD, &d.State, &d.AttachedInstanceID, &d.BootFailures, &d.CooldownUntil, &d.LastUsedAt, &d.CreatedAt, &d.DeletedAt, &d.BilledReported, &d.DeletionReason, &d.LastError)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -102,6 +102,7 @@ func (s *Store) ClaimIdleCacheDiskForInstance(
 		SET state='attached',
 			attached_instance_id=$1,
 			cooldown_until=NULL,
+			deletion_reason='',
 			last_error=''
 		FROM picked
 		WHERE d.id=picked.id
@@ -125,6 +126,7 @@ func (s *Store) ClaimIdleCacheDiskForInstance(
 		SET state='attached',
 			attached_instance_id=$1,
 			cooldown_until=NULL,
+			deletion_reason='',
 			last_error=''
 		FROM picked
 		WHERE d.id=picked.id
@@ -204,8 +206,10 @@ func (s *Store) MarkCacheDiskFailed(ctx context.Context, diskID int64, lastErr s
 	}
 	tag, err := s.runner().Exec(ctx, `UPDATE cloud_cache_disks
 		SET state='failed', attached_instance_id=NULL, cooldown_until=NULL,
-			deleted_at=coalesce(deleted_at, $2), billed_reported=(provider_ref=''), last_error=$3
-		WHERE id=$1 AND state='creating'`, diskID, at, lastErr)
+			deleted_at=coalesce(deleted_at, $2), billed_reported=(provider_ref=''),
+			deletion_reason=CASE WHEN provider_ref='' THEN $4 ELSE deletion_reason END,
+			last_error=$3
+		WHERE id=$1 AND state='creating'`, diskID, at, lastErr, DiskDeletionCreateFailed)
 	if err != nil {
 		return err
 	}
@@ -234,15 +238,15 @@ func (s *Store) DetachCacheDiskForDeleting(ctx context.Context, diskID int64, zo
 	return nil
 }
 
-// MarkCacheDiskDeleting 将 idle 缓存盘标记为 deleting；若已处于 deleting 状态则幂等返回 nil。
+// MarkCacheDiskDeleting 将 idle 缓存盘标记为 deleting 并记录 deletion_reason；若已处于 deleting 状态则幂等返回 nil 且保留已有真实错误。
 func (s *Store) MarkCacheDiskDeleting(ctx context.Context, diskID int64, reason string) error {
 	tag, err := s.runner().Exec(ctx, `UPDATE cloud_cache_disks
 		SET state='deleting',
 			cooldown_until=NULL,
-			last_error=CASE
+			deletion_reason=CASE
 				WHEN state='idle' THEN $2
-				WHEN $2<>'' AND last_error='' THEN $2
-				ELSE last_error
+				WHEN $2<>'' AND deletion_reason='' THEN $2
+				ELSE deletion_reason
 			END
 		WHERE id=$1 AND state IN ('idle','deleting')`, diskID, reason)
 	if err != nil {

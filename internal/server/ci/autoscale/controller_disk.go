@@ -241,7 +241,7 @@ func (p *reconcilePass) reconcileCacheDiskPolicy(ctx context.Context) error {
 		case CacheDiskIdle:
 			if !p.c.cacheDiskMatchesPool(d, cfgMaps) {
 				p.invalidateDisks()
-				if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, "缓存盘池配置不匹配，标记销毁"); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
+				if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, DiskDeletionConfigMismatch); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
 					errs = append(errs, merr)
 				}
 				continue
@@ -269,7 +269,7 @@ func (p *reconcilePass) reconcileCacheDiskPolicy(ctx context.Context) error {
 		for i := range min(excess, len(idleDisks)) {
 			d := idleDisks[i]
 			p.invalidateDisks()
-			if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, "超出缓存盘池数量上限，按最近使用时间淘汰"); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
+			if merr := p.store.MarkCacheDiskDeleting(ctx, d.ID, DiskDeletionPoolCap); merr != nil && !errors.Is(merr, ErrInvalidTransition) && !errors.Is(merr, ErrNotFound) {
 				errs = append(errs, merr)
 				continue
 			}

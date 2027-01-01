@@ -476,9 +476,9 @@ func (s *Store) expireIdleCacheDisks(ctx context.Context, cutoff time.Time, batc
 				FOR UPDATE SKIP LOCKED
 			)
 			UPDATE cloud_cache_disks d
-			SET state='deleting', cooldown_until=NULL, last_error=$2
+			SET state='deleting', cooldown_until=NULL, deletion_reason=$2
 			FROM batch b
-			WHERE d.id = b.id`, cutoff, expiredCacheDiskReason, batchSize)
+			WHERE d.id = b.id`, cutoff, DiskDeletionIdleExpired, batchSize)
 		if err != nil {
 			return total, err
 		}

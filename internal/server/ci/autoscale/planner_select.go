@@ -210,6 +210,9 @@ func candidateBetter(a, b candidatePlan) bool {
 	if math.Abs(a.unitCost-b.unitCost) > costEpsilon {
 		return a.unitCost < b.unitCost
 	}
+	if a.hasWarmDisk != b.hasWarmDisk {
+		return a.hasWarmDisk
+	}
 	if math.Abs(a.excessCPU-b.excessCPU) > cpuEpsilon {
 		return a.excessCPU < b.excessCPU
 	}
