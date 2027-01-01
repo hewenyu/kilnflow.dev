@@ -159,7 +159,7 @@ func (p *pass) run(ctx context.Context) error {
 	// 错误记下后继续推进健康的分支；ctx 结束或者仓库级的限流、401/403 时中止本轮，交给 outbox 稍后重试。
 	var errs []error
 	// scheduled 记录本轮已排入（或已经处理过）的目标分支；推进期间改投到新分支时，只有还没排入的才在本轮接着处理，
-	// 已经处理过的留给下一次通知。新分支按自己的 id 顺序排队（queuedByBase），绝不越过它已有的队首。
+	// 已经处理过的留给下一次通知。新分支按全局入队 id 顺序排队（queuedByBase），按原始入队先后确定队首位置。
 	scheduled := make(map[string]bool, len(groups))
 	for _, b := range groups {
 		scheduled[b] = true
@@ -406,7 +406,7 @@ func (p *pass) observeBase(ctx context.Context, e *Entry, base string) (bool, er
 }
 
 // advanceGroup 推进一条目标分支的队首，直到需要等待或者这条分支的队列为空。每条分支有自己的 maxSteps 预算。返回推进期间
-// 改投到的其他目标分支：这一项立即中止在当前组的评估，交给新分支按自己的入队顺序排队，绝不越过新分支已有的队首。
+// 改投到的其他目标分支：这一项立即中止在当前组的评估，交给新分支按全局入队 id 顺序排队（queuedByBase）。
 func (p *pass) advanceGroup(ctx context.Context, base string) ([]string, error) {
 	var retargeted []string
 	for range maxSteps {
@@ -912,13 +912,20 @@ func (p *pass) merge(ctx context.Context, e *Entry, pull *forge.Pull) (bool, err
 		(expectedBase != "" && cur.BaseRef != expectedBase) || cur.Draft || !cur.HasLabel(Label) {
 		return false, nil
 	}
+	behind, err := p.f.Behind(ctx, cur.BaseRef, e.HeadSHA)
+	if err != nil {
+		return false, fmt.Errorf("合并前比较 %s 与 PR #%d：%w", cur.BaseRef, e.PR, err)
+	}
+	if behind > 0 {
+		return false, nil
+	}
 	if pull != nil {
 		pull = cur
 	}
 	// 同时记下合并这一刻的 label（自动打 tag 用，PLAN #29.4）：响应丢失后重新读到的 label 可能已经被人整理过
 	labels := append([]string{}, cur.Labels...)
 	st := Note{Code: StatusMerging}
-	if _, err := p.conn.Exec(ctx, `UPDATE merge_queue SET action=$2, action_head=$3, action_base=$4, base_ref=$4, issues=$5, merge_labels=$6, status=$7, status_code=$8,
+	if _, err := p.conn.Exec(ctx, `UPDATE merge_queue SET action=$2, action_head=$3, action_base=$4, base_ref=$4, issues=coalesce($5, issues), merge_labels=$6, status=$7, status_code=$8,
 		status_params=$9, updated_at=now() WHERE id=$1 AND state='queued'`,
 		e.ID, actionMerging, e.HeadSHA, cur.BaseRef, frozen, labels, st.Text(), st.Code, st.Params); err != nil {
 		return false, err

@@ -158,7 +158,7 @@ func (e *Engine) finishNative(ctx context.Context, tx pgx.Tx, j *cistore.Job, re
 
 // sweepExpiredLeases 处理租约过期（Runner 失联）的 job。
 func (e *Engine) sweepExpiredLeases(ctx context.Context, stage string) (bool, error) {
-	ids, err := store.QueryIDs(ctx, e.db, `SELECT id FROM jobs WHERE `+locallyLeasedJobs+` AND lease_expires_at < now() LIMIT $1`, sweepBatch)
+	ids, err := store.QueryIDs(ctx, e.db, `SELECT id FROM jobs WHERE `+locallyLeasedJobs+` AND lease_expires_at < now() ORDER BY lease_expires_at, id LIMIT $1`, sweepBatch)
 	if err != nil {
 		return false, err
 	}
@@ -226,12 +226,12 @@ func (e *Engine) sweepStuckRuns(ctx context.Context, stage string) (bool, error)
 			AND f.state = ANY($1))
 		OR EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=r.id AND j.rerun=r.current_rerun AND j.state='waiting' AND j.follows_job_id IS NULL
 			AND NOT EXISTS (SELECT 1 FROM jobs u WHERE u.id = ANY(j.needs) AND u.state <> ALL($1)))
-		OR EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=r.id AND j.rerun=r.current_rerun AND j.state IN ('failed', 'timed_out')
+		OR EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=r.id AND j.rerun=r.current_rerun AND j.state = ANY($2)
 			AND coalesce((j.spec->>'fail_fast')::boolean, false)
 			AND jsonb_typeof(j.matrix) = 'object' AND j.matrix <> '{}'::jsonb
 			AND EXISTS (SELECT 1 FROM jobs s WHERE s.run_id=j.run_id AND s.rerun=j.rerun AND s.job_name=j.job_name AND s.id<>j.id
 				AND (s.state IN ('waiting', 'pending') OR (s.state='running' AND NOT s.cancel_requested)))))
-		LIMIT $2`, store.TerminalJobStateArgs(), sweepRunBatch)
+		LIMIT $3`, store.TerminalJobStateArgs(), store.FailedJobStateArgs(), sweepRunBatch)
 	if err != nil {
 		return false, err
 	}

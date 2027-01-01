@@ -1,13 +1,10 @@
 package cistore
 
 import (
-	"errors"
 	"maps"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
@@ -42,7 +39,7 @@ func assertProfiledAttempt(t *testing.T, a *Attempt, wantID, wantRunnerID int64)
 	}
 }
 
-func TestGetAttemptAndAttemptsByJob(t *testing.T) {
+func TestAttemptsByJob(t *testing.T) {
 	t.Parallel()
 	db := newDB(t)
 	ctx := t.Context()
@@ -89,16 +86,11 @@ func TestGetAttemptAndAttemptsByJob(t *testing.T) {
 	assertLegacyAttempt(t, list[0], attLegacyID)
 	assertProfiledAttempt(t, list[1], attProfileID, runnerID)
 
-	got, err := GetAttempt(ctx, db, attProfileID)
-	if err != nil {
-		t.Fatalf("GetAttempt 失败：%v", err)
+	empty, err := AttemptsByJob(ctx, db, 999999)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("不存在的 job 应返回空列表：len=%d err=%v", len(empty), err)
 	}
-	assertProfiledAttempt(t, got, attProfileID, runnerID)
-
-	if _, err := GetAttempt(ctx, db, 999999); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("不存在的 attempt 应返回 pgx.ErrNoRows，实际 %v", err)
-	}
-	if _, err := GetAttempt(ctx, db, attBadJSON); err == nil || !strings.Contains(err.Error(), "cache_hits 无法解析") {
-		t.Fatalf("非法 cache_hits 应报错，实际 %v", err)
+	if _, err := AttemptsByJob(ctx, db, otherJobID); err == nil || !strings.Contains(err.Error(), "cache_hits 无法解析") {
+		t.Fatalf("非法 cache_hits 应报错（attempt %d），实际 %v", attBadJSON, err)
 	}
 }

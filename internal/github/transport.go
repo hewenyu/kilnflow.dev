@@ -26,9 +26,6 @@ func (e *APIError) Error() string {
 // IsNotFound 判断是否是 404。
 func IsNotFound(err error) bool { return isStatus(err, http.StatusNotFound) }
 
-// IsUnprocessable 判断是否是 422（请求内容校验失败，例如 review 评论的行不在 PR 的 diff 中）。
-func IsUnprocessable(err error) bool { return isStatus(err, http.StatusUnprocessableEntity) }
-
 // NotApplied 判断一次写请求的错误是否说明它肯定没有生效：GitHub 明确拒绝（4xx，包括限流），或者请求根本没有发出
 // （仍在限流中、没有交给 HTTP 客户端）。其他错误（网络错误、超时、5xx、响应无法解析）都可能已经生效，没有幂等键的写操作
 // 不能据此重试（C19）。

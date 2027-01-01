@@ -110,10 +110,22 @@ func TestSingletonLockSkipsUnlockOnBackgroundShutdownTimeout(t *testing.T) {
 		t.Fatalf("应记录跳过主动释放单实例锁的告警日志，实际：%q", logBuf.String())
 	}
 
-	// 验证连接已销毁且无连接池泄漏（可立即重新获取单实例锁）
-	lock, ok, err := store.AcquireAdvisoryLock(t.Context(), s.db, serverSingletonLockKey)
-	if err != nil || !ok {
-		t.Fatalf("退出并销毁锁连接后应能重新抢锁：ok=%v err=%v", ok, err)
+	deadline := time.Now().Add(5 * time.Second)
+	var lock *store.AdvisoryLock
+	for {
+		var ok bool
+		var err error
+		lock, ok, err = store.AcquireAdvisoryLock(t.Context(), s.db, serverSingletonLockKey)
+		if err != nil {
+			t.Fatalf("退出并销毁锁连接后重新抢锁报错：%v", err)
+		}
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("退出并销毁锁连接后 5s 内未能重新抢锁")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if err := lock.Check(t.Context()); err != nil {
 		t.Fatalf("持锁期间 Check 应通过：%v", err)

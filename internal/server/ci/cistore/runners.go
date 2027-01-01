@@ -154,29 +154,6 @@ func ListCIRunnerBriefs(ctx context.Context, q store.Querier) ([]CIRunnerBrief, 
 	})
 }
 
-// RunnerAllocations 返回 Runner（runnerIDs）上正在执行的 job 声明的资源之和（调度的账本，PLAN #14.1）。
-func RunnerAllocations(ctx context.Context, q store.Querier, runnerIDs []int64) (map[int64]store.Resources, error) {
-	out := map[int64]store.Resources{}
-	if len(runnerIDs) == 0 {
-		return out, nil
-	}
-	rows, err := q.Query(ctx, `SELECT a.runner_id, coalesce(sum((j.spec->>'cpu')::float8), 0), coalesce(sum((j.spec->>'memory_bytes')::bigint), 0)
-		FROM jobs j JOIN attempts a ON a.id=j.current_attempt_id WHERE j.state='running' AND a.runner_id = ANY($1) GROUP BY 1`, runnerIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		var r store.Resources
-		if err := rows.Scan(&id, &r.CPU, &r.Memory); err != nil {
-			return nil, err
-		}
-		out[id] = r
-	}
-	return out, rows.Err()
-}
-
 // RunningJob 是一台 Runner 正在执行的一个 job。
 type RunningJob struct {
 	RunnerID int64
@@ -205,7 +182,7 @@ func RunningJobs(ctx context.Context, q store.Querier, runnerIDs []int64) ([]Run
 }
 
 // RunningJobsAndAllocations 在单次查询中返回 Runner（runnerIDs）正在执行的 job（按开始时间排序）
-// 与各 Runner 上运行中 job 声明的资源之和（与分别调用 RunningJobs 与 RunnerAllocations 的结果等价）。
+// 与各 Runner 上运行中 job 声明的资源之和。
 func RunningJobsAndAllocations(ctx context.Context, q store.Querier, runnerIDs []int64) ([]RunningJob, map[int64]store.Resources, error) {
 	alloc := map[int64]store.Resources{}
 	if len(runnerIDs) == 0 {

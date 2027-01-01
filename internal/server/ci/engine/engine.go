@@ -224,16 +224,6 @@ func (e *Engine) readiness(ctx context.Context, tx pgx.Tx, s *advanceState, j *c
 	return e.MarkPending(ctx, tx, j)
 }
 
-// reuseByActionKey 计算 action key，并尝试命中缓存或跟随 action key 相同的 job。
-// 返回 true 表示 job 已经处理完（命中缓存或开始跟随），不需要继续就绪判定。
-func (e *Engine) reuseByActionKey(ctx context.Context, tx pgx.Tx, run *cistore.Run, j *cistore.Job, jobs []*cistore.Job) (bool, error) {
-	byKey := make(map[string]*cistore.Job, len(jobs))
-	for _, x := range jobs {
-		byKey[x.JobKey] = x
-	}
-	return e.reuseByActionKeyInPass(ctx, tx, &advanceState{run: run, jobs: jobs, byKey: byKey}, j)
-}
-
 func (e *Engine) reuseByActionKeyInPass(ctx context.Context, tx pgx.Tx, s *advanceState, j *cistore.Job) (bool, error) {
 	if j.ActionKey == nil {
 		key, err := e.computeActionKey(ctx, tx, s, j)
@@ -268,8 +258,13 @@ func (e *Engine) reuseByActionKeyInPass(ctx context.Context, tx pgx.Tx, s *advan
 		return false, err
 	}
 	var other int64
-	err = tx.QueryRow(ctx, `SELECT id FROM jobs WHERE action_key=$1 AND state IN ('pending','running') AND id<>$2
-		AND NOT force_execute AND NOT effects AND coalesce((spec->>'cache')::boolean, false) ORDER BY id LIMIT 1`, *j.ActionKey, j.ID).Scan(&other)
+	err = tx.QueryRow(ctx, `SELECT id FROM jobs WHERE action_key=$1 AND id<>$2
+		AND NOT force_execute AND NOT effects AND coalesce((spec->>'cache')::boolean, false)
+		AND (state = 'running' OR (state = 'pending'
+			AND coalesce(spec->>'pool', '') = $3
+			AND coalesce((spec->>'cpu')::float8, 0) <= $4
+			AND coalesce((spec->>'memory_bytes')::bigint, 0) <= $5))
+		ORDER BY id LIMIT 1`, *j.ActionKey, j.ID, j.Spec.Pool, j.Spec.CPU, j.Spec.MemoryBytes).Scan(&other)
 	switch {
 	case err == nil:
 		reason := fmt.Sprintf("等待 action key 相同的 job #%d", other)
@@ -636,18 +631,17 @@ func (e *Engine) FinishAttempt(ctx context.Context, tx pgx.Tx, j *cistore.Job, r
 			return ErrStale
 		}
 	}
-	// 非 publish 路径的 job 更新同样带 epoch 条件并检查 RowsAffected：epoch 已前进时返回 ErrStale，不覆盖新的 attempt。
 	if state == store.JobPending {
 		// 重排：queued_at 更新，提交时间（created_at）不变，所以仍排在更晚提交的 run 前面（cistore.QueueOrderSQL）
 		epochCond, args := "", []any{j.ID, reason, store.JobPending}
 		if !isPublish {
 			epochCond, args = ` AND epoch=$4`, append(args, j.Epoch)
 		}
-		tag, err := tx.Exec(ctx, `UPDATE jobs SET state=$3, lease_expires_at=NULL, started_at=NULL, queued_at=now(), reason=$2, started_step=false WHERE id=$1`+epochCond, args...)
+		tag, err := tx.Exec(ctx, `UPDATE jobs SET state=$3, lease_expires_at=NULL, started_at=NULL, queued_at=now(), reason=$2, started_step=false WHERE id=$1 AND state='running'`+epochCond, args...)
 		if err != nil {
 			return err
 		}
-		if !isPublish && tag.RowsAffected() == 0 {
+		if tag.RowsAffected() == 0 {
 			return ErrStale
 		}
 		j.State, j.StartedAt = store.JobPending, nil
@@ -661,11 +655,11 @@ func (e *Engine) FinishAttempt(ctx context.Context, tx pgx.Tx, j *cistore.Job, r
 	if !isPublish {
 		epochCond, args = ` AND epoch=$5`, append(args, j.Epoch)
 	}
-	tag, err := tx.Exec(ctx, `UPDATE jobs SET state=$2, reason=nullif($3,''), result_manifest=$4, lease_expires_at=NULL, finished_at=now() WHERE id=$1`+epochCond, args...)
+	tag, err := tx.Exec(ctx, `UPDATE jobs SET state=$2, reason=nullif($3,''), result_manifest=$4, lease_expires_at=NULL, finished_at=now() WHERE id=$1 AND state='running'`+epochCond, args...)
 	if err != nil {
 		return err
 	}
-	if !isPublish && tag.RowsAffected() == 0 {
+	if tag.RowsAffected() == 0 {
 		return ErrStale
 	}
 	j.State, j.ResultManifest = state, rm

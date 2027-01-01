@@ -69,16 +69,6 @@ func (r *Reader) CommitTime(ctx context.Context, inst *gh.Inst, repo *store.Repo
 	})
 }
 
-// FindBlob 返回 tree 中 path 文件的 blob sha，没有时返回空。
-func FindBlob(t *gh.Tree, path string) string {
-	for _, e := range t.Tree {
-		if e.Type == "blob" && e.Path == path {
-			return e.SHA
-		}
-	}
-	return ""
-}
-
 // RefError 表示 ref 找不到（调用方据此返回参数错误）。
 type RefError struct{ Err error }
 

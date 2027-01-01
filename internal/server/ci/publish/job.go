@@ -71,6 +71,9 @@ func (w *Worker) publishJob(ctx context.Context, j *cistore.Job, plog *publishLo
 	}
 
 	w.releaseStage(ctx, j.ID, stagePrepare, map[string]any{})
+	if err := w.recheckAuthorization(ctx, pj); err != nil {
+		return err
+	}
 	work := filepath.Join(w.cfg.WorkDir, itoa(j.ID))
 	if err := os.RemoveAll(work); err != nil {
 		return err
@@ -109,11 +112,6 @@ func (w *Worker) publishJob(ctx context.Context, j *cistore.Job, plog *publishLo
 		if err := w.checkTag(ctx, pj); err != nil {
 			return err
 		}
-	}
-	// 确认 tag 之后对所有发布 job（包括只有 release.github 的）再次校验发布授权：environment 存在、ref 策略、
-	// 跨仓库的允许发布仓库列表。不再只在需要凭据的目标之前检查。
-	if err := w.recheckAuthorization(ctx, pj); err != nil {
-		return err
 	}
 	if len(images) > 0 || len(r.Uploads) > 0 || np != nil {
 		// 凭据只在确认 tag、environment 和 ref 策略之后才解密；修改的是具名返回值 err：之后返回的任何错误都经过脱敏

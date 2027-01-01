@@ -1002,7 +1002,7 @@
   "mqStatus.removing": "正在移出队列",
   "mqStatus.updateRetry": "更新 PR 分支暂时失败，稍后重试：{detail}",
   "mqStatus.updating": "正在更新 PR 分支，等待新的 commit",
-  "mqStatus.waitPlan": "等待 Kiln 按 {branch} 规划这个 commit 的验证（接入 Kiln 或升级到合并队列之前打开的 PR 需要推送新的 commit，或关闭后重新打开）",
+  "mqStatus.waitPlan": "等待 Kiln 按 {branch} 规划这个 commit 的验证（接入 Kiln、升级到合并队列之前打开，或超过 30 天未更新的 PR 需要推送新的 commit，或关闭后重新打开）",
   "mqStatus.waitRuns": "等待验证：{done, number}/{total, number} 个 run 已结束",
   "nav.breadcrumb": "位置",
   "nav.main": "主导航",

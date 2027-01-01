@@ -87,7 +87,7 @@ func URL(raw string) string {
 		return "（无法解析）"
 	}
 	if u.User == nil {
-		if HasURLUserInfo(raw) {
+		if hasURLUserInfo(raw) {
 			return "（无法解析）"
 		}
 		return u.String()
@@ -96,8 +96,7 @@ func URL(raw string) string {
 	return u.Scheme + "://" + Mask + "@" + strings.TrimPrefix(u.String(), u.Scheme+"://")
 }
 
-// HasURLUserInfo 判断地址的 authority 部分是否包含 "@"（不依赖 url.Parse）。
-func HasURLUserInfo(raw string) bool {
+func hasURLUserInfo(raw string) bool {
 	return rawUserinfo(raw) != ""
 }
 

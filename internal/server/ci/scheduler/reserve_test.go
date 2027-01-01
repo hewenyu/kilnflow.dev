@@ -457,3 +457,32 @@ func TestSingleJobBlocksSecondClaim(t *testing.T) {
 		t.Fatalf("已有在途任务期间不应再并发调度第二个 job %d：%+v", secondJob, claimedIDs(res))
 	}
 }
+
+func TestClaimRejectsNonPendingJob(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	native := h.addNative()
+	jobID := h.pendingJob()
+	h.exec(`UPDATE jobs SET state='cancelled' WHERE id=$1`, jobID)
+
+	err := h.db.Tx(h.ctx, func(tx pgx.Tx) error {
+		j, err := cistore.GetJob(h.ctx, tx, jobID, true)
+		if err != nil {
+			return err
+		}
+		_, _, err = h.r.claim(h.ctx, tx, native, j)
+		return err
+	})
+	if err == nil {
+		t.Fatal("对非 pending job 调用 claim 应返回错误")
+	}
+	var state store.JobState
+	var epoch, attempts int
+	if err := h.db.QueryRow(h.ctx, `SELECT state, epoch, (SELECT count(*) FROM attempts WHERE job_id=$1) FROM jobs WHERE id=$1`, jobID).
+		Scan(&state, &epoch, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if state != store.JobCancelled || epoch != 0 || attempts != 0 {
+		t.Fatalf("claim 拒绝后不应变更状态或写入 attempt：state=%s epoch=%d attempts=%d", state, epoch, attempts)
+	}
+}

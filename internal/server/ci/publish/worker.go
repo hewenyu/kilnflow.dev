@@ -181,7 +181,15 @@ func (w *Worker) claimPublishJob(ctx context.Context) (j *cistore.Job, handled b
 		handled = true
 		if cand.State == store.JobPending {
 			if cand.CancelRequested {
-				return w.engine.FinishAttempt(ctx, tx, cand, engine.AttemptResult{Outcome: store.OutcomeCancelled}, runs)
+				if err := w.engine.SetTerminal(ctx, tx, cand, store.JobCancelled, "已取消"); err != nil {
+					return err
+				}
+				for _, rid := range runs {
+					if err := w.engine.AdvanceRun(ctx, tx, rid); err != nil {
+						return err
+					}
+				}
+				return nil
 			}
 			if _, err := tx.Exec(ctx, `UPDATE jobs SET state='running', started_at=now(), reason='正在发布', attempt_count=attempt_count+1 WHERE id=$1`, cand.ID); err != nil {
 				return err

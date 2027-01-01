@@ -27,7 +27,6 @@ var perfIndexes0067 = []string{
 	"auth_nonces_created_at",
 	"outbox_active_id",
 	"merge_queue_repo_pr",
-	"auto_tags_repo_pr",
 	"auto_tags_visible",
 	"pr_plans_planned_at",
 	"cloud_instances_runner_id",
@@ -65,6 +64,7 @@ func TestDBPerfIndexesFreshSchema(t *testing.T) {
 		assertIndexExists(t, pool, name, true)
 	}
 	assertIndexExists(t, pool, "jobs_run", false)
+	assertIndexExists(t, pool, "auto_tags_repo_pr", false)
 	assertIndexExists(t, pool, "jobs_run_id_rerun_job_key_key", true)
 
 	var provID, tplID int64
@@ -165,6 +165,7 @@ func TestDBPerfIndexesUpgradeFrom0066(t *testing.T) {
 		assertIndexExists(t, pool, name, true)
 	}
 	assertIndexExists(t, pool, "jobs_run", false)
+	assertIndexExists(t, pool, "auto_tags_repo_pr", false)
 
 	var success int
 	var lastSuccess *time.Time
@@ -277,11 +278,6 @@ func TestDBPerfIndexesQueryPlans(t *testing.T) {
 					ORDER BY id DESC LIMIT 10
 				) t ORDER BY t.repo_id, t.id DESC`,
 			wantParts: []string{"auto_tags_visible"},
-		},
-		{
-			name:      "DB-05 autotag.ForPR 命中 auto_tags_repo_pr",
-			sql:       `EXPLAIN SELECT id FROM auto_tags WHERE repo_id = 10 AND pr_number = 5 ORDER BY id DESC LIMIT 1`,
-			wantParts: []string{"auto_tags_repo_pr"},
 		},
 		{
 			name:      "DB-05 mergequeue 按仓库与 PR 查历史命中 merge_queue_repo_pr",

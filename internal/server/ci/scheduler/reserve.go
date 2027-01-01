@@ -507,10 +507,24 @@ func LegacyFree(raw []byte) *store.Resources {
 func (r *Reserver) claim(ctx context.Context, tx pgx.Tx, t *NativeTrigger, j *cistore.Job) (attemptID, epoch int64, err error) {
 	reason := "在 Runner " + t.Runner.Name + " 上执行"
 	var startedAt *time.Time
-	if err := tx.QueryRow(ctx, `UPDATE jobs SET state='running', epoch=epoch+1, attempt_count=attempt_count+1,
+	rows, err := tx.Query(ctx, `UPDATE jobs SET state='running', epoch=epoch+1, attempt_count=attempt_count+1,
 		lease_expires_at=now()+make_interval(secs => $2), started_at=now(), started_step=false, last_skip_reason=NULL,
-		reason=$3 WHERE id=$1 RETURNING epoch, started_at`, j.ID, r.cfg.LeaseTTL.Seconds(), reason).Scan(&epoch, &startedAt); err != nil {
+		reason=$3 WHERE id=$1 AND state='pending' RETURNING epoch, started_at`, j.ID, r.cfg.LeaseTTL.Seconds(), reason)
+	if err != nil {
 		return 0, 0, err
+	}
+	if rows.Next() {
+		err = rows.Scan(&epoch, &startedAt)
+	}
+	rows.Close()
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	if rows.CommandTag().RowsAffected() != 1 {
+		return 0, 0, fmt.Errorf("领取 job %d 失败：状态不再是 pending（影响 %d 行）", j.ID, rows.CommandTag().RowsAffected())
 	}
 	reportedCPU := 0.0
 	if t.Report != nil && t.Report.Cap != nil {

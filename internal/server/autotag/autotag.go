@@ -154,19 +154,6 @@ func ListVisible(ctx context.Context, q store.Querier, repoIDs []int64, limit in
 	return scanRecords(rows)
 }
 
-// ForPR 返回 PR 合并后的记录（没有时为 nil）。
-func ForPR(ctx context.Context, q store.Querier, repoID int64, pr int) (*Record, error) {
-	rows, err := q.Query(ctx, `SELECT `+recordCols+` FROM auto_tags WHERE repo_id=$1 AND pr_number=$2 ORDER BY id DESC LIMIT 1`, repoID, pr)
-	if err != nil {
-		return nil, err
-	}
-	rs, err := scanRecords(rows)
-	if err != nil || len(rs) == 0 {
-		return nil, err
-	}
-	return rs[0], nil
-}
-
 // Record 记下经过 PR 合入的 commit 并通知执行者（pull_request.closed webhook 用；合并队列在自己的事务中直接写）。
 // 任何目标分支的合并都记下，是否发版由 decide 按发版分支裁决。
 // 返回是否新记下（同一个 commit 已经记过时为 false）。

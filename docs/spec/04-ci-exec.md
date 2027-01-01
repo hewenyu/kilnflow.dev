@@ -31,7 +31,7 @@
 * **时间参数**：心跳 `min(5s, lease_ttl/4)`、`lease_ttl = 60s`（可配）、长轮询 `25s`、`runner_max_disconnected = 10m`（`effects` 为 `lease_ttl`）、启动宽限 `2 × lease_ttl`、默认 `job_timeout = 60m`、`cancel_grace = 30s`、`infra_retry_max = 2`（最多 3 次 attempt，仅 `infra.*` 重试）。
 * **并发组与取消**：`cancel-in-progress: true` 取消组内未结束旧 run（旧 run 尚有任务未退时新 run 先 `queued`，待其结束激活）；默认 `false` 保留至多 1 执行 + 1 `queued`（取代旧排队）；PR 关闭或分支删除取消未结束 run（tag 删除不取消，由发布阶段 A 校验）。
 * **重跑（4 种）**：仅终态 run 可重跑（`current_rerun + 1`）——重跑失败 job（成功且产物在 CAS 沿用 `reused_from_job_id`）、重跑单 job 及下游（上次成功设 `force_execute`）、全部重跑、全部重跑跳过缓存；GitHub 重跑按 `(run_id, delivery_id)` 幂等；清理与重跑在 run 行锁下互斥。
-* **`effects: true` 与 D11**：租约 + `epoch` 仅保证有效 epoch 至多提交一次，不保证断网/过期时旧进程与新 attempt 物理互斥。`effects: true` 不缓存不合并，`current_step >= 0` 后遇 infra 错或失联**绝不重试**（直接 `failed` 交人确认）；外部副作用本身仍须幂等。
+* **`effects: true` 与 D11**：租约 + `epoch` 仅保证有效 epoch 至多提交一次，不保证断网/过期时旧进程与新 attempt 物理互斥。`effects: true` 不缓存不合并，`started_step` 置位后遇 infra 错或失联**绝不重试**（直接 `failed` 交人确认）；外部副作用本身仍须幂等。
 
 
 ---
@@ -63,7 +63,7 @@
 ### 3.1 环境规范化与执行器
 
 * 统一注入 `TZ=UTC`、`LANG=C.UTF-8`、`umask 022`、`SOURCE_DATE_EPOCH=315532800`、`KILN_WORKSPACE`、`KILN_CPU_COUNT`（正整数可用核数：host 取可分配核数或 `runtime.NumCPU()`，oci 取生效 `--cpus` 核数）；不继承 Runner 环境。
-* **`host`**：Runner 用户执行（与 Runner 密钥/配置/并发工作区同 UID 边界，见 C2），`PATH = runtime + extra_path + 系统路径`，`HOME`/`TMPDIR` 隔离在 `work/<attempt>/`；Windows 透传系统与 VS/SDK 必需目录变量（含 `CommonProgramFiles*`/`ProgramW6432`），支持 `pwsh`/`powershell`/`cmd`/`bash`/`sh`/`python`，声明 `msvc` 时经 `vswhere`/`vcvarsall.bat` 在 `runtime` 前置 `PATH` 前注入编译环境（锁定 `cmake`/`ninja`/`sccache` 优先）；取消时 Unix `SIGTERM → 10s SIGKILL`、Windows 经 Job Object 清理进程树。
+* **`host`**：Runner 用户执行（与 Runner 密钥/配置/并发工作区同 UID 边界，见 C2），`PATH = runtime + extra_path + 系统路径`，`HOME`/`TMPDIR` 隔离在 `work/<attempt>/`；`network: false` 仅为防误联代理护栏（非内核隔离）；Windows 透传系统与 VS/SDK 必需目录变量（含 `CommonProgramFiles*`/`ProgramW6432`），支持 `pwsh`/`powershell`/`cmd`/`bash`/`sh`/`python`，声明 `msvc` 时经 `vswhere`/`vcvarsall.bat` 在 `runtime` 前置 `PATH` 前注入编译环境（锁定 `cmake`/`ninja`/`sccache` 优先）；取消时 Unix `SIGTERM → 10s SIGKILL`、Windows 经 Job Object 清理进程树。
 * **`oci`**：每 job 独立容器（digest 固定），runtime 只读挂 `/opt/kiln/rt/<name>`，有 `services` 建独立网络，结束删任务容器/网络/临时卷（15s 强停）；BuildKit 持久化缓存卷见 [05 [K-CI-STORE]](05-ci-store.md#13-gc-机制与-runner-缓存布局)。每台 Runner 同一时刻仅执行 1 个 job（C24），常驻与弹性机统一将主容器 `--cpus` 放开至整机可分配核数（已扣 `reserve_cpu` 与 Docker `NCPU`），`--memory` 强制保留宿主机安全垫 `max(reserve_memory, min(1GiB, host_mem/8))` 及 `services` 预留空间（主容器上限为 `host_mem - 安全垫 - service_reserve`，`job.resources` 仅作准入与选型请求）。准备执行环境时在 Linux OCI、Linux host 与 Windows host 三条路径均日志输出实测可用容量、生效限额及原因（含安全垫、`services` 预留与 cgroup/Docker 限制）。
 * **准备期四路并发**：`FetchSecrets` 串行完成（注册脱敏与版本探测）后，以 `errgroup` 并发执行四路独立 I/O：① 源码拉取检出（`fetchSource`）、② executor/镜像与 BuildKit 准备、③ runtime 下载/预装核验、④ 上游 `fetch` 的 CAS blob 预下载；全部完成后再按确定顺序挂载 runtime 并将已落盘 CAS 文件写入工作区，保持错误分类与 `prepare_ms`/`cache_hits` 准确。
 * **代理与下载源**：`[proxy.host]`/`[proxy.oci]`（禁 `localhost`/`127.0.0.0/8`/`::1`）仅注入 `network: true` job，大小写同步、不计入 action key；`[runtime_sources]` 见 [05 [K-CI-STORE]](05-ci-store.md#32-挂载并发安装与复用128)，URL 凭据脱敏。
@@ -79,7 +79,7 @@
 
 ### 3.3 macOS 代码签名与公证（`signing`）
 
-`.p12`（含链，base64）、provisioning profile、notary 凭据均为 secret（推荐放 `refs/tags/v*` environment）。attempt 下建临时 keychain 追加至用户搜索列表末尾（适配 `trustd` 建链，必要时等 31s 重试），暴露 `KILN_KEYCHAIN` 与 `KILN_PROVISIONING_PROFILES`，结束清理（强杀残留由空闲 GC 清理）。
+`.p12`（含链，base64）、provisioning profile、notary 凭据均为 secret（推荐放 `refs/tags/v*` environment）。attempt 下建临时 keychain 追加至用户搜索列表末尾（适配 `trustd` 建链，必要时等 31s 重试），暴露 `KILN_KEYCHAIN` 与 `KILN_PROVISIONING_PROFILES`，结束清理（强杀残留由空闲 GC 清理）。Apple `notarytool --password` 传参受限于官方 CLI，公证优先推荐 API Key（`.p8`）模式。
 
 
 ---

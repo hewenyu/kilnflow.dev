@@ -164,7 +164,7 @@ func (n Note) Text() string {
 func statusText(code string, p NoteParams) (string, bool) {
 	switch code {
 	case StatusWaitPlan:
-		return "等待 Kiln 按 " + p.Branch + " 规划这个 commit 的验证（接入 Kiln 或升级到合并队列之前打开的 PR 需要推送新的 commit，或关闭后重新打开）", true
+		return "等待 Kiln 按 " + p.Branch + " 规划这个 commit 的验证（接入 Kiln、升级到合并队列之前打开，或超过 30 天未更新的 PR 需要推送新的 commit，或关闭后重新打开）", true
 	case StatusConfigError:
 		return "配置错误：" + p.Detail, true
 	case StatusUpdating:

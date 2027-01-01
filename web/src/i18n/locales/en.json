@@ -1110,7 +1110,7 @@
   "mqStatus.removing": "Removing from the queue",
   "mqStatus.updateRetry": "Couldn't update the PR branch for now; will retry: {detail}",
   "mqStatus.updating": "Updating the PR branch, waiting for the new commit",
-  "mqStatus.waitPlan": "Waiting for Kiln to plan checks for this commit against {branch} (PRs opened before the repository joined Kiln or before the merge queue was enabled need a new commit, or to be closed and reopened)",
+  "mqStatus.waitPlan": "Waiting for Kiln to plan checks for this commit against {branch} (PRs opened before joining Kiln, before enabling the merge queue, or not updated for over 30 days need a new commit, or to be closed and reopened)",
   "mqStatus.waitRuns": "Waiting for checks: {done, number}/{total, number} runs finished",
   "nav.breadcrumb": "Breadcrumb",
   "nav.main": "Main navigation",

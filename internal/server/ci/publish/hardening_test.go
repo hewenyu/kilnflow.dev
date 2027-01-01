@@ -4,8 +4,32 @@ import (
 	"testing"
 
 	"github.com/hewenyu/kilnflow.dev/internal/npm"
+	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
 )
+
+func TestPublishRechecksAuthorizationBeforePrepare(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.exec(`INSERT INTO environments (owner_id, repo_id, name, ref_policy) VALUES ($1, $2, 'release', '["refs/tags/v*"]')`, ownerID, srcRepoID)
+	r := e.tagRun("v1.2.0")
+	// 故意不创建上游产物：授权校验前置到阶段 0 之前，应在读取上游与构建 asset 之前直接失败。
+	id := e.publishJob(r, ghRelease(), func(s *workflow.Spec) { s.Environment = "release" })
+	e.exec(`DELETE FROM environments WHERE owner_id=$1 AND repo_id=$2 AND name='release'`, ownerID, srcRepoID)
+
+	e.publish()
+	e.wantJob(id, store.JobFailed, "environment release 不存在")
+	var stage string
+	if err := e.db.QueryRow(t.Context(), `SELECT stage FROM releases WHERE job_id=$1`, id).Scan(&stage); err != nil {
+		t.Fatal(err)
+	}
+	if stage != stagePrepare {
+		t.Fatalf("授权失败应停在 prepare 阶段，实际 %q", stage)
+	}
+	if n := len(e.fake.Requests()); n != 0 {
+		t.Fatalf("授权失败不应访问 GitHub，实际 %d 个请求", n)
+	}
+}
 
 func TestUploadLatestScopedBySourceRepo(t *testing.T) {
 	t.Parallel()
