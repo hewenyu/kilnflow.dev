@@ -390,8 +390,8 @@ func TestController_WarmDiskRunningCountAndSpotHealth(t *testing.T) {
 	if len(planIn.WarmCacheDisks) != 1 || planIn.WarmCacheDisks[0].LastRepoID != repoID {
 		t.Fatalf("应加载 1 块可用热盘且带仓库亲和，实际 %+v", planIn.WarmCacheDisks)
 	}
-	if len(planIn.Templates) != 1 || planIn.Templates[0].SpotPreemptRate != 0.25 || planIn.Templates[0].MachineSpec != "e2-standard-4" {
-		t.Fatalf("模板应带 SpotPreemptRate=0.25 与 MachineSpec=e2-standard-4，实际 %+v", planIn.Templates)
+	if len(planIn.Templates) != 1 || planIn.Templates[0].SpotPreemptRate != 0.25 {
+		t.Fatalf("模板应带 SpotPreemptRate=0.25，实际 %+v", planIn.Templates)
 	}
 	if len(planIn.Runners) != 1 || planIn.Runners[0].Running != 1 {
 		t.Fatalf("运行中任务应计入 Running=1，实际 %+v", planIn.Runners)

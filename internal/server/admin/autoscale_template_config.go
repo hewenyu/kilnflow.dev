@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
-	"github.com/hewenyu/kilnflow.dev/internal/cloud/gcp"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 	"github.com/hewenyu/kilnflow.dev/internal/workflow"
@@ -115,25 +114,16 @@ func validateTemplateCacheDiskFields(enabled bool, sizeGB int) error {
 	return nil
 }
 
-func validateAndNormalizeTemplateConfig(kind string, drv cloud.Driver, tplCfg gcp.TemplateConfig) ([]byte, error) {
+func validateAndNormalizeTemplateConfig(drv cloud.Driver, tplCfg cloud.TemplateConfig) ([]byte, error) {
 	cfgJSON, err := json.Marshal(tplCfg)
 	if err != nil {
 		return nil, err
 	}
-	if kind == string(cloud.KindGCP) {
-		parsed, perr := gcp.ParseTemplateConfig(cfgJSON)
-		if perr != nil {
-			return nil, invalid(perr)
-		}
-		cfgJSON, err = json.Marshal(parsed)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if err := drv.ValidateTemplateConfig(cfgJSON); err != nil {
+	normalized, err := cloud.NormalizeTemplateConfig(drv, cfgJSON)
+	if err != nil {
 		return nil, invalid(err)
 	}
-	return cfgJSON, nil
+	return normalized, nil
 }
 
 func defaultFastIdleTimeoutSec(platforms []string, idleTimeoutSec int) int {
@@ -153,10 +143,10 @@ func defaultFastIdleTimeoutSec(platforms []string, idleTimeoutSec int) int {
 func normalizeNetworkTier(raw string) (string, error) {
 	tier := strings.ToUpper(strings.TrimSpace(raw))
 	if tier == "" {
-		return gcp.NetworkTierStandard, nil
+		return cloud.NetworkTierStandard, nil
 	}
 	if !ValidNetworkTier(tier) {
-		return "", invalid(fmt.Errorf("network_tier 必须是 %s 或 %s", gcp.NetworkTierStandard, gcp.NetworkTierPremium))
+		return "", invalid(fmt.Errorf("network_tier 必须是 %s 或 %s", cloud.NetworkTierStandard, cloud.NetworkTierPremium))
 	}
 	return tier, nil
 }
@@ -232,7 +222,7 @@ func applyTemplateInputPatch(in *autoscale.TemplateInput, p UpdateCloudTemplateP
 	}
 }
 
-func applyTemplateConfigPatch(cfg *gcp.TemplateConfig, p UpdateCloudTemplateParams) error {
+func applyTemplateConfigPatch(cfg *cloud.TemplateConfig, p UpdateCloudTemplateParams) error {
 	if p.MachineType != nil {
 		cfg.MachineType = strings.TrimSpace(*p.MachineType)
 	}

@@ -65,14 +65,12 @@ type TemplateSnapshot struct {
 	QueueGrace                time.Duration
 	EstimatedBoot             time.Duration
 	CooldownUntil             *time.Time
-	MachineSpec               string
 	CacheDiskEnabled          bool
 	CacheDiskSizeGB           int
 	CacheDiskType             string
 	ArchKey                   string
 	Zones                     []string
 	ColdCachePenalty          time.Duration
-	WarmCacheDisks            int
 	SpotPreemptRate           float64
 	FastIdleTimeout           time.Duration
 }
@@ -156,32 +154,28 @@ func (t TemplateSnapshot) EffectiveHourlyCostUSD() float64 {
 
 // InstanceSnapshot 表示正在创建或启动中（creating / booting）的在途云实例。
 type InstanceSnapshot struct {
-	ID            int64
-	ProviderID    int64
-	TemplateID    int64
-	State         InstanceState
-	CreatedAt     time.Time
-	HasWarmDisk   bool
-	EstimatedBoot time.Duration
+	ID          int64
+	ProviderID  int64
+	TemplateID  int64
+	State       InstanceState
+	CreatedAt   time.Time
+	HasWarmDisk bool
 }
 
 // RunnerSnapshot 表示在线 Runner 的静态规格与当前占用状态。
 type RunnerSnapshot struct {
-	ID          int64
-	Name        string
-	Pool        string
-	Online      bool
-	Drain       bool
-	Ephemeral   bool
-	Spot        bool
-	TemplateID  int64
-	MachineSpec string
-	CreatedAt   time.Time
-	Platforms   []string
-	Executors   []string
-	Cap         *store.RunnerCapacity
-	LegacyFree  *store.Resources
-	Running     int
+	ID         int64
+	Name       string
+	Pool       string
+	Online     bool
+	Drain      bool
+	Ephemeral  bool
+	Spot       bool
+	Platforms  []string
+	Executors  []string
+	Cap        *store.RunnerCapacity
+	LegacyFree *store.Resources
+	Running    int
 }
 
 // PendingJob 是待评估扩容的排队任务快照。
@@ -221,10 +215,29 @@ type ScaleAction struct {
 	JobIDs        []int64
 }
 
-// PlanOutput 是规划器的输出结果：扩容指令列表、未触发扩容任务的解释原因与未覆盖计数。
+// JobReasonCode 表示扩容规划中单个任务未触发扩容的结构化原因码。
+type JobReasonCode string
+
+const (
+	ReasonGlobalDisabled      JobReasonCode = "global_disabled"
+	ReasonRepoConcurrency     JobReasonCode = "repo_concurrency_limit"
+	ReasonNoMatchingTemplate  JobReasonCode = "no_matching_template"
+	ReasonSpotEffects         JobReasonCode = "spot_disallows_effects"
+	ReasonPreemptedAvoidSpot  JobReasonCode = "preempted_avoid_spot"
+	ReasonProviderDisabled    JobReasonCode = "provider_disabled"
+	ReasonTemplateOff         JobReasonCode = "template_off"
+	ReasonTemplateMissingOnly JobReasonCode = "template_missing_only"
+	ReasonQueueGraceWait      JobReasonCode = "queue_grace_wait"
+	ReasonTemplateCooldown    JobReasonCode = "template_cooldown"
+	ReasonTemplateMaxInst     JobReasonCode = "template_max_instances"
+	ReasonProviderMaxInst     JobReasonCode = "provider_max_instances"
+	ReasonGlobalMaxInst       JobReasonCode = "global_max_instances"
+)
+
+// PlanOutput 是规划器的输出结果：扩容指令列表、未触发扩容任务的原因码与未覆盖计数。
 type PlanOutput struct {
 	Actions       []ScaleAction
-	JobReasons    map[int64]string
+	JobReasons    map[int64]JobReasonCode
 	UncoveredJobs int
 }
 
@@ -252,27 +265,24 @@ type inFlightSlot struct {
 }
 
 type planState struct {
-	globalMax        int
-	globalUsed       int
-	provByID         map[int64]ProviderSnapshot
-	provUsed         map[int64]int
-	tplUsed          map[int64]int
-	repoRunning      map[int64]int
-	repoMax          map[int64]int
-	warmDisks        []WarmCacheDiskSnapshot
-	warmDiskUsed     []bool
-	tplWarmRemaining map[int64]int
+	globalMax    int
+	globalUsed   int
+	provByID     map[int64]ProviderSnapshot
+	provUsed     map[int64]int
+	tplUsed      map[int64]int
+	repoRunning  map[int64]int
+	repoMax      map[int64]int
+	warmDisks    []WarmCacheDiskSnapshot
+	warmDiskUsed []bool
 }
 
 type candidatePlan struct {
-	tpl          TemplateSnapshot
-	trigger      string
-	excessCPU    float64
-	excessMem    int64
-	unitCost     float64
-	hasWarmDisk  bool
-	bootDuration time.Duration
-	launchCost   float64
+	tpl         TemplateSnapshot
+	trigger     string
+	excessCPU   float64
+	excessMem   int64
+	unitCost    float64
+	hasWarmDisk bool
 }
 
 type actionKey struct {

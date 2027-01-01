@@ -18,8 +18,73 @@ type Kind string
 // KindGCP 表示 Google Cloud Platform（Compute Engine）驱动。
 const KindGCP Kind = "gcp"
 
+// DefaultClusterTag 是未显式配置 cluster_tag 时使用的默认集群标识标签。
+const DefaultClusterTag = "kiln"
+
 // DefaultCacheDiskDeviceName 是挂载持久化缓存数据盘时使用的默认设备名。
 const DefaultCacheDiskDeviceName = "kiln-cache"
+
+const (
+	// AuthModeServiceAccountKey 表示使用传统服务账号 JSON 私钥认证。
+	AuthModeServiceAccountKey = "service_account_key"
+	// AuthModeWIFOIDC 表示使用自托管 OIDC + 工作负载身份联合无密钥认证。
+	AuthModeWIFOIDC = "wif_oidc"
+
+	// NetworkTierStandard 表示标准公网网络层级（默认）。
+	NetworkTierStandard = "STANDARD"
+	// NetworkTierPremium 表示高级公网网络层级。
+	NetworkTierPremium = "PREMIUM"
+)
+
+// ProviderConfig 描述管理面持久化的云账号通用连接配置。
+type ProviderConfig struct {
+	ProjectID                 string `json:"project_id"`
+	Network                   string `json:"network,omitempty"`
+	Subnetwork                string `json:"subnetwork,omitempty"`
+	ClusterTag                string `json:"cluster_tag,omitempty"`
+	ServiceAccountEmail       string `json:"service_account_email,omitempty"`
+	AuthMode                  string `json:"auth_mode,omitempty"`
+	WIFAudience               string `json:"wif_audience,omitempty"`
+	ImpersonateServiceAccount string `json:"impersonate_service_account,omitempty"`
+	WIFSubject                string `json:"wif_subject,omitempty"`
+}
+
+// EffectiveAuthMode 返回规范化后的认证模式（未配置时回退为 service_account_key）。
+func (c ProviderConfig) EffectiveAuthMode() string {
+	if c.AuthMode == "" {
+		return AuthModeServiceAccountKey
+	}
+	return c.AuthMode
+}
+
+// TemplateConfig 描述管理面持久化的实例模板通用云端配置。
+type TemplateConfig struct {
+	MachineType       string   `json:"machine_type"`
+	Image             string   `json:"image"`
+	DiskSizeGB        int64    `json:"disk_size_gb,omitempty"`
+	DiskType          string   `json:"disk_type,omitempty"`
+	CacheDiskType     string   `json:"cache_disk_type,omitempty"`
+	Zones             []string `json:"zones"`
+	ExternalIP        *bool    `json:"external_ip,omitempty"`
+	NetworkTier       string   `json:"network_tier,omitempty"`
+	RunnerDownloadURL string   `json:"runner_download_url,omitempty"`
+	StartupExtra      string   `json:"startup_extra,omitempty"`
+	NetworkTags       []string `json:"network_tags,omitempty"`
+}
+
+// HasExternalIP 返回实例是否分配公网临时 IP（未设置时默认为 true）。
+func (c TemplateConfig) HasExternalIP() bool {
+	return c.ExternalIP == nil || *c.ExternalIP
+}
+
+// EffectiveNetworkTier 返回规范化后的公网网络层级（未设置时默认为 STANDARD）。
+func (c TemplateConfig) EffectiveNetworkTier() string {
+	tier := strings.ToUpper(strings.TrimSpace(c.NetworkTier))
+	if tier == "" {
+		return NetworkTierStandard
+	}
+	return tier
+}
 
 // ErrorKind 对云 API 错误做稳定分类，供上层决定重试、冷却或降级策略。
 type ErrorKind string
@@ -216,6 +281,51 @@ type Driver interface {
 	ValidateProviderConfig(cfgJSON []byte, credsJSON []byte) (hint string, err error)
 	ValidateTemplateConfig(cfgJSON []byte) error
 	Open(cfgJSON []byte, credsJSON []byte) (Provider, error)
+}
+
+// TemplateConfigNormalizer 是支持校验并归一化模板配置 JSON 的可选 Driver 扩展接口。
+type TemplateConfigNormalizer interface {
+	NormalizeTemplateConfig(cfgJSON []byte) ([]byte, error)
+}
+
+// NormalizeTemplateConfig 优先委托 Driver 归一化并校验模板配置；未实现扩展接口时仅调用 ValidateTemplateConfig。
+func NormalizeTemplateConfig(d Driver, cfgJSON []byte) ([]byte, error) {
+	if n, ok := d.(TemplateConfigNormalizer); ok {
+		return n.NormalizeTemplateConfig(cfgJSON)
+	}
+	if err := d.ValidateTemplateConfig(cfgJSON); err != nil {
+		return nil, err
+	}
+	return cfgJSON, nil
+}
+
+// ClusterTagNormalizer 是支持按云厂商标签规则规范化 cluster_tag 的可选 Driver 扩展接口。
+type ClusterTagNormalizer interface {
+	NormalizeClusterTag(tag string) string
+}
+
+// NormalizeClusterTag 优先委托 Driver 规范化集群标签；未实现扩展接口时仅去空白并回退默认值。
+func NormalizeClusterTag(d Driver, tag string) string {
+	tag = cmp.Or(strings.TrimSpace(tag), DefaultClusterTag)
+	if n, ok := d.(ClusterTagNormalizer); ok {
+		return n.NormalizeClusterTag(tag)
+	}
+	return tag
+}
+
+// CacheDiskDiagnosticDriver 是支持在存在缓存盘模板时补强连通性诊断报告的可选 Driver 扩展接口。
+type CacheDiskDiagnosticDriver interface {
+	EnforceCacheDiskDiagnostic(cfgJSON []byte, report *ConnectionReport)
+}
+
+// EnforceCacheDiskDiagnostic 优先委托 Driver 对启用缓存盘模板的云账号诊断报告做补强检查。
+func EnforceCacheDiskDiagnostic(d Driver, cfgJSON []byte, report *ConnectionReport) {
+	if d == nil || report == nil {
+		return
+	}
+	if cdd, ok := d.(CacheDiskDiagnosticDriver); ok {
+		cdd.EnforceCacheDiskDiagnostic(cfgJSON, report)
+	}
 }
 
 // ConnectionCheckStatus 表示单项只读连通性检查的状态。

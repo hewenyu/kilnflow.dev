@@ -1,9 +1,6 @@
 package autoscale
 
-import (
-	"encoding/json"
-	"strings"
-)
+import "encoding/json"
 
 const (
 	// DefaultMinBillingSeconds 是云端实例的默认最低计费时长（秒，如 GCP 1 分钟最低计费）。
@@ -24,14 +21,13 @@ type InstanceCostSpec struct {
 	MinBillingSeconds         int
 }
 
-// CostBreakdown 是实例拆项核算后的计费秒数与各项估算费用（美元）。
+// CostBreakdown 是实例拆项核算后的各项估算费用（美元）。
 type CostBreakdown struct {
-	BilledSeconds int64
-	ComputeUSD    float64
-	LicenseUSD    float64
-	DiskUSD       float64
-	IPUSD         float64
-	TotalUSD      float64
+	ComputeUSD float64
+	LicenseUSD float64
+	DiskUSD    float64
+	IPUSD      float64
+	TotalUSD   float64
 }
 
 // EstimateInstanceCost 按实例单价快照与运行时长计算拆项费用；runtimeSec <= 0 时返回零值。
@@ -46,12 +42,11 @@ func EstimateInstanceCost(spec InstanceCostSpec, runtimeSec int64) CostBreakdown
 	disk := float64(max(spec.BootDiskSizeGB, 0)) * max(spec.DiskGBMonthlyUSD, 0) * float64(billedSec) / secondsPerMonth
 	ip := max(spec.EphemeralIPHourlyUSD, 0) * billedHours
 	return CostBreakdown{
-		BilledSeconds: billedSec,
-		ComputeUSD:    compute,
-		LicenseUSD:    license,
-		DiskUSD:       disk,
-		IPUSD:         ip,
-		TotalUSD:      compute + license + disk + ip,
+		ComputeUSD: compute,
+		LicenseUSD: license,
+		DiskUSD:    disk,
+		IPUSD:      ip,
+		TotalUSD:   compute + license + disk + ip,
 	}
 }
 
@@ -75,19 +70,4 @@ func parseTemplateBootDiskSizeGB(raw json.RawMessage) int {
 		return 0
 	}
 	return cfg.DiskSizeGB
-}
-
-// parseTemplateMachineSpec 从模板 provider_config JSON 读取 machine_type，未配置时回退至模板名称。
-func parseTemplateMachineSpec(raw json.RawMessage, fallbackName string) string {
-	if len(raw) > 0 {
-		var cfg struct {
-			MachineType string `json:"machine_type"`
-		}
-		if err := json.Unmarshal(raw, &cfg); err == nil {
-			if mt := strings.TrimSpace(cfg.MachineType); mt != "" {
-				return mt
-			}
-		}
-	}
-	return strings.TrimSpace(fallbackName)
 }

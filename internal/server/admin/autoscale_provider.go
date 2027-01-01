@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
-	"github.com/hewenyu/kilnflow.dev/internal/cloud/gcp"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
@@ -87,7 +85,7 @@ type CloudProviderWriteResult struct {
 }
 
 func toCloudProviderDetail(prov autoscale.CloudProvider) CloudProviderDetail {
-	var cfg gcp.ProviderConfig
+	var cfg cloud.ProviderConfig
 	if len(prov.Config) > 0 {
 		_ = json.Unmarshal(prov.Config, &cfg)
 	}
@@ -167,13 +165,13 @@ func (s *Service) GetCloudProvider(ctx context.Context, id int64, name string) (
 	return &detail, nil
 }
 
-func (s *Service) buildCreateProviderConfig(name string, params CreateCloudProviderParams) (authMode string, cfg gcp.ProviderConfig, creds []byte, err error) {
+func (s *Service) buildCreateProviderConfig(name string, params CreateCloudProviderParams) (authMode string, cfg cloud.ProviderConfig, creds []byte, err error) {
 	authMode = strings.TrimSpace(params.AuthMode)
 	if authMode == "" {
-		authMode = gcp.AuthModeServiceAccountKey
+		authMode = cloud.AuthModeServiceAccountKey
 	}
 	creds = []byte(strings.TrimSpace(string(params.Credentials)))
-	cfg = gcp.ProviderConfig{
+	cfg = cloud.ProviderConfig{
 		ProjectID:           strings.TrimSpace(params.ProjectID),
 		Network:             strings.TrimSpace(params.Network),
 		Subnetwork:          strings.TrimSpace(params.Subnetwork),
@@ -183,7 +181,7 @@ func (s *Service) buildCreateProviderConfig(name string, params CreateCloudProvi
 	}
 
 	switch authMode {
-	case gcp.AuthModeWIFOIDC:
+	case cloud.AuthModeWIFOIDC:
 		if len(creds) > 0 {
 			return "", cfg, nil, invalid(errors.New("WIF 无密钥模式不接受服务账号私钥 JSON"))
 		}
@@ -196,7 +194,7 @@ func (s *Service) buildCreateProviderConfig(name string, params CreateCloudProvi
 		if cfg.WIFSubject == "" {
 			cfg.WIFSubject = DefaultGCPOIDCSubjectPrefix + name
 		}
-	case gcp.AuthModeServiceAccountKey:
+	case cloud.AuthModeServiceAccountKey:
 		if strings.TrimSpace(params.WIFAudience) != "" ||
 			strings.TrimSpace(params.ImpersonateServiceAccount) != "" ||
 			strings.TrimSpace(params.WIFSubject) != "" {
@@ -209,7 +207,7 @@ func (s *Service) buildCreateProviderConfig(name string, params CreateCloudProvi
 			return "", cfg, nil, err
 		}
 	default:
-		return "", cfg, nil, invalid(fmt.Errorf("不支持的认证模式 %q，仅支持 %q 或 %q", authMode, gcp.AuthModeServiceAccountKey, gcp.AuthModeWIFOIDC))
+		return "", cfg, nil, invalid(fmt.Errorf("不支持的认证模式 %q，仅支持 %q 或 %q", authMode, cloud.AuthModeServiceAccountKey, cloud.AuthModeWIFOIDC))
 	}
 	return authMode, cfg, creds, nil
 }
@@ -316,12 +314,12 @@ func (s *Service) CreateCloudProvider(ctx context.Context, params CreateCloudPro
 	return &CloudProviderWriteResult{Provider: &detail, Report: report}, nil
 }
 
-func applyProviderConfigPatch(cfg *gcp.ProviderConfig, params UpdateCloudProviderParams) string {
+func applyProviderConfigPatch(cfg *cloud.ProviderConfig, params UpdateCloudProviderParams) string {
 	targetAuthMode := cfg.EffectiveAuthMode()
 	if params.AuthMode != nil {
 		m := strings.TrimSpace(*params.AuthMode)
 		if m == "" {
-			m = gcp.AuthModeServiceAccountKey
+			m = cloud.AuthModeServiceAccountKey
 		}
 		targetAuthMode = m
 	}
@@ -363,12 +361,12 @@ func (s *Service) resolveProviderUpdateAuth(
 	ctx context.Context,
 	existing *autoscale.CloudProvider,
 	name, prevAuthMode, targetAuthMode string,
-	cfg *gcp.ProviderConfig,
+	cfg *cloud.ProviderConfig,
 	params UpdateCloudProviderParams,
 	newCreds []byte,
 ) (credsForValidation []byte, clearCredentials bool, err error) {
 	switch targetAuthMode {
-	case gcp.AuthModeWIFOIDC:
+	case cloud.AuthModeWIFOIDC:
 		if len(newCreds) > 0 {
 			return nil, false, invalid(errors.New("WIF 无密钥模式不接受服务账号私钥 JSON"))
 		}
@@ -378,9 +376,9 @@ func (s *Service) resolveProviderUpdateAuth(
 		if cfg.WIFSubject == "" {
 			cfg.WIFSubject = DefaultGCPOIDCSubjectPrefix + name
 		}
-		clearCredentials = prevAuthMode != gcp.AuthModeWIFOIDC || existing.HasCredentials
+		clearCredentials = prevAuthMode != cloud.AuthModeWIFOIDC || existing.HasCredentials
 		return nil, clearCredentials, nil
-	case gcp.AuthModeServiceAccountKey:
+	case cloud.AuthModeServiceAccountKey:
 		if hasNonEmptyWIFPatch(params) {
 			return nil, false, invalid(errors.New("service_account_key 模式不支持 WIF 字段，如需切换无密钥认证请同时设置 auth_mode=wif_oidc"))
 		}
@@ -393,20 +391,20 @@ func (s *Service) resolveProviderUpdateAuth(
 			}
 			return newCreds, false, nil
 		}
-		if prevAuthMode == gcp.AuthModeWIFOIDC || !existing.HasCredentials {
+		if prevAuthMode == cloud.AuthModeWIFOIDC || !existing.HasCredentials {
 			return nil, false, invalid(errors.New("切换到服务账号密钥模式时必须提供新的凭据 JSON"))
 		}
 		creds, err := s.autoscale.DecryptProviderCredentials(ctx, existing.ID)
 		return creds, false, err
 	default:
-		return nil, false, invalid(fmt.Errorf("不支持的认证模式 %q，仅支持 %q 或 %q", targetAuthMode, gcp.AuthModeServiceAccountKey, gcp.AuthModeWIFOIDC))
+		return nil, false, invalid(fmt.Errorf("不支持的认证模式 %q，仅支持 %q 或 %q", targetAuthMode, cloud.AuthModeServiceAccountKey, cloud.AuthModeWIFOIDC))
 	}
 }
 
-func providerIdentityChanged(prevKind, newKind string, prevCfg, newCfg gcp.ProviderConfig) bool {
+func providerIdentityChanged(drv cloud.Driver, prevKind, newKind string, prevCfg, newCfg cloud.ProviderConfig) bool {
 	return prevKind != newKind ||
 		prevCfg.ProjectID != newCfg.ProjectID ||
-		gcp.SanitizeLabel(cmp.Or(prevCfg.ClusterTag, "kiln")) != gcp.SanitizeLabel(cmp.Or(newCfg.ClusterTag, "kiln")) ||
+		cloud.NormalizeClusterTag(drv, prevCfg.ClusterTag) != cloud.NormalizeClusterTag(drv, newCfg.ClusterTag) ||
 		prevCfg.EffectiveAuthMode() != newCfg.EffectiveAuthMode() ||
 		prevCfg.WIFAudience != newCfg.WIFAudience ||
 		prevCfg.ImpersonateServiceAccount != newCfg.ImpersonateServiceAccount ||
@@ -502,7 +500,7 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 		return nil, invalid(errors.New("max_instances 必须是不少于 0 的整数"))
 	}
 
-	var prevCfg gcp.ProviderConfig
+	var prevCfg cloud.ProviderConfig
 	if len(existing.Config) > 0 {
 		_ = json.Unmarshal(existing.Config, &prevCfg)
 	}
@@ -515,7 +513,7 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 	if err != nil {
 		return nil, err
 	}
-	identityChanged := providerIdentityChanged(existing.Kind, kind, prevCfg, cfg)
+	identityChanged := providerIdentityChanged(drv, existing.Kind, kind, prevCfg, cfg)
 
 	cfgJSON, err := json.Marshal(cfg)
 	if err != nil {
@@ -542,7 +540,7 @@ func (s *Service) UpdateCloudProvider(ctx context.Context, id int64, targetName 
 	if len(newCreds) > 0 {
 		in.Credentials = newCreds
 		in.CredentialsHint = hint
-	} else if targetAuthMode == gcp.AuthModeWIFOIDC {
+	} else if targetAuthMode == cloud.AuthModeWIFOIDC {
 		in.CredentialsHint = hint
 	}
 
@@ -596,11 +594,11 @@ func (s *Service) RotateCloudProviderCredentials(ctx context.Context, id int64, 
 	if err != nil {
 		return nil, err
 	}
-	var existingCfg gcp.ProviderConfig
+	var existingCfg cloud.ProviderConfig
 	if len(existing.Config) > 0 {
 		_ = json.Unmarshal(existing.Config, &existingCfg)
 	}
-	if existingCfg.EffectiveAuthMode() == gcp.AuthModeWIFOIDC {
+	if existingCfg.EffectiveAuthMode() == cloud.AuthModeWIFOIDC {
 		return nil, connect.NewError(connect.CodeFailedPrecondition,
 			errors.New("该云账号使用 WIF 无密钥认证，无需轮换私钥；如需轮换 OIDC 签名密钥请运行 kiln cloud oidc rotate"))
 	}

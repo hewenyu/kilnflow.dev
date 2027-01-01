@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -17,13 +18,15 @@ import (
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
 )
 
+var rfc4122UUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
 func TestCreateInstanceMultiZoneFallbackAndSpotPayload(t *testing.T) {
 	t.Parallel()
 
 	_, pemStr := testRSAKey(t)
 	var mu sync.Mutex
 	var attemptedZones []string
-	var lastReqID string
+	var attemptedReqIDs []string
 	var capturedPayload insertInstanceRequest
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +43,7 @@ func TestCreateInstanceMultiZoneFallbackAndSpotPayload(t *testing.T) {
 
 		mu.Lock()
 		attemptedZones = append(attemptedZones, zone)
-		lastReqID = r.URL.Query().Get("requestId")
+		attemptedReqIDs = append(attemptedReqIDs, r.URL.Query().Get("requestId"))
 		mu.Unlock()
 
 		switch zone {
@@ -96,7 +99,7 @@ func TestCreateInstanceMultiZoneFallbackAndSpotPayload(t *testing.T) {
 		TemplateID:              42,
 		Platform:                "linux/amd64",
 		Spot:                    true,
-		RequestID:               "11111111-2222-3333-4444-555555555555",
+		RequestID:               "11111111-2222-4333-8444-555555555555",
 		TemplateConfig:          tplJSON,
 		ServerURL:               "https://ci.example.com",
 		EnrollToken:             "secret'token",
@@ -113,8 +116,24 @@ func TestCreateInstanceMultiZoneFallbackAndSpotPayload(t *testing.T) {
 	if !slices.Equal(attemptedZones, wantZones) {
 		t.Fatalf("尝试的可用区顺序 = %v，期望 %v", attemptedZones, wantZones)
 	}
-	if lastReqID != "11111111-2222-3333-4444-555555555555" {
-		t.Fatalf("requestId = %q", lastReqID)
+	if len(attemptedReqIDs) != len(wantZones) {
+		t.Fatalf("requestId 数量 = %d，期望 %d", len(attemptedReqIDs), len(wantZones))
+	}
+	if attemptedReqIDs[0] != "11111111-2222-4333-8444-555555555555" {
+		t.Fatalf("首区 requestId = %q，期望保持原值", attemptedReqIDs[0])
+	}
+	seenReqIDs := make(map[string]bool, len(attemptedReqIDs))
+	for i, id := range attemptedReqIDs {
+		if !rfc4122UUIDPattern.MatchString(id) {
+			t.Fatalf("第 %d 区 requestId %q 不是合规 RFC4122 UUID", i, id)
+		}
+		if seenReqIDs[id] {
+			t.Fatalf("跨可用区回退复用了相同 requestId %q：%v", id, attemptedReqIDs)
+		}
+		seenReqIDs[id] = true
+	}
+	if got := zoneCreateRequestID("11111111-2222-4333-8444-555555555555", "us-central1-f", 3); got != attemptedReqIDs[3] {
+		t.Fatalf("同区派生 requestId 应确定性可重放：got=%q want=%q", got, attemptedReqIDs[3])
 	}
 	if res.Zone != "us-central1-f" {
 		t.Fatalf("res.Zone = %q，期望 us-central1-f", res.Zone)

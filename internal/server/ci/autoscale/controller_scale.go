@@ -593,7 +593,11 @@ func (p *reconcilePass) finalizeCreatedInstance(
 }
 
 func (p *reconcilePass) failCreatedInstance(ctx context.Context, prov CloudProvider, tpl CloudTemplate, instID int64, name string, createErr error) error {
-	if ferr := p.store.MarkInstanceFailedAt(ctx, instID, reasonCreateFailed, createErr.Error(), p.c.now()); ferr != nil {
+	if ferr := p.store.MarkInstanceFailedAt(ctx, instID, reasonCreateFailed, createErr.Error(), p.c.now()); errors.Is(ferr, ErrInvalidTransition) {
+		p.c.log.Info("云端实例已离开 creating 状态，忽略迟到的建机失败回写",
+			"instance", name, "provider", prov.Name, "template", tpl.Name, "err", createErr)
+		return nil
+	} else if ferr != nil {
 		return ferr
 	}
 	if _, uerr := p.store.RecordMonthlyUsage(ctx, UsageReportInput{

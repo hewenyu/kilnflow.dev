@@ -10,11 +10,11 @@ import (
 
 // Plan 根据当前队列、在线空闲 Runner、在途实例、热盘、Spot 健康度、并发配额与模板策略，直给并行计算扩容计划。
 func Plan(in PlanInput) PlanOutput {
-	out := PlanOutput{JobReasons: map[int64]string{}}
+	out := PlanOutput{JobReasons: map[int64]JobReasonCode{}}
 	jobs := sortPendingJobs(in.PendingJobs)
 	if !in.GlobalEnabled {
 		for _, j := range jobs {
-			out.JobReasons[j.ID] = "全局弹性扩容已关闭"
+			out.JobReasons[j.ID] = ReasonGlobalDisabled
 		}
 		return out
 	}
@@ -50,7 +50,6 @@ func Plan(in PlanInput) PlanOutput {
 	}
 
 	starvationThreshold := computeStarvationThreshold(in.Templates)
-	sortUnmetBase(unmet, in.Now, starvationThreshold)
 	inFlightSlots := buildInFlightSlots(in.InFlightInstances, tplByID, in.Now)
 
 	covered := make([]bool, len(unmet))
@@ -114,15 +113,14 @@ func launchSingleInstance(
 
 func newPlanState(in PlanInput) *planState {
 	s := &planState{
-		globalMax:        in.GlobalMaxInstances,
-		provByID:         make(map[int64]ProviderSnapshot, len(in.Providers)),
-		provUsed:         make(map[int64]int, len(in.Providers)),
-		tplUsed:          make(map[int64]int, len(in.Templates)),
-		repoRunning:      maps.Clone(in.RepoRunning),
-		repoMax:          in.RepoMaxConcurrency,
-		warmDisks:        slices.Clone(in.WarmCacheDisks),
-		warmDiskUsed:     make([]bool, len(in.WarmCacheDisks)),
-		tplWarmRemaining: make(map[int64]int, len(in.Templates)),
+		globalMax:    in.GlobalMaxInstances,
+		provByID:     make(map[int64]ProviderSnapshot, len(in.Providers)),
+		provUsed:     make(map[int64]int, len(in.Providers)),
+		tplUsed:      make(map[int64]int, len(in.Templates)),
+		repoRunning:  maps.Clone(in.RepoRunning),
+		repoMax:      in.RepoMaxConcurrency,
+		warmDisks:    slices.Clone(in.WarmCacheDisks),
+		warmDiskUsed: make([]bool, len(in.WarmCacheDisks)),
 	}
 	if s.repoRunning == nil {
 		s.repoRunning = map[int64]int{}
@@ -144,9 +142,6 @@ func newPlanState(in PlanInput) *planState {
 	}
 	for _, t := range in.Templates {
 		s.tplUsed[t.ID] = max(t.ActiveInstances, inFlightByTpl[t.ID])
-		if t.WarmCacheDisks > 0 {
-			s.tplWarmRemaining[t.ID] = t.WarmCacheDisks
-		}
 	}
 	return s
 }
@@ -184,27 +179,12 @@ func (s *planState) findWarmDiskIndex(t TemplateSnapshot, preferRepoID int64) in
 }
 
 func (s *planState) hasWarmDisk(t TemplateSnapshot, preferRepoID int64) bool {
-	if !t.CacheDiskEnabled {
-		return false
-	}
-	if len(s.warmDisks) > 0 {
-		return s.findWarmDiskIndex(t, preferRepoID) >= 0
-	}
-	return s.tplWarmRemaining[t.ID] > 0
+	return s.findWarmDiskIndex(t, preferRepoID) >= 0
 }
 
 func (s *planState) consumeWarmDisk(t TemplateSnapshot, preferRepoID int64) {
-	if !t.CacheDiskEnabled {
-		return
-	}
-	if len(s.warmDisks) > 0 {
-		if idx := s.findWarmDiskIndex(t, preferRepoID); idx >= 0 {
-			s.warmDiskUsed[idx] = true
-		}
-		return
-	}
-	if s.tplWarmRemaining[t.ID] > 0 {
-		s.tplWarmRemaining[t.ID]--
+	if idx := s.findWarmDiskIndex(t, preferRepoID); idx >= 0 {
+		s.warmDiskUsed[idx] = true
 	}
 }
 
@@ -265,47 +245,6 @@ func sortPendingJobs(in []PendingJob) []PendingJob {
 		return compareJobTimeAndID(a, b)
 	})
 	return jobs
-}
-
-func sortUnmetBase(unmet []unmetJob, now time.Time, starvationThreshold time.Duration) {
-	slices.SortFunc(unmet, func(a, b unmetJob) int {
-		if c := cmp.Compare(b.job.Priority, a.job.Priority); c != 0 {
-			return c
-		}
-		sa := queueWaitAge(a.job, now) >= starvationThreshold
-		sb := queueWaitAge(b.job, now) >= starvationThreshold
-		if sa != sb {
-			if sa {
-				return -1
-			}
-			return 1
-		}
-		if sa {
-			return compareJobTimeAndID(a.job, b.job)
-		}
-		if a.gap != b.gap {
-			if a.gap == gapMissing {
-				return -1
-			}
-			return 1
-		}
-		if a.job.HasDownstream != b.job.HasDownstream {
-			if a.job.HasDownstream {
-				return -1
-			}
-			return 1
-		}
-		if math.Abs(a.job.Req.Resources.CPU-b.job.Req.Resources.CPU) > cpuEpsilon {
-			if a.job.Req.Resources.CPU > b.job.Req.Resources.CPU {
-				return -1
-			}
-			return 1
-		}
-		if c := cmp.Compare(b.job.Req.Resources.Memory, a.job.Req.Resources.Memory); c != 0 {
-			return c
-		}
-		return compareJobTimeAndID(a.job, b.job)
-	})
 }
 
 func availableTemplateCount(u unmetJob, templates []TemplateSnapshot, now time.Time, state *planState) int {

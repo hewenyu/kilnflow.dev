@@ -3,6 +3,7 @@ package gcp
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -126,7 +127,7 @@ func (p *provider) CreateInstance(ctx context.Context, spec cloud.CreateSpec) (c
 	if err != nil {
 		return cloud.CreateResult{}, err
 	}
-	clusterTag := SanitizeLabel(cmp.Or(spec.ClusterTag, p.cfg.ClusterTag, defaultClusterTag))
+	clusterTag := SanitizeLabel(cmp.Or(spec.ClusterTag, p.cfg.ClusterTag, cloud.DefaultClusterTag))
 	if clusterTag == "" {
 		return cloud.CreateResult{}, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "cluster_tag 清理后为空"}
 	}
@@ -139,12 +140,12 @@ func (p *provider) CreateInstance(ctx context.Context, spec cloud.CreateSpec) (c
 	metaKey, script := buildStartupScript(spec, tpl)
 
 	var lastZoneErr error
-	for _, zone := range zones {
+	for i, zone := range zones {
 		payload := p.buildInsertPayload(spec, tpl, zone, labels, metaKey, script, cacheDisk)
 		endpoint := fmt.Sprintf("%s/compute/v1/projects/%s/zones/%s/instances",
 			p.apiURL, url.PathEscape(p.cfg.ProjectID), url.PathEscape(zone))
-		if spec.RequestID != "" {
-			endpoint += "?requestId=" + url.QueryEscape(spec.RequestID)
+		if reqID := zoneCreateRequestID(spec.RequestID, zone, i); reqID != "" {
+			endpoint += "?requestId=" + url.QueryEscape(reqID)
 		}
 
 		status, body, err := p.doJSON(ctx, http.MethodPost, endpoint, payload)
@@ -186,6 +187,16 @@ func (p *provider) CreateInstance(ctx context.Context, spec cloud.CreateSpec) (c
 		Message: fmt.Sprintf("所有候选可用区（%s）均因容量或配额不足无法创建实例", strings.Join(zones, ",")),
 		Err:     lastZoneErr,
 	}
+}
+
+func zoneCreateRequestID(base, zone string, attempt int) string {
+	if base == "" || attempt == 0 {
+		return base
+	}
+	sum := sha256.Sum256([]byte(base + "\x00" + zone))
+	sum[6] = (sum[6] & 0x0f) | 0x50
+	sum[8] = (sum[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
 func resolveCacheDisk(d *cloud.CacheDiskAttachment, tpl TemplateConfig) (*resolvedCacheDisk, error) {
@@ -405,7 +416,7 @@ func (p *provider) DeleteInstance(ctx context.Context, spec cloud.DeleteSpec) er
 	if zone == "" || name == "" {
 		return &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "删除实例需要提供有效的 zone 与 name（或 provider_ref）"}
 	}
-	wantCluster := SanitizeLabel(cmp.Or(spec.ClusterTag, p.cfg.ClusterTag, defaultClusterTag))
+	wantCluster := SanitizeLabel(cmp.Or(spec.ClusterTag, p.cfg.ClusterTag, cloud.DefaultClusterTag))
 	if wantCluster == "" {
 		return &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "cluster_tag 清理后为空"}
 	}
@@ -476,7 +487,7 @@ func (p *provider) DeleteInstance(ctx context.Context, spec cloud.DeleteSpec) er
 }
 
 func (p *provider) ListInstances(ctx context.Context, filter cloud.ListFilter) ([]cloud.RemoteInstance, error) {
-	clusterTag := SanitizeLabel(cmp.Or(filter.ClusterTag, p.cfg.ClusterTag, defaultClusterTag))
+	clusterTag := SanitizeLabel(cmp.Or(filter.ClusterTag, p.cfg.ClusterTag, cloud.DefaultClusterTag))
 	if clusterTag == "" {
 		return nil, &cloud.CloudError{Kind: cloud.ErrInvalidConfig, Message: "cluster_tag 清理后为空"}
 	}

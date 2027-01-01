@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -705,38 +707,48 @@ func TestController_OrphanReconciliationFailureDoesNotAdvanceSchedule(t *testing
 		t.Fatal("推进时钟后应到达孤儿对账周期")
 	}
 
-	// 1. openProvider 失败：报错且不推进周期。
+	// 1. openProvider 失败：报错并进入账号级退避（1m），期间不会在 30s 或事件唤醒时立刻重扫。
 	baseDrv.SetFailOpen(errors.New("open failed"))
 	if err := h.ctrl.ReconcileOnce(ctx); err == nil {
 		t.Fatal("openProvider 失败时 ReconcileOnce 应返回错误")
 	}
+	if h.ctrl.orphanDue() {
+		t.Fatal("openProvider 失败后应进入账号级退避，不应立即再次到期")
+	}
+	h.Advance(30 * time.Second)
+	if h.ctrl.orphanDue() {
+		t.Fatal("仍在 1m 退避窗口内不应到期")
+	}
+	h.Advance(30 * time.Second)
 	if !h.ctrl.orphanDue() {
-		t.Fatal("openProvider 失败后不应推进孤儿对账周期")
+		t.Fatal("达到 1m 退避窗口后应允许重试")
 	}
 	baseDrv.SetFailOpen(nil)
 
-	// 2. DeleteInstance 与 DeleteDisk 同时失败：聚合两个错误且不推进周期。
+	// 2. DeleteInstance 与 DeleteDisk 同时失败：聚合两个错误并进入退避。
 	fp.failDelInst = errors.New("delete instance boom")
 	fp.failDelDisk = errors.New("delete disk boom")
 	err := h.ctrl.ReconcileOrphansOnce(ctx)
 	if err == nil || !errors.Is(err, fp.failDelInst) || !errors.Is(err, fp.failDelDisk) {
 		t.Fatalf("应聚合实例和磁盘删除错误，实际 %v", err)
 	}
-	if !h.ctrl.orphanDue() {
-		t.Fatal("ReconcileOrphansOnce 失败后不应推进孤儿对账周期")
+	if h.ctrl.orphanDue() {
+		t.Fatal("ReconcileOrphansOnce 失败后应进入账号级退避")
 	}
 
-	// 3. ListInstances 失败：报错且不推进周期。
+	// 3. 退避到期后 ListInstances 失败：报错并继续指数退避（2m -> 4m）。
+	h.Advance(2 * time.Minute)
 	fp.failDelInst, fp.failDelDisk = nil, nil
 	fp.failListInst = errors.New("list instances boom")
 	if err := h.ctrl.ReconcileOnce(ctx); !errors.Is(err, fp.failListInst) {
 		t.Fatalf("ListInstances 失败应返回原错误，实际 %v", err)
 	}
-	if !h.ctrl.orphanDue() {
-		t.Fatal("ListInstances 失败后不应推进孤儿对账周期")
+	if h.ctrl.orphanDue() {
+		t.Fatal("ListInstances 失败后应进入退避")
 	}
 
-	// 4. 故障恢复后无需等待下一周期，立即重试清理并推进周期。
+	// 4. 退避到期且故障恢复后重试清理并推进至完整 OrphanInterval。
+	h.Advance(4 * time.Minute)
 	fp.failListInst = nil
 	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
 		t.Fatalf("恢复后 ReconcileOnce 失败：%v", err)
@@ -746,5 +758,200 @@ func TestController_OrphanReconciliationFailureDoesNotAdvanceSchedule(t *testing
 	}
 	if len(baseProv.Instances()) != 0 || len(baseProv.Disks()) != 0 {
 		t.Fatalf("孤儿实例与磁盘应全部清理：inst=%+v disks=%+v", baseProv.Instances(), baseProv.Disks())
+	}
+}
+
+func TestController_OrphanReconciliationPerProviderBackoffAndDisabledSkip(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	_, err := h.store.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-broken", Kind: string(cloud.KindGCP), Enabled: true, MaxInstances: 5,
+		Config: json.RawMessage(`{"project_id":"demo","cluster_tag":"broken"}`), Credentials: []byte(`{"k":"v"}`), CredentialsHint: "h",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.store.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-healthy", Kind: string(cloud.KindGCP), Enabled: true, MaxInstances: 5,
+		Config: json.RawMessage(`{"project_id":"demo","cluster_tag":"healthy"}`), Credentials: []byte(`{"k":"v"}`), CredentialsHint: "h",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.store.CreateProvider(ctx, ProviderInput{
+		Name: "gcp-disabled-broken", Kind: string(cloud.KindGCP), Enabled: false, MaxInstances: 5,
+		Config: json.RawMessage(`{"project_id":"demo","cluster_tag":"disabled-broken"}`), Credentials: []byte(`{"k":"v"}`), CredentialsHint: "h",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	healthyProv := fakecloud.NewProvider(cloud.KindGCP)
+	healthyProv.SetClusterTag("healthy")
+	brokenProv := fakecloud.NewProvider(cloud.KindGCP)
+	brokenProv.SetClusterTag("broken")
+	brokenProv.SeedInstance(cloud.RemoteInstance{
+		Name: "vm-broken-orphan", Zone: "us-central1-a", CreatedAt: h.Now().Add(-10 * time.Minute),
+	})
+
+	var (
+		brokenFailOpen  atomic.Bool
+		brokenOpenCalls atomic.Int32
+	)
+	brokenFailOpen.Store(true)
+	drv := &multiProviderDriver{
+		kind: cloud.KindGCP,
+		open: func(cfgJSON []byte) (cloud.Provider, error) {
+			var cfg struct {
+				ClusterTag string `json:"cluster_tag"`
+			}
+			_ = json.Unmarshal(cfgJSON, &cfg)
+			switch cfg.ClusterTag {
+			case "broken":
+				brokenOpenCalls.Add(1)
+				if brokenFailOpen.Load() {
+					return nil, errors.New("broken creds")
+				}
+				return brokenProv, nil
+			case "disabled-broken":
+				return nil, errors.New("disabled broken creds")
+			default:
+				return healthyProv, nil
+			}
+		},
+	}
+	h.ctrl.registry = cloud.NewRegistry(drv)
+
+	h.Advance(6 * time.Minute)
+	if err := h.ctrl.ReconcileOnce(ctx); err == nil || !strings.Contains(err.Error(), "gcp-broken") || strings.Contains(err.Error(), "gcp-disabled-broken") {
+		t.Fatalf("应仅报 gcp-broken 错误并静默跳过已停用空账号 gcp-disabled-broken，实际 %v", err)
+	}
+	if got := healthyProv.Counts().List; got != 1 {
+		t.Fatalf("健康账号首轮应扫描 1 次，实际 %d", got)
+	}
+	if got := brokenOpenCalls.Load(); got != 1 {
+		t.Fatalf("坏账号首轮应尝试打开 1 次，实际 %d", got)
+	}
+
+	h.Advance(30 * time.Second)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("退避窗口内 ReconcileOnce 不应触发孤儿扫描，实际 %v", err)
+	}
+	if healthyProv.Counts().List != 1 || brokenOpenCalls.Load() != 1 {
+		t.Fatalf("退避窗口内不应重扫任何账号：healthy=%d broken=%d", healthyProv.Counts().List, brokenOpenCalls.Load())
+	}
+
+	// 推进到 1m 退避到期：仅重扫坏账号，健康账号绝对不能被重扫。
+	h.Advance(35 * time.Second)
+	if err := h.ctrl.ReconcileOnce(ctx); err == nil {
+		t.Fatal("坏账号退避到期后重试仍应报错")
+	}
+	if got := healthyProv.Counts().List; got != 1 {
+		t.Fatalf("坏账号重试期间健康账号不应被重扫，实际 healthy.List=%d", got)
+	}
+	if got := brokenOpenCalls.Load(); got != 2 {
+		t.Fatalf("坏账号应完成第 2 次尝试并升级为 2m 退避，实际 %d", got)
+	}
+
+	// 2m 退避期间不重试；恢复坏账号并越过 2m 后仅重扫坏账号完成清理，健康账号仍维持 1 次。
+	h.Advance(90 * time.Second)
+	if h.ctrl.orphanDue() {
+		t.Fatal("坏账号第 2 次失败后应退避 2m，90s 时不应到期")
+	}
+	brokenFailOpen.Store(false)
+	h.Advance(35 * time.Second)
+	if err := h.ctrl.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("坏账号恢复后重试应成功，实际 %v", err)
+	}
+	if got := healthyProv.Counts().List; got != 1 {
+		t.Fatalf("坏账号恢复前健康账号仍未到 5m 周期，不应被重扫，实际 %d", got)
+	}
+	if len(brokenProv.Instances()) != 0 {
+		t.Fatalf("坏账号恢复后孤儿实例应已清理：%+v", brokenProv.Instances())
+	}
+}
+
+type multiProviderDriver struct {
+	kind cloud.Kind
+	open func(cfgJSON []byte) (cloud.Provider, error)
+}
+
+func (d *multiProviderDriver) Kind() cloud.Kind { return d.kind }
+
+func (d *multiProviderDriver) ValidateProviderConfig(_, _ []byte) (string, error) { return "", nil }
+
+func (d *multiProviderDriver) ValidateTemplateConfig(_ []byte) error { return nil }
+
+func (d *multiProviderDriver) Open(cfgJSON, _ []byte) (cloud.Provider, error) { return d.open(cfgJSON) }
+
+func TestController_FailCreatedInstanceReverseRacePreservesOnlineRunner(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t)
+	ctx := t.Context()
+
+	prov := h.addProvider("gcp-race", true, 5)
+	tpl := h.addTemplate(TemplateInput{
+		ProviderID: prov.ID, Name: "linux-race", Pool: "default", ScaleMode: ScaleModeAuto,
+		Platforms: []string{"linux/amd64"}, Executors: []string{"oci", "host"},
+		CPU: 4, MemoryBytes: 8 * testGiB, Spot: true, HourlyCostUSD: 0.12, MaxInstances: 2,
+		IdleTimeoutSeconds: 600, FirstIdleTimeoutSeconds: 300, MaxLifetimeSeconds: 3600,
+		ProviderConfig: json.RawMessage(`{"machine_type":"e2-standard-4","image":"img","zones":["us-central1-a"]}`),
+	})
+
+	inst, rawToken, _, err := h.store.CreateInstanceIntent(ctx, CreateInstanceIntentInput{
+		ProviderID: prov.ID, TemplateID: tpl.ID, Name: "kiln-race-vm-1", Pool: tpl.Pool,
+		RequestID: newUUIDv4(), Spot: true, CPU: tpl.CPU, HourlyCostUSD: tpl.HourlyCostUSD, TriggerReason: TriggerMissing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sim := h.enrollSimulatedRunner(cloud.CreateSpec{
+		Platform:    "linux/amd64",
+		EnrollToken: rawToken,
+		RunnerName:  inst.Name,
+	}, 4, 8, 1)
+
+	gotBefore, err := h.store.GetInstance(ctx, inst.ID)
+	if err != nil || gotBefore.State != InstanceOnline || gotBefore.RunnerID == nil || *gotBefore.RunnerID != sim.id {
+		t.Fatalf("Enroll 后实例应已进入 online 且绑定 Runner %d，实际 %+v err=%v", sim.id, gotBefore, err)
+	}
+
+	conn, err := h.db.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	pass := &reconcilePass{c: h.ctrl, conn: conn, store: h.store.WithConn(conn)}
+	lateErr := &cloud.CloudError{Kind: cloud.ErrTransient, Message: "wait zone operation timeout"}
+	if err := pass.failCreatedInstance(ctx, *prov, *tpl, inst.ID, inst.Name, lateErr); err != nil {
+		t.Fatalf("实例已 online 时迟到的 failCreatedInstance 应静默返回 nil，实际 %v", err)
+	}
+
+	gotAfter, err := h.store.GetInstance(ctx, inst.ID)
+	if err != nil || gotAfter.State != InstanceOnline || gotAfter.TerminatedAt != nil || gotAfter.LastError != "" {
+		t.Fatalf("反向竞态后实例必须保持 online 且未写入失败态：%+v err=%v", gotAfter, err)
+	}
+	var (
+		runnerState string
+		runnerDrain bool
+		archivedAt  *time.Time
+	)
+	if err := h.db.QueryRow(ctx, `SELECT r.state, r.drain, c.archived_at FROM runners r JOIN ci_runners c ON c.runner_id=r.id WHERE r.id=$1`, sim.id).
+		Scan(&runnerState, &runnerDrain, &archivedAt); err != nil {
+		t.Fatal(err)
+	}
+	if runnerState != store.RunnerActive || runnerDrain || archivedAt != nil {
+		t.Fatalf("活跃 Runner 不得被吊销或归档：state=%q drain=%v archived_at=%v", runnerState, runnerDrain, archivedAt)
+	}
+	refreshedTpl, err := h.store.GetTemplate(ctx, tpl.ID)
+	if err != nil || refreshedTpl.CooldownUntil != nil {
+		t.Fatalf("忽略迟到建机失败后模板不应进入冷却期：%+v err=%v", refreshedTpl, err)
+	}
+	usage, err := h.store.ListMonthlyUsage(ctx, "")
+	if err != nil || len(usage) != 0 {
+		t.Fatalf("忽略迟到建机失败后不应写入 $0 失败账单：%+v err=%v", usage, err)
 	}
 }

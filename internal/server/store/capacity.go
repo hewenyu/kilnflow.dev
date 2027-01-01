@@ -3,6 +3,8 @@ package store
 import (
 	"fmt"
 	"math"
+
+	"github.com/hewenyu/kilnflow.dev/internal/bytesize"
 )
 
 // Runner 的静态规格与容量（PLAN #8.6）：Runner 上报，保存在 ci_runners.capacity。
@@ -29,8 +31,6 @@ const (
 	cpuEpsilon              = 1e-6
 	nominalMemoryMinRatio   = 0.75
 	nominalLimitMemoryRatio = 0.95
-	nominalSimReserveMax    = 512 << 20
-	nominalSimReserveDiv    = 16
 )
 
 func finitePositive(v float64) bool {
@@ -39,11 +39,7 @@ func finitePositive(v float64) bool {
 
 // NominalEstimatedMachineMemory 返回标称套餐模板在规划与离线回放中扣除典型 OS/固件预留后的保守物理内存估算。
 func NominalEstimatedMachineMemory(nominalMem int64) int64 {
-	if nominalMem <= 0 {
-		return 0
-	}
-	deduct := min(int64(nominalSimReserveMax), nominalMem/nominalSimReserveDiv)
-	return max(nominalMem-deduct, 0)
+	return bytesize.NominalEstimatedMachineMemory(nominalMem)
 }
 
 // Covers 判断 r 是否不少于 need（CPU 和内存都要满足）。

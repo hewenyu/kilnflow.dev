@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/hewenyu/kilnflow.dev/internal/cloud"
-	"github.com/hewenyu/kilnflow.dev/internal/cloud/gcp"
 	"github.com/hewenyu/kilnflow.dev/internal/secretbox"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
@@ -109,7 +108,7 @@ func ValidScaleMode(mode autoscale.ScaleMode) bool {
 // ValidNetworkTier 判断模板公网网络层级是否合法（忽略大小写与前后空白）。
 func ValidNetworkTier(raw string) bool {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
-	case gcp.NetworkTierStandard, gcp.NetworkTierPremium:
+	case cloud.NetworkTierStandard, cloud.NetworkTierPremium:
 		return true
 	}
 	return false

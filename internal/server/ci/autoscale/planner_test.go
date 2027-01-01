@@ -2,7 +2,6 @@ package autoscale
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -127,13 +126,13 @@ func assertSingleAction(t *testing.T, out PlanOutput, tplID int64, count int, tr
 	}
 }
 
-func assertNoActionWithReason(t *testing.T, out PlanOutput, jobID int64, substr string) {
+func assertNoActionWithReason(t *testing.T, out PlanOutput, jobID int64, want JobReasonCode) {
 	t.Helper()
 	if len(out.Actions) != 0 {
 		t.Fatalf("期望无动作，实际 %+v", out.Actions)
 	}
-	if got := out.JobReasons[jobID]; !strings.Contains(got, substr) {
-		t.Fatalf("job %d 原因 = %q，期望包含 %q", jobID, got, substr)
+	if got := out.JobReasons[jobID]; got != want {
+		t.Fatalf("job %d 原因 = %q，期望 %q", jobID, got, want)
 	}
 }
 
@@ -159,7 +158,7 @@ func TestPlanGapAndOverflow(t *testing.T) {
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertNoActionWithReason(t, out, 1, "全局弹性扩容已关闭")
+				assertNoActionWithReason(t, out, 1, ReasonGlobalDisabled)
 			},
 		},
 		{
@@ -237,8 +236,8 @@ func TestPlanGapAndOverflow(t *testing.T) {
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
 				assertSingleAction(t, out, 10, 1, TriggerOverflow, []int64{2})
-				if got := out.JobReasons[1]; !strings.Contains(got, "宽限期") {
-					t.Fatalf("job 1 原因 = %q", got)
+				if got := out.JobReasons[1]; got != ReasonQueueGraceWait {
+					t.Fatalf("job 1 原因 = %q，期望 %q", got, ReasonQueueGraceWait)
 				}
 			},
 		},
@@ -262,8 +261,8 @@ func TestPlanGapAndOverflow(t *testing.T) {
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
 				assertSingleAction(t, out, 10, 1, TriggerMissing, []int64{2})
-				if got := out.JobReasons[1]; !strings.Contains(got, "missing_only") {
-					t.Fatalf("job 1 原因 = %q", got)
+				if got := out.JobReasons[1]; got != ReasonTemplateMissingOnly {
+					t.Fatalf("job 1 原因 = %q，期望 %q", got, ReasonTemplateMissingOnly)
 				}
 			},
 		},
@@ -278,7 +277,7 @@ func TestPlanGapAndOverflow(t *testing.T) {
 			},
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
-				assertNoActionWithReason(t, out, 1, "已停用")
+				assertNoActionWithReason(t, out, 1, ReasonProviderDisabled)
 			},
 		},
 		{
@@ -302,8 +301,8 @@ func TestPlanGapAndOverflow(t *testing.T) {
 			check: func(t *testing.T, out PlanOutput) {
 				t.Helper()
 				assertSingleAction(t, out, 11, 1, TriggerMissing, []int64{2})
-				if got := out.JobReasons[1]; !strings.Contains(got, "off") {
-					t.Fatalf("job 1 原因 = %q", got)
+				if got := out.JobReasons[1]; got != ReasonTemplateOff {
+					t.Fatalf("job 1 原因 = %q，期望 %q", got, ReasonTemplateOff)
 				}
 			},
 		},

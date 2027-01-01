@@ -13,7 +13,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/hewenyu/kilnflow.dev/internal/cloud/gcp"
+	"github.com/hewenyu/kilnflow.dev/internal/cloud"
 	"github.com/hewenyu/kilnflow.dev/internal/server/ci/autoscale"
 	"github.com/hewenyu/kilnflow.dev/internal/server/store"
 )
@@ -146,7 +146,7 @@ type UpdateCloudTemplateParams struct {
 }
 
 func toCloudTemplateDetail(tpl autoscale.CloudTemplate, prov autoscale.CloudProvider) CloudTemplateDetail {
-	var cfg gcp.TemplateConfig
+	var cfg cloud.TemplateConfig
 	if len(tpl.ProviderConfig) > 0 {
 		_ = json.Unmarshal(tpl.ProviderConfig, &cfg)
 	}
@@ -413,7 +413,7 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 		return nil, err
 	}
 
-	tplCfg := gcp.TemplateConfig{
+	tplCfg := cloud.TemplateConfig{
 		MachineType:       strings.TrimSpace(params.MachineType),
 		Image:             strings.TrimSpace(params.Image),
 		DiskSizeGB:        diskSizeGB,
@@ -426,7 +426,7 @@ func (s *Service) CreateCloudTemplate(ctx context.Context, params CreateCloudTem
 		StartupExtra:      params.StartupExtra,
 		NetworkTags:       cleanStringList(params.NetworkTags),
 	}
-	cfgJSON, err := validateAndNormalizeTemplateConfig(prov.Kind, drv, tplCfg)
+	cfgJSON, err := validateAndNormalizeTemplateConfig(drv, tplCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -516,14 +516,14 @@ func (s *Service) UpdateCloudTemplate(ctx context.Context, id int64, targetName 
 		return nil, err
 	}
 
-	var tplCfg gcp.TemplateConfig
+	var tplCfg cloud.TemplateConfig
 	if len(existing.ProviderConfig) > 0 {
 		_ = json.Unmarshal(existing.ProviderConfig, &tplCfg)
 	}
 	if err := applyTemplateConfigPatch(&tplCfg, params); err != nil {
 		return nil, err
 	}
-	cfgJSON, err := validateAndNormalizeTemplateConfig(prov.Kind, drv, tplCfg)
+	cfgJSON, err := validateAndNormalizeTemplateConfig(drv, tplCfg)
 	if err != nil {
 		return nil, err
 	}
