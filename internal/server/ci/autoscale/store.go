@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,19 +17,20 @@ import (
 )
 
 const (
-	kvAutoscalingEnabled      = "autoscaling.enabled"
-	defaultEnrollTokenTTL     = 15 * time.Minute
-	defaultIdleTimeoutSec     = 600
-	defaultFirstIdleSec       = 300
-	defaultMaxLifetimeSec     = 21600
-	defaultRecentInstLimit    = 100
-	defaultRecentDiskLimit    = 100
-	defaultMonthlyUsageMonths = 24
-	defaultPurgeBatchSize     = 250
-	zoneHealthWindow          = 24 * time.Hour
-	activeInstanceStatesSQL   = "'creating','booting','online','draining','deleting'"
-	terminalInstanceStatesSQL = "'terminated','failed'"
-	activeCacheDiskStatesSQL  = "'creating','attached','idle','deleting'"
+	kvAutoscalingEnabled         = "autoscaling.enabled"
+	kvAutoscaleMaxIdleCacheDisks = "autoscaling.max_idle_cache_disks"
+	defaultEnrollTokenTTL        = 15 * time.Minute
+	defaultIdleTimeoutSec        = 600
+	defaultFirstIdleSec          = 300
+	defaultMaxLifetimeSec        = 21600
+	defaultRecentInstLimit       = 100
+	defaultRecentDiskLimit       = 100
+	defaultMonthlyUsageMonths    = 24
+	defaultPurgeBatchSize        = 250
+	zoneHealthWindow             = 24 * time.Hour
+	activeInstanceStatesSQL      = "'creating','booting','online','draining','deleting'"
+	terminalInstanceStatesSQL    = "'terminated','failed'"
+	activeCacheDiskStatesSQL     = "'creating','attached','idle','deleting'"
 )
 
 type dbRunner interface {
@@ -111,6 +114,45 @@ func (s *Store) SetGlobalEnabled(ctx context.Context, enabled bool) error {
 		ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, kvAutoscalingEnabled, v)
 	if err != nil {
 		return fmt.Errorf("写入全局弹性开关：%w", err)
+	}
+	return nil
+}
+
+// GlobalMaxIdleCacheDisks 返回全局空闲缓存盘总量上限（kv 键 autoscaling.max_idle_cache_disks，未配置时返回 nil）。
+func (s *Store) GlobalMaxIdleCacheDisks(ctx context.Context) (*int, error) {
+	var raw string
+	err := s.runner().QueryRow(ctx, `SELECT value FROM kv WHERE key=$1`, kvAutoscaleMaxIdleCacheDisks).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("读取全局空闲缓存盘上限：%w", err)
+	}
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return nil, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return nil, fmt.Errorf("无效的全局空闲缓存盘上限 %q", raw)
+	}
+	return &n, nil
+}
+
+// SetGlobalMaxIdleCacheDisks 设置全局空闲缓存盘总量上限；传 nil 删除该配置，负数返回错误。
+func (s *Store) SetGlobalMaxIdleCacheDisks(ctx context.Context, limit *int) error {
+	if limit == nil {
+		if _, err := s.runner().Exec(ctx, `DELETE FROM kv WHERE key=$1`, kvAutoscaleMaxIdleCacheDisks); err != nil {
+			return fmt.Errorf("清除全局空闲缓存盘上限：%w", err)
+		}
+		return nil
+	}
+	if *limit < 0 {
+		return errors.New("全局空闲缓存盘上限不能为负数")
+	}
+	if _, err := s.runner().Exec(ctx, `INSERT INTO kv (key, value) VALUES ($1,$2)
+		ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, kvAutoscaleMaxIdleCacheDisks, strconv.Itoa(*limit)); err != nil {
+		return fmt.Errorf("写入全局空闲缓存盘上限：%w", err)
 	}
 	return nil
 }

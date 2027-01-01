@@ -202,6 +202,7 @@ type reconcilePass struct {
 	activeValid      bool
 	nonTerminalDisks []CloudCacheDisk
 	disksValid       bool
+	diskReclaimTried map[int64]bool
 }
 
 func (c *Controller) withLock(ctx context.Context, fn func(context.Context, *reconcilePass) error) (err error) {
@@ -231,19 +232,21 @@ func (c *Controller) withLock(ctx context.Context, fn func(context.Context, *rec
 	return fn(ctx, p)
 }
 
-// ReconcileOnce 执行一轮完整的实例回收、缓存盘策略与删盘、按需扩容及周期性孤儿资源对账。
+// ReconcileOnce 执行一轮完整的实例回收、不兼容盘清理、按需扩容、三层缓存盘预算淘汰及周期性孤儿资源对账。
 func (c *Controller) ReconcileOnce(ctx context.Context) error {
 	return c.withLock(ctx, func(ctx context.Context, p *reconcilePass) error {
 		reclaimErr := p.reclaimInstances(ctx)
-		policyErr := p.reconcileCacheDiskPolicy(ctx)
-		diskErr := p.reclaimDisks(ctx)
+		incompatErr := p.reconcileIncompatibleCacheDisks(ctx)
+		diskErr1 := p.reclaimDisks(ctx)
 		scaleErr := p.scaleUp(ctx)
+		budgetErr := p.reconcileCacheDiskBudgets(ctx)
+		diskErr2 := p.reclaimDisks(ctx)
 
 		var orphanErr error
 		if c.orphanDue() {
 			orphanErr = p.reconcileOrphans(ctx, false)
 		}
-		return errors.Join(reclaimErr, policyErr, diskErr, scaleErr, orphanErr)
+		return errors.Join(reclaimErr, incompatErr, diskErr1, scaleErr, budgetErr, diskErr2, orphanErr)
 	})
 }
 

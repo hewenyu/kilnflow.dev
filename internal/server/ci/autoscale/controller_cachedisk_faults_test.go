@@ -151,23 +151,27 @@ func TestController_CacheDiskTransientAdoptionAndPartialCreate(t *testing.T) {
 	}
 	assertDiskAttachedTo(t, adoptedDisk, active[0].ID, "us-central1-a", testGCPDiskType)
 
-	// 场景 2：CreateInstance 瞬态超时且仅建出云盘（无 VM）-> DetachCacheDiskForDeleting -> 下轮删云盘进入 deleted。
+	// 场景 2：CreateInstance 瞬态超时且仅建出云盘（无 VM）-> DetachCacheDiskForDeleting -> 同轮收尾 reclaimDisks 立即删盘进入 deleted。
 	faultDrv.setMode(transientLostOnlyDiskCreated)
 	h.addPendingJob("linux/amd64", workflow.ExecutorOCI, 4, 8, false)
 	mustReconcile(t, h)
-	deletingDisks, err := h.store.ListDeletingCacheDisks(ctx)
-	if err != nil || len(deletingDisks) != 1 || deletingDisks[0].Zone != "us-central1-a" || deletingDisks[0].ProviderRef == "" {
-		t.Fatalf("仅建出盘的瞬态超时应转为 deleting 并补全引用：%+v err=%v", deletingDisks, err)
+	allAfterPartial, err := h.store.ListCacheDisks(ctx, true, 20)
+	if err != nil {
+		t.Fatal(err)
 	}
-	partialDiskID := deletingDisks[0].ID
+	if !slices.ContainsFunc(allAfterPartial, func(d CloudCacheDisk) bool {
+		return d.State == CacheDiskDeleted && d.Zone == "us-central1-a" && d.ProviderRef != "" && d.DeletedAt != nil
+	}) {
+		t.Fatalf("仅建出盘的瞬态超时应在同轮补全引用并删除进入 deleted：%+v", allAfterPartial)
+	}
+	if len(h.fake.DeletedDisks()) != 1 {
+		t.Fatalf("应调用云端 DeleteDisk 清理残留盘，实际 %+v", h.fake.DeletedDisks())
+	}
 
 	// 场景 3：CreateInstance 瞬态超时且云端无 VM 也无盘 -> MarkCacheDiskFailed（failed 终态）。
 	faultDrv.setMode(transientNothingCreated)
 	h.Advance(2 * time.Minute)
 	mustReconcile(t, h)
-	if got, _ := h.store.GetCacheDisk(ctx, partialDiskID); got.State != CacheDiskDeleted {
-		t.Fatalf("partialDisk 应在下轮 reclaimDisks 被删除为 deleted：%+v", got)
-	}
 	allDisks, err := h.store.ListCacheDisks(ctx, true, 20)
 	if err != nil {
 		t.Fatal(err)
