@@ -281,9 +281,7 @@ func TestRPC_AutoscaleCacheDiskListDeleteAndInstanceFields(t *testing.T) {
 	ch := e.hub.JobsChanged()
 	delResp, err := cl.DeleteCloudCacheDisk(ctx, req(&apiv1.DeleteCloudCacheDiskRequest{Name: "kiln-cache-idle"}))
 	e.must(err)
-	if delResp.Msg.Disk.State != string(autoscale.CacheDiskDeleting) || delResp.Msg.Disk.LastError != manualCacheDiskDeleteReason {
-		t.Fatalf("DeleteCloudCacheDisk 返回异常：%v", delResp.Msg.Disk)
-	}
+	assertManualDeletedDisk(t, e, delResp.Msg.Disk)
 	select {
 	case <-ch:
 	default:
@@ -437,5 +435,17 @@ func TestRPC_AutoscaleNilStore(t *testing.T) {
 	e.must(err)
 	if ovNil.Configured {
 		t.Fatal("autoscale=nil 时 Overview.Configured 应为 false")
+	}
+}
+
+func assertManualDeletedDisk(t *testing.T, e *testEnv, disk *apiv1.CloudCacheDisk) {
+	t.Helper()
+	if disk.State != string(autoscale.CacheDiskDeleting) || disk.LastError != "" {
+		t.Fatalf("DeleteCloudCacheDisk 返回异常：%v", disk)
+	}
+	got, err := e.autoscale.GetCacheDisk(e.ctx, disk.Id)
+	e.must(err)
+	if got.DeletionReason != autoscale.DiskDeletionManual || got.LastError != "" {
+		t.Fatalf("手动删除应写入 deletion_reason=%q 且不污染 last_error：%+v", autoscale.DiskDeletionManual, got)
 	}
 }

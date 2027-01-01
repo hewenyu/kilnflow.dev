@@ -418,7 +418,7 @@ func (s *Service) DeleteCloudCacheDisk(ctx context.Context, name string, actor s
 	var refreshed *autoscale.CloudCacheDisk
 	if err := s.db.Tx(ctx, func(tx pgx.Tx) error {
 		as := s.autoscale.WithTx(tx)
-		if qerr := as.MarkCacheDiskDeleting(ctx, disk.ID, manualCacheDiskDeleteReason); qerr != nil {
+		if qerr := as.MarkCacheDiskDeleting(ctx, disk.ID, autoscale.DiskDeletionManual); qerr != nil {
 			return qerr
 		}
 		got, gerr := as.GetCacheDisk(ctx, disk.ID)

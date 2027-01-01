@@ -73,6 +73,18 @@ func (s CacheDiskState) Terminal() bool {
 // ToxicCacheDiskBootFailureThreshold 是触发毒盘熔断淘汰的连续未上线启动失败次数阈值。
 const ToxicCacheDiskBootFailureThreshold = 2
 
+// 缓存数据盘生命周期删除/淘汰原因常量。
+const (
+	DiskDeletionPoolCap        = "pool_cap"
+	DiskDeletionAccountBudget  = "account_idle_budget"
+	DiskDeletionGlobalBudget   = "global_idle_budget"
+	DiskDeletionIdleExpired    = "idle_expired"
+	DiskDeletionConfigMismatch = "config_mismatch"
+	DiskDeletionManual         = "manual_delete"
+	DiskDeletionToxic          = "toxic_boot_failures"
+	DiskDeletionCreateFailed   = "create_failed"
+)
+
 // 扩容触发原因常量。
 const (
 	TriggerMissing  = "missing"
@@ -233,6 +245,7 @@ type CloudInstance struct {
 	CreatedAt                 time.Time
 	BootedAt                  *time.Time
 	TerminatedAt              *time.Time
+	ZoneFallbackNote          string
 	LastError                 string
 }
 
@@ -257,6 +270,7 @@ type CloudCacheDisk struct {
 	CreatedAt          time.Time
 	DeletedAt          *time.Time
 	BilledReported     bool
+	DeletionReason     string
 	LastError          string
 }
 

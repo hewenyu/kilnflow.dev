@@ -223,12 +223,12 @@ func TestStoreCacheDiskMissingAndDetachForDeleting(t *testing.T) {
 	if err := s.DetachCacheDiskForDeleting(ctx, disk2.ID, "us-central1-a", "ref-orphan-2", "建机异常残留云盘"); err != nil {
 		t.Fatalf("DetachCacheDiskForDeleting 失败：%v", err)
 	}
-	if err := s.MarkCacheDiskDeleting(ctx, disk2.ID, "二次标记"); err != nil {
+	if err := s.MarkCacheDiskDeleting(ctx, disk2.ID, DiskDeletionManual); err != nil {
 		t.Fatalf("deleting 状态调用 MarkCacheDiskDeleting 应幂等：%v", err)
 	}
 	deletingList, err := s.ListDeletingCacheDisks(ctx)
-	if err != nil || len(deletingList) != 1 || deletingList[0].ID != disk2.ID || deletingList[0].Zone != "us-central1-a" || deletingList[0].ProviderRef != "ref-orphan-2" {
-		t.Fatalf("ListDeletingCacheDisks 异常：%+v err=%v", deletingList, err)
+	if err != nil || len(deletingList) != 1 || deletingList[0].ID != disk2.ID || deletingList[0].Zone != "us-central1-a" || deletingList[0].ProviderRef != "ref-orphan-2" || deletingList[0].DeletionReason != DiskDeletionManual || deletingList[0].LastError != "建机异常残留云盘" {
+		t.Fatalf("ListDeletingCacheDisks 异常（应保留真实 last_error 并补写 deletion_reason）：%+v err=%v", deletingList, err)
 	}
 	if err := s.MarkCacheDiskDeleted(ctx, disk2.ID, "已删除", time.Now().UTC()); err != nil {
 		t.Fatalf("MarkCacheDiskDeleted 失败：%v", err)
@@ -280,8 +280,8 @@ func TestStoreCacheDiskFailAndListing(t *testing.T) {
 		t.Fatalf("MarkCacheDiskFailed 失败：%v", err)
 	}
 	d2, err := s.GetCacheDisk(ctx, disk2.ID)
-	if err != nil || d2.State != CacheDiskFailed || d2.AttachedInstanceID != nil || d2.DeletedAt == nil || !d2.DeletedAt.Equal(failedAt) {
-		t.Fatalf("MarkCacheDiskFailed 后状态异常：%+v err=%v", d2, err)
+	if err != nil || d2.State != CacheDiskFailed || d2.AttachedInstanceID != nil || d2.DeletedAt == nil || !d2.DeletedAt.Equal(failedAt) || d2.DeletionReason != DiskDeletionCreateFailed || d2.LastError != "stockout" {
+		t.Fatalf("MarkCacheDiskFailed 后状态或诊断字段异常：%+v err=%v", d2, err)
 	}
 
 	nonTerm, err := s.ListNonTerminalCacheDisks(ctx)

@@ -926,8 +926,8 @@ func TestController_FailCreatedInstanceReverseRacePreservesOnlineRunner(t *testi
 	defer conn.Release()
 	pass := &reconcilePass{c: h.ctrl, conn: conn, store: h.store.WithConn(conn)}
 	lateErr := &cloud.CloudError{Kind: cloud.ErrTransient, Message: "wait zone operation timeout"}
-	if err := pass.failCreatedInstance(ctx, *prov, *tpl, inst.ID, inst.Name, lateErr); err != nil {
-		t.Fatalf("实例已 online 时迟到的 failCreatedInstance 应静默返回 nil，实际 %v", err)
+	if cooledDown, err := pass.failCreatedInstance(ctx, *prov, *tpl, inst.ID, inst.Name, lateErr, nil); err != nil || cooledDown {
+		t.Fatalf("实例已 online 时迟到的 failCreatedInstance 应静默返回 false, nil，实际 cooledDown=%v err=%v", cooledDown, err)
 	}
 
 	gotAfter, err := h.store.GetInstance(ctx, inst.ID)

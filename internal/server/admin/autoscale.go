@@ -44,12 +44,11 @@ const (
 	// DefaultGCPOIDCSubjectPrefix 是 GCP WIF 默认的确定性 OIDC subject 前缀（<prefix><provider_name>）。
 	DefaultGCPOIDCSubjectPrefix = "kiln:cloud:gcp:"
 
-	defaultCloudInstanceLimit   = 100
-	maxCloudInstanceLimit       = 500
-	defaultCloudCacheDiskLimit  = 100
-	maxCloudCacheDiskLimit      = 500
-	manualCacheDiskDeleteReason = "管理员手动删除"
-	pgErrUniqueViolation        = "23505"
+	defaultCloudInstanceLimit  = 100
+	maxCloudInstanceLimit      = 500
+	defaultCloudCacheDiskLimit = 100
+	maxCloudCacheDiskLimit     = 500
+	pgErrUniqueViolation       = "23505"
 )
 
 // CloudDuplicateNameError 表示云账号或模板名称与已有记录冲突。
